@@ -13,11 +13,11 @@ so that code that reads a circuit has to say what it does with each kind. Their
 values are exact, as a datasheet gives them: a `Resistance`, a `Capacitance`,
 and for a crystal a `Frequency` and whatever else its datasheet has.
 
-`Builder::add_element` puts one on its nets, for the component that is being
+`Builder::element_add` puts one on its nets, for the component that is being
 built. `Nets::elements_on` lists those on a net, so that a model can look at
 the circuit on its pins. `microsim-parts` has a resistor, a capacitor and a
 crystal to place on a board. A board can read its resistors from a netlist: see
-`Catalogue::read_resistors` in `microsim-board`.
+`Catalogue::resistors_read` in `microsim-board`.
 
 ## What is solved
 
@@ -120,7 +120,7 @@ without, but not reliably or not at the right frequency, so a test of one allows
 the finding. An MSP430G2553 has the capacitors inside. So has an AVR's
 low-frequency crystal oscillator, for a crystal with a load capacitance of up to
 6 pF. How large the capacitors are is not checked.
-`chip::oscillator::add_crystal` places a crystal together with its capacitors.
+`chip::oscillator::crystal_add` places a crystal together with its capacitors.
 
 An STM8S runs its HSE from the crystal on OSCIN and OSCOUT, and an RP2040 its
 XOSC from the one on XIN and XOUT. The chip looks for the crystal when the

@@ -50,12 +50,12 @@ impl Rcc {
 
     /// Refuse the outputs that RCC_CFGR `cfgr` asks for if their clocks are
     /// reserved or off.
-    pub(super) fn check_outputs(&self, cfgr: u32, shared: &Shared) -> Result<(), PeripheralFault> {
+    pub(super) fn outputs_check(&self, cfgr: u32, shared: &Shared) -> Result<(), PeripheralFault> {
         (0..SELECT.len()).try_for_each(|index| self.output(index, cfgr, shared).map(|_| ()))
     }
 
     /// Have the outputs carry what RCC_CFGR asks for, as RCC is polled.
-    pub(super) fn follow_outputs(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    pub(super) fn outputs_follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         for index in 0..self.outputs.len() {
             let source = self.output(index, self.cfgr, cx.shared::<Shared>())?;
             self.outputs[index].follow(source, self.waker.as_ref(), cx);
@@ -66,7 +66,7 @@ impl Rcc {
     /// Have the nets of [`TIMER_CLOCKS`] carry the clocks that run, as RCC is
     /// polled. The independent watchdog also has it polled as it starts the
     /// LSI.
-    pub(super) fn follow_timer_clocks(&mut self, cx: &mut BusCx) {
+    pub(super) fn timer_clocks_follow(&mut self, cx: &mut BusCx) {
         let shared = cx.shared::<Shared>();
         let of = |source| {
             let ready = self.ready_at(source, shared)?;

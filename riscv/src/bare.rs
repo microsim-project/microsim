@@ -219,7 +219,7 @@ impl Machine {
     /// took: 0 if the core is asleep.
     pub fn step(&mut self) -> Result<Cycles, ComponentFault> {
         let progress = self.cpu.step(&mut self.mem)?;
-        if self.cpu.take_unblock() {
+        if self.cpu.unblock_take() {
             self.cpu.unblock();
         }
         match progress {

@@ -77,7 +77,7 @@ impl Calibration {
 impl Rcc {
     /// Follow the CTC's trim, and have its clocks on their nets, as RCC is
     /// polled.
-    pub(super) fn follow_calibration(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    pub(super) fn calibration_follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let Some(calibration) = &mut self.calibration else { return Ok(()) };
         let is_high = |net: &NetId| cx.nets.level(*net) == Level::High;
         let bits = calibration.trim_nets.iter().map(is_high);

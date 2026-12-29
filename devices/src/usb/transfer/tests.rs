@@ -43,7 +43,7 @@ fn function(sim: &mut Sim, bench: ComponentId, pins: Pins, mut script: Script) -
     let mut record = seen.clone();
     bench.spawn(move |cx| async move {
         assert_eq!(function.token().await, Err(Reset));
-        function.set_address(ADDRESS);
+        function.address_set(ADDRESS);
         let mut request = [0; 8];
         loop {
             let Ok((pid, endpoint)) = function.token().await else {
@@ -63,7 +63,7 @@ fn function(sim: &mut Sim, bench: ComponentId, pins: Pins, mut script: Script) -
                     {
                         let direction =
                             if request[4] & 0x80 != 0 { Direction::In } else { Direction::Out };
-                        function.set_toggle(request[4] & 0x0f, direction, DataPid::Data0);
+                        function.toggle_set(request[4] & 0x0f, direction, DataPid::Data0);
                     }
                 }
                 (TokenPid::Out, 0) => {
@@ -228,7 +228,7 @@ fn clearing_a_halt_starts_the_toggle_again_at_data0() {
         let mut endpoint = endpoint();
         let stalled = host.bulk_out(&mut endpoint, &[1; 100]).await;
         let mut control = Endpoint::new(ADDRESS, 0);
-        host.clear_halt(&mut control, &mut endpoint, Direction::Out).await.expect("cleared");
+        host.halt_clear(&mut control, &mut endpoint, Direction::Out).await.expect("cleared");
         let toggle = endpoint.toggle;
         let again = host.bulk_out(&mut endpoint, &[2]).await;
         (stalled, toggle, again)

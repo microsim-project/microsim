@@ -2,11 +2,11 @@
 //! user's guide, SLAU144K.
 
 use microsim_asm::msp430_asm;
-use microsim_loader::{EM_MSP430, Segment, parse_elf};
+use microsim_loader::{EM_MSP430, Segment, elf_parse};
 
 /// The segments of the program that hold anything.
 fn segments(elf: &[u8]) -> Vec<Segment> {
-    parse_elf(elf, EM_MSP430).unwrap().into_iter().filter(|s| !s.data.is_empty()).collect()
+    elf_parse(elf, EM_MSP430).unwrap().into_iter().filter(|s| !s.data.is_empty()).collect()
 }
 
 /// The words of the segment at `addr`.

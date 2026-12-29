@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use microsim_arm::bare::{BareCore, FLASH_BASE, FLASH_SIZE, Machine, RAM_BASE, RAM_SIZE};
 use microsim_arm::{Cpu, Size, v7m, v8m};
 use microsim_core::ComponentFault;
-use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
@@ -260,7 +260,7 @@ fn step<C: Traced>(machine: &mut Machine<C>, want: &State) -> Result<State, Comp
 fn flash_image(name: &str) -> Vec<u8> {
     let elf = std::fs::read(Path::new(ROOT).join("tests/firmware").join(name)).unwrap();
     let mut image = vec![0xFF; FLASH_SIZE as usize];
-    for segment in parse_elf(&elf, EM_ARM).unwrap() {
+    for segment in elf_parse(&elf, EM_ARM).unwrap() {
         let start = (segment.addr - FLASH_BASE) as usize;
         image[start..start + segment.data.len()].copy_from_slice(&segment.data);
     }

@@ -51,10 +51,10 @@ fn sleeper(smcr: u8, in_stop: bool) -> Standalone {
         a.lds(20, TWSR).halt();
     });
     let int0 = mcu.pad("PD2").unwrap();
-    let mut button = mcu.sim.build_component("SW1", None).on(mcu.rails);
-    let int0 = button.add_driver(int0, Electrical::PLACEHOLDER);
+    let mut button = mcu.sim.component_build("SW1", None).on(mcu.rails);
+    let int0 = button.driver_add(int0, Electrical::PLACEHOLDER);
     mcu.drive(int0, Drive::High);
-    mcu.schedule_drive(int0, Drive::Low, WOKEN);
+    mcu.driver_schedule(int0, Drive::Low, WOKEN);
     mcu
 }
 
@@ -113,10 +113,10 @@ fn a_reset_in_the_sleep_of_a_master_lets_the_twi_run_again() {
     assert_eq!(mcu.advance_to(Time::from_us(500)), Ok(Stop::Deadline));
     assert!(mcu.cpu.sleeping);
     let reset = mcu.pad("PC6").unwrap();
-    let mut button = mcu.sim.build_component("SW2", None).on(mcu.rails);
-    let reset = button.add_driver(reset, Electrical::PLACEHOLDER);
-    mcu.schedule_drive(reset, Drive::Low, Time::from_us(510));
-    mcu.schedule_drive(reset, Drive::HighZ, Time::from_us(520));
+    let mut button = mcu.sim.component_build("SW2", None).on(mcu.rails);
+    let reset = button.driver_add(reset, Electrical::PLACEHOLDER);
+    mcu.driver_schedule(reset, Drive::Low, Time::from_us(510));
+    mcu.driver_schedule(reset, Drive::HighZ, Time::from_us(520));
     assert_eq!(mcu.advance_to(Time::from_us(530)), Ok(Stop::Deadline));
     let changes = |mcu: &Standalone| mcu.nets().history(bus(mcu).scl).len();
     let before = changes(&mcu);

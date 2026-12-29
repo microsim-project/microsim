@@ -9,7 +9,7 @@ use microsim_core::units::Frequency;
 use microsim_loader::Segment;
 
 use super::*;
-use crate::testing::{Bench, HSE_PADS, add_crystal};
+use crate::testing::{Bench, HSE_PADS, crystal_add};
 use crate::{py32f030, py32f040};
 
 const BASE: u32 = 0x4002_1000;
@@ -49,10 +49,10 @@ impl Shorted {
         load(&mut b, &SLEEPS);
         b.set(0x34, 1 << 5 | 0b11);
         let ends = HSE_PADS.map(|pad| b.mcu.pad(pad).unwrap());
-        add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, 24 * MHZ, Some(Time::from_us(500)));
+        crystal_add(&mut b.mcu.sim, ends, b.mcu.rails.gnd, 24 * MHZ, Some(Time::from_us(500)));
         b.set(ECSCR, ecscr);
-        let mut u2 = b.mcu.sim.build_component("U2", None).on(b.mcu.rails);
-        let short = u2.add_driver(ends[0], Electrical::PLACEHOLDER);
+        let mut u2 = b.mcu.sim.component_build("U2", None).on(b.mcu.rails);
+        let short = u2.driver_add(ends[0], Electrical::PLACEHOLDER);
         Shorted { b, short }
     }
 
@@ -75,7 +75,7 @@ impl Shorted {
     /// Clock a timer by bit `enable` of RCC_APBENR2, with a high BKIN on the
     /// `pin` that alternate function `af` gives it, and set MOE and BKE.
     #[track_caller]
-    fn start_break(&mut self, (timer, enable, pad, af): (u32, u32, &str, u32)) {
+    fn break_start(&mut self, (timer, enable, pad, af): (u32, u32, &str, u32)) {
         let pin: u32 = pad[2..].parse().unwrap();
         let port = if pad.starts_with("PA") { 0x5000_0000 } else { 0x5000_0400 };
         let (afr, lane) = (port + 0x20 + pin / 8 * 4, pin % 8 * 4);
@@ -83,8 +83,8 @@ impl Shorted {
         let moder = self.b.mcu.read(port, Size::Word).unwrap();
         self.b.mcu.write(port, Size::Word, moder & !(1 << (2 * pin))).unwrap();
         let (net, rails) = (self.b.mcu.pad(pad).unwrap(), self.b.mcu.rails);
-        let mut u3 = self.b.mcu.sim.build_component("U3", None).on(rails);
-        let bkin = u3.add_driver(net, Electrical::PLACEHOLDER);
+        let mut u3 = self.b.mcu.sim.component_build("U3", None).on(rails);
+        let bkin = u3.driver_add(net, Electrical::PLACEHOLDER);
         self.b.mcu.sim.drive(bkin, Drive::High);
         self.b.or(BASE + 0x40, 1 << enable);
         self.b.mcu.write(timer + 0x44, Size::Word, BKE | MOE).unwrap();
@@ -231,7 +231,7 @@ fn a_failed_hse_is_a_break_of_the_timers() {
                 let sr = s.b.mcu.read(timer + 0x10, Size::Word).unwrap() & BIF;
                 (sr, s.b.mcu.read(timer + 0x44, Size::Word).unwrap() & MOE)
             };
-            s.start_break(*break_of);
+            s.break_start(*break_of);
             assert_eq!(state(&mut s), (0, MOE), "{timer:#x}");
             s.fail();
             s.run(5);
@@ -245,7 +245,7 @@ fn a_failed_hse_is_a_break_of_the_timers() {
 #[test]
 fn the_break_ends_with_cssc() {
     let mut s = f030().on(CSSON);
-    s.start_break((TIM1, 11, "PA6", 2));
+    s.break_start((TIM1, 11, "PA6", 2));
     s.fail();
     s.run(5);
     for (clear, moe) in [(0, 0), (CSSC, MOE)] {
@@ -321,8 +321,8 @@ fn a_bypassed_hse_fails_as_its_clock_stops() {
         load(&mut b, &SLEEPS);
         b.set(0x34, 1 << 5).set(ECSCR, ECSCR_RESET | 0b01 << 2);
         let net = b.mcu.pad("PF0").unwrap();
-        let mut u2 = b.mcu.sim.build_component("U2", None).on(b.mcu.rails);
-        let short = u2.add_driver(net, Electrical::PLACEHOLDER);
+        let mut u2 = b.mcu.sim.component_build("U2", None).on(b.mcu.rails);
+        let short = u2.driver_add(net, Electrical::PLACEHOLDER);
         b.mcu.sim.drive(short, clock(12 * MHZ));
         Shorted { b, short }
     };

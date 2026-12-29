@@ -23,11 +23,11 @@ const LABELS: Labels = Labels {
 /// A bus with pull-ups, an idle controller and a Fast-mode target, and the
 /// bench the controller is in.
 fn bus(sim: &mut Sim) -> (Controller, Target, ComponentId) {
-    let pins = Pins { scl: sim.add_net("SCL"), sda: sim.add_net("SDA") };
-    let (u1, bench) = (sim.add_component("U1", None), sim.add_component("bench", None));
-    let rails = sim.add_rails("VCC", "GND");
-    sim.set_rails(u1, rails);
-    sim.set_rails(bench, rails);
+    let pins = Pins { scl: sim.net_add("SCL"), sda: sim.net_add("SDA") };
+    let (u1, bench) = (sim.component_add("U1", None), sim.component_add("bench", None));
+    let rails = sim.rails_add("VCC", "GND");
+    sim.rails_set(u1, rails);
+    sim.rails_set(bench, rails);
     let target =
         Target::new(&mut sim.build(u1), pins, Timing::FAST_MODE, &LABELS, Electrical::PLACEHOLDER);
     (Controller::on(&mut sim.build(bench), pins), target, bench)
@@ -36,8 +36,8 @@ fn bus(sim: &mut Sim) -> (Controller, Target, ComponentId) {
 /// Run the simulation until both sides are done and return their results.
 fn finish<C: 'static, T: 'static>(sim: &mut Sim, controller: &Task<C>, target: &Task<T>) -> (C, T) {
     assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
-    let controller = sim.take_result(controller).expect("the controller is done");
-    (controller, sim.take_result(target).expect("the target is done"))
+    let controller = sim.result_take(controller).expect("the controller is done");
+    (controller, sim.result_take(target).expect("the target is done"))
 }
 
 /// SDA falling while SCL is high is a START, and SDA rising while SCL is high
@@ -83,7 +83,7 @@ fn a_target_holding_scl_low_stretches_the_controllers_clock() {
     let mut sim = Sim::new();
     let (controller, _target, bench) = bus(&mut sim);
     let mut bench = sim.build(bench);
-    let holder = bench.add_driver(controller.scl_net, Electrical::PLACEHOLDER);
+    let holder = bench.driver_add(controller.scl_net, Electrical::PLACEHOLDER);
     let released = Time::from_us(20);
     bench.spawn(move |cx| async move {
         cx.drive(holder, Drive::Low);
@@ -96,7 +96,7 @@ fn a_target_holding_scl_low_stretches_the_controllers_clock() {
     });
     assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
     // High for two quarters from the release, then low for one.
-    assert_eq!(sim.take_result(&controller), Some(released + QUARTER * 3));
+    assert_eq!(sim.result_take(&controller), Some(released + QUARTER * 3));
 }
 
 /// A byte comes MSB first, and the receiver acknowledges it in the ninth clock.
@@ -183,10 +183,10 @@ fn an_acknowledge_clock_can_be_split_at_its_rising_edge() {
         target.receive().await.unwrap();
         target.acknowledge(true).await.unwrap();
         let given = cx.now();
-        target.end_ninth_clock().await.unwrap();
+        target.ninth_clock_end().await.unwrap();
         target.transmit(0xA5, 0).await.unwrap();
         let taken = (target.acknowledgement().await, cx.now());
-        target.end_ninth_clock().await.unwrap();
+        target.ninth_clock_end().await.unwrap();
         (given, taken)
     });
     let controller = sim.build(bench).spawn(move |cx| async move {

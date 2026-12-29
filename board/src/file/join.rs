@@ -93,7 +93,7 @@ impl Joined {
             joined.board(board).map_err(|error| in_scope(&board.scope, error))?;
         }
         for board in tree.all() {
-            joined.check_pins(board).map_err(|error| in_scope(&board.scope, error))?;
+            joined.pins_check(board).map_err(|error| in_scope(&board.scope, error))?;
         }
         Ok(joined)
     }
@@ -128,7 +128,7 @@ impl Joined {
 
     /// Refuse a pin of the board with the name of a net that it is not on, as
     /// the name would stand for both.
-    fn check_pins(&self, board: &Tree) -> Result<(), Error> {
+    fn pins_check(&self, board: &Tree) -> Result<(), Error> {
         for pin in board.file.pins.keys() {
             let net = self.find(&Point::net(&board.scope, pin));
             if net.is_some() && net != self.find(&Point::own(&board.scope, pin)) {

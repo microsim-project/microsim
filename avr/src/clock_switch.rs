@@ -281,10 +281,10 @@ impl ClockSwitch {
         nets: &Nets,
     ) -> Result<(), PeripheralFault> {
         match addr {
-            RCCTRL => self.write_rcctrl(value),
+            RCCTRL => self.rcctrl_write(value),
             CLKSEL0 => {
                 self.usable()?;
-                self.write_clksel0(value & CLKSEL0_WRITABLE, now, nets)
+                self.clksel0_write(value & CLKSEL0_WRITABLE, now, nets)
             }
             // Section 6.11.2: "Modifying this value by firmware before
             // switching to RC oscillator is prohibited because the RC clock
@@ -304,14 +304,14 @@ impl ClockSwitch {
     }
 
     /// What the last write found wrong with the board.
-    pub fn take_findings(&mut self) -> Vec<Finding<()>> {
+    pub fn findings_take(&mut self) -> Vec<Finding<()>> {
         std::mem::take(&mut self.findings)
     }
 
     /// Section 6.5.2: bits 7 to 1 are reserved, "Do not set these bits".
     /// The section does not say when a new RCFREQ takes effect. The model
     /// changes the frequency at once, as the clock prescaler does.
-    fn write_rcctrl(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn rcctrl_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if value & !RCCTRL_RCFREQ != 0 {
             return Err(PeripheralFault::Undefined { what: "setting a reserved bit of RCCTRL" });
         }
@@ -323,7 +323,7 @@ impl ClockSwitch {
     /// 6.11.1: "The firmware has to check if the clock is correctly started
     /// before selected it". Selecting one that is not running, or stopping
     /// the one selected, is a fault.
-    fn write_clksel0(&mut self, value: u8, now: Time, nets: &Nets) -> Result<(), PeripheralFault> {
+    fn clksel0_write(&mut self, value: u8, now: Time, nets: &Nets) -> Result<(), PeripheralFault> {
         if (value ^ self.clksel0) & CLKSEL0_CLKS != 0 {
             let running = if value & CLKSEL0_CLKS != 0 {
                 self.ext.is_some_and(|ext| ext.from <= now)
@@ -360,7 +360,7 @@ impl ClockSwitch {
 
     /// Hold the RC oscillator running for the PLL, or let it go: it then
     /// runs only if RCE is set. Holding it starts it if it was stopped.
-    pub fn hold_rc(&mut self, held: bool, now: Time) {
+    pub fn rc_hold(&mut self, held: bool, now: Time) {
         self.held = held;
         if held && self.rc.is_none() {
             self.rc = Some(now + start_time(START_CK, self.rc().hz));

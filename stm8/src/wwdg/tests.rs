@@ -8,7 +8,7 @@ use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{in_u1, named};
@@ -44,7 +44,7 @@ fn chip() -> Standalone {
 fn chip_with_options(options: &[(u32, u8)]) -> Standalone {
     let config = Config::new(stm8s103::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(COUNTS).unwrap()).unwrap();
+    mcu.load(&ihex_parse(COUNTS).unwrap()).unwrap();
     for &(addr, value) in options {
         mcu.write(addr, Size::Byte, value.into()).unwrap();
     }
@@ -370,7 +370,7 @@ const WWDG_HALT: [(u32, u8); 2] = [(0x4805, 0x01), (0x4806, 0xFE)];
 fn running(hex: &str, options: &[(u32, u8)]) -> Standalone {
     let config = Config::new(stm8s103::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     for &(addr, value) in options {
         mcu.write(addr, Size::Byte, value.into()).unwrap();
     }

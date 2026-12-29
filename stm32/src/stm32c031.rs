@@ -28,7 +28,7 @@ mod tests {
     use microsim_core::sim::net::Level;
     use microsim_core::units::Frequency;
     use microsim_desc::Limits;
-    use microsim_loader::{EM_ARM, parse_elf};
+    use microsim_loader::{EM_ARM, elf_parse};
 
     use super::*;
 
@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn a_reset_starts_the_firmware_again() {
         let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-        mcu.load(&parse_elf(PA5_ON_ONCE, EM_ARM).unwrap()).unwrap();
+        mcu.load(&elf_parse(PA5_ON_ONCE, EM_ARM).unwrap()).unwrap();
         let pa5 = mcu.pad("PA5").unwrap();
         assert_eq!(mcu.advance_to(Time::from_us(10)), Ok(Stop::Deadline));
         assert_eq!(mcu.nets().level(pa5), Level::High);

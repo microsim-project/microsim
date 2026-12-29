@@ -14,7 +14,7 @@
 //!
 //! Those are cycles of fCPU, the CPU's clock, which is the chip's clock
 //! divided by CLK_CKDIVR's CPUDIV, RM0016 rev 14 section 9.4. The chip
-//! gives the core the divider with [`Cpu::set_divider`], and the core
+//! gives the core the divider with [`Cpu::divider_set`], and the core
 //! counts its time, [`Cpu::now`], in the chip's cycles.
 //!
 //! # Waiting for the bus mid-instruction
@@ -53,7 +53,7 @@
 //! # Interrupts
 //!
 //! The chip gives the core its interrupt requests with
-//! [`Cpu::set_requests`]: which IRQs are pending, and the software priority
+//! [`Cpu::requests_set`]: which IRQs are pending, and the software priority
 //! of each from the ITC_SPRx registers. IRQ n has vector n + 2, and IRQ 0
 //! is TLI. Between two instructions the core takes the pending interrupt
 //! with the highest software priority, if that is higher than the level
@@ -83,7 +83,7 @@
 //! IRET from the interrupt that woke the core goes back to sleep without
 //! popping the context when the AL bit of CFG_GCR is set, and returns
 //! after the WFI or HALT when it is clear, RM0016 rev 14, sections 1.3.3
-//! and 6.4. The chip gives the core AL with [`Cpu::set_al`]. Neither
+//! and 6.4. The chip gives the core AL with [`Cpu::al_set`]. Neither
 //! document says what IRET does with AL set from any other interrupt, so
 //! that is a fault.
 //!
@@ -353,7 +353,7 @@ impl Cpu {
     }
 
     /// Set the registers, all of them defined. For tests and debuggers.
-    pub fn set_registers(&mut self, registers: Registers) {
+    pub fn registers_set(&mut self, registers: Registers) {
         assert!(!self.waiting, "registers set in the middle of a step");
         let Registers { a, x, y, sp, pc, cc } = registers;
         let pc = pc & 0xFF_FFFF;
@@ -362,13 +362,13 @@ impl Cpu {
     }
 
     /// Set the interrupt requests, for the steps from now on.
-    pub fn set_requests(&mut self, requests: Requests) {
+    pub fn requests_set(&mut self, requests: Requests) {
         self.requests = requests;
     }
 
     /// Set the AL bit of CFG_GCR, the activation level, for the steps from
     /// now on. RM0016 rev 14, section 1.3.3.
-    pub fn set_al(&mut self, al: bool) {
+    pub fn al_set(&mut self, al: bool) {
         self.al = al;
     }
 
@@ -412,9 +412,9 @@ impl Cpu {
     }
 
     /// Set I1 and I0 from `bits`, I1 in bit 1.
-    pub(crate) fn set_level(&mut self, bits: u8) {
-        self.set_flag(flag::I1, bits & 0b10 != 0);
-        self.set_flag(flag::I0, bits & 0b01 != 0);
+    pub(crate) fn level_set(&mut self, bits: u8) {
+        self.flag_set(flag::I1, bits & 0b10 != 0);
+        self.flag_set(flag::I0, bits & 0b01 != 0);
     }
 
     /// The I1 and I0 bits of the priority of `irq`: level 3 for TLI.
@@ -429,7 +429,7 @@ impl Cpu {
 
     /// Run each cycle of the core in `divider` cycles of the chip, from the
     /// next step on.
-    pub fn set_divider(&mut self, divider: u64) {
+    pub fn divider_set(&mut self, divider: u64) {
         assert!(!self.waiting, "a change of fCPU in the middle of a step");
         assert!(divider > 0, "fCPU's divider is at least 1");
         self.divider = divider;
@@ -561,7 +561,7 @@ impl Cpu {
 
     /// Read a word at `addr` and the address after it, the most
     /// significant byte first. PM0044 rev 3, section 6.6.
-    pub(crate) fn read_word<B: Bus>(&mut self, bus: &mut B, addr: u32) -> Result<u16, Stop> {
+    pub(crate) fn word_read<B: Bus>(&mut self, bus: &mut B, addr: u32) -> Result<u16, Stop> {
         let high = self.read(bus, addr)?;
         let low = self.read(bus, addr + 1)?;
         Ok(u16::from_be_bytes([high, low]))
@@ -569,7 +569,7 @@ impl Cpu {
 
     /// Write a word to `addr` and the address after it, the most
     /// significant byte first.
-    pub(crate) fn write_word<B: Bus>(
+    pub(crate) fn word_write<B: Bus>(
         &mut self,
         bus: &mut B,
         addr: u32,
@@ -588,7 +588,7 @@ impl Cpu {
     }
 
     /// Fetch a word at the PC, the most significant byte first.
-    pub(crate) fn fetch_word<B: Bus>(&mut self, bus: &mut B) -> Result<u16, Stop> {
+    pub(crate) fn word_fetch<B: Bus>(&mut self, bus: &mut B) -> Result<u16, Stop> {
         let high = self.fetch(bus)?;
         let low = self.fetch(bus)?;
         Ok(u16::from_be_bytes([high, low]))
@@ -597,7 +597,7 @@ impl Cpu {
     /// Fetch a 24-bit address at the PC, the most significant byte first.
     pub(crate) fn fetch_ext<B: Bus>(&mut self, bus: &mut B) -> Result<u32, Stop> {
         let ext = self.fetch(bus)?;
-        let word = self.fetch_word(bus)?;
+        let word = self.word_fetch(bus)?;
         Ok(u32::from(ext) << 16 | u32::from(word))
     }
 
@@ -621,7 +621,7 @@ impl Cpu {
     /// Push a word, the least significant byte first, so that it is in
     /// memory with the most significant byte first. PM0044 rev 3, section
     /// 7.4, PUSHW.
-    pub(crate) fn push_word<B: Bus>(&mut self, bus: &mut B, value: u16) -> Result<(), Stop> {
+    pub(crate) fn word_push<B: Bus>(&mut self, bus: &mut B, value: u16) -> Result<(), Stop> {
         let [high, low] = value.to_be_bytes();
         self.push(bus, low)?;
         self.push(bus, high)
@@ -629,7 +629,7 @@ impl Cpu {
 
     /// Pop a word, the most significant byte first. PM0044 rev 3, section
     /// 7.4, POPW.
-    pub(crate) fn pop_word<B: Bus>(&mut self, bus: &mut B) -> Result<u16, Stop> {
+    pub(crate) fn word_pop<B: Bus>(&mut self, bus: &mut B) -> Result<u16, Stop> {
         let high = self.pop(bus)?;
         let low = self.pop(bus)?;
         Ok(u16::from_be_bytes([high, low]))
@@ -659,7 +659,7 @@ impl Cpu {
     }
 
     /// Set X or Y.
-    pub(crate) fn set_index(&mut self, index: Index, value: u16) {
+    pub(crate) fn index_set(&mut self, index: Index, value: u16) {
         match index {
             Index::X => {
                 self.st.x = value;
@@ -692,7 +692,7 @@ impl Cpu {
     }
 
     /// Set or clear `flag` in CC.
-    pub(crate) fn set_flag(&mut self, flag: u8, on: bool) {
+    pub(crate) fn flag_set(&mut self, flag: u8, on: bool) {
         if on {
             self.st.cc |= flag;
         } else {
@@ -701,7 +701,7 @@ impl Cpu {
     }
 
     /// Set CC as a whole, as POP CC and IRET do.
-    pub(crate) fn set_cc(&mut self, cc: u8) {
+    pub(crate) fn cc_set(&mut self, cc: u8) {
         self.st.cc = cc & CC_BITS;
     }
 }

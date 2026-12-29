@@ -20,7 +20,7 @@ impl Die {
     }
 
     /// Have the chip's sensor measure `celsius` from now on.
-    pub fn set_temperature(&self, sim: &mut Sim, celsius: f64) {
+    pub fn temperature_set(&self, sim: &mut Sim, celsius: f64) {
         self.temperature.set_now(sim, celsius);
     }
 
@@ -40,11 +40,11 @@ mod tests {
     fn a_die_has_the_temperature_that_a_test_sets() {
         let mut sim = Sim::new();
         let die = Die::new(&sim);
-        die.set_temperature(&mut sim, 30.0);
+        die.temperature_set(&mut sim, 30.0);
         let temperature = die.temperature().clone();
         let measure = async move |_| temperature.at(Time::ZERO);
-        let measured = sim.build_component("bench", None).spawn(measure);
+        let measured = sim.component_build("bench", None).spawn(measure);
         sim.run_until(Time::ZERO).expect("no fault");
-        assert_eq!(sim.take_result(&measured), Some(Some(30.0)));
+        assert_eq!(sim.result_take(&measured), Some(Some(30.0)));
     }
 }

@@ -11,7 +11,7 @@ use microsim_loader::Segment;
 use super::*;
 use crate::Param;
 use crate::py32f072::{Config, device};
-use crate::testing::{Bench, RCC_APBENR1, RCC_CFGR, add_crystal};
+use crate::testing::{Bench, RCC_APBENR1, RCC_CFGR, crystal_add};
 
 const CTC: u32 = 0x4000_6C00;
 const RCC_CR: u32 = 0x4002_1000;
@@ -102,8 +102,8 @@ fn sync(b: &mut Bench) -> DriverId {
     write(b, GPIOA, moder & !(0b11 << 16) | 0b10 << 16);
     write(b, GPIOA + 0x24, 4);
     let (rails, net) = (b.mcu.rails, b.mcu.pad("PA8").unwrap());
-    let mut u2 = b.mcu.sim.build_component("U2", None).on(rails);
-    let driver = u2.add_driver(net, Electrical::PLACEHOLDER);
+    let mut u2 = b.mcu.sim.component_build("U2", None).on(rails);
+    let driver = u2.driver_add(net, Electrical::PLACEHOLDER);
     b.mcu.sim.drive(driver, Drive::Low);
     driver
 }
@@ -269,7 +269,7 @@ fn autotrim_brings_the_hsi_to_its_frequency() {
 fn the_lse_can_be_the_reference() {
     let mut b = bench_with(Param::Maximum);
     let ends = ["PC14", "PC15"].map(|pad| b.mcu.pad(pad).unwrap());
-    add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, 32_768, Some(Time::from_ms(1)));
+    crystal_add(&mut b.mcu.sim, ends, b.mcu.rails.gnd, 32_768, Some(Time::from_ms(1)));
     b.or(RCC_APBENR1, PWREN).or(0x4000_7000, 1 << 8);
     b.or(RCC_BDCR, 1);
     start(&mut b, 0b01 << 28 | 1 << 16 | 1464, AUTOTRIM);

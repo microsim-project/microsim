@@ -143,7 +143,7 @@ impl Regs {
     }
 
     /// Start as a target, or stop.
-    pub(super) fn switch_target(&mut self, cx: &mut BusCx) {
+    pub(super) fn target_switch(&mut self, cx: &mut BusCx) {
         let sck = cx.nets.level(self.pins.sck_in);
         self.target = Target { seen: cx.time(), sck, ..Target::IDLE };
         cx.drive(self.pins.miso, Drive::HighZ);
@@ -223,7 +223,7 @@ impl Regs {
         if self.stopping && !self.target.in_frame() {
             self.switch(false, cx);
         } else {
-            self.drive_miso(cx);
+            self.miso_drive(cx);
         }
         Ok(())
     }
@@ -270,7 +270,7 @@ impl Regs {
     }
 
     /// Drive MISO as the selection and the direction say.
-    fn drive_miso(&mut self, cx: &mut BusCx) {
+    fn miso_drive(&mut self, cx: &mut BusCx) {
         let target = &self.target;
         let drive = if !target.selected || !self.sends() {
             Drive::HighZ
@@ -324,14 +324,14 @@ impl Regs {
         }
         let leading = high != (self.cr1 & CPOL != 0);
         if self.target.edges == 0 {
-            self.start_frame(time, leading, cx)?;
+            self.frame_start(time, leading, cx)?;
         }
         self.target.last_edge = Some(time);
         self.target.edges += 1;
         let (bits, cpha) = (self.bits(), self.cr1 & CPHA != 0);
         let index = (self.target.edges - 1) / 2;
         if leading && index == bits - 1 {
-            self.check_speed(time, cx);
+            self.speed_check(time, cx);
         }
         if leading != cpha {
             self.capture(index, time, cx);
@@ -348,7 +348,7 @@ impl Regs {
     }
 
     /// The first edge of a frame.
-    fn start_frame(
+    fn frame_start(
         &mut self,
         time: Time,
         leading: bool,
@@ -412,14 +412,14 @@ impl Regs {
     /// fast as tables 62 and 72 allow at the fastest PCLK.
     ///
     /// On the STM32F3 the frequency is checked against DocID026415 rev 5 table
-    /// 74 too (see [`Regs::check_sck`]).
-    pub(super) fn check_speed(&self, time: Time, cx: &mut BusCx) {
+    /// 74 too (see [`Regs::sck_check`]).
+    pub(super) fn speed_check(&self, time: Time, cx: &mut BusCx) {
         let taken = cycles(self.target.first_edge, time, cx);
         let periods = u64::from(self.bits() - 1);
         if taken < periods * 2 * self.pclk {
             cx.report(Finding::clock_frequency(self.pins.sck_in, time, BY));
         } else if let Some(hz) = (cx.shared::<Shared>().clocks.hclk() * periods).checked_div(taken)
-            && let Err(fault) = self.check_sck(hz, BY, cx)
+            && let Err(fault) = self.sck_check(hz, BY, cx)
         {
             cx.fault(fault);
         }

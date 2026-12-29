@@ -389,12 +389,12 @@ impl Cpu {
     fn sample<B: Bus>(&mut self, bus: &mut B) {
         if let Some(i) = self.st.poll.take() {
             let inputs = bus.inputs(self.now - 1);
-            self.sample_nmi(inputs);
+            self.nmi_sample(inputs);
             self.st.irq = inputs.irq && !i;
         }
         if self.st.mode == Mode::Wait && !self.st.nmi && !self.st.irq {
             let inputs = bus.inputs(self.now);
-            self.sample_nmi(inputs);
+            self.nmi_sample(inputs);
             // With I set, IRQB ends WAI without the interrupt: the core
             // goes on with the next instruction.
             // TODO: the datasheet of 2022-04-08 does not say what WAI does
@@ -430,7 +430,7 @@ impl Cpu {
     /// Take a falling edge of NMIB.
     // TODO: an NMIB pulse that starts and ends between two samples is
     // missed. The chip latches the edge whenever it comes.
-    fn sample_nmi(&mut self, inputs: Inputs) {
+    fn nmi_sample(&mut self, inputs: Inputs) {
         if inputs.nmi && !self.st.nmi_level {
             self.st.nmi = true;
         }
@@ -454,7 +454,7 @@ impl Cpu {
             self.discard(bus, 0x100 | u16::from(self.st.s))?;
             self.st.s = self.st.s.wrapping_sub(1);
         }
-        self.st.pc = self.read_word(bus, RESET_VECTOR)?;
+        self.st.pc = self.word_read(bus, RESET_VECTOR)?;
         // Only D and I are set by the reset: D to 0, I to 1. Section 3.11.
         self.st.p = (self.st.p & !flag::D) | flag::I;
         self.st.known = 0;
@@ -492,7 +492,7 @@ impl Cpu {
         let p = self.pushed_p(brk);
         self.push(bus, p)?;
         self.st.p = (self.st.p | flag::I) & !flag::D;
-        self.st.pc = self.read_word(bus, vector)?;
+        self.st.pc = self.word_read(bus, vector)?;
         Ok(())
     }
 
@@ -555,7 +555,7 @@ impl Cpu {
     }
 
     /// Read a little-endian word at `addr` and the address after it.
-    pub(crate) fn read_word<B: Bus>(&mut self, bus: &mut B, addr: u16) -> Result<u16, Stop> {
+    pub(crate) fn word_read<B: Bus>(&mut self, bus: &mut B, addr: u16) -> Result<u16, Stop> {
         let low = self.read(bus, addr)?;
         let high = self.read(bus, addr.wrapping_add(1))?;
         Ok(u16::from_le_bytes([low, high]))
@@ -654,7 +654,7 @@ impl Cpu {
         Ok(self.has(bit))
     }
 
-    pub(crate) fn set_flag(&mut self, bit: u8, on: bool) {
+    pub(crate) fn flag_set(&mut self, bit: u8, on: bool) {
         if on {
             self.st.p |= bit;
         } else {
@@ -665,8 +665,8 @@ impl Cpu {
 
     /// Set N and Z from `value`.
     pub(crate) fn set_nz(&mut self, value: u8) {
-        self.set_flag(flag::N, value & 0x80 != 0);
-        self.set_flag(flag::Z, value == 0);
+        self.flag_set(flag::N, value & 0x80 != 0);
+        self.flag_set(flag::Z, value == 0);
     }
 
     /// Set P from a byte pulled from the stack: every flag is defined

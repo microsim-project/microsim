@@ -2,10 +2,13 @@
 
 What changes for users of `microsim-stm32`.
 
-## 0.2.1 (unreleased)
+## 0.3.0 (unreleased)
 
+- Breaking: the noun comes first in the names of functions.
+- Breaking: uses `microsim-arm` 0.3.0, `microsim-core` 0.3.0, `microsim-desc`
+  0.3.0 and `microsim-loader` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.
-- Has what `microsim-py32` 0.2.1 needs.
+- Has what `microsim-py32` 0.3.0 needs.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

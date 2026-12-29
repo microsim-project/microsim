@@ -281,7 +281,7 @@ impl Endpoint {
     }
 
     /// Have the next data packet of either direction be DATA0.
-    fn clear_toggles(&mut self) {
+    fn toggles_clear(&mut self) {
         self.in_toggle = false;
         self.out_toggle = false;
         self.received_toggles = [false; 2];
@@ -376,7 +376,7 @@ impl Endpoints {
             if n != 0 {
                 self.endpoints[n].uecon &= !UECONX_EPEN;
             }
-            self.endpoints[n].clear_toggles();
+            self.endpoints[n].toggles_clear();
             self.settle(n, cycle);
         }
     }
@@ -610,15 +610,15 @@ impl Endpoints {
             }
             UECONX => {
                 reserved(UECONX_BITS, "setting a reserved bit of UECONX")?;
-                self.write_uecon(n, value, cycle);
+                self.uecon_write(n, value, cycle);
             }
             UECFG0X => {
                 reserved(UECFG0X_EPTYPE | UECFG0X_EPDIR, "setting a reserved bit of UECFG0X")?;
-                self.write_uecfg0(n, value)?;
+                self.uecfg0_write(n, value)?;
             }
             UECFG1X => {
                 reserved(UECFG1X_BITS, "setting a reserved bit of UECFG1X")?;
-                self.write_uecfg1(n, value, cycle)?;
+                self.uecfg1_write(n, value, cycle)?;
             }
             // OVERFI and UNDERFI, which is of isochronous endpoints, can only
             // be cleared by software. The other bits are read-only.
@@ -631,10 +631,10 @@ impl Endpoints {
                 self.endpoints[n].ueien = value;
             }
             UEINTX if self.endpoints[n].is_control() => {
-                self.endpoints[n].write_control_ueint(value, cycle);
+                self.endpoints[n].control_ueint_write(value, cycle);
             }
-            UEINTX => self.write_ueint(n, value, cycle)?,
-            UEDATX => self.write_uedat(n, value)?,
+            UEINTX => self.ueint_write(n, value, cycle)?,
+            UEDATX => self.uedat_write(n, value)?,
             // Section 22.18.2: UESTA1X, the byte count and UEINT are
             // read-only.
             UESTA1X | UEBCLX | UEBCHX | UEINT => {}
@@ -650,7 +650,7 @@ impl Endpoints {
     /// RSTDT, which resets the data toggle. Section 22.6: clearing EPEN "acts
     /// as an endpoint reset" that keeps the endpoint's configuration and
     /// memory, and "It resets the data toggle field".
-    fn write_uecon(&mut self, n: usize, value: u8, cycle: u64) {
+    fn uecon_write(&mut self, n: usize, value: u8, cycle: u64) {
         let endpoint = &mut self.endpoints[n];
         let stallrq = if value & UECONX_STALLRQC != 0 {
             0
@@ -659,7 +659,7 @@ impl Endpoints {
         };
         endpoint.uecon = stallrq | value & UECONX_EPEN;
         if value & UECONX_RSTDT != 0 || value & UECONX_EPEN == 0 {
-            endpoint.clear_toggles();
+            endpoint.toggles_clear();
         }
         self.settle(n, cycle);
     }
@@ -671,7 +671,7 @@ impl Endpoints {
     /// for a control endpoint: setting it on one faults. So does changing
     /// the type or direction of an endpoint whose memory is allocated, which
     /// the activation flow of section 22.6 does not do.
-    fn write_uecfg0(&mut self, n: usize, value: u8) -> Result<(), PeripheralFault> {
+    fn uecfg0_write(&mut self, n: usize, value: u8) -> Result<(), PeripheralFault> {
         let endpoint = &mut self.endpoints[n];
         if value & UECFG0X_EPTYPE == EPTYPE_ISOCHRONOUS {
             return Err(PeripheralFault::Unmodelled {
@@ -701,7 +701,7 @@ impl Endpoints {
     /// EPEN before ALLOC: setting ALLOC with EPEN clear faults. So does
     /// changing the size or banks while ALLOC is set, which the flow does not
     /// do either.
-    fn write_uecfg1(&mut self, n: usize, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
+    fn uecfg1_write(&mut self, n: usize, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         if (value & UECFG1X_EPSIZE) >> 4 >= self.dpram.sizes {
             return Err(PeripheralFault::Undefined {
                 what: "a reserved USB endpoint size (UECFG1X EPSIZE)",
@@ -785,7 +785,7 @@ impl Endpoints {
     /// Clearing FIFOCON of an OUT endpoint frees the bank. Section 22.13.1:
     /// "RXOUTI shall always be cleared before clearing FIFOCON", which the
     /// model treats the same way.
-    fn write_ueint(&mut self, n: usize, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
+    fn ueint_write(&mut self, n: usize, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         let endpoint = &mut self.endpoints[n];
         let flags = endpoint.flags & (value | UEINTX_FIFOCON);
         let release = endpoint.flags & UEINTX_FIFOCON != 0 && value & UEINTX_FIFOCON == 0;
@@ -833,7 +833,7 @@ impl Endpoints {
     }
 
     /// Write `value` to UEDATX of endpoint `n`, into the bank the CPU has.
-    fn write_uedat(&mut self, n: usize, value: u8) -> Result<(), PeripheralFault> {
+    fn uedat_write(&mut self, n: usize, value: u8) -> Result<(), PeripheralFault> {
         if !self.active(n) {
             return Err(PeripheralFault::Undefined { what: INACTIVE });
         }
@@ -880,7 +880,7 @@ impl Endpoint {
     /// and to clear the endpoint bank", and TXINI "to send the packet". Section
     /// 22.12.2: once the host has begun the status stage of a read, "clearing
     /// TXINI has no effects", so nothing is sent.
-    fn write_control_ueint(&mut self, value: u8, cycle: u64) {
+    fn control_ueint_write(&mut self, value: u8, cycle: u64) {
         let cleared = self.flags & !value;
         self.flags &= value;
         if cleared & (UEINTX_RXSTPI | UEINTX_RXOUTI) != 0 {

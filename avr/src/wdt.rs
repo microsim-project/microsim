@@ -371,7 +371,7 @@ impl Regs {
         self.wdce_until.is_some_and(|until| cycle <= until)
     }
 
-    fn read_wdtcsr(&self, cycle: u64) -> u8 {
+    fn wdtcsr_read(&self, cycle: u64) -> u8 {
         let bit = |set: bool, bit: u8| if set { bit } else { 0 };
         bit(self.wdif, WDIF)
             | bit(self.wdie, WDIE)
@@ -381,7 +381,7 @@ impl Regs {
             | self.wdp & WDP2_0
     }
 
-    fn write_wdtcsr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn wdtcsr_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let wdp = value & WDP2_0 | if value & WDP3 != 0 { 0b1000 } else { 0 };
         if self.change_enabled(cx.cycle) {
             if wdp > LAST_WDP {
@@ -404,7 +404,7 @@ impl Regs {
         Ok(())
     }
 
-    fn read_wdtckd(&self) -> u8 {
+    fn wdtckd_read(&self) -> u8 {
         let bit = |set: bool, bit: u8| if set { bit } else { 0 };
         bit(self.wdewifcm, WDEWIFCM)
             | bit(self.warned_at.is_some(), WDEWIF)
@@ -414,7 +414,7 @@ impl Regs {
 
     /// The divider changes only while WDCE is set, and the other bits with
     /// any write.
-    fn write_wdtckd(&mut self, value: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn wdtckd_write(&mut self, value: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
         if self.change_enabled(cx.cycle) {
             if value & WCLKD2 != 0 {
                 return Err(PeripheralFault::Unmodelled {
@@ -440,8 +440,8 @@ impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Ok(match self.layout.model(addr as u16) {
-            WDTCSR => self.read_wdtcsr(cx.cycle),
-            WDTCKD => self.read_wdtckd(),
+            WDTCSR => self.wdtcsr_read(cx.cycle),
+            WDTCKD => self.wdtckd_read(),
             _ => unreachable!("the watchdog has no register at {addr:#x}"),
         }
         .into())
@@ -456,8 +456,8 @@ impl MemoryMapped for Regs {
     ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         match self.layout.model(addr as u16) {
-            WDTCSR => self.write_wdtcsr(value as u8, cx),
-            WDTCKD => self.write_wdtckd(value as u8, cx),
+            WDTCSR => self.wdtcsr_write(value as u8, cx),
+            WDTCKD => self.wdtckd_write(value as u8, cx),
             _ => unreachable!("the watchdog has no register at {addr:#x}"),
         }
     }

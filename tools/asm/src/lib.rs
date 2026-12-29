@@ -336,7 +336,7 @@ const W65C02_VECTORS: u16 = 0xFFFA;
 /// Takes the assembly as a string, after an optional `base = "..."` that
 /// says where the program starts, `0x8000` by default. Gives Intel HEX as
 /// `&'static str`, a record for each 16 bytes, which
-/// `microsim_loader::parse_ihex` reads.
+/// `microsim_loader::ihex_parse` reads.
 ///
 /// The assembly is in ca65's syntax, with `--cpu 65C02`, which takes every
 /// instruction of the W65C02S, WAI, STP and the bit instructions included.
@@ -396,7 +396,7 @@ const STM8_BASE: u32 = 0x8000;
 ///
 /// Takes the assembly as a string, after an optional `base = "..."` that
 /// says where the program starts, `0x8000` by default, the start of flash.
-/// Gives Intel HEX as `&'static str`, which `microsim_loader::parse_ihex`
+/// Gives Intel HEX as `&'static str`, which `microsim_loader::ihex_parse`
 /// reads.
 ///
 /// The assembly is in sdas's syntax and goes in the area `CODE`, which is

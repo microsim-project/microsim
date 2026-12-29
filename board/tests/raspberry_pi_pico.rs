@@ -155,7 +155,7 @@ fn gpio24_of_the_pico_is_high_while_vbus_is_present() {
     let (mut sim, board) = pico(vbus_to_led());
     let led = board.net("U1.GPIO25").unwrap();
     for (volts, level) in [(5.0, Level::High), (0.0, Level::Low), (5.0, Level::High)] {
-        sim.set_source(board.supply("VBUS").unwrap(), volts);
+        sim.source_set(board.supply("VBUS").unwrap(), volts);
         let end = sim.now() + Time::from_ms(1);
         sim.run_until(end).unwrap_or_else(|fault| panic!("{fault}"));
         assert_eq!(sim.nets().level(led), level, "at {volts} V");
@@ -213,10 +213,10 @@ fn the_pico_blinks_with_firmware_in_its_flash() {
 fn the_pico_does_not_run_its_flash_with_tp6_low() {
     let (mut sim, board) = pico(boot_rom());
     let [tp6, gnd, vcc] = ["TP6", "GND", "3V3"].map(|pin| board.net(pin).unwrap());
-    let button = sim.add_component("SW1", None);
-    sim.set_rails(button, Rails { vcc, gnd });
+    let button = sim.component_add("SW1", None);
+    sim.rails_set(button, Rails { vcc, gnd });
     let mut button = sim.build(button);
-    let driver = button.add_driver(tp6, Electrical::PLACEHOLDER);
+    let driver = button.driver_add(tp6, Electrical::PLACEHOLDER);
     button.push_pull(driver, "pressed");
     button.drive(driver, Drive::Low);
     // The ROM goes on to its USB boot, which is not modelled.

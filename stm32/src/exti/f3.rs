@@ -435,7 +435,7 @@ impl Regs {
     /// far as the masks allow.
     fn trigger(&mut self, line: usize, cycle: u64, cx: &mut BusCx) {
         if self.emr >> line & 1 != 0 {
-            cx.send_event();
+            cx.event_send();
         }
         if (self.imr & !self.pr) >> line & 1 != 0 {
             self.raised_at[line] = cycle;
@@ -454,7 +454,7 @@ impl Regs {
 
     /// Check that the active lines are on pins that exist, and report the
     /// newly active lines whose pin is unclear now.
-    fn check_lines(&self, was_active: u64, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn lines_check(&self, was_active: u64, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared::<Shared>();
         let mut findings = Vec::new();
         for line in each(self.active() as u32) {
@@ -500,7 +500,7 @@ impl Regs {
         Ok((bits >> shift(offset)) as u32)
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -530,12 +530,12 @@ impl Regs {
             }
             reg::RTSR1 | reg::RTSR2 => {
                 reserved(self.lines, 2)?;
-                traits.check_edges(word)?;
+                traits.edges_check(word)?;
                 self.rtsr = merge(self.rtsr);
             }
             reg::FTSR1 | reg::FTSR2 => {
                 reserved(self.lines, 3)?;
-                traits.check_edges(word)?;
+                traits.edges_check(word)?;
                 self.ftsr = merge(self.ftsr);
             }
             reg::SWIER1 | reg::SWIER2 => {
@@ -548,7 +548,7 @@ impl Regs {
                 self.swier &= !word;
             }
         }
-        if let Err(fault) = self.check_lines(was_active, cx) {
+        if let Err(fault) = self.lines_check(was_active, cx) {
             (self.imr, self.emr, self.rtsr, self.ftsr) = old;
             return Err(fault);
         }
@@ -610,7 +610,7 @@ fn each64(lines: u64) -> impl Iterator<Item = usize> {
 impl Traits {
     /// Refuse to select an edge of the lines whose sources have no model, among
     /// the `lines` to select.
-    fn check_edges(&self, lines: u64) -> Result<(), PeripheralFault> {
+    fn edges_check(&self, lines: u64) -> Result<(), PeripheralFault> {
         match self.without_model.iter().find(|source| lines & source.lines != 0) {
             Some(source) => refused(source.edge),
             None => Ok(()),
@@ -640,7 +640,7 @@ impl MemoryMapped for Regs {
         if size != Size::Word && self.lines_of(offset & !3).is_some() {
             return refused("an access to EXTI narrower than a word");
         }
-        self.write_register(offset, value, cx)?;
+        self.register_write(offset, value, cx)?;
         // A line that this enables sees its pin from now on.
         self.catch_up(cx);
         Ok(())

@@ -775,7 +775,7 @@ impl Regs {
             | bit(self.pe, PE)
     }
 
-    fn write_sr(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn sr_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if self.rxne && value & RXNE == 0 {
             if self.kind == Kind::Uart1 {
                 return Err(PeripheralFault::Undefined {
@@ -790,7 +790,7 @@ impl Regs {
         Ok(())
     }
 
-    fn read_dr(&mut self) -> Result<u8, PeripheralFault> {
+    fn dr_read(&mut self) -> Result<u8, PeripheralFault> {
         let what = self.kind.pick([
             "UART1_DR read before UART1 received a byte",
             "UART2_DR read before UART2 received a byte",
@@ -807,7 +807,7 @@ impl Regs {
         Ok(value)
     }
 
-    fn write_dr(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn dr_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if !self.transmitter_on() {
             return Err(PeripheralFault::Unmodelled {
                 what: "writing DR while the transmitter is disabled",
@@ -830,7 +830,7 @@ impl Regs {
     /// Check that the baud counters can run, when the transmitter or the
     /// receiver starts. Section 22.7.3. UART_DIV is at least 16, as section
     /// 22.3.4 requires, with any BRR1 but 0.
-    fn check_baud_rate(&self) -> Result<(), PeripheralFault> {
+    fn baud_rate_check(&self) -> Result<(), PeripheralFault> {
         if self.brr1 == 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "the UART's clock disabled by BRR1 = 0",
@@ -851,12 +851,12 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr2(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr2_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         refuse(value, CR2_UNMODELLED)?;
         let (was_sending, was_receiving) = (self.transmitter_on(), self.receiver_on());
         let (sending, receiving) = (value & TEN != 0, value & REN != 0);
         if (sending || receiving) && !(was_sending || was_receiving) {
-            self.check_baud_rate()?;
+            self.baud_rate_check()?;
             if self.cr1 & M != 0 && self.stop_bits() == 2 {
                 return Err(PeripheralFault::Undefined {
                     what: "9-bit words with two stop bits, which RM0016 rev 14 section 22.7.5 \
@@ -895,7 +895,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         refuse(value, CR1_UNMODELLED)?;
         if (value & R8 != 0) != self.r8 {
             return Err(PeripheralFault::Undefined {
@@ -918,7 +918,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u8,
@@ -928,8 +928,8 @@ impl Regs {
             return Err(PeripheralFault::BadDataAddress { addr: self.base + offset });
         };
         match register {
-            Register::Sr => self.write_sr(value)?,
-            Register::Dr => self.write_dr(value)?,
+            Register::Sr => self.sr_write(value)?,
+            Register::Dr => self.dr_write(value)?,
             Register::Brr1 => {
                 let what = "changing the baud rate while the UART is enabled";
                 self.while_disabled(self.brr1, value, what)?;
@@ -946,8 +946,8 @@ impl Regs {
                 self.brr2 = value;
                 self.brr2_after_brr1 = true;
             }
-            Register::Cr1 => self.write_cr1(value)?,
-            Register::Cr2 => self.write_cr2(value, cx)?,
+            Register::Cr1 => self.cr1_write(value)?,
+            Register::Cr2 => self.cr2_write(value, cx)?,
             Register::Cr3 => {
                 let unmodelled = match self.kind {
                     Kind::Uart1 | Kind::Uart2 => CR3_UNMODELLED,
@@ -987,7 +987,7 @@ impl Regs {
     }
 
     /// Check an access, which has to be a byte, with the gate open.
-    fn check_access(&self, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn access_check(&self, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
         if size != Size::Byte {
             return Err(PeripheralFault::Unmodelled { what: "an access wider than a byte" });
         }
@@ -999,13 +999,13 @@ impl Regs {
         Ok(())
     }
 
-    fn read_register(
+    fn register_read(
         &mut self,
         addr: u32,
         size: Size,
         cx: &mut BusCx,
     ) -> Result<u8, PeripheralFault> {
-        self.check_access(size, cx)?;
+        self.access_check(size, cx)?;
         let Some(register) = Register::at(self.kind, addr - self.base) else {
             return Err(PeripheralFault::BadDataAddress { addr });
         };
@@ -1015,7 +1015,7 @@ impl Regs {
                 self.seen = sr & (TC | IDLE | OR | NF | FE | PE);
                 sr
             }
-            Register::Dr => self.read_dr()?,
+            Register::Dr => self.dr_read()?,
             Register::Brr1 => self.brr1,
             Register::Brr2 => self.brr2,
             Register::Cr1 => self.cr1 | if self.r8 { R8 } else { 0 },
@@ -1033,7 +1033,7 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.read_register(addr, size, cx).map(u32::from)
+        self.register_read(addr, size, cx).map(u32::from)
     }
 
     /// A write that sets up what is not modelled faults, and changes
@@ -1045,8 +1045,8 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.check_access(size, cx)
-            .and_then(|()| self.write_register(addr - self.base, value as u8, cx))
+        self.access_check(size, cx)
+            .and_then(|()| self.register_write(addr - self.base, value as u8, cx))
     }
 }
 

@@ -40,7 +40,7 @@ fn a_break_holds_a_bidirectional_input_low() {
     for (bdtr, expected) in [(ON, Level::Low), (MOE | BKE, Level::High)] {
         let mut b = bidirectional(bdtr);
         assert_eq!(bkin(&b), Level::High);
-        b.drive_break(Drive::Low, 100).drive_break(Drive::HighZ, 110).at(120);
+        b.break_drive(Drive::Low, 100).break_drive(Drive::HighZ, 110).at(120);
         assert_eq!(bkin(&b), expected, "BDTR {bdtr:#x}");
         assert_eq!((b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF), (0, BIF));
     }
@@ -66,18 +66,18 @@ fn a_software_break_reaches_the_pin_with_bke_alone() {
 #[test]
 fn bkdsrm_releases_the_pin_and_clears_once_the_break_is_over() {
     let mut b = bidirectional(ON);
-    b.drive_break(Drive::Low, 100).at(110);
+    b.break_drive(Drive::Low, 100).at(110);
     b.set(reg::BDTR, ON).at(115);
     assert_eq!(b.read(reg::BDTR) & MOE, 0, "MOE cannot be set during the break");
     b.set(reg::BDTR, BKE | BKBID | BKDSRM).at(130);
     assert_eq!((bkin(&b), b.read(reg::BDTR) & BKDSRM), (Level::Low, BKDSRM), "still held outside");
-    b.drive_break(Drive::HighZ, 140).at(139);
+    b.break_drive(Drive::HighZ, 140).at(139);
     assert_eq!(b.read(reg::BDTR) & BKDSRM, BKDSRM);
     b.at(140);
     assert_eq!((bkin(&b), b.read(reg::BDTR)), (Level::High, BKE | BKBID));
     b.set(reg::SR, 0).set(reg::BDTR, ON).at(150);
     assert_eq!((b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF), (MOE, 0));
-    b.drive_break(Drive::Low, 160).drive_break(Drive::HighZ, 170).at(180);
+    b.break_drive(Drive::Low, 160).break_drive(Drive::HighZ, 170).at(180);
     assert_eq!(bkin(&b), Level::Low, "armed again");
 }
 
@@ -86,7 +86,7 @@ fn bkdsrm_releases_the_pin_and_clears_once_the_break_is_over() {
 #[test]
 fn bkdsrm_acts_after_an_apb_clock_cycle() {
     let mut b = bidirectional(ON);
-    b.drive_break(Drive::Low, 100).drive_break(Drive::HighZ, 110).at(120);
+    b.break_drive(Drive::Low, 100).break_drive(Drive::HighZ, 110).at(120);
     b.set(reg::BDTR, BKE | BKBID | BKDSRM);
     assert_eq!(bkin(b.at(121)), Level::Low);
     assert_eq!(bkin(b.at(122)), Level::High);
@@ -97,7 +97,7 @@ fn bkdsrm_acts_after_an_apb_clock_cycle() {
 #[test]
 fn bkdsrm_does_not_disarm_while_moe_is_set() {
     let mut b = bidirectional(ON);
-    b.set(reg::BDTR, ON | BKDSRM).drive_break(Drive::Low, 100).drive_break(Drive::HighZ, 110);
+    b.set(reg::BDTR, ON | BKDSRM).break_drive(Drive::Low, 100).break_drive(Drive::HighZ, 110);
     b.at(120);
     assert_eq!((bkin(&b), b.read(reg::BDTR)), (Level::Low, BKE | BKBID));
 }
@@ -157,13 +157,13 @@ fn g071(length: u64) -> Standalone {
     let moder = mcu.read(GPIOB, Size::Word).unwrap();
     write(&mut mcu, GPIOB, moder & !(0b11 << 10) | 0b10 << 10);
     write(&mut mcu, 0x4001_4400 + reg::BDTR, ON);
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let pin = mcu.pad("PB5").unwrap();
-    let driver = mcu.nets_mut().add_driver(pin, bench, Electrical::PLACEHOLDER);
+    let driver = mcu.nets_mut().driver_add(pin, bench, Electrical::PLACEHOLDER);
     for (drive, cycle) in [(Drive::Low, 100), (Drive::HighZ, 100 + length)] {
         let time = mcu.time_of_cycle(cycle);
-        mcu.schedule_drive(driver, drive, time);
+        mcu.driver_schedule(driver, drive, time);
     }
     mcu
 }

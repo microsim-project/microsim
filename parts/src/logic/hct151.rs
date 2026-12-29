@@ -141,7 +141,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let d = pins.d.map(|net| In::new(sim, net));
     let y = Out::delayed(sim, pins.y, Time::ZERO, &through).push_pull(sim, "Y");
     let w = Out::delayed(sim, pins.w, Time::ZERO, &through).push_pull(sim, "W");
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let (mut y, mut w) = (y.clone(), w.clone());
         async move {
             // A return of the power counts as a change of every input.

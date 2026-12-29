@@ -4,7 +4,7 @@
 use microsim_core::chip::Standalone;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 use microsim_wdc::{Config, Processor, sbc};
 
 /// The board's clock in this test: 1 MHz, a cycle of 1 µs.
@@ -17,7 +17,7 @@ const PERIOD: u64 = 50_000;
 fn blink() -> Standalone<Processor> {
     let mut mcu = Standalone::new(Config::new(sbc::sbc().unwrap(), HZ)).unwrap();
     let hex = include_str!("firmware/blink.hex");
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu
 }
 

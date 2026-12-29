@@ -456,7 +456,7 @@ impl Regs {
 
     /// Tell the ports which pins the ADC takes, and refuse to take one that
     /// a port drives, pulls up or has an interrupt on. Section 24.5.1.
-    fn take_pins(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn pins_take(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let sampled = if self.cr1 & ADON != 0 { self.selected(cx) } else { None };
         if sampled.is_some_and(|net| cx.shared::<Shared>().ports_use.contains(&net)) {
             return unmodelled(
@@ -478,7 +478,7 @@ impl Regs {
 
     // ---- registers ----
 
-    fn write_csr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn csr_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let flags = match self.kind {
             Kind::Adc1 => EOC | AWD | EOCIE | AWDIE | CH,
             Kind::Adc2 => EOC | EOCIE | CH,
@@ -497,7 +497,7 @@ impl Regs {
         // AWD is never set, as is AWD.
         self.csr = value & (EOCIE | AWDIE | CH);
         if channel {
-            self.take_pins(cx)?;
+            self.pins_take(cx)?;
             // Section 24.5.3: the conversion starts again.
             if self.conversion.take().is_some() {
                 self.start(cx.cycle, cx)?;
@@ -506,7 +506,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(SPSEL | CONT | ADON) != 0 {
             return unmodelled("setting a reserved bit of ADC_CR1");
         }
@@ -521,7 +521,7 @@ impl Regs {
         match (on, value & ADON != 0) {
             (false, true) => {
                 self.powered = Some(cx.time());
-                self.take_pins(cx)?;
+                self.pins_take(cx)?;
             }
             (true, false) => self.power_down(cx)?,
             // Section 24.11.4: ADON again, and nothing else, starts a
@@ -543,10 +543,10 @@ impl Regs {
         self.powered = None;
         self.conversion = None;
         self.gate.hold(cx, Hold::Idle);
-        self.take_pins(cx)
+        self.pins_take(cx)
     }
 
-    fn write_cr2(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn cr2_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if value & !(EXTTRIG | EXTSEL | ALIGN | SCAN) != 0 {
             return unmodelled("setting a reserved bit of ADC_CR2");
         }
@@ -560,7 +560,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr3(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn cr3_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if value & !(DBUF | OVR) != 0 {
             return unmodelled("setting a reserved bit of ADC_CR3");
         }
@@ -572,7 +572,7 @@ impl Regs {
     }
 
     /// A byte of ADC_DR, its high one if `high`. Section 24.8 and 24.9.
-    fn read_dr(&mut self, high: bool, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
+    fn dr_read(&mut self, high: bool, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
         let right = self.cr2 & ALIGN != 0;
         let Some(result) = self.dr else {
             cx.report(Finding::undefined_register(cx.time(), "ADC_DR before a conversion"));
@@ -625,8 +625,8 @@ impl MemoryMapped for Regs {
             CR1 => self.cr1,
             CR2 => self.cr2,
             CR3 => 0,
-            DRH => self.read_dr(true, cx)?,
-            DRL => self.read_dr(false, cx)?,
+            DRH => self.dr_read(true, cx)?,
+            DRL => self.dr_read(false, cx)?,
             TDRH => (self.tdr >> 8) as u8,
             _ => self.tdr as u8,
         };
@@ -645,19 +645,19 @@ impl MemoryMapped for Regs {
         self.sync(cx)?;
         let value = value as u8;
         match offset {
-            CSR => self.write_csr(value, cx),
-            CR1 => self.write_cr1(value, cx),
-            CR2 => self.write_cr2(value),
-            CR3 => self.write_cr3(value),
+            CSR => self.csr_write(value, cx),
+            CR1 => self.cr1_write(value, cx),
+            CR2 => self.cr2_write(value),
+            CR3 => self.cr3_write(value),
             // Read-only. Sections 24.11.7 and 24.11.8.
             DRH | DRL => Ok(()),
             TDRH => {
                 self.tdr = self.tdr & 0x00FF | u16::from(value) << 8;
-                self.take_pins(cx)
+                self.pins_take(cx)
             }
             _ => {
                 self.tdr = self.tdr & 0xFF00 | u16::from(value);
-                self.take_pins(cx)
+                self.pins_take(cx)
             }
         }
     }

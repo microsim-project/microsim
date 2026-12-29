@@ -18,7 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use microsim_core::ComponentFault;
-use microsim_loader::{EM_RISCV, parse_elf};
+use microsim_loader::{EM_RISCV, elf_parse};
 use microsim_riscv::{Answer, Bus, Config, Cpu, Cycles, Exclusive, Progress, Size};
 
 /// RAM, where the programs are linked and run. `link.ld` and `sail.json`
@@ -196,7 +196,7 @@ impl Bus for Bench {
 /// ended if not with a pass, with what it printed.
 fn run(elf: &[u8]) -> (Result<(), String>, String) {
     let mut bench = Bench::new();
-    let segments = parse_elf(elf, EM_RISCV).unwrap();
+    let segments = elf_parse(elf, EM_RISCV).unwrap();
     for segment in &segments {
         let offset = Bench::ram_offset(segment.addr, Size::Byte).expect("a segment outside RAM");
         bench.ram[offset..offset + segment.data.len()].copy_from_slice(&segment.data);
@@ -206,9 +206,9 @@ fn run(elf: &[u8]) -> (Result<(), String>, String) {
     let result = 'run: {
         for _ in 0..MAX_STEPS {
             bench.now = cpu.now();
-            cpu.set_irq_lines(u64::from(bench.irq));
-            cpu.set_software_interrupt(bench.softirq);
-            cpu.set_timer_interrupt(bench.mtime() >= bench.mtimecmp);
+            cpu.irq_lines_set(u64::from(bench.irq));
+            cpu.software_interrupt_set(bench.softirq);
+            cpu.timer_interrupt_set(bench.mtime() >= bench.mtimecmp);
             match cpu.step(&mut bench) {
                 // Programs run illegal instructions on purpose, to check the
                 // trap. The bench lets them.

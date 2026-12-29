@@ -43,7 +43,7 @@ fn a_trigger_is_missed_without_the_clock() {
     let mut b = triggered_by(TIM3, 1000, EXTSEL_TIM3_TRGO | EXTEN_RISING);
     b.mcu.sim.allow(FindingKind::ClockStopped);
     b.start();
-    let started = run_timer(&mut b, TIM3);
+    let started = timer_run(&mut b, TIM3);
     assert_eq!(b.clocks(RCC_APBENR2, 0, started + 500), Ok(()));
     assert_eq!(b.clocks(RCC_APBENR2, ADCEN, started + 1500), Ok(()));
     assert_eq!(b.at(started + 1900).read(reg::ISR), 0);

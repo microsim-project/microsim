@@ -118,7 +118,7 @@ const BY: &str = "the analog comparator";
 #[derive(Clone, Copy, Debug)]
 pub struct Wires {
     pub ain0: NetId,
-    /// The crossing that `Nets::add_movable_crossing` registered for it.
+    /// The crossing that `Nets::crossing_add_movable` registered for it.
     pub crossing: InputId,
     pub gnd: NetId,
 }
@@ -376,7 +376,7 @@ impl Comparator {
         if moved {
             self.aimed = Some(target);
             let volts = Voltage::from_mv((target.volts * 1000.0).round() as i64);
-            cx.aim_crossing(self.wires.crossing, target.net, target.against, volts);
+            cx.crossing_aim(self.wires.crossing, target.net, target.against, volts);
         }
         // Switched off, the comparison is low.
         let compared = aim.is_some_and(|aim| self.comparison(aim, cx));
@@ -587,7 +587,7 @@ impl Compares for Regs {
 
 impl Regs {
     /// Select the negative input (Atmel-7799E table 22-2).
-    fn write_acmux(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn acmux_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if value & !CMUX != 0 {
             return undefined("the reserved bits of ACMUX");
         }
@@ -625,7 +625,7 @@ impl MemoryMapped for Regs {
                 self.comparator.drive(cx);
                 written
             }
-            ACMUX => self.write_acmux(value),
+            ACMUX => self.acmux_write(value),
             DIDR1 => self.didr1.write(value, cx),
             addr => unreachable!("not a comparator register: {addr:#x}"),
         }

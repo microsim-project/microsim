@@ -8,7 +8,7 @@ use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
 use super::*;
 use crate::device::{Model, Pin, SignalPin};
-use crate::testing::{Board, WATCHDOG_HZ, in_u1, load_elf_for};
+use crate::testing::{Board, WATCHDOG_HZ, elf_load_for, in_u1};
 use crate::{exint, timer16};
 
 /// An ATmega2560 on a 16 MHz crystal, undivided, with the JTAG interface
@@ -38,9 +38,9 @@ fn pin(port: char, bit: u8) -> Pin {
 /// A driver on the pad `name`, from a bench of its own.
 fn bench(mcu: &mut Standalone, name: &str) -> DriverId {
     let pad = mcu.pad(name).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    mcu.nets_mut().add_driver(pad, bench, Electrical::PLACEHOLDER)
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    mcu.nets_mut().driver_add(pad, bench, Electrical::PLACEHOLDER)
 }
 
 #[test]
@@ -296,7 +296,7 @@ const BLINK: &[u8] = avr_asm!(
 /// PORTxn". The chip runs at the crystal's 16 MHz with CKDIV8 unprogrammed.
 #[test]
 fn a_program_blinks_pb7() {
-    let mut mcu = load_elf_for(board(), BLINK);
+    let mut mcu = elf_load_for(board(), BLINK);
     let pb7 = mcu.pad("PB7").unwrap();
     assert_eq!(mcu.advance_to(Time::from_us(20)), Ok(Stop::Deadline));
     let history = mcu.nets().history(pb7);
@@ -327,7 +327,7 @@ fn ports_h_to_l_are_driven_through_the_extended_io_space() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     let level = |mcu: &Standalone, name| mcu.nets().level(mcu.pad(name).unwrap());
     assert_eq!(
@@ -373,12 +373,12 @@ fn a_rising_edge_on_int7_interrupts() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     let driver = bench(&mut mcu, "PE7");
     mcu.drive(driver, Drive::Low);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20], 0);
-    mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
+    mcu.driver_schedule(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20], 1);
 }
@@ -403,7 +403,7 @@ fn eicra_eicrb_and_eimsk_have_every_bit() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!([mcu.cpu.r[20], mcu.cpu.r[21], mcu.cpu.r[22]], [0xFF, 0xFF, 0xFF]);
 }
@@ -433,11 +433,11 @@ fn a_change_on_pk0_raises_pin_change_interrupt_2() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     let driver = bench(&mut mcu, "PK0");
     mcu.drive(driver, Drive::Low);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
-    mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
+    mcu.driver_schedule(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20], 1);
 }
@@ -459,7 +459,7 @@ fn eear_reaches_the_top_of_the_4_kb_eeprom() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!([mcu.cpu.r[20], mcu.cpu.r[21]], [0x0F, 0xFF]);
 }
@@ -480,7 +480,7 @@ fn a_call_pushes_three_bytes() {
             ret
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(u16::from_le_bytes([mcu.cpu.r[20], mcu.cpu.r[21]]), RAM_END - 3);
     assert_eq!(mcu.cpu.sp, RAM_END);
@@ -509,7 +509,7 @@ fn a_load_past_the_internal_sram_with_the_interface_off_faults() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     let what = "an access above SRAM while the external memory interface is off (SRE)";
     let fault = PeripheralFault::Undefined { what };
     let fault = ComponentFault::Peripheral { peripheral: "XMEM".to_owned(), fault };
@@ -545,7 +545,7 @@ fn timer5_compare_a_interrupts_at_its_own_addresses() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     // The counter starts in the program's first 20 cycles and matches 0x40
     // cycles later, and then every 0x41: four times in 300 cycles, the last
     // early enough for its handler to run, and the fifth after them.
@@ -579,7 +579,7 @@ fn timer2_drives_phase_correct_pwm_on_pb4() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.run(200_000), Ok(Stop::Deadline));
     let pb4 = mcu.pad("PB4").unwrap();
     let cycle = |time| (0..).find(|&cycle| mcu.time_of_cycle(cycle) >= time).unwrap();

@@ -15,16 +15,16 @@ use crate::memory::eeprom_24xx::{Size, Timing};
 /// for two bytes.
 fn read_over_the_end(size: Size, last: u16) -> Vec<u8> {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench_of(&mut sim, size, rails);
     let task = sim.build(bench).spawn(move |_| read(controller, last, 2));
     finish(&mut sim, &task)
 }
 
 /// What a random read of one byte from `address` sends.
-fn read_byte(size: Size, address: u16) -> u8 {
+fn byte_read(size: Size, address: u16) -> u8 {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench_of(&mut sim, size, rails);
     let task = sim.build(bench).spawn(move |_| read(controller, address, 1));
     finish(&mut sim, &task)[0]
@@ -35,7 +35,7 @@ fn read_byte(size: Size, address: u16) -> u8 {
 /// bytes.
 fn check_page_write_wraps(size: Size, page: usize) {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, eeprom, .. } = bench_of(&mut sim, size, rails);
     let start = 3 * page;
     let address = u16::try_from(start + page - 2).unwrap();
@@ -96,7 +96,7 @@ fn a_24xx512_reads_on_from_ffff_to_0000() {
 /// address bits are “don’t care” bits."
 #[test]
 fn a_24xx32a_ignores_the_top_four_address_bits() {
-    assert_eq!(read_byte(Size::Kbit32, 0xF123), image_byte(0x123));
+    assert_eq!(byte_read(Size::Kbit32, 0xF123), image_byte(0x123));
 }
 
 /// A 24XX64 ignores the top three bits of the address.
@@ -105,7 +105,7 @@ fn a_24xx32a_ignores_the_top_four_address_bits() {
 /// address bits are “don’t care” bits."
 #[test]
 fn a_24xx64_ignores_the_top_three_address_bits() {
-    assert_eq!(read_byte(Size::Kbit64, 0xE123), image_byte(0x123));
+    assert_eq!(byte_read(Size::Kbit64, 0xE123), image_byte(0x123));
 }
 
 /// A 24XX128 ignores the top two bits of the address.
@@ -114,7 +114,7 @@ fn a_24xx64_ignores_the_top_three_address_bits() {
 /// address bits are “don’t care” bits."
 #[test]
 fn a_24xx128_ignores_the_top_two_address_bits() {
-    assert_eq!(read_byte(Size::Kbit128, 0xC123), image_byte(0x123));
+    assert_eq!(byte_read(Size::Kbit128, 0xC123), image_byte(0x123));
 }
 
 /// A 24XX512 uses all sixteen bits of the address.
@@ -123,7 +123,7 @@ fn a_24xx128_ignores_the_top_two_address_bits() {
 /// address bits that are “don’t care”".
 #[test]
 fn a_24xx512_uses_all_sixteen_address_bits() {
-    assert_eq!(read_byte(Size::Kbit512, 0xC123), image_byte(0xC123));
+    assert_eq!(byte_read(Size::Kbit512, 0xC123), image_byte(0xC123));
 }
 
 /// A page write to a 24XX32A wraps within its page of 32 bytes.

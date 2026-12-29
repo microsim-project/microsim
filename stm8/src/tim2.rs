@@ -1035,7 +1035,7 @@ impl Regs {
 
     /// Take `pulses` up to `cycle`, and give how many there are, which the
     /// counter has yet to count.
-    fn take_pulses(&mut self, pulses: &Pulses, cycle: u64, clock: &Clock) -> u64 {
+    fn pulses_take(&mut self, pulses: &Pulses, cycle: u64, clock: &Clock) -> u64 {
         let last = clock.time_of_edge(cycle) - Time::from_ps(1);
         let edges = pulses.before + pulses.edges.between(pulses.from, last);
         let count = edges / pulses.every;
@@ -1068,9 +1068,9 @@ impl Regs {
     }
 
     /// Count `pulses` up to `cycle`, which comes before the next event.
-    fn advance_pulses(&mut self, pulses: &Pulses, cycle: u64, clock: &Clock) {
+    fn pulses_advance(&mut self, pulses: &Pulses, cycle: u64, clock: &Clock) {
         let counting = self.counting();
-        let count = self.take_pulses(pulses, cycle, clock);
+        let count = self.pulses_take(pulses, cycle, clock);
         if counting {
             let count = self.prescaled + count;
             self.prescaled = count % self.period();
@@ -1092,7 +1092,7 @@ impl Regs {
     /// input and every edge of an input at or before `cycle`, in the order
     /// they came.
     pub fn sync(&mut self, cycle: u64, nets: &Nets, clock: &Clock) {
-        self.start_filters(nets, clock);
+        self.filters_start(nets, clock);
         loop {
             let pulses = self.pulses(nets, clock, cycle);
             let pulses = pulses.as_ref();
@@ -1114,7 +1114,7 @@ impl Regs {
                     if change.is_none_or(|change| at + u64::from(until > 0) <= change) =>
                 {
                     if let Some(pulses) = pulses {
-                        self.take_pulses(pulses, at, clock);
+                        self.pulses_take(pulses, at, clock);
                         self.prescaled = 0;
                     }
                     self.tick(at, ticks);
@@ -1122,12 +1122,12 @@ impl Regs {
                 (_, Some(at)) => {
                     self.advance(at);
                     if let Some(pulses) = pulses {
-                        self.advance_pulses(pulses, until.min(at - 1), clock);
+                        self.pulses_advance(pulses, until.min(at - 1), clock);
                     }
                     // Whether the clock's pulses at this cycle are left.
                     let left = at <= until;
                     if let Some((_, onset, active)) = brake.filter(|b| b.0 == at) {
-                        self.change_break(at, onset, active);
+                        self.break_change(at, onset, active);
                     }
                     if let Some((_, edges)) = edges.filter(|e| e.0 == at) {
                         for (channel, count) in edges.into_iter().enumerate() {
@@ -1135,12 +1135,12 @@ impl Regs {
                                 self.edge(channel, at);
                             }
                         }
-                        self.change_filters(at, nets, clock);
+                        self.filters_change(at, nets, clock);
                         let clocked = pulses.filter(|_| left).and_then(|p| p.source);
                         self.encode(at, nets, clock, clocked);
                     }
                     if etr == Some(at) {
-                        self.change_etr(at, nets, clock);
+                        self.etr_change(at, nets, clock);
                     }
                     self.seen = at;
                     self.pulsed = if left { at - 1 } else { at };
@@ -1148,9 +1148,9 @@ impl Regs {
                 _ => {
                     self.advance(cycle);
                     if let Some(pulses) = pulses {
-                        self.advance_pulses(pulses, until, clock);
+                        self.pulses_advance(pulses, until, clock);
                     }
-                    self.settle_filters(cycle, nets, clock);
+                    self.filters_settle(cycle, nets, clock);
                     (self.seen, self.pulsed) = (cycle, cycle);
                     return;
                 }
@@ -1431,7 +1431,7 @@ impl Regs {
 
     /// The break input at `cycle`: it went active if `onset`, and is active
     /// after it if `active`.
-    fn change_break(&mut self, cycle: u64, onset: bool, active: bool) {
+    fn break_change(&mut self, cycle: u64, onset: bool, active: bool) {
         if onset {
             self.brake(cycle);
         }
@@ -1448,7 +1448,7 @@ impl Regs {
 
     /// Take the break input as it is at `cycle`, after BKE or BKP changed:
     /// it acts on its level (section 17.5.8).
-    fn sample_break(&mut self, nets: &Nets, clock: &Clock, cycle: u64) {
+    fn break_sample(&mut self, nets: &Nets, clock: &Clock, cycle: u64) {
         let active = self.break_input().is_some_and(|pin| {
             self.break_level(nets.reading_at(pin.input, clock.time_of_edge(cycle)))
         });
@@ -1571,7 +1571,7 @@ impl Regs {
     /// Start the filters of the channels that capture through one, and stop
     /// those of the others. A filter starts at its input's level, from the
     /// cycle after the edges seen.
-    fn start_filters(&mut self, nets: &Nets, clock: &Clock) {
+    fn filters_start(&mut self, nets: &Nets, clock: &Clock) {
         let seen = self.seen;
         for index in 0..self.channels.len() {
             let input = self.listened(index).flatten().map(|pin| pin.input);
@@ -1643,7 +1643,7 @@ impl Regs {
     /// of fMASTER (section 17.7.4, ETPS), or it is a finding. Without a
     /// filter, ETRF is ETRP, and with one, which ETR's prescaler must be off
     /// for, ETRF takes a new level as an input capture filter does.
-    fn change_etr(&mut self, cycle: u64, nets: &Nets, clock: &Clock) {
+    fn etr_change(&mut self, cycle: u64, nets: &Nets, clock: &Clock) {
         let Some(pin) = self.etr_input() else { return };
         let from = clock.time_of_edge(self.seen.max(self.pulsed));
         let to = clock.time_of_edge(cycle);
@@ -1663,7 +1663,7 @@ impl Regs {
                 continue;
             }
             match self.etrf {
-                Some(_) => self.change_etrf(cycle, change.to == active),
+                Some(_) => self.etrf_change(cycle, change.to == active),
                 None if rise => self.etrf_edge(cycle, true),
                 None => {}
             }
@@ -1672,7 +1672,7 @@ impl Regs {
             && at == cycle
         {
             self.etr_filtered = Some(Filtered { level, from: cycle + 1 });
-            self.change_etrf(cycle, (level == Level::High) != inverted);
+            self.etrf_change(cycle, (level == Level::High) != inverted);
         }
     }
 
@@ -1689,7 +1689,7 @@ impl Regs {
     }
 
     /// ETRF at `cycle`, high if `high`, acting if it changed.
-    fn change_etrf(&mut self, cycle: u64, high: bool) {
+    fn etrf_change(&mut self, cycle: u64, high: bool) {
         if self.etrf != Some(high) {
             self.etrf = Some(high);
             self.etrf_edge(cycle, high);
@@ -1788,15 +1788,15 @@ impl Regs {
         self.raise(TRIGGER, cycle);
         match self.smcr & SMS {
             0b100 => {
-                self.generate_update(cycle);
+                self.update_generate(cycle);
                 self.refresh(cycle);
             }
             0b101 if self.cr1 & CEN == 0 => {}
-            0b101 if self.trgi() => self.start_counter(cycle),
-            0b101 => self.stop_counter(cycle),
+            0b101 if self.trgi() => self.counter_start(cycle),
+            0b101 => self.counter_stop(cycle),
             0b110 if self.cr1 & CEN == 0 => {
                 self.cr1 |= CEN;
-                self.start_counter(cycle);
+                self.counter_start(cycle);
             }
             0b110 => {}
             _ if self.cr1 & CEN != 0 => self.pulse(cycle),
@@ -1806,7 +1806,7 @@ impl Regs {
 
     /// Start the counter at `cycle` on fMASTER, if it is stopped: it steps a
     /// CK_PSC cycle later, less what the prescaler had counted. Section 17.3.
-    fn start_counter(&mut self, cycle: u64) {
+    fn counter_start(&mut self, cycle: u64) {
         // In external clock mode 2, ETRF clocks the counter.
         if self.next_tick.is_none() && self.etr & ECE == 0 {
             self.next_tick = Some(cycle + self.period() - self.prescaled);
@@ -1814,7 +1814,7 @@ impl Regs {
     }
 
     /// Stop the counter at `cycle`, keeping what the prescaler has counted.
-    fn stop_counter(&mut self, cycle: u64) {
+    fn counter_stop(&mut self, cycle: u64) {
         if let Some(next) = self.next_tick.take() {
             self.prescaled = cycle + self.period() - next;
         }
@@ -1830,7 +1830,7 @@ impl Regs {
     }
 
     /// Change the output of each filter that changes at `cycle`.
-    fn change_filters(&mut self, cycle: u64, nets: &Nets, clock: &Clock) {
+    fn filters_change(&mut self, cycle: u64, nets: &Nets, clock: &Clock) {
         for index in 0..self.channels.len() {
             if let Some((at, level)) = self.next_flip(index, nets, clock, cycle)
                 && at == cycle
@@ -1883,7 +1883,7 @@ impl Regs {
 
     /// Note how far the filters have come by `cycle`, by which none changes
     /// its output any more.
-    fn settle_filters(&mut self, cycle: u64, nets: &Nets, clock: &Clock) {
+    fn filters_settle(&mut self, cycle: u64, nets: &Nets, clock: &Clock) {
         for (filter, sampling, input) in self.filters() {
             if let Err(from) = filter.sample(sampling, input, nets, clock, cycle) {
                 filter.from = from;
@@ -2063,14 +2063,14 @@ impl Regs {
     }
 
     #[expect(clippy::too_many_lines, reason = "one match over the timer's registers")]
-    fn write_register(
+    fn register_write(
         &mut self,
         register: Register,
         value: u8,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match register {
-            Cr1 => self.write_cr1(value, cx)?,
+            Cr1 => self.cr1_write(value, cx)?,
             Cr2 => {
                 self.reserved(value, MMS | COMS | CCPC)?;
                 if value & (COMS | CCPC) != 0 {
@@ -2078,8 +2078,8 @@ impl Regs {
                 }
                 self.cr2 = value;
             }
-            Smcr => self.write_smcr(value)?,
-            Etr => self.write_etr(value)?,
+            Smcr => self.smcr_write(value)?,
+            Etr => self.etr_write(value)?,
             Ier => {
                 self.reserved(value, self.event_bits())?;
                 self.ier = value;
@@ -2099,11 +2099,11 @@ impl Regs {
                     return self.unmodelled("TIM1's commutation event (COMG)");
                 }
                 if value & UPDATE != 0 {
-                    self.generate_update(cx.cycle);
+                    self.update_generate(cx.cycle);
                 }
                 for index in 0..self.channels.len() {
                     if value & channel_bit(index) != 0 {
-                        self.generate_capture_compare(index, cx.cycle);
+                        self.capture_compare_generate(index, cx.cycle);
                     }
                 }
                 // Section 17.7.8, TG: "The TIF flag is set".
@@ -2116,22 +2116,22 @@ impl Regs {
                     self.brake(cx.cycle);
                 }
             }
-            Ccmr(index) => self.write_ccmr(index, value)?,
+            Ccmr(index) => self.ccmr_write(index, value)?,
             Ccer1 => {
                 let bits = self.ccer_bits();
                 self.reserved(value, bits | bits << 4)?;
-                self.write_ccer(0, value & 0x0F)?;
-                self.write_ccer(1, value >> 4)?;
+                self.ccer_write(0, value & 0x0F)?;
+                self.ccer_write(1, value >> 4)?;
             }
             Ccer2 => {
                 let bits = self.ccer_bits();
                 let fourth = if self.kind == Kind::Tim1 { (CCE | CCP) << 4 } else { 0 };
                 self.reserved(value, bits | fourth)?;
-                self.write_ccer(2, value & 0x0F)?;
-                self.write_ccer(3, value >> 4)?;
+                self.ccer_write(2, value & 0x0F)?;
+                self.ccer_write(3, value >> 4)?;
             }
-            Cntrh => self.write_cnt(u16::from(value) << 8 | self.cnt & 0xFF)?,
-            Cntrl => self.write_cnt(self.cnt & 0xFF00 | u16::from(value))?,
+            Cntrh => self.cnt_write(u16::from(value) << 8 | self.cnt & 0xFF)?,
+            Cntrl => self.cnt_write(self.cnt & 0xFF00 | u16::from(value))?,
             Pscr => {
                 // RM0016 rev 14 section 18.6.15 gives PSC[3:0] and calls bits
                 // 7:3 reserved. Section 18.2 has four bits, to divide by up to
@@ -2153,7 +2153,7 @@ impl Regs {
                 }
                 self.arr = arr;
                 if self.cr1 & ARPE == 0 {
-                    self.load_arr()?;
+                    self.arr_load()?;
                 }
             }
             // Section 17.7.21: the repetition counter takes RCR at the next
@@ -2194,7 +2194,7 @@ impl Regs {
                 let moe = if self.breaking { 0 } else { MOE };
                 self.bkr = value & !LOCK & (moe | !MOE);
                 if (old ^ self.bkr) & (BKE | BKP) != 0 {
-                    self.sample_break(cx.nets, cx.clock, cx.cycle);
+                    self.break_sample(cx.nets, cx.clock, cx.cycle);
                 }
             }
             Dtr => self.dtr = value,
@@ -2215,7 +2215,7 @@ impl Regs {
     }
 
     /// ARR without preload: the active register takes it at once.
-    fn load_arr(&mut self) -> Result<(), PeripheralFault> {
+    fn arr_load(&mut self) -> Result<(), PeripheralFault> {
         if self.arr < self.cnt {
             return self.unmodelled("a timer's ARR set below its counter without preload");
         }
@@ -2223,7 +2223,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let faults = self.kind.faults();
         match self.kind {
             Kind::Tim1 => self.reserved(value, ARPE | CMS | DIR | OPM | URS | UDIS | CEN)?,
@@ -2248,7 +2248,7 @@ impl Regs {
             }
         }
         if value & ARPE == 0 && self.arr != self.arr_now {
-            self.load_arr()?;
+            self.arr_load()?;
         }
         // DIR is read-only in centre-aligned and encoder mode (section
         // 17.7.1).
@@ -2263,14 +2263,14 @@ impl Regs {
             // TRGI is high.
             (false, true) if self.encoder_mode() || self.external_clock() => {}
             (false, true) if self.smcr & SMS == 0b101 && !self.trgi() => {}
-            (false, true) => self.start_counter(cycle),
-            (true, false) => self.stop_counter(cycle),
+            (false, true) => self.counter_start(cycle),
+            (true, false) => self.counter_stop(cycle),
             _ => {}
         }
         Ok(())
     }
 
-    fn write_smcr(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn smcr_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         self.reserved(value, MSM | TS | SMS)?;
         if value & MSM != 0 {
             return self.unmodelled("TIM1's master/slave mode (MSM)");
@@ -2296,7 +2296,7 @@ impl Regs {
 
     /// TIM1_ETR. The model starts ETR's filter and prescaler again, so a
     /// change while the counter runs on ETR faults.
-    fn write_etr(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn etr_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         let used = self.etr_used() || value & ECE != 0;
         if value != self.etr && used && self.cr1 & CEN != 0 {
             return self.unmodelled("changing TIM1's ETR while the counter runs");
@@ -2311,7 +2311,7 @@ impl Regs {
     /// without ETRF as TRGI, which section 17.7.4 rules out, and ETRF's
     /// level where it matters, which is not known with ETR's prescaler: for
     /// a filter, and for gated mode on ETRF.
-    fn check_etr(&self) -> Result<(), PeripheralFault> {
+    fn etr_check(&self) -> Result<(), PeripheralFault> {
         if !self.etr_used() {
             return Ok(());
         }
@@ -2347,7 +2347,7 @@ impl Regs {
     /// the counter enabled or not, and its channel either mapped on it or
     /// with CCiS = 00 and the bits of the filter, bits 7:4 of CCMRi in input
     /// mode, clear, as section 17.4.5's procedures leave CCiS and set ICiF.
-    fn check_slave_mode(&self) -> Result<(), PeripheralFault> {
+    fn slave_mode_check(&self) -> Result<(), PeripheralFault> {
         if let Some(index) = self.trigger().filter(|_| self.triggered()) {
             if self.pins[index].is_none() {
                 return self.unmodelled(
@@ -2392,7 +2392,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cnt(&mut self, cnt: u16) -> Result<(), PeripheralFault> {
+    fn cnt_write(&mut self, cnt: u16) -> Result<(), PeripheralFault> {
         if cnt > self.arr_now {
             return self.unmodelled("a timer's counter set above its ARR");
         }
@@ -2406,7 +2406,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_ccmr(&mut self, index: usize, value: u8) -> Result<(), PeripheralFault> {
+    fn ccmr_write(&mut self, index: usize, value: u8) -> Result<(), PeripheralFault> {
         let (cnt, down) = (self.cnt, self.down);
         let tim1 = self.kind == Kind::Tim1;
         let channel = &self.channels[index];
@@ -2456,7 +2456,7 @@ impl Regs {
 
     /// The bits of channel `index`'s half of TIMx_CCERi, if it has one.
     /// Clearing CCiE resets the input prescaler (section 17.7.9).
-    fn write_ccer(&mut self, index: usize, bits: u8) -> Result<(), PeripheralFault> {
+    fn ccer_write(&mut self, index: usize, bits: u8) -> Result<(), PeripheralFault> {
         let Some(channel) = self.channels.get_mut(index) else { return Ok(()) };
         channel.ccer = bits;
         if !channel.enabled() {
@@ -2469,7 +2469,7 @@ impl Regs {
     /// UDIS is set, which sets UIF unless URS is set too. Counting down,
     /// the counter takes ARR. The repetition counter takes RCR. Sections
     /// 17.3.7 and 17.7.8.
-    fn generate_update(&mut self, cycle: u64) {
+    fn update_generate(&mut self, cycle: u64) {
         if self.cr1 & UDIS == 0 {
             self.update();
             if self.cr1 & URS == 0 {
@@ -2492,7 +2492,7 @@ impl Regs {
 
     /// CCiG: set CCiIF, and capture the counter in input mode. Section
     /// 17.7.8.
-    fn generate_capture_compare(&mut self, index: usize, cycle: u64) {
+    fn capture_compare_generate(&mut self, index: usize, cycle: u64) {
         if self.channels[index].output() {
             self.raise(channel_bit(index), cycle);
         } else {
@@ -2509,7 +2509,7 @@ impl Regs {
         clippy::match_same_arms,
         reason = "one arm per register, in the order of the register map"
     )]
-    fn read_register(&mut self, register: Register) -> u8 {
+    fn register_read(&mut self, register: Register) -> u8 {
         match register {
             Cr1 => self.cr1 | if self.down { DIR } else { 0 },
             Cr2 => self.cr2,
@@ -2573,7 +2573,7 @@ impl Regs {
     /// 17.5.8: "OCi and OCiN cannot be driven to their active level
     /// together", and table 38 assumes "that OISi and OISiN do not
     /// correspond with OCi and OCiN in active state".
-    fn check_idle_states(&self) -> Result<(), PeripheralFault> {
+    fn idle_states_check(&self) -> Result<(), PeripheralFault> {
         let both = |(index, channel): (usize, &Channel)| {
             let active = |bit: usize, polarity: u8| {
                 (self.oisr & 1 << bit != 0) != (channel.ccer & polarity != 0)
@@ -2592,7 +2592,7 @@ impl Regs {
     }
 
     /// The pin a channel that captures reads, which it must have.
-    fn check_pins(&self) -> Result<(), PeripheralFault> {
+    fn pins_check(&self) -> Result<(), PeripheralFault> {
         match (0..self.channels.len()).any(|index| self.input(index) == Some(None)) {
             true => self.unmodelled("a capture from a timer channel without a pin"),
             false => Ok(()),
@@ -2604,7 +2604,7 @@ impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let register = self.register(addr, size, cx)?;
         self.sync(cx.cycle, cx.nets, cx.clock);
-        Ok(self.read_register(register).into())
+        Ok(self.register_read(register).into())
     }
 
     /// The pins are looked up again, as a write is what makes the timer use
@@ -2621,13 +2621,13 @@ impl MemoryMapped for Regs {
         self.pins = self.routes.inputs.each_ref().map(|route| route.now(cx));
         self.bkin = self.routes.bkin.now(cx);
         self.etr_pin = self.routes.etr.now(cx);
-        self.write_register(register, value as u8, cx)?;
+        self.register_write(register, value as u8, cx)?;
         self.gate.hold(cx, self.hold());
         self.refresh(cx.cycle);
-        self.check_pins()?;
-        self.check_slave_mode()?;
-        self.check_etr()?;
-        self.check_idle_states()
+        self.pins_check()?;
+        self.slave_mode_check()?;
+        self.etr_check()?;
+        self.idle_states_check()
     }
 }
 

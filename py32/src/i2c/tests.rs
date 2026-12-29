@@ -61,12 +61,12 @@ fn board_on(b: Bench, af: u32, pulled_up: bool) -> Board {
     let (scl, sda) = (b.mcu.pad("PB6").unwrap(), b.mcu.pad("PB7").unwrap());
     let rails = b.mcu.rails;
     let sim = &mut b.mcu.sim;
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
-    let mut net = |name: &str| sim.add_net(name);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
+    let mut net = |name: &str| sim.net_add(name);
     let pins = Pins { a0: net("A0"), a1: net("A1"), a2: net("A2"), scl, sda, wp: net("WP") };
     let mut driver = |net, drive| {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };
@@ -78,8 +78,8 @@ fn board_on(b: Bench, af: u32, pulled_up: bool) -> Board {
         driver(sda, Drive::PullUp);
     }
     let other = [scl, sda].map(|net| driver(net, Drive::HighZ));
-    let u2 = sim.add_component("U2", Some("24LC256"));
-    sim.set_rails(u2, rails);
+    let u2 = sim.component_add("U2", Some("24LC256"));
+    sim.rails_set(u2, rails);
     let size = eeprom_24xx::Size::Kbit256;
     let memory = (0..size.bytes()).map(image).collect();
     let eeprom = eeprom_24xx::add(&mut sim.build(u2), pins, size, Timing::VCC_2V5, memory);
@@ -222,8 +222,8 @@ impl Board {
         F: Future<Output = T> + Send + 'static,
     {
         let rails = self.b.mcu.rails;
-        let component = self.b.mcu.sim.add_component("M", Some("I2C controller"));
-        self.b.mcu.sim.set_rails(component, rails);
+        let component = self.b.mcu.sim.component_add("M", Some("I2C controller"));
+        self.b.mcu.sim.rails_set(component, rails);
         let mut sim = self.b.mcu.sim.build(component);
         let controller = Controller::on(&mut sim, i2c::Pins { scl: self.scl, sda: self.sda });
         sim.spawn(move |cx| async move {
@@ -236,7 +236,7 @@ impl Board {
     #[track_caller]
     fn done<T: 'static>(&mut self, task: &Task<T>) -> T {
         for _ in 0..50_000 {
-            if let Some(result) = self.b.mcu.sim.take_result(task) {
+            if let Some(result) = self.b.mcu.sim.result_take(task) {
                 self.wait(2);
                 return result;
             }

@@ -95,7 +95,7 @@ impl Host {
         loop {
             let packet = self.attempt(endpoint, Step::In, Pace::AtOnce, None).await?;
             let short = packet.len() < endpoint.max_packet;
-            self.check_length(endpoint, &packet);
+            self.length_check(endpoint, &packet);
             data.extend_from_slice(&packet);
             if data.len() > length {
                 return Err(TransferError::Overflow(data));
@@ -142,7 +142,7 @@ impl Host {
         self.frame(0).await;
         let pace = Pace::Every(u64::from(interval));
         let packet = self.attempt(endpoint, Step::In, pace, None).await?;
-        self.check_length(endpoint, &packet);
+        self.length_check(endpoint, &packet);
         Ok(packet)
     }
 
@@ -219,7 +219,7 @@ impl Host {
     }
 
     /// Report a packet longer than the endpoint's maximum packet size.
-    pub(super) fn check_length(&self, endpoint: &Endpoint, packet: &[u8]) {
+    pub(super) fn length_check(&self, endpoint: &Endpoint, packet: &[u8]) {
         if packet.len() > endpoint.max_packet {
             self.report("USB, a data packet longer than the endpoint's maximum packet size");
         }

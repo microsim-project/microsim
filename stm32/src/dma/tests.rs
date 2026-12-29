@@ -10,7 +10,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::Level;
 use microsim_core::{ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32c031::{Config, device};
@@ -80,7 +80,7 @@ pub(super) fn bench() -> Bench {
 pub(super) fn bench_on(device: &'static Description) -> Bench {
     let config = Config::new(device).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
     mcu.write(RCC_AHBENR, Size::Word, DMA1EN | FLASHEN).unwrap();
     Bench { mcu }
 }
@@ -819,7 +819,7 @@ fn firmware_copies_a_table_and_takes_the_interrupt() {
     );
     let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.advance_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
     let shown = (0..8).fold(0u32, |byte, bit| {

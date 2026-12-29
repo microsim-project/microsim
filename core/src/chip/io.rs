@@ -136,10 +136,10 @@ pub struct Io {
     /// now. See [`WaitRequest::Access`].
     accesses: Vec<(Asker, IoAccess)>,
     /// The peripherals held in reset while the chip runs. See
-    /// [`BusCx::reset_peripheral`].
+    /// [`BusCx::peripheral_reset`].
     held: Vec<PeripheralId>,
     /// The peripherals to leave alone until a cycle, with what reports an
-    /// access before it. See [`BusCx::settle_peripheral`].
+    /// access before it. See [`BusCx::peripheral_settle`].
     settling: Vec<(PeripheralId, u64, &'static str)>,
     /// The answers to those made, until the wait that asked takes its
     /// answer or is gone.
@@ -299,7 +299,7 @@ impl Io {
         });
         for peripheral in peripherals.ids() {
             let waker = PeripheralWaker { peripheral, wakes: wakes_through.clone() };
-            peripherals.get_mut(peripheral).set_waker(Waker::from(Arc::new(waker)));
+            peripherals.get_mut(peripheral).waker_set(Waker::from(Arc::new(waker)));
         }
         let (mut polled_for_shared, mut fresh) = (vec![0; words], vec![0; words]);
         peripherals.ids().for_each(|id| mark(&mut fresh, id));
@@ -350,7 +350,7 @@ impl Io {
         }
     }
 
-    /// Put a peripheral in a clock domain. See [`super::Chip::add_domain`].
+    /// Put a peripheral in a clock domain. See [`super::Chip::domain_add`].
     pub(super) fn place(&mut self, id: PeripheralId, domain: DomainId) {
         self.domains[id.index()] = domain;
         self.timers_changed = true;
@@ -452,7 +452,7 @@ impl Io {
             }
         }
         // What was done before this poll may have changed what they share.
-        if cx.take_shared_changed() {
+        if cx.shared_changed_take() {
             mark_all(&mut due, &self.polled_for_shared);
         }
 
@@ -472,7 +472,7 @@ impl Io {
             if any == 0 {
                 // Nobody else is due: what was asked of the memories is done,
                 // and then the bus accesses asked for are made.
-                self.request_memory(mem);
+                self.memory_request(mem);
                 if self.accesses.is_empty() {
                     break;
                 }
@@ -482,7 +482,7 @@ impl Io {
                     "bus masters ask for more than {MAX_ACCESSES} accesses at cycle {}",
                     cx.cycle
                 );
-                self.make_accesses(cx, mem, &mut due);
+                self.accesses_make(cx, mem, &mut due);
                 rounds = 0;
                 continue;
             }
@@ -506,7 +506,7 @@ impl Io {
                     self.poll_one(id, cx, watch);
                     // A poll can change what the peripherals share, as an
                     // access can.
-                    if cx.take_shared_changed() {
+                    if cx.shared_changed_take() {
                         mark_all(&mut due, &self.polled_for_shared);
                     }
                 }
@@ -516,7 +516,7 @@ impl Io {
         self.woken = woken;
         self.fresh.fill(0);
 
-        self.update_lines(cx);
+        self.lines_update(cx);
     }
 
     /// Wake the waits whose cycle has come, and those for a clock, a reset
@@ -615,7 +615,7 @@ impl Io {
 
     /// Work out the interrupt lines at this cycle and the next, and the
     /// earliest wake.
-    fn update_lines(&mut self, cx: &BusCx) {
+    fn lines_update(&mut self, cx: &BusCx) {
         // Going through every peripheral for the lines and for the earliest
         // wake was a third of the toggle benchmark's polls, so both are
         // only worked out again when a peripheral said something new.
@@ -697,37 +697,37 @@ impl Io {
                 .into_iter()
                 .partition(|&((asker, _), _)| asker == id);
             self.answers = others;
-            cx.set_bus_answers(its.into_iter().map(|((_, wait), answer)| (wait, answer)).collect());
+            cx.bus_answers_set(its.into_iter().map(|((_, wait), answer)| (wait, answer)).collect());
         }
         let peripheral = self.peripherals.get_mut(id);
         peripheral.poll(cx);
-        if let Some(change) = cx.take_frequency() {
+        if let Some(change) = cx.frequency_take() {
             assert_eq!(domain, DomainId::CHIP, "only a peripheral on the chip's clock changes it");
             let gone_by = change.from_edge < cx.cycle;
             assert!(!gone_by, "a peripheral changes the clock from an edge gone by");
             self.frequency = Some(change);
         }
         if answered {
-            let left = cx.set_bus_answers(Vec::new());
+            let left = cx.bus_answers_set(Vec::new());
             self.answers.extend(left.into_iter().map(|(wait, answer)| ((id, wait), answer)));
         }
-        if let Some(fault) = cx.take_fault() {
+        if let Some(fault) = cx.fault_take() {
             let fault = self.named(id, fault);
             self.fault.get_or_insert(fault);
         }
-        if let Some(answer) = cx.take_answer() {
+        if let Some(answer) = cx.answer_take() {
             let answer = answer.map_err(|fault| self.named(id, fault));
             self.answer_pending(id, answer);
         }
         // Without a clock, it goes on requesting what it did.
         if !cx.is_stopped() {
-            self.note_requests(id, cx);
+            self.requests_note(id, cx);
         }
-        self.take_waits(id, cx, watch);
+        self.waits_take(id, cx, watch);
     }
 
     /// Note what the peripheral `id`, which was just polled, requests.
-    fn note_requests(&mut self, id: PeripheralId, cx: &BusCx) {
+    fn requests_note(&mut self, id: PeripheralId, cx: &BusCx) {
         let (index, domain) = (id.index(), cx.domain());
         let peripheral = self.peripherals.get(id);
         let (now, next) = (peripheral.interrupts(cx.cycle), peripheral.interrupts(cx.cycle + 1));
@@ -743,13 +743,13 @@ impl Io {
 
     /// Take in what the peripheral `id`, which was just polled, waits and asks
     /// for.
-    fn take_waits(&mut self, id: PeripheralId, cx: &mut BusCx, watch: &mut Vec<Watch>) {
-        for request in cx.take_waits() {
+    fn waits_take(&mut self, id: PeripheralId, cx: &mut BusCx, watch: &mut Vec<Watch>) {
+        for request in cx.waits_take() {
             match request {
                 WaitRequest::Wait(wait, on, waker) => {
                     self.wait_for((id, wait), on, waker, cx, watch);
                 }
-                WaitRequest::Cancel(wait, on) => self.cancel_wait((id, wait), on),
+                WaitRequest::Cancel(wait, on) => self.wait_cancel((id, wait), on),
                 WaitRequest::Access(wait, access, waker) => {
                     self.accesses.push((Asker::Master((id, wait), Some(waker)), access));
                 }
@@ -757,7 +757,7 @@ impl Io {
                 WaitRequest::CancelAccess(wait) => {
                     let key = (id, wait);
                     self.answers.retain(|&(asked, _)| asked != key);
-                    self.forget_askers(|asked| asked == key);
+                    self.askers_forget(|asked| asked == key);
                 }
             }
         }
@@ -793,7 +793,7 @@ impl Io {
     }
 
     /// Forget the wait `key`, which was for `on`.
-    fn cancel_wait(&mut self, key: WaitKey, on: WaitFor) {
+    fn wait_cancel(&mut self, key: WaitKey, on: WaitFor) {
         let on = match on {
             WaitFor::Cycle(_) => {
                 self.timers_changed = true;
@@ -811,7 +811,7 @@ impl Io {
     }
 
     /// Do what peripherals asked of the memories they program.
-    fn request_memory(&mut self, mem: &mut dyn Memory) {
+    fn memory_request(&mut self, mem: &mut dyn Memory) {
         for request in self.memory_requests.drain(..) {
             if let Err(fault) = mem.request(request) {
                 self.fault.get_or_insert(fault);
@@ -840,7 +840,7 @@ impl Io {
     /// the cycle it is asked for, beside the core's, however many there
     /// are. On the RP2040 the bus fabric's arbiters give each master its
     /// turn (RP2040-datasheet build 4c5ccacb2c2f section 2.1.1).
-    fn make_accesses(&mut self, cx: &mut BusCx, mem: &mut dyn Memory, due: &mut [u64]) {
+    fn accesses_make(&mut self, cx: &mut BusCx, mem: &mut dyn Memory, due: &mut [u64]) {
         for (asker, access) in std::mem::take(&mut self.accesses) {
             if matches!(asker, Asker::Core) {
                 self.make_queued(access, cx, due);
@@ -868,26 +868,26 @@ impl Io {
                 continue;
             }
             let answer = in_memory.unwrap_or_else(|| {
-                let by = cx.set_accessor(Accessor::Master);
-                let (answer, also) = self.make_access(access, cx);
-                cx.set_accessor(by);
+                let by = cx.accessor_set(Accessor::Master);
+                let (answer, also) = self.access_make(access, cx);
+                cx.accessor_set(by);
                 if let Also::One(id) = also {
                     mark(due, id);
                 }
-                if cx.take_shared_changed() {
+                if cx.shared_changed_take() {
                     mark_all(due, &self.polled_for_shared);
                 }
-                if cx.take_halt() > 0 {
+                if cx.halt_take() > 0 {
                     return Err(ComponentFault::Unmodelled {
                         what: "a bus master's access that halts the core",
                     });
                 }
-                if cx.take_frequency().is_some() {
+                if cx.frequency_take().is_some() {
                     return Err(ComponentFault::Unmodelled {
                         what: "a bus master's write that changes the clock",
                     });
                 }
-                if !cx.take_peripheral_resets().is_empty() {
+                if !cx.peripheral_resets_take().is_empty() {
                     return Err(ComponentFault::Unmodelled {
                         what: "a bus master's write that resets a peripheral",
                     });
@@ -898,7 +898,7 @@ impl Io {
                 }
             });
             // A fault is the answer, whether or not it was to come later.
-            if cx.take_deferred() && answer.is_ok() {
+            if cx.deferred_take() && answer.is_ok() {
                 let id = self.map.find(access.addr()).expect("a peripheral deferred the access");
                 self.pending.push((id, asker));
             } else {
@@ -971,18 +971,18 @@ impl Io {
     /// answer, unless that comes later still. What it asks of the chip is done
     /// as for one that was not queued.
     fn make_queued(&mut self, access: IoAccess, cx: &mut BusCx, due: &mut [u64]) {
-        let by = cx.set_accessor(Accessor::Core);
+        let by = cx.accessor_set(Accessor::Core);
         let (answer, also) = self.access(access, cx);
-        cx.set_accessor(by);
+        cx.accessor_set(by);
         if let Also::One(id) = also {
             mark(due, id);
         }
-        if cx.take_shared_changed() {
+        if cx.shared_changed_take() {
             mark_all(due, &self.polled_for_shared);
         }
-        self.halt += cx.take_halt();
-        let deferred = cx.take_deferred();
-        self.frequency = cx.take_frequency().or(self.frequency.take());
+        self.halt += cx.halt_take();
+        let deferred = cx.deferred_take();
+        self.frequency = cx.frequency_take().or(self.frequency.take());
         if self.reset_and_signal(cx) {
             for id in self.peripherals.ids() {
                 mark(due, id);
@@ -997,11 +997,11 @@ impl Io {
     /// Reset the peripherals and give the signals that an access asked for.
     /// Returns whether there were any.
     fn reset_and_signal(&mut self, cx: &mut BusCx) -> bool {
-        let resets = cx.take_peripheral_resets();
+        let resets = cx.peripheral_resets_take();
         for &reset in &resets {
             self.reset_one(reset, cx);
         }
-        let signals = cx.take_signals();
+        let signals = cx.signals_take();
         for &(addr, signal) in &signals {
             let id = self.map.find(addr).expect("a peripheral that gets a signal has registers");
             if let (Err(fault), _) = self.signal(id, signal, cx) {
@@ -1013,7 +1013,7 @@ impl Io {
 
     /// Forget the waits for an access that `gone` says are gone. The accesses
     /// are made all the same.
-    fn forget_askers(&mut self, gone: impl Fn(WaitKey) -> bool) {
+    fn askers_forget(&mut self, gone: impl Fn(WaitKey) -> bool) {
         self.accesses.iter_mut().for_each(|(asker, _)| asker.forget(&gone));
         self.queued.iter_mut().for_each(|(_, asker, _)| asker.forget(&gone));
         self.pending.iter_mut().for_each(|(_, asker)| asker.forget(&gone));
@@ -1069,9 +1069,9 @@ impl Io {
         // simulation need not be told of it.
         self.wakes_through.busy.store(true, Ordering::Release);
         let (result, also) = act(self, cx);
-        let frequency = cx.take_frequency();
-        let halt = cx.take_halt();
-        let deferred = cx.take_deferred();
+        let frequency = cx.frequency_take();
+        let halt = cx.halt_take();
+        let deferred = cx.deferred_take();
         let changed = self.reset_and_signal(cx) || frequency.is_some();
         self.poll(cx, if changed { Also::All } else { also }, watch, mem);
         self.wakes_through.busy.store(false, Ordering::Release);
@@ -1084,16 +1084,16 @@ impl Io {
         }
         // A peripheral polled after `act` asked for the later change.
         let frequency = self.frequency.take().or(frequency);
-        assert_eq!(cx.take_halt(), 0, "only a register access or a signal halts the core");
-        let resets = cx.take_peripheral_resets();
+        assert_eq!(cx.halt_take(), 0, "only a register access or a signal halts the core");
+        let resets = cx.peripheral_resets_take();
         assert!(resets.is_empty(), "only a register access resets a peripheral");
-        assert!(cx.take_signals().is_empty(), "only a register access signals a peripheral");
-        assert!(!cx.take_deferred(), "only a register access is deferred");
-        assert!(cx.take_answer().is_none(), "only a poll answers a deferred access");
+        assert!(cx.signals_take().is_empty(), "only a register access signals a peripheral");
+        assert!(!cx.deferred_take(), "only a register access is deferred");
+        assert!(cx.answer_take().is_none(), "only a poll answers a deferred access");
         let answer = self.answer.take();
         let halt = halt + std::mem::take(&mut self.halt);
-        let (reset, fault) = (cx.take_reset(), self.fault.take());
-        let event = cx.take_event();
+        let (reset, fault) = (cx.reset_take(), self.fault.take());
+        let event = cx.event_take();
         Performed { result, frequency, halt, event, deferred, answer, reset, fault }
     }
 
@@ -1130,14 +1130,14 @@ impl Io {
         cx: &mut BusCx,
     ) -> (Result<Option<u32>, ComponentFault>, Also) {
         if cx.outside() {
-            return self.make_access(access, cx);
+            return self.access_make(access, cx);
         }
         if let Some(id) = self.stalled_by(access) {
             self.queued.push((id, Asker::Core, access));
             cx.defer().expect("the core can wait");
             return (Ok(Some(0)), Also::Nothing);
         }
-        let (answer, also) = self.make_access(access, cx);
+        let (answer, also) = self.access_make(access, cx);
         if let (true, true, Also::One(id)) = (cx.deferred(), answer.is_ok(), also) {
             self.pending.push((id, Asker::Core));
         }
@@ -1145,7 +1145,7 @@ impl Io {
     }
 
     /// Make an access to a peripheral's register at once.
-    fn make_access(
+    fn access_make(
         &mut self,
         access: IoAccess,
         cx: &mut BusCx,
@@ -1159,7 +1159,7 @@ impl Io {
             self.check_settled(id, cx);
         }
         let sources = self.reads_sources[id.index()].then(|| self.sources(id, cx.cycle));
-        cx.set_interrupt_sources(sources);
+        cx.interrupt_sources_set(sources);
         cx.enter(self.domains[id.index()]);
         let peripheral = self.peripherals.get_mut(id);
         let result = match access {
@@ -1168,11 +1168,11 @@ impl Io {
                 peripheral.write(addr, size, value, cx).map(|()| Some(0))
             }
             IoAccess::WriteBit(addr, bit, value) => {
-                peripheral.write_bit(addr, bit, value, cx).map(|()| Some(0))
+                peripheral.bit_write(addr, bit, value, cx).map(|()| Some(0))
             }
         };
         cx.enter(DomainId::CHIP);
-        cx.set_interrupt_sources(None);
+        cx.interrupt_sources_set(None);
         (result.map_err(|fault| self.named(id, fault)), Also::One(id))
     }
 
@@ -1196,7 +1196,7 @@ impl Io {
 
     /// Drop the answer to the deferred access, which the core has abandoned.
     /// If the access is still queued, it is not made.
-    pub(super) fn drop_answer(&mut self) {
+    pub(super) fn answer_drop(&mut self) {
         self.queued.retain(|(_, asker, _)| !matches!(asker, Asker::Core));
         for (_, asker) in &mut self.pending {
             if matches!(asker, Asker::Core) {
@@ -1314,7 +1314,7 @@ impl Io {
         mark(&mut self.fresh, id);
         self.timers.retain(|timer| timer.wait.0 != id);
         self.answers.retain(|&((asker, _), _)| asker != id);
-        self.forget_askers(|(asker, _)| asker == id);
+        self.askers_forget(|(asker, _)| asker == id);
         // Those queued for it meet a peripheral in reset.
         self.release_queued(id);
         if let Some(index) = self.pending.iter().position(|&(asked, _)| asked == id)

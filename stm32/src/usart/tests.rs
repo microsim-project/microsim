@@ -13,7 +13,7 @@ use microsim_core::param::Param;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::Config;
@@ -56,7 +56,7 @@ pub(super) fn bench() -> Bench {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let w =
         |mcu: &mut Standalone, addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
     w(&mut mcu, 0x4002_1034, 1); // IOPENR: GPIOA
@@ -70,12 +70,12 @@ pub(super) fn bench() -> Bench {
     w(&mut mcu, 0x5000_0000, moder);
     let tx = mcu.pad("PA2").unwrap();
     let pa3 = mcu.pad("PA3").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let sender = mcu.nets_mut().add_driver(pa3, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let sender = mcu.nets_mut().driver_add(pa3, bench, Electrical::PLACEHOLDER);
     mcu.drive(sender, Drive::High);
     let pa10 = mcu.pad("PA10").unwrap();
-    let other = mcu.nets_mut().add_driver(pa10, bench, Electrical::PLACEHOLDER);
+    let other = mcu.nets_mut().driver_add(pa10, bench, Electrical::PLACEHOLDER);
     mcu.drive(other, Drive::High);
     Bench { mcu, tx, sender, usart: USART2 }
 }
@@ -141,7 +141,11 @@ impl Bench {
         }
         for (cycle, high) in levels {
             let time = at(&self.mcu, cycle);
-            self.mcu.schedule_drive(self.sender, if high { Drive::High } else { Drive::Low }, time);
+            self.mcu.driver_schedule(
+                self.sender,
+                if high { Drive::High } else { Drive::Low },
+                time,
+            );
         }
     }
 
@@ -150,19 +154,23 @@ impl Bench {
         let (during, after) =
             if low { (Drive::Low, Drive::High) } else { (Drive::High, Drive::Low) };
         let (from, to) = (self.mcu.time_of_cycle(cycle), self.mcu.time_of_cycle(cycle + cycles));
-        self.mcu.schedule_drive(self.sender, during, from);
-        self.mcu.schedule_drive(self.sender, after, to);
+        self.mcu.driver_schedule(self.sender, during, from);
+        self.mcu.driver_schedule(self.sender, after, to);
     }
 
     /// A frame on PA3 with its start bit at `start`: `bits` bits of `word`,
     /// LSB first, and a stop bit, of `bit` cycles each.
-    fn send_word(&mut self, start: u64, word: u16, bits: u64, bit: u64) {
+    fn word_send(&mut self, start: u64, word: u16, bits: u64, bit: u64) {
         let mut levels = vec![(start, false)];
         levels.extend((0..bits).map(|index| (start + (index + 1) * bit, word >> index & 1 != 0)));
         levels.push((start + (bits + 1) * bit, true));
         for (cycle, high) in levels {
             let time = self.mcu.time_of_cycle(cycle);
-            self.mcu.schedule_drive(self.sender, if high { Drive::High } else { Drive::Low }, time);
+            self.mcu.driver_schedule(
+                self.sender,
+                if high { Drive::High } else { Drive::Low },
+                time,
+            );
         }
     }
 
@@ -435,7 +443,7 @@ fn the_receiver_takes_words_of_seven_and_nine_bits() {
     for (m, bits, word) in [(M1, 7, 0x5A), (M0, 9, 0x1A5)] {
         let mut b = bench();
         b.enable(100, RE | m);
-        b.send_word(1000, word, bits, BIT);
+        b.word_send(1000, word, bits, BIT);
         // Sample 10 of the stop bit.
         let decided = 1001 + (bits + 1) * BIT + 9;
         b.at(decided - 1);
@@ -459,13 +467,13 @@ fn a_parity_error_sets_pe_with_rxne() {
     let mut b = bench();
     b.enable(100, RE | M0 | PCE | PEIE);
     // 0x55 with a parity bit of 0 is even.
-    b.send_word(1000, 0x055, 9, BIT);
+    b.word_send(1000, 0x055, 9, BIT);
     b.at(1001 + 10 * BIT + 9);
     assert_eq!(b.isr() & (RXNE | PE), RXNE);
     assert!(!b.requested(1001 + 10 * BIT + 10));
     assert_eq!(b.read(reg::RDR), 0x055);
     // 0x55 with a parity bit of 1 is odd.
-    b.send_word(2000, 0x155, 9, BIT);
+    b.word_send(2000, 0x155, 9, BIT);
     let decided = 2001 + 10 * BIT + 9;
     b.at(decided - 1);
     assert_eq!(b.isr() & (RXNE | PE), 0);
@@ -530,9 +538,9 @@ fn with_flow_control(b: &mut Bench) -> DriverId {
     let moder = b.mcu.read(0x5000_0000, Size::Word).unwrap();
     b.mcu.write(0x5000_0000, Size::Word, moder & !0xF | 0xA).unwrap();
     let pa0 = b.mcu.pad("PA0").unwrap();
-    let bench = b.mcu.sim.add_component("cts", None);
-    b.mcu.sim.set_rails(bench, b.mcu.rails);
-    let cts = b.mcu.nets_mut().add_driver(pa0, bench, Electrical::PLACEHOLDER);
+    let bench = b.mcu.sim.component_add("cts", None);
+    b.mcu.sim.rails_set(bench, b.mcu.rails);
+    let cts = b.mcu.nets_mut().driver_add(pa0, bench, Electrical::PLACEHOLDER);
     b.mcu.drive(cts, Drive::High);
     cts
 }
@@ -557,7 +565,7 @@ fn with_ctse_a_frame_waits_for_cts_low() {
     b.at(400);
     assert_eq!(b.tx_history(), [(100, Level::High)], "the frame waits");
     let at = b.mcu.time_of_cycle(500);
-    b.mcu.schedule_drive(cts, Drive::Low, at);
+    b.mcu.driver_schedule(cts, Drive::Low, at);
     b.at(501);
     assert_eq!(b.isr() & (CTS | CTSIF), CTS | CTSIF);
     assert!(b.requested(501));
@@ -621,8 +629,8 @@ fn a_line_released_mid_frame_is_a_finding() {
     let mut b = bench();
     b.enable(100, RE);
     let (low, released) = (b.mcu.time_of_cycle(1000), b.mcu.time_of_cycle(1000 + 2 * BIT));
-    b.mcu.schedule_drive(b.sender, Drive::Low, low);
-    b.mcu.schedule_drive(b.sender, Drive::HighZ, released);
+    b.mcu.driver_schedule(b.sender, Drive::Low, low);
+    b.mcu.driver_schedule(b.sender, Drive::HighZ, released);
     let result = b.mcu.advance_to(b.mcu.time_of_cycle(1200));
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) = result
     else {
@@ -1017,7 +1025,7 @@ fn on_hsiker_usart1_counts_hsi48_divided_by_hsikerdiv() {
 #[test]
 fn on_the_lse_usart1_counts_the_lses_cycles() {
     let mut b = bench();
-    crate::testing::place_crystal(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+    crate::testing::crystal_place(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
     b.mcu.write(0x4002_105C, Size::Word, 1).unwrap(); // RCC_CSR1 LSEON
     // 2 ms at 12 MHz.
     b.at(24_000);
@@ -1045,7 +1053,7 @@ fn on_the_lse_usart1_counts_the_lses_cycles() {
 #[test]
 fn usart1_on_the_lse_needs_lseon_and_lserdy() {
     let mut b = bench();
-    crate::testing::place_crystal(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+    crate::testing::crystal_place(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
     b.mcu.write(0x4002_1040, Size::Word, 0).unwrap(); // RCC_APBENR2
     b.mcu.write(0x4002_1054, Size::Word, 0b11).unwrap(); // RCC_CCIPR USART1SEL
     let what = "a USART clocked in RCC on the LSE while LSEON is clear or LSERDY is not yet set";

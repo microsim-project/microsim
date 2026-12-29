@@ -12,19 +12,19 @@ use super::add;
 /// capacitor C1 between `ends` of the rails and the net.
 fn bench(ends: impl FnOnce(Rails, NetId) -> [NetId; 2]) -> (Sim, NetId) {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
-    let net = sim.add_net("NET");
-    let mut u1 = sim.build_component("U1", None).on(rails);
-    let driver = u1.add_driver(net, Electrical::PLACEHOLDER);
+    let rails = sim.supply_add("VCC", "GND", 5.0);
+    let net = sim.net_add("NET");
+    let mut u1 = sim.component_build("U1", None).on(rails);
+    let driver = u1.driver_add(net, Electrical::PLACEHOLDER);
     u1.drive(driver, Drive::High);
-    let mut c1 = sim.build_component("C1", Some("100nF")).on(rails);
+    let mut c1 = sim.component_build("C1", Some("100nF")).on(rails);
     add(&mut c1, ends(rails, net), Capacitance::from_nf(100));
     (sim, net)
 }
 
 /// Have U2 read `net` after 1 µs.
 fn read_later(sim: &mut Sim, net: NetId) {
-    let mut u2 = sim.build_component("U2", None);
+    let mut u2 = sim.component_build("U2", None);
     let input = In::new(&u2, net);
     u2.spawn(move |cx| async move {
         cx.delay(Time::from_us(1)).await;

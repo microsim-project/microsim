@@ -66,7 +66,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::pin::check::{check_frequency, check_pulse};
+use microsim_core::pin::check::{frequency_check, pulse_check};
 use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
@@ -389,7 +389,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         let net = pins.io[index];
         io[index] = In::new(sim, net).named(name);
         q.push(Out::delayed(sim, net, Time::ZERO, &through).push_pull(sim, q_name));
-        let pull_up = sim.add_driver(net, PULL_UP);
+        let pull_up = sim.driver_add(net, PULL_UP);
         sim.drive(pull_up, Drive::PullUp);
     }
     let chip = Ls593 {
@@ -412,7 +412,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         counted_at: None,
         registered_at: None,
     };
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut chip = chip.clone();
         async move {
             chip.power_up();
@@ -494,35 +494,35 @@ impl Ls593 {
     fn step(&mut self, cx: TaskCx) {
         let before = self.before;
         let now = self.controls().map(In::level);
-        self.check_pulses(cx, before);
-        self.check_load_recovery(cx, before, now);
+        self.pulses_check(cx, before);
+        self.load_recovery_check(cx, before, now);
         let (was_register, was_count) = (self.register, self.count);
         self.clock_register(cx, before, now);
         let counted = self.clock_counter(cx, before, now);
         // The direct inputs.
         self.count =
             overridden(self.count, self.register, active_low(now[CCLR]), active_low(now[CLOAD]));
-        self.drive_outputs(before, now, was_register, was_count, counted);
+        self.outputs_drive(before, now, was_register, was_count, counted);
         self.before = now;
     }
 
     /// Report the clock, clear and load pulses that just ended too short.
-    fn check_pulses(&self, cx: TaskCx, before: [Level; 9]) {
+    fn pulses_check(&self, cx: TaskCx, before: [Level; 9]) {
         let required = self.timing.requirements;
         let clock = required.counter_clock_pulse;
         let (low, high) = (("CCK low", clock), ("CCK high", clock));
-        check_pulse(cx, self.cck, before[CCK], Some(low), Some(high));
+        pulse_check(cx, self.cck, before[CCK], Some(low), Some(high));
         let register_clock = required.register_clock_pulse;
         let (low, high) = (("RCK low", register_clock), ("RCK high", register_clock));
-        check_pulse(cx, self.rck, before[RCK], Some(low), Some(high));
+        pulse_check(cx, self.rck, before[RCK], Some(low), Some(high));
         let clear = ("CCLR low", required.clear_pulse);
-        check_pulse(cx, self.cclr, before[CCLR], Some(clear), None);
+        pulse_check(cx, self.cclr, before[CCLR], Some(clear), None);
         let load = ("CLOAD low", required.load_pulse);
-        check_pulse(cx, self.cload, before[CLOAD], Some(load), None);
+        pulse_check(cx, self.cload, before[CLOAD], Some(load), None);
     }
 
     /// Report an RCK↑ too soon before CLOAD rises.
-    fn check_load_recovery(&self, cx: TaskCx, before: [Level; 9], now: [Level; 9]) {
+    fn load_recovery_check(&self, cx: TaskCx, before: [Level; 9], now: [Level; 9]) {
         let at = cx.now();
         let cload_rose = before[CLOAD] == Level::Low && now[CLOAD] == Level::High;
         let limit = self.timing.requirements.rck_before_cload;
@@ -583,7 +583,7 @@ impl Ls593 {
                 known => known,
             };
             if direct == [Some(true); 2] {
-                self.check_count_setup(cx);
+                self.count_setup_check(cx);
             }
             match enabled {
                 Some(true) => self.count = next(self.count),
@@ -606,11 +606,11 @@ impl Ls593 {
 
     /// Report a CCK↑ that came too fast, or before the inputs it samples
     /// were set up.
-    fn check_count_setup(&mut self, cx: TaskCx) {
+    fn count_setup_check(&mut self, cx: TaskCx) {
         let required = self.timing.requirements;
         let at = cx.now();
         let by = "CCK frequency";
-        check_frequency(cx, self.cck, self.counted_at, required.max_clock_hz, by);
+        frequency_check(cx, self.cck, self.counted_at, required.max_clock_hz, by);
         self.counted_at = Some(at);
         let setups = [
             (self.cload, required.cload_before_cck, "CLOAD inactive before CCK↑"),
@@ -627,7 +627,7 @@ impl Ls593 {
 
     /// Drive A to H and RCO where they changed, each after the longest delay
     /// of what changed it.
-    fn drive_outputs(
+    fn outputs_drive(
         &mut self,
         before: [Level; 9],
         now: [Level; 9],

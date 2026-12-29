@@ -58,7 +58,7 @@ fn machine(row: &Row) -> Machine<Cpux> {
     }
     let mut r = [0x0300; 16];
     (r[0], r[1], r[2], r[3]) = (AT, 0x0400, 0, 0);
-    machine.cpu.set_registers(Registers { r });
+    machine.cpu.registers_set(Registers { r });
     machine
 }
 

@@ -9,7 +9,7 @@ use microsim_core::Lines;
 use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
-use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 use super::*;
 use crate::clocks::TOO_FAST;
@@ -76,7 +76,7 @@ impl Bench {
         );
         let config = config.params(Param::Typical).skip_start_up();
         let mut mcu = Standalone::new(config).unwrap();
-        mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+        mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
         let (halves, starts) = stubs();
         let data: Vec<u8> = halves.iter().flat_map(|half| half.to_le_bytes()).collect();
         mcu.load(&[Segment { addr: IN_FLASH, data }]).unwrap();

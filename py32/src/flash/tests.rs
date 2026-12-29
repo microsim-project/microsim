@@ -9,7 +9,7 @@ use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 use super::*;
 use crate::py32f030::{Config, Standalone, device};
@@ -88,14 +88,14 @@ const FORBIDDEN: &str = "its read protection or its SDK area forbids";
 fn unlocked() -> Rig {
     let mut rig = locked();
     rig.unlock();
-    rig.set_timing(1);
+    rig.timing_set(1);
     rig
 }
 
 impl Rig {
     /// Put [`WRITER`] and [`STUB`] into the flash.
     fn load(&mut self) {
-        self.mcu.load(&parse_elf(WRITER, EM_ARM).unwrap()).unwrap();
+        self.mcu.load(&elf_parse(WRITER, EM_ARM).unwrap()).unwrap();
         let data: Vec<u8> = STUB.iter().flat_map(|half| half.to_le_bytes()).collect();
         let stubs = [INSIDE, OUTSIDE].map(|addr| Segment { addr, data: data.clone() });
         self.mcu.load(&stubs).unwrap();
@@ -130,7 +130,7 @@ impl Rig {
     fn relaunch(&mut self, register: u32, value: u32) {
         self.launch_options(register, value);
         self.unlock();
-        self.set_timing(1);
+        self.timing_set(1);
     }
 
     /// Have the DMA read a word of the flash.
@@ -169,14 +169,14 @@ impl Rig {
         }
     }
 
-    fn unlock_options(&mut self) {
+    fn options_unlock(&mut self) {
         for key in OPTION_KEYS {
             self.set(reg::OPTKEYR, key);
         }
     }
 
     /// Copy the factory's timing for the frequency that HSI_FS `index` selects.
-    fn set_timing(&mut self, index: u32) {
+    fn timing_set(&mut self, index: u32) {
         let words = [0, 1, 2, 3, 4].map(|word| {
             let address = 0x1FFF_0F1C + 0x14 * index + 4 * word;
             self.mcu.read(address, Size::Word).unwrap()
@@ -194,13 +194,13 @@ impl Rig {
     }
 
     /// Have the option bytes programmed with `value` for an option register.
-    fn program_options(&mut self, register: u32, value: u32) {
+    fn options_program(&mut self, register: u32, value: u32) {
         self.program_options_after(register, value, 4010);
     }
 
     /// Have them programmed, which takes less than `us` microseconds.
     fn program_options_after(&mut self, register: u32, value: u32, us: u64) {
-        self.unlock_options();
+        self.options_unlock();
         self.set(register, value);
         self.set(reg::CR, OPTSTRT);
         self.set(reg::OPTION_START, 0);
@@ -209,7 +209,7 @@ impl Rig {
 
     /// Program an option register's bytes, and load them.
     fn launch_options(&mut self, register: u32, value: u32) {
-        self.program_options(register, value);
+        self.options_program(register, value);
         self.set(reg::CR, OBL_LAUNCH);
         self.wait_us(10).unwrap();
     }
@@ -253,7 +253,7 @@ impl Rig {
     /// Have the core write the page at `page` as RM section 4.2.3.2 has it,
     /// with PG set. The operation has started then.
     #[track_caller]
-    fn write_page(&mut self, page: u32) {
+    fn page_write(&mut self, page: u32) {
         for word in 0..32 {
             if word == 31 {
                 let cr = self.get(reg::CR);
@@ -266,7 +266,7 @@ impl Rig {
     #[track_caller]
     fn program(&mut self, page: u32) {
         self.set(reg::CR, PG);
-        self.write_page(page);
+        self.page_write(page);
         self.wait_us(1000).unwrap();
         assert_eq!(self.get(reg::SR), 0);
         self.set(reg::CR, 0);
@@ -384,7 +384,7 @@ fn two_more_keys_unlock_the_option_bytes() {
     assert_eq!(rig.get(reg::CR), 0);
     rig.set(reg::CR, OPTLOCK);
     assert_eq!(rig.get(reg::CR), OPTLOCK);
-    rig.unlock_options();
+    rig.options_unlock();
     rig.set(reg::CR, LOCK);
     assert_eq!(rig.get(reg::CR), LOCK | OPTLOCK);
 }
@@ -395,7 +395,7 @@ fn two_more_keys_unlock_the_option_bytes() {
 fn a_page_is_programmed_with_32_words_in_tprog() {
     let mut rig = unlocked();
     rig.set(reg::CR, PG | EOPIE);
-    rig.write_page(TARGET);
+    rig.page_write(TARGET);
     assert_eq!(rig.get(reg::SR), BSY);
     assert_eq!(rig.get(reg::CR), OPTLOCK | PG | EOPIE | PGSTRT);
     rig.wait_us(985).unwrap();
@@ -411,7 +411,7 @@ fn a_page_is_programmed_with_32_words_in_tprog() {
     rig.set(reg::SR, EOP);
     assert_eq!((rig.get(reg::SR), rig.requests()), (0, false));
     // The next page, with PG still set.
-    rig.write_page(TARGET + 128);
+    rig.page_write(TARGET + 128);
     rig.wait_us(1000).unwrap();
     assert_eq!(rig.word(TARGET + 252), 0x1234_001F);
 }
@@ -458,7 +458,7 @@ fn a_word_erases_its_page_its_sector_or_all_of_the_flash() {
 fn a_chip_may_take_the_datasheets_maximum() {
     let mut rig = with(Config::new(device()).params(Param::Maximum));
     rig.unlock();
-    rig.set_timing(1);
+    rig.timing_set(1);
     rig.set(reg::CR, PER);
     rig.poke(TARGET, 0).unwrap();
     rig.wait_us(4485).unwrap();
@@ -466,7 +466,7 @@ fn a_chip_may_take_the_datasheets_maximum() {
     rig.wait_us(10).unwrap();
     assert_eq!(rig.get(reg::SR), 0);
     rig.set(reg::CR, PG);
-    rig.write_page(TARGET);
+    rig.page_write(TARGET);
     rig.wait_us(1485).unwrap();
     assert_eq!(rig.get(reg::SR), BSY);
     rig.wait_us(10).unwrap();
@@ -520,7 +520,7 @@ fn only_accesses_to_the_flash_and_to_flash_cr_wait_for_an_operation() {
     // The access that waits: the flash, FLASH_CR, and the option bytes.
     for access in 0..3 {
         let mut rig = unlocked();
-        rig.mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+        rig.mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
         rig.set(reg::CR, PER);
         rig.mcu.cpu.r[6] = access;
         rig.wait_us(2900).unwrap();
@@ -610,7 +610,7 @@ fn a_write_to_the_flash_that_starts_nothing_is_a_fault() {
             b .
         "
     );
-    rig.mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    rig.mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let fault = rig.wait_us(10).unwrap_err();
     assert!(fault.contains("narrower than a word, which is a HardFault"), "{fault}");
 }
@@ -633,7 +633,7 @@ fn an_operation_needs_the_hsi_and_the_factorys_timing_for_it() {
         let trim = rig.word(0x1FFF_0F08);
         let icscr = rig.word(RCC_ICSCR) & !0xFFFF;
         rig.mcu.write(RCC_ICSCR, Size::Word, icscr | trim).unwrap();
-        rig.set_timing(index);
+        rig.timing_set(index);
         rig.set(reg::CR, PER);
         rig.poke(TARGET, 0)
     };
@@ -659,7 +659,7 @@ fn the_timing_that_an_operation_needs_is_this_chips() {
     let config = config.factory_word(0x1FFF_0F30, 0x0090_3C3D).unwrap();
     let mut rig = with(config);
     rig.unlock();
-    rig.set_timing(1);
+    rig.timing_set(1);
     assert_eq!((rig.get(reg::TS0), rig.get(reg::TS1), rig.get(reg::TS3)), (0x3D, 0x90, 0x3C));
     rig.set(reg::CR, PER);
     rig.poke(TARGET, 0).unwrap();
@@ -675,7 +675,7 @@ fn new_option_bytes_are_loaded_by_obl_launch() {
     let mut rig = unlocked();
     rig.set(reg::WRPR, 0xFFF7);
     assert_eq!(rig.get(reg::WRPR), 0xFFFF, "FLASH_WRPR is write-protected");
-    rig.unlock_options();
+    rig.options_unlock();
     rig.set(reg::WRPR, 0xFFF7);
     assert_eq!(rig.get(reg::WRPR), 0xFFF7);
     rig.set(reg::CR, OPTSTRT | EOPIE);
@@ -694,7 +694,7 @@ fn new_option_bytes_are_loaded_by_obl_launch() {
     rig.wait_us(10).unwrap();
     assert_eq!(rig.get(reg::WRPR), 0xFFFF);
     rig.unlock();
-    rig.unlock_options();
+    rig.options_unlock();
     rig.set(reg::CR, OBL_LAUNCH);
     rig.wait_us(10).unwrap();
     assert_eq!((rig.get(reg::CR), rig.get(reg::WRPR)), (LOCK | OPTLOCK, 0xFFF7));
@@ -712,7 +712,7 @@ fn new_option_bytes_are_loaded_by_obl_launch() {
 fn write_protection_leaves_the_flash_as_it_is_and_sets_wrperr() {
     let mut rig = unlocked();
     rig.program(TARGET);
-    rig.unlock_options();
+    rig.options_unlock();
     // Sector 3, which TARGET is in.
     rig.set(reg::WRPR, 0xFFF7);
     rig.set(reg::CR, OPTSTRT);
@@ -726,7 +726,7 @@ fn write_protection_leaves_the_flash_as_it_is_and_sets_wrperr() {
     rig.set(reg::CR, OBL_LAUNCH);
     rig.wait_us(10).unwrap();
     rig.unlock();
-    rig.set_timing(1);
+    rig.timing_set(1);
     for (mode, address) in [(PER, TARGET), (SER, TARGET), (MER, FLASH + 0x5000)] {
         rig.set(reg::CR, mode | ERRIE | EOPIE);
         rig.poke(address, 0).unwrap();
@@ -736,7 +736,7 @@ fn write_protection_leaves_the_flash_as_it_is_and_sets_wrperr() {
         assert_eq!(rig.word(TARGET), 0x1234_0000);
     }
     rig.set(reg::CR, PG);
-    rig.write_page(TARGET + 128);
+    rig.page_write(TARGET + 128);
     assert_eq!((rig.get(reg::SR), rig.requests()), (WRPERR, false));
     assert_eq!(rig.get(reg::CR), OPTLOCK | PG);
     assert_eq!(rig.word(TARGET + 128), u32::MAX);
@@ -754,7 +754,7 @@ fn obl_launch_while_the_option_bytes_are_locked_is_a_fault() {
     assert!(rig.refused(reg::CR, LOCK | OPTLOCK | OBL_LAUNCH).contains("while OPTLOCK is set"));
     rig.unlock();
     assert!(rig.refused(reg::CR, OPTLOCK | OBL_LAUNCH).contains("while OPTLOCK is set"));
-    rig.unlock_options();
+    rig.options_unlock();
     rig.set(reg::CR, OBL_LAUNCH);
 }
 
@@ -763,7 +763,7 @@ fn obl_launch_while_the_option_bytes_are_locked_is_a_fault() {
 fn an_option_that_is_not_modelled_and_that_firmware_changes_is_a_fault_once_loaded() {
     let fault = |register: u32, value: u32| {
         let mut rig = unlocked();
-        rig.program_options(register, value);
+        rig.options_program(register, value);
         rig.set(reg::CR, OBL_LAUNCH);
         rig.wait_us(10).unwrap_err()
     };
@@ -777,25 +777,25 @@ fn an_option_that_is_not_modelled_and_that_firmware_changes_is_a_fault_once_load
 fn firmware_can_switch_the_brown_out_reset_on() {
     let start = || {
         let mut rig = unlocked();
-        rig.mcu.set_volts(3.3);
-        rig.program_options(reg::OPTR, 0xB7AA);
+        rig.mcu.volts_set(3.3);
+        rig.options_program(reg::OPTR, 0xB7AA);
         rig
     };
     let mut rig = start();
-    rig.mcu.set_volts(2.2);
+    rig.mcu.volts_set(2.2);
     rig.wait_us(10).unwrap();
     assert!(!rig.mcu.chip.held_in_reset(), "not loaded yet");
-    rig.mcu.set_volts(3.3);
+    rig.mcu.volts_set(3.3);
     rig.set(reg::CR, OBL_LAUNCH);
     rig.wait_us(10).unwrap();
     assert!(!rig.mcu.chip.held_in_reset());
-    rig.mcu.set_volts(2.2);
+    rig.mcu.volts_set(2.2);
     rig.wait_us(10).unwrap();
     assert!(rig.mcu.chip.held_in_reset());
 
     // Which of the two the detector starts from is not described.
     let mut rig = start();
-    rig.mcu.set_volts(2.35);
+    rig.mcu.volts_set(2.35);
     rig.set(reg::CR, OBL_LAUNCH);
     assert!(rig.wait_us(10).unwrap_err().contains("between its two thresholds"));
 }
@@ -806,16 +806,16 @@ fn firmware_can_switch_the_brown_out_reset_on() {
 fn a_brown_out_reset_loads_the_option_bytes() {
     let config = Config::new(device()).option("BOR_EN", 1).params(Param::Typical);
     let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
-    mcu.set_volts(3.4);
+    mcu.volts_set(3.4);
     let mut rig = Rig { mcu, next: 0x2000_0100 };
     rig.load();
     rig.wait_us(10).unwrap();
     rig.unlock();
-    rig.set_timing(1);
-    rig.program_options(reg::WRPR, 0xFFF7);
+    rig.timing_set(1);
+    rig.options_program(reg::WRPR, 0xFFF7);
     assert_eq!(rig.get(reg::WRPR), 0xFFFF);
     for volts in [3.0, 3.4] {
-        rig.mcu.set_volts(volts);
+        rig.mcu.volts_set(volts);
         rig.wait_us(10).unwrap();
     }
     assert_eq!(rig.get(reg::WRPR), 0xFFF7);
@@ -911,7 +911,7 @@ fn read_protection_keeps_code_in_the_ram_and_the_dma_from_the_flash() {
     rig.set(reg::CR, 0);
     rig.mcu.reset(Reset::Software).unwrap();
     rig.unlock();
-    rig.set_timing(1);
+    rig.timing_set(1);
     rig.program(TARGET);
     assert_eq!(rig.word(TARGET), 0x1234_0000);
 }
@@ -937,7 +937,7 @@ fn taking_back_a_protection_erases_the_flash() {
         let mut rig = unlocked();
         rig.relaunch(register, on);
         rig.stay_in_ram();
-        rig.unlock_options();
+        rig.options_unlock();
         rig.set(register, off);
         rig.set(reg::CR, OPTSTRT);
         rig.set(reg::OPTION_START, 0);
@@ -971,7 +971,7 @@ fn taking_back_a_protection_erases_the_flash() {
 #[test]
 fn an_undescribed_change_of_a_protection_is_a_fault() {
     let start = |rig: &mut Rig, register: u32, value: u32| {
-        rig.unlock_options();
+        rig.options_unlock();
         rig.set(register, value);
         rig.set(reg::CR, OPTSTRT);
         rig.refused(reg::OPTION_START, 0)
@@ -986,7 +986,7 @@ fn an_undescribed_change_of_a_protection_is_a_fault() {
     assert!(start(&mut rig, reg::OPTR, 0xBEAA).contains("sectors under write protection"));
 
     let mut rig = unlocked();
-    rig.program_options(reg::OPTR, 0xBEBB);
+    rig.options_program(reg::OPTR, 0xBEBB);
     rig.set(reg::CR, OPTLOCK);
     assert!(start(&mut rig, reg::OPTR, 0xBEAA).contains("never loaded"));
 }
@@ -1007,7 +1007,7 @@ fn firmware_can_change_nboot1_and_bor_lev() {
 #[test]
 fn an_nrst_mode_that_firmware_changes_makes_pf2_a_gpio_pin_once_loaded() {
     let mut rig = unlocked();
-    rig.program_options(reg::OPTR, 0xFEAA);
+    rig.options_program(reg::OPTR, 0xFEAA);
     let fault = rig.pf2_as_output().unwrap_err();
     assert!(fault.contains("NRST_MODE"), "{fault}");
     rig.set(reg::CR, OBL_LAUNCH);
@@ -1034,20 +1034,20 @@ fn an_nrst_mode_that_firmware_changes_makes_pf2_a_gpio_pin_once_loaded() {
 fn an_nrst_mode_that_firmware_changes_makes_pf2_the_reset_pin_once_loaded() {
     let mut rig = with(Config::new(device()).option("NRST_MODE", 1).params(Param::Typical));
     let net = rig.mcu.pad("PF2").unwrap();
-    let bench = rig.mcu.sim.add_component("bench", None);
-    rig.mcu.sim.set_rails(bench, rig.mcu.rails);
-    let button = rig.mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    let bench = rig.mcu.sim.component_add("bench", None);
+    rig.mcu.sim.rails_set(bench, rig.mcu.rails);
+    let button = rig.mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
     rig.mcu.nets_mut().drive(button, Drive::Low, Time::ZERO);
     rig.unlock();
-    rig.set_timing(1);
-    rig.program_options(reg::OPTR, 0xBEAA);
+    rig.timing_set(1);
+    rig.options_program(reg::OPTR, 0xBEAA);
     assert!(!rig.mcu.chip.held_in_reset());
     rig.or(RCC_CSR, 1 << 23); // RMVF
     rig.set(reg::CR, OBL_LAUNCH);
     rig.wait_us(100).unwrap();
     assert!(rig.mcu.chip.held_in_reset());
     let now = rig.mcu.now();
-    rig.mcu.schedule_drive(button, Drive::HighZ, now + Time::from_us(1));
+    rig.mcu.driver_schedule(button, Drive::HighZ, now + Time::from_us(1));
     rig.wait_us(10).unwrap();
     assert!(!rig.mcu.chip.held_in_reset());
     assert_eq!(rig.pf2(), Level::High, "NRST has its pull-up");
@@ -1066,7 +1066,7 @@ fn an_nrst_mode_that_firmware_changes_makes_pf2_the_reset_pin_once_loaded() {
 fn an_iwdg_sw_that_firmware_changes_starts_the_watchdog_once_loaded() {
     const IWDGRSTF: u32 = 1 << 29;
     let mut rig = unlocked();
-    rig.program_options(reg::OPTR, 0xAEAA);
+    rig.options_program(reg::OPTR, 0xAEAA);
     rig.wait_us(600_000).unwrap();
     assert_eq!(rig.word(RCC_CSR) & IWDGRSTF, 0);
     rig.set(reg::CR, OBL_LAUNCH);
@@ -1087,7 +1087,7 @@ fn an_iwdg_sw_that_firmware_changes_starts_the_watchdog_once_loaded() {
 fn an_iwdg_sw_that_firmware_changes_leaves_the_watchdog_off_once_loaded() {
     let mut rig = with(Config::new(device()).option("IWDG_SW", 0).params(Param::Typical));
     rig.unlock();
-    rig.set_timing(1);
+    rig.timing_set(1);
     rig.launch_options(reg::OPTR, 0xBEAA);
     rig.wait_us(1_100_000).unwrap();
     // IWDGRSTF, and LSIRDY.
@@ -1123,7 +1123,7 @@ fn a_reset_during_an_operation_is_a_fault() {
 #[test]
 fn reserved_bits_and_the_flashs_sleep_are_faults() {
     let mut rig = unlocked();
-    rig.unlock_options();
+    rig.options_unlock();
     let writes = [
         (reg::SR, 1 << 1),
         (reg::CR, 1 << 3),

@@ -11,14 +11,14 @@ use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_stm32::timer::{
     BIF, CC1E, CC1IF, CC1NE, CC1NP, CC1P, OC1PE, UIF, ccif, ccnp, mode, oc1m, ocm,
 };
 
 use super::*;
 use crate::py32f030::{Config, Standalone, device};
-use crate::testing::{Bench as Chip, HSE_PADS, LSE_PADS, add_crystal};
+use crate::testing::{Bench as Chip, HSE_PADS, LSE_PADS, crystal_add};
 
 mod f002b;
 mod f002b_c;
@@ -54,7 +54,7 @@ fn bench(base: u32) -> Bench {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let ahbenr = mcu.read(0x4002_1038, Size::Word).unwrap();
     for (addr, value) in [
         (0x4002_1034, 1),                               // RCC_IOPENR: GPIOA
@@ -108,14 +108,14 @@ impl Bench {
         let known = self.drivers.iter().find(|&&(name, _)| name == pin).map(|&(_, driver)| driver);
         let driver = known.unwrap_or_else(|| {
             let net = self.mcu.pad(pin).unwrap();
-            let outside = self.mcu.sim.add_component("outside", None);
-            self.mcu.sim.set_rails(outside, self.mcu.rails);
-            let driver = self.mcu.nets_mut().add_driver(net, outside, Electrical::PLACEHOLDER);
+            let outside = self.mcu.sim.component_add("outside", None);
+            self.mcu.sim.rails_set(outside, self.mcu.rails);
+            let driver = self.mcu.nets_mut().driver_add(net, outside, Electrical::PLACEHOLDER);
             self.drivers.push((pin, driver));
             driver
         });
         let time = self.mcu.time_of_cycle(cycle);
-        self.mcu.schedule_drive(driver, drive, time);
+        self.mcu.driver_schedule(driver, drive, time);
         self
     }
 
@@ -263,11 +263,11 @@ fn lock_protects_the_settings_of_tim1_tim16_and_tim17() {
 /// at the level that BKP makes inactive.
 fn with_break_sources(base: u32, bkp: u32) -> Bench {
     let mut b = bench(base);
-    b.mcu.set_volts(3.3);
+    b.mcu.volts_set(3.3);
     let gnd = b.mcu.rails.gnd;
     for (pin, volts) in [("PA1", 1.0), ("PB1", 2.0), ("PA3", 1.0), ("PA2", 2.0)] {
         let net = b.mcu.pad(pin).unwrap();
-        b.mcu.sim.add_source(net, gnd, volts);
+        b.mcu.sim.source_add(net, gnd, volts);
     }
     let apbenr2 = b.mcu.read(0x4002_1040, Size::Word).unwrap();
     for (addr, value) in [
@@ -299,12 +299,12 @@ fn with_break_sources(base: u32, bkp: u32) -> Bench {
 /// COMP1 or COMP2.
 fn raise(b: &mut Bench, source: usize) {
     if source == 0 {
-        b.mcu.set_volts(3.0);
+        b.mcu.volts_set(3.0);
         return;
     }
     let (net, gnd) = (b.mcu.pad(["PA1", "PA3"][source - 1]).unwrap(), b.mcu.rails.gnd);
     let of_pin = b.mcu.nets().source_between(net, gnd).unwrap();
-    b.mcu.sim.set_source(of_pin, 2.5);
+    b.mcu.sim.source_set(of_pin, 2.5);
 }
 
 /// RM section 10.1.2: PVD_LOCK, bit 2, connects the voltage detector to the
@@ -347,7 +347,7 @@ fn an_internal_break_holds_moe_clear_while_it_is_high() {
     assert_eq!((b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF), (0, BIF));
     let (net, gnd) = (b.mcu.pad("PA1").unwrap(), b.mcu.rails.gnd);
     let source = b.mcu.nets().source_between(net, gnd).unwrap();
-    b.mcu.sim.set_source(source, 1.0);
+    b.mcu.sim.source_set(source, 1.0);
     b.at(150).set(reg::BDTR, MOE | BKE | BKP | OSSI).set(reg::SR, !BIF).at(160);
     assert_eq!((b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF), (MOE, 0));
 }
@@ -436,7 +436,7 @@ fn tim14_captures_the_clocks_of_rcc() {
         let us = Time::from_us;
         for (pads, hz) in [(HSE_PADS, 24_000_000), (LSE_PADS, 32_768)] {
             let ends = pads.map(|pad| b.mcu.pad(pad).unwrap());
-            add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(us(100)));
+            crystal_add(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(us(100)));
         }
         // PWREN and DBP, RCC_ECSCR's HSE_FREQ and HSEON.
         b.or(0x4002_103C, 1 << 28).or(0x4000_7000, 1 << 8);

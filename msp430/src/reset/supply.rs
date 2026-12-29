@@ -41,7 +41,7 @@ impl Supply {
     /// with its RAM at `ram`.
     pub fn new(sim: &mut Builder, rails: Rails, levels: Levels, ram: u32) -> Supply {
         let now = sim.now();
-        let mut above = |volts: f64| sim.nets_mut().add_crossing(rails.vcc, rails.gnd, volts, now);
+        let mut above = |volts: f64| sim.nets_mut().crossing_add(rails.vcc, rails.gnd, volts, now);
         Supply {
             falling: above(levels.falling),
             rising: above(levels.falling + levels.hysteresis),

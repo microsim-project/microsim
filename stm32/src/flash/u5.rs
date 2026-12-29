@@ -75,7 +75,7 @@ impl Flash {
     }
 
     /// Take a new FLASH_ACR.
-    fn write_acr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn acr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & (PDREQ1 | PDREQ2 | SLEEP_PD) != 0 {
             return unmodelled("a power-down mode of the flash (FLASH_ACR PDREQ or SLEEP_PD)");
         }
@@ -86,7 +86,7 @@ impl Flash {
         let now = cx.clock.time_of_edge(cx.cycle);
         let clocks = &mut cx.shared_mut::<Shared>().clocks;
         clocks.settle(now)?;
-        clocks.set_flash_reads(limits, value & LATENCY)?;
+        clocks.flash_reads_set(limits, value & LATENCY)?;
         self.acr = value;
         Ok(())
     }
@@ -107,7 +107,7 @@ impl MemoryMapped for Flash {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let (mask, shift) = crate::rcc::lanes(self.acr(addr, cx)?, size);
-        self.write_acr(self.acr & !mask | value << shift & mask, cx)
+        self.acr_write(self.acr & !mask | value << shift & mask, cx)
     }
 }
 

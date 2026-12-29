@@ -55,7 +55,7 @@ pub(crate) fn find(
             what: "a clock on XTAL1 above the highest frequency for an external clock",
         });
     }
-    let finding = external.check_levels(nets.input_net(input), time, XTAL1);
+    let finding = external.levels_check(nets.input_net(input), time, XTAL1);
     Ok(Some(Found { clock: external.clock, hz, finding }))
 }
 
@@ -102,7 +102,7 @@ async fn behaviour(cx: Cx<Watch>) {
         // started to use the clock is reported then.
         if used.is_some() && before.is_some() && now != before {
             let time = cx.nets(|_, clock| clock.time_of_edge(cx.now()));
-            if let Some(finding) = now.and_then(|now| now.check_levels(net, time, XTAL1)) {
+            if let Some(finding) = now.and_then(|now| now.levels_check(net, time, XTAL1)) {
                 cx.report(finding);
             }
         }

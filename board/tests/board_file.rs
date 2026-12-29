@@ -275,7 +275,7 @@ fn resistors_divide_the_voltage_of_a_supply() {
 #[test]
 fn the_voltage_of_a_supply_can_change() {
     let (mut sim, board) = build(load(DIVIDER).unwrap());
-    sim.set_source(board.supply("5V").unwrap(), 4.0);
+    sim.source_set(board.supply("5V").unwrap(), 4.0);
     let [out, gnd] = ["OUT", "GND"].map(|name| board.net(name).unwrap());
     let volts = sim.voltage(out, gnd).unwrap();
     assert!((volts - 3.0).abs() < 1e-9, "{volts}");
@@ -315,7 +315,7 @@ fn a_disabled_supply_leaves_its_net_to_something_else() {
         let [out, vcc, gnd] = ["OUT", "5V", "GND"].map(|name| board.net(name).unwrap());
         assert_eq!(board.supply("5V"), None);
         assert_eq!(sim.voltage(vcc, gnd), None);
-        sim.add_source(vcc, gnd, 2.0);
+        sim.source_add(vcc, gnd, 2.0);
         let volts = sim.voltage(out, gnd).unwrap();
         assert!((volts - 1.5).abs() < 1e-9, "{volts}");
     }

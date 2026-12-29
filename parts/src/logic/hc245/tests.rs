@@ -29,21 +29,21 @@ struct Bench {
 /// channels.
 fn bench(timing: Timing, channel: usize, [oe, dir, a, b]: [Drive; 4]) -> Bench {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let mut net = |name: String| sim.add_net(name);
+    let rails = sim.rails_add("VCC", "GND");
+    let mut net = |name: String| sim.net_add(name);
     let pins = Pins {
         dir: net("DIR".into()),
         oe: net("OE".into()),
         a: std::array::from_fn(|index| net(format!("A{}", index + 1))),
         b: std::array::from_fn(|index| net(format!("B{}", index + 1))),
     };
-    let u1 = sim.add_component("U1", Some("74HC245"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("74HC245"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), pins, timing);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut driver = |net: NetId, drive| {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };
@@ -116,7 +116,7 @@ fn delay(timing: Timing, from: [Drive; 4], to: [Drive; 4], side: usize) -> Time 
     let mut bench = bench(timing, 0, from);
     let drivers = [bench.oe, bench.dir, bench.a, bench.b];
     for (driver, drive) in drivers.into_iter().zip(to) {
-        bench.sim.schedule_drive(driver, drive, SETTLE);
+        bench.sim.driver_schedule(driver, drive, SETTLE);
     }
     assert_eq!(bench.sim.run_until(SETTLE * 2), Ok(Stop::Deadline));
     let net = [bench.pins.a[0], bench.pins.b[0]][side];
@@ -174,12 +174,12 @@ fn contention(net: &str, time: Time, by: &'static str) -> Result<Stop, Fault> {
 fn both_sides_driving_a_bus_is_a_contention() {
     // A to B, while the bench drives B too.
     let mut b_driven = bench(Timing::TYPICAL_4V5, 2, [L, H, H, Z]);
-    b_driven.sim.schedule_drive(b_driven.b, H, SETTLE);
+    b_driven.sim.driver_schedule(b_driven.b, H, SETTLE);
     assert_eq!(b_driven.sim.run_until(SETTLE * 2), contention("B3", SETTLE, "B3"));
     // DIR turns to B to A while the bench still drives A: the A side meets
     // it once enabled, after ten.
     let mut turned = bench(Timing::TYPICAL_4V5, 0, [L, H, H, Z]);
-    turned.sim.schedule_drive(turned.dir, L, SETTLE);
+    turned.sim.driver_schedule(turned.dir, L, SETTLE);
     let found = contention("A1", SETTLE + ns(23), "A1");
     assert_eq!(turned.sim.run_until(SETTLE * 2), found);
 }
@@ -194,14 +194,14 @@ fn u1() -> Component {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{SN74HC245, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = SN74HC245.wiring(package_nets(&SN74HC245));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!([pins.dir, pins.oe].map(pin_number), [1, 19]);
     assert_eq!(pins.a.map(pin_number), [2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!(pins.b.map(pin_number), [18, 17, 16, 15, 14, 13, 12, 11]);
-    check_pinout(&SN74HC245, [pins.dir, pins.oe].into_iter().chain(pins.a).chain(pins.b));
+    pinout_check(&SN74HC245, [pins.dir, pins.oe].into_iter().chain(pins.a).chain(pins.b));
 }
 
 /// Section 6.6: each delay at 2 V and at 4.5 V, typical and at most.
@@ -213,7 +213,7 @@ fn each_delay_has_a_parameter() {
     use super::{SN74_2V, SN74_4V5, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
     assert_eq!(of(SN74_4V5, Param::Typical), Timing::TYPICAL_4V5);

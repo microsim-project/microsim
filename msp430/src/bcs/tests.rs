@@ -12,11 +12,11 @@ use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::units::{Capacitance, Frequency, Ratio};
 use microsim_core::{Component, ComponentFault, FindingKind, PeripheralFault};
-use microsim_loader::{EM_MSP430, parse_elf};
+use microsim_loader::{EM_MSP430, elf_parse};
 
 use super::{Calibrated, Tick, dco_wake};
 use crate::chip::tests::{
-    MAX_CYCLES, config, finish, of_u1, place_crystal, r, standalone, watch_crystal,
+    MAX_CYCLES, config, crystal_place, crystal_watch, finish, of_u1, r, standalone,
 };
 use crate::chip::{Config, Standalone};
 use crate::sfr::{IFG1, Shared, ifg1};
@@ -24,7 +24,7 @@ use crate::sfr::{IFG1, Shared, ifg1};
 /// The chip built from `config`, with `elf` loaded.
 fn built(config: Config, elf: &[u8]) -> Standalone {
     let mut mcu = standalone(config).unwrap();
-    mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_MSP430).unwrap()).unwrap();
     mcu
 }
 
@@ -39,7 +39,7 @@ fn ran(config: Config, elf: &[u8]) -> Standalone {
 /// and `elf` loaded.
 fn on_crystal(start_up: Time, elf: &[u8]) -> Standalone {
     let mut mcu = built(config(), elf);
-    place_crystal(&mut mcu, watch_crystal(start_up));
+    crystal_place(&mut mcu, crystal_watch(start_up));
     mcu
 }
 
@@ -186,7 +186,7 @@ fn an_mclk_beyond_the_safe_operating_area_is_a_finding() {
     let run = |volts| {
         let config = config().calibrated(Calibrated::Mhz8, 0x8D, 0x8B, 8_000_000);
         let mut mcu = built(config, mhz8());
-        mcu.set_volts(volts);
+        mcu.volts_set(volts);
         mcu.run(1_000).err().map(|fault| fault.to_string())
     };
     assert_eq!(run(2.1), None);
@@ -233,9 +233,9 @@ fn handled_at(elf: &[u8]) -> Time {
     let mut mcu = built(config(), elf);
     let (rails, net) = (mcu.rails, mcu.pad("P1.3").unwrap());
     let button =
-        mcu.sim.build_component("S1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
+        mcu.sim.component_build("S1", None).on(rails).driver_add(net, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::Low);
-    mcu.schedule_drive(button, Drive::High, Time::from_us(100));
+    mcu.driver_schedule(button, Drive::High, Time::from_us(100));
     mcu.advance_to(Time::from_us(200)).unwrap();
     let history = mcu.nets().history(mcu.pad("P1.0").unwrap());
     let rose = history.iter().find(|&&(_, level)| level == Level::High);
@@ -295,16 +295,16 @@ fn the_cpu_wakes_from_lpm3_once_the_dco_has_started() {
 fn too_fast_around_sleep(elf: &[u8]) -> Vec<u64> {
     let config = config().calibrated(Calibrated::Mhz8, 0x8D, 0x8B, 8_000_000);
     let mut mcu = built(config, elf);
-    mcu.set_volts(3.3);
+    mcu.volts_set(3.3);
     mcu.sim.allow(FindingKind::SpeedGrade);
     let (rails, net) = (mcu.rails, mcu.pad("P1.3").unwrap());
     let button =
-        mcu.sim.build_component("S1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
+        mcu.sim.component_build("S1", None).on(rails).driver_add(net, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::Low);
-    mcu.schedule_drive(button, Drive::High, Time::from_ms(2));
+    mcu.driver_schedule(button, Drive::High, Time::from_ms(2));
     mcu.advance_to(Time::from_ms(1)).unwrap();
     assert!(mcu.cpu.cpu.sleeping());
-    mcu.set_volts(2.0);
+    mcu.volts_set(2.0);
     mcu.advance_to(Time::from_ms(3)).unwrap();
     assert_eq!(r(&mcu, 15), 1, "woken once");
     mcu.sim.findings().iter().map(|finding| finding.time.as_ps() / 1_000_000_000).collect()
@@ -894,7 +894,7 @@ fn over(reference: &str, what: &'static str) -> ComponentFault {
 /// `crystal` on its pins.
 fn fault_on(crystal: Crystal) -> ComponentFault {
     let mut mcu = built(config(), idle());
-    place_crystal(&mut mcu, crystal);
+    crystal_place(&mut mcu, crystal);
     of_u1(mcu.run(MAX_CYCLES).unwrap_err())
 }
 
@@ -931,11 +931,11 @@ fn a_crystal_may_have_capacitors_but_no_second_crystal() {
         for (reference, net) in ["C1", "C2"].into_iter().zip(ends) {
             let capacitance = Capacitance::from_pf(10);
             let capacitor = Element::Capacitor { ends: [net, ground], capacitance };
-            mcu.sim.build_component(reference, None).add_element(capacitor);
+            mcu.sim.component_build(reference, None).element_add(capacitor);
         }
         if second {
-            let crystal = Element::Crystal { ends, crystal: watch_crystal(Time::from_ms(1)) };
-            mcu.sim.build_component("Y2", None).add_element(crystal);
+            let crystal = Element::Crystal { ends, crystal: crystal_watch(Time::from_ms(1)) };
+            mcu.sim.component_build("Y2", None).element_add(crystal);
         }
         mcu.run(MAX_CYCLES).map(drop).map_err(of_u1)
     };

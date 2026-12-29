@@ -119,7 +119,7 @@ impl Reduction {
         self.set = set;
         for gate in self.gates.iter().filter(|gate| changed & 1 << gate.bit != 0) {
             let stop = set & 1 << gate.bit != 0;
-            cx.signal_peripheral(u32::from(gate.register), if stop { STOP } else { START });
+            cx.peripheral_signal(u32::from(gate.register), if stop { STOP } else { START });
             if let Some(domain) = gate.domain {
                 cx.gate(domain, !stop);
             }

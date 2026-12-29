@@ -119,9 +119,9 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "gpio" => (gpio::add, gpio::REGISTERS),
         "lpdma" => (dma::u5::add, dma::u5::LPDMA_REGISTERS),
         "lptim" => (lptim::u5::add, lptim::u5::REGISTERS),
-        "lpuart" => (usart::add_u5, usart::LPUART_REGISTERS),
-        "usart" => (usart::add_u5, usart::REGISTERS),
-        "i2c" => (i2c::add_u5, i2c::REGISTERS),
+        "lpuart" => (usart::u5_add, usart::LPUART_REGISTERS),
+        "usart" => (usart::u5_add, usart::REGISTERS),
+        "i2c" => (i2c::u5_add, i2c::REGISTERS),
         "icache" => (icache::add, icache::REGISTERS),
         "iwdg" => (iwdg::u5::add, iwdg::REGISTERS),
         "pwr" => (pwr::u5::add, pwr::u5::REGISTERS),
@@ -163,7 +163,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
 }
 
 /// Add a timer with `caps`, on the APB whose enable register gates it.
-fn add_timer(
+fn timer_add(
     caps: &'static timer::Capabilities,
     description: &PeripheralDescription,
     chip: &Description,
@@ -181,17 +181,17 @@ const TIM2: Constructor = |description, chip, cx| {
         "TIM5" => &timer::u5::TIM5,
         _ => &timer::u5::TIM2,
     };
-    add_timer(caps, description, chip, cx);
+    timer_add(caps, description, chip, cx);
 };
 const TIM6: Constructor =
-    |description, chip, cx| add_timer(&timer::u5::TIM6, description, chip, cx);
+    |description, chip, cx| timer_add(&timer::u5::TIM6, description, chip, cx);
 const TIM15: Constructor =
-    |description, chip, cx| add_timer(&timer::u5::TIM15, description, chip, cx);
+    |description, chip, cx| timer_add(&timer::u5::TIM15, description, chip, cx);
 const TIM16: Constructor =
-    |description, chip, cx| add_timer(&timer::u5::TIM16, description, chip, cx);
+    |description, chip, cx| timer_add(&timer::u5::TIM16, description, chip, cx);
 
 /// TIM1 and TIM8, which share their kind, but not their triggers.
 const TIM1: Constructor = |description, chip, cx| {
     let caps = if description.name == "TIM8" { &timer::u5::TIM8 } else { &timer::u5::TIM1 };
-    add_timer(caps, description, chip, cx);
+    timer_add(caps, description, chip, cx);
 };

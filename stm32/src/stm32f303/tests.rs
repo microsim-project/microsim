@@ -5,7 +5,7 @@ use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Frequency;
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, Lines, PeripheralFault};
 use microsim_desc::Limits;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::CoreConfig;
@@ -143,13 +143,13 @@ fn the_lqfp64_has_11_supply_pins() {
 #[test]
 fn the_chip_runs_with_vdda_and_vbat_on_nets_of_their_own() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VDD", "GND", 3.0);
-    let (analog, battery) = (sim.add_net("VDDA"), sim.add_net("BAT"));
+    let rails = sim.supply_add("VDD", "GND", 3.0);
+    let (analog, battery) = (sim.net_add("VDDA"), sim.net_add("BAT"));
     let chip = Mcu::builder("U1", Config::new(device()));
     let chip = chip.supply("13", analog).supply("1", battery).rails(rails);
     let id = chip.build(&mut sim).expect("the chip builds");
     for (net, volts) in [(analog, 3.3), (battery, 2.8)] {
-        sim.add_source(net, rails.gnd, volts);
+        sim.source_add(net, rails.gnd, volts);
     }
     assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
     assert!(sim.run_until(Time::from_us(100)).is_ok());
@@ -256,10 +256,10 @@ fn a_port_drives_its_pins() {
 fn a_port_reads_its_pins() {
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     mcu.write(AHBENR, Size::Word, 0x14 | IOPCEN).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let pc13 = mcu.pad("PC13").unwrap();
-    let button = mcu.nets_mut().add_driver(pc13, bench, Electrical::PLACEHOLDER);
+    let button = mcu.nets_mut().driver_add(pc13, bench, Electrical::PLACEHOLDER);
     for (drive, idr) in [(Drive::High, 1 << 13), (Drive::Low, 0)] {
         mcu.drive(button, drive);
         assert_eq!(mcu.read(0x4800_0810, Size::Word), Ok(idr));
@@ -292,7 +292,7 @@ fn run_at_72_mhz(latency: u32) -> (Standalone, Result<Stop, Fault>) {
             b .
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu.cpu.r[0..3].copy_from_slice(&[0x4002_1000, 0x4002_2000, 0x10 | latency]);
     let stop = mcu.run_until(Time::from_us(300));
     (mcu, stop)
@@ -341,7 +341,7 @@ fn chip_loading_from(addr: u32) -> Standalone {
             b .
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu.cpu.r[0] = addr;
     mcu
 }
@@ -375,7 +375,7 @@ fn the_core_reads_writes_and_runs_from_ccm_sram() {
         "
     );
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.reg(2), mcu.cpu.reg(3)), (0xA5A5_5A5A, 7));
     assert_eq!(mcu.read(CCM + 0x3FFC, Size::Word), Ok(0xA5A5_5A5A));
@@ -410,7 +410,7 @@ fn a_write_to_a_page_of_ccm_sram_that_syscfg_rcr_protects_is_refused() {
         "
     );
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let what = "a write to a page of the CCM SRAM that SYSCFG_RCR protects";
     let component = Component { reference: "U1".into(), value: Some(PART.into()) };
     let fault = ComponentFault::Unmodelled { what };
@@ -498,7 +498,7 @@ fn sleeping_as(config: Config) -> Standalone {
         "
     );
     let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu
 }
 
@@ -811,7 +811,7 @@ fn firmware_reaches_dbgmcu() {
         "
     );
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.reg(1), mcu.cpu.reg(3)), (0x1003_0446, 1));
 }
@@ -1138,9 +1138,9 @@ fn two_requests_at_once_on_a_dma_channel_are_refused() {
     mcu.write(0x4800_0824, Size::Word, 5 << 12).unwrap();
     mcu.write(0x4800_0800, Size::Word, 0b10 << 22).unwrap();
     let rx = mcu.pad("PC11").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let sender = mcu.nets_mut().add_driver(rx, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let sender = mcu.nets_mut().driver_add(rx, bench, Electrical::PLACEHOLDER);
     mcu.drive(sender, Drive::High);
     // UART4 with BRR = 16, 2 µs a bit, DMAR, then UE and RE.
     mcu.write(UART4 + 0x0C, Size::Word, 16).unwrap();
@@ -1153,8 +1153,8 @@ fn two_requests_at_once_on_a_dma_channel_are_refused() {
     // A frame of 0x00 on PC11: the start bit and eight bits low, then the
     // stop bit high. UART4 then requests too, with RXNE set.
     let start = mcu.sim.now() + Time::from_us(10);
-    mcu.schedule_drive(sender, Drive::Low, start);
-    mcu.schedule_drive(sender, Drive::High, start + Time::from_us(18));
+    mcu.driver_schedule(sender, Drive::Low, start);
+    mcu.driver_schedule(sender, Drive::High, start + Time::from_us(18));
     assert_eq!(mcu.advance_to(start + Time::from_us(30)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(UART4 + 0x1C, Size::Word).map(|isr| isr & 1 << 5), Ok(1 << 5));
     dma_start(&mut mcu, DMA2, 3, UART4 + 0x24, DESTINATION, 2, MINC);
@@ -1880,18 +1880,18 @@ fn expander_on_i2c1(mcu: &mut Standalone) -> [NetId; 8] {
     let (scl, sda) = (mcu.pad("PB6").unwrap(), mcu.pad("PB7").unwrap());
     let rails = mcu.rails;
     let sim = &mut mcu.sim;
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
-    let [a0, a1, a2, int] = ["A0", "A1", "A2", "INT"].map(|name| sim.add_net(name));
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
+    let [a0, a1, a2, int] = ["A0", "A1", "A2", "INT"].map(|name| sim.net_add(name));
     let drives = [(scl, Drive::PullUp), (sda, Drive::PullUp), (int, Drive::PullUp)];
     let low = [a0, a1, a2].map(|net| (net, Drive::Low));
     for (net, drive) in drives.into_iter().chain(low) {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
     }
-    let p = std::array::from_fn(|bit| sim.add_net(format!("P{bit}")));
-    let u2 = sim.add_component("U2", Some("PCF8574"));
-    sim.set_rails(u2, rails);
+    let p = std::array::from_fn(|bit| sim.net_add(format!("P{bit}")));
+    let u2 = sim.component_add("U2", Some("PCF8574"));
+    sim.rails_set(u2, rails);
     let pins = Pins { a0, a1, a2, scl, sda, int, p };
     pcf8574::add(&mut sim.build(u2), Variant::Pcf8574, pins, Timing::MAX);
     p
@@ -1977,7 +1977,7 @@ fn hclk_stays_while_an_i2c_runs_on_the_hsi() {
 /// rev 5 table 13), with SW at 01 (RM0316 rev 10 section 9.4.2).
 fn sleeping_on_the_hse() -> Standalone {
     let mut mcu = sleeping();
-    crate::testing::place_crystal(&mut mcu, ["PF0", "PF1"], 8_000_000, Time::from_us(100));
+    crate::testing::crystal_place(&mut mcu, ["PF0", "PF1"], 8_000_000, Time::from_us(100));
     let cr = mcu.read(0x4002_1000, Size::Word).unwrap();
     mcu.write(0x4002_1000, Size::Word, cr | 1 << 16).unwrap();
     assert_eq!(mcu.advance_to(mcu.sim.now() + Time::from_us(500)), Ok(Stop::Deadline));
@@ -2030,10 +2030,10 @@ fn i2c3_nackf_requests_irq_72() {
     const I2C3: u32 = 0x4000_7800;
     let mut mcu = sleeping();
     let pins = [mcu.pad("PA8").unwrap(), mcu.pad("PC9").unwrap()];
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     for net in pins {
-        let driver = mcu.sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = mcu.sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         mcu.sim.drive(driver, Drive::PullUp);
     }
     mcu.write(AHBENR, Size::Word, 0x14 | IOPAEN | IOPCEN).unwrap();
@@ -2117,7 +2117,7 @@ fn dividing_by_zero(cfgr1: u32) -> Standalone {
             bx lr
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu.cpu.r[4] = cfgr1;
     assert_eq!(mcu.run_until(Time::from_us(100)), Ok(Stop::Halted));
     mcu

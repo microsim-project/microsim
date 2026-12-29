@@ -213,8 +213,8 @@ fn com0(cr: u32, speed: u32) -> f64 {
     let mut b = bench();
     let (pin, rails) = (b.mcu.pad("PA15").unwrap(), b.mcu.rails);
     let resistance = Resistance::from_ohms(100);
-    let mut r1 = b.mcu.sim.build_component("R1", None).on(rails);
-    r1.add_element(Element::Resistor { ends: [rails.vcc, pin], resistance });
+    let mut r1 = b.mcu.sim.component_build("R1", None).on(rails);
+    r1.element_add(Element::Resistor { ends: [rails.vcc, pin], resistance });
     let ospeedr = b.mcu.read(0x5000_0008, Size::Word).unwrap();
     b.mcu.write(0x5000_0008, Size::Word, ospeedr | speed << 30).unwrap();
     b.set(reg::TR, 0x0A0A);

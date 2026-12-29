@@ -24,7 +24,7 @@ fn part(name: &str) -> &'static Description {
 fn ohms(name: &str, param: Param, volts: f64) -> Vec<[f64; 3]> {
     let part = part(name);
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let parameters = Parameters::new(part.parameters(&part.columns[0])).params(param);
     let builder = sim.build(u1).choosing(&parameters);
     let outputs = part.outputs.iter().map(|output| {
@@ -188,9 +188,9 @@ fn loaded(parameters: &Parameters, high: bool, load: u64) -> (Sim, Rails, NetId)
     bench.set(&["1A", "1B", "2A", "2B", "3A", "3B", "4A", "4B"], !high);
     let y = bench.pin("1Y");
     let rails = bench.sim.rails(bench.part.component()).unwrap();
-    let mut r1 = bench.sim.build_component("R1", None).on(rails);
+    let mut r1 = bench.sim.component_build("R1", None).on(rails);
     let ends = [y, if high { rails.gnd } else { rails.vcc }];
-    r1.add_element(Element::Resistor { ends, resistance: Resistance::from_ohms(load) });
+    r1.element_add(Element::Resistor { ends, resistance: Resistance::from_ohms(load) });
     (bench.sim, rails, y)
 }
 
@@ -250,9 +250,9 @@ fn pulled(name: &str, supply: f64, pin: &str, setup: impl FnOnce(&mut Bench)) ->
     setup(&mut bench);
     let net = bench.pin(pin);
     let rails = bench.sim.rails(bench.part.component()).unwrap();
-    let mut r1 = bench.sim.build_component("R1", None).on(rails);
+    let mut r1 = bench.sim.component_build("R1", None).on(rails);
     let resistance = Resistance::from_ohms(100_000);
-    r1.add_element(Element::Resistor { ends: [net, rails.gnd], resistance });
+    r1.element_add(Element::Resistor { ends: [net, rails.gnd], resistance });
     bench.run(Time::from_us(10));
     bench.sim.voltage(net, rails.gnd).unwrap()
 }

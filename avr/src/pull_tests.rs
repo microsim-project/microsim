@@ -9,7 +9,7 @@ use microsim_desc::Parameter;
 
 use crate::atmega328p::Standalone;
 use crate::mega::Stop;
-use crate::testing::{Board, build_for, crystal, crystal_for, load_elf, load_elf_for, run_to_halt};
+use crate::testing::{Board, build_for, crystal, crystal_for, elf_load, elf_load_for, run_to_halt};
 use crate::{atmega16u2, atmega32u4, atmega168p, atmega328p, atmega2560};
 
 /// The resistance in ohms, rounded, that `pin` of `mcu` has to VCC: a resistor
@@ -18,8 +18,8 @@ fn measured(mcu: &mut Standalone, pin: &str) -> f64 {
     let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     let resistance = Resistance::from_ohms(40_000);
     let ends = [net, rails.gnd];
-    let mut r1 = mcu.sim.build_component("R1", None).on(rails);
-    r1.add_element(Element::Resistor { ends, resistance });
+    let mut r1 = mcu.sim.component_build("R1", None).on(rails);
+    r1.element_add(Element::Resistor { ends, resistance });
     let [across_r1, vcc] = [net, rails.vcc].map(|net| mcu.sim.voltage(net, rails.gnd).unwrap());
     (40_000.0 * (vcc - across_r1) / across_r1).round()
 }
@@ -131,7 +131,7 @@ fn pud_disables_the_pull_ups_of_inputs_and_nothing_else() {
     ] {
         // CKSEL 1111 is a crystal of 8 to 16 MHz on every chip.
         let board = crystal_for(device, 16_000_000).fuse("CKSEL", 0b1111).fuse("SUT", 0b11);
-        let mut mcu = load_elf_for(board, PUD);
+        let mut mcu = elf_load_for(board, PUD);
         let enabled = [Level::High, Level::Floating, Level::Low, Level::High];
         let disabled = [Level::Floating, Level::Floating, Level::Low, Level::High];
         steps(&mut mcu, 5);
@@ -148,7 +148,7 @@ fn pud_disables_the_pull_ups_of_inputs_and_nothing_else() {
 /// each of them. Its initial value is 0, so a reset enables them again.
 #[test]
 fn pud_reaches_every_port_until_a_reset() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 1
             out PORTB, r16
@@ -194,7 +194,7 @@ fn pud_disables_the_pull_ups_of_pins_that_the_twi_and_the_usart_have_taken() {
         "
     );
     for (mcucr, expected) in [(0, Level::High), (0x10, Level::Floating)] {
-        let mut mcu = load_elf(program);
+        let mut mcu = elf_load(program);
         mcu.cpu.r[17] = mcucr;
         run_to_halt(&mut mcu);
         for pin in ["PC5", "PC4", "PD0"] {
@@ -213,7 +213,7 @@ fn pud_leaves_the_pull_ups_of_the_jtag_interface() {
         .fuse("CKSEL", 0b1111)
         .fuse("SUT", 0b11)
         .program("JTAGEN");
-    let mut mcu = load_elf_for(
+    let mut mcu = elf_load_for(
         board,
         avr_asm!(
             mcu = "atmega32u4",
@@ -238,7 +238,7 @@ fn pud_leaves_the_pull_ups_of_the_jtag_interface() {
 /// table 14-7 has it there whatever PUD says, with PUOV 1 for PC6.
 #[test]
 fn pud_leaves_the_pull_up_of_reset() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r17, 1 << PUD
             out MCUCR, r17

@@ -118,7 +118,7 @@ pub(crate) fn add<const A: usize>(
         timing,
         words: words.into(),
     };
-    sim.spawn_powered(move |cx| chip.clone().run(cx));
+    sim.powered_spawn(move |cx| chip.clone().run(cx));
 }
 
 /// The chip on the board: its pins and its words.

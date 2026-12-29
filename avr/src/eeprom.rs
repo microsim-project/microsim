@@ -272,13 +272,13 @@ impl Eeprom {
         Ok((address, *byte))
     }
 
-    fn read_eecr(&self, cycle: u64) -> u8 {
+    fn eecr_read(&self, cycle: u64) -> u8 {
         let eempe = self.eempe_until.is_some_and(|until| cycle < until);
         let bit = |set: bool, bit: u8| if set { bit } else { 0 };
         self.eecr | bit(eempe, EEMPE) | bit(self.writing.is_some(), EEPE)
     }
 
-    fn write_eecr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn eecr_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let armed = self.eempe_until.take().is_some_and(|until| cx.cycle <= until);
         self.eerie_before = self.eerie(cx.cycle);
         self.written_at = cx.cycle;
@@ -305,7 +305,7 @@ impl Eeprom {
         if value & EERE != 0 {
             let what = "an EEPROM read before EEARL and EEARH were written";
             (_, self.eedr) = self.addressed(what, "an EEPROM read past its end")?;
-            cx.halt_core(READ_HALT);
+            cx.core_halt(READ_HALT);
         }
         Ok(())
     }
@@ -346,7 +346,7 @@ impl Eeprom {
         let shared = cx.shared_mut::<Shared>();
         shared.eeprom_busy = true;
         shared.eeprom_writes = shared.eeprom_writes.wrapping_add(1);
-        cx.halt_core(WRITE_HALT);
+        cx.core_halt(WRITE_HALT);
         Ok(())
     }
 
@@ -371,7 +371,7 @@ impl MemoryMapped for Eeprom {
             EEARL => self.eear(0x00FF, "a read of EEARL before it was written")? as u8,
             EEARH => (self.eear(0xFF00, "a read of EEARH before it was written")? >> 8) as u8,
             EEDR => self.eedr,
-            EECR => self.read_eecr(cx.cycle),
+            EECR => self.eecr_read(cx.cycle),
             _ => unreachable!("not an EEPROM register: {addr:#x}"),
         };
         Ok(byte.into())
@@ -400,7 +400,7 @@ impl MemoryMapped for Eeprom {
             }
             // A write under way has its byte already.
             EEDR => self.eedr = value,
-            EECR => self.write_eecr(value, cx)?,
+            EECR => self.eecr_write(value, cx)?,
             _ => unreachable!("not an EEPROM register: {addr:#x}"),
         }
         Ok(())

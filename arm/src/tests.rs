@@ -6,7 +6,7 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::ComponentFault;
-use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 use crate::Size;
 use crate::bare::{FLASH_BASE, Machine, RAM_BASE, RAM_SIZE};
@@ -19,7 +19,7 @@ const CODE: u32 = FLASH_BASE + 8;
 /// of flash and runs at [`CODE`], so it must not use its own absolute
 /// addresses.
 fn code(elf: &[u8]) -> Vec<u16> {
-    let segments = parse_elf(elf, EM_ARM).unwrap();
+    let segments = elf_parse(elf, EM_ARM).unwrap();
     let [segment] = &segments[..] else { panic!("one segment of code") };
     assert_eq!(segment.addr, FLASH_BASE);
     segment.data.chunks(2).map(|h| u16::from_le_bytes([h[0], h[1]])).collect()

@@ -9,13 +9,13 @@ use f3_reg as reg;
 use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::{Component, ComponentFault, Fault, Lines};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::tests::{FAST, dr, tr};
 use super::*;
 use crate::crystal::LSE_HZ;
 use crate::stm32f303::{Config, PART, Standalone, device};
-use crate::testing::place_crystal;
+use crate::testing::crystal_place;
 
 const RTC: u32 = 0x4000_2800;
 const EXTI: u32 = 0x4001_0400;
@@ -87,7 +87,7 @@ struct Bench {
 /// RTCCLK from cycle 0.
 fn bench() -> Bench {
     let mut b = unclocked();
-    place_crystal(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
+    crystal_place(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
     b.mcu.write(RCC_BDCR, Size::Word, FROM_LSE).unwrap();
     b
 }
@@ -106,7 +106,7 @@ fn unclocked() -> Bench {
     );
     let config = Config::new(device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let mut b = Bench { mcu };
     b.enable();
     b
@@ -172,17 +172,17 @@ impl Bench {
 
     /// A driver of a part outside the chip on `pad`, at low.
     fn outside(&mut self, pad: &str) -> DriverId {
-        let part = self.mcu.sim.add_component("bench", None);
-        self.mcu.sim.set_rails(part, self.mcu.rails);
+        let part = self.mcu.sim.component_add("bench", None);
+        self.mcu.sim.rails_set(part, self.mcu.rails);
         let net = self.mcu.pad(pad).unwrap();
-        let driver = self.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
+        let driver = self.mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
         self.mcu.drive(driver, Drive::Low);
         driver
     }
 
     /// Unlock the registers, set INIT, and run to INITF: the second RTCCLK
     /// edge after the write.
-    fn enter_init(&mut self) -> &mut Self {
+    fn init_enter(&mut self) -> &mut Self {
         self.unlock().set(reg::ISR, INIT);
         let initf = self.next_edge() + 1;
         self.at(self.edge(initf))
@@ -192,7 +192,7 @@ impl Bench {
     /// mode, and leave it. The edge from which the calendar counts: the fourth
     /// after INIT is cleared (RM0316 rev 10 section 27.3.7).
     fn start(&mut self, prer: u32, cr: u32, time: u32, date: u32) -> u64 {
-        self.enter_init().set(reg::PRER, prer).set(reg::CR, cr);
+        self.init_enter().set(reg::PRER, prer).set(reg::CR, cr);
         self.set(reg::TR, time).set(reg::DR, date);
         let from = self.next_edge() + 3;
         self.set(reg::ISR, 0);

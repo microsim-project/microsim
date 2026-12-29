@@ -247,7 +247,7 @@ impl Sim {
     /// Choose which of its datasheet's values every parameter takes,
     /// unless its part says otherwise. It holds for the components that are
     /// built from now on.
-    pub fn set_params(&mut self, params: Param) {
+    pub fn params_set(&mut self, params: Param) {
         self.params = params;
     }
 
@@ -305,21 +305,21 @@ impl Sim {
     /// Contentions and overcurrents that instants ended with are recorded as
     /// findings first.
     fn check(&mut self) -> Result<(), Fault> {
-        if let Some(Disorder { net, time, last }) = self.nets.take_disorder() {
+        if let Some(Disorder { net, time, last }) = self.nets.disorder_take() {
             return Err(Fault::OutOfOrder { net: self.nets.name(net).to_owned(), time, last });
         }
-        if let Some(Unpowered { net, time, component }) = self.nets.take_unpowered() {
+        if let Some(Unpowered { net, time, component }) = self.nets.unpowered_take() {
             let net = self.nets.name(net).to_owned();
             return Err(self.in_component(component, ComponentFault::NoRails { net, time }));
         }
-        while let Some(Contention { net, time, by, component }) = self.nets.take_contention() {
+        while let Some(Contention { net, time, by, component }) = self.nets.contention_take() {
             self.record(Finding::contention(net, time, by).of(component));
         }
-        while let Some(Overcurrent { net, time, by, component, .. }) = self.nets.take_overcurrent()
+        while let Some(Overcurrent { net, time, by, component, .. }) = self.nets.overcurrent_take()
         {
             self.record(Finding::overcurrent(net, time, by).of(component));
         }
-        if let Some((net, time)) = self.nets.take_short() {
+        if let Some((net, time)) = self.nets.short_take() {
             let components =
                 self.nets.forcing(net).into_iter().map(|id| self.component(id).clone());
             let (net, components) = (self.nets.name(net).to_owned(), components.collect());
@@ -368,7 +368,7 @@ impl Sim {
     /// Add a component of a board for findings to name: its reference
     /// designator, such as "IC7", and its value, such as "74HCT574", if it
     /// has one. See [`Sim::build`].
-    pub fn add_component(
+    pub fn component_add(
         &mut self,
         reference: impl Into<String>,
         value: Option<&str>,
@@ -379,7 +379,7 @@ impl Sim {
     }
 
     /// The rails of the drivers that `component` adds, if
-    /// [`Sim::set_rails`] gave it any.
+    /// [`Sim::rails_set`] gave it any.
     pub fn rails(&self, component: ComponentId) -> Option<Rails> {
         self.nets.rails(component)
     }
@@ -391,62 +391,62 @@ impl Sim {
     /// Nothing has rails unless it is given them. A component without
     /// them that drives a net stops the run with
     /// [`ComponentFault::NoRails`].
-    pub fn set_rails(&mut self, component: ComponentId, rails: Rails) {
-        self.nets.set_rails(component, rails);
+    pub fn rails_set(&mut self, component: ComponentId, rails: Rails) {
+        self.nets.rails_set(component, rails);
     }
 
     /// Add two nets to be rails, named `vcc` and `gnd`. Nothing holds
     /// a voltage between them until a source does: see
-    /// [`Sim::add_source`].
-    pub fn add_rails(&mut self, vcc: impl Into<String>, gnd: impl Into<String>) -> Rails {
+    /// [`Sim::source_add`].
+    pub fn rails_add(&mut self, vcc: impl Into<String>, gnd: impl Into<String>) -> Rails {
         Rails { vcc: self.nets.add(vcc), gnd: self.nets.add(gnd) }
     }
 
     /// Add two nets to be rails, named `vcc` and `gnd`, and a source that
     /// holds `volts` between them: the power supply of a board.
-    pub fn add_supply(
+    pub fn supply_add(
         &mut self,
         vcc: impl Into<String>,
         gnd: impl Into<String>,
         volts: impl Into<Voltage>,
     ) -> Rails {
-        let rails = self.add_rails(vcc, gnd);
-        self.add_source(rails.vcc, rails.gnd, volts);
+        let rails = self.rails_add(vcc, gnd);
+        self.source_add(rails.vcc, rails.gnd, volts);
         rails
     }
 
     /// Add a source that holds `positive` at `volts` above `negative`, as a
     /// battery does.
-    pub fn add_source(
+    pub fn source_add(
         &mut self,
         positive: NetId,
         negative: NetId,
         volts: impl Into<Voltage>,
     ) -> SourceId {
         let volts = volts.into();
-        let source = self.nets.add_source(positive, negative, volts);
+        let source = self.nets.source_add(positive, negative, volts);
         // Every input reads again, as when the voltage changes.
-        self.set_source(source, volts);
+        self.source_set(source, volts);
         source
     }
 
     /// Change the voltage that a source holds, from now on.
-    pub fn set_source(&mut self, source: SourceId, volts: impl Into<Voltage>) {
+    pub fn source_set(&mut self, source: SourceId, volts: impl Into<Voltage>) {
         let now = self.now();
-        self.nets.set_source(source, volts, now);
+        self.nets.source_set(source, volts, now);
     }
 
     /// Add a comparator that reads `net` against `volts` above `against`,
     /// from now on: for a task to wait on with
-    /// [`TaskCx::crossed`](task::TaskCx::crossed). See [`Nets::add_crossing`].
-    pub fn add_crossing(
+    /// [`TaskCx::crossed`](task::TaskCx::crossed). See [`Nets::crossing_add`].
+    pub fn crossing_add(
         &mut self,
         net: NetId,
         against: NetId,
         volts: impl Into<Voltage>,
     ) -> InputId {
         let now = self.now();
-        self.nets.add_crossing(net, against, volts, now)
+        self.nets.crossing_add(net, against, volts, now)
     }
 
     /// The voltage of `net` above `against` now, in volts, if there is one
@@ -467,7 +467,7 @@ impl Sim {
 
     /// Give `component` its value, known only once its model is built,
     /// such as a chip's name.
-    pub(crate) fn set_value(&mut self, component: ComponentId, value: String) {
+    pub(crate) fn value_set(&mut self, component: ComponentId, value: String) {
         self.components[component.0 as usize].value = Some(value);
     }
 
@@ -477,19 +477,19 @@ impl Sim {
         Builder { sim: self, component, chosen: Params::default() }
     }
 
-    /// Add a component, as [`Sim::add_component`] does, and build its
+    /// Add a component, as [`Sim::component_add`] does, and build its
     /// model, as [`Sim::build`] does.
-    pub fn build_component(
+    pub fn component_build(
         &mut self,
         reference: impl Into<String>,
         value: Option<&str>,
     ) -> Builder<'_> {
-        let component = self.add_component(reference, value);
+        let component = self.component_add(reference, value);
         self.build(component)
     }
 
     /// Add a device built in `component`.
-    fn add_device<T: Device>(
+    fn device_add<T: Device>(
         &mut self,
         component: ComponentId,
         build: impl FnOnce(&mut Sim, DeviceId) -> T,
@@ -512,7 +512,7 @@ impl Sim {
         Id { device: id, marker: PhantomData }
     }
 
-    pub fn add_net(&mut self, name: impl Into<String>) -> NetId {
+    pub fn net_add(&mut self, name: impl Into<String>) -> NetId {
         self.nets.add(name)
     }
 
@@ -532,7 +532,7 @@ impl Sim {
             watch.insert(false);
             self.watchers[net.index()].push(device);
         }
-        self.await_edge(net);
+        self.edge_await(net);
     }
 
     /// Poll `device` as it asked.
@@ -560,7 +560,7 @@ impl Sim {
 
     /// Schedule the next edge of a clock on `net`, if it carries one and
     /// something is told its changes.
-    fn await_edge(&mut self, net: NetId) {
+    fn edge_await(&mut self, net: NetId) {
         let Some(edge) = self.nets.next_edge(net) else { return };
         let index = net.index();
         let told = self.watchers.get(index).is_some_and(|devices| !devices.is_empty())
@@ -589,18 +589,18 @@ impl Sim {
         }
         if !edge && !self.wave_watchers.is_empty() {
             for &device in self.wave_watchers.get(&net).into_iter().flatten() {
-                batch.add_device(device);
+                batch.device_add(device);
             }
         }
         for &device in self.watchers.get(net.index()).into_iter().flatten() {
-            batch.add_device(device);
+            batch.device_add(device);
         }
         if let Some(waits) = self.net_waits.get_mut(net.index()) {
             for (_, waker) in waits.drain(..) {
                 waker.wake();
             }
         }
-        self.await_edge(net);
+        self.edge_await(net);
     }
 
     /// Arrange what a wait asked for.
@@ -615,7 +615,7 @@ impl Sim {
                     self.net_waits.resize_with(net.index() + 1, Vec::new);
                 }
                 self.net_waits[net.index()].push((id, waker));
-                self.await_edge(net);
+                self.edge_await(net);
             }
             Request::Wave(id, net, waker) => {
                 self.nets.watch(net);
@@ -671,7 +671,7 @@ impl Sim {
 
     /// What the task returned, if it has finished. Only the first call
     /// gets it.
-    pub fn take_result<T: 'static>(&mut self, task: &Task<T>) -> Option<T> {
+    pub fn result_take<T: 'static>(&mut self, task: &Task<T>) -> Option<T> {
         let result = self.task_slot(task).result.take()?;
         Some(*result.downcast().expect("a task's result has the type of its handle"))
     }
@@ -732,7 +732,7 @@ impl Sim {
     ///
     /// # Panics
     ///
-    /// If the device was not added with [`Builder::add_cpu`], and so does
+    /// If the device was not added with [`Builder::cpu_add`], and so does
     /// not run as a CPU.
     pub fn cpu(&self, id: Id<dyn Cpu>) -> &dyn Cpu {
         self.devices[id.device.0 as usize]
@@ -750,7 +750,7 @@ impl Sim {
 
     /// Change a driver at a future time. This is how a test puts a waveform
     /// on a net with exact timing.
-    pub fn schedule_drive(&mut self, driver: DriverId, drive: Drive, time: Time) {
+    pub fn driver_schedule(&mut self, driver: DriverId, drive: Drive, time: Time) {
         assert!(time >= self.now, "cannot schedule a change in the past");
         self.queue.schedule(time, Event::Drive { driver, drive });
     }

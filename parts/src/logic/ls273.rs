@@ -31,7 +31,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::pin::check::check_pulse;
+use microsim_core::pin::check::pulse_check;
 use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
@@ -164,7 +164,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     }
 
     let required = timing.requirements;
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut q = q.clone();
         async move {
             // From power-up, every Q is driven, to what CLR says or to a level
@@ -183,9 +183,9 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
                 let now = (clr.level(), clk.level(), d.map(In::level));
                 let at = cx.now();
                 let pulse = required.pulse;
-                check_pulse(cx, clr, before.0, Some(("CLR low", pulse)), None);
+                pulse_check(cx, clr, before.0, Some(("CLR low", pulse)), None);
                 let (low, high) = (("CLK low", pulse), ("CLK high", pulse));
-                check_pulse(cx, clk, before.1, Some(low), Some(high));
+                pulse_check(cx, clk, before.1, Some(low), Some(high));
                 for ((input, [_, _, after, _]), (was, is)) in
                     d.iter().zip(NAMES).zip(before.2.iter().zip(&now.2))
                 {

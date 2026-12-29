@@ -4,7 +4,7 @@
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::{ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32c031::device;
@@ -37,7 +37,7 @@ const SLEEP: &[u8] = thumb_asm!(
 /// A C031 sleeping in a WFI loop, with DBG's clock enabled.
 fn bench() -> Standalone {
     let mut mcu = Standalone::new(device()).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
     clock(&mut mcu);
     mcu
 }
@@ -155,7 +155,7 @@ fn accesses_narrower_than_a_word_are_refused() {
 #[test]
 fn accesses_need_the_clock() {
     let mut mcu = Standalone::new(device()).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
     let refusal = refused("DBG with its clock disabled in RCC_APBENR1");
     assert_eq!(read(&mut mcu, reg::IDCODE), refusal);
 }

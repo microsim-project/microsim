@@ -9,7 +9,7 @@ use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
 use microsim_devices::serial::{Frame, SerialPort};
-use microsim_loader::{EM_AVR, parse_elf};
+use microsim_loader::{EM_AVR, elf_parse};
 
 use crate::crystal;
 
@@ -21,10 +21,10 @@ fn bench(baud: u64) -> (Standalone, SerialPort) {
     let elf =
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/echo.elf")).unwrap();
     let mut mcu = crystal_16mhz();
-    mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
+    mcu.load(&elf_parse(&elf, EM_AVR).unwrap()).unwrap();
     let (rxd, txd) = (mcu.pad("PD0").unwrap(), mcu.pad("PD1").unwrap());
-    let adapter = mcu.sim.add_component("adapter", None);
-    mcu.sim.set_rails(adapter, mcu.rails);
+    let adapter = mcu.sim.component_add("adapter", None);
+    mcu.sim.rails_set(adapter, mcu.rails);
     let port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, baud);
     (mcu, port)
 }
@@ -32,19 +32,19 @@ fn bench(baud: u64) -> (Standalone, SerialPort) {
 #[test]
 fn the_firmware_answers_in_upper_case() {
     let (mut mcu, mut port) = bench(38_400);
-    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let script = bench.spawn(|_| async move {
         // Give the firmware time to set up its USART.
         cx.delay(Time::from_ms(1)).await;
         port.send(b"Hello, world!\n").await;
-        let reply = port.receive_bytes(14).await;
+        let reply = port.bytes_receive(14).await;
         cx.stop();
         (reply, cx.now())
     });
 
     assert_eq!(mcu.run_until(Time::from_secs(1)), Ok(Stop::Requested));
-    let (reply, finished) = mcu.sim.take_result(&script).unwrap();
+    let (reply, finished) = mcu.sim.result_take(&script).unwrap();
     assert_eq!(String::from_utf8_lossy(&reply), "HELLO, WORLD!\n");
     // Each reply follows its byte by about one frame, so the last one
     // is in a little after the fifteenth frame time: 1 ms + 3.9 ms.
@@ -55,18 +55,18 @@ fn the_firmware_answers_in_upper_case() {
 #[test]
 fn the_reply_starts_within_a_bit_time_of_the_end_of_the_frame() {
     let (mut mcu, mut port) = bench(38_400);
-    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let script = bench.spawn(|_| async move {
         cx.delay(Time::from_ms(1)).await;
         let sent = cx.now();
-        port.send_byte(b'a').await;
+        port.byte_send(b'a').await;
         let reply = port.receive().await;
         cx.stop();
         (sent, reply)
     });
     assert_eq!(mcu.run_until(Time::from_secs(1)), Ok(Stop::Requested));
-    let (sent, reply) = mcu.sim.take_result(&script).unwrap();
+    let (sent, reply) = mcu.sim.result_take(&script).unwrap();
     assert_eq!((reply.byte, reply.framing_error), (b'A', false));
 
     // The chip's receiver has the byte when it has sampled the middle
@@ -98,17 +98,17 @@ fn the_reply_starts_within_a_bit_time_of_the_end_of_the_frame() {
 fn a_port_at_the_wrong_baud_rate_gets_no_proper_answer() {
     // 10 % slow: by the end of a frame the chip samples a whole bit early.
     let (mut mcu, mut port) = bench(34_560);
-    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let script = bench.spawn(|_| async move {
         cx.delay(Time::from_ms(1)).await;
-        port.send_byte(b'a').await;
+        port.byte_send(b'a').await;
         let reply = cx.within(Time::from_ms(5), port.receive()).await;
         cx.stop();
         reply
     });
     assert_eq!(mcu.run_until(Time::from_secs(1)), Ok(Stop::Requested));
-    let reply: Option<Frame> = mcu.sim.take_result(&script).unwrap();
+    let reply: Option<Frame> = mcu.sim.result_take(&script).unwrap();
     assert!(!matches!(reply, Some(Frame { byte: b'A', framing_error: false, .. })), "{reply:?}");
 }
 
@@ -120,7 +120,7 @@ fn a_script_whose_answer_never_comes_does_not_finish() {
     // run reports long before the deadline.
     let script = mcu
         .sim
-        .build_component("bench", None)
+        .component_build("bench", None)
         .on(mcu.rails)
         .spawn(|_| async move { port.receive().await });
     assert_eq!(mcu.run_until(Time::from_secs(10)), Ok(Stop::Halted));

@@ -511,7 +511,7 @@ impl Clock {
 
     /// Change the frequency from the given edge onwards. Edges before it
     /// keep their times.
-    pub fn set_frequency(&mut self, from_edge: u64, rate: impl Into<Rate>) {
+    pub fn frequency_set(&mut self, from_edge: u64, rate: impl Into<Rate>) {
         self.change(ClockChange { from_edge, rate: rate.into(), phase: None, at: None });
     }
 
@@ -693,9 +693,9 @@ mod tests {
         let mut clock = Clock::new(rc);
         assert_eq!(clock.time_of_edge(16_160_000), Time::from_secs(1));
         assert_eq!((clock.hz(), clock.nominal_hz()), (16_160_000, 16_000_000));
-        clock.set_frequency(16_160_000, 8_000_000);
+        clock.frequency_set(16_160_000, 8_000_000);
         assert_eq!((clock.hz(), clock.nominal_hz()), (8_000_000, 8_000_000), "a crystal's");
-        clock.set_frequency(16_160_000, rc.derived(2_000_000));
+        clock.frequency_set(16_160_000, rc.derived(2_000_000));
         assert_eq!(clock.rate(), Rate { hz: 2_020_000, nominal_hz: 2_000_000 });
     }
 
@@ -743,7 +743,7 @@ mod tests {
     #[test]
     fn frequency_changes_keep_edge_numbers_and_past_times() {
         let mut clock = Clock::new(16_000_000);
-        clock.set_frequency(1000, 1_000_000);
+        clock.frequency_set(1000, 1_000_000);
         assert_eq!(clock.time_of_edge(1000), Time::from_ps(62_500_000));
         assert_eq!(clock.time_of_edge(1001), Time::from_ps(63_500_000));
         assert_eq!(clock.edge_at_or_after(Time::from_ps(63_000_000)), 1001);
@@ -752,8 +752,8 @@ mod tests {
     #[test]
     fn edges_before_a_frequency_change_keep_their_times() {
         let mut clock = Clock::new(16_000_000);
-        clock.set_frequency(1000, 1_000_000);
-        clock.set_frequency(1010, 2_000_000);
+        clock.frequency_set(1000, 1_000_000);
+        clock.frequency_set(1010, 2_000_000);
         assert_eq!(clock.hz(), 2_000_000);
         assert_eq!(clock.changes(), 2);
         assert_eq!(clock.time_of_edge(999), Time::from_ps(62_437_500));
@@ -765,7 +765,7 @@ mod tests {
             assert_eq!(clock.edge_at_or_after(time + Time::from_ps(1)), edge + 1);
         }
         // A second change at the same edge replaces the first.
-        clock.set_frequency(1010, 4_000_000);
+        clock.frequency_set(1010, 4_000_000);
         assert_eq!(clock.time_of_edge(1011), Time::from_ps(72_750_000));
     }
 
@@ -774,17 +774,17 @@ mod tests {
     #[test]
     fn a_second_change_from_the_same_edge_counts_too() {
         let mut clock = Clock::new(1_000_000);
-        clock.set_frequency(5, 2_000_000);
+        clock.frequency_set(5, 2_000_000);
         assert_eq!(clock.changes(), 1);
-        clock.set_frequency(5, 4_000_000);
+        clock.frequency_set(5, 4_000_000);
         assert_eq!(clock.changes(), 2);
         // So does a change back to what the clock was.
-        clock.set_frequency(5, 1_000_000);
+        clock.frequency_set(5, 1_000_000);
         assert_eq!(clock.changes(), 3);
 
         let mut gated = Clock::new(1_000_000);
         gated.follow(5, &clock, 5);
-        clock.set_frequency(5, 2_000_000);
+        clock.frequency_set(5, 2_000_000);
         gated.follow(5, &clock, 5);
         assert_eq!(gated.changes(), 2);
     }
@@ -911,7 +911,7 @@ mod tests {
         let mut clock = Clock::new(2_000_000);
         clock.change(phased(120_000, 1_000));
         assert_eq!(clock.time_of_edge(100), Time::from_us(1_000));
-        clock.set_frequency(100, 1_000_000);
+        clock.frequency_set(100, 1_000_000);
         assert_eq!(clock.time_of_edge(100), Time::from_us(50));
         assert_eq!(clock.time_of_edge(101), Time::from_us(51));
         clock.change(phased(120_000, 1_000));
@@ -941,15 +941,15 @@ mod tests {
     #[test]
     fn a_change_from_the_edge_before_another_replaces_it() {
         let mut clock = Clock::new(1_000_000);
-        clock.set_frequency(4, 500_000);
-        clock.set_frequency(11, 4_000_000);
-        clock.set_frequency(10, 1_000_000);
+        clock.frequency_set(4, 500_000);
+        clock.frequency_set(11, 4_000_000);
+        clock.frequency_set(10, 1_000_000);
         assert_eq!(clock.time_of_edge(10), Time::from_us(16));
         assert_eq!(clock.time_of_edge(12), Time::from_us(18));
 
         let mut clock = Clock::new(1_000_000);
-        clock.set_frequency(1, 4_000_000);
-        clock.set_frequency(0, 1_000_000);
+        clock.frequency_set(1, 4_000_000);
+        clock.frequency_set(0, 1_000_000);
         assert_eq!(clock.changes(), 2);
         assert_eq!(clock.time_of_edge(5), Time::from_us(5));
     }
@@ -981,7 +981,7 @@ mod tests {
     #[test]
     fn no_cycle_is_longer_than_the_longest() {
         let mut clock = Clock::new(3_000_000);
-        clock.set_frequency(10, 7_000_000);
+        clock.frequency_set(10, 7_000_000);
         // The switch stretches the cycle before edge 20, to more than a period
         // of either clock.
         let phase = Some(Time::from_ns(120));
@@ -1030,7 +1030,7 @@ mod tests {
         assert_eq!(gated.cycle_start(10), Time::from_us(9));
         assert_eq!(gated.cycle_start(11), Time::from_us(24));
         assert_eq!(gated.cycle_start(12), Time::from_us(25));
-        lead.set_frequency(25, 500_000);
+        lead.frequency_set(25, 500_000);
         gated.follow(11, &lead, 25);
         assert_eq!(gated.cycle_start(11), Time::from_us(23));
         assert_eq!(gated.cycle_start(12), Time::from_us(25));
@@ -1045,7 +1045,7 @@ mod tests {
         let mut gated = Clock::new(1_000_000);
         gated.stop(10);
         gated.follow(11, &lead, 25);
-        gated.set_frequency(11, 2_000_000);
+        gated.frequency_set(11, 2_000_000);
         assert_eq!(gated.cycle_start(11), Time::from_ns(24_500));
         assert_eq!(gated.cycle_start(12), Time::from_us(25));
     }
@@ -1055,7 +1055,7 @@ mod tests {
     #[test]
     fn a_cycle_at_a_change_to_a_higher_frequency_starts_with_the_edge_before() {
         let mut clock = Clock::new(1_000_000);
-        clock.set_frequency(10, 2_000_000);
+        clock.frequency_set(10, 2_000_000);
         assert_eq!(clock.cycle_start(10), Time::from_us(9));
         assert_eq!(clock.cycle_start(11), Time::from_us(10));
     }
@@ -1087,7 +1087,7 @@ mod tests {
         let mut gated = Clock::new(16_000_000);
         gated.stop(10);
         gated.follow(11, &lead, 50);
-        lead.set_frequency(200, 1_000_000);
+        lead.frequency_set(200, 1_000_000);
         gated.follow(161, &lead, 200);
         for n in [0, 1, 7, 1000] {
             assert_eq!(gated.time_of_edge(161 + n), lead.time_of_edge(200 + n));
@@ -1114,7 +1114,7 @@ mod tests {
     #[should_panic(expected = "a clock's past cannot be changed")]
     fn a_clock_cannot_stop_before_its_latest_change() {
         let mut clock = Clock::new(1_000_000);
-        clock.set_frequency(20, 2_000_000);
+        clock.frequency_set(20, 2_000_000);
         clock.stop(18);
     }
 
@@ -1141,7 +1141,7 @@ mod tests {
     fn a_stopped_clock_cannot_change_its_frequency() {
         let mut clock = Clock::new(1_000_000);
         clock.stop(10);
-        clock.set_frequency(11, 2_000_000);
+        clock.frequency_set(11, 2_000_000);
     }
 
     #[test]

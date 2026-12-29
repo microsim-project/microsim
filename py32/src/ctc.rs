@@ -105,7 +105,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     let trim_drivers = TRIM.map(|signal| {
         let net = cx.signal(signal);
         // Nothing outside the chip loads the net.
-        cx.sim.add_driver(net, Electrical::PLACEHOLDER)
+        cx.sim.driver_add(net, Electrical::PLACEHOLDER)
     });
     // RCC may read it before the CTC first runs.
     for (driver, drive) in trim_drivers.into_iter().zip(levels(MIDDLE)) {
@@ -400,7 +400,7 @@ impl Regs {
 
     // ---- registers ----
 
-    fn write_ctl0(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn ctl0_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(TRIMVALUE | SWREFPUL | AUTOTRIM | CNTEN | ENABLES) != 0 {
             return refused(RESERVED);
         }
@@ -433,18 +433,18 @@ impl Regs {
             (self.reference, self.counter) = (None, None);
             Hold::Idle
         };
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match offset {
-            reg::CTL0 => self.write_ctl0(value, cx)?,
+            reg::CTL0 => self.ctl0_write(value, cx)?,
             reg::CTL1 => {
                 if value & !CTL1_BITS != 0 {
                     return refused(RESERVED);
@@ -471,7 +471,7 @@ impl Regs {
     }
 
     /// The offset of the register that an access is to.
-    fn check_access(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn access_check(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
             return refused("the CTC with its clock disabled in RCC_APBENR1");
         }
@@ -484,7 +484,7 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let offset = self.check_access(addr, size, cx)?;
+        let offset = self.access_check(addr, size, cx)?;
         self.catch_up(cx)?;
         match offset {
             reg::CTL0 => Ok(self.control | self.trim << 8),
@@ -503,9 +503,9 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let offset = self.check_access(addr, size, cx)?;
+        let offset = self.access_check(addr, size, cx)?;
         self.catch_up(cx)?;
-        self.noting(cx.cycle, |regs| regs.write_register(offset, value, cx))?;
+        self.noting(cx.cycle, |regs| regs.register_write(offset, value, cx))?;
         self.catch_up(cx)?;
         Ok(())
     }
@@ -526,7 +526,7 @@ impl Registers for Regs {
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, Hold::Idle);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
         let driven = self.driven;
         self.clone_from(initial);
         self.driven = driven;

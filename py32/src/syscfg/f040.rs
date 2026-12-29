@@ -35,7 +35,7 @@ use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, input_signal,
 };
 
-use super::{LOCKUP_LOCK, MEM_MODE, Mapping, Output, PVD_LOCK, check_clock, refuse, route};
+use super::{LOCKUP_LOCK, MEM_MODE, Mapping, Output, PVD_LOCK, clock_check, refuse, route};
 use crate::dma;
 use crate::rcc::css::FAILURE;
 
@@ -236,7 +236,7 @@ impl Syscfg {
     }
 
     /// Write SYSCFG_CFGR3, `index` 0, or SYSCFG_CFGR4, 1.
-    fn write_requests(
+    fn requests_write(
         &mut self,
         index: usize,
         value: u32,
@@ -259,7 +259,7 @@ impl Syscfg {
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -294,8 +294,8 @@ impl Syscfg {
                     cx.shared_mut::<Shared>().detector_locked = true;
                 }
             }
-            reg::CFGR3 => self.write_requests(0, value, cx)?,
-            reg::CFGR4 => self.write_requests(1, value, cx)?,
+            reg::CFGR3 => self.requests_write(0, value, cx)?,
+            reg::CFGR4 => self.requests_write(1, value, cx)?,
             reg::ENS..=reg::EIIC => {
                 let index = ((offset - reg::ENS) / 4) as usize;
                 let what = "a reserved bit of SYSCFG's noise filters (Px_ENS, SYSCFG_EIIC)";
@@ -310,7 +310,7 @@ impl Syscfg {
 
 impl MemoryMapped for Syscfg {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        check_clock(self.gate, cx)?;
+        clock_check(self.gate, cx)?;
         let word = Word::of(addr, size);
         let value = match word.addr - self.base {
             reg::CFGR1 => self.mapping.mode(cx) | self.cfgr1,
@@ -330,9 +330,9 @@ impl MemoryMapped for Syscfg {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        check_clock(self.gate, cx)?;
+        clock_check(self.gate, cx)?;
         let word = Word::of(addr, size);
-        self.write_register(word.addr - self.base, word.written(value), cx)
+        self.register_write(word.addr - self.base, word.written(value), cx)
     }
 }
 
@@ -341,7 +341,7 @@ impl Registers for Syscfg {
         let what = "a reset by RCC_APBRSTR2 of SYSCFG with PVD_LOCK set";
         refuse(self.cfgr2 & PVD_LOCK != 0, what)?;
         for (index, value) in REQUESTS.into_iter().enumerate() {
-            self.write_requests(index, value, cx)?;
+            self.requests_write(index, value, cx)?;
         }
         self.mapping.reset(cx);
         self.clone_from(initial);
@@ -365,7 +365,7 @@ mod tests {
     fn chip() -> Standalone {
         let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
         clock(&mut mcu);
-        mcu.set_volts(3.3);
+        mcu.volts_set(3.3);
         mcu
     }
 

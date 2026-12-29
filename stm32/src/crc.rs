@@ -88,7 +88,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
 pub const F3_IDR: u32 = 0xFF;
 
 /// Add the CRC of the STM32F3, whose CRC_IDR has 8 bits.
-pub fn add_f3(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+pub fn f3_add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add_with(description, cx, F3_IDR);
 }
 
@@ -180,7 +180,7 @@ impl Regs {
     fn make(&mut self, access: &Deferred, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         match access.write {
             Some(value) => self.feed(access.size, value, cx).map(|()| 0),
-            None => Ok(self.read_dr(access.size)),
+            None => Ok(self.dr_read(access.size)),
         }
     }
 
@@ -233,7 +233,7 @@ impl Regs {
 
     /// CRC_DR as it reads, reversed if REV_OUT says so, in the access's
     /// lanes.
-    fn read_dr(&self, size: Size) -> u32 {
+    fn dr_read(&self, size: Size) -> u32 {
         let dr = if self.cr & REV_OUT != 0 { self.dr.reverse_bits() } else { self.dr };
         dr & mask(size)
     }
@@ -244,7 +244,7 @@ impl Regs {
         if self.computing(cx.cycle) { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
     }
 
-    fn read_register(
+    fn register_read(
         &mut self,
         addr: u32,
         size: Size,
@@ -261,7 +261,7 @@ impl Regs {
                 cx.defer()?;
                 return Ok(0);
             }
-            return Ok(self.read_dr(size));
+            return Ok(self.dr_read(size));
         }
         Regs::word_only(offset, size)?;
         Ok(match offset {
@@ -273,7 +273,7 @@ impl Regs {
         })
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         addr: u32,
         size: Size,
@@ -374,7 +374,7 @@ pub fn crc(mut crc: u32, data: u32, bits: u32, pol: u32, size: u32) -> u32 {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.read_register(addr, size, cx)
+        self.register_read(addr, size, cx)
     }
 
     fn write(
@@ -384,7 +384,7 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.write_register(addr, size, value, cx)
+        self.register_write(addr, size, value, cx)
     }
 }
 

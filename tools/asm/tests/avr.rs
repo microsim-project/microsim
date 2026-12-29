@@ -1,11 +1,11 @@
 //! `avr_asm!` against the encodings of the AVR Instruction Set Manual.
 
 use microsim_asm::avr_asm;
-use microsim_loader::{EM_AVR, Segment, parse_elf};
+use microsim_loader::{EM_AVR, Segment, elf_parse};
 
 /// The program's flash, as 16-bit words.
 fn words(elf: &[u8]) -> Vec<u16> {
-    let segments = parse_elf(elf, EM_AVR).unwrap();
+    let segments = elf_parse(elf, EM_AVR).unwrap();
     let flash: Vec<&Segment> = segments.iter().filter(|s| !s.data.is_empty()).collect();
     assert_eq!(flash.len(), 1, "one segment of code");
     assert_eq!(flash[0].addr, 0, "linked at address zero");

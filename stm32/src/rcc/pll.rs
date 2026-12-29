@@ -158,12 +158,12 @@ pub fn check_start(pllcfgr: u32, hz: u64, range: usize) -> Result<(), Peripheral
             "a PLL VCO frequency outside the voltage range's limits (DS12232 rev 5 table 43)",
         ));
     }
-    check_outputs(pllcfgr, pllcfgr & ENABLES, hz, range)
+    outputs_check(pllcfgr, pllcfgr & ENABLES, hz, range)
 }
 
 /// Check the outputs of `enabled` for a running PLL set up by `pllcfgr`,
 /// its input at `hz`.
-pub fn check_outputs(
+pub fn outputs_check(
     pllcfgr: u32,
     enabled: u32,
     hz: u64,

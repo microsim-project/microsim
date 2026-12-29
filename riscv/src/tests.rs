@@ -7,7 +7,7 @@
 
 use microsim_asm::riscv_asm;
 use microsim_core::ComponentFault;
-use microsim_loader::{EM_RISCV, parse_elf};
+use microsim_loader::{EM_RISCV, elf_parse};
 
 use crate::bare::{Machine, RAM_BASE, Stop};
 use crate::compressed::expand;
@@ -53,7 +53,7 @@ fn halted(machine: &Machine) -> bool {
 
 /// A machine with the program in flash, reset and ready.
 fn machine(elf: &[u8]) -> Machine {
-    let segments = parse_elf(elf, EM_RISCV).unwrap();
+    let segments = elf_parse(elf, EM_RISCV).unwrap();
     let mut machine = Machine::new();
     machine.load(&segments).unwrap();
     machine.reset();
@@ -615,7 +615,7 @@ fn compressed_instructions_expand_into_base_instructions() {
         sw t4, 252(sp)
         "
     );
-    let segments = parse_elf(elf, EM_RISCV).unwrap();
+    let segments = elf_parse(elf, EM_RISCV).unwrap();
     let code = &segments[0].data;
     let count = code.len() / 6;
     let (short, long) = code.split_at(2 * count);
@@ -659,7 +659,7 @@ fn zcb_instructions_expand_into_base_instructions() {
         mul s1, s1, a0
         "
     );
-    let segments = parse_elf(elf, EM_RISCV).unwrap();
+    let segments = elf_parse(elf, EM_RISCV).unwrap();
     let code = &segments[0].data;
     let count = code.len() / 6;
     let (short, long) = code.split_at(2 * count);
@@ -3272,7 +3272,7 @@ fn u_mode_takes_interrupts_only_with_mie_set() {
             "
         ));
         machine.cpu.set_x(A0, mstatus);
-        machine.cpu.set_timer_interrupt(true);
+        machine.cpu.timer_interrupt_set(true);
         assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
         assert_eq!(machine.cpu.x(T5) == 0x8000_0007, taken, "mstatus {mstatus:#x}");
     }
@@ -3861,7 +3861,7 @@ fn an_external_interrupt_needs_all_three_enables() {
         j .
         "
     ));
-    machine.cpu.set_irq_lines(1 << 5);
+    machine.cpu.irq_lines_set(1 << 5);
     assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
     assert_eq!(machine.cpu.x(A0), 0, "not enabled in MEIEA");
     assert_eq!(machine.cpu.x(A1), 1 << 21, "pending in MEIPA");
@@ -3904,7 +3904,7 @@ fn an_interrupt_is_taken_between_instructions() {
     assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
     let wait = machine.cpu.pc;
     let retired = machine.cpu.x(A0);
-    machine.cpu.set_timer_interrupt(true);
+    machine.cpu.timer_interrupt_set(true);
     assert_eq!(machine.step(), Ok(2));
     assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
     assert_eq!((machine.cpu.x(T5), machine.cpu.x(T6)), (0x8000_0007, wait));
@@ -3931,7 +3931,7 @@ fn an_interrupt_an_instruction_enables_is_taken_the_cycle_after() {
         j .
         "
     ));
-    csrsi.cpu.set_timer_interrupt(true);
+    csrsi.cpu.timer_interrupt_set(true);
     let cycles: Vec<_> = (0..4).map(|_| csrsi.step()).collect();
     assert_eq!(cycles, [Ok(1), Ok(1), Ok(1), Ok(2)], "li, csrs, csrsi, the entry");
     let mut mret = machine(riscv_asm!(
@@ -3948,7 +3948,7 @@ fn an_interrupt_an_instruction_enables_is_taken_the_cycle_after() {
         j .
         "
     ));
-    mret.cpu.set_timer_interrupt(true);
+    mret.cpu.timer_interrupt_set(true);
     let cycles: Vec<_> = (0..10).map(|_| mret.step()).collect();
     assert_eq!(cycles[8..], [Ok(2), Ok(2)], "MRET, the entry");
     assert_eq!(mret.cpu.pc, 0x7FFC, "at mtvec");
@@ -3989,9 +3989,9 @@ fn vectored_interrupts_go_to_their_entry_in_priority_order() {
     );
     let taken = |timer, software, external| {
         let mut machine = machine(elf);
-        machine.cpu.set_timer_interrupt(timer);
-        machine.cpu.set_software_interrupt(software);
-        machine.cpu.set_irq_lines(u64::from(external));
+        machine.cpu.timer_interrupt_set(timer);
+        machine.cpu.software_interrupt_set(software);
+        machine.cpu.irq_lines_set(u64::from(external));
         assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
         machine.cpu.x(A3)
     };
@@ -4024,7 +4024,7 @@ fn meinext_shows_the_highest_priority_interrupt() {
         j .
         "
     ));
-    machine.cpu.set_irq_lines(0b1110);
+    machine.cpu.irq_lines_set(0b1110);
     assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
     assert_eq!(machine.cpu.x(A0), 2 << 2, "IRQ 2 and 3 tie at priority 5");
     assert_eq!(machine.cpu.x(A1), 0x800);
@@ -4088,7 +4088,7 @@ fn the_interrupt_arrays_end_at_the_last_interrupt() {
         j .
         "
     ));
-    machine.cpu.set_irq_lines(u64::MAX);
+    machine.cpu.irq_lines_set(u64::MAX);
     assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
     assert_eq!(machine.cpu.x(A0), 0xF << 16, "IRQ 48 to 51");
     assert_eq!(machine.cpu.x(A1), 0xF << 16);
@@ -4243,11 +4243,11 @@ fn wfi_sleeps_until_an_enabled_interrupt_is_pending() {
     ));
     assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Asleep));
     assert_eq!(machine.step(), Ok(0));
-    machine.cpu.set_software_interrupt(true);
+    machine.cpu.software_interrupt_set(true);
     assert_eq!(machine.step(), Ok(0), "MSIE is clear");
     let now = machine.cycles();
     machine.cpu.skip_until(now + 100);
-    machine.cpu.set_timer_interrupt(true);
+    machine.cpu.timer_interrupt_set(true);
     assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
     // The li, the csrs and the WFI's two cycles, then the sleep.
     assert_eq!(machine.cpu.x(A0), 1 + 1 + 2 + 100);
@@ -4276,7 +4276,7 @@ fn an_interrupt_that_wakes_wfi_returns_after_it() {
         "
     ));
     assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Asleep));
-    machine.cpu.set_software_interrupt(true);
+    machine.cpu.software_interrupt_set(true);
     assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
     assert_eq!(machine.cpu.x(T6), 28);
 }
@@ -4300,7 +4300,7 @@ fn wfi_with_an_interrupt_ready_falls_through_in_two_cycles() {
         j .
         "
     ));
-    machine.cpu.set_timer_interrupt(true);
+    machine.cpu.timer_interrupt_set(true);
     let cycles = [machine.step(), machine.step(), machine.step(), machine.step()];
     assert_eq!(cycles, [Ok(1), Ok(1), Ok(1), Ok(2)]);
     assert!(!machine.cpu.sleeping());
@@ -4325,7 +4325,7 @@ fn a_jump_after_wfi_goes_out_while_it_waits() {
     1:  j .
         "
     ));
-    machine.cpu.set_timer_interrupt(true);
+    machine.cpu.timer_interrupt_set(true);
     let cycles = [machine.step(), machine.step(), machine.step(), machine.step()];
     assert_eq!(cycles, [Ok(1), Ok(1), Ok(1), Ok(2)]);
     assert_eq!(machine.cpu.pc, 16);
@@ -4391,7 +4391,7 @@ fn h3_block_wakes_for_an_interrupt_as_wfi_does() {
         "
     ));
     assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Asleep));
-    machine.cpu.set_timer_interrupt(true);
+    machine.cpu.timer_interrupt_set(true);
     assert_eq!(machine.step(), Ok(2), "the second h3.block falls through");
     assert!(!machine.cpu.sleeping());
     assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
@@ -4420,7 +4420,7 @@ fn an_unblock_signal_lets_one_h3_block_through() {
     assert_eq!(machine.step(), Ok(1));
     assert!(!machine.cpu.sleeping());
     machine.cpu.unblock();
-    machine.cpu.set_timer_interrupt(true);
+    machine.cpu.timer_interrupt_set(true);
     assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Asleep));
     assert_eq!(machine.cpu.pc, 24, "the last h3.block, at 20, sleeps");
 }
@@ -4447,11 +4447,11 @@ fn h3_unblock_unblocks_the_core_that_runs_it() {
     // A core on its own sends the signal to whoever runs it.
     let mut cpu = machine.cpu.clone();
     cpu.reset();
-    assert!(!cpu.take_unblock());
+    assert!(!cpu.unblock_take());
     let mut mem = machine.mem;
     assert_eq!(cpu.step(&mut mem), Ok(Progress::Done(1)));
-    assert!(cpu.take_unblock());
-    assert!(!cpu.take_unblock(), "the signal is a pulse");
+    assert!(cpu.unblock_take());
+    assert!(!cpu.unblock_take(), "the signal is a pulse");
 }
 
 /// SLTs to x0 other than h3.block and h3.unblock are no-ops.
@@ -4567,7 +4567,7 @@ impl Bus for Deferred {
 }
 
 fn deferred(elf: &[u8]) -> Deferred {
-    let segments = parse_elf(elf, EM_RISCV).unwrap();
+    let segments = elf_parse(elf, EM_RISCV).unwrap();
     Deferred { code: segments.into_iter().flat_map(|segment| segment.data).collect() }
 }
 

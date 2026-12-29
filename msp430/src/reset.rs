@@ -283,7 +283,7 @@ async fn supplied(cx: &Cx<Logic>, supplied: Time) {
         }
         let pulse = cx.nets(|nets, _| last_pulse(nets.readings(pin.input), started));
         if let Some((fell, rose)) = pulse {
-            check_pulse(cx, pin, shortest, fell, rose);
+            pulse_check(cx, pin, shortest, fell, rose);
         }
         match cx.nets(|nets, clock| state(nets.readings(pin.input), clock, now, held)) {
             State::Low if now >= held => {
@@ -332,13 +332,13 @@ fn release(cx: &Cx<Logic>, fell: Option<Time>, power_on: Option<Time>) {
         if during_power_on && bus.running_since().is_none() {
             bus.shared_mut::<Shared>().undefined[IFG1] |= ifg1::RSTIFG;
         }
-        bus.release_reset();
+        bus.reset_release();
     });
 }
 
 /// Report a low pulse from `fell` to `rose` on `pin` that is shorter than
 /// `shortest`, once.
-fn check_pulse(cx: &Cx<Logic>, pin: Pin, shortest: Time, fell: Time, rose: Time) {
+fn pulse_check(cx: &Cx<Logic>, pin: Pin, shortest: Time, fell: Time, rose: Time) {
     if rose - fell >= shortest || cx.regs(|logic| logic.reported) == Some(fell) {
         return;
     }

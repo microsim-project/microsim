@@ -15,7 +15,7 @@
 //!
 //! The choice is made at three levels, of which the most specific wins: for
 //! one parameter of a part, for every parameter of a part, both in its
-//! [`Params`], and for the simulation, with [`Sim::set_params`]. A
+//! [`Params`], and for the simulation, with [`Sim::params_set`]. A
 //! parameter can also be given a value of its own, as any [`Parameter`].
 //!
 //! What tells one chip from another, such as its serial number, is a parameter
@@ -614,7 +614,7 @@ impl Params {
 
     /// Set the parameter `symbol`, an identifier of `bytes` bytes. It has no
     /// minimum, typical value or maximum to be set to.
-    pub fn set_identifier(
+    pub fn identifier_set(
         &mut self,
         symbol: &str,
         bytes: u8,
@@ -981,7 +981,7 @@ mod tests {
     /// A simulation with `seed` and the component U1.
     fn sim(seed: u64) -> (Sim, ComponentId) {
         let mut sim = Sim::with_seed(seed);
-        let u1 = sim.add_component("U1", None);
+        let u1 = sim.component_add("U1", None);
         (sim, u1)
     }
 
@@ -992,7 +992,7 @@ mod tests {
         let params = Params::default();
         let random = ALL.nearest(Param::Random, draw(7, "U1", "tRSTTEMPO"));
         assert_eq!(params.value("tRSTTEMPO", &ALL, &sim, u1), random);
-        sim.set_params(Param::Maximum);
+        sim.params_set(Param::Maximum);
         assert_eq!(params.value("tRSTTEMPO", &ALL, &sim, u1), Ok(Time::from_us(500)));
         assert_eq!(Sim::new().seed(), 0);
     }
@@ -1000,7 +1000,7 @@ mod tests {
     #[test]
     fn a_parts_choice_wins_over_the_simulations() {
         let (mut sim, u1) = sim(7);
-        sim.set_params(Param::Maximum);
+        sim.params_set(Param::Maximum);
         let mut params = Params::default();
         params.all(Param::Minimum);
         assert_eq!(params.value("tRSTTEMPO", &ALL, &sim, u1), Ok(Time::from_us(100)));
@@ -1091,7 +1091,7 @@ mod tests {
         let (sim, u1) = sim(7);
         let mut params = Params::default();
         let serial = Identifier::new(6, 0x0A1B_2C3D);
-        params.set_identifier("UID", 6, Setting::Explicit(serial)).unwrap();
+        params.identifier_set("UID", 6, Setting::Explicit(serial)).unwrap();
         assert_eq!(params.identifier("UID", 6, &sim, u1), serial);
     }
 
@@ -1099,10 +1099,10 @@ mod tests {
     fn the_same_seed_gives_the_same_values_in_whatever_order_parts_are_built() {
         let params = Params::default();
         let mut first = Sim::with_seed(42);
-        let (u1, u2) = (first.add_component("U1", None), first.add_component("U2", None));
+        let (u1, u2) = (first.component_add("U1", None), first.component_add("U2", None));
         let mut second = Sim::with_seed(42);
         let (other_u2, other_u1) =
-            (second.add_component("U2", None), second.add_component("U1", None));
+            (second.component_add("U2", None), second.component_add("U1", None));
         let value = |sim: &Sim, component| params.value("tRSTTEMPO", &ALL, sim, component);
         assert_eq!(value(&first, u1), value(&second, other_u1));
         assert_eq!(value(&first, u2), value(&second, other_u2));

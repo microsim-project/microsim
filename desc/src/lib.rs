@@ -227,7 +227,7 @@ impl Parameter {
 ///
 /// A resistance can also be set for one of the chip's `pads` alone, as
 /// `RPU(PD2)`: see [`PadDrivers`].
-pub fn set_param(
+pub fn param_set(
     chip: &str,
     parameters: &[Parameter],
     pads: &[String],
@@ -269,7 +269,7 @@ pub struct Thresholds {
 
 impl Thresholds {
     /// The lowest VCC they apply at, and the thresholds, as
-    /// [`Nets::add_input`](net::Nets::add_input) takes them.
+    /// [`Nets::input_add`](net::Nets::input_add) takes them.
     pub fn by_supply(&self) -> (f64, net::Thresholds) {
         let threshold = |t: Threshold| net::Threshold { of_supply: t.of_vcc, volts: t.volts };
         (self.vcc, net::Thresholds { low: threshold(self.low), high: threshold(self.high) })
@@ -1017,7 +1017,7 @@ pub fn load(family: &str, kinds: &[(&str, &str)], chip: &str) -> Result<Chip, Er
     let mut checked_kinds = BTreeMap::new();
     for &(name, text) in kinds {
         let file = format!("kind file {name}");
-        let kind = family.check_kind(&file, parse(&file, text)?)?;
+        let kind = family.kind_check(&file, parse(&file, text)?)?;
         if checked_kinds.insert(name, kind).is_some() {
             return Err(Error { file, message: "given twice".into() });
         }
@@ -1057,8 +1057,8 @@ impl Family {
                 format!("registers_in names {}, not a space", file.registers_in),
             );
         }
-        check_size(FAMILY, "register_size", file.register_size)?;
-        check_widths(FAMILY, "widths", &file.widths, file.register_size)?;
+        size_check(FAMILY, "register_size", file.register_size)?;
+        widths_check(FAMILY, "widths", &file.widths, file.register_size)?;
         if let Some(port) = &file.port
             && !port.contains("{port}")
         {
@@ -1067,13 +1067,13 @@ impl Family {
         Ok(Family { file })
     }
 
-    fn check_kind(&self, name: &str, file: file::Kind) -> Result<Kind, Error> {
+    fn kind_check(&self, name: &str, file: file::Kind) -> Result<Kind, Error> {
         let widths = file.widths.clone().unwrap_or_else(|| self.file.widths.clone());
-        check_widths(name, "widths", &widths, 32)?;
+        widths_check(name, "widths", &widths, 32)?;
         for (register, entry) in &file.register {
             let size = entry.size.unwrap_or(self.file.register_size);
-            check_size(name, register, size)?;
-            check_widths(name, register, entry.widths.as_ref().unwrap_or(&widths), size)?;
+            size_check(name, register, size)?;
+            widths_check(name, register, entry.widths.as_ref().unwrap_or(&widths), size)?;
             reset(name, register, &entry.reset, size)?;
             bits(name, register, entry.bits, size)?;
             for variant in entry.variants.iter().flatten() {
@@ -1130,14 +1130,14 @@ impl Family {
 
 /// A register's size, which has to be a whole number of bytes, up to 32
 /// bits.
-fn check_size(file: &str, what: &str, size: u32) -> Result<(), Error> {
+fn size_check(file: &str, what: &str, size: u32) -> Result<(), Error> {
     match size {
         8 | 16 | 24 | 32 => Ok(()),
         _ => invalid(file, format!("{what} has {size} bits, not 8, 16, 24 or 32")),
     }
 }
 
-fn check_widths(file: &str, what: &str, widths: &[u32], size: u32) -> Result<(), Error> {
+fn widths_check(file: &str, what: &str, widths: &[u32], size: u32) -> Result<(), Error> {
     if widths.is_empty() {
         return invalid(file, format!("{what} takes no access widths"));
     }
@@ -1484,7 +1484,7 @@ impl Loader<'_> {
             parameters,
         };
         check_overlaps(&chip)?;
-        check_gates(&chip)?;
+        gates_check(&chip)?;
         Ok(chip)
     }
 
@@ -1838,9 +1838,9 @@ impl Loader<'_> {
                 return invalid(CHIP, format!("{name} is shared, but by fewer than two"));
             }
             let size = entry.size.unwrap_or(self.family.file.register_size);
-            check_size(CHIP, name, size)?;
+            size_check(CHIP, name, size)?;
             let widths = entry.widths.clone().unwrap_or_else(|| self.family.file.widths.clone());
-            check_widths(CHIP, name, &widths, size)?;
+            widths_check(CHIP, name, &widths, size)?;
             shared.push(Shared {
                 register: Register {
                     name: name.clone(),
@@ -1868,7 +1868,7 @@ impl Loader<'_> {
         let mut names = BTreeSet::new();
         for (name, fuse) in entries {
             let size = fuse.size.unwrap_or(self.family.file.register_size);
-            check_size(CHIP, name, size)?;
+            size_check(CHIP, name, size)?;
             if u64::from(fuse.shipped) >> size != 0 {
                 return invalid(CHIP, format!("{what} {name} is shipped as more than {size} bits"));
             }
@@ -2409,7 +2409,7 @@ fn in_order<T: Copy + PartialOrd + fmt::Display>(
     Ok(limits)
 }
 
-fn check_gates(chip: &Chip) -> Result<(), Error> {
+fn gates_check(chip: &Chip) -> Result<(), Error> {
     for peripheral in &chip.peripherals {
         let Some(gate) = &peripheral.gate else { continue };
         let register = chip

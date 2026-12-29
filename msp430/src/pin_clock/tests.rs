@@ -13,13 +13,13 @@ const NS: fn(u64) -> Time = Time::from_ns;
 /// which drives it low from time zero.
 fn bench() -> (Sim, Pin, DriverId) {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.0);
-    let net = sim.add_net("PIN");
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
-    let driver = sim.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    let rails = sim.supply_add("VCC", "GND", 3.0);
+    let net = sim.net_add("PIN");
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
+    let driver = sim.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
     let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.7) };
-    let input = sim.nets_mut().add_input(net, rails, cmos.always().to_vec(), Time::ZERO);
+    let input = sim.nets_mut().input_add(net, rails, cmos.always().to_vec(), Time::ZERO);
     sim.drive(driver, Drive::Low);
     (sim, Pin { net, input }, driver)
 }
@@ -41,7 +41,7 @@ fn waves() -> (Sim, Rises) {
         (US(50), Drive::Low),
     ];
     for (time, drive) in changes {
-        sim.schedule_drive(driver, drive, time);
+        sim.driver_schedule(driver, drive, time);
     }
     assert_eq!(sim.advance_to(US(60)), Ok(Stop::Deadline));
     (sim, Rises(pin))
@@ -78,7 +78,7 @@ fn the_nth_rise_is_found_across_levels_and_clocks() {
 #[test]
 fn the_rises_of_a_clock_the_pin_reads_now_are_known() {
     let (mut sim, pin, driver) = bench();
-    sim.schedule_drive(driver, clock(1_000_000, US(100)), US(100));
+    sim.driver_schedule(driver, clock(1_000_000, US(100)), US(100));
     assert_eq!(sim.advance_to(NS(100_500)), Ok(Stop::Deadline));
     assert_eq!(Rises(pin).nth_after(sim.nets(), US(99), 3), Some(US(102)));
 }
@@ -99,8 +99,8 @@ fn a_pulse_shorter_than_the_limit_allows_is_a_finding() {
     let limit = Limit::Fixed(Frequency::from_mhz(16));
     let kinds = |width| {
         let (mut sim, pin, driver) = bench();
-        sim.schedule_drive(driver, Drive::High, US(1));
-        sim.schedule_drive(driver, Drive::Low, US(1) + width);
+        sim.driver_schedule(driver, Drive::High, US(1));
+        sim.driver_schedule(driver, Drive::Low, US(1) + width);
         assert_eq!(sim.advance_to(US(2)), Ok(Stop::Deadline));
         let findings = Rises(pin).check(sim.nets(), &limit, (Time::ZERO, US(2)), "TACLK");
         findings.into_iter().map(|finding| finding.kind).collect::<Vec<_>>()

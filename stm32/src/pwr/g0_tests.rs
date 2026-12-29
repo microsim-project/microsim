@@ -4,11 +4,11 @@
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::{Component, ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32g071::{PART, device};
-use crate::testing::place_crystal;
+use crate::testing::crystal_place;
 use crate::{Config, Param};
 
 const PWR: u32 = 0x4000_7000;
@@ -78,7 +78,7 @@ fn bench_of(config: Config) -> Standalone {
     "
     );
     let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     clock(&mut mcu);
     mcu
 }
@@ -284,7 +284,7 @@ fn enabling_a_fast_pll_output_rules_out_range_2() {
 fn range_2_is_refused_with_an_hse_above_16_mhz() {
     let run = |hz: u64| {
         let mut mcu = bench();
-        place_crystal(&mut mcu, ["PF0", "PF1"], hz, Time::from_ms(1));
+        crystal_place(&mut mcu, ["PF0", "PF1"], hz, Time::from_ms(1));
         latency(&mut mcu, 1).unwrap();
         mcu.write(RCC_CR, Size::Word, 0x0001_0500).unwrap();
         write(&mut mcu, reg::CR1, RANGE_2)

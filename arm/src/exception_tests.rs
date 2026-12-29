@@ -7,7 +7,7 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::ComponentFault;
-use microsim_loader::{EM_ARM, elf_symbol, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse, elf_symbol};
 
 use crate::bare::{Machine, RAM_BASE, RAM_SIZE};
 use crate::scs::exception::*;
@@ -31,7 +31,7 @@ const SYST_RVR: u32 = 0xE000_E014;
 /// a stray exception faults, and then locks up.
 fn machine(elf: &[u8]) -> Machine {
     let mut m = Machine::with_config(Config::cortex_m0plus());
-    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     m.reset().unwrap();
     assert_eq!(m.cpu.sp(), TOP, "the vector table starts with the stack pointer");
     m
@@ -257,7 +257,7 @@ fn interrupt_lines_are_level_sensitive() {
     let irq0 = label(elf, "irq0");
     m.cpu.r[0] = ISER;
     m.cpu.r[1] = 1;
-    m.cpu.set_irq_lines(1);
+    m.cpu.irq_lines_set(1);
     step(&mut m);
     assert_eq!(m.cpu.ipsr, 0, "not enabled yet");
     assert!(m.cpu.scs.is_pending(IRQ0));
@@ -267,7 +267,7 @@ fn interrupt_lines_are_level_sensitive() {
     step(&mut m);
     assert_eq!(step(&mut m), 6, "the line is still high: straight back in");
     assert_eq!((m.cpu.ipsr, m.cpu.pc), (IRQ0, irq0));
-    m.cpu.set_irq_lines(0);
+    m.cpu.irq_lines_set(0);
     steps(&mut m, 2);
     assert_eq!((m.cpu.ipsr, m.cpu.pc), (0, label(elf, "after_enable")));
     assert!(!m.cpu.scs.is_pending(IRQ0));
@@ -301,14 +301,14 @@ fn the_nmi_line_interrupts_a_core_that_masks_and_sleeps() {
     let mut m = machine(elf);
     steps(&mut m, 2);
     assert!(m.cpu.sleeping() && !m.cpu.has_work());
-    m.cpu.set_nmi_line(true);
+    m.cpu.nmi_line_set(true);
     assert!(m.cpu.has_work());
     while m.cpu.r[4] < 3 {
         step(&mut m);
         assert_eq!(m.cpu.ipsr, NMI);
     }
     assert_eq!(word(&m, TOP - 4), 1 << 24, "the xPSR of Thread mode");
-    m.cpu.set_nmi_line(false);
+    m.cpu.nmi_line_set(false);
     step(&mut m);
     assert_eq!((m.cpu.ipsr, m.cpu.pc), (0, label(elf, "after_wfi")));
 }
@@ -349,13 +349,13 @@ fn only_more_urgent_interrupts_preempt() {
     // IRQ0 at 0x80, IRQ1 at 0x40, IRQ2 at 0x00, IRQ3 at 0x40; all enabled.
     (m.cpu.r[0], m.cpu.r[1], m.cpu.r[2], m.cpu.r[3]) = (IPR0, 0x4000_4080, ISER, 0xF);
     steps(&mut m, 2);
-    m.cpu.set_irq_lines(0b1010);
+    m.cpu.irq_lines_set(0b1010);
     step(&mut m);
     assert_eq!(m.cpu.ipsr, IRQ0 + 1, "IRQ1 and IRQ3 tie; the lower number wins");
-    m.cpu.set_irq_lines(0b1011);
+    m.cpu.irq_lines_set(0b1011);
     step(&mut m);
     assert_eq!(m.cpu.ipsr, IRQ0 + 1, "IRQ0 is less urgent, IRQ3 as urgent");
-    m.cpu.set_irq_lines(0b1111);
+    m.cpu.irq_lines_set(0b1111);
     step(&mut m);
     assert_eq!((m.cpu.ipsr, m.cpu.pc, m.cpu.lr), (IRQ0 + 2, label(elf, "irq2"), 0xFFFF_FFF1));
 }
@@ -392,7 +392,7 @@ fn wfi_wakes_on_an_interrupt_masked_by_primask() {
     steps(&mut m, 3);
     assert!(m.cpu.sleeping());
     assert_eq!(step(&mut m), 0);
-    m.cpu.set_irq_lines(1);
+    m.cpu.irq_lines_set(1);
     step(&mut m);
     assert_eq!((m.cpu.ipsr, m.cpu.r[5]), (0, 1));
     step(&mut m);
@@ -424,7 +424,7 @@ fn sevonpend_wakes_wfe_on_a_disabled_interrupt() {
         (m.cpu.r[0], m.cpu.r[1]) = (SCR, if sevonpend { 0x10 } else { 0 });
         steps(&mut m, 2);
         assert!(m.cpu.sleeping());
-        m.cpu.set_irq_lines(1);
+        m.cpu.irq_lines_set(1);
         let woke = step(&mut m) != 0;
         assert_eq!(woke, sevonpend);
         if woke {

@@ -118,7 +118,7 @@ pub fn find(
 }
 
 /// [`find`] for the LSE.
-pub fn find_lse(
+pub fn lse_find(
     pin: Option<&ClockPin>,
     inputs: &BTreeMap<char, PortInputs>,
     nets: &Nets,
@@ -157,7 +157,7 @@ fn find_for(
         ready = next.ok_or(after_all_time.clone())?;
     }
     let oscillator = Oscillator::new(frequency, ready - now, crystal::STOP_CYCLES);
-    let finding = external.check_levels(pin.net, now, names.name);
+    let finding = external.levels_check(pin.net, now, names.name);
     Ok((Bypass { names, net: pin.net, input, clock: external.clock }, oscillator, finding))
 }
 

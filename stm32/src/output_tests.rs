@@ -20,13 +20,13 @@ const ODR: u32 = 0x14;
 /// rail.
 fn loaded(config: Config, volts: f64, pin: &str, high: bool, load: u64) -> Standalone {
     let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
-    mcu.set_volts(volts);
+    mcu.volts_set(volts);
     mcu.sim.allow(FindingKind::Overcurrent);
     let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     let ends = [net, if high { rails.gnd } else { rails.vcc }];
     let resistance = Resistance::from_ohms(load);
-    let mut r1 = mcu.sim.build_component("R1", None).on(rails);
-    r1.add_element(Element::Resistor { ends, resistance });
+    let mut r1 = mcu.sim.component_build("R1", None).on(rails);
+    r1.element_add(Element::Resistor { ends, resistance });
     let port = u32::from(pin.as_bytes()[1] - b'A');
     let bit: u32 = pin[2..].parse().unwrap();
     let gpio = GPIOA + PORT_SIZE * port;
@@ -196,12 +196,12 @@ fn the_fast_mode_plus_of_an_i2c_is_that_of_the_pins_configured_as_it() {
 fn f303_fast_mode_plus(volts: f64, pin: &str, fmp: u32) -> f64 {
     let config = Config::new(stm32f303::device()).skip_start_up();
     let mut mcu = stm32f303::Standalone::new(config).unwrap();
-    mcu.set_volts(volts);
+    mcu.volts_set(volts);
     mcu.sim.allow(FindingKind::Overcurrent);
     let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     let resistance = Resistance::from_ohms(1_000);
-    let mut r1 = mcu.sim.build_component("R1", None).on(rails);
-    r1.add_element(Element::Resistor { ends: [net, rails.vcc], resistance });
+    let mut r1 = mcu.sim.component_build("R1", None).on(rails);
+    r1.element_add(Element::Resistor { ends: [net, rails.vcc], resistance });
     mcu.write(0x4002_1014, Size::Word, 0x14 | 1 << 18).unwrap();
     mcu.write(0x4002_1018, Size::Word, 1).unwrap();
     mcu.write(0x4001_0000, Size::Word, 0x7C00_0000 | fmp).unwrap();
@@ -231,12 +231,12 @@ fn a_pin_of_the_f303_in_fast_mode_plus_has_a_stronger_output() {
 fn u545_fast_mode_plus(volts: f64, pin: &str, cfgr1: u32) -> f64 {
     let config = Config::new(stm32u545::device()).skip_start_up();
     let mut mcu = stm32u545::Standalone::new(config).unwrap();
-    mcu.set_volts(volts);
+    mcu.volts_set(volts);
     mcu.sim.allow(FindingKind::Overcurrent);
     let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     let resistance = Resistance::from_ohms(1_000);
-    let mut r1 = mcu.sim.build_component("R1", None).on(rails);
-    r1.add_element(Element::Resistor { ends: [net, rails.vcc], resistance });
+    let mut r1 = mcu.sim.component_build("R1", None).on(rails);
+    r1.element_add(Element::Resistor { ends: [net, rails.vcc], resistance });
     let clocks = mcu.read(0x4602_0C8C, Size::Word).unwrap();
     mcu.write(0x4602_0C8C, Size::Word, clocks | 1 << 1).unwrap();
     mcu.write(0x4602_0CA8, Size::Word, 1 << 1).unwrap();

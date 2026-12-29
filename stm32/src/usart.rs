@@ -414,17 +414,17 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         Some("basic") => Variant::Basic,
         other => panic!("{name} is neither a full nor a basic USART: {other:?}"),
     };
-    add_variant(description, variant, Apb::One, false, cx);
+    variant_add(description, variant, Apb::One, false, cx);
 }
 
 /// Add an LPUART, with its TX and RX signals.
-pub fn add_lpuart(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    add_variant(description, Variant::LowPower, Apb::One, false, cx);
+pub fn lpuart_add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    variant_add(description, Variant::LowPower, Apb::One, false, cx);
 }
 
 /// Add a USART or an LPUART of the STM32U5, with its TX and RX signals. Its
 /// kernel clock is the PCLK of its APB.
-pub fn add_u5(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn u5_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let name = &description.name;
     let variant = match description.variant.as_deref() {
         Some("full") => Variant::Full,
@@ -432,13 +432,13 @@ pub fn add_u5(description: &PeripheralDescription, chip: &Description, cx: &mut 
         _ => Variant::LowPower,
     };
     let apb = apb_of(chip, name).expect("a USART is on an APB");
-    add_variant(description, variant, apb, true, cx);
+    variant_add(description, variant, apb, true, cx);
 }
 
 /// Add a USART of the STM32F3, with its TX and RX signals. Its kernel clock is
 /// the PCLK of its APB, PCLK2 for USART1 and PCLK1 for the others (RM0316 rev
 /// 10 section 9.2).
-pub fn add_f3(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f3_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let name = &description.name;
     let variant = match description.variant.as_deref() {
         Some("usart") => Variant::F3Usart,
@@ -447,10 +447,10 @@ pub fn add_f3(description: &PeripheralDescription, chip: &Description, cx: &mut 
         other => panic!("{name} is no USART of the STM32F3: {other:?}"),
     };
     let apb = apb_of(chip, name).expect("a USART is on an APB");
-    add_variant(description, variant, apb, false, cx);
+    variant_add(description, variant, apb, false, cx);
 }
 
-fn add_variant(
+fn variant_add(
     description: &PeripheralDescription,
     variant: Variant,
     apb: Apb,
@@ -459,7 +459,7 @@ fn add_variant(
 ) {
     let name = &description.name;
     let tx_signal = cx.signal(&format!("{name}_TX"));
-    let tx = cx.sim.add_driver(tx_signal, INTERNAL);
+    let tx = cx.sim.driver_add(tx_signal, INTERNAL);
     let rx = cx.signal(&format!("{name}_RX"));
     let cts = cx.signal(&format!("{name}_CTS"));
     // The descriptions name the pin that RTS shares with DE, and CK.
@@ -470,7 +470,7 @@ fn add_variant(
         _ => "RTS_DE_CK",
     };
     let rts_signal = cx.signal(&format!("{name}_{rts}"));
-    let rts = cx.sim.add_driver(rts_signal, INTERNAL);
+    let rts = cx.sim.driver_add(rts_signal, INTERNAL);
     let pins = Pins { tx, rx, cts, rts };
     let requests = Requests::add(name, cx);
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
@@ -481,7 +481,7 @@ fn add_variant(
 }
 
 async fn behaviour(cx: Cx<Regs>) {
-    join(join(transmit(&cx), receive(&cx)), watch_cts(&cx)).await;
+    join(join(transmit(&cx), receive(&cx)), cts_watch(&cx)).await;
 }
 
 /// Wait while data waits that CTS holds back: until a kernel edge sees CTS
@@ -506,7 +506,7 @@ async fn clear_to_send(cx: &Cx<Regs>) {
 }
 
 /// Set CTSIF when CTS changes between known levels with CTSE.
-async fn watch_cts(cx: &Cx<Regs>) {
+async fn cts_watch(cx: &Cx<Regs>) {
     let cts = cx.regs(|regs| regs.pins.cts);
     loop {
         cx.changed(cts).await;
@@ -1075,14 +1075,14 @@ impl Regs {
 
     /// The flags after UE is cleared: "all the USART_ISR status flags are
     /// reset" (RM0490 rev 6 section 26.8.1), to their reset values.
-    fn reset_flags(&mut self) {
+    fn flags_reset(&mut self) {
         (self.txe, self.tc, self.rxne, self.ore, self.ne, self.fe, self.busy) =
             (true, true, false, false, false, false, false);
         (self.pe, self.idle, self.ctsif) = (false, false, false);
         self.tdr = None;
     }
 
-    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.variant == Variant::LowPower && value & LPUART_CR1_RESERVED != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of LPUART_CR1" });
         }
@@ -1107,7 +1107,7 @@ impl Regs {
         let (was_sending, was_receiving) = (self.transmitter_on(), self.receiver_on());
         let old = std::mem::replace(&mut self.cr1, value);
         let (sending, receiving) = (self.transmitter_on(), self.receiver_on());
-        if let Err(fault) = self.check_brr(sending && !was_sending, sending || receiving) {
+        if let Err(fault) = self.brr_check(sending && !was_sending, sending || receiving) {
             self.cr1 = old;
             return Err(fault);
         }
@@ -1141,11 +1141,11 @@ impl Regs {
             self.search_from = cx.cycle;
         }
         if old & UE != 0 && value & UE == 0 {
-            self.reset_flags();
+            self.flags_reset();
         }
         if (old ^ value) & UE != 0 {
             let shared = cx.shared_mut::<Shared>();
-            shared.clocks.hold_pclk(value & UE != 0);
+            shared.clocks.pclk_hold(value & UE != 0);
             // A USART on SYSCLK counts each cycle of its clock domain.
             self.apb_divider = match shared.gates.on_own_clock(self.gate) {
                 true => 1,
@@ -1157,7 +1157,7 @@ impl Regs {
 
     /// Whether BRR allows the transmitter or receiver to be on, and the
     /// transmitter to start.
-    fn check_brr(&self, starting: bool, on: bool) -> Result<(), PeripheralFault> {
+    fn brr_check(&self, starting: bool, on: bool) -> Result<(), PeripheralFault> {
         if self.variant != Variant::LowPower {
             if on && self.brr < 16 {
                 return Err(PeripheralFault::Unmodelled {
@@ -1217,7 +1217,7 @@ impl Regs {
         Ok(())
     }
 
-    fn check_access(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn access_check(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a USART with its clock disabled in RCC",
@@ -1240,7 +1240,7 @@ impl Regs {
             Hold::Working(if self.variant == Variant::LowPower { "an LPUART" } else { "a USART" })
         };
         if std::mem::replace(&mut self.told, hold) != hold {
-            cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+            cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
         }
     }
 
@@ -1265,8 +1265,8 @@ impl Regs {
 }
 
 impl Regs {
-    fn read_register(&mut self, addr: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.check_access(cx)?;
+    fn register_read(&mut self, addr: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.access_check(cx)?;
         Ok(match addr - self.base {
             reg::CR1 => self.cr1,
             reg::CR2 => self.cr2,
@@ -1292,15 +1292,15 @@ impl Regs {
     }
 
     #[expect(clippy::too_many_lines, reason = "one match over the USART's registers")]
-    fn write_register(
+    fn register_write(
         &mut self,
         addr: u32,
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.check_access(cx)?;
+        self.access_check(cx)?;
         match addr - self.base {
-            reg::CR1 => self.write_cr1(value, cx)?,
+            reg::CR1 => self.cr1_write(value, cx)?,
             reg::CR2 => {
                 if value & !STOP != 0 {
                     return Err(PeripheralFault::Unmodelled {
@@ -1470,7 +1470,7 @@ impl Regs {
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let word = Word::of(addr, size);
-        let value = self.read_register(word.addr, cx).map(|value| word.read(value));
+        let value = self.register_read(word.addr, cx).map(|value| word.read(value));
         self.drive_requests(cx);
         value
     }
@@ -1484,7 +1484,7 @@ impl MemoryMapped for Regs {
     ) -> Result<(), PeripheralFault> {
         let word = Word::of(addr, size);
         let reserved = if word.addr - self.base == reg::ICR { !self.icr_bits() } else { 0 };
-        let written = self.write_register(word.addr, word.written_but(value, reserved), cx);
+        let written = self.register_write(word.addr, word.written_but(value, reserved), cx);
         self.drive_requests(cx);
         written
     }
@@ -1514,9 +1514,9 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared_mut::<Shared>();
-        shared.gates.set_hold(self.gate, Hold::Idle);
+        shared.gates.hold_set(self.gate, Hold::Idle);
         if self.cr1 & UE != 0 {
-            shared.clocks.hold_pclk(false);
+            shared.clocks.pclk_hold(false);
         }
         self.clone_from(initial);
         Ok(())

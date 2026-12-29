@@ -271,19 +271,19 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 }
 
 /// Add the PY32F040's PWR.
-pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn f040_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(F040, description, cx);
 }
 
 /// Add the PY32F002B's PWR, with the registers that [`crate::f002b`] takes
 /// away.
-pub(crate) fn add_f002b(description: &PeripheralDescription, cx: &mut Context) {
+pub(crate) fn f002b_add(description: &PeripheralDescription, cx: &mut Context) {
     add_with(F002B, description, cx);
 }
 
 /// Add the PY32F002B-C's PWR, with the registers that [`crate::f002b`] takes
 /// away.
-pub(crate) fn add_f002b_c(description: &PeripheralDescription, cx: &mut Context) {
+pub(crate) fn f002b_c_add(description: &PeripheralDescription, cx: &mut Context) {
     add_with(F002B_C, description, cx);
 }
 
@@ -353,7 +353,7 @@ impl Pwr {
         })
     }
 
-    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if (value ^ self.traits.reset) & !self.traits.bits != 0 {
             return refused("a reserved bit of PWR_CR1");
         }
@@ -408,7 +408,7 @@ impl Pwr {
         let hz = u128::from(shared.clocks.hclk());
         let time = u128::from(self.wake_up_time(HSI[hsi]).as_ps());
         let cycles = (time * hz).div_ceil(1_000_000_000_000) as u64;
-        cx.halt_core(cycles);
+        cx.core_halt(cycles);
         // A domain runs from the edge after the one that opens it.
         self.starts = Some(cx.cycle + cycles - 1);
         self.cr1 &= !self.traits.vos;
@@ -460,8 +460,8 @@ impl MemoryMapped for Pwr {
         let (mask, shift) = lanes(offset, size);
         let value = self.register(offset & !3)? & !mask | value << shift & mask;
         match offset & !3 {
-            reg::CR1 => self.write_cr1(value, cx)?,
-            reg::CR2 => self.pvd.write_cr2(value, cx)?,
+            reg::CR1 => self.cr1_write(value, cx)?,
+            reg::CR2 => self.pvd.cr2_write(value, cx)?,
             // PWR_SR is read-only.
             _ => {}
         }

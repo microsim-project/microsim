@@ -20,14 +20,14 @@ fn clock(hz: u64, from: Time) -> Drive {
 /// a supply of `volts`.
 fn driven_at(device: &'static Description, volts: f64, hex: &str) -> (Standalone, DriverId) {
     let mut mcu = bare_chip(device, hex);
-    program_option(&mut mcu, OPT4, EXTCLK);
-    mcu.set_volts(5.0);
-    let vcc = mcu.sim.add_net("VX");
+    option_program(&mut mcu, OPT4, EXTCLK);
+    mcu.volts_set(5.0);
+    let vcc = mcu.sim.net_add("VX");
     let rails = Rails { vcc, gnd: mcu.rails.gnd };
-    mcu.sim.add_source(vcc, rails.gnd, volts);
+    mcu.sim.source_add(vcc, rails.gnd, volts);
     let pa1 = mcu.pad("PA1").unwrap();
-    let mut u2 = mcu.sim.build_component("U2", None).on(rails);
-    let driver = u2.add_driver(pa1, Electrical::PLACEHOLDER);
+    let mut u2 = mcu.sim.component_build("U2", None).on(rails);
+    let driver = u2.driver_add(pa1, Electrical::PLACEHOLDER);
     (mcu, driver)
 }
 
@@ -85,7 +85,7 @@ fn the_hse_without_a_clock_on_oscin_faults() {
     assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("CLK", what));
 
     let mut mcu = chip(START);
-    program_option(&mut mcu, OPT4, EXTCLK);
+    option_program(&mut mcu, OPT4, EXTCLK);
     assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("CLK", what));
 }
 
@@ -93,7 +93,7 @@ fn the_hse_without_a_clock_on_oscin_faults() {
 #[test]
 fn a_clock_on_oscin_without_extclk_faults() {
     let (mut mcu, _) = on_clock(8 * MHZ, START);
-    program_option(&mut mcu, OPT4, 0);
+    option_program(&mut mcu, OPT4, 0);
     let what = "the HSE on a board without a crystal (CLK_ECKR.HSEEN)";
     assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("CLK", what));
 }
@@ -175,7 +175,7 @@ fn a_clock_that_changes_while_the_hse_runs_faults() {
     for hex in [START, AUTOMATIC] {
         for drive in [Drive::Low, clock(9 * MHZ, Time::ZERO), clock(8 * MHZ, Time::from_ns(3))] {
             let (mut mcu, driver) = on_clock(8 * MHZ, hex);
-            mcu.schedule_drive(driver, drive, later);
+            mcu.driver_schedule(driver, drive, later);
             assert_eq!(fault_by(&mut mcu, Time::from_ms(1)), unmodelled_in("CLK", what));
         }
     }
@@ -189,10 +189,10 @@ fn the_clock_may_stop_in_halt_mode() {
     for back in [true, false] {
         let (mut mcu, driver) = on_clock(8 * MHZ, HALTING_ON_THE_HSE);
         fall_at_edge(&mut mcu);
-        mcu.schedule_drive(driver, Drive::Low, EDGE - Time::from_us(500));
+        mcu.driver_schedule(driver, Drive::Low, EDGE - Time::from_us(500));
         if back {
             let from = EDGE - Time::from_us(100);
-            mcu.schedule_drive(driver, clock(4 * MHZ, from), from);
+            mcu.driver_schedule(driver, clock(4 * MHZ, from), from);
             run(&mut mcu, EDGE + Time::from_us(100));
             assert_eq!(read(&mut mcu, CMSR_ADDR), 0xE1);
             assert_eq!(read(&mut mcu, ECKR_ADDR), 0x03);

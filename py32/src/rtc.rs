@@ -185,7 +185,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     let &[irq] = description.interrupts.as_slice() else { panic!("the RTC has one interrupt") };
     let out = cx.signal(&format!("{}_OUT", description.name));
     let regs = Regs {
-        out: cx.sim.add_driver(out, Electrical::PLACEHOLDER),
+        out: cx.sim.driver_add(out, Electrical::PLACEHOLDER),
         driven: None,
         rtcclk: cx.signal(mco::RTCCLK),
         base: description.base,
@@ -471,7 +471,7 @@ impl Regs {
         if domain.held {
             return;
         }
-        self.follow_clock(domain.enabled_at, cx);
+        self.clock_follow(domain.enabled_at, cx);
         let openings = cx.shared::<Shared>().gates.openings(self.gate);
         if std::mem::replace(&mut self.openings, openings) != openings
             && self.state.counter.is_some()
@@ -500,7 +500,7 @@ impl Regs {
 
     /// Take the clock that RCC gives the RTC. If that is another than before,
     /// which it became at `since`, the counter goes on from where it was.
-    fn follow_clock(&mut self, since: Time, cx: &BusCx) {
+    fn clock_follow(&mut self, since: Time, cx: &BusCx) {
         let given = Regs::given(cx);
         let clock = match (self.state.clock.take(), given) {
             (Some(old), Some(new)) if old.source == new.source => {
@@ -563,7 +563,7 @@ impl Regs {
         } else {
             Hold::Idle
         };
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
     }
 
     /// What RTC_OUT has, as BKP_RTCCR selects it.
@@ -635,7 +635,7 @@ impl Regs {
         value
     }
 
-    fn read_register(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn register_read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let state = &self.state;
         let bit = |on: bool, bit: u32| if on { bit } else { 0 };
         let count = state.counter.map_or(0, |counter| counter.count);
@@ -665,7 +665,7 @@ impl Regs {
     ///
     /// Its reserved bits are ignored. Puya's HAL clears a flag by writing its
     /// complement, which sets them all, and CNF with them.
-    fn write_crl(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn crl_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         let next_edge = self.next_edge(cx);
         let state = &mut self.state;
         match (state.config, value & CNF != 0) {
@@ -694,7 +694,7 @@ impl Regs {
     }
 
     /// Write BKP_RTCCR.
-    fn write_rtccr(&mut self, value: u32, cx: &BusCx) {
+    fn rtccr_write(&mut self, value: u32, cx: &BusCx) {
         let from = self.rtcclk_edge(cx).unwrap_or(0);
         let state = &mut self.state;
         if (value ^ state.rtccr) & CAL != 0 {
@@ -726,7 +726,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -745,7 +745,7 @@ impl Regs {
         match offset {
             reg::CRH if value & !FLAGS != 0 => return refused("a reserved bit of RTC_CRH"),
             reg::CRH => self.state.enables = value,
-            reg::CRL => self.write_crl(value, cx)?,
+            reg::CRL => self.crl_write(value, cx)?,
             // Read-only.
             reg::DIVH | reg::DIVL => {}
             reg::RTCCR if value & !RTCCR_BITS != 0 => {
@@ -754,7 +754,7 @@ impl Regs {
             reg::RTCCR if value & (CCO | ASOE) == CCO | ASOE => {
                 return refused("RTC_OUT with both CCO and ASOE set (BKP_RTCCR)");
             }
-            reg::RTCCR => self.write_rtccr(value, cx),
+            reg::RTCCR => self.rtccr_write(value, cx),
             _ => self.configure(offset, value)?,
         }
         Ok(())
@@ -765,7 +765,7 @@ impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.check(size, cx)?;
         self.sync(cx);
-        self.read_register(addr - self.base, cx)
+        self.register_read(addr - self.base, cx)
     }
 
     fn write(
@@ -777,7 +777,7 @@ impl MemoryMapped for Regs {
     ) -> Result<(), PeripheralFault> {
         self.check(size, cx)?;
         self.sync(cx);
-        let result = self.write_register(addr - self.base, value, cx);
+        let result = self.register_write(addr - self.base, value, cx);
         self.tell_gate(cx);
         result
     }

@@ -5,7 +5,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::FindingKind;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, SourceId};
-use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 use super::*;
 use crate::py32f030::{Config, Param, Standalone, device};
@@ -61,16 +61,16 @@ fn us(us: u64) -> Time {
 
 fn chip(config: Config, firmware: &[u8]) -> Standalone {
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(firmware, EM_ARM).unwrap()).unwrap();
     mcu
 }
 
 /// The board's driver on `pin`.
 fn bench(mcu: &mut Standalone, pin: &str) -> DriverId {
     let net = mcu.pad(pin).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER)
 }
 
 fn level(mcu: &Standalone, pin: &str) -> Level {
@@ -149,8 +149,8 @@ fn boot0_counts_only_as_the_chip_leaves_reset() {
     let mut mcu = chip(Config::new(device()).params(Param::Typical), IDLE);
     let boot0 = bench(&mut mcu, "PF4");
     mcu.nets_mut().drive(boot0, Drive::High, Time::ZERO);
-    mcu.schedule_drive(boot0, Drive::HighZ, TYPICAL - us(1));
-    mcu.schedule_drive(boot0, Drive::High, TYPICAL + us(1));
+    mcu.driver_schedule(boot0, Drive::HighZ, TYPICAL - us(1));
+    mcu.driver_schedule(boot0, Drive::High, TYPICAL + us(1));
     mcu.advance_to(Time::from_ms(5)).unwrap();
 }
 
@@ -160,7 +160,7 @@ fn boot0_counts_only_as_the_chip_leaves_reset() {
 fn a_high_level_on_boot0_at_a_software_reset_is_a_fault() {
     let mut mcu = chip(Config::new(device()).skip_start_up(), PA5_ON_THEN_RESET);
     let boot0 = bench(&mut mcu, "PF4");
-    mcu.schedule_drive(boot0, Drive::High, us(20));
+    mcu.driver_schedule(boot0, Drive::High, us(20));
     mcu.advance_to(us(100)).unwrap();
     let text = mcu.advance_to(Time::from_ms(2)).unwrap_err().to_string();
     assert!(text.contains("BOOT0 is high at reset"), "{text}");
@@ -186,8 +186,8 @@ fn a_reset_pulse_needs_20_us() {
     for (length, enough) in [(us(20), true), (us(20) - Time::from_ns(1), false)] {
         let mut mcu = chip(Config::new(device()).skip_start_up(), PA5_ON_THEN_RESET);
         let nrst = bench(&mut mcu, "PF2");
-        mcu.schedule_drive(nrst, Drive::Low, us(50));
-        mcu.schedule_drive(nrst, Drive::HighZ, us(50) + length);
+        mcu.driver_schedule(nrst, Drive::Low, us(50));
+        mcu.driver_schedule(nrst, Drive::HighZ, us(50) + length);
         mcu.sim.allow(FindingKind::PulseDuration);
         mcu.advance_to(us(200)).unwrap();
         assert_eq!(mcu.sim.findings().is_empty(), enough, "{length}");
@@ -211,9 +211,9 @@ fn as_a_gpio_pf2_does_not_reset_the_chip() {
 /// The chip at 3 V, spinning, with a source that holds `pin` at `volts`.
 fn held(pin: &str, volts: f64) -> (Standalone, SourceId) {
     let mut mcu = chip(Config::new(device()).skip_start_up(), IDLE);
-    mcu.set_volts(3.0);
+    mcu.volts_set(3.0);
     let (net, gnd) = (mcu.pad(pin).unwrap(), mcu.rails.gnd);
-    let source = mcu.sim.add_source(net, gnd, volts);
+    let source = mcu.sim.source_add(net, gnd, volts);
     (mcu, source)
 }
 
@@ -242,13 +242,13 @@ fn nrst_has_a_lower_vil_than_the_other_pins() {
     let (mut mcu, source) = held("PF2", 3.0);
     mcu.advance_to(us(10)).unwrap();
     assert!(!mcu.chip.held_in_reset());
-    mcu.sim.set_source(source, 0.6);
+    mcu.sim.source_set(source, 0.6);
     mcu.advance_to(us(50)).unwrap();
     assert!(mcu.chip.held_in_reset());
-    mcu.sim.set_source(source, 2.1);
+    mcu.sim.source_set(source, 2.1);
     mcu.advance_to(us(60)).unwrap();
     assert!(!mcu.chip.held_in_reset());
-    mcu.sim.set_source(source, 0.7);
+    mcu.sim.source_set(source, 0.7);
     let text = mcu.advance_to(us(70)).unwrap_err().to_string();
     assert!(text.contains("PF2"), "{text}");
 }

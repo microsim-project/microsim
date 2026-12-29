@@ -8,7 +8,7 @@ use microsim_core::param::Param;
 use microsim_core::sim::net::{Level, Rails};
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
-use microsim_loader::{EM_MSP430, parse_elf};
+use microsim_loader::{EM_MSP430, elf_parse};
 use microsim_msp430::chip::{Config, Standalone};
 use microsim_msp430::msp430g2553::{Calibrated, device};
 
@@ -24,7 +24,7 @@ fn chip(name: &str, (at, bcsctl1, dcoctl, hz): (Calibrated, u8, u8, u64)) -> Sta
     let wire = |_: &mut _, rails: Rails, chip: MachineBuilder<_>| chip.pad("RST", rails.vcc);
     let mut mcu = Standalone::wired(config, wire).unwrap();
     let path = format!("{}/tests/firmware/{name}", env!("CARGO_MANIFEST_DIR"));
-    mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_MSP430).unwrap()).unwrap();
+    mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_MSP430).unwrap()).unwrap();
     mcu
 }
 
@@ -34,13 +34,13 @@ fn chip(name: &str, (at, bcsctl1, dcoctl, hz): (Calibrated, u8, u8, u64)) -> Sta
 fn run(name: &str, calibrated: (Calibrated, u8, u8, u64)) -> (Vec<u8>, Vec<(Time, Level)>) {
     let mut mcu = chip(name, calibrated);
     let (rxd, txd) = (mcu.pad("P1.1").unwrap(), mcu.pad("P1.2").unwrap());
-    let adapter = mcu.sim.add_component("adapter", None);
-    mcu.sim.set_rails(adapter, mcu.rails);
+    let adapter = mcu.sim.component_add("adapter", None);
+    mcu.sim.rails_set(adapter, mcu.rails);
     let mut port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, 9600);
-    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
-    let script = bench.spawn(|_| async move { port.receive_bytes(7).await });
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
+    let script = bench.spawn(|_| async move { port.bytes_receive(7).await });
     assert_eq!(mcu.run_until(RUN), Ok(Stop::Deadline));
-    let printed = mcu.sim.take_result(&script).expect("seven bytes printed");
+    let printed = mcu.sim.result_take(&script).expect("seven bytes printed");
     let p1_0 = mcu.pad("P1.0").unwrap();
     let history = mcu.nets().history(p1_0).iter();
     (printed, history.copied().filter(|&(time, _)| time > Time::ZERO).collect())

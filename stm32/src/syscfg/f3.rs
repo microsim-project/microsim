@@ -178,7 +178,7 @@ impl Syscfg {
         let mut fast = Vec::new();
         for strength in FAST_MODE_PLUS {
             let net = cx.signal(strength.signal);
-            let driver = cx.sim.add_driver(net, INTERNAL);
+            let driver = cx.sim.driver_add(net, INTERNAL);
             let now = cx.sim.now();
             cx.sim.nets_mut().drive(driver, Drive::Low, now);
             fast.push(driver);
@@ -201,7 +201,7 @@ impl Syscfg {
     }
 
     /// Have the CCM SRAM take no writes to the pages that SYSCFG_RCR protects.
-    fn protect_ccm(&self, cx: &mut BusCx) {
+    fn ccm_protect(&self, cx: &mut BusCx) {
         let pages = (0..16).filter(|page| self.rcr & 1 << page != 0);
         let page = |page: u32| (self.ccm + page * CCM_PAGE, self.ccm + (page + 1) * CCM_PAGE - 1);
         let read_only: Vec<_> = pages.map(page).collect();
@@ -238,7 +238,7 @@ impl Syscfg {
         }
     }
 
-    fn write_cfgr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cfgr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let fmp = FMP_BITS.iter().fold(0, |bits, bit| bits | 1 << bit);
         if value & !(MEM_MODE | REMAPS | fmp | ENCODER_MODE | FPU_IE) != 0 {
             return refused("setting a reserved bit of SYSCFG_CFGR1");
@@ -253,19 +253,19 @@ impl Syscfg {
             return refused("TIM15's inputs from another timer (SYSCFG_CFGR1 ENCODER_MODE)");
         }
         self.cfgr1 = value;
-        self.drive_fmp(cx);
+        self.fmp_drive(cx);
         Ok(())
     }
 
     /// Drive the nets of Fm+ as SYSCFG_CFGR1 says.
-    fn drive_fmp(&self, cx: &mut BusCx) {
+    fn fmp_drive(&self, cx: &mut BusCx) {
         for (&driver, bit) in self.fast.iter().zip(FMP_BITS) {
             cx.drive(driver, if self.cfgr1 >> bit & 1 != 0 { Drive::High } else { Drive::Low });
         }
     }
 
     /// Set the port of each line of SYSCFG_EXTICRx `index`.
-    fn write_exticr(
+    fn exticr_write(
         &self,
         index: usize,
         value: u32,
@@ -282,10 +282,10 @@ impl Syscfg {
                 return refused("a reserved value of SYSCFG_EXTICRx");
             }
         }
-        set_exticr(old, exticr, cx)
+        exticr_set(old, exticr, cx)
     }
 
-    fn write_cfgr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cfgr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let locks = LOCKUP_LOCK | SRAM_PARITY_LOCK | PVD_LOCK | BYP_ADDR_PAR;
         if value & !(locks | SRAM_PEF) != 0 {
             return refused("setting a reserved bit of SYSCFG_CFGR2");
@@ -302,7 +302,7 @@ impl Syscfg {
 
 /// Give the GPIO lines the ports of `exticr`, unless that moves one that EXTI
 /// watches from those of `old`.
-pub(super) fn set_exticr(
+pub(super) fn exticr_set(
     old: [u32; 4],
     exticr: [u32; 4],
     cx: &mut BusCx,
@@ -335,20 +335,20 @@ impl MemoryMapped for Syscfg {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match self.check(addr, size, cx)? {
-            CFGR1 => self.write_cfgr1(value, cx),
+            CFGR1 => self.cfgr1_write(value, cx),
             RCR => {
                 if value & !0xFFFF != 0 {
                     return refused("setting a reserved bit of SYSCFG_RCR");
                 }
                 // Section 12.1.2: "They can be cleared only by system reset."
                 self.rcr |= value;
-                self.protect_ccm(cx);
+                self.ccm_protect(cx);
                 Ok(())
             }
             offset @ EXTICR1..=EXTICR4 => {
-                self.write_exticr(((offset - EXTICR1) / 4) as usize, value, cx)
+                self.exticr_write(((offset - EXTICR1) / 4) as usize, value, cx)
             }
-            CFGR2 => self.write_cfgr2(value),
+            CFGR2 => self.cfgr2_write(value),
             _ if value != 0 => refused("an ADC trigger remap (SYSCFG_CFGR4)"),
             _ => Ok(()),
         }
@@ -385,18 +385,18 @@ impl Peripheral for Syscfg {
         if cause == Reset::PowerOn {
             self.rcr = 0;
         }
-        self.protect_ccm(cx);
-        self.drive_fmp(cx);
+        self.ccm_protect(cx);
+        self.fmp_drive(cx);
         Ok(())
     }
 
     /// RCC's SYSCFGRST puts back the registers but SYSCFG_RCR, and the ports
     /// of the EXTI lines, unless that moves one that EXTI watches.
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        set_exticr(cx.shared::<Shared>().exticr, [0; 4], cx)?;
+        exticr_set(cx.shared::<Shared>().exticr, [0; 4], cx)?;
         self.cfgr1 = CFGR1_RESET;
         self.cfgr2 = 0;
-        self.drive_fmp(cx);
+        self.fmp_drive(cx);
         Ok(())
     }
 }

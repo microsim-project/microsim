@@ -13,7 +13,7 @@ use crate::usb::tests::{ADDRESS, bench, finish};
 
 /// A GET_DESCRIPTOR request for the device descriptor, of `length` bytes
 /// (section 9.4.3).
-fn get_descriptor(length: u16) -> [u8; 8] {
+fn descriptor_get(length: u16) -> [u8; 8] {
     let [low, high] = length.to_le_bytes();
     [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, low, high]
 }
@@ -90,7 +90,7 @@ fn function(sim: &mut Sim, bench: ComponentId, pins: Pins, script: Script) -> St
     let mut record = seen.clone();
     bench.spawn(move |cx| async move {
         assert_eq!(function.token().await, Err(Reset));
-        function.set_address(ADDRESS);
+        function.address_set(ADDRESS);
         let mut request = [0; 8];
         let mut setup_at = Time::ZERO;
         let mut status_at = None;
@@ -231,7 +231,7 @@ fn bytes(count: u8) -> Vec<u8> {
 #[test]
 fn a_control_read_takes_wlength_bytes_and_then_an_out_status_stage() {
     let script = Script { reply: bytes(16), ..Script::new() };
-    let (result, seen) = read(script, get_descriptor(16), END);
+    let (result, seen) = read(script, descriptor_get(16), END);
     assert_eq!(result, Ok(bytes(16)));
     use TokenPid::{In, Out, Setup};
     assert_eq!(pids(&seen), [Setup, In, In, Out]);
@@ -241,7 +241,7 @@ fn a_control_read_takes_wlength_bytes_and_then_an_out_status_stage() {
 #[test]
 fn a_control_read_ends_early_on_a_short_packet() {
     let script = Script { reply: bytes(18), ..Script::new() };
-    let (result, seen) = read(script, get_descriptor(64), END);
+    let (result, seen) = read(script, descriptor_get(64), END);
     assert_eq!(result, Ok(bytes(18)));
     use TokenPid::{In, Out, Setup};
     assert_eq!(pids(&seen), [Setup, In, In, In, Out]);
@@ -251,7 +251,7 @@ fn a_control_read_ends_early_on_a_short_packet() {
 #[test]
 fn a_control_read_of_a_multiple_of_the_packet_size_ends_on_a_zero_length_packet() {
     let script = Script { reply: bytes(16), ..Script::new() };
-    let (result, seen) = read(script, get_descriptor(64), END);
+    let (result, seen) = read(script, descriptor_get(64), END);
     assert_eq!(result, Ok(bytes(16)));
     use TokenPid::{In, Out, Setup};
     assert_eq!(pids(&seen), [Setup, In, In, In, Out]);
@@ -280,7 +280,7 @@ fn a_request_without_a_data_stage_has_an_in_status_stage() {
 // stage either.
 #[test]
 fn a_control_read_of_no_data_has_an_in_status_stage() {
-    let (result, seen) = read(Script::new(), get_descriptor(0), END);
+    let (result, seen) = read(Script::new(), descriptor_get(0), END);
     assert_eq!(result, Ok(Vec::new()));
     assert_eq!(pids(&seen), [TokenPid::Setup, TokenPid::In]);
 }
@@ -290,7 +290,7 @@ fn a_control_read_of_no_data_has_an_in_status_stage() {
 #[test]
 fn a_nakked_transaction_is_retried_as_soon_as_there_is_bus_time() {
     let script = Script { reply: bytes(8), busy: Time::from_us(200), ..Script::new() };
-    let (result, seen) = read(script, get_descriptor(8), END);
+    let (result, seen) = read(script, descriptor_get(8), END);
     assert_eq!(result, Ok(bytes(8)));
     let ins: Vec<Time> =
         seen.tokens.iter().filter(|&&(_, pid)| pid == TokenPid::In).map(|&(at, _)| at).collect();
@@ -307,7 +307,7 @@ fn a_nakked_transaction_is_retried_as_soon_as_there_is_bus_time() {
 #[test]
 fn a_stall_in_the_data_stage_ends_the_transfer() {
     let script = Script { reply: bytes(18), stall: Some(Stage::Data), ..Script::new() };
-    let (result, seen) = read(script, get_descriptor(18), END);
+    let (result, seen) = read(script, descriptor_get(18), END);
     assert_eq!(result, Err(ControlError::Stall(Stage::Data)));
     assert_eq!(pids(&seen), [TokenPid::Setup, TokenPid::In]);
 }
@@ -325,7 +325,7 @@ fn a_stall_in_the_status_stage_ends_the_transfer() {
 #[test]
 fn three_errors_on_a_packet_end_the_transfer() {
     let script = Script { reply: bytes(8), silent: true, ..Script::new() };
-    let (result, seen) = read(script, get_descriptor(8), END);
+    let (result, seen) = read(script, descriptor_get(8), END);
     assert_eq!(result, Err(ControlError::Errors(Stage::Data, Failure::Timeout)));
     use TokenPid::{In, Setup};
     assert_eq!(pids(&seen), [Setup, In, In, In]);
@@ -374,7 +374,7 @@ fn a_vendor_request_has_no_time_limit() {
 fn a_data_packet_later_than_500_ms_after_the_request_is_a_finding() {
     let script = Script { reply: bytes(8), busy: Time::from_ms(501), ..Script::new() };
     assert_eq!(
-        found_by(script, get_descriptor(8), None, Time::from_ms(600)),
+        found_by(script, descriptor_get(8), None, Time::from_ms(600)),
         "USB, a data packet of a request later than 500 ms after the request or the last packet"
     );
 }
@@ -384,7 +384,7 @@ fn a_data_packet_later_than_500_ms_after_the_request_is_a_finding() {
 fn a_status_stage_later_than_50_ms_after_the_last_data_packet_is_a_finding() {
     let script = Script { reply: bytes(8), busy_status: Time::from_ms(51), ..Script::new() };
     assert_eq!(
-        found_by(script, get_descriptor(8), None, END + Time::from_ms(50)),
+        found_by(script, descriptor_get(8), None, END + Time::from_ms(50)),
         "USB, a status stage of a request completed later than 50 ms after the last data packet"
     );
 }
@@ -395,7 +395,7 @@ fn a_status_stage_later_than_50_ms_after_the_last_data_packet_is_a_finding() {
 fn a_data_packet_longer_than_the_maximum_packet_size_is_a_finding() {
     let script = Script { reply: bytes(18), max_packet: 64, ..Script::new() };
     assert_eq!(
-        found_by(script, get_descriptor(18), None, END),
+        found_by(script, descriptor_get(18), None, END),
         "USB, a data packet longer than the endpoint's maximum packet size"
     );
 }
@@ -405,7 +405,7 @@ fn a_data_packet_longer_than_the_maximum_packet_size_is_a_finding() {
 fn more_data_than_wlength_is_a_finding() {
     let script = Script { reply: bytes(18), ..Script::new() };
     assert_eq!(
-        found_by(script, get_descriptor(12), None, END),
+        found_by(script, descriptor_get(12), None, END),
         "USB, more data in a control read than its request asked for"
     );
 }

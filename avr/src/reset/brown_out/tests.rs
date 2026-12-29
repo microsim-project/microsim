@@ -15,7 +15,7 @@ use crate::mega::{Config, Mcu};
 use crate::sleep::Mode;
 use crate::system::{MCUSR, MCUSR_BORF, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{
-    Board, build_for, crystal_for, in_atmega328p, in_peripheral, load_elf_for, step_to,
+    Board, build_for, crystal_for, elf_load_for, in_atmega328p, in_peripheral, step_to,
 };
 use crate::{atmega16u2, atmega32u4, atmega168p, atmega2560, exint, system};
 
@@ -48,7 +48,7 @@ fn board(device: &'static Device, bodlevel: u8) -> Board {
 }
 
 /// Let `mcu` run on a supply too low for it, on which RESET has no level.
-fn allow_low_supply(mcu: &mut Standalone) {
+fn low_supply_allow(mcu: &mut Standalone) {
     for kind in [FindingKind::SupplyRange, FindingKind::SpeedGrade, FindingKind::UnknownInput] {
         mcu.sim.allow(kind);
     }
@@ -56,9 +56,9 @@ fn allow_low_supply(mcu: &mut Standalone) {
 
 /// The chip of `board` running [`COUNTS`] at 100 µs, on 5 V.
 fn running(board: Board) -> Standalone {
-    let mut mcu = load_elf_for(board, COUNTS);
-    mcu.set_volts(5.0);
-    allow_low_supply(&mut mcu);
+    let mut mcu = elf_load_for(board, COUNTS);
+    mcu.volts_set(5.0);
+    low_supply_allow(&mut mcu);
     assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     assert!(!mcu.chip.held_in_reset());
     mcu
@@ -71,7 +71,7 @@ fn atmega328p(bodlevel: u8) -> Standalone {
 /// Put `mcu` on `volts` and run it for `time`. Whether it is held in reset
 /// then.
 fn held_at(mcu: &mut Standalone, volts: f64, time: Time) -> bool {
-    mcu.set_volts(volts);
+    mcu.volts_set(volts);
     let end = mcu.sim.now() + time;
     assert_eq!(mcu.advance_to(end), Ok(Stop::Deadline));
     mcu.chip.held_in_reset()
@@ -281,8 +281,8 @@ fn a_chip_that_powers_on_too_low_waits_for_vcc() {
     for board in
         [board(atmega328p::device(), AT_2V7), board(atmega328p::device(), AT_2V7).skip_start_up()]
     {
-        let mut mcu = load_elf_for(board, COUNTS);
-        allow_low_supply(&mut mcu);
+        let mut mcu = elf_load_for(board, COUNTS);
+        low_supply_allow(&mut mcu);
         assert!(held_at(&mut mcu, 1.5, us(100)));
         assert!(held_at(&mut mcu, 2.7, us(100)));
         assert_eq!(runs(&mcu), Some(0));
@@ -298,9 +298,9 @@ fn a_chip_that_powers_on_too_low_waits_for_vcc() {
 fn a_low_reset_pin_holds_the_chip_after_a_brown_out() {
     let mut mcu = atmega328p(AT_2V7);
     let pc6 = mcu.pad("PC6").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(pc6, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let button = mcu.nets_mut().driver_add(pc6, bench, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::Low);
     assert!(held_at(&mut mcu, 5.0, us(50)));
     assert!(held_at(&mut mcu, 2.0, us(50)));
@@ -329,8 +329,8 @@ const POWER_DOWN: &[u8] = avr_asm!(
 /// in all sleep modes".
 #[test]
 fn a_brown_out_resets_a_chip_in_power_down_mode() {
-    let mut mcu = load_elf_for(board(atmega328p::device(), AT_2V7), POWER_DOWN);
-    allow_low_supply(&mut mcu);
+    let mut mcu = elf_load_for(board(atmega328p::device(), AT_2V7), POWER_DOWN);
+    low_supply_allow(&mut mcu);
     assert!(!held_at(&mut mcu, 5.0, us(100)));
     assert!(held_at(&mut mcu, 2.0, us(10)));
     assert!(!held_at(&mut mcu, 5.0, us(100)));
@@ -342,7 +342,7 @@ fn a_brown_out_resets_a_chip_in_power_down_mode() {
 fn a_vcc_without_a_known_voltage_is_unmodelled_with_the_detector_on() {
     let config = Config::new(atmega328p::device()).fuse("BODLEVEL", AT_2V7).skip_start_up();
     let mut sim = microsim_core::sim::Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     Mcu::builder("U1", config).rails(rails).build(&mut sim).unwrap();
     sim.allow(FindingKind::UnknownVoltage);
     let what = "the brown-out detector with no voltage known for VCC";
@@ -375,16 +375,16 @@ fn sleeper(board: Board, smcr: u8, nops: Option<u32>) -> Standalone {
         }
         a.ldi(16, 0).sts(exint::EIMSK, 16).ldi(19, 1).sts(0x0201, 19).reti();
     });
-    mcu.set_volts(5.0);
-    allow_low_supply(&mut mcu);
+    mcu.volts_set(5.0);
+    low_supply_allow(&mut mcu);
     mcu
 }
 
 /// A driver on PD2, INT0, which it holds high.
 fn int0(mcu: &mut Standalone) -> DriverId {
     let pd2 = mcu.pad("PD2").unwrap();
-    let mut switch = mcu.sim.build_component("SW1", None).on(mcu.rails);
-    let driver = switch.add_driver(pd2, Electrical::PLACEHOLDER);
+    let mut switch = mcu.sim.component_build("SW1", None).on(mcu.rails);
+    let driver = switch.driver_add(pd2, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::High);
     driver
 }

@@ -431,7 +431,7 @@ impl<'a> Master<'a> {
 
     /// Let SCL go, and wait until it reads high: a slave may hold it low.
     /// Returns the cycle it read high.
-    async fn release_scl(&self) -> Result<u64, Stopped> {
+    async fn scl_release(&self) -> Result<u64, Stopped> {
         self.cx.drive(self.wires.scl, Drive::HighZ);
         loop {
             let level = self.read(self.wires.scl_in);
@@ -456,7 +456,7 @@ impl<'a> Master<'a> {
         self.until(self.fell + 1).await?;
         self.sda(out.unwrap_or(true));
         self.until(self.fell + self.half).await?;
-        let high = self.release_scl().await?;
+        let high = self.scl_release().await?;
         let bit = self.read(self.wires.sda_in) != Level::Low;
         if arbitration && out == Some(true) && !bit {
             self.cx.fault(PeripheralFault::Unmodelled {
@@ -526,7 +526,7 @@ impl<'a> Master<'a> {
         self.until(self.fell + 1).await?;
         self.sda(true);
         self.until(self.fell + self.half).await?;
-        let high = self.release_scl().await?;
+        let high = self.scl_release().await?;
         self.until(high + self.half).await?;
         if self.read(self.wires.sda_in) == Level::Low {
             self.cx.fault(PeripheralFault::Unmodelled {
@@ -543,7 +543,7 @@ impl<'a> Master<'a> {
         self.until(self.fell + 1).await?;
         self.sda(false);
         self.until(self.fell + self.half).await?;
-        let high = self.release_scl().await?;
+        let high = self.scl_release().await?;
         self.until(high + self.half).await?;
         self.sda(true);
         let now = self.cx.now();
@@ -747,7 +747,7 @@ impl<'a> Slave<'a> {
 
     /// End a byte's ninth clock, as SCL has fallen: hold SCL low, set
     /// TWINT with `status` and `twdr`, and let SDA go.
-    async fn end_byte(&self, twdr: u8, status: u8) -> Result<(), Stopped> {
+    async fn byte_end(&self, twdr: u8, status: u8) -> Result<(), Stopped> {
         self.scl(false);
         let now = self.cx.now();
         self.cx.regs(|regs| {
@@ -823,7 +823,7 @@ impl<'a> Slave<'a> {
         use status::*;
         self.acknowledge(true).await?;
         let mut status = if general { SR_GCALL_ACK } else { SR_SLA_ACK };
-        self.end_byte(address, status).await?;
+        self.byte_end(address, status).await?;
         loop {
             self.hold().await?;
             self.scl(true);
@@ -850,7 +850,7 @@ impl<'a> Slave<'a> {
                 (true, true) => SR_GCALL_DATA_ACK,
                 (true, false) => SR_GCALL_DATA_NACK,
             };
-            self.end_byte(byte, status).await?;
+            self.byte_end(byte, status).await?;
         }
     }
 
@@ -859,7 +859,7 @@ impl<'a> Slave<'a> {
     async fn transmit(&mut self, address: u8) -> Result<Condition, Stopped> {
         use status::*;
         self.acknowledge(true).await?;
-        self.end_byte(address, ST_SLA_ACK).await?;
+        self.byte_end(address, ST_SLA_ACK).await?;
         loop {
             self.hold().await?;
             let byte = self.cx.access(|regs, bus| {
@@ -888,7 +888,7 @@ impl<'a> Slave<'a> {
                 (true, true) => ST_LAST_DATA,
                 (true, false) => ST_DATA_ACK,
             };
-            self.end_byte(seen, status).await?;
+            self.byte_end(seen, status).await?;
             if status != ST_DATA_ACK {
                 self.hold().await?;
                 self.scl(true);
@@ -1035,7 +1035,7 @@ impl Regs {
         status | self.twps
     }
 
-    fn write_twcr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn twcr_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let was = self.control;
         let asked = value & (TWSTA | TWSTO);
         if (self.busy || self.addressed && !self.twint) && asked & !was != 0 {
@@ -1074,7 +1074,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_twdr(&mut self, value: u8) {
+    fn twdr_write(&mut self, value: u8) {
         // Section 22.9.2: TWWC "is set when attempting to write to the TWI
         // Data Register – TWDR when TWINT is low. This flag is cleared by
         // writing the TWDR Register when TWINT is high."
@@ -1087,7 +1087,7 @@ impl Regs {
         }
     }
 
-    fn read_twdr(&self) -> Result<u8, PeripheralFault> {
+    fn twdr_read(&self) -> Result<u8, PeripheralFault> {
         if self.shifting {
             return Err(PeripheralFault::Undefined {
                 what: "reading TWDR while the TWI shifts a byte",
@@ -1122,7 +1122,7 @@ impl MemoryMapped for Regs {
             TWBR => self.twbr,
             TWSR => self.twsr(cx.cycle),
             TWAR => self.twar,
-            TWDR => self.read_twdr()?,
+            TWDR => self.twdr_read()?,
             TWCR => self.twcr(),
             TWAMR => self.twamr,
             _ => unreachable!("not a TWI register: {addr:#x}"),
@@ -1144,8 +1144,8 @@ impl MemoryMapped for Regs {
             // The status bits are read-only, and bit 2 reads as 0.
             TWSR => self.twps = value & TWPS,
             TWAR => self.twar = value,
-            TWDR => self.write_twdr(value),
-            TWCR => self.write_twcr(value, cx)?,
+            TWDR => self.twdr_write(value),
+            TWCR => self.twcr_write(value, cx)?,
             // Bit 0 reads as 0.
             TWAMR => self.twamr = value & !1,
             _ => unreachable!("not a TWI register: {addr:#x}"),

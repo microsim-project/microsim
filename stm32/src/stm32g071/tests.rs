@@ -5,10 +5,10 @@ use microsim_core::sim::{Sim, Time};
 use microsim_core::units::{Frequency, Voltage};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_desc::Limits;
-use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 use super::*;
-use crate::testing::place_crystal;
+use crate::testing::crystal_place;
 
 /// DS12232 rev 5 table 2: 64 Kbytes of flash on the x8 parts and 128 on the
 /// xB. RM0444 rev 6 table 7: 36 Kbytes of SRAM with the parity check off.
@@ -114,7 +114,7 @@ fn load_from(addr: u32) -> Result<(), Fault> {
             b .
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu.cpu.r[0] = addr;
     mcu.step()
 }
@@ -310,11 +310,11 @@ fn the_supply_pins_are_those_of_table_12() {
 #[test]
 fn the_chip_runs_with_vbat_on_a_battery() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VDD", "GND", 3.3);
-    let battery = sim.add_net("BAT");
+    let rails = sim.supply_add("VDD", "GND", 3.3);
+    let battery = sim.net_add("BAT");
     let chip = Mcu::builder("U1", Config::new(device())).supply("6", battery);
     let id = chip.rails(rails).build(&mut sim).expect("the chip builds");
-    sim.add_source(battery, rails.gnd, 3.0);
+    sim.source_add(battery, rails.gnd, 3.0);
     assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
     assert!(sim.run_until(Time::from_us(100)).is_ok());
 }
@@ -326,9 +326,9 @@ fn the_chip_runs_with_vbat_on_a_battery() {
 fn a_battery_on_vbat_while_vdd_is_off_is_not_modelled() {
     let run = |own_net| {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VDD", "GND", 3.3);
-        let battery = sim.add_net("BAT");
-        sim.add_source(battery, rails.gnd, 3.0);
+        let rails = sim.supply_add("VDD", "GND", 3.3);
+        let battery = sim.net_add("BAT");
+        sim.source_add(battery, rails.gnd, 3.0);
         let mut chip = Mcu::builder("U1", Config::new(device())).rails(rails);
         if own_net {
             chip = chip.supply("6", battery);
@@ -337,7 +337,7 @@ fn a_battery_on_vbat_while_vdd_is_off_is_not_modelled() {
         sim.allow(FindingKind::Unpowered);
         sim.advance_to(Time::from_us(100)).unwrap();
         let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
-        sim.set_source(source, 0.0);
+        sim.source_set(source, 0.0);
         sim.advance_to(Time::from_us(200)).map(drop).map_err(|fault| fault.to_string())
     };
     assert_eq!(run(false), Ok(()));
@@ -534,7 +534,7 @@ fn sleeping_as(config: Config) -> Standalone {
         b main
     "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu
 }
 
@@ -793,7 +793,7 @@ fn switches_after(lock: u64, config: Config) {
 /// loop.
 fn with_hse() -> Standalone {
     let mut mcu = sleeping_as(Config::new(device()));
-    place_crystal(&mut mcu, ["PF0", "PF1"], 8_000_000, Time::from_ms(1));
+    crystal_place(&mut mcu, ["PF0", "PF1"], 8_000_000, Time::from_ms(1));
     mcu
 }
 

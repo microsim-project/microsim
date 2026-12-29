@@ -55,7 +55,7 @@ const DBG_CAN_STOP: u32 = 1 << 19;
 
 /// Add the PY32F040's DBG, or the PY32F072's, which has a bit for its CAN
 /// controller.
-pub fn add_f040(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let mut bits = F040_BITS;
     if chip.peripheral("CAN").is_some() {
         bits.fz[0] |= DBG_CAN_STOP;
@@ -65,7 +65,7 @@ pub fn add_f040(description: &PeripheralDescription, chip: &Description, cx: &mu
 
 /// Add the PY32F002B-C's DBG, with the DBG_IDCODE of its description:
 /// PY32F002B-C Reference Manual V1.0 sections 22.9.1 to 22.9.4.
-pub(crate) fn add_f002b_c(description: &PeripheralDescription, cx: &mut Context) {
+pub(crate) fn f002b_c_add(description: &PeripheralDescription, cx: &mut Context) {
     let fz = [DBG_LPTIM1_STOP | DBG_IWDG_STOP, DBG_TIM14_STOP | DBG_TIM1_STOP];
     let idcode = description.register("IDCODE").expect("DBG has DBG_IDCODE").reset.value;
     add_with(description, cx, Bits { cr: DBG_STOP, fz }, Some(idcode));

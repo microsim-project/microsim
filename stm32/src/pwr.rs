@@ -145,7 +145,7 @@
 //!
 //! The G071's PWR also scales the voltage of the core (RM0444 section 4.1.4).
 //! PWR_CR1's VOS selects range 1, or range 2, in which clocks have lower
-//! limits: see [`crate::clocks::Clocks::set_range`]. The regulator takes
+//! limits: see [`crate::clocks::Clocks::range_set`]. The regulator takes
 //! tVOST to change, a parameter of the chip, and PWR_SR2's VOSF is set until
 //! then. The lower limits hold from the write that selects range 2, and until
 //! VOSF clears on the way back to range 1, as the firmware is to wait for it
@@ -623,13 +623,13 @@ pub fn add(
         for pin in (0..16).filter(|pin| ports[port] >> pin & 1 != 0) {
             let net = cx.shared.inputs[&letter].pads[pin].net;
             let electrical = cx.pad_drivers.of(&format!("P{letter}{pin}"));
-            let driver = cx.sim.add_driver(net, electrical);
+            let driver = cx.sim.driver_add(net, electrical);
             pads.push(Pull { port, pin, driver, driven: Drive::HighZ });
         }
     }
     let line = layout.line.iter().map(|signal| cx.signal(signal)).collect();
     let woken = cx.signal(reset::WOKEN);
-    let woken = cx.sim.add_driver(woken, Electrical::PLACEHOLDER);
+    let woken = cx.sim.driver_add(woken, Electrical::PLACEHOLDER);
     let pwr = Pwr {
         layout,
         base: description.base,
@@ -814,7 +814,7 @@ impl Pwr {
     ///
     /// Sections 5.4.8 to 5.4.17: a pull-up acts only "while the corresponding
     /// PDi bit is zero", and a pull-down whatever PUi is.
-    fn apply_pulls(&mut self, cx: &mut BusCx) {
+    fn pulls_apply(&mut self, cx: &mut BusCx) {
         let applied = self.cr3 & APC != 0;
         for Pull { port, pin, driver, driven } in &mut self.pads {
             let set = |register: usize| applied && self.pulls[register] >> *pin & 1 != 0;
@@ -835,7 +835,7 @@ impl Pwr {
     /// Refuse a register's `value` with a bit set that is neither one of
     /// `bits` nor of a wake-up pin the chip has. `reserved` says which
     /// register.
-    fn check_pins(
+    fn pins_check(
         &self,
         value: u32,
         bits: u32,
@@ -851,14 +851,14 @@ impl Pwr {
         )
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match offset {
-            reg::CR1 => self.write_cr1(value, cx)?,
+            reg::CR1 => self.cr1_write(value, cx)?,
             reg::CR2 if self.layout.voltage_scaling => {
                 refuse(
                     value ^ CR2_RESET,
@@ -874,7 +874,7 @@ impl Pwr {
                 self.cr2 = value;
             }
             reg::CR3 => {
-                self.check_pins(value, self.layout.cr3_bits, "a reserved bit of PWR_CR3")?;
+                self.pins_check(value, self.layout.cr3_bits, "a reserved bit of PWR_CR3")?;
                 let without = self.wake_up_pins.iter().filter(|pin| pin.pin.is_none());
                 refuse(
                     value,
@@ -883,18 +883,18 @@ impl Pwr {
                         "a wake-up pin enabled in PWR_CR3 that the package has no pin for",
                     )],
                 )?;
-                self.configure_pins(value, self.cr4, cx);
-                self.apply_pulls(cx);
+                self.pins_configure(value, self.cr4, cx);
+                self.pulls_apply(cx);
             }
             reg::CR4 => {
-                self.check_pins(value, self.layout.cr4_bits, "a reserved bit of PWR_CR4")?;
+                self.pins_check(value, self.layout.cr4_bits, "a reserved bit of PWR_CR4")?;
                 refuse(value, self.layout.cr4_refused)?;
-                self.configure_pins(self.cr3, value, cx);
+                self.pins_configure(self.cr3, value, cx);
             }
             // Read-only.
             reg::SR1 | reg::SR2 => {}
             reg::SCR => {
-                self.check_pins(value, CSBF, "a reserved bit of PWR_SCR")?;
+                self.pins_check(value, CSBF, "a reserved bit of PWR_SCR")?;
                 self.flags &= !value;
             }
             reg::BKP0R..=reg::BKP3R if self.layout.backup_registers => {
@@ -912,7 +912,7 @@ impl Pwr {
                 };
                 refuse(value, &[(!bits, what)])?;
                 self.pulls[((offset - reg::PUCRA) / 4) as usize] = value;
-                self.apply_pulls(cx);
+                self.pulls_apply(cx);
             }
         }
         Ok(())
@@ -932,7 +932,7 @@ impl Pwr {
 
     /// Take new values of PWR_CR3 and PWR_CR4, with the wake-up pins read up
     /// to now: a pin that they put at its active level sets its flag.
-    fn configure_pins(&mut self, cr3: u32, cr4: u32, cx: &mut BusCx) {
+    fn pins_configure(&mut self, cr3: u32, cr4: u32, cx: &mut BusCx) {
         let before = self.active_pins();
         (self.cr3, self.cr4) = (cr3, cr4);
         let now = cx.clock.time_of_edge(cx.cycle);
@@ -950,12 +950,12 @@ impl Pwr {
             }
         }
         self.flags |= self.active_pins() & !before;
-        self.watch_pins(cx);
+        self.pins_watch(cx);
     }
 
     /// Read the enabled wake-up pins up to now, and set the flags of those
     /// that went to their active level.
-    fn read_pins(&mut self, cx: &mut BusCx) {
+    fn pins_read(&mut self, cx: &mut BusCx) {
         let now = cx.clock.time_of_edge(cx.cycle);
         for index in 0..self.wake_up_pins.len() {
             let wake_up = &mut self.wake_up_pins[index];
@@ -981,7 +981,7 @@ impl Pwr {
 
     /// Have the chip poll PWR when an enabled wake-up pin or the internal
     /// wake-up line changes.
-    fn watch_pins(&self, cx: &mut BusCx) {
+    fn pins_watch(&self, cx: &mut BusCx) {
         let Some(waker) = &self.waker else { return };
         for wake_up in &self.wake_up_pins {
             let Some(pin) = wake_up.pin else { continue };
@@ -998,7 +998,7 @@ impl Pwr {
     }
 
     /// Take a new PWR_CR1.
-    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         // A reserved bit "must be kept at reset value", which is 1 for the
         // C0's bit 9.
         refuse(value ^ CR1_RESET, &[(!self.layout.cr1_bits, "a reserved bit of PWR_CR1")])?;
@@ -1036,7 +1036,7 @@ impl Pwr {
             return Ok(value);
         }
         if range(value) == 2 {
-            cx.shared_mut::<Shared>().clocks.set_range(2)?;
+            cx.shared_mut::<Shared>().clocks.range_set(2)?;
         }
         self.settles = Some(cx.clock.time_of_edge(cx.cycle) + self.voltage_scaling);
         Ok(value)
@@ -1049,7 +1049,7 @@ impl Pwr {
         if cx.clock.time_of_edge(cx.cycle) >= at {
             self.settles = None;
             let clocks = &mut cx.shared_mut::<Shared>().clocks;
-            clocks.set_range(range(self.cr1)).expect("range 1 allows what range 2 does");
+            clocks.range_set(range(self.cr1)).expect("range 1 allows what range 2 does");
         } else if let Some(waker) = &self.waker {
             // The cycle at that time is another once HCLK changes.
             for wait in [WaitFor::Cycle(cx.clock.edge_at_or_after(at)), WaitFor::Clock] {
@@ -1061,7 +1061,7 @@ impl Pwr {
 }
 
 impl Pwr {
-    fn read_register(
+    fn register_read(
         &mut self,
         addr: u32,
         size: Size,
@@ -1069,7 +1069,7 @@ impl Pwr {
     ) -> Result<u32, PeripheralFault> {
         self.settle(cx);
         let clocked = self.check(size, cx)?;
-        self.read_pins(cx);
+        self.pins_read(cx);
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
         let value = match self.layout.unclocked_sr2 {
@@ -1080,7 +1080,7 @@ impl Pwr {
     }
 
     /// A half-word write keeps the other half as it reads.
-    fn write_lanes(
+    fn lanes_write(
         &mut self,
         addr: u32,
         size: Size,
@@ -1089,7 +1089,7 @@ impl Pwr {
     ) -> Result<(), PeripheralFault> {
         self.settle(cx);
         let clocked = self.check(size, cx)?;
-        self.read_pins(cx);
+        self.pins_read(cx);
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
         let register = offset & !3;
@@ -1097,13 +1097,13 @@ impl Pwr {
         if !clocked {
             return Ok(());
         }
-        self.write_register(register, (old & !mask) | (value << shift & mask), cx)
+        self.register_write(register, (old & !mask) | (value << shift & mask), cx)
     }
 }
 
 impl MemoryMapped for Pwr {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.read_register(addr, size, cx)
+        self.register_read(addr, size, cx)
     }
 
     fn write(
@@ -1113,7 +1113,7 @@ impl MemoryMapped for Pwr {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.write_lanes(addr, size, value, cx)
+        self.lanes_write(addr, size, value, cx)
     }
 }
 
@@ -1121,7 +1121,7 @@ impl Pwr {
     /// Go into the mode that LPMS selects.
     fn enter(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if let Some(cause) = cx.shared::<Shared>().standby {
-            self.read_pins(cx);
+            self.pins_read(cx);
             refuse(
                 self.flags,
                 &[(
@@ -1142,7 +1142,7 @@ impl Pwr {
         }
         self.entered = cx.clock.time_of_edge(cx.cycle);
         cx.gate(Pwr::stopped(cx), false);
-        gate::stop_oscillators(true, cx);
+        gate::oscillators_stop(true, cx);
         Ok(())
     }
 
@@ -1156,7 +1156,7 @@ impl Pwr {
     /// While the chip is in Standby or Shutdown, take the supply from the SRAM,
     /// and wake the chip once a wake-up pin has set its flag or the internal
     /// wake-up line is high.
-    fn follow_standby(&mut self, cx: &mut BusCx) {
+    fn standby_follow(&mut self, cx: &mut BusCx) {
         if self.standby == Standby::Entering {
             self.standby = Standby::Asleep;
             if self.shutdown || !self.layout.standby.retention || self.cr3 & RRS == 0 {
@@ -1172,7 +1172,7 @@ impl Pwr {
                 now + self.wake_up_times.shutdown
             } else {
                 let until = now + self.wake_up_times.standby;
-                self.check_duration(self.layout.standby.shortest, until, cx);
+                self.duration_check(self.layout.standby.shortest, until, cx);
                 until
             };
             cx.shared_mut::<Shared>().woken_until = Some(until);
@@ -1191,13 +1191,13 @@ impl Pwr {
             pin.seen = None;
         }
         self.pulls = [0; 12];
-        self.apply_pulls(cx);
+        self.pulls_apply(cx);
         self.bkp = [0; 4];
     }
 
     /// Report the erratum of a mode if the chip, which leaves it now, is back
     /// in Run mode at `end` before the time has passed that avoids it.
-    fn check_duration(&self, shortest: Option<(Time, &'static str)>, end: Time, cx: &mut BusCx) {
+    fn duration_check(&self, shortest: Option<(Time, &'static str)>, end: Time, cx: &mut BusCx) {
         if let Some((shortest, erratum)) = shortest
             && end < self.entered + shortest
         {
@@ -1210,12 +1210,12 @@ impl Pwr {
         let (mode, [flash_on, flash_off]) = self.stop_mode().expect("the chip went into the mode");
         let time = if self.cr1 & FPD_STOP == 0 { flash_on } else { flash_off };
         let now = cx.clock.time_of_edge(cx.cycle);
-        self.check_duration(mode.shortest, now + time, cx);
+        self.duration_check(mode.shortest, now + time, cx);
         let hz = u128::from(cx.shared::<Shared>().clocks.rate().hz);
         let (hclk, at) = mode.hclk_cycles.unwrap_or((0, 1));
         let ps = u128::from(time.as_ps()) - u128::from(hclk) * 1_000_000_000_000 / u128::from(at);
         let cycles = (ps * hz).div_ceil(1_000_000_000_000) as u64 + hclk;
-        cx.halt_core(cycles);
+        cx.core_halt(cycles);
         // A domain runs from the edge after the one that opens it.
         self.starts = Some(cx.cycle + cycles - 1);
     }
@@ -1231,21 +1231,21 @@ impl Peripheral for Pwr {
     /// regulator is in its new range, and the wake-up pins set their flags.
     fn poll(&mut self, cx: &mut BusCx) {
         self.settle(cx);
-        self.read_pins(cx);
-        self.watch_pins(cx);
-        self.follow_standby(cx);
+        self.pins_read(cx);
+        self.pins_watch(cx);
+        self.standby_follow(cx);
         let Some(cycle) = self.starts else { return };
         if cx.cycle >= cycle {
             self.starts = None;
             cx.gate(Pwr::stopped(cx), true);
-            gate::stop_oscillators(false, cx);
+            gate::oscillators_stop(false, cx);
         } else if let Some(waker) = &self.waker {
             cx.wait(WaitRequest::Cancel(0, WaitFor::Cycle(cycle)));
             cx.wait(WaitRequest::Wait(0, WaitFor::Cycle(cycle), waker.clone()));
         }
     }
 
-    fn set_waker(&mut self, waker: Waker) {
+    fn waker_set(&mut self, waker: Waker) {
         self.waker = Some(waker);
     }
 
@@ -1288,7 +1288,7 @@ impl Peripheral for Pwr {
         }
         if self.standby != Standby::No && !self.shutdown && cause != Reset::PowerOn {
             let now = cx.clock.time_of_edge(cx.cycle);
-            self.check_duration(self.layout.standby.shortest, now, cx);
+            self.duration_check(self.layout.standby.shortest, now, cx);
         }
         self.standby = Standby::No;
         let kept = if cause == Reset::PowerOn { 0 } else { self.flags & SBF };
@@ -1304,7 +1304,7 @@ impl Peripheral for Pwr {
     /// The regulator goes back to range 1 as after a write of PWR_CR1.
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.settle(cx);
-        self.write_cr1(CR1_RESET, cx)?;
+        self.cr1_write(CR1_RESET, cx)?;
         self.cr2 = CR2_RESET;
         Ok(())
     }

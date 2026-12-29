@@ -68,7 +68,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "exti" => (exti::add, exti::G0_REGISTERS, &[]),
         "lptim" => (lptim::add, lptim::REGISTERS, &[("OUT", Direction::Out)]),
         "lpuart" => (
-            usart::add_lpuart,
+            usart::lpuart_add,
             usart::LPUART_REGISTERS,
             &[
                 ("TX", Direction::Out),
@@ -78,7 +78,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
             ],
         ),
         "pwr" => (PWR, pwr::G0_REGISTERS, &[]),
-        "rcc" => (rcc::add_g0, rcc::G0_REGISTERS, &[("MCO", Direction::Out)]),
+        "rcc" => (rcc::g0_add, rcc::G0_REGISTERS, &[("MCO", Direction::Out)]),
         // The timestamp, the reference clock and the outputs are refused.
         "rtc" => (RTC, rtc::G0_REGISTERS, &[]),
         "spi" => return Some(spi::G0_MODEL),

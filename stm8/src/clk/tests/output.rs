@@ -282,7 +282,7 @@ fn the_clock_output_follows_the_remapping() {
     const PE_CR1: u32 = 0x5017;
     for (afr, pin, other) in [(0, "PE0", "PD0"), (1 << 2, "PD0", "PE0")] {
         let mut mcu = bare_chip(stm8s207::device(), stm8_asm!("jra ."));
-        program_option(&mut mcu, OPT2, afr);
+        option_program(&mut mcu, OPT2, afr);
         mcu.reset(Reset::External).unwrap();
         write(&mut mcu, PD_CR1, 1);
         write(&mut mcu, PE_CR1, 1);
@@ -329,9 +329,9 @@ fn one_chip_runs_from_the_clock_output_of_another() {
         let (u1, wire, rails) = (mcu.id, mcu.pad("PC4").unwrap(), mcu.rails);
         let config = Config::new(stm8s103::device()).params(Param::Typical).skip_start_up();
         let u2 = Mcu::builder("U2", config).pad("PA1", wire).rails(rails);
-        let u2 = u2.load(&parse_ihex(AUTOMATIC).unwrap());
+        let u2 = u2.load(&ihex_parse(AUTOMATIC).unwrap());
         mcu.id = u2.build(&mut mcu.sim).unwrap();
-        program_option(&mut mcu, 0x4807, 0x08);
+        option_program(&mut mcu, 0x4807, 0x08);
         mcu.reset(Reset::External).unwrap();
         wait(&mut mcu, Time::from_ms(1));
         assert_eq!(read(&mut mcu, CMSR_ADDR), 0xB4);

@@ -30,7 +30,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use super::sys::{Depth, Shared, depth, flag, source};
-use super::{read_lane, write_lane};
+use super::{lane_read, lane_write};
 
 /// The bits of FRCTL0. SLAU445I table 6-2.
 pub mod frctl0 {
@@ -87,14 +87,14 @@ impl Frctl {
 
     /// A write to FRCTL0: the password in a byte of its own, or the whole
     /// register with it, or the lower byte once the password enables it.
-    fn write_frctl0(
+    fn frctl0_write(
         &mut self,
         offset: u32,
         size: Size,
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let new = write_lane(self.frctl0(), offset, size, value);
+        let new = lane_write(self.frctl0(), offset, size, value);
         let password = new & 0xFF00 == frctl0::FRCTLPW;
         match size {
             Size::Byte if offset & 1 == 1 => {
@@ -131,14 +131,14 @@ impl Frctl {
         frctl0::READ | u16::from(self.nwaits) << 4
     }
 
-    fn write_gcctl0(
+    fn gcctl0_write(
         &mut self,
         offset: u32,
         size: Size,
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let new = write_lane(self.gcctl0(), offset, size, value);
+        let new = lane_write(self.gcctl0(), offset, size, value);
         if new & gcctl0::FRPWR == 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "FRPWR = 0, which turns the FRAM off until an access turns it on after a \
@@ -179,7 +179,7 @@ impl MemoryMapped for Frctl {
             GCCTL1 => 0,
             _ => return Err(Self::nothing_at(offset)),
         };
-        Ok(read_lane(value, offset, size))
+        Ok(lane_read(value, offset, size))
     }
 
     fn write(
@@ -195,14 +195,14 @@ impl MemoryMapped for Frctl {
             return Err(Self::nothing_at(offset));
         }
         if register == FRCTL0 {
-            return self.write_frctl0(offset, size, value, cx);
+            return self.frctl0_write(offset, size, value, cx);
         }
         if !self.open {
             self.violate(cx);
             return Ok(());
         }
         match register {
-            GCCTL0 => self.write_gcctl0(offset, size, value, cx),
+            GCCTL0 => self.gcctl0_write(offset, size, value, cx),
             _ => Ok(()),
         }
     }

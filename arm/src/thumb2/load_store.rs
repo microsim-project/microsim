@@ -221,7 +221,7 @@ impl Exclusive {
                 split: Split::default(),
             })),
             None => {
-                core.set_reg(d, 1);
+                core.reg_set(d, 1);
                 Ok(Effect::Done)
             }
         }

@@ -104,8 +104,8 @@ fn main() {
         Op::Read(TIMER + COUNT),
     ];
     let peripherals = Box::new(|b: &mut Builder| {
-        let net = b.add_net("OUT");
-        let out = b.add_driver(net, Electrical::PLACEHOLDER);
+        let net = b.net_add("OUT");
+        let out = b.driver_add(net, Electrical::PLACEHOLDER);
         let mut peripherals = Peripherals::new();
         let timer = Timer { out, enabled: false, load: 0, count: 0 };
         let timer = peripherals.push("TIMER", Async::new(timer, run));

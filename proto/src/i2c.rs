@@ -16,7 +16,7 @@
 //! [`Target::receive`], [`Target::respond`] and [`Target::send`] for its
 //! bytes. A part that acts at the rising edge of an acknowledge clock
 //! splits that clock with [`Target::acknowledge`] or
-//! [`Target::acknowledgement`], then [`Target::end_ninth_clock`]. A START
+//! [`Target::acknowledgement`], then [`Target::ninth_clock_end`]. A START
 //! or STOP that comes in the middle of one ends it with [`Interrupted`].
 //!
 //! # Timing
@@ -259,14 +259,14 @@ impl Target {
     /// ninth clock, or not. Returns when SCL falls at the end of it.
     pub async fn respond(&mut self, acknowledge: bool) -> Result<(), Interrupted> {
         self.acknowledge(acknowledge).await?;
-        self.end_ninth_clock().await
+        self.ninth_clock_end().await
     }
 
     /// Acknowledge the byte just received, or not, as [`Target::respond`]
     /// does, but return at the rising edge of the ninth clock.
     ///
     /// A part that acts as the controller takes the acknowledge does so
-    /// then. [`Target::end_ninth_clock`] finishes the clock.
+    /// then. [`Target::ninth_clock_end`] finishes the clock.
     pub async fn acknowledge(&mut self, acknowledge: bool) -> Result<(), Interrupted> {
         let result = self.acknowledge_until_rise(acknowledge).await;
         if result.is_err() {
@@ -277,7 +277,7 @@ impl Target {
 
     /// Wait for SCL to fall at the end of the ninth clock, and let go of
     /// SDA.
-    pub async fn end_ninth_clock(&mut self) -> Result<(), Interrupted> {
+    pub async fn ninth_clock_end(&mut self) -> Result<(), Interrupted> {
         let result = self.fell().await;
         self.out.release();
         result
@@ -298,7 +298,7 @@ impl Target {
     /// ninth clock.
     pub async fn transmit(&mut self, byte: u8, unknown: u8) -> Result<(), Interrupted> {
         self.rises = 0;
-        let result = self.send_bits(byte, unknown).await;
+        let result = self.bits_send(byte, unknown).await;
         self.out.release();
         result
     }
@@ -313,7 +313,7 @@ impl Target {
 
     /// Whether the controller acknowledges the byte just transmitted, as
     /// [`Target::acknowledged`] says, but returned at the rising edge of
-    /// the ninth clock. [`Target::end_ninth_clock`] finishes the clock.
+    /// the ninth clock. [`Target::ninth_clock_end`] finishes the clock.
     pub async fn acknowledgement(&mut self) -> Result<bool, Interrupted> {
         Ok(!self.bit_in().await?)
     }
@@ -326,7 +326,7 @@ impl Target {
         self.rose().await
     }
 
-    async fn send_bits(&mut self, byte: u8, unknown: u8) -> Result<(), Interrupted> {
+    async fn bits_send(&mut self, byte: u8, unknown: u8) -> Result<(), Interrupted> {
         for bit in (0..8).rev() {
             // Open drain: a 1 is the pull-up's.
             self.out.drive(match (unknown >> bit & 1, byte >> bit & 1) {
@@ -422,11 +422,11 @@ impl Target {
         if self.transfer_at.is_none() {
             return;
         }
-        self.check_pulse(Level::Low, self.required.clock_low, self.labels.clock_low);
+        self.pulse_check(Level::Low, self.required.clock_low, self.labels.clock_low);
         if let Some(rose_at) = self.rose_at.replace(now)
             && now - rose_at < self.required.clock_period
         {
-            self.report_pulse(self.labels.clock_period);
+            self.pulse_report(self.labels.clock_period);
         }
     }
 
@@ -435,7 +435,7 @@ impl Target {
         if self.transfer_at.is_none() {
             return;
         }
-        self.check_pulse(Level::High, self.required.clock_high, self.labels.clock_high);
+        self.pulse_check(Level::High, self.required.clock_high, self.labels.clock_high);
         if let Some(start_at) = self.start_at.take()
             && now - start_at < self.required.start_hold
         {
@@ -445,16 +445,16 @@ impl Target {
 
     /// Report the level of SCL that just ended, if it began within this
     /// transfer and was shorter than `minimum`.
-    fn check_pulse(&self, level: Level, minimum: Time, by: &'static str) {
+    fn pulse_check(&self, level: Level, minimum: Time, by: &'static str) {
         let (Some((began, was)), Some(since)) = (self.scl.previous(), self.transfer_at) else {
             return;
         };
         if was == level && began >= since && self.cx.now() - began < minimum {
-            self.report_pulse(by);
+            self.pulse_report(by);
         }
     }
 
-    fn report_pulse(&self, by: &'static str) {
+    fn pulse_report(&self, by: &'static str) {
         self.cx.report(Finding::pulse_duration(self.scl.net(), self.cx.now(), by));
     }
 

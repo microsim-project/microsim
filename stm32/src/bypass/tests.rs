@@ -9,7 +9,7 @@ use microsim_core::{Fault, FindingKind};
 use microsim_loader::Segment;
 
 use super::*;
-use crate::testing::place_crystal;
+use crate::testing::crystal_place;
 use crate::{Config, Description, stm32c031, stm32g071};
 
 const RCC_CR: u32 = 0x4002_1000;
@@ -49,8 +49,8 @@ fn on(device: &'static Description, pad: &str) -> (Standalone, DriverId) {
     mcu.load(&[Segment { addr: 0x0800_0000, data }]).unwrap();
     mcu.write(RCC_IOPENR, Size::Word, 1 << 5).unwrap();
     let (rails, net) = (mcu.rails, mcu.pad(pad).unwrap());
-    let mut u2 = mcu.sim.build_component("U2", None).on(rails);
-    let driver = u2.add_driver(net, Electrical::PLACEHOLDER);
+    let mut u2 = mcu.sim.component_build("U2", None).on(rails);
+    let driver = u2.driver_add(net, Electrical::PLACEHOLDER);
     (mcu, driver)
 }
 
@@ -235,7 +235,7 @@ fn a_bypassed_hse_without_a_clock_is_a_fault() {
     mcu.sim.drive(driver, Drive::High);
     assert!(refusal(&mut mcu, HSEBYP | HSEON).contains(missing));
     let (mut mcu, _) = on(stm32g071::device(), "PF0");
-    place_crystal(&mut mcu, ["PF0", "PF1"], 8 * MHZ, Time::from_ms(1));
+    crystal_place(&mut mcu, ["PF0", "PF1"], 8 * MHZ, Time::from_ms(1));
     assert!(refusal(&mut mcu, HSEBYP | HSEON).contains(missing));
 }
 
@@ -275,12 +275,12 @@ fn a_clock_above_16_mhz_is_refused_in_voltage_range_2() {
 fn a_clock_that_does_not_reach_vhseh_is_a_finding() {
     let findings = |volts| {
         let (mut mcu, _) = on(stm32g071::device(), "PF0");
-        mcu.set_volts(3.3);
+        mcu.volts_set(3.3);
         let (net, gnd) = (mcu.pad("PF0").unwrap(), mcu.rails.gnd);
-        let vcc = mcu.sim.add_net("VX");
-        mcu.sim.add_source(vcc, gnd, volts);
-        let mut u3 = mcu.sim.build_component("U3", None).on(Rails { vcc, gnd });
-        let driver = u3.add_driver(net, Electrical::PLACEHOLDER);
+        let vcc = mcu.sim.net_add("VX");
+        mcu.sim.source_add(vcc, gnd, volts);
+        let mut u3 = mcu.sim.component_build("U3", None).on(Rails { vcc, gnd });
+        let driver = u3.driver_add(net, Electrical::PLACEHOLDER);
         mcu.sim.drive(driver, clock(8 * MHZ, Time::ZERO));
         mcu.sim.allow(FindingKind::UnknownInput);
         modify(&mut mcu, RCC_CR, 0, HSEBYP | HSEON);

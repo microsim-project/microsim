@@ -280,18 +280,18 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         clear_to_rco: timing.reset_to_tc,
     };
     counter::add(sim, counter_pins, &NAMES, counter_timing, counter_required, &CD74_STANDARD);
-    check_changes_while_cp_high(sim, pins);
+    changes_check_while_cp_high(sim, pins);
 }
 
 /// Report PE or TE falling, or SPE rising, while CP is not high, at the
 /// next rising edge of CP: page 3, notes 2 and 3.
-fn check_changes_while_cp_high(sim: &mut Builder, pins: Pins) {
+fn changes_check_while_cp_high(sim: &mut Builder, pins: Pins) {
     let cp = In::new(sim, pins.cp);
     let inputs = [pins.pe, pins.te, pins.spe].map(|net| In::new(sim, net));
     // The level each input leaves when it makes the change the notes ask
     // for while CP is high.
     let from = [Level::High, Level::High, Level::Low];
-    sim.spawn_powered(move |cx| async move {
+    sim.powered_spawn(move |cx| async move {
         let mut before = (cp.level(), inputs.map(In::level));
         let mut pending = [false; 3];
         loop {

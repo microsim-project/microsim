@@ -206,7 +206,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         DIVIDERS.map(|(_, ohms)| {
             let through = ohms / 4.0;
             let electrical = Electrical { low: through, high: through, ..Electrical::PLACEHOLDER };
-            cx.sim.add_driver(net, electrical)
+            cx.sim.driver_add(net, electrical)
         })
     });
     let regs = Regs {
@@ -420,7 +420,7 @@ impl Regs {
     // ---- registers ----
 
     /// Refuse what the model does not cover while EN is set.
-    fn check_setup(cr0: u32, poen: [u32; 2]) -> Result<(), PeripheralFault> {
+    fn setup_check(cr0: u32, poen: [u32; 2]) -> Result<(), PeripheralFault> {
         let Some(coms) = coms(cr0) else { return refused("a reserved DUTY of LCD_CR0") };
         if cr0 & BSEL == 0 {
             return refused("the LCD controller with an external divider (LCD_CR0 BSEL = 000)");
@@ -443,7 +443,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr0(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr0_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(CONTRAST | BSEL | DUTY | BIAS | LCDCLK | EN) != 0 {
             return refused("a reserved bit of LCD_CR0");
         }
@@ -452,7 +452,7 @@ impl Regs {
             return refused("a change of LCD_CR0's DUTY, BIAS or LCDCLK while EN is set");
         }
         if value & EN != 0 {
-            Regs::check_setup(value, self.poen)?;
+            Regs::setup_check(value, self.poen)?;
         }
         if changed & EN != 0 {
             let on = value & EN != 0;
@@ -460,7 +460,7 @@ impl Regs {
             self.written = [None; 16];
             let hold = Hold::Unstoppable("stopping the clock of the LCD controller with EN set");
             let hold = if on { hold } else { Hold::Idle };
-            cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+            cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
         }
         self.cr0 = value;
         self.show(cx)
@@ -481,7 +481,7 @@ impl Regs {
         Ok(Scan { lsc, from: lsc.after(1, cx), half, shown: None, frames: 0 })
     }
 
-    fn write_cr1(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         // INTF is read-only.
         let value = value & !INTF;
         if value & !(BLINKCNT | BLINKEN | MODE | IE | DMAEN) != 0 {
@@ -500,7 +500,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_poen(
+    fn poen_write(
         &mut self,
         which: usize,
         value: u32,
@@ -509,13 +509,13 @@ impl Regs {
         let mut poen = self.poen;
         poen[which] = value;
         if self.is_on() {
-            Regs::check_setup(self.cr0, poen)?;
+            Regs::setup_check(self.cr0, poen)?;
         }
         self.poen = poen;
         self.show(cx)
     }
 
-    fn write_ram(
+    fn ram_write(
         &mut self,
         index: usize,
         value: u32,
@@ -570,17 +570,17 @@ impl MemoryMapped for Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match self.check(addr, size, cx)? {
-            reg::CR0 => self.write_cr0(value, cx),
-            reg::CR1 => self.write_cr1(value),
+            reg::CR0 => self.cr0_write(value, cx),
+            reg::CR1 => self.cr1_write(value),
             reg::INTCLR if value & !INTF_CLR != 0 => refused("a reserved bit of LCD_INTCLR"),
             reg::INTCLR => {
                 self.intf &= value & INTF_CLR != 0;
                 Ok(())
             }
-            reg::POEN0 => self.write_poen(0, value, cx),
-            reg::POEN1 => self.write_poen(1, value & POEN1_BITS, cx),
+            reg::POEN0 => self.poen_write(0, value, cx),
+            reg::POEN1 => self.poen_write(1, value & POEN1_BITS, cx),
             offset @ reg::RAM0..=reg::RAM15 if offset % 4 == 0 => {
-                self.write_ram(((offset - reg::RAM0) / 4) as usize, value, cx)
+                self.ram_write(((offset - reg::RAM0) / 4) as usize, value, cx)
             }
             offset => Err(self.names.no_model(offset)),
         }
@@ -609,7 +609,7 @@ impl Registers for Regs {
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, Hold::Idle);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
         self.clone_from(initial);
         self.show(cx)
     }

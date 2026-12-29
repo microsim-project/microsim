@@ -136,9 +136,9 @@ fn update(cx: &mut BusCx, change: impl FnOnce(&mut Link)) {
                 let clock = Clock::starting(hz, from);
                 let next = clock.edge_at_or_after(cx.time() + Time::from_ps(1));
                 let first = clock.time_of_edge(next);
-                cx.switch_oscillator(domain, OscillatorSource::Own { hz, first });
+                cx.oscillator_switch(domain, OscillatorSource::Own { hz, first });
             }
-            None => cx.stop_oscillator(domain),
+            None => cx.oscillator_stop(domain),
         }
     }
     cx.shared_mut::<Shared>().usb = link;
@@ -264,12 +264,12 @@ async fn transact(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, pid: TokenPid, n:
 /// 2.0 sections 8.5.3 and 9.3), and the datasheets do not say what the
 /// controller does with it: it is a finding, and gets no answer.
 async fn setup(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, n: usize) {
-    let Some(Ok(Packet::Data { pid, data })) = bus.receive_response().await else { return };
+    let Some(Ok(Packet::Data { pid, data })) = bus.response_receive().await else { return };
     let Some(request) = data.try_into().ok().filter(|_| pid == DataPid::Data0) else {
         return report(cx, "USB, a SETUP whose data is not eight bytes of DATA0");
     };
     send(cx, bus, &Packet::Handshake(HandshakePid::Ack)).await;
-    if let Err(fault) = endpoints(cx, |endpoints| endpoints.take_setup(n, request)) {
+    if let Err(fault) = endpoints(cx, |endpoints| endpoints.setup_take(n, request)) {
         return cx.fault(fault);
     }
     tell(cx);
@@ -278,7 +278,7 @@ async fn setup(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, n: usize) {
 /// Answer the data of an OUT. Data with an error gets no answer (USB 2.0
 /// section 8.4.6.3).
 async fn out(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, n: usize) {
-    let Some(Ok(Packet::Data { pid, data })) = bus.receive_response().await else { return };
+    let Some(Ok(Packet::Data { pid, data })) = bus.response_receive().await else { return };
     let answer = endpoints(cx, |endpoints| endpoints.answer_out(n, pid));
     let handshake = match answer {
         OutAnswer::Take | OutAnswer::Repeated => HandshakePid::Ack,
@@ -298,7 +298,7 @@ async fn r#in(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, n: usize) {
     let refusal = match endpoints(cx, |endpoints| endpoints.answer_in(n)) {
         InAnswer::Data(pid, data) => {
             send(cx, bus, &Packet::Data { pid, data }).await;
-            match bus.receive_response().await {
+            match bus.response_receive().await {
                 Some(Ok(Packet::Handshake(HandshakePid::Ack))) => {
                     endpoints(cx, |endpoints| endpoints.acknowledged(n));
                     tell(cx);

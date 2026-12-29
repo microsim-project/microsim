@@ -13,7 +13,7 @@
 //! The baud rate generator runs from the crystal between XTLI and XTLO, or from
 //! a clock that the board drives into XTLI with XTLO left open (figure 4b), not
 //! from PHI2. The board puts the model in an oscillator that finds either as
-//! the simulation starts, with [`find_clock`], so that the model counts XTLI's
+//! the simulation starts, with [`clock_find`], so that the model counts XTLI's
 //! cycles, and TxD changes at its rising edges. The receiver samples RxD at
 //! those edges, from the net's history, and sets its flags and IRQB there. A
 //! register access comes at a PHI2 edge, which the model sees at XTLI's last
@@ -161,7 +161,7 @@ pub struct Acia {
 /// `component`.
 ///
 /// Its registers must be where table 1 puts them. The board puts it in an
-/// oscillator of the clock that [`find_clock`] finds.
+/// oscillator of the clock that [`clock_find`] finds.
 pub fn new(
     description: &Description,
     pins: Pins,
@@ -183,10 +183,10 @@ pub fn new(
         }
     }
     let drivers = Drivers {
-        txd: nets.add_driver(pins.txd, component, OUTPUT),
-        rtsb: nets.add_driver(pins.rtsb, component, OUTPUT),
-        dtrb: nets.add_driver(pins.dtrb, component, OUTPUT),
-        irqb: nets.add_driver(pins.irqb, component, OUTPUT),
+        txd: nets.driver_add(pins.txd, component, OUTPUT),
+        rtsb: nets.driver_add(pins.rtsb, component, OUTPUT),
+        dtrb: nets.driver_add(pins.dtrb, component, OUTPUT),
+        irqb: nets.driver_add(pins.irqb, component, OUTPUT),
     };
     let acia = Acia {
         base,
@@ -219,7 +219,7 @@ pub fn new(
 /// Figure 4a has a capacitor from the crystal to ground at XTLI, and none at
 /// XTLO. One that is not there is a finding. The resistor across the crystal is
 /// not asked for.
-pub fn find_clock(
+pub fn clock_find(
     cx: &mut StartCx,
     acia: PeripheralId,
     pins: oscillator::Pins,
@@ -269,7 +269,7 @@ fn find_external(
             what: "a clock on XTLI above 2.5 MHz, whose period is below tCCY",
         });
     }
-    if let Some(finding) = external.check_levels(pins.input, cx.time, "XTLI") {
+    if let Some(finding) = external.levels_check(pins.input, cx.time, "XTLI") {
         cx.report(finding);
     }
     let clock = Some((xtli, external.clock));
@@ -290,7 +290,7 @@ async fn behaviour(cx: Cx<Acia>) {
         }
         let (wake, pins) = cx.access(|acia, bus| {
             acia.catch_up(bus);
-            acia.drive_outputs(bus);
+            acia.outputs_drive(bus);
             (acia.next_wake(bus), acia.pins)
         });
         let inputs = [pins.rxd, pins.ctsb, pins.dsrb, pins.dcdb].map(|net| cx.changed(net));
@@ -357,8 +357,8 @@ impl Acia {
         }
         self.send(cx);
         self.receive(cx);
-        self.watch_modem(cx);
-        self.drive_irqb(cx);
+        self.modem_watch(cx);
+        self.irqb_drive(cx);
     }
 
     /// The cycle of the next bit to go out or be sampled.
@@ -515,7 +515,7 @@ impl Acia {
     /// (Bit 6)".
     ///
     /// A change for less than a cycle counts too.
-    fn watch_modem(&mut self, cx: &BusCx) {
+    fn modem_watch(&mut self, cx: &BusCx) {
         let pins = [self.pins.dsrb, self.pins.dcdb];
         let mut times = Vec::new();
         for (net, seen) in iter::zip(pins, &mut self.modem_seen) {
@@ -547,7 +547,7 @@ impl Acia {
 
     /// Pull IRQB low while the status register's IRQ bit is set.
     /// "Interrupt Request (IRQB)".
-    fn drive_irqb(&mut self, cx: &mut BusCx) {
+    fn irqb_drive(&mut self, cx: &mut BusCx) {
         let low = self.status & IRQ != 0;
         if self.irqb != Some(low) {
             self.irqb = Some(low);
@@ -557,7 +557,7 @@ impl Acia {
 
     /// Drive DTRB low while DTR, command register bit 0, is set, and RTSB
     /// low while bits 2 and 3 are not both clear. "Command Register".
-    fn drive_outputs(&self, cx: &mut BusCx) {
+    fn outputs_drive(&self, cx: &mut BusCx) {
         let level = |low: bool| if low { Drive::Low } else { Drive::High };
         cx.drive(self.drivers.dtrb, level(self.command & 0x01 != 0));
         cx.drive(self.drivers.rtsb, level(self.command & 0x0C != 0));
@@ -604,7 +604,7 @@ impl Acia {
         Ok(())
     }
 
-    fn read_register(&mut self, register: u32, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
+    fn register_read(&mut self, register: u32, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
         Ok(match register {
             // Reading the receiver data register clears RDRF, "Receiver
             // Data Register Full (Bit 3)", and the error bits, "Status
@@ -635,7 +635,7 @@ impl Acia {
                 let value = self.status | self.modem.unwrap_or(0) | TDRE;
                 self.status &= !IRQ;
                 self.modem_held = false;
-                self.watch_modem(cx);
+                self.modem_watch(cx);
                 value
             }
             2 => self.command,
@@ -644,7 +644,7 @@ impl Acia {
         })
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         register: u32,
         value: u8,
@@ -720,8 +720,8 @@ impl MemoryMapped for Acia {
     fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.catch_up(cx);
         self.check()?;
-        let value = self.read_register(self.register(addr), cx)?;
-        self.drive_irqb(cx);
+        let value = self.register_read(self.register(addr), cx)?;
+        self.irqb_drive(cx);
         Ok(value.into())
     }
 
@@ -734,9 +734,9 @@ impl MemoryMapped for Acia {
     ) -> Result<(), PeripheralFault> {
         self.catch_up(cx);
         self.check()?;
-        self.write_register(self.register(addr), value as u8, cx)?;
+        self.register_write(self.register(addr), value as u8, cx)?;
         self.catch_up(cx);
-        self.drive_outputs(cx);
+        self.outputs_drive(cx);
         Ok(())
     }
 }

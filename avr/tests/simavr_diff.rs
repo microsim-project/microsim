@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use microsim_asm::avr_asm;
 use microsim_avr::atmega328p::{Config, Standalone, device};
 use microsim_avr::atmega2560;
-use microsim_loader::{EM_AVR, parse_elf};
+use microsim_loader::{EM_AVR, elf_parse};
 
 use crate::crystal;
 
@@ -128,7 +128,7 @@ fn compare_on(chip: &str, mut mcu: Standalone, firmware: &Path, max_steps: u64) 
 fn compare_elf(name: &str) -> u64 {
     let path = Path::new(ROOT).join("tests/firmware").join(name);
     let mut mcu = crystal_16mhz();
-    mcu.load(&parse_elf(&std::fs::read(&path).unwrap(), EM_AVR).unwrap()).unwrap();
+    mcu.load(&elf_parse(&std::fs::read(&path).unwrap(), EM_AVR).unwrap()).unwrap();
     compare(mcu, &path, u64::MAX)
 }
 
@@ -173,7 +173,7 @@ fn the_arithmetic_program_optimised_for_speed_runs_as_on_simavr() {
 #[ignore = "needs the simavr tracer"]
 fn code_above_128_kb_runs_as_on_simavr() {
     let elf = std::fs::read(Path::new(ROOT).join("tests/firmware/far-diff.elf")).unwrap();
-    let segments = parse_elf(&elf, EM_AVR).unwrap();
+    let segments = elf_parse(&elf, EM_AVR).unwrap();
     let end = segments.iter().map(|s| s.addr as usize + s.data.len()).max().unwrap();
     let mut flash = vec![0xFF; end];
     for segment in &segments {
@@ -228,7 +228,7 @@ fn known_disagreement_simavr_carries_into_rampz2() {
     assert_eq!(last.unwrap().r[8], 4, "simavr");
 
     let mut mcu = atmega2560_board();
-    mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_AVR).unwrap()).unwrap();
     assert_eq!(mcu.run(100), Ok(atmega2560::Stop::Halted));
     assert_eq!(mcu.cpu.r[8], 0, "Microsim");
 }
@@ -375,7 +375,7 @@ fn random_instruction_streams_run_as_on_simavr() {
         // Random instructions touch random I/O registers, which simavr
         // treats as memory when it has no model for them.
         mcu.mem.unmodelled_io_as_memory();
-        mcu.mem.load_flash(0, &bytes).unwrap();
+        mcu.mem.flash_load(0, &bytes).unwrap();
         let steps = compare(mcu, &path, u64::MAX);
         assert!(steps > 6_000, "seed {seed} ended after only {steps} instructions");
         total += steps;

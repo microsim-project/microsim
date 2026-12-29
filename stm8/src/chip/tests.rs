@@ -12,7 +12,7 @@ use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, FindingKind, Lines, PeripheralFault};
 use microsim_desc::Limits;
-use microsim_loader::{Segment, parse_ihex};
+use microsim_loader::{Segment, ihex_parse};
 
 use super::{Config, Mcu, RESET_HZ, Standalone};
 use crate::description::Description;
@@ -28,7 +28,7 @@ const MAX_CYCLES: u64 = 10_000;
 fn chip_of(device: &'static Description, hex: &str) -> Standalone {
     let config = Config::new(device).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu
 }
 
@@ -161,7 +161,7 @@ fn firmware_reads_the_unique_id_that_the_test_chose() {
         let config =
             Config::new(device).params(Param::Typical).skip_start_up().unique_id(&id).unwrap();
         let mut mcu = Standalone::new(config).unwrap();
-        mcu.load(&parse_ihex(program).unwrap()).unwrap();
+        mcu.load(&ihex_parse(program).unwrap()).unwrap();
         assert_eq!(copied_id(&mut mcu), id, "{}", device.name);
     }
 }
@@ -403,7 +403,7 @@ fn the_core_takes_the_priorities_from_itc_spr() {
         assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
         let mut registers = mcu.cpu.cpu.registers();
         registers.cc = I0;
-        mcu.cpu.cpu.set_registers(registers);
+        mcu.cpu.cpu.registers_set(registers);
         assert_eq!(mcu.cpu.has_work(&Lines::line(3)), taken, "ITC_SPR1 {spr1:#04x}");
     }
 }
@@ -450,9 +450,9 @@ fn level(mcu: &Standalone, name: &str) -> Level {
 /// A driver on the chip's pin `name`, as something on the board.
 fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
     let net = mcu.pad(name).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER)
 }
 
 /// DS6120 rev 15 table 6: the pads of the TSSOP20's pins, and none of the
@@ -560,9 +560,9 @@ fn reading_a_floating_pin_that_something_is_connected_to_is_a_finding() {
 /// above VSS.
 fn pd3_held_at(hex: &str, volts: f64) -> Standalone {
     let mut mcu = chip(hex);
-    mcu.set_volts(5.0);
+    mcu.volts_set(5.0);
     let (net, gnd) = (mcu.pad("PD3").unwrap(), mcu.rails.gnd);
-    mcu.sim.add_source(net, gnd, volts);
+    mcu.sim.source_add(net, gnd, volts);
     mcu
 }
 
@@ -760,8 +760,8 @@ fn a_falling_edge_requests_its_interrupt_within_a_cycle_of_fmaster() {
     let pd3 = driver(&mut mcu, "PD3");
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     let at = mcu.time_of_cycle(mcu.cycles() + 10);
-    mcu.schedule_drive(pd3, Drive::Low, at + Time::from_ns(10));
-    mcu.schedule_drive(pd3, Drive::High, at + Time::from_ns(20));
+    mcu.driver_schedule(pd3, Drive::Low, at + Time::from_ns(10));
+    mcu.driver_schedule(pd3, Drive::High, at + Time::from_ns(20));
     assert_eq!(mcu.advance_to(at + Time::from_us(100)), Ok(Stop::Deadline));
     assert_eq!(mcu.mem.peek(0x0000), Some(1));
 }
@@ -843,8 +843,8 @@ fn an_edge_is_latched_until_its_handler_runs() {
          pd: inc 0x0000\n iret"
     ));
     let pd3 = driver(&mut mcu, "PD3");
-    mcu.schedule_drive(pd3, Drive::Low, Time::from_us(100));
-    mcu.schedule_drive(pd3, Drive::HighZ, Time::from_us(200));
+    mcu.driver_schedule(pd3, Drive::Low, Time::from_us(100));
+    mcu.driver_schedule(pd3, Drive::HighZ, Time::from_us(200));
     assert_eq!(mcu.run_until(Time::from_us(150)), Ok(Stop::Deadline));
     assert_eq!(mcu.mem.peek(0x0000), Some(0));
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
@@ -1035,7 +1035,7 @@ fn the_chips_clock_is_off_by_as_much_as_its_hsi() {
 fn the_hsi_differs_from_seed_to_seed() {
     let hz = |seed| {
         let mut sim = Sim::with_seed(seed);
-        let rails = sim.add_supply("VDD", "GND", 5.0);
+        let rails = sim.supply_add("VDD", "GND", 5.0);
         let chip = Mcu::builder("U1", Config::new(stm8s103::device())).rails(rails);
         let mcu = chip.build(&mut sim).unwrap();
         sim.get(mcu).chip.clock().hz()
@@ -1050,7 +1050,7 @@ fn the_hsi_differs_from_seed_to_seed() {
 #[test]
 fn the_first_instruction_runs_after_t_temp() {
     let mut mcu = Standalone::new(stm8s103::device()).unwrap();
-    mcu.load(&parse_ihex(stm8_asm!("mov 0x0000, #0x42\n jra .")).unwrap()).unwrap();
+    mcu.load(&ihex_parse(stm8_asm!("mov 0x0000, #0x42\n jra .")).unwrap()).unwrap();
     assert_eq!(mcu.advance_to(Time::from_us(1699)), Ok(Stop::Deadline));
     assert_eq!(mcu.cpu.cpu.registers().pc, 0x8000);
     assert_eq!(mcu.advance_to(Time::from_us(1710)), Ok(Stop::Deadline));
@@ -1409,8 +1409,8 @@ fn a_gate_has_to_be_a_bit_of_clk_pckenr() {
 #[test]
 fn a_chip_takes_its_pins_from_the_boards_wiring() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
-    let (led, reset) = (sim.add_net("LED"), sim.add_net("RESET"));
+    let rails = sim.supply_add("VCC", "GND", 5.0);
+    let (led, reset) = (sim.net_add("LED"), sim.net_add("RESET"));
     let chip = || Mcu::builder("U1", Config::new(stm8s103::device())).rails(rails);
     let id = chip().pad("PB5", led).pad("NRST", reset).build(&mut sim).unwrap();
     let mcu = sim.get(id);
@@ -1431,7 +1431,7 @@ fn a_chip_takes_its_pins_from_the_boards_wiring() {
 #[test]
 fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let rails = sim.supply_add("VCC", "GND", 5.0);
     let chip = || Mcu::builder("U1", Config::new(stm8s103::device()));
     let error = chip().supply("9", rails.vcc).build(&mut sim).err();
     let why = "its pin 7, VSS, is not connected".to_owned();
@@ -1572,11 +1572,11 @@ fn halt_mode_stops_fmaster_until_the_chip_wakes() {
     let mut mcu = chip(HALTS);
     let master = mcu.chip.shared::<Shared>().domains.master.unwrap();
     let uart1 = domain_of(&mcu, "UART1");
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let pin = mcu.pad("PD3").unwrap();
-    let pd3 = mcu.nets_mut().add_driver(pin, bench, Electrical::PLACEHOLDER);
-    mcu.schedule_drive(pd3, Drive::Low, Time::from_ms(1));
+    let pd3 = mcu.nets_mut().driver_add(pin, bench, Electrical::PLACEHOLDER);
+    mcu.driver_schedule(pd3, Drive::Low, Time::from_ms(1));
     assert_eq!(mcu.advance_to(Time::from_us(500)), Ok(Stop::Deadline));
     assert!(!mcu.chip.domains().running(master));
     assert!(!mcu.chip.domains().running(uart1));

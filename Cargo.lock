@@ -246,7 +246,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "microsim"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "microsim-arm",
  "microsim-avr",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-arm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "microsim-asm",
  "microsim-core",
@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-avr"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "microsim-asm",
  "microsim-atdf",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-board"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "microsim-core",
  "microsim-loader",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-cli"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "clap",
  "microsim",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures-util",
  "microsim-loader",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-desc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "microsim-core",
  "serde",
@@ -349,7 +349,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-devices"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "microsim-core",
  "microsim-proto",
@@ -357,14 +357,14 @@ dependencies = [
 
 [[package]]
 name = "microsim-life"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "microsim",
 ]
 
 [[package]]
 name = "microsim-loader"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "microsim-asm",
 ]
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-msp430"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "microsim-asm",
  "microsim-core",
@@ -399,11 +399,11 @@ version = "0.0.0"
 
 [[package]]
 name = "microsim-netlist"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "microsim-parts"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "microsim-asm",
  "microsim-avr",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-proto"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "microsim-core",
  "microsim-loader",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-py32"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "microsim-arm",
  "microsim-asm",
@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-registry"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "microsim-avr",
  "microsim-core",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-riscv"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "microsim-asm",
  "microsim-core",
@@ -463,7 +463,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-rp"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "microsim-arm",
  "microsim-asm",
@@ -477,7 +477,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-stm32"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "microsim-arm",
  "microsim-asm",
@@ -492,7 +492,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-stm8"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "microsim-asm",
  "microsim-core",
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "microsim-wdc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "microsim-asm",
  "microsim-core",

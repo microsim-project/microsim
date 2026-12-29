@@ -44,7 +44,7 @@
 //! # Interrupts
 //!
 //! The chip gives the core its interrupt requests with
-//! [`Cpu::set_requests`], as vectors: vector n is at 0FFC0h + 2n, and the
+//! [`Cpu::requests_set`], as vectors: vector n is at 0FFC0h + 2n, and the
 //! higher n is, the higher its priority. Non-maskable ones are taken
 //! whatever GIE is, maskable ones only with GIE set. SLAU144K sections 2.2
 //! and 2.2.4, table 2-1.
@@ -315,7 +315,7 @@ impl Cpu {
     /// Set the registers, as if the core had started. For tests and
     /// debuggers. The PC and SP lose bit 0, SR its reserved bits, and R3
     /// stays 0.
-    pub fn set_registers(&mut self, registers: Registers) {
+    pub fn registers_set(&mut self, registers: Registers) {
         assert!(!self.waiting, "registers set in the middle of a step");
         let mut r = registers.r;
         r[usize::from(PC)] &= !1;
@@ -327,7 +327,7 @@ impl Cpu {
     }
 
     /// Set the interrupt requests, for the steps from now on.
-    pub fn set_requests(&mut self, requests: Requests) {
+    pub fn requests_set(&mut self, requests: Requests) {
         self.requests = requests;
     }
 
@@ -491,7 +491,7 @@ impl Cpu {
     }
 
     /// Set or clear `bit` in SR.
-    pub(crate) fn set_flag(&mut self, bit: u16, on: bool) {
+    pub(crate) fn flag_set(&mut self, bit: u16, on: bool) {
         let sr = &mut self.st.r[usize::from(SR)];
         if on {
             *sr |= bit;
@@ -532,7 +532,7 @@ impl Cpu {
     /// 0 clear, figures 3-2 and 3-3, and SR its reserved bits, figure 3-6.
     /// R3 takes nothing: the constant generators "act as source-only
     /// registers", section 3.2.4.
-    pub(crate) fn set_reg(&mut self, reg: u8, width: Width, value: u16) -> Result<(), Stop> {
+    pub(crate) fn reg_set(&mut self, reg: u8, width: Width, value: u16) -> Result<(), Stop> {
         if width == Width::Byte && matches!(reg, PC | SP | SR) {
             return Err(self.unpredictable(match reg {
                 PC => "the PC as a byte register",

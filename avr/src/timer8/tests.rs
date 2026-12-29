@@ -34,19 +34,19 @@ fn tc2() -> Bench {
 
 fn bench(asynchronous: bool) -> Bench {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let u1 = sim.add_component("U1", Some("ATmega328P"));
-    sim.set_rails(u1, rails);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let rails = sim.rails_add("VCC", "GND");
+    let u1 = sim.component_add("U1", Some("ATmega328P"));
+    sim.rails_set(u1, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let nets = sim.nets_mut();
     let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.6) };
     let t0_net = nets.add("PD4");
-    let t0 = nets.add_driver(t0_net, bench, Electrical::PLACEHOLDER);
+    let t0 = nets.driver_add(t0_net, bench, Electrical::PLACEHOLDER);
     nets.drive(t0, Drive::Low, Time::ZERO);
-    let t0_input = nets.add_input(t0_net, rails, cmos.always().to_vec(), Time::ZERO);
+    let t0_input = nets.input_add(t0_net, rails, cmos.always().to_vec(), Time::ZERO);
     let outputs: Vec<NetId> = ["OC0A", "OC0B"].map(|name| nets.add(name)).into();
-    let drivers = [0, 1].map(|x| Some(nets.add_driver(outputs[x], u1, Electrical::PLACEHOLDER)));
+    let drivers = [0, 1].map(|x| Some(nets.driver_add(outputs[x], u1, Electrical::PLACEHOLDER)));
     let layout = Layout::as_on_the_atmega328p();
     let vectors = Vectors::as_on_the_atmega328p();
     let tn = (!asynchronous).then_some(t0_input);
@@ -236,8 +236,8 @@ fn flags_clear_by_writing_one_and_by_their_vector() {
     assert_eq!(bench.read(TIFR0, 300), TOV | OCFA | OCFB);
     bench.write(TIFR0, OCFA, 300).unwrap();
     assert_eq!(bench.read(TIFR0, 300), TOV | OCFB);
-    bench.at(300, |timer, cx| timer.write_bit(TIFR0, 2, true, cx)).unwrap();
-    bench.at(300, |timer, cx| timer.write_bit(TIFR0, 0, false, cx)).unwrap();
+    bench.at(300, |timer, cx| timer.bit_write(TIFR0, 2, true, cx)).unwrap();
+    bench.at(300, |timer, cx| timer.bit_write(TIFR0, 0, false, cx)).unwrap();
     assert_eq!(bench.read(TIFR0, 300), TOV);
     bench.timer.acknowledge(Vectors::as_on_the_atmega328p().ovf);
     assert_eq!(bench.read(TIFR0, 300), 0);
@@ -611,7 +611,7 @@ mod at_the_pins {
 
     use super::*;
     use crate::mega::Stop;
-    use crate::testing::{crystal, load_elf_for};
+    use crate::testing::{crystal, elf_load_for};
 
     /// The cycles at which a pin changed, with its level, from `from` on.
     fn changes(mcu: &crate::atmega328p::Standalone, pin: &str, from: u64) -> Vec<(u64, Level)> {
@@ -660,7 +660,7 @@ mod at_the_pins {
                 rjmp done
             "
         );
-        let mut mcu = load_elf_for(crystal(16_000_000), program);
+        let mut mcu = elf_load_for(crystal(16_000_000), program);
         assert_eq!(mcu.run(100_000), Ok(Stop::Deadline));
         let changes = changes(&mcu, "PD6", 20_000);
         assert!(changes.len() > 6, "{changes:?}");

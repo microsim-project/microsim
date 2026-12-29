@@ -191,7 +191,7 @@ fn exceptions_empty_the_pipeline() {
         "
     );
     let mut m = Machine::cortex_m4();
-    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     m.reset().unwrap();
     // SVC with the entry, the handler's load, BX LR with the return, and
     // the load after it.
@@ -224,7 +224,7 @@ fn an_interrupt_empties_the_pipeline() {
         "
     );
     let mut m = Machine::cortex_m4();
-    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     m.reset().unwrap();
     m.cpu.r[6] = RAM_BASE;
     m.step().unwrap();

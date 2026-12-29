@@ -10,7 +10,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::param::Param;
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::tests::{expander, port};
 use super::*;
@@ -105,7 +105,7 @@ const SLEEP: &[u8] = thumb_asm!(
 fn board(firmware: &[u8], i2c: &Instance) -> Bench {
     let config = Config::new(device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(firmware, EM_ARM).unwrap()).unwrap();
     let pad = |pin: u32| mcu.pad(&format!("P{}{pin}", i2c.port.1)).unwrap();
     // I2C2 has SDA on PB14 with SCL on PB13, and the others are pairs too.
     let (scl, sda) = (pad(i2c.pin), pad(i2c.pin + 1));

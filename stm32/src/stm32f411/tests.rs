@@ -5,11 +5,11 @@ use microsim_core::sim::{Sim, Time};
 use microsim_core::units::{Frequency, Resistance};
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_desc::{Limits, Parameter};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::CoreConfig;
-use crate::testing::place_crystal;
+use crate::testing::crystal_place;
 
 /// RM0383 rev 4 table 3: flash memory from 0x0800_0000, and section 2.3.1: 128
 /// Kbytes of SRAM from 0x2000_0000. DS10314 rev 8 table 2: 512 Kbytes of flash
@@ -103,11 +103,11 @@ fn no_port_pin_carries_nrst() {
 #[test]
 fn the_chip_runs_with_vbat_on_a_net_of_its_own() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VDD", "GND", 3.3);
-    let battery = sim.add_net("BAT");
+    let rails = sim.supply_add("VDD", "GND", 3.3);
+    let battery = sim.net_add("BAT");
     let chip = Mcu::builder("U1", Config::new(device()));
     let id = chip.supply("1", battery).rails(rails).build(&mut sim).expect("the chip builds");
-    sim.add_source(battery, rails.gnd, 2.8);
+    sim.source_add(battery, rails.gnd, 2.8);
     assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
     assert!(sim.run_until(Time::from_us(100)).is_ok());
 }
@@ -203,7 +203,7 @@ fn load_from(addr: u32) -> Result<(), Fault> {
             b .
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu.cpu.r[0] = addr;
     mcu.step()
 }
@@ -241,10 +241,10 @@ fn with_ports() -> Standalone {
 
 /// A driver of a part outside the chip on `pin`.
 fn driver_on(mcu: &mut Standalone, pin: &str) -> DriverId {
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let net = mcu.pad(pin).unwrap();
-    mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
+    mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER)
 }
 
 /// The text of the fault of a word `value` written to `addr`.
@@ -310,8 +310,8 @@ fn a_port_has_no_brr() {
 /// on and ready.
 fn with_clock_outputs() -> Standalone {
     let mut mcu = with_ports();
-    place_crystal(&mut mcu, ["PH0", "PH1"], 8_000_000, Time::from_us(100));
-    place_crystal(&mut mcu, ["PC14", "PC15"], 32_768, Time::from_us(100));
+    crystal_place(&mut mcu, ["PH0", "PH1"], 8_000_000, Time::from_us(100));
+    crystal_place(&mut mcu, ["PC14", "PC15"], 32_768, Time::from_us(100));
     mcu.write(GPIOA, Size::Word, 0xA800_0000 | 0b10 << 16).unwrap();
     mcu.write(GPIOC, Size::Word, 0b10 << 18).unwrap();
     mcu.write(RCC_CR, Size::Word, CR_RESET | HSEON).unwrap();
@@ -319,7 +319,7 @@ fn with_clock_outputs() -> Standalone {
     mcu.write(0x4002_3840, Size::Word, 1 << 28).unwrap();
     mcu.write(0x4000_7000, Size::Word, 0x8000 | 1 << 8).unwrap();
     mcu.write(0x4002_3870, Size::Word, 1).unwrap();
-    mcu.load(&parse_elf(SPIN, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SPIN, EM_ARM).unwrap()).unwrap();
     mcu.run_until(Time::from_us(300)).unwrap();
     mcu
 }
@@ -341,7 +341,7 @@ fn clock_on(mcu: &Standalone, pad: &str) -> Option<f64> {
 }
 
 /// Write `cfgr` to RCC_CFGR, and give the outputs time to change.
-fn select_outputs(mcu: &mut Standalone, cfgr: u32) {
+fn outputs_select(mcu: &mut Standalone, cfgr: u32) {
     mcu.write(RCC_CFGR, Size::Word, cfgr).unwrap();
     let until = mcu.now() + Time::from_us(100);
     mcu.run_until(until).unwrap();
@@ -374,7 +374,7 @@ fn mco1_carries_the_clock_it_selects() {
     let until = mcu.now() + Time::from_us(400);
     mcu.run_until(until).unwrap();
     for (select, hz) in [(0b01, 32_768.0), (0b10, 8e6), (0b11, 50e6), (0b00, hsi)] {
-        select_outputs(&mut mcu, select << 21);
+        outputs_select(&mut mcu, select << 21);
         assert_eq!(clock_on(&mcu, "PA8"), Some(hz), "{select:#04b}");
     }
 }
@@ -391,7 +391,7 @@ fn mco2_carries_the_clock_it_selects() {
     mcu.run_until(until).unwrap();
     // The HSI over 2 is HCLK in the first, and SYSCLK the HSE in the second.
     for (cfgr, hz) in [(0b1000 << 4, hsi), (0b01, 8e6), (0b10 << 30, 8e6), (0b11 << 30, 50e6)] {
-        select_outputs(&mut mcu, cfgr);
+        outputs_select(&mut mcu, cfgr);
         assert_eq!(clock_on(&mcu, "PC9"), Some(hz), "{cfgr:#x}");
     }
 }
@@ -402,9 +402,9 @@ fn mco2_carries_the_clock_it_selects() {
 fn the_prescalers_divide_the_clock_outputs_by_1_to_5() {
     let mut mcu = with_clock_outputs();
     for (pre, divider) in [(0, 1.0), (3, 1.0), (4, 2.0), (5, 3.0), (6, 4.0), (7, 5.0)] {
-        select_outputs(&mut mcu, 0b10 << 21 | pre << 24);
+        outputs_select(&mut mcu, 0b10 << 21 | pre << 24);
         assert_eq!(clock_on(&mcu, "PA8"), Some(8e6 / divider), "MCO1PRE {pre:#05b}");
-        select_outputs(&mut mcu, 0b10 << 30 | pre << 27);
+        outputs_select(&mut mcu, 0b10 << 30 | pre << 27);
         assert_eq!(clock_on(&mcu, "PC9"), Some(8e6 / divider), "MCO2PRE {pre:#05b}");
     }
 }
@@ -414,13 +414,13 @@ fn the_prescalers_divide_the_clock_outputs_by_1_to_5() {
 #[test]
 fn an_output_of_a_clock_that_is_off_is_at_an_unknown_level() {
     let mut mcu = with_clock_outputs();
-    select_outputs(&mut mcu, 0b10 << 21);
+    outputs_select(&mut mcu, 0b10 << 21);
     mcu.write(RCC_CR, Size::Word, CR_RESET).unwrap();
     let until = mcu.now() + Time::from_us(100);
     mcu.run_until(until).unwrap();
     let pa8 = mcu.pad("PA8").unwrap();
     assert_eq!(mcu.nets().level(pa8), Level::Unknown);
-    select_outputs(&mut mcu, 0);
+    outputs_select(&mut mcu, 0);
     assert!(clock_on(&mcu, "PA8").is_some());
 }
 
@@ -454,7 +454,7 @@ fn the_chip_runs_from_a_clock_on_ph0() {
             b .
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu.cpu.r[0] = RCC_CFGR;
     mcu.run_until(Time::from_us(10)).unwrap();
     assert_eq!(mcu.read(RCC_CFGR, Size::Word), Ok(0b0101), "SWS reads the HSE");
@@ -522,7 +522,7 @@ fn run_at_100_mhz(pwr_cr: u32) -> (Standalone, Result<Stop, Fault>) {
             b .
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu.cpu.r[0..4].copy_from_slice(&[0x4002_3800, 0x4002_3C00, 0x4000_7000, pwr_cr]);
     let stop = mcu.run_until(Time::from_us(400));
     (mcu, stop)
@@ -573,7 +573,7 @@ fn firmware_starts_the_pll_through_its_bit_band_alias() {
             b .
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (1, 1));
 }

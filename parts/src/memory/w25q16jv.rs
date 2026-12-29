@@ -330,7 +330,7 @@ pub fn add_with_unique_id(
         &QUAD_LABELS,
     );
     let read_clock = clock(required.read_clock_pulse);
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let (mut target, memory) = (target.clone(), memory.clone());
         async move {
             // The last Fast Read Quad I/O left the chip in continuous read:
@@ -359,9 +359,9 @@ async fn quad_address(
 ) -> Result<usize, Deselected> {
     let mut address = 0;
     for _ in 0..3 {
-        address = address << 8 | usize::from(spi.receive_quad().await?);
+        address = address << 8 | usize::from(spi.quad_receive().await?);
     }
-    let mode = spi.receive_quad().await?;
+    let mode = spi.quad_receive().await?;
     // See the module's documentation.
     *continuous = match mode >> 4 {
         0xF => false,
@@ -381,11 +381,11 @@ async fn quad_address(
 async fn quad_data(spi: &mut Target, memory: &[u8], mut address: usize) -> Result<(), Deselected> {
     spi.skip(4).await?;
     while let Some(&byte) = memory.get(address) {
-        spi.send_quad(byte).await?;
+        spi.quad_send(byte).await?;
         address += 1;
     }
     // As for Read Data: nothing says that addresses wrap.
-    spi.send_quad_unknown().await
+    spi.quad_send_unknown().await
 }
 
 /// What a chip answers instructions with.

@@ -1,10 +1,10 @@
 //! `w65c02_asm!` against the opcode matrix of the W65C02S datasheet.
 
 use microsim_asm::w65c02_asm;
-use microsim_loader::{Segment, parse_ihex};
+use microsim_loader::{Segment, ihex_parse};
 
 fn segments(hex: &str) -> Vec<Segment> {
-    parse_ihex(hex).unwrap()
+    ihex_parse(hex).unwrap()
 }
 
 /// The bytes of a program from its first segment, which has to start at

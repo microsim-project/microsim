@@ -138,7 +138,7 @@ impl Ramcfg {
         Ok(((offset / STRIDE) as usize, offset % STRIDE))
     }
 
-    fn write_cr(
+    fn cr_write(
         &mut self,
         memory: usize,
         value: u32,
@@ -183,7 +183,7 @@ impl MemoryMapped for Ramcfg {
     ) -> Result<(), PeripheralFault> {
         let (memory, register) = self.find(addr, size, cx)?;
         match register {
-            CR => self.write_cr(memory, value, cx),
+            CR => self.cr_write(memory, value, cx),
             IER if value != 0 => refused("the interrupts of the ECC (RAMCFG_MxIER)"),
             WPR1 | WPR2 if value != 0 => {
                 refused("write protection of SRAM2 (RAMCFG_M2WPR1 and RAMCFG_M2WPR2)")

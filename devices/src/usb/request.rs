@@ -62,7 +62,7 @@ impl Host {
     /// GET_DESCRIPTOR: ask for `length` bytes of the descriptor of type
     /// `kind` and `index`, in `language` if it is a string (section 9.4.3).
     /// Returns the bytes as they came, which may be fewer.
-    pub async fn get_descriptor(
+    pub async fn descriptor_get(
         &mut self,
         endpoint: &mut Endpoint,
         kind: u8,
@@ -80,7 +80,7 @@ impl Host {
         &mut self,
         endpoint: &mut Endpoint,
     ) -> Result<Device, RequestError> {
-        let bytes = self.get_descriptor(endpoint, descriptor::DEVICE, 0, 0, Device::LENGTH).await?;
+        let bytes = self.descriptor_get(endpoint, descriptor::DEVICE, 0, 0, Device::LENGTH).await?;
         self.checked(Device::parse(&bytes))
     }
 
@@ -92,16 +92,16 @@ impl Host {
         index: u8,
     ) -> Result<Configuration, RequestError> {
         let kind = descriptor::CONFIGURATION;
-        let head = self.get_descriptor(endpoint, kind, index, 0, Configuration::LENGTH).await?;
+        let head = self.descriptor_get(endpoint, kind, index, 0, Configuration::LENGTH).await?;
         let length = self.checked(Configuration::total_length(&head))?;
-        let bytes = self.get_descriptor(endpoint, kind, index, 0, length).await?;
+        let bytes = self.descriptor_get(endpoint, kind, index, 0, length).await?;
         self.checked(Configuration::parse(&bytes))
     }
 
     /// Read string descriptor zero: the LANGIDs of the languages that the
     /// device has strings in (section 9.6.7).
     pub async fn languages(&mut self, endpoint: &mut Endpoint) -> Result<Vec<u16>, RequestError> {
-        let bytes = self.get_descriptor(endpoint, descriptor::STRING, 0, 0, STRING_LENGTH).await?;
+        let bytes = self.descriptor_get(endpoint, descriptor::STRING, 0, 0, STRING_LENGTH).await?;
         self.checked(descriptor::languages(&bytes))
     }
 
@@ -113,7 +113,7 @@ impl Host {
         language: u16,
     ) -> Result<String, RequestError> {
         let kind = descriptor::STRING;
-        let bytes = self.get_descriptor(endpoint, kind, index, language, STRING_LENGTH).await?;
+        let bytes = self.descriptor_get(endpoint, kind, index, language, STRING_LENGTH).await?;
         self.checked(descriptor::string(&bytes))
     }
 
@@ -124,7 +124,7 @@ impl Host {
     ///
     /// Panics if `address` is not from 1 to 127, as for others the device's
     /// behaviour is not specified.
-    pub async fn set_address(
+    pub async fn address_set(
         &mut self,
         endpoint: &mut Endpoint,
         address: u8,
@@ -141,7 +141,7 @@ impl Host {
     /// bConfigurationValue is `value`, or none with 0 (section 9.4.7). The
     /// toggles of the configuration's endpoints start at DATA0 (section
     /// 9.1.1.5), as they do in a new [`Endpoint`].
-    pub async fn set_configuration(
+    pub async fn configuration_set(
         &mut self,
         endpoint: &mut Endpoint,
         value: u8,
@@ -157,7 +157,7 @@ impl Host {
     ///
     /// An interface for isochronous data has none of it in its setting 0
     /// (section 5.6.3).
-    pub async fn set_interface(
+    pub async fn interface_set(
         &mut self,
         endpoint: &mut Endpoint,
         interface: u8,
@@ -172,7 +172,7 @@ impl Host {
     /// `endpoint` in `direction`, as after it STALLed a bulk or interrupt
     /// transfer (sections 5.7.5, 5.8.5 and 9.4.1). Its toggle starts again
     /// at DATA0, on both sides (section 9.4.5).
-    pub async fn clear_halt(
+    pub async fn halt_clear(
         &mut self,
         control: &mut Endpoint,
         endpoint: &mut Endpoint,
@@ -190,7 +190,7 @@ impl Host {
 
     /// GET_CONFIGURATION: the bConfigurationValue of the configuration
     /// selected, or 0 for none (section 9.4.2).
-    pub async fn get_configuration(&mut self, endpoint: &mut Endpoint) -> Result<u8, RequestError> {
+    pub async fn configuration_get(&mut self, endpoint: &mut Endpoint) -> Result<u8, RequestError> {
         let request = request(0x80, GET_CONFIGURATION, 0, 0, 1);
         let bytes = self.control_read(endpoint, request).await?;
         match bytes[..] {
@@ -202,7 +202,7 @@ impl Host {
     }
 
     /// GET_STATUS: the status of `recipient` (section 9.4.5).
-    pub async fn get_status(
+    pub async fn status_get(
         &mut self,
         endpoint: &mut Endpoint,
         recipient: Recipient,

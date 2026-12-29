@@ -8,7 +8,7 @@ const MHZ: u64 = 1_000_000;
 /// RCC of `device`, with an HSE crystal of `hz` that starts in 1 ms.
 fn with(device: &'static Description, hz: u64) -> Bench {
     let mut b = bench_of(device);
-    add_crystal(&mut b.sim, b.shared.hse_pins.as_ref(), hz, Time::from_ms(1));
+    crystal_add(&mut b.sim, b.shared.hse_pins.as_ref(), hz, Time::from_ms(1));
     b
 }
 
@@ -126,7 +126,7 @@ fn the_pll_runs_from_the_hse() {
     assert_eq!(b.read(CR, Size::Word), Ok(cr(PLLON | PLLRDY | HSEON | HSERDY)));
     let refusal = refused("clearing HSEON while the HSE clocks SYSCLK or the PLL");
     assert_eq!(b.write(CR, Size::Word, cr(PLLON)), refusal);
-    b.shared.clocks.set_flash_latency(2).unwrap();
+    b.shared.clocks.flash_latency_set(2).unwrap();
     b.write(CFGR, Size::Word, 0b010).unwrap();
     assert_eq!((b.switched, b.read(CFGR, Size::Word)), (Some(64_000_000), Ok(0b010_010)));
     assert_eq!(b.write(CR, Size::Word, cr(PLLON)), refusal);
@@ -138,15 +138,15 @@ fn the_pll_runs_from_the_hse() {
 fn the_hse_runs_at_up_to_16_mhz_in_range_2() {
     let mut b = g0(16_000_001);
     // Table 13: HSI16 needs a wait state in range 2.
-    b.shared.clocks.set_flash_latency(1).unwrap();
-    b.shared.clocks.set_range(2).unwrap();
+    b.shared.clocks.flash_latency_set(1).unwrap();
+    b.shared.clocks.range_set(2).unwrap();
     let refusal = refused("an HSE above 16 MHz in voltage range 2 (RM0444 rev 6 table 36)");
     assert_eq!(b.write(CR, Size::Word, cr(HSEON)), refusal);
-    b.shared.clocks.set_range(1).unwrap();
+    b.shared.clocks.range_set(1).unwrap();
     assert_eq!(b.write(CR, Size::Word, cr(HSEON)), Ok(()));
     let mut b = g0(16 * MHZ);
-    b.shared.clocks.set_flash_latency(1).unwrap();
-    b.shared.clocks.set_range(2).unwrap();
+    b.shared.clocks.flash_latency_set(1).unwrap();
+    b.shared.clocks.range_set(2).unwrap();
     assert_eq!(b.write(CR, Size::Word, cr(HSEON)), Ok(()));
 }
 
@@ -173,7 +173,7 @@ fn the_c031s_system_clock_switches_to_the_hse() {
     // 1 ms at the C031's 12 MHz after reset.
     b.cycle += 12_000;
     assert_eq!(b.read(CR, Size::Word), Ok(0x0003_1540));
-    b.shared.clocks.set_flash_latency(1).unwrap();
+    b.shared.clocks.flash_latency_set(1).unwrap();
     b.write(CFGR, Size::Word, 0b001).unwrap();
     assert_eq!((b.switched, b.read(CFGR, Size::Word)), (Some(48_000_000), Ok(0b001_001)));
 }

@@ -26,7 +26,7 @@ fn chip() -> Bench {
 /// The same with `config`.
 fn chip_with(config: Config) -> Bench {
     let mut chip = Chip::with(config, COMP1).enable(RCC_APBENR2, 0b111 << 20);
-    chip.mcu.set_volts(VCC);
+    chip.mcu.volts_set(VCC);
     chip.at(100);
     Bench { chip, sources: BTreeMap::new() }
 }
@@ -119,7 +119,7 @@ fn vrefcmp_of_vcc_follows_the_supply() {
     b.wait(REFERENCE_START + 10);
     assert!(!b.out(COMP2), "1.6 V");
     for (vcc, high) in [(3.6, true), (3.3, false), (3.5, true), (3.39, false)] {
-        b.mcu.set_volts(vcc);
+        b.mcu.volts_set(vcc);
         b.wait(10);
         assert_eq!(b.out(COMP2), high, "half of {vcc} V");
     }

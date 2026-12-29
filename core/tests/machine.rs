@@ -69,16 +69,16 @@ impl MemoryMapped for Dev {
                 Ok(0)
             }
             HALT => {
-                cx.halt_core(HALT_CYCLES);
+                cx.core_halt(HALT_CYCLES);
                 Ok(0)
             }
             EVENT => {
-                cx.send_event();
+                cx.event_send();
                 Ok(0)
             }
             EVENT_AND_CLOCK => {
-                cx.send_event();
-                cx.set_frequency(cx.cycle + 1, 2_000_000);
+                cx.event_send();
+                cx.frequency_set(cx.cycle + 1, 2_000_000);
                 Ok(0)
             }
             offset => Err(PeripheralFault::NoModel { register: None, offset }),
@@ -346,7 +346,7 @@ fn a_bus_access_given_up_leaves_the_others() {
 #[test]
 fn a_chip_added_later_starts_at_the_time_it_is_added() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
     let config = config(&[Op::Run(2), Op::Read(DEV + VALUE)], &[(DEV, None)], None);
     let id = Machine::<Toy>::builder("U1", config)
@@ -364,8 +364,8 @@ fn a_chip_added_later_starts_at_the_time_it_is_added() {
 #[test]
 fn a_chip_tells_its_name_and_its_pins() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let (pb0, pb1) = (sim.add_net("PB0"), sim.add_net("PB1"));
+    let rails = sim.rails_add("VCC", "GND");
+    let (pb0, pb1) = (sim.net_add("PB0"), sim.net_add("PB1"));
     let mut config = config(&[], &[], None);
     config.pins = BTreeMap::from([("PB0".into(), pb0), ("PB1".into(), pb1)]);
     let id = Machine::<Toy>::builder("U1", config)
@@ -385,13 +385,13 @@ fn a_chip_tells_its_name_and_its_pins() {
 #[test]
 fn a_chip_built_as_a_part_tells_its_component_name_pins_and_cycles() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let pb0 = sim.add_net("PB0");
+    let rails = sim.rails_add("VCC", "GND");
+    let pb0 = sim.net_add("PB0");
     let mut config = config(&[Op::Run(3)], &[], None);
     config.pins = BTreeMap::from([("PB0".into(), pb0)]);
     let part = Machine::<Toy>::builder("U1", config)
         .rails(rails)
-        .build_part(&mut sim)
+        .part_build(&mut sim)
         .expect("the chip builds");
     let component = sim.component(part.component());
     assert_eq!((&component.reference[..], component.value.as_deref()), ("U1", Some("toy")));
@@ -413,8 +413,8 @@ fn a_chip_built_as_a_part_tells_its_component_name_pins_and_cycles() {
 #[test]
 fn a_chip_is_built_only_with_every_connection_made() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let (pb0, other) = (sim.add_net("PB0"), sim.add_net("OTHER"));
+    let rails = sim.rails_add("VCC", "GND");
+    let (pb0, other) = (sim.net_add("PB0"), sim.net_add("OTHER"));
     let toy = || {
         let mut config = config(&[], &[], None);
         config.pins = BTreeMap::from([("PB0".into(), pb0)]);
@@ -433,8 +433,8 @@ fn a_chip_is_built_only_with_every_connection_made() {
 #[test]
 fn a_connection_to_a_pad_the_chip_lacks_is_refused() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let net = sim.add_net("NET");
+    let rails = sim.rails_add("VCC", "GND");
+    let net = sim.net_add("NET");
     let toy = Machine::<Toy>::builder("U1", config(&[], &[], None)).pad("PB9", net);
     let Err(BuildError::NoSuchPad(error)) = toy.rails(rails).build(&mut sim) else {
         panic!("the chip was built");
@@ -446,7 +446,7 @@ fn a_connection_to_a_pad_the_chip_lacks_is_refused() {
 #[test]
 fn a_chip_whose_memory_does_not_take_its_firmware_is_not_built() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let toy = || Machine::<Toy>::builder("U1", config(&[], &[], None)).rails(rails);
     let firmware = [Segment { addr: 0x100, data: vec![1, 2] }];
     let Err(error) = toy().load(&firmware).build(&mut sim) else {
@@ -461,7 +461,7 @@ fn a_chip_whose_memory_does_not_take_its_firmware_is_not_built() {
 #[test]
 fn a_chip_is_built_only_with_rails() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let toy = || Machine::<Toy>::builder("U1", config(&[], &[], None));
     let Err(error) = toy().build(&mut sim) else {
         panic!("the chip was built");
@@ -501,7 +501,7 @@ fn unpowered(toy: microsim_core::chip::MachineBuilder<Toy>, sim: &mut Sim) -> St
 #[test]
 fn rails_power_the_supply_pins_that_are_on_no_net() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let id = packaged().rails(rails).build(&mut sim).expect("the chip builds");
     assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
     let chip = sim.get(id);
@@ -517,7 +517,7 @@ fn rails_power_the_supply_pins_that_are_on_no_net() {
 #[test]
 fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let toy = packaged().supply("1", rails.vcc).supply("2", rails.gnd);
     assert_eq!(unpowered(toy, &mut sim), "cannot build U1: its pin 3, GND, is not connected");
     assert_eq!(
@@ -529,8 +529,8 @@ fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
 #[test]
 fn a_chip_with_every_supply_pin_on_a_net_needs_no_rails() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("3V3", "GND");
-    let aref = sim.add_net("AREF");
+    let rails = sim.rails_add("3V3", "GND");
+    let aref = sim.net_add("AREF");
     let toy = packaged().supply("1", rails.vcc).supply("2", rails.gnd).supply("3", rails.gnd);
     let id = toy.supply("4", aref).build(&mut sim).expect("the chip builds");
     assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
@@ -542,8 +542,8 @@ fn a_chip_with_every_supply_pin_on_a_net_needs_no_rails() {
 #[test]
 fn supply_pins_of_a_kind_on_different_nets_are_refused() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let other = sim.add_net("AGND");
+    let rails = sim.rails_add("VCC", "GND");
+    let other = sim.net_add("AGND");
     let message = unpowered(packaged().rails(rails).supply("3", other), &mut sim);
     let pins = "its pins 2, GND, and 3, GND, are on different nets, which is not modelled";
     assert_eq!(message, format!("cannot build U1: {pins}"));
@@ -582,8 +582,8 @@ fn with_a_regulator() -> microsim_core::chip::MachineBuilder<Toy> {
 #[test]
 fn rails_leave_a_supply_that_the_chip_makes_to_the_pin_it_drives() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let vout = sim.add_net("1V1");
+    let rails = sim.rails_add("VCC", "GND");
+    let vout = sim.net_add("1V1");
     let id = with_a_regulator().rails(rails).build(&mut sim).unwrap();
     let wired = with_a_regulator().rails(rails).supply("5", vout).build(&mut sim).unwrap();
     let nets = |id| ["3", "4", "5"].map(|pin| sim.get::<Machine<Toy>>(id).supply(pin).unwrap());
@@ -596,8 +596,8 @@ fn rails_leave_a_supply_that_the_chip_makes_to_the_pin_it_drives() {
 #[test]
 fn a_supply_that_the_chip_makes_may_be_on_another_net() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let core = sim.add_net("1V1");
+    let rails = sim.rails_add("VCC", "GND");
+    let core = sim.net_add("1V1");
     let toy = with_a_regulator().rails(rails).supply("3", core).supply("4", core);
     let id = toy.build(&mut sim).unwrap();
     let chip = sim.get(id);
@@ -608,7 +608,7 @@ fn a_supply_that_the_chip_makes_may_be_on_another_net() {
 #[test]
 fn a_chip_without_rails_does_not_wire_its_own_supply() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let toy = with_a_regulator().supply("1", rails.vcc).supply("2", rails.gnd);
     let message = unpowered(toy, &mut sim);
     assert_eq!(message, "cannot build U1: its pin 3, VCORE, is not connected");
@@ -618,12 +618,12 @@ fn a_chip_without_rails_does_not_wire_its_own_supply() {
 #[test]
 fn a_separate_supply_may_be_on_a_net_of_its_own() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("3V3", "GND", 3.3);
-    let core = sim.add_net("1V1");
+    let rails = sim.supply_add("3V3", "GND", 3.3);
+    let core = sim.net_add("1V1");
     let toy = with_a_core_supply().rails(rails).supply("3", core).supply("4", core);
     let id = toy.build(&mut sim).expect("the chip builds");
     // Held only once the chip is built: what counts is the power as it starts.
-    sim.add_source(core, rails.gnd, 1.1);
+    sim.source_add(core, rails.gnd, 1.1);
     assert_eq!(sim.rails(sim.component_of(id.device())), Some(rails));
     let chip = sim.get(id);
     assert_eq!((chip.supply("1"), chip.supply("3")), (Some(rails.vcc), Some(core)));
@@ -633,7 +633,7 @@ fn a_separate_supply_may_be_on_a_net_of_its_own() {
 #[test]
 fn rails_power_a_separate_supply_that_is_on_no_net() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
+    let rails = sim.supply_add("VCC", "GND", 3.3);
     let id = with_a_core_supply().rails(rails).build(&mut sim).expect("the chip builds");
     assert_eq!(sim.get(id).supply("3"), Some(rails.vcc));
     assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
@@ -642,8 +642,8 @@ fn rails_power_a_separate_supply_that_is_on_no_net() {
 #[test]
 fn the_pins_of_a_separate_supply_on_different_nets_are_refused() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let core = sim.add_net("1V1");
+    let rails = sim.rails_add("VCC", "GND");
+    let core = sim.net_add("1V1");
     let toy = with_a_core_supply().rails(rails).supply("3", core);
     let pins = "its pins 3, VCORE, and 4, VCORE, are on different nets, which is not modelled";
     assert_eq!(unpowered(toy, &mut sim), format!("cannot build U1: {pins}"));
@@ -652,7 +652,7 @@ fn the_pins_of_a_separate_supply_on_different_nets_are_refused() {
 #[test]
 fn a_separate_supply_on_no_net_is_refused() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let toy = with_a_core_supply().supply("1", rails.vcc).supply("2", rails.gnd);
     assert_eq!(unpowered(toy, &mut sim), "cannot build U1: its pin 3, VCORE, is not connected");
 }
@@ -662,8 +662,8 @@ fn a_separate_supply_on_no_net_is_refused() {
 /// a voltage above GND.
 fn findings(hold: impl FnOnce(&mut Sim, Rails, NetId)) -> Vec<String> {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("3V3", "GND");
-    let core = sim.add_net("1V1");
+    let rails = sim.rails_add("3V3", "GND");
+    let core = sim.net_add("1V1");
     let mut config = config(&[Op::Run(5)], &[], None);
     let [minimum, maximum] = [1800, 5500].map(|mv| Some(Voltage::from_mv(mv)));
     let range = Some(Limits { minimum, typical: None, maximum });
@@ -693,13 +693,13 @@ fn findings(hold: impl FnOnce(&mut Sim, Rails, NetId)) -> Vec<String> {
 #[test]
 fn a_supply_without_a_known_voltage_is_a_finding() {
     let unknown = "VCORE had no known voltage on 1V1 at 0 s";
-    let powered = |sim: &mut Sim, rails: Rails| _ = sim.add_source(rails.vcc, rails.gnd, 3.3);
+    let powered = |sim: &mut Sim, rails: Rails| _ = sim.source_add(rails.vcc, rails.gnd, 3.3);
     assert_eq!(findings(|sim, rails, _| powered(sim, rails)), [unknown]);
-    let on_vcc = findings(|sim, rails, core| _ = sim.add_source(core, rails.gnd, 1.1));
+    let on_vcc = findings(|sim, rails, core| _ = sim.source_add(core, rails.gnd, 1.1));
     assert_eq!(on_vcc, ["VCC had no known voltage on 3V3 at 0 s"], "once for both its pins");
     let high = |sim: &mut Sim, rails, core| {
-        let mut bench = sim.build_component("bench", None).on(rails);
-        let driver = bench.add_driver(core, Electrical::PLACEHOLDER);
+        let mut bench = sim.component_build("bench", None).on(rails);
+        let driver = bench.driver_add(core, Electrical::PLACEHOLDER);
         let now = bench.now();
         bench.nets_mut().drive(driver, Drive::High, now);
     };
@@ -715,8 +715,8 @@ fn a_supply_without_a_known_voltage_is_a_finding() {
 #[test]
 fn a_supply_that_is_off_is_a_finding() {
     let off = findings(|sim, rails, core| {
-        sim.add_source(rails.vcc, rails.gnd, 0.0);
-        sim.add_source(core, rails.gnd, 0.0);
+        sim.source_add(rails.vcc, rails.gnd, 0.0);
+        sim.source_add(core, rails.gnd, 0.0);
     });
     assert_eq!(off, ["VCC was at 0 V on 3V3 at 0 s", "VCORE was at 0 V on 1V1 at 0 s"]);
 }
@@ -725,8 +725,8 @@ fn a_supply_that_is_off_is_a_finding() {
 #[test]
 fn a_supply_the_wrong_way_around_is_outside_its_range() {
     let reversed = findings(|sim, rails, core| {
-        sim.add_source(rails.vcc, rails.gnd, 3.3);
-        sim.add_source(core, rails.gnd, -1.1);
+        sim.source_add(rails.vcc, rails.gnd, 3.3);
+        sim.source_add(core, rails.gnd, -1.1);
     });
     assert_eq!(reversed, ["VCORE was outside its operating range on 1V1 at 0 s"]);
 }
@@ -736,8 +736,8 @@ fn a_supply_the_wrong_way_around_is_outside_its_range() {
 fn a_supply_outside_its_operating_range_is_a_finding() {
     let at = |volts| {
         findings(|sim, rails, core| {
-            sim.add_source(rails.vcc, rails.gnd, volts);
-            sim.add_source(core, rails.gnd, 9.0);
+            sim.source_add(rails.vcc, rails.gnd, volts);
+            sim.source_add(core, rails.gnd, 9.0);
         })
     };
     let outside = ["VCC (1.8 V to 5.5 V) was outside its operating range on 3V3 at 0 s"];
@@ -753,7 +753,7 @@ fn a_supply_outside_its_operating_range_is_a_finding() {
 #[test]
 fn a_supply_that_leaves_its_range_as_the_chip_runs_is_a_finding_each_time() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
+    let rails = sim.supply_add("VCC", "GND", 3.3);
     let mut config = config(&[Op::Run(1); 100], &[], None);
     let minimum = Some(Voltage::from_mv(1800));
     let range = Some(Limits { minimum, typical: None, maximum: None });
@@ -765,14 +765,14 @@ fn a_supply_that_leaves_its_range_as_the_chip_runs_is_a_finding_each_time() {
     toy.build(&mut sim).expect("the chip builds");
     let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
     sim.advance_to(Time::from_us(1)).unwrap();
-    sim.set_source(source, 1.7);
+    sim.source_set(source, 1.7);
     let error = sim.advance_to(Time::from_us(2)).unwrap_err().to_string();
     let finding = "U1 (toy): VCC (from 1.8 V) was outside its operating range on VCC at 1 µs";
     assert!(error.starts_with(finding), "{error}");
     sim.allow(FindingKind::SupplyRange);
     for (us, volts) in [(3, 1.6), (4, 2.0), (5, 1.5)] {
         sim.advance_to(Time::from_us(us)).unwrap();
-        sim.set_source(source, volts);
+        sim.source_set(source, volts);
     }
     sim.advance_to(Time::from_us(6)).unwrap();
     let times: Vec<_> = sim.findings().iter().map(|finding| finding.time).collect();
@@ -789,7 +789,7 @@ fn graded(rate: impl Into<Rate>, volts: f64) -> (Sim, SourceId) {
 /// As [`graded`], running `ops`, with the toy.
 fn graded_with(ops: &[Op], rate: impl Into<Rate>, volts: f64) -> (Sim, SourceId, Id<Machine<Toy>>) {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", volts);
+    let rails = sim.supply_add("VCC", "GND", volts);
     let range =
         Some(Limits { minimum: Some(Voltage::from_volts(2)), typical: None, maximum: None });
     let points = [(2, 1), (5, 4)].map(|(v, f)| (Voltage::from_volts(v), Frequency::from_mhz(f)));
@@ -850,7 +850,7 @@ fn a_supply_outside_its_operating_range_is_no_finding_of_the_clock_too() {
     let kinds = |sim: &Sim| sim.findings().iter().map(|finding| finding.kind).collect::<Vec<_>>();
     sim.advance_to(Time::from_us(5)).unwrap();
     assert_eq!(kinds(&sim), [FindingKind::SupplyRange]);
-    sim.set_source(source, 2.1);
+    sim.source_set(source, 2.1);
     sim.advance_to(Time::from_us(6)).unwrap();
     assert_eq!(kinds(&sim), [FindingKind::SupplyRange, FindingKind::SpeedGrade]);
 }
@@ -861,7 +861,7 @@ fn a_supply_that_becomes_too_low_for_the_clock_is_a_finding_each_time() {
     sim.allow(FindingKind::SpeedGrade);
     for (us, volts) in [(1, 3.9), (2, 3.0), (3, 4.0), (4, 3.9)] {
         sim.advance_to(Time::from_us(us)).unwrap();
-        sim.set_source(source, volts);
+        sim.source_set(source, volts);
     }
     sim.advance_to(Time::from_us(5)).unwrap();
     let times: Vec<_> = sim.findings().iter().map(|finding| finding.time).collect();
@@ -876,7 +876,7 @@ fn too_fast_around_sleep(mode: u32) -> Vec<u64> {
     let (mut sim, source, _) = graded_with(&asleep, 2_000_000, 3.0);
     sim.allow(FindingKind::SpeedGrade);
     sim.advance_to(Time::from_us(5)).unwrap();
-    sim.set_source(source, 2.5);
+    sim.source_set(source, 2.5);
     sim.advance_to(Time::from_us(20)).unwrap();
     sim.findings().iter().map(|finding| finding.time.as_ps() / 1_000_000).collect()
 }
@@ -898,7 +898,7 @@ fn a_supply_too_low_for_a_clock_that_runs_on_in_sleep_is_a_finding_at_once() {
 #[test]
 fn a_supply_is_never_too_low_for_a_clock_that_is_stopped() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.0);
+    let rails = sim.supply_add("VCC", "GND", 3.0);
     let minimum = Some(Voltage::from_mv(1_800));
     let range = Some(Limits { minimum, typical: None, maximum: None });
     let speed = SpeedGrade::new(vec![(Voltage::from_volts(2), Frequency::from_mhz(1))]).unwrap();
@@ -911,7 +911,7 @@ fn a_supply_is_never_too_low_for_a_clock_that_is_stopped() {
     Machine::<Toy>::builder("U1", config).rails(rails).build(&mut sim).unwrap();
     let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
     sim.advance_to(Time::from_us(3)).unwrap();
-    sim.set_source(source, 1.9);
+    sim.source_set(source, 1.9);
     assert_eq!(sim.advance_to(Time::from_us(8)), Ok(Stop::Deadline));
     let error = sim.advance_to(Time::from_us(20)).unwrap_err().to_string();
     let finding = "U1 (toy): the clock (1 MHz, which needs VCC at 2 V) was faster than the supply \
@@ -926,7 +926,7 @@ fn a_reset_starts_a_stopped_clock_again() {
     let (mut sim, source, id) = graded_with(&ops, 2_000_000, 3.0);
     sim.allow(FindingKind::SpeedGrade);
     sim.advance_to(Time::from_us(5)).unwrap();
-    sim.set_source(source, 2.5);
+    sim.source_set(source, 2.5);
     sim.advance_to(Time::from_us(8)).unwrap();
     assert!(sim.findings().is_empty());
     Machine::reset_in(&mut sim, id, Reset::External).unwrap();
@@ -945,10 +945,10 @@ fn a_reset_of_the_core_starts_a_stopped_clock_again() {
     sim.allow(FindingKind::SpeedGrade);
     sim.allow(FindingKind::SupplyRange);
     sim.advance_to(Time::from_us(15)).unwrap();
-    sim.get_mut(id).reset_core();
+    sim.get_mut(id).core_reset();
     for (us, volts) in [(16, 1.9), (17, 2.5)] {
         sim.advance_to(Time::from_us(us)).unwrap();
-        sim.set_source(source, volts);
+        sim.source_set(source, volts);
     }
     sim.advance_to(Time::from_us(20)).unwrap();
     let found: Vec<_> = sim.findings().iter().map(|found| (found.kind, found.time)).collect();
@@ -981,7 +981,7 @@ fn a_chip_of_its_own_is_on_a_voltage_that_suits_its_supplies() {
         }
         let mut chip = Standalone::<Toy>::new(config).unwrap();
         let volts = chip.sim.voltage(chip.rails.vcc, chip.rails.gnd);
-        chip.set_volts(1.5);
+        chip.volts_set(1.5);
         assert_eq!(chip.sim.voltage(chip.rails.vcc, chip.rails.gnd), Some(1.5));
         volts
     };
@@ -993,7 +993,7 @@ fn a_chip_of_its_own_is_on_a_voltage_that_suits_its_supplies() {
 #[test]
 fn a_supply_pin_the_package_lacks_is_refused() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let message = unpowered(packaged().rails(rails).supply("5", rails.vcc), &mut sim);
     assert_eq!(message, "cannot build U1: it has no supply pin 5");
     // A chip whose supply pins are not described has none to wire.
@@ -1052,8 +1052,8 @@ async fn echo(cx: Cx<Echo>) {
 #[test]
 fn a_peripheral_set_going_while_the_core_runs_ahead_acts_on_time() {
     let peripherals = Box::new(|b: &mut Builder| {
-        let (input, output) = (b.add_net("IN"), b.add_net("OUT"));
-        let output = b.add_driver(output, Electrical::PLACEHOLDER);
+        let (input, output) = (b.net_add("IN"), b.net_add("OUT"));
+        let output = b.driver_add(output, Electrical::PLACEHOLDER);
         let mut peripherals = Peripherals::new();
         let echo = peripherals.push("ECHO", Async::new(Echo { input, output }, echo));
         let mut map = AddressMap::new();
@@ -1074,10 +1074,10 @@ fn a_peripheral_set_going_while_the_core_runs_ahead_acts_on_time() {
     };
     let mut chip = Standalone::<Toy>::new(config).expect("the chip builds");
     let [input, output] = ["IN", "OUT"].map(|name| chip.nets().find(name).expect("a net"));
-    let bench = chip.sim.add_component("bench", None);
-    chip.sim.set_rails(bench, chip.rails);
-    let probe = chip.nets_mut().add_driver(input, bench, Electrical::PLACEHOLDER);
-    chip.schedule_drive(probe, Drive::High, Time::from_us(10));
+    let bench = chip.sim.component_add("bench", None);
+    chip.sim.rails_set(bench, chip.rails);
+    let probe = chip.nets_mut().driver_add(input, bench, Electrical::PLACEHOLDER);
+    chip.driver_schedule(probe, Drive::High, Time::from_us(10));
     run_out(&mut chip);
     let high = (Time::from_us(15), Level::High);
     assert_eq!(chip.nets().history(output), [(Time::ZERO, Level::Floating), high]);
@@ -1105,12 +1105,12 @@ impl Peripheral for Restless {
     fn poll(&mut self, cx: &mut BusCx) {
         self.changes += 1;
         let hz = if self.changes % 2 == 1 { 2_000_000 } else { 1_000_000 };
-        cx.set_frequency(cx.cycle + self.changes, hz);
+        cx.frequency_set(cx.cycle + self.changes, hz);
         let waker = self.waker.clone().expect("the chip gave a waker");
         cx.wait(WaitRequest::Wait(0, WaitFor::Clock, waker));
     }
 
-    fn set_waker(&mut self, waker: Waker) {
+    fn waker_set(&mut self, waker: Waker) {
         self.waker = Some(waker);
     }
 }
@@ -1162,12 +1162,12 @@ impl Registers for Twice {}
 #[test]
 fn a_clock_that_a_peripheral_waited_for_once_does_not_keep_the_chip_going() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let mut bench = sim.build_component("bench", None).on(rails);
-    let net = bench.add_net("CLK");
-    let driver = bench.add_driver(net, Electrical::PLACEHOLDER);
+    let rails = sim.rails_add("VCC", "GND");
+    let mut bench = sim.component_build("bench", None).on(rails);
+    let net = bench.net_add("CLK");
+    let driver = bench.driver_add(net, Electrical::PLACEHOLDER);
     let clock = Square::new(Frequency::from_khz(100), Time::from_us(3));
-    sim.schedule_drive(driver, Drive::Clock(clock), Time::from_us(3));
+    sim.driver_schedule(driver, Drive::Clock(clock), Time::from_us(3));
 
     let mut config = config(&[], &[], None);
     config.peripherals = Box::new(move |_: &mut Builder| {

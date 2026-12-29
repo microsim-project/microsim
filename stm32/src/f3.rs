@@ -73,11 +73,11 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
     let mut signals: &[_] = &[];
     let mut optional: &[_] = &[];
     let (add, registers, unraised): (Constructor, _, &[_]) = match kind {
-        "crc" => (crc::add_f3, crc::REGISTERS, &[]),
+        "crc" => (crc::f3_add, crc::REGISTERS, &[]),
         "dbgmcu" => (dbg::f3::add, dbg::f3::REGISTERS, &[]),
         "dma1" | "dma2" => {
             optional = dma::F3_CHANNELS;
-            (dma::add_f3, dma::REGISTERS, &[])
+            (dma::f3_add, dma::REGISTERS, &[])
         }
         // EXTI never raises the comparators' interrupts: see exti::f3.
         "exti" => (exti::f3::add, exti::f3::REGISTERS, &["COMP1_2_3", "COMP4_5_6", "COMP7"]),
@@ -85,9 +85,9 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "gpio" => (gpio::add, gpio::REGISTERS, &[]),
         "i2c" => {
             signals = &[("SCL", Direction::Both), ("SDA", Direction::Both)];
-            (i2c::add_f3, i2c::REGISTERS, &[])
+            (i2c::f3_add, i2c::REGISTERS, &[])
         }
-        "iwdg" => (iwdg::add_f3, iwdg::REGISTERS, &[]),
+        "iwdg" => (iwdg::f3_add, iwdg::REGISTERS, &[]),
         "pwr" => (pwr::f3::add, pwr::f3::REGISTERS, &[]),
         "rcc" => (rcc::f3::add, rcc::f3::REGISTERS, &[]),
         "rtc" => {
@@ -97,7 +97,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "spi" => {
             signals = spi::SIGNALS;
             optional = spi::I2S_REGISTERS;
-            (spi::add_f3, spi::REGISTERS, &[])
+            (spi::f3_add, spi::REGISTERS, &[])
         }
         "syscfg" => (syscfg::f3::add, syscfg::f3::REGISTERS, &[]),
         "tim1" => {
@@ -132,16 +132,16 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
                 ("CTS", Direction::In),
                 ("RTS", Direction::Out),
             ];
-            (usart::add_f3, usart::F3_REGISTERS, &[])
+            (usart::f3_add, usart::F3_REGISTERS, &[])
         }
-        "wwdg" => (wwdg::add_f3, wwdg::REGISTERS, &[]),
+        "wwdg" => (wwdg::f3_add, wwdg::REGISTERS, &[]),
         _ => return None,
     };
     Some(Model { add, registers, signals, optional, unraised })
 }
 
 /// Add a timer with `caps`, on the APB whose enable register gates it.
-fn add_timer(
+fn timer_add(
     caps: &'static timer::Capabilities,
     description: &PeripheralDescription,
     chip: &Description,
@@ -157,28 +157,28 @@ const RTC: Constructor = |description, chip, cx| rtc::add(&rtc::F3, description,
 /// TIM1 and TIM8, which share their kind, but not their triggers.
 const TIM1: Constructor = |description, chip, cx| {
     let caps = if description.name == "TIM8" { &timer::f3::TIM8 } else { &timer::f3::TIM1 };
-    add_timer(caps, description, chip, cx);
+    timer_add(caps, description, chip, cx);
 };
 
 const TIM2: Constructor =
-    |description, chip, cx| add_timer(&timer::f3::TIM2, description, chip, cx);
+    |description, chip, cx| timer_add(&timer::f3::TIM2, description, chip, cx);
 
 /// TIM3 and TIM4, which share their kind, but not their triggers.
 const TIM3: Constructor = |description, chip, cx| {
     let caps = if description.name == "TIM4" { &timer::f3::TIM4 } else { &timer::f3::TIM3 };
-    add_timer(caps, description, chip, cx);
+    timer_add(caps, description, chip, cx);
 };
 
 const TIM15: Constructor =
-    |description, chip, cx| add_timer(&timer::f3::TIM15, description, chip, cx);
+    |description, chip, cx| timer_add(&timer::f3::TIM15, description, chip, cx);
 const TIM16: Constructor =
-    |description, chip, cx| add_timer(&timer::f3::TIM16, description, chip, cx);
+    |description, chip, cx| timer_add(&timer::f3::TIM16, description, chip, cx);
 const TIM17: Constructor =
-    |description, chip, cx| add_timer(&timer::f3::TIM17, description, chip, cx);
+    |description, chip, cx| timer_add(&timer::f3::TIM17, description, chip, cx);
 
 /// TIM6 and TIM7, which have no signals but their DMA request's.
 const TIM6: Constructor =
-    |description, chip, cx| add_timer(&timer::f3::TIM6, description, chip, cx);
+    |description, chip, cx| timer_add(&timer::f3::TIM6, description, chip, cx);
 
 #[cfg(test)]
 mod tests {

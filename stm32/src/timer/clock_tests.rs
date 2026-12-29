@@ -10,7 +10,7 @@ use microsim_core::{Fault, FindingKind};
 use microsim_loader::Segment;
 
 use super::*;
-use crate::testing::place_crystal;
+use crate::testing::crystal_place;
 use crate::{Config, Description, stm32c031, stm32g071};
 
 const TIM14: u32 = 0x4000_2000;
@@ -48,8 +48,8 @@ fn chip(device: &'static Description) -> Standalone {
 fn with_all_clocks(device: &'static Description) -> Standalone {
     let mut mcu = chip(device);
     let start_up = Time::from_us(100);
-    place_crystal(&mut mcu, ["PF0", "PF1"], 8_000_000, start_up);
-    place_crystal(&mut mcu, ["PC14", "PC15"], 32_768, start_up);
+    crystal_place(&mut mcu, ["PF0", "PF1"], 8_000_000, start_up);
+    crystal_place(&mut mcu, ["PC14", "PC15"], 32_768, start_up);
     if device.name == stm32g071::device().name {
         // PWR_CR1's DBP.
         or(&mut mcu, 0x4000_7000, 1 << 8);
@@ -190,10 +190,10 @@ fn captured(settings: [u32; 3], times: &[Time], as_clock: bool) -> Vec<[u32; 3]>
     or(&mut mcu, 0x5000_0020, 4 << 28); // GPIOA_AFRL: PA7 AF4
     let moder = read(&mut mcu, 0x5000_0000);
     write(&mut mcu, 0x5000_0000, moder & !(0b11 << 14) | 0b10 << 14);
-    let outside = mcu.sim.add_component("outside", None);
-    mcu.sim.set_rails(outside, mcu.rails);
+    let outside = mcu.sim.component_add("outside", None);
+    mcu.sim.rails_set(outside, mcu.rails);
     let pa7 = mcu.pad("PA7").unwrap();
-    let driver = mcu.nets_mut().add_driver(pa7, outside, Electrical::PLACEHOLDER);
+    let driver = mcu.nets_mut().driver_add(pa7, outside, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Low);
     // The HSE over 8, 1 MHz: high and low for 6 cycles each.
     or(&mut mcu, RCC_CFGR, 0b011 << 28 | HSE << 24);
@@ -209,7 +209,7 @@ fn captured(settings: [u32; 3], times: &[Time], as_clock: bool) -> Vec<[u32; 3]>
         for n in 1..=edges.between(start, start + *times.last().unwrap()) {
             high = !high;
             let time = edges.nth_after(start, n).unwrap();
-            mcu.schedule_drive(driver, if high { Drive::High } else { Drive::Low }, time);
+            mcu.driver_schedule(driver, if high { Drive::High } else { Drive::Low }, time);
         }
     }
     wait(&mut mcu, Time::from_ns(1));

@@ -261,7 +261,7 @@ impl Regs {
     // ---- registers ----
 
     /// Write `value` to the register at `addr`.
-    fn write_register(
+    fn register_write(
         &mut self,
         addr: u32,
         value: u8,
@@ -276,7 +276,7 @@ impl Regs {
                 if value & OPM != 0 {
                     return Err(PeripheralFault::Unmodelled { what: "TIM4 one-pulse mode (OPM)" });
                 }
-                self.write_cr1(value, cx)?;
+                self.cr1_write(value, cx)?;
             }
             IER => {
                 reserved(UIE, "setting a reserved bit of TIM4_IER")?;
@@ -288,7 +288,7 @@ impl Regs {
             EGR => {
                 reserved(UG, "setting a reserved bit of TIM4_EGR")?;
                 if value & UG != 0 {
-                    self.generate_update(cx.cycle);
+                    self.update_generate(cx.cycle);
                 }
             }
             CNTR => {
@@ -311,7 +311,7 @@ impl Regs {
                 }
                 self.arr = value;
                 if self.cr1 & ARPE == 0 {
-                    self.load_arr()?;
+                    self.arr_load()?;
                 }
             }
             _ => return Err(PeripheralFault::BadDataAddress { addr }),
@@ -320,7 +320,7 @@ impl Regs {
     }
 
     /// ARR without preload: the active register takes it at once.
-    fn load_arr(&mut self) -> Result<(), PeripheralFault> {
+    fn arr_load(&mut self) -> Result<(), PeripheralFault> {
         if self.arr < self.cnt {
             return Err(PeripheralFault::Unmodelled {
                 what: "TIM4_ARR set below TIM4_CNTR without preload",
@@ -330,9 +330,9 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & ARPE == 0 && self.arr != self.arr_now {
-            self.load_arr()?;
+            self.arr_load()?;
         }
         let old = std::mem::replace(&mut self.cr1, value);
         let cycle = cx.cycle;
@@ -357,7 +357,7 @@ impl Regs {
 
     /// UG: clear the counter and the prescaler, with an update event unless
     /// UDIS is set. Sections 19.6.5 and 19.6.6.
-    fn generate_update(&mut self, cycle: u64) {
+    fn update_generate(&mut self, cycle: u64) {
         if self.cr1 & UDIS == 0 {
             self.update();
             if self.cr1 & URS == 0 {
@@ -412,7 +412,7 @@ impl MemoryMapped for Regs {
     ) -> Result<(), PeripheralFault> {
         self.check(size, cx)?;
         self.sync(cx.cycle);
-        self.write_register(addr, value as u8, cx)
+        self.register_write(addr, value as u8, cx)
     }
 }
 

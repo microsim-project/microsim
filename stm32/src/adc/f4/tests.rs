@@ -8,7 +8,7 @@
 use microsim_asm::thumb_asm;
 use microsim_core::Lines;
 use microsim_core::sim::Stop;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::dma::f4 as dma;
@@ -65,8 +65,8 @@ impl Bench {
                 b main
             "
         );
-        mcu.set_volts(VDDA);
-        mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+        mcu.volts_set(VDDA);
+        mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
         let mut b = Bench { mcu };
         for (register, bits) in
             [(RCC_AHB1ENR, 0x40_001F), (RCC_APB1ENR, 0b1111), (RCC_APB2ENR, ADC1 | 1)]
@@ -92,7 +92,7 @@ impl Bench {
     fn supply(&mut self, channel: usize, volts: f64) {
         let (port, pin) = PINS[channel];
         let (net, gnd) = (self.mcu.pad(&format!("P{port}{pin}")).unwrap(), self.mcu.rails.gnd);
-        self.mcu.sim.add_source(net, gnd, volts);
+        self.mcu.sim.source_add(net, gnd, volts);
     }
 
     fn cycle(&self) -> u64 {
@@ -288,7 +288,7 @@ fn every_channel_reads_its_own_pin() {
         let signal = format!("IN{channel}");
         assert!(pad.functions.iter().any(|function| function.signal == signal), "{pin}");
         let (net, gnd) = (b.mcu.pad(pin).unwrap(), b.mcu.rails.gnd);
-        b.mcu.sim.add_source(net, gnd, volts(channel));
+        b.mcu.sim.source_add(net, gnd, volts(channel));
     }
     b.power_up(0);
     for channel in 0..16 {
@@ -370,10 +370,10 @@ fn a_conversion_takes_the_voltage_at_the_end_of_its_sampling() {
     for (after, expected) in [(5, 2.0), (7, 1.0)] {
         let mut b = Bench::new();
         let (net, gnd) = (b.mcu.pad("PA1").unwrap(), b.mcu.rails.gnd);
-        let source = b.mcu.sim.add_source(net, gnd, 1.0);
+        let source = b.mcu.sim.source_add(net, gnd, 1.0);
         b.list(&[1]).convert(0);
         b.pass(after);
-        b.mcu.sim.set_source(source, 2.0);
+        b.mcu.sim.source_set(source, 2.0);
         assert_eq!(b.data(), scaled(expected), "changed after {after} cycles");
     }
 }
@@ -982,8 +982,8 @@ fn channel_18_is_a_quarter_of_vbat_with_vbate() {
 #[test]
 fn channel_18_measures_a_battery_on_vbat() {
     let mcu = Standalone::wired(typical().skip_start_up(), |sim, rails, chip| {
-        let battery = sim.add_net("BAT");
-        sim.add_source(battery, rails.gnd, 2.8);
+        let battery = sim.net_add("BAT");
+        sim.source_add(battery, rails.gnd, 2.8);
         chip.supply("1", battery)
     });
     let mut b = inside(18, Bench::on(mcu.unwrap()), VBATE);
@@ -1231,7 +1231,7 @@ fn a_conversion_with_no_voltage_known_for_vdda_is_a_fault() {
     b.convert(0);
     let [vcc, gnd] = ["VCC", "GND"].map(|name| b.mcu.nets().find(name).unwrap());
     b.mcu.sim.allow(FindingKind::UnknownVoltage);
-    b.mcu.sim.add_source(vcc, gnd, 3.0);
+    b.mcu.sim.source_add(vcc, gnd, 3.0);
     let text = b.stops_within(100);
     assert!(text.contains("no voltage known for VDDA"), "{text}");
 }

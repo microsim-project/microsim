@@ -139,11 +139,11 @@ pub(crate) fn modified_immediate<C: Thumb2>(
     let x = core.reg(n);
     let logical = |cpu: &mut C, result: u32| {
         if !test {
-            cpu.set_reg(d, result);
+            cpu.reg_set(d, result);
         }
         if setflags {
             cpu.set_nz(result);
-            cpu.set_flag(flag::C, carry);
+            cpu.flag_set(flag::C, carry);
         }
     };
     let c = core.flag(flag::C);
@@ -164,10 +164,10 @@ pub(crate) fn modified_immediate<C: Thumb2>(
                 _ => add_with_carry(!x, imm, true),
             };
             if !test {
-                core.set_reg(d, result);
+                core.reg_set(d, result);
             }
             if setflags {
-                core.set_nzcv(result, c, v);
+                core.nzcv_set(result, c, v);
             }
         }
     }
@@ -193,7 +193,7 @@ pub(crate) fn plain_immediate<C: Thumb2>(core: &mut C, op1: u32, op2: u32) -> Re
             let base = if n == PC { core.reg(PC) & !3 } else { core.reg(n) };
             let result =
                 if f.op == 0 { base.wrapping_add(f.imm12) } else { base.wrapping_sub(f.imm12) };
-            core.set_reg(d, result);
+            core.reg_set(d, result);
         }
         // MOVW and MOVT.
         0b00100 | 0b01100 => {
@@ -201,7 +201,7 @@ pub(crate) fn plain_immediate<C: Thumb2>(core: &mut C, op1: u32, op2: u32) -> Re
                 return Err(core.unpredictable("MOVW or MOVT with SP or PC"));
             }
             let imm16 = (n as u32) << 12 | f.imm12;
-            core.set_reg(
+            core.reg_set(
                 d,
                 if f.op == 0b00100 { imm16 } else { imm16 << 16 | core.reg(d) & 0xFFFF },
             );
@@ -279,7 +279,7 @@ fn bit_field_or_saturate<C: Thumb2>(
             core.reg(d) & !mask | (x << imm5) & mask
         }
     };
-    core.set_reg(d, result);
+    core.reg_set(d, result);
     Ok(())
 }
 
@@ -310,7 +310,7 @@ pub(crate) fn branch_with_link<C: Thumb2>(core: &mut C, op1: u32, op2: u32) {
     let i2 = !(op2 >> 11 ^ s) & 1;
     let imm = s << 24 | i1 << 23 | i2 << 22 | (op1 & 0x3FF) << 12 | (op2 & 0x7FF) << 1;
     let next = core.pc();
-    core.set_reg(LR, next | 1);
+    core.reg_set(LR, next | 1);
     core.branch_to(next.wrapping_add(sign_extend(imm, 25)));
 }
 
@@ -356,11 +356,11 @@ pub(crate) fn shifted_register<C: Thumb2>(core: &mut C, op1: u32, op2: u32) -> R
     let x = core.reg(n);
     let logical = |cpu: &mut C, result: u32| {
         if !test {
-            cpu.set_reg(d, result);
+            cpu.reg_set(d, result);
         }
         if setflags {
             cpu.set_nz(result);
-            cpu.set_flag(flag::C, carry);
+            cpu.flag_set(flag::C, carry);
         }
     };
     let c = core.flag(flag::C);
@@ -381,10 +381,10 @@ pub(crate) fn shifted_register<C: Thumb2>(core: &mut C, op1: u32, op2: u32) -> R
                 _ => add_with_carry(!x, shifted, true),
             };
             if !test {
-                core.set_reg(d, result);
+                core.reg_set(d, result);
             }
             if setflags {
-                core.set_nzcv(result, c, v);
+                core.nzcv_set(result, c, v);
             }
         }
     }
@@ -409,10 +409,10 @@ pub(crate) fn register<C: Thumb2>(core: &mut C, op1: u32, op2: u32) -> Result<()
             let amount = core.reg(m) & 0xFF;
             let (result, carry) =
                 shift_by_register_c(core.reg(n), a >> 1, amount, core.flag(flag::C));
-            core.set_reg(d, result);
+            core.reg_set(d, result);
             if a & 1 != 0 {
                 core.set_nz(result);
-                core.set_flag(flag::C, carry);
+                core.flag_set(flag::C, carry);
             }
         }
         // SXTH, UXTH, SXTB and UXTB, rotated by 0, 8, 16 or 24.
@@ -421,7 +421,7 @@ pub(crate) fn register<C: Thumb2>(core: &mut C, op1: u32, op2: u32) -> Result<()
                 return Err(core.unpredictable("an extend with SP, PC or a (0) bit set"));
             }
             let value = core.reg(m).rotate_right(8 * (b & 3));
-            core.set_reg(
+            core.reg_set(
                 d,
                 match a {
                     0b0000 => sign_extend(value & 0xFFFF, 16),
@@ -456,7 +456,7 @@ pub(crate) fn register<C: Thumb2>(core: &mut C, op1: u32, op2: u32) -> Result<()
                 return Err(core.unpredictable("a miscellaneous operation with SP or PC"));
             }
             let x = core.reg(m);
-            core.set_reg(
+            core.reg_set(
                 d,
                 match op {
                     (1, 0) => x.swap_bytes(),
@@ -493,7 +493,7 @@ pub(crate) fn multiply<C: Thumb2>(core: &mut C, op1: u32, op2: u32) -> Result<()
                 return Err(core.unpredictable("a multiply with SP or PC"));
             }
             let product = core.reg(n).wrapping_mul(core.reg(m));
-            core.set_reg(
+            core.reg_set(
                 d,
                 match (mul, mls) {
                     (true, _) => product,
@@ -539,7 +539,7 @@ pub(crate) fn long_multiply_or_divide<C: Thumb2>(
                     core.raise(Raised::DivideByZero, "a divide by zero with CCR.DIV_0_TRP set")
                 );
             }
-            core.set_reg(
+            core.reg_set(
                 hi,
                 match (y, op) {
                     (0, _) => 0,
@@ -562,8 +562,8 @@ pub(crate) fn long_multiply_or_divide<C: Thumb2>(
             };
             let accumulator = u64::from(core.reg(hi)) << 32 | u64::from(core.reg(lo));
             let result = if op & 4 != 0 { product.wrapping_add(accumulator) } else { product };
-            core.set_reg(lo, result as u32);
-            core.set_reg(hi, (result >> 32) as u32);
+            core.reg_set(lo, result as u32);
+            core.reg_set(hi, (result >> 32) as u32);
             Ok(())
         }
         (op @ 4, op2 @ 0b1000..=0b1101)

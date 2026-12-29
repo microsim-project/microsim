@@ -18,8 +18,8 @@ fn measured(mcu: &mut Standalone, pin: &str, up: bool) -> f64 {
     let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     let resistance = Resistance::from_ohms(40_000);
     let ends = [net, if up { rails.gnd } else { rails.vcc }];
-    let mut r1 = mcu.sim.build_component("R1", None).on(rails);
-    r1.add_element(Element::Resistor { ends, resistance });
+    let mut r1 = mcu.sim.component_build("R1", None).on(rails);
+    r1.element_add(Element::Resistor { ends, resistance });
     let [across_r1, vcc] = [net, rails.vcc].map(|net| mcu.sim.voltage(net, rails.gnd).unwrap());
     let across_r1 = if up { across_r1 } else { vcc - across_r1 };
     (40_000.0 * (vcc - across_r1) / across_r1).round()

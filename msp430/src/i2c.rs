@@ -711,7 +711,7 @@ impl I2c {
     }
 
     /// Set the flags `bits` at `time`, which gives them a value.
-    fn set_flags(&mut self, bits: u16, time: Time, regs: &mut Registers) {
+    fn flags_set(&mut self, bits: u16, time: Time, regs: &mut Registers) {
         *regs.flags |= bits;
         *regs.undefined &= !bits;
         for bit in (0..16).filter(|bit| bits & 1 << bit != 0) {
@@ -808,7 +808,7 @@ impl I2c {
             });
         }
         if regs.eusci() {
-            check_eusci(regs)?;
+            eusci_check(regs)?;
         }
         let given = |signal: &Signal| cx.shared::<S>().inputs().contains(&signal.name);
         if !self.signals.iter().all(|signal| signal.pin.is_some() && given(signal)) {
@@ -1065,12 +1065,12 @@ impl I2c {
         (self.byte, self.count, self.rose) = (0, 0, false);
         (self.own, self.bytes, self.lead, self.count_of_bytes) = (0, 0, None, 0);
         self.slave = Slave::Address(1);
-        self.release_slave();
+        self.slave_release();
         // "UCTXIFG0 is set for each START condition" with UCETXINT, SLAU445I
         // table 24-5, "and the eUSCI_B is configured as slave", section
         // 24.3.11.2.
         if regs.ctlw1(ctlw1::UCETXINT) && !regs.master() {
-            self.set_flags(flags::TX0, time, regs);
+            self.flags_set(flags::TX0, time, regs);
         }
         Ok(())
     }
@@ -1095,10 +1095,10 @@ impl I2c {
             clear(flags::STT, regs);
         }
         if !regs.master() || regs.eusci() {
-            self.set_flags(flags::STP, time, regs);
+            self.flags_set(flags::STP, time, regs);
         }
         (self.slave, self.tenbit) = (Slave::Idle, None);
-        self.release_slave();
+        self.slave_release();
         Ok(())
     }
 
@@ -1172,7 +1172,7 @@ impl I2c {
         self.count_of_bytes = self.count_of_bytes.wrapping_add(1);
         let counting = matches!(regs.astp(), ctlw1::UCASTP_COUNT | ctlw1::UCASTP_STOP);
         if counting && regs.tbcnt != 0 && self.count_of_bytes == regs.tbcnt {
-            self.set_flags(flags::BCNT, time, regs);
+            self.flags_set(flags::BCNT, time, regs);
         }
     }
 
@@ -1189,7 +1189,7 @@ impl I2c {
         let party =
             self.master.is_some() || matches!(self.slave, Slave::Receiving | Slave::Transmitting);
         if data && party && regs.eusci() {
-            self.set_flags(flags::BIT9, time, regs);
+            self.flags_set(flags::BIT9, time, regs);
         }
     }
 
@@ -1221,7 +1221,7 @@ impl I2c {
                        time-out requests it",
             });
         }
-        self.set_flags(flags::CLTO, time, regs);
+        self.flags_set(flags::CLTO, time, regs);
         Ok(())
     }
 
@@ -1236,7 +1236,7 @@ impl I2c {
     // ---- slave ----
 
     /// Let SDA go, and forget the slave's steps.
-    fn release_slave(&mut self) {
+    fn slave_release(&mut self) {
         if self.master.is_none() {
             self.steps.clear();
             self.pull = [false; 2];
@@ -1382,7 +1382,7 @@ impl I2c {
             *regs.undefined |= flags::STP;
         }
         self.own = own;
-        self.set_flags(flags::STT, time, regs);
+        self.flags_set(flags::STT, time, regs);
         let early = regs.ctlw1(ctlw1::UCETXINT);
         // With UCSWACK, UCBxI2COA0's match waits for UCTXACK, and "TXIFG is
         // set if the slave is addressed as a transmitter", SLAU445I section
@@ -1394,7 +1394,7 @@ impl I2c {
             // With UCETXINT, UCTXIFG0 came with the START, and what UCBxTXBUF
             // got since goes out.
             if !early {
-                self.set_flags(flags::tx(own), cx.time(), regs);
+                self.flags_set(flags::tx(own), cx.time(), regs);
                 self.pending = false;
             }
             if software {
@@ -1476,14 +1476,14 @@ impl I2c {
     /// which sets UCBxTXIFG.
     fn load(&mut self, regs: &mut Registers, cx: &BusCx) {
         (self.out, self.pending) = (regs.txbuf, false);
-        self.set_flags(flags::tx(self.own), cx.time(), regs);
+        self.flags_set(flags::tx(self.own), cx.time(), regs);
     }
 
     /// Put a character in UCBxRXBUF, which sets UCBxRXIFG.
     fn deliver(&mut self, byte: u8, regs: &mut Registers, cx: &mut BusCx) {
         *regs.rxbuf = byte;
         self.unread = true;
-        self.set_flags(flags::rx(self.own), cx.time(), regs);
+        self.flags_set(flags::rx(self.own), cx.time(), regs);
     }
 
     // ---- master ----
@@ -1513,7 +1513,7 @@ impl I2c {
                     master.plan = plan(regs);
                     if master.transmitter {
                         self.pending = false;
-                        self.set_flags(flags::TX0, cx.time(), regs);
+                        self.flags_set(flags::TX0, cx.time(), regs);
                     }
                 }
             }
@@ -1724,7 +1724,7 @@ impl I2c {
         let address = master.kind == Kind::Address;
         master.nacked_10_bit = address && master.plan.front() == Some(&Planned::Restart);
         let transmitter = master.transmitter;
-        self.set_flags(flags::NACK, time, regs);
+        self.flags_set(flags::NACK, time, regs);
         *regs.ctl1 &= !ctl1::UCTXSTT;
         self.pending = false;
         match (restart && transmitter, address) {
@@ -1772,7 +1772,7 @@ impl I2c {
         let master = self.master.as_mut().expect("a master was answered");
         let address = master.kind == Kind::Address;
         (master.stall, master.reference) = (Some(Stall::Nacked), time);
-        self.set_flags(flags::NACK, time, regs);
+        self.flags_set(flags::NACK, time, regs);
         self.pending = false;
         *regs.ctl1 &= !ctl1::UCTXSTT;
         if !address {
@@ -1829,7 +1829,7 @@ impl I2c {
             let last = regs.astp() == ctlw1::UCASTP_STOP
                 && self.count_of_bytes.wrapping_add(1) == regs.tbcnt;
             if !last {
-                self.set_flags(flags::TX0, cx.time(), regs);
+                self.flags_set(flags::TX0, cx.time(), regs);
             }
             self.begin(Kind::Transmit, regs.txbuf, time);
         } else {
@@ -1847,7 +1847,7 @@ impl I2c {
     }
 
     /// Go on after the master waited for the CPU, at `cx`'s time.
-    fn resume_master(
+    fn master_resume(
         &mut self,
         regs: &mut Registers,
         cx: &mut BusCx,
@@ -1878,7 +1878,7 @@ impl I2c {
 
     /// A write of UCBxCTL1 that changed `old`'s UCTR, UCTXNACK, UCTXSTP or
     /// UCTXSTT.
-    pub fn write_ctl1(
+    pub fn ctl1_write(
         &mut self,
         old: u8,
         regs: &mut Registers,
@@ -1893,7 +1893,7 @@ impl I2c {
         }
         let set = new & !old;
         if regs.eusci() {
-            self.check_ctl1_eusci(set, regs)?;
+            self.ctl1_eusci_check(set, regs)?;
         }
         if !regs.master() {
             if (old ^ new) & ctl1::UCTR != 0 {
@@ -1935,11 +1935,11 @@ impl I2c {
                 what: "UCTXSTP set while the I2C master makes no transfer",
             });
         }
-        self.resume_master(regs, cx)
+        self.master_resume(regs, cx)
     }
 
     /// Check the bits `set` of a write of eUSCI_B's UCBxCTL1.
-    fn check_ctl1_eusci(&self, set: u8, regs: &Registers) -> Result<(), PeripheralFault> {
+    fn ctl1_eusci_check(&self, set: u8, regs: &Registers) -> Result<(), PeripheralFault> {
         if set & ctl1::UCTXACK != 0 && self.stall != Some(Stall::SoftwareAck) {
             return Err(PeripheralFault::Undefined {
                 what: "UCTXACK set while no address waits for it, which SLAU445I table 24-4 \
@@ -1969,7 +1969,7 @@ impl I2c {
 
     /// A write to UCBxTXBUF, which clears UCBxTXIFG, or moves the character
     /// to the shift register of a slave that waits for it.
-    pub fn write_txbuf(
+    pub fn txbuf_write(
         &mut self,
         regs: &mut Registers,
         cx: &mut BusCx,
@@ -1998,13 +1998,13 @@ impl I2c {
                 self.slave_resume(pull, cx);
                 Ok(())
             }
-            _ => self.resume_master(regs, cx),
+            _ => self.master_resume(regs, cx),
         }
     }
 
     /// A read of UCBxRXBUF, which clears UCBxRXIFG, and lets a character
     /// that waits for it go on. Whether the module has to work again.
-    pub fn read_rxbuf(
+    pub fn rxbuf_read(
         &mut self,
         regs: &mut Registers,
         cx: &mut BusCx,
@@ -2032,7 +2032,7 @@ impl I2c {
             return Ok((value, true));
         }
         let waiting = self.master.as_ref().is_some_and(|m| m.stall == Some(Stall::RxFull));
-        self.resume_master(regs, cx)?;
+        self.master_resume(regs, cx)?;
         Ok((value, waiting))
     }
 }
@@ -2045,7 +2045,7 @@ fn clear(bits: u16, regs: &mut Registers) {
 
 /// Check what eUSCI_B's UCBxCTLW1 and UCBxTBCNT set up, as UCSWRST is
 /// cleared. SLAU445I section 24.4.2.
-fn check_eusci(regs: &Registers) -> Result<(), PeripheralFault> {
+fn eusci_check(regs: &Registers) -> Result<(), PeripheralFault> {
     let others = regs.own[1..].iter().any(|&own| own & UCOAEN != 0);
     let what = match regs.astp() {
         _ if regs.ctlw1(ctlw1::UCETXINT) && others => {

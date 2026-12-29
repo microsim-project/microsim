@@ -11,7 +11,7 @@ use microsim_loader::Segment;
 use microsim_stm32::crystal::LSE_HZ;
 
 use super::*;
-use crate::testing::{Bench, add_crystal};
+use crate::testing::{Bench, crystal_add};
 use crate::{py32f002b, py32f002b_c, py32f030, py32f040};
 
 const BASE: u32 = 0x4002_1000;
@@ -78,8 +78,8 @@ impl Lse {
             b.or(BASE + 0x3C, PWR_AND_RTC).or(PWR_CR1, 1 << 8);
         }
         let input = b.mcu.pad(&device.lse_pins.as_ref().unwrap()[0]).unwrap();
-        let mut u2 = b.mcu.sim.build_component("U2", None).on(b.mcu.rails);
-        let u2 = u2.add_driver(input, Electrical::PLACEHOLDER);
+        let mut u2 = b.mcu.sim.component_build("U2", None).on(b.mcu.rails);
+        let u2 = u2.driver_add(input, Electrical::PLACEHOLDER);
         Lse { b, u2 }
     }
 
@@ -88,7 +88,7 @@ impl Lse {
         let mut s = Lse::new(device);
         let ends = device.lse_pins.clone().unwrap().map(|pad| s.b.mcu.pad(&pad).unwrap());
         let ground = s.b.mcu.rails.gnd;
-        add_crystal(&mut s.b.mcu.sim, ends, ground, LSE_HZ, Some(Time::from_ms(2)));
+        crystal_add(&mut s.b.mcu.sim, ends, ground, LSE_HZ, Some(Time::from_ms(2)));
         s
     }
 
@@ -139,7 +139,7 @@ impl Lse {
 
     /// Start the RTC on the LSE, with a second of 32 cycles.
     #[track_caller]
-    fn start_rtc(&mut self) {
+    fn rtc_start(&mut self) {
         self.b.or(BASE + BDCR, RTCSEL_LSE | RTCEN);
         self.run(200);
         let mut write = |offset, value| self.b.mcu.write(RTC + offset, Size::Word, value).unwrap();
@@ -239,7 +239,7 @@ fn a_failed_lse_leaves_the_chip_on_the_lsi() {
 #[test]
 fn what_the_lse_clocks_as_it_fails_is_refused_where_no_manual_says() {
     let mut s = Lse::with_crystal(py32f030::device()).on(LSECSSON);
-    s.start_rtc();
+    s.rtc_start();
     let fault = s.faults();
     assert!(fault.contains(FAILED) && fault.contains("the RTC"), "{fault}");
     let mut s = Lse::with_crystal(py32f030::device()).on(LSECSSON);
@@ -267,7 +267,7 @@ fn the_rtc_goes_on_with_the_lsi_as_the_lse_fails() {
     for (lsion, missed) in [(0, 4..=6), (LSION, 0..=1)] {
         let mut s = Lse::with_crystal(py32f040::device()).on(LSECSSON);
         s.b.or(BASE + CSR, lsion);
-        s.start_rtc();
+        s.rtc_start();
         s.run(10_000);
         let before = s.counted();
         s.fail();
@@ -289,7 +289,7 @@ fn the_rtc_goes_on_with_the_lsi_as_the_lse_fails() {
 fn an_alarm_of_the_rtc_outlives_the_lse() {
     let mut s = Lse::with_crystal(py32f040::device()).on(LSECSSON);
     s.b.or(BASE + CSR, LSION);
-    s.start_rtc();
+    s.rtc_start();
     let mut write = |offset, value| s.b.mcu.write(RTC + offset, Size::Word, value).unwrap();
     // The alarm after 100 seconds of 32 cycles, as RTC_DIV gets to 0.
     write(0x04, 1 << 4);
@@ -324,8 +324,8 @@ fn a_failed_lse_is_a_break_of_tim1() {
         let moder = s.b.mcu.read(port, Size::Word).unwrap();
         s.b.mcu.write(port, Size::Word, moder & !(1 << (2 * pin))).unwrap();
         let (net, rails) = (s.b.mcu.pad(pad).unwrap(), s.b.mcu.rails);
-        let mut u3 = s.b.mcu.sim.build_component("U3", None).on(rails);
-        let bkin = u3.add_driver(net, Electrical::PLACEHOLDER);
+        let mut u3 = s.b.mcu.sim.component_build("U3", None).on(rails);
+        let bkin = u3.driver_add(net, Electrical::PLACEHOLDER);
         s.b.mcu.sim.drive(bkin, Drive::High);
         s.b.or(BASE + 0x40, 1 << 11);
         s.b.mcu.write(tim1 + 0x44, Size::Word, moe | 1 << 12).unwrap();
@@ -421,7 +421,7 @@ fn a_bypassed_lse_is_ready_after_2048_cycles() {
 #[test]
 fn the_rtc_counts_a_bypassed_lse() {
     let mut s = Lse::with_clock(py32f030::device(), 100_000).on_bypassed();
-    s.start_rtc();
+    s.rtc_start();
     let before = s.counted();
     s.run(10_000);
     assert_eq!(s.counted() - before, 1000);

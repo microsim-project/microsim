@@ -56,14 +56,14 @@ fn write(at: Time, byte: u8) -> Vec<Event> {
 /// A net for each pin.
 fn nets(sim: &mut Sim) -> Pins {
     Pins {
-        data: std::array::from_fn(|bit| sim.add_net(format!("D{bit}"))),
-        rd: sim.add_net("RD#"),
-        wr: sim.add_net("WR"),
-        txe: sim.add_net("TXE#"),
-        rxf: sim.add_net("RXF#"),
-        pwe: sim.add_net("PWE#"),
-        rst: sim.add_net("RST#"),
-        regulated: sim.add_net("3V3"),
+        data: std::array::from_fn(|bit| sim.net_add(format!("D{bit}"))),
+        rd: sim.net_add("RD#"),
+        wr: sim.net_add("WR"),
+        txe: sim.net_add("TXE#"),
+        rxf: sim.net_add("RXF#"),
+        pwe: sim.net_add("PWE#"),
+        rst: sim.net_add("RST#"),
+        regulated: sim.net_add("3V3"),
     }
 }
 
@@ -85,15 +85,15 @@ impl Bench {
     /// start. Then `events`.
     fn with_wr(wr: Drive, events: Vec<Event>) -> Bench {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let pins = nets(&mut sim);
-        let u1 = sim.add_component("U1", Some("UM245R"));
-        sim.set_rails(u1, rails);
+        let u1 = sim.component_add("U1", Some("UM245R"));
+        sim.rails_set(u1, rails);
         let usb = add(&mut sim.build(u1), pins, Timing::UM245R);
-        let bench = sim.add_component("bench", None);
-        sim.set_rails(bench, rails);
+        let bench = sim.component_add("bench", None);
+        sim.rails_set(bench, rails);
         let mut driver = |net, drive| {
-            let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+            let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
             sim.drive(driver, drive);
             driver
         };
@@ -384,10 +384,10 @@ fn an_unclear_wr_that_could_write_is_a_finding() {
 #[test]
 fn the_inputs_are_pulled_up() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let pins = nets(&mut sim);
-    let u1 = sim.add_component("U1", Some("UM245R"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("UM245R"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), pins, Timing::UM245R);
     assert_eq!(sim.run_until(ns(1000)), OK);
     for net in pins.data.into_iter().chain([pins.rd, pins.wr]) {
@@ -438,10 +438,10 @@ fn pwe_is_low_while_the_module_is_configured() {
 fn a_low_on_rst_stops_the_run_and_a_high_does_not() {
     let run = |drive| {
         let mut bench = Bench::new(vec![]);
-        let other = bench.sim.add_component("SW1", None);
-        let rails = bench.sim.add_supply("+5V", "0V", 5.0);
+        let other = bench.sim.component_add("SW1", None);
+        let rails = bench.sim.supply_add("+5V", "0V", 5.0);
         let mut other = bench.sim.build(other).on(rails);
-        let driver = other.add_driver(bench.pins.rst, Electrical::PLACEHOLDER);
+        let driver = other.driver_add(bench.pins.rst, Electrical::PLACEHOLDER);
         bench.sim.drive(driver, drive);
         bench.sim.run_until(ns(100))
     };
@@ -472,13 +472,13 @@ enum Vio {
 impl Powered {
     fn new(vio: Vio) -> Powered {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
-        let vcc = sim.add_source(rails.vcc, rails.gnd, 5.0);
-        let io = sim.add_net("VIO");
+        let rails = sim.rails_add("VCC", "GND");
+        let vcc = sim.source_add(rails.vcc, rails.gnd, 5.0);
+        let io = sim.net_add("VIO");
         let mut wiring = Wiring { rails: Some(rails), ..Wiring::default() };
         wiring.supplies.insert("4".into(), io);
         match vio {
-            Vio::Volts(volts) => _ = sim.add_source(io, rails.gnd, volts),
+            Vio::Volts(volts) => _ = sim.source_add(io, rails.gnd, volts),
             Vio::Regulator => _ = wiring.pads.insert("3V3".into(), io),
         }
         let column = UM245R.column("U1", &wiring, &sim).unwrap();
@@ -535,7 +535,7 @@ fn a_module_without_power_releases_its_pins_and_leaves_bytes_with_the_host() {
         let mut module = Powered::new(vio);
         module.sim.allow(FindingKind::Unpowered);
         assert_eq!(module.sim.run_until(ns(100)), OK);
-        module.sim.set_source(module.vcc, 0.0);
+        module.sim.source_set(module.vcc, 0.0);
         let usb = module.part.handle::<Usb>().unwrap().clone();
         usb.send(&mut module.sim, &[1]);
         assert_eq!(module.sim.run_until(ns(200)), OK);
@@ -543,7 +543,7 @@ fn a_module_without_power_releases_its_pins_and_leaves_bytes_with_the_host() {
         for pin in ["RXF", "TXE", "PWE", "DB0", "WR"] {
             assert_eq!(level(&module, pin), Level::Floating, "{pin}");
         }
-        module.sim.set_source(module.vcc, 5.0);
+        module.sim.source_set(module.vcc, 5.0);
         assert_eq!(module.sim.run_until(ns(300)), OK);
         assert_eq!(level(&module, "RXF"), Level::Low);
     }

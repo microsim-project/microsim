@@ -39,7 +39,7 @@ fn chip_of(version: &str, base: u32) -> Chip {
 
 pub(super) fn clocked(config: Config, base: u32) -> Chip {
     let mut b = Chip::with(config, base);
-    b.mcu.set_volts(3.3);
+    b.mcu.volts_set(3.3);
     b.or(0x4002_1034, 0b10_0111) // RCC_IOPENR
         .or(0x4002_1038, 1) // RCC_AHBENR: DMA
         .or(0x4002_103C, 1 << 28 | 0b11 << 4 | 0b11) // RCC_APBENR1: PWR, TIM2, 3, 6 and 7
@@ -61,9 +61,9 @@ pub(super) fn alternate(b: &mut Chip, pin: &str, af: u32) {
 /// A driver outside the chip on `pin`, which holds it low.
 pub(super) fn drive(b: &mut Chip, pin: &str) -> DriverId {
     let net = b.mcu.pad(pin).unwrap();
-    let outside = b.mcu.sim.add_component("outside", None);
-    b.mcu.sim.set_rails(outside, b.mcu.rails);
-    let driver = b.mcu.nets_mut().add_driver(net, outside, Electrical::PLACEHOLDER);
+    let outside = b.mcu.sim.component_add("outside", None);
+    b.mcu.sim.rails_set(outside, b.mcu.rails);
+    let driver = b.mcu.nets_mut().driver_add(net, outside, Electrical::PLACEHOLDER);
     b.mcu.drive(driver, Drive::Low);
     driver
 }
@@ -274,7 +274,7 @@ fn the_voltage_detector_breaks_the_four_timers_with_pvd_lock() {
             b.mcu.write(0x4001_0004, Size::Word, u32::from(locked) << 2).unwrap(); // SYSCFG_CFGR2
             b.at(1000).set(reg::BDTR, MOE | bke | BKP).at(1100);
             assert_eq!((b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF), (MOE, 0), "{base:#x}");
-            b.mcu.set_volts(2.5);
+            b.mcu.volts_set(2.5);
             b.at(2000);
             let expected = if broken { (0, BIF) } else { (MOE, 0) };
             let found = (b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF);
@@ -444,7 +444,7 @@ fn tim14_captures_the_clocks_of_rcc() {
     let mut b = chip(TIM14_BASE);
     for (pads, hz) in [(HSE_PADS, 24_000_000), (["PC14", "PC15"], 32_768)] {
         let ends = pads.map(|pad| b.mcu.pad(pad).unwrap());
-        add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(Time::from_us(100)));
+        crystal_add(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(Time::from_us(100)));
     }
     // PWR_CR1's DBP and RCC_CR's HSEON.
     b.or(0x4000_7000, 1 << 8);
@@ -542,7 +542,7 @@ fn with_comparators(mut b: Chip) -> Chip {
     let gnd = b.mcu.rails.gnd;
     for (pin, volts) in [("PC0", 1.0), ("PC4", 2.0), ("PB12", 1.0), ("PC1", 2.0)] {
         let net = b.mcu.pad(pin).unwrap();
-        b.mcu.sim.add_source(net, gnd, volts);
+        b.mcu.sim.source_add(net, gnd, volts);
     }
     b.or(0x4002_1040, 0b11 << 20); // RCC_APBENR2: COMP1 and COMP2
     b.or(0x4001_0200, 8 << 2 | 1).or(0x4001_0210, 9 << 6 | 1 << 2 | 1);
@@ -554,7 +554,7 @@ fn with_comparators(mut b: Chip) -> Chip {
 fn compare(b: &mut Chip, comparator: usize, volts: f64) {
     let (net, gnd) = (b.mcu.pad(["PC0", "PB12"][comparator - 1]).unwrap(), b.mcu.rails.gnd);
     let source = b.mcu.nets().source_between(net, gnd).unwrap();
-    b.mcu.sim.set_source(source, volts);
+    b.mcu.sim.source_set(source, volts);
 }
 
 /// RM section 10.1.2, COMPx_BRK_TIMy: "COMP1 output is used as TIM1 break

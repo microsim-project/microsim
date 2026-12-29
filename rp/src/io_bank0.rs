@@ -465,7 +465,7 @@ impl Block for IoBank0 {
         let pad = pad(offset)?;
         let io = value & IO_BITS;
         let shared = cx.shared::<Shared>();
-        shared.bank0[pad].check_io(io)?;
+        shared.bank0[pad].io_check(io)?;
         if let Some(index) = (Pad { io, ..shared.bank0[pad] }).clock_output() {
             shared.clocks.output(index, cx.time(), 0).map_err(Refused::Unmodelled)?;
         }
@@ -895,10 +895,10 @@ mod interrupt_tests {
     /// drives it high, and the user bank's pads out of reset.
     fn chip() -> (Standalone, DriverId) {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
-        let wire = sim.add_net("HOST");
+        let rails = sim.supply_add("VCC", "GND", 3.3);
+        let wire = sim.net_add("HOST");
         let host =
-            sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
+            sim.component_build("bench", None).on(rails).driver_add(wire, Electrical::PLACEHOLDER);
         sim.drive(host, Drive::High);
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
@@ -916,7 +916,7 @@ mod interrupt_tests {
     /// Have the host drive the pin, and let it take effect.
     fn drive(chip: &mut Standalone, host: DriverId, drive: Drive) {
         let now = chip.now();
-        chip.schedule_drive(host, drive, now + Time::from_us(1));
+        chip.driver_schedule(host, drive, now + Time::from_us(1));
         chip.advance_to(now + Time::from_us(2)).unwrap();
     }
 

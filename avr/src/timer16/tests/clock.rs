@@ -97,8 +97,8 @@ fn chip(setup: Setup) -> (Standalone, DriverId) {
         a.nop().rjmp(top);
     });
     let net = mcu.pad("PD5").unwrap();
-    let mut part = mcu.sim.build_component("X1", None).on(mcu.rails);
-    let driver = part.add_driver(net, Electrical::PLACEHOLDER);
+    let mut part = mcu.sim.component_build("X1", None).on(mcu.rails);
+    let driver = part.driver_add(net, Electrical::PLACEHOLDER);
     (mcu, driver)
 }
 
@@ -111,7 +111,7 @@ fn observe(setup: Setup, drives: &[(Time, Drive)], end: Time) -> Vec<String> {
         mcu.sim.allow(kind);
     }
     for &(time, drive) in drives {
-        mcu.schedule_drive(driver, drive, time);
+        mcu.driver_schedule(driver, drive, time);
     }
     let mut seen = Vec::new();
     for part in 1..=7 {
@@ -350,10 +350,10 @@ fn an_edge_on_t1_counts_whatever_icp1_does_in_the_same_cycle() {
         let (mut mcu, t1) = chip(Setup { timsk: ICF, ..CTC });
         mcu.sim.allow(FindingKind::FloatingInput);
         let net = mcu.pad("PB0").unwrap();
-        let mut part = mcu.sim.build_component("X2", None).on(mcu.rails);
-        let button = part.add_driver(net, Electrical::PLACEHOLDER);
-        mcu.schedule_drive(button, Drive::Low, Time::ZERO);
-        mcu.schedule_drive(t1, Drive::Low, Time::ZERO);
+        let mut part = mcu.sim.component_build("X2", None).on(mcu.rails);
+        let button = part.driver_add(net, Electrical::PLACEHOLDER);
+        mcu.driver_schedule(button, Drive::Low, Time::ZERO);
+        mcu.driver_schedule(t1, Drive::Low, Time::ZERO);
         mcu.start().unwrap();
         for edge in 0..40 {
             let drive = if edge % 2 == 0 { Drive::High } else { Drive::Low };
@@ -362,9 +362,9 @@ fn an_edge_on_t1_counts_whatever_icp1_does_in_the_same_cycle() {
                 |tenths: u64| mcu.time_of_cycle(200 + 50 * edge) + Time::from_ps(6_250 * tenths);
             let (first, second) = (at(2), at(4));
             if icp {
-                mcu.schedule_drive(button, drive, first);
+                mcu.driver_schedule(button, drive, first);
             }
-            mcu.schedule_drive(t1, drive, second);
+            mcu.driver_schedule(t1, drive, second);
         }
         assert_eq!(mcu.advance_to(mcu.time_of_cycle(2400)), Ok(Stop::Deadline));
         let count = mcu.read(u32::from(TCNT1L), Size::Byte).unwrap();

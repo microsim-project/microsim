@@ -6,7 +6,7 @@ use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Sim, Stop, Time};
 
 use super::{Pins, Selector, Timing, add};
-use crate::testing::{check_function_table, contenders, output_delay, settled};
+use crate::testing::{contenders, function_table_check, output_delay, settled};
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -18,9 +18,9 @@ const fn ns(ns: u64) -> Time {
 fn chip(timing: Timing, selector: usize) -> impl Fn(&mut Builder, [NetId; 4], [NetId; 1]) {
     move |sim, [g, select, a, b], [y]| {
         let mut selectors = [1, 2, 3, 4].map(|number| Selector {
-            a: sim.add_net(format!("{number}A")),
-            b: sim.add_net(format!("{number}B")),
-            y: sim.add_net(format!("{number}Y")),
+            a: sim.net_add(format!("{number}A")),
+            b: sim.net_add(format!("{number}B")),
+            y: sim.net_add(format!("{number}Y")),
         });
         selectors[selector] = Selector { a, b, y };
         add(sim, Pins { select, g, selectors }, timing);
@@ -43,7 +43,7 @@ fn each_selector_follows_the_function_table() {
         "L H X H  H",
     ];
     for selector in 0..4 {
-        check_function_table(chip(Timing::TYPICAL_5V, selector), &rows);
+        function_table_check(chip(Timing::TYPICAL_5V, selector), &rows);
     }
 }
 
@@ -123,23 +123,23 @@ fn y_follows_simultaneous_changes_after_the_longer_delay() {
 #[test]
 fn the_unselected_data_input_does_not_hasten_y() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let [g, select, a, b, y] = ["G", "A/B", "A", "B", "Y"].map(|name| sim.add_net(name));
+    let rails = sim.rails_add("VCC", "GND");
+    let [g, select, a, b, y] = ["G", "A/B", "A", "B", "Y"].map(|name| sim.net_add(name));
     let selectors = std::array::from_fn(|index| match index {
         0 => Selector { a, b, y },
         _ => Selector {
-            a: sim.add_net(format!("A{index}")),
-            b: sim.add_net(format!("B{index}")),
-            y: sim.add_net(format!("Y{index}")),
+            a: sim.net_add(format!("A{index}")),
+            b: sim.net_add(format!("B{index}")),
+            y: sim.net_add(format!("Y{index}")),
         },
     });
-    let u1 = sim.add_component("U1", Some("74LS157"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("74LS157"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), Pins { select, g, selectors }, Timing::TYPICAL_5V);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let [g, select, a, b] =
-        [g, select, a, b].map(|net| sim.build(bench).add_driver(net, Electrical::PLACEHOLDER));
+        [g, select, a, b].map(|net| sim.build(bench).driver_add(net, Electrical::PLACEHOLDER));
     for (driver, level) in [(g, L), (select, L), (a, L), (b, H)] {
         sim.drive(driver, level);
     }
@@ -172,8 +172,8 @@ fn another_driver_on_an_output_is_a_contention() {
 #[test]
 fn the_outputs_settle_at_power_on() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let nets: [NetId; 14] = std::array::from_fn(|index| sim.add_net(format!("N{index}")));
+    let rails = sim.rails_add("VCC", "GND");
+    let nets: [NetId; 14] = std::array::from_fn(|index| sim.net_add(format!("N{index}")));
     let [g, select, a1, b1, y1, a2, b2, y2, rest @ ..] = nets;
     let [a3, b3, y3, a4, b4, y4] = rest;
     let selectors = [
@@ -182,17 +182,17 @@ fn the_outputs_settle_at_power_on() {
         Selector { a: a3, b: b3, y: y3 },
         Selector { a: a4, b: b4, y: y4 },
     ];
-    let u1 = sim.add_component("U1", Some("74LS157"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("74LS157"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), Pins { select, g, selectors }, Timing::TYPICAL_5V);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     for (net, level) in [(g, L), (select, L), (a1, H), (a2, L), (a3, H), (a4, L)] {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, level);
     }
     for net in [b1, b2, b3, b4] {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, L);
     }
     assert_eq!(sim.run_until(ns(100)), Ok(Stop::Deadline));
@@ -210,14 +210,14 @@ fn the_outputs_settle_at_power_on() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{SN74LS157, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = SN74LS157.wiring(package_nets(&SN74LS157));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!([pins.select, pins.g].map(pin_number), [1, 15]);
     let selectors = pins.selectors.map(|s| [s.a, s.b, s.y].map(pin_number));
     assert_eq!(selectors, [[2, 3, 4], [5, 6, 7], [11, 10, 9], [14, 13, 12]]);
-    check_pinout(
+    pinout_check(
         &SN74LS157,
         [pins.select, pins.g]
             .into_iter()
@@ -234,7 +234,7 @@ fn each_delay_has_a_parameter() {
     use super::{TABLE, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
     assert_eq!(of(TABLE, Param::Typical), Timing::TYPICAL_5V);

@@ -193,7 +193,7 @@ const PLL: u32 = 2;
 const LSI: u32 = 3;
 const LSE: u32 = 4;
 
-/// What reports an access that [`Rcc::write_resets`] rules out.
+/// What reports an access that [`Rcc::resets_write`] rules out.
 const RESET_ACCESS: &str =
     "a peripheral accessed too soon after its reset for the APB prescaler (RCC_CFGR PPRE)";
 
@@ -848,27 +848,27 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 }
 
 /// Add the PY32F003's RCC.
-pub fn add_f003(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f003_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(F003, description, chip, cx);
 }
 
 /// Add the PY32F002A's RCC.
-pub fn add_f002a(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f002a_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(F002A, description, chip, cx);
 }
 
 /// Add the PY32F040's RCC.
-pub fn add_f040(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(F040, description, chip, cx);
 }
 
 /// Add the PY32F002B's RCC.
-pub fn add_f002b(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f002b_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(F002B, description, chip, cx);
 }
 
 /// Add the PY32F002B-C's RCC.
-pub fn add_f002b_c(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f002b_c_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(F002B_C, description, chip, cx);
 }
 
@@ -957,7 +957,7 @@ impl Rcc {
             ADC_DIVIDER.map(|signal| {
                 let net = cx.signal(signal);
                 // Nothing outside the chip loads the net.
-                cx.sim.add_driver(net, Electrical::PLACEHOLDER)
+                cx.sim.driver_add(net, Electrical::PLACEHOLDER)
             })
         });
         let (pll_min, resets) = (pll_min(&traits, chip), peripheral_resets(&traits, chip));
@@ -1129,7 +1129,7 @@ impl Rcc {
     /// has a range for each factor. PY32F040 Reference Manual V0.2 section
     /// 8.1.5 gives that chip 12 to 24 MHz.
     // TODO: try 12 MHz on hardware.
-    fn check_pll_input(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn pll_input_check(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let input = self.pll_input(self.tree.icscr)?.nominal_hz;
         let least = self.pll_min[usize::from(self.pll_factor() == 3)];
         if !(least..=24_000_000).contains(&input) {
@@ -1266,9 +1266,9 @@ impl Rcc {
         let shared = cx.shared_mut::<Shared>();
         let changed = rate != shared.clocks.rate();
         let old_divider = shared.clocks.apb_divider();
-        shared.clocks.set_apb_divider(ppre(tree.cfgr))?;
-        if changed && let Err(fault) = shared.clocks.set_hclk(rate) {
-            shared.clocks.set_apb_divider(old_divider).expect("it was allowed a moment ago");
+        shared.clocks.apb_divider_set(ppre(tree.cfgr))?;
+        if changed && let Err(fault) = shared.clocks.hclk_set(rate) {
+            shared.clocks.apb_divider_set(old_divider).expect("it was allowed a moment ago");
             return Err(fault);
         }
         if ppre(tree.cfgr) != old_divider {
@@ -1280,9 +1280,9 @@ impl Rcc {
         }
         match phase {
             Some(phase) if changed || tree.sws != self.tree.sws => {
-                cx.switch_clock(cx.cycle + 1, rate, phase);
+                cx.clock_switch(cx.cycle + 1, rate, phase);
             }
-            None if changed => cx.set_frequency(cx.cycle, rate),
+            None if changed => cx.frequency_set(cx.cycle, rate),
             _ => {}
         }
         cx.shared_mut::<Shared>().hsi = self.running_hsi(tree);
@@ -1299,7 +1299,7 @@ impl Rcc {
 
     /// Switch the system clock to the one SW asks for, if it is ready, or
     /// have the chip poll RCC when it will be.
-    fn follow_sw(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn sw_follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.sw == self.tree.sws {
             return Ok(());
         }
@@ -1324,7 +1324,7 @@ impl Rcc {
 
     /// Set the flags of the clocks that have become ready since their enable
     /// was set, and have the chip poll RCC when the next will (section 8.6.7).
-    fn update_flags(&mut self, cx: &mut BusCx) {
+    fn flags_update(&mut self, cx: &mut BusCx) {
         let now = cx.clock.time_of_edge(cx.cycle);
         let mut next: Option<Time> = None;
         for bit in 0..6 {
@@ -1372,9 +1372,9 @@ impl Rcc {
         if let Some(hse) = &mut self.hse {
             hse.request(Requester::Rcc, false, cx.clock.time_of_edge(cx.cycle));
         }
-        self.give_hse_pins(false, cx);
+        self.hse_pins_give(false, cx);
         (self.hsi_ready_at, self.pll_since) = (None, None);
-        self.update_flags(cx);
+        self.flags_update(cx);
         if self.flag_wait.is_some() {
             return refused(
                 "Stop mode before a clock is ready whose ready interrupt is enabled (RCC_CIER)",
@@ -1390,7 +1390,7 @@ impl Rcc {
     }
 
     /// Take a new RCC_CR, section 8.6.1.
-    fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(CR_BITS | ADC_DIV) != 0 {
             return refused(RESERVED);
         }
@@ -1428,11 +1428,11 @@ impl Rcc {
             return refused("clearing HSEON while the HSE clocks the RTC");
         }
         if starts & HSEON != 0 {
-            let (hse, bypass) = self.find_hse(cr & HSEBYP != 0, cx)?;
+            let (hse, bypass) = self.hse_find(cr & HSEBYP != 0, cx)?;
             (self.hse, self.bypass) = (Some(hse), bypass);
         }
         if starts & PLLON != 0 {
-            self.check_pll_input(cx)?;
+            self.pll_input_check(cx)?;
         }
         // AN1034E V1.7 section 11: "Division through RCC_CR->HSIDIV is not
         // supported."
@@ -1445,8 +1445,8 @@ impl Rcc {
             && let Some(hse) = &mut self.hse
         {
             hse.request(Requester::Rcc, cr & HSEON != 0, now);
-            self.give_hse_pins(cr & HSEON != 0, cx);
-            self.watch_hse(cx);
+            self.hse_pins_give(cr & HSEON != 0, cx);
+            self.hse_watch(cx);
         }
         if starts & HSION != 0 {
             self.hsi_ready_at = Some(now + self.hsi.start_up);
@@ -1458,25 +1458,25 @@ impl Rcc {
         } else if stops & PLLON != 0 {
             self.pll_since = None;
         }
-        self.follow_sw(cx)
+        self.sw_follow(cx)
     }
 
     /// Give the HSE its pins, or only the one it has while it is bypassed, or
     /// give them back to the ports.
-    fn give_hse_pins(&self, to_oscillator: bool, cx: &mut BusCx) {
+    fn hse_pins_give(&self, to_oscillator: bool, cx: &mut BusCx) {
         let shared = cx.shared_mut::<Shared>();
         match self.bypass {
-            Some(_) => shared.give_hse_input(to_oscillator),
-            None => shared.give_hse_pins(to_oscillator),
+            Some(_) => shared.hse_input_give(to_oscillator),
+            None => shared.hse_pins_give(to_oscillator),
         }
     }
 
     /// The same for the LSE.
-    fn give_lse_pins(&self, to_oscillator: bool, cx: &mut BusCx) {
+    fn lse_pins_give(&self, to_oscillator: bool, cx: &mut BusCx) {
         let shared = cx.shared_mut::<Shared>();
         match self.lse_bypass {
-            Some(_) => shared.give_lse_input(to_oscillator),
-            None => shared.give_lse_pins(to_oscillator),
+            Some(_) => shared.lse_input_give(to_oscillator),
+            None => shared.lse_pins_give(to_oscillator),
         }
     }
 
@@ -1488,7 +1488,7 @@ impl Rcc {
     // The model refuses 00 and takes any clock with the others.
     // TODO: measure on hardware what HSE_STARTUP makes of a crystal's start-up
     // time. The datasheet gives it with 00 alone, so the model refuses others.
-    fn find_hse(
+    fn hse_find(
         &self,
         bypassed: bool,
         cx: &mut BusCx,
@@ -1559,7 +1559,7 @@ impl Rcc {
     // TODO: measure on hardware when LSERDY rises with LSEBYP set on the chips
     // before the PY32F040 without LSE_STARTUP, whose manuals do not say. The
     // model takes the first rising edge.
-    fn find_lse(
+    fn lse_find(
         &self,
         bypassed: bool,
         cx: &mut BusCx,
@@ -1576,7 +1576,7 @@ impl Rcc {
             let pulses = if self.traits.ecscr.0 & LSE_STARTUP != 0 { 2048 } else { 1 };
             let now = cx.clock.time_of_edge(cx.cycle);
             let clock = (&LSE_BYPASS_HZ, pulses);
-            let (clock, lse, finding) = bypass::find_lse(pin, &shared.inputs, cx.nets, clock, now)?;
+            let (clock, lse, finding) = bypass::lse_find(pin, &shared.inputs, cx.nets, clock, now)?;
             finding.into_iter().for_each(|finding| cx.report(finding));
             return Ok((lse, Some(clock)));
         }
@@ -1594,7 +1594,7 @@ impl Rcc {
     }
 
     /// Take a new RCC_ICSCR, section 8.6.2.
-    fn write_icscr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn icscr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(HSI_TRIM | HSI_FS | LSI_TRIM | LSI_STARTUP) != 0 {
             return refused(RESERVED);
         }
@@ -1611,7 +1611,7 @@ impl Rcc {
     }
 
     /// Take a new RCC_CFGR, section 8.6.3.
-    fn write_cfgr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cfgr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(SW | SWS | HPRE | PPRE | MCO) != 0 {
             return refused(RESERVED);
         }
@@ -1629,7 +1629,7 @@ impl Rcc {
         let old = (self.sw, self.tree);
         self.switch(Tree { cfgr: value & (HPRE | PPRE | MCO), ..self.tree }, cx)?;
         self.sw = sw;
-        let result = self.follow_sw(cx);
+        let result = self.sw_follow(cx);
         if result.is_err() {
             self.sw = old.0;
             self.switch(old.1, cx).expect("it was allowed before");
@@ -1638,7 +1638,7 @@ impl Rcc {
     }
 
     /// Take a new RCC_ECSCR, section 8.6.5.
-    fn write_ecscr(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn ecscr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & !self.traits.ecscr.0 != 0 {
             return refused(RESERVED);
         }
@@ -1660,7 +1660,7 @@ impl Rcc {
 
     /// Take a new RCC_BDCR, section 8.6.18, which ignores writes unless
     /// PWR_CR1's DBP is set, if there is one.
-    fn write_bdcr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn bdcr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.traits.bdcr_needs_dbp && !cx.shared::<Shared>().dbp {
             return Ok(());
         }
@@ -1690,7 +1690,7 @@ impl Rcc {
         let value = if value & BDRST != 0 { value & !(RTCSEL | RTCEN) } else { value };
         let changed = value ^ self.bdcr;
         if value & BDRST == 0 {
-            self.check_rtc_clock(value, cx)?;
+            self.rtc_clock_check(value, cx)?;
         }
         if changed & LSEON != 0 {
             if self.tree.sws == LSE {
@@ -1711,7 +1711,7 @@ impl Rcc {
                 );
             }
             if value & LSEON != 0 {
-                let (lse, bypass) = self.find_lse(value & LSEBYP != 0, cx)?;
+                let (lse, bypass) = self.lse_find(value & LSEBYP != 0, cx)?;
                 (self.lse, self.lse_bypass) = (Some(lse), bypass);
             }
             if let Some(lse) = &mut self.lse {
@@ -1722,7 +1722,7 @@ impl Rcc {
             let shared = cx.shared_mut::<Shared>();
             shared.lse.clone_from(&self.lse);
             shared.lse_without_hse = self.lse_without_hse;
-            self.give_lse_pins(value & LSEON != 0, cx);
+            self.lse_pins_give(value & LSEON != 0, cx);
         }
         let now = cx.clock.time_of_edge(cx.cycle);
         if changed & value & BDRST != 0 {
@@ -1736,8 +1736,8 @@ impl Rcc {
         let shared = cx.shared_mut::<Shared>();
         shared.lsc_is_lse = value & LSCOSEL != 0;
         shared.lsc_is_on = value & LSCOEN != 0;
-        self.publish_rtc(cx);
-        self.follow_sw(cx)
+        self.rtc_publish(cx);
+        self.sw_follow(cx)
     }
 
     /// The clock that RTCSEL and RTCEN in `bdcr` give the RTC, if any.
@@ -1756,7 +1756,7 @@ impl Rcc {
 
     /// Refuse an RTC clock in RCC_BDCR `value` that the manual rules out, or
     /// that would stop or start the RTC in a way the model cannot follow.
-    fn check_rtc_clock(&self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn rtc_clock_check(&self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let selected = self.bdcr & RTCSEL;
         if selected != 0 && value & RTCSEL != selected {
             // Section 8.6.18: "Once the RTC clock source is selected, it
@@ -1791,7 +1791,7 @@ impl Rcc {
     }
 
     /// Tell the RTC its clock, and ask for the LSI while it is that.
-    fn publish_rtc(&mut self, cx: &mut BusCx) {
+    fn rtc_publish(&mut self, cx: &mut BusCx) {
         let domain = self.rtc_domain();
         let now = cx.clock.time_of_edge(cx.cycle);
         let shared = cx.shared_mut::<Shared>();
@@ -1803,7 +1803,7 @@ impl Rcc {
     }
 
     /// Write the bits `mask` covers of RCC_CSR, section 8.6.19.
-    fn write_csr(&mut self, mask: u32, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn csr_write(&mut self, mask: u32, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(RESET_FLAGS | RMVF | NRST_FLTDIS | LSIRDY | LSION) != 0 {
             return refused(RESERVED);
         }
@@ -1838,7 +1838,7 @@ impl Rcc {
                 self.csr &= !RESET_FLAGS;
             }
         }
-        self.follow_sw(cx)
+        self.sw_follow(cx)
     }
 
     /// Take a new value of the enable register at `offset`.
@@ -1870,7 +1870,7 @@ impl Rcc {
     /// AN1065 V1.6 section 7 and AN1034E V1.7 section 11: with an APB prescaler
     /// of n above 1, firmware has to add n + 2 NOPs after a peripheral's reset
     /// before it accesses its registers.
-    fn write_resets(
+    fn resets_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -1883,14 +1883,14 @@ impl Rcc {
             // A load right after the write is one cycle after it.
             let cycle = cx.cycle + 1 + divider + 2;
             for base in self.resets.behind(offset, old & !value) {
-                cx.settle_peripheral(base, cycle, RESET_ACCESS);
+                cx.peripheral_settle(base, cycle, RESET_ACCESS);
             }
         }
         Ok(())
     }
 
     /// Select the clocks of peripherals: section 8.6.17.
-    fn write_ccipr(&mut self, new: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn ccipr_write(&mut self, new: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let (shift, compsels) = (self.traits.compsel_shift, self.compsels);
         // Puya's HAL reads the bits and writes them back with a copy
         // where the PY32F030 has them, which the manual reserves.
@@ -1925,7 +1925,7 @@ impl Rcc {
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         mask: u32,
@@ -1937,9 +1937,9 @@ impl Rcc {
         let new = old & !mask | value;
         self.traits.check(offset, old, new)?;
         match offset {
-            CR => self.write_cr(new, cx),
-            ICSCR => self.write_icscr(new, cx),
-            CFGR => self.write_cfgr(new, cx),
+            CR => self.cr_write(new, cx),
+            ICSCR => self.icscr_write(new, cx),
+            CFGR => self.cfgr_write(new, cx),
             PLLCFGR if !self.traits.f040 && new & !PLLSRC != 0 => refused(RESERVED),
             PLLCFGR
                 if self.traits.f040
@@ -1958,10 +1958,10 @@ impl Rcc {
                 self.pllcfgr = new;
                 Ok(())
             }
-            ECSCR => self.write_ecscr(new),
+            ECSCR => self.ecscr_write(new),
             CIER if new & !READY_FLAGS != 0 => refused(RESERVED),
             CIER => {
-                self.update_flags(cx);
+                self.flags_update(cx);
                 let now = cx.clock.time_of_edge(cx.cycle);
                 for bit in (0..6).filter(|bit| (new & !self.cier) >> bit & 1 != 0) {
                     self.enabled_at[bit] = now;
@@ -1973,14 +1973,14 @@ impl Rcc {
             CIFR => Ok(()),
             CICR if value & !(READY_FLAGS | CSSC | LSECSSC) != 0 => refused(RESERVED),
             CICR => {
-                self.update_flags(cx);
+                self.flags_update(cx);
                 self.cifr &= !value;
                 Ok(())
             }
-            CCIPR => self.write_ccipr(new, cx),
-            BDCR => self.write_bdcr(new, cx),
-            CSR => self.write_csr(mask, value, cx),
-            IOPRSTR..=APBRSTR2 => self.write_resets(offset, new, cx),
+            CCIPR => self.ccipr_write(new, cx),
+            BDCR => self.bdcr_write(new, cx),
+            CSR => self.csr_write(mask, value, cx),
+            IOPRSTR..=APBRSTR2 => self.resets_write(offset, new, cx),
             _ => self.write_enable(offset, new, cx),
         }
     }
@@ -1990,7 +1990,7 @@ impl Rcc {
 impl MemoryMapped for Rcc {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let offset = addr - self.base;
-        self.update_flags(cx);
+        self.flags_update(cx);
         let (mask, shift) = lanes(offset, size);
         Ok((self.register(offset & !3, cx)? & mask) >> shift)
     }
@@ -2004,10 +2004,10 @@ impl MemoryMapped for Rcc {
     ) -> Result<(), PeripheralFault> {
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
-        self.write_register(offset & !3, mask, value << shift & mask, cx)?;
+        self.register_write(offset & !3, mask, value << shift & mask, cx)?;
         // The write may have started a clock whose flag RCC waits for, or
         // stopped the one that is put out.
-        self.update_flags(cx);
+        self.flags_update(cx);
         self.output(self.tree.cfgr, cx.shared::<Shared>()).map(|_| ())
     }
 }
@@ -2015,17 +2015,17 @@ impl MemoryMapped for Rcc {
 /// The system clock switches when the clock SW asks for becomes ready.
 impl Peripheral for Rcc {
     fn poll(&mut self, cx: &mut BusCx) {
-        let followed = self.check_hse(cx).and_then(|()| self.check_lse(cx));
-        let followed = followed.and_then(|()| self.follow_sw(cx));
-        let followed = followed.and_then(|()| self.follow_calibration(cx));
-        if let Err(fault) = followed.and_then(|()| self.follow_output(cx)) {
+        let followed = self.hse_check(cx).and_then(|()| self.lse_check(cx));
+        let followed = followed.and_then(|()| self.sw_follow(cx));
+        let followed = followed.and_then(|()| self.calibration_follow(cx));
+        if let Err(fault) = followed.and_then(|()| self.output_follow(cx)) {
             cx.fault(fault);
         }
-        self.follow_timer_clocks(cx);
-        self.watch_hse(cx);
-        self.watch_lse(cx);
-        self.update_flags(cx);
-        self.signal_failure(cx);
+        self.timer_clocks_follow(cx);
+        self.hse_watch(cx);
+        self.lse_watch(cx);
+        self.flags_update(cx);
+        self.failure_signal(cx);
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -2041,7 +2041,7 @@ impl Peripheral for Rcc {
         self.requests()
     }
 
-    fn set_waker(&mut self, waker: Waker) {
+    fn waker_set(&mut self, waker: Waker) {
         self.waker = Some(waker);
     }
 
@@ -2072,8 +2072,8 @@ impl Peripheral for Rcc {
             let shared = cx.shared_mut::<Shared>();
             shared.lse.clone_from(&self.lse);
             match self.lse_bypass {
-                Some(_) => shared.give_lse_input(self.bdcr & LSEON != 0),
-                None => shared.give_lse_pins(self.bdcr & LSEON != 0),
+                Some(_) => shared.lse_input_give(self.bdcr & LSEON != 0),
+                None => shared.lse_pins_give(self.bdcr & LSEON != 0),
             }
             if let Some(started) = self.lsi_since {
                 shared.lsi.resume(Requester::Rtc, started);

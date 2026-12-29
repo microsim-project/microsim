@@ -82,11 +82,11 @@ fn chip_with(board: Board, boot: u32, vector: u32, lock: u8) -> Standalone {
     let segments =
         [Segment { addr: 0, data: program.clone() }, Segment { addr: 0x83_0000, data: vec![lock] }];
     mcu.load(&segments).unwrap();
-    mcu.mem.load_flash(boot, &program).unwrap();
+    mcu.mem.flash_load(boot, &program).unwrap();
     for (section, handler) in [(0, 0x180 / 2), (boot, 0x190 / 2)] {
         let jump: [u16; 2] = [0x940C, handler];
         let jump: Vec<u8> = jump.iter().flat_map(|word| word.to_le_bytes()).collect();
-        mcu.mem.load_flash(section + 2 * vector, &jump).unwrap();
+        mcu.mem.flash_load(section + 2 * vector, &jump).unwrap();
     }
     mcu
 }
@@ -104,7 +104,7 @@ fn atmega328p_with(lock: u8) -> Standalone {
 /// `section`.
 fn fill(mcu: &mut Standalone, section: u32, instructions: &[(u32, u16)]) {
     for &(slot, word) in instructions {
-        mcu.mem.load_flash(section + FIRST + 2 * slot, &word.to_le_bytes()).unwrap();
+        mcu.mem.flash_load(section + FIRST + 2 * slot, &word.to_le_bytes()).unwrap();
     }
 }
 

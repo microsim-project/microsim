@@ -338,22 +338,22 @@ pub const TIM16_SIGNALS: &[(&str, Direction)] =
 pub use microsim_stm32::timer::TIM14_SIGNALS;
 
 /// Add TIM1.
-pub fn add_tim1(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn tim1_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     timer::add(&TIM1, description, cx);
 }
 
 /// Add TIM3.
-pub fn add_tim3(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn tim3_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     timer::add(&TIM3, description, cx);
 }
 
 /// Add TIM14.
-pub fn add_tim14(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn tim14_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     timer::add(&TIM14, description, cx);
 }
 
 /// Add TIM16 or TIM17.
-pub fn add_tim16(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn tim16_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     timer::add(&TIM16, description, cx);
 }
 

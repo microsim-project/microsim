@@ -32,7 +32,7 @@ pub(super) async fn behaviour(cx: Cx<Regs>) {
     loop {
         let mut events: Vec<Pin<Box<dyn Future<Output = ()> + Send>>> =
             vec![Box::pin(cx.wave_changed(wires.pll))];
-        if let Err(what) = cx.access(Regs::follow_clock) {
+        if let Err(what) = cx.access(Regs::clock_follow) {
             events.push(Box::pin(cx.changed(wires.pins.dp)));
             if Cx::level(&cx, wires.pins.dp) != Level::High && !cx.regs(|regs| regs.suspended) {
                 cx.fault(PeripheralFault::Undefined { what });
@@ -47,7 +47,7 @@ async fn listen(cx: Cx<Regs>, wires: Wires) {
     let mut bus = Transceiver::connect(cx, wires.connection, Role::Device);
     loop {
         let Some(event) = next_event(cx, &mut bus).await else {
-            bus.send_resume_until(waits(cx, |regs| !regs.resume)).await;
+            bus.resume_send_until(waits(cx, |regs| !regs.resume)).await;
             continue;
         };
         match event {
@@ -139,7 +139,7 @@ async fn transact(cx: Cx<Regs>, bus: &mut Bus, pid: TokenPid, n: usize) {
 /// Take the request of a SETUP. One that is not 8 bytes of DATA0 is none (USB
 /// 2.0 sections 8.5.3 and 9.3): it is a finding, and gets no answer.
 async fn setup(cx: Cx<Regs>, bus: &mut Bus) {
-    let Some(Ok(Packet::Data { pid, data })) = bus.receive_response().await else { return };
+    let Some(Ok(Packet::Data { pid, data })) = bus.response_receive().await else { return };
     let Some(request) = data.try_into().ok().filter(|_| pid == DataPid::Data0) else {
         return report(cx, "USB, a SETUP whose data is not eight bytes of DATA0");
     };
@@ -153,7 +153,7 @@ async fn out(cx: Cx<Regs>, bus: &mut Bus, n: usize) -> Result<(), PeripheralFaul
     if cx.regs(|regs| regs.pipe(n).is_some_and(|pipe| pipe.is_isochronous())) {
         return isochronous_out(cx, bus, n).await;
     }
-    let Some(Ok(Packet::Data { pid, data })) = bus.receive_response().await else { return Ok(()) };
+    let Some(Ok(Packet::Data { pid, data })) = bus.response_receive().await else { return Ok(()) };
     let answer = cx.regs(|regs| match regs.pipe(n) {
         Some(pipe) => pipe.answer_out(pid, data.len()),
         None => regs.control.answer_out(pid, data.len()),
@@ -175,7 +175,7 @@ async fn out(cx: Cx<Regs>, bus: &mut Bus, n: usize) -> Result<(), PeripheralFaul
 /// without a handshake (USB 2.0 section 8.5.5), and also if its CRC finds an
 /// error.
 async fn isochronous_out(cx: Cx<Regs>, bus: &mut Bus, n: usize) -> Result<(), PeripheralFault> {
-    let bytes = match bus.receive_response_bytes().await {
+    let bytes = match bus.response_bytes_receive().await {
         None => return Ok(()),
         Some(Ok(bytes)) => bytes,
         Some(Err(_)) => {
@@ -214,7 +214,7 @@ async fn r#in(cx: Cx<Regs>, bus: &mut Bus, n: usize) -> Result<(), PeripheralFau
     match answer {
         InAnswer::Data(pid, data) => {
             bus.send_next(&Packet::Data { pid, data }).await;
-            let response = bus.receive_response().await;
+            let response = bus.response_receive().await;
             if let Some(Ok(packet)) = &response
                 && *packet != Packet::Handshake(HandshakePid::Ack)
             {
@@ -256,7 +256,7 @@ fn act(cx: Cx<Regs>, change: impl FnOnce(&mut Regs)) {
     cx.access(|regs, bus| {
         regs.noting(bus.cycle, change);
         regs.hold(bus);
-        regs.request_dma(bus);
+        regs.dma_request(bus);
     });
 }
 

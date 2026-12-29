@@ -7,7 +7,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use crate::stm32f411::{Config, Standalone, device};
 
@@ -44,7 +44,7 @@ fn bench() -> Bench {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu.write(RCC_AHB1ENR, Size::Word, 1 << 0 | 1 << 2 | 1 << 7).unwrap();
     mcu.write(RCC_APB2ENR, Size::Word, 1 << 14).unwrap();
     Bench { mcu }
@@ -61,10 +61,10 @@ impl Bench {
 
     /// The driver of a part outside the chip on `pin`, which it drives high.
     fn driver(&mut self, pin: &str) -> DriverId {
-        let bench = self.mcu.sim.add_component("bench", None);
-        self.mcu.sim.set_rails(bench, self.mcu.rails);
+        let bench = self.mcu.sim.component_add("bench", None);
+        self.mcu.sim.rails_set(bench, self.mcu.rails);
         let net = self.mcu.pad(pin).unwrap();
-        let driver = self.mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+        let driver = self.mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
         self.mcu.drive(driver, Drive::High);
         driver
     }
@@ -158,7 +158,7 @@ fn a_falling_edge_on_pc13_requests_exti15_10_until_its_pending_bit_is_cleared() 
     b.mcu.write(SYSCFG_EXTICR4, Size::Word, 0b0010 << 4).unwrap();
     b.set(IMR, 1 << 13).set(FTSR, 1 << 13);
     let time = b.mcu.time_of_cycle(100);
-    b.mcu.schedule_drive(pc13, Drive::Low, time);
+    b.mcu.driver_schedule(pc13, Drive::Low, time);
     assert_eq!(b.at(100).read(PR), 0);
     assert_eq!(b.at(101).read(PR), 1 << 13);
     assert_eq!(b.requests(102), 1 << 40);
@@ -178,7 +178,7 @@ fn a_line_can_be_on_port_h() {
         [(pa0, Drive::Low, 100), (pa0, Drive::High, 110), (ph0, Drive::Low, 120)]
     {
         let time = b.mcu.time_of_cycle(cycle);
-        b.mcu.schedule_drive(driver, drive, time);
+        b.mcu.driver_schedule(driver, drive, time);
     }
     assert_eq!(b.at(150).read(PR), 0, "PA0's edges and PH0's falling one");
     b.mcu.drive(ph0, Drive::High);

@@ -3,7 +3,7 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::{Component, ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::clocks::TOO_FAST;
@@ -34,7 +34,7 @@ const SPIN: &[u8] = thumb_asm!(".word 0x20001000, main\n .thumb_func\nmain:\n no
 fn with(param: Param) -> Standalone {
     let config = Config::new(device()).params(param).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(SPIN, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SPIN, EM_ARM).unwrap()).unwrap();
     mcu.write(RCC_AHB3ENR, Size::Word, PWREN).unwrap();
     mcu
 }

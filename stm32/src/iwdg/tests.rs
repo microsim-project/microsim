@@ -12,7 +12,7 @@ use microsim_core::param::Param;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32c031::{Config, device};
@@ -63,7 +63,7 @@ struct Bench {
 /// A C031 built as `config`, sleeping in a WFI loop.
 fn bench_with(config: Config) -> Bench {
     let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
     Bench { mcu }
 }
 
@@ -477,7 +477,7 @@ const STARVED: &[u8] = thumb_asm!(
 #[test]
 fn firmware_that_starves_the_watchdog_is_reset() {
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(STARVED, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(STARVED, EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.advance_to(Time::from_ms(2)), Ok(Stop::Deadline));
     let shown = (0..7).fold(0, |flags, n| {
         let pin = mcu.pad(&format!("PA{n}")).unwrap();

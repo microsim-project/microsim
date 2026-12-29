@@ -11,7 +11,7 @@ use super::standby_tests::{
 };
 use super::*;
 use crate::rcc::{IWDGRSTF, PINRSTF, PWRRSTF};
-use crate::testing::place_crystal;
+use crate::testing::crystal_place;
 use crate::{Config, Description, rtc, stm32c031, stm32g071};
 
 /// The chips, with the typical and the longest wake-up time.
@@ -218,7 +218,7 @@ fn only_the_g071_keeps_the_rtc_domain() {
     for (device, ..) in both() {
         let g0 = device.name.starts_with("STM32G0");
         let mut b = bench(device);
-        place_crystal(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+        crystal_place(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
         let dbp = if g0 { DBP } else { 0 };
         b.set(PWR + reg::CR1, CR1_RESET | LPMS_SHUTDOWN | dbp).set(RCC_CSR1, 1);
         b.after(Time::from_ms(200));
@@ -237,7 +237,7 @@ fn only_the_g071_keeps_the_rtc_domain() {
 fn the_g071s_rtc_wakes_the_chip() {
     let (device, typical, longest) = both()[1];
     let mut b = bench(device);
-    place_crystal(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+    crystal_place(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
     b.set(PWR + reg::CR1, CR1_RESET | LPMS_SHUTDOWN | DBP);
     b.set(RCC_CSR1, 1 << 15 | 0b01 << 8 | 1).after(Time::from_ms(200));
     for key in [rtc::KEY1, rtc::KEY2] {

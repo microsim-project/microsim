@@ -12,7 +12,7 @@ use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{TaskCx, Time, first};
 
 use crate::atmega2560::{Standalone, Stop, device};
-use crate::testing::{Board, load_elf_for};
+use crate::testing::{Board, elf_load_for};
 
 /// A clock period at 16 MHz.
 const CYCLE: u64 = 62_500;
@@ -65,8 +65,8 @@ fn sram(mcu: &mut Standalone) -> Arc<Mutex<Vec<u8>>> {
     let (ad, a) = (eight(mcu, "PA"), eight(mcu, "PC"));
     let (wr, rd, ale) = (net(mcu, "PG0"), net(mcu, "PG1"), net(mcu, "PG2"));
     let memory = Arc::new(Mutex::new(vec![0; 0x1_0000]));
-    let mut bench = mcu.sim.build_component("sram", None).on(mcu.rails);
-    let drivers = ad.map(|net| bench.add_driver(net, Electrical::PLACEHOLDER));
+    let mut bench = mcu.sim.component_build("sram", None).on(mcu.rails);
+    let drivers = ad.map(|net| bench.driver_add(net, Electrical::PLACEHOLDER));
     let contents = Arc::clone(&memory);
     let byte = |cx: &TaskCx, nets: [NetId; 8]| {
         (0..8).filter(|&bit| cx.level(nets[bit]) == Level::High).fold(0u8, |b, bit| b | 1 << bit)
@@ -130,7 +130,7 @@ fn a_store_and_a_load_reach_an_sram_on_the_bus() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     let memory = sram(&mut mcu);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     let memory = memory.lock().unwrap();
@@ -162,7 +162,7 @@ fn a_store_without_wait_states_has_the_bus_cycle_of_figure_9_3() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     let (ale_rose, ale_fell) =
         (changes(&mcu, "PG2", Level::High), changes(&mcu, "PG2", Level::Low));
@@ -191,7 +191,7 @@ fn read_strobes(xmcra: u8, addresses: [u16; 2]) -> Vec<u64> {
     program.extend([0x9300, 0x0074, 0x9140, addresses[0], 0x9140, addresses[1], 0xCFFF]);
     let bytes: Vec<u8> = program.iter().flat_map(|word| word.to_le_bytes()).collect();
     let mut mcu = board().build().unwrap();
-    mcu.mem.load_flash(0, &bytes).unwrap();
+    mcu.mem.flash_load(0, &bytes).unwrap();
     sram(&mut mcu);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     let (fell, rose) = (changes(&mcu, "PG1", Level::Low), changes(&mcu, "PG1", Level::High));
@@ -240,7 +240,7 @@ fn xmm_gives_the_high_address_lines_back_to_port_c() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(byte_at(&mcu, eight(&mcu, "PC"), mcu.now()), 0x80 | 0x3F);
 }
@@ -263,7 +263,7 @@ fn sre_takes_the_control_lines_over_whatever_ddrx_says() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     let levels = |pin| {
         let history = mcu.nets().history(net(&mcu, pin));
@@ -295,7 +295,7 @@ fn a_read_with_nothing_on_the_bus_takes_the_pull_ups_of_porta() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     for net in eight(&mcu, "PA") {
         mcu.sim.allow_on(FindingKind::FloatingInput, net);
     }
@@ -324,7 +324,7 @@ fn the_bus_keeper_holds_the_last_level_of_ad7_0() {
                 rjmp done
             "
         );
-        let mut mcu = load_elf_for(board(), program);
+        let mut mcu = elf_load_for(board(), program);
         mcu.cpu.r[18] = if xmbk { 0x80 } else { 0 };
         sram(&mut mcu).lock().unwrap()[0x9000] = 0xA6;
         assert_eq!(mcu.run(100), Ok(Stop::Halted));
@@ -360,7 +360,7 @@ fn the_stack_can_be_in_external_memory() {
             ret
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     let memory = sram(&mut mcu);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21], mcu.cpu.sp), (1, 1, 0x8FFF));
@@ -382,7 +382,7 @@ fn a_reset_gives_the_pins_back_to_the_ports() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.nets().level(net(&mcu, "PG0")), Level::High, "WR idle");
     mcu.reset(Reset::External).unwrap();
@@ -411,7 +411,7 @@ fn run_after_sre(words: &[u16]) -> Standalone {
     program.push(0xCFFF);
     let bytes: Vec<u8> = program.iter().flat_map(|word| word.to_le_bytes()).collect();
     let mut mcu = board().build().unwrap();
-    mcu.mem.load_flash(0, &bytes).unwrap();
+    mcu.mem.flash_load(0, &bytes).unwrap();
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     mcu
 }

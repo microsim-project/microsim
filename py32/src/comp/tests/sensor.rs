@@ -73,7 +73,7 @@ impl Case {
 
     fn within(&self, sim: Sim, config: Config) -> Bench {
         let mut chip = Chip::within(sim, config, COMP1).enable(RCC_APBENR2, self.clocks);
-        chip.mcu.set_volts(3.3);
+        chip.mcu.volts_set(3.3);
         chip.at(100);
         Bench { chip, sources: BTreeMap::new() }
     }
@@ -174,10 +174,10 @@ fn the_sensor_works_again_after_the_supply_was_off() {
     for case in &CASES {
         let (mut b, temperature) = case.bench(30.0);
         b.mcu.sim.allow(FindingKind::Unpowered);
-        b.mcu.set_volts(0.0);
+        b.mcu.volts_set(0.0);
         run(&mut b, Time::from_ms(1));
         temperature.set_now(&mut b.mcu.sim, 50.0);
-        b.mcu.set_volts(3.3);
+        b.mcu.volts_set(3.3);
         run(&mut b, Time::from_ms(10));
         b.or(RCC_APBENR2, case.clocks);
         case.start(&mut b, 0.8);

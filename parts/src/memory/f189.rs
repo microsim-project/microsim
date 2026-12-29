@@ -258,7 +258,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
             we: Level::Unknown,
         },
     };
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut chip = chip.clone();
         async move {
             chip.power_up();
@@ -352,11 +352,11 @@ impl F189 {
         self.check_holds(cx, now, cs_changed);
         self.before = now;
         match (self.write, writing(self.cs, self.we)) {
-            (None, true) => self.start_write(cx, we_changed),
-            (Some(write), false) => self.end_write(cx, write, cs_changed),
+            (None, true) => self.write_start(cx, we_changed),
+            (Some(write), false) => self.write_end(cx, write, cs_changed),
             _ => {}
         }
-        self.drive_outputs(cx, cs_changed, we_changed);
+        self.outputs_drive(cx, cs_changed, we_changed);
     }
 
     /// Report the inputs that changed during a write or too soon after it.
@@ -387,7 +387,7 @@ impl F189 {
     }
 
     /// Start a write: check the set-up times and latch the address.
-    fn start_write(&mut self, cx: TaskCx, we_changed: bool) {
+    fn write_start(&mut self, cx: TaskCx, we_changed: bool) {
         let required = self.timing.requirements;
         let at = cx.now();
         let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
@@ -412,7 +412,7 @@ impl F189 {
 
     /// End a write: check its timing and store D at the latched address, or
     /// lose the whole memory if nobody knows the address.
-    fn end_write(&mut self, cx: TaskCx, write: Write, cs_changed: bool) {
+    fn write_end(&mut self, cx: TaskCx, write: Write, cs_changed: bool) {
         let required = self.timing.requirements;
         let at = cx.now();
         self.write = None;
@@ -441,7 +441,7 @@ impl F189 {
     /// Drive the outputs to show the word at the address, after the access
     /// time, or after the enable or disable time of the control that
     /// changed.
-    fn drive_outputs(&mut self, cx: TaskCx, cs_changed: bool, we_changed: bool) {
+    fn outputs_drive(&mut self, cx: TaskCx, cs_changed: bool, we_changed: bool) {
         let timing = self.timing;
         let at = cx.now();
         let was = self.enabled;

@@ -9,7 +9,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{ComponentFault, FindingKind};
 use microsim_desc::Limits;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::Description;
@@ -153,7 +153,7 @@ fn us(us: u64) -> Time {
 /// The chip built as `config`, running `firmware`.
 fn with(config: Config, firmware: &[u8]) -> Standalone {
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(firmware, EM_ARM).unwrap()).unwrap();
     mcu
 }
 
@@ -219,15 +219,15 @@ fn held_until(mut mcu: Standalone, release: Time) {
 /// A driver of the board's on NRST, which is PF2's pin.
 fn nrst_button(mcu: &mut Standalone) -> (NetId, DriverId) {
     let nrst = mcu.pad("PF2").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    (nrst, mcu.nets_mut().add_driver(nrst, bench, Electrical::PLACEHOLDER))
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    (nrst, mcu.nets_mut().driver_add(nrst, bench, Electrical::PLACEHOLDER))
 }
 
 /// Press `button` from `from` to `to`.
 fn press(mcu: &mut Standalone, button: DriverId, from: Time, to: Time) {
-    mcu.schedule_drive(button, Drive::Low, from);
-    mcu.schedule_drive(button, Drive::HighZ, to);
+    mcu.driver_schedule(button, Drive::Low, from);
+    mcu.driver_schedule(button, Drive::HighZ, to);
 }
 
 /// PA5's changes after `from`.
@@ -394,7 +394,7 @@ fn nrst_held_low_at_power_on_keeps_the_chip_in_reset_until_it_rises() {
     let mut mcu = chip(Config::new(device()));
     let (_, button) = nrst_button(&mut mcu);
     mcu.drive(button, Drive::Low);
-    mcu.schedule_drive(button, Drive::HighZ, Time::from_ms(1));
+    mcu.driver_schedule(button, Drive::HighZ, Time::from_ms(1));
     assert_eq!(mcu.advance_to(Time::from_ms(2)), Ok(Stop::Deadline));
     let started = pa5_from(&mcu, cycle(&mcu, Time::from_ms(1)));
     assert_eq!(pa5_since(&mcu, Time::ZERO), started);
@@ -409,7 +409,7 @@ fn in_gpio_mode_nrst_held_low_at_power_on_keeps_the_chip_in_reset() {
     let mut mcu = chip(Config::new(device()).option("NRST_MODE", 0b10));
     let (_, button) = nrst_button(&mut mcu);
     mcu.drive(button, Drive::Low);
-    mcu.schedule_drive(button, Drive::HighZ, Time::from_ms(1));
+    mcu.driver_schedule(button, Drive::HighZ, Time::from_ms(1));
     assert_eq!(mcu.advance_to(Time::from_ms(2)), Ok(Stop::Deadline));
     let started = pa5_from(&mcu, cycle(&mcu, Time::from_ms(1)));
     assert_eq!(pa5_since(&mcu, Time::ZERO), started);
@@ -535,7 +535,7 @@ fn a_pulse_shorter_than_a_cycle_resets_the_chip_and_is_a_finding() {
 fn nrst_at_a_level_nobody_knows_is_a_finding() {
     let mut mcu = chip(Config::new(device()).params(Param::Typical).skip_start_up());
     let (_, button) = nrst_button(&mut mcu);
-    mcu.schedule_drive(button, Drive::Unknown, us(20));
+    mcu.driver_schedule(button, Drive::Unknown, us(20));
     let fault = ComponentFault::Finding {
         kind: FindingKind::UnknownInput,
         net: Some("PF2".into()),
@@ -668,7 +668,7 @@ fn with_irhen_a_software_reset_holds_nrst_low_until_it_reads_low() {
         mcu.sim.allow(FindingKind::UnknownInput);
         let (_, board) = nrst_button(&mut mcu);
         mcu.drive(board, Drive::Unknown);
-        mcu.schedule_drive(board, Drive::HighZ, let_go);
+        mcu.driver_schedule(board, Drive::HighZ, let_go);
         assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
         let pa5 = mcu.pad("PA5").unwrap();
         let history = mcu.nets().history(pa5);
@@ -713,11 +713,11 @@ fn a_chip_whose_supply_returns_starts_as_at_power_on() {
     assert_eq!(mcu.advance_to(us(1_000)), Ok(Stop::Deadline));
     mcu.write(STARTS, Size::Word, 5).unwrap();
     assert_eq!(mcu.nets().level(pa5), Level::High);
-    mcu.set_volts(0.0);
+    mcu.volts_set(0.0);
     assert_eq!(mcu.advance_to(us(2_000)), Ok(Stop::Deadline));
     let nrst = mcu.pad("PF2").unwrap();
     assert_eq!([pa5, nrst].map(|net| mcu.nets().level(net)), [Level::Floating; 2]);
-    mcu.set_volts(3.3);
+    mcu.volts_set(3.3);
     let release = loaded(&mcu, us(2_000) + TYPICAL);
     assert_eq!(mcu.advance_to(release - Time::from_ns(10)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());

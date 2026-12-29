@@ -127,8 +127,8 @@ impl Peripheral for Lacking {
         self.inner.reset_requested(cx)
     }
 
-    fn set_waker(&mut self, waker: Waker) {
-        self.inner.set_waker(waker);
+    fn waker_set(&mut self, waker: Waker) {
+        self.inner.waker_set(waker);
     }
 
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {

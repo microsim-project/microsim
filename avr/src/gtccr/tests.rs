@@ -301,10 +301,10 @@ fn halting_a_timer_that_counts_tn_is_undefined() {
             program(a);
             a.halt();
         });
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
         let t0 = mcu.pad("PD4").unwrap();
-        let driver = mcu.nets_mut().add_driver(t0, bench, Electrical::PLACEHOLDER);
+        let driver = mcu.nets_mut().driver_add(t0, bench, Electrical::PLACEHOLDER);
         mcu.drive(driver, Drive::Low);
         mcu.run(1000)
     };

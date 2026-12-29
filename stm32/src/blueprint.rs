@@ -61,7 +61,7 @@ impl Blueprint for Stm32 {
 
     /// The options are an STM32's fuses.
     fn fuse(&mut self, name: &str, value: u32) -> Result<(), SetupError> {
-        self.0.set_option(name, value)
+        self.0.option_set(name, value)
     }
 
     fn revision(&mut self, name: &str) -> Result<(), SetupError> {

@@ -10,7 +10,7 @@ use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::{Clock, Sim};
 use microsim_core::units::Frequency;
 use microsim_core::{Component, Fault, FindingKind, PeripheralFault};
-use microsim_loader::{EM_AVR, Segment, parse_elf};
+use microsim_loader::{EM_AVR, Segment, elf_parse};
 
 use super::asm::Asm;
 use super::atmega48::{self, ATMEGA328P};
@@ -18,8 +18,9 @@ use super::atmega328p::{self, Mcu, PART, RAM_END, Standalone, Stop};
 use super::cpu::flag::{C, H, I, N, S, T, V, Z};
 use super::device::Device;
 use super::testing::{
-    Board, build, build_for, crystal, crystal_for, elf_flash, in_atmega328p, in_peripheral, in_u1,
-    label, load_elf, load_elf_for, mcu_with, place_crystal, read_pd2, run_to_halt, step_to,
+    Board, build, build_for, crystal, crystal_for, crystal_place, elf_flash, elf_load,
+    elf_load_for, in_atmega328p, in_peripheral, in_u1, label, mcu_with, pd2_read, run_to_halt,
+    step_to,
 };
 use super::timer8::Timer8;
 use super::{ComponentFault, atmega16u2, atmega32u4, atmega2560, exint};
@@ -99,7 +100,7 @@ fn assembler_matches_toolchain_encodings() {
             rjmp done
         "
     );
-    let flash = &parse_elf(elf, EM_AVR).unwrap()[0];
+    let flash = &elf_parse(elf, EM_AVR).unwrap()[0];
     let words: Vec<u16> = flash.data.chunks(2).map(|w| u16::from_le_bytes([w[0], w[1]])).collect();
     assert_eq!(a.words, words);
 }
@@ -138,7 +139,7 @@ fn add_and_adc_flags_match_arithmetic_for_all_inputs() {
     for (with_carry, program) in
         [(false, avr_asm!("add r16, r17")), (true, avr_asm!("adc r16, r17"))]
     {
-        let mut mcu = load_elf(program);
+        let mut mcu = elf_load(program);
         for a in 0..=255u8 {
             for b in 0..=255u8 {
                 for carry_set in [false, true] {
@@ -179,7 +180,7 @@ fn subtract_and_compare_flags_match_arithmetic_for_all_inputs() {
     ];
 
     for (program, with_carry, stores) in cases {
-        let mut mcu = load_elf(program);
+        let mut mcu = elf_load(program);
         for a in 0..=255u8 {
             for b in 0..=255u8 {
                 for old in [0, C, Z, C | Z] {
@@ -219,8 +220,8 @@ fn immediate_subtracts_agree_with_register_forms() {
         let mut cmp = build(|p| {
             p.cpi(16, k).halt();
         });
-        let mut reg = load_elf(avr_asm!("sub r16, r17"));
-        let mut reg_carry = load_elf(avr_asm!("sbc r16, r17"));
+        let mut reg = elf_load(avr_asm!("sub r16, r17"));
+        let mut reg_carry = elf_load(avr_asm!("sbc r16, r17"));
         for a in 0..=255u8 {
             for old in [0, C, Z, C | Z] {
                 let want = exec_two_reg(&mut reg, a, k, old);
@@ -239,8 +240,8 @@ fn immediate_subtracts_agree_with_register_forms() {
 /// its two's complement".
 #[test]
 fn neg_is_subtraction_from_zero() {
-    let mut neg = load_elf(avr_asm!("neg r17"));
-    let mut sub = load_elf(avr_asm!("sub r16, r17"));
+    let mut neg = elf_load(avr_asm!("neg r17"));
+    let mut sub = elf_load(avr_asm!("sub r16, r17"));
     for a in 0..=255u8 {
         neg.cpu.pc = 0;
         neg.cpu.r[17] = a;
@@ -258,7 +259,7 @@ fn neg_is_subtraction_from_zero() {
 #[test]
 fn inc_and_dec_leave_carry_and_flag_signed_overflow() {
     for (is_inc, carry) in [(true, 0), (true, C), (false, 0), (false, C)] {
-        let mut mcu = load_elf(if is_inc { avr_asm!("inc r16") } else { avr_asm!("dec r16") });
+        let mut mcu = elf_load(if is_inc { avr_asm!("inc r16") } else { avr_asm!("dec r16") });
         for a in 0..=255u8 {
             let result = if is_inc { a.wrapping_add(1) } else { a.wrapping_sub(1) };
             let signed = i32::from(a as i8) + if is_inc { 1 } else { -1 };
@@ -281,7 +282,7 @@ fn inc_and_dec_leave_carry_and_flag_signed_overflow() {
 fn logic_and_shift_instructions_set_their_flags() {
     // (program, r16, r17, sreg before) -> (r16, sreg after)
     let run = |program: &[u8], a: u8, b: u8, sreg: u8| {
-        let mut mcu = load_elf(program);
+        let mut mcu = elf_load(program);
         exec_two_reg(&mut mcu, a, b, sreg)
     };
     // Logic clears V and leaves C and H alone.
@@ -323,7 +324,7 @@ fn adiw_and_sbiw_flags_match_arithmetic() {
         for a in (0..=0xFFFFu16).step_by(7).chain([0x7FFF, 0x8000, 0xFFFF, 0xFFC1]) {
             for (mcu, sign) in [(&mut add, 1i32), (&mut sub, -1)] {
                 mcu.cpu.pc = 0;
-                mcu.cpu.set_reg16(24, a);
+                mcu.cpu.reg16_set(24, a);
                 mcu.cpu.sreg = H | T;
                 mcu.step().unwrap();
 
@@ -364,7 +365,7 @@ fn adiw_and_sbiw_flags_match_arithmetic() {
 fn the_multiplies_put_their_product_in_r1_and_r0() {
     // (emit, r16, r17) -> (r1:r0, sreg)
     let run = |program: &[u8], a: u8, b: u8| {
-        let mut mcu = load_elf(program);
+        let mut mcu = elf_load(program);
         exec_two_reg(&mut mcu, a, b, H | N);
         assert_eq!(mcu.cycles(), 2);
         (mcu.cpu.reg16(0), mcu.cpu.sreg & !(H | N))
@@ -410,7 +411,7 @@ fn the_multiplies_are_not_instructions_of_avre() {
     ] {
         let flash = elf_flash(program);
         let opcode = u32::from(u16::from_le_bytes([flash[0], flash[1]]));
-        let mut mcu = load_elf_for(avre(), program);
+        let mut mcu = elf_load_for(avre(), program);
         mcu.cpu.r[16] = 3;
         mcu.cpu.r[17] = 5;
         let invalid = ComponentFault::InvalidOpcode { pc: 0, opcode };
@@ -427,7 +428,7 @@ fn the_multiplies_are_not_instructions_of_avre() {
 /// 6-49 (DEC) and 6-23 (BRNE: one cycle, two when it branches).
 #[test]
 fn a_loop_sums_one_to_a_hundred_in_its_documented_cycles() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r24, 0
             ldi r25, 0
@@ -458,7 +459,7 @@ fn a_loop_sums_one_to_a_hundred_in_its_documented_cycles() {
 /// instructions are in DS40002198B tables 6-120, 6-94 and 6-23.
 #[test]
 fn avr_libc_one_second_delay_takes_sixteen_million_cycles() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r18, 0xFF
             ldi r24, 0xD3
@@ -501,7 +502,7 @@ fn calls_push_the_return_address_and_cost_the_documented_cycles() {
             ret
         "
     );
-    let mut mcu = load_elf(elf);
+    let mut mcu = elf_load(elf);
     mcu.step().unwrap();
     let sub = u32::from(label(elf, "sub"));
     assert_eq!((mcu.cpu.pc, mcu.cycles(), mcu.cpu.sp), (sub, 4, RAM_END - 2));
@@ -540,7 +541,7 @@ fn a_call_and_a_return_reach_a_stack_in_io_registers_byte_by_byte() {
             ret                             ; 1 + 1 + 4 cycles
         "
     );
-    let mut mcu = load_elf(elf);
+    let mut mcu = elf_load(elf);
     mcu.sim.allow(FindingKind::StackOutsideRam);
     let cycles = run_to_halt(&mut mcu);
     // The return address, low byte pushed first, to GPIOR2.
@@ -688,7 +689,7 @@ fn an_interrupt_entry_below_sram_is_a_finding() {
             rjmp wait
         "
     );
-    let stop = load_elf(elf).run(1_000);
+    let stop = elf_load(elf).run(1_000);
     assert!(matches!(
         stop,
         Err(Fault::Component {
@@ -696,7 +697,7 @@ fn an_interrupt_entry_below_sram_is_a_finding() {
             ..
         })
     ));
-    let mut mcu = load_elf(elf);
+    let mut mcu = elf_load(elf);
     mcu.sim.allow(FindingKind::StackOutsideRam);
     let _ = mcu.run(2_000);
     // The overflow at 256 is taken, and its RETI pops from the I/O registers
@@ -733,7 +734,7 @@ fn jumps_and_reti_take_their_documented_cycles() {
             reti                    ; 4 cycles
         "
     );
-    let mut mcu = load_elf(elf);
+    let mut mcu = elf_load(elf);
     let cycles = run_to_halt(&mut mcu);
     assert_eq!(mcu.cpu.pc, u32::from(label(elf, "done")));
     assert!(mcu.cpu.flag(I), "RETI sets the interrupt flag");
@@ -747,7 +748,7 @@ fn jumps_and_reti_take_their_documented_cycles() {
 #[test]
 fn skips_cost_one_extra_cycle_per_skipped_word() {
     let cycles_of = |program: &[u8]| {
-        let mut mcu = load_elf(program);
+        let mut mcu = elf_load(program);
         mcu.cpu.r[17] = 0x01;
         mcu.step().unwrap();
         (mcu.cpu.pc, mcu.cycles())
@@ -776,7 +777,7 @@ fn branches_take_two_cycles_when_taken() {
     // `.` is the byte address after the branch, 2, so `.+18` is byte 20, word
     // 10.
     let run = |program: &[u8], sreg: u8| {
-        let mut mcu = load_elf(program);
+        let mut mcu = elf_load(program);
         mcu.cpu.sreg = sreg;
         mcu.step().unwrap();
         (mcu.cpu.pc, mcu.cycles())
@@ -787,7 +788,7 @@ fn branches_take_two_cycles_when_taken() {
     assert_eq!(run(avr_asm!("brbs 0, .+126"), C), (64, 2)); // furthest forward
     assert_eq!(run(avr_asm!("rjmp .+4094"), 0), (2048, 2));
     // Backward jumps wrap around the end of flash.
-    let mut mcu = load_elf(avr_asm!("rjmp .-4"));
+    let mut mcu = elf_load(avr_asm!("rjmp .-4"));
     mcu.step().unwrap();
     assert_eq!(mcu.cpu.pc, 0x3FFF);
 }
@@ -798,7 +799,7 @@ fn branches_take_two_cycles_when_taken() {
 /// DS40002198B sections 3.5 to 3.8, and 6.66 to 6.68 and 6.114 to 6.116.
 #[test]
 fn pointer_addressing_modes_copy_and_reverse_a_block() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ; Write 1..=4 to 0x0100 through X with post-increment.
             ldi r26, 0x00
@@ -856,7 +857,7 @@ fn pointer_addressing_modes_copy_and_reverse_a_block() {
 /// selects low byte if cleared (LSb == 0) or high byte if set (LSb == 1)."
 #[test]
 fn lpm_reads_bytes_from_flash() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r30, lo8(data)  ; byte address 16, word 8
             ldi r31, hi8(data)
@@ -888,7 +889,7 @@ fn lpm_reads_bytes_from_flash() {
 #[test]
 fn stack_pointer_and_status_register_are_reachable_as_io() {
     // The start-up sequence of every avr-gcc program.
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             eor r1, r1
             out SREG, r1
@@ -924,7 +925,7 @@ fn stack_pointer_and_status_register_are_reachable_as_io() {
 /// DS40002198B section 6.76.
 #[test]
 fn movw_copies_register_pairs() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r28, 0x34
             ldi r29, 0x12
@@ -952,7 +953,7 @@ fn movw_copies_register_pairs() {
 /// instruction is seen on port B's pins.
 #[test]
 fn io_writes_take_effect_at_the_end_of_their_cycle() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 0xFF
             out DDRB, r16           ; write in cycle 1: outputs, low, at edge 2
@@ -992,7 +993,7 @@ fn io_writes_take_effect_at_the_end_of_their_cycle() {
 #[test]
 fn unmodelled_io_registers_are_faults() {
     let mega2560 = || crystal_for(atmega2560::device(), 16_000_000).unprogram("JTAGEN");
-    let mut mcu = load_elf_for(
+    let mut mcu = elf_load_for(
         mega2560(),
         avr_asm!(
             mcu = "atmega2560",
@@ -1013,13 +1014,13 @@ fn unmodelled_io_registers_are_faults() {
     });
     let fault = ComponentFault::Unmodelled { what: "OCDR" };
     assert_eq!(mcu.run(100), Err(in_u1("ATmega32U4", fault)));
-    let mut mcu = load_elf(avr_asm!("in r16, 0x00 ; data address 0x20: reserved"));
+    let mut mcu = elf_load(avr_asm!("in r16, 0x00 ; data address 0x20: reserved"));
     let reserved = ComponentFault::Unmodelled { what: "a reserved I/O register" };
     assert_eq!(mcu.run(100), Err(in_atmega328p(reserved)));
 
     // Opting in, for comparing against simulators that do this, makes them
     // plain memory.
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             sbi 0x00, 3
             in r18, 0x00
@@ -1040,7 +1041,7 @@ fn unmodelled_io_registers_are_faults() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(mega2560(), stores);
+    let mut mcu = elf_load_for(mega2560(), stores);
     mcu.mem.unmodelled_io_as_memory();
     run_to_halt(&mut mcu);
     assert_eq!(mcu.cpu.r[17], 0x87);
@@ -1050,7 +1051,7 @@ fn unmodelled_io_registers_are_faults() {
 /// anything, and GPIOR0 is bit-accessible.
 #[test]
 fn general_purpose_io_registers_store_anything() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             sbi GPIOR0, 5
             ldi r16, 0x5A
@@ -1073,7 +1074,7 @@ fn general_purpose_io_registers_store_anything() {
 /// the firmware touches it.
 #[test]
 fn a_debugger_reads_and_writes_sram_and_registers() {
-    let mut mcu = load_elf(avr_asm!("done: rjmp done"));
+    let mut mcu = elf_load(avr_asm!("done: rjmp done"));
     mcu.write(0x0200, Size::Half, 0x1234).unwrap();
     assert_eq!((mcu.mem.peek(0x0200), mcu.mem.peek(0x0201)), (Some(0x34), Some(0x12)));
     assert_eq!(mcu.read(0x0200, Size::Half), Ok(0x1234));
@@ -1098,7 +1099,7 @@ fn the_chip_is_send() {
 /// the simulation around it cannot go back.
 #[test]
 fn reloading_firmware_keeps_the_time() {
-    let program = parse_elf(
+    let program = elf_parse(
         avr_asm!(
             "
             nop
@@ -1121,7 +1122,7 @@ fn reloading_firmware_keeps_the_time() {
 #[test]
 fn faults_stop_execution_at_the_faulting_instruction() {
     // Running into erased flash.
-    let mut mcu = load_elf(avr_asm!("nop"));
+    let mut mcu = elf_load(avr_asm!("nop"));
     let erased = in_atmega328p(ComponentFault::InvalidOpcode { pc: 1, opcode: 0xFFFF });
     assert_eq!(mcu.run(100), Err(erased.clone()));
     assert_eq!((mcu.cpu.pc, mcu.cycles()), (1, 1));
@@ -1141,7 +1142,7 @@ fn faults_stop_execution_at_the_faulting_instruction() {
     assert_eq!(mcu_with(&[0x9598]).step(), Err(fault));
 
     // Data access past the end of RAM.
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             nop
             sts RAMEND + 1, r0
@@ -1151,7 +1152,7 @@ fn faults_stop_execution_at_the_faulting_instruction() {
     assert_eq!(mcu.cpu.pc, 1);
 
     // LPM past the end of flash.
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r30, 0x00
             ldi r31, 0x80           ; byte 0x8000, word 0x4000
@@ -1164,7 +1165,7 @@ fn faults_stop_execution_at_the_faulting_instruction() {
 
 #[test]
 fn run_stops_at_the_cycle_limit() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
         1:  nop
             rjmp 1b
@@ -1210,7 +1211,7 @@ fn timer_overflow_interrupt_arrives_on_the_expected_cycle() {
             rjmp done               ; 8..10, 10..12, ...: instruction boundaries on even cycles
         "
     );
-    let mut mcu = load_elf(elf);
+    let mut mcu = elf_load(elf);
     let vector = label(elf, "ovf_vector");
     // The counter reaches 0xFF at cycle 260 and wraps at edge 261, raising
     // the flag. The interrupt logic sees it from 262, which is a boundary of
@@ -1252,7 +1253,7 @@ fn timer_overflow_interrupt_arrives_on_the_expected_cycle() {
 /// priority: "The lower the address the higher is the priority level."
 #[test]
 fn one_instruction_runs_after_sei_and_after_reti() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             jmp main
             .org 4 * TIMER0_COMPA_vect_num, 0xff
@@ -1301,7 +1302,7 @@ fn one_instruction_runs_after_sei_and_after_reti() {
 /// TOV0.
 #[test]
 fn polling_the_overflow_flag_sees_it_in_the_cycle_it_is_raised() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             jmp 1f                  ; 0..3
         1:  ldi r16, 1 << CS00
@@ -1356,7 +1357,7 @@ fn sleep_skips_straight_to_the_wake_up_interrupt() {
             rjmp done
         "
     );
-    let mut mcu = load_elf(elf);
+    let mut mcu = elf_load(elf);
     // The timer counts at multiples of 1024, so it overflows at 256 * 1024.
     // The interrupt is visible one cycle later. The response takes four
     // cycles from the flag (DS40002061B section 7.7.1) and waking five more:
@@ -1382,7 +1383,7 @@ fn sleep_skips_straight_to_the_wake_up_interrupt() {
 #[test]
 fn sleep_needs_the_enable_bit() {
     // Without the sleep-enable bit, SLEEP is a one-cycle no-op.
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             sleep
             inc r21
@@ -1394,7 +1395,7 @@ fn sleep_needs_the_enable_bit() {
     assert_eq!((mcu.cpu.r[21], mcu.cycles()), (1, 4));
 
     // Asleep with interrupts disabled: nothing can wake it.
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 1 << SE
             out SMCR, r16
@@ -1411,7 +1412,7 @@ fn sleep_needs_the_enable_bit() {
 
 #[test]
 fn reserved_timer_modes_stop_the_run() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 1 << WGM02
             out TCCR0B, r16         ; mode 4, reserved
@@ -1426,7 +1427,7 @@ fn reserved_timer_modes_stop_the_run() {
 #[test]
 fn simulation_time_follows_the_cpu_clock() {
     use microsim_core::sim::Time;
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
         1:  nop
             nop
@@ -1442,7 +1443,7 @@ fn simulation_time_follows_the_cpu_clock() {
 
 // ---- I/O ports and nets ----
 
-use microsim_core::chip::oscillator::{Pins, add_crystal};
+use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level};
 use microsim_core::units::{Capacitance, Resistance};
@@ -1459,7 +1460,7 @@ fn cycle(n: u64) -> Time {
 /// has its pull-up.
 #[test]
 fn output_pins_change_at_the_end_of_the_writing_cycle() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             sbi DDRB, DDB5          ; 0..2: output, low
             sbi PORTB, PORTB5       ; 2..4: high
@@ -1501,7 +1502,7 @@ fn output_pins_change_at_the_end_of_the_writing_cycle() {
 fn pin_reads_lag_writes_by_one_instruction() {
     // The internal RC oscillator, which leaves all of port B to the port.
     let rc = Board::new(atmega328p::device()).skip_start_up();
-    let mut mcu = load_elf_for(
+    let mut mcu = elf_load_for(
         rc,
         avr_asm!(
             "
@@ -1533,7 +1534,7 @@ fn pin_reads_lag_writes_by_one_instruction() {
 #[test]
 fn from_2v4_a_pin_reads_low_up_to_0v3_of_vcc_and_high_from_0v6_of_vcc() {
     let unknown = vec![FindingKind::UnknownInput];
-    let read = |supply, pin| read_pd2(crystal(16_000_000), supply, pin);
+    let read = |supply, pin| pd2_read(crystal(16_000_000), supply, pin);
     assert_eq!(read(5.0, 1.5), (false, vec![]));
     assert_eq!(read(5.0, 2.0), (false, unknown.clone()));
     assert_eq!(read(5.0, 2.9), (false, unknown.clone()));
@@ -1548,7 +1549,7 @@ fn from_2v4_a_pin_reads_low_up_to_0v3_of_vcc_and_high_from_0v6_of_vcc() {
 #[test]
 fn below_2v4_a_pin_reads_low_up_to_0v2_of_vcc_and_high_from_0v7_of_vcc() {
     let unknown = vec![FindingKind::UnknownInput];
-    let read = |supply, pin| read_pd2(crystal(16_000_000), supply, pin);
+    let read = |supply, pin| pd2_read(crystal(16_000_000), supply, pin);
     assert_eq!(read(2.0, 0.4), (false, vec![]));
     assert_eq!(read(2.0, 0.5), (false, unknown.clone()));
     assert_eq!(read(2.0, 1.3), (false, unknown.clone()));
@@ -1559,7 +1560,7 @@ fn below_2v4_a_pin_reads_low_up_to_0v2_of_vcc_and_high_from_0v7_of_vcc() {
 /// says how a pin reads, so a driven pin reads as a level nobody knows.
 #[test]
 fn below_1v8_a_driven_pin_is_a_finding() {
-    let read = read_pd2(crystal(16_000_000), 1.5, 1.5);
+    let read = pd2_read(crystal(16_000_000), 1.5, 1.5);
     assert_eq!(read, (false, vec![FindingKind::UnknownInput]));
 }
 
@@ -1570,10 +1571,10 @@ fn a_pin_driven_from_rails_that_nothing_connects_to_the_chips_floats() {
     let mut mcu = build(|a| {
         a.input(20, 0x09).halt();
     });
-    let part = mcu.sim.add_rails("PART VCC", "PART GND");
+    let part = mcu.sim.rails_add("PART VCC", "PART GND");
     let pd2 = mcu.pad("PD2").unwrap();
     let output =
-        mcu.sim.build_component("U2", None).on(part).add_driver(pd2, Electrical::PLACEHOLDER);
+        mcu.sim.component_build("U2", None).on(part).driver_add(pd2, Electrical::PLACEHOLDER);
     mcu.drive(output, Drive::High);
     mcu.sim.allow(FindingKind::FloatingInput);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
@@ -1588,10 +1589,10 @@ fn a_pin_with_a_resistor_to_a_floating_net_is_a_finding() {
     let mut mcu = build(|a| {
         a.input(20, 0x09).halt();
     });
-    let ends = [mcu.pad("PD2").unwrap(), mcu.sim.add_net("OPEN")];
+    let ends = [mcu.pad("PD2").unwrap(), mcu.sim.net_add("OPEN")];
     let resistance = Resistance::from_ohms(1_000);
-    let mut r1 = mcu.sim.build_component("R1", None);
-    r1.add_element(Element::Resistor { ends, resistance });
+    let mut r1 = mcu.sim.component_build("R1", None);
+    r1.element_add(Element::Resistor { ends, resistance });
     mcu.sim.allow(FindingKind::FloatingInput);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     let found: Vec<_> = mcu.sim.findings().iter().map(|found| (found.kind, found.net)).collect();
@@ -1605,7 +1606,7 @@ fn a_pin_with_a_resistor_to_a_floating_net_is_a_finding() {
 /// assertion".
 #[test]
 fn external_drivers_are_read_through_the_synchroniser() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
         1:  sbis PIND, PIND2        ; reads at cycles 0, 3, 6, ...
             rjmp 1b
@@ -1615,9 +1616,9 @@ fn external_drivers_are_read_through_the_synchroniser() {
         "
     ));
     let pd2 = mcu.pad("PD2").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(pd2, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let button = mcu.nets_mut().driver_add(pd2, bench, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::Low);
 
     assert_eq!(mcu.run(100), Ok(Stop::Deadline));
@@ -1638,7 +1639,7 @@ fn external_drivers_are_read_through_the_synchroniser() {
 /// resistor is activated". Section 14.2.4: PINx reads the pin.
 #[test]
 fn a_pull_up_loses_to_a_switch_and_an_output_shorts_against_one() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, (1 << PORTD3) | (1 << PORTD2)
             out PORTD, r16          ; pull-ups on PD2 and PD3
@@ -1652,10 +1653,10 @@ fn a_pull_up_loses_to_a_switch_and_an_output_shorts_against_one() {
     let pd2 = mcu.pad("PD2").unwrap();
     let pd3 = mcu.pad("PD3").unwrap();
     // A switch to ground on PD2, closed, and another on PD3, open for now.
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let switch2 = mcu.nets_mut().add_driver(pd2, bench, Electrical::PLACEHOLDER);
-    let switch3 = mcu.nets_mut().add_driver(pd3, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let switch2 = mcu.nets_mut().driver_add(pd2, bench, Electrical::PLACEHOLDER);
+    let switch3 = mcu.nets_mut().driver_add(pd3, bench, Electrical::PLACEHOLDER);
     mcu.drive(switch2, Drive::Low);
 
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
@@ -1689,11 +1690,11 @@ fn reading_a_floating_button_is_a_finding() {
             rjmp done
         "
     );
-    let mut mcu = load_elf(program);
+    let mut mcu = elf_load(program);
     let pd2 = mcu.pad("PD2").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    mcu.nets_mut().add_driver(pd2, bench, Electrical::PLACEHOLDER); // the open button
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    mcu.nets_mut().driver_add(pd2, bench, Electrical::PLACEHOLDER); // the open button
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
         mcu.run(100)
     else {
@@ -1704,10 +1705,10 @@ fn reading_a_floating_button_is_a_finding() {
         (FindingKind::FloatingInput, Some("PD2"), "a PINx register")
     );
 
-    let mut mcu = load_elf(program);
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    mcu.nets_mut().add_driver(pd2, bench, Electrical::PLACEHOLDER);
+    let mut mcu = elf_load(program);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    mcu.nets_mut().driver_add(pd2, bench, Electrical::PLACEHOLDER);
     mcu.sim.allow(FindingKind::FloatingInput);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.sim.findings().len(), 1);
@@ -1718,7 +1719,7 @@ fn reading_a_floating_button_is_a_finding() {
 #[test]
 fn port_c_has_seven_pins_with_rstdisbl_programmed() {
     let config = crystal(16_000_000).program("RSTDISBL");
-    let mut mcu = load_elf_for(
+    let mut mcu = elf_load_for(
         config,
         avr_asm!(
             "
@@ -1740,16 +1741,16 @@ fn port_c_has_seven_pins_with_rstdisbl_programmed() {
 
 /// A program that sets every bit of a port's DDRx and PORTx, and reads its
 /// PINx, DDRx and PORTx, from `pinx` on.
-fn set_port(pinx: u16) -> impl FnOnce(&mut Asm) {
+fn port_set(pinx: u16) -> impl FnOnce(&mut Asm) {
     move |a| {
         a.ldi(16, 0xFF).out(pinx + 1, 16).out(pinx + 2, 16).nop();
         a.input(20, pinx).input(21, pinx + 1).input(22, pinx + 2).halt();
     }
 }
 
-/// What [`set_port`] reads on `board`.
+/// What [`port_set`] reads on `board`.
 fn port_reads(board: Board, pinx: u16) -> [u8; 3] {
-    let mut mcu = build_for(board, set_port(pinx));
+    let mut mcu = build_for(board, port_set(pinx));
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     [mcu.cpu.r[20], mcu.cpu.r[21], mcu.cpu.r[22]]
 }
@@ -1795,12 +1796,12 @@ fn a_pin_change_interrupt_on_a_pin_of_the_crystal_is_a_fault() {
 #[test]
 fn a_chip_runs_from_a_crystal_that_was_on_the_board_first() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
-    let ends = ["X1", "X2"].map(|name| sim.add_net(name));
+    let rails = sim.supply_add("VCC", "GND", 5.0);
+    let ends = ["X1", "X2"].map(|name| sim.net_add(name));
     let pins = Pins { input: ends[1], output: ends[0], ground: rails.gnd };
-    let mut y1 = sim.build_component("Y1", None);
+    let mut y1 = sim.component_build("Y1", None);
     let crystal_16mhz = Crystal::new(Frequency::from_mhz(16));
-    add_crystal(&mut y1, pins, crystal_16mhz, Capacitance::from_pf(22));
+    crystal_add(&mut y1, pins, crystal_16mhz, Capacitance::from_pf(22));
     let id = Mcu::builder("U1", crystal(16_000_000).config)
         .pad("PB7", ends[0])
         .pad("PB6", ends[1])
@@ -1819,8 +1820,8 @@ fn a_chip_does_not_start_with_a_driver_on_its_crystal() {
     let mut mcu = crystal(16_000_000).build().unwrap();
     let xtal1 = mcu.pad("PB6").unwrap();
     let rails = mcu.rails;
-    let mut bench = mcu.sim.build_component("U2", None).on(rails);
-    let driver = bench.add_driver(xtal1, Electrical::PLACEHOLDER);
+    let mut bench = mcu.sim.component_build("U2", None).on(rails);
+    let driver = bench.driver_add(xtal1, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Low);
     assert_eq!(
         mcu.start().unwrap_err().to_string(),
@@ -1842,7 +1843,7 @@ const PS_PER_CYCLE: u64 = 62_500;
 /// model takes the earliest, T1 + T2.
 #[test]
 fn the_clock_prescaler_slows_the_cpu_clock_from_the_edge_after_the_write() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 1 << CLKPCE    ; cycle 0
             sts CLKPR, r16          ; cycles 1 and 2: CLKPCE is set at edge 3
@@ -1879,7 +1880,7 @@ fn a_clock_beyond_the_speed_grade_at_the_supplys_voltage_is_a_finding() {
         let mut mcu = build_for(config, |p| {
             p.ldi(16, 0x80).ldi(17, 0x00).sts(CLKPR, 16).sts(CLKPR, 17).halt();
         });
-        mcu.set_volts(volts);
+        mcu.volts_set(volts);
         let result = mcu.run(100);
         (result.err().map(|fault| fault.to_string()), mcu.now())
     };
@@ -1927,7 +1928,7 @@ fn the_clock_prescaler_only_changes_within_four_cycles_of_setting_clkpce() {
     assert_eq!(with_gap(3), (0x00, 0x00, 16_000_000), "read in cycle 8");
 
     // Without CLKPCE first, nothing happens at all.
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 0x03
             sts CLKPR, r16
@@ -2004,11 +2005,11 @@ fn toggle_on_overflow(clkps: u8) -> (Vec<Time>, Clock) {
             rjmp 1b
         "
     );
-    let mut mcu = load_elf(elf);
+    let mut mcu = elf_load(elf);
     // ldi r17, clkps
     let ldi = u32::from(label(elf, "clkps"));
     assert_eq!(mcu.mem.flash_word(ldi), Some(0xE010));
-    mcu.mem.load_flash(ldi * 2, &[0x10 | clkps]).unwrap();
+    mcu.mem.flash_load(ldi * 2, &[0x10 | clkps]).unwrap();
 
     assert_eq!(mcu.run_until(Time::from_ms(2)), Ok(Stop::Deadline));
     let nets = mcu.nets();
@@ -2035,7 +2036,7 @@ fn a_timer_that_is_already_waiting_follows_a_change_of_the_clock() {
     // ...but from edge 17 on, the edges of the divided clock are 500 ns
     // apart instead of 62.5 ns.
     let mut expected = Clock::new(16_000_000);
-    expected.set_frequency(17, 2_000_000);
+    expected.frequency_set(17, 2_000_000);
     for (index, &time) in slow.iter().enumerate() {
         let edge = fast_clock.edge_at_or_after(fast[index]);
         assert!(edge > 17);
@@ -2067,12 +2068,12 @@ fn a_chip_added_later_starts_then() {
     use microsim_core::sim::{Sim, Time};
 
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let rails = sim.supply_add("VCC", "GND", 5.0);
     let wire = sim.nets_mut().add("wire");
     let other =
-        sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
-    sim.schedule_drive(other, Drive::High, Time::from_us(1));
-    sim.schedule_drive(other, Drive::HighZ, Time::from_us(2));
+        sim.component_build("bench", None).on(rails).driver_add(wire, Electrical::PLACEHOLDER);
+    sim.driver_schedule(other, Drive::High, Time::from_us(1));
+    sim.driver_schedule(other, Drive::HighZ, Time::from_us(2));
     sim.advance_to(Time::from_us(3)).unwrap();
 
     let id = Mcu::builder("U1", crystal(16_000_000).config)
@@ -2087,8 +2088,8 @@ fn a_chip_added_later_starts_then() {
         rjmp done
     "
     );
-    sim.get_mut(id).mem.load_flash(0, &elf_flash(elf)).unwrap();
-    place_crystal(&mut sim, id, atmega328p::device(), 16_000_000);
+    sim.get_mut(id).mem.flash_load(0, &elf_flash(elf)).unwrap();
+    crystal_place(&mut sim, id, atmega328p::device(), 16_000_000);
     assert_eq!(sim.get(id).cycles(), 0);
     assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted));
     // SBI takes two cycles and its write takes effect at the edge that
@@ -2106,7 +2107,7 @@ fn chips_on_a_board_share_the_nets_it_gives_their_pins() {
     use microsim_core::sim::{Sim, Time};
 
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let rails = sim.supply_add("VCC", "GND", 5.0);
     let wire = sim.nets_mut().add("wire");
     let driver = Mcu::builder("U1", crystal(16_000_000).config)
         .pad("PD5", wire)
@@ -2119,8 +2120,8 @@ fn chips_on_a_board_share_the_nets_it_gives_their_pins() {
         .build(&mut sim)
         .unwrap();
     let mut load = |id: microsim_core::sim::Id<Mcu>, elf: &[u8]| {
-        place_crystal(&mut sim, id, atmega328p::device(), 16_000_000);
-        sim.get_mut(id).mem.load_flash(0, &elf_flash(elf)).unwrap();
+        crystal_place(&mut sim, id, atmega328p::device(), 16_000_000);
+        sim.get_mut(id).mem.flash_load(0, &elf_flash(elf)).unwrap();
     };
     load(
         driver,
@@ -2161,7 +2162,7 @@ fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
     use microsim_core::sim::Sim;
 
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let rails = sim.supply_add("VCC", "GND", 5.0);
     let supplied = || {
         let chip = Mcu::builder("U1", crystal(16_000_000).config);
         let chip = chip.supply("4", rails.vcc).supply("6", rails.vcc).supply("18", rails.vcc);
@@ -2181,7 +2182,7 @@ fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
 #[test]
 fn a_board_cannot_wire_a_pad_the_chip_lacks() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let rails = sim.supply_add("VCC", "GND", 5.0);
     let wire = sim.nets_mut().add("wire");
     let Err(BuildError::NoSuchPad(error)) = Mcu::builder("U1", crystal(16_000_000).config)
         .pad("PC7", wire)
@@ -2208,7 +2209,7 @@ fn chips_loaded_from_one_image_share_its_flash() {
     use super::atmega328p::device;
     use super::mega::{Image, Mega};
 
-    let program = parse_elf(
+    let program = elf_parse(
         avr_asm!(
             "
             ldi r16, 0x2A
@@ -2222,7 +2223,7 @@ fn chips_loaded_from_one_image_share_its_flash() {
     let image = Image::new(device(), &program).unwrap();
     let mut chips: Vec<Standalone> = (0..3).map(|_| crystal(16_000_000).build().unwrap()).collect();
     for chip in &mut chips {
-        chip.load_image(&image).unwrap();
+        chip.image_load(&image).unwrap();
         assert!(chip.mem.shares_flash_with(&image));
         run_to_halt(chip);
         assert_eq!(chip.cpu.r[16], 0x2A);
@@ -2236,7 +2237,7 @@ fn a_chip_that_writes_its_flash_stops_sharing_it() {
     use super::atmega328p::device;
     use super::mega::{Image, Mega};
 
-    let program = parse_elf(
+    let program = elf_parse(
         avr_asm!(
             "
             ldi r16, 0x2A
@@ -2250,9 +2251,9 @@ fn a_chip_that_writes_its_flash_stops_sharing_it() {
     let image = Image::new(device(), &program).unwrap();
     let mut changed = crystal(16_000_000).build().unwrap();
     let mut other = crystal(16_000_000).build().unwrap();
-    changed.load_image(&image).unwrap();
-    other.load_image(&image).unwrap();
-    changed.mem.load_flash(0, &elf_flash(avr_asm!("ldi r16, 0x2B"))).unwrap();
+    changed.image_load(&image).unwrap();
+    other.image_load(&image).unwrap();
+    changed.mem.flash_load(0, &elf_flash(avr_asm!("ldi r16, 0x2B"))).unwrap();
 
     assert!(!changed.mem.shares_flash_with(&image));
     assert!(other.mem.shares_flash_with(&image));
@@ -2270,12 +2271,12 @@ fn an_image_replaces_flash_and_fills_in_the_eeprom() {
     use super::eeprom::ELF_ADDRESS;
     use super::mega::{Image, Mega};
 
-    let mut program = parse_elf(avr_asm!("done: rjmp done"), EM_AVR).unwrap();
+    let mut program = elf_parse(avr_asm!("done: rjmp done"), EM_AVR).unwrap();
     program.push(Segment { addr: ELF_ADDRESS + 2, data: vec![0x12, 0x34] });
     let image = Image::new(device(), &program).unwrap();
     let mut mcu = mcu_with(&[0; 8]);
     mcu.eeprom_mut().contents_mut()[0] = 0x77;
-    mcu.load_image(&image).unwrap();
+    mcu.image_load(&image).unwrap();
 
     assert_eq!(mcu.mem.flash_word(4), Some(0xFFFF), "erased");
     assert_eq!(mcu.eeprom().contents()[..4], [0x77, 0xFF, 0x12, 0x34]);
@@ -2287,7 +2288,7 @@ fn an_image_is_for_one_device() {
     use super::mega::{Image, Mega};
 
     let image = Image::new(super::atmega168p::device(), &[]).unwrap();
-    crystal(16_000_000).build().unwrap().load_image(&image).unwrap();
+    crystal(16_000_000).build().unwrap().image_load(&image).unwrap();
 }
 
 // ---- chips that share a net ----
@@ -2299,10 +2300,10 @@ fn share_a_net(hz: [u64; 2], first: &[u8], second: &[u8]) -> Vec<(Time, Level)> 
     use microsim_core::sim::{Sim, Time};
 
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
-    let wire = sim.add_net("wire");
+    let rails = sim.supply_add("VCC", "GND", 5.0);
+    let wire = sim.net_add("wire");
     let pull_up =
-        sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
+        sim.component_build("bench", None).on(rails).driver_add(wire, Electrical::PLACEHOLDER);
     sim.drive(pull_up, Drive::PullUp);
     for (reference, hz, program) in [("U1", hz[0], first), ("U2", hz[1], second)] {
         let id = Mcu::builder(reference, crystal(hz).config)
@@ -2310,8 +2311,8 @@ fn share_a_net(hz: [u64; 2], first: &[u8], second: &[u8]) -> Vec<(Time, Level)> 
             .rails(rails)
             .build(&mut sim)
             .unwrap();
-        place_crystal(&mut sim, id, atmega328p::device(), hz);
-        sim.get_mut(id).mem.load_flash(0, &elf_flash(program)).unwrap();
+        crystal_place(&mut sim, id, atmega328p::device(), hz);
+        sim.get_mut(id).mem.flash_load(0, &elf_flash(program)).unwrap();
     }
     assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted));
     sim.nets().history(wire).to_vec()
@@ -2407,7 +2408,7 @@ fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
 #[test]
 fn a_reset_keeps_r0_to_r31() {
     for cause in [Reset::External, Reset::PowerOn] {
-        let mut mcu = load_elf(avr_asm!(
+        let mut mcu = elf_load(avr_asm!(
             "
                 ldi r16, 0xA5
                 ldi r31, 0x5A

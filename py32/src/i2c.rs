@@ -72,7 +72,7 @@ const F040: Traits = Traits {
         (reg::OAR2, OA2MSK, "the I2C's address mask (OA2MSK)"),
         (reg::OAR2, !0xFF, "a reserved bit of I2C_OAR2"),
     ],
-    check_oar1: check_f040_oar1,
+    check_oar1: f040_oar1_check,
     addresses: true,
     smbus: true,
     oar1: OAR1_RESET,
@@ -95,7 +95,7 @@ const F040_I2C2: Traits = Traits {
 };
 
 /// F040 RM section 28.5.3.
-fn check_f040_oar1(value: u32) -> Option<&'static str> {
+fn f040_oar1_check(value: u32) -> Option<&'static str> {
     if value & OAR1_RESET == 0 {
         return Some("clearing bit 14 of I2C_OAR1, which is reserved and 1 after reset");
     }
@@ -111,7 +111,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 }
 
 /// Add one of the PY32F040's I2C interfaces.
-pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn f040_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let traits = if description.name == "I2C1" { &F040 } else { &F040_I2C2 };
     add_with(traits, description, cx);
 }

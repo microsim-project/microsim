@@ -1,7 +1,7 @@
 //! Parts built by name, with every family enabled.
 
 use microsim_core::Part;
-use microsim_core::chip::oscillator::{Pins, add_crystal};
+use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::chip::{BuildError, Die};
 use microsim_core::param::Param;
 use microsim_core::sim::net::{Crystal, Drive, Electrical, Level, NetId, Rails};
@@ -13,8 +13,8 @@ use microsim_registry::{PartBuilder, PartError, part};
 /// A simulation with a supply of 3.3 V and a net for a part's pin.
 fn board() -> (Sim, Rails, NetId) {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
-    let led = sim.add_net("LED");
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let led = sim.net_add("LED");
     (sim, rails, led)
 }
 
@@ -31,11 +31,11 @@ fn refused(built: Result<PartBuilder, PartError>) -> PartError {
 }
 
 /// Put Y1 between the pads `pads` of `part`, with its load capacitors.
-fn place_crystal(sim: &mut Sim, part: &Part, pads: [&str; 2], crystal: Crystal) {
+fn crystal_place(sim: &mut Sim, part: &Part, pads: [&str; 2], crystal: Crystal) {
     let [input, output] = pads.map(|pad| part.pad(pad).unwrap());
     let ground = sim.rails(part.component()).unwrap().gnd;
-    let mut y1 = sim.build_component("Y1", None);
-    add_crystal(&mut y1, Pins { input, output, ground }, crystal, Capacitance::from_pf(20));
+    let mut y1 = sim.component_build("Y1", None);
+    crystal_add(&mut y1, Pins { input, output, ground }, crystal, Capacitance::from_pf(20));
 }
 
 /// The levels that `net` took after the start, in order.
@@ -168,7 +168,7 @@ fn an_msp430_built_by_name_measures_the_temperature_of_its_die() {
     };
 
     let (mut sim, led, die) = build();
-    die.set_temperature(&mut sim, 30.0);
+    die.temperature_set(&mut sim, 30.0);
     die.temperature().set(&mut sim, Time::from_ms(5), 85.0);
     assert_eq!(sim.run_until(Time::from_ms(5)), Ok(Stop::Deadline));
     assert_eq!(sim.nets().level(led), Level::Low);
@@ -273,7 +273,7 @@ fn an_msp430fr2433_built_by_name_measures_the_temperature_of_its_die() {
     };
 
     let (mut sim, led, die) = build();
-    die.set_temperature(&mut sim, 30.0);
+    die.temperature_set(&mut sim, 30.0);
     die.temperature().set(&mut sim, Time::from_ms(5), 85.0);
     assert_eq!(sim.run_until(Time::from_ms(5)), Ok(Stop::Deadline));
     assert_eq!(sim.nets().level(led), Level::Low);
@@ -350,7 +350,7 @@ fn an_msp430_built_by_name_runs_from_the_crystal_on_its_pins() {
         let u1 = u1.pad("RST", rails.vcc).unwrap();
         let u1 = u1.memory("flash", &flash).unwrap().rails(rails).build("U1", &mut sim).unwrap();
         if let Some(crystal) = crystal {
-            place_crystal(&mut sim, &u1, ["P2.6", "P2.7"], crystal);
+            crystal_place(&mut sim, &u1, ["P2.6", "P2.7"], crystal);
         }
         sim.run_until(Time::from_ms(20)).map(|_| levels(&sim, led))
     };
@@ -446,15 +446,15 @@ fn an_rp2040_built_by_name_runs_its_boot_rom() {
 #[test]
 fn an_rp2040_runs_with_its_core_supply_on_a_net_of_its_own() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("3V3", "GND", 3.3);
-    let core = sim.add_net("1V1");
+    let rails = sim.supply_add("3V3", "GND", 3.3);
+    let core = sim.net_add("1V1");
     let u1 = part("RP2040")
         .and_then(|part| part.pin("23", core))
         .and_then(|part| part.pin("50", core))
         .and_then(|part| part.memory("rom", &rp2040_rom()))
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap();
-    sim.add_source(core, rails.gnd, 1.1);
+    sim.source_add(core, rails.gnd, 1.1);
     sim.run_until(Time::from_ms(1)).unwrap();
     let gpio25 = u1.pad("GPIO25").unwrap();
     assert_eq!(sim.voltage(gpio25, rails.gnd), Some(3.3), "GPIO25 is high at IOVDD's level");
@@ -466,8 +466,8 @@ fn an_rp2040_runs_with_its_core_supply_on_a_net_of_its_own() {
 #[test]
 fn an_rp2040_on_a_single_supply_makes_its_core_supply() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("3V3", "GND", 3.3);
-    let core = sim.add_net("1V1");
+    let rails = sim.supply_add("3V3", "GND", 3.3);
+    let core = sim.net_add("1V1");
     let mut u1 = part("RP2040").unwrap().memory("rom", &rp2040_rom()).unwrap();
     for pin in ["23", "45", "50"] {
         u1 = u1.pin(pin, core).unwrap();
@@ -483,8 +483,8 @@ fn an_rp2040_on_a_single_supply_makes_its_core_supply() {
 #[test]
 fn an_rp2040_with_its_io_supply_on_two_nets_is_not_built() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("3V3", "GND", 3.3);
-    let other = sim.add_net("1V8");
+    let rails = sim.supply_add("3V3", "GND", 3.3);
+    let other = sim.net_add("1V8");
     let error = part("RP2040")
         .and_then(|part| part.pin("10", other))
         .and_then(|part| part.memory("rom", &rp2040_rom()))
@@ -554,7 +554,7 @@ fn a_pad_or_a_pin_the_package_lacks_is_refused() {
 #[test]
 fn a_pad_goes_on_one_net_only() {
     let (mut sim, _, net) = board();
-    let other = sim.add_net("OTHER");
+    let other = sim.net_add("OTHER");
     let builder = part("ATmega328P-PU").unwrap().pad("PB5", net).unwrap();
     // PB5 is on pin 19 of the 28P3: DS40002061B figure 1-1.
     let builder = builder.pin("19", net).expect("the pin's pad is on the net already");
@@ -685,8 +685,8 @@ fn firmware_the_memory_does_not_take_fails_the_build() {
 fn an_avr_runs_from_the_crystal_on_its_pins() {
     let run = |pads: Option<[&str; 2]>, time| {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 5.0);
-        let led = sim.add_net("LED");
+        let rails = sim.supply_add("VCC", "GND", 5.0);
+        let led = sim.net_add("LED");
         let u1 = part("ATmega328P-PU")
             .and_then(|part| part.pad("PB5", led))
             .and_then(|part| part.fuse("CKSEL", 0b1111))
@@ -696,7 +696,7 @@ fn an_avr_runs_from_the_crystal_on_its_pins() {
             .and_then(|part| part.rails(rails).build("U1", &mut sim))
             .unwrap_or_else(|error| panic!("{error}"));
         if let Some(pads) = pads {
-            place_crystal(&mut sim, &u1, pads, Crystal::new(Frequency::from_mhz(16)));
+            crystal_place(&mut sim, &u1, pads, Crystal::new(Frequency::from_mhz(16)));
         }
         sim.run_until(Time::from_ms(time)).map(|_| levels(&sim, led))
     };
@@ -714,7 +714,7 @@ fn an_avr_runs_from_the_crystal_on_its_pins() {
 #[test]
 fn a_memory_is_programmed_by_its_name() {
     let elf = firmware("avr/tests/firmware/blink-sleep.elf");
-    let segments = microsim_loader::parse_elf(&elf, microsim_loader::EM_AVR).unwrap();
+    let segments = microsim_loader::elf_parse(&elf, microsim_loader::EM_AVR).unwrap();
     let mut flash = Vec::new();
     for segment in &segments {
         let end = segment.addr as usize + segment.data.len();
@@ -757,10 +757,10 @@ fn a_memory_the_part_lacks_or_data_too_long_is_refused() {
 fn an_stm8_built_by_name_runs_its_firmware() {
     let (mut sim, rails, led) = board();
     let resistor =
-        sim.build_component("R1", None).on(rails).add_driver(led, Electrical::PLACEHOLDER);
+        sim.component_build("R1", None).on(rails).driver_add(led, Electrical::PLACEHOLDER);
     sim.drive(resistor, Drive::PullUp);
     let hex = String::from_utf8(firmware("stm8/tests/firmware/blink.ihx")).unwrap();
-    let segments = microsim_loader::parse_ihex(&hex).unwrap();
+    let segments = microsim_loader::ihex_parse(&hex).unwrap();
     let u1 = part("stm8s103f3p")
         .and_then(|part| part.pad("PB5", led))
         .and_then(|part| part.segments(&segments).rails(rails).build("U1", &mut sim))
@@ -788,7 +788,7 @@ fn an_stm8_built_by_name_runs_from_the_crystal_on_its_pins() {
         let u1 = part("STM8S103F3P").unwrap().pad("PD4", led).unwrap().rails(rails);
         let segments = [Segment { addr: 0x8000, data: data.clone() }];
         let u1 = u1.segments(&segments).build("U1", &mut sim).unwrap();
-        place_crystal(&mut sim, &u1, ["PA1", "PA2"], Crystal::new(Frequency::from_hz(hz)));
+        crystal_place(&mut sim, &u1, ["PA1", "PA2"], Crystal::new(Frequency::from_hz(hz)));
         sim.run_until(Time::from_ms(10)).map(|_| levels(&sim, led))
     };
     assert_eq!(run(8_000_000).unwrap().last(), Some(&Level::High));
@@ -881,7 +881,7 @@ fn a_parameters_setting_wins_over_the_parts_and_the_parts_over_the_simulations()
     ];
     for (all, setup, us) in cases {
         let (mut sim, rails, led) = board();
-        sim.set_params(all);
+        sim.params_set(all);
         blinker(&mut sim, rails, led, "U1", setup);
         assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
         let_go_after(&sim, led, Time::from_us(us));
@@ -894,9 +894,9 @@ fn a_parameters_setting_wins_over_the_parts_and_the_parts_over_the_simulations()
 fn the_same_seed_gives_a_part_the_same_values_in_whatever_order_parts_are_built() {
     let run = |seed, order: [&str; 2]| {
         let mut sim = Sim::with_seed(seed);
-        let rails = sim.add_supply("VCC", "GND", 3.3);
+        let rails = sim.supply_add("VCC", "GND", 3.3);
         let leds = order.map(|reference| {
-            let led = sim.add_net(format!("{reference}.PA5"));
+            let led = sim.net_add(format!("{reference}.PA5"));
             blinker(&mut sim, rails, led, reference, Ok);
             (reference, led)
         });
@@ -945,8 +945,8 @@ fn a_parameter_that_cannot_be_set_is_refused() {
 #[test]
 fn a_logic_chip_built_by_name_runs_with_its_parameters() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
-    let [clear, serial] = ["CLEAR", "SERIAL"].map(|name| sim.add_net(name));
+    let rails = sim.supply_add("VCC", "GND", 5.0);
+    let [clear, serial] = ["CLEAR", "SERIAL"].map(|name| sim.net_add(name));
     let u1 = part("SN74HC595N")
         .and_then(|part| part.pad("SRCLR", clear))
         .and_then(|part| part.pin("9", serial))
@@ -955,12 +955,12 @@ fn a_logic_chip_built_by_name_runs_with_its_parameters() {
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!((u1.name(), u1.pad("QH'")), ("SN74HC595N", Ok(serial)));
     assert!(u1.cpu().is_none());
-    let mut bench = sim.build_component("bench", None).on(rails);
+    let mut bench = sim.component_build("bench", None).on(rails);
     for (net, drive) in [(clear, Drive::High), (u1.pad("OE").unwrap(), Drive::High)] {
-        let driver = bench.add_driver(net, Electrical::PLACEHOLDER);
+        let driver = bench.driver_add(net, Electrical::PLACEHOLDER);
         bench.drive(driver, drive);
         if net == clear {
-            bench.schedule_drive(driver, Drive::Low, Time::from_ns(100));
+            bench.driver_schedule(driver, Drive::Low, Time::from_ns(100));
         }
     }
     assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
@@ -981,7 +981,7 @@ fn a_logic_chip_is_refused_what_only_a_microcontroller_has() {
     );
     assert!(matches!(refused(builder().firmware(&[])), PartError::Firmware { .. }));
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let rails = sim.supply_add("VCC", "GND", 5.0);
     let firmware = [Segment { addr: 0, data: vec![0] }];
     let built = builder().segments(&firmware).rails(rails).build("U1", &mut sim);
     assert!(matches!(built, Err(PartError::Build(BuildError::Load(LoadError::Refused(_))))));
@@ -996,15 +996,15 @@ fn an_eeprom_built_by_name_holds_its_contents_and_gives_its_handle() {
     use microsim_parts::memory::{at28c16, at28c256};
 
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let rails = sim.supply_add("VCC", "GND", 5.0);
     let contents: Vec<u8> = (0..2048).map(|address| address as u8 ^ 0x5a).collect();
     let u1 = part("AT28C16-15PC")
         .and_then(|part| part.contents(&contents))
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));
-    let mut bench = sim.build_component("bench", None).on(rails);
+    let mut bench = sim.component_build("bench", None).on(rails);
     for pin in u1.pads().map(|(pin, _)| pin).filter(|pin| !pin.starts_with("I/O")) {
-        let driver = bench.add_driver(u1.pad(pin).unwrap(), Electrical::PLACEHOLDER);
+        let driver = bench.driver_add(u1.pad(pin).unwrap(), Electrical::PLACEHOLDER);
         bench.drive(driver, if pin == "WE" { Drive::High } else { Drive::Low });
     }
     assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
@@ -1041,7 +1041,7 @@ fn contents_that_a_part_cannot_hold_are_refused() {
 #[test]
 fn a_memory_whose_datasheet_does_not_say_what_a_new_one_holds_needs_contents() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let rails = sim.supply_add("VCC", "GND", 5.0);
     let built = part("AT28C16-15PC").and_then(|part| part.rails(rails).build("U1", &mut sim));
     assert_eq!(
         built.unwrap_err().to_string(),
@@ -1057,7 +1057,7 @@ fn a_thermometer_takes_its_serial_number_and_a_temperature() {
     use microsim_parts::sensor::ds18b20::{Ds18b20, Memory, Setup};
 
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VDD", "GND", 5.0);
+    let rails = sim.supply_add("VDD", "GND", 5.0);
     let setup = Setup { eeprom: Memory { th: 0x4B, tl: 0x46, config: 0x7F }, reserved: 0x0C };
     let build = |contents: Option<&[u8]>, sim: &mut Sim| {
         let part = part("DS18B20").unwrap().rails(rails).param("serial", "060504030201")?;
@@ -1071,7 +1071,7 @@ fn a_thermometer_takes_its_serial_number_and_a_temperature() {
     assert!(error.contains("it needs contents"), "{error}");
     let u2 = build(Some(&setup.contents()), &mut sim).unwrap();
     let chip = u2.handle::<Ds18b20>().unwrap();
-    chip.set_temperature(&mut sim, 21.5);
+    chip.temperature_set(&mut sim, 21.5);
     assert_eq!(chip.rom()[..7], [0x28, 1, 2, 3, 4, 5, 6]);
 }
 
@@ -1081,10 +1081,10 @@ fn a_thermometer_takes_its_serial_number_and_a_temperature() {
 fn a_part_with_a_second_supply_is_on_the_one_it_is_wired_to() {
     let high = |io_on_3v3: bool| {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 5.0);
+        let rails = sim.supply_add("VCC", "GND", 5.0);
         let mut module = part("UM245R").unwrap().rails(rails);
         if io_on_3v3 {
-            let io = sim.add_net("VIO");
+            let io = sim.net_add("VIO");
             module = module.pin("4", io).unwrap().pin("19", io).unwrap();
         }
         let u1 = module.build("U1", &mut sim).unwrap();
@@ -1101,16 +1101,16 @@ fn a_clock_with_a_battery_keeps_the_time_it_is_given() {
     use microsim_parts::rtc::ds3231::{DateTime, Rtc};
 
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let vcc = sim.add_source(rails.vcc, rails.gnd, 3.3);
-    let battery = sim.add_net("VBAT");
-    sim.add_source(battery, rails.gnd, 3.0);
+    let rails = sim.rails_add("VCC", "GND");
+    let vcc = sim.source_add(rails.vcc, rails.gnd, 3.3);
+    let battery = sim.net_add("VBAT");
+    sim.source_add(battery, rails.gnd, 3.0);
     let clock = part("DS3231SN").unwrap().rails(rails).pin("14", battery).unwrap();
     let u3 = clock.build("U3", &mut sim).unwrap();
     let rtc = u3.handle::<Rtc>().unwrap().clone();
     let noon = DateTime { year: 2026, month: 12, date: 22, day: 2, hour: 12, minute: 0, second: 0 };
-    rtc.set_time(&mut sim, noon);
-    sim.set_source(vcc, 0.0);
+    rtc.time_set(&mut sim, noon);
+    sim.source_set(vcc, 0.0);
     assert_eq!(sim.run_until(Time::from_secs(30)), Ok(Stop::Deadline));
     assert_eq!(rtc.time(&mut sim), Some(DateTime { second: 30, ..noon }));
 }
@@ -1133,14 +1133,14 @@ fn an_error_gives_what_it_wraps_as_its_source() {
     let error = part("ATmega328P-PU").unwrap().build("U1", &mut sim).unwrap_err();
     assert!(error.source().unwrap().is::<BuildError>());
 
-    let error = refused(part("ATmega328P-PU").unwrap().pad("PX1", sim.add_net("X")));
+    let error = refused(part("ATmega328P-PU").unwrap().pad("PX1", sim.net_add("X")));
     assert!(error.source().is_none());
 }
 
 #[test]
 fn a_builder_shows_its_part_and_its_wiring() {
     let mut sim = Sim::new();
-    let builder = part("ATmega328P-PU").unwrap().pad("PB5", sim.add_net("LED")).unwrap();
+    let builder = part("ATmega328P-PU").unwrap().pad("PB5", sim.net_add("LED")).unwrap();
     let shown = format!("{builder:?}");
     assert!(shown.contains(r#"name: "ATmega328P-PU", package: "28P3""#), "{shown}");
     assert!(shown.contains(r#""PB5""#), "{shown}");

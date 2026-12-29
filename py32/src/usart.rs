@@ -68,7 +68,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 }
 
 /// Add the PY32F040's USART1 or USART2.
-pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn f040_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(&F040, description, cx);
 }
 

@@ -13,7 +13,7 @@ use microsim_core::sim::net::{Drive, Electrical};
 use microsim_core::sim::{Builder, Stop, Time};
 use microsim_devices::usb::descriptor::TransferType;
 use microsim_devices::usb::{ControlError, Host, Recipient, RequestError, Stage, TransferError};
-use microsim_loader::{EM_AVR, parse_elf};
+use microsim_loader::{EM_AVR, elf_parse};
 use microsim_proto::usb::Pins;
 use microsim_proto::usb::transaction::{Direction, Endpoint};
 
@@ -59,7 +59,7 @@ const TARGETS: [Target; 2] = [
 /// Nets take no side between two pulls, so the host leaves out its pull-down on
 /// D+.
 pub fn host_on(socket: &mut Builder<'_>, pins: Pins) -> Host {
-    let pull_down = socket.add_driver(pins.dm, Electrical::PLACEHOLDER);
+    let pull_down = socket.driver_add(pins.dm, Electrical::PLACEHOLDER);
     socket.drive(pull_down, Drive::PullDown);
     Host::new(socket, pins, "a USB host")
 }
@@ -72,12 +72,12 @@ fn run<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
 ) -> Result<T, Fault> {
     let config = Config::new((target.device)()).fuses(&target.fuses).skip_start_up();
     let mut mcu: Standalone = on_16_mhz(config, target.xtal);
-    mcu.load(&parse_elf(&std::fs::read(target.elf).unwrap(), EM_AVR).unwrap()).unwrap();
+    mcu.load(&elf_parse(&std::fs::read(target.elf).unwrap(), EM_AVR).unwrap()).unwrap();
     let pins = Pins { dp: mcu.pad("DP").unwrap(), dm: mcu.pad("DM").unwrap() };
     let vbus = mcu.pad("VBUS").ok();
-    let mut socket = mcu.sim.build_component("J1", None).on(mcu.rails);
+    let mut socket = mcu.sim.component_build("J1", None).on(mcu.rails);
     if let Some(vbus) = vbus {
-        let driver = socket.add_driver(vbus, Electrical::PLACEHOLDER);
+        let driver = socket.driver_add(vbus, Electrical::PLACEHOLDER);
         socket.drive(driver, Drive::High);
     }
     let host = host_on(&mut socket, pins);
@@ -88,7 +88,7 @@ fn run<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
         result
     });
     assert_eq!(mcu.run_until(Time::from_secs(2))?, Stop::Requested);
-    Ok(mcu.sim.take_result(&task).expect("the script has ended"))
+    Ok(mcu.sim.result_take(&task).expect("the script has ended"))
 }
 
 /// Sections 9.1.2 and 9.4: the host resets the device, reads its descriptors
@@ -129,12 +129,12 @@ fn the_host_configures_the_device_and_a_stall_does_not_stay() {
     for target in &TARGETS {
         let script = |mut host: Host| async move {
             let mut control = host.enumerate(ADDRESS).await?.control;
-            let before = host.get_configuration(&mut control).await?;
-            host.set_configuration(&mut control, 1).await?;
-            let after = host.get_configuration(&mut control).await?;
+            let before = host.configuration_get(&mut control).await?;
+            host.configuration_set(&mut control, 1).await?;
+            let after = host.configuration_get(&mut control).await?;
             // The device has no interface to ask for its status.
-            let stalled = host.get_status(&mut control, Recipient::Interface(0)).await;
-            let status = host.get_status(&mut control, Recipient::Device).await?;
+            let stalled = host.status_get(&mut control, Recipient::Interface(0)).await;
+            let status = host.status_get(&mut control, Recipient::Device).await?;
             Ok::<_, RequestError>((before, after, stalled, status))
         };
         let (before, after, stalled, status) = run(target, script).unwrap().unwrap();
@@ -153,7 +153,7 @@ struct Pipes {
 /// Enumerate and configure the device, whose bulk packets are of `size`.
 async fn configure(host: &mut Host, size: usize) -> Pipes {
     let mut control = host.enumerate(ADDRESS).await.unwrap().control;
-    host.set_configuration(&mut control, 1).await.unwrap();
+    host.configuration_set(&mut control, 1).await.unwrap();
     let bulk = |number| Endpoint { max_packet: size, ..Endpoint::new(ADDRESS, number) };
     Pipes { control, output: bulk(3), input: bulk(4) }
 }
@@ -205,10 +205,10 @@ fn the_host_halts_an_endpoint_and_clears_the_halt() {
             let before = echo(&mut host, &mut pipes, &[1]).await;
             host.control_write(&mut pipes.control, halt(0x03), &[]).await.unwrap();
             let output = host.bulk_out(&mut pipes.output, &[2]).await;
-            host.clear_halt(&mut pipes.control, &mut pipes.output, Direction::Out).await.unwrap();
+            host.halt_clear(&mut pipes.control, &mut pipes.output, Direction::Out).await.unwrap();
             host.control_write(&mut pipes.control, halt(0x84), &[]).await.unwrap();
             let input = host.bulk_in(&mut pipes.input, 1).await;
-            host.clear_halt(&mut pipes.control, &mut pipes.input, Direction::In).await.unwrap();
+            host.halt_clear(&mut pipes.control, &mut pipes.input, Direction::In).await.unwrap();
             let after = echo(&mut host, &mut pipes, &[3]).await;
             (before, output, input, after)
         };

@@ -41,10 +41,10 @@ counted:
 fn board(config: Config, elf: &[u8], rst: Drive) -> (Standalone, DriverId) {
     let mut mcu = load(config, elf);
     let net = mcu.pad("RST").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
-    mcu.schedule_drive(driver, rst, Time::ZERO);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
+    mcu.driver_schedule(driver, rst, Time::ZERO);
     (mcu, driver)
 }
 
@@ -96,8 +96,8 @@ fn rst_low_resets_the_chip_with_a_bor() {
     let (mut mcu, bench) = board(config(), RUNS, Drive::High);
     run_to(&mut mcu, 50);
     assert_eq!((r(&mcu, 5), r(&mcu, 7)), (0x02, 1));
-    mcu.schedule_drive(bench, Drive::Low, Time::from_us(50));
-    mcu.schedule_drive(bench, Drive::High, Time::from_us(60));
+    mcu.driver_schedule(bench, Drive::Low, Time::from_us(50));
+    mcu.driver_schedule(bench, Drive::High, Time::from_us(60));
     run_to(&mut mcu, 55);
     assert!(mcu.chip.held_in_reset());
     assert_eq!(level(&mcu, "P1.0"), Level::Floating);
@@ -114,8 +114,8 @@ fn rst_low_resets_the_chip_with_a_bor() {
 fn the_chip_starts_twake_up_reset_after_rst_rises() {
     let (mut mcu, bench) = board(config(), RUNS, Drive::High);
     run_to(&mut mcu, 50);
-    mcu.schedule_drive(bench, Drive::Low, Time::from_us(50));
-    mcu.schedule_drive(bench, Drive::High, Time::from_us(500));
+    mcu.driver_schedule(bench, Drive::Low, Time::from_us(50));
+    mcu.driver_schedule(bench, Drive::High, Time::from_us(500));
     run_to(&mut mcu, 1_490);
     assert!(mcu.chip.held_in_reset());
     run_to(&mut mcu, 1_510);
@@ -129,8 +129,8 @@ fn the_chip_starts_twake_up_reset_after_rst_rises() {
 fn a_pulse_on_rst_shorter_than_treset_is_a_finding() {
     let (mut mcu, bench) = board(config(), RUNS, Drive::High);
     run_to(&mut mcu, 50);
-    mcu.schedule_drive(bench, Drive::Low, Time::from_us(50));
-    mcu.schedule_drive(bench, Drive::High, Time::from_us(51));
+    mcu.driver_schedule(bench, Drive::Low, Time::from_us(50));
+    mcu.driver_schedule(bench, Drive::High, Time::from_us(51));
     let rst = Some("RST".to_owned());
     assert_eq!(finding(&mut mcu, 100), (FindingKind::PulseDuration, rst, BY));
 }
@@ -140,8 +140,8 @@ fn a_pulse_on_rst_shorter_than_treset_is_a_finding() {
 fn a_pulse_on_rst_of_treset_is_no_finding() {
     let (mut mcu, bench) = board(config(), RUNS, Drive::High);
     run_to(&mut mcu, 50);
-    mcu.schedule_drive(bench, Drive::Low, Time::from_us(50));
-    mcu.schedule_drive(bench, Drive::High, Time::from_us(52));
+    mcu.driver_schedule(bench, Drive::Low, Time::from_us(50));
+    mcu.driver_schedule(bench, Drive::High, Time::from_us(52));
     run_to(&mut mcu, 1_200);
     assert_eq!(r(&mcu, 7), 2);
 }
@@ -150,7 +150,7 @@ fn a_pulse_on_rst_of_treset_is_no_finding() {
 #[test]
 fn an_rst_whose_level_nobody_knows_is_a_finding() {
     let (mut mcu, bench) = board(config(), RUNS, Drive::High);
-    mcu.schedule_drive(bench, Drive::Unknown, Time::from_us(50));
+    mcu.driver_schedule(bench, Drive::Unknown, Time::from_us(50));
     let rst = Some("RST".to_owned());
     assert_eq!(finding(&mut mcu, 100), (FindingKind::UnknownInput, rst, BY));
 }
@@ -170,7 +170,7 @@ fn rst_low_through_power_on_holds_the_chip_until_it_rises() {
     );
     let config = Config::new(device()).part(PART).params(Param::Typical);
     let (mut mcu, bench) = board(config, program, Drive::Low);
-    mcu.schedule_drive(bench, Drive::High, Time::from_us(2_000));
+    mcu.driver_schedule(bench, Drive::High, Time::from_us(2_000));
     run_to(&mut mcu, 2_990);
     assert!(mcu.chip.held_in_reset());
     run_to(&mut mcu, 3_100);
@@ -257,11 +257,11 @@ isr:
 fn in_nmi_mode_a_falling_edge_with_sysnmiies_set_requests_the_user_nmi() {
     let (mut mcu, bench) = board(config(), nmi_program(true), Drive::High);
     run_to(&mut mcu, 50);
-    mcu.schedule_drive(bench, Drive::Low, Time::from_us(50));
+    mcu.driver_schedule(bench, Drive::Low, Time::from_us(50));
     run_to(&mut mcu, 200);
     assert!(!mcu.chip.held_in_reset());
     assert_eq!((r(&mcu, 6), r(&mcu, 7), r(&mcu, 8)), (0x02, 1, 1));
-    mcu.schedule_drive(bench, Drive::High, Time::from_us(200));
+    mcu.driver_schedule(bench, Drive::High, Time::from_us(200));
     run_to(&mut mcu, 300);
     assert_eq!(r(&mcu, 8), 1);
 }
@@ -271,10 +271,10 @@ fn in_nmi_mode_a_falling_edge_with_sysnmiies_set_requests_the_user_nmi() {
 fn in_nmi_mode_a_rising_edge_with_sysnmiies_clear_requests_the_user_nmi() {
     let (mut mcu, bench) = board(config(), nmi_program(false), Drive::High);
     run_to(&mut mcu, 50);
-    mcu.schedule_drive(bench, Drive::Low, Time::from_us(50));
+    mcu.driver_schedule(bench, Drive::Low, Time::from_us(50));
     run_to(&mut mcu, 100);
     assert_eq!(r(&mcu, 8), 0);
-    mcu.schedule_drive(bench, Drive::High, Time::from_us(100));
+    mcu.driver_schedule(bench, Drive::High, Time::from_us(100));
     run_to(&mut mcu, 200);
     assert_eq!((r(&mcu, 6), r(&mcu, 7), r(&mcu, 8)), (0x02, 1, 1));
 }
@@ -405,8 +405,8 @@ done:
     );
     let (mut mcu, bench) = board(config(), program, Drive::High);
     run_to(&mut mcu, 50);
-    mcu.schedule_drive(bench, Drive::Low, Time::from_us(50));
-    mcu.schedule_drive(bench, Drive::High, Time::from_us(60));
+    mcu.driver_schedule(bench, Drive::Low, Time::from_us(50));
+    mcu.driver_schedule(bench, Drive::High, Time::from_us(60));
     run_to(&mut mcu, 1_200);
     assert_eq!(r(&mcu, 5), 0x04);
 }
@@ -430,8 +430,8 @@ done:
          jmp ."
     );
     let (mut mcu, bench) = board(config(), program, Drive::High);
-    mcu.schedule_drive(bench, Drive::Low, Time::from_us(5_000));
-    mcu.schedule_drive(bench, Drive::High, Time::from_us(5_003));
+    mcu.driver_schedule(bench, Drive::Low, Time::from_us(5_000));
+    mcu.driver_schedule(bench, Drive::High, Time::from_us(5_003));
     run_to(&mut mcu, 40_000);
     assert_eq!(r(&mcu, 5), 0x04);
 }

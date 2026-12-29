@@ -12,7 +12,7 @@ use super::super::*;
 use super::{read, us, write};
 use crate::description::Description;
 use crate::description::testing::Bench;
-use crate::testing::{check_pinout, package_nets, pin_number};
+use crate::testing::{package_nets, pin_number, pinout_check};
 
 /// Contents for a 24XX256.
 static BLANK: [u8; Size::Kbit256.bytes()] = [0; Size::Kbit256.bytes()];
@@ -43,7 +43,7 @@ fn the_pinout_follows_the_datasheet() {
         let Pins { a0, a1, a2, scl, sda, wp } = pinout(&|pin| wiring.pads[pin]);
         let pins = [a0, a1, a2, sda, scl, wp];
         assert_eq!(pins.map(pin_number), [1, 2, 3, 5, 6, 7]);
-        check_pinout(part, pins);
+        pinout_check(part, pins);
     }
 }
 
@@ -65,10 +65,10 @@ fn the_names_are_ordering_codes() {
 /// The timing that `part` has at `volts`, as its longest times.
 fn times(part: &'static Description, volts: f64) -> [Time; 2] {
     let mut sim = Sim::new();
-    let rails = Some(sim.add_supply("VCC", "GND", volts));
+    let rails = Some(sim.supply_add("VCC", "GND", volts));
     let column = part.column("U1", &Wiring { rails, ..Wiring::default() }, &sim).unwrap();
     let parameters = Parameters::new(column.parameters).params(Param::Maximum);
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     ["TAA", "TWC"].map(|symbol| parameters.time(symbol, &sim.build(u1)))
 }
 

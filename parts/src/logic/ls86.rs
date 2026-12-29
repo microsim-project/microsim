@@ -53,7 +53,7 @@ pub fn add(sim: &mut Builder, gates: [TwoInputs; 4], timing: Timing) {
     for (pins, name) in gates.into_iter().zip(Y) {
         let inputs = [In::new(sim, pins.a), In::new(sim, pins.b)];
         let output = Out::delayed(sim, pins.y, Time::ZERO, &through).push_pull(sim, name);
-        sim.spawn_powered(move |cx| {
+        sim.powered_spawn(move |cx| {
             let mut output = output.clone();
             async move {
                 loop {

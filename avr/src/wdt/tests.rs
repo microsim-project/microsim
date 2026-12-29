@@ -645,11 +645,11 @@ fn wdr_does_nothing_without_a_model_of_the_watchdog() {
 fn the_watchdog_does_not_run_while_the_chip_is_in_reset() {
     let mut mcu = chip(|_| {});
     let net = mcu.pad("PC6").unwrap();
-    let mut part = mcu.sim.build_component("SW1", None).on(mcu.rails);
-    let button = part.add_driver(net, Electrical::PLACEHOLDER);
+    let mut part = mcu.sim.component_build("SW1", None).on(mcu.rails);
+    let button = part.driver_add(net, Electrical::PLACEHOLDER);
     assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
-    mcu.schedule_drive(button, Drive::Low, Time::from_us(10));
-    mcu.schedule_drive(button, Drive::HighZ, Time::from_ms(100));
+    mcu.driver_schedule(button, Drive::Low, Time::from_us(10));
+    mcu.driver_schedule(button, Drive::HighZ, Time::from_ms(100));
     run_to(&mut mcu, Time::from_ms(116) + RESET - MARGIN);
     assert!(!mcu.chip.held_in_reset());
     run_to(&mut mcu, Time::from_ms(116) + RESET + MARGIN);

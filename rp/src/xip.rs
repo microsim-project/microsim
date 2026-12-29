@@ -229,7 +229,7 @@ impl Xip {
             return Err(unmodelled("a write to the XIP address window at 0x11 to 0x13"));
         }
         let (_, flushed) = self.flush(cx);
-        cx.halt_core(flushed.saturating_sub(cx.cycle));
+        cx.core_halt(flushed.saturating_sub(cx.cycle));
         self.cache.remove(address & WORD);
         Ok(())
     }

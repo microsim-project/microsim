@@ -81,7 +81,7 @@
 //! RM0316 rev 10 chapter 13 gives the F303xB/C/D/E's DMA1 7 channels and DMA2
 //! 5 (table 75), each with an interrupt of its own, and the C0's registers and
 //! behaviour. There is no DMAMUX: the requests of each channel's row in tables
-//! 76 and 78 are ORed into it (section 13.3.2), and [`add_f3`] serves those
+//! 76 and 78 are ORed into it (section 13.3.2), and [`f3_add`] serves those
 //! of the SPIs, the U(S)ARTs, the I2Cs and the timers. Two of them at once on a
 //! channel are a fault, as "only one request must be enabled at a time". SYSCFG
 //! refuses the remaps that move some to other channels. With no DMAMUX, the
@@ -318,7 +318,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 
 /// Add DMA1 or DMA2 of the STM32F303xB/C/D/E, whose channels each serve fixed
 /// requests, without a DMAMUX.
-pub fn add_f3(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f3_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let requests = match description.name.as_str() {
         "DMA1" => F3_DMA1_REQUESTS.as_slice(),
         "DMA2" => F3_DMA2_REQUESTS.as_slice(),
@@ -418,7 +418,7 @@ async fn behaviour(cx: Cx<Regs>) {
             regs.serving = Some(x);
             let serving = regs.item_under_way(x);
             regs.under_way = Some(serving);
-            regs.publish_progress(bus);
+            regs.progress_publish(bus);
             if let Some(routes) = regs.routes(bus) {
                 routes.serving = Some(serving);
             }
@@ -706,9 +706,9 @@ impl Line {
     /// The line `id`, with its request on `signal`.
     fn new(id: u32, signal: String, cx: &mut Context) -> Self {
         let acknowledge = cx.signal(&dmamux::acknowledge_of(&signal));
-        let acknowledge = cx.sim.add_driver(acknowledge, INTERNAL);
+        let acknowledge = cx.sim.driver_add(acknowledge, INTERNAL);
         let ready = cx.signal(&dmamux::ready_of(&signal));
-        let ready = cx.sim.add_driver(ready, INTERNAL);
+        let ready = cx.sim.driver_add(ready, INTERNAL);
         let request = cx.signal(&signal);
         Line { id, signal, request, acknowledge, level: false, ready, waiting: None }
     }
@@ -819,7 +819,7 @@ impl Regs {
     fn fail(&mut self, x: usize, cx: &mut BusCx) {
         self.transfer_error(x, cx.cycle);
         self.under_way = None;
-        self.publish_progress(cx);
+        self.progress_publish(cx);
         if let Some(routes) = self.routes(cx) {
             routes.serving = None;
         }
@@ -910,7 +910,7 @@ impl Regs {
         })
     }
 
-    fn write_ifcr(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn ifcr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let bits = (1 << (4 * self.channels.len())) - 1;
         if value & !bits != 0 {
             return Err(PeripheralFault::Unmodelled {
@@ -926,7 +926,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_ccr(&mut self, x: usize, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn ccr_write(&mut self, x: usize, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         if value & !0x7FFF != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of DMA_CCRx" });
         }
@@ -1034,12 +1034,12 @@ impl Regs {
             let waiting = self.channels.iter().any(|c| c.enabled() && c.ndt != 0 && serves(c));
             line.drive_ready(waiting, cx);
         }
-        self.publish_progress(cx);
+        self.progress_publish(cx);
     }
 
     /// Tell the peripherals what the channels that serve their requests have
     /// done, where the requests are fixed: see [`dmamux::Routes::fixed`].
-    fn publish_progress(&self, cx: &mut BusCx) {
+    fn progress_publish(&self, cx: &mut BusCx) {
         if !self.fixed {
             return;
         }
@@ -1066,7 +1066,7 @@ impl Regs {
     fn tell_gate(&self, cx: &mut BusCx) {
         let working = self.channels.iter().any(|channel| channel.enabled() && channel.ndt != 0);
         let hold = if working { Hold::Working("a DMA") } else { Hold::Idle };
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
     }
 
     /// Tell RCC and the DMAMUX which channels are enabled.
@@ -1096,7 +1096,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -1106,12 +1106,12 @@ impl Regs {
             return match offset {
                 // Read-only.
                 reg::ISR => Ok(()),
-                reg::IFCR => self.write_ifcr(value),
+                reg::IFCR => self.ifcr_write(value),
                 offset => Err(self.names.no_model(offset)),
             };
         };
         if register == reg::CCR {
-            return self.write_ccr(x, value, cx);
+            return self.ccr_write(x, value, cx);
         }
         let channel = &mut self.channels[x];
         let old = match register {
@@ -1146,7 +1146,7 @@ impl Regs {
         Ok(())
     }
 
-    fn check_access(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn access_check(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a DMA with its clock disabled in RCC",
@@ -1187,7 +1187,7 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.check_access(size, cx).and_then(|()| self.register(addr - self.base))
+        self.access_check(size, cx).and_then(|()| self.register(addr - self.base))
     }
 
     fn write(
@@ -1197,8 +1197,8 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let written = self.check_access(size, cx);
-        let written = written.and_then(|()| self.write_register(addr - self.base, value, cx));
+        let written = self.access_check(size, cx);
+        let written = written.and_then(|()| self.register_write(addr - self.base, value, cx));
         written?;
         self.drive_ready(cx);
         self.publish_enabled(cx);

@@ -48,7 +48,7 @@ impl Bus for Memory {
         Ok(())
     }
 
-    fn write_bit(&mut self, _: u16, _: u8, _: bool, _: Cycles) -> Result<(), ComponentFault> {
+    fn bit_write(&mut self, _: u16, _: u8, _: bool, _: Cycles) -> Result<(), ComponentFault> {
         unreachable!("no test uses SBI or CBI")
     }
 
@@ -60,7 +60,7 @@ impl Bus for Memory {
         unreachable!("no test sleeps")
     }
 
-    fn restart_watchdog(&mut self) -> Result<(), ComponentFault> {
+    fn watchdog_restart(&mut self) -> Result<(), ComponentFault> {
         unreachable!("no test uses WDR")
     }
 }
@@ -330,7 +330,7 @@ fn lpm(d: u16) -> u16 {
 }
 
 /// Words of program memory that load RAMPZ with `rampz` and Z with `z`.
-fn set_rampz_z(rampz: u8, z: u16) -> [u16; 4] {
+fn rampz_z_set(rampz: u8, z: u16) -> [u16; 4] {
     let [low, high] = z.to_le_bytes();
     [ldi(16, rampz), out(RAMPZ_IO, 16), ldi(30, low), ldi(31, high)]
 }
@@ -359,13 +359,13 @@ const TABLE: u32 = 0x1_A000;
 #[test]
 fn elpm_reads_the_byte_at_rampz_and_z_in_three_cycles() {
     for (op, d) in [(ELPM, 0_usize), (elpm(17), 17), (elpm_post_inc(17), 17)] {
-        let mut program = set_rampz_z(3, 0x4001).to_vec();
+        let mut program = rampz_z_set(3, 0x4001).to_vec();
         program.push(op);
         let (mut cpu, mut memory) = atmega2560(&[(0, &program), (TABLE, &[0xBEEF])]);
         assert_eq!(run(&mut cpu, &mut memory, 5), 3, "{op:#06x}");
         assert_eq!(cpu.r[d], 0xBE, "{op:#06x}");
     }
-    let mut program = set_rampz_z(3, 0x4000).to_vec();
+    let mut program = rampz_z_set(3, 0x4000).to_vec();
     program.push(elpm(17));
     let (mut cpu, mut memory) = atmega2560(&[(0, &program), (TABLE, &[0xBEEF])]);
     run(&mut cpu, &mut memory, 5);
@@ -380,13 +380,13 @@ fn elpm_reads_the_byte_at_rampz_and_z_in_three_cycles() {
 #[test]
 fn elpm_post_increment_carries_out_of_z_into_rampz() {
     for op in [ELPM, elpm(17)] {
-        let mut program = set_rampz_z(1, 0xFFFF).to_vec();
+        let mut program = rampz_z_set(1, 0xFFFF).to_vec();
         program.push(op);
         let (mut cpu, mut memory) = atmega2560(&[(0, &program)]);
         run(&mut cpu, &mut memory, 5);
         assert_eq!((cpu.rampz, cpu.reg16(Z)), (1, 0xFFFF), "{op:#06x}");
     }
-    let mut program = set_rampz_z(1, 0xFFFF).to_vec();
+    let mut program = rampz_z_set(1, 0xFFFF).to_vec();
     program.push(elpm_post_inc(17));
     let (mut cpu, mut memory) = atmega2560(&[(0, &program), (0xFFFF, &[0xA55A])]);
     run(&mut cpu, &mut memory, 5);
@@ -400,7 +400,7 @@ fn elpm_post_increment_carries_out_of_z_into_rampz() {
 /// setting."
 #[test]
 fn lpm_ignores_rampz() {
-    let mut program = set_rampz_z(3, 0x4001).to_vec();
+    let mut program = rampz_z_set(3, 0x4001).to_vec();
     program.push(lpm(17));
     let (mut cpu, mut memory) = atmega2560(&[(0, &program), (0x2000, &[0x1234])]);
     run(&mut cpu, &mut memory, 5);
@@ -538,7 +538,7 @@ fn a_load_or_store_that_moves_its_own_pointer_is_unpredictable() {
                 }
                 // The pointer at 0x1000, inside SRAM, and r16 not a byte of it.
                 let (mut cpu, mut memory) = atmega2560(&[(0, &[base | (16 << 4) | kind])]);
-                cpu.set_reg16(pointer as usize, 0x1000);
+                cpu.reg16_set(pointer as usize, 0x1000);
                 assert_eq!(cpu.step(&mut memory), Ok(2), "{verb} r16, kind {kind:#x}");
             }
         }

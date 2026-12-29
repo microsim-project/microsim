@@ -398,7 +398,7 @@ impl Channel {
     }
 
     /// Add `requests` to the counter of requests, which saturates.
-    fn add_requests(&mut self, requests: u64) {
+    fn requests_add(&mut self, requests: u64) {
         let requests = u64::from(self.requests) + requests;
         self.requests = requests.min(MAX_REQUESTS.into()) as u32;
     }
@@ -557,7 +557,7 @@ impl Dma {
         for channel in &mut self.channels {
             if let (true, Ok(Pacing::Timer(timer))) = (channel.busy, channel.pacing()) {
                 let timer = &self.timers[timer];
-                channel.add_requests(timer.requests(cycle) - timer.requests(channel.counted));
+                channel.requests_add(timer.requests(cycle) - timer.requests(channel.counted));
                 channel.counted = cycle;
             }
         }
@@ -571,7 +571,7 @@ impl Dma {
         for channel in &mut self.channels {
             if let (true, Ok(Pacing::Wrap(wrap))) = (channel.busy, channel.pacing()) {
                 let wrap = &self.wraps[wrap];
-                channel.add_requests(wrap.pulses(bus.nets, bus.clock, channel.counted, bus.cycle));
+                channel.requests_add(wrap.pulses(bus.nets, bus.clock, channel.counted, bus.cycle));
                 channel.counted = bus.cycle;
             }
         }
@@ -687,7 +687,7 @@ impl Dma {
     }
 
     /// Write TIMERn at `cycle`: the timer counts its requests from then.
-    fn write_timer(&mut self, index: usize, value: u32, cycle: u64) -> Result<(), Refused> {
+    fn timer_write(&mut self, index: usize, value: u32, cycle: u64) -> Result<(), Refused> {
         self.count(cycle);
         let (x, y) = (u64::from(value >> 16), u64::from(value & 0xFFFF));
         let timer = Timer { x, y, since: cycle };
@@ -897,7 +897,7 @@ impl Dma {
     }
 
     /// Write a channel's register.
-    fn write_csr(&mut self, index: usize, csr: Csr, value: u32) -> Result<(), Refused> {
+    fn csr_write(&mut self, index: usize, csr: Csr, value: u32) -> Result<(), Refused> {
         let channel = &mut self.channels[index];
         match csr {
             Csr::ReadAddr => channel.read_addr = value,
@@ -923,14 +923,14 @@ impl Dma {
 impl Block for Dma {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         self.sync(cx);
-        let read = self.read_register(offset, cx);
+        let read = self.register_read(offset, cx);
         self.serve(cx);
         read
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         self.sync(cx);
-        let written = self.write_register(offset, value, cx.cycle);
+        let written = self.register_write(offset, value, cx.cycle);
         self.request(cx.cycle);
         self.serve(cx);
         written
@@ -963,7 +963,7 @@ impl Block for Dma {
 }
 
 impl Dma {
-    fn read_register(&mut self, offset: u32, cx: &BusCx) -> Result<u32, Refused> {
+    fn register_read(&mut self, offset: u32, cx: &BusCx) -> Result<u32, Refused> {
         if offset < CHANNEL * CHANNELS as u32 {
             let channel = &self.channels[(offset / CHANNEL) as usize];
             let in_flight = channel.in_flight * channel.bytes();
@@ -1010,11 +1010,11 @@ impl Dma {
         }
     }
 
-    fn write_register(&mut self, offset: u32, value: u32, cycle: u64) -> Result<(), Refused> {
+    fn register_write(&mut self, offset: u32, value: u32, cycle: u64) -> Result<(), Refused> {
         if offset < CHANNEL * CHANNELS as u32 {
             let index = (offset / CHANNEL) as usize;
             let slot = (offset % 0x10 / 4) as usize;
-            self.write_csr(index, ALIASES[(offset % CHANNEL / 0x10) as usize][slot], value)?;
+            self.csr_write(index, ALIASES[(offset % CHANNEL / 0x10) as usize][slot], value)?;
             return if slot == 3 { self.trigger(index, value, cycle) } else { Ok(()) };
         }
         let channels = (1 << CHANNELS) - 1;
@@ -1026,7 +1026,7 @@ impl Dma {
             INTE1 => self.inte[1] = value & 0xFFFF,
             INTF1 => self.intf[1] = value & 0xFFFF,
             TIMER..MULTI_CHAN_TRIGGER => {
-                self.write_timer(((offset - TIMER) / 4) as usize, value, cycle)?;
+                self.timer_write(((offset - TIMER) / 4) as usize, value, cycle)?;
             }
             MULTI_CHAN_TRIGGER => {
                 for index in (0..CHANNELS).filter(|&index| value & channels & 1 << index != 0) {

@@ -10,7 +10,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32g071::{Config, device};
@@ -50,7 +50,7 @@ fn bench() -> Bench {
         b main
     "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let w =
         |mcu: &mut Standalone, addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
     // RM0444 rev 6 sections 5.4.13 and 5.4.15: IOPENR's GPIOA, APBENR1's

@@ -30,24 +30,24 @@ fn bench() -> Bench {
 /// `kind` has the pad.
 fn bench_of(kind: Kind) -> Bench {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let rails = sim.rails_add("VCC", "GND");
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let pad = sim.nets_mut().add("VBUS");
-    let vbus = sim.nets_mut().add_driver(pad, bench, Electrical::PLACEHOLDER);
+    let vbus = sim.nets_mut().driver_add(pad, bench, Electrical::PLACEHOLDER);
     let [dp, dm] = ["D+", "D-"].map(|name| sim.nets_mut().add(name));
-    let pull_up = sim.nets_mut().add_driver(dp, bench, PULL_UP);
+    let pull_up = sim.nets_mut().driver_add(dp, bench, PULL_UP);
     let layout = Layout::as_on_the_atmega328p();
     let (vectors, pad) = match kind {
         Kind::WithVbus => (Vectors::as_on_the_atmega32u4(), Some(pad)),
         Kind::WithoutVbus => (VECTORS_WITHOUT_VBUS, None),
     };
     let [attached, heard] = ["ATTACHED", "HEARD"].map(|name| sim.nets_mut().add(name));
-    let attached = sim.nets_mut().add_driver(attached, bench, Electrical::PLACEHOLDER);
+    let attached = sim.nets_mut().driver_add(attached, bench, Electrical::PLACEHOLDER);
     let pads = Pads { dp, dm, pull_up, vbus: pad, attached, heard };
     let usb = Usb::placed(kind, layout, vectors, pads);
     let [dp, dm] =
-        [dp, dm].map(|net| sim.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER));
+        [dp, dm].map(|net| sim.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER));
     let clock = Clock::new(16_000_000);
     let usb_endpoints = Endpoints::new(kind.dpram());
     let shared = Shared { usb_endpoints, ..Shared::default() };

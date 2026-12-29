@@ -205,9 +205,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         domain_reset_at: Time::ZERO,
         nets: [cx.signal(RTC_DOMAIN_RESET), cx.signal(CALENDAR_OVERFLOW)],
         inputs,
-        wakes: (cx.sim.add_driver(wakes, Electrical::PLACEHOLDER), false),
-        event: (cx.sim.add_driver(event, Electrical::PLACEHOLDER), false),
-        flags: (cx.sim.add_driver(flags, Electrical::PLACEHOLDER), false),
+        wakes: (cx.sim.driver_add(wakes, Electrical::PLACEHOLDER), false),
+        event: (cx.sim.driver_add(event, Electrical::PLACEHOLDER), false),
+        flags: (cx.sim.driver_add(flags, Electrical::PLACEHOLDER), false),
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
@@ -377,7 +377,7 @@ impl Regs {
     /// Section 31.6.1 has an input's detection "configured before enabling the
     /// tamper detection". A change of TAMPxTRG in edge detection is taken, as
     /// the chip in the module's documentation has it.
-    fn check_inputs(
+    fn inputs_check(
         &self,
         (cr1, cr2, fltcr): (u32, u32, u32),
         clocked: bool,
@@ -431,7 +431,7 @@ impl Regs {
 
     /// Refuse to enable a tamper input, by TAMP_CR1 `cr1`, on a pin that an
     /// output of the RTC drives, which RM0444 rev 6 table 153 gives priority.
-    fn check_outputs(&self, cr1: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn outputs_check(&self, cr1: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         let driven = rtc::output::driven_nets(cx.shared::<Shared>());
         if self.inputs.nets(cr1 & !self.cr1 & TAMP).any(|net| driven.contains(&net)) {
             return Err(PeripheralFault::Unmodelled {
@@ -456,7 +456,7 @@ impl Regs {
         Ok(())
     }
 
-    fn read_register(&self, offset: u32) -> Result<u32, PeripheralFault> {
+    fn register_read(&self, offset: u32) -> Result<u32, PeripheralFault> {
         Ok(match offset {
             reg::CR1 => self.cr1,
             reg::CR2 => self.cr2,
@@ -472,7 +472,7 @@ impl Regs {
     }
 
     /// Take a write of `value` at `offset`. `clocked` says that RTCCLK runs.
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -484,19 +484,19 @@ impl Regs {
                 return refuse("a reserved bit of TAMP_CR1");
             }
             reg::CR1 => {
-                self.check_inputs((value, self.cr2, self.fltcr), clocked)?;
+                self.inputs_check((value, self.cr2, self.fltcr), clocked)?;
                 self.cr1 = value;
             }
             reg::CR2 if value & !CR2_BITS != 0 => return refuse("a reserved bit of TAMP_CR2"),
             reg::CR2 => {
-                self.check_inputs((self.cr1, value, self.fltcr), clocked)?;
+                self.inputs_check((self.cr1, value, self.fltcr), clocked)?;
                 self.cr2 = value;
             }
             reg::FLTCR if value & !FLTCR_BITS != 0 => {
                 return refuse("a reserved bit of TAMP_FLTCR");
             }
             reg::FLTCR => {
-                self.check_inputs((self.cr1, self.cr2, value), clocked)?;
+                self.inputs_check((self.cr1, self.cr2, value), clocked)?;
                 self.fltcr = value;
             }
             reg::IER if value & !(ITAMP | TAMP) != 0 => {
@@ -533,7 +533,7 @@ impl MemoryMapped for Regs {
         self.sync(cx)?;
         self.detect(cx)?;
         self.follow(cx)?;
-        self.read_register(addr - self.base)
+        self.register_read(addr - self.base)
     }
 
     fn write(
@@ -555,9 +555,9 @@ impl MemoryMapped for Regs {
         let now = cx.time();
         let clocked = rtc::rtcclk(cx).is_some_and(|clock| clock.edge_at_or_before(now).is_some());
         if addr - self.base == reg::CR1 {
-            self.check_outputs(value, cx)?;
+            self.outputs_check(value, cx)?;
         }
-        self.write_register(addr - self.base, value, clocked)?;
+        self.register_write(addr - self.base, value, clocked)?;
         self.detect(cx)?;
         self.follow(cx)
     }
@@ -578,7 +578,7 @@ impl Registers for Regs {
             self.clone_from(initial);
             self.inputs = inputs;
             self.inputs.domain_reset();
-            self.inputs.give_pins(0, cx);
+            self.inputs.pins_give(0, cx);
         }
         // The function starts again, and has let go of the lines.
         self.inputs.reset();

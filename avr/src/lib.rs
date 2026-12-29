@@ -143,7 +143,7 @@ pub trait Bus {
     /// This is separate from `write` because on this chip family SBI and CBI
     /// affect only the addressed bit. A read-modify-write of the whole byte
     /// would wrongly clear other flags that clear when written with 1.
-    fn write_bit(
+    fn bit_write(
         &mut self,
         addr: u16,
         bit: u8,
@@ -160,7 +160,7 @@ pub trait Bus {
     fn sleep(&mut self) -> Result<bool, Self::Error>;
 
     /// The CPU executed WDR, which starts the watchdog's count again.
-    fn restart_watchdog(&mut self) -> Result<(), Self::Error>;
+    fn watchdog_restart(&mut self) -> Result<(), Self::Error>;
 
     /// The CPU executed LPM or ELPM at the word address `at`, which reads the
     /// byte of program memory at `byte_addr`, unless self-programming has it

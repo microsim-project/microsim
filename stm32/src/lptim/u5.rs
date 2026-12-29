@@ -149,7 +149,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let signals: &[&str] = if name == "LPTIM4" { &["OUT"] } else { &["CH1", "CH2"] };
     let outputs = signals.iter().map(|signal| {
         let net = cx.signal(&format!("{name}_{signal}"));
-        Output { driver: cx.sim.add_driver(net, INTERNAL), driven: None }
+        Output { driver: cx.sim.driver_add(net, INTERNAL), driven: None }
     });
     let outputs = outputs.collect();
     let apb = crate::clocks::apb_of(chip, name).expect("an LPTIM is on an APB");
@@ -474,7 +474,7 @@ impl Regs {
             }
             Event::Start => {
                 let (_, one_shot) = self.start.take().expect("a start is due");
-                self.check_values()?;
+                self.values_check()?;
                 let repetitions = self.active.rcr;
                 self.begin(Run { origin: edge, one_shot, repetitions, compares: [None; 2] });
             }
@@ -502,7 +502,7 @@ impl Regs {
             self.lower();
             return Ok(());
         }
-        self.check_values()?;
+        self.values_check()?;
         self.begin(Run { origin: edge, repetitions: self.active.rcr, ..run });
         Ok(())
     }
@@ -528,7 +528,7 @@ impl Regs {
 
     /// Section 58.4.10: the waveforms "require the LPTIM_ARR register value to
     /// be strictly greater than the LPTIM_CCRx register value".
-    fn check_values(&self) -> Result<(), PeripheralFault> {
+    fn values_check(&self) -> Result<(), PeripheralFault> {
         let Values { arr, ccr, .. } = self.active;
         if ccr.iter().any(|&ccr| arr <= ccr) { refused(ARR_TOO_LOW) } else { Ok(()) }
     }
@@ -551,7 +551,7 @@ impl Regs {
             return Ok(());
         }
         self.active = self.preloaded;
-        self.check_values()?;
+        self.values_check()?;
         let count = self.count_at(edge);
         match register {
             Value::Arr if value < count => {
@@ -621,7 +621,7 @@ impl Regs {
             ),
         };
         if std::mem::replace(&mut self.told, hold) != hold {
-            cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+            cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
         }
     }
 
@@ -642,7 +642,7 @@ impl Regs {
 
     /// Section 58.7.10: LPTIM_CFGR "must only be modified when the LPTIM is
     /// disabled".
-    fn write_cfgr(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cfgr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let polarity = if self.has_channels() { 0 } else { WAVPOL };
         let bits = CFGR_BITS | polarity | if self.encoder { ENC } else { 0 };
         let what = [
@@ -666,7 +666,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(ENABLE | SNGSTRT | CNTSTRT | COUNTRST | RSTARE) != 0 {
             return refused("a reserved bit of LPTIM_CR");
         }
@@ -692,17 +692,17 @@ impl Regs {
         // The last of the two counter clocks.
         let from = kernel.after(cx.cycle, cx) + 2 * self.prescaler() - 1;
         self.enabled = Some((kernel, from));
-        self.hold_kernel(true, cx);
+        self.kernel_hold(true, cx);
         Ok(())
     }
 
     /// Have RCC keep the kernel clock as it is, or no longer.
-    fn hold_kernel(&self, on: bool, cx: &mut BusCx) {
+    fn kernel_hold(&self, on: bool, cx: &mut BusCx) {
         let shared = cx.shared_mut::<Shared>();
         match self.apb {
             Apb::Three if on => shared.on_msik += 1,
             Apb::Three => shared.on_msik -= 1,
-            _ => shared.clocks.hold_pclk(on),
+            _ => shared.clocks.pclk_hold(on),
         }
     }
 
@@ -711,7 +711,7 @@ impl Regs {
             return refused("clearing LPTIM_CR's ENABLE before a write of a register has arrived");
         }
         self.enabled = None;
-        self.hold_kernel(false, cx);
+        self.kernel_hold(false, cx);
         self.active = self.preloaded;
         (self.start, self.run, self.high) = (None, None, [false; 2]);
         Ok(())
@@ -808,7 +808,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_dier(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn dier_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         if self.has_channels() && value & DMA != 0 {
             return refused("a DMA request of an LPTIM (LPTIM_DIER UEDE, CC1DE and CC2DE)");
         }
@@ -819,7 +819,7 @@ impl Regs {
     }
 
     /// Section 58.7.17.
-    fn write_ccmr1(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn ccmr1_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         let channel = CC1SEL | CC1E | CC1P | INPUT_ONLY;
         if value & !(channel | channel << 16) != 0 {
             return refused("a reserved bit of LPTIM_CCMR1");
@@ -847,7 +847,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cfgr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cfgr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         // IN1SEL, IN2SEL, IC1SEL and IC2SEL (section 58.7.15).
         let captures = if self.has_channels() { 0b11 << 16 | 0b11 << 20 } else { 0 };
         let bits = 0b11 | captures | if self.encoder { 0b11 << 4 } else { 0 };
@@ -858,7 +858,7 @@ impl Regs {
         Ok(())
     }
 
-    fn check_access(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn access_check(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
             return refused("an LPTIM with its clock disabled in RCC");
         }
@@ -876,7 +876,7 @@ const NO_CHANNELS: &str = "a register of the channels, which LPTIM4 does not hav
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.check_access(size, cx)?;
+        self.access_check(size, cx)?;
         self.sync(cx)?;
         Ok(match addr - self.base {
             reg::ISR => self.isr,
@@ -913,7 +913,7 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.check_access(size, cx)?;
+        self.access_check(size, cx)?;
         self.sync(cx)?;
         match addr - self.base {
             // Read-only.
@@ -922,15 +922,15 @@ impl MemoryMapped for Regs {
                 return refused("a reserved bit of LPTIM_ICR");
             }
             reg::ICR => self.isr &= !value,
-            reg::DIER => self.write_dier(value, cx)?,
-            reg::CFGR => self.write_cfgr(value)?,
-            reg::CR => self.write_cr(value, cx)?,
+            reg::DIER => self.dier_write(value, cx)?,
+            reg::CFGR => self.cfgr_write(value)?,
+            reg::CR => self.cr_write(value, cx)?,
             reg::CCMR1 | reg::CCR2 if !self.has_channels() => return refused(NO_CHANNELS),
             reg::CCR1 => self.send(Value::Ccr(0), value, cx)?,
             reg::ARR => self.send(Value::Arr, value, cx)?,
-            reg::CFGR2 => self.write_cfgr2(value)?,
+            reg::CFGR2 => self.cfgr2_write(value)?,
             reg::RCR => self.send(Value::Rcr, value, cx)?,
-            reg::CCMR1 => self.write_ccmr1(value, cx)?,
+            reg::CCMR1 => self.ccmr1_write(value, cx)?,
             reg::CCR2 => self.send(Value::Ccr(1), value, cx)?,
             offset => return Err(self.names.no_model(offset)),
         }
@@ -945,9 +945,9 @@ impl Registers for Regs {
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, Hold::Idle);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
         if self.enabled.is_some() {
-            self.hold_kernel(false, cx);
+            self.kernel_hold(false, cx);
         }
         self.clone_from(initial);
         Ok(())

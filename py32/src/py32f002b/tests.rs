@@ -6,10 +6,10 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Square};
 use microsim_core::units::Frequency;
 use microsim_desc::Limits;
-use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 use super::*;
-use crate::testing::{STOP, add_crystal};
+use crate::testing::{STOP, crystal_add};
 
 const RCC: u32 = 0x4002_1000;
 const CR: u32 = RCC;
@@ -86,9 +86,9 @@ fn wait(mcu: &mut Standalone, time: Time) {
 /// The board's driver on `pin`.
 fn bench(mcu: &mut Standalone, pin: &str) -> DriverId {
     let net = mcu.pad(pin).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER)
 }
 
 /// DS tables 1-1 and 1-2: every part has 24 KB of flash and 3 KB of SRAM. DS
@@ -210,7 +210,7 @@ fn the_lse_starts_as_fast_as_its_drive_says_and_needs_no_dbp() {
     for (driver, ms) in [(0b01, 280), (0b10, 420), (0b11, 300)] {
         let mut mcu = chip();
         let ends = ["PC1", "PB7"].map(|pad| mcu.pad(pad).unwrap());
-        add_crystal(&mut mcu.sim, ends, mcu.rails.gnd, 32_768, None);
+        crystal_add(&mut mcu.sim, ends, mcu.rails.gnd, 32_768, None);
         set(&mut mcu, CR, HSION | 7 << 11); // The core need not run fast.
         set(&mut mcu, ECSCR, driver << 16);
         set(&mut mcu, BDCR, 1);
@@ -456,7 +456,7 @@ fn the_watchdog_resets_the_chip() {
 fn an_exti_line_wakes_the_chip_from_stop_mode_in_the_datasheets_time() {
     for (lpr, us) in [(0b00, 7.4), (0b01, 11.0)] {
         let mut mcu = chip();
-        mcu.load(&parse_elf(STOP, EM_ARM).unwrap()).unwrap();
+        mcu.load(&elf_parse(STOP, EM_ARM).unwrap()).unwrap();
         let button = bench(&mut mcu, "PA0");
         mcu.drive(button, Drive::Low);
         set(&mut mcu, GPIOA, 0xFFEF & !(0b11 << 10 | 0b11) | 0b01 << 10);
@@ -483,11 +483,11 @@ fn an_exti_line_wakes_the_chip_from_stop_mode_in_the_datasheets_time() {
 fn a_comparator_wakes_the_chip_from_stop_mode_on_either_regulator() {
     for lpr in [0b00, 0b01] {
         let mut mcu = chip();
-        mcu.load(&parse_elf(STOP, EM_ARM).unwrap()).unwrap();
+        mcu.load(&elf_parse(STOP, EM_ARM).unwrap()).unwrap();
         let [plus, minus] = ["PB1", "PB0"].map(|pin| mcu.pad(pin).unwrap());
         let gnd = mcu.rails.gnd;
-        let input = mcu.sim.add_source(plus, gnd, 1.0);
-        mcu.sim.add_source(minus, gnd, 2.0);
+        let input = mcu.sim.source_add(plus, gnd, 1.0);
+        mcu.sim.source_add(minus, gnd, 2.0);
         let moder = read(&mut mcu, GPIOA);
         set(&mut mcu, GPIOA, moder & !(0b11 << 10) | 0b01 << 10);
         set(&mut mcu, CSR, 1);
@@ -500,7 +500,7 @@ fn a_comparator_wakes_the_chip_from_stop_mode_on_either_regulator() {
         wait(&mut mcu, Time::from_ms(1));
         let led = mcu.pad("PA5").unwrap();
         assert_eq!(mcu.nets().level(led), Level::Low, "LPR {lpr:02b}: asleep");
-        mcu.sim.set_source(input, 3.0);
+        mcu.sim.source_set(input, 3.0);
         wait(&mut mcu, Time::from_us(100));
         assert_eq!(mcu.nets().level(led), Level::High, "LPR {lpr:02b}: awake");
     }
@@ -516,7 +516,7 @@ fn the_lptim_wakes_the_chip_from_stop_mode() {
     // ARRM comes 50 periods after the start, and ARROK within the first few.
     for (flag, from, to) in [(1 << 1, 50, 60), (1 << 4, 2, 7)] {
         let mut mcu = chip();
-        mcu.load(&parse_elf(STOP, EM_ARM).unwrap()).unwrap();
+        mcu.load(&elf_parse(STOP, EM_ARM).unwrap()).unwrap();
         let moder = read(&mut mcu, GPIOA);
         set(&mut mcu, GPIOA, moder & !(0b11 << 10) | 0b01 << 10);
         set(&mut mcu, CSR, 1);

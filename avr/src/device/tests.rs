@@ -8,7 +8,7 @@ use crate::atmega48::{self, ATMEGA328P};
 use crate::atmega328p::{self, FLASH_WORDS, PART, RAM_END, RAM_START, Standalone};
 use crate::mega::Stop;
 use crate::testing::{
-    Board, crystal, crystal_for, in_atmega328p, in_u1, label, load_elf_for, step_to,
+    Board, crystal, crystal_for, elf_load_for, in_atmega328p, in_u1, label, step_to,
     without_self_programming,
 };
 use crate::{ComponentFault, adc, atmega168p, cpu, timer16};
@@ -269,15 +269,15 @@ fn a_program_on_the_atmega168p_ends_where_its_memory_does() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(crystal_for(atmega168p::device(), 16_000_000), program);
+    let mut mcu = elf_load_for(crystal_for(atmega168p::device(), 16_000_000), program);
     assert_eq!(mcu.cpu.sp, 0x04FF, "the stack starts at the end of SRAM");
     let fault = in_u1("ATmega168P", ComponentFault::BadDataAddress { addr: 0x0500 });
     assert_eq!(mcu.run(100), Err(fault));
     assert_eq!(mcu.cpu.r[17], 0x5A);
-    assert_eq!(mcu.mem.load_flash(0x3FFF, &[0]), Ok(()));
-    assert!(mcu.mem.load_flash(0x4000, &[0]).is_err(), "16 KiB of flash");
+    assert_eq!(mcu.mem.flash_load(0x3FFF, &[0]), Ok(()));
+    assert!(mcu.mem.flash_load(0x4000, &[0]).is_err(), "16 KiB of flash");
 
-    let mut mcu = load_elf_for(crystal_for(atmega328p::device(), 16_000_000), program);
+    let mut mcu = elf_load_for(crystal_for(atmega328p::device(), 16_000_000), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
 }
 
@@ -306,12 +306,12 @@ fn a_model_works_where_the_device_has_its_registers() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(crystal_for(device, 16_000_000), program);
+    let mut mcu = elf_load_for(crystal_for(device, 16_000_000), program);
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20] & 0b110, timer8::OCFA, "OCR0A matched, OCR0B did not");
 
     // The same program on the ATmega328P sets the top to 200 instead.
-    let mut mcu = load_elf_for(crystal_for(atmega328p::device(), 16_000_000), program);
+    let mut mcu = elf_load_for(crystal_for(atmega328p::device(), 16_000_000), program);
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20] & 0b110, timer8::OCFB);
 }
@@ -494,7 +494,7 @@ fn reads_as_described_after_reset(
         let shift = 8 * (u32::from(address) - register.address);
         let defined = (register.reset.defined >> shift) as u8;
         let expected = (register.reset.value >> shift) as u8 & defined;
-        let mut mcu = load_elf_for(rc(device), program);
+        let mut mcu = elf_load_for(rc(device), program);
         prepare(&mut mcu);
         [mcu.cpu.r[26], mcu.cpu.r[27]] = address.to_le_bytes();
         let name = format!("{peripheral}.{} at {address:#x}", register.name);
@@ -536,7 +536,7 @@ fn every_modelled_register_reads_as_the_datasheet_resets_it() {
 /// and the pin change interrupt reads it. PUD turns the pull-ups off, so other
 /// pins float. The power reduction registers would stop the clocks of what it
 /// turned on, and GTCCR would halt the timers.
-fn change_every_register(mcu: &mut Standalone, device: &Device) {
+fn every_register_change(mcu: &mut Standalone, device: &Device) {
     mcu.sim.allow(FindingKind::UnknownInput);
     mcu.sim.allow(FindingKind::FloatingInput);
     let ports = device.ports.iter().flat_map(|port| [port.pinx + 1, port.pinx + 2]);
@@ -563,11 +563,11 @@ fn every_modelled_register_reads_as_the_datasheet_resets_it_after_a_reset() {
         (atmega48::atmega168p().unwrap(), atmega168p::device()),
     ] {
         reads_as_described_after_reset(&chip, device, |mcu| {
-            change_every_register(mcu, device);
+            every_register_change(mcu, device);
             assert_eq!(mcu.reset(Reset::External), Ok(()));
         });
-        let mut mcu = load_elf_for(rc(device), avr_asm!("rjmp .-2"));
-        change_every_register(&mut mcu, device);
+        let mut mcu = elf_load_for(rc(device), avr_asm!("rjmp .-2"));
+        every_register_change(&mut mcu, device);
         assert_eq!(mcu.reset(Reset::External), Ok(()));
         let pins: Vec<_> = mcu.pads().map(|(name, net)| (name.to_owned(), net)).collect();
         for (name, net) in pins {
@@ -885,7 +885,7 @@ fn a_chip_with_eind_has_it_in_its_core() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(crystal_for(device, 16_000_000), program);
+    let mut mcu = elf_load_for(crystal_for(device, 16_000_000), program);
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[17], mcu.cpu.r[18]), (0x00, 0x01));
 }
@@ -924,7 +924,7 @@ fn an_interrupt_that_wakes_a_chip_with_a_three_byte_pc_takes_five_cycles_more() 
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(crystal_for(device, 16_000_000), elf);
+    let mut mcu = elf_load_for(crystal_for(device, 16_000_000), elf);
     // The timer overflows at 256 * 1024, visible a cycle later. Of the
     // response's five cycles, the CPU sees four after that (`mega::UNSEEN`),
     // and waking takes the five again and a cycle more (`Cpu::perform`).
@@ -955,7 +955,7 @@ fn rampz_has_the_bits_that_reach_the_flash() {
 ///
 /// Atmel-7766J section 27.6: "the RAMPZ register is only implemented when
 /// the program space is larger than 64KB". Section 4.6.1 gives the 32 kB
-/// ATmega32U4 RAMPZ all the same (see `plan_rampz`).
+/// ATmega32U4 RAMPZ all the same (see `rampz_plan`).
 #[test]
 fn rampz_is_left_unmodelled_where_z_reaches_the_flash() {
     let device = Device::new(&with_rampz(ATMEGA328P), PART).unwrap();
@@ -985,8 +985,8 @@ fn a_chip_with_rampz_has_it_in_its_core() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(crystal_for(device, 16_000_000), program);
-    mcu.mem.load_flash(0x3_0000, &[0x5A]).unwrap();
+    let mut mcu = elf_load_for(crystal_for(device, 16_000_000), program);
+    mcu.mem.flash_load(0x3_0000, &[0x5A]).unwrap();
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[17], mcu.cpu.r[18], mcu.cpu.r[19]), (0x00, 0x03, 0x5A));
 }
@@ -1159,7 +1159,7 @@ fn a_chip_without_flash_pages_has_no_self_programming() {
     let device = without_self_programming();
     assert!(device.models.iter().all(|planned| planned.name != "SPM"));
     let mut mcu = Board::new(device).skip_start_up().build().unwrap();
-    mcu.mem.load_flash(0, &0x95E8u16.to_le_bytes()).unwrap();
+    mcu.mem.flash_load(0, &0x95E8u16.to_le_bytes()).unwrap();
     let fault = ComponentFault::Unsupported { pc: 0, what: "SPM" };
     assert_eq!(mcu.step(), Err(in_atmega328p(fault)));
 }

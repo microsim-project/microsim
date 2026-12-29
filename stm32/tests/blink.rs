@@ -3,7 +3,7 @@
 
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_stm32::stm32c031::{Config, Param, Standalone, device};
 
 /// The STM32C031's tRSTTEMPO, typical: DS13867 rev 4 table 26.
@@ -14,7 +14,7 @@ const TYPICAL: Time = Time::from_us(270);
 fn blink(name: &str, run: Time) -> Vec<(Time, Level)> {
     let path = format!("{}/tests/firmware/{name}", env!("CARGO_MANIFEST_DIR"));
     let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
-    mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run_until(run).unwrap(), Stop::Deadline);
     let pa5 = mcu.pad("PA5").unwrap();
     mcu.nets().history(pa5).to_vec()

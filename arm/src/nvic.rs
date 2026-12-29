@@ -306,7 +306,7 @@ impl Nvic {
     /// interrupt pending whenever the interrupt is not active, including
     /// after its handler returns or software clears it. Returns whether one
     /// becoming pending is an event for WFE.
-    pub fn set_lines(&mut self, lines: &[u64]) -> bool {
+    pub fn lines_set(&mut self, lines: &[u64]) -> bool {
         let mut set = Set::default();
         for (i, &word) in lines.iter().enumerate() {
             // Only the lines that are high: the chip passes all four words
@@ -428,7 +428,7 @@ impl Nvic {
     /// STIR: "the same effect as setting the NVIC ISPR bit" of the
     /// interrupt, if the chip has it (B3.2.26). Returns whether that is an
     /// event for WFE.
-    pub(crate) fn write_stir(&mut self, value: u32) -> bool {
+    pub(crate) fn stir_write(&mut self, value: u32) -> bool {
         let n = IRQ0 + (value & 0x1FF);
         let mut irq = Set::default();
         if n < IRQ0 + MAX_IRQS {
@@ -456,7 +456,7 @@ impl Nvic {
     /// Write ICSR, by the instruction at `pc`. `set_and_clear` has the bits
     /// that make an exception pending and that make it not, and the
     /// exception.
-    pub(crate) fn write_icsr(
+    pub(crate) fn icsr_write(
         &mut self,
         value: u32,
         set_and_clear: &[(u32, u32, u32)],
@@ -479,13 +479,13 @@ impl Nvic {
     }
 
     /// Read SHPR1, SHPR2 or SHPR3, `n` being 1 to 3 (B3.2.10 to B3.2.12).
-    pub(crate) fn read_shpr(&self, n: u32) -> u32 {
+    pub(crate) fn shpr_read(&self, n: u32) -> u32 {
         (0..4).map(|i| u32::from(self.system_priority[(4 * n + i) as usize]) << (8 * i)).sum()
     }
 
     /// Write SHPR1, SHPR2 or SHPR3, `n` being 1 to 3. The reserved fields
     /// stay zero.
-    pub(crate) fn write_shpr(&mut self, n: u32, value: u32) {
+    pub(crate) fn shpr_write(&mut self, n: u32, value: u32) {
         for i in (0..4).filter(|i| SYSTEM_PRIORITIES.contains(&(4 * n + i))) {
             self.system_priority[(4 * n + i) as usize] = self.priority_bits(value >> (8 * i));
         }
@@ -500,7 +500,7 @@ impl Nvic {
     }
 
     /// Write the bits of SHCSR in `bits`.
-    pub(crate) fn set_state(&mut self, bits: &[StateBit], value: u32) {
+    pub(crate) fn state_set(&mut self, bits: &[StateBit], value: u32) {
         for &(bit, n, pending) in bits {
             let set = if pending { &mut self.pending } else { &mut self.active };
             if value >> bit & 1 != 0 {
@@ -515,7 +515,7 @@ impl Nvic {
     ///
     /// The table must be aligned to its size, rounded up to a power of two,
     /// and at least 32 words (B1.5.3). A smaller alignment is UNPREDICTABLE.
-    pub(crate) fn check_vtor(&self, value: u32, pc: u32) -> Result<(), ComponentFault> {
+    pub(crate) fn vtor_check(&self, value: u32, pc: u32) -> Result<(), ComponentFault> {
         let entries = IRQ0 + self.irq_count;
         let alignment = (4 * entries).next_power_of_two().max(128);
         if value & (alignment - 1) != 0 {

@@ -41,20 +41,20 @@ fn contents() -> Vec<u8> {
 /// bench: A0 to A10 low, I/O0 to I/O7 not driven, and CE, OE and WE high.
 fn bench(sim: &mut Sim, timing: Timing, rails: Rails) -> (Controls, Pins, Eeprom) {
     let pins = Pins {
-        address: std::array::from_fn(|bit| sim.add_net(format!("A{bit}"))),
-        data: std::array::from_fn(|bit| sim.add_net(format!("I/O{bit}"))),
-        ce: sim.add_net("CE"),
-        oe: sim.add_net("OE"),
-        we: sim.add_net("WE"),
+        address: std::array::from_fn(|bit| sim.net_add(format!("A{bit}"))),
+        data: std::array::from_fn(|bit| sim.net_add(format!("I/O{bit}"))),
+        ce: sim.net_add("CE"),
+        oe: sim.net_add("OE"),
+        we: sim.net_add("WE"),
     };
-    let u1 = sim.add_component("U1", Some("AT28C16"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("AT28C16"));
+    sim.rails_set(u1, rails);
     sim.build(u1).power_from(rails.vcc, rails.gnd);
     let eeprom = add(&mut sim.build(u1), pins, timing, contents());
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut driver = |net, drive| {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };
@@ -74,14 +74,14 @@ fn level(high: bool) -> Drive {
 }
 
 /// Drive A0 to A10 to `address`.
-fn set_address(cx: TaskCx, controls: Controls, address: usize) {
+fn address_set(cx: TaskCx, controls: Controls, address: usize) {
     for (bit, driver) in controls.address.into_iter().enumerate() {
         cx.drive(driver, level(address >> bit & 1 != 0));
     }
 }
 
 /// Drive I/O0 to I/O7 to `byte`, or stop driving them.
-fn set_data(cx: TaskCx, controls: Controls, byte: Option<u8>) {
+fn data_set(cx: TaskCx, controls: Controls, byte: Option<u8>) {
     for (bit, driver) in controls.data.into_iter().enumerate() {
         cx.drive(driver, byte.map_or(Drive::HighZ, |byte| level(byte >> bit & 1 != 0)));
     }
@@ -92,15 +92,15 @@ fn set_data(cx: TaskCx, controls: Controls, byte: Option<u8>) {
 /// pulse, and the data released 100 ns after WE rises. WE falls 100 ns after
 /// the call.
 async fn write(cx: TaskCx, controls: Controls, address: usize, byte: u8) {
-    set_address(cx, controls, address);
-    set_data(cx, controls, Some(byte));
+    address_set(cx, controls, address);
+    data_set(cx, controls, Some(byte));
     cx.drive(controls.ce, Drive::Low);
     cx.delay(ns(100)).await;
     cx.drive(controls.we, Drive::Low);
     cx.delay(ns(200)).await;
     cx.drive(controls.we, Drive::High);
     cx.delay(ns(100)).await;
-    set_data(cx, controls, None);
+    data_set(cx, controls, None);
     cx.drive(controls.ce, Drive::High);
 }
 
@@ -151,13 +151,13 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 #[test]
 fn a_read_shows_the_byte_tacc_after_the_address() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins, _) = bench(&mut sim, Timing::AT28C16_15, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.drive(controls.ce, Drive::Low);
         cx.drive(controls.oe, Drive::Low);
         cx.delay(ns(1000)).await;
-        set_address(cx, controls, 0x5a3);
+        address_set(cx, controls, 0x5a3);
     });
     assert_eq!(sim.run_until(Time::from_us(2)), OK);
     assert_eq!(byte(&sim, pins, ns(999)), Some(1));
@@ -178,7 +178,7 @@ fn a_read_waits_for_the_slowest_of_tacc_tce_and_toe() {
     let cases = [(1000, 1000, 1150), (1050, 1000, 1200), (1000, 1100, 1170), (1100, 1200, 1270)];
     for (ce, oe, shows) in cases {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins, _) = bench(&mut sim, Timing::AT28C16_15, rails);
         sim.build(controls.bench).spawn(move |cx| async move {
             let mut events =
@@ -188,7 +188,7 @@ fn a_read_waits_for_the_slowest_of_tacc_tce_and_toe() {
                 cx.delay(at - cx.now()).await;
                 match driver {
                     Some(driver) => cx.drive(driver, Drive::Low),
-                    None => set_address(cx, controls, 7),
+                    None => address_set(cx, controls, 7),
                 }
             }
         });
@@ -208,7 +208,7 @@ fn a_read_waits_for_the_slowest_of_tacc_tce_and_toe() {
 fn the_outputs_float_tdf_after_ce_or_oe_rises() {
     for rises in ["CE", "OE"] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins, _) = bench(&mut sim, Timing::AT28C16_15, rails);
         sim.build(controls.bench).spawn(move |cx| async move {
             cx.drive(controls.ce, Drive::Low);
@@ -231,7 +231,7 @@ fn the_outputs_float_tdf_after_ce_or_oe_rises() {
 #[test]
 fn a_deselected_chip_floats_its_outputs() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (_, pins, _) = bench(&mut sim, Timing::AT28C16_15, rails);
     assert_eq!(sim.run_until(Time::from_us(1)), OK);
     for at in [ns(0), Time::from_us(1)] {
@@ -246,13 +246,13 @@ fn a_deselected_chip_floats_its_outputs() {
 #[test]
 fn a_chip_always_selected_reads_like_a_rom() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins, _) = bench(&mut sim, Timing::AT28C16_15, rails);
     sim.drive(controls.ce, Drive::Low);
     sim.drive(controls.oe, Drive::Low);
     sim.build(controls.bench).spawn(move |cx| async move {
         for address in 0..4 {
-            set_address(cx, controls, address);
+            address_set(cx, controls, address);
             cx.delay(ns(200)).await;
         }
     });
@@ -271,7 +271,7 @@ fn a_chip_always_selected_reads_like_a_rom() {
 fn an_unclear_address_reads_as_levels_nobody_knows() {
     for drive in [Drive::HighZ, Drive::Unknown] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins, _) = bench(&mut sim, Timing::AT28C16_15, rails);
         sim.drive(controls.ce, Drive::Low);
         sim.drive(controls.oe, Drive::Low);
@@ -289,7 +289,7 @@ fn an_unclear_address_reads_as_levels_nobody_knows() {
 #[test]
 fn the_outputs_are_unclear_where_the_datasheet_does_not_say() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins, _) = bench(&mut sim, Timing::AT28C16_15, rails);
     sim.drive(controls.ce, Drive::Low);
     sim.drive(controls.oe, Drive::Low);
@@ -341,7 +341,7 @@ fn a_byte_write_stores_the_byte_after_twc() {
         [(Timing::AT28C16_15, Time::from_ms(1)), (Timing::AT28C16E_15, Time::from_us(200))]
     {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, _, eeprom) = bench(&mut sim, timing, rails);
         sim.build(controls.bench).spawn(move |cx| async move {
             cx.delay(START).await;
@@ -364,12 +364,12 @@ fn a_byte_write_stores_the_byte_after_twc() {
 #[test]
 fn a_write_controlled_by_ce_stores_the_byte() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, _, eeprom) = bench(&mut sim, Timing::AT28C16_15, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(START).await;
-        set_address(cx, controls, 0x7ff);
-        set_data(cx, controls, Some(0x42));
+        address_set(cx, controls, 0x7ff);
+        data_set(cx, controls, Some(0x42));
         cx.drive(controls.we, Drive::Low);
         cx.delay(ns(100)).await;
         cx.drive(controls.ce, Drive::Low);
@@ -377,7 +377,7 @@ fn a_write_controlled_by_ce_stores_the_byte() {
         cx.drive(controls.ce, Drive::High);
         cx.delay(ns(100)).await;
         cx.drive(controls.we, Drive::High);
-        set_data(cx, controls, None);
+        data_set(cx, controls, None);
     });
     assert_eq!(sim.run_until(START + Time::from_ms(2)), OK);
     assert_eq!(eeprom.memory(&mut sim)[0x7ff], 0x42);
@@ -395,7 +395,7 @@ fn a_write_controlled_by_ce_stores_the_byte() {
 fn a_read_during_a_write_is_a_data_polling() {
     for byte_written in [0x99u8, 0x12] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins, _) = bench(&mut sim, Timing::AT28C16_15, rails);
         sim.build(controls.bench).spawn(move |cx| async move {
             cx.delay(START).await;
@@ -421,7 +421,7 @@ fn a_read_during_a_write_is_a_data_polling() {
 #[test]
 fn a_write_during_a_write_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, _, _) = bench(&mut sim, Timing::AT28C16_15, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(START).await;
@@ -444,7 +444,7 @@ fn a_write_during_a_write_is_a_finding() {
 #[test]
 fn a_write_soon_after_power_up_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, _, _) = bench(&mut sim, Timing::AT28C16_15, rails);
     sim.build(controls.bench).spawn(move |cx| write(cx, controls, 1, 2));
     let result = sim.run_until(Time::from_ms(10));
@@ -457,11 +457,11 @@ fn a_write_soon_after_power_up_is_a_finding() {
 #[test]
 fn floating_data_at_a_write_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, _, _) = bench(&mut sim, Timing::AT28C16_15, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(START).await;
-        set_data(cx, controls, Some(2));
+        data_set(cx, controls, Some(2));
         cx.drive(controls.data[3], Drive::HighZ);
         cx.drive(controls.ce, Drive::Low);
         cx.delay(ns(100)).await;
@@ -482,7 +482,7 @@ fn floating_data_at_a_write_is_a_finding() {
 #[test]
 fn a_floating_we_that_could_write_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, _, _) = bench(&mut sim, Timing::AT28C16_15, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(ns(100)).await;
@@ -516,7 +516,7 @@ const RISE: Time = Time::from_ns(5_000_500);
 /// the inputs driven at the times given as well. While CE is high, OE may be
 /// low without the outputs driving the data.
 fn write_with(events: Vec<(Time, Pin, Drive)>) -> Result<Stop, Fault> {
-    run_bench(move |cx, controls| async move {
+    bench_run(move |cx, controls| async move {
         let mut events = events;
         events.extend([
             (FALL - ns(5), Pin::Ce, Drive::Low),
@@ -543,12 +543,12 @@ fn write_with(events: Vec<(Time, Pin, Drive)>) -> Result<Stop, Fault> {
 }
 
 /// Run a script against a bench until 7 ms.
-fn run_bench<F>(script: impl FnOnce(TaskCx, Controls) -> F + Send + 'static) -> Result<Stop, Fault>
+fn bench_run<F>(script: impl FnOnce(TaskCx, Controls) -> F + Send + 'static) -> Result<Stop, Fault>
 where
     F: Future<Output = ()> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, _, _) = bench(&mut sim, Timing::AT28C16_15, rails);
     sim.build(controls.bench).spawn(move |cx| script(cx, controls));
     sim.run_until(Time::from_ms(7))
@@ -618,9 +618,9 @@ fn a_write_pulse_must_last_100_to_1000_ns() {
     let ends = |at| write_with(vec![(at, Pin::Ce, Drive::High)]);
     assert_eq!(ends(FALL + ns(100)), OK);
     assert_eq!(ends(FALL + ns(99)), found(kind, "CE", FALL + ns(99), by));
-    let long = run_bench(|cx, controls| async move {
+    let long = bench_run(|cx, controls| async move {
         cx.delay(START).await;
-        set_data(cx, controls, Some(0));
+        data_set(cx, controls, Some(0));
         cx.drive(controls.ce, Drive::Low);
         cx.delay(ns(100)).await;
         cx.drive(controls.we, Drive::Low);
@@ -645,16 +645,16 @@ fn a_write_within_every_limit_is_no_finding() {
 #[should_panic(expected = "an AT28C16 holds 2048 bytes")]
 fn the_contents_must_be_2048_bytes() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let pins = Pins {
-        address: std::array::from_fn(|bit| sim.add_net(format!("A{bit}"))),
-        data: std::array::from_fn(|bit| sim.add_net(format!("I/O{bit}"))),
-        ce: sim.add_net("CE"),
-        oe: sim.add_net("OE"),
-        we: sim.add_net("WE"),
+        address: std::array::from_fn(|bit| sim.net_add(format!("A{bit}"))),
+        data: std::array::from_fn(|bit| sim.net_add(format!("I/O{bit}"))),
+        ce: sim.net_add("CE"),
+        oe: sim.net_add("OE"),
+        we: sim.net_add("WE"),
     };
-    let u1 = sim.add_component("U1", Some("AT28C16"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("AT28C16"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), pins, Timing::AT28C16_15, vec![0; 1024]);
 }
 
@@ -666,14 +666,14 @@ fn the_contents_must_be_2048_bytes() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{AT28C16_15, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = AT28C16_15.wiring(package_nets(&AT28C16_15));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.address.map(pin_number), [8, 7, 6, 5, 4, 3, 2, 1, 23, 22, 19]);
     assert_eq!(pins.data.map(pin_number), [9, 10, 11, 13, 14, 15, 16, 17]);
     assert_eq!([pins.ce, pins.oe, pins.we].map(pin_number), [18, 20, 21]);
-    check_pinout(
+    pinout_check(
         &AT28C16_15,
         pins.address.into_iter().chain(pins.data).chain([pins.ce, pins.oe, pins.we]),
     );
@@ -689,7 +689,7 @@ fn each_time_has_a_parameter() {
     use super::{AT28C16_15, AT28C16E_15};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |part: &Description, param| {
         Timing::of(&Parameters::new(part.columns[0].parameters).params(param), &sim)
@@ -707,11 +707,11 @@ fn each_time_has_a_parameter() {
 /// A bench whose chip has a supply of its own, which can be switched, with
 /// what drives its inputs on another.
 fn switched(sim: &mut Sim) -> (Controls, Pins, Eeprom, SourceId) {
-    let rails = sim.add_rails("VCC", "GND");
-    let supply = sim.add_source(rails.vcc, rails.gnd, 5.0);
+    let rails = sim.rails_add("VCC", "GND");
+    let supply = sim.source_add(rails.vcc, rails.gnd, 5.0);
     let (controls, pins, eeprom) = bench(sim, Timing::AT28C16_15, rails);
-    let on = sim.add_supply("+5V", "0V", 5.0);
-    sim.set_rails(controls.bench, on);
+    let on = sim.supply_add("+5V", "0V", 5.0);
+    sim.rails_set(controls.bench, on);
     (controls, pins, eeprom, supply)
 }
 
@@ -732,10 +732,10 @@ fn the_memory_keeps_what_was_written_without_power() {
     let (off, on) = (Time::from_ms(20), Time::from_ms(21));
     assert_eq!(sim.run_until(off), OK);
     assert_eq!(byte(&sim, pins, off), Some(0x99));
-    sim.set_source(supply, 0.0);
+    sim.source_set(supply, 0.0);
     assert_eq!(sim.run_until(on), OK);
     assert_eq!(levels(&sim, pins, on - ns(1)), [Level::Floating; 8]);
-    sim.set_source(supply, 5.0);
+    sim.source_set(supply, 5.0);
     assert_eq!(sim.run_until(on + ns(200)), OK);
     assert_eq!(levels(&sim, pins, on + ns(149)), [Level::Unknown; 8]);
     assert_eq!(byte(&sim, pins, on + ns(150)), Some(0x99));
@@ -753,9 +753,9 @@ fn a_write_cut_short_stops_the_run() {
         write(cx, controls, 0x100, 0x99).await;
     });
     assert_eq!(sim.run_until(START + Time::from_us(300)), OK);
-    sim.set_source(supply, 0.0);
+    sim.source_set(supply, 0.0);
     assert_eq!(sim.run_until(Time::from_ms(20)), OK);
-    sim.set_source(supply, 5.0);
+    sim.source_set(supply, 5.0);
     let what = "a write that a loss of power cut short";
     let fault = ComponentFault::Unmodelled { what };
     let stopped = sim.run_until(Time::from_ms(21));
@@ -775,9 +775,9 @@ fn a_write_soon_after_the_power_returns_is_a_finding() {
         write(cx, controls, 1, 2).await;
     });
     assert_eq!(sim.run_until(Time::from_ms(10)), OK);
-    sim.set_source(supply, 0.0);
+    sim.source_set(supply, 0.0);
     assert_eq!(sim.run_until(Time::from_ms(11)), OK);
-    sim.set_source(supply, 5.0);
+    sim.source_set(supply, 5.0);
     let result = sim.run_until(Time::from_ms(20));
     assert_eq!(result, busy(Time::from_ms(15) + ns(100), "power-on delay"));
 }

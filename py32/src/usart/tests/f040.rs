@@ -81,9 +81,9 @@ fn wired(usart: &Usart) -> Wired {
     }
     let mcu = &mut bench.mcu;
     let [tx, rx] = usart.pads.map(|pad| mcu.pad(&format!("PA{pad}")).unwrap());
-    let outside = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(outside, mcu.rails);
-    let sender = mcu.nets_mut().add_driver(rx, outside, Electrical::PLACEHOLDER);
+    let outside = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(outside, mcu.rails);
+    let sender = mcu.nets_mut().driver_add(rx, outside, Electrical::PLACEHOLDER);
     mcu.drive(sender, Drive::High);
     Wired { bench, tx, sender, irq: usart.irq }
 }
@@ -95,7 +95,7 @@ impl Wired {
         for (cycle, high) in (start..).step_by(BIT as usize).zip(levels) {
             let time = self.bench.mcu.time_of_cycle(cycle);
             let drive = if high { Drive::High } else { Drive::Low };
-            self.bench.mcu.schedule_drive(self.sender, drive, time);
+            self.bench.mcu.driver_schedule(self.sender, drive, time);
         }
     }
 
@@ -325,7 +325,7 @@ impl Wired {
         for start in starts {
             for (cycle, drive) in [(start, Drive::Low), (start + width, Drive::High)] {
                 let time = self.bench.mcu.time_of_cycle(cycle);
-                self.bench.mcu.schedule_drive(self.sender, drive, time);
+                self.bench.mcu.driver_schedule(self.sender, drive, time);
             }
         }
     }
@@ -451,9 +451,9 @@ fn card(cr1: u32, cr3: u32, gtpr: u32) -> Wired {
     // GPIOA_OTYPER and GPIOA_PUPDR: PA9 is an open drain with a pull-up.
     mcu.write(GPIOA + 0x04, Size::Word, 1 << 9).unwrap();
     mcu.write(GPIOA + 0x0C, Size::Word, 1 << 18).unwrap();
-    let outside = mcu.sim.add_component("card", None);
-    mcu.sim.set_rails(outside, mcu.rails);
-    w.sender = mcu.nets_mut().add_driver(w.tx, outside, Electrical::PLACEHOLDER);
+    let outside = mcu.sim.component_add("card", None);
+    mcu.sim.rails_set(outside, mcu.rails);
+    w.sender = mcu.nets_mut().driver_add(w.tx, outside, Electrical::PLACEHOLDER);
     w.bench.at(100).set(reg::BRR, 16).set(reg::GTPR, gtpr);
     w.bench.set(reg::CR2, CARD[1]).set(reg::CR3, SCEN | cr3).set(reg::CR1, CARD[0] | cr1);
     w
@@ -472,7 +472,7 @@ impl Wired {
         for (cycle, high) in (start..).step_by(BIT as usize).zip(levels) {
             let time = self.bench.mcu.time_of_cycle(cycle);
             let drive = if high { Drive::HighZ } else { Drive::Low };
-            self.bench.mcu.schedule_drive(self.sender, drive, time);
+            self.bench.mcu.driver_schedule(self.sender, drive, time);
         }
     }
 }

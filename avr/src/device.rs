@@ -38,7 +38,7 @@ const IO_START: u16 = 0x20;
 
 /// The registers the CPU core handles itself, before the bus, at the
 /// addresses the core has them (`cpu.rs`). SP starts at the end of SRAM,
-/// which [`plan_cpu`] checks.
+/// which [`cpu_plan`] checks.
 const CORE_REGISTERS: [ModelledRegister; 2] = [
     ModelledRegister { name: "SP", bytes: &[0x5D, 0x5E], reset: None },
     ModelledRegister { name: "SREG", bytes: &[0x5F], reset: Some(0) },
@@ -476,7 +476,7 @@ impl Device {
                 plan(&mut planner, peripheral)?;
             }
         }
-        plan_gtccr(&mut planner)?;
+        gtccr_plan(&mut planner)?;
         planner.finish()
     }
 
@@ -513,29 +513,29 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
 const MODELS: [(&str, Plan); 20] = [
-    ("port", plan_port),
-    ("jtag", plan_jtag),
-    ("xmem", plan_xmem),
-    ("exint", plan_exint),
-    ("eeprom", plan_eeprom),
-    ("adc", plan_adc),
-    ("ac", plan_ac),
-    ("tc8", plan_timer8),
-    ("tc8_async", plan_timer8_async),
-    ("tc16", plan_timer16),
-    ("tc10", plan_timer10),
-    ("usart", plan_usart),
-    ("spi", plan_spi),
-    ("twi", plan_twi),
-    ("wdt", plan_wdt),
-    ("usb_device", plan_usb),
-    ("usb_controller", plan_usb_controller),
-    ("pll", plan_pll),
-    ("usb_pll", plan_usb_pll),
-    ("cpu", plan_cpu),
+    ("port", port_plan),
+    ("jtag", jtag_plan),
+    ("xmem", xmem_plan),
+    ("exint", exint_plan),
+    ("eeprom", eeprom_plan),
+    ("adc", adc_plan),
+    ("ac", ac_plan),
+    ("tc8", timer8_plan),
+    ("tc8_async", timer8_async_plan),
+    ("tc16", timer16_plan),
+    ("tc10", timer10_plan),
+    ("usart", usart_plan),
+    ("spi", spi_plan),
+    ("twi", twi_plan),
+    ("wdt", wdt_plan),
+    ("usb_device", usb_plan),
+    ("usb_controller", usb_controller_plan),
+    ("pll", pll_plan),
+    ("usb_pll", usb_pll_plan),
+    ("cpu", cpu_plan),
 ];
 
-fn plan_port(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn port_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let Some(letter) = peripheral.n.as_deref().and_then(single_char) else {
         return unsupported(format!("{name} has no letter"));
@@ -568,7 +568,7 @@ fn plan_port(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(),
 /// The JTAG interface, of which only the TAP controller's Test-Logic-Reset
 /// state is modelled (`jtag.rs`). It claims no registers: OCDR, which the
 /// on-chip debug system has, stays a fault.
-fn plan_jtag(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn jtag_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     if !peripheral.checked {
         return unsupported(format!("peripheral {} is not checked", peripheral.name));
     }
@@ -583,7 +583,7 @@ fn plan_jtag(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(),
 
 /// The external interrupts INT0 to INT7 and the pin change interrupts in up
 /// to three groups of eight, those the description has vectors for.
-fn plan_exint(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn exint_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let has = |vector: &str| peripheral.interrupts.iter().any(|interrupt| interrupt.name == vector);
     let mut vectors = exint::Vectors { int: [None; exint::INTS], pcint: [None; exint::GROUPS] };
@@ -629,7 +629,7 @@ fn plan_exint(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
 
 /// The external memory interface, which has the data space from the end of
 /// SRAM on. DS40002211A section 9.1.
-fn plan_xmem(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn xmem_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let (layout, addresses) = planner.layout(peripheral, name, &xmem::REGISTERS)?;
     let mut ad = Vec::new();
@@ -656,7 +656,7 @@ fn plan_xmem(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(),
 }
 
 /// The EEPROM, which the description has as a memory of its own.
-fn plan_eeprom(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn eeprom_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let (start, size) = planner.memory("eeprom", "eeprom")?;
     if start != 0 || !size.is_power_of_two() || size > 0x1_0000 {
@@ -681,7 +681,7 @@ fn plan_eeprom(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(
 /// it comes the analog comparator, the peripheral of kind `ac`, which shares
 /// its multiplexer (DS40002211A section 25.1, DS40002061B section 23.2,
 /// Atmel-7766J section 23.2).
-fn plan_adc(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let chip = planner.chip;
     let Some(ac) = chip.peripherals.iter().find(|p| p.kind == "ac") else {
@@ -706,7 +706,7 @@ fn plan_adc(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         if !chip.pads.iter().any(|pad| pad.functions.iter().any(carries)) {
             return unsupported(format!("no pad of {} carries {name}'s {signal}", chip.name));
         }
-        inputs.push(planner.signal_pin(Some(name), &signal)?);
+        inputs.push(planner.pin_signal(Some(name), &signal)?);
     }
     let parts = [(peripheral, kind.registers()), (ac, &comparator::WITH_ADC[..])];
     let (layout, addresses) = planner.layout_of(name, &parts)?;
@@ -719,9 +719,9 @@ fn plan_adc(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
 }
 
 /// The analog comparator of the ATmega8U2 family, whose ACMUX selects the
-/// negative input (Atmel-7799E section 22.2.2). [`plan_adc`] takes one that
+/// negative input (Atmel-7799E section 22.2.2). [`adc_plan`] takes one that
 /// shares the ADC's multiplexer.
-fn plan_ac(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn ac_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     if !peripheral.registers.iter().any(|r| r.name == "ACMUX") {
         return Ok(());
@@ -740,12 +740,12 @@ fn plan_ac(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), E
 }
 
 /// An 8-bit timer.
-fn plan_timer8(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn timer8_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     plan_8_bits(planner, peripheral, false)
 }
 
 /// Timer/Counter2, the 8-bit timer with asynchronous operation.
-fn plan_timer8_async(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn timer8_async_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     plan_8_bits(planner, peripheral, true)
 }
 
@@ -778,7 +778,7 @@ fn plan_8_bits(
 
 /// A 16-bit timer, with a third compare unit where the description has
 /// OCRnC.
-fn plan_timer16(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn timer16_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let n = peripheral.n.as_deref().unwrap_or_default();
     let has = |register: &str| peripheral.registers.iter().any(|r| r.name == register);
@@ -808,7 +808,7 @@ fn plan_timer16(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<
 
 /// The 10-bit high speed timer. Its fault protection interrupt has no
 /// vector in the model, as the unit is not modelled.
-fn plan_timer10(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn timer10_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let (layout, addresses) = planner.layout(peripheral, name, &timer10::REGISTERS)?;
     let vector = |vector| planner.vector(peripheral, vector);
@@ -827,7 +827,7 @@ fn plan_timer10(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<
 }
 
 /// A USART. UCSRnD tells one with hardware flow control.
-fn plan_usart(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn usart_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let ucsrnd = peripheral.n.as_ref().map(|n| format!("UCSR{n}D"));
     let has_flow =
@@ -853,7 +853,7 @@ fn plan_usart(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
 }
 
 /// The SPI, with its four pins.
-fn plan_spi(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn spi_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let (layout, addresses) = planner.layout(peripheral, name, &spi::REGISTERS)?;
     let vector = planner.vector(peripheral, "STC")?;
@@ -864,7 +864,7 @@ fn plan_spi(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     Ok(())
 }
 
-fn plan_twi(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn twi_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let (layout, addresses) = planner.layout(peripheral, name, &twi::REGISTERS)?;
     let vector = planner.vector(peripheral, "TWI")?;
@@ -876,19 +876,19 @@ fn plan_twi(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
 }
 
 /// The USB device controller, with its VBUS pad. Its pads have no port.
-fn plan_usb(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
-    plan_usb_of(planner, peripheral, usb::Kind::WithVbus)
+fn usb_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    usb_plan_of(planner, peripheral, usb::Kind::WithVbus)
 }
 
 /// The ATmega16U2's USB controller, which has no VBUS pad (Atmel-7799E
 /// chapter 20).
-fn plan_usb_controller(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
-    plan_usb_of(planner, peripheral, usb::Kind::WithoutVbus)
+fn usb_controller_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    usb_plan_of(planner, peripheral, usb::Kind::WithoutVbus)
 }
 
 /// A USB controller of `kind`. The descriptions do not give the endpoints'
 /// memory: each kind has its family's.
-fn plan_usb_of(
+fn usb_plan_of(
     planner: &mut Planner,
     peripheral: &desc::Peripheral,
     kind: usb::Kind,
@@ -915,17 +915,17 @@ fn plan_usb_of(
 
 /// The PLL, whose registers the system model has, as the PLL takes its
 /// input from the clock switch (Atmel-7766J section 6.9.1).
-fn plan_pll(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
-    plan_pll_of(planner, peripheral, pll::Kind::Frequency)
+fn pll_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    pll_plan_of(planner, peripheral, pll::Kind::Frequency)
 }
 
 /// The ATmega16U2's PLL, which makes the USB controller's clock only
 /// (Atmel-7799E section 8.10).
-fn plan_usb_pll(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
-    plan_pll_of(planner, peripheral, pll::Kind::Prescaled)
+fn usb_pll_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    pll_plan_of(planner, peripheral, pll::Kind::Prescaled)
 }
 
-fn plan_pll_of(
+fn pll_plan_of(
     planner: &mut Planner,
     peripheral: &desc::Peripheral,
     kind: pll::Kind,
@@ -942,7 +942,7 @@ fn plan_pll_of(
 
 /// The watchdog. WDTCKD tells one with an early warning interrupt and a clock
 /// divider, as on the ATmega16U2.
-fn plan_wdt(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn wdt_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let has_divider = peripheral.registers.iter().any(|register| register.name == "WDTCKD");
     let kind = if has_divider { wdt::Kind::EarlyWarning } else { wdt::Kind::Single };
     let name = &peripheral.name;
@@ -954,7 +954,7 @@ fn plan_wdt(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
 
 /// The CPU's registers are the core's own, and some that our [`System`] and
 /// [`Gpior`] models have. The system model has the PLL's too.
-fn plan_cpu(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let (layout, _) = planner.layout(peripheral, "the CPU core", &CORE_REGISTERS)?;
     if layout != Layout::as_on_the_atmega328p() {
         return unsupported("SP and SREG are not where the CPU core has them");
@@ -969,10 +969,10 @@ fn plan_cpu(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     }
     let has = |name| peripheral.registers.iter().any(|register| register.name == name);
     if has("EIND") {
-        plan_eind(planner, peripheral)?;
+        eind_plan(planner, peripheral)?;
     }
     if has("RAMPZ") {
-        plan_rampz(planner, peripheral)?;
+        rampz_plan(planner, peripheral)?;
     }
     let clock_switch = has("CLKSEL0");
     let mut registers = System::REGISTERS.to_vec();
@@ -1008,13 +1008,13 @@ fn plan_cpu(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let (layout, addresses) = planner.layout(peripheral, "GPIOR", &Gpior::REGISTERS)?;
     planner.add("GPIOR", addresses, Model::Gpior { layout });
     if has("SPMCSR") {
-        plan_spm(planner, peripheral)?;
+        spm_plan(planner, peripheral)?;
     }
     Ok(())
 }
 
 /// GTCCR, which the timers share whose prescalers it resets.
-fn plan_gtccr(planner: &mut Planner) -> Result<(), Error> {
+fn gtccr_plan(planner: &mut Planner) -> Result<(), Error> {
     let name = "GTCCR";
     let Some(desc::Shared { register, by }) =
         planner.chip.shared.iter().find(|shared| shared.register.name == name)
@@ -1061,7 +1061,7 @@ fn plan_gtccr(planner: &mut Planner) -> Result<(), Error> {
 ///
 /// The interrupt has the name that the chip's datasheet and ATDF give it:
 /// SPM_Ready in DS40002061B table 12-6, and SPM READY in the others.
-fn plan_spm(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn spm_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let (core, _) = avr_core(planner.chip)?;
     let (Some(page_words), Some(nrww_words)) = (core.page_words, core.nrww_words) else {
         return Ok(());
@@ -1099,7 +1099,7 @@ fn plan_spm(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
 /// DS40002211A section 7.6.2: "The actual number of bits is implementation
 /// dependent." The bits that exist are those that reach the flash: EIND0 on
 /// the ATmega2560's 128K words, as chapter 33 has it.
-fn plan_eind(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn eind_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     if planner.flash_words <= PC16_WORDS {
         return unsupported("EIND on a chip with a 16-bit program counter");
     }
@@ -1123,7 +1123,7 @@ fn plan_eind(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(),
 /// chapter 31 give it RAMPZ, with RAMPZ1 and RAMPZ0, and chapter 32 ELPM, but
 /// section 27.6 says "the RAMPZ register is only implemented when the program
 /// space is larger than 64KB", and it has 32 kB.
-fn plan_rampz(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+fn rampz_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     if planner.flash_words <= Z_WORDS {
         return Ok(());
     }
@@ -1156,7 +1156,7 @@ fn sleep_modes(chip: &Chip) -> Result<Vec<(Mode, u64)>, Error> {
 
 /// Check that a register resets as its model has it, in the bits the
 /// description defines.
-fn check_reset(
+fn reset_check(
     peripheral: &desc::Peripheral,
     register: &desc::Register,
     model: u32,
@@ -1519,7 +1519,7 @@ impl<'a> Planner<'a> {
                 return unsupported(format!("{name} of {} has {width}", peripheral.name));
             }
             if let Some(reset) = *reset {
-                check_reset(peripheral, register, reset)?;
+                reset_check(peripheral, register, reset)?;
             }
             addresses.push(register.address as u16);
         }
@@ -1586,7 +1586,7 @@ impl<'a> Planner<'a> {
                 ));
             }
             if let Some(reset) = reset {
-                check_reset(peripheral, register, reset)?;
+                reset_check(peripheral, register, reset)?;
             }
             pairs.extend((register.address as u16..).zip(bytes.iter().copied()));
         }
@@ -1755,8 +1755,8 @@ impl<'a> Planner<'a> {
         if !self.models.iter().any(|planned| matches!(planned.model, Model::System { .. })) {
             return unsupported("there are no system registers: SMCR, MCUCR and CLKPR");
         }
-        let reset_pin = self.signal_pin(None, "RESET")?;
-        let cpu = |signal| self.signal_pin(Some("CPU"), signal);
+        let reset_pin = self.pin_signal(None, "RESET")?;
+        let cpu = |signal| self.pin_signal(Some("CPU"), signal);
         let Some(xtal) = cpu("XTAL1")?.zip(cpu("XTAL2")?) else {
             return unsupported("no pins carry XTAL1 and XTAL2");
         };
@@ -1828,7 +1828,7 @@ impl<'a> Planner<'a> {
     /// The pin that carries `signal` of `peripheral`, or of the chip itself,
     /// such as RESET, if a pin of the part's package does: a port pin, or a
     /// pad of no port.
-    fn signal_pin(
+    fn pin_signal(
         &self,
         peripheral: Option<&str>,
         signal: &str,

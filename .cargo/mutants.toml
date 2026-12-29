@@ -25,9 +25,9 @@ exclude_re = [
   # drivers looked at one by one, only saves time: the check of each
   # driver decides. The count of drivers over their maximum only feeds it.
   ':\d+:(26|50|64): replace > with >= in Nets::settle',
-  ':\d+:46: replace > with < in Nets::check_currents',
-  ':\d+:50: replace \|\| with && in Nets::check_currents',
-  ':\d+:27: replace -= with (\+=|/=) in Nets::check_currents',
+  ':\d+:46: replace > with < in Nets::currents_check',
+  ':\d+:50: replace \|\| with && in Nets::currents_check',
+  ':\d+:27: replace -= with (\+=|/=) in Nets::currents_check',
   'replace Ties::loads -> bool with true',
   'replace Ties::any_over -> bool with true',
   # Several nets alike at one voltage average to it but for rounding.
@@ -88,7 +88,7 @@ exclude_re = [
   '(delete !|replace match guard !self.several with false) in Divider::add$',
   # At the chip's edge, a stopped oscillator's last edge is at or before the
   # time, so working it out finds the same edge. The guard only saves time.
-  ':\d+:27: replace match guard self.at.is_none\(\) with false in BusCx<.a>::enter_oscillator',
+  ':\d+:27: replace match guard self.at.is_none\(\) with false in BusCx<.a>::oscillator_enter',
   # Without an oscillator, no request is held past the next cycle and no wait
   # is in one: looking for them finds none.
   'replace BusCx<.a>::has_oscillators -> bool with true',
@@ -97,8 +97,8 @@ exclude_re = [
   ':\d+:30: replace match guard self.domain != DomainId::CHIP with true in BusCx<.a>::(last_reset|running_since)',
   # Working the lines out again a cycle early, or waking the chip a cycle
   # early for it, gives the same lines.
-  ':\d+:71: replace > with >= in Io::update_lines',
-  ':\d+:53: replace \+ with \* in Io::update_lines',
+  ':\d+:71: replace > with >= in Io::lines_update',
+  ':\d+:53: replace \+ with \* in Io::lines_update',
   # Asking only cross-checks the lines in a debug build. The requests a
   # peripheral holds are what it answers, unless it breaks its contract.
   ':\d+:80: replace == with != in Io::ask',

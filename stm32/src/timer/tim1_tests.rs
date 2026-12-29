@@ -13,7 +13,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32c031::{Config, Param, device};
@@ -60,7 +60,7 @@ pub(super) fn bench() -> Bench {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let w =
         |mcu: &mut Standalone, addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
     w(&mut mcu, 0x4002_1034, 0b11); // IOPENR: GPIOA, GPIOB
@@ -75,12 +75,12 @@ pub(super) fn bench() -> Bench {
     w(&mut mcu, 0x5000_0400, moder & !(0b11 << 24 | 0xF) | 0b10 << 24 | 0b1010);
     let pins = ["PA8", "PA9", "PA10", "PA11"].map(|pin| mcu.pad(pin).unwrap());
     let complements = ["PA7", "PB0", "PB1"].map(|pin| mcu.pad(pin).unwrap());
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin, bench, Electrical::PLACEHOLDER));
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let drivers = pins.map(|pin| mcu.nets_mut().driver_add(pin, bench, Electrical::PLACEHOLDER));
     let breaks = ["PA6", "PB12"].map(|pin| {
         let net = mcu.pad(pin).unwrap();
-        mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
+        mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER)
     });
     Bench { mcu, pins, complements, drivers, breaks }
 }
@@ -140,26 +140,26 @@ impl Bench {
     /// Drive channel n's pin from outside at the edge of `cycle`.
     fn drive(&mut self, n: usize, drive: Drive, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        self.mcu.schedule_drive(self.drivers[n - 1], drive, time);
+        self.mcu.driver_schedule(self.drivers[n - 1], drive, time);
         self
     }
 
     /// Drive BKIN (`which` = 0) or BKIN2 (1) from outside at the edge of
     /// `cycle`.
-    pub(super) fn drive_break(&mut self, which: usize, drive: Drive, cycle: u64) -> &mut Self {
+    pub(super) fn break_drive(&mut self, which: usize, drive: Drive, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        self.mcu.schedule_drive(self.breaks[which], drive, time);
+        self.mcu.driver_schedule(self.breaks[which], drive, time);
         self
     }
 
     /// Drive channel n's pin from outside at `time`.
     pub(super) fn drive_at(&mut self, n: usize, drive: Drive, time: Time) {
-        self.mcu.schedule_drive(self.drivers[n - 1], drive, time);
+        self.mcu.driver_schedule(self.drivers[n - 1], drive, time);
     }
 
     /// Drive BKIN (`which` = 0) or BKIN2 (1) from outside at `time`.
     pub(super) fn drive_break_at(&mut self, which: usize, drive: Drive, time: Time) {
-        self.mcu.schedule_drive(self.breaks[which], drive, time);
+        self.mcu.driver_schedule(self.breaks[which], drive, time);
     }
 
     /// ARR = 9, CR1 = `cr1` without CEN, and the repetition count `rcr`,
@@ -310,9 +310,9 @@ fn ossi_holds_each_complementary_output_at_its_own_idle_level() {
 #[test]
 fn bkin_breaks_and_requests_the_first_interrupt_line() {
     let mut b = bench();
-    b.drive_break(0, Drive::High, 40).at(50).set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE));
+    b.break_drive(0, Drive::High, 40).at(50).set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE));
     b.set(reg::CCER, cce(1)).set(reg::DIER, BIE).set(reg::BDTR, MOE | 1 << 12);
-    b.drive_break(0, Drive::Low, 100).at(100);
+    b.break_drive(0, Drive::Low, 100).at(100);
     assert_eq!((b.level(1), b.read(reg::SR)), (Level::Floating, BIF));
     assert!(b.at(101).requested(IRQ_TIM1_BRK_UP_TRG_COM, 101));
     assert!(!b.requested(IRQ_TIM1_CC, 101));
@@ -325,9 +325,9 @@ fn bkin_breaks_and_requests_the_first_interrupt_line() {
 #[test]
 fn bkin2_clears_moe_and_sets_b2if() {
     let mut b = bench();
-    b.drive_break(1, Drive::High, 40).at(50).set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE));
+    b.break_drive(1, Drive::High, 40).at(50).set(reg::CCMR1, oc1m(mode::FORCE_ACTIVE));
     b.set(reg::CCER, cce(1)).set(reg::DIER, BIE).set(reg::BDTR, MOE | OSSI | OSSR | 1 << 24);
-    b.drive_break(1, Drive::Low, 100).at(100);
+    b.break_drive(1, Drive::Low, 100).at(100);
     assert_eq!((b.level(1), b.read(reg::SR)), (Level::Low, 1 << 8));
     assert_eq!(b.read(reg::BDTR), OSSI | OSSR | 1 << 24);
     assert!(!b.requested(IRQ_TIM1_BRK_UP_TRG_COM, 100));
@@ -347,8 +347,8 @@ fn bk2inp_and_bk2p_select_the_active_level_of_bkin2() {
     {
         let inactive = if active == Drive::High { Drive::Low } else { Drive::High };
         let mut b = bench();
-        b.drive_break(1, inactive, 40).at(50).set(reg::AF2, 1 | bk2inp);
-        b.set(reg::BDTR, OSSI | OSSR | 1 << 24 | bk2p).drive_break(1, active, 100);
+        b.break_drive(1, inactive, 40).at(50).set(reg::AF2, 1 | bk2inp);
+        b.set(reg::BDTR, OSSI | OSSR | 1 << 24 | bk2p).break_drive(1, active, 100);
         let case = format!("BK2INP {bk2inp:#x} BK2P {bk2p:#x}");
         assert_eq!(b.at(99).read(reg::SR), 0, "{case}");
         assert_eq!(b.at(100).read(reg::SR), 1 << 8, "{case}");
@@ -362,9 +362,9 @@ fn each_break_input_has_its_filter() {
     for (which, field, flag) in [(0, 16, BIF), (1, 20, B2IF)] {
         for (filtered, at) in [(field, 104), (36 - field, 100)] {
             let mut b = bench();
-            b.drive_break(0, Drive::High, 40).drive_break(1, Drive::High, 40).at(50);
+            b.break_drive(0, Drive::High, 40).break_drive(1, Drive::High, 40).at(50);
             b.set(reg::BDTR, MOE | OSSI | OSSR | BKE | BK2E | 0b0010 << filtered);
-            b.drive_break(which, Drive::Low, 100);
+            b.break_drive(which, Drive::Low, 100);
             assert_eq!(b.at(at - 1).read(reg::SR), 0, "BKIN{which} and bit {filtered}");
             assert_eq!(b.at(at).read(reg::SR), flag, "BKIN{which} and bit {filtered}");
         }
@@ -599,7 +599,7 @@ const CENTRE_ALIGNED_WITH_TWO_INTERRUPTS: &[u8] = thumb_asm!(
 #[test]
 fn firmware_drives_centre_aligned_pwm_and_takes_both_interrupts() {
     let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
-    mcu.load(&parse_elf(CENTRE_ALIGNED_WITH_TWO_INTERRUPTS, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(CENTRE_ALIGNED_WITH_TWO_INTERRUPTS, EM_ARM).unwrap()).unwrap();
     let pins = ["PA5", "PA6", "PA8"].map(|pin| mcu.pad(pin).unwrap());
     assert_eq!(mcu.advance_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
     let [pa5, pa6, pa8] = pins.map(|net| history(&mcu, net));
@@ -676,7 +676,7 @@ const COMPLEMENTARY_PWM_WITH_DEAD_TIME: &[u8] = thumb_asm!(
 #[test]
 fn firmware_drives_complementary_pwm_with_a_dead_time() {
     let mut mcu = Standalone::new(device()).unwrap();
-    mcu.load(&parse_elf(COMPLEMENTARY_PWM_WITH_DEAD_TIME, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(COMPLEMENTARY_PWM_WITH_DEAD_TIME, EM_ARM).unwrap()).unwrap();
     let pins = ["PA8", "PA7"].map(|pin| mcu.pad(pin).unwrap());
     assert_eq!(mcu.advance_to(mcu.time_of_cycle(12_000)), Ok(Stop::Deadline));
     let [pa8, pa7] = pins.map(|net| history(&mcu, net));

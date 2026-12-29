@@ -11,7 +11,7 @@ impl Builder<'_> {
     /// Have the component run only while `vcc` is above `gnd`.
     ///
     /// While it is not, the component drives nothing: what its drivers drove
-    /// is released, and what [`Builder::spawn_powered`] started has ended.
+    /// is released, and what [`Builder::powered_spawn`] started has ended.
     /// It starts again when the power returns. While nobody knows the voltage,
     /// the component runs.
     ///
@@ -44,7 +44,7 @@ impl Builder<'_> {
     /// `start` is called at each start, so what the task keeps begins anew,
     /// as it was when the component was built. A component that
     /// [`Builder::power_from`] was not called for has power throughout.
-    pub fn spawn_powered<F>(&mut self, start: impl Fn(TaskCx) -> F + Send + 'static)
+    pub fn powered_spawn<F>(&mut self, start: impl Fn(TaskCx) -> F + Send + 'static)
     where
         F: Future<Output = ()> + Send + 'static,
     {
@@ -118,18 +118,18 @@ mod tests {
     /// high, on a supply of `volts`.
     fn blinker(volts: f64) -> (Sim, NetId, SourceId) {
         let mut sim = Sim::new();
-        let Rails { vcc, gnd } = sim.add_rails("VCC", "GND");
-        let source = sim.add_source(vcc, gnd, volts);
+        let Rails { vcc, gnd } = sim.rails_add("VCC", "GND");
+        let source = sim.source_add(vcc, gnd, volts);
         let out = blink(&mut sim, Rails { vcc, gnd });
         (sim, out, source)
     }
 
     fn blink(sim: &mut Sim, rails: Rails) -> NetId {
-        let out = sim.add_net("OUT");
-        let mut u1 = sim.build_component("U1", None).on(rails);
+        let out = sim.net_add("OUT");
+        let mut u1 = sim.component_build("U1", None).on(rails);
         u1.power_from(rails.vcc, rails.gnd);
-        let driver = u1.add_driver(out, Electrical::PLACEHOLDER);
-        u1.spawn_powered(move |cx| async move {
+        let driver = u1.driver_add(out, Electrical::PLACEHOLDER);
+        u1.powered_spawn(move |cx| async move {
             loop {
                 for drive in [Drive::High, Drive::Low] {
                     cx.drive(driver, drive);
@@ -148,7 +148,7 @@ mod tests {
     fn a_component_that_loses_its_power_releases_its_outputs_and_stops() {
         let (mut sim, out, source) = blinker(5.0);
         sim.run_until(NS(25)).unwrap();
-        sim.set_source(source, 0.0);
+        sim.source_set(source, 0.0);
         sim.run_until(NS(100)).unwrap();
         let expected = [(0, Level::High), (10, Level::Low), (20, Level::High)];
         assert_eq!(history(&sim, out)[..3], expected);
@@ -159,9 +159,9 @@ mod tests {
     fn a_component_starts_from_the_beginning_when_its_power_returns() {
         let (mut sim, out, source) = blinker(5.0);
         sim.run_until(NS(15)).unwrap();
-        sim.set_source(source, 0.0);
+        sim.source_set(source, 0.0);
         sim.run_until(NS(33)).unwrap();
-        sim.set_source(source, 5.0);
+        sim.source_set(source, 5.0);
         sim.run_until(NS(50)).unwrap();
         assert_eq!(
             history(&sim, out)[2..],
@@ -174,7 +174,7 @@ mod tests {
         let (mut sim, out, source) = blinker(0.0);
         sim.run_until(NS(40)).unwrap();
         assert_eq!(history(&sim, out), [(0, Level::Floating)]);
-        sim.set_source(source, 5.0);
+        sim.source_set(source, 5.0);
         sim.run_until(NS(45)).unwrap();
         assert_eq!(history(&sim, out), [(0, Level::Floating), (40, Level::High)]);
     }
@@ -182,14 +182,14 @@ mod tests {
     #[test]
     fn a_component_with_two_supplies_runs_while_either_is_on() {
         let mut sim = Sim::new();
-        let Rails { vcc, gnd } = sim.add_rails("VCC", "GND");
-        let battery = sim.add_net("BAT");
-        let [main, backup] = [vcc, battery].map(|supply| sim.add_source(supply, gnd, 5.0));
-        let mut u1 = sim.build_component("U1", None).on(Rails { vcc, gnd });
+        let Rails { vcc, gnd } = sim.rails_add("VCC", "GND");
+        let battery = sim.net_add("BAT");
+        let [main, backup] = [vcc, battery].map(|supply| sim.source_add(supply, gnd, 5.0));
+        let mut u1 = sim.component_build("U1", None).on(Rails { vcc, gnd });
         u1.power_from_any(&[vcc, battery], gnd);
         let runs = u1.state(false);
         let (on, mut off) = (runs.clone(), runs.clone());
-        u1.spawn_powered(move |_| {
+        u1.powered_spawn(move |_| {
             on.clone().with(|runs| *runs = true);
             pending()
         });
@@ -201,8 +201,8 @@ mod tests {
             }
         });
         let mut volts = |of_main, of_backup| {
-            sim.set_source(main, of_main);
-            sim.set_source(backup, of_backup);
+            sim.source_set(main, of_main);
+            sim.source_set(backup, of_backup);
             sim.run_until(sim.now() + NS(10)).unwrap();
             sim.with_state(&runs, |runs| *runs)
         };
@@ -216,10 +216,10 @@ mod tests {
     #[test]
     fn a_task_of_a_component_without_a_supply_runs_once() {
         let mut sim = Sim::new();
-        let mut u1 = sim.build_component("U1", None);
+        let mut u1 = sim.component_build("U1", None);
         let starts = u1.state(0);
         let counted = starts.clone();
-        u1.spawn_powered(move |_| {
+        u1.powered_spawn(move |_| {
             counted.clone().with(|starts| *starts += 1);
             std::future::ready(())
         });
@@ -230,7 +230,7 @@ mod tests {
     #[test]
     fn a_component_whose_supply_nobody_knows_runs() {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let out = blink(&mut sim, rails);
         sim.run_until(NS(15)).unwrap();
         assert_eq!(history(&sim, out), [(0, Level::High), (10, Level::Low)]);

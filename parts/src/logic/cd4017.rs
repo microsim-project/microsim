@@ -33,7 +33,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Limits, Parameters, Row, Table};
-use microsim_core::pin::check::{check_frequency, check_pulse};
+use microsim_core::pin::check::{frequency_check, pulse_check};
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
@@ -238,7 +238,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         before: [Level::Unknown; 3],
         clocked_at: None,
     };
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut chip = chip.clone();
         async move {
             chip.power_up();
@@ -284,7 +284,7 @@ impl Cd4017 {
 
     /// Act on the inputs' changes at this instant.
     fn step(&mut self, cx: TaskCx) {
-        self.check_pulses(cx);
+        self.pulses_check(cx);
         let [clock_was, inhibit_was, reset_was] = self.before;
         self.before = self.inputs().map(In::level);
         let held = self.count;
@@ -305,18 +305,18 @@ impl Cd4017 {
     }
 
     /// Report the clock and reset pulses that just ended too short.
-    fn check_pulses(&self, cx: TaskCx) {
+    fn pulses_check(&self, cx: TaskCx) {
         let [clock_was, _, reset_was] = self.before;
         let required = self.timing.requirements;
         let clock_pulse = required.clock_pulse;
-        check_pulse(
+        pulse_check(
             cx,
             self.clock,
             clock_was,
             Some(("CD4017B CLOCK low", clock_pulse)),
             Some(("CD4017B CLOCK high", clock_pulse)),
         );
-        check_pulse(
+        pulse_check(
             cx,
             self.reset,
             reset_was,
@@ -342,7 +342,7 @@ impl Cd4017 {
                 let at = cx.now();
                 let max_hz = self.timing.requirements.max_clock_hz;
                 let by = "CD4017B CLOCK frequency";
-                check_frequency(cx, self.clock, self.clocked_at.replace(at), max_hz, by);
+                frequency_check(cx, self.clock, self.clocked_at.replace(at), max_hz, by);
                 let required = self.timing.requirements.inhibit_before_clock;
                 if at - self.inhibit.changed_at() < required {
                     let by = "CD4017B CLOCK INHIBIT before CLOCK↑";

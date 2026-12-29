@@ -67,7 +67,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "exti" => (exti::add, exti::REGISTERS, &[]),
         "pwr" => (PWR, pwr::C0_REGISTERS, &[]),
         "rcc" => {
-            (rcc::add_c0, rcc::REGISTERS, &[("MCO", Direction::Out), ("MCO2", Direction::Out)])
+            (rcc::c0_add, rcc::REGISTERS, &[("MCO", Direction::Out), ("MCO2", Direction::Out)])
         }
         // The timestamp, the reference clock and the outputs are refused.
         "rtc" => (RTC, rtc::REGISTERS, &[]),

@@ -144,7 +144,7 @@
 //! - the temperature sensor outside the -40 °C to 110 °C of the junction (DS
 //!   table 5-4)
 //!
-//! The PY32F002B's ADC ([`add_f002b`]) differs in what follows. By the
+//! The PY32F002B's ADC ([`f002b_add`]) differs in what follows. By the
 //! PY32F002B Reference Manual V1.0 chapter 13 and the PY32F002B Datasheet V1.8
 //! section 5.3.13:
 //!
@@ -167,7 +167,7 @@
 //! does, so the model has them. CALSET and CALBYP, whose registers the manual
 //! does not have, are a fault.
 //!
-//! The PY32F002B-C's ADC ([`add_f002b_c`]) is that one but for this. By the
+//! The PY32F002B-C's ADC ([`f002b_c_add`]) is that one but for this. By the
 //! PY32F002B-C Reference Manual V1.0 chapter 13 and the PY32F002B-C Datasheet
 //! V1.1 section 5.3.13:
 //!
@@ -605,13 +605,13 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 }
 
 /// Add the PY32F002B's ADC, with its signal `<name>_VREFBUF`.
-pub fn add_f002b(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f002b_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(&F002B, description, chip, cx);
 }
 
 /// Add the PY32F002B-C's ADC, with its signals `<name>_VREFBUF`,
 /// `<name>_VREFBUF_SEL0`, `<name>_VREFBUF_SEL1` and `<name>_VREFEN`.
-pub fn add_f002b_c(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f002b_c_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(&F002B_C, description, chip, cx);
 }
 
@@ -634,7 +634,7 @@ fn add_with(
     let vrefbuf = traits.has_vrefbuf().then(|| {
         let mut driver = |signal| {
             let net = cx.signal(&format!("{name}_{signal}"));
-            cx.sim.add_driver(net, INTERNAL)
+            cx.sim.driver_add(net, INTERNAL)
         };
         let [on, vrefen] = ["VREFBUF", "VREFEN"].map(&mut driver);
         let select = ["VREFBUF_SEL0", "VREFBUF_SEL1"].map(driver);
@@ -643,11 +643,11 @@ fn add_with(
     });
     let wiring = Wiring {
         vrefbuf,
-        request: cx.sim.add_driver(request, INTERNAL),
-        watchdog: cx.sim.add_driver(watchdog, INTERNAL),
+        request: cx.sim.driver_add(request, INTERNAL),
+        watchdog: cx.sim.driver_add(watchdog, INTERNAL),
         sensor_on: {
             let net = cx.signal(&format!("{name}_TSEN"));
-            cx.sim.add_driver(net, INTERNAL)
+            cx.sim.driver_add(net, INTERNAL)
         },
         ready: cx.signal(&ready_of(&signal)),
         triggers,
@@ -772,7 +772,7 @@ impl<'a> Run<'a> {
     }
 
     /// Fail once the DMA has done its last transfer, in one-shot mode.
-    fn check_dma(&self) -> Result<(), Broken> {
+    fn dma_check(&self) -> Result<(), Broken> {
         let served = self.cx.level(self.cx.regs(|regs| regs.wiring.ready)) == Level::High;
         let done = self.cx.regs(|regs| regs.dma_done(served));
         if done { Err(Broken::DmaDone) } else { Ok(()) }
@@ -783,7 +783,7 @@ impl<'a> Run<'a> {
         let ready = self.cx.regs(|regs| regs.wiring.ready);
         loop {
             self.check()?;
-            self.check_dma()?;
+            self.dma_check()?;
             if self.cx.now() >= cycle {
                 return Ok(());
             }
@@ -799,7 +799,7 @@ impl<'a> Run<'a> {
         loop {
             first([self.cx.written(), self.cx.changed(net), self.cx.changed(ready)]).await;
             self.check()?;
-            self.check_dma()?;
+            self.dma_check()?;
             let before = std::mem::replace(&mut level, self.cx.level(net));
             if level != before
                 && ((rising && level == Level::High) || (falling && level == Level::Low))
@@ -856,7 +856,7 @@ impl<'a> Run<'a> {
             }
             let cycle = bus.cycle;
             let result = regs.noting(cycle, |regs| act(regs, bus));
-            regs.drive_outputs(bus);
+            regs.outputs_drive(bus);
             result
         });
         result.map_err(|fault| self.cx.fault(fault)).ok()
@@ -1062,7 +1062,7 @@ impl Regs {
 
     /// Hold PCLK while the ADC is on or calibrates.
     fn hold(&self, on: bool, cx: &mut BusCx) {
-        cx.shared_mut::<Shared>().clocks.hold_pclk(on);
+        cx.shared_mut::<Shared>().clocks.pclk_hold(on);
     }
 
     /// Tell the gate what closing it does to the ADC from now on.
@@ -1077,7 +1077,7 @@ impl Regs {
         } else {
             Hold::Working("an ADC")
         };
-        shared.gates.set_hold(self.gate, hold);
+        shared.gates.hold_set(self.gate, hold);
     }
 
     // ---- conversions ----
@@ -1120,7 +1120,7 @@ impl Regs {
     /// Refuse a conversion while the pin of any channel is above VCC + 0.3 V:
     /// AN1065 section 4.2 has the ADC sample wrongly then, "even if the ADC
     /// channel is not configured".
-    fn check_pins(&self, vcc: f64, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn pins_check(&self, vcc: f64, cx: &BusCx) -> Result<(), PeripheralFault> {
         let volts = |channel| {
             let rails = self.wiring.rails?;
             cx.nets.voltage(self.net(channel, cx), rails.gnd)
@@ -1227,7 +1227,7 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<Option<u16>, PeripheralFault> {
         let vcc = self.vcc(cx)?;
-        self.check_pins(vcc, cx)?;
+        self.pins_check(vcc, cx)?;
         let volts = if channel == self.traits.vrefint {
             Some(self.reference((sampling, converting), cx)?)
         } else if channel == self.traits.temperature {
@@ -1290,7 +1290,7 @@ impl Regs {
 
     /// Refuse the hardware trigger that `value`, an ADC_CFGR1, enables, unless
     /// the chip has it and it is modelled (table 14-2).
-    fn check_trigger(&self, value: u32) -> Result<(), PeripheralFault> {
+    fn trigger_check(&self, value: u32) -> Result<(), PeripheralFault> {
         match value & EXTSEL {
             _ if value & EXTEN == 0 => Ok(()),
             EXTSEL_TIM1_TRGO => Ok(()),
@@ -1350,7 +1350,7 @@ impl Regs {
 
     /// Drive the DMA request and the watchdog's output, if they changed, and
     /// tell the gate.
-    fn drive_outputs(&mut self, cx: &mut BusCx) {
+    fn outputs_drive(&mut self, cx: &mut BusCx) {
         self.tell_gate(cx);
         if self.watchdog_driven != Some(self.watchdog) {
             self.watchdog_driven = Some(self.watchdog);
@@ -1365,7 +1365,7 @@ impl Regs {
 
     // ---- registers ----
 
-    fn read_register(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn register_read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let bit = |set: bool, bit: u32| if set { bit } else { 0 };
         Ok(match offset {
             reg::ISR => self.isr,
@@ -1406,8 +1406,8 @@ impl Regs {
 
     /// Set ADCAL, ADEN, ADDIS, ADSTP or ADSTART. Writing 0 to them does
     /// nothing. VREFBUF_EN and VREFBUF_SEL are as written.
-    fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.write_vrefbuf(value, cx)?;
+    fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.vrefbuf_write(value, cx)?;
         if value & ADDIS != 0 {
             if !self.aden {
                 return undefined(
@@ -1456,7 +1456,7 @@ impl Regs {
     }
 
     /// Take VREFBUF_EN and VREFBUF_SEL from `value`, an ADC_CR.
-    fn write_vrefbuf(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn vrefbuf_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let Some(vrefbuf) = &self.wiring.vrefbuf else { return Ok(()) };
         let select = ((value & VREFBUF_SEL) >> VREFBUF_SEL.trailing_zeros()) as usize;
         if select >= vrefbuf.volts.len() {
@@ -1532,7 +1532,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cfgr1(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cfgr1_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let changed = self.cfgr1 ^ value;
         if self.adstart && changed & !DMAEN != 0 {
             return undefined("a write to ADC_CFGR1 with ADSTART set");
@@ -1546,7 +1546,7 @@ impl Regs {
         if value & (CONT | DISCEN) == CONT | DISCEN {
             return undefined("CONT together with DISCEN in ADC_CFGR1");
         }
-        self.check_trigger(value)?;
+        self.trigger_check(value)?;
         if value & AWDEN != 0 && self.traits.channels() >> ((value & AWDCH) >> 26) & 1 == 0 {
             return refused("a reserved channel in AWDCH");
         }
@@ -1560,7 +1560,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cfgr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cfgr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if self.aden || self.calibrating.is_some() {
             return undefined("a write to ADC_CFGR2 with ADEN or ADCAL set");
         }
@@ -1576,7 +1576,7 @@ impl Regs {
         !self.traits.has_vrefbuf() && registers.contains(&offset)
     }
 
-    fn write_factor(&mut self, offset: u32, value: u32) -> Result<(), PeripheralFault> {
+    fn factor_write(&mut self, offset: u32, value: u32) -> Result<(), PeripheralFault> {
         if value != 0 {
             return refused("a calibration factor other than the one of the last calibration");
         }
@@ -1584,7 +1584,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_ccsr(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn ccsr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if self.calibrating.is_some() {
             return undefined("a write to ADC_CCSR during a calibration");
         }
@@ -1599,14 +1599,14 @@ impl Regs {
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         if self.is_factor(&reg::FACTORS, offset) {
-            return self.write_factor(offset, value);
+            return self.factor_write(offset, value);
         }
         let vrefbuf = self.traits.has_vrefbuf();
         let bits = match offset {
@@ -1639,9 +1639,9 @@ impl Regs {
         match offset {
             reg::ISR => self.isr &= !value,
             reg::IER => self.ier = value,
-            reg::CR => self.write_cr(value, cx)?,
-            reg::CFGR1 => self.write_cfgr1(value)?,
-            reg::CFGR2 => self.write_cfgr2(value)?,
+            reg::CR => self.cr_write(value, cx)?,
+            reg::CFGR1 => self.cfgr1_write(value)?,
+            reg::CFGR2 => self.cfgr2_write(value)?,
             reg::SMPR => self.smpr = value,
             reg::TR => self.tr = value,
             reg::CHSELR if self.chselr != value => {
@@ -1651,7 +1651,7 @@ impl Regs {
                 self.chselr = value;
                 self.next = None;
             }
-            reg::CCSR => self.write_ccsr(value)?,
+            reg::CCSR => self.ccsr_write(value)?,
             reg::CCR => {
                 let since = |bit, was: Option<Time>| {
                     (value & bit != 0).then(|| was.unwrap_or_else(|| cx.time()))
@@ -1671,7 +1671,7 @@ impl Regs {
     }
 
     /// The offset of the register that an access is to.
-    fn check_access(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn access_check(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
             return refused("the ADC with its clock disabled in RCC_APBENR2");
         }
@@ -1686,9 +1686,9 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let offset = self.check_access(addr, size, cx)?;
-        let result = self.noting(cx.cycle, |regs| regs.read_register(offset, cx));
-        self.drive_outputs(cx);
+        let offset = self.access_check(addr, size, cx)?;
+        let result = self.noting(cx.cycle, |regs| regs.register_read(offset, cx));
+        self.outputs_drive(cx);
         result
     }
 
@@ -1699,9 +1699,9 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let offset = self.check_access(addr, size, cx)?;
-        let result = self.noting(cx.cycle, |regs| regs.write_register(offset, value, cx));
-        self.drive_outputs(cx);
+        let offset = self.access_check(addr, size, cx)?;
+        let result = self.noting(cx.cycle, |regs| regs.register_write(offset, value, cx));
+        self.outputs_drive(cx);
         result
     }
 }
@@ -1724,7 +1724,7 @@ impl Registers for Regs {
         if self.aden || self.calibrating.is_some() {
             self.hold(false, cx);
         }
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, Hold::Idle);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
         self.clone_from(initial);
         Ok(())
     }

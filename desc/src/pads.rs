@@ -15,7 +15,7 @@ use crate::{Output, Outputs, Parameter};
 ///
 /// A chip has one resistance for its pull-ups and one for its pull-downs, as
 /// the pads of one die are alike. A test can set that of a single pad, as
-/// `RPU(PD2)` with [`set_param`](crate::set_param).
+/// `RPU(PD2)` with [`param_set`](crate::param_set).
 ///
 /// A pad drives through the resistance that VOL and VOH give its kind of output
 /// at the supply: see [`Outputs`]. They are limits, and nothing says how much

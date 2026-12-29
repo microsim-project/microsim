@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Time;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_rp::rp2040::{Config, Standalone, Stop, device};
 
 const RUNS: usize = 5;
@@ -121,7 +121,7 @@ fn spi() -> &'static [u8] {
 /// A boot ROM that starts the program in `elf`, with the stack at the top of
 /// the SRAM.
 fn rom(elf: &[u8]) -> Vec<u8> {
-    let segments = parse_elf(elf, EM_ARM).unwrap();
+    let segments = elf_parse(elf, EM_ARM).unwrap();
     let [program] = &segments[..] else { panic!("the program is one segment") };
     let mut rom = vec![0; 0x4000];
     rom[..4].copy_from_slice(&0x2004_2000_u32.to_le_bytes());

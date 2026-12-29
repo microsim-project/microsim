@@ -409,7 +409,7 @@ impl Regs {
 
     /// The SRAM is smaller than the flash, whose addresses from 0 are this
     /// peripheral's, also while the SRAM shows there.
-    fn check_address(&self, addr: u32) -> Result<(), PeripheralFault> {
+    fn address_check(&self, addr: u32) -> Result<(), PeripheralFault> {
         if addr < self.flash.1 { Err(PeripheralFault::BadDataAddress { addr }) } else { Ok(()) }
     }
 
@@ -543,7 +543,7 @@ impl Regs {
     }
 
     /// The core writes to the flash, or to the OTP area.
-    fn write_flash(
+    fn flash_write(
         &mut self,
         addr: u32,
         size: Size,
@@ -625,7 +625,7 @@ impl Regs {
     // ---- registers ----
 
     /// Take a new FLASH_ACR.
-    fn write_acr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn acr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(LATENCY | PRFTEN | ICEN | DCEN | ICRST | DCRST) != 0 {
             return refused("setting a reserved bit of FLASH_ACR");
         }
@@ -640,7 +640,7 @@ impl Regs {
             );
         }
         supply::follow(cx)?;
-        cx.shared_mut::<Shared>().clocks.set_flash_latency(value & LATENCY)?;
+        cx.shared_mut::<Shared>().clocks.flash_latency_set(value & LATENCY)?;
         self.acr = value & !ICRST;
         Ok(())
     }
@@ -657,7 +657,7 @@ impl Regs {
     }
 
     /// Take a key for FLASH_CR, section 3.5.1.
-    fn write_key(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn key_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if self.busy || self.cr & LOCK == 0 {
             return refused("a key in FLASH_KEYR while FLASH_CR is not locked");
         }
@@ -668,7 +668,7 @@ impl Regs {
     }
 
     /// Take a key for FLASH_OPTCR, section 3.6.2.
-    fn write_option_key(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn option_key_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if self.busy || self.optcr & OPTLOCK == 0 {
             return refused("a key in FLASH_OPTKEYR while FLASH_OPTCR is not locked");
         }
@@ -680,7 +680,7 @@ impl Regs {
 
     /// Write FLASH_OPTCR, section 3.8.6. A write while it is locked does
     /// nothing.
-    fn write_optcr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn optcr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.optcr & OPTLOCK != 0 {
             return Ok(());
         }
@@ -732,7 +732,7 @@ impl Regs {
     }
 
     /// Write FLASH_CR, section 3.8.5. A write while it is locked does nothing.
-    fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.cr & LOCK != 0 {
             return Ok(());
         }
@@ -778,7 +778,7 @@ impl MemoryMapped for Regs {
         if self.is_flash(addr, cx) {
             return self.defer(cx);
         }
-        self.check_address(addr)?;
+        self.address_check(addr)?;
         if let Some(word) = self.otp_word(addr, size) {
             return if self.busy { self.defer(cx) } else { Ok(word) };
         }
@@ -810,9 +810,9 @@ impl MemoryMapped for Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         if self.is_flash(addr, cx) || Regs::in_otp(addr).is_some() {
-            return self.write_flash(addr, size, value, cx);
+            return self.flash_write(addr, size, value, cx);
         }
-        self.check_address(addr)?;
+        self.address_check(addr)?;
         if (OPTION_BYTES..OPTION_BYTES + 16).contains(&addr) {
             return refused("a write to the option bytes other than through FLASH_OPTCR");
         }
@@ -820,8 +820,8 @@ impl MemoryMapped for Regs {
         let (mask, shift) = lanes(offset, size);
         let written = value << shift & mask;
         match offset & !3 {
-            reg::ACR => self.write_acr(self.acr & !mask | written, cx),
-            reg::KEYR => self.write_key(value),
+            reg::ACR => self.acr_write(self.acr & !mask | written, cx),
+            reg::KEYR => self.key_write(value),
             reg::SR if written & !SR_BITS != 0 => refused("setting a reserved bit of FLASH_SR"),
             reg::SR => {
                 self.sr &= !written;
@@ -831,9 +831,9 @@ impl MemoryMapped for Regs {
             // to stall until the BSY bit is cleared".
             // Section 3.8.6 has wait states for FLASH_OPTCR too.
             reg::CR | reg::OPTCR if self.busy => self.defer(cx).map(|_| ()),
-            reg::CR => self.write_cr(self.cr & !mask | written, cx),
-            reg::OPTKEYR => self.write_option_key(value),
-            reg::OPTCR => self.write_optcr(self.optcr & !mask | written, cx),
+            reg::CR => self.cr_write(self.cr & !mask | written, cx),
+            reg::OPTKEYR => self.option_key_write(value),
+            reg::OPTCR => self.optcr_write(self.optcr & !mask | written, cx),
             _ => Err(self.names.no_model(offset)),
         }
     }
@@ -863,7 +863,7 @@ impl Registers for Regs {
         *self = Regs { optcr: options | OPTLOCK, interrupted: self.busy, ..kept };
         let shared = cx.shared_mut::<Shared>();
         // The chip has put back those it was built with.
-        shared.load_options(self.options_for_others(shared.loaded));
+        shared.options_load(self.options_for_others(shared.loaded));
     }
 }
 

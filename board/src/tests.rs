@@ -7,7 +7,7 @@ use microsim_core::sim::net::{Drive, Electrical, Element, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Resistance;
 use microsim_core::{ComponentId, FindingKind};
-use microsim_netlist::{Netlist, read_kicad};
+use microsim_netlist::{Netlist, kicad_read};
 use microsim_parts::description::{Description, Supply};
 use microsim_parts::io::um245r;
 use microsim_parts::memory::{at27c1024, at28c16};
@@ -37,7 +37,7 @@ fn netlist(components: &[(&str, &str)], nets: &[(&str, &[(&str, u8)])]) -> Netli
             format!("(net (code {}) (name \"{name}\") {nodes})", code + 1)
         })
         .collect();
-    read_kicad(&format!("(export (version D) (components {components}) (nets {nets}))")).unwrap()
+    kicad_read(&format!("(export (version D) (components {components}) (nets {nets}))")).unwrap()
 }
 
 /// A 74LS00 whose first gate has its inputs on /A and /B and its output on
@@ -57,7 +57,7 @@ fn nand() -> Netlist {
 
 /// Drive `net` from a new driver of `bench`'s.
 fn drive(sim: &mut Sim, bench: ComponentId, net: NetId, drive: Drive) {
-    let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+    let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
     sim.drive(driver, drive);
 }
 
@@ -89,8 +89,8 @@ fn parts_run_on_the_nets_of_the_netlist() {
         [(Drive::High, Drive::High, Level::Low), (Drive::High, Drive::Low, Level::High)]
     {
         let (mut sim, board) = build(&nand()).unwrap();
-        let bench = sim.add_component("bench", None);
-        sim.set_rails(bench, board.rails().unwrap());
+        let bench = sim.component_add("bench", None);
+        sim.rails_set(bench, board.rails().unwrap());
         drive(&mut sim, bench, board.net("/A").unwrap(), a);
         drive(&mut sim, bench, board.net("/B").unwrap(), b);
         assert_eq!(settled(sim, board.net("/Y").unwrap()), y);
@@ -107,14 +107,14 @@ fn a_placed_parts_outputs_are_at_the_voltages_of_the_boards_supply_nets() {
     let [vcc, gnd, y] = ["VCC", "GND", "/Y"].map(|name| board.net(name).unwrap());
     assert_eq!(board.rails(), Some(Rails { vcc, gnd }));
     assert_eq!(sim.rails(board.component("U1").unwrap()), board.rails());
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, board.rails().unwrap());
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, board.rails().unwrap());
     drive(&mut sim, bench, board.net("/A").unwrap(), Drive::High);
     drive(&mut sim, bench, board.net("/B").unwrap(), Drive::Low);
     assert_eq!(sim.run_until(SETTLE), Ok(Stop::Deadline));
     assert_eq!(sim.voltage(y, vcc), Some(0.0));
     assert_eq!(sim.voltage(y, gnd), None, "nothing says what the supply's voltage is");
-    sim.add_source(vcc, gnd, 5.0);
+    sim.source_add(vcc, gnd, 5.0);
     assert_eq!(sim.voltage(y, gnd), Some(5.0));
 }
 
@@ -229,8 +229,8 @@ fn a_placed_component_takes_its_own_part() {
         .place("U1", nand)
         .build(&mut sim)
         .unwrap();
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, board.rails().unwrap());
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, board.rails().unwrap());
     drive(&mut sim, bench, board.net("/A").unwrap(), Drive::High);
     drive(&mut sim, bench, board.net("/B").unwrap(), Drive::High);
     assert_eq!(settled(sim, board.net("/Y").unwrap()), Level::Low);
@@ -256,11 +256,11 @@ fn a_finding_names_its_component() {
     );
     let (mut sim, board) = build(&netlist).unwrap();
     let clock = sim
-        .build_component("bench", None)
+        .component_build("bench", None)
         .on(board.rails().unwrap())
-        .add_driver(board.net("/CLK").unwrap(), Electrical::PLACEHOLDER);
+        .driver_add(board.net("/CLK").unwrap(), Electrical::PLACEHOLDER);
     sim.drive(clock, Drive::Low);
-    sim.schedule_drive(clock, Drive::High, SETTLE);
+    sim.driver_schedule(clock, Drive::High, SETTLE);
     sim.allow(FindingKind::FloatingInput);
     assert_eq!(sim.run_until(Time::from_us(2)), Ok(Stop::Deadline));
     let u2 = board.component("U2").unwrap();
@@ -521,8 +521,8 @@ fn an_at28c16_is_placed_with_its_contents() {
         .unwrap();
     let eeprom = board.part("U1").unwrap().handle::<at28c16::Eeprom>().unwrap().clone();
     assert_eq!(eeprom.memory(&mut sim)[..3], [0, 1, 0]);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, board.rails().unwrap());
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, board.rails().unwrap());
     let drives =
         [("/A0", Drive::High), ("/CE", Drive::Low), ("/OE", Drive::Low), ("/WE", Drive::High)];
     for (name, level) in drives {
@@ -543,7 +543,7 @@ fn a_resistor_from_vcc_pulls_its_net_up() {
     let mut sim = Sim::new();
     let board = Builder::new(&netlist, &catalogue, "VCC", "GND").build(&mut sim).unwrap();
     let (rails, net) = (board.rails().unwrap(), board.net("/A").unwrap());
-    sim.add_source(rails.vcc, rails.gnd, 5.0);
+    sim.source_add(rails.vcc, rails.gnd, 5.0);
     assert_eq!(sim.voltage(net, rails.gnd), Some(5.0));
     assert_eq!(settled(sim, net), Level::High);
 }
@@ -551,7 +551,7 @@ fn a_resistor_from_vcc_pulls_its_net_up() {
 /// R1 of `value`, drawn as `symbol` of KiCad's library `Device`, from VCC to
 /// /A.
 fn pull_up(symbol: &str, value: &str) -> Netlist {
-    read_kicad(&format!(
+    kicad_read(&format!(
         "(export (version D)
            (components (comp (ref R1) (value \"{value}\") (libsource (lib Device) (part {symbol}))))
            (nets
@@ -564,14 +564,14 @@ fn pull_up(symbol: &str, value: &str) -> Netlist {
 
 /// The resistance of R1 on the board of `netlist`, with resistors read with
 /// `tolerance`, on a simulation with `seed`.
-fn read_resistance(
+fn resistance_read(
     netlist: &Netlist,
     tolerance: Option<f64>,
     seed: u64,
     choose: impl FnOnce(Builder) -> Builder,
 ) -> Result<f64, Error> {
     let mut catalogue = standard();
-    catalogue.read_resistors(tolerance);
+    catalogue.resistors_read(tolerance);
     let mut sim = Sim::with_seed(seed);
     let board = choose(Builder::new(netlist, &catalogue, "VCC", "GND")).build(&mut sim)?;
     let net = board.net("/A").unwrap();
@@ -591,7 +591,7 @@ fn a_resistor_of_a_netlist_has_the_resistance_that_its_value_says() {
         ("R_Small_US", "2.2 Mohm", 2_200_000.0),
     ] {
         for seed in 0..5 {
-            let read = read_resistance(&pull_up(symbol, value), None, seed, |board| board);
+            let read = resistance_read(&pull_up(symbol, value), None, seed, |board| board);
             assert_eq!(read, Ok(ohms), "{symbol} {value}");
         }
     }
@@ -600,12 +600,12 @@ fn a_resistor_of_a_netlist_has_the_resistance_that_its_value_says() {
 #[test]
 fn a_resistor_with_a_tolerance_is_anywhere_in_it() {
     let netlist = pull_up("R", "10K");
-    let read = |seed| read_resistance(&netlist, Some(5.0), seed, |board| board).unwrap();
+    let read = |seed| resistance_read(&netlist, Some(5.0), seed, |board| board).unwrap();
     let values: Vec<_> = (0..100).map(read).collect();
     assert!(values.iter().all(|value| (9_500.0..=10_500.0).contains(value)), "{values:?}");
     assert!(values.iter().any(|&value| value < 9_600.0), "{values:?}");
     assert!(values.iter().any(|&value| value > 10_400.0), "{values:?}");
-    let highest = read_resistance(&netlist, Some(5.0), 0, |b| b.params("R1", Param::Maximum));
+    let highest = resistance_read(&netlist, Some(5.0), 0, |b| b.params("R1", Param::Maximum));
     assert_eq!(highest, Ok(10_500.0));
 }
 
@@ -613,7 +613,7 @@ fn a_resistor_with_a_tolerance_is_anywhere_in_it() {
 fn a_board_sets_the_resistance_of_one_resistor() {
     let netlist = pull_up("R", "10K");
     let set = |tolerance| {
-        read_resistance(&netlist, tolerance, 0, |board| board.param("R1", "R", "9.8 kohm"))
+        resistance_read(&netlist, tolerance, 0, |board| board.param("R1", "R", "9.8 kohm"))
     };
     // One of unknown tolerance can be any.
     assert_eq!(set(None), Ok(9_800.0));
@@ -627,7 +627,7 @@ fn a_board_sets_the_resistance_of_one_resistor() {
 #[test]
 fn a_resistor_whose_value_cannot_be_read_is_an_error() {
     let error = |symbol, value| {
-        read_resistance(&pull_up(symbol, value), None, 0, |board| board).unwrap_err().to_string()
+        resistance_read(&pull_up(symbol, value), None, 0, |board| board).unwrap_err().to_string()
     };
     assert_eq!(error("R", "330"), "R1: \"330\" needs a unit: uΩ, mΩ, Ω, kΩ, MΩ, GΩ");
     assert_eq!(error("R", "0R"), "R1: a resistor of zero, which joins two nets, is not modelled");
@@ -646,7 +646,7 @@ fn resistors_are_read_only_when_the_catalogue_is_told_to() {
 fn a_part_of_the_catalogue_goes_before_a_resistor_read_from_the_netlist() {
     let netlist = pull_up("R", "10K");
     let mut catalogue = standard();
-    catalogue.read_resistors(None);
+    catalogue.resistors_read(None);
     catalogue.insert("10K", catalogue::resistor(Resistance::from_ohms(12_000)));
     let mut sim = Sim::new();
     let board = Builder::new(&netlist, &catalogue, "VCC", "GND").build(&mut sim).unwrap();
@@ -678,7 +678,7 @@ fn storage_delay(
 ) -> Result<Time, Error> {
     let (netlist, catalogue) = (shift_register(), standard());
     let mut sim = Sim::with_seed(seed);
-    sim.set_params(params);
+    sim.params_set(params);
     let builder =
         Builder::new(&netlist, &catalogue, "VCC", "GND").volts(4.5).leave_out("D1", "an LED");
     let board = choose(builder).build(&mut sim)?;
@@ -753,10 +753,10 @@ fn a_parameter_that_the_board_sets_moves_the_edge_at_the_pin() {
         .param("U1", "tpd(RCLK-Q)", "30 ns")
         .build(&mut sim)
         .unwrap();
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, board.rails().unwrap());
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, board.rails().unwrap());
     drive(&mut sim, bench, board.net("/SRCLR").unwrap(), Drive::Low);
-    let rclk = sim.build(bench).add_driver(board.net("/RCLK").unwrap(), Electrical::PLACEHOLDER);
+    let rclk = sim.build(bench).driver_add(board.net("/RCLK").unwrap(), Electrical::PLACEHOLDER);
     sim.drive(rclk, Drive::Low);
     sim.build(bench).spawn(move |cx| async move {
         cx.delay(NS(100)).await;

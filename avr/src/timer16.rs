@@ -299,7 +299,7 @@ impl Timer16 {
     /// PWM mode, into its buffer, before the timer started.
     pub fn catch_up(&mut self, cycle: u64, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.detect(cycle, cx);
-        self.base.detect_tn(cycle, cx);
+        self.base.tn_detect(cycle, cx);
         let mut captures = std::mem::take(&mut self.captures);
         captures.retain(|&at| {
             if at > cycle {
@@ -312,8 +312,8 @@ impl Timer16 {
         });
         self.captures = captures;
         self.base.count(cycle, cx.clock);
-        self.base.drive_outputs(cx);
-        self.base.drive_triggers(cx);
+        self.base.outputs_drive(cx);
+        self.base.triggers_drive(cx);
         self.base.undefined.take().map_or(Ok(()), Err)
     }
 
@@ -402,7 +402,7 @@ impl Timer16 {
             TIMSK1 => self.base.timsk = value & self.base.flags,
             // Reserved COMnx bits, of a compare unit there is not, read as
             // 0.
-            TCCR1A => self.set_mode(value & (self.base.com | 0b11), self.tccrb)?,
+            TCCR1A => self.mode_set(value & (self.base.com | 0b11), self.tccrb)?,
             TCCR1B => {
                 if value & ICNC != 0 {
                     return Err(PeripheralFault::Unmodelled {
@@ -412,23 +412,23 @@ impl Timer16 {
                 // Bit 5 is reserved and reads as 0.
                 let value = value & !(1 << 5);
                 let mode = Self::mode(self.base.tccra, value)?;
-                self.base.select_clock(value & CS, cx)?;
-                self.base.set_mode(mode, self.base.tccra);
+                self.base.clock_select(value & CS, cx)?;
+                self.base.mode_set(mode, self.base.tccra);
                 self.tccrb = value;
             }
             // FOCnA, FOCnB and FOCnC, in bits 7 to 5, are strobes (section
             // 16.11.3).
             TCCR1C => self.base.force(value.reverse_bits() & 0b111),
             TCNT1H | ICR1H | OCR1AH | OCR1BH | OCR1CH => self.temp = value,
-            TCNT1L => self.base.write_tcnt(self.word(value)),
-            ICR1L => self.write_icr(value)?,
-            OCR1AL => self.write_ocr(0, value),
-            OCR1BL => self.write_ocr(1, value),
-            OCR1CL => self.write_ocr(2, value),
+            TCNT1L => self.base.tcnt_write(self.word(value)),
+            ICR1L => self.icr_write(value)?,
+            OCR1AL => self.ocr_write(0, value),
+            OCR1BL => self.ocr_write(1, value),
+            OCR1CL => self.ocr_write(2, value),
             _ => unreachable!("not a 16-bit timer register: {addr:#x}"),
         }
-        self.base.drive_outputs(cx);
-        self.base.drive_triggers(cx);
+        self.base.outputs_drive(cx);
+        self.base.triggers_drive(cx);
         Ok(())
     }
 
@@ -437,14 +437,14 @@ impl Timer16 {
     /// TOP or BOTTOM as table 16-4 says (section 16.7). "When using fixed TOP
     /// values the unused bits are masked to zero when any of the OCR1x
     /// Registers are written" (section 16.9.3).
-    fn write_ocr(&mut self, x: usize, low: u8) {
-        self.base.write_ocr(x, self.word(low));
+    fn ocr_write(&mut self, x: usize, low: u8) {
+        self.base.ocr_write(x, self.word(low));
     }
 
     /// Section 16.6: "The ICR1 Register can only be written when using a
     /// Waveform Generation mode that utilizes the ICR1 Register for defining
     /// the counter’s TOP value."
-    fn write_icr(&mut self, low: u8) -> Result<(), PeripheralFault> {
+    fn icr_write(&mut self, low: u8) -> Result<(), PeripheralFault> {
         if !self.capturing() {
             self.base.counter.icr = self.word(low);
             return Ok(());
@@ -454,7 +454,7 @@ impl Timer16 {
 
     /// SBI or CBI, which reach TIFRn only. There only setting a bit does
     /// anything.
-    pub fn write_bit(
+    pub fn bit_write(
         &mut self,
         addr: u16,
         bit: u8,
@@ -472,9 +472,9 @@ impl Timer16 {
     }
 
     /// Write TCCRnA, which sets COMnx and the low WGM bits.
-    fn set_mode(&mut self, tccra: u8, tccrb: u8) -> Result<(), PeripheralFault> {
+    fn mode_set(&mut self, tccra: u8, tccrb: u8) -> Result<(), PeripheralFault> {
         let mode = Self::mode(tccra, tccrb)?;
-        self.base.set_mode(mode, tccra);
+        self.base.mode_set(mode, tccra);
         Ok(())
     }
 }
@@ -536,14 +536,14 @@ impl MemoryMapped for Timer16 {
         Timer16::write(self, addr as u16, value as u8, cx)
     }
 
-    fn write_bit(
+    fn bit_write(
         &mut self,
         addr: u32,
         bit: u8,
         value: bool,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        Timer16::write_bit(self, addr as u16, bit, value, cx)
+        Timer16::bit_write(self, addr as u16, bit, value, cx)
     }
 }
 
@@ -558,7 +558,7 @@ impl Registers for Timer16 {
         }
         let before = self.base.tifr;
         Timer16::acknowledge(self, vector);
-        self.base.drive_triggers(cx);
+        self.base.triggers_drive(cx);
         self.base.tifr != before
     }
 

@@ -514,7 +514,7 @@ pub(crate) fn boot_reset(device: &Device, bytes: &[u8]) -> u32 {
 
 /// Check the fuse bytes `data` of an ELF file, from the fuse byte `offset`,
 /// against the bytes `bytes` the chip was built with.
-pub(crate) fn check_fuses(
+pub(crate) fn fuses_check(
     device: &Device,
     bytes: &[u8],
     offset: u32,
@@ -541,7 +541,7 @@ pub(crate) fn check_fuses(
 /// do "not control reading nor writing by LPM/SPM". The boot lock bits restrict
 /// LPM, SPM and interrupts, tables 27-2 and 27-3, which is modelled only with
 /// self-programming.
-pub(crate) fn check_locks(device: &Device, offset: u32, data: &[u8]) -> Result<(), LoadError> {
+pub(crate) fn locks_check(device: &Device, offset: u32, data: &[u8]) -> Result<(), LoadError> {
     let start = offset as usize;
     let Some(bytes) = device.locks.get(start..start + data.len()) else {
         return Err(LoadError::OutOfRange { addr: LOCK_ADDRESS + offset, len: data.len() });
@@ -567,7 +567,7 @@ pub(crate) fn check_locks(device: &Device, offset: u32, data: &[u8]) -> Result<(
 
 /// Check the signature bytes `data` of an ELF file, from the signature byte
 /// `offset`.
-pub(crate) fn check_signature(device: &Device, offset: u32, data: &[u8]) -> Result<(), LoadError> {
+pub(crate) fn signature_check(device: &Device, offset: u32, data: &[u8]) -> Result<(), LoadError> {
     let start = offset as usize;
     if device.signature.get(start..start + data.len()) == Some(data) {
         return Ok(());

@@ -10,7 +10,7 @@ use microsim_core::FindingKind;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Electrical, Rails, SourceId};
 use microsim_core::sim::{Stop, Time};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use crate::{Config, Description, Standalone, stm32c031, stm32g071};
 
@@ -33,10 +33,10 @@ fn chip(device: &'static Description, vcc: f64, pin: &str) -> (Standalone, Sourc
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
-    mcu.set_volts(vcc);
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
+    mcu.volts_set(vcc);
     let (net, gnd) = (mcu.pad(pin).unwrap(), mcu.rails.gnd);
-    let source = mcu.sim.add_source(net, gnd, 0.0);
+    let source = mcu.sim.source_add(net, gnd, 0.0);
     mcu.write(0x4002_1034, Size::Word, 1).unwrap(); // IOPENR: GPIOA
     (mcu, source)
 }
@@ -52,7 +52,7 @@ fn input(mcu: &mut Standalone, pin: u32) {
 fn reads(device: &'static Description, vcc: f64, pin: u32, volts: f64) -> Option<u32> {
     let (mut mcu, source) = chip(device, vcc, &format!("PA{pin}"));
     input(&mut mcu, pin);
-    mcu.sim.set_source(source, volts);
+    mcu.sim.source_set(source, volts);
     mcu.sim.allow(FindingKind::UnknownInput);
     let bit = mcu.read(IDR, Size::Word).unwrap() >> pin & 1;
     mcu.sim.findings().is_empty().then_some(bit)
@@ -101,7 +101,7 @@ fn a_pin_that_a_source_holds_reads_by_its_voltage_against_the_pull() {
     let pupdr = mcu.read(PUPDR, Size::Word).unwrap();
     mcu.write(PUPDR, Size::Word, pupdr | 0b10).unwrap();
     assert_eq!(mcu.read(IDR, Size::Word).unwrap() & 1, 0);
-    mcu.sim.set_source(source, 3.3);
+    mcu.sim.source_set(source, 3.3);
     assert_eq!(mcu.read(IDR, Size::Word).unwrap() & 1, 1);
 }
 
@@ -117,7 +117,7 @@ fn an_exti_line_sees_an_edge_as_the_voltage_passes_vih() {
     mcu.write(EXTI + 0x80, Size::Word, 0xFFF8_0001).unwrap(); // IMR1
     mcu.sim.allow(FindingKind::UnknownInput);
     let mut pending = |volts, us| {
-        mcu.sim.set_source(source, volts);
+        mcu.sim.source_set(source, volts);
         assert_eq!(mcu.advance_to(Time::from_us(us)), Ok(Stop::Deadline));
         (mcu.read(EXTI + 0x0C, Size::Word).unwrap(), mcu.sim.findings().len())
     };
@@ -132,7 +132,7 @@ fn an_exti_line_sees_an_edge_as_the_voltage_passes_vih() {
 fn nrst_resets_the_chip_up_to_vil_and_not_from_vih() {
     let (mut mcu, source) = chip(stm32c031::device(), 3.0, "PF2");
     let mut held = |volts, us| {
-        mcu.sim.set_source(source, volts);
+        mcu.sim.source_set(source, volts);
         assert_eq!(mcu.advance_to(Time::from_us(us)), Ok(Stop::Deadline));
         mcu.chip.held_in_reset()
     };
@@ -140,7 +140,7 @@ fn nrst_resets_the_chip_up_to_vil_and_not_from_vih() {
     assert!(held(0.9, 20));
     assert!(!held(2.1, 30));
     let stop = {
-        mcu.sim.set_source(source, 1.5);
+        mcu.sim.source_set(source, 1.5);
         mcu.advance_to(Time::from_us(40))
     };
     let text = stop.unwrap_err().to_string();
@@ -151,15 +151,15 @@ fn nrst_resets_the_chip_up_to_vil_and_not_from_vih() {
 #[test]
 fn an_output_of_a_1_8_v_part_into_a_chip_at_3_3_v_is_a_finding() {
     let mut mcu = Standalone::new(Config::new(stm32c031::device()).skip_start_up()).unwrap();
-    mcu.set_volts(3.3);
+    mcu.volts_set(3.3);
     mcu.write(0x4002_1034, Size::Word, 1).unwrap(); // IOPENR: GPIOA
     input(&mut mcu, 0);
     let (net, gnd) = (mcu.pad("PA0").unwrap(), mcu.rails.gnd);
-    let vcc = mcu.sim.add_net("1V8");
-    mcu.sim.add_source(vcc, gnd, 1.8);
-    let part = mcu.sim.add_component("U2", None);
-    mcu.sim.set_rails(part, Rails { vcc, gnd });
-    let driver = mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
+    let vcc = mcu.sim.net_add("1V8");
+    mcu.sim.source_add(vcc, gnd, 1.8);
+    let part = mcu.sim.component_add("U2", None);
+    mcu.sim.rails_set(part, Rails { vcc, gnd });
+    let driver = mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::High);
     let text = mcu.read(IDR, Size::Word).unwrap_err().to_string();
     assert!(text.contains("PA0"), "{text}");

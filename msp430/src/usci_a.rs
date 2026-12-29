@@ -246,7 +246,7 @@ async fn behaviour(cx: Cx<Regs>, driver: DriverId, drivers: Drivers) {
     let (mut driven, mut spi_driven) = (None, None);
     loop {
         let (wake, drive, outputs, inputs) = cx.access(|regs, bus| {
-            if let Err(fault) = regs.catch_up(bus).and_then(|()| regs.check_uclk(bus)) {
+            if let Err(fault) = regs.catch_up(bus).and_then(|()| regs.uclk_check(bus)) {
                 bus.fault(fault);
             }
             let clock = regs.clock.filter(|_| regs.enabled());
@@ -316,7 +316,7 @@ impl Regs {
         };
         let value = f(&mut self.spi, &mut regs, cx);
         if flags != before {
-            cx.shared_mut::<Shared>().set_flags((RX, TX), flags);
+            cx.shared_mut::<Shared>().flags_set((RX, TX), flags);
         }
         value
     }
@@ -365,7 +365,7 @@ impl Regs {
         };
         let value = f(&mut self.uart, &mut regs, cx);
         if flags != before {
-            cx.shared_mut::<Shared>().set_flags((RX, TX), flags);
+            cx.shared_mut::<Shared>().flags_set((RX, TX), flags);
         }
         value
     }
@@ -466,7 +466,7 @@ impl Regs {
             });
         }
         if self.sync() {
-            return self.check_spi(cx);
+            return self.spi_check(cx);
         }
         if self.ctl0 & ctl0::UCMODE != 0 {
             return Err(PeripheralFault::Unmodelled {
@@ -500,7 +500,7 @@ impl Regs {
     }
 
     /// Check what the registers set up for SPI mode, as UCSWRST is cleared.
-    fn check_spi(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn spi_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
         if self.ctl0 & ctl0::UCMODE == ctl0::UCMODE {
             return Err(PeripheralFault::Undefined {
                 what: "UCMODEx = 3 with UCSYNC set, I2C mode, which USCI_A has not",
@@ -563,7 +563,7 @@ impl Regs {
 
     /// Fault if the clock at UCAxCLK has changed while the UART counts it,
     /// which SLAU144K says nothing of.
-    fn check_uclk(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn uclk_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
         let Some(pin) = self.uclk_pin() else { return Ok(()) };
         match pin_clock::carried(cx.nets, pin) == self.clock {
             true => Ok(()),
@@ -628,7 +628,7 @@ impl Regs {
         }
     }
 
-    fn write_ctl1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn ctl1_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.sync() && value & ctl1::UCDORM != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "UCDORM, the dormant mode of USCI's multiprocessor formats",
@@ -656,7 +656,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_stat(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn stat_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if self.enabled() && (self.stat ^ value) & stat::UCLISTEN != 0 {
             return Err(CONFIGURING);
         }
@@ -670,7 +670,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_txbuf(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn txbuf_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.enabled() {
             return Err(PeripheralFault::Undefined {
                 what: "a write to UCAxTXBUF while UCSWRST holds USCI in reset",
@@ -683,7 +683,7 @@ impl Regs {
         }
         if self.sync() {
             self.txbuf = if self.data_bits() == 7 { value & 0x7F } else { value };
-            self.with_spi(cx, Spi::write_txbuf);
+            self.with_spi(cx, Spi::txbuf_write);
             return Ok(());
         }
         if self.ctl1 & ctl1::UCTXBRK != 0 && value != 0 {
@@ -694,17 +694,17 @@ impl Regs {
         }
         // "The MSB of UCAxTXBUF is not used for 7-bit data and is reset."
         self.txbuf = if self.data_bits() == 7 { value & 0x7F } else { value };
-        self.with_uart(cx, Uart::write_txbuf);
+        self.with_uart(cx, Uart::txbuf_write);
         Ok(())
     }
 
     /// A read of UCAxRXBUF, which clears UCAxRXIFG and the error flags.
     /// Section 15.4.7.
-    fn read_rxbuf(&mut self, cx: &mut BusCx) -> u8 {
+    fn rxbuf_read(&mut self, cx: &mut BusCx) -> u8 {
         if self.spi_on() {
-            return self.with_spi(cx, Spi::read_rxbuf);
+            return self.with_spi(cx, Spi::rxbuf_read);
         }
-        self.with_uart(cx, |uart, regs, _| uart.read_rxbuf(regs))
+        self.with_uart(cx, |uart, regs, _| uart.rxbuf_read(regs))
     }
 }
 
@@ -729,7 +729,7 @@ impl MemoryMapped for Regs {
                 };
                 self.stat & !pe | u8::from(self.busy())
             }
-            Register::Rxbuf => self.read_rxbuf(cx),
+            Register::Rxbuf => self.rxbuf_read(cx),
             Register::Txbuf => self.txbuf,
         };
         Ok(value.into())
@@ -760,7 +760,7 @@ impl MemoryMapped for Regs {
             Register::Irtctl => self.irtctl = value,
             Register::Irrctl => self.irrctl = value,
             Register::Ctl0 => self.ctl0 = self.configure(self.ctl0, value)?,
-            Register::Ctl1 => self.write_ctl1(value, cx)?,
+            Register::Ctl1 => self.ctl1_write(value, cx)?,
             Register::Br0 => {
                 let low = self.configure(self.br as u8, value)?;
                 self.br = self.br & 0xFF00 | u16::from(low);
@@ -770,13 +770,13 @@ impl MemoryMapped for Regs {
                 self.br = self.br & 0x00FF | u16::from(high) << 8;
             }
             Register::Mctl => self.mctl = self.configure(self.mctl, value)?,
-            Register::Stat => self.write_stat(value)?,
+            Register::Stat => self.stat_write(value)?,
             Register::Rxbuf => {
                 return Err(PeripheralFault::Undefined {
                     what: "a write to UCAxRXBUF, which SLAU144K table 15-6 makes read-only",
                 });
             }
-            Register::Txbuf => self.write_txbuf(value, cx)?,
+            Register::Txbuf => self.txbuf_write(value, cx)?,
         }
         Ok(())
     }

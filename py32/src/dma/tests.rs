@@ -9,7 +9,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_stm32::dma::{CIRC, DIR, EN, HTIF, MEM2MEM, MINC, PINC, TCIE, TCIF, TEIF, reg};
 
 use super::*;
@@ -48,11 +48,11 @@ fn bench() -> Bench {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let pa3 = mcu.pad("PA3").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let sender = mcu.nets_mut().add_driver(pa3, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let sender = mcu.nets_mut().driver_add(pa3, bench, Electrical::PLACEHOLDER);
     mcu.drive(sender, Drive::High);
     let mut bench = Bench { mcu, sender };
     let ahbenr = bench.read(0x4002_1038);
@@ -115,7 +115,11 @@ impl Bench {
             [false].into_iter().chain((0..8).map(|bit| byte >> bit & 1 != 0)).chain([true]);
         for (index, high) in (0..).zip(levels) {
             let time = self.mcu.time_of_cycle(start + index * BIT);
-            self.mcu.schedule_drive(self.sender, if high { Drive::High } else { Drive::Low }, time);
+            self.mcu.driver_schedule(
+                self.sender,
+                if high { Drive::High } else { Drive::Low },
+                time,
+            );
         }
     }
 

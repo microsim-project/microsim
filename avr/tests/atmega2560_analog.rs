@@ -13,7 +13,7 @@ use microsim_avr::atmega2560::{Config, Standalone, device};
 use microsim_core::sim::Time;
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_devices::serial::SerialPort;
-use microsim_loader::{EM_AVR, parse_elf};
+use microsim_loader::{EM_AVR, elf_parse};
 
 use crate::crystal;
 
@@ -35,17 +35,17 @@ fn run() -> (String, Result<(), Fault>) {
     let mut mcu = board();
     // ADPS 0 to 3 run the ADC's clock above 1 MHz, on purpose.
     mcu.sim.allow(FindingKind::ClockFrequency);
-    mcu.load(&parse_elf(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap()).unwrap();
+    mcu.load(&elf_parse(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap()).unwrap();
     let (rxd, txd) = (mcu.pad("PE0").unwrap(), mcu.pad("PE1").unwrap());
-    let adapter = mcu.sim.add_component("adapter", None);
-    mcu.sim.set_rails(adapter, mcu.rails);
+    let adapter = mcu.sim.component_add("adapter", None);
+    mcu.sim.rails_set(adapter, mcu.rails);
     let mut port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, 4800);
     let received = Arc::new(Mutex::new(Vec::new()));
     let log = received.clone();
-    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
     bench.spawn(move |_| async move {
         loop {
-            let byte = port.receive_bytes(1).await;
+            let byte = port.bytes_receive(1).await;
             log.lock().unwrap().extend(byte);
         }
     });

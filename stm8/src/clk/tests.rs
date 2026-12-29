@@ -4,14 +4,14 @@
 //! push-pull output.
 
 use microsim_asm::stm8_asm;
-use microsim_core::chip::oscillator::{Pins, Why, add_crystal};
+use microsim_core::chip::oscillator::{Pins, Why, crystal_add};
 use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, Element, Level, NetId};
 use microsim_core::units::{Capacitance, Frequency, Resistance};
 use microsim_core::{Component, ComponentFault};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use super::*;
 use crate::chip::{Config, Standalone};
@@ -35,7 +35,7 @@ const STABILISATION: Time = Time::from_us(256);
 fn bare_chip(device: &'static Description, hex: &str) -> Standalone {
     let config = Config::new(device);
     let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu
 }
 
@@ -47,7 +47,7 @@ fn oscillator_pins(mcu: &Standalone) -> [NetId; 2] {
 /// Put `element` on the board as the part `reference`.
 fn place(mcu: &mut Standalone, reference: &str, element: Element) {
     let rails = mcu.rails;
-    mcu.sim.build_component(reference, None).on(rails).add_element(element);
+    mcu.sim.component_build(reference, None).on(rails).element_add(element);
 }
 
 /// A chip of `device` with `crystal` as Y1 on its pins, with load capacitors of
@@ -56,8 +56,8 @@ fn chip_on(device: &'static Description, crystal: Crystal, hex: &str) -> Standal
     let mut mcu = bare_chip(device, hex);
     let [input, output] = oscillator_pins(&mcu);
     let pins = Pins { input, output, ground: mcu.rails.gnd };
-    let mut y1 = mcu.sim.build_component("Y1", None);
-    add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(20));
+    let mut y1 = mcu.sim.component_build("Y1", None);
+    crystal_add(&mut y1, pins, crystal, Capacitance::from_pf(20));
     mcu
 }
 
@@ -88,7 +88,7 @@ fn sixteen_cycles(mcu: &Standalone) -> Time {
 
 /// Write the option byte at `addr` and its complement after it, as a
 /// programmer does.
-fn program_option(mcu: &mut Standalone, addr: u32, value: u8) {
+fn option_program(mcu: &mut Standalone, addr: u32, value: u8) {
     mcu.write(addr, Size::Byte, value.into()).unwrap();
     mcu.write(addr + 1, Size::Byte, (!value).into()).unwrap();
 }
@@ -128,7 +128,7 @@ fn hsecnt_sets_the_stabilisation_time() {
     ] {
         let hex = stm8_asm!("nop\n nop\n mov 0x50C1, #0x01\n jra .");
         let mut mcu = chip_on(stm8s103::device(), crystal, hex);
-        program_option(&mut mcu, OPT5, hsecnt);
+        option_program(&mut mcu, OPT5, hsecnt);
         let ready = TYPICAL_START_UP + stabilisation;
         run(&mut mcu, ready);
         assert_eq!(read(&mut mcu, ECKR_ADDR), 0x01, "HSECNT {hsecnt:#04x}");
@@ -142,7 +142,7 @@ fn hsecnt_sets_the_stabilisation_time() {
 #[test]
 fn a_value_of_hsecnt_that_the_datasheet_does_not_give_is_undefined() {
     let mut mcu = chip(stm8_asm!("jra ."));
-    program_option(&mut mcu, OPT5, 0x01);
+    option_program(&mut mcu, OPT5, 0x01);
     let what = "a value of HSECNT that the datasheet reserves";
     assert_eq!(
         fault_by(&mut mcu, Time::from_ms(1)),
@@ -616,7 +616,7 @@ const TO_THE_LSI: &str =
 /// A chip with LSI_EN set, running `hex`.
 fn with_lsi_en(hex: &str) -> Standalone {
     let mut mcu = chip(hex);
-    program_option(&mut mcu, OPT3, LSI_EN);
+    option_program(&mut mcu, OPT3, LSI_EN);
     mcu
 }
 
@@ -720,7 +720,7 @@ fn a_switch_to_the_hsi_starts_it_and_waits_for_tsu_hsi() {
 fn fcpu_counts_its_edges_across_a_change_of_divider() {
     let mut cpu = CpuClock::new();
     assert_eq!((cpu.edges_before(10), cpu.cycle_of(9)), (10, 9));
-    cpu.set_divider(10, 4);
+    cpu.divider_set(10, 4);
     assert_eq!((cpu.divider_at(9), cpu.divider_at(10)), (1, 4));
     assert_eq!(cpu.cycle_of(9), 9);
     for (edge, cycle) in [(10, 10), (11, 14), (12, 18)] {
@@ -824,10 +824,10 @@ const T_WU_H: Time = Time::from_us(54);
 
 /// Drive PD3 low at [`EDGE`].
 fn fall_at_edge(mcu: &mut Standalone) {
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let pd3 = driver(mcu, bench, "PD3");
-    mcu.schedule_drive(pd3, Drive::Low, EDGE);
+    mcu.driver_schedule(pd3, Drive::Low, EDGE);
 }
 
 /// RM0016 rev 14 section 9.1.2: FHWU "automatically selects the HSI clock

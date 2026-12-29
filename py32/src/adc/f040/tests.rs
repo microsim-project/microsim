@@ -37,7 +37,7 @@ const START: u32 = ON | SWSTART;
 
 fn bench_with(config: Config) -> Bench {
     let mut b = Bench::with(config, ADC).enable(RCC_APBENR2, ADCEN);
-    b.mcu.set_volts(VCC);
+    b.mcu.volts_set(VCC);
     b.at(100);
     b
 }
@@ -53,7 +53,7 @@ fn with_inputs(volts: &[(usize, f64)]) -> Bench {
     for &(channel, volts) in volts {
         let (port, pin) = PINS[channel];
         let (net, gnd) = (b.mcu.pad(&format!("P{port}{pin}")).unwrap(), b.mcu.rails.gnd);
-        b.mcu.sim.add_source(net, gnd, volts);
+        b.mcu.sim.source_add(net, gnd, volts);
     }
     let channels: Vec<_> = volts.iter().map(|&(channel, _)| channel).collect();
     b.list(&channels);
@@ -167,7 +167,7 @@ fn every_channel_reads_its_own_pin() {
     let volts = |channel: usize| 0.2 * (channel + 1) as f64;
     for (channel, pin) in pins.into_iter().enumerate() {
         let (net, gnd) = (b.mcu.pad(pin).unwrap(), b.mcu.rails.gnd);
-        b.mcu.sim.add_source(net, gnd, volts(channel));
+        b.mcu.sim.source_add(net, gnd, volts(channel));
     }
     b.power_up(0);
     for channel in 0..16 {
@@ -217,7 +217,7 @@ fn vrefbuf_takes_vccs_place_as_the_full_scale() {
         assert!(text.contains(what), "{text}");
     }
     let mut b = with_inputs(&[(1, 1.0)]);
-    b.mcu.set_volts(2.5);
+    b.mcu.volts_set(2.5);
     b.convert(VREFBUF_EN | 0b10 << 26);
     assert!(b.stops_within(CONVERSION).contains("VREFBUF with VCC no higher"));
 }
@@ -264,9 +264,9 @@ fn a_conversion_takes_the_voltage_at_the_end_of_its_sampling() {
     b.set(reg::SMPR[2], 3 << 3); // 13.5 cycles
     let start = b.convert(0);
     b.at(start + 26);
-    b.mcu.sim.set_source(source, 2.0);
+    b.mcu.sim.source_set(source, 2.0);
     b.at(start + 28);
-    b.mcu.sim.set_source(source, 3.0);
+    b.mcu.sim.source_set(source, 3.0);
     assert_eq!(b.data(), scaled(2.0, VCC));
 }
 
@@ -297,7 +297,7 @@ fn adc_div_divides_pclk() {
 fn a_supply_too_low_for_the_adc_is_a_fault() {
     for (volts, fine) in [(1.9, false), (2.1, true)] {
         let mut b = with_inputs(&[(1, 1.0)]);
-        b.mcu.set_volts(volts);
+        b.mcu.volts_set(volts);
         b.power_up(0);
         if fine {
             b.set(reg::CR2, START);

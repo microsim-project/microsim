@@ -2,8 +2,10 @@
 
 What changes for users of `microsim-proto`.
 
-## 0.2.1 (unreleased)
+## 0.3.0 (unreleased)
 
+- Breaking: the noun comes first in the names of functions.
+- Breaking: uses `microsim-core` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.
 - `can::Host` has `signals_errors`, for a node that takes an error as a protocol
   exception instead of signalling it, and `damaged`, which hears what arrived of

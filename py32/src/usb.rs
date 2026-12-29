@@ -264,12 +264,12 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     let wires = Wires {
         pins,
         connection: Connection::new(cx.sim, pins, "the USB device"),
-        pull_up: cx.sim.add_driver(dp, PULL_UP),
+        pull_up: cx.sim.driver_add(dp, PULL_UP),
         pll: cx.signal(PLL_CLOCK),
         sof: {
             let net = cx.signal(SOF_PULSE);
             // Nothing outside the chip loads the net.
-            cx.sim.add_driver(net, Electrical::PLACEHOLDER)
+            cx.sim.driver_add(net, Electrical::PLACEHOLDER)
         },
     };
     let now = cx.sim.now();
@@ -298,7 +298,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         frame: 0,
         control: Control::default(),
         pipes: FIFOS.map(Pipe::new),
-        request: cx.sim.add_driver(request, Electrical::PLACEHOLDER),
+        request: cx.sim.driver_add(request, Electrical::PLACEHOLDER),
         requested: None,
         interrupted_before: false,
         changed_at: 0,
@@ -312,7 +312,7 @@ impl Regs {
 
     /// Start or stop its clock as the PLL gives it one, or say what is wrong
     /// with that.
-    fn follow_clock(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
+    fn clock_follow(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
         let now = cx.time();
         let first = self.pll_edge(cx, HEARS);
         if first.is_ok() != self.clock_runs {
@@ -321,9 +321,9 @@ impl Regs {
                 Ok(first) => {
                     let first = first.max(now + Time::from_ps(1));
                     let source = OscillatorSource::Own { hz: CLOCK_HZ, first };
-                    cx.switch_oscillator(domain, source);
+                    cx.oscillator_switch(domain, source);
                 }
-                Err(_) => cx.stop_oscillator(domain),
+                Err(_) => cx.oscillator_stop(domain),
             }
             self.clock_runs = first.is_ok();
         }
@@ -364,12 +364,12 @@ impl Regs {
                 true => Hold::Unstoppable("stopping the clock of a USB device that is attached"),
                 false => Hold::Idle,
             };
-            cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+            cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
         }
     }
 
     /// Request DMA, or no longer.
-    fn request_dma(&mut self, cx: &mut BusCx) {
+    fn dma_request(&mut self, cx: &mut BusCx) {
         let requests = self.pipes.iter().any(Pipe::requests_dma);
         if self.requested != Some(requests) {
             self.requested = Some(requests);
@@ -389,7 +389,7 @@ impl Regs {
         (self.suspend_mode, self.suspended, self.resume) = (false, false, false);
         self.control = Control::default();
         self.pipes = FIFOS.map(Pipe::new);
-        self.update_pipes();
+        self.pipes_update();
         self.in_reset = true;
         self.intr = RESET_INTERRUPT;
         // "Enable all interrupts except suspend". It leaves that one alone, as
@@ -414,7 +414,7 @@ impl Regs {
     }
 
     /// Tell the endpoints of ISO Update.
-    fn update_pipes(&mut self) {
+    fn pipes_update(&mut self) {
         let iso_update = self.iso_update;
         self.pipes.iter_mut().for_each(|pipe| pipe.iso_update = iso_update);
     }
@@ -466,7 +466,7 @@ impl Regs {
             | flag(self.iso_update, ISO_UPDATE)
     }
 
-    fn read_byte(&mut self, offset: u32) -> Result<u8, PeripheralFault> {
+    fn byte_read(&mut self, offset: u32) -> Result<u8, PeripheralFault> {
         let byte = offset as usize % 4;
         match offset & !3 {
             reg::CR => Ok(self.cr().to_le_bytes()[byte]),
@@ -513,7 +513,7 @@ impl Regs {
         }
     }
 
-    fn write_byte(&mut self, offset: u32, value: u8) -> Result<(), PeripheralFault> {
+    fn byte_write(&mut self, offset: u32, value: u8) -> Result<(), PeripheralFault> {
         let byte = offset as usize % 4;
         let index = usize::from(self.index);
         match (offset & !3, byte) {
@@ -539,7 +539,7 @@ impl Regs {
             (reg::FRAME, 2) => self.index = value,
             (reg::EP0CSR, 0 | 1) if index != 0 => return undefined(NOT_ZERO),
             (reg::EP0CSR, 0) => self.control.write(value)?,
-            (reg::EP0CSR, 1) => control::write_count(value)?,
+            (reg::EP0CSR, 1) => control::count_write(value)?,
             (register @ (reg::INEPX_CSR | reg::OUTEPX_CSR), 0..3) => {
                 let Some(pipe) = self.pipe(index) else {
                     return undefined("USB_INEPxCSR or USB_OUTEPxCSR with INDEX at endpoint 0");
@@ -548,9 +548,9 @@ impl Regs {
                     (0, true) => pipe.write_in_settings(value)?,
                     (1, true) => pipe.write_in_status(value)?,
                     (_, true) => pipe.write_in_max(value)?,
-                    (0, false) => pipe.write_out_settings(value)?,
-                    (1, false) => pipe.write_out_status(value),
-                    (_, false) => pipe.write_out_max(value)?,
+                    (0, false) => pipe.out_settings_write(value)?,
+                    (1, false) => pipe.out_status_write(value),
+                    (_, false) => pipe.out_max_write(value)?,
                 }
             }
             (reg::CR..reg::FIFO, _) if value == 0 => {}
@@ -577,7 +577,7 @@ impl Regs {
         self.resume = resume;
         self.enable_suspend = value & ENABLE_SUSPEND != 0;
         self.iso_update = value & ISO_UPDATE != 0;
-        self.update_pipes();
+        self.pipes_update();
         Ok(())
     }
 
@@ -591,12 +591,12 @@ impl Regs {
     }
 
     /// Check an access, and return its offset.
-    fn check_access(&mut self, addr: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn access_check(&mut self, addr: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
             let what = "USB with its clock disabled in RCC_APBENR1";
             return Err(PeripheralFault::Unmodelled { what });
         }
-        self.follow_clock(cx).or_else(undefined)?;
+        self.clock_follow(cx).or_else(undefined)?;
         self.attach(cx);
         Ok(addr - self.base)
     }
@@ -637,7 +637,7 @@ const OUT_MAXP: u32 = reg::OUTEPX_CSR + 2;
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let offset = self.check_access(addr, cx)?;
+        let offset = self.access_check(addr, cx)?;
         let bytes = match (size, offset) {
             (Size::Byte, reg::FIFO..) if offset % 4 != 0 => {
                 return undefined("a byte of USB_FIFO other than the first of a word");
@@ -649,10 +649,10 @@ impl MemoryMapped for Regs {
         };
         let value = self.noting(cx.cycle, |regs| {
             (0..bytes).try_fold(0, |value, byte| {
-                Ok(value | u32::from(regs.read_byte(offset + byte)?) << (8 * byte))
+                Ok(value | u32::from(regs.byte_read(offset + byte)?) << (8 * byte))
             })
         });
-        self.request_dma(cx);
+        self.dma_request(cx);
         value
     }
 
@@ -663,7 +663,7 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let offset = self.check_access(addr, cx)?;
+        let offset = self.access_check(addr, cx)?;
         let order: &[u32] = match (size, offset) {
             (Size::Byte, reg::FIFO..) if offset % 4 != 0 => {
                 return undefined("a byte of USB_FIFO other than the first of a word");
@@ -679,9 +679,9 @@ impl MemoryMapped for Regs {
         };
         self.noting(cx.cycle, |regs| {
             let mut bytes = order.iter();
-            bytes.try_for_each(|&byte| regs.write_byte(offset + byte, (value >> (8 * byte)) as u8))
+            bytes.try_for_each(|&byte| regs.byte_write(offset + byte, (value >> (8 * byte)) as u8))
         })?;
-        self.request_dma(cx);
+        self.dma_request(cx);
         Ok(())
     }
 }
@@ -694,9 +694,9 @@ impl Registers for Regs {
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, Hold::Idle);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
         let domain = cx.shared::<Shared>().own_clocks[self.clock];
-        cx.stop_oscillator(domain);
+        cx.oscillator_stop(domain);
         self.clone_from(initial);
         Ok(())
     }

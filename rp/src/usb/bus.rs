@@ -12,7 +12,7 @@ use microsim_proto::usb::{Event, LineState, Role, Transceiver};
 use super::buffers::{Answer, Endpoint};
 use super::{
     ACK_REC, BIT_STUFF_ERROR, BUS_RESET, CONNECTED, CRC_ERROR, Controller, DATA_SEQ_ERROR, LOSABLE,
-    RESUME, RX_TIMEOUT, SETUP_REC, SUSPENDED, TRANS_COMPLETE, Usb, Wires, check_sys,
+    RESUME, RX_TIMEOUT, SETUP_REC, SUSPENDED, TRANS_COMPLETE, Usb, Wires, sys_check,
 };
 
 type Bus = Transceiver<Cx<Controller>>;
@@ -61,19 +61,19 @@ async fn listen(cx: Cx<Controller>, wires: Wires) {
             Event::Reset => {
                 act(cx, |usb| {
                     usb.awake();
-                    usb.set_status(BUS_RESET);
+                    usb.status_set(BUS_RESET);
                 });
                 while bus.line_state() == LineState::Se0 {
                     first([cx.changed(wires.pins.dp), cx.changed(wires.pins.dm)]).await;
                 }
-                act(cx, |usb| usb.set_status(CONNECTED));
+                act(cx, |usb| usb.status_set(CONNECTED));
             }
-            Event::Suspend => act(cx, |usb| usb.set_status(SUSPENDED)),
+            Event::Suspend => act(cx, |usb| usb.status_set(SUSPENDED)),
             // The transceiver also says so of signalling that it has reported
             // as neither resume nor reset.
             Event::Resume if bus.line_state() == LineState::K => act(cx, |usb| {
                 usb.awake();
-                usb.set_status(RESUME);
+                usb.status_set(RESUME);
             }),
             Event::Packet(Ok(Packet::Sof { frame })) => act(cx, |usb| usb.start_of_frame(frame)),
             Event::Packet(Ok(Packet::Token { pid, address, endpoint })) => {
@@ -125,7 +125,7 @@ async fn setup(cx: Cx<Controller>, bus: &mut Bus) {
     let Some((pid, data)) = data(cx, bus).await else { return };
     // "A SETUP packet is received followed by a DATA1 packet" (table 425).
     if pid != DataPid::Data0 {
-        return act(cx, |usb| usb.set_status(DATA_SEQ_ERROR));
+        return act(cx, |usb| usb.status_set(DATA_SEQ_ERROR));
     }
     if data.len() != 8 {
         let what = "a SETUP to the USB device whose data is not eight bytes";
@@ -135,7 +135,7 @@ async fn setup(cx: Cx<Controller>, bus: &mut Bus) {
     handshake(bus, HandshakePid::Ack).await;
     act(cx, |usb| {
         usb.buffers.stall_arm = 0;
-        usb.set_status(SETUP_REC);
+        usb.status_set(SETUP_REC);
     });
 }
 
@@ -151,7 +151,7 @@ async fn out(cx: Cx<Controller>, bus: &mut Bus, answer: Answer) -> Result<(), Pe
     };
     if pid != buffer.pid() {
         handshake(bus, HandshakePid::Ack).await;
-        act(cx, |usb| usb.set_status(DATA_SEQ_ERROR));
+        act(cx, |usb| usb.status_set(DATA_SEQ_ERROR));
         return Ok(());
     }
     if data.len() > buffer.length() {
@@ -171,10 +171,10 @@ async fn r#in(cx: Cx<Controller>, bus: &mut Bus, answer: Answer) -> Result<(), P
     };
     let data = cx.regs(|controller| buffer.data(&controller.dpsram));
     bus.send_next(&Packet::Data { pid: buffer.pid(), data }).await;
-    match bus.receive_response().await {
+    match bus.response_receive().await {
         Some(Ok(Packet::Handshake(HandshakePid::Ack))) => complete(cx, answer, None, ACK_REC),
         // The buffer stays available, and goes again with the next IN.
-        None => act(cx, |usb| usb.set_status(RX_TIMEOUT)),
+        None => act(cx, |usb| usb.status_set(RX_TIMEOUT)),
         Some(_) => {
             let what = "an answer other than an ACK to the data of an IN, after which the USB \
                         controller may hang (erratum RP2040-E15)";
@@ -191,7 +191,7 @@ fn complete(cx: Cx<Controller>, answer: Answer, received: Option<&[u8]>, status:
     change(cx, |controller| {
         let usb = &mut controller.usb.block;
         let last = usb.buffers.complete(buffer, received, &mut controller.dpsram);
-        usb.set_status(status | if last { TRANS_COMPLETE } else { 0 });
+        usb.status_set(status | if last { TRANS_COMPLETE } else { 0 });
     });
 }
 
@@ -206,7 +206,7 @@ async fn refuse(cx: Cx<Controller>, bus: &mut Bus, answer: Answer) {
 /// Wait for the data packet of a SETUP or an OUT. One with an error gets no
 /// answer (USB 2.0 section 8.4.6.3).
 async fn data(cx: Cx<Controller>, bus: &mut Bus) -> Option<(DataPid, Vec<u8>)> {
-    match bus.receive_response().await? {
+    match bus.response_receive().await? {
         Ok(Packet::Data { pid, data }) => Some((pid, data)),
         Ok(_) => None,
         Err(error) => {
@@ -223,7 +223,7 @@ fn failed(cx: Cx<Controller>, error: PacketError) {
         PacketError::Crc => CRC_ERROR,
         _ => 0,
     };
-    act(cx, |usb| usb.set_status(status));
+    act(cx, |usb| usb.status_set(status));
 }
 
 async fn handshake(bus: &mut Bus, pid: HandshakePid) {
@@ -245,7 +245,7 @@ fn change(cx: Cx<Controller>, change: impl FnOnce(&mut Controller)) {
         let usb = &mut controller.usb.block;
         usb.note(bus.cycle);
         if usb.status & !before & LOSABLE != 0 {
-            check_sys(bus);
+            sys_check(bus);
         }
     });
 }

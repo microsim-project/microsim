@@ -116,7 +116,7 @@ use microsim_desc::Peripheral as Description;
 
 use super::sfr::{IFG1, ifg1};
 use super::sys::{Depth, Shared, depth};
-use super::{read_lane, write_lane};
+use super::{lane_read, lane_write};
 use crate::bcs::{CLOCK_CHANGED, Tick};
 
 /// The bits of CSCTL0. SLAU445I section 3.3.1.
@@ -795,10 +795,10 @@ impl Cs {
                 _ if switched => {
                     let new = mclk.tick(now);
                     let hold = new.nth_after(cx.clock.time_of_edge(cx.cycle + 1), 1);
-                    cx.synchronise_clock(cx.cycle + 2, new.hz, new.phase, new.nth_after(hold, 1));
+                    cx.clock_synchronise(cx.cycle + 2, new.hz, new.phase, new.nth_after(hold, 1));
                 }
-                Source::Dco(hz) => cx.set_frequency(cx.cycle, hz),
-                Source::Low(tick) => cx.switch_clock(cx.cycle, tick.hz, tick.phase),
+                Source::Dco(hz) => cx.frequency_set(cx.cycle, hz),
+                Source::Low(tick) => cx.clock_switch(cx.cycle, tick.hz, tick.phase),
             }
             if mclk.hz() > SYSTEM_HZ {
                 let kind = FindingKind::SpeedGrade;
@@ -853,7 +853,7 @@ impl Cs {
             clocks.dco_nominal = dco_nominal;
         }
         for addr in followers {
-            cx.signal_peripheral(addr, CLOCK_CHANGED);
+            cx.peripheral_signal(addr, CLOCK_CHANGED);
         }
         Ok(())
     }
@@ -917,7 +917,7 @@ impl Cs {
 
     /// Write CSCTL7: the fault flags and the unlock history can only be
     /// cleared.
-    fn write_csctl7(&mut self, value: u16) -> Result<(), PeripheralFault> {
+    fn csctl7_write(&mut self, value: u16) -> Result<(), PeripheralFault> {
         let flags = csctl7::FLLUNLOCKHIS | csctl7::FLLULIFG | csctl7::XT1OFFG | csctl7::DCOFFG;
         if value & flags & !self.ctl[7] != 0 {
             return Err(PeripheralFault::Undefined {
@@ -945,7 +945,7 @@ impl MemoryMapped for Cs {
             7 => self.ctl[7] | self.unlock()?,
             _ => self.ctl[index],
         };
-        Ok(read_lane(value, addr - self.base, size))
+        Ok(lane_read(value, addr - self.base, size))
     }
 
     fn write(
@@ -961,7 +961,7 @@ impl MemoryMapped for Cs {
         match index {
             0 => {
                 let old = self.csctl0().unwrap_or(0);
-                let value = write_lane(old, addr - self.base, size, value) & BITS[0];
+                let value = lane_write(old, addr - self.base, size, value) & BITS[0];
                 if size == Size::Byte && self.csctl0().is_err() {
                     return Err(PeripheralFault::Unmodelled {
                         what: "a byte of CSCTL0 written while the other is not known",
@@ -984,10 +984,10 @@ impl MemoryMapped for Cs {
             }
             7 => {
                 let old = self.ctl[7] | self.unlock()?;
-                self.write_csctl7(write_lane(old, addr - self.base, size, value))?;
+                self.csctl7_write(lane_write(old, addr - self.base, size, value))?;
             }
             _ => {
-                let value = write_lane(self.ctl[index], addr - self.base, size, value);
+                let value = lane_write(self.ctl[index], addr - self.base, size, value);
                 self.store(index, value, now)?;
             }
         }

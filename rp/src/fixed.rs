@@ -17,7 +17,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, InputId, Level, NetId};
 use microsim_core::{Finding, PeripheralFault, sim};
 
-use crate::pad::{Characteristics, add_input};
+use crate::pad::{Characteristics, input_add};
 
 /// A pin that has to stay at the level of its pull.
 #[derive(Clone, Copy)]
@@ -61,10 +61,10 @@ pub(crate) fn add(
     net: NetId,
     characteristics: &Characteristics,
 ) {
-    let driver = sim.add_driver(net, characteristics.pad_drivers.of(fixed.name));
+    let driver = sim.driver_add(net, characteristics.pad_drivers.of(fixed.name));
     let now = sim.now();
     sim.nets_mut().drive(driver, fixed.pull, now);
-    let reads = add_input(sim, net, &characteristics.thresholds);
+    let reads = input_add(sim, net, &characteristics.thresholds);
     builder.unmapped(fixed.name, Async::new(Pin { fixed, net, reads }, watch));
 }
 
@@ -126,7 +126,7 @@ mod tests {
     /// An RP2040 that loops for ever, with the pins that `wire` puts on nets.
     fn board(wire: impl Fn(&mut Sim, Rails) -> Vec<(&'static str, NetId)>) -> Standalone {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
+        let rails = sim.supply_add("VCC", "GND", 3.3);
         let pins = wire(&mut sim, rails);
         // nop, and a branch back to it.
         let mut chip = Mcu::builder("U1", config(&rom_with(&[0xC0, 0x46, 0xFD, 0xE7])));
@@ -140,8 +140,8 @@ mod tests {
     /// A test bench's driver on the pin `name`, which does nothing yet.
     fn bench(chip: &mut Standalone, name: &str) -> DriverId {
         let (net, rails) = (chip.pad(name).unwrap(), chip.rails);
-        let mut bench = chip.sim.build_component("bench", None).on(rails);
-        bench.add_driver(net, Electrical::PLACEHOLDER)
+        let mut bench = chip.sim.component_build("bench", None).on(rails);
+        bench.driver_add(net, Electrical::PLACEHOLDER)
     }
 
     fn unmodelled(pin: &str, what: &'static str) -> Fault {
@@ -170,7 +170,7 @@ mod tests {
     fn the_pins_are_wired_as_the_datasheet_says() {
         let mut chip = board(|sim, rails| {
             let mut pins = vec![("TESTEN", rails.gnd), (RUN, rails.vcc)];
-            pins.extend(["SWCLK", "SWD", "USB_DP", "USB_DM"].map(|pin| (pin, sim.add_net(pin))));
+            pins.extend(["SWCLK", "SWD", "USB_DP", "USB_DM"].map(|pin| (pin, sim.net_add(pin))));
             pins
         });
         chip.advance_to(Time::from_us(10)).unwrap();
@@ -184,7 +184,7 @@ mod tests {
         let fault = unmodelled("TESTEN", "the factory test mode, which a high level enables");
         let mut chip = board(|_, _| Vec::new());
         let bench = bench(&mut chip, "TESTEN");
-        chip.schedule_drive(bench, Drive::High, Time::from_us(5));
+        chip.driver_schedule(bench, Drive::High, Time::from_us(5));
         chip.advance_to(Time::from_us(4)).unwrap();
         assert_eq!(chip.advance_to(Time::from_us(10)).err(), Some(fault));
     }
@@ -219,9 +219,9 @@ mod tests {
             let bench = bench(&mut chip, pin);
             // A cycle of the ring oscillator is 154 ns.
             let start = Time::from_us(5) + Time::from_ns(10);
-            chip.schedule_drive(bench, Drive::High, Time::from_us(1));
-            chip.schedule_drive(bench, Drive::Low, start);
-            chip.schedule_drive(bench, Drive::High, start + Time::from_ns(20));
+            chip.driver_schedule(bench, Drive::High, Time::from_us(1));
+            chip.driver_schedule(bench, Drive::Low, start);
+            chip.driver_schedule(bench, Drive::High, start + Time::from_ns(20));
             chip.advance_to(Time::from_us(4)).unwrap();
             let fault = unmodelled(pin, "the debug port, which a low level reaches");
             assert_eq!(chip.advance_to(Time::from_us(10)).err(), Some(fault), "{pin}");

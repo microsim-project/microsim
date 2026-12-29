@@ -248,7 +248,7 @@ mod tests {
     use microsim_core::units::{Capacitance, Frequency, Resistance};
     use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 
-    use crate::tests::{add_crystal, in_u1};
+    use crate::tests::{crystal_add, in_u1};
 
     const XOSC: u32 = 0x4002_4000;
     const CTRL: u32 = XOSC;
@@ -544,7 +544,7 @@ mod tests {
             (15_000_001, Err(over("Y1", what))),
         ] {
             let mut chip = crate::tests::chip();
-            add_crystal(&mut chip, Crystal::new(Frequency::from_hz(hz)));
+            crystal_add(&mut chip, Crystal::new(Frequency::from_hz(hz)));
             assert_eq!(enable(&mut chip), expected, "{hz} Hz");
         }
     }
@@ -559,9 +559,9 @@ mod tests {
         let mut chip = crate::tests::chip();
         let gnd = chip.rails.gnd;
         let [xin, xout] = crate::rp2040::CRYSTAL.map(|pin| chip.pad(pin).unwrap());
-        let far = chip.sim.add_net("Y1.3");
+        let far = chip.sim.net_add("Y1.3");
         let mut place = |reference: &str, element| {
-            chip.sim.build_component(reference, None).add_element(element);
+            chip.sim.component_build(reference, None).element_add(element);
         };
         let crystal = Crystal::new(Frequency::from_mhz(12));
         let (capacitance, resistance) = (Capacitance::from_pf(15), Resistance::from_ohms(1_000));
@@ -582,7 +582,7 @@ mod tests {
         let mut chip = crate::tests::chip();
         let ends = crate::rp2040::CRYSTAL.map(|pin| chip.pad(pin).unwrap());
         let crystal = Crystal::new(Frequency::from_mhz(12));
-        chip.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+        chip.sim.component_build("Y1", None).element_add(Element::Crystal { ends, crystal });
         let fault = enable(&mut chip).unwrap_err().to_string();
         let what = "the crystal oscillator started without a load capacitor on XIN";
         assert!(fault.contains(what), "{fault}");
@@ -596,7 +596,7 @@ mod tests {
         let ends = [chip.pad("XIN").unwrap(), chip.rails.vcc];
         let resistance = Resistance::from_ohms(10_000);
         let element = Element::Resistor { ends, resistance };
-        chip.sim.build_component("R1", None).add_element(element);
+        chip.sim.component_build("R1", None).element_add(element);
         let what = "a part that a crystal's circuit does not have there";
         assert_eq!(enable(&mut chip), Err(over("R1", what)));
         assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
@@ -618,7 +618,7 @@ mod tests {
             let mut chip = crate::tests::chip();
             let crystal =
                 Crystal { start_up: Some(start_up), ..Crystal::new(Frequency::from_mhz(12)) };
-            add_crystal(&mut chip, crystal);
+            crystal_add(&mut chip, crystal);
             assert_eq!(enable(&mut chip), expected, "{start_up}");
         }
     }

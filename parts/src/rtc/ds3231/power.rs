@@ -50,13 +50,13 @@ impl Switch {
     pub fn new(sim: &mut Builder, supplies: Supplies) -> Switch {
         let Supplies { vcc, vbat, gnd } = supplies;
         let (component, now) = (sim.component(), sim.now());
-        let active = sim.add_net("DS3231 active supply");
+        let active = sim.net_add("DS3231 active supply");
         let nets = sim.nets_mut();
-        nets.set_rails(component, Rails { vcc: active, gnd });
+        nets.rails_set(component, Rails { vcc: active, gnd });
         let from = [vcc, vbat]
-            .map(|vcc| nets.add_driver_on(active, component, Rails { vcc, gnd }, SWITCH));
-        let power_fail = POWER_FAIL.map(|volts| nets.add_crossing(vcc, gnd, volts, now));
-        let above_battery = nets.add_crossing(vcc, vbat, 0.0, now);
+            .map(|vcc| nets.driver_add_on(active, component, Rails { vcc, gnd }, SWITCH));
+        let power_fail = POWER_FAIL.map(|volts| nets.crossing_add(vcc, gnd, volts, now));
+        let above_battery = nets.crossing_add(vcc, vbat, 0.0, now);
         let switch = Switch { supplies, power_fail, above_battery, from };
         for (driver, drive) in switch.drives(switch.condition(nets)) {
             nets.drive(driver, drive, now);

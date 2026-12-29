@@ -2,6 +2,12 @@
 
 What changes for users of `microsim-core`.
 
+## 0.3.0 (unreleased)
+
+- Breaking: the noun comes first in the names of functions.
+- Breaking: uses `microsim-loader` 0.3.0.
+- Needs Rust 1.95 or later. It was 1.91.
+
 ## 0.2.0
 
 Tells a chip's pads from its package's pins, so that `pad` replaces `pin`,

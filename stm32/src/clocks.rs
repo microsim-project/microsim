@@ -236,7 +236,7 @@ impl Clocks {
 
     /// Change the voltage range, if the flash keeps up with HCLK in it, and
     /// the clocks that run are not too fast for it.
-    pub fn set_range(&mut self, range: usize) -> Result<(), PeripheralFault> {
+    pub fn range_set(&mut self, range: usize) -> Result<(), PeripheralFault> {
         assert!((1..=self.limits.ranges()).contains(&range), "the chip has range {range}");
         if let Some(fault) = &self.ruled_out[range - 1] {
             return Err(fault.clone());
@@ -250,7 +250,7 @@ impl Clocks {
 
     /// Have the voltage rise to that of `range`, a faster one, which counts
     /// from `at` on.
-    pub fn raise_range(&mut self, range: usize, at: Time) {
+    pub fn range_raise(&mut self, range: usize, at: Time) {
         assert!((1..self.range).contains(&range), "range {range} is faster");
         self.rising = Some((range, at));
     }
@@ -263,7 +263,7 @@ impl Clocks {
         if let Some((range, at)) = self.rising
             && now >= at
         {
-            self.set_range(range)?;
+            self.range_set(range)?;
             self.rising = None;
         }
         Ok(())
@@ -330,7 +330,7 @@ impl Clocks {
 
     /// Change HCLK, if the flash keeps up with it, and no peripheral counts the
     /// HSI's periods in its cycles.
-    pub fn set_hclk(&mut self, rate: impl Into<Rate>) -> Result<(), PeripheralFault> {
+    pub fn hclk_set(&mut self, rate: impl Into<Rate>) -> Result<(), PeripheralFault> {
         let rate = rate.into();
         if rate.nominal_hz != self.hclk.nominal_hz && self.on_hsi > 0 {
             // The I2C of the STM32F3 works out its timing in HCLK cycles from
@@ -347,13 +347,13 @@ impl Clocks {
     }
 
     /// Change the flash wait states, if they are enough for HCLK.
-    pub fn set_flash_latency(&mut self, latency: u32) -> Result<(), PeripheralFault> {
-        self.set_flash_reads(self.limits, latency)
+    pub fn flash_latency_set(&mut self, latency: u32) -> Result<(), PeripheralFault> {
+        self.flash_reads_set(self.limits, latency)
     }
 
     /// Change the flash's limits, for one with several ways to read, and its
     /// wait states, if they are enough for HCLK.
-    pub fn set_flash_reads(
+    pub fn flash_reads_set(
         &mut self,
         limits: FlashLimits,
         latency: u32,
@@ -368,31 +368,31 @@ impl Clocks {
 
     /// Change the APB prescaler, PCLK1's on a chip with two APBs, unless a
     /// peripheral is counting PCLK cycles.
-    pub fn set_apb_divider(&mut self, divider: u64) -> Result<(), PeripheralFault> {
-        self.check_pclk(divider, self.apb_divider)?;
+    pub fn apb_divider_set(&mut self, divider: u64) -> Result<(), PeripheralFault> {
+        self.pclk_check(divider, self.apb_divider)?;
         self.apb_divider = divider;
         Ok(())
     }
 
     /// Change PCLK2's prescaler, on a chip with two APBs, unless a peripheral
     /// is counting PCLK cycles.
-    pub fn set_apb2_divider(&mut self, divider: u64) -> Result<(), PeripheralFault> {
-        self.check_pclk(divider, self.apb2_divider)?;
+    pub fn apb2_divider_set(&mut self, divider: u64) -> Result<(), PeripheralFault> {
+        self.pclk_check(divider, self.apb2_divider)?;
         self.apb2_divider = divider;
         Ok(())
     }
 
     /// Change PCLK3's prescaler, on a chip with three APBs, unless a peripheral
     /// is counting PCLK cycles.
-    pub fn set_apb3_divider(&mut self, divider: u64) -> Result<(), PeripheralFault> {
-        self.check_pclk(divider, self.apb3_divider)?;
+    pub fn apb3_divider_set(&mut self, divider: u64) -> Result<(), PeripheralFault> {
+        self.pclk_check(divider, self.apb3_divider)?;
         self.apb3_divider = divider;
         Ok(())
     }
 
     /// Change whether the timers run on up to four times PCLK, RCC_DCKCFGR's
     /// TIMPRE, unless a peripheral is counting PCLK cycles.
-    pub fn set_fast_timers(&mut self, fast: bool) -> Result<(), PeripheralFault> {
+    pub fn fast_timers_set(&mut self, fast: bool) -> Result<(), PeripheralFault> {
         if fast != self.fast_timers && self.on_pclk > 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "changing RCC_DCKCFGR TIMPRE while a peripheral counts PCLK cycles",
@@ -405,7 +405,7 @@ impl Clocks {
     /// Refuse a prescaler's change from `old` to `new` while a peripheral
     /// counts PCLK cycles. Peripherals do not say which APB they are on, so
     /// that holds for either.
-    fn check_pclk(&self, new: u64, old: u64) -> Result<(), PeripheralFault> {
+    fn pclk_check(&self, new: u64, old: u64) -> Result<(), PeripheralFault> {
         if new != old && self.on_pclk > 0 {
             // A USART, a timer or the WWDG works out its timing in HCLK cycles
             // from the divider when it starts, so a change would go unnoticed.
@@ -419,7 +419,7 @@ impl Clocks {
     /// A peripheral that counts the HSI's periods in HCLK cycles starts or
     /// stops running: while any does, HCLK stays as it is, and RCC keeps the
     /// HSI on.
-    pub fn hold_hsi(&mut self, running: bool) {
+    pub fn hsi_hold(&mut self, running: bool) {
         if running {
             self.on_hsi += 1;
         } else {
@@ -428,7 +428,7 @@ impl Clocks {
         }
     }
 
-    /// Whether a peripheral runs on the HSI: see [`Clocks::hold_hsi`].
+    /// Whether a peripheral runs on the HSI: see [`Clocks::hsi_hold`].
     pub fn hsi_held(&self) -> bool {
         self.on_hsi > 0
     }
@@ -438,7 +438,7 @@ impl Clocks {
     /// A peripheral that counts SYSCLK's cycles as HCLK's, which they are with
     /// the AHB prescaler at 1, starts or stops running: while any does, the
     /// prescaler stays at 1.
-    pub fn hold_sysclk(&mut self, running: bool) {
+    pub fn sysclk_hold(&mut self, running: bool) {
         if running {
             self.on_sysclk += 1;
         } else {
@@ -449,7 +449,7 @@ impl Clocks {
 
     /// Refuse a change of the AHB prescaler from `old` to `new` while a
     /// peripheral counts SYSCLK's cycles as HCLK's.
-    pub fn check_ahb_divider(&self, old: u64, new: u64) -> Result<(), PeripheralFault> {
+    pub fn ahb_divider_check(&self, old: u64, new: u64) -> Result<(), PeripheralFault> {
         if new != old && self.on_sysclk > 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "changing the AHB prescaler while a peripheral counts SYSCLK cycles",
@@ -458,7 +458,7 @@ impl Clocks {
         Ok(())
     }
 
-    pub fn hold_pclk(&mut self, running: bool) {
+    pub fn pclk_hold(&mut self, running: bool) {
         if running {
             self.on_pclk += 1;
         } else {
@@ -478,11 +478,11 @@ mod tests {
     fn hclk_is_limited_by_the_flash_wait_states() {
         let mut clocks = Clocks::new(12_000_000, FlashLimits::C0);
         let too_fast = Err(PeripheralFault::Unmodelled { what: TOO_FAST });
-        assert_eq!(clocks.set_hclk(24_000_000), Ok(()));
-        assert_eq!(clocks.set_hclk(48_000_000), too_fast);
-        assert_eq!(clocks.set_flash_latency(1), Ok(()));
-        assert_eq!(clocks.set_hclk(48_000_000), Ok(()));
-        assert_eq!(clocks.set_flash_latency(0), too_fast);
+        assert_eq!(clocks.hclk_set(24_000_000), Ok(()));
+        assert_eq!(clocks.hclk_set(48_000_000), too_fast);
+        assert_eq!(clocks.flash_latency_set(1), Ok(()));
+        assert_eq!(clocks.hclk_set(48_000_000), Ok(()));
+        assert_eq!(clocks.flash_latency_set(0), too_fast);
         assert_eq!((clocks.hclk(), clocks.flash_latency()), (48_000_000, 1));
     }
 
@@ -493,14 +493,14 @@ mod tests {
     #[test]
     fn the_apb_prescaler_stays_while_a_peripheral_counts_pclk() {
         let mut clocks = Clocks::new(12_000_000, FlashLimits::C0);
-        clocks.hold_pclk(true);
+        clocks.pclk_hold(true);
         let refusal = PeripheralFault::Unmodelled {
             what: "changing the APB prescaler while a peripheral counts PCLK cycles",
         };
-        assert_eq!(clocks.set_apb_divider(2), Err(refusal));
-        assert_eq!(clocks.set_apb_divider(1), Ok(()), "keeping it is fine");
-        clocks.hold_pclk(false);
-        assert_eq!(clocks.set_apb_divider(2), Ok(()));
+        assert_eq!(clocks.apb_divider_set(2), Err(refusal));
+        assert_eq!(clocks.apb_divider_set(1), Ok(()), "keeping it is fine");
+        clocks.pclk_hold(false);
+        assert_eq!(clocks.apb_divider_set(2), Ok(()));
         assert_eq!(clocks.apb_divider(), 2);
     }
 
@@ -513,15 +513,15 @@ mod tests {
     #[test]
     fn the_f3_has_a_prescaler_for_each_apb() {
         let mut clocks = Clocks::new(8_000_000, FlashLimits::F3);
-        assert_eq!(clocks.set_apb_divider(2), Ok(()));
-        assert_eq!(clocks.set_apb2_divider(4), Ok(()));
+        assert_eq!(clocks.apb_divider_set(2), Ok(()));
+        assert_eq!(clocks.apb2_divider_set(4), Ok(()));
         assert_eq!((clocks.apb_divider(), clocks.apb2_divider()), (2, 4));
-        clocks.hold_pclk(true);
+        clocks.pclk_hold(true);
         let refusal = PeripheralFault::Unmodelled {
             what: "changing the APB prescaler while a peripheral counts PCLK cycles",
         };
-        assert_eq!(clocks.set_apb2_divider(1), Err(refusal));
-        assert_eq!(clocks.set_apb2_divider(4), Ok(()), "keeping it is fine");
+        assert_eq!(clocks.apb2_divider_set(1), Err(refusal));
+        assert_eq!(clocks.apb2_divider_set(4), Ok(()), "keeping it is fine");
     }
 
     /// On the U5, PCLK3 has a prescaler of its own too, which stays while a
@@ -531,11 +531,11 @@ mod tests {
     #[test]
     fn the_u5_has_a_prescaler_for_apb3() {
         let mut clocks = Clocks::new(4_000_000, FlashLimits::U5);
-        assert_eq!(clocks.set_apb3_divider(8), Ok(()));
+        assert_eq!(clocks.apb3_divider_set(8), Ok(()));
         let dividers = [Apb::One, Apb::Two, Apb::Three].map(|apb| clocks.divider(apb));
         assert_eq!(dividers, [1, 1, 8]);
-        clocks.hold_pclk(true);
-        assert!(clocks.set_apb3_divider(1).is_err());
+        clocks.pclk_hold(true);
+        assert!(clocks.apb3_divider_set(1).is_err());
     }
 
     /// RM0456 rev 7 sections 11.8.33 to 11.8.36.
@@ -561,12 +561,12 @@ mod tests {
         ];
         for (range, limits) in (1..).zip(table) {
             let mut clocks = Clocks::new(16_000_000, FlashLimits::F4);
-            assert_eq!(clocks.set_range(range), Ok(()));
+            assert_eq!(clocks.range_set(range), Ok(()));
             for (latency, mhz) in (0..).zip(limits) {
                 let max = mhz * 1_000_000;
-                assert_eq!(clocks.set_flash_latency(latency), Ok(()), "{range} {latency}");
-                assert_eq!(clocks.set_hclk(max + 1), too_fast, "{range} {latency}");
-                assert_eq!(clocks.set_hclk(max), Ok(()), "{range} {latency}");
+                assert_eq!(clocks.flash_latency_set(latency), Ok(()), "{range} {latency}");
+                assert_eq!(clocks.hclk_set(max + 1), too_fast, "{range} {latency}");
+                assert_eq!(clocks.hclk_set(max), Ok(()), "{range} {latency}");
             }
         }
     }
@@ -580,11 +580,11 @@ mod tests {
         let mut clocks = Clocks::new(16_000_000, FlashLimits::G0);
         let too_fast = Err(PeripheralFault::Unmodelled { what: TOO_FAST });
         for (latency, max) in [(0, 24_000_000), (1, 48_000_000), (2, 64_000_000)] {
-            assert_eq!(clocks.set_flash_latency(latency), Ok(()), "{latency}");
-            assert_eq!(clocks.set_hclk(max + 1), too_fast, "{latency}");
-            assert_eq!(clocks.set_hclk(max), Ok(()), "{latency}");
+            assert_eq!(clocks.flash_latency_set(latency), Ok(()), "{latency}");
+            assert_eq!(clocks.hclk_set(max + 1), too_fast, "{latency}");
+            assert_eq!(clocks.hclk_set(max), Ok(()), "{latency}");
         }
-        assert_eq!(clocks.set_flash_latency(1), too_fast);
+        assert_eq!(clocks.flash_latency_set(1), too_fast);
         assert_eq!(FlashLimits::G0.latencies(), 3);
     }
 
@@ -597,14 +597,14 @@ mod tests {
     fn the_g0_in_range_2_runs_up_to_16_mhz() {
         let mut clocks = Clocks::new(16_000_000, FlashLimits::G0);
         let too_fast = Err(PeripheralFault::Unmodelled { what: TOO_FAST });
-        assert_eq!(clocks.set_range(2), too_fast);
-        assert_eq!(clocks.set_hclk(8_000_000), Ok(()));
-        assert_eq!(clocks.set_range(2), Ok(()));
-        assert_eq!(clocks.set_hclk(8_000_001), too_fast);
+        assert_eq!(clocks.range_set(2), too_fast);
+        assert_eq!(clocks.hclk_set(8_000_000), Ok(()));
+        assert_eq!(clocks.range_set(2), Ok(()));
+        assert_eq!(clocks.hclk_set(8_000_001), too_fast);
         for latency in [1, 2] {
-            assert_eq!(clocks.set_flash_latency(latency), Ok(()), "{latency}");
-            assert_eq!(clocks.set_hclk(16_000_001), too_fast, "{latency}");
-            assert_eq!(clocks.set_hclk(16_000_000), Ok(()), "{latency}");
+            assert_eq!(clocks.flash_latency_set(latency), Ok(()), "{latency}");
+            assert_eq!(clocks.hclk_set(16_000_001), too_fast, "{latency}");
+            assert_eq!(clocks.hclk_set(16_000_000), Ok(()), "{latency}");
         }
         assert_eq!(clocks.range(), 2);
     }
@@ -614,7 +614,7 @@ mod tests {
     #[test]
     fn a_raised_range_counts_once_the_voltage_is_there() {
         let mut clocks = Clocks::new(4_000_000, FlashLimits::U5);
-        clocks.raise_range(1, Time::from_us(47));
+        clocks.range_raise(1, Time::from_us(47));
         clocks.settle(Time::from_us(46)).unwrap();
         assert_eq!((clocks.range(), clocks.is_rising()), (4, true));
         clocks.settle(Time::from_us(47)).unwrap();
@@ -627,8 +627,8 @@ mod tests {
         let fault = PeripheralFault::Unmodelled { what: "a clock too fast for range 4" };
         let mut clocks = Clocks::new(4_000_000, FlashLimits::U5);
         clocks.ruled_out[3] = Some(fault.clone());
-        assert_eq!(clocks.set_range(3), Ok(()));
-        assert_eq!(clocks.set_range(4), Err(fault));
+        assert_eq!(clocks.range_set(3), Ok(()));
+        assert_eq!(clocks.range_set(4), Err(fault));
         assert_eq!(clocks.range(), 3);
     }
 
@@ -648,12 +648,12 @@ mod tests {
             for (range, row) in (1..).zip(table) {
                 let mut clocks = Clocks::new(4_000_000, FlashLimits::U5);
                 assert_eq!(clocks.range(), 4, "after a reset");
-                clocks.set_range(range).unwrap();
+                clocks.range_set(range).unwrap();
                 for (latency, mhz) in (0..).zip(row) {
                     let max = mhz * 1_000_000;
-                    clocks.set_flash_reads(limits, latency).unwrap();
-                    assert_eq!(clocks.set_hclk(max + 1), too_fast, "{range} {latency}");
-                    assert_eq!(clocks.set_hclk(max), Ok(()), "{range} {latency}");
+                    clocks.flash_reads_set(limits, latency).unwrap();
+                    assert_eq!(clocks.hclk_set(max + 1), too_fast, "{range} {latency}");
+                    assert_eq!(clocks.hclk_set(max), Ok(()), "{range} {latency}");
                 }
             }
         }
@@ -664,11 +664,11 @@ mod tests {
     #[test]
     fn low_power_reads_need_a_slow_enough_hclk() {
         let mut clocks = Clocks::new(4_000_000, FlashLimits::U5);
-        clocks.set_hclk(12_000_000).unwrap();
+        clocks.hclk_set(12_000_000).unwrap();
         let too_fast = Err(PeripheralFault::Unmodelled { what: TOO_FAST });
-        assert_eq!(clocks.set_flash_reads(FlashLimits::U5_LOW_POWER, 0), too_fast);
+        assert_eq!(clocks.flash_reads_set(FlashLimits::U5_LOW_POWER, 0), too_fast);
         assert_eq!(clocks.limits(), FlashLimits::U5);
-        assert_eq!(clocks.set_flash_reads(FlashLimits::U5_LOW_POWER, 1), Ok(()));
+        assert_eq!(clocks.flash_reads_set(FlashLimits::U5_LOW_POWER, 1), Ok(()));
     }
 
     /// RM0383 rev 4 section 6.2: with TIMPRE clear, the timers run on HCLK with
@@ -679,10 +679,10 @@ mod tests {
         let mut clocks = Clocks::new(16_000_000, FlashLimits::F4);
         for (divider, twice, four_times) in [(1, 1, 1), (2, 1, 1), (4, 2, 1), (8, 4, 2), (16, 8, 4)]
         {
-            clocks.set_apb2_divider(divider).unwrap();
-            clocks.set_fast_timers(false).unwrap();
+            clocks.apb2_divider_set(divider).unwrap();
+            clocks.fast_timers_set(false).unwrap();
             assert_eq!(clocks.timer_divider(Apb::Two), twice);
-            clocks.set_fast_timers(true).unwrap();
+            clocks.fast_timers_set(true).unwrap();
             assert_eq!(clocks.timer_divider(Apb::Two), four_times);
         }
     }

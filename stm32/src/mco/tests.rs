@@ -13,7 +13,7 @@ use microsim_loader::Segment;
 
 use super::*;
 use crate::stm32c031::Mcu;
-use crate::testing::place_crystal;
+use crate::testing::crystal_place;
 use crate::{Config, Description, stm32c031, stm32g071};
 
 const RCC_CR: u32 = 0x4002_1000;
@@ -86,8 +86,8 @@ fn c031() -> Standalone {
 /// `device` with an HSE of 8 MHz and an LSE, and every clock on and ready.
 fn with_all_clocks(device: &'static Description) -> Standalone {
     let mut mcu = chip(device);
-    place_crystal(&mut mcu, ["PF0", "PF1"], 8 * MHZ, us(100));
-    place_crystal(&mut mcu, ["PC14", "PC15"], 32_768, us(100));
+    crystal_place(&mut mcu, ["PF0", "PF1"], 8 * MHZ, us(100));
+    crystal_place(&mut mcu, ["PC14", "PC15"], 32_768, us(100));
     // PWREN and DBP, for the G0's LSEON.
     modify(&mut mcu, RCC_APBENR1, 0, 1 << 28);
     if device.name == stm32g071::device().name {
@@ -348,7 +348,7 @@ fn the_g0s_output_of_a_clock_that_is_off_is_low() {
 #[test]
 fn an_oscillator_that_starts_is_output_once_it_is_ready() {
     let mut mcu = c031();
-    place_crystal(&mut mcu, ["PF0", "PF1"], 8 * MHZ, us(100));
+    crystal_place(&mut mcu, ["PF0", "PF1"], 8 * MHZ, us(100));
     modify(&mut mcu, RCC_CR, 0, HSEON);
     let on = mcu.now();
     modify(&mut mcu, RCC_CFGR, 0, mco(HSE, 0));
@@ -444,8 +444,8 @@ fn a_bypassed_hse_passes_through_with_its_edges() {
     for select in [SYSCLK, HSE] {
         let mut mcu = c031();
         let (rails, net) = (mcu.rails, mcu.pad("PF0").unwrap());
-        let mut u2 = mcu.sim.build_component("U2", None).on(rails);
-        let driver = u2.add_driver(net, Electrical::PLACEHOLDER);
+        let mut u2 = mcu.sim.component_build("U2", None).on(rails);
+        let driver = u2.driver_add(net, Electrical::PLACEHOLDER);
         let clock = Square::new(Frequency::from_hz(12_500_000), Time::from_ns(7));
         mcu.sim.drive(driver, Drive::Clock(clock));
         modify(&mut mcu, RCC_IOPENR, 0, 1 << 5);

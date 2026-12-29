@@ -98,8 +98,8 @@ mod tests {
         let mut nets = Nets::new();
         let led = nets.add("LED");
         let button = nets.add("user button");
-        let led_driver = nets.add_driver(led, BENCH, Electrical::PLACEHOLDER);
-        let button_driver = nets.add_driver(button, BENCH, Electrical::PLACEHOLDER);
+        let led_driver = nets.driver_add(led, BENCH, Electrical::PLACEHOLDER);
+        let button_driver = nets.driver_add(button, BENCH, Electrical::PLACEHOLDER);
         nets.drive(button_driver, Drive::PullUp, Time::ZERO);
         nets.drive(led_driver, Drive::Low, Time::from_ns(100));
         nets.drive(led_driver, Drive::High, Time::from_ns(250));
@@ -150,8 +150,8 @@ mod tests {
         let rails = Rails { vcc: nets.add("VCC"), gnd: nets.add("GND") };
         let clk = nets.add("CLK");
         let d = nets.add("D");
-        let clock = nets.add_driver_on(clk, BENCH, rails, Electrical::PLACEHOLDER);
-        let data = nets.add_driver_on(d, BENCH, rails, Electrical::PLACEHOLDER);
+        let clock = nets.driver_add_on(clk, BENCH, rails, Electrical::PLACEHOLDER);
+        let data = nets.driver_add_on(d, BENCH, rails, Electrical::PLACEHOLDER);
         let square = Square::new(Frequency::from_mhz(100), Time::ZERO);
         nets.drive(clock, Drive::Clock(square), Time::ZERO);
         nets.drive(data, Drive::High, Time::from_ns(10));

@@ -153,15 +153,15 @@ impl Bus {
     pub(super) fn eeprom(&mut self) -> Eeprom {
         let rails = self.mcu.rails;
         let sim = &mut self.mcu.sim;
-        let component = sim.add_component("U2", Some("24LC256"));
-        sim.set_rails(component, rails);
-        let [a0, a1, a2, wp] = ["A0", "A1", "A2", "WP"].map(|name| sim.add_net(name));
+        let component = sim.component_add("U2", Some("24LC256"));
+        sim.rails_set(component, rails);
+        let [a0, a1, a2, wp] = ["A0", "A1", "A2", "WP"].map(|name| sim.net_add(name));
         for (net, drive) in [a0, a1, a2, wp]
             .map(|net| (net, Drive::Low))
             .into_iter()
             .chain([self.scl, self.sda].map(|net| (net, Drive::PullUp)))
         {
-            let driver = sim.build(component).add_driver(net, Electrical::PLACEHOLDER);
+            let driver = sim.build(component).driver_add(net, Electrical::PLACEHOLDER);
             sim.drive(driver, drive);
         }
         let pins = eeprom_24xx::Pins { a0, a1, a2, scl: self.scl, sda: self.sda, wp };
@@ -177,8 +177,8 @@ impl Bus {
         F: Future<Output = T> + Send + 'static,
     {
         let rails = self.mcu.rails;
-        let component = self.mcu.sim.add_component("M", Some("I2C controller"));
-        self.mcu.sim.set_rails(component, rails);
+        let component = self.mcu.sim.component_add("M", Some("I2C controller"));
+        self.mcu.sim.rails_set(component, rails);
         let mut sim = self.mcu.sim.build(component);
         let controller = Controller::on(&mut sim, i2c::Pins { scl: self.scl, sda: self.sda });
         sim.spawn(move |cx| async move {
@@ -191,7 +191,7 @@ impl Bus {
     #[track_caller]
     fn done<T: 'static>(&mut self, task: &Task<T>) -> T {
         for _ in 0..50_000 {
-            if let Some(result) = self.mcu.sim.take_result(task) {
+            if let Some(result) = self.mcu.sim.result_take(task) {
                 wait(&mut self.mcu, 2);
                 return result;
             }
@@ -319,7 +319,7 @@ fn a_target_answers_both_of_its_addresses() {
 #[test]
 fn a_10_bit_address_reaches_another_i2c_of_the_chip() {
     let mcu = Standalone::wired(Config::new(device()).skip_start_up(), |sim, _, chip| {
-        let (scl, sda) = (sim.add_net("SCL"), sim.add_net("SDA"));
+        let (scl, sda) = (sim.net_add("SCL"), sim.net_add("SDA"));
         chip.pad("PB6", scl).pad("PB10", scl).pad("PB7", sda).pad("PB3", sda)
     });
     let mut bus = Bus::on(put_to_sleep(mcu.unwrap()), I2C1, I2C1_PINS);

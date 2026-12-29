@@ -90,11 +90,11 @@ impl CrystalCircuit {
 ///
 /// The three are one component, like a resonator with integrated capacitors.
 /// Capacitors that are parts of their own are placed as an [`Element`] each.
-pub fn add_crystal(sim: &mut Builder, pins: Pins, crystal: Crystal, capacitance: Capacitance) {
+pub fn crystal_add(sim: &mut Builder, pins: Pins, crystal: Crystal, capacitance: Capacitance) {
     let Pins { input, output, ground } = pins;
-    sim.add_element(Element::Crystal { ends: [input, output], crystal });
+    sim.element_add(Element::Crystal { ends: [input, output], crystal });
     for end in [input, output] {
-        sim.add_element(Element::Capacitor { ends: [end, ground], capacitance });
+        sim.element_add(Element::Capacitor { ends: [end, ground], capacitance });
     }
 }
 
@@ -214,7 +214,7 @@ pub struct ExternalClock {
 impl ExternalClock {
     /// A finding on `net`, the net of the pin called `by`, if the pin is not
     /// sure to see the clock, which a chip starts to use at `time`.
-    pub fn check_levels(&self, net: NetId, time: Time, by: &'static str) -> Option<Finding<()>> {
+    pub fn levels_check(&self, net: NetId, time: Time, by: &'static str) -> Option<Finding<()>> {
         self.unclear.and_then(|level| Finding::unclear_input(level, net, time, by))
     }
 }

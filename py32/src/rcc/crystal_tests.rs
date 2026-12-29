@@ -7,7 +7,7 @@ use microsim_core::units::Frequency;
 use microsim_loader::Segment;
 
 use super::*;
-use crate::testing::{Bench, HSE_PADS, LSE_PADS, add_crystal};
+use crate::testing::{Bench, HSE_PADS, LSE_PADS, crystal_add};
 use crate::{py32f002a, py32f030};
 
 const BASE: u32 = 0x4002_1000;
@@ -20,7 +20,7 @@ const GPIOF: u32 = 0x5000_1400;
 fn bench(pads: [&str; 2], hz: u64) -> Bench {
     let mut b = bare();
     let ends = pads.map(|pad| b.mcu.pad(pad).unwrap());
-    add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, None);
+    crystal_add(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, None);
     let freq = if hz > 16_000_000 { 0b11 } else { 0b01 };
     b.set(ECSCR, ECSCR_RESET | freq << 2);
     b
@@ -55,7 +55,7 @@ fn an_oscillator_without_load_capacitors_is_a_finding() {
         let mut b = bare();
         let ends = pads.map(|pad| b.mcu.pad(pad).unwrap());
         let crystal = Crystal::new(Frequency::from_hz(hz));
-        b.mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+        b.mcu.sim.component_build("Y1", None).element_add(Element::Crystal { ends, crystal });
         b.set(ECSCR, ECSCR_RESET | 0b01 << 2);
         let fault = b.refused(register, on);
         assert!(fault.contains(what), "{fault}");
@@ -104,7 +104,7 @@ fn the_py32f002as_hse_starts_in_3_ms_at_24_mhz() {
     let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     mcu.load(&[Segment { addr: 0x0800_0000, data }]).unwrap();
     let ends = HSE_PADS.map(|pad| mcu.pad(pad).unwrap());
-    add_crystal(&mut mcu.sim, ends, mcu.rails.gnd, 24_000_000, None);
+    crystal_add(&mut mcu.sim, ends, mcu.rails.gnd, 24_000_000, None);
     mcu.write(BASE + ECSCR, Size::Word, ECSCR_RESET | 0b11 << 2).unwrap();
     mcu.write(BASE + CR, Size::Word, HSION | HSEON).unwrap();
     let on = mcu.now();

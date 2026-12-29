@@ -502,9 +502,9 @@ pub(super) fn external(smcr: u32, start: bool) -> (Bench, DriverId) {
     let moder = b.mcu.read(0x5000_0000, Size::Word).unwrap();
     write(&mut b, 0x5000_0000, moder & !(0b11 << 4) | 0b10 << 4);
     let etr = b.mcu.pad("PA2").unwrap();
-    let outside = b.mcu.sim.add_component("outside", None);
-    b.mcu.sim.set_rails(outside, b.mcu.rails);
-    let etr = b.mcu.nets_mut().add_driver(etr, outside, Electrical::PLACEHOLDER);
+    let outside = b.mcu.sim.component_add("outside", None);
+    b.mcu.sim.rails_set(outside, b.mcu.rails);
+    let etr = b.mcu.nets_mut().driver_add(etr, outside, Electrical::PLACEHOLDER);
     drive(&mut b, etr, Drive::Low, 40);
     b.drive(1, Drive::Low, 40).drive(2, Drive::Low, 40).at(50);
     b.set(reg::CCMR1, INPUTS).set(reg::SMCR, smcr).at(100);
@@ -517,7 +517,7 @@ pub(super) fn external(smcr: u32, start: bool) -> (Bench, DriverId) {
 /// Drive ETR at the edge of `cycle`.
 pub(super) fn drive(b: &mut Bench, etr: DriverId, drive: Drive, cycle: u64) {
     let time = b.mcu.time_of_cycle(cycle);
-    b.mcu.schedule_drive(etr, drive, time);
+    b.mcu.driver_schedule(etr, drive, time);
 }
 
 /// `count` pulses on ETR from `cycle` on, each high for the first half of

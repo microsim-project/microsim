@@ -199,14 +199,14 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 }
 
 /// Add the PY32F040's EXTI, or the PY32F07x's, which has a line for COMP3.
-pub fn add_f040(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let third = u32::from(chip.peripheral("COMP3").is_some()) << COMP3_LINE;
     add_with(Traits { lines: F040.lines | third, ..F040 }, description, cx);
 }
 
 /// Add the PY32F002B's EXTI, with the registers that [`crate::f002b`] takes
 /// away.
-pub(crate) fn add_f002b(description: &PeripheralDescription, cx: &mut Context) {
+pub(crate) fn f002b_add(description: &PeripheralDescription, cx: &mut Context) {
     add_with(F002B, description, cx);
 }
 
@@ -368,7 +368,7 @@ impl Regs {
     /// far as the masks allow.
     fn trigger(&mut self, line: usize, cycle: u64, cx: &mut BusCx) {
         if self.emr >> line & 1 != 0 {
-            cx.send_event();
+            cx.event_send();
         }
         if self.imr >> line & 1 == 0 {
             return;
@@ -389,7 +389,7 @@ impl Regs {
 
     /// Check that no active line is on a pin that something else takes, and
     /// report the newly active lines whose pin is unclear now.
-    fn check_lines(&self, was_active: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn lines_check(&self, was_active: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared::<Shared>();
         let mut findings = Vec::new();
         for line in each(self.active()) {
@@ -428,7 +428,7 @@ impl Regs {
     }
 
     /// Write the bits under `mask` of the register at `offset`.
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -485,7 +485,7 @@ impl Regs {
             }
             _ => return Err(self.names.no_model(offset)),
         }
-        if let Err(fault) = self.check_lines(was_active, cx) {
+        if let Err(fault) = self.lines_check(was_active, cx) {
             (self.rtsr, self.ftsr, self.exticr, self.imr, self.emr) = old;
             return Err(fault);
         }
@@ -518,7 +518,7 @@ impl MemoryMapped for Regs {
         self.catch_up(cx);
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
-        self.write_register(offset & !3, value << shift & mask, mask, cx)?;
+        self.register_write(offset & !3, value << shift & mask, mask, cx)?;
         // A line that this enables sees its input from now on.
         self.catch_up(cx);
         Ok(())

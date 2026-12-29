@@ -13,15 +13,15 @@ use super::add;
 #[test]
 fn a_crystal_drives_nothing_and_reading_its_net_names_it() {
     let mut sim = Sim::new();
-    let ends = ["XIN", "XOUT"].map(|name| sim.add_net(name));
-    let mut y1 = sim.build_component("Y1", Some("16MHz"));
+    let ends = ["XIN", "XOUT"].map(|name| sim.net_add(name));
+    let mut y1 = sim.component_build("Y1", Some("16MHz"));
     add(&mut y1, ends, Crystal::new(Frequency::from_mhz(16)));
     assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
     for net in ends {
         assert_eq!((sim.nets().driver_count(net), sim.nets().level(net)), (0, Level::Unknown));
     }
 
-    let mut u1 = sim.build_component("U1", None);
+    let mut u1 = sim.component_build("U1", None);
     let input = In::new(&u1, ends[0]);
     u1.spawn(move |_| async move {
         input.sample();
@@ -37,6 +37,6 @@ fn a_crystal_drives_nothing_and_reading_its_net_names_it() {
 #[should_panic(expected = "a crystal of 0 Hz")]
 fn a_crystal_without_a_frequency_is_refused() {
     let mut sim = Sim::new();
-    let ends = ["XIN", "XOUT"].map(|name| sim.add_net(name));
-    add(&mut sim.build_component("Y1", None), ends, Crystal::new(Frequency::from_hz(0)));
+    let ends = ["XIN", "XOUT"].map(|name| sim.net_add(name));
+    add(&mut sim.component_build("Y1", None), ends, Crystal::new(Frequency::from_hz(0)));
 }

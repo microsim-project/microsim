@@ -12,7 +12,7 @@ use super::standby_tests::{
 use super::*;
 use crate::rcc::{IWDGRSTF, PINRSTF, PWRRSTF};
 use crate::stm32g071::{Config, device};
-use crate::testing::place_crystal;
+use crate::testing::crystal_place;
 use crate::{rtc, tamp};
 
 const RCC_BDCR: u32 = 0x4002_105C;
@@ -42,7 +42,7 @@ fn asleep(cr3: u32) -> Bench {
 impl Bench {
     /// Run the RTC from the LSI, with a second every four edges of it, from
     /// midnight.
-    fn start_rtc(&mut self) -> &mut Self {
+    fn rtc_start(&mut self) -> &mut Self {
         self.set(PWR + reg::CR1, CR1_RESET | LPMS_STANDBY | DBP);
         self.set(RCC_BDCR, 1 << 15 | 0b10 << 8).after(Time::from_us(100));
         for key in [rtc::KEY1, rtc::KEY2] {
@@ -157,7 +157,7 @@ fn the_chip_wakes_on_hsi16() {
 #[test]
 fn the_rtc_domain_and_the_lse_run_on() {
     let mut b = bench();
-    place_crystal(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+    crystal_place(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
     b.set(PWR + reg::CR1, CR1_RESET | LPMS_STANDBY | DBP).set(RCC_BDCR, LSEON);
     // LSERDY takes some cycles of the LSE after the start-up.
     b.after(Time::from_ms(200));
@@ -173,7 +173,7 @@ fn the_rtc_domain_and_the_lse_run_on() {
 #[test]
 fn lsco_goes_on_in_standby() {
     let mut b = bench();
-    b.start_rtc();
+    b.rtc_start();
     let bdcr = b.read(RCC_BDCR);
     b.set(RCC_BDCR, bdcr | LSCOEN).after(Time::from_us(100));
     let hz = |b: &Bench| b.mcu.nets().wave(b.mcu.pad("PA2").unwrap()).clock();
@@ -213,7 +213,7 @@ fn lsco_goes_on_in_standby_on_the_lsi_that_lsion_keeps_on() {
 #[test]
 fn lsco_goes_on_in_shutdown_on_the_lse() {
     let mut b = bench();
-    place_crystal(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+    crystal_place(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
     b.set(PWR + reg::CR1, CR1_RESET | LPMS_SHUTDOWN | DBP).set(RCC_BDCR, LSEON);
     b.after(Time::from_ms(200)).set(RCC_BDCR, LSEON | LSCOEN | LSCOSEL);
     b.after(Time::from_us(100));
@@ -305,7 +305,7 @@ fn a_reset_after_the_wake_up_is_no_short_standby() {
 #[test]
 fn the_calendar_counts_on_in_standby() {
     let mut b = bench();
-    b.start_rtc();
+    b.rtc_start();
     // Four RTCCLK edges at 32 kHz are a second, so 10 ms are 80.
     b.standby().after(Time::from_ms(10)).wake();
     b.set(RCC_APBENR1, APB1);
@@ -347,7 +347,7 @@ fn an_rtc_interrupt_wakes_the_chip() {
         // The alarms at 00:01:00, 7.5 ms on, and the wakeup timer after 257.5
         // periods, 8.05 ms.
         let alarm = rtc::MSK4 | 1 << 8;
-        b.start_rtc().set(RTC + rtc::reg::ALRMAR, alarm).set(RTC + rtc::reg::ALRMBR, alarm);
+        b.rtc_start().set(RTC + rtc::reg::ALRMAR, alarm).set(RTC + rtc::reg::ALRMBR, alarm);
         b.set(RTC + rtc::reg::WUTR, 15).set(RTC + rtc::reg::CR, cr);
         b.standby().after(Time::from_ms(6));
         assert!(b.off(), "{cr:#x}");
@@ -370,7 +370,7 @@ fn an_rtc_interrupt_wakes_the_chip() {
 #[test]
 fn the_wakeup_timer_wakes_the_chip_at_regular_intervals() {
     let mut b = bench();
-    b.start_rtc().set(RTC + rtc::reg::WUTR, 15).set(RTC + rtc::reg::CR, rtc::WUTE | rtc::WUTIE);
+    b.rtc_start().set(RTC + rtc::reg::WUTR, 15).set(RTC + rtc::reg::CR, rtc::WUTE | rtc::WUTIE);
     let mut woke = Vec::new();
     // The first time 257.5 periods of RTCCLK after WUTE, 8.05 ms.
     for _ in 0..3 {
@@ -396,7 +396,7 @@ fn the_wakeup_timer_wakes_the_chip_at_regular_intervals() {
 fn tamp_wakes_the_chip_and_keeps_its_registers() {
     for overflows in [true, false] {
         let mut b = bench();
-        b.start_rtc().set(RTC + rtc::reg::ICSR, rtc::INIT).after(Time::from_us(100));
+        b.rtc_start().set(RTC + rtc::reg::ICSR, rtc::INIT).after(Time::from_us(100));
         let date = if overflows { 0x0099_9231 } else { 0x0098_7231 };
         b.set(RTC + rtc::reg::TR, 0x0023_5950).set(RTC + rtc::reg::DR, date);
         b.set(RTC + rtc::reg::ICSR, 0);
@@ -448,7 +448,7 @@ fn a_tamper_input_wakes_the_chip() {
 fn the_rtc_needs_eiwul_and_its_interrupt_enabled_to_wake_the_chip() {
     for (eiwul, wutie) in [(0, rtc::WUTIE), (EIWUL, 0)] {
         let mut b = bench();
-        b.start_rtc().set(PWR + reg::CR3, eiwul | 1);
+        b.rtc_start().set(PWR + reg::CR3, eiwul | 1);
         b.set(RTC + rtc::reg::WUTR, 15).set(RTC + rtc::reg::CR, rtc::WUTE | wutie);
         b.standby().after(Time::from_ms(20));
         assert!(b.off(), "{eiwul:#x}");
@@ -466,7 +466,7 @@ fn the_rtc_needs_eiwul_and_its_interrupt_enabled_to_wake_the_chip() {
 fn an_rtc_interrupt_as_the_chip_goes_into_standby_is_not_missed() {
     let ready = || {
         let mut b = bench();
-        b.start_rtc().set(RTC + rtc::reg::WUTR, 15);
+        b.rtc_start().set(RTC + rtc::reg::WUTR, 15);
         b.set(RTC + rtc::reg::CR, rtc::WUTE | rtc::WUTIE);
         b.mcu.sim.allow(FindingKind::Erratum);
         b

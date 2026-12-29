@@ -25,7 +25,7 @@ struct AddressPins {
 /// One 24LC1025 with pull-ups on SCL and SDA, A2 high, A1, A0 and WP low,
 /// and a controller that leaves the bus idle.
 fn bench(sim: &mut Sim, rails: Rails) -> (ComponentId, Controller, Eeprom, AddressPins) {
-    let mut net = |name: &str| sim.add_net(name);
+    let mut net = |name: &str| sim.net_add(name);
     let pins = Pins {
         a0: net("A0"),
         a1: net("A1"),
@@ -36,12 +36,12 @@ fn bench(sim: &mut Sim, rails: Rails) -> (ComponentId, Controller, Eeprom, Addre
     };
     let memory = (0..Size::Kbit1024.bytes()).map(image_byte).collect();
     let eeprom = chip(sim, pins, Size::Kbit1024, Timing::VCC_2V5, memory, rails);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let controller =
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     let mut drive = |net, drive| {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };
@@ -97,7 +97,7 @@ async fn read(
 /// Run the simulation until the bench is done and return its result.
 fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
     assert_eq!(sim.run_until(Time::from_ms(50)), Ok(Stop::Deadline));
-    sim.take_result(task).expect("the bench is done")
+    sim.result_take(task).expect("the bench is done")
 }
 
 /// Block select bit B0 of the control byte is address bit 16.
@@ -107,7 +107,7 @@ fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
 #[test]
 fn block_select_bit_b0_is_address_bit_16() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (bench, controller, ..) = bench(&mut sim, rails);
     let task = sim.build(bench).spawn(move |_| async move {
         let low = read(controller, 0, 0, 0x1234, 1).await;
@@ -128,7 +128,7 @@ fn block_select_bit_b0_is_address_bit_16() {
 #[test]
 fn the_chip_answers_only_to_the_levels_of_a1_and_a0() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (bench, controller, _, pins) = bench(&mut sim, rails);
     sim.drive(pins.a0, Drive::High);
     let task = sim.build(bench).spawn(move |_| async move {
@@ -149,7 +149,7 @@ fn the_chip_answers_only_to_the_levels_of_a1_and_a0() {
 #[test]
 fn a2_not_tied_high_is_undefined() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (bench, controller, _, pins) = bench(&mut sim, rails);
     sim.drive(pins.a2, Drive::Low);
     sim.build(bench).spawn(move |_| async move {
@@ -170,7 +170,7 @@ fn a2_not_tied_high_is_undefined() {
 #[test]
 fn a_sequential_read_rolls_over_within_its_half() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (bench, controller, ..) = bench(&mut sim, rails);
     let task = sim.build(bench).spawn(move |_| async move {
         let low = read(controller, 0, 0, 0xFFFF, 2).await;
@@ -190,7 +190,7 @@ fn a_sequential_read_rolls_over_within_its_half() {
 #[test]
 fn a_page_write_wraps_within_128_bytes() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (bench, controller, eeprom, _) = bench(&mut sim, rails);
     sim.build(bench).spawn(move |_| async move {
         assert!(write(controller, 1, 0x02FE, &[1, 2, 3, 4]).await);
@@ -212,7 +212,7 @@ fn a_page_write_wraps_within_128_bytes() {
 #[test]
 fn a_poll_with_the_control_byte_of_the_write_is_acknowledged_after_the_write_cycle() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (bench, controller, ..) = bench(&mut sim, rails);
     let task = sim.build(bench).spawn(move |cx| async move {
         assert!(write(controller, 1, 0x0000, &[0xAA]).await);
@@ -243,7 +243,7 @@ fn a_poll_with_the_control_byte_of_the_write_is_acknowledged_after_the_write_cyc
 #[test]
 fn a_poll_with_another_control_byte_during_the_write_cycle_is_undefined() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (bench, controller, ..) = bench(&mut sim, rails);
     sim.build(bench).spawn(move |_| async move {
         assert!(write(controller, 1, 0x0000, &[0xAA]).await);
@@ -266,7 +266,7 @@ fn a_poll_with_another_control_byte_during_the_write_cycle_is_undefined() {
 #[test]
 fn a_read_with_a_block_bit_other_than_the_counters_is_undefined() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (bench, controller, ..) = bench(&mut sim, rails);
     sim.build(bench).spawn(move |_| async move {
         assert!(write(controller, 1, 0x0040, &[]).await);

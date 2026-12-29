@@ -6,7 +6,7 @@ use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time};
 
 use super::{Pins, Timing, add};
-use crate::testing::{check_function_table, contenders, output_delay, settled};
+use crate::testing::{contenders, function_table_check, output_delay, settled};
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -40,7 +40,7 @@ fn the_outputs_follow_the_function_table() {
         "H L L  H H L  H H H H H H L H",
         "H L L  H H H  H H H H H H H L",
     ];
-    check_function_table(chip(Timing::MAX_25C_4V5), &rows);
+    function_table_check(chip(Timing::MAX_25C_4V5), &rows);
 }
 
 /// An unknown address or enable input leaves every output unknown only while no
@@ -134,14 +134,14 @@ fn another_driver_on_an_output_is_a_contention() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{CD74HCT138, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = CD74HCT138.wiring(package_nets(&CD74HCT138));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.address.map(pin_number), [1, 2, 3]);
     assert_eq!([pins.g0, pins.g1, pins.g2].map(pin_number), [4, 5, 6]);
     assert_eq!(pins.y.map(pin_number), [15, 14, 13, 12, 11, 10, 9, 7]);
-    check_pinout(
+    pinout_check(
         &CD74HCT138,
         pins.address.into_iter().chain([pins.g0, pins.g1, pins.g2]).chain(pins.y),
     );
@@ -157,7 +157,7 @@ fn each_delay_has_a_parameter() {
     use super::{CD74_4V5, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
     assert_eq!(

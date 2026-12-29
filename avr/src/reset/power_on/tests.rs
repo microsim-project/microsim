@@ -13,7 +13,7 @@ use crate::atmega328p::{self, Standalone, Stop};
 use crate::device::Device;
 use crate::mega::{Config, Mcu};
 use crate::system::{MCUSR, MCUSR_BORF, MCUSR_EXTRF, MCUSR_PORF};
-use crate::testing::{Board, load_elf_for};
+use crate::testing::{Board, elf_load_for};
 use crate::{atmega16u2, atmega32u4, atmega168p, atmega2560};
 
 /// Counts its runs in SRAM at 0x0200, and spins.
@@ -43,7 +43,7 @@ fn board(device: &'static Device) -> Board {
 
 /// The chip of `board` with [`COUNTS`], which may run on too low a supply.
 fn chip(board: Board) -> Standalone {
-    let mut mcu = load_elf_for(board, COUNTS);
+    let mut mcu = elf_load_for(board, COUNTS);
     for kind in [
         FindingKind::SupplyRange,
         FindingKind::SpeedGrade,
@@ -58,7 +58,7 @@ fn chip(board: Board) -> Standalone {
 /// Put `mcu` on `volts` and run it for `time`. Whether it is held in reset
 /// then.
 fn held_at(mcu: &mut Standalone, volts: f64, time: Time) -> bool {
-    mcu.set_volts(volts);
+    mcu.volts_set(volts);
     let end = mcu.sim.now() + time;
     assert_eq!(mcu.advance_to(end), Ok(Stop::Deadline));
     mcu.chip.held_in_reset()
@@ -197,7 +197,7 @@ fn vcc_falls_through_the_brown_out_reset_into_the_power_on_reset() {
 fn a_chip_on_an_unknown_voltage_runs() {
     let config = Config::new(atmega328p::device()).skip_start_up();
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let chip = Mcu::builder("U1", config).rails(rails).build(&mut sim).unwrap();
     sim.get_mut(chip).load(&[Segment { addr: 0, data: vec![0; 64] }]).unwrap();
     sim.allow(FindingKind::UnknownVoltage);

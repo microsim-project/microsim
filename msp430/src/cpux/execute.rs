@@ -191,14 +191,14 @@ impl Cpux {
     /// one first.
     fn store<B: Bus>(&mut self, bus: &mut B, loc: Loc, size: Size, value: u32) -> Result<(), Stop> {
         match loc {
-            Loc::Reg(reg) => self.set_reg(reg, size, value),
+            Loc::Reg(reg) => self.reg_set(reg, size, value),
             Loc::Const(_) => unreachable!("a constant as a destination"),
             Loc::Mem(addr) => self.write(bus, addr, size, value),
         }
     }
 
     /// Read a source operand, then increment its register if it is @Rn+.
-    fn read_source<B: Bus>(
+    fn source_read<B: Bus>(
         &mut self,
         bus: &mut B,
         source: &Source,
@@ -213,14 +213,14 @@ impl Cpux {
     }
 
     /// Set the status bits. V undefined leaves it so until it is set again.
-    fn set_flags(&mut self, flags: Flags) {
-        self.set_flag(flag::N, flags.n);
-        self.set_flag(flag::Z, flags.z);
-        self.set_flag(flag::C, flags.c);
+    fn flags_set(&mut self, flags: Flags) {
+        self.flag_set(flag::N, flags.n);
+        self.flag_set(flag::Z, flags.z);
+        self.flag_set(flag::C, flags.c);
         match flags.v {
-            Some(v) => self.set_flag(flag::V, v),
+            Some(v) => self.flag_set(flag::V, v),
             None => {
-                self.set_flag(flag::V, false);
+                self.flag_set(flag::V, false);
                 self.st.v_known = false;
             }
         }
@@ -240,7 +240,7 @@ impl Cpux {
         (dst, indexed, dst_high): (u8, bool, Option<u32>),
     ) -> Result<(), Stop> {
         let source = self.source(bus, src, size, src_high)?;
-        let s = self.read_source(bus, &source, size)?;
+        let s = self.source_read(bus, &source, size)?;
         // The destination's word comes after the source's, and an
         // autoincrement of the source is done by then: "If the same
         // register is used for source and destination, it contains the
@@ -313,7 +313,7 @@ impl Cpux {
             }
         }
         if let Some(flags) = flags {
-            self.set_flags(flags);
+            self.flags_set(flags);
         }
         Ok(())
     }
@@ -351,20 +351,20 @@ impl Cpux {
                 if operand.reg == SP {
                     return Err(self.unpredictable("PUSH of an operand that SP is or addresses"));
                 }
-                let value = self.read_source(bus, &source, size)?;
+                let value = self.source_read(bus, &source, size)?;
                 self.push(bus, size, value)?;
             }
             Op2::Call => {
                 // "16-bit dst is evaluated and stored", then the PC's bits 15
                 // to 0 pushed, and the PC's bits 19 to 16 cleared. SLAU445I
                 // section 4.6.2.9.
-                let target = self.read_source(bus, &source, Size::Word)?;
+                let target = self.source_read(bus, &source, Size::Word)?;
                 let pc = self.pc();
                 self.push(bus, Size::Word, pc & 0xFFFF)?;
                 self.st.r[usize::from(PC)] = target & !1;
             }
             _ => {
-                let value = self.read_source(bus, &source, size)?;
+                let value = self.source_read(bus, &source, size)?;
                 self.shift(bus, op, size, value, source.loc, false)?;
             }
         }
@@ -403,7 +403,7 @@ impl Cpux {
         }
         self.store(bus, loc, size, result)?;
         if let Some(flags) = flags {
-            self.set_flags(flags);
+            self.flags_set(flags);
         }
         Ok(())
     }
@@ -484,7 +484,7 @@ impl Cpux {
     /// its 5 cycles.
     fn reti<B: Bus>(&mut self, bus: &mut B) -> Result<(), Stop> {
         let sr = self.pop(bus, Size::Word)?;
-        self.set_reg(SR, Size::Word, sr)?;
+        self.reg_set(SR, Size::Word, sr)?;
         let pc = self.pop(bus, Size::Word)?;
         self.st.r[usize::from(PC)] = ((sr >> 12) << 16 | pc) & !1;
         self.st.returned = true;
@@ -596,10 +596,10 @@ impl Cpux {
                     self.unpredictable("an instruction that sets the status bits writing SR")
                 );
             }
-            self.set_reg(reg, Size::Address, result)?;
+            self.reg_set(reg, Size::Address, result)?;
         }
         if let Some(flags) = flags {
-            self.set_flags(flags);
+            self.flags_set(flags);
         }
         Ok(())
     }
@@ -624,15 +624,15 @@ impl Cpux {
                 RotateOp::Rla => alu::rla(value, size),
                 RotateOp::Rru => alu::rrc(value, false, size),
             };
-            self.set_flag(flag::C, set.c);
+            self.flag_set(flag::C, set.c);
             (value, flags) = (shifted, Some(set));
         }
         if dst == SR {
             return Err(self.unpredictable("an instruction that sets the status bits writing SR"));
         }
-        self.set_reg(dst, size, value)?;
+        self.reg_set(dst, size, value)?;
         if let Some(flags) = flags {
-            self.set_flags(flags);
+            self.flags_set(flags);
         }
         self.cycles = u32::from(n);
         Ok(())
@@ -672,7 +672,7 @@ impl Cpux {
         self.cycles = pushm_cycles(size, n);
         for r in reg..=last {
             let value = self.pop(bus, size)?;
-            self.set_reg(r, size, value)?;
+            self.reg_set(r, size, value)?;
         }
         // SLAZ664S CPU21: "When an active interrupt service request is
         // pending and the POPM instruction is used to set the Status Register

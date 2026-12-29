@@ -85,7 +85,7 @@ fn update(cx: &mut BusCx, change: impl FnOnce(&mut Inputs)) -> Result<(), Periph
     touched.sort_unstable();
     touched.dedup();
     for input in touched.into_iter().filter(|&input| before.on(input) != after.on(input)) {
-        cx.enable_input(input, after.on(input));
+        cx.input_enable(input, after.on(input));
     }
     let checked = after.check();
     cx.shared_mut::<Shared>().inputs = after;
@@ -150,7 +150,7 @@ impl Didr {
     pub(crate) fn start(&self, cx: &mut BusCx) {
         for &input in self.bits.iter().flatten() {
             if !cx.nets.is_input_enabled(input) {
-                cx.enable_input(input, true);
+                cx.input_enable(input, true);
             }
         }
     }

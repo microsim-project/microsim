@@ -177,12 +177,12 @@ impl Outputs {
     pub(crate) fn new(sim: &mut sim::Builder) -> Outputs {
         let nets = std::array::from_fn(|channel| {
             let name = format!("PWM{}_{}", channel / 2, ["A", "B"][channel % 2]);
-            let net = sim.add_net(&name);
-            let driver = sim.add_driver(net, INTERNAL);
+            let net = sim.net_add(&name);
+            let driver = sim.driver_add(net, INTERNAL);
             sim.drive(driver, Drive::Low);
             (net, driver)
         });
-        let inputs = std::array::from_fn(|slice| sim.add_net(format!("PWM{slice}_B_IN")));
+        let inputs = std::array::from_fn(|slice| sim.net_add(format!("PWM{slice}_B_IN")));
         let wraps = std::array::from_fn(|slice| Pulse::new(sim, &format!("DREQ_PWM_WRAP{slice}")));
         Outputs { nets, inputs, wraps }
     }
@@ -339,7 +339,7 @@ impl Slice {
     }
 
     /// Put the counter `position` counts into its period.
-    fn set_position(&mut self, position: u64) {
+    fn position_set(&mut self, position: u64) {
         let top = u64::from(self.latched_top);
         self.down = self.phase_correct() && position > top;
         let ctr = if self.down { 2 * top + 1 - position } else { position };
@@ -426,11 +426,11 @@ impl Slice {
     fn step(&mut self, counts: u64) -> bool {
         let to_wrap = self.until_wrap();
         if counts < to_wrap {
-            self.set_position(self.position() + counts);
+            self.position_set(self.position() + counts);
             return false;
         }
         self.latch();
-        self.set_position((counts - to_wrap) % self.period());
+        self.position_set((counts - to_wrap) % self.period());
         true
     }
 
@@ -760,7 +760,7 @@ impl Pwm {
     }
 
     /// A write of `value` to CSR of slice `index`.
-    fn write_csr(&mut self, index: usize, value: u32, cx: &BusCx) -> Result<(), Refused> {
+    fn csr_write(&mut self, index: usize, value: u32, cx: &BusCx) -> Result<(), Refused> {
         let slice = &mut self.slices[index];
         let runs = slice.enabled() && value & CSR_EN != 0;
         let adjust = value & (PH_ADV | PH_RET);
@@ -785,7 +785,7 @@ impl Pwm {
     }
 
     /// A write of `value` to register `register` of slice `index`.
-    fn write_slice(
+    fn slice_write(
         &mut self,
         index: usize,
         register: u32,
@@ -793,7 +793,7 @@ impl Pwm {
         cx: &BusCx,
     ) -> Result<(), Refused> {
         if register == CSR {
-            return self.write_csr(index, value, cx);
+            return self.csr_write(index, value, cx);
         }
         let input = self.input(index, cx).unwrap_or(false);
         let slice = &mut self.slices[index];
@@ -892,7 +892,7 @@ impl Block for Pwm {
         self.catch_up(cx)?;
         if offset < EN {
             let index = (offset / SLICE_REGISTERS) as usize;
-            self.write_slice(index, offset % SLICE_REGISTERS, value, cx)?;
+            self.slice_write(index, offset % SLICE_REGISTERS, value, cx)?;
         } else {
             match offset {
                 // "For each channel, there is only one physical EN register

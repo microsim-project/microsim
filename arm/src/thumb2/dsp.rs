@@ -59,7 +59,7 @@ fn lanes(op: u32) -> Option<(u32, &'static [(bool, u32)])> {
 
 /// Whether the core has the DSP extension. If not, its instructions are
 /// UNDEFINED.
-fn check_dsp<C: Thumb2>(core: &C) -> Result<(), C::Trap> {
+fn dsp_check<C: Thumb2>(core: &C) -> Result<(), C::Trap> {
     if core.has_dsp() { Ok(()) } else { Err(core.undefined()) }
 }
 
@@ -75,7 +75,7 @@ pub(crate) fn parallel<C: Thumb2>(
     n: usize,
     m: usize,
 ) -> Result<(), C::Trap> {
-    check_dsp(core)?;
+    dsp_check(core)?;
     let unsigned = b & 4 != 0;
     let kind = match b & 3 {
         0 => Kind::Plain,
@@ -114,7 +114,7 @@ pub(crate) fn parallel<C: Thumb2>(
             ge |= ((1 << ge_bits) - 1) << (ge_bits * i);
         }
     }
-    core.set_reg(d, result);
+    core.reg_set(d, result);
     if kind == Kind::Plain {
         let apsr = core.apsr_mut();
         *apsr = *apsr & !GE | ge << 16;
@@ -132,7 +132,7 @@ pub(crate) fn saturating<C: Thumb2>(
     n: usize,
     m: usize,
 ) -> Result<(), C::Trap> {
-    check_dsp(core)?;
+    dsp_check(core)?;
     if sp_or_pc(d) || sp_or_pc(n) || sp_or_pc(m) {
         return Err(core.unpredictable("a saturating addition or subtraction with SP or PC"));
     }
@@ -150,20 +150,20 @@ pub(crate) fn saturating<C: Thumb2>(
     }
     let result = if op & 2 != 0 { x - y } else { x + y };
     let result = saturate(core, result) as u32;
-    core.set_reg(d, result);
+    core.reg_set(d, result);
     Ok(())
 }
 
 /// SEL: each byte from Rn where its GE bit is set, and from Rm where
 /// not (DDI 0403E.e A7.7.128).
 pub(crate) fn select<C: Thumb2>(core: &mut C, d: usize, n: usize, m: usize) -> Result<(), C::Trap> {
-    check_dsp(core)?;
+    dsp_check(core)?;
     if sp_or_pc(d) || sp_or_pc(n) || sp_or_pc(m) {
         return Err(core.unpredictable("SEL with SP or PC"));
     }
     let ge = core.apsr() >> 16;
     let mask = (0..4).filter(|i| ge >> i & 1 != 0).fold(0, |mask, i| mask | 0xFF << (8 * i));
-    core.set_reg(d, core.reg(n) & mask | core.reg(m) & !mask);
+    core.reg_set(d, core.reg(n) & mask | core.reg(m) & !mask);
     Ok(())
 }
 
@@ -178,13 +178,13 @@ pub(crate) fn extend_and_add<C: Thumb2>(
     m: usize,
     rotation: u32,
 ) -> Result<(), C::Trap> {
-    check_dsp(core)?;
+    dsp_check(core)?;
     if sp_or_pc(d) || n == SP || sp_or_pc(m) {
         return Err(core.unpredictable("an extend with SP or PC"));
     }
     let value = core.reg(m).rotate_right(8 * rotation);
     let base = if n == PC { 0 } else { core.reg(n) };
-    core.set_reg(
+    core.reg_set(
         d,
         match a {
             0b0000 => base.wrapping_add(sign_extend(value & 0xFFFF, 16)),
@@ -208,7 +208,7 @@ pub(crate) fn extend_and_add<C: Thumb2>(
 /// and the top of Rm shifted left, or the top of Rn and the bottom of
 /// Rm shifted right arithmetically.
 pub(crate) fn pack<C: Thumb2>(core: &mut C, op1: u32, op2: u32) -> Result<(), C::Trap> {
-    check_dsp(core)?;
+    dsp_check(core)?;
     let (n, d, m) = ((op1 & 0xF) as usize, (op2 >> 8 & 0xF) as usize, (op2 & 0xF) as usize);
     // S and T.
     if op1 & (1 << 4) != 0 || op2 & (1 << 4) != 0 {
@@ -221,7 +221,7 @@ pub(crate) fn pack<C: Thumb2>(core: &mut C, op1: u32, op2: u32) -> Result<(), C:
     let imm5 = (op2 >> 12 & 7) << 2 | op2 >> 6 & 3;
     // LSL, or for PKHTB ASR, with ASR #0 meaning ASR #32.
     let (shifted, _) = shift_by_immediate_c(core.reg(m), u32::from(top) << 1, imm5, false);
-    core.set_reg(
+    core.reg_set(
         d,
         if top {
             core.reg(n) & 0xFFFF_0000 | shifted & 0xFFFF
@@ -242,7 +242,7 @@ pub(crate) fn saturate16<C: Thumb2>(
     n: usize,
     op2: u32,
 ) -> Result<(), C::Trap> {
-    check_dsp(core)?;
+    dsp_check(core)?;
     // Bits [5:4] are (0); the caller checks bit 5.
     if op2 & (1 << 4) != 0 {
         return Err(core.unpredictable("SSAT16 or USAT16 with a (0) bit set"));
@@ -259,7 +259,7 @@ pub(crate) fn saturate16<C: Thumb2>(
         }
         result |= (saturated as u32 & 0xFFFF) << (16 * i);
     }
-    core.set_reg(d, result);
+    core.reg_set(d, result);
     Ok(())
 }
 
@@ -273,13 +273,13 @@ pub(crate) fn sum_of_differences<C: Thumb2>(
     m: usize,
     a: usize,
 ) -> Result<(), C::Trap> {
-    check_dsp(core)?;
+    dsp_check(core)?;
     if sp_or_pc(d) || sp_or_pc(n) || sp_or_pc(m) || a == SP {
         return Err(core.unpredictable("USAD8 or USADA8 with SP or PC"));
     }
     let byte = |value: u32, i: u32| value >> (8 * i) & 0xFF;
     let sum: u32 = (0..4).map(|i| byte(core.reg(n), i).abs_diff(byte(core.reg(m), i))).sum();
-    core.set_reg(d, if a == PC { sum } else { core.reg(a).wrapping_add(sum) });
+    core.reg_set(d, if a == PC { sum } else { core.reg(a).wrapping_add(sum) });
     Ok(())
 }
 
@@ -299,7 +299,7 @@ pub(crate) fn multiply<C: Thumb2>(
     m: usize,
     a: usize,
 ) -> Result<(), C::Trap> {
-    check_dsp(core)?;
+    dsp_check(core)?;
     // Bit 5 of the second halfword is 0 for all but SMLA<x><y>.
     if op != 0b001 && op2 & 2 != 0 {
         return Err(core.undefined());
@@ -341,7 +341,7 @@ pub(crate) fn multiply<C: Thumb2>(
             ((result >> 32) as u32, false)
         }
     };
-    core.set_reg(d, result);
+    core.reg_set(d, result);
     if overflow {
         *core.apsr_mut() |= Q;
     }
@@ -360,7 +360,7 @@ pub(crate) fn long_multiply<C: Thumb2>(
     n: usize,
     m: usize,
 ) -> Result<(), C::Trap> {
-    check_dsp(core)?;
+    dsp_check(core)?;
     if sp_or_pc(lo) || sp_or_pc(hi) || sp_or_pc(n) || sp_or_pc(m) || lo == hi {
         return Err(core.unpredictable("a long DSP multiply with SP, PC, or RdLo as RdHi"));
     }
@@ -381,7 +381,7 @@ pub(crate) fn long_multiply<C: Thumb2>(
         // UMAAL, which cannot overflow 64 bits.
         _ => u64::from(x) * u64::from(y) + u64::from(core.reg(hi)) + u64::from(core.reg(lo)),
     };
-    core.set_reg(lo, result as u32);
-    core.set_reg(hi, (result >> 32) as u32);
+    core.reg_set(lo, result as u32);
+    core.reg_set(hi, (result >> 32) as u32);
     Ok(())
 }

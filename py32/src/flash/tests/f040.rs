@@ -221,10 +221,10 @@ fn the_user_options_are_in_their_places() {
     let mut rig = with(config().option("NRST_MODE", 1).option("RDP", 0xBB));
     assert_eq!(rig.get(reg::OPTR), 0xF8BB);
     rig.unlock();
-    rig.unlock_options();
+    rig.options_unlock();
     assert!(rig.refused(reg::OPTR, 0xF8BB ^ 1 << 8).contains("a reserved bit"));
     let mut rig = unlocked();
-    rig.program_options(reg::OPTR, 0xC8AA);
+    rig.options_program(reg::OPTR, 0xC8AA);
     rig.set(reg::CR, OBL_LAUNCH);
     let fault = rig.wait_us(10).unwrap_err();
     assert!(fault.contains("a WWDG_SW that firmware changed"), "{fault}");

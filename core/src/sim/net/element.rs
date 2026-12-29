@@ -84,7 +84,7 @@ impl Element {
     }
 }
 
-/// An element that [`Nets::add_element`] added.
+/// An element that [`Nets::element_add`] added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ElementId(pub(super) u32);
 
@@ -114,7 +114,7 @@ impl Nets {
     ///
     /// Any element can be placed. What it does is modelled where:
     ///
-    /// - it is between its component's [rails](Nets::set_rails), or has every
+    /// - it is between its component's [rails](Nets::rails_set), or has every
     ///   terminal on one net: it does nothing to a voltage that a supply holds;
     /// - it is a resistor from one of its component's rails to another net: it
     ///   pulls that net to the rail, as a driver that pulls does;
@@ -132,7 +132,7 @@ impl Nets {
     /// # Panics
     ///
     /// If its resistance, capacitance or frequency is zero.
-    pub fn add_element(
+    pub fn element_add(
         &mut self,
         component: ComponentId,
         element: Element,
@@ -170,7 +170,7 @@ impl Nets {
         self.elements.push(Placed { element, component, part });
 
         if let Some((net, drive, electrical)) = pull {
-            let driver = self.add_driver(net, component, electrical);
+            let driver = self.driver_add(net, component, electrical);
             self.drive(driver, drive, time);
         }
         match part {
@@ -286,9 +286,9 @@ mod tests {
     fn bench() -> (Nets, Rails, NetId) {
         let mut nets = Nets::new();
         let rails = Rails { vcc: nets.add("VCC"), gnd: nets.add("GND") };
-        nets.add_source(rails.vcc, rails.gnd, 5.0);
+        nets.source_add(rails.vcc, rails.gnd, 5.0);
         for component in [BENCH, R1, C1] {
-            nets.set_rails(component, rails);
+            nets.rails_set(component, rails);
         }
         let net = nets.add("NET");
         (nets, rails, net)
@@ -305,8 +305,8 @@ mod tests {
     #[test]
     fn an_element_is_found_on_each_of_its_nets_once() {
         let (mut nets, rails, net) = bench();
-        let c1 = nets.add_element(C1, capacitor([net, rails.gnd]), Time::ZERO);
-        let r1 = nets.add_element(R1, resistor([net, net]), Time::ZERO);
+        let c1 = nets.element_add(C1, capacitor([net, rails.gnd]), Time::ZERO);
+        let r1 = nets.element_add(R1, resistor([net, net]), Time::ZERO);
         assert_eq!(nets.elements_on(net).collect::<Vec<_>>(), [c1, r1]);
         assert_eq!(nets.elements_on(rails.gnd).collect::<Vec<_>>(), [c1]);
         assert_eq!(nets.elements_on(rails.vcc).count(), 0);
@@ -319,14 +319,14 @@ mod tests {
         let (mut nets, rails, net) = bench();
         let thresholds =
             Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.7) };
-        let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        let driver = nets.driver_add(net, BENCH, Electrical::PLACEHOLDER);
         nets.drive(driver, Drive::High, Time::ZERO);
-        let input = nets.add_input(net, rails, thresholds.always().to_vec(), Time::ZERO);
-        let crossing = nets.add_crossing(net, rails.gnd, 2.5, Time::ZERO);
+        let input = nets.input_add(net, rails, thresholds.always().to_vec(), Time::ZERO);
+        let crossing = nets.crossing_add(net, rails.gnd, 2.5, Time::ZERO);
         assert_eq!((nets.reading(input), nets.reading(crossing)), (Level::High, Level::High));
 
         let later = Time::from_ns(5);
-        nets.add_element(C1, capacitor([net, rails.gnd]), later);
+        nets.element_add(C1, capacitor([net, rails.gnd]), later);
         assert_eq!(nets.level(net), Level::Unknown);
         assert_eq!(nets.level_at(net, Time::from_ns(4)), Level::High);
         assert_eq!((nets.reading(input), nets.reading(crossing)), (Level::Unknown, Level::Unknown));
@@ -339,22 +339,22 @@ mod tests {
     #[test]
     fn a_short_on_a_net_with_an_unsolved_element_is_still_a_short() {
         let (mut nets, rails, net) = bench();
-        nets.add_element(C1, capacitor([net, rails.gnd]), Time::ZERO);
+        nets.element_add(C1, capacitor([net, rails.gnd]), Time::ZERO);
         for drive in [Drive::Low, Drive::High] {
-            let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+            let driver = nets.driver_add(net, BENCH, Electrical::PLACEHOLDER);
             nets.drive(driver, drive, Time::ZERO);
         }
         nets.settle();
-        assert_eq!(nets.take_short(), Some((net, Time::ZERO)));
+        assert_eq!(nets.short_take(), Some((net, Time::ZERO)));
     }
 
     #[test]
     fn a_capacitor_between_supplies_changes_nothing() {
         let (mut nets, rails, _) = bench();
         let other = nets.add("3V3");
-        nets.add_source(other, rails.gnd, 3.3);
-        nets.add_element(C1, capacitor([rails.vcc, rails.gnd]), Time::ZERO);
-        nets.add_element(C1, capacitor([other, rails.gnd]), Time::ZERO);
+        nets.source_add(other, rails.gnd, 3.3);
+        nets.element_add(C1, capacitor([rails.vcc, rails.gnd]), Time::ZERO);
+        nets.element_add(C1, capacitor([other, rails.gnd]), Time::ZERO);
         assert_eq!(nets.voltage(rails.vcc, rails.gnd), Some(5.0));
         assert_eq!(nets.voltage(other, rails.gnd), Some(3.3));
         assert_eq!((nets.unsolved(rails.vcc), nets.unsolved(other)), (vec![], vec![]));
@@ -364,9 +364,9 @@ mod tests {
     #[test]
     fn a_net_that_becomes_a_supply_no_longer_depends_on_its_elements() {
         let (mut nets, rails, net) = bench();
-        nets.add_element(C1, capacitor([net, rails.gnd]), Time::ZERO);
+        nets.element_add(C1, capacitor([net, rails.gnd]), Time::ZERO);
         assert_eq!(nets.unsolved(net), [C1]);
-        nets.add_source(net, rails.gnd, 3.3);
+        nets.source_add(net, rails.gnd, 3.3);
         assert_eq!(nets.unsolved(net), []);
         assert_eq!(nets.level(net), Level::Floating, "as any net with only a source");
         assert_eq!(nets.voltage(net, rails.gnd), Some(3.3));
@@ -376,10 +376,10 @@ mod tests {
     #[test]
     fn a_resistor_to_a_rail_is_solved_unless_the_net_has_an_unsolved_element() {
         let (mut nets, rails, net) = bench();
-        nets.add_element(R1, resistor([rails.vcc, net]), Time::ZERO);
+        nets.element_add(R1, resistor([rails.vcc, net]), Time::ZERO);
         assert_eq!(nets.voltage(net, rails.gnd), Some(5.0));
         assert_eq!(nets.unsolved(net), []);
-        nets.add_element(C1, capacitor([net, rails.gnd]), Time::ZERO);
+        nets.element_add(C1, capacitor([net, rails.gnd]), Time::ZERO);
         assert_eq!(nets.voltage(net, rails.gnd), None);
         assert_eq!(nets.unsolved(net), [C1], "R1 is solved");
     }
@@ -387,9 +387,9 @@ mod tests {
     #[test]
     fn an_element_with_every_terminal_on_one_net_changes_nothing() {
         let (mut nets, rails, net) = bench();
-        let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        let driver = nets.driver_add(net, BENCH, Electrical::PLACEHOLDER);
         nets.drive(driver, Drive::High, Time::ZERO);
-        nets.add_element(C1, capacitor([net, net]), Time::from_ns(5));
+        nets.element_add(C1, capacitor([net, net]), Time::from_ns(5));
         assert_eq!((nets.level(net), nets.voltage(net, rails.gnd)), (Level::High, Some(5.0)));
         assert_eq!(nets.unsolved(net), []);
     }
@@ -401,13 +401,13 @@ mod tests {
     fn a_resistor_from_a_rail_pulls_its_other_net_as_a_driver_of_its_component() {
         let (mut nets, rails, up) = bench();
         let down = nets.add("DOWN");
-        nets.add_element(R1, resistor([rails.vcc, up]), Time::ZERO);
-        nets.add_element(R1, resistor([down, rails.gnd]), Time::ZERO);
+        nets.element_add(R1, resistor([rails.vcc, up]), Time::ZERO);
+        nets.element_add(R1, resistor([down, rails.gnd]), Time::ZERO);
         assert_eq!((nets.driving(up), nets.driving(down)), (vec![R1], vec![R1]));
         assert_eq!((nets.level(up), nets.level(down)), (Level::High, Level::Low));
         // On no rails, so that it is no pull.
         let link = ComponentId(3);
-        nets.add_element(link, resistor([up, down]), Time::ZERO);
+        nets.element_add(link, resistor([up, down]), Time::ZERO);
         let [up, down] = [up, down].map(|net| nets.voltage(net, rails.gnd).expect("a voltage"));
         assert!((up - 5.0 * 2.0 / 3.0).abs() < 1e-9, "{up} V");
         assert!((down - 5.0 / 3.0).abs() < 1e-9, "{down} V");
@@ -419,6 +419,6 @@ mod tests {
         let (mut nets, rails, net) = bench();
         let element =
             Element::Capacitor { ends: [net, rails.gnd], capacitance: Capacitance::from_pf(0) };
-        nets.add_element(C1, element, Time::ZERO);
+        nets.element_add(C1, element, Time::ZERO);
     }
 }

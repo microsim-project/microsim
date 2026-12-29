@@ -67,8 +67,8 @@ impl Bench {
             alternate(&mut mcu, pin, af);
         }
         let [sck, miso, mosi] = pins.map(|(pin, _)| mcu.pad(pin).unwrap());
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
         Bench { mcu, base, bench, sck, miso, mosi }
     }
 
@@ -93,7 +93,7 @@ impl Bench {
 
     /// Drive `net` from outside the chip.
     fn hold(&mut self, net: NetId, drive: Drive) -> DriverId {
-        let driver = self.mcu.sim.build(self.bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = self.mcu.sim.build(self.bench).driver_add(net, Electrical::PLACEHOLDER);
         self.mcu.sim.drive(driver, drive);
         driver
     }
@@ -457,7 +457,7 @@ impl Target {
 
     fn drive(&mut self, driver: DriverId, high: bool, cycle: u64) {
         let time = self.b.mcu.time_of_cycle(cycle);
-        self.b.mcu.schedule_drive(driver, if high { Drive::High } else { Drive::Low }, time);
+        self.b.mcu.driver_schedule(driver, if high { Drive::High } else { Drive::Low }, time);
     }
 
     /// Have NSS fall, and let 10 cycles pass.
@@ -770,13 +770,13 @@ fn an_access_without_the_clock_is_a_fault() {
 fn spi1_reads_the_flash_jedec_id() {
     let mut b = Bench::spi1();
     let rails = b.mcu.rails;
-    let [cs, wp, hold] = ["CS", "WP", "HOLD"].map(|name| b.mcu.sim.add_net(name));
+    let [cs, wp, hold] = ["CS", "WP", "HOLD"].map(|name| b.mcu.sim.net_add(name));
     let [cs_driver, ..] = [cs, wp, hold].map(|net| b.hold(net, Drive::High));
     let miso = b.miso;
     b.hold(miso, Drive::PullUp);
     let pins = w25q16jv::Pins { cs, clk: b.sck, di: b.mosi, r#do: b.miso, wp, hold };
-    let u2 = b.mcu.sim.add_component("U2", Some("W25Q16JV"));
-    b.mcu.sim.set_rails(u2, rails);
+    let u2 = b.mcu.sim.component_add("U2", Some("W25Q16JV"));
+    b.mcu.sim.rails_set(u2, rails);
     let timing = w25q16jv::Timing::MAX_3V0;
     w25q16jv::add(&mut b.mcu.sim.build(u2), pins, Part::Iq, timing, &[]);
     b.set(reg::CR1, MSTR | SSM | SSI | SPE).wait(10);

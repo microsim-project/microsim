@@ -36,7 +36,7 @@ fn divr(n: u32, r: u32) -> u32 {
     (r - 1) << 24 | 1 << 16 | 1 << 9 | (n - 1)
 }
 
-fn write_vosr(mcu: &mut Standalone, value: u32) -> Result<(), Fault> {
+fn vosr_write(mcu: &mut Standalone, value: u32) -> Result<(), Fault> {
     mcu.write(PWR_VOSR, Size::Word, value)
 }
 
@@ -53,7 +53,7 @@ fn prepare(mcu: Standalone, booster: bool) -> Standalone {
     write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | REN).unwrap();
     write(&mut mcu, reg::PLL1DIVR, divr(80, 2)).unwrap();
     let booster = if booster { BOOSTEN } else { 0 };
-    write_vosr(&mut mcu, vos(1) | booster).unwrap();
+    vosr_write(&mut mcu, vos(1) | booster).unwrap();
     pass(&mut mcu, Time::from_us(100));
     mcu.write(FLASH_ACR, Size::Word, 4).unwrap();
     mcu
@@ -91,7 +91,7 @@ fn pll1_runs_from_the_hsi16_too() {
     pass(&mut mcu, Time::from_us(10));
     write(&mut mcu, reg::PLL1CFGR, FROM_HSI16 | 1 << 8 | 1 << 12 | REN).unwrap();
     write(&mut mcu, reg::PLL1DIVR, divr(27, 2)).unwrap();
-    write_vosr(&mut mcu, vos(2) | BOOSTEN).unwrap();
+    vosr_write(&mut mcu, vos(2) | BOOSTEN).unwrap();
     pass(&mut mcu, Time::from_us(100));
     mcu.write(FLASH_ACR, Size::Word, 3).unwrap();
     write(&mut mcu, reg::CR, CR | HSION | PLL1ON).unwrap();
@@ -107,7 +107,7 @@ fn pll1_needs_no_booster_up_to_55_mhz() {
     let mut mcu = powered(chip());
     write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | REN).unwrap();
     write(&mut mcu, reg::PLL1DIVR, divr(55, 4)).unwrap();
-    write_vosr(&mut mcu, vos(3)).unwrap();
+    vosr_write(&mut mcu, vos(3)).unwrap();
     pass(&mut mcu, Time::from_us(100));
     mcu.write(FLASH_ACR, Size::Word, 2).unwrap();
     write(&mut mcu, reg::CR, CR | PLL1ON).unwrap();
@@ -144,7 +144,7 @@ fn a_step_left_out_on_the_way_to_160_mhz_is_refused() {
     let range_4 = "PLL1 in voltage range 4 (RM0456 rev 7 table 115)";
     assert_eq!(write(&mut mcu, reg::CR, CR | PLL1ON), refusal(range_4));
     // The wait until the voltage is there.
-    write_vosr(&mut mcu, vos(1) | BOOSTEN).unwrap();
+    vosr_write(&mut mcu, vos(1) | BOOSTEN).unwrap();
     assert_eq!(write(&mut mcu, reg::CR, CR | PLL1ON), refusal(range_4));
 
     // The booster.
@@ -154,7 +154,7 @@ fn a_step_left_out_on_the_way_to_160_mhz_is_refused() {
     let booster = "SYSCLK above 55 MHz without the booster ready (RM0456 rev 7 section 10.10.4)";
     assert_eq!(write(&mut mcu, reg::CFGR1, PLL1), refusal(booster));
     // The wait until it is ready.
-    write_vosr(&mut mcu, vos(1) | BOOSTEN).unwrap();
+    vosr_write(&mut mcu, vos(1) | BOOSTEN).unwrap();
     assert_eq!(write(&mut mcu, reg::CFGR1, PLL1), refusal(booster));
     // The AHB prescaler does not slow SYSCLK.
     write(&mut mcu, reg::CFGR2, 0b1011).unwrap();
@@ -222,13 +222,13 @@ fn pll1_and_its_source_stay_as_they_are_while_it_runs() {
 fn the_booster_and_the_range_stay_while_sysclk_needs_them() {
     let mut mcu = at_160_mhz();
     let booster = "clearing PWR_VOSR's BOOSTEN while SYSCLK is above 55 MHz";
-    assert_eq!(write_vosr(&mut mcu, vos(1)), refusal_of("PWR", booster));
+    assert_eq!(vosr_write(&mut mcu, vos(1)), refusal_of("PWR", booster));
     let output = "an output of PLL1 too fast for the voltage range (DS14216 rev 5 table 87)";
-    assert_eq!(write_vosr(&mut mcu, vos(2) | BOOSTEN), refusal_of("PWR", output));
+    assert_eq!(vosr_write(&mut mcu, vos(2) | BOOSTEN), refusal_of("PWR", output));
     write(&mut mcu, reg::CFGR1, MSIS).unwrap();
     write(&mut mcu, reg::CR, CR).unwrap();
     assert_eq!(read(&mut mcu, reg::CR), CR, "PLL1RDY is clear");
-    write_vosr(&mut mcu, vos(4)).unwrap();
+    vosr_write(&mut mcu, vos(4)).unwrap();
     mcu.write(FLASH_ACR, Size::Word, 0).unwrap();
     assert_khz(&mut mcu, 4_000);
 }
@@ -241,18 +241,18 @@ fn the_booster_needs_its_clock() {
     let boost = vos(1) | BOOSTEN;
     let mut mcu = powered(chip());
     let source = "the booster without a source of PLL1 (RCC_PLL1CFGR PLL1SRC)";
-    assert_eq!(write_vosr(&mut mcu, boost), refusal_of("PWR", source));
+    assert_eq!(vosr_write(&mut mcu, boost), refusal_of("PWR", source));
     write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | 1 << 12).unwrap();
     let clock = "a booster clock outside 4 to 16 MHz (RCC_PLL1CFGR PLL1MBOOST, RM0456 rev 7 \
                  section 10.5.4)";
-    assert_eq!(write_vosr(&mut mcu, boost), refusal_of("PWR", clock));
+    assert_eq!(vosr_write(&mut mcu, boost), refusal_of("PWR", clock));
     write(&mut mcu, reg::PLL1CFGR, FROM_HSI16).unwrap();
-    assert_eq!(write_vosr(&mut mcu, boost), refusal_of("PWR", source), "the HSI16 is off");
+    assert_eq!(vosr_write(&mut mcu, boost), refusal_of("PWR", source), "the HSI16 is off");
     write(&mut mcu, reg::CR, CR | HSION).unwrap();
     let ready = "the booster on a source of PLL1 that is not ready";
-    assert_eq!(write_vosr(&mut mcu, boost), refusal_of("PWR", ready));
+    assert_eq!(vosr_write(&mut mcu, boost), refusal_of("PWR", ready));
     pass(&mut mcu, Time::from_us(10));
-    write_vosr(&mut mcu, boost).unwrap();
+    vosr_write(&mut mcu, boost).unwrap();
     let change = "a change of the booster's clock while the booster is on";
     assert_eq!(write(&mut mcu, reg::PLL1CFGR, FROM_HSI16 | 1 << 12), refusal(change));
     let stop = "switching off the source of PLL1 or the booster while it runs";
@@ -266,7 +266,7 @@ fn the_booster_needs_its_clock() {
 fn boostrdy_follows_vosrdy() {
     let mut mcu = powered(chip());
     write(&mut mcu, reg::PLL1CFGR, FROM_MSIS).unwrap();
-    write_vosr(&mut mcu, vos(1) | BOOSTEN).unwrap();
+    vosr_write(&mut mcu, vos(1) | BOOSTEN).unwrap();
     let mut read = |us| {
         pass(&mut mcu, Time::from_us(us));
         mcu.read(PWR_VOSR, Size::Word).unwrap() & (VOSRDY | BOOSTRDY)
@@ -288,5 +288,5 @@ fn a_reset_goes_back_to_the_msis_without_pll1_and_the_booster() {
     let mut mcu = powered(mcu);
     assert_eq!(mcu.read(PWR_VOSR, Size::Word), Ok(VOSRDY));
     let source = "the booster without a source of PLL1 (RCC_PLL1CFGR PLL1SRC)";
-    assert_eq!(write_vosr(&mut mcu, vos(1) | BOOSTEN), refusal_of("PWR", source));
+    assert_eq!(vosr_write(&mut mcu, vos(1) | BOOSTEN), refusal_of("PWR", source));
 }

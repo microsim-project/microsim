@@ -11,7 +11,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32c031::device;
@@ -50,7 +50,7 @@ fn bench() -> Bench {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let w =
         |mcu: &mut Standalone, addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
     w(&mut mcu, 0x4002_1034, 1); // IOPENR: GPIOA
@@ -505,14 +505,14 @@ fn the_channel_captures_its_pin() {
         [(0, [(150, 50)].as_slice()), (CC1P, &[(170, 70)]), (CC1P | CC1NP, &[(150, 50), (170, 70)])]
     {
         let mut b = bench();
-        let outside = b.mcu.sim.add_component("outside", None);
-        b.mcu.sim.set_rails(outside, b.mcu.rails);
+        let outside = b.mcu.sim.component_add("outside", None);
+        b.mcu.sim.rails_set(outside, b.mcu.rails);
         let ch1 = b.ch1;
-        let driver = b.mcu.nets_mut().add_driver(ch1, outside, Electrical::PLACEHOLDER);
+        let driver = b.mcu.nets_mut().driver_add(ch1, outside, Electrical::PLACEHOLDER);
         b.mcu.drive(driver, Drive::Low);
         for (cycle, drive) in [(150, Drive::High), (170, Drive::Low)] {
             let time = b.mcu.time_of_cycle(cycle);
-            b.mcu.schedule_drive(driver, drive, time);
+            b.mcu.driver_schedule(driver, drive, time);
         }
         b.at(50).set(reg::CCMR1, 0b01).set(reg::CCER, CC1E | polarity);
         b.set(reg::DIER, CC1IE).at(100).set(reg::CR1, CEN);
@@ -619,7 +619,7 @@ const PWM_AND_UPDATE_INTERRUPT: &[u8] = thumb_asm!(
 #[test]
 fn firmware_drives_pwm_and_takes_the_update_interrupt() {
     let mut mcu = Standalone::new(device()).unwrap();
-    mcu.load(&parse_elf(PWM_AND_UPDATE_INTERRUPT, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(PWM_AND_UPDATE_INTERRUPT, EM_ARM).unwrap()).unwrap();
     let (pa5, pa7) = (mcu.pad("PA5").unwrap(), mcu.pad("PA7").unwrap());
     assert!(mcu.run_until(Time::from_ms(5)).is_ok());
     let clock = mcu.chip.clock();

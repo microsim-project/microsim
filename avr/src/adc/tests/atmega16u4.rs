@@ -265,7 +265,7 @@ fn the_first_conversion_samples_13_5_cycles_after_it_starts() {
         while mcu.cycles() < at {
             mcu.step().unwrap();
         }
-        mcu.sim.set_source(adc0, 2.5);
+        mcu.sim.source_set(adc0, 2.5);
         until_adif(&mut mcu);
         assert_eq!(adc(&mcu, |regs| regs.result), Some(expected), "after: {after}");
     }
@@ -339,7 +339,7 @@ fn a_conversion_in_adc_noise_reduction_mode_wakes_the_chip() {
         }
         a.lds(24, ADCL).lds(25, ADCH).ldi(20, 1).reti();
     });
-    mcu.set_volts(VCC);
+    mcu.volts_set(VCC);
     hold(&mut mcu, "PF0", 2.5);
     mcu.advance_to(Time::from_us(300)).unwrap();
     assert_eq!((mcu.cpu.r[20], read(&mcu)), (1, 512));
@@ -445,7 +445,7 @@ fn aco_follows_a_crossing_of_the_bandgap_on_ain0() {
     let mut mcu = chip(with_bod(), COMPARE, 0, 0, 0);
     let ain0 = hold(&mut mcu, "PE6", 1.0);
     step_to(&mut mcu, COMPARE, "compared");
-    mcu.sim.set_source(ain0, 1.2);
+    mcu.sim.source_set(ain0, 1.2);
     let aco = changes(&mut mcu, ACO, 100).unwrap();
     assert!((9..=10).contains(&aco), "{aco} cycles");
     assert_eq!(changes(&mut mcu, ACI, 100), Some(1));

@@ -472,7 +472,7 @@ impl TaskCx {
 
     /// Wait for what a comparator reads to change, counting from this call,
     /// and return what it reads then: for `net` to cross the voltage that
-    /// [`Nets::add_crossing`] registered it with, either way.
+    /// [`Nets::crossing_add`] registered it with, either way.
     pub async fn crossed(&self, crossing: InputId) -> Level {
         let (net, before) = self.nets(|nets| (nets.input_net(crossing), nets.reading(crossing)));
         loop {
@@ -676,7 +676,7 @@ impl States<'_> {
 
 /// A spawned task, as seen from outside the simulation. Ask the simulation
 /// about it: [`Sim::is_finished`](super::Sim::is_finished) and
-/// [`Sim::take_result`](super::Sim::take_result).
+/// [`Sim::result_take`](super::Sim::result_take).
 #[derive(Debug)]
 pub struct Task<T> {
     pub(super) id: TaskId,

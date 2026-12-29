@@ -8,7 +8,7 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::ComponentFault;
-use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 use super::{Config, Cpu, cpu, scs};
 use crate::bare::{FLASH_BASE, Machine, RAM_BASE, RAM_SIZE, Stop};
@@ -33,7 +33,7 @@ fn stopping() -> Config {
 /// of flash and runs at [`CODE`], so it must not use its own absolute
 /// addresses.
 fn code(elf: &[u8]) -> Vec<u16> {
-    let segments = parse_elf(elf, EM_ARM).unwrap();
+    let segments = elf_parse(elf, EM_ARM).unwrap();
     let [segment] = &segments[..] else { panic!("one segment of code") };
     segment.data.chunks(2).map(|h| u16::from_le_bytes([h[0], h[1]])).collect()
 }
@@ -98,7 +98,7 @@ fn hard_fault(code: &[u16], setup: impl FnOnce(&mut M33)) -> &'static str {
 /// What the fault of `code`, an instruction that is not modelled, says it
 /// is.
 fn unsupported(code: &[u16]) -> &'static str {
-    match fault(code, permit_fpu) {
+    match fault(code, fpu_permit) {
         ComponentFault::Unsupported { pc: CODE, what } => what,
         other => panic!("{other:?} is not an unsupported instruction"),
     }
@@ -106,23 +106,23 @@ fn unsupported(code: &[u16]) -> &'static str {
 
 /// What the fault of `code`, which is UNPREDICTABLE, says about it.
 fn unpredictable(code: &[u16]) -> &'static str {
-    match fault(code, permit_fpu) {
+    match fault(code, fpu_permit) {
         ComponentFault::Unpredictable { pc: CODE, what } => what,
         other => panic!("{other:?} is not UNPREDICTABLE behaviour"),
     }
 }
 
 /// Permit the FPU's use, as firmware does with CPACR.
-fn permit_fpu(machine: &mut M33) {
-    set_cpacr(machine, 0x00F0_0000);
+fn fpu_permit(machine: &mut M33) {
+    cpacr_set(machine, 0x00F0_0000);
 }
 
-fn set_cpacr(machine: &mut M33, value: u32) {
+fn cpacr_set(machine: &mut M33, value: u32) {
     machine.cpu.scs.write(scs::reg::CPACR, Size::Word, value, 0, 0).unwrap();
 }
 
 /// Set the first word of the RAM.
-fn set_ram(machine: &mut M33, value: u32) {
+fn ram_set(machine: &mut M33, value: u32) {
     let Answer::Now(()) = machine.mem.write(RAM_BASE, Size::Word, value, 0).unwrap();
 }
 
@@ -407,7 +407,7 @@ fn a_load_acquire_loads_a_word_or_zero_extends_what_is_smaller() {
     ];
     for (elf, value) in cases {
         let machine = run(&code(elf), |m| {
-            set_ram(m, 0xF1F2_F3F4);
+            ram_set(m, 0xF1F2_F3F4);
             m.cpu.r[1] = RAM_BASE;
         });
         assert_eq!(machine.cpu.r[0], value);
@@ -426,7 +426,7 @@ fn a_store_release_stores_as_much_of_the_register_as_its_size() {
     ];
     for (elf, value) in cases {
         let machine = run(&code(elf), |m| {
-            set_ram(m, 0x1111_1111);
+            ram_set(m, 0x1111_1111);
             m.cpu.r[0] = 0xF1F2_F3F4;
             m.cpu.r[1] = RAM_BASE;
         });
@@ -483,7 +483,7 @@ fn a_store_release_exclusive_stores_only_after_an_exclusive_load() {
     ];
     for (elf, loaded, stored) in cases {
         let machine = run(&code(elf), |m| {
-            set_ram(m, 0x1122_3344);
+            ram_set(m, 0x1122_3344);
             m.cpu.r[1] = RAM_BASE;
             m.cpu.r[2] = 9;
             m.cpu.r[3] = 0xF1F2_F3F4;
@@ -551,7 +551,7 @@ fn a_load_acquire_or_store_release_with_registers_it_cannot_use_is_unpredictable
     let lda = code(thumb_asm!(cpu = "cortex-m33", "mov sp, r1\n lda r0, [sp]"));
     let machine = run(&lda, |m| {
         m.cpu.r[1] = RAM_BASE;
-        set_ram(m, 5);
+        ram_set(m, 5);
     });
     assert_eq!(machine.cpu.r[0], 5);
 }
@@ -618,7 +618,7 @@ fn the_instructions_of_the_secure_state_are_undefined() {
         thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vlldm r0"),
     ];
     for elf in cases {
-        assert_eq!(hard_fault(&code(elf), permit_fpu), "an undefined instruction");
+        assert_eq!(hard_fault(&code(elf), fpu_permit), "an undefined instruction");
     }
 }
 
@@ -650,7 +650,7 @@ fn vlstm_and_vlldm_are_undefined_before_they_are_denied() {
 fn a_new_floating_point_context_loads_all_of_fpscr() {
     let vmov = code(thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vmov s0, r0"));
     let machine = run(&vmov, |m| {
-        permit_fpu(m);
+        fpu_permit(m);
         m.cpu.r[0] = 5;
         m.cpu.fpscr = 0xF7C0_009F;
     });
@@ -666,7 +666,7 @@ fn the_fpu_faults_where_cpacr_denies_access() {
     let vmov = code(thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vmov s0, r0"));
     let why = "a floating-point instruction while CPACR denies access";
     assert_eq!(hard_fault(&vmov, |_| {}), why);
-    let privileged = |m: &mut M33| set_cpacr(m, 0x0050_0000);
+    let privileged = |m: &mut M33| cpacr_set(m, 0x0050_0000);
     run(&vmov, privileged);
     let unprivileged = code(thumb_asm!(
         cpu = "cortex-m33",
@@ -808,7 +808,7 @@ fn unprivileged_code_neither_changes_nor_sees_the_masks() {
 fn wfi_sleeps() {
     let mut machine = machine(&code(thumb_asm!(cpu = "cortex-m33", "wfi")));
     assert_eq!(machine.run(100), Ok(Stop::Asleep));
-    machine.cpu.receive_event();
+    machine.cpu.event_receive();
     assert!(!machine.cpu.has_work());
 }
 
@@ -820,7 +820,7 @@ fn wfe_sleeps_until_an_event() {
     let mut machine = machine(&code);
     assert_eq!(machine.run(100), Ok(Stop::Asleep));
     assert_eq!(machine.cpu.pc, end(&code));
-    machine.cpu.receive_event();
+    machine.cpu.event_receive();
     assert_eq!(machine.run(100), Ok(Stop::Halted));
 }
 

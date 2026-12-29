@@ -188,8 +188,8 @@ impl Outputs {
     /// with no words.
     pub(crate) fn new(sim: &mut sim::Builder, index: usize) -> Outputs {
         let mut output = |name: &str, high: bool| {
-            let net = sim.add_net(format!("SPI{index}_{name}"));
-            let driver = sim.add_driver(net, INTERNAL);
+            let net = sim.net_add(format!("SPI{index}_{name}"));
+            let driver = sim.driver_add(net, INTERNAL);
             sim.drive(driver, if high { Drive::High } else { Drive::Low });
             (net, driver)
         };
@@ -513,7 +513,7 @@ fn set(cx: &Cx<Bus<Spi>>, (_, driver): (NetId, DriverId), high: bool) {
 /// the chip runs.
 pub(crate) async fn run(cx: Cx<Bus<Spi>>) {
     // The clock first, to go by the frame that was on the line before.
-    let watch = clocks::watch_peri(&cx, |spi: &mut Spi, bus| {
+    let watch = clocks::peri_watch(&cx, |spi: &mut Spi, bus| {
         spi.sync(bus);
         spi.sending.then(|| spi.name())
     });

@@ -326,7 +326,7 @@ impl Host {
             unreachable!("an IN is answered as received");
         };
         if let Ok(packet) = &result {
-            self.check_length(endpoint, packet);
+            self.length_check(endpoint, packet);
         }
         result
     }
@@ -572,7 +572,7 @@ async fn transact(bus: &mut transaction::Host, request: Request) -> Answer {
             let mut responses = Vec::new();
             for step in steps {
                 match step {
-                    Exchange::Send(bytes) => bus.send_bytes(&bytes).await,
+                    Exchange::Send(bytes) => bus.bytes_send(&bytes).await,
                     Exchange::Receive => responses.push(bus.receive().await),
                 }
             }

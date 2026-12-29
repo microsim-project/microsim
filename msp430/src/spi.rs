@@ -667,7 +667,7 @@ impl Spi {
 
     /// A write to UCxTXBUF, which clears UCxTXIFG. In slave mode the
     /// character moves to the shift register at once if it is empty.
-    pub fn write_txbuf(&mut self, regs: &mut Registers, cx: &mut BusCx) {
+    pub fn txbuf_write(&mut self, regs: &mut Registers, cx: &mut BusCx) {
         if self.pending.is_some() {
             cx.report(Finding::busy(cx.time(), "a USCI's SPI transmitter"));
         }
@@ -680,7 +680,7 @@ impl Spi {
 
     /// A read of UCxRXBUF, which clears UCxRXIFG and UCOE. A character with
     /// a sample of no known level is a finding.
-    pub fn read_rxbuf(&mut self, regs: &mut Registers, cx: &mut BusCx) -> u8 {
+    pub fn rxbuf_read(&mut self, regs: &mut Registers, cx: &mut BusCx) -> u8 {
         if let Some(Unclear { net, time, level }) = self.rx_unclear {
             let finding = match net {
                 Some(net) => Finding::unclear_input(level, net, time, BY),

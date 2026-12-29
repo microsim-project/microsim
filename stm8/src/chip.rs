@@ -74,7 +74,7 @@ use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Electrical, Electricals, InputId, NetId, Rails};
 use microsim_core::sim::{Builder, Sim, Time};
 use microsim_core::{ComponentFault, ComponentId, Lines};
-use microsim_desc::{PadDrivers, set_param};
+use microsim_desc::{PadDrivers, param_set};
 use microsim_loader::{LoadError, Segment};
 
 use crate::cfg::Cfg;
@@ -171,14 +171,14 @@ impl Config {
     /// `"tTEMP"`, to one of the datasheet's values or to a value of its own
     /// within the datasheet's limits. See [`microsim_core::param`].
     pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
-        self.set_param(symbol, &value, false)
+        self.param_set(symbol, &value, false)
     }
 
     /// Set the parameter `symbol` as [`Config::param`] does, but to a value
     /// outside the datasheet's limits too, as of a chip out of its
     /// specification.
     pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
-        self.set_param(symbol, &value, true)
+        self.param_set(symbol, &value, true)
     }
 
     /// Choose which of its datasheet's values each parameter takes that is
@@ -188,7 +188,7 @@ impl Config {
         self
     }
 
-    fn set_param(
+    fn param_set(
         mut self,
         symbol: &str,
         value: &dyn Parameter,
@@ -196,7 +196,7 @@ impl Config {
     ) -> Result<Config, SetupError> {
         let device = self.device;
         let pads: Vec<_> = device.pads.iter().map(|pad| pad.name.clone()).collect();
-        set_param(&device.chip, &device.parameters, &pads, &mut self.params, symbol, value, force)?;
+        param_set(&device.chip, &device.parameters, &pads, &mut self.params, symbol, value, force)?;
         Ok(self)
     }
 }
@@ -582,25 +582,25 @@ impl Processor {
     /// and activation level that the chip's registers hold now. "During
     /// block programming, interrupts are masked by hardware" (RM0016 rev 14
     /// section 4.6.4).
-    fn take_inputs(&mut self, lines: u64, chip: &Chip) -> Result<(), ComponentFault> {
+    fn inputs_take(&mut self, lines: u64, chip: &Chip) -> Result<(), ComponentFault> {
         let peripherals = &chip.io.peripherals;
         self.priorities = peripherals.typed::<Itc>(self.itc).priorities();
-        self.cpu.set_al(peripherals.typed::<Cfg>(self.cfg).al());
+        self.cpu.al_set(peripherals.typed::<Cfg>(self.cfg).al());
         self.lines = lines;
         let lines = if self.busy(chip).interrupts { 0 } else { lines };
         let lines = match self.halted {
-            Some(halted) => self.halt_lines(halted, lines, chip)?,
+            Some(halted) => self.lines_halt(halted, lines, chip)?,
             None => lines,
         };
         let pending = itc_lines(lines);
-        self.cpu.set_requests(Requests { pending, priorities: self.priorities });
+        self.cpu.requests_set(Requests { pending, priorities: self.priorities });
         Ok(())
     }
 
     /// The requests that the core sees in Halt or Active-halt mode, given
     /// `lines`: none until one that wakes the chip has waited tWU(H) or
     /// tWU(AH), and then those that wake it. See [`crate::halt`].
-    fn halt_lines(
+    fn lines_halt(
         &mut self,
         halted: Halted,
         lines: u64,
@@ -667,7 +667,7 @@ impl Processor {
     /// Whether the core takes an interrupt of `lines`, with the priorities
     /// that the last step took.
     fn would_take(&mut self, lines: u64) -> bool {
-        self.cpu.set_requests(Requests { pending: itc_lines(lines), priorities: self.priorities });
+        self.cpu.requests_set(Requests { pending: itc_lines(lines), priorities: self.priorities });
         self.cpu.next_interrupt().is_some()
     }
 
@@ -780,27 +780,27 @@ fn output_nets(device: &Description, sim: &mut Builder) -> BTreeMap<String, NetI
     let uarts = device.peripherals.iter().filter(|p| uart::Kind::of(&p.kind).is_some());
     for peripheral in uarts {
         let name = format!("{}.TX", peripheral.name);
-        outputs.insert(name.clone(), sim.add_net(name));
+        outputs.insert(name.clone(), sim.net_add(name));
     }
     let spis = device.peripherals.iter().filter(|p| p.kind == "spi");
     for peripheral in spis {
         for signal in ["SCK", "MOSI", "MISO"] {
             let name = format!("{}.{signal}", peripheral.name);
-            outputs.insert(name.clone(), sim.add_net(name));
+            outputs.insert(name.clone(), sim.net_add(name));
         }
     }
     for peripheral in device.peripherals.iter().filter(|p| p.kind == "beep") {
         let name = format!("{}.BEEP", peripheral.name);
-        outputs.insert(name.clone(), sim.add_net(name));
+        outputs.insert(name.clone(), sim.net_add(name));
     }
     for peripheral in device.peripherals.iter().filter(|p| p.kind == "clk") {
         let name = format!("{}.CCO", peripheral.name);
-        outputs.insert(name.clone(), sim.add_net(name));
+        outputs.insert(name.clone(), sim.net_add(name));
     }
     for peripheral in device.peripherals.iter().filter(|p| p.kind == "i2c") {
         for signal in ["SCL", "SDA"] {
             let name = format!("{}.{signal}", peripheral.name);
-            outputs.insert(name.clone(), sim.add_net(name));
+            outputs.insert(name.clone(), sim.net_add(name));
         }
     }
     for peripheral in &device.peripherals {
@@ -813,7 +813,7 @@ fn output_nets(device: &Description, sim: &mut Builder) -> BTreeMap<String, NetI
             .map(|index| tim2::Kind::signal(&peripheral.name, index))
             .chain(complementary)
         {
-            outputs.insert(name.clone(), sim.add_net(name));
+            outputs.insert(name.clone(), sim.net_add(name));
         }
     }
     outputs
@@ -839,7 +839,7 @@ fn place(
     lsi_hz: u64,
     clk: bool,
 ) -> ClockDomains {
-    let lsi = chip.add_oscillator(lsi_hz, false);
+    let lsi = chip.oscillator_add(lsi_hz, false);
     for &(id, _) in clocked.iter().filter(|(_, peripheral)| on_lsi(&peripheral.kind)) {
         chip.place(id, lsi);
     }
@@ -847,7 +847,7 @@ fn place(
     if !clk {
         return domains;
     }
-    let master = chip.add_domain(DomainId::CHIP, true);
+    let master = chip.domain_add(DomainId::CHIP, true);
     domains.master = Some(master);
     for &(id, peripheral) in clocked {
         if !on_master(&peripheral.kind) {
@@ -855,7 +855,7 @@ fn place(
         }
         let domain = match peripheral.gate {
             Some(gate) => *domains.gates[gate.register][usize::from(gate.bit)]
-                .get_or_insert_with(|| chip.add_domain(master, true)),
+                .get_or_insert_with(|| chip.domain_add(master, true)),
             None => master,
         };
         chip.place(id, domain);
@@ -898,12 +898,12 @@ fn new_timer(
     let mut inputs: [Route; 4] = Default::default();
     for (index, input) in inputs.iter_mut().enumerate().take(kind.channels()) {
         let signal = tim2::Kind::signal(name, index);
-        drivers.push(sim.add_driver(outputs[&signal], INTERNAL));
+        drivers.push(sim.driver_add(outputs[&signal], INTERNAL));
         *input = route(&signal)?;
     }
     let drivers_n: Vec<_> = (0..kind.complementary())
         .map(|index| {
-            sim.add_driver(outputs[&tim2::Kind::complementary_signal(name, index)], INTERNAL)
+            sim.driver_add(outputs[&tim2::Kind::complementary_signal(name, index)], INTERNAL)
         })
         .collect();
     let (bkin, etr) = match kind.complementary() {
@@ -929,7 +929,7 @@ fn new_spi(
     };
     let mut output = |signal: &str| {
         let function = format!("{name}.{signal}");
-        Ok::<_, String>((sim.add_driver(outputs[&function], INTERNAL), route(&function)?))
+        Ok::<_, String>((sim.driver_add(outputs[&function], INTERNAL), route(&function)?))
     };
     let (sck, sck_pin) = output("SCK")?;
     let (mosi, mosi_pin) = output("MOSI")?;
@@ -959,7 +959,7 @@ fn new_i2c(
     };
     let mut line = |signal: &str| {
         let function = format!("{name}.{signal}");
-        Ok::<_, String>((sim.add_driver(outputs[&function], INTERNAL), route(&function)?))
+        Ok::<_, String>((sim.driver_add(outputs[&function], INTERNAL), route(&function)?))
     };
     let (scl, scl_pin) = line("SCL")?;
     let (sda, sda_pin) = line("SDA")?;
@@ -1093,7 +1093,7 @@ fn new_uart(
     };
     carrying("TX")?;
     let rx = pin(&carrying("RX")?.name);
-    let tx = sim.add_driver(outputs[&format!("{name}.TX")], INTERNAL);
+    let tx = sim.driver_add(outputs[&format!("{name}.TX")], INTERNAL);
     let irqs = [tx_irq, rx_irq];
     Ok(uart::new(kind, peripheral.base, gate, irqs, tx, rx))
 }
@@ -1202,7 +1202,7 @@ impl Core for Processor {
         let exti = device.peripherals.iter().find(|peripheral| peripheral.kind == "exti");
         let irqs = exti::PORTS.map(|port| exti.and_then(|exti| exti.interrupt(port)));
         let lines: [Option<NetId>; 5] = std::array::from_fn(|port| {
-            irqs[port].map(|_| sim.add_net(format!("EXTI.{}", exti::PORTS[port])))
+            irqs[port].map(|_| sim.net_add(format!("EXTI.{}", exti::PORTS[port])))
         });
         let line = |name: &str| {
             let port = exti::PORTS.iter().position(|port| *port == name)?;
@@ -1254,13 +1254,13 @@ impl Core for Processor {
                 ("clk", _) => {
                     let lsi_en = device.option_bit("LSI_EN");
                     let net = outputs[&format!("{name}.CCO")];
-                    let cco = clk::output::Pin { net, driver: sim.add_driver(net, INTERNAL) };
+                    let cco = clk::output::Pin { net, driver: sim.driver_add(net, INTERNAL) };
                     let new = new_clk(peripheral, lsi_en, cco).map_err(refuse)?;
                     *clk.insert(peripherals.push(name, new))
                 }
                 ("beep", _) => {
                     let function = format!("{name}.BEEP");
-                    let driver = sim.add_driver(outputs[&function], INTERNAL);
+                    let driver = sim.driver_add(outputs[&function], INTERNAL);
                     let beep =
                         beep::new(peripheral.base, driver, route(&function).map_err(refuse)?);
                     peripherals.push(name, beep)
@@ -1314,7 +1314,7 @@ impl Core for Processor {
         let Some(pad) = &device.nrst else {
             return Err(refuse("it has no NRST pin".to_owned()));
         };
-        let nrst = *pins.entry(pad.clone()).or_insert_with(|| sim.add_net(pad));
+        let nrst = *pins.entry(pad.clone()).or_insert_with(|| sim.net_add(pad));
         let reset = reset::new(sim, nrst, nrst_electricals, &device.thresholds, reset_times);
         peripherals.push("RESET", reset);
         let (Some(itc), Some(cfg)) = (itc, cfg) else {
@@ -1367,7 +1367,7 @@ impl Core for Processor {
     ) -> Result<CoreStep, ComponentFault> {
         // The chip's lines end at 63.
         let lines = lines.low();
-        self.take_inputs(lines, chip)?;
+        self.inputs_take(lines, chip)?;
         let shared = chip.shared::<Shared>();
         // fCPU's edges are in fMASTER's cycles, which stop in Halt mode
         // while the chip's go on.
@@ -1375,7 +1375,7 @@ impl Core for Processor {
         let cycle =
             shared.domains.master.map_or(now, |master| chip.domains().cycle_at(master, now));
         let divider = shared.cpu_clock.divider_at(cycle);
-        self.cpu.set_divider(divider);
+        self.cpu.divider_set(divider);
         let before = self.cpu.registers();
         self.from_ram = mem.is_ram(before.pc);
         let (busy, from_ram) = (self.busy(chip), self.from_ram);

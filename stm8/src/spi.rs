@@ -321,7 +321,7 @@ async fn behaviour(cx: Cx<Regs>) {
             Mode::Master => {
                 let nss = cx.regs(|regs| regs.hardware_nss());
                 first(std::iter::once(cx.written()).chain(nss.map(|net| cx.changed(net)))).await;
-                cx.access(|regs, bus| regs.noting(bus.cycle, |regs| regs.check_nss(bus)));
+                cx.access(|regs, bus| regs.noting(bus.cycle, |regs| regs.nss_check(bus)));
             }
             Mode::Slave => {
                 let pins = cx.regs(|regs| regs.pins);
@@ -390,7 +390,7 @@ impl<'a> Shifter<'a> {
             }
             let waits = [self.cx.until(cycle), self.cx.written()];
             first(waits.into_iter().chain(self.nss.map(|net| self.cx.changed(net)))).await;
-            self.cx.access(|regs, bus| regs.noting(bus.cycle, |regs| regs.check_nss(bus)));
+            self.cx.access(|regs, bus| regs.noting(bus.cycle, |regs| regs.nss_check(bus)));
         }
     }
 
@@ -419,7 +419,7 @@ impl<'a> Shifter<'a> {
         let mut start = self.cx.regs(|regs| regs.written_at) + 2;
         loop {
             self.until(start).await?;
-            let Some(out) = self.cx.access(|regs, bus| regs.noting(bus.cycle, Regs::take_byte))
+            let Some(out) = self.cx.access(|regs, bus| regs.noting(bus.cycle, Regs::byte_take))
             else {
                 break;
             };
@@ -520,7 +520,7 @@ impl Regs {
 
     /// Move the Tx buffer to the shift register, which sets TXE, if a
     /// master has a byte to send.
-    fn take_byte(&mut self) -> Option<u8> {
+    fn byte_take(&mut self) -> Option<u8> {
         if !self.has_byte() {
             return None;
         }
@@ -593,7 +593,7 @@ impl Regs {
 
     /// A master whose internal NSS is low: MODF, and SPE and MSTR cleared
     /// (section 20.3.9).
-    fn check_nss(&mut self, cx: &mut BusCx) {
+    fn nss_check(&mut self, cx: &mut BusCx) {
         if self.mode() != Mode::Master {
             return;
         }
@@ -772,7 +772,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let changed = self.cr1 ^ value;
         let stays_on = self.cr1 & value & SPE != 0;
         // Section 20.3.1, note 1: "Prior to changing the CPOL/CPHA bits the
@@ -821,11 +821,11 @@ impl Regs {
         if on != was_on {
             self.switch(on, cx);
         }
-        self.check_nss(cx);
+        self.nss_check(cx);
         Ok(())
     }
 
-    fn write_cr2(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr2_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if let Some(&(_, what)) = CR2_UNMODELLED.iter().find(|&&(bits, _)| value & bits != 0) {
             return Err(PeripheralFault::Unmodelled { what });
         }
@@ -836,11 +836,11 @@ impl Regs {
             });
         }
         self.cr2 = value;
-        self.check_nss(cx);
+        self.nss_check(cx);
         Ok(())
     }
 
-    fn write_sr(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn sr_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if (self.ovr && value & OVR == 0) || (self.modf && value & MODF == 0) {
             return Err(PeripheralFault::Undefined {
                 what: "writing 0 to SPI_SR.OVR or MODF, which RM0016 rev 14 section 20.4.4 \
@@ -851,13 +851,13 @@ impl Regs {
         Ok(())
     }
 
-    fn read_dr(&mut self) -> u8 {
+    fn dr_read(&mut self) -> u8 {
         self.rxne = false;
         self.ovr_read |= self.ovr;
         self.rdr
     }
 
-    fn write_dr(&mut self, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
+    fn dr_write(&mut self, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         if self.cr1 & SPE == 0 {
             return Err(PeripheralFault::Unmodelled { what: "writing DR while SPE is clear" });
         }
@@ -876,15 +876,15 @@ impl Regs {
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u8,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match offset {
-            CR1 => self.write_cr1(value, cx)?,
-            CR2 => self.write_cr2(value, cx)?,
+            CR1 => self.cr1_write(value, cx)?,
+            CR2 => self.cr2_write(value, cx)?,
             ICR => {
                 if value & ICR_RESERVED != 0 {
                     return Err(PeripheralFault::Unmodelled {
@@ -893,8 +893,8 @@ impl Regs {
                 }
                 self.icr = value;
             }
-            SR => self.write_sr(value)?,
-            DR => self.write_dr(value, cx.cycle)?,
+            SR => self.sr_write(value)?,
+            DR => self.dr_write(value, cx.cycle)?,
             CRCPR => self.crcpr = value,
             // Read-only.
             RXCRCR | TXCRCR => {}
@@ -903,7 +903,7 @@ impl Regs {
         Ok(())
     }
 
-    fn read_register(&mut self, offset: u32) -> Result<u8, PeripheralFault> {
+    fn register_read(&mut self, offset: u32) -> Result<u8, PeripheralFault> {
         Ok(match offset {
             CR1 => self.cr1,
             CR2 => self.cr2,
@@ -919,7 +919,7 @@ impl Regs {
                 self.modf_seen |= self.modf;
                 self.sr()
             }
-            DR => self.read_dr(),
+            DR => self.dr_read(),
             CRCPR => self.crcpr,
             RXCRCR | TXCRCR => {
                 return Err(PeripheralFault::Undefined {
@@ -952,7 +952,7 @@ impl Regs {
 impl Regs {
     /// Tell the gate what stopping its clock does to the SPI, at a
     /// register access.
-    fn hold_gate(&mut self, cx: &mut BusCx) {
+    fn gate_hold(&mut self, cx: &mut BusCx) {
         let hold = self.hold();
         if hold != self.held {
             self.held = hold;
@@ -975,9 +975,9 @@ impl MemoryMapped for Regs {
         let cycle = cx.cycle;
         let result = self.noting(cycle, |regs| {
             let offset = regs.prepare(addr, size, cx)?;
-            regs.read_register(offset)
+            regs.register_read(offset)
         });
-        self.hold_gate(cx);
+        self.gate_hold(cx);
         result.map(u32::from)
     }
 
@@ -995,9 +995,9 @@ impl MemoryMapped for Regs {
         let cycle = cx.cycle;
         let result = self.noting(cycle, |regs| {
             let offset = regs.prepare(addr, size, cx)?;
-            regs.write_register(offset, value as u8, cx)
+            regs.register_write(offset, value as u8, cx)
         });
-        self.hold_gate(cx);
+        self.gate_hold(cx);
         result
     }
 }

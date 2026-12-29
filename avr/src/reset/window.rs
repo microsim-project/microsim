@@ -36,7 +36,7 @@ impl Window {
     pub fn new(sim: &mut Builder, falling: f64, rising: f64, shortest_drop: Time) -> Window {
         let Rails { vcc, gnd } = sim.rails(sim.component()).expect("the chip has rails");
         let now = sim.now();
-        let mut above = |volts| sim.nets_mut().add_crossing(vcc, gnd, volts, now);
+        let mut above = |volts| sim.nets_mut().crossing_add(vcc, gnd, volts, now);
         Window { falling: above(falling), rising: above(rising), shortest_drop }
     }
 

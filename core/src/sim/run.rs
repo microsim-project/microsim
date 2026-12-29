@@ -27,13 +27,13 @@ pub(super) struct Batch {
 }
 
 impl Batch {
-    pub(super) fn add_device(&mut self, device: DeviceId) {
+    pub(super) fn device_add(&mut self, device: DeviceId) {
         if !mark(&mut self.has_device, device.0 as usize) {
             self.devices.push(device);
         }
     }
 
-    fn add_task(&mut self, task: TaskId) {
+    fn task_add(&mut self, task: TaskId) {
         if !mark(&mut self.has_task, task.0 as usize) {
             self.tasks.push(task);
         }
@@ -60,7 +60,7 @@ fn mark(marks: &mut Vec<bool>, index: usize) -> bool {
 /// Move the findings among `effects` from `start` on to `found`, named
 /// after `component`, the one of the device that made them. The other
 /// effects keep their order.
-fn take_findings(
+fn findings_take(
     effects: &mut Vec<Effect>,
     start: usize,
     component: ComponentId,
@@ -110,11 +110,11 @@ impl Sim {
             let round_at;
             if self.has_work_now() {
                 round_at = self.now;
-                while let Some(net) = self.nets.take_change() {
+                while let Some(net) = self.nets.change_take() {
                     self.tell(net, false, &mut batch);
                 }
                 for device in self.ready.drain(..) {
-                    batch.add_device(device);
+                    batch.device_add(device);
                 }
             } else if let Some(at) = self.queue.next_time().filter(|&at| at <= time) {
                 round_at = at;
@@ -130,7 +130,7 @@ impl Sim {
                         Event::Drive { driver, drive } => stimuli.push((driver, drive, at)),
                         Event::Poll(device) => {
                             self.devices[device.0 as usize].wake = None;
-                            batch.add_device(device);
+                            batch.device_add(device);
                         }
                         Event::Wake(_, waker) => waker.wake(),
                         Event::Edge(net) => self.tell(net, true, &mut batch),
@@ -140,10 +140,10 @@ impl Sim {
             } else {
                 break;
             }
-            self.woken.drain(|device| batch.add_device(device));
+            self.woken.drain(|device| batch.device_add(device));
             // The tasks woken for this round, in the order they were
             // spawned.
-            self.scope.woken.drain(|task| batch.add_task(task));
+            self.scope.woken.drain(|task| batch.task_add(task));
             batch.tasks.sort_unstable();
             self.evaluate(&batch, round_at);
 
@@ -201,7 +201,7 @@ impl Sim {
             };
             target.poll(&mut cx);
             next_wakes.push((device, cx.wake));
-            take_findings(&mut effects, start, slot.component, &mut found);
+            findings_take(&mut effects, start, slot.component, &mut found);
             if std::mem::take(&mut slot.blocked) {
                 self.unblocked.push(device);
             }
@@ -242,7 +242,7 @@ impl Sim {
         self.found = found;
 
         for (device, next) in next_wakes.drain(..) {
-            self.set_wake(device, next);
+            self.wake_set(device, next);
         }
         self.next_wakes = next_wakes;
         self.new_watches = new_watches;
@@ -280,19 +280,19 @@ impl Sim {
         self.nets.drive_together(drives);
         for (crossing, nets, volts, time) in moves {
             match nets {
-                None => self.nets.move_crossing(crossing, volts, time),
+                None => self.nets.crossing_move(crossing, volts, time),
                 Some((net, against)) => {
-                    self.nets.aim_crossing(crossing, net, against, volts, time);
+                    self.nets.crossing_aim(crossing, net, against, volts, time);
                 }
             }
         }
         for (input, enabled, time) in enables {
-            self.nets.enable_input(input, enabled, time);
+            self.nets.input_enable(input, enabled, time);
         }
     }
 
     /// Replace the time at which a device is next polled.
-    fn set_wake(&mut self, device: DeviceId, next: Option<Time>) {
+    fn wake_set(&mut self, device: DeviceId, next: Option<Time>) {
         let wake = &mut self.devices[device.0 as usize].wake;
         if wake.map(|(time, _)| time) == next {
             return;
@@ -415,7 +415,7 @@ impl Sim {
             }
             Activity::Blocked { wake } => {
                 self.devices[index].blocked = true;
-                self.set_wake(DeviceId(index as u32), wake);
+                self.wake_set(DeviceId(index as u32), wake);
             }
         }
     }
@@ -471,7 +471,7 @@ impl Sim {
         };
         let result = act(target, &mut cx);
         let wake = cx.wake;
-        take_findings(&mut effects, 0, slot.component, &mut found);
+        findings_take(&mut effects, 0, slot.component, &mut found);
         for asked in watch.drain(..) {
             self.watch_for(asked, device);
         }
@@ -479,7 +479,7 @@ impl Sim {
         self.scratch = effects;
         self.found = found;
         self.new_watches = watch;
-        self.set_wake(device, wake);
+        self.wake_set(device, wake);
         result
     }
 
@@ -558,7 +558,7 @@ impl Sim {
             activity = self.resume(device, at)?;
         }
         if let Activity::Blocked { wake } = activity {
-            self.set_wake(device, wake);
+            self.wake_set(device, wake);
             if !self.has_work_now()
                 && let Some(event) = self.queue.next_time()
             {

@@ -365,7 +365,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, bytes: Vec<u8>) -> Eep
         cycle: None,
         before: Levels { address: [Level::Unknown; 15], controls: [Level::Unknown; 3] },
     };
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut chip = chip.clone();
         async move {
             chip.power_up(cx);
@@ -461,13 +461,13 @@ impl At28c256 {
         let [ce_changed, oe_changed, we_changed] =
             std::array::from_fn(|index| before.controls[index] != now.controls[index]);
         let mut refresh = refresh || address_changed || ce_changed || oe_changed || we_changed;
-        refresh |= self.advance_cycle(cx);
+        refresh |= self.cycle_advance(cx);
         if address_changed {
-            self.check_address_hold(cx, before, now);
+            self.address_hold_check(cx, before, now);
         }
         // The write pulse: CE and WE low with OE high.
         match (self.pulse, write_pulse(self.ce, self.oe, self.we)) {
-            (None, true) => self.start_pulse(cx, if we_changed { self.we } else { self.ce }),
+            (None, true) => self.pulse_start(cx, if we_changed { self.we } else { self.ce }),
             (Some(pulse), false) => {
                 let ended_by = if we_changed {
                     self.we
@@ -476,18 +476,18 @@ impl At28c256 {
                 } else {
                     self.oe
                 };
-                refresh |= self.end_pulse(cx, pulse, ended_by);
+                refresh |= self.pulse_end(cx, pulse, ended_by);
             }
             _ => {}
         }
         if refresh {
-            self.drive_outputs(cx);
+            self.outputs_drive(cx);
         }
     }
 
     /// Stop taking bytes once tBLC has passed since the last, and end the
     /// write tWC later, storing the bytes. Gives whether the write ended.
-    fn advance_cycle(&mut self, cx: TaskCx) -> bool {
+    fn cycle_advance(&mut self, cx: TaskCx) -> bool {
         let at = cx.now();
         let timing = self.timing;
         if let Some(current) = &mut self.cycle
@@ -514,7 +514,7 @@ impl At28c256 {
     }
 
     /// Report an address that changed too soon after a write pulse started.
-    fn check_address_hold(&self, cx: TaskCx, before: Levels, now: Levels) {
+    fn address_hold_check(&self, cx: TaskCx, before: Levels, now: Levels) {
         let at = cx.now();
         let limit = self.timing.requirements.address_after_write;
         if !self.started_at.is_some_and(|edge| at - edge < limit) {
@@ -530,7 +530,7 @@ impl At28c256 {
 
     /// Start a write pulse, which `started_by` started, and latch its
     /// address unless the byte is to be ignored.
-    fn start_pulse(&mut self, cx: TaskCx, started_by: In) {
+    fn pulse_start(&mut self, cx: TaskCx, started_by: In) {
         let at = cx.now();
         if self.cycle.as_ref().is_some_and(|cycle| cycle.ends.is_none())
             && let Some(ended) = self.ended_at
@@ -541,7 +541,7 @@ impl At28c256 {
         }
         self.started_at = Some(at);
         let latched =
-            start_load(cx, at, &self.address, self.cycle.as_ref(), self.timing, self.powered_at);
+            load_start(cx, at, &self.address, self.cycle.as_ref(), self.timing, self.powered_at);
         if latched.is_some() {
             self.stored.with(|memory| memory.writing = true);
         }
@@ -550,7 +550,7 @@ impl At28c256 {
 
     /// End a write pulse, which `ended_by` ended: check its timing, and load
     /// its byte unless it is ignored. Gives whether it loaded one.
-    fn end_pulse(&mut self, cx: TaskCx, pulse: Pulse, ended_by: In) -> bool {
+    fn pulse_end(&mut self, cx: TaskCx, pulse: Pulse, ended_by: In) -> bool {
         let required = self.timing.requirements;
         let at = cx.now();
         self.pulse = None;
@@ -579,13 +579,13 @@ impl At28c256 {
         });
         current.loads.push((latched, byte));
         current.last_load = pulse.started;
-        check_page(cx, at, &self.address, &current.loads);
+        page_check(cx, at, &self.address, &current.loads);
         true
     }
 
     /// Drive the data pins as CE, OE and WE say: what a read gives, or
     /// nothing.
-    fn drive_outputs(&mut self, cx: TaskCx) {
+    fn outputs_drive(&mut self, cx: TaskCx) {
         let timing = self.timing;
         let at = cx.now();
         let showing = match (self.ce.bit(), self.oe.bit(), self.we.bit()) {
@@ -634,7 +634,7 @@ impl At28c256 {
     fn read(&mut self, cx: TaskCx) -> [Option<bool>; 8] {
         let required = self.timing.requirements;
         let at = cx.now();
-        let reading = read_address(&self.address);
+        let reading = address_read(&self.address);
         let Some(current) = &mut self.cycle else {
             return match reading {
                 Some(address) => {
@@ -680,7 +680,7 @@ fn write_pulse(ce: In, oe: In, we: In) -> bool {
 
 /// Start loading a byte at `at`: latch the address, unless the byte is to
 /// be ignored.
-fn start_load(
+fn load_start(
     cx: TaskCx,
     at: Time,
     address: &[In; 15],
@@ -705,7 +705,7 @@ fn start_load(
 
 /// Check that the last byte loaded is in the page of the bytes before it
 /// that must share one.
-fn check_page(cx: TaskCx, at: Time, address: &[In; 15], loads: &[(usize, u8)]) {
+fn page_check(cx: TaskCx, at: Time, address: &[In; 15], loads: &[(usize, u8)]) {
     let page = page_bytes(loads);
     if let (Some(&(first, _)), Some(&(last, _))) = (page.first(), page.last()) {
         let differs = (first ^ last) & PAGE;
@@ -718,7 +718,7 @@ fn check_page(cx: TaskCx, at: Time, address: &[In; 15], loads: &[(usize, u8)]) {
 }
 
 /// The address A0 to A14 give, if every one is a plain 0 or 1.
-fn read_address(address: &[In; 15]) -> Option<usize> {
+fn address_read(address: &[In; 15]) -> Option<usize> {
     address
         .iter()
         .enumerate()

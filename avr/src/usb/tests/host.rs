@@ -53,13 +53,13 @@ fn on_a_bus<F: Future<Output = ()> + Send + 'static>(
     let mut mcu = build_for(board(kind), program);
     let pins = Pins { dp: mcu.pad("DP").unwrap(), dm: mcu.pad("DM").unwrap() };
     let vbus = mcu.pad("VBUS").ok();
-    let mut part = mcu.sim.build_component("J1", None).on(mcu.rails);
+    let mut part = mcu.sim.component_build("J1", None).on(mcu.rails);
     // The model's levels take no side between two pulls, so the host has only
     // the pull-down of D-.
-    let pull_down = part.add_driver(pins.dm, Electrical::PLACEHOLDER);
+    let pull_down = part.driver_add(pins.dm, Electrical::PLACEHOLDER);
     part.drive(pull_down, Drive::PullDown);
     if let Some(vbus) = vbus {
-        let driver = part.add_driver(vbus, Electrical::PLACEHOLDER);
+        let driver = part.driver_add(vbus, Electrical::PLACEHOLDER);
         part.drive(driver, Drive::High);
     }
     let host = Host::new(&mut part, pins, "a USB host");
@@ -160,7 +160,7 @@ fn a_reset_disables_the_endpoints_and_its_end_sets_eorsti() {
 fn the_atmega16u2_takes_se0_for_a_reset_after_100_us() {
     let heard = |kind, us| {
         let mut mcu = attached(kind, move |_, mut host| async move {
-            host.transceiver().send_reset(Time::from_us(us)).await;
+            host.transceiver().reset_send(Time::from_us(us)).await;
         });
         mcu.sim.allow(FindingKind::Protocol);
         to(&mut mcu, ms(4)).unwrap();
@@ -314,7 +314,7 @@ fn a_packet_with_an_error_faults() {
         let mut mcu = attached(kind, |_, mut host| async move {
             let mut bytes = Packet::Sof { frame: 1 }.to_bytes();
             bytes[1] ^= 1;
-            host.send_bytes(&bytes).await;
+            host.bytes_send(&bytes).await;
         });
         mcu.sim.allow(FindingKind::Protocol);
         let what = "a USB packet with an error (UDMFN FNCERR)";

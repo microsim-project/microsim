@@ -154,7 +154,7 @@ use microsim_desc::Peripheral as Description;
 
 use super::cs::{Line, csctl8};
 use super::sys::{Depth, Shared, depth};
-use super::{read_lane, write_lane};
+use super::{lane_read, lane_write};
 use crate::bcs::{Counting, Tick};
 
 /// ADCCTL0's bits. SLAU445I section 21.3.1, table 21-3.
@@ -882,7 +882,7 @@ impl Regs {
     // ---- writes ----
 
     /// Write ADCCTL0 at `cx`'s time.
-    fn write_ctl0(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn ctl0_write(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let value = value & ctl0::WRITABLE;
         if self.locked() && (value ^ self.ctl0) & ctl0::LOCKED != 0 {
             return Err(PeripheralFault::Undefined {
@@ -923,7 +923,7 @@ impl Regs {
     }
 
     /// Write ADCCTL1.
-    fn write_ctl1(&mut self, value: u16) -> Result<(), PeripheralFault> {
+    fn ctl1_write(&mut self, value: u16) -> Result<(), PeripheralFault> {
         let value = value & ctl1::WRITABLE;
         let changed = value ^ self.ctl1;
         if self.locked() && changed & ctl1::LOCKED != 0 {
@@ -957,7 +957,7 @@ impl Regs {
     }
 
     /// Write ADCCTL2 with `value`, the whole register after the access.
-    fn write_ctl2(&mut self, value: u16) -> Result<(), PeripheralFault> {
+    fn ctl2_write(&mut self, value: u16) -> Result<(), PeripheralFault> {
         let value = value & ctl2::WRITABLE;
         if self.locked() && value != self.ctl2 {
             return Err(PeripheralFault::Undefined {
@@ -987,7 +987,7 @@ impl Regs {
     }
 
     /// Write ADCMCTL0 with `value`.
-    fn write_mctl0(&mut self, value: u16) -> Result<(), PeripheralFault> {
+    fn mctl0_write(&mut self, value: u16) -> Result<(), PeripheralFault> {
         let value = value & (mctl0::ADCSREF | mctl0::ADCINCH);
         if self.locked() && value != self.mctl0 {
             return Err(PeripheralFault::Undefined {
@@ -1017,14 +1017,14 @@ impl Regs {
             }
             (None, _) => 0,
         };
-        Ok(Some(write_lane(old, addr, size, value) & self.threshold_bits()))
+        Ok(Some(lane_write(old, addr, size, value) & self.threshold_bits()))
     }
 
     // ---- reads ----
 
     /// ADCCTL0, whose ADCSHTx a read of which before it is written is a
     /// finding.
-    fn read_ctl0(&self, addr: u32, size: Size, cx: &mut BusCx) -> u16 {
+    fn ctl0_read(&self, addr: u32, size: Size, cx: &mut BusCx) -> u16 {
         if !self.sht_known && (size != Size::Byte || addr & 1 != 0) {
             let by = "the ADC's ADCSHTx, whose reset value SLAU445I tables 21-2 and 21-3 differ on";
             cx.report(Finding::undefined_register(cx.time(), by));
@@ -1034,7 +1034,7 @@ impl Regs {
 
     /// ADCMCTL0, whose ADCINCHx reads as the channel being converted in a
     /// sequence. Table 21-8.
-    fn read_mctl0(&self, cx: &mut BusCx) -> u16 {
+    fn mctl0_read(&self, cx: &mut BusCx) -> u16 {
         if self.conseq() & 1 == 0 {
             return self.mctl0;
         }
@@ -1051,7 +1051,7 @@ impl Regs {
     }
 
     /// ADCMEM0, reading which clears ADCIFG0. Table 21-14.
-    fn read_mem(&mut self, cx: &mut BusCx) -> u16 {
+    fn mem_read(&mut self, cx: &mut BusCx) -> u16 {
         if self.mem.is_none() {
             cx.report(Finding::undefined_register(cx.time(), "the ADC's ADCMEM0"));
         }
@@ -1062,7 +1062,7 @@ impl Regs {
 
     /// ADCIV, clearing the flag it gives but for ADCIFG0. Section
     /// 21.2.7.10.1.
-    fn read_iv(&mut self) -> u16 {
+    fn iv_read(&mut self) -> u16 {
         let pending = self.ie & self.ifg;
         let Some(&(flag, iv)) = VECTORS.iter().find(|&&(flag, _)| pending & flag != 0) else {
             return 0;
@@ -1128,19 +1128,19 @@ impl MemoryMapped for Regs {
         self.catch_up(cx)?;
         let upper = size == Size::Byte && addr & 1 != 0;
         let value = match self.offset(addr) {
-            offset::ADCCTL0 => self.read_ctl0(addr, size, cx),
+            offset::ADCCTL0 => self.ctl0_read(addr, size, cx),
             offset::ADCCTL1 => self.ctl1 | u16::from(self.busy()),
             offset::ADCCTL2 => self.ctl2,
             offset::ADCLO => threshold(self.lo, "the ADC's ADCLO, which ADCDF or ADCRES reset", cx),
             offset::ADCHI => threshold(self.hi, "the ADC's ADCHI, which ADCDF or ADCRES reset", cx),
-            offset::ADCMCTL0 => self.read_mctl0(cx),
+            offset::ADCMCTL0 => self.mctl0_read(cx),
             offset::ADCMEM0 | offset::ADCIV if upper => {
                 return Err(PeripheralFault::Undefined {
                     what: "a byte read of the upper byte of ADCMEM0 or ADCIV, which SLAU445I does \
                            not say clears their flags or not",
                 });
             }
-            offset::ADCMEM0 => self.read_mem(cx),
+            offset::ADCMEM0 => self.mem_read(cx),
             offset::ADCIE => self.ie,
             offset::ADCIFG => {
                 self.window_known()?;
@@ -1148,11 +1148,11 @@ impl MemoryMapped for Regs {
             }
             offset::ADCIV => {
                 self.window_known()?;
-                self.read_iv()
+                self.iv_read()
             }
             _ => return Err(PeripheralFault::BadDataAddress { addr }),
         };
-        Ok(read_lane(value, addr, size))
+        Ok(lane_read(value, addr, size))
     }
 
     fn write(
@@ -1168,27 +1168,27 @@ impl MemoryMapped for Regs {
         match self.offset(addr) {
             offset::ADCCTL0 => {
                 new.sht_known |= upper;
-                new.write_ctl0(write_lane(self.ctl0, addr, size, value), cx)?;
+                new.ctl0_write(lane_write(self.ctl0, addr, size, value), cx)?;
             }
-            offset::ADCCTL1 => new.write_ctl1(write_lane(self.ctl1, addr, size, value))?,
+            offset::ADCCTL1 => new.ctl1_write(lane_write(self.ctl1, addr, size, value))?,
             offset::ADCCTL2 if size == Size::Byte && addr & 1 != 0 => {
                 return Err(PeripheralFault::Undefined {
                     what: "a byte write to ADCCTL2's upper byte, which SLAZ664S ADC63 says may \
                            reset ADCHI and ADCLO",
                 });
             }
-            offset::ADCCTL2 => new.write_ctl2(write_lane(self.ctl2, addr, size, value))?,
+            offset::ADCCTL2 => new.ctl2_write(lane_write(self.ctl2, addr, size, value))?,
             offset::ADCLO => new.lo = self.threshold(self.lo, (addr, size), value)?,
             offset::ADCHI => new.hi = self.threshold(self.hi, (addr, size), value)?,
-            offset::ADCMCTL0 => new.write_mctl0(write_lane(self.mctl0, addr, size, value))?,
+            offset::ADCMCTL0 => new.mctl0_write(lane_write(self.mctl0, addr, size, value))?,
             offset::ADCMEM0 => {
                 return Err(PeripheralFault::Undefined {
                     what: "a write to ADCMEM0, which SLAU445I table 21-6 says corrupts the results",
                 });
             }
-            offset::ADCIE => new.ie = write_lane(self.ie, addr, size, value) & ifg::ALL,
+            offset::ADCIE => new.ie = lane_write(self.ie, addr, size, value) & ifg::ALL,
             offset::ADCIFG => {
-                new.ifg = write_lane(self.ifg, addr, size, value) & ifg::ALL;
+                new.ifg = lane_write(self.ifg, addr, size, value) & ifg::ALL;
                 new.window_unknown = false;
             }
             offset::ADCIV => (new.ifg, new.window_unknown) = (0, false),

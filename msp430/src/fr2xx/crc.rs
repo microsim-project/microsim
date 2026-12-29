@@ -23,7 +23,7 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
-use super::{read_lane, write_lane};
+use super::{lane_read, lane_write};
 
 /// The offsets of the registers. SLAU445I table 11-1.
 const CRCDI: u32 = 0x00;
@@ -91,7 +91,7 @@ impl MemoryMapped for Crc {
             CRCRESR => self.signature.reverse_bits(),
             _ => return Err(PeripheralFault::NoModel { register: None, offset }),
         };
-        Ok(read_lane(value, offset, size))
+        Ok(lane_read(value, offset, size))
     }
 
     fn write(
@@ -105,14 +105,14 @@ impl MemoryMapped for Crc {
         match offset & !1 {
             CRCDI => {
                 let old = self.data.unwrap_or(0);
-                self.data = Some(write_lane(old, offset, size, value));
+                self.data = Some(lane_write(old, offset, size, value));
                 self.add_written(size, value, true);
             }
             CRCDIRB => {
                 self.data = None;
                 self.add_written(size, value, false);
             }
-            CRCINIRES => self.signature = write_lane(self.signature, offset, size, value),
+            CRCINIRES => self.signature = lane_write(self.signature, offset, size, value),
             CRCRESR => {
                 return Err(PeripheralFault::Undefined {
                     what: "a write to CRCRESR, which SLAU445I table 11-1 gives as read only and \

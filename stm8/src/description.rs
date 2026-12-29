@@ -63,7 +63,7 @@ pub struct Description {
     /// The supply pins of the part's package.
     pub(crate) supplies: Vec<SupplyPin>,
     /// The input thresholds of the pads, NRST's among them, by supply, as
-    /// [`Nets::add_input`](microsim_core::sim::net::Nets::add_input) takes
+    /// [`Nets::input_add`](microsim_core::sim::net::Nets::input_add) takes
     /// them: see [`gpio::input`].
     pub(crate) thresholds: Vec<(f64, Thresholds)>,
 }

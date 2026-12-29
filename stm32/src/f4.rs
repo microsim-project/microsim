@@ -71,7 +71,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "flash" => (flash::f4::add, flash::f4::REGISTERS, &[]),
         "gpio" => (gpio::add, gpio::F4_REGISTERS, &[]),
         "i2c" => (i2c::f4::add, i2c::f4::REGISTERS, i2c::f4::SIGNALS),
-        "iwdg" => (iwdg::add_f4, iwdg::F4_REGISTERS, &[]),
+        "iwdg" => (iwdg::f4_add, iwdg::F4_REGISTERS, &[]),
         "pwr" => (pwr::f4::add, pwr::f4::REGISTERS, &[]),
         "rcc" => (
             rcc::f4::add,
@@ -88,7 +88,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "tim10" => (TIM10, timer::F4_TIM10_REGISTERS, timer::TIM14_SIGNALS),
         "tim11" => (TIM11, timer::F4_TIM11_REGISTERS, timer::TIM14_SIGNALS),
         "usart" => (usart::f4::add, usart::f4::REGISTERS, usart::f4::SIGNALS),
-        "wwdg" => (wwdg::add_f3, wwdg::REGISTERS, &[]),
+        "wwdg" => (wwdg::f3_add, wwdg::REGISTERS, &[]),
         _ => return None,
     };
     Some(Model { add, registers, signals, optional, unraised: &[] })
@@ -98,7 +98,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
 const RTC: Constructor = |description, chip, cx| rtc::add(&rtc::F4, description, chip, cx);
 
 /// Add a timer with `caps`, on the APB whose enable register gates it.
-fn add_timer(
+fn timer_add(
     caps: &'static timer::Capabilities,
     description: &PeripheralDescription,
     chip: &Description,
@@ -109,23 +109,23 @@ fn add_timer(
 }
 
 const TIM1: Constructor =
-    |description, chip, cx| add_timer(&timer::f4::TIM1, description, chip, cx);
+    |description, chip, cx| timer_add(&timer::f4::TIM1, description, chip, cx);
 
 /// TIM2 and TIM5, which share their kind, but not their triggers and remaps.
 const TIM2: Constructor = |description, chip, cx| {
     let caps = if description.name == "TIM5" { &timer::f4::TIM5 } else { &timer::f4::TIM2 };
-    add_timer(caps, description, chip, cx);
+    timer_add(caps, description, chip, cx);
 };
 
 /// TIM3 and TIM4, which share their kind, but not their triggers.
 const TIM3: Constructor = |description, chip, cx| {
     let caps = if description.name == "TIM4" { &timer::f4::TIM4 } else { &timer::f4::TIM3 };
-    add_timer(caps, description, chip, cx);
+    timer_add(caps, description, chip, cx);
 };
 
 const TIM9: Constructor =
-    |description, chip, cx| add_timer(&timer::f4::TIM9, description, chip, cx);
+    |description, chip, cx| timer_add(&timer::f4::TIM9, description, chip, cx);
 const TIM10: Constructor =
-    |description, chip, cx| add_timer(&timer::f4::TIM10, description, chip, cx);
+    |description, chip, cx| timer_add(&timer::f4::TIM10, description, chip, cx);
 const TIM11: Constructor =
-    |description, chip, cx| add_timer(&timer::f4::TIM11, description, chip, cx);
+    |description, chip, cx| timer_add(&timer::f4::TIM11, description, chip, cx);

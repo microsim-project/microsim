@@ -9,7 +9,7 @@ use microsim_core::peripheral::Reset;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{ComponentFault, ComponentId, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32c031::{device, part};
@@ -62,9 +62,9 @@ struct Bench {
 fn bench_of(name: &str) -> Bench {
     let description: &'static Description = Box::leak(Box::new(part(name).unwrap()));
     let mut mcu = Standalone::new(description).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let mut b = Bench { mcu, drivers: BTreeMap::new(), bench };
     b.clock();
     b
@@ -73,9 +73,9 @@ fn bench_of(name: &str) -> Bench {
 /// An STM32C031 in an LQFP48, whose pins carry PA9 to PA12 each.
 fn bench() -> Bench {
     let mut mcu = Standalone::new(device()).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let mut b = Bench { mcu, drivers: BTreeMap::new(), bench };
     b.clock();
     b
@@ -140,7 +140,7 @@ impl Bench {
         let net = self.pin(name);
         let driver = match self.drivers.get(name) {
             Some(&driver) => driver,
-            None => self.mcu.nets_mut().add_driver(net, self.bench, Electrical::PLACEHOLDER),
+            None => self.mcu.nets_mut().driver_add(net, self.bench, Electrical::PLACEHOLDER),
         };
         self.drivers.insert(name.into(), driver);
         self.mcu.drive(driver, drive);
@@ -257,7 +257,7 @@ fn accesses_narrower_than_a_word_are_refused() {
 #[test]
 fn accesses_need_the_clock() {
     let mut mcu = Standalone::new(device()).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
     let refusal = refused("SYSCFG with its clock disabled in RCC_APBENR2");
     assert_eq!(mcu.read(SYSCFG, Size::Word), refusal);
 }

@@ -10,7 +10,7 @@ use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::Level;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32c031::device;
@@ -74,7 +74,7 @@ struct Bench {
 /// rev 4 table 14).
 fn bench() -> Bench {
     let mut mcu = Standalone::new(device()).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
     let mut b = Bench { mcu };
     // RM0490 rev 6 sections 6.4.12 to 6.4.15: GPIOBEN; USART2EN; SYSCFGEN,
     // USART1EN, TIM16EN and TIM17EN.

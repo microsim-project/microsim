@@ -31,23 +31,23 @@ struct Controls {
 /// A 74LS273 with `timing`, its inputs driven from a bench: CLR high and CLK
 /// low from the start, and every D as `d` gives, bit 0 on 1D.
 fn bench(sim: &mut Sim, timing: Timing, d: u8, rails: Rails) -> (Controls, Pins) {
-    let mut net = |name: String| sim.add_net(name);
+    let mut net = |name: String| sim.net_add(name);
     let pins = Pins {
         clr: net("CLR".into()),
         clk: net("CLK".into()),
         d: std::array::from_fn(|index| net(format!("{}D", index + 1))),
         q: std::array::from_fn(|index| net(format!("{}Q", index + 1))),
     };
-    let u1 = sim.add_component("U1", Some("74LS273"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("74LS273"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), pins, timing);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let controls = Controls {
         bench,
-        clr: sim.build(bench).add_driver(pins.clr, Electrical::PLACEHOLDER),
-        clk: sim.build(bench).add_driver(pins.clk, Electrical::PLACEHOLDER),
-        d: pins.d.map(|net| sim.build(bench).add_driver(net, Electrical::PLACEHOLDER)),
+        clr: sim.build(bench).driver_add(pins.clr, Electrical::PLACEHOLDER),
+        clk: sim.build(bench).driver_add(pins.clk, Electrical::PLACEHOLDER),
+        d: pins.d.map(|net| sim.build(bench).driver_add(net, Electrical::PLACEHOLDER)),
     };
     sim.drive(controls.clr, Drive::High);
     sim.drive(controls.clk, Drive::Low);
@@ -62,7 +62,7 @@ fn level(high: bool) -> Drive {
 }
 
 /// Drive every D to `byte`, bit 0 on 1D.
-fn set_d(cx: TaskCx, controls: Controls, byte: u8) {
+fn d_set(cx: TaskCx, controls: Controls, byte: u8) {
     for (bit, driver) in controls.d.into_iter().enumerate() {
         cx.drive(driver, level(byte >> bit & 1 != 0));
     }
@@ -70,7 +70,7 @@ fn set_d(cx: TaskCx, controls: Controls, byte: u8) {
 
 /// Clock `byte` in: set D, raise CLK after `HALF`, and lower it after another.
 async fn clock_in(cx: TaskCx, controls: Controls, byte: u8) {
-    set_d(cx, controls, byte);
+    d_set(cx, controls, byte);
     cx.delay(HALF).await;
     cx.drive(controls.clk, Drive::High);
     cx.delay(HALF).await;
@@ -110,7 +110,7 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 #[test]
 fn nobody_knows_what_the_flip_flops_hold_until_clocked_or_cleared() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (_, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0x5a, rails);
     assert_eq!(sim.run_until(Time::from_us(1)), OK);
     for net in pins.q {
@@ -128,7 +128,7 @@ fn nobody_knows_what_the_flip_flops_hold_until_clocked_or_cleared() {
 fn the_rising_clock_edge_takes_d() {
     for (timing, [rise, fall]) in [(Timing::TYPICAL_5V, [17, 18]), (Timing::MAX_5V, [27, 27])] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins) = bench(&mut sim, timing, 0, rails);
         sim.build(controls.bench).spawn(move |cx| async move {
             clock_in(cx, controls, 0xa5).await;
@@ -152,22 +152,22 @@ fn the_rising_clock_edge_takes_d() {
 #[test]
 fn d_has_no_effect_between_rising_edges() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         clock_in(cx, controls, 0x0f).await;
         // CLK is low: change D, then raise CLK, change D while it is high, and
         // lower it.
         cx.delay(HALF).await;
-        set_d(cx, controls, 0xf0);
+        d_set(cx, controls, 0xf0);
         cx.delay(HALF).await;
         cx.drive(controls.clk, Drive::High);
         cx.delay(HALF).await;
-        set_d(cx, controls, 0x33);
+        d_set(cx, controls, 0x33);
         cx.delay(HALF).await;
         cx.drive(controls.clk, Drive::Low);
         cx.delay(HALF).await;
-        set_d(cx, controls, 0x44);
+        d_set(cx, controls, 0x44);
     });
     assert_eq!(sim.run_until(Time::from_us(2)), OK);
     // 0x0f at 100 ns. 0xf0 at 400 ns. Nothing after.
@@ -185,7 +185,7 @@ fn d_has_no_effect_between_rising_edges() {
 fn clear_acts_at_once() {
     for (timing, delay) in [(Timing::TYPICAL_5V, 18), (Timing::MAX_5V, 27)] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins) = bench(&mut sim, timing, 0, rails);
         sim.build(controls.bench).spawn(move |cx| async move {
             clock_in(cx, controls, 0xff).await;
@@ -214,7 +214,7 @@ fn clear_acts_at_once() {
 #[test]
 fn power_up_with_clr_low_clears() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0xff, rails);
     sim.drive(controls.clr, Drive::Low);
     assert_eq!(sim.run_until(Time::from_us(1)), OK);
@@ -225,7 +225,7 @@ fn power_up_with_clr_low_clears() {
 #[test]
 fn an_unknown_d_is_clocked_in_as_unknown() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0, rails);
     sim.drive(controls.d[2], Drive::Unknown);
     sim.build(controls.bench).spawn(move |cx| async move {
@@ -246,7 +246,7 @@ fn an_unknown_d_is_clocked_in_as_unknown() {
 #[test]
 fn clocking_in_a_floating_d_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, 0, rails);
     sim.drive(controls.d[6], Drive::HighZ);
     sim.build(controls.bench).spawn(move |cx| async move {
@@ -265,7 +265,7 @@ fn clocking_in_a_floating_d_is_a_finding() {
 #[test]
 fn a_floating_clr_loses_the_flip_flops() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         clock_in(cx, controls, 0x81).await;
@@ -287,7 +287,7 @@ fn a_floating_clr_loses_the_flip_flops() {
 #[test]
 fn another_driver_on_an_output_is_a_contention() {
     let chip = |sim: &mut Builder, [clr, clk]: [NetId; 2], q: [NetId; 8]| {
-        let d = std::array::from_fn(|index| sim.add_net(format!("{}D", index + 1)));
+        let d = std::array::from_fn(|index| sim.net_add(format!("{}D", index + 1)));
         add(sim, Pins { clr, clk, d, q }, Timing::TYPICAL_5V);
     };
     let contenders = contenders(chip, [Drive::Low, Drive::Low]);
@@ -300,7 +300,7 @@ fn another_driver_on_an_output_is_a_contention() {
 const EDGE: Time = ns(300);
 
 /// Run a script against a bench with `timing`, every D low, until 2 us.
-fn run_bench<F>(
+fn bench_run<F>(
     timing: Timing,
     script: impl FnOnce(TaskCx, Controls) -> F + Send + 'static,
 ) -> Result<Stop, Fault>
@@ -308,7 +308,7 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, _) = bench(&mut sim, timing, 0, rails);
     sim.build(controls.bench).spawn(move |cx| script(cx, controls));
     sim.run_until(Time::from_us(2))
@@ -334,7 +334,7 @@ impl Pin {
 
 /// Drive the bench's inputs at the times given, in order of time.
 fn events(timing: Timing, events: Vec<(Time, Pin, Drive)>) -> Result<Stop, Fault> {
-    run_bench(timing, move |cx, controls| async move {
+    bench_run(timing, move |cx, controls| async move {
         let mut events = events;
         events.sort_by_key(|&(at, _, _)| at);
         for (at, pin, drive) in events {
@@ -429,14 +429,14 @@ fn clr_must_be_inactive_before_the_clock_edge() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{SN74LS273, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = SN74LS273.wiring(package_nets(&SN74LS273));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!([pins.clr, pins.clk].map(pin_number), [1, 11]);
     assert_eq!(pins.d.map(pin_number), [3, 4, 7, 8, 13, 14, 17, 18]);
     assert_eq!(pins.q.map(pin_number), [2, 5, 6, 9, 12, 15, 16, 19]);
-    check_pinout(&SN74LS273, [pins.clr, pins.clk].into_iter().chain(pins.d).chain(pins.q));
+    pinout_check(&SN74LS273, [pins.clr, pins.clk].into_iter().chain(pins.d).chain(pins.q));
 }
 
 /// Page 5: each delay, typical and at most.
@@ -447,7 +447,7 @@ fn each_delay_has_a_parameter() {
     use super::{Requirements, TABLE, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param, requirements| {
         Timing::of(&Parameters::new(table).params(param), requirements, &sim)

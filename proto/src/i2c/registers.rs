@@ -41,7 +41,7 @@ pub trait RegisterMap {
     /// The register the pointer is at, if anything has set it.
     fn pointer(&self) -> Option<u8>;
 
-    fn set_pointer(&mut self, pointer: Option<u8>);
+    fn pointer_set(&mut self, pointer: Option<u8>);
 
     /// Where the pointer goes after an access to `register`.
     fn next(&self, register: u8) -> u8;
@@ -85,7 +85,7 @@ async fn transfer(bus: &mut Target, map: &mut impl RegisterMap) -> Result<(), Co
 /// written.
 async fn write(bus: &mut Target, map: &mut impl RegisterMap) -> Result<(), ComponentFault> {
     let Ok(register) = bus.receive().await else { return Ok(()) };
-    map.set_pointer(Some(register));
+    map.pointer_set(Some(register));
     if bus.respond(true).await.is_err() {
         return Ok(());
     }
@@ -96,7 +96,7 @@ async fn write(bus: &mut Target, map: &mut impl RegisterMap) -> Result<(), Compo
         if bus.respond(true).await.is_err() {
             return Ok(());
         }
-        map.set_pointer(Some(map.next(register)));
+        map.pointer_set(Some(map.next(register)));
     }
 }
 
@@ -112,11 +112,11 @@ async fn read<M: RegisterMap>(bus: &mut Target, map: &mut M) -> Result<(), Compo
             Err(interrupted) if interrupted.bits == 0 => return Ok(()),
             // Part of it was: where the pointer is, nobody says.
             Err(_) => {
-                map.set_pointer(None);
+                map.pointer_set(None);
                 return Ok(());
             }
         }
-        map.set_pointer(Some(map.next(register)));
+        map.pointer_set(Some(map.next(register)));
         if bus.acknowledged().await != Ok(true) {
             return Ok(());
         }

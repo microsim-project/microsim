@@ -88,7 +88,7 @@ use microsim_desc::Chip;
 
 use super::sfr::{IFG1, RPCR, ifg1, rpcr};
 use super::sys::{Depth, Lpmx5, Shared, depth, flag, source};
-use super::{read_lane, write_lane};
+use super::{lane_read, lane_write};
 use crate::port::Pin;
 use crate::reset::{BY, last_pulse, nmi_edges_after};
 
@@ -178,7 +178,7 @@ pub struct Logic {
 
 impl MemoryMapped for Logic {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        Ok(read_lane(cx.shared::<Shared>().sfr[RPCR], addr - self.rst.sfrrpcr, size))
+        Ok(lane_read(cx.shared::<Shared>().sfr[RPCR], addr - self.rst.sfrrpcr, size))
     }
 
     fn write(
@@ -189,7 +189,7 @@ impl MemoryMapped for Logic {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let old = cx.shared::<Shared>().sfr[RPCR];
-        let new = write_lane(old, addr - self.rst.sfrrpcr, size, value) & rpcr::BITS;
+        let new = lane_write(old, addr - self.rst.sfrrpcr, size, value) & rpcr::BITS;
         if old & rpcr::SYSRSTRE != 0 && new & rpcr::SYSRSTRE == 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "SYSRSTRE cleared, which disables TEST's pulldown too (erratum PORT28), \
@@ -299,7 +299,7 @@ async fn behaviour(cx: Cx<Logic>) {
         let written = cx.written();
         let now = cx.now();
         let sfrrpcr = cx.access(|_, bus| bus.shared::<Shared>().sfr[RPCR]);
-        drive_pull(&cx, rst, sfrrpcr);
+        pull_drive(&cx, rst, sfrrpcr);
         // A reset selects the reset function, so the chip runs.
         if sfrrpcr & rpcr::SYSNMI != 0 {
             let since = cx.regs(|logic| logic.nmi_since).unwrap_or(started);
@@ -316,7 +316,7 @@ async fn behaviour(cx: Cx<Logic>) {
             (at, level, last_pulse(history, started))
         });
         if let Some((fell, rose)) = pulse {
-            check_pulse(&cx, rst.pin, fell, rose);
+            pulse_check(&cx, rst.pin, fell, rose);
         }
         match seen_level(level, at, pulse, &mut seen_low) {
             Level::Low => {
@@ -343,7 +343,7 @@ async fn behaviour(cx: Cx<Logic>) {
                     continue;
                 };
                 if release <= now || first([cx.until(release), changed, written]).await.0 == 0 {
-                    cx.access(|_, bus| bus.release_reset());
+                    cx.access(|_, bus| bus.reset_release());
                     held = None;
                 }
             }
@@ -367,7 +367,7 @@ async fn lpmx5(cx: &Cx<Logic>, rst: Rst, wake: Wake) {
         return;
     }
     cx.access(|_, bus| bus.memory(MemoryRequest::PowerOff(wake.ram)));
-    drive_pull(cx, rst, cx.access(|_, bus| bus.shared::<Shared>().sfr[RPCR]));
+    pull_drive(cx, rst, cx.access(|_, bus| bus.shared::<Shared>().sfr[RPCR]));
     let (woken, lpmx5) = loop {
         let changed = [cx.changed(rst.pin.net), cx.changed(wake.net)];
         if by_rst(cx, rst) {
@@ -397,7 +397,7 @@ async fn lpmx5(cx: &Cx<Logic>, rst: Rst, wake: Wake) {
     }
     cx.access(|_, bus| {
         bus.shared_mut::<Shared>().lpmx5 = None;
-        bus.release_reset();
+        bus.reset_release();
     });
 }
 
@@ -424,7 +424,7 @@ fn by_rst(cx: &Cx<Logic>, rst: Rst) -> bool {
 
 /// Drive the pull resistor of `rst` as SFRRPCR at `value` selects, if it
 /// does not already.
-fn drive_pull(cx: &Cx<Logic>, rst: Rst, value: u16) {
+fn pull_drive(cx: &Cx<Logic>, rst: Rst, value: u16) {
     let drive = pull(value);
     if cx.regs(|logic| std::mem::replace(&mut logic.pulled, drive)) != drive {
         cx.drive(rst.pull, drive);
@@ -460,7 +460,7 @@ fn seen_level(
 
 /// Report a low pulse from `fell` to `rose` on `pin` that is shorter than
 /// tRESET, once.
-fn check_pulse(cx: &Cx<Logic>, pin: Pin, fell: Time, rose: Time) {
+fn pulse_check(cx: &Cx<Logic>, pin: Pin, fell: Time, rose: Time) {
     let shortest = cx.regs(|logic| logic.shortest);
     if rose - fell >= shortest || cx.regs(|logic| logic.reported) == Some(fell) {
         return;

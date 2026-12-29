@@ -23,13 +23,13 @@ fn loaded(
     load: u64,
 ) -> Standalone {
     let mut mcu = Standalone::new(Config::new(device).skip_start_up()).unwrap();
-    mcu.set_volts(volts);
+    mcu.volts_set(volts);
     mcu.sim.allow(FindingKind::Overcurrent);
     let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     let ends = [net, if high { rails.gnd } else { rails.vcc }];
     let resistance = Resistance::from_ohms(load);
-    let mut r1 = mcu.sim.build_component("R1", None).on(rails);
-    r1.add_element(Element::Resistor { ends, resistance });
+    let mut r1 = mcu.sim.component_build("R1", None).on(rails);
+    r1.element_add(Element::Resistor { ends, resistance });
     if let Some(bit) = pin.strip_prefix('P') {
         let port = PORTS + 5 * (u32::from(bit.as_bytes()[0]) - u32::from(b'A'));
         let bit = 1 << bit[1..].parse::<u32>().unwrap();

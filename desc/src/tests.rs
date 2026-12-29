@@ -1957,7 +1957,7 @@ fn a_parameter_is_set_to_a_value_of_its_quantity_within_its_limits() {
     let chip = arm();
     let mut params = Params::default();
     let set = |params: &mut Params, symbol, value: &dyn param::Parameter| {
-        let set = set_param("SAMPLE32", &chip.parameters, &[], params, symbol, value, false);
+        let set = param_set("SAMPLE32", &chip.parameters, &[], params, symbol, value, false);
         set.map_err(|error| error.to_string())
     };
     set(&mut params, "tRSTTEMPO", &Param::Maximum).unwrap();
@@ -2000,10 +2000,10 @@ fn pulls(
     let mut params = Params::default();
     params.all(Param::Typical);
     choose(&mut |symbol, value| {
-        set_param("SAMPLE32", &chip.parameters, &pads, &mut params, symbol, &value, false)
+        param_set("SAMPLE32", &chip.parameters, &pads, &mut params, symbol, &value, false)
     });
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let drivers =
         PadDrivers::new(["RPU", "RPD"], &pads, &chip.outputs, &chip.parameters, &params, &sim, u1);
     let drivers = drivers.unwrap();
@@ -2052,7 +2052,7 @@ fn only_a_resistance_can_be_set_for_a_pad_and_only_for_one_of_the_chips() {
 fn a_time_parameter_has_the_value_its_settings_choose() {
     let chip = arm();
     let mut sim = Sim::with_seed(1);
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let tempo = chip.parameter("tRSTTEMPO").unwrap();
     let mut params = Params::default();
     params.all(Param::Maximum);
@@ -2074,7 +2074,7 @@ fn a_time_parameter_has_the_value_its_settings_choose() {
 fn a_voltage_parameter_has_the_value_its_settings_choose() {
     let chip = arm();
     let mut sim = Sim::with_seed(1);
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let por = chip.parameter("VPOR").unwrap();
     let mut params = Params::default();
     params.all(Param::Minimum);
@@ -2125,10 +2125,10 @@ fn driven(chip: &Chip, pad: &str, supply: f64, set: &[(&str, &str)]) -> Electric
     let pads = ["PD0", "PD6"].map(str::to_owned);
     let mut params = Params::default();
     for (symbol, value) in set {
-        set_param("SAMPLE8", &chip.parameters, &pads, &mut params, symbol, value, false).unwrap();
+        param_set("SAMPLE8", &chip.parameters, &pads, &mut params, symbol, value, false).unwrap();
     }
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let (pulls, parameters) = (["RPU", "RPD"], &chip.parameters);
     let drivers = PadDrivers::new(pulls, &pads, &chip.outputs, parameters, &params, &sim, u1);
     drivers.unwrap().of(pad).at(supply)
@@ -2178,7 +2178,7 @@ fn a_resistance_of_an_output_is_at_most_the_highest_of_its_datasheet() {
     let set = |symbol, value: &dyn param::Parameter| {
         let pads = ["PD0".to_owned()];
         let mut params = Params::default();
-        let set = set_param("SAMPLE8", &chip.parameters, &pads, &mut params, symbol, value, false);
+        let set = param_set("SAMPLE8", &chip.parameters, &pads, &mut params, symbol, value, false);
         set.map_err(|error| error.to_string())
     };
     let outside = |symbol, given, most| {
@@ -2197,9 +2197,9 @@ fn an_output_set_to_the_datasheets_maximum_keeps_its_resistance_by_supply() {
     let mut params = Params::default();
     let pads = ["PD6".to_owned()];
     let maximum = &Param::Maximum;
-    set_param("SAMPLE8", &chip.parameters, &pads, &mut params, "ROL", maximum, false).unwrap();
+    param_set("SAMPLE8", &chip.parameters, &pads, &mut params, "ROL", maximum, false).unwrap();
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let (pulls, parameters) = (["RPU", "RPD"], &chip.parameters);
     let drivers = PadDrivers::new(pulls, &pads, &chip.outputs, parameters, &params, &sim, u1);
     assert!(near(drivers.unwrap().of("PD6").at(5.0).low, 50.0));

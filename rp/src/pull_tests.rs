@@ -28,8 +28,8 @@ fn measured(chip: &mut Standalone, pin: &str, up: bool) -> f64 {
     let (net, rails) = (chip.pad(pin).unwrap(), chip.rails);
     let (to, other) = if up { (rails.vcc, rails.gnd) } else { (rails.gnd, rails.vcc) };
     let resistance = Resistance::from_ohms(40_000);
-    let mut r1 = chip.sim.build_component("R1", None).on(rails);
-    r1.add_element(Element::Resistor { ends: [net, other], resistance });
+    let mut r1 = chip.sim.component_build("R1", None).on(rails);
+    r1.element_add(Element::Resistor { ends: [net, other], resistance });
     let across = |a: NetId, b: NetId| chip.sim.voltage(a, b).unwrap().abs();
     (40_000.0 * across(to, net) / across(net, other)).round()
 }

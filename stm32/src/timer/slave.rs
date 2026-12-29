@@ -291,12 +291,12 @@ impl Regs {
 
     /// Start or stop counting the timer clock at `cx`'s cycle, as the settings
     /// and TRGI have it now.
-    pub(super) fn follow_clock(&mut self, cx: &BusCx) {
+    pub(super) fn clock_follow(&mut self, cx: &BusCx) {
         let cycle = cx.cycle;
-        self.follow_clock_at(cycle, cx);
+        self.clock_follow_at(cycle, cx);
     }
 
-    fn follow_clock_at(&mut self, cycle: u64, cx: &BusCx) {
+    fn clock_follow_at(&mut self, cycle: u64, cx: &BusCx) {
         match (self.next_tick, self.counting() && !self.clocked_externally()) {
             (None, true) => {
                 self.ck_psc = self.timer_clock(cx);
@@ -320,18 +320,18 @@ impl Regs {
             return;
         }
         self.cr1 = if on { self.cr1 | CEN } else { self.cr1 & !CEN };
-        self.hold_clock(cx);
+        self.clock_hold(cx);
     }
 
     /// Have the clock tree keep the timer's clock while CEN is set, which an
     /// update event clears in one-pulse mode.
-    pub(super) fn hold_clock(&mut self, cx: &mut BusCx) {
+    pub(super) fn clock_hold(&mut self, cx: &mut BusCx) {
         let on = self.running();
         if std::mem::replace(&mut self.held, on) == on {
             return;
         }
         let shared = cx.shared_mut::<Shared>();
-        shared.clocks.hold_pclk(on);
+        shared.clocks.pclk_hold(on);
         // ES0418 rev 6 section 2.8.6: the timer is "fully functional as long as
         // the SYSCLK-to-PCLK frequency ratio remains smaller than or equal to
         // four".
@@ -348,7 +348,7 @@ impl Regs {
     pub(super) fn tell_gate(&mut self, cx: &mut BusCx) {
         let hold = self.hold(cx);
         if std::mem::replace(&mut self.told, hold) != hold {
-            cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+            cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
         }
     }
 
@@ -418,7 +418,7 @@ impl Regs {
 
     /// Hold OCxREF low on the channels with OCxCE while what clears it is
     /// high.
-    pub(super) fn clear_outputs(&mut self) {
+    pub(super) fn outputs_clear(&mut self) {
         if !self.clearing() {
             return;
         }
@@ -433,7 +433,7 @@ impl Regs {
     /// The counter overflowed: OCxREF of a channel with OCxCE and a duty of
     /// 100%, which no comparison would make active again, "is enabled again"
     /// (section 18.3.12).
-    pub(super) fn enable_full_outputs(&mut self) {
+    pub(super) fn full_outputs_enable(&mut self) {
         for index in self.outputs() {
             let ccr = self.channels[index].ccr_now;
             let full = match self.pwm2(index) {
@@ -449,7 +449,7 @@ impl Regs {
 
     /// Follow the inputs that the settings use now, from `cx`'s cycle on, and
     /// no others. An unclear input is a finding, and reads as low.
-    pub(super) fn follow_triggers(&mut self, cx: &mut BusCx) {
+    pub(super) fn triggers_follow(&mut self, cx: &mut BusCx) {
         let now = cx.time();
         let (trigger, encoding) = (self.trigger_source(), self.encoding());
         let (capture, clear) = (self.capture_source(), self.clear_source());
@@ -532,7 +532,7 @@ impl Regs {
             if self.running() {
                 self.raise(TIF, cycle);
             }
-            self.follow_clock_at(cycle, cx);
+            self.clock_follow_at(cycle, cx);
         } else if edge && self.slave_mode() != sms::DISABLED {
             self.triggered(cycle, cx);
         }
@@ -612,7 +612,7 @@ impl Regs {
             cx.report(Finding::erratum(cx.clock.time_of_edge(cycle), LOST_PULSE));
         }
         if matches!(mode, sms::RESET | sms::RESET_TRIGGER) {
-            self.generate_update(cycle);
+            self.update_generate(cycle);
         }
         if mode == sms::RESET_TRIGGER {
             // After the update event of the reset, which ends a pulse.
@@ -621,7 +621,7 @@ impl Regs {
         }
         if matches!(mode, sms::TRIGGER | sms::RESET_TRIGGER) {
             self.enable(true, cx);
-            self.follow_clock_at(cycle, cx);
+            self.clock_follow_at(cycle, cx);
         }
         if mode == sms::EXTERNAL_CLOCK {
             self.clock_edge(cycle);
@@ -646,11 +646,11 @@ impl Regs {
                 self.channels[index].ocref = level;
             }
         }
-        self.clear_outputs();
+        self.outputs_clear();
     }
 
     /// Take a write of TIMx_SMCR.
-    pub(super) fn write_smcr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    pub(super) fn smcr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         reserved(value, self.caps.smcr, "a reserved bit of TIMx_SMCR")?;
         let modes = [self.smcr, value].map(sms_of);
         let captures = |(ccmr, ccer)| captures_trc(ccmr, ccer);
@@ -665,14 +665,14 @@ impl Regs {
             });
         }
         for (ccmr, ccer) in self.compare_controls() {
-            self.check_slave(self.control(), self.cr2, value, ccmr, ccer)?;
+            self.slave_check(self.control(), self.cr2, value, ccmr, ccer)?;
         }
         if (self.smcr ^ value) & ETPS != 0 {
             self.slave.divider = Divider::default();
         }
         self.smcr = value;
-        self.follow_triggers(cx);
-        self.follow_clock(cx);
+        self.triggers_follow(cx);
+        self.clock_follow(cx);
         self.compare();
         Ok(())
     }
@@ -699,11 +699,11 @@ impl Regs {
 
     /// Whether the channels in a retriggerable one-pulse mode can have ARR at
     /// `arr`, with TIMx_CR1 at `cr1`.
-    pub(super) fn check_pulses(&self, cr1: u32, arr: u32) -> Result<(), PeripheralFault> {
+    pub(super) fn pulses_check(&self, cr1: u32, arr: u32) -> Result<(), PeripheralFault> {
         for (ccmr, ccer) in self.compare_controls() {
             for (index, channel) in self.channels.iter().enumerate() {
                 if self.pulses(index, ccmr, ccer) {
-                    check_pulse(channel.ccr, cr1 & DIR != 0, arr)?;
+                    pulse_check(channel.ccr, cr1 & DIR != 0, arr)?;
                 }
             }
         }
@@ -737,7 +737,7 @@ impl Regs {
             {
                 "OCREF clear of a timer channel in retriggerable one-pulse mode (OCxCE)"
             } else {
-                check_pulse(channel.ccr, down, self.arr)?;
+                pulse_check(channel.ccr, down, self.arr)?;
                 continue;
             };
             return Err(PeripheralFault::Unmodelled { what });
@@ -747,7 +747,7 @@ impl Regs {
 
     /// Whether the channels with OCxCE can be cleared as `smcr` and `ccmr`
     /// would have it.
-    fn check_clear(&self, smcr: u32, ccmr: [u32; 3]) -> Result<(), PeripheralFault> {
+    fn clear_check(&self, smcr: u32, ccmr: [u32; 3]) -> Result<(), PeripheralFault> {
         if !(1..=6).any(|n| clearable(ccmr, n)) {
             return Ok(());
         }
@@ -772,7 +772,7 @@ impl Regs {
 
     /// Whether the slave mode controller can work as `cr1`, `cr2`, `smcr`,
     /// `ccmr` and `ccer` would have it.
-    pub(super) fn check_slave(
+    pub(super) fn slave_check(
         &self,
         cr1: u32,
         cr2: u32,
@@ -782,7 +782,7 @@ impl Regs {
     ) -> Result<(), PeripheralFault> {
         let (mode, trigger) = (sms_of(smcr), ts_of(smcr));
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
-        self.check_clear(smcr, ccmr)?;
+        self.clear_check(smcr, ccmr)?;
         self.check_retriggerable(cr1, smcr, ccmr, ccer)?;
         if smcr & ECE != 0 || (mode != sms::DISABLED || commutates(cr2)) && trigger == ts::ETRF {
             check_external(cr1, smcr)?;
@@ -800,7 +800,7 @@ impl Regs {
                 _ => return refuse("timer input capture from TRC (CCxS = 11) with TS above 00100"),
             }
             if trigger == ts::TI1F_ED {
-                check_input(0, ccmr, 0)?;
+                input_check(0, ccmr, 0)?;
             }
         }
         if matches!(mode, sms::ENCODER_3 | sms::GATED | sms::EXTERNAL_CLOCK)
@@ -828,7 +828,7 @@ impl Regs {
                 return refuse("timer encoder modes 1 and 2 (TIMx_SMCR SMS)");
             }
             sms::ENCODER_3 if self.caps.up_down => {
-                check_encoder(cr1, ccmr, ccer)?;
+                encoder_check(cr1, ccmr, ccer)?;
                 // An internal trigger that is not there sets no TIF.
                 if trigger < 4 && !commutates(cr2) {
                     return Ok(());
@@ -847,10 +847,10 @@ impl Regs {
             ts::TI1F_ED if mode == sms::GATED => {
                 refuse("timer gated mode with TI1F_ED as the trigger (TIMx_SMCR SMS, TS)")
             }
-            ts::TI1F_ED => check_input(0, ccmr, 0),
+            ts::TI1F_ED => input_check(0, ccmr, 0),
             ts::TI1FP1 | ts::TI2FP2 => {
                 let index = (trigger - ts::TI1FP1) as usize;
-                check_input(index, ccmr, ccer)?;
+                input_check(index, ccmr, ccer)?;
                 // Section 18.3.18: both edges do "not have any effect in gated
                 // mode", which leaves the level open.
                 if mode == sms::GATED && ccer & ccnp(index + 1) != 0 {
@@ -906,9 +906,9 @@ fn check_external(cr1: u32, smcr: u32) -> Result<(), PeripheralFault> {
 }
 
 /// Whether TI1 and TI2 can go to an encoder with `cr1`, `ccmr` and `ccer`.
-fn check_encoder(cr1: u32, ccmr: [u32; 3], ccer: u32) -> Result<(), PeripheralFault> {
-    check_input(0, ccmr, ccer)?;
-    check_input(1, ccmr, ccer)?;
+fn encoder_check(cr1: u32, ccmr: [u32; 3], ccer: u32) -> Result<(), PeripheralFault> {
+    input_check(0, ccmr, ccer)?;
+    input_check(1, ccmr, ccer)?;
     // Section 18.3.15: "CC1NP and CC2NP must be kept cleared", and "the counter
     // just counts continuously between 0 and the auto-reload value".
     let what = if ccer & (ccnp(1) | ccnp(2)) != 0 {
@@ -923,8 +923,8 @@ fn check_encoder(cr1: u32, ccmr: [u32; 3], ccer: u32) -> Result<(), PeripheralFa
 
 /// Whether TIx, of channel `index`, can go to the slave mode controller, with
 /// CCxP and CCxNP as in `ccer`. A channel that captures is checked for that too
-/// (see [`Regs::check_channels`]).
-fn check_input(index: usize, ccmr: [u32; 3], ccer: u32) -> Result<(), PeripheralFault> {
+/// (see [`Regs::channels_check`]).
+fn input_check(index: usize, ccmr: [u32; 3], ccer: u32) -> Result<(), PeripheralFault> {
     let n = index + 1;
     let channel = ccmr[0] >> ccmr_shift(n);
     let what = if channel & CC1S == 0 && channel & (0xFF | OC1M_3) != 0 {

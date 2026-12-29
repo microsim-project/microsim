@@ -8,7 +8,7 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::ComponentFault;
-use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 use super::Cpu;
 use super::scs::exception::*;
@@ -46,7 +46,7 @@ mod timing;
 /// of flash and runs at [`CODE`], so it must not use its own absolute
 /// addresses.
 fn code(elf: &[u8]) -> Vec<u16> {
-    let segments = parse_elf(elf, EM_ARM).unwrap();
+    let segments = elf_parse(elf, EM_ARM).unwrap();
     let [segment] = &segments[..] else { panic!("one segment of code") };
     assert_eq!(segment.addr, FLASH_BASE);
     segment.data.chunks(2).map(|h| u16::from_le_bytes([h[0], h[1]])).collect()
@@ -488,7 +488,7 @@ fn exception_entry_clears_the_monitor() {
         "
     );
     let mut m = Machine::cortex_m4();
-    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     m.reset().unwrap();
     m.cpu.r[1] = RAM_BASE;
     for _ in 0..4 {
@@ -559,7 +559,7 @@ fn faultmask_is_cleared_by_cpsie_and_exception_return() {
         "
     );
     let mut m = Machine::cortex_m4();
-    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     m.reset().unwrap();
     m.cpu.r[0] = 7;
     for _ in 0..4 {
@@ -974,7 +974,7 @@ fn exception_entry_return_and_tail_chaining_take_their_cycles() {
         "
     );
     let mut m = Machine::cortex_m4();
-    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     m.reset().unwrap();
     // ICSR.PENDSVSET, from the SVC handler.
     m.cpu.r[1] = 0xE000_ED04;
@@ -1018,7 +1018,7 @@ fn stkalign_aligns_the_exception_frame_to_8_bytes() {
     );
     for (ccr, frame, padded) in [(0x200, STACK_TOP - 0x28, true), (0, STACK_TOP - 0x24, false)] {
         let mut m = Machine::cortex_m4();
-        m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+        m.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
         m.reset().unwrap();
         m.cpu.r[0] = CCR;
         m.cpu.r[1] = ccr;
@@ -1068,7 +1068,7 @@ fn exception_entry_stacks_q_and_the_whole_ipsr() {
     // IRQ 84 at a lower priority than SVCall, which it must let preempt.
     m.cpu.r[3] = 0xE000_E454;
     m.cpu.r[4] = 0x10;
-    m.cpu.set_irq_lines(&[0, 1 << 20]);
+    m.cpu.irq_lines_set(&[0, 1 << 20]);
     for _ in 0..5 {
         m.step().unwrap();
     }
@@ -1283,7 +1283,7 @@ fn an_exception_in_an_it_block_returns_into_it() {
         "
     );
     let mut m = Machine::cortex_m4();
-    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     m.reset().unwrap();
     // ICSR.PENDSVSET.
     m.cpu.r[1] = 0xE000_ED04;
@@ -2094,7 +2094,7 @@ fn machine_with_85_irqs(elf: &[u8]) -> M4 {
     let config =
         super::Config { irq_count: 85, stop_on_hard_fault: true, ..super::Config::cortex_m4f() };
     let mut m = Machine::with_v7m_config(config);
-    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     m.reset().unwrap();
     m
 }
@@ -2125,7 +2125,7 @@ fn line_84_raises_its_interrupt() {
     m.cpu.r[0] = 0xE000_E108;
     m.cpu.r[1] = 1 << 20;
     m.step().unwrap();
-    m.cpu.set_irq_lines(&[0, 1 << 20]);
+    m.cpu.irq_lines_set(&[0, 1 << 20]);
     assert_eq!(m.step().unwrap(), 12);
     assert_eq!(m.cpu.ipsr, 100);
 }

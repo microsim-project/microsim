@@ -8,11 +8,11 @@
 
 use microsim_asm::avr_asm;
 use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
-use microsim_core::chip::oscillator::{self, add_crystal};
+use microsim_core::chip::oscillator::{self, crystal_add};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Crystal, Drive, Electrical, Level, NetId};
 use microsim_core::units::{Capacitance, Frequency};
-use microsim_loader::{EM_AVR, parse_elf};
+use microsim_loader::{EM_AVR, elf_parse};
 use microsim_parts::io::mcp23s17::{self, Pins, Timing};
 
 /// Makes GPA0 to GPA7 outputs, writes 0xA5 to GPIOA and reads GPIOB into
@@ -73,17 +73,17 @@ const GPB: u8 = 0x3C;
 
 fn board(spcr: u8) -> (Standalone, Pins) {
     let mut mcu = crystal_16mhz();
-    mcu.load(&parse_elf(FIRMWARE, EM_AVR).unwrap()).unwrap();
+    mcu.load(&elf_parse(FIRMWARE, EM_AVR).unwrap()).unwrap();
     mcu.cpu.r[20] = spcr;
     let [cs, si, so, sck] = ["PB2", "PB3", "PB4", "PB5"].map(|name| mcu.pad(name).unwrap());
 
     let rails = mcu.rails;
     let sim = &mut mcu.sim;
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut driven = |name: &str, drive: Drive| {
-        let net = sim.add_net(name);
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let net = sim.net_add(name);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         net
     };
@@ -102,13 +102,13 @@ fn board(spcr: u8) -> (Standalone, Pins) {
         a1,
         a2,
         reset,
-        int_a: sim.add_net("INTA"),
-        int_b: sim.add_net("INTB"),
-        gpa: std::array::from_fn(|bit| sim.add_net(format!("GPA{bit}"))),
+        int_a: sim.net_add("INTA"),
+        int_b: sim.net_add("INTB"),
+        gpa: std::array::from_fn(|bit| sim.net_add(format!("GPA{bit}"))),
         gpb,
     };
-    let u2 = sim.add_component("U2", Some("MCP23S17"));
-    sim.set_rails(u2, rails);
+    let u2 = sim.component_add("U2", Some("MCP23S17"));
+    sim.rails_set(u2, rails);
     mcp23s17::add(&mut sim.build(u2), pins, Timing::VDD_2V7);
     (mcu, pins)
 }
@@ -151,7 +151,7 @@ fn crystal_16mhz() -> Standalone {
     let [input, output] = ["PB6", "PB7"].map(|name| mcu.pad(name).unwrap());
     let crystal = Crystal::new(Frequency::from_mhz(16));
     let pins = oscillator::Pins { input, output, ground: mcu.rails.gnd };
-    let mut y1 = mcu.sim.build_component("Y1", None);
-    add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(22));
+    let mut y1 = mcu.sim.component_build("Y1", None);
+    crystal_add(&mut y1, pins, crystal, Capacitance::from_pf(22));
     mcu
 }

@@ -11,7 +11,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, ComponentId, FindingKind, PeripheralFault};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 use microsim_parts::io::pcf8574::{self, Timing, Variant};
 use microsim_proto::i2c::testing::Controller;
 use microsim_proto::i2c::{self};
@@ -116,20 +116,20 @@ fn board(hex: &str, pcf: bool) -> Bench {
 fn board_with(param: Param, hex: &str, pcf: bool) -> Bench {
     let config = Config::new(stm8s103::device()).params(param).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     let (scl, sda) = (mcu.pad("PB4").unwrap(), mcu.pad("PB5").unwrap());
     let rails = mcu.rails;
     let sim = &mut mcu.sim;
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut driven = |net: NetId, drive: Drive| {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
     };
     driven(scl, Drive::PullUp);
     driven(sda, Drive::PullUp);
     let p = pcf.then(|| {
-        let mut net = |name: String| sim.add_net(name);
+        let mut net = |name: String| sim.net_add(name);
         let pins = pcf8574::Pins {
             a0: net("A0".into()),
             a1: net("A1".into()),
@@ -140,13 +140,13 @@ fn board_with(param: Param, hex: &str, pcf: bool) -> Bench {
             p: std::array::from_fn(|bit| net(format!("P{bit}"))),
         };
         for net in [pins.a0, pins.a1, pins.a2] {
-            let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+            let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
             sim.drive(driver, Drive::Low);
         }
-        let int = sim.build(bench).add_driver(pins.int, Electrical::PLACEHOLDER);
+        let int = sim.build(bench).driver_add(pins.int, Electrical::PLACEHOLDER);
         sim.drive(int, Drive::PullUp);
-        let u2 = sim.add_component("U2", Some("PCF8574"));
-        sim.set_rails(u2, rails);
+        let u2 = sim.component_add("U2", Some("PCF8574"));
+        sim.rails_set(u2, rails);
         pcf8574::add(&mut sim.build(u2), Variant::Pcf8574, pins, Timing::MAX);
         pins.p
     });
@@ -291,7 +291,7 @@ impl Bench {
 
     /// A driver from the board on `net`, driving `drive` from now.
     fn driver(&mut self, net: NetId, drive: Drive) -> DriverId {
-        let driver = self.mcu.nets_mut().add_driver(net, self.bench, Electrical::PLACEHOLDER);
+        let driver = self.mcu.nets_mut().driver_add(net, self.bench, Electrical::PLACEHOLDER);
         self.drive(driver, drive);
         driver
     }
@@ -299,7 +299,7 @@ impl Bench {
     /// Drive `drive` with `driver` from now, and run a cycle.
     fn drive(&mut self, driver: DriverId, drive: Drive) {
         let now = self.mcu.time_of_cycle(self.now());
-        self.mcu.schedule_drive(driver, drive, now);
+        self.mcu.driver_schedule(driver, drive, now);
         let next = self.now() + 1;
         self.at(next);
     }
@@ -807,9 +807,9 @@ where
 {
     let config = Config::new(stm8s103::device()).params(param).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     let pins = i2c::Pins { scl: mcu.pad("PB4").unwrap(), sda: mcu.pad("PB5").unwrap() };
-    let mut bench = mcu.sim.build_component("controller", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("controller", None).on(mcu.rails);
     let controller = Controller::on(&mut bench, pins);
     let future = script(controller);
     let task = bench.spawn(|cx| async move {
@@ -819,7 +819,7 @@ where
         result
     });
     assert_eq!(mcu.run_until(Time::from_secs(1)), Ok(Stop::Requested));
-    let result = mcu.sim.take_result(&task).unwrap();
+    let result = mcu.sim.result_take(&task).unwrap();
     (mcu, result)
 }
 
@@ -1150,9 +1150,9 @@ fn a_start_in_the_middle_of_a_byte_to_the_slave_faults() {
     );
     let config = Config::new(stm8s103::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(firmware).unwrap()).unwrap();
+    mcu.load(&ihex_parse(firmware).unwrap()).unwrap();
     let pins = i2c::Pins { scl: mcu.pad("PB4").unwrap(), sda: mcu.pad("PB5").unwrap() };
-    let mut bench = mcu.sim.build_component("controller", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("controller", None).on(mcu.rails);
     let bus = Controller::on(&mut bench, pins);
     bench.spawn(|cx| async move {
         cx.delay(Time::from_us(100)).await;
@@ -1234,9 +1234,9 @@ fn firmware_writes_and_reads_a_pcf8574() {
 #[test]
 fn scl_between_the_thresholds_is_a_finding() {
     let mut b = bench(false);
-    b.mcu.set_volts(5.0);
+    b.mcu.volts_set(5.0);
     let gnd = b.mcu.rails.gnd;
-    b.mcu.sim.add_source(b.scl, gnd, 2.5);
+    b.mcu.sim.source_add(b.scl, gnd, 2.5);
     b.mcu.sim.allow(FindingKind::UnknownInput);
     b.set(CR2, START);
     let later = b.mcu.time_of_cycle(b.now() + 5 * CCR);
@@ -1259,10 +1259,10 @@ fn scl_between_the_thresholds_is_a_finding() {
 #[test]
 fn sda_between_the_thresholds_with_pe_set_is_a_finding() {
     let mut b = bench(false);
-    b.mcu.set_volts(5.0);
+    b.mcu.volts_set(5.0);
     b.mcu.sim.allow(FindingKind::UnknownInput);
     let gnd = b.mcu.rails.gnd;
-    b.mcu.sim.add_source(b.sda, gnd, 2.5);
+    b.mcu.sim.source_add(b.sda, gnd, 2.5);
     let later = b.now() + 10;
     b.at(later);
     let seen: Vec<_> = b.mcu.sim.findings().iter().map(|f| (f.kind, f.net, f.by)).collect();
@@ -1273,10 +1273,10 @@ fn sda_between_the_thresholds_with_pe_set_is_a_finding() {
 #[test]
 fn sda_between_the_thresholds_is_a_finding_once_pe_is_set() {
     let mut b = board(stm8_asm!("wfi"), false);
-    b.mcu.set_volts(5.0);
+    b.mcu.volts_set(5.0);
     b.mcu.sim.allow(FindingKind::UnknownInput);
     let gnd = b.mcu.rails.gnd;
-    b.mcu.sim.add_source(b.sda, gnd, 2.5);
+    b.mcu.sim.source_add(b.sda, gnd, 2.5);
     let later = b.now() + 10;
     b.at(later);
     assert_eq!(b.findings(), []);

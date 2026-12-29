@@ -268,8 +268,8 @@ impl Outputs {
     /// with no words.
     pub(crate) fn new(sim: &mut microsim_core::sim::Builder, index: usize) -> Outputs {
         let mut output = |name: &str| {
-            let net = sim.add_net(format!("I2C{index}_{name}"));
-            let driver = sim.add_driver(net, INTERNAL);
+            let net = sim.net_add(format!("I2C{index}_{name}"));
+            let driver = sim.driver_add(net, INTERNAL);
             sim.drive(driver, Drive::High);
             (net, driver)
         };
@@ -713,7 +713,7 @@ impl Master<'_> {
     }
 
     /// Release SCL and wait until it is high: the cycle it rose at.
-    async fn release_scl(&self) -> Result<u64, Reset> {
+    async fn scl_release(&self) -> Result<u64, Reset> {
         self.set(self.outputs.scl, true);
         loop {
             if self.level(self.outputs.scl) {
@@ -738,7 +738,7 @@ impl Master<'_> {
         self.at(self.fall + hold).await?;
         self.set(self.outputs.sda, sda);
         self.at(self.fall + lcnt + 1).await?;
-        let rose = self.release_scl().await?;
+        let rose = self.scl_release().await?;
         let end = rose + hcnt + spklen + 7;
         self.at(end).await?;
         let level = self.level(self.outputs.sda);
@@ -792,7 +792,7 @@ impl Master<'_> {
         self.at(self.fall + hold).await?;
         self.set(self.outputs.sda, true);
         self.at(self.fall + lcnt + 1).await?;
-        let rose = self.release_scl().await?;
+        let rose = self.scl_release().await?;
         self.at(rose + su_sta).await?;
         self.set(self.outputs.sda, false);
         self.raise(START_DET);
@@ -810,7 +810,7 @@ impl Master<'_> {
         self.at(self.fall + hold).await?;
         self.set(self.outputs.sda, false);
         self.at(self.fall + lcnt + 1).await?;
-        let rose = self.release_scl().await?;
+        let rose = self.scl_release().await?;
         self.at(rose + hcnt).await?;
         self.set(self.outputs.sda, true);
         self.cx.access(|i2c, bus| {
@@ -947,7 +947,7 @@ pub(crate) async fn run(cx: Cx<Bus<I2c>>) {
         };
         let (counts, resets, checked) = cx.access(|i2c, bus| {
             let i2c = &mut i2c.block;
-            let checked = check_bus(i2c, bus);
+            let checked = bus_check(i2c, bus);
             (i2c.counts(), i2c.resets, checked)
         });
         if let Err(what) = checked {
@@ -965,7 +965,7 @@ pub(crate) async fn run(cx: Cx<Bus<I2c>>) {
 
 /// Whether the model can start a transfer on the bus now: with a target
 /// address that is not reserved, pins for SCL and SDA, and the bus free.
-fn check_bus(i2c: &mut I2c, bus: &mut BusCx) -> Result<(), &'static str> {
+fn bus_check(i2c: &mut I2c, bus: &mut BusCx) -> Result<(), &'static str> {
     // "The correct operation of the device is not guaranteed if you
     // program the IC_SAR or IC_TAR to a reserved value", "0x00 to 0x07,
     // or 0x78 to 0x7f" (table 476).

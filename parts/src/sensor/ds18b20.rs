@@ -17,7 +17,7 @@
 //! # The temperature
 //!
 //! The test gives the temperature the chip measures, its error included,
-//! as a [`Quantity`] in °C, or with [`Ds18b20::set_temperature`]. A conversion
+//! as a [`Quantity`] in °C, or with [`Ds18b20::temperature_set`]. A conversion
 //! of one that nobody has set stops the run. A conversion takes tCONV for the
 //! resolution the configuration register sets, at its longest (table 2). The
 //! temperature register holds the temperature from any time in the
@@ -213,7 +213,7 @@ impl Chip {
     }
 
     /// Finish a copy that is over by `now`.
-    fn settle_copy(&mut self, now: Time) {
+    fn copy_settle(&mut self, now: Time) {
         if let Some((memory, done)) = self.copy
             && done <= now
         {
@@ -288,7 +288,7 @@ impl Ds18b20 {
     }
 
     /// Have the chip measure `celsius` from now on.
-    pub fn set_temperature(&self, sim: &mut Sim, celsius: f64) {
+    pub fn temperature_set(&self, sim: &mut Sim, celsius: f64) {
         self.temperature.set_now(sim, celsius);
     }
 
@@ -321,7 +321,7 @@ pub fn add(
     let bus = Target::new(sim, dq, rom, timing.bus, &LABELS, OUTPUT.of(sim));
     let quantity = temperature.clone();
     let device = Device { cx: sim.cx(), chip: chip.clone(), temperature, timing, copies };
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let (mut device, mut bus) = (device.clone(), bus.clone());
         async move {
             if device.chip.get(|chip| chip.copy.is_some()) {
@@ -341,13 +341,13 @@ pub fn add(
     });
     // A copy ends at its time whether or not the bus does anything then.
     let copied = chip.clone();
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut chip = copied.clone();
         async move {
             loop {
                 copies.wait().await;
                 cx.delay(timing.copy).await;
-                chip.with(|chip| chip.settle_copy(cx.now()));
+                chip.with(|chip| chip.copy_settle(cx.now()));
             }
         }
     });
@@ -440,7 +440,7 @@ impl Device {
     /// Finish a conversion or a copy that is over by now.
     fn settle(&mut self) -> Result<(), ComponentFault> {
         let now = self.cx.now();
-        self.chip.with(|chip| chip.settle_copy(now));
+        self.chip.with(|chip| chip.copy_settle(now));
         let Some((started, done)) = self.chip.get(|chip| chip.conversion) else { return Ok(()) };
         if now < done {
             return Ok(());
@@ -556,7 +556,7 @@ impl Device {
                     (chip.th, chip.tl, chip.config) =
                         (chip.eeprom.th, chip.eeprom.tl, chip.eeprom.config);
                 });
-                bus.expect_reset(ComponentFault::Undefined {
+                bus.reset_expect(ComponentFault::Undefined {
                     what: "a read slot after DS18B20 Recall E2, which takes a time the data \
                            sheet does not give",
                 })
@@ -565,7 +565,7 @@ impl Device {
             }
             // Powered on VDD.
             READ_POWER_SUPPLY => {
-                if bus.send_bit(true).await.is_err() {
+                if bus.bit_send(true).await.is_err() {
                     return Ok(());
                 }
             }
@@ -575,7 +575,7 @@ impl Device {
                 });
             }
         }
-        bus.expect_reset(over).await;
+        bus.reset_expect(over).await;
         Ok(())
     }
 }

@@ -9,7 +9,7 @@
 use microsim_asm::thumb_asm;
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind, Lines};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::rcc::u5::tests::pass;
@@ -113,7 +113,7 @@ impl Bench {
         );
         let config = Config::new(device()).params(Param::Typical).skip_start_up();
         let mut mcu = Standalone::new(config).unwrap();
-        mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+        mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
         pass(&mut mcu, Time::from_us(100));
         let mut b = Bench { mcu };
         b.or(RCC + AHB1ENR, 1 << 0).or(RCC + AHB3ENR, 1 << 9);

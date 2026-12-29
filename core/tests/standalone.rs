@@ -85,10 +85,10 @@ fn the_chip_is_on_rails_of_its_own() {
 #[test]
 fn a_test_drives_a_net_of_the_chips_simulation() {
     let mut chip = chip(&[]);
-    let bench = chip.sim.add_component("bench", None);
-    chip.sim.set_rails(bench, chip.rails);
-    let net = chip.sim.add_net("N");
-    let driver = chip.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    let bench = chip.sim.component_add("bench", None);
+    chip.sim.rails_set(bench, chip.rails);
+    let net = chip.sim.net_add("N");
+    let driver = chip.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
     chip.drive(driver, Drive::High);
     assert_eq!(chip.nets().level(net), Level::High);
 }

@@ -59,7 +59,7 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
-use super::{read_lane, write_lane};
+use super::{lane_read, lane_write};
 
 /// The offsets of the registers. SLAU445I table 16-7.
 mod offset {
@@ -198,7 +198,7 @@ impl Mpy32 {
     }
 
     /// Fault for a write at `cycle` that MPYDLYWRTEN would delay.
-    fn check_delay(&self, cycle: u64) -> Result<(), PeripheralFault> {
+    fn delay_check(&self, cycle: u64) -> Result<(), PeripheralFault> {
         let until = match self.has(mpy32ctl0::MPYDLY32) {
             true => self.ready[1],
             false => self.ready[3],
@@ -434,7 +434,7 @@ fn undefined(what: &'static str) -> PeripheralFault {
 
 impl Mpy32 {
     /// A write to an OP1 register at `offset`. SLAU445I section 16.2.1.
-    fn write_op1(&mut self, offset: u32, size: Size, value: u32, cycle: u64) -> FaultOr {
+    fn op1_write(&mut self, offset: u32, size: Size, value: u32, cycle: u64) -> FaultOr {
         upper_byte(offset, size)?;
         let (mode, high) = op1_register(offset & !1);
         if self.busy(cycle) {
@@ -458,7 +458,7 @@ impl Mpy32 {
 
     /// A write to OP2, OP2L or OP2H at `offset`, which starts or completes
     /// an operation. SLAU445I section 16.2.1.
-    fn write_op2(&mut self, offset: u32, size: Size, value: u32, cycle: u64) -> FaultOr {
+    fn op2_write(&mut self, offset: u32, size: Size, value: u32, cycle: u64) -> FaultOr {
         upper_byte(offset, size)?;
         let value = self.extend(size, value);
         let sat = self.has(mpy32ctl0::MPYSAT);
@@ -503,16 +503,16 @@ impl Mpy32 {
     /// A write to a result register, RES0 to RES3 by `n`.
     fn write_result(&mut self, n: usize, offset: u32, size: Size, value: u32) {
         self.res[n] = match (self.res[n], size) {
-            (Ok(old), _) => Ok(write_lane(old, offset, size, value)),
+            (Ok(old), _) => Ok(lane_write(old, offset, size, value)),
             (Err(why), Size::Byte) => Err(why),
             (Err(_), _) => Ok(value as u16),
         };
     }
 
     /// A write to MPY32CTL0. SLAU445I table 16-9.
-    fn write_ctl0(&mut self, offset: u32, size: Size, value: u32) {
+    fn ctl0_write(&mut self, offset: u32, size: Size, value: u32) {
         let old = self.ctl | u16::from(self.carry.unwrap_or(false));
-        let new = write_lane(old, offset, size, value) & mpy32ctl0::BITS;
+        let new = lane_write(old, offset, size, value) & mpy32ctl0::BITS;
         self.ctl = new & !mpy32ctl0::MPYC;
         if size != Size::Byte || offset & 1 == 0 {
             self.carry = Ok(new & mpy32ctl0::MPYC != 0);
@@ -540,7 +540,7 @@ impl MemoryMapped for Mpy32 {
             offset::MPY32CTL0 => self.ctl0(),
             _ => return Err(PeripheralFault::NoModel { register: None, offset }),
         };
-        Ok(read_lane(value.map_err(undefined)?, offset, size))
+        Ok(lane_read(value.map_err(undefined)?, offset, size))
     }
 
     fn write(&mut self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> FaultOr {
@@ -551,7 +551,7 @@ impl MemoryMapped for Mpy32 {
         }
         // OP2H completes the operation that the delay waits for.
         if register != offset::OP2H || self.started.is_none() {
-            self.check_delay(cx.cycle)?;
+            self.delay_check(cx.cycle)?;
         }
         let result = match register {
             offset::RESLO | offset::RESHI => Some(((register - offset::RESLO) / 2) as usize),
@@ -566,13 +566,13 @@ impl MemoryMapped for Mpy32 {
         }
         match register {
             offset::OP2 | offset::OP2L | offset::OP2H => {
-                self.write_op2(offset, size, value, cx.cycle)
+                self.op2_write(offset, size, value, cx.cycle)
             }
             offset::SUMEXT => Err(PeripheralFault::Undefined {
                 what: "a write to SUMEXT, which SLAU445I table 16-7 gives as read only",
             }),
             offset::MPY32CTL0 => {
-                self.write_ctl0(offset, size, value);
+                self.ctl0_write(offset, size, value);
                 Ok(())
             }
             _ => match result {
@@ -580,7 +580,7 @@ impl MemoryMapped for Mpy32 {
                     self.write_result(n, offset, size, value);
                     Ok(())
                 }
-                None => self.write_op1(offset, size, value, cx.cycle),
+                None => self.op1_write(offset, size, value, cx.cycle),
             },
         }
     }

@@ -133,7 +133,7 @@ impl Shared {
 
     /// Set the flags at `masks` in IFG2 to `flags`, as [`Shared::flags`]
     /// gives them.
-    pub fn set_flags(&mut self, (rx, tx): (u8, u8), flags: u8) {
+    pub fn flags_set(&mut self, (rx, tx): (u8, u8), flags: u8) {
         let mut ifg = self.sfr[IFG2] & !(rx | tx);
         if flags & 1 != 0 {
             ifg |= rx;

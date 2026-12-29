@@ -77,7 +77,7 @@ fn observe(setup: Setup, drives: &[(Time, Drive)]) -> Vec<String> {
     // The B pin is an input before a clock is on it.
     write(&mut chip, slice(1, CSR), setup.divmode << 4);
     for &(time, drive) in drives {
-        chip.schedule_drive(host, drive, time);
+        chip.driver_schedule(host, drive, time);
     }
     chip.advance_to(Time::from_us(5)).unwrap();
     write(&mut chip, slice(1, CSR), setup.divmode << 4 | CSR_EN);
@@ -198,10 +198,10 @@ fn a_clock_on_one_of_two_b_pins_counts_as_its_edges_do() {
 /// slice counts in a millisecond.
 fn count_two(drives: [Drive; 2]) -> u32 {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
-    let wires = [sim.add_net("ONE"), sim.add_net("OTHER")];
-    let mut bench = sim.build_component("bench", None).on(rails);
-    let hosts = wires.map(|wire| bench.add_driver(wire, Electrical::PLACEHOLDER));
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let wires = [sim.net_add("ONE"), sim.net_add("OTHER")];
+    let mut bench = sim.component_build("bench", None).on(rails);
+    let hosts = wires.map(|wire| bench.driver_add(wire, Electrical::PLACEHOLDER));
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
     let chip = Mcu::builder("U1", Config::new(device(), &rom));
     let chip = chip.pad("GPIO3", wires[0]).pad("GPIO19", wires[1]).rails(rails);

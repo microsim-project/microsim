@@ -15,7 +15,7 @@ use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_desc::{Chip, Limits};
-use microsim_loader::{EM_MSP430, LoadError, Segment, parse_elf};
+use microsim_loader::{EM_MSP430, LoadError, Segment, elf_parse};
 use microsim_parts::passive::crystal;
 
 use super::{Config, Mcu, Standalone};
@@ -54,21 +54,21 @@ pub(crate) fn standalone_in(sim: Sim, config: Config) -> Result<Standalone, Buil
 /// The G2553 with `elf` loaded, running its first instruction at power-on.
 pub(crate) fn chip(elf: &[u8]) -> Standalone {
     let mut mcu = standalone(config()).unwrap();
-    mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_MSP430).unwrap()).unwrap();
     mcu
 }
 
 /// A 32768 Hz watch crystal that starts up in `start_up`. SLAS735J "Crystal
 /// Oscillator, XT1, Low-Frequency Mode".
-pub(crate) fn watch_crystal(start_up: Time) -> Crystal {
+pub(crate) fn crystal_watch(start_up: Time) -> Crystal {
     Crystal { start_up: Some(start_up), ..Crystal::new(Frequency::from_hz(32_768)) }
 }
 
 /// Put `crystal` on the board as Y1, between XIN and XOUT, P2.6 and P2.7.
 /// SLAS735J table 2.
-pub(crate) fn place_crystal(mcu: &mut Standalone, crystal: Crystal) {
+pub(crate) fn crystal_place(mcu: &mut Standalone, crystal: Crystal) {
     let ends = ["P2.6", "P2.7"].map(|pin| mcu.pad(pin).unwrap());
-    crystal::add(&mut mcu.sim.build_component("Y1", None), ends, crystal);
+    crystal::add(&mut mcu.sim.component_build("Y1", None), ends, crystal);
 }
 
 /// The fault of U1, the chip under test.
@@ -276,7 +276,7 @@ fn a_fetch_from_the_peripherals_or_an_unused_address_resets_the_chip() {
 fn the_chip_starts_td_bor_after_power_on() {
     let config = Config::new(device()).part(PART).param(FDCO, Frequency::from_hz(HZ)).unwrap();
     let mut mcu = standalone(config).unwrap();
-    mcu.load(&parse_elf(msp430_asm!("mov #0x1234, r5\n jmp ."), EM_MSP430).unwrap()).unwrap();
+    mcu.load(&elf_parse(msp430_asm!("mov #0x1234, r5\n jmp ."), EM_MSP430).unwrap()).unwrap();
     assert_eq!(mcu.advance_to(Time::from_us(1999)), Ok(Stop::Deadline));
     assert_eq!(mcu.cpu.cpu.registers().pc(), 0);
     finish(&mut mcu);
@@ -323,7 +323,7 @@ fn td_bor_can_be_given_a_value_of_its_own() {
 /// after power-on, and runs soon after.
 fn starts_after(config: Config, delay: Time) {
     let mut mcu = standalone(config).unwrap();
-    mcu.load(&parse_elf(msp430_asm!("mov #0x1234, r5\n jmp ."), EM_MSP430).unwrap()).unwrap();
+    mcu.load(&elf_parse(msp430_asm!("mov #0x1234, r5\n jmp ."), EM_MSP430).unwrap()).unwrap();
     assert_eq!(mcu.advance_to(delay - Time::from_us(1)), Ok(Stop::Deadline));
     assert_eq!(mcu.cpu.cpu.registers().pc(), 0);
     assert_eq!(mcu.advance_to(delay + Time::from_us(20)), Ok(Stop::Deadline));
@@ -406,7 +406,7 @@ fn the_dco_after_reset_is_within_the_datasheet_s_range() {
     }
     for (text, cycles) in [("800 kHz", 800), ("1.5 MHz", 1500)] {
         let mut mcu = standalone(config().param(FDCO, text).unwrap().skip_start_up()).unwrap();
-        mcu.load(&parse_elf(msp430_asm!("jmp ."), EM_MSP430).unwrap()).unwrap();
+        mcu.load(&elf_parse(msp430_asm!("jmp ."), EM_MSP430).unwrap()).unwrap();
         assert_eq!(mcu.advance_to(Time::from_ms(1)), Ok(Stop::Deadline));
         assert_eq!(mcu.cycles(), cycles, "{text}");
     }
@@ -437,7 +437,7 @@ fn the_dco_after_reset_is_as_the_simulation_chooses() {
 fn the_core_runs_at_the_dco_s_frequency() {
     let mut mcu = standalone(config().param(FDCO, "1.5 MHz").unwrap()).unwrap();
     assert_eq!(mcu.time_of_cycle(3), Time::from_us(2));
-    mcu.load(&parse_elf(msp430_asm!("jmp ."), EM_MSP430).unwrap()).unwrap();
+    mcu.load(&elf_parse(msp430_asm!("jmp ."), EM_MSP430).unwrap()).unwrap();
     assert_eq!(mcu.advance_to(Time::from_ms(1)), Ok(Stop::Deadline));
     assert_eq!(mcu.cycles(), 1500);
 }
@@ -492,7 +492,7 @@ fn firmware_that_touches_a_peripheral_without_a_model_faults() {
         (msp430_asm!("bis.b #1, &0x005a\n jmp ."), "CACTL2", 1),
     ] {
         let mut mcu = chip_without_a_model();
-        mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+        mcu.load(&elf_parse(elf, EM_MSP430).unwrap()).unwrap();
         let fault = of_u1(mcu.run(MAX_CYCLES).unwrap_err());
         assert_eq!(fault, named("COMP_A", no_model(register, offset)));
     }
@@ -580,8 +580,8 @@ fn the_cpu_sleeps_with_cpuoff_set() {
 #[test]
 fn a_chip_takes_its_pins_from_the_boards_wiring() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
-    let (led, xin) = (sim.add_net("LED"), sim.add_net("XIN"));
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let (led, xin) = (sim.net_add("LED"), sim.net_add("XIN"));
     let chip = || Mcu::builder("U1", config()).rails(rails);
     let id = chip().pad("P1.0", led).pad("P2.6", xin).build(&mut sim).unwrap();
     let mcu = sim.get(id);
@@ -600,7 +600,7 @@ fn a_chip_takes_its_pins_from_the_boards_wiring() {
 #[test]
 fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
+    let rails = sim.supply_add("VCC", "GND", 3.3);
     let error = Mcu::builder("U1", config()).supply("1", rails.vcc).build(&mut sim).err();
     let why = "its pin 20, DVSS, is not connected".to_owned();
     assert_eq!(error, Some(BuildError::Power { reference: "U1".into(), why }));

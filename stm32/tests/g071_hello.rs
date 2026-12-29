@@ -4,7 +4,7 @@
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_stm32::stm32g071::{Config, Param, Standalone, device};
 
 /// The STM32G071's tRSTTEMPO, typical: DS12232 rev 5 table 23.
@@ -21,16 +21,16 @@ const TYPICAL: Time = Time::from_us(250);
 fn the_firmware_says_hello_and_blinks() {
     let path = format!("{}/tests/firmware/g071/hello.elf", env!("CARGO_MANIFEST_DIR"));
     let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
-    mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
     let (pa2, pa5) = (mcu.pad("PA2").unwrap(), mcu.pad("PA5").unwrap());
-    let unused = mcu.sim.add_net("adapter TX");
-    let adapter = mcu.sim.add_component("adapter", None);
-    mcu.sim.set_rails(adapter, mcu.rails);
+    let unused = mcu.sim.net_add("adapter TX");
+    let adapter = mcu.sim.component_add("adapter", None);
+    mcu.sim.rails_set(adapter, mcu.rails);
     let mut adapter = SerialPort::new(&mut mcu.sim.build(adapter), unused, pa2, 115_200);
-    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
-    let session = bench.spawn(|_| async move { adapter.receive_bytes(21).await });
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
+    let session = bench.spawn(|_| async move { adapter.bytes_receive(21).await });
     assert_eq!(mcu.run_until(Time::from_ms(350)), Ok(Stop::Deadline));
-    assert_eq!(mcu.sim.take_result(&session).as_deref(), Some(&b"Hello from the G071\r\n"[..]));
+    assert_eq!(mcu.sim.result_take(&session).as_deref(), Some(&b"Hello from the G071\r\n"[..]));
 
     let toggles: Vec<(Time, Level)> =
         mcu.nets().history(pa5).iter().copied().filter(|&(time, _)| time > TYPICAL).collect();

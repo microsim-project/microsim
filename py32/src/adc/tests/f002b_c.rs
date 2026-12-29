@@ -25,7 +25,7 @@ const SEL_2V5: u32 = 0b10 << 6;
 
 fn chip_with(config: Config) -> Bench {
     let mut b = Bench::with(config, ADC).enable(RCC_APBENR2, 1 << 20);
-    b.mcu.set_volts(VCC);
+    b.mcu.volts_set(VCC);
     b.set(reg::CFGR2, PCLK_4);
     b
 }
@@ -37,7 +37,7 @@ fn chip() -> Bench {
 /// The bench with a pin at `volts`.
 fn put(b: &mut Bench, pin: &str, volts: f64) {
     let (net, gnd) = (b.mcu.pad(pin).unwrap(), b.mcu.rails.gnd);
-    b.mcu.sim.add_source(net, gnd, volts);
+    b.mcu.sim.source_add(net, gnd, volts);
 }
 
 /// The bench with PB1, channel 0, at 1 V and selected.
@@ -92,7 +92,7 @@ fn channels_8_to_10_are_the_temperature_sensor_vrefint_and_a_third_of_vcc() {
 fn a_third_of_vcc_needs_no_enable_and_shows_vcc_on_vrefbuf() {
     for (vcc, expected) in [(3.3, 2200.0), (4.5, 3000.0)] {
         let mut b = chip();
-        b.mcu.set_volts(vcc);
+        b.mcu.volts_set(vcc);
         b.set(reg::CHSELR, SUPPLY).set(reg::CFGR2, PCLK_32).set(reg::SMPR, 4);
         let result = convert(&mut b, SEL_2V048 | VREFBUF_EN);
         assert_eq!(result, (expected / 2048.0 / 2.0 * 4095.0_f64).round() as u32, "{vcc} V");
@@ -192,7 +192,7 @@ fn a_conversion_within_15_us_of_a_new_voltage_is_a_finding() {
 #[test]
 fn vrefbuf_with_vcc_no_higher_than_it_is_a_fault() {
     let mut b = with_channel_0();
-    b.mcu.set_volts(2.5);
+    b.mcu.volts_set(2.5);
     b.set(reg::CFGR2, PCLK_32).set(reg::CR, SEL_2V5 | VREFBUF_EN | ADEN).wait(20 * US);
     b.set(reg::CR, SEL_2V5 | VREFBUF_EN | ADSTART);
     let later = b.mcu.now() + Time::from_us(20);

@@ -152,7 +152,7 @@ pub trait Shared: Any + Send + Clone + Debug {
     fn xin(&self) -> bool {
         false
     }
-    fn set_xin(&mut self, _: bool) {}
+    fn xin_set(&mut self, _: bool) {}
     /// The nets of XIN and XOUT, if the package has both.
     fn oscillator(&self) -> Option<oscillator::Pins> {
         None
@@ -183,7 +183,7 @@ impl Shared for sfr::Shared {
         self.xin
     }
 
-    fn set_xin(&mut self, xin: bool) {
+    fn xin_set(&mut self, xin: bool) {
         self.xin = xin;
     }
 
@@ -438,7 +438,7 @@ pub fn new<S: Shared>(
         register.map_or(0, |register| register.reset.value as u8)
     };
     let vector = description.interrupts.iter().find(|i| i.name == "global").map(|i| i.number);
-    let wake = lock.filter(|_| vector.is_some()).map(|lock| sim.add_driver(lock.wake, INTERNAL));
+    let wake = lock.filter(|_| vector.is_some()).map(|lock| sim.driver_add(lock.wake, INTERNAL));
     let mut regs = Regs {
         registers,
         select,
@@ -519,7 +519,7 @@ impl<S> Regs<S> {
             }
             let Some(&pin) = pins.get(&pad.name) else { continue };
             self.pins[bit] = Some(pin);
-            drivers[bit] = Some(sim.add_driver(pin.net, pad_drivers.of(&pad.name)));
+            drivers[bit] = Some(sim.driver_add(pin.net, pad_drivers.of(&pad.name)));
         }
         (self.functions, self.analog) = (Arc::new(selected), Arc::new(analog));
         drivers
@@ -593,7 +593,7 @@ async fn behaviour<S: Shared>(cx: Cx<Regs<S>>, drivers: [Option<DriverId>; 8]) {
                 cx.clocks(1).await;
                 continue;
             }
-            cx.access(|_, bus| bus.shared_mut::<S>().set_xin(true));
+            cx.access(|_, bus| bus.shared_mut::<S>().xin_set(true));
         }
         let mut nets: Vec<NetId> =
             cx.regs(|regs| regs.pins.iter().flatten().map(|pin| pin.net).collect());
@@ -643,7 +643,7 @@ impl<S: Shared> Regs<S> {
     /// crystal's pins, and which of their inputs the pins are given to.
     fn publish(&self, cx: &mut BusCx) {
         if self.xin != 0 && !self.crystal() && cx.shared::<S>().xin() {
-            cx.shared_mut::<S>().set_xin(false);
+            cx.shared_mut::<S>().xin_set(false);
         }
         // LOCKLPM5 holds the functions too.
         let pins = if self.locked { 0..0 } else { 0..8 };
@@ -930,7 +930,7 @@ impl<S: Shared> Regs<S> {
     /// corresponding interrupt flags": undefined where SLAU144K section
     /// 8.2.7.2's table says PxIFG "may be set", for a pin whose flag is
     /// clear.
-    fn check_ies(&self, value: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn ies_check(&self, value: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
         // LOCKLPM5 holds the interrupt configuration as well.
         if self.locked {
             return Ok(());
@@ -1049,7 +1049,7 @@ impl<S: Shared> MemoryMapped for Regs<S> {
                 new.ifg_unknown = 0;
             }
             Register::Ies => {
-                self.check_ies(value, cx)?;
+                self.ies_check(value, cx)?;
                 new.ies = value;
                 new.ies_known = 0xFF;
             }

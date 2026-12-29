@@ -225,7 +225,7 @@ impl Regs {
         Some(cpu.cycle_of(cpu.edges_before(since) + step * PRESCALER))
     }
 
-    fn write_cr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let since = Regs::since(cx)?;
         let count = self.count_at(&cx.shared::<Shared>().cpu_clock, since, cx.cycle);
         if self.active && count > self.wr {
@@ -282,7 +282,7 @@ impl MemoryMapped for Regs {
         }
         let value = value as u8;
         match addr - self.base {
-            CR => self.write_cr(value, cx)?,
+            CR => self.cr_write(value, cx)?,
             WR if value & !COUNTER != 0 => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "WWDG_WR's reserved bit 7 (RM0016 rev 14 section 15.9.2)",

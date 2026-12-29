@@ -35,11 +35,11 @@ fn driven(
 ) -> (Standalone, DriverId) {
     let mut mcu = build_for(board, program);
     let net = mcu.pad(pin).unwrap();
-    let vcc = mcu.sim.add_net("VX");
+    let vcc = mcu.sim.net_add("VX");
     let rails = Rails { vcc, gnd: mcu.rails.gnd };
-    mcu.sim.add_source(vcc, rails.gnd, volts);
+    mcu.sim.source_add(vcc, rails.gnd, volts);
     let driver =
-        mcu.sim.build_component("X1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
+        mcu.sim.component_build("X1", None).on(rails).driver_add(net, Electrical::PLACEHOLDER);
     (mcu, driver)
 }
 
@@ -74,7 +74,7 @@ fn unmodelled(what: &'static str) -> Result<Stop, Fault> {
 fn the_chip_runs_at_the_edges_of_the_clock() {
     let (mut mcu, driver) = looping(board());
     mcu.sim.allow(FindingKind::NoClock);
-    mcu.schedule_drive(driver, clock(8 * MHZ, ns(970)), ns(1_000));
+    mcu.driver_schedule(driver, clock(8 * MHZ, ns(970)), ns(1_000));
     mcu.advance_to(ns(10_000)).unwrap();
     // The first rising edge after the clock is on the net.
     assert_eq!(mcu.time_of_cycle(0), ns(1_095));
@@ -148,7 +148,7 @@ fn a_change_of_more_than_2_percent_is_a_fault() {
     let change = |drive: Drive| {
         let (mut mcu, driver) = looping(board());
         mcu.drive(driver, clock(10 * MHZ, Time::ZERO));
-        mcu.schedule_drive(driver, drive, ns(1_000));
+        mcu.driver_schedule(driver, drive, ns(1_000));
         mcu.run_until(ns(2_000))
     };
     let by_more = undefined("changing the clock on XTAL1 by more than 2 % outside a reset");
@@ -173,10 +173,10 @@ fn a_change_during_a_reset_is_not_modelled() {
     let (mut mcu, driver) = looping(board());
     mcu.drive(driver, clock(10 * MHZ, Time::ZERO));
     let (reset, rails) = (mcu.pad("PC6").unwrap(), mcu.rails);
-    let mut s1 = mcu.sim.build_component("S1", None).on(rails);
-    let button = s1.add_driver(reset, Electrical::PLACEHOLDER);
-    mcu.schedule_drive(button, Drive::Low, ns(1_000));
-    mcu.schedule_drive(driver, clock(8 * MHZ, ns(5_000)), ns(5_000));
+    let mut s1 = mcu.sim.component_build("S1", None).on(rails);
+    let button = s1.driver_add(reset, Electrical::PLACEHOLDER);
+    mcu.driver_schedule(button, Drive::Low, ns(1_000));
+    mcu.driver_schedule(driver, clock(8 * MHZ, ns(5_000)), ns(5_000));
     let during = unmodelled("a change of the clock on XTAL1 during a reset");
     assert_eq!(mcu.run_until(ns(10_000)), during);
 }
@@ -190,7 +190,7 @@ fn a_clock_that_does_not_reach_vih1_is_a_finding() {
         let (mut mcu, driver) = driven(board(), "PB6", volts, |p| {
             p.nop().halt();
         });
-        mcu.set_volts(5.0);
+        mcu.volts_set(5.0);
         if allow {
             mcu.sim.allow(FindingKind::UnknownInput);
         }
@@ -215,10 +215,10 @@ fn a_clock_that_no_longer_reaches_vih1_is_a_finding() {
         let top = p.here();
         p.nop().rjmp(top);
     });
-    mcu.set_volts(3.3);
+    mcu.volts_set(3.3);
     mcu.drive(driver, clock(8 * MHZ, Time::ZERO));
     assert_eq!(mcu.run_until(ns(1_000)), Ok(Stop::Deadline));
-    mcu.set_volts(5.0);
+    mcu.volts_set(5.0);
     let fault = mcu.run_until(ns(2_000)).unwrap_err().to_string();
     assert!(fault.contains("XTAL1 read an input whose level nobody knows on PB6"), "{fault}");
 }
@@ -228,8 +228,8 @@ fn a_clock_that_no_longer_reaches_vih1_is_a_finding() {
 fn two_clocks_on_xtal1_are_no_clock() {
     let (mut mcu, driver) = looping(board());
     let (net, rails) = (mcu.pad("PB6").unwrap(), mcu.rails);
-    let mut x2 = mcu.sim.build_component("X2", None).on(rails);
-    let other = x2.add_driver(net, Electrical::PLACEHOLDER);
+    let mut x2 = mcu.sim.component_build("X2", None).on(rails);
+    let other = x2.driver_add(net, Electrical::PLACEHOLDER);
     mcu.drive(driver, clock(8 * MHZ, Time::ZERO));
     mcu.drive(other, clock(10 * MHZ, Time::ZERO));
     mcu.run_until(ns(1_000)).unwrap_err();

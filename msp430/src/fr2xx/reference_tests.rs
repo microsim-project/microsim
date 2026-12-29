@@ -25,7 +25,7 @@ const PMMCTL2: u32 = 0x0124;
 /// The chip built from `config` on 3 V with `elf` loaded.
 fn chip_of(config: Config, elf: &[u8]) -> Standalone {
     let mut mcu = load(config, elf);
-    mcu.set_volts(3.0);
+    mcu.volts_set(3.0);
     mcu
 }
 
@@ -38,8 +38,8 @@ fn chip(elf: &[u8]) -> Standalone {
 fn divider(mcu: &mut Standalone, pin: &str, up: u64, down: u64) {
     let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     let mut resistor = |reference: String, ends: [NetId; 2], ohms| {
-        let mut part = mcu.sim.build_component(&reference, Some("resistor")).on(rails);
-        part.add_element(Element::Resistor { ends, resistance: Resistance::from_ohms(ohms) });
+        let mut part = mcu.sim.component_build(&reference, Some("resistor")).on(rails);
+        part.element_add(Element::Resistor { ends, resistance: Resistance::from_ohms(ohms) });
     };
     resistor(format!("R{pin}+"), [rails.vcc, net], up);
     resistor(format!("R{pin}-"), [net, rails.gnd], down);

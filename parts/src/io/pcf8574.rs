@@ -309,7 +309,7 @@ impl Chip {
         }
     }
 
-    fn update_interrupt(&mut self, delay: Time) {
+    fn interrupt_update(&mut self, delay: Time) {
         let drive = self.interrupt();
         self.int.drive_after(drive, delay);
     }
@@ -318,7 +318,7 @@ impl Chip {
     fn reset_interrupt(&mut self) {
         let levels = self.levels();
         self.memory.with(|memory| memory.reference = Some(levels));
-        self.update_interrupt(self.timing.interrupt_reset);
+        self.interrupt_update(self.timing.interrupt_reset);
     }
 
     /// Whether the chip answers to a 7-bit address.
@@ -365,7 +365,7 @@ impl Chip {
     fn write_addressed(&mut self) {
         if self.interrupt() != Drive::HighZ {
             self.memory.with(|memory| memory.reference = None);
-            self.update_interrupt(self.timing.interrupt_reset);
+            self.interrupt_update(self.timing.interrupt_reset);
         }
     }
 }
@@ -389,7 +389,7 @@ pub fn add(sim: &mut Builder, variant: Variant, pins: Pins, timing: Timing) {
     let bus_pins = i2c::Pins { scl: pins.scl, sda: pins.sda };
     let bus = Target::new(sim, bus_pins, timing.bus, &names.labels, SDA.of(sim));
     let watched = chip.clone();
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let (mut bus, mut chip) = (bus.clone(), chip.clone());
         async move {
             loop {
@@ -400,7 +400,7 @@ pub fn add(sim: &mut Builder, variant: Variant, pins: Pins, timing: Timing) {
             }
         }
     });
-    sim.spawn_powered(move |_| {
+    sim.powered_spawn(move |_| {
         let mut chip = watched.clone();
         async move { watch(&mut chip).await }
     });
@@ -414,7 +414,7 @@ async fn watch(chip: &mut Chip) {
     for out in &mut chip.p_out {
         out.drive_after(Drive::PullUp, Time::ZERO);
     }
-    chip.update_interrupt(Time::ZERO);
+    chip.interrupt_update(Time::ZERO);
     loop {
         first(chip.p_in.iter().map(|input| input.changed())).await;
         let now = chip.cx.now();
@@ -428,7 +428,7 @@ async fn watch(chip: &mut Chip) {
         }
         // At power-on the pins settle, as the chip does.
         let delay = if now == power_on { Time::ZERO } else { chip.timing.interrupt_valid };
-        chip.update_interrupt(delay);
+        chip.interrupt_update(delay);
     }
 }
 
@@ -446,36 +446,36 @@ async fn transfer(
         return Ok(Ok(()));
     }
     let read = address & 1 != 0;
-    Ok(if read { serve_read(bus, chip).await } else { serve_write(bus, chip).await })
+    Ok(if read { read_serve(bus, chip).await } else { write_serve(bus, chip).await })
 }
 
 /// Section 8.2: each byte written sets the port, at the write pulse in its
 /// acknowledge.
-async fn serve_write(bus: &mut Target, chip: &mut Chip) -> Result<(), Interrupted> {
+async fn write_serve(bus: &mut Target, chip: &mut Chip) -> Result<(), Interrupted> {
     bus.acknowledge(true).await?;
     chip.write_addressed();
-    bus.end_ninth_clock().await?;
+    bus.ninth_clock_end().await?;
     loop {
         let byte = bus.receive().await?;
         bus.acknowledge(true).await?;
         chip.write(byte);
-        bus.end_ninth_clock().await?;
+        bus.ninth_clock_end().await?;
     }
 }
 
 /// Section 8.3: each byte read sends the levels the last read pulse took,
 /// until the controller does not acknowledge one.
-async fn serve_read(bus: &mut Target, chip: &mut Chip) -> Result<(), Interrupted> {
+async fn read_serve(bus: &mut Target, chip: &mut Chip) -> Result<(), Interrupted> {
     bus.acknowledge(true).await?;
     let mut levels = chip.read();
-    bus.end_ninth_clock().await?;
+    bus.ninth_clock_end().await?;
     loop {
         bus.transmit(levels.bits, levels.unknown).await?;
         let acknowledged = bus.acknowledgement().await?;
         if acknowledged {
             levels = chip.read();
         }
-        bus.end_ninth_clock().await?;
+        bus.ninth_clock_end().await?;
         if !acknowledged {
             return Ok(());
         }

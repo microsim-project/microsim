@@ -137,8 +137,8 @@ impl AcmPort {
         let poller =
             |pipe| Poller { host: host.clone(), shared: shared.clone(), signals, pipe, errors: 0 };
         let (data, notifications) = (poller(Pipe::Data), poller(Pipe::Notifications));
-        sim.spawn(|_| receive_data(data));
-        sim.spawn(|_| receive_notifications(notifications));
+        sim.spawn(|_| data_receive(data));
+        sim.spawn(|_| notifications_receive(notifications));
         AcmPort { cx: sim.cx(), host: host.clone(), shared, signals, open: None }
     }
 
@@ -168,7 +168,7 @@ impl AcmPort {
             return unmodelled(&self.cx, what).await;
         }
         let mut control = device.control;
-        self.host.set_configuration(&mut control, configuration).await?;
+        self.host.configuration_set(&mut control, configuration).await?;
         let endpoint = |descriptor: &EndpointDescriptor| Endpoint {
             max_packet: usize::from(descriptor.max_packet),
             ..Endpoint::new(control.address, descriptor.number())
@@ -192,9 +192,9 @@ impl AcmPort {
         if !acm.has_line_requests() {
             return Ok(());
         }
-        let mut result = self.set_line_coding(coding).await;
+        let mut result = self.line_coding_set(coding).await;
         if result.is_ok() {
-            result = self.set_control_lines(true, true).await;
+            result = self.control_lines_set(true, true).await;
         }
         if result.is_err() {
             self.stop().await;
@@ -208,7 +208,7 @@ impl AcmPort {
         let result = match &self.open {
             None => return Ok(()),
             Some(connection) if connection.line_requests => {
-                self.set_control_lines(false, false).await
+                self.control_lines_set(false, false).await
             }
             Some(_) => Ok(()),
         };
@@ -229,7 +229,7 @@ impl AcmPort {
     ///
     /// Panics if the port is not open, or if `coding` has a number of data bits
     /// other than 5, 6, 7, 8 or 16.
-    pub async fn set_line_coding(&mut self, coding: LineCoding) -> Result<(), PortError> {
+    pub async fn line_coding_set(&mut self, coding: LineCoding) -> Result<(), PortError> {
         let (host, connection) = self.line()?;
         let length = LINE_CODING_LENGTH;
         let request =
@@ -255,7 +255,7 @@ impl AcmPort {
     /// 6.3.12).
     ///
     /// Panics if the port is not open.
-    pub async fn set_control_lines(&mut self, dtr: bool, rts: bool) -> Result<(), PortError> {
+    pub async fn control_lines_set(&mut self, dtr: bool, rts: bool) -> Result<(), PortError> {
         let (host, connection) = self.line()?;
         let lines = if dtr { DTR } else { 0 } | if rts { RTS } else { 0 };
         let request =
@@ -285,7 +285,7 @@ impl AcmPort {
     }
 
     /// The next `count` bytes.
-    pub async fn receive_bytes(&mut self, count: usize) -> Vec<u8> {
+    pub async fn bytes_receive(&mut self, count: usize) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(count);
         while bytes.len() < count {
             bytes.push(self.receive().await);
@@ -365,7 +365,7 @@ impl Poller {
         match result {
             Ok(packet) => {
                 self.errors = 0;
-                self.host.check_length(&endpoint, &packet);
+                self.host.length_check(&endpoint, &packet);
                 Some(packet)
             }
             Err(Failure::Nak | Failure::Repeated) => None,
@@ -385,7 +385,7 @@ impl Poller {
 }
 
 /// Keep the bytes that the device sends.
-async fn receive_data(mut poller: Poller) {
+async fn data_receive(mut poller: Poller) {
     loop {
         poller.opened().await;
         if let Some(packet) = poller.poll().await {
@@ -397,7 +397,7 @@ async fn receive_data(mut poller: Poller) {
 
 /// Keep the states of the line that the device notifies the host of. A
 /// notification can take several packets.
-async fn receive_notifications(mut poller: Poller) {
+async fn notifications_receive(mut poller: Poller) {
     loop {
         poller.opened().await;
         let interval = poller.shared.get(|shared| shared.interval);
@@ -410,7 +410,7 @@ async fn receive_notifications(mut poller: Poller) {
             whole.then(|| std::mem::take(&mut shared.notification))
         });
         if let Some(notification) = whole {
-            take_notification(&mut poller, &notification).await;
+            notification_take(&mut poller, &notification).await;
         }
     }
 }
@@ -428,7 +428,7 @@ fn word(bytes: &[u8], at: usize) -> u16 {
 /// Take a notification. The ones that an ACM device sends are those of PSTN
 /// table 28. An empty one is the end of a transfer whose last packet was not
 /// short.
-async fn take_notification(poller: &mut Poller, notification: &[u8]) {
+async fn notification_take(poller: &mut Poller, notification: &[u8]) {
     if notification.is_empty() {
         return;
     }

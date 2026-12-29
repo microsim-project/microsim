@@ -8,7 +8,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{Fault, FindingKind, Lines};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::rcc::u5::pll_tests::at_160_mhz;
@@ -131,7 +131,7 @@ fn asleep() -> Standalone {
         b main
     "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     pass(&mut mcu, Time::from_us(100));
     mcu
 }

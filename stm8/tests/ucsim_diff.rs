@@ -14,7 +14,7 @@ use std::process::Command;
 
 use microsim_asm::stm8_asm;
 use microsim_core::ComponentFault;
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 use microsim_stm8::Registers;
 use microsim_stm8::bare::{Machine, RAM_SIZE};
 
@@ -114,7 +114,7 @@ fn cycles_differ(bytes: &[u8]) -> bool {
 fn compare(name: &str, hex: &str) -> u32 {
     let machine = || {
         let mut machine = Machine::new();
-        machine.load(&parse_ihex(hex).unwrap()).unwrap();
+        machine.load(&ihex_parse(hex).unwrap()).unwrap();
         machine.reset();
         machine
     };

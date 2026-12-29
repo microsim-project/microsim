@@ -129,7 +129,7 @@ impl Component {
     fn part(&mut self, key: &str, name: String) -> Result<Part, Error> {
         let memories = self.memory.take().unwrap_or_default();
         for (memory, path) in &memories {
-            check_path(&format!("{key}.memory.{memory}"), path)?;
+            path_check(&format!("{key}.memory.{memory}"), path)?;
         }
         let params = self.params.take().unwrap_or_default();
         Ok(Part {
@@ -146,7 +146,7 @@ impl Component {
     fn firmware(&mut self, key: &str) -> Result<Option<String>, Error> {
         let firmware = self.firmware.take();
         if let Some(path) = &firmware {
-            check_path(&format!("{key}.firmware"), path)?;
+            path_check(&format!("{key}.firmware"), path)?;
         }
         Ok(firmware)
     }
@@ -154,7 +154,7 @@ impl Component {
     fn contents(&mut self, key: &str) -> Result<Option<String>, Error> {
         let contents = self.contents.take();
         if let Some(path) = &contents {
-            check_path(&format!("{key}.contents"), path)?;
+            path_check(&format!("{key}.contents"), path)?;
         }
         Ok(contents)
     }
@@ -213,7 +213,7 @@ fn value(text: String) -> Value {
     }
 }
 
-fn check_path(key: &str, path: &str) -> Result<(), Error> {
+fn path_check(key: &str, path: &str) -> Result<(), Error> {
     if path.is_empty() { invalid(key, "the path is empty") } else { Ok(()) }
 }
 

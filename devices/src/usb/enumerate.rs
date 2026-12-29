@@ -57,11 +57,11 @@ impl Host {
         self.reset().await;
         let mut control = Endpoint::new(0, 0);
         let head =
-            self.get_descriptor(&mut control, descriptor::DEVICE, 0, 0, FIRST_REQUEST).await?;
+            self.descriptor_get(&mut control, descriptor::DEVICE, 0, 0, FIRST_REQUEST).await?;
         let max_packet0 = self.checked(max_packet0(&head))?;
         self.reset().await;
         control = Endpoint { max_packet: usize::from(max_packet0), ..Endpoint::new(0, 0) };
-        self.set_address(&mut control, address).await?;
+        self.address_set(&mut control, address).await?;
         let device = self.device_descriptor(&mut control).await?;
         let mut configurations = Vec::with_capacity(usize::from(device.configurations));
         for index in 0..device.configurations {

@@ -114,9 +114,9 @@ fn bench(instance: Instance) -> Bench {
         format!("P{}{pin}", ["A", "B", "C", "D"][port as usize])
     });
     let [tx, rx] = pads.map(|pad| mcu.pad(&pad).unwrap());
-    let outside = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(outside, mcu.rails);
-    let sender = mcu.nets_mut().add_driver(rx, outside, Electrical::PLACEHOLDER);
+    let outside = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(outside, mcu.rails);
+    let sender = mcu.nets_mut().driver_add(rx, outside, Electrical::PLACEHOLDER);
     mcu.drive(sender, Drive::High);
     Bench { mcu, instance, tx, sender }
 }

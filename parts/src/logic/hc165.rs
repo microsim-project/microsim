@@ -31,7 +31,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::pin::check::check_pulse;
+use microsim_core::pin::check::pulse_check;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
@@ -226,7 +226,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         clocked_at: None,
         loaded_at: None,
     };
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut chip = chip.clone();
         async move {
             chip.power_up();
@@ -299,13 +299,13 @@ impl Hc165 {
         if self.sh_ld.level() == Level::Low {
             self.register = self.following();
         }
-        self.drive_outputs(Time::ZERO);
+        self.outputs_drive(Time::ZERO);
     }
 
     /// Act on the inputs' changes at this instant.
     fn step(&mut self, cx: TaskCx) {
         let now = self.levels();
-        self.check_pulses(cx);
+        self.pulses_check(cx);
         self.check_holds(cx, now);
         let [sh_ld_was, clk_was, clk_inh_was, _] = self.before.controls;
         let [_, clk_is, clk_inh_is, _] = now.controls;
@@ -320,19 +320,19 @@ impl Hc165 {
         let delay = self.load(cx, load_fell, load_rose);
         self.clock(cx, clocked, clk_rose);
         if self.register.bit(7) != held {
-            self.drive_outputs(delay);
+            self.outputs_drive(delay);
         }
     }
 
     /// Report the CLK and SH/LD pulses that just ended too short.
-    fn check_pulses(&self, cx: TaskCx) {
+    fn pulses_check(&self, cx: TaskCx) {
         let [sh_ld_was, clk_was, ..] = self.before.controls;
         let required = self.timing.requirements;
         let clock = required.clock_pulse;
         let (clk_low, clk_high) = (("CLK low", clock), ("CLK high", clock));
-        check_pulse(cx, self.clk, clk_was, Some(clk_low), Some(clk_high));
+        pulse_check(cx, self.clk, clk_was, Some(clk_low), Some(clk_high));
         let load_low = ("SH/LD low", required.load_pulse);
-        check_pulse(cx, self.sh_ld, sh_ld_was, Some(load_low), None);
+        pulse_check(cx, self.sh_ld, sh_ld_was, Some(load_low), None);
     }
 
     /// Report the inputs that changed too soon after the edge that sampled
@@ -422,7 +422,7 @@ impl Hc165 {
     }
 
     /// Drive QH to stage H and QH̄ to its complement, after `delay`.
-    fn drive_outputs(&mut self, delay: Time) {
+    fn outputs_drive(&mut self, delay: Time) {
         let bit = self.register.bit(7);
         self.qh.drive_after(drive(bit), delay);
         self.qh_bar.drive_after(drive(bit.map(|bit| !bit)), delay);

@@ -35,11 +35,11 @@ const LINES: (&str, &str) = ("P1.3", "P1.2");
 /// SCL and SDA.
 fn board(elf: &[u8]) -> Standalone {
     let mut mcu = load(config().param("tFLL,lock", Time::from_ms(1)).unwrap(), elf);
-    let bench = mcu.sim.add_component("pull-ups", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("pull-ups", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     for name in [LINES.0, LINES.1] {
         let net = mcu.pad(name).unwrap();
-        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+        let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
         mcu.drive(driver, Drive::PullUp);
     }
     mcu
@@ -1082,9 +1082,9 @@ const ADDRESSES_ON_UCLKI: &[u8] = msp430_asm!(
 fn on_uclki(elf: &[u8], hz: u64) -> (Standalone, DriverId) {
     let mut mcu = board(elf);
     let net = mcu.pad("P1.1").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Clock(Square::new(Frequency::from_hz(hz), Time::ZERO)));
     (mcu, driver)
 }
@@ -1133,7 +1133,7 @@ fn a_change_of_the_clock_at_uclki_while_counting_faults() {
     for at in [Time::from_us(80), Time::from_ms(2)] {
         let (mut mcu, driver) = on_uclki(ADDRESSES_ON_UCLKI, 4_000_000);
         let slower = Drive::Clock(Square::new(Frequency::from_hz(2_000_000), at));
-        mcu.schedule_drive(driver, slower, at);
+        mcu.driver_schedule(driver, slower, at);
         let what = "a change of the clock at UCBxCLK while eUSCI_B counts it";
         let fault = fault_by(&mut mcu, at + Time::from_ms(1));
         assert_eq!(fault, PeripheralFault::Unmodelled { what });
@@ -1442,7 +1442,7 @@ fn ucclto_counts_only_while_scl_is_low() {
         assert!(bus.send(0x90).await, "the address acknowledged");
         bus.sda(false);
         bus.wait().await;
-        bus.release_scl().await;
+        bus.scl_release().await;
         bus.cx.delay(Time::from_ms(40)).await;
         bus.scl(false);
         bus.wait().await;
@@ -1568,7 +1568,7 @@ fn a_time_out_in_an_address_or_through_lpm3_is_undefined() {
             bus.start().await;
             bus.send(0x90).await;
             if pause > Time::ZERO {
-                bus.release_scl().await;
+                bus.scl_release().await;
                 bus.cx.delay(pause).await;
                 bus.scl(false);
             }

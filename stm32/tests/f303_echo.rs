@@ -9,7 +9,7 @@
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_stm32::stm32f303::{Config, Param, Standalone, device};
 
 /// The STM32F303's temporization, typical: DocID026415 rev 5 has none of its
@@ -19,7 +19,7 @@ const TYPICAL: Time = Time::from_us(2500);
 fn chip(firmware: &str) -> Standalone {
     let path = format!("{}/tests/firmware/f303/{firmware}", env!("CARGO_MANIFEST_DIR"));
     let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
-    mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
     mcu
 }
 
@@ -57,20 +57,20 @@ fn the_firmware_echoes_and_blinks_at_72_mhz() {
 fn echo_and_blink(mcu: &mut Standalone, bit_cycles: u64) {
     let (pa2, pa3, pa5) =
         (mcu.pad("PA2").unwrap(), mcu.pad("PA3").unwrap(), mcu.pad("PA5").unwrap());
-    let adapter = mcu.sim.add_component("adapter", None);
-    mcu.sim.set_rails(adapter, mcu.rails);
+    let adapter = mcu.sim.component_add("adapter", None);
+    mcu.sim.rails_set(adapter, mcu.rails);
     let mut adapter = SerialPort::new(&mut mcu.sim.build(adapter), pa3, pa2, 115_200);
-    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let session = bench.spawn(|_| async move {
         // Give the firmware time to start, after the temporization, and set
         // up.
         cx.delay(TYPICAL + Time::from_ms(1)).await;
         adapter.send(b"Hello, World! 123").await;
-        adapter.receive_bytes(17).await
+        adapter.bytes_receive(17).await
     });
     assert_eq!(mcu.run_until(Time::from_ms(10)), Ok(Stop::Deadline));
-    assert_eq!(mcu.sim.take_result(&session).as_deref(), Some(&b"HELLO, WORLD! 123"[..]));
+    assert_eq!(mcu.sim.result_take(&session).as_deref(), Some(&b"HELLO, WORLD! 123"[..]));
 
     // Every change on PA2 after the line goes high lies a whole number of
     // bits after the start of its frame.

@@ -133,7 +133,7 @@ pub fn hold(cx: &mut BusCx, user: User) {
     let now = cx.time();
     let shared = cx.shared_mut::<Shared>();
     let (domain, ready) = (shared.domains.lsi, shared.lsi.start(now, user));
-    cx.start_oscillator(domain, ready);
+    cx.oscillator_start(domain, ready);
 }
 
 /// Let the LSI go for `user`: it stops if no other user needs it.
@@ -141,7 +141,7 @@ pub fn release(cx: &mut BusCx, user: User) {
     let shared = cx.shared_mut::<Shared>();
     let domain = shared.domains.lsi;
     if shared.lsi.release(user) {
-        cx.stop_oscillator(domain);
+        cx.oscillator_stop(domain);
     }
 }
 

@@ -156,7 +156,7 @@ impl Regs {
         self.from = Some((cx.cycle + 1, START));
     }
 
-    fn write_kr(&mut self, key: u8, cx: &mut BusCx) {
+    fn kr_write(&mut self, key: u8, cx: &mut BusCx) {
         match key {
             ENABLE if !self.started => self.start(cx),
             REFRESH => {
@@ -180,14 +180,14 @@ impl Regs {
         Ok(self.unlocked)
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u8,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match offset {
-            KR => self.write_kr(value, cx),
+            KR => self.kr_write(value, cx),
             PR => {
                 if value > 0b110 {
                     return Err(PeripheralFault::Unmodelled {
@@ -244,7 +244,7 @@ impl MemoryMapped for Regs {
                 what: "an access to the IWDG wider than a byte",
             });
         }
-        self.write_register(addr - self.base, value as u8, cx)
+        self.register_write(addr - self.base, value as u8, cx)
     }
 }
 

@@ -6,7 +6,7 @@
 
 use microsim_core::param::Param;
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::tests::{Bench, FAST, RCC_APBENR1, SLEEP, dr, tr};
 use super::*;
@@ -14,7 +14,7 @@ use crate::crystal::LSE_HZ;
 use crate::pwr::reg::{CR1 as PWR_CR1, CR3, SR1};
 use crate::pwr::{CR1_RESET, DBP, WUFI};
 use crate::stm32g071::{Config, PART, Standalone, device};
-use crate::testing::place_crystal;
+use crate::testing::crystal_place;
 
 pub(crate) const PWR: u32 = 0x4000_7000;
 pub(crate) const RCC_BDCR: u32 = 0x4002_105C;
@@ -67,7 +67,7 @@ pub(crate) fn unclocked() -> Bench {
 pub(crate) fn unclocked_part(part: &'static Description) -> Bench {
     let mut mcu =
         Standalone::new(Config::new(part).params(Param::Typical).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
     let mut b = Bench { mcu, ready: READY, period: 500, counts_after: 1 };
     enable(&mut b);
     b
@@ -187,7 +187,7 @@ fn alarm_b_compares_the_low_bits_of_ss() {
 fn alrawf_and_alrbwf_read_1_whatever_the_alarms_do() {
     let mut b = bench();
     assert_eq!(b.icsr() & (ALRAWF | ALRBWF), ALRAWF | ALRBWF);
-    b.enter_init();
+    b.init_enter();
     assert_eq!(b.icsr() & (ALRAWF | ALRBWF), ALRAWF | ALRBWF);
     b.set(reg::ICSR, 0);
     b.set(reg::ALRMBR, EACH_SECOND).set(reg::ALRMAR, EACH_SECOND);
@@ -232,7 +232,7 @@ fn an_alarms_registers_take_writes_in_initialisation_mode() {
     let mut b = bench();
     b.start(FAST, 0, 0, DR_RESET);
     b.set(reg::ALRMAR, EACH_SECOND).set(reg::CR, ALRAE);
-    b.enter_init();
+    b.init_enter();
     b.set(reg::ALRMAR, MSK4).set(reg::ALRMASSR, 1 << 24);
     assert_eq!((b.read(reg::ALRMAR), b.read(reg::ALRMASSR)), (Ok(MSK4), Ok(1 << 24)));
 }
@@ -243,7 +243,7 @@ fn an_alarms_registers_take_writes_in_initialisation_mode() {
 #[test]
 fn wutwf_stays_set_in_initialisation_mode() {
     let mut b = bench();
-    b.enter_init();
+    b.init_enter();
     assert_eq!(b.icsr() & WUTWF, WUTWF);
     b.set(reg::ICSR, 0);
     assert_eq!(b.icsr() & WUTWF, WUTWF);
@@ -285,7 +285,7 @@ fn a_system_reset_leaves_the_calendar_counting() {
 #[test]
 fn a_system_reset_leaves_the_calendar_counting_from_the_lse() {
     let mut b = unclocked();
-    place_crystal(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
+    crystal_place(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
     b.mcu.write(RCC_BDCR, Size::Word, FROM_LSE).unwrap();
     b.at(lse_edge(3) + 10).unlock().set(reg::ICSR, INIT);
     b.at(lse_edge(5)).set(reg::PRER, FAST).set(reg::TR, tr(0x10, 0, 0));
@@ -307,7 +307,7 @@ fn a_system_reset_leaves_the_calendar_counting_from_the_lse() {
 fn a_system_reset_in_initialisation_mode_is_refused() {
     let mut b = bench();
     b.start(FAST, 0, 0, DR_RESET);
-    b.enter_init();
+    b.init_enter();
     b.mcu.reset(Reset::External).unwrap();
     enable(&mut b);
     assert_eq!(b.read(reg::TR), refused("a system reset while the RTC is in initialisation mode"));
@@ -387,7 +387,7 @@ fn alrae_is_taken_at_the_first_edge_at_least_15_cycles_after_the_write() {
 fn the_calendar_ticks_on_falling_edges_from_the_edge_after_init_is_cleared() {
     for cr in [0, BYPSHAD] {
         let mut b = bench();
-        b.enter_init().set(reg::PRER, 0x0001_0003).set(reg::CR, cr);
+        b.init_enter().set(reg::PRER, 0x0001_0003).set(reg::CR, cr);
         b.set(reg::TR, 0).set(reg::DR, DR_RESET);
         let s = b.next_edge();
         b.set(reg::ICSR, 0);
@@ -612,7 +612,7 @@ fn the_wakeup_timer_takes_a_setting_only_while_wutwf_is_set() {
 fn the_wakeup_timer_takes_a_setting_in_initialisation_mode() {
     let mut b = bench();
     b.unlock().set(reg::CR, WUTE);
-    b.enter_init();
+    b.init_enter();
     b.set(reg::WUTR, 0);
     assert_eq!(b.read(reg::WUTR), Ok(WUTR_RESET));
     // Edge 11 takes WUTE.
@@ -629,7 +629,7 @@ fn the_wakeup_timer_counts_through_initialisation_mode() {
     b.unlock().set(reg::WUTR, 1);
     // Edge 2 takes WUTE.
     b.at(b.edge(1)).set(reg::CR, WUTE);
-    b.enter_init();
+    b.init_enter();
     wutf_rises_before(&mut b, &[36, 68]);
     b.set(reg::ICSR, 0);
     wutf_rises_before(&mut b, &[100]);
@@ -653,7 +653,7 @@ fn a_wakeup_timer_the_model_cannot_follow_is_refused() {
         refused("the RTC's wakeup timer counting ck_spre while the calendar does not count");
     assert_eq!(b.write(reg::CR, WUTE | CK_SPRE), stopped);
     b.start(FAST, 0, 0, DR_RESET);
-    b.enter_init();
+    b.init_enter();
     assert_eq!(b.write(reg::CR, WUTE | CK_SPRE), stopped);
     b.set(reg::ICSR, 0).set(reg::CR, WUTE | CK_SPRE);
     assert_eq!(

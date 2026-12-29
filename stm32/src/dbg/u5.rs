@@ -16,7 +16,7 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
-use super::{DBG_STANDBY, DBG_STOP, REV_ID, refuse_deep_sleep};
+use super::{DBG_STANDBY, DBG_STOP, REV_ID, deep_sleep_refuse};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
 
 pub mod reg {
@@ -216,7 +216,7 @@ impl Peripheral for Dbgmcu {
     /// Section 75.12.2: DBG_STOP and DBG_STANDBY "maintain the clock and power
     /// to the processor".
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        refuse_deep_sleep(self.cr, mode, cx)
+        deep_sleep_refuse(self.cr, mode, cx)
     }
 
     fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {

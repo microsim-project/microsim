@@ -9,7 +9,7 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32f411::{Config, Standalone, device};
@@ -52,7 +52,7 @@ fn bench() -> Bench {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     for (addr, value) in [
         (RCC_AHB1ENR, 1),
         (RCC_APB1ENR, 1 << 17),
@@ -71,10 +71,10 @@ fn bench() -> Bench {
 
 /// A driver of a part outside the chip on `pin`, which drives `drive`.
 fn driver(mcu: &mut Standalone, pin: &str, drive: Drive) -> DriverId {
-    let part = mcu.sim.add_component("part", None);
-    mcu.sim.set_rails(part, mcu.rails);
+    let part = mcu.sim.component_add("part", None);
+    mcu.sim.rails_set(part, mcu.rails);
     let net = mcu.pad(pin).unwrap();
-    let driver = mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
+    let driver = mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
     mcu.drive(driver, drive);
     driver
 }
@@ -145,15 +145,19 @@ impl Bench {
         levels.extend([stop, true]);
         for (index, high) in levels.into_iter().enumerate() {
             let time = self.mcu.time_of_cycle(start + index as u64 * BIT);
-            self.mcu.schedule_drive(self.sender, if high { Drive::High } else { Drive::Low }, time);
+            self.mcu.driver_schedule(
+                self.sender,
+                if high { Drive::High } else { Drive::Low },
+                time,
+            );
         }
     }
 
     /// A pulse on PA3, low and then high again.
     fn low(&mut self, from: u64, to: u64) {
         let [from, to] = [from, to].map(|cycle| self.mcu.time_of_cycle(cycle));
-        self.mcu.schedule_drive(self.sender, Drive::Low, from);
-        self.mcu.schedule_drive(self.sender, Drive::High, to);
+        self.mcu.driver_schedule(self.sender, Drive::Low, from);
+        self.mcu.driver_schedule(self.sender, Drive::High, to);
     }
 }
 

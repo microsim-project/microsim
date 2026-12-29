@@ -8,12 +8,12 @@ use microsim_core::param::Param;
 use microsim_core::sim::{Clock, Sim};
 use microsim_core::units::Frequency;
 use microsim_desc::Parameter;
-use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 use microsim_stm32::crystal::LSE_HZ;
 
 use super::*;
 use crate::py32f030::{Config, Standalone, device, part};
-use crate::testing::add_crystal;
+use crate::testing::crystal_add;
 
 const MHZ: u64 = 1_000_000;
 
@@ -35,9 +35,9 @@ fn bench_of(chip: &Description, hse: u64) -> Bench {
 /// The same with `traits`.
 fn bench_with(traits: Traits, chip: &Description, hse: u64) -> Bench {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let mut builder = Builder::new("TEST", Core::cortex_m0plus(), chip.reset_hz);
-    let mut component = sim.build_component("U1", None).on(rails);
+    let mut component = sim.component_build("U1", None).on(rails);
     let start_up = chip.hsi_start_up.typical.unwrap();
     let oscillators = (Hsi { rate: chip.family.hsi.hz.into(), start_up }, TEST_LSI);
     let mut cx = Context::new(&mut component, &mut builder, chip.family, &chip.gates, oscillators);
@@ -51,8 +51,8 @@ fn bench_with(traits: Traits, chip: &Description, hse: u64) -> Bench {
     cx.shared.lse_pins = cx.crystal_pins(chip, &chip.lse_pins, Some(rails.gnd));
     let rcc = Rcc::new(traits, chip.peripheral("RCC").unwrap(), chip, &mut cx);
     let (dma, shared) = (cx.gate("DMA"), cx.shared);
-    add_crystal(&mut sim, hse_nets, rails.gnd, hse, Some(Time::from_ms(2)));
-    add_crystal(&mut sim, lse_nets, rails.gnd, LSE_HZ, Some(Time::from_ms(5)));
+    crystal_add(&mut sim, hse_nets, rails.gnd, hse, Some(Time::from_ms(2)));
+    crystal_add(&mut sim, lse_nets, rails.gnd, LSE_HZ, Some(Time::from_ms(5)));
     Bench { sim, clock: Clock::new(chip.reset_hz), rcc, shared, dma, cycle: 1 }
 }
 
@@ -66,8 +66,8 @@ impl Bench {
         let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
             .with_shared(&mut self.shared);
         let result = act(&mut self.rcc, &mut cx);
-        if let Some(change) = cx.take_frequency() {
-            self.clock.set_frequency(change.from_edge, change.rate);
+        if let Some(change) = cx.frequency_take() {
+            self.clock.frequency_set(change.from_edge, change.rate);
         }
         result
     }
@@ -198,7 +198,7 @@ fn the_prescalers_divide_the_clock() {
 fn the_pll_doubles_the_hsi_once_it_has_locked() {
     let mut b = bench();
     b.hsi(4);
-    b.shared.clocks.set_flash_latency(1).unwrap();
+    b.shared.clocks.flash_latency_set(1).unwrap();
     b.write(CR, HSION | PLLON);
     b.write(CFGR, PLL);
     assert_eq!((b.read(CR) & PLLRDY, b.read(CFGR), b.hclk()), (0, PLL, 24 * MHZ));
@@ -264,7 +264,7 @@ fn the_pll_takes_only_its_parts_input_frequencies() {
 fn a_running_pll_keeps_its_source_and_a_used_one_runs_on() {
     let mut b = bench();
     b.hsi(4);
-    b.shared.clocks.set_flash_latency(1).unwrap();
+    b.shared.clocks.flash_latency_set(1).unwrap();
     b.write(CR, HSION | PLLON);
     assert!(b.refuses(PLLCFGR, PLLSRC));
     assert!(b.refuses(ICSCR, LSI_TRIM_RESET | FACTORY[2].1));
@@ -318,7 +318,7 @@ fn the_hse_can_be_the_system_clock() {
 #[test]
 fn the_pll_doubles_the_hse() {
     let mut b = bench();
-    b.shared.clocks.set_flash_latency(1).unwrap();
+    b.shared.clocks.flash_latency_set(1).unwrap();
     b.write(ECSCR, ECSCR_RESET | 0b11 << 2);
     b.write(PLLCFGR, PLLSRC);
     assert!(b.refuses(CR, HSION | PLLON), "without the HSE");
@@ -561,7 +561,7 @@ fn firmware_calibrates_the_hsi_and_runs_at_48_mhz() {
         .and_then(|config| config.factory_word(0x1FFF_0F10, 0b100 << 13 | 0x0DEF))
         .unwrap();
     let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(program, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(program, EM_ARM).unwrap()).unwrap();
     mcu.advance_to(Time::from_us(100)).unwrap();
     let cycles = mcu.cycles();
     mcu.advance_to(Time::from_us(1_100)).unwrap();

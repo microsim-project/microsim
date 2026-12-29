@@ -5,7 +5,7 @@ use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, Time};
 
 use super::{Pins, Timing, add};
-use crate::testing::{check_function_table, contenders, output_delay, settled};
+use crate::testing::{contenders, function_table_check, output_delay, settled};
 
 /// A 74HCT151 with `timing` and its inputs in the order of the function table's
 /// columns, C, B, A, D0 to D7 and G, and its outputs W and Y.
@@ -44,7 +44,7 @@ fn the_outputs_follow_the_function_table() {
         "H H H  X X X X X X X L  L  H L",
         "H H H  X X X X X X X H  L  L H",
     ];
-    check_function_table(chip(Timing::MAX_25C_4V5), &rows);
+    function_table_check(chip(Timing::MAX_25C_4V5), &rows);
 }
 
 /// A select input that is not a plain 0 or 1 makes both outputs unknown while G
@@ -142,7 +142,7 @@ fn another_driver_on_an_output_is_a_contention() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{CD74HCT151, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = CD74HCT151.wiring(package_nets(&CD74HCT151));
     let pins = pinout(&|pin| wiring.pads[pin]);
@@ -150,7 +150,7 @@ fn the_pinout_follows_the_datasheet() {
     assert_eq!(pins.d.map(pin_number), [4, 3, 2, 1, 15, 14, 13, 12]);
     assert_eq!([pins.y, pins.w, pins.g].map(pin_number), [5, 6, 7]);
     let nets = pins.select.into_iter().chain(pins.d).chain([pins.y, pins.w, pins.g]);
-    check_pinout(&CD74HCT151, nets);
+    pinout_check(&CD74HCT151, nets);
 }
 
 /// Section 5.5, HCT types: each delay, typical and at most.
@@ -162,7 +162,7 @@ fn each_delay_has_a_parameter() {
     use super::{CD74_4V5, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
     assert_eq!(of(CD74_4V5, Param::Typical), Timing::TYPICAL_5V);

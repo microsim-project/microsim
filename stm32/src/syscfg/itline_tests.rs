@@ -14,7 +14,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, Electrical};
 use microsim_core::{ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32c031::{Config, device};
@@ -65,7 +65,7 @@ struct Bench {
 /// sections 6.4.13 to 6.4.15).
 fn bench() -> Bench {
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
     let mut b = Bench { mcu };
     b.set(RCC_AHBENR, 1);
     b.set(RCC_APBENR1, 1 << 1 | 1 << 10 | 1 << 11 | 1 << 17 | 1 << 21);
@@ -190,11 +190,11 @@ fn spi1_shows_in_itline25() {
 #[test]
 fn i2c1_shows_in_itline23() {
     let mut b = bench();
-    let bench = b.mcu.sim.add_component("bench", None);
-    b.mcu.sim.set_rails(bench, b.mcu.rails);
+    let bench = b.mcu.sim.component_add("bench", None);
+    b.mcu.sim.rails_set(bench, b.mcu.rails);
     for pin in ["PB6", "PB7"] {
         let net = b.mcu.pad(pin).unwrap();
-        let driver = b.mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+        let driver = b.mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
         b.mcu.drive(driver, Drive::PullUp);
     }
     // PB6 and PB7 open-drain at AF6, I2C1's SCL and SDA (DS13867 rev 4 table

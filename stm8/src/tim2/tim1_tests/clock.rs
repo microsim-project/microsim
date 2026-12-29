@@ -104,7 +104,7 @@ const END: Time = Time::from_us(1_000);
 /// 11 counts, and those of PB0, one for each interrupt.
 fn observe(setup: Setup, drives: &[(Time, Drive)]) -> Vec<String> {
     let (mut mcu, drivers) = external_trigger(0, 0);
-    mcu.load(&parse_ihex(PROGRAM).unwrap()).unwrap();
+    mcu.load(&ihex_parse(PROGRAM).unwrap()).unwrap();
     write(&mut mcu, PB_DDR, 1);
     write(&mut mcu, PB_CR1, 1);
     mcu.sim.allow(FindingKind::ClockFrequency);
@@ -133,10 +133,10 @@ fn observe(setup: Setup, drives: &[(Time, Drive)]) -> Vec<String> {
             }
             drive => drive,
         };
-        mcu.schedule_drive(drivers[setup.pin], drive, begin + time);
+        mcu.driver_schedule(drivers[setup.pin], drive, begin + time);
     }
     for &(time, drive) in setup.other {
-        mcu.schedule_drive(drivers[1 - setup.pin], drive, begin + time);
+        mcu.driver_schedule(drivers[1 - setup.pin], drive, begin + time);
     }
     let mut seen = Vec::new();
     for part in 1..=9 {
@@ -337,8 +337,8 @@ fn a_rise_too_soon_after_a_clocks_is_a_finding_when_it_comes() {
     let (mut mcu, drivers) = external_trigger(ECE, 0);
     let begin = mcu.time_of_cycle(mcu.cycles());
     let clock = Square::new(Frequency::from_hz(100_000), begin + us(11));
-    mcu.schedule_drive(drivers[0], Drive::High, begin + us(10));
-    mcu.schedule_drive(drivers[0], Drive::Clock(clock), begin + Time::from_ns(10_300));
+    mcu.driver_schedule(drivers[0], Drive::High, begin + us(10));
+    mcu.driver_schedule(drivers[0], Drive::Clock(clock), begin + Time::from_ns(10_300));
     assert_eq!(mcu.advance_to(begin + Time::from_ns(10_900)), Ok(Stop::Deadline));
     assert!(mcu.advance_to(begin + us(12)).is_err());
 }
@@ -352,7 +352,7 @@ fn a_clock_on_ti1_too_fast_for_fmaster_counts_as_it_is_sampled() {
         let from = mcu.cycles();
         let first = mcu.time_of_cycle(from + 5) + Time::from_ns(123);
         let clock = Square::new(Frequency::from_hz(hz), first);
-        mcu.schedule_drive(drivers[1], Drive::Clock(clock), mcu.time_of_cycle(from + 1));
+        mcu.driver_schedule(drivers[1], Drive::Clock(clock), mcu.time_of_cycle(from + 1));
         run_to(&mut mcu, from, 1_000);
         let high = |cycle: u64| {
             let before = mcu.time_of_cycle(cycle) - Time::from_ps(1);
@@ -380,7 +380,7 @@ fn a_capture_at_a_pulse_of_a_clock_on_ti1_leaves_the_count() {
     // TI2 rises at the same time as every tenth rise of TI1.
     for (driver, hz) in drivers.into_iter().zip([100_000, 10_000]) {
         let clock = Drive::Clock(Square::new(Frequency::from_hz(hz), first));
-        mcu.schedule_drive(driver, clock, begin + Time::from_ns(500));
+        mcu.driver_schedule(driver, clock, begin + Time::from_ns(500));
     }
     assert_eq!(mcu.advance_to(begin + Time::from_us(1_006)), Ok(Stop::Deadline));
     assert_eq!(read16(&mut mcu, CNTRH), 100 + 101);
@@ -400,7 +400,7 @@ fn a_clock_counts_from_when_its_input_is_selected() {
         let from = mcu.cycles();
         let first = mcu.time_of_cycle(from + 30) + Time::from_ns(200);
         let clock = Square::new(Frequency::from_hz(100_000), first);
-        mcu.schedule_drive(drivers[driver], Drive::Clock(clock), mcu.time_of_cycle(from + 2));
+        mcu.driver_schedule(drivers[driver], Drive::Clock(clock), mcu.time_of_cycle(from + 2));
         run_to(&mut mcu, from, 30);
         write(&mut mcu, ETR, etr);
         write(&mut mcu, SMCR, smcr);

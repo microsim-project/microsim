@@ -123,7 +123,7 @@ impl Tree {
 
     /// Take the clocks from the pins that the chip starts to run from, and
     /// forget those that it does not any more.
-    pub(super) fn find_pins(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
+    pub(super) fn pins_find(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
         for index in 0..NAMES.len() {
             if !self.runs_from_input(index) {
                 self.pins[index] = None;
@@ -132,7 +132,7 @@ impl Tree {
                 let external = find(index, shared, cx.nets)?;
                 let net = net(index, shared);
                 self.pins[index] = Some(external.clock);
-                if let Some(finding) = external.check_levels(net, cx.time(), NAMES[index]) {
+                if let Some(finding) = external.levels_check(net, cx.time(), NAMES[index]) {
                     cx.report(finding);
                 }
             }

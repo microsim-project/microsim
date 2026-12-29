@@ -9,7 +9,7 @@ use microsim_core::chip::{BuildError, Core, Machine, Standalone};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::{self, Sim};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::{DZC, FP_FLAGS, IOC};
 use crate::mcu::{Builder, Describe, Memory};
@@ -62,7 +62,7 @@ where
         .alias(0, "flash")
         .memory("ram", RAM, 0x1000, true, 0);
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let hearer = Hearer(heard.clone());
     let described = Described(move |_: &mut sim::Builder| {
         let hearer = builder.peripheral("HEARER", HEARER, HEARER + 3, Async::new(hearer, idle));
@@ -111,7 +111,7 @@ const PROGRAM: &[u8] = thumb_asm!(
 fn a_peripheral_hears_fpscr_s_flags_as_they_change() {
     let heard = Heard::default();
     let mut mcu = build::<v7m::Cpu, _>(v7m::Config::cortex_m4f(), &heard).unwrap();
-    mcu.load(&parse_elf(PROGRAM, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(PROGRAM, EM_ARM).unwrap()).unwrap();
     mcu.run(200).unwrap();
     let heard = heard.lock().unwrap().clone();
     // The second VDIV and VSQRT take 14 cycles each, MOVS and VMSR one.

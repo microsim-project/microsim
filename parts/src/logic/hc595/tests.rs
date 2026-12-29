@@ -44,7 +44,7 @@ fn bench_of(
     rails: Rails,
     timing: impl FnOnce(&Builder) -> Timing,
 ) -> (Controls, Pins) {
-    let mut net = |name: &str| sim.add_net(name);
+    let mut net = |name: &str| sim.net_add(name);
     let (srclk, rclk) = match tied_clocks {
         true => {
             let clocks = net("CLK");
@@ -61,25 +61,25 @@ fn bench_of(
         q: ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"].map(&mut net),
         qh_serial: net("QH_SERIAL"),
     };
-    let u1 = sim.add_component("U1", Some("74HC595"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("74HC595"));
+    sim.rails_set(u1, rails);
     let mut u1 = sim.build(u1);
     let timing = timing(&u1);
     add(&mut u1, pins, timing);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
-    let srclk_driver = sim.build(bench).add_driver(pins.srclk, Electrical::PLACEHOLDER);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
+    let srclk_driver = sim.build(bench).driver_add(pins.srclk, Electrical::PLACEHOLDER);
     let controls = Controls {
         bench,
-        ser: sim.build(bench).add_driver(pins.ser, Electrical::PLACEHOLDER),
+        ser: sim.build(bench).driver_add(pins.ser, Electrical::PLACEHOLDER),
         srclk: srclk_driver,
-        srclr: sim.build(bench).add_driver(pins.srclr, Electrical::PLACEHOLDER),
+        srclr: sim.build(bench).driver_add(pins.srclr, Electrical::PLACEHOLDER),
         rclk: if tied_clocks {
             srclk_driver
         } else {
-            sim.build(bench).add_driver(pins.rclk, Electrical::PLACEHOLDER)
+            sim.build(bench).driver_add(pins.rclk, Electrical::PLACEHOLDER)
         },
-        oe: sim.build(bench).add_driver(pins.oe, Electrical::PLACEHOLDER),
+        oe: sim.build(bench).driver_add(pins.oe, Electrical::PLACEHOLDER),
     };
     for driver in [controls.srclk, controls.rclk, controls.oe] {
         sim.drive(driver, Drive::Low);
@@ -134,7 +134,7 @@ fn last_change(sim: &Sim, net: NetId) -> Time {
 #[test]
 fn a_byte_shifted_in_shows_after_the_storage_clock() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, false, rails);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0b1010_0110).await;
@@ -143,7 +143,7 @@ fn a_byte_shifted_in_shows_after_the_storage_clock() {
         stored
     });
     assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
-    let stored = sim.take_result(&task).unwrap();
+    let stored = sim.result_take(&task).unwrap();
     // Before the first storage clock, nobody knows what the outputs show,
     // but they are driven.
     assert_eq!(shown(&sim, &pins, stored), None);
@@ -166,7 +166,7 @@ fn a_byte_shifted_in_shows_after_the_storage_clock() {
 #[test]
 fn the_serial_output_is_stage_h() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, false, rails);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0b1000_0000).await; // H now holds the 1
@@ -175,7 +175,7 @@ fn the_serial_output_is_stage_h() {
         first
     });
     assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Deadline));
-    let last_of_first = sim.take_result(&task).unwrap();
+    let last_of_first = sim.result_take(&task).unwrap();
     let first_of_second = last_of_first + HALF * 3;
     assert_eq!(
         sim.nets().history(pins.qh_serial),
@@ -195,7 +195,7 @@ fn the_serial_output_is_stage_h() {
 #[test]
 fn with_tied_clocks_the_storage_register_is_one_pulse_behind() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, true, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0b1111_0000).await;
@@ -218,7 +218,7 @@ fn with_tied_clocks_the_storage_register_is_one_pulse_behind() {
 #[test]
 fn srclr_clears_the_shift_register_only() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, false, rails);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0xff).await;
@@ -233,7 +233,7 @@ fn srclr_clears_the_shift_register_only() {
         cleared
     });
     assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
-    let cleared = sim.take_result(&task).unwrap();
+    let cleared = sim.result_take(&task).unwrap();
     assert_eq!(last_change(&sim, pins.qh_serial), cleared + ns(18));
     assert_eq!(sim.nets().level(pins.qh_serial), Level::Low);
     assert_eq!(shown(&sim, &pins, cleared + HALF), Some(0xff), "the storage register is kept");
@@ -248,7 +248,7 @@ fn srclr_clears_the_shift_register_only() {
 #[test]
 fn oe_puts_the_outputs_in_the_high_impedance_state() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, false, rails);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0x5a).await;
@@ -260,7 +260,7 @@ fn oe_puts_the_outputs_in_the_high_impedance_state() {
         (disabled, cx.now())
     });
     assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
-    let (disabled, enabled) = sim.take_result(&task).unwrap();
+    let (disabled, enabled) = sim.result_take(&task).unwrap();
     assert_eq!(shown(&sim, &pins, disabled + ns(22)), Some(0x5a));
     assert_eq!(shown(&sim, &pins, disabled + ns(23)), None);
     assert!(
@@ -279,16 +279,16 @@ fn oe_puts_the_outputs_in_the_high_impedance_state() {
 #[test]
 fn two_chips_cascade_into_sixteen_bits() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, first) = bench(&mut sim, false, rails);
     let second = Pins {
         ser: first.qh_serial,
-        q: ["QA2", "QB2", "QC2", "QD2", "QE2", "QF2", "QG2", "QH2"].map(|name| sim.add_net(name)),
-        qh_serial: sim.add_net("QH_SERIAL2"),
+        q: ["QA2", "QB2", "QC2", "QD2", "QE2", "QF2", "QG2", "QH2"].map(|name| sim.net_add(name)),
+        qh_serial: sim.net_add("QH_SERIAL2"),
         ..first
     };
-    let u2 = sim.add_component("U2", Some("74HC595"));
-    sim.set_rails(u2, rails);
+    let u2 = sim.component_add("U2", Some("74HC595"));
+    sim.rails_set(u2, rails);
     add(&mut sim.build(u2), second, Timing::TYPICAL_4V5);
     sim.build(controls.bench).spawn(move |cx| async move {
         shift_in(cx, controls, 0x12).await; // ends up in the second
@@ -309,7 +309,7 @@ fn two_chips_cascade_into_sixteen_bits() {
 #[test]
 fn shifting_in_a_floating_ser_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, _) = bench(&mut sim, false, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
@@ -330,12 +330,12 @@ fn shifting_in_a_floating_ser_is_a_finding() {
 // ---- timing requirements: section 6.6, the 25 °C column at 4.5 V ----
 
 /// Run a script against a bench with SER held low, until 5 us.
-fn run_bench<F>(script: impl FnOnce(TaskCx, Controls) -> F) -> Result<Stop, Fault>
+fn bench_run<F>(script: impl FnOnce(TaskCx, Controls) -> F) -> Result<Stop, Fault>
 where
     F: Future<Output = ()> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, _) = bench(&mut sim, false, rails);
     sim.drive(controls.ser, Drive::Low);
     sim.build(controls.bench).spawn(move |cx| script(cx, controls));
@@ -362,7 +362,7 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 #[test]
 fn ser_must_settle_before_the_shift_clock() {
     let ser_then_srclk = |gap| {
-        run_bench(move |cx, controls| async move {
+        bench_run(move |cx, controls| async move {
             cx.delay(HALF).await;
             cx.drive(controls.ser, Drive::High);
             cx.delay(gap).await;
@@ -385,7 +385,7 @@ fn clock_pulses_must_last() {
     // SRCLK rises at HALF, stays high for `high`, then low for `low`, then
     // rises again.
     let srclk = |high, low| {
-        run_bench(move |cx, controls| async move {
+        bench_run(move |cx, controls| async move {
             cx.delay(HALF).await;
             cx.drive(controls.srclk, Drive::High);
             cx.delay(high).await;
@@ -401,7 +401,7 @@ fn clock_pulses_must_last() {
     assert_eq!(srclk(HALF, ns(15)), found(kind, "SRCLK", at, "SRCLK low"));
 
     let rclk_high = |high| {
-        run_bench(move |cx, controls| async move {
+        bench_run(move |cx, controls| async move {
             cx.delay(HALF).await;
             cx.drive(controls.rclk, Drive::High);
             cx.delay(high).await;
@@ -420,7 +420,7 @@ fn clock_pulses_must_last() {
 #[test]
 fn the_storage_clock_must_follow_the_shift_clock_or_come_with_it() {
     let srclk_then_rclk = |gap| {
-        run_bench(move |cx, controls| async move {
+        bench_run(move |cx, controls| async move {
             cx.delay(HALF).await;
             cx.drive(controls.srclk, Drive::High);
             cx.delay(gap).await;
@@ -453,7 +453,7 @@ fn srclr_has_set_up_times_and_a_minimum_pulse() {
     // SRCLR goes low at HALF for `low`. A clock rises `gap` after the
     // change of SRCLR before it.
     let clear = |low, then, gap| {
-        run_bench(move |cx, controls| async move {
+        bench_run(move |cx, controls| async move {
             cx.delay(HALF).await;
             cx.drive(controls.srclr, Drive::Low);
             if let Then::Rclk = then {
@@ -492,7 +492,7 @@ fn srclr_has_set_up_times_and_a_minimum_pulse() {
 fn another_driver_on_an_output_is_a_contention() {
     let contenders: [_; 9] = std::array::from_fn(|output| {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins) = bench(&mut sim, false, rails);
         let net = if output < 8 { pins.q[output] } else { pins.qh_serial };
         contender(sim, controls.bench, net)
@@ -505,7 +505,7 @@ fn another_driver_on_an_output_is_a_contention() {
 /// it stored, on a simulation with `seed`.
 fn storage_delay(parameters: &Parameters, seed: u64) -> Time {
     let mut sim = Sim::with_seed(seed);
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let timing = |sim: &Builder| Timing::of(parameters, Requirements::SN74_4V5, sim);
     let (controls, pins) = bench_of(&mut sim, false, rails, timing);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
@@ -515,7 +515,7 @@ fn storage_delay(parameters: &Parameters, seed: u64) -> Time {
         stored
     });
     assert_eq!(sim.run_until(Time::from_us(5)), Ok(Stop::Deadline));
-    let stored = sim.take_result(&task).unwrap();
+    let stored = sim.result_take(&task).unwrap();
     last_change(&sim, pins.q[0]) - stored
 }
 
@@ -547,7 +547,7 @@ fn the_delay_of_the_outputs_follows_from_the_seed() {
 #[test]
 fn each_delay_has_a_parameter() {
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table, param, requirements| {
         Timing::of(&Parameters::new(table).params(param), requirements, &sim)
@@ -583,7 +583,7 @@ fn each_delay_has_a_parameter() {
 #[test]
 fn a_srclr_low_from_power_up_clears_the_shift_register() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, false, rails);
     sim.drive(controls.srclr, Drive::Low);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
@@ -593,7 +593,7 @@ fn a_srclr_low_from_power_up_clears_the_shift_register() {
         stored
     });
     assert_eq!(sim.run_until(Time::from_us(1)), Ok(Stop::Deadline));
-    let stored = sim.take_result(&task).unwrap();
+    let stored = sim.result_take(&task).unwrap();
     assert_eq!(sim.nets().level_at(pins.qh_serial, stored), Level::Low);
     assert_eq!(shown(&sim, &pins, stored + ns(17)), Some(0));
 }

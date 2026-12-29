@@ -44,7 +44,7 @@ fn divider(pre: u32) -> u64 {
 
 impl Rcc {
     /// Have the outputs carry what RCC_CFGR asks for, as RCC is polled.
-    pub(super) fn follow_outputs(&mut self, cx: &mut BusCx) {
+    pub(super) fn outputs_follow(&mut self, cx: &mut BusCx) {
         for (index, source) in [self.mco1(), self.mco2()].into_iter().enumerate() {
             if let Some(output) = self.outputs.get_mut(index) {
                 output.follow(source, self.waker.as_ref(), cx);

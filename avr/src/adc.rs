@@ -94,7 +94,7 @@
 //! both, and so does an ATmega2560 on an Elegoo Mega 2560 board
 //! (`tests/firmware/triggered.c`), which also has the trigger reset the
 //! prescaler. A differential conversion that a trigger starts follows CKADC2,
-//! which the reset does not reset: see `Regs::reset_prescaler`.
+//! which the reset does not reset: see `Regs::prescaler_reset`.
 //!
 //! On the board a rise of ADC0 reaches the conversion 9 cycles later than the
 //! model has it sampled. The rise charges the sample and hold capacitor
@@ -373,7 +373,7 @@ pub struct Wires {
     pub ain1: Option<NetId>,
     /// The net of AREF, which is a net of its own where nothing is on the pin.
     pub aref: NetId,
-    /// The comparator's crossing, which `Nets::add_movable_crossing`
+    /// The comparator's crossing, which `Nets::crossing_add_movable`
     /// registered.
     pub crossing: InputId,
     /// The chip's rails, VCC and GND.
@@ -579,7 +579,7 @@ async fn behaviour(cx: Cx<Regs>) {
 async fn converter(cx: &Cx<Regs>) {
     loop {
         let (request, trigger, settling) = cx.access(|regs, bus| {
-            regs.follow_trigger(bus);
+            regs.trigger_follow(bus);
             let request = regs.requested.map(|request| (request, regs.disabled));
             (request, regs.trigger(), regs.settling.map(|(at, _)| at))
         });
@@ -778,7 +778,7 @@ impl Regs {
     /// CKADC2 toggles at each falling edge of the ADC's clock, which the
     /// rises above have half a cycle after a rising one. A trigger's reset of
     /// the prescaler does not reset it, but drops the ADC's clock, and so
-    /// toggles CKADC2 if the clock is high: see `Regs::reset_prescaler`.
+    /// toggles CKADC2 if the clock is high: see `Regs::prescaler_reset`.
     fn differential_from(&self, cycle: u64, triggered: bool) -> u64 {
         let division = self.division();
         let from = self.prescaler_from.expect("a conversion is asked for with ADEN set");
@@ -806,7 +806,7 @@ impl Regs {
     /// the other half. So CKADC2 runs on from ADEN through the reset, which
     /// toggles it with the ADC's clock high, and a rise there starts the
     /// conversion at the first rising edge of the clock after the reset.
-    fn reset_prescaler(&mut self, cycle: u64) {
+    fn prescaler_reset(&mut self, cycle: u64) {
         let division = self.division();
         let from = self.prescaler_from.expect("a trigger is followed with ADEN set");
         let since = cycle - from;
@@ -949,7 +949,7 @@ impl Regs {
         };
         let internal = matches!(latched.reference, Reference::Internal(_));
         if internal || latched.input == Input::Bandgap {
-            self.check_bandgap("an ADC conversion with the bandgap reference within tBG", cx);
+            self.bandgap_check("an ADC conversion with the bandgap reference within tBG", cx);
         }
         let volts = match latched.input {
             Input::Pin(pin) => self.pin(pin, cx),
@@ -1026,7 +1026,7 @@ impl Regs {
 
     /// Report a use of the bandgap reference by `by` before it has started,
     /// unless the brown-out detector keeps it on.
-    fn check_bandgap(&self, by: &'static str, cx: &mut BusCx) {
+    fn bandgap_check(&self, by: &'static str, cx: &mut BusCx) {
         self.references.bandgap.check(self.bandgap_since(cx), by, cx);
     }
 
@@ -1040,7 +1040,7 @@ impl Regs {
         if self.admux & ADLAR != 0 { result << 6 } else { result }
     }
 
-    fn read_adcsra(&self, cycle: u64) -> u8 {
+    fn adcsra_read(&self, cycle: u64) -> u8 {
         let bit = |set: bool, bit: u8| if set { bit } else { 0 };
         bit(self.aden, ADEN)
             | bit(self.busy() && cycle >= self.adsc_from, ADSC)
@@ -1050,7 +1050,7 @@ impl Regs {
             | self.adps
     }
 
-    fn write_adcsra(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn adcsra_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let (cycle, before) = (cx.cycle, (self.adate, self.selection()));
         let aden = value & ADEN != 0;
         if aden && self.busy() && value & ADPS != self.adps {
@@ -1082,7 +1082,7 @@ impl Regs {
         self.reselect(before, cx)
     }
 
-    fn write_adcsrb(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn adcsrb_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let before = (self.adate, self.selection());
         self.adcsrb = value & self.kind.adcsrb();
         self.reselect(before, cx)
@@ -1139,7 +1139,7 @@ impl Regs {
 
     /// Follow the source of auto triggers, and start a conversion at its
     /// rising edge (section 26.3).
-    fn follow_trigger(&mut self, cx: &BusCx) {
+    fn trigger_follow(&mut self, cx: &BusCx) {
         let Some(net) = self.trigger() else {
             self.trigger_high = self.adif;
             return;
@@ -1155,7 +1155,7 @@ impl Regs {
         let was_high = std::mem::replace(&mut self.trigger_high, high);
         if edge && high && !was_high && self.aden && !self.busy() {
             let at = cx.cycle;
-            self.reset_prescaler(at);
+            self.prescaler_reset(at);
             self.adsc_from = self.edge_from(at) + ADSC_SET_AFTER;
             self.requested = Some(Request { at, triggered: true });
         }
@@ -1204,7 +1204,7 @@ impl MemoryMapped for Regs {
                 self.locked = false;
                 (self.data(cx) >> 8) as u8
             }
-            ADCSRA => self.read_adcsra(cx.cycle),
+            ADCSRA => self.adcsra_read(cx.cycle),
             ADCSRB => self.adcsrb,
             ADMUX => self.admux,
             ACSR => self.comparator.read(self.negative(), self.bandgap_since(cx), cx),
@@ -1226,8 +1226,8 @@ impl MemoryMapped for Regs {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         let value = value as u8;
         match self.layout.model(addr as u16) {
-            ADCSRA => self.write_adcsra(value, cx),
-            ADCSRB => self.write_adcsrb(value, cx),
+            ADCSRA => self.adcsra_write(value, cx),
+            ADCSRB => self.adcsrb_write(value, cx),
             ADMUX => {
                 self.admux = value & self.kind.admux();
                 Ok(())

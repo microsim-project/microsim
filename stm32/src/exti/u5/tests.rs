@@ -7,7 +7,7 @@ use microsim_core::Fault;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::rcc::u5::tests::{chip, pass, refusal_of};
@@ -45,10 +45,10 @@ fn requested(mcu: &mut Standalone) -> u64 {
 fn button(mcu: &mut Standalone) -> DriverId {
     let clocks = mcu.read(AHB2ENR1, Size::Word).unwrap();
     mcu.write(AHB2ENR1, Size::Word, clocks | 1 << 2).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let net = mcu.pad("PC13").unwrap();
-    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Low);
     mcu.write(GPIOC, Size::Word, 0xF3FF_FFFF).unwrap();
     write(mcu, reg::EXTICR4, 0x02 << 8).unwrap();
@@ -208,7 +208,7 @@ fn a_button_wakes_firmware_through_exti13() {
         "
     );
     let mut mcu = Standalone::new(crate::Config::new(device()).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let button = button(&mut mcu);
     write(&mut mcu, reg::RTSR1, 1 << 13).unwrap();
     write(&mut mcu, reg::IMR1, 1 << 13).unwrap();

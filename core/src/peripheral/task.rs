@@ -373,7 +373,7 @@ impl<R> Cx<R> {
 
     /// Wait for what a comparator reads to change, counting from this call,
     /// and return what it reads then: for its net to cross the voltage that
-    /// [`Nets::add_crossing`] registered it with, either way.
+    /// [`Nets::crossing_add`] registered it with, either way.
     pub async fn crossed(&self, crossing: InputId) -> Level {
         let (net, before) = self.nets(|nets, _| (nets.input_net(crossing), nets.reading(crossing)));
         loop {
@@ -825,7 +825,7 @@ impl<R: Registers> MemoryMapped for Async<R> {
             let value = this.shared.regs.read(addr, size, cx);
             // Taken before `?`, so that a read that faults leaves no wake
             // behind for the next access.
-            let wake = cx.take_wake();
+            let wake = cx.wake_take();
             let value = value?;
             if cx.deferred() {
                 this.shared.deferred = Some(Deferred { addr, size, write: None });
@@ -855,7 +855,7 @@ impl<R: Registers> MemoryMapped for Async<R> {
         })
     }
 
-    fn write_bit(
+    fn bit_write(
         &mut self,
         addr: u32,
         bit: u8,
@@ -863,8 +863,8 @@ impl<R: Registers> MemoryMapped for Async<R> {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         self.noting(cx, |this, cx| {
-            this.shared.regs.write_bit(addr, bit, value, cx)?;
-            if cx.take_deferred() {
+            this.shared.regs.bit_write(addr, bit, value, cx)?;
+            if cx.deferred_take() {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a write of a bit that is answered later",
                 });
@@ -938,7 +938,7 @@ impl<R: Registers + Clone> Peripheral for Async<R> {
         self.noting(cx, |this, cx| this.shared.regs.reset_requested(cx))
     }
 
-    fn set_waker(&mut self, waker: Waker) {
+    fn waker_set(&mut self, waker: Waker) {
         self.waker = Some(waker);
     }
 
@@ -1029,7 +1029,7 @@ mod tests {
         fn new() -> Self {
             let mut nets = Nets::new();
             let net = nets.add("OUT");
-            let out = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+            let out = nets.driver_add(net, BENCH, Electrical::PLACEHOLDER);
             let pulse = Async::new(Pulse { out, queued: Vec::new() }, pulses);
             Bench {
                 clock: Clock::new(1_000_000),
@@ -1108,7 +1108,7 @@ mod tests {
         let mut bench = Bench::new();
         bench.write(10, 4);
         // The clock slows down to a quarter at cycle 12, half way through.
-        bench.clock.set_frequency(12, 250_000);
+        bench.clock.frequency_set(12, 250_000);
         bench.run(100);
         assert_eq!(bench.history(), [(10, true), (14, false)]);
         let times: Vec<Time> =
@@ -1156,7 +1156,7 @@ mod tests {
     fn the_nets_can_be_looked_at_while_using_the_rest() {
         let mut nets = Nets::new();
         let net = nets.add("OUT");
-        let out = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        let out = nets.driver_add(net, BENCH, Electrical::PLACEHOLDER);
         let mut peripheral = Async::new(0u8, move |cx: Cx<u8>| async move {
             cx.nets(|nets, _| {
                 cx.regs(|regs| *regs = nets.changes(net) as u8 + 1);
@@ -1201,7 +1201,7 @@ mod tests {
     fn the_waits_of_a_peripheral_polled_by_hand_are_kept_track_of() {
         let mut nets = Nets::new();
         let (first_net, second_net) = (nets.add("A"), nets.add("B"));
-        let driver = nets.add_driver(second_net, BENCH, Electrical::PLACEHOLDER);
+        let driver = nets.driver_add(second_net, BENCH, Electrical::PLACEHOLDER);
         let mut peripheral = Async::new(0u8, move |cx: Cx<u8>| async move {
             crate::sim::first([cx.until(10), cx.changed(first_net)]).await;
             crate::sim::first([cx.until(30), cx.changed(second_net)]).await;
@@ -1227,14 +1227,14 @@ mod tests {
     fn a_peripheral_waits_for_a_net_to_cross_a_voltage() {
         let mut nets = Nets::new();
         let rails = Rails { vcc: nets.add("VCC"), gnd: nets.add("GND") };
-        nets.add_source(rails.vcc, rails.gnd, 5.0);
+        nets.source_add(rails.vcc, rails.gnd, 5.0);
         let net = nets.add("NET");
-        let mut through = |electrical| nets.add_driver_on(net, BENCH, rails, electrical);
+        let mut through = |electrical| nets.driver_add_on(net, BENCH, rails, electrical);
         let pull_up = through(Electrical { pull_up: 10_000.0, ..Electrical::PLACEHOLDER });
         let weak = through(Electrical { low: 40_000.0, ..Electrical::PLACEHOLDER });
         let strong = through(Electrical { low: 2_500.0, ..Electrical::PLACEHOLDER });
         nets.drive(pull_up, Drive::PullUp, Time::ZERO);
-        let crossing = nets.add_crossing(net, rails.gnd, 2.0, Time::ZERO);
+        let crossing = nets.crossing_add(net, rails.gnd, 2.0, Time::ZERO);
         // The registers keep the reading it carried on with, as in a VCD.
         let mut peripheral = Async::new(0u8, move |cx: Cx<u8>| async move {
             let level = cx.crossed(crossing).await;
@@ -1271,7 +1271,7 @@ mod tests {
         assert_eq!(poll(0, &clock), (true, Some(3)));
         assert_eq!(poll(3, &clock), (false, Some(10)), "the wait for the clock is given up");
         assert_eq!(poll(10, &clock), (true, None));
-        clock.set_frequency(12, 2_000_000);
+        clock.frequency_set(12, 2_000_000);
         assert_eq!(poll(12, &clock), (false, Some(20)), "the clock has changed");
     }
 
@@ -1289,9 +1289,9 @@ mod tests {
             (waits.waits_for_clock(), waits.next_cycle())
         };
         assert_eq!(poll(0, &clock), (true, None));
-        clock.set_frequency(5, 2_000_000);
+        clock.frequency_set(5, 2_000_000);
         assert_eq!(poll(5, &clock), (true, None), "it waits for the second");
-        clock.set_frequency(5, 4_000_000);
+        clock.frequency_set(5, 4_000_000);
         assert_eq!(poll(5, &clock), (false, Some(20)), "the clock has changed again");
     }
 
@@ -1321,7 +1321,7 @@ mod tests {
     fn the_waits_for_a_wave_of_a_peripheral_polled_by_hand_are_kept_track_of() {
         let mut nets = Nets::new();
         let net = nets.add("CLK");
-        let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        let driver = nets.driver_add(net, BENCH, Electrical::PLACEHOLDER);
         let mut peripheral = Async::new(0u8, move |cx: Cx<u8>| async move {
             crate::sim::first([cx.wave_changed(net), cx.until(3)]).await;
             cx.until(10).await;
@@ -1397,7 +1397,7 @@ mod tests {
             Ok(())
         }
 
-        fn write_bit(
+        fn bit_write(
             &mut self,
             _: u32,
             bit: u8,
@@ -1423,7 +1423,7 @@ mod tests {
         let (nets, clock, mut effects) = (Nets::new(), Clock::new(1_000_000), Vec::new());
         let mut cx = BusCx::new(0, &nets, &clock, &mut effects);
         peripheral.poll(&mut cx);
-        peripheral.write_bit(0, 1, true, &mut cx).unwrap();
+        peripheral.bit_write(0, 1, true, &mut cx).unwrap();
         assert_eq!(peripheral.read(0, Size::Byte, &mut cx), Ok(0b0111));
         peripheral.poll(&mut cx);
         assert_eq!(peripheral.read(0, Size::Byte, &mut cx), Ok(0b1000_0111));
@@ -1681,7 +1681,7 @@ mod tests {
     fn a_reset_puts_the_registers_back_and_starts_the_function_again() {
         let mut nets = Nets::new();
         let net = nets.add("EN");
-        let pin = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        let pin = nets.driver_add(net, BENCH, Electrical::PLACEHOLDER);
         let starts = Arc::new(Mutex::new(0));
         let counted = starts.clone();
         let mut peripheral = Async::new(Enable { pin, on: false }, move |cx: Cx<Enable>| {
@@ -1762,9 +1762,9 @@ mod tests {
         let mut nets = Nets::new();
         let (out, pin, other) = (nets.add("OUT"), nets.add("EN"), nets.add("OTHER"));
         let (out, pin, _other) = (
-            nets.add_driver(out, BENCH, Electrical::PLACEHOLDER),
-            nets.add_driver(pin, BENCH, Electrical::PLACEHOLDER),
-            nets.add_driver(other, BENCH, Electrical::PLACEHOLDER),
+            nets.driver_add(out, BENCH, Electrical::PLACEHOLDER),
+            nets.driver_add(pin, BENCH, Electrical::PLACEHOLDER),
+            nets.driver_add(other, BENCH, Electrical::PLACEHOLDER),
         );
         nets.drive(out, Drive::PullUp, Time::ZERO);
         let mut peripheral =
@@ -1793,8 +1793,8 @@ mod tests {
     fn a_second_reset_drives_the_pins_as_at_power_on_too() {
         let mut nets = Nets::new();
         let (net, en) = (nets.add("OUT"), nets.add("EN"));
-        let out = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
-        let pin = nets.add_driver(en, BENCH, Electrical::PLACEHOLDER);
+        let out = nets.driver_add(net, BENCH, Electrical::PLACEHOLDER);
+        let pin = nets.driver_add(en, BENCH, Electrical::PLACEHOLDER);
         nets.drive(out, Drive::PullUp, Time::ZERO);
         let mut peripheral =
             Async::new(Enable { pin, on: false }, move |cx: Cx<Enable>| async move {

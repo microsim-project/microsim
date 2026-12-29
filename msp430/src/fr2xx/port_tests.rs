@@ -49,9 +49,9 @@ fn level(mcu: &Standalone, name: &str) -> Level {
 /// A driver on the chip's pin `name`, as something on the board.
 fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
     let net = mcu.pad(name).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER)
 }
 
 /// The fault that `elf` stops with.
@@ -152,7 +152,7 @@ fn an_edge_while_locklpm5_holds_the_pins_sets_no_flag() {
     ));
     let pin = driver(&mut mcu, "P1.3");
     mcu.drive(pin, Drive::Low);
-    mcu.schedule_drive(pin, Drive::High, Time::from_us(100));
+    mcu.driver_schedule(pin, Drive::High, Time::from_us(100));
     finish(&mut mcu);
     assert_eq!(r(&mcu, 5), 0);
 }
@@ -330,9 +330,9 @@ fn a_word_access_to_a_port_s_byte_register_faults() {
 /// above GND.
 fn held(elf: &[u8], volts: f64) -> (Standalone, SourceId) {
     let mut mcu = chip(elf);
-    mcu.set_volts(3.0);
+    mcu.volts_set(3.0);
     let (net, gnd) = (mcu.pad("P1.0").unwrap(), mcu.rails.gnd);
-    let source = mcu.sim.add_source(net, gnd, volts);
+    let source = mcu.sim.source_add(net, gnd, volts);
     (mcu, source)
 }
 
@@ -410,7 +410,7 @@ fn a_button_interrupts_on_either_edge() {
     ));
     let button = driver(&mut mcu, "P2.7");
     for (ms, drive) in [(1, Drive::Low), (2, Drive::HighZ), (3, Drive::Low)] {
-        mcu.schedule_drive(button, drive, Time::from_ms(ms));
+        mcu.driver_schedule(button, drive, Time::from_ms(ms));
     }
     run_to(&mut mcu, 1500);
     assert_eq!(r(&mcu, 15), 1);

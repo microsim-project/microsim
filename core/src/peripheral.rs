@@ -27,11 +27,11 @@ pub mod task;
 /// at an address.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PeripheralReset {
-    /// See [`BusCx::reset_peripheral`].
+    /// See [`BusCx::peripheral_reset`].
     Hold(u32),
-    /// See [`BusCx::reset_peripheral`].
+    /// See [`BusCx::peripheral_reset`].
     Release(u32),
-    /// See [`BusCx::settle_peripheral`].
+    /// See [`BusCx::peripheral_settle`].
     Settle { addr: u32, cycle: u64, by: &'static str },
 }
 
@@ -94,9 +94,9 @@ pub struct BusCx<'a> {
     /// Who makes the access under way.
     accessor: Accessor,
     reset: Option<ResetRequest>,
-    /// See [`BusCx::reset_peripheral`].
+    /// See [`BusCx::peripheral_reset`].
     peripheral_resets: Vec<PeripheralReset>,
-    /// See [`BusCx::signal_peripheral`].
+    /// See [`BusCx::peripheral_signal`].
     signals: Vec<(u32, Signal)>,
     /// See [`BusCx::fault`].
     fault: Option<PeripheralFault>,
@@ -296,12 +296,12 @@ impl<'a> BusCx<'a> {
 
     /// For the chip: with the states of its simulation, for
     /// [`BusCx::measure`].
-    pub(crate) fn set_states(&mut self, states: States<'a>) {
+    pub(crate) fn states_set(&mut self, states: States<'a>) {
         self.states = Some(states);
     }
 
     /// Which sources of the other peripherals request the interrupt `line`
-    /// at this cycle, each at the bit that [`Peripherals::place_sources`]
+    /// at this cycle, each at the bit that [`Peripherals::sources_place`]
     /// gives it.
     ///
     /// Only in an access to a peripheral that reads them, as
@@ -311,7 +311,7 @@ impl<'a> BusCx<'a> {
     }
 
     /// Set what [`BusCx::interrupt_sources`] gives, for one access.
-    pub(crate) fn set_interrupt_sources(
+    pub(crate) fn interrupt_sources_set(
         &mut self,
         sources: Option<Box<[u32; Lines::COUNT as usize]>>,
     ) {
@@ -334,7 +334,7 @@ impl<'a> BusCx<'a> {
     /// It sets them in place: a chain of `with_` calls moves the context at
     /// each step, which cost the STM32C031's toggle benchmark 1% more
     /// instructions.
-    pub(crate) fn set_chip(
+    pub(crate) fn chip_set(
         &mut self,
         domains: &'a Domains,
         shared: &'a mut (dyn Any + Send),
@@ -355,7 +355,7 @@ impl<'a> BusCx<'a> {
     /// For the chip: process the time `at`, between the chip's edge before
     /// `cycle` and that edge. A peripheral on the chip's clock sees it as
     /// that edge, and one in an oscillator as its own last edge.
-    pub(crate) fn set_moment(&mut self, at: Time) {
+    pub(crate) fn moment_set(&mut self, at: Time) {
         assert_eq!(self.domain, DomainId::CHIP, "the moment is set before a domain is entered");
         self.at = Some(at);
     }
@@ -393,7 +393,7 @@ impl<'a> BusCx<'a> {
         }
         self.domain = id;
         match self.domains {
-            Some(domains) if domains.is_oscillator(id) => self.enter_oscillator(domains, id),
+            Some(domains) if domains.is_oscillator(id) => self.oscillator_enter(domains, id),
             Some(domains) => {
                 self.own_time = false;
                 self.stopped = false;
@@ -422,7 +422,7 @@ impl<'a> BusCx<'a> {
     /// [`BusCx::enter`] for an oscillator, kept out of line for the chip's
     /// domains, as [`Domains::cycle_at`] is.
     #[cold]
-    fn enter_oscillator(&mut self, domains: &'a Domains, id: DomainId) {
+    fn oscillator_enter(&mut self, domains: &'a Domains, id: DomainId) {
         self.own_time = true;
         self.clock = domains.clock(id);
         // At the chip's edge, one that has stopped is at its last edge. Between
@@ -555,8 +555,8 @@ impl<'a> BusCx<'a> {
     /// chip does it once the access or poll is over. Its edges carry on
     /// from where it stopped, and a peripheral in it is polled at its first.
     /// It has the frequency it was added with, so it is not one added with
-    /// [`Chip::add_following_oscillator`](crate::chip::Chip::add_following_oscillator).
-    pub fn start_oscillator(&mut self, id: DomainId, first: Time) {
+    /// [`Chip::oscillator_add_following`](crate::chip::Chip::oscillator_add_following).
+    pub fn oscillator_start(&mut self, id: DomainId, first: Time) {
         self.oscillators.push((id, Oscillate::Start { first, hz: None }));
     }
 
@@ -569,7 +569,7 @@ impl<'a> BusCx<'a> {
     /// being processed. Its edges' numbers carry on from there, so a count
     /// of them under way does too, and a peripheral in it is polled at its
     /// first edge from the new one.
-    pub fn switch_oscillator(&mut self, id: DomainId, source: OscillatorSource) {
+    pub fn oscillator_switch(&mut self, id: DomainId, source: OscillatorSource) {
         let start = match source {
             OscillatorSource::Chip => Oscillate::Follow(self.time()),
             OscillatorSource::Own { hz, first } => Oscillate::Start { first, hz: Some(hz) },
@@ -581,7 +581,7 @@ impl<'a> BusCx<'a> {
                 Oscillate::Phased { first, hz, phase }
             }
         };
-        self.stop_oscillator(id);
+        self.oscillator_stop(id);
         self.oscillators.push((id, start));
     }
 
@@ -589,18 +589,18 @@ impl<'a> BusCx<'a> {
     /// being processed, unless it is stopped. The chip does it once the
     /// access or poll is over. A peripheral in it holds its count and its
     /// waits for cycles until it starts again.
-    pub fn stop_oscillator(&mut self, id: DomainId) {
+    pub fn oscillator_stop(&mut self, id: DomainId) {
         let at = self.time();
         self.oscillators.push((id, Oscillate::Stop(at)));
     }
 
     /// What was asked of oscillators, in order.
-    pub(crate) fn take_oscillators(&mut self) -> Vec<(DomainId, Oscillate)> {
+    pub(crate) fn oscillators_take(&mut self) -> Vec<(DomainId, Oscillate)> {
         if self.oscillators.is_empty() { Vec::new() } else { std::mem::take(&mut self.oscillators) }
     }
 
     /// The gates that were asked to open or close, in order.
-    pub(crate) fn take_gates(&mut self) -> Vec<(DomainId, bool)> {
+    pub(crate) fn gates_take(&mut self) -> Vec<(DomainId, bool)> {
         // Most accesses and polls ask for none, and taking an empty `Vec`
         // still writes it. Looking first made the STM32C031's toggle
         // benchmark 2% faster.
@@ -687,7 +687,7 @@ impl<'a> BusCx<'a> {
 
     /// Whether what the peripherals share was borrowed to change it.
     #[doc(hidden)]
-    pub fn take_shared_changed(&mut self) -> bool {
+    pub fn shared_changed_take(&mut self) -> bool {
         std::mem::take(&mut self.shared_changed)
     }
 
@@ -697,16 +697,16 @@ impl<'a> BusCx<'a> {
     /// this, and so may a peripheral as it is polled, such as one that
     /// switches the clock once an oscillator is ready, from that cycle on.
     /// The last request wins.
-    pub fn set_frequency(&mut self, from_edge: u64, rate: impl Into<Rate>) {
+    pub fn frequency_set(&mut self, from_edge: u64, rate: impl Into<Rate>) {
         self.frequency = Some(ClockChange { from_edge, rate: rate.into(), phase: None, at: None });
     }
 
     /// Switch the chip's clock to a running oscillator of `rate` whose edges
     /// fall at `phase` and whole periods from it, as a glitch-free switch
     /// does: edge `from_edge` moves to the first of them at or after its
-    /// time, and those after it follow. Asked for as [`Self::set_frequency`]
+    /// time, and those after it follow. Asked for as [`Self::frequency_set`]
     /// is.
-    pub fn switch_clock(&mut self, from_edge: u64, rate: impl Into<Rate>, phase: Time) {
+    pub fn clock_switch(&mut self, from_edge: u64, rate: impl Into<Rate>, phase: Time) {
         let (rate, phase) = (rate.into(), Some(phase));
         self.frequency = Some(ClockChange { from_edge, rate, phase, at: None });
     }
@@ -715,8 +715,8 @@ impl<'a> BusCx<'a> {
     /// fall at `phase` and whole periods from it, with edge `from_edge` at the
     /// first of them at or after `at`, as a synchronised switch holds the old
     /// clock until an edge of the new one. Asked for as
-    /// [`Self::set_frequency`] is.
-    pub fn synchronise_clock(
+    /// [`Self::frequency_set`] is.
+    pub fn clock_synchronise(
         &mut self,
         from_edge: u64,
         rate: impl Into<Rate>,
@@ -729,7 +729,7 @@ impl<'a> BusCx<'a> {
 
     /// The change of the chip's clock that was asked for.
     #[doc(hidden)]
-    pub fn take_frequency(&mut self) -> Option<ClockChange> {
+    pub fn frequency_take(&mut self) -> Option<ClockChange> {
         self.frequency.take()
     }
 
@@ -740,7 +740,7 @@ impl<'a> BusCx<'a> {
     /// The chip does it once the access is over, with
     /// [`Peripheral::reset_alone`], and polls every peripheral. Until the
     /// peripheral is let out, an access to its registers is a fault.
-    pub fn reset_peripheral(&mut self, addr: u32, on: bool) {
+    pub fn peripheral_reset(&mut self, addr: u32, on: bool) {
         let reset = if on { PeripheralReset::Hold(addr) } else { PeripheralReset::Release(addr) };
         self.peripheral_resets.push(reset);
     }
@@ -749,12 +749,12 @@ impl<'a> BusCx<'a> {
     /// before `cycle` as a [`FindingKind::Erratum`](crate::FindingKind::Erratum)
     /// by `by`: for one that is let out of reset, and that its documents say to
     /// leave alone until then.
-    pub fn settle_peripheral(&mut self, addr: u32, cycle: u64, by: &'static str) {
+    pub fn peripheral_settle(&mut self, addr: u32, cycle: u64, by: &'static str) {
         self.peripheral_resets.push(PeripheralReset::Settle { addr, cycle, by });
     }
 
     /// What to do with the resets of single peripherals, in order.
-    pub(crate) fn take_peripheral_resets(&mut self) -> Vec<PeripheralReset> {
+    pub(crate) fn peripheral_resets_take(&mut self) -> Vec<PeripheralReset> {
         std::mem::take(&mut self.peripheral_resets)
     }
 
@@ -764,12 +764,12 @@ impl<'a> BusCx<'a> {
     /// The chip does it once the access is over, with [`Peripheral::signal`],
     /// and polls every peripheral. A gate that the same access closes with
     /// [`BusCx::gate`] is still open then.
-    pub fn signal_peripheral(&mut self, addr: u32, signal: Signal) {
+    pub fn peripheral_signal(&mut self, addr: u32, signal: Signal) {
         self.signals.push((addr, signal));
     }
 
     /// The signals to give, with a register of each one's peripheral, in order.
-    pub(crate) fn take_signals(&mut self) -> Vec<(u32, Signal)> {
+    pub(crate) fn signals_take(&mut self) -> Vec<(u32, Signal)> {
         std::mem::take(&mut self.signals)
     }
 
@@ -778,13 +778,13 @@ impl<'a> BusCx<'a> {
     /// its EEPROM. A peripheral that hears in [`Peripheral::sleep`] that the
     /// core wakes may ask for it too, for the time the chip takes to wake:
     /// then the core halts from there. Nothing else may.
-    pub fn halt_core(&mut self, cycles: u64) {
+    pub fn core_halt(&mut self, cycles: u64) {
         self.halt += cycles;
     }
 
     /// The cycles for which a register access asked to halt the core.
     #[doc(hidden)]
-    pub fn take_halt(&mut self) -> u64 {
+    pub fn halt_take(&mut self) -> u64 {
         std::mem::take(&mut self.halt)
     }
 
@@ -792,16 +792,16 @@ impl<'a> BusCx<'a> {
     /// Cortex-M's RXEV input. Events sent before the core looks are one.
     ///
     /// Only a core that takes events may be sent one: see
-    /// [`Core::receive_event`].
+    /// [`Core::event_receive`].
     ///
-    /// [`Core::receive_event`]: crate::chip::Core::receive_event
-    pub fn send_event(&mut self) {
+    /// [`Core::event_receive`]: crate::chip::Core::event_receive
+    pub fn event_send(&mut self) {
         self.event = true;
     }
 
     /// Whether a peripheral sent the core an event.
     #[doc(hidden)]
-    pub fn take_event(&mut self) -> bool {
+    pub fn event_take(&mut self) -> bool {
         std::mem::take(&mut self.event)
     }
 
@@ -831,7 +831,7 @@ impl<'a> BusCx<'a> {
 
     /// Whether a register access was deferred, once.
     #[doc(hidden)]
-    pub fn take_deferred(&mut self) -> bool {
+    pub fn deferred_take(&mut self) -> bool {
         std::mem::take(&mut self.deferred)
     }
 
@@ -845,12 +845,12 @@ impl<'a> BusCx<'a> {
 
     /// The answer a peripheral gave to a deferred access.
     #[doc(hidden)]
-    pub fn take_answer(&mut self) -> Option<Result<u32, PeripheralFault>> {
+    pub fn answer_take(&mut self) -> Option<Result<u32, PeripheralFault>> {
         self.answer.take()
     }
 
     /// Reset the chip at this cycle after `cause`, and hold it in reset
-    /// until [`BusCx::release_reset`]: its core does not run. The chip
+    /// until [`BusCx::reset_release`]: its core does not run. The chip
     /// resets every peripheral, the one that asks included, unless it is
     /// held in reset already. One held for [`Reset::Standby`] or
     /// [`Reset::Shutdown`] is reset again by any other cause.
@@ -869,7 +869,7 @@ impl<'a> BusCx<'a> {
 
     /// Let the chip out of reset at this cycle: its core starts from its
     /// reset vector.
-    pub fn release_reset(&mut self) {
+    pub fn reset_release(&mut self) {
         self.reset = Some(ResetRequest::Release);
     }
 
@@ -877,13 +877,13 @@ impl<'a> BusCx<'a> {
     /// `address`, not from its reset vector: for a pin that selects where
     /// a chip boots, such as the ATmega32U4's HWB. The core has to take
     /// [`Core::start_from`](crate::chip::Core::start_from).
-    pub fn release_reset_from(&mut self, address: u32) {
+    pub fn reset_release_from(&mut self, address: u32) {
         self.reset = Some(ResetRequest::ReleaseFrom(address));
     }
 
     /// What a peripheral asked of the chip's reset, the latest if several.
     #[doc(hidden)]
-    pub fn take_reset(&mut self) -> Option<ResetRequest> {
+    pub fn reset_take(&mut self) -> Option<ResetRequest> {
         self.reset.take()
     }
 
@@ -897,7 +897,7 @@ impl<'a> BusCx<'a> {
 
     /// The fault a peripheral stopped the machine with, if any.
     #[doc(hidden)]
-    pub fn take_fault(&mut self) -> Option<PeripheralFault> {
+    pub fn fault_take(&mut self) -> Option<PeripheralFault> {
         self.fault.take()
     }
 
@@ -954,12 +954,12 @@ impl<'a> BusCx<'a> {
         self.effects.push(Effect::Drive { driver, drive, time });
     }
 
-    /// Have a comparator that [`Nets::add_movable_crossing`] registered read
+    /// Have a comparator that [`Nets::crossing_add_movable`] registered read
     /// `net` against `volts` above `against` from the time being processed on,
     /// as a peripheral does whose registers select a comparator's inputs. It
     /// reads so once the poll or the access is over. If that changes its
     /// reading, it counts as a change of `net`.
-    pub fn aim_crossing(
+    pub fn crossing_aim(
         &mut self,
         crossing: InputId,
         net: NetId,
@@ -971,12 +971,12 @@ impl<'a> BusCx<'a> {
         self.effects.push(Effect::AimCrossing { crossing, net, against, volts, time });
     }
 
-    /// Have an input that [`Nets::add_gated_input`] registered be enabled or
+    /// Have an input that [`Nets::input_add_gated`] registered be enabled or
     /// disabled from the time being processed on, as a peripheral does whose
     /// register disables the input buffer of a pin. It reads so once the poll
     /// or the access is over. If that changes its reading, it counts as a
     /// change of its net.
-    pub fn enable_input(&mut self, input: InputId, enabled: bool) {
+    pub fn input_enable(&mut self, input: InputId, enabled: bool) {
         let time = self.moment();
         self.effects.push(Effect::EnableInput { input, enabled, time });
     }
@@ -1003,7 +1003,7 @@ impl<'a> BusCx<'a> {
 
     /// Whether a register access asked to wake its peripheral's function.
     #[doc(hidden)]
-    pub fn take_wake(&mut self) -> bool {
+    pub fn wake_take(&mut self) -> bool {
         std::mem::take(&mut self.wake)
     }
 
@@ -1011,14 +1011,14 @@ impl<'a> BusCx<'a> {
     /// cycle or when a net changes, or to forget that. This is the one way
     /// to wait. An `async` peripheral's waits use it, and a peripheral
     /// that is not `async` can, with the waker from
-    /// [`Peripheral::set_waker`].
+    /// [`Peripheral::waker_set`].
     pub fn wait(&mut self, request: WaitRequest) {
         self.waits.push(request);
     }
 
     /// What the waits of the peripheral that was just polled asked for.
     #[doc(hidden)]
-    pub fn take_waits(&mut self) -> Vec<WaitRequest> {
+    pub fn waits_take(&mut self) -> Vec<WaitRequest> {
         std::mem::take(&mut self.waits)
     }
 
@@ -1040,7 +1040,7 @@ impl<'a> BusCx<'a> {
 
     /// For the chip: the answers to the bus accesses of the peripheral it
     /// polls next. Returns those of the last poll that it did not take.
-    pub(crate) fn set_bus_answers(
+    pub(crate) fn bus_answers_set(
         &mut self,
         answers: Vec<(u64, Result<u32, BusError>)>,
     ) -> Vec<(u64, Result<u32, BusError>)> {
@@ -1054,7 +1054,7 @@ impl<'a> BusCx<'a> {
     }
 
     /// For the chip: who makes the access under way. Returns who did.
-    pub(crate) fn set_accessor(&mut self, accessor: Accessor) -> Accessor {
+    pub(crate) fn accessor_set(&mut self, accessor: Accessor) -> Accessor {
         std::mem::replace(&mut self.accessor, accessor)
     }
 }
@@ -1089,7 +1089,7 @@ impl Waits {
             self.running.clear();
         }
         peripheral.poll(cx);
-        for request in cx.take_waits() {
+        for request in cx.waits_take() {
             match request {
                 WaitRequest::Wait(wait, on, _) => match on {
                     WaitFor::Cycle(cycle) => self.cycles.push((wait, cycle)),
@@ -1184,7 +1184,7 @@ pub trait MemoryMapped {
     /// Change a single bit of a byte, for chips that have instructions
     /// which do that. Registers with bits that react to being written need
     /// their own version of this.
-    fn write_bit(
+    fn bit_write(
         &mut self,
         addr: u32,
         bit: u8,
@@ -1287,7 +1287,7 @@ pub enum Reset {
 /// An instruction for one peripheral does this, such as an AVR's WDR, which
 /// restarts the watchdog. See [`Request::Signal`]. So does a register write
 /// that another peripheral has to answer for, such as one that stops its clock.
-/// See [`BusCx::signal_peripheral`].
+/// See [`BusCx::peripheral_signal`].
 ///
 /// [`Request::Signal`]: crate::chip::Request::Signal
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1315,7 +1315,7 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     ///
     /// A peripheral is not polled because another one was accessed. What
     /// it has to hear of from another reaches it through a net, through
-    /// what they share or with [`BusCx::signal_peripheral`].
+    /// what they share or with [`BusCx::peripheral_signal`].
     fn poll(&mut self, cx: &mut BusCx);
 
     /// Whether the chip polls the peripheral after a change of what the
@@ -1340,7 +1340,7 @@ pub trait Peripheral: MemoryMapped + Any + Send {
 
     /// The interrupts requested at the clock edge `cycle`, one bit per
     /// line: bit n for the peripheral's first line and n after it, which is
-    /// the chip's line n unless [`Peripherals::place_lines`] has it start
+    /// the chip's line n unless [`Peripherals::lines_place`] has it start
     /// elsewhere.
     ///
     /// The chip asks after it has polled the peripheral, for the cycle of
@@ -1360,7 +1360,7 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     ///
     /// The bits are numbered from 0, and the chip moves them to where the
     /// register that shows the sources has them, such as an STM32's
-    /// SYSCFG_ITLINEx: see [`Peripherals::place_sources`]. The chip asks only
+    /// SYSCFG_ITLINEx: see [`Peripherals::sources_place`]. The chip asks only
     /// for a line that [`Peripheral::interrupts`] gave when it last polled
     /// the peripheral, and only for a cycle it asked that for. The default,
     /// bit 0, is for a line with one source.
@@ -1413,7 +1413,7 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     /// The chip hands over the peripheral's waker, once, before it first
     /// polls it. Waking it has the chip poll the peripheral. A peripheral
     /// that runs a future polls it with this.
-    fn set_waker(&mut self, _waker: Waker) {}
+    fn waker_set(&mut self, _waker: Waker) {}
 
     /// Return to the state the chip's reset gives, as after `cause`, at
     /// `cx.cycle`: registers, what goes on over time, and the pins it
@@ -1427,7 +1427,7 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     }
 
     /// Return to the state after power-on while the rest of the chip runs on,
-    /// at `cx.cycle`: see [`BusCx::reset_peripheral`].
+    /// at `cx.cycle`: see [`BusCx::peripheral_reset`].
     ///
     /// As for [`Peripheral::reset`], but nobody puts back what the chip's
     /// peripherals share, so the peripheral takes back what it did there. One
@@ -1499,12 +1499,12 @@ impl Peripherals {
     ///
     /// A peripheral requests at most 64 lines, so this is for one whose lines
     /// are at 64 or beyond, such as an STM32F303's SPI4 at IRQ84.
-    pub fn place_lines(&mut self, id: PeripheralId, first: u32) {
+    pub fn lines_place(&mut self, id: PeripheralId, first: u32) {
         self.first_lines[id.0] = first;
     }
 
     /// The chip's line that is the first of peripheral `id`, as
-    /// [`Peripherals::place_lines`] has it.
+    /// [`Peripherals::lines_place`] has it.
     pub fn first_line(&self, id: PeripheralId) -> u32 {
         self.first_lines[id.0]
     }
@@ -1515,12 +1515,12 @@ impl Peripherals {
     ///
     /// [`Peripheral::interrupt_sources`] numbers them from bit 0, as the
     /// peripheral knows nothing of the others on the line.
-    pub fn place_sources(&mut self, id: PeripheralId, line: u32, bit: u32) {
+    pub fn sources_place(&mut self, id: PeripheralId, line: u32, bit: u32) {
         self.placed.insert((id, line), bit);
     }
 
     /// The bit of the first source of peripheral `id` on interrupt `line`, as
-    /// [`Peripherals::place_sources`] has it, and 0 otherwise.
+    /// [`Peripherals::sources_place`] has it, and 0 otherwise.
     pub fn sources_at(&self, id: PeripheralId, line: u32) -> u32 {
         self.placed.get(&(id, line)).copied().unwrap_or(0)
     }
@@ -1727,7 +1727,7 @@ mod tests {
             (5, false, 0b1000_0111),
             (6, false, 0b1000_0111),
         ] {
-            byte.write_bit(0, bit, value, cx).unwrap();
+            byte.bit_write(0, bit, value, cx).unwrap();
             assert_eq!(byte.0, after, "bit {bit} to {value}");
         }
     }
@@ -1800,14 +1800,14 @@ mod tests {
         let (nets, clock, mut effects) = bench();
         let mut cx = BusCx::new(5, &nets, &clock, &mut effects);
         cx.hold_in_reset(Reset::External);
-        assert_eq!(cx.take_reset(), Some(ResetRequest::Hold(Reset::External)));
-        assert_eq!(cx.take_reset(), None);
-        cx.release_reset();
-        assert_eq!(cx.take_reset(), Some(ResetRequest::Release));
-        cx.release_reset_from(0x7E00);
-        assert_eq!(cx.take_reset(), Some(ResetRequest::ReleaseFrom(0x7E00)));
+        assert_eq!(cx.reset_take(), Some(ResetRequest::Hold(Reset::External)));
+        assert_eq!(cx.reset_take(), None);
+        cx.reset_release();
+        assert_eq!(cx.reset_take(), Some(ResetRequest::Release));
+        cx.reset_release_from(0x7E00);
+        assert_eq!(cx.reset_take(), Some(ResetRequest::ReleaseFrom(0x7E00)));
         cx.hold_in_reset_again(Reset::PowerOn);
-        assert_eq!(cx.take_reset(), Some(ResetRequest::HoldAgain(Reset::PowerOn)));
+        assert_eq!(cx.reset_take(), Some(ResetRequest::HoldAgain(Reset::PowerOn)));
     }
 
     #[test]
@@ -1823,9 +1823,9 @@ mod tests {
     fn a_comparator_aimed_on_the_bus_is_aimed_at_the_time_being_processed() {
         let (mut nets, clock, mut effects) = bench();
         let (net, against) = (nets.add("AIN"), nets.add("VREF"));
-        let crossing = nets.add_movable_crossing(net, against, 1.0, Time::ZERO);
+        let crossing = nets.crossing_add_movable(net, against, 1.0, Time::ZERO);
         let volts = Voltage::from_mv(500);
-        BusCx::new(5, &nets, &clock, &mut effects).aim_crossing(crossing, net, against, volts);
+        BusCx::new(5, &nets, &clock, &mut effects).crossing_aim(crossing, net, against, volts);
         let time = Time::from_us(5);
         assert_eq!(effects, [Effect::AimCrossing { crossing, net, against, volts, time }]);
     }
@@ -1834,8 +1834,8 @@ mod tests {
     fn an_input_disabled_on_the_bus_is_disabled_at_the_time_being_processed() {
         let (mut nets, clock, mut effects) = bench();
         let [vcc, gnd, net] = ["VCC", "GND", "PIN"].map(|name| nets.add(name));
-        let input = nets.add_gated_input(net, Rails { vcc, gnd }, Vec::new(), Time::ZERO);
-        BusCx::new(5, &nets, &clock, &mut effects).enable_input(input, false);
+        let input = nets.input_add_gated(net, Rails { vcc, gnd }, Vec::new(), Time::ZERO);
+        BusCx::new(5, &nets, &clock, &mut effects).input_enable(input, false);
         let time = Time::from_us(5);
         assert_eq!(effects, [Effect::EnableInput { input, enabled: false, time }]);
     }

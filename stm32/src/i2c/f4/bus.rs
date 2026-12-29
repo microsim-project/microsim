@@ -284,7 +284,7 @@ impl<'a> Bus<'a> {
 pub(super) fn change<T>(cx: &Cx<Regs>, change: impl FnOnce(&mut State) -> T) -> T {
     cx.access(|regs, bus| {
         let result = regs.noting(bus.cycle, |regs| change(&mut regs.state));
-        regs.drive_outputs(bus);
+        regs.outputs_drive(bus);
         result
     })
 }

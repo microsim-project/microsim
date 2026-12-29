@@ -7,7 +7,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Electrical};
 use microsim_core::sim::{Sim, Stop};
 use microsim_core::{ComponentFault, FindingKind};
-use microsim_loader::{LoadError, Segment, parse_ihex};
+use microsim_loader::{LoadError, Segment, ihex_parse};
 
 use super::*;
 use crate::sbc;
@@ -18,7 +18,7 @@ const HZ: u64 = 1_000_000;
 /// The board of `sbc.toml`, with `hex` loaded.
 fn board(hex: &str) -> Standalone<Processor> {
     let mut mcu = Standalone::new(Config::new(sbc::sbc().unwrap(), HZ)).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu
 }
 
@@ -32,11 +32,11 @@ fn build_error(old: &str, new: &str) -> BuildError {
 /// Drive the net of the board's pin `pin` with `drive` from `cycle` on.
 fn drive_at(mcu: &mut Standalone<Processor>, pin: &str, drive: Drive, cycle: u64) {
     let net = mcu.pad(pin).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
     let time = mcu.time_of_cycle(cycle);
-    mcu.schedule_drive(driver, drive, time);
+    mcu.driver_schedule(driver, drive, time);
 }
 
 // ---- decoding ----
@@ -78,7 +78,7 @@ fn board_without_acia(hex: &str) -> Standalone<Processor> {
     let (without, _) = sbc::SBC.split_once("[peripheral.ACIA]").unwrap();
     let description = sbc::board(without).unwrap();
     let mut mcu = Standalone::new(Config::new(description, HZ)).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu
 }
 
@@ -130,7 +130,7 @@ fn a_debugger_reads_and_writes_memory() {
 #[test]
 fn a_pin_the_board_lacks_is_refused() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let net = sim.nets_mut().add("PA0");
     let board = Board::builder("U1", Config::new(sbc::sbc().unwrap(), HZ)).pad("PA0", net);
     let Err(BuildError::NoSuchPad(error)) = board.rails(rails).build(&mut sim) else {
@@ -436,13 +436,13 @@ fn a_board_whose_supply_returns_starts_as_at_power_on() {
             .word reset, reset, reset
         "#
     ));
-    mcu.set_volts(5.0);
+    mcu.volts_set(5.0);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.mem.peek(0x0200), Some(7));
-    mcu.set_volts(0.0);
+    mcu.volts_set(0.0);
     mcu.advance_to(Time::from_us(500)).unwrap();
     assert_eq!(mcu.mem.peek(0x0200), Some(7), "until the supply returns");
-    mcu.set_volts(5.0);
+    mcu.volts_set(5.0);
     mcu.advance_to(Time::from_us(501)).unwrap();
     assert_eq!(mcu.mem.peek(0x0200), Some(0));
     assert_eq!(mcu.run_until(Time::from_ms(1)), Ok(Stop::Halted));

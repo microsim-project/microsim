@@ -58,7 +58,7 @@ impl Controls {
 /// A 74LS161 with `timing`, its inputs driven from a bench: CLR, LOAD, ENP and
 /// ENT high and CLK low from the start, and A to D as `data` gives, bit 0 on A.
 fn bench(sim: &mut Sim, timing: Timing, data: u8, rails: Rails) -> (Controls, Pins) {
-    let mut net = |name: &str| sim.add_net(name);
+    let mut net = |name: &str| sim.net_add(name);
     let pins = Pins {
         clr: net("CLR"),
         clk: net("CLK"),
@@ -69,13 +69,13 @@ fn bench(sim: &mut Sim, timing: Timing, data: u8, rails: Rails) -> (Controls, Pi
         q: ["QA", "QB", "QC", "QD"].map(&mut net),
         rco: net("RCO"),
     };
-    let u1 = sim.add_component("U1", Some("74LS161"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("74LS161"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), pins, timing);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut driver = |net, drive| {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };
@@ -147,7 +147,7 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 #[test]
 fn nobody_knows_the_count_until_loaded_or_cleared() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (_, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0, rails);
     assert_eq!(sim.run_until(Time::from_us(1)), OK);
     for net in pins.q.into_iter().chain([pins.rco]) {
@@ -167,7 +167,7 @@ fn nobody_knows_the_count_until_loaded_or_cleared() {
 fn each_rising_edge_counts_up() {
     for (timing, [rise, fall]) in [(Timing::TYPICAL_5V, [13, 18]), (Timing::MAX_5V, [24, 27])] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins) = bench(&mut sim, timing, 0, rails);
         sim.build(controls.bench).spawn(move |cx| async move {
             load(cx, controls, 0).await;
@@ -194,7 +194,7 @@ fn each_rising_edge_counts_up() {
 fn either_count_enable_low_holds() {
     for pin in [Pin::Enp, Pin::Ent] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0, rails);
         sim.build(controls.bench).spawn(move |cx| async move {
             load(cx, controls, 5).await;
@@ -216,7 +216,7 @@ fn either_count_enable_low_holds() {
 #[test]
 fn load_low_loads_whatever_the_count_enables() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         load(cx, controls, 0xf).await;
@@ -242,7 +242,7 @@ fn load_low_loads_whatever_the_count_enables() {
 fn clear_acts_at_once() {
     for (timing, delay) in [(Timing::TYPICAL_5V, 20), (Timing::MAX_5V, 28)] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins) = bench(&mut sim, timing, 0, rails);
         sim.build(controls.bench).spawn(move |cx| async move {
             load(cx, controls, 0xf).await;
@@ -276,7 +276,7 @@ fn rco_shows_a_count_of_15_while_ent_is_high() {
         [(Timing::TYPICAL_5V, [20, 18, 9]), (Timing::MAX_5V, [35, 35, 14])]
     {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins) = bench(&mut sim, timing, 0, rails);
         sim.build(controls.bench).spawn(move |cx| async move {
             // Load 14 at 100 ns, count to 15 at 300 ns.
@@ -314,7 +314,7 @@ fn rco_shows_a_count_of_15_while_ent_is_high() {
 #[test]
 fn a_partly_unknown_count_counts_where_it_can() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         // Load 1 with B unknown: 0b00?1.
@@ -346,7 +346,7 @@ fn a_floating_input_at_a_clock_edge_is_a_finding() {
     ];
     for (pin, load, net, by) in cases {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, 0, rails);
         sim.drive(controls.driver(pin), Drive::HighZ);
         if let Some(drive) = load {
@@ -368,7 +368,7 @@ fn a_floating_input_at_a_clock_edge_is_a_finding() {
 #[test]
 fn a_floating_clr_loses_the_count() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, 0, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         load(cx, controls, 9).await;
@@ -391,7 +391,7 @@ fn another_driver_on_an_output_is_a_contention() {
     let chip = |sim: &mut Builder,
                 [clr, clk, load, enp, ent]: [NetId; 5],
                 [qa, qb, qc, qd, rco]: [NetId; 5]| {
-        let data = std::array::from_fn(|index| sim.add_net(format!("D{index}")));
+        let data = std::array::from_fn(|index| sim.net_add(format!("D{index}")));
         add(
             sim,
             Pins { clr, clk, load, enp, ent, data, q: [qa, qb, qc, qd], rco },
@@ -409,12 +409,12 @@ fn another_driver_on_an_output_is_a_contention() {
 const EDGE: Time = ns(300);
 
 /// Run a script against a bench with typical timing, A to D low, until 2 us.
-fn run_bench<F>(script: impl FnOnce(TaskCx, Controls) -> F + Send + 'static) -> Result<Stop, Fault>
+fn bench_run<F>(script: impl FnOnce(TaskCx, Controls) -> F + Send + 'static) -> Result<Stop, Fault>
 where
     F: Future<Output = ()> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, 0, rails);
     sim.build(controls.bench).spawn(move |cx| script(cx, controls));
     sim.run_until(Time::from_us(2))
@@ -422,7 +422,7 @@ where
 
 /// Drive the bench's inputs at the times given, in order of time.
 fn events(events: Vec<(Time, Pin, Drive)>) -> Result<Stop, Fault> {
-    run_bench(move |cx, controls| async move {
+    bench_run(move |cx, controls| async move {
         let mut events = events;
         events.sort_by_key(|&(at, _, _)| at);
         for (at, pin, drive) in events {
@@ -544,7 +544,7 @@ fn clr_must_be_inactive_before_the_clock_edge() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{SN74LS161A, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = SN74LS161A.wiring(package_nets(&SN74LS161A));
     let pins = pinout(&|pin| wiring.pads[pin]);
@@ -552,7 +552,7 @@ fn the_pinout_follows_the_datasheet() {
     assert_eq!(controls.map(pin_number), [1, 2, 9, 7, 10, 15]);
     assert_eq!(pins.data.map(pin_number), [3, 4, 5, 6]);
     assert_eq!(pins.q.map(pin_number), [14, 13, 12, 11]);
-    check_pinout(&SN74LS161A, controls.into_iter().chain(pins.data).chain(pins.q));
+    pinout_check(&SN74LS161A, controls.into_iter().chain(pins.data).chain(pins.q));
 }
 
 /// SDLS060 page 15: each delay, typical and at most.
@@ -563,7 +563,7 @@ fn each_delay_has_a_parameter() {
     use super::{Requirements, TABLE, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param, requirements| {
         Timing::of(&Parameters::new(table).params(param), requirements, &sim)

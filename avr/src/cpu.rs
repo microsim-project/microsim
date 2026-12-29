@@ -254,7 +254,7 @@ impl Cpu {
     /// counter. DS40002211A section 7.8.1: five with a three-byte one.
     pub fn interrupt<B: Bus>(&mut self, bus: &mut B, vector_addr: u32) -> Result<Cycles, B::Error> {
         self.access_cycle = 1;
-        self.push_pc(bus)?;
+        self.pc_push(bus)?;
         self.sreg &= !flag::I;
         self.pc = vector_addr & self.config.pc_mask;
         (self.sleeping, self.asleep) = (false, None);
@@ -418,9 +418,9 @@ impl Cpu {
                 let addr = IO_BASE + (((op >> 5) & 0x30) | (op & 0x0F));
                 self.access_cycle = 0;
                 if op & 0x0800 != 0 {
-                    self.write_io(bus, addr, self.r[d])?; // OUT
+                    self.io_write(bus, addr, self.r[d])?; // OUT
                 } else {
-                    self.r[d] = self.read_io(bus, addr)?; // IN
+                    self.r[d] = self.io_read(bus, addr)?; // IN
                 }
                 Ok(1)
             }
@@ -431,7 +431,7 @@ impl Cpu {
             }
             0xD => {
                 // RCALL
-                self.push_pc(bus)?;
+                self.pc_push(bus)?;
                 self.pc = self.relative(sign_extend(op & 0x0FFF, 12));
                 Ok(self.with_pc_bytes(3))
             }
@@ -465,7 +465,7 @@ impl Cpu {
                     }
                     5 => {
                         // BST
-                        self.set_flag(flag::T, self.r[d] & bit != 0);
+                        self.flag_set(flag::T, self.r[d] & bit != 0);
                         Ok(1)
                     }
                     6 => {
@@ -497,28 +497,28 @@ impl Cpu {
                 match op & 0xF {
                     0x0 => {
                         // LDS
-                        let addr = self.fetch_operand(bus)?;
+                        let addr = self.operand_fetch(bus)?;
                         self.r[d] = self.read(bus, addr)?;
                     }
                     0x1 => self.r[d] = self.load_post_inc(bus, Z)?,
                     0x2 => self.r[d] = self.load_pre_dec(bus, Z)?,
                     0x4 => {
                         // LPM Rd, Z
-                        self.r[d] = self.read_program_byte(bus, at, self.reg16(Z))?;
+                        self.r[d] = self.program_byte_read(bus, at, self.reg16(Z))?;
                         return Ok(3);
                     }
                     0x5 => {
                         // LPM Rd, Z+
                         let z = self.reg16(Z);
-                        self.r[d] = self.read_program_byte(bus, at, z)?;
-                        self.set_reg16(Z, z.wrapping_add(1));
+                        self.r[d] = self.program_byte_read(bus, at, z)?;
+                        self.reg16_set(Z, z.wrapping_add(1));
                         return Ok(3);
                     }
                     // ELPM Rd, Z and ELPM Rd, Z+ read RAMPZ:Z, and take 3
                     // cycles. DS40002198B section 6.53 and table 6-53. A
                     // chip without RAMPZ has neither.
                     0x6 if self.config.rampz_mask != 0 => {
-                        self.r[d] = self.read_far_program_byte(bus, at, self.extended_z_byte())?;
+                        self.r[d] = self.far_program_byte_read(bus, at, self.extended_z_byte())?;
                         return Ok(3);
                     }
                     0x7 if self.config.rampz_mask != 0 => {
@@ -529,8 +529,8 @@ impl Cpu {
                             return Err(ComponentFault::Unpredictable { pc: at, what }.into());
                         }
                         let address = self.extended_z_byte();
-                        self.r[d] = self.read_far_program_byte(bus, at, address)?;
-                        self.set_extended_z_byte(address.wrapping_add(1));
+                        self.r[d] = self.far_program_byte_read(bus, at, address)?;
+                        self.extended_z_byte_set(address.wrapping_add(1));
                         return Ok(3);
                     }
                     0x9 => self.r[d] = self.load_post_inc(bus, Y)?,
@@ -552,7 +552,7 @@ impl Cpu {
                 match op & 0xF {
                     0x0 => {
                         // STS
-                        let addr = self.fetch_operand(bus)?;
+                        let addr = self.operand_fetch(bus)?;
                         self.write(bus, addr, value)?;
                     }
                     0x1 => self.store_post_inc(bus, Z, value)?,
@@ -624,34 +624,34 @@ impl Cpu {
                 0x8 if op & 0x0100 == 0 => {
                     // BSET / BCLR
                     let bit = 1u8 << ((op >> 4) & 7);
-                    self.set_flag(bit, op & 0x80 == 0);
+                    self.flag_set(bit, op & 0x80 == 0);
                     Ok(1)
                 }
                 0x8 => match op {
                     0x9508 => {
                         // RET
-                        self.pc = self.pop_pc(bus)?;
+                        self.pc = self.pc_pop(bus)?;
                         Ok(self.with_pc_bytes(4))
                     }
                     RETI => {
                         // RETI
-                        self.pc = self.pop_pc(bus)?;
+                        self.pc = self.pc_pop(bus)?;
                         self.sreg |= flag::I;
                         Ok(self.with_pc_bytes(4))
                     }
                     0x95C8 => {
                         // LPM (implied r0)
-                        self.r[0] = self.read_program_byte(bus, at, self.reg16(Z))?;
+                        self.r[0] = self.program_byte_read(bus, at, self.reg16(Z))?;
                         Ok(3)
                     }
                     0x95D8 if self.config.rampz_mask != 0 => {
                         // ELPM (implied r0)
-                        self.r[0] = self.read_far_program_byte(bus, at, self.extended_z_byte())?;
+                        self.r[0] = self.far_program_byte_read(bus, at, self.extended_z_byte())?;
                         Ok(3)
                     }
                     0x95A8 => {
                         // WDR
-                        bus.restart_watchdog()?;
+                        bus.watchdog_restart()?;
                         Ok(1)
                     }
                     0x9588 => {
@@ -680,7 +680,7 @@ impl Cpu {
                     }
                     0x9509 => {
                         // ICALL
-                        self.push_pc(bus)?;
+                        self.pc_push(bus)?;
                         self.pc = u32::from(self.reg16(Z)) & self.config.pc_mask;
                         Ok(self.with_pc_bytes(3))
                     }
@@ -691,7 +691,7 @@ impl Cpu {
                     }
                     0x9519 if self.config.eind_mask != 0 => {
                         // EICALL
-                        self.push_pc(bus)?;
+                        self.pc_push(bus)?;
                         self.pc = self.extended_z();
                         Ok(4)
                     }
@@ -700,10 +700,10 @@ impl Cpu {
                 0xC..=0xF => {
                     // JMP / CALL
                     let high = u32::from(((op >> 3) & 0x3E) | (op & 1));
-                    let target = (high << 16) | u32::from(self.fetch_operand(bus)?);
+                    let target = (high << 16) | u32::from(self.operand_fetch(bus)?);
                     let call = op & 0x02 != 0;
                     if call {
-                        self.push_pc(bus)?;
+                        self.pc_push(bus)?;
                     }
                     self.pc = target & self.config.pc_mask;
                     Ok(if call { self.with_pc_bytes(4) } else { 3 })
@@ -725,8 +725,8 @@ impl Cpu {
                     overflow = a & !res & 0x8000 != 0;
                     carry = res & !a & 0x8000 != 0;
                 }
-                self.set_reg16(d, res);
-                self.update_bits(FLAGS_SHIFT, carry, res == 0, res & 0x8000 != 0, overflow, false);
+                self.reg16_set(d, res);
+                self.bits_update(FLAGS_SHIFT, carry, res == 0, res & 0x8000 != 0, overflow, false);
                 Ok(2)
             }
             0x8..=0xB => {
@@ -735,12 +735,12 @@ impl Cpu {
                 match (op >> 8) & 3 {
                     0 => {
                         // CBI
-                        bus.write_bit(addr, bit, false, 1)?;
+                        bus.bit_write(addr, bit, false, 1)?;
                         Ok(2)
                     }
                     2 => {
                         // SBI
-                        bus.write_bit(addr, bit, true, 1)?;
+                        bus.bit_write(addr, bit, true, 1)?;
                         Ok(2)
                     }
                     1 => {
@@ -766,7 +766,7 @@ impl Cpu {
 
     // ---- flags ----
 
-    fn set_flag(&mut self, mask: u8, value: bool) {
+    fn flag_set(&mut self, mask: u8, value: bool) {
         if value {
             self.sreg |= mask;
         } else {
@@ -776,10 +776,10 @@ impl Cpu {
 
     /// Update the flags in `mask`. N and Z come from the 8-bit result.
     fn update(&mut self, mask: u8, c: bool, res: u8, v: bool, h: bool) {
-        self.update_bits(mask, c, res == 0, res & 0x80 != 0, v, h);
+        self.bits_update(mask, c, res == 0, res & 0x80 != 0, v, h);
     }
 
-    fn update_bits(&mut self, mask: u8, c: bool, z: bool, n: bool, v: bool, h: bool) {
+    fn bits_update(&mut self, mask: u8, c: bool, z: bool, n: bool, v: bool, h: bool) {
         let bits = u8::from(c)
             | u8::from(z) << 1
             | u8::from(n) << 2
@@ -815,7 +815,7 @@ impl Cpu {
         let borrows = (!a & b) | (b & res) | (res & !a);
         let overflow = (a & !b & !res) | (!a & b & res);
         let zero = res == 0 && (!with_carry || self.flag(flag::Z));
-        self.update_bits(
+        self.bits_update(
             FLAGS_ARITH,
             borrows & 0x80 != 0,
             zero,
@@ -844,7 +844,7 @@ impl Cpu {
         let res = if fractional { product << 1 } else { product };
         self.r[0] = res as u8;
         self.r[1] = (res >> 8) as u8;
-        self.update_bits(FLAGS_MUL, product & 0x8000 != 0, res == 0, false, false, false);
+        self.bits_update(FLAGS_MUL, product & 0x8000 != 0, res == 0, false, false, false);
     }
 
     // ---- registers and memory ----
@@ -853,7 +853,7 @@ impl Cpu {
         u16::from_le_bytes([self.r[low], self.r[low + 1]])
     }
 
-    pub fn set_reg16(&mut self, low: usize, value: u16) {
+    pub fn reg16_set(&mut self, low: usize, value: u16) {
         [self.r[low], self.r[low + 1]] = value.to_le_bytes();
     }
 
@@ -861,19 +861,19 @@ impl Cpu {
     /// that live inside the core.
     pub fn read<B: Bus>(&mut self, bus: &mut B, addr: u16) -> Result<u8, B::Error> {
         bus.data_space(addr, None, self.access_cycle)?;
-        self.read_io(bus, addr)
+        self.io_read(bus, addr)
     }
 
     /// Write data memory through the data space, including the registers
     /// that live inside the core.
     pub fn write<B: Bus>(&mut self, bus: &mut B, addr: u16, value: u8) -> Result<(), B::Error> {
         bus.data_space(addr, Some(value), self.access_cycle)?;
-        self.write_io(bus, addr, value)
+        self.io_write(bus, addr, value)
     }
 
     /// Read data memory as IN does, which is not an access through the
     /// data space: [`Bus::data_space`].
-    fn read_io<B: Bus>(&mut self, bus: &mut B, addr: u16) -> Result<u8, B::Error> {
+    fn io_read<B: Bus>(&mut self, bus: &mut B, addr: u16) -> Result<u8, B::Error> {
         match addr {
             0..=31 => Ok(self.r[usize::from(addr)]),
             SPL => Ok(self.sp as u8),
@@ -885,8 +885,8 @@ impl Cpu {
         }
     }
 
-    /// Write data memory as OUT does: [`Cpu::read_io`].
-    fn write_io<B: Bus>(&mut self, bus: &mut B, addr: u16, value: u8) -> Result<(), B::Error> {
+    /// Write data memory as OUT does: [`Cpu::io_read`].
+    fn io_write<B: Bus>(&mut self, bus: &mut B, addr: u16, value: u8) -> Result<(), B::Error> {
         match addr {
             0..=31 => self.r[usize::from(addr)] = value,
             SPL => self.sp = (self.sp & 0xFF00) | u16::from(value),
@@ -905,13 +905,13 @@ impl Cpu {
     fn load_post_inc<B: Bus>(&mut self, bus: &mut B, ptr: usize) -> Result<u8, B::Error> {
         let addr = self.reg16(ptr);
         let value = self.read(bus, addr)?;
-        self.set_reg16(ptr, addr.wrapping_add(1));
+        self.reg16_set(ptr, addr.wrapping_add(1));
         Ok(value)
     }
 
     fn load_pre_dec<B: Bus>(&mut self, bus: &mut B, ptr: usize) -> Result<u8, B::Error> {
         let addr = self.reg16(ptr).wrapping_sub(1);
-        self.set_reg16(ptr, addr);
+        self.reg16_set(ptr, addr);
         self.read(bus, addr)
     }
 
@@ -923,7 +923,7 @@ impl Cpu {
     ) -> Result<(), B::Error> {
         let addr = self.reg16(ptr);
         self.write(bus, addr, value)?;
-        self.set_reg16(ptr, addr.wrapping_add(1));
+        self.reg16_set(ptr, addr.wrapping_add(1));
         Ok(())
     }
 
@@ -934,7 +934,7 @@ impl Cpu {
         value: u8,
     ) -> Result<(), B::Error> {
         let addr = self.reg16(ptr).wrapping_sub(1);
-        self.set_reg16(ptr, addr);
+        self.reg16_set(ptr, addr);
         self.write(bus, addr, value)
     }
 
@@ -942,7 +942,7 @@ impl Cpu {
     /// instruction reaches, is below it. The stack pointer "must be set to
     /// point above start of the SRAM" (DS40002061B section 7.5). The
     /// instruction then goes on: what it reaches is what hardware reaches.
-    fn check_stack<B: Bus>(&self, bus: &mut B, addrs: &[u16]) -> Result<(), B::Error> {
+    fn stack_check<B: Bus>(&self, bus: &mut B, addrs: &[u16]) -> Result<(), B::Error> {
         if addrs.iter().any(|&addr| addr < self.config.ram_start) {
             bus.report(FindingKind::StackOutsideRam, self.access_cycle)?;
         }
@@ -950,7 +950,7 @@ impl Cpu {
     }
 
     fn push<B: Bus>(&mut self, bus: &mut B, value: u8) -> Result<(), B::Error> {
-        self.check_stack(bus, &[self.sp])?;
+        self.stack_check(bus, &[self.sp])?;
         self.push_unchecked(bus, value)
     }
 
@@ -961,7 +961,7 @@ impl Cpu {
     }
 
     fn pop<B: Bus>(&mut self, bus: &mut B) -> Result<u8, B::Error> {
-        self.check_stack(bus, &[self.sp.wrapping_add(1)])?;
+        self.stack_check(bus, &[self.sp.wrapping_add(1)])?;
         self.pop_unchecked(bus)
     }
 
@@ -976,21 +976,21 @@ impl Cpu {
     }
 
     /// Push the current program counter (the return address), low byte first.
-    fn push_pc<B: Bus>(&mut self, bus: &mut B) -> Result<(), B::Error> {
+    fn pc_push<B: Bus>(&mut self, bus: &mut B) -> Result<(), B::Error> {
         let bytes = self.pc_bytes();
         let reached = [0, 1, 2].map(|i| self.sp.wrapping_sub(i));
-        self.check_stack(bus, &reached[..bytes])?;
+        self.stack_check(bus, &reached[..bytes])?;
         for byte in &self.pc.to_le_bytes()[..bytes] {
             self.push_unchecked(bus, *byte)?;
         }
         Ok(())
     }
 
-    /// Pop the return address that [`Cpu::push_pc`] pushed.
-    fn pop_pc<B: Bus>(&mut self, bus: &mut B) -> Result<u32, B::Error> {
+    /// Pop the return address that [`Cpu::pc_push`] pushed.
+    fn pc_pop<B: Bus>(&mut self, bus: &mut B) -> Result<u32, B::Error> {
         let bytes = self.pc_bytes();
         let reached = [1, 2, 3].map(|i| self.sp.wrapping_add(i));
-        self.check_stack(bus, &reached[..bytes])?;
+        self.stack_check(bus, &reached[..bytes])?;
         let mut pc = 0;
         for _ in 0..bytes {
             pc = (pc << 8) | u32::from(self.pop_unchecked(bus)?);
@@ -1001,23 +1001,23 @@ impl Cpu {
     // ---- program memory and control flow ----
 
     /// Fetch the second word of a two-word instruction.
-    fn fetch_operand<B: Bus>(&mut self, bus: &mut B) -> Result<u16, B::Error> {
+    fn operand_fetch<B: Bus>(&mut self, bus: &mut B) -> Result<u16, B::Error> {
         let word = bus.fetch(self.pc)?;
         self.pc = (self.pc + 1) & self.config.pc_mask;
         Ok(word)
     }
 
-    fn read_program_byte<B: Bus>(
+    fn program_byte_read<B: Bus>(
         &mut self,
         bus: &mut B,
         at: u32,
         byte_addr: u16,
     ) -> Result<u8, B::Error> {
-        self.read_far_program_byte(bus, at, u32::from(byte_addr))
+        self.far_program_byte_read(bus, at, u32::from(byte_addr))
     }
 
     /// Read the byte of program memory at a byte address of up to 24 bits.
-    fn read_far_program_byte<B: Bus>(
+    fn far_program_byte_read<B: Bus>(
         &mut self,
         bus: &mut B,
         at: u32,
@@ -1033,8 +1033,8 @@ impl Cpu {
 
     /// Set RAMPZ:Z to `byte_addr`, as ELPM Rd, Z+ increments them as one.
     /// RAMPZ keeps only the bits that exist.
-    fn set_extended_z_byte(&mut self, byte_addr: u32) {
-        self.set_reg16(Z, byte_addr as u16);
+    fn extended_z_byte_set(&mut self, byte_addr: u32) {
+        self.reg16_set(Z, byte_addr as u16);
         self.rampz = (byte_addr >> 16) as u8 & self.config.rampz_mask;
     }
 

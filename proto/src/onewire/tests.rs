@@ -46,8 +46,8 @@ fn target(
     alarm: bool,
     rails: Rails,
 ) -> State<Vec<u8>> {
-    let component = sim.add_component(reference, None);
-    sim.set_rails(component, rails);
+    let component = sim.component_add(reference, None);
+    sim.rails_set(component, rails);
     let mut sim = sim.build(component);
     let commands = sim.state(Vec::new());
     let mut bus =
@@ -69,9 +69,9 @@ fn target(
 
 /// A bus with a controller on it, and the bench the controller is in.
 fn bus(sim: &mut Sim, rails: Rails) -> (NetId, Controller, ComponentId) {
-    let dq = sim.add_net("DQ");
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let dq = sim.net_add("DQ");
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     (dq, Controller::on(&mut sim.build(bench), dq), bench)
 }
 
@@ -85,7 +85,7 @@ fn with_crc(code: [u8; 8]) -> [u8; 8] {
 
 fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
     assert_eq!(sim.run_until(Time::from_ms(100)), Ok(Stop::Deadline));
-    sim.take_result(task).expect("the bench is done")
+    sim.result_take(task).expect("the bench is done")
 }
 
 fn changes(sim: &Sim, net: NetId, from: Time) -> Vec<(Time, Level)> {
@@ -114,7 +114,7 @@ fn the_crc_of_application_note_27s_example_is_a2h() {
 #[test]
 fn a_reset_is_answered_by_a_presence_pulse_surely_low_from_60_to_75_us() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (dq, controller, bench) = bus(&mut sim, rails);
     target(&mut sim, "U1", dq, with_crc(ROM_A), false, rails);
     let task = sim.build(bench).spawn(move |_| controller.reset());
@@ -134,7 +134,7 @@ fn a_reset_is_answered_by_a_presence_pulse_surely_low_from_60_to_75_us() {
 #[test]
 fn a_reset_with_no_target_finds_no_presence() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (_, controller, bench) = bus(&mut sim, rails);
     let task = sim.build(bench).spawn(move |_| controller.reset());
     assert_eq!(finish(&mut sim, &task), Level::High);
@@ -147,7 +147,7 @@ fn a_reset_with_no_target_finds_no_presence() {
 #[test]
 fn read_rom_sends_the_rom_code_least_significant_bit_first() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (dq, controller, bench) = bus(&mut sim, rails);
     target(&mut sim, "U1", dq, with_crc(ROM_C), false, rails);
     let task = sim.build(bench).spawn(move |_| async move {
@@ -170,7 +170,7 @@ fn read_rom_sends_the_rom_code_least_significant_bit_first() {
 #[test]
 fn a_0_sent_is_surely_low_only_for_trdv() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (dq, controller, bench) = bus(&mut sim, rails);
     // The family code's least significant bit is 0.
     target(&mut sim, "U1", dq, with_crc(ROM_A), false, rails);
@@ -178,7 +178,7 @@ fn a_0_sent_is_surely_low_only_for_trdv() {
         controller.reset().await;
         controller.write(READ_ROM).await;
         let fell = cx.now();
-        controller.read_bit().await;
+        controller.bit_read().await;
         fell
     });
     let fell = finish(&mut sim, &task);
@@ -194,7 +194,7 @@ fn a_0_sent_is_surely_low_only_for_trdv() {
 #[test]
 fn match_rom_selects_only_the_target_with_that_code() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (dq, controller, bench) = bus(&mut sim, rails);
     let a = target(&mut sim, "U1", dq, with_crc(ROM_A), false, rails);
     let b = target(&mut sim, "U2", dq, with_crc(ROM_B), false, rails);
@@ -218,7 +218,7 @@ fn match_rom_selects_only_the_target_with_that_code() {
 #[test]
 fn skip_rom_selects_every_target() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (dq, controller, bench) = bus(&mut sim, rails);
     let targets = [("U1", ROM_A), ("U2", ROM_B)]
         .map(|(reference, code)| target(&mut sim, reference, dq, with_crc(code), false, rails));
@@ -240,13 +240,13 @@ fn skip_rom_selects_every_target() {
 #[test]
 fn a_reset_ends_a_function_and_a_rom_command_follows() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (dq, controller, bench) = bus(&mut sim, rails);
     let commands = target(&mut sim, "U1", dq, with_crc(ROM_A), false, rails);
     let task = sim.build(bench).spawn(move |_| async move {
         controller.reset().await;
         controller.write(SKIP_ROM).await;
-        controller.write_bit(true).await;
+        controller.bit_write(true).await;
         let presence = controller.reset().await;
         controller.write(SKIP_ROM).await;
         controller.write(ECHO).await;
@@ -264,7 +264,7 @@ fn a_reset_ends_a_function_and_a_rom_command_follows() {
 #[test]
 fn search_rom_finds_every_target_on_the_bus() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (dq, controller, bench) = bus(&mut sim, rails);
     for (reference, code) in [("U1", ROM_C), ("U2", ROM_A), ("U3", ROM_B)] {
         target(&mut sim, reference, dq, with_crc(code), false, rails);
@@ -281,7 +281,7 @@ fn search_rom_finds_every_target_on_the_bus() {
 #[test]
 fn alarm_search_finds_only_the_targets_with_an_alarm() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (dq, controller, bench) = bus(&mut sim, rails);
     for (reference, code, alarm) in [("U1", ROM_A, true), ("U2", ROM_B, false), ("U3", ROM_C, true)]
     {
@@ -301,7 +301,7 @@ fn alarm_search_finds_only_the_targets_with_an_alarm() {
 #[test]
 fn a_slot_after_a_search_without_a_reset_is_undefined() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (dq, controller, bench) = bus(&mut sim, rails);
     target(&mut sim, "U1", dq, with_crc(ROM_A), false, rails);
     sim.build(bench).spawn(move |_| async move {
@@ -319,7 +319,7 @@ fn a_slot_after_a_search_without_a_reset_is_undefined() {
 #[test]
 fn an_unknown_rom_command_is_undefined() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (dq, controller, bench) = bus(&mut sim, rails);
     target(&mut sim, "U1", dq, with_crc(ROM_A), false, rails);
     sim.build(bench).spawn(move |_| async move {
@@ -349,7 +349,7 @@ fn findings(sim: &Sim) -> Vec<&'static str> {
 #[test]
 fn a_write_whose_low_ends_in_the_sampling_window_is_a_finding_and_undefined() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     sim.allow(FindingKind::PulseDuration);
     let (dq, controller, bench) = bus(&mut sim, rails);
     target(&mut sim, "U1", dq, with_crc(ROM_A), false, rails);
@@ -371,7 +371,7 @@ fn a_write_whose_low_ends_in_the_sampling_window_is_a_finding_and_undefined() {
 #[test]
 fn a_slot_less_than_trsth_after_a_reset_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     sim.allow(FindingKind::PulseDuration);
     let (dq, controller, bench) = bus(&mut sim, rails);
     target(&mut sim, "U1", dq, with_crc(ROM_A), false, rails);
@@ -393,7 +393,7 @@ fn a_slot_less_than_trsth_after_a_reset_is_a_finding() {
 #[test]
 fn slots_closer_than_tslot_and_trec_are_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     sim.allow(FindingKind::PulseDuration);
     let (dq, controller, bench) = bus(&mut sim, rails);
     target(&mut sim, "U1", dq, with_crc(ROM_A), false, rails);
@@ -416,7 +416,7 @@ fn slots_closer_than_tslot_and_trec_are_a_finding() {
 #[test]
 fn a_low_too_long_for_a_slot_and_too_short_for_a_reset_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     sim.allow(FindingKind::PulseDuration);
     let (dq, controller, bench) = bus(&mut sim, rails);
     target(&mut sim, "U1", dq, with_crc(ROM_A), false, rails);
@@ -426,7 +426,7 @@ fn a_low_too_long_for_a_slot_and_too_short_for_a_reset_is_a_finding() {
     };
     sim.build(bench).spawn(move |_| async move {
         slow.reset().await;
-        slow.write_bit(false).await;
+        slow.bit_write(false).await;
     });
     let what = "a 1-Wire low too long for a slot and too short for a reset";
     assert_eq!(sim.run_until(Time::from_ms(10)), Err(in_u1(ComponentFault::Undefined { what })));
@@ -440,7 +440,7 @@ fn a_low_too_long_for_a_slot_and_too_short_for_a_reset_is_a_finding() {
 #[test]
 fn a_slot_whose_low_is_shorter_than_tlow1_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     sim.allow(FindingKind::PulseDuration);
     let (dq, controller, bench) = bus(&mut sim, rails);
     target(&mut sim, "U1", dq, with_crc(ROM_A), false, rails);
@@ -450,7 +450,7 @@ fn a_slot_whose_low_is_shorter_than_tlow1_is_a_finding() {
             slots: super::testing::Slots { low_1: Time::from_ns(500), ..SLOTS },
             ..controller
         };
-        brief.write_bit(true).await;
+        brief.bit_write(true).await;
     });
     finish(&mut sim, &task);
     assert_eq!(findings(&sim), ["target tLOW1"]);

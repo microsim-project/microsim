@@ -6,7 +6,7 @@ use microsim_core::Lines;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::Level;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 
@@ -36,7 +36,7 @@ fn put_to_sleep(mut mcu: Standalone) -> Standalone {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     write(&mut mcu, RCC_AHB1ENR, 0x1F);
     mcu
 }

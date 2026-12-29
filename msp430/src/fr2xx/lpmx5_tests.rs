@@ -41,9 +41,9 @@ fn fault_by(mcu: &mut Standalone, us: u64) -> ComponentFault {
 /// A driver on the chip's pin `name`, as something on the board.
 fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
     let net = mcu.pad(name).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER)
 }
 
 /// The level of the chip's pin `name`.
@@ -62,7 +62,7 @@ fn rose(mcu: &Standalone) -> Option<Time> {
 fn woken_by_p1_3(elf: &[u8]) -> Standalone {
     let mut mcu = chip(elf);
     let pin = driver(&mut mcu, "P1.3");
-    mcu.schedule_drive(pin, Drive::Low, Time::from_us(EVENT_US));
+    mcu.driver_schedule(pin, Drive::Low, Time::from_us(EVENT_US));
     mcu
 }
 
@@ -377,8 +377,8 @@ fn only_the_edge_that_pxies_selects_wakes_the_chip() {
          jmp ."
     ));
     let pin = driver(&mut mcu, "P1.3");
-    mcu.schedule_drive(pin, Drive::Low, Time::from_us(EVENT_US));
-    mcu.schedule_drive(pin, Drive::HighZ, Time::from_us(2 * EVENT_US));
+    mcu.driver_schedule(pin, Drive::Low, Time::from_us(EVENT_US));
+    mcu.driver_schedule(pin, Drive::HighZ, Time::from_us(2 * EVENT_US));
     run_to(&mut mcu, 2 * EVENT_US + 1000);
     let rose = rose(&mcu).unwrap();
     assert!(rose > Time::from_us(2 * EVENT_US + 350), "{rose:?}");
@@ -394,8 +394,8 @@ fn only_the_edge_that_pxies_selects_wakes_the_chip() {
 fn rst_low_in_lpm4_5_resets_the_chip_with_sysrstiv_04h() {
     let mut mcu = chip(lpm4_5_on_p1_3());
     let rst = driver(&mut mcu, "RST");
-    mcu.schedule_drive(rst, Drive::Low, Time::from_us(EVENT_US));
-    mcu.schedule_drive(rst, Drive::HighZ, Time::from_us(EVENT_US + 10));
+    mcu.driver_schedule(rst, Drive::Low, Time::from_us(EVENT_US));
+    mcu.driver_schedule(rst, Drive::HighZ, Time::from_us(EVENT_US + 10));
     run_to(&mut mcu, EVENT_US + 900);
     assert_eq!(rose(&mcu), None);
     run_to(&mut mcu, EVENT_US + 1200);

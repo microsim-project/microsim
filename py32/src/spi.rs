@@ -38,18 +38,18 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 
 /// Add the PY32F002B's SPI interface, but for the bits that [`crate::f002b`]
 /// takes away.
-pub(crate) fn add_f002b(description: &PeripheralDescription, cx: &mut Context) {
+pub(crate) fn f002b_add(description: &PeripheralDescription, cx: &mut Context) {
     add_with(&F002B, Apb::One, description, cx);
 }
 
 /// Add the PY32F002B-C's SPI interface, but for the bits that
 /// [`crate::f002b_c`] takes away.
-pub(crate) fn add_f002b_c(description: &PeripheralDescription, cx: &mut Context) {
+pub(crate) fn f002b_c_add(description: &PeripheralDescription, cx: &mut Context) {
     add_with(&F002B_C, Apb::One, description, cx);
 }
 
 /// Add the PY32F040's SPI interface.
-pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn f040_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(&F040, Apb::One, description, cx);
 }
 

@@ -188,7 +188,7 @@ fn exc_return_records_the_mode_and_the_stack() {
     let nested = code(thumb_asm!(cpu = "cortex-m33", "str r3, [r2]\n nop"));
     let mut m = machine_with_handlers(&main, &[(SVCALL, &nested)]);
     let psp = RAM_BASE + 0x400;
-    m.cpu.write_special_register(PSP, psp);
+    m.cpu.special_register_write(PSP, psp);
     (m.cpu.r[2], m.cpu.r[3]) = (ICSR, 1 << 31);
     run_to(&mut m, OWN_HANDLERS);
     assert_eq!((m.cpu.lr, m.cpu.psp(), m.cpu.sp()), (TO_THREAD_ON_PSP, psp - 0x20, STACK_TOP));
@@ -304,7 +304,7 @@ fn a_return_clears_faultmask_unless_from_nmi_or_hard_fault() {
     let main = code(thumb_asm!(cpu = "cortex-m33", "str r3, [r2]\n nop"));
     let mut m = machine_with_handlers(&main, &[(NMI, &bx_lr())]);
     (m.cpu.r[2], m.cpu.r[3]) = (ICSR, 1 << 31);
-    m.cpu.write_special_register(FAULTMASK, 1);
+    m.cpu.special_register_write(FAULTMASK, 1);
     run_to(&mut m, OWN_HANDLERS);
     run_to(&mut m, MAIN + 2);
     assert!(m.cpu.masks().faultmask);
@@ -343,12 +343,12 @@ fn handler_mode_is_privileged_and_shows_its_exception_in_ipsr() {
 fn an_interrupt_line_that_stays_high_is_taken_again() {
     let mut m = machine_with_handlers(&[0xBF00], &[(IRQ0 + 31, &bx_lr())]);
     poke(&mut m, NVIC_ISER0, 1 << 31).unwrap();
-    m.cpu.set_irq_lines(&[1 << 31]);
+    m.cpu.irq_lines_set(&[1 << 31]);
     m.step().unwrap();
     assert_eq!((m.cpu.ipsr, m.cpu.pc), (IRQ0 + 31, OWN_HANDLERS));
     m.step().unwrap();
     assert_eq!((m.cpu.ipsr, m.cpu.pc), (IRQ0 + 31, OWN_HANDLERS));
-    m.cpu.set_irq_lines(&[0]);
+    m.cpu.irq_lines_set(&[0]);
     m.step().unwrap();
     assert_eq!((m.cpu.ipsr, m.cpu.pc), (0, MAIN));
 }
@@ -417,7 +417,7 @@ fn a_fault_that_cannot_be_taken_escalates_to_hard_fault() {
         let mut m = machine_with_handlers(&main, &[]);
         poke(&mut m, SHCSR, shcsr).unwrap();
         poke(&mut m, scs::BASE + scs::reg::SHPR1, 0x0010_0000).unwrap();
-        m.cpu.write_special_register(BASEPRI, basepri);
+        m.cpu.special_register_write(BASEPRI, basepri);
         run_to(&mut m, handler(HARD_FAULT));
         assert_eq!((peek(&mut m, CFSR), peek(&mut m, HFSR)), (UNDEFINSTR, FORCED));
     }
@@ -667,7 +667,7 @@ fn sevonpend_wakes_wfe_for_a_disabled_interrupt() {
     poke(&mut m, SCR, 1 << 4).unwrap();
     m.step().unwrap();
     assert_eq!(m.step(), Ok(0));
-    m.cpu.set_irq_lines(&[1]);
+    m.cpu.irq_lines_set(&[1]);
     m.step().unwrap();
     assert_eq!(m.cpu.pc, MAIN + 4);
 }
@@ -731,11 +731,11 @@ fn an_instruction_that_takes_sp_below_the_limit_raises_stkof() {
         let limited = |limit| {
             let mut m = machine_with_handlers(&code(elf), &[]);
             poke(&mut m, SHCSR, USGFAULTENA).unwrap();
-            permit_fpu(&mut m);
+            fpu_permit(&mut m);
             m.cpu.s[..4].fill(5);
             m.cpu.r[..5].copy_from_slice(&[1, 2, 3, 4, STACK_TOP - 0x100 - 16]);
             m.cpu.set_sp(STACK_TOP - 0x100);
-            m.cpu.write_special_register(MSPLIM, limit);
+            m.cpu.special_register_write(MSPLIM, limit);
             m.step().unwrap();
             m
         };
@@ -756,7 +756,7 @@ fn an_instruction_that_takes_sp_below_the_limit_raises_stkof() {
 fn msr_may_take_sp_below_the_limit_until_the_next_change() {
     let main = code(thumb_asm!(cpu = "cortex-m33", "msr msp, r0\n add sp, #8"));
     let mut m = machine_with_handlers(&main, &[]);
-    m.cpu.write_special_register(MSPLIM, RAM_BASE + 0x100);
+    m.cpu.special_register_write(MSPLIM, RAM_BASE + 0x100);
     m.cpu.r[0] = RAM_BASE + 0x80;
     m.step().unwrap();
     assert_eq!(m.cpu.sp(), RAM_BASE + 0x80);
@@ -782,7 +782,7 @@ fn an_exception_entry_below_the_limit_raises_stkof() {
         poke(&mut m, SHCSR, USGFAULTENA).unwrap();
         poke(&mut m, SHPR2, svcall << 24).unwrap();
         poke(&mut m, scs::BASE + scs::reg::SHPR1, usage_fault << 16).unwrap();
-        m.cpu.write_special_register(MSPLIM, limit);
+        m.cpu.special_register_write(MSPLIM, limit);
         m.step().unwrap();
         assert_eq!((m.cpu.ipsr, m.cpu.sp(), m.cpu.lr), (first, limit, TO_THREAD));
         assert_eq!(peek(&mut m, CFSR), STKOF);
@@ -797,7 +797,7 @@ fn an_exception_entry_below_the_limit_raises_stkof() {
 #[test]
 fn an_entry_below_the_limit_escalates_with_usage_fault_disabled() {
     let mut m = machine_with_handlers(&svc(), &[]);
-    m.cpu.write_special_register(MSPLIM, STACK_TOP - 0x18);
+    m.cpu.special_register_write(MSPLIM, STACK_TOP - 0x18);
     m.step().unwrap();
     assert_eq!((m.cpu.ipsr, peek(&mut m, CFSR), peek(&mut m, HFSR)), (HARD_FAULT, STKOF, FORCED));
     assert!(m.cpu.scs.nvic.is_pending(SVCALL));
@@ -812,7 +812,7 @@ fn stkofhfnmign_lifts_the_limit_in_the_hard_fault_handler() {
     let machine = |ccr| {
         let mut m = machine_with_handlers(&main, &[(HARD_FAULT, &push)]);
         poke(&mut m, CCR, ccr).unwrap();
-        m.cpu.write_special_register(MSPLIM, STACK_TOP - 0x20);
+        m.cpu.special_register_write(MSPLIM, STACK_TOP - 0x20);
         m
     };
     let mut m = machine(STKOFHFNMIGN);
@@ -836,7 +836,7 @@ fn what_the_architecture_leaves_open_about_the_limit_stops_the_run() {
         let mut m = machine_with_handlers(&main, &[]);
         m.cpu.r[0] = RAM_BASE;
         m.cpu.set_sp(RAM_BASE + 0xF8);
-        m.cpu.write_special_register(MSPLIM, RAM_BASE + 0x100);
+        m.cpu.special_register_write(MSPLIM, RAM_BASE + 0x100);
         assert_eq!(run_to_fault(&mut m), ComponentFault::Unsupported { pc: MAIN, what });
     }
 }

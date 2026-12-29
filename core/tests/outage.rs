@@ -124,11 +124,11 @@ struct Board {
 /// a source of 3 V.
 fn board(ops: &[Op], volts: f64, other: Option<Supply>) -> (Board, Option<SourceId>) {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", volts);
+    let rails = sim.supply_add("VCC", "GND", volts);
     let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
     let aux = other.map(|kind| {
-        let net = sim.add_net("VAUX");
-        (kind, net, sim.add_source(net, rails.gnd, 3.0))
+        let net = sim.net_add("VAUX");
+        (kind, net, sim.source_add(net, rails.gnd, 3.0))
     });
     let other = aux.map(|(kind, net, _)| (kind, net));
     let board = build(sim, rails, source, ops, other, toy::as_built());
@@ -145,11 +145,11 @@ fn build(
     other: Option<(Supply, NetId)>,
     setup: toy::Setup,
 ) -> Board {
-    let (out, latch) = (sim.add_net("OUT"), sim.add_net("LATCH"));
+    let (out, latch) = (sim.net_add("OUT"), sim.net_add("LATCH"));
     let peripherals = Box::new(move |b: &mut Builder| {
         let now = b.now();
         let [port, latched] = [out, latch].map(|net| {
-            let driver = b.add_driver(net, Electrical::PLACEHOLDER);
+            let driver = b.driver_add(net, Electrical::PLACEHOLDER);
             b.nets_mut().drive(driver, Drive::Low, now);
             driver
         });
@@ -183,12 +183,12 @@ fn build(
 /// A component of the bench in `sim` on a supply of its own, of 5 V above
 /// `gnd`, with a driver that drives `net` high from the start.
 fn bench(sim: &mut Sim, gnd: NetId, net: NetId) -> (ComponentId, DriverId) {
-    let five = sim.add_net("5V");
-    sim.add_source(five, gnd, 5.0);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, Rails { vcc: five, gnd });
+    let five = sim.net_add("5V");
+    sim.source_add(five, gnd, 5.0);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, Rails { vcc: five, gnd });
     let mut b = sim.build(bench);
-    let driver = b.add_driver(net, Electrical::PLACEHOLDER);
+    let driver = b.driver_add(net, Electrical::PLACEHOLDER);
     let now = b.now();
     b.nets_mut().drive(driver, Drive::High, now);
     (bench, driver)
@@ -205,7 +205,7 @@ impl Board {
     /// Run to `us`, and set the supply to `volts` then.
     fn supply_at(&mut self, us: u64, volts: f64) {
         assert_eq!(self.chip.advance_to(Time::from_us(us)), Ok(Stop::Deadline));
-        self.chip.sim.set_source(self.source, volts);
+        self.chip.sim.source_set(self.source, volts);
     }
 
     fn run_out(&mut self) {
@@ -303,7 +303,7 @@ fn a_supply_that_only_flickers_does_not_start_the_chip() {
     let mut board = allowed(&then_run(&[Op::Read(COUNT)], 500));
     board.supply_at(10, 0.0);
     board.supply_at(20, 5.0);
-    board.chip.sim.set_source(board.source, 0.0);
+    board.chip.sim.source_set(board.source, 0.0);
     assert_eq!(board.chip.advance_to(Time::from_us(100)), Ok(Stop::Deadline));
     assert_eq!(board.chip.cpu.done, [read(0, 1)]);
     assert_eq!(board.out(50), Level::Floating);
@@ -313,7 +313,7 @@ fn a_supply_that_only_flickers_does_not_start_the_chip() {
 #[test]
 fn a_supply_that_goes_off_again_as_it_returns_does_not_start_the_chip() {
     let mut sim = Sim::new();
-    let (gnd, vcc) = (sim.add_net("GND"), sim.add_net("VCC"));
+    let (gnd, vcc) = (sim.net_add("GND"), sim.net_add("VCC"));
     let (bench, driver) = bench(&mut sim, gnd, vcc);
     let rails = Rails { vcc, gnd };
     let five = sim.nets().source_between(sim.rails(bench).unwrap().vcc, gnd).unwrap();
@@ -339,12 +339,12 @@ fn a_supply_that_goes_off_again_as_it_returns_does_not_start_the_chip() {
 #[test]
 fn a_chip_that_loses_its_supply_before_it_starts_again_drives_its_pins_as_it_did() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let rails = sim.supply_add("VCC", "GND", 5.0);
     let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
-    let clk = sim.add_net("CLK");
+    let clk = sim.net_add("CLK");
     let (_, clock) = bench(&mut sim, rails.gnd, clk);
-    sim.schedule_drive(clock, Drive::Low, Time::from_us(15));
-    sim.schedule_drive(clock, Drive::High, Time::from_us(35));
+    sim.driver_schedule(clock, Drive::Low, Time::from_us(15));
+    sim.driver_schedule(clock, Drive::High, Time::from_us(35));
     let find = move |cx: &mut StartCx| {
         if cx.nets.level(clk) == Level::High {
             return Ok(BoardClock { hz: 1_000_000, phase: None });
@@ -428,7 +428,7 @@ fn a_chip_runs_on_while_only_a_separate_supply_is_off() {
         board(&[&[Op::Run(1); 100][..], &[Op::Read(COUNT)]].concat(), 5.0, Some(Supply::Separate));
     board.chip.sim.allow(FindingKind::Unpowered);
     board.chip.advance_to(Time::from_us(20)).unwrap();
-    board.chip.sim.set_source(aux.unwrap(), 0.0);
+    board.chip.sim.source_set(aux.unwrap(), 0.0);
     board.run_out();
     assert_eq!(board.chip.cpu.done, [read(100, 1)]);
     assert_eq!(board.chip.sim.findings().len(), 1);
@@ -450,9 +450,9 @@ fn a_backup_supply_that_is_on_while_the_chips_supply_is_off_is_a_fault() {
 #[test]
 fn a_backup_supply_that_goes_off_as_the_chips_supply_does_is_no_fault() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let rails = sim.supply_add("VCC", "GND", 5.0);
     let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
-    let vaux = sim.add_net("VAUX");
+    let vaux = sim.net_add("VAUX");
     let (bench, driver) = bench(&mut sim, rails.gnd, vaux);
     sim.build(bench).spawn(move |cx| async move {
         cx.changed(rails.vcc).await;
@@ -475,7 +475,7 @@ fn a_backup_supply_that_goes_off_with_the_chips_supply_is_no_fault() {
     let (mut board, aux) = board(&then_run(&[], 500), 5.0, Some(Supply::Backup));
     board.chip.sim.allow(FindingKind::Unpowered);
     board.supply_at(20, 0.0);
-    board.chip.sim.set_source(aux.unwrap(), 0.0);
+    board.chip.sim.source_set(aux.unwrap(), 0.0);
     assert_eq!(board.chip.advance_to(Time::from_us(30)), Ok(Stop::Deadline));
 }
 
@@ -483,7 +483,7 @@ fn a_backup_supply_that_goes_off_with_the_chips_supply_is_no_fault() {
 #[test]
 fn a_chip_finds_the_clock_of_its_board_again_when_its_supply_returns() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let rails = sim.supply_add("VCC", "GND", 5.0);
     let source = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
     let find = |cx: &mut StartCx| {
         let hz = if cx.time == Time::ZERO { 1_000_000 } else { 2_000_000 };
@@ -505,9 +505,9 @@ fn a_chip_finds_the_clock_of_its_board_again_when_its_supply_returns() {
     let id = Machine::<Toy>::builder("U1", config).rails(rails).build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id, rails };
     chip.advance_to(Time::from_us(10)).unwrap();
-    chip.sim.set_source(source, 0.0);
+    chip.sim.source_set(source, 0.0);
     chip.advance_to(Time::from_us(30)).unwrap();
-    chip.sim.set_source(source, 5.0);
+    chip.sim.source_set(source, 5.0);
     assert_eq!(chip.run_until(Time::from_ms(1)), Ok(Stop::Halted));
     assert_eq!(chip.chip.clock().hz(), 2_000_000);
     assert_eq!(chip.cpu.done, [(51, Done::Woke)]);

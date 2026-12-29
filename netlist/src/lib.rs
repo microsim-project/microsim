@@ -6,7 +6,7 @@
 //!
 //! # KiCad
 //!
-//! [`read_kicad`] reads the netlist that KiCad's schematic editor, Eeschema,
+//! [`kicad_read`] reads the netlist that KiCad's schematic editor, Eeschema,
 //! exports for its board editor. It is written from the Eeschema 5.0
 //! reference manual, revision 5.0.2, section 15.5, "Intermediate Netlist
 //! structure", which describes the netlist's XML form. The netlist read here
@@ -165,7 +165,7 @@ fn error<T>(line: usize, message: impl Into<String>) -> Result<T, Error> {
 
 /// Read a netlist that KiCad's Eeschema exported, in its S-expression form.
 /// See the [crate] documentation for what it reads.
-pub fn read_kicad(text: &str) -> Result<Netlist, Error> {
+pub fn kicad_read(text: &str) -> Result<Netlist, Error> {
     let root = sexpr::parse(text)?;
     let Some("export") = root.key() else {
         return error(root.line(), "a KiCad netlist starts with (export");
@@ -182,7 +182,7 @@ pub fn read_kicad(text: &str) -> Result<Netlist, Error> {
     let mut references = BTreeSet::new();
     if let Some(section) = root.only("components")? {
         for comp in section.children("comp") {
-            let component = read_component(comp)?;
+            let component = component_read(comp)?;
             if !references.insert(component.reference.clone()) {
                 let message = format!("two components are {}", component.reference);
                 return error(comp.line(), message);
@@ -194,7 +194,7 @@ pub fn read_kicad(text: &str) -> Result<Netlist, Error> {
     let mut parts = Vec::new();
     if let Some(section) = root.only("libparts")? {
         for libpart in section.children("libpart") {
-            parts.push(read_libpart(libpart)?);
+            parts.push(libpart_read(libpart)?);
         }
     }
 
@@ -203,7 +203,7 @@ pub fn read_kicad(text: &str) -> Result<Netlist, Error> {
     let mut pins: BTreeMap<Node, u32> = BTreeMap::new();
     if let Some(section) = root.only("nets")? {
         for item in section.children("net") {
-            let mut net = read_net(item)?;
+            let mut net = net_read(item)?;
             if !codes.insert(net.code) {
                 return error(item.line(), format!("two nets have code {}", net.code));
             }
@@ -230,7 +230,7 @@ pub fn read_kicad(text: &str) -> Result<Netlist, Error> {
     Ok(Netlist { components, parts, nets })
 }
 
-fn read_component(comp: &Item) -> Result<Component, Error> {
+fn component_read(comp: &Item) -> Result<Component, Error> {
     let required = |key: &str| match comp.only(key)? {
         Some(item) => Ok(item.value()?.to_owned()),
         None => error(comp.line(), format!("a component has no {key}")),
@@ -238,11 +238,11 @@ fn read_component(comp: &Item) -> Result<Component, Error> {
     let reference = required("ref")?;
     let value = required("value")?;
     let footprint = comp.only("footprint")?.map(|item| item.value().map(str::to_owned));
-    let symbol = comp.only("libsource")?.map(read_symbol).transpose()?;
+    let symbol = comp.only("libsource")?.map(symbol_read).transpose()?;
     Ok(Component { reference, value, footprint: footprint.transpose()?, symbol })
 }
 
-fn read_symbol(item: &Item) -> Result<Symbol, Error> {
+fn symbol_read(item: &Item) -> Result<Symbol, Error> {
     let required = |key: &str| match item.only(key)? {
         Some(field) => Ok(field.value()?.to_owned()),
         None => error(item.line(), format!("a symbol has no {key}")),
@@ -250,8 +250,8 @@ fn read_symbol(item: &Item) -> Result<Symbol, Error> {
     Ok(Symbol { library: required("lib")?, part: required("part")? })
 }
 
-fn read_libpart(libpart: &Item) -> Result<LibPart, Error> {
-    let symbol = read_symbol(libpart)?;
+fn libpart_read(libpart: &Item) -> Result<LibPart, Error> {
+    let symbol = symbol_read(libpart)?;
     let mut pins = Vec::new();
     if let Some(list) = libpart.only("pins")? {
         for pin in list.children("pin") {
@@ -269,7 +269,7 @@ fn read_libpart(libpart: &Item) -> Result<LibPart, Error> {
     Ok(LibPart { symbol, pins })
 }
 
-fn read_net(item: &Item) -> Result<Net, Error> {
+fn net_read(item: &Item) -> Result<Net, Error> {
     let code = match item.only("code")? {
         Some(code) => match code.value()?.parse() {
             Ok(code) => code,

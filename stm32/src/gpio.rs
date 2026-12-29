@@ -275,7 +275,7 @@ fn parts(
         let name = format!("P{letter}{pin}");
         let thresholds = chip.inputs.of_pad(&name);
         if !chip.pins.contains(&name) {
-            let net = cx.sim.add_net(name);
+            let net = cx.sim.net_add(name);
             return cx.input(net, thresholds);
         }
         let net = cx.pin(&name);
@@ -283,15 +283,15 @@ fn parts(
         cx.input(net, thresholds)
     });
     let drivers = std::array::from_fn(|pin| {
-        cx.sim.add_driver(pads[pin].net, cx.pad_drivers.of(&format!("P{letter}{pin}")))
+        cx.sim.driver_add(pads[pin].net, cx.pad_drivers.of(&format!("P{letter}{pin}")))
     });
     let strong = strength::of_port(chip, letter, pads.map(|pad| pad.net), cx);
     let remaps: Vec<_> = remaps.iter().filter(|remap| remap.port == letter).collect();
     let loose: Vec<_> = remaps
         .iter()
         .map(|remap| {
-            let net = cx.sim.add_net(format!("P{letter}{} without its pin", remap.pin));
-            let driver = cx.sim.add_driver(net, INTERNAL);
+            let net = cx.sim.net_add(format!("P{letter}{} without its pin", remap.pin));
+            let driver = cx.sim.driver_add(net, INTERNAL);
             let pin = cx.input(net, chip.inputs.of_pad(&format!("P{letter}{}", remap.pin)));
             Loose { gpio: remap.pin, pin, driver, driven: Drive::HighZ }
         })
@@ -361,7 +361,7 @@ fn pin_routes(routes: &[Route], letter: char, cx: &mut Context) -> Vec<PinRoute>
                 }
                 Direction::Unmodelled => (None, None),
             };
-            let input = input.map(|signal| cx.sim.add_driver(signal, INTERNAL));
+            let input = input.map(|signal| cx.sim.driver_add(signal, INTERNAL));
             let unknown = route.direction == Direction::Unmodelled;
             let af = u32::from(route.af);
             Some(PinRoute { pin, af, output, unknown, input, driven: Drive::HighZ })
@@ -640,7 +640,7 @@ impl Regs {
         inputs.expect("the port is in the shared state")
     }
 
-    fn check_clock(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn clock_check(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.gate.is_on(cx) {
             Ok(())
         } else {
@@ -710,7 +710,7 @@ impl Regs {
     }
 
     /// Write the bits under `mask` of a register.
-    fn set_register(&mut self, offset: u32, value: u32, mask: u32) -> Result<(), PeripheralFault> {
+    fn register_set(&mut self, offset: u32, value: u32, mask: u32) -> Result<(), PeripheralFault> {
         let setup = &mut self.setup;
         match offset {
             reg::MODER => setup.moder = merge(setup.moder, value, mask),
@@ -755,30 +755,30 @@ impl Regs {
 /// Byte, halfword and word accesses all work, on any register. A write
 /// only changes the registers: the `async` function sees to the pins.
 impl Regs {
-    fn read_register(
+    fn register_read(
         &mut self,
         addr: u32,
         size: Size,
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
-        self.check_clock(cx)?;
+        self.clock_check(cx)?;
         let offset = addr - self.base;
         let shift = 8 * (offset & 3);
         Ok(self.register(offset & !3, cx)? >> shift & size_mask(size))
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         addr: u32,
         size: Size,
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.check_clock(cx)?;
+        self.clock_check(cx)?;
         let offset = addr - self.base;
         let shift = 8 * (offset & 3);
         let setup = self.setup;
-        self.set_register(offset & !3, value << shift, size_mask(size) << shift)?;
+        self.register_set(offset & !3, value << shift, size_mask(size) << shift)?;
         let over_port = cx.shared::<Shared>().lsco.as_ref().is_some_and(|lsco| lsco.over_port);
         let mut reserved = self.inputs(cx).reserved;
         if over_port {
@@ -796,13 +796,13 @@ impl Regs {
             });
         }
         if self.setup.moder != setup.moder {
-            self.publish_analog(cx);
+            self.analog_publish(cx);
         }
         Ok(())
     }
 
     /// Tell the others which pins' inputs are off, and which are in input mode.
-    fn publish_analog(&self, cx: &mut BusCx) {
+    fn analog_publish(&self, cx: &mut BusCx) {
         let inputs = cx.shared_mut::<Shared>().inputs.get_mut(&self.letter);
         let inputs = inputs.expect("the port is in the shared state");
         inputs.analog = analog(self.setup.moder);
@@ -835,7 +835,7 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.read_register(addr, size, cx)
+        self.register_read(addr, size, cx)
     }
 
     fn write(
@@ -845,14 +845,14 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.write_register(addr, size, value, cx)
+        self.register_write(addr, size, value, cx)
     }
 }
 
 impl Registers for Regs {
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.clone_from(initial);
-        self.publish_analog(cx);
+        self.analog_publish(cx);
         Ok(())
     }
 }
@@ -916,11 +916,11 @@ mod tests {
         let mut description = device().peripheral(name).unwrap().clone();
         description.base = BASE;
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
+        let rails = sim.supply_add("VCC", "GND", 3.3);
         let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
         let gates =
             [GateDescription { register: 0x34, bit: 0, peripheral: name.into(), reset: true }];
-        let mut chip = sim.build_component("U1", None).on(rails);
+        let mut chip = sim.component_build("U1", None).on(rails);
         let mut cx = Context::new(
             &mut chip,
             &mut builder,
@@ -932,8 +932,8 @@ mod tests {
         let (regs, pins) = parts(&description, &routes(), device(), &[], &mut cx);
         let shared = cx.shared;
         let driven = pins.drivers.into_iter().zip(pins.driven).collect();
-        let bench = sim.add_component("bench", None);
-        sim.set_rails(bench, rails);
+        let bench = sim.component_add("bench", None);
+        sim.rails_set(bench, rails);
         Bench {
             sim,
             bench,
@@ -1040,7 +1040,7 @@ mod tests {
     fn an_i2c_in_fast_mode_plus_has_its_pins_drive_with_their_stronger_output() {
         let mut b = bench('B');
         let signal = b.net("SYSCFG_I2C1_FMP");
-        let syscfg = b.sim.build(b.bench).add_driver(signal, Electrical::PLACEHOLDER);
+        let syscfg = b.sim.build(b.bench).driver_add(signal, Electrical::PLACEHOLDER);
         b.write(reg::PUPDR, Size::Word, 1 << 12).unwrap();
         let stronger = |b: &Bench| {
             let pulls = b.driven.iter().filter(|&(_, &drive)| drive == Drive::PullUp);
@@ -1140,7 +1140,7 @@ mod tests {
     #[test]
     fn idr_reads_the_pins_except_in_analog_mode() {
         let mut b = bench('B');
-        let outside = b.sim.build(b.bench).add_driver(b.nets[7], Electrical::PLACEHOLDER);
+        let outside = b.sim.build(b.bench).driver_add(b.nets[7], Electrical::PLACEHOLDER);
         b.sim.nets_mut().drive(outside, Drive::High, Time::ZERO);
         assert_eq!(b.word(reg::IDR), 0, "analog after reset");
         let moder = b.word(reg::MODER);
@@ -1158,7 +1158,7 @@ mod tests {
     #[test]
     fn reading_a_connected_floating_input_is_a_finding() {
         let mut b = bench('B');
-        b.sim.build(b.bench).add_driver(b.nets[3], Electrical::PLACEHOLDER); // a button, released
+        b.sim.build(b.bench).driver_add(b.nets[3], Electrical::PLACEHOLDER); // a button, released
         let moder = b.word(reg::MODER);
         b.write(reg::MODER, Size::Word, moder & !(3 << 6) & !(3 << 8)).unwrap(); // PB3, PB4 in
         let read_idr = |b: &mut Bench| {
@@ -1177,7 +1177,7 @@ mod tests {
         // Driven by something whose level nobody knows, such as a shift
         // register's output before it is loaded, PB3 reads as 0: a finding
         // whatever the pull.
-        let register = b.sim.build(b.bench).add_driver(b.nets[3], Electrical::PLACEHOLDER);
+        let register = b.sim.build(b.bench).driver_add(b.nets[3], Electrical::PLACEHOLDER);
         let time = b.clock.time_of_edge(b.cycle);
         b.sim.nets_mut().drive(register, Drive::Unknown, time);
         let finding = Finding::unknown_input(b.nets[3], time, "a GPIO input data register");
@@ -1195,7 +1195,7 @@ mod tests {
     fn an_alternate_function_output_drives_its_pin() {
         let mut b = bench('B');
         let signal = b.net("TEST_OUT");
-        let peripheral = b.sim.build(b.bench).add_driver(signal, Electrical::PLACEHOLDER);
+        let peripheral = b.sim.build(b.bench).driver_add(signal, Electrical::PLACEHOLDER);
         let set = |b: &mut Bench, drive: Drive| {
             let time = b.clock.time_of_edge(b.cycle);
             b.sim.nets_mut().drive(peripheral, drive, time);
@@ -1246,7 +1246,7 @@ mod tests {
     fn an_alternate_function_input_follows_its_pin() {
         let mut b = bench('B');
         let signal = b.net("TEST_IN");
-        let outside = b.sim.build(b.bench).add_driver(b.nets[2], Electrical::PLACEHOLDER);
+        let outside = b.sim.build(b.bench).driver_add(b.nets[2], Electrical::PLACEHOLDER);
         let set = |b: &mut Bench, drive: Drive| {
             let time = b.clock.time_of_edge(b.cycle);
             b.sim.nets_mut().drive(outside, drive, time);
@@ -1273,10 +1273,10 @@ mod tests {
         b.write(reg::PUPDR, Size::Word, 2 << 4).unwrap(); // PB2 pulled down
         b.alternate(2, 5);
         let gnd = b.sim.rails(b.bench).unwrap().gnd;
-        let source = b.sim.add_source(b.nets[2], gnd, 0.0);
+        let source = b.sim.source_add(b.nets[2], gnd, 0.0);
         for (volts, level) in [(0.98, Level::Low), (1.65, Level::Unknown), (2.32, Level::High)] {
             let time = b.clock.time_of_edge(b.cycle);
-            b.sim.nets_mut().set_source(source, volts, time);
+            b.sim.nets_mut().source_set(source, volts, time);
             b.poll();
             assert_eq!(b.sim.nets().level(signal), level, "{volts} V");
         }
@@ -1293,8 +1293,8 @@ mod tests {
     fn a_signal_that_goes_both_ways_drives_the_pin_and_follows_it() {
         let mut b = bench('B');
         let (signal, input) = (b.net("TEST_BUS"), b.net("TEST_BUS_IN"));
-        let peripheral = b.sim.build(b.bench).add_driver(signal, Electrical::PLACEHOLDER);
-        let outside = b.sim.build(b.bench).add_driver(b.nets[3], Electrical::PLACEHOLDER);
+        let peripheral = b.sim.build(b.bench).driver_add(signal, Electrical::PLACEHOLDER);
+        let outside = b.sim.build(b.bench).driver_add(b.nets[3], Electrical::PLACEHOLDER);
         // Drive at this cycle, and poll the port again as the pin's change
         // wakes it.
         let set = |b: &mut Bench, driver: DriverId, drive: Drive| {

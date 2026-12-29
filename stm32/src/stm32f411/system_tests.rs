@@ -6,7 +6,7 @@ use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 
@@ -42,7 +42,7 @@ fn sleeping(config: Config) -> Standalone {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     write(&mut mcu, RCC_CSR, RMVF);
     mcu
 }
@@ -348,7 +348,7 @@ fn firmware_reaches_dbgmcu() {
             b .
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.reg(1), mcu.cpu.reg(3)), (0x1000_6431, 1));
 }

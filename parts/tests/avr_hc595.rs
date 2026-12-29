@@ -6,11 +6,11 @@
 //! board holds SRCLR high and OE low.
 
 use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
-use microsim_core::chip::oscillator::{self, add_crystal};
+use microsim_core::chip::oscillator::{self, crystal_add};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Crystal, Drive, Electrical, Level, NetId};
 use microsim_core::units::{Capacitance, Frequency};
-use microsim_loader::{EM_AVR, parse_elf};
+use microsim_loader::{EM_AVR, elf_parse};
 use microsim_parts::logic::hc595::{self, Pins, Timing};
 
 /// What the firmware sends, in order.
@@ -19,16 +19,16 @@ const BYTES: [u8; 4] = [0xa5, 0x3c, 0x01, 0x80];
 fn board(timing: Timing) -> (Standalone, Pins) {
     let elf = include_bytes!("firmware/shift.elf");
     let mut mcu = crystal_16mhz();
-    mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_AVR).unwrap()).unwrap();
     let [ser, srclk, rclk] = ["PB0", "PB1", "PB2"].map(|name| mcu.pad(name).unwrap());
 
     let rails = mcu.rails;
     let sim = &mut mcu.sim;
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut tied = |name: &str, drive: Drive| {
-        let net = sim.add_net(name);
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let net = sim.net_add(name);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         net
     };
@@ -39,11 +39,11 @@ fn board(timing: Timing) -> (Standalone, Pins) {
         srclr,
         rclk,
         oe,
-        q: ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"].map(|name| sim.add_net(name)),
-        qh_serial: sim.add_net("QH_SERIAL"),
+        q: ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"].map(|name| sim.net_add(name)),
+        qh_serial: sim.net_add("QH_SERIAL"),
     };
-    let u2 = sim.add_component("U2", Some("74HC595"));
-    sim.set_rails(u2, rails);
+    let u2 = sim.component_add("U2", Some("74HC595"));
+    sim.rails_set(u2, rails);
     hc595::add(&mut sim.build(u2), pins, timing);
     (mcu, pins)
 }
@@ -106,7 +106,7 @@ fn crystal_16mhz() -> Standalone {
     let [input, output] = ["PB6", "PB7"].map(|name| mcu.pad(name).unwrap());
     let crystal = Crystal::new(Frequency::from_mhz(16));
     let pins = oscillator::Pins { input, output, ground: mcu.rails.gnd };
-    let mut y1 = mcu.sim.build_component("Y1", None);
-    add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(22));
+    let mut y1 = mcu.sim.component_build("Y1", None);
+    crystal_add(&mut y1, pins, crystal, Capacitance::from_pf(22));
     mcu
 }

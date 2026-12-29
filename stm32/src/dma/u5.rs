@@ -434,7 +434,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let triggers = signals.iter().map(|(id, signal)| (*id, cx.signal(signal))).collect();
     let events = (0..count as u32).map(|x| {
         let net = cx.signal(&event_of(&description.name, x));
-        Event { driver: cx.sim.add_driver(net, INTERNAL), until: None }
+        Event { driver: cx.sim.driver_add(net, INTERNAL), until: None }
     });
     let events = events.collect();
     // Section 17.3.1 and table 145: FIFOs of 8 bytes, 32 bytes, or none.
@@ -605,7 +605,7 @@ impl Regs {
         let (cycle, now) = (cx.cycle, cx.time());
         for channel in &mut self.channels {
             channel.arrive(cycle);
-            channel.follow_trigger(cx.nets, now, cycle);
+            channel.trigger_follow(cx.nets, now, cycle);
         }
     }
 
@@ -629,7 +629,7 @@ impl Regs {
             (Side::Link, Phase::Link(link)) => (link.addr, 4),
             (Side::Link, _) => return Ok(None),
         };
-        let value = (work.side == Side::Destination).then(|| channel.give_beat());
+        let value = (work.side == Side::Destination).then(|| channel.beat_give());
         let (cycles, sync) = match self.path(addr)? {
             None => (1, 0),
             Some(apb) => (2 * cx.shared::<Shared>().clocks.divider(apb), 1),
@@ -662,7 +662,7 @@ impl Regs {
         let channel = &mut self.channels[x];
         match side {
             Side::Source => {
-                channel.take_beat(value, over - 1);
+                channel.beat_take(value, over - 1);
                 channel.request_from = channel.request_from.max(over);
                 if self.lpdma {
                     // Section 18.4.11: "an AHB read single, immediately
@@ -726,7 +726,7 @@ impl Regs {
     // ---- the linked list ----
 
     /// Begin the item in the registers of channel `x`, which is enabled.
-    fn start_item(&mut self, x: usize, cx: &mut BusCx) -> Result<(), &'static str> {
+    fn item_start(&mut self, x: usize, cx: &mut BusCx) -> Result<(), &'static str> {
         let channel = &self.channels[x];
         if channel.is_ill_set() {
             let channel = &mut self.channels[x];
@@ -742,9 +742,9 @@ impl Regs {
         channel.line = line;
         channel.item_begun = false;
         channel.phase = Phase::Data;
-        channel.start_block();
+        channel.block_start();
         if !has_data {
-            self.follow_link(x, cx)?;
+            self.link_follow(x, cx)?;
         }
         Ok(())
     }
@@ -785,17 +785,17 @@ impl Regs {
     /// The data of channel `x`'s item are moved: end the channel, load the next
     /// item, or begin the same one again. Returns whether the transfer is
     /// complete at the level of the item.
-    fn follow_link(&mut self, x: usize, cx: &mut BusCx) -> Result<bool, &'static str> {
+    fn link_follow(&mut self, x: usize, cx: &mut BusCx) -> Result<bool, &'static str> {
         let channel = &mut self.channels[x];
         if channel.is_last() {
             channel.disable();
             return Ok(true);
         }
         if channel.llr & UB1 == 0 {
-            channel.restore_counts();
+            channel.counts_restore();
         }
         if let Some(link) = channel.next_link() {
-            channel.start_block();
+            channel.block_start();
             channel.phase = Phase::Link(link);
             return Ok(false);
         }
@@ -805,13 +805,13 @@ impl Regs {
         if channel.cr & LSM != 0 {
             channel.disable();
         } else {
-            self.start_item(x, cx)?;
+            self.item_start(x, cx)?;
         }
         Ok(complete)
     }
 
     /// Channel `x` has moved a block.
-    fn finish_block(&mut self, x: usize, cx: &mut BusCx) -> Result<(), &'static str> {
+    fn block_finish(&mut self, x: usize, cx: &mut BusCx) -> Result<(), &'static str> {
         let channel = &mut self.channels[x];
         channel.spend(Conditioned::Block);
         if channel.half_of_blocks() == Some(channel.blocks() - channel.brc) {
@@ -824,11 +824,11 @@ impl Regs {
         if channel.brc > 0 {
             channel.brc -= 1;
             channel.bndt = channel.br1 & BNDT;
-            channel.start_block();
+            channel.block_start();
         } else {
             channel.spend(Conditioned::RepeatedBlock);
             complete |= channel.mode() == 0b01;
-            complete |= self.follow_link(x, cx)?;
+            complete |= self.link_follow(x, cx)?;
         }
         if complete {
             self.complete(x, cx);
@@ -837,7 +837,7 @@ impl Regs {
     }
 
     /// Channel `x` has loaded its next item.
-    fn finish_link(&mut self, x: usize, cx: &mut BusCx) -> Result<(), &'static str> {
+    fn link_finish(&mut self, x: usize, cx: &mut BusCx) -> Result<(), &'static str> {
         let channel = &mut self.channels[x];
         let Phase::Link(link) = std::mem::take(&mut channel.phase) else { return Ok(()) };
         if link.conditioned == Conditioned::Link
@@ -854,7 +854,7 @@ impl Regs {
         if is_null || channel.cr & LSM != 0 {
             channel.disable();
         } else {
-            self.start_item(x, cx)?;
+            self.item_start(x, cx)?;
         }
         if link.mode == 0b10 {
             self.complete(x, cx);
@@ -893,9 +893,9 @@ impl Regs {
             let channel = &self.channels[x];
             let ahead = self.ports.iter().any(|port| port.is_ahead(x, cx.cycle));
             if channel.is_block_done() && !ahead {
-                self.finish_block(x, cx)?;
+                self.block_finish(x, cx)?;
             } else if matches!(&channel.phase, Phase::Link(link) if link.registers.is_empty()) {
-                self.finish_link(x, cx)?;
+                self.link_finish(x, cx)?;
             }
             self.suspend(x, cx.cycle);
         }
@@ -971,7 +971,7 @@ impl Regs {
         let Some(beats) = self.wants(port, x, side, cx) else { return };
         let channel = &mut self.channels[x];
         if side == Side::Destination {
-            channel.grant_write(beats);
+            channel.write_grant(beats);
         }
         if channel.is_requested(side) {
             channel.request_from = cx.cycle + BETWEEN_REQUESTS;
@@ -1027,7 +1027,7 @@ impl Regs {
         }
         let working = self.channels.iter().any(|channel| channel.enabled() && !channel.suspended);
         let hold = if working { Hold::Working("a DMA") } else { Hold::Idle };
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
     }
 
     // ---- registers ----
@@ -1059,7 +1059,7 @@ impl Regs {
         *field = if register == Linked::Llr { value & !0b11 } else { value };
         channel.stale &= !register.bit();
         if register == Linked::Br1 {
-            channel.restore_counts();
+            channel.counts_restore();
         }
         Ok(())
     }
@@ -1111,7 +1111,7 @@ impl Regs {
         }
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -1134,11 +1134,11 @@ impl Regs {
                 if value & !FLAGS != 0 {
                     return Err(refused("a reserved bit of a DMA channel's register"));
                 }
-                channel.clear_flags(value);
+                channel.flags_clear(value);
                 return Ok(());
             }
             reg::SR => return Ok(()),
-            reg::CR => return self.write_cr(x, value, cx).map_err(refused),
+            reg::CR => return self.cr_write(x, value, cx).map_err(refused),
             // The others are "read-only when GPDMA_CxCR.EN = 1".
             _ if channel.enabled() => return Ok(()),
             reg::LBAR => {
@@ -1160,7 +1160,7 @@ impl Regs {
         self.set(x, linked, value).map_err(refused)
     }
 
-    fn write_cr(&mut self, x: usize, value: u32, cx: &mut BusCx) -> Result<(), &'static str> {
+    fn cr_write(&mut self, x: usize, value: u32, cx: &mut BusCx) -> Result<(), &'static str> {
         let port = if self.lpdma { 0 } else { LAP };
         if value & !(PRIO | port | LSM | ENABLES | SUSP | RESET | EN) != 0 {
             return Err("a reserved bit of a DMA channel's register");
@@ -1210,10 +1210,10 @@ impl Regs {
         channel.stale = 0;
         channel.cr |= EN;
         channel.trigger = None;
-        self.start_item(x, cx)
+        self.item_start(x, cx)
     }
 
-    fn check_access(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn access_check(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a DMA with its clock disabled in RCC",
@@ -1232,7 +1232,7 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.check_access(size, cx).and_then(|()| self.register(addr - self.base))
+        self.access_check(size, cx).and_then(|()| self.register(addr - self.base))
     }
 
     fn write(
@@ -1242,8 +1242,8 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.check_access(size, cx)?;
-        self.write_register(addr - self.base, value, cx)?;
+        self.access_check(size, cx)?;
+        self.register_write(addr - self.base, value, cx)?;
         self.publish(cx);
         Ok(())
     }

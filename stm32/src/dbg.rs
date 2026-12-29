@@ -193,7 +193,7 @@ impl Dbg {
         Ok(())
     }
 
-    fn read_register(
+    fn register_read(
         &mut self,
         addr: u32,
         size: Size,
@@ -211,7 +211,7 @@ impl Dbg {
         })
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         addr: u32,
         size: Size,
@@ -247,7 +247,7 @@ impl Dbg {
 
 impl MemoryMapped for Dbg {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.read_register(addr, size, cx)
+        self.register_read(addr, size, cx)
     }
 
     fn write(
@@ -257,12 +257,12 @@ impl MemoryMapped for Dbg {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.write_register(addr, size, value, cx)
+        self.register_write(addr, size, value, cx)
     }
 }
 
 /// Refuse to enter a mode whose clocks DBG_CR, `cr`, keeps running.
-fn refuse_deep_sleep(cr: u32, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+fn deep_sleep_refuse(cr: u32, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
     if mode.is_some() && cx.shared::<Shared>().standby.is_some() {
         if cr & DBG_STANDBY != 0 {
             return Err(PeripheralFault::Unmodelled {
@@ -287,7 +287,7 @@ impl Peripheral for Dbg {
     /// Section 30.10.2: with DBG_STOP, "FCLK and HCLK running" in Stop mode,
     /// and DBG_STANDBY keeps the supply on in Standby and Shutdown.
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        refuse_deep_sleep(self.cr, mode, cx)
+        deep_sleep_refuse(self.cr, mode, cx)
     }
 
     /// Of the resets, only a power-on reset clears the registers: sections

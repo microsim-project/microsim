@@ -9,7 +9,7 @@ use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::FindingKind;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::{Config, stm32c031, stm32g071};
@@ -44,7 +44,7 @@ fn bench(part: &'static Description) -> Bench {
     "
     );
     let mut mcu = Standalone::new(Config::new(part).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let mut b = Bench { mcu };
     b.clock();
     b
@@ -77,10 +77,10 @@ impl Bench {
     }
 
     fn drive(&mut self, pin: &str, level: Drive) -> DriverId {
-        let part = self.mcu.sim.add_component("bench", None);
-        self.mcu.sim.set_rails(part, self.mcu.rails);
+        let part = self.mcu.sim.component_add("bench", None);
+        self.mcu.sim.rails_set(part, self.mcu.rails);
         let net = self.mcu.pad(pin).unwrap();
-        let driver = self.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
+        let driver = self.mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
         self.set(driver, level);
         driver
     }

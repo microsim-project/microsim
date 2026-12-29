@@ -4,7 +4,7 @@
 use microsim_core::param::Param;
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 use microsim_stm8::chip::Config;
 use microsim_stm8::stm8s103::{Standalone, device};
 
@@ -17,13 +17,13 @@ const MAXIMUM: Time = Time::from_us(1700);
 fn blink(name: &str, run: Time) -> Vec<(Time, Level)> {
     let path = format!("{}/tests/firmware/{name}", env!("CARGO_MANIFEST_DIR"));
     let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
-    mcu.load(&parse_ihex(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap();
+    mcu.load(&ihex_parse(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap();
     let pb5 = mcu.pad("PB5").unwrap();
     let led = mcu
         .sim
-        .build_component("bench", None)
+        .component_build("bench", None)
         .on(mcu.rails)
-        .add_driver(pb5, Electrical::PLACEHOLDER);
+        .driver_add(pb5, Electrical::PLACEHOLDER);
     mcu.drive(led, Drive::PullUp);
     assert_eq!(mcu.run_until(run).unwrap(), Stop::Deadline);
     let history = mcu.nets().history(pb5).iter();

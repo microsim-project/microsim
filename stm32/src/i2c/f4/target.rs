@@ -96,7 +96,7 @@ impl<'a, 'b> Target<'a, 'b> {
                     self.bus.drive(self.bus.sda, true);
                     self.bus.drive(self.bus.scl, true);
                     self.bus.time_out();
-                    self.bus.change(State::end_transfer);
+                    self.bus.change(State::transfer_end);
                     return Ok(());
                 }
                 Err(End::Stopped(stopped)) => return Err(stopped),
@@ -112,7 +112,7 @@ impl<'a, 'b> Target<'a, 'b> {
                 if stop && state.addressed {
                     state.sr1 |= STOPF;
                 }
-                state.end_transfer();
+                state.transfer_end();
             });
             if stop {
                 return Ok(());
@@ -135,7 +135,7 @@ impl<'a, 'b> Target<'a, 'b> {
         }
         if !read {
             self.acknowledge().await?;
-            self.set_sda(true).await?;
+            self.sda_set(true).await?;
             let low = self.receive().await?;
             self.bus.cx.regs(|regs| regs.state.count(low));
             self.selected = self
@@ -153,7 +153,7 @@ impl<'a, 'b> Target<'a, 'b> {
         if let Some(what) = self.bus.cx.access(|regs, bus| regs.wrong_frequency(bus)) {
             return Err(self.bus.fault(what).into());
         }
-        self.set_sda(false).await?;
+        self.sda_set(false).await?;
         self.rise().await?;
         self.fall().await
     }
@@ -175,15 +175,15 @@ impl<'a, 'b> Target<'a, 'b> {
             state.sr1 |= ADDR | alert;
             state.sr2 |= if read { TRA } else { 0 } | matched & !alert;
         });
-        self.set_sda(true).await?;
+        self.sda_set(true).await?;
         if held {
             self.bus.stretch(|state| state.sr1 & ADDR == 0).await?;
         }
         if read {
-            self.send_bytes(held).await
+            self.bytes_send(held).await
         } else {
             self.bus.drive(self.bus.scl, true);
-            self.receive_bytes().await
+            self.bytes_receive().await
         }
     }
 
@@ -227,7 +227,7 @@ impl<'a, 'b> Target<'a, 'b> {
     }
 
     /// Change SDA in the low period.
-    async fn set_sda(&mut self, high: bool) -> Result<(), End> {
+    async fn sda_set(&mut self, high: bool) -> Result<(), End> {
         self.bus.until(self.low_at + self.hold).await?;
         self.bus.drive(self.bus.sda, high);
         Ok(())
@@ -251,7 +251,7 @@ impl<'a, 'b> Target<'a, 'b> {
         }
     }
 
-    async fn receive_bytes(&mut self) -> Result<(), End> {
+    async fn bytes_receive(&mut self) -> Result<(), End> {
         // What ACK said when the byte before was answered, for POS.
         let mut before = self.bus.cx.regs(|regs| regs.state.cr1 & ACK != 0);
         let mut code_next = false;
@@ -261,7 +261,7 @@ impl<'a, 'b> Target<'a, 'b> {
             let acknowledge =
                 self.bus.cx.regs(|regs| regs.state.acknowledges(&mut before)) && right;
             if acknowledge {
-                self.set_sda(false).await?;
+                self.sda_set(false).await?;
             }
             self.rise().await?;
             self.fall().await?;
@@ -277,7 +277,7 @@ impl<'a, 'b> Target<'a, 'b> {
             if full {
                 self.bus.drive(self.bus.scl, false);
             }
-            self.set_sda(true).await?;
+            self.sda_set(true).await?;
             if full {
                 self.bus.stretch(|state| state.shift.is_none()).await?;
                 self.bus.drive(self.bus.scl, true);
@@ -289,16 +289,16 @@ impl<'a, 'b> Target<'a, 'b> {
     }
 
     /// Send bytes until a NACK. `held` says that the target holds SCL low.
-    async fn send_bytes(&mut self, mut held: bool) -> Result<(), End> {
+    async fn bytes_send(&mut self, mut held: bool) -> Result<(), End> {
         loop {
             let byte = self.first_bit(held).await?;
             self.fall().await?;
             for index in (0..7).rev() {
-                self.set_sda(byte >> index & 1 != 0).await?;
+                self.sda_set(byte >> index & 1 != 0).await?;
                 self.rise().await?;
                 self.fall().await?;
             }
-            self.set_sda(true).await?;
+            self.sda_set(true).await?;
             let nack = self.rise().await?;
             self.fall().await?;
             self.clocks = 0;
@@ -328,7 +328,7 @@ impl<'a, 'b> Target<'a, 'b> {
         // Without a byte SDA already has the bit that goes out if none comes.
         let before = self.bus.cx.regs(|regs| regs.state.sent);
         let mut byte = self.take();
-        self.set_sda(first(byte.unwrap_or(before))).await?;
+        self.sda_set(first(byte.unwrap_or(before))).await?;
         if held {
             self.bus.until(self.bus.cx.now() + self.hold).await?;
             self.bus.drive(self.bus.scl, true);

@@ -71,9 +71,9 @@ fn fp_context_machine() -> M33 {
         "
     );
     let mut m = Machine::with_v8m_config(Config::cortex_m33());
-    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     m.reset().unwrap();
-    permit_fpu(&mut m);
+    fpu_permit(&mut m);
     m.cpu.s[..16].copy_from_slice(&STATE[..16]);
     m.cpu.fpscr = 0x9F;
     m.cpu.r[..4].copy_from_slice(&[0x1111, 0x2222, 1, 0]);
@@ -201,7 +201,7 @@ fn a_lazy_save_below_the_stack_limit_stores_nothing() {
     poke(&mut m, SHCSR, 1 << 18);
     // The limit is above the room for S0, which is at FP_FRAME + 0x20.
     let limit = FP_FRAME + 0x40;
-    m.cpu.write_special_register(MSPLIM.into(), limit);
+    m.cpu.special_register_write(MSPLIM.into(), limit);
     enter_svc(&mut m);
     assert_eq!((m.cpu.ipsr, m.cpu.sp()), (USAGE_FAULT, limit));
     assert_eq!((peek(&mut m, CFSR), m.cpu.lr), (STKOF, TO_THREAD_WITH_FP));
@@ -242,7 +242,7 @@ fn a_new_fp_context_takes_fpdscr_only_with_aspen() {
     let vmov = code(thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vmov s0, r0"));
     for (fpccr, fpscr, control) in [(ASPEN, 0x07C0_0000, 4), (0, 0x9F, 0)] {
         let m = run(&vmov, |m| {
-            permit_fpu(m);
+            fpu_permit(m);
             poke(m, FPCCR, fpccr);
             poke(m, FPDSCR, 0x07C0_0000);
             m.cpu.fpscr = 0x9F;
@@ -264,19 +264,19 @@ fn moving_the_fp_state_without_access_faults_by_name() {
     poke(&mut entry, FPCCR, ASPEN);
     entry.cpu.r[3] = 4;
     steps(&mut entry, 3);
-    set_cpacr(&mut entry, 0);
+    cpacr_set(&mut entry, 0);
     denied(entry.step().unwrap_err());
     // The code that was running was unprivileged, and the handler is not.
     let mut save = fp_context_machine();
     save.cpu.r[3] = 1;
     enter_svc(&mut save);
-    set_cpacr(&mut save, 0x0050_0000);
+    cpacr_set(&mut save, 0x0050_0000);
     save.step().unwrap();
     denied(save.step().unwrap_err());
     let mut restore = fp_context_machine();
     enter_svc(&mut restore);
     steps(&mut restore, 3);
-    set_cpacr(&mut restore, 0);
+    cpacr_set(&mut restore, 0);
     denied(restore.step().unwrap_err());
 }
 

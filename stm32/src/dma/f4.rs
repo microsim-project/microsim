@@ -628,7 +628,7 @@ impl Stream {
     }
 
     /// Start a block, from the addresses in the registers.
-    fn start_block(&mut self) {
+    fn block_start(&mut self) {
         self.left = self.programmed;
         self.memory_left = self.block();
         self.pa = self.par;
@@ -684,7 +684,7 @@ impl Stream {
     /// FIFO is reached, the contents of the FIFO are drained", and towards a
     /// peripheral, "When the level of the FIFO is lower than or equal to the
     /// predefined threshold level, the FIFO is fully reloaded".
-    fn follow_threshold(&mut self) {
+    fn threshold_follow(&mut self) {
         let burst = self.mburst() * self.msize().bytes();
         if self.to_peripheral() {
             if FIFO - self.room() <= self.threshold() {
@@ -872,7 +872,7 @@ impl Regs {
                     if stream.cr & DBM != 0 {
                         stream.cr ^= CT;
                     }
-                    stream.start_block();
+                    stream.block_start();
                 } else {
                     stream.cr &= !EN;
                     stream.stopping = false;
@@ -932,18 +932,18 @@ impl Regs {
         self.settle(cycle)?;
         for x in 0..STREAMS {
             let requested = self.requested(x, cx);
-            self.check_request(x, requested, cycle);
-            self.streams[x].follow_threshold();
+            self.request_check(x, requested, cycle);
+            self.streams[x].threshold_follow();
         }
         for port in [PERIPHERAL, MEMORY] {
             if !self.ports[port].is_free(cycle) {
                 continue;
             }
             let Some((x, beats)) = self.pick(port, cx) else { continue };
-            self.check_burst(port, x, beats)?;
+            self.burst_check(port, x, beats)?;
             if port == PERIPHERAL {
                 self.acknowledge(x, cx)?;
-                self.check_erratum(x, cx);
+                self.erratum_check(x, cx);
                 let stream = &self.streams[x];
                 let last = stream.left == beats;
                 let left =
@@ -957,7 +957,7 @@ impl Regs {
     }
 
     /// Raise FEIF or DMEIF for a request to stream `x` that comes too soon.
-    fn check_request(&mut self, x: usize, requested: bool, cycle: u64) {
+    fn request_check(&mut self, x: usize, requested: bool, cycle: u64) {
         let [peripheral, memory] = [PERIPHERAL, MEMORY].map(|y| self.ports[y].serves(x, cycle));
         let stream = &mut self.streams[x];
         let waits = requested
@@ -991,7 +991,7 @@ impl Regs {
     /// Refuse a burst that crosses a 1 KB boundary. Section 9.3.11:
     /// "otherwise an AHB error would be generated, that is not reported by the
     /// DMA registers".
-    fn check_burst(&self, port: usize, x: usize, beats: u32) -> Result<(), &'static str> {
+    fn burst_check(&self, port: usize, x: usize, beats: u32) -> Result<(), &'static str> {
         let stream = &self.streams[x];
         let (addr, size, moves) = match port {
             PERIPHERAL => (stream.pa, stream.psize(), PINC),
@@ -1023,7 +1023,7 @@ impl Regs {
     /// granted: "When the DMA2 is managing concurrent requests of AHB and APB2
     /// peripherals, the transfer on the AHB can be performed several times",
     /// which affects "DMA2 transfers to GPIO registers".
-    fn check_erratum(&self, x: usize, cx: &mut BusCx) {
+    fn erratum_check(&self, x: usize, cx: &mut BusCx) {
         let concurrent = (0..STREAMS).filter(|&y| y == x || self.requested(y, cx));
         let concurrent = concurrent.map(|y| &self.streams[y]).filter(|stream| stream.enabled());
         let (mut to_gpio, mut on_apb2) = (false, false);
@@ -1084,7 +1084,7 @@ impl Regs {
             working |= stream.enabled() && stream.programmed != 0;
         }
         let hold = if working { Hold::Working("a DMA") } else { Hold::Idle };
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
     }
 
     // ---- registers ----
@@ -1096,7 +1096,7 @@ impl Regs {
     }
 
     /// Clear flags of the four streams from `from`.
-    fn clear_flags(&mut self, from: usize, value: u32) -> Result<(), &'static str> {
+    fn flags_clear(&mut self, from: usize, value: u32) -> Result<(), &'static str> {
         // Section 9.5.3: bits 31 to 28 and 15 to 12 are reserved. So is a bit
         // between those of each stream, which ST's drivers write with them all
         // the same.
@@ -1138,7 +1138,7 @@ impl Regs {
         })
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -1149,15 +1149,15 @@ impl Regs {
             return match offset {
                 // Read-only.
                 reg::LISR | reg::HISR => Ok(()),
-                reg::LIFCR => self.clear_flags(0, value).map_err(refused),
-                reg::HIFCR => self.clear_flags(4, value).map_err(refused),
+                reg::LIFCR => self.flags_clear(0, value).map_err(refused),
+                reg::HIFCR => self.flags_clear(4, value).map_err(refused),
                 offset => Err(self.names.no_model(offset)),
             };
         };
         let stream = &mut self.streams[x];
         let enabled = stream.enabled();
         match register {
-            reg::CR => self.write_cr(x, value, cx).map_err(refused)?,
+            reg::CR => self.cr_write(x, value, cx).map_err(refused)?,
             reg::FCR => {
                 if value & !(FEIE | FS | DMDIS | FTH) != 0 {
                     return Err(refused("a reserved bit of DMA_SxFCR"));
@@ -1195,7 +1195,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr(&mut self, x: usize, value: u32, cx: &mut BusCx) -> Result<(), &'static str> {
+    fn cr_write(&mut self, x: usize, value: u32, cx: &mut BusCx) -> Result<(), &'static str> {
         if value & CR_RESERVED != 0 {
             return Err("a reserved bit of DMA_SxCR");
         }
@@ -1267,7 +1267,7 @@ impl Regs {
                 return Ok(());
             }
         }
-        stream.check_block()?;
+        stream.block_check()?;
         if stream.pburst() > 1 && self.dmar.contains(&stream.par) {
             // Sections 12.4.20 and 13.4.18 have the DMA write TIMx_DMAR once
             // for each register of the timer's burst, and do not say what
@@ -1302,11 +1302,11 @@ impl Regs {
         stream.moving = false;
         stream.starved = false;
         stream.clashed = false;
-        stream.start_block();
+        stream.block_start();
         Ok(())
     }
 
-    fn check_access(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn access_check(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a DMA with its clock disabled in RCC",
@@ -1325,7 +1325,7 @@ impl Regs {
 
 impl Stream {
     /// Refuse a block that the manual rules out.
-    fn check_block(&self) -> Result<(), &'static str> {
+    fn block_check(&self) -> Result<(), &'static str> {
         let (psize, msize) = (self.psize().bytes(), self.msize().bytes());
         // Section 9.3.6 has the addresses aligned to the data width.
         let targets = if self.cr & DBM != 0 { &self.mar[..] } else { &self.mar[..1] };
@@ -1362,7 +1362,7 @@ impl Stream {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.check_access(size, cx).and_then(|()| self.register(addr - self.base))
+        self.access_check(size, cx).and_then(|()| self.register(addr - self.base))
     }
 
     fn write(
@@ -1372,8 +1372,8 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.check_access(size, cx)?;
-        self.write_register(addr - self.base, value, cx)?;
+        self.access_check(size, cx)?;
+        self.register_write(addr - self.base, value, cx)?;
         self.publish(cx);
         Ok(())
     }

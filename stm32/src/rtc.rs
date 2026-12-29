@@ -896,7 +896,7 @@ pub fn add(
     let reset = cx.signal(RTC_DOMAIN_RESET);
     let mut signal = |name| {
         let net = cx.signal(name);
-        let driver = cx.sim.add_driver(net, Electrical::PLACEHOLDER);
+        let driver = cx.sim.driver_add(net, Electrical::PLACEHOLDER);
         let now = cx.sim.now();
         cx.sim.nets_mut().drive(driver, Drive::Low, now);
         Signal { driver, high: false }
@@ -944,7 +944,7 @@ pub(crate) fn pad_pin(pad: &str, cx: &Context) -> (Pin, (char, usize)) {
 fn timestamp_input(pad: &str, chip: &Description, cx: &mut Context) -> TimestampInput {
     let (pin, gpio) = pad_pin(pad, cx);
     let net = cx.signal(TS_TAKEN);
-    let taken = cx.sim.add_driver(net, Electrical::PLACEHOLDER);
+    let taken = cx.sim.driver_add(net, Electrical::PLACEHOLDER);
     let now = cx.sim.now();
     cx.sim.nets_mut().drive(taken, Drive::Low, now);
     let rtc_domain = chip.in_rtc_domain(pad);
@@ -962,7 +962,7 @@ async fn behaviour(cx: Cx<Regs>) {
         cx.regs(|regs| (regs.domain_reset, regs.tamper_event, regs.tamper_flags));
     loop {
         let (wake, pins) = cx.access(|regs, bus| {
-            let synced = regs.sync(bus).and_then(|()| regs.follow_pins(bus));
+            let synced = regs.sync(bus).and_then(|()| regs.pins_follow(bus));
             regs.publish(bus);
             if let Err(fault) = synced {
                 bus.fault(fault);
@@ -1714,7 +1714,7 @@ impl Regs {
     }
 
     /// Schedule alarm `i` from after edge `after`.
-    fn schedule_alarm(&mut self, i: usize, after: Option<u64>) {
+    fn alarm_schedule(&mut self, i: usize, after: Option<u64>) {
         self.events[i].next = None;
         if self.cr & ALRAE << i == 0 || self.init.is_some() {
             return;
@@ -1762,7 +1762,7 @@ impl Regs {
     /// (WUT + 1) ck_wut cycles after WUTE is set" (RM0444 rev 6 section
     /// 30.6.6). Counting ck_spre, it counts the seconds that roll over from
     /// s + 1.5 on, and WUTF rises at the rising edge after the (WUT + 1)th.
-    fn start_wakeup(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn wakeup_start(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         if Regs::rtcclk(cx).is_none() {
             return refuse("the RTC's wakeup timer without RTCCLK");
@@ -1817,7 +1817,7 @@ impl Regs {
     ///
     /// RM0444 rev 6 section 30.6.18: "This flag must be cleared by software at
     /// least 1.5 RTCCLK periods before WUTF is set to 1 again."
-    fn check_wutf_clear(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn wutf_clear_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
         let Event { flag: Some(_), next: Some(next), .. } = self.events[WAKEUP] else {
             return Ok(());
         };
@@ -1844,7 +1844,7 @@ impl Regs {
     /// at the second tick of ck_apre after it, and sets TSF or TSOVF at the
     /// third, with the tamper's flag. Those from before an RTC domain reset,
     /// after which the calendar does not count, are lost.
-    fn take_tamper_events(&mut self, cx: &mut BusCx) {
+    fn tamper_events_take(&mut self, cx: &mut BusCx) {
         let events = std::mem::take(&mut cx.shared_mut::<Shared>().tamper_events);
         self.stamp_tampers(events);
     }
@@ -1862,7 +1862,7 @@ impl Regs {
 
     /// Raise the flags of the timestamps due by the cycle being processed:
     /// TSF with the stamp, or TSOVF while TSF is set.
-    fn take_stamps(&mut self, cx: &BusCx) {
+    fn stamps_take(&mut self, cx: &BusCx) {
         let Some(clock) = Regs::rtcclk(cx) else { return };
         while let Some(&Due { stamp_at, flags_at }) = self.due.first() {
             let Some(time) = clock.edge(flags_at).filter(|&time| time <= Regs::now(cx)) else {
@@ -1897,7 +1897,7 @@ impl Regs {
 
     /// Give and take RTC_TS's pin, and take an event where its seen level
     /// rises while TSE is set.
-    fn follow_input(&mut self, cx: &mut BusCx) {
+    fn input_follow(&mut self, cx: &mut BusCx) {
         let on = self.cr & TSE != 0;
         let falling = self.cr & TSEDGE != 0;
         let Some(input) = &mut self.timestamp_input else { return };
@@ -1941,10 +1941,10 @@ impl Regs {
     }
 
     /// Follow RTC_TS, the tamper inputs and the outputs.
-    fn follow_pins(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.follow_input(cx);
-        self.follow_tampers(cx)?;
-        self.follow_outputs(cx);
+    fn pins_follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.input_follow(cx);
+        self.tampers_follow(cx)?;
+        self.outputs_follow(cx);
         Ok(())
     }
 
@@ -1967,22 +1967,22 @@ impl Regs {
     }
 
     /// Take the events, samples and flags of the RTC's own tamper inputs.
-    fn follow_tampers(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn tampers_follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.layout.tafcr.is_none() {
             return Ok(());
         }
         let setup = self.tamper_setup();
         let found = self.tampers.detect(&setup, self.tamped, cx)?;
-        self.take_tampers(found);
+        self.tampers_take(found);
         let found = self.tampers.follow(&setup, self.tamped, cx)?;
-        self.take_tampers(found);
-        self.take_stamps(cx);
+        self.tampers_take(found);
+        self.stamps_take(cx);
         Ok(())
     }
 
     /// Raise the flags found, which clear the backup registers, and have the
     /// tamper events take their timestamps.
-    fn take_tampers(&mut self, found: Found) {
+    fn tampers_take(&mut self, found: Found) {
         self.tamped |= found.flags;
         if found.flags != 0 {
             self.backup.fill(0);
@@ -1991,13 +1991,13 @@ impl Regs {
     }
 
     /// Write RTC_TAFCR.
-    fn write_tafcr(
+    fn tafcr_write(
         &mut self,
         layout: &Tafcr,
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.check_tafcr(layout, value, cx)?;
+        self.tafcr_check(layout, value, cx)?;
         let before = self.tamper_setup();
         let disabled = before.enabled & !tamper_bits(value, TAMP1E);
         if let Some(by) = layout.disable_erratum
@@ -2008,7 +2008,7 @@ impl Regs {
                 cx.report(Finding::erratum(cx.time(), by));
                 let mut found = Found::default();
                 self.tampers.edge_events(events, &before, self.tamped, &mut found, cx)?;
-                self.take_tampers(found);
+                self.tampers_take(found);
             }
         }
         self.tafcr = value;
@@ -2016,7 +2016,7 @@ impl Regs {
     }
 
     /// Refuse a value of RTC_TAFCR that the model does not have.
-    fn check_tafcr(&self, layout: &Tafcr, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn tafcr_check(&self, layout: &Tafcr, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         if value & !layout.bits != 0 {
             return refuse("a reserved bit of RTC_TAFCR");
@@ -2048,9 +2048,9 @@ impl Regs {
             return refuse("level detection with filtering of the tamper inputs without RTCCLK");
         }
         if value & !self.tafcr & TAFCR_TAMPTS != 0 {
-            self.check_counts(cx)?;
+            self.counts_check(cx)?;
         }
-        self.check_open_drain(self.cr, value, cx)?;
+        self.open_drain_check(self.cr, value, cx)?;
         self.check_shared_pin(self.cr, value)?;
         let driven = output::driven_nets(cx.shared::<Shared>());
         if self.tampers.nets(on).any(|net| driven.contains(&net)) {
@@ -2128,12 +2128,12 @@ impl Regs {
                     let period = self.wakeup_count() * self.wakeup_divider();
                     self.events[i].next = Some(edge + period);
                 } else {
-                    self.schedule_alarm(i, Some(edge));
+                    self.alarm_schedule(i, Some(edge));
                 }
             }
         }
-        self.take_tamper_events(cx);
-        self.take_stamps(cx);
+        self.tamper_events_take(cx);
+        self.stamps_take(cx);
         Ok(())
     }
 
@@ -2406,7 +2406,7 @@ impl Regs {
     }
 
     /// Read RTC_TR, RTC_DR or RTC_SSR.
-    fn read_calendar(
+    fn calendar_read(
         &mut self,
         register: Register,
         cx: &mut BusCx,
@@ -2459,7 +2459,7 @@ impl Regs {
             | flag(self.alarm_writable(0, cx), ALRAWF)
     }
 
-    fn read_register(
+    fn register_read(
         &mut self,
         addr: u32,
         size: Size,
@@ -2467,12 +2467,12 @@ impl Regs {
     ) -> Result<u32, PeripheralFault> {
         self.check(size, cx)?;
         self.sync(cx)?;
-        self.follow_pins(cx)?;
+        self.pins_follow(cx)?;
         let offset = addr - self.base;
         let both = self.layout.events == 3;
         use Register::*;
         Ok(match self.register(offset) {
-            Some(register @ (Tr | Dr | Ssr)) => self.read_calendar(register, cx)?,
+            Some(register @ (Tr | Dr | Ssr)) => self.calendar_read(register, cx)?,
             Some(Icsr) => self.icsr(cx),
             Some(Isr) => self.icsr(cx) | self.sr() << ISR_FLAGS,
             Some(Prer) => self.prer,
@@ -2501,7 +2501,7 @@ impl Regs {
         self.registers.iter().find(|&&(at, _)| at == offset).map(|&(_, register)| register)
     }
 
-    fn write_wpr(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn wpr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & !0xFF != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of RTC_WPR" });
         }
@@ -2521,15 +2521,15 @@ impl Regs {
     /// them "kept at reset value", which is 0, while LL_RTC_EnableInitMode and
     /// LL_RTC_DisableInitMode of ST's STM32CubeC0 1.4 write 1 to all of them.
     /// The model ignores what is written there.
-    fn write_icsr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn icsr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         // RSF is rc_w0: writing 0 clears it until the next copy.
         if value & RSF == 0 {
             self.rsf_kept = false;
             self.rsf_from = Regs::next_edge(cx);
         }
         match (self.init.is_some(), value & INIT != 0) {
-            (false, true) => self.enter_init(cx)?,
-            (true, false) => self.leave_init(cx)?,
+            (false, true) => self.init_enter(cx)?,
+            (true, false) => self.init_leave(cx)?,
             _ => {}
         }
         Ok(())
@@ -2545,11 +2545,11 @@ impl Regs {
     // TODO: measure on hardware: what writing 1 to a reserved bit of RTC_ISR
     // does, and how long a flag takes to clear: "cleared 2 APB clock cycles
     // after programming them to 0" (the model: at once).
-    fn write_isr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn isr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let flags = ALRAF | ALRBF | WUTF | TSF | TSOVF | TAMPERS;
-        self.clear_flags(!value >> ISR_FLAGS & flags, cx)?;
+        self.flags_clear(!value >> ISR_FLAGS & flags, cx)?;
         if self.protection == Protection::Unlocked {
-            self.write_icsr(value & 0xFF, cx)?;
+            self.icsr_write(value & 0xFF, cx)?;
         }
         Ok(())
     }
@@ -2564,7 +2564,7 @@ impl Regs {
         (cycle..=2 * cycle).contains(&cycles)
     }
 
-    fn enter_init(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn init_enter(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let Some(clock) = Regs::rtcclk(cx) else {
             return Err(PeripheralFault::Unmodelled {
                 what: "the RTC's initialisation mode without RTCCLK",
@@ -2611,7 +2611,7 @@ impl Regs {
         Ok(())
     }
 
-    fn leave_init(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn init_leave(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
         if !self.initf(cx) {
             return Err(PeripheralFault::Unmodelled {
                 what: "clearing RTC_ICSR's INIT before INITF is set",
@@ -2642,14 +2642,14 @@ impl Regs {
         self.shadow = (tr, dr, self.prediv_s());
         self.rsf_from = from;
         for i in 0..WAKEUP {
-            self.check_alarm(i)?;
-            self.schedule_alarm(i, Some(from));
+            self.alarm_check(i)?;
+            self.alarm_schedule(i, Some(from));
         }
         Ok(())
     }
 
     /// Refuse an alarm the model would get wrong.
-    fn check_alarm(&self, i: usize) -> Result<(), PeripheralFault> {
+    fn alarm_check(&self, i: usize) -> Result<(), PeripheralFault> {
         if self.cr & ALRAE << i == 0 {
             return Ok(());
         }
@@ -2666,19 +2666,19 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn cr_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         if value & !self.layout.cr_bits != 0 {
             return refuse("a reserved bit of RTC_CR");
         }
-        self.check_outputs(value, cx)?;
+        self.outputs_check(value, cx)?;
         if !self.layout.timestamp && value & (TSE | ITSE | TAMPTS) != 0 {
             return refuse("the RTC's timestamp (RTC_CR TSE, ITSE, TAMPTS)");
         }
         if value & ITSE != 0 {
             return refuse("the RTC's timestamp of the switch to VBAT (RTC_CR ITSE)");
         }
-        self.check_timestamp(value, cx)?;
+        self.timestamp_check(value, cx)?;
         self.check_shared_pin(value, self.tafcr)?;
         if value & DCE != 0 {
             return refuse("coarse calibration (RTC_CR DCE)");
@@ -2737,7 +2737,7 @@ impl Regs {
 
     /// Refuse a setup of the timestamp, TSE, TSEDGE and TAMPTS in RTC_CR
     /// `value`, that the model does not have.
-    fn check_timestamp(&self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn timestamp_check(&self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         // Section 30.6.7: "TSE must be reset when TSEDGE is changed to avoid
         // unwanted TSF setting."
@@ -2750,11 +2750,11 @@ impl Regs {
         if value & !self.cr & TSE != 0 && self.timestamp_input.is_none() {
             return refuse("the RTC's timestamp input RTC_TS without a pin on the part's package");
         }
-        self.check_counts(cx)
+        self.counts_check(cx)
     }
 
     /// Refuse the timestamp while the calendar does not count.
-    fn check_counts(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn counts_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         let counts = self.counter.is_some_and(|counter| counter.from.is_some());
         if !counts || self.init.is_some() || Regs::rtcclk(cx).is_none() {
@@ -2766,25 +2766,25 @@ impl Regs {
     /// Enable alarm `i`, or the wakeup timer.
     fn enable(&mut self, i: usize, cx: &BusCx) -> Result<(), PeripheralFault> {
         if i == WAKEUP {
-            return self.start_wakeup(cx);
+            return self.wakeup_start(cx);
         }
         if self.counter.is_none() && Regs::rtcclk(cx).is_some() {
             return Err(PeripheralFault::Unmodelled {
                 what: "the alarm of an RTC not initialised since its reset, while RTCCLK runs",
             });
         }
-        self.check_alarm(i)?;
+        self.alarm_check(i)?;
         let after = match self.layout.write_cutoff {
             Some(_) => Some(self.taking_edge(cx)),
             None => Regs::edge(cx),
         };
-        self.schedule_alarm(i, after);
+        self.alarm_schedule(i, after);
         Ok(())
     }
 
     /// Write RTC_TR, RTC_DR or RTC_PRER, which take writes in initialisation
     /// mode only.
-    fn write_initialisation(
+    fn initialisation_write(
         &mut self,
         register: Register,
         value: u32,
@@ -2828,7 +2828,7 @@ impl Regs {
     /// reads 1, they take writes while the alarm is disabled or in
     /// initialisation mode, and RTC_ALRMxR ignores them otherwise, as on a
     /// revision B STM32G071.
-    fn write_alarm(
+    fn alarm_write(
         &mut self,
         i: usize,
         sub_second: bool,
@@ -2869,7 +2869,7 @@ impl Regs {
     ///
     /// It ignores a write while WUTE is set and WUTWF clear, as on a revision B
     /// STM32G071.
-    fn write_wutr(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn wutr_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         if value & !0xFFFF != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of RTC_WUTR" });
         }
@@ -2891,17 +2891,17 @@ impl Regs {
     }
 
     /// Write RTC_SCR, which clears the flags of its set bits.
-    fn write_scr(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn scr_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         if value & !self.layout.scr_bits != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of RTC_SCR" });
         }
-        self.clear_flags(value, cx)
+        self.flags_clear(value, cx)
     }
 
     /// Clear the flags `flags`, as RTC_SR has them.
-    fn clear_flags(&mut self, flags: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn flags_clear(&mut self, flags: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         if flags & WUTF != 0 {
-            self.check_wutf_clear(cx)?;
+            self.wutf_clear_check(cx)?;
         }
         for (i, event) in self.events.iter_mut().enumerate() {
             if flags & ALRAF << i != 0 {
@@ -2918,7 +2918,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         addr: u32,
         size: Size,
@@ -2927,7 +2927,7 @@ impl Regs {
     ) -> Result<(), PeripheralFault> {
         self.check(size, cx)?;
         self.sync(cx)?;
-        self.follow_pins(cx)?;
+        self.pins_follow(cx)?;
         let offset = addr - self.base;
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         if let Some(what) = self.layout.dbp
@@ -2960,26 +2960,26 @@ impl Regs {
         }
         let both = self.layout.events == 3;
         match register {
-            Some(register @ (Tr | Dr | Prer)) => self.write_initialisation(register, value, cx)?,
-            Some(Icsr) => self.write_icsr(value, cx)?,
-            Some(Isr) => self.write_isr(value, cx)?,
-            Some(Cr) => self.write_cr(value, cx)?,
-            Some(Wpr) => self.write_wpr(value)?,
+            Some(register @ (Tr | Dr | Prer)) => self.initialisation_write(register, value, cx)?,
+            Some(Icsr) => self.icsr_write(value, cx)?,
+            Some(Isr) => self.isr_write(value, cx)?,
+            Some(Cr) => self.cr_write(value, cx)?,
+            Some(Wpr) => self.wpr_write(value)?,
             Some(Calr) if value != 0 => return refuse("smooth calibration (RTC_CALR)"),
             Some(Calibr) if value != 0 => return refuse("coarse calibration (RTC_CALIBR)"),
             Some(Shiftr) => return refuse("a shift of the RTC's calendar (RTC_SHIFTR)"),
-            Some(Alrmar) => self.write_alarm(0, false, value, cx)?,
-            Some(Alrmassr) => self.write_alarm(0, true, value, cx)?,
-            Some(Alrmbr) if both => self.write_alarm(1, false, value, cx)?,
-            Some(Alrmbssr) if both => self.write_alarm(1, true, value, cx)?,
-            Some(Wutr) if both => self.write_wutr(value, cx)?,
+            Some(Alrmar) => self.alarm_write(0, false, value, cx)?,
+            Some(Alrmassr) => self.alarm_write(0, true, value, cx)?,
+            Some(Alrmbr) if both => self.alarm_write(1, false, value, cx)?,
+            Some(Alrmbssr) if both => self.alarm_write(1, true, value, cx)?,
+            Some(Wutr) if both => self.wutr_write(value, cx)?,
             Some(Tafcr) if let Some(layout) = &self.layout.tafcr => {
-                self.write_tafcr(layout, value, cx)?;
+                self.tafcr_write(layout, value, cx)?;
             }
             // RTC_CALR and RTC_CALIBR at 0 change nothing, and the rest are
             // read-only.
             Some(Calr | Calibr | Ssr | Tstr | Tsdr | Tsssr | Sr | Misr) => {}
-            Some(Scr) => self.write_scr(value, cx)?,
+            Some(Scr) => self.scr_write(value, cx)?,
             // RM0383 rev 4 section 17.6.20 and RM0316 rev 10 section 27.6.19:
             // "This register is reset on a tamper detection event, as long as
             // TAMPxF=1".
@@ -2987,13 +2987,13 @@ impl Regs {
             Some(Bkp(i)) => self.backup[i] = value,
             _ => return Err(self.names.no_model(offset)),
         }
-        self.follow_pins(cx)
+        self.pins_follow(cx)
     }
 }
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let read = self.read_register(addr, size, cx);
+        let read = self.register_read(addr, size, cx);
         self.publish(cx);
         read
     }
@@ -3005,7 +3005,7 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let written = self.write_register(addr, size, value, cx);
+        let written = self.register_write(addr, size, value, cx);
         self.publish(cx);
         written
     }
@@ -3042,15 +3042,15 @@ impl Registers for Regs {
             self.outputs = outputs;
             self.tampers = tampers;
             self.tampers.domain_reset();
-            self.tampers.give_pins(0, cx);
-            self.follow_input(cx);
-            self.follow_outputs(cx);
+            self.tampers.pins_give(0, cx);
+            self.input_follow(cx);
+            self.outputs_follow(cx);
             return;
         }
         // The function starts again, and has let go of them. The outputs, in
         // the RTC domain, take their pins again.
         self.signals = initial.signals;
-        self.follow_outputs(cx);
+        self.outputs_follow(cx);
         let in_init = self.init.take().is_some();
         self.shadow = (0, DR_RESET, 0);
         self.held = (0, DR_RESET);

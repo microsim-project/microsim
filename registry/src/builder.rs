@@ -8,7 +8,7 @@ use microsim_core::part::{Blueprint, Part, SetupError};
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{NetId, Rails};
 use microsim_desc::Package;
-use microsim_loader::{LoadError, Segment, parse_elf};
+use microsim_loader::{LoadError, Segment, elf_parse};
 
 use crate::registry::{self, Listing, NoSuchPart, Source};
 
@@ -25,8 +25,8 @@ use crate::registry::{self, Listing, NoSuchPart, Source};
 /// use microsim_core::sim::Sim;
 ///
 /// let mut sim = Sim::new();
-/// let rails = sim.add_supply("VCC", "GND", 5.0);
-/// let led = sim.add_net("LED");
+/// let rails = sim.supply_add("VCC", "GND", 5.0);
+/// let led = sim.net_add("LED");
 /// let u1 = microsim_registry::part("ATmega328P-PU")?
 ///     .pad("PB5", led)?
 ///     .rails(rails)
@@ -221,14 +221,14 @@ impl PartBuilder {
     /// Without it, the parameter takes the value that [`PartBuilder::params`]
     /// chooses, or else the simulation: see [`microsim_core::param`].
     pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Self, PartError> {
-        self.set_param(symbol, &value, false)
+        self.param_set(symbol, &value, false)
     }
 
     /// Set the parameter `symbol` as [`PartBuilder::param`] does, but to a
     /// value outside the datasheet's limits too, as of a part out of its
     /// specification.
     pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Self, PartError> {
-        self.set_param(symbol, &value, true)
+        self.param_set(symbol, &value, true)
     }
 
     /// Choose which of its datasheet's values each parameter of the part
@@ -240,7 +240,7 @@ impl PartBuilder {
         self
     }
 
-    fn set_param(
+    fn param_set(
         mut self,
         symbol: &str,
         value: &dyn Parameter,
@@ -260,7 +260,7 @@ impl PartBuilder {
             let error = LoadError::Refused("the part takes no ELF files".into());
             return Err(PartError::Firmware { part: part(), error });
         };
-        match parse_elf(elf, machine) {
+        match elf_parse(elf, machine) {
             Ok(segments) => Ok(self.segments(&segments)),
             Err(error) => Err(PartError::Firmware { part: part(), error }),
         }
@@ -268,7 +268,7 @@ impl PartBuilder {
 
     /// Put `segments` into the part's memory, each at its address: firmware
     /// that is not an ELF file, such as Intel HEX that
-    /// [`parse_ihex`](microsim_loader::parse_ihex) has read. Building the part
+    /// [`ihex_parse`](microsim_loader::ihex_parse) has read. Building the part
     /// fails if its memory does not take them.
     #[must_use]
     pub fn segments(mut self, segments: &[Segment]) -> Self {

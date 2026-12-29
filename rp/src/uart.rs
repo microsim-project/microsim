@@ -177,8 +177,8 @@ pub(crate) struct Outputs {
 impl Outputs {
     /// The outputs of UART `index`, and its DREQs, with no characters.
     pub(crate) fn new(sim: &mut sim::Builder, index: usize) -> Outputs {
-        let net = sim.add_net(format!("UART{index}_TX"));
-        let txd = (net, sim.add_driver(net, INTERNAL));
+        let net = sim.net_add(format!("UART{index}_TX"));
+        let txd = (net, sim.driver_add(net, INTERNAL));
         let dreqs = ["TX", "RX"].map(|fifo| Dreq::new(sim, &format!("DREQ_UART{index}_{fifo}"), 0));
         Outputs { txd, dreqs }
     }
@@ -509,7 +509,7 @@ fn edge(frame: Frame, periods: u64) -> u64 {
 /// Send and receive characters, for as long as the chip runs.
 pub(crate) async fn run(cx: Cx<Bus<Uart>>) {
     // The clock first, to go by the characters that were on the line before.
-    let watch = clocks::watch_peri(&cx, |uart: &mut Uart, bus| {
+    let watch = clocks::peri_watch(&cx, |uart: &mut Uart, bus| {
         uart.sync(bus);
         (uart.sending || uart.receiving).then(|| uart.name())
     });
@@ -765,7 +765,7 @@ mod tests {
     use microsim_core::units::Frequency;
     use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
-    use crate::tests::{add_crystal, config, in_u1, release, rom_with};
+    use crate::tests::{config, crystal_add, in_u1, release, rom_with};
 
     const UART0: u32 = 0x4003_4000;
     const UART1: u32 = 0x4003_8000;
@@ -813,10 +813,10 @@ mod tests {
     /// clock, of 6.5 MHz, and UART0 and the pads are out of reset.
     fn chip() -> (Standalone, DriverId) {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
-        let wire = sim.add_net("HOST");
+        let rails = sim.supply_add("VCC", "GND", 3.3);
+        let wire = sim.net_add("HOST");
         let host =
-            sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
+            sim.component_build("bench", None).on(rails).driver_add(wire, Electrical::PLACEHOLDER);
         sim.drive(host, Drive::High);
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
@@ -826,7 +826,7 @@ mod tests {
             .build(&mut sim)
             .unwrap();
         let mut chip = Standalone { sim, id, rails };
-        add_crystal(&mut chip, Crystal::new(Frequency::from_mhz(4)));
+        crystal_add(&mut chip, Crystal::new(Frequency::from_mhz(4)));
         chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11).unwrap();
         for name in ["UART0", "UART1", "IO_BANK0", "PADS_BANK0"] {
             release(&mut chip, name);
@@ -886,9 +886,9 @@ mod tests {
         let bits = u32::from(data) << 1 | u32::from(stop) << 9;
         for bit in 0..10 {
             let drive = if bits >> bit & 1 != 0 { Drive::High } else { Drive::Low };
-            chip.schedule_drive(host, drive, chip.time_of_cycle(start + BIT * bit));
+            chip.driver_schedule(host, drive, chip.time_of_cycle(start + BIT * bit));
         }
-        chip.schedule_drive(host, Drive::High, chip.time_of_cycle(start + BIT * 10));
+        chip.driver_schedule(host, Drive::High, chip.time_of_cycle(start + BIT * 10));
         let end = chip.time_of_cycle(start + BIT * 10 + 1);
         chip.advance_to(end).unwrap();
     }
@@ -1151,8 +1151,8 @@ mod tests {
     fn a_start_bit_that_is_over_before_its_middle_is_ignored() {
         let (mut chip, host) = enabled();
         let start = chip.cycles() + 2;
-        chip.schedule_drive(host, Drive::Low, chip.time_of_cycle(start));
-        chip.schedule_drive(host, Drive::High, chip.time_of_cycle(start + BIT / 4));
+        chip.driver_schedule(host, Drive::Low, chip.time_of_cycle(start));
+        chip.driver_schedule(host, Drive::High, chip.time_of_cycle(start + BIT / 4));
         run(&mut chip, 12 * BIT);
         assert_eq!(read(&mut chip, FR) & RXFE, RXFE);
         send(&mut chip, host, 0x5A, true);
@@ -1491,7 +1491,7 @@ mod tests {
     fn send_at(chip: &mut Standalone, host: DriverId, start: Time, bit: Time) {
         for index in 0..10 {
             let drive = if index % 2 == 0 { Drive::Low } else { Drive::High };
-            chip.schedule_drive(host, drive, start + Time::from_ps(index * bit.as_ps()));
+            chip.driver_schedule(host, drive, start + Time::from_ps(index * bit.as_ps()));
         }
     }
 
@@ -1811,8 +1811,8 @@ mod tests {
     fn the_dma_sends_and_receives_through_the_dreqs() {
         for (uart, tx, rx, dreq) in [(UART0, 0, 1, 20), (UART1, 4, 5, 22)] {
             let mut sim = Sim::new();
-            let rails = sim.add_supply("VCC", "GND", 3.3);
-            let wire = sim.add_net("LOOP");
+            let rails = sim.supply_add("VCC", "GND", 3.3);
+            let wire = sim.net_add("LOOP");
             let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
             let id = Mcu::builder("U1", config(&rom))
                 .pad(["GPIO0", "GPIO4"][tx / 4], wire)

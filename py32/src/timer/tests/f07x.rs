@@ -13,7 +13,7 @@ fn chip(base: u32) -> Chip {
     let gnd = b.mcu.rails.gnd;
     for (pin, volts) in [("PB11", 1.0), ("PB14", 2.0)] {
         let net = b.mcu.pad(pin).unwrap();
-        b.mcu.sim.add_source(net, gnd, volts);
+        b.mcu.sim.source_add(net, gnd, volts);
     }
     b.or(0x4002_1040, 1 << 22).or(0x4001_0220, 2 << 6 | 3 << 2 | 1); // COMP3EN, COMP3_CSR
     b.at(200);
@@ -24,7 +24,7 @@ fn chip(base: u32) -> Chip {
 fn raise(b: &mut Chip) {
     let (net, gnd) = (b.mcu.pad("PB11").unwrap(), b.mcu.rails.gnd);
     let source = b.mcu.nets().source_between(net, gnd).unwrap();
-    b.mcu.sim.set_source(source, 3.0);
+    b.mcu.sim.source_set(source, 3.0);
 }
 
 /// RM section 11.1.2, COMP3 BRK_TIMx: "COMP3 output is used as the TIM1 break

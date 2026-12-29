@@ -164,7 +164,7 @@ fn every_instruction_takes_its_cycles_and_length() {
         // The registers point into RAM, A is not 0 for DIV, and Y is not 0
         // for DIVW. CC is as after reset.
         let registers = Registers { a: 1, x: 0x0200, y: 0x0200, sp: 0x0400, pc: 0x8000, cc: 0x28 };
-        machine.cpu.set_registers(registers);
+        machine.cpu.registers_set(registers);
         let result = machine.step();
         if row.unsupported() {
             if !matches!(result, Err(ComponentFault::Unsupported { .. })) {

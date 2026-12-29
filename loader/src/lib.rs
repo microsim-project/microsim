@@ -48,7 +48,7 @@ impl fmt::Display for LoadError {
 impl std::error::Error for LoadError {}
 
 /// Parse an Intel HEX file.
-pub fn parse_ihex(text: &str) -> Result<Vec<Segment>, LoadError> {
+pub fn ihex_parse(text: &str) -> Result<Vec<Segment>, LoadError> {
     let mut segments: Vec<Segment> = Vec::new();
     let mut base: u32 = 0;
 
@@ -111,7 +111,7 @@ pub fn parse_ihex(text: &str) -> Result<Vec<Segment>, LoadError> {
 /// segments at their physical (load) addresses.
 ///
 /// `machine` is the expected `e_machine` value, for example [`EM_AVR`].
-pub fn parse_elf(bytes: &[u8], machine: u16) -> Result<Vec<Segment>, LoadError> {
+pub fn elf_parse(bytes: &[u8], machine: u16) -> Result<Vec<Segment>, LoadError> {
     const PT_LOAD: u32 = 1;
 
     let elf = Elf::new(bytes, machine)?;
@@ -152,8 +152,8 @@ pub struct Symbol {
 /// its defined symbols that have a name, in the table's order.
 ///
 /// A file without a symbol table, such as a stripped one, has none.
-/// `machine` is the expected `e_machine` value, as for [`parse_elf`].
-pub fn parse_elf_symbols(bytes: &[u8], machine: u16) -> Result<Vec<Symbol>, LoadError> {
+/// `machine` is the expected `e_machine` value, as for [`elf_parse`].
+pub fn elf_symbols_parse(bytes: &[u8], machine: u16) -> Result<Vec<Symbol>, LoadError> {
     const SHT_SYMTAB: u32 = 2;
     const SECTION_HEADER_SIZE: usize = 40;
     const SYMBOL_SIZE: usize = 16;
@@ -195,11 +195,11 @@ pub fn parse_elf_symbols(bytes: &[u8], machine: u16) -> Result<Vec<Symbol>, Load
 
 /// The value of the symbol `name` in a 32-bit little-endian ELF file, such
 /// as the address of a label in a test's program. `machine` is the
-/// expected `e_machine` value, as for [`parse_elf`].
+/// expected `e_machine` value, as for [`elf_parse`].
 ///
 /// A name that is not defined, or defined more than once, is an error.
 pub fn elf_symbol(bytes: &[u8], machine: u16, name: &str) -> Result<u32, LoadError> {
-    let symbols = parse_elf_symbols(bytes, machine)?;
+    let symbols = elf_symbols_parse(bytes, machine)?;
     let mut found = symbols.iter().filter(|symbol| symbol.name == name);
     let error = |reason| LoadError::Symbol { name: name.into(), reason };
     let symbol = found.next().ok_or(error("not defined"))?;
@@ -282,7 +282,7 @@ mod tests {
         let text = ":100000000C9434000C943E000C943E000C943E0082\n\
                     :040010000C943E000E\n\
                     :00000001FF\n";
-        let segments = parse_ihex(text).unwrap();
+        let segments = ihex_parse(text).unwrap();
         assert_eq!(segments.len(), 1);
         assert_eq!(segments[0].addr, 0);
         assert_eq!(segments[0].data.len(), 20);
@@ -292,10 +292,10 @@ mod tests {
     #[test]
     fn ihex_rejects_bad_checksum_and_missing_eof() {
         assert_eq!(
-            parse_ihex(":040010000C943E000F\n:00000001FF\n"),
+            ihex_parse(":040010000C943E000F\n:00000001FF\n"),
             Err(LoadError::Hex { line: 1, reason: "bad checksum" })
         );
-        assert!(parse_ihex(":040010000C943E000E\n").is_err());
+        assert!(ihex_parse(":040010000C943E000E\n").is_err());
     }
 
     #[test]
@@ -308,7 +308,7 @@ mod tests {
 :0100000011EE
 :00000001FF
 ";
-        let segments = parse_ihex(text).unwrap();
+        let segments = ihex_parse(text).unwrap();
         assert_eq!(
             segments,
             vec![
@@ -325,7 +325,7 @@ mod tests {
 :00000001FF
 ";
         assert_eq!(
-            parse_ihex(text),
+            ihex_parse(text),
             Err(LoadError::Hex {
                 line: 2,
                 reason: "data runs past the end of the 32-bit address space"
@@ -336,7 +336,7 @@ mod tests {
     #[test]
     fn ihex_extended_linear_address() {
         let text = ":020000040001F9\n:0100100055 9A\n:00000001FF\n".replace(' ', "");
-        let segments = parse_ihex(&text).unwrap();
+        let segments = ihex_parse(&text).unwrap();
         assert_eq!(segments, vec![Segment { addr: 0x1_0010, data: vec![0x55] }]);
     }
 
@@ -363,17 +363,17 @@ mod tests {
     #[test]
     fn elf_segments_use_the_load_address() {
         let elf = tiny_elf(EM_AVR, 0x1234, &[1, 2, 3]);
-        let segments = parse_elf(&elf, EM_AVR).unwrap();
+        let segments = elf_parse(&elf, EM_AVR).unwrap();
         assert_eq!(segments, vec![Segment { addr: 0x1234, data: vec![1, 2, 3] }]);
     }
 
     #[test]
     fn elf_rejects_wrong_architecture_and_truncation() {
         let elf = tiny_elf(40, 0, &[1, 2, 3]); // EM_ARM
-        assert!(parse_elf(&elf, EM_AVR).is_err());
+        assert!(elf_parse(&elf, EM_AVR).is_err());
         let elf = tiny_elf(EM_AVR, 0, &[1, 2, 3]);
-        assert!(parse_elf(&elf[..elf.len() - 1], EM_AVR).is_err());
-        assert!(parse_elf(b"hello", EM_AVR).is_err());
+        assert!(elf_parse(&elf[..elf.len() - 1], EM_AVR).is_err());
+        assert!(elf_parse(b"hello", EM_AVR).is_err());
     }
 
     /// Labels are symbols whose value is their address, Book I figure 1-15.
@@ -392,7 +392,7 @@ mod tests {
         assert_eq!(elf_symbol(elf, EM_AVR, "start"), Ok(0));
         assert_eq!(elf_symbol(elf, EM_AVR, "middle"), Ok(2));
         assert_eq!(elf_symbol(elf, EM_AVR, "end"), Ok(6));
-        let symbols = parse_elf_symbols(elf, EM_AVR).unwrap();
+        let symbols = elf_symbols_parse(elf, EM_AVR).unwrap();
         assert!(symbols.iter().all(|symbol| !symbol.name.is_empty()));
     }
 
@@ -420,14 +420,14 @@ mod tests {
     #[test]
     fn an_elf_file_without_sections_has_no_symbols() {
         let elf = tiny_elf(EM_AVR, 0, &[1, 2, 3]);
-        assert_eq!(parse_elf_symbols(&elf, EM_AVR), Ok(Vec::new()));
+        assert_eq!(elf_symbols_parse(&elf, EM_AVR), Ok(Vec::new()));
     }
 
     #[test]
     fn elf_symbols_reject_wrong_architecture_and_truncation() {
         let elf = microsim_asm::avr_asm!("start: nop");
-        assert!(parse_elf_symbols(elf, EM_ARM).is_err());
+        assert!(elf_symbols_parse(elf, EM_ARM).is_err());
         // Cut short in the section headers, which are at the end.
-        assert!(parse_elf_symbols(&elf[..elf.len() - 100], EM_AVR).is_err());
+        assert!(elf_symbols_parse(&elf[..elf.len() - 100], EM_AVR).is_err());
     }
 }

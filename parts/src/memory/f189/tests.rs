@@ -33,19 +33,19 @@ struct Controls {
 /// D3 low, and CS and WE high.
 fn bench(sim: &mut Sim, timing: Timing, rails: Rails) -> (Controls, Pins) {
     let pins = Pins {
-        a: std::array::from_fn(|bit| sim.add_net(format!("A{bit}"))),
-        cs: sim.add_net("CS"),
-        we: sim.add_net("WE"),
-        d: std::array::from_fn(|bit| sim.add_net(format!("D{bit}"))),
-        o: std::array::from_fn(|bit| sim.add_net(format!("Ō{bit}"))),
+        a: std::array::from_fn(|bit| sim.net_add(format!("A{bit}"))),
+        cs: sim.net_add("CS"),
+        we: sim.net_add("WE"),
+        d: std::array::from_fn(|bit| sim.net_add(format!("D{bit}"))),
+        o: std::array::from_fn(|bit| sim.net_add(format!("Ō{bit}"))),
     };
-    let u1 = sim.add_component("U1", Some("74F189"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("74F189"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), pins, timing);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut driver = |net, drive| {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };
@@ -121,7 +121,7 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 #[test]
 fn nobody_knows_a_word_until_it_is_written() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.drive(controls.cs, Drive::Low);
     sim.build(controls.bench).spawn(move |cx| async move {
@@ -143,7 +143,7 @@ fn nobody_knows_a_word_until_it_is_written() {
 #[test]
 fn a_read_shows_the_complement_of_the_word_written() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.drive(controls.cs, Drive::Low);
     sim.build(controls.bench).spawn(move |cx| async move {
@@ -175,7 +175,7 @@ fn the_outputs_follow_the_address_after_the_access_time() {
         [(Timing::TYPICAL_5V, ps(18_500), ps(13_500)), (Timing::MAX_5V, ps(26_000), ps(19_000))]
     {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins) = bench(&mut sim, timing, rails);
         sim.drive(controls.cs, Drive::Low);
         sim.build(controls.bench).spawn(move |cx| async move {
@@ -205,7 +205,7 @@ fn the_outputs_follow_the_address_after_the_access_time() {
 #[test]
 fn the_outputs_float_unless_reading() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(ns(100)).await;
@@ -234,7 +234,7 @@ fn the_outputs_switch_after_the_delays_from_cs_and_we() {
     ];
     for (timing, by_cs, by_we) in cases {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins) = bench(&mut sim, timing, rails);
         sim.drive(controls.cs, Drive::Low);
         sim.build(controls.bench).spawn(move |cx| async move {
@@ -291,7 +291,7 @@ fn the_outputs_switch_after_the_delays_from_cs_and_we() {
 #[test]
 fn an_unknown_data_input_writes_a_bit_nobody_knows() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.drive(controls.cs, Drive::Low);
     sim.build(controls.bench).spawn(move |cx| async move {
@@ -315,7 +315,7 @@ fn an_unknown_data_input_writes_a_bit_nobody_knows() {
 fn an_unclear_address_reads_as_levels_nobody_knows() {
     for drive in [Drive::HighZ, Drive::Unknown] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
         sim.drive(controls.cs, Drive::Low);
         sim.build(controls.bench).spawn(move |cx| async move {
@@ -340,7 +340,7 @@ fn an_unclear_address_reads_as_levels_nobody_knows() {
 fn a_floating_address_or_data_input_at_a_write_is_a_finding() {
     for (floats, net, at, by) in [(true, "A1", ns(20), "A1"), (false, "D2", ns(40), "D2")] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, rails);
         sim.drive(controls.cs, Drive::Low);
         sim.drive(if floats { controls.a[1] } else { controls.d[2] }, Drive::HighZ);
@@ -362,7 +362,7 @@ fn a_floating_address_or_data_input_at_a_write_is_a_finding() {
 #[test]
 fn a_floating_we_while_selected_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(ns(100)).await;
@@ -410,7 +410,7 @@ const RISE: Time = ns(200);
 /// A write from FALL to RISE, with CS low from 50 ns, and the inputs driven at
 /// the times given as well.
 fn write_with(events: Vec<(Time, Pin, Drive)>) -> Result<Stop, Fault> {
-    run_bench(move |cx, controls| async move {
+    bench_run(move |cx, controls| async move {
         let mut events = events;
         events.extend([
             (ns(50), Pin::Cs, Drive::Low),
@@ -432,12 +432,12 @@ fn write_with(events: Vec<(Time, Pin, Drive)>) -> Result<Stop, Fault> {
 }
 
 /// Run a script against a bench with typical timing until 1 µs.
-fn run_bench<F>(script: impl FnOnce(TaskCx, Controls) -> F + Send + 'static) -> Result<Stop, Fault>
+fn bench_run<F>(script: impl FnOnce(TaskCx, Controls) -> F + Send + 'static) -> Result<Stop, Fault>
 where
     F: Future<Output = ()> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.build(controls.bench).spawn(move |cx| script(cx, controls));
     sim.run_until(Time::from_us(1))
@@ -489,7 +489,7 @@ fn cs_must_be_low_through_a_write() {
     let (setup, hold) = (FindingKind::SetupTime, FindingKind::HoldTime);
     // CS falls `at`, instead of at 50 ns.
     let falls = |at| {
-        run_bench(move |cx, controls| async move {
+        bench_run(move |cx, controls| async move {
             cx.delay(FALL).await;
             cx.drive(controls.we, Drive::Low);
             cx.delay(at - FALL).await;
@@ -514,7 +514,7 @@ fn cs_must_be_low_through_a_write() {
 #[test]
 fn a_write_pulse_must_last_6_ns() {
     let pulse = |width| {
-        run_bench(move |cx, controls| async move {
+        bench_run(move |cx, controls| async move {
             cx.drive(controls.cs, Drive::Low);
             cx.delay(FALL).await;
             cx.drive(controls.we, Drive::Low);
@@ -535,7 +535,7 @@ fn a_write_pulse_must_last_6_ns() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{F189, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = F189.wiring(package_nets(&F189));
     let pins = pinout(&|pin| wiring.pads[pin]);
@@ -543,7 +543,7 @@ fn the_pinout_follows_the_datasheet() {
     assert_eq!([pins.cs, pins.we].map(pin_number), [2, 3]);
     assert_eq!(pins.d.map(pin_number), [4, 6, 10, 12]);
     assert_eq!(pins.o.map(pin_number), [5, 7, 9, 11]);
-    check_pinout(&F189, pins.a.into_iter().chain([pins.cs, pins.we]).chain(pins.d).chain(pins.o));
+    pinout_check(&F189, pins.a.into_iter().chain([pins.cs, pins.we]).chain(pins.d).chain(pins.o));
 }
 
 /// Page 4: each delay, typical at 25 °C and at most over 0 °C to 70 °C, and the
@@ -555,7 +555,7 @@ fn each_delay_has_a_parameter() {
     use super::F189;
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let parameters = Parameters::new(F189.columns[0].parameters);
     let of = |param| Timing::of(&parameters.clone().params(param), &sim);

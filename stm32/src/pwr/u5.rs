@@ -254,7 +254,7 @@ fn range(vosr: u32) -> usize {
 ///
 /// Section 10.5.4: PLL1's source has to be on and selected, and divided to 4 to
 /// 16 MHz.
-fn check_booster(booster: &Booster, range: usize, now: Time) -> Result<(), PeripheralFault> {
+fn booster_check(booster: &Booster, range: usize, now: Time) -> Result<(), PeripheralFault> {
     if range > 2 {
         return refused("the booster in voltage range 3 or 4 (PWR_VOSR BOOSTEN)");
     }
@@ -292,7 +292,7 @@ impl Pwr {
     }
 
     /// Take a new PWR_CR1, section 10.10.1.
-    fn write_cr1(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & SRAM_PD != 0 {
             return refused("switching off the power of an SRAM (PWR_CR1 SRAM1PD to SRAM4PD)");
         }
@@ -304,7 +304,7 @@ impl Pwr {
     }
 
     /// Take a new PWR_SVMCR, section 10.10.5.
-    fn write_svmcr(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn svmcr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & PVD != 0 {
             return refused("the PVD (PWR_SVMCR PVDE and PVDLS)");
         }
@@ -324,7 +324,7 @@ impl Pwr {
     }
 
     /// Take a new PWR_CR3, section 10.10.3.
-    fn write_cr3(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr3_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & FSTEN != 0 {
             return refused("the fast start of the regulators (PWR_CR3 FSTEN)");
         }
@@ -345,7 +345,7 @@ impl Pwr {
     }
 
     /// Take a new PWR_VOSR, section 10.10.4, whose ready flags are read-only.
-    fn write_vosr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn vosr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(VOS | VOSRDY | BOOSTRDY | BOOSTEN) != 0 {
             return refused("setting a reserved bit of PWR_VOSR");
         }
@@ -361,13 +361,13 @@ impl Pwr {
         }
         let boosts = value & BOOSTEN != 0;
         if boosts {
-            check_booster(booster, new, now)?;
+            booster_check(booster, new, now)?;
         } else if booster.sysclk_hz > BOOST_FROM_HZ {
             return refused("clearing PWR_VOSR's BOOSTEN while SYSCLK is above 55 MHz");
         }
         match new.cmp(&old) {
-            Ordering::Greater => clocks.set_range(new)?,
-            Ordering::Less => clocks.raise_range(new, now + regulator.rise(old, new)),
+            Ordering::Greater => clocks.range_set(new)?,
+            Ordering::Less => clocks.range_raise(new, now + regulator.rise(old, new)),
             Ordering::Equal => {}
         }
         booster.ready_at = match booster.ready_at {
@@ -421,10 +421,10 @@ impl MemoryMapped for Pwr {
         let now = cx.clock.time_of_edge(cx.cycle);
         cx.shared_mut::<Shared>().clocks.settle(now)?;
         match offset {
-            reg::CR1 => self.write_cr1(value),
-            reg::CR3 => self.write_cr3(value, cx),
-            reg::SVMCR => self.write_svmcr(value),
-            reg::VOSR => self.write_vosr(value, cx),
+            reg::CR1 => self.cr1_write(value),
+            reg::CR3 => self.cr3_write(value, cx),
+            reg::SVMCR => self.svmcr_write(value),
+            reg::VOSR => self.vosr_write(value, cx),
             reg::DBPR if value & !DBP != 0 => refused("setting a reserved bit of PWR_DBPR"),
             reg::DBPR => {
                 cx.shared_mut::<Shared>().dbp = value & DBP != 0;

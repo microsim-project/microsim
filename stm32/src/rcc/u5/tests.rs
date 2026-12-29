@@ -4,7 +4,7 @@
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Time;
 use microsim_core::{Component, ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::clocks::TOO_FAST;
@@ -27,7 +27,7 @@ pub fn chip() -> Standalone {
 pub fn with(param: Param) -> Standalone {
     let config = Config::new(device()).params(param).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(SPIN, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SPIN, EM_ARM).unwrap()).unwrap();
     mcu
 }
 
@@ -312,7 +312,7 @@ fn a_ready_flag_requests_the_interrupt() {
         "
     );
     let mut mcu = chip();
-    mcu.load(&parse_elf(poll, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(poll, EM_ARM).unwrap()).unwrap();
     mcu.cpu.r[0] = 0xE000_E200;
     write(&mut mcu, reg::CIER, HSIRDYF).unwrap();
     write(&mut mcu, reg::CR, 0x35 | HSION).unwrap();

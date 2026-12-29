@@ -11,7 +11,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind, PeripheralFault};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use super::{ACTIVE_HALT_NAME, HALT_NAME};
 use crate::chip::{Config, Standalone, wake_lines};
@@ -30,14 +30,14 @@ pub(crate) const SLACK: Time = Time::from_us(5);
 fn chip_of(device: &'static Description, hex: &str) -> Standalone {
     let config = Config::new(device).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu
 }
 
 /// A driver on the chip's pin `name`, as something on the board.
 pub(crate) fn driver(mcu: &mut Standalone, bench: ComponentId, name: &str) -> DriverId {
     let net = mcu.pad(name).unwrap();
-    mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
+    mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER)
 }
 
 /// An STM8S103F3 running `hex`, as [`chip_of`].
@@ -53,7 +53,7 @@ pub(crate) fn run(mcu: &mut Standalone, time: Time) {
 /// Drive PD3 low at [`EDGE`], with the driver that it gives.
 pub(crate) fn fall_at_edge(mcu: &mut Standalone, bench: ComponentId) -> DriverId {
     let pd3 = driver(mcu, bench, "PD3");
-    mcu.schedule_drive(pd3, Drive::Low, EDGE);
+    mcu.driver_schedule(pd3, Drive::Low, EDGE);
     pd3
 }
 
@@ -116,8 +116,8 @@ fn halt_sleeps_until_an_external_interrupt_wakes_the_chip() {
          halt\n mov 0x0001, #0x42\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     fall_at_edge(&mut mcu, bench);
     run(&mut mcu, EDGE);
     assert_eq!((read(&mut mcu, 0x0000), read(&mut mcu, 0x0001)), (0, 0));
@@ -138,8 +138,8 @@ fn the_chip_wakes_t_wu_h_after_the_edge_with_the_flash_powered_down() {
          halt\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     fall_at_edge(&mut mcu, bench);
     run(&mut mcu, Time::from_ms(2));
     let woken = marked(&mcu, "PD2").unwrap() - EDGE;
@@ -159,8 +159,8 @@ fn the_chip_wakes_t_wu_h_after_the_edge_with_the_flash_operating() {
          mov 0x505A, #0x08\n halt\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     fall_at_edge(&mut mcu, bench);
     run(&mut mcu, Time::from_ms(2));
     let woken = marked(&mcu, "PD2").unwrap() - EDGE;
@@ -183,8 +183,8 @@ fn a_waking_interrupt_pending_at_halt_wakes_the_chip_after_t_wu_h() {
          ldw x, #1000\n wait: decw x\n jrne wait\n bset 0x500F, #4\n halt\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     fall_at_edge(&mut mcu, bench);
     run(&mut mcu, Time::from_ms(4));
     let halted = marked(&mcu, "PD4").unwrap();
@@ -207,11 +207,11 @@ fn with_al_set_the_chip_halts_again_after_the_handler() {
          mov 0x7F60, #0x02\n halt\n mov 0x0001, #0x42\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let pd3 = fall_at_edge(&mut mcu, bench);
-    mcu.schedule_drive(pd3, Drive::HighZ, Time::from_ms(2));
-    mcu.schedule_drive(pd3, Drive::Low, Time::from_ms(3));
+    mcu.driver_schedule(pd3, Drive::HighZ, Time::from_ms(2));
+    mcu.driver_schedule(pd3, Drive::Low, Time::from_ms(3));
     run(&mut mcu, Time::from_ms(4));
     assert_eq!((read(&mut mcu, 0x0000), read(&mut mcu, 0x0001)), (2, 0));
 }
@@ -303,8 +303,8 @@ fn halt_mode_holds_tim4s_count_until_the_chip_wakes() {
          mov 0x5340, #0x01\n halt\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     fall_at_edge(&mut mcu, bench);
     // TIM4_CNTR, which wraps every 256 cycles, or 128 µs.
     run(&mut mcu, Time::from_us(500));
@@ -334,8 +334,8 @@ fn halt_mode_holds_a_frame_being_sent_until_the_chip_wakes() {
          halt\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     fall_at_edge(&mut mcu, bench);
     run(&mut mcu, Time::from_ms(4));
     assert_eq!(read(&mut mcu, 0x0000), 1, "the chip woke");
@@ -361,10 +361,10 @@ fn halt_mode_holds_a_frame_being_sent_until_the_chip_wakes() {
 /// `mcu`, with PD3 falling at 20 ms, run until 25 ms: more than three steps
 /// of the WWDG's counter at 6.144 ms (RM0016 rev 14 section 15.9.1).
 fn woken_at_20_ms(mut mcu: Standalone) -> Standalone {
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let pd3 = driver(&mut mcu, bench, "PD3");
-    mcu.schedule_drive(pd3, Drive::Low, Time::from_ms(20));
+    mcu.driver_schedule(pd3, Drive::Low, Time::from_ms(20));
     run(&mut mcu, Time::from_ms(25));
     assert!(marked(&mcu, "PD2").unwrap() > Time::from_ms(20), "the chip woke at the edge");
     mcu
@@ -448,8 +448,8 @@ const I2C_HALTS: &str = stm8_asm!(
 /// the board, and PD3 falling at [`EDGE`]. Gives the board's component.
 fn i2c_board(hex: &str) -> (Standalone, ComponentId) {
     let mut mcu = chip(hex);
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     for pin in ["PB4", "PB5"] {
         let pull = driver(&mut mcu, bench, pin);
         mcu.drive(pull, Drive::PullUp);
@@ -485,8 +485,8 @@ fn the_i2c_bus_changing_while_halt_mode_froze_a_transfer_faults() {
     let (mut mcu, bench) = i2c_board(I2C_HALTS);
     mcu.sim.allow(FindingKind::ClockStopped);
     let sda = driver(&mut mcu, bench, "PB5");
-    mcu.schedule_drive(sda, Drive::Low, Time::from_us(500));
-    mcu.schedule_drive(sda, Drive::HighZ, Time::from_us(700));
+    mcu.driver_schedule(sda, Drive::Low, Time::from_us(500));
+    mcu.driver_schedule(sda, Drive::HighZ, Time::from_us(700));
     let what = "the I2C bus changing while Halt mode froze a transfer";
     assert_eq!(fault_by(&mut mcu, Time::from_ms(2)), unmodelled_in("I2C", what));
 }
@@ -514,7 +514,7 @@ fn send(mcu: &mut Standalone, rx: DriverId, byte: u8, from: Time) {
     let bits = std::iter::once(false).chain((0..8).map(|index| byte >> index & 1 != 0));
     for (index, high) in bits.chain([true]).enumerate() {
         let drive = if high { Drive::High } else { Drive::Low };
-        mcu.schedule_drive(rx, drive, from + bit * index as u64);
+        mcu.driver_schedule(rx, drive, from + bit * index as u64);
     }
 }
 
@@ -532,13 +532,13 @@ fn a_uart_loses_a_frame_that_comes_while_the_chip_halts() {
          mov 0x5233, #0x00\n mov 0x5232, #0x0D\n mov 0x5235, #0x04\n halt\n loop: jra loop\n\
          pd: bset 0x500F, #2\n inc 0x0000\n iret"
     ));
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let rx = driver(&mut mcu, bench, "PD6");
     mcu.drive(rx, Drive::High);
     send(&mut mcu, rx, 0x55, Time::from_us(200));
     let pd3 = driver(&mut mcu, bench, "PD3");
-    mcu.schedule_drive(pd3, Drive::Low, Time::from_us(1500));
+    mcu.driver_schedule(pd3, Drive::Low, Time::from_us(1500));
     run(&mut mcu, Time::from_us(1600));
     assert_eq!(read(&mut mcu, 0x0000), 1, "the chip woke");
     // UART1_SR: RXNE is bit 5. RM0016 rev 14 section 22.7.1.

@@ -9,7 +9,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_parts::buffer::{Timing, buffer};
 use microsim_parts::memory::w25q16jv::{self, Part};
 
@@ -86,7 +86,7 @@ fn asleep() -> Standalone {
     );
     let config = Config::new(device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     pass(&mut mcu, Time::from_us(100));
     mcu
 }
@@ -94,8 +94,8 @@ fn asleep() -> Standalone {
 /// The board with `mcu` and nothing on SPI1's pins.
 fn board_of(mut mcu: Standalone) -> Bench {
     let [nss, sck, miso, mosi] = ["PA4", "PA5", "PA6", "PA7"].map(|pin| mcu.pad(pin).unwrap());
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     Bench { mcu, bench, spi: SPI1, nss, sck, miso, mosi }
 }
 
@@ -277,13 +277,13 @@ impl Bench {
 
     /// Have the board drive `net`.
     fn driver(&mut self, net: NetId) -> DriverId {
-        self.mcu.sim.build(self.bench).add_driver(net, Electrical::PLACEHOLDER)
+        self.mcu.sim.build(self.bench).driver_add(net, Electrical::PLACEHOLDER)
     }
 
     fn drive_at(&mut self, driver: DriverId, high: bool, cycle: u64) {
         let time = self.mcu.time_of_cycle(cycle);
         let drive = if high { Drive::High } else { Drive::Low };
-        self.mcu.schedule_drive(driver, drive, time);
+        self.mcu.driver_schedule(driver, drive, time);
     }
 
     fn interrupt(&self) -> bool {
@@ -555,18 +555,18 @@ fn firmware_reads_the_id_of_a_flash() {
     "
     );
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let mut b = board_of(mcu);
     let rails = b.mcu.rails;
     let sim = &mut b.mcu.sim;
-    let [wp, hold] = ["WP", "HOLD"].map(|name| sim.add_net(name));
+    let [wp, hold] = ["WP", "HOLD"].map(|name| sim.net_add(name));
     for net in [wp, hold] {
-        let driver = sim.build(b.bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(b.bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, Drive::High);
     }
     let pins = w25q16jv::Pins { cs: b.nss, clk: b.sck, di: b.mosi, r#do: b.miso, wp, hold };
-    let u2 = sim.add_component("U2", Some("W25Q16JV"));
-    sim.set_rails(u2, rails);
+    let u2 = sim.component_add("U2", Some("W25Q16JV"));
+    sim.rails_set(u2, rails);
     w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, w25q16jv::Timing::MAX_3V0, &[]);
     let pull = b.driver(b.nss);
     b.mcu.sim.drive(pull, Drive::PullUp);

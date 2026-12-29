@@ -101,7 +101,7 @@ use microsim_desc::{Chip, Peripheral as Description};
 use super::cs::Line;
 use super::eusci_b::USCI45;
 use super::sys::Shared;
-use super::{read_lane, write_lane};
+use super::{lane_read, lane_write};
 use crate::bcs::{self, CLOCK_CHANGED, Counting, Tick};
 use crate::pin_clock::{self, Limit};
 use crate::port::{Pin, Pins, Shared as _};
@@ -303,7 +303,7 @@ async fn behaviour(cx: Cx<Regs>, driver: DriverId, drivers: Drivers) {
     let (mut driven, mut spi_driven) = (None, None);
     loop {
         let (wake, drive, outputs, inputs) = cx.access(|regs, bus| {
-            if let Err(fault) = regs.catch_up(bus).and_then(|()| regs.check_uclk(bus)) {
+            if let Err(fault) = regs.catch_up(bus).and_then(|()| regs.uclk_check(bus)) {
                 bus.fault(fault);
             }
             regs.counting.follow(regs.clock, bus);
@@ -423,7 +423,7 @@ impl Regs {
 
     /// Fault if the clock at UCAxCLK has changed while the UART counts it,
     /// which SLAU445I says nothing of.
-    fn check_uclk(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn uclk_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
         let Some(pin) = self.uclk_pin() else { return Ok(()) };
         match pin_clock::carried(cx.nets, pin) == self.clock {
             true => Ok(()),
@@ -588,7 +588,7 @@ impl Regs {
             });
         }
         if self.sync() {
-            return self.check_spi(cx);
+            return self.spi_check(cx);
         }
         if self.ctl0 & ctl0::UCMODE != 0 {
             return Err(PeripheralFault::Unmodelled {
@@ -623,7 +623,7 @@ impl Regs {
     }
 
     /// Check what the registers set up for SPI mode, as UCSWRST is cleared.
-    fn check_spi(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn spi_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
         let mode = self.ctl0 & spi::ctl0::UCMODE;
         if mode == spi::ctl0::UCMODE {
             return Err(PeripheralFault::Undefined {
@@ -706,7 +706,7 @@ impl Regs {
         }
     }
 
-    fn write_ctlw0(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn ctlw0_write(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let (high, mut low) = ((value >> 8) as u8, value as u8);
         let sync = high & ctl0::UCSYNC != 0;
         if sync {
@@ -742,7 +742,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_statw(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn statw_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if self.enabled() && (self.stat ^ value) & stat::UCLISTEN != 0 {
             return Err(CONFIGURING);
         }
@@ -756,14 +756,14 @@ impl Regs {
         Ok(())
     }
 
-    fn write_txbuf(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn txbuf_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.enabled() {
             return Err(PeripheralFault::Undefined {
                 what: "a write to UCAxTXBUF while UCSWRST holds eUSCI_A in reset",
             });
         }
         if self.sync() {
-            return self.write_spi_txbuf(value, cx);
+            return self.spi_txbuf_write(value, cx);
         }
         if self.ctl1 & ctl1::UCTXBRK != 0 && value != 0 {
             return Err(PeripheralFault::Undefined {
@@ -778,13 +778,13 @@ impl Regs {
         }
         // "The MSB of UCAxTXBUF is not used for 7-bit data and is reset."
         self.txbuf = if self.ctl0 & ctl0::UC7BIT != 0 { value & 0x7F } else { value };
-        self.with_uart(cx, Uart::write_txbuf);
+        self.with_uart(cx, Uart::txbuf_write);
         Ok(())
     }
 
     /// A write to UCAxTXBUF in SPI mode. One that a 4-pin master's UCxSTE
     /// holds inactive, with UCSTEM clear, is undefined, SLAZ664S USCI50.
-    fn write_spi_txbuf(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn spi_txbuf_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.master() && self.spi.held() {
             return Err(PeripheralFault::Undefined {
                 what: "a write to UCxTXBUF while UCxSTE holds a 4-pin SPI master inactive, \
@@ -801,22 +801,22 @@ impl Regs {
         }
         // "The MSB of UCxTXBUF is not used for 7-bit data and is reset."
         self.txbuf = if self.ctl0 & ctl0::UC7BIT != 0 { value & 0x7F } else { value };
-        self.with_spi(cx, Spi::write_txbuf);
+        self.with_spi(cx, Spi::txbuf_write);
         Ok(())
     }
 
     /// A read of UCAxRXBUF, which clears UCRXIFG and the error flags.
-    fn read_rxbuf(&mut self, cx: &mut BusCx) -> u8 {
+    fn rxbuf_read(&mut self, cx: &mut BusCx) -> u8 {
         match (self.enabled(), self.sync()) {
             (false, _) => self.rxbuf,
-            (true, true) => self.with_spi(cx, Spi::read_rxbuf),
-            (true, false) => self.with_uart(cx, |uart, regs, _| uart.read_rxbuf(regs)),
+            (true, true) => self.with_spi(cx, Spi::rxbuf_read),
+            (true, false) => self.with_uart(cx, |uart, regs, _| uart.rxbuf_read(regs)),
         }
     }
 
     /// Clear the enabled flag first in priority, as an access of UCAxIV
     /// does, and give what it read.
-    fn take_iv(&mut self) -> u16 {
+    fn iv_take(&mut self) -> u16 {
         let iv = self.iv();
         if iv != 0 {
             self.ifg &= !(1 << (iv / 2 - 1));
@@ -840,7 +840,7 @@ impl Regs {
     }
 
     /// What the register `register` reads, with UCAxIV's flag cleared.
-    fn read_register(&mut self, register: Register, cx: &mut BusCx) -> u16 {
+    fn register_read(&mut self, register: Register, cx: &mut BusCx) -> u16 {
         match register {
             Register::Ctlw0 => u16::from(self.ctl0) << 8 | u16::from(self.ctl1),
             Register::Ctlw1 => self.ctlw1,
@@ -854,13 +854,13 @@ impl Regs {
                 };
                 u16::from(self.stat & !pe | u8::from(self.busy()))
             }
-            Register::Rxbuf => u16::from(self.read_rxbuf(cx)),
+            Register::Rxbuf => u16::from(self.rxbuf_read(cx)),
             Register::Txbuf => u16::from(self.txbuf),
             Register::Abctl => self.abctl,
             Register::Irctl => self.irctl,
             Register::Ie => u16::from(self.ie),
             Register::Ifg => u16::from(self.ifg),
-            Register::Iv => self.take_iv(),
+            Register::Iv => self.iv_take(),
         }
     }
 }
@@ -869,8 +869,8 @@ impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let (offset, register) = self.register(addr, size)?;
         self.catch_up(cx)?;
-        let value = self.read_register(register, cx);
-        Ok(read_lane(value, offset, size))
+        let value = self.register_read(register, cx);
+        Ok(lane_read(value, offset, size))
     }
 
     fn write(
@@ -889,19 +889,19 @@ impl MemoryMapped for Regs {
             Register::Irctl => self.irctl,
             _ => 0,
         };
-        let value = write_lane(old, offset, size, value);
+        let value = lane_write(old, offset, size, value);
         match register {
-            Register::Ctlw0 => self.write_ctlw0(value, cx)?,
+            Register::Ctlw0 => self.ctlw0_write(value, cx)?,
             Register::Ctlw1 => self.ctlw1 = self.configure(self.ctlw1, value & UCGLIT)?,
             Register::Brw => self.brw = self.configure(self.brw, value)?,
             Register::Mctlw => self.mctlw = self.configure(self.mctlw, value & 0xFFF1)?,
-            Register::Statw => self.write_statw(value as u8)?,
+            Register::Statw => self.statw_write(value as u8)?,
             Register::Rxbuf => {
                 return Err(PeripheralFault::Undefined {
                     what: "a write to UCAxRXBUF, which SLAU445I table 22-13 makes read-only",
                 });
             }
-            Register::Txbuf => self.write_txbuf(value as u8, cx)?,
+            Register::Txbuf => self.txbuf_write(value as u8, cx)?,
             Register::Abctl if value & UCABDEN != 0 => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "eUSCI_A's automatic baud rate detection, UCABDEN set",
@@ -916,7 +916,7 @@ impl MemoryMapped for Regs {
             Register::Irctl => self.irctl = self.configure(self.irctl, value)?,
             Register::Ie => self.ie = (value & self.flags()) as u8,
             Register::Ifg => self.ifg = (value & self.flags()) as u8,
-            Register::Iv if self.sync() => _ = self.take_iv(),
+            Register::Iv if self.sync() => _ = self.iv_take(),
             Register::Iv => self.ifg &= !self.ie,
         }
         Ok(())

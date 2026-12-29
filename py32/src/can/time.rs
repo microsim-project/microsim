@@ -202,7 +202,7 @@ impl Schedule {
         self.refmsg
     }
 
-    pub fn write_refmsg(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    pub fn refmsg_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & !(REF_IDE | REF_ID) != 0 {
             return Err(RESERVED);
         }
@@ -228,7 +228,7 @@ impl Regs {
     /// filled then. Puya's HAL points it at the next slot after it has filled
     /// one, as here.
     // TODO: check on hardware.
-    pub(super) fn write_ttcr(&mut self, value: u32, cycle: u64) -> Result<(), PeripheralFault> {
+    pub(super) fn ttcr_write(&mut self, value: u32, cycle: u64) -> Result<(), PeripheralFault> {
         if value & !TTCR_BITS != 0 {
             return Err(RESERVED);
         }
@@ -263,7 +263,7 @@ impl Regs {
             if value & TBE != 0 {
                 self.transmit.empty_slot(self.time.pointer());
             } else {
-                self.transmit.fill_slot(self.time.pointer())?;
+                self.transmit.slot_fill(self.time.pointer())?;
             }
         }
         Ok(())
@@ -280,7 +280,7 @@ impl Regs {
     }
 
     /// Write CAN_TTTR at `cycle`, which has the trigger wait for its time.
-    pub(super) fn write_tttr(&mut self, value: u32, cycle: u64) -> Result<(), PeripheralFault> {
+    pub(super) fn tttr_write(&mut self, value: u32, cycle: u64) -> Result<(), PeripheralFault> {
         self.time.tttr = value;
         self.time.armed = self.time.kind() != IMMEDIATE;
         if !self.time.is_enabled() {
@@ -315,7 +315,7 @@ impl Regs {
         }
         if self.time.window.is_some_and(|end| count >= end) {
             self.time.window = None;
-            if self.transmit.close_window() {
+            if self.transmit.window_close() {
                 self.ifr |= AIF;
             }
         }
@@ -345,7 +345,7 @@ impl Regs {
         if kind == STOP {
             if !self.transmit.is_filled(slot) {
                 self.ifr |= TEIF;
-            } else if self.transmit.stop_slot(slot) {
+            } else if self.transmit.slot_stop(slot) {
                 self.ifr |= AIF;
             }
             return Ok(());

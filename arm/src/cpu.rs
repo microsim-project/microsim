@@ -282,7 +282,7 @@ impl<Io> Cx<Cpu, Io> {
                     cpu.at = cpu.pc;
                     cpu.pc
                 });
-                self.take_exception(number, pc).await?;
+                self.exception_take(number, pc).await?;
                 ENTRY_CYCLES
             }
             Slow::Fetch => {
@@ -350,7 +350,7 @@ impl<Io> Cx<Cpu, Io> {
                 // other faults.
                 let (preempts, pc) = self.with(|cpu, _| (cpu.svc_preempts(), cpu.pc));
                 if preempts {
-                    self.take_exception(exception::SVCALL, pc).await?;
+                    self.exception_take(exception::SVCALL, pc).await?;
                     Ok(ENTRY_CYCLES)
                 } else {
                     self.hard_fault("SVC where its priority cannot preempt").await
@@ -361,18 +361,18 @@ impl<Io> Cx<Cpu, Io> {
 
     /// Stack the registers, and enter the handler for exception `number`.
     /// `return_address` is where the interrupted code carries on.
-    async fn take_exception(&self, number: u32, return_address: u32) -> Result<(), ComponentFault> {
+    async fn exception_take(&self, number: u32, return_address: u32) -> Result<(), ComponentFault> {
         let (frame, words) = self.with(|cpu, _| cpu.exception_frame(return_address));
         for (i, word) in words.into_iter().enumerate() {
             self.write(frame + 4 * i as u32, Size::Word, word, 1 + i as Cycles).await?;
         }
         self.with(|cpu, _| cpu.stacked(frame));
-        self.enter_handler(number).await
+        self.handler_enter(number).await
     }
 
     /// Switch to Handler mode and branch to the vector. The registers are
     /// already stacked.
-    async fn enter_handler(&self, number: u32) -> Result<(), ComponentFault> {
+    async fn handler_enter(&self, number: u32) -> Result<(), ComponentFault> {
         let vector = self.with(|cpu, _| cpu.activate(number));
         let vector = self.read(vector, Size::Word, 9).await?;
         self.with(|cpu, _| cpu.vectored(vector));
@@ -382,9 +382,9 @@ impl<Io> Cx<Cpu, Io> {
     /// Return from the handler being run to what it interrupted, or go
     /// straight to the next handler if one is waiting.
     async fn exception_return(&self, exc_return: u32) -> Result<Cycles, ComponentFault> {
-        match self.with(|cpu, _| cpu.leave_handler(exc_return))? {
+        match self.with(|cpu, _| cpu.handler_leave(exc_return))? {
             Return::Chain(next) => {
-                self.enter_handler(next).await?;
+                self.handler_enter(next).await?;
                 Ok(TAIL_CHAIN_CYCLES)
             }
             Return::Unstack { frame, to_handler, use_psp } => {
@@ -400,7 +400,7 @@ impl<Io> Cx<Cpu, Io> {
     /// Raise a HardFault for the instruction at `self.at`, or stop.
     async fn hard_fault(&self, why: &'static str) -> Result<Cycles, ComponentFault> {
         let at = self.with(|cpu, _| cpu.can_take_hard_fault(why).map(|()| cpu.at))?;
-        self.take_exception(exception::HARD_FAULT, at).await?;
+        self.exception_take(exception::HARD_FAULT, at).await?;
         Ok(ENTRY_CYCLES)
     }
 }
@@ -516,7 +516,7 @@ impl Cpu {
     }
 
     /// Write r0 to r14. PC is written by the branch functions.
-    fn set_reg(&mut self, n: usize, value: u32) {
+    fn reg_set(&mut self, n: usize, value: u32) {
         match n {
             0..=12 => self.r[n] = value,
             SP => self.set_sp(value),
@@ -529,19 +529,19 @@ impl Cpu {
         self.apsr >> bit & 1 != 0
     }
 
-    fn set_flag(&mut self, bit: u32, value: bool) {
+    fn flag_set(&mut self, bit: u32, value: bool) {
         self.apsr = (self.apsr & !(1 << bit)) | u32::from(value) << bit;
     }
 
     fn set_nz(&mut self, result: u32) {
-        self.set_flag(flag::N, result >> 31 != 0);
-        self.set_flag(flag::Z, result == 0);
+        self.flag_set(flag::N, result >> 31 != 0);
+        self.flag_set(flag::Z, result == 0);
     }
 
-    fn set_nzcv(&mut self, result: u32, carry: bool, overflow: bool) {
+    fn nzcv_set(&mut self, result: u32, carry: bool, overflow: bool) {
         self.set_nz(result);
-        self.set_flag(flag::C, carry);
-        self.set_flag(flag::V, overflow);
+        self.flag_set(flag::C, carry);
+        self.flag_set(flag::V, overflow);
     }
 
     fn condition(&self, cond: u32) -> bool {
@@ -568,7 +568,7 @@ impl Cpu {
 
     // ---- memory ----
 
-    fn check_alignment(addr: u32, size: Size) -> Result<(), Trap> {
+    fn alignment_check(addr: u32, size: Size) -> Result<(), Trap> {
         if !addr.is_multiple_of(size.bytes()) {
             return Err(Trap::HardFault("an unaligned access"));
         }
@@ -606,7 +606,7 @@ impl Cpu {
         size: Size,
         cycle: Cycles,
     ) -> Result<Answer<u32, B::Io>, Trap> {
-        Self::check_alignment(addr, size)?;
+        Self::alignment_check(addr, size)?;
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size)?;
             let value = self.scs.read(offset, self.now + u64::from(cycle), self.ipsr)?;
@@ -625,7 +625,7 @@ impl Cpu {
         value: u32,
         cycle: Cycles,
     ) -> Result<Answer<(), B::Io>, Trap> {
-        Self::check_alignment(addr, size)?;
+        Self::alignment_check(addr, size)?;
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size)?;
             let requests = self.scs.write(offset, value, self.now + u64::from(cycle), self.at)?;
@@ -691,7 +691,7 @@ impl Cpu {
     /// The first part of an exception return: check EXC_RETURN, and leave
     /// the handler. Then the next handler runs at once, or the frame is
     /// unstacked. ARMv6-M ARM B1.5.8, "Exception return behavior".
-    fn leave_handler(&mut self, exc_return: u32) -> Result<Return, ComponentFault> {
+    fn handler_leave(&mut self, exc_return: u32) -> Result<Return, ComponentFault> {
         let (to_handler, use_psp) = match exc_return {
             0xFFFF_FFF1 => (true, false),
             0xFFFF_FFF9 => (false, false),
@@ -803,18 +803,18 @@ impl Cpu {
 
     /// Set the interrupt request lines from the chip, bit n for IRQ n. A
     /// line that is high keeps its interrupt pending.
-    pub fn set_irq_lines(&mut self, lines: u32) {
-        self.event |= self.scs.set_lines(lines).event;
+    pub fn irq_lines_set(&mut self, lines: u32) {
+        self.event |= self.scs.lines_set(lines).event;
     }
 
     /// Set the NMI's line from the chip. While it is high, the NMI is pending
     /// whenever it is not active.
-    pub fn set_nmi_line(&mut self, line: bool) {
-        self.scs.set_nmi_line(line);
+    pub fn nmi_line_set(&mut self, line: bool) {
+        self.scs.nmi_line_set(line);
     }
 
     /// Set the event register, as an event from outside the core does.
-    pub fn receive_event(&mut self) {
+    pub fn event_receive(&mut self) {
         self.event = true;
     }
 
@@ -1112,7 +1112,7 @@ impl Cpu {
                 };
                 self.r[rd] = result;
                 self.set_nz(result);
-                self.set_flag(flag::C, carry);
+                self.flag_set(flag::C, carry);
                 Ok(1)
             }
             // ADDS and SUBS with a register or a 3-bit immediate.
@@ -1125,7 +1125,7 @@ impl Cpu {
                     add_with_carry(x, !y, true)
                 };
                 self.r[rd] = result;
-                self.set_nzcv(result, c, v);
+                self.nzcv_set(result, c, v);
                 Ok(1)
             }
             // MOVS, CMP, ADDS and SUBS with an 8-bit immediate.
@@ -1139,17 +1139,17 @@ impl Cpu {
                     }
                     1 => {
                         let (result, c, v) = add_with_carry(self.r[d], !imm, true);
-                        self.set_nzcv(result, c, v);
+                        self.nzcv_set(result, c, v);
                     }
                     2 => {
                         let (result, c, v) = add_with_carry(self.r[d], imm, false);
                         self.r[d] = result;
-                        self.set_nzcv(result, c, v);
+                        self.nzcv_set(result, c, v);
                     }
                     _ => {
                         let (result, c, v) = add_with_carry(self.r[d], !imm, true);
                         self.r[d] = result;
-                        self.set_nzcv(result, c, v);
+                        self.nzcv_set(result, c, v);
                     }
                 }
                 Ok(1)
@@ -1273,7 +1273,7 @@ impl Cpu {
         let shift = |result: u32, carry: bool, cpu: &mut Cpu| {
             cpu.r[d] = result;
             cpu.set_nz(result);
-            cpu.set_flag(flag::C, carry);
+            cpu.flag_set(flag::C, carry);
         };
         match op >> 6 & 0xF {
             0x0 | 0x1 | 0xC | 0xE | 0xF => {
@@ -1328,7 +1328,7 @@ impl Cpu {
                 if !matches!(op >> 6 & 0xF, 0xA | 0xB) {
                     self.r[d] = result;
                 }
-                self.set_nzcv(result, c, v);
+                self.nzcv_set(result, c, v);
             }
             0x8 => self.set_nz(x & y),
             _ => {
@@ -1356,7 +1356,7 @@ impl Cpu {
                     self.branch_to(result);
                     return Ok(2);
                 }
-                self.set_reg(dn, result);
+                self.reg_set(dn, result);
                 Ok(1)
             }
             1 => {
@@ -1364,7 +1364,7 @@ impl Cpu {
                     return Err(self.unpredictable("CMP with two low registers, or with PC"));
                 }
                 let (result, c, v) = add_with_carry(self.reg(dn), !self.reg(m), true);
-                self.set_nzcv(result, c, v);
+                self.nzcv_set(result, c, v);
                 Ok(1)
             }
             2 => {
@@ -1373,7 +1373,7 @@ impl Cpu {
                     self.branch_to(value);
                     return Ok(2);
                 }
-                self.set_reg(dn, value);
+                self.reg_set(dn, value);
                 Ok(1)
             }
             _ => {
@@ -1527,7 +1527,7 @@ impl Cpu {
                 return Err(self.unpredictable("MRS into SP or PC, or from an unknown register"));
             }
             let value = self.mrs(sysm);
-            self.set_reg(d, value);
+            self.reg_set(d, value);
             return Ok(3);
         }
         // DSB, DMB, ISB: with one core and no caches there is nothing to wait

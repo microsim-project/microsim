@@ -359,7 +359,7 @@ impl CpuClock {
     }
 
     /// Divide fMASTER by `divider` from `cycle` on.
-    pub fn set_divider(&mut self, cycle: u64, divider: u64) {
+    pub fn divider_set(&mut self, cycle: u64, divider: u64) {
         let last = self.segments[self.segments.len() - 1];
         assert!(cycle >= last.cycle, "fCPU's past cannot be changed");
         let edges = self.edges_before(cycle);
@@ -514,10 +514,10 @@ async fn behaviour(cx: Cx<Regs>, cco: output::Pin) {
                 None
             }
         };
-        if let Err(fault) = cx.access(|regs, bus| regs.check_clock(bus)) {
+        if let Err(fault) = cx.access(|regs, bus| regs.clock_check(bus)) {
             cx.fault(fault);
         }
-        let output = match cx.access(|regs, bus| regs.follow_output(cco, bus)) {
+        let output = match cx.access(|regs, bus| regs.output_follow(cco, bus)) {
             Next::Change => None,
             Next::Ready(cycle) => Some(cx.until(cycle)),
             Next::Fall => Some(cx.changed(cco.net)),
@@ -590,20 +590,20 @@ impl Regs {
             // The chip's edges become the LSI's, which the IWDG, the AWU
             // and the beeper count: the cycle under way stretches to the
             // LSI's next edge.
-            Source::Lsi => cx.switch_clock(cx.cycle + 1, rate, ready),
+            Source::Lsi => cx.clock_switch(cx.cycle + 1, rate, ready),
             // The same for a clock on OSCIN, whose edges the board sees.
             Source::Hse if matches!(self.source, Some(HseSource::Clock { .. })) => {
-                cx.switch_clock(cx.cycle + 1, rate, ready);
+                cx.clock_switch(cx.cycle + 1, rate, ready);
             }
-            _ if rate != cx.clock.rate() => cx.set_frequency(cx.cycle, rate),
+            _ if rate != cx.clock.rate() => cx.frequency_set(cx.cycle, rate),
             _ => {}
         }
-        self.hold_lsi(cx);
+        self.lsi_hold(cx);
         Ok(None)
     }
 
     /// Hold the LSI on while LSIEN is set, and let it go once it is not.
-    fn hold_lsi(&mut self, cx: &mut BusCx) {
+    fn lsi_hold(&mut self, cx: &mut BusCx) {
         let needed = self.lsien;
         if needed != self.lsi_held {
             self.lsi_held = needed;
@@ -617,7 +617,7 @@ impl Regs {
     /// Start the HSI, unless it runs: it is ready after tsu(HSI). HSIEN "is
     /// set by hardware whenever the HSI oscillator is required" (section
     /// 9.9.1).
-    fn start_hsi(&mut self, cx: &BusCx) {
+    fn hsi_start(&mut self, cx: &BusCx) {
         if self.hsi.is_none() {
             let start_up = cx.shared::<Shared>().hsi.start_up;
             self.hsi = Some(cx.clock.time_of_edge(cx.cycle) + start_up);
@@ -626,14 +626,14 @@ impl Regs {
 
     /// Start the HSE, unless it runs, from the crystal or the clock that OPT4's
     /// EXTCLK selects.
-    fn start_hse(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn hse_start(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.source.is_some() {
             return Ok(());
         }
         match cx.shared::<Shared>().extclk {
             true => self.run_from_clock(cx)?,
             false => {
-                let crystal = self.find_crystal(cx)?;
+                let crystal = self.crystal_find(cx)?;
                 self.source = Some(HseSource::Crystal(crystal));
                 self.run_from_crystal(crystal, cx);
             }
@@ -670,7 +670,7 @@ impl Regs {
             });
         }
         let now = cx.clock.time_of_edge(cx.cycle);
-        if let Some(finding) = external.check_levels(net, now, "the HSE") {
+        if let Some(finding) = external.levels_check(net, now, "the HSE") {
             cx.report(finding);
         }
         self.source = Some(HseSource::Clock { net, input, clock: external.clock, hz });
@@ -690,7 +690,7 @@ impl Regs {
     }
 
     /// Refuse a change of the clock that the HSE runs from.
-    fn check_clock(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn clock_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
         let Some((_, input, clock)) = self.running_clock() else { return Ok(()) };
         match external_clock(cx.nets, input) {
             Some(external) if external.clock == clock => Ok(()),
@@ -704,7 +704,7 @@ impl Regs {
     ///
     /// DS6120 rev 15 figure 18 has a capacitor from either end of it to ground.
     /// One that is not there is a finding.
-    fn find_crystal(&self, cx: &mut BusCx) -> Result<Crystal, PeripheralFault> {
+    fn crystal_find(&self, cx: &mut BusCx) -> Result<Crystal, PeripheralFault> {
         let shared = cx.shared::<Shared>();
         if shared.oscillator_pins_driven {
             return Err(PeripheralFault::Unmodelled {
@@ -813,7 +813,7 @@ impl Regs {
     ///
     /// The core writes in the last fCPU cycle of an instruction, so the new
     /// CPUDIV holds from the cycle after it, for the instructions after.
-    fn write_ckdivr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn ckdivr_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let divider = 1 << (value & CPUDIV);
         let shared = cx.shared::<Shared>();
         let cycle = shared.domains.master.map_or(cx.cycle, |master| cx.cycle_of(master));
@@ -825,19 +825,19 @@ impl Regs {
                 });
             }
             let from = cycle + old;
-            cx.shared_mut::<Shared>().cpu_clock.set_divider(from, divider);
+            cx.shared_mut::<Shared>().cpu_clock.divider_set(from, divider);
         }
         self.ckdivr = value;
         let rate = self.rate(self.master, cx.shared::<Shared>());
         if self.master == Source::Hsi && rate != cx.clock.rate() {
-            cx.set_frequency(cx.cycle, rate);
+            cx.frequency_set(cx.cycle, rate);
         }
         Ok(())
     }
 
     /// Start a switch to the source `value` selects, unless one is under
     /// way, as CLK_SWR is then write-protected (section 9.9.4).
-    fn write_swr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn swr_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.target.is_some() {
             return Ok(());
         }
@@ -858,20 +858,20 @@ impl Regs {
             }
         };
         match target {
-            Source::Hsi => self.start_hsi(cx),
+            Source::Hsi => self.hsi_start(cx),
             // LSIEN "is set by hardware whenever the LSI oscillator is
             // required", such as "When switching to the LSI clock" (section
             // 9.9.1).
             Source::Lsi => self.lsien = true,
-            Source::Hse => self.start_hse(cx)?,
+            Source::Hse => self.hse_start(cx)?,
         }
         (self.target, self.ready) = (Some(target), false);
-        self.hold_lsi(cx);
+        self.lsi_hold(cx);
         Ok(())
     }
 
     /// CLK_SWCR, whose reserved bits are clear in `value`.
-    fn write_swcr(&mut self, value: u8, cx: &mut BusCx) {
+    fn swcr_write(&mut self, value: u8, cx: &mut BusCx) {
         self.swcr_written = true;
         // SWIF is cleared by writing 0, section 9.9.5.
         self.swif &= value & SWIF != 0;
@@ -882,12 +882,12 @@ impl Regs {
         // does nothing.
         if value & SWBSY == 0 {
             (self.target, self.ready) = (None, false);
-            self.hold_lsi(cx);
+            self.lsi_hold(cx);
         }
     }
 
     /// CLK_ICKR, whose reserved bits are clear in `value`.
-    fn write_ickr(&mut self, value: u8, cx: &mut BusCx) {
+    fn ickr_write(&mut self, value: u8, cx: &mut BusCx) {
         // HSIEN "cannot be cleared when HSI is selected as clock master
         // (CLK_CMSR register), as active CCO source", and is set while a switch
         // to it needs it (section 9.9.1).
@@ -895,7 +895,7 @@ impl Regs {
             |source| self.master == source || self.target == Some(source) || self.outputs(source);
         let (hsi, lsi) = (needed(Source::Hsi), needed(Source::Lsi));
         if value & HSIEN != 0 {
-            self.start_hsi(cx);
+            self.hsi_start(cx);
         } else if !hsi {
             self.hsi = None;
         }
@@ -904,7 +904,7 @@ impl Regs {
         // user needs it, which the LSI's users see to. The ready flags are
         // read-only.
         self.lsien = value & LSIEN != 0 || lsi;
-        self.hold_lsi(cx);
+        self.lsi_hold(cx);
         self.ickr = value & (REGAH | FHWU);
     }
 
@@ -946,18 +946,18 @@ impl Regs {
             self.master = Source::Hsi;
             self.hsi = Some(cx.clock.time_of_edge(cx.cycle));
             let rate = self.rate(Source::Hsi, cx.shared::<Shared>());
-            cx.set_frequency(cx.cycle, rate);
+            cx.frequency_set(cx.cycle, rate);
         }
         match self.source {
             Some(HseSource::Crystal(crystal)) => self.run_from_crystal(crystal, cx),
             Some(HseSource::Clock { .. }) => self.run_from_clock(cx)?,
             None => {}
         }
-        self.hold_lsi(cx);
+        self.lsi_hold(cx);
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u8,
@@ -967,29 +967,29 @@ impl Regs {
         match offset {
             ICKR => {
                 reserved(ICKR_BITS)?;
-                self.write_ickr(value, cx);
+                self.ickr_write(value, cx);
             }
             ECKR => {
                 // HSERDY is read-only.
                 reserved(HSERDY | HSEEN)?;
                 match value & HSEEN != 0 {
-                    true => self.start_hse(cx)?,
+                    true => self.hse_start(cx)?,
                     false => self.stop_hse(cx)?,
                 }
             }
             // Read-only, section 9.9.3.
             CMSR => {}
-            SWR => self.write_swr(value, cx)?,
+            SWR => self.swr_write(value, cx)?,
             SWCR => {
                 reserved(SWIF | SWIEN | SWEN | SWBSY)?;
-                self.write_swcr(value, cx);
+                self.swcr_write(value, cx);
             }
             CKDIVR => {
                 reserved(HSIDIV | CPUDIV)?;
-                self.write_ckdivr(value, cx)?;
+                self.ckdivr_write(value, cx)?;
             }
-            PCKENR1 => set_gates(cx, 0, value)?,
-            PCKENR2 => set_gates(cx, 1, value)?,
+            PCKENR1 => gates_set(cx, 0, value)?,
+            PCKENR2 => gates_set(cx, 1, value)?,
             CSSR => {
                 reserved(CSSR_BITS)?;
                 if value & CSSEN != 0 {
@@ -1001,7 +1001,7 @@ impl Regs {
                 // is off, and AUX is read-only.
                 self.cssr = value & CSSDIE;
             }
-            CCOR => self.write_ccor(value, cx)?,
+            CCOR => self.ccor_write(value, cx)?,
             HSITRIMR => {
                 reserved(HSITRIM)?;
                 if value != 0 {
@@ -1018,7 +1018,7 @@ impl Regs {
 }
 
 /// Set the gates of CLK_PCKENR1, `register` 0, or CLK_PCKENR2, 1.
-fn set_gates(cx: &mut BusCx, register: usize, value: u8) -> Result<(), PeripheralFault> {
+fn gates_set(cx: &mut BusCx, register: usize, value: u8) -> Result<(), PeripheralFault> {
     let shared = cx.shared::<Shared>();
     let closing = shared.gates[register] & !value;
     let mut working = Vec::new();
@@ -1064,7 +1064,7 @@ impl MemoryMapped for Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let offset = self.offset(addr, size)?;
-        self.write_register(offset, value as u8, cx)
+        self.register_write(offset, value as u8, cx)
     }
 
     /// The ready flags depend on the time, which a peek does not have.

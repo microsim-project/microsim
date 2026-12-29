@@ -26,7 +26,7 @@ const DIVIDER: u32 = PSC & 0x1F;
 
 /// A fault if smartcard mode is on with settings that it does not have, or a
 /// half stop bit is set without it.
-pub(super) fn check_settings(regs: &Regs) -> Result<(), PeripheralFault> {
+pub(super) fn settings_check(regs: &Regs) -> Result<(), PeripheralFault> {
     let half_stop = regs.cr2 & STOP_HALF != 0;
     if regs.cr3 & SCEN == 0 {
         let what = "USART_CR2's STOP at 0.5 or 1.5 bits without smartcard mode";
@@ -103,7 +103,7 @@ pub(super) async fn guard(cx: &Cx<Regs>, frame: Frame) {
 /// Receive the stop bits of the frame whose start bit's sample 1 is cycle
 /// `start`, and answer a parity error in `data` with a NACK. Returns whether
 /// the line was low in them, or None once the receiver is disabled.
-pub(super) async fn receive_stop(
+pub(super) async fn stop_receive(
     cx: &Cx<Regs>,
     rx: NetId,
     start: u64,

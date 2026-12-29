@@ -39,7 +39,7 @@ use super::{BR, Disabled, Frame, Regs, Shifter};
 impl Shifter<'_> {
     /// Shift frames while there are any, from the cycle after now, and return
     /// when the last ended.
-    pub(super) async fn run_ti(&self) -> Result<u64, Disabled> {
+    pub(super) async fn ti_run(&self) -> Result<u64, Disabled> {
         let mut start = self.cx.now() + 1;
         // Whether the last bit of a frame had the pulse of the next.
         let mut pulsed = false;
@@ -114,7 +114,7 @@ impl Regs {
         self.target.edges += 1;
         self.target.miso = self.bit(self.target.out, index);
         if index == self.bits() - 1 {
-            self.check_speed(time, cx);
+            self.speed_check(time, cx);
         }
     }
 

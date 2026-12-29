@@ -51,9 +51,9 @@ fn tim14s_status_shows_which_edge_it_captured() {
     let moder = b.mcu.read(GPIOA, Size::Word).unwrap();
     b.mcu.write(GPIOA, Size::Word, moder & !(0b11 << 10) | 0b10 << 10).unwrap();
     let net = b.mcu.pad("PA5").unwrap();
-    let outside = b.mcu.sim.add_component("outside", None);
-    b.mcu.sim.set_rails(outside, b.mcu.rails);
-    let driver = b.mcu.nets_mut().add_driver(net, outside, Electrical::PLACEHOLDER);
+    let outside = b.mcu.sim.component_add("outside", None);
+    b.mcu.sim.rails_set(outside, b.mcu.rails);
+    let driver = b.mcu.nets_mut().driver_add(net, outside, Electrical::PLACEHOLDER);
     b.mcu.drive(driver, Drive::Low);
     b.at(50).set(reg::CCMR1, 0b01).set(reg::CCER, CC1E | CC1P | CC1NP);
     b.at(100).set(reg::CR1, CEN);
@@ -74,11 +74,11 @@ const CLEARED_PWM: u32 = oc1m(mode::PWM1) | OC1CE;
 /// at 2 V, and TIM1's CH1 on PA5 (AF2).
 fn chip_with_comparators() -> Chip {
     let mut b = chip(TIM1_BASE);
-    b.mcu.set_volts(3.3);
+    b.mcu.volts_set(3.3);
     let gnd = b.mcu.rails.gnd;
     for (pin, volts) in [("PB1", 1.0), ("PB0", 2.0), ("PA3", 1.0), ("PA4", 2.0)] {
         let net = b.mcu.pad(pin).unwrap();
-        b.mcu.sim.add_source(net, gnd, volts);
+        b.mcu.sim.source_add(net, gnd, volts);
     }
     b.or(RCC_APBENR2, 0b11 << 21).or(0x4001_0200, 1).or(0x4001_0210, 1);
     b.or(GPIOA + 0x20, 2 << 20);
@@ -92,7 +92,7 @@ fn chip_with_comparators() -> Chip {
 fn compare(b: &mut Chip, comparator: usize, volts: f64) {
     let (net, gnd) = (b.mcu.pad(["PB1", "PA3"][comparator - 1]).unwrap(), b.mcu.rails.gnd);
     let source = b.mcu.nets().source_between(net, gnd).unwrap();
-    b.mcu.sim.set_source(source, volts);
+    b.mcu.sim.source_set(source, volts);
 }
 
 /// RM section 10.1.1, TIM1_IC1_SRC: "00, 11: TIM1 CH1 IO, 01: COMP1, 10:
@@ -103,9 +103,9 @@ fn syscfg_selects_what_tim1s_channel_1_captures() {
         let mut b = chip_with_comparators();
         b.or(SYSCFG, select << 2);
         let net = b.mcu.pad("PA5").unwrap();
-        let outside = b.mcu.sim.add_component("outside", None);
-        b.mcu.sim.set_rails(outside, b.mcu.rails);
-        let driver = b.mcu.nets_mut().add_driver(net, outside, Electrical::PLACEHOLDER);
+        let outside = b.mcu.sim.component_add("outside", None);
+        b.mcu.sim.rails_set(outside, b.mcu.rails);
+        let driver = b.mcu.nets_mut().driver_add(net, outside, Electrical::PLACEHOLDER);
         b.mcu.drive(driver, Drive::Low);
         b.at(250).set(reg::CCMR1, 0b01).set(reg::CCER, CC1E).at(300).set(reg::CR1, CEN);
         for raised in 0..3 {

@@ -6,7 +6,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 
@@ -69,7 +69,7 @@ fn sleeping() -> Standalone {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     write(&mut mcu, RCC + 0x30, 0xF);
     write(&mut mcu, RCC + 0x40, 0xF);
     write(&mut mcu, RCC + 0x44, 0b111 << 16 | 1);
@@ -280,10 +280,10 @@ fn a_reserved_internal_trigger_is_refused() {
 fn a_high_etr_clears_an_output_with_ocxce_alone() {
     for (ocxce, cleared) in [(0, Level::High), (1 << 7, Level::Low)] {
         let mut mcu = sleeping();
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
         let etr = mcu.pad("PD2").unwrap();
-        let etr = mcu.nets_mut().add_driver(etr, bench, Electrical::PLACEHOLDER);
+        let etr = mcu.nets_mut().driver_add(etr, bench, Electrical::PLACEHOLDER);
         mcu.drive(etr, Drive::Low);
         alternate(&mut mcu, "PA6", 2);
         alternate(&mut mcu, "PD2", 2);
@@ -369,10 +369,10 @@ fn the_option_registers_refuse_the_sources_without_a_model() {
 fn tim11_captures_from_its_pin_with_ti1_rmp_at_01_and_11() {
     for ti1_rmp in [0b00, 0b01, 0b11] {
         let mut mcu = sleeping();
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
         let input = mcu.pad("PB9").unwrap();
-        let input = mcu.nets_mut().add_driver(input, bench, Electrical::PLACEHOLDER);
+        let input = mcu.nets_mut().driver_add(input, bench, Electrical::PLACEHOLDER);
         mcu.drive(input, Drive::Low);
         alternate(&mut mcu, "PB9", 3);
         write(&mut mcu, TIM11 + OR, ti1_rmp);
@@ -482,10 +482,10 @@ fn tim1_makes_complementary_pwm_with_a_dead_time() {
 #[test]
 fn a_break_on_bkin_turns_the_outputs_of_tim1_off() {
     let mut mcu = complementary(0);
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let bkin = mcu.pad("PA6").unwrap();
-    let bkin = mcu.nets_mut().add_driver(bkin, bench, Electrical::PLACEHOLDER);
+    let bkin = mcu.nets_mut().driver_add(bkin, bench, Electrical::PLACEHOLDER);
     mcu.drive(bkin, Drive::Low);
     alternate(&mut mcu, "PA6", 1);
     // OSSI, so that the outputs are driven with MOE clear.

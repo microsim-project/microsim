@@ -51,10 +51,10 @@ const SLOW: u8 = 0x5A;
 /// ignores the clock. It keeps the bytes it took. The part is U1, and the
 /// controller is the bench's, which it returns too.
 fn bus(sim: &mut Sim, rails: Rails) -> (Controller, State<Vec<u8>>, ComponentId) {
-    let mut net = |name: &str| sim.add_net(name);
+    let mut net = |name: &str| sim.net_add(name);
     let pins = Pins { cs: net("CS"), clk: net("CLK"), di: net("DI"), r#do: net("DO") };
-    let u1 = sim.add_component("U1", None);
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", None);
+    sim.rails_set(u1, rails);
     let mut part = sim.build(u1);
     let mut target = Target::new(&mut part, pins, TIMING, &LABELS, Electrical::PLACEHOLDER);
     let taken = part.state(Vec::new());
@@ -75,15 +75,15 @@ fn bus(sim: &mut Sim, rails: Rails) -> (Controller, State<Vec<u8>>, ComponentId)
             .await;
         }
     });
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     (Controller::on(&mut sim.build(bench), pins), taken, bench)
 }
 
 /// Run the simulation to the end of a task and return its result.
 fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
     assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
-    sim.take_result(task).expect("the controller is done")
+    sim.result_take(task).expect("the controller is done")
 }
 
 /// A byte on DI is taken MSB first on the rising edges of CLK, and the answer
@@ -95,7 +95,7 @@ fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
 #[test]
 fn bytes_are_taken_most_significant_bit_first_and_answered_the_same_way() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controller, taken, bench) = bus(&mut sim, rails);
     let task =
         sim.build(bench).spawn(move |_| async move { controller.ask(&[0b1100_1010], 1).await });
@@ -111,7 +111,7 @@ fn bytes_are_taken_most_significant_bit_first_and_answered_the_same_way() {
 #[test]
 fn mode_3_works_as_mode_0_does() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controller, taken, bench) = bus(&mut sim, rails);
     let controller = controller.in_mode_3(&mut sim);
     let task = sim.build(bench).spawn(move |_| async move { controller.ask(&[0x81], 1).await });
@@ -126,7 +126,7 @@ fn mode_3_works_as_mode_0_does() {
 #[test]
 fn unknown_bits_are_driven_to_a_level_nobody_knows() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controller, _, bench) = bus(&mut sim, rails);
     let task = sim.build(bench).spawn(move |_| async move {
         controller.select().await;
@@ -152,7 +152,7 @@ fn unknown_bits_are_driven_to_a_level_nobody_knows() {
 #[test]
 fn do_follows_the_falling_clock_by_the_output_delay_and_is_released_after_deselect() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controller, _, bench) = bus(&mut sim, rails);
     // The answer to 0x0F is 0xF0: 1111_0000.
     let task = sim.build(bench).spawn(move |cx| async move {
@@ -186,7 +186,7 @@ fn do_follows_the_falling_clock_by_the_output_delay_and_is_released_after_desele
 #[test]
 fn deselect_ends_a_transfer_after_any_bit_and_the_next_starts_afresh() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controller, taken, bench) = bus(&mut sim, rails);
     let task = sim.build(bench).spawn(move |_| async move {
         controller.select().await;
@@ -207,7 +207,7 @@ fn deselect_ends_a_transfer_after_any_bit_and_the_next_starts_afresh() {
 #[test]
 fn a_cs_that_is_low_from_the_start_selects_nothing() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controller, taken, bench) = bus(&mut sim, rails);
     sim.drive(controller.cs, Drive::Low);
     let task = sim.build(bench).spawn(move |_| async move {
@@ -227,7 +227,7 @@ fn finding_of<F: Future<Output = ()> + Send + 'static>(
     actions: impl FnOnce(Controller) -> F,
 ) -> Option<(FindingKind, String, &'static str)> {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controller, _, bench) = bus(&mut sim, rails);
     let controller = Controller { half, ..controller };
     let actions = actions(controller);
@@ -396,11 +396,11 @@ fn a_short_deselect_between_transfers_is_a_finding() {
 #[test]
 fn a_loaded_byte_is_taken_only_once_its_first_bit_is_clocked_in() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let mut net = |name: &str| sim.add_net(name);
+    let rails = sim.rails_add("VCC", "GND");
+    let mut net = |name: &str| sim.net_add(name);
     let pins = Pins { cs: net("CS"), clk: net("CLK"), di: net("DI"), r#do: net("DO") };
-    let u1 = sim.add_component("U1", None);
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", None);
+    sim.rails_set(u1, rails);
     let mut part = sim.build(u1);
     let mut target = Target::new(&mut part, pins, TIMING, &LABELS, Electrical::PLACEHOLDER);
     // When each byte was loaded and taken, by its number.
@@ -421,8 +421,8 @@ fn a_loaded_byte_is_taken_only_once_its_first_bit_is_clocked_in() {
             }
         }
     });
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let controller = Controller::on(&mut sim.build(bench), pins);
     let task = sim.build(bench).spawn(move |_| async move { controller.ask(&[0x00], 2).await });
     assert_eq!(finish(&mut sim, &task), [Some(0xC3), Some(0xC2)]);

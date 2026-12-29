@@ -93,9 +93,9 @@ impl Output {
     /// The output on pad `pad`, whose port tells of it on `signal`.
     fn new(pad: &str, signal: &str, cx: &mut Context) -> Output {
         let (pin, gpio) = super::pad_pin(pad, cx);
-        let driver = cx.sim.add_driver(pin.net, cx.pad_drivers.of(pad));
+        let driver = cx.sim.driver_add(pin.net, cx.pad_drivers.of(pad));
         let net = cx.signal(signal);
-        let taken = cx.sim.add_driver(net, Electrical::PLACEHOLDER);
+        let taken = cx.sim.driver_add(net, Electrical::PLACEHOLDER);
         let now = cx.sim.now();
         cx.sim.nets_mut().drive(taken, Drive::Low, now);
         Output { pin, gpio, driver, taken, has: false, drives: Drive::HighZ }
@@ -232,7 +232,7 @@ impl Regs {
     }
 
     /// Drive the outputs as RTC_CR and the flags have them.
-    pub(super) fn follow_outputs(&mut self, cx: &mut BusCx) {
+    pub(super) fn outputs_follow(&mut self, cx: &mut BusCx) {
         let tampalrm = self.tampalrm(cx);
         let taken = self.calib.is_some_and(|at| Regs::edge(cx).is_some_and(|edge| edge >= at));
         let calib = self.calib_wave(cx).filter(|_| taken).map(|(square, ..)| Drive::Clock(square));
@@ -259,7 +259,7 @@ impl Regs {
 
     /// Refuse a setup of the outputs in RTC_CR `value` that the model does not
     /// have.
-    pub(super) fn check_outputs(&self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+    pub(super) fn outputs_check(&self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         if (value | self.cr & COE) & (OSEL | COE | OUT2EN | TAMPOE) == 0 {
             return Ok(());
@@ -267,8 +267,8 @@ impl Regs {
         if !self.layout.outputs {
             return refuse("the RTC's outputs (RTC_CR OSEL, COE, OUT2EN)");
         }
-        self.check_calib(value, cx)?;
-        self.check_open_drain(value, self.tafcr, cx)?;
+        self.calib_check(value, cx)?;
+        self.open_drain_check(value, self.tafcr, cx)?;
         let mut pins = Vec::new();
         for (output, carried) in self.outputs.iter().zip(carried(value)) {
             match (output, carried) {
@@ -313,7 +313,7 @@ impl Regs {
     /// Refuse the STM32F3's RTC_ALARM in open-drain mode on a pin whose GPIO is
     /// not in input mode: "In this particular case, the GPIO must be configured
     /// as input" (RM0316 rev 10 section 27.3.2).
-    pub(super) fn check_open_drain(
+    pub(super) fn open_drain_check(
         &self,
         cr: u32,
         tafcr: u32,
@@ -333,7 +333,7 @@ impl Regs {
     }
 
     /// Refuse a setup of CALIB in RTC_CR `value` that the model does not have.
-    fn check_calib(&self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn calib_check(&self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         let old = self.cr;
         if old & COE != 0 {

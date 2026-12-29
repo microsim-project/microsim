@@ -8,7 +8,7 @@
 
 mod board;
 
-pub use board::{Board, Error, START_UP, cell_chip, place_crystal};
+pub use board::{Board, Error, START_UP, cell_chip, crystal_place};
 
 /// splitmix32's output function: one step of its state, then a mix. The
 /// firmware has the same.

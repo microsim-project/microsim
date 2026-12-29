@@ -217,14 +217,14 @@ pub(crate) struct PioNets {
 
 /// Add the input of a digital pin on `net` to the chip being built, which
 /// reads by the voltage between the chip's rails.
-pub(crate) fn add_input(
+pub(crate) fn input_add(
     sim: &mut sim::Builder,
     net: NetId,
     thresholds: &[(f64, Thresholds)],
 ) -> InputId {
     let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
     let now = sim.now();
-    sim.nets_mut().add_input(net, rails, thresholds.to_vec(), now)
+    sim.nets_mut().input_add(net, rails, thresholds.to_vec(), now)
 }
 
 /// A pad, with the net of its pin.
@@ -273,8 +273,8 @@ impl Pad {
         signal: Signal,
     ) -> Pad {
         let drivers = STRENGTHS
-            .map(|kind| sim.add_driver(net, characteristics.pad_drivers.of_kind(name, kind)));
-        let reads = add_input(sim, net, &characteristics.thresholds);
+            .map(|kind| sim.driver_add(net, characteristics.pad_drivers.of_kind(name, kind)));
+        let reads = input_add(sim, net, &characteristics.thresholds);
         let (out, oe, pio, pwm, spi, i2c) = (false, false, None, None, None, None);
         let io = IO_RESET;
         let pad = Pad {
@@ -312,7 +312,7 @@ impl Pad {
 
     /// Whether the model has what a value of the pad's register in
     /// IO_BANK0 or IO_QSPI asks for.
-    pub fn check_io(&self, io: u32) -> Result<(), Refused> {
+    pub fn io_check(&self, io: u32) -> Result<(), Refused> {
         match (io & FUNCSEL, self.signal) {
             (FUNCSEL_SIO | FUNCSEL_NULL, _)
             | (
@@ -599,11 +599,11 @@ mod tests {
     /// 3.135 V (table 655).
     fn held(supply: f64, pin: &str, volts: f64) -> (Standalone, SourceId) {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", supply);
-        let net = sim.add_net("HELD");
-        let source = sim.add_source(net, rails.gnd, volts);
-        let usb = sim.add_net("USB_VDD");
-        sim.add_source(usb, rails.gnd, 3.3);
+        let rails = sim.supply_add("VCC", "GND", supply);
+        let net = sim.net_add("HELD");
+        let source = sim.source_add(net, rails.gnd, volts);
+        let usb = sim.net_add("USB_VDD");
+        sim.source_add(usb, rails.gnd, 3.3);
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
         let id = Mcu::builder("U1", config(&rom))
@@ -688,7 +688,7 @@ mod tests {
         assert_eq!(chip.read(INTR0, Size::Word).map(|intr| intr & 0xF), Ok(0b0001));
         // The read took the chip a few cycles past `time`.
         chip.advance_to(time + Time::from_us(1)).unwrap();
-        chip.sim.set_source(source, 2.0);
+        chip.sim.source_set(source, 2.0);
         chip.advance_to(time + Time::from_us(2)).unwrap();
         assert_eq!(chip.read(INTR0, Size::Word).map(|intr| intr & 0xF), Ok(0b1010));
     }

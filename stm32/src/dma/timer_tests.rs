@@ -11,7 +11,7 @@ use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
 use microsim_core::{ComponentFault, Fault, FindingKind};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32c031::{Config, device};
@@ -56,7 +56,7 @@ fn bench() -> Bench {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let w =
         |mcu: &mut Standalone, addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
     w(&mut mcu, 0x4002_1038, 1 | 1 << 8); // AHBENR: DMA1, and FLASH as after reset
@@ -453,7 +453,7 @@ fn the_core_may_not_use_dmar() {
             b main
         "
     );
-    b.mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    b.mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let what = "an access to TIMx_DMAR from the core, which the manual describes for DMA bursts \
                 only";
     let fault = ComponentFault::Peripheral {

@@ -12,7 +12,7 @@ use crate::sim::{TaskCx, Time};
 ///
 /// Only pulses between plain 0s and 1s count: what a pin does while it
 /// floats, before the firmware sets it up, is no pulse.
-pub fn check_pulse(
+pub fn pulse_check(
     cx: TaskCx,
     input: In,
     before: Level,
@@ -32,7 +32,7 @@ pub fn check_pulse(
 ///
 /// `by` names the requirement. Only the edges that clock the part count, so
 /// a caller passes the time of the last of those, if there was one.
-pub fn check_frequency(
+pub fn frequency_check(
     cx: TaskCx,
     input: In,
     previous: Option<Time>,

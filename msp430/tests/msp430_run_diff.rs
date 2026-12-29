@@ -14,7 +14,7 @@
 //! instruction of the CPU as CPUX's, so illegal words are not compared.
 
 use microsim_asm::msp430_asm;
-use microsim_loader::{EM_MSP430, parse_elf};
+use microsim_loader::{EM_MSP430, elf_parse};
 use microsim_msp430::bare::{Machine, RAM_SIZE, Stepped};
 use microsim_msp430::{Registers, flag};
 
@@ -39,7 +39,7 @@ fn wide(registers: &Registers) -> [u32; 16] {
 fn compare(name: &str, elf: &[u8]) -> u32 {
     let machine = || {
         let mut machine = Machine::new();
-        machine.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+        machine.load(&elf_parse(elf, EM_MSP430).unwrap()).unwrap();
         machine.reset();
         // The simulator starts at the entry point, which is where the reset
         // vector points.
@@ -66,7 +66,7 @@ fn compare(name: &str, elf: &[u8]) -> u32 {
         let before = machine.cpu.registers();
         let pc = before.pc();
         let words: Vec<u16> =
-            (0..3).filter_map(|i| machine.mem.peek_word(u32::from(pc) + 2 * i)).collect();
+            (0..3).filter_map(|i| machine.mem.word_peek(u32::from(pc) + 2 * i)).collect();
         match record {
             Record::Step(want) => {
                 let mut want = registers(want);
@@ -82,7 +82,7 @@ fn compare(name: &str, elf: &[u8]) -> u32 {
                     want.r[2] &= !flag::V;
                 }
                 if got != want && disagreement(words[0], &wide(&got), &wide(&want)) {
-                    machine.cpu.set_registers(want);
+                    machine.cpu.registers_set(want);
                     got = want;
                 }
                 assert_eq!(

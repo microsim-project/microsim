@@ -95,7 +95,7 @@ fn the_pll_doubles_or_triples_the_hsi() {
     for (mul, hz) in [(0b00, 48 * MHZ), (0b01, 72 * MHZ)] {
         let mut b = bench();
         hsi(&mut b, 4);
-        b.shared.clocks.set_flash_latency(2).unwrap();
+        b.shared.clocks.flash_latency_set(2).unwrap();
         b.write(PLLCFGR, mul << 2 | 0b10);
         b.write(CR, HSION | PLLON);
         b.write(CFGR, PLL);
@@ -110,7 +110,7 @@ fn the_pll_doubles_or_triples_the_hsi() {
 #[test]
 fn the_pll_triples_the_hse() {
     let mut b = bench();
-    b.shared.clocks.set_flash_latency(2).unwrap();
+    b.shared.clocks.flash_latency_set(2).unwrap();
     b.write(PLLCFGR, 0b0111);
     assert!(b.refuses(CR, HSION | PLLON), "without the HSE");
     b.write(CR, HSION | HSEON | PLLON);
@@ -157,7 +157,7 @@ fn the_pll_of_the_py32f07x_triples_16_mhz_for_the_usb_device() {
     for chip in [py32f071::device(), py32f072::device()] {
         let mut b = bench_with(F040, chip, 24 * MHZ);
         hsi(&mut b, 2);
-        b.shared.clocks.set_flash_latency(1).unwrap();
+        b.shared.clocks.flash_latency_set(1).unwrap();
         b.write(PLLCFGR, 0b01 << 2 | 0b10);
         b.write(CR, HSION | PLLON);
         b.write(CFGR, PLL);

@@ -140,10 +140,10 @@ pub(super) trait Host: Registers {
     /// Change the flags of I2S now, keeping the interrupt request from before
     /// for this cycle, and drive the DMA requests that the change sets or
     /// clears.
-    fn change_i2s<T>(&mut self, cx: &mut BusCx, change: impl FnOnce(&mut I2s) -> T) -> T;
+    fn i2s_change<T>(&mut self, cx: &mut BusCx, change: impl FnOnce(&mut I2s) -> T) -> T;
     /// I2SE set, or I2S stopped: hold or release the clock that I2S counts,
     /// take its cycles for [`Host::i2s_clock`], and count the switch.
-    fn hold_i2s_clock(&mut self, on: bool, cx: &mut BusCx);
+    fn i2s_clock_hold(&mut self, on: bool, cx: &mut BusCx);
     /// Tell the gate what closing it would do now.
     fn tell_gate(&mut self, cx: &mut BusCx);
 }
@@ -346,13 +346,13 @@ impl I2s {
     }
 
     /// What a read of SPI_SR clears.
-    pub(super) fn read_sr(&mut self) {
+    pub(super) fn sr_read(&mut self) {
         self.ovr_seen |= self.ovr;
         self.udr = false;
     }
 
     /// The last half-word received. `None` if there was none.
-    pub(super) fn read_dr(&mut self) -> Option<u16> {
+    pub(super) fn dr_read(&mut self) -> Option<u16> {
         self.rxne = false;
         if std::mem::take(&mut self.ovr_seen) {
             self.ovr = false;
@@ -360,7 +360,7 @@ impl I2s {
         self.rx
     }
 
-    pub(super) fn write_dr(&mut self, value: u16) -> Result<(), PeripheralFault> {
+    pub(super) fn dr_write(&mut self, value: u16) -> Result<(), PeripheralFault> {
         let what = if self.cfgr & I2SE == 0 {
             "writing SPI_DR in I2S mode with I2SE clear"
         } else if !self.sends() {
@@ -398,7 +398,7 @@ impl I2s {
 }
 
 /// Write SPI_I2SCFGR.
-pub(super) fn write_cfgr(
+pub(super) fn cfgr_write(
     host: &mut impl Host,
     value: u32,
     cx: &mut BusCx,
@@ -463,7 +463,7 @@ pub(super) fn write_cfgr(
 }
 
 /// Write SPI_I2SPR.
-pub(super) fn write_pr(host: &mut impl Host, value: u32) -> Result<(), PeripheralFault> {
+pub(super) fn pr_write(host: &mut impl Host, value: u32) -> Result<(), PeripheralFault> {
     let what = if value & !(MCKOE | ODD | I2SDIV) != 0 {
         "a reserved bit of SPI_I2SPR"
     } else if host.i2s().is_on() && value != host.i2s().pr {
@@ -478,7 +478,7 @@ pub(super) fn write_pr(host: &mut impl Host, value: u32) -> Result<(), Periphera
 /// I2SE set, or I2S has stopped: hold the clock, and drive or release the
 /// pins.
 fn switch(host: &mut impl Host, on: bool, cx: &mut BusCx) {
-    host.hold_i2s_clock(on, cx);
+    host.i2s_clock_hold(on, cx);
     let i2s = host.i2s_mut();
     if on {
         *i2s = I2s { tx: None, chside: false, ran_out: false, ..i2s.clone() };
@@ -535,7 +535,7 @@ impl<'a, H: Host> Audio<'a, H> {
 
     /// Change the flags now, and what depends on them.
     fn change<T>(&self, change: impl FnOnce(&mut I2s) -> T) -> T {
-        self.cx.access(|regs, bus| regs.change_i2s(bus, change))
+        self.cx.access(|regs, bus| regs.i2s_change(bus, change))
     }
 
     /// Put bit `bit` of a frame, which has `word` in its half-word, on SD.
@@ -626,11 +626,11 @@ impl<'a, H: Host> Controller<'a, H> {
         }
     }
 
-    fn drive_ck(&self, high: bool) {
+    fn ck_drive(&self, high: bool) {
         self.audio.cx.drive(self.audio.pins.sck, if high { Drive::High } else { Drive::Low });
     }
 
-    fn drive_ws(&self, high: bool) {
+    fn ws_drive(&self, high: bool) {
         self.audio.cx.drive(self.audio.pins.nss, if high { Drive::High } else { Drive::Low });
     }
 
@@ -660,15 +660,15 @@ impl<'a, H: Host> Controller<'a, H> {
         if !self.idle {
             // CK has to rise before it can fall.
             self.until(fall).await?;
-            self.drive_ck(true);
+            self.ck_drive(true);
             fall += self.high;
         }
         if format.leads() {
             self.until(fall).await?;
-            self.drive_ck(false);
-            self.drive_ws(format.begins());
+            self.ck_drive(false);
+            self.ws_drive(format.begins());
             self.until(fall + self.low).await?;
-            self.drive_ck(true);
+            self.ck_drive(true);
             fall += self.low + self.high;
         }
         let mut goes_on = true;
@@ -676,7 +676,7 @@ impl<'a, H: Host> Controller<'a, H> {
         while goes_on {
             for bit in 0..format.bits() {
                 self.until(fall).await?;
-                self.drive_ck(false);
+                self.ck_drive(false);
                 if self.audio.sends {
                     if bit % 16 == 0 {
                         word = self.next_word(bit).await?;
@@ -689,11 +689,11 @@ impl<'a, H: Host> Controller<'a, H> {
                 // After the last frame WS rests, which only the standards that
                 // are ahead with it have to know now.
                 if goes_on || !format.leads() {
-                    self.drive_ws(format.ws(bit));
+                    self.ws_drive(format.ws(bit));
                 }
                 let rise = fall + self.low;
                 self.until(rise).await?;
-                self.drive_ck(true);
+                self.ck_drive(true);
                 fall = rise + self.high;
                 if !self.audio.sends {
                     self.until(rise + 1).await?;
@@ -709,8 +709,8 @@ impl<'a, H: Host> Controller<'a, H> {
             }
         }
         self.until(fall).await?;
-        self.drive_ck(self.idle);
-        self.drive_ws(!format.begins());
+        self.ck_drive(self.idle);
+        self.ws_drive(!format.begins());
         self.audio.change(|i2s| i2s.busy = false);
         Ok(())
     }
@@ -834,7 +834,7 @@ impl<'a, H: Host> Target<'a, H> {
                 started = now;
             }
             if bit + 1 == format.bits() {
-                self.check_frequency(started, now);
+                self.frequency_check(started, now);
             } else if self.ws != format.ws(bit) && self.follows_ws(bit) {
                 let what = "an I2S target whose WS does not go with the length of a channel";
                 return Err(self.audio.fault(what).await);
@@ -892,7 +892,7 @@ impl<'a, H: Host> Target<'a, H> {
 
     /// Report a CK that was too fast from the first to the last bit of a frame.
     /// The GPIO passes each on up to a cycle late.
-    fn check_frequency(&self, first: u64, last: u64) {
+    fn frequency_check(&self, first: u64, last: u64) {
         let periods = self.audio.format.bits() as u64 - 1;
         let hz = self.audio.cx.nets(|_, clock| clock.hz());
         let fastest = self.audio.cx.regs(|regs| regs.fastest_target_ck(self.audio.sends));

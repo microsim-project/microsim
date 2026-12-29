@@ -104,7 +104,7 @@ enum PowerOn {
 }
 
 /// What an oscillator domain runs from. See
-/// [`BusCx::switch_oscillator`](crate::peripheral::BusCx::switch_oscillator).
+/// [`BusCx::oscillator_switch`](crate::peripheral::BusCx::oscillator_switch).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OscillatorSource {
     /// The chip's clock, from its next edge on, whatever its frequency.
@@ -122,11 +122,11 @@ pub enum OscillatorSource {
     Phased { hz: u64, phase: Time, lead: Option<Time> },
 }
 
-/// What a peripheral asked of an oscillator. See [`BusCx::start_oscillator`].
+/// What a peripheral asked of an oscillator. See [`BusCx::oscillator_start`].
 ///
 /// A switch is a stop and then a start.
 ///
-/// [`BusCx::start_oscillator`]: crate::peripheral::BusCx::start_oscillator
+/// [`BusCx::oscillator_start`]: crate::peripheral::BusCx::oscillator_start
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Oscillate {
     /// Start it, unless it runs, with its first edge at `first`, at `hz`, or
@@ -195,7 +195,7 @@ impl Domains {
     /// Add an oscillator domain of `hz`, whose edge 0 falls on the chip's,
     /// running from then on, or stopped after it until it is started. Only
     /// before the chip's clock has counted a cycle.
-    pub(super) fn add_oscillator(&mut self, hz: u64, running: bool) -> DomainId {
+    pub(super) fn oscillator_add(&mut self, hz: u64, running: bool) -> DomainId {
         let id = DomainId(self.domains.len());
         self.oscillators = true;
         let mut clock = Clock::starting(hz, self.domains[0].clock.time_of_edge(0));
@@ -243,7 +243,7 @@ impl Domains {
     /// Have an oscillator that runs from the start run from `source`, its edge
     /// 0 staying where it is, or moving to the source's first edge from there
     /// if that has a phase. Only before anything has counted its edges.
-    pub(super) fn set_oscillator(&mut self, id: DomainId, source: BoardClock) {
+    pub(super) fn oscillator_set(&mut self, id: DomainId, source: BoardClock) {
         let BoardClock { hz, phase } = source;
         let domain = &mut self.domains[id.0];
         assert!(
@@ -258,7 +258,7 @@ impl Domains {
 
     /// Have an oscillator that has run before run from `source` from `time` on,
     /// at which the chip's supply is back. It goes on counting.
-    pub(super) fn restart_oscillator(&mut self, id: DomainId, source: BoardClock, time: Time) {
+    pub(super) fn oscillator_restart(&mut self, id: DomainId, source: BoardClock, time: Time) {
         let BoardClock { hz, phase } = source;
         let domain = &mut self.domains[id.0];
         domain.oscillator = Some(PowerOn::Own(hz));
@@ -520,7 +520,7 @@ impl Domains {
     }
 
     /// Change the chip's clock at `now`, and every domain that runs with it.
-    pub(super) fn change_chip(&mut self, now: Time, change: ClockChange) {
+    pub(super) fn chip_change(&mut self, now: Time, change: ClockChange) {
         let (chip, domains) = self.domains.split_first_mut().expect("the chip's domain");
         chip.clock.change_at(now, change);
         let follow = |domain: &&mut Domain| !domain.own_edges && domain.clock.stopped().is_none();
@@ -554,7 +554,7 @@ impl Domains {
 
     /// Note a reset of the chip after `cause` at its edge `cycle`, and
     /// whether it is held in reset, in every domain's cycles.
-    pub(super) fn note_reset(&mut self, cause: Reset, cycle: u64, held: bool) {
+    pub(super) fn reset_note(&mut self, cause: Reset, cycle: u64, held: bool) {
         for index in 0..self.domains.len() {
             let own = self.cycle_at(DomainId(index), cycle);
             let domain = &mut self.domains[index];
@@ -621,9 +621,9 @@ mod tests {
     }
 
     /// Change the chip's clock to `hz` from its edge `from_edge`.
-    fn set_chip(domains: &mut Domains, from_edge: u64, hz: u64) {
+    fn chip_set(domains: &mut Domains, from_edge: u64, hz: u64) {
         let change = ClockChange { from_edge, rate: hz.into(), phase: None, at: None };
-        domains.change_chip(Time::ZERO, change);
+        domains.chip_change(Time::ZERO, change);
     }
 
     #[test]
@@ -700,7 +700,7 @@ mod tests {
         assert!(!domains.is_empty() && domains.len() == 3);
         assert_eq!((first.index(), second.index()), (1, 2));
         assert!(!domains.has_oscillators());
-        domains.add_oscillator(32_768, true);
+        domains.oscillator_add(32_768, true);
         assert!(domains.has_oscillators());
     }
 
@@ -738,11 +738,11 @@ mod tests {
         domains.set(gated, false, 10);
         domains.set(gated, true, 19);
         domains.set(master, false, 30);
-        set_chip(&mut domains, 40, 3_000_000);
+        chip_set(&mut domains, 40, 3_000_000);
         assert_eq!(domains.clock(gated).stopped(), Some(21));
         assert_eq!(domains.clock(gated).time_of_edge(21), Time::from_us(30));
         domains.set(master, true, 50);
-        set_chip(&mut domains, 60, 7_000_000);
+        chip_set(&mut domains, 60, 7_000_000);
         let chip = domains.chip().clone();
         for edge in [51, 52, 59, 60, 61, 1000] {
             assert_eq!(domains.clock(master).time_of_edge(edge - 20), chip.time_of_edge(edge));
@@ -757,7 +757,7 @@ mod tests {
         let (mut domains, _, gated) = domains();
         domains.set(gated, false, 10);
         domains.set(gated, true, 20);
-        set_chip(&mut domains, 20, 2_000_000);
+        chip_set(&mut domains, 20, 2_000_000);
         let chip = domains.chip().clone();
         assert_eq!(domains.clock(gated).time_of_edge(11), chip.time_of_edge(21));
         assert_eq!(domains.clock(gated).time_of_edge(20), chip.time_of_edge(30));
@@ -781,7 +781,7 @@ mod tests {
         let (mut domains, _, gated) = domains();
         domains.set(gated, false, 10);
         domains.set(gated, true, 19);
-        domains.note_reset(Reset::External, 30, true);
+        domains.reset_note(Reset::External, 30, true);
         assert_eq!(domains.last_reset(DomainId::CHIP), Some((Reset::External, 30)));
         assert_eq!(domains.last_reset(gated), Some((Reset::External, 21)));
         assert_eq!(domains.running_since(gated), None);
@@ -803,7 +803,7 @@ mod tests {
     /// A chip at 1 MHz with a crystal of 1.8432 MHz.
     fn crystal() -> (Domains, DomainId) {
         let mut domains = Domains::new(Clock::new(1_000_000));
-        let crystal = domains.add_oscillator(1_843_200, true);
+        let crystal = domains.oscillator_add(1_843_200, true);
         (domains, crystal)
     }
 
@@ -834,7 +834,7 @@ mod tests {
     #[test]
     fn an_oscillator_keeps_its_frequency_when_the_chips_changes() {
         let (mut domains, crystal) = crystal();
-        set_chip(&mut domains, 40, 3_000_000);
+        chip_set(&mut domains, 40, 3_000_000);
         let clock = Clock::new(1_843_200);
         assert_eq!(domains.clock(crystal).time_of_edge(500), clock.time_of_edge(500));
         assert_eq!(domains.reset(50), []);
@@ -858,7 +858,7 @@ mod tests {
     /// stopped at power-on.
     fn stopped() -> (Domains, DomainId) {
         let mut domains = Domains::new(Clock::new(1_000_000));
-        let lsi = domains.add_oscillator(400_000, false);
+        let lsi = domains.oscillator_add(400_000, false);
         (domains, lsi)
     }
 
@@ -908,7 +908,7 @@ mod tests {
     #[test]
     fn a_peripheral_polled_before_the_time_of_a_stop_has_not_seen_the_last_edge() {
         let mut domains = Domains::new(Clock::new(1_000_000));
-        let crystal = domains.add_oscillator(400_000, true);
+        let crystal = domains.oscillator_add(400_000, true);
         domains.oscillate(crystal, Oscillate::Stop(Time::from_us(5)));
         let nets = Nets::default();
         for (cycle, moment, expected) in
@@ -916,9 +916,9 @@ mod tests {
         {
             let (mut shared, mut effects) = ((), Vec::new());
             let mut cx = BusCx::new(cycle, &nets, domains.chip(), &mut effects);
-            cx.set_chip(&domains, &mut shared, None, None, 0, false);
+            cx.chip_set(&domains, &mut shared, None, None, 0, false);
             if let Some(at) = moment {
-                cx.set_moment(at);
+                cx.moment_set(at);
             }
             cx.enter(crystal);
             assert_eq!(cx.cycle, expected, "at the chip's edge {cycle}, or at {moment:?}");
@@ -941,7 +941,7 @@ mod tests {
     #[test]
     fn a_reset_runs_each_oscillator_as_at_power_on() {
         let (mut domains, lsi) = stopped();
-        let crystal = domains.add_oscillator(1_843_200, true);
+        let crystal = domains.oscillator_add(1_843_200, true);
         assert_eq!(domains.oscillators_to_reset(5), []);
         domains.oscillate(lsi, start(Time::from_us(10)));
         domains.oscillate(crystal, Oscillate::Stop(Time::from_us(20)));
@@ -980,7 +980,7 @@ mod tests {
         assert_eq!((domains.cycle_at(lsi, 10), domains.cycle_at(lsi, 11)), (37, 38));
         assert_eq!(domains.chip_cycle(lsi, 40), Some(13));
         assert_eq!(domains.clock(lsi).time_of_edge(38), Time::from_us(11));
-        set_chip(&mut domains, 20, 500_000);
+        chip_set(&mut domains, 20, 500_000);
         assert_eq!(domains.clock(lsi).time_of_edge(47), Time::from_us(20));
         assert_eq!(domains.clock(lsi).time_of_edge(48), Time::from_us(22));
         assert_eq!(domains.reset(20), [], "it has no gate");
@@ -995,7 +995,7 @@ mod tests {
         domains.oscillate(lsi, Oscillate::Stop(Time::from_us(10)));
         let last = domains.clock(lsi).time_of_edge(37);
         domains.oscillate(lsi, Oscillate::Follow(Time::from_us(10)));
-        set_chip(&mut domains, 10, 500_000);
+        chip_set(&mut domains, 10, 500_000);
         assert_eq!(domains.clock(lsi).time_of_edge(37), last);
         assert_eq!(domains.clock(lsi).time_of_edge(38), domains.chip().time_of_edge(11));
     }
@@ -1048,7 +1048,7 @@ mod tests {
         assert!(domains.has_oscillators());
         assert_eq!((domains.ticks(clock, 0), domains.cycle_at(clock, 7)), (true, 7));
         assert_eq!(domains.clock(clock).time_of_edge(7), Time::from_us(10));
-        set_chip(&mut domains, 20, 500_000);
+        chip_set(&mut domains, 20, 500_000);
         assert_eq!(domains.clock(clock).time_of_edge(21), Time::from_us(25));
     }
 
@@ -1118,8 +1118,8 @@ mod tests {
     #[test]
     fn an_oscillator_that_restarts_from_another_clock_goes_on_counting() {
         let mut domains = Domains::new(Clock::new(1_000_000));
-        let clock = domains.add_oscillator(4_000_000, true);
-        domains.restart_oscillator(clock, RESTART.0, RESTART.1);
+        let clock = domains.oscillator_add(4_000_000, true);
+        domains.oscillator_restart(clock, RESTART.0, RESTART.1);
         assert_eq!(domains.time_of(clock, 39), Some(Time::from_ns(9_750)));
         assert_eq!(domains.time_of(clock, 40), Some(Time::from_ns(10_100)));
         assert_eq!(domains.time_of(clock, 41), Some(Time::from_ns(10_600)));
@@ -1129,9 +1129,9 @@ mod tests {
     #[test]
     fn an_oscillator_that_was_stopped_restarts_with_the_edge_after_its_last() {
         let mut domains = Domains::new(Clock::new(1_000_000));
-        let clock = domains.add_oscillator(4_000_000, true);
+        let clock = domains.oscillator_add(4_000_000, true);
         domains.oscillate(clock, Oscillate::Stop(Time::from_us(5)));
-        domains.restart_oscillator(clock, RESTART.0, RESTART.1);
+        domains.oscillator_restart(clock, RESTART.0, RESTART.1);
         assert_eq!(domains.time_of(clock, 20), Some(Time::from_us(5)));
         assert_eq!(domains.time_of(clock, 21), Some(Time::from_ns(10_100)));
         assert_eq!(domains.oscillators_to_reset(10), [], "the reset leaves it as it is");

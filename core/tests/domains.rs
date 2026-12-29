@@ -126,7 +126,7 @@ impl MemoryMapped for Keeper {
     /// The cycle of the domain it gates.
     fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if addr == RESETS {
-            cx.reset_peripheral(TICKER, true);
+            cx.peripheral_reset(TICKER, true);
         }
         self.requests |= addr == REQUESTS;
         let domain = *self.domain.get().expect("the chip has the domain");
@@ -235,8 +235,8 @@ fn chip_of<P: Peripheral>(
     let plan = plan.to_vec();
     let keeper_domain = domain.clone();
     let peripherals = Box::new(move |b: &mut Builder| {
-        let net = b.add_net("NET");
-        let driver = b.add_driver(net, Electrical::PLACEHOLDER);
+        let net = b.net_add("NET");
+        let driver = b.driver_add(net, Electrical::PLACEHOLDER);
         let mut peripherals = Peripherals::new();
         let drive = drive.map(|at| (at, driver));
         let keeper = Keeper { domain: keeper_domain, plan, drive, requests: false };
@@ -248,10 +248,10 @@ fn chip_of<P: Peripheral>(
         (peripherals, map)
     });
     let setup = Box::new(move |chip: &mut microsim_core::chip::Chip| {
-        let gated = chip.add_domain(DomainId::CHIP, open);
+        let gated = chip.domain_add(DomainId::CHIP, open);
         chip.place(ticker_id(), gated);
         if under {
-            chip.add_domain(gated, true);
+            chip.domain_add(gated, true);
         }
         domain.set(gated).expect("set once");
     });
@@ -404,7 +404,7 @@ fn a_peripheral_hears_its_clock_change_after_that_of_another_domain() {
                 cx.access(|_, bus| bus.gate(domain, open));
             }
             cx.until(70).await;
-            cx.access(|_, bus| bus.set_frequency(bus.cycle + 1, 2_000_000));
+            cx.access(|_, bus| bus.frequency_set(bus.cycle + 1, 2_000_000));
         };
         let heard = async {
             loop {
@@ -429,7 +429,7 @@ fn a_peripheral_hears_its_clock_change_after_that_of_another_domain() {
         pins: BTreeMap::new(),
         supplies: Vec::new(),
         setup: Box::new(move |chip| {
-            domain.set(chip.add_domain(DomainId::CHIP, true)).expect("set once");
+            domain.set(chip.domain_add(DomainId::CHIP, true)).expect("set once");
         }),
     };
     let mut chip = Standalone::<Toy>::new(config).expect("the chip builds");
@@ -520,7 +520,7 @@ impl Peripheral for Plain {
         cx.wait(WaitRequest::Wait(0, WaitFor::Net(self.net), waker));
     }
 
-    fn set_waker(&mut self, waker: Waker) {
+    fn waker_set(&mut self, waker: Waker) {
         self.waker = Some(waker);
     }
 }

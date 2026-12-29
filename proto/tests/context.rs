@@ -65,8 +65,8 @@ fn chip(
     let times = Times::default();
     let (built, gated, kept) = (bench.clone(), domain.clone(), times.clone());
     let peripherals = Box::new(move |b: &mut Builder| {
-        let input = b.add_net("INPUT");
-        built.set(b.add_driver(input, Electrical::PLACEHOLDER)).expect("built once");
+        let input = b.net_add("INPUT");
+        built.set(b.driver_add(input, Electrical::PLACEHOLDER)).expect("built once");
         let mut peripherals = Peripherals::new();
         let follower = Async::new(NoRegisters, move |cx| follow(cx, input, kept.clone()));
         peripherals.push("FOLLOWER", follower.between_edges());
@@ -101,8 +101,8 @@ fn ns(ns: u64) -> Time {
 /// The wait of 1 µs from it ends at the first edge after 5.1 µs.
 #[test]
 fn a_peripheral_in_an_oscillator_sees_a_net_change_when_it_does() {
-    let (mut chip, bench, times) = chip(|chip| chip.add_oscillator(400_000, true), Vec::new());
-    chip.schedule_drive(bench, Drive::High, ns(4_100));
+    let (mut chip, bench, times) = chip(|chip| chip.oscillator_add(400_000, true), Vec::new());
+    chip.driver_schedule(bench, Drive::High, ns(4_100));
     chip.advance_to(ns(12_000)).expect("nothing is wrong");
     assert_eq!(*times.lock().unwrap(), [ns(4_100), ns(4_100), ns(7_500)]);
 }
@@ -111,9 +111,9 @@ fn a_peripheral_in_an_oscillator_sees_a_net_change_when_it_does() {
 /// too, and the wait ends at the edge after 5.1 µs, not in a poll before it.
 #[test]
 fn a_peripheral_that_runs_between_edges_waits_until_an_edge() {
-    let (mut chip, bench, times) = chip(|chip| chip.add_domain(DomainId::CHIP, true), Vec::new());
-    chip.schedule_drive(bench, Drive::High, ns(4_100));
-    chip.schedule_drive(bench, Drive::Low, ns(5_300));
+    let (mut chip, bench, times) = chip(|chip| chip.domain_add(DomainId::CHIP, true), Vec::new());
+    chip.driver_schedule(bench, Drive::High, ns(4_100));
+    chip.driver_schedule(bench, Drive::Low, ns(5_300));
     chip.advance_to(ns(12_000)).expect("nothing is wrong");
     assert_eq!(*times.lock().unwrap(), [ns(4_100), ns(4_100), ns(6_000)]);
 }
@@ -124,8 +124,8 @@ fn a_peripheral_that_runs_between_edges_waits_until_an_edge() {
 #[test]
 fn a_wait_for_a_time_lasts_until_a_stopped_clock_runs_again() {
     let gates = vec![(3, false), (20, true)];
-    let (mut chip, bench, times) = chip(|chip| chip.add_domain(DomainId::CHIP, true), gates);
-    chip.schedule_drive(bench, Drive::High, ns(4_100));
+    let (mut chip, bench, times) = chip(|chip| chip.domain_add(DomainId::CHIP, true), gates);
+    chip.driver_schedule(bench, Drive::High, ns(4_100));
     chip.advance_to(ns(40_000)).expect("nothing is wrong");
     let times = times.lock().unwrap();
     assert_eq!(times[..2], [ns(4_100), ns(4_100)]);

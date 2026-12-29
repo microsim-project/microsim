@@ -3,7 +3,7 @@ use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Sim, Time};
 
 use super::{Timing, buffer, inverting_buffer};
-use crate::testing::{check_function_table, output_delay};
+use crate::testing::{function_table_check, output_delay};
 
 /// A buffer enabled while its one control is low, with delays that differ.
 fn chip(sim: &mut Builder, [enable, input]: [NetId; 2], [output]: [NetId; 1]) {
@@ -45,13 +45,13 @@ fn an_input_change_during_an_enable_waits_for_it() {
     // Enabled at 0, enable time 20 ns. The input changes 5 ns into it, and
     // would take 10 ns: the output follows at 20 ns.
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let [enable, input, output] = ["EN", "IN", "OUT"].map(|name| sim.add_net(name));
-    let u1 = sim.add_component("U1", None);
-    sim.set_rails(u1, rails);
+    let rails = sim.rails_add("VCC", "GND");
+    let [enable, input, output] = ["EN", "IN", "OUT"].map(|name| sim.net_add(name));
+    let u1 = sim.component_add("U1", None);
+    sim.rails_set(u1, rails);
     chip(&mut sim.build(u1), [enable, input], [output]);
-    let mut bench = sim.build_component("bench", None).on(rails);
-    let [en, data] = [enable, input].map(|net| bench.add_driver(net, Electrical::PLACEHOLDER));
+    let mut bench = sim.component_build("bench", None).on(rails);
+    let [en, data] = [enable, input].map(|net| bench.driver_add(net, Electrical::PLACEHOLDER));
     bench.drive(en, Drive::High);
     bench.drive(data, Drive::Low);
     bench.spawn(move |cx| async move {
@@ -87,5 +87,5 @@ fn an_inverting_buffer_drives_the_complement() {
         "L H  L",
         "H X  Z",
     ];
-    check_function_table(chip, &rows);
+    function_table_check(chip, &rows);
 }

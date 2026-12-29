@@ -152,7 +152,7 @@ fn the_controller_runs_on_the_hse() {
     let mut bus = Bus::new();
     let ends = HSE_PADS.map(|pad| bus.b.mcu.pad(pad).unwrap());
     let ground = bus.b.mcu.rails.gnd;
-    add_crystal(&mut bus.b.mcu.sim, ends, ground, 24_000_000, Some(Time::from_us(100)));
+    crystal_add(&mut bus.b.mcu.sim, ends, ground, 24_000_000, Some(Time::from_us(100)));
     bus.b.or(RCC_CCIPR, CANSEL);
     bus.b.or(RCC_CR, HSEON);
     assert!(bus.b.unreadable(reg::MCR).contains("CANSEL"), "the HSE starts up");

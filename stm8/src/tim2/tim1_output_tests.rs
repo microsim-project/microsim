@@ -12,7 +12,7 @@ use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{in_chip, named};
@@ -78,7 +78,7 @@ const MAX_CYCLES: u64 = 10_000;
 fn idle() -> Standalone {
     let config = Config::new(device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
+    mcu.load(&ihex_parse(stm8_asm!("wfi")).unwrap()).unwrap();
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     write(&mut mcu, PC_CR1, 0x02);
     write(&mut mcu, PH_CR1, 0x80);
@@ -130,9 +130,9 @@ fn step(mcu: &mut Standalone) -> (Level, Level) {
 /// A driver on BKIN's pin, PE3, which it drives high from now.
 fn break_input(mcu: &mut Standalone) -> DriverId {
     let pe3 = mcu.pad("PE3").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(pe3, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(pe3, bench, Electrical::PLACEHOLDER);
     drive(mcu, driver, Drive::High);
     driver
 }
@@ -140,7 +140,7 @@ fn break_input(mcu: &mut Standalone) -> DriverId {
 /// Drive `drive` with `driver` from the current cycle on.
 fn drive(mcu: &mut Standalone, driver: DriverId, drive: Drive) {
     let now = mcu.time_of_cycle(mcu.cycles());
-    mcu.schedule_drive(driver, drive, now);
+    mcu.driver_schedule(driver, drive, now);
 }
 
 /// Run channel 1 in PWM mode 1 with ARR = 19 and CCR1 = `ccr`, both outputs
@@ -445,12 +445,12 @@ const COMPLEMENTARY_PWM: &str = stm8_asm!(
 fn firmware_drives_complementary_pwm_that_a_break_stops() {
     let config = Config::new(device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(COMPLEMENTARY_PWM).unwrap()).unwrap();
+    mcu.load(&ihex_parse(COMPLEMENTARY_PWM).unwrap()).unwrap();
     let pe3 = mcu.pad("PE3").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let bkin = mcu.nets_mut().add_driver(pe3, bench, Electrical::PLACEHOLDER);
-    mcu.schedule_drive(bkin, Drive::Low, Time::from_us(200));
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let bkin = mcu.nets_mut().driver_add(pe3, bench, Electrical::PLACEHOLDER);
+    mcu.driver_schedule(bkin, Drive::Low, Time::from_us(200));
     assert_eq!(mcu.advance_to(Time::from_us(250)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
 

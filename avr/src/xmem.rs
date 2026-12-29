@@ -237,7 +237,7 @@ async fn bus_cycle(cx: &Cx<Regs>, addr: u16, write: Option<u8>, external: bool) 
     let toggle = if cx.level(settled) == Level::High { Drive::Low } else { Drive::High };
     let toggled = cx.changed(settled);
     cx.access(|regs, bus| {
-        regs.drive_ad(addr as u8, bus);
+        regs.ad_drive(addr as u8, bus);
         bus.drive(regs.wires.settle, toggle);
     });
     toggled.await;
@@ -333,7 +333,7 @@ impl Regs {
 
     /// Drive A15:8 with the bits of `address` that are the interface's,
     /// and let the others go.
-    fn drive_high_address(&self, bus: &mut BusCx) {
+    fn high_address_drive(&self, bus: &mut BusCx) {
         let bits = if self.enabled() { self.high_bits() } else { 0 };
         for (bit, &driver) in self.wires.a.iter().enumerate() {
             let level = self.address >> (8 + bit) & 1 != 0;
@@ -342,14 +342,14 @@ impl Regs {
     }
 
     /// Put `value` on AD7:0.
-    fn drive_ad(&self, value: u8, bus: &mut BusCx) {
+    fn ad_drive(&self, value: u8, bus: &mut BusCx) {
         for (bit, &driver) in self.wires.ad.iter().enumerate() {
             bus.drive(driver, drive(value >> bit & 1 != 0));
         }
     }
 
     /// Let AD7:0 go.
-    fn release_ad(&self, bus: &mut BusCx) {
+    fn ad_release(&self, bus: &mut BusCx) {
         for &driver in &self.wires.ad {
             bus.drive(driver, Drive::HighZ);
         }
@@ -359,14 +359,14 @@ impl Regs {
     fn address_out(&mut self, addr: u16, bus: &mut BusCx) {
         self.address = addr;
         bus.drive(self.wires.ale, Drive::High);
-        self.drive_high_address(bus);
+        self.high_address_drive(bus);
     }
 
     /// T3: a read lets AD7:0 go, and a write puts its data out.
     fn data_out(&self, write: Option<u8>, bus: &mut BusCx) {
         match write {
-            Some(value) => self.drive_ad(value, bus),
-            None => self.release_ad(bus),
+            Some(value) => self.ad_drive(value, bus),
+            None => self.ad_release(bus),
         }
     }
 
@@ -406,9 +406,9 @@ impl Regs {
     }
 
     /// Take the pins over, or give them back, as SRE and XMM say.
-    fn drive_pins(&self, was_enabled: bool, bus: &mut BusCx) {
+    fn pins_drive(&self, was_enabled: bool, bus: &mut BusCx) {
         let on = self.enabled();
-        self.drive_high_address(bus);
+        self.high_address_drive(bus);
         if on == was_enabled {
             return;
         }
@@ -421,7 +421,7 @@ impl Regs {
         bus.drive(self.wires.ale, idle_low);
         bus.drive(self.wires.rd, idle_high);
         bus.drive(self.wires.wr, idle_high);
-        self.release_ad(bus);
+        self.ad_release(bus);
     }
 
     /// An access to external memory, which the bus cycle answers.
@@ -468,7 +468,7 @@ impl MemoryMapped for Regs {
             XMCRB => self.xmcrb = value as u8 & (XMBK | XMM),
             _ => unreachable!("not an XMEM register: {addr:#x}"),
         }
-        self.drive_pins(was_enabled, cx);
+        self.pins_drive(was_enabled, cx);
         Ok(())
     }
 }

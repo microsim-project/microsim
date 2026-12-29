@@ -165,7 +165,7 @@ pub type Port = Async<Regs>;
 pub fn input(sim: &mut Builder, net: NetId, thresholds: &[(f64, Thresholds)]) -> InputId {
     let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
     let now = sim.now();
-    sim.nets_mut().add_input(net, rails, thresholds.to_vec(), now)
+    sim.nets_mut().input_add(net, rails, thresholds.to_vec(), now)
 }
 
 /// The port `description`, with a net for each of `device`'s pads that is
@@ -214,9 +214,9 @@ pub fn new(
         routes[pad.bit as usize] = carried.collect();
         let bit = 1 << pad.bit;
         // The board's net, if the wiring put the pin on one.
-        let net = *pins.entry(pad.name.clone()).or_insert_with(|| sim.add_net(&pad.name));
+        let net = *pins.entry(pad.name.clone()).or_insert_with(|| sim.net_add(&pad.name));
         regs.pins[pad.bit as usize] = Some((net, input(sim, net, &device.thresholds)));
-        drivers[pad.bit as usize] = Some(sim.add_driver(net, pad_drivers.of(&pad.name)));
+        drivers[pad.bit as usize] = Some(sim.driver_add(net, pad_drivers.of(&pad.name)));
         if pad.open_drain {
             regs.open_drain |= bit;
         }
@@ -248,7 +248,7 @@ pub fn new(
             sim.nets_mut().drive(driver, drive, now);
         }
     }
-    let line = line.map(|net| sim.add_driver(net, INTERNAL));
+    let line = line.map(|net| sim.driver_add(net, INTERNAL));
     let pins = Pins { outputs: routes, drivers, driven, line, line_driven: Drive::HighZ };
     Ok(Async::new(regs, move |cx| behaviour(cx, pins.clone())).between_edges())
 }

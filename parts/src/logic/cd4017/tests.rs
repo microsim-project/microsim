@@ -29,7 +29,7 @@ struct Controls {
 }
 
 fn pins(sim: &mut Sim, prefix: &str) -> Pins {
-    let mut net = |name: &str| sim.add_net(format!("{prefix}{name}"));
+    let mut net = |name: &str| sim.net_add(format!("{prefix}{name}"));
     Pins {
         clock: net("CLOCK"),
         clock_inhibit: net("CLOCK_INHIBIT"),
@@ -43,16 +43,16 @@ fn pins(sim: &mut Sim, prefix: &str) -> Pins {
 /// INHIBIT and RESET low from the start.
 fn bench(sim: &mut Sim, timing: Timing, rails: Rails) -> (Controls, Pins) {
     let pins = pins(sim, "");
-    let u1 = sim.add_component("U1", Some("CD4017B"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("CD4017B"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), pins, timing);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let controls = Controls {
         bench,
-        clock: sim.build(bench).add_driver(pins.clock, Electrical::PLACEHOLDER),
-        inhibit: sim.build(bench).add_driver(pins.clock_inhibit, Electrical::PLACEHOLDER),
-        reset: sim.build(bench).add_driver(pins.reset, Electrical::PLACEHOLDER),
+        clock: sim.build(bench).driver_add(pins.clock, Electrical::PLACEHOLDER),
+        inhibit: sim.build(bench).driver_add(pins.clock_inhibit, Electrical::PLACEHOLDER),
+        reset: sim.build(bench).driver_add(pins.reset, Electrical::PLACEHOLDER),
     };
     for driver in [controls.clock, controls.inhibit, controls.reset] {
         sim.drive(driver, Drive::Low);
@@ -95,7 +95,7 @@ fn history(sim: &Sim, net: NetId) -> Vec<(Time, Level)> {
 #[test]
 fn nobody_knows_the_count_until_reset() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         cx.delay(HALF).await;
@@ -120,7 +120,7 @@ fn nobody_knows_the_count_until_reset() {
 #[test]
 fn the_counter_counts_to_nine_and_wraps() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         pulse(cx, controls.reset).await;
@@ -133,7 +133,7 @@ fn the_counter_counts_to_nine_and_wraps() {
     });
     assert_eq!(sim.run_until(Time::from_us(40)), Ok(Stop::Deadline));
     let expected: Vec<_> = (0..12).map(|count| Some((count % 10, count % 10 < 5))).collect();
-    assert_eq!(sim.take_result(&task).unwrap(), expected);
+    assert_eq!(sim.result_take(&task).unwrap(), expected);
 }
 
 /// The decoded outputs and CARRY OUT follow CLOCK and RESET after the
@@ -149,7 +149,7 @@ fn outputs_follow_after_their_propagation_delays() {
         (Timing::MAX_5V, ns(650), ns(600), ns(530)),
     ] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins) = bench(&mut sim, timing, rails);
         let task = sim.build(controls.bench).spawn(move |cx| async move {
             pulse(cx, controls.reset).await;
@@ -163,7 +163,7 @@ fn outputs_follow_after_their_propagation_delays() {
             (fifth, cleared)
         });
         assert_eq!(sim.run_until(Time::from_us(40)), Ok(Stop::Deadline));
-        let (fifth, cleared) = sim.take_result(&task).unwrap();
+        let (fifth, cleared) = sim.result_take(&task).unwrap();
         let last = |net| *sim.nets().history(net).last().unwrap();
         assert_eq!(last(pins.outputs[4]).0, fifth + decode);
         assert_eq!(sim.nets().level_at(pins.outputs[5], fifth + decode), Level::High);
@@ -181,7 +181,7 @@ fn outputs_follow_after_their_propagation_delays() {
 #[test]
 fn clock_inhibit_high_holds_the_count() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         pulse(cx, controls.reset).await;
@@ -197,7 +197,7 @@ fn clock_inhibit_high_holds_the_count() {
         state(cx, pins)
     });
     assert_eq!(sim.run_until(Time::from_us(40)), Ok(Stop::Deadline));
-    assert_eq!(sim.take_result(&task).unwrap(), Some((1, true)));
+    assert_eq!(sim.result_take(&task).unwrap(), Some((1, true)));
 }
 
 /// With CLOCK held high, a falling CLOCK INHIBIT advances the count.
@@ -208,7 +208,7 @@ fn clock_inhibit_high_holds_the_count() {
 #[test]
 fn a_falling_clock_inhibit_counts_while_clock_is_high() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         pulse(cx, controls.reset).await;
@@ -225,7 +225,7 @@ fn a_falling_clock_inhibit_counts_while_clock_is_high() {
         state(cx, pins)
     });
     assert_eq!(sim.run_until(Time::from_us(40)), Ok(Stop::Deadline));
-    assert_eq!(sim.take_result(&task).unwrap(), Some((3, true)));
+    assert_eq!(sim.result_take(&task).unwrap(), Some((3, true)));
 }
 
 /// A high RESET clears the count to zero without waiting for a clock, and holds
@@ -235,7 +235,7 @@ fn a_falling_clock_inhibit_counts_while_clock_is_high() {
 #[test]
 fn reset_clears_the_count_at_once_and_holds_it() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     let task = sim.build(controls.bench).spawn(move |cx| async move {
         pulse(cx, controls.reset).await;
@@ -253,7 +253,7 @@ fn reset_clears_the_count_at_once_and_holds_it() {
     });
     assert_eq!(sim.run_until(Time::from_us(40)), Ok(Stop::Deadline));
     let zero = Some((0, true));
-    assert_eq!(sim.take_result(&task).unwrap(), (Some((7, false)), zero, zero));
+    assert_eq!(sim.result_take(&task).unwrap(), (Some((7, false)), zero, zero));
 }
 
 /// CARRY OUT clocks the next counter in a chain once every ten clocks.
@@ -263,22 +263,22 @@ fn reset_clears_the_count_at_once_and_holds_it() {
 #[test]
 fn carry_out_clocks_the_next_counter() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (first, second) = (pins(&mut sim, "1"), pins(&mut sim, "2"));
     let second = Pins { clock: first.carry_out, clock_inhibit: first.clock_inhibit, ..second };
     let second = Pins { reset: first.reset, ..second };
-    let u1 = sim.add_component("U1", Some("CD4017B"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("CD4017B"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), first, Timing::TYPICAL_5V);
-    let u2 = sim.add_component("U2", Some("CD4017B"));
-    sim.set_rails(u2, rails);
+    let u2 = sim.component_add("U2", Some("CD4017B"));
+    sim.rails_set(u2, rails);
     add(&mut sim.build(u2), second, Timing::TYPICAL_5V);
-    let mut bench = sim.build_component("bench", None).on(rails);
+    let mut bench = sim.component_build("bench", None).on(rails);
     let controls = Controls {
         bench: bench.component(),
-        clock: bench.add_driver(first.clock, Electrical::PLACEHOLDER),
-        inhibit: bench.add_driver(first.clock_inhibit, Electrical::PLACEHOLDER),
-        reset: bench.add_driver(first.reset, Electrical::PLACEHOLDER),
+        clock: bench.driver_add(first.clock, Electrical::PLACEHOLDER),
+        inhibit: bench.driver_add(first.clock_inhibit, Electrical::PLACEHOLDER),
+        reset: bench.driver_add(first.reset, Electrical::PLACEHOLDER),
     };
     for driver in [controls.clock, controls.inhibit, controls.reset] {
         bench.drive(driver, Drive::Low);
@@ -291,7 +291,7 @@ fn carry_out_clocks_the_next_counter() {
         (state(cx, second), state(cx, first))
     });
     assert_eq!(sim.run_until(Time::from_us(100)), Ok(Stop::Deadline));
-    assert_eq!(sim.take_result(&task).unwrap(), (Some((2, true)), Some((7, false))));
+    assert_eq!(sim.result_take(&task).unwrap(), (Some((2, true)), Some((7, false))));
 }
 
 /// U1, the chip under test, as faults name it.
@@ -315,7 +315,7 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 #[test]
 fn a_floating_clock_inhibit_is_a_finding_at_a_clock_edge() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.drive(controls.inhibit, Drive::HighZ);
     sim.build(controls.bench).spawn(move |cx| async move {
@@ -334,7 +334,7 @@ fn a_floating_clock_inhibit_is_a_finding_at_a_clock_edge() {
 #[test]
 fn a_floating_reset_loses_the_count() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         pulse(cx, controls.reset).await;
@@ -354,7 +354,7 @@ const SUPPLIES: [Timing; 3] = [Timing::TYPICAL_5V, Timing::TYPICAL_10V, Timing::
 
 /// Run a script against a bench with `timing`, after a reset that ends at
 /// `HALF`, until 20 us.
-fn run_bench<F>(
+fn bench_run<F>(
     timing: Timing,
     script: impl FnOnce(TaskCx, Controls) -> F + Send + 'static,
 ) -> Result<Stop, Fault>
@@ -362,7 +362,7 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, _) = bench(&mut sim, timing, rails);
     sim.drive(controls.reset, Drive::High);
     sim.build(controls.bench).spawn(move |cx| async move {
@@ -384,7 +384,7 @@ const START: Time = ns(2000);
 #[test]
 fn clock_pulses_must_last() {
     let clock = |timing, high: Time, low: Time| {
-        run_bench(timing, move |cx, c| async move {
+        bench_run(timing, move |cx, c| async move {
             cx.drive(c.clock, Drive::High);
             cx.delay(high).await;
             cx.drive(c.clock, Drive::Low);
@@ -413,7 +413,7 @@ fn clock_pulses_must_last() {
 #[test]
 fn the_clock_must_not_be_too_fast() {
     let clock = |timing, period: Time| {
-        run_bench(timing, move |cx, c| async move {
+        bench_run(timing, move |cx, c| async move {
             cx.drive(c.clock, Drive::High);
             cx.delay(ns(90)).await;
             cx.drive(c.clock, Drive::Low);
@@ -436,7 +436,7 @@ fn the_clock_must_not_be_too_fast() {
 #[test]
 fn reset_pulses_must_last() {
     let reset = |timing, high: Time| {
-        run_bench(timing, move |cx, c| async move {
+        bench_run(timing, move |cx, c| async move {
             cx.drive(c.reset, Drive::High);
             cx.delay(high).await;
             cx.drive(c.reset, Drive::Low);
@@ -461,7 +461,7 @@ fn clock_inhibit_must_settle_before_the_clock() {
     // CLOCK INHIBIT starts at the other level, changes to `high` at START +
     // HALF, and CLOCK rises `gap` later.
     let inhibit = |timing, high: bool, gap: Time| {
-        run_bench(timing, move |cx, c| async move {
+        bench_run(timing, move |cx, c| async move {
             let level = |high| if high { Drive::High } else { Drive::Low };
             cx.drive(c.inhibit, level(!high));
             cx.delay(HALF).await;
@@ -488,7 +488,7 @@ fn clock_inhibit_must_settle_before_the_clock() {
 #[test]
 fn reset_must_be_removed_before_the_clock() {
     let removal = |timing, gap: Time| {
-        run_bench(timing, move |cx, c| async move {
+        bench_run(timing, move |cx, c| async move {
             cx.drive(c.reset, Drive::High);
             cx.delay(HALF).await;
             cx.drive(c.reset, Drive::Low);
@@ -512,7 +512,7 @@ fn reset_must_be_removed_before_the_clock() {
 fn another_driver_on_an_output_is_a_contention() {
     let contenders: [_; 11] = std::array::from_fn(|output| {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
         let net = if output < 10 { pins.outputs[output] } else { pins.carry_out };
         contender(sim, controls.bench, net)
@@ -530,14 +530,14 @@ fn another_driver_on_an_output_is_a_contention() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{CD4017B, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = CD4017B.wiring(package_nets(&CD4017B));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.outputs.map(pin_number), [3, 2, 4, 7, 10, 1, 5, 6, 9, 11]);
     let others = [pins.carry_out, pins.clock_inhibit, pins.clock, pins.reset];
     assert_eq!(others.map(pin_number), [12, 13, 14, 15]);
-    check_pinout(&CD4017B, others.into_iter().chain(pins.outputs));
+    pinout_check(&CD4017B, others.into_iter().chain(pins.outputs));
 }
 
 /// Page 3-54: each delay at 5 V, 10 V and 15 V, typical and at most.
@@ -548,7 +548,7 @@ fn each_delay_has_a_parameter() {
     use super::{AT_5V, AT_10V, AT_15V, Requirements, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param, requirements| {
         Timing::of(&Parameters::new(table).params(param), requirements, &sim)

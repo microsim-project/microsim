@@ -121,7 +121,7 @@ impl Regs {
         (if high { Drive::High } else { Drive::Low }, Some(edge))
     }
 
-    fn write_csr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn csr_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let enable = value & BEEPEN != 0;
         if enable && value & BEEPDIV == CSR_RESET {
             return Err(PeripheralFault::Unmodelled {
@@ -180,7 +180,7 @@ impl MemoryMapped for Regs {
             });
         }
         match addr - self.base {
-            CSR => self.write_csr(value as u8, cx),
+            CSR => self.csr_write(value as u8, cx),
             _ => Err(PeripheralFault::BadDataAddress { addr }),
         }
     }

@@ -12,7 +12,7 @@ use microsim_core::{Component, ComponentFault, Fault, Finding, FindingKind, Peri
 use microsim_devices::serial::SerialPort;
 use microsim_devices::usb::cdc::{AcmPort, LineCoding};
 use microsim_devices::usb::{Enumerated, Host};
-use microsim_loader::{EM_AVR, parse_elf};
+use microsim_loader::{EM_AVR, elf_parse};
 use microsim_proto::usb::Pins;
 use microsim_proto::usb::transaction::Endpoint;
 
@@ -71,7 +71,7 @@ impl Bench {
     /// Send the boot loader `command` and take `count` bytes in answer.
     async fn ask(&mut self, command: &[u8], count: usize) -> Vec<u8> {
         self.usb.send(command).await;
-        self.usb.receive_bytes(count).await
+        self.usb.bytes_receive(count).await
     }
 }
 
@@ -85,7 +85,7 @@ fn in_u1(fault: ComponentFault) -> Fault {
 fn build(firmware: &Firmware) -> Standalone {
     let config = Config::new(atmega32u4::device()).fuses(&[0xFF, firmware.high_fuse, 0xFB]);
     let mut mcu: Standalone = on_16_mhz(config.skip_start_up(), ["XTAL1", "XTAL2"]);
-    mcu.load(&parse_elf(&std::fs::read(firmware.elf).unwrap(), EM_AVR).unwrap()).unwrap();
+    mcu.load(&elf_parse(&std::fs::read(firmware.elf).unwrap(), EM_AVR).unwrap()).unwrap();
     // LUFA's main loops use the endpoints' registers while the bus is
     // suspended, with the USB controller's clock frozen.
     mcu.sim.allow(FindingKind::UndefinedRegister);
@@ -101,10 +101,10 @@ fn run_on<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
     let pins = Pins { dp: mcu.pad("DP").unwrap(), dm: mcu.pad("DM").unwrap() };
     let [vbus, pb1, pb5] = ["VBUS", "PB1", "PB5"].map(|pad| mcu.pad(pad).unwrap());
     let leds = ["PF4", "PF5", "PF6", "PF7"].map(|pad| mcu.pad(pad).unwrap());
-    let mut socket = mcu.sim.build_component("J1", None).on(mcu.rails);
-    let supply = socket.add_driver(vbus, Electrical::PLACEHOLDER);
+    let mut socket = mcu.sim.component_build("J1", None).on(mcu.rails);
+    let supply = socket.driver_add(vbus, Electrical::PLACEHOLDER);
     socket.drive(supply, Drive::High);
-    let up = socket.add_driver(pb1, Electrical::PLACEHOLDER);
+    let up = socket.driver_add(pb1, Electrical::PLACEHOLDER);
     let host = host_on(&mut socket, pins);
     let usb = AcmPort::new(&mut socket, &host);
     let task = socket.spawn(move |cx| async move {
@@ -114,7 +114,7 @@ fn run_on<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
         result
     });
     let ran = mcu.run_until(Time::from_secs(1)).map(|stop| assert_eq!(stop, Stop::Requested));
-    (mcu.sim.take_result(&task), ran)
+    (mcu.sim.result_take(&task), ran)
 }
 
 /// Run `firmware` for as long as `script` does. Returns what that does, and
@@ -220,12 +220,12 @@ fn caterina_reads_back_a_sketch_and_starts_it() {
         (read, before, b.cx.level(b.pb5))
     };
     let mut mcu = build(&CATERINA);
-    mcu.mem.load_flash(0, &sketch()).unwrap();
+    mcu.mem.flash_load(0, &sketch()).unwrap();
     // The boot loader detaches, and the test's host has no pull-down on D+.
     mcu.sim.allow(FindingKind::FloatingInput);
     let reset = mcu.pad("RESET").unwrap();
-    let mut button = mcu.sim.build_component("SW1", None).on(mcu.rails);
-    let contact = button.add_driver(reset, Electrical::PLACEHOLDER);
+    let mut button = mcu.sim.component_build("SW1", None).on(mcu.rails);
+    let contact = button.driver_add(reset, Electrical::PLACEHOLDER);
     button.drive(contact, Drive::Low);
     button.spawn(move |cx| async move {
         cx.delay(Time::from_ms(1)).await;
@@ -243,7 +243,7 @@ fn caterina_reads_back_a_sketch_and_starts_it() {
 #[test]
 fn caterina_starts_a_sketch_at_power_on() {
     let mut mcu = build(&CATERINA);
-    mcu.mem.load_flash(0, &sketch()).unwrap();
+    mcu.mem.flash_load(0, &sketch()).unwrap();
     let (level, ran) = run_on(&mut mcu, |b| async move { b.cx.level(b.pb5) });
     ran.unwrap();
     assert_eq!(level, Some(Level::High));
@@ -257,7 +257,7 @@ fn caterina_starts_a_sketch_at_power_on() {
 fn lufas_keyboard_types_and_takes_the_leds() {
     let use_it = |mut b: Bench| async move {
         let mut device = b.host.enumerate(5).await.unwrap();
-        b.host.set_configuration(&mut device.control, 1).await.unwrap();
+        b.host.configuration_set(&mut device.control, 1).await.unwrap();
         b.cx.drive(b.up, Drive::Low);
         let mut reports = Endpoint { max_packet: 8, ..Endpoint::new(5, 1) };
         let report = b.host.interrupt_in(&mut reports, 8).await.unwrap();
@@ -294,7 +294,7 @@ fn lufas_virtual_serial_port_reads_the_line_coding_before_it_has_come() {
     let open = |mut b: Bench| async move {
         b.host.reset().await;
         let mut control = Endpoint { max_packet: 8, ..Endpoint::new(0, 0) };
-        b.host.set_address(&mut control, 5).await.unwrap();
+        b.host.address_set(&mut control, 5).await.unwrap();
         let device = b.host.device_descriptor(&mut control).await.unwrap();
         let configurations = vec![b.host.configuration_descriptor(&mut control, 0).await.unwrap()];
         let strings = BTreeMap::new();
@@ -348,7 +348,7 @@ fn a_sketch_reads_its_analog_inputs() {
         // Half a step above the code.
         let code = 50 + 80 * u32::from(input);
         let net = mcu.pad(pin).unwrap();
-        mcu.sim.add_source(net, rails.gnd, (f64::from(code) + 0.5) * vcc / 1024.0);
+        mcu.sim.source_add(net, rails.gnd, (f64::from(code) + 0.5) * vcc / 1024.0);
         expected.push(format!("{code}\r\n"));
     }
     let lengths: Vec<usize> = expected.iter().map(String::len).collect();
@@ -396,14 +396,14 @@ fn a_sketch_drives_its_pwm_outputs() {
 fn a_sketch_passes_bytes_between_usb_and_serial1() {
     let mut mcu = build(&SKETCH);
     let [rxd, txd] = ["PD2", "PD3"].map(|pin| mcu.pad(pin).unwrap());
-    let mut adapter = mcu.sim.build_component("J2", None).on(mcu.rails);
+    let mut adapter = mcu.sim.component_build("J2", None).on(mcu.rails);
     let mut serial = SerialPort::new(&mut adapter, rxd, txd, 115_200);
     let pass = move |mut b: Bench| async move {
         b.open().await;
         b.usb.send(b"to serial").await;
-        let out = serial.receive_bytes(9).await;
+        let out = serial.bytes_receive(9).await;
         serial.send(b"to usb").await;
-        (out, b.usb.receive_bytes(6).await)
+        (out, b.usb.bytes_receive(6).await)
     };
     let (passed, ran) = run_on(&mut mcu, pass);
     ran.unwrap();

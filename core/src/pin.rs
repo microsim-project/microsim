@@ -9,8 +9,8 @@
 //! # use microsim_core::sim::{Sim, Time, first};
 //! # use microsim_core::pin::{In, Out};
 //! # let mut sim = Sim::new();
-//! # let [d, clk, rst_n, q] = ["D", "CLK", "RST_N", "Q"].map(|name| sim.add_net(name));
-//! let u1 = sim.add_component("U1", None);
+//! # let [d, clk, rst_n, q] = ["D", "CLK", "RST_N", "Q"].map(|name| sim.net_add(name));
+//! let u1 = sim.component_add("U1", None);
 //! let mut u1 = sim.build(u1);
 //! let (d, clk, rst_n) = (In::new(&u1, d), In::new(&u1, clk), In::new(&u1, rst_n));
 //! let mut q = Out::delayed(&mut u1, q, Time::from_ns(15), Electrical::PLACEHOLDER);
@@ -246,7 +246,7 @@ impl Out {
     /// An output that changes as soon as it is told to, and drives its net
     /// with `electricals`.
     pub fn new(sim: &mut Builder, net: NetId, electricals: impl Into<Electricals>) -> Out {
-        Out { cx: sim.cx(), driver: sim.add_driver(net, electricals), delayed: None }
+        Out { cx: sim.cx(), driver: sim.driver_add(net, electricals), delayed: None }
     }
 
     /// An output that changes `delay` after it is told to, unless told
@@ -343,14 +343,14 @@ impl Out {
 /// those still to come never do, and the output is released.
 async fn apply(cx: TaskCx, driver: DriverId, mut schedule: State<Schedule>, wake: Signal) {
     loop {
-        cx.while_powered(apply_powered(cx, driver, schedule.clone(), wake)).await;
+        cx.while_powered(powered_apply(cx, driver, schedule.clone(), wake)).await;
         // Nothing tells the output to change before the power is back.
         schedule.with(|schedule| *schedule = Schedule::RELEASED);
         cx.power_on().await;
     }
 }
 
-async fn apply_powered(cx: TaskCx, driver: DriverId, mut schedule: State<Schedule>, wake: Signal) {
+async fn powered_apply(cx: TaskCx, driver: DriverId, mut schedule: State<Schedule>, wake: Signal) {
     loop {
         match schedule.get(|schedule| schedule.next.front().copied()) {
             None => wake.wait().await,

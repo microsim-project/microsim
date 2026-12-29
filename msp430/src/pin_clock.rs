@@ -80,7 +80,7 @@ pub fn clock(
     };
     let finding = match limit.exceeded(Frequency::from_hz(hz), nets) {
         true => Some(Finding::clock_frequency(pin.net, time, by)),
-        false => external.check_levels(pin.net, time, by),
+        false => external.levels_check(pin.net, time, by),
     };
     Ok((Tick::new(hz, external.clock.from()), finding))
 }
@@ -172,7 +172,7 @@ impl Rises {
         (time, by): (Time, &'static str),
     ) -> Option<Finding<()>> {
         let part = self.parts(nets, time).next().expect("the pin reads a wave at any time");
-        self.check_wave(nets, &part, limit, by)
+        self.wave_check(nets, &part, limit, by)
     }
 
     /// The findings on each wave that the pin starts to read after `from` and
@@ -191,12 +191,12 @@ impl Rises {
             let (began, _) = nets.reading_stretch_at(self.0.input, part.after - PS);
             let short = limit.too_short(part.after - began, nets);
             let pulse = short.then(|| Finding::pulse_duration(self.0.net, part.after, by));
-            pulse.into_iter().chain(self.check_wave(nets, &part, limit, by))
+            pulse.into_iter().chain(self.wave_check(nets, &part, limit, by))
         });
         findings.collect()
     }
 
-    fn check_wave(
+    fn wave_check(
         self,
         nets: &Nets,
         part: &Part,

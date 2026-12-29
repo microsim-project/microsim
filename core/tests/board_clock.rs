@@ -40,7 +40,7 @@ struct Tuned {
 impl MemoryMapped for Tuned {
     fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if addr == DOUBLE {
-            cx.set_frequency(cx.cycle + 1, 2 * self.hz);
+            cx.frequency_set(cx.cycle + 1, 2 * self.hz);
         }
         Ok(self.hz as u32)
     }
@@ -102,9 +102,9 @@ fn config(on: Crystals, xtal: [NetId; 2], ground: NetId, ops: &[Op]) -> Config {
                 let none = Io::new(Peripherals::new(), AddressMap::new());
                 let io = std::mem::replace(&mut chip.io, none);
                 *chip = Chip::clocked_by_board(io, find);
-                chip.add_domain(DomainId::CHIP, true)
+                chip.domain_add(DomainId::CHIP, true)
             }
-            Crystals::Oscillator => chip.add_board_oscillator(find),
+            Crystals::Oscillator => chip.oscillator_add_board(find),
         };
         chip.place(tuned, domain);
     });
@@ -126,8 +126,8 @@ fn chip(ops: &[Op]) -> (Standalone<Toy>, [NetId; 2]) {
 
 fn chip_with(on: Crystals, ops: &[Op]) -> (Standalone<Toy>, [NetId; 2]) {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
-    let xtal = ["XTAL1", "XTAL2"].map(|name| sim.add_net(name));
+    let rails = sim.supply_add("VCC", "GND", 5.0);
+    let xtal = ["XTAL1", "XTAL2"].map(|name| sim.net_add(name));
     let config = config(on, xtal, rails.gnd, ops);
     let id = Machine::builder("U1", config).rails(rails).build(&mut sim).unwrap();
     (Standalone { sim, id, rails }, xtal)
@@ -135,7 +135,7 @@ fn chip_with(on: Crystals, ops: &[Op]) -> (Standalone<Toy>, [NetId; 2]) {
 
 fn place(sim: &mut Sim, ends: [NetId; 2], mhz: u64) {
     let crystal = Crystal::new(Frequency::from_mhz(mhz));
-    sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+    sim.component_build("Y1", None).element_add(Element::Crystal { ends, crystal });
 }
 
 /// Look at the chip's peripheral.
@@ -227,8 +227,8 @@ fn a_chip_that_has_not_started_has_no_clock_to_ask_for() {
 #[test]
 fn a_chip_added_later_starts_its_clock_then() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
-    let xtal = ["XTAL1", "XTAL2"].map(|name| sim.add_net(name));
+    let rails = sim.supply_add("VCC", "GND", 5.0);
+    let xtal = ["XTAL1", "XTAL2"].map(|name| sim.net_add(name));
     sim.advance_to(Time::from_us(3)).unwrap();
     let config = config(Crystals::Chip, xtal, rails.gnd, &[Op::Run(8)]);
     let id = Machine::<Toy>::builder("U1", config).rails(rails).build(&mut sim).unwrap();
@@ -316,15 +316,15 @@ fn driven(on: Crystals, ops: &[Op]) -> (Standalone<Toy>, DriverId) {
 /// of 4 MHz has been there from then on.
 fn driven_from(time: Time, on: Crystals, ops: &[Op]) -> (Standalone<Toy>, DriverId) {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
-    let net = sim.add_net("XTAL1");
-    let driver = sim.build_component("X1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
+    let rails = sim.supply_add("VCC", "GND", 5.0);
+    let net = sim.net_add("XTAL1");
+    let driver = sim.component_build("X1", None).on(rails).driver_add(net, Electrical::PLACEHOLDER);
     if time > Time::ZERO {
         sim.drive(driver, square(4, Time::ZERO));
         sim.advance_to(time).unwrap();
     }
     let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.7) };
-    let input = sim.nets_mut().add_input(net, rails, cmos.always().to_vec(), time);
+    let input = sim.nets_mut().input_add(net, rails, cmos.always().to_vec(), time);
     let find = move |cx: &mut StartCx| {
         let Some(external) = external_clock(cx.nets, input) else {
             match on {
@@ -346,7 +346,7 @@ fn driven_from(time: Time, on: Crystals, ops: &[Op]) -> (Standalone<Toy>, Driver
         }
         Crystals::Oscillator => {
             let tuned = chip.io.peripherals.find("TUNED").unwrap();
-            let domain = chip.add_board_oscillator(find);
+            let domain = chip.oscillator_add_board(find);
             chip.place(tuned, domain);
         }
     });
@@ -362,7 +362,7 @@ fn square(mhz: u64, from: Time) -> Drive {
 #[test]
 fn a_chip_runs_at_the_edges_of_the_clock_on_its_pin() {
     let (mut chip, driver) = driven_chip(&[Op::Run(8)]);
-    chip.sim.schedule_drive(driver, square(4, Time::ZERO), Time::ZERO);
+    chip.sim.driver_schedule(driver, square(4, Time::ZERO), Time::ZERO);
     assert_eq!(chip.run_until(Time::from_us(10)), Ok(Stop::Halted));
     assert_eq!((chip.now(), chip.sim.findings().len()), (Time::from_us(2), 0));
 }
@@ -384,7 +384,7 @@ fn a_chip_that_may_wait_starts_with_its_clock() {
     chip.sim.allow(FindingKind::NoClock);
     assert_eq!(chip.advance_to(ns(1_000)), Ok(Stop::Deadline));
     assert!(!chip.chip.started());
-    chip.sim.schedule_drive(driver, square(4, ns(1_900)), ns(2_000));
+    chip.sim.driver_schedule(driver, square(4, ns(1_900)), ns(2_000));
     assert_eq!(chip.run_until(ns(100_000)), Ok(Stop::Halted));
     assert_eq!(chip.time_of_cycle(0), ns(2_150));
     assert_eq!(chip.now(), ns(2_150 + 2_000));
@@ -424,9 +424,9 @@ async fn listen(cx: Cx<Ear>) {
 fn a_peripheral_that_waits_for_the_wave_sleeps_through_the_edges_of_a_clock() {
     let us = Time::from_us;
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
-    let net = sim.add_net("CLK");
-    let driver = sim.build_component("X1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
+    let rails = sim.supply_add("VCC", "GND", 5.0);
+    let net = sim.net_add("CLK");
+    let driver = sim.component_build("X1", None).on(rails).driver_add(net, Electrical::PLACEHOLDER);
     let mut config = config(Crystals::Chip, [net, net], rails.gnd, &[Op::Run(20)]);
     config.peripherals = Box::new(move |_| {
         let mut peripherals = Peripherals::new();
@@ -435,8 +435,8 @@ fn a_peripheral_that_waits_for_the_wave_sleeps_through_the_edges_of_a_clock() {
     });
     config.setup = Box::new(|_| {});
     let id = Machine::<Toy>::builder("U1", config).rails(rails).build(&mut sim).unwrap();
-    sim.schedule_drive(driver, square(8, us(3)), us(3));
-    sim.schedule_drive(driver, Drive::Low, us(10));
+    sim.driver_schedule(driver, square(8, us(3)), us(3));
+    sim.driver_schedule(driver, Drive::Low, us(10));
     assert_eq!(sim.run_until(us(30)), Ok(Stop::Halted));
     let chip = Standalone { sim, id, rails };
     let peripherals = &chip.chip.io.peripherals;
@@ -449,7 +449,7 @@ fn a_peripheral_that_waits_for_the_wave_sleeps_through_the_edges_of_a_clock() {
 #[test]
 fn an_oscillator_runs_at_the_edges_of_a_clock_on_its_pin() {
     let (mut chip, driver) = oscillator_on_clock(&[Op::Run(20)]);
-    chip.sim.schedule_drive(driver, square(4, Time::ZERO), Time::ZERO);
+    chip.sim.driver_schedule(driver, square(4, Time::ZERO), Time::ZERO);
     assert_eq!(chip.run(100), Ok(Stop::Halted));
     assert_eq!(chip.now(), Time::from_us(20));
     assert_eq!(tuned(&chip, |tuned| tuned.eighth), Some(Time::from_us(2)));
@@ -478,7 +478,7 @@ fn an_oscillator_without_a_clock_on_its_pin_is_a_fault() {
 fn an_oscillator_whose_clock_comes_late_is_a_fault() {
     let (mut chip, driver) = oscillator_on_clock(&[Op::Run(20)]);
     let late = Time::from_ns(100);
-    chip.sim.schedule_drive(driver, square(4, late), late);
+    chip.sim.driver_schedule(driver, square(4, late), late);
     assert_eq!(chip.run_until(Time::from_us(5)).unwrap_err().to_string(), NO_CLOCK);
     assert_eq!(chip.now(), Time::from_ps(1));
 }
@@ -498,13 +498,13 @@ fn an_oscillator_added_later_starts_with_the_next_edge_of_a_clock() {
 fn supply_returns(chip: &mut Standalone<Toy>, driver: DriverId, drive: Drive) {
     let source = chip.sim.nets().source_between(chip.rails.vcc, chip.rails.gnd).unwrap();
     chip.sim.allow(FindingKind::Unpowered);
-    chip.sim.schedule_drive(driver, square(4, Time::ZERO), Time::ZERO);
+    chip.sim.driver_schedule(driver, square(4, Time::ZERO), Time::ZERO);
     chip.advance_to(Time::from_us(10)).unwrap();
-    chip.sim.set_source(source, 0.0);
+    chip.sim.source_set(source, 0.0);
     chip.advance_to(Time::from_us(20)).unwrap();
     chip.sim.drive(driver, drive);
     chip.advance_to(Time::from_us(30)).unwrap();
-    chip.sim.set_source(source, 5.0);
+    chip.sim.source_set(source, 5.0);
 }
 
 /// Its peripheral counts on from the last edge before, so its eighth edge of
@@ -533,7 +533,7 @@ fn an_oscillator_whose_clock_comes_after_the_supply_returns_is_a_fault() {
     let (mut chip, driver) = oscillator_on_clock(&[Op::Run(1); 50]);
     supply_returns(&mut chip, driver, Drive::Low);
     let late = Time::from_ns(30_100);
-    chip.sim.schedule_drive(driver, square(4, late), late);
+    chip.sim.driver_schedule(driver, square(4, late), late);
     assert_eq!(chip.run_until(Time::from_ms(1)).unwrap_err().to_string(), NO_CLOCK);
 }
 
@@ -545,7 +545,7 @@ fn a_chip_waits_for_the_clock_on_its_pin_when_its_supply_returns() {
     chip.sim.allow(FindingKind::NoClock);
     supply_returns(&mut chip, driver, Drive::Low);
     let from = Time::from_ns(40_100);
-    chip.sim.schedule_drive(driver, square(4, from), from);
+    chip.sim.driver_schedule(driver, square(4, from), from);
     assert_eq!(chip.run_until(Time::from_ms(1)), Ok(Stop::Halted));
     assert_eq!(chip.now(), Time::from_ns(40_350 + 25_000));
 }

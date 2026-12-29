@@ -8,7 +8,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::{CC1E, CEN, DIR, MOE, OC1PE, TI1S, UG, ccif, cms, mode, ocm, reg};
 use crate::stm32g071::{Config, device};
@@ -47,7 +47,7 @@ pub(super) fn chip_as(config: Config) -> Standalone {
         b main
     "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu.write(APBENR1, Size::Word, 0b11_0011).unwrap();
     mcu.write(APBENR2, Size::Word, 1 << 11 | 0b111 << 16).unwrap();
     mcu
@@ -203,10 +203,10 @@ fn tim2_counts_compares_and_overflows_across_32_bits() {
 fn tim2_captures_all_32_bits() {
     let mut mcu = chip();
     let pa5 = mcu.pad("PA5").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(pa5, bench, Electrical::PLACEHOLDER);
-    mcu.schedule_drive(driver, Drive::Low, mcu.now());
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(pa5, bench, Electrical::PLACEHOLDER);
+    mcu.driver_schedule(driver, Drive::Low, mcu.now());
     mcu.write(IOPENR, Size::Word, 1).unwrap();
     mcu.write(0x5000_0020, Size::Word, 2 << 20).unwrap();
     mcu.write(0x5000_0000, Size::Word, 0xEBFF_FBFF).unwrap();
@@ -216,7 +216,7 @@ fn tim2_captures_all_32_bits() {
     write(&mut mcu, TIM2 + 0x24, 0x1234_0000).unwrap();
     write(&mut mcu, TIM2, 1).unwrap();
     let start = mcu.now();
-    mcu.schedule_drive(driver, Drive::High, start + Time::from_us(1));
+    mcu.driver_schedule(driver, Drive::High, start + Time::from_us(1));
     assert_eq!(mcu.advance_to(start + Time::from_us(2)), Ok(Stop::Deadline));
     assert_eq!(mcu.read(TIM2 + 0x10, Size::Word).unwrap() & 1 << 1, 1 << 1);
     // 16 ticks in the microsecond before the edge, and a few more to pass
@@ -304,7 +304,7 @@ fn a_tim2_burst_moves_all_32_bits_of_a_register() {
 fn running(elf: &[u8]) -> Standalone {
     let mut mcu =
         Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu.write(APBENR1, Size::Word, 0b11_0011).unwrap();
     mcu.write(APBENR2, Size::Word, 1 << 11 | 0b111 << 16).unwrap();
     mcu
@@ -918,21 +918,21 @@ fn ti1_of_tim15_is_the_xor_of_two_pins() {
     write(&mut mcu, 0x5000_0020, 0x5500).unwrap(); // GPIOA_AFRL
     let moder = mcu.read(0x5000_0000, Size::Word).unwrap();
     write(&mut mcu, 0x5000_0000, moder & !0xF0 | 0xA0).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let [first, second] = ["PA2", "PA3"].map(|pin| {
         let net = mcu.pad(pin).unwrap();
-        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
-        mcu.schedule_drive(driver, Drive::Low, Time::from_us(1));
+        let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
+        mcu.driver_schedule(driver, Drive::Low, Time::from_us(1));
         driver
     });
     mcu.advance_to(Time::from_us(2)).unwrap();
     write(&mut mcu, TIM15 + reg::CR2, TI1S).unwrap();
     write(&mut mcu, TIM15 + reg::CCMR1, 0b01).unwrap();
     write(&mut mcu, TIM15 + reg::CCER, CC1E).unwrap();
-    mcu.schedule_drive(first, Drive::High, Time::from_us(3));
-    mcu.schedule_drive(second, Drive::High, Time::from_us(4));
-    mcu.schedule_drive(first, Drive::Low, Time::from_us(5));
+    mcu.driver_schedule(first, Drive::High, Time::from_us(3));
+    mcu.driver_schedule(second, Drive::High, Time::from_us(4));
+    mcu.driver_schedule(first, Drive::Low, Time::from_us(5));
     let mut edges = 0;
     for us in [3, 4, 5] {
         mcu.advance_to(Time::from_us(us) + Time::from_ns(500)).unwrap();

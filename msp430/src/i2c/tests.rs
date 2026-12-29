@@ -30,11 +30,11 @@ fn board(elf: &[u8]) -> Standalone {
 
 /// `mcu` with pull-ups on SCL and SDA.
 fn pulled_up(mut mcu: Standalone) -> Standalone {
-    let bench = mcu.sim.add_component("pull-ups", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("pull-ups", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     for name in ["P1.6", "P1.7"] {
         let net = mcu.pad(name).unwrap();
-        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+        let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
         mcu.drive(driver, Drive::PullUp);
     }
     mcu
@@ -55,20 +55,20 @@ pub(crate) fn with_pcf8574_on<C: Core>(mcu: &mut Chip<C>, lines: (&str, &str)) -
     let (scl, sda) = (mcu.pad(lines.0).unwrap(), mcu.pad(lines.1).unwrap());
     let rails = mcu.rails;
     let sim = &mut mcu.sim;
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut tied = |name: &str, drive: Drive| {
-        let net = sim.add_net(name);
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let net = sim.net_add(name);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         net
     };
     let [a0, a1, a2] = ["A0", "A1", "A2"].map(|name| tied(name, Drive::Low));
     let int = tied("INT", Drive::PullUp);
-    let p = std::array::from_fn(|bit| sim.add_net(format!("P{bit}")));
+    let p = std::array::from_fn(|bit| sim.net_add(format!("P{bit}")));
     let pins = Pins { a0, a1, a2, scl, sda, int, p };
-    let u2 = sim.add_component("U2", Some("PCF8574"));
-    sim.set_rails(u2, rails);
+    let u2 = sim.component_add("U2", Some("PCF8574"));
+    sim.rails_set(u2, rails);
     pcf8574::add(&mut sim.build(u2), Variant::Pcf8574, pins, Timing::MAX);
     p
 }
@@ -95,7 +95,7 @@ fn with_acknowledger(mcu: &mut Standalone) {
 /// whatever the address.
 pub(crate) fn with_acknowledger_on<C: Core>(mcu: &mut Chip<C>, lines: (&str, &str)) {
     let pins = bus::Pins { scl: mcu.pad(lines.0).unwrap(), sda: mcu.pad(lines.1).unwrap() };
-    let mut bench = mcu.sim.build_component("acknowledger", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("acknowledger", None).on(mcu.rails);
     let timing = bus::Timing::FAST_MODE;
     let mut target = Target::new(&mut bench, pins, timing, &LABELS, Electrical::PLACEHOLDER);
     bench.spawn(|_| async move {
@@ -165,7 +165,7 @@ where
     F: Future<Output = T> + Send + 'static,
 {
     let pins = bus::Pins { scl: mcu.pad(lines.0).unwrap(), sda: mcu.pad(lines.1).unwrap() };
-    let mut bench = mcu.sim.build_component("controller", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("controller", None).on(mcu.rails);
     let controller = Controller::on(&mut bench, pins);
     let future = script(controller);
     let task = bench.spawn(move |cx| async move {
@@ -175,7 +175,7 @@ where
         result
     });
     assert_eq!(mcu.run_until(Time::from_secs(1)), Ok(Stop::Requested));
-    mcu.sim.take_result(&task).unwrap()
+    mcu.sim.result_take(&task).unwrap()
 }
 
 /// USCI_B0's fault that `elf` stops with.
@@ -460,8 +460,8 @@ fn a_master_that_finds_sda_low_for_a_1_loses_arbitration() {
          jmp ."
     ));
     let (scl, sda) = (mcu.pad("P1.6").unwrap(), mcu.pad("P1.7").unwrap());
-    let mut bench = mcu.sim.build_component("other master", None).on(mcu.rails);
-    let other = bench.add_driver(sda, Electrical::PLACEHOLDER);
+    let mut bench = mcu.sim.component_build("other master", None).on(mcu.rails);
+    let other = bench.driver_add(sda, Electrical::PLACEHOLDER);
     bench.spawn(move |cx| async move {
         while cx.level(scl) != Level::Low {
             cx.changed(scl).await;
@@ -492,8 +492,8 @@ fn a_slave_that_holds_scl_low_stretches_the_masters_clock() {
          jmp ."
     ));
     let scl = mcu.pad("P1.6").unwrap();
-    let mut bench = mcu.sim.build_component("slow slave", None).on(mcu.rails);
-    let holder = bench.add_driver(scl, Electrical::PLACEHOLDER);
+    let mut bench = mcu.sim.component_build("slow slave", None).on(mcu.rails);
+    let holder = bench.driver_add(scl, Electrical::PLACEHOLDER);
     bench.spawn(move |cx| async move {
         while cx.level(scl) != Level::Low {
             cx.changed(scl).await;
@@ -748,7 +748,7 @@ fn reading_ucsttifg_after_a_slave_transmitter_acknowledged_is_a_finding() {
          jmp ."
     ));
     let pins = bus::Pins { scl: mcu.pad("P1.6").unwrap(), sda: mcu.pad("P1.7").unwrap() };
-    let mut bench = mcu.sim.build_component("controller", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("controller", None).on(mcu.rails);
     let controller = Controller::on(&mut bench, pins);
     bench.spawn(move |cx| async move {
         cx.delay(Time::from_us(200)).await;
@@ -855,7 +855,7 @@ pub(crate) fn with_target_on<C: Core>(
     acks: &'static [bool],
 ) {
     let pins = bus::Pins { scl: mcu.pad(lines.0).unwrap(), sda: mcu.pad(lines.1).unwrap() };
-    let mut bench = mcu.sim.build_component("target", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("target", None).on(mcu.rails);
     let timing = bus::Timing::FAST_MODE;
     let mut target = Target::new(&mut bench, pins, timing, &LABELS, Electrical::PLACEHOLDER);
     bench.spawn(move |_| async move {
@@ -886,7 +886,7 @@ pub(crate) fn with_controller_on<C: Core, F>(
     F: Future<Output = ()> + Send + 'static,
 {
     let pins = bus::Pins { scl: mcu.pad(lines.0).unwrap(), sda: mcu.pad(lines.1).unwrap() };
-    let mut bench = mcu.sim.build_component("controller", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("controller", None).on(mcu.rails);
     let future = script(Controller::on(&mut bench, pins));
     bench.spawn(move |cx| async move {
         cx.delay(from).await;
@@ -1130,9 +1130,9 @@ fn late_ack(ctl0: u8) -> Standalone {
     };
     let mut mcu = board(program);
     let (scl, sda) = (mcu.pad("P1.6").unwrap(), mcu.pad("P1.7").unwrap());
-    let mut bench = mcu.sim.build_component("stretching slave", None).on(mcu.rails);
-    let hold = bench.add_driver(scl, Electrical::PLACEHOLDER);
-    let answer = bench.add_driver(sda, Electrical::PLACEHOLDER);
+    let mut bench = mcu.sim.component_build("stretching slave", None).on(mcu.rails);
+    let hold = bench.driver_add(scl, Electrical::PLACEHOLDER);
+    let answer = bench.driver_add(sda, Electrical::PLACEHOLDER);
     bench.spawn(move |cx| async move {
         // Wait until SCL is `$high`, from the other level.
         macro_rules! edge {

@@ -16,7 +16,7 @@ fn config() -> Board {
 
 /// Load `value` into WDTCKD by the timed sequence of section 10.4.2, and wait
 /// until WDCE is clear.
-fn set_divider(a: &mut Asm, value: u8) {
+fn divider_set(a: &mut Asm, value: u8) {
     a.ldi(16, WDCE | WDE).ldi(17, value).sts(WDTCSR, 16).sts(WDTCKD, 17).nop().nop().nop();
 }
 
@@ -60,7 +60,7 @@ fn the_divider_makes_the_time_outs_those_of_tables_10_4_to_10_6() {
     for (wclkd, ms) in [(0, 16), (1, 48), (2, 80), (3, 112)] {
         for wdp in [0, 2] {
             let mut mcu = atmega16u2(|a| {
-                set_divider(a, WDEWIE | wclkd);
+                divider_set(a, WDEWIE | wclkd);
                 set(a, WDIE | wdp);
             });
             let warning = Time::from_ms(ms << wdp);
@@ -79,7 +79,7 @@ fn the_dividers_above_7_are_not_modelled() {
     let what = "a watchdog clock divider above 7 (WDTCKD WCLKD2)";
     let fault = in_u1("ATmega16U2", in_peripheral("WDT", PeripheralFault::Unmodelled { what }));
     for wclkd in 0..=3 {
-        let mut mcu = atmega16u2(|a| set_divider(a, WCLKD2 | wclkd));
+        let mut mcu = atmega16u2(|a| divider_set(a, WCLKD2 | wclkd));
         assert_eq!(mcu.run(1_000), Err(fault.clone()));
     }
 }

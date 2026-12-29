@@ -13,7 +13,7 @@ use microsim_core::peripheral::{
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{self, Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
-use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 use crate::exception_tests::label;
 use crate::mcu::{Builder, Describe, Mcu, Standalone};
@@ -143,7 +143,7 @@ impl MemoryMapped for ClockControl {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        cx.set_frequency(cx.cycle, u64::from(value));
+        cx.frequency_set(cx.cycle, u64::from(value));
         *cx.shared_mut::<u32>() += 1;
         Ok(())
     }
@@ -349,7 +349,7 @@ impl Registers for ResetLogic {
 async fn release_after_10_cycles(cx: Cx<ResetLogic>) {
     if let Some((Reset::Software, at)) = cx.last_reset() {
         cx.until(at + 10).await;
-        cx.access(|_, bus| bus.release_reset());
+        cx.access(|_, bus| bus.reset_release());
     }
     std::future::pending::<()>().await;
 }
@@ -368,10 +368,10 @@ fn chip_with(elf: &[u8], reset_logic: bool) -> (Standalone, NetId) {
         .alias(0, "flash")
         .memory("ram", RAM, 0x1000, true, 0);
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let net = sim.add_net("LED");
+    let rails = sim.rails_add("VCC", "GND");
+    let net = sim.net_add("LED");
     let described = Described(move |sim: &mut sim::Builder| {
-        let driver = sim.add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.driver_add(net, Electrical::PLACEHOLDER);
         builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
         builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
         builder.peripheral("CLOCK", CLOCK, CLOCK + 3, ClockControl);
@@ -394,7 +394,7 @@ fn chip_with(elf: &[u8], reset_logic: bool) -> (Standalone, NetId) {
     });
     let id = Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
     let mut mcu = Standalone { sim, id, rails };
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let net = mcu.pad("LED").unwrap();
     (mcu, net)
 }
@@ -683,7 +683,7 @@ fn flash_chip(elf: &[u8]) -> Standalone {
     let id = builder.unmapped("FLASH", Async::new(FlashRegs::default(), program));
     builder.programs(id, "flash");
     let mut mcu = Standalone::new(builder).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu
 }
 
@@ -837,7 +837,7 @@ fn reach_with(guard: Guard, code: Option<u32>, addr: u32, writes: bool) -> bool 
     let id = builder.peripheral("GUARD", LED, LED + 3, Async::new(regs, guarding));
     builder.programs(id, "flash");
     let mut mcu = Standalone::new(builder).unwrap();
-    mcu.load(&parse_elf(BX_R4, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(BX_R4, EM_ARM).unwrap()).unwrap();
     // LDR R2, [R0] or STR R1, [R0], and B . after it.
     let load = if writes { 0x6001_u16 } else { 0x6802 };
     let data: Vec<u8> = [load, 0xE7FE].iter().flat_map(|half| half.to_le_bytes()).collect();
@@ -929,7 +929,7 @@ fn a_bus_master_finds_nothing_in_ram_that_only_the_core_reaches() {
     let id = builder.peripheral("GUARD", LED, LED + 3, Async::new(regs, guarding));
     builder.programs(id, "flash");
     let mut mcu = Standalone::new(builder).unwrap();
-    mcu.load(&parse_elf(BX_R4, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(BX_R4, EM_ARM).unwrap()).unwrap();
     // STR R1, [R0] and B . after it, from RAM.
     let data: Vec<u8> = [0x6001_u16, 0xE7FE].iter().flat_map(|half| half.to_le_bytes()).collect();
     mcu.load(&[Segment { addr: RAM, data }]).unwrap();
@@ -983,7 +983,7 @@ fn code_that_a_peripheral_lets_the_core_read_ahead_runs_without_accesses() {
     // The timing is that of code which is read.
     assert_eq!(mcu.nets().history(led).last(), Some(&(us(7), Level::High)));
     // What the peripheral does not answer ahead is read.
-    mcu.reset_core();
+    mcu.core_reset();
     mcu.cpu.r[4] = (PEEKED_CODE + 8) | 1;
     let after = PeripheralFault::Unmodelled { what: "code after the program" };
     assert_eq!(mcu.run(1_000), Err(in_u1(in_peripheral("PEEKED_CODE", after))));
@@ -1010,10 +1010,10 @@ fn a_peripheral_can_have_more_than_one_range_of_addresses() {
     let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
     builder.memory("flash", 0, 0x1000, false, 0xFF);
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let net = sim.add_net("LED");
+    let rails = sim.rails_add("VCC", "GND");
+    let net = sim.net_add("LED");
     let described = Described(move |sim: &mut sim::Builder| {
-        let driver = sim.add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.driver_add(net, Electrical::PLACEHOLDER);
         let led = builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
         builder.claim(led, 0x5000_0000, 0x5000_0003);
         builder
@@ -1318,11 +1318,11 @@ impl Peripheral for OpenDrain {
 #[test]
 fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let wire = sim.add_net("wire");
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
-    let pull_up = sim.build(bench).add_driver(wire, Electrical::PLACEHOLDER);
+    let rails = sim.rails_add("VCC", "GND");
+    let wire = sim.net_add("wire");
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
+    let pull_up = sim.build(bench).driver_add(wire, Electrical::PLACEHOLDER);
     sim.drive(pull_up, Drive::PullUp);
 
     let low = thumb_asm!(
@@ -1355,7 +1355,7 @@ fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
                 "PAD",
                 LED,
                 LED + 3,
-                OpenDrain(sim.add_driver(wire, Electrical::PLACEHOLDER)),
+                OpenDrain(sim.driver_add(wire, Electrical::PLACEHOLDER)),
             );
             builder
         });
@@ -1364,7 +1364,7 @@ fn chips_on_different_clocks_change_a_shared_net_in_time_order() {
             .build(&mut sim)
             .unwrap();
         let mcu = sim.get_mut(id);
-        mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+        mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
         (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[2], mcu.cpu.r[3]) = (LED, 1, LED, 0);
     }
 
@@ -1413,7 +1413,7 @@ fn a_reset_resets_the_core_and_every_peripheral() {
     assert_eq!(mcu.nets().level(led), Level::Floating);
 
     // Nothing is left to happen: the timer's flag does not go up.
-    mcu.load(&parse_elf(B_SELF, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(B_SELF, EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
     assert_eq!(mcu.read(TIMER, Size::Word), Ok(0));
 }
@@ -1444,7 +1444,7 @@ async fn hold_while_low(cx: Cx<ResetPin>) {
         if cx.level(net) == Level::Low {
             cx.access(|_, bus| bus.hold_in_reset(Reset::External));
         } else {
-            cx.access(|_, bus| bus.release_reset());
+            cx.access(|_, bus| bus.reset_release());
         }
         changed.await;
     }
@@ -1477,14 +1477,14 @@ fn chip_with_reset_pin(
         .alias(0, "flash")
         .memory("ram", RAM, 0x1000, true, 0);
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let led = sim.add_net("LED");
-    let nrst = sim.add_net("NRST");
-    let mut bench = sim.build_component("bench", None).on(rails);
-    let board = bench.add_driver(nrst, Electrical::PLACEHOLDER);
+    let rails = sim.rails_add("VCC", "GND");
+    let led = sim.net_add("LED");
+    let nrst = sim.net_add("NRST");
+    let mut bench = sim.component_build("bench", None).on(rails);
+    let board = bench.driver_add(nrst, Electrical::PLACEHOLDER);
     bench.drive(board, Drive::High);
     let described = Described(move |sim: &mut sim::Builder| {
-        let driver = sim.add_driver(led, Electrical::PLACEHOLDER);
+        let driver = sim.driver_add(led, Electrical::PLACEHOLDER);
         builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
         builder.peripheral(
             "RESET",
@@ -1497,7 +1497,7 @@ fn chip_with_reset_pin(
     });
     let id = Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
     let mut mcu = Standalone { sim, id, rails };
-    mcu.load(&parse_elf(LED_ON, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(LED_ON, EM_ARM).unwrap()).unwrap();
     (mcu, led, board)
 }
 
@@ -1511,13 +1511,13 @@ fn a_chip_held_in_reset_runs_once_it_is_let_go() {
     assert_eq!(mcu.advance_to(us(20)), Ok(Stop::Deadline));
     assert_eq!(mcu.nets().level(led), Level::High);
 
-    mcu.schedule_drive(nrst, Drive::Low, us(30));
+    mcu.driver_schedule(nrst, Drive::Low, us(30));
     assert_eq!(mcu.advance_to(us(50)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
     assert_eq!(mcu.nets().history(led).last(), Some(&(us(30), Level::Floating)));
     assert_eq!(mcu.cpu.pc, label(LED_ON, "main"));
 
-    mcu.schedule_drive(nrst, Drive::High, us(60));
+    mcu.driver_schedule(nrst, Drive::High, us(60));
     assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     assert!(!mcu.chip.held_in_reset());
     let history = mcu.nets().history(led);
@@ -1531,11 +1531,11 @@ fn a_chip_runs_from_the_cycle_it_was_let_go() {
     let (mut mcu, _, nrst) = chip_with_reset_pin(|_, _| {});
     assert_eq!(mcu.chip.running_since(), Some(0));
 
-    mcu.schedule_drive(nrst, Drive::Low, us(30));
+    mcu.driver_schedule(nrst, Drive::Low, us(30));
     assert_eq!(mcu.advance_to(us(50)), Ok(Stop::Deadline));
     assert_eq!(mcu.chip.running_since(), None);
 
-    mcu.schedule_drive(nrst, Drive::High, us(60));
+    mcu.driver_schedule(nrst, Drive::High, us(60));
     assert_eq!(mcu.advance_to(us(100)), Ok(Stop::Deadline));
     assert_eq!(mcu.chip.running_since(), Some(60));
 
@@ -1606,13 +1606,13 @@ fn chip_with_regulator() -> (Standalone, Arc<Mutex<Vec<Reset>>>) {
         .memory("ram", RAM, 0x1000, true, 0)
         .peripheral("REGULATOR", CLOCK, CLOCK + 3, Regulator { resets: log });
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let id = Mcu::builder("U1", Described(move |_: &mut sim::Builder| builder))
         .rails(rails)
         .build(&mut sim)
         .unwrap();
     let mut mcu = Standalone { sim, id, rails };
-    mcu.load(&parse_elf(LED_ON, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(LED_ON, EM_ARM).unwrap()).unwrap();
     resets.lock().unwrap().clear();
     (mcu, resets)
 }
@@ -1647,7 +1647,7 @@ const STORE: &[u8] = thumb_asm!(
 #[test]
 fn a_reset_does_not_hide_a_fault() {
     let (mut mcu, resets) = chip_with_regulator();
-    mcu.load(&parse_elf(STORE, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(STORE, EM_ARM).unwrap()).unwrap();
     resets.lock().unwrap().clear();
     (mcu.cpu.r[0], mcu.cpu.r[1]) = (CLOCK, REFUSED);
     let fault = PeripheralFault::Unmodelled { what: "this Standby" };
@@ -1662,7 +1662,7 @@ async fn reset_in_cycle_1<const N: u64>(cx: Cx<ResetLogic>) {
             if N > 1 {
                 cx.until(N).await;
             }
-            cx.access(|_, bus| bus.release_reset());
+            cx.access(|_, bus| bus.reset_release());
         }
     } else {
         cx.until(1).await;
@@ -1684,7 +1684,7 @@ fn storing(address: u32, reset: Option<Async<ResetLogic>>) -> Standalone {
         builder.unmapped("RESET", reset);
     }
     let mut mcu = Standalone::new(builder).unwrap();
-    mcu.load(&parse_elf(STORE, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(STORE, EM_ARM).unwrap()).unwrap();
     (mcu.cpu.r[0], mcu.cpu.r[1]) = (address, 2_000_000);
     mcu
 }
@@ -1755,11 +1755,11 @@ fn a_memory_loses_what_it_holds_with_its_supply() {
 #[test]
 fn a_reset_from_a_peripheral_stops_the_run_if_another_cannot_reset() {
     let (mut mcu, _, nrst) = chip_with_reset_pin(|builder, sim| {
-        let net = sim.add_net("SDA");
-        let driver = sim.add_driver(net, Electrical::PLACEHOLDER);
+        let net = sim.net_add("SDA");
+        let driver = sim.driver_add(net, Electrical::PLACEHOLDER);
         builder.peripheral("I2C", CLOCK, CLOCK + 3, OpenDrain(driver));
     });
-    mcu.schedule_drive(nrst, Drive::Low, us(30));
+    mcu.driver_schedule(nrst, Drive::Low, us(30));
     assert_eq!(
         mcu.advance_to(us(50)),
         Err(in_u1(in_peripheral("I2C", PeripheralFault::Unmodelled { what: "its reset" })))
@@ -1812,10 +1812,10 @@ fn m4_chip(elf: &[u8], reset_logic: bool) -> (v7m::Standalone, NetId) {
         .alias(0, "flash")
         .memory("ram", RAM, 0x1000, true, 0);
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let net = sim.add_net("LED");
+    let rails = sim.rails_add("VCC", "GND");
+    let net = sim.net_add("LED");
     let described = Described(move |sim: &mut sim::Builder| {
-        let driver = sim.add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.driver_add(net, Electrical::PLACEHOLDER);
         builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
         builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
         builder.peripheral("SLOW", SLOW, SLOW + 3, Async::new(SlowRegs, answer_slowly));
@@ -1827,7 +1827,7 @@ fn m4_chip(elf: &[u8], reset_logic: bool) -> (v7m::Standalone, NetId) {
     });
     let id = v7m::Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
     let mut mcu = v7m::Standalone { sim, id, rails };
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let net = mcu.pad("LED").unwrap();
     (mcu, net)
 }
@@ -1983,17 +1983,17 @@ fn a_peripheral_interrupt_past_irq63_reaches_an_armv7m_core() {
         .alias(0, "flash")
         .memory("ram", RAM, 0x1000, true, 0);
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let described = Described(move |_: &mut sim::Builder| {
         let timer =
             builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
         // The timer requests its bit 0, which is then the chip's line 84.
-        builder.place_lines(timer, 84);
+        builder.lines_place(timer, 84);
         builder
     });
     let id = v7m::Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
     let mut mcu = v7m::Standalone { sim, id, rails };
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     for _ in 0..10_000 {
         if mcu.cpu.ipsr != 0 {
             break;
@@ -2165,7 +2165,7 @@ fn a_peripheral_changes_the_memory_that_an_alias_shows() {
         .memory("ram", RAM, 0x800, true, 0);
     builder.peripheral("SHOW", LED, LED + 3, Async::new(ShowRegs, async |_| ()));
     let mut mcu = Standalone::new(builder).unwrap();
-    mcu.load(&parse_elf(BX_R4, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(BX_R4, EM_ARM).unwrap()).unwrap();
     mcu.write(LED, Size::Word, RAM).unwrap();
     mcu.write(4, Size::Word, 0x1234_5678).unwrap();
     assert_eq!(mcu.read(RAM + 4, Size::Word), Ok(0x1234_5678));
@@ -2212,10 +2212,10 @@ fn an_armv8m_core_in_a_chip_reaches_its_peripherals() {
     let mut builder = Builder::new("TEST", config, 1_000_000);
     builder.memory("flash", FLASH, 0x1000, false, 0xFF).memory("ram", RAM, 0x1000, true, 0);
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let led = sim.add_net("LED");
+    let rails = sim.rails_add("VCC", "GND");
+    let led = sim.net_add("LED");
     let described = Described(move |sim: &mut sim::Builder| {
-        let driver = sim.add_driver(led, Electrical::PLACEHOLDER);
+        let driver = sim.driver_add(led, Electrical::PLACEHOLDER);
         builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
         builder.peripheral("SLOW", SLOW, SLOW + 3, Async::new(SlowRegs, answer_slowly));
         builder.pad("LED", led);
@@ -2223,7 +2223,7 @@ fn an_armv8m_core_in_a_chip_reaches_its_peripherals() {
     });
     let id = v8m::Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
     let mut mcu = v8m::Standalone { sim, id, rails };
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let what = "the core's DEMCR";
     assert_eq!(mcu.run(1_000), Err(in_u1(ComponentFault::Unmodelled { what })));
     assert!(mcu.cpu.r[2] >= 25, "the read waited for the answer: {}", mcu.cpu.r[2]);
@@ -2255,16 +2255,16 @@ fn an_armv8m_core_reaches_the_chips_peripheral_on_its_private_bus() {
     let mut builder = Builder::new("TEST", config, 1_000_000);
     builder.memory("flash", FLASH, 0x1000, false, 0xFF).memory("ram", RAM, 0x1000, true, 0);
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let led = sim.add_net("LED");
+    let rails = sim.rails_add("VCC", "GND");
+    let led = sim.net_add("LED");
     let described = Described(move |sim: &mut sim::Builder| {
-        let driver = sim.add_driver(led, Electrical::PLACEHOLDER);
+        let driver = sim.driver_add(led, Electrical::PLACEHOLDER);
         builder.peripheral("LED", EXTERNAL, EXTERNAL + 3, Led { driver, value: 0 });
         builder
     });
     let id = v8m::Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
     let mut mcu = v8m::Standalone { sim, id, rails };
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[3], 1);
     assert_eq!(mcu.nets().level(led), Level::High);
@@ -2277,11 +2277,11 @@ fn m33_chip(elf: &[u8], reset_logic: bool) -> v8m::Standalone {
     let mut builder = Builder::new("TEST", config, 1_000_000);
     builder.memory("flash", FLASH, 0x1000, false, 0xFF).memory("ram", RAM, 0x1000, true, 0);
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let described = Described(move |_: &mut sim::Builder| {
         let timer =
             builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
-        builder.place_lines(timer, 84);
+        builder.lines_place(timer, 84);
         if reset_logic {
             builder.unmapped("RESET", Async::new(ResetLogic, release_after_10_cycles));
         }
@@ -2289,7 +2289,7 @@ fn m33_chip(elf: &[u8], reset_logic: bool) -> v8m::Standalone {
     });
     let id = v8m::Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
     let mut mcu = v8m::Standalone { sim, id, rails };
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu
 }
 
@@ -2446,10 +2446,10 @@ fn an_armv7m_core_reaches_the_chips_peripheral_on_its_private_bus() {
         .alias(0, "flash")
         .memory("ram", RAM, 0x1000, true, 0);
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let net = sim.add_net("LED");
+    let rails = sim.rails_add("VCC", "GND");
+    let net = sim.net_add("LED");
     let described = Described(move |sim: &mut sim::Builder| {
-        let driver = sim.add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.driver_add(net, Electrical::PLACEHOLDER);
         builder.peripheral("LED", VENDOR, VENDOR + 3, Led { driver, value: 0 });
         builder.pad("LED", net);
         builder
@@ -2471,7 +2471,7 @@ fn an_armv7m_core_reaches_the_chips_peripheral_on_its_private_bus() {
             b .
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.reg(3), 1);
     assert_eq!(mcu.nets().level(mcu.pad("LED").unwrap()), Level::High);

@@ -25,7 +25,7 @@ const IRQ: u32 = 1;
 /// The bench at 3.3 V, at cycle 100.
 fn bench() -> Bench {
     let mut b = Bench::new(PWR).enable(RCC_APBENR1, 1 << 28);
-    b.mcu.set_volts(3.3);
+    b.mcu.volts_set(3.3);
     b.at(100);
     b
 }
@@ -39,7 +39,7 @@ fn wait(b: &mut Bench, cycles: u64) {
 /// is specified for, which is a finding, and so is NRST then, whose thresholds
 /// are given from 1.7 V.
 fn below(b: &mut Bench, volts: f64) -> bool {
-    b.mcu.set_volts(volts);
+    b.mcu.volts_set(volts);
     let deadline = b.mcu.now() + Time::from_us(1);
     while b.mcu.advance_to(deadline) != Ok(Stop::Deadline) {}
     let nrst = b.mcu.pad("PF2").unwrap();
@@ -101,10 +101,10 @@ fn the_thresholds_are_parameters_of_the_chip() {
 fn srcsel_compares_pb7_with_vrefint() {
     let mut b = bench();
     let (pb7, gnd) = (b.mcu.pad("PB7").unwrap(), b.mcu.rails.gnd);
-    let source = b.mcu.sim.add_source(pb7, gnd, 1.21);
+    let source = b.mcu.sim.source_add(pb7, gnd, 1.21);
     b.set(CR2, 0b111 << 4 | SRCSEL | PVDE);
     for (volts, pvdo) in [(1.21, 0), (1.19, PVDO), (1.21, 0)] {
-        b.mcu.sim.set_source(source, volts);
+        b.mcu.sim.source_set(source, volts);
         wait(&mut b, 3);
         assert_eq!(b.read(SR), pvdo, "{volts} V");
     }
@@ -137,7 +137,7 @@ fn a_detector_that_is_off_reads_as_above() {
 #[test]
 fn pvdt_can_change_while_the_detector_is_on() {
     let mut b = bench();
-    b.mcu.set_volts(2.7);
+    b.mcu.volts_set(2.7);
     let below = [0, 1, 2, 3, 4, 5, 6, 7].map(|pvdt| {
         b.set(CR2, pvdt << 4 | PVDE);
         wait(&mut b, 2);
@@ -155,7 +155,7 @@ fn the_filter_waits_for_as_many_clocks_as_flt_time_selects() {
         let mut b = bench();
         b.set(CR2, flt_time << 9 | FLTEN | 0b111 << 4 | PVDE);
         wait(&mut b, 5);
-        b.mcu.set_volts(3.0);
+        b.mcu.volts_set(3.0);
         let took = cycles_to_change(&mut b, 1100);
         assert!((clocks..=clocks + 2).contains(&took), "{clocks} clocks: {took}");
     }
@@ -168,7 +168,7 @@ fn the_filter_counts_pclk_as_rcc_divides_it() {
     let mut b = bench();
     b.or(RCC_CFGR, 0b101 << 12).set(CR2, 0b100 << 9 | FLTEN | 0b111 << 4 | PVDE);
     wait(&mut b, 5);
-    b.mcu.set_volts(3.0);
+    b.mcu.volts_set(3.0);
     wait(&mut b, 10);
     let text = b.mcu.write(RCC_CFGR, Size::Word, 0).unwrap_err().to_string();
     assert!(text.contains("changing the APB prescaler"), "{text}");
@@ -185,7 +185,7 @@ fn pvdsel_has_the_filter_count_the_lsi() {
     let edge = |k| lsi_edge(100, k);
     b.at(edge(4)).set(CR2, CR2_RESET | 0b111 << 4 | PVDE);
     b.at(edge(10) + 50);
-    b.mcu.set_volts(3.0);
+    b.mcu.volts_set(3.0);
     // Seen at edge 11, and 4 clocks from there.
     b.at(edge(15) - 2);
     assert_eq!(b.read(SR), 0);
@@ -199,9 +199,9 @@ fn the_filter_drops_a_dip_that_is_too_short() {
     let mut b = bench();
     b.set(CR2, 0b011 << 9 | FLTEN | 0b111 << 4 | PVDE);
     wait(&mut b, 5);
-    b.mcu.set_volts(3.0);
+    b.mcu.volts_set(3.0);
     wait(&mut b, 12);
-    b.mcu.set_volts(3.3);
+    b.mcu.volts_set(3.3);
     for _ in 0..40 {
         wait(&mut b, 1);
         assert_eq!(b.read(SR), 0);
@@ -218,7 +218,7 @@ fn a_falling_vcc_is_a_rising_edge_on_exti_line_16() {
         b.set(CR2, 0b111 << 4 | PVDE).or(trigger, 1 << 16).or(EXTI_IMR, 1 << 16);
         wait(&mut b, 5);
         for (volts, edge) in [(3.0, falls), (3.3, !falls)] {
-            b.mcu.set_volts(volts);
+            b.mcu.volts_set(volts);
             wait(&mut b, 5);
             assert_eq!(b.requests(IRQ), edge, "{volts} V");
             b.mcu.write(EXTI_PR, Size::Word, 1 << 16).unwrap();
@@ -232,11 +232,11 @@ fn a_falling_vcc_is_a_rising_edge_on_exti_line_16() {
 fn a_system_reset_leaves_the_detector_on() {
     let mut b = bench();
     b.set(CR2, CR2_RESET | 0b111 << 4 | PVDE);
-    b.mcu.set_volts(3.0);
+    b.mcu.volts_set(3.0);
     b.system_reset();
     let mut b = b.enable(RCC_APBENR1, 1 << 28);
     assert_eq!((b.read(CR2), b.read(SR)), (CR2_RESET | 0b111 << 4 | PVDE, PVDO));
-    b.mcu.set_volts(3.3);
+    b.mcu.volts_set(3.3);
     wait(&mut b, 10);
     assert_eq!(b.read(SR), 0);
 }
@@ -246,7 +246,7 @@ fn a_system_reset_leaves_the_detector_on() {
 fn rcc_resets_the_detector() {
     let mut b = bench();
     b.set(CR2, 0b111 << 4 | PVDE);
-    b.mcu.set_volts(3.0);
+    b.mcu.volts_set(3.0);
     wait(&mut b, 3);
     b.mcu.write(RCC_APBRSTR1, Size::Word, 1 << 28).unwrap();
     b.mcu.write(RCC_APBRSTR1, Size::Word, 0).unwrap();

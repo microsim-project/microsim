@@ -22,7 +22,7 @@ pub(super) fn pair(cr1: u32, cr2: u32) -> Pair {
     b.set_up();
     let (nss, sck, mosi) = (b.nss, b.sck, b.mosi);
     let [nss, sck, mosi] = [nss, sck, mosi]
-        .map(|net| b.mcu.sim.build(b.bench).add_driver(net, Electrical::PLACEHOLDER));
+        .map(|net| b.mcu.sim.build(b.bench).driver_add(net, Electrical::PLACEHOLDER));
     b.mcu.sim.drive(nss, Drive::High);
     b.mcu.sim.drive(sck, if cr1 & CPOL != 0 { Drive::High } else { Drive::Low });
     let settled = b.now() + 2;
@@ -34,7 +34,7 @@ impl Pair {
     pub(super) fn drive(&mut self, driver: DriverId, high: bool, cycle: u64) {
         let time = self.b.mcu.time_of_cycle(cycle);
         let drive = if high { Drive::High } else { Drive::Low };
-        self.b.mcu.schedule_drive(driver, drive, time);
+        self.b.mcu.driver_schedule(driver, drive, time);
     }
 
     /// Have NSS fall in 2 cycles, and return the cycle.
@@ -328,7 +328,7 @@ fn an_sck_above_half_of_pclk_is_a_finding() {
             let high = if edge % 2 == 0 { Drive::High } else { Drive::Low };
             let at = start + half * edge;
             let time = p.b.mcu.time_of_cycle(from + at / 4) + quarter * (at % 4);
-            p.b.mcu.schedule_drive(p.sck, high, time);
+            p.b.mcu.driver_schedule(p.sck, high, time);
         }
         let result = p.b.mcu.advance_to(p.b.mcu.time_of_cycle(from + 20));
         if fine {
@@ -454,7 +454,7 @@ pub(super) fn two_spis() -> (Bench, u32) {
     for (from, to) in [(b.sck, sck), (b.nss, nss), (b.mosi, mosi), (miso, b.miso)] {
         let mut sim = b.mcu.sim.build(b.bench);
         // NSS idles high.
-        let pull = sim.add_driver(from, Electrical::PLACEHOLDER);
+        let pull = sim.driver_add(from, Electrical::PLACEHOLDER);
         let input = In::new(&sim, from);
         let output = Out::delayed(&mut sim, to, Time::ZERO, Electrical::PLACEHOLDER);
         buffer(&mut sim, input, [], |_| Some(true), output, timing);

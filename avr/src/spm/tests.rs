@@ -4,12 +4,12 @@
 
 use microsim_asm::avr_asm;
 use microsim_core::{ComponentFault, Fault};
-use microsim_loader::{EM_AVR, Segment, parse_elf};
+use microsim_loader::{EM_AVR, Segment, elf_parse};
 
 use super::*;
 use crate::atmega2560::device;
 use crate::mega::{Image, Mega, Standalone, Stop};
-use crate::testing::{Board, elf_flash, in_peripheral, in_u1, load_elf_for, run_to_halt};
+use crate::testing::{Board, elf_flash, elf_load_for, in_peripheral, in_u1, run_to_halt};
 
 mod pages_of_64_words;
 
@@ -40,7 +40,7 @@ fn board() -> Board {
 /// section.
 fn in_boot(elf: &[u8]) -> Standalone {
     let mut mcu = board().build().unwrap();
-    mcu.mem.load_flash(BOOT, &elf_flash(elf)).unwrap();
+    mcu.mem.flash_load(BOOT, &elf_flash(elf)).unwrap();
     mcu
 }
 
@@ -106,7 +106,7 @@ fn a_page_is_erased_and_written_from_the_temporary_page_buffer() {
     let mut mcu = in_boot(PROGRAM_A_PAGE);
     let page = 0x200 / 2;
     for word in 0..128 {
-        mcu.mem.load_flash((page + word) * 2, &[0, 0]).unwrap();
+        mcu.mem.flash_load((page + word) * 2, &[0, 0]).unwrap();
     }
     run_to_halt(&mut mcu);
     let words: Vec<_> = (page..page + 4).map(|word| mcu.mem.flash_word(word).unwrap()).collect();
@@ -325,8 +325,8 @@ fn spm_from_the_application_section_does_nothing() {
             rjmp done
         "
     );
-    mcu.mem.load_flash(0, &elf_flash(program)).unwrap();
-    mcu.mem.load_flash(0x200, &[0, 0]).unwrap();
+    mcu.mem.flash_load(0, &elf_flash(program)).unwrap();
+    mcu.mem.flash_load(0x200, &[0, 0]).unwrap();
     run_to_halt(&mut mcu);
     assert_eq!(mcu.mem.flash_word(0x100), Some(0));
     assert_eq!(mcu.cpu.r[20], 0, "RWWSB");
@@ -402,7 +402,7 @@ fn a_page_write_of_a_page_that_is_not_erased_faults() {
             rjmp done
         "
     ));
-    mcu.mem.load_flash(0x204, &[0x12, 0x34]).unwrap();
+    mcu.mem.flash_load(0x204, &[0x12, 0x34]).unwrap();
     let fault = ComponentFault::Undefined { what: "a page write to flash that is not erased" };
     assert_eq!(mcu.run(1_000_000), Err(in_u1("ATmega2560", fault)));
 }
@@ -494,7 +494,7 @@ fn a_page_erase_in_the_nrww_section_halts_the_cpu_until_it_is_over() {
             rjmp done
         "
     ));
-    mcu.mem.load_flash(LAST_PAGE + 2, &[0, 0]).unwrap();
+    mcu.mem.flash_load(LAST_PAGE + 2, &[0, 0]).unwrap();
     let spm_at = BOOT / 2 + 6;
     let before = step_to(&mut mcu, spm_at);
     let spm = step_to(&mut mcu, spm_at + 1) - before;
@@ -535,7 +535,7 @@ fn a_page_write_in_the_nrww_section_leaves_the_rww_section_readable() {
             rjmp done
         "
     ));
-    mcu.mem.load_flash(0x200, &[0x5A]).unwrap();
+    mcu.mem.flash_load(0x200, &[0x5A]).unwrap();
     let cycles = run_to_halt(&mut mcu);
     assert!((T_SPM_CYCLES..T_SPM_CYCLES + 100).contains(&cycles), "{cycles}");
     assert_eq!(mcu.mem.flash_word(LAST_PAGE / 2), Some(0x1234));
@@ -576,7 +576,7 @@ fn spm_ready_after_an_nrww_erase_comes_once_the_cpu_runs_again() {
         "
     ));
     let vector = avr_asm!(mcu = "atmega2560", "jmp 0x3E002");
-    mcu.mem.load_flash(0x50 * 2, &elf_flash(vector)).unwrap();
+    mcu.mem.flash_load(0x50 * 2, &elf_flash(vector)).unwrap();
     let cycles = run_to_halt(&mut mcu);
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0x80, 1), "SPMIE in the handler");
     assert!((T_SPM_CYCLES..T_SPM_CYCLES + 100).contains(&cycles), "{cycles}");
@@ -621,7 +621,7 @@ fn spm_ready_is_requested_once_spmen_clears() {
         "
     ));
     let vector = avr_asm!(mcu = "atmega2560", "jmp 0x3E002");
-    mcu.mem.load_flash(0x50 * 2, &elf_flash(vector)).unwrap();
+    mcu.mem.flash_load(0x50 * 2, &elf_flash(vector)).unwrap();
     let cycles = run_to_halt(&mut mcu);
     assert_eq!(mcu.cpu.r[21], 1);
     assert_eq!(mcu.cpu.r[22], 0x40, "RWWSB once the erase is over");
@@ -652,7 +652,7 @@ fn spm_ready_is_requested_while_spmen_is_clear() {
         "
     ));
     let vector = avr_asm!(mcu = "atmega2560", "jmp 0x3E002");
-    mcu.mem.load_flash(0x50 * 2, &elf_flash(vector)).unwrap();
+    mcu.mem.flash_load(0x50 * 2, &elf_flash(vector)).unwrap();
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[21], 1);
 }
@@ -660,7 +660,7 @@ fn spm_ready_is_requested_while_spmen_is_clear() {
 /// The chip of [`board`], but starting in the application section, with the
 /// program of an ELF file there.
 fn in_application(elf: &[u8]) -> Standalone {
-    load_elf_for(board().unprogram("BOOTRST"), elf)
+    elf_load_for(board().unprogram("BOOTRST"), elf)
 }
 
 /// Read the low fuse byte, the lock bits, the extended and the high fuse
@@ -730,9 +730,9 @@ fn lpm_reads_the_lock_bits_that_the_program_set() {
     let mut mcu = in_application(elf);
     run_to_halt(&mut mcu);
     assert_eq!(mcu.cpu.r[20], 0xFC);
-    let image = Image::new(device(), &parse_elf(elf, EM_AVR).unwrap()).unwrap();
+    let image = Image::new(device(), &elf_parse(elf, EM_AVR).unwrap()).unwrap();
     let mut mcu = board().unprogram("BOOTRST").build().unwrap();
-    mcu.load_image(&image).unwrap();
+    mcu.image_load(&image).unwrap();
     run_to_halt(&mut mcu);
     assert_eq!(mcu.cpu.r[20], 0xFC, "from an image");
 }
@@ -873,7 +873,7 @@ fn the_calibration_byte_reads_as_the_chips_own() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board().unprogram("BOOTRST").calibration(0x83), program);
+    let mut mcu = elf_load_for(board().unprogram("BOOTRST").calibration(0x83), program);
     run_to_halt(&mut mcu);
     assert_eq!(mcu.cpu.r[20], 0x83);
     let mut mcu = in_application(program);
@@ -978,7 +978,7 @@ fn the_flash_can_be_read_while_the_lock_bits_are_written() {
             rjmp done
         "
     ));
-    mcu.mem.load_flash(0x200, &[0x5A]).unwrap();
+    mcu.mem.flash_load(0x200, &[0x5A]).unwrap();
     run_to_halt(&mut mcu);
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0x5A, 0x09));
 }
@@ -1118,9 +1118,9 @@ fn the_boot_lock_bits_disable_interrupts_in_the_boot_loader_section() {
         0xDF,
     );
     let vector = avr_asm!(mcu = "atmega2560", "jmp 0x3E002");
-    mcu.mem.load_flash(0x50 * 2, &elf_flash(vector)).unwrap();
+    mcu.mem.flash_load(0x50 * 2, &elf_flash(vector)).unwrap();
     let application = avr_asm!(mcu = "atmega2560", "nop\n nop\n done: rjmp done");
-    mcu.mem.load_flash(0x200, &elf_flash(application)).unwrap();
+    mcu.mem.flash_load(0x200, &elf_flash(application)).unwrap();
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[22], mcu.cpu.r[21]), (0, 1));
 }
@@ -1274,7 +1274,7 @@ fn an_eeprom_write_prevents_writing_to_spmcsr() {
             rjmp done
         "
     ));
-    mcu.mem.load_flash(0x200, &[0x12, 0x34]).unwrap();
+    mcu.mem.flash_load(0x200, &[0x12, 0x34]).unwrap();
     mcu.run(1000).unwrap();
     assert_eq!(mcu.cpu.r[20..23], [SPMIE, 0x12, 0]);
     assert_eq!(mcu.mem.flash_word(0x100), Some(0x3412));

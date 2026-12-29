@@ -10,7 +10,7 @@ use crate::{Requests, Step};
 
 /// The word of vector `n`.
 fn vector(m: &Machine, n: u32) -> u16 {
-    m.mem.peek_word(VECTORS + 2 * n).unwrap()
+    m.mem.word_peek(VECTORS + 2 * n).unwrap()
 }
 
 /// Run `steps` steps.
@@ -72,7 +72,7 @@ fn taking_an_interrupt_pushes_pc_and_sr_and_clears_sr_but_scg0() {
     ));
     run_steps(&mut m, 3);
     let pc = m.cpu.registers().pc();
-    m.cpu.set_requests(maskable(5));
+    m.cpu.requests_set(maskable(5));
     assert_eq!(m.cpu.step(&mut m.mem), Ok(Step::Entered { vector: 5, cycles: 6 }));
     let r = m.cpu.registers();
     assert_eq!((r.pc(), r.sp(), r.sr()), (vector(&m, 5), 0x03FC, SCG0));
@@ -103,9 +103,9 @@ fn reti_returns_to_the_interrupted_program_with_its_sr() {
     ));
     run_steps(&mut m, 3);
     let pc = m.cpu.registers().pc();
-    m.cpu.set_requests(maskable(2));
+    m.cpu.requests_set(maskable(2));
     assert_eq!(m.step(), Ok(Stepped::Cycles(6)));
-    m.cpu.set_requests(Requests::default());
+    m.cpu.requests_set(Requests::default());
     assert_eq!(m.step(), Ok(Stepped::Cycles(1)), "CLRC");
     assert_eq!(m.step(), Ok(Stepped::Cycles(5)), "RETI");
     let r = m.cpu.registers();
@@ -120,7 +120,7 @@ fn reti_returns_to_the_interrupted_program_with_its_sr() {
 fn the_highest_vector_is_taken_first() {
     let mut m = machine(msp430_asm!("mov #0x0400, sp\n eint\n nop\n jmp ."));
     run_steps(&mut m, 3);
-    m.cpu.set_requests(Requests { maskable: 1 << 3 | 1 << 9 | 1 << 4, nonmaskable: 0 });
+    m.cpu.requests_set(Requests { maskable: 1 << 3 | 1 << 9 | 1 << 4, nonmaskable: 0 });
     assert_eq!(m.cpu.next_interrupt(), Some(9));
 }
 
@@ -130,10 +130,10 @@ fn the_highest_vector_is_taken_first() {
 fn only_non_maskable_interrupts_are_taken_with_gie_clear() {
     let mut m = machine(msp430_asm!("mov #0x0400, sp\n nop\n jmp ."));
     run_steps(&mut m, 1);
-    m.cpu.set_requests(maskable(10));
+    m.cpu.requests_set(maskable(10));
     assert_eq!(m.cpu.next_interrupt(), None);
     assert_eq!(m.step(), Ok(Stepped::Cycles(1)), "the NOP");
-    m.cpu.set_requests(Requests { maskable: 1 << 10, nonmaskable: 1 << 14 });
+    m.cpu.requests_set(Requests { maskable: 1 << 10, nonmaskable: 1 << 14 });
     assert_eq!(m.cpu.next_interrupt(), Some(14));
 }
 
@@ -144,7 +144,7 @@ fn only_non_maskable_interrupts_are_taken_with_gie_clear() {
 fn the_instruction_after_eint_runs_before_an_interrupt() {
     let mut m = machine(msp430_asm!("mov #0x0400, sp\n eint\n inc r5\n jmp ."));
     run_steps(&mut m, 1);
-    m.cpu.set_requests(maskable(1));
+    m.cpu.requests_set(maskable(1));
     assert_eq!(m.step(), Ok(Stepped::Cycles(1)), "EINT");
     assert_eq!(m.cpu.next_interrupt(), None);
     assert_eq!(m.step(), Ok(Stepped::Cycles(1)), "INC");
@@ -159,15 +159,15 @@ fn the_instruction_after_eint_runs_before_an_interrupt() {
 fn an_interrupt_can_come_right_after_dint() {
     let mut m = machine(msp430_asm!("mov #0x0400, sp\n eint\n nop\n dint\n nop\n jmp ."));
     run_steps(&mut m, 3);
-    m.cpu.set_requests(maskable(1));
+    m.cpu.requests_set(maskable(1));
     assert_eq!(m.cpu.next_interrupt(), Some(1), "before DINT");
-    m.cpu.set_requests(Requests::default());
+    m.cpu.requests_set(Requests::default());
     assert_eq!(m.step(), Ok(Stepped::Cycles(1)), "DINT");
-    m.cpu.set_requests(maskable(1));
+    m.cpu.requests_set(maskable(1));
     assert_eq!(m.cpu.next_interrupt(), Some(1), "right after DINT");
-    m.cpu.set_requests(Requests::default());
+    m.cpu.requests_set(Requests::default());
     m.step().unwrap();
-    m.cpu.set_requests(maskable(1));
+    m.cpu.requests_set(maskable(1));
     assert_eq!(m.cpu.next_interrupt(), None, "one instruction after DINT");
 }
 
@@ -202,10 +202,10 @@ fn reti_returns_to_sleep() {
         "
     ));
     assert_eq!(m.run(100), Ok(Stop::Asleep));
-    m.cpu.set_requests(maskable(4));
+    m.cpu.requests_set(maskable(4));
     assert_eq!(m.step(), Ok(Stepped::Cycles(6)));
     assert!(!m.cpu.sleeping());
-    m.cpu.set_requests(Requests::default());
+    m.cpu.requests_set(Requests::default());
     assert_eq!(m.run(100), Ok(Stop::Asleep));
     let r = m.cpu.registers();
     assert_eq!((r.r[5], r.r[6], r.sr()), (0, 1, CPUOFF | GIE));
@@ -230,9 +230,9 @@ fn clearing_cpuoff_on_the_stack_wakes_the_program() {
         "
     ));
     assert_eq!(m.run(100), Ok(Stop::Asleep));
-    m.cpu.set_requests(maskable(4));
+    m.cpu.requests_set(maskable(4));
     m.step().unwrap();
-    m.cpu.set_requests(Requests::default());
+    m.cpu.requests_set(Requests::default());
     assert_eq!(m.run(100), Ok(Stop::Halted));
     assert_eq!(m.cpu.registers().r[5], 1);
 }
@@ -243,7 +243,7 @@ fn clearing_cpuoff_on_the_stack_wakes_the_program() {
 fn asleep_an_interrupt_is_taken_at_once() {
     let mut m = machine(msp430_asm!("mov #0x0400, sp\n bis #0x0018, sr\n jmp ."));
     run_steps(&mut m, 2);
-    m.cpu.set_requests(maskable(0));
+    m.cpu.requests_set(maskable(0));
     assert_eq!(m.cpu.next_interrupt(), Some(0));
 }
 
@@ -272,12 +272,12 @@ fn an_interrupt_wakes_each_low_power_mode_and_reti_returns_to_it() {
         ));
         let mut r = m.cpu.registers();
         r.r[4] = mode | GIE;
-        m.cpu.set_registers(r);
+        m.cpu.registers_set(r);
         assert_eq!(m.run(100), Ok(Stop::Asleep), "LPM{n}");
-        m.cpu.set_requests(maskable(4));
+        m.cpu.requests_set(maskable(4));
         assert_eq!(m.step(), Ok(Stepped::Cycles(6)), "LPM{n}: the interrupt");
         assert_eq!(m.cpu.registers().sr(), mode & SCG0, "LPM{n}: SR in the routine");
-        m.cpu.set_requests(Requests::default());
+        m.cpu.requests_set(Requests::default());
         assert_eq!(m.step(), Ok(Stepped::Cycles(1)), "LPM{n}: INC");
         assert_eq!(m.step(), Ok(Stepped::Cycles(5)), "LPM{n}: RETI");
         let r = m.cpu.registers();

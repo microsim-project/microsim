@@ -7,7 +7,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, PeripheralFault};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use super::Remap;
 use crate::chip::{Config, Standalone};
@@ -91,7 +91,7 @@ fn two_afr_bits_that_remap_one_port_fault() {
 fn chip_with_afr(device: &'static Description, hex: &str, afr: u8) -> Standalone {
     let config = Config::new(device).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu.write(OPT2, Size::Byte, afr.into()).unwrap();
     mcu.write(NOPT2, Size::Byte, (!afr).into()).unwrap();
     mcu
@@ -168,11 +168,11 @@ const START: &str = stm8_asm!(
 #[test]
 fn afr6_moves_the_stm8s105s_i2c_to_pb4_and_pb5() {
     let mut mcu = chip_with_afr(stm8s105::device(), START, 1 << 6);
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     for pin in ["PB4", "PB5", "PE1", "PE2"] {
         let net = mcu.pad(pin).unwrap();
-        let driver = mcu.sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = mcu.sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         mcu.sim.drive(driver, Drive::PullUp);
     }
     mcu.advance_to(Time::from_us(100)).unwrap();
@@ -219,9 +219,9 @@ fn afr4_gives_tim1s_break_input_pb5() {
     let net = remapped.pad("PB5").unwrap();
     let driver = remapped
         .sim
-        .build_component("bench", None)
+        .component_build("bench", None)
         .on(remapped.rails)
-        .add_driver(net, Electrical::PLACEHOLDER);
+        .driver_add(net, Electrical::PLACEHOLDER);
     remapped.sim.drive(driver, Drive::PullUp);
     assert_eq!(remapped.advance_to(Time::from_us(100)), Ok(Stop::Deadline));
 }

@@ -50,7 +50,7 @@ impl Cpu {
                 let addr = self.address(bus, mode)?;
                 let a = self.st.a;
                 self.write(bus, addr, a)?;
-                self.set_nz8(a);
+                self.nz8_set(a);
             }
             Op::Cpw(index, mode) => {
                 let m = self.word_operand(bus, mode)?;
@@ -59,26 +59,26 @@ impl Cpu {
             }
             Op::Ldw(index, mode) => {
                 let m = self.word_operand(bus, mode)?;
-                self.set_index(index, m);
-                self.set_nz16(m);
+                self.index_set(index, m);
+                self.nz16_set(m);
             }
             Op::Stw(index, mode) => {
                 let addr = self.address(bus, mode)?;
                 let r = self.index(index)?;
-                self.write_word(bus, addr, r)?;
-                self.set_nz16(r);
+                self.word_write(bus, addr, r)?;
+                self.nz16_set(r);
             }
             Op::Addw(index, mode) => {
                 let m = self.word_operand(bus, mode)?;
                 let r = self.index(index)?;
                 let sum = self.add16(r, m);
-                self.set_index(index, sum);
+                self.index_set(index, sum);
             }
             Op::Subw(index, mode) => {
                 let m = self.word_operand(bus, mode)?;
                 let r = self.index(index)?;
                 let difference = self.subtract16(r, m, true);
-                self.set_index(index, difference);
+                self.index_set(index, difference);
             }
             Op::AddSp => {
                 let m = self.fetch(bus)?;
@@ -97,7 +97,7 @@ impl Cpu {
                 let r = if op == Rmw::Clr { 0 } else { self.index(index)? };
                 let result = self.rmw16(op, r);
                 if op != Rmw::Tnz {
-                    self.set_index(index, result);
+                    self.index_set(index, result);
                 }
             }
             Op::Jp(mode) => {
@@ -109,7 +109,7 @@ impl Cpu {
             Op::Call(mode) => {
                 let target = self.address(bus, mode)?;
                 let pc = self.st.pc;
-                self.push_word(bus, pc as u16)?;
+                self.word_push(bus, pc as u16)?;
                 self.st.pc = (pc & 0xFF_0000).wrapping_add(target) & 0xFF_FFFF;
             }
             Op::Jpf(mode) => {
@@ -126,7 +126,7 @@ impl Cpu {
             Op::Callr => {
                 let offset = self.fetch(bus)? as i8;
                 let pc = self.st.pc;
-                self.push_word(bus, pc as u16)?;
+                self.word_push(bus, pc as u16)?;
                 self.jump_relative(offset);
             }
             Op::Jr(cond) => {
@@ -140,11 +140,11 @@ impl Cpu {
                 let addr = self.address(bus, mode)?;
                 let m = self.read(bus, addr)?;
                 self.st.a = m;
-                self.set_nz8(m);
+                self.nz8_set(m);
             }
             Op::MovImm => {
                 let value = self.fetch(bus)?;
-                let dst = self.fetch_word(bus)?;
+                let dst = self.word_fetch(bus)?;
                 self.write(bus, u32::from(dst), value)?;
             }
             // The source comes first in the opcode, then the destination:
@@ -158,52 +158,52 @@ impl Cpu {
                 self.write(bus, u32::from(dst), value)?;
             }
             Op::MovLong => {
-                let src = self.fetch_word(bus)?;
-                let dst = self.fetch_word(bus)?;
+                let src = self.word_fetch(bus)?;
+                let dst = self.word_fetch(bus)?;
                 let value = self.read(bus, u32::from(src))?;
                 self.write(bus, u32::from(dst), value)?;
             }
             Op::Btj { pos, set } => {
-                let addr = self.fetch_word(bus)?;
+                let addr = self.word_fetch(bus)?;
                 let offset = self.fetch(bus)? as i8;
                 let bit = self.read(bus, u32::from(addr))? >> pos & 1 != 0;
-                self.set_flag(flag::C, bit);
+                self.flag_set(flag::C, bit);
                 if bit == set {
                     self.jump_relative(offset);
                     self.cycles += 1;
                 }
             }
-            Op::Bset(pos) => self.change_bit(bus, |m, _| m | 1 << pos)?,
-            Op::Bres(pos) => self.change_bit(bus, |m, _| m & !(1 << pos))?,
-            Op::Bcpl(pos) => self.change_bit(bus, |m, _| m ^ 1 << pos)?,
-            Op::Bccm(pos) => self.change_bit(bus, |m, c| m & !(1 << pos) | u8::from(c) << pos)?,
+            Op::Bset(pos) => self.bit_change(bus, |m, _| m | 1 << pos)?,
+            Op::Bres(pos) => self.bit_change(bus, |m, _| m & !(1 << pos))?,
+            Op::Bcpl(pos) => self.bit_change(bus, |m, _| m ^ 1 << pos)?,
+            Op::Bccm(pos) => self.bit_change(bus, |m, c| m & !(1 << pos) | u8::from(c) << pos)?,
             Op::LdFrom(half) => {
                 self.st.a = self.half(half)?;
             }
             Op::LdTo(half) => {
                 let a = self.st.a;
-                self.set_half(half, a);
+                self.half_set(half, a);
             }
             Op::LdwRegs(dst) => {
                 let value = self.index(dst.other())?;
-                self.set_index(dst, value);
+                self.index_set(dst, value);
             }
             Op::LdwToSp(index) => {
                 self.st.sp = self.index(index)?;
             }
             Op::LdwFromSp(index) => {
                 let sp = self.st.sp;
-                self.set_index(index, sp);
+                self.index_set(index, sp);
             }
             Op::ExgA(index) => {
                 let half = if index == Index::X { Half::Xl } else { Half::Yl };
                 let low = self.half(half)?;
                 let a = self.st.a;
-                self.set_half(half, a);
+                self.half_set(half, a);
                 self.st.a = low;
             }
             Op::ExgMem => {
-                let addr = u32::from(self.fetch_word(bus)?);
+                let addr = u32::from(self.word_fetch(bus)?);
                 let m = self.read(bus, addr)?;
                 let a = self.st.a;
                 self.write(bus, addr, a)?;
@@ -211,22 +211,22 @@ impl Cpu {
             }
             Op::Exgw => {
                 let (x, y) = (self.index(Index::X)?, self.index(Index::Y)?);
-                self.set_index(Index::X, y);
-                self.set_index(Index::Y, x);
+                self.index_set(Index::X, y);
+                self.index_set(Index::Y, x);
             }
             Op::Mul(index) => {
                 let half = if index == Index::X { Half::Xl } else { Half::Yl };
                 let low = self.half(half)?;
-                self.set_index(index, u16::from(low) * u16::from(self.st.a));
-                self.set_flag(flag::H, false);
-                self.set_flag(flag::C, false);
+                self.index_set(index, u16::from(low) * u16::from(self.st.a));
+                self.flag_set(flag::H, false);
+                self.flag_set(flag::C, false);
             }
             Op::Div(index) => {
                 let dividend = self.index(index)?;
                 let divisor = self.st.a;
-                self.set_flag(flag::V, false);
-                self.set_flag(flag::H, false);
-                self.set_flag(flag::N, false);
+                self.flag_set(flag::V, false);
+                self.flag_set(flag::H, false);
+                self.flag_set(flag::N, false);
                 if divisor == 0 {
                     // "The register values are unchanged in the case of a
                     // division by zero", and C is set. PM0044 rev 3,
@@ -235,34 +235,34 @@ impl Cpu {
                     // division by zero has none of. This takes the
                     // dividend, which the register still holds. Check on
                     // an STM8S.
-                    self.set_flag(flag::Z, dividend == 0);
-                    self.set_flag(flag::C, true);
+                    self.flag_set(flag::Z, dividend == 0);
+                    self.flag_set(flag::C, true);
                 } else {
                     let quotient = dividend / u16::from(divisor);
                     self.st.a = (dividend % u16::from(divisor)) as u8;
-                    self.set_index(index, quotient);
-                    self.set_flag(flag::Z, quotient == 0);
-                    self.set_flag(flag::C, false);
+                    self.index_set(index, quotient);
+                    self.flag_set(flag::Z, quotient == 0);
+                    self.flag_set(flag::C, false);
                 }
             }
             Op::Divw => {
                 let dividend = self.index(Index::X)?;
                 let divisor = self.index(Index::Y)?;
-                self.set_flag(flag::V, false);
-                self.set_flag(flag::H, false);
-                self.set_flag(flag::N, false);
+                self.flag_set(flag::V, false);
+                self.flag_set(flag::H, false);
+                self.flag_set(flag::N, false);
                 if let Some(quotient) = dividend.checked_div(divisor) {
-                    self.set_index(Index::X, quotient);
-                    self.set_index(Index::Y, dividend % divisor);
-                    self.set_flag(flag::Z, quotient == 0);
-                    self.set_flag(flag::C, false);
+                    self.index_set(Index::X, quotient);
+                    self.index_set(Index::Y, dividend % divisor);
+                    self.flag_set(flag::Z, quotient == 0);
+                    self.flag_set(flag::C, false);
                 } else {
                     // "The quotient and remainder values are indeterminate
                     // in the case of a division by zero", and C is set.
                     // PM0044 rev 3, section 7.4, DIVW.
                     // TODO: Z, as for DIV. Check on an STM8S.
-                    self.set_flag(flag::Z, dividend == 0);
-                    self.set_flag(flag::C, true);
+                    self.flag_set(flag::Z, dividend == 0);
+                    self.flag_set(flag::C, true);
                     self.forget_indexes();
                 }
             }
@@ -272,8 +272,8 @@ impl Cpu {
                 let [high, low] = self.index(index)?.to_be_bytes();
                 let value = u16::from_be_bytes([self.st.a, high]);
                 self.st.a = low;
-                self.set_index(index, value);
-                self.set_nz16(value);
+                self.index_set(index, value);
+                self.nz16_set(value);
             }
             Op::Rlwa(index) => {
                 // The high byte goes to A, the low byte to the high byte,
@@ -281,8 +281,8 @@ impl Cpu {
                 let [high, low] = self.index(index)?.to_be_bytes();
                 let value = u16::from_be_bytes([low, self.st.a]);
                 self.st.a = high;
-                self.set_index(index, value);
-                self.set_nz16(value);
+                self.index_set(index, value);
+                self.nz16_set(value);
             }
             Op::PushA => {
                 let a = self.st.a;
@@ -297,7 +297,7 @@ impl Cpu {
                 self.push(bus, value)?;
             }
             Op::PushMem => {
-                let addr = self.fetch_word(bus)?;
+                let addr = self.word_fetch(bus)?;
                 let value = self.read(bus, u32::from(addr))?;
                 self.push(bus, value)?;
             }
@@ -306,24 +306,24 @@ impl Cpu {
             }
             Op::PopCc => {
                 let cc = self.pop(bus)?;
-                self.set_cc(cc);
+                self.cc_set(cc);
             }
             Op::PopMem => {
-                let addr = self.fetch_word(bus)?;
+                let addr = self.word_fetch(bus)?;
                 let value = self.pop(bus)?;
                 self.write(bus, u32::from(addr), value)?;
             }
             Op::Pushw(index) => {
                 let value = self.index(index)?;
-                self.push_word(bus, value)?;
+                self.word_push(bus, value)?;
             }
             Op::Popw(index) => {
-                let value = self.pop_word(bus)?;
-                self.set_index(index, value);
+                let value = self.word_pop(bus)?;
+                self.index_set(index, value);
             }
             Op::Ret => {
                 // PCE stays: RET returns within the section.
-                let pc = self.pop_word(bus)?;
+                let pc = self.word_pop(bus)?;
                 self.st.pc = self.st.pc & 0xFF_0000 | u32::from(pc);
             }
             // RETF's description says it restores CC too, but its
@@ -331,7 +331,7 @@ impl Cpu {
             // flag. PM0044 rev 3, section 7.4, RETF.
             Op::Retf => {
                 let ext = self.pop(bus)?;
-                let pc = self.pop_word(bus)?;
+                let pc = self.word_pop(bus)?;
                 self.st.pc = u32::from(ext) << 16 | u32::from(pc);
             }
             Op::Iret => self.iret(bus)?,
@@ -341,8 +341,8 @@ impl Cpu {
             Op::Trap => {
                 // TRAP cannot be masked, and sets I1 and I0. PM0044 rev 3,
                 // section 7.4, TRAP.
-                self.push_context(bus)?;
-                self.set_level(TOP_LEVEL);
+                self.context_push(bus)?;
+                self.level_set(TOP_LEVEL);
                 self.st.pc = self.vector(1);
             }
             // BREAK "equals a NOP when the debugger is not connected".
@@ -351,19 +351,19 @@ impl Cpu {
             Op::Break | Op::Nop => {}
             Op::Ccf => {
                 let c = self.has(flag::C);
-                self.set_flag(flag::C, !c);
+                self.flag_set(flag::C, !c);
             }
-            Op::Rcf => self.set_flag(flag::C, false),
-            Op::Scf => self.set_flag(flag::C, true),
-            Op::Rvf => self.set_flag(flag::V, false),
+            Op::Rcf => self.flag_set(flag::C, false),
+            Op::Scf => self.flag_set(flag::C, true),
+            Op::Rvf => self.flag_set(flag::V, false),
             // Level 0: I1 set and I0 clear. PM0044 rev 3, section 7.4, RIM.
             Op::Rim => {
-                self.set_flag(flag::I1, true);
-                self.set_flag(flag::I0, false);
+                self.flag_set(flag::I1, true);
+                self.flag_set(flag::I0, false);
             }
             Op::Sim => {
-                self.set_flag(flag::I1, true);
-                self.set_flag(flag::I0, true);
+                self.flag_set(flag::I1, true);
+                self.flag_set(flag::I0, true);
             }
             Op::Halt => self.sleep(bus, Sleep::Halt)?,
             Op::Wfi => self.sleep(bus, Sleep::Wait)?,
@@ -383,7 +383,7 @@ impl Cpu {
         Ok(match mode {
             Mode::Imm => unreachable!("an immediate has no address"),
             Mode::Short => u32::from(self.fetch(bus)?),
-            Mode::Long => u32::from(self.fetch_word(bus)?),
+            Mode::Long => u32::from(self.word_fetch(bus)?),
             Mode::Ext => self.fetch_ext(bus)?,
             Mode::Idx(index) => u32::from(self.index(index)?),
             Mode::IdxShort(index) => {
@@ -391,7 +391,7 @@ impl Cpu {
                 u32::from(self.index(index)?) + u32::from(offset)
             }
             Mode::IdxLong(index) => {
-                let offset = self.fetch_word(bus)?;
+                let offset = self.word_fetch(bus)?;
                 u32::from(self.index(index)?) + u32::from(offset)
             }
             Mode::IdxExt(index) => {
@@ -401,38 +401,38 @@ impl Cpu {
             Mode::Sp => u32::from(self.st.sp) + u32::from(self.fetch(bus)?),
             Mode::PtrShort => {
                 let pointer = self.fetch(bus)?;
-                u32::from(self.read_word(bus, u32::from(pointer))?)
+                u32::from(self.word_read(bus, u32::from(pointer))?)
             }
             Mode::PtrLong => {
-                let pointer = self.fetch_word(bus)?;
-                u32::from(self.read_word(bus, u32::from(pointer))?)
+                let pointer = self.word_fetch(bus)?;
+                u32::from(self.word_read(bus, u32::from(pointer))?)
             }
             Mode::PtrShortIdx(index) => {
                 let pointer = self.fetch(bus)?;
-                let base = self.read_word(bus, u32::from(pointer))?;
+                let base = self.word_read(bus, u32::from(pointer))?;
                 u32::from(base) + u32::from(self.index(index)?)
             }
             Mode::PtrLongIdx(index) => {
-                let pointer = self.fetch_word(bus)?;
-                let base = self.read_word(bus, u32::from(pointer))?;
+                let pointer = self.word_fetch(bus)?;
+                let base = self.word_read(bus, u32::from(pointer))?;
                 u32::from(base) + u32::from(self.index(index)?)
             }
             Mode::PtrExt => {
-                let pointer = self.fetch_word(bus)?;
-                self.read_ext(bus, u32::from(pointer))?
+                let pointer = self.word_fetch(bus)?;
+                self.ext_read(bus, u32::from(pointer))?
             }
             Mode::PtrExtIdx(index) => {
-                let pointer = self.fetch_word(bus)?;
-                let base = self.read_ext(bus, u32::from(pointer))?;
+                let pointer = self.word_fetch(bus)?;
+                let base = self.ext_read(bus, u32::from(pointer))?;
                 (base + u32::from(self.index(index)?)) & 0xFF_FFFF
             }
         })
     }
 
     /// Read a 24-bit address at `addr`, the most significant byte first.
-    fn read_ext<B: Bus>(&mut self, bus: &mut B, addr: u32) -> Result<u32, Stop> {
+    fn ext_read<B: Bus>(&mut self, bus: &mut B, addr: u32) -> Result<u32, Stop> {
         let ext = self.read(bus, addr)?;
-        let word = self.read_word(bus, addr + 1)?;
+        let word = self.word_read(bus, addr + 1)?;
         Ok(u32::from(ext) << 16 | u32::from(word))
     }
 
@@ -448,10 +448,10 @@ impl Cpu {
     /// A word: the immediate, or the word at the mode's address.
     fn word_operand<B: Bus>(&mut self, bus: &mut B, mode: Mode) -> Result<u16, Stop> {
         if mode == Mode::Imm {
-            return self.fetch_word(bus);
+            return self.word_fetch(bus);
         }
         let addr = self.address(bus, mode)?;
-        self.read_word(bus, addr)
+        self.word_read(bus, addr)
     }
 
     /// Add a signed offset to the PC, across sections.
@@ -475,7 +475,7 @@ impl Cpu {
 
     /// Set a byte of X or Y. The other byte stays as it is. PM0044 rev 3,
     /// section 7.4, LD.
-    fn set_half(&mut self, half: Half, value: u8) {
+    fn half_set(&mut self, half: Half, value: u8) {
         let value = u16::from(value);
         match half {
             Half::Xh => self.st.x = self.st.x & 0x00FF | value << 8,
@@ -493,14 +493,14 @@ impl Cpu {
 
     // ---- flags ----
 
-    fn set_nz8(&mut self, value: u8) {
-        self.set_flag(flag::N, value & SIGN8 != 0);
-        self.set_flag(flag::Z, value == 0);
+    fn nz8_set(&mut self, value: u8) {
+        self.flag_set(flag::N, value & SIGN8 != 0);
+        self.flag_set(flag::Z, value == 0);
     }
 
-    fn set_nz16(&mut self, value: u16) {
-        self.set_flag(flag::N, value & SIGN16 != 0);
-        self.set_flag(flag::Z, value == 0);
+    fn nz16_set(&mut self, value: u16) {
+        self.flag_set(flag::N, value & SIGN16 != 0);
+        self.flag_set(flag::Z, value == 0);
     }
 
     /// Whether a relative jump's condition holds.
@@ -561,22 +561,22 @@ impl Cpu {
             }
             Alu::And | Alu::Bcp => {
                 let result = a & m;
-                self.set_nz8(result);
+                self.nz8_set(result);
                 if alu == Alu::And {
                     self.st.a = result;
                 }
             }
             Alu::Or => {
                 self.st.a = a | m;
-                self.set_nz8(a | m);
+                self.nz8_set(a | m);
             }
             Alu::Xor => {
                 self.st.a = a ^ m;
-                self.set_nz8(a ^ m);
+                self.nz8_set(a ^ m);
             }
             Alu::Ld => {
                 self.st.a = m;
-                self.set_nz8(m);
+                self.nz8_set(m);
             }
         }
     }
@@ -586,10 +586,10 @@ impl Cpu {
     fn add8(&mut self, a: u8, m: u8, carry: bool) -> u8 {
         let sum = u16::from(a) + u16::from(m) + u16::from(carry);
         let r = sum as u8;
-        self.set_flag(flag::V, (a ^ r) & (m ^ r) & SIGN8 != 0);
-        self.set_flag(flag::H, (a & 0xF) + (m & 0xF) + u8::from(carry) > 0xF);
-        self.set_flag(flag::C, sum > 0xFF);
-        self.set_nz8(r);
+        self.flag_set(flag::V, (a ^ r) & (m ^ r) & SIGN8 != 0);
+        self.flag_set(flag::H, (a & 0xF) + (m & 0xF) + u8::from(carry) > 0xF);
+        self.flag_set(flag::C, sum > 0xFF);
+        self.nz8_set(r);
         r
     }
 
@@ -597,9 +597,9 @@ impl Cpu {
     /// PM0044 rev 3, section 7.4, SUB, SBC and CP.
     fn subtract8(&mut self, a: u8, m: u8, borrow: bool) -> u8 {
         let r = a.wrapping_sub(m).wrapping_sub(u8::from(borrow));
-        self.set_flag(flag::V, (a ^ m) & (a ^ r) & SIGN8 != 0);
-        self.set_flag(flag::C, u16::from(a) < u16::from(m) + u16::from(borrow));
-        self.set_nz8(r);
+        self.flag_set(flag::V, (a ^ m) & (a ^ r) & SIGN8 != 0);
+        self.flag_set(flag::C, u16::from(a) < u16::from(m) + u16::from(borrow));
+        self.nz8_set(r);
         r
     }
 
@@ -607,10 +607,10 @@ impl Cpu {
     /// 7.4, ADDW.
     fn add16(&mut self, r: u16, m: u16) -> u16 {
         let (sum, carry) = r.overflowing_add(m);
-        self.set_flag(flag::V, (r ^ sum) & (m ^ sum) & SIGN16 != 0);
-        self.set_flag(flag::H, (r & 0xFF) + (m & 0xFF) > 0xFF);
-        self.set_flag(flag::C, carry);
-        self.set_nz16(sum);
+        self.flag_set(flag::V, (r ^ sum) & (m ^ sum) & SIGN16 != 0);
+        self.flag_set(flag::H, (r & 0xFF) + (m & 0xFF) > 0xFF);
+        self.flag_set(flag::C, carry);
+        self.nz16_set(sum);
         sum
     }
 
@@ -618,12 +618,12 @@ impl Cpu {
     /// for SUBW but not for CPW. PM0044 rev 3, section 7.4, SUBW and CPW.
     fn subtract16(&mut self, r: u16, m: u16, half: bool) -> u16 {
         let (difference, borrow) = r.overflowing_sub(m);
-        self.set_flag(flag::V, (r ^ m) & (r ^ difference) & SIGN16 != 0);
+        self.flag_set(flag::V, (r ^ m) & (r ^ difference) & SIGN16 != 0);
         if half {
-            self.set_flag(flag::H, r & 0xFF < m & 0xFF);
+            self.flag_set(flag::H, r & 0xFF < m & 0xFF);
         }
-        self.set_flag(flag::C, borrow);
-        self.set_nz16(difference);
+        self.flag_set(flag::C, borrow);
+        self.nz16_set(difference);
         difference
     }
 
@@ -650,47 +650,47 @@ impl Cpu {
         let result = match op {
             Rmw::Neg => {
                 let r = m.wrapping_neg();
-                self.set_flag(flag::V, m == SIGN8);
-                self.set_flag(flag::C, r != 0);
+                self.flag_set(flag::V, m == SIGN8);
+                self.flag_set(flag::C, r != 0);
                 r
             }
             Rmw::Cpl => {
-                self.set_flag(flag::C, true);
+                self.flag_set(flag::C, true);
                 !m
             }
             Rmw::Srl => {
-                self.set_flag(flag::C, m & 1 != 0);
+                self.flag_set(flag::C, m & 1 != 0);
                 m >> 1
             }
             Rmw::Sra => {
-                self.set_flag(flag::C, m & 1 != 0);
+                self.flag_set(flag::C, m & 1 != 0);
                 m >> 1 | m & SIGN8
             }
             Rmw::Rrc => {
-                self.set_flag(flag::C, m & 1 != 0);
+                self.flag_set(flag::C, m & 1 != 0);
                 m >> 1 | u8::from(c) << 7
             }
             Rmw::Sll => {
-                self.set_flag(flag::C, m & SIGN8 != 0);
+                self.flag_set(flag::C, m & SIGN8 != 0);
                 m << 1
             }
             Rmw::Rlc => {
-                self.set_flag(flag::C, m & SIGN8 != 0);
+                self.flag_set(flag::C, m & SIGN8 != 0);
                 m << 1 | u8::from(c)
             }
             Rmw::Dec => {
-                self.set_flag(flag::V, m == SIGN8);
+                self.flag_set(flag::V, m == SIGN8);
                 m.wrapping_sub(1)
             }
             Rmw::Inc => {
-                self.set_flag(flag::V, m == SIGN8 - 1);
+                self.flag_set(flag::V, m == SIGN8 - 1);
                 m.wrapping_add(1)
             }
             Rmw::Tnz => m,
             Rmw::Swap => m.rotate_left(4),
             Rmw::Clr => 0,
         };
-        self.set_nz8(result);
+        self.nz8_set(result);
         result
     }
 
@@ -701,58 +701,58 @@ impl Cpu {
         let result = match op {
             Rmw::Neg => {
                 let r = m.wrapping_neg();
-                self.set_flag(flag::V, m == SIGN16);
-                self.set_flag(flag::C, r != 0);
+                self.flag_set(flag::V, m == SIGN16);
+                self.flag_set(flag::C, r != 0);
                 r
             }
             Rmw::Cpl => {
-                self.set_flag(flag::C, true);
+                self.flag_set(flag::C, true);
                 !m
             }
             Rmw::Srl => {
-                self.set_flag(flag::C, m & 1 != 0);
+                self.flag_set(flag::C, m & 1 != 0);
                 m >> 1
             }
             Rmw::Sra => {
-                self.set_flag(flag::C, m & 1 != 0);
+                self.flag_set(flag::C, m & 1 != 0);
                 m >> 1 | m & SIGN16
             }
             Rmw::Rrc => {
-                self.set_flag(flag::C, m & 1 != 0);
+                self.flag_set(flag::C, m & 1 != 0);
                 m >> 1 | u16::from(c) << 15
             }
             Rmw::Sll => {
-                self.set_flag(flag::C, m & SIGN16 != 0);
+                self.flag_set(flag::C, m & SIGN16 != 0);
                 m << 1
             }
             Rmw::Rlc => {
-                self.set_flag(flag::C, m & SIGN16 != 0);
+                self.flag_set(flag::C, m & SIGN16 != 0);
                 m << 1 | u16::from(c)
             }
             Rmw::Dec => {
-                self.set_flag(flag::V, m == SIGN16);
+                self.flag_set(flag::V, m == SIGN16);
                 m.wrapping_sub(1)
             }
             Rmw::Inc => {
-                self.set_flag(flag::V, m == SIGN16 - 1);
+                self.flag_set(flag::V, m == SIGN16 - 1);
                 m.wrapping_add(1)
             }
             Rmw::Tnz => m,
             Rmw::Swap => m.rotate_left(8),
             Rmw::Clr => 0,
         };
-        self.set_nz16(result);
+        self.nz16_set(result);
         result
     }
 
     /// BSET, BRES, BCPL and BCCM: read the byte at a long address, change
     /// it with `change`, given the byte and C, and write it back.
-    fn change_bit<B: Bus>(
+    fn bit_change<B: Bus>(
         &mut self,
         bus: &mut B,
         change: impl Fn(u8, bool) -> u8,
     ) -> Result<(), Stop> {
-        let addr = u32::from(self.fetch_word(bus)?);
+        let addr = u32::from(self.word_fetch(bus)?);
         let m = self.read(bus, addr)?;
         let c = self.has(flag::C);
         self.write(bus, addr, change(m, c))
@@ -767,14 +767,14 @@ impl Cpu {
     /// X and Y are pushed as they are, defined or not.
     // TODO: carry undefined X and Y through the stack, so that IRET
     // restores them undefined.
-    pub(crate) fn push_context<B: Bus>(&mut self, bus: &mut B) -> Result<(), Stop> {
+    pub(crate) fn context_push<B: Bus>(&mut self, bus: &mut B) -> Result<(), Stop> {
         let [_, ext, high, low] = self.st.pc.to_be_bytes();
         let (x, y, a, cc) = (self.st.x, self.st.y, self.st.a, self.st.cc);
         self.push(bus, low)?;
         self.push(bus, high)?;
         self.push(bus, ext)?;
-        self.push_word(bus, y)?;
-        self.push_word(bus, x)?;
+        self.word_push(bus, y)?;
+        self.word_push(bus, x)?;
         self.push(bus, a)?;
         self.push(bus, cc)
     }
@@ -790,10 +790,10 @@ impl Cpu {
             }
             None => {
                 self.cycles = 9;
-                self.push_context(bus)?;
+                self.context_push(bus)?;
             }
         }
-        self.set_level(self.priority(irq));
+        self.level_set(self.priority(irq));
         self.st.pc = self.vector(irq + 2);
         Ok(())
     }
@@ -801,8 +801,8 @@ impl Cpu {
     /// WFI and HALT: set level 0, save the context, and sleep. PM0044 rev
     /// 3, sections 3.2 and 7.4, WFI and HALT.
     fn sleep<B: Bus>(&mut self, bus: &mut B, sleep: Sleep) -> Result<(), Stop> {
-        self.set_level(MAIN_LEVEL);
-        self.push_context(bus)?;
+        self.level_set(MAIN_LEVEL);
+        self.context_push(bus)?;
         self.st.sleep = Some(sleep);
         Ok(())
     }
@@ -823,7 +823,7 @@ impl Cpu {
                 ));
             };
             // Back as WFI and HALT leave it, to take the next interrupt.
-            self.set_level(MAIN_LEVEL);
+            self.level_set(MAIN_LEVEL);
             self.st.woken = None;
             self.st.sleep = Some(sleep);
             return Ok(());
@@ -832,14 +832,14 @@ impl Cpu {
             self.st.woken = None;
         }
         let cc = self.pop(bus)?;
-        self.set_cc(cc);
+        self.cc_set(cc);
         self.st.a = self.pop(bus)?;
-        let x = self.pop_word(bus)?;
-        self.set_index(Index::X, x);
-        let y = self.pop_word(bus)?;
-        self.set_index(Index::Y, y);
+        let x = self.word_pop(bus)?;
+        self.index_set(Index::X, x);
+        let y = self.word_pop(bus)?;
+        self.index_set(Index::Y, y);
         let ext = self.pop(bus)?;
-        let pc = self.pop_word(bus)?;
+        let pc = self.word_pop(bus)?;
         self.st.pc = u32::from(ext) << 16 | u32::from(pc);
         Ok(())
     }

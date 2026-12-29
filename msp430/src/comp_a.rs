@@ -354,21 +354,21 @@ impl Regs {
     fn aim(&mut self, aim: Aim, cx: &mut BusCx) {
         if self.aimed != Some(aim) {
             (self.aimed, self.aimed_at) = (Some(aim), cx.time());
-            cx.aim_crossing(self.wiring.crossing, aim.net, aim.against, aim.volts);
+            cx.crossing_aim(self.wiring.crossing, aim.net, aim.against, aim.volts);
         }
     }
 
     /// Have the comparators on VCC a step either side of it.
-    fn watch_supply(&self, vcc: f64, cx: &mut BusCx) {
+    fn supply_watch(&self, vcc: f64, cx: &mut BusCx) {
         let rails = self.wiring.rails;
         for (crossing, step) in self.wiring.supply.into_iter().zip([-SUPPLY_STEP, SUPPLY_STEP]) {
             let volts = Voltage::from(vcc + step);
-            cx.aim_crossing(crossing, rails.vcc, rails.gnd, volts);
+            cx.crossing_aim(crossing, rails.vcc, rails.gnd, volts);
         }
     }
 
     /// Set CAOUT to `out`, and CAIFG on the edge that CAIES selects.
-    fn set_out(&mut self, out: bool) {
+    fn out_set(&mut self, out: bool) {
         if out != self.out {
             self.out = out;
             if out != (self.ctl1 & ctl1::CAIES != 0) {
@@ -382,7 +382,7 @@ impl Regs {
         let now = cx.time();
         if self.due.is_some_and(|due| due <= now) {
             self.due = None;
-            self.set_out(self.above);
+            self.out_set(self.above);
         }
         if !self.on() {
             self.aim(self.resting(), cx);
@@ -390,7 +390,7 @@ impl Regs {
         }
         let sides = [self.side(0, cx)?, self.side(1, cx)?];
         if sides.iter().any(|side| matches!(side, Side::Reference(_))) {
-            self.watch_supply(self.vcc(cx)?, cx);
+            self.supply_watch(self.vcc(cx)?, cx);
         }
         let fresh = std::mem::take(&mut self.fresh);
         let Some(aim) = self.aim_at(sides) else {
@@ -425,9 +425,9 @@ impl Regs {
             };
             if self.due.is_some_and(|due| due <= now) {
                 self.due = None;
-                self.set_out(above);
+                self.out_set(above);
             }
-            self.check_range(sides, cx)?;
+            self.range_check(sides, cx)?;
         }
         self.aim(self.aim_at(sides).expect("both sides are connected"), cx);
         if fresh {
@@ -477,12 +477,12 @@ impl Regs {
             let kind = FindingKind::UnknownInput;
             cx.report(Finding { kind, net, time: cx.time(), by: BY_BAND, component: () });
         }
-        self.check_range(sides, cx)
+        self.range_check(sides, cx)
     }
 
     /// Report the pins in `sides` outside V(IC), 0 to VCC − 1 V. SLAS735J
     /// "Comparator_A+".
-    fn check_range(&self, sides: [Side; 2], cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn range_check(&self, sides: [Side; 2], cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let vcc = self.vcc(cx)?;
         for side in sides {
             let Side::Pin(_, Some(net)) = side else { continue };
@@ -506,7 +506,7 @@ impl Regs {
             None => OscillatorSource::Chip,
         };
         // The switch comes once the poll is over, and wakes the function.
-        cx.switch_oscillator(cx.domain(), source);
+        cx.oscillator_switch(cx.domain(), source);
         None
     }
 
@@ -543,7 +543,7 @@ impl Regs {
         }
         if !self.on() {
             (self.above, self.due) = (false, None);
-            self.set_out(false);
+            self.out_set(false);
         } else if turned_on {
             (self.above, self.due, self.clear) = (false, None, true);
         }

@@ -15,7 +15,7 @@
 //! instruction.
 
 use microsim_asm::msp430_asm;
-use microsim_loader::{EM_MSP430, parse_elf};
+use microsim_loader::{EM_MSP430, elf_parse};
 use microsim_msp430::bare::{Machine, Stepped};
 use microsim_msp430::cpux::{Cpux, Registers};
 use microsim_msp430::flag;
@@ -28,7 +28,7 @@ const MAX_STEPS: u32 = 100_000;
 /// The machine with the program loaded, at its start.
 fn machine(name: &str, elf: &[u8]) -> Machine<Cpux> {
     let mut machine = Machine::extended();
-    machine.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    machine.load(&elf_parse(elf, EM_MSP430).unwrap()).unwrap();
     machine.reset();
     // The simulator starts at the entry point, which is where the reset
     // vector points.
@@ -54,8 +54,8 @@ fn length(name: &str, elf: &[u8]) -> u32 {
 
 /// The instruction word at `pc`, after any extension word.
 fn instruction(machine: &Machine<Cpux>, pc: u32) -> u16 {
-    let word = machine.mem.peek_word(pc).unwrap();
-    if (0x1800..0x2000).contains(&word) { machine.mem.peek_word(pc + 2).unwrap() } else { word }
+    let word = machine.mem.word_peek(pc).unwrap();
+    if (0x1800..0x2000).contains(&word) { machine.mem.word_peek(pc + 2).unwrap() } else { word }
 }
 
 /// Run a program on the simulator and on the bare machine, until it
@@ -69,7 +69,7 @@ fn compare(name: &str, elf: &[u8]) -> u32 {
     for record in trace.records {
         let before = machine.cpu.registers();
         let pc = before.pc();
-        let words: Vec<u16> = (0..4).filter_map(|i| machine.mem.peek_word(pc + 2 * i)).collect();
+        let words: Vec<u16> = (0..4).filter_map(|i| machine.mem.word_peek(pc + 2 * i)).collect();
         match record {
             Record::Step(r) => {
                 machine.step().unwrap_or_else(|fault| {
@@ -86,7 +86,7 @@ fn compare(name: &str, elf: &[u8]) -> u32 {
                     want.r[2] &= !u32::from(flag::V);
                 }
                 if got != want && disagreement(instruction(&machine, pc), &got.r, &want.r) {
-                    machine.cpu.set_registers(want);
+                    machine.cpu.registers_set(want);
                     got = want;
                 }
                 assert_eq!(

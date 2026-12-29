@@ -196,8 +196,8 @@ pub(crate) struct Held(NetId, DriverId);
 
 impl Held {
     pub(crate) fn new(sim: &mut sim::Builder) -> Held {
-        let net = sim.add_net("USBCTRL_RESET");
-        Held(net, sim.add_driver(net, Electrical::PLACEHOLDER))
+        let net = sim.net_add("USBCTRL_RESET");
+        Held(net, sim.driver_add(net, Electrical::PLACEHOLDER))
     }
 
     pub(crate) fn drive(self, held: bool, cx: &mut BusCx) {
@@ -254,7 +254,7 @@ impl Usb {
     ) -> Usb {
         let pins = Pins { dp, dm };
         let connection = Connection::new(sim, pins, "the RP2040's USB controller");
-        let wires = Wires { pins, connection, pull_up: sim.add_driver(dp, PULL_UP), held };
+        let wires = Wires { pins, connection, pull_up: sim.driver_add(dp, PULL_UP), held };
         Usb::with(interrupt, wires)
     }
 
@@ -329,7 +329,7 @@ impl Usb {
     // ---- what the bus side does ----
 
     /// Set bits of SIE_STATUS.
-    fn set_status(&mut self, bits: u32) {
+    fn status_set(&mut self, bits: u32) {
         let changed = bits & !self.status;
         self.status |= bits;
         // "Set when the device suspend state changes", and "Set when the device
@@ -419,7 +419,7 @@ const LOSABLE: u32 = DATA_SEQ_ERROR
 ///
 /// Erratum RP2040-E16: the signals "are correctly registered" only with a
 /// faster `clk_sys`, by "at least 10%".
-fn check_sys(cx: &mut BusCx) {
+fn sys_check(cx: &mut BusCx) {
     let sys_hz = cx.shared::<Shared>().clocks.sys_hz(cx.time()).unwrap_or(0);
     if 10 * sys_hz < 11 * USB_HZ {
         let by = "RP2040-E16, a USB event with clk_sys less than 10% faster than clk_usb";
@@ -495,7 +495,7 @@ impl Block for Usb {
                 }
             }
             BUFF_STATUS => new.buffers.handled(value),
-            EP_ABORT => new.buffers.set_abort(value),
+            EP_ABORT => new.buffers.abort_set(value),
             EP_ABORT_DONE => new.buffers.abort_done &= !value,
             EP_STALL_ARM => new.buffers.stall_arm = value & 3,
             EP_STATUS_STALL_NAK => new.buffers.stall_nak &= !value,
@@ -569,7 +569,7 @@ impl Controller {
         (start < DPSRAM_SIZE).then(|| start..start + size.bytes() as usize)
     }
 
-    fn check_reset(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn reset_check(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
         match self.usb.in_reset(cx) {
             true => Err(PeripheralFault::Unmodelled {
                 what: "an access to the USB controller's DPSRAM while RESETS holds it in reset",
@@ -586,7 +586,7 @@ impl MemoryMapped for Controller {
         let Some(span) = self.span(address, size) else {
             return self.usb.read(address, size, cx);
         };
-        self.check_reset(cx)?;
+        self.reset_check(cx)?;
         let bytes = self.dpsram[span].iter().rev();
         Ok(bytes.fold(0, |value, &byte| value << 8 | u32::from(byte)))
     }
@@ -601,7 +601,7 @@ impl MemoryMapped for Controller {
         let Some(span) = self.span(address, size) else {
             return self.usb.write(address, size, value, cx);
         };
-        self.check_reset(cx)?;
+        self.reset_check(cx)?;
         for (byte, value) in self.dpsram[span].iter_mut().zip(value.to_le_bytes()) {
             *byte = value;
         }

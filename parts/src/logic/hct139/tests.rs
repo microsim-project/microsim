@@ -6,7 +6,7 @@ use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time};
 
 use super::{Decoder, Timing, add};
-use crate::testing::{check_function_table, contenders, output_delay, settled};
+use crate::testing::{contenders, function_table_check, output_delay, settled};
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -18,9 +18,9 @@ const fn ns(ns: u64) -> Time {
 fn chip(timing: Timing, decoder: usize) -> impl Fn(&mut Builder, [NetId; 3], [NetId; 4]) {
     move |sim, [e, a1, a0], y| {
         let mut decoders = [1, 2].map(|number| Decoder {
-            select: ["A0", "A1"].map(|pin| sim.add_net(format!("{number}{pin}"))),
-            e: sim.add_net(format!("{number}E")),
-            y: [0, 1, 2, 3].map(|index| sim.add_net(format!("{number}Y{index}"))),
+            select: ["A0", "A1"].map(|pin| sim.net_add(format!("{number}{pin}"))),
+            e: sim.net_add(format!("{number}E")),
+            y: [0, 1, 2, 3].map(|index| sim.net_add(format!("{number}Y{index}"))),
         });
         decoders[decoder] = Decoder { select: [a0, a1], e, y };
         add(sim, decoders, timing);
@@ -44,7 +44,7 @@ fn each_decoder_follows_the_truth_table() {
         "H X X  H H H H",
     ];
     for decoder in 0..2 {
-        check_function_table(chip(Timing::TYPICAL_5V, decoder), &rows);
+        function_table_check(chip(Timing::TYPICAL_5V, decoder), &rows);
     }
 }
 
@@ -113,14 +113,14 @@ fn another_driver_on_an_output_is_a_contention() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{CD74HCT139, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = CD74HCT139.wiring(package_nets(&CD74HCT139));
     let decoders = pinout(&|pin| wiring.pads[pin]);
     let numbers =
         decoders.map(|d| (d.select.map(pin_number), pin_number(d.e), d.y.map(pin_number)));
     assert_eq!(numbers, [([2, 3], 1, [4, 5, 6, 7]), ([14, 13], 15, [12, 11, 10, 9])]);
-    check_pinout(
+    pinout_check(
         &CD74HCT139,
         decoders.iter().flat_map(|d| d.select.into_iter().chain([d.e]).chain(d.y)),
     );
@@ -135,7 +135,7 @@ fn each_delay_has_a_parameter() {
     use super::{CD74_4V5, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
     assert_eq!(of(CD74_4V5, Param::Typical), Timing::TYPICAL_5V);

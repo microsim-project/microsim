@@ -132,7 +132,7 @@ impl Regs {
     }
 
     /// CLK_CCOR. CCOBSY and CCORDY are read-only.
-    pub(super) fn write_ccor(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    pub(super) fn ccor_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !CCOR_BITS != 0 {
             return Err(RESERVED);
         }
@@ -155,12 +155,12 @@ impl Regs {
             // "The CCO automatically activates the target oscillator if
             // needed", and sets its enable bit (sections 9.7, 9.9.1 and 9.9.2).
             match selection.oscillator() {
-                Some(Source::Hsi) => self.start_hsi(cx),
+                Some(Source::Hsi) => self.hsi_start(cx),
                 Some(Source::Lsi) => {
                     self.lsien = true;
-                    self.hold_lsi(cx);
+                    self.lsi_hold(cx);
                 }
-                Some(Source::Hse) => self.start_hse(cx)?,
+                Some(Source::Hse) => self.hse_start(cx)?,
                 None => {}
             }
         }
@@ -170,7 +170,7 @@ impl Regs {
 
     /// Have `pin` carry the clock that CLK_CCOR selects, or none, and say what
     /// to do so again after.
-    pub(super) fn follow_output(&mut self, pin: Pin, cx: &mut BusCx) -> Next {
+    pub(super) fn output_follow(&mut self, pin: Pin, cx: &mut BusCx) -> Next {
         let now = cx.clock.time_of_edge(cx.cycle);
         let selection = Selection::of(self.ccor).filter(|_| self.ccor & CCOEN != 0);
         if let Some(source) = selection.and_then(Selection::oscillator) {

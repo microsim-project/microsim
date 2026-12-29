@@ -9,7 +9,7 @@ use microsim_core::FindingKind;
 use super::*;
 use crate::py32f030::{Config, part};
 use crate::testing::{
-    Bench, HSE_PADS, LSE_PADS, RCC_APBENR1, RCC_CCIPR, RCC_CFGR, RCC_CSR, add_crystal, lsi_edge,
+    Bench, HSE_PADS, LSE_PADS, RCC_APBENR1, RCC_CCIPR, RCC_CFGR, RCC_CSR, crystal_add, lsi_edge,
 };
 
 mod gate;
@@ -243,7 +243,7 @@ fn the_lse_started_without_the_hse_is_a_finding_for_the_lptim() {
         let mut b = Bench::with(Config::new(chip), LPTIM);
         for (pads, hz) in [(HSE_PADS, 24_000_000), (LSE_PADS, 32_768)] {
             let ends = pads.map(|pad| b.mcu.pad(pad).unwrap());
-            add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(Time::from_ms(1)));
+            crystal_add(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(Time::from_ms(1)));
         }
         b.mcu.sim.allow(FindingKind::Erratum);
         b.or(RCC_APBENR1, 1 << 28).or(PWR_CR1, DBP).or(RCC_ECSCR, 0b11 << 2);

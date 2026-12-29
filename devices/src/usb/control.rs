@@ -92,7 +92,7 @@ impl Host {
                  packet",
             );
             let packet = self.step(endpoint, Stage::Data, Step::In, deadline).await?;
-            self.check_length(endpoint, &packet);
+            self.length_check(endpoint, &packet);
             data.extend_from_slice(&packet);
             if data.len() > length {
                 self.report("USB, more data in a control read than its request asked for");

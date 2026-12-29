@@ -129,14 +129,14 @@ impl Cpu {
         value: u16,
     ) -> Result<(), Stop> {
         match loc {
-            Loc::Reg(reg) => self.set_reg(reg, width, value),
+            Loc::Reg(reg) => self.reg_set(reg, width, value),
             Loc::Const(_) => unreachable!("a constant as a destination"),
             Loc::Mem(addr) => self.write(bus, addr, width, value),
         }
     }
 
     /// Read a source operand, then increment its register if it is @Rn+.
-    fn read_source<B: Bus>(
+    fn source_read<B: Bus>(
         &mut self,
         bus: &mut B,
         operand: &Operand,
@@ -151,14 +151,14 @@ impl Cpu {
     }
 
     /// Set the status bits. V undefined leaves it so until it is set again.
-    fn set_flags(&mut self, flags: Flags) {
-        self.set_flag(flag::N, flags.n);
-        self.set_flag(flag::Z, flags.z);
-        self.set_flag(flag::C, flags.c);
+    fn flags_set(&mut self, flags: Flags) {
+        self.flag_set(flag::N, flags.n);
+        self.flag_set(flag::Z, flags.z);
+        self.flag_set(flag::C, flags.c);
         match flags.v {
-            Some(v) => self.set_flag(flag::V, v),
+            Some(v) => self.flag_set(flag::V, v),
             None => {
-                self.set_flag(flag::V, false);
+                self.flag_set(flag::V, false);
                 self.st.v_known = false;
             }
         }
@@ -176,7 +176,7 @@ impl Cpu {
         indexed: bool,
     ) -> Result<(), Stop> {
         let source = self.source(bus, src, width)?;
-        let s = self.read_source(bus, &source, width)?;
+        let s = self.source_read(bus, &source, width)?;
         // The destination's word comes after the source's, and an
         // autoincrement of the source is done by then: "ADD @R13+,20(R13)"
         // adds to the word "eleven words (20/2 + 2/2) above the pointer".
@@ -233,7 +233,7 @@ impl Cpu {
             }
         }
         if let Some(flags) = flags {
-            self.set_flags(flags);
+            self.flags_set(flags);
         }
         Ok(())
     }
@@ -267,19 +267,19 @@ impl Cpu {
                 if operand.reg == SR && operand.mode >= 2 {
                     return Err(self.unpredictable("PUSH #4 or PUSH #8 (SLAZ440K CPU4)"));
                 }
-                let value = self.read_source(bus, &source, width)?;
+                let value = self.source_read(bus, &source, width)?;
                 self.push_width(bus, width, value)?;
             }
             Op2::Call => {
                 // "dst is evaluated and stored", then the PC pushed.
                 // SLAU144K section 3.4.6.9.
-                let target = self.read_source(bus, &source, Width::Word)?;
+                let target = self.source_read(bus, &source, Width::Word)?;
                 let pc = self.pc();
                 self.push(bus, pc)?;
                 self.st.r[usize::from(PC)] = target & !1;
             }
             _ => {
-                let value = self.read_source(bus, &source, width)?;
+                let value = self.source_read(bus, &source, width)?;
                 let carry = self.has(flag::C);
                 let (wide, size) = (u32::from(value), Size::from(width));
                 let (result, flags) = match op {
@@ -295,7 +295,7 @@ impl Cpu {
                 }
                 self.store(bus, source.loc, width, result)?;
                 if let Some(flags) = flags {
-                    self.set_flags(flags);
+                    self.flags_set(flags);
                 }
             }
         }
@@ -306,7 +306,7 @@ impl Cpu {
     /// 3-14 for its 5 cycles.
     fn reti<B: Bus>(&mut self, bus: &mut B) -> Result<(), Stop> {
         let sr = self.pop(bus)?;
-        self.set_reg(SR, Width::Word, sr)?;
+        self.reg_set(SR, Width::Word, sr)?;
         let pc = self.pop(bus)?;
         self.st.r[usize::from(PC)] = pc & !1;
         self.cycles = 5;

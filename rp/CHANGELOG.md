@@ -2,8 +2,10 @@
 
 What changes for users of `microsim-rp`.
 
-## 0.2.1 (unreleased)
+## 0.3.0 (unreleased)
 
+- Breaking: uses `microsim-arm` 0.3.0, `microsim-core` 0.3.0, `microsim-desc`
+  0.3.0, `microsim-loader` 0.3.0 and `microsim-proto` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.
 - RP2040: a write at the alias for the atomic clear clears the flags it names of
   a register whose bits a write of 1 clears, such as the timer's INTR. Before,

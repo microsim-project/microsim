@@ -46,13 +46,13 @@ async fn rising(cx: &TaskCx, net: NetId) {
 
 fn main() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let clk = sim.add_net("CLK");
-    let q = [sim.add_net("Q0"), sim.add_net("Q1")];
+    let rails = sim.rails_add("VCC", "GND");
+    let clk = sim.net_add("CLK");
+    let q = [sim.net_add("Q0"), sim.net_add("Q1")];
 
     // U1: a 1 kHz oscillator on CLK.
-    let mut u1 = sim.build_component("U1", Some("oscillator")).on(rails);
-    let out = u1.add_driver(clk, Electrical::PLACEHOLDER);
+    let mut u1 = sim.component_build("U1", Some("oscillator")).on(rails);
+    let out = u1.driver_add(clk, Electrical::PLACEHOLDER);
     u1.spawn(move |cx| async move {
         loop {
             cx.drive(out, Drive::Low);
@@ -63,8 +63,8 @@ fn main() {
     });
 
     // U2: a two-bit counter of the rising edges of CLK, on Q0 and Q1.
-    let mut u2 = sim.build_component("U2", Some("counter")).on(rails);
-    let outs = q.map(|net| u2.add_driver(net, Electrical::PLACEHOLDER));
+    let mut u2 = sim.component_build("U2", Some("counter")).on(rails);
+    let outs = q.map(|net| u2.driver_add(net, Electrical::PLACEHOLDER));
     u2.spawn(move |cx| async move {
         let mut count = 0;
         loop {
@@ -79,7 +79,7 @@ fn main() {
 
     // D1: an LED on Q1.
     let led = Led { net: q[1], lit: false, lit_at: Vec::new() };
-    let d1 = sim.build_component("D1", Some("LED")).on(rails).add(led);
+    let d1 = sim.component_build("D1", Some("LED")).on(rails).add(led);
     sim.watch(q[1], d1.device());
 
     let stop = sim.run_until(Time::from_ms(6)).expect("the board has no fault");
@@ -94,10 +94,10 @@ fn main() {
     // TP1: a probe that pulls CLK low at 12 ms, with the oscillator, which
     // drives it high against the probe at 12.5 ms.
     let probe = sim
-        .build_component("TP1", Some("probe"))
+        .component_build("TP1", Some("probe"))
         .on(rails)
-        .add_driver(clk, Electrical::PLACEHOLDER);
-    sim.schedule_drive(probe, Drive::Low, Time::from_ms(12));
+        .driver_add(clk, Electrical::PLACEHOLDER);
+    sim.driver_schedule(probe, Drive::Low, Time::from_ms(12));
     let fault = sim.run_until(Time::from_ms(20)).expect_err("the probe shorts CLK");
     println!("the run stopped with a fault: {fault}");
 }

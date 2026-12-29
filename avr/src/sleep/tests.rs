@@ -54,8 +54,8 @@ fn int0(a: &mut Asm, sense: u8) {
 /// A driver on `pin`, high.
 fn held_high(mcu: &mut Standalone, pin: &str) -> DriverId {
     let net = mcu.pad(pin).unwrap();
-    let mut part = mcu.sim.build_component("SW1", None).on(mcu.rails);
-    let driver = part.add_driver(net, Electrical::PLACEHOLDER);
+    let mut part = mcu.sim.component_build("SW1", None).on(mcu.rails);
+    let driver = part.driver_add(net, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::High);
     driver
 }
@@ -185,7 +185,7 @@ fn a_level_that_goes_away_in_the_start_up_time_wakes_the_chip_without_an_interru
     mcu.start().unwrap();
     assert_eq!(mcu.advance_to(mcu.time_of_cycle(1000)), Ok(Stop::Deadline));
     mcu.drive(pin, Drive::Low);
-    mcu.schedule_drive(pin, Drive::High, mcu.time_of_cycle(2000));
+    mcu.driver_schedule(pin, Drive::High, mcu.time_of_cycle(2000));
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0, 1));
     assert!(mcu.cycles() > 1000 + 16 * 1024, "awake after the start-up time");
@@ -468,8 +468,8 @@ fn a_reset_wakes_the_chip_and_starts_its_clocks() {
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert!(mcu.cpu.sleeping);
     let time = mcu.time_of_cycle(2000);
-    mcu.schedule_drive(reset, Drive::Low, time);
-    mcu.schedule_drive(reset, Drive::High, time + Time::from_us(5));
+    mcu.driver_schedule(reset, Drive::Low, time);
+    mcu.driver_schedule(reset, Drive::High, time + Time::from_us(5));
     step_to(&mut mcu, HANDLER + 6);
     assert!(!mcu.cpu.sleeping);
     // LDI and STS start the timer, and it counts two cycles of NOP and LDI.
@@ -496,7 +496,7 @@ fn a_low_supply_is_no_finding_while_the_clock_is_stopped() {
         let found = |mcu: &Standalone| {
             mcu.sim.findings().iter().any(|finding| finding.kind == FindingKind::SpeedGrade)
         };
-        mcu.set_volts(2.0);
+        mcu.volts_set(2.0);
         assert_eq!(mcu.advance_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
         assert_eq!(found(&mcu), !mode.stops_main_clock(), "{mode:?}, asleep");
         mcu.drive(pin, Drive::Low);
@@ -725,16 +725,16 @@ fn a_clock_on_tn_counts_on_after_the_wake() {
         let rise = Time::from_us(1);
         if whole {
             let clock = Square::new(Frequency::from_khz(500), rise);
-            mcu.schedule_drive(t1, Drive::Clock(clock), Time::from_ps(1));
+            mcu.driver_schedule(t1, Drive::Clock(clock), Time::from_ps(1));
         } else {
-            mcu.schedule_drive(t1, Drive::Low, Time::from_ps(1));
+            mcu.driver_schedule(t1, Drive::Low, Time::from_ps(1));
             for edge in 0..3000 {
                 let level = if edge % 2 == 0 { Drive::High } else { Drive::Low };
-                mcu.schedule_drive(t1, level, rise + Time::from_us(edge));
+                mcu.driver_schedule(t1, level, rise + Time::from_us(edge));
             }
         }
-        mcu.schedule_drive(int0, Drive::Low, Time::from_us(500));
-        mcu.schedule_drive(int0, Drive::High, Time::from_us(1524) + Time::from_ns(700));
+        mcu.driver_schedule(int0, Drive::Low, Time::from_us(500));
+        mcu.driver_schedule(int0, Drive::High, Time::from_us(1524) + Time::from_ns(700));
         let mut counts = Vec::new();
         for us in [1600, 1700, 2500] {
             mcu.advance_to(Time::from_us(us)).unwrap();

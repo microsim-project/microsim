@@ -10,7 +10,7 @@ use microsim::sim::{Sim, Stop, Time};
 
 // An STM32C031 on a 3.3 V supply, with the firmware to test.
 let mut sim = Sim::new();
-let rails = sim.add_supply("VCC", "GND", 3.3);
+let rails = sim.supply_add("VCC", "GND", 3.3);
 let elf = std::fs::read("firmware.elf").unwrap();
 let mcu = microsim::part("STM32C031C6T")
     .and_then(|part| part.firmware(&elf))
@@ -18,7 +18,7 @@ let mcu = microsim::part("STM32C031C6T")
     .unwrap();
 
 // A serial port on its USART pins, and a script that talks to it.
-let mut bench = sim.build_component("bench", None).on(rails);
+let mut bench = sim.component_build("bench", None).on(rails);
 let (rx, tx) = (mcu.pad("PA3").unwrap(), mcu.pad("PA2").unwrap());
 let mut port = SerialPort::new(&mut bench, rx, tx, 115_200);
 let cx = bench.cx();
@@ -26,14 +26,14 @@ let script = bench.spawn(|_| async move {
     // Give the firmware time to start.
     cx.delay(Time::from_ms(1)).await;
     port.send(b"hello").await;
-    let reply = port.receive_bytes(5).await;
+    let reply = port.bytes_receive(5).await;
     cx.stop();
     reply
 });
 
 // This firmware answers in upper case.
 assert_eq!(sim.run_until(Time::from_secs(1)), Ok(Stop::Requested));
-assert_eq!(sim.take_result(&script).unwrap(), b"HELLO");
+assert_eq!(sim.result_take(&script).unwrap(), b"HELLO");
 ```
 
 ## Goals

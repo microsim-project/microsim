@@ -41,7 +41,7 @@
 //!
 //! Another vendor's family may differ in what [`Traits`] has. Its flash may
 //! load another NRST_MODE at a reset, which holds from then on (see
-//! [`Shared::load_options`]).
+//! [`Shared::options_load`]).
 //!
 //! The reset logic is not reset by a reset, but a reset starts the model
 //! again, as it does every `async` peripheral. So the model keeps nothing
@@ -198,7 +198,7 @@ pub(crate) fn add(
 ) {
     let woken = sources.woken;
     let nrst = sources.nrst.as_ref().map(|(pin, electricals)| {
-        let driver = sim.add_driver(pin.net, electricals.clone());
+        let driver = sim.driver_add(pin.net, electricals.clone());
         if mode.resets() {
             let now = sim.now();
             sim.nets_mut().drive(driver, Drive::PullUp, now);
@@ -363,7 +363,7 @@ async fn reset(cx: &Cx<Logic>, powered: Time) {
         }
     }
     let Some((Pin { net, input }, driver)) = nrst else {
-        cx.access(|_, bus| bus.release_reset());
+        cx.access(|_, bus| bus.reset_release());
         return std::future::pending().await;
     };
     loop {
@@ -391,11 +391,11 @@ async fn reset(cx: &Cx<Logic>, powered: Time) {
                 // Resets the chip if a pulse came and went unseen.
                 cx.access(|_, bus| bus.hold_in_reset(cause));
                 if first([cx.until(release), changed]).await.0 == 0 {
-                    cx.access(|_, bus| bus.release_reset());
+                    cx.access(|_, bus| bus.reset_release());
                 }
             }
             State::Running => {
-                cx.access(|_, bus| bus.release_reset());
+                cx.access(|_, bus| bus.reset_release());
                 if mode == NrstMode::Gpio {
                     // The pin is the GPIO port's now.
                     cx.drive(driver, Drive::HighZ);
@@ -468,7 +468,7 @@ async fn standby(
     } else {
         cx.until(until).await;
     }
-    cx.access(|_, bus| bus.release_reset());
+    cx.access(|_, bus| bus.reset_release());
 }
 
 /// See through an internal reset after `cause` that began at cycle `at`,
@@ -491,7 +491,7 @@ async fn internal(
     cx.access(|_, bus| bus.hold_in_reset(cause));
     let Some((Pin { net, input }, driver)) = nrst else {
         cx.until(at + 1).await;
-        cx.access(|_, bus| bus.release_reset());
+        cx.access(|_, bus| bus.reset_release());
         return;
     };
     let began = cx.nets(|_, clock| clock.time_of_edge(at));

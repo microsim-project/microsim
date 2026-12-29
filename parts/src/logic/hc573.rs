@@ -32,7 +32,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::pin::check::check_pulse;
+use microsim_core::pin::check::pulse_check;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
@@ -177,7 +177,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     }
 
     let required = timing.requirements;
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut q = q.clone();
         async move {
             // What the latches hold while LE is high: D, followed without
@@ -196,7 +196,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
                 first([oe, le].into_iter().chain(d).map(In::changed)).await;
                 let now = (oe.level(), le.level(), d.map(In::level));
                 let at = cx.now();
-                check_pulse(cx, le, before.1, None, Some(("LE high", required.le_pulse)));
+                pulse_check(cx, le, before.1, None, Some(("LE high", required.le_pulse)));
                 for ((input, [.., after, _]), (was, is)) in
                     d.iter().zip(NAMES).zip(before.2.iter().zip(&now.2))
                 {

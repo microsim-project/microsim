@@ -10,7 +10,7 @@ use super::*;
 use crate::device::{FlowPins, Model, Pin, SignalPin};
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{
-    Board, WATCHDOG_HZ, in_peripheral, in_u1, load_elf_for, part_between, pull_dm_down, read_pd2,
+    Board, WATCHDOG_HZ, dm_pull_down, elf_load_for, in_peripheral, in_u1, part_between, pd2_read,
 };
 use crate::{adc, exint, timer10, timer16, usb};
 
@@ -310,7 +310,7 @@ const BLINK: &[u8] = avr_asm!(
 /// PORTxn". The chip runs at the crystal's 16 MHz with CKDIV8 unprogrammed.
 #[test]
 fn a_program_blinks_pc7() {
-    let mut mcu = load_elf_for(board(), BLINK);
+    let mut mcu = elf_load_for(board(), BLINK);
     let pc7 = mcu.pad("PC7").unwrap();
     assert_eq!(mcu.advance_to(Time::from_us(20)), Ok(Stop::Deadline));
     let history = mcu.nets().history(pc7);
@@ -335,13 +335,13 @@ fn port_c_has_only_pc6_and_pc7() {
 /// pull-up.
 #[test]
 fn a_low_level_on_the_reset_pin_resets_the_chip() {
-    let mut mcu = load_elf_for(board(), BLINK);
+    let mut mcu = elf_load_for(board(), BLINK);
     let reset = mcu.pad("RESET").unwrap();
     assert_eq!(mcu.nets().level(reset), Level::High);
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(reset, bench, Electrical::PLACEHOLDER);
-    mcu.schedule_drive(button, Drive::Low, Time::from_us(10));
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let button = mcu.nets_mut().driver_add(reset, bench, Electrical::PLACEHOLDER);
+    mcu.driver_schedule(button, Drive::Low, Time::from_us(10));
     assert_eq!(mcu.advance_to(Time::from_us(20)), Ok(Stop::Deadline));
     assert!(mcu.chip.held_in_reset());
     let mcusr = mcu.read(u32::from(MCUSR), Size::Byte).unwrap() as u8;
@@ -378,15 +378,15 @@ fn a_rising_edge_on_int6_interrupts() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     let pe6 = mcu.pad("PE6").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(pe6, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(pe6, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Low);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20], 0);
-    mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
+    mcu.driver_schedule(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20], 1);
 }
@@ -418,15 +418,15 @@ fn vbus_arriving_raises_the_usb_general_interrupt() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     let vbus = mcu.pad("VBUS").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(vbus, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(vbus, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Low);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20], 0);
-    mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
+    mcu.driver_schedule(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 0b11));
 }
@@ -447,16 +447,16 @@ fn the_usb_device_attaches_at_d_plus_as_vbus_arrives() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     let [vbus, dp] = ["VBUS", "DP"].map(|name| mcu.pad(name).unwrap());
-    pull_dm_down(&mut mcu);
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(vbus, bench, Electrical::PLACEHOLDER);
+    dm_pull_down(&mut mcu);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(vbus, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Low);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.nets().level(dp), Level::Floating);
-    mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
+    mcu.driver_schedule(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.nets().level(dp), Level::High);
 }
@@ -500,7 +500,7 @@ fn an_in_endpoint_with_a_free_bank_raises_the_usb_endpoint_interrupt() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.run(200), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 0b10));
 }
@@ -525,7 +525,7 @@ fn eicrb_and_eimsk_have_only_the_bits_of_the_interrupts_there_are() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!([mcu.cpu.r[20], mcu.cpu.r[21], mcu.cpu.r[22]], [0x30, 0x4F, 0xFF]);
 }
@@ -554,14 +554,14 @@ fn a_change_on_pb4_raises_the_pin_change_interrupt() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     let pb4 = mcu.pad("PB4").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(pb4, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(pb4, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Low);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
-    mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
+    mcu.driver_schedule(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20], 1);
 }
@@ -583,7 +583,7 @@ fn eear_has_twelve_bits_and_a_read_past_the_eeprom_faults() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     let fault = in_peripheral(
         "EEPROM",
         PeripheralFault::Unmodelled { what: "an EEPROM read past its end" },
@@ -612,7 +612,7 @@ fn the_core_takes_an_interrupt_past_vector_31() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     // TIMER4_FPF_vect_num, counted from 0 as the core counts.
     let vector = 42;
@@ -656,7 +656,7 @@ fn timer_counter4_overflows_every_ocr4c_plus_one_cycles() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.run(1000), Ok(Stop::Deadline));
     let pb0 = mcu.pad("PB0").unwrap();
     let history = mcu.nets().history(pb0);
@@ -706,7 +706,7 @@ fn timer_counter4_counts_on_the_pll_at_64_mhz() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     mcu.start().unwrap();
     let lock = mcu.time_of_cycle(0) + crate::pll::LOCK_TIME;
     assert_eq!(mcu.run_until(lock + Time::from_us(30)), Ok(Stop::Deadline));
@@ -765,7 +765,7 @@ fn timer_counter4_makes_pwm_on_pc7_and_pd7_as_arduino_sets_it_up() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.run(200_000), Ok(Stop::Deadline));
     for (pin, ocr) in [("PC7", 128), ("PD7", 64)] {
         let history = mcu.nets().history(mcu.pad(pin).unwrap());
@@ -813,7 +813,7 @@ fn timer_counter4_drives_complementary_outputs_with_dead_time_on_pc6_and_pc7() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.run(1_000), Ok(Stop::Deadline));
     let edges = |pin: &str| -> Vec<(u64, Level)> {
         let history = mcu.nets().history(mcu.pad(pin).unwrap());
@@ -869,12 +869,12 @@ fn powered_hwbe() -> Board {
 
 /// A chip of `config` running [`BOOTS`], with drivers on RESET and HWB.
 fn with_buttons(config: Board) -> (Standalone, DriverId, DriverId) {
-    let mut mcu = load_elf_for(config, BOOTS);
+    let mut mcu = elf_load_for(config, BOOTS);
     let (reset, hwb) = (mcu.pad("RESET").unwrap(), mcu.pad("PE2").unwrap());
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let reset = mcu.nets_mut().add_driver(reset, bench, Electrical::PLACEHOLDER);
-    let hwb = mcu.nets_mut().add_driver(hwb, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let reset = mcu.nets_mut().driver_add(reset, bench, Electrical::PLACEHOLDER);
+    let hwb = mcu.nets_mut().driver_add(hwb, bench, Electrical::PLACEHOLDER);
     mcu.drive(hwb, Drive::High);
     (mcu, reset, hwb)
 }
@@ -888,8 +888,8 @@ fn us(us: u64) -> Time {
 fn reset_pulse(mcu: &mut Standalone, reset: DriverId) -> Result<Stop, Fault> {
     mcu.advance_to(us(5))?;
     mcu.cpu.r[20] = 0;
-    mcu.schedule_drive(reset, Drive::Low, us(10));
-    mcu.schedule_drive(reset, Drive::HighZ, us(20));
+    mcu.driver_schedule(reset, Drive::Low, us(10));
+    mcu.driver_schedule(reset, Drive::HighZ, us(20));
     mcu.advance_to(us(40))
 }
 
@@ -902,7 +902,7 @@ fn a_low_hwb_as_an_external_reset_ends_starts_the_boot_loader() {
     let (mut mcu, reset, hwb) = with_buttons(hwbe());
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20], 1, "the application starts after power-on");
-    mcu.schedule_drive(hwb, Drive::Low, us(7));
+    mcu.driver_schedule(hwb, Drive::Low, us(7));
     assert_eq!(reset_pulse(&mut mcu, reset), Ok(Stop::Deadline));
     assert_eq!(mcu.cpu.r[20], 2);
     assert_eq!(mcu.cpu.pc, 0x3801);
@@ -937,7 +937,7 @@ fn hwb_rising_before_the_reset_is_over_is_a_finding() {
     mcu.sim.allow(FindingKind::HoldTime);
     mcu.drive(hwb, Drive::Low);
     let early = us(20) + Time::from_ns(100);
-    mcu.schedule_drive(hwb, Drive::High, early);
+    mcu.driver_schedule(hwb, Drive::High, early);
     assert_eq!(reset_pulse(&mut mcu, reset), Ok(Stop::Deadline));
     let pe2 = mcu.pad("PE2").unwrap();
     let component = mcu.sim.component_of(mcu.id.device());
@@ -953,7 +953,7 @@ fn hwb_falling_after_reset_rises_is_a_finding() {
     let (mut mcu, reset, hwb) = with_buttons(hwbe());
     mcu.sim.allow(FindingKind::SetupTime);
     let late = us(20) + Time::from_ns(100);
-    mcu.schedule_drive(hwb, Drive::Low, late);
+    mcu.driver_schedule(hwb, Drive::Low, late);
     assert_eq!(reset_pulse(&mut mcu, reset), Ok(Stop::Deadline));
     let pe2 = mcu.pad("PE2").unwrap();
     let component = mcu.sim.component_of(mcu.id.device());
@@ -979,12 +979,12 @@ fn a_floating_hwb_as_an_external_reset_ends_is_a_finding() {
 /// chip's rails with drivers on the other of RESET and HWB, holding it high.
 /// Returns it, the part's driver and the bench's.
 fn with_part_on(config: Board, pin: &str, low: f64, high: f64) -> (Standalone, DriverId, DriverId) {
-    let mut mcu = load_elf_for(config, BOOTS);
+    let mut mcu = elf_load_for(config, BOOTS);
     let part = part_between(&mut mcu, 5.0, low, high, pin);
     let other = mcu.pad(if pin == "RESET" { "PE2" } else { "RESET" }).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let bench = mcu.nets_mut().add_driver(other, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let bench = mcu.nets_mut().driver_add(other, bench, Electrical::PLACEHOLDER);
     mcu.drive(bench, Drive::High);
     (mcu, part, bench)
 }
@@ -1011,8 +1011,8 @@ fn finding(run: &Result<Stop, Fault>) -> (FindingKind, &'static str) {
 fn reset_reads_low_up_to_0v1_of_vcc_and_high_from_0v9_of_vcc() {
     let pulse = |low, high| {
         let (mut mcu, reset, _) = with_part_on(hwbe(), "RESET", low, high);
-        mcu.schedule_drive(reset, Drive::Low, us(10));
-        mcu.schedule_drive(reset, Drive::High, us(20));
+        mcu.driver_schedule(reset, Drive::Low, us(10));
+        mcu.driver_schedule(reset, Drive::High, us(20));
         let run = mcu.advance_to(us(40));
         (run, mcu.read(u32::from(MCUSR), Size::Byte).unwrap() as u8 & MCUSR_EXTRF)
     };
@@ -1033,7 +1033,7 @@ fn reset_reads_low_up_to_0v1_of_vcc_and_high_from_0v9_of_vcc() {
 fn hwb_reads_low_up_to_0v2_of_vcc_less_0v1() {
     let start = |low| {
         let (mut mcu, hwb, reset) = with_part_on(hwbe(), "PE2", low, 5.0);
-        mcu.schedule_drive(hwb, Drive::Low, us(7));
+        mcu.driver_schedule(hwb, Drive::Low, us(7));
         let run = reset_pulse(&mut mcu, reset);
         (run, mcu.cpu.r[20])
     };
@@ -1072,12 +1072,12 @@ fn jtag_pins(mcu: &Standalone) -> [Level; 4] {
 
 /// Drivers on `pins`, driving them high.
 fn drive_high(mcu: &mut Standalone, pins: &[&str]) -> Vec<DriverId> {
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let mut drivers = Vec::new();
     for name in pins {
         let net = mcu.pad(name).unwrap();
-        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+        let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
         mcu.drive(driver, Drive::High);
         drivers.push(driver);
     }
@@ -1124,7 +1124,7 @@ const JTD_SET: &[u8] = avr_asm!(
 /// "tri-stated unless TAP states that shift out data are entered".
 #[test]
 fn the_jtag_interface_pulls_tck_tms_and_tdi_up_and_leaves_tdo_floating() {
-    let mut mcu = load_elf_for(with_jtag(), PORT_F_LOW);
+    let mut mcu = elf_load_for(with_jtag(), PORT_F_LOW);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     let [tck, tms, tdo, tdi] = jtag_pins(&mcu);
     assert_eq!([tck, tms, tdi], [Level::High; 3]);
@@ -1143,7 +1143,7 @@ fn pinf_reads_0_in_the_bits_of_the_jtag_pins() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(with_jtag(), program);
+    let mut mcu = elf_load_for(with_jtag(), program);
     drive_high(&mut mcu, &["PF0", "PF1", "PF4", "PF5", "PF6", "PF7"]);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20], 0b0000_0011);
@@ -1154,7 +1154,7 @@ fn pinf_reads_0_in_the_bits_of_the_jtag_pins() {
 /// cycles to change its value." The pins are then the port's.
 #[test]
 fn jtd_written_twice_within_four_cycles_gives_the_port_its_pins() {
-    let mut mcu = load_elf_for(with_jtag(), JTD_SET);
+    let mut mcu = elf_load_for(with_jtag(), JTD_SET);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[21], 0x80);
     assert_eq!(jtag_pins(&mcu), [Level::Low; 4]);
@@ -1183,7 +1183,7 @@ fn jtd_written_twice_five_cycles_apart_does_not_change() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(with_jtag(), program);
+    let mut mcu = elf_load_for(with_jtag(), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[21], 0);
     let [tck, tms, tdo, tdi] = jtag_pins(&mcu);
@@ -1209,7 +1209,7 @@ fn clearing_jtd_takes_two_writes_and_enables_the_jtag_interface_again() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(with_jtag(), program);
+    let mut mcu = elf_load_for(with_jtag(), program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[21], mcu.cpu.r[22]), (0x80, 0));
     let [tck, tms, tdo, tdi] = jtag_pins(&mcu);
@@ -1221,14 +1221,14 @@ fn clearing_jtd_takes_two_writes_and_enables_the_jtag_interface_again() {
 /// occurs".
 #[test]
 fn a_reset_clears_jtd_and_the_jtag_pull_ups_are_on_during_it() {
-    let mut mcu = load_elf_for(with_jtag(), JTD_SET);
+    let mut mcu = elf_load_for(with_jtag(), JTD_SET);
     let reset = mcu.pad("RESET").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let reset = mcu.nets_mut().add_driver(reset, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let reset = mcu.nets_mut().driver_add(reset, bench, Electrical::PLACEHOLDER);
     assert_eq!(mcu.advance_to(us(5)), Ok(Stop::Deadline));
     assert_eq!(jtag_pins(&mcu), [Level::Low; 4]);
-    mcu.schedule_drive(reset, Drive::Low, us(10));
+    mcu.driver_schedule(reset, Drive::Low, us(10));
     assert_eq!(mcu.advance_to(us(15)), Ok(Stop::Deadline));
     let [tck, tms, tdo, tdi] = jtag_pins(&mcu);
     assert_eq!([tck, tms, tdo, tdi], [Level::High, Level::High, Level::Floating, Level::High]);
@@ -1239,14 +1239,14 @@ fn a_reset_clears_jtd_and_the_jtag_pull_ups_are_on_during_it() {
 /// TCK. TMS has its pull-up.
 #[test]
 fn tck_with_tms_high_keeps_the_tap_controller_in_test_logic_reset() {
-    let mut mcu = load_elf_for(with_jtag(), PORT_F_LOW);
+    let mut mcu = elf_load_for(with_jtag(), PORT_F_LOW);
     let tck = mcu.pad("PF4").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let tck = mcu.nets_mut().add_driver(tck, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let tck = mcu.nets_mut().driver_add(tck, bench, Electrical::PLACEHOLDER);
     for edge in 0..10 {
         let drive = if edge % 2 == 0 { Drive::Low } else { Drive::High };
-        mcu.schedule_drive(tck, drive, us(1 + edge));
+        mcu.driver_schedule(tck, drive, us(1 + edge));
     }
     assert_eq!(mcu.advance_to(us(15)), Ok(Stop::Deadline));
 }
@@ -1255,17 +1255,17 @@ fn tck_with_tms_high_keeps_the_tap_controller_in_test_logic_reset() {
 /// for states that are not modelled.
 #[test]
 fn tck_rising_with_tms_low_faults() {
-    let mut mcu = load_elf_for(with_jtag(), PORT_F_LOW);
+    let mut mcu = elf_load_for(with_jtag(), PORT_F_LOW);
     let [tck, tms] = ["PF4", "PF5"].map(|name| mcu.pad(name).unwrap());
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let (tck, tms) = (
-        mcu.nets_mut().add_driver(tck, bench, Electrical::PLACEHOLDER),
-        mcu.nets_mut().add_driver(tms, bench, Electrical::PLACEHOLDER),
+        mcu.nets_mut().driver_add(tck, bench, Electrical::PLACEHOLDER),
+        mcu.nets_mut().driver_add(tms, bench, Electrical::PLACEHOLDER),
     );
     mcu.drive(tck, Drive::Low);
     mcu.drive(tms, Drive::Low);
-    mcu.schedule_drive(tck, Drive::High, us(2));
+    mcu.driver_schedule(tck, Drive::High, us(2));
     let what = "the JTAG TAP controller leaving Test-Logic-Reset";
     let fault = in_atmega32u4(in_peripheral("JTAG", PeripheralFault::Unmodelled { what }));
     assert_eq!(mcu.advance_to(us(5)), Err(fault));
@@ -1285,17 +1285,17 @@ fn with_jtd_set_tck_and_tms_are_port_pins() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(with_jtag(), program);
+    let mut mcu = elf_load_for(with_jtag(), program);
     let [tck, tms] = ["PF4", "PF5"].map(|name| mcu.pad(name).unwrap());
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let (tck, tms) = (
-        mcu.nets_mut().add_driver(tck, bench, Electrical::PLACEHOLDER),
-        mcu.nets_mut().add_driver(tms, bench, Electrical::PLACEHOLDER),
+        mcu.nets_mut().driver_add(tck, bench, Electrical::PLACEHOLDER),
+        mcu.nets_mut().driver_add(tms, bench, Electrical::PLACEHOLDER),
     );
     mcu.drive(tck, Drive::Low);
     mcu.drive(tms, Drive::Low);
-    mcu.schedule_drive(tck, Drive::High, us(2));
+    mcu.driver_schedule(tck, Drive::High, us(2));
     assert_eq!(mcu.advance_to(us(5)), Ok(Stop::Deadline));
 }
 
@@ -1303,7 +1303,7 @@ fn with_jtd_set_tck_and_tms_are_port_pins() {
 /// as it does with the interface enabled. The pins stay the port's.
 #[test]
 fn with_jtagen_unprogrammed_jtd_still_takes_two_writes() {
-    let mut mcu = load_elf_for(board(), JTD_SET);
+    let mut mcu = elf_load_for(board(), JTD_SET);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[21], 0x80);
     assert_eq!(jtag_pins(&mcu), [Level::Low; 4]);
@@ -1341,7 +1341,7 @@ fn timer3_compare_c_interrupts_at_its_own_addresses() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     // The counter runs from cycle 18, 0x41 cycles a period, so OCF3C is set
     // in cycles 35, 100, 165 and 230.
     assert_eq!(mcu.run(20 + 4 * 0x41), Ok(Stop::Deadline));
@@ -1369,18 +1369,18 @@ fn icp1_on_pd4_and_icp3_on_pc7_capture_into_their_own_timers() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     let [pd4, pc7] = ["PD4", "PC7"].map(|name| mcu.pad(name).unwrap());
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let (icp1, icp3) = (
-        mcu.nets_mut().add_driver(pd4, bench, Electrical::PLACEHOLDER),
-        mcu.nets_mut().add_driver(pc7, bench, Electrical::PLACEHOLDER),
+        mcu.nets_mut().driver_add(pd4, bench, Electrical::PLACEHOLDER),
+        mcu.nets_mut().driver_add(pc7, bench, Electrical::PLACEHOLDER),
     );
     mcu.drive(icp1, Drive::Low);
     mcu.drive(icp3, Drive::Low);
     mcu.start().unwrap();
-    mcu.schedule_drive(icp3, Drive::High, mcu.time_of_cycle(50));
+    mcu.driver_schedule(icp3, Drive::High, mcu.time_of_cycle(50));
     assert_eq!(mcu.run(200), Ok(Stop::Halted));
     assert_eq!([mcu.cpu.r[20] & 0x20, mcu.cpu.r[21] & 0x20], [0, 0x20]);
 }
@@ -1411,7 +1411,7 @@ fn oc1c_drives_pb7_and_oc3a_drives_pc6() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.run(200), Ok(Stop::Deadline));
     for pin in ["PB7", "PC6"] {
         let net = mcu.pad(pin).unwrap();
@@ -1431,7 +1431,7 @@ fn oc1c_drives_pb7_and_oc3a_drives_pc6() {
 #[test]
 fn a_pin_reads_low_up_to_0v2_of_vcc_less_0v1_and_high_from_0v2_of_vcc_and_0v9() {
     let unknown = vec![FindingKind::UnknownInput];
-    let read = |supply, pin| read_pd2(board(), supply, pin);
+    let read = |supply, pin| pd2_read(board(), supply, pin);
     assert_eq!(read(5.0, 0.9), (false, vec![]));
     assert_eq!(read(5.0, 1.0), (false, unknown.clone()));
     assert_eq!(read(5.0, 1.8), (false, unknown.clone()));
@@ -1446,6 +1446,6 @@ fn a_pin_reads_low_up_to_0v2_of_vcc_less_0v1_and_high_from_0v2_of_vcc_and_0v9() 
 /// Atmel-7766J table 29-1 gives VIL and VIH for VCC = 2.7 V to 5.5 V.
 #[test]
 fn below_2v7_a_driven_pin_is_a_finding() {
-    let read = read_pd2(board(), 2.5, 2.5);
+    let read = pd2_read(board(), 2.5, 2.5);
     assert_eq!(read, (false, vec![FindingKind::UnknownInput]));
 }

@@ -2,11 +2,11 @@
 //! version 20191213.
 
 use microsim_asm::riscv_asm;
-use microsim_loader::{EM_RISCV, Segment, parse_elf};
+use microsim_loader::{EM_RISCV, Segment, elf_parse};
 
 /// The program's flash at 0x0000_0000, as bytes.
 fn code(elf: &[u8]) -> Vec<u8> {
-    let segments = parse_elf(elf, EM_RISCV).unwrap();
+    let segments = elf_parse(elf, EM_RISCV).unwrap();
     let flash: Vec<&Segment> = segments.iter().filter(|s| !s.data.is_empty()).collect();
     assert_eq!(flash.len(), 1, "one segment of code");
     assert_eq!(flash[0].addr, 0x0000_0000, "linked at the start of flash");

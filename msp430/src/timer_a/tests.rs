@@ -15,10 +15,10 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Rails, Square}
 use microsim_core::sim::{Stop, Time};
 use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
-use microsim_loader::{EM_MSP430, parse_elf};
+use microsim_loader::{EM_MSP430, elf_parse};
 
 use crate::chip::tests::{
-    chip, config, fault, named, of_u1, place_crystal, r, run, standalone, watch_crystal,
+    chip, config, crystal_place, crystal_watch, fault, named, of_u1, r, run, standalone,
 };
 use crate::chip::{Config, Standalone};
 use crate::sfr::Shared;
@@ -396,8 +396,8 @@ fn a_capture_measures_a_pulse() {
     ));
     let pulse = bench(&mut mcu, "P2.1");
     mcu.drive(pulse, Drive::Low);
-    mcu.schedule_drive(pulse, Drive::High, Time::from_ms(1));
-    mcu.schedule_drive(pulse, Drive::Low, Time::from_us(1300));
+    mcu.driver_schedule(pulse, Drive::High, Time::from_ms(1));
+    mcu.driver_schedule(pulse, Drive::Low, Time::from_us(1300));
     let stop = mcu.advance_to(Time::from_ms(2));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     assert_eq!(r(&mcu, 5) - r(&mcu, 4), 300);
@@ -419,7 +419,7 @@ fn a_second_capture_before_taccrx_is_read_sets_cov() {
     let pulse = bench(&mut mcu, "P2.1");
     mcu.drive(pulse, Drive::Low);
     for (us, drive) in [(100, Drive::High), (200, Drive::Low), (300, Drive::High)] {
-        mcu.schedule_drive(pulse, drive, Time::from_us(us));
+        mcu.driver_schedule(pulse, drive, Time::from_us(us));
     }
     let stop = mcu.advance_to(Time::from_us(250));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
@@ -478,7 +478,7 @@ fn an_edge_at_a_capture_input_that_its_port_keeps_faults() {
     ));
     let pulse = bench(&mut mcu, "P2.1");
     mcu.drive(pulse, Drive::Low);
-    mcu.schedule_drive(pulse, Drive::High, Time::from_us(100));
+    mcu.driver_schedule(pulse, Drive::High, Time::from_us(100));
     let fault = of_u1(mcu.advance_to(Time::from_us(200)).unwrap_err());
     assert!(matches!(
         fault,
@@ -499,12 +499,12 @@ fn a_capture_input_between_the_thresholds_is_a_finding() {
          mov #0x0220, &0x0180
          jmp ."
     ));
-    mcu.set_volts(3.0);
+    mcu.volts_set(3.0);
     let (net, gnd) = (mcu.pad("P2.1").unwrap(), mcu.rails.gnd);
-    let source = mcu.sim.add_source(net, gnd, 0.0);
+    let source = mcu.sim.source_add(net, gnd, 0.0);
     let stop = mcu.advance_to(Time::from_us(100));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
-    mcu.sim.set_source(source, 1.5);
+    mcu.sim.source_set(source, 1.5);
     let fault = of_u1(mcu.advance_to(Time::from_us(200)).unwrap_err());
     let ComponentFault::Finding { kind, by, .. } = fault else { panic!("{fault:?}") };
     assert_eq!((kind, by), (FindingKind::UnknownInput, "a Timer_A capture input"));
@@ -738,9 +738,9 @@ fn a_pin_given_to_a_capture_input_is_named() {
 /// A driver on the chip's pin `name`, as something on the board.
 fn bench(mcu: &mut Standalone, name: &str) -> DriverId {
     let net = mcu.pad(name).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER)
 }
 
 // ---- errata ----
@@ -915,8 +915,8 @@ fn capturing_both() -> &'static [u8] {
 /// up at 1 ms, and `elf` loaded.
 fn on_crystal(config: Config, elf: &[u8]) -> Standalone {
     let mut mcu = standalone(config).unwrap();
-    mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
-    place_crystal(&mut mcu, watch_crystal(Time::from_ms(1)));
+    mcu.load(&elf_parse(elf, EM_MSP430).unwrap()).unwrap();
+    crystal_place(&mut mcu, crystal_watch(Time::from_ms(1)));
     mcu
 }
 
@@ -1156,11 +1156,11 @@ fn a_puc_keeps_a_capture_of_aclk() {
 /// the pin `pin`, from a driver on the board, which it gives too.
 fn clocked(config: Config, elf: &[u8], pin: &str, hz: u64) -> (Standalone, DriverId) {
     let mut mcu = standalone(config).unwrap();
-    mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_MSP430).unwrap()).unwrap();
     let net = mcu.pad(pin).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Clock(Square::new(Frequency::from_hz(hz), Time::ZERO)));
     (mcu, driver)
 }
@@ -1197,7 +1197,7 @@ fn the_timer_counts_a_clock_at_taclk() {
 #[test]
 fn a_clock_at_taclk_above_fsystem_is_a_finding() {
     let (mut mcu, _) = clocked(config(), COUNTS_TACLK, "P1.0", 8_000_000);
-    mcu.set_volts(1.8);
+    mcu.volts_set(1.8);
     let Err(fault) = mcu.advance_to(Time::from_us(100)) else { panic!("no finding") };
     let fault = of_u1(fault);
     let ComponentFault::Finding { kind, .. } = fault else { panic!("{fault:?}") };
@@ -1209,13 +1209,13 @@ fn a_clock_at_taclk_above_fsystem_is_a_finding() {
 #[test]
 fn a_clock_at_taclk_that_may_not_reach_vit_is_a_finding() {
     let mut mcu = standalone(config()).unwrap();
-    mcu.load(&parse_elf(COUNTS_TACLK, EM_MSP430).unwrap()).unwrap();
-    mcu.set_volts(3.3);
+    mcu.load(&elf_parse(COUNTS_TACLK, EM_MSP430).unwrap()).unwrap();
+    mcu.volts_set(3.3);
     let (net, gnd) = (mcu.pad("P1.0").unwrap(), mcu.rails.gnd);
-    let vcc = mcu.sim.add_net("VX");
-    mcu.sim.add_source(vcc, gnd, 1.5);
-    let mut u2 = mcu.sim.build_component("U2", None).on(Rails { vcc, gnd });
-    let driver = u2.add_driver(net, Electrical::PLACEHOLDER);
+    let vcc = mcu.sim.net_add("VX");
+    mcu.sim.source_add(vcc, gnd, 1.5);
+    let mut u2 = mcu.sim.component_build("U2", None).on(Rails { vcc, gnd });
+    let driver = u2.driver_add(net, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Clock(Square::new(Frequency::from_hz(100_000), Time::ZERO)));
     let fault = of_u1(mcu.advance_to(Time::from_us(100)).unwrap_err());
     let ComponentFault::Finding { kind, .. } = fault else { panic!("{fault:?}") };
@@ -1227,8 +1227,8 @@ fn a_clock_at_taclk_that_may_not_reach_vit_is_a_finding() {
 fn pulse(mcu: &mut Standalone, driver: DriverId, pulses: &[Time], width: Time) {
     mcu.drive(driver, Drive::Low);
     for &time in pulses {
-        mcu.schedule_drive(driver, Drive::High, time);
-        mcu.schedule_drive(driver, Drive::Low, time + width);
+        mcu.driver_schedule(driver, Drive::High, time);
+        mcu.driver_schedule(driver, Drive::Low, time + width);
     }
 }
 
@@ -1278,7 +1278,7 @@ fn a_pulse_at_taclk_counts_to_taccr0_in_lpm4() {
 fn the_timer_follows_a_change_of_the_clock_at_taclk() {
     let (mut mcu, driver) = clocked(config(), COUNTS_TACLK, "P1.0", 100_000);
     let faster = Drive::Clock(Square::new(Frequency::from_hz(200_000), Time::from_us(500)));
-    mcu.schedule_drive(driver, faster, Time::from_us(500));
+    mcu.driver_schedule(driver, faster, Time::from_us(500));
     assert_eq!(counted(&mut mcu, TA0R, Time::from_us(405), Time::from_us(1005)), 111);
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
 }
@@ -1289,10 +1289,10 @@ fn the_timer_follows_a_change_of_the_clock_at_taclk() {
 #[test]
 fn the_timer_counts_pulses_after_a_clock_at_taclk() {
     let (mut mcu, driver) = clocked(config(), COUNTS_TACLK, "P1.0", 100_000);
-    mcu.schedule_drive(driver, Drive::High, Time::from_us(503));
-    mcu.schedule_drive(driver, Drive::Low, Time::from_us(600));
-    mcu.schedule_drive(driver, Drive::High, Time::from_us(700));
-    mcu.schedule_drive(driver, Drive::Low, Time::from_us(701));
+    mcu.driver_schedule(driver, Drive::High, Time::from_us(503));
+    mcu.driver_schedule(driver, Drive::Low, Time::from_us(600));
+    mcu.driver_schedule(driver, Drive::High, Time::from_us(700));
+    mcu.driver_schedule(driver, Drive::Low, Time::from_us(701));
     assert_eq!(counted(&mut mcu, TA0R, Time::from_us(105), Time::from_ms(1)), 41);
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
 }
@@ -1303,7 +1303,7 @@ fn the_timer_counts_pulses_after_a_clock_at_taclk() {
 #[test]
 fn a_pulse_at_taclk_shorter_than_ftas_allows_is_a_finding() {
     let (mut mcu, driver) = clocked(config(), COUNTS_TACLK, "P1.0", 100_000);
-    mcu.set_volts(3.3);
+    mcu.volts_set(3.3);
     pulse(&mut mcu, driver, &[Time::from_us(100)], Time::from_ns(26));
     assert_eq!(mcu.advance_to(Time::from_us(150)), Ok(Stop::Deadline));
     pulse(&mut mcu, driver, &[Time::from_us(200)], Time::from_ns(24));
@@ -1316,7 +1316,7 @@ fn a_pulse_at_taclk_shorter_than_ftas_allows_is_a_finding() {
 #[test]
 fn a_floating_taclk_is_a_finding() {
     let (mut mcu, driver) = clocked(config(), COUNTS_TACLK, "P1.0", 100_000);
-    mcu.schedule_drive(driver, Drive::HighZ, Time::from_us(500));
+    mcu.driver_schedule(driver, Drive::HighZ, Time::from_us(500));
     let fault = of_u1(mcu.advance_to(Time::from_ms(1)).unwrap_err());
     let ComponentFault::Finding { kind, .. } = fault else { panic!("{fault:?}") };
     assert_eq!(kind, FindingKind::FloatingInput);
@@ -1383,8 +1383,8 @@ fn a_count_to_taccr0_follows_a_change_of_the_clock_at_taclk() {
     let (mut mcu, driver) = clocked(config(), elf, "P1.0", 100_000);
     mcu.drive(driver, Drive::Low);
     let clock = |hz, from| Drive::Clock(Square::new(Frequency::from_hz(hz), from));
-    mcu.schedule_drive(driver, clock(100_000, Time::from_us(100)), Time::from_us(100));
-    mcu.schedule_drive(driver, clock(200_000, Time::from_us(300)), Time::from_us(300));
+    mcu.driver_schedule(driver, clock(100_000, Time::from_us(100)), Time::from_us(100));
+    mcu.driver_schedule(driver, clock(200_000, Time::from_us(300)), Time::from_us(300));
     assert_eq!(mcu.advance_to(Time::from_us(344)), Ok(Stop::Deadline));
     assert_eq!(read(&mut mcu, TA0CCTL0) & 0x0001, 0);
     assert_eq!(mcu.advance_to(Time::from_us(346)), Ok(Stop::Deadline));
@@ -1424,6 +1424,6 @@ fn a_floating_taclk_of_a_stopped_timer_is_no_finding() {
          jmp ."
     );
     let (mut mcu, driver) = clocked(config(), elf, "P1.0", 100_000);
-    mcu.schedule_drive(driver, Drive::HighZ, Time::from_us(500));
+    mcu.driver_schedule(driver, Drive::HighZ, Time::from_us(500));
     assert_eq!(mcu.advance_to(Time::from_ms(1)), Ok(Stop::Deadline));
 }

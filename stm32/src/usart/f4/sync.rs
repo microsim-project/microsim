@@ -1,8 +1,8 @@
 //! Synchronous mode: section 26.3.8.
 
 use super::{
-    CPHA, CPOL, Cx, Drive, DriverId, Frame, LBCL, NetId, RXNE, Received, Regs, drive_outputs,
-    level_at,
+    CPHA, CPOL, Cx, Drive, DriverId, Frame, LBCL, NetId, RXNE, Received, Regs, level_at,
+    outputs_drive,
 };
 
 /// The clock on CK, and what the receiver listens to.
@@ -79,7 +79,7 @@ impl Sync {
             let now = cx.now();
             cx.regs(|regs| regs.receive(&received, now));
             debug_assert!(cx.regs(|regs| regs.sr & RXNE != 0));
-            drive_outputs(cx);
+            outputs_drive(cx);
         }
         cx.until(stop + frame.stop()).await;
     }

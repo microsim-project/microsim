@@ -76,12 +76,12 @@ fn enumeration_reads_bmaxpacketsize0_resets_and_then_addresses_the_device() {
         let [length_low, length_high] = length.to_le_bytes();
         [0x80, 0x06, index, kind, language_low, language_high, length_low, length_high]
     };
-    let set_address = [0x00, 0x05, ADDRESS, 0, 0, 0, 0, 0];
+    let address_set = [0x00, 0x05, ADDRESS, 0, 0, 0, 0, 0];
     assert_eq!(
         requests(&seen),
         [
             get(1, 0, 0, 64),
-            set_address,
+            address_set,
             get(1, 0, 0, 18),
             get(2, 0, 0, 9),
             get(2, 0, 0, 53),

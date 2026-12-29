@@ -243,9 +243,9 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Usb {
         .data
         .into_iter()
         .chain([pins.rd, pins.wr])
-        .map(|net| (sim.add_driver(net, PULL_UP), Drive::PullUp))
+        .map(|net| (sim.driver_add(net, PULL_UP), Drive::PullUp))
         .collect();
-    let pwe = sim.add_driver(pins.pwe, &through);
+    let pwe = sim.driver_add(pins.pwe, &through);
     sim.push_pull(pwe, "PWE#");
     steady.push((pwe, Drive::Low));
     regulator(sim, pins.regulated);
@@ -272,7 +272,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Usb {
         rd_clear: None,
         wr_clear: None,
     };
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut module = module.clone();
         for &(driver, drive) in &steady {
             cx.drive(driver, drive);
@@ -285,7 +285,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Usb {
         }
     });
     let rst = pins.rst;
-    sim.spawn_powered(move |cx| async move {
+    sim.powered_spawn(move |cx| async move {
         loop {
             if cx.nets(|nets| nets.level(rst)) == Level::Low {
                 cx.fault(ComponentFault::Unmodelled { what: "a reset of the UM245R by RST#" });
@@ -303,10 +303,10 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Usb {
 fn regulator(sim: &mut Builder, net: NetId) {
     let Rails { gnd, .. } = sim.rails(sim.component()).expect("a part is built on its rails");
     // What it drives high from: a net inside the module.
-    let vcc = sim.add_net("UM245R 3V3");
-    sim.add_source(vcc, gnd, REGULATED);
+    let vcc = sim.net_add("UM245R 3V3");
+    sim.source_add(vcc, gnd, REGULATED);
     let component = sim.component();
-    let output = sim.nets_mut().add_driver_on(net, component, Rails { vcc, gnd }, REGULATOR);
+    let output = sim.nets_mut().driver_add_on(net, component, Rails { vcc, gnd }, REGULATOR);
     // From the start, so that a VIO that is on 3V3 is there with VCC.
     sim.drive(output, Drive::High);
     // This is not one of the tasks that end without power. It takes the output
@@ -386,7 +386,7 @@ impl Um245r {
         if wr_changed {
             self.wr_changed(cx, wr_is);
         }
-        self.drive_outputs(cx.now(), rd_is);
+        self.outputs_drive(cx.now(), rd_is);
     }
 
     /// RD#: a fetch when it falls, the end of the read when it rises.
@@ -490,7 +490,7 @@ impl Um245r {
     }
 
     /// Drive RXF#, TXE# and D0 to D7 as they are at `at`.
-    fn drive_outputs(&mut self, at: Time, rd_is: Option<bool>) {
+    fn outputs_drive(&mut self, at: Time, rd_is: Option<bool>) {
         let timing = self.timing;
         let (rxf, txe) = (self.rxf_at(at), self.txe_at(at));
         self.rxf.drive_after(rxf, Time::ZERO);

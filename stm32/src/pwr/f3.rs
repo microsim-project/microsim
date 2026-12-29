@@ -94,7 +94,7 @@ impl Pwr {
     }
 
     /// Take a new PWR_CR. CSBF and CWUF read 0, and have no flag to clear.
-    fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(DBP | PLS | PVDE | CSBF | CWUF | PDDS | LPDS) != 0 {
             return refused("setting a reserved bit of PWR_CR");
         }
@@ -107,7 +107,7 @@ impl Pwr {
     }
 
     /// Take a new PWR_CSR, whose flags are read-only.
-    fn write_csr(value: u32) -> Result<(), PeripheralFault> {
+    fn csr_write(value: u32) -> Result<(), PeripheralFault> {
         if value & !(EWUP | CSR_FLAGS) != 0 {
             return refused("setting a reserved bit of PWR_CSR");
         }
@@ -140,7 +140,7 @@ impl MemoryMapped for Pwr {
         let offset = self.check(addr, size, cx)?;
         let (mask, shift) = crate::rcc::lanes(offset, size);
         let value = (self.register(offset) & !mask) | (value << shift & mask);
-        if offset & !3 == CR { self.write_cr(value, cx) } else { Pwr::write_csr(value) }
+        if offset & !3 == CR { self.cr_write(value, cx) } else { Pwr::csr_write(value) }
     }
 }
 

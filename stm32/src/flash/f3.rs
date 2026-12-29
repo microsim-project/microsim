@@ -72,7 +72,7 @@ impl Flash {
     }
 
     /// Take a new FLASH_ACR. PRFTBS is read-only.
-    fn write_acr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn acr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(LATENCY | HLFCYA | PRFTBE | PRFTBS) != 0 {
             return refused("setting a reserved bit of FLASH_ACR");
         }
@@ -89,7 +89,7 @@ impl Flash {
         if latency >= cx.shared::<Shared>().clocks.limits().latencies() {
             return refused("a reserved FLASH_ACR LATENCY value");
         }
-        cx.shared_mut::<Shared>().clocks.set_flash_latency(latency)?;
+        cx.shared_mut::<Shared>().clocks.flash_latency_set(latency)?;
         self.acr = latency | PRFTBE | PRFTBS;
         Ok(())
     }
@@ -111,7 +111,7 @@ impl MemoryMapped for Flash {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         self.acr(addr, size)?;
-        self.write_acr(value, cx)
+        self.acr_write(value, cx)
     }
 }
 
@@ -195,13 +195,13 @@ mod tests {
     #[test]
     fn latency_limits_hclk_to_24_48_and_72_mhz() {
         let mut b = bench();
-        assert_eq!(b.shared.clocks.set_hclk(48_000_000), refused(TOO_FAST));
+        assert_eq!(b.shared.clocks.hclk_set(48_000_000), refused(TOO_FAST));
         b.write(ACR, 0x31).unwrap();
         assert_eq!(b.shared.clocks.flash_latency(), 1);
-        assert_eq!(b.shared.clocks.set_hclk(48_000_000), Ok(()));
-        assert_eq!(b.shared.clocks.set_hclk(72_000_000), refused(TOO_FAST));
+        assert_eq!(b.shared.clocks.hclk_set(48_000_000), Ok(()));
+        assert_eq!(b.shared.clocks.hclk_set(72_000_000), refused(TOO_FAST));
         b.write(ACR, 0x32).unwrap();
-        assert_eq!(b.shared.clocks.set_hclk(72_000_000), Ok(()));
+        assert_eq!(b.shared.clocks.hclk_set(72_000_000), Ok(()));
         assert_eq!(b.write(ACR, 0x31), refused(TOO_FAST));
         assert_eq!(b.read(ACR, Size::Word), Ok(0x32), "a refused write changes nothing");
     }

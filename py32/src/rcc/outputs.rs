@@ -59,7 +59,7 @@ impl Rcc {
     }
 
     /// Have MCO carry what RCC_CFGR asks for, as RCC is polled.
-    pub(super) fn follow_output(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    pub(super) fn output_follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let source = self.output(self.tree.cfgr, cx.shared::<Shared>())?;
         self.mco.follow(source, self.waker.as_ref(), cx);
         Ok(())
@@ -67,7 +67,7 @@ impl Rcc {
 
     /// Have the nets of RTCCLK and HSE/32, which TIM14 can capture (section
     /// 19.4.11), carry them while they run, as RCC is polled.
-    pub(super) fn follow_timer_clocks(&mut self, cx: &mut BusCx) {
+    pub(super) fn timer_clocks_follow(&mut self, cx: &mut BusCx) {
         let shared = cx.shared::<Shared>();
         let of = |hz: u64, flag, divider| {
             let ready = self.ready_at(flag, shared)?;

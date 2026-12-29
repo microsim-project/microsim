@@ -101,7 +101,7 @@ use microsim_desc::{Chip, Peripheral as Description};
 
 use super::cs::Line;
 use super::sys::Shared;
-use super::{read_lane, write_lane};
+use super::{lane_read, lane_write};
 use crate::bcs::{self, CLOCK_CHANGED, Counting, Tick};
 use crate::i2c::{self, I2c, Registers as I2cRegisters, ctlw1, flags};
 use crate::pin_clock::{self, Limit};
@@ -337,7 +337,7 @@ async fn behaviour(cx: Cx<Regs>, drivers: Drivers, i2c_drivers: i2c::Drivers) {
     let (mut driven, mut i2c_driven) = (None, None);
     loop {
         let (wake, outputs, i2c_outputs, inputs) = cx.access(|regs, bus| {
-            if let Err(fault) = regs.catch_up(bus).and_then(|()| regs.check_uclki(bus)) {
+            if let Err(fault) = regs.catch_up(bus).and_then(|()| regs.uclki_check(bus)) {
                 bus.fault(fault);
             }
             regs.counting.follow(regs.clock, bus);
@@ -426,7 +426,7 @@ impl Regs {
 
     /// Fault if the clock at UCBxCLK has changed while the I2C master counts
     /// it, which SLAU445I says nothing of.
-    fn check_uclki(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn uclki_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
         let Some(pin) = self.uclki_pin() else { return Ok(()) };
         match pin_clock::carried(cx.nets, pin) == self.clock {
             true => Ok(()),
@@ -601,15 +601,15 @@ impl Regs {
 
     /// Clear the enabled flag first in priority, as a read of UCBxIV, and in
     /// SPI mode a write, does, and give what it read.
-    fn take_iv(&mut self) -> u16 {
+    fn iv_take(&mut self) -> u16 {
         let Some((flag, iv)) = self.iv() else { return 0 };
-        self.clear_flags(flag);
+        self.flags_clear(flag);
         iv
     }
 
     /// Clear the flags `bits`, which gives them a value. In I2C mode a clear
     /// of UCALIFG clears UCTXIFG0 to UCTXIFG3, SLAU445I section 24.3.11.1.
-    fn clear_flags(&mut self, bits: u16) {
+    fn flags_clear(&mut self, bits: u16) {
         let cleared = self.ifg & bits;
         let bits = match self.i2c_mode() && cleared & flags::AL != 0 {
             true => bits | flags::TX,
@@ -634,7 +634,7 @@ impl Regs {
 
     /// Clear UCBxIE, UCBxIFG and UCBxSTATW, as UCSWRST in I2C mode does.
     /// Section 24.3.1.
-    fn reset_i2c(&mut self) {
+    fn i2c_reset(&mut self) {
         (self.ie, self.ifg, self.undefined, self.stat) = (0, 0, 0, 0);
     }
 
@@ -646,7 +646,7 @@ impl Regs {
             });
         }
         if self.i2c_mode() {
-            return self.check_i2c(cx);
+            return self.i2c_check(cx);
         }
         if self.ie & (RX | TX) != 0 || self.ifg & (RX | TX) != TX {
             return Err(PeripheralFault::Undefined {
@@ -679,7 +679,7 @@ impl Regs {
     }
 
     /// Check what the registers set up in I2C mode, as UCSWRST is cleared.
-    fn check_i2c(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn i2c_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
         if self.ie != 0 || self.ifg != 0 {
             return Err(PeripheralFault::Undefined {
                 what: "clearing UCSWRST after eUSCI_B's UCBxIE or UCBxIFG were written while it \
@@ -729,7 +729,7 @@ impl Regs {
     /// A write of UCBxCTLW0. While UCSWRST is clear, I2C mode's UCTR,
     /// UCTXNACK, UCTXSTP, UCTXSTT and UCTXACK may change, see
     /// [`crate::i2c`], and nothing else.
-    fn write_ctlw0(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn ctlw0_write(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let (high, low) = ((value >> 8) as u8, value as u8);
         let (high, low) = match high & ctl0::UCMODE == ctl0::UCMODE {
             true => (high & !I2C_RESERVED, low),
@@ -747,7 +747,7 @@ impl Regs {
         let old = (self.ctl0, self.ctl1);
         (self.ctl0, self.ctl1) = (high, low);
         if staying && self.i2c_mode() {
-            return self.with_i2c(cx, |i2c, regs, cx| i2c.write_ctl1(old.1, regs, cx));
+            return self.with_i2c(cx, |i2c, regs, cx| i2c.ctl1_write(old.1, regs, cx));
         }
         if releasing {
             if let Err(fault) = self.check(cx) {
@@ -759,12 +759,12 @@ impl Regs {
             self.hold(cx);
         }
         if !self.enabled() && self.i2c_mode() {
-            self.reset_i2c();
+            self.i2c_reset();
         }
         Ok(())
     }
 
-    fn write_statw(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn statw_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if self.i2c_mode() {
             return Err(PeripheralFault::Undefined {
                 what: "a write to UCBxSTATW in I2C mode, which SLAU445I table 24-3 makes \
@@ -780,7 +780,7 @@ impl Regs {
 
     /// A write to UCBxTXBUF. One that a 4-pin master's UCxSTE holds
     /// inactive is undefined, SLAZ664S USCI50.
-    fn write_txbuf(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn txbuf_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.enabled() {
             return Err(PeripheralFault::Undefined {
                 what: "a write to UCBxTXBUF while UCSWRST holds eUSCI_B in reset",
@@ -799,26 +799,26 @@ impl Regs {
         }
         if self.i2c_mode() {
             self.txbuf = value;
-            return self.with_i2c(cx, I2c::write_txbuf);
+            return self.with_i2c(cx, I2c::txbuf_write);
         }
         if self.on_modclk() {
             cx.report(Finding::erratum(cx.time(), USCI45));
         }
         // "The MSB of UCxTXBUF is not used for 7-bit data and is reset."
         self.txbuf = if self.ctl0 & ctl0::UC7BIT != 0 { value & 0x7F } else { value };
-        self.with_spi(cx, Spi::write_txbuf);
+        self.with_spi(cx, Spi::txbuf_write);
         Ok(())
     }
 
     /// A read of UCBxRXBUF.
-    fn read_rxbuf(&mut self, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
+    fn rxbuf_read(&mut self, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
         if !self.enabled() {
             return Ok(self.rxbuf);
         }
         if !self.i2c_mode() {
-            return Ok(self.with_spi(cx, Spi::read_rxbuf));
+            return Ok(self.with_spi(cx, Spi::rxbuf_read));
         }
-        let (value, wake) = self.with_i2c(cx, I2c::read_rxbuf)?;
+        let (value, wake) = self.with_i2c(cx, I2c::rxbuf_read)?;
         if wake {
             cx.wake();
         }
@@ -827,7 +827,7 @@ impl Regs {
 
     /// A write of UCBxIE, whose enable of a flag with no defined value
     /// faults.
-    fn write_ie(&mut self, value: u16) -> Result<(), PeripheralFault> {
+    fn ie_write(&mut self, value: u16) -> Result<(), PeripheralFault> {
         let mask = if self.i2c_mode() { I2C_FLAGS } else { RX | TX };
         let value = value & mask;
         if value & !self.ie & self.undefined != 0 {
@@ -877,7 +877,7 @@ impl Regs {
 
     /// What UCBxIFG reads. One with a flag that holds no defined value is a
     /// finding.
-    fn read_ifg(&self, cx: &mut BusCx) -> u16 {
+    fn ifg_read(&self, cx: &mut BusCx) -> u16 {
         if !self.i2c_mode() {
             return self.ifg & (RX | TX);
         }
@@ -898,17 +898,17 @@ impl MemoryMapped for Regs {
             Register::Brw => self.brw,
             Register::Statw => self.statw(),
             Register::Tbcnt => u16::from(self.tbcnt),
-            Register::Rxbuf => u16::from(self.read_rxbuf(cx)?),
+            Register::Rxbuf => u16::from(self.rxbuf_read(cx)?),
             Register::Txbuf => u16::from(self.txbuf),
             Register::I2coa(x) => self.i2coa[x],
             Register::Addrx => self.addrx,
             Register::Addmask => self.addmask,
             Register::I2csa => self.i2csa,
             Register::Ie => self.ie,
-            Register::Ifg => self.read_ifg(cx),
-            Register::Iv => self.take_iv(),
+            Register::Ifg => self.ifg_read(cx),
+            Register::Iv => self.iv_take(),
         };
-        Ok(read_lane(value, offset, size))
+        Ok(lane_read(value, offset, size))
     }
 
     fn write(
@@ -926,12 +926,12 @@ impl MemoryMapped for Regs {
             Register::Statw => u16::from(self.stat),
             _ => 0,
         };
-        let value = write_lane(old, offset, size, value);
+        let value = lane_write(old, offset, size, value);
         match register {
-            Register::Ctlw0 => self.write_ctlw0(value, cx)?,
+            Register::Ctlw0 => self.ctlw0_write(value, cx)?,
             Register::Ctlw1 => self.ctlw1 = self.configure(self.ctlw1, value & ctlw1::BITS)?,
             Register::Brw => self.brw = self.configure(self.brw, value)?,
-            Register::Statw => self.write_statw(value as u8)?,
+            Register::Statw => self.statw_write(value as u8)?,
             Register::Tbcnt => {
                 self.tbcnt = self.configure(self.tbcnt.into(), value & 0xFF)? as u8;
             }
@@ -941,14 +941,14 @@ impl MemoryMapped for Regs {
                            24-3 make read-only",
                 });
             }
-            Register::Txbuf => self.write_txbuf(value as u8, cx)?,
+            Register::Txbuf => self.txbuf_write(value as u8, cx)?,
             Register::I2coa(x) => {
                 let bits = if x == 0 { 0x87FF } else { 0x07FF };
                 self.i2coa[x] = self.configure(self.i2coa[x], value & bits)?;
             }
             Register::Addmask => self.addmask = self.configure(self.addmask, value & 0x3FF)?,
             Register::I2csa => self.i2csa = value & 0x3FF,
-            Register::Ie => self.write_ie(value)?,
+            Register::Ie => self.ie_write(value)?,
             Register::Ifg if self.i2c_mode() => {
                 let mut ifg = value & I2C_FLAGS;
                 if self.ifg & !ifg & flags::AL != 0 {
@@ -957,8 +957,8 @@ impl MemoryMapped for Regs {
                 (self.ifg, self.undefined) = (ifg, 0);
             }
             Register::Ifg => self.ifg = value & (RX | TX),
-            Register::Iv if self.i2c_mode() => self.clear_flags(self.ifg & self.ie),
-            Register::Iv => _ = self.take_iv(),
+            Register::Iv if self.i2c_mode() => self.flags_clear(self.ifg & self.ie),
+            Register::Iv => _ = self.iv_take(),
         }
         Ok(())
     }

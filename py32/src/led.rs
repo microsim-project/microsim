@@ -121,7 +121,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     };
     let mut driver = |signal: &str| {
         let net = cx.signal(&format!("{name}_{signal}"));
-        cx.sim.add_driver(net, INTERNAL)
+        cx.sim.driver_add(net, INTERNAL)
     };
     let outputs = Outputs {
         coms: COMS.map(&mut driver),
@@ -278,7 +278,7 @@ impl Regs {
         }
     }
 
-    fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let changed = self.cr ^ value;
         if self.cr & value & LEDON != 0 && changed & LED_COM_SEL != 0 {
             return refused("a change of LED_CR's LED_COM_SEL while LEDON is set");
@@ -293,8 +293,8 @@ impl Regs {
         if changed & LEDON != 0 {
             let hold = self.hold(cx);
             let shared = cx.shared_mut::<Shared>();
-            shared.gates.set_hold(self.gate, hold);
-            shared.clocks.hold_pclk(value & LEDON != 0);
+            shared.gates.hold_set(self.gate, hold);
+            shared.clocks.pclk_hold(value & LEDON != 0);
             self.light(None, cx);
         } else {
             self.show(cx);
@@ -348,7 +348,7 @@ impl MemoryMapped for Regs {
         }
         let on = self.cr & LEDON != 0;
         match offset {
-            reg::CR => self.write_cr(value, cx)?,
+            reg::CR => self.cr_write(value, cx)?,
             reg::PR if on && value != self.pr => {
                 return refused("a change of LED_PR while LEDON is set");
             }
@@ -375,9 +375,9 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared_mut::<Shared>();
-        shared.gates.set_hold(self.gate, Hold::Idle);
+        shared.gates.hold_set(self.gate, Hold::Idle);
         if self.cr & LEDON != 0 {
-            shared.clocks.hold_pclk(false);
+            shared.clocks.pclk_hold(false);
         }
         self.clone_from(initial);
         Ok(())

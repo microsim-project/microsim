@@ -143,15 +143,15 @@ mod tests {
 
     /// Two nodes on a bus with a pull-up, at the bit rates `rates`.
     fn pair(sim: &mut Sim, rates: [u64; 2]) -> [CanNode; 2] {
-        let rails = sim.add_rails("VCC", "GND");
-        let bus = sim.add_net("CAN");
-        let mut resistor = sim.build_component("R1", None).on(rails);
-        let pull_up = resistor.add_driver(bus, Electrical::PLACEHOLDER);
+        let rails = sim.rails_add("VCC", "GND");
+        let bus = sim.net_add("CAN");
+        let mut resistor = sim.component_build("R1", None).on(rails);
+        let pull_up = resistor.driver_add(bus, Electrical::PLACEHOLDER);
         resistor.drive(pull_up, Drive::PullUp);
         let mut n = 0;
         rates.map(|rate| {
             n += 1;
-            CanNode::new(&mut sim.build_component(format!("U{n}"), None).on(rails), bus, rate)
+            CanNode::new(&mut sim.component_build(format!("U{n}"), None).on(rails), bus, rate)
         })
     }
 
@@ -161,7 +161,7 @@ mod tests {
         let [a, mut b] = pair(&mut sim, [1_000_000; 2]);
         let request = Frame::remote(Id::Standard(0x123), 2);
         let answer = Frame::data(Id::Standard(0x123), &[1, 2]);
-        let mut bench = sim.build_component("bench", None);
+        let mut bench = sim.component_build("bench", None);
         let asked = bench.spawn({
             let mut a = a.clone();
             move |_| async move {
@@ -175,15 +175,15 @@ mod tests {
             request
         });
         sim.run_until(Time::from_ms(1)).unwrap();
-        assert_eq!(sim.take_result(&asked), Some(answer));
-        assert_eq!(sim.take_result(&answered), Some(request));
+        assert_eq!(sim.result_take(&asked), Some(answer));
+        assert_eq!(sim.result_take(&answered), Some(request));
     }
 
     #[test]
     fn a_node_that_nobody_acknowledges_keeps_sending() {
         let mut sim = Sim::new();
         let [a, _] = pair(&mut sim, [500_000, 125_000]);
-        let mut bench = sim.build_component("bench", None);
+        let mut bench = sim.component_build("bench", None);
         let sender = bench.spawn({
             let a = a.clone();
             move |_| async move { a.send(Frame::data(Id::Standard(1), &[])).await }
@@ -194,7 +194,7 @@ mod tests {
         });
         sim.run_until(Time::from_ms(10)).unwrap();
         assert!(!sim.is_finished(&sender));
-        let (errors, counters) = sim.take_result(&result).unwrap();
+        let (errors, counters) = sim.result_take(&result).unwrap();
         assert!(errors > 16 && counters.is_passive());
     }
 }

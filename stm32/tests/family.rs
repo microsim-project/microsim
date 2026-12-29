@@ -8,7 +8,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
 use microsim_core::{Fault, PeripheralFault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_stm32::clocks::FlashLimits;
 use microsim_stm32::gate::Gate;
 use microsim_stm32::hsi::Symbols;
@@ -216,7 +216,7 @@ fn device() -> &'static Description {
 
 fn run(program: &[u8]) -> (Standalone, Result<Stop, Fault>) {
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(program, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(program, EM_ARM).unwrap()).unwrap();
     let stop = mcu.advance_to(Time::from_us(20));
     (mcu, stop)
 }

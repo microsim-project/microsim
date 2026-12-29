@@ -30,7 +30,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::pin::check::check_pulse;
+use microsim_core::pin::check::pulse_check;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
@@ -290,7 +290,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         srclk_rose_at: None,
         before: [Level::Unknown; 4],
     };
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut chip = chip.clone();
         async move {
             chip.power_up();
@@ -358,36 +358,36 @@ impl Hc595 {
 
     /// Act on the control inputs' changes at this instant.
     fn step(&mut self, cx: TaskCx) {
-        self.check_pulses(cx);
+        self.pulses_check(cx);
         let now = self.controls().map(In::level);
         let rose = |index: usize| self.before[index] != Level::High && now[index] == Level::High;
         let edges =
             Edges { srclk_rose: rose(0), rclk_rose: rose(2), oe_changed: self.before[3] != now[3] };
         self.before = now;
-        self.check_setup(cx, edges);
+        self.setup_check(cx, edges);
         self.clock(edges);
-        self.drive_outputs(edges);
+        self.outputs_drive(edges);
     }
 
     /// Report the clock and clear pulses that just ended too short.
-    fn check_pulses(&self, cx: TaskCx) {
+    fn pulses_check(&self, cx: TaskCx) {
         let required = self.timing.requirements;
         let clock = required.clock_pulse;
-        check_pulse(
+        pulse_check(
             cx,
             self.srclk,
             self.before[0],
             Some(("SRCLK low", clock)),
             Some(("SRCLK high", clock)),
         );
-        check_pulse(
+        pulse_check(
             cx,
             self.srclr,
             self.before[1],
             Some(("SRCLR low", required.clear_pulse)),
             None,
         );
-        check_pulse(
+        pulse_check(
             cx,
             self.rclk,
             self.before[2],
@@ -398,7 +398,7 @@ impl Hc595 {
 
     /// Report the inputs that changed too soon before a clock edge, and
     /// note when SRCLK rose.
-    fn check_setup(&mut self, cx: TaskCx, edges: Edges) {
+    fn setup_check(&mut self, cx: TaskCx, edges: Edges) {
         let required = self.timing.requirements;
         let at = cx.now();
         let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
@@ -458,7 +458,7 @@ impl Hc595 {
 
     /// Drive QA – QH from the storage register after RCLK, or after OE
     /// changes.
-    fn drive_outputs(&mut self, edges: Edges) {
+    fn outputs_drive(&mut self, edges: Edges) {
         if !(edges.rclk_rose || edges.oe_changed) {
             return;
         }

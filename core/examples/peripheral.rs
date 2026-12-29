@@ -100,11 +100,11 @@ fn main() {
     let peripherals = Box::new(|b: &mut Builder| {
         let mut pins = Pins::new();
         let nets = ["P0", "P1", "P2", "P3"].map(|name| {
-            let net = b.add_net(name);
+            let net = b.net_add(name);
             pins.insert(name.to_owned(), net);
             net
         });
-        let drivers = nets.map(|net| b.add_driver(net, Electrical::PLACEHOLDER));
+        let drivers = nets.map(|net| b.driver_add(net, Electrical::PLACEHOLDER));
         let mut peripherals = Peripherals::new();
         let port = peripherals.push("PORT", Port { pins: nets, drivers, out: 0 });
         let mut map = AddressMap::new();

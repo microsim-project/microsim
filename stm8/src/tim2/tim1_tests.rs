@@ -11,7 +11,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Square};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::units::Frequency;
 use microsim_core::{FindingKind, PeripheralFault};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{in_chip, named};
@@ -80,7 +80,7 @@ const MAX_CYCLES: u64 = 10_000;
 fn idle() -> Standalone {
     let config = Config::new(stm8s105::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
+    mcu.load(&ihex_parse(stm8_asm!("wfi")).unwrap()).unwrap();
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     write(&mut mcu, PC_CR1, 0x1E);
     mcu
@@ -364,15 +364,15 @@ fn ccri_above_arr_sets_cciif_at_the_overflow() {
 fn channel_4_captures_from_channel_3s_input() {
     let mut mcu = idle();
     let pc3 = mcu.pad("PC3").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(pc3, bench, Electrical::PLACEHOLDER);
-    mcu.schedule_drive(driver, Drive::Low, mcu.time_of_cycle(mcu.cycles()));
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(pc3, bench, Electrical::PLACEHOLDER);
+    mcu.driver_schedule(driver, Drive::Low, mcu.time_of_cycle(mcu.cycles()));
     write(&mut mcu, CCMR4, 0x02);
     write(&mut mcu, CCER2, 0x10);
     let cen = start(&mut mcu, 0);
     let at = mcu.time_of_cycle(cen + 100) + Time::from_ns(200);
-    mcu.schedule_drive(driver, Drive::High, at);
+    mcu.driver_schedule(driver, Drive::High, at);
     run_to(&mut mcu, cen, 150);
     assert_eq!(read(&mut mcu, SR1), CC4IF);
     assert_eq!(read16(&mut mcu, CCR4H), 101);
@@ -456,12 +456,12 @@ fn what_is_not_modelled_faults() {
 /// and TI2, PC1 and PC2, both low. RM0016 rev 14 section 17.5.10.
 fn encoder(smcr: u32, cnt: u32) -> (Standalone, [DriverId; 2]) {
     let mut mcu = idle();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let drivers = ["PC1", "PC2"].map(|pin| {
         let net = mcu.pad(pin).unwrap();
-        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
-        mcu.schedule_drive(driver, Drive::Low, mcu.time_of_cycle(mcu.cycles()));
+        let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
+        mcu.driver_schedule(driver, Drive::Low, mcu.time_of_cycle(mcu.cycles()));
         driver
     });
     step(&mut mcu);
@@ -483,7 +483,7 @@ fn turn(mcu: &mut Standalone, drivers: [DriverId; 2], steps: &[(usize, bool)]) -
             let now = mcu.cycles();
             let at = mcu.time_of_cycle(now + 10) + Time::from_ns(200);
             let drive = if high { Drive::High } else { Drive::Low };
-            mcu.schedule_drive(drivers[input], drive, at);
+            mcu.driver_schedule(drivers[input], drive, at);
             run_to(mcu, now, 15);
             (read16(mcu, CNTRH), read(mcu, CR1) & DIR != 0)
         })
@@ -582,14 +582,14 @@ fn the_input_filter_delays_and_drops_the_encoders_edges() {
     write(&mut mcu, CCMR1, 0x31);
     write(&mut mcu, CR1, CEN);
     let from = mcu.cycles();
-    mcu.schedule_drive(drivers[0], Drive::High, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
+    mcu.driver_schedule(drivers[0], Drive::High, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
     run_to(&mut mcu, from, 17);
     assert_eq!(read16(&mut mcu, CNTRH), 100, "seven samples");
     run_to(&mut mcu, from, 19);
     assert_eq!(read16(&mut mcu, CNTRH), 101);
     let from = mcu.cycles();
-    mcu.schedule_drive(drivers[0], Drive::Low, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
-    mcu.schedule_drive(drivers[0], Drive::High, mcu.time_of_cycle(from + 15) + Time::from_ns(200));
+    mcu.driver_schedule(drivers[0], Drive::Low, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
+    mcu.driver_schedule(drivers[0], Drive::High, mcu.time_of_cycle(from + 15) + Time::from_ns(200));
     run_to(&mut mcu, from, 40);
     assert_eq!(read16(&mut mcu, CNTRH), 101, "five samples");
 }
@@ -893,17 +893,17 @@ const ETRF: u32 = 0b111;
 fn external_trigger(etr: u32, smcr: u32) -> (Standalone, [DriverId; 2]) {
     let config = Config::new(stm8s105::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
+    mcu.load(&ihex_parse(stm8_asm!("wfi")).unwrap()).unwrap();
     write(&mut mcu, OPT2, 1 << 5);
     write(&mut mcu, NOPT2, !(1 << 5) & 0xFF);
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     write(&mut mcu, PC_CR1, 0x1E);
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let drivers = ["PB3", "PC1"].map(|pin| {
         let net = mcu.pad(pin).unwrap();
-        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
-        mcu.schedule_drive(driver, Drive::Low, mcu.time_of_cycle(mcu.cycles()));
+        let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
+        mcu.driver_schedule(driver, Drive::Low, mcu.time_of_cycle(mcu.cycles()));
         driver
     });
     step(&mut mcu);
@@ -953,17 +953,17 @@ fn the_etr_prescaler_counts_every_second_rise() {
 fn the_etr_filter_delays_and_drops_its_edges() {
     let (mut mcu, drivers) = external_trigger(ECE | 0b0011, 0);
     let from = mcu.cycles();
-    mcu.schedule_drive(drivers[0], Drive::High, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
+    mcu.driver_schedule(drivers[0], Drive::High, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
     run_to(&mut mcu, from, 17);
     assert_eq!(read16(&mut mcu, CNTRH), 100, "seven samples");
     run_to(&mut mcu, from, 19);
     assert_eq!(read16(&mut mcu, CNTRH), 101);
     let from = mcu.cycles();
-    mcu.schedule_drive(drivers[0], Drive::Low, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
+    mcu.driver_schedule(drivers[0], Drive::Low, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
     run_to(&mut mcu, from, 30);
     let from = mcu.cycles();
-    mcu.schedule_drive(drivers[0], Drive::High, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
-    mcu.schedule_drive(drivers[0], Drive::Low, mcu.time_of_cycle(from + 15) + Time::from_ns(200));
+    mcu.driver_schedule(drivers[0], Drive::High, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
+    mcu.driver_schedule(drivers[0], Drive::Low, mcu.time_of_cycle(from + 15) + Time::from_ns(200));
     run_to(&mut mcu, from, 40);
     assert_eq!(read16(&mut mcu, CNTRH), 101, "five samples");
 }
@@ -984,7 +984,7 @@ fn the_etr_filter_passes_a_clock_only_if_n_samples_in_a_row_read_alike() {
             let from = mcu.cycles();
             let first = mcu.time_of_cycle(from + 5) + Time::from_ns(123);
             let clock = Square::new(Frequency::from_hz(hz), first);
-            mcu.schedule_drive(drivers[0], Drive::Clock(clock), mcu.time_of_cycle(from + 1));
+            mcu.driver_schedule(drivers[0], Drive::Clock(clock), mcu.time_of_cycle(from + 1));
             // An access at each cycle at first has the filter go sample by
             // sample, and later it is left alone.
             for _ in 0..600 {
@@ -1025,7 +1025,7 @@ fn a_filtered_rise_of_etr_requests_the_interrupt_by_itself() {
     write(&mut mcu, SR1, 0);
     write(&mut mcu, IER, TIE);
     let from = mcu.cycles();
-    mcu.schedule_drive(drivers[0], Drive::High, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
+    mcu.driver_schedule(drivers[0], Drive::High, mcu.time_of_cycle(from + 10) + Time::from_ns(200));
     run_to(&mut mcu, from, 18);
     let requested = |cycle| mcu.chip.io.interrupts(cycle).low() & 1 << UPDATE_IRQ != 0;
     assert_eq!((requested(from + 18), requested(from + 19)), (false, true));
@@ -1080,8 +1080,8 @@ fn etrp_faster_than_a_quarter_of_fmaster_is_a_finding() {
         for k in 0..4 {
             let at = |offset| mcu.time_of_cycle(from + 10 + period * k + offset);
             let (high, low) = (at(0) + Time::from_ns(200), at(1) + Time::from_ns(200));
-            mcu.schedule_drive(drivers[0], Drive::High, high);
-            mcu.schedule_drive(drivers[0], Drive::Low, low);
+            mcu.driver_schedule(drivers[0], Drive::High, high);
+            mcu.driver_schedule(drivers[0], Drive::Low, low);
         }
         run_to(mcu, from, 30);
     };

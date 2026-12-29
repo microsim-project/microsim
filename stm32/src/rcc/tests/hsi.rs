@@ -83,7 +83,7 @@ fn the_pll_from_hsi16_needs_hsion() {
     b.write(CR, Size::Word, HSION | PLLON).unwrap();
     assert_eq!(b.write(CR, Size::Word, PLLON), refusal);
     b.cycle += us(15);
-    b.shared.clocks.set_flash_latency(2).unwrap();
+    b.shared.clocks.flash_latency_set(2).unwrap();
     b.write(CFGR, Size::Word, 0b010).unwrap();
     assert_eq!(b.switched, Some(64_000_000));
     b.write(CR, Size::Word, PLLON).unwrap();

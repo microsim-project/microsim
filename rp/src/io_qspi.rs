@@ -57,7 +57,7 @@ impl Block for IoQspi {
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         let pad = pad(offset)?;
         let io = value & IO_BITS;
-        cx.shared::<Shared>().qspi[pad].check_io(io)?;
+        cx.shared::<Shared>().qspi[pad].io_check(io)?;
         let pad = &mut cx.shared_mut::<Shared>().qspi[pad];
         pad.io = io;
         let pad = *pad;

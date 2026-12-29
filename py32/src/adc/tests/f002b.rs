@@ -22,7 +22,7 @@ const REFERENCE: u32 = 1 << 9;
 
 fn chip_with(config: Config) -> Bench {
     let mut b = Bench::with(config, ADC).enable(RCC_APBENR2, 1 << 20);
-    b.mcu.set_volts(VCC);
+    b.mcu.volts_set(VCC);
     b.set(reg::CFGR2, PCLK_4);
     b
 }
@@ -34,7 +34,7 @@ fn chip() -> Bench {
 /// The bench with a pin at `volts`.
 fn put(b: &mut Bench, pin: &str, volts: f64) {
     let (net, gnd) = (b.mcu.pad(pin).unwrap(), b.mcu.rails.gnd);
-    b.mcu.sim.add_source(net, gnd, volts);
+    b.mcu.sim.source_add(net, gnd, volts);
 }
 
 /// The bench with PB1, channel 0, at 1 V and selected.
@@ -235,17 +235,17 @@ fn a_clock_outside_the_datasheets_range_is_a_finding() {
         b.mcu.sim.allow(FindingKind::ClockFrequency);
         if mhz != 24 {
             // The clock comes in on PA6: HSEEN, and SW for the HSE.
-            let outside = b.mcu.sim.add_component("clock", None);
+            let outside = b.mcu.sim.component_add("clock", None);
             let (net, rails) = (b.mcu.pad("PA6").unwrap(), b.mcu.rails);
-            b.mcu.sim.set_rails(outside, rails);
-            let driver = b.mcu.sim.nets_mut().add_driver(net, outside, Electrical::PLACEHOLDER);
+            b.mcu.sim.rails_set(outside, rails);
+            let driver = b.mcu.sim.nets_mut().driver_add(net, outside, Electrical::PLACEHOLDER);
             let clock = Square::new(Frequency::from_hz(mhz * 1_000_000), Time::ZERO);
             b.mcu.drive(driver, Drive::Clock(clock));
             b.or(0x4002_1000, 1 << 18).or(0x4002_1008, 0b001);
             let later = b.mcu.now() + Time::from_us(10);
             b.mcu.advance_to(later).unwrap();
         }
-        b.mcu.set_volts(vcc);
+        b.mcu.volts_set(vcc);
         b.set(reg::CFGR2, ckmode).start();
         assert_eq!(b.kinds().is_empty(), fine, "{mhz} MHz, CKMODE {ckmode:#x}, {vcc} V");
     }

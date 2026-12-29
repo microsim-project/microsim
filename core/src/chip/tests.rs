@@ -68,11 +68,11 @@ impl MemoryMapped for Probe {
     ) -> Result<(), PeripheralFault> {
         match value {
             SHARE => *cx.shared_mut::<u32>() += 1,
-            CLOCK => cx.set_frequency(cx.cycle, 2_000_000),
+            CLOCK => cx.frequency_set(cx.cycle, 2_000_000),
             DEFER => cx.defer()?,
-            HALT => cx.halt_core(2),
-            TELL => cx.signal_peripheral(0x20, Signal { number: 1, data: [0; 2] }),
-            TELL_WRONG => cx.signal_peripheral(0x20, Signal { number: 0, data: [0; 2] }),
+            HALT => cx.core_halt(2),
+            TELL => cx.peripheral_signal(0x20, Signal { number: 1, data: [0; 2] }),
+            TELL_WRONG => cx.peripheral_signal(0x20, Signal { number: 0, data: [0; 2] }),
             _ => {}
         }
         Ok(())
@@ -101,7 +101,7 @@ impl Peripheral for Probe {
         !self.ignores_shared
     }
 
-    fn set_waker(&mut self, waker: Waker) {
+    fn waker_set(&mut self, waker: Waker) {
         self.waker = Some(waker);
     }
 
@@ -383,7 +383,7 @@ impl Bench {
     fn of<A: Peripheral, B: Peripheral>(peripherals: impl FnOnce(NetId) -> (A, B)) -> Bench {
         let mut nets = Nets::new();
         let net = nets.add("NET");
-        let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        let driver = nets.driver_add(net, BENCH, Electrical::PLACEHOLDER);
         let (first, second) = peripherals(net);
         let mut peripherals = Peripherals::new();
         let ids = [peripherals.push("FIRST", first), peripherals.push("SECOND", second)];
@@ -619,7 +619,7 @@ fn a_signal_is_not_answered_later_while_an_access_is() {
     let mut bench = Bench::with_master_and(Refuser::default(), |cx| async move {
         note(&cx, cx.bus_write(0x20, Size::Word, 0).await.map(|()| 0));
     });
-    bench.start_master(5);
+    bench.master_start(5);
     let id = bench.ids[1];
     let what = "a signal that is answered later while an access waits for its answer";
     let fault = PeripheralFault::Unmodelled { what };
@@ -766,7 +766,7 @@ fn entering_an_interrupt_handler_tells_and_polls_them_all() {
 #[test]
 fn a_peripheral_hears_of_a_handler_by_its_own_number_of_the_vector() {
     let mut bench = Bench::new(Probe::default(), Probe::default());
-    bench.io.peripherals.place_lines(bench.ids[1], 64);
+    bench.io.peripherals.lines_place(bench.ids[1], 64);
     bench.at(7, |io, cx| io.acknowledge(67, cx));
     bench.at(8, |io, cx| io.acknowledge(3, cx));
     let acknowledged =
@@ -891,8 +891,8 @@ fn a_line_with_one_source_shows_it_as_bit_0() {
 fn a_peripherals_sources_start_at_the_bit_placed_for_them() {
     let several = Sources { line: 3, sources: 0b101 };
     let mut bench = Bench::of(|_| (Async::new(several, |_| async {}), Reader(3)));
-    bench.io.peripherals.place_sources(bench.ids[0], 3, 2);
-    bench.io.peripherals.place_sources(bench.ids[0], 4, 7);
+    bench.io.peripherals.sources_place(bench.ids[0], 3, 2);
+    bench.io.peripherals.sources_place(bench.ids[0], 4, 7);
     let read = bench.at(1, |io, cx| io.access(IoAccess::Read(0x20, Size::Word), cx));
     assert_eq!(read, Ok(Some(0b10100)));
 }
@@ -960,7 +960,7 @@ fn interrupt_requests_reach_past_line_31() {
 fn interrupt_requests_reach_past_line_63_from_where_the_lines_start() {
     let raises = Probe { wake: Some(5), raised: Some(5), line: 20, ..Probe::default() };
     let mut bench = Bench::new(raises, Probe::default());
-    bench.io.peripherals.place_lines(bench.ids[0], 64);
+    bench.io.peripherals.lines_place(bench.ids[0], 64);
     bench.poll(5);
     assert_eq!((*bench.io.interrupts(5), *bench.io.interrupts(6)), (Lines::NONE, Lines::line(84)));
 }
@@ -972,7 +972,7 @@ fn the_sources_of_a_placed_line_are_on_the_chips_line() {
     let raises =
         Probe { wake: Some(5), raised: Some(5), line: 20, sources: 0b101, ..Probe::default() };
     let mut bench = Bench::of(|_| (raises, Reader(84)));
-    bench.io.peripherals.place_lines(bench.ids[0], 64);
+    bench.io.peripherals.lines_place(bench.ids[0], 64);
     bench.poll(5);
     let read = bench.at(6, |io, cx| io.access(IoAccess::Read(0x20, Size::Word), cx));
     assert_eq!(read, Ok(Some(0b101)));
@@ -1228,7 +1228,7 @@ fn a_wait_that_is_renewed_waits_for_the_next_time() {
     bench.change(6, Drive::Low);
     bench.write(7, 0x10, 0);
     for (cycle, hz) in [(8, 2_000_000), (9, 1_000_000)] {
-        bench.clock.set_frequency(cycle, hz);
+        bench.clock.frequency_set(cycle, hz);
         bench.poll(cycle);
     }
     let done = [("written", 3), ("net", 4), ("net", 6), ("written", 7), ("clock", 8), ("clock", 9)];
@@ -1358,7 +1358,7 @@ fn a_change_of_the_clock_wakes_the_functions_that_wait_for_it() {
     bench.poll(3);
     bench.poll(4);
     assert_eq!(bench.notes(|notes| notes.done.len()), 0);
-    bench.clock.set_frequency(5, 2_000_000);
+    bench.clock.frequency_set(5, 2_000_000);
     bench.poll(5);
     assert_eq!(bench.notes(|notes| notes.done.clone()), [("changed", 5)]);
 }
@@ -1375,7 +1375,7 @@ fn a_second_change_of_the_clock_from_the_same_edge_wakes_the_functions_too() {
     };
     let mut bench = Bench::with_function(function);
     for hz in [2_000_000, 4_000_000] {
-        bench.clock.set_frequency(5, hz);
+        bench.clock.frequency_set(5, hz);
         bench.poll(5);
     }
     assert_eq!(bench.notes(|notes| notes.done.clone()), [("changed", 5), ("changed", 5)]);
@@ -1388,7 +1388,7 @@ fn a_second_change_of_the_clock_from_the_same_edge_wakes_the_functions_too() {
 fn a_function_changes_the_clock_from_the_cycle_it_is_polled_at() {
     let function = |cx: Cx<Notes>, _| async move {
         cx.until(6).await;
-        cx.access(|_, bus| bus.set_frequency(bus.cycle, 2_000_000));
+        cx.access(|_, bus| bus.frequency_set(bus.cycle, 2_000_000));
         std::future::pending::<()>().await;
     };
     let mut bench = Bench::with_function(function);
@@ -1407,7 +1407,7 @@ fn a_function_changes_the_clock_from_the_cycle_it_is_polled_at() {
 fn a_function_switches_the_clock_to_an_oscillator_with_its_phase() {
     let function = |cx: Cx<Notes>, _| async move {
         cx.until(6).await;
-        cx.access(|_, bus| bus.switch_clock(bus.cycle + 1, 128_000, Time::from_us(2)));
+        cx.access(|_, bus| bus.clock_switch(bus.cycle + 1, 128_000, Time::from_us(2)));
         std::future::pending::<()>().await;
     };
     let mut bench = Bench::with_function(function);
@@ -1426,7 +1426,7 @@ fn a_function_synchronises_a_switch_of_the_clock() {
     let (phase, at) = (Time::from_us(2), Time::from_us(30));
     let function = move |cx: Cx<Notes>, _| async move {
         cx.until(6).await;
-        cx.access(|_, bus| bus.synchronise_clock(bus.cycle + 2, 128_000, phase, at));
+        cx.access(|_, bus| bus.clock_synchronise(bus.cycle + 2, 128_000, phase, at));
         std::future::pending::<()>().await;
     };
     let mut bench = Bench::with_function(function);
@@ -1442,7 +1442,7 @@ fn a_function_synchronises_a_switch_of_the_clock() {
 fn a_function_cannot_change_the_clock_from_an_edge_gone_by() {
     let function = |cx: Cx<Notes>, _| async move {
         cx.until(6).await;
-        cx.access(|_, bus| bus.set_frequency(bus.cycle - 1, 2_000_000));
+        cx.access(|_, bus| bus.frequency_set(bus.cycle - 1, 2_000_000));
         std::future::pending::<()>().await;
     };
     let mut bench = Bench::with_function(function);
@@ -1503,7 +1503,7 @@ fn a_reset_forgets_every_wait_and_starts_the_functions_again() {
 }
 
 /// Notes each change of the net.
-async fn note_changes(cx: Cx<Notes>, net: NetId) {
+async fn changes_note(cx: Cx<Notes>, net: NetId) {
     loop {
         cx.changed(net).await;
         cx.regs(|notes| notes.done.push(("changed", cx.now())));
@@ -1514,7 +1514,7 @@ async fn note_changes(cx: Cx<Notes>, net: NetId) {
 /// all that has changed by then.
 #[test]
 fn a_function_runs_at_the_edge_after_a_change_between_two() {
-    let mut bench = Bench::with_function(note_changes);
+    let mut bench = Bench::with_function(changes_note);
     let done = |bench: &Bench| bench.notes(|notes| notes.done.clone());
     // A cycle is a microsecond.
     bench.change_at(5, Time::from_ns(4_300), Drive::High);
@@ -1536,7 +1536,7 @@ fn a_function_runs_at_the_edge_after_a_change_between_two() {
 #[test]
 fn a_function_between_edges_runs_at_each_change() {
     let mut bench = Bench::of(|net| {
-        let peripheral = Async::new(Notes::default(), move |cx| note_changes(cx, net));
+        let peripheral = Async::new(Notes::default(), move |cx| changes_note(cx, net));
         (peripheral.between_edges(), Probe::default())
     });
     bench.change_at(5, Time::from_ns(4_300), Drive::High);
@@ -1639,9 +1639,9 @@ impl MemoryMapped for Resets {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        cx.reset_peripheral(0x10, value & 1 != 0);
+        cx.peripheral_reset(0x10, value & 1 != 0);
         if value == 2 {
-            cx.settle_peripheral(0x10, cx.cycle + 5, "an early access");
+            cx.peripheral_settle(0x10, cx.cycle + 5, "an early access");
         }
         Ok(())
     }
@@ -1740,7 +1740,7 @@ fn a_bus_master_cannot_reset_a_peripheral() {
         (master, Resets)
     });
     let what = "a bus master's write that resets a peripheral";
-    assert_eq!(bench.start_master(5), Some(ComponentFault::Unmodelled { what }));
+    assert_eq!(bench.master_start(5), Some(ComponentFault::Unmodelled { what }));
     assert_eq!(bench.answers(), []);
 }
 
@@ -1763,8 +1763,8 @@ impl MemoryMapped for ResetsAt {
     ) -> Result<(), PeripheralFault> {
         let addr = value & !0xF;
         match value & 0xF {
-            2 => cx.settle_peripheral(addr, cx.cycle + 5, "an early access"),
-            what => cx.reset_peripheral(addr, what == 1),
+            2 => cx.peripheral_settle(addr, cx.cycle + 5, "an early access"),
+            what => cx.peripheral_reset(addr, what == 1),
         }
         Ok(())
     }
@@ -1784,7 +1784,7 @@ impl Bench {
     fn beside_resets(first: impl Peripheral) -> Bench {
         let mut nets = Nets::new();
         let net = nets.add("NET");
-        let driver = nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        let driver = nets.driver_add(net, BENCH, Electrical::PLACEHOLDER);
         let mut peripherals = Peripherals::new();
         let ids = [peripherals.push("FIRST", first), peripherals.push("SECOND", ResetsAt)];
         let idle = Async::new(Notes::default(), |_| std::future::pending());
@@ -1823,7 +1823,7 @@ fn a_reset_of_one_peripheral_leaves_the_waits_of_the_others() {
     bench.running_since = None;
     assert_eq!(bench.at(3, |io, cx| io.reset(Reset::External, cx)), Ok(()));
     bench.write(5, 0x20, 0x31);
-    bench.clock.set_frequency(7, 2_000_000);
+    bench.clock.frequency_set(7, 2_000_000);
     bench.poll(7);
     bench.running_since = Some(8);
     bench.poll(8);
@@ -1921,7 +1921,7 @@ fn a_bus_masters_access_goes_to_the_peripheral_at_the_address_and_polls_it() {
 impl Bench {
     /// Write to the bus master at `cycle` to start it, and say what
     /// fault that stopped the run with.
-    fn start_master(&mut self, cycle: u64) -> Option<ComponentFault> {
+    fn master_start(&mut self, cycle: u64) -> Option<ComponentFault> {
         let access = IoAccess::Write(0x10, Size::Word, 0);
         let Performed { result, fault, .. } =
             self.performing(cycle, |io, cx| io.access(access, cx));
@@ -1938,7 +1938,7 @@ fn a_bus_masters_access_to_an_address_nobody_has_is_a_bus_error() {
     let mut bench = Bench::with_master(|cx| async move {
         note(&cx, cx.bus_read(0x40, Size::Word).await);
     });
-    assert_eq!(bench.start_master(5), None);
+    assert_eq!(bench.master_start(5), None);
     assert_eq!(bench.answers(), [(Err(BusError { addr: 0x40 }), 5)]);
 }
 
@@ -1956,7 +1956,7 @@ fn a_fault_other_than_a_bus_error_stops_the_run_and_is_not_answered() {
     });
     let fault = PeripheralFault::Unmodelled { what: "this register" };
     let fault = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault };
-    assert_eq!(bench.start_master(5), Some(fault));
+    assert_eq!(bench.master_start(5), Some(fault));
     assert_eq!(bench.answers(), []);
 }
 
@@ -1968,7 +1968,7 @@ fn a_memory_that_does_not_say_what_a_bus_masters_access_does_faults() {
         note(&cx, cx.bus_read(RAM, Size::Word).await);
     });
     bench.mem = Box::new(Unsaid::default());
-    assert_eq!(bench.start_master(5), Some(ComponentFault::Unmodelled { what: MASTER }));
+    assert_eq!(bench.master_start(5), Some(ComponentFault::Unmodelled { what: MASTER }));
     assert_eq!(bench.answers(), []);
 }
 
@@ -2009,7 +2009,7 @@ impl MemoryMapped for Slow {
     ) -> Result<(), PeripheralFault> {
         self.accesses.push((addr, cx.cycle));
         if value == HALT {
-            cx.halt_core(2);
+            cx.core_halt(2);
         }
         Ok(())
     }
@@ -2094,7 +2094,7 @@ const READ_21: IoAccess = IoAccess::Read(0x21, Size::Word);
 #[test]
 fn a_peripheral_can_answer_a_bus_masters_access_later() {
     let mut bench = Bench::with_slow_read();
-    assert_eq!(bench.start_master(5), None);
+    assert_eq!(bench.master_start(5), None);
     bench.poll(7);
     assert_eq!(bench.answers(), []);
     assert_eq!(bench.core_answer(8), None, "the core waits for nothing");
@@ -2105,7 +2105,7 @@ fn a_peripheral_can_answer_a_bus_masters_access_later() {
 #[test]
 fn an_access_of_the_core_waits_for_the_bus_masters_before_it() {
     let mut bench = Bench::with_slow_read();
-    bench.start_master(5);
+    bench.master_start(5);
     assert!(bench.core_waits(6, READ_21));
     assert_eq!(bench.core_answer(8), None);
     assert_eq!(bench.answers(), [(Ok(0x20), 8)]);
@@ -2117,7 +2117,7 @@ fn an_access_of_the_core_waits_for_the_bus_masters_before_it() {
 fn an_access_of_a_bus_master_waits_for_the_cores_before_it() {
     let mut bench = Bench::with_slow_read();
     assert!(bench.core_waits(5, READ_21));
-    assert_eq!(bench.start_master(6), None);
+    assert_eq!(bench.master_start(6), None);
     assert_eq!(bench.core_answer(8), Some(Ok(0x21)));
     assert_eq!(bench.core_answer(11), None);
     assert_eq!(bench.answers(), [(Ok(0x20), 11)]);
@@ -2148,7 +2148,7 @@ fn a_peripheral_that_stalls_the_bus_does_not_wait_for_its_own_registers() {
 #[test]
 fn a_queued_access_of_the_core_that_is_not_deferred_is_answered_as_it_is_made() {
     let mut bench = Bench::with_slow_read();
-    bench.start_master(5);
+    bench.master_start(5);
     assert!(bench.core_waits(6, IoAccess::Write(0x21, Size::Word, HALT)));
     let Performed { answer, halt, .. } = bench.performing(8, |_, _| ((), Also::Nothing));
     assert_eq!((answer, halt), (Some(Ok(0)), 2));
@@ -2164,7 +2164,7 @@ fn accesses_of_bus_masters_to_a_peripheral_that_stalls_the_bus_are_made_in_order
         };
         join(read(0x20), join(read(0x22), read(0x21))).await;
     });
-    bench.start_master(5);
+    bench.master_start(5);
     for cycle in [8, 11, 14] {
         bench.poll(cycle);
     }
@@ -2176,9 +2176,9 @@ fn accesses_of_bus_masters_to_a_peripheral_that_stalls_the_bus_are_made_in_order
 #[test]
 fn a_queued_access_that_the_core_abandons_is_not_made() {
     let mut bench = Bench::with_slow_read();
-    bench.start_master(5);
+    bench.master_start(5);
     assert!(bench.core_waits(6, READ_21));
-    bench.at(7, |io, _| (io.drop_answer(), Also::Nothing));
+    bench.at(7, |io, _| (io.answer_drop(), Also::Nothing));
     assert_eq!(bench.core_answer(8), None);
     assert_eq!(bench.core_answer(11), None);
     assert_eq!(bench.slow(), [(0x20, 5)]);
@@ -2200,7 +2200,7 @@ fn a_deferred_access_whose_wait_is_gone_is_answered_to_nobody() {
         first(either).await.1.unwrap();
         note(&cx, cx.bus_read(0x21, Size::Word).await);
     });
-    bench.start_master(5);
+    bench.master_start(5);
     for cycle in [6, 8, 11] {
         bench.poll(cycle);
     }
@@ -2211,7 +2211,7 @@ fn a_deferred_access_whose_wait_is_gone_is_answered_to_nobody() {
 #[test]
 fn a_reset_forgets_the_accesses_that_wait_for_an_answer() {
     let mut bench = Bench::with_slow_read();
-    bench.start_master(5);
+    bench.master_start(5);
     assert!(bench.core_waits(6, READ_21));
     bench.at(7, |io, cx| io.reset(Reset::External, cx)).unwrap();
     assert_eq!(bench.core_answer(8), None);
@@ -2224,8 +2224,8 @@ fn a_reset_of_a_peripheral_that_a_bus_master_waits_for_is_not_modelled() {
     let mut bench = Bench::with_master(|cx| async move {
         note(&cx, cx.bus_write(0x20, Size::Word, DEFER).await.map(|()| 0));
     });
-    bench.start_master(5);
-    let hold = |_: &mut Io, cx: &mut BusCx| (cx.reset_peripheral(0x20, true), Also::Nothing);
+    bench.master_start(5);
+    let hold = |_: &mut Io, cx: &mut BusCx| (cx.peripheral_reset(0x20, true), Also::Nothing);
     let what = "a reset of it while a bus master waits for its answer";
     let fault = PeripheralFault::Unmodelled { what };
     let fault = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault };
@@ -2336,7 +2336,7 @@ impl Peripheral for Late {
         }
     }
 
-    fn set_waker(&mut self, waker: Waker) {
+    fn waker_set(&mut self, waker: Waker) {
         self.waker = Some(waker);
     }
 }
@@ -2516,7 +2516,7 @@ fn a_core_stops_no_clock_in_sleep_unless_it_says() {
 
 #[test]
 fn a_memory_shows_no_other_memory_unless_it_says() {
-    assert!(!Ram::default().take_remapped());
+    assert!(!Ram::default().remapped_take());
 }
 
 #[test]
@@ -2528,7 +2528,7 @@ fn a_core_starts_only_from_its_reset_vector_unless_it_says() {
 #[test]
 #[should_panic(expected = "a peripheral sent an event to a core that takes none")]
 fn a_core_takes_no_event_unless_it_says() {
-    Bare.receive_event();
+    Bare.event_receive();
 }
 
 /// A peripheral that wakes itself whenever it is polled.
@@ -2550,7 +2550,7 @@ impl Peripheral for Restless {
         self.0.as_ref().expect("the chip gave a waker").wake_by_ref();
     }
 
-    fn set_waker(&mut self, waker: Waker) {
+    fn waker_set(&mut self, waker: Waker) {
         self.0 = Some(waker);
     }
 }

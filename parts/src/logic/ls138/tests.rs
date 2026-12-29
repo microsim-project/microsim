@@ -6,7 +6,7 @@ use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Sim, Stop, Time};
 
 use super::{Pins, Timing, add};
-use crate::testing::{check_function_table, contenders, output_delay, settled};
+use crate::testing::{contenders, function_table_check, output_delay, settled};
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -40,7 +40,7 @@ fn the_outputs_follow_the_function_table() {
         "H L L  H H L  H H H H H H L H",
         "H L L  H H H  H H H H H H H L",
     ];
-    check_function_table(chip(Timing::TYPICAL_5V), &rows);
+    function_table_check(chip(Timing::TYPICAL_5V), &rows);
 }
 
 /// An unknown select input leaves every output unknown only while the chip is
@@ -138,16 +138,16 @@ fn another_driver_on_an_output_is_a_contention() {
 #[test]
 fn the_outputs_settle_at_power_on() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let nets: [NetId; 14] = std::array::from_fn(|index| sim.add_net(format!("N{index}")));
+    let rails = sim.rails_add("VCC", "GND");
+    let nets: [NetId; 14] = std::array::from_fn(|index| sim.net_add(format!("N{index}")));
     let [a, b, c, g1, g2a, g2b, y @ ..] = nets;
-    let u1 = sim.add_component("U1", Some("74LS138"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("74LS138"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), Pins { select: [a, b, c], g1, g2a, g2b, y }, Timing::TYPICAL_5V);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     for (net, level) in [(a, H), (b, L), (c, L), (g1, H), (g2a, L), (g2b, L)] {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, level);
     }
     assert_eq!(sim.run_until(ns(100)), Ok(Stop::Deadline));
@@ -163,14 +163,14 @@ fn the_outputs_settle_at_power_on() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{SN74LS138, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = SN74LS138.wiring(package_nets(&SN74LS138));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.select.map(pin_number), [1, 2, 3]);
     assert_eq!([pins.g1, pins.g2a, pins.g2b].map(pin_number), [6, 4, 5]);
     assert_eq!(pins.y.map(pin_number), [15, 14, 13, 12, 11, 10, 9, 7]);
-    check_pinout(
+    pinout_check(
         &SN74LS138,
         pins.select.into_iter().chain([pins.g1, pins.g2a, pins.g2b]).chain(pins.y),
     );
@@ -185,7 +185,7 @@ fn each_delay_has_a_parameter() {
     use super::{TABLE, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
     assert_eq!(of(TABLE, Param::Typical), Timing::TYPICAL_5V);

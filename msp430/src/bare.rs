@@ -89,7 +89,7 @@ impl Memory {
     }
 
     /// Read a word without side effects, for tests.
-    pub fn peek_word(&self, addr: u32) -> Option<u16> {
+    pub fn word_peek(&self, addr: u32) -> Option<u16> {
         Some(u16::from_le_bytes([self.peek(addr)?, self.peek(addr + 1)?]))
     }
 
@@ -110,13 +110,13 @@ impl Memory {
 impl Bus for Memory {
     /// Flash and RAM fill the address space above the peripherals.
     fn fetch(&mut self, addr: u32) -> Result<Option<u16>, ComponentFault> {
-        Ok(self.peek_word(addr))
+        Ok(self.word_peek(addr))
     }
 
     fn read(&mut self, addr: u32, width: Width) -> Result<Answer<u16>, ComponentFault> {
         let value = match width {
             Width::Byte => self.peek(addr).map(u16::from),
-            Width::Word => self.peek_word(addr),
+            Width::Word => self.word_peek(addr),
         };
         value.map(Answer::Now).ok_or(ComponentFault::BadDataAddress { addr })
     }

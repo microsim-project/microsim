@@ -12,7 +12,7 @@ use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Element, Level};
 use microsim_core::units::Resistance;
 use microsim_core::{ComponentFault, Fault, FindingKind};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::rcc::{IWDGRSTF, PINRSTF, PWRRSTF};
@@ -98,12 +98,12 @@ fn bench() -> Bench {
 pub(super) fn on(config: Config) -> Bench {
     let config = config.params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(FIRMWARE, EM_ARM).unwrap()).unwrap();
-    let part = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(part, mcu.rails);
+    mcu.load(&elf_parse(FIRMWARE, EM_ARM).unwrap()).unwrap();
+    let part = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(part, mcu.rails);
     let [pa0, nrst] = ["PA0", "PF2"].map(|pin| {
         let net = mcu.pad(pin).unwrap();
-        mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER)
+        mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER)
     });
     mcu.drive(pa0, Drive::Low);
     let mut b = Bench { mcu, pa0, nrst };
@@ -417,8 +417,8 @@ fn nrst_pulled_down_as_the_chip_wakes_holds_it() {
     let mut b = on(Config::new(device()).option("NRST_MODE", 0b10));
     let ends = [b.mcu.pad("PF2").unwrap(), b.mcu.rails.gnd];
     let resistance = Resistance::from_ohms(1_000);
-    let mut r1 = b.mcu.sim.build_component("R1", None);
-    r1.add_element(Element::Resistor { ends, resistance });
+    let mut r1 = b.mcu.sim.component_build("R1", None);
+    r1.element_add(Element::Resistor { ends, resistance });
     b.standby().press();
     b.after(Time::from_us(100));
     assert!(b.off());

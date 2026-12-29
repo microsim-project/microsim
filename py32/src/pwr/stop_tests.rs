@@ -14,13 +14,13 @@ use microsim_core::FindingKind;
 use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, SourceId};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_stm32::timer::{BIF, BKE, CC1E, MOE, OSSI, oc1m};
 
 use super::pvd::PVDE;
 use super::*;
 use crate::py32f030::{Config, Standalone, device};
-use crate::testing::{HSE_PADS, LSE_PADS, add_crystal};
+use crate::testing::{HSE_PADS, LSE_PADS, crystal_add};
 
 const PWR_CR1: u32 = 0x4000_7000;
 const PWR_CR2: u32 = 0x4000_7004;
@@ -166,12 +166,12 @@ fn f040_of(version: &str, options: &[(&str, u32)]) -> Bench {
 /// The same for a chip whose PWR_CR1 has `cr1` after reset.
 fn with_cr1(config: Config, cr1: u32) -> Bench {
     let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(FIRMWARE, EM_ARM).unwrap()).unwrap();
-    let part = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(part, mcu.rails);
+    mcu.load(&elf_parse(FIRMWARE, EM_ARM).unwrap()).unwrap();
+    let part = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(part, mcu.rails);
     let [pa0, pa3] = ["PA0", "PA3"].map(|pin| {
         let net = mcu.pad(pin).unwrap();
-        mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER)
+        mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER)
     });
     mcu.drive(pa0, Drive::Low);
     mcu.drive(pa3, Drive::High);
@@ -278,7 +278,7 @@ impl Bench {
 fn with_crystal(pads: [&str; 2], hz: u64, start_up: Time) -> Bench {
     let mut b = bench();
     let ends = pads.map(|pad| b.mcu.pad(pad).unwrap());
-    add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(start_up));
+    crystal_add(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(start_up));
     b
 }
 
@@ -389,15 +389,15 @@ fn waking_from_stop_clears_both_bits_of_the_py32f040s_vos() {
 #[test]
 fn the_voltage_detector_wakes_the_py32f040_from_stop() {
     let mut b = f040(&[]);
-    b.mcu.set_volts(3.3);
+    b.mcu.volts_set(3.3);
     b.set(PWR_CR2, 0b110 << 4 | PVDE).after(Time::from_us(10));
     b.modify(EXTI, 0, 1 << 16).modify(EXTI_IMR, 0, 1 << 16);
     b.stop().after(Time::from_ms(1));
     assert!(b.stopped());
-    b.mcu.set_volts(2.95);
+    b.mcu.volts_set(2.95);
     b.after(Time::from_us(20));
     assert!(b.stopped(), "above the threshold of a falling VCC, 2.9 V");
-    b.mcu.set_volts(2.85);
+    b.mcu.volts_set(2.85);
     b.after(Time::from_us(20));
     assert!(!b.stopped());
     assert_eq!((b.read(PWR_CR2 + 0x10), b.read(EXTI_PR)), (PVDO, 1 << 16));
@@ -547,7 +547,7 @@ fn the_lptim_wakes_the_chip_from_stop() {
     for source in [LPTIM_ON_LSI, LPTIM_ON_LSE] {
         let mut b = with_lse();
         let ends = HSE_PADS.map(|pad| b.mcu.pad(pad).unwrap());
-        add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, 24_000_000, Some(Time::from_us(100)));
+        crystal_add(&mut b.mcu.sim, ends, b.mcu.rails.gnd, 24_000_000, Some(Time::from_us(100)));
         // AN1065 V1.6 section 16: the HSE has to be on before the LSE.
         b.set(RCC_ECSCR, 0x0001_000C).modify(RCC_CR, 0, 1 << 16).lptim(source);
         let started = b.mcu.sim.now();
@@ -992,11 +992,11 @@ fn an_i2c_target_misses_a_transfer_in_stop_mode() {
     // SCL and SDA as above, with other drivers on them.
     b.modify(GPIOA, 0xF << 18, 0b1010 << 18).set(GPIOA + 0x04, 0b11 << 9);
     b.modify(GPIOA + 0x0C, 0xF << 18, 0b0101 << 18).set(GPIOA + 0x24, 0x660);
-    let part = b.mcu.sim.add_component("controller", None);
-    b.mcu.sim.set_rails(part, b.mcu.rails);
+    let part = b.mcu.sim.component_add("controller", None);
+    b.mcu.sim.rails_set(part, b.mcu.rails);
     let [scl, sda] = ["PA9", "PA10"].map(|pin| {
         let pin = b.mcu.pad(pin).unwrap();
-        b.mcu.nets_mut().add_driver(pin, part, Electrical::PLACEHOLDER)
+        b.mcu.nets_mut().driver_add(pin, part, Electrical::PLACEHOLDER)
     });
     b.set(I2C + 0x04, 8).set(I2C + 0x08, 0x42);
     b.after(Time::from_us(5)).set(I2C, 1 << 10 | 1).stop();
@@ -1026,9 +1026,9 @@ fn a_frame_to_an_spi_target_in_stop_mode_is_a_fault() {
     let mut b = bench();
     // PB3 is SCK (AF0), and SSM without SSI selects the target.
     let sck = b.mcu.pad("PB3").unwrap();
-    let part = b.mcu.sim.add_component("controller", None);
-    b.mcu.sim.set_rails(part, b.mcu.rails);
-    let sck = b.mcu.nets_mut().add_driver(sck, part, Electrical::PLACEHOLDER);
+    let part = b.mcu.sim.component_add("controller", None);
+    b.mcu.sim.rails_set(part, b.mcu.rails);
+    let sck = b.mcu.nets_mut().driver_add(sck, part, Electrical::PLACEHOLDER);
     b.mcu.drive(sck, Drive::Low);
     b.modify(RCC_IOPENR, 0, 0b10).modify(GPIOB, 0b11 << 6, 0b10 << 6);
     b.modify(RCC_APBENR2, 0, 1 << 12).after(Time::from_us(1));
@@ -1053,7 +1053,7 @@ fn stop_during_an_adc_conversion_is_refused() {
         let mut b = bench();
         b.modify(RCC_APBENR2, 0, 1 << 20);
         let (pa1, gnd) = (b.mcu.pad("PA1").unwrap(), b.mcu.rails.gnd);
-        b.mcu.sim.add_source(pa1, gnd, 1.0);
+        b.mcu.sim.source_add(pa1, gnd, 1.0);
         // ADC_SMPR for the longest sampling, ADC_CHSELR, and ADEN in ADC_CR.
         b.set(ADC + 0x14, 7).set(ADC + 0x28, 1 << 1).set(ADC + 0x08, 1);
         b.after(Time::from_us(5));
@@ -1074,8 +1074,8 @@ const MEDIUM_SPEED: u32 = 0b01 << 18;
 fn with_comparator(b: &mut Bench, mode: u32, source: Option<u32>) -> SourceId {
     let gnd = b.mcu.rails.gnd;
     let [pa1, pb1] = ["PA1", "PB1"].map(|pin| b.mcu.pad(pin).unwrap());
-    let input = b.mcu.sim.add_source(pa1, gnd, 1.0);
-    b.mcu.sim.add_source(pb1, gnd, 2.0);
+    let input = b.mcu.sim.source_add(pa1, gnd, 1.0);
+    b.mcu.sim.source_add(pb1, gnd, 2.0);
     b.modify(RCC_APBENR2, 0, 1 << 21);
     if let Some(source) = source {
         b.set(RCC_CSR, 1).set(RCC_BDCR, source).after(Time::from_ms(2));
@@ -1098,7 +1098,7 @@ fn a_comparator_wakes_the_chip_from_stop() {
         b.set(PWR_CR1, CR1_RESET | DBP | lpr).stop().after(Time::from_ms(5));
         assert!(b.stopped());
         let now = b.mcu.sim.now();
-        b.mcu.nets_mut().set_source(input, 3.0, now);
+        b.mcu.nets_mut().source_set(input, 3.0, now);
         b.after(Time::from_us(100));
         let took = b.went("PA5", Level::Low) - now;
         // The next edge of the clock, and the wake-up time.
@@ -1140,7 +1140,7 @@ fn a_comparator_breaks_a_timer_in_stop() {
     b.set(TIM1 + 0x44, MOE | OSSI | BKE).stop().after(Time::from_ms(1));
     let level = |b: &Bench| b.mcu.nets().level(b.mcu.pad("PA8").unwrap());
     assert_eq!(level(&b), Level::High);
-    b.mcu.sim.set_source(input, 2.5);
+    b.mcu.sim.source_set(input, 2.5);
     b.after(Time::from_ms(1));
     assert!(b.stopped());
     assert_eq!(level(&b), Level::Low);
@@ -1155,13 +1155,13 @@ fn a_comparator_breaks_a_timer_in_stop() {
 #[test]
 fn the_voltage_detector_wakes_the_chip_from_stop() {
     let mut b = bench();
-    b.mcu.set_volts(3.3);
+    b.mcu.volts_set(3.3);
     b.set(RCC_CSR, 1).after(Time::from_ms(1));
     b.set(RCC_CCIPR, 1 << 7).set(PWR_CR2, 0x0500 | 0b110 << 4 | 1);
     b.modify(EXTI, 0, 1 << 16).modify(EXTI_IMR, 0, 1 << 16).after(Time::from_ms(1));
     b.stop().after(Time::from_ms(5));
     assert!(b.stopped());
-    b.mcu.set_volts(2.8);
+    b.mcu.volts_set(2.8);
     let fell = b.mcu.sim.now();
     b.after(Time::from_us(300));
     let took = b.went("PA5", Level::Low) - fell;
@@ -1174,7 +1174,7 @@ fn the_voltage_detector_wakes_the_chip_from_stop() {
 fn stop_while_the_voltage_detectors_filter_counts_pclk_is_refused() {
     let on = |cr2| {
         let mut b = bench();
-        b.mcu.set_volts(3.3);
+        b.mcu.volts_set(3.3);
         b.set(PWR_CR2, cr2);
         b
     };
@@ -1206,14 +1206,14 @@ fn the_led_controller_holds_its_digit_in_stop() {
 fn a_brown_out_resets_the_chip_in_stop_mode() {
     let config = Config::new(device()).option("BOR_EN", 1).option("BOR_LEV", 0b011);
     let mut b = on(config);
-    b.mcu.set_volts(3.3);
+    b.mcu.volts_set(3.3);
     b.after(Time::from_us(10)).stop();
     b.after(Time::from_us(100));
     assert!(b.stopped() && !b.mcu.chip.held_in_reset());
-    b.mcu.set_volts(2.2);
+    b.mcu.volts_set(2.2);
     b.after(Time::from_us(100));
     assert!(b.mcu.chip.held_in_reset());
-    b.mcu.set_volts(3.3);
+    b.mcu.volts_set(3.3);
     b.after(Time::from_us(100));
     assert!(!b.stopped() && !b.mcu.chip.held_in_reset());
 }

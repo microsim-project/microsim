@@ -5,7 +5,7 @@ use microsim_desc::Limits;
 use microsim_loader::Segment;
 
 use super::*;
-use crate::testing::{HSE_PADS, add_crystal};
+use crate::testing::{HSE_PADS, crystal_add};
 
 const RCC: u32 = 0x4002_1000;
 const CR: u32 = RCC;
@@ -17,7 +17,7 @@ fn chip() -> Standalone {
     let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     let ends = HSE_PADS.map(|pad| mcu.pad(pad).unwrap());
-    add_crystal(&mut mcu.sim, ends, mcu.rails.gnd, 32_000_000, None);
+    crystal_add(&mut mcu.sim, ends, mcu.rails.gnd, 32_000_000, None);
     mcu.write(RCC + 0x3C, Size::Word, 1 << 28).unwrap(); // RCC_APBENR1: PWREN
     let cr1 = mcu.read(0x4000_7000, Size::Word).unwrap();
     mcu.write(0x4000_7000, Size::Word, cr1 | 1 << 8).unwrap();

@@ -42,15 +42,15 @@ fn with_hc595(mcu: &mut Standalone) -> [NetId; 8] {
     let pin = |name| mcu.pad(name).unwrap();
     let (ser, srclk, qh_serial) = (pin("P1.7"), pin("P1.5"), pin("P1.6"));
     let (rclk, srclr) = (pin("P2.0"), pin("P2.1"));
-    let oe = mcu.sim.add_net("OE");
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(oe, bench, Electrical::PLACEHOLDER);
+    let oe = mcu.sim.net_add("OE");
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(oe, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Low);
-    let q = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"].map(|name| mcu.sim.add_net(name));
+    let q = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"].map(|name| mcu.sim.net_add(name));
     let pins = Pins { ser, srclk, srclr, rclk, oe, q, qh_serial };
-    let u2 = mcu.sim.add_component("U2", Some("74HC595"));
-    mcu.sim.set_rails(u2, mcu.rails);
+    let u2 = mcu.sim.component_add("U2", Some("74HC595"));
+    mcu.sim.rails_set(u2, mcu.rails);
     hc595::add(&mut mcu.sim.build(u2), pins, Timing::TYPICAL_4V5);
     q
 }
@@ -288,7 +288,7 @@ fn ste_turning_master_inactive_sets_ucfe_and_lets_go_of_the_bus() {
     ));
     let ste = bench(&mut mcu, "P1.4");
     mcu.drive(ste, Drive::Low);
-    mcu.schedule_drive(ste, Drive::High, Time::from_ms(1));
+    mcu.driver_schedule(ste, Drive::High, Time::from_ms(1));
     run_to(&mut mcu, Time::from_us(900));
     assert_eq!(read(&mut mcu, UCB0STAT), 0x01, "busy");
     run_to(&mut mcu, Time::from_ms(2));
@@ -327,9 +327,9 @@ fn a_slave_shifts_with_the_masters_clock() {
     let mut rising = Vec::new();
     for i in 0..8 {
         let bit = 0xA5u8 >> (7 - i) & 1 != 0;
-        mcu.schedule_drive(simo, if bit { Drive::High } else { Drive::Low }, at(i, 0));
-        mcu.schedule_drive(clk, Drive::High, at(i, 5));
-        mcu.schedule_drive(clk, Drive::Low, at(i, 10));
+        mcu.driver_schedule(simo, if bit { Drive::High } else { Drive::Low }, at(i, 0));
+        mcu.driver_schedule(clk, Drive::High, at(i, 5));
+        mcu.driver_schedule(clk, Drive::Low, at(i, 10));
         rising.push(at(i, 5));
     }
     run_to(&mut mcu, Time::from_ms(2));

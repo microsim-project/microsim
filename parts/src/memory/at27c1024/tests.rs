@@ -31,20 +31,20 @@ type Event = (Time, Pin, Drive);
 /// `events`, until 1 us.
 fn run(timing: Timing, events: Vec<Event>) -> (Sim, Pins) {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let pins = Pins {
-        address: std::array::from_fn(|bit| sim.add_net(format!("A{bit}"))),
-        data: std::array::from_fn(|bit| sim.add_net(format!("O{bit}"))),
-        ce: sim.add_net("CE"),
-        oe: sim.add_net("OE"),
+        address: std::array::from_fn(|bit| sim.net_add(format!("A{bit}"))),
+        data: std::array::from_fn(|bit| sim.net_add(format!("O{bit}"))),
+        ce: sim.net_add("CE"),
+        oe: sim.net_add("OE"),
     };
-    let u1 = sim.add_component("U1", Some("AT27C1024"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("AT27C1024"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), pins, timing, (0..WORDS).map(word_at).collect());
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut driver = |net, drive| {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };
@@ -223,15 +223,15 @@ fn another_driver_on_an_output_is_a_contention() {
 #[should_panic(expected = "an AT27C1024 holds 65536 words")]
 fn the_contents_must_be_65536_words() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let pins = Pins {
-        address: std::array::from_fn(|bit| sim.add_net(format!("A{bit}"))),
-        data: std::array::from_fn(|bit| sim.add_net(format!("O{bit}"))),
-        ce: sim.add_net("CE"),
-        oe: sim.add_net("OE"),
+        address: std::array::from_fn(|bit| sim.net_add(format!("A{bit}"))),
+        data: std::array::from_fn(|bit| sim.net_add(format!("O{bit}"))),
+        ce: sim.net_add("CE"),
+        oe: sim.net_add("OE"),
     };
-    let u1 = sim.add_component("U1", Some("AT27C1024"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("AT27C1024"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), pins, Timing::AT27C1024_45, vec![0; 32768]);
 }
 
@@ -244,7 +244,7 @@ fn the_contents_must_be_65536_words() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{AT27C1024_45, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number, supply_pins};
+    use crate::testing::{package_nets, pin_number, pinout_check, supply_pins};
 
     let pin = package_nets(&AT27C1024_45);
     let wiring = AT27C1024_45.wiring(&pin);
@@ -263,7 +263,7 @@ fn the_pinout_follows_the_datasheet() {
     let named = [1, 38, 39].map(|pin| AT27C1024_45.pins[pin - 1]);
     assert_eq!(named, ["VPP", "NC", "PGM"]);
     let unused = [1, 38, 39].map(&pin);
-    check_pinout(
+    pinout_check(
         &AT27C1024_45,
         pins.address.into_iter().chain(pins.data).chain([pins.ce, pins.oe]).chain(unused),
     );
@@ -277,7 +277,7 @@ fn each_time_has_a_parameter() {
     use super::{AT27C1024_45, AT27C1024_70};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     for (part, timing) in
         [(&AT27C1024_45, Timing::AT27C1024_45), (&AT27C1024_70, Timing::AT27C1024_70)]

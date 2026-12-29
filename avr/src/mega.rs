@@ -32,7 +32,7 @@ pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId, Square};
 use microsim_core::sim::{Builder, Measured, Rate, Sim, Time};
 use microsim_core::{ComponentId, FindingKind, Lines, PeripheralFault};
-use microsim_desc::{PadDrivers, set_param};
+use microsim_desc::{PadDrivers, param_set};
 use microsim_loader::{LoadError, Segment};
 use microsim_proto::usb::{Connection, Pins as UsbPins};
 
@@ -91,7 +91,7 @@ pub type Standalone = chip::Standalone<Cpu>;
 ///
 /// ```
 /// # use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
-/// use microsim_core::chip::oscillator::{Pins, add_crystal};
+/// use microsim_core::chip::oscillator::{Pins, crystal_add};
 /// use microsim_core::sim::net::Crystal;
 /// use microsim_core::units::{Capacitance, Frequency};
 ///
@@ -99,8 +99,8 @@ pub type Standalone = chip::Standalone<Cpu>;
 /// let mut mcu = Standalone::new(config)?;
 /// let (input, output, ground) = (mcu.pad("PB6")?, mcu.pad("PB7")?, mcu.rails.gnd);
 /// let crystal = Crystal::new(Frequency::from_mhz(16));
-/// let mut y1 = mcu.sim.build_component("Y1", None);
-/// add_crystal(&mut y1, Pins { input, output, ground }, crystal, Capacitance::from_pf(22));
+/// let mut y1 = mcu.sim.component_build("Y1", None);
+/// crystal_add(&mut y1, Pins { input, output, ground }, crystal, Capacitance::from_pf(22));
 /// mcu.start()?;
 /// assert_eq!(mcu.chip.clock().hz(), 16_000_000);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -215,14 +215,14 @@ impl Config {
     /// datasheet's values or to a value of its own within the datasheet's
     /// limits. See [`microsim_core::param`].
     pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Self, SetupError> {
-        self.set_param(symbol, &value, false)
+        self.param_set(symbol, &value, false)
     }
 
     /// Set the parameter `symbol` as [`Config::param`] does, but to a value
     /// outside the datasheet's limits too, as of a chip out of its
     /// specification.
     pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Self, SetupError> {
-        self.set_param(symbol, &value, true)
+        self.param_set(symbol, &value, true)
     }
 
     /// Choose which of its datasheet's values each parameter takes that is
@@ -232,14 +232,14 @@ impl Config {
         self
     }
 
-    fn set_param(
+    fn param_set(
         mut self,
         symbol: &str,
         value: &dyn Parameter,
         force: bool,
     ) -> Result<Self, SetupError> {
         let device = self.device;
-        set_param(
+        param_set(
             &device.name,
             &device.parameters,
             &device.pads(),
@@ -274,10 +274,10 @@ impl Config {
     /// # Panics
     ///
     /// If the chip has no such fuse, or the value does not fit in it.
-    /// [`Config::set_fuse`] returns an error instead.
+    /// [`Config::fuse_set`] returns an error instead.
     #[track_caller]
     pub fn fuse(mut self, name: &str, value: u8) -> Self {
-        if let Err(why) = self.set_fuse(name, value) {
+        if let Err(why) = self.fuse_set(name, value) {
             panic!("{why}");
         }
         self
@@ -285,13 +285,13 @@ impl Config {
 
     /// Set the fuse `name` to `value`, as [`Config::fuse`] does, or say
     /// why not: the chip has no such fuse, or the value does not fit in it.
-    pub fn set_fuse(&mut self, name: &str, value: u8) -> Result<(), SetupError> {
-        self.set_fuse_bits(name, value.into())
+    pub fn fuse_set(&mut self, name: &str, value: u8) -> Result<(), SetupError> {
+        self.fuse_bits_set(name, value.into())
     }
 
-    /// Set the fuse `name` to `value`, of any width, as [`Config::set_fuse`]
+    /// Set the fuse `name` to `value`, of any width, as [`Config::fuse_set`]
     /// does.
-    pub(crate) fn set_fuse_bits(&mut self, name: &str, value: u32) -> Result<(), SetupError> {
+    pub(crate) fn fuse_bits_set(&mut self, name: &str, value: u32) -> Result<(), SetupError> {
         let Some((index, field)) = fuses::find(self.device, name) else {
             let fields = self.device.fuses.iter().flat_map(|byte| &byte.fields);
             let known = fields.map(|field| &field.name[..]);
@@ -650,14 +650,14 @@ impl Image {
         for segment in segments {
             let data = &segment.data;
             match Place::of(segment.addr, data.len())? {
-                Place::Flash(addr) => write_flash(&mut flash, addr, data)?,
+                Place::Flash(addr) => flash_write(&mut flash, addr, data)?,
                 Place::Eeprom(addr) => eeprom.push(Segment { addr, data: data.clone() }),
                 Place::Fuses(addr) => fuses.push(Segment { addr, data: data.clone() }),
                 Place::Locks(offset) => {
-                    fuses::check_locks(device, offset, data)?;
-                    write_locks(&mut locks, offset, data);
+                    fuses::locks_check(device, offset, data)?;
+                    locks_write(&mut locks, offset, data);
                 }
-                Place::Signature(offset) => fuses::check_signature(device, offset, data)?,
+                Place::Signature(offset) => fuses::signature_check(device, offset, data)?,
             }
         }
         Ok(Image { device, flash: flash.into(), eeprom, fuses, locks })
@@ -675,13 +675,13 @@ fn shipped_locks(device: &Device) -> Vec<u8> {
 }
 
 /// Write the lock bytes of an ELF file from the lock byte `offset`, which
-/// [`fuses::check_locks`] has checked.
-fn write_locks(locks: &mut [u8], offset: u32, data: &[u8]) {
+/// [`fuses::locks_check`] has checked.
+fn locks_write(locks: &mut [u8], offset: u32, data: &[u8]) {
     locks[offset as usize..offset as usize + data.len()].copy_from_slice(data);
 }
 
 /// Write bytes into flash at a byte address.
-fn write_flash(flash: &mut [u16], addr: u32, bytes: &[u8]) -> Result<(), LoadError> {
+fn flash_write(flash: &mut [u16], addr: u32, bytes: &[u8]) -> Result<(), LoadError> {
     let end = addr as usize + bytes.len();
     if end > flash.len() * 2 {
         return Err(LoadError::OutOfRange { addr, len: bytes.len() });
@@ -696,7 +696,7 @@ fn write_flash(flash: &mut [u16], addr: u32, bytes: &[u8]) -> Result<(), LoadErr
 }
 
 /// Write bytes into the EEPROM at an offset.
-fn write_eeprom(io: &mut Io, offset: u32, bytes: &[u8]) -> Result<(), LoadError> {
+fn eeprom_write(io: &mut Io, offset: u32, bytes: &[u8]) -> Result<(), LoadError> {
     let out_of_range =
         LoadError::OutOfRange { addr: eeprom::ELF_ADDRESS + offset, len: bytes.len() };
     let eeprom = io.peripherals.find("EEPROM").ok_or(out_of_range.clone())?;
@@ -783,8 +783,8 @@ impl Memory {
 
     /// Write bytes into flash at a byte address. The rest of flash keeps
     /// what it holds.
-    pub fn load_flash(&mut self, addr: u32, bytes: &[u8]) -> Result<(), LoadError> {
-        write_flash(Arc::make_mut(&mut self.flash), addr, bytes)
+    pub fn flash_load(&mut self, addr: u32, bytes: &[u8]) -> Result<(), LoadError> {
+        flash_write(Arc::make_mut(&mut self.flash), addr, bytes)
     }
 
     /// Whether this memory's flash is the image's, not a copy.
@@ -794,7 +794,7 @@ impl Memory {
 
     /// Put an image's program into flash, and its EEPROM contents into the
     /// EEPROM. Flash is the image's from then on, shared.
-    fn load_image(&mut self, image: &Image, io: &mut Io) -> Result<(), LoadError> {
+    fn image_load(&mut self, image: &Image, io: &mut Io) -> Result<(), LoadError> {
         assert!(
             std::ptr::eq(image.device, self.device),
             "an image for the {} cannot be loaded into the {}",
@@ -802,10 +802,10 @@ impl Memory {
             self.device.name,
         );
         for segment in &image.fuses {
-            fuses::check_fuses(self.device, &self.fuses, segment.addr, &segment.data)?;
+            fuses::fuses_check(self.device, &self.fuses, segment.addr, &segment.data)?;
         }
         for segment in &image.eeprom {
-            write_eeprom(io, segment.addr, &segment.data)?;
+            eeprom_write(io, segment.addr, &segment.data)?;
         }
         self.flash = image.flash.clone();
         self.locks.clone_from(&image.locks);
@@ -963,17 +963,17 @@ impl chip::Memory for Memory {
             let data = &segment.data;
             match Place::of(segment.addr, data.len())? {
                 Place::Flash(_) | Place::Eeprom(_) => {}
-                Place::Fuses(offset) => fuses::check_fuses(self.device, &self.fuses, offset, data)?,
-                Place::Locks(offset) => fuses::check_locks(self.device, offset, data)?,
-                Place::Signature(offset) => fuses::check_signature(self.device, offset, data)?,
+                Place::Fuses(offset) => fuses::fuses_check(self.device, &self.fuses, offset, data)?,
+                Place::Locks(offset) => fuses::locks_check(self.device, offset, data)?,
+                Place::Signature(offset) => fuses::signature_check(self.device, offset, data)?,
             }
         }
         self.locks = shipped_locks(self.device);
         for segment in segments {
             match Place::of(segment.addr, segment.data.len())? {
-                Place::Flash(addr) => self.load_flash(addr, &segment.data)?,
-                Place::Eeprom(offset) => write_eeprom(io, offset, &segment.data)?,
-                Place::Locks(offset) => write_locks(&mut self.locks, offset, &segment.data),
+                Place::Flash(addr) => self.flash_load(addr, &segment.data)?,
+                Place::Eeprom(offset) => eeprom_write(io, offset, &segment.data)?,
+                Place::Locks(offset) => locks_write(&mut self.locks, offset, &segment.data),
                 Place::Fuses(_) | Place::Signature(_) => {}
             }
         }
@@ -1273,7 +1273,7 @@ impl InstructionBus<'_> {
     }
 
     /// An access to the I/O register at `addr` needs its peripheral's clock.
-    fn check_clock(&self, addr: u16) -> Result<(), Stopped> {
+    fn clock_check(&self, addr: u16) -> Result<(), Stopped> {
         self.needs_clock(self.mem.device.power.with_register(addr), power::STOPPED_ACCESS)
     }
 
@@ -1299,7 +1299,7 @@ impl Bus for InstructionBus<'_> {
         if addr >= self.mem.device.ram_start {
             return Ok(self.mem.data[usize::from(addr)]);
         }
-        self.check_clock(addr)?;
+        self.clock_check(addr)?;
         self.request(self.start + u64::from(cycle), Request::Access(access))
             .map(|value| value as u8)
     }
@@ -1313,7 +1313,7 @@ impl Bus for InstructionBus<'_> {
             self.mem.data[usize::from(addr)] = value;
             return Ok(());
         }
-        self.check_clock(addr)?;
+        self.clock_check(addr)?;
         // The write takes effect at the edge that ends its cycle. Events at
         // that same edge still see the old value.
         let edge = self.start + u64::from(cycle) + 1;
@@ -1328,10 +1328,10 @@ impl Bus for InstructionBus<'_> {
         self.internal(addr, write, cycle)
     }
 
-    fn write_bit(&mut self, addr: u16, bit: u8, value: bool, cycle: Cycles) -> Result<(), Stopped> {
+    fn bit_write(&mut self, addr: u16, bit: u8, value: bool, cycle: Cycles) -> Result<(), Stopped> {
         let edge = self.start + u64::from(cycle) + 1;
         let access = IoAccess::WriteBit(u32::from(addr), bit, value);
-        self.check_clock(addr)?;
+        self.clock_check(addr)?;
         self.request(edge, Request::Access(access)).map(|_| ())
     }
 
@@ -1424,7 +1424,7 @@ impl Bus for InstructionBus<'_> {
 
     /// A watchdog without a model cannot run, as its registers fault, and
     /// then WDR does nothing.
-    fn restart_watchdog(&mut self) -> Result<(), Stopped> {
+    fn watchdog_restart(&mut self) -> Result<(), Stopped> {
         let Some(watchdog) = self.mem.watchdog else {
             return Ok(());
         };
@@ -1572,7 +1572,7 @@ pub trait Mega {
     /// [`Machine::load`], this replaces all of flash: it is the image's,
     /// shared with every chip loaded from it. EEPROM that the image leaves
     /// out keeps what it had. Panics if the image is for another device.
-    fn load_image(&mut self, image: &Image) -> Result<(), LoadError>;
+    fn image_load(&mut self, image: &Image) -> Result<(), LoadError>;
 }
 
 impl Mega for Mcu {
@@ -1588,9 +1588,9 @@ impl Mega for Mcu {
         peripherals.typed_mut::<Async<Eeprom>>(eeprom).registers_mut()
     }
 
-    fn load_image(&mut self, image: &Image) -> Result<(), LoadError> {
-        self.mem.load_image(image, &mut self.chip.io)?;
-        self.reset_core();
+    fn image_load(&mut self, image: &Image) -> Result<(), LoadError> {
+        self.mem.image_load(image, &mut self.chip.io)?;
+        self.core_reset();
         Ok(())
     }
 }
@@ -1631,7 +1631,7 @@ fn chip_pins(
         let pin_nets = std::array::from_fn(|bit| {
             let name = format!("P{letter}{bit}");
             let on_board = if planned.pins & 1 << bit != 0 { board.remove(&name) } else { None };
-            on_board.unwrap_or_else(|| sim.add_net(name))
+            on_board.unwrap_or_else(|| sim.net_add(name))
         });
         for bit in (0..8).filter(|&bit| planned.pins & 1 << bit != 0) {
             names.insert(format!("P{letter}{bit}"), pin_nets[bit]);
@@ -1649,7 +1649,7 @@ fn chip_pins(
     let mut net_of = |pin: SignalPin, name: &str| match pin {
         SignalPin::Port(pin) => names[&port_pin_name(&pin)],
         SignalPin::Dedicated => {
-            let net = board.remove(name).unwrap_or_else(|| sim.add_net(name));
+            let net = board.remove(name).unwrap_or_else(|| sim.net_add(name));
             names.insert(name.to_owned(), net);
             net
         }
@@ -1684,12 +1684,12 @@ fn chip_pins(
     let reset = reset.map(|net| {
         let now = sim.now();
         let thresholds = device.reset_thresholds.clone();
-        (net, sim.nets_mut().add_input(net, rails, thresholds, now))
+        (net, sim.nets_mut().input_add(net, rails, thresholds, now))
     });
     let free = device.xtal[0].on_port().is_none_or(|pin| taken.contains(&pin));
     let xtal1 = free.then(|| {
         let (now, thresholds) = (sim.now(), device.xtal1_thresholds.clone());
-        sim.nets_mut().add_input(xtal.input, rails, thresholds, now)
+        sim.nets_mut().input_add(xtal.input, rails, thresholds, now)
     });
     let usb = usb.map(|(kind, dp, dm, vbus)| usb_wires(kind, dp, dm, vbus, sim));
     if let Some(name) = board.keys().next() {
@@ -1711,12 +1711,12 @@ fn usb_wires(
     vbus: Option<NetId>,
     sim: &mut Builder,
 ) -> (usb::Pads, usb::bus::Wires) {
-    let pull_up = sim.add_driver(dp, usb::PULL_UP);
+    let pull_up = sim.driver_add(dp, usb::PULL_UP);
     let pins = UsbPins { dp, dm };
     let connection = Connection::new(sim, pins, "the USB controller");
     let mut internal = |name| {
-        let net = sim.add_net(name);
-        let driver = sim.add_driver(net, INTERNAL);
+        let net = sim.net_add(name);
+        let driver = sim.driver_add(net, INTERNAL);
         sim.drive(driver, Drive::Low);
         (net, driver)
     };
@@ -1774,22 +1774,22 @@ fn adc_wires(
         unreachable!("the chip has a model of the ADC");
     };
     let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
-    let crossing = sim.nets_mut().add_movable_crossing(rails.gnd, rails.gnd, 1.0, Time::ZERO);
+    let crossing = sim.nets_mut().crossing_add_movable(rails.gnd, rails.gnd, 1.0, Time::ZERO);
     let net = |pin: &Pin| names[&port_pin_name(pin)];
     let channels = inputs.iter().enumerate().map(|(channel, pin)| {
         let name = format!("ADC{channel}");
         match pin {
             Some(SignalPin::Port(pin)) => net(pin),
             Some(SignalPin::Dedicated) => names[&name],
-            None => sim.add_net(name),
+            None => sim.net_add(name),
         }
     });
     let inputs = channels.collect();
     let sources = kind.sources();
     let mut nets = |what: &str| -> Vec<(NetId, DriverId)> {
-        let nets = sources.iter().map(|flag| sim.add_net(format!("ADC {what} {flag}")));
+        let nets = sources.iter().map(|flag| sim.net_add(format!("ADC {what} {flag}")));
         let nets: Vec<NetId> = nets.collect();
-        nets.into_iter().map(|net| (net, sim.add_driver(net, INTERNAL))).collect()
+        nets.into_iter().map(|net| (net, sim.driver_add(net, INTERNAL))).collect()
     };
     let (triggers, drivers): (Vec<_>, Vec<_>) = nets("TRIGGER").into_iter().unzip();
     let (selected, selects): (Vec<_>, Vec<_>) = nets("FOLLOWS").into_iter().unzip();
@@ -1812,7 +1812,7 @@ fn adc_wires(
         inputs,
         ain0,
         ain1,
-        aref: aref.unwrap_or_else(|| sim.add_net("AREF")),
+        aref: aref.unwrap_or_else(|| sim.net_add("AREF")),
         crossing,
         rails,
         triggers,
@@ -1836,8 +1836,8 @@ fn comparator_capture(
     let comparator =
         models().any(|planned| matches!(planned.model, Model::Adc { .. } | Model::Ac { .. }));
     (tc1 && comparator).then(|| {
-        let [acic, aco] = ["ACIC", "ACO"].map(|name| sim.add_net(name));
-        let [acic_driver, aco_driver] = [acic, aco].map(|net| sim.add_driver(net, INTERNAL));
+        let [acic, aco] = ["ACIC", "ACO"].map(|name| sim.net_add(name));
+        let [acic_driver, aco_driver] = [acic, aco].map(|net| sim.driver_add(net, INTERNAL));
         let capture = comparator::Capture { acic: acic_driver, aco: aco_driver };
         (capture, timer16::Comparator { acic, aco })
     })
@@ -1883,7 +1883,7 @@ fn comparator_wires(
         unreachable!("the chip has a model of the comparator");
     };
     let gnd = sim.rails(sim.component()).expect("a chip is built on its rails").gnd;
-    let crossing = sim.nets_mut().add_movable_crossing(gnd, gnd, 1.0, Time::ZERO);
+    let crossing = sim.nets_mut().crossing_add_movable(gnd, gnd, 1.0, Time::ZERO);
     let net = |pin: &Pin| names[&port_pin_name(pin)];
     (comparator::Wires { ain0: net(ain0), crossing, gnd }, negatives.map(|pin| net(&pin)))
 }
@@ -1906,10 +1906,10 @@ fn usart_pins<'a>(
     for planned in &device.models {
         let Model::Usart { txd, rxd, flow, .. } = &planned.model else { continue };
         let name = &planned.name[..];
-        let txd_net = sim.add_net(format!("{name}_TXD"));
-        let rxen_net = sim.add_net(format!("{name}_RXEN"));
+        let txd_net = sim.net_add(format!("{name}_TXD"));
+        let rxen_net = sim.net_add(format!("{name}_RXEN"));
         let (txd_driver, rxen) =
-            (sim.add_driver(txd_net, INTERNAL), sim.add_driver(rxen_net, INTERNAL));
+            (sim.driver_add(txd_net, INTERNAL), sim.driver_add(rxen_net, INTERNAL));
         let mut port = |pin: &Pin, takeover| {
             let port = pins.get_mut(&pin.port).expect("a pin is on a port");
             port.take_over(pin.bit, takeover);
@@ -1919,17 +1919,17 @@ fn usart_pins<'a>(
         let rxd = port(rxd, Takeover::Input(rxen_net));
         let mut flow_wires = None;
         if let Some(FlowPins { rts, cts, override_direction }) = *flow {
-            let ctsen_net = sim.add_net(format!("{name}_CTSEN"));
-            let ctsen = sim.add_driver(ctsen_net, INTERNAL);
+            let ctsen_net = sim.net_add(format!("{name}_CTSEN"));
+            let ctsen = sim.driver_add(ctsen_net, INTERNAL);
             let rts_net = if override_direction {
-                let net = sim.add_net(format!("{name}_RTS"));
+                let net = sim.net_add(format!("{name}_RTS"));
                 port(&rts, Takeover::Output(net));
                 port(&cts, Takeover::Input(ctsen_net));
                 net
             } else {
                 output_net(&rts, sim, pins, output_nets)
             };
-            let rts = sim.add_driver(rts_net, INTERNAL);
+            let rts = sim.driver_add(rts_net, INTERNAL);
             sim.push_pull(rts, "a USART's RTS");
             let cts = pins[&cts.port].input(cts.bit);
             flow_wires = Some(usart::FlowWires { rts, ctsen, cts });
@@ -1957,8 +1957,8 @@ fn spi_pins(
         unreachable!("found above");
     };
     let net = |sim: &mut Builder, name: &str| {
-        let net = sim.add_net(format!("SPI_{name}"));
-        (net, sim.add_driver(net, INTERNAL))
+        let net = sim.net_add(format!("SPI_{name}"));
+        (net, sim.driver_add(net, INTERNAL))
     };
     let (master_net, master) = net(sim, "MASTER");
     let (slave_net, slave) = net(sim, "SLAVE");
@@ -1975,7 +1975,7 @@ fn spi_pins(
     let (miso, miso_in) = wire(sim, miso, "MISO", master_net);
     let port = pins.get_mut(&ss.port).expect("a pin is on a port");
     port.take_over(ss.bit, Takeover::Input(slave_net));
-    port.report_direction(ss.bit, ss_direction);
+    port.direction_report(ss.bit, ss_direction);
     let ss_in = port.input(ss.bit);
     Some(spi::Wires { sck, mosi, miso, master, slave, sck_in, mosi_in, miso_in, ss_in, ss_output })
 }
@@ -1998,8 +1998,8 @@ fn twi_pins(
         unreachable!("found above");
     };
     let net = |sim: &mut Builder, name: &str| {
-        let net = sim.add_net(format!("TWI_{name}"));
-        (net, sim.add_driver(net, INTERNAL))
+        let net = sim.net_add(format!("TWI_{name}"));
+        (net, sim.driver_add(net, INTERNAL))
     };
     let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
     let (enabled_net, enabled) = net(sim, "ENABLED");
@@ -2008,7 +2008,7 @@ fn twi_pins(
         let port = pins.get_mut(&pin.port).expect("a pin is on a port");
         port.take_over(pin.bit, Takeover::Bus { enabled: enabled_net, value });
         let (net, now) = (port.net(pin.bit), sim.now());
-        (driver, sim.nets_mut().add_input(net, rails, device.thresholds.clone(), now))
+        (driver, sim.nets_mut().input_add(net, rails, device.thresholds.clone(), now))
     };
     let (scl, scl_in) = wire(sim, scl, "SCL");
     let (sda, sda_in) = wire(sim, sda, "SDA");
@@ -2026,7 +2026,7 @@ fn output_net(
     output_nets: &mut OutputNets,
 ) -> NetId {
     *output_nets.entry((pin.port, pin.bit)).or_insert_with(|| {
-        let net = sim.add_net(format!("P{}{}_OC", pin.port, pin.bit));
+        let net = sim.net_add(format!("P{}{}_OC", pin.port, pin.bit));
         let port = pins.get_mut(&pin.port).expect("a pin is on a port");
         port.take_over(pin.bit, Takeover::PortValue(net));
         net
@@ -2059,7 +2059,7 @@ fn timer_outputs<'a>(
             .iter()
             .map(|&pin| {
                 let net = output_net(&pin?, sim, pins, output_nets);
-                let driver = sim.add_driver(net, INTERNAL);
+                let driver = sim.driver_add(net, INTERNAL);
                 sim.push_pull(driver, "a timer's compare output");
                 Some(driver)
             })
@@ -2083,8 +2083,8 @@ fn jtag_pins(
     pins: &mut BTreeMap<char, Pins>,
 ) -> Option<(NetId, DriverId, NetId, NetId)> {
     device.jtag.filter(|_| fuses::programmed(device, fuses, "JTAGEN")).map(|on| {
-        let enabled = sim.add_net("JTAG_ENABLED");
-        let driver = sim.add_driver(enabled, INTERNAL);
+        let enabled = sim.net_add("JTAG_ENABLED");
+        let driver = sim.driver_add(enabled, INTERNAL);
         // Table 10-14: TDI, TMS and TCK have their pull-ups, and TDO is
         // tri-stated.
         let pull_ups = [(on.tck, true), (on.tms, true), (on.tdi, true), (on.tdo, false)];
@@ -2120,8 +2120,8 @@ fn tosc_pins(
     if tosc.iter().any(|pin| clock_pins.contains(pin)) {
         return Some(Tosc::Clock);
     }
-    let crystal = sim.add_net("TOSC CRYSTAL");
-    let external = sim.add_net("TOSC EXCLK");
+    let crystal = sim.net_add("TOSC CRYSTAL");
+    let external = sim.net_add("TOSC EXCLK");
     let net = |pin: Pin| pins[&pin.port].net(pin.bit);
     let ground = sim.rails(sim.component()).expect("a chip is built on its rails").gnd;
     let nets = oscillator::Pins { input: net(tosc[0]), output: net(tosc[1]), ground };
@@ -2132,7 +2132,7 @@ fn tosc_pins(
     port.take_over(tosc1.bit, detach(external, true));
     let port = pins.get_mut(&tosc2.port).expect("a pin is on a port");
     port.take_over(tosc2.bit, detach(crystal, false));
-    let [crystal, external] = [crystal, external].map(|net| sim.add_driver(net, INTERNAL));
+    let [crystal, external] = [crystal, external].map(|net| sim.driver_add(net, INTERNAL));
     Some(Tosc::Free { pins: tosc, nets, crystal, external })
 }
 
@@ -2154,8 +2154,8 @@ fn xmem_pins(
         unreachable!("found above");
     };
     let net = |sim: &mut Builder, name: &str| {
-        let net = sim.add_net(format!("XMEM_{name}"));
-        (net, sim.add_driver(net, INTERNAL))
+        let net = sim.net_add(format!("XMEM_{name}"));
+        (net, sim.driver_add(net, INTERNAL))
     };
     let (sre, enabled) = net(sim, "SRE");
     let mut output = |sim: &mut Builder, pin: &Pin, name: &str| {
@@ -2178,7 +2178,7 @@ fn xmem_pins(
         ad_in.push(port.input(pin.bit));
         // The bus keeper is on the pin itself, as it keeps whatever drove
         // it last: section 9.4.2.
-        keepers.push(sim.add_driver(port.net(pin.bit), ELECTRICAL));
+        keepers.push(sim.driver_add(port.net(pin.bit), ELECTRICAL));
     }
     let (settled, settle) = net(sim, "SETTLED");
     let eight = "AD0 to AD7";
@@ -2291,7 +2291,7 @@ fn pin_inputs(
     let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
     for pin in clock_pins {
         let (net, now) = (names[&port_pin_name(pin)], sim.now());
-        set(pin, sim.nets_mut().add_input(net, rails, device.thresholds.clone(), now));
+        set(pin, sim.nets_mut().input_add(net, rails, device.thresholds.clone(), now));
     }
     // A port pin that is RESET is not the port's, but its other functions, such
     // as PCINT14 on the ATmega328P, read it as RESET.
@@ -2320,7 +2320,7 @@ struct Reached {
 }
 
 /// Add the device's models and give them their addresses.
-fn add_models(
+fn models_add(
     peripherals: &mut Peripherals,
     map: &mut AddressMap,
     device: &Device,
@@ -2330,7 +2330,7 @@ fn add_models(
 ) -> Reached {
     let mut reached = Reached::default();
     for planned in &device.models {
-        let id = add_model(peripherals, planned, device, wiring, clock, fused);
+        let id = model_add(peripherals, planned, device, wiring, clock, fused);
         claim(map, planned.addresses.iter().copied(), id);
         if let Model::Wdt { .. } = planned.model {
             reached.watchdog = Some(id);
@@ -2460,9 +2460,9 @@ fn clocked(
     chip: impl FnOnce(Io) -> Chip,
 ) -> Chip {
     let mut chip = chip(Io::new(peripherals, map));
-    let io_clock = chip.add_domain(DomainId::CHIP, true);
+    let io_clock = chip.domain_add(DomainId::CHIP, true);
     let usb = chip.io.peripherals.find(USB_BUS).map(|bus| {
-        let clock = chip.add_oscillator(usb::bus::CLOCK_HZ, false);
+        let clock = chip.oscillator_add(usb::bus::CLOCK_HZ, false);
         chip.place(bus, clock);
         usb::bus::Link::new(clock)
     });
@@ -2474,18 +2474,18 @@ fn clocked(
         let mut domain = None;
         if let Model::Timer8 { asynchronous: true, .. } = model {
             // It gates its clock itself, for PRR too.
-            let own = chip.add_domain(DomainId::CHIP, true);
+            let own = chip.domain_add(DomainId::CHIP, true);
             let id = chip.io.peripherals.find(name).expect("the models were added");
             chip.place(id, own);
             timer2_clock = Some(own);
         } else if let Model::Twi { .. } = model {
             // It stops its clock itself in sleep, as only a master's stops.
-            let own = chip.add_domain(DomainId::CHIP, true);
+            let own = chip.domain_add(DomainId::CHIP, true);
             let id = chip.io.peripherals.find(name).expect("the models were added");
             chip.place(id, own);
             twi_clock = Some(own);
         } else if on_io_clock(model) {
-            domain = gated.map(|_| chip.add_domain(io_clock, true));
+            domain = gated.map(|_| chip.domain_add(io_clock, true));
             let id = chip.io.peripherals.find(name).expect("the models were added");
             chip.place(id, domain.unwrap_or(io_clock));
         }
@@ -2495,7 +2495,7 @@ fn clocked(
     }
     let system = chip.io.peripherals.find("SYSTEM").expect("the chip has its system registers");
     let power = Reduction::new(device.power.bits(), gates);
-    chip.io.peripherals.typed_mut::<System>(system).reduce_power(power);
+    chip.io.peripherals.typed_mut::<System>(system).power_reduce(power);
     let dpram = device.models.iter().find_map(|planned| match planned.model {
         Model::Usb { dpram, .. } => Some(dpram),
         _ => None,
@@ -2513,7 +2513,7 @@ fn clocked(
 
 /// Add the model `planned` of `device`, as `wiring` wires it.
 #[expect(clippy::too_many_lines, reason = "one match over the models")]
-fn add_model(
+fn model_add(
     peripherals: &mut Peripherals,
     planned: &Planned,
     device: &Device,
@@ -2732,9 +2732,9 @@ impl Core for Cpu {
         let usarts = usart_pins(device, sim, &mut pins, &mut output_nets);
         let timer_outputs = timer_outputs(device, sim, &mut pins, &mut output_nets);
         let jtag = jtag_pins(device, &fuses, sim, &mut pins);
-        let pull_ups_disabled = sim.add_net("PUD");
-        pins.values_mut().for_each(|port| port.disable_pull_ups_by(pull_ups_disabled));
-        let brown_out = brown_out.map(|levels| (levels, sim.add_net("BOD OFF")));
+        let pull_ups_disabled = sim.net_add("PUD");
+        pins.values_mut().for_each(|port| port.pull_ups_disable_by(pull_ups_disabled));
+        let brown_out = brown_out.map(|levels| (levels, sim.net_add("BOD OFF")));
         let xmem = xmem_pins(device, sim, &mut pins);
         let tosc = tosc_pins(device, &clock_pins, sim, &mut pins);
         let spi = spi_pins(device, sim, &mut pins);
@@ -2770,8 +2770,8 @@ impl Core for Cpu {
             timer_outputs,
             usb: usb_pads,
             jtag_enabled: jtag.map(|(_, driver, ..)| driver),
-            pud: sim.add_driver(pull_ups_disabled, INTERNAL),
-            bod_off: brown_out.map(|(_, off)| sim.add_driver(off, INTERNAL)),
+            pud: sim.driver_add(pull_ups_disabled, INTERNAL),
+            bod_off: brown_out.map(|(_, off)| sim.driver_add(off, INTERNAL)),
             calibration,
             xmem,
             spi,
@@ -2788,7 +2788,7 @@ impl Core for Cpu {
             capture,
             tosc,
         };
-        let reached = add_models(&mut peripherals, &mut map, device, &wiring, clock, fused);
+        let reached = models_add(&mut peripherals, &mut map, device, &wiring, clock, fused);
 
         // Atmel-7766J section 27.5.3: HWB chooses the boot loader only while
         // HWBE is programmed.
@@ -2800,7 +2800,7 @@ impl Core for Cpu {
         let logic =
             reset::logic(reset_input, shortest_reset, delay, power_on, hwb, supply, brown_out);
         let reset = peripherals.push("RESET", logic);
-        let pull_up = reset_net.map(|(net, _)| sim.add_driver(net, reset_electrical));
+        let pull_up = reset_net.map(|(net, _)| sim.driver_add(net, reset_electrical));
         let has_switch = device
             .models
             .iter()

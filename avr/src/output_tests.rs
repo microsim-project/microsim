@@ -20,15 +20,15 @@ fn loaded(board: Board, volts: f64, high: bool, load: u64) -> Standalone {
         }
         a.sbi(0x0A, 2).halt();
     });
-    mcu.set_volts(volts);
+    mcu.volts_set(volts);
     // The ATmega2560-16AU is for 4.5 V and up, but the datasheet gives VOL and
     // VOH at 3 V for all its parts together.
     mcu.sim.allow(FindingKind::SupplyRange);
     let (net, rails) = (mcu.pad("PD2").unwrap(), mcu.rails);
     let ends = [net, if high { rails.gnd } else { rails.vcc }];
     let resistance = Resistance::from_ohms(load);
-    let mut r1 = mcu.sim.build_component("R1", None).on(rails);
-    r1.add_element(Element::Resistor { ends, resistance });
+    let mut r1 = mcu.sim.component_build("R1", None).on(rails);
+    r1.element_add(Element::Resistor { ends, resistance });
     mcu
 }
 

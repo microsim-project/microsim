@@ -318,7 +318,7 @@ impl Scs {
         self.fpccr & LSPACT != 0
     }
 
-    pub(crate) fn set_lspact(&mut self, active: bool) {
+    pub(crate) fn lspact_set(&mut self, active: bool) {
         self.fpccr = self.fpccr & !LSPACT | if active { LSPACT } else { 0 };
     }
 
@@ -348,7 +348,7 @@ impl Scs {
     /// was privileged and in Thread mode, and which faults could have been
     /// taken at its execution priority. MONRDY stays clear, as DebugMonitor
     /// is not modelled.
-    pub(crate) fn update_fpccr(
+    pub(crate) fn fpccr_update(
         &mut self,
         addr: u32,
         violates: bool,
@@ -425,13 +425,13 @@ impl Scs {
     }
 
     /// Stop SysTick's clocks at `cycle`, as deep sleep does.
-    pub(crate) fn stop_systick(&mut self, cycle: u64) {
+    pub(crate) fn systick_stop(&mut self, cycle: u64) {
         self.sync(cycle);
         self.systick.stop(cycle);
     }
 
     /// Start SysTick's clocks again at `cycle`.
-    pub(crate) fn start_systick(&mut self, cycle: u64) {
+    pub(crate) fn systick_start(&mut self, cycle: u64) {
         self.systick.start(cycle);
     }
 
@@ -446,7 +446,7 @@ impl Scs {
         cycle: u64,
         ipsr: u32,
     ) -> Result<u32, ComponentFault> {
-        let word = self.read_word(offset & !3, cycle, ipsr)?;
+        let word = self.word_read(offset & !3, cycle, ipsr)?;
         Ok(word >> (8 * (offset & 3)) & mask(size))
     }
 
@@ -461,18 +461,18 @@ impl Scs {
         pc: u32,
     ) -> Result<Requests, ComponentFault> {
         if size == Size::Word {
-            return self.write_word(offset, value, cycle, pc);
+            return self.word_write(offset, value, cycle, pc);
         }
         let (word, shift) = (offset & !3, 8 * (offset & 3));
         let new = (value & mask(size)) << shift;
         // CFSR's bits are cleared by writing ones: the other bytes are
         // written as zeros, and stay as they are.
-        let old = if word == faults::reg::CFSR { 0 } else { self.read_word(word, cycle, 0)? };
-        self.write_word(word, old & !(mask(size) << shift) | new, cycle, pc)
+        let old = if word == faults::reg::CFSR { 0 } else { self.word_read(word, cycle, 0)? };
+        self.word_write(word, old & !(mask(size) << shift) | new, cycle, pc)
     }
 
     /// Read a register. `ipsr` is the core's, for ICSR.
-    fn read_word(&mut self, offset: u32, cycle: u64, ipsr: u32) -> Result<u32, ComponentFault> {
+    fn word_read(&mut self, offset: u32, cycle: u64, ipsr: u32) -> Result<u32, ComponentFault> {
         self.sync(cycle);
         if let Some(value) = self.systick.read(offset, cycle) {
             return Ok(value);
@@ -498,7 +498,7 @@ impl Scs {
                     | u32::from(self.nvic.sev_on_pend) << 4
             }
             reg::CCR => CCR_RES1 | self.ccr,
-            reg::SHPR1..=reg::SHPR3 => self.nvic.read_shpr((offset - reg::SHPR1) / 4 + 1),
+            reg::SHPR1..=reg::SHPR3 => self.nvic.shpr_read((offset - reg::SHPR1) / 4 + 1),
             reg::SHCSR => {
                 self.faults.enables()
                     | self.nvic.state(&SHCSR_STATE)
@@ -524,7 +524,7 @@ impl Scs {
     }
 
     /// Write a register, by the instruction at `pc`.
-    fn write_word(
+    fn word_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -556,29 +556,29 @@ impl Scs {
             // PENDNMICLR and the bits as in ARMv7-M (D1.2.126).
             reg::ICSR => {
                 let bits = [(31, 30, NMI), (28, 27, PENDSV), (26, 25, SYSTICK)];
-                self.nvic.write_icsr(value, &bits, pc)?;
+                self.nvic.icsr_write(value, &bits, pc)?;
             }
             // TBLOFF is bits [31:7] (D1.2.272).
             reg::VTOR => {
-                self.nvic.check_vtor(value, pc)?;
+                self.nvic.vtor_check(value, pc)?;
                 self.vtor = value;
             }
-            reg::AIRCR => requests.reset = self.write_aircr(value, pc)?,
+            reg::AIRCR => requests.reset = self.aircr_write(value, pc)?,
             // SLEEPDEEPS is RAZ/WI (D1.2.230).
             reg::SCR => {
                 self.sleep_on_exit = value & 2 != 0;
                 self.sleep_deep = value & 4 != 0;
                 self.nvic.sev_on_pend = value & 16 != 0;
             }
-            reg::CCR => self.write_ccr(value & !CCR_IGNORED)?,
+            reg::CCR => self.ccr_write(value & !CCR_IGNORED)?,
             // PRI_12, DebugMonitor's priority (D1.2.236).
             reg::SHPR3 if value & 0xFF != 0 => return unmodelled("DebugMonitor (SHPR3 PRI_12)"),
             reg::SHPR1..=reg::SHPR3 => {
-                self.nvic.write_shpr((offset - reg::SHPR1) / 4 + 1, value);
+                self.nvic.shpr_write((offset - reg::SHPR1) / 4 + 1, value);
             }
             reg::SHCSR => {
                 self.faults.write_enables(value)?;
-                self.nvic.set_state(&SHCSR_STATE, value);
+                self.nvic.state_set(&SHCSR_STATE, value);
             }
             faults::reg::CFSR | faults::reg::HFSR | faults::reg::MMFAR | faults::reg::BFAR => {
                 self.faults.write(offset, value);
@@ -607,14 +607,14 @@ impl Scs {
                 return unmodelled("FPDSCR's reserved bits");
             }
             reg::FPDSCR => self.fpdscr = value,
-            reg::STIR => requests.event = self.nvic.write_stir(value),
+            reg::STIR => requests.event = self.nvic.stir_write(value),
             _ => return unmodelled(name(offset)),
         }
         Ok(requests)
     }
 
     /// Write CCR.
-    fn write_ccr(&mut self, value: u32) -> Result<(), ComponentFault> {
+    fn ccr_write(&mut self, value: u32) -> Result<(), ComponentFault> {
         let modelled = USERSETMPEND | UNALIGN_TRP | DIV_0_TRP | STKOFHFNMIGN;
         if value & !modelled != CCR_RES1 {
             return Err(ComponentFault::Unmodelled {
@@ -632,7 +632,7 @@ impl Scs {
     /// Extension, but its table 67 and DDI 0553B.z section D1.2.3 let the
     /// Non-secure state request a reset unless SYSRESETREQS is set, which
     /// without the extension it never is.
-    fn write_aircr(&mut self, value: u32, pc: u32) -> Result<bool, ComponentFault> {
+    fn aircr_write(&mut self, value: u32, pc: u32) -> Result<bool, ComponentFault> {
         // Without the key, the write is ignored (D1.2.3).
         if value >> 16 != 0x05FA {
             return Ok(false);

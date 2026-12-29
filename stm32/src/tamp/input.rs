@@ -159,10 +159,10 @@ impl Inputs {
             let Some(pad) = pad else { continue };
             let (pin, gpio) = rtc::pad_pin(pad, cx);
             let net = cx.signal(TAKEN[bit]);
-            let taken = cx.sim.add_driver(net, Electrical::PLACEHOLDER);
+            let taken = cx.sim.driver_add(net, Electrical::PLACEHOLDER);
             let now = cx.sim.now();
             cx.sim.nets_mut().drive(taken, Drive::Low, now);
-            let pull = cx.sim.add_driver(pin.net, cx.pad_drivers.of(pad));
+            let pull = cx.sim.driver_add(pin.net, cx.pad_drivers.of(pad));
             inputs[bit] = Some(Input {
                 pin,
                 gpio,
@@ -293,7 +293,7 @@ impl Inputs {
 
     /// Take the pins of the enabled inputs from their ports, and give back the
     /// others.
-    pub fn give_pins(&mut self, enabled: u32, cx: &mut BusCx) {
+    pub fn pins_give(&mut self, enabled: u32, cx: &mut BusCx) {
         for (bit, input) in self.0.iter_mut().enumerate() {
             let Some(input) = input else { continue };
             let on = enabled >> bit & 1 != 0;
@@ -317,7 +317,7 @@ impl Inputs {
         flags: u32,
         cx: &mut BusCx,
     ) -> Result<Found, PeripheralFault> {
-        self.give_pins(setup.enabled, cx);
+        self.pins_give(setup.enabled, cx);
         let clock = rtc::rtcclk(cx).cloned();
         let edge = clock.as_ref().and_then(|clock| clock.edge_at_or_before(cx.time()));
         for (bit, input) in self.0.iter_mut().enumerate() {
@@ -344,7 +344,7 @@ impl Inputs {
                 found.flags |= 1 << bit;
             }
             let flagged = (flags | found.flags) >> bit & 1 != 0;
-            input.run_sampler(bit, flagged, edge, &clock, setup, &mut found, cx)?;
+            input.sampler_run(bit, flagged, edge, &clock, setup, &mut found, cx)?;
         }
         Ok(found)
     }
@@ -378,7 +378,7 @@ impl Input {
     /// `flagged`, and find its flag, up to RTCCLK edge `edge`, and start the
     /// precharge before the next sample.
     #[expect(clippy::too_many_arguments, reason = "they are all of one step")]
-    fn run_sampler(
+    fn sampler_run(
         &mut self,
         bit: usize,
         flagged: bool,

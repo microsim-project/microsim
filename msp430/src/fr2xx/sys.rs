@@ -65,7 +65,7 @@ use microsim_desc::{Chip, Peripheral as Description};
 
 use super::cs::Clocks;
 use super::sfr::{IE1, IFG1, ie1, ifg1};
-use super::{read_lane, write_lane};
+use super::{lane_read, lane_write};
 
 /// The values of SYSRSTIV, each a cause of a reset. SLASE59F table 6-9.
 pub mod source {
@@ -368,13 +368,13 @@ impl Sys {
     }
 
     /// Drive the analog enables as ADCPCTLx says.
-    fn drive_enables(&self, cx: &mut BusCx) {
+    fn enables_drive(&self, cx: &mut BusCx) {
         for &(bit, driver) in &self.enables {
             cx.drive(driver, if self.syscfg2 & bit != 0 { Drive::High } else { Drive::Low });
         }
     }
 
-    fn write_syscfg2(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn syscfg2_write(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & syscfg2::LCDPCTL != 0 {
             return Err(PeripheralFault::Undefined {
                 what: "LCDPCTL in SYSCFG2, of an LCD that the chip does not have",
@@ -387,7 +387,7 @@ impl Sys {
             });
         }
         self.syscfg2 = value & syscfg2::ADCPCTL;
-        self.drive_enables(cx);
+        self.enables_drive(cx);
         Ok(())
     }
 
@@ -411,13 +411,13 @@ impl MemoryMapped for Sys {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let offset = addr - self.base;
         match offset & !1 {
-            SYSCTL => Ok(read_lane(self.sysctl, offset, size)),
+            SYSCTL => Ok(lane_read(self.sysctl, offset, size)),
             SYSUNIV | SYSSNIV | SYSRSTIV if size == Size::Byte => Err(BYTE_VECTOR),
-            SYSJMBC => Ok(read_lane(self.sysjmbc, offset, size)),
+            SYSJMBC => Ok(lane_read(self.sysjmbc, offset, size)),
             SYSJMBI0 | SYSJMBI1 => Ok(0),
             SYSJMBO0 | SYSJMBO1 => {
                 let n = ((offset & !1) - SYSJMBO0) as usize / 2;
-                Ok(read_lane(self.sysjmbo[n], offset, size))
+                Ok(lane_read(self.sysjmbo[n], offset, size))
             }
             SYSUNIV => Ok(vector_of(&mut cx.shared_mut::<Shared>().sfr, &UNIV)),
             SYSSNIV => Ok(vector_of(&mut cx.shared_mut::<Shared>().sfr, &SNIV)),
@@ -434,9 +434,9 @@ impl MemoryMapped for Sys {
             }
             SYSCFG0 => {
                 let value = syscfg0::READ_PASSWORD | cx.shared::<Shared>().write_protect;
-                Ok(read_lane(value, offset, size))
+                Ok(lane_read(value, offset, size))
             }
-            SYSCFG2 => Ok(read_lane(self.syscfg2, offset, size)),
+            SYSCFG2 => Ok(lane_read(self.syscfg2, offset, size)),
             _ => Err(self.no_model(addr)),
         }
     }
@@ -451,7 +451,7 @@ impl MemoryMapped for Sys {
         let offset = addr - self.base;
         match offset & !1 {
             SYSCTL => {
-                let sysctl = write_lane(self.sysctl, offset, size, value);
+                let sysctl = lane_write(self.sysctl, offset, size, value);
                 if sysctl & sysctl::SYSRIVECT != 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "SYSRIVECT, interrupt vectors at the top of RAM",
@@ -477,13 +477,13 @@ impl MemoryMapped for Sys {
                 cx.shared_mut::<Shared>().sfr[IFG1] &= !SNIV_FLAGS;
                 Ok(())
             }
-            SYSJMBC => self.write_sysjmbc(write_lane(self.sysjmbc, offset, size, value)),
+            SYSJMBC => self.sysjmbc_write(lane_write(self.sysjmbc, offset, size, value)),
             SYSJMBI0 | SYSJMBI1 => Err(PeripheralFault::Undefined {
                 what: "a write to SYSJMBI0 or SYSJMBI1, whose bits are read-only",
             }),
             SYSJMBO0 | SYSJMBO1 => {
                 let n = ((offset & !1) - SYSJMBO0) as usize / 2;
-                self.sysjmbo[n] = write_lane(self.sysjmbo[n], offset, size, value);
+                self.sysjmbo[n] = lane_write(self.sysjmbo[n], offset, size, value);
                 if size != Size::Byte || offset & 1 != 0 {
                     self.sent(n, cx);
                 }
@@ -512,7 +512,7 @@ impl MemoryMapped for Sys {
                 cx.shared_mut::<Shared>().write_protect = value & (syscfg0::DFWP | syscfg0::PFWP);
                 Ok(())
             }
-            SYSCFG2 => self.write_syscfg2(write_lane(self.syscfg2, offset, size, value), cx),
+            SYSCFG2 => self.syscfg2_write(lane_write(self.syscfg2, offset, size, value), cx),
             _ => Err(self.no_model(addr)),
         }
     }
@@ -520,7 +520,7 @@ impl MemoryMapped for Sys {
 
 impl Sys {
     /// Write `value` to SYSJMBC.
-    fn write_sysjmbc(&mut self, value: u16) -> Result<(), PeripheralFault> {
+    fn sysjmbc_write(&mut self, value: u16) -> Result<(), PeripheralFault> {
         let new = value & sysjmbc::BITS;
         let out = sysjmbc::JMBOUT0FG | sysjmbc::JMBOUT1FG;
         if (self.sysjmbc ^ new) & out != 0 {
@@ -573,7 +573,7 @@ impl Peripheral for Sys {
             self.sysctl = 0;
         }
         self.syscfg2 = 0;
-        self.drive_enables(cx);
+        self.enables_drive(cx);
         // SYSJMBC's JMBMODE is `-0`, its other bits `-(0)` and `-(1)`, and
         // SYSJMBO0 and SYSJMBO1 are `-0`, SLAU445I figures 1-23 to 1-27.
         self.sysjmbo = [0; 2];

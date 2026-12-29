@@ -88,8 +88,8 @@ fn received(mcu: &mut Standalone, count: u32) -> Vec<u8> {
 /// Wire the pin `from` to `to`.
 fn wire(mcu: &mut Standalone, from: &str, to: &str) {
     let [from, to] = [from, to].map(|pin| mcu.pad(pin).unwrap());
-    let component = mcu.sim.add_component("wire", None);
-    mcu.sim.set_rails(component, mcu.rails);
+    let component = mcu.sim.component_add("wire", None);
+    mcu.sim.rails_set(component, mcu.rails);
     let mut bench = mcu.sim.build(component);
     let from = In::new(&bench, from);
     let to = Out::delayed(&mut bench, to, Time::ZERO, Electrical::PLACEHOLDER);

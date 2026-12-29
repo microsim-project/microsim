@@ -42,7 +42,7 @@ fn refusal<T>(what: &'static str) -> Result<T, Fault> {
 
 /// Have the MSIS run in `range`: 1 is 24 MHz, 2 is 16 MHz and 4 is 4 MHz
 /// (section 11.4.3).
-fn set_msis(mcu: &mut Standalone, range: u32) {
+fn msis_set(mcu: &mut Standalone, range: u32) {
     mcu.write(RCC_ICSCR1, Size::Word, range << 28 | 4 << 24 | 1 << 23).unwrap();
 }
 
@@ -74,21 +74,21 @@ fn the_registers_start_at_0_and_keep_wsc() {
 fn the_srams_need_a_wait_state_above_16_mhz_in_range_4() {
     let mut mcu = with_ramcfg();
     mcu.sim.allow(FindingKind::SpeedGrade);
-    set_msis(&mut mcu, 2);
+    msis_set(&mut mcu, 2);
     assert_eq!(findings(&mcu), []);
-    set_msis(&mut mcu, 1);
+    msis_set(&mut mcu, 1);
     assert_eq!(findings(&mcu), [FindingKind::SpeedGrade]);
 
     let mut mcu = with_ramcfg();
     mcu.sim.allow(FindingKind::SpeedGrade);
     write(&mut mcu, M1 + CR, ONE).unwrap();
-    set_msis(&mut mcu, 1);
+    msis_set(&mut mcu, 1);
     assert_eq!(findings(&mcu), [FindingKind::SpeedGrade], "SRAM2 needs one too");
 
     let mut mcu = with_ramcfg();
     write(&mut mcu, M1 + CR, ONE).unwrap();
     write(&mut mcu, M2 + CR, ONE).unwrap();
-    set_msis(&mut mcu, 1);
+    msis_set(&mut mcu, 1);
     assert_eq!(findings(&mcu), []);
     mcu.sim.allow(FindingKind::SpeedGrade);
     write(&mut mcu, M2 + CR, 0).unwrap();
@@ -102,7 +102,7 @@ fn a_change_of_the_voltage_range_counts_too() {
     mcu.sim.allow(FindingKind::SpeedGrade);
     mcu.write(PWR_VOSR, Size::Word, 1 << 16).unwrap();
     pass(&mut mcu, Time::from_us(100));
-    set_msis(&mut mcu, 1);
+    msis_set(&mut mcu, 1);
     assert_eq!(findings(&mcu), []);
     mcu.write(PWR_VOSR, Size::Word, 0).unwrap();
     assert_eq!(findings(&mcu), [FindingKind::SpeedGrade]);

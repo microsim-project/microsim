@@ -623,8 +623,8 @@ impl Regs {
         self.raise(EOP, cx.cycle);
         Some(match self.waiting.take()? {
             Waiting::Memory => Ok(0),
-            Waiting::Read(offset) => self.read_register(offset).map(u32::from),
-            Waiting::Write(offset, value) => self.write_register(offset, value).map(|()| 0),
+            Waiting::Read(offset) => self.register_read(offset).map(u32::from),
+            Waiting::Write(offset, value) => self.register_write(offset, value).map(|()| 0),
         })
     }
 
@@ -673,7 +673,7 @@ impl Regs {
 
     /// Whether a write of `area` at `addr` with `mode` is one the model
     /// has. Sections 4.4.6 and 4.6.5.
-    fn check_option(&self, area: Area, addr: u32, mode: u8) -> Result<(), PeripheralFault> {
+    fn option_check(&self, area: Area, addr: u32, mode: u8) -> Result<(), PeripheralFault> {
         let what = match (area, mode & OPT != 0) {
             (Area::Option, false) => "a write to the option bytes without OPT in FLASH_CR2",
             (Area::Option, true) if mode != OPT => {
@@ -696,7 +696,7 @@ impl Regs {
     }
 
     /// A write of `value` to `addr` in `area`, the memory: program it.
-    fn write_memory(
+    fn memory_write(
         &mut self,
         area: Area,
         addr: u32,
@@ -709,7 +709,7 @@ impl Regs {
             });
         }
         let mode = self.mode()?;
-        self.check_option(area, addr, mode)?;
+        self.option_check(area, addr, mode)?;
         let (kind, size) = match mode & MODES {
             0 => (Kind::Byte, 1),
             WPRG => (Kind::Word, 4),
@@ -793,7 +793,7 @@ impl Regs {
         }
     }
 
-    fn write_register(&mut self, offset: u32, value: u8) -> Result<(), PeripheralFault> {
+    fn register_write(&mut self, offset: u32, value: u8) -> Result<(), PeripheralFault> {
         match offset {
             CR1 => {
                 Regs::reserved(value, HALT | AHALT | IE | FIX)?;
@@ -825,7 +825,7 @@ impl Regs {
         Ok(())
     }
 
-    fn read_register(&mut self, offset: u32) -> Result<u8, PeripheralFault> {
+    fn register_read(&mut self, offset: u32) -> Result<u8, PeripheralFault> {
         Ok(match offset {
             CR1 => self.cr1,
             CR2 => self.cr2,
@@ -860,7 +860,7 @@ impl MemoryMapped for Regs {
             self.waiting = Some(Waiting::Read(offset));
             return Ok(0);
         }
-        self.read_register(offset).map(u32::from)
+        self.register_read(offset).map(u32::from)
     }
 
     fn write(
@@ -874,7 +874,7 @@ impl MemoryMapped for Regs {
             return Err(PeripheralFault::Unmodelled { what: WIDE });
         }
         if let Some(area) = self.area(addr) {
-            return self.write_memory(area, addr, value as u8, cx);
+            return self.memory_write(area, addr, value as u8, cx);
         }
         let offset = addr - self.base;
         if self.stalls(offset) {
@@ -882,7 +882,7 @@ impl MemoryMapped for Regs {
             self.waiting = Some(Waiting::Write(offset, value as u8));
             return Ok(());
         }
-        self.write_register(offset, value as u8)
+        self.register_write(offset, value as u8)
     }
 }
 

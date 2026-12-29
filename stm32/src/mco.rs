@@ -191,7 +191,7 @@ impl Output {
     pub fn new(signal: &str, wait: u64, traits: Traits, cx: &mut Context) -> Output {
         let net = cx.signal(signal);
         // Nothing outside the chip loads the net.
-        let driver = cx.sim.add_driver(net, Electrical::PLACEHOLDER);
+        let driver = cx.sim.driver_add(net, Electrical::PLACEHOLDER);
         let now = cx.sim.now();
         cx.sim.nets_mut().drive(driver, traits.idle, now);
         Output { net, driver, wait, waits: false, carried: Carried::NoClock, traits }
@@ -240,7 +240,7 @@ impl Output {
 
     /// Go on as before after a reset of the chip, which has forgotten the
     /// waits.
-    pub fn forget_wait(&mut self) {
+    pub fn wait_forget(&mut self) {
         self.waits = false;
     }
 

@@ -23,7 +23,7 @@ fn chip() -> Bench {
 /// The same with `config`.
 fn chip_with(config: Config) -> Bench {
     let mut chip = Chip::with(config, COMP1).enable(RCC_APBENR2, 0b11 << 20);
-    chip.mcu.set_volts(VCC);
+    chip.mcu.volts_set(VCC);
     chip.at(100);
     Bench { chip, sources: BTreeMap::new() }
 }
@@ -109,7 +109,7 @@ fn the_divider_follows_the_supply() {
     b.wait(DIVIDER_START);
     assert!(b.out(COMP2), "1.6 V");
     for (vcc, high) in [(3.5, false), (3.3, true), (3.41, false)] {
-        b.mcu.set_volts(vcc);
+        b.mcu.volts_set(vcc);
         b.wait(3);
         assert_eq!(b.out(COMP2), high, "half of {vcc} V");
     }
@@ -291,7 +291,7 @@ fn vrefbuf_needs_a_higher_supply() {
     let mut b = chip_with_adc();
     b.volts("PA0", 1.0).put(ADC_CR2, VREFBUFFERE | 0b10 << 26).put(COMP2, VREFBUF | EN);
     b.wait(START);
-    b.mcu.set_volts(2.6);
+    b.mcu.volts_set(2.6);
     assert!(fault(&mut b).contains("VCC no higher"));
 }
 

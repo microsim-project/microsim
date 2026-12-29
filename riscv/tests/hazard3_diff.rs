@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 
 use microsim_asm::riscv_asm;
 use microsim_core::ComponentFault;
-use microsim_loader::{EM_RISCV, Segment, parse_elf};
+use microsim_loader::{EM_RISCV, Segment, elf_parse};
 use microsim_riscv::Size;
 use microsim_riscv::bare::{FLASH_BASE, FLASH_SIZE, Machine, RAM_BASE, RAM_SIZE};
 
@@ -165,7 +165,7 @@ fn registers(machine: &Machine) -> [u32; 32] {
 /// The flash image of an ELF file.
 fn flash_image(elf: &[u8]) -> Vec<u8> {
     let mut image = vec![0xFF; FLASH_SIZE as usize];
-    for segment in parse_elf(elf, EM_RISCV).unwrap() {
+    for segment in elf_parse(elf, EM_RISCV).unwrap() {
         let start = (segment.addr - FLASH_BASE) as usize;
         image[start..start + segment.data.len()].copy_from_slice(&segment.data);
     }

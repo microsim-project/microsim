@@ -311,7 +311,7 @@ impl Via {
 
     /// Drive CB1 as the shift clock where the W65C22 makes it, high but for
     /// the pulses. Section 2.11.
-    pub(super) fn drive_cb1(&mut self, cx: &mut BusCx) {
+    pub(super) fn cb1_drive(&mut self, cx: &mut BusCx) {
         let mode = self.mode();
         let drive = match self.shift.run {
             _ if !mode.internal() => Drive::HighZ,
@@ -332,7 +332,7 @@ impl Via {
 
     /// Fault where the shift register's use of CB1 and CB2 meets
     /// something else that wants them, which the datasheet does not describe.
-    pub(super) fn check_shift(&self, acr: u8, ier: u8) -> Result<(), PeripheralFault> {
+    pub(super) fn shift_check(&self, acr: u8, ier: u8) -> Result<(), PeripheralFault> {
         if !Mode::of(acr).on() {
             return Ok(());
         }
@@ -350,7 +350,7 @@ impl Via {
     }
 
     /// Change the shift register's mode to that of `acr`.
-    pub(super) fn set_shift_mode(&mut self, acr: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
+    pub(super) fn shift_mode_set(&mut self, acr: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
         let (from, to) = (self.mode(), Mode::of(acr));
         if from == to {
             return Ok(());
@@ -380,20 +380,20 @@ impl Via {
     }
 
     /// A read of SR in the cycle being processed: what it holds.
-    pub(super) fn read_shift(&mut self, cx: &BusCx) -> Result<u8, PeripheralFault> {
+    pub(super) fn shift_read(&mut self, cx: &BusCx) -> Result<u8, PeripheralFault> {
         let bits = self.shift.bits;
         if self.shift.defined != 0xFF {
             return Err(PeripheralFault::Undefined {
                 what: "the shift register before eight bits were in it",
             });
         }
-        self.start_shift(cx)?;
+        self.shift_start(cx)?;
         Ok(bits)
     }
 
     /// A write of SR in the cycle being processed.
     pub(super) fn write_shift(&mut self, value: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
-        self.start_shift(cx)?;
+        self.shift_start(cx)?;
         self.shift.bits = value;
         self.shift.defined = 0xFF;
         Ok(())
@@ -402,7 +402,7 @@ impl Via {
     /// An access to SR clears the flag, and starts the counter afresh:
     /// eight pulses on CB1 in the modes that make them, or a count of
     /// eight from outside. Sections 2.12 and 2.13.
-    fn start_shift(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn shift_start(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
         let mode = self.mode();
         if self.shift.run.is_some() {
             return Err(PeripheralFault::Unmodelled {

@@ -104,7 +104,7 @@ impl Regs {
         }
     }
 
-    fn write_cr(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & MONITORS != 0 {
             return unmodelled("the hit and miss monitors of the ICACHE");
         }
@@ -149,7 +149,7 @@ impl MemoryMapped for Regs {
         _: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match self.offset(addr, size)? {
-            reg::CR => self.write_cr(value)?,
+            reg::CR => self.cr_write(value)?,
             // Read-only.
             reg::SR => {}
             reg::IER if value & !(BSYENDF | ERRF) != 0 => {

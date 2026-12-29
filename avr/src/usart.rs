@@ -205,7 +205,7 @@ async fn transmit(cx: &Cx<Regs>) {
         // be sent.
         while cx.regs(|regs| regs.tx_buffer.is_some() && !regs.held_back()) {
             let now = cx.now();
-            let (byte, bit) = cx.regs(|regs| (regs.take_tx_byte(now), regs.bit_cycles()));
+            let (byte, bit) = cx.regs(|regs| (regs.tx_byte_take(now), regs.bit_cycles()));
             cx.drive(txd, Drive::Low);
             cx.clocks(bit).await;
             for index in 0..8 {
@@ -214,7 +214,7 @@ async fn transmit(cx: &Cx<Regs>) {
             }
             cx.drive(txd, Drive::High);
             cx.clocks(bit / 2).await;
-            cx.access(Regs::sample_cts);
+            cx.access(Regs::cts_sample);
             cx.clocks(bit - bit / 2).await;
         }
         let now = cx.now();
@@ -230,7 +230,7 @@ async fn clear_to_send(cx: &Cx<Regs>) -> Option<u64> {
     let mut released = None;
     while cx.regs(|regs| regs.held_back()) {
         first([cx.written(), cx.changed(net)]).await;
-        cx.access(Regs::sample_cts);
+        cx.access(Regs::cts_sample);
         released = Some(cx.now());
     }
     released
@@ -279,7 +279,7 @@ async fn receive(cx: &Cx<Regs>) {
         cx.access(|regs, bus| {
             let rts = regs.rts();
             regs.receive(byte, frame_error, now);
-            regs.drive_rts(rts, bus);
+            regs.rts_drive(rts, bus);
         });
     }
 }
@@ -453,7 +453,7 @@ impl Regs {
     // ---- flags and interrupts ----
 
     /// Move the waiting byte into the shifter, which empties the buffer.
-    pub fn take_tx_byte(&mut self, cycle: u64) -> u8 {
+    pub fn tx_byte_take(&mut self, cycle: u64) -> u8 {
         self.udre = true;
         self.raised_at[EMPTY] = cycle;
         self.tx_busy = true;
@@ -478,7 +478,7 @@ impl Regs {
     }
 
     /// Look at CTS, if it controls the transmitter.
-    fn sample_cts(&mut self, cx: &mut BusCx) {
+    fn cts_sample(&mut self, cx: &mut BusCx) {
         let Some(FlowWires { cts, .. }) = self.wires.flow else { return };
         if self.flow_control & CTSEN == 0 {
             return;
@@ -501,7 +501,7 @@ impl Regs {
     }
 
     /// Drive RTS, if that is not as `before`.
-    fn drive_rts(&self, before: Drive, cx: &mut BusCx) {
+    fn rts_drive(&self, before: Drive, cx: &mut BusCx) {
         let rts = self.rts();
         if let Some(flow) = self.wires.flow.filter(|_| rts != before) {
             cx.drive(flow.rts, rts);
@@ -644,7 +644,7 @@ impl MemoryMapped for Regs {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         let rts = self.rts();
         let value = Regs::read(self, addr as u16);
-        self.drive_rts(rts, cx);
+        self.rts_drive(rts, cx);
         Ok(value.into())
     }
 
@@ -669,14 +669,14 @@ impl MemoryMapped for Regs {
             let rxen = if self.rx_enabled() { Drive::High } else { Drive::HighZ };
             cx.drive(self.wires.rxen, rxen);
         }
-        self.drive_rts(rts, cx);
+        self.rts_drive(rts, cx);
         let ctsen = self.flow_control & CTSEN != 0;
         let changed = (self.flow_control ^ flow_control) & CTSEN != 0;
         if let Some(flow) = self.wires.flow.filter(|_| changed) {
             cx.drive(flow.ctsen, if ctsen { Drive::High } else { Drive::HighZ });
         }
         if self.layout.model(addr as u16) == UDR0 || changed {
-            self.sample_cts(cx);
+            self.cts_sample(cx);
         }
         Ok(())
     }

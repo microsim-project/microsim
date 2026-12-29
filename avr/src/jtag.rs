@@ -133,16 +133,16 @@ mod tests {
     /// and on TMS, TMS high.
     fn bench() -> (Sim, Tap, DriverId, DriverId) {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
-        let bench = sim.add_component("bench", None);
-        sim.set_rails(bench, rails);
+        let rails = sim.rails_add("VCC", "GND");
+        let bench = sim.component_add("bench", None);
+        sim.rails_set(bench, rails);
         let nets = sim.nets_mut();
         let [enabled, tck, tms] = ["JTAG_ENABLED", "PF4", "PF5"].map(|name| nets.add(name));
-        let on = nets.add_driver(enabled, bench, Electrical::PLACEHOLDER);
+        let on = nets.driver_add(enabled, bench, Electrical::PLACEHOLDER);
         nets.drive(on, Drive::High, Time::ZERO);
         let (tck_driver, tms_driver) = (
-            nets.add_driver(tck, bench, Electrical::PLACEHOLDER),
-            nets.add_driver(tms, bench, Electrical::PLACEHOLDER),
+            nets.driver_add(tck, bench, Electrical::PLACEHOLDER),
+            nets.driver_add(tms, bench, Electrical::PLACEHOLDER),
         );
         nets.drive(tck_driver, Drive::Low, Time::ZERO);
         nets.drive(tms_driver, Drive::High, Time::ZERO);
@@ -202,7 +202,7 @@ mod tests {
         let (mut sim, tap, tck, tms) = bench();
         let nets = sim.nets_mut();
         let bench = nets.component_of(tms);
-        let off = nets.add_driver(tap.enabled, bench, Electrical::PLACEHOLDER);
+        let off = nets.driver_add(tap.enabled, bench, Electrical::PLACEHOLDER);
         nets.drive(off, Drive::Low, ns(10));
         nets.drive(tms, Drive::Low, ns(50));
         nets.drive(tck, Drive::High, ns(100));

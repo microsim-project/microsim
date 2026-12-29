@@ -13,7 +13,7 @@
 //! not part numbers: [`resistor()`], [`capacitor()`] and [`crystal()`] make
 //! one, to insert under the value the netlist gives it, such as `10K`, `100nF`
 //! or `16MHz`. Resistors can also be read from the netlist: see
-//! [`Catalogue::read_resistors`].
+//! [`Catalogue::resistors_read`].
 
 use microsim_core::sim::net::Crystal;
 use microsim_core::units::Capacitance;

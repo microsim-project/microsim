@@ -50,7 +50,7 @@ impl MemoryMapped for Counter {
             }
             LAST => Ok(cx.last_reset().map_or(NO_RESET, |(_, cycle)| cycle as u32)),
             FAST => {
-                cx.set_frequency(cx.cycle + 1, FAST_HZ);
+                cx.frequency_set(cx.cycle + 1, FAST_HZ);
                 Ok(0)
             }
             SHARED => {
@@ -119,7 +119,7 @@ async fn pin(cx: Cx<Rst>) {
         cx.regs(|rst| (rst.nrst, rst.start_from, rst.outranks, rst.standby));
     // A reset that the core asked for is over at once.
     if cx.last_reset().is_some_and(|(cause, _)| cause == Reset::Software) {
-        cx.access(|_, bus| bus.release_reset());
+        cx.access(|_, bus| bus.reset_release());
     }
     loop {
         match cx.level(nrst) {
@@ -130,8 +130,8 @@ async fn pin(cx: Cx<Rst>) {
             }),
             Level::High => cx.access(|_, bus| match (bus.last_reset(), start_from) {
                 (Some((Reset::Standby, _)), _) if standby => bus.hold_in_reset(Reset::External),
-                (_, Some(address)) => bus.release_reset_from(address),
-                (_, None) => bus.release_reset(),
+                (_, Some(address)) => bus.reset_release_from(address),
+                (_, None) => bus.reset_release(),
             }),
             _ => {}
         }
@@ -154,7 +154,7 @@ type MakeRst = Box<dyn FnOnce(NetId) -> Rst>;
 
 fn build(ops: &[Op], supplies: Vec<SupplyPin>, rst: Option<MakeRst>) -> Standalone<Toy> {
     let peripherals = Box::new(move |b: &mut Builder| {
-        let nrst = b.add_net("NRST");
+        let nrst = b.net_add("NRST");
         let mut peripherals = Peripherals::new();
         let counter = peripherals.push("CNT", Counter::default());
         if let Some(rst) = rst {
@@ -185,11 +185,11 @@ fn plain(nrst: NetId) -> Rst {
 /// Drive NRST from the bench, at each time to each level.
 fn drive_nrst(chip: &mut Standalone<Toy>, drives: &[(u64, Drive)]) {
     let nrst = chip.nets().find("NRST").expect("the chip has NRST");
-    let bench = chip.sim.add_component("bench", None);
-    chip.sim.set_rails(bench, chip.rails);
-    let driver = chip.sim.build(bench).add_driver(nrst, Electrical::PLACEHOLDER);
+    let bench = chip.sim.component_add("bench", None);
+    chip.sim.rails_set(bench, chip.rails);
+    let driver = chip.sim.build(bench).driver_add(nrst, Electrical::PLACEHOLDER);
     for &(us, drive) in drives {
-        chip.schedule_drive(driver, drive, Time::from_us(us));
+        chip.driver_schedule(driver, drive, Time::from_us(us));
     }
 }
 
@@ -231,7 +231,7 @@ fn too_fast(chip: &Standalone<Toy>) -> Vec<u64> {
 fn a_clock_that_becomes_too_fast_for_the_supply_is_a_finding() {
     let ops = [Op::Run(5), Op::Read(FAST), Op::Run(100)];
     let mut chip = build(&ops, graded(), None);
-    chip.set_volts(2.5);
+    chip.volts_set(2.5);
     chip.sim.allow(FindingKind::SpeedGrade);
     run_out(&mut chip);
     assert_eq!(too_fast(&chip), [5]);
@@ -241,7 +241,7 @@ fn a_clock_that_becomes_too_fast_for_the_supply_is_a_finding() {
     assert_eq!(too_fast(&chip), [5, again]);
 
     let mut chip = build(&ops, graded(), None);
-    chip.set_volts(3.0);
+    chip.volts_set(3.0);
     run_out(&mut chip);
     assert!(too_fast(&chip).is_empty(), "3 V is enough");
 }
@@ -251,11 +251,11 @@ fn a_clock_that_becomes_too_fast_for_the_supply_is_a_finding() {
 fn a_chip_held_in_reset_has_no_clock_that_is_too_fast() {
     let ops = [Op::Run(1); 100];
     let mut chip = build(&ops, graded(), Some(Box::new(plain)));
-    chip.set_volts(3.0);
+    chip.volts_set(3.0);
     chip.sim.allow(FindingKind::SpeedGrade);
     drive_nrst(&mut chip, &[(1, Drive::Low), (10, Drive::High)]);
     chip.advance_to(Time::from_us(5)).unwrap();
-    chip.set_volts(2.0);
+    chip.volts_set(2.0);
     run_out(&mut chip);
     assert_eq!(too_fast(&chip), [10]);
 }

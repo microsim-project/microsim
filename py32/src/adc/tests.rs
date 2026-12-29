@@ -11,7 +11,7 @@ use microsim_core::chip::{Die, Wiring};
 use microsim_core::param::Param;
 use microsim_core::sim::{Quantity, Sim};
 use microsim_core::units::Voltage;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::py32f030::{Config, device};
@@ -37,7 +37,7 @@ const PCLK_8: u32 = 0b0011 << 28;
 /// The bench with the ADC clocked, from cycle 100.
 fn bench() -> Bench {
     let mut b = Bench::new(ADC).enable(RCC_APBENR2, 1 << 20);
-    b.mcu.set_volts(VCC);
+    b.mcu.volts_set(VCC);
     b.at(100);
     b
 }
@@ -48,7 +48,7 @@ fn with_inputs(volts: &[(&str, f64)]) -> Bench {
     let mut channels = 0;
     for &(pin, volts) in volts {
         let (net, gnd) = (b.mcu.pad(pin).unwrap(), b.mcu.rails.gnd);
-        b.mcu.sim.add_source(net, gnd, volts);
+        b.mcu.sim.source_add(net, gnd, volts);
         let number: u32 = pin[2..].parse().unwrap();
         channels |= 1 << if pin.starts_with("PB") { 8 + number } else { number };
     }
@@ -137,10 +137,10 @@ fn every_channel_reads_its_own_pin() {
 #[test]
 fn a_result_follows_vcc() {
     let mut b = with_inputs(&[("PA1", 1.0)]);
-    b.mcu.set_volts(5.0);
+    b.mcu.volts_set(5.0);
     b.start();
     assert_eq!(b.result(), 819);
-    b.mcu.set_volts(2.5);
+    b.mcu.volts_set(2.5);
     b.start();
     assert_eq!(b.result(), 1638);
 }
@@ -172,9 +172,9 @@ fn a_conversion_takes_the_voltage_at_the_end_of_its_sampling() {
     b.set(reg::SMPR, 3); // 13.5 cycles
     let start = b.start();
     b.at(start + 12);
-    b.mcu.sim.set_source(source, 2.0);
+    b.mcu.sim.source_set(source, 2.0);
     b.at(start + 15);
-    b.mcu.sim.set_source(source, 3.0);
+    b.mcu.sim.source_set(source, 3.0);
     assert_eq!(b.result(), code(2.0));
 }
 
@@ -210,7 +210,7 @@ fn a_pin_above_the_supply_is_a_fault() {
     // A pin without a channel does not matter to the ADC.
     let mut b = with_inputs(&[("PA0", 1.0)]);
     let (net, gnd) = (b.mcu.pad("PB2").unwrap(), b.mcu.rails.gnd);
-    b.mcu.sim.add_source(net, gnd, VCC + 0.25);
+    b.mcu.sim.source_add(net, gnd, VCC + 0.25);
     b.start();
     b.result();
 }
@@ -278,7 +278,7 @@ fn a_clock_outside_the_datasheets_range_is_a_finding() {
         [(VCC, 0, true), (VCC, 3, true), (VCC, 4, false), (2.2, 0, false), (2.2, 1, true)]
     {
         let mut b = with_inputs(&[("PA1", 1.0)]);
-        b.mcu.set_volts(volts);
+        b.mcu.volts_set(volts);
         b.mcu.sim.allow(FindingKind::ClockFrequency);
         b.set(reg::CFGR2, ckmode << 28);
         b.start();
@@ -625,7 +625,7 @@ fn triggered_by(timer: u32, period: u32, cfgr1: u32) -> Bench {
 }
 
 /// Set CEN in the TIMx_CR1 of `timer`. The cycle of that.
-fn run_timer(b: &mut Bench, timer: u32) -> u64 {
+fn timer_run(b: &mut Bench, timer: u32) -> u64 {
     b.mcu.write(timer, Size::Word, 1).unwrap();
     b.now()
 }
@@ -641,7 +641,7 @@ fn each_trigger_of_a_timer_starts_a_sequence() {
         b.start();
         b.wait(200);
         assert_eq!(b.read(reg::ISR), 0, "no trigger yet");
-        let start = run_timer(&mut b, timer);
+        let start = timer_run(&mut b, timer);
         for update in 1..=3 {
             for (index, volts) in [0.5, 1.0, 1.5].into_iter().enumerate() {
                 let end = start + 1000 * update + CONVERSION * (index as u64 + 1);
@@ -679,7 +679,7 @@ fn a_trigger_is_an_edge_of_the_polarity_that_exten_selects() {
 #[test]
 fn a_trigger_during_a_conversion_or_without_adstart_is_ignored() {
     let mut b = triggered_by(TIM1, 40, EXTEN_RISING | OVRMOD);
-    let start = run_timer(&mut b, TIM1);
+    let start = timer_run(&mut b, TIM1);
     b.at(start + 90);
     assert_eq!(b.read(reg::ISR), 0, "ADSTART is clear");
     b.set(reg::CR, ADEN).wait(8).set(reg::CR, ADSTART);
@@ -695,7 +695,7 @@ fn a_trigger_during_a_conversion_or_without_adstart_is_ignored() {
 fn with_wait_a_trigger_before_the_result_is_read_is_ignored() {
     let mut b = triggered_by(TIM1, 100, EXTEN_RISING | WAIT);
     b.set(reg::CHSELR, 1 << 1).start();
-    let start = run_timer(&mut b, TIM1);
+    let start = timer_run(&mut b, TIM1);
     assert_eq!(b.until(EOC), start + 100 + CONVERSION);
     b.at(start + 250).set(reg::ISR, EOSMP | EOSEQ);
     assert_eq!(b.read(reg::DR), code(0.5));
@@ -710,7 +710,7 @@ fn with_wait_a_trigger_before_the_result_is_read_is_ignored() {
 fn with_discen_each_trigger_converts_one_channel() {
     let mut b = triggered_by(TIM1, 100, EXTEN_RISING | DISCEN);
     b.start();
-    let start = run_timer(&mut b, TIM1);
+    let start = timer_run(&mut b, TIM1);
     for (update, volts) in (1..).zip([0.5, 1.0, 1.5, 0.5]) {
         assert_eq!(b.until(EOC), start + 100 * update + CONVERSION);
         assert_eq!(b.read(reg::DR), code(volts));
@@ -724,7 +724,7 @@ fn with_discen_each_trigger_converts_one_channel() {
 fn with_cont_one_trigger_starts_sequences_without_an_end() {
     let mut b = triggered_by(TIM1, 100, EXTEN_RISING | CONT);
     b.start();
-    let start = run_timer(&mut b, TIM1);
+    let start = timer_run(&mut b, TIM1);
     for index in 1..=9 {
         assert_eq!(b.until(EOC), start + 100 + CONVERSION * index);
         b.read(reg::DR);
@@ -740,7 +740,7 @@ fn with_cont_one_trigger_starts_sequences_without_an_end() {
 fn adstp_ends_the_wait_for_a_trigger() {
     let mut b = triggered_by(TIM1, 1000, EXTEN_RISING);
     b.start();
-    run_timer(&mut b, TIM1);
+    timer_run(&mut b, TIM1);
     b.wait(500).set(reg::CR, ADSTP).wait(1000);
     assert_eq!((b.read(reg::CR), b.read(reg::ISR)), (0, 0));
 }
@@ -765,7 +765,7 @@ fn channel_12_is_vrefint() {
     for (param, volts) in [(Param::Typical, 1.2), (Param::Minimum, 1.17), (Param::Maximum, 1.23)] {
         let config = Config::new(device()).param("VREFINT", param).unwrap();
         let mut b = Bench::with(config, ADC).enable(RCC_APBENR2, 1 << 20);
-        b.mcu.set_volts(VCC);
+        b.mcu.volts_set(VCC);
         b.at(100).set(reg::CHSELR, 1 << 12).set(reg::CCR, VREFEN).set(reg::SMPR, 7);
         b.start();
         assert_eq!(b.result(), code(volts));
@@ -804,7 +804,7 @@ fn with_sensor(config: Config) -> Bench {
 /// The same in `sim`, for a config with something of it.
 fn with_sensor_in(sim: Sim, config: Config) -> Bench {
     let mut b = Bench::within(sim, config, ADC).enable(RCC_APBENR2, 1 << 20);
-    b.mcu.set_volts(VCC);
+    b.mcu.volts_set(VCC);
     b.at(100).set(reg::CHSELR, 1 << 11).set(reg::CCR, TSEN).set(reg::SMPR, 7).wait(1600);
     b
 }
@@ -1025,14 +1025,14 @@ const THERMOSTAT: &[u8] = thumb_asm!(
 fn a_part_built_by_name_measures_the_temperature_of_its_die() {
     let chip = crate::f0::py32f030().unwrap();
     let mut sim = Sim::new();
-    let (rails, pa0) = (sim.add_supply("VCC", "GND", VCC), sim.add_net("PA0"));
+    let (rails, pa0) = (sim.supply_add("VCC", "GND", VCC), sim.net_add("PA0"));
     let pins = [("PA0".to_owned(), pa0)].into();
     let wiring = Wiring { rails: Some(rails), pads: pins, ..Wiring::default() };
-    let firmware = parse_elf(THERMOSTAT, EM_ARM).unwrap();
+    let firmware = elf_parse(THERMOSTAT, EM_ARM).unwrap();
     let blueprint = crate::blueprint::blueprint(&chip, "PY32F030K28T6").unwrap();
     let part = blueprint.build("U1", wiring, &firmware, &mut sim).unwrap();
     let die = part.handle::<Die>().unwrap();
-    die.set_temperature(&mut sim, 30.0);
+    die.temperature_set(&mut sim, 30.0);
     die.temperature().set(&mut sim, Time::from_ms(10), 85.0);
     sim.run_until(Time::from_ms(10)).unwrap();
     assert_eq!(sim.nets().level(pa0), Level::Low);

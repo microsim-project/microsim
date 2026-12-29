@@ -29,7 +29,7 @@ fn isochronous(
     let mut function = Function::new(&mut bench, pins, "a USB function");
     bench.spawn(move |cx| async move {
         assert_eq!(function.token().await, Err(Reset));
-        function.set_address(ADDRESS);
+        function.address_set(ADDRESS);
         let mut tokens = Vec::new();
         while tokens.len() < count {
             let (pid, endpoint) = function.token().await.expect("no second reset");

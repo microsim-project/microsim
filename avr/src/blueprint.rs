@@ -44,7 +44,7 @@ impl Blueprint for Avr {
     }
 
     fn fuse(&mut self, name: &str, value: u32) -> Result<(), SetupError> {
-        self.0.set_fuse_bits(name, value)
+        self.0.fuse_bits_set(name, value)
     }
 
     fn param(

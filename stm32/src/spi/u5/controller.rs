@@ -85,7 +85,7 @@ impl<'a> Shifter<'a> {
             let others = [Some(self.cx.written()), cycle.map(|cycle| self.cx.until(cycle))];
             let woken = first(watched.into_iter().chain(others.into_iter().flatten())).await.0;
             if woken == 0 && self.watched.is_some() {
-                self.cx.access(Regs::check_nss);
+                self.cx.access(Regs::nss_check);
             } else if cycle.is_none() {
                 return self.check();
             }
@@ -100,7 +100,7 @@ impl<'a> Shifter<'a> {
         self.cx.drive(pin.driver, if high { Drive::High } else { Drive::Low });
     }
 
-    fn drive_nss(&self, active: bool) {
+    fn nss_drive(&self, active: bool) {
         if let Some([on, off]) = self.nss {
             self.cx.drive(self.pins.nss.driver, if active { on } else { off });
         }
@@ -121,7 +121,7 @@ impl<'a> Shifter<'a> {
     }
 
     /// Report an SCK that is faster than DS14216 rev 5 table 136 allows.
-    fn check_frequency(&self) {
+    fn frequency_check(&self) {
         let fastest = self.cx.access(|_, bus| fastest(supply::vdd(bus)));
         let too_fast = self.cx.nets(|_, clock| clock.hz() / (2 * self.half) > fastest);
         if too_fast {
@@ -132,11 +132,11 @@ impl<'a> Shifter<'a> {
 
     /// Shift the frames of a transfer, until it ends or CSUSP ends it.
     pub(super) async fn run(&self) -> Result<(), Disabled> {
-        self.check_frequency();
+        self.frequency_check();
         let mut start = self.cx.now() + 1;
         if self.nss.is_some() {
             self.at(start).await?;
-            self.drive_nss(true);
+            self.nss_drive(true);
             // Figure 853: a period, after those of MSSI, to the first edge that
             // captures or shifts.
             start += (self.mssi + u64::from(!self.cpha)) * self.half;
@@ -159,7 +159,7 @@ impl<'a> Shifter<'a> {
                     continue;
                 }
                 Next::Suspended => {
-                    self.end_nss(start).await?;
+                    self.nss_end(start).await?;
                     break;
                 }
             };
@@ -167,15 +167,15 @@ impl<'a> Shifter<'a> {
             start += 2 * u64::from(frame.bits) * self.half;
             let (is_over, suspending) = self.cx.regs(|regs| (regs.is_over, regs.suspending));
             if is_over {
-                self.end_nss(start).await?;
+                self.nss_end(start).await?;
                 break;
             }
             if self.pulses && self.midi > 2 && self.nss.is_some() && !suspending {
                 // Figure 854: "MIDI[3:0] - 1" periods in the middle of MIDI.
                 self.at(start + self.half).await?;
-                self.drive_nss(false);
+                self.nss_drive(false);
                 self.at(start + self.midi * self.half - self.half).await?;
-                self.drive_nss(true);
+                self.nss_drive(true);
             }
             if !suspending {
                 start += self.midi * self.half;
@@ -186,10 +186,10 @@ impl<'a> Shifter<'a> {
     }
 
     /// Have NSS inactive half a period after `end`, if it is driven.
-    async fn end_nss(&self, end: u64) -> Result<(), Disabled> {
+    async fn nss_end(&self, end: u64) -> Result<(), Disabled> {
         if self.nss.is_some() {
             self.at(end + self.half).await?;
-            self.drive_nss(false);
+            self.nss_drive(false);
         }
         Ok(())
     }
@@ -230,7 +230,7 @@ impl<'a> Shifter<'a> {
                 self.cx.access(|regs, bus| {
                     let received = self.input.map(|_| received);
                     regs.noting(bus, |regs, bus| {
-                        regs.end_frame(frame, received, bus);
+                        regs.frame_end(frame, received, bus);
                         regs.closing = regs.is_over && (!self.cpha || self.nss.is_some());
                     });
                 });

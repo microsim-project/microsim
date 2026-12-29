@@ -105,7 +105,7 @@ impl Nets {
         }
         for (net, wave) in waves {
             match time {
-                Some(time) => self.change_wave(net, wave, time),
+                Some(time) => self.wave_change(net, wave, time),
                 None => self.nets[net.index()].put_right(wave, self.now),
             }
         }
@@ -293,7 +293,7 @@ impl Potentials {
     /// - Otherwise their voltages are unknown. So they are where a driver
     ///   drives a net to a level that nobody knows, or an element on one is not
     ///   solved: it decides the voltage of the others too.
-    pub(super) fn place_group(&mut self, group: &Group, nets: &Nets) {
+    pub(super) fn group_place(&mut self, group: &Group, nets: &Nets) {
         // One that is no longer needed is empty.
         let Some(first) = group.nets.first() else { return };
         let clock = nets.nets[first.index()].clock();

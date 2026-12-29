@@ -8,7 +8,7 @@ use microsim_asm::msp430_asm;
 use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
-use microsim_loader::{EM_MSP430, Segment, parse_elf};
+use microsim_loader::{EM_MSP430, Segment, elf_parse};
 
 use super::{Config, Standalone};
 use crate::msp430fr2433::device;
@@ -28,7 +28,7 @@ pub(crate) fn config() -> Config {
 /// The FR2433 built from `config`, with `elf` loaded.
 pub(crate) fn load(config: Config, elf: &[u8]) -> Standalone {
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_MSP430).unwrap()).unwrap();
     mcu
 }
 

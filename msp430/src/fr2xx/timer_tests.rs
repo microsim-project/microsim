@@ -85,9 +85,9 @@ fn spans(times: &[Time]) -> Vec<u64> {
 /// A driver on the chip's pin `name`, as something on the board.
 fn bench(mcu: &mut Standalone, name: &str) -> DriverId {
     let net = mcu.pad(name).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER)
 }
 
 // ---- counter and outputs ----
@@ -418,8 +418,8 @@ fn a_capture_measures_a_pulse() {
     ));
     let pulse = bench(&mut mcu, "P1.1");
     mcu.drive(pulse, Drive::Low);
-    mcu.schedule_drive(pulse, Drive::High, Time::from_ms(2));
-    mcu.schedule_drive(pulse, Drive::Low, Time::from_us(2300));
+    mcu.driver_schedule(pulse, Drive::High, Time::from_ms(2));
+    mcu.driver_schedule(pulse, Drive::Low, Time::from_us(2300));
     let stop = mcu.advance_to(Time::from_ms(3));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     assert!((314..=315).contains(&(r(&mcu, 5) - r(&mcu, 4))), "{} {}", r(&mcu, 4), r(&mcu, 5));
@@ -631,8 +631,8 @@ fn the_timer_counts_pulses_at_taxclk() {
     let driver = bench(&mut mcu, "P1.0");
     mcu.drive(driver, Drive::Low);
     for time in [100, 250, 433].map(Time::from_us) {
-        mcu.schedule_drive(driver, Drive::High, time);
-        mcu.schedule_drive(driver, Drive::Low, time + Time::from_us(2));
+        mcu.driver_schedule(driver, Drive::High, time);
+        mcu.driver_schedule(driver, Drive::Low, time + Time::from_us(2));
     }
     assert_eq!(counted(&mut mcu, 0x0390, Time::from_us(50), Time::from_us(500)), 3);
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
@@ -659,8 +659,8 @@ fn a_count_at_a_pulse_at_taxclk_sets_outn_as_it_rises() {
     mcu.drive(driver, Drive::Low);
     let pulses = [100_300, 200_300, 300_300].map(Time::from_ns);
     for time in pulses {
-        mcu.schedule_drive(driver, Drive::High, time);
-        mcu.schedule_drive(driver, Drive::Low, time + Time::from_us(2));
+        mcu.driver_schedule(driver, Drive::High, time);
+        mcu.driver_schedule(driver, Drive::Low, time + Time::from_us(2));
     }
     assert_eq!(mcu.advance_to(Time::from_us(400)), Ok(Stop::Deadline));
     assert_eq!(rises(&mcu, "P1.1"), [pulses[2]]);
@@ -674,8 +674,8 @@ fn a_pulse_at_taxclk_shorter_than_fta_allows_is_a_finding() {
     let mut mcu = chip(COUNTS_TA0CLK);
     let driver = bench(&mut mcu, "P1.0");
     mcu.drive(driver, Drive::Low);
-    mcu.schedule_drive(driver, Drive::High, Time::from_us(100));
-    mcu.schedule_drive(driver, Drive::Low, Time::from_us(100) + Time::from_ns(24));
+    mcu.driver_schedule(driver, Drive::High, Time::from_us(100));
+    mcu.driver_schedule(driver, Drive::Low, Time::from_us(100) + Time::from_ns(24));
     let fault = of_u1(mcu.advance_to(Time::from_us(200)).unwrap_err());
     let ComponentFault::Finding { kind, .. } = fault else { panic!("{fault:?}") };
     assert_eq!(kind, FindingKind::PulseDuration);

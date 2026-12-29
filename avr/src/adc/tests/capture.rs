@@ -76,7 +76,7 @@ fn acic_has_timer_counter1_capture_aco() {
     let (mut mcu, ain0, _) = capturing(ICES1 | CS10, ACIC, 1.0, 0.0);
     step_to(&mut mcu, CAPTURE, "ready");
     assert_eq!(mcu.read(TIFR1, Size::Byte), Ok(0), "no capture before ACO rises");
-    mcu.sim.set_source(ain0, 3.0);
+    mcu.sim.source_set(ain0, 3.0);
     let flags = [(ACSR.into(), ACO), (TIFR1, ICF1), (ACSR.into(), ACI)];
     let [aco, icf1, aci] = until_set(&mut mcu, flags).map(|set| set.expect("set"));
     assert_eq!((icf1, aci), (aco, aco + 1));
@@ -90,7 +90,7 @@ fn acic_has_timer_counter1_capture_aco() {
 fn with_acic_set_an_edge_of_icp1_captures_nothing() {
     let (mut mcu, _, icp1) = capturing(ICES1 | CS10, ACIC, 1.0, 0.0);
     step_to(&mut mcu, CAPTURE, "ready");
-    mcu.sim.set_source(icp1, VCC);
+    mcu.sim.source_set(icp1, VCC);
     assert_eq!(until_set(&mut mcu, [(TIFR1, ICF1)]), [None]);
 }
 

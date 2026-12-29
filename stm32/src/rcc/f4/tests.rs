@@ -10,7 +10,7 @@ use crate::Param;
 use crate::clocks::TOO_FAST;
 use crate::lsi::Lsi;
 use crate::stm32f411::device;
-use crate::testing::add_crystal;
+use crate::testing::crystal_add;
 
 const MHZ: u64 = 1_000_000;
 
@@ -49,9 +49,9 @@ fn bench() -> Bench {
     let device = device();
     let hz = device.reset_hz;
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VDD", "GND", 3.3);
+    let rails = sim.supply_add("VDD", "GND", 3.3);
     let mut builder = Builder::new("TEST", Config::cortex_m0plus(), hz);
-    let mut chip = sim.build_component("U1", None).on(rails);
+    let mut chip = sim.component_build("U1", None).on(rails);
     let start_up = device.hsi_start_up.nearest(Param::Typical, 0).unwrap();
     let hsi = Hsi { rate: device.family.hsi.hz.into(), start_up };
     // DS10314 rev 8 table 40: 32 kHz and 15 µs, typical.
@@ -74,7 +74,7 @@ fn bench() -> Bench {
 /// RCC with an HSE crystal of `hz` that starts in 1 ms.
 fn with_hse(hz: u64) -> Bench {
     let mut b = bench();
-    add_crystal(&mut b.sim, b.shared.hse_pins.as_ref(), hz, Time::from_ms(1));
+    crystal_add(&mut b.sim, b.shared.hse_pins.as_ref(), hz, Time::from_ms(1));
     b
 }
 
@@ -94,7 +94,7 @@ impl Bench {
         let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
             .with_shared(&mut self.shared);
         let result = what(&mut self.rcc, &mut cx);
-        self.switched = cx.take_frequency().map(|change| change.rate.hz);
+        self.switched = cx.frequency_take().map(|change| change.rate.hz);
         result
     }
 
@@ -135,13 +135,13 @@ impl Bench {
     /// Give the flash the three wait states that 100 MHz needs (RM0383 rev 4
     /// table 5), as FLASH_ACR would, and the regulator scale 1, as PWR_CR.
     fn full_speed(&mut self) {
-        self.shared.clocks.set_flash_latency(3).unwrap();
+        self.shared.clocks.flash_latency_set(3).unwrap();
         self.shared.voltage_scale = 1;
     }
 
     /// Start the PLL with `pllcfgr`, and the HSE before it if that is its
     /// input, and wait for it to lock.
-    fn start_pll(&mut self, pllcfgr: u32) {
+    fn pll_start(&mut self, pllcfgr: u32) {
         let hse = if pllcfgr & PLLSRC != 0 { HSEON } else { 0 };
         self.write(PLLCFGR, pllcfgr).unwrap();
         self.write(CR, 0x81 | hse).unwrap();
@@ -321,7 +321,7 @@ fn hsirdy_drops_six_cycles_after_hsion_is_cleared() {
 #[test]
 fn pllrdy_drops_after_pllon_is_cleared() {
     let mut b = bench();
-    b.start_pll(pll(0, 8, 100, 2));
+    b.pll_start(pll(0, 8, 100, 2));
     assert!(b.has(CR, PLLRDY));
     b.write(CR, 0x81).unwrap();
     b.cycle += 2;
@@ -347,7 +347,7 @@ fn every_clock_made_from_the_hsi_is_off_as_the_hsi_is() {
             b main
         "
     );
-    let program = microsim_loader::parse_elf(elf, microsim_loader::EM_ARM).unwrap();
+    let program = microsim_loader::elf_parse(elf, microsim_loader::EM_ARM).unwrap();
     for (param, hsi) in [(Param::Minimum, 14_720_000), (Param::Maximum, 16_880_000)] {
         let config = Config::new(device()).skip_start_up().params(Param::Typical);
         let mut mcu = Standalone::new(config.param("fHSI", param).unwrap()).unwrap();
@@ -376,8 +376,8 @@ fn a_clock_that_drives_sysclk_may_not_be_stopped() {
     let mut b = with_hse(8 * MHZ);
     let hsi = "clearing HSION while the HSI clocks SYSCLK or is asked to";
     assert_eq!(b.write(CR, 0x80), refusal(hsi));
-    b.start_pll(pll(PLLSRC, 8, 192, 6));
-    b.shared.clocks.set_flash_latency(1).unwrap();
+    b.pll_start(pll(PLLSRC, 8, 192, 6));
+    b.shared.clocks.flash_latency_set(1).unwrap();
     b.write(CFGR, PLL).unwrap();
     assert_eq!(b.read(CFGR), Ok(PLL << 2 | PLL));
     let hse = "clearing HSEON while the HSE clocks SYSCLK or is asked to";
@@ -440,7 +440,7 @@ fn the_pll_gives_100_mhz_from_the_hse() {
     for (hse, pllcfgr) in [(8, pll(PLLSRC, 4, 100, 2)), (25, pll(PLLSRC, 25, 400, 4))] {
         let mut b = with_hse(hse * MHZ);
         b.full_speed();
-        b.start_pll(pllcfgr);
+        b.pll_start(pllcfgr);
         b.cycle -= 1;
         assert!(!b.has(CR, PLLRDY));
         b.cycle += 1;
@@ -457,7 +457,7 @@ fn pllp_divides_the_vco_by_2_4_6_or_8() {
     for (n, p, mhz) in [(96, 2, 96), (96, 4, 48), (96, 6, 32), (96, 8, 24)] {
         let mut b = bench();
         b.full_speed();
-        b.start_pll(pll(0, 8, n, p));
+        b.pll_start(pll(0, 8, n, p));
         b.write(CFGR, APB1_2 | PLL).unwrap();
         assert_eq!(b.switched, Some(mhz * MHZ), "PLLP {p}");
     }
@@ -511,7 +511,7 @@ fn the_wrong_configurations_of_the_pll_are_refused() {
 #[test]
 fn rcc_pllcfgr_stays_while_pllon_is_set() {
     let mut b = bench();
-    b.start_pll(pll(0, 8, 100, 2));
+    b.pll_start(pll(0, 8, 100, 2));
     let what = "a change of RCC_PLLCFGR while PLLON is set";
     assert_eq!(b.write(PLLCFGR, pll(0, 8, 96, 2)), refusal(what));
     assert_eq!(b.write(PLLCFGR, pll(0, 8, 100, 2)), Ok(()), "it is no change");
@@ -537,7 +537,7 @@ fn plln_takes_no_byte_writes() {
 fn pclk1_may_not_exceed_50_mhz() {
     let mut b = bench();
     b.full_speed();
-    b.start_pll(pll(0, 8, 100, 2));
+    b.pll_start(pll(0, 8, 100, 2));
     let what = "a PCLK1 above 50 MHz (RM0383 rev 4 section 6.2)";
     assert_eq!(b.write(CFGR, PLL), refusal(what));
     assert_eq!(b.read(CFGR), Ok(0), "SW stays");
@@ -562,7 +562,7 @@ fn the_voltage_scale_limits_hclk() {
         let mut b = bench();
         b.full_speed();
         b.shared.voltage_scale = scale;
-        b.start_pll(pll(0, 8, n, 2));
+        b.pll_start(pll(0, 8, n, 2));
         assert_eq!(b.write(CFGR, APB1_2 | PLL), result, "scale {scale}, {n} MHz");
     }
 }
@@ -578,8 +578,8 @@ fn hclk_is_limited_by_the_flash_wait_states_and_the_supply() {
         (2.5, 56, refusal(TOO_FAST)),
     ] {
         let mut b = bench();
-        b.shared.rails = Some(b.sim.add_supply("VDD2", "GND2", volts));
-        b.start_pll(pll(0, 8, n, 4));
+        b.shared.rails = Some(b.sim.supply_add("VDD2", "GND2", volts));
+        b.pll_start(pll(0, 8, n, 4));
         assert_eq!(b.write(CFGR, PLL), result, "{volts} V, {} MHz", n / 2);
     }
 }
@@ -609,7 +609,7 @@ fn the_prescalers_divide_the_clocks() {
 fn the_pll_ready_interrupt_follows_pllrdyie() {
     let mut b = bench();
     b.write(CIR, PLLRDYF << 8).unwrap();
-    b.start_pll(pll(0, 8, 100, 2));
+    b.pll_start(pll(0, 8, 100, 2));
     b.cycle -= 1;
     assert_eq!(b.read(CIR), Ok(PLLRDYF << 8));
     assert_eq!(b.rcc.interrupts(b.cycle), 0);
@@ -627,7 +627,7 @@ fn the_pll_ready_interrupt_follows_pllrdyie() {
 #[test]
 fn rcc_bdcr_takes_writes_only_while_dbp_is_set() {
     let mut b = bench();
-    add_crystal(&mut b.sim, b.shared.lse_pins.as_ref(), crystal::LSE_HZ, Time::from_ms(10));
+    crystal_add(&mut b.sim, b.shared.lse_pins.as_ref(), crystal::LSE_HZ, Time::from_ms(10));
     b.write(BDCR, RTCSEL_LSE | LSEMOD | LSEON).unwrap();
     assert_eq!(b.read(BDCR), Ok(0));
     b.shared.dbp = true;

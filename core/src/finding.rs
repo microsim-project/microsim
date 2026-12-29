@@ -179,7 +179,7 @@ impl fmt::Display for Component {
 
 /// A [`Component`] of a simulation.
 ///
-/// See [`Sim::add_component`](crate::sim::Sim::add_component).
+/// See [`Sim::component_add`](crate::sim::Sim::component_add).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ComponentId(pub(crate) u32);
 

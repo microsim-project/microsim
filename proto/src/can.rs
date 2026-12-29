@@ -115,7 +115,7 @@ impl Connection {
     /// push-pull, high from now on. `by` names the node in findings, such as "a
     /// CAN controller".
     pub fn new(sim: &mut Builder, pins: Pins, by: &'static str) -> Connection {
-        let tx = sim.add_driver(pins.tx, ELECTRICAL);
+        let tx = sim.driver_add(pins.tx, ELECTRICAL);
         sim.push_pull(tx, by);
         sim.drive(tx, Drive::High);
         Connection { tx, recessive: Drive::High, rx: pins.rx, by }
@@ -123,7 +123,7 @@ impl Connection {
 
     /// Connect to the bus itself, as if through a transceiver without delays.
     pub fn on_bus(sim: &mut Builder, bus: NetId, by: &'static str) -> Connection {
-        Connection { tx: sim.add_driver(bus, ELECTRICAL), recessive: Drive::HighZ, rx: bus, by }
+        Connection { tx: sim.driver_add(bus, ELECTRICAL), recessive: Drive::HighZ, rx: bus, by }
     }
 
     /// Have the node send nothing, for when a [`Node`] was dropped while it
@@ -140,8 +140,8 @@ impl Connection {
 /// transceiver's TXD does.
 pub fn transceiver(sim: &mut Builder, pins: Pins, bus: NetId, loop_delay: Time) {
     let delay = Time::from_ps(loop_delay.as_ps() / 2);
-    let to_bus = sim.add_driver(bus, ELECTRICAL);
-    let to_rx = sim.add_driver(pins.rx, ELECTRICAL);
+    let to_bus = sim.driver_add(bus, ELECTRICAL);
+    let to_rx = sim.driver_add(pins.rx, ELECTRICAL);
     sim.push_pull(to_rx, "a CAN transceiver");
     sim.drive(to_rx, Drive::High);
     let ways = [(pins.tx, to_bus, Drive::HighZ), (bus, to_rx, Drive::High)];

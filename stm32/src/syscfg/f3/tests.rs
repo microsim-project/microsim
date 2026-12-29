@@ -25,9 +25,9 @@ struct Bench {
 fn bench() -> Bench {
     let device = device();
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let mut builder = Builder::new("TEST", Config::cortex_m0plus(), device.reset_hz);
-    let mut chip = sim.build_component("U1", None).on(rails);
+    let mut chip = sim.component_build("U1", None).on(rails);
     let oscillators = (crate::hsi::TEST, crate::lsi::TEST);
     let mut cx = Context::new(&mut chip, &mut builder, device.family, &device.gates, oscillators);
     let ccm = device.ccm.unwrap().0;

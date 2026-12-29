@@ -11,7 +11,7 @@ use crate::clocks::TOO_FAST;
 use crate::hsi::Hsi;
 use crate::lsi::Lsi;
 use crate::stm32f303::device;
-use crate::testing::add_crystal;
+use crate::testing::crystal_add;
 
 const MHZ: u64 = 1_000_000;
 
@@ -48,9 +48,9 @@ fn bench_of(param: Param) -> Bench {
     let device = device();
     let hz = device.reset_hz;
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let mut builder = Builder::new("TEST", Config::cortex_m0plus(), hz);
-    let mut chip = sim.build_component("U1", None).on(rails);
+    let mut chip = sim.component_build("U1", None).on(rails);
     let start_up = device.hsi_start_up.nearest(param, 0).unwrap();
     let hsi = Hsi { rate: device.family.hsi.hz.into(), start_up };
     let mut cx = Context::new(&mut chip, &mut builder, device.family, &device.gates, (hsi, LSI));
@@ -77,7 +77,7 @@ fn with_hse(hz: u64) -> Bench {
 
 /// `b` with an HSE crystal of `hz` that starts in 1 ms.
 fn with_hse_on(mut b: Bench, hz: u64) -> Bench {
-    add_crystal(&mut b.sim, b.shared.hse_pins.as_ref(), hz, Time::from_ms(1));
+    crystal_add(&mut b.sim, b.shared.hse_pins.as_ref(), hz, Time::from_ms(1));
     b
 }
 
@@ -107,7 +107,7 @@ impl Bench {
         let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
             .with_shared(&mut self.shared);
         let result = self.rcc.write(self.rcc.base + offset, size, value, &mut cx);
-        self.switched = cx.take_frequency().map(|change| change.rate.hz);
+        self.switched = cx.frequency_take().map(|change| change.rate.hz);
         result
     }
 
@@ -117,7 +117,7 @@ impl Bench {
         let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
             .with_shared(&mut self.shared);
         self.rcc.poll(&mut cx);
-        self.switched = cx.take_frequency().map(|change| change.rate.hz);
+        self.switched = cx.frequency_take().map(|change| change.rate.hz);
     }
 
     fn reset(&mut self, cause: Reset) {
@@ -134,7 +134,7 @@ impl Bench {
     /// Give the flash the two wait states that 72 MHz needs (RM0316 rev 10
     /// section 4.5.1), as FLASH_ACR would.
     fn two_wait_states(&mut self) {
-        self.shared.clocks.set_flash_latency(2).unwrap();
+        self.shared.clocks.flash_latency_set(2).unwrap();
     }
 }
 
@@ -639,7 +639,7 @@ fn no_ready_flag_rises_for_the_hsi_of_reset() {
 #[test]
 fn rcc_bdcr_takes_lseon_and_rtcsel_only_while_dbp_is_set() {
     let mut b = bench();
-    add_crystal(&mut b.sim, b.shared.lse_pins.as_ref(), crystal::LSE_HZ, Time::from_ms(10));
+    crystal_add(&mut b.sim, b.shared.lse_pins.as_ref(), crystal::LSE_HZ, Time::from_ms(10));
     b.write(BDCR, 0x18 | RTCSEL_LSE | LSEON).unwrap();
     assert_eq!(b.read(BDCR), Ok(0x18));
     b.shared.dbp = true;

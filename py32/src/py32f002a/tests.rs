@@ -5,10 +5,10 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, Electrical};
 use microsim_core::units::Frequency;
 use microsim_desc::Limits;
-use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 use super::*;
-use crate::testing::{HSE_PADS, add_crystal};
+use crate::testing::{HSE_PADS, crystal_add};
 
 const RCC: u32 = 0x4002_1000;
 const CR: u32 = RCC;
@@ -25,7 +25,7 @@ fn chip_with(hse: u64) -> Standalone {
     let config = Config::new(device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     let ends = HSE_PADS.map(|pad| mcu.pad(pad).unwrap());
-    add_crystal(&mut mcu.sim, ends, mcu.rails.gnd, hse, None);
+    crystal_add(&mut mcu.sim, ends, mcu.rails.gnd, hse, None);
     let looping = [0x2000_0400_u32, 0x0800_0009, 0xE7FE_E7FE]; // b .
     let data = looping.iter().flat_map(|word| word.to_le_bytes()).collect();
     mcu.load(&[Segment { addr: 0x0800_0000, data }]).unwrap();
@@ -308,14 +308,14 @@ fn an_exti_line_wakes_the_chip_from_stop_mode() {
     );
     let config = Config::new(device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(program, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(program, EM_ARM).unwrap()).unwrap();
     mcu.write(RCC + 0x34, Size::Word, 1).unwrap(); // IOPENR: GPIOA
     mcu.write(RCC + 0x40, Size::Word, 1 << 17).unwrap(); // APBENR2: TIM16
     mcu.write(0x5000_0000, Size::Word, 0xEBFF_FFFC).unwrap(); // PA0: input
-    let button = mcu.sim.add_component("SW1", None);
-    mcu.sim.set_rails(button, mcu.rails);
+    let button = mcu.sim.component_add("SW1", None);
+    mcu.sim.rails_set(button, mcu.rails);
     let pa0 = mcu.pad("PA0").unwrap();
-    let pa0 = mcu.nets_mut().add_driver(pa0, button, Electrical::PLACEHOLDER);
+    let pa0 = mcu.nets_mut().driver_add(pa0, button, Electrical::PLACEHOLDER);
     mcu.drive(pa0, Drive::Low);
     mcu.write(EXTI, Size::Word, 1).unwrap(); // RTSR
     mcu.write(EXTI + 0x80, Size::Word, 1 << 29 | 1).unwrap(); // IMR

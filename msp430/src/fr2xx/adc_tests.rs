@@ -25,14 +25,14 @@ const ADCCTL1: u32 = 0x0702;
 /// The chip on 3 V with `elf` loaded.
 fn chip(elf: &[u8]) -> Standalone {
     let mut mcu = load(config(), elf);
-    mcu.set_volts(3.0);
+    mcu.volts_set(3.0);
     mcu
 }
 
 /// A resistor of `ohms` between `ends`, as the part `reference`.
 fn resistor(mcu: &mut Standalone, reference: &str, ends: [NetId; 2], ohms: u64) {
-    let mut part = mcu.sim.build_component(reference, Some("resistor")).on(mcu.rails);
-    part.add_element(Element::Resistor { ends, resistance: Resistance::from_ohms(ohms) });
+    let mut part = mcu.sim.component_build(reference, Some("resistor")).on(mcu.rails);
+    part.element_add(Element::Resistor { ends, resistance: Resistance::from_ohms(ohms) });
 }
 
 /// A divider on the pin `pin`: `up` ohms to VCC and `down` to GND.
@@ -390,7 +390,7 @@ fn a_conversion_on_smclk_before_the_fll_locks_is_a_finding() {
 /// The chip with `elf` loaded, its FLL locking in 1 ms, and A1 at 2.25 V.
 fn locking_on_a1(elf: &[u8]) -> Standalone {
     let mut mcu = load(config().param("tFLL,lock", Time::from_ms(1)).unwrap(), elf);
-    mcu.set_volts(3.0);
+    mcu.volts_set(3.0);
     divider(&mut mcu, "P1.1", 10_000, 30_000);
     mcu
 }

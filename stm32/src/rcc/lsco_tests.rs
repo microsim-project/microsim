@@ -11,7 +11,7 @@ use microsim_core::sim::net::{Level, Wave};
 use microsim_loader::Segment;
 
 use super::*;
-use crate::testing::place_crystal;
+use crate::testing::crystal_place;
 use crate::{Config, Description, stm32c031, stm32g071};
 
 const RCC: u32 = 0x4002_1000;
@@ -80,7 +80,7 @@ fn with_lsi(device: &'static Description) -> Standalone {
 /// [`with_lsi`], with the LSE on and ready too.
 fn with_both(device: &'static Description) -> Standalone {
     let mut mcu = with_lsi(device);
-    place_crystal(&mut mcu, ["PC14", "PC15"], 32_768, us(100));
+    crystal_place(&mut mcu, ["PC14", "PC15"], 32_768, us(100));
     set(&mut mcu, RCC_CSR1, LSEON);
     wait(&mut mcu, Time::from_ms(200));
     assert_ne!(read(&mut mcu, RCC_CSR1) & LSERDY, 0);

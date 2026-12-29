@@ -8,7 +8,7 @@ use std::ops::{BitOr, BitOrAssign};
 /// 256 holds the 240 external interrupts of an ARMv7-M NVIC (DDI0403 E.e
 /// section B3.4.1) and the vectors of every other core. A peripheral requests
 /// lines as a `u64` from its own first line, which the chip places among these:
-/// see [`Peripherals::place_lines`](crate::peripheral::Peripherals::place_lines).
+/// see [`Peripherals::lines_place`](crate::peripheral::Peripherals::lines_place).
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Lines([u64; 4]);
 

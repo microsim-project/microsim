@@ -11,7 +11,7 @@ use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, ComponentId, FindingKind, PeripheralFault};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 use microsim_parts::buffer::{Timing, buffer};
 use microsim_parts::memory::w25q16jv::{self, Part};
 
@@ -87,7 +87,7 @@ struct Bench {
 fn chip_of(device: &'static Description, hex: &str) -> Standalone {
     let config = Config::new(device).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu
 }
 
@@ -100,8 +100,8 @@ fn board_running(device: &'static Description, hex: &str) -> Bench {
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     mcu.write(PC_CR1, Size::Byte, 0xE0).unwrap();
     let [sck, mosi, miso] = ["PC5", "PC6", "PC7"].map(|pin| mcu.pad(pin).unwrap());
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     Bench { mcu, sck, mosi, miso, bench }
 }
 
@@ -226,9 +226,9 @@ impl Bench {
 
     /// A driver from the board on `net`, driving `drive` from now.
     fn driver(&mut self, net: NetId, drive: Drive) -> DriverId {
-        let driver = self.mcu.nets_mut().add_driver(net, self.bench, Electrical::PLACEHOLDER);
+        let driver = self.mcu.nets_mut().driver_add(net, self.bench, Electrical::PLACEHOLDER);
         let now = self.mcu.time_of_cycle(self.now());
-        self.mcu.schedule_drive(driver, drive, now);
+        self.mcu.driver_schedule(driver, drive, now);
         let next = self.now() + 1;
         self.at(next);
         driver
@@ -474,7 +474,7 @@ fn a_master_with_hardware_nss_sets_modf_when_nss_goes_low() {
     assert_eq!(b.read(SPI_CR1) & SPE, SPE);
     let now = b.now();
     let at = b.mcu.time_of_cycle(now + 3) + Time::from_ns(200);
-    b.mcu.schedule_drive(driver, Drive::Low, at);
+    b.mcu.driver_schedule(driver, Drive::Low, at);
     b.at(now + 3);
     assert_eq!(b.read(SPI_SR) & MODF, 0);
     b.at(now + 4);
@@ -521,9 +521,9 @@ fn a_slave_shifts_dr_out_on_miso_as_sck_clocks_mosi_in() {
     let times: Vec<Time> = (0..=16).map(time).collect();
     for (bit, level) in bits(0xA5).into_iter().enumerate() {
         let drive = if level == 1 { Drive::High } else { Drive::Low };
-        b.mcu.schedule_drive(mosi, drive, times[2 * bit]);
-        b.mcu.schedule_drive(sck, Drive::High, times[2 * bit + 1]);
-        b.mcu.schedule_drive(sck, Drive::Low, times[2 * bit + 2]);
+        b.mcu.driver_schedule(mosi, drive, times[2 * bit]);
+        b.mcu.driver_schedule(sck, Drive::High, times[2 * bit + 1]);
+        b.mcu.driver_schedule(sck, Drive::Low, times[2 * bit + 2]);
     }
     b.at(start + HALF + 1);
     assert_eq!(b.read(SPI_SR) & (TXE | BSY), TXE | BSY);
@@ -573,8 +573,8 @@ fn a_slave_deselected_in_the_middle_of_a_byte_faults() {
     let now = b.now();
     let at = |cycle: u64| b.mcu.time_of_cycle(cycle) + Time::from_ns(200);
     let (rise, deselect) = (at(now + 2), at(now + 6));
-    b.mcu.schedule_drive(sck, Drive::High, rise);
-    b.mcu.schedule_drive(nss, Drive::High, deselect);
+    b.mcu.driver_schedule(sck, Drive::High, rise);
+    b.mcu.driver_schedule(nss, Drive::High, deselect);
     let fault = b.mcu.advance_to(b.mcu.time_of_cycle(now + 10));
     assert_eq!(
         fault,
@@ -602,7 +602,7 @@ fn a_slaves_sck_above_fmaster_over_2_is_a_finding() {
     let start = b.mcu.time_of_cycle(b.now() + 2);
     for edge in 0..16 {
         let drive = if edge % 2 == 0 { Drive::High } else { Drive::Low };
-        b.mcu.schedule_drive(sck, drive, start + Time::from_ns(300 * edge));
+        b.mcu.driver_schedule(sck, drive, start + Time::from_ns(300 * edge));
     }
     let end = b.now() + 20;
     b.mcu.sim.allow(FindingKind::ClockFrequency);
@@ -796,17 +796,17 @@ fn firmware_reads_the_flash_jedec_id() {
     let [cs, clk, di, r#do] = ["PA4", "PC5", "PC6", "PC7"].map(|pin| mcu.pad(pin).unwrap());
     let rails = mcu.rails;
     let sim = &mut mcu.sim;
-    let wp = sim.add_net("WP");
-    let hold = sim.add_net("HOLD");
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let wp = sim.net_add("WP");
+    let hold = sim.net_add("HOLD");
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     for net in [wp, hold] {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, Drive::High);
     }
     let pins = w25q16jv::Pins { cs, clk, di, r#do, wp, hold };
-    let u2 = sim.add_component("U2", Some("W25Q16JV"));
-    sim.set_rails(u2, rails);
+    let u2 = sim.component_add("U2", Some("W25Q16JV"));
+    sim.rails_set(u2, rails);
     w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, w25q16jv::Timing::MAX_3V0, &[]);
     assert_eq!(mcu.advance_to(Time::from_us(300)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
@@ -829,9 +829,9 @@ fn firmware_reads_the_flash_jedec_id() {
 #[test]
 fn miso_between_the_thresholds_is_a_finding() {
     let mut b = board_of(stm8s103::device());
-    b.mcu.set_volts(5.0);
+    b.mcu.volts_set(5.0);
     let gnd = b.mcu.rails.gnd;
-    b.mcu.sim.add_source(b.miso, gnd, 2.5);
+    b.mcu.sim.source_add(b.miso, gnd, 2.5);
     b.mcu.sim.allow(FindingKind::UnknownInput);
     b.set(SPI_CR2, SOFTWARE_NSS).set(SPI_CR1, MASTER | SPE).set(SPI_DR, 0xA5);
     b.until(RXNE, true);

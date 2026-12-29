@@ -39,9 +39,9 @@ pub(crate) fn execute<C: Thumb2, R>(
                     (((value as i32) >> n.min(31)) as u32, ((value as i32) >> (n - 1)) & 1 != 0)
                 }
             };
-            core.set_reg(rd, result);
+            core.reg_set(rd, result);
             core.set_nz(result);
-            core.set_flag(flag::C, carry);
+            core.flag_set(flag::C, carry);
             leave(core, Effect::Done)
         }
         // ADDS and SUBS with a register or a 3-bit immediate.
@@ -53,8 +53,8 @@ pub(crate) fn execute<C: Thumb2, R>(
             } else {
                 add_with_carry(x, !y, true)
             };
-            core.set_reg(rd, result);
-            core.set_nzcv(result, c, v);
+            core.reg_set(rd, result);
+            core.nzcv_set(result, c, v);
             leave(core, Effect::Done)
         }
         // MOVS, CMP, ADDS and SUBS with an 8-bit immediate.
@@ -63,22 +63,22 @@ pub(crate) fn execute<C: Thumb2, R>(
             let imm = op & 0xFF;
             match op >> 11 & 3 {
                 0 => {
-                    core.set_reg(d, imm);
+                    core.reg_set(d, imm);
                     core.set_nz(imm);
                 }
                 1 => {
                     let (result, c, v) = add_with_carry(core.reg(d), !imm, true);
-                    core.set_nzcv(result, c, v);
+                    core.nzcv_set(result, c, v);
                 }
                 2 => {
                     let (result, c, v) = add_with_carry(core.reg(d), imm, false);
-                    core.set_reg(d, result);
-                    core.set_nzcv(result, c, v);
+                    core.reg_set(d, result);
+                    core.nzcv_set(result, c, v);
                 }
                 _ => {
                     let (result, c, v) = add_with_carry(core.reg(d), !imm, true);
-                    core.set_reg(d, result);
-                    core.set_nzcv(result, c, v);
+                    core.reg_set(d, result);
+                    core.nzcv_set(result, c, v);
                 }
             }
             leave(core, Effect::Done)
@@ -139,11 +139,11 @@ pub(crate) fn execute<C: Thumb2, R>(
         }
         // ADR, and ADD Rd, SP, #imm.
         0b10100 => {
-            core.set_reg(low(8), (core.reg(PC) & !3).wrapping_add((op & 0xFF) * 4));
+            core.reg_set(low(8), (core.reg(PC) & !3).wrapping_add((op & 0xFF) * 4));
             leave(core, Effect::Done)
         }
         0b10101 => {
-            core.set_reg(low(8), core.reg(SP).wrapping_add((op & 0xFF) * 4));
+            core.reg_set(low(8), core.reg(SP).wrapping_add((op & 0xFF) * 4));
             leave(core, Effect::Done)
         }
         0b10110 | 0b10111 => miscellaneous(core, op, leave),
@@ -208,9 +208,9 @@ fn data_processing<C: Thumb2>(core: &mut C, op: u32, d: usize, m: usize) {
     // Shifts by a register use its bottom byte.
     let amount = y & 0xFF;
     let shift = |result: u32, carry: bool, core: &mut C| {
-        core.set_reg(d, result);
+        core.reg_set(d, result);
         core.set_nz(result);
-        core.set_flag(flag::C, carry);
+        core.flag_set(flag::C, carry);
     };
     match op >> 6 & 0xF {
         0x0 | 0x1 | 0xC | 0xE | 0xF => {
@@ -221,7 +221,7 @@ fn data_processing<C: Thumb2>(core: &mut C, op: u32, d: usize, m: usize) {
                 0xE => x & !y,
                 _ => !y,
             };
-            core.set_reg(d, result);
+            core.reg_set(d, result);
             core.set_nz(result);
         }
         0x2 => match amount {
@@ -261,15 +261,15 @@ fn data_processing<C: Thumb2>(core: &mut C, op: u32, d: usize, m: usize) {
             };
             let (result, c, v) = add_with_carry(a, b, c);
             if !matches!(op >> 6 & 0xF, 0xA | 0xB) {
-                core.set_reg(d, result);
+                core.reg_set(d, result);
             }
-            core.set_nzcv(result, c, v);
+            core.nzcv_set(result, c, v);
         }
         0x8 => core.set_nz(x & y),
         _ => {
             // MULS Rdm, Rn, Rdm: C and V are left as they are.
             let result = x.wrapping_mul(y);
-            core.set_reg(d, result);
+            core.reg_set(d, result);
             core.set_nz(result);
         }
     }
@@ -293,14 +293,14 @@ fn special_data<C: Thumb2, R>(
                 core.branch_to(result);
                 return leave(core, Effect::Branched);
             }
-            core.set_reg(dn, result);
+            core.reg_set(dn, result);
         }
         1 => {
             if (dn < 8 && m < 8) || dn == PC || m == PC {
                 return Err(core.unpredictable("CMP with two low registers, or with PC"));
             }
             let (result, c, v) = add_with_carry(core.reg(dn), !core.reg(m), true);
-            core.set_nzcv(result, c, v);
+            core.nzcv_set(result, c, v);
         }
         2 => {
             let value = core.reg(m);
@@ -308,7 +308,7 @@ fn special_data<C: Thumb2, R>(
                 core.branch_to(value);
                 return leave(core, Effect::Branched);
             }
-            core.set_reg(dn, value);
+            core.reg_set(dn, value);
         }
         _ => unreachable!("BX and BLX are the core's own"),
     }
@@ -331,7 +331,7 @@ fn miscellaneous<C: Thumb2, R>(
             } else {
                 core.reg(SP).wrapping_sub(imm)
             };
-            core.set_reg(SP, sp);
+            core.reg_set(SP, sp);
             leave(core, Effect::Done)
         }
         // CBZ and CBNZ (DDI 0403E.e A7.7.21).
@@ -348,7 +348,7 @@ fn miscellaneous<C: Thumb2, R>(
         // SXTH, SXTB, UXTH, UXTB.
         0b0010 => {
             let value = core.reg(m);
-            core.set_reg(
+            core.reg_set(
                 d,
                 match op >> 6 & 3 {
                     0 => sign_extend(value & 0xFFFF, 16),
@@ -377,7 +377,7 @@ fn miscellaneous<C: Thumb2, R>(
         // REV, REV16, REVSH.
         0b1010 if op >> 6 & 3 != 2 => {
             let value = core.reg(m);
-            core.set_reg(
+            core.reg_set(
                 d,
                 match op >> 6 & 3 {
                     0 => value.swap_bytes(),

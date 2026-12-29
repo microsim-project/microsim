@@ -153,7 +153,7 @@ impl Regs {
             }
             self.target.is_selected = false;
         }
-        self.drive_miso(cx);
+        self.miso_drive(cx);
         Ok(())
     }
 
@@ -170,7 +170,7 @@ impl Regs {
     /// Drive MISO as the selection and the direction say. DS14216 rev 5
     /// table 136 has it released 9 to 16 ns after NSS. The model does that at
     /// the edge of HCLK that sees NSS.
-    fn drive_miso(&mut self, cx: &mut BusCx) {
+    fn miso_drive(&mut self, cx: &mut BusCx) {
         let drive = if !self.sends() || !self.target.is_selected {
             Drive::HighZ
         } else if !self.target.in_frame() && self.cfg2 & CPHA == 0 {
@@ -223,13 +223,13 @@ impl Regs {
     fn edge(&mut self, time: Time, high: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let leading = high != (self.cfg2 & CPOL != 0);
         if self.target.edges == 0 {
-            self.start_frame(time, leading)?;
+            self.frame_start(time, leading)?;
         }
         self.target.edges += 1;
         let (frame, cpha) = (self.target.frame, self.cfg2 & CPHA != 0);
         let index = (self.target.edges - 1) / 2;
         if leading && index == frame.bits - 1 {
-            self.check_speed(time, cx)?;
+            self.speed_check(time, cx)?;
         }
         if leading != cpha {
             self.capture(index, time, cx);
@@ -246,7 +246,7 @@ impl Regs {
     }
 
     /// The first edge of a frame.
-    fn start_frame(&mut self, time: Time, leading: bool) -> Result<(), PeripheralFault> {
+    fn frame_start(&mut self, time: Time, leading: bool) -> Result<(), PeripheralFault> {
         if !leading {
             // Section 68.4.11: "The SCK signal must be settled to the idle
             // state level corresponding to the selected polarity, before the
@@ -292,14 +292,14 @@ impl Regs {
         if index == frame.bits - 1 {
             let received = self.receives().then_some(self.target.received);
             self.target.last = received;
-            self.end_frame(frame, received, cx);
+            self.frame_end(frame, received, cx);
             self.shifting = false;
         }
     }
 
     /// Check the frequency of SCK over a frame, whose last leading edge is at
     /// `time`, against what the model can follow and table 136.
-    fn check_speed(&self, time: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn speed_check(&self, time: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         // What the pins did took less than a cycle more or less.
         let cycle = |time| cx.clock.edge_at_or_after(time);
         let taken = cycle(time) - cycle(self.target.first_edge);

@@ -39,7 +39,7 @@ fn at(b: &Bench, net: NetId, cycles: &[u64]) -> String {
 
 /// A driver of the bench on `net`.
 fn driver(b: &mut Bench, net: NetId) -> DriverId {
-    b.mcu.sim.build(b.bench).add_driver(net, Electrical::PLACEHOLDER)
+    b.mcu.sim.build(b.bench).driver_add(net, Electrical::PLACEHOLDER)
 }
 
 /// A controller sends each half-word that SPI_DR has, MSB first. With the
@@ -137,7 +137,7 @@ fn a_target_reads_sd_on_the_boards_ck_and_ws() {
     let start = now + 50;
     let mut drive = |driver: DriverId, high: bool, cycle: u64| {
         let time = b.mcu.time_of_cycle(cycle);
-        b.mcu.schedule_drive(driver, if high { Drive::High } else { Drive::Low }, time);
+        b.mcu.driver_schedule(driver, if high { Drive::High } else { Drive::Low }, time);
     };
     drive(ck, false, now);
     drive(ws, true, now);

@@ -7,14 +7,14 @@ use microsim_core::sim::{Builder, Time};
 use super::{SN74_2V, SN74HC10, Timing, add};
 use crate::gate::ThreeInputs;
 use crate::logic::gates::gate_pins;
-use crate::testing::{check_function_table, contenders, output_delay, settled};
+use crate::testing::{contenders, function_table_check, output_delay, settled};
 
 /// A 74HC10 with `timing` whose gate `index` has its A, B and C on the inputs
 /// and its Y on the output. The other gates' pins are on nets of their own.
 fn one_gate(timing: Timing, index: usize) -> impl Fn(&mut Builder, [NetId; 3], [NetId; 1]) {
     move |sim, [a, b, c], [y]| {
         let mut gates: [ThreeInputs; 3] = std::array::from_fn(|n| {
-            let mut net = |name: &str| sim.add_net(format!("{}{name}", n + 1));
+            let mut net = |name: &str| sim.net_add(format!("{}{name}", n + 1));
             ThreeInputs { a: net("A"), b: net("B"), c: net("C"), y: net("Y") }
         });
         gates[index] = ThreeInputs { a, b, c, y };
@@ -29,7 +29,7 @@ fn one_gate(timing: Timing, index: usize) -> impl Fn(&mut Builder, [NetId; 3], [
 fn each_gate_is_a_nand() {
     let rows = ["H H H L", "L X X H", "X L X H", "X X L H"];
     for index in 0..3 {
-        check_function_table(one_gate(Timing::TYPICAL_4V5, index), &rows);
+        function_table_check(one_gate(Timing::TYPICAL_4V5, index), &rows);
     }
 }
 

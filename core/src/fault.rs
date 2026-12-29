@@ -104,11 +104,11 @@ pub enum ComponentFault {
     ReadOnly { addr: u32 },
     /// The component began to drive `net` without rails: nothing gave
     /// it any, as for a part on a board whose supply pins are left open.
-    /// See [`Sim::set_rails`](crate::sim::Sim::set_rails).
+    /// See [`Sim::rails_set`](crate::sim::Sim::rails_set).
     NoRails { net: String, time: Time },
     /// `by` read `net`, whose voltage depends on the elements of `parts` in a
     /// way that is not modelled, such as a capacitor's. See
-    /// [`Nets::add_element`](crate::sim::net::Nets::add_element).
+    /// [`Nets::element_add`](crate::sim::net::Nets::element_add).
     Unsolved { net: String, time: Time, by: &'static str, parts: Vec<Component> },
     /// A finding of a kind the simulation was not told to allow, with the
     /// name of its net, if it has one. See [`crate::finding`].

@@ -216,7 +216,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         &LABELS,
         SDA.of(sim),
     );
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let (mut bus, mut chip) = (bus.clone(), chip.clone());
         async move { registers::serve(cx, &mut bus, &mut chip).await }
     });
@@ -236,7 +236,7 @@ impl RegisterMap for Chip {
         if address != 0b010_0000 | self.0.hardware_address() {
             return Ok(false);
         }
-        self.0.check_reset()?;
+        self.0.reset_check()?;
         Ok(true)
     }
 
@@ -244,8 +244,8 @@ impl RegisterMap for Chip {
         self.0.pointer()
     }
 
-    fn set_pointer(&mut self, pointer: Option<u8>) {
-        self.0.set_pointer(pointer);
+    fn pointer_set(&mut self, pointer: Option<u8>) {
+        self.0.pointer_set(pointer);
     }
 
     fn next(&self, register: u8) -> u8 {

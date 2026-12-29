@@ -212,7 +212,7 @@ impl Size {
     /// The span within which a sequential read rolls over, or `None` where
     /// the data sheet does not say what follows the last address (section
     /// 8.3).
-    const fn read_span(self) -> Option<usize> {
+    const fn span_read(self) -> Option<usize> {
         match self {
             Size::Kbit1 | Size::Kbit2 | Size::Kbit4 | Size::Kbit8 | Size::Kbit16 => None,
             Size::Kbit1024 => Some(64 * 1024),
@@ -416,7 +416,7 @@ pub fn add(sim: &mut Builder, pins: Pins, size: Size, timing: Timing, memory: Ve
         busy_until: Time::ZERO,
         busy_control: 0,
     };
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut chip = chip.clone();
         async move {
             if chip.memory.get(|memory| memory.writing) {
@@ -432,7 +432,7 @@ pub fn add(sim: &mut Builder, pins: Pins, size: Size, timing: Timing, memory: Ve
         }
     });
     let written = memory.clone();
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut memory = written.clone();
         async move {
             loop {
@@ -526,7 +526,7 @@ impl Chip {
     /// The address after `address` in a read: within the span the read
     /// rolls over in, or past the end where it does not.
     fn next(&self, address: usize) -> usize {
-        match self.size.read_span() {
+        match self.size.span_read() {
             Some(span) => address & !(span - 1) | (address + 1) & (span - 1),
             None => (address + 1).min(self.size.bytes()),
         }

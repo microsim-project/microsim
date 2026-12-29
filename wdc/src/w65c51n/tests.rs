@@ -16,7 +16,7 @@ use microsim_core::sim::net::{
 use microsim_core::sim::{Clock, Time};
 use microsim_core::units::{Capacitance, Frequency, Resistance};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use crate::tests::of_u1;
 use crate::{Config, Processor, sbc};
@@ -29,7 +29,7 @@ type Board = Standalone<Processor>;
 /// The board with `hex` loaded, and `ram` written at 0x0200 on.
 fn board(hex: &str, ram: &[u8]) -> Board {
     let mut mcu: Board = Standalone::new(Config::new(sbc::sbc().unwrap(), HZ)).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     for (offset, &byte) in ram.iter().enumerate() {
         let addr = 0x0200 + offset as u32;
         mcu.mem.debug_write(addr, Size::Byte, byte.into()).unwrap().unwrap();
@@ -77,15 +77,15 @@ fn after_crystal(time: Time, crystal: u64) -> Time {
 /// RxD to the board's pull-up.
 fn put_on_rxd(mcu: &mut Board, cycle: u64, baud: u64, bits: &[bool]) {
     let net = mcu.pad("ACIA.RxD").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
     let start = mcu.time_of_cycle(cycle).as_ps();
     let at = |bit: usize| Time::from_ps(start + bit as u64 * 1_000_000_000_000 / baud);
     for (bit, &high) in bits.iter().enumerate() {
-        mcu.schedule_drive(driver, if high { Drive::High } else { Drive::Low }, at(bit));
+        mcu.driver_schedule(driver, if high { Drive::High } else { Drive::Low }, at(bit));
     }
-    mcu.schedule_drive(driver, Drive::HighZ, at(bits.len()));
+    mcu.driver_schedule(driver, Drive::HighZ, at(bits.len()));
 }
 
 /// A frame of 8 data bits and a stop bit, as levels from the start bit on.
@@ -103,13 +103,13 @@ fn board_without_crystal() -> Board {
     let (before, after) = sbc::SBC.split_once("clock = 1_843_200\n").unwrap();
     let description = sbc::board(&format!("{before}{after}")).unwrap();
     let mut mcu: Board = Standalone::new(Config::new(description, HZ)).unwrap();
-    mcu.load(&parse_ihex(SENDS_A_BYTE).unwrap()).unwrap();
+    mcu.load(&ihex_parse(SENDS_A_BYTE).unwrap()).unwrap();
     mcu
 }
 
 /// Place `element` as the component `reference`.
 fn place(mcu: &mut Board, reference: &str, element: Element) {
-    mcu.sim.build_component(reference, None).add_element(element);
+    mcu.sim.component_build(reference, None).element_add(element);
 }
 
 /// The nets of XTLI and XTLO.
@@ -118,13 +118,13 @@ fn xtl(mcu: &Board) -> [NetId; 2] {
 }
 
 /// A crystal of `hz` between XTLI and XTLO.
-fn place_crystal(mcu: &mut Board, hz: u64) {
+fn crystal_place(mcu: &mut Board, hz: u64) {
     let (ends, crystal) = (xtl(mcu), Crystal::new(Frequency::from_hz(hz)));
     place(mcu, "Y1", Element::Crystal { ends, crystal });
 }
 
 /// The capacitor of figure 4a, 30 pF from XTLI to ground.
-fn place_capacitor(mcu: &mut Board) {
+fn capacitor_place(mcu: &mut Board) {
     let ends = [xtl(mcu)[0], mcu.rails.gnd];
     let capacitance = Capacitance::from_pf(30);
     place(mcu, "C1", Element::Capacitor { ends, capacitance });
@@ -145,10 +145,10 @@ fn the_baud_rate_comes_from_the_crystal_between_xtli_and_xtlo() {
     let mut own = board(SENDS_A_BYTE, &[]);
     let mut placed = board_without_crystal();
     let ends = xtl(&placed);
-    place_crystal(&mut placed, XTLI);
+    crystal_place(&mut placed, XTLI);
     let resistance = Resistance::from_ohms(1_000_000);
     place(&mut placed, "R1", Element::Resistor { ends, resistance });
-    place_capacitor(&mut placed);
+    capacitor_place(&mut placed);
     for mcu in [&mut own, &mut placed] {
         run_to(mcu, 2_000).unwrap();
     }
@@ -172,7 +172,7 @@ fn the_board_does_not_run_without_the_crystal() {
 #[test]
 fn a_crystal_without_the_capacitor_at_xtli_is_a_finding() {
     let mut mcu = board_without_crystal();
-    place_crystal(&mut mcu, XTLI);
+    crystal_place(&mut mcu, XTLI);
     let fault = start_fault(&mut mcu);
     let what = "the crystal oscillator started without a load capacitor on ACIA.XTLI";
     assert!(fault.contains(what), "{fault}");
@@ -182,7 +182,7 @@ fn a_crystal_without_the_capacitor_at_xtli_is_a_finding() {
 #[test]
 fn a_crystal_of_another_frequency_is_a_fault() {
     let mut mcu = board_without_crystal();
-    place_crystal(&mut mcu, 2_000_000);
+    crystal_place(&mut mcu, 2_000_000);
     let fault = start_fault(&mut mcu);
     assert!(
         fault.contains("Y1 on the board, a crystal other than one of 1.8432 MHz on XTLI and XTLO"),
@@ -197,7 +197,7 @@ fn board_with_driver() -> (Board, DriverId) {
     let mut mcu = board_without_crystal();
     let (xtli, rails) = (xtl(&mcu)[0], mcu.rails);
     let driver =
-        mcu.sim.build_component("X1", None).on(rails).add_driver(xtli, Electrical::PLACEHOLDER);
+        mcu.sim.component_build("X1", None).on(rails).driver_add(xtli, Electrical::PLACEHOLDER);
     (mcu, driver)
 }
 
@@ -283,7 +283,7 @@ fn a_clock_on_xtli_that_changes_is_a_fault() {
     for to in [Drive::Low, clock(2_000_000, Time::from_us(10))] {
         let (mut mcu, driver) = board_with_driver();
         mcu.drive(driver, clock(XTLI, Time::ZERO));
-        mcu.schedule_drive(driver, to, Time::from_us(10));
+        mcu.driver_schedule(driver, to, Time::from_us(10));
         run_to(&mut mcu, 9).unwrap();
         let fault = PeripheralFault::Unmodelled { what: "a change of the clock on XTLI" };
         let fault = ComponentFault::Peripheral { peripheral: "ACIA".into(), fault };
@@ -565,9 +565,9 @@ fn a_byte_to_send_while_ctsb_is_high_faults() {
         &[],
     );
     let net = mcu.pad("ACIA.CTSB").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::High);
     assert!(matches!(
         run_to(&mut mcu, 100),
@@ -836,13 +836,13 @@ fn a_change_of_dcdb_interrupts_and_holds_its_bit_until_read() {
     for high in [1_000, 3] {
         let mut mcu = board(program, &[]);
         let net = mcu.pad("ACIA.DCDB").unwrap();
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
-        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
+        let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
         let tenth = (mcu.time_of_cycle(101) - mcu.time_of_cycle(100)).as_ps() / 10;
         let rise = mcu.time_of_cycle(100) + Time::from_ps(tenth);
-        mcu.schedule_drive(driver, Drive::High, rise);
-        mcu.schedule_drive(driver, Drive::HighZ, rise + Time::from_ps(high * tenth));
+        mcu.driver_schedule(driver, Drive::High, rise);
+        mcu.driver_schedule(driver, Drive::HighZ, rise + Time::from_ps(high * tenth));
         run_to(&mut mcu, 2_000).unwrap();
         assert_eq!(peek(&mcu, 0x00), 0xB0, "IRQ, and DCDB high as it was");
         assert_eq!(peek(&mcu, 0x01), 0x90, "IRQ again, and DCDB low");
@@ -978,7 +978,7 @@ fn a_loaded_pin_is_off_its_rail_as_far_as_the_datasheet_allows() {
             &[command],
         );
         let (net, rails) = (mcu.pad("ACIA.RTSB").unwrap(), mcu.rails);
-        mcu.sim.add_source(rails.vcc, rails.gnd, 5.0);
+        mcu.sim.source_add(rails.vcc, rails.gnd, 5.0);
         let ends = [net, if high { rails.gnd } else { rails.vcc }];
         let resistance = Resistance::from_ohms(10_000);
         place(&mut mcu, "R1", Element::Resistor { ends, resistance });

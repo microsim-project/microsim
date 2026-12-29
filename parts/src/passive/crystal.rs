@@ -12,7 +12,7 @@ use microsim_core::sim::net::{Crystal, Element, NetId};
 
 /// Put `crystal` between the nets `ends`. It panics if its frequency is zero.
 pub fn add(sim: &mut Builder, ends: [NetId; 2], crystal: Crystal) {
-    sim.add_element(Element::Crystal { ends, crystal });
+    sim.element_add(Element::Crystal { ends, crystal });
 }
 
 #[cfg(test)]

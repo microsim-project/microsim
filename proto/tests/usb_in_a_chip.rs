@@ -64,7 +64,7 @@ async fn answer(cx: Cx<Controller>, connection: Connection, taken: Arc<Mutex<Tak
     let mut function = Function::connect(cx, connection);
     loop {
         let Ok((pid, endpoint)) = function.token().await else {
-            function.set_address(ADDRESS);
+            function.address_set(ADDRESS);
             continue;
         };
         let data = match pid {
@@ -88,10 +88,10 @@ fn chip(usb_hz: Option<u64>) -> (Standalone<Toy>, Pins, Arc<Mutex<Taken>>) {
     let taken = Arc::<Mutex<Taken>>::default();
     let (built, kept) = (bus.clone(), taken.clone());
     let peripherals = Box::new(move |b: &mut Builder| {
-        let pins = Pins { dp: b.add_net("D+"), dm: b.add_net("D-") };
+        let pins = Pins { dp: b.net_add("D+"), dm: b.net_add("D-") };
         built.set(pins).expect("built once");
         for (net, pull) in [(pins.dp, Drive::PullUp), (pins.dm, Drive::PullDown)] {
-            let driver = b.add_driver(net, Electrical::PLACEHOLDER);
+            let driver = b.driver_add(net, Electrical::PLACEHOLDER);
             b.drive(driver, pull);
         }
         let connection = Connection::new(b, pins, "a USB controller");
@@ -102,7 +102,7 @@ fn chip(usb_hz: Option<u64>) -> (Standalone<Toy>, Pins, Arc<Mutex<Taken>>) {
     });
     let setup = Box::new(move |chip: &mut Chip| {
         if let Some(hz) = usb_hz {
-            let clock = chip.add_oscillator(hz, true);
+            let clock = chip.oscillator_add(hz, true);
             chip.place(PeripheralId::from_index(0), clock);
         }
     });
@@ -129,7 +129,7 @@ type Seen =
 /// [`Seen`].
 fn host(chip: &mut Standalone<Toy>, pins: Pins) -> Task<Seen> {
     let rails = chip.rails;
-    let mut bench = chip.sim.build_component("U2", None).on(rails);
+    let mut bench = chip.sim.component_build("U2", None).on(rails);
     let mut host = Host::new(&mut bench, pins, "a USB host");
     bench.spawn(move |cx| async move {
         cx.until(START).await;
@@ -155,7 +155,7 @@ fn a_function_in_a_chip_answers_a_host_from_its_own_clock() {
     let (mut chip, pins, taken) = chip(Some(USB_HZ));
     let host = host(&mut chip, pins);
     assert_eq!(chip.advance_to(END), Ok(Stop::Deadline));
-    let seen = chip.sim.take_result(&host).expect("the host is done");
+    let seen = chip.sim.result_take(&host).expect("the host is done");
     assert_eq!(seen, (Ok(()), Ok(()), Ok(data()), Err(Failure::Nak)));
     let expected = [
         (TokenPid::Setup, 1, Some(REQUEST.to_vec())),

@@ -10,7 +10,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::FindingKind;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::py32f030::{Config, Standalone, device};
@@ -39,7 +39,7 @@ fn sleeping(device: &'static Description) -> Standalone {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu
 }
 
@@ -54,11 +54,11 @@ fn bench() -> Bench {
     ] {
         mcu.write(addr, Size::Word, value).unwrap();
     }
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let drivers = ["PA0", "PB0", "PF0", "PA12"].map(|pin| {
         let net = mcu.pad(pin).unwrap();
-        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+        let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
         mcu.drive(driver, Drive::Low);
         driver
     });
@@ -98,7 +98,7 @@ impl Bench {
     /// Drive a pin from outside at the edge of `cycle`.
     fn drive(&mut self, pin: usize, drive: Drive, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        self.mcu.schedule_drive(self.drivers[pin], drive, time);
+        self.mcu.driver_schedule(self.drivers[pin], drive, time);
         self
     }
 
@@ -305,11 +305,11 @@ fn f040() -> (Standalone, [DriverId; 6]) {
         let inputs = each(pins).fold(analog, |moder, pin| moder & !(0b11 << (2 * pin)));
         mcu.write(moder, Size::Word, inputs).unwrap();
     }
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let drivers = F040_PINS.map(|pin| {
         let net = mcu.pad(pin).unwrap();
-        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+        let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
         mcu.drive(driver, Drive::Low);
         driver
     });
@@ -420,14 +420,14 @@ const BUTTON: &[u8] = thumb_asm!(
 #[test]
 fn a_button_wakes_firmware_through_exti() {
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(BUTTON, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(BUTTON, EM_ARM).unwrap()).unwrap();
     let (pb0, pa5) = (mcu.pad("PB0").unwrap(), mcu.pad("PA5").unwrap());
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(pb0, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let button = mcu.nets_mut().driver_add(pb0, bench, Electrical::PLACEHOLDER);
     let at = |step: u64| Time::from_us(1_000 + step * 100);
     for (step, drive) in [(1, Drive::Low), (2, Drive::HighZ), (3, Drive::Low), (4, Drive::HighZ)] {
-        mcu.schedule_drive(button, drive, at(step));
+        mcu.driver_schedule(button, drive, at(step));
     }
     assert!(mcu.run_until(at(5)).is_ok());
     let history = mcu.nets().history(pa5);
@@ -442,13 +442,13 @@ fn a_button_wakes_firmware_through_exti() {
 #[test]
 fn a_line_sees_an_edge_as_the_voltage_of_its_pin_passes_vih() {
     let mut b = bench();
-    b.mcu.set_volts(3.0);
+    b.mcu.volts_set(3.0);
     b.mcu.write(0x5000_000C, Size::Word, 0x2400_0008).unwrap(); // GPIOA_PUPDR: PA1 down
     b.mcu.write(0x5000_0000, Size::Word, 0xE8FF_FFF0).unwrap(); // GPIOA_MODER: PA1 an input
     let (net, gnd) = (b.mcu.pad("PA1").unwrap(), b.mcu.rails.gnd);
-    let source = b.mcu.sim.add_source(net, gnd, 0.9);
+    let source = b.mcu.sim.source_add(net, gnd, 0.9);
     b.lines(0b10, 0b10, 0).at(100);
     assert_eq!(b.read(reg::PR), 0);
-    b.mcu.sim.set_source(source, 2.1);
+    b.mcu.sim.source_set(source, 2.1);
     assert_eq!(b.at(102).read(reg::PR), 0b10);
 }

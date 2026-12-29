@@ -56,11 +56,11 @@ pub struct Controller {
 impl Controller {
     /// Put a pull-up on DQ, and a controller that leaves it high.
     pub fn on(sim: &mut Builder, dq: NetId) -> Controller {
-        let pull_up = sim.add_driver(dq, Electrical::PLACEHOLDER);
+        let pull_up = sim.driver_add(dq, Electrical::PLACEHOLDER);
         sim.drive(pull_up, Drive::PullUp);
         Controller {
             cx: sim.cx(),
-            driver: sim.add_driver(dq, Electrical::PLACEHOLDER),
+            driver: sim.driver_add(dq, Electrical::PLACEHOLDER),
             dq,
             slots: SLOTS,
         }
@@ -86,7 +86,7 @@ impl Controller {
     }
 
     /// A write slot.
-    pub async fn write_bit(self, bit: bool) {
+    pub async fn bit_write(self, bit: bool) {
         let s = self.slots;
         let low = if bit { s.low_1 } else { s.low_0 };
         self.low(true);
@@ -98,7 +98,7 @@ impl Controller {
     /// A read slot.
     ///
     /// Returns the level of DQ where it is sampled.
-    pub async fn read_bit(self) -> Level {
+    pub async fn bit_read(self) -> Level {
         let s = self.slots;
         self.low(true);
         self.cx.delay(s.low_1).await;
@@ -112,7 +112,7 @@ impl Controller {
     /// Write `byte`, the least significant bit first.
     pub async fn write(self, byte: u8) {
         for bit in 0..8 {
-            self.write_bit(byte >> bit & 1 != 0).await;
+            self.bit_write(byte >> bit & 1 != 0).await;
         }
     }
 
@@ -121,7 +121,7 @@ impl Controller {
     pub async fn read(self) -> u8 {
         let mut byte = 0;
         for bit in 0..8 {
-            let level = self.read_bit().await;
+            let level = self.bit_read().await;
             byte |= u8::from(level.bit().expect("DQ is 0 or 1")) << bit;
         }
         byte
@@ -146,8 +146,8 @@ pub async fn search(controller: Controller, command: u8) -> Vec<[u8; 8]> {
         let mut discrepancy = 0;
         for index in 0..64 {
             let position = index + 1;
-            let bit = controller.read_bit().await.bit();
-            let complement = controller.read_bit().await.bit();
+            let bit = controller.bit_read().await.bit();
+            let complement = controller.bit_read().await.bit();
             let direction = match (bit, complement) {
                 (Some(false), Some(false)) => {
                     let direction = match position.cmp(&last_discrepancy) {
@@ -165,7 +165,7 @@ pub async fn search(controller: Controller, command: u8) -> Vec<[u8; 8]> {
             };
             code[index / 8] &= !(1 << (index % 8));
             code[index / 8] |= u8::from(direction) << (index % 8);
-            controller.write_bit(direction).await;
+            controller.bit_write(direction).await;
         }
         found.push(code);
         if discrepancy == 0 {

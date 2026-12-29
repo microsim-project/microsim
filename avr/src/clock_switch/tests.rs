@@ -36,12 +36,12 @@ fn fused(cksel: u8, sut: u8) -> Fused {
 /// A board without a chip, with a clock of `hz` on XTAL1, and what reads it.
 fn clock_board(hz: u64) -> (Sim, InputId) {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
-    let net = sim.add_net("XTAL1");
-    let driver = sim.build_component("X1", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
+    let rails = sim.supply_add("VCC", "GND", 5.0);
+    let net = sim.net_add("XTAL1");
+    let driver = sim.component_build("X1", None).on(rails).driver_add(net, Electrical::PLACEHOLDER);
     sim.drive(driver, Drive::Clock(Square::new(Frequency::from_hz(hz), Time::ZERO)));
     let thresholds = atmega32u4::device().xtal1_thresholds.clone();
-    let input = sim.nets_mut().add_input(net, rails, thresholds, Time::ZERO);
+    let input = sim.nets_mut().input_add(net, rails, thresholds, Time::ZERO);
     sim.settle(Time::ZERO).unwrap();
     (sim, input)
 }
@@ -175,9 +175,9 @@ fn an_external_clock_runs_6_ck_after_exte_is_set() {
 #[test]
 fn starting_a_clock_that_the_board_does_not_give_is_a_fault() {
     let (mut sim, xtal) = crystal_board(CRYSTAL_HZ);
-    let rails = sim.add_supply("AVCC", "AGND", 5.0);
+    let rails = sim.supply_add("AVCC", "AGND", 5.0);
     let thresholds = atmega32u4::device().xtal1_thresholds.clone();
-    let input = sim.nets_mut().add_input(xtal.input, rails, thresholds, Time::ZERO);
+    let input = sim.nets_mut().input_add(xtal.input, rails, thresholds, Time::ZERO);
     let start = |excksel: u8| {
         let mut switch =
             ClockSwitch::new(Fused { xtal1: Some(input), xtal, ..fused(0b0010, 0b10) });
@@ -422,7 +422,7 @@ fn switching_to_the_crystal_waits_for_it_and_runs_the_cpu_at_16_mhz() {
 /// What starting the crystal oscillator, for 8 to 16 MHz, comes to on `board`,
 /// which runs from the RC oscillator, after `before`.
 /// CLKSEL0 is at `clksel0`, and CLKSEL1 after it.
-fn start_crystal(
+fn crystal_start(
     board: Board,
     clksel0: u16,
     before: impl FnOnce(&mut crate::asm::Asm),
@@ -440,8 +440,8 @@ fn start_crystal(
 #[test]
 fn starting_a_crystal_that_the_board_does_not_have_is_a_fault() {
     let board = || Board::new(atmega32u4::device());
-    assert_eq!(start_crystal(board().crystal(CRYSTAL_HZ), CLKSEL0, |_| ()), Ok(Stop::Halted));
-    let fault = start_crystal(board(), CLKSEL0, |_| ()).unwrap_err();
+    assert_eq!(crystal_start(board().crystal(CRYSTAL_HZ), CLKSEL0, |_| ()), Ok(Stop::Halted));
+    let fault = crystal_start(board(), CLKSEL0, |_| ()).unwrap_err();
     assert!(fault.contains("a clock that the board does not have (CLKSEL0 EXTE)"), "{fault}");
 }
 
@@ -451,7 +451,7 @@ fn starting_a_crystal_that_the_board_does_not_have_is_a_fault() {
 fn starting_a_crystal_without_load_capacitors_is_a_finding() {
     let crystal = Crystal::new(Frequency::from_hz(CRYSTAL_HZ));
     let board = Board::new(atmega32u4::device()).crystal_alone(crystal);
-    let fault = start_crystal(board, CLKSEL0, |_| ()).unwrap_err();
+    let fault = crystal_start(board, CLKSEL0, |_| ()).unwrap_err();
     let what = "the low power crystal oscillator started without a load capacitor on XTAL1";
     assert!(fault.contains(what), "{fault}");
 }
@@ -464,8 +464,8 @@ fn starting_the_crystal_with_xtal2_driven_by_its_port_is_a_fault() {
     // Section 8.11.1.
     const CLKSEL0: u16 = 0xD0;
     let board = || Board::new(crate::atmega16u2::device()).crystal(CRYSTAL_HZ);
-    assert_eq!(start_crystal(board(), CLKSEL0, |_| ()), Ok(Stop::Halted));
-    let fault = start_crystal(board(), CLKSEL0, |p| _ = p.ldi(18, 1).out(DDRC, 18)).unwrap_err();
+    assert_eq!(crystal_start(board(), CLKSEL0, |_| ()), Ok(Stop::Halted));
+    let fault = crystal_start(board(), CLKSEL0, |p| _ = p.ldi(18, 1).out(DDRC, 18)).unwrap_err();
     assert!(fault.contains("U1 (ATmega16U2) on the board, a driver"), "{fault}");
 }
 

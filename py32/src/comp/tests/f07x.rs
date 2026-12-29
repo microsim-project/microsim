@@ -25,7 +25,7 @@ fn chip() -> Bench {
 /// The same with `config`.
 fn chip_with(config: Config) -> Bench {
     let mut chip = Chip::with(config, COMP3).enable(RCC_APBENR2, 0b111 << 20);
-    chip.mcu.set_volts(3.2);
+    chip.mcu.volts_set(3.2);
     chip.at(100);
     Bench { chip, sources: BTreeMap::new() }
 }

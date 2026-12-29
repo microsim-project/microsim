@@ -187,17 +187,17 @@ pub const G0: Layout = Layout {
 
 /// The model of the STM32C0's SYSCFG.
 pub const MODEL: Model =
-    Model { add: add_c0, registers: REGISTERS, signals: &[], optional: ITLINES, unraised: &[] };
+    Model { add: c0_add, registers: REGISTERS, signals: &[], optional: ITLINES, unraised: &[] };
 
 /// The model of the STM32G0's SYSCFG, which has no SYSCFG_CFGR3.
 pub const G0_MODEL: Model =
-    Model { add: add_g0, registers: G0_REGISTERS, signals: &[], optional: ITLINES, unraised: &[] };
+    Model { add: g0_add, registers: G0_REGISTERS, signals: &[], optional: ITLINES, unraised: &[] };
 
-fn add_c0(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+fn c0_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add(&C0, description, chip, cx);
 }
 
-fn add_g0(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+fn g0_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add(&G0, description, chip, cx);
 }
 
@@ -389,7 +389,7 @@ pub fn add(
         .iter()
         .map(|remap| {
             let net = cx.signal(&remap.signal());
-            let driver = cx.sim.add_driver(net, INTERNAL);
+            let driver = cx.sim.driver_add(net, INTERNAL);
             let now = cx.sim.now();
             cx.sim.nets_mut().drive(driver, Drive::Low, now);
             (*remap, driver)
@@ -399,12 +399,12 @@ pub fn add(
     // on.
     let fast = chip.family.strengths.iter().map(|strength| {
         let net = cx.signal(strength.signal);
-        cx.sim.add_driver(net, INTERNAL)
+        cx.sim.driver_add(net, INTERNAL)
     });
     let fast = fast.collect();
     let irtim = if chip.routes.iter().any(|route| route.signal == IR_OUT) {
         let output = cx.signal(IR_OUT);
-        let output = cx.sim.add_driver(output, INTERNAL);
+        let output = cx.sim.driver_add(output, INTERNAL);
         let carrier = cx.signal(CARRIER);
         let envelopes = envelopes(chip).map(|signal| cx.signal(signal));
         Some(Irtim { output, carrier, envelopes })
@@ -509,7 +509,7 @@ impl Regs {
         Ok(())
     }
 
-    fn read_register(
+    fn register_read(
         &mut self,
         addr: u32,
         size: Size,
@@ -528,7 +528,7 @@ impl Regs {
         })
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         addr: u32,
         size: Size,
@@ -538,8 +538,8 @@ impl Regs {
         self.check(size, cx)?;
         let offset = addr - self.base;
         match offset {
-            reg::CFGR1 => self.write_cfgr1(value, cx)?,
-            reg::CFGR2 => self.write_cfgr2(value)?,
+            reg::CFGR1 => self.cfgr1_write(value, cx)?,
+            reg::CFGR2 => self.cfgr2_write(value)?,
             reg::CFGR3 if self.layout.cfgr3 => {
                 // Section 9.1.3: for products not listed in a bitfield's
                 // conditions, "consider the bitfield as reserved and keep it
@@ -560,7 +560,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cfgr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cfgr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let pef = if self.layout.sram_pef { SRAM_PEF } else { 0 };
         if value & !(self.layout.locks | pef) != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SYSCFG_CFGR2" });
@@ -577,7 +577,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cfgr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cfgr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !self.cfgr1_bits != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SYSCFG_CFGR1" });
         }
@@ -612,7 +612,7 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.read_register(addr, size, cx)
+        self.register_read(addr, size, cx)
     }
 
     fn write(
@@ -622,7 +622,7 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.write_register(addr, size, value, cx)
+        self.register_write(addr, size, value, cx)
     }
 }
 

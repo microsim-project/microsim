@@ -9,11 +9,11 @@ use microsim_asm::thumb_asm;
 use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::{ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32c031::{Config, device};
-use crate::testing::{in_u1, place_crystal};
+use crate::testing::{crystal_place, in_u1};
 
 const RCC: u32 = 0x4002_1000;
 /// The crystal's start-up, in cycles at 12 MHz.
@@ -44,14 +44,14 @@ struct Bench {
 fn bare() -> Bench {
     let mut mcu =
         Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
     Bench { mcu }
 }
 
 /// A board with an LSE crystal that starts in 1 ms.
 fn bench() -> Bench {
     let mut b = bare();
-    place_crystal(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+    crystal_place(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
     b
 }
 

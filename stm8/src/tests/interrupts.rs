@@ -50,7 +50,7 @@ fn an_interrupt_waits_until_its_level_is_higher() {
          start: nop\n rim\n jra .\n irq1: jra ."
     );
     let mut machine = machine(hex);
-    machine.cpu.set_requests(requests(1 << 1, &[(1, LEVEL1)]));
+    machine.cpu.requests_set(requests(1 << 1, &[(1, LEVEL1)]));
     assert_eq!(machine.cpu.step(&mut machine.mem), Ok(Step::Ran(2)), "INT");
     assert_eq!(machine.cpu.step(&mut machine.mem), Ok(Step::Ran(1)), "NOP");
     assert_eq!(machine.cpu.step(&mut machine.mem), Ok(Step::Ran(1)), "RIM");
@@ -71,7 +71,7 @@ fn an_interrupt_saves_the_context() {
     let mut machine = machine(hex);
     machine.run(super::MAX_STEPS).unwrap();
     let main = machine.cpu.registers();
-    machine.cpu.set_requests(requests(1 << 1, &[(1, LEVEL1)]));
+    machine.cpu.requests_set(requests(1 << 1, &[(1, LEVEL1)]));
     assert_eq!(machine.step(), Ok(9));
     let registers = machine.cpu.registers();
     // The PC of the JRA, at 0x8010 + 11, which runs again after IRET.
@@ -93,9 +93,9 @@ fn iret_returns_from_an_interrupt() {
     let mut machine = machine(hex);
     machine.run(super::MAX_STEPS).unwrap();
     let main = machine.cpu.registers();
-    machine.cpu.set_requests(requests(1 << 1, &[(1, LEVEL1)]));
+    machine.cpu.requests_set(requests(1 << 1, &[(1, LEVEL1)]));
     machine.step().unwrap();
-    machine.cpu.set_requests(Requests::default());
+    machine.cpu.requests_set(Requests::default());
     machine.run(super::MAX_STEPS).unwrap();
     assert_eq!(machine.cpu.registers(), main);
 }
@@ -106,9 +106,9 @@ fn iret_returns_from_an_interrupt() {
 fn the_highest_software_priority_goes_first() {
     let mut machine = machine(stm8_asm!("rim\n jra ."));
     machine.step().unwrap();
-    machine.cpu.set_requests(requests(0b110, &[(1, LEVEL1), (2, LEVEL2)]));
+    machine.cpu.requests_set(requests(0b110, &[(1, LEVEL1), (2, LEVEL2)]));
     assert_eq!(machine.cpu.next_interrupt(), Some(2));
-    machine.cpu.set_requests(requests(0b110, &[(1, LEVEL3), (2, LEVEL2)]));
+    machine.cpu.requests_set(requests(0b110, &[(1, LEVEL3), (2, LEVEL2)]));
     assert_eq!(machine.cpu.next_interrupt(), Some(1));
 }
 
@@ -120,7 +120,7 @@ fn the_lowest_irq_goes_first_at_the_same_priority() {
     let mut machine = machine(stm8_asm!("rim\n jra ."));
     machine.step().unwrap();
     let pending = 1 << 7 | 1 << 12 | 1 << 29;
-    machine.cpu.set_requests(requests(pending, &[]));
+    machine.cpu.requests_set(requests(pending, &[]));
     assert_eq!(machine.cpu.next_interrupt(), Some(7));
 }
 
@@ -134,7 +134,7 @@ fn priorities_are_in_two_bits_each() {
     let mut priorities = [0xFF; 8];
     priorities[1] = 0b1111_0001;
     let requests = Requests { pending: 1 << 4 | 1 << 5, priorities };
-    machine.cpu.set_requests(requests);
+    machine.cpu.requests_set(requests);
     assert_eq!(machine.cpu.next_interrupt(), Some(5));
 }
 
@@ -149,12 +149,12 @@ fn interrupts_nest_by_priority() {
     );
     let mut machine = machine(hex);
     machine.run(super::MAX_STEPS).unwrap();
-    machine.cpu.set_requests(requests(1 << 1, &[(1, LEVEL1), (2, LEVEL1)]));
+    machine.cpu.requests_set(requests(1 << 1, &[(1, LEVEL1), (2, LEVEL1)]));
     assert_eq!(machine.cpu.step(&mut machine.mem), Ok(Step::Entered { irq: 1, cycles: 9 }));
     machine.step().unwrap();
-    machine.cpu.set_requests(requests(1 << 2, &[(1, LEVEL1), (2, LEVEL1)]));
+    machine.cpu.requests_set(requests(1 << 2, &[(1, LEVEL1), (2, LEVEL1)]));
     assert_eq!(machine.cpu.next_interrupt(), None, "the same level");
-    machine.cpu.set_requests(requests(1 << 2, &[(1, LEVEL1), (2, LEVEL2)]));
+    machine.cpu.requests_set(requests(1 << 2, &[(1, LEVEL1), (2, LEVEL2)]));
     assert_eq!(machine.cpu.step(&mut machine.mem), Ok(Step::Entered { irq: 2, cycles: 9 }));
     assert_eq!(level(machine.cpu.registers().cc), LEVEL2);
     assert_eq!(ram(&machine, TOP - 9 - 8), I0, "CC at level 1 is saved");
@@ -167,7 +167,7 @@ fn tli_cannot_be_masked() {
     let hex = stm8_asm!("int start\n int start\n int tli\n start: sim\n jra .\n tli: jra .");
     let mut machine = machine(hex);
     machine.run(super::MAX_STEPS).unwrap();
-    machine.cpu.set_requests(requests(1, &[(0, LEVEL1)]));
+    machine.cpu.requests_set(requests(1, &[(0, LEVEL1)]));
     assert_eq!(machine.cpu.step(&mut machine.mem), Ok(Step::Entered { irq: 0, cycles: 9 }));
     let registers = machine.cpu.registers();
     assert_eq!((registers.pc, level(registers.cc)), (0x8008, LEVEL3));
@@ -179,7 +179,7 @@ fn tli_cannot_be_masked() {
 fn there_are_30_irqs() {
     let mut machine = machine(stm8_asm!("rim\n jra ."));
     machine.step().unwrap();
-    machine.cpu.set_requests(requests(0xC000_0000, &[]));
+    machine.cpu.requests_set(requests(0xC000_0000, &[]));
     assert_eq!(machine.cpu.next_interrupt(), None);
 }
 
@@ -188,7 +188,7 @@ fn there_are_30_irqs() {
 #[test]
 fn reset_forgets_the_requests() {
     let mut machine = machine(stm8_asm!("rim\n jra ."));
-    machine.cpu.set_requests(requests(1 << 1, &[(1, LEVEL1)]));
+    machine.cpu.requests_set(requests(1 << 1, &[(1, LEVEL1)]));
     machine.reset();
     machine.step().unwrap();
     assert_eq!(machine.cpu.next_interrupt(), None);
@@ -237,12 +237,12 @@ fn an_interrupt_wakes_the_core_from_wfi() {
     );
     let mut machine = machine(hex);
     assert_eq!(machine.run(super::MAX_STEPS), Ok(Stop::Asleep));
-    machine.cpu.set_requests(requests(1 << 1, &[(1, LEVEL1)]));
+    machine.cpu.requests_set(requests(1 << 1, &[(1, LEVEL1)]));
     assert_eq!(machine.cpu.step(&mut machine.mem), Ok(Step::Entered { irq: 1, cycles: 0 }));
     let registers = machine.cpu.registers();
     assert_eq!(machine.cpu.sleeping(), None);
     assert_eq!((u32::from(registers.sp), level(registers.cc)), (TOP - 9, LEVEL1));
-    machine.cpu.set_requests(Requests::default());
+    machine.cpu.requests_set(Requests::default());
     assert_eq!(machine.run(super::MAX_STEPS), Ok(Stop::Halted));
     let registers = machine.cpu.registers();
     assert_eq!((registers.a, u32::from(registers.sp), registers.pc), (0x2B, TOP, 0x8015));
@@ -258,13 +258,13 @@ fn iret_goes_back_to_sleep_with_al_set() {
          start: ld a, #0x1A\n wfi\n jra .\n irq1: inc 0x10\n iret"
     );
     let mut machine = machine(hex);
-    machine.cpu.set_al(true);
+    machine.cpu.al_set(true);
     machine.run(super::MAX_STEPS).unwrap();
     let saved = context(&machine, TOP);
     for wakes in 1..=2 {
-        machine.cpu.set_requests(requests(1 << 1, &[(1, LEVEL1)]));
+        machine.cpu.requests_set(requests(1 << 1, &[(1, LEVEL1)]));
         machine.step().unwrap();
-        machine.cpu.set_requests(Requests::default());
+        machine.cpu.requests_set(Requests::default());
         assert_eq!(machine.run(super::MAX_STEPS), Ok(Stop::Asleep));
         assert_eq!(ram(&machine, 0x10), wakes);
         let registers = machine.cpu.registers();
@@ -280,9 +280,9 @@ fn iret_with_al_set_from_another_interrupt_is_unsupported() {
     let hex =
         stm8_asm!("int start\n int start\n int start\n int irq1\n start: rim\n jra .\n irq1: iret");
     let mut machine = machine(hex);
-    machine.cpu.set_al(true);
+    machine.cpu.al_set(true);
     machine.run(super::MAX_STEPS).unwrap();
-    machine.cpu.set_requests(requests(1 << 1, &[(1, LEVEL1)]));
+    machine.cpu.requests_set(requests(1 << 1, &[(1, LEVEL1)]));
     machine.step().unwrap();
     machine.step().unwrap();
     assert!(matches!(machine.step(), Err(ComponentFault::Unsupported { .. })), "IRET");

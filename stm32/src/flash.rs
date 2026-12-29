@@ -323,11 +323,11 @@ impl Regs {
 
     /// The addresses from 0 are this peripheral's, also while the SRAM or the
     /// system memory shows there.
-    fn check_address(&self, addr: u32) -> Result<(), PeripheralFault> {
+    fn address_check(&self, addr: u32) -> Result<(), PeripheralFault> {
         if addr < self.flash.1 { Err(PeripheralFault::BadDataAddress { addr }) } else { Ok(()) }
     }
 
-    fn check_gate(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn gate_check(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
             return refused("the flash interface with its clock disabled in RCC");
         }
@@ -403,7 +403,7 @@ impl Regs {
     }
 
     /// The core writes to the flash.
-    fn write_flash(
+    fn flash_write(
         &mut self,
         addr: u32,
         size: Size,
@@ -413,7 +413,7 @@ impl Regs {
         if cx.outside() {
             return refused("a write to the flash by a debugger or a DMA");
         }
-        self.check_gate(cx)?;
+        self.gate_check(cx)?;
         if self.busy {
             return refused("a write to the flash while FLASH_SR's BSY1 is set");
         }
@@ -475,7 +475,7 @@ impl Regs {
 
     // ---- registers ----
 
-    fn write_acr(&mut self, new: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn acr_write(&mut self, new: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if (new ^ ACR_RESET) & !ACR_FIELDS != 0 {
             return refused("changing a reserved bit of FLASH_ACR");
         }
@@ -493,13 +493,13 @@ impl Regs {
         // TODO: on hardware, how long until the new LATENCY reads back
         // ("a new write into the bitfield becomes effective when it returns
         // the same value upon read"). The model makes it at once.
-        cx.shared_mut::<Shared>().clocks.set_flash_latency(latency)?;
+        cx.shared_mut::<Shared>().clocks.flash_latency_set(latency)?;
         self.acr = new;
         Ok(())
     }
 
     /// Take a key for FLASH_CR, section 4.3.4.
-    fn write_key(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn key_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if self.cr & LOCK == 0 {
             return refused("a key in FLASH_KEYR while FLASH_CR is not locked");
         }
@@ -517,7 +517,7 @@ impl Regs {
     }
 
     /// Write FLASH_CR, section 4.7.5. A write while it is locked does nothing.
-    fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.cr & LOCK != 0 {
             return Ok(());
         }
@@ -568,8 +568,8 @@ impl MemoryMapped for Regs {
         if self.is_flash(addr, cx) {
             return self.defer(cx);
         }
-        self.check_address(addr)?;
-        self.check_gate(cx)?;
+        self.address_check(addr)?;
+        self.gate_check(cx)?;
         let offset = addr - self.base;
         let value = match offset & !3 {
             reg::ACR => self.acr,
@@ -594,16 +594,16 @@ impl MemoryMapped for Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         if self.is_flash(addr, cx) {
-            return self.write_flash(addr, size, value, cx);
+            return self.flash_write(addr, size, value, cx);
         }
-        self.check_address(addr)?;
-        self.check_gate(cx)?;
+        self.address_check(addr)?;
+        self.gate_check(cx)?;
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
         let written = value << shift & mask;
         match offset & !3 {
-            reg::ACR => self.write_acr(self.acr & !mask | written, cx),
-            reg::KEYR => self.write_key(value),
+            reg::ACR => self.acr_write(self.acr & !mask | written, cx),
+            reg::KEYR => self.key_write(value),
             reg::SR if written & !(CLEARED | BSY1 | CFGBSY) != 0 => {
                 refused("setting a reserved bit of FLASH_SR")
             }
@@ -611,7 +611,7 @@ impl MemoryMapped for Regs {
                 self.sr &= !written;
                 Ok(())
             }
-            reg::CR => self.write_cr(self.cr & !mask | written, cx),
+            reg::CR => self.cr_write(self.cr & !mask | written, cx),
             reg::OPTKEYR => refused("the option bytes (FLASH_OPTKEYR)"),
             _ => Err(self.names.no_model(offset)),
         }

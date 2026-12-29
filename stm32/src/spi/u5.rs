@@ -234,7 +234,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let apb = apb_of(chip, name).expect("an SPI interface is on an APB");
     let [sck, mosi, miso, nss] = ["SCK", "MOSI", "MISO", "NSS"].map(|signal| {
         let net = cx.signal(&format!("{name}_{signal}"));
-        let driver = cx.sim.add_driver(net, INTERNAL);
+        let driver = cx.sim.driver_add(net, INTERNAL);
         Pin { driver, input: cx.signal(&format!("{name}_{}", input_signal(signal))) }
     });
     let sck_out = cx.signal(&format!("{name}_SCK"));
@@ -299,7 +299,7 @@ async fn behaviour(cx: Cx<Regs>) {
         let nss = cx.regs(|regs| regs.watched_nss());
         let nss_changed = nss.map(|net| cx.changed(net));
         if first(nss_changed.into_iter().chain([cx.written()])).await.0 == 0 && nss.is_some() {
-            cx.access(Regs::check_nss);
+            cx.access(Regs::nss_check);
         }
     }
 }
@@ -535,14 +535,14 @@ impl Regs {
     }
 
     /// The last bit of `frame` was captured, and `received` came in.
-    fn end_frame(&mut self, frame: Frame, received: Option<u32>, cx: &mut BusCx) {
+    fn frame_end(&mut self, frame: Frame, received: Option<u32>, cx: &mut BusCx) {
         if self.in_crc {
             // Section 68.5.2: CRCE "is set if the value received in the shift
             // register does not match the receiver SPI_RXCRC value".
             if received.is_some_and(|received| received != self.crc.expected(frame.bits)) {
                 self.flags |= CRCE;
             }
-            self.end_transfer();
+            self.transfer_end();
             return;
         }
         self.done += u32::from(self.tsize > 0);
@@ -565,13 +565,13 @@ impl Regs {
             }
         }
         if is_last && !self.has_crc() {
-            self.end_transfer();
+            self.transfer_end();
         }
     }
 
     /// TSIZE frames, and the CRC, are through: section 68.8.1 has CSTART
     /// cleared "when end of transfer (EOT) flag is set".
-    fn end_transfer(&mut self) {
+    fn transfer_end(&mut self) {
         self.flags |= EOT;
         self.cr1 &= !CSTART;
         self.is_over = true;
@@ -690,7 +690,7 @@ impl Regs {
             Hold::Working(BY)
         };
         if std::mem::replace(&mut self.told, hold) != hold {
-            cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+            cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
         }
     }
 
@@ -721,7 +721,7 @@ impl Regs {
     /// Take a mode fault if the controller sees NSS active. An NSS that floats,
     /// or is at a level nobody knows, is a finding with SPE set, and inactive
     /// if it is allowed.
-    fn check_nss(&mut self, cx: &mut BusCx) {
+    fn nss_check(&mut self, cx: &mut BusCx) {
         let is_fault = if let Some(net) = self.watched_nss() {
             let level = cx.nets.level(net);
             if self.is_on()
@@ -760,7 +760,7 @@ impl Regs {
     fn switch(&mut self, cx: &mut BusCx) {
         let on = self.is_on();
         let shared = cx.shared_mut::<Shared>();
-        shared.clocks.hold_pclk(on);
+        shared.clocks.pclk_hold(on);
         self.pclk = shared.clocks.divider(self.apb);
         self.enabled += 1;
         self.cr1 &= !CSTART;
@@ -773,13 +773,13 @@ impl Regs {
         self.owed = [0; 2];
         (self.in_crc, self.is_over, self.suspending) = (false, false, false);
         (self.shifting, self.closing) = (false, false);
-        self.reset_crc();
+        self.crc_reset();
         let sck = cx.nets.level(self.pins.sck.input);
         self.target = Target::new(cx.time(), sck);
         self.rest_pins(cx);
     }
 
-    fn reset_crc(&mut self) {
+    fn crc_reset(&mut self) {
         let full = self.cr1 & CRC33_17 != 0;
         let polynomial = if self.is_limited {
             u64::from(self.crcpoly & 0xFFFF) | u64::from(full) << 16
@@ -792,7 +792,7 @@ impl Regs {
     // ---- registers ----
 
     /// A fault if SPE cannot be set with the settings as they are.
-    fn check_settings(&self) -> Result<(), PeripheralFault> {
+    fn settings_check(&self) -> Result<(), PeripheralFault> {
         if self.bits() < 4 {
             return refused("an SPI's DSIZE below 3, which is \"not used\"");
         }
@@ -822,7 +822,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !CR1_BITS != 0 {
             return refused(RESERVED);
         }
@@ -860,11 +860,11 @@ impl Regs {
         self.suspending |= value & CSUSP != 0;
         if !on {
             // While SPE is clear the CRC has its initial values.
-            self.reset_crc();
+            self.crc_reset();
         }
         if on && !was_on {
-            self.reset_crc();
-            if let Err(fault) = self.check_settings() {
+            self.crc_reset();
+            if let Err(fault) = self.settings_check() {
                 self.cr1 = old;
                 return Err(fault);
             }
@@ -879,11 +879,11 @@ impl Regs {
         } else if !on {
             self.rest_pins(cx);
         }
-        self.check_nss(cx);
+        self.nss_check(cx);
         Ok(())
     }
 
-    fn write_cfg1(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cfg1_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & !CFG1_BITS != 0 || self.is_limited && value & LIMITED_RESERVED != 0 {
             return refused(RESERVED);
         }
@@ -900,7 +900,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cfg2(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cfg2_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !CFG2_BITS != 0 {
             return refused(RESERVED);
         }
@@ -918,12 +918,12 @@ impl Regs {
         }
         self.cfg2 = value;
         self.rest_pins(cx);
-        self.check_nss(cx);
+        self.nss_check(cx);
         Ok(())
     }
 
     /// Put the frames of an access in TxFIFO, the lowest first.
-    fn write_txdr(&mut self, value: u32, size: Size) -> Result<(), PeripheralFault> {
+    fn txdr_write(&mut self, value: u32, size: Size) -> Result<(), PeripheralFault> {
         if !self.is_on() {
             return refused("writing SPI_TXDR while SPE is clear");
         }
@@ -953,7 +953,7 @@ impl Regs {
 
     /// Take the frames of an access from RxFIFO, or zeros for those that it
     /// does not have (section 68.4.12).
-    fn read_rxdr(&mut self, size: Size) -> Result<u32, PeripheralFault> {
+    fn rxdr_read(&mut self, size: Size) -> Result<u32, PeripheralFault> {
         if !self.is_on() {
             // Section 68.8.1: "receive data register is read zero".
             return Ok(0);
@@ -980,7 +980,7 @@ impl Regs {
         }
     }
 
-    fn read_register(&mut self, offset: u32, size: Size) -> Result<u32, PeripheralFault> {
+    fn register_read(&mut self, offset: u32, size: Size) -> Result<u32, PeripheralFault> {
         // Section 68.8.11: SPI3 has only the low halves of the CRC's registers
         // and of SPI_UDRDR.
         let wide = if self.is_limited { 0xFFFF } else { u32::MAX };
@@ -993,7 +993,7 @@ impl Regs {
             reg::SR => self.sr(),
             reg::AUTOCR => self.autocr,
             reg::IFCR | reg::TXDR => 0,
-            reg::RXDR => self.read_rxdr(size)?,
+            reg::RXDR => self.rxdr_read(size)?,
             reg::CRCPOLY => self.crcpoly & wide,
             reg::TXCRC => self.crc.sent() & wide,
             reg::RXCRC => self.crc.received() & wide,
@@ -1002,7 +1002,7 @@ impl Regs {
         })
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -1010,7 +1010,7 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match offset {
-            reg::CR1 => return self.write_cr1(value, cx),
+            reg::CR1 => return self.cr1_write(value, cx),
             reg::CR2 => {
                 if value >> 16 != 0 || self.is_limited && value >> 10 != 0 {
                     return refused(RESERVED);
@@ -1021,8 +1021,8 @@ impl Regs {
                 }
                 self.tsize = value;
             }
-            reg::CFG1 => return self.write_cfg1(value),
-            reg::CFG2 => return self.write_cfg2(value, cx),
+            reg::CFG1 => return self.cfg1_write(value),
+            reg::CFG2 => return self.cfg2_write(value, cx),
             reg::IER if value & !IER_BITS != 0 => return refused(RESERVED),
             reg::IER => self.ier = value,
             reg::IFCR if value & !CLEARED != 0 => return refused(RESERVED),
@@ -1034,7 +1034,7 @@ impl Regs {
             // SPE protects these three (sections 68.8.8, 68.8.11 and 68.8.14).
             reg::AUTOCR | reg::CRCPOLY | reg::UDRDR if self.is_on() => {}
             reg::AUTOCR => self.autocr = value,
-            reg::TXDR => return self.write_txdr(value, size),
+            reg::TXDR => return self.txdr_write(value, size),
             reg::CRCPOLY => self.crcpoly = value,
             reg::UDRDR => self.udrdr = value,
             // Section 68.8.10: "Writing to the register is ignored."
@@ -1045,7 +1045,7 @@ impl Regs {
     }
 
     /// The offset of the register an access is to.
-    fn check_access(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn access_check(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
             return refused("an SPI interface with its clock disabled in RCC");
         }
@@ -1062,8 +1062,8 @@ const RESERVED: &str = "a reserved bit of an SPI register";
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let offset = self.check_access(addr, size, cx)?;
-        self.noting(cx, |regs, _| regs.read_register(offset, size))
+        let offset = self.access_check(addr, size, cx)?;
+        self.noting(cx, |regs, _| regs.register_read(offset, size))
     }
 
     fn write(
@@ -1073,8 +1073,8 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let offset = self.check_access(addr, size, cx)?;
-        self.noting(cx, |regs, cx| regs.write_register(offset, value, size, cx))
+        let offset = self.access_check(addr, size, cx)?;
+        self.noting(cx, |regs, cx| regs.register_write(offset, value, size, cx))
     }
 }
 
@@ -1087,9 +1087,9 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared_mut::<Shared>();
-        shared.gates.set_hold(self.gate, Hold::Idle);
+        shared.gates.hold_set(self.gate, Hold::Idle);
         if self.is_on() {
-            shared.clocks.hold_pclk(false);
+            shared.clocks.pclk_hold(false);
         }
         self.clone_from(initial);
         Ok(())

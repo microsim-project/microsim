@@ -12,7 +12,7 @@ use microsim_core::sim::net::{Drive, Element, Level, NetId};
 use microsim_core::sim::{Quantity, Sim, Stop, Time};
 use microsim_core::units::Resistance;
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
-use microsim_loader::{EM_MSP430, parse_elf};
+use microsim_loader::{EM_MSP430, elf_parse};
 
 use super::ctl1;
 use crate::chip::tests::{config, named, of_u1, r, standalone_in};
@@ -39,15 +39,15 @@ fn built(config: Config, elf: &[u8]) -> Standalone {
 /// The same in `sim`, for a config with something of it.
 fn built_in(sim: Sim, config: Config, elf: &[u8]) -> Standalone {
     let mut mcu = standalone_in(sim, config).unwrap();
-    mcu.set_volts(3.0);
-    mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    mcu.volts_set(3.0);
+    mcu.load(&elf_parse(elf, EM_MSP430).unwrap()).unwrap();
     mcu
 }
 
 /// A resistor of `ohms` between `ends`, as the part `reference`.
 fn resistor(mcu: &mut Standalone, reference: &str, ends: [NetId; 2], ohms: u64) {
-    let mut part = mcu.sim.build_component(reference, Some("resistor")).on(mcu.rails);
-    part.add_element(Element::Resistor { ends, resistance: Resistance::from_ohms(ohms) });
+    let mut part = mcu.sim.component_build(reference, Some("resistor")).on(mcu.rails);
+    part.element_add(Element::Resistor { ends, resistance: Resistance::from_ohms(ohms) });
 }
 
 /// A divider on the pin `pin`: `up` ohms to VCC and `down` to GND.
@@ -490,7 +490,7 @@ fn refout_with_vcc_below_the_references_least_faults() {
          mov #0x0260, &0x01b0
          jmp ."
     ));
-    mcu.set_volts(2.5);
+    mcu.volts_set(2.5);
     assert!(undefined(mcu, "VCC,REF+"));
 }
 
@@ -734,7 +734,7 @@ fn sampled_with_mclk_slow(step: Option<Time>) -> (u16, Time) {
     let input = bench(&mut mcu, "P1.1");
     mcu.drive(input, Drive::Low);
     if let Some(step) = step {
-        mcu.schedule_drive(input, Drive::High, Time::from_us(SHI_US) + step);
+        mcu.driver_schedule(input, Drive::High, Time::from_us(SHI_US) + step);
     }
     run_to(&mut mcu, 2_000);
     let rising = mcu.nets().history(mcu.pad("P1.2").unwrap());

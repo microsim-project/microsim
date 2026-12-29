@@ -12,7 +12,7 @@ use microsim_avr::atmega2560::{Config, Standalone, Stop, device};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
 use microsim_devices::serial::SerialPort;
-use microsim_loader::{EM_AVR, parse_elf};
+use microsim_loader::{EM_AVR, elf_parse};
 
 use crate::crystal;
 
@@ -35,7 +35,7 @@ fn board() -> Standalone {
 /// reaches.
 #[test]
 fn the_firmware_has_code_above_128_kb_and_a_table_above_64_kb() {
-    let segments = parse_elf(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap();
+    let segments = elf_parse(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap();
     let starts: Vec<u32> = segments.iter().map(|segment| segment.addr).collect();
     assert!(starts.contains(&0x3_0000), "{starts:x?}");
     assert!(starts.contains(&0x1_8000), "{starts:x?}");
@@ -44,22 +44,22 @@ fn the_firmware_has_code_above_128_kb_and_a_table_above_64_kb() {
 #[test]
 fn the_firmware_runs_above_128_kb_and_says_so_on_txd() {
     let mut mcu = board();
-    mcu.load(&parse_elf(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap()).unwrap();
+    mcu.load(&elf_parse(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap()).unwrap();
     let (rxd, txd, pl0) =
         (mcu.pad("PE0").unwrap(), mcu.pad("PE1").unwrap(), mcu.pad("PL0").unwrap());
-    let adapter = mcu.sim.add_component("adapter", None);
-    mcu.sim.set_rails(adapter, mcu.rails);
+    let adapter = mcu.sim.component_add("adapter", None);
+    mcu.sim.rails_set(adapter, mcu.rails);
     let mut port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, 38_400);
-    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let script = bench.spawn(|_| async move {
-        let reply = port.receive_bytes(20).await;
+        let reply = port.bytes_receive(20).await;
         cx.stop();
         reply
     });
 
     assert_eq!(mcu.run_until(Time::from_secs(1)), Ok(Stop::Requested));
-    let reply = mcu.sim.take_result(&script).unwrap();
+    let reply = mcu.sim.result_take(&script).unwrap();
     assert_eq!(String::from_utf8_lossy(&reply), "ELPM above 64K\nfar4\n");
     // far_wait toggles PL0 four times, from low: low, high, low, high, low.
     let history = mcu.nets().history(pl0);

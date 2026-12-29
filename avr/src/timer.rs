@@ -646,7 +646,7 @@ impl Timer {
     }
 
     /// Drive the nets of the ADC's triggers as their flags are now.
-    pub fn drive_triggers(&mut self, cx: &mut BusCx) {
+    pub fn triggers_drive(&mut self, cx: &mut BusCx) {
         for &(flag, wired) in &self.triggers {
             let set = self.tifr & flag != 0;
             if set != (self.triggering & flag != 0) {
@@ -781,7 +781,7 @@ impl Timer {
 
     /// Start the prescaler of an asynchronous timer from `time`, an edge of
     /// TOSC1, after which it counts the rising ones.
-    pub fn start_tosc_prescaler(&mut self, time: Time) {
+    pub fn tosc_prescaler_start(&mut self, time: Time) {
         if let Some(tosc) = &mut self.tosc {
             tosc.prescaler_from = time;
         }
@@ -881,7 +881,7 @@ impl Timer {
     /// Section 17.3: "Each half period of the external clock applied must
     /// be longer than one system clock cycle to ensure correct sampling."
     /// A shorter one is a finding: the sampling may miss it.
-    pub fn detect_tn(&mut self, to: u64, cx: &mut BusCx) {
+    pub fn tn_detect(&mut self, to: u64, cx: &mut BusCx) {
         let Some(tn) = self.tn.filter(|_| self.external()) else {
             self.tn_detected = self.tn_detected.max(to);
             return;
@@ -903,13 +903,13 @@ impl Timer {
                     self.tn_high = cx.nets.reading_at(tn, last) == Level::High;
                     self.tn_detected = next - 1;
                 }
-                _ => self.detect_changes(tn, self.settles(tn, cx).min(next).min(to), cx),
+                _ => self.changes_detect(tn, self.settles(tn, cx).min(next).min(to), cx),
             }
         }
     }
 
     /// Run Tn's edge detector up to `to` for each change on its own.
-    fn detect_changes(&mut self, tn: InputId, to: u64, cx: &mut BusCx) {
+    fn changes_detect(&mut self, tn: InputId, to: u64, cx: &mut BusCx) {
         let net = cx.nets.input_net(tn);
         let since = sample_time(cx.clock, self.tn_detected);
         let until = sample_time(cx.clock, to);
@@ -960,14 +960,14 @@ impl Timer {
     /// generated." A change of Tn in the cycle before is a finding. The
     /// datasheet does not say whether a count already on its way from Tn
     /// still comes after the switch, so that is a fault.
-    pub fn select_clock(&mut self, cs: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    pub fn clock_select(&mut self, cs: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let to = self.clocks[usize::from(cs & CS)];
         let to_tn = matches!(to, ClockSelect::Tn { .. });
         if to_tn && self.held {
             return Err(HALTED_TN);
         }
         if to_tn != self.external() {
-            self.switch_tn(to_tn, cx)?;
+            self.tn_switch(to_tn, cx)?;
         }
         // While the prescaler is held in reset, it stands at 0 for any clock.
         if self.own_prescaler && !self.held {
@@ -1038,7 +1038,7 @@ impl Timer {
         if signal == HOLD_PRESCALER && self.external() {
             return Err(HALTED_TN);
         }
-        self.follow_prescaler(cx);
+        self.prescaler_follow(cx);
         if [HOLD_PRESCALER, RESET_PRESCALER].contains(&signal) {
             self.held = signal == HOLD_PRESCALER;
             self.prescaler_from = cx.cycle + self.prescaler_lead;
@@ -1053,7 +1053,7 @@ impl Timer {
     /// was stopped. One that GTCCR held in reset starts, as GTCCR is clear.
     pub fn after_reset(&self, initial: &Timer, cx: &BusCx) -> Timer {
         let mut timer = initial.clone();
-        timer.follow_prescaler(cx);
+        timer.prescaler_follow(cx);
         if !self.own_prescaler {
             let now = cx.cycle + timer.prescaler_lead;
             timer.prescaler_from = if self.held { now } else { self.prescaler_from };
@@ -1071,14 +1071,14 @@ impl Timer {
     /// register stops one of them, and all of them. The datasheets do not say
     /// so. Microchip's simulator core for the ATmega168P does it with one.
     // TODO: measure on hardware whether the prescaler counts on.
-    fn follow_prescaler(&mut self, cx: &BusCx) {
+    fn prescaler_follow(&mut self, cx: &BusCx) {
         let io = cx.shared::<Shared>().io_clock.filter(|_| !self.own_prescaler);
         if let Some(io) = io {
             self.prescaler_lead = cx.cycle_of(io) - cx.cycle;
         }
     }
 
-    fn switch_tn(&mut self, to_tn: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn tn_switch(&mut self, to_tn: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let Some(tn) = self.tn else {
             return Err(PeripheralFault::Undefined {
                 what: "the external clock of a timer whose pin Tn the chip does not have",
@@ -1109,7 +1109,7 @@ impl Timer {
 
     /// Set the waveform generation mode, with TCCRnA. A single-slope mode
     /// counts up.
-    pub fn set_mode(&mut self, mode: Mode, tccra: u8) {
+    pub fn mode_set(&mut self, mode: Mode, tccra: u8) {
         self.counter.mode = mode;
         if mode.slope == Slope::Single {
             self.counter.down = false;
@@ -1118,7 +1118,7 @@ impl Timer {
     }
 
     /// Write TCNTn, which blocks a compare match on the next count.
-    pub fn write_tcnt(&mut self, value: u16) {
+    pub fn tcnt_write(&mut self, value: u16) {
         self.counter.tcnt = value;
         self.shown = None;
         self.frozen = None;
@@ -1136,7 +1136,7 @@ impl Timer {
     /// and the compare register takes it at TOP or BOTTOM as the mode says.
     /// "When using fixed TOP values the unused bits are masked to zero when
     /// any of the OCR1x Registers are written" (section 16.9.3).
-    pub fn write_ocr(&mut self, x: usize, mut value: u16) {
+    pub fn ocr_write(&mut self, x: usize, mut value: u16) {
         let counter = &mut self.counter;
         if let Top::Fixed(top) = counter.mode.top {
             value &= top;
@@ -1181,7 +1181,7 @@ impl Timer {
     /// Drive each output pin with OCnx while COMnx connects it, and leave it
     /// to the port otherwise (sections 15.6 and 16.8). The change is at
     /// `cx.cycle`.
-    pub fn drive_outputs(&mut self, cx: &mut BusCx) {
+    pub fn outputs_drive(&mut self, cx: &mut BusCx) {
         for x in 0..self.counter.channels {
             let Some(driver) = self.outputs[x] else { continue };
             let drive = match (self.connects(x), self.oc & 1 << x != 0) {

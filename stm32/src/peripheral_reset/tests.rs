@@ -7,7 +7,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::{Config, stm32c031, stm32g071};
@@ -30,7 +30,7 @@ fn bench(device: &'static Description) -> Bench {
     "
     );
     let mut mcu = Standalone::new(Config::new(device).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let mut b = Bench { mcu };
     for gate in &device.gates {
         let enables = b.get(RCC + gate.register);

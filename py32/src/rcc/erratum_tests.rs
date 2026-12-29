@@ -3,7 +3,7 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::FindingKind;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::py32f030::{Config, Standalone, device};
@@ -120,7 +120,7 @@ fn four_nops_after_a_reset_are_enough_with_the_prescaler_at_2() {
     for (program, found) in [(three, 1), (four, 0)] {
         let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
         mcu.sim.allow(FindingKind::Erratum);
-        mcu.load(&parse_elf(program, EM_ARM).unwrap()).unwrap();
+        mcu.load(&elf_parse(program, EM_ARM).unwrap()).unwrap();
         mcu.advance_to(Time::from_us(20)).unwrap();
         assert_eq!(errata(&mcu).len(), found);
     }

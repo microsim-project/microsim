@@ -6,7 +6,7 @@ use microsim_core::peripheral::Reset;
 use microsim_core::{Fault, PeripheralFault};
 
 use crate::testing::{
-    Board, crystal_for, in_peripheral, in_u1, load_elf, load_elf_for, run_to_halt,
+    Board, crystal_for, elf_load, elf_load_for, in_peripheral, in_u1, run_to_halt,
 };
 use crate::{atmega16u2, atmega2560};
 
@@ -49,7 +49,7 @@ const ATMEGA2560: &[u8] = avr_asm!(
 /// pins once they are clear.
 fn on_the_atmega2560(didr: [u8; 3]) -> [[u8; 3]; 3] {
     let board = crystal_for(atmega2560::device(), 16_000_000).unprogram("JTAGEN");
-    let mut mcu = load_elf_for(board, ATMEGA2560);
+    let mut mcu = elf_load_for(board, ATMEGA2560);
     mcu.cpu.r[16..19].copy_from_slice(&didr);
     run_to_halt(&mut mcu);
     let r = &mcu.cpu.r;
@@ -91,7 +91,7 @@ fn the_reserved_bits_of_didr1_read_as_zero() {
 /// PD7.
 #[test]
 fn the_atmega328p_disables_adc0_to_adc5_and_ain0_and_ain1() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r20, 0xFF
             out PORTC, r20
@@ -135,7 +135,7 @@ fn the_atmega16u2_disables_ain0_to_ain6() {
         "
     );
     let read = |didr1| {
-        let mut mcu = load_elf_for(atmega16u2(), program);
+        let mut mcu = elf_load_for(atmega16u2(), program);
         mcu.cpu.r[16] = didr1;
         run_to_halt(&mut mcu);
         [mcu.cpu.r[0] & 1 << 2, mcu.cpu.r[1], mcu.cpu.r[2]]
@@ -173,7 +173,7 @@ fn a_timer_does_not_count_on_a_disabled_input() {
         "
     );
     for (didr1, count) in [(0, 3), (1 << 6, 0)] {
-        let mut mcu = load_elf_for(atmega16u2(), program);
+        let mut mcu = elf_load_for(atmega16u2(), program);
         mcu.cpu.r[16] = didr1;
         run_to_halt(&mut mcu);
         assert_eq!(mcu.cpu.r[24], count);
@@ -185,7 +185,7 @@ fn a_timer_does_not_count_on_a_disabled_input() {
 /// and sends a START, with status 0x08 (table 22-2).
 #[test]
 fn the_twi_reads_its_pins_with_their_digital_inputs_disabled() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 0x30
             out PORTC, r16
@@ -212,7 +212,7 @@ fn the_twi_reads_its_pins_with_their_digital_inputs_disabled() {
 /// the inputs again.
 #[test]
 fn a_reset_enables_the_digital_inputs() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 0x3F
             out PORTC, r16
@@ -295,7 +295,7 @@ const PIN_CHANGES: &[u8] = avr_asm!(
 #[test]
 fn an_enabled_pin_change_interrupt_keeps_a_disabled_input_on() {
     let board = crystal_for(atmega2560::device(), 16_000_000);
-    let mut mcu = load_elf_for(board, PIN_CHANGES);
+    let mut mcu = elf_load_for(board, PIN_CHANGES);
     run_to_halt(&mut mcu);
     let pink: Vec<u8> = mcu.cpu.r[..3].iter().map(|pink| pink & 1).collect();
     assert_eq!(pink, [0, 0, 1]);
@@ -308,7 +308,7 @@ fn an_enabled_pin_change_interrupt_keeps_a_disabled_input_on() {
 fn the_pin_change_logic_sees_a_disabled_input_as_zero() {
     const PCIF2: u8 = 1 << 2;
     let board = crystal_for(atmega2560::device(), 16_000_000);
-    let mut mcu = load_elf_for(board, PIN_CHANGES);
+    let mut mcu = elf_load_for(board, PIN_CHANGES);
     run_to_halt(&mut mcu);
     let pcifr: Vec<u8> = mcu.cpu.r[3..7].iter().map(|pcifr| pcifr & PCIF2).collect();
     assert_eq!(pcifr, [0, 0, PCIF2, PCIF2]);
@@ -329,7 +329,7 @@ fn an_external_interrupt_on_a_disabled_input_faults() {
         "
     );
     let run = |eimsk| {
-        let mut mcu = load_elf_for(atmega16u2(), program);
+        let mut mcu = elf_load_for(atmega16u2(), program);
         mcu.cpu.r[17] = eimsk;
         mcu.run(1000).map(drop)
     };

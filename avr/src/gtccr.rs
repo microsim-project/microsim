@@ -77,7 +77,7 @@ impl MemoryMapped for Gtccr {
                 _ => continue,
             };
             for &timer in timers {
-                cx.signal_peripheral(u32::from(timer), signal);
+                cx.peripheral_signal(u32::from(timer), signal);
             }
         }
         Ok(())

@@ -309,7 +309,7 @@ impl StateMachine {
                     self.stalled &= exec.is_none();
                 }
             }
-            self.write_pins(enabled, Some(instruction), &mut fx);
+            self.pins_write(enabled, Some(instruction), &mut fx);
             if enabled && !is_out(instruction) {
                 self.autopull();
             }
@@ -320,7 +320,7 @@ impl StateMachine {
         }
         if self.delay > 0 {
             self.delay -= 1;
-            self.write_pins(true, None, &mut fx);
+            self.pins_write(true, None, &mut fx);
             self.autopull();
             return Ok(fx);
         }
@@ -348,7 +348,7 @@ impl StateMachine {
                 None => (self.pc + 1) % INSTRUCTIONS as u8,
             };
         }
-        self.write_pins(true, first.then_some(instruction), &mut fx);
+        self.pins_write(true, first.then_some(instruction), &mut fx);
         if !is_out(instruction) {
             self.autopull();
         }
@@ -365,7 +365,7 @@ impl StateMachine {
     /// overlapping region" (section 3.5.6).
     // TODO: check on hardware whether a disabled state machine asserts its
     // most recent OUT/SET with OUT_STICKY. The model has it not.
-    fn write_pins(&mut self, enabled: bool, side: Option<u16>, fx: &mut Effects) {
+    fn pins_write(&mut self, enabled: bool, side: Option<u16>, fx: &mut Effects) {
         if fx.out.is_some() || fx.oe.is_some() {
             self.latest = (fx.out, fx.oe);
         } else if enabled && self.execctrl & OUT_STICKY != 0 {
@@ -578,10 +578,10 @@ impl StateMachine {
                     return Err("SET to the pins or pin directions with INLINE_OUT_EN");
                 }
                 match arg >> 5 {
-                    0 => fx.out = Some(self.set_pins(data)),
+                    0 => fx.out = Some(self.pins_set(data)),
                     1 => self.x = data,
                     2 => self.y = data,
-                    4 => fx.oe = Some(self.set_pins(data)),
+                    4 => fx.oe = Some(self.pins_set(data)),
                     _ => return Err("SET with a reserved destination"),
                 }
                 Ok(DONE)
@@ -756,7 +756,7 @@ impl StateMachine {
 
     /// The pins a SET writes `data` to, mapped as an OUT's are, with
     /// SET_BASE and SET_COUNT.
-    fn set_pins(&self, data: u32) -> (u32, u32) {
+    fn pins_set(&self, data: u32) -> (u32, u32) {
         map(self.pinctrl >> SET_BASE & 0x1F, self.pinctrl >> SET_COUNT & 7, data)
     }
 }

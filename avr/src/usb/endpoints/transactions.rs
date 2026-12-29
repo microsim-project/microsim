@@ -65,7 +65,7 @@ impl Endpoints {
     /// received". Section 22.11.1: "the STALLRQ request and STALLEDI sent flags
     /// are automatically reset". Both toggles are DATA1 then (USB 2.0 section
     /// 8.5.3).
-    pub fn take_setup(&mut self, n: usize, request: [u8; 8]) -> Result<(), PeripheralFault> {
+    pub fn setup_take(&mut self, n: usize, request: [u8; 8]) -> Result<(), PeripheralFault> {
         if !self.active(n) {
             return Ok(());
         }

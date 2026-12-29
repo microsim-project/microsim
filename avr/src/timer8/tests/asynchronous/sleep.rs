@@ -68,7 +68,7 @@ fn step_to_pc(mcu: &mut Standalone, pc: u16) -> u64 {
 /// 0xFD, which it is written, with TOIE2. The time of that write.
 fn overflowing(once: bool) -> (Standalone, Time) {
     let mut mcu = sleeper(once);
-    select_clock(&mut mcu);
+    clock_select(&mut mcu);
     start(&mut mcu, 0, UNDIVIDED);
     let written = now(&mcu);
     write(&mut mcu, TCNT2, 0xFD);
@@ -188,7 +188,7 @@ fn timer2_counts_again_after_power_down_once_its_registers_are_written() {
     // INT0, on PD0 (table 13-12), wakes the chip at its low level.
     let pd0 = mcu.pad("PD0").unwrap();
     let int0 =
-        mcu.sim.build_component("U2", None).on(mcu.rails).add_driver(pd0, Electrical::PLACEHOLDER);
+        mcu.sim.component_build("U2", None).on(mcu.rails).driver_add(pd0, Electrical::PLACEHOLDER);
     mcu.drive(int0, Drive::High);
     write(&mut mcu, EIMSK, 1);
     write(&mut mcu, SMCR, POWER_DOWN);

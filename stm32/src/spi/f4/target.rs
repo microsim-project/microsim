@@ -135,7 +135,7 @@ impl Regs {
     /// Start as a target, or stop.
     ///
     /// An SCK that ran with CRCEN before SPE has disturbed the STM32F4's CRC.
-    pub(super) fn switch_target(&mut self, cx: &mut BusCx) {
+    pub(super) fn target_switch(&mut self, cx: &mut BusCx) {
         let sck = cx.nets.level(self.pins.sck_in);
         if self.traits.has_f4_crc && self.is_target() && self.cr1 & CRCEN != 0 {
             let since = (Bound::Excluded(self.crc.watched), Bound::Included(cx.time()));
@@ -220,7 +220,7 @@ impl Regs {
         if self.target.release.is_some_and(|cycle| cx.cycle >= cycle) {
             self.target.release = None;
         }
-        self.drive_miso(cx);
+        self.miso_drive(cx);
         Ok(())
     }
 
@@ -266,7 +266,7 @@ impl Regs {
     }
 
     /// Drive MISO as the selection and the direction say.
-    fn drive_miso(&mut self, cx: &mut BusCx) {
+    fn miso_drive(&mut self, cx: &mut BusCx) {
         let target = &self.target;
         let drive = match (target.selected, target.release) {
             _ if !self.sends() => Drive::HighZ,
@@ -313,14 +313,14 @@ impl Regs {
     fn edge(&mut self, time: Time, high: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let leading = high != (self.cr1 & CPOL != 0);
         if self.target.edges == 0 {
-            self.start_frame(time, leading, cx)?;
+            self.frame_start(time, leading, cx)?;
         }
         self.target.last_edge = Some(time);
         self.target.edges += 1;
         let (bits, cpha) = (self.bits(), self.cr1 & CPHA != 0);
         let index = (self.target.edges - 1) / 2;
         if leading && index == bits - 1 {
-            self.check_speed(time, cx)?;
+            self.speed_check(time, cx)?;
         }
         if leading != cpha {
             self.capture(index, time, cx);
@@ -338,7 +338,7 @@ impl Regs {
     }
 
     /// The first edge of a frame.
-    fn start_frame(
+    fn frame_start(
         &mut self,
         time: Time,
         leading: bool,
@@ -416,7 +416,7 @@ impl Regs {
 
     /// Check the frequency of SCK over a frame, whose last leading edge is at
     /// `time`, against SLVFM (section 27.4.2).
-    fn check_speed(&self, time: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn speed_check(&self, time: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let taken = cycles(self.target.first_edge, time, cx);
         // At the limit, which is fPCLK / 4 on a chip with SLVFM.
         let (divider, inclusive) = self.traits.target_limit;

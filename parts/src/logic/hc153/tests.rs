@@ -4,7 +4,7 @@ use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Time};
 
 use super::{Pins, Section, Timing, add};
-use crate::testing::{check_function_table, contenders, output_delay, settled};
+use crate::testing::{contenders, function_table_check, output_delay, settled};
 
 /// A 74HC153 with `timing` whose section `index` has its inputs on B, A, C0 to
 /// C3 and G, in the order of the function table's columns, and its Y on the
@@ -12,7 +12,7 @@ use crate::testing::{check_function_table, contenders, output_delay, settled};
 fn one_section(timing: Timing, index: usize) -> impl Fn(&mut Builder, [NetId; 7], [NetId; 1]) {
     move |sim, [b, a, c0, c1, c2, c3, g], [y]| {
         let mut sections: [Section; 2] = std::array::from_fn(|n| {
-            let mut net = |name: &str| sim.add_net(format!("{}{name}", n + 1));
+            let mut net = |name: &str| sim.net_add(format!("{}{name}", n + 1));
             Section { g: net("G"), c: [net("C0"), net("C1"), net("C2"), net("C3")], y: net("Y") }
         });
         sections[index] = Section { g, c: [c0, c1, c2, c3], y };
@@ -39,7 +39,7 @@ fn each_section_follows_the_function_table() {
         "H H X X X H L H",
     ];
     for index in 0..2 {
-        check_function_table(one_section(Timing::TYPICAL_4V5, index), &rows);
+        function_table_check(one_section(Timing::TYPICAL_4V5, index), &rows);
     }
 }
 
@@ -53,12 +53,12 @@ fn a_and_b_select_for_both_sections() {
         // In each section, C2 is high and the other data inputs are tied
         // low to the board's supply.
         let rails = sim.rails(sim.component()).unwrap();
-        let supply = sim.add_component("supply", None);
-        sim.set_rails(supply, rails);
+        let supply = sim.component_add("supply", None);
+        sim.rails_set(supply, rails);
         let mut net = |name: &str| {
-            let net = sim.add_net(name);
+            let net = sim.net_add(name);
             let mut supply = sim.build(supply);
-            let driver = supply.add_driver(net, Electrical::PLACEHOLDER);
+            let driver = supply.driver_add(net, Electrical::PLACEHOLDER);
             supply.drive(driver, Low);
             net
         };
@@ -148,7 +148,7 @@ fn another_driver_on_an_output_is_a_contention() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{SN74HC153, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = SN74HC153.wiring(package_nets(&SN74HC153));
     let pins = pinout(&|pin| wiring.pads[pin]);
@@ -159,7 +159,7 @@ fn the_pinout_follows_the_datasheet() {
         [[1, 6, 5, 4, 3, 7], [15, 10, 11, 12, 13, 9]]
     );
     let nets = [pins.a, pins.b].into_iter().chain(pins.sections.into_iter().flat_map(section));
-    check_pinout(&SN74HC153, nets);
+    pinout_check(&SN74HC153, nets);
 }
 
 /// Section 5.5: each delay at 2 V and at 4.5 V, typical and at most.
@@ -171,7 +171,7 @@ fn each_delay_has_a_parameter() {
     use super::{SN74_2V, SN74_4V5, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
     assert_eq!(of(SN74_4V5, Param::Typical), Timing::TYPICAL_4V5);

@@ -50,10 +50,10 @@ fn write(mcu: &mut Standalone, addr: u32, value: u32) -> Result<(), Fault> {
 
 /// A driver outside the chip on `pin`.
 fn driver_on(mcu: &mut Standalone, pin: &str) -> DriverId {
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let net = mcu.pad(pin).unwrap();
-    mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
+    mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER)
 }
 
 /// Sections 13.4.1, 13.4.3 and 13.4.4: every pin resets to analog mode but the

@@ -20,7 +20,7 @@ impl Cpu {
 
     /// An instruction of the FPU raises a NOCP UsageFault where CPACR does
     /// not permit it.
-    pub(super) fn check_fp_enabled(&self) -> Result<(), Trap> {
+    pub(super) fn fp_enabled_check(&self) -> Result<(), Trap> {
         match self.fp_permitted(self.privileged()) {
             Some(true) => Ok(()),
             Some(false) => Err(Trap::Raise(
@@ -34,7 +34,7 @@ impl Cpu {
     /// Exception entry and return move the floating-point state only where
     /// CPACR permits code, `privileged` or not, to use the FPU. Otherwise
     /// they raise a NOCP UsageFault, which has no model.
-    pub(super) fn check_fp_context(&self, privileged: bool) -> Result<(), ComponentFault> {
+    pub(super) fn fp_context_check(&self, privileged: bool) -> Result<(), ComponentFault> {
         if self.fp_permitted(privileged) == Some(true) {
             return Ok(());
         }
@@ -54,13 +54,13 @@ impl Cpu {
     /// ARMv7-M does.
     pub(super) fn begin_fp(&mut self) -> Result<(), Trap> {
         if self.scs.lspact() {
-            self.check_fp_context(!self.scs.fpccr_user())?;
+            self.fp_context_check(!self.scs.fpccr_user())?;
             // The frame went below the stack limit: "Only perform the memory
             // accesses if the stack limit has not been violated".
             if !self.scs.splimviol() {
-                return Err(self.preserve_fp_state());
+                return Err(self.fp_state_preserve());
             }
-            self.scs.set_lspact(false);
+            self.scs.lspact_set(false);
         }
         if self.scs.aspen() && !self.fpca {
             self.fpscr = self.scs.fpdscr();
@@ -74,7 +74,7 @@ impl Cpu {
     ///
     /// The save is a step of its own, after which the instruction that needed
     /// it runs again. A bus error during it stops the run, as any does.
-    fn preserve_fp_state(&mut self) -> Trap {
+    fn fp_state_preserve(&mut self) -> Trap {
         let addr = self.scs.fpcar();
         let ppb = PPB_FIRST..=PPB_LAST;
         if ppb.contains(&addr) || ppb.contains(&addr.wrapping_add(0x40)) {

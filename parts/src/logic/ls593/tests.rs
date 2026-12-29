@@ -68,8 +68,8 @@ type Event = (Time, Pin, Drive);
 /// the chip's pull-ups. Then `events`, until 2 us.
 fn run(timing: Timing, events: Vec<Event>) -> (Sim, Pins, Result<Stop, Fault>) {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let mut net = |name: &str| sim.add_net(name);
+    let rails = sim.rails_add("VCC", "GND");
+    let mut net = |name: &str| sim.net_add(name);
     let pins = Pins {
         io: ["A", "B", "C", "D", "E", "F", "G", "H"].map(|name| net(&format!("{name}/Q{name}"))),
         cload: net("CLOAD"),
@@ -83,13 +83,13 @@ fn run(timing: Timing, events: Vec<Event>) -> (Sim, Pins, Result<Stop, Fault>) {
         g_bar: net("G bar"),
         rco: net("RCO"),
     };
-    let u1 = sim.add_component("U1", Some("74LS593"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("74LS593"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), pins, timing);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut driver = |net, drive| {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };
@@ -127,7 +127,7 @@ fn level(high: bool) -> Drive {
 }
 
 /// Drive A/QA to H/QH to `byte` at `at`.
-fn drive_byte(at: Time, byte: u8) -> Vec<Event> {
+fn byte_drive(at: Time, byte: u8) -> Vec<Event> {
     (0..8).map(|bit| (at, Pin::Io(bit), level(byte >> bit & 1 != 0))).collect()
 }
 
@@ -135,7 +135,7 @@ fn drive_byte(at: Time, byte: u8) -> Vec<Event> {
 /// with RCK at `at` + 50 ns, release the pins at `at` + 100 ns, and pulse C̅L̅O̅A̅D̅
 /// low from then to `at` + 150 ns.
 fn load(at: Time, byte: u8) -> Vec<Event> {
-    let mut events = drive_byte(at, byte);
+    let mut events = byte_drive(at, byte);
     events.extend((0..8).map(|bit| (at + ns(100), Pin::Io(bit), Drive::HighZ)));
     events.extend([
         (at + ns(50), Pin::Rck, Drive::High),
@@ -258,7 +258,7 @@ fn the_count_follows_the_register_while_cload_is_low() {
     for (timing, [rise, fall, rco_rise, rco_fall]) in cases {
         // The register takes 0x0f at 50 ns, with the outputs on from 0. C̅L̅O̅A̅D̅
         // falls at 300 ns.
-        let mut events = drive_byte(ns(0), 0x0f);
+        let mut events = byte_drive(ns(0), 0x0f);
         events.extend((0..8).map(|bit| (ns(100), Pin::Io(bit), Drive::HighZ)));
         events.extend([
             (ns(50), Pin::Rck, Drive::High),
@@ -276,7 +276,7 @@ fn the_count_follows_the_register_while_cload_is_low() {
         // 0xff at 500 ns.
         let mut events = load(ns(0), 0x0f);
         events.push((ns(300), Pin::Cload, Drive::Low));
-        events.extend(drive_byte(ns(400), 0xff));
+        events.extend(byte_drive(ns(400), 0xff));
         events.extend([(ns(500), Pin::Rck, Drive::High), (ns(550), Pin::Rck, Drive::Low)]);
         let (sim, pins, result) = run(timing, events);
         assert_eq!(result, OK);
@@ -638,7 +638,7 @@ fn rck_must_rise_before_cload_does() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{SN74LS593, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = SN74LS593.wiring(package_nets(&SN74LS593));
     let pins = pinout(&|pin| wiring.pads[pin]);
@@ -656,7 +656,7 @@ fn the_pinout_follows_the_datasheet() {
         pins.g,
     ];
     assert_eq!(others.map(pin_number), [9, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
-    check_pinout(&SN74LS593, pins.io.into_iter().chain(others));
+    pinout_check(&SN74LS593, pins.io.into_iter().chain(others));
 }
 
 /// SDLS004 page 8: each delay, typical and at most.
@@ -667,7 +667,7 @@ fn each_delay_has_a_parameter() {
     use super::{Requirements, TABLE, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param, requirements| {
         Timing::of(&Parameters::new(table).params(param), requirements, &sim)

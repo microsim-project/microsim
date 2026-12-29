@@ -27,5 +27,5 @@ pub fn follow(cx: &mut BusCx) -> Result<(), PeripheralFault> {
         Some(..2_700_000) => 2,
         _ => 1,
     };
-    cx.shared_mut::<Shared>().clocks.set_range(range)
+    cx.shared_mut::<Shared>().clocks.range_set(range)
 }

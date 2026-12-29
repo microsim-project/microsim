@@ -12,22 +12,22 @@ use super::{Resistor, add};
 /// A simulation with rails 5 V apart, and a net.
 fn bench() -> (Sim, Rails, NetId) {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    sim.add_source(rails.vcc, rails.gnd, 5.0);
-    let net = sim.add_net("NET");
+    let rails = sim.rails_add("VCC", "GND");
+    sim.source_add(rails.vcc, rails.gnd, 5.0);
+    let net = sim.net_add("NET");
     (sim, rails, net)
 }
 
 /// Put a resistor of `ohms` between `ends`, as R1 on `rails`.
 fn resistor(sim: &mut Sim, rails: Rails, ends: [NetId; 2], ohms: u64) {
-    let mut r1 = sim.build_component("R1", Some("resistor")).on(rails);
+    let mut r1 = sim.component_build("R1", Some("resistor")).on(rails);
     add(&mut r1, ends, Resistance::from_ohms(ohms));
 }
 
 /// Drive `net` low through `ohms`, from a part of its own on `rails`.
 fn low_through(sim: &mut Sim, rails: Rails, net: NetId, ohms: f64) {
-    let mut part = sim.build_component("U1", None).on(rails);
-    let driver = part.add_driver(net, Electrical { low: ohms, ..Electrical::PLACEHOLDER });
+    let mut part = sim.component_build("U1", None).on(rails);
+    let driver = part.driver_add(net, Electrical { low: ohms, ..Electrical::PLACEHOLDER });
     part.drive(driver, Drive::Low);
 }
 
@@ -53,8 +53,8 @@ fn a_resistor_to_gnd_pulls_its_other_end_down_through_its_resistance() {
     let (mut sim, rails, net) = bench();
     resistor(&mut sim, rails, [net, rails.gnd], 10_000);
     assert_eq!(sim.voltage(net, rails.gnd), Some(0.0));
-    let mut part = sim.build_component("U1", None).on(rails);
-    let driver = part.add_driver(net, Electrical { high: 40_000.0, ..Electrical::PLACEHOLDER });
+    let mut part = sim.component_build("U1", None).on(rails);
+    let driver = part.driver_add(net, Electrical { high: 40_000.0, ..Electrical::PLACEHOLDER });
     part.drive(driver, Drive::High);
     assert!(near(sim.voltage(net, rails.gnd), 5.0 * 10_000.0 / 50_000.0));
 }
@@ -76,12 +76,12 @@ fn a_resistor_across_the_rails_or_on_one_net_changes_no_voltage() {
 /// Whether an input of U2 on `rails`, with the thresholds of CMOS, reads `net`
 /// as high, or the fault that stops the run.
 fn reads_high(sim: &mut Sim, rails: Rails, net: NetId) -> Result<bool, Fault> {
-    let mut u2 = sim.build_component("U2", None).on(rails);
+    let mut u2 = sim.component_build("U2", None).on(rails);
     let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.7) };
     let input = In::new(&u2, net).thresholds(cmos);
     let read = u2.spawn(move |_| async move { input.is_high() });
     sim.run_until(sim.now() + Time::from_us(1))?;
-    Ok(sim.take_result(&read).expect("it reads at once"))
+    Ok(sim.result_take(&read).expect("it reads at once"))
 }
 
 /// An input behind a series resistor draws no current, so it is at the voltage
@@ -89,11 +89,11 @@ fn reads_high(sim: &mut Sim, rails: Rails, net: NetId) -> Result<bool, Fault> {
 #[test]
 fn an_input_behind_a_series_resistor_reads_the_output_before_it() {
     let (mut sim, rails, net) = bench();
-    let far = sim.add_net("FAR");
+    let far = sim.net_add("FAR");
     resistor(&mut sim, rails, [net, far], 330);
     for (drive, volts) in [(Drive::High, 5.0), (Drive::Low, 0.0)] {
-        let mut u1 = sim.build_component("U1", None).on(rails);
-        let driver = u1.add_driver(net, Electrical::PLACEHOLDER);
+        let mut u1 = sim.component_build("U1", None).on(rails);
+        let driver = u1.driver_add(net, Electrical::PLACEHOLDER);
         u1.drive(driver, drive);
         assert_eq!(sim.voltage(far, rails.gnd), Some(volts));
         assert_eq!(reads_high(&mut sim, rails, far), Ok(drive == Drive::High));
@@ -106,13 +106,13 @@ fn an_input_behind_a_series_resistor_reads_the_output_before_it() {
 #[test]
 fn two_resistors_divide_a_signal_down() {
     let (mut sim, rails, net) = bench();
-    let lower = Rails { vcc: sim.add_net("3V3"), gnd: rails.gnd };
-    sim.add_source(lower.vcc, lower.gnd, 3.3);
-    let divided = sim.add_net("DIVIDED");
+    let lower = Rails { vcc: sim.net_add("3V3"), gnd: rails.gnd };
+    sim.source_add(lower.vcc, lower.gnd, 3.3);
+    let divided = sim.net_add("DIVIDED");
     resistor(&mut sim, rails, [net, divided], 10_000);
     resistor(&mut sim, rails, [divided, rails.gnd], 20_000);
-    let mut u1 = sim.build_component("U1", None).on(rails);
-    let driver = u1.add_driver(net, Electrical { high: 25.0, ..Electrical::PLACEHOLDER });
+    let mut u1 = sim.component_build("U1", None).on(rails);
+    let driver = u1.driver_add(net, Electrical { high: 25.0, ..Electrical::PLACEHOLDER });
     u1.drive(driver, Drive::High);
     assert!(near(sim.voltage(divided, rails.gnd), 5.0 * 20_000.0 / 30_025.0));
     assert_eq!(reads_high(&mut sim, lower, divided), Ok(true));
@@ -123,7 +123,7 @@ fn two_resistors_divide_a_signal_down() {
 #[test]
 fn a_resistor_without_rails_pulls_to_a_supply_it_is_on() {
     let (mut sim, rails, net) = bench();
-    let mut r1 = sim.build_component("R1", Some("resistor"));
+    let mut r1 = sim.component_build("R1", Some("resistor"));
     add(&mut r1, [rails.vcc, net], Resistance::from_ohms(1_000));
     assert_eq!(sim.voltage(net, rails.gnd), Some(5.0));
     assert_eq!(reads_high(&mut sim, rails, net), Ok(true));

@@ -470,7 +470,7 @@ pub fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx
     let mut line = |signal: &str| {
         let signal = format!("{name}_{signal}");
         let output = cx.signal(&signal);
-        let driver = cx.sim.add_driver(output, INTERNAL);
+        let driver = cx.sim.driver_add(output, INTERNAL);
         Line { driver, input: cx.signal(&input_signal(&signal)) }
     };
     let (scl, sda) = (line("SCL"), line("SDA"));
@@ -505,18 +505,18 @@ pub fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx
 
 async fn behaviour(cx: Cx<Regs>) {
     match cx.regs(|regs| regs.smba) {
-        None => follow_bus(cx).await,
+        None => bus_follow(cx).await,
         Some(smba) => {
             type Endless = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
             let both: [Endless; 2] =
-                [Box::pin(follow_bus(cx)), Box::pin(follow_alert(cx, smba.input))];
+                [Box::pin(bus_follow(cx)), Box::pin(alert_follow(cx, smba.input))];
             first(both).await;
         }
     }
 }
 
 /// Set SMBALERT each time SMBA falls, as an SMBus host.
-async fn follow_alert(cx: Cx<Regs>, smba: NetId) {
+async fn alert_follow(cx: Cx<Regs>, smba: NetId) {
     const HOST: u32 = PE | SMBUS | SMBTYPE;
     let mut was_low = false;
     loop {
@@ -531,7 +531,7 @@ async fn follow_alert(cx: Cx<Regs>, smba: NetId) {
 
 /// Follow the bus, and run the transfers of both roles: the controller's from
 /// START to STOP, and the target's from another controller's START.
-async fn follow_bus(cx: Cx<Regs>) {
+async fn bus_follow(cx: Cx<Regs>) {
     let mut bus = Bus::new(&cx);
     loop {
         let event = bus.look();
@@ -692,7 +692,7 @@ impl State {
     }
 
     /// What a START or a STOP clears.
-    fn end_transfer(&mut self) {
+    fn transfer_end(&mut self) {
         self.sr1 &= !BTF;
         self.sr2 &= !(TRA | GENCALL | DUALF | SMBHOST | SMBDEFAULT);
         self.cr1 &= !PEC;
@@ -817,7 +817,7 @@ impl Regs {
 
     /// Drive the DMA requests that changed (section 25.3.8) and SMBA, and tell
     /// the gate what closing it does from now on.
-    fn drive_outputs(&mut self, cx: &mut BusCx) {
+    fn outputs_drive(&mut self, cx: &mut BusCx) {
         if let Some(smba) = self.smba {
             let alert = match self.state.cr1 & (SMBUS | ALERT) {
                 0 => Drive::HighZ,
@@ -833,7 +833,7 @@ impl Regs {
             cx.drive(driver, drive);
         }
         let hold = self.hold_of_gate();
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
     }
 
     /// What closing the gate does to the I2C.
@@ -872,7 +872,7 @@ impl Regs {
 
     // ---- registers ----
 
-    fn read_register(&mut self, offset: u32) -> Result<u32, PeripheralFault> {
+    fn register_read(&mut self, offset: u32) -> Result<u32, PeripheralFault> {
         let state = &mut self.state;
         let after_sr1 = std::mem::replace(&mut state.after_sr1, offset == reg::SR1);
         Ok(match offset {
@@ -925,7 +925,7 @@ impl Regs {
         })
     }
 
-    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         if value & SWRST != 0 {
             self.enable(false, cx);
@@ -985,7 +985,7 @@ impl Regs {
             return;
         }
         let shared = cx.shared_mut::<Shared>();
-        shared.clocks.hold_pclk(on);
+        shared.clocks.pclk_hold(on);
         self.pclk = shared.clocks.apb_divider();
         if !on {
             self.enabled += 1;
@@ -994,7 +994,7 @@ impl Regs {
         }
     }
 
-    fn write_dr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn dr_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let state = &mut self.state;
         if state.sr1 & (SB | ADD10) != 0 {
             if !std::mem::take(&mut state.seen_sb) {
@@ -1026,7 +1026,7 @@ impl Regs {
         bits.map(|&(.., what)| what).or_else(oar1)
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -1043,7 +1043,7 @@ impl Regs {
         let state = &mut self.state;
         state.after_sr1 = false;
         match offset {
-            reg::CR1 => self.write_cr1(value, cx)?,
+            reg::CR1 => self.cr1_write(value, cx)?,
             reg::CR2 => {
                 if enabled && (state.cr2 ^ value) & FREQ != 0 {
                     return refuse("changing I2C_CR2's FREQ while PE is set");
@@ -1055,7 +1055,7 @@ impl Regs {
             }
             reg::OAR1 => state.oar1 = value,
             reg::OAR2 if self.traits.addresses => state.oar2 = value,
-            reg::DR => self.write_dr(value as u8, cx)?,
+            reg::DR => self.dr_write(value as u8, cx)?,
             // Section 25.5.5: the errors are cleared by writing 0, and the rest
             // is read-only.
             reg::SR1 => state.sr1 &= value | !CLEARED,
@@ -1092,7 +1092,7 @@ impl Regs {
     }
 
     /// The offset of the register an access is to.
-    fn check_access(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn access_check(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
             return Err(PeripheralFault::Unmodelled {
                 what: "an I2C interface with its clock disabled in RCC",
@@ -1138,15 +1138,15 @@ impl MemoryMapped for Regs {
         if self.is_idle(addr, size, 0, cx) {
             return Ok(0);
         }
-        let result = self.check_access(addr, size, cx).and_then(|offset| {
+        let result = self.access_check(addr, size, cx).and_then(|offset| {
             let cycle = cx.cycle;
             if matches!(offset, reg::DR | reg::SR2) {
                 // The controller may be holding SCL low for this read.
                 cx.wake();
             }
-            self.noting(cycle, |regs| regs.read_register(offset))
+            self.noting(cycle, |regs| regs.register_read(offset))
         });
-        self.drive_outputs(cx);
+        self.outputs_drive(cx);
         result
     }
 
@@ -1160,11 +1160,11 @@ impl MemoryMapped for Regs {
         if self.is_idle(addr, size, value, cx) {
             return Ok(());
         }
-        let result = self.check_access(addr, size, cx).and_then(|offset| {
+        let result = self.access_check(addr, size, cx).and_then(|offset| {
             let cycle = cx.cycle;
-            self.noting(cycle, |regs| regs.write_register(offset, value, cx))
+            self.noting(cycle, |regs| regs.register_write(offset, value, cx))
         });
-        self.drive_outputs(cx);
+        self.outputs_drive(cx);
         result
     }
 }
@@ -1186,9 +1186,9 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared_mut::<Shared>();
-        shared.gates.set_hold(self.gate, Hold::Idle);
+        shared.gates.hold_set(self.gate, Hold::Idle);
         if self.state.cr1 & PE != 0 {
-            shared.clocks.hold_pclk(false);
+            shared.clocks.pclk_hold(false);
         }
         self.clone_from(initial);
         Ok(())

@@ -2,7 +2,7 @@
 //! test reads and writes, as a debugger would.
 
 use microsim_arm::mcu::Standalone;
-use microsim_core::chip::oscillator::{Pins, add_crystal};
+use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level};
@@ -12,7 +12,7 @@ use microsim_loader::Segment;
 
 use super::*;
 use crate::oscillator::Requester;
-use crate::testing::{LOAD, in_u1, place_crystal};
+use crate::testing::{LOAD, crystal_place, in_u1};
 use crate::{Config, Description, stm32c031, stm32g071};
 
 const RCC_CR: u32 = 0x4002_1000;
@@ -81,7 +81,7 @@ fn plain(mcu: &mut Standalone, pads: [&str; 2], hz: u64) {
     let [input, output] = pads.map(|pad| mcu.pad(pad).unwrap());
     let pins = Pins { input, output, ground: mcu.rails.gnd };
     let crystal = Crystal::new(Frequency::from_hz(hz));
-    add_crystal(&mut mcu.sim.build_component("Y1", None), pins, crystal, LOAD);
+    crystal_add(&mut mcu.sim.component_build("Y1", None), pins, crystal, LOAD);
 }
 
 /// Let `time` pass.
@@ -93,11 +93,11 @@ fn wait(mcu: &mut Standalone, time: Time) {
 /// The two pins of an oscillator, without a chip, with a crystal of `hz`.
 fn found(accepts: &Accepts, hz: u64) -> Result<Oscillator, PeripheralFault> {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
-    let nets = Pins { input: sim.add_net("IN"), output: sim.add_net("OUT"), ground: rails.gnd };
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let nets = Pins { input: sim.net_add("IN"), output: sim.net_add("OUT"), ground: rails.gnd };
     let crystal = Crystal::new(Frequency::from_hz(hz));
-    add_crystal(&mut sim.build_component("Y1", None), nets, crystal, LOAD);
-    let chip = sim.build_component("U1", None).component();
+    crystal_add(&mut sim.component_build("Y1", None), nets, crystal, LOAD);
+    let chip = sim.component_build("U1", None).component();
     let pins = CrystalPins { nets, pads: [('F', 0), ('F', 1)], bonded: vec![], chip };
     let (oscillator, findings) = accepts.find(Some(&pins), sim.nets(), Time::ZERO)?;
     assert_eq!(findings, []);
@@ -167,7 +167,7 @@ fn the_hse_starts_in_its_crystals_time_or_the_typical_one() {
         assert_eq!(mcu.read(RCC_CR, Size::Word).unwrap() & HSERDY, HSERDY);
     };
     let mut mcu = g071();
-    place_crystal(&mut mcu, OSC, 8_000_000, Time::from_us(700));
+    crystal_place(&mut mcu, OSC, 8_000_000, Time::from_us(700));
     ready_after(&mut mcu, 700);
     let mut mcu = g071();
     plain(&mut mcu, OSC, 8_000_000);
@@ -182,7 +182,7 @@ fn an_oscillator_without_load_capacitors_is_a_finding() {
     let started = |mut mcu: Standalone, pads: [&str; 2], hz, register, on| {
         let ends = pads.map(|pad| mcu.pad(pad).unwrap());
         let crystal = Crystal::new(Frequency::from_hz(hz));
-        mcu.sim.build_component("Y1", None).add_element(Element::Crystal { ends, crystal });
+        mcu.sim.component_build("Y1", None).element_add(Element::Crystal { ends, crystal });
         mcu.sim.allow_on(FindingKind::LoadCapacitor, ends[0]);
         let fault = try_modify(&mut mcu, register, 0, on).unwrap_err().to_string();
         assert_eq!(mcu.sim.findings().len(), 2);
@@ -207,7 +207,7 @@ fn a_part_that_a_crystal_does_not_have_is_named() {
     for (name, net) in [("C1", input), ("C2", output)] {
         let ends = [net, mcu.rails.gnd];
         let capacitor = Element::Capacitor { ends, capacitance };
-        mcu.sim.build_component(name, None).add_element(capacitor);
+        mcu.sim.component_build(name, None).element_add(capacitor);
     }
     modify(&mut mcu, RCC_CR, 0, HSEON);
 
@@ -215,7 +215,7 @@ fn a_part_that_a_crystal_does_not_have_is_named() {
     plain(&mut mcu, OSC, 8_000_000);
     let (rails, output) = (mcu.rails, mcu.pad(OSC[1]).unwrap());
     let driver =
-        mcu.sim.build_component("U2", None).on(rails).add_driver(output, Electrical::PLACEHOLDER);
+        mcu.sim.component_build("U2", None).on(rails).driver_add(output, Electrical::PLACEHOLDER);
     mcu.sim.drive(driver, Drive::Low);
     let fault = try_modify(&mut mcu, RCC_CR, 0, HSEON).unwrap_err().to_string();
     assert!(fault.contains("U2 on the board, a driver on a net"), "{fault}");
@@ -365,7 +365,7 @@ fn an_oscillator_does_not_start_while_the_port_drives_or_pulls_its_pins() {
 #[test]
 fn the_lse_keeps_its_pins_through_a_system_reset() {
     let mut mcu = c031();
-    place_crystal(&mut mcu, OSCX, 32_768, Time::from_us(10));
+    crystal_place(&mut mcu, OSCX, 32_768, Time::from_us(10));
     modify(&mut mcu, RCC_CSR1, 0, LSEON);
     wait(&mut mcu, Time::from_us(20));
     mcu.reset(Reset::Software).unwrap();

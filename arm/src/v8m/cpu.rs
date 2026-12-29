@@ -476,7 +476,7 @@ impl Cpu {
     /// boundary is UNPREDICTABLE" (DDI 0553B.z R_DNBD), and "Any unaligned
     /// access to Device memory generates an UNALIGNED UsageFault"
     /// (R_CSKG). With CCR.UNALIGN_TRP set, so does any other (D1.2.9).
-    fn check_access(&self, access: &Access) -> Result<(), Trap> {
+    fn access_check(&self, access: &Access) -> Result<(), Trap> {
         let (first, last) = access.range();
         if first >> 29 != last >> 29 {
             return Err(self.unpredictable("an access across a region boundary"));
@@ -688,8 +688,8 @@ impl Cpu {
     /// and leave the rest to the slow part. Returns the instruction's
     /// cycles.
     fn leave(&mut self, bus: &mut (impl Bus + ?Sized), access: Access) -> Exec {
-        self.check_access(&access)?;
-        self.check_writeback(&access)?;
+        self.access_check(&access)?;
+        self.writeback_check(&access)?;
         let into_pc = match access {
             Access::Load { reg, .. } => reg == PC,
             Access::Table { .. } => true,
@@ -712,7 +712,7 @@ impl Cpu {
     /// raises an STKOF UsageFault. "No accesses below the stack limit will be
     /// performed" (DDI 0553B.z section B3.21, R_BRCX), and whether those
     /// above it are is IMPLEMENTATION DEFINED: here they are not.
-    fn check_writeback(&self, access: &Access) -> Result<(), Trap> {
+    fn writeback_check(&self, access: &Access) -> Result<(), Trap> {
         let (Access::Load { then, .. }
         | Access::Store { then, .. }
         | Access::Double { then, .. }
@@ -748,7 +748,7 @@ impl Cpu {
     fn execute16(&mut self, bus: &mut (impl Bus + ?Sized), op: u32) -> Exec {
         match op >> 8 {
             0x47 => self.branch_exchange(op),
-            0xB6 => self.change_state(op),
+            0xB6 => self.state_change(op),
             // Without a debugger attached, BKPT escalates to a HardFault.
             0xBE => Err(Trap::Raise(Fault::Breakpoint, "BKPT without a debugger")),
             0xBF if op & 0xF == 0 => self.hint(op >> 4 & 0xF),
@@ -787,14 +787,14 @@ impl Cpu {
     }
 
     /// CPS (DDI 0553B.z section C2.4.43). Unprivileged, it does nothing.
-    fn change_state(&mut self, op: u32) -> Exec {
+    fn state_change(&mut self, op: u32) -> Exec {
         if op & 0xEC != 0x60 || op & 3 == 0 {
             return Err(self.undefined());
         }
         if self.privileged() {
             let disable = op & 0x10 != 0;
             if op & 1 != 0 {
-                self.set_faultmask(disable);
+                self.faultmask_set(disable);
             }
             if op & 2 != 0 {
                 self.primask = disable;
@@ -883,11 +883,11 @@ impl Cpu {
     /// B9.2).
     fn exclusive(&mut self, bus: &mut (impl Bus + ?Sized), op1: u32, op2: u32) -> Exec {
         let exclusive = load_store::exclusive(self, op1, op2)?;
-        self.run_exclusive(bus, exclusive)
+        self.exclusive_run(bus, exclusive)
     }
 
     /// Do an exclusive access as far as the local monitor allows it.
-    fn run_exclusive(
+    fn exclusive_run(
         &mut self,
         bus: &mut (impl Bus + ?Sized),
         exclusive: load_store::Exclusive,
@@ -926,7 +926,7 @@ impl Cpu {
         }
         if exclusive {
             let exclusive = load_store::Exclusive::new(self, load, size, n, 0, t, d)?;
-            return self.run_exclusive(bus, exclusive);
+            return self.exclusive_run(bus, exclusive);
         }
         if t == SP || t == PC || n == PC {
             return Err(self.unpredictable("a load-acquire or store-release with SP or PC"));
@@ -966,7 +966,7 @@ impl Cpu {
         // MPUCheck()). Unprivileged code is told nothing (section E2.1.408,
         // TTResp()).
         let response = if self.privileged() { TT_RESP_RW | TT_RESP_R } else { 0 };
-        self.set_reg(d, response);
+        self.reg_set(d, response);
         Ok(cycles::PLAIN)
     }
 
@@ -1051,10 +1051,10 @@ impl Cpu {
             // IPSR and EPSR cannot be written.
             sysm::IPSR..=sysm::IEPSR => {}
             _ => {
-                self.check_special_register(sysm)?;
+                self.special_register_check(sysm)?;
                 // Unprivileged writes are ignored.
                 if self.privileged() {
-                    self.write_special_register(sysm, value);
+                    self.special_register_write(sysm, value);
                 }
             }
         }
@@ -1063,7 +1063,7 @@ impl Cpu {
 
     /// Write MSP, PSP, their limits, CONTROL or a mask register, as
     /// privileged code. The limits do not hold for MSP and PSP here.
-    pub(crate) fn write_special_register(&mut self, sysm: u32, value: u32) {
+    pub(crate) fn special_register_write(&mut self, sysm: u32, value: u32) {
         match sysm {
             sysm::MSP => self.msp = value & !3,
             sysm::PSP => self.psp = value & !3,
@@ -1079,7 +1079,7 @@ impl Cpu {
                     self.basepri = new;
                 }
             }
-            sysm::FAULTMASK => self.set_faultmask(value & 1 != 0),
+            sysm::FAULTMASK => self.faultmask_set(value & 1 != 0),
             _ => {
                 self.npriv = value & 1 != 0;
                 self.spsel = value & 2 != 0;
@@ -1090,7 +1090,7 @@ impl Cpu {
 
     /// Whether MRS and MSR know the special register `sysm`, other than the
     /// views of xPSR.
-    fn check_special_register(&self, sysm: u32) -> Result<(), Trap> {
+    fn special_register_check(&self, sysm: u32) -> Result<(), Trap> {
         match sysm {
             sysm::MSP..=sysm::PSPLIM | sysm::PRIMASK..=sysm::CONTROL => Ok(()),
             _ if sysm & sysm::NON_SECURE != 0 => {
@@ -1117,7 +1117,7 @@ impl Cpu {
                 apsr | ipsr
             }
             _ => {
-                self.check_special_register(sysm)?;
+                self.special_register_check(sysm)?;
                 match sysm {
                     sysm::CONTROL => self.control(),
                     // An unprivileged read of a stack pointer, a limit or a
@@ -1134,7 +1134,7 @@ impl Cpu {
                 }
             }
         };
-        self.set_reg(d, value);
+        self.reg_set(d, value);
         Ok(cycles::PLAIN)
     }
 
@@ -1161,7 +1161,7 @@ impl Cpu {
                 "an instruction for a coprocessor the core does not have",
             ));
         }
-        self.check_fp_enabled()?;
+        self.fp_enabled_check()?;
         match op {
             0b10_0000..=0b10_1111 if op2 & 0x10 == 0 => {
                 Err(self.unsupported("floating-point data processing, which is not modelled yet"))
@@ -1191,7 +1191,7 @@ impl Thumb2 for Cpu {
         Cpu::reg(self, n)
     }
 
-    fn set_reg(&mut self, n: usize, value: u32) {
+    fn reg_set(&mut self, n: usize, value: u32) {
         match n {
             0..=12 => self.r[n] = value,
             SP if self.below_limit(value & !3) => self.overflowed = true,
@@ -1317,6 +1317,6 @@ impl Thumb2 for Cpu {
     }
 
     fn preserved(&mut self) {
-        self.scs.set_lspact(false);
+        self.scs.lspact_set(false);
     }
 }

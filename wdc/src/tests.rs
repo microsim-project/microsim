@@ -6,7 +6,7 @@
 
 use microsim_asm::w65c02_asm;
 use microsim_core::{Component, ComponentFault, Fault};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use crate::cpu::flag;
 use crate::{Access, Answer, Bus, Cpu, Inputs, Registers, Step};
@@ -36,7 +36,7 @@ struct Board {
 impl Board {
     fn new(hex: &str) -> Board {
         let mut memory = vec![0; 0x10000];
-        for segment in parse_ihex(hex).unwrap() {
+        for segment in ihex_parse(hex).unwrap() {
             let start = segment.addr as usize;
             memory[start..start + segment.data.len()].copy_from_slice(&segment.data);
         }

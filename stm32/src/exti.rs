@@ -249,7 +249,7 @@ impl DirectLine {
         let rises = requested && !self.high;
         self.high = requested;
         if rises && cx.shared::<Shared>().exti_events & self.bit != 0 {
-            cx.send_event();
+            cx.event_send();
         }
     }
 
@@ -536,7 +536,7 @@ impl Regs {
     /// far as the masks allow.
     fn trigger(&mut self, line: usize, rising: bool, cycle: u64, cx: &mut BusCx) {
         if self.emr >> line & 1 != 0 {
-            cx.send_event();
+            cx.event_send();
         }
         if self.imr >> line & 1 == 0 {
             return;
@@ -562,7 +562,7 @@ impl Regs {
 
     /// Check that the active lines are on pins that exist, and report the
     /// newly active lines whose pin is unclear now.
-    fn check_lines(&self, was_active: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn lines_check(&self, was_active: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared::<Shared>();
         let mut findings = Vec::new();
         for line in each(self.active()) {
@@ -588,7 +588,7 @@ impl Regs {
 
     /// Refuse to select an edge of the lines whose sources have no model, among
     /// the `lines` to select.
-    fn check_sources(&self, lines: u32) -> Result<(), PeripheralFault> {
+    fn sources_check(&self, lines: u32) -> Result<(), PeripheralFault> {
         let mut sources = self.traits.without_model.iter();
         match sources.find(|source| lines & source.lines as u32 != 0) {
             Some(source) => Err(PeripheralFault::Unmodelled { what: source.edge }),
@@ -619,7 +619,7 @@ impl Regs {
     }
 
     /// Write the bits under `mask` of the register at `offset`.
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -636,12 +636,12 @@ impl Regs {
         match offset {
             reg::RTSR1 => {
                 reserved(self.lines, "a reserved bit of EXTI_RTSR1")?;
-                self.check_sources(value)?;
+                self.sources_check(value)?;
                 self.rtsr = merge(self.rtsr);
             }
             reg::FTSR1 => {
                 reserved(self.lines, "a reserved bit of EXTI_FTSR1")?;
-                self.check_sources(value)?;
+                self.sources_check(value)?;
                 self.ftsr = merge(self.ftsr);
             }
             reg::SWIER1 => {
@@ -699,7 +699,7 @@ impl Regs {
             }
             offset => return Err(self.names.no_model(offset)),
         }
-        if let Err(fault) = self.check_lines(was_active, cx) {
+        if let Err(fault) = self.lines_check(was_active, cx) {
             (self.rtsr, self.ftsr, self.exticr, self.imr, self.emr) = old;
             return Err(fault);
         }
@@ -772,7 +772,7 @@ fn size_mask(size: Size) -> u32 {
 }
 
 impl Regs {
-    fn read_register(
+    fn register_read(
         &mut self,
         addr: u32,
         size: Size,
@@ -794,7 +794,7 @@ impl Regs {
         self.catch_up(cx);
         let offset = addr - self.base;
         let shift = 8 * (offset & 3);
-        self.write_register(offset & !3, value << shift, size_mask(size) << shift, cx)?;
+        self.register_write(offset & !3, value << shift, size_mask(size) << shift, cx)?;
         // A line that this enables sees its pin from now on.
         self.catch_up(cx);
         Ok(())
@@ -803,7 +803,7 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.read_register(addr, size, cx)
+        self.register_read(addr, size, cx)
     }
 
     fn write(

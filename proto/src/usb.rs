@@ -36,7 +36,7 @@
 //! A transceiver keeps the end of the last packet it sent or received.
 //! [`Transceiver::send_next`] sends the next packet two bit times after it,
 //! the least that section 7.1.18.1 allows, and
-//! [`Transceiver::receive_response`] waits for the other end's response
+//! [`Transceiver::response_receive`] waits for the other end's response
 //! for 16 bit times, the least that section 7.1.19.1 allows. A response
 //! that starts later than the other end may take, and a packet that starts
 //! less than two bit times after the last, are findings too.
@@ -44,7 +44,7 @@
 //! # Reset
 //!
 //! A host resets a device by driving SE0 for at least 10 ms
-//! ([`Transceiver::send_reset`]). A device's transceiver takes SE0 that
+//! ([`Transceiver::reset_send`]). A device's transceiver takes SE0 that
 //! lasts 2.5 µs as a reset, and [`Transceiver::next_event`] returns
 //! [`Event::Reset`] then, before the reset ends (section 7.1.7.5). A reset
 //! shorter than 10 ms is a finding. To a host, such an SE0 is a
@@ -64,7 +64,7 @@
 //! A host resumes the bus with K for at least 20 ms and a low-speed EOP,
 //! which a device checks. A device that wakes its host drives K for 1 to
 //! 15 ms, after the bus has been idle for 5 ms, which the host checks, and
-//! the host then takes over ([`Transceiver::send_resume`], section
+//! the host then takes over ([`Transceiver::resume_send`], section
 //! 7.1.7.7).
 //!
 //! # Inside a chip
@@ -205,7 +205,7 @@ impl Connection {
     /// Add the drivers. `by` names the transceiver in findings, such as "a USB
     /// host".
     pub fn new(sim: &mut Builder, pins: Pins, by: &'static str) -> Connection {
-        let mut driver = |net| sim.add_driver(net, ELECTRICAL);
+        let mut driver = |net| sim.driver_add(net, ELECTRICAL);
         let (dp, dm) = (driver(pins.dp), driver(pins.dm));
         let (dp_resume, dm_resume) = (driver(pins.dp), driver(pins.dm));
         sim.push_pull(dp, by);
@@ -375,7 +375,7 @@ impl<C: Context> Transceiver<C> {
         self.cx.drive(self.connection.dm_resume, dm);
     }
 
-    fn release_resume(&self) {
+    fn resume_release(&self) {
         self.cx.drive(self.connection.dp_resume, Drive::HighZ);
         self.cx.drive(self.connection.dm_resume, Drive::HighZ);
     }
@@ -426,28 +426,28 @@ impl<C: Context> Transceiver<C> {
 
     /// Send a packet. Returns at the end of its EOP, with the bus let go.
     pub async fn send(&mut self, packet: &Packet) {
-        self.send_bytes(&packet.to_bytes()).await;
+        self.bytes_send(&packet.to_bytes()).await;
     }
 
     /// Send the bytes of a packet, from its PID to its CRC, whatever they
     /// are. Returns at the end of its EOP, with the bus let go.
-    pub async fn send_bytes(&mut self, bytes: &[u8]) {
-        self.send_symbols(&packet::encode(bytes)).await;
+    pub async fn bytes_send(&mut self, bytes: &[u8]) {
+        self.symbols_send(&packet::encode(bytes)).await;
     }
 
     /// Send the symbols of a packet, from SYNC on, and an EOP. Returns at
     /// the end of the EOP, with the bus let go.
-    pub async fn send_symbols(&mut self, symbols: &[Symbol]) {
+    pub async fn symbols_send(&mut self, symbols: &[Symbol]) {
         let eop = [LineState::Se0, LineState::Se0, LineState::J];
         let states: Vec<LineState> =
             symbols.iter().map(|&symbol| symbol.into()).chain(eop).collect();
-        self.send_states(&states).await;
+        self.states_send(&states).await;
     }
 
     /// Drive SE0 for `span`, as a host resets the device on the bus
     /// (section 7.1.7.5). Returns at its end, with the bus let go and no
     /// longer suspended.
-    pub async fn send_reset(&mut self, span: Time) {
+    pub async fn reset_send(&mut self, span: Time) {
         self.drive(LineState::Se0);
         self.cx.delay(span).await;
         self.release();
@@ -462,15 +462,15 @@ impl<C: Context> Transceiver<C> {
     /// SE0 and one of J. A device lets go, as its host takes over, and then
     /// checks the host's resume signalling as if it had sent it. A device
     /// that drives it for less than 1 ms or more than 15 ms is a finding.
-    pub async fn send_resume(&mut self, span: Time) {
+    pub async fn resume_send(&mut self, span: Time) {
         let cx = self.cx;
-        self.send_resume_until(cx.delay(span)).await;
+        self.resume_send_until(cx.delay(span)).await;
     }
 
     /// Drive resume signalling, K, until `done`, as
-    /// [`Transceiver::send_resume`] does for a span: for a device whose
+    /// [`Transceiver::resume_send`] does for a span: for a device whose
     /// firmware ends it.
-    pub async fn send_resume_until(&mut self, done: impl Future<Output = ()>) {
+    pub async fn resume_send_until(&mut self, done: impl Future<Output = ()>) {
         let start = self.cx.now();
         self.drive_resume(LineState::K);
         done.await;
@@ -488,14 +488,14 @@ impl<C: Context> Transceiver<C> {
         } else {
             self.resume = Some(start);
         }
-        self.release_resume();
+        self.resume_release();
         self.suspended = false;
         self.last_end = None;
     }
 
     /// Drive the bus to each state for a bit time, from now, whatever they
     /// are. Returns after the last, with the bus let go.
-    pub async fn send_states(&mut self, states: &[LineState]) {
+    pub async fn states_send(&mut self, states: &[LineState]) {
         let clock = Clock::starting(BIT_RATE, self.cx.now());
         let mut driven = None;
         for (bit, &state) in (0..).zip(states) {
@@ -532,7 +532,7 @@ impl<C: Context> Transceiver<C> {
     /// A packet with an error is a finding and is returned as the error. A
     /// PID that full speed has no use for faults.
     pub async fn receive(&mut self) -> Result<Packet, PacketError> {
-        let bytes = self.receive_bytes().await?;
+        let bytes = self.bytes_receive().await?;
         Packet::from_bytes(&bytes).map_err(|error| self.reject(error))
     }
 
@@ -542,7 +542,7 @@ impl<C: Context> Transceiver<C> {
     ///
     /// A packet whose symbols have an error is a finding and is returned as
     /// the error.
-    pub async fn receive_bytes(&mut self) -> Result<Vec<u8>, PacketError> {
+    pub async fn bytes_receive(&mut self) -> Result<Vec<u8>, PacketError> {
         loop {
             if let Start::Packet(start) = self.start_of_packet().await {
                 return self.rest_of_packet(start).await;
@@ -561,20 +561,20 @@ impl<C: Context> Transceiver<C> {
     /// # Panics
     ///
     /// If the transceiver has sent or received no packet.
-    pub async fn receive_response(&mut self) -> Option<Result<Packet, PacketError>> {
-        let bytes = self.receive_response_bytes().await?;
+    pub async fn response_receive(&mut self) -> Option<Result<Packet, PacketError>> {
+        let bytes = self.response_bytes_receive().await?;
         Some(bytes.and_then(|bytes| Packet::from_bytes(&bytes).map_err(|error| self.reject(error))))
     }
 
-    /// Wait for the response as [`Transceiver::receive_response`] does, and
-    /// take its bytes as [`Transceiver::receive_bytes`] does, for a receiver
+    /// Wait for the response as [`Transceiver::response_receive`] does, and
+    /// take its bytes as [`Transceiver::bytes_receive`] does, for a receiver
     /// that also takes data whose CRC finds an error, as one of isochronous
     /// data may.
     ///
     /// # Panics
     ///
     /// If the transceiver has sent or received no packet.
-    pub async fn receive_response_bytes(&mut self) -> Option<Result<Vec<u8>, PacketError>> {
+    pub async fn response_bytes_receive(&mut self) -> Option<Result<Vec<u8>, PacketError>> {
         let end = self.last_end.expect("a response follows a packet");
         let deadline = end + bit_span(TIMEOUT);
         let now = self.cx.now();
@@ -619,7 +619,7 @@ impl<C: Context> Transceiver<C> {
         };
         let (end, after) = self.next_state().await;
         self.last_end = Some(end);
-        self.check_timing(&transitions, eop, end - eop.at);
+        self.timing_check(&transitions, eop, end - eop.at);
         match after {
             LineState::J => packet::decode(&symbols).map_err(|error| self.reject(error)),
             LineState::Se1 => Err(self.reject(PacketError::Se1)),
@@ -641,7 +641,7 @@ impl<C: Context> Transceiver<C> {
         if was != LineState::Se0
             && let Some(start) = self.reset.take()
         {
-            self.check_reset(start, self.end_of_se0(start));
+            self.reset_check(start, self.end_of_se0(start));
         }
         if was == LineState::J
             && let Some(start) = self.resume.take()
@@ -678,7 +678,7 @@ impl<C: Context> Transceiver<C> {
             if was == LineState::Se0
                 && let Some(start) = self.reset.take()
             {
-                self.check_reset(start, now);
+                self.reset_check(start, now);
             }
             if self.suspended && was != LineState::J {
                 let by = "USB, signalling on a suspended bus that is neither resume nor reset";
@@ -761,7 +761,7 @@ impl<C: Context> Transceiver<C> {
 
     /// Check that a reset from `since` to `end` lasted as long as section
     /// 7.1.7.5 asks.
-    fn check_reset(&self, since: Time, end: Time) {
+    fn reset_check(&self, since: Time, end: Time) {
         if end - since < RESET {
             let by = "USB TDRST, the duration of a reset";
             self.cx.report(Finding::protocol(self.pins.dp, end, by));
@@ -831,7 +831,7 @@ impl<C: Context> Transceiver<C> {
 
     /// Check the transitions of a packet and its EOP against the limits on
     /// a source, as table 7-9 has them.
-    fn check_timing(&self, transitions: &[Transition], eop: Transition, se0: Time) {
+    fn timing_check(&self, transitions: &[Transition], eop: Transition, se0: Time) {
         let report = |at: Time, by| self.cx.report(Finding::protocol(self.pins.dp, at, by));
         for pair in transitions.windows(2) {
             if deviation(pair[0], pair[1]).abs() > NEXT_JITTER {

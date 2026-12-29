@@ -87,7 +87,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId};
 
 use super::sys::{Depth, Lpmx5, Reference, Shared, depth, flag, source};
-use super::{read_lane, rtc, write_lane};
+use super::{lane_read, lane_write, rtc};
 
 /// The offsets of the registers.
 const PMMCTL0: u32 = 0x00;
@@ -205,7 +205,7 @@ impl Pmm {
     }
 
     /// Write `value` to PMMCTL2's low byte, with the password.
-    fn write_reference(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn reference_write(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & pmmctl2::EXTREFEN != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "PMMCTL2's EXTREFEN, the 1.2-V reference on A4",
@@ -230,7 +230,7 @@ impl Pmm {
     }
 
     /// Drive LOCKLPM5's net as PM5CTL0 has it.
-    fn drive_lock(&self, cx: &mut BusCx) {
+    fn lock_drive(&self, cx: &mut BusCx) {
         let locked = self.pm5ctl0 & pm5ctl0::LOCKLPM5 != 0;
         cx.drive(self.lock, if locked { Drive::High } else { Drive::Low });
     }
@@ -242,7 +242,7 @@ impl Pmm {
     }
 
     /// Write `low` to PMMCTL0's low byte, which the password allows.
-    fn write_control(&mut self, low: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn control_write(&mut self, low: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if low & pmmctl0::RESERVED != 0 {
             return Err(PeripheralFault::Undefined {
                 what: "a 1 written to bit 7 of PMMCTL0, which \"Must be written with 0\"",
@@ -259,7 +259,7 @@ impl Pmm {
     }
 
     /// Write `value` to PMMIFG, with the password.
-    fn write_flags(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn flags_write(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let resets = &mut cx.shared_mut::<Shared>().resets;
         for (bit, source) in PMMIFG_FLAGS {
             match (value & bit != 0, *resets & flag(source) != 0) {
@@ -289,7 +289,7 @@ impl MemoryMapped for Pmm {
             PM5CTL0 => self.pm5ctl0,
             _ => return Err(PeripheralFault::NoModel { register: None, offset }),
         };
-        Ok(read_lane(value, offset, size))
+        Ok(lane_read(value, offset, size))
     }
 
     fn write(
@@ -321,12 +321,12 @@ impl MemoryMapped for Pmm {
                     self.violation(cx);
                     Ok(())
                 }
-                Some(low) => self.write_control(low, cx),
+                Some(low) => self.control_write(low, cx),
                 None => Ok(()),
             };
         }
         if register == PM5CTL0 {
-            let new = write_lane(self.pm5ctl0, offset, size, value);
+            let new = lane_write(self.pm5ctl0, offset, size, value);
             if new & pm5ctl0::LPM5SM != 0 {
                 return Err(PeripheralFault::Unmodelled {
                     what: "LPM5SM in PM5CTL0, the LPM3.5 switch's manual mode",
@@ -334,7 +334,7 @@ impl MemoryMapped for Pmm {
             }
             // LPM5SW only reports the switch in the automatic mode.
             self.pm5ctl0 = new & pm5ctl0::LOCKLPM5 | self.pm5ctl0 & pm5ctl0::LPM5SW;
-            self.drive_lock(cx);
+            self.lock_drive(cx);
             return Ok(());
         }
         if !self.unlocked {
@@ -349,12 +349,12 @@ impl MemoryMapped for Pmm {
             PMMCTL1 => Ok(()),
             // The upper byte is read-only.
             PMMCTL2 if size == Size::Byte && offset & 1 == 1 => Ok(()),
-            PMMCTL2 => self.write_reference(value as u16 & 0xFF, cx),
+            PMMCTL2 => self.reference_write(value as u16 & 0xFF, cx),
             PMMIFG => {
                 let resets = cx.shared::<Shared>().resets;
                 let old = PMMIFG_FLAGS.iter().filter(|&&(_, source)| resets & flag(source) != 0);
                 let old = old.fold(0, |value, &(bit, _)| value | bit);
-                self.write_flags(write_lane(old, offset, size, value), cx)
+                self.flags_write(lane_write(old, offset, size, value), cx)
             }
             _ => Err(PeripheralFault::NoModel { register: None, offset }),
         }
@@ -414,7 +414,7 @@ impl Peripheral for Pmm {
         {
             shared.resets |= flag(source);
         }
-        self.drive_lock(cx);
+        self.lock_drive(cx);
         Ok(())
     }
 }

@@ -12,7 +12,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32c031::device;
@@ -52,7 +52,7 @@ pub(super) fn bench() -> Bench {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let w =
         |mcu: &mut Standalone, addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
     w(&mut mcu, 0x4002_1034, 0b11); // IOPENR: GPIOA, GPIOB
@@ -64,9 +64,9 @@ pub(super) fn bench() -> Bench {
     let moder = mcu.read(0x5000_0400, Size::Word).unwrap();
     w(&mut mcu, 0x5000_0400, moder & !0xF | 0b1010);
     let pins = ["PA6", "PA7", "PB0", "PB1"].map(|pin| mcu.pad(pin).unwrap());
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let drivers = pins.map(|pin| mcu.nets_mut().add_driver(pin, bench, Electrical::PLACEHOLDER));
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let drivers = pins.map(|pin| mcu.nets_mut().driver_add(pin, bench, Electrical::PLACEHOLDER));
     Bench { mcu, pins, drivers }
 }
 
@@ -123,7 +123,7 @@ impl Bench {
     /// Drive channel n's pin from outside at the edge of `cycle`.
     pub(super) fn drive(&mut self, n: usize, drive: Drive, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        self.mcu.schedule_drive(self.drivers[n - 1], drive, time);
+        self.mcu.driver_schedule(self.drivers[n - 1], drive, time);
         self
     }
 
@@ -666,7 +666,7 @@ const CENTRE_ALIGNED_PWM: &[u8] = thumb_asm!(
 #[test]
 fn firmware_drives_centre_aligned_pwm_and_takes_the_update_interrupt() {
     let mut mcu = Standalone::new(device()).unwrap();
-    mcu.load(&parse_elf(CENTRE_ALIGNED_PWM, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(CENTRE_ALIGNED_PWM, EM_ARM).unwrap()).unwrap();
     let pins = ["PA5", "PA6", "PA7"].map(|pin| mcu.pad(pin).unwrap());
     assert!(mcu.run_until(Time::from_ms(8)).is_ok());
     let [pa5, pa6, pa7] = pins.map(|net| history(&mcu, net));
@@ -973,16 +973,16 @@ const PERIOD_ON_PORT_B: &[u8] = thumb_asm!(
 #[test]
 fn firmware_measures_a_period_by_input_capture() {
     let mut mcu = Standalone::new(device()).unwrap();
-    mcu.load(&parse_elf(PERIOD_ON_PORT_B, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(PERIOD_ON_PORT_B, EM_ARM).unwrap()).unwrap();
     let pa6 = mcu.pad("PA6").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let wave = mcu.nets_mut().add_driver(pa6, bench, Electrical::PLACEHOLDER);
-    mcu.schedule_drive(wave, Drive::Low, Time::ZERO);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let wave = mcu.nets_mut().driver_add(pa6, bench, Electrical::PLACEHOLDER);
+    mcu.driver_schedule(wave, Drive::Low, Time::ZERO);
     for period in 0..20 {
         let rise = 2000 + 300 * period;
-        mcu.schedule_drive(wave, Drive::High, mcu.time_of_cycle(rise));
-        mcu.schedule_drive(wave, Drive::Low, mcu.time_of_cycle(rise + 100));
+        mcu.driver_schedule(wave, Drive::High, mcu.time_of_cycle(rise));
+        mcu.driver_schedule(wave, Drive::Low, mcu.time_of_cycle(rise + 100));
     }
     assert_eq!(mcu.advance_to(mcu.time_of_cycle(8000)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());

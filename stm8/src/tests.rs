@@ -15,7 +15,7 @@ mod table;
 mod words;
 
 use microsim_core::ComponentFault;
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use crate::bare::{Machine, Stop};
 
@@ -25,7 +25,7 @@ const MAX_STEPS: u64 = 10_000;
 /// A machine with the program in flash, reset and ready.
 fn machine(hex: &str) -> Machine {
     let mut machine = Machine::new();
-    machine.load(&parse_ihex(hex).unwrap()).unwrap();
+    machine.load(&ihex_parse(hex).unwrap()).unwrap();
     machine.reset();
     machine
 }

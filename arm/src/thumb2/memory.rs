@@ -281,7 +281,7 @@ fn completed<C: Thumb2>(core: &mut C, access: Access, value: u32) -> Option<Acce
             if reg == PC {
                 finish(core, then, Some(value));
             } else {
-                core.set_reg(reg, sign.map_or(value, |bits| sign_extend(value, bits)));
+                core.reg_set(reg, sign.map_or(value, |bits| sign_extend(value, bits)));
                 finish(core, then, None);
             }
             None
@@ -295,7 +295,7 @@ fn completed<C: Thumb2>(core: &mut C, access: Access, value: u32) -> Option<Acce
         }
         Access::Double { load, regs, addr, second, then } => {
             if load {
-                core.set_reg(regs[usize::from(second)], value);
+                core.reg_set(regs[usize::from(second)], value);
             }
             if second {
                 finish(core, then, None);
@@ -317,7 +317,7 @@ fn completed<C: Thumb2>(core: &mut C, access: Access, value: u32) -> Option<Acce
             // The PC is the last register of a list.
             let new_pc = (load && reg == PC).then_some(value);
             if load && reg != PC {
-                core.set_reg(reg, value);
+                core.reg_set(reg, value);
             }
             if list == 0 {
                 finish(core, then, new_pc);
@@ -361,7 +361,7 @@ fn completed_bit<C: Thumb2>(core: &mut C, mut access: Access, value: u32) -> Opt
         unreachable!("only an access to a bit")
     };
     match reg {
-        Some(reg) => core.set_reg(reg, value >> bit & 1),
+        Some(reg) => core.reg_set(reg, value >> bit & 1),
         None if read.is_none() => {
             *read = Some(value);
             return Some(access);
@@ -395,7 +395,7 @@ pub(crate) fn proceed<C: Thumb2>(
 fn finish<C: Thumb2>(core: &mut C, then: Then, new_pc: Option<u32>) {
     match then {
         Then::Nothing => {}
-        Then::SetReg(reg, value) => core.set_reg(reg, value),
+        Then::SetReg(reg, value) => core.reg_set(reg, value),
     }
     if let Some(target) = new_pc {
         core.bx_write_pc(target);

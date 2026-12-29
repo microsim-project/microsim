@@ -66,7 +66,7 @@ use microsim_core::peripheral::task::Async;
 pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{self, Measured};
-use microsim_desc::{Chip, Core, Error, PadDrivers, Thresholds, set_param};
+use microsim_desc::{Chip, Core, Error, PadDrivers, Thresholds, param_set};
 
 use crate::adc::{self, Adc};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
@@ -250,14 +250,14 @@ impl Config {
     /// a value of its own within the datasheet's limits. See
     /// [`microsim_core::param`].
     pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
-        self.set_param(symbol, &value, false)
+        self.param_set(symbol, &value, false)
     }
 
     /// Set the parameter `symbol` as [`Config::param`] does, but to a value
     /// outside the datasheet's limits too, as of a chip out of its
     /// specification.
     pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
-        self.set_param(symbol, &value, true)
+        self.param_set(symbol, &value, true)
     }
 
     /// Choose which of its datasheet's values each parameter takes that is
@@ -267,7 +267,7 @@ impl Config {
         self
     }
 
-    fn set_param(
+    fn param_set(
         mut self,
         symbol: &str,
         value: &dyn Parameter,
@@ -275,7 +275,7 @@ impl Config {
     ) -> Result<Config, SetupError> {
         let chip = self.device;
         let params = &mut self.params;
-        set_param(&chip.name, &chip.parameters, &pulled(), params, symbol, value, force)?;
+        param_set(&chip.name, &chip.parameters, &pulled(), params, symbol, value, force)?;
         Ok(self)
     }
 }
@@ -413,21 +413,21 @@ fn add<B: Block + Default>(cx: &mut Context, name: &str, range: (u32, u32), rule
 }
 
 /// Add the clock generators.
-fn add_clocks(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+fn clocks_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = Clocks::new(cx.clocks);
     let block = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, block);
 }
 
 /// Add the voltage regulator and the chip-level reset.
-fn add_chip_reset(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+fn chip_reset_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = ChipReset::new(cx.regulator);
     let block = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, block);
 }
 
 /// Add the timer, with an interrupt for each of its four alarms.
-fn add_timer(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+fn timer_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let interrupts: [u32; 4] =
         rules.interrupts[..].try_into().expect("the timer's description has four interrupts");
     let block = Timer::new(interrupts);
@@ -436,7 +436,7 @@ fn add_timer(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 }
 
 /// Add a UART: UART0, or else UART1.
-fn add_uart(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+fn uart_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let index = usize::from(name != "UART0");
     let [interrupt] = rules.interrupts[..] else {
         panic!("the UART's description has one interrupt")
@@ -448,7 +448,7 @@ fn add_uart(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 }
 
 /// Add an SPI: SPI0, or else SPI1.
-fn add_spi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+fn spi_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let index = usize::from(name != "SPI0");
     let [interrupt] = rules.interrupts[..] else {
         panic!("the SPI's description has one interrupt")
@@ -460,7 +460,7 @@ fn add_spi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 }
 
 /// Add the RTC.
-fn add_rtc(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+fn rtc_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let [interrupt] = rules.interrupts[..] else {
         panic!("the RTC's description has one interrupt")
     };
@@ -469,7 +469,7 @@ fn add_rtc(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 }
 
 /// Add an I2C: I2C0, or else I2C1.
-fn add_i2c(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+fn i2c_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let index = usize::from(name != "I2C0");
     let [interrupt] = rules.interrupts[..] else {
         panic!("the I2C's description has one interrupt")
@@ -482,10 +482,10 @@ fn add_i2c(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 /// Add the function selects of the user bank, which pass the signals
 /// between its pins and the UARTs, the PWM and the SPIs, and the pins'
 /// interrupts.
-fn add_io_bank0(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+fn io_bank0_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let tx = cx.uart.map(|outputs| outputs.txd.0);
-    let rx = cx.uart_rx.map(|net| cx.sim.add_driver(net, INTERNAL));
-    let b = cx.pwm.inputs.map(|net| cx.sim.add_driver(net, INTERNAL));
+    let rx = cx.uart_rx.map(|net| cx.sim.driver_add(net, INTERNAL));
+    let b = cx.pwm.inputs.map(|net| cx.sim.driver_add(net, INTERNAL));
     let [interrupt] = rules.interrupts[..] else {
         panic!("the description of IO_BANK0 has one interrupt")
     };
@@ -496,7 +496,7 @@ fn add_io_bank0(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 }
 
 /// Add a PIO block, PIO0 or else PIO1, with its interrupts IRQ_0 and IRQ_1.
-fn add_pio(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+fn pio_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let index = usize::from(name != "PIO0");
     let interrupts =
         rules.interrupts[..].try_into().expect("a PIO block's description has two interrupts");
@@ -506,7 +506,7 @@ fn add_pio(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 }
 
 /// Add the PWM, with its interrupt IRQ_WRAP.
-fn add_pwm(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+fn pwm_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let [interrupt] = rules.interrupts[..] else {
         panic!("the PWM's description has one interrupt")
     };
@@ -517,7 +517,7 @@ fn add_pwm(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 
 /// Add the DMA, with its interrupts IRQ_0 and IRQ_1, and the DREQs of the
 /// peripherals with a model, numbered as table 120 has them.
-fn add_dma(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+fn dma_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let interrupts =
         rules.interrupts[..].try_into().expect("the DMA's description has two interrupts");
     let dreqs = std::array::from_fn(|dreq| match dreq {
@@ -533,7 +533,7 @@ fn add_dma(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 }
 
 /// Add the USB controller, with the window of its DPSRAM.
-fn add_usb(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+fn usb_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let [interrupt] = rules.interrupts[..] else {
         panic!("the USB controller's description has one interrupt")
     };
@@ -547,7 +547,7 @@ fn add_usb(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 }
 
 /// Add the ADC.
-fn add_adc(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+fn adc_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let [interrupt] = rules.interrupts[..] else {
         panic!("the ADC's description has one interrupt")
     };
@@ -558,14 +558,14 @@ fn add_adc(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 }
 
 /// Add a PLL: the system PLL, or else the USB PLL.
-fn add_pll(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+fn pll_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = Pll::new(usize::from(name != "PLL_SYS"));
     let pll = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, pll);
 }
 
 /// Add the pads of the QSPI bank, which follow the SSI's outputs.
-fn add_pads_qspi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+fn pads_qspi_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let xip = cx.xip;
     let pads = Async::new(bus::<PadsQspi>(rules), move |cx| pads_qspi::follow(cx, xip));
     cx.builder.peripheral(name, range.0, range.1, pads);
@@ -573,8 +573,8 @@ fn add_pads_qspi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) 
 
 /// Add the SSI, with its outputs for the clock, the slave select and SD0
 /// to SD3. The XIP address window and the cache as SRAM are its too.
-fn add_ssi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let outputs = cx.xip.map(|net| cx.sim.add_driver(net, INTERNAL));
+fn ssi_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let outputs = cx.xip.map(|net| cx.sim.driver_add(net, INTERNAL));
     let xip = Async::new(Xip::new(bus::<Ssi>(rules)), move |cx| ssi::shift(cx, outputs));
     let id = cx.builder.peripheral(name, range.0, range.1, xip);
     for (start, size) in cx.windows {
@@ -586,34 +586,34 @@ fn add_ssi(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 fn model(kind: &str) -> Option<Model> {
     let model = |registers, add| Some(Model { registers, add });
     match kind {
-        "adc" => model(adc::REGISTERS, add_adc),
-        "clocks" => model(clocks::REGISTERS, add_clocks),
-        "dma" => model(dma::REGISTERS, add_dma),
-        "io_bank0" => model(io_bank0::REGISTERS, add_io_bank0),
+        "adc" => model(adc::REGISTERS, adc_add),
+        "clocks" => model(clocks::REGISTERS, clocks_add),
+        "dma" => model(dma::REGISTERS, dma_add),
+        "io_bank0" => model(io_bank0::REGISTERS, io_bank0_add),
         "io_qspi" => model(io_qspi::REGISTERS, add::<IoQspi>),
         "pads_bank0" => model(pads_bank0::REGISTERS, add::<PadsBank0>),
-        "pads_qspi" => model(pads_qspi::REGISTERS, add_pads_qspi),
-        "pio" => model(pio::REGISTERS, add_pio),
-        "pll" => model(pll::REGISTERS, add_pll),
-        "pwm" => model(pwm::REGISTERS, add_pwm),
+        "pads_qspi" => model(pads_qspi::REGISTERS, pads_qspi_add),
+        "pio" => model(pio::REGISTERS, pio_add),
+        "pll" => model(pll::REGISTERS, pll_add),
+        "pwm" => model(pwm::REGISTERS, pwm_add),
         "psm" => model(psm::REGISTERS, add::<Psm>),
         "resets" => model(resets::REGISTERS, add::<Resets>),
         "rosc" => model(rosc::REGISTERS, add::<Rosc>),
         "sio" => model(sio::REGISTERS, add::<Sio>),
-        "spi" => model(spi::REGISTERS, add_spi),
-        "i2c" => model(i2c::REGISTERS, add_i2c),
+        "spi" => model(spi::REGISTERS, spi_add),
+        "i2c" => model(i2c::REGISTERS, i2c_add),
         "xosc" => model(xosc::REGISTERS, add::<Xosc>),
-        "uart" => model(uart::REGISTERS, add_uart),
-        "timer" => model(timer::REGISTERS, add_timer),
-        "rtc" => model(rtc::REGISTERS, add_rtc),
+        "uart" => model(uart::REGISTERS, uart_add),
+        "timer" => model(timer::REGISTERS, timer_add),
+        "rtc" => model(rtc::REGISTERS, rtc_add),
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
         "sysinfo" => model(sysinfo::REGISTERS, add::<Sysinfo>),
-        "usbctrl_regs" => model(usb::REGISTERS, add_usb),
+        "usbctrl_regs" => model(usb::REGISTERS, usb_add),
         "tbman" => model(tbman::REGISTERS, add::<Tbman>),
-        "vreg_and_chip_reset" => model(chip_reset::REGISTERS, add_chip_reset),
+        "vreg_and_chip_reset" => model(chip_reset::REGISTERS, chip_reset_add),
         "watchdog" => model(watchdog::REGISTERS, add::<Watchdog>),
         "xip_ctrl" => model(xip_ctrl::REGISTERS, add::<XipCtrl>),
-        "xip_ssi" => model(ssi::REGISTERS, add_ssi),
+        "xip_ssi" => model(ssi::REGISTERS, ssi_add),
         _ => None,
     }
 }
@@ -669,10 +669,10 @@ impl Describe for Config {
         let rosc_hz = rosc_hz(chip, &self.params, sim).or_else(error)?;
         let mut builder = Builder::new(&chip.name, config, rosc_hz);
         builder.rom("rom", rom_start, self.rom).memory("sram", sram_start, sram_size, true, 0);
-        let xip = pad::QSPI.map(|name| sim.add_net(name.replace("QSPI", "XIP")));
+        let xip = pad::QSPI.map(|name| sim.net_add(name.replace("QSPI", "XIP")));
         let windows = [memory("xip")?, memory("xip_cache")?];
         let uart = [0, 1].map(|index| uart::Outputs::new(sim, index));
-        let uart_rx = ["UART0_RX", "UART1_RX"].map(|name| sim.add_net(name));
+        let uart_rx = ["UART0_RX", "UART1_RX"].map(|name| sim.net_add(name));
         let pio = [0, 1].map(|block| pio::Outputs::new(sim, block));
         let pwm = pwm::Outputs::new(sim);
         let spi = [0, 1].map(|index| spi::Outputs::new(sim, index));
@@ -692,7 +692,7 @@ impl Describe for Config {
         let adc_dreq = adc::dreq(sim);
         // The USB controller drives its pins, so it needs their nets first.
         let mut pins = wiring.pads;
-        let usb = USB.map(|name| pins.remove(name).unwrap_or_else(|| sim.add_net(name)));
+        let usb = USB.map(|name| pins.remove(name).unwrap_or_else(|| sim.net_add(name)));
         let usb_held = usb::Held::new(sim);
         let dpsram = memory("usb_dpsram")?;
         let mut cx = Context {
@@ -737,7 +737,7 @@ impl Describe for Config {
         let Context { mut builder, sim, on_clk_peri, on_clk_usb, on_clk_adc, .. } = cx;
         // A pin is on the board's net, if the board gives one.
         let mut net = |name| {
-            let net = pins.remove(name).unwrap_or_else(|| sim.add_net(name));
+            let net = pins.remove(name).unwrap_or_else(|| sim.net_add(name));
             builder.pad(name, net);
             net
         };
@@ -761,16 +761,16 @@ impl Describe for Config {
         let shared = Shared::new(sim, nets, gpios, &characteristics, outputs, rosc_hz, crystal);
         // clk_peri is off after reset, and its frequency is its source's.
         builder.shared_with(move |chip| {
-            let clk_peri = chip.add_oscillator(rosc_hz, false);
+            let clk_peri = chip.oscillator_add(rosc_hz, false);
             for id in on_clk_peri {
                 chip.place(id, clk_peri);
             }
             // These are off until the clock generators run them.
-            let clk_usb = chip.add_oscillator(clocks::USB_HZ, false);
+            let clk_usb = chip.oscillator_add(clocks::USB_HZ, false);
             if let Some(id) = on_clk_usb {
                 chip.place(id, clk_usb);
             }
-            let clk_adc = chip.add_oscillator(clocks::USB_HZ, false);
+            let clk_adc = chip.oscillator_add(clocks::USB_HZ, false);
             if let Some(id) = on_clk_adc {
                 chip.place(id, clk_adc);
             }
@@ -1208,7 +1208,7 @@ mod tests {
         use microsim_core::sim::Sim;
 
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
+        let rails = sim.supply_add("VCC", "GND", 3.3);
         let chip = || Mcu::builder("U1", config(&rom()));
         let error = chip().supply("1", rails.vcc).build(&mut sim).err();
         let why = "its pin 10, IOVDD, is not connected".to_owned();
@@ -1223,18 +1223,18 @@ mod tests {
     #[test]
     fn a_crystal_can_be_on_the_board_before_the_chip() {
         use microsim_arm::mcu::Mcu;
-        use microsim_core::chip::oscillator::{Pins, add_crystal};
+        use microsim_core::chip::oscillator::{Pins, crystal_add};
         use microsim_core::sim::Sim;
         use microsim_core::sim::net::Crystal;
         use microsim_core::units::{Capacitance, Frequency};
 
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
-        let ends = CRYSTAL.map(|name| sim.add_net(name));
+        let rails = sim.supply_add("VCC", "GND", 3.3);
+        let ends = CRYSTAL.map(|name| sim.net_add(name));
         let pins = Pins { input: ends[0], output: ends[1], ground: rails.gnd };
-        let mut y1 = sim.build_component("Y1", None);
+        let mut y1 = sim.component_build("Y1", None);
         let crystal = Crystal::new(Frequency::from_mhz(12));
-        add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(15));
+        crystal_add(&mut y1, pins, crystal, Capacitance::from_pf(15));
         let chip = Mcu::builder("U1", config(&rom())).rails(rails);
         let chip = chip.pad("XIN", ends[0]).pad("XOUT", ends[1]);
         let id = chip.build(&mut sim).unwrap();

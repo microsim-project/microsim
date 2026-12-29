@@ -46,9 +46,9 @@ fn sleeper(mode: Mode, selected: bool) -> (Standalone, [DriverId; 3], NetId) {
     mcu.sim.allow(FindingKind::ClockStopped);
     let (drivers, [_, miso]) = master_of(&mut mcu, SPE);
     let int0 = bench(&mut mcu, "PD2", Drive::High);
-    mcu.schedule_drive(int0, Drive::Low, WOKEN);
+    mcu.driver_schedule(int0, Drive::Low, WOKEN);
     if selected {
-        mcu.schedule_drive(drivers[0], Drive::Low, Time::from_us(20));
+        mcu.driver_schedule(drivers[0], Drive::Low, Time::from_us(20));
     }
     (mcu, drivers, miso)
 }
@@ -96,9 +96,9 @@ fn a_byte_sent_to_a_sleeping_slave_is_lost_and_a_finding() {
         for selected in [true, false] {
             let (mut mcu, [ss, sck, mosi], miso) = sleeper(mode, selected);
             let start = Time::from_us(100);
-            mcu.schedule_drive(ss, Drive::Low, start);
+            mcu.driver_schedule(ss, Drive::Low, start);
             let end = clock_in(&mut mcu, [sck, mosi], start, HALF, SPE, 0xC3);
-            mcu.schedule_drive(ss, Drive::High, end + HALF);
+            mcu.driver_schedule(ss, Drive::High, end + HALF);
             to(&mut mcu, end);
             assert!(mcu.cpu.sleeping, "{mode:?}");
             // 0x5A's first bit, or what a deselected slave has.
@@ -125,9 +125,9 @@ fn a_slave_that_wakes_during_a_byte_is_out_of_step_with_the_master() {
     let clock = |mcu: &mut Standalone, bits: &[u8], start: Time| {
         for (index, bit) in (0..).zip(bits) {
             let at = |n: u64| start + Time::from_ps(HALF.as_ps() * (2 * index + n));
-            mcu.schedule_drive(mosi, if *bit == 1 { Drive::High } else { Drive::Low }, at(0));
-            mcu.schedule_drive(sck, Drive::High, at(1));
-            mcu.schedule_drive(sck, Drive::Low, at(2));
+            mcu.driver_schedule(mosi, if *bit == 1 { Drive::High } else { Drive::Low }, at(0));
+            mcu.driver_schedule(sck, Drive::High, at(1));
+            mcu.driver_schedule(sck, Drive::Low, at(2));
         }
         start + Time::from_us(4 * bits.len() as u64 + 1)
     };
@@ -155,9 +155,9 @@ fn a_byte_whose_clock_pauses_for_the_sleep_goes_on_after_it() {
             let bit = byte >> (7 - index) & 1 != 0;
             let rise = if index == 3 && edge_in_sleep { Time::from_us(200) } else { at(1) };
             let setup = if rise < at(0) { rise - HALF } else { at(0) };
-            mcu.schedule_drive(mosi, if bit { Drive::High } else { Drive::Low }, setup);
-            mcu.schedule_drive(sck, Drive::High, rise);
-            mcu.schedule_drive(sck, Drive::Low, at(2));
+            mcu.driver_schedule(mosi, if bit { Drive::High } else { Drive::Low }, setup);
+            mcu.driver_schedule(sck, Drive::High, rise);
+            mcu.driver_schedule(sck, Drive::Low, at(2));
         }
         to(&mut mcu, Time::from_us(150));
         assert!(mcu.cpu.sleeping, "{mode:?}");

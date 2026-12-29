@@ -68,7 +68,7 @@ pub fn decoder<const S: usize, const E: usize, const Y: usize>(
         .map(|index| (Input::Select(index), select[index]))
         .chain((0..E).map(|index| (Input::Enable(index), enables[index].input)))
         .collect();
-    sim.spawn_powered(move |_| {
+    sim.powered_spawn(move |_| {
         let (inputs, mut outputs) = (inputs.clone(), outputs.clone());
         let delay = delay.clone();
         async move {

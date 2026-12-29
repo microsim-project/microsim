@@ -28,7 +28,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::pin::check::check_pulse;
+use microsim_core::pin::check::pulse_check;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
@@ -212,12 +212,12 @@ fn preset_clear(
 /// Put a 74HC74 on the board: flip-flop 1, then flip-flop 2.
 pub fn add(sim: &mut Builder, flip_flops: [Pins; 2], timing: Timing) {
     for (pins, names) in flip_flops.into_iter().zip(&NAMES) {
-        add_flip_flop(sim, pins, names, timing);
+        flip_flop_add(sim, pins, names, timing);
     }
 }
 
 /// Put one of the chip's flip-flops on the board.
-fn add_flip_flop(sim: &mut Builder, pins: Pins, names: &'static Names, timing: Timing) {
+fn flip_flop_add(sim: &mut Builder, pins: Pins, names: &'static Names, timing: Timing) {
     let through = HC_STANDARD.of(sim);
     let d = In::new(sim, pins.d).named(names.d);
     let clk = In::new(sim, pins.clk).named(names.clk);
@@ -228,7 +228,7 @@ fn add_flip_flop(sim: &mut Builder, pins: Pins, names: &'static Names, timing: T
         Out::delayed(sim, pins.q_bar, timing.clock_to_q, &through).push_pull(sim, names.q_bar);
 
     let required = timing.requirements;
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let (mut q, mut q_bar) = (q.clone(), q_bar.clone());
         async move {
             let controls = [clk, pre, clr];
@@ -247,7 +247,7 @@ fn add_flip_flop(sim: &mut Builder, pins: Pins, names: &'static Names, timing: T
                 let now = controls.map(In::level);
                 let clk_rose = before[0] != Level::High && now[0] == Level::High;
                 let clock = required.clock_pulse;
-                check_pulse(
+                pulse_check(
                     cx,
                     clk,
                     before[0],
@@ -255,8 +255,8 @@ fn add_flip_flop(sim: &mut Builder, pins: Pins, names: &'static Names, timing: T
                     Some((names.clk_high, clock)),
                 );
                 let preset_clear_pulse = required.preset_clear_pulse;
-                check_pulse(cx, pre, before[1], Some((names.pre_low, preset_clear_pulse)), None);
-                check_pulse(cx, clr, before[2], Some((names.clr_low, preset_clear_pulse)), None);
+                pulse_check(cx, pre, before[1], Some((names.pre_low, preset_clear_pulse)), None);
+                pulse_check(cx, clr, before[2], Some((names.clr_low, preset_clear_pulse)), None);
                 let preset_or_clear_changed = before[1..] != now[1..];
                 before = now;
                 if preset_or_clear_changed {

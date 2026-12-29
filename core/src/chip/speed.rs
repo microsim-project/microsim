@@ -106,18 +106,18 @@ impl SpeedCheck {
         let speed = supply.speed.clone()?;
         let (clock, now) = (Frequency::from_hz(0), sim.now());
         let volts = threshold(&speed, clock);
-        let enough = sim.nets_mut().add_movable_crossing(supply.net, gnd, volts, now);
+        let enough = sim.nets_mut().crossing_add_movable(supply.net, gnd, volts, now);
         let supply = supply.clone();
         Some(SpeedCheck { speed, supply, gnd, clock, enough, seen: None, reported: false })
     }
 
     /// The chip's clock has the frequency `clock` from now on.
-    pub(super) fn set_clock(&mut self, clock: Frequency, cx: &mut DeviceCx) {
+    pub(super) fn clock_set(&mut self, clock: Frequency, cx: &mut DeviceCx) {
         if clock == self.clock {
             return;
         }
         self.clock = clock;
-        cx.move_crossing(self.enough, threshold(&self.speed, clock));
+        cx.crossing_move(self.enough, threshold(&self.speed, clock));
     }
 
     /// Report a clock that has become too fast for the supply. A supply that

@@ -18,12 +18,12 @@ struct Bench {
 
 fn bench() -> Bench {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let u1 = sim.add_component("U1", Some("ATmega32U4"));
-    sim.set_rails(u1, rails);
+    let rails = sim.rails_add("VCC", "GND");
+    let u1 = sim.component_add("U1", Some("ATmega32U4"));
+    sim.rails_set(u1, rails);
     let nets = sim.nets_mut();
     let outputs = ["/OC4A", "OC4A", "/OC4B", "OC4B", "/OC4D", "OC4D"].map(|name| nets.add(name));
-    let drivers = outputs.map(|net| Some(nets.add_driver(net, u1, Electrical::PLACEHOLDER)));
+    let drivers = outputs.map(|net| Some(nets.driver_add(net, u1, Electrical::PLACEHOLDER)));
     let layout = Layout::as_on_the_atmega328p();
     let timer = Timer10::placed(layout, Vectors::as_on_the_atmega32u4(), drivers);
     let (clock, shared) = (Clock::new(16_000_000), Shared::default());

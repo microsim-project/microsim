@@ -15,7 +15,7 @@ mod replay;
 mod table;
 
 use microsim_core::ComponentFault;
-use microsim_loader::{EM_MSP430, parse_elf};
+use microsim_loader::{EM_MSP430, elf_parse};
 
 use crate::Registers;
 use crate::bare::{Machine, Stepped, Stop};
@@ -27,7 +27,7 @@ const MAX_STEPS: u64 = 10_000;
 /// the program.
 fn machine(elf: &[u8]) -> Machine {
     let mut machine = Machine::new();
-    machine.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    machine.load(&elf_parse(elf, EM_MSP430).unwrap()).unwrap();
     machine.reset();
     assert_eq!(machine.step().unwrap(), Stepped::Cycles(4), "the start");
     machine
@@ -75,7 +75,7 @@ fn fault(elf: &[u8]) -> ComponentFault {
 
 /// The word of RAM at `addr`.
 fn word(machine: &Machine, addr: u32) -> u16 {
-    machine.mem.peek_word(addr).unwrap()
+    machine.mem.word_peek(addr).unwrap()
 }
 
 /// The byte of RAM at `addr`.

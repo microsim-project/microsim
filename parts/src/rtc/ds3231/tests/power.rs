@@ -34,23 +34,23 @@ impl Board {
 
     fn with(description: &'static Description, vcc: f64, vbat: f64) -> Board {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
-        let [battery, on] = ["VBAT", "+3V3"].map(|name| sim.add_net(name));
+        let rails = sim.rails_add("VCC", "GND");
+        let [battery, on] = ["VBAT", "+3V3"].map(|name| sim.net_add(name));
         let [vcc, vbat, _] = [(rails.vcc, vcc), (battery, vbat), (on, 3.3)]
-            .map(|(net, volts)| sim.add_source(net, rails.gnd, volts));
+            .map(|(net, volts)| sim.source_add(net, rails.gnd, volts));
         let supplies = [("14".to_owned(), battery)].into();
         let wiring = Wiring { rails: Some(rails), supplies, ..Wiring::default() };
         let column = description.column("U1", &wiring, &sim).unwrap();
         let parameters = Parameters::new(description.parameters(column)).params(Param::Maximum);
         let u1 = description.place(&mut sim, "U1", "DS3231", &wiring, &parameters, None).unwrap();
         let rtc = u1.handle::<Rtc>().unwrap().clone();
-        let bench = sim.add_component("bench", None);
-        sim.set_rails(bench, Rails { vcc: on, gnd: rails.gnd });
+        let bench = sim.component_add("bench", None);
+        sim.rails_set(bench, Rails { vcc: on, gnd: rails.gnd });
         let [scl, sda, int_sqw, out_32khz] =
             ["SCL", "SDA", "INT/SQW", "32kHz"].map(|pin| u1.pad(pin).unwrap());
         let controller = Controller::on(&mut sim.build(bench), i2c::Pins { scl, sda });
         for net in [int_sqw, out_32khz] {
-            let pull_up = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+            let pull_up = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
             sim.drive(pull_up, Drive::PullUp);
         }
         Board { sim, u1, rtc, vcc, vbat, bench, controller }
@@ -59,13 +59,13 @@ impl Board {
     /// One on 3.3 V and a battery of 3 V, which has kept [`TIME`].
     fn kept() -> Board {
         let mut board = Board::new(3.3, 3.0);
-        board.rtc.set_time(&mut board.sim, TIME);
+        board.rtc.time_set(&mut board.sim, TIME);
         board
     }
 
     /// Set VCC, and run for `span`.
     fn vcc(&mut self, volts: f64, span: Time) {
-        self.sim.set_source(self.vcc, volts);
+        self.sim.source_set(self.vcc, volts);
         self.run(span);
     }
 
@@ -81,7 +81,7 @@ impl Board {
         let controller = self.controller;
         let task = self.sim.build(self.bench).spawn(move |_| transfer(controller));
         self.run(MS(1));
-        self.sim.take_result(&task).expect("the transfer is done")
+        self.sim.result_take(&task).expect("the transfer is done")
     }
 
     fn level(&self, pin: &str) -> Level {
@@ -161,7 +161,7 @@ fn a_battery_keeps_the_time_while_vcc_is_off() {
 #[test]
 fn a_chip_without_a_battery_forgets_the_time_without_vcc() {
     let mut board = Board::new(3.3, 0.0);
-    board.rtc.set_time(&mut board.sim, TIME);
+    board.rtc.time_set(&mut board.sim, TIME);
     board.sim.allow(FindingKind::Unpowered);
     board.run(SECS(1));
     board.vcc(0.0, SECS(1));
@@ -179,10 +179,10 @@ fn a_chip_whose_battery_is_taken_out_without_vcc_forgets_the_time() {
     board.sim.allow(FindingKind::Unpowered);
     board.vcc(0.0, SECS(1));
     assert_eq!(board.findings(), []);
-    board.sim.set_source(board.vbat, 0.0);
+    board.sim.source_set(board.vbat, 0.0);
     board.run(SECS(1));
     assert_eq!(board.findings(), [(FindingKind::Unpowered, "VCC")]);
-    board.sim.set_source(board.vbat, 3.0);
+    board.sim.source_set(board.vbat, 3.0);
     board.vcc(3.3, MS(1));
     assert_eq!(board.time(), first(0));
 }
@@ -192,7 +192,7 @@ fn a_chip_whose_battery_is_taken_out_without_vcc_forgets_the_time() {
 #[test]
 fn a_vcc_below_vpf_still_powers_a_chip_without_a_battery() {
     let mut board = Board::new(3.3, 0.0);
-    board.rtc.set_time(&mut board.sim, TIME);
+    board.rtc.time_set(&mut board.sim, TIME);
     board.run(MS(500));
     board.vcc(2.4, SECS(1));
     assert_eq!(board.level("RST"), Level::Low);
@@ -318,7 +318,7 @@ fn a_supply_out_of_range_is_a_finding_and_one_that_is_off_only_without_the_other
 fn a_new_chip_reads_0_degrees_until_its_first_conversion() {
     let read_at = |time| {
         let mut board = Board::new(3.3, 0.0);
-        board.rtc.set_temperature(&mut board.sim, 25.0);
+        board.rtc.temperature_set(&mut board.sim, 25.0);
         board.transfer(move |controller| write(controller, STATUS, &[0x80]));
         board.run(time);
         let now = board.sim.now();
@@ -345,8 +345,8 @@ fn a_temperature_that_nobody_has_set_stops_the_run() {
 fn a_ds3231s_operates_in_a_smaller_range_than_a_ds3231sn() {
     let runs = |description, celsius| {
         let mut board = Board::with(description, 3.3, 0.0);
-        board.rtc.set_time(&mut board.sim, TIME);
-        board.rtc.set_temperature(&mut board.sim, celsius);
+        board.rtc.time_set(&mut board.sim, TIME);
+        board.rtc.temperature_set(&mut board.sim, celsius);
         let controller = board.controller;
         board.sim.build(board.bench).spawn(move |_| read(controller, TEMPERATURE, 1));
         board.sim.run_until(MS(1)).is_ok()

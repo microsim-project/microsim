@@ -231,7 +231,7 @@ impl Cpu {
                 let high = self.fetch(bus)?;
                 self.discard(bus, self.st.pc.wrapping_sub(2))?;
                 let pointer = u16::from_le_bytes([low, high]).wrapping_add(u16::from(self.x()?));
-                self.st.pc = self.read_word(bus, pointer)?;
+                self.st.pc = self.word_read(bus, pointer)?;
             }
             0x20 => {
                 // JSR pushes the address of its last byte, which it
@@ -274,19 +274,19 @@ impl Cpu {
             // The stack.
             0x48 => {
                 let a = self.a()?;
-                self.push_register(bus, a)?;
+                self.register_push(bus, a)?;
             }
             0xDA => {
                 let x = self.x()?;
-                self.push_register(bus, x)?;
+                self.register_push(bus, x)?;
             }
             0x5A => {
                 let y = self.y()?;
-                self.push_register(bus, y)?;
+                self.register_push(bus, y)?;
             }
             0x08 => {
                 let p = self.pushed_p(true);
-                self.push_register(bus, p)?;
+                self.register_push(bus, p)?;
             }
             0x68 => {
                 let a = self.pull_register(bus)?;
@@ -310,14 +310,14 @@ impl Cpu {
             }
 
             // Flags.
-            0x18 => self.implied(bus, |cpu| cpu.set_flag(flag::C, false))?,
-            0x38 => self.implied(bus, |cpu| cpu.set_flag(flag::C, true))?,
-            0xB8 => self.implied(bus, |cpu| cpu.set_flag(flag::V, false))?,
-            0xD8 => self.implied(bus, |cpu| cpu.set_flag(flag::D, false))?,
-            0xF8 => self.implied(bus, |cpu| cpu.set_flag(flag::D, true))?,
+            0x18 => self.implied(bus, |cpu| cpu.flag_set(flag::C, false))?,
+            0x38 => self.implied(bus, |cpu| cpu.flag_set(flag::C, true))?,
+            0xB8 => self.implied(bus, |cpu| cpu.flag_set(flag::V, false))?,
+            0xD8 => self.implied(bus, |cpu| cpu.flag_set(flag::D, false))?,
+            0xF8 => self.implied(bus, |cpu| cpu.flag_set(flag::D, true))?,
             0x58 | 0x78 => {
                 self.poll_i = Some(self.has(flag::I));
-                self.implied(bus, |cpu| cpu.set_flag(flag::I, opcode == 0x78))?;
+                self.implied(bus, |cpu| cpu.flag_set(flag::I, opcode == 0x78))?;
             }
 
             // Transfers, increments and decrements of X and Y.
@@ -470,17 +470,17 @@ impl Cpu {
                 let x = self.x()?;
                 self.discard(bus, u16::from(zp))?;
                 let pointer = zp.wrapping_add(x);
-                self.read_pointer(bus, pointer)?
+                self.pointer_read(bus, pointer)?
             }
             Am::IndY => {
                 let zp = self.fetch(bus)?;
-                let base = self.read_pointer(bus, zp)?;
+                let base = self.pointer_read(bus, zp)?;
                 let y = self.y()?;
                 self.indexed(bus, base, y, how)?
             }
             Am::Ind => {
                 let zp = self.fetch(bus)?;
-                self.read_pointer(bus, zp)?
+                self.pointer_read(bus, zp)?
             }
         })
     }
@@ -516,7 +516,7 @@ impl Cpu {
     }
 
     /// The word at `pointer` in the zero page, wrapping within it.
-    fn read_pointer<B: Bus>(&mut self, bus: &mut B, pointer: u8) -> Result<u16, Stop> {
+    fn pointer_read<B: Bus>(&mut self, bus: &mut B, pointer: u8) -> Result<u16, Stop> {
         let low = self.read(bus, u16::from(pointer))?;
         let high = self.read(bus, u16::from(pointer.wrapping_add(1)))?;
         Ok(u16::from_le_bytes([low, high]))
@@ -599,7 +599,7 @@ impl Cpu {
         Ok(())
     }
 
-    fn push_register<B: Bus>(&mut self, bus: &mut B, value: u8) -> Result<(), Stop> {
+    fn register_push<B: Bus>(&mut self, bus: &mut B, value: u8) -> Result<(), Stop> {
         self.dummy(bus)?;
         self.push(bus, value)
     }
@@ -651,7 +651,7 @@ impl Cpu {
 
     fn compare<B: Bus>(&mut self, bus: &mut B, register: u8, mode: Am) -> Result<(), Stop> {
         let (m, _) = self.load(bus, mode)?;
-        self.set_flag(flag::C, register >= m);
+        self.flag_set(flag::C, register >= m);
         self.set_nz(register.wrapping_sub(m));
         Ok(())
     }
@@ -665,23 +665,23 @@ impl Cpu {
     // TODO: check BIT # on a W65C02S.
     fn bit<B: Bus>(&mut self, bus: &mut B, mode: Am) -> Result<(), Stop> {
         let (m, _) = self.load(bus, mode)?;
-        self.set_flag(flag::Z, self.a()? & m == 0);
+        self.flag_set(flag::Z, self.a()? & m == 0);
         if mode != Am::Imm {
-            self.set_flag(flag::N, m & 0x80 != 0);
-            self.set_flag(flag::V, m & 0x40 != 0);
+            self.flag_set(flag::N, m & 0x80 != 0);
+            self.flag_set(flag::V, m & 0x40 != 0);
         }
         Ok(())
     }
 
     fn asl(&mut self, value: u8) -> Result<u8, Stop> {
-        self.set_flag(flag::C, value & 0x80 != 0);
+        self.flag_set(flag::C, value & 0x80 != 0);
         let value = value << 1;
         self.set_nz(value);
         Ok(value)
     }
 
     fn lsr(&mut self, value: u8) -> Result<u8, Stop> {
-        self.set_flag(flag::C, value & 1 != 0);
+        self.flag_set(flag::C, value & 1 != 0);
         let value = value >> 1;
         self.set_nz(value);
         Ok(value)
@@ -689,7 +689,7 @@ impl Cpu {
 
     fn rol(&mut self, value: u8) -> Result<u8, Stop> {
         let carry = u8::from(self.flag(flag::C)?);
-        self.set_flag(flag::C, value & 0x80 != 0);
+        self.flag_set(flag::C, value & 0x80 != 0);
         let value = value << 1 | carry;
         self.set_nz(value);
         Ok(value)
@@ -697,7 +697,7 @@ impl Cpu {
 
     fn ror(&mut self, value: u8) -> Result<u8, Stop> {
         let carry = u8::from(self.flag(flag::C)?);
-        self.set_flag(flag::C, value & 1 != 0);
+        self.flag_set(flag::C, value & 1 != 0);
         let value = value >> 1 | carry << 7;
         self.set_nz(value);
         Ok(value)
@@ -718,14 +718,14 @@ impl Cpu {
     /// TSB: Z from A and the operand, and the operand with A's bits set.
     fn tsb(&mut self, value: u8) -> Result<u8, Stop> {
         let a = self.a()?;
-        self.set_flag(flag::Z, a & value == 0);
+        self.flag_set(flag::Z, a & value == 0);
         Ok(value | a)
     }
 
     /// TRB: Z from A and the operand, and the operand with A's bits clear.
     fn trb(&mut self, value: u8) -> Result<u8, Stop> {
         let a = self.a()?;
-        self.set_flag(flag::Z, a & value == 0);
+        self.flag_set(flag::Z, a & value == 0);
         Ok(value & !a)
     }
 
@@ -753,8 +753,8 @@ impl Cpu {
         if sum >= 0xA0 {
             sum += 0x60;
         }
-        self.set_flag(flag::V, !(-128..=127).contains(&signed));
-        self.set_flag(flag::C, sum >= 0x100);
+        self.flag_set(flag::V, !(-128..=127).contains(&signed));
+        self.flag_set(flag::C, sum >= 0x100);
         self.set_a(sum as u8);
         self.set_nz(sum as u8);
         Ok(())
@@ -792,8 +792,8 @@ impl Cpu {
     fn add_binary(&mut self, a: u8, m: u8, carry: u16) -> Result<(), Stop> {
         let sum = u16::from(a) + u16::from(m) + carry;
         let result = sum as u8;
-        self.set_flag(flag::C, sum > 0xFF);
-        self.set_flag(flag::V, (a ^ result) & (m ^ result) & 0x80 != 0);
+        self.flag_set(flag::C, sum > 0xFF);
+        self.flag_set(flag::V, (a ^ result) & (m ^ result) & 0x80 != 0);
         self.set_a(result);
         self.set_nz(result);
         Ok(())

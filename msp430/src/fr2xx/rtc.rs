@@ -108,7 +108,7 @@ use microsim_desc::Peripheral as Description;
 
 use super::cs::{Line, csctl8};
 use super::sys::{Depth, Shared, depth};
-use super::{read_lane, write_lane};
+use super::{lane_read, lane_write};
 use crate::bcs::{CLOCK_CHANGED, Counting, Tick};
 
 /// RTCCTL's bits. SLAU445I section 15.3.1, table 15-2.
@@ -352,7 +352,7 @@ impl Regs {
         (addr - self.base) & !1
     }
 
-    fn write_ctl(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn ctl_write(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & ctl::RTCSS == ctl::RTCSS_XT1CLK {
             return Err(PeripheralFault::Unmodelled { what: "the RTC counting XT1CLK" });
         }
@@ -381,7 +381,7 @@ impl Regs {
     }
 
     /// RTCIV, clearing RTCIFG. Table 15-3.
-    fn clear_iv(&mut self) -> u16 {
+    fn iv_clear(&mut self) -> u16 {
         let iv = if self.ctl & ctl::RTCIFG != 0 { 0x02 } else { 0 };
         self.ctl &= !ctl::RTCIFG;
         iv
@@ -401,13 +401,13 @@ impl MemoryMapped for Regs {
             }
             offset::RTCIV => {
                 self.check_held(cx)?;
-                self.clear_iv()
+                self.iv_clear()
             }
             offset::RTCMOD => self.modulo,
             offset::RTCCNT => self.count,
             _ => unreachable!("the chip maps the RTC's registers only"),
         };
-        Ok(read_lane(value, addr, size))
+        Ok(lane_read(value, addr, size))
     }
 
     fn write(
@@ -420,9 +420,9 @@ impl MemoryMapped for Regs {
         self.catch_up(cx);
         self.check_held(cx)?;
         match self.offset(addr) {
-            offset::RTCCTL => self.write_ctl(write_lane(self.ctl, addr, size, value), cx),
+            offset::RTCCTL => self.ctl_write(lane_write(self.ctl, addr, size, value), cx),
             offset::RTCMOD => {
-                self.modulo = write_lane(self.modulo, addr, size, value);
+                self.modulo = lane_write(self.modulo, addr, size, value);
                 Ok(())
             }
             offset::RTCIV => Err(PeripheralFault::Undefined {

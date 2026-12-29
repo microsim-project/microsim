@@ -2,7 +2,7 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_stm32::crc::{RESET, reg};
 
 use crate::testing::{Bench, RCC_AHBENR};
@@ -89,7 +89,7 @@ const TWO_WORDS: &[u8] = thumb_asm!(
 /// the cycle at which it has stored what it read, and that.
 fn run(program: &[u8], offset: u32) -> (u64, u32) {
     let mut b = bench();
-    b.mcu.load(&parse_elf(program, EM_ARM).unwrap()).unwrap();
+    b.mcu.load(&elf_parse(program, EM_ARM).unwrap()).unwrap();
     b.mcu.write(0x2000_0000, Size::Word, CRC + offset).unwrap();
     b.mcu.write(0x2000_0004, Size::Word, 0xDEAD_BEEF).unwrap();
     for _ in 0..50 {

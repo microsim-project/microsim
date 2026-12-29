@@ -132,7 +132,7 @@ fn chip_with(sim: Sim, pins: &[(&str, NetId)], rails: Rails) -> Standalone {
 /// [`chip_with`] with nothing on the board.
 fn chip() -> Standalone {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
+    let rails = sim.supply_add("VCC", "GND", 3.3);
     chip_with(sim, &[], rails)
 }
 
@@ -140,9 +140,9 @@ fn chip() -> Standalone {
 /// P7, and the test bench, which ties its address pins and pulls INT up.
 fn chip_with_pcf8574() -> (Standalone, [NetId; 8], ComponentId) {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
-    let (scl, sda) = (sim.add_net("SCL"), sim.add_net("SDA"));
-    let mut net = |name: String| sim.add_net(name);
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let (scl, sda) = (sim.net_add("SCL"), sim.net_add("SDA"));
+    let mut net = |name: String| sim.net_add(name);
     let pins = pcf8574::Pins {
         a0: net("A0".into()),
         a1: net("A1".into()),
@@ -152,16 +152,16 @@ fn chip_with_pcf8574() -> (Standalone, [NetId; 8], ComponentId) {
         int: net("INT".into()),
         p: std::array::from_fn(|bit| net(format!("P{bit}"))),
     };
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     for net in [pins.a0, pins.a1, pins.a2] {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, Drive::Low);
     }
-    let int = sim.build(bench).add_driver(pins.int, Electrical::PLACEHOLDER);
+    let int = sim.build(bench).driver_add(pins.int, Electrical::PLACEHOLDER);
     sim.drive(int, Drive::PullUp);
-    let u2 = sim.add_component("U2", Some("PCF8574"));
-    sim.set_rails(u2, rails);
+    let u2 = sim.component_add("U2", Some("PCF8574"));
+    sim.rails_set(u2, rails);
     pcf8574::add(&mut sim.build(u2), Variant::Pcf8574, pins, Timing::MAX);
     (chip_with(sim, &[("GPIO0", sda), ("GPIO1", scl)], rails), pins.p, bench)
 }
@@ -297,10 +297,10 @@ struct Bench {
 /// which this returns.
 fn chip_with_bench() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
-    let sda = sim.add_net("SDA");
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let sda = sim.net_add("SDA");
     let driver =
-        sim.build_component("bench", None).on(rails).add_driver(sda, Electrical::PLACEHOLDER);
+        sim.component_build("bench", None).on(rails).driver_add(sda, Electrical::PLACEHOLDER);
     (chip_with(sim, &[("GPIO0", sda)], rails), driver)
 }
 
@@ -386,7 +386,7 @@ fn a_write_sets_the_port_of_a_pcf8574() {
 fn a_read_takes_the_port_of_a_pcf8574() {
     let (mut chip, p, bench) = chip_with_pcf8574();
     for bit in [1, 6] {
-        let driver = chip.sim.build(bench).add_driver(p[bit], Electrical::PLACEHOLDER);
+        let driver = chip.sim.build(bench).driver_add(p[bit], Electrical::PLACEHOLDER);
         chip.sim.drive(driver, Drive::Low);
     }
     enable(&mut chip, MASTER, PCF);
@@ -638,10 +638,10 @@ fn without_restart_en_a_change_of_direction_is_a_stop_and_a_start() {
 #[test]
 fn a_device_holding_scl_low_stretches_the_clock() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
-    let scl = sim.add_net("SCL");
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let scl = sim.net_add("SCL");
     let holder =
-        sim.build_component("bench", None).on(rails).add_driver(scl, Electrical::PLACEHOLDER);
+        sim.component_build("bench", None).on(rails).driver_add(scl, Electrical::PLACEHOLDER);
     let mut chip = chip_with(sim, &[("GPIO1", scl)], rails);
     enable(&mut chip, MASTER, 0x30);
     let from = send(&mut chip, &[STOP]);

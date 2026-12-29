@@ -24,7 +24,7 @@
 //! The parameters of a part's datasheet, such as its delays, are set by the
 //! component's reference and the datasheet's symbol, with
 //! [`Builder::param`]. What is not set follows from the simulation's seed,
-//! unless [`Builder::params`] or [`Sim::set_params`] chooses otherwise.
+//! unless [`Builder::params`] or [`Sim::params_set`] chooses otherwise.
 //!
 //! A part that has a [`Description`] has its supply checked while the
 //! simulation runs, as a chip has. It is dead while it has no power. The other
@@ -35,7 +35,7 @@
 //! - A component whose value the catalogue does not know, unless it is placed
 //!   or left out. Leaving it out takes a reason, which the board keeps.
 //! - A resistor whose value cannot be read, if the catalogue [reads
-//!   them](Catalogue::read_resistors).
+//!   them](Catalogue::resistors_read).
 //! - A pin the netlist puts a placed component's pin on that its package does
 //!   not have.
 //! - A part with a [`Description`] whose VCC or GND pins are not on the supply
@@ -50,7 +50,7 @@
 //! to VCC reads high. They are the rails of every component placed: an
 //! output that drives high is at the voltage of VCC, and one that drives
 //! low at that of GND. The board does not say how far VCC is above GND. A
-//! source between the two does, see [`Sim::add_source`].
+//! source between the two does, see [`Sim::source_add`].
 //!
 //! A pin the netlist leaves unconnected is on a net of its own that nothing
 //! drives, so it floats, and the part's model reports
@@ -61,7 +61,7 @@
 //! use microsim_core::sim::Sim;
 //!
 //! // A 74LS00 with an LED on its first gate's output.
-//! let netlist = netlist::read_kicad(
+//! let netlist = netlist::kicad_read(
 //!     "(export (version D)
 //!        (components (comp (ref U1) (value 74LS00)) (comp (ref D1) (value RED)))
 //!        (nets
@@ -208,8 +208,8 @@ impl Part {
         let (reference, value) = (&component.reference, &component.value);
         match &self.model {
             Model::Add(_, add) => {
-                let id = sim.add_component(reference, Some(value));
-                sim.set_rails(id, rails);
+                let id = sim.component_add(reference, Some(value));
+                sim.rails_set(id, rails);
                 add(&mut sim.build(id), &net, parameters);
                 Ok(Placed { component: id, part: None })
             }
@@ -290,7 +290,7 @@ impl Catalogue {
     /// ```
     /// # use microsim_board::{Builder, catalogue, netlist};
     /// # use microsim_core::sim::Sim;
-    /// # let netlist = netlist::read_kicad(
+    /// # let netlist = netlist::kicad_read(
     /// #     "(export (version D)
     /// #        (components (comp (ref R1) (value 4k7) (libsource (lib Device) (part R))))
     /// #        (nets
@@ -299,7 +299,7 @@ impl Catalogue {
     /// #          (net (code 3) (name /SDA) (node (ref R1) (pin 2)))))",
     /// # )?;
     /// let mut catalogue = catalogue::standard();
-    /// catalogue.read_resistors(Some(5.0));
+    /// catalogue.resistors_read(Some(5.0));
     /// let board = Builder::new(&netlist, &catalogue, "VCC", "GND")
     ///     .param("R1", "R", "4.6 kohm")
     ///     .build(&mut Sim::new())?;
@@ -309,7 +309,7 @@ impl Catalogue {
     /// # Panics
     ///
     /// Unless `tolerance` is from 0 to below 100.
-    pub fn read_resistors(&mut self, tolerance: Option<f64>) {
+    pub fn resistors_read(&mut self, tolerance: Option<f64>) {
         if let Some(percent) = tolerance {
             assert!((0.0..100.0).contains(&percent), "a tolerance of {percent} %");
         }
@@ -462,7 +462,7 @@ impl<'a> Builder<'a> {
     /// Choose which of its datasheet's values each parameter of the component
     /// `reference` takes that is not set by itself, in place of the
     /// simulation's choice. For the whole board, that is
-    /// [`Sim::set_params`].
+    /// [`Sim::params_set`].
     pub fn params(mut self, reference: impl Into<String>, param: Param) -> Self {
         self.params.insert(reference.into(), param);
         self
@@ -505,7 +505,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Check that the netlist has what the builder names.
-    fn check_names(&self) -> Result<(), Error> {
+    fn names_check(&self) -> Result<(), Error> {
         let named = self.placed.keys().chain(self.left_out.keys()).chain(self.with_parameters());
         for reference in named {
             if self.netlist.component(reference).is_none() {
@@ -526,7 +526,7 @@ impl<'a> Builder<'a> {
     /// Put the board on `sim`.
     pub fn build(self, sim: &mut Sim) -> Result<Board, Error> {
         let netlist = self.netlist;
-        self.check_names()?;
+        self.names_check()?;
 
         let mut board = Board::default();
         let mut codes = BTreeMap::new();
@@ -535,7 +535,7 @@ impl<'a> Builder<'a> {
                 "" => format!("net {}", net.code),
                 name => name.to_owned(),
             };
-            let id = sim.add_net(name);
+            let id = sim.net_add(name);
             codes.insert(net.code, id);
             if !net.name.is_empty() && board.nets.insert(net.name.clone(), id).is_some() {
                 return Err(Error::TwoNets { name: net.name.clone() });
@@ -550,14 +550,14 @@ impl<'a> Builder<'a> {
         let rails = Rails { vcc: supply_net(&self.vcc)?, gnd: supply_net(&self.gnd)? };
         board.rails = Some(rails);
         if let Some(volts) = self.volts {
-            sim.add_source(rails.vcc, rails.gnd, volts);
+            sim.source_add(rails.vcc, rails.gnd, volts);
         }
         // The supply that drives VCC and GND is a component of its own.
-        let bench = sim.add_component("supply", None);
-        sim.set_rails(bench, rails);
+        let bench = sim.component_add("supply", None);
+        sim.rails_set(bench, rails);
         let mut bench = sim.build(bench);
         for (net, drive, by) in [(rails.vcc, Drive::High, "VCC"), (rails.gnd, Drive::Low, "GND")] {
-            let driver = bench.add_driver(net, ELECTRICAL);
+            let driver = bench.driver_add(net, ELECTRICAL);
             bench.push_pull(driver, by);
             bench.drive(driver, drive);
         }
@@ -614,7 +614,7 @@ impl<'a> Builder<'a> {
             let net = match board.pins.get(&key) {
                 Some(&net) => net,
                 None => {
-                    let net = sim.add_net(format!("{reference} pin {pin}"));
+                    let net = sim.net_add(format!("{reference} pin {pin}"));
                     board.pins.insert(key, net);
                     net
                 }

@@ -427,20 +427,20 @@ impl Usb {
 
     /// Take up what the pads have done by `cx.cycle`.
     fn catch_up(&mut self, cx: &mut BusCx) {
-        self.follow_vbus(cx);
+        self.vbus_follow(cx);
         for heard in bus::take_heard(cx) {
             self.take_up(heard, cx);
         }
-        self.follow_endpoints(cx);
+        self.endpoints_follow(cx);
         self.listen(cx);
-        self.follow_attachment(cx);
+        self.attachment_follow(cx);
         let enabled = self.udaddr & UDADDR_ADDEN != 0;
         let address = if enabled { self.udaddr & !UDADDR_ADDEN } else { 0 };
         bus::set(cx, self.clocked() && !self.halted, address);
     }
 
     /// Take up at `cx.cycle` the flags that transactions have raised.
-    fn follow_endpoints(&mut self, cx: &mut BusCx) {
+    fn endpoints_follow(&mut self, cx: &mut BusCx) {
         if cx.shared::<Shared>().usb_endpoints.has_unseen() {
             let cycle = cx.cycle;
             cx.shared_mut::<Shared>().usb_endpoints.see(cycle);
@@ -504,7 +504,7 @@ impl Usb {
     }
 
     /// Pull D+ up from `cx.cycle` on while the device is attached.
-    fn follow_attachment(&mut self, cx: &mut BusCx) {
+    fn attachment_follow(&mut self, cx: &mut BusCx) {
         let attached = self.attached();
         if attached != self.heard.is_some() {
             self.heard = attached.then(|| cx.time());
@@ -545,7 +545,7 @@ impl Usb {
     /// while OTGPADE is set, and VBUSTI is raised as VBUS changes (section
     /// 21.11). A pad that floats, or whose level nobody knows, reads as low
     /// and is a finding.
-    fn follow_vbus(&mut self, cx: &mut BusCx) {
+    fn vbus_follow(&mut self, cx: &mut BusCx) {
         let enabled = self.usbcon & USBCON_OTGPADE != 0;
         let vbus = match self.pads.vbus.filter(|_| enabled) {
             Some(net) => {
@@ -698,14 +698,14 @@ impl Usb {
             // Atmel-7799E section 20.8: "The USB controller has to be enabled
             // to write a value", and section 20.5.3 does not list UPOE among
             // the registers that FRZCLK leaves accessible.
-            UPOE => self.write_upoe(value & !UPOE_DPI_DMI)?,
+            UPOE => self.upoe_write(value & !UPOE_DPI_DMI)?,
             UHWCON => {
                 reserved(UHWCON_UVREGE, "setting a reserved bit of UHWCON")?;
                 self.uhwcon = value;
             }
             USBCON => {
                 reserved(self.kind.usbcon_bits(), "setting a reserved bit of USBCON")?;
-                self.write_usbcon(value, cx)?;
+                self.usbcon_write(value, cx)?;
             }
             // Section 21.13.1: USBSTA is read-only.
             USBSTA => {}
@@ -718,7 +718,7 @@ impl Usb {
             }
             UDCON => {
                 reserved(self.kind.udcon_bits(), "setting a reserved bit of UDCON")?;
-                self.write_udcon(value)?;
+                self.udcon_write(value)?;
             }
             // Section 22.18.1: each flag "shall be cleared by software.
             // Setting by software has no effect."
@@ -738,7 +738,7 @@ impl Usb {
             }
             UDADDR => {
                 self.needs_clock(STOPPED_UDADDR)?;
-                self.write_udaddr(value);
+                self.udaddr_write(value);
             }
             // Section 22.18.1: UDFNUM and UDMFN are read-only.
             UDFNUML | UDFNUMH => self.needs_clock(STOPPED_UDFNUM)?,
@@ -770,7 +770,7 @@ impl Usb {
     ///
     /// Freezing the clock in the middle of a packet that the device sends
     /// faults, as the datasheets do not say what becomes of the packet.
-    fn write_usbcon(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn usbcon_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let frozen = value & USBCON_USBE != 0 && value & USBCON_FRZCLK != 0;
         if frozen && cx.shared::<Shared>().usb.sending {
             return Err(PeripheralFault::Undefined {
@@ -803,7 +803,7 @@ impl Usb {
 
     /// Write UDCON: what the model does not have faults, low speed and remote
     /// wake-up.
-    fn write_udcon(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn udcon_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         self.device_enabled(value != self.udcon, DISABLED_UDCON)?;
         let unmodelled = |what| Err(PeripheralFault::Unmodelled { what });
         if self.kind == Kind::WithVbus && value & UDCON_LSM != 0 {
@@ -826,7 +826,7 @@ impl Usb {
     /// The register table marks ADDEN write-only, but has hardware clear it,
     /// which only something that reads it back could tell. The model reads
     /// it back.
-    fn write_udaddr(&mut self, value: u8) {
+    fn udaddr_write(&mut self, value: u8) {
         self.udaddr = value | self.udaddr & UDADDR_ADDEN;
     }
 
@@ -839,7 +839,7 @@ impl Usb {
     /// one of the direct drive modes for USB is enable", and reads of the
     /// register fault, so the model keeps nothing. Direct drive itself
     /// faults: the datasheet gives no levels for the USB pads.
-    fn write_upoe(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn upoe_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         self.needs_clock(STOPPED_UPOE)?;
         if value & !(UPOE_UPWE | UPOE_UPDRV) != 0 {
             return Err(PeripheralFault::Undefined { what: "setting a reserved bit of UPOE" });

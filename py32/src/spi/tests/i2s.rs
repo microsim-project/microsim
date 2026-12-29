@@ -48,8 +48,8 @@ fn chip(wires: &[(&str, &str)]) -> Bench {
 /// Have the pin `to` follow the pin `from`.
 fn join(b: &mut Bench, from: &str, to: &str) {
     let [from, to] = [from, to].map(|pin| b.mcu.pad(pin).unwrap());
-    let component = b.mcu.sim.add_component("wire", None);
-    b.mcu.sim.set_rails(component, b.mcu.rails);
+    let component = b.mcu.sim.component_add("wire", None);
+    b.mcu.sim.rails_set(component, b.mcu.rails);
     let mut board = b.mcu.sim.build(component);
     let input = In::new(&board, from);
     let output = Out::delayed(&mut board, to, Time::ZERO, Electrical::PLACEHOLDER);
@@ -60,9 +60,9 @@ fn join(b: &mut Bench, from: &str, to: &str) {
 /// Pull a pin up, or down.
 fn pull(b: &mut Bench, pin: &str, up: bool) {
     let net = b.mcu.pad(pin).unwrap();
-    let resistor = b.mcu.sim.add_component("R", None);
-    b.mcu.sim.set_rails(resistor, b.mcu.rails);
-    let driver = b.mcu.nets_mut().add_driver(net, resistor, Electrical::PLACEHOLDER);
+    let resistor = b.mcu.sim.component_add("R", None);
+    b.mcu.sim.rails_set(resistor, b.mcu.rails);
+    let driver = b.mcu.nets_mut().driver_add(net, resistor, Electrical::PLACEHOLDER);
     b.mcu.drive(driver, if up { Drive::PullUp } else { Drive::PullDown });
 }
 

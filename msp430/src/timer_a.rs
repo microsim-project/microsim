@@ -679,7 +679,7 @@ async fn behaviour<S: Shared>(cx: Cx<Regs<S>>, drivers: Vec<DriverId>) {
             }
             let clock = regs.clock.filter(|_| regs.mode() != Mode::Stop);
             regs.counting.follow(clock.and_then(|clock| clock.tick(bus.nets)), bus);
-            regs.hold_aclk(bus);
+            regs.aclk_hold(bus);
             let count = regs.next_count(bus.nets);
             let wake = count.into_iter().chain(regs.next_aclk_edge(bus.time())).min();
             let wake = wake.map(|time| bus.clock.edge_at_or_after(time));
@@ -780,7 +780,7 @@ impl<S: Shared> Regs<S> {
             cx.shared_mut::<S>().follow(&self.name, counted, self.base);
         }
         if running && line.is_none() {
-            return self.follow_pin(cx);
+            return self.pin_follow(cx);
         }
         let tick = line.and_then(|line| cx.shared::<S>().clock(line));
         self.clock = tick.map(Counted::Line);
@@ -805,7 +805,7 @@ impl<S: Shared> Regs<S> {
 
     /// Take the edges at the pin of TACLK or INCLK that TASSELx selects, which
     /// its port has to give to the timer. No low-power mode stops them.
-    fn follow_pin(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn pin_follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let input = &self.clock_inputs[usize::from(self.ctl & ctl::TASSEL != 0)];
         let Some(pin) = input.pin() else {
             return Err(PeripheralFault::Unmodelled {
@@ -829,7 +829,7 @@ impl<S: Shared> Regs<S> {
 
     /// Report what is wrong with what TACLK or INCLK read after `from` and up
     /// to `to`, while the timer counts it.
-    fn check_pin(&self, (from, to): (Time, Time), cx: &mut BusCx) {
+    fn pin_check(&self, (from, to): (Time, Time), cx: &mut BusCx) {
         let Some(Counted::Pin(rises)) = self.clock.filter(|_| self.counting()) else {
             return;
         };
@@ -930,7 +930,7 @@ impl<S: Shared> Regs<S> {
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let Some(mut at) = self.at else { return Ok(()) };
         let to = self.now(cx);
-        self.check_pin((at, to), cx);
+        self.pin_check((at, to), cx);
         loop {
             let count = self.next_count(cx.nets).filter(|&time| time <= to);
             let edges = self.next_edges(at, to, cx)?;
@@ -1140,7 +1140,7 @@ impl<S: Shared> Regs<S> {
     /// Take ACLK as the clock module gives it, and have the clock module
     /// signal a change of it while a block captures it, as the timer works
     /// its edges out from it.
-    fn hold_aclk(&mut self, cx: &mut BusCx) {
+    fn aclk_hold(&mut self, cx: &mut BusCx) {
         let who = format!("{}.CCI", self.name);
         let capturing =
             (0..self.channels.len()).any(|x| self.capture_input(x).is_some_and(Input::aclk));
@@ -1181,7 +1181,7 @@ impl<S: Shared> Regs<S> {
     }
 
     /// Clear the flag that TAIV reads, on an access to it.
-    fn clear_taiv(&mut self) -> u16 {
+    fn taiv_clear(&mut self) -> u16 {
         let taiv = self.taiv();
         match taiv {
             0 => {}
@@ -1237,7 +1237,7 @@ impl<S: Shared> Regs<S> {
     }
 
     /// Write TACTL.
-    fn write_ctl(&mut self, value: u16) -> Result<(), PeripheralFault> {
+    fn ctl_write(&mut self, value: u16) -> Result<(), PeripheralFault> {
         let changed = (value ^ self.ctl) & (ctl::TASSEL | ctl::ID);
         if self.mode() != Mode::Stop && value & ctl::MC != 0 && changed != 0 {
             return Err(PeripheralFault::Undefined {
@@ -1246,7 +1246,7 @@ impl<S: Shared> Regs<S> {
             });
         }
         if self.family == Family::Fr2xx {
-            self.check_fr_ctl(value)?;
+            self.fr_ctl_check(value)?;
         }
         if value & ctl::TACLR != 0 {
             self.taifg_on_restart =
@@ -1263,7 +1263,7 @@ impl<S: Shared> Regs<S> {
     /// 13.2.3, TACLR while the timer counts, section 13.2.7, and a start in
     /// up or up/down mode with TAxCCR0 at or below TAxR, where "one additional
     /// count may occur", sections 13.2.3.1.1 and 13.2.3.4.1.
-    fn check_fr_ctl(&self, value: u16) -> Result<(), PeripheralFault> {
+    fn fr_ctl_check(&self, value: u16) -> Result<(), PeripheralFault> {
         let (old, new) = (self.ctl & ctl::MC, value & ctl::MC);
         if old != 0 && new != 0 && old != new {
             return Err(PeripheralFault::Undefined {
@@ -1291,7 +1291,7 @@ impl<S: Shared> Regs<S> {
 
     /// Write TAxEX0: TAIDEX, which SLAU445I section 13.2.1.1 says not to
     /// change while the timer counts. Its other bits read 0, table 13-9.
-    fn write_ex0(&mut self, value: u16) -> Result<(), PeripheralFault> {
+    fn ex0_write(&mut self, value: u16) -> Result<(), PeripheralFault> {
         let taidex = value & 0x0007;
         if self.mode() != Mode::Stop && taidex != self.taidex {
             return Err(PeripheralFault::Undefined {
@@ -1307,7 +1307,7 @@ impl<S: Shared> Regs<S> {
     /// 12.2.3.6. On the MSP430FR2xx a change of TAxCCR0 while the timer counts
     /// to it "may result in unexpected behaviors", SLAU445I sections
     /// 13.2.3.1.1 and 13.2.3.4.1.
-    fn write_ccr(&mut self, x: usize, value: u16) -> Result<(), PeripheralFault> {
+    fn ccr_write(&mut self, x: usize, value: u16) -> Result<(), PeripheralFault> {
         let channel = &self.channels[x];
         let fr2xx = self.family == Family::Fr2xx;
         let counting_to = x == 0 && self.periodic() && self.mode() != Mode::Stop;
@@ -1353,7 +1353,7 @@ impl<S: Shared> Regs<S> {
 
     /// Write TACCTLx of block `x`: a capture if the input switches to a
     /// level that CMx captures at. Sections 12.2.4.1 and 12.2.5.4.
-    fn write_cctl(&mut self, x: usize, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cctl_write(&mut self, x: usize, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let (old, new) = (self.channels[x].outmod(), (value & cctl::OUTMOD) >> 5);
         if old != 0 && new != 0 && old & new == 0 {
             return Err(PeripheralFault::Undefined {
@@ -1431,7 +1431,7 @@ impl<S: Shared> MemoryMapped for Regs<S> {
                 self.channels[x].captured = false;
                 self.channels[x].ccr
             }
-            Register::Iv => self.clear_taiv(),
+            Register::Iv => self.taiv_clear(),
             Register::Ex0 => self.taidex,
         };
         Ok(u32::from(if byte { value & 0xFF } else { value }))
@@ -1457,10 +1457,10 @@ impl<S: Shared> MemoryMapped for Regs<S> {
         let value = value as u16;
         let mut new = self.clone();
         match register {
-            Register::Ctl => new.write_ctl(value)?,
+            Register::Ctl => new.ctl_write(value)?,
             Register::R => new.tar = value,
-            Register::Cctl(x) => new.write_cctl(x, value, cx)?,
-            Register::Ccr(x) => new.write_ccr(x, value)?,
+            Register::Cctl(x) => new.cctl_write(x, value, cx)?,
+            Register::Ccr(x) => new.ccr_write(x, value)?,
             Register::Iv if self.unsettled => {
                 return Err(PeripheralFault::Undefined {
                     what: "a write of TAIV after a watchdog PUC, before a MOV to TACTL \
@@ -1468,9 +1468,9 @@ impl<S: Shared> MemoryMapped for Regs<S> {
                 });
             }
             Register::Iv => {
-                new.clear_taiv();
+                new.taiv_clear();
             }
-            Register::Ex0 => new.write_ex0(value)?,
+            Register::Ex0 => new.ex0_write(value)?,
         }
         new.check()?;
         if register == Register::Ctl {
@@ -1510,7 +1510,7 @@ impl<S: Shared> Registers for Regs<S> {
         if signal == CLOCK_CHANGED && self.at.is_some() {
             self.catch_up(cx)?;
             self.follow(cx)?;
-            self.hold_aclk(cx);
+            self.aclk_hold(cx);
         }
         Ok(())
     }

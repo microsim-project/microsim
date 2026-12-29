@@ -3,14 +3,26 @@
 What changes for users of `microsim`, as a summary of each crate that it
 re-exports. The crates' own changelogs have the detail.
 
-## 0.2.1 (unreleased)
+## 0.3.0 (unreleased)
 
 - Needs Rust 1.95 or later. It was 1.91.
-- proto: Bump to 0.2.1.
-- msp430: Bump to 0.2.1.
-- rp: Bump to 0.2.1.
-- py32: Bump to 0.2.1.
-- stm32: Bump to 0.2.1.
+- core: Bump to 0.3.0.
+- loader: Bump to 0.3.0.
+- desc: Bump to 0.3.0.
+- registry: Bump to 0.2.0.
+- proto: Bump to 0.3.0.
+- arm: Bump to 0.3.0.
+- avr: Bump to 0.3.0.
+- riscv: Bump to 0.3.0.
+- stm8: Bump to 0.3.0.
+- stm32: Bump to 0.3.0.
+- py32: Bump to 0.3.0.
+- msp430: Bump to 0.3.0.
+- rp: Bump to 0.3.0.
+- wdc: Bump to 0.3.0.
+- devices: Bump to 0.3.0.
+- parts: Bump to 0.3.0.
+- board: Bump to 0.3.0.
 
 ## 0.2.0
 

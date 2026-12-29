@@ -58,7 +58,7 @@ impl Rig {
 
     /// Have the option bytes programmed with `value` for `register`, which
     /// takes 4.5 ms, or 8 ms with an erase of the flash, and load them.
-    fn load_options(&mut self, register: u32, value: u32) -> Result<(), String> {
+    fn options_load(&mut self, register: u32, value: u32) -> Result<(), String> {
         self.program_options_after(register, value, 8010);
         self.set(reg::CR, OBL_LAUNCH);
         self.wait_us(10)
@@ -145,10 +145,10 @@ fn the_flash_is_programmed_and_erased() {
 #[test]
 fn write_protection_has_six_sectors() {
     let mut rig = ready();
-    rig.unlock_options();
+    rig.options_unlock();
     rig.refused(reg::WRPR, 0x7F);
     rig.set(reg::CR, OPTLOCK);
-    rig.load_options(reg::WRPR, 0x1F).unwrap();
+    rig.options_load(reg::WRPR, 0x1F).unwrap();
     rig.make_ready();
     assert_eq!(rig.erase(PER, FLASH + 0x5000), WRPERR);
     assert_eq!(rig.erase(MER, FLASH), WRPERR);
@@ -160,11 +160,11 @@ fn write_protection_has_six_sectors() {
 #[test]
 fn an_sdk_area_keeps_others_out_until_the_flash_is_erased() {
     let mut rig = ready();
-    rig.load_options(reg::SDKR, SDK).unwrap();
+    rig.options_load(reg::SDKR, SDK).unwrap();
     assert!(rig.read_from(OUTSIDE, INSIDE).unwrap_err().contains(FORBIDDEN));
 
     let mut rig = ready();
-    rig.load_options(reg::SDKR, SDK).unwrap();
+    rig.options_load(reg::SDKR, SDK).unwrap();
     rig.make_ready();
     rig.stay_in_ram();
     rig.program_options_after(reg::SDKR, 0x000B, 7990);
@@ -194,7 +194,7 @@ fn nboot1_at_0_and_boot0_at_1_boot_from_the_sram() {
     for (address, word) in [(0, 0x2000_0C00), (4, 0x2000_0009), (8, 0xE7FE_E7FE)] {
         rig.mcu.write(0x2000_0000 + address, Size::Word, word).unwrap();
     }
-    rig.load_options(reg::BTCR, BOOT0).unwrap();
+    rig.options_load(reg::BTCR, BOOT0).unwrap();
     assert_eq!((rig.mcu.cpu.pc, rig.word(0), rig.mem_mode()), (0x2000_0008, 0x2000_0C00, 0b11));
 }
 
@@ -226,7 +226,7 @@ fn nboot1_and_boot0_at_1_boot_from_the_load_flash() {
 /// RM table 3-3 has "N/A" for the Load Flash with BOOT_SIZE at 0.
 #[test]
 fn booting_from_no_load_flash_is_a_fault() {
-    let fault = ready().load_options(reg::BTCR, NBOOT1 | BOOT0).unwrap_err();
+    let fault = ready().options_load(reg::BTCR, NBOOT1 | BOOT0).unwrap_err();
     assert!(fault.contains("BOOT_SIZE at 0"), "{fault}");
 }
 
@@ -318,16 +318,16 @@ fn a_power_reset_locks_the_user_otp_memory() {
 #[test]
 fn firmware_can_free_pc0_but_not_move_swdio() {
     let mut rig = ready();
-    rig.load_options(reg::OPTR, 0xBEAA & !(1 << 13) | 1 << 14).unwrap();
+    rig.options_load(reg::OPTR, 0xBEAA & !(1 << 13) | 1 << 14).unwrap();
     rig.or(0x4002_1034, 1 << 2); // RCC_IOPENR
     let pc0 = rig.mcu.pad("PC0").unwrap();
     rig.mcu.write(0x5000_0800, Size::Word, 0b1101).unwrap(); // GPIOC_MODER
     rig.wait_us(1).unwrap();
     assert_eq!(rig.mcu.nets().level(pc0), Level::Low);
-    let fault = ready().load_options(reg::OPTR, 0xBEAA | 1 << 14).unwrap_err();
+    let fault = ready().options_load(reg::OPTR, 0xBEAA | 1 << 14).unwrap_err();
     assert!(fault.contains("another pin for SWDIO"), "{fault}");
     let mut rig = ready();
-    rig.unlock_options();
+    rig.options_unlock();
     rig.refused(reg::OPTR, 0x3EAA);
 }
 
@@ -336,14 +336,14 @@ fn firmware_can_free_pc0_but_not_move_swdio() {
 #[test]
 fn flash_btcr_is_the_py32f002bs_alone() {
     let mut rig = ready();
-    rig.unlock_options();
+    rig.options_unlock();
     for bit in [3, 13, 16] {
         rig.refused(reg::BTCR, 1 << bit);
     }
     rig.set(reg::BTCR, 0xC007);
     assert_eq!(rig.get(reg::BTCR), 0xC007);
     let mut rig = unlocked();
-    rig.unlock_options();
+    rig.options_unlock();
     rig.refused(reg::BTCR, 0);
     assert!(rig.mcu.read(BASE + reg::BTCR, Size::Word).is_err());
 }

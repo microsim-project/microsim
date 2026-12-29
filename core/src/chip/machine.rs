@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use microsim_loader::{LoadError, Segment};
 
 use super::outage::PowerSwitch;
-use super::power::{power, watch_supplies, wire_own_supplies};
+use super::power::{power, supplies_watch, wire_own_supplies};
 use super::speed::SpeedCheck;
 use super::{BuildError, Chip, Core, Io, IoAccess, Memory, NoSuchPad, Request, Step};
 use crate::fault::{ComponentFault, Fault};
@@ -75,7 +75,7 @@ impl<C: Core> MachineBuilder<C> {
     /// outside the range that the chip's description gives a
     /// [`FindingKind::SupplyRange`]. A clock that is
     /// faster than the voltage allows is a [`FindingKind::SpeedGrade`]. So the
-    /// board needs a source between its rails: see [`Sim::add_supply`].
+    /// board needs a source between its rails: see [`Sim::supply_add`].
     ///
     /// While the supply of its pads is at 0 V, the chip does nothing and drives
     /// nothing. When it returns, the chip starts as at power-on.
@@ -112,11 +112,11 @@ impl<C: Core> MachineBuilder<C> {
     pub fn build(self, sim: &mut Sim) -> Result<Id<Machine<C>>, BuildError> {
         let MachineBuilder { reference, config, mut wiring, firmware } = self;
         let supplies = C::supplies(&config);
-        wire_own_supplies(&supplies, &mut wiring, |name| sim.add_net(name));
+        wire_own_supplies(&supplies, &mut wiring, |name| sim.net_add(name));
         let power = power(&reference, &supplies, &wiring)?;
         wiring.rails = Some(power.rails);
-        let component = sim.add_component(reference, None);
-        sim.set_rails(component, power.rails);
+        let component = sim.component_add(reference, None);
+        sim.rails_set(component, power.rails);
         let mut b = sim.build(component);
         let mut machine = C::build(&mut b, config, wiring.clone())?;
         // A core that does not take its pads from the wiring must not
@@ -138,20 +138,20 @@ impl<C: Core> MachineBuilder<C> {
         machine.chip.power = Some(PowerSwitch::new(&mut b, power.rails.vcc, gnd, &power.supplies));
         let supplied = power.supplies.iter().map(|supply| supply.net);
         let supplied: BTreeSet<_> = supplied.chain([power.rails.vcc, gnd]).collect();
-        watch_supplies(&mut b, power.supplies, gnd);
+        supplies_watch(&mut b, power.supplies, gnd);
         machine.chip.start_at(b.now());
         let name = machine.name.clone();
-        let id = b.add_cpu(machine);
+        let id = b.cpu_add(machine);
         for net in supplied {
             sim.watch(net, id.device());
         }
-        sim.set_value(component, name);
+        sim.value_set(component, name);
         Ok(id)
     }
 
     /// Build the chip and add it to `sim`, as [`MachineBuilder::build`]
     /// does, and return it as a [`Part`], whatever its core.
-    pub fn build_part(self, sim: &mut Sim) -> Result<Part, BuildError> {
+    pub fn part_build(self, sim: &mut Sim) -> Result<Part, BuildError> {
         let id = self.build(sim)?;
         let machine = sim.get(id);
         let pads = machine.pads.clone();
@@ -235,20 +235,20 @@ impl<C: Core> Machine<C> {
     /// reset it with [`Machine::reset_in`] after.
     pub fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError> {
         self.mem.load(segments, &mut self.chip.io)?;
-        self.reset_core();
+        self.core_reset();
         Ok(())
     }
 
     /// Reset the core alone. The peripherals stay as they are. An instruction
     /// that waits for one of them is abandoned, and does not get its answer.
-    pub fn reset_core(&mut self) {
-        self.chip.abandon_instruction();
-        self.abandon_instruction();
+    pub fn core_reset(&mut self) {
+        self.chip.instruction_abandon();
+        self.instruction_abandon();
         self.cpu.reset(&mut self.mem);
     }
 
     /// The core is about to start again: forget the instruction in progress.
-    fn abandon_instruction(&mut self) {
+    fn instruction_abandon(&mut self) {
         self.waiting = None;
         // The core's clock catches up with the wait that this ends.
         if let Some(parked) = self.parked.take() {
@@ -278,18 +278,18 @@ impl<C: Core> Machine<C> {
 
     fn reset(&mut self, cx: &mut DeviceCx, cycle: u64, cause: Reset) -> Result<(), ComponentFault> {
         let reset = self.chip.reset(cx, &mut self.mem, cycle, cause);
-        self.follow_chip_reset();
+        self.chip_reset_follow();
         reset
     }
 
     /// Reset the core if the chip was reset since the machine last looked.
     /// An instruction that waited for the chip is abandoned. Whether it was.
-    fn follow_chip_reset(&mut self) -> bool {
+    fn chip_reset_follow(&mut self) -> bool {
         let powered = std::mem::take(&mut self.chip.core_powered);
         if !std::mem::take(&mut self.chip.core_reset) {
             return false;
         }
-        self.abandon_instruction();
+        self.instruction_abandon();
         if powered {
             self.cpu.power_on(&mut self.mem);
         } else {
@@ -347,7 +347,7 @@ impl<C: Core> Machine<C> {
         if let Some(fault) = self.chip.fault.take() {
             return Err(fault);
         }
-        self.follow_chip_reset();
+        self.chip_reset_follow();
         if self.chip.held {
             return Ok(Activity::Blocked { wake: self.wake_time() });
         }
@@ -357,7 +357,7 @@ impl<C: Core> Machine<C> {
         if self.parked.is_some() {
             return self.carry_on_parked();
         }
-        self.pass_event();
+        self.event_pass();
         let lines = self.chip.io.interrupts(self.cpu.now());
         let step = self.cpu.advance(lines, &mut self.mem, &self.chip)?;
         Ok(self.activity(step))
@@ -399,15 +399,15 @@ impl<C: Core> Machine<C> {
     }
 
     /// Give the core the event that a peripheral sent it, if one did.
-    fn pass_event(&mut self) {
+    fn event_pass(&mut self) {
         if std::mem::take(&mut self.chip.event) {
-            self.cpu.receive_event();
+            self.cpu.event_receive();
         }
     }
 
     /// The core is idle. It is blocked unless an interrupt ends that now.
     fn blocked(&mut self, period: u64) -> Activity {
-        self.pass_event();
+        self.event_pass();
         if self.cpu.has_work(self.chip.io.interrupts(self.cpu.now())) {
             return Activity::Running;
         }
@@ -433,7 +433,7 @@ impl<C: Core> Machine<C> {
 impl<C: Core> Device for Machine<C> {
     fn poll(&mut self, cx: &mut DeviceCx) {
         self.chip.poll(cx, &mut self.mem);
-        self.follow_chip_reset();
+        self.chip_reset_follow();
         if !self.chip.started() {
             return;
         }
@@ -497,7 +497,7 @@ impl<C: Core> Cpu for Machine<C> {
             if !self.chip.perform(cx, mem, cycle, Io::reset_requested) {
                 return Err(ComponentFault::Unmodelled { what });
             }
-            self.follow_chip_reset();
+            self.chip_reset_follow();
             return self.advance();
         }
         let answer = match request {
@@ -524,7 +524,7 @@ impl<C: Core> Cpu for Machine<C> {
         };
         // A reset that the request set off ends the instruction, but does not
         // hide a fault.
-        if self.follow_chip_reset() {
+        if self.chip_reset_follow() {
             answer?;
             return self.advance();
         }

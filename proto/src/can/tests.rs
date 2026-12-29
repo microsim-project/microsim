@@ -119,10 +119,10 @@ impl Handle {
 impl Bench {
     fn new() -> Bench {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
-        let bus = sim.add_net("CAN");
-        let mut builder = sim.build_component("R1", None).on(rails);
-        let pull_up = builder.add_driver(bus, Electrical::PLACEHOLDER);
+        let rails = sim.rails_add("VCC", "GND");
+        let bus = sim.net_add("CAN");
+        let mut builder = sim.component_build("R1", None).on(rails);
+        let pull_up = builder.driver_add(bus, Electrical::PLACEHOLDER);
         builder.drive(pull_up, Drive::PullUp);
         Bench { sim, rails, bus }
     }
@@ -144,7 +144,7 @@ impl Bench {
         counters: Counters,
         connect: impl FnOnce(&mut Builder) -> Connection,
     ) -> Handle {
-        let mut builder = self.sim.build_component(reference, None).on(self.rails);
+        let mut builder = self.sim.component_build(reference, None).on(self.rails);
         let connection = connect(&mut builder);
         let station = Arc::new(Mutex::new(Station { mode, counters, ..Station::default() }));
         let queued = builder.signal();
@@ -160,11 +160,11 @@ impl Bench {
     /// Have the bench drive the bus dominant for each 0 of `bits`, of 2 µs each
     /// from `start` on.
     fn drive(&mut self, start: Time, bits: &str) {
-        let mut builder = self.sim.build_component("bench", None).on(self.rails);
-        let driver = builder.add_driver(self.bus, Electrical::PLACEHOLDER);
+        let mut builder = self.sim.component_build("bench", None).on(self.rails);
+        let driver = builder.driver_add(self.bus, Electrical::PLACEHOLDER);
         for (n, bit) in (0..).zip(bits.chars().filter(|bit| !bit.is_whitespace()).chain(['1'])) {
             let drive = if bit == '0' { Drive::Low } else { Drive::HighZ };
-            self.sim.schedule_drive(driver, drive, start + Time::from_us(2 * n));
+            self.sim.driver_schedule(driver, drive, start + Time::from_us(2 * n));
         }
     }
 
@@ -591,11 +591,11 @@ fn a_node_resynchronises_by_the_jump_width_at_most() {
     for (edge, moved) in [(1700, -300), (2000, 0), (2300, 300), (2400, 400), (2700, 400)] {
         let mut b = Bench::new();
         let node = b.node("U1");
-        let mut builder = b.sim.build_component("bench", None).on(b.rails);
-        let driver = builder.add_driver(b.bus, Electrical::PLACEHOLDER);
+        let mut builder = b.sim.component_build("bench", None).on(b.rails);
+        let driver = builder.driver_add(b.bus, Electrical::PLACEHOLDER);
         let edges = [(0, Drive::Low), (2000, Drive::HighZ), (2000 + edge, Drive::Low)];
         for (time, drive) in edges.into_iter().chain([(20_000, Drive::HighZ)]) {
-            b.sim.schedule_drive(driver, drive, START + Time::from_ns(time));
+            b.sim.driver_schedule(driver, drive, START + Time::from_ns(time));
         }
         b.run(at(20));
         let (sampled, event) = node.timed()[1];
@@ -669,8 +669,8 @@ fn controllers_are_on_the_bus_through_transceivers() {
     let mut b = Bench::new();
     let bus = b.bus;
     let mut controller = |reference: &str| {
-        let pins = Pins { tx: b.sim.add_net("TX"), rx: b.sim.add_net("RX") };
-        let mut builder = b.sim.build_component("transceiver", None).on(b.rails);
+        let pins = Pins { tx: b.sim.net_add("TX"), rx: b.sim.net_add("RX") };
+        let mut builder = b.sim.component_build("transceiver", None).on(b.rails);
         transceiver(&mut builder, pins, bus, Time::from_ns(250));
         let mode = Mode::default();
         let node = b.node_on(reference, CLOCK_HZ, mode, Counters::default(), |sim| {
@@ -697,7 +697,7 @@ fn controllers_are_on_the_bus_through_transceivers() {
 #[test]
 fn a_bus_without_a_pull_up_is_a_finding() {
     let mut b = Bench::new();
-    let bus = b.sim.add_net("FLOATING");
+    let bus = b.sim.net_add("FLOATING");
     let connect = |sim: &mut Builder| Connection::on_bus(sim, bus, "a node");
     b.node_on("U1", CLOCK_HZ, Mode::default(), Counters::default(), connect);
     b.sim.allow(FindingKind::FloatingInput);

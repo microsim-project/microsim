@@ -439,7 +439,7 @@ fn exceptions_keep_the_ge_bits() {
         "
     );
     let mut m = Machine::cortex_m4();
-    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     m.reset().unwrap();
     m.cpu.apsr = 0b0110 << 16;
     m.step().unwrap();

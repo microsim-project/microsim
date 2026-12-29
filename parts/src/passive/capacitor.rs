@@ -12,7 +12,7 @@ use microsim_core::units::Capacitance;
 /// Put a capacitor of `capacitance` between the nets `ends`, the positive one
 /// first if it is polarised. It panics if `capacitance` is zero.
 pub fn add(sim: &mut Builder, ends: [NetId; 2], capacitance: Capacitance) {
-    sim.add_element(Element::Capacitor { ends, capacitance });
+    sim.element_add(Element::Capacitor { ends, capacitance });
 }
 
 #[cfg(test)]

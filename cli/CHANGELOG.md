@@ -2,6 +2,10 @@
 
 What changes for users of `microsim-cli`.
 
+## 0.3.0 (unreleased)
+
+- Needs Rust 1.95 or later. It was 1.91.
+
 ## 0.2.0
 
 Released together with `microsim` 0.2.0, without changes of its own.

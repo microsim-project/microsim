@@ -1,11 +1,11 @@
 //! `stm8_asm!` against the opcodes of the STM8 CPU programming manual.
 
 use microsim_asm::stm8_asm;
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 /// The bytes of a program, which has to be one segment at `base`.
 fn bytes_at(hex: &str, base: u32) -> Vec<u8> {
-    let segments = parse_ihex(hex).unwrap();
+    let segments = ihex_parse(hex).unwrap();
     assert_eq!(segments.len(), 1, "the program is one segment");
     assert_eq!(segments[0].addr, base, "the program starts at the base");
     segments[0].data.clone()

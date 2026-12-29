@@ -59,7 +59,7 @@ pub(crate) fn load_or_store<C: Thumb2>(
         core.fp_begin()?;
         let (first, words) =
             if double { (d_register(core, first)?, 2) } else { (first as usize, 1) };
-        check_fp_aligned(core, addr)?;
+        fp_aligned_check(core, addr)?;
         let list = s_list(first as u32, words);
         return Ok(Access::Float { load, list, addr, cycle: 1, then: Then::Nothing });
     }
@@ -86,7 +86,7 @@ pub(crate) fn load_or_store<C: Thumb2>(
     let base = core.reg(n);
     let size = 4 * imm8;
     let addr = if up { base } else { base.wrapping_sub(size) };
-    check_fp_aligned(core, addr)?;
+    fp_aligned_check(core, addr)?;
     let then = match (writeback, up) {
         (false, _) => Then::Nothing,
         (true, true) => Then::SetReg(n, base.wrapping_add(size)),
@@ -98,7 +98,7 @@ pub(crate) fn load_or_store<C: Thumb2>(
 /// The loads and stores of the floating-point extension fault on an
 /// address that is not word-aligned, whatever CCR.UNALIGN_TRP says
 /// (DDI 0403E.e A3.2.1).
-fn check_fp_aligned<C: Thumb2>(core: &C, addr: u32) -> Result<(), C::Trap> {
+fn fp_aligned_check<C: Thumb2>(core: &C, addr: u32) -> Result<(), C::Trap> {
     if addr & 3 != 0 {
         return Err(core.raise(Raised::Unaligned, "an unaligned floating-point load or store"));
     }
@@ -128,7 +128,7 @@ pub(crate) fn transfer32<C: Thumb2>(core: &mut C, op1: u32, op2: u32) -> Result<
             let n = (v << 1 | op2 >> 7 & 1) as usize;
             if to_core {
                 let value = core.s()[n];
-                core.set_reg(t, value);
+                core.reg_set(t, value);
             } else {
                 core.s()[n] = core.reg(t);
             }
@@ -156,7 +156,7 @@ pub(crate) fn transfer32<C: Thumb2>(core: &mut C, op1: u32, op2: u32) -> Result<
                 *apsr = *apsr & !0xF000_0000 | flags;
             } else {
                 let value = *core.fpscr();
-                core.set_reg(t, value);
+                core.reg_set(t, value);
             }
         }
         // VMOV between a core register and half of D:Vd, H being bit 0
@@ -172,7 +172,7 @@ pub(crate) fn transfer32<C: Thumb2>(core: &mut C, op1: u32, op2: u32) -> Result<
             let n = d_register(core, op2 >> 3 & 0x10 | v)? + (a & 1) as usize;
             if to_core {
                 let value = core.s()[n];
-                core.set_reg(t, value);
+                core.reg_set(t, value);
             } else {
                 core.s()[n] = core.reg(t);
             }
@@ -203,8 +203,8 @@ pub(crate) fn transfer64<C: Thumb2>(core: &mut C, op1: u32, op2: u32) -> Result<
     let first = if double { d_register(core, m << 4 | vm)? } else { (vm << 1 | m) as usize };
     if to_core {
         let (low, high) = (core.s()[first], core.s()[first + 1]);
-        core.set_reg(t, low);
-        core.set_reg(t2, high);
+        core.reg_set(t, low);
+        core.reg_set(t2, high);
     } else {
         core.s()[first] = core.reg(t);
         core.s()[first + 1] = core.reg(t2);

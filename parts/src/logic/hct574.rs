@@ -42,7 +42,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::pin::check::{check_frequency, check_pulse};
+use microsim_core::pin::check::{frequency_check, pulse_check};
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
@@ -215,7 +215,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     }
 
     let required = timing.requirements;
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut q = q.clone();
         async move {
             let mut register = Bits::UNKNOWN;
@@ -233,7 +233,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
                 let at = cx.now();
                 let pulse = required.clock_pulse;
                 let (low, high) = (("CP low", pulse), ("CP high", pulse));
-                check_pulse(cx, cp, before.1, Some(low), Some(high));
+                pulse_check(cx, cp, before.1, Some(low), Some(high));
                 for ((input, [.., after, _]), (was, is)) in
                     d.iter().zip(NAMES).zip(before.2.iter().zip(&now.2))
                 {
@@ -250,7 +250,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
 
                 if cp_rose {
                     let by = "CP frequency";
-                    check_frequency(cx, cp, clocked_at, required.max_clock_hz, by);
+                    frequency_check(cx, cp, clocked_at, required.max_clock_hz, by);
                     for (&input, [_, before_cp, ..]) in d.iter().zip(NAMES) {
                         if at - input.changed_at() < required.d_before_cp {
                             cx.report(Finding::setup_time(input.net(), at, before_cp));

@@ -394,7 +394,7 @@ impl Expander {
             In::new(sim, pins.address[index]).named(variant.address_names[index])
         });
         let watched = (registers.clone(), outputs.clone());
-        sim.spawn_powered(move |cx| {
+        sim.powered_spawn(move |cx| {
             let (registers, outputs) = watched.clone();
             watch(cx, inputs, reset, registers, outputs, timing, variant)
         });
@@ -425,7 +425,7 @@ impl Expander {
     }
 
     /// The fault of a transfer to the chip while RESET holds it in reset.
-    pub(crate) fn check_reset(&self) -> Result<(), ComponentFault> {
+    pub(crate) fn reset_check(&self) -> Result<(), ComponentFault> {
         match self.reset.sample() {
             Some(false) => Err(ComponentFault::Undefined { what: self.variant.in_reset }),
             _ => Ok(()),
@@ -437,7 +437,7 @@ impl Expander {
         self.registers.get(|r| r.pointer)
     }
 
-    pub(crate) fn set_pointer(&mut self, pointer: Option<u8>) {
+    pub(crate) fn pointer_set(&mut self, pointer: Option<u8>) {
         self.registers.with(|r| r.pointer = pointer);
     }
 

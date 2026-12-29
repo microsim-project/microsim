@@ -13,7 +13,7 @@ use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
 use crate::rp2040::Config;
-use crate::tests::{add_crystal, code, config, in_u1, release, rom_with};
+use crate::tests::{code, config, crystal_add, in_u1, release, rom_with};
 
 const ADC: u32 = 0x4004_C000;
 // The offsets of table 588.
@@ -106,7 +106,7 @@ fn run(chip: &mut Standalone, cycles: u64) {
 /// A simulation with supplies of 3.3 V.
 fn sim() -> (Sim, Rails) {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
+    let rails = sim.supply_add("VCC", "GND", 3.3);
     (sim, rails)
 }
 
@@ -115,7 +115,7 @@ fn sim() -> (Sim, Rails) {
 fn build((mut sim, rails): (Sim, Rails), builder: MachineBuilder<Cpu>) -> Standalone {
     let id = builder.rails(rails).build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id, rails };
-    add_crystal(&mut chip, Crystal::new(Frequency::from_mhz(12)));
+    crystal_add(&mut chip, Crystal::new(Frequency::from_mhz(12)));
     // XOSC's STARTUP and CTRL.
     chip.write(0x4002_400C, Size::Word, 1).unwrap();
     chip.write(0x4002_4000, Size::Word, 0xFAB_AA0).unwrap();
@@ -158,7 +158,7 @@ fn ready() -> Standalone {
     let mut chip = chip();
     for (input, volts) in [0.3, 0.6, 0.9, 1.2].into_iter().enumerate() {
         let (net, gnd) = (pin(&chip, input), chip.rails.gnd);
-        chip.sim.add_source(net, gnd, volts);
+        chip.sim.source_add(net, gnd, volts);
     }
     write(&mut chip, CS, EN);
     run(&mut chip, 10);
@@ -293,11 +293,11 @@ fn the_result_goes_from_0_at_ground_to_4095_at_the_supply() {
     write(&mut chip, CS, EN);
     run(&mut chip, 10);
     let (net, gnd) = (pin(&chip, 0), chip.rails.gnd);
-    let source = chip.sim.add_source(net, gnd, 0.0);
+    let source = chip.sim.source_add(net, gnd, 0.0);
     let step = 3.3 / 4096.0;
     let volts = [(-0.1, 0), (0.0, 0), (step, 1), (1.65, 2048), (3.3 - step, 4095), (3.4, 4095)];
     for (volts, code) in volts {
-        chip.sim.set_source(source, volts);
+        chip.sim.source_set(source, volts);
         assert_eq!(convert(&mut chip, 0), code, "{volts} V");
     }
 }
@@ -307,11 +307,11 @@ fn the_result_goes_from_0_at_ground_to_4095_at_the_supply() {
 #[test]
 fn the_adc_measures_against_adc_avdd() {
     let (mut sim, rails) = sim();
-    let avdd = sim.add_net("ADC_VREF");
-    sim.add_source(avdd, rails.gnd, 3.0);
+    let avdd = sim.net_add("ADC_VREF");
+    sim.source_add(avdd, rails.gnd, 3.0);
     let mut chip = build((sim, rails), Mcu::builder("U1", asleep()).supply("43", avdd));
     let net = pin(&chip, 0);
-    chip.sim.add_source(net, rails.gnd, 1.5);
+    chip.sim.source_add(net, rails.gnd, 1.5);
     write(&mut chip, CS, EN);
     run(&mut chip, 10);
     assert_eq!(convert(&mut chip, 0), 2048);

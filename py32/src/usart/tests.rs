@@ -12,7 +12,7 @@ use microsim_core::FindingKind;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::py32f030::{Config, Standalone, device};
@@ -42,7 +42,7 @@ fn bench() -> Bench {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     for (addr, value) in [
         (0x4002_1034, 1),           // RCC_IOPENR: GPIOA
         (0x4002_1040, 1 << 14),     // RCC_APBENR2: USART1
@@ -52,9 +52,9 @@ fn bench() -> Bench {
         mcu.write(addr, Size::Word, value).unwrap();
     }
     let (tx, pa3) = (mcu.pad("PA2").unwrap(), mcu.pad("PA3").unwrap());
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let sender = mcu.nets_mut().add_driver(pa3, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let sender = mcu.nets_mut().driver_add(pa3, bench, Electrical::PLACEHOLDER);
     mcu.drive(sender, Drive::High);
     Bench { mcu, tx, sender }
 }
@@ -110,15 +110,19 @@ impl Bench {
         levels.extend([stop, true]);
         for (index, high) in levels.into_iter().enumerate() {
             let time = self.mcu.time_of_cycle(start + index as u64 * BIT);
-            self.mcu.schedule_drive(self.sender, if high { Drive::High } else { Drive::Low }, time);
+            self.mcu.driver_schedule(
+                self.sender,
+                if high { Drive::High } else { Drive::Low },
+                time,
+            );
         }
     }
 
     /// A pulse on PA3, low and then high again.
     fn low(&mut self, from: u64, to: u64) {
         let [from, to] = [from, to].map(|cycle| self.mcu.time_of_cycle(cycle));
-        self.mcu.schedule_drive(self.sender, Drive::Low, from);
-        self.mcu.schedule_drive(self.sender, Drive::High, to);
+        self.mcu.driver_schedule(self.sender, Drive::Low, from);
+        self.mcu.driver_schedule(self.sender, Drive::High, to);
     }
 
     /// BRR = 16 and then UE with `cr1`, at `cycle`.
@@ -503,7 +507,7 @@ fn a_line_released_during_a_frame_is_a_finding() {
     b.enable(100, RE);
     b.low(1000, 2000);
     let time = b.mcu.time_of_cycle(1040);
-    b.mcu.schedule_drive(b.sender, Drive::HighZ, time);
+    b.mcu.driver_schedule(b.sender, Drive::HighZ, time);
     b.mcu.sim.allow(FindingKind::FloatingInput);
     b.at(1200);
     assert!(!b.mcu.sim.findings().is_empty());
@@ -621,9 +625,9 @@ fn a_line_that_stays_low_is_not_idle() {
 fn flow_bench() -> (Bench, DriverId) {
     let mut b = bench();
     let pa0 = b.mcu.pad("PA0").unwrap();
-    let peer = b.mcu.sim.add_component("peer", None);
-    b.mcu.sim.set_rails(peer, b.mcu.rails);
-    let cts = b.mcu.nets_mut().add_driver(pa0, peer, Electrical::PLACEHOLDER);
+    let peer = b.mcu.sim.component_add("peer", None);
+    b.mcu.sim.rails_set(peer, b.mcu.rails);
+    let cts = b.mcu.nets_mut().driver_add(pa0, peer, Electrical::PLACEHOLDER);
     b.mcu.drive(cts, Drive::High);
     b.mcu.write(0x5000_0020, Size::Word, 0x1111).unwrap(); // GPIOA_AFRL
     b.mcu.write(0x5000_0000, Size::Word, 0xEBFF_FFAA).unwrap(); // GPIOA_MODER
@@ -847,11 +851,11 @@ fn rwu_keeps_its_value_while_rxne_is_set_with_wake() {
 /// on it, which the board also pulls up if `pulled`.
 fn half_duplex(pulled: bool) -> (Bench, DriverId) {
     let mut b = bench();
-    let peer = b.mcu.sim.add_component("peer", None);
-    b.mcu.sim.set_rails(peer, b.mcu.rails);
+    let peer = b.mcu.sim.component_add("peer", None);
+    b.mcu.sim.rails_set(peer, b.mcu.rails);
     let tx = b.tx;
     let [pull, line] =
-        [0; 2].map(|_| b.mcu.nets_mut().add_driver(tx, peer, Electrical::PLACEHOLDER));
+        [0; 2].map(|_| b.mcu.nets_mut().driver_add(tx, peer, Electrical::PLACEHOLDER));
     if pulled {
         b.mcu.drive(pull, Drive::PullUp);
     }

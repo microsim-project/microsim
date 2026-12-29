@@ -230,36 +230,36 @@ fn is_fixed(cx: &Context) -> bool {
 }
 
 /// Add TIM1.
-pub fn add_tim1(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn tim1_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     timer::add(if is_fixed(cx) { &TIM1_C } else { &TIM1 }, description, cx);
 }
 
 /// Add TIM2.
-pub fn add_tim2(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn tim2_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     timer::add(&TIM2, description, cx);
 }
 
 /// Add TIM3.
-pub fn add_tim3(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn tim3_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     timer::add(if is_fixed(cx) { &TIM3_C } else { &TIM3 }, description, cx);
 }
 
 /// Add TIM6 or TIM7.
-pub fn add_tim6(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn tim6_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     timer::add(&TIM6, description, cx);
 }
 
 /// Add TIM14.
-pub fn add_tim14(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn tim14_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     timer::add(&TIM14, description, cx);
 }
 
 /// Add TIM15.
-pub fn add_tim15(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn tim15_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     timer::add(if is_fixed(cx) { &TIM15_C } else { &TIM15 }, description, cx);
 }
 
 /// Add TIM16 or TIM17.
-pub fn add_tim16(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn tim16_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     timer::add(if is_fixed(cx) { &TIM16_C } else { &TIM16 }, description, cx);
 }

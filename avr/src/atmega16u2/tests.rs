@@ -8,7 +8,7 @@ use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
 use super::*;
 use crate::device::{FlowPins, Model, Pin, SignalPin};
-use crate::testing::{Board, in_u1, load_elf_for, pull_dm_down, read_pd2};
+use crate::testing::{Board, dm_pull_down, elf_load_for, in_u1, pd2_read};
 use crate::{exint, usb, wdt};
 
 /// An ATmega16U2 on a 16 MHz crystal, undivided, with the hardware boot
@@ -238,7 +238,7 @@ const BLINK: &[u8] = avr_asm!(
 /// PORTxn". The chip runs at the crystal's 16 MHz with CKDIV8 unprogrammed.
 #[test]
 fn a_program_toggles_pb7() {
-    let mut mcu = load_elf_for(board(), BLINK);
+    let mut mcu = elf_load_for(board(), BLINK);
     let pb7 = mcu.pad("PB7").unwrap();
     assert_eq!(mcu.advance_to(Time::from_us(20)), Ok(Stop::Deadline));
     let history = mcu.nets().history(pb7);
@@ -274,15 +274,15 @@ fn a_change_on_pd5_raises_pin_change_interrupt_1() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     let pd5 = mcu.pad("PD5").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(pd5, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(pd5, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Low);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20], 0);
-    mcu.schedule_drive(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
+    mcu.driver_schedule(driver, Drive::High, mcu.time_of_cycle(mcu.cycles() + 10));
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20], 1);
 }
@@ -309,7 +309,7 @@ fn firmware_enables_the_pll_for_a_16_mhz_crystal_and_waits_for_the_lock() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     assert_eq!(mcu.advance_to(Time::from_ms(2)), Ok(Stop::Deadline));
     let turns = u16::from_le_bytes([mcu.cpu.r[20], mcu.cpu.r[21]]);
     assert!((2_667..=2_668).contains(&turns), "{turns}");
@@ -348,7 +348,7 @@ fn there_is_no_rcctrl() {
 #[test]
 fn a_pin_reads_low_up_to_0v8_and_high_from_2v0() {
     let unknown = vec![FindingKind::UnknownInput];
-    let read = |supply, pin| read_pd2(board(), supply, pin);
+    let read = |supply, pin| pd2_read(board(), supply, pin);
     for supply in [5.0, 3.3, 2.7] {
         assert_eq!(read(supply, 0.8), (false, vec![]));
         assert_eq!(read(supply, 0.9), (false, unknown.clone()));
@@ -361,7 +361,7 @@ fn a_pin_reads_low_up_to_0v8_and_high_from_2v0() {
 /// level nobody knows.
 #[test]
 fn below_2v7_a_driven_pin_is_a_finding() {
-    let read = read_pd2(board(), 2.5, 2.5);
+    let read = pd2_read(board(), 2.5, 2.5);
     assert_eq!(read, (false, vec![FindingKind::UnknownInput]));
 }
 
@@ -380,9 +380,9 @@ fn the_usb_device_attaches_at_d_plus_as_detach_is_cleared() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(board(), program);
+    let mut mcu = elf_load_for(board(), program);
     let dp = mcu.pad("DP").unwrap();
-    pull_dm_down(&mut mcu);
+    dm_pull_down(&mut mcu);
     assert_eq!(mcu.nets().level(dp), Level::Floating);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.nets().level(dp), Level::High);

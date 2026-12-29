@@ -12,7 +12,7 @@
 //! PB2 of the ATmega328P: their overrides combine as the datasheet's
 //! override signals do (DS40002061B figure 14-5). The port can also tell a
 //! peripheral a pin's direction, as the SPI needs SS's: see
-//! [`Pins::report_direction`].
+//! [`Pins::direction_report`].
 //!
 //! The registers are [`Regs`]. An `async` function drives the pins from
 //! them: it runs after a write, and when a takeover's net changes.
@@ -21,7 +21,7 @@
 //! same input synchroniser (see `exint`).
 //!
 //! PUD in MCUCR disables the pull-ups of all ports, through another net of the
-//! chip's own: see [`Pins::disable_pull_ups_by`].
+//! chip's own: see [`Pins::pull_ups_disable_by`].
 
 use std::iter;
 
@@ -185,11 +185,11 @@ impl Pins {
         let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
         let mut electricals = electricals.into_iter();
         let drivers =
-            nets.map(|net| sim.add_driver(net, electricals.next().expect("one for each net")));
+            nets.map(|net| sim.driver_add(net, electricals.next().expect("one for each net")));
         let now = sim.now();
         let inputs = std::array::from_fn(|bit| {
             let net = nets[bit];
-            let add = if gated & 1 << bit != 0 { Nets::add_gated_input } else { Nets::add_input };
+            let add = if gated & 1 << bit != 0 { Nets::input_add_gated } else { Nets::input_add };
             (mask & 1 << bit != 0)
                 .then(|| add(sim.nets_mut(), net, rails, thresholds.to_vec(), now))
         });
@@ -208,7 +208,7 @@ impl Pins {
 
     /// Have no pull-ups while `net` is high, but for those that the JTAG
     /// interface has on its pins. This is PUD, DS40002061B section 14.4.1.
-    pub fn disable_pull_ups_by(&mut self, net: NetId) {
+    pub fn pull_ups_disable_by(&mut self, net: NetId) {
         self.pull_ups_disabled = Some(net);
     }
 
@@ -223,7 +223,7 @@ impl Pins {
     /// # Panics
     ///
     /// If another driver already reports the pin's direction.
-    pub fn report_direction(&mut self, bit: u8, driver: DriverId) {
+    pub fn direction_report(&mut self, bit: u8, driver: DriverId) {
         let reported = self.directions[usize::from(bit)].replace(driver);
         assert!(reported.is_none(), "two drivers report the direction of bit {bit} of a port");
     }
@@ -398,7 +398,7 @@ impl MemoryMapped for Regs {
 
     /// SBI or CBI on a register. On PINx only the one bit counts: setting
     /// it toggles the PORTx bit, and clearing it does nothing.
-    fn write_bit(
+    fn bit_write(
         &mut self,
         addr: u32,
         bit: u8,
@@ -436,9 +436,9 @@ mod tests {
     /// Port D on its nets, with TXD taking PD1 over.
     fn bench() -> (Sim, Port, [DriverId; 8], NetId) {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
-        let u1 = sim.add_component("U1", None);
-        sim.set_rails(u1, rails);
+        let rails = sim.rails_add("VCC", "GND");
+        let u1 = sim.component_add("U1", None);
+        sim.rails_set(u1, rails);
         let on = std::array::from_fn(|bit| sim.nets_mut().add(format!("PD{bit}")));
         let txd = sim.nets_mut().add("TXD");
         let mut pins =
@@ -472,7 +472,7 @@ mod tests {
         let mut effects = Vec::new();
         let mut cx = BusCx::new(7, nets, &clock, &mut effects);
         port.write(0x2A, Size::Byte, 1 << 5, &mut cx).unwrap(); // DDRD: PD5 an output, low
-        port.write_bit(0x2B, 5, true, &mut cx).unwrap(); // PORTD: and high
+        port.bit_write(0x2B, 5, true, &mut cx).unwrap(); // PORTD: and high
         port.poll(&mut cx);
         let (driver, time) = (drivers[5], clock.time_of_edge(7));
         assert_eq!(effects, [Effect::Drive { driver, drive: Drive::High, time }]);
@@ -491,9 +491,9 @@ mod tests {
         let mut effects = Vec::new();
         let mut cx = BusCx::new(7, nets, &clock, &mut effects);
         port.write(0x2B, Size::Byte, 0b0100, &mut cx).unwrap();
-        port.write_bit(0x29, 0, true, &mut cx).unwrap();
+        port.bit_write(0x29, 0, true, &mut cx).unwrap();
         assert_eq!(port.read(0x2B, Size::Byte, &mut cx), Ok(0b0101));
-        port.write_bit(0x29, 0, false, &mut cx).unwrap();
+        port.bit_write(0x29, 0, false, &mut cx).unwrap();
         assert_eq!(port.read(0x2B, Size::Byte, &mut cx), Ok(0b0101), "clearing does nothing");
     }
 
@@ -503,14 +503,14 @@ mod tests {
     #[test]
     fn a_port_value_override_sets_what_an_output_drives() {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
-        let u1 = sim.add_component("U1", None);
-        sim.set_rails(u1, rails);
-        let bench = sim.add_component("bench", None);
-        sim.set_rails(bench, rails);
+        let rails = sim.rails_add("VCC", "GND");
+        let u1 = sim.component_add("U1", None);
+        sim.rails_set(u1, rails);
+        let bench = sim.component_add("bench", None);
+        sim.rails_set(bench, rails);
         let on = std::array::from_fn(|bit| sim.nets_mut().add(format!("PD{bit}")));
         let value = sim.nets_mut().add("OC0A");
-        let timer = sim.build(bench).add_driver(value, Electrical::PLACEHOLDER);
+        let timer = sim.build(bench).driver_add(value, Electrical::PLACEHOLDER);
         let mut pins =
             Pins::new(&mut sim.build(u1), on, 0xFF, 0, &CMOS, [Electrical::PLACEHOLDER; 8]);
         pins.take_over(6, Takeover::PortValue(value));
@@ -547,15 +547,15 @@ mod tests {
     #[test]
     fn a_bus_takeover_drives_the_pin_or_lets_it_go_whatever_ddrx_says() {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
-        let u1 = sim.add_component("U1", None);
-        sim.set_rails(u1, rails);
-        let bench = sim.add_component("bench", None);
-        sim.set_rails(bench, rails);
+        let rails = sim.rails_add("VCC", "GND");
+        let u1 = sim.component_add("U1", None);
+        sim.rails_set(u1, rails);
+        let bench = sim.component_add("bench", None);
+        sim.rails_set(bench, rails);
         let on = std::array::from_fn(|bit| sim.nets_mut().add(format!("PA{bit}")));
         let (sre, ad0) = (sim.nets_mut().add("SRE"), sim.nets_mut().add("AD0"));
-        let enable = sim.build(bench).add_driver(sre, Electrical::PLACEHOLDER);
-        let value = sim.build(bench).add_driver(ad0, Electrical::PLACEHOLDER);
+        let enable = sim.build(bench).driver_add(sre, Electrical::PLACEHOLDER);
+        let value = sim.build(bench).driver_add(ad0, Electrical::PLACEHOLDER);
         let mut pins =
             Pins::new(&mut sim.build(u1), on, 0xFF, 0, &CMOS, [Electrical::PLACEHOLDER; 8]);
         pins.take_over(0, Takeover::Bus { enabled: sre, value: ad0 });

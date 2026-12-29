@@ -160,7 +160,7 @@ impl PeripheralResets {
         }
         for &(bit, peripheral) in &register.peripherals {
             if (register.value ^ value) & bit != 0 {
-                cx.reset_peripheral(peripheral, value & bit != 0);
+                cx.peripheral_reset(peripheral, value & bit != 0);
             }
         }
         register.value = value & mask;

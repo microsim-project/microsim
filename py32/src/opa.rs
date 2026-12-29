@@ -125,7 +125,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 }
 
 /// Add those of the PY32F07x, which has three.
-pub fn add_f07x(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn f07x_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(3, F07X_SLEW, description, cx);
 }
 
@@ -136,14 +136,14 @@ fn add_with(count: usize, slew: f64, description: &PeripheralDescription, cx: &m
             PINS[which].map(|(port, pin)| cx.shared.inputs[&port].pads[pin].net);
         let inside = cx.signal(&output_of(&description.name, which));
         let mut crossing =
-            || cx.sim.nets_mut().add_movable_crossing(rails.gnd, rails.gnd, 1.0, Time::ZERO);
+            || cx.sim.nets_mut().crossing_add_movable(rails.gnd, rails.gnd, 1.0, Time::ZERO);
         Wiring {
             plus,
             minus,
             watch: [crossing(), crossing()],
             supply: [crossing(), crossing()],
-            inside: cx.sim.add_driver(inside, Electrical::PLACEHOLDER),
-            pin: cx.sim.add_driver(pin, OUTPUT),
+            inside: cx.sim.driver_add(inside, Electrical::PLACEHOLDER),
+            pin: cx.sim.driver_add(pin, OUTPUT),
         }
     });
     let wiring: Vec<Wiring> = wiring.collect();
@@ -399,10 +399,10 @@ impl Regs {
                 match volts {
                     Some(volts) => {
                         let volts = Voltage::from_uv(volts + aside);
-                        cx.aim_crossing(crossing, net, against, volts);
+                        cx.crossing_aim(crossing, net, against, volts);
                     }
                     // What never changes.
-                    None => cx.aim_crossing(crossing, gnd, gnd, Voltage::from_volts(1)),
+                    None => cx.crossing_aim(crossing, gnd, gnd, Voltage::from_volts(1)),
                 }
             }
         }
@@ -431,7 +431,7 @@ impl Regs {
 
     // ---- registers ----
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -467,7 +467,7 @@ impl Regs {
         } else {
             Hold::Idle
         };
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
         for which in 0..self.amplifiers.len() {
             self.drive(which, cx);
         }
@@ -475,7 +475,7 @@ impl Regs {
     }
 
     /// The register of an access, unless it is refused.
-    fn check_access(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn access_check(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
             return refused("the operational amplifiers with their clock disabled in RCC_APBENR1");
         }
@@ -496,7 +496,7 @@ impl MemoryMapped for Regs {
             let set = iter::zip(&self.amplifiers, bits).filter(|(amplifier, _)| is_set(amplifier));
             set.fold(0, |all, (_, bit)| all | bit)
         };
-        match self.check_access(addr, size, cx)? {
+        match self.access_check(addr, size, cx)? {
             reg::CR0 => Ok(bits(OEN, |amplifier| amplifier.on_pin)),
             reg::CR1 => Ok(bits(EN, |amplifier| amplifier.since.is_some())),
             offset => Err(self.names.no_model(offset)),
@@ -510,8 +510,8 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let offset = self.check_access(addr, size, cx)?;
-        self.write_register(offset, value, cx)
+        let offset = self.access_check(addr, size, cx)?;
+        self.register_write(offset, value, cx)
     }
 }
 
@@ -525,7 +525,7 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, _: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         for register in [reg::CR1, reg::CR0] {
-            self.write_register(register, 0, cx)?;
+            self.register_write(register, 0, cx)?;
         }
         Ok(())
     }

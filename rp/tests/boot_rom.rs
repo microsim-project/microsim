@@ -15,7 +15,7 @@ use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFau
 use microsim_devices::serial::SerialPort;
 use microsim_devices::usb::Host;
 use microsim_devices::usb::cdc::{AcmPort, LineCoding};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
 use microsim_proto::usb;
 use microsim_rp::rp2040::{self, Config, Mcu, Standalone, device};
@@ -69,7 +69,7 @@ const DRIVES_SD3_LOW: [u8; 16] = [
 /// The code of a program from `thumb_asm!`, which must not depend on
 /// where it is.
 fn code(elf: &[u8]) -> Vec<u8> {
-    let segments = parse_elf(elf, EM_ARM).unwrap();
+    let segments = elf_parse(elf, EM_ARM).unwrap();
     let [segment] = &segments[..] else { panic!("the program is one segment") };
     segment.data.clone()
 }
@@ -85,7 +85,7 @@ fn code(elf: &[u8]) -> Vec<u8> {
 /// flash takes in an instruction. The board allows that.
 fn pico(image: &[u8]) -> Standalone {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
+    let rails = sim.supply_add("VCC", "GND", 3.3);
     pico_with(sim, image, &[], rails)
 }
 
@@ -103,11 +103,11 @@ fn pico_of(
     wired: &[(&str, NetId)],
     rails: Rails,
 ) -> Standalone {
-    let nets = rp2040::PINS.map(|name| sim.add_net(name));
+    let nets = rp2040::PINS.map(|name| sim.net_add(name));
     let [clk, cs, di, r#do, wp, hold] = nets;
     let pins = Pins { cs, clk, di, r#do, wp, hold };
-    let u2 = sim.add_component("U2", Some("W25Q16JV"));
-    sim.set_rails(u2, rails);
+    let u2 = sim.component_add("U2", Some("W25Q16JV"));
+    sim.rails_set(u2, rails);
     w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, Timing::MAX_3V0, image);
     for net in [di, r#do, wp, hold] {
         sim.allow_on(FindingKind::FloatingInput, net);
@@ -117,11 +117,11 @@ fn pico_of(
     // ignores what it samples then.
     sim.allow_on(FindingKind::UnknownInput, r#do);
     let mut chip = Mcu::builder("U1", config);
-    let ends = rp2040::CRYSTAL.map(|name| sim.add_net(name));
-    let mut y1 = sim.build_component("Y1", None);
+    let ends = rp2040::CRYSTAL.map(|name| sim.net_add(name));
+    let mut y1 = sim.component_build("Y1", None);
     let on = oscillator::Pins { input: ends[0], output: ends[1], ground: rails.gnd };
     let crystal = Crystal::new(Frequency::from_mhz(12));
-    oscillator::add_crystal(&mut y1, on, crystal, Capacitance::from_pf(15));
+    oscillator::crystal_add(&mut y1, on, crystal, Capacitance::from_pf(15));
     let crystal = rp2040::CRYSTAL.into_iter().zip(ends);
     for (name, net) in rp2040::PINS.into_iter().zip(nets).chain(crystal) {
         chip = chip.pad(name, net);
@@ -137,7 +137,7 @@ fn pico_of(
 /// start, where the XIP address window begins.
 fn flash_image(elf: &[u8]) -> Vec<u8> {
     let mut image = vec![0xFF; 0x8000];
-    for segment in parse_elf(elf, EM_ARM).unwrap() {
+    for segment in elf_parse(elf, EM_ARM).unwrap() {
         let at = (segment.addr - 0x1000_0000) as usize;
         image[at..at + segment.data.len()].copy_from_slice(&segment.data);
     }
@@ -188,12 +188,12 @@ fn the_boot_rom_loads_the_second_stage_from_the_flash_and_runs_it() {
 #[ignore = "needs the RP2040's boot ROM"]
 fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
-    let chip_select = sim.add_net("QSPI_SS");
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let chip_select = sim.net_add("QSPI_SS");
     let button = sim
-        .build_component("bench", None)
+        .component_build("bench", None)
         .on(rails)
-        .add_driver(chip_select, Electrical::PLACEHOLDER);
+        .driver_add(chip_select, Electrical::PLACEHOLDER);
     sim.drive(button, Drive::Low);
     let config = Config::new(device(), &boot_rom());
     let id = Mcu::builder("U1", config)
@@ -318,19 +318,19 @@ fn firmware_written_with_embassy_blinks_the_picos_led() {
 fn firmware_written_with_embassy_echoes_on_the_picos_uart() {
     let mut chip = pico(&flash_image(include_bytes!("firmware/echo.elf")));
     let (tx, rx) = (chip.pad("GPIO0").unwrap(), chip.pad("GPIO1").unwrap());
-    let adapter = chip.sim.add_component("adapter", None);
-    chip.sim.set_rails(adapter, chip.rails);
+    let adapter = chip.sim.component_add("adapter", None);
+    chip.sim.rails_set(adapter, chip.rails);
     let mut adapter = SerialPort::new(&mut chip.sim.build(adapter), rx, tx, 115_200);
-    let mut bench = chip.sim.build_component("bench", None).on(chip.rails);
+    let mut bench = chip.sim.component_build("bench", None).on(chip.rails);
     let cx = bench.cx();
     let session = bench.spawn(|_| async move {
         // The firmware needs 128 ms for the crystal oscillator alone.
         cx.delay(Time::from_ms(150)).await;
         adapter.send(b"Hello, Pico! 123").await;
-        adapter.receive_bytes(16).await
+        adapter.bytes_receive(16).await
     });
     chip.sim.advance_to(Time::from_ms(160)).unwrap();
-    assert_eq!(chip.sim.take_result(&session).as_deref(), Some(&b"HELLO, PICO! 123"[..]));
+    assert_eq!(chip.sim.result_take(&session).as_deref(), Some(&b"HELLO, PICO! 123"[..]));
     let findings = chip.sim.findings();
     assert!(findings.iter().all(|finding| finding.kind == FindingKind::FloatingInput));
 }
@@ -351,18 +351,18 @@ fn firmware_written_with_embassy_echoes_on_the_picos_uart() {
 #[ignore = "needs the RP2040's boot ROM"]
 fn firmware_written_with_embassy_toggles_the_picos_led_at_each_press_of_a_button() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
-    let wire = sim.add_net("BUTTON");
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let wire = sim.net_add("BUTTON");
     let button =
-        sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
+        sim.component_build("bench", None).on(rails).driver_add(wire, Electrical::PLACEHOLDER);
     let image = flash_image(include_bytes!("firmware/button.elf"));
     let mut chip = pico_with(sim, &image, &[("GPIO15", wire)], rails);
     let led = chip.pad("GPIO25").unwrap();
     // The firmware needs 128 ms for the crystal oscillator alone.
     let presses = [150, 160, 170].map(Time::from_ms);
     for press in presses {
-        chip.schedule_drive(button, Drive::Low, press);
-        chip.schedule_drive(button, Drive::HighZ, press + Time::from_ms(5));
+        chip.driver_schedule(button, Drive::Low, press);
+        chip.driver_schedule(button, Drive::HighZ, press + Time::from_ms(5));
     }
     chip.sim.advance_to(Time::from_ms(180)).unwrap();
     let findings = chip.sim.findings();
@@ -399,14 +399,14 @@ fn firmware_written_with_the_pico_sdk_divides_and_prints_on_the_picos_uart() {
     let expected = format!("{} {}\r\n{} {}\r\n{} {}\r\n", a / b, a % b, c / d, c % d, e / f, e % f);
     let mut chip = pico(&flash_image(include_bytes!("firmware/divide.elf")));
     let (tx, rx) = (chip.pad("GPIO0").unwrap(), chip.pad("GPIO1").unwrap());
-    let adapter = chip.sim.add_component("adapter", None);
-    chip.sim.set_rails(adapter, chip.rails);
+    let adapter = chip.sim.component_add("adapter", None);
+    chip.sim.rails_set(adapter, chip.rails);
     let mut adapter = SerialPort::new(&mut chip.sim.build(adapter), rx, tx, 115_200);
-    let mut bench = chip.sim.build_component("bench", None).on(chip.rails);
+    let mut bench = chip.sim.component_build("bench", None).on(chip.rails);
     let length = expected.len();
-    let session = bench.spawn(|_| async move { adapter.receive_bytes(length).await });
+    let session = bench.spawn(|_| async move { adapter.bytes_receive(length).await });
     chip.sim.advance_to(Time::from_ms(50)).unwrap();
-    let printed = chip.sim.take_result(&session).expect("the firmware printed its results");
+    let printed = chip.sim.result_take(&session).expect("the firmware printed its results");
     assert_eq!(String::from_utf8(printed).unwrap(), expected);
     let findings = chip.sim.findings();
     assert!(findings.iter().all(|finding| finding.kind == FindingKind::FloatingInput));
@@ -426,10 +426,10 @@ fn firmware_written_with_the_pico_sdk_divides_and_prints_on_the_picos_uart() {
 fn firmware_written_with_the_pico_sdk_is_a_serial_port_on_the_picos_usb() {
     let mut chip = pico(&flash_image(include_bytes!("firmware/shout.elf")));
     let [dp, dm] = rp2040::USB.map(|name| chip.pad(name).unwrap());
-    let mut j1 = chip.sim.build_component("J1", None).on(chip.rails);
+    let mut j1 = chip.sim.component_build("J1", None).on(chip.rails);
     // The model's levels take no side between two pulls, so the host has only
     // the pull-down of DM.
-    let pull_down = j1.add_driver(dm, Electrical::PLACEHOLDER);
+    let pull_down = j1.driver_add(dm, Electrical::PLACEHOLDER);
     j1.drive(pull_down, Drive::PullDown);
     let mut host = Host::new(&mut j1, usb::Pins { dp, dm }, "a USB host");
     let mut port = AcmPort::new(&mut j1, &host);
@@ -440,14 +440,14 @@ fn firmware_written_with_the_pico_sdk_is_a_serial_port_on_the_picos_usb() {
         }
         let device = host.enumerate(5).await.unwrap();
         port.open(&device, LineCoding::new(115_200)).await.unwrap();
-        port.set_control_lines(true, true).await.unwrap();
+        port.control_lines_set(true, true).await.unwrap();
         port.send(text).await;
-        let answer = port.receive_bytes(text.len()).await;
+        let answer = port.bytes_receive(text.len()).await;
         cx.stop();
         (device.strings.into_values().collect::<Vec<_>>(), answer)
     });
     assert_eq!(chip.sim.run_until(Time::from_ms(800)), Ok(Stop::Requested));
-    let (strings, answer) = chip.sim.take_result(&session).expect("the port has answered");
+    let (strings, answer) = chip.sim.result_take(&session).expect("the port has answered");
     assert_eq!(String::from_utf8(answer).unwrap(), String::from_utf8_lossy(text).to_uppercase());
     let [manufacturer, product, serial, ..] = &strings[..] else { panic!("{strings:?}") };
     assert_eq!((&manufacturer[..], &product[..]), ("Raspberry Pi", "Pico"));
@@ -468,22 +468,22 @@ fn firmware_written_with_the_pico_sdk_is_a_serial_port_on_the_picos_usb() {
 #[ignore = "needs the RP2040's boot ROM"]
 fn firmware_written_with_the_pico_sdk_measures_voltages_and_the_temperature() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
-    let [a0, a1] = ["A0", "A1"].map(|name| sim.add_net(name));
-    sim.add_source(a0, rails.gnd, 1.0);
-    sim.add_source(a1, rails.gnd, 2.5);
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let [a0, a1] = ["A0", "A1"].map(|name| sim.net_add(name));
+    sim.source_add(a0, rails.gnd, 1.0);
+    sim.source_add(a1, rails.gnd, 2.5);
     let config = Config::new(device(), &boot_rom()).temperature(20.1);
     let image = flash_image(include_bytes!("firmware/measure.elf"));
     let mut chip = pico_of(config, sim, &image, &[("GPIO26", a0), ("GPIO27", a1)], rails);
     let expected = "1241\r\n3103\r\n891\r\n".to_string() + &"77\r\n193\r\n".repeat(4);
     let (tx, rx) = (chip.pad("GPIO0").unwrap(), chip.pad("GPIO1").unwrap());
-    let adapter = chip.sim.add_component("adapter", None);
-    chip.sim.set_rails(adapter, chip.rails);
+    let adapter = chip.sim.component_add("adapter", None);
+    chip.sim.rails_set(adapter, chip.rails);
     let mut adapter = SerialPort::new(&mut chip.sim.build(adapter), rx, tx, 115_200);
-    let mut bench = chip.sim.build_component("bench", None).on(chip.rails);
+    let mut bench = chip.sim.component_build("bench", None).on(chip.rails);
     let length = expected.len();
-    let session = bench.spawn(|_| async move { adapter.receive_bytes(length).await });
+    let session = bench.spawn(|_| async move { adapter.bytes_receive(length).await });
     chip.sim.advance_to(Time::from_ms(50)).unwrap();
-    let printed = chip.sim.take_result(&session).expect("the firmware printed its results");
+    let printed = chip.sim.result_take(&session).expect("the firmware printed its results");
     assert_eq!(String::from_utf8(printed).unwrap(), expected);
 }

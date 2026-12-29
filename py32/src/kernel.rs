@@ -75,7 +75,7 @@ impl Kernel {
     /// keeps PCLK as it is meanwhile, if that is the clock.
     pub fn hold(self, running: bool, cx: &mut BusCx) {
         if matches!(self, Kernel::Pclk { .. }) {
-            cx.shared_mut::<Shared>().clocks.hold_pclk(running);
+            cx.shared_mut::<Shared>().clocks.pclk_hold(running);
         }
     }
 }

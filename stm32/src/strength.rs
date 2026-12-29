@@ -79,7 +79,7 @@ pub(crate) fn of_port(
                 let of_kind = |kind: &&str| cx.pad_drivers.of_kind(&name, kind);
                 let kinds: Vec<_> = strength.kinds.iter().map(of_kind).collect();
                 let kinds = kinds.into_iter();
-                let added: Vec<_> = kinds.map(|kind| cx.sim.add_driver(nets[pad], kind)).collect();
+                let added: Vec<_> = kinds.map(|kind| cx.sim.driver_add(nets[pad], kind)).collect();
                 drivers.push((pad, strength.kinds, added.clone()));
                 added
             });

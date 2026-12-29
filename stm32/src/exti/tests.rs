@@ -10,7 +10,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::{ComponentFault, Fault, FindingKind};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32c031::device;
@@ -49,13 +49,13 @@ fn bench() -> Bench {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu.write(0x4002_1034, Size::Word, 0b11).unwrap(); // IOPENR: GPIOA, GPIOB
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let driver = |mcu: &mut Standalone, pin: &str| {
         let net = mcu.pad(pin).unwrap();
-        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+        let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
         mcu.drive(driver, Drive::Low);
         driver
     };
@@ -102,7 +102,7 @@ impl Bench {
     /// Drive a pin from outside at the edge of `cycle`.
     fn drive(&mut self, driver: DriverId, drive: Drive, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        self.mcu.schedule_drive(driver, drive, time);
+        self.mcu.driver_schedule(driver, drive, time);
         self
     }
 
@@ -431,14 +431,14 @@ const BUTTON: &[u8] = thumb_asm!(
 #[test]
 fn a_button_wakes_firmware_through_exti() {
     let mut mcu = Standalone::new(device()).unwrap();
-    mcu.load(&parse_elf(BUTTON, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(BUTTON, EM_ARM).unwrap()).unwrap();
     let (pa0, pa5) = (mcu.pad("PA0").unwrap(), mcu.pad("PA5").unwrap());
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(pa0, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let button = mcu.nets_mut().driver_add(pa0, bench, Electrical::PLACEHOLDER);
     let at = |ms: u64| Time::from_ms(1) + Time::from_us(ms * 100);
     for (step, drive) in [(1, Drive::Low), (2, Drive::HighZ), (3, Drive::Low), (4, Drive::HighZ)] {
-        mcu.schedule_drive(button, drive, at(step));
+        mcu.driver_schedule(button, drive, at(step));
     }
     assert!(mcu.run_until(at(5)).is_ok());
     let history = mcu.nets().history(pa5);

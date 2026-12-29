@@ -266,7 +266,7 @@ impl Cpux {
     /// Set the registers, as if the core had started. For tests and
     /// debuggers. Each keeps 20 bits, the PC and SP lose bit 0, SR its
     /// reserved bits, and R3 stays 0.
-    pub fn set_registers(&mut self, registers: Registers) {
+    pub fn registers_set(&mut self, registers: Registers) {
         assert!(!self.waiting, "registers set in the middle of a step");
         let mut r = registers.r.map(|value| value & ADDRESS);
         r[usize::from(PC)] &= !1;
@@ -285,7 +285,7 @@ impl Cpux {
     }
 
     /// Set the interrupt requests, for the steps from now on.
-    pub fn set_requests(&mut self, requests: Requests) {
+    pub fn requests_set(&mut self, requests: Requests) {
         self.requests = requests;
     }
 
@@ -459,7 +459,7 @@ impl Cpux {
     }
 
     /// Set or clear `bit` in SR.
-    pub(crate) fn set_flag(&mut self, bit: u16, on: bool) {
+    pub(crate) fn flag_set(&mut self, bit: u16, on: bool) {
         let sr = &mut self.st.r[usize::from(SR)];
         if on {
             *sr |= u32::from(bit);
@@ -499,7 +499,7 @@ impl Cpux {
     /// clears the bits above it. SLAU445I section 4.3.5. The PC and SP keep
     /// bit 0 clear, figures 4-3 and 4-5, and SR its reserved bits, figure
     /// 4-9. R3 takes nothing, section 4.3.4.
-    pub(crate) fn set_reg(&mut self, reg: u8, size: Size, value: u32) -> Result<(), Stop> {
+    pub(crate) fn reg_set(&mut self, reg: u8, size: Size, value: u32) -> Result<(), Stop> {
         let value = value & size.mask();
         match (reg, size) {
             (PC, Size::Byte) => return Err(self.unpredictable("the PC as a byte register")),

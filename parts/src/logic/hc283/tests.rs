@@ -224,7 +224,7 @@ fn another_driver_on_an_output_is_a_contention() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{CD74HC283, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = CD74HC283.wiring(package_nets(&CD74HC283));
     let pins = pinout(&|pin| wiring.pads[pin]);
@@ -232,7 +232,7 @@ fn the_pinout_follows_the_datasheet() {
     assert_eq!(pins.b.map(pin_number), [6, 2, 15, 11]);
     assert_eq!(pins.s.map(pin_number), [4, 1, 13, 10]);
     assert_eq!([pins.c_in, pins.c_out].map(pin_number), [7, 9]);
-    check_pinout(
+    pinout_check(
         &CD74HC283,
         pins.a.into_iter().chain(pins.b).chain(pins.s).chain([pins.c_in, pins.c_out]),
     );
@@ -248,7 +248,7 @@ fn each_delay_has_a_parameter() {
     use super::{CD74_2V, CD74_4V5, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
     assert_eq!(of(CD74_4V5, Param::Typical), Timing::TYPICAL_5V);

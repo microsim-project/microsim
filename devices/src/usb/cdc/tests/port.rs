@@ -46,7 +46,7 @@ fn device(sim: &mut Sim, bench: ComponentId, pins: Pins, mut script: Script) -> 
     let mut record = seen.clone();
     bench.spawn(move |cx| async move {
         assert_eq!(function.token().await, Err(Reset));
-        function.set_address(ADDRESS);
+        function.address_set(ADDRESS);
         let mut request = [0; 8];
         let mut coding = Vec::new();
         let mut configured = 0;
@@ -77,7 +77,7 @@ fn device(sim: &mut Sim, bench: ComponentId, pins: Pins, mut script: Script) -> 
                         for (endpoint, direction) in
                             [(1, Direction::Out), (1, Direction::In), (3, Direction::In)]
                         {
-                            function.set_toggle(endpoint, direction, DataPid::Data0);
+                            function.toggle_set(endpoint, direction, DataPid::Data0);
                         }
                         configured += 1;
                         if configured == 2 {
@@ -132,9 +132,9 @@ where
     F: Future<Output = T> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
-    let mut u1 = sim.build_component("U1", None).on(rails);
+    let mut u1 = sim.component_build("U1", None).on(rails);
     let mut host = Host::new(&mut u1, pins, "a USB host");
     let port = AcmPort::new(&mut u1, &host);
     let task = u1.spawn(|cx| async move {
@@ -207,7 +207,7 @@ fn opening_a_port_sets_the_line_coding_and_activates_dtr_and_rts() {
 fn a_device_without_the_line_requests_is_not_sent_them() {
     let (result, seen) = run(Script::default(), |mut port, _, _| async move {
         port.open(&enumerated(with(&[(CAPABILITIES, 0)])), LineCoding::new(9600)).await?;
-        let result = port.set_control_lines(true, true).await;
+        let result = port.control_lines_set(true, true).await;
         port.close().await?;
         Ok::<_, PortError>(result)
     });
@@ -246,7 +246,7 @@ fn the_line_coding_reads_back() {
         LineCoding { rate: 300, stop_bits: StopBits::One, parity: Parity::Odd, data_bits: 5 };
     let (result, seen) = run(Script::default(), move |mut port, _, _| async move {
         port.open(&enumerated(with(&[])), LineCoding::new(9600)).await?;
-        port.set_line_coding(coding).await?;
+        port.line_coding_set(coding).await?;
         port.line_coding().await
     });
     assert_eq!(result, Ok(coding));
@@ -261,7 +261,7 @@ fn bytes_from_the_device_are_a_stream() {
     let (received, _) = run(script, |mut port, _, cx| async move {
         port.open(&enumerated(with(&[])), LineCoding::new(9600)).await.unwrap();
         cx.delay(Time::from_ms(5)).await;
-        (port.receive_bytes(3).await, port.receive().await, port.receive_bytes(7).await)
+        (port.bytes_receive(3).await, port.receive().await, port.bytes_receive(7).await)
     });
     assert_eq!(received, (b"Hi,".to_vec(), b' ', b"there!\n".to_vec()));
 }
@@ -324,7 +324,7 @@ fn closing_a_port_deactivates_dtr_and_rts_and_ends_the_polls() {
         port.close().await.unwrap();
         let closed = cx.now();
         host.suspend().await;
-        (port.receive_bytes(4).await, closed)
+        (port.bytes_receive(4).await, closed)
     });
     assert_eq!(received, b"last");
     assert_eq!(seen.requests.last().unwrap().0, [0x21, 0x22, 0, 0, 0, 0, 0, 0]);
@@ -346,7 +346,7 @@ fn a_closed_port_opens_again() {
         let first = port.receive().await;
         port.open(&device, LineCoding::new(9600)).await?;
         port.send(b"y").await;
-        Ok::<_, PortError>((first, port.receive_bytes(2).await))
+        Ok::<_, PortError>((first, port.bytes_receive(2).await))
     });
     assert_eq!(received, Ok((b'a', b"bc".to_vec())));
     assert_eq!(seen.packets, [b"x", b"y"]);

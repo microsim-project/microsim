@@ -2,6 +2,13 @@
 
 What changes for users of `microsim-avr`.
 
+## 0.3.0 (unreleased)
+
+- Breaking: the noun comes first in the names of functions.
+- Breaking: uses `microsim-core` 0.3.0, `microsim-desc` 0.3.0, `microsim-loader`
+  0.3.0 and `microsim-proto` 0.3.0.
+- Needs Rust 1.95 or later. It was 1.91.
+
 ## 0.2.0
 
 Connects the USB device of the ATmega32U4 and the ATmega16U2 to a host, adds the

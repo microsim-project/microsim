@@ -13,7 +13,7 @@ use microsim_core::{Fault, FindingKind, PeripheralFault};
 use super::{CPHA, CPOL, DORD, MSTR, SPE, SPI2X, SPIE, SPIF, WCOL};
 use crate::ComponentFault;
 use crate::atmega328p::{Standalone, Stop};
-use crate::testing::{in_atmega328p, in_peripheral, load_elf};
+use crate::testing::{elf_load, in_atmega328p, in_peripheral};
 
 mod sleep;
 
@@ -71,7 +71,7 @@ const TWO_BYTES: &[u8] = avr_asm!(
 /// A chip with `program`, and DDRB, SPSR, SPCR and SPDR to write in r19 to
 /// r22.
 fn chip(program: &[u8], ddrb: u8, spsr: u8, spcr: u8, spdr: u8) -> Standalone {
-    let mut mcu = load_elf(program);
+    let mut mcu = elf_load(program);
     mcu.cpu.r[19..=22].copy_from_slice(&[ddrb, spsr, spcr, spdr]);
     mcu
 }
@@ -79,9 +79,9 @@ fn chip(program: &[u8], ddrb: u8, spsr: u8, spcr: u8, spdr: u8) -> Standalone {
 /// A driver of the bench on the pin `name`, driving `drive` from the start.
 fn bench(mcu: &mut Standalone, name: &str, drive: Drive) -> DriverId {
     let pin = mcu.pad(name).unwrap();
-    let bench = mcu.sim.add_component(format!("bench on {name}"), None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(pin, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add(format!("bench on {name}"), None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(pin, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, drive);
     driver
 }
@@ -148,9 +148,9 @@ fn clock_in(
     for index in 0..8 {
         let bit = byte >> (7 - index) & 1 != 0;
         let setup = if spcr & CPHA == 0 { at(2 * index) } else { at(2 * index + 1) };
-        mcu.schedule_drive(mosi, level(bit), setup);
-        mcu.schedule_drive(sck, level(!idle), at(2 * index + 1));
-        mcu.schedule_drive(sck, level(idle), at(2 * index + 2));
+        mcu.driver_schedule(mosi, level(bit), setup);
+        mcu.driver_schedule(sck, level(!idle), at(2 * index + 1));
+        mcu.driver_schedule(sck, level(idle), at(2 * index + 2));
     }
     at(16)
 }
@@ -296,7 +296,7 @@ fn a_master_reads_miso_at_the_sampling_edges_into_spdr() {
         for (index, &time) in samples.iter().enumerate() {
             let bit = 0x3C >> (7 - index) & 1 != 0;
             let drive = if bit { Drive::High } else { Drive::Low };
-            mcu.schedule_drive(miso, drive, time - cycle(1));
+            mcu.driver_schedule(miso, drive, time - cycle(1));
         }
         assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
         assert_eq!(mcu.cpu.r[18], 0x3C, "mode {mode:#x}");
@@ -319,7 +319,7 @@ fn a_master_reading_a_floating_miso_is_a_finding() {
 /// SPE·MSTR, with DDOV 0.
 #[test]
 fn a_master_takes_miso_as_an_input_whatever_ddrb_says() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 0xFF
             out PORTB, r16          ; SS pulled up, then driven high
@@ -366,7 +366,7 @@ fn a_master_drives_sck_and_mosi_only_where_ddrb_makes_them_outputs() {
 /// completed".
 #[test]
 fn writing_spdr_during_a_byte_sets_wcol_until_spsr_then_spdr_is_read() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, (1 << DDB2) | (1 << DDB3) | (1 << DDB5)
             out DDRB, r16
@@ -399,7 +399,7 @@ fn writing_spdr_during_a_byte_sets_wcol_until_spsr_then_spdr_is_read() {
 /// Register with SPIF set, then accessing the SPI Data Register (SPDR)."
 #[test]
 fn spif_clears_after_a_read_of_spsr_that_finds_it_and_then_of_spdr() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, (1 << DDB2) | (1 << DDB3) | (1 << DDB5)
             out DDRB, r16
@@ -427,7 +427,7 @@ fn spif_clears_after_a_read_of_spsr_that_finds_it_and_then_of_spdr() {
 /// Section 19.5.2, as above: the read of SPSR has to come first.
 #[test]
 fn spif_stays_set_after_spdr_is_read_without_spsr_first() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, (1 << DDB2) | (1 << DDB3) | (1 << DDB5)
             out DDRB, r16
@@ -456,7 +456,7 @@ fn spif_stays_set_after_spdr_is_read_without_spsr_first() {
 /// STC is vector 17.
 #[test]
 fn spif_with_spie_runs_the_stc_handler_which_clears_it() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         mcu = "atmega328p",
         "
             jmp main
@@ -492,7 +492,7 @@ fn spif_with_spie_runs_the_stc_handler_which_clears_it() {
 /// chapter ties it to the transfer.
 #[test]
 fn spie_can_change_during_a_byte() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, (1 << DDB2) | (1 << DDB3) | (1 << DDB5)
             out DDRB, r16
@@ -521,7 +521,7 @@ fn spie_can_change_during_a_byte() {
 /// becomes a Slave. [...] 2. The SPIF Flag in SPSR is set".
 #[test]
 fn ss_driven_low_as_an_input_makes_a_master_a_slave() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, (1 << DDB3) | (1 << DDB5)
             out DDRB, r16
@@ -536,7 +536,7 @@ fn ss_driven_low_as_an_input_makes_a_master_a_slave() {
         "
     ));
     let ss = bench(&mut mcu, "PB2", Drive::High);
-    mcu.schedule_drive(ss, Drive::Low, cycle(50));
+    mcu.driver_schedule(ss, Drive::Low, cycle(50));
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[18], SPE);
     // "As a result of the SPI becoming a Slave, the MOSI and SCK pins
@@ -578,7 +578,7 @@ fn ss_as_an_output_does_not_affect_a_master() {
 /// with OC1B.
 #[test]
 fn oc1b_drives_pb2_while_it_is_a_masters_ss_output() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, (1 << DDB2) | (1 << DDB3) | (1 << DDB5)
             out DDRB, r16
@@ -606,7 +606,7 @@ fn ss_pulled_low_during_a_masters_byte_faults() {
     let mut mcu = chip(BYTE, MOSI | SCK, 0, SPE | MSTR | 0b11, 0x00);
     bench(&mut mcu, "PB4", Drive::Low);
     let ss = bench(&mut mcu, "PB2", Drive::High);
-    mcu.schedule_drive(ss, Drive::Low, cycle(100));
+    mcu.driver_schedule(ss, Drive::Low, cycle(100));
     let what = "SS pulled low during a byte of the SPI as master";
     assert_eq!(mcu.run(10_000), spi_fault(PeripheralFault::Unmodelled { what }));
 }
@@ -640,7 +640,7 @@ fn a_selected_slave_takes_mosi_and_sends_spdr_in_each_mode() {
         let spcr = SPE | mode;
         let mut mcu = chip(BYTE, MISO, 0, spcr, 0x5A);
         let ([ss, sck, mosi], [sck_net, miso]) = master_of(&mut mcu, spcr);
-        mcu.schedule_drive(ss, Drive::Low, cycle(100));
+        mcu.driver_schedule(ss, Drive::Low, cycle(100));
         clock_in(&mut mcu, [sck, mosi], cycle(102), cycle(2), spcr, 0xC3);
         assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
         assert_eq!(mcu.cpu.r[18], 0xC3, "mode {mode:#x}");
@@ -658,7 +658,7 @@ fn a_slave_sends_back_what_came_in_unless_spdr_is_written() {
     let spcr = SPE;
     let mut mcu = chip(TWO_BYTES, MISO, 0, spcr, 0x5A);
     let ([ss, sck, mosi], [sck_net, miso]) = master_of(&mut mcu, spcr);
-    mcu.schedule_drive(ss, Drive::Low, cycle(100));
+    mcu.driver_schedule(ss, Drive::Low, cycle(100));
     let end = clock_in(&mut mcu, [sck, mosi], cycle(102), cycle(8), spcr, 0xC3);
     clock_in(&mut mcu, [sck, mosi], end + cycle(100), cycle(8), spcr, 0x81);
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
@@ -674,7 +674,7 @@ fn a_slave_sends_back_what_came_in_unless_spdr_is_written() {
 /// Otherwise, the first byte is lost."
 #[test]
 fn a_byte_that_comes_in_before_the_last_is_read_replaces_it() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 1 << DDB4
             out DDRB, r16
@@ -690,7 +690,7 @@ fn a_byte_that_comes_in_before_the_last_is_read_replaces_it() {
         "
     ));
     let ([ss, sck, mosi], _) = master_of(&mut mcu, SPE);
-    mcu.schedule_drive(ss, Drive::Low, cycle(100));
+    mcu.driver_schedule(ss, Drive::Low, cycle(100));
     let end = clock_in(&mut mcu, [sck, mosi], cycle(102), cycle(8), SPE, 0xC3);
     let end = clock_in(&mut mcu, [sck, mosi], end + cycle(50), cycle(8), SPE, 0x81);
     let end_cycle = end.as_ps() / CYCLE_PS;
@@ -710,17 +710,17 @@ fn ss_going_high_during_a_byte_drops_it() {
     let spcr = SPE;
     let mut mcu = chip(BYTE, MISO, 0, spcr, 0x5A);
     let ([ss, sck, mosi], [sck_net, miso]) = master_of(&mut mcu, spcr);
-    mcu.schedule_drive(ss, Drive::Low, cycle(100));
+    mcu.driver_schedule(ss, Drive::Low, cycle(100));
     // Half a byte, 4 bits of 0xF0.
     let half = cycle(8);
     for index in 0..4 {
         let at = |n: u64| cycle(102) + Time::from_ps(half.as_ps() * n);
-        mcu.schedule_drive(mosi, Drive::High, at(2 * index));
-        mcu.schedule_drive(sck, Drive::High, at(2 * index + 1));
-        mcu.schedule_drive(sck, Drive::Low, at(2 * index + 2));
+        mcu.driver_schedule(mosi, Drive::High, at(2 * index));
+        mcu.driver_schedule(sck, Drive::High, at(2 * index + 1));
+        mcu.driver_schedule(sck, Drive::Low, at(2 * index + 2));
     }
-    mcu.schedule_drive(ss, Drive::High, cycle(200));
-    mcu.schedule_drive(ss, Drive::Low, cycle(250));
+    mcu.driver_schedule(ss, Drive::High, cycle(200));
+    mcu.driver_schedule(ss, Drive::Low, cycle(250));
     clock_in(&mut mcu, [sck, mosi], cycle(252), half, spcr, 0x96);
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[18], 0x96);
@@ -741,7 +741,7 @@ fn a_deselected_slaves_miso_is_at_a_level_nobody_knows() {
     let ([ss, ..], [_, miso]) = master_of(&mut mcu, SPE);
     mcu.run(50).unwrap();
     assert_eq!(mcu.nets().level(miso), Level::Unknown);
-    mcu.schedule_drive(ss, Drive::Low, cycle(60));
+    mcu.driver_schedule(ss, Drive::Low, cycle(60));
     mcu.run(20).unwrap();
     assert_eq!(mcu.nets().level(miso), Level::High);
 }
@@ -754,7 +754,7 @@ fn a_deselected_slaves_miso_is_at_a_level_nobody_knows() {
 #[test]
 fn a_slave_takes_ss_sck_and_mosi_as_inputs_whatever_ddrb_says() {
     let spcr = SPE;
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 1 << SPE
             out SPCR, r16
@@ -769,7 +769,7 @@ fn a_slave_takes_ss_sck_and_mosi_as_inputs_whatever_ddrb_says() {
         "
     ));
     let ([ss, sck, mosi], _) = master_of(&mut mcu, spcr);
-    mcu.schedule_drive(ss, Drive::Low, cycle(100));
+    mcu.driver_schedule(ss, Drive::Low, cycle(100));
     clock_in(&mut mcu, [sck, mosi], cycle(102), cycle(8), spcr, 0xFF);
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[18], 0xFF);
@@ -786,7 +786,7 @@ fn sck_faster_than_fosc_4_to_a_slave_is_a_finding() {
     let spcr = SPE;
     let mut mcu = chip(BYTE, MISO, 0, spcr, 0x00);
     let ([ss, sck, mosi], _) = master_of(&mut mcu, spcr);
-    mcu.schedule_drive(ss, Drive::Low, cycle(100));
+    mcu.driver_schedule(ss, Drive::Low, cycle(100));
     clock_in(&mut mcu, [sck, mosi], cycle(102), cycle(1), spcr, 0x00);
     assert_eq!(finding(&mcu.run(10_000)), FindingKind::ClockFrequency);
 }
@@ -798,8 +798,8 @@ fn a_selected_slave_sampling_a_floating_mosi_is_a_finding() {
     let mut mcu = chip(BYTE, MISO, 0, spcr, 0x00);
     let ss = bench(&mut mcu, "PB2", Drive::High);
     let sck = bench(&mut mcu, "PB5", Drive::Low);
-    mcu.schedule_drive(ss, Drive::Low, cycle(100));
-    mcu.schedule_drive(sck, Drive::High, cycle(110));
+    mcu.driver_schedule(ss, Drive::Low, cycle(100));
+    mcu.driver_schedule(sck, Drive::High, cycle(110));
     assert_eq!(finding(&mcu.run(10_000)), FindingKind::FloatingInput);
 }
 
@@ -809,7 +809,7 @@ fn a_selected_slave_sampling_a_floating_mosi_is_a_finding() {
 /// before a byte came in faults.
 #[test]
 fn reading_spdr_before_a_byte_came_in_is_undefined() {
-    let mut mcu = load_elf(avr_asm!("in r16, SPDR"));
+    let mut mcu = elf_load(avr_asm!("in r16, SPDR"));
     let what = "reading SPDR before a byte came in (section 19.5.3: undefined)";
     assert_eq!(mcu.run(100), spi_fault(PeripheralFault::Undefined { what }));
 }
@@ -817,7 +817,7 @@ fn reading_spdr_before_a_byte_came_in_is_undefined() {
 /// The chapter does not say what writing SPDR with SPE clear does.
 #[test]
 fn writing_spdr_with_the_spi_disabled_faults() {
-    let mut mcu = load_elf(avr_asm!("out SPDR, r16"));
+    let mut mcu = elf_load(avr_asm!("out SPDR, r16"));
     let what = "writing SPDR with the SPI disabled (SPCR SPE)";
     assert_eq!(mcu.run(100), spi_fault(PeripheralFault::Unmodelled { what }));
 }
@@ -826,7 +826,7 @@ fn writing_spdr_with_the_spi_disabled_faults() {
 /// does.
 #[test]
 fn changing_spcr_other_than_spie_during_a_byte_faults() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, (1 << DDB2) | (1 << DDB3) | (1 << DDB5)
             out DDRB, r16

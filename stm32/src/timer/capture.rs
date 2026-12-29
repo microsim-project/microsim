@@ -57,7 +57,7 @@ impl Regs {
         if !self.is_unfiltered(index) {
             return Vec::new();
         }
-        let stretch = self.channels[index].line.pass_clock(now, cx);
+        let stretch = self.channels[index].line.clock_pass(now, cx);
         let Some(Stretch { wave, from, to }) = stretch else { return Vec::new() };
         let edges = self.active_edges(index, wave).expect("a clock between clear levels");
         let every = u64::from(self.capture_prescaler(index));
@@ -91,7 +91,7 @@ impl Regs {
     }
 
     /// Fault if a channel captures at the edges of a clock that is too fast.
-    pub(super) fn check_captured_clocks(&self, cx: &mut BusCx) {
+    pub(super) fn captured_clocks_check(&self, cx: &mut BusCx) {
         // The half period is rounded down to the picosecond too.
         let cycle =
             u128::from(self.timer_clock(cx)) * 1_000_000_000_000 / u128::from(cx.clock.hz());
@@ -124,7 +124,7 @@ impl Regs {
     /// edge, and back at a falling one. The model refuses the change still, as
     /// it has no comparator as a TI1 source, and the other sources are clocks,
     /// with which it was not measured.
-    pub(super) fn check_ti1_free(&self, changes: bool) -> Result<(), PeripheralFault> {
+    pub(super) fn ti1_free_check(&self, changes: bool) -> Result<(), PeripheralFault> {
         if changes && self.capturing().any(|index| self.ti_of(index) == Some(0)) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a change of a timer's TI1 source (TIMx_TISEL or TIMx_OR) while a channel \

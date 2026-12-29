@@ -13,7 +13,7 @@ use microsim_core::{Fault, FindingKind, PeripheralFault};
 use super::{DOR, FE, FRAME_8N1, OTHER_FRAMES, RXC, RXEN, TXC, TXEN, UCSR0B, UCSR0C, UDRE};
 use crate::ComponentFault;
 use crate::atmega328p::{Standalone, Stop};
-use crate::testing::{build, in_atmega328p, in_peripheral, label, load_elf, part_on};
+use crate::testing::{build, elf_load, in_atmega328p, in_peripheral, label, part_on};
 
 mod flow_control;
 
@@ -60,11 +60,11 @@ fn decode(mcu: &Standalone, net: NetId, bit: Time) -> Vec<(Time, u8)> {
 }
 
 /// A sender outside the chip: hold RXD high from now on.
-fn attach_sender(mcu: &mut Standalone) -> DriverId {
+fn sender_attach(mcu: &mut Standalone) -> DriverId {
     let rxd = mcu.pad("PD0").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let sender = mcu.nets_mut().add_driver(rxd, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let sender = mcu.nets_mut().driver_add(rxd, bench, Electrical::PLACEHOLDER);
     mcu.drive(sender, Drive::High);
     sender
 }
@@ -73,18 +73,18 @@ fn attach_sender(mcu: &mut Standalone) -> DriverId {
 /// stays low through the stop bit and is released one bit later.
 fn send(mcu: &mut Standalone, sender: DriverId, start: Time, bit: Time, byte: u8, stop_bit: bool) {
     let mut time = start;
-    mcu.schedule_drive(sender, Drive::Low, time);
+    mcu.driver_schedule(sender, Drive::Low, time);
     for bit_number in 0..8 {
         time += bit;
         let drive = if byte >> bit_number & 1 != 0 { Drive::High } else { Drive::Low };
-        mcu.schedule_drive(sender, drive, time);
+        mcu.driver_schedule(sender, drive, time);
     }
     time += bit;
     if stop_bit {
-        mcu.schedule_drive(sender, Drive::High, time);
+        mcu.driver_schedule(sender, Drive::High, time);
     } else {
-        mcu.schedule_drive(sender, Drive::Low, time);
-        mcu.schedule_drive(sender, Drive::High, time + bit);
+        mcu.driver_schedule(sender, Drive::Low, time);
+        mcu.driver_schedule(sender, Drive::High, time + bit);
     }
 }
 
@@ -100,7 +100,7 @@ fn send(mcu: &mut Standalone, sender: DriverId, start: Time, bit: Time, byte: u8
 /// in the Transmit Shift Register has been shifted out".
 #[test]
 fn a_frame_goes_out_on_the_bit_clock() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 1
             sts UBRR0L, r16         ; 0..3: the baud generator restarts at edge 3
@@ -151,7 +151,7 @@ fn a_frame_goes_out_on_the_bit_clock() {
 /// divider from 16 to 8".
 #[test]
 fn double_speed_halves_the_bit_time() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 1 << U2X0
             sts UCSR0A, r16
@@ -182,7 +182,7 @@ fn double_speed_halves_the_bit_time() {
 /// the Transmitter will no longer override the TxDn pin."
 #[test]
 fn the_transmitter_takes_its_pin_from_the_port() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             sbi DDRD, PD1           ; PD1 is an output, low
             ldi r16, 1 << TXEN0
@@ -215,7 +215,7 @@ fn the_transmitter_takes_its_pin_from_the_port() {
 /// receiver gives the pin back to the port.
 #[test]
 fn the_receiver_makes_its_pin_an_input() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             sbi DDRD, PD0           ; PD0 is an output, low
             ldi r16, 1 << RXEN0
@@ -249,7 +249,7 @@ fn the_receiver_makes_its_pin_an_input() {
 /// interrupt "will be executed as long as UDREn is set".
 #[test]
 fn interrupt_driven_bytes_go_out_back_to_back() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             jmp main
             .org 4 * USART_UDRE_vect_num, 0xff
@@ -291,7 +291,7 @@ fn interrupt_driven_bytes_go_out_back_to_back() {
 /// A chip with firmware that waits for one byte and stores the status
 /// before the read (r17), the byte (r20) and the status after it (r21).
 fn receive_one() -> Standalone {
-    load_elf(avr_asm!(
+    elf_load(avr_asm!(
         "
             ldi r16, 1
             sts UBRR0L, r16         ; 0..3: samples at 3 + 2k
@@ -321,7 +321,7 @@ const START: Time = Time::from_ps(100 * CYCLE_PS + CYCLE_PS / 2);
 #[test]
 fn a_frame_is_received_and_delivered_at_the_last_stop_bit_sample() {
     let mut mcu = receive_one();
-    let sender = attach_sender(&mut mcu);
+    let sender = sender_attach(&mut mcu);
     send(&mut mcu, sender, START, BIT, 0xA7, true);
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
 
@@ -341,9 +341,9 @@ fn a_frame_is_received_and_delivered_at_the_last_stop_bit_sample() {
 #[test]
 fn a_line_released_mid_frame_is_a_finding() {
     let mut mcu = receive_one();
-    let sender = attach_sender(&mut mcu);
-    mcu.schedule_drive(sender, Drive::Low, START);
-    mcu.schedule_drive(sender, Drive::HighZ, START + BIT * 2);
+    let sender = sender_attach(&mut mcu);
+    mcu.driver_schedule(sender, Drive::Low, START);
+    mcu.driver_schedule(sender, Drive::HighZ, START + BIT * 2);
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
         mcu.run(100_000)
     else {
@@ -393,11 +393,11 @@ fn rxd_reads_high_from_0v6_of_vcc() {
 #[test]
 fn a_short_glitch_is_not_a_start_bit() {
     let mut mcu = receive_one();
-    let sender = attach_sender(&mut mcu);
+    let sender = sender_attach(&mut mcu);
     // Low for four cycles: seen by sample 1, gone by the voting samples.
     let glitch = Time::from_ps(50 * CYCLE_PS + CYCLE_PS / 2);
-    mcu.schedule_drive(sender, Drive::Low, glitch);
-    mcu.schedule_drive(sender, Drive::High, glitch + cycle(4));
+    mcu.driver_schedule(sender, Drive::Low, glitch);
+    mcu.driver_schedule(sender, Drive::High, glitch + cycle(4));
     send(&mut mcu, sender, START, BIT, 0x3C, true);
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
     // Exactly as if the glitch had not been there.
@@ -414,7 +414,7 @@ fn a_sender_at_the_wrong_baud_rate_does_not_get_through_cleanly() {
     // 15% slow: by the last bits the receiver samples the wrong bit.
     let slow = Time::from_ps(BIT.as_ps() * 115 / 100);
     let mut mcu = receive_one();
-    let sender = attach_sender(&mut mcu);
+    let sender = sender_attach(&mut mcu);
     send(&mut mcu, sender, START, slow, 0xA7, true);
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
     let clean = mcu.cpu.r[20] == 0xA7 && mcu.cpu.r[17] & FE == 0;
@@ -423,7 +423,7 @@ fn a_sender_at_the_wrong_baud_rate_does_not_get_through_cleanly() {
     // 2% off is within what 16x sampling tolerates.
     let close = Time::from_ps(BIT.as_ps() * 102 / 100);
     let mut mcu = receive_one();
-    let sender = attach_sender(&mut mcu);
+    let sender = sender_attach(&mut mcu);
     send(&mut mcu, sender, START, close, 0xA7, true);
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[17]), (0xA7, RXC | UDRE));
@@ -437,7 +437,7 @@ fn a_sender_at_the_wrong_baud_rate_does_not_get_through_cleanly() {
 #[test]
 fn a_missing_stop_bit_sets_the_frame_error_flag() {
     let mut mcu = receive_one();
-    let sender = attach_sender(&mut mcu);
+    let sender = sender_attach(&mut mcu);
     send(&mut mcu, sender, START, BIT, 0x5A, false);
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20], 0x5A);
@@ -453,7 +453,7 @@ fn a_missing_stop_bit_sets_the_frame_error_flag() {
 /// Shift Register, and a new start bit is detected."
 #[test]
 fn a_third_unread_byte_waits_in_the_shift_register() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 1
             sts UBRR0L, r16
@@ -474,7 +474,7 @@ fn a_third_unread_byte_waits_in_the_shift_register() {
             rjmp done
         "
     ));
-    let sender = attach_sender(&mut mcu);
+    let sender = sender_attach(&mut mcu);
     for (i, byte) in [0x11, 0x22, 0x33].into_iter().enumerate() {
         send(&mut mcu, sender, START + cycle(10 * BIT_CYCLES * i as u64), BIT, byte, true);
     }
@@ -493,7 +493,7 @@ fn a_third_unread_byte_waits_in_the_shift_register() {
 #[test]
 fn a_fourth_unread_byte_loses_the_third_and_sets_the_overrun_flag() {
     let mut mcu = receive_unread();
-    let sender = attach_sender(&mut mcu);
+    let sender = sender_attach(&mut mcu);
     let frame = |i: u64| START + cycle(10 * BIT_CYCLES * i);
     for (i, byte) in [0x11, 0x22, 0x33, 0x44].into_iter().enumerate() {
         send(&mut mcu, sender, frame(i as u64), BIT, byte, true);
@@ -518,7 +518,7 @@ fn a_fourth_unread_byte_loses_the_third_and_sets_the_overrun_flag() {
 #[test]
 fn disabling_the_receiver_loses_the_byte_in_the_shift_register() {
     let mut mcu = receive_unread();
-    let sender = attach_sender(&mut mcu);
+    let sender = sender_attach(&mut mcu);
     for i in 0..3 {
         send(&mut mcu, sender, START + cycle(10 * BIT_CYCLES * i), BIT, 0x55, true);
     }
@@ -533,7 +533,7 @@ fn disabling_the_receiver_loses_the_byte_in_the_shift_register() {
 
 /// A chip that receives at 500 kBd and never reads UDR0.
 fn receive_unread() -> Standalone {
-    load_elf(avr_asm!(
+    elf_load(avr_asm!(
         "
             ldi r16, 1
             sts UBRR0L, r16
@@ -549,8 +549,8 @@ fn receive_unread() -> Standalone {
 
 /// A chip running an echo: the receive interrupt sends each byte back,
 /// incremented.
-fn run_echo() -> Standalone {
-    let mut mcu = load_elf(avr_asm!(
+fn echo_run() -> Standalone {
+    let mut mcu = elf_load(avr_asm!(
         "
             jmp main
             .org 4 * USART_RX_vect_num, 0xff
@@ -571,7 +571,7 @@ fn run_echo() -> Standalone {
             rjmp done
         "
     ));
-    let sender = attach_sender(&mut mcu);
+    let sender = sender_attach(&mut mcu);
     for (i, &byte) in b"Hi!".iter().enumerate() {
         send(&mut mcu, sender, START + cycle(12 * BIT_CYCLES * i as u64), BIT, byte, true);
     }
@@ -586,7 +586,7 @@ fn run_echo() -> Standalone {
 /// executed as long as the RXCn Flag is set".
 #[test]
 fn an_echo_answers_each_byte() {
-    let mcu = run_echo();
+    let mcu = echo_run();
     let frames = decode(&mcu, mcu.pad("PD1").unwrap(), BIT);
     let bytes: Vec<u8> = frames.iter().map(|&(_, byte)| byte).collect();
     assert_eq!(bytes, b"Ij\"");
@@ -635,7 +635,7 @@ fn the_transmit_complete_interrupt_wakes_a_sleeping_cpu() {
             sleep
         "
     );
-    let mut mcu = load_elf(elf);
+    let mut mcu = elf_load(elf);
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.pc, u32::from(label(elf, "done")), "the handler ran and halted");
     // Taking the vector cleared the flag.
@@ -653,7 +653,7 @@ fn the_transmit_complete_interrupt_wakes_a_sleeping_cpu() {
 /// (fosc)", so its bits take longer once the clock is divided.
 #[test]
 fn a_frame_keeps_its_bit_clock_when_the_cpu_clock_slows_down() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 1
             sts UBRR0L, r16         ; the baud generator restarts at edge 3
@@ -737,7 +737,7 @@ fn another_frame_format_faults_once_the_receiver_or_transmitter_is_on() {
 /// 8N1, the reset value of UCSR0C, is modelled.
 #[test]
 fn unmodelled_settings_are_faults() {
-    let fault = |elf| load_elf(elf).run(10_000);
+    let fault = |elf| elf_load(elf).run(10_000);
     assert_eq!(
         fault(avr_asm!(
             "

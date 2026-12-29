@@ -13,8 +13,8 @@ use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 
 use crate::chip::tests::{
-    MAX_CYCLES, chip, config, fault, finish, of_u1, place_crystal, r, run, standalone,
-    watch_crystal,
+    MAX_CYCLES, chip, config, crystal_place, crystal_watch, fault, finish, of_u1, r, run,
+    standalone,
 };
 use crate::chip::{Config, Standalone};
 use crate::msp430g2553::device;
@@ -29,16 +29,16 @@ fn level(mcu: &Standalone, name: &str) -> Level {
 /// starts up in 1 ms.
 fn on_crystal(elf: &[u8]) -> Standalone {
     let mut mcu = chip(elf);
-    place_crystal(&mut mcu, watch_crystal(Time::from_ms(1)));
+    crystal_place(&mut mcu, crystal_watch(Time::from_ms(1)));
     mcu
 }
 
 /// A driver on the chip's pin `name`, as something on the board.
 fn driver(mcu: &mut Standalone, name: &str) -> DriverId {
     let net = mcu.pad(name).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER)
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER)
 }
 
 /// The finding that `elf` stops with, its kind, net and what noticed it.
@@ -180,7 +180,7 @@ fn a_button_interrupts_on_either_edge() {
     ));
     let button = driver(&mut mcu, "P1.3");
     for (ms, drive) in [(1, Drive::Low), (2, Drive::HighZ), (3, Drive::Low)] {
-        mcu.schedule_drive(button, drive, Time::from_ms(ms));
+        mcu.driver_schedule(button, drive, Time::from_ms(ms));
     }
     let stop = mcu.advance_to(Time::from_us(1500));
     assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
@@ -502,9 +502,9 @@ fn a_word_access_to_a_port_faults() {
 /// `pin` volts above GND.
 fn held(elf: &[u8], volts: f64, pin: f64) -> (Standalone, SourceId) {
     let mut mcu = chip(elf);
-    mcu.set_volts(volts);
+    mcu.volts_set(volts);
     let (net, gnd) = (mcu.pad("P1.0").unwrap(), mcu.rails.gnd);
-    let source = mcu.sim.add_source(net, gnd, pin);
+    let source = mcu.sim.source_add(net, gnd, pin);
     (mcu, source)
 }
 
@@ -582,12 +582,12 @@ fn a_voltage_rising_past_vit_plus_sets_pxifg() {
         assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
     };
     at(&mut mcu, 100);
-    mcu.sim.set_source(source, 1.5);
+    mcu.sim.source_set(source, 1.5);
     at(&mut mcu, 200);
     assert_eq!(r(&mcu, 5), 0);
-    mcu.sim.set_source(source, 0.5);
+    mcu.sim.source_set(source, 0.5);
     at(&mut mcu, 250);
-    mcu.sim.set_source(source, 2.5);
+    mcu.sim.source_set(source, 2.5);
     at(&mut mcu, 300);
     assert_eq!(r(&mcu, 5), 1);
 }

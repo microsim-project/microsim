@@ -14,7 +14,7 @@ use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive;
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use super::*;
 use crate::chip::{Config, Standalone};
@@ -75,7 +75,7 @@ const LSI_PERIOD: Time = Time::from_ps(7_812_500);
 /// `settings`.
 fn chip_with(config: Config, settings: Settings) -> Standalone {
     let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
-    mcu.load(&parse_ihex(PROGRAM).unwrap()).unwrap();
+    mcu.load(&ihex_parse(PROGRAM).unwrap()).unwrap();
     let Settings { ickr, flash_cr1, apr, tbr, gcr, csr } = settings;
     for (offset, value) in [ickr, flash_cr1, apr, tbr, gcr, csr].into_iter().enumerate() {
         mcu.write(0x0010 + offset as u32, Size::Byte, value.into()).unwrap();
@@ -92,7 +92,7 @@ fn chip(settings: Settings) -> Standalone {
 fn running(hex: &str) -> Standalone {
     let config = Config::new(stm8s103::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu
 }
 
@@ -176,8 +176,8 @@ fn the_chip_wakes_from_active_halt_after_t_wu_ah() {
         // An interval of 30 s, which does not end in the test.
         let settings = Settings { ickr, flash_cr1, apr: 0x3E, tbr: 0x0F, ..SIX_MS };
         let mut mcu = chip(settings);
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
         fall_at_edge(&mut mcu, bench);
         run(&mut mcu, Time::from_ms(2));
         assert_eq!(read(&mut mcu, 0x0001), 1);
@@ -202,8 +202,8 @@ fn t_wu_ah_may_be_as_measured_on_a_chip() {
         let config = config.param_force(&format!("tWU(AH)({setting})"), measured).unwrap();
         let settings = Settings { ickr, flash_cr1, apr: 0x3E, tbr: 0x0F, ..SIX_MS };
         let mut mcu = chip_with(config, settings);
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
         fall_at_edge(&mut mcu, bench);
         run(&mut mcu, Time::from_ms(2));
         let woken = marked(&mcu, "PD2").unwrap() - EDGE;
@@ -238,10 +238,10 @@ fn with_al_set_the_awu_wakes_the_chip_again_and_again() {
 #[test]
 fn another_interrupt_wakes_the_chip_and_the_awu_stops() {
     let mut mcu = chip(ONE_MS);
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let pd3 = driver(&mut mcu, bench, "PD3");
-    mcu.schedule_drive(pd3, Drive::Low, Time::from_us(500));
+    mcu.driver_schedule(pd3, Drive::Low, Time::from_us(500));
     run(&mut mcu, Time::from_ms(3));
     assert_eq!((read(&mut mcu, 0x0000), read(&mut mcu, 0x0001)), (0, 1));
     assert_eq!(read(&mut mcu, 0x50F0), 0x10);

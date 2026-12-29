@@ -51,7 +51,7 @@ const ROWS: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17];
 
 /// The TD4, built on `sim`, with every part that is not a logic chip left out.
 fn td4(sim: &mut Sim) -> Board {
-    let netlist = netlist::read_kicad(include_str!("td4/td4.net")).expect("the netlist reads");
+    let netlist = netlist::kicad_read(include_str!("td4/td4.net")).expect("the netlist reads");
     let mut catalogue = catalogue::standard();
     for (value, part) in [
         ("SN74HC10N", "74HC10"),
@@ -96,7 +96,7 @@ fn rom(sim: &mut Sim, bench: ComponentId, board: &Board, program: [u8; 16]) {
     let mut bench = sim.build(bench);
     let rows = ROWS.map(|row| In::new(&bench, pin("U13", row)));
     let lines: Vec<_> =
-        (2..=9).map(|line| bench.add_driver(pin("U12", line), Electrical::PLACEHOLDER)).collect();
+        (2..=9).map(|line| bench.driver_add(pin("U12", line), Electrical::PLACEHOLDER)).collect();
     bench.spawn(move |cx| async move {
         loop {
             for (bit, &line) in lines.iter().enumerate() {
@@ -127,7 +127,7 @@ fn input(sim: &mut Sim, bench: ComponentId, board: &Board, nibble: u8) {
     {
         let driver = sim
             .build(bench)
-            .add_driver(board.pin(reference, pin).expect("a pin"), Electrical::PLACEHOLDER);
+            .driver_add(board.pin(reference, pin).expect("a pin"), Electrical::PLACEHOLDER);
         sim.drive(driver, if nibble >> bit & 1 != 0 { Drive::High } else { Drive::Low });
     }
 }
@@ -137,7 +137,7 @@ fn input(sim: &mut Sim, bench: ComponentId, board: &Board, nibble: u8) {
 fn clock_and_reset(sim: &mut Sim, bench: ComponentId, board: &Board) {
     let mut bench = sim.build(bench);
     let [clock, reset] = ["CLOCK", "RESET"]
-        .map(|name| bench.add_driver(board.net(name).expect("a net"), Electrical::PLACEHOLDER));
+        .map(|name| bench.driver_add(board.net(name).expect("a net"), Electrical::PLACEHOLDER));
     bench.drive(clock, Drive::Low);
     bench.drive(reset, Drive::Low);
     bench.spawn(move |cx| async move {
@@ -166,8 +166,8 @@ fn out(sim: &Sim, board: &Board, at: Time) -> Option<u8> {
 fn run(program: [u8; 16], port: u8, cycles: u64) -> Vec<Option<u8>> {
     let mut sim = Sim::new();
     let board = td4(&mut sim);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, board.rails().unwrap());
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, board.rails().unwrap());
     rom(&mut sim, bench, &board, program);
     input(&mut sim, bench, &board, port);
     clock_and_reset(&mut sim, bench, &board);

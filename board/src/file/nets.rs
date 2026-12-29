@@ -6,12 +6,12 @@ use super::{Error, File, On, invalid};
 
 /// Refuse a net with only one connection, and supplies that form a loop.
 pub fn check(file: &File) -> Result<(), Error> {
-    check_connections(file)?;
-    check_loops(file)
+    connections_check(file)?;
+    loops_check(file)
 }
 
 /// A pin on a net is a connection of it, and so is each end of a supply.
-fn check_connections(file: &File) -> Result<(), Error> {
+fn connections_check(file: &File) -> Result<(), Error> {
     let mut connections: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for (net, supply) in &file.supplies {
         connections.entry(net).or_default().push(format!("power.{net}"));
@@ -32,7 +32,7 @@ fn check_connections(file: &File) -> Result<(), Error> {
 
 /// Go through the supplies, and refuse the one whose nets those before it
 /// connect already.
-fn check_loops(file: &File) -> Result<(), Error> {
+fn loops_check(file: &File) -> Result<(), Error> {
     // Each net with one that it is connected to by a supply, towards the one
     // that stands for all of them.
     let mut towards: BTreeMap<&str, &str> = BTreeMap::new();

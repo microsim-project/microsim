@@ -369,10 +369,10 @@ fn i2c2_receives_with_the_dma() {
     }
     let pins = ["PB8", "PB9"].map(|pin| board.b.mcu.pad(pin).unwrap());
     let rails = board.b.mcu.rails;
-    let pull = board.b.mcu.sim.add_component("R", None);
-    board.b.mcu.sim.set_rails(pull, rails);
+    let pull = board.b.mcu.sim.component_add("R", None);
+    board.b.mcu.sim.rails_set(pull, rails);
     for net in pins {
-        let driver = board.b.mcu.sim.build(pull).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = board.b.mcu.sim.build(pull).driver_add(net, Electrical::PLACEHOLDER);
         board.b.mcu.sim.drive(driver, Drive::PullUp);
     }
     [board.scl, board.sda] = pins;

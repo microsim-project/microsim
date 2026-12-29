@@ -575,7 +575,7 @@ impl Counting {
             }
             None => OscillatorSource::Chip,
         };
-        bus.switch_oscillator(bus.domain(), source);
+        bus.oscillator_switch(bus.domain(), source);
         true
     }
 }
@@ -879,7 +879,7 @@ impl Bcs {
 
     /// Tell the peripherals whether MCLK runs from the DCO, and the DCO's
     /// wake-up time from LPM3 and LPM4.
-    fn publish_dco(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn dco_publish(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let mclk_dco = matches!(self.mclk, Mclk::Dco(_));
         let wake = dco_wake(self.bcsctl1 & bcsctl1::RSEL, self.dco_hz()?);
         let clocks = &cx.shared::<Shared>().clocks;
@@ -935,7 +935,7 @@ impl Bcs {
             None if mclk_low && !fault => self.mclk,
             _ => Mclk::Dco(self.dco_hz()? / divm),
         };
-        self.give_mclk(mclk, fresh, cx);
+        self.mclk_give(mclk, fresh, cx);
 
         let divs = divider(self.bcsctl2 & bcsctl2::DIVS, 1);
         let smclk_from = match smclk_low {
@@ -970,7 +970,7 @@ impl Bcs {
             (changed(Line::Smclk, smclk), changed(Line::Aclk, aclk));
         let followers = clocks.to_tell(smclk_changed, aclk_changed, !polled)?;
         self.smclk = Some(smclk_from);
-        self.publish_dco(cx)?;
+        self.dco_publish(cx)?;
         if smclk_changed || aclk_changed || duty_changed {
             let clocks = &mut cx.shared_mut::<Shared>().clocks;
             clocks.smclk = smclk;
@@ -978,7 +978,7 @@ impl Bcs {
             clocks.aclk_duty = aclk_duty;
         }
         for addr in followers {
-            cx.signal_peripheral(addr, CLOCK_CHANGED);
+            cx.peripheral_signal(addr, CLOCK_CHANGED);
         }
         Ok(())
     }
@@ -987,7 +987,7 @@ impl Bcs {
     /// switch of its source, the cycle that ends at the old clock's next edge
     /// is the last, and the next ends at the edge after the one of the new
     /// clock that MCLK stays high through.
-    fn give_mclk(&mut self, mclk: Mclk, fresh: bool, cx: &mut BusCx) {
+    fn mclk_give(&mut self, mclk: Mclk, fresh: bool, cx: &mut BusCx) {
         if mclk == self.mclk {
             return;
         }
@@ -997,10 +997,10 @@ impl Bcs {
             _ if switched => {
                 let new = mclk.tick(cx.time());
                 let hold = new.nth_after(cx.clock.time_of_edge(cx.cycle + 1), 1);
-                cx.synchronise_clock(cx.cycle + 2, new.hz, new.phase, new.nth_after(hold, 1));
+                cx.clock_synchronise(cx.cycle + 2, new.hz, new.phase, new.nth_after(hold, 1));
             }
-            Mclk::Dco(hz) => cx.set_frequency(cx.cycle, hz),
-            Mclk::Low(tick) => cx.switch_clock(cx.cycle, tick.hz, tick.phase),
+            Mclk::Dco(hz) => cx.frequency_set(cx.cycle, hz),
+            Mclk::Low(tick) => cx.clock_switch(cx.cycle, tick.hz, tick.phase),
         }
     }
 

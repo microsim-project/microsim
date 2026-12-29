@@ -2,7 +2,7 @@
 
 use microsim_asm::stm8_asm;
 use microsim_core::ComponentFault;
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use super::{cycles, fault, machine, ram, run};
 use crate::bare::Machine;
@@ -16,7 +16,7 @@ const TOP: u32 = 0x17FF;
 fn taken(hex: &str, cc: u8) -> bool {
     let mut machine = machine(hex);
     let registers = machine.cpu.registers();
-    machine.cpu.set_registers(crate::Registers { cc, ..registers });
+    machine.cpu.registers_set(crate::Registers { cc, ..registers });
     machine.run(super::MAX_STEPS).unwrap();
     match machine.cpu.registers().a {
         1 => false,
@@ -168,13 +168,13 @@ fn callf_pushes_the_extended_return_address() {
 /// there. The program has to be position independent.
 fn machine_at(hex: &str, base: u32) -> Machine {
     let mut machine = machine(hex);
-    let mut segments = parse_ihex(hex).unwrap();
+    let mut segments = ihex_parse(hex).unwrap();
     for segment in &mut segments {
         segment.addr += base - 0x8000;
     }
     machine.load(&segments).unwrap();
     let registers = machine.cpu.registers();
-    machine.cpu.set_registers(crate::Registers { pc: base, ..registers });
+    machine.cpu.registers_set(crate::Registers { pc: base, ..registers });
     machine
 }
 

@@ -87,7 +87,7 @@ impl From<Resistance> for Resistor {
 /// Put a resistor of `resistance` between the nets `ends`. It panics if
 /// `resistance` is zero.
 pub fn add(sim: &mut Builder, ends: [NetId; 2], resistance: Resistance) {
-    sim.add_element(Element::Resistor { ends, resistance });
+    sim.element_add(Element::Resistor { ends, resistance });
 }
 
 #[cfg(test)]

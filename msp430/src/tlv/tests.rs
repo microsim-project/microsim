@@ -2,7 +2,7 @@
 //! as firmware reads it.
 
 use microsim_asm::msp430_asm;
-use microsim_loader::{EM_MSP430, parse_elf};
+use microsim_loader::{EM_MSP430, elf_parse};
 
 use super::{Adc10Calibration, SEGMENT_A, SIZE, TAG_ADC10_1, TAG_DCO_30, TAG_EMPTY, segment_a};
 use crate::bcs::Calibrated;
@@ -46,7 +46,7 @@ fn calibrated() -> Config {
 /// `elf` run to its end on a chip built with `config`.
 fn ran(config: Config, elf: &[u8]) -> Standalone {
     let mut mcu = standalone(config).unwrap();
-    mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_MSP430).unwrap()).unwrap();
     finish(&mut mcu);
     mcu
 }

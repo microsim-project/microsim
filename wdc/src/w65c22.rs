@@ -233,12 +233,12 @@ pub fn new(
     }
     let outputs = outputs();
     let drivers = Drivers {
-        pa: pins.pa.map(|net| nets.add_driver(net, component, &outputs)),
-        pb: pins.pb.map(|net| nets.add_driver(net, component, &outputs)),
-        ca2: nets.add_driver(pins.control[1], component, &outputs),
-        cb1: nets.add_driver(pins.control[2], component, &outputs),
-        cb2: nets.add_driver(pins.control[3], component, &outputs),
-        irqb: nets.add_driver(pins.irqb, component, &outputs),
+        pa: pins.pa.map(|net| nets.driver_add(net, component, &outputs)),
+        pb: pins.pb.map(|net| nets.driver_add(net, component, &outputs)),
+        ca2: nets.driver_add(pins.control[1], component, &outputs),
+        cb1: nets.driver_add(pins.control[2], component, &outputs),
+        cb2: nets.driver_add(pins.control[3], component, &outputs),
+        irqb: nets.driver_add(pins.irqb, component, &outputs),
     };
     let via = Via {
         base,
@@ -282,10 +282,10 @@ async fn behaviour(cx: Cx<Via>) {
             via.count_pulses(bus);
             via.shift(bus);
             via.edges(bus);
-            via.drive_irqb(bus);
-            via.drive_control(bus);
+            via.irqb_drive(bus);
+            via.control_drive(bus);
             if via.acr & 0x80 != 0 {
-                via.drive_pins(bus);
+                via.pins_drive(bus);
             }
             let pb6 = via.pb6.is_some().then_some(via.pins.pb[6]);
             (via.next_wake(bus.cycle), via.pins.control.into_iter().chain(pb6))
@@ -511,7 +511,7 @@ impl Via {
 
     /// Drive IRQB low while an enabled flag is set, section 2.14, and
     /// high otherwise, which the diode keeps off the line.
-    fn drive_irqb(&mut self, cx: &mut BusCx) {
+    fn irqb_drive(&mut self, cx: &mut BusCx) {
         let low = self.ifr & self.ier & FLAGS != 0;
         if self.irqb != Some(low) {
             self.irqb = Some(low);
@@ -521,7 +521,7 @@ impl Via {
 
     /// Drive the ports. A pin is an output where its DDR bit is 1, at its OR
     /// bit, table 2-4, but for PB7, which ACR7 gives to T1, table 2-8.
-    fn drive_pins(&self, cx: &mut BusCx) {
+    fn pins_drive(&self, cx: &mut BusCx) {
         let level = |high: bool| if high { Drive::High } else { Drive::Low };
         let orb =
             if self.acr & 0x80 != 0 { self.orb & 0x7F | u8::from(self.pb7) << 7 } else { self.orb };
@@ -538,7 +538,7 @@ impl Via {
     /// counts pulses on PB6 while DDRB makes it an output, which the datasheet
     /// does not describe.
     // TODO: settle on hardware whether ACR7 drives PB7 with DDRB7 clear.
-    fn check_pb6_and_pb7(&self, acr: u8, ddrb: u8) -> Result<(), PeripheralFault> {
+    fn pb6_and_pb7_check(&self, acr: u8, ddrb: u8) -> Result<(), PeripheralFault> {
         if acr & 0x80 != 0 && ddrb & 0x80 == 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "T1's output on PB7 while DDRB makes PB7 an input",
@@ -555,8 +555,8 @@ impl Via {
     /// Drive CA2 and CB2 where they are outputs: fixed, or high but for
     /// a handshake or pulse, table 2-5, or CB2 as the shift register has
     /// it, and CB1 as its clock.
-    fn drive_control(&mut self, cx: &mut BusCx) {
-        self.drive_cb1(cx);
+    fn control_drive(&mut self, cx: &mut BusCx) {
+        self.cb1_drive(cx);
         for (port, driver) in [self.drivers.ca2, self.drivers.cb2].into_iter().enumerate() {
             let low = self.low[port].is_some_and(|low| {
                 low.from <= cx.cycle && low.until.is_none_or(|until| cx.cycle < until)
@@ -642,7 +642,7 @@ impl Via {
     /// An access to ORA, or with `b` ORB, clears the flags of the port's
     /// control lines, CA2's and CB2's unless they are independent
     /// inputs. Table 2-11.
-    fn clear_port_flags(&mut self, b: bool) {
+    fn port_flags_clear(&mut self, b: bool) {
         let (one, two) = if b { (CB1, CB2) } else { (CA1, CA2) };
         self.ifr &= !one;
         if !self.independent(b) {
@@ -653,7 +653,7 @@ impl Via {
     /// Fault on an access to T2 that would disturb its timing of the
     /// shift register, which the datasheet does not describe. T2's low latch
     /// sets the rate in modes 001, 100 and 101. Sections 2.12.2 and 2.13.1.
-    fn check_t2_free(&self) -> Result<(), PeripheralFault> {
+    fn t2_free_check(&self) -> Result<(), PeripheralFault> {
         if self.mode().under_t2() {
             return Err(PeripheralFault::Unmodelled {
                 what: "T2 while it times the shift register",
@@ -667,7 +667,7 @@ impl Via {
     /// access while either is set faults.
     // TODO: settle on hardware whether an access to register 15 clears
     // IFR0 and IFR1.
-    fn check_ora_nh(&self) -> Result<(), PeripheralFault> {
+    fn ora_nh_check(&self) -> Result<(), PeripheralFault> {
         if self.ifr & (CA1 | CA2) != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "an access to ORA without handshake while CA1's or CA2's flag is set",
@@ -676,7 +676,7 @@ impl Via {
         Ok(())
     }
 
-    fn read_register(&mut self, register: u32, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
+    fn register_read(&mut self, register: u32, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
         let undefined = |what| PeripheralFault::Undefined { what };
         Ok(match register {
             // IRB: the pins where an input, or what CB1 latched, and ORB
@@ -686,7 +686,7 @@ impl Via {
                     Some(latched) => latched & !self.ddrb,
                     None => self.port(self.pins.pb, !self.ddrb, "the W65C22's IRB", cx),
                 };
-                self.clear_port_flags(true);
+                self.port_flags_clear(true);
                 // With ACR7 set, bit 7 reads T1's output on PB7.
                 // TODO: table 2-2 has outputs read ORB, and does not say
                 // what bit 7 reads while T1 drives PB7.
@@ -701,9 +701,9 @@ impl Via {
             // Table 2-3. Register 15 has no handshake.
             0x1 | 0xF => {
                 if register == 0xF {
-                    self.check_ora_nh()?;
+                    self.ora_nh_check()?;
                 } else {
-                    self.clear_port_flags(false);
+                    self.port_flags_clear(false);
                     self.handshake(0, cx);
                 }
                 match self.latched(0)? {
@@ -732,7 +732,7 @@ impl Via {
             0x7 => return Err(PeripheralFault::Unmodelled { what: "a read of T1L-H" }),
             // Reading T2C-L clears T2's flag. Table 2-9.
             0x8 | 0x9 => {
-                self.check_t2_free()?;
+                self.t2_free_check()?;
                 let value = match self.t2 {
                     Some(Count::Timed(run)) => run.at(cx.cycle),
                     Some(Count::Pulses(count)) => count,
@@ -744,7 +744,7 @@ impl Via {
                 value.to_le_bytes()[register as usize - 0x8]
             }
             // Section 2.11.
-            0xA => self.read_shift(cx)?,
+            0xA => self.shift_read(cx)?,
             0xB => self.acr,
             0xC => self.pcr,
             // Bit 7 is set while any enabled flag is. Section 2.14.
@@ -759,7 +759,7 @@ impl Via {
     }
 
     #[expect(clippy::too_many_lines, reason = "one match over the W65C22's registers")]
-    fn write_register(
+    fn register_write(
         &mut self,
         register: u32,
         value: u8,
@@ -769,20 +769,20 @@ impl Via {
             // Only a write to ORB starts a handshake on CB2. Section 2.2.
             0x0 => {
                 self.orb = value;
-                self.clear_port_flags(true);
+                self.port_flags_clear(true);
                 self.handshake(1, cx);
             }
             0x1 | 0xF => {
                 if register == 0xF {
-                    self.check_ora_nh()?;
+                    self.ora_nh_check()?;
                 } else {
-                    self.clear_port_flags(false);
+                    self.port_flags_clear(false);
                     self.handshake(0, cx);
                 }
                 self.ora = value;
             }
             0x2 => {
-                self.check_pb6_and_pb7(self.acr, value)?;
+                self.pb6_and_pb7_check(self.acr, value)?;
                 self.ddrb = value;
             }
             0x3 => self.ddra = value,
@@ -819,7 +819,7 @@ impl Via {
             }
             // T2C-H loads the counter and starts it. Table 2-9.
             0x9 => {
-                self.check_t2_free()?;
+                self.t2_free_check()?;
                 let Some(low) = self.t2_latch else {
                     return Err(PeripheralFault::Undefined {
                         what: "T2's low latch, loaded into its counter by a write to T2C-H",
@@ -838,9 +838,9 @@ impl Via {
             0xA => self.write_shift(value, cx)?,
             // Table 2-8.
             0xB => {
-                self.check_pb6_and_pb7(value, self.ddrb)?;
-                self.check_shift(value, self.ier)?;
-                self.set_shift_mode(value, cx)?;
+                self.pb6_and_pb7_check(value, self.ddrb)?;
+                self.shift_check(value, self.ier)?;
+                self.shift_mode_set(value, cx)?;
                 // Bit 0 turns latching on for PA, and bit 1 for PB.
                 for (port, latch) in self.latch.iter_mut().enumerate() {
                     let on = value & 1 << port != 0;
@@ -879,13 +879,13 @@ impl Via {
             0xD => self.ifr &= !(value & FLAGS),
             // Bit 7 says whether the 1s set or clear enables. Table 2-12.
             0xE if value & 0x80 != 0 => {
-                self.check_shift(self.acr, self.ier | value)?;
+                self.shift_check(self.acr, self.ier | value)?;
                 self.ier |= value & FLAGS;
             }
             0xE => self.ier &= !(value & FLAGS),
             _ => unreachable!("a W65C22 has 16 registers"),
         }
-        self.drive_pins(cx);
+        self.pins_drive(cx);
         Ok(())
     }
 }
@@ -895,11 +895,11 @@ impl MemoryMapped for Via {
         self.catch_up(cx.cycle);
         self.count_pulses(cx);
         self.shift(cx);
-        let value = self.read_register(self.register(addr), cx)?;
-        self.drive_irqb(cx);
-        self.drive_control(cx);
+        let value = self.register_read(self.register(addr), cx)?;
+        self.irqb_drive(cx);
+        self.control_drive(cx);
         if self.acr & 0x80 != 0 {
-            self.drive_pins(cx);
+            self.pins_drive(cx);
         }
         Ok(value.into())
     }
@@ -914,9 +914,9 @@ impl MemoryMapped for Via {
         self.catch_up(cx.cycle);
         self.count_pulses(cx);
         self.shift(cx);
-        self.write_register(self.register(addr), value as u8, cx)?;
-        self.drive_irqb(cx);
-        self.drive_control(cx);
+        self.register_write(self.register(addr), value as u8, cx)?;
+        self.irqb_drive(cx);
+        self.control_drive(cx);
         Ok(())
     }
 }

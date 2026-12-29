@@ -505,7 +505,7 @@ impl<Io> Cx<Cpu, Io> {
                     cpu.at = cpu.pc;
                     (cpu.pc, cpu.since_request(number))
                 });
-                self.take_exception(number, pc).await? - since
+                self.exception_take(number, pc).await? - since
             }
             Slow::Fetch => {
                 let result = self.fetched().await;
@@ -552,7 +552,7 @@ impl<Io> Cx<Cpu, Io> {
                 // (DDI 0403E.e B1.5.4).
                 let (preempts, pc) = self.with(|cpu, _| (cpu.svc_preempts(), cpu.pc));
                 if preempts {
-                    Ok(self.take_exception(exception::SVCALL, pc).await?)
+                    Ok(self.exception_take(exception::SVCALL, pc).await?)
                 } else {
                     self.raise(None, "SVC where its priority cannot preempt").await
                 }
@@ -564,21 +564,21 @@ impl<Io> Cx<Cpu, Io> {
     /// Stack the registers, and enter the handler for exception `number`.
     /// `return_address` is where the interrupted code carries on. Returns
     /// the cycles that took.
-    async fn take_exception(
+    async fn exception_take(
         &self,
         number: u32,
         return_address: u32,
     ) -> Result<Cycles, ComponentFault> {
         let use_psp = self.with(|cpu, _| cpu.uses_psp());
-        let cycles = self.push_stack(return_address, use_psp).await?;
-        self.enter_handler(number).await?;
+        let cycles = self.stack_push(return_address, use_psp).await?;
+        self.handler_enter(number).await?;
         Ok(cycles)
     }
 
     /// Stack the registers on the process stack if `use_psp`, else on the
     /// main stack. `return_address` is where the interrupted code carries
     /// on. Returns the cycles of the exception entry.
-    async fn push_stack(
+    async fn stack_push(
         &self,
         return_address: u32,
         use_psp: bool,
@@ -593,7 +593,7 @@ impl<Io> Cx<Cpu, Io> {
 
     /// Switch to Handler mode and branch to the vector. The registers are
     /// already stacked.
-    async fn enter_handler(&self, number: u32) -> Result<(), ComponentFault> {
+    async fn handler_enter(&self, number: u32) -> Result<(), ComponentFault> {
         let vector = self.with(|cpu, _| cpu.activate(number));
         let vector = self.read(vector, Size::Word, 9).await?;
         self.with(|cpu, _| cpu.vectored(vector));
@@ -603,9 +603,9 @@ impl<Io> Cx<Cpu, Io> {
     /// Return from the handler being run to what it interrupted, or go
     /// straight to the next handler if one is waiting.
     async fn exception_return(&self, exc_return: u32) -> Finished {
-        match self.with(|cpu, _| cpu.leave_handler(exc_return))? {
+        match self.with(|cpu, _| cpu.handler_leave(exc_return))? {
             Return::Chain(next) => {
-                self.enter_handler(next).await?;
+                self.handler_enter(next).await?;
                 Ok(TAIL_CHAIN_CYCLES)
             }
             Return::Unstack { frame, to_handler, use_psp, extended } => {
@@ -633,7 +633,7 @@ impl<Io> Cx<Cpu, Io> {
                         // PushStack "to negate PopStack()" (DDI 0403E.e
                         // B1.5.8, ExceptionReturn()).
                         let pc = self.with(|cpu, _| cpu.pc);
-                        let entry = self.push_stack(pc, use_psp).await?;
+                        let entry = self.stack_push(pc, use_psp).await?;
                         self.invalid_return(exc_return, why).await?;
                         Ok(RETURN_CYCLES + entry)
                     }
@@ -659,7 +659,7 @@ impl<Io> Cx<Cpu, Io> {
             cpu.lr = exc_return;
             Ok::<_, ComponentFault>(number)
         })?;
-        self.enter_handler(number).await
+        self.handler_enter(number).await
     }
 
     /// Raise `fault` for the instruction at `self.at`, or with `None`
@@ -667,7 +667,7 @@ impl<Io> Cx<Cpu, Io> {
     async fn raise(&self, fault: Option<Fault>, why: &'static str) -> Finished {
         let (number, at) =
             self.with(|cpu, _| cpu.fault_handler(fault, why).map(|n| (n, cpu.at)))?;
-        self.take_exception(number, at).await
+        self.exception_take(number, at).await
     }
 }
 
@@ -936,7 +936,7 @@ impl Cpu {
         // later, into the room left for it (B1.5.6).
         if self.fpca && self.scs.lspen() {
             let priority = self.scs.nvic.execution_priority(self.masks());
-            self.scs.update_fpccr(frame, self.privileged(), self.ipsr == 0, priority);
+            self.scs.fpccr_update(frame, self.privileged(), self.ipsr == 0, priority);
         }
         let exc_return = match (use_psp, self.ipsr != 0) {
             (true, _) => 0xFFFF_FFFD,
@@ -978,7 +978,7 @@ impl Cpu {
     /// the handler. Then the next handler runs at once, the frame is
     /// unstacked, or the return raises an INVPC UsageFault. DDI 0403E.e
     /// B1.5.8, "Exception return behavior" and ExceptionReturn().
-    fn leave_handler(&mut self, exc_return: u32) -> Result<Return, ComponentFault> {
+    fn handler_leave(&mut self, exc_return: u32) -> Result<Return, ComponentFault> {
         // With the FP extension, bits [27:5] must be ones (ExceptionReturn()).
         if exc_return & 0x0FFF_FFE0 != 0x0FFF_FFE0 {
             return Err(self.unpredictable_fault("an EXC_RETURN with a bit of [27:5] clear"));
@@ -1093,7 +1093,7 @@ impl Cpu {
                     self.fpscr = state[16];
                 }
                 // The state is still in the registers.
-                None => self.scs.set_lspact(false),
+                None => self.scs.lspact_set(false),
             }
         }
         // PopStack(): the padding word is taken back only where the frame was
@@ -1191,8 +1191,8 @@ impl Cpu {
 
     /// Set the interrupt request lines from the chip: bit n of word i for
     /// IRQ 64i + n. A line that is high keeps its interrupt pending.
-    pub fn set_irq_lines(&mut self, lines: &[u64]) {
-        self.event |= self.scs.nvic.set_lines(lines);
+    pub fn irq_lines_set(&mut self, lines: &[u64]) {
+        self.event |= self.scs.nvic.lines_set(lines);
     }
 
     /// Latch the AUXFAULT inputs that are high into AFSR (100166 0001-04
@@ -1202,7 +1202,7 @@ impl Cpu {
     }
 
     /// Set the event register, as an event from outside the core does.
-    pub fn receive_event(&mut self) {
+    pub fn event_receive(&mut self) {
         self.event = true;
     }
 
@@ -1502,7 +1502,7 @@ impl Cpu {
         let op = u32::from(op);
         match op >> 8 {
             0x47 => self.branch_exchange(op),
-            0xB6 => self.change_state(op),
+            0xB6 => self.state_change(op),
             // Without a debugger attached, BKPT escalates to a HardFault
             // (DDI 0403E.e B1.5.14 and C1.4).
             0xBE => Err(Trap::Raise(Fault::Breakpoint, "BKPT without a debugger")),
@@ -1535,14 +1535,14 @@ impl Cpu {
             if m == PC {
                 return Err(self.unpredictable("BLX PC"));
             }
-            self.set_reg(LR, self.at.wrapping_add(2) | 1);
+            self.reg_set(LR, self.at.wrapping_add(2) | 1);
         }
         self.bx_write_pc(target);
         Ok(1 + self.register_refill(m))
     }
 
     /// CPS (DDI 0403E.e B5.2.1). Unprivileged, it does nothing.
-    fn change_state(&mut self, op: u32) -> Exec {
+    fn state_change(&mut self, op: u32) -> Exec {
         if op & 0xEC != 0x60 || op & 3 == 0 {
             return Err(self.undefined());
         }
@@ -1551,7 +1551,7 @@ impl Cpu {
         }
         let (disable, before) = (op & 0x10 != 0, self.masks());
         if op & 1 != 0 {
-            self.set_faultmask(disable);
+            self.faultmask_set(disable);
         }
         if op & 2 != 0 {
             self.primask = disable;
@@ -1602,7 +1602,7 @@ impl Cpu {
     /// Set or clear FAULTMASK, as CPS and MSR do once they find the core
     /// privileged. It cannot be set at priority -1 or -2, where it is left
     /// as it is (DDI 0403E.e B5.2.1 and B5.2.3).
-    fn set_faultmask(&mut self, set: bool) {
+    fn faultmask_set(&mut self, set: bool) {
         if !set || self.scs.nvic.execution_priority(self.masks()) > -1 {
             self.faultmask = set;
         }
@@ -1782,7 +1782,7 @@ impl Cpu {
                 Ok(self.mask_cycles(before))
             }
             sysm::FAULTMASK => {
-                self.set_faultmask(value & 1 != 0);
+                self.faultmask_set(value & 1 != 0);
                 Ok(self.mask_cycles(before))
             }
             sysm::CONTROL => {
@@ -1830,7 +1830,7 @@ impl Cpu {
             sysm::CONTROL => self.control(),
             _ => return Err(self.unpredictable("MRS of an unknown register")),
         };
-        self.set_reg(d, value);
+        self.reg_set(d, value);
         Ok(1)
     }
 }
@@ -1842,7 +1842,7 @@ impl Thumb2 for Cpu {
         Cpu::reg(self, n)
     }
 
-    fn set_reg(&mut self, n: usize, value: u32) {
+    fn reg_set(&mut self, n: usize, value: u32) {
         self.written |= 1 << n;
         match n {
             0..=12 => self.r[n] = value,
@@ -1991,6 +1991,6 @@ impl Thumb2 for Cpu {
     }
 
     fn preserved(&mut self) {
-        self.scs.set_lspact(false);
+        self.scs.lspact_set(false);
     }
 }

@@ -84,7 +84,7 @@ fn watch(pins: Option<&CrystalPins>, first: u64, waker: &std::task::Waker, cx: &
 impl Rcc {
     /// Have the chip poll RCC when the clock of the HSE changes, while HSEON is
     /// set.
-    pub(super) fn watch_hse(&self, cx: &mut BusCx) {
+    pub(super) fn hse_watch(&self, cx: &mut BusCx) {
         let (true, Some(waker)) = (self.tree.cr & HSEON != 0, &self.waker) else { return };
         match self.bypass {
             Some(bypass) => bypass.watch(2, waker, cx),
@@ -96,7 +96,7 @@ impl Rcc {
     }
 
     /// Notice an HSE whose clock has stopped, while HSEON is set.
-    pub(super) fn check_hse(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    pub(super) fn hse_check(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.tree.cr & HSEON == 0 {
             return Ok(());
         }
@@ -104,10 +104,10 @@ impl Rcc {
         let ready = self.ready_at(HSERDYF, cx.shared::<Shared>()).is_some_and(|at| now >= at);
         let watched = self.tree.cr & CSSON != 0 && ready;
         match self.bypass {
-            Some(bypass) if watched && bypass.has_stopped(cx.nets) => self.fail_hse(cx),
+            Some(bypass) if watched && bypass.has_stopped(cx.nets) => self.hse_fail(cx),
             Some(bypass) => bypass.check(cx.nets),
             None if runs(cx.shared::<Shared>().hse_pins.as_ref(), cx) => Ok(()),
-            None if watched => self.fail_hse(cx),
+            None if watched => self.hse_fail(cx),
             None => refused(
                 "an HSE crystal that something stops, without the clock security system \
                  (RCC_CR CSSON) or before HSERDY",
@@ -116,7 +116,7 @@ impl Rcc {
     }
 
     /// The clock security system has found that the HSE failed.
-    fn fail_hse(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn hse_fail(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.hse_clocks_rtc() {
             return refused("a failure of the HSE while it clocks the RTC");
         }
@@ -136,7 +136,7 @@ impl Rcc {
             start = (ready > now).then_some(ready);
         }
         self.switch_at(tree, start, cx)?;
-        self.give_hse_pins(false, cx);
+        self.hse_pins_give(false, cx);
         (self.hse, self.bypass) = (None, None);
         self.cifr |= CSSC;
         Ok(())
@@ -161,7 +161,7 @@ impl Rcc {
 
     /// Have the chip poll RCC when the clock of the LSE changes, while LSEON is
     /// set.
-    pub(super) fn watch_lse(&self, cx: &mut BusCx) {
+    pub(super) fn lse_watch(&self, cx: &mut BusCx) {
         let (true, Some(waker)) = (self.bdcr & LSEON != 0, &self.waker) else { return };
         match self.lse_bypass {
             Some(bypass) => bypass.watch(LSE_BYPASS_WAIT, waker, cx),
@@ -173,17 +173,17 @@ impl Rcc {
     }
 
     /// Notice an LSE whose clock has stopped, while LSEON is set.
-    pub(super) fn check_lse(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    pub(super) fn lse_check(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.bdcr & LSEON == 0 {
             return Ok(());
         }
         // It is ready, as LSECSSON is set.
         let watched = self.bdcr & LSECSSON != 0;
         match self.lse_bypass {
-            Some(bypass) if watched && bypass.has_stopped(cx.nets) => self.fail_lse(cx),
+            Some(bypass) if watched && bypass.has_stopped(cx.nets) => self.lse_fail(cx),
             Some(bypass) => bypass.check(cx.nets),
             None if runs(cx.shared::<Shared>().lse_pins.as_ref(), cx) => Ok(()),
-            None if watched => self.fail_lse(cx),
+            None if watched => self.lse_fail(cx),
             None => refused(
                 "an LSE crystal that something stops, without its clock security system \
                  (RCC_BDCR LSECSSON)",
@@ -192,7 +192,7 @@ impl Rcc {
     }
 
     /// The clock security system has found that the LSE failed.
-    fn fail_lse(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn lse_fail(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let now = cx.clock.time_of_edge(cx.cycle);
         let follows = self.traits.lse_failure;
         let clocks_rtc = Rcc::rtc_clock(self.bdcr) == Some(RtcClock::Lse);
@@ -224,21 +224,21 @@ impl Rcc {
             (self.csr, self.sw) = (self.csr | LSION, LSI);
             self.switch_at(Tree { sws: LSI, ..self.tree }, start, cx)?;
         }
-        self.give_lse_pins(false, cx);
+        self.lse_pins_give(false, cx);
         (self.lse, self.lse_bypass) = (None, None);
         cx.shared_mut::<Shared>().lse = None;
         self.bdcr = self.bdcr & !LSEON | LSECSSD;
         if clocks_rtc {
             self.bdcr = self.bdcr & !RTCSEL | RTCSEL_LSI;
             self.rtc_enabled_at = now;
-            self.publish_rtc(cx);
+            self.rtc_publish(cx);
         }
         self.cifr |= LSECSSC;
         Ok(())
     }
 
     /// Pass a failure on to the timers' breaks while its flag is set.
-    pub(super) fn signal_failure(&mut self, cx: &mut BusCx) {
+    pub(super) fn failure_signal(&mut self, cx: &mut BusCx) {
         let failed = self.cifr & FAILURES != 0;
         self.failure.set(if failed { Drive::High } else { Drive::Low }, cx);
     }

@@ -15,7 +15,7 @@ use microsim_proto::i2c::{self, Interrupted, Labels, Target, Timing};
 use super::{TWEA, TWEN, TWINT, TWSTA, TWSTO, TWWC, status};
 use crate::ComponentFault;
 use crate::atmega328p::{Standalone, Stop};
-use crate::testing::{in_atmega328p, in_peripheral, load_elf};
+use crate::testing::{elf_load, in_atmega328p, in_peripheral};
 
 mod slave;
 mod sleep;
@@ -141,8 +141,8 @@ fn target(mcu: &mut Standalone, replies: &[u8]) -> Log {
     let log = Log::default();
     let pins = bus(mcu);
     let rails = mcu.rails;
-    let u2 = mcu.sim.add_component("U2", Some("I2C target"));
-    mcu.sim.set_rails(u2, rails);
+    let u2 = mcu.sim.component_add("U2", Some("I2C target"));
+    mcu.sim.rails_set(u2, rails);
     let mut sim = mcu.sim.build(u2);
     let mut bus =
         Target::new(&mut sim, pins, Timing::STANDARD_MODE, &LABELS, Electrical::PLACEHOLDER);
@@ -192,7 +192,7 @@ async fn transfer(
 /// A chip with [`WRITE`] at 100 kHz, with the pull-ups on, writing `data` to
 /// `address`.
 fn write(address: u8, data: u8) -> Standalone {
-    let mut mcu = load_elf(WRITE);
+    let mut mcu = elf_load(WRITE);
     // TWBR 72 and a prescaler of 1: 16 + 2 × 72 = 160 cycles, 100 kHz.
     mcu.cpu.r[24..=28].copy_from_slice(&[address << 1, data, 72, 0, 0x30]);
     mcu
@@ -200,9 +200,9 @@ fn write(address: u8, data: u8) -> Standalone {
 
 /// A driver of the bench on `net`, letting it go from the start.
 fn bench(mcu: &mut Standalone, net: NetId) -> DriverId {
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::HighZ);
     driver
 }
@@ -300,8 +300,8 @@ fn a_slave_holding_scl_low_stretches_the_clock() {
     // In SCL's low half after its second fall, which is in SLA+W's first
     // bit, hold it low for 300 cycles.
     let held = falls[1] + cycle(10);
-    mcu.schedule_drive(holder, Drive::Low, held);
-    mcu.schedule_drive(holder, Drive::HighZ, held + cycle(300));
+    mcu.driver_schedule(holder, Drive::Low, held);
+    mcu.driver_schedule(holder, Drive::HighZ, held + cycle(300));
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
     let rises = times(&mcu, scl, Level::High);
     let falls = times(&mcu, scl, Level::Low);
@@ -331,7 +331,7 @@ fn a_bus_without_pull_ups_is_a_finding() {
 /// transmitted and TWSTO Flag will be reset".
 #[test]
 fn twsta_with_twsto_sends_a_stop_and_then_a_start() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 72
             sts TWBR, r16
@@ -379,7 +379,7 @@ fn twsta_with_twsto_sends_a_stop_and_then_a_start() {
 /// bus free time between a STOP and START, is 4.7 µs up to 100 kHz.
 #[test]
 fn a_start_right_after_a_stop_keeps_the_bus_free_time() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 72
             sts TWBR, r16
@@ -429,7 +429,7 @@ fn a_start_right_after_a_stop_keeps_the_bus_free_time() {
 /// 22.9.4: "In Receive mode, the TWDR contains the last byte received."
 #[test]
 fn a_master_receiver_reads_bytes_with_the_status_codes_of_table_22_3() {
-    let mut mcu = load_elf(READ);
+    let mut mcu = elf_load(READ);
     let log = target(&mut mcu, &[0xC3, 0x5A]);
     assert_eq!(mcu.run(100_000), Ok(Stop::Halted));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
@@ -449,7 +449,7 @@ fn a_master_receiver_reads_bytes_with_the_status_codes_of_table_22_3() {
 /// 22-2: 0x10, "A repeated START condition has been transmitted".
 #[test]
 fn a_repeated_start_turns_a_master_transmitter_into_a_receiver() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 72
             sts TWBR, r16
@@ -514,7 +514,7 @@ fn a_repeated_start_turns_a_master_transmitter_into_a_receiver() {
 /// available because the TWINT Flag is not set".
 #[test]
 fn twsr_has_the_status_from_the_cycle_after_twint_rises() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 0b10
             sts TWSR, r16
@@ -551,7 +551,7 @@ fn twsr_has_the_status_from_the_cycle_after_twint_rises() {
 /// will be discarded".
 #[test]
 fn writing_twdr_while_twint_is_clear_sets_twwc() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 72
             sts TWBR, r16
@@ -590,7 +590,7 @@ fn writing_twdr_while_twint_is_clear_sets_twwc() {
 /// Table 12-6: TWI is vector 25, counted from 1.
 #[test]
 fn twint_with_twie_runs_the_handler_which_leaves_it_set() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         mcu = "atmega328p",
         "
             jmp main
@@ -629,7 +629,7 @@ fn twint_with_twie_runs_the_handler_which_leaves_it_set() {
 /// operation."
 #[test]
 fn clearing_twen_during_a_byte_lets_the_bus_go() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 72
             sts TWBR, r16
@@ -676,7 +676,7 @@ fn losing_arbitration_faults() {
     let sda = bus(&mcu).sda;
     let other = bench(&mut mcu, sda);
     // SLA+W's first bit is 1: 0xA0.
-    mcu.schedule_drive(other, Drive::Low, fell + cycle(20));
+    mcu.driver_schedule(other, Drive::Low, fell + cycle(20));
     let what = "losing arbitration on the bus (TWI status 0x38)";
     assert_eq!(mcu.run(100_000), twi_fault(PeripheralFault::Unmodelled { what }));
 }
@@ -684,7 +684,7 @@ fn losing_arbitration_faults() {
 /// TWSTA with TWINT cleared after a START, which table 22-2 does not list.
 #[test]
 fn clearing_twint_as_the_tables_do_not_list_faults() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, (1 << PORTC4) | (1 << PORTC5)
             out PORTC, r16
@@ -707,7 +707,7 @@ fn clearing_twint_as_the_tables_do_not_list_faults() {
 /// Section 22.9.4 does not say what TWDR reads while a byte is shifted.
 #[test]
 fn reading_twdr_while_a_byte_is_shifted_is_undefined() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, (1 << PORTC4) | (1 << PORTC5)
             out PORTC, r16
@@ -735,7 +735,7 @@ fn reading_twdr_while_a_byte_is_shifted_is_undefined() {
 /// is busy with the bus.
 #[test]
 fn writing_twsta_while_the_twi_is_busy_faults() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, (1 << PORTC4) | (1 << PORTC5)
             out PORTC, r16

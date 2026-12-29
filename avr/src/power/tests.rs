@@ -390,8 +390,8 @@ fn a_stopped_timer_stays_stopped_in_sleep_and_after() {
         });
         // The low level of INT0 wakes the chip.
         let pd2 = mcu.pad("PD2").unwrap();
-        let mut button = mcu.sim.build_component("SW1", None).on(mcu.rails);
-        let button = button.add_driver(pd2, Electrical::PLACEHOLDER);
+        let mut button = mcu.sim.component_build("SW1", None).on(mcu.rails);
+        let button = button.driver_add(pd2, Electrical::PLACEHOLDER);
         mcu.drive(button, Drive::High);
         mcu.run(500).unwrap();
         assert!(mcu.cpu.sleeping, "SM2:0 = {sm:#b}");
@@ -414,8 +414,8 @@ fn stopping_a_timer_that_counts_tn_is_undefined() {
         });
         for pin in ["PD4", "PD5"] {
             let net = mcu.pad(pin).unwrap();
-            let mut part = mcu.sim.build_component("X2", None).on(mcu.rails);
-            let driver = part.add_driver(net, Electrical::PLACEHOLDER);
+            let mut part = mcu.sim.component_build("X2", None).on(mcu.rails);
+            let driver = part.driver_add(net, Electrical::PLACEHOLDER);
             mcu.drive(driver, Drive::Low);
         }
         let fault = in_u1("ATmega328P", undefined(name, what));
@@ -452,8 +452,8 @@ fn frozen(
     });
     // What the SPI reads.
     let miso = mcu.pad("PB4").unwrap();
-    let mut part = mcu.sim.build_component("X2", None).on(mcu.rails);
-    let driver = part.add_driver(miso, Electrical::PLACEHOLDER);
+    let mut part = mcu.sim.component_build("X2", None).on(mcu.rails);
+    let driver = part.driver_add(miso, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::High);
     mcu.sim.allow(FindingKind::ClockStopped);
     assert_eq!(mcu.run(2000), Ok(Stop::Halted));
@@ -591,8 +591,8 @@ fn the_comparator_works_without_the_adc_but_for_its_multiplexer() {
         });
         for (pin, high) in [("PD6", above), ("PD7", !above)] {
             let net = mcu.pad(pin).unwrap();
-            let mut part = mcu.sim.build_component("X2", None).on(mcu.rails);
-            let driver = part.add_driver(net, Electrical::PLACEHOLDER);
+            let mut part = mcu.sim.component_build("X2", None).on(mcu.rails);
+            let driver = part.driver_add(net, Electrical::PLACEHOLDER);
             mcu.drive(driver, if high { Drive::High } else { Drive::Low });
         }
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));

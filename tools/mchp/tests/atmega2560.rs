@@ -7,10 +7,10 @@
 use std::path::Path;
 
 use microsim_avr::atmega2560::{Config, Standalone, device};
-use microsim_core::chip::oscillator::{Pins, add_crystal};
+use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::sim::net::Crystal;
 use microsim_core::units::{Capacitance, Frequency};
-use microsim_loader::{EM_AVR, parse_elf};
+use microsim_loader::{EM_AVR, elf_parse};
 use microsim_mchp::{Model, Space};
 
 /// `rjmp .`, which ends a program when interrupts are off.
@@ -47,7 +47,7 @@ fn theirs(model: &Model, offset: u64) -> State {
 /// that is behind has caught up. Returns the number of instructions compared.
 fn compare(name: &str) -> u64 {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("firmware").join(name);
-    let segments = parse_elf(&std::fs::read(path).unwrap(), EM_AVR).unwrap();
+    let segments = elf_parse(&std::fs::read(path).unwrap(), EM_AVR).unwrap();
     // A 16 MHz crystal, undivided. Like Microchip's core, it runs its first
     // instruction at power-on.
     let config = Config::new(device())
@@ -60,12 +60,12 @@ fn compare(name: &str) -> u64 {
     let [input, output] = ["XTAL1", "XTAL2"].map(|pin| mcu.pad(pin).unwrap());
     let crystal = Crystal::new(Frequency::from_mhz(16));
     let pins = Pins { input, output, ground: mcu.rails.gnd };
-    let mut y1 = mcu.sim.build_component("Y1", None);
-    add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(22));
+    let mut y1 = mcu.sim.component_build("Y1", None);
+    crystal_add(&mut y1, pins, crystal, Capacitance::from_pf(22));
     mcu.load(&segments).unwrap();
     let mut model = Model::atmega2560().unwrap();
     for segment in &segments {
-        model.load_flash(segment.addr, &segment.data);
+        model.flash_load(segment.addr, &segment.data);
     }
     model.reset();
     let offset = model.cycles();

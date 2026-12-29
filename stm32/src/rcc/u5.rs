@@ -507,7 +507,7 @@ impl Tree {
 /// Add the U5's RCC.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let rcc = Rcc::new(description, chip, cx);
-    rcc.publish_msik(&mut cx.shared);
+    rcc.msik_publish(&mut cx.shared);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
 }
@@ -705,7 +705,7 @@ impl Rcc {
     }
 
     /// Tell the peripherals that run from MSIK of it.
-    fn publish_msik(&self, shared: &mut Shared) {
+    fn msik_publish(&self, shared: &mut Shared) {
         shared.msik = self.msik.started().map(|_| self.msik.clone());
     }
 
@@ -792,13 +792,13 @@ impl Rcc {
         let old = [clocks.apb_divider(), clocks.apb2_divider(), clocks.apb3_divider()];
         let new = tree.apb_dividers();
         let set = |clocks: &mut crate::clocks::Clocks, [pclk1, pclk2, pclk3]: [u64; 3]| {
-            clocks.set_apb_divider(pclk1)?;
-            clocks.set_apb2_divider(pclk2)?;
-            clocks.set_apb3_divider(pclk3)
+            clocks.apb_divider_set(pclk1)?;
+            clocks.apb2_divider_set(pclk2)?;
+            clocks.apb3_divider_set(pclk3)
         };
         let result = set(clocks, new);
         if let Err(fault) =
-            result.and_then(|()| if changed { clocks.set_hclk(rate) } else { Ok(()) })
+            result.and_then(|()| if changed { clocks.hclk_set(rate) } else { Ok(()) })
         {
             set(clocks, old).expect("it was allowed a moment ago");
             return Err(fault);
@@ -810,9 +810,9 @@ impl Rcc {
         // With the HSE from a clock on OSC_IN as SYSCLK, HCLK has its edges.
         match self.hse.edges().filter(|_| tree.sws == HSE) {
             Some(phase) if changed || tree.sws != self.tree.sws => {
-                cx.switch_clock(cx.cycle + 1, rate, phase);
+                cx.clock_switch(cx.cycle + 1, rate, phase);
             }
-            None if changed => cx.set_frequency(cx.cycle, rate),
+            None if changed => cx.frequency_set(cx.cycle, rate),
             _ => {}
         }
         self.tree = tree;
@@ -823,7 +823,7 @@ impl Rcc {
 
     /// Switch the system clock to the one SW asks for, if it is ready, or
     /// have the chip poll RCC when it will be.
-    fn follow_sw(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn sw_follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.sw == self.tree.sws {
             return Ok(());
         }
@@ -841,7 +841,7 @@ impl Rcc {
 
     /// Set the flags of the clocks that have become ready since their enable
     /// was set, and have the chip poll RCC when the next will.
-    fn update_flags(&mut self, cx: &mut BusCx) {
+    fn flags_update(&mut self, cx: &mut BusCx) {
         let now = cx.clock.time_of_edge(cx.cycle);
         let mut next: Option<Time> = None;
         for (index, flag) in FLAGS.into_iter().enumerate() {
@@ -870,7 +870,7 @@ impl Rcc {
     }
 
     /// Take a new RCC_CR, section 11.8.1.
-    fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         for (bits, what) in [
             (MSIPLLEN, "the MSI's PLL mode (RCC_CR MSIPLLEN)"),
             (HSI48_SHSI, "the HSI48 or the SHSI (RCC_CR HSI48ON or SHSION)"),
@@ -946,9 +946,9 @@ impl Rcc {
                 clock.request(Requester::Rcc, false, now);
             }
         }
-        self.publish_msik(cx.shared_mut::<Shared>());
+        self.msik_publish(cx.shared_mut::<Shared>());
         self.publish(cx);
-        self.follow_sw(cx)
+        self.sw_follow(cx)
     }
 
     /// Take a new RCC_PLL1CFGR, section 11.8.9. The PLL's outputs may change
@@ -956,7 +956,7 @@ impl Rcc {
     // TODO: measure on hardware what a write to the others does while the PLL
     // is on. The manual says that they "can be written only when the PLL1 is
     // disabled".
-    fn write_pll1cfgr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn pll1cfgr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !pll::CFGR != 0 {
             return refused(RESERVED);
         }
@@ -980,7 +980,7 @@ impl Rcc {
     }
 
     /// Take a new RCC_PLL1DIVR, section 11.8.12.
-    fn write_pll1divr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn pll1divr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !pll::DIVR != 0 {
             return refused(RESERVED);
         }
@@ -997,7 +997,7 @@ impl Rcc {
 
     /// Take a new RCC_ICSCR1, section 11.8.2. MSICAL is read-only, and writing
     /// 0 to MSIRGSEL "has no effect".
-    fn write_icscr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn icscr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & MSIBIAS != 0 {
             return refused("the MSI's sampling bias mode (RCC_ICSCR1 MSIBIAS)");
         }
@@ -1029,12 +1029,12 @@ impl Rcc {
                 *clock = msi.running(new[index], at);
             }
         }
-        self.publish_msik(cx.shared_mut::<Shared>());
+        self.msik_publish(cx.shared_mut::<Shared>());
         Ok(())
     }
 
     /// Take a new RCC_CFGR1, section 11.8.6.
-    fn write_cfgr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cfgr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & MCO != 0 {
             return refused("the clock output MCO (RCC_CFGR1 MCOSEL and MCOPRE)");
         }
@@ -1046,7 +1046,7 @@ impl Rcc {
             return refused("PLL1 as SYSCLK with its output R off (RCC_PLL1CFGR PLL1REN)");
         }
         self.sw = value & SW;
-        if let Err(fault) = self.follow_sw(cx) {
+        if let Err(fault) = self.sw_follow(cx) {
             self.sw = old;
             return Err(fault);
         }
@@ -1056,7 +1056,7 @@ impl Rcc {
 
     /// Take a new RCC_CFGR2 or RCC_CFGR3, sections 11.8.7 and 11.8.8, which
     /// `tree` has.
-    fn write_prescalers(&mut self, tree: Tree, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn prescalers_write(&mut self, tree: Tree, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if tree.cfgr2 & CFGR2_DIS != 0 || tree.cfgr3 & CFGR3_DIS != 0 {
             return refused("switching off the clock of a whole bus (RCC_CFGR2 or RCC_CFGR3)");
         }
@@ -1067,7 +1067,7 @@ impl Rcc {
     }
 
     /// Take a new RCC_CIER, section 11.8.18.
-    fn write_cier(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cier_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !READY_FLAGS != 0 {
             return refused(RESERVED);
         }
@@ -1083,7 +1083,7 @@ impl Rcc {
 
     /// Take the bits `mask` covers of a write of `value` to RCC_CSR, section
     /// 11.8.50. The reset flags are read-only.
-    fn write_csr(&mut self, mask: u32, value: u32) -> Result<(), PeripheralFault> {
+    fn csr_write(&mut self, mask: u32, value: u32) -> Result<(), PeripheralFault> {
         let ranges = MSISSRANGE | MSIKSRANGE;
         if value & !(RESET_FLAGS | RMVF | ranges) != 0 {
             return refused(RESERVED);
@@ -1133,7 +1133,7 @@ impl Rcc {
     }
 
     /// Write `value`, the bits that `mask` covers, to the register at `offset`.
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         mask: u32,
@@ -1141,10 +1141,10 @@ impl Rcc {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match offset {
-            reg::CSR => return self.write_csr(mask, value),
+            reg::CSR => return self.csr_write(mask, value),
             reg::CICR if value & !(READY_FLAGS | CSSC) != 0 => return refused(RESERVED),
             reg::CICR => {
-                self.update_flags(cx);
+                self.flags_update(cx);
                 self.cifr &= !value;
                 return Ok(());
             }
@@ -1158,18 +1158,18 @@ impl Rcc {
         let old = self.register(offset, cx)?;
         let new = old & !mask | value;
         match offset {
-            reg::CR => self.write_cr(new, cx),
-            reg::ICSCR1 => self.write_icscr1(new, cx),
+            reg::CR => self.cr_write(new, cx),
+            reg::ICSCR1 => self.icscr1_write(new, cx),
             reg::ICSCR3 if new & !HSICAL != ICSCR3_RESET => {
                 refused("trimming the HSI16 (RCC_ICSCR3 HSITRIM)")
             }
             reg::ICSCR3 => Ok(()),
-            reg::CFGR1 => self.write_cfgr1(new, cx),
-            reg::CFGR2 => self.write_prescalers(Tree { cfgr2: new, ..self.tree }, cx),
-            reg::CFGR3 => self.write_prescalers(Tree { cfgr3: new, ..self.tree }, cx),
-            reg::PLL1CFGR => self.write_pll1cfgr(new, cx),
-            reg::PLL1DIVR => self.write_pll1divr(new, cx),
-            reg::CIER => self.write_cier(new, cx),
+            reg::CFGR1 => self.cfgr1_write(new, cx),
+            reg::CFGR2 => self.prescalers_write(Tree { cfgr2: new, ..self.tree }, cx),
+            reg::CFGR3 => self.prescalers_write(Tree { cfgr3: new, ..self.tree }, cx),
+            reg::PLL1CFGR => self.pll1cfgr_write(new, cx),
+            reg::PLL1DIVR => self.pll1divr_write(new, cx),
+            reg::CIER => self.cier_write(new, cx),
             reg::BDCR => self.backup.write(new, cx),
             reg::CCIPR1 if new & SYSTICKSEL != 0 => {
                 refused("SysTick on the LSI or the LSE (RCC_CCIPR1 SYSTICKSEL)")
@@ -1227,7 +1227,7 @@ impl Rcc {
 impl MemoryMapped for Rcc {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let offset = addr - self.base;
-        self.update_flags(cx);
+        self.flags_update(cx);
         let (mask, shift) = lanes(offset, size);
         Ok((self.register(offset & !3, cx)? & mask) >> shift)
     }
@@ -1241,9 +1241,9 @@ impl MemoryMapped for Rcc {
     ) -> Result<(), PeripheralFault> {
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
-        self.write_register(offset & !3, mask, value << shift & mask, cx)?;
+        self.register_write(offset & !3, mask, value << shift & mask, cx)?;
         // The write may have started a clock whose flag RCC waits for.
-        self.update_flags(cx);
+        self.flags_update(cx);
         Ok(())
     }
 }
@@ -1251,11 +1251,11 @@ impl MemoryMapped for Rcc {
 /// The system clock switches when the clock SW asks for becomes ready.
 impl Peripheral for Rcc {
     fn poll(&mut self, cx: &mut BusCx) {
-        if let Err(fault) = self.hse.check(self.tree.cr, cx).and_then(|()| self.follow_sw(cx)) {
+        if let Err(fault) = self.hse.check(self.tree.cr, cx).and_then(|()| self.sw_follow(cx)) {
             cx.fault(fault);
         }
         self.hse.watch(self.tree.cr, self.waker.as_ref(), cx);
-        self.update_flags(cx);
+        self.flags_update(cx);
     }
 
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -1275,7 +1275,7 @@ impl Peripheral for Rcc {
         if self.cifr != 0 { 1 << self.irq } else { 0 }
     }
 
-    fn set_waker(&mut self, waker: Waker) {
+    fn waker_set(&mut self, waker: Waker) {
         self.waker = Some(waker);
     }
 
@@ -1299,7 +1299,7 @@ impl Peripheral for Rcc {
         (self.sw, self.stop_wake_up) = (MSIS, 0);
         self.msis = self.msi.running(4, Time::ZERO);
         self.msik = self.msis.clone();
-        self.publish_msik(cx.shared_mut::<Shared>());
+        self.msik_publish(cx.shared_mut::<Shared>());
         self.hsi16 = self.hsi16_off();
         self.hse = Hse::default();
         self.pll1 = pll1_off(self.lock);

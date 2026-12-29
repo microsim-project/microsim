@@ -931,7 +931,7 @@ impl Regs {
     /// With REFBURST set, the reference buffer that VR+ comes through is on
     /// only while the ADC10 samples and converts, and sampling has to last
     /// tREFBURST, for the buffer to settle at `plus`. Section 22.2.5.
-    fn check_burst(&self, plus: f64, sample: Time) -> Result<(), PeripheralFault> {
+    fn burst_check(&self, plus: f64, sample: Time) -> Result<(), PeripheralFault> {
         // SREFx = x01 is the internal reference and x11 the buffered VeREF+.
         let buffered = (self.ctl0 >> 13) & 0b01 != 0;
         if self.ctl0 & ctl0::REFBURST == 0 || !buffered {
@@ -957,7 +957,7 @@ impl Regs {
         let sampled_for = sample.end - sample.start;
         let vin = self.input(channel, sample, cx)?;
         let [Some(plus), Some(minus)] = self.references(cx)? else { return Ok(None) };
-        self.check_burst(plus, sampled_for)?;
+        self.burst_check(plus, sampled_for)?;
         let Some(vin) = vin else { return Ok(None) };
         if plus <= minus {
             return Err(PeripheralFault::Undefined {
@@ -1137,7 +1137,7 @@ impl Regs {
     }
 
     /// Write ADC10CTL0 at `cx`'s time.
-    fn write_ctl0(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn ctl0_write(&mut self, value: u16, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.enc() && (value ^ self.ctl0) & ctl0::LOCKED != 0 {
             return Err(PeripheralFault::Undefined {
                 what: "a change of ADC10CTL0's bits that SLAU144K says can be modified only when \
@@ -1192,7 +1192,7 @@ impl Regs {
     }
 
     /// Write ADC10CTL1.
-    fn write_ctl1(&mut self, value: u16, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn ctl1_write(&mut self, value: u16, cx: &BusCx) -> Result<(), PeripheralFault> {
         let changed = value ^ self.ctl1;
         if self.enc() && changed & ctl1::LOCKED != 0 {
             return Err(PeripheralFault::Undefined {
@@ -1217,7 +1217,7 @@ impl Regs {
 
     /// Write one of the DTC's registers, which may not change while the
     /// ADC10 is busy. Section 22.2.7.
-    fn write_dtc(&mut self, register: Register, value: u16) -> Result<(), PeripheralFault> {
+    fn dtc_write(&mut self, register: Register, value: u16) -> Result<(), PeripheralFault> {
         if self.busy() {
             return Err(PeripheralFault::Undefined {
                 what: "a write to the ADC10's DTC registers while ADC10BUSY is set",
@@ -1247,13 +1247,13 @@ impl Regs {
                 });
             }
             Register::Dtc1 => self.dtc1 = byte,
-            _ => self.write_sa(value)?,
+            _ => self.sa_write(value)?,
         }
         Ok(())
     }
 
     /// Write ADC10SA, which starts the DTC. Figures 22-10 and 22-12.
-    fn write_sa(&mut self, value: u16) -> Result<(), PeripheralFault> {
+    fn sa_write(&mut self, value: u16) -> Result<(), PeripheralFault> {
         let two = self.dtc0 & dtc0::TB != 0;
         if self.dtc1 != 0 && two && self.dtc.b1 {
             return Err(PeripheralFault::Undefined {
@@ -1273,7 +1273,7 @@ impl Regs {
 
     /// Write ADC10AE0 or ADC10AE1, of which only the bits of channels that
     /// pads carry may be set. Tables 22-6 and 22-7.
-    fn write_ae(&mut self, register: Register, value: u8) -> Result<(), PeripheralFault> {
+    fn ae_write(&mut self, register: Register, value: u8) -> Result<(), PeripheralFault> {
         let (shift, bits) = match register {
             Register::Ae0 => (0, &mut self.ae0),
             _ => (8, &mut self.ae1),
@@ -1336,15 +1336,15 @@ impl MemoryMapped for Regs {
         let value = value as u16;
         let mut new = self.clone();
         match register {
-            Register::Ctl0 => new.write_ctl0(value, cx)?,
-            Register::Ctl1 => new.write_ctl1(value, cx)?,
+            Register::Ctl0 => new.ctl0_write(value, cx)?,
+            Register::Ctl1 => new.ctl1_write(value, cx)?,
             Register::Mem => {
                 return Err(PeripheralFault::Undefined {
                     what: "a write to ADC10MEM, which SLAU144K table 22-8 makes read-only",
                 });
             }
-            Register::Sa | Register::Dtc0 | Register::Dtc1 => new.write_dtc(register, value)?,
-            Register::Ae0 | Register::Ae1 => new.write_ae(register, value as u8)?,
+            Register::Sa | Register::Dtc0 | Register::Dtc1 => new.dtc_write(register, value)?,
+            Register::Ae0 | Register::Ae1 => new.ae_write(register, value as u8)?,
         }
         *self = new;
         Ok(())

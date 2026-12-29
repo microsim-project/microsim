@@ -15,7 +15,7 @@ use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Crystal, NetId};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::{Capacitance, Frequency};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use crate::py32f030::{Config, Standalone, device};
 
@@ -32,7 +32,7 @@ pub(crate) const LSE_PADS: [&str; 2] = ["PA10", "PA9"];
 
 /// Put Y1 on the nets `ends`: a crystal of `hz`, which may give its start-up
 /// time, with a load capacitor from either end to `ground`.
-pub(crate) fn add_crystal(
+pub(crate) fn crystal_add(
     sim: &mut Sim,
     [input, output]: [NetId; 2],
     ground: NetId,
@@ -41,8 +41,8 @@ pub(crate) fn add_crystal(
 ) {
     let pins = Pins { input, output, ground };
     let crystal = Crystal { start_up, ..Crystal::new(Frequency::from_hz(hz)) };
-    let mut y1 = sim.build_component("Y1", None);
-    oscillator::add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(10));
+    let mut y1 = sim.component_build("Y1", None);
+    oscillator::crystal_add(&mut y1, pins, crystal, Capacitance::from_pf(10));
 }
 
 /// Goes into Stop mode, and drives PA5 high once it is awake: for the PY32F002B
@@ -102,7 +102,7 @@ impl Bench {
                 b main
             "
         );
-        mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+        mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
         Bench { mcu, base }
     }
 

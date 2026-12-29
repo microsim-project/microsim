@@ -97,7 +97,7 @@ family. A part around the chips is built the same way, such as an
 [Peripherals](peripherals.md)):
 
 ```rust
-let rails = sim.add_supply("VCC", "GND", 5.0);
+let rails = sim.supply_add("VCC", "GND", 5.0);
 let u1 = microsim::part("ATmega328P-PU")?
     .pad("PB5", led)?
     .rails(rails)
@@ -107,8 +107,8 @@ let u1 = microsim::part("ATmega328P-PU")?
     .build("U1", &mut sim)?;
 let xtal = Pins { input: u1.pad("PB6")?, output: u1.pad("PB7")?, ground: rails.gnd };
 let crystal = Crystal::new(Frequency::from_mhz(16));
-let mut y1 = sim.build_component("Y1", None);
-add_crystal(&mut y1, xtal, crystal, Capacitance::from_pf(22));
+let mut y1 = sim.component_build("Y1", None);
+crystal_add(&mut y1, xtal, crystal, Capacitance::from_pf(22));
 ```
 
 Each step is checked against the part's description, and fails at once: a
@@ -133,7 +133,7 @@ STM32's VBAT, if the chip's description says so. A supply that the chip can make
 for itself is not on the rails: `rails` leaves an RP2040's DVDD to its
 regulator, by wiring it to VREG_VOUT.
 
-The supplies need a voltage, which `Sim::add_supply` holds between the rails it
+The supplies need a voltage, which `Sim::supply_add` holds between the rails it
 adds. While a chip runs, each supply is checked against the operating range that
 the part's datasheet gives. A supply at 0 V is a finding of the kind
 `Unpowered`, one whose voltage nobody knows a finding of the kind
@@ -160,7 +160,7 @@ hardware, or `.param("tRSTTEMPO", Param::Maximum)?`. A value of its own has
 to be within the datasheet's limits, unless `param_force` sets it, and
 `.params(Param::Typical)` chooses for every parameter of the part. What is
 not chosen, the simulation chooses: anywhere between the limits, as its seed
-decides, unless `Sim::set_params` says otherwise. `Param::Corner` keeps it to
+decides, unless `Sim::params_set` says otherwise. `Param::Corner` keeps it to
 the limits themselves.
 
 What the outputs drive through is such a parameter: `ROL` for one that drives

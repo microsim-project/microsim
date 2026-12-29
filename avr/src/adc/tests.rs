@@ -13,7 +13,7 @@ use microsim_core::units::Voltage;
 use super::*;
 use crate::atmega2560::{Standalone, device};
 use crate::mega::Stop;
-use crate::testing::{Board, in_peripheral, in_u1, label, load_elf_for};
+use crate::testing::{Board, elf_load_for, in_peripheral, in_u1, label};
 
 mod atmega16u4;
 mod atmega48;
@@ -223,8 +223,8 @@ fn board() -> Board {
 /// and `adcsrb`. The ADC's findings do not stop it, so that the tests can
 /// look at them.
 fn chip(board: Board, program: &[u8], adcsra: u8, admux: u8, adcsrb: u8) -> Standalone {
-    let mut mcu = load_elf_for(board, program);
-    mcu.set_volts(VCC);
+    let mut mcu = elf_load_for(board, program);
+    mcu.volts_set(VCC);
     for kind in [
         FindingKind::ClockFrequency,
         FindingKind::SetupTime,
@@ -240,7 +240,7 @@ fn chip(board: Board, program: &[u8], adcsra: u8, admux: u8, adcsrb: u8) -> Stan
 /// A source that holds `pin` at `volts` above GND.
 fn hold(mcu: &mut Standalone, pin: &str, volts: f64) -> SourceId {
     let (net, gnd) = (mcu.pad(pin).unwrap(), mcu.rails.gnd);
-    mcu.sim.add_source(net, gnd, volts)
+    mcu.sim.source_add(net, gnd, volts)
 }
 
 /// The pin of ADC0 to ADC15 (table 26-4, with tables 13-18 and 13-30).
@@ -383,7 +383,7 @@ fn reading_adcl_keeps_the_result_until_adch_is_read() {
     let mut mcu = chip(board(), LOCK, ADEN | ADSC | BY_128, AVCC, 0);
     let source = hold(&mut mcu, "PF0", 1.0);
     step_to(&mut mcu, LOCK, "converted");
-    mcu.sim.set_source(source, 4.0);
+    mcu.sim.source_set(source, 4.0);
     step_to(&mut mcu, LOCK, "halt");
     let r = &mcu.cpu.r;
     // The first result, 204, in ADCL and then ADCH, and the second, 819,
@@ -503,7 +503,7 @@ fn the_first_conversion_samples_13_5_cycles_after_it_starts() {
         while mcu.cycles() < change {
             mcu.step().unwrap();
         }
-        mcu.sim.set_source(source, 4.0);
+        mcu.sim.source_set(source, 4.0);
         until_adif(&mut mcu);
         assert_eq!(adc(&mcu, |regs| regs.result), Some(expected), "late {late}");
     }
@@ -530,13 +530,13 @@ fn free_running_mode_converts_on_and_on() {
     let source = hold(&mut mcu, "PF0", 1.0);
     let first = until_adif(&mut mcu);
     assert_eq!(adc(&mcu, |regs| regs.result), Some(204));
-    mcu.sim.set_source(source, 4.0);
+    mcu.sim.source_set(source, 4.0);
     while adc(&mcu, |regs| regs.result) != Some(819) {
         mcu.step().unwrap();
     }
     assert_eq!(mcu.cycles() - first, 13 * 16);
     let cycle = mcu.cycles();
-    assert_eq!(adc(&mcu, |regs| regs.read_adcsra(cycle) & ADSC), ADSC);
+    assert_eq!(adc(&mcu, |regs| regs.adcsra_read(cycle) & ADSC), ADSC);
 }
 
 // ---- the interrupt ----
@@ -551,7 +551,7 @@ fn the_interrupt_is_requested_a_cycle_after_adif_reads_as_set() {
     hold(&mut mcu, "PF0", 1.0);
     let adif = until_adif(&mut mcu);
     let cycle = mcu.cycles();
-    assert_eq!(adc(&mcu, |regs| regs.read_adcsra(cycle) & (ADIF | ADSC)), ADIF);
+    assert_eq!(adc(&mcu, |regs| regs.adcsra_read(cycle) & (ADIF | ADSC)), ADIF);
     let vector = adc(&mcu, |regs| 1 << regs.vector);
     let requests = adc(&mcu, |regs| [adif, adif + 1].map(|cycle| regs.interrupts(cycle)));
     assert_eq!(requests, [0, vector]);
@@ -875,8 +875,8 @@ fn changes(mcu: &mut Standalone, bit: u8, cycles: u64) -> Option<u64> {
 /// after.
 #[test]
 fn setting_acd_lets_aco_fall_and_sets_aci() {
-    let mut mcu = load_elf_for(board(), ACD_TWICE);
-    mcu.set_volts(VCC);
+    let mut mcu = elf_load_for(board(), ACD_TWICE);
+    mcu.volts_set(VCC);
     hold(&mut mcu, "PE2", 2.0);
     hold(&mut mcu, "PE3", 1.0);
     (mcu.cpu.r[19], mcu.cpu.r[18]) = (ACD, ACD);
@@ -891,8 +891,8 @@ fn setting_acd_lets_aco_fall_and_sets_aci() {
 // TODO: measure on hardware whether clearing ACD sets ACI.
 #[test]
 fn clearing_acd_lets_the_comparison_through_again() {
-    let mut mcu = load_elf_for(board(), ACD_TWICE);
-    mcu.set_volts(VCC);
+    let mut mcu = elf_load_for(board(), ACD_TWICE);
+    mcu.volts_set(VCC);
     hold(&mut mcu, "PE2", 2.0);
     hold(&mut mcu, "PE3", 1.0);
     // ACD, then ACD clear with ACI written to clear it.
@@ -911,7 +911,7 @@ fn aco_follows_the_inputs_tacid_and_one_to_two_cycles_later() {
     let ain1 = hold(&mut mcu, "PE3", 1.0);
     step_to(&mut mcu, COMPARE, "compared");
     assert_eq!(acsr(&mcu) & ACO, ACO);
-    mcu.sim.set_source(ain1, 3.0);
+    mcu.sim.source_set(ain1, 3.0);
     let delay = changes(&mut mcu, ACO, 20).expect("ACO follows");
     assert!((8 + 1..=8 + 2).contains(&delay), "ACO followed {delay} cycles later");
 }
@@ -924,7 +924,7 @@ fn aci_is_set_the_cycle_after_aco_changes() {
     let ain1 = hold(&mut mcu, "PE3", 1.0);
     step_to(&mut mcu, COMPARE, "compared");
     assert_eq!(acsr(&mcu) & (ACO | ACI), ACO);
-    mcu.sim.set_source(ain1, 3.0);
+    mcu.sim.source_set(ain1, 3.0);
     let from = mcu.cycles();
     changes(&mut mcu, ACO, 20).expect("ACO follows");
     let aco = mcu.cycles() - from;
@@ -944,7 +944,7 @@ fn aci_is_set_by_the_edges_that_acis_selects() {
         step_to(&mut mcu, COMPARE, "compared");
         let mut counted = Vec::new();
         for volts in [3.0, 1.0] {
-            mcu.sim.set_source(ain1, volts);
+            mcu.sim.source_set(ain1, volts);
             for _ in 0..100 {
                 mcu.step().unwrap();
             }
@@ -981,7 +981,7 @@ fn the_reserved_acis_faults() {
 /// are changed."
 #[test]
 fn changing_acis_with_acie_set_faults() {
-    let mut mcu = load_elf_for(
+    let mut mcu = elf_load_for(
         board(),
         avr_asm!(
             mcu = "atmega2560",
@@ -995,7 +995,7 @@ fn changing_acis_with_acie_set_faults() {
             "
         ),
     );
-    mcu.set_volts(VCC);
+    mcu.volts_set(VCC);
     let what = "a change of the analog comparator's ACD or ACIS with ACIE set";
     assert_eq!(fault_of(mcu), in_adc(PeripheralFault::Undefined { what }));
 }
@@ -1004,7 +1004,7 @@ fn changing_acis_with_acie_set_faults() {
 /// the pin goes on as before.
 #[test]
 fn a_pin_with_its_digital_input_disabled_still_converts() {
-    let mut mcu = load_elf_for(
+    let mut mcu = elf_load_for(
         board(),
         avr_asm!(
             mcu = "atmega2560",
@@ -1025,7 +1025,7 @@ fn a_pin_with_its_digital_input_disabled_still_converts() {
             "
         ),
     );
-    mcu.set_volts(VCC);
+    mcu.volts_set(VCC);
     hold(&mut mcu, "PF0", 2.5);
     mcu.run(100_000).unwrap();
     assert_eq!(read(&mcu), 512);

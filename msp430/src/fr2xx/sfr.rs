@@ -43,7 +43,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_desc::Chip;
 
 use super::sys::{Depth, Shared, depth};
-use super::{read_lane, write_lane};
+use super::{lane_read, lane_write};
 
 /// SFRIFG1's index among the SFRs.
 pub const IFG1: usize = 1;
@@ -145,7 +145,7 @@ impl Sfr {
 impl MemoryMapped for Sfr {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let register = self.register(addr)?;
-        Ok(read_lane(cx.shared::<Shared>().sfr[register], addr - self.base, size))
+        Ok(lane_read(cx.shared::<Shared>().sfr[register], addr - self.base, size))
     }
 
     fn write(
@@ -157,7 +157,7 @@ impl MemoryMapped for Sfr {
     ) -> Result<(), PeripheralFault> {
         let register = self.register(addr)?;
         let old = cx.shared::<Shared>().sfr[register];
-        let new = write_lane(old, addr - self.base, size, value) & BITS[register];
+        let new = lane_write(old, addr - self.base, size, value) & BITS[register];
         let mailbox = ifg1::JMBINIFG | ifg1::JMBOUTIFG;
         if register == IFG1 && !old & new & mailbox != 0 {
             return Err(PeripheralFault::Unmodelled {

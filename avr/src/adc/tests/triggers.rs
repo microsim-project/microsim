@@ -83,9 +83,9 @@ pub(super) fn triggers_within(mcu: &mut Standalone, cycles: u64) -> bool {
 /// A driver on `pin`, low.
 fn driven_low(mcu: &mut Standalone, pin: &str) -> DriverId {
     let net = mcu.pad(pin).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Low);
     driver
 }
@@ -104,7 +104,7 @@ fn the_rising_edge_of_the_flag_adts_selects_starts_a_conversion() {
             hold(mcu, "PE2", 1.0);
             let ain1 = hold(mcu, "PE3", 2.0);
             triggers_within(mcu, 100);
-            mcu.sim.set_source(ain1, 0.5);
+            mcu.sim.source_set(ain1, 0.5);
         }),
         (INT0, |mcu| {
             set(mcu, EICRA, 0b11);
@@ -198,7 +198,7 @@ fn an_auto_triggered_conversion_samples_2_adc_clock_cycles_and_3_cycles_after_it
         while mcu.cycles() < trigger + at {
             mcu.step().unwrap();
         }
-        mcu.sim.set_source(adc0, 2.0);
+        mcu.sim.source_set(adc0, 2.0);
         until_adif(&mut mcu);
         let expected = code(volts, VCC);
         assert_eq!(adc(&mcu, |regs| regs.result), Some(expected), "{at} cycles after it");

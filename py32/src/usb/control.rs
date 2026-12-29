@@ -249,6 +249,6 @@ impl Control {
 
 /// What the high byte of USB_EP0CSR takes: COUNT0 is read-only, and the rest
 /// reserved.
-pub fn write_count(value: u8) -> Result<(), PeripheralFault> {
+pub fn count_write(value: u8) -> Result<(), PeripheralFault> {
     if value & 1 << 7 != 0 { Err(RESERVED) } else { Ok(()) }
 }

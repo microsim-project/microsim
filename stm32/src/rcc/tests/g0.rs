@@ -11,7 +11,7 @@ const LSEDRV: u32 = 0b11 << 3;
 /// RCC of the STM32G071, with an LSE crystal.
 fn g0() -> Bench {
     let mut b = bench_of(stm32g071::device());
-    add_crystal(&mut b.sim, b.shared.lse_pins.as_ref(), 32_768, Time::from_ms(1));
+    crystal_add(&mut b.sim, b.shared.lse_pins.as_ref(), 32_768, Time::from_ms(1));
     b
 }
 
@@ -319,8 +319,8 @@ fn the_pll_keeps_to_its_limits_in_range_1() {
 fn the_pll_keeps_to_its_limits_in_range_2() {
     let starts = |pllcfgr: u32| {
         let mut b = g0();
-        b.shared.clocks.set_flash_latency(1).unwrap();
-        b.shared.clocks.set_range(2).unwrap();
+        b.shared.clocks.flash_latency_set(1).unwrap();
+        b.shared.clocks.range_set(2).unwrap();
         b.write(PLLCFGR, Size::Word, pllcfgr).unwrap();
         b.write(CR, Size::Word, 0x0100_0500)
     };
@@ -362,7 +362,7 @@ fn pllsrc_selects_hsi16_or_the_hse() {
 #[test]
 fn the_system_clock_switches_to_a_locked_pll() {
     let mut b = g0();
-    b.shared.clocks.set_flash_latency(2).unwrap();
+    b.shared.clocks.flash_latency_set(2).unwrap();
     b.write(PLLCFGR, Size::Word, PLL_64_MHZ).unwrap();
     b.write(CR, Size::Word, 0x0100_0500).unwrap();
     b.cycle += us(15);
@@ -391,7 +391,7 @@ fn the_switch_to_the_pll_needs_the_wait_states_and_pllren() {
     let refusal = refused("PLLRCLK as the system clock with PLLREN clear");
     assert_eq!(b.write(CFGR, Size::Word, 0b010), refusal);
     b.write(PLLCFGR, Size::Word, PLL_64_MHZ).unwrap();
-    b.shared.clocks.set_flash_latency(1).unwrap();
+    b.shared.clocks.flash_latency_set(1).unwrap();
     assert_eq!(b.write(CFGR, Size::Word, 0b010), refused(TOO_FAST));
     assert_eq!(b.read(CFGR, Size::Word), Ok(0));
 }

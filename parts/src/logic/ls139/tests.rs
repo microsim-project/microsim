@@ -6,7 +6,7 @@ use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Sim, Stop, Time};
 
 use super::{Decoder, Timing, add};
-use crate::testing::{check_function_table, contenders, output_delay, settled};
+use crate::testing::{contenders, function_table_check, output_delay, settled};
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -18,9 +18,9 @@ const fn ns(ns: u64) -> Time {
 fn chip(timing: Timing, decoder: usize) -> impl Fn(&mut Builder, [NetId; 3], [NetId; 4]) {
     move |sim, [g, b, a], y| {
         let mut decoders = [1, 2].map(|number| Decoder {
-            select: ["A", "B"].map(|pin| sim.add_net(format!("{number}{pin}"))),
-            g: sim.add_net(format!("{number}G")),
-            y: [0, 1, 2, 3].map(|index| sim.add_net(format!("{number}Y{index}"))),
+            select: ["A", "B"].map(|pin| sim.net_add(format!("{number}{pin}"))),
+            g: sim.net_add(format!("{number}G")),
+            y: [0, 1, 2, 3].map(|index| sim.net_add(format!("{number}Y{index}"))),
         });
         decoders[decoder] = Decoder { select: [a, b], g, y };
         add(sim, decoders, timing);
@@ -44,7 +44,7 @@ fn each_decoder_follows_the_function_table() {
         "L H H  H H H L",
     ];
     for decoder in 0..2 {
-        check_function_table(chip(Timing::TYPICAL_5V, decoder), &rows);
+        function_table_check(chip(Timing::TYPICAL_5V, decoder), &rows);
     }
 }
 
@@ -140,20 +140,20 @@ fn another_driver_on_an_output_is_a_contention() {
 #[test]
 fn the_outputs_settle_at_power_on() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let nets: [NetId; 14] = std::array::from_fn(|index| sim.add_net(format!("N{index}")));
+    let rails = sim.rails_add("VCC", "GND");
+    let nets: [NetId; 14] = std::array::from_fn(|index| sim.net_add(format!("N{index}")));
     let [a1, b1, g1, a2, b2, g2, y1 @ .., y2_0, y2_1, y2_2, y2_3] = nets;
     let decoders = [
         Decoder { select: [a1, b1], g: g1, y: y1 },
         Decoder { select: [a2, b2], g: g2, y: [y2_0, y2_1, y2_2, y2_3] },
     ];
-    let u1 = sim.add_component("U1", Some("74LS139"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("74LS139"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), decoders, Timing::TYPICAL_5V);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     for (net, level) in [(a1, H), (b1, L), (g1, L), (a2, L), (b2, L), (g2, L)] {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, level);
     }
     assert_eq!(sim.run_until(ns(100)), Ok(Stop::Deadline));
@@ -171,14 +171,14 @@ fn the_outputs_settle_at_power_on() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{SN74LS139A, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = SN74LS139A.wiring(package_nets(&SN74LS139A));
     let decoders = pinout(&|pin| wiring.pads[pin]);
     let numbers =
         decoders.map(|d| (d.select.map(pin_number), pin_number(d.g), d.y.map(pin_number)));
     assert_eq!(numbers, [([2, 3], 1, [4, 5, 6, 7]), ([14, 13], 15, [12, 11, 10, 9])]);
-    check_pinout(
+    pinout_check(
         &SN74LS139A,
         decoders.iter().flat_map(|d| d.select.into_iter().chain([d.g]).chain(d.y)),
     );
@@ -193,7 +193,7 @@ fn each_delay_has_a_parameter() {
     use super::{TABLE, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
     assert_eq!(of(TABLE, Param::Typical), Timing::TYPICAL_5V);

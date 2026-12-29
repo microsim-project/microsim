@@ -11,7 +11,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Electrical, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_parts::buffer::{Timing, buffer};
 
 use super::*;
@@ -63,7 +63,7 @@ fn bench() -> Bench {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let w =
         |mcu: &mut Standalone, addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
     w(&mut mcu, 0x4002_1034, 1); // IOPENR: GPIOA
@@ -72,8 +72,8 @@ fn bench() -> Bench {
     let moder = mcu.read(0x5000_0000, Size::Word).unwrap();
     w(&mut mcu, 0x5000_0000, moder & !(0xFF << 8) | 0xAA << 8); // PA4 to PA7: AF0
     let (mosi, miso) = (mcu.pad("PA7").unwrap(), mcu.pad("PA6").unwrap());
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let mut bench = mcu.sim.build(bench);
     let mosi = In::new(&bench, mosi);
     let output = Out::delayed(&mut bench, miso, Time::ZERO, Electrical::PLACEHOLDER);

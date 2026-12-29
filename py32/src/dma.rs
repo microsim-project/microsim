@@ -181,7 +181,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 }
 
 /// Add the PY32F040's DMA.
-pub fn add_f040(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     cx.shared.dma.lines = vec![None; 7];
     add_with(description, chip, cx, lines(&F040_REQUESTS), F040_TRAITS);
 }

@@ -631,7 +631,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 }
 
 /// Add the PY32F040's.
-pub fn add_f040(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let &[user, sdk] = cx.options.as_slice() else { panic!("the options are two words") };
     let page = [with_complement(user), with_complement(sdk), 0, F040.shipped[WRP]];
     add_with(F040, page, description, chip, cx);
@@ -639,12 +639,12 @@ pub fn add_f040(description: &PeripheralDescription, chip: &Description, cx: &mu
 
 /// Add the PY32F002B's. The function that boots the chip is
 /// [`crate::f002b`]'s.
-pub(crate) fn add_f002b(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub(crate) fn f002b_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with_boot(F002B, description, chip, cx);
 }
 
 /// Add the PY32F002B-C's, the same way.
-pub(crate) fn add_f002b_c(
+pub(crate) fn f002b_c_add(
     description: &PeripheralDescription,
     chip: &Description,
     cx: &mut Context,
@@ -913,7 +913,7 @@ impl Regs {
 
     /// What shows at 0 can be smaller than the flash, whose addresses from
     /// 0 are this peripheral's.
-    fn check_address(&self, addr: u32) -> Result<(), PeripheralFault> {
+    fn address_check(&self, addr: u32) -> Result<(), PeripheralFault> {
         if addr < self.flash.1 { Err(PeripheralFault::BadDataAddress { addr }) } else { Ok(()) }
     }
 
@@ -1087,19 +1087,19 @@ impl Regs {
 
     /// The core writes a word to the user OTP memory: PY32F002B Reference
     /// Manual V1.0 section 4.5.10.
-    fn write_otp(&mut self, addr: u32, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn otp_write(&mut self, addr: u32, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.otp_is_locked {
             return refused("a write to the user OTP memory, which is locked");
         }
         match self.cr & (MODES | OPTSTRT) {
-            PG => self.write_page(addr, value, 0, cx),
+            PG => self.page_write(addr, value, 0, cx),
             PER => self.start(Operation::Erase { first: OTP, size: OTP_PAGE }, cx),
             _ => refused("a write to the user OTP memory with neither PG nor PER alone set"),
         }
     }
 
     /// The core writes a word to the flash, which FLASH_CR gives its meaning.
-    fn write_flash(
+    fn flash_write(
         &mut self,
         addr: u32,
         size: Size,
@@ -1116,7 +1116,7 @@ impl Regs {
             return refused("a write to the flash narrower than a word, which is a HardFault");
         }
         if self.is_otp(addr) {
-            return self.write_otp(addr, value, cx);
+            return self.otp_write(addr, value, cx);
         }
         let (start, flash_size) = self.flash;
         let Some(offset) = addr.checked_sub(start) else {
@@ -1129,7 +1129,7 @@ impl Regs {
         let sector = 1 << (offset / sector_size);
         let (first, size, sectors) = match self.cr & MODES {
             0 => return refused("a write to the flash with no operation selected in FLASH_CR"),
-            PG => return self.write_page(addr, value, sector, cx),
+            PG => return self.page_write(addr, value, sector, cx),
             PER => (addr & !(page - 1), page, sector),
             SER => (addr & !(sector_size - 1), sector_size, sector),
             // Section 4.6.3: "the mass erase function does not work even if
@@ -1172,7 +1172,7 @@ impl Regs {
 
     /// The core writes a word of a page that is to be programmed. The last one
     /// starts the operation.
-    fn write_page(
+    fn page_write(
         &mut self,
         addr: u32,
         value: u32,
@@ -1204,7 +1204,7 @@ impl Regs {
 
     // ---- registers ----
 
-    fn read_register(&self, offset: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn register_read(&self, offset: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         Ok(match offset {
             reg::ACR => cx.shared::<Shared>().clocks.flash_latency() | self.traits.latency.1,
             // "All register bits are write-only and read as 0."
@@ -1223,7 +1223,7 @@ impl Regs {
         })
     }
 
-    fn write_acr(&self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn acr_write(&self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let (highest, reserved, in_svd) = self.traits.latency;
         // PY32F040 Reference Manual V0.2 section 4.7.1: LATENCY 11 is reserved.
         // The manual and Puya's SVD disagree on the reset value of the reserved
@@ -1233,7 +1233,7 @@ impl Regs {
         if latency > highest {
             return refused("changing a reserved bit of FLASH_ACR, or a reserved LATENCY");
         }
-        cx.shared_mut::<Shared>().clocks.set_flash_latency(latency)
+        cx.shared_mut::<Shared>().clocks.flash_latency_set(latency)
     }
 
     /// Take a key of `keys`, of which `first` says whether the first came.
@@ -1255,7 +1255,7 @@ impl Regs {
     /// before it, and expect the reset. So it is a fault then.
     // TODO: check on hardware whether OBL_LAUNCH resets the chip while OPTLOCK
     // or LOCK is set.
-    fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & OBL_LAUNCH != 0 && self.cr & (LOCK | OPTLOCK) != 0 {
             return refused(
                 "setting FLASH_CR's OBL_LAUNCH while OPTLOCK is set (the manual ignores \
@@ -1294,7 +1294,7 @@ impl Regs {
     }
 
     /// Program the option bytes with what their registers hold, section 4.4.2.
-    fn write_option_start(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn option_start_write(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.cr & OPTSTRT == 0 {
             return refused("a write to 0x4002_2080 with FLASH_CR's OPTSTRT clear");
         }
@@ -1342,14 +1342,14 @@ impl Regs {
     }
 
     /// Write a register, all of it.
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match offset {
-            reg::ACR => return self.write_acr(value, cx),
+            reg::ACR => return self.acr_write(value, cx),
             // Only these say what a write during an operation does.
             reg::SR | reg::CR => {}
             _ if self.busy => {
@@ -1380,7 +1380,7 @@ impl Regs {
                 return refused("setting a reserved bit of FLASH_SR");
             }
             reg::SR => self.sr &= !value,
-            reg::CR => return self.write_cr(value, cx),
+            reg::CR => return self.cr_write(value, cx),
             reg::BTCR if self.traits.is_f030 => return Err(self.names.no_model(offset)),
             reg::OPTR | reg::SDKR | reg::BTCR | reg::WRPR => {
                 let word = ((offset - reg::OPTR) / 4) as usize;
@@ -1396,7 +1396,7 @@ impl Regs {
                     self.options[word] = value;
                 }
             }
-            reg::OPTION_START => return self.write_option_start(cx),
+            reg::OPTION_START => return self.option_start_write(cx),
             reg::STCR if value & !SLEEP_TIME != 0 => {
                 return refused("the flash's sleep (FLASH_STCR SLEEP_EN)");
             }
@@ -1437,7 +1437,7 @@ impl MemoryMapped for Regs {
         if self.is_flash(addr, cx) {
             return self.defer(cx);
         }
-        self.check_address(addr)?;
+        self.address_check(addr)?;
         let (mask, shift) = lanes(addr, size);
         let options = self.traits.options;
         if (options..options + self.traits.page).contains(&addr) {
@@ -1458,7 +1458,7 @@ impl MemoryMapped for Regs {
             }
             return Ok((self.otp[((addr - OTP) / 4) as usize] & mask) >> shift);
         }
-        Ok((self.read_register((addr - self.base) & !3, cx)? & mask) >> shift)
+        Ok((self.register_read((addr - self.base) & !3, cx)? & mask) >> shift)
     }
 
     fn write(
@@ -1469,9 +1469,9 @@ impl MemoryMapped for Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         if self.is_flash(addr, cx) || self.is_otp(addr) {
-            return self.write_flash(addr, size, value, cx);
+            return self.flash_write(addr, size, value, cx);
         }
-        self.check_address(addr)?;
+        self.address_check(addr)?;
         let options = self.traits.options;
         if (options..options + self.traits.page).contains(&addr) {
             return refused("a write to the option bytes other than through FLASH_OPTR");
@@ -1479,8 +1479,8 @@ impl MemoryMapped for Regs {
         let offset = addr - self.base;
         if offset & !3 == reg::ACR {
             let (mask, shift) = lanes(offset, size);
-            let old = self.read_register(reg::ACR, cx)?;
-            return self.write_acr(old & !mask | value << shift & mask, cx);
+            let old = self.register_read(reg::ACR, cx)?;
+            return self.acr_write(old & !mask | value << shift & mask, cx);
         }
         if size != Size::Word {
             return refused("a write to a register of FLASH narrower than a word");
@@ -1490,7 +1490,7 @@ impl MemoryMapped for Regs {
         if offset == reg::CR && self.busy {
             return self.defer(cx).map(|_| ());
         }
-        self.write_register(offset, value, cx)
+        self.register_write(offset, value, cx)
     }
 }
 
@@ -1523,7 +1523,7 @@ impl Registers for Regs {
         let kept = Regs { page, loaded, options: loaded, otp, otp_is_locked, ..initial.clone() };
         *self = Regs { interrupted, ..kept };
         // The chip has put back those it was built with.
-        cx.shared_mut::<Shared>().load_options(self.options_for_others());
+        cx.shared_mut::<Shared>().options_load(self.options_for_others());
     }
 
     /// RCC's FLASHRST. As after a reset by software, the options are those of
@@ -1533,7 +1533,7 @@ impl Registers for Regs {
     /// and whether it reaches the option registers. The model has the core
     /// read on.
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        cx.shared_mut::<Shared>().clocks.set_flash_latency(0)?;
+        cx.shared_mut::<Shared>().clocks.flash_latency_set(0)?;
         self.reset(initial, Reset::Software, cx);
         Ok(())
     }

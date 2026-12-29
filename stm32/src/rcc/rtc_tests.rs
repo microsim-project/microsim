@@ -10,7 +10,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::{ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32c031::{Config, device};
@@ -46,7 +46,7 @@ struct Bench {
 fn bench() -> Bench {
     let config = Config::new(device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
     Bench { mcu }
 }
 

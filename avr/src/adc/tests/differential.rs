@@ -20,7 +20,7 @@ fn converted(
     }
     if let Some(volts) = aref_volts {
         let (net, gnd) = (aref(&mcu, device()), mcu.rails.gnd);
-        mcu.sim.add_source(net, gnd, volts);
+        mcu.sim.source_add(net, gnd, volts);
     }
     step_to(&mut mcu, CONVERT, "read");
     (read(&mcu), kinds(&mcu))
@@ -204,7 +204,7 @@ fn free_running_differential_conversions_take_14_cycles_of_the_adcs_clock() {
     hold(&mut mcu, "PF1", 1.0);
     let first = until_adif(&mut mcu);
     assert_eq!(adc(&mcu, |regs| regs.result), Some(102));
-    mcu.sim.set_source(source, 3.0);
+    mcu.sim.source_set(source, 3.0);
     while adc(&mcu, |regs| regs.result) != Some(204) {
         mcu.step().unwrap();
     }

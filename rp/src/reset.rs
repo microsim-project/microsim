@@ -29,7 +29,7 @@ use microsim_core::sim::net::{Drive, InputId, Level, NetId};
 use microsim_core::sim::{self, Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
-use crate::pad::{Characteristics, add_input};
+use crate::pad::{Characteristics, input_add};
 use crate::rp2040::RUN;
 
 /// What a finding of the RUN pin names as having noticed it.
@@ -52,10 +52,10 @@ pub(crate) fn add(
     run: NetId,
     characteristics: &Characteristics,
 ) {
-    let driver = sim.add_driver(run, characteristics.pad_drivers.of(RUN));
+    let driver = sim.driver_add(run, characteristics.pad_drivers.of(RUN));
     let now = sim.now();
     sim.nets_mut().drive(driver, Drive::PullUp, now);
-    let reads = add_input(sim, run, &characteristics.thresholds);
+    let reads = input_add(sim, run, &characteristics.thresholds);
     builder.unmapped("RUN", Async::new(Logic { run, reads }, behaviour));
 }
 
@@ -130,11 +130,11 @@ async fn behaviour(cx: Cx<Logic>) {
                 // Resets the chip if a pulse came and went unseen.
                 cx.access(|_, bus| bus.hold_in_reset(cause));
                 if first([cx.until(release), changed]).await.0 == 0 {
-                    cx.access(|_, bus| bus.release_reset());
+                    cx.access(|_, bus| bus.reset_release());
                 }
             }
             State::Running => {
-                cx.access(|_, bus| bus.release_reset());
+                cx.access(|_, bus| bus.reset_release());
                 changed.await;
             }
             State::Unclear(level, at) => {
@@ -181,10 +181,10 @@ mod tests {
     /// test bench's driver there that drives `run` from power-on.
     fn board(run: Drive) -> (Standalone, NetId, DriverId) {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
-        let net = sim.add_net("RUN");
+        let rails = sim.supply_add("VCC", "GND", 3.3);
+        let net = sim.net_add("RUN");
         let bench =
-            sim.build_component("bench", None).on(rails).add_driver(net, Electrical::PLACEHOLDER);
+            sim.component_build("bench", None).on(rails).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(bench, run);
         let program: Vec<u8> = GPIO25_ON.iter().flat_map(|word| word.to_le_bytes()).collect();
         let id = Mcu::builder("U1", config(&rom_with(&program)))
@@ -222,7 +222,7 @@ mod tests {
         chip.advance_to(Time::from_us(100)).unwrap();
         chip.write(SRAM, Size::Word, 5).unwrap();
         assert_eq!(gpio25(&chip), Level::High);
-        chip.set_volts(0.0);
+        chip.volts_set(0.0);
         chip.advance_to(Time::from_us(200)).unwrap();
         assert_eq!([chip.sim.nets().level(run), gpio25(&chip)], [Level::Floating; 2]);
         assert!(!chip.sim.findings().is_empty());
@@ -231,7 +231,7 @@ mod tests {
             assert_eq!(chip.sim.nets().name(finding.net.unwrap()), "VCC", "{finding:?}");
         }
         let before = chip.sim.findings().len();
-        chip.set_volts(3.3);
+        chip.volts_set(3.3);
         chip.advance_to(Time::from_us(201)).unwrap();
         assert_eq!(gpio25(&chip), Level::Low, "it has a pull-down in reset");
         chip.advance_to(Time::from_us(300)).unwrap();
@@ -251,8 +251,8 @@ mod tests {
     #[test]
     fn a_low_run_holds_the_chip_in_reset_until_it_rises() {
         let (mut chip, _, bench) = board(Drive::High);
-        chip.schedule_drive(bench, Drive::Low, Time::from_us(100));
-        chip.schedule_drive(bench, Drive::High, Time::from_us(300));
+        chip.driver_schedule(bench, Drive::Low, Time::from_us(100));
+        chip.driver_schedule(bench, Drive::High, Time::from_us(300));
 
         chip.advance_to(Time::from_us(99)).unwrap();
         assert_eq!(gpio25(&chip), Level::High);
@@ -278,7 +278,7 @@ mod tests {
     #[test]
     fn a_run_low_from_power_on_extends_the_power_on_reset() {
         let (mut chip, _, bench) = board(Drive::Low);
-        chip.schedule_drive(bench, Drive::High, Time::from_us(200));
+        chip.driver_schedule(bench, Drive::High, Time::from_us(200));
         chip.advance_to(Time::from_us(199)).unwrap();
         assert!(chip.chip.held_in_reset());
         assert_eq!(gpio25(&chip), Level::Low);
@@ -294,8 +294,8 @@ mod tests {
         let (mut chip, _, bench) = board(Drive::High);
         // A cycle of the ring oscillator is 154 ns.
         let fell = Time::from_us(100) + Time::from_ns(10);
-        chip.schedule_drive(bench, Drive::Low, fell);
-        chip.schedule_drive(bench, Drive::High, fell + Time::from_ns(20));
+        chip.driver_schedule(bench, Drive::Low, fell);
+        chip.driver_schedule(bench, Drive::High, fell + Time::from_ns(20));
         chip.advance_to(Time::from_us(200)).unwrap();
         assert_eq!(chip.read(CHIP_RESET, Size::Word), Ok(1 << 16));
         assert_eq!(gpio25(&chip), Level::High);
@@ -306,7 +306,7 @@ mod tests {
     fn a_run_that_rises_at_a_clock_edge_lets_the_chip_go() {
         let (mut chip, _, bench) = board(Drive::Low);
         let edge = chip.time_of_cycle(1000);
-        chip.schedule_drive(bench, Drive::High, edge);
+        chip.driver_schedule(bench, Drive::High, edge);
         chip.advance_to(edge + Time::from_us(100)).unwrap();
         assert!(!chip.chip.held_in_reset());
         assert_eq!(gpio25(&chip), Level::High);
@@ -324,8 +324,8 @@ mod tests {
         chip.sim.allow(FindingKind::ClockStopped);
         // AUXSRC 3, the ring oscillator.
         chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11 | 3 << 5).unwrap();
-        chip.schedule_drive(bench, Drive::Low, Time::from_us(100));
-        chip.schedule_drive(bench, Drive::High, Time::from_us(101));
+        chip.driver_schedule(bench, Drive::Low, Time::from_us(100));
+        chip.driver_schedule(bench, Drive::High, Time::from_us(101));
         chip.advance_to(Time::from_us(200)).unwrap();
         assert_eq!(chip.read(CLK_PERI_CTRL, Size::Word), Ok(0));
         release(&mut chip, "UART0");
@@ -344,8 +344,8 @@ mod tests {
     fn a_reset_by_run_clears_the_watchdogs_scratch_registers() {
         let (mut chip, _, bench) = board(Drive::High);
         chip.write(SCRATCH0, Size::Word, 0xB007_C0D3).unwrap();
-        chip.schedule_drive(bench, Drive::Low, Time::from_us(100));
-        chip.schedule_drive(bench, Drive::High, Time::from_us(101));
+        chip.driver_schedule(bench, Drive::Low, Time::from_us(100));
+        chip.driver_schedule(bench, Drive::High, Time::from_us(101));
         chip.advance_to(Time::from_us(99)).unwrap();
         assert_eq!(chip.read(SCRATCH0, Size::Word), Ok(0xB007_C0D3));
         chip.advance_to(Time::from_us(200)).unwrap();
@@ -356,7 +356,7 @@ mod tests {
     #[test]
     fn a_run_whose_level_nobody_knows_is_a_finding() {
         let (mut chip, _, bench) = board(Drive::High);
-        chip.schedule_drive(bench, Drive::Unknown, Time::from_us(100));
+        chip.driver_schedule(bench, Drive::Unknown, Time::from_us(100));
         let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
             chip.advance_to(Time::from_us(200))
         else {

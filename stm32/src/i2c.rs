@@ -3,8 +3,8 @@
 //!
 //! RM0490 rev 6 chapter 25, RM0444 rev 6 chapter 32 and RM0316 rev 10 chapter
 //! 28 describe it, and RM0456 rev 7 chapter 65. The sections cited are
-//! RM0490's. The F3's differences are at [`add_f3`], and the U5's at
-//! [`add_u5`].
+//! RM0490's. The F3's differences are at [`f3_add`], and the U5's at
+//! [`u5_add`].
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function generates the bus's START and
@@ -262,7 +262,7 @@ struct Line {
 /// Add an I2C interface of the STM32C0 or G0, with its SCL and SDA signals.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else { panic!("I2C1 has one interrupt") };
-    add_variant(description, irq, Variant::C0G0, cx);
+    variant_add(description, irq, Variant::C0G0, cx);
 }
 
 /// Add an I2C interface of the STM32F3.
@@ -275,11 +275,11 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
 /// as it is, and the HSI on. ES0261 rev 5 section 2.6.6 has BERR rise
 /// spuriously in a controller's transfers, which the model cannot say when,
 /// so a START with ERRIE set is a finding.
-pub fn add_f3(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+pub fn f3_add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     let &[ev, _er] = description.interrupts.as_slice() else {
         panic!("an I2C of the STM32F3 has two interrupts")
     };
-    add_variant(description, ev, Variant::F3, cx);
+    variant_add(description, ev, Variant::F3, cx);
 }
 
 /// Add an I2C interface of the STM32U5.
@@ -294,12 +294,12 @@ pub fn add_f3(description: &PeripheralDescription, _chip: &Description, cx: &mut
 // TODO: measure how long a write of I2C_CR1, I2C_CR2 or an own address waits
 // for the one before. Section 65.9.1 has "up to 2 x i2c_pclk + 6 x i2c_ker_ck",
 // and the model no wait.
-pub fn add_u5(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn u5_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let &[ev, _er] = description.interrupts.as_slice() else {
         panic!("an I2C of the STM32U5 has two interrupts")
     };
     let apb = apb_of(chip, &description.name).expect("an I2C is on an APB");
-    add_variant(description, ev, Variant::U5(apb), cx);
+    variant_add(description, ev, Variant::U5(apb), cx);
 }
 
 /// The I2Cs that share this model.
@@ -334,13 +334,13 @@ impl Variant {
 /// 9.2.2.
 const HSI_HZ: u64 = 8_000_000;
 
-fn add_variant(description: &PeripheralDescription, irq: u32, variant: Variant, cx: &mut Context) {
+fn variant_add(description: &PeripheralDescription, irq: u32, variant: Variant, cx: &mut Context) {
     let name = &description.name;
     let mut line = |signal: &str| {
         let signal = format!("{name}_{signal}");
         let output = cx.signal(&signal);
         Line {
-            driver: cx.sim.add_driver(output, INTERNAL),
+            driver: cx.sim.driver_add(output, INTERNAL),
             input: cx.signal(&input_signal(&signal)),
         }
     };
@@ -558,7 +558,7 @@ impl<'a> Controller<'a> {
         self.until(self.low_at + self.sdadel).await?;
         self.drive(self.sda, bit);
         let high_at = self.scl_high(self.cx.now()).await?;
-        self.check_set_up()?;
+        self.set_up_check()?;
         let read = self.level(self.sda)?;
         self.hold_high(high_at + self.sclh, read).await?;
         self.scl_low();
@@ -572,7 +572,7 @@ impl<'a> Controller<'a> {
     /// ES0418 rev 6 section 2.11.1 and ES0568 rev 4 section 2.8.1: with a
     /// setup time shorter than one I2CCLK period, the chip reads the bit
     /// before the one on SDA.
-    fn check_set_up(&self) -> Result<(), Stopped> {
+    fn set_up_check(&self) -> Result<(), Stopped> {
         let late = self.cx.nets(|nets, clock| {
             let now = self.cx.now();
             let at = clock.time_of_edge(now);
@@ -708,8 +708,8 @@ impl<'a> Controller<'a> {
                 let stop = self.cx.regs(|regs| regs.cr2 & STOP != 0);
                 if read {
                     let last = (count == 0 && self.cx.regs(|regs| regs.cr2 & RELOAD == 0)) || stop;
-                    self.receive_byte(last).await?;
-                } else if !self.send_byte().await? {
+                    self.byte_receive(last).await?;
+                } else if !self.byte_send().await? {
                     return self.nacked();
                 }
                 if self.cx.regs(|regs| regs.cr2 & STOP != 0) && count > 0 {
@@ -750,7 +750,7 @@ impl<'a> Controller<'a> {
 
     /// Take the next byte from I2C_TXDR, holding SCL low until there is
     /// one, and send it. Returns whether the target acknowledged it.
-    async fn send_byte(&mut self) -> Result<bool, Stopped> {
+    async fn byte_send(&mut self) -> Result<bool, Stopped> {
         self.stretch(|regs| !regs.txe).await?;
         let byte = self.change(|regs, _| {
             regs.txe = true;
@@ -762,7 +762,7 @@ impl<'a> Controller<'a> {
 
     /// Receive a byte into I2C_RXDR, holding SCL low before the ninth clock
     /// while RXNE is set, and answer it with an ACK, or a NACK if `last`.
-    async fn receive_byte(&mut self, last: bool) -> Result<(), Stopped> {
+    async fn byte_receive(&mut self, last: bool) -> Result<(), Stopped> {
         let byte = self.receive().await?;
         self.stretch(|regs| !regs.rxne).await?;
         self.change(|regs, _| {
@@ -913,7 +913,7 @@ impl Regs {
 
     /// Take a write of I2C_OAR1 or I2C_OAR2, whose address "can be written only
     /// when" its enable bit is clear (sections 25.9.3 and 25.9.4).
-    fn write_own_address(&mut self, offset: u32, value: u32) -> Result<(), PeripheralFault> {
+    fn own_address_write(&mut self, offset: u32, value: u32) -> Result<(), PeripheralFault> {
         let (oar, reserved, reserved_bit) = if offset == reg::OAR1 {
             (&mut self.oar1, OAR1_RESERVED, "a reserved bit of I2C_OAR1")
         } else {
@@ -996,7 +996,7 @@ impl Regs {
             Hold::Working("an I2C controller")
         };
         if std::mem::replace(&mut self.told, hold) != hold {
-            cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+            cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
         }
     }
 
@@ -1032,7 +1032,7 @@ impl Regs {
 
     // ---- registers ----
 
-    fn check_access(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn access_check(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
             return Err(PeripheralFault::Unmodelled {
                 what: "an I2C interface with its clock disabled in RCC",
@@ -1055,7 +1055,7 @@ impl Regs {
         }
     }
 
-    fn read_register(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn register_read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         Ok(match offset {
             reg::CR1 => self.cr1,
             reg::CR2 => self.cr2,
@@ -1092,7 +1092,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & self.reserved(reg::CR1) != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of I2C_CR1" });
         }
@@ -1117,7 +1117,7 @@ impl Regs {
             match self.variant {
                 Variant::C0G0 | Variant::U5(_) => {
                     let apb = if let Variant::U5(apb) = self.variant { apb } else { Apb::One };
-                    shared.clocks.hold_pclk(on);
+                    shared.clocks.pclk_hold(on);
                     // An I2C on SYSCLK counts each cycle of its clock domain.
                     self.i2cclk = match shared.gates.on_own_clock(self.gate) {
                         true => 1,
@@ -1125,7 +1125,7 @@ impl Regs {
                     };
                 }
                 Variant::F3 => {
-                    shared.clocks.hold_hsi(on);
+                    shared.clocks.hsi_hold(on);
                     self.i2cclk = hsi.unwrap_or(self.i2cclk);
                 }
             }
@@ -1156,7 +1156,7 @@ impl Regs {
         self.sending = false;
     }
 
-    fn write_cr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & CR2_RESERVED != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of I2C_CR2" });
         }
@@ -1213,16 +1213,16 @@ impl Regs {
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match offset {
-            reg::CR1 => self.write_cr1(value, cx)?,
-            reg::CR2 => self.write_cr2(value)?,
-            reg::OAR1 | reg::OAR2 => self.write_own_address(offset, value)?,
+            reg::CR1 => self.cr1_write(value, cx)?,
+            reg::CR2 => self.cr2_write(value)?,
+            reg::OAR1 | reg::OAR2 => self.own_address_write(offset, value)?,
             reg::TIMINGR => {
                 if value & TIMINGR_RESERVED != 0 {
                     return Err(PeripheralFault::Unmodelled {
@@ -1272,13 +1272,13 @@ impl Regs {
                 self.txdr = value as u8;
                 self.txe = false;
             }
-            reg::AUTOCR if matches!(self.variant, Variant::U5(_)) => self.write_autocr(value)?,
+            reg::AUTOCR if matches!(self.variant, Variant::U5(_)) => self.autocr_write(value)?,
             offset => return Err(self.names.no_model(offset)),
         }
         Ok(())
     }
 
-    fn write_autocr(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn autocr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & AUTOCR_RESERVED != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of I2C_AUTOCR" });
         }
@@ -1303,9 +1303,9 @@ impl Regs {
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let word = Word::of(addr, size);
-        let result = self.check_access(cx).and_then(|()| {
+        let result = self.access_check(cx).and_then(|()| {
             let cycle = cx.cycle;
-            self.noting(cycle, |regs| regs.read_register(word.addr - regs.base, cx))
+            self.noting(cycle, |regs| regs.register_read(word.addr - regs.base, cx))
         });
         self.drive_requests(cx);
         result.map(|value| word.read(value))
@@ -1321,9 +1321,9 @@ impl MemoryMapped for Regs {
         let word = Word::of(addr, size);
         let offset = word.addr - self.base;
         let value = word.written_but(value, self.reserved(offset));
-        let result = self.check_access(cx).and_then(|()| {
+        let result = self.access_check(cx).and_then(|()| {
             let cycle = cx.cycle;
-            self.noting(cycle, |regs| regs.write_register(offset, value, cx))
+            self.noting(cycle, |regs| regs.register_write(offset, value, cx))
         });
         self.drive_requests(cx);
         result
@@ -1351,11 +1351,11 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared_mut::<Shared>();
-        shared.gates.set_hold(self.gate, Hold::Idle);
+        shared.gates.hold_set(self.gate, Hold::Idle);
         if self.cr1 & PE != 0 {
             match self.variant {
-                Variant::C0G0 | Variant::U5(_) => shared.clocks.hold_pclk(false),
-                Variant::F3 => shared.clocks.hold_hsi(false),
+                Variant::C0G0 | Variant::U5(_) => shared.clocks.pclk_hold(false),
+                Variant::F3 => shared.clocks.hsi_hold(false),
             }
         }
         self.clone_from(initial);

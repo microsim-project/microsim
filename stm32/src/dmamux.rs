@@ -172,7 +172,7 @@ impl Requests {
     pub fn add(name: &str, cx: &mut Context) -> Self {
         let mut driver = |request: &str| {
             let net = cx.signal(&request_of(name, request));
-            (cx.sim.add_driver(net, INTERNAL), None)
+            (cx.sim.driver_add(net, INTERNAL), None)
         };
         Requests { drivers: [driver("TX"), driver("RX")] }
     }
@@ -346,7 +346,7 @@ impl Dmamux {
         (x < self.generators.len()).then_some(x)
     }
 
-    fn write_cxcr(&mut self, x: usize, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cxcr_write(&mut self, x: usize, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let fields = DMAREQ_ID | SOIE | EGE | SE | SPOL | NBREQ | SYNC_ID;
         if value & !fields != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of DMAMUX_CxCR" });
@@ -387,7 +387,7 @@ impl Dmamux {
         Ok(())
     }
 
-    fn write_rgxcr(&mut self, x: usize, value: u32) -> Result<(), PeripheralFault> {
+    fn rgxcr_write(&mut self, x: usize, value: u32) -> Result<(), PeripheralFault> {
         if value & !(SIG_ID | OIE | GE | GPOL | GNBREQ) != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of DMAMUX_RGxCR" });
         }
@@ -400,7 +400,7 @@ impl Dmamux {
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -410,10 +410,10 @@ impl Dmamux {
             if value & !bits != 0 { Err(PeripheralFault::Unmodelled { what }) } else { Ok(()) }
         };
         if let Some(x) = self.channel(offset) {
-            return self.write_cxcr(x, value, cx);
+            return self.cxcr_write(x, value, cx);
         }
         if let Some(x) = self.generator(offset) {
-            return self.write_rgxcr(x, value);
+            return self.rgxcr_write(x, value);
         }
         let channels = (1 << self.channels.len()) - 1;
         match offset {
@@ -426,7 +426,7 @@ impl Dmamux {
         }
     }
 
-    fn check_access(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn access_check(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a DMAMUX with its clock disabled in RCC",
@@ -448,13 +448,13 @@ impl Dmamux {
         (offset & !3, shift, mask)
     }
 
-    fn read_register(
+    fn register_read(
         &mut self,
         addr: u32,
         size: Size,
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
-        self.check_access(cx)?;
+        self.access_check(cx)?;
         let (offset, shift, mask) = self.lanes(addr, size);
         Ok(self.register(offset)? >> shift & mask)
     }
@@ -466,19 +466,19 @@ impl Dmamux {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.check_access(cx)?;
+        self.access_check(cx)?;
         let (offset, shift, mask) = self.lanes(addr, size);
         // A narrower write keeps the register's other lanes. The clear
         // registers read 0, so it leaves their other bits 0.
         let old = self.register(offset)?;
         let value = old & !(mask << shift) | (value & mask) << shift;
-        self.write_register(offset, value, cx)
+        self.register_write(offset, value, cx)
     }
 }
 
 impl MemoryMapped for Dmamux {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.read_register(addr, size, cx)
+        self.register_read(addr, size, cx)
     }
 
     fn write(

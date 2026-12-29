@@ -411,9 +411,9 @@ fn a_break_of_the_u545_releases_the_outputs() {
         timer.enable(&mut mcu);
         let net = alternate(&mut mcu, pad, 14);
         let brk = alternate(&mut mcu, brk, 14);
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
-        let driver = mcu.nets_mut().add_driver(brk, bench, Electrical::PLACEHOLDER);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
+        let driver = mcu.nets_mut().driver_add(brk, bench, Electrical::PLACEHOLDER);
         mcu.drive(driver, Drive::High);
         pwm(timer, &mut mcu, 1, 1000, CC1E);
         timer.set(&mut mcu, &[(reg::DIER, BIE), (reg::BDTR, BKE | MOE), (reg::EGR, UG)]);

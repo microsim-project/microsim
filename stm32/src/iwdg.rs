@@ -152,15 +152,15 @@ pub const F4_REGISTERS: &[ModelledRegister] = &[
 /// whatever the prescaler.
 // TODO: measure on hardware: how long an update takes on the F411. The manual
 // of the F303 gives 5 cycles too, and the chip takes 6.
-pub fn add_f4(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+pub fn f4_add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     let mut regs = Regs::new(description, false, Updates::Lsi(5));
     regs.needs_fast_apb = true;
-    add_regs(description, cx, regs);
+    regs_add(description, cx, regs);
 }
 
 /// Add the IWDG of the STM32F3, whose updates take 6 LSI edges: see
 /// [`Updates::Lsi`].
-pub fn add_f3(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+pub fn f3_add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add_with(description, cx, true, Updates::Lsi(6));
 }
 
@@ -172,10 +172,10 @@ pub fn add_with(
     window: bool,
     updates: Updates,
 ) {
-    add_regs(description, cx, Regs::new(description, window, updates));
+    regs_add(description, cx, Regs::new(description, window, updates));
 }
 
-fn add_regs(description: &PeripheralDescription, cx: &mut Context, regs: Regs) {
+fn regs_add(description: &PeripheralDescription, cx: &mut Context, regs: Regs) {
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -198,7 +198,7 @@ async fn behaviour(cx: Cx<Regs>) {
                 bus.hold_in_reset(Reset::Watchdog);
                 return None;
             }
-            regs.check_apb(bus);
+            regs.apb_check(bus);
             regs.next_wake(bus)
         });
         let waits = [cx.written(), cx.clock_changed()].into_iter();
@@ -397,7 +397,7 @@ impl Regs {
     }
 
     /// Report updates under way while PCLK is too slow for them.
-    fn check_apb(&self, cx: &mut BusCx) {
+    fn apb_check(&self, cx: &mut BusCx) {
         if !self.needs_fast_apb || self.updates.is_empty() {
             return;
         }
@@ -463,7 +463,7 @@ impl Regs {
         })
     }
 
-    fn write_kr(&mut self, key: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn kr_write(&mut self, key: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         // Section 22.3.4: a key other than 0x5555 "breaks the sequence".
         self.unlocked = key == UNLOCK;
         match key {
@@ -532,7 +532,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -544,7 +544,7 @@ impl Regs {
         match offset {
             reg::KR => {
                 reserved(0xFFFF, "a reserved bit of IWDG_KR")?;
-                self.write_kr(value, cx)?;
+                self.kr_write(value, cx)?;
             }
             reg::PR => {
                 reserved(0b111, "a reserved bit of IWDG_PR")?;
@@ -565,7 +565,7 @@ impl Regs {
         Ok(())
     }
 
-    fn check_size(size: Size) -> Result<(), PeripheralFault> {
+    fn size_check(size: Size) -> Result<(), PeripheralFault> {
         // Section 22.4: "The peripheral registers can be accessed by
         // half-words (16-bit) or words (32-bit)."
         if size == Size::Byte {
@@ -574,13 +574,13 @@ impl Regs {
         Ok(())
     }
 
-    fn read_register(
+    fn register_read(
         &mut self,
         addr: u32,
         size: Size,
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
-        Regs::check_size(size)?;
+        Regs::size_check(size)?;
         self.sync(cx);
         let offset = addr - self.base;
         let value = self.register(offset & !3)? >> (8 * (offset & 3));
@@ -594,7 +594,7 @@ impl Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        Regs::check_size(size)?;
+        Regs::size_check(size)?;
         self.sync(cx);
         let offset = addr - self.base;
         if offset & 2 != 0 {
@@ -607,13 +607,13 @@ impl Regs {
             return Ok(());
         }
         let value = if size == Size::Half { value & 0xFFFF } else { value };
-        self.write_register(offset, value, cx)
+        self.register_write(offset, value, cx)
     }
 }
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.read_register(addr, size, cx)
+        self.register_read(addr, size, cx)
     }
 
     fn write(

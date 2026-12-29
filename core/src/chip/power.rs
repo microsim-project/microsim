@@ -95,7 +95,7 @@ impl Watched {
     /// Start to watch `supply` above `gnd`.
     fn new(sim: &mut Builder, supply: Supplied, gnd: NetId) -> Self {
         let now = sim.now();
-        let mut at = |volts: Voltage| sim.nets_mut().add_crossing(supply.net, gnd, volts, now);
+        let mut at = |volts: Voltage| sim.nets_mut().crossing_add(supply.net, gnd, volts, now);
         let (forward, on) = (at(Voltage::from_uv(0)), at(STEP));
         let enough = supply.range.and_then(|range| range.minimum).map(&mut at);
         let maximum = supply.range.and_then(|range| range.maximum);
@@ -135,16 +135,16 @@ impl Watched {
 /// Watch `supplies` for as long as the simulation runs, and report each that is
 /// off, that has no known voltage above `gnd`, or that is outside its range,
 /// whenever that begins.
-pub fn watch_supplies(sim: &mut Builder, supplies: Vec<Supplied>, gnd: NetId) {
+pub fn supplies_watch(sim: &mut Builder, supplies: Vec<Supplied>, gnd: NetId) {
     watch(sim, supplies, None, gnd);
 }
 
-/// Watch `supplies` as [`watch_supplies`] does, and `backup`, such as a
+/// Watch `supplies` as [`supplies_watch`] does, and `backup`, such as a
 /// battery, which takes over when they are off.
 ///
 /// While the backup is on, it is no finding that a supply is off. That the
 /// backup is off never is.
-pub fn watch_backed_up(sim: &mut Builder, supplies: Vec<Supplied>, backup: Supplied, gnd: NetId) {
+pub fn backed_up_watch(sim: &mut Builder, supplies: Vec<Supplied>, backup: Supplied, gnd: NetId) {
     watch(sim, supplies, Some(backup), gnd);
 }
 
@@ -209,11 +209,11 @@ pub(super) fn nominal(supplies: &[SupplyPin]) -> Option<Voltage> {
 /// Such as the RP2040's DVDD to VREG_VOUT, as the rails are not at a voltage
 /// for it. It is so where `wiring` has rails and puts none of the supply's
 /// pins on a net. If the pin that is driven is on no net, it gets one from
-/// `add_net`, which is given its name.
+/// `net_add`, which is given its name.
 pub(super) fn wire_own_supplies(
     supplies: &[SupplyPin],
     wiring: &mut Wiring,
-    mut add_net: impl FnMut(&str) -> NetId,
+    mut net_add: impl FnMut(&str) -> NetId,
 ) {
     if wiring.rails.is_none() {
         return;
@@ -231,7 +231,7 @@ pub(super) fn wire_own_supplies(
             continue;
         }
         let net = driven.iter().find_map(|&pin| wiring.supplies.get(pin).copied());
-        let net = net.unwrap_or_else(|| add_net(from));
+        let net = net.unwrap_or_else(|| net_add(from));
         for pin in own.into_iter().chain(driven) {
             wiring.supplies.entry(pin.clone()).or_insert(net);
         }
@@ -355,15 +355,15 @@ mod tests {
     /// component's own, and VBAT, on a source of 3 V, as its backup.
     fn backed_up() -> (Sim, SourceId, SourceId) {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
+        let rails = sim.supply_add("VCC", "GND", 3.3);
         let vcc = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
-        let net = sim.add_net("VBAT");
-        let vbat = sim.add_source(net, rails.gnd, 3.0);
-        let component = sim.add_component("U1", None);
-        sim.set_rails(component, rails);
+        let net = sim.net_add("VBAT");
+        let vbat = sim.source_add(net, rails.gnd, 3.0);
+        let component = sim.component_add("U1", None);
+        sim.rails_set(component, rails);
         let mut b = sim.build(component);
         let backup = Supplied { backup: true, ..supplied("VBAT", net) };
-        watch_backed_up(&mut b, vec![supplied("VCC", rails.vcc)], backup, rails.gnd);
+        backed_up_watch(&mut b, vec![supplied("VCC", rails.vcc)], backup, rails.gnd);
         sim.allow(FindingKind::Unpowered);
         (sim, vcc, vbat)
     }
@@ -372,7 +372,7 @@ mod tests {
     fn set(sim: &mut Sim, changes: &[(u64, SourceId, f64)]) {
         for &(us, source, volts) in changes {
             sim.advance_to(Time::from_us(us)).unwrap();
-            sim.set_source(source, volts);
+            sim.source_set(source, volts);
         }
         sim.advance_to(Time::from_us(10)).unwrap();
     }
@@ -396,21 +396,21 @@ mod tests {
     /// supply VCORE on CORE.
     fn makes_its_own(made: bool) -> (Sim, SourceId) {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
+        let rails = sim.supply_add("VCC", "GND", 3.3);
         let vcc = sim.nets().source_between(rails.vcc, rails.gnd).unwrap();
-        let core = sim.add_net("CORE");
-        let component = sim.add_component("U1", None);
-        sim.set_rails(component, rails);
+        let core = sim.net_add("CORE");
+        let component = sim.component_add("U1", None);
+        sim.rails_set(component, rails);
         let mut b = sim.build(component);
         b.power_from(rails.vcc, rails.gnd);
         if made {
-            let driver = b.add_driver(core, Electrical::PLACEHOLDER);
+            let driver = b.driver_add(core, Electrical::PLACEHOLDER);
             let now = b.now();
             b.nets_mut().drive(driver, Drive::High, now);
-            b.spawn_powered(move |cx| async move { cx.drive(driver, Drive::High) });
+            b.powered_spawn(move |cx| async move { cx.drive(driver, Drive::High) });
         }
         let own = Supplied { own: true, ..supplied("VCORE", core) };
-        watch_supplies(&mut b, vec![supplied("VCC", rails.vcc), own], rails.gnd);
+        supplies_watch(&mut b, vec![supplied("VCC", rails.vcc), own], rails.gnd);
         sim.allow(FindingKind::Unpowered);
         sim.allow(FindingKind::UnknownVoltage);
         (sim, vcc)
@@ -437,12 +437,12 @@ mod tests {
     #[test]
     fn a_supply_above_its_maximum_is_named_with_it() {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
-        let component = sim.add_component("U1", None);
+        let rails = sim.supply_add("VCC", "GND", 3.3);
+        let component = sim.component_add("U1", None);
         let maximum = Some(Voltage::from_mv(3000));
         let range = Some(Limits { minimum: None, typical: None, maximum });
         let vcc = Supplied { range, ..supplied("VCC", rails.vcc) };
-        watch_supplies(&mut sim.build(component), vec![vcc], rails.gnd);
+        supplies_watch(&mut sim.build(component), vec![vcc], rails.gnd);
         sim.allow(FindingKind::SupplyRange);
         set(&mut sim, &[]);
         let finding = "VCC (up to 3 V) was outside its operating range on VCC at 0 s";
@@ -458,8 +458,8 @@ mod tests {
     #[test]
     fn a_supply_is_the_chips_own_only_on_the_pin_that_it_drives_with_it() {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
-        let (vout, other) = (sim.add_net("VOUT"), sim.add_net("1V1"));
+        let rails = sim.rails_add("VCC", "GND");
+        let (vout, other) = (sim.net_add("VOUT"), sim.net_add("1V1"));
         let supplies = [
             pin("1", "VCC", Supply::Positive, None),
             pin("2", "GND", Supply::Ground, None),

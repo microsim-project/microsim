@@ -171,7 +171,7 @@ fn a_page_of_64_words_is_erased_and_written() {
     for chip in CHIPS {
         for page in [0, 0x200, chip.nrww - 0x80, chip.nrww] {
             let mut mcu = in_boot(&chip, PROGRAM_A_PAGE, 0xFF);
-            mcu.mem.load_flash(0, &vec![0; chip.boot as usize]).unwrap();
+            mcu.mem.flash_load(0, &vec![0; chip.boot as usize]).unwrap();
             set_z(&mut mcu, page);
             let cycles = run_to_halt(&mut mcu);
             for word in 0..chip.boot / 2 {
@@ -422,7 +422,7 @@ const READ_SIGNATURE_ROW: &[u8] = avr_asm!(
 /// What `chip` reads from `z` in the signature row.
 fn signature_row(config: Config, z: u32) -> u8 {
     let mut mcu = Board::from(config).crystal(16_000_000).skip_start_up().build().unwrap();
-    mcu.mem.load_flash(0, &elf_flash(READ_SIGNATURE_ROW)).unwrap();
+    mcu.mem.flash_load(0, &elf_flash(READ_SIGNATURE_ROW)).unwrap();
     set_z(&mut mcu, z);
     mcu.run(1000).unwrap();
     mcu.cpu.r[20]

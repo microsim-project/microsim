@@ -9,7 +9,7 @@ use microsim_core::peripheral::Reset;
 use microsim_core::sim::net::Level;
 
 use super::*;
-use crate::testing::{Bench, HSE_PADS, RCC_APBENR1, RCC_CSR, add_crystal, lsi_edge};
+use crate::testing::{Bench, HSE_PADS, RCC_APBENR1, RCC_CSR, crystal_add, lsi_edge};
 
 mod gate;
 
@@ -466,7 +466,7 @@ fn the_rtc_counts_the_hse_divided_by_128() {
     let mut b = Bench::new(RTC).enable(RCC_APBENR1, CLOCKS).enable(PWR_CR1, DBP);
     let ends = HSE_PADS.map(|pad| b.mcu.pad(pad).unwrap());
     let ground = b.mcu.rails.gnd;
-    add_crystal(&mut b.mcu.sim, ends, ground, 16_000_000, Some(Time::from_us(100)));
+    crystal_add(&mut b.mcu.sim, ends, ground, 16_000_000, Some(Time::from_us(100)));
     b.or(0x4002_1034, 1 << 5).or(RCC_ECSCR, 0b11 << 2).or(RCC_CR, HSEON);
     b.or(RCC_BDCR, 1 << 15 | 0b11 << 8);
     // The first edge comes as the HSE is ready, and the others 128 cycles of 16

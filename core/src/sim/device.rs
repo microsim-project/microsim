@@ -63,14 +63,14 @@ pub enum Effect {
         drive: Drive,
         time: Time,
     },
-    /// Have a comparator that [`Nets::add_movable_crossing`] registered read
+    /// Have a comparator that [`Nets::crossing_add_movable`] registered read
     /// against another voltage from `time` on.
     MoveCrossing {
         crossing: InputId,
         volts: Voltage,
         time: Time,
     },
-    /// Have a comparator that [`Nets::add_movable_crossing`] registered read
+    /// Have a comparator that [`Nets::crossing_add_movable`] registered read
     /// `net` against `volts` above `against` from `time` on.
     AimCrossing {
         crossing: InputId,
@@ -79,7 +79,7 @@ pub enum Effect {
         volts: Voltage,
         time: Time,
     },
-    /// Have an input that [`Nets::add_gated_input`] registered be enabled or
+    /// Have an input that [`Nets::input_add_gated`] registered be enabled or
     /// disabled from `time` on.
     EnableInput {
         input: InputId,
@@ -119,10 +119,10 @@ impl DeviceCx<'_> {
         self.effects.push(Effect::Drive { driver, drive, time: self.time });
     }
 
-    /// Have a comparator that [`Nets::add_movable_crossing`] registered read
+    /// Have a comparator that [`Nets::crossing_add_movable`] registered read
     /// against `volts` from this instant on. As with a driver, it reads so
     /// once the round is over.
-    pub fn move_crossing(&mut self, crossing: InputId, volts: impl Into<Voltage>) {
+    pub fn crossing_move(&mut self, crossing: InputId, volts: impl Into<Voltage>) {
         let volts = volts.into();
         self.effects.push(Effect::MoveCrossing { crossing, volts, time: self.time });
     }
@@ -155,7 +155,7 @@ impl DeviceCx<'_> {
     /// Ask to be polled whenever what `net` carries changes, from now on: as
     /// [`DeviceCx::watch`], but a clock changes only when it starts, stops or
     /// becomes another.
-    pub fn watch_wave(&mut self, net: NetId) {
+    pub fn wave_watch(&mut self, net: NetId) {
         self.watch.push(WatchRequest::Start(Watch::Wave(net)));
     }
 }
@@ -165,7 +165,7 @@ impl DeviceCx<'_> {
 pub(crate) enum Watch {
     /// Each change of a net: see [`DeviceCx::watch`].
     Changes(NetId),
-    /// Each change of what a net carries: see [`DeviceCx::watch_wave`].
+    /// Each change of what a net carries: see [`DeviceCx::wave_watch`].
     Wave(NetId),
 }
 
@@ -208,7 +208,7 @@ pub trait Device: Any + Send {
 
 /// An active device, such as a CPU: it runs on a timeline of its own,
 /// which the simulation keeps in step with everything else. Added with
-/// [`Builder::add_cpu`](super::Builder::add_cpu).
+/// [`Builder::cpu_add`](super::Builder::cpu_add).
 pub trait Cpu: Device {
     /// Where it is on the timeline.
     fn local_time(&self) -> Time;

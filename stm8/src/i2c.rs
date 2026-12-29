@@ -451,7 +451,7 @@ async fn monitor(cx: &Cx<Regs>) {
     });
     loop {
         let wake = cx.access(|regs, bus| {
-            let result = regs.watch_bus(bus).and_then(|()| regs.slave_act(bus));
+            let result = regs.bus_watch(bus).and_then(|()| regs.slave_act(bus));
             match result {
                 Ok(wake) => wake,
                 Err(fault) => {
@@ -613,7 +613,7 @@ impl<'a> Master<'a> {
 
     /// Drive SDA to `bit` a hold time after SCL fell, or at once if the
     /// master held SCL low for longer, waiting for the registers.
-    async fn set_sda(&mut self, bit: bool) -> Result<(), Stopped> {
+    async fn sda_set(&mut self, bit: bool) -> Result<(), Stopped> {
         self.until(self.low_at + self.hold).await?;
         self.drive(self.sda, bit);
         self.sda_at = self.cx.now();
@@ -683,7 +683,7 @@ impl<'a> Master<'a> {
     /// One clock with SDA at `bit` from a hold time after SCL fell, ending
     /// with SCL low again. Returns SDA as the master read it.
     async fn clock(&mut self, bit: bool) -> Result<bool, Stopped> {
-        self.set_sda(bit).await?;
+        self.sda_set(bit).await?;
         let end = self.scl_high().await?;
         let read = self.level(self.sda)?;
         self.hold_high(end, read).await?;
@@ -713,7 +713,7 @@ impl<'a> Master<'a> {
         loop {
             self.check()?;
             let (busy, free_at) = self.cx.access(|regs, bus| {
-                if let Err(fault) = regs.watch_bus(bus) {
+                if let Err(fault) = regs.bus_watch(bus) {
                     bus.fault(fault);
                 }
                 (regs.busy, regs.free_at)
@@ -742,7 +742,7 @@ impl<'a> Master<'a> {
 
     /// A repeated START, from SCL low after a ninth clock. Sets SB.
     async fn repeated_start(&mut self) -> Result<(), Stopped> {
-        self.set_sda(true).await?;
+        self.sda_set(true).await?;
         let end = self.scl_high().await?;
         self.hold_high(end, true).await?;
         self.drive(self.sda, false);
@@ -755,7 +755,7 @@ impl<'a> Master<'a> {
 
     /// A STOP, from SCL low after a ninth clock.
     async fn stop(&mut self) -> Result<(), Stopped> {
-        self.set_sda(false).await?;
+        self.sda_set(false).await?;
         let end = self.scl_high().await?;
         self.hold_high(end, false).await?;
         self.drive(self.sda, true);
@@ -767,7 +767,7 @@ impl<'a> Master<'a> {
     /// begin.
     async fn run(&mut self) -> Result<(), Stopped> {
         let requirement = self.cx.nets(|_, clock| clock.nominal_hz());
-        if let Err(fault) = self.cx.regs(|regs| regs.check_timing(requirement)) {
+        if let Err(fault) = self.cx.regs(|regs| regs.timing_check(requirement)) {
             return Err(self.fault(fault));
         }
         self.start().await?;
@@ -869,7 +869,7 @@ impl Regs {
 
     /// Check the clock settings as a START is about to go out, with
     /// fMASTER at `hz`. Sections 21.4.2, 21.7.3 and 21.7.11.
-    fn check_timing(&self, hz: u64) -> Result<(), PeripheralFault> {
+    fn timing_check(&self, hz: u64) -> Result<(), PeripheralFault> {
         let freq = u64::from(self.freqr & 0x3F);
         if !(1..=24).contains(&freq) {
             return Err(PeripheralFault::Unmodelled { what: "FREQR outside 1 to 24 MHz" });
@@ -1014,7 +1014,7 @@ impl Regs {
     /// finding, as it is when PE is set or the line changes to it. With PE
     /// clear such a line counts as high, so that unused, floating pins on a
     /// board without I2C are none.
-    fn watch_bus(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn bus_watch(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.wire(cx);
         let now = cx.time();
         let pe = self.cr1 & PE != 0;
@@ -1313,7 +1313,7 @@ impl Regs {
         bit(self.tra, TRA) | bit(self.busy, BUSY) | bit(self.msl, MSL)
     }
 
-    fn request_interrupt(&self) -> bool {
+    fn interrupt_request(&self) -> bool {
         let on = |bits: u8| self.itr & bits == bits;
         let event = self.sb || self.addr || self.btf || self.stopf;
         let buffer = self.txe || self.rxne;
@@ -1325,9 +1325,9 @@ impl Regs {
     /// Change something at `cycle`, keeping the interrupt request from
     /// before for that cycle: a flag requests the interrupt from the next.
     fn noting<T>(&mut self, cycle: u64, change: impl FnOnce(&mut Self) -> T) -> T {
-        let before = self.request_interrupt();
+        let before = self.interrupt_request();
         let result = change(self);
-        if self.request_interrupt() != before && self.changed_at != cycle {
+        if self.interrupt_request() != before && self.changed_at != cycle {
             self.requested_before = before;
             self.changed_at = cycle;
         }
@@ -1343,7 +1343,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & CR1_RESERVED != 0 {
             return Err(PeripheralFault::Unmodelled { what: "setting a reserved bit of CR1" });
         }
@@ -1386,7 +1386,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr2(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn cr2_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         // Section 21.7.7: a read of SR1 and then a write of CR2 clear STOPF.
         if self.stopf && std::mem::take(&mut self.sr1_read) {
             self.stopf = false;
@@ -1415,7 +1415,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_dr(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn dr_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if self.sb {
             self.after_sr1("an address written to DR without a read of SR1 after SB")?;
             self.sb = false;
@@ -1450,7 +1450,7 @@ impl Regs {
         Ok(())
     }
 
-    fn read_dr(&mut self, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
+    fn dr_read(&mut self, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
         let value = self.dr;
         if self.btf && !self.tra {
             self.after_sr1("DR read to clear BTF without a read of SR1 before")?;
@@ -1466,7 +1466,7 @@ impl Regs {
         Ok(value)
     }
 
-    fn read_sr3(&mut self, cx: &mut BusCx) -> u8 {
+    fn sr3_read(&mut self, cx: &mut BusCx) -> u8 {
         let value = self.sr3();
         // Section 21.7.9, note: "Reading I2C_SR3 after reading I2C_SR1 clears
         // the ADDR flag, even if the ADDR flag was set after reading
@@ -1490,15 +1490,15 @@ impl Regs {
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u8,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match offset {
-            CR1 => self.write_cr1(value, cx)?,
-            CR2 => self.write_cr2(value)?,
+            CR1 => self.cr1_write(value, cx)?,
+            CR2 => self.cr2_write(value)?,
             FREQR => {
                 if value & 0xC0 != 0 {
                     return Err(PeripheralFault::Unmodelled {
@@ -1527,7 +1527,7 @@ impl Regs {
                 }
                 self.oarh = value;
             }
-            DR => self.write_dr(value)?,
+            DR => self.dr_write(value)?,
             // Read-only.
             SR1 | SR3 => {}
             // WUFH, OVR, AF, ARLO and BERR are rc_w0.
@@ -1568,20 +1568,20 @@ impl Regs {
         Ok(())
     }
 
-    fn read_register(&mut self, offset: u32, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
+    fn register_read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
         Ok(match offset {
             CR1 => self.cr1,
             CR2 => self.cr2,
             FREQR => self.freqr,
             OARL => self.oarl,
             OARH => self.oarh,
-            DR => self.read_dr(cx)?,
+            DR => self.dr_read(cx)?,
             SR1 => {
                 self.sr1_read = true;
                 self.sr1()
             }
             SR2 => self.sr2,
-            SR3 => self.read_sr3(cx),
+            SR3 => self.sr3_read(cx),
             ITR => self.itr,
             CCRL => self.ccrl,
             CCRH => self.ccrh,
@@ -1602,12 +1602,12 @@ impl Regs {
                 what: "an access with the I2C's clock gated off in CLK_PCKENR1",
             });
         }
-        self.watch_bus(cx)?;
+        self.bus_watch(cx)?;
         Ok(addr - self.base)
     }
 
     /// Hold the gate while PE is set.
-    fn hold_gate(&mut self, cx: &mut BusCx) {
+    fn gate_hold(&mut self, cx: &mut BusCx) {
         let on = self.cr1 & PE != 0;
         if on != self.held {
             self.held = on;
@@ -1634,7 +1634,7 @@ impl MemoryMapped for Regs {
         let cycle = cx.cycle;
         let result = self.noting(cycle, |regs| {
             let offset = regs.prepare(addr, size, cx)?;
-            regs.read_register(offset, cx)
+            regs.register_read(offset, cx)
         });
         result.map(u32::from)
     }
@@ -1659,9 +1659,9 @@ impl MemoryMapped for Regs {
                            OPT2 have it",
                 });
             }
-            regs.write_register(offset, value as u8, cx)
+            regs.register_write(offset, value as u8, cx)
         });
-        self.hold_gate(cx);
+        self.gate_hold(cx);
         result
     }
 }
@@ -1669,7 +1669,7 @@ impl MemoryMapped for Regs {
 impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         let requested =
-            if cycle > self.changed_at { self.request_interrupt() } else { self.requested_before };
+            if cycle > self.changed_at { self.interrupt_request() } else { self.requested_before };
         u64::from(requested) << self.irq
     }
 
@@ -1682,7 +1682,7 @@ impl Registers for Regs {
         if self.cr1 & PE == 0 {
             return Ok(false);
         }
-        self.watch_bus(cx)?;
+        self.bus_watch(cx)?;
         if !self.busy && !self.msl {
             return Err(PeripheralFault::Unmodelled {
                 what: "Halt mode with the I2C enabled and idle, which RM0016 rev 14 table 48 \

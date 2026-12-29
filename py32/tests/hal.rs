@@ -12,7 +12,7 @@ use microsim_devices::can::CanNode;
 use microsim_devices::serial::SerialPort;
 use microsim_devices::usb::Host;
 use microsim_devices::usb::cdc::{AcmPort, LineCoding};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_parts::memory::{eeprom_24xx, w25q16jv};
 use microsim_proto::can::{Frame, Id};
 use microsim_proto::{can, i2c, spi, usb};
@@ -29,7 +29,7 @@ impl Console {
     async fn line(&mut self) -> String {
         let mut line = String::new();
         loop {
-            match self.0.receive_bytes(1).await[0] {
+            match self.0.bytes_receive(1).await[0] {
                 b'\n' => return line,
                 byte => line.push(char::from(byte)),
             }
@@ -72,16 +72,16 @@ impl Board {
         let config = Config::new(device).params(Param::Typical);
         let mut mcu = Standalone::wired(config, |sim, _, mut chip| {
             for [from, to] in wires {
-                let net = sim.add_net(format!("{from}-{to}"));
+                let net = sim.net_add(format!("{from}-{to}"));
                 chip = chip.pad(*from, net).pad(*to, net);
             }
             chip
         })
         .unwrap();
-        mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
-        mcu.set_volts(3.3);
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
+        mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
+        mcu.volts_set(3.3);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
         Board { mcu, bench, console: ["PA2", "PA3"] }
     }
 
@@ -107,7 +107,7 @@ impl Board {
 
     /// Drive `net` from the bench.
     fn drive(&mut self, net: NetId, drive: Drive) -> DriverId {
-        let driver = self.mcu.sim.build(self.bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = self.mcu.sim.build(self.bench).driver_add(net, Electrical::PLACEHOLDER);
         self.mcu.sim.drive(driver, drive);
         driver
     }
@@ -132,23 +132,23 @@ impl Board {
     #[track_caller]
     fn finish(&mut self, end: Time, task: &Task<()>) {
         assert_eq!(self.mcu.run_until(end), Ok(Stop::Deadline));
-        assert!(self.mcu.sim.take_result(task).is_some(), "the session has not ended by {end}");
+        assert!(self.mcu.sim.result_take(task).is_some(), "the session has not ended by {end}");
     }
 
     /// Put a W25Q16JV, which holds "Microsim", on the pins of /CS, SCK, MOSI
     /// and MISO. HAL_SPI_Transmit reads SPI_DR at its end, to clear OVR, and
     /// RXFIFO may be empty by then. It ignores the value, so this allows that
     /// finding.
-    fn add_flash(&mut self, [cs, clk, di, r#do]: [&str; 4]) {
+    fn flash_add(&mut self, [cs, clk, di, r#do]: [&str; 4]) {
         self.mcu.sim.allow(FindingKind::UndefinedRegister);
-        let [wp, hold] = ["WP", "HOLD"].map(|name| self.mcu.sim.add_net(name));
+        let [wp, hold] = ["WP", "HOLD"].map(|name| self.mcu.sim.net_add(name));
         self.drive(wp, Drive::High);
         self.drive(hold, Drive::High);
         let [cs, clk, di, r#do] = [cs, clk, di, r#do].map(|name| self.pin(name));
         self.drive(cs, Drive::PullUp);
         let pins = w25q16jv::Pins { cs, clk, di, r#do, wp, hold };
-        let u2 = self.mcu.sim.add_component("U2", Some("W25Q16JV"));
-        self.mcu.sim.set_rails(u2, self.mcu.rails);
+        let u2 = self.mcu.sim.component_add("U2", Some("W25Q16JV"));
+        self.mcu.sim.rails_set(u2, self.mcu.rails);
         let (part, timing) = (w25q16jv::Part::Iq, w25q16jv::Timing::MAX_3V0);
         w25q16jv::add(&mut self.mcu.sim.build(u2), pins, part, timing, b"Microsim");
     }
@@ -159,12 +159,12 @@ impl Board {
         self.drive(scl, Drive::PullUp);
         self.drive(sda, Drive::PullUp);
         let [a0, a1, a2, wp] = ["A0", "A1", "A2", "EEPROM_WP"].map(|name| {
-            let net = self.mcu.sim.add_net(name);
+            let net = self.mcu.sim.net_add(name);
             self.drive(net, Drive::Low);
             net
         });
-        let u3 = self.mcu.sim.add_component("U3", Some("24LC256"));
-        self.mcu.sim.set_rails(u3, self.mcu.rails);
+        let u3 = self.mcu.sim.component_add("U3", Some("24LC256"));
+        self.mcu.sim.rails_set(u3, self.mcu.rails);
         let size = eeprom_24xx::Size::Kbit256;
         let pins = eeprom_24xx::Pins { a0, a1, a2, scl, sda, wp };
         let memory = vec![0xFF; size.bytes()];
@@ -175,7 +175,7 @@ impl Board {
     /// Put `volts` on a pin.
     fn supply(&mut self, name: &str, volts: f64) {
         let net = self.pin(name);
-        self.mcu.sim.add_source(net, self.mcu.rails.gnd, volts);
+        self.mcu.sim.source_add(net, self.mcu.rails.gnd, volts);
     }
 
     /// The changes of a pin's level after `start`.
@@ -261,7 +261,7 @@ fn echo(mut b: Board) {
             console.expect(way).await;
             cx.delay(Time::from_us(100)).await;
             console.0.send(text).await;
-            assert_eq!(console.0.receive_bytes(8).await, text, "{way}");
+            assert_eq!(console.0.bytes_receive(8).await, text, "{way}");
         }
     });
 }
@@ -278,7 +278,7 @@ fn the_py32f040s_spi_works_a_flash() {
 
 #[track_caller]
 fn work_a_flash(mut b: Board) {
-    b.add_flash(["PA4", "PA5", "PA7", "PA6"]);
+    b.flash_add(["PA4", "PA5", "PA7", "PA6"]);
     b.run(Time::from_ms(20), |_, mut console| async move {
         // W25Q16JV data sheet revision M section 8.1.1: EFh, and 15h for 16
         // Mbit.
@@ -590,7 +590,7 @@ fn the_py32f040s_analogue_parts_measure_and_amplify() {
     b.supply("PA7", 2.0);
     let ends = [b.pin("PA5"), b.pin("PA6")];
     let mut wire = b.mcu.sim.build(b.bench);
-    wire.add_element(Element::Resistor { ends, resistance: Resistance::from_ohms(100) });
+    wire.element_add(Element::Resistor { ends, resistance: Resistance::from_ohms(100) });
     let net = b.pin("PA3");
     let pa3 = b.drive(net, Drive::Low);
     b.run(Time::from_ms(60), move |cx, mut console| async move {
@@ -657,7 +657,7 @@ struct Tour {
 
 #[track_caller]
 fn tour(mut b: Board, tour: &Tour) {
-    b.add_flash(tour.spi);
+    b.flash_add(tour.spi);
     let eeprom = b.add_eeprom(tour.i2c[0], tour.i2c[1]);
     b.supply(tour.analog, 1.65);
     b.console = tour.console;
@@ -669,7 +669,7 @@ fn tour(mut b: Board, tour: &Tour) {
         console.expect("ready").await;
         cx.delay(Time::from_us(100)).await;
         console.0.send(b"Puya").await;
-        assert_eq!(console.0.receive_bytes(4).await, b"Puya");
+        assert_eq!(console.0.bytes_receive(4).await, b"Puya");
     });
     b.finish(Time::from_ms(50), &task);
     assert_eq!(&eeprom.memory(&mut b.mcu.sim)[..8], b"PY32F00\0");
@@ -750,7 +750,7 @@ fn the_py32f072s_usb_echoes_and_wakes_from_stop_mode() {
             port.open(&device, LineCoding::new(115_200)).await.unwrap();
             for data in [&b"Hello"[..], &long] {
                 port.send(data).await;
-                assert_eq!(port.receive_bytes(data.len()).await, data);
+                assert_eq!(port.bytes_receive(data.len()).await, data);
             }
             port.close().await.unwrap();
 
@@ -778,7 +778,7 @@ fn the_py32f072s_can_controller_sends_when_the_time_master_has_it() {
     let mut b = Board::new(py32f072::device(), "py32f072-ttcan");
     b.console = ["PA9", "PA10"];
     let pins = can::Pins { tx: b.pin("PB9"), rx: b.pin("PB8") };
-    let bus = b.mcu.sim.add_net("CAN");
+    let bus = b.mcu.sim.net_add("CAN");
     b.drive(bus, Drive::PullUp);
     let mut bench = b.mcu.sim.build(b.bench);
     can::transceiver(&mut bench, pins, bus, Time::from_ns(200));
@@ -811,7 +811,7 @@ fn the_py32f072s_can_controller_exchanges_messages_and_recovers_from_bus_off() {
     let mut b = Board::new(py32f072::device(), "py32f072-can");
     b.console = ["PA9", "PA10"];
     let pins = can::Pins { tx: b.pin("PB9"), rx: b.pin("PB8") };
-    let bus = b.mcu.sim.add_net("CAN");
+    let bus = b.mcu.sim.net_add("CAN");
     b.drive(bus, Drive::PullUp);
     let noise = b.drive(bus, Drive::HighZ);
     let mut bench = b.mcu.sim.build(b.bench);

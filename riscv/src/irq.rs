@@ -93,7 +93,7 @@ impl Xh3irq {
 
     /// Set the external interrupt lines, bit n for IRQ n. Lines past the
     /// last interrupt are ignored.
-    pub fn set_lines(&mut self, lines: u64) {
+    pub fn lines_set(&mut self, lines: u64) {
         self.lines = lines & self.exists;
     }
 
@@ -133,7 +133,7 @@ impl Xh3irq {
     /// or clear MRETEIRQ on entry to any other trap.
     ///
     /// RP2350 datasheet f6dffdf503a8, section 3.8.6.1.5.
-    pub fn enter_trap(&mut self, external: bool) {
+    pub fn trap_enter(&mut self, external: bool) {
         if external {
             self.pppreempt = self.ppreempt;
             self.ppreempt = self.preempt & 0xF;
@@ -163,7 +163,7 @@ impl Xh3irq {
     }
 
     /// Write `window` to the 16-bit window `index` of the bit array `bits`.
-    fn set_window(&self, bits: u64, index: u32, window: u32) -> u64 {
+    fn window_set(&self, bits: u64, index: u32, window: u32) -> u64 {
         let shift = index * 16;
         if shift >= MAX_IRQS {
             return bits;
@@ -233,8 +233,8 @@ impl Xh3irq {
     pub fn write(&mut self, addr: u16, raw: u32, value: u32) {
         let index = raw & 0x1F;
         match addr {
-            MEIEA => self.enabled = self.set_window(self.enabled, index, value >> 16),
-            MEIFA => self.forced = self.set_window(self.forced, index, value >> 16),
+            MEIEA => self.enabled = self.window_set(self.enabled, index, value >> 16),
+            MEIFA => self.forced = self.window_set(self.forced, index, value >> 16),
             MEIPRA => {
                 let first = (raw & 0x7F) * 4;
                 for i in (0..4).filter(|&i| first + i < MAX_IRQS) {

@@ -19,7 +19,7 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Peripheral, Reset, Size};
 
-use super::f3::{port_value, set_exticr};
+use super::f3::{exticr_set, port_value};
 use crate::gate::Gate;
 use crate::{
     BootMemory, Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
@@ -106,7 +106,7 @@ impl Syscfg {
     }
 
     /// Write SYSCFG_MEMRMP, section 7.2.1.
-    fn write_memrmp(&self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn memrmp_write(&self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         match value {
             0b00 => self.show(BootMemory::Flash, cx),
             0b11 => self.show(BootMemory::Sram, cx),
@@ -119,7 +119,7 @@ impl Syscfg {
 }
 
 /// Set the port of each line of SYSCFG_EXTICRx `index`.
-fn write_exticr(index: usize, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+fn exticr_write(index: usize, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
     if value & !0xFFFF != 0 {
         return refused("setting a reserved bit of SYSCFG_EXTICRx");
     }
@@ -129,7 +129,7 @@ fn write_exticr(index: usize, value: u32, cx: &mut BusCx) -> Result<(), Peripher
     if (4 * index..4 * index + 4).any(|line| port(port_value(&exticr, line), line).is_none()) {
         return refused("a reserved value of SYSCFG_EXTICRx");
     }
-    set_exticr(old, exticr, cx)
+    exticr_set(old, exticr, cx)
 }
 
 impl MemoryMapped for Syscfg {
@@ -152,9 +152,9 @@ impl MemoryMapped for Syscfg {
     ) -> Result<(), PeripheralFault> {
         match self.check(addr, size, cx)? {
             offset @ EXTICR1..=EXTICR4 => {
-                write_exticr(((offset - EXTICR1) / 4) as usize, value, cx)
+                exticr_write(((offset - EXTICR1) / 4) as usize, value, cx)
             }
-            MEMRMP => self.write_memrmp(value, cx),
+            MEMRMP => self.memrmp_write(value, cx),
             PMC if value == ADC1DC2 => refused("the ADC's accuracy option (SYSCFG_PMC ADC1DC2)"),
             CMPCR if value == CMP_PD => refused("the I/O compensation cell (SYSCFG_CMPCR CMP_PD)"),
             _ if value != 0 => refused("setting a reserved bit of SYSCFG"),
@@ -177,7 +177,7 @@ impl Peripheral for Syscfg {
     /// EXTI lines, unless that moves one that EXTI watches.
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.show(BootMemory::Flash, cx);
-        set_exticr(cx.shared::<Shared>().exticr, [0; 4], cx)
+        exticr_set(cx.shared::<Shared>().exticr, [0; 4], cx)
     }
 }
 

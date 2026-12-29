@@ -4,7 +4,7 @@
 
 use microsim_core::param::Param;
 use microsim_core::sim::{Quantity, Sim};
-use microsim_loader::{EM_AVR, parse_elf};
+use microsim_loader::{EM_AVR, elf_parse};
 
 use super::*;
 use crate::device::Device;
@@ -131,7 +131,7 @@ fn the_temperature_sensor_reads_the_temperature_as_it_is_sampled() {
         let temperature = Quantity::new(&sim, 25.0);
         let board = on(atmega328p::device()).temperature(temperature.clone());
         let mut mcu = board.build_in(sim).unwrap();
-        mcu.load(&parse_elf(CONVERT, EM_AVR).unwrap()).unwrap();
+        mcu.load(&elf_parse(CONVERT, EM_AVR).unwrap()).unwrap();
         (mcu.cpu.r[16], mcu.cpu.r[17]) = (START, VINT | SENSOR);
         step_to(&mut mcu, CONVERT, "written");
         let sampled = Time::from_ns((enabled_at(&mcu) + 64 + 27 * 64) * 125 / 2);
@@ -184,7 +184,7 @@ fn refs_00_takes_the_voltage_of_aref_as_the_reference() {
         let mut mcu = chip(on(device).aref(), CONVERT, START, AREF, 0);
         hold(&mut mcu, "PC0", 1.0);
         let (net, gnd) = (crate::testing::aref(&mcu, device), mcu.rails.gnd);
-        mcu.sim.add_source(net, gnd, 2.5);
+        mcu.sim.source_add(net, gnd, 2.5);
         step_to(&mut mcu, CONVERT, "read");
         assert_eq!(read(&mcu), 409, "{}", device.name);
     }
@@ -292,7 +292,7 @@ fn the_comparators_interrupt_wakes_the_chip_from_idle_mode() {
         hold(&mut mcu, "PD7", 2.0);
         mcu.advance_to(Time::from_us(20)).unwrap();
         assert!(mcu.cpu.sleeping);
-        mcu.sim.set_source(ain0, 3.0);
+        mcu.sim.source_set(ain0, 3.0);
         mcu.advance_to(Time::from_us(40)).unwrap();
         assert_eq!(mcu.cpu.r[22], 1, "{}", device.name);
         assert_eq!(acsr(&mcu) & ACO, ACO, "{}", device.name);

@@ -84,7 +84,7 @@ fn add<const N: usize>(
     output: Out,
     delays: Timing,
 ) {
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let (mut output, enabled) = (output.clone(), enabled.clone());
         async move {
             let drives = |enabled: Option<bool>| match enabled {

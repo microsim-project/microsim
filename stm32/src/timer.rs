@@ -2415,14 +2415,14 @@ pub fn add_on(
     let outputs = (1..=caps.pins)
         .map(|n| {
             let signal = cx.signal(&format!("{name}_CH{n}"));
-            cx.sim.add_driver(signal, INTERNAL)
+            cx.sim.driver_add(signal, INTERNAL)
         })
         .collect();
     let complements = (1..=caps.pins)
         .map(|n| {
             caps.complementary(n - 1).then(|| {
                 let signal = cx.signal(&format!("{name}_CH{n}N"));
-                cx.sim.add_driver(signal, INTERNAL)
+                cx.sim.driver_add(signal, INTERNAL)
             })
         })
         .collect();
@@ -2439,7 +2439,7 @@ pub fn add_on(
                 return Break::new(source, cx.signal(&signal), None);
             }
             let output = cx.signal(&signal);
-            let output = cx.sim.add_driver(output, INTERNAL);
+            let output = cx.sim.driver_add(output, INTERNAL);
             Break::new(source, cx.signal(&input_signal(&signal)), Some(output))
         });
     let mut breaks: Vec<_> = breaks.collect();
@@ -2456,7 +2456,7 @@ pub fn add_on(
         .filter(|&(field, _)| caps.cr2 & field != 0)
         .map(|(field, signal)| {
             let signal = cx.signal(&signal);
-            let driver = cx.sim.add_driver(signal, INTERNAL);
+            let driver = cx.sim.driver_add(signal, INTERNAL);
             TriggerOutput { field, driver, driven: None, pulsed_at: None }
         })
         .collect();
@@ -2493,7 +2493,7 @@ fn requests(caps: &Capabilities, name: &str, cx: &mut Context) -> Vec<Request> {
             let net = cx.signal(&signal);
             Request {
                 enables,
-                driver: cx.sim.add_driver(net, INTERNAL),
+                driver: cx.sim.driver_add(net, INTERNAL),
                 net,
                 acknowledge: cx.signal(&dmamux::acknowledge_of(&signal)),
                 ready: cx.signal(&dmamux::ready_of(&signal)),
@@ -2593,12 +2593,12 @@ async fn behaviour(cx: Cx<Regs>) {
         let (wake, clocked, watched) = cx.access(|regs, bus| {
             let now = bus.cycle;
             regs.catch_up(bus);
-            regs.drive_outputs(bus);
+            regs.outputs_drive(bus);
             regs.drive_breaks(bus);
-            regs.drive_triggers(bus);
+            regs.triggers_drive(bus);
             regs.drive_requests(bus);
             regs.tell_gate(bus);
-            regs.check_captured_clocks(bus);
+            regs.captured_clocks_check(bus);
             let wake = regs.next_wake(now).into_iter().chain(regs.next_capture(bus)).min();
             (wake, regs.captures_a_clock(bus), regs.watched(bus))
         });
@@ -2612,7 +2612,7 @@ async fn behaviour(cx: Cx<Regs>) {
         first(iter::once(cx.written()).chain(wake).chain(clock).chain(changes)).await;
         while cx.early() {
             let breaks = cx.access(|regs, bus| {
-                regs.follow_breaks(bus);
+                regs.breaks_follow(bus);
                 regs.breaks.iter().map(|brk| brk.net).collect::<Vec<_>>()
             });
             first(iter::once(cx.edge()).chain(breaks.into_iter().map(|net| cx.changed(net)))).await;
@@ -2923,7 +2923,7 @@ pub struct Regs {
     /// The clock tree keeps it while CEN is.
     ck_psc: u64,
     /// Whether the clock tree keeps the timer's clock for it, as CEN was at the
-    /// last [`Regs::hold_clock`].
+    /// last [`Regs::clock_hold`].
     held: bool,
     /// What the clock tree was last told: see [`Regs::tell_gate`].
     told: Hold,
@@ -2984,7 +2984,7 @@ fn reserved(value: u32, bits: u32, what: &'static str) -> Result<(), PeripheralF
 
 /// Refuse a `value` of a field that selects a TIx from its pin, 0, and
 /// `sources` if it is not one of them, as `reserved`, or has no model.
-fn check_source(
+fn source_check(
     value: u32,
     sources: &[(u32, TiSource)],
     reserved: &'static str,
@@ -3167,7 +3167,7 @@ impl Regs {
     /// Take the DMA's acknowledges that reached the timer at or before the
     /// cycle being processed: each releases its request (RM0490 rev 6 section
     /// 11.4.3).
-    fn follow_acknowledges(&mut self, cx: &BusCx) {
+    fn acknowledges_follow(&mut self, cx: &BusCx) {
         let now = cx.time();
         for (index, request) in self.requests.iter_mut().enumerate() {
             if cx.nets.changes_since(request.acknowledge, &mut request.seen, now).next().is_some() {
@@ -3225,7 +3225,7 @@ impl Regs {
     }
 
     /// Drive the trigger outputs whose level changed.
-    fn drive_triggers(&mut self, cx: &mut BusCx) {
+    fn triggers_drive(&mut self, cx: &mut BusCx) {
         if self.triggers.is_empty() {
             return;
         }
@@ -3263,10 +3263,10 @@ impl Regs {
     /// Catch up with every change of the inputs and every tick at or before
     /// the cycle being processed.
     pub fn catch_up(&mut self, cx: &mut BusCx) {
-        self.follow_acknowledges(cx);
-        self.follow_inputs(cx);
+        self.acknowledges_follow(cx);
+        self.inputs_follow(cx);
         self.sync(cx.cycle);
-        self.hold_clock(cx);
+        self.clock_hold(cx);
     }
 
     /// Catch up with every tick at or before `cycle`.
@@ -3298,7 +3298,7 @@ impl Regs {
             self.cnt += ticks;
         }
         if ticks > 0 {
-            self.track_matches();
+            self.matches_track();
         }
     }
 
@@ -3330,7 +3330,7 @@ impl Regs {
 
     /// Note whether CNT equals each CCRx, after ticks that raise no compare
     /// event or a change that cannot.
-    fn track_matches(&mut self) {
+    fn matches_track(&mut self) {
         for channel in &mut self.channels {
             channel.matched = self.cnt == channel.ccr_now;
         }
@@ -3415,7 +3415,7 @@ impl Regs {
             }
         }
         if past_arr {
-            self.enable_full_outputs();
+            self.full_outputs_enable();
         }
         self.compare();
     }
@@ -3520,7 +3520,7 @@ impl Regs {
                 }
             }
         }
-        self.clear_outputs();
+        self.outputs_clear();
     }
 
     // ---- input capture ----
@@ -3586,7 +3586,7 @@ impl Regs {
     /// effect by then, in the order of their times. The counter catches up to
     /// each first, so that a capture takes CNT as it is at that cycle and a
     /// break clears MOE before the update events after it.
-    fn follow_inputs(&mut self, cx: &mut BusCx) {
+    fn inputs_follow(&mut self, cx: &mut BusCx) {
         enum Event {
             Capture(usize, Level),
             /// A capture at an edge that rises or not, which the prescaler has
@@ -3668,7 +3668,7 @@ impl Regs {
     /// edge, which in Stop mode is the first after the chip wakes: "This is
     /// done asynchronously so that it works even if no clock is provided to the
     /// timer."
-    fn follow_breaks(&mut self, cx: &mut BusCx) {
+    fn breaks_follow(&mut self, cx: &mut BusCx) {
         // Not up to the edge, as more can change until then.
         let now = cx.moment();
         let unit = self.timer_clock(cx);
@@ -3691,7 +3691,7 @@ impl Regs {
         }
         if looked && self.bdtr & MOE == 0 {
             // What else changes at the edge is not to show yet.
-            self.drive_levels(cx.cycle.saturating_sub(1), cx);
+            self.levels_drive(cx.cycle.saturating_sub(1), cx);
         }
     }
 
@@ -3741,9 +3741,9 @@ impl Regs {
         let brk = &mut self.breaks[which];
         (brk.enabled, brk.active) = (enabled, active);
         if active && !was {
-            self.clear_moe(source, cycle);
+            self.moe_clear(source, cycle);
             self.raise(source.flag(), cycle);
-            self.signal_break(which, cycle, false, cx);
+            self.break_signal(which, cycle, false, cx);
         }
         let brk = &mut self.breaks[which];
         if !active && brk.signalled_at.is_some_and(|at| cycle < at) {
@@ -3767,7 +3767,7 @@ impl Regs {
 
     /// Clear MOE at `cycle` for a break from `source`, and set what the
     /// outputs go to. Table 78: break 1 has priority over break 2.
-    fn clear_moe(&mut self, source: BreakSource, cycle: u64) {
+    fn moe_clear(&mut self, source: BreakSource, cycle: u64) {
         let was_set = self.bdtr & MOE != 0;
         self.bdtr &= !MOE;
         if source == BreakSource::Bkin2 {
@@ -3813,7 +3813,7 @@ impl Regs {
     /// ES0418 rev 6 section 2.8.4: "not functional when the pulse width on
     /// break/break2 input is lower than two tim_ker_clk periods. This
     /// limitation is also valid when software break events are generated".
-    fn signal_break(&mut self, which: usize, cycle: u64, software: bool, cx: &mut BusCx) {
+    fn break_signal(&mut self, which: usize, cycle: u64, software: bool, cx: &mut BusCx) {
         if !self.is_bidirectional(which, cycle) || self.breaks[which].signalled_at.is_some() {
             return;
         }
@@ -4079,7 +4079,7 @@ impl Regs {
     /// Drive the pins as [`Regs::output_levels`] says, where that changed,
     /// first noting where OCxREF changed and the dead-time as the clock tree
     /// has it.
-    fn drive_outputs(&mut self, cx: &mut BusCx) {
+    fn outputs_drive(&mut self, cx: &mut BusCx) {
         let now = cx.cycle;
         let ck_int = self.timer_clock(cx);
         self.dead_time = self.dead_time_of(ck_int);
@@ -4091,12 +4091,12 @@ impl Regs {
                 (channel.ref_seen, channel.ref_at) = (reference, now);
             }
         }
-        self.drive_levels(now, cx);
+        self.levels_drive(now, cx);
     }
 
     /// Drive the pins with their [`Regs::output_levels`] at the cycle `now`,
     /// where those changed.
-    fn drive_levels(&mut self, now: u64, cx: &mut BusCx) {
+    fn levels_drive(&mut self, now: u64, cx: &mut BusCx) {
         let drive = |level: Option<bool>| match level {
             None => Drive::HighZ,
             Some(true) => Drive::High,
@@ -4148,7 +4148,7 @@ impl Regs {
             reg::CCMR2 if self.channels.len() > 2 => self.ccmr_preload[1],
             reg::CCMR3 if self.channels.len() > 4 => self.ccmr_preload[2],
             reg::CCER if !self.channels.is_empty() => self.ccer_preload,
-            reg::CNT => self.read_cnt(),
+            reg::CNT => self.cnt_read(),
             reg::PSC => self.psc,
             reg::ARR => self.arr,
             register if self.channel_of(register).is_some() => {
@@ -4173,7 +4173,7 @@ impl Regs {
         (0..self.caps.pins as u32).map(|index| bit << (step * index)).fold(0, |a, b| a | b)
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -4186,19 +4186,19 @@ impl Regs {
             return Err(PeripheralFault::Unmodelled { what });
         }
         match register {
-            reg::CR1 => self.write_cr1(value, cx)?,
-            reg::CR2 if caps.cr2 != 0 => self.write_cr2(value, cx)?,
-            reg::SMCR if caps.slave() || caps.null_smcr => self.write_smcr(value, cx)?,
-            reg::DIER => self.write_dier(value)?,
+            reg::CR1 => self.cr1_write(value, cx)?,
+            reg::CR2 if caps.cr2 != 0 => self.cr2_write(value, cx)?,
+            reg::SMCR if caps.slave() || caps.null_smcr => self.smcr_write(value, cx)?,
+            reg::DIER => self.dier_write(value)?,
             // rc_w0: writing 0 clears a flag. Other bits are left alone, as
             // firmware commonly clears a flag by writing its complement.
             reg::SR => self.sr &= value | self.held_flags(),
-            reg::EGR => self.write_egr(value, cx)?,
-            reg::CCMR1 if !self.channels.is_empty() => self.write_ccmr(0, value, cx)?,
-            reg::CCMR2 if self.channels.len() > 2 => self.write_ccmr(1, value, cx)?,
-            reg::CCMR3 if self.channels.len() > 4 => self.write_ccmr(2, value, cx)?,
-            reg::CCER if !self.channels.is_empty() => self.write_ccer(value, cx)?,
-            reg::CNT => self.write_cnt(value, cx.cycle)?,
+            reg::EGR => self.egr_write(value, cx)?,
+            reg::CCMR1 if !self.channels.is_empty() => self.ccmr_write(0, value, cx)?,
+            reg::CCMR2 if self.channels.len() > 2 => self.ccmr_write(1, value, cx)?,
+            reg::CCMR3 if self.channels.len() > 4 => self.ccmr_write(2, value, cx)?,
+            reg::CCER if !self.channels.is_empty() => self.ccer_write(value, cx)?,
+            reg::CNT => self.cnt_write(value, cx.cycle)?,
             reg::PSC => {
                 reserved(value, 0xFFFF, "a reserved bit of TIMx_PSC")?;
                 self.psc = value;
@@ -4212,15 +4212,15 @@ impl Regs {
                         what: "a timer auto-reload value of 0, which blocks the counter",
                     });
                 }
-                self.check_pulses(self.control(), value)?;
+                self.pulses_check(self.control(), value)?;
                 if self.cr1 & ARPE == 0 {
-                    self.check_arr(value)?;
+                    self.arr_check(value)?;
                     self.arr_now = value;
                 }
                 self.arr = value;
             }
             register if self.channel_of(register).is_some() => {
-                self.write_ccr(self.channel_of(register).unwrap(), value, cx.cycle)?;
+                self.ccr_write(self.channel_of(register).unwrap(), value, cx.cycle)?;
             }
             reg::RCR if caps.rcr != 0 || caps.null_rcr => {
                 reserved(value, caps.rcr, "a reserved bit of TIMx_RCR")?;
@@ -4228,7 +4228,7 @@ impl Regs {
                 // the next update event that it makes.
                 self.rcr = value;
             }
-            reg::BDTR if caps.breaks() => self.write_bdtr(value, cx)?,
+            reg::BDTR if caps.breaks() => self.bdtr_write(value, cx)?,
             reg::DCR if caps.burst => {
                 reserved(value, DBL | DBA, "a reserved bit of TIMx_DCR")?;
                 // Sections 17.4.21, 18.4.20 and 20.6.15: DBL goes up to
@@ -4245,20 +4245,20 @@ impl Regs {
             reg::AF1 if caps.af1 == Some(0) => {
                 reserved(value, 0, "a reserved TIMx_AF1 value")?;
             }
-            reg::AF1 if caps.af1.is_some() => self.write_af1(value, cx)?,
-            reg::AF2 if caps.af2 != 0 => self.write_af2(value, cx)?,
-            reg::OR1 if caps.or1 => self.write_or1(value)?,
+            reg::AF1 if caps.af1.is_some() => self.af1_write(value, cx)?,
+            reg::AF2 if caps.af2 != 0 => self.af2_write(value, cx)?,
+            reg::OR1 if caps.or1 => self.or1_write(value)?,
             reg::OR if caps.remapped() => {
                 if let Some(&(_, what)) = caps.remaps.iter().find(|(mask, _)| value & mask != 0) {
                     return Err(PeripheralFault::Unmodelled { what });
                 }
                 let ti1_rmp = if caps.ti1_rmp.is_empty() { 0 } else { TI1_RMP };
                 reserved(value, ti1_rmp, "a reserved bit of TIMx_OR")?;
-                check_source(value, caps.ti1_rmp, "a reserved TI1_RMP value in TIMx_OR")?;
-                self.check_ti1_free(value != self.or1)?;
+                source_check(value, caps.ti1_rmp, "a reserved TI1_RMP value in TIMx_OR")?;
+                self.ti1_free_check(value != self.or1)?;
                 self.or1 = value;
             }
-            reg::TISEL if caps.tisel != Tisel::Absent => self.write_tisel(value)?,
+            reg::TISEL if caps.tisel != Tisel::Absent => self.tisel_write(value)?,
             _ if fields.any(|&(_, bits, _)| bits == u32::MAX) => {}
             _ => return Err(self.names.no_model(offset)),
         }
@@ -4272,7 +4272,7 @@ impl Regs {
 
     /// Take a write of TIMx_AF1, whose ETR sources and break comparators are
     /// refused.
-    fn write_af1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn af1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let caps = self.caps;
         reserved(value, caps.af1.unwrap_or(0), "a reserved bit of TIMx_AF1")?;
         // Section 17.4.26, of each of its bits: "can not be modified as long
@@ -4296,7 +4296,7 @@ impl Regs {
     }
 
     /// Take a write of TIM1_AF2, whose break comparators are refused.
-    fn write_af2(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn af2_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         reserved(value, self.caps.af2, "a reserved bit of TIMx_AF2")?;
         // Section 17.4.27, as TIMx_AF1.
         if self.lock_level() >= 1 {
@@ -4315,7 +4315,7 @@ impl Regs {
     /// OCREF clear, which OCREF_CLR selects a comparator for, is refused, so
     /// the selection is kept. 10, COMP3, is on the G0B1 and G0C1 only, and 11
     /// is reserved.
-    fn write_or1(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn or1_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         reserved(value, OCREF_CLR, "a reserved bit of TIMx_OR1")?;
         if value > 0b01 {
             return Err(PeripheralFault::Unmodelled {
@@ -4328,14 +4328,14 @@ impl Regs {
 
     /// Take a write of TIMx_DIER, with the interrupt and DMA request enables
     /// this timer has.
-    fn write_dier(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn dier_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         reserved(value, self.caps.dier, "a reserved bit of TIMx_DIER")?;
         self.dier = value;
         Ok(())
     }
 
     /// Generate the events that a write of TIMx_EGR asks for.
-    fn write_egr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn egr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         reserved(value, self.caps.egr, "a reserved bit of TIMx_EGR")?;
         if value & COMG != 0 && self.cr2 & CCPC == 0 {
             // Section 17.4.6: "When CCPC bit is set, it allows CCxE, CCxNE and
@@ -4351,8 +4351,8 @@ impl Regs {
             });
         }
         if value & UG != 0 {
-            self.generate_update(cx.cycle);
-            self.hold_clock(cx);
+            self.update_generate(cx.cycle);
+            self.clock_hold(cx);
         }
         // Section 18.4.6: with the channel an output, "CC1IF flag is
         // set". With it an input, "The current value of the counter is
@@ -4378,10 +4378,10 @@ impl Regs {
             if value & event == 0 {
                 continue;
             }
-            self.clear_moe(source, cx.cycle);
+            self.moe_clear(source, cx.cycle);
             self.raise(source.flag(), cx.cycle);
             if let Some(which) = self.breaks.iter().position(|brk| brk.source == source) {
-                self.signal_break(which, cx.cycle, true, cx);
+                self.break_signal(which, cx.cycle, true, cx);
             }
         }
         Ok(())
@@ -4389,7 +4389,7 @@ impl Regs {
 
     /// Take a write of TIMx_CCER, and start capturing on the input channels it
     /// enables.
-    fn write_ccer(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn ccer_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let complementary = (0..self.caps.pins)
             .filter(|&index| self.caps.complementary(index))
             .fold(0, |bits, index| bits | CC1NE << (4 * index));
@@ -4407,17 +4407,17 @@ impl Regs {
         let held = self.preloaded(self.cr2).1;
         let active = value & !held | self.ccer & held;
         for (ccmr, ccer) in [(self.ccmr, active), (self.ccmr_preload, value)] {
-            self.check_channels(ccmr, ccer)?;
-            self.check_slave(self.control(), self.cr2, self.smcr, ccmr, ccer)?;
+            self.channels_check(ccmr, ccer)?;
+            self.slave_check(self.control(), self.cr2, self.smcr, ccmr, ccer)?;
             self.check_idle(self.cr2, ccer, self.bdtr, self.off)?;
         }
         self.ccer_preload = value;
-        self.set_ccer(active, cx);
+        self.ccer_set(active, cx);
         Ok(())
     }
 
     /// Have the bits of TIMx_CCER act as `value`, which is checked.
-    fn set_ccer(&mut self, value: u32, cx: &mut BusCx) {
+    fn ccer_set(&mut self, value: u32, cx: &mut BusCx) {
         let old = std::mem::replace(&mut self.ccer, value);
         for index in 0..self.channels.len() {
             let enable = cce(index + 1);
@@ -4425,13 +4425,13 @@ impl Regs {
                 self.start_capture(index, cx);
             }
         }
-        self.follow_triggers(cx);
+        self.triggers_follow(cx);
         // CCxP moves the level that gated mode counts at.
-        self.follow_clock(cx);
+        self.clock_follow(cx);
     }
 
     /// Take a write of channel `index`'s TIMx_CCRx.
-    fn write_ccr(&mut self, index: usize, value: u32, cycle: u64) -> Result<(), PeripheralFault> {
+    fn ccr_write(&mut self, index: usize, value: u32, cycle: u64) -> Result<(), PeripheralFault> {
         let grouped = if index == 4 { value & GC5C } else { 0 };
         let value = value & !grouped;
         reserved(value, self.caps.counter, "a reserved bit of TIMx_CCRx")?;
@@ -4446,7 +4446,7 @@ impl Regs {
             return Ok(());
         }
         if self.pulses(index, self.ccmr_preload, self.ccer_preload) {
-            check_pulse(value, self.down, self.arr)?;
+            pulse_check(value, self.down, self.arr)?;
         }
         if index == 4 {
             self.grouped = grouped;
@@ -4474,7 +4474,7 @@ impl Regs {
     }
 
     /// Take a write of TIMx_TISEL.
-    fn write_tisel(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn tisel_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         match self.caps.tisel {
             Tisel::Absent => unreachable!("a timer without TIMx_TISEL has no register there"),
             Tisel::Reserved => reserved(value, 0, "a reserved TIMx_TISEL value")?,
@@ -4482,17 +4482,17 @@ impl Regs {
                 for input in 0..4 {
                     let field = value >> (8 * input) & 0xFF;
                     let sources = inputs.get(input).copied().unwrap_or_default();
-                    check_source(field, sources, "a reserved TIMx_TISEL value")?;
+                    source_check(field, sources, "a reserved TIMx_TISEL value")?;
                 }
             }
         }
-        self.check_ti1_free(value != self.tisel)?;
+        self.ti1_free_check(value != self.tisel)?;
         self.tisel = value;
         Ok(())
     }
 
     /// Whether ARR can take `arr` at once, without preload.
-    fn check_arr(&self, arr: u32) -> Result<(), PeripheralFault> {
+    fn arr_check(&self, arr: u32) -> Result<(), PeripheralFault> {
         // Counting up centre-aligned, the counter would never reach ARR = CNT.
         if arr < self.cnt || (self.centre() && !self.down && arr == self.cnt) {
             return Err(PeripheralFault::Unmodelled {
@@ -4514,7 +4514,7 @@ impl Regs {
         (channel as usize) < self.caps.pins
     }
 
-    fn write_cr2(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr2_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         // Section 17.4.2: OISx and OISxN "can not be modified as long as LOCK
         // level 1, 2 or 3 has been programmed".
         let locked = if self.lock_level() >= 1 { self.caps.cr2 & IDLE_LEVELS } else { 0 };
@@ -4530,7 +4530,7 @@ impl Regs {
             "timer commutation by the trigger input (CCUS) on a timer without one"
         } else {
             for (ccmr, ccer) in self.compare_controls() {
-                self.check_slave(self.control(), value, self.smcr, ccmr, ccer)?;
+                self.slave_check(self.control(), value, self.smcr, ccmr, ccer)?;
                 self.check_idle(value, ccer, self.bdtr, self.off)?;
             }
             // CCUS acts only with CCPC, OISxN only on channels with a
@@ -4544,15 +4544,15 @@ impl Regs {
             if value & CCPC == 0 {
                 // Section 17.4.2: "CCxE, CCxNE and OCxM bits are not
                 // preloaded".
-                self.take_preload(cx);
+                self.preload_take(cx);
             }
-            self.follow_triggers(cx);
+            self.triggers_follow(cx);
             return Ok(());
         };
         Err(PeripheralFault::Unmodelled { what })
     }
 
-    fn write_bdtr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn bdtr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !self.caps.bdtr != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of TIMx_BDTR" });
         }
@@ -4674,7 +4674,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !self.caps.cr1 != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of TIMx_CR1" });
         }
@@ -4682,8 +4682,8 @@ impl Regs {
             return Err(PeripheralFault::Unmodelled { what: "the reserved TIMx_CR1 CKD value 11" });
         }
         for (ccmr, ccer) in self.compare_controls() {
-            self.check_channels(ccmr, ccer)?;
-            self.check_slave(value, self.cr2, self.smcr, ccmr, ccer)?;
+            self.channels_check(ccmr, ccer)?;
+            self.slave_check(value, self.cr2, self.smcr, ccmr, ccer)?;
         }
         let old = self.cr1;
         let running = old & CEN != 0;
@@ -4712,7 +4712,7 @@ impl Regs {
             });
         }
         if value & ARPE == 0 && self.arr != self.arr_now {
-            self.check_arr(self.arr)?;
+            self.arr_check(self.arr)?;
         }
         let arr_now = if value & ARPE == 0 { self.arr } else { self.arr_now };
         let start = !running && value & CEN != 0;
@@ -4725,14 +4725,14 @@ impl Regs {
         self.cr1 = value & !(DIR | CEN) | self.cr1 & CEN;
         self.down = down;
         self.enable(value & CEN != 0, cx);
-        self.follow_clock(cx);
+        self.clock_follow(cx);
         self.compare();
         Ok(())
     }
 
     /// TIMx_CNT as firmware reads it: with UIFREMAP set, bit 31 is UIFCPY,
     /// over `CNT[31]` of a 32-bit counter (sections 22.4.12 and 22.4.13).
-    fn read_cnt(&self) -> u32 {
+    fn cnt_read(&self) -> u32 {
         if self.cr1 & UIFREMAP == 0 {
             self.cnt
         } else {
@@ -4740,7 +4740,7 @@ impl Regs {
         }
     }
 
-    fn write_cnt(&mut self, value: u32, cycle: u64) -> Result<(), PeripheralFault> {
+    fn cnt_write(&mut self, value: u32, cycle: u64) -> Result<(), PeripheralFault> {
         // UIFCPY is read-only, and only reads see it. A write of a 32-bit
         // counter takes bit 31 as `CNT[31]`, with UIFREMAP set or not, as a
         // revision B STM32G071 does. A 16-bit counter has nothing at bit 31,
@@ -4777,7 +4777,7 @@ impl Regs {
     /// UG: clear the counter and the prescaler, or set the counter to ARR
     /// counting down, with an update event unless UDIS is set (section
     /// 18.4.6).
-    fn generate_update(&mut self, cycle: u64) {
+    fn update_generate(&mut self, cycle: u64) {
         // Section 20.4.3: "the repetition counter is reloaded".
         self.repetitions = self.rcr;
         self.pulse_trigger(mms::RESET, cycle);
@@ -4803,7 +4803,7 @@ impl Regs {
 
     /// Refuse an output compare mode OCxM, `mode`, of channel `index`, from 0,
     /// that is not modelled or that the timer does not have.
-    fn check_mode(&self, index: usize, mode: u32) -> Result<(), PeripheralFault> {
+    fn mode_check(&self, index: usize, mode: u32) -> Result<(), PeripheralFault> {
         let second = self.caps.generation == Generation::Second;
         let what = match mode {
             0b0000..=0b0111 => return Ok(()),
@@ -4823,7 +4823,7 @@ impl Regs {
     }
 
     /// TIMx_CCMR1, or for `index` 1 TIMx_CCMR2 and for 2 TIM1_CCMR3.
-    fn write_ccmr(
+    fn ccmr_write(
         &mut self,
         index: usize,
         value: u32,
@@ -4857,8 +4857,8 @@ impl Regs {
         ccmr[index] = value & !held | ccmr[index] & held;
         preload[index] = value;
         for (ccmr, ccer) in [(ccmr, self.ccer), (preload, self.ccer_preload)] {
-            self.check_channels(ccmr, ccer)?;
-            self.check_slave(self.control(), self.cr2, self.smcr, ccmr, ccer)?;
+            self.channels_check(ccmr, ccer)?;
+            self.slave_check(self.control(), self.cr2, self.smcr, ccmr, ccer)?;
         }
         for index in channels {
             let n = index + 1;
@@ -4887,10 +4887,10 @@ impl Regs {
             if selection != 0 {
                 continue;
             }
-            self.check_mode(index, mode_of(preload, index))?;
+            self.mode_check(index, mode_of(preload, index))?;
         }
         self.ccmr_preload = preload;
-        self.set_ccmr(ccmr, cx);
+        self.ccmr_set(ccmr, cx);
         Ok(())
     }
 
@@ -4915,13 +4915,13 @@ impl Regs {
     }
 
     /// Have the bits of the TIMx_CCMRx act as `ccmr`, which is checked.
-    fn set_ccmr(&mut self, ccmr: [u32; 3], cx: &mut BusCx) {
+    fn ccmr_set(&mut self, ccmr: [u32; 3], cx: &mut BusCx) {
         let old: Vec<u32> = (0..self.channels.len()).map(|index| self.mode(index)).collect();
         // A capture moves CCRx without a compare: a channel that becomes an
         // output starts from what its CCRx and CNT are.
-        self.track_matches();
+        self.matches_track();
         self.ccmr = ccmr;
-        self.follow_triggers(cx);
+        self.triggers_follow(cx);
         for (index, old) in old.into_iter().enumerate() {
             if self.is_input(index) {
                 continue;
@@ -4979,25 +4979,25 @@ impl Regs {
     }
 
     /// Have the preloaded bits act.
-    fn take_preload(&mut self, cx: &mut BusCx) {
+    fn preload_take(&mut self, cx: &mut BusCx) {
         if self.ccmr != self.ccmr_preload {
-            self.set_ccmr(self.ccmr_preload, cx);
+            self.ccmr_set(self.ccmr_preload, cx);
         }
         if self.ccer != self.ccer_preload {
-            self.set_ccer(self.ccer_preload, cx);
+            self.ccer_set(self.ccer_preload, cx);
         }
     }
 
     /// A commutation event at `cycle`: the preloaded bits act on all channels
     /// at once, and COMIF is set (section 17.3.19).
     fn commute(&mut self, cycle: u64, cx: &mut BusCx) {
-        self.take_preload(cx);
+        self.preload_take(cx);
         self.raise(COMIF, cycle);
     }
 
     /// Whether the channels can be set up as `cr1`, `ccmr` and `ccer` would
     /// have them.
-    fn check_channels(&self, ccmr: [u32; 3], ccer: u32) -> Result<(), PeripheralFault> {
+    fn channels_check(&self, ccmr: [u32; 3], ccer: u32) -> Result<(), PeripheralFault> {
         for index in 0..self.channels.len() {
             let n = index + 1;
             let bits = ccmr[index / 2] >> ccmr_shift(n);
@@ -5050,7 +5050,7 @@ impl Regs {
             && self.register(offset) == Ok(0)
     }
 
-    fn check_gate(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn gate_check(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a timer with its clock disabled in RCC",
@@ -5125,7 +5125,7 @@ fn pwm2_of(mode: u32) -> Option<bool> {
 /// Whether a channel in a retriggerable one-pulse mode can have CCRx at `ccr`
 /// counting down or up, with ARR at `arr`. Section 17.3.21: counting up it
 /// "must be set to 0", and counting down it "must be above or equal to ARR".
-fn check_pulse(ccr: u32, down: bool, arr: u32) -> Result<(), PeripheralFault> {
+fn pulse_check(ccr: u32, down: bool, arr: u32) -> Result<(), PeripheralFault> {
     let what = if !down && ccr != 0 {
         "timer retriggerable one-pulse mode counting up with CCRx other than 0"
     } else if down && ccr < arr {
@@ -5199,7 +5199,7 @@ fn reserved_bits(description: &PeripheralDescription) -> Vec<(u32, Option<u32>)>
 }
 
 impl Regs {
-    fn read_register(
+    fn register_read(
         &mut self,
         addr: u32,
         size: Size,
@@ -5208,7 +5208,7 @@ impl Regs {
         if self.is_idle(addr, size, cx) {
             return Ok(0);
         }
-        self.check_gate(cx)?;
+        self.gate_check(cx)?;
         if size == Size::Byte && !self.caps.bytes {
             // Sections 18.4 and 20.6: "The peripheral registers can be
             // accessed by half-words (16-bit) or words (32-bit)."
@@ -5266,7 +5266,7 @@ impl Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.check_gate(cx)?;
+        self.gate_check(cx)?;
         if size == Size::Byte {
             // Sections 18.4, 19.4 and 20.6: registers are written by
             // half-words or words. A revision B STM32G071 copies a byte
@@ -5290,8 +5290,8 @@ impl Regs {
         }
         let reserved = reserved.flatten().unwrap_or(0);
         let value = word.written_but(value, reserved);
-        self.write_register(register, value, cx)?;
-        self.drive_outputs(cx);
+        self.register_write(register, value, cx)?;
+        self.outputs_drive(cx);
         self.drive_breaks(cx);
         Ok(())
     }
@@ -5306,7 +5306,7 @@ impl Regs {
         if !self.caps.burst || offset & !3 != reg::DMAR {
             return Ok(None);
         }
-        self.check_gate(cx)?;
+        self.gate_check(cx)?;
         if !cx.outside() && !self.caps.core_dmar {
             return Err(PeripheralFault::Unmodelled {
                 what: "an access to TIMx_DMAR from the core, which the manual describes for DMA \
@@ -5372,9 +5372,9 @@ impl MemoryMapped for Regs {
         let value = match self.burst_target(addr, cx) {
             Ok(Some(target)) => {
                 let dma = cx.outside();
-                self.read_register(target, size, cx).inspect(|_| self.burst_step(dma))
+                self.register_read(target, size, cx).inspect(|_| self.burst_step(dma))
             }
-            Ok(None) => self.read_register(addr, size, cx),
+            Ok(None) => self.register_read(addr, size, cx),
             Err(fault) => Err(fault),
         };
         self.drive_requests(cx);
@@ -5465,13 +5465,13 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared_mut::<Shared>();
-        shared.gates.set_hold(self.gate, Hold::Idle);
+        shared.gates.hold_set(self.gate, Hold::Idle);
         if self.held {
-            shared.clocks.hold_pclk(false);
+            shared.clocks.pclk_hold(false);
         }
         self.clone_from(initial);
         // The DMA's acknowledges until now were for the requests of before.
-        self.follow_acknowledges(cx);
+        self.acknowledges_follow(cx);
         self.acknowledged = None;
         Ok(())
     }

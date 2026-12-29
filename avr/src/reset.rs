@@ -362,7 +362,7 @@ async fn reset(cx: &Cx<Logic>, powered: Time, rose: Option<Time>) {
                 if over {
                     released = true;
                     let Some(hwb) = hwb else {
-                        cx.access(|_, bus| bus.release_reset());
+                        cx.access(|_, bus| bus.reset_release());
                         continue;
                     };
                     let (start, finding) = cx.nets(|nets, clock| {
@@ -372,9 +372,9 @@ async fn reset(cx: &Cx<Logic>, powered: Time, rose: Option<Time>) {
                         cx.report(finding);
                     }
                     match start {
-                        Ok(Start::Application) => cx.access(|_, bus| bus.release_reset()),
+                        Ok(Start::Application) => cx.access(|_, bus| bus.reset_release()),
                         Ok(Start::BootLoader) => {
-                            cx.access(|_, bus| bus.release_reset_from(hwb.boot));
+                            cx.access(|_, bus| bus.reset_release_from(hwb.boot));
                         }
                         Err(fault) => cx.access(|_, bus| bus.fault(fault)),
                     }
@@ -384,7 +384,7 @@ async fn reset(cx: &Cx<Logic>, powered: Time, rose: Option<Time>) {
                 // A reset from outside the chip, such as a test's, ends the
                 // one that held it.
                 if !released && cx.running_since().is_none() {
-                    cx.access(|_, bus| bus.release_reset());
+                    cx.access(|_, bus| bus.reset_release());
                 }
                 match changed {
                     Some(changed) => changed.await,

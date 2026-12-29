@@ -131,7 +131,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     let mut fast = Vec::new();
     for strength in FAST_MODE_PLUS {
         let net = cx.signal(strength.signal);
-        let driver = cx.sim.add_driver(net, INTERNAL);
+        let driver = cx.sim.driver_add(net, INTERNAL);
         let now = cx.sim.now();
         cx.sim.nets_mut().drive(driver, Drive::Low, now);
         fast.push(driver);
@@ -163,7 +163,7 @@ impl Syscfg {
         Ok(offset)
     }
 
-    fn write_cfgr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cfgr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & ANALOG_SWITCHES != 0 {
             return refused("the supply of the analog switches (SYSCFG_CFGR1 BOOSTEN, ANASWVDD)");
         }
@@ -171,19 +171,19 @@ impl Syscfg {
             return refused("setting a reserved bit of SYSCFG_CFGR1");
         }
         self.setup.cfgr1 = value;
-        self.drive_fmp(cx);
+        self.fmp_drive(cx);
         Ok(())
     }
 
     /// Drive the nets of Fm+ as SYSCFG_CFGR1 says.
-    fn drive_fmp(&self, cx: &mut BusCx) {
+    fn fmp_drive(&self, cx: &mut BusCx) {
         for (&driver, bit) in self.fast.iter().zip(FIRST_FMP..) {
             let fast = self.setup.cfgr1 >> bit & 1 != 0;
             cx.drive(driver, if fast { Drive::High } else { Drive::Low });
         }
     }
 
-    fn write_cfgr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cfgr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & PVDL != 0 {
             return refused("locking the PVD, which has no model (SYSCFG_CFGR2 PVDL)");
         }
@@ -195,7 +195,7 @@ impl Syscfg {
         Ok(())
     }
 
-    fn write_cccsr(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cccsr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & CELLS_ON != 0 {
             return refused("an I/O compensation cell (SYSCFG_CCCSR EN1, EN2)");
         }
@@ -229,7 +229,7 @@ impl MemoryMapped for Syscfg {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match self.check(addr, size, cx)? {
-            CFGR1 => return self.write_cfgr1(value, cx),
+            CFGR1 => return self.cfgr1_write(value, cx),
             FPUIMR if value & !FPU_IE != 0 => {
                 return refused("setting a reserved bit of SYSCFG_FPUIMR");
             }
@@ -238,9 +238,9 @@ impl MemoryMapped for Syscfg {
                 return refused("setting a reserved bit of SYSCFG_CNSLCKR");
             }
             CNSLCKR if value != 0 => return refused("locking the MPU or VTOR (SYSCFG_CNSLCKR)"),
-            CFGR2 => return self.write_cfgr2(value),
+            CFGR2 => return self.cfgr2_write(value),
             MESR => return refused(ERASE_STATUS),
-            CCCSR => return self.write_cccsr(value),
+            CCCSR => return self.cccsr_write(value),
             CCCR if value & !0xFFFF != 0 => {
                 return refused("setting a reserved bit of SYSCFG_CCCR");
             }
@@ -258,7 +258,7 @@ impl Peripheral for Syscfg {
 
     fn reset(&mut self, _cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.setup = RESET;
-        self.drive_fmp(cx);
+        self.fmp_drive(cx);
         Ok(())
     }
 }

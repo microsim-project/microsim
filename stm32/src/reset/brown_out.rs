@@ -34,7 +34,7 @@ impl Detector {
         let rails = sim.rails(sim.component()).expect("a chip with reset logic has rails");
         let now = sim.now();
         // Ground against itself never changes.
-        let crossing = sim.nets_mut().add_movable_crossing(rails.gnd, rails.gnd, 1.0, now);
+        let crossing = sim.nets_mut().crossing_add_movable(rails.gnd, rails.gnd, 1.0, now);
         Detector { crossing, rails }
     }
 
@@ -58,7 +58,7 @@ impl Detector {
             cx.nets(|_, clock| clock.time_of_edge(now))
         };
         let mut since = time();
-        cx.access(|_, bus| bus.aim_crossing(self.crossing, vcc, gnd, volts));
+        cx.access(|_, bus| bus.crossing_aim(self.crossing, vcc, gnd, volts));
         let wanted = if above { Level::High } else { Level::Low };
         loop {
             let changed = cx.changed(vcc);

@@ -11,7 +11,7 @@ const BDCR: u32 = CSR1;
 /// set so that RCC_BDCR takes writes.
 fn g0() -> Bench {
     let mut b = bench_of(stm32g071::device());
-    add_crystal(&mut b.sim, b.shared.lse_pins.as_ref(), 32_768, Time::from_ms(1));
+    crystal_add(&mut b.sim, b.shared.lse_pins.as_ref(), 32_768, Time::from_ms(1));
     b.shared.dbp = true;
     b
 }

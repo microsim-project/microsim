@@ -9,7 +9,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, TaskCx, Time};
 use microsim_core::{ComponentId, FindingKind};
 use microsim_devices::serial::SerialPort;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_parts::memory::{eeprom_24xx, w25q16jv};
 use microsim_proto::spi;
 use microsim_stm32::{Config, Description, Param, Standalone, stm32c031, stm32g071};
@@ -77,7 +77,7 @@ impl Console {
     async fn line(&mut self) -> String {
         let mut line = String::new();
         loop {
-            match self.0.receive_bytes(1).await[0] {
+            match self.0.bytes_receive(1).await[0] {
                 b'\n' => return line,
                 byte => line.push(char::from(byte)),
             }
@@ -113,9 +113,9 @@ impl Board {
         let path = format!("{directory}/tests/hal/{}-{program}.elf", chip.name);
         let config = Config::new((chip.device)()).params(Param::Typical);
         let mut mcu = Standalone::new(config).unwrap();
-        mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
+        mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
         Board { mcu, bench }
     }
 
@@ -125,7 +125,7 @@ impl Board {
 
     /// Drive `net` from the bench.
     fn drive(&mut self, net: NetId, drive: Drive) -> DriverId {
-        let driver = self.mcu.sim.build(self.bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = self.mcu.sim.build(self.bench).driver_add(net, Electrical::PLACEHOLDER);
         self.mcu.sim.drive(driver, drive);
         driver
     }
@@ -145,23 +145,23 @@ impl Board {
         let console = Console(self.port("PA2", "PA3", 115_200));
         let task = self.mcu.sim.build(self.bench).spawn(|cx| session(cx, console));
         assert_eq!(self.mcu.run_until(end), Ok(Stop::Deadline));
-        assert!(self.mcu.sim.take_result(&task).is_some(), "the session has not ended by {end}");
+        assert!(self.mcu.sim.result_take(&task).is_some(), "the session has not ended by {end}");
     }
 
     /// Put a W25Q16JV, which holds "Microsim", on the pins of /CS, SCK, MOSI
     /// and MISO. HAL_SPI_Transmit reads SPI_DR at its end, to clear OVR, and
     /// RXFIFO may be empty by then. It ignores the value, so this allows that
     /// finding.
-    fn add_flash(&mut self, [cs, clk, di, r#do]: [&str; 4]) {
+    fn flash_add(&mut self, [cs, clk, di, r#do]: [&str; 4]) {
         self.mcu.sim.allow(FindingKind::UndefinedRegister);
-        let [wp, hold] = ["WP", "HOLD"].map(|name| self.mcu.sim.add_net(name));
+        let [wp, hold] = ["WP", "HOLD"].map(|name| self.mcu.sim.net_add(name));
         self.drive(wp, Drive::High);
         self.drive(hold, Drive::High);
         let [cs, clk, di, r#do] = [cs, clk, di, r#do].map(|name| self.pin(name));
         self.drive(cs, Drive::PullUp);
         let pins = w25q16jv::Pins { cs, clk, di, r#do, wp, hold };
-        let u2 = self.mcu.sim.add_component("U2", Some("W25Q16JV"));
-        self.mcu.sim.set_rails(u2, self.mcu.rails);
+        let u2 = self.mcu.sim.component_add("U2", Some("W25Q16JV"));
+        self.mcu.sim.rails_set(u2, self.mcu.rails);
         let (part, timing) = (w25q16jv::Part::Iq, w25q16jv::Timing::MAX_3V0);
         w25q16jv::add(&mut self.mcu.sim.build(u2), pins, part, timing, b"Microsim");
     }
@@ -172,12 +172,12 @@ impl Board {
         self.drive(scl, Drive::PullUp);
         self.drive(sda, Drive::PullUp);
         let [a0, a1, a2, wp] = ["A0", "A1", "A2", "EEPROM_WP"].map(|name| {
-            let net = self.mcu.sim.add_net(name);
+            let net = self.mcu.sim.net_add(name);
             self.drive(net, Drive::Low);
             net
         });
-        let u3 = self.mcu.sim.add_component("U3", Some("24LC256"));
-        self.mcu.sim.set_rails(u3, self.mcu.rails);
+        let u3 = self.mcu.sim.component_add("U3", Some("24LC256"));
+        self.mcu.sim.rails_set(u3, self.mcu.rails);
         let size = eeprom_24xx::Size::Kbit256;
         let pins = eeprom_24xx::Pins { a0, a1, a2, scl, sda, wp };
         let memory = vec![0xFF; size.bytes()];
@@ -249,7 +249,7 @@ fn a_usart_echoes_polled_by_interrupt_and_by_dma(chip: Chip) {
             console.expect(way).await;
             cx.delay(Time::from_us(100)).await;
             port.send(text).await;
-            assert_eq!(port.receive_bytes(8).await, text, "{way}");
+            assert_eq!(port.bytes_receive(8).await, text, "{way}");
         }
         console.expect("done").await;
     });
@@ -257,7 +257,7 @@ fn a_usart_echoes_polled_by_interrupt_and_by_dma(chip: Chip) {
 
 fn the_spi_reads_a_flash_polled_by_interrupt_by_dma_and_as_a_receiver(chip: Chip) {
     let mut b = Board::new(chip, "spi");
-    b.add_flash(["PA4", "PA5", "PA7", "PA6"]);
+    b.flash_add(["PA4", "PA5", "PA7", "PA6"]);
     b.run(Time::from_ms(20), |_, mut console| async move {
         // W25Q16JV data sheet revision M section 8.1.1: EFh, and 15h for 16
         // Mbit.
@@ -272,7 +272,7 @@ fn the_spi_reads_a_flash_polled_by_interrupt_by_dma_and_as_a_receiver(chip: Chip
 /// RM0490 rev 6 sections 27.5.12 and 27.5.13.
 fn the_spi_works_on_one_wire_with_nss_pulses_and_in_ti_mode(chip: Chip) {
     let mut b = Board::new(chip, "wires");
-    b.add_flash(["PB0", "PB3", "PB5", "PB5"]);
+    b.flash_add(["PB0", "PB3", "PB5", "PB5"]);
     let [nss, miso, mosi] = ["PA4", "PA6", "PA7"].map(|name| b.pin(name));
     let wire = b.drive(miso, Drive::Low);
     b.mcu.sim.build(b.bench).spawn(move |cx| async move {
@@ -407,7 +407,7 @@ fn the_rtc_passes_midnight_the_crc_sums_and_the_window_watchdog_resets(chip: Chi
 
 fn the_second_spi_and_i2c_work_polled_and_by_interrupt(chip: Chip) {
     let mut b = Board::new(chip, "second");
-    b.add_flash(["PB12", "PB13", "PB15", "PB14"]);
+    b.flash_add(["PB12", "PB13", "PB15", "PB14"]);
     let eeprom = b.add_eeprom("PB10", "PB11");
     b.run(Time::from_ms(40), |_, mut console| async move {
         for line in ["spi polled", "spi interrupt", "i2c polled", "i2c interrupt"] {
@@ -428,7 +428,7 @@ fn the_lpuart_echoes_polled_and_by_interrupt(chip: Chip) {
             console.expect(way).await;
             cx.delay(Time::from_us(100)).await;
             port.send(text).await;
-            assert_eq!(port.receive_bytes(8).await, text, "{way}");
+            assert_eq!(port.bytes_receive(8).await, text, "{way}");
         }
         console.expect("done").await;
     });

@@ -14,8 +14,8 @@ use microsim_core::sim::{Builder, first};
 /// # use microsim_core::pin::{In, Out};
 /// # use microsim_parts::gate::gate;
 /// # let mut sim = Sim::new();
-/// # let [a, b, y] = ["A", "B", "Y"].map(|name| sim.add_net(name));
-/// let u1 = sim.add_component("U1", Some("74HC00"));
+/// # let [a, b, y] = ["A", "B", "Y"].map(|name| sim.net_add(name));
+/// let u1 = sim.component_add("U1", Some("74HC00"));
 /// let mut u1 = sim.build(u1);
 /// let inputs = [In::new(&u1, a), In::new(&u1, b)];
 /// let output = Out::delayed(&mut u1, y, Time::from_ns(9), Electrical::PLACEHOLDER);
@@ -27,7 +27,7 @@ pub fn gate<const N: usize>(
     output: Out,
     function: impl Fn([bool; N]) -> bool + Clone + Send + 'static,
 ) {
-    sim.spawn_powered(move |_| {
+    sim.powered_spawn(move |_| {
         let (mut output, function) = (output.clone(), function.clone());
         async move {
             loop {

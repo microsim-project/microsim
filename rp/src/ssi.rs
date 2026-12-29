@@ -1429,9 +1429,9 @@ mod tests {
             let sd1 = chip.pad("QSPI_SD1").unwrap();
             let driver = chip
                 .sim
-                .build_component("bench", None)
+                .component_build("bench", None)
                 .on(chip.rails)
-                .add_driver(sd1, Electrical::PLACEHOLDER);
+                .driver_add(sd1, Electrical::PLACEHOLDER);
             chip.sim.drive(driver, Drive::Low);
             chip.write(RX_SAMPLE_DLY, Size::Word, delay).unwrap();
             set_up(&mut chip, BYTES, 6);
@@ -1439,7 +1439,7 @@ mod tests {
             let start = chip.now();
             chip.write(DR0, Size::Word, 0).unwrap();
             if let Some(after) = high_after {
-                chip.sim.schedule_drive(driver, Drive::High, after + Time::from_ps(1));
+                chip.sim.driver_schedule(driver, Drive::High, after + Time::from_ps(1));
             }
             chip.run(100).unwrap();
             (chip.read(DR0, Size::Word).unwrap(), changes(&chip, "QSPI_SCLK", start)[0].0)

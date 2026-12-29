@@ -12,7 +12,7 @@ use microsim_core::sim::{Stop, TaskCx, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_devices::usb::Host;
 use microsim_devices::usb::cdc::{AcmPort, LineCoding};
-use microsim_loader::{EM_AVR, parse_elf};
+use microsim_loader::{EM_AVR, elf_parse};
 use microsim_proto::usb::Pins;
 
 use crate::crystal::on_16_mhz;
@@ -59,10 +59,10 @@ fn run<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
     let config = Config::new(atmega16u2::device()).fuses(&[0xFF, 0xD9, 0xFC]).skip_start_up();
     let config = config.unique_id(serial_number).unwrap();
     let mut mcu: Standalone = on_16_mhz(config, ["XTAL1", "PC0"]);
-    mcu.load(&parse_elf(&std::fs::read(ELF).unwrap(), EM_AVR).unwrap()).unwrap();
+    mcu.load(&elf_parse(&std::fs::read(ELF).unwrap(), EM_AVR).unwrap()).unwrap();
     let pins = Pins { dp: mcu.pad("DP").unwrap(), dm: mcu.pad("DM").unwrap() };
     let [rxd, txd, reset] = ["PD2", "PD3", "PD7"].map(|pad| mcu.pad(pad).unwrap());
-    let mut socket = mcu.sim.build_component("J1", None).on(mcu.rails);
+    let mut socket = mcu.sim.component_build("J1", None).on(mcu.rails);
     let host = host_on(&mut socket, pins);
     let usb = AcmPort::new(&mut socket, &host);
     let uart = SerialPort::new(&mut socket, rxd, txd, BAUD.into());
@@ -73,7 +73,7 @@ fn run<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
         result
     });
     assert_eq!(mcu.run_until(Time::from_secs(1))?, Stop::Requested);
-    Ok(mcu.sim.take_result(&task).expect("the script has ended"))
+    Ok(mcu.sim.result_take(&task).expect("the script has ended"))
 }
 
 /// The firmware's serial number is the chip's, from the signature row
@@ -100,9 +100,9 @@ fn bytes_go_both_ways_between_usb_and_the_uart() {
     let received = run(&[0; 10], |mut bench| async move {
         bench.open().await;
         bench.usb.send(&sent.0).await;
-        let there = bench.uart.receive_bytes(100).await;
+        let there = bench.uart.bytes_receive(100).await;
         bench.uart.send(&sent.1).await;
-        (there, bench.usb.receive_bytes(100).await)
+        (there, bench.usb.bytes_receive(100).await)
     });
     assert_eq!(received.unwrap(), (there, back));
 }
@@ -116,7 +116,7 @@ fn dtr_pulls_the_reset_line_low() {
         bench.open().await;
         let mut levels = Vec::new();
         for dtr in [false, true, false] {
-            bench.usb.set_control_lines(dtr, false).await.unwrap();
+            bench.usb.control_lines_set(dtr, false).await.unwrap();
             bench.cx.delay(Time::from_ms(1)).await;
             levels.push(bench.cx.level(bench.reset));
         }

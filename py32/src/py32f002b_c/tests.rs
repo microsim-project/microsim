@@ -5,7 +5,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_desc::Limits;
-use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 use super::*;
 use crate::testing::STOP;
@@ -71,7 +71,7 @@ fn wait(mcu: &mut Standalone, time: Time) {
 /// Run the HSI at the frequency whose factory word is at `word`: RM section
 /// 4.5.1.
 #[track_caller]
-fn run_hsi(mcu: &mut Standalone, word: u32) {
+fn hsi_run(mcu: &mut Standalone, word: u32) {
     let icscr = read(mcu, ICSCR) & 0xFFFF_0000 | read(mcu, word);
     set(mcu, ICSCR, icscr);
 }
@@ -120,7 +120,7 @@ fn the_hsi_runs_at_four_frequencies_with_the_factorys_trims() {
         (0x1FFF_0104, 0b101, 48),
     ] {
         assert_eq!(read(&mut mcu, word) >> 13, fs, "{mhz} MHz");
-        run_hsi(&mut mcu, word);
+        hsi_run(&mut mcu, word);
         assert_eq!(mcu.chip.clock().hz(), mhz * MHZ);
         assert_eq!(read(&mut mcu, ICSCR) & HSI_FS, fs << 13);
     }
@@ -211,11 +211,11 @@ fn dbg_has_its_identity_code_and_the_bits_of_four_counters() {
 /// The board's driver on PA0, low, for a chip that runs [`STOP`] and wakes from
 /// EXTI line 0 with PWR_CR1 at `cr1`.
 fn asleep(mcu: &mut Standalone, cr1: u32) -> DriverId {
-    mcu.load(&parse_elf(STOP, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(STOP, EM_ARM).unwrap()).unwrap();
     let net = mcu.pad("PA0").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let button = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::Low);
     set(mcu, GPIOA, 0xFFEF & !(0b11 << 10 | 0b11) | 0b01 << 10);
     set(mcu, EXTI, 1);
@@ -237,7 +237,7 @@ fn the_chip_wakes_from_stop_mode_in_the_datasheets_time() {
     ] {
         let mut mcu = chip();
         set(&mut mcu, FLASH_ACR, 1);
-        run_hsi(&mut mcu, word);
+        hsi_run(&mut mcu, word);
         let button = asleep(&mut mcu, 1 << 17 | lpr << 14);
         wait(&mut mcu, Time::from_ms(1));
         let pressed = mcu.now();
@@ -253,7 +253,7 @@ fn the_chip_wakes_from_stop_mode_in_the_datasheets_time() {
 }
 
 /// Start the watchdog, for `count` + 1 periods of 4 of the LSI's, 122 us each.
-fn start_watchdog(mcu: &mut Standalone, count: u32) {
+fn watchdog_start(mcu: &mut Standalone, count: u32) {
     set(mcu, IWDG, 0xCCCC);
     set(mcu, IWDG, 0x5555);
     wait(mcu, Time::from_ms(1));
@@ -267,7 +267,7 @@ fn start_watchdog(mcu: &mut Standalone, count: u32) {
 #[test]
 fn the_watchdog_resets_a_chip_in_stop_mode_as_shipped() {
     let mut mcu = chip();
-    start_watchdog(&mut mcu, 99);
+    watchdog_start(&mut mcu, 99);
     asleep(&mut mcu, 1 << 17);
     wait(&mut mcu, Time::from_ms(12));
     assert_eq!(read(&mut mcu, CSR) & IWDGRSTF, 0);
@@ -280,7 +280,7 @@ fn the_watchdog_resets_a_chip_in_stop_mode_as_shipped() {
 #[test]
 fn iwdg_stop_at_0_freezes_the_watchdog_in_stop_mode() {
     let mut mcu = chip_of(Config::new(device()).option("IWDG_STOP", 0));
-    start_watchdog(&mut mcu, 99);
+    watchdog_start(&mut mcu, 99);
     wait(&mut mcu, Time::from_ms(3));
     let button = asleep(&mut mcu, 1 << 17);
     wait(&mut mcu, Time::from_ms(100));

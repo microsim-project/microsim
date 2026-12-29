@@ -56,7 +56,7 @@ impl Values {
             Values::Identifier(bytes) => value
                 .identifier()
                 .map_err(SetError::NotA)
-                .and_then(|setting| params.set_identifier(symbol, *bytes, setting)),
+                .and_then(|setting| params.identifier_set(symbol, *bytes, setting)),
         };
         set.map_err(|error| SetupError::Parameter { symbol: symbol.to_owned(), error })
     }
@@ -161,7 +161,7 @@ impl From<Table> for Cow<'static, [Row]> {
 ///     Table { rows: &[Row::delay("tpd", Time::from_ns(9), Time::from_ns(23))] };
 ///
 /// let mut sim = Sim::new();
-/// let u1 = sim.add_component("U1", None);
+/// let u1 = sim.component_add("U1", None);
 /// let slowest = Parameters::new(TABLE).params(Param::Maximum);
 /// assert_eq!(slowest.time("tpd", &sim.build(u1)), Time::from_ns(23));
 /// let measured = Parameters::new(TABLE).param("tpd", "11 ns")?;
@@ -275,7 +275,7 @@ mod tests {
     /// `seed`.
     fn built(parameters: &Parameters, seed: u64) -> (Time, Time) {
         let mut sim = Sim::with_seed(seed);
-        let u1 = sim.add_component("U1", None);
+        let u1 = sim.component_add("U1", None);
         let sim = sim.build(u1);
         (parameters.time("tpd", &sim), parameters.time("ten", &sim))
     }
@@ -296,7 +296,7 @@ mod tests {
     fn a_builder_has_what_was_chosen_for_a_part_or_else_what_the_seed_gives() {
         let limits = Limits { minimum: Some(ns(9)), typical: None, maximum: Some(ns(23)) };
         let mut sim = Sim::new();
-        let u1 = sim.add_component("U1", None);
+        let u1 = sim.component_add("U1", None);
         let given = sim.build(u1).param("tpd", &limits);
         assert_eq!(given, Parameters::new(TABLE).time("tpd", &sim.build(u1)));
         let slowest = Parameters::new(TABLE).params(Param::Maximum);
@@ -359,7 +359,7 @@ mod tests {
         let parameters =
             Parameters::new(vec![Row { symbol: "R", values: Values::Resistance(limits) }]);
         let mut sim = Sim::new();
-        let r1 = sim.add_component("R1", None);
+        let r1 = sim.component_add("R1", None);
         let sim = sim.build(r1);
         assert!(limits.hold(parameters.resistance("R", &sim)));
         let set = |value| parameters.clone().param("R", value);
@@ -399,7 +399,7 @@ mod tests {
     /// simulation with `seed`.
     fn identifier(parameters: &Parameters, seed: u64, reference: &str) -> Identifier {
         let mut sim = Sim::with_seed(seed);
-        let part = sim.add_component(reference, None);
+        let part = sim.component_add(reference, None);
         parameters.identifier("serial", &sim.build(part))
     }
 
@@ -476,7 +476,7 @@ mod tests {
     #[should_panic(expected = "the table has no time tdis")]
     fn a_model_that_asks_for_a_parameter_its_table_lacks_panics() {
         let mut sim = Sim::new();
-        let u1 = sim.add_component("U1", None);
+        let u1 = sim.component_add("U1", None);
         Parameters::new(TABLE).time("tdis", &sim.build(u1));
     }
 }

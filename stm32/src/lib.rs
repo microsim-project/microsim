@@ -44,7 +44,7 @@ use microsim_core::sim::{self, Measured, Rate, Time};
 use microsim_core::units::{Frequency, Voltage};
 use microsim_core::{ComponentId, PeripheralFault};
 use microsim_desc::{
-    Chip, Core, Field, Fuse, Limits, Outputs, PadDrivers, Parameter, Register, Revision, set_param,
+    Chip, Core, Field, Fuse, Limits, Outputs, PadDrivers, Parameter, Register, Revision, param_set,
 };
 
 // The API.
@@ -188,7 +188,7 @@ pub struct Shared {
     pub sysclk: microsim_core::chip::OscillatorSource,
     /// Stop mode has stopped the clocks, and with them the oscillators of
     /// [`Shared::on_sysclk`] and [`Shared::selected`]: see
-    /// [`gate::stop_oscillators`].
+    /// [`gate::oscillators_stop`].
     pub oscillators_stopped: bool,
     /// The inputs of each GPIO port, by its letter.
     pub inputs: BTreeMap<char, PortInputs>,
@@ -306,7 +306,7 @@ pub struct Shared {
     /// The GPIO on the pad that carries NRST, by its port's letter and its
     /// number, if the part has the pad.
     pub nrst: Option<(char, usize)>,
-    /// The options in force. Change them with [`Shared::load_options`].
+    /// The options in force. Change them with [`Shared::options_load`].
     pub loaded: LoadedOptions,
     /// The memory that the chip booted from, and the one that address 0 shows
     /// now.
@@ -421,7 +421,7 @@ impl Shared {
     ///
     /// The pad that carries NRST is a GPIO pin only if they say so. The reset
     /// logic and the watchdog go by them as they start after the reset.
-    pub fn load_options(&mut self, options: LoadedOptions) {
+    pub fn options_load(&mut self, options: LoadedOptions) {
         self.loaded = options;
         let Some((letter, pin)) = self.nrst else { return };
         let Some(port) = self.inputs.get_mut(&letter) else { return };
@@ -435,7 +435,7 @@ impl Shared {
 
     /// Give the LSE its pins as it starts, or give them back to the ports as it
     /// stops.
-    pub fn give_lse_pins(&mut self, to_oscillator: bool) {
+    pub fn lse_pins_give(&mut self, to_oscillator: bool) {
         if let Some(pins) = &self.lse_pins {
             pins.give(&mut self.inputs, Taken::Lse, to_oscillator);
         }
@@ -443,7 +443,7 @@ impl Shared {
 
     /// Give the LSE the one pin it has while it is bypassed as it starts, or
     /// give it back to the port as it stops.
-    pub fn give_lse_input(&mut self, to_oscillator: bool) {
+    pub fn lse_input_give(&mut self, to_oscillator: bool) {
         if let Some(pin) = &self.lse_input {
             pin.give(&mut self.inputs, Taken::Lse, to_oscillator);
         }
@@ -451,7 +451,7 @@ impl Shared {
 
     /// Give the HSE its pins as it starts from its crystal, or give them back
     /// to the ports as it stops.
-    pub fn give_hse_pins(&mut self, to_oscillator: bool) {
+    pub fn hse_pins_give(&mut self, to_oscillator: bool) {
         if let Some(pins) = &self.hse_pins {
             pins.give(&mut self.inputs, Taken::Hse, to_oscillator);
         }
@@ -459,7 +459,7 @@ impl Shared {
 
     /// Give the HSE the one pin it has while it is bypassed as it starts, or
     /// give it back to the port as it stops.
-    pub fn give_hse_input(&mut self, to_oscillator: bool) {
+    pub fn hse_input_give(&mut self, to_oscillator: bool) {
         if let Some(pin) = &self.hse_input {
             pin.give(&mut self.inputs, Taken::Hse, to_oscillator);
         }
@@ -467,7 +467,7 @@ impl Shared {
 
     /// Give LSCO its pin as it is switched on, or give it back to the port as
     /// it is switched off.
-    pub fn give_lsco_pin(&mut self, to_output: bool) {
+    pub fn lsco_pin_give(&mut self, to_output: bool) {
         if let Some(lsco) = &self.lsco {
             lsco.pin.give(&mut self.inputs, Taken::Lsco, to_output);
         }
@@ -580,7 +580,7 @@ impl Taken {
 }
 
 /// The thresholds of a digital input, by the lowest supply each applies at, as
-/// [`Nets::add_input`](microsim_core::sim::net::Nets::add_input) takes them.
+/// [`Nets::input_add`](microsim_core::sim::net::Nets::input_add) takes them.
 #[doc(hidden)]
 pub type InputThresholds = Vec<(f64, Thresholds)>;
 
@@ -1276,7 +1276,7 @@ fn first_line(description: &PeripheralDescription, model: &Model) -> u32 {
 
 /// Refuse a modelled peripheral whose interrupts that the model requests span
 /// more than the 64 lines that a peripheral requests.
-fn check_interrupts(description: &PeripheralDescription, model: &Model) -> Result<(), Error> {
+fn interrupts_check(description: &PeripheralDescription, model: &Model) -> Result<(), Error> {
     let first = first_line(description, model);
     match raised(description, model).find(|irq| irq - first >= 64) {
         Some(irq) => error(format!(
@@ -1705,7 +1705,7 @@ fn peripherals(family: Family, chip: &Chip) -> Result<Vec<PeripheralDescription>
         if let Some(model) = modelled {
             check(&description, model.registers, false)?;
             check(&description, model.optional, true)?;
-            check_interrupts(&description, &model)?;
+            interrupts_check(&description, &model)?;
         }
         peripherals.push(description);
     }
@@ -1949,7 +1949,7 @@ impl<'a, 'b> Context<'a, 'b> {
         let group = self.bonds.iter().find(|group| group.iter().any(|pad| pad == name));
         let bonded = group.into_iter().flatten().find_map(|pad| self.pins.get(pad)).copied();
         let board = self.board.remove(name);
-        let net = bonded.or(board).unwrap_or_else(|| self.sim.add_net(name));
+        let net = bonded.or(board).unwrap_or_else(|| self.sim.net_add(name));
         self.pins.insert(name.into(), net);
         net
     }
@@ -1966,7 +1966,7 @@ impl<'a, 'b> Context<'a, 'b> {
         assert!(!thresholds.is_empty(), "the description gives no input thresholds for a pin");
         let rails = self.sim.rails(self.sim.component()).expect("a chip is built on its rails");
         let now = self.sim.now();
-        let input = self.sim.nets_mut().add_input(net, rails, thresholds.clone(), now);
+        let input = self.sim.nets_mut().input_add(net, rails, thresholds.clone(), now);
         Pin { net, input }
     }
 
@@ -1977,7 +1977,7 @@ impl<'a, 'b> Context<'a, 'b> {
         if let Some(&net) = self.signals.get(name) {
             return net;
         }
-        let net = self.sim.add_net(name);
+        let net = self.sim.net_add(name);
         self.signals.insert(name.into(), net);
         net
     }
@@ -2004,9 +2004,9 @@ impl<'a, 'b> Context<'a, 'b> {
     fn lsco_pin(&mut self, chip: &Description) -> Option<LscoPin> {
         let pad = chip.lsco.as_ref()?;
         let pin = self.clock_pin(chip, Some(pad))?;
-        let driver = self.sim.add_driver(pin.net, self.pad_drivers.of(pad));
+        let driver = self.sim.driver_add(pin.net, self.pad_drivers.of(pad));
         let net = self.signal(mco::LSCO_PIN);
-        let taken = self.sim.add_driver(net, Electrical::PLACEHOLDER);
+        let taken = self.sim.driver_add(net, Electrical::PLACEHOLDER);
         let now = self.sim.now();
         self.sim.nets_mut().drive(taken, Drive::Low, now);
         Some(LscoPin { pin, driver, taken, over_port: chip.family.lsco_over_port })
@@ -2207,10 +2207,10 @@ impl Config {
     /// # Panics
     ///
     /// If the chip has no such option, or the value does not fit in it.
-    /// [`Config::set_option`] returns an error instead.
+    /// [`Config::option_set`] returns an error instead.
     #[track_caller]
     pub fn option(mut self, name: &str, value: u32) -> Self {
-        if let Err(why) = self.set_option(name, value) {
+        if let Err(why) = self.option_set(name, value) {
             panic!("{why}");
         }
         self
@@ -2219,7 +2219,7 @@ impl Config {
     /// Set the option `name` to `value`, as [`Config::option`] does, or
     /// say why not: the chip has no such option, or the value does not fit
     /// in it.
-    pub fn set_option(&mut self, name: &str, value: u32) -> Result<(), SetupError> {
+    pub fn option_set(&mut self, name: &str, value: u32) -> Result<(), SetupError> {
         let device = self.device;
         let found = device.options.iter().enumerate().find_map(|(index, word)| {
             Some((index, word.fields.iter().find(|field| field.name == name)?))
@@ -2301,7 +2301,7 @@ impl Config {
     /// `"tRSTTEMPO"`, to one of the datasheet's values or to a value of its
     /// own within the datasheet's limits. See [`microsim_core::param`].
     pub fn param(self, symbol: &str, value: impl param::Parameter) -> Result<Self, SetupError> {
-        self.set_param(symbol, &value, false)
+        self.param_set(symbol, &value, false)
     }
 
     /// Set the parameter `symbol` as [`Config::param`] does, but to a value
@@ -2312,7 +2312,7 @@ impl Config {
         symbol: &str,
         value: impl param::Parameter,
     ) -> Result<Self, SetupError> {
-        self.set_param(symbol, &value, true)
+        self.param_set(symbol, &value, true)
     }
 
     /// Choose which of its datasheet's values each parameter takes that is
@@ -2322,7 +2322,7 @@ impl Config {
         self
     }
 
-    fn set_param(
+    fn param_set(
         mut self,
         symbol: &str,
         value: &dyn param::Parameter,
@@ -2330,7 +2330,7 @@ impl Config {
     ) -> Result<Self, SetupError> {
         let device = self.device;
         let Description { chip, parameters, pins, .. } = device;
-        set_param(chip, parameters, pins, &mut self.params, symbol, value, force)?;
+        param_set(chip, parameters, pins, &mut self.params, symbol, value, force)?;
         Ok(self)
     }
 }
@@ -2698,12 +2698,12 @@ fn describe<K>(
             Some(model) => add(peripheral, &model, chip, &mut cx),
             None => Unmodelled::add(peripheral, &mut cx),
         }
-        place_sources(peripheral, cx.builder);
+        sources_place(peripheral, cx.builder);
     }
     cx.shared.nrst = chip.nrst.as_deref().and_then(gpio);
     // A flash that knows of the others has set them already.
     let loaded = cx.shared.loaded;
-    cx.shared.load_options(LoadedOptions { nrst_mode, hardware_watchdog, ..loaded });
+    cx.shared.options_load(LoadedOptions { nrst_mode, hardware_watchdog, ..loaded });
     cx.shared.rails = rails;
     let ground = rails.map(|rails| rails.gnd);
     cx.shared.lse_pins = cx.crystal_pins(chip, &chip.lse_pins, ground);
@@ -2803,7 +2803,7 @@ impl Clocked {
     /// under Stop mode's if that stops the peripheral too.
     fn place(self, chip: &mut microsim_core::chip::Chip, shared: &mut Shared) {
         let stopped = self.stopped.map(|peripherals| {
-            let domain = chip.add_domain(DomainId::CHIP, true);
+            let domain = chip.domain_add(DomainId::CHIP, true);
             for &id in &peripherals {
                 chip.place(id, domain);
             }
@@ -2812,22 +2812,22 @@ impl Clocked {
         for (id, gate, open) in self.gated {
             let stops = stopped.as_ref().filter(|(_, peripherals)| peripherals.contains(&id));
             let parent = stops.map_or(DomainId::CHIP, |&(domain, _)| domain);
-            let domain = chip.add_domain(parent, open);
+            let domain = chip.domain_add(parent, open);
             chip.place(id, domain);
-            shared.gates.set_domain(gate, domain);
+            shared.gates.domain_set(gate, domain);
         }
         shared.stopped = stopped.map(|(domain, _)| domain);
         for (id, hz) in self.own {
-            let domain = chip.add_oscillator(hz, false);
+            let domain = chip.oscillator_add(hz, false);
             chip.place(id, domain);
             shared.own_clocks.push(domain);
         }
         // RCC stops them while their gates are closed, as after a reset.
         for (id, gate, sysclk) in self.oscillators {
-            let domain = chip.add_following_oscillator();
+            let domain = chip.oscillator_add_following();
             chip.place(id, domain);
             let kernel = if sysclk { gate::Kernel::Sysclk } else { gate::Kernel::Pclk };
-            shared.gates.set_oscillator(gate, domain, kernel);
+            shared.gates.oscillator_set(gate, domain, kernel);
         }
     }
 }
@@ -2891,17 +2891,17 @@ fn add(peripheral: &PeripheralDescription, model: &Model, chip: &Description, cx
     (model.add)(&own, chip, cx);
     let id = cx.builder.find(&peripheral.name);
     let id = id.expect("a model adds its peripheral by the name of its description");
-    cx.builder.place_lines(id, first);
+    cx.builder.lines_place(id, first);
 }
 
 /// Have the sources of `peripheral` start at the bits of SYSCFG_ITLINEx that
 /// its description gives.
-fn place_sources(peripheral: &PeripheralDescription, builder: &mut Layout) {
+fn sources_place(peripheral: &PeripheralDescription, builder: &mut Layout) {
     let lines = peripheral.interrupts.iter().zip(&peripheral.interrupt_sources);
     for (&line, &bit) in lines.filter(|&(_, &bit)| bit != 0) {
         let id = builder.find(&peripheral.name);
         let id = id.expect("a model adds its peripheral by the name of its description");
-        builder.place_sources(id, line, bit);
+        builder.sources_place(id, line, bit);
     }
 }
 
@@ -2962,7 +2962,7 @@ mod tests {
     use microsim_core::sim::net::Electrical;
     use microsim_core::sim::{Sim, Time};
     use microsim_core::{ComponentFault, Fault};
-    use microsim_loader::{EM_ARM, parse_elf};
+    use microsim_loader::{EM_ARM, elf_parse};
 
     use super::*;
     use crate::testing::in_u1;
@@ -2975,7 +2975,7 @@ mod tests {
 
     /// Load a program from `thumb_asm!` and reset the core.
     fn load(mcu: &mut Standalone, elf: &[u8]) {
-        mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+        mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     }
 
     /// Run a program that loads a word from `addr`.
@@ -3434,10 +3434,10 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
         use microsim_core::sim::net::{Drive, Level};
 
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
-        let wire = sim.add_net("WIRE");
+        let rails = sim.supply_add("VCC", "GND", 3.3);
+        let wire = sim.net_add("WIRE");
         let other =
-            sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
+            sim.component_build("bench", None).on(rails).driver_add(wire, Electrical::PLACEHOLDER);
         let id = Mcu::builder("U1", Config::new(stm32c031::device()))
             .pad("PA0", wire)
             .rails(rails)
@@ -3470,12 +3470,12 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
         use microsim_core::sim::net::{Drive, Level};
 
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
-        let wire = sim.add_net("WIRE");
+        let rails = sim.supply_add("VCC", "GND", 3.3);
+        let wire = sim.net_add("WIRE");
         let other =
-            sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
-        sim.schedule_drive(other, Drive::High, Time::from_us(1));
-        sim.schedule_drive(other, Drive::HighZ, Time::from_us(2));
+            sim.component_build("bench", None).on(rails).driver_add(wire, Electrical::PLACEHOLDER);
+        sim.driver_schedule(other, Drive::High, Time::from_us(1));
+        sim.driver_schedule(other, Drive::HighZ, Time::from_us(2));
         sim.advance_to(Time::from_us(3)).unwrap();
 
         let config = Config::new(stm32c031::device());
@@ -3497,7 +3497,7 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
     #[test]
     fn a_chip_with_a_supply_pin_on_no_net_is_not_built() {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
+        let rails = sim.supply_add("VCC", "GND", 3.3);
         let chip = || Mcu::builder("U1", Config::new(stm32c031::device()));
         let error = chip().supply("6", rails.vcc).build(&mut sim).err();
         let why = "its pin 7, VSS/VSSA, is not connected".to_owned();
@@ -3541,8 +3541,8 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
     #[test]
     fn a_board_net_on_one_bonded_pad_is_on_the_others() {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
-        let wire = sim.add_net("WIRE");
+        let rails = sim.supply_add("VCC", "GND", 3.3);
+        let wire = sim.net_add("WIRE");
         let chip = Mcu::builder("U1", Config::new(bonded())).pad("PB8", wire);
         let id = chip.rails(rails).build(&mut sim).unwrap();
         let mcu = Standalone { sim, id, rails };
@@ -3552,8 +3552,8 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
     #[test]
     fn bonded_pads_on_different_board_nets_are_refused() {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
-        let (one, other) = (sim.add_net("ONE"), sim.add_net("OTHER"));
+        let rails = sim.supply_add("VCC", "GND", 3.3);
+        let (one, other) = (sim.net_add("ONE"), sim.net_add("OTHER"));
         let chip = Mcu::builder("U1", Config::new(bonded())).pad("PB8", one);
         let Err(BuildError::Config { why, .. }) =
             chip.pad("PB7", other).rails(rails).build(&mut sim)
@@ -3567,8 +3567,8 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
     #[test]
     fn a_board_cannot_wire_a_pin_the_package_lacks() {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
-        let wire = sim.add_net("WIRE");
+        let rails = sim.supply_add("VCC", "GND", 3.3);
+        let wire = sim.net_add("WIRE");
         let chip = Mcu::builder("U1", Config::new(stm32c031::device())).pad("PC0", wire);
         let Err(BuildError::NoSuchPad(error)) = chip.rails(rails).build(&mut sim) else {
             panic!("the chip was built");

@@ -65,9 +65,9 @@ pub(crate) struct Wire {
 /// The nets of the four outputs, low as after reset.
 pub(crate) fn wires(sim: &mut sim::Builder) -> [Wire; 4] {
     std::array::from_fn(|index| {
-        let net = sim.add_net(format!("CLK_GPOUT{index}"));
+        let net = sim.net_add(format!("CLK_GPOUT{index}"));
         // Nothing outside the chip loads the net.
-        let driver = sim.add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, Drive::Low);
         Wire { net, driver }
     })
@@ -145,7 +145,7 @@ impl Tree {
 
     /// Whether the clock outputs that pins have as their function are ones that
     /// a pin can carry at `now`, or why one is not.
-    pub(super) fn check_pins(&self, shared: &Shared, now: Time) -> Result<(), &'static str> {
+    pub(super) fn pins_check(&self, shared: &Shared, now: Time) -> Result<(), &'static str> {
         for index in GPIOS.iter().filter_map(|&pin| shared.bank0[pin].clock_output()) {
             self.output(index, now, 0)?;
         }

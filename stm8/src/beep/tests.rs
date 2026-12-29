@@ -6,7 +6,7 @@ use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{fault_by, read, run, unmodelled_in};
@@ -23,7 +23,7 @@ const BEEPS: &str = stm8_asm!("mov 0x5012, #0x10\n ld a, 0x0010\n ld 0x50F3, a\n
 /// A chip from `config`, starting at once, running `hex`.
 fn chip_with(config: Config, hex: &str) -> Standalone {
     let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu
 }
 

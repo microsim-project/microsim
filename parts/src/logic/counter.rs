@@ -26,7 +26,7 @@
 //!   their delays.
 
 use microsim_core::Finding;
-use microsim_core::pin::check::{check_frequency, check_pulse};
+use microsim_core::pin::check::{frequency_check, pulse_check};
 use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
@@ -189,7 +189,7 @@ pub(crate) fn add(
         loaded_at: None,
         enabled_at: None,
     };
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut counter = counter.clone();
         async move {
             counter.power_up();
@@ -284,7 +284,7 @@ impl Counter {
     /// Act on the inputs' changes at this instant.
     fn step(&mut self, cx: TaskCx) {
         let now = self.levels();
-        self.check_pulses(cx);
+        self.pulses_check(cx);
         self.check_holds(cx, now);
         let before = std::mem::replace(&mut self.before, now);
         let was = self.count;
@@ -300,17 +300,17 @@ impl Counter {
         if clocked {
             self.clock(cx);
         }
-        self.drive_outputs(was, clocked, before.enables[1] != now.enables[1]);
+        self.outputs_drive(was, clocked, before.enables[1] != now.enables[1]);
     }
 
     /// Report the CLR and CLK pulses that just ended too short.
-    fn check_pulses(&self, cx: TaskCx) {
+    fn pulses_check(&self, cx: TaskCx) {
         let (names, required) = (self.names, self.required);
         let clear = Some((names.clr_low, required.clear_pulse));
-        check_pulse(cx, self.clr, self.before.clr, clear, None);
+        pulse_check(cx, self.clr, self.before.clr, clear, None);
         let low = (names.clk_low, required.clock_low);
         let high = required.clock_high.map(|high| (names.clk_high, high));
-        check_pulse(cx, self.clk, self.before.clk, Some(low), high);
+        pulse_check(cx, self.clk, self.before.clk, Some(low), high);
     }
 
     /// Report the inputs that changed too soon after the edge they decided.
@@ -343,7 +343,7 @@ impl Counter {
     fn clock(&mut self, cx: TaskCx) {
         let (names, required) = (self.names, self.required);
         let at = cx.now();
-        check_frequency(cx, self.clk, self.clocked_at, required.max_clock_hz, names.clk_frequency);
+        frequency_check(cx, self.clk, self.clocked_at, required.max_clock_hz, names.clk_frequency);
         let too_soon = |input: In, limit: Time| at - input.changed_at() < limit;
         if too_soon(self.clr, required.clr_before_clk) {
             cx.report(Finding::setup_time(self.clr.net(), at, names.clr_before_clk));
@@ -375,7 +375,7 @@ impl Counter {
 
     /// Drive the Q outputs if the count changed from `was`, and RCO if the
     /// count or ENT changed, after the longest delay of what changed.
-    fn drive_outputs(&mut self, was: Count, clocked: bool, ent_changed: bool) {
+    fn outputs_drive(&mut self, was: Count, clocked: bool, ent_changed: bool) {
         let both = |time: Time| Delays { rise: time, fall: time };
         let timing = self.timing;
         let (clear_to_q, clear_to_rco) = (both(timing.clear_to_q), both(timing.clear_to_rco));

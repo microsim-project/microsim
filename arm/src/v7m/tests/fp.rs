@@ -358,7 +358,7 @@ fn exceptions_clear_fpca() {
         "
     );
     let mut m = Machine::cortex_m4();
-    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     m.reset().unwrap();
     enable_fpu(&mut m);
     m.cpu.r[4] = 4;
@@ -475,7 +475,7 @@ fn fp_context_machine(setup: impl FnOnce(&mut M4)) -> M4 {
         "
     );
     let mut m = Machine::cortex_m4();
-    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     m.reset().unwrap();
     setup(&mut m);
     enable_fpu(&mut m);
@@ -623,7 +623,7 @@ fn exc_return_bit_4_clear_without_an_fpu_is_unpredictable() {
     );
     let config = Config { fpu: false, stop_on_hard_fault: true, ..Config::cortex_m4f() };
     let mut m = Machine::with_v7m_config(config);
-    m.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    m.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     m.reset().unwrap();
     m.step().unwrap();
     m.step().unwrap();

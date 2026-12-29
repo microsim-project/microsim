@@ -185,13 +185,13 @@ fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
 }
 
 /// Refuse `value` if it has other bits than `bits`.
-fn check_bits(value: u32, bits: u32, what: &'static str) -> Result<(), PeripheralFault> {
+fn bits_check(value: u32, bits: u32, what: &'static str) -> Result<(), PeripheralFault> {
     if value & !bits != 0 { refused(what) } else { Ok(()) }
 }
 
 /// Section 61.7: "The peripheral registers can be accessed by half-words
 /// (16-bit) or words (32-bit)."
-fn check_size(size: Size) -> Result<(), PeripheralFault> {
+fn size_check(size: Size) -> Result<(), PeripheralFault> {
     if size == Size::Byte { refused("a byte access to an IWDG register") } else { Ok(()) }
 }
 
@@ -315,7 +315,7 @@ impl Regs {
         self.updates.iter().fold(flags, |sr, update| sr | update.value.bit())
     }
 
-    fn write_kr(&mut self, key: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn kr_write(&mut self, key: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         // Section 61.4.6: a key other than 0x5555 "breaks the sequence".
         self.unlocked = key == UNLOCK;
         match (key, self.counter) {
@@ -367,8 +367,8 @@ impl Regs {
         Ok(())
     }
 
-    fn write_ewcr(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
-        check_bits(value, EWIE | EWIC | EWIT, "a reserved bit of IWDG_EWCR")?;
+    fn ewcr_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+        bits_check(value, EWIE | EWIC | EWIT, "a reserved bit of IWDG_EWCR")?;
         if value & EWIT == 1 || value & (EWIE | EWIT) == EWIE {
             return refused("an EWIT below 2 in IWDG_EWCR (RM0456 rev 7 section 61.7.6)");
         }
@@ -377,7 +377,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -385,24 +385,24 @@ impl Regs {
     ) -> Result<(), PeripheralFault> {
         match offset {
             reg::KR => {
-                check_bits(value, 0xFFFF, "a reserved bit of IWDG_KR")?;
-                self.write_kr(value, cx)
+                bits_check(value, 0xFFFF, "a reserved bit of IWDG_KR")?;
+                self.kr_write(value, cx)
             }
             reg::PR => {
-                check_bits(value, 0xF, "a reserved bit of IWDG_PR")?;
+                bits_check(value, 0xF, "a reserved bit of IWDG_PR")?;
                 self.update(Value::Prescaler, value, cx)
             }
             reg::RLR => {
-                check_bits(value, FULL, "a reserved bit of IWDG_RLR")?;
+                bits_check(value, FULL, "a reserved bit of IWDG_RLR")?;
                 self.update(Value::Reload, value, cx)
             }
             // Read-only.
             reg::SR => Ok(()),
             reg::WINR => {
-                check_bits(value, FULL, "a reserved bit of IWDG_WINR")?;
+                bits_check(value, FULL, "a reserved bit of IWDG_WINR")?;
                 self.update(Value::Window, value, cx)
             }
-            EWCR => self.write_ewcr(value, cx),
+            EWCR => self.ewcr_write(value, cx),
             offset => Err(self.names.no_model(offset)),
         }
     }
@@ -410,7 +410,7 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        check_size(size)?;
+        size_check(size)?;
         self.sync(cx);
         let offset = addr - self.base;
         let value = match offset & !3 {
@@ -434,14 +434,14 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        check_size(size)?;
+        size_check(size)?;
         self.sync(cx);
         let offset = addr - self.base;
         if offset & 2 != 0 {
-            return check_bits(value, 0, "a reserved bit of an IWDG register");
+            return bits_check(value, 0, "a reserved bit of an IWDG register");
         }
         let value = if size == Size::Half { value & 0xFFFF } else { value };
-        self.write_register(offset, value, cx)
+        self.register_write(offset, value, cx)
     }
 }
 

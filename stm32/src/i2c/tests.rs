@@ -14,7 +14,7 @@ use microsim_core::param::Param;
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Nets, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_parts::io::pcf8574::{self, Pins, Timing, Variant};
 
 use super::*;
@@ -72,7 +72,7 @@ struct Bench {
 fn board(firmware: &[u8], set_up: bool) -> Bench {
     let mut mcu =
         Standalone::new(Config::new(device()).params(Param::Typical).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(firmware, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(firmware, EM_ARM).unwrap()).unwrap();
     let (scl, sda) = (mcu.pad("PB6").unwrap(), mcu.pad("PB7").unwrap());
     let p = expander(&mut mcu.sim, mcu.rails, scl, sda);
     let mut b = Bench { mcu, scl, sda, p };
@@ -85,15 +85,15 @@ fn board(firmware: &[u8], set_up: bool) -> Bench {
 /// Add a PCF8574 at address 0x20 on `scl` and `sda`, with their pull-ups, and
 /// return P0 to P7.
 pub(super) fn expander(sim: &mut Sim, rails: Rails, scl: NetId, sda: NetId) -> [NetId; 8] {
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut driven = |net: NetId, drive: Drive| {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
     };
     driven(scl, Drive::PullUp);
     driven(sda, Drive::PullUp);
-    let mut net = |name: String| sim.add_net(name);
+    let mut net = |name: String| sim.net_add(name);
     let pins = Pins {
         a0: net("A0".into()),
         a1: net("A1".into()),
@@ -104,13 +104,13 @@ pub(super) fn expander(sim: &mut Sim, rails: Rails, scl: NetId, sda: NetId) -> [
         p: std::array::from_fn(|bit| net(format!("P{bit}"))),
     };
     for address in [pins.a0, pins.a1, pins.a2] {
-        let driver = sim.build(bench).add_driver(address, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(address, Electrical::PLACEHOLDER);
         sim.drive(driver, Drive::Low);
     }
-    let int = sim.build(bench).add_driver(pins.int, Electrical::PLACEHOLDER);
+    let int = sim.build(bench).driver_add(pins.int, Electrical::PLACEHOLDER);
     sim.drive(int, Drive::PullUp);
-    let u2 = sim.add_component("U2", Some("PCF8574"));
-    sim.set_rails(u2, rails);
+    let u2 = sim.component_add("U2", Some("PCF8574"));
+    sim.rails_set(u2, rails);
     pcf8574::add(&mut sim.build(u2), Variant::Pcf8574, pins, Timing::MAX);
     pins.p
 }
@@ -197,7 +197,7 @@ impl Bench {
 
     /// Write `byte` to the PCF8574 with AUTOEND, waiting for TXIS and
     /// STOPF.
-    fn write_byte(&mut self, byte: u8) {
+    fn byte_write(&mut self, byte: u8) {
         self.set(reg::CR2, PCF8574 | 1 << 16 | AUTOEND | START);
         self.until(TXIS);
         self.set(reg::TXDR, u32::from(byte));
@@ -269,7 +269,7 @@ fn scl_and_sda_follow_the_timing_register() {
 }
 
 impl Bench {
-    /// [`Bench::write_byte`] with the byte already in I2C_TXDR.
+    /// [`Bench::byte_write`] with the byte already in I2C_TXDR.
     fn write_byte_preloaded(&mut self) {
         self.set(reg::CR2, PCF8574 | 1 << 16 | AUTOEND | START);
         self.until(STOPF);
@@ -328,7 +328,7 @@ fn scl_is_held_low_until_the_byte_is_written() {
 #[test]
 fn a_read_takes_a_byte_and_ends_with_a_nack_and_a_stop() {
     let mut b = bench();
-    b.write_byte(0xC3);
+    b.byte_write(0xC3);
     b.set(reg::CR2, PCF8574 | RD_WRN | 1 << 16 | AUTOEND | START);
     b.until(RXNE);
     assert_eq!(b.read(reg::RXDR), 0xC3);
@@ -428,7 +428,7 @@ fn with_reload_tcr_waits_for_more_bytes() {
 #[test]
 fn scl_is_held_low_until_the_last_byte_is_read() {
     let mut b = bench();
-    b.write_byte(0xFF);
+    b.byte_write(0xFF);
     b.set(reg::CR2, PCF8574 | RD_WRN | 2 << 16 | AUTOEND | START);
     let first = b.until(RXNE);
     // The second byte's eight clocks take less than 1100 cycles.
@@ -506,7 +506,7 @@ fn clearing_pe_releases_the_lines_and_clears_the_flags() {
     b.mcu.sim.allow(FindingKind::PulseDuration);
     b.mcu.sim.allow(FindingKind::SetupTime);
     b.set(reg::CR1, PE);
-    b.write_byte(0x24);
+    b.byte_write(0x24);
     assert_eq!(b.at(b.now() + 1000).port(), 0x24);
 }
 
@@ -783,7 +783,7 @@ fn txis_with_txdmaen_requests_a_write() {
 #[test]
 fn rxne_with_rxdmaen_requests_a_read() {
     let mut b = bench();
-    b.write_byte(0xC3);
+    b.byte_write(0xC3);
     b.channel(2, I2C1_RX, reg::RXDR, DESTINATION, 2, dma::MINC);
     b.set(reg::CR1, PE | RXDMAEN);
     b.set(reg::CR2, PCF8574 | RD_WRN | 2 << 16 | AUTOEND | START);
@@ -834,9 +834,9 @@ fn without_txdmaen_txis_makes_no_request() {
 fn sda_driver(b: &mut Bench) -> DriverId {
     let rails = b.mcu.rails;
     let sim = &mut b.mcu.sim;
-    let probe = sim.add_component("probe", None);
-    sim.set_rails(probe, rails);
-    sim.build(probe).add_driver(b.sda, Electrical::PLACEHOLDER)
+    let probe = sim.component_add("probe", None);
+    sim.rails_set(probe, rails);
+    sim.build(probe).driver_add(b.sda, Electrical::PLACEHOLDER)
 }
 
 /// When SCL rises for the ninth clock of a transfer to an address nobody
@@ -862,7 +862,7 @@ fn sda_set_up_one_i2cclk_period_before_scl_rises_is_read() {
     let rise = ninth_rise(start);
     let driver = sda_driver(&mut b);
     // I2CCLK is PCLK, one cycle here.
-    b.mcu.schedule_drive(driver, Drive::Low, b.mcu.time_of_cycle(rise - 1));
+    b.mcu.driver_schedule(driver, Drive::Low, b.mcu.time_of_cycle(rise - 1));
     b.set(reg::CR2, 0x21 << 1 | AUTOEND | START);
     b.at(rise + SYNC + 1);
     assert_eq!(b.read(reg::ISR) & NACKF, 0);
@@ -882,7 +882,7 @@ fn sda_set_up_for_less_than_one_i2cclk_period_is_a_finding() {
     let rise = ninth_rise(start);
     let driver = sda_driver(&mut b);
     let late = b.mcu.time_of_cycle(rise) - Time::from_ns(40);
-    b.mcu.schedule_drive(driver, Drive::Low, late);
+    b.mcu.driver_schedule(driver, Drive::Low, late);
     b.set(reg::CR2, 0x21 << 1 | AUTOEND | START);
     let result = b.mcu.advance_to(b.mcu.time_of_cycle(rise + SYNC + 1));
     let finding = ComponentFault::Finding {
@@ -907,10 +907,10 @@ fn a_transfer_as_a_controller_works_while_an_own_address_is_on() {
         assert_eq!(b.read(reg::ISR) & (STOPF | NACKF | BUSY), STOPF);
         assert_eq!(b.read(reg::CR2) & NACK, 0, "cleared by the STOP");
         let sda = b.mcu.pad("PB7").unwrap();
-        let other = b.mcu.sim.add_component("other", None);
-        b.mcu.sim.set_rails(other, b.mcu.rails);
-        let driver = b.mcu.sim.build(other).add_driver(sda, Electrical::PLACEHOLDER);
-        b.mcu.schedule_drive(driver, Drive::Low, Time::from_us(310));
+        let other = b.mcu.sim.component_add("other", None);
+        b.mcu.sim.rails_set(other, b.mcu.rails);
+        let driver = b.mcu.sim.build(other).driver_add(sda, Electrical::PLACEHOLDER);
+        b.mcu.driver_schedule(driver, Drive::Low, Time::from_us(310));
         assert_eq!(b.mcu.run_until(Time::from_us(320)), Ok(Stop::Halted));
         assert_eq!(b.read(reg::ISR) & BUSY, if on == 0 { 0 } else { BUSY });
     }
@@ -993,11 +993,11 @@ fn a_transfer_stands_still_without_the_clock() {
 #[test]
 fn an_idle_i2c_may_lose_its_clock() {
     let mut b = bench();
-    b.write_byte(0x12);
+    b.byte_write(0x12);
     let now = b.now();
     gate(&mut b, false, now).unwrap();
     gate(&mut b, true, now + 100).unwrap();
-    b.write_byte(0x34);
+    b.byte_write(0x34);
     assert_eq!(b.port(), 0x34);
     assert!(b.mcu.sim.findings().is_empty(), "{:?}", b.mcu.sim.findings());
 }

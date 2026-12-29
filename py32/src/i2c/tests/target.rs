@@ -461,7 +461,7 @@ fn a_start_waits_for_another_controllers_stop() {
     let from = board.now();
     board.until(SB);
     assert_eq!(board.b.read(reg::SR2), MSL | BUSY);
-    board.b.mcu.sim.take_result(&script).expect("the other's STOP came first");
+    board.b.mcu.sim.result_take(&script).expect("the other's STOP came first");
     let sda = board.edges(board.sda, from);
     let [.., (stop, Level::High), (start, Level::Low)] = sda[..] else { panic!("{sda:?}") };
     assert!((40..43).contains(&(start - stop)), "{sda:?}");

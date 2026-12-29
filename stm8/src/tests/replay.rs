@@ -3,7 +3,7 @@
 
 use microsim_asm::stm8_asm;
 use microsim_core::ComponentFault;
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use crate::{Access, Answer, Bus, Config, Cpu, Requests, Step};
 
@@ -20,7 +20,7 @@ struct Waits {
 impl Waits {
     fn new(hex: &str) -> Waits {
         let mut mem = vec![0; 0x3_0000];
-        for segment in parse_ihex(hex).unwrap() {
+        for segment in ihex_parse(hex).unwrap() {
             let start = segment.addr as usize;
             mem[start..start + segment.data.len()].copy_from_slice(&segment.data);
         }
@@ -135,7 +135,7 @@ fn a_fault_in_an_access_leaves_the_core_as_it_was() {
 fn an_interrupt_can_wait_for_its_pushes() {
     let mut cpu = Cpu::new(Config { sp_reset: 0x5008, vectors: 0x8000 });
     let mut bus = Waits::new(stm8_asm!("jra ."));
-    cpu.set_requests(Requests { pending: 1, ..Requests::default() });
+    cpu.requests_set(Requests { pending: 1, ..Requests::default() });
     let mut step = cpu.step(&mut bus);
     let mut asked = Vec::new();
     while let Ok(Step::Waiting { cycle, access }) = step {

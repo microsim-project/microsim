@@ -14,7 +14,7 @@ use crate::atmega168p;
 use crate::atmega328p::{Standalone, Stop};
 use crate::exint::{EIMSK, PCICR, PCMSK1};
 use crate::system::SMCR;
-use crate::testing::{build, build_for, crystal_for, load_elf};
+use crate::testing::{build, build_for, crystal_for, elf_load};
 
 /// TWAR with the slave's address, 0x42.
 const OWN: u8 = 0x42 << 1;
@@ -72,7 +72,7 @@ const SLAVE: &[u8] = avr_asm!(
 /// A slave at TWAR `twar` with TWAMR `twamr`, answering each TWINT with
 /// `answer`, and sending `replies` in turn.
 fn slave(twar: u8, twamr: u8, answer: u8, replies: &[u8]) -> Standalone {
-    let mut mcu = load_elf(SLAVE);
+    let mut mcu = elf_load(SLAVE);
     mcu.cpu.r[20..=25].copy_from_slice(&[answer, 0, answer, TWEA | TWEN, twar, twamr]);
     for (addr, &byte) in (0x200..).zip(replies) {
         mcu.write(addr, Size::Byte, u32::from(byte)).unwrap();
@@ -98,8 +98,8 @@ where
 {
     let pins = bus(mcu);
     let rails = mcu.rails;
-    let m = mcu.sim.add_component("M", Some("I2C controller"));
-    mcu.sim.set_rails(m, rails);
+    let m = mcu.sim.component_add("M", Some("I2C controller"));
+    mcu.sim.rails_set(m, rails);
     let mut sim = mcu.sim.build(m);
     let controller = Controller::on(&mut sim, pins);
     sim.spawn(move |cx| async move {
@@ -115,7 +115,7 @@ where
 fn finish<T: 'static>(mcu: &mut Standalone, master: &Task<T>) -> T {
     assert_eq!(mcu.run(1_000_000), Ok(Stop::Requested));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
-    mcu.sim.take_result(master).expect("the controller is done")
+    mcu.sim.result_take(master).expect("the controller is done")
 }
 
 // ---- slave receiver ----
@@ -396,7 +396,7 @@ const TWSTA_LATER: &[u8] = avr_asm!(
 /// TWI meet the bus free time of table 29-14.
 #[test]
 fn twsta_during_another_devices_transfer_waits_for_its_stop() {
-    let mut mcu = load_elf(TWSTA_LATER);
+    let mut mcu = elf_load(TWSTA_LATER);
     // 800 cycles, 50 µs: within the address byte.
     mcu.cpu.r[22] = 0xFE;
     mcu.cpu.r[24..=25].copy_from_slice(&200u16.to_le_bytes());
@@ -478,7 +478,7 @@ fn the_general_call_with_the_read_bit_faults() {
 /// which the chapter does not cover.
 #[test]
 fn being_addressed_while_a_start_waits_faults() {
-    let mut mcu = load_elf(TWSTA_LATER);
+    let mut mcu = elf_load(TWSTA_LATER);
     mcu.cpu.r[22] = OWN;
     mcu.cpu.r[24..=25].copy_from_slice(&200u16.to_le_bytes());
     let _master = master(&mut mcu, |c| async move {
@@ -496,7 +496,7 @@ fn being_addressed_while_a_start_waits_faults() {
 /// data bytes received", without saying which.
 #[test]
 fn reading_twdr_after_another_devices_transfer_is_undefined() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, (1 << TWEA) | (1 << TWEN)
             sts TWCR, r16
@@ -708,11 +708,11 @@ fn another_interrupt_that_wakes_the_chip_during_an_address_aborts_it() {
             a.lds(20, TWSR).ldi(16, ANSWER).sts(TWCR, 16).halt();
         });
         let int0 = mcu.pad("PD2").unwrap();
-        let mut button = mcu.sim.build_component("SW1", None).on(mcu.rails);
-        let int0 = button.add_driver(int0, Electrical::PLACEHOLDER);
+        let mut button = mcu.sim.component_build("SW1", None).on(mcu.rails);
+        let int0 = button.driver_add(int0, Electrical::PLACEHOLDER);
         mcu.drive(int0, Drive::High);
         // In the middle of the address, which takes 90 us from 10 us on.
-        mcu.schedule_drive(int0, Drive::Low, Time::from_us(50));
+        mcu.driver_schedule(int0, Drive::Low, Time::from_us(50));
         let master = master(&mut mcu, |c| async move {
             c.start().await;
             let first = c.send(OWN).await;

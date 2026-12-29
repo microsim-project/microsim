@@ -266,7 +266,7 @@ impl chip::Memory for Memory {
         self.store(addr, size, value)
     }
 
-    fn take_remapped(&mut self) -> bool {
+    fn remapped_take(&mut self) -> bool {
         std::mem::take(&mut self.remapped)
     }
 
@@ -618,16 +618,16 @@ impl Layout {
     }
 
     /// Have the lines of `peripheral` start at the chip's line `first`: see
-    /// [`Peripherals::place_lines`].
-    pub fn place_lines(&mut self, peripheral: PeripheralId, first: u32) -> &mut Self {
-        self.peripherals.place_lines(peripheral, first);
+    /// [`Peripherals::lines_place`].
+    pub fn lines_place(&mut self, peripheral: PeripheralId, first: u32) -> &mut Self {
+        self.peripherals.lines_place(peripheral, first);
         self
     }
 
     /// Have the sources of `peripheral` that request interrupt `line` start at
-    /// bit `bit` of the line's: see [`Peripherals::place_sources`].
-    pub fn place_sources(&mut self, peripheral: PeripheralId, line: u32, bit: u32) -> &mut Self {
-        self.peripherals.place_sources(peripheral, line, bit);
+    /// bit `bit` of the line's: see [`Peripherals::sources_place`].
+    pub fn sources_place(&mut self, peripheral: PeripheralId, line: u32, bit: u32) -> &mut Self {
+        self.peripherals.sources_place(peripheral, line, bit);
         self
     }
 
@@ -742,10 +742,10 @@ pub(crate) trait Cortex: Sized + Send + 'static {
     }
     fn now(&self) -> u64;
     /// The chip's interrupt request lines, line n for IRQ n.
-    fn set_lines(&mut self, lines: &Lines);
+    fn lines_set(&mut self, lines: &Lines);
     /// Whether the program asked for a system reset since this was last
     /// asked, as AIRCR.SYSRESETREQ does.
-    fn take_reset_request(&mut self) -> bool;
+    fn reset_request_take(&mut self) -> bool;
     /// What tells an instruction that branches to itself from one that
     /// changes something: the PC, the SP, IPSR, and whether a lazy save of
     /// the floating-point state is to come, which keeps the others.
@@ -766,9 +766,9 @@ pub(crate) trait Cortex: Sized + Send + 'static {
     /// Whether something wakes the core, with its lines as they were set.
     fn wakes(&mut self) -> bool;
     /// Stop SysTick's clocks at the current cycle.
-    fn stop_systick(&mut self);
+    fn systick_stop(&mut self);
     /// Start SysTick's clocks again at the current cycle.
-    fn start_systick(&mut self);
+    fn systick_start(&mut self);
     fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles>;
     fn finish<B: Bus>(&mut self, bus: &mut B) -> Slowly<B::Io>
     where
@@ -789,13 +789,13 @@ impl Cortex for Cpu {
         Cpu::now(self)
     }
 
-    fn set_lines(&mut self, lines: &Lines) {
+    fn lines_set(&mut self, lines: &Lines) {
         let (irqs, nmi) = nvic_lines(lines);
-        self.set_irq_lines(irqs);
-        self.set_nmi_line(nmi);
+        self.irq_lines_set(irqs);
+        self.nmi_line_set(nmi);
     }
 
-    fn take_reset_request(&mut self) -> bool {
+    fn reset_request_take(&mut self) -> bool {
         std::mem::take(&mut self.reset_requested)
     }
 
@@ -815,12 +815,12 @@ impl Cortex for Cpu {
         Cpu::has_work(self)
     }
 
-    fn stop_systick(&mut self) {
-        self.scs.stop_systick(Cpu::now(self));
+    fn systick_stop(&mut self) {
+        self.scs.systick_stop(Cpu::now(self));
     }
 
-    fn start_systick(&mut self) {
-        self.scs.start_systick(Cpu::now(self));
+    fn systick_start(&mut self) {
+        self.scs.systick_start(Cpu::now(self));
     }
 
     fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
@@ -853,11 +853,11 @@ impl Cortex for v7m::Cpu {
         v7m::Cpu::now(self)
     }
 
-    fn set_lines(&mut self, lines: &Lines) {
-        self.set_irq_lines(lines.words());
+    fn lines_set(&mut self, lines: &Lines) {
+        self.irq_lines_set(lines.words());
     }
 
-    fn take_reset_request(&mut self) -> bool {
+    fn reset_request_take(&mut self) -> bool {
         std::mem::take(&mut self.reset_requested)
     }
 
@@ -886,12 +886,12 @@ impl Cortex for v7m::Cpu {
         v7m::Cpu::has_work(self)
     }
 
-    fn stop_systick(&mut self) {
-        self.scs.stop_systick(v7m::Cpu::now(self));
+    fn systick_stop(&mut self) {
+        self.scs.systick_stop(v7m::Cpu::now(self));
     }
 
-    fn start_systick(&mut self) {
-        self.scs.start_systick(v7m::Cpu::now(self));
+    fn systick_start(&mut self) {
+        self.scs.systick_start(v7m::Cpu::now(self));
     }
 
     fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
@@ -928,11 +928,11 @@ impl Cortex for v8m::Cpu {
         v8m::Cpu::now(self)
     }
 
-    fn set_lines(&mut self, lines: &Lines) {
-        self.set_irq_lines(lines.words());
+    fn lines_set(&mut self, lines: &Lines) {
+        self.irq_lines_set(lines.words());
     }
 
-    fn take_reset_request(&mut self) -> bool {
+    fn reset_request_take(&mut self) -> bool {
         std::mem::take(&mut self.reset_requested)
     }
 
@@ -952,12 +952,12 @@ impl Cortex for v8m::Cpu {
         v8m::Cpu::has_work(self)
     }
 
-    fn stop_systick(&mut self) {
-        self.scs.stop_systick(v8m::Cpu::now(self));
+    fn systick_stop(&mut self) {
+        self.scs.systick_stop(v8m::Cpu::now(self));
     }
 
-    fn start_systick(&mut self) {
-        self.scs.start_systick(v8m::Cpu::now(self));
+    fn systick_start(&mut self) {
+        self.scs.systick_start(v8m::Cpu::now(self));
     }
 
     fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
@@ -1010,7 +1010,7 @@ fn build<C: Cortex + Core<Memory = Memory>>(
     }
     let mut machine = Machine::new(layout.name, core, layout.mem, chip, layout.pins);
     if layout.starts {
-        machine.reset_core();
+        machine.core_reset();
     }
     Ok(machine)
 }
@@ -1022,11 +1022,11 @@ fn advance<C: Cortex>(
     mem: &mut Memory,
     chip: &Chip,
 ) -> Result<Step, ComponentFault> {
-    if core.take_reset_request() {
+    if core.reset_request_take() {
         let what = "a system reset request (AIRCR.SYSRESETREQ)";
         return Ok(Step::Waiting(core.now(), Request::Reset(what)));
     }
-    core.set_lines(lines);
+    core.lines_set(lines);
     if let Some(step) = fp_flags::advance(core) {
         return Ok(step);
     }
@@ -1127,12 +1127,12 @@ impl Core for Cpu {
 
     /// The RXEV input, which brings events from outside the core, as from
     /// another processor's SEV (DDI 0419E section B1.5.18).
-    fn receive_event(&mut self) {
-        Cpu::receive_event(self);
+    fn event_receive(&mut self) {
+        Cpu::event_receive(self);
     }
 
     fn has_work(&mut self, lines: &Lines) -> bool {
-        Cortex::set_lines(self, lines);
+        Cortex::lines_set(self, lines);
         Cpu::has_work(self)
     }
 
@@ -1193,12 +1193,12 @@ impl Core for v7m::Cpu {
 
     /// The RXEV input, which brings events from outside the core, as from
     /// another processor's SEV (DDI 0403E.e section B1.5.18).
-    fn receive_event(&mut self) {
-        v7m::Cpu::receive_event(self);
+    fn event_receive(&mut self) {
+        v7m::Cpu::event_receive(self);
     }
 
     fn has_work(&mut self, lines: &Lines) -> bool {
-        Cortex::set_lines(self, lines);
+        Cortex::lines_set(self, lines);
         v7m::Cpu::has_work(self)
     }
 
@@ -1259,8 +1259,8 @@ impl Core for v8m::Cpu {
 
     /// The RXEV input, which brings events from outside the core, as from
     /// another processor's SEV (DDI 0553B.z, SEV and WFE).
-    fn receive_event(&mut self) {
-        v8m::Cpu::receive_event(self);
+    fn event_receive(&mut self) {
+        v8m::Cpu::event_receive(self);
     }
 
     fn has_work(&mut self, _: &Lines) -> bool {

@@ -5,7 +5,7 @@
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_stm32::Param;
 use microsim_stm32::stm32f411::{Config, Standalone, device};
 
@@ -18,7 +18,7 @@ fn chip(firmware: &str) -> Standalone {
     let path = format!("{}/tests/firmware/f411/{firmware}", env!("CARGO_MANIFEST_DIR"));
     let mut mcu =
         Standalone::new(Config::new(device()).skip_start_up().params(Param::Typical)).unwrap();
-    mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
     mcu
 }
 
@@ -56,19 +56,19 @@ fn the_firmware_blinks_every_100_ms_at_100_mhz() {
 fn echoes(firmware: &str, hz: u64, bit_cycles: u64) {
     let mut mcu = chip(firmware);
     let (pa2, pa3) = (mcu.pad("PA2").unwrap(), mcu.pad("PA3").unwrap());
-    let adapter = mcu.sim.add_component("adapter", None);
-    mcu.sim.set_rails(adapter, mcu.rails);
+    let adapter = mcu.sim.component_add("adapter", None);
+    mcu.sim.rails_set(adapter, mcu.rails);
     let mut adapter = SerialPort::new(&mut mcu.sim.build(adapter), pa3, pa2, 115_200);
-    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let session = bench.spawn(|_| async move {
         cx.delay(SET_UP).await;
         adapter.send(b"Hello, World! 123").await;
-        adapter.receive_bytes(17).await
+        adapter.bytes_receive(17).await
     });
     // Once the last byte is back, the core sleeps and nothing is pending.
     assert_eq!(mcu.run_until(Time::from_ms(5)), Ok(Stop::Halted));
-    assert_eq!(mcu.sim.take_result(&session).as_deref(), Some(&b"HELLO, WORLD! 123"[..]));
+    assert_eq!(mcu.sim.result_take(&session).as_deref(), Some(&b"HELLO, WORLD! 123"[..]));
     assert_eq!(mcu.chip.clock().hz(), hz);
 
     // Every edge lies a whole number of bits after the start of its frame.

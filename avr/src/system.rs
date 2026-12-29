@@ -328,7 +328,7 @@ impl System {
     }
 
     /// Have the power reduction registers stop the clocks they do on the chip.
-    pub(crate) fn reduce_power(&mut self, power: Reduction) {
+    pub(crate) fn power_reduce(&mut self, power: Reduction) {
         self.power = power;
     }
 
@@ -421,7 +421,7 @@ impl System {
 
     /// Write MCUCR's JTD bit: `jtd` is the value written, as part of a
     /// write to MCUCR.
-    fn write_jtd(&mut self, jtd: bool, cx: &mut BusCx) {
+    fn jtd_write(&mut self, jtd: bool, cx: &mut BusCx) {
         let Some(Jtd { enabled }) = self.jtd else { return };
         let cycle = cx.cycle;
         let set = self.mcucr & MCUCR_JTD != 0;
@@ -438,7 +438,7 @@ impl System {
     }
 
     /// Set or clear MCUCR's PUD bit, and tell the ports.
-    fn set_pud(&mut self, pud: bool, cx: &mut BusCx) {
+    fn pud_set(&mut self, pud: bool, cx: &mut BusCx) {
         if pud == (self.mcucr & MCUCR_PUD != 0) {
             return;
         }
@@ -453,7 +453,7 @@ impl System {
     /// The datasheet does not say what the writes do that fault. Microchip's
     /// core takes BODSE alone for both bits, and ignores the end of the
     /// sequence or a zero while BODS is set.
-    fn write_bods(&mut self, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
+    fn bods_write(&mut self, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         if !self.bod_sleep {
             return Ok(());
         }
@@ -478,7 +478,7 @@ impl System {
     /// BODS is set and the mode allows it, and on again as it wakes.
     ///
     /// DS40002061B table 10-1: the modes that stop the main clock do.
-    fn follow_bods(&mut self, mode: Option<Mode>, cx: &mut BusCx) {
+    fn bods_follow(&mut self, mode: Option<Mode>, cx: &mut BusCx) {
         let set = self.bods_until.is_some_and(|until| cx.cycle <= until);
         let off = set && mode.is_some_and(Mode::stops_main_clock);
         if let Some(driver) = self.bod_off.filter(|_| off != self.is_bod_off) {
@@ -489,7 +489,7 @@ impl System {
 
     /// Write MCUCR's IVSEL and IVCE bits: `value` is what is written to MCUCR.
     /// The CPU hears of them through what the peripherals share.
-    fn write_vector_select(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn vector_select_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let cycle = cx.cycle;
         let armed = self.ivce_until.is_some_and(|until| cycle <= until);
         // The first cycle in which IVCE is clear again.
@@ -523,7 +523,7 @@ impl System {
         Ok(())
     }
 
-    fn write_clkpr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn clkpr_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let cycle = cx.cycle;
         let armed = self.clkpce_until.is_some_and(|until| cycle <= until);
         if value == CLKPR_CLKPCE {
@@ -547,7 +547,7 @@ impl System {
     fn retime(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         // The cycle that starts at the edge of the write is the last one
         // at the old frequency.
-        cx.set_frequency(cx.cycle + 1, self.divided()?);
+        cx.frequency_set(cx.cycle + 1, self.divided()?);
         Ok(())
     }
 
@@ -568,7 +568,7 @@ impl System {
     /// Section 6.7 of Atmel-7766J does not say how long the switch takes.
     /// The model switches from the edge after the write, as the clock
     /// prescaler does.
-    fn write_switch(
+    fn switch_write(
         &mut self,
         addr: u16,
         value: u8,
@@ -580,7 +580,7 @@ impl System {
         let input = pll.map(|pll| pll.input(switch));
         let was_rc = switch.selects_rc();
         switch.write(addr, value, cx.time(), cx.nets)?;
-        switch.take_findings().into_iter().for_each(|finding| cx.report(finding));
+        switch.findings_take().into_iter().for_each(|finding| cx.report(finding));
         // Section 6.10.1 disables the PLL before switching from the clock
         // it runs on, and 6.10.2 enables it after.
         if pll.map(|pll| pll.input(switch)) != input {
@@ -593,7 +593,7 @@ impl System {
         if let Some(external) = external {
             // It has edges of its own, which the CPU's are to fall on.
             self.source = source;
-            cx.switch_clock(cx.cycle + 1, self.divided()?, external.from());
+            cx.clock_switch(cx.cycle + 1, self.divided()?, external.from());
         } else if source != self.source {
             self.source = source;
             self.retime(cx)?;
@@ -665,12 +665,12 @@ impl MemoryMapped for System {
                 self.share_wdrf(cx);
             }
             MCUCR => {
-                self.write_bods(value, cx.cycle)?;
-                self.write_vector_select(value, cx)?;
-                self.write_jtd(value & MCUCR_JTD != 0, cx);
-                self.set_pud(value & MCUCR_PUD != 0, cx);
+                self.bods_write(value, cx.cycle)?;
+                self.vector_select_write(value, cx)?;
+                self.jtd_write(value & MCUCR_JTD != 0, cx);
+                self.pud_set(value & MCUCR_PUD != 0, cx);
             }
-            CLKPR => self.write_clkpr(value, cx)?,
+            CLKPR => self.clkpr_write(value, cx)?,
             OSCCAL if self.osccal == Some(value) => {}
             OSCCAL => {
                 return Err(PeripheralFault::Unmodelled {
@@ -680,7 +680,7 @@ impl MemoryMapped for System {
             addr @ (clock_switch::RCCTRL
             | clock_switch::CLKSEL0
             | clock_switch::CLKSEL1
-            | clock_switch::CLKSTA) => self.write_switch(addr, value, cx)?,
+            | clock_switch::CLKSTA) => self.switch_write(addr, value, cx)?,
             addr @ (power::PRR0 | power::PRR1) => self.power.write(addr, value, cx),
             addr @ (pll::PLLCSR | pll::PLLFRQ) => {
                 let switch =
@@ -729,7 +729,7 @@ impl Peripheral for System {
         if let Some(io) = cx.shared::<Shared>().io_clock {
             cx.gate(io, !sleep::stops_io(mode));
         }
-        self.follow_bods(mode.and_then(Mode::of), cx);
+        self.bods_follow(mode.and_then(Mode::of), cx);
         Ok(())
     }
 
@@ -781,8 +781,8 @@ impl Peripheral for System {
                 });
             }
         };
-        self.set_pud(false, cx);
-        self.follow_bods(None, cx);
+        self.pud_set(false, cx);
+        self.bods_follow(None, cx);
         let (pud, bod_off) = (self.pud, self.bod_off);
         let (jtd, switch, pll) = (self.jtd, self.switch.take(), self.pll.as_ref().map(Pll::kind));
         let (external, crystal_start) = (self.external, self.crystal_start);
@@ -804,7 +804,7 @@ impl Peripheral for System {
         self.mcusr = mcusr;
         (self.external, self.crystal_start) = (external, crystal_start);
         if let Some(external) = external.filter(|_| was_rc) {
-            cx.switch_clock(cx.cycle + 1, self.divided()?, external.from());
+            cx.clock_switch(cx.cycle + 1, self.divided()?, external.from());
         }
         self.share_external_clock(cx);
         self.share_wdrf(cx);

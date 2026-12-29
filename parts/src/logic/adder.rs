@@ -82,7 +82,7 @@ impl Timing {
 
 /// The four sums and the carry out from A, B and the carry in, where `None`
 /// is a level nobody knows.
-fn add_bits(
+fn bits_add(
     a: [Option<bool>; 4],
     b: [Option<bool>; 4],
     carry_in: Option<bool>,
@@ -128,13 +128,13 @@ pub(crate) fn add(
             (0..4).flat_map(|bit| [(Input::Operand(bit), a[bit]), (Input::Operand(bit), b[bit])]),
         )
         .collect();
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let (inputs, mut outputs) = (inputs.clone(), outputs.clone());
         async move {
             // A return of the power counts as a change of every input.
             let powered_at = cx.now();
             loop {
-                let levels = add_bits(a.map(In::bit), b.map(In::bit), carry_in.bit());
+                let levels = bits_add(a.map(In::bit), b.map(In::bit), carry_in.bit());
                 for (index, (output, level)) in outputs.iter_mut().zip(levels).enumerate() {
                     let level = drive(level);
                     let which = if index < 4 { Output::Sum(index) } else { Output::CarryOut };

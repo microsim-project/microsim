@@ -301,7 +301,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Ram {
             controls: [Level::Unknown; 3],
         },
     };
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut chip = chip.clone();
         async move {
             chip.power_up(cx);
@@ -418,14 +418,14 @@ impl As6c62256 {
         if before.address != now.address {
             self.address_changed(cx, before, now, writing);
         }
-        self.check_data_hold(cx, before, now);
+        self.data_hold_check(cx, before, now);
         match (self.write, writing) {
-            (None, true) => self.start_write(cx),
-            (Some(write), false) => self.end_write(cx, write),
+            (None, true) => self.write_start(cx),
+            (Some(write), false) => self.write_end(cx, write),
             _ => {}
         }
         if refresh || before.address != now.address || before.controls != now.controls {
-            self.drive_outputs(cx);
+            self.outputs_drive(cx);
         }
     }
 
@@ -454,7 +454,7 @@ impl As6c62256 {
     }
 
     /// Report data that changed too soon after the end of a write.
-    fn check_data_hold(&self, cx: TaskCx, before: Levels, now: Levels) {
+    fn data_hold_check(&self, cx: TaskCx, before: Levels, now: Levels) {
         let at = cx.now();
         let limit = self.timing.requirements.data_after_end;
         if before.data == now.data || !self.ended_at.is_some_and(|edge| at - edge < limit) {
@@ -467,7 +467,7 @@ impl As6c62256 {
     }
 
     /// Start a write: check the address's set-up time and latch it.
-    fn start_write(&mut self, cx: TaskCx) {
+    fn write_start(&mut self, cx: TaskCx) {
         let at = cx.now();
         for input in self.address {
             if at - input.changed_at() < self.timing.requirements.address_before_write {
@@ -486,7 +486,7 @@ impl As6c62256 {
     }
 
     /// End a write: check its timing and store the data.
-    fn end_write(&mut self, cx: TaskCx, write: Write) {
+    fn write_end(&mut self, cx: TaskCx, write: Write) {
         let required = self.timing.requirements;
         let at = cx.now();
         if at - write.we_low_since < required.write_pulse {
@@ -530,14 +530,14 @@ impl As6c62256 {
     }
 
     /// Schedule the outputs anew, as CE#, OE# and WE# say.
-    fn drive_outputs(&mut self, cx: TaskCx) {
+    fn outputs_drive(&mut self, cx: TaskCx) {
         let (timing, at) = (self.timing, cx.now());
         let (ce, oe, we) = (self.ce, self.oe, self.we);
         let showing = showing(ce, oe, we);
         self.schedule.clear();
         match showing {
             Outputs::On => {
-                let bits: Byte = match read_address(&self.address) {
+                let bits: Byte = match address_read(&self.address) {
                     Some(address) => self.stored.get(|memory| memory[address]),
                     None => [None; 8],
                 };
@@ -595,7 +595,7 @@ fn write_pulse(ce: In, we: In) -> bool {
 }
 
 /// The address A0 to A14 give, if every one is a plain 0 or 1.
-fn read_address(address: &[In; 15]) -> Option<usize> {
+fn address_read(address: &[In; 15]) -> Option<usize> {
     address
         .iter()
         .enumerate()

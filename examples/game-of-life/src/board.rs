@@ -11,8 +11,8 @@ use std::fmt;
 
 use microsim::avr::atmega328p::{Config, Mcu, Stop, device};
 use microsim::avr::mega::{Image, Mega};
-use microsim::chip::oscillator::{Pins, add_crystal};
-use microsim::loader::{EM_AVR, parse_elf};
+use microsim::chip::oscillator::{Pins, crystal_add};
+use microsim::loader::{EM_AVR, elf_parse};
 use microsim::sim::net::{Crystal, Drive, DriverId, Electrical, Level, NetId};
 use microsim::sim::{Id, Sim, Time};
 use microsim::units::{Capacitance, Frequency};
@@ -34,14 +34,14 @@ pub fn cell_chip() -> Config {
 
 /// Put a 16 MHz crystal, as the component `reference`, between XTAL1 and XTAL2
 /// of the cell's chip `id`, with load capacitors of 22 pF.
-pub fn place_crystal(sim: &mut Sim, id: Id<Mcu>, reference: impl Into<String>) {
+pub fn crystal_place(sim: &mut Sim, id: Id<Mcu>, reference: impl Into<String>) {
     let chip = sim.get(id);
     let [input, output] =
         ["PB6", "PB7"].map(|pin| chip.pad(pin).expect("the ATmega328P has the pin"));
     let rails = sim.rails(sim.component_of(id.device())).expect("the chip is on its rails");
     let pins = Pins { input, output, ground: rails.gnd };
-    let mut part = sim.build_component(reference, None);
-    add_crystal(&mut part, pins, Crystal::new(CLOCK), Capacitance::from_pf(22));
+    let mut part = sim.component_build(reference, None);
+    crystal_add(&mut part, pins, Crystal::new(CLOCK), Capacitance::from_pf(22));
 }
 
 /// How long a cell stays in reset after power-on: 14 CK and, with its fuses,
@@ -105,18 +105,18 @@ impl Board {
     /// A board of `width` x `height` cells, powered on and ready: every
     /// cell has read its position and released BUSY.
     pub fn new(width: u8, height: u8) -> Result<Board, Error> {
-        let segments = parse_elf(FIRMWARE, EM_AVR).expect("the cell firmware is an AVR ELF file");
+        let segments = elf_parse(FIRMWARE, EM_AVR).expect("the cell firmware is an AVR ELF file");
         // One copy of the program for all the cells.
         let image = Image::new(device(), &segments).expect("the cell firmware fits the ATmega328P");
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 5.0);
+        let rails = sim.supply_add("VCC", "GND", 5.0);
         let grid = Grid::new(width, height);
-        let controller = sim.add_component("controller", None);
-        sim.set_rails(controller, rails);
+        let controller = sim.component_add("controller", None);
+        sim.rails_set(controller, rails);
 
         let mut line = |name: &str, drive: Drive| {
             let net = sim.nets_mut().add(name);
-            let driver = sim.build(controller).add_driver(net, Electrical::PLACEHOLDER);
+            let driver = sim.build(controller).driver_add(net, Electrical::PLACEHOLDER);
             sim.drive(driver, drive);
             (net, driver)
         };
@@ -144,9 +144,9 @@ impl Board {
                 cell = cell.pad(*pin, net);
             }
             let id = cell.build(&mut sim).expect("a cell's pins are the ATmega328P's");
-            place_crystal(&mut sim, id, format!("Y{x}_{y}"));
+            crystal_place(&mut sim, id, format!("Y{x}_{y}"));
             let chip = sim.get_mut(id);
-            chip.load_image(&image).expect("the cell firmware fits the ATmega328P");
+            chip.image_load(&image).expect("the cell firmware fits the ATmega328P");
             chip.eeprom_mut().contents_mut()[POSITION_IN_EEPROM..][..2].copy_from_slice(&[x, y]);
             cells.push(id);
         }
@@ -229,7 +229,7 @@ impl Board {
             done
         });
         let stop = self.sim.run_until(self.sim.now() + DEALT_WITH * 2)?;
-        match (stop, self.sim.take_result(&task)) {
+        match (stop, self.sim.result_take(&task)) {
             (Stop::Requested, Some(true)) => Ok(()),
             _ => Err(Error::NotDone { after }),
         }

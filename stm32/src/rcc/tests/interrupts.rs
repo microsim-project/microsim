@@ -113,7 +113,7 @@ fn hsirdyf_rises_once_hsi16_restarts() {
 #[test]
 fn the_pll_and_the_hse_raise_their_flags() {
     let mut b = g0();
-    add_crystal(&mut b.sim, b.shared.hse_pins.as_ref(), 8_000_000, Time::from_ms(1));
+    crystal_add(&mut b.sim, b.shared.hse_pins.as_ref(), 8_000_000, Time::from_ms(1));
     b.write(CIER, Size::Word, PLLRDYF | HSERDYF).unwrap();
     b.write(PLLCFGR, Size::Word, pll::PLLSRC_HSI16 | 8 << 8 | 1 << 29 | pll::PLLREN).unwrap();
     b.write(CR, Size::Word, HSION | PLLON | HSEON).unwrap();

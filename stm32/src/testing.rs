@@ -1,6 +1,6 @@
 //! Helpers for the crate's tests.
 
-use microsim_core::chip::oscillator::{Pins, add_crystal as crystal_with_load};
+use microsim_core::chip::oscillator::{Pins, crystal_add as crystal_with_load};
 use microsim_core::chip::{self, Core};
 use microsim_core::sim::net::Crystal;
 use microsim_core::sim::{Sim, Time};
@@ -26,7 +26,7 @@ pub(crate) const LOAD: Capacitance = Capacitance::from_pf(10);
 
 /// Put Y1 between the pads `pads` of `mcu`: a crystal of `hz` that starts in
 /// `start_up`, with its load capacitors.
-pub(crate) fn place_crystal<C: Core>(
+pub(crate) fn crystal_place<C: Core>(
     mcu: &mut chip::Standalone<C>,
     pads: [&str; 2],
     hz: u64,
@@ -35,14 +35,14 @@ pub(crate) fn place_crystal<C: Core>(
     let [input, output] = pads.map(|pad| mcu.pad(pad).unwrap());
     let pins = Pins { input, output, ground: mcu.rails.gnd };
     let crystal = Crystal { start_up: Some(start_up), ..Crystal::new(Frequency::from_hz(hz)) };
-    crystal_with_load(&mut mcu.sim.build_component("Y1", None), pins, crystal, LOAD);
+    crystal_with_load(&mut mcu.sim.component_build("Y1", None), pins, crystal, LOAD);
 }
 
-/// Put a crystal between the pins of an oscillator, as [`place_crystal`] does.
-pub(crate) fn add_crystal(sim: &mut Sim, pins: Option<&CrystalPins>, hz: u64, start_up: Time) {
+/// Put a crystal between the pins of an oscillator, as [`crystal_place`] does.
+pub(crate) fn crystal_add(sim: &mut Sim, pins: Option<&CrystalPins>, hz: u64, start_up: Time) {
     let pins = pins.expect("the part has the pins").nets;
     let crystal = Crystal { start_up: Some(start_up), ..Crystal::new(Frequency::from_hz(hz)) };
-    crystal_with_load(&mut sim.build_component("Y1", None), pins, crystal, LOAD);
+    crystal_with_load(&mut sim.component_build("Y1", None), pins, crystal, LOAD);
 }
 
 /// The instructions WFI and WFE. DDI 0419E sections A6.7.76 and A6.7.75.

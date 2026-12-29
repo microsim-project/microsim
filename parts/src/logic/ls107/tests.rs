@@ -54,7 +54,7 @@ impl Controls {
 /// and J and K low from the start.
 fn bench(sim: &mut Sim, timing: Timing, rails: Rails) -> (Controls, [Pins; 2]) {
     let pins = [1, 2].map(|n| {
-        let mut net = |name: &str| sim.add_net(format!("{n}{name}"));
+        let mut net = |name: &str| sim.net_add(format!("{n}{name}"));
         Pins {
             j: net("J"),
             k: net("K"),
@@ -64,13 +64,13 @@ fn bench(sim: &mut Sim, timing: Timing, rails: Rails) -> (Controls, [Pins; 2]) {
             q_bar: net("Q̄"),
         }
     });
-    let u1 = sim.add_component("U1", Some("74LS107"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("74LS107"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), pins, timing);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut driver = |net, drive| {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };
@@ -135,7 +135,7 @@ const OK: Result<Stop, Fault> = Ok(Stop::Deadline);
 #[test]
 fn nobody_knows_q_until_cleared_or_clocked() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (_, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     assert_eq!(sim.run_until(Time::from_us(1)), OK);
     for pins in pins {
@@ -165,7 +165,7 @@ fn the_falling_edge_follows_the_function_table() {
     for (timing, delay) in [(Timing::TYPICAL_5V, 15), (Timing::MAX_5V, 20)] {
         for index in 0..2 {
             let mut sim = Sim::new();
-            let rails = sim.add_rails("VCC", "GND");
+            let rails = sim.rails_add("VCC", "GND");
             let (controls, pins) = bench(&mut sim, timing, rails);
             sim.build(controls.bench).spawn(move |cx| async move {
                 clear(cx, controls, index).await;
@@ -214,7 +214,7 @@ fn the_falling_edge_follows_the_function_table() {
 fn clear_acts_at_once() {
     for (timing, delay) in [(Timing::TYPICAL_5V, 15), (Timing::MAX_5V, 20)] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, pins) = bench(&mut sim, timing, rails);
         sim.build(controls.bench).spawn(move |cx| async move {
             // Set Q at 200 ns.
@@ -244,7 +244,7 @@ fn clear_acts_at_once() {
 #[test]
 fn the_flip_flops_are_independent() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         clear(cx, controls, 0).await;
@@ -282,7 +282,7 @@ fn an_unknown_input_is_clocked_in_where_it_matters() {
 #[test]
 fn an_unknown_j_makes_q_unknown() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         clear(cx, controls, 0).await;
@@ -302,7 +302,7 @@ fn a_floating_j_or_k_at_a_clock_edge_is_a_finding() {
     let cases = [(Pin::J(0), 0, "1J", "1J"), (Pin::K(1), 1, "2K", "2K")];
     for (pin, index, net, by) in cases {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, rails);
         sim.drive(controls.driver(pin), Drive::HighZ);
         sim.build(controls.bench).spawn(move |cx| pulse(cx, controls, index));
@@ -321,7 +321,7 @@ fn a_floating_j_or_k_at_a_clock_edge_is_a_finding() {
 #[test]
 fn a_floating_clr_loses_q() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, pins) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.build(controls.bench).spawn(move |cx| async move {
         clear(cx, controls, 0).await;
@@ -344,7 +344,7 @@ fn a_floating_clr_loses_q() {
 fn another_driver_on_an_output_is_a_contention() {
     let chip =
         |sim: &mut Builder, [clr1, clr2]: [NetId; 2], [q1, q_bar1, q2, q_bar2]: [NetId; 4]| {
-            let mut net = |name: &str| sim.add_net(name);
+            let mut net = |name: &str| sim.net_add(name);
             let flip_flops =
                 [(1, clr1, q1, q_bar1), (2, clr2, q2, q_bar2)].map(|(n, clr, q, q_bar)| Pins {
                     j: net(&format!("{n}J")),
@@ -370,7 +370,7 @@ const EDGE: Time = ns(300);
 /// bench with typical timing, until 2 us. CLK rises at `HALF` so that it can
 /// fall at `EDGE`.
 fn events(events: Vec<(Time, Pin, Drive)>) -> Result<Stop, Fault> {
-    run_bench(move |cx, controls| async move {
+    bench_run(move |cx, controls| async move {
         let mut events = events;
         events.push((HALF, Pin::Clk(0), Drive::High));
         events.sort_by_key(|&(at, _, _)| at);
@@ -382,12 +382,12 @@ fn events(events: Vec<(Time, Pin, Drive)>) -> Result<Stop, Fault> {
 }
 
 /// Run a script against a bench with typical timing until 2 us.
-fn run_bench<F>(script: impl FnOnce(TaskCx, Controls) -> F + Send + 'static) -> Result<Stop, Fault>
+fn bench_run<F>(script: impl FnOnce(TaskCx, Controls) -> F + Send + 'static) -> Result<Stop, Fault>
 where
     F: Future<Output = ()> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (controls, _) = bench(&mut sim, Timing::TYPICAL_5V, rails);
     sim.build(controls.bench).spawn(move |cx| script(cx, controls));
     sim.run_until(Time::from_us(2))
@@ -510,13 +510,13 @@ fn edges_while_clear_is_low_do_not_count_towards_the_frequency() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{SN74LS107A, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = SN74LS107A.wiring(package_nets(&SN74LS107A));
     let flip_flops = pinout(&|pin| wiring.pads[pin]);
     let numbers = flip_flops.map(|f| [f.j, f.k, f.clk, f.clr, f.q, f.q_bar].map(pin_number));
     assert_eq!(numbers, [[1, 4, 12, 13, 3, 2], [8, 11, 9, 10, 5, 6]]);
-    check_pinout(
+    pinout_check(
         &SN74LS107A,
         flip_flops.iter().flat_map(|f| [f.j, f.k, f.clk, f.clr, f.q, f.q_bar]),
     );
@@ -530,7 +530,7 @@ fn each_delay_has_a_parameter() {
     use super::{Requirements, TABLE, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param, requirements| {
         Timing::of(&Parameters::new(table).params(param), requirements, &sim)

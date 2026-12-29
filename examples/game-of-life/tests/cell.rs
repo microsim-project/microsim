@@ -9,12 +9,12 @@
 use microsim::ComponentId;
 use microsim::avr::atmega328p::{Standalone, Stop};
 use microsim::avr::mega::Mega;
-use microsim::loader::{EM_AVR, parse_elf};
+use microsim::loader::{EM_AVR, elf_parse};
 use microsim::sim::Time;
 use microsim::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim::sim::task::TaskCx;
 use microsim_life::{
-    Grid, NEIGHBOURS, POSITION_IN_EEPROM, START_UP, cell_chip, pins, place_crystal, seeded,
+    Grid, NEIGHBOURS, POSITION_IN_EEPROM, START_UP, cell_chip, crystal_place, pins, seeded,
 };
 
 /// Longer than the firmware takes to deal with any edge, which is a few
@@ -41,15 +41,15 @@ fn cell(x: u8, y: u8) -> (Standalone, Lines) {
     let elf = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/firmware/cell.elf")).unwrap();
     let mut mcu = Standalone::new(cell_chip()).unwrap();
     let id = mcu.id;
-    place_crystal(&mut mcu.sim, id, "Y1");
-    mcu.load(&parse_elf(&elf, EM_AVR).unwrap()).unwrap();
+    crystal_place(&mut mcu.sim, id, "Y1");
+    mcu.load(&elf_parse(&elf, EM_AVR).unwrap()).unwrap();
     mcu.eeprom_mut().contents_mut()[POSITION_IN_EEPROM..][..2].copy_from_slice(&[x, y]);
 
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let mut driver = |pin: &str, drive: Drive| {
         let net = mcu.pad(pin).unwrap();
-        let driver = mcu.sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = mcu.sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         mcu.drive(driver, drive);
         driver
     };
@@ -126,7 +126,7 @@ fn run<F: Future<Output = ()> + Send + 'static>(
         cx.stop();
     });
     assert_eq!(mcu.run_until(Time::from_secs(1)), Ok(Stop::Requested));
-    assert!(mcu.sim.take_result(&task).is_some(), "the script finished");
+    assert!(mcu.sim.result_take(&task).is_some(), "the script finished");
 }
 
 #[test]

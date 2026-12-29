@@ -5,10 +5,10 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use microsim::chip::oscillator::{Pins, add_crystal};
+use microsim::chip::oscillator::{Pins, crystal_add};
 use microsim::desc::Chip;
 use microsim::devices::serial::{Frame, SerialPort};
-use microsim::loader::parse_ihex;
+use microsim::loader::ihex_parse;
 use microsim::registry::{self, Family, Listing};
 use microsim::sim::net::{Crystal, NetId, Rails};
 use microsim::sim::{Sim, Stop, Time};
@@ -79,14 +79,14 @@ pub fn run(args: &Args) -> Result<(), String> {
     let mut sim = Sim::with_seed(args.seed.unwrap_or_else(new_seed));
     // An Arduino's 5 V, or the 3.3 V that every other family runs at.
     let volts = if listing.family == Family::Avr { 5.0 } else { 3.3 };
-    let rails = sim.add_supply("VCC", "GND", volts);
+    let rails = sim.supply_add("VCC", "GND", volts);
     let part = builder.rails(rails).build("U1", &mut sim).map_err(text)?;
     if listing.family == Family::Avr {
         let net = |signal| part.pad(pad(chip, signal)).map_err(|error| error.to_string());
         let (input, output, ground) = (net("XTAL1")?, net("XTAL2")?, rails.gnd);
         let crystal = Crystal::new(Frequency::from_hz(AVR_CLOCK_HZ));
-        let mut y1 = sim.build_component("Y1", None);
-        add_crystal(&mut y1, Pins { input, output, ground }, crystal, Capacitance::from_pf(22));
+        let mut y1 = sim.component_build("Y1", None);
+        crystal_add(&mut y1, Pins { input, output, ground }, crystal, Capacitance::from_pf(22));
     }
     simulate(sim, rails, &part, (listing, chip), args)
 }
@@ -120,7 +120,7 @@ fn firmware(builder: PartBuilder, path: &Path) -> Result<PartBuilder, String> {
     if path.extension().is_some_and(|extension| extension == "hex") {
         let text = String::from_utf8(bytes)
             .map_err(|_| format!("{}: Intel HEX must be text", path.display()))?;
-        let segments = parse_ihex(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+        let segments = ihex_parse(&text).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(builder.segments(&segments))
     } else {
         builder.firmware(&bytes).map_err(|error| format!("{}: {error}", path.display()))
@@ -179,7 +179,7 @@ fn simulate(
     if let Some(baud) = args.uart {
         let (rxd, txd) = serial_pads(listing, chip, args)?;
         let (rxd, txd) = (pin(part, &rxd)?, pin(part, &txd)?);
-        let mut adapter = sim.build_component("adapter", None).on(rails);
+        let mut adapter = sim.component_build("adapter", None).on(rails);
         let mut port = SerialPort::new(&mut adapter, rxd, txd, baud);
         let mut received = received.clone();
         adapter.spawn(|_| async move {

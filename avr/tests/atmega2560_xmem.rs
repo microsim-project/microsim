@@ -10,7 +10,7 @@ use microsim_avr::atmega2560::{Config, Standalone, Stop, device};
 use microsim_core::FindingKind;
 use microsim_core::sim::Time;
 use microsim_devices::serial::SerialPort;
-use microsim_loader::{EM_AVR, parse_elf};
+use microsim_loader::{EM_AVR, elf_parse};
 
 use crate::crystal;
 
@@ -70,7 +70,7 @@ fn config() -> Config {
 #[test]
 fn external_accesses_take_as_long_as_on_an_arduino_mega_2560() {
     let mut mcu = board();
-    mcu.load(&parse_elf(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap()).unwrap();
+    mcu.load(&elf_parse(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap()).unwrap();
     // Nothing is on the bus, so what LDS and POP read floats, as on the
     // Arduino. The firmware does not use it.
     let ad: Vec<_> = (0..8).map(|bit| mcu.pad(&format!("PA{bit}")).unwrap()).collect();
@@ -78,22 +78,22 @@ fn external_accesses_take_as_long_as_on_an_arduino_mega_2560() {
         mcu.sim.allow_on(FindingKind::FloatingInput, net);
     }
     let (rxd, txd) = (mcu.pad("PE0").unwrap(), mcu.pad("PE1").unwrap());
-    let adapter = mcu.sim.add_component("adapter", None);
-    mcu.sim.set_rails(adapter, mcu.rails);
+    let adapter = mcu.sim.component_add("adapter", None);
+    mcu.sim.rails_set(adapter, mcu.rails);
     let mut port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, 9600);
-    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
     let cx = bench.cx();
     // The firmware ends each line with CR LF.
     let expected = ON_HARDWARE.replace('\n', "\r\n");
     let length = expected.len();
     let script = bench.spawn(move |_| async move {
-        let reply = port.receive_bytes(length).await;
+        let reply = port.bytes_receive(length).await;
         cx.stop();
         reply
     });
 
     assert_eq!(mcu.run_until(Time::from_secs(2)), Ok(Stop::Requested));
-    let reply = mcu.sim.take_result(&script).unwrap();
+    let reply = mcu.sim.result_take(&script).unwrap();
     assert_eq!(String::from_utf8_lossy(&reply), expected);
     let floated = mcu.sim.findings().iter().filter(|f| f.kind == FindingKind::FloatingInput);
     assert!(floated.count() > 0, "an external read of a floating bus is a finding");
@@ -144,7 +144,7 @@ fn timer5_counts_the_ale_pulses_on_t5_as_on_an_arduino_mega_2560() {
     use microsim_core::sim::Sim;
 
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
+    let rails = sim.supply_add("VCC", "GND", 5.0);
     let ale = sim.nets_mut().add("ALE");
     let id = Mcu::builder("U1", config())
         .pad("PG2", ale)
@@ -157,7 +157,7 @@ fn timer5_counts_the_ale_pulses_on_t5_as_on_an_arduino_mega_2560() {
     let firmware =
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/xmem-internal.elf"))
             .unwrap();
-    sim.get_mut(id).load(&parse_elf(&firmware, EM_AVR).unwrap()).unwrap();
+    sim.get_mut(id).load(&elf_parse(&firmware, EM_AVR).unwrap()).unwrap();
     let pin = |name: &str| sim.get(id).pad(name).unwrap();
     let (rxd, txd) = (pin("PE0"), pin("PE1"));
     // The bus keeper holds AD7:0 once SRE has driven them, but they float
@@ -171,20 +171,20 @@ fn timer5_counts_the_ale_pulses_on_t5_as_on_an_arduino_mega_2560() {
     // firmware, which subtracts what it counts with no operation.
     sim.allow_on(FindingKind::FloatingInput, ale);
     sim.allow_on(FindingKind::PulseDuration, ale);
-    let adapter = sim.add_component("adapter", None);
-    sim.set_rails(adapter, rails);
+    let adapter = sim.component_add("adapter", None);
+    sim.rails_set(adapter, rails);
     let mut port = SerialPort::new(&mut sim.build(adapter), rxd, txd, 9600);
-    let mut bench = sim.build_component("bench", None).on(rails);
+    let mut bench = sim.component_build("bench", None).on(rails);
     let cx = bench.cx();
     let expected = internal_on_hardware();
     let length = expected.len();
     let script = bench.spawn(move |_| async move {
-        let reply = port.receive_bytes(length).await;
+        let reply = port.bytes_receive(length).await;
         cx.stop();
         reply
     });
 
     assert_eq!(sim.run_until(Time::from_secs(2)), Ok(Stop::Requested));
-    let reply = sim.take_result(&script).unwrap();
+    let reply = sim.result_take(&script).unwrap();
     assert_eq!(String::from_utf8_lossy(&reply), expected);
 }

@@ -54,15 +54,15 @@ fn y_follows_an_input_after_delays_the_other_input_sets() {
 #[test]
 fn a_floating_input_makes_y_unknown_after_the_shorter_delay() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let gates = four_gates(&mut sim);
-    let u1 = sim.add_component("U1", Some("74LS86"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("74LS86"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), gates, Timing::TYPICAL_5V);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let [a, b] = [gates[0].a, gates[0].b]
-        .map(|net| sim.build(bench).add_driver(net, Electrical::PLACEHOLDER));
+        .map(|net| sim.build(bench).driver_add(net, Electrical::PLACEHOLDER));
     sim.drive(a, Drive::High);
     sim.drive(b, Drive::Low);
     sim.build(bench).spawn(move |cx| async move {
@@ -82,15 +82,15 @@ fn a_floating_input_makes_y_unknown_after_the_shorter_delay() {
 #[test]
 fn both_inputs_changing_at_once_take_the_longer_delay() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let gates = four_gates(&mut sim);
-    let u1 = sim.add_component("U1", Some("74LS86"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("74LS86"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), gates, Timing::TYPICAL_5V);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let [a, b] = [gates[0].a, gates[0].b]
-        .map(|net| sim.build(bench).add_driver(net, Electrical::PLACEHOLDER));
+        .map(|net| sim.build(bench).driver_add(net, Electrical::PLACEHOLDER));
     sim.drive(a, Drive::High);
     sim.drive(b, Drive::Low);
     sim.build(bench).spawn(move |cx| async move {

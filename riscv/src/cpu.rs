@@ -431,17 +431,17 @@ impl Cpu {
 
     /// Set the external interrupt lines, bit n for IRQ n. An interrupt is
     /// pending while its line is high.
-    pub fn set_irq_lines(&mut self, lines: u64) {
-        self.csrs.irq.set_lines(lines);
+    pub fn irq_lines_set(&mut self, lines: u64) {
+        self.csrs.irq.lines_set(lines);
     }
 
     /// Set the timer interrupt line, which mip.MTIP shows.
-    pub fn set_timer_interrupt(&mut self, high: bool) {
+    pub fn timer_interrupt_set(&mut self, high: bool) {
         self.csrs.mtip = high;
     }
 
     /// Set the software interrupt line, which mip.MSIP shows.
-    pub fn set_software_interrupt(&mut self, high: bool) {
+    pub fn software_interrupt_set(&mut self, high: bool) {
         self.csrs.msip = high;
     }
 
@@ -465,7 +465,7 @@ impl Cpu {
     ///
     /// On the RP2350 each core's signal goes to the other core and back to
     /// itself. RP2350 datasheet f6dffdf503a8, section 3.4.
-    pub fn take_unblock(&mut self) -> bool {
+    pub fn unblock_take(&mut self) -> bool {
         std::mem::take(&mut self.unblocking)
     }
 
@@ -563,7 +563,7 @@ impl Cpu {
         if let Some(cause) = self.interrupt() {
             self.found = self.found_now();
             self.squashed = self.squashed_retires();
-            self.take_trap(cause);
+            self.trap_take(cause);
             self.flow.jump = self.flow.jump.map(|jump| Jump { when: When::Last, ..jump });
             // After a WFI or h3.block, the trap enters once the pipeline is
             // released. Hazard3's hdl/hazard3_core.v at commit 86fc4e3 calls
@@ -601,7 +601,7 @@ impl Cpu {
             // retire, and should not increment the minstret CSR". No test on
             // hardware settles it yet.
             Err(Trap::Exception(exception)) => {
-                self.take_trap(exception.cause());
+                self.trap_take(exception.cause());
                 let cycles = self.advance(bus, 1 + self.stalled);
                 let retired = matches!(
                     exception,
@@ -610,12 +610,12 @@ impl Cpu {
                 Ok(Progress::Done(self.finish(cycles, retired)))
             }
             Err(Trap::LateException(exception, later)) => {
-                self.take_trap(exception.cause());
+                self.trap_take(exception.cause());
                 let cycles = self.advance(bus, 1 + self.stalled + later);
                 Ok(Progress::Done(self.finish(cycles, false)))
             }
             Err(Trap::Illegal(opcode)) => {
-                self.take_trap(ILLEGAL_INSTRUCTION);
+                self.trap_take(ILLEGAL_INSTRUCTION);
                 let cycles = self.advance(bus, 1 + self.held);
                 let cycles = self.finish(cycles, false);
                 Ok(Progress::Illegal { pc: self.at, opcode, cycles })
@@ -771,7 +771,7 @@ impl Cpu {
     /// The vector is ORed into the base, as in Hazard3's hdl/hazard3_csr.v
     /// at commit 86fc4e3. Section 3.8.4.2 adds it, which is the same for
     /// the 64-byte-aligned base it asks for.
-    fn take_trap(&mut self, cause: u32) {
+    fn trap_take(&mut self, cause: u32) {
         let csrs = &mut self.csrs;
         csrs.mepc = self.at;
         csrs.mcause = cause;
@@ -779,7 +779,7 @@ impl Cpu {
         let mpp = if csrs.user { 0 } else { MSTATUS_MPP };
         csrs.mstatus = csrs.mstatus & !(MSTATUS_MIE | MSTATUS_MPIE | MSTATUS_MPP) | mpie | mpp;
         csrs.user = false;
-        csrs.irq.enter_trap(cause == INTERRUPT | 11);
+        csrs.irq.trap_enter(cause == INTERRUPT | 11);
         let vectored = cause & INTERRUPT != 0 && csrs.mtvec & 1 != 0;
         let vector = if vectored { (cause & 0xF) << 2 } else { 0 };
         let target = csrs.mtvec & !3 | vector;
@@ -1065,7 +1065,7 @@ impl Cpu {
                 if addr % size.bytes() != 0 {
                     return Err(Trap::Exception(Exception::LoadAlignment));
                 }
-                self.check_data(addr, false, Exception::LoadFault)?;
+                self.data_check(addr, false, Exception::LoadFault)?;
                 // A load into x0 still reads, for the access's side effects.
                 //
                 // RISC-V unprivileged ISA 20191213, section 2.6. It loads no
@@ -1092,7 +1092,7 @@ impl Cpu {
                 if addr % size.bytes() != 0 {
                     return Err(Trap::Exception(Exception::StoreAlignment));
                 }
-                self.check_data(addr, true, Exception::StoreFault)?;
+                self.data_check(addr, true, Exception::StoreFault)?;
                 if let Answer::Io(io) = bus.write(addr, size, rs2, 0)? {
                     self.pending = Some(Pending::Store { cycles });
                     return Ok(Progress::Waiting(io));
@@ -1258,7 +1258,7 @@ impl Cpu {
         if !addr.is_multiple_of(4) {
             return Err(Trap::Exception(Exception::LoadAlignment));
         }
-        self.check_data(addr, false, Exception::LoadFault)?;
+        self.data_check(addr, false, Exception::LoadFault)?;
         self.reserved = bus.reserve(addr);
         self.exclusive = true;
         self.loaded = (rd != 0).then_some(rd);
@@ -1291,7 +1291,7 @@ impl Cpu {
         }
         // Without a reservation, the core makes no access to check.
         if self.reserved {
-            self.check_data(addr, true, Exception::StoreFault)?;
+            self.data_check(addr, true, Exception::StoreFault)?;
         }
         self.exclusive = true;
         self.loaded = (rd != 0).then_some(rd);
@@ -1379,7 +1379,7 @@ impl Cpu {
 
     /// Raise `fault` if the PMP refuses a load, or with `write` a store, at
     /// `addr`.
-    fn check_data(&self, addr: u32, write: bool, fault: Exception) -> Result<(), Trap> {
+    fn data_check(&self, addr: u32, write: bool, fault: Exception) -> Result<(), Trap> {
         match self.allows_data(addr, write) {
             true => Ok(()),
             false => Err(Trap::Exception(fault)),

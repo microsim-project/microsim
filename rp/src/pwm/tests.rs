@@ -104,7 +104,7 @@ fn wave(chip: &Standalone, pin: u32, from: u64, cycles: u64) -> String {
 }
 
 /// Run until `cycles` after `from`, and give GPIO `pin` from there.
-fn run_wave(chip: &mut Standalone, pin: u32, from: u64, cycles: u64) -> String {
+fn wave_run(chip: &mut Standalone, pin: u32, from: u64, cycles: u64) -> String {
     run_to(chip, from + cycles + 1);
     wave(chip, pin, from, cycles)
 }
@@ -143,7 +143,7 @@ fn after_reset_the_registers_have_their_reset_values() {
 fn a_slice_counts_to_top_and_compares_each_output() {
     let mut chip = chip();
     let at = start(&mut chip, 0, 3, 1, 3, 0);
-    assert_eq!(run_wave(&mut chip, 0, at, 12), "HLLLHLLLHLLL");
+    assert_eq!(wave_run(&mut chip, 0, at, 12), "HLLLHLLLHLLL");
     assert_eq!(wave(&chip, 1, at, 12), "HHHLHHHLHHHL");
 }
 
@@ -158,7 +158,7 @@ fn a_slice_counts_to_top_and_compares_each_output() {
 fn compare_values_of_0_and_top_plus_1_hold_the_outputs() {
     let mut chip = chip();
     let at = start(&mut chip, 0, 3, 0, 4, 0);
-    assert_eq!(run_wave(&mut chip, 0, at, 12), "LLLLLLLLLLLL");
+    assert_eq!(wave_run(&mut chip, 0, at, 12), "LLLLLLLLLLLL");
     assert_eq!(wave(&chip, 1, at, 12), "HHHHHHHHHHHH");
 }
 
@@ -174,7 +174,7 @@ fn compare_values_of_0_and_top_plus_1_hold_the_outputs() {
 fn in_phase_correct_mode_the_counter_counts_back_down() {
     let mut chip = chip();
     let at = start(&mut chip, 0, 3, 1, 3, PH_CORRECT);
-    assert_eq!(run_wave(&mut chip, 0, at, 16), "HLLLLLLHHLLLLLLH");
+    assert_eq!(wave_run(&mut chip, 0, at, 16), "HLLLLLLHHLLLLLLH");
     assert_eq!(wave(&chip, 1, at, 16), "HHHLLHHHHHHLLHHH");
 }
 
@@ -188,7 +188,7 @@ fn the_divider_has_each_count_last_int_cycles() {
     let mut chip = chip();
     write(&mut chip, slice(0, DIV), 3 << 4);
     let at = start(&mut chip, 0, 3, 1, 3, 0);
-    assert_eq!(run_wave(&mut chip, 0, at, 24), "HHHLLLLLLLLLHHHLLLLLLLLL");
+    assert_eq!(wave_run(&mut chip, 0, at, 24), "HHHLLLLLLLLLHHHLLLLLLLLL");
 }
 
 /// A fractional divisor spaces the counts unevenly, to the right rate on
@@ -204,7 +204,7 @@ fn a_fractional_divisor_gives_the_average_rate() {
     let mut chip = chip();
     write(&mut chip, slice(0, DIV), 2 << 4 | 8);
     let at = start(&mut chip, 0, 3, 2, 3, 0);
-    let wave = run_wave(&mut chip, 0, at, 40);
+    let wave = wave_run(&mut chip, 0, at, 40);
     assert_eq!(wave[..10], wave[10..20]);
     assert_eq!(wave[..20], wave[20..]);
     assert_eq!(wave.matches('H').count(), 20);
@@ -221,7 +221,7 @@ fn the_period_follows_top_phase_correct_and_the_divisor() {
     let mut chip = chip();
     write(&mut chip, slice(0, DIV), 2 << 4);
     let at = start(&mut chip, 0, 4, 1, 0, PH_CORRECT);
-    let wave = run_wave(&mut chip, 0, at, 60);
+    let wave = wave_run(&mut chip, 0, at, 60);
     assert_eq!(wave[..20], wave[20..40]);
     assert_eq!(wave[..20], wave[40..]);
     assert_eq!(&wave[..20], "HHLLLLLLLLLLLLLLLLHH");
@@ -237,7 +237,7 @@ fn an_int_of_0_divides_by_256() {
     let mut chip = chip();
     write(&mut chip, slice(0, DIV), 0);
     let at = start(&mut chip, 0, 1, 1, 0, 0);
-    let wave = run_wave(&mut chip, 0, at, 512);
+    let wave = wave_run(&mut chip, 0, at, 512);
     assert_eq!(wave, "H".repeat(256) + &"L".repeat(256));
 }
 
@@ -253,7 +253,7 @@ fn a_compare_value_written_while_running_waits_for_the_wrap() {
     run_to(&mut chip, at + 3);
     write(&mut chip, slice(0, CC), 6);
     assert_eq!(read(&mut chip, slice(0, CC)), 6);
-    assert_eq!(run_wave(&mut chip, 0, at, 16), "HLLLLLLLHHHHHHLL");
+    assert_eq!(wave_run(&mut chip, 0, at, 16), "HLLLLLLLHHHHHHLL");
 }
 
 /// TOP written while the slice runs takes effect at the next wrap.
@@ -268,7 +268,7 @@ fn top_written_while_running_waits_for_the_wrap() {
     let at = start(&mut chip, 0, 3, 1, 0, 0);
     run_to(&mut chip, at + 2);
     write(&mut chip, slice(0, TOP), 1);
-    assert_eq!(run_wave(&mut chip, 0, at, 10), "HLLLHLHLHL");
+    assert_eq!(wave_run(&mut chip, 0, at, 10), "HLLLHLHLHL");
 }
 
 /// In phase-correct mode the copies are taken where the counter turns at 0, not
@@ -283,7 +283,7 @@ fn in_phase_correct_mode_the_copies_are_taken_at_0() {
     let at = start(&mut chip, 0, 3, 1, 0, PH_CORRECT);
     run_to(&mut chip, at + 2);
     write(&mut chip, slice(0, CC), 4);
-    assert_eq!(run_wave(&mut chip, 0, at, 16), "HLLLLLLHHHHHHHHH");
+    assert_eq!(wave_run(&mut chip, 0, at, 16), "HLLLLLLHHHHHHHHH");
 }
 
 /// Compare values written while the slice is disabled take effect at once.
@@ -307,7 +307,7 @@ fn a_compare_value_written_while_disabled_takes_effect_at_once() {
 fn a_inv_and_b_inv_invert_the_outputs() {
     let mut chip = chip();
     let at = start(&mut chip, 0, 3, 1, 3, A_INV | B_INV);
-    assert_eq!(run_wave(&mut chip, 0, at, 8), "LHHHLHHH");
+    assert_eq!(wave_run(&mut chip, 0, at, 8), "LHHHLHHH");
     assert_eq!(wave(&chip, 1, at, 8), "LLLHLLLH");
 }
 
@@ -367,7 +367,7 @@ fn en_starts_slices_in_lockstep() {
     write(&mut chip, PWM + EN, 0b11);
     assert_eq!(read(&mut chip, slice(1, CSR)), CSR_EN);
     assert_eq!(read(&mut chip, PWM + EN), 0b11);
-    let a = run_wave(&mut chip, 0, at, 200);
+    let a = wave_run(&mut chip, 0, at, 200);
     assert_eq!(wave(&chip, 2, at, 200), a);
     assert!(a.contains("HL") && a.contains("LH"));
 }
@@ -382,7 +382,7 @@ fn gpio16_has_the_same_output_as_gpio0() {
     let mut chip = chip();
     function(&mut chip, 16, FUNCSEL_PWM);
     let at = start(&mut chip, 0, 3, 1, 3, 0);
-    let a = run_wave(&mut chip, 0, at, 12);
+    let a = wave_run(&mut chip, 0, at, 12);
     assert_eq!(wave(&chip, 16, at, 12), a);
 }
 
@@ -483,10 +483,10 @@ fn a_reset_drives_the_outputs_low() {
 /// slice 1, low to begin with.
 fn chip_with_host() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
-    let wire = sim.add_net("HOST");
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let wire = sim.net_add("HOST");
     let host =
-        sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
+        sim.component_build("bench", None).on(rails).driver_add(wire, Electrical::PLACEHOLDER);
     sim.drive(host, Drive::Low);
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
     let config = config(&rom);
@@ -504,8 +504,8 @@ fn chip_with_host() -> (Standalone, DriverId) {
 /// Have the host drive GPIO3 high from the edge `from` to the edge `to`.
 fn pulse(chip: &mut Standalone, host: DriverId, from: u64, to: u64) {
     let (high, low) = (chip.time_of_cycle(from), chip.time_of_cycle(to));
-    chip.schedule_drive(host, Drive::High, high);
-    chip.schedule_drive(host, Drive::Low, low);
+    chip.driver_schedule(host, Drive::High, high);
+    chip.driver_schedule(host, Drive::Low, low);
 }
 
 /// Set slice 1 up to count its B input in mode `divmode`, from 0 up to 0xffff,
@@ -752,7 +752,7 @@ fn the_dma_streams_compare_values_one_per_period() {
     let mut chip = chip();
     stream(&mut chip, &[1, 2, 3]);
     let at = start(&mut chip, 0, 3, 0, 0, 0);
-    assert_eq!(run_wave(&mut chip, 0, at, 24), "LLLLLLLLHLLLHHLLHHHLHHHL");
+    assert_eq!(wave_run(&mut chip, 0, at, 24), "LLLLLLLLHLLLHHLLHHHLHHHL");
 }
 
 /// Without wraps the channel waits.

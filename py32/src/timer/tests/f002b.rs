@@ -22,7 +22,7 @@ const CHANNELS: [u32; 4] = [0, 1, 4, 7];
 /// clocked, for a test of the timer at `base`.
 fn chip(base: u32) -> Chip {
     let mut b = Chip::with(Config::new(py32f002b::device()), base);
-    b.mcu.set_volts(3.3);
+    b.mcu.volts_set(3.3);
     b.or(0x4002_1034, 0b11).or(RCC_APBENR2, 1 | 1 << 11 | 1 << 15 | 0b111 << 20);
     b
 }
@@ -38,9 +38,9 @@ fn alternate(b: &mut Chip, pin: u32, af: u32) {
 /// A driver outside the chip on PAx, `pin`, which holds it low.
 fn drive(b: &mut Chip, pin: u32) -> DriverId {
     let net = b.mcu.pad(&format!("PA{pin}")).unwrap();
-    let outside = b.mcu.sim.add_component("outside", None);
-    b.mcu.sim.set_rails(outside, b.mcu.rails);
-    let driver = b.mcu.nets_mut().add_driver(net, outside, Electrical::PLACEHOLDER);
+    let outside = b.mcu.sim.component_add("outside", None);
+    b.mcu.sim.rails_set(outside, b.mcu.rails);
+    let driver = b.mcu.nets_mut().driver_add(net, outside, Electrical::PLACEHOLDER);
     b.mcu.drive(driver, Drive::Low);
     driver
 }
@@ -203,17 +203,17 @@ fn a_comparator_breaks_tim1() {
         let mut b = chip(TIM1_BASE);
         let gnd = b.mcu.rails.gnd;
         let [plus, minus, bkin] = ["PB1", "PB0", "PB4"].map(|pin| b.mcu.pad(pin).unwrap());
-        b.mcu.sim.add_source(bkin, gnd, 0.0);
+        b.mcu.sim.source_add(bkin, gnd, 0.0);
         b.or(GPIOB + 0x20, 2 << 16);
         let moder = b.mcu.read(GPIOB, Size::Word).unwrap();
         b.mcu.write(GPIOB, Size::Word, moder & !(0b11 << 8) | 0b10 << 8).unwrap();
-        let plus = b.mcu.sim.add_source(plus, gnd, 1.0);
-        b.mcu.sim.add_source(minus, gnd, 2.0);
+        let plus = b.mcu.sim.source_add(plus, gnd, 1.0);
+        b.mcu.sim.source_add(minus, gnd, 2.0);
         b.mcu.write(COMP1, Size::Word, 1).unwrap();
         b.mcu.write(SYSCFG_CFGR2, Size::Word, u32::from(connected) << 3).unwrap();
         b.set(reg::BDTR, MOE | BKE | BKP).at(1000);
         assert_eq!((b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF), (MOE, 0));
-        b.mcu.sim.set_source(plus, 3.0);
+        b.mcu.sim.source_set(plus, 3.0);
         b.at(1100);
         let expected = if connected { (0, BIF) } else { (MOE, 0) };
         assert_eq!((b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF), expected);
@@ -229,7 +229,7 @@ fn a_break_turns_the_outputs_off_without_the_clock() {
     b.mcu.sim.allow(FindingKind::ClockStopped);
     let gnd = b.mcu.rails.gnd;
     let bkin = b.mcu.pad("PB4").unwrap();
-    let bkin = b.mcu.sim.add_source(bkin, gnd, 3.3);
+    let bkin = b.mcu.sim.source_add(bkin, gnd, 3.3);
     b.or(GPIOB + 0x20, 2 << 16);
     let moder = b.mcu.read(GPIOB, Size::Word).unwrap();
     b.mcu.write(GPIOB, Size::Word, moder & !(0b11 << 8) | 0b10 << 8).unwrap();
@@ -239,7 +239,7 @@ fn a_break_turns_the_outputs_off_without_the_clock() {
     assert_eq!(b.clocks(RCC_APBENR2, clocks & !(1 << 11), 1000), Ok(()));
     let output = b.mcu.pad("PA0").unwrap();
     assert_eq!(b.at(1100).mcu.nets().level(output), Level::High);
-    b.mcu.sim.set_source(bkin, 0.0);
+    b.mcu.sim.source_set(bkin, 0.0);
     assert_eq!(b.at(1200).mcu.nets().level(output), Level::Low);
 }
 
@@ -248,7 +248,7 @@ fn a_break_turns_the_outputs_off_without_the_clock() {
 fn tim1s_trigger_output_starts_the_adc() {
     let mut b = chip(TIM1_BASE);
     let (net, gnd) = (b.mcu.pad("PB1").unwrap(), b.mcu.rails.gnd);
-    b.mcu.sim.add_source(net, gnd, 1.0);
+    b.mcu.sim.source_add(net, gnd, 1.0);
     for (offset, value) in [
         (0x10, 0b0010 << 28), // ADC_CFGR2: PCLK / 4
         (0x28, 1),            // ADC_CHSELR: channel 0

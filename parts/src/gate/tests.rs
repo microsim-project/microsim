@@ -10,13 +10,13 @@ const fn ns(ns: u64) -> Time {
 
 /// A net with a stimulus driver of the bench's on it.
 fn source(bench: &mut Builder, name: &str) -> (NetId, DriverId) {
-    let net = bench.add_net(name);
-    (net, bench.add_driver(net, Electrical::PLACEHOLDER))
+    let net = bench.net_add(name);
+    (net, bench.driver_add(net, Electrical::PLACEHOLDER))
 }
 
 /// An inverter from `input` to a new net `name`, with a delay.
 fn inverter(chip: &mut Builder, input: NetId, name: &str, delay: Time) -> NetId {
-    let output = chip.add_net(name);
+    let output = chip.net_add(name);
     let (input, output_pin) =
         (In::new(chip, input), Out::delayed(chip, output, delay, Electrical::PLACEHOLDER));
     gate(chip, [input], output_pin, |[a]| !a);
@@ -29,13 +29,13 @@ fn inverter(chip: &mut Builder, input: NetId, name: &str, delay: Time) -> NetId 
 #[test]
 fn a_gate_follows_its_inputs_after_its_delay() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let u1 = sim.add_component("U1", None);
-    sim.set_rails(u1, rails);
-    let (a, stimulus) = source(&mut sim.build_component("bench", None).on(rails), "A");
+    let rails = sim.rails_add("VCC", "GND");
+    let u1 = sim.component_add("U1", None);
+    sim.rails_set(u1, rails);
+    let (a, stimulus) = source(&mut sim.component_build("bench", None).on(rails), "A");
     let y = inverter(&mut sim.build(u1), a, "Y", ns(10));
-    sim.schedule_drive(stimulus, Drive::Low, ns(50));
-    sim.schedule_drive(stimulus, Drive::High, ns(200));
+    sim.driver_schedule(stimulus, Drive::Low, ns(50));
+    sim.driver_schedule(stimulus, Drive::High, ns(200));
     assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
     assert_eq!(
         sim.nets().history(y),
@@ -56,15 +56,15 @@ fn a_gate_follows_its_inputs_after_its_delay() {
 #[test]
 fn an_unknown_level_passes_through_a_chain_of_gates() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let u1 = sim.add_component("U1", None);
-    sim.set_rails(u1, rails);
-    let (a, stimulus) = source(&mut sim.build_component("bench", None).on(rails), "A");
+    let rails = sim.rails_add("VCC", "GND");
+    let u1 = sim.component_add("U1", None);
+    sim.rails_set(u1, rails);
+    let (a, stimulus) = source(&mut sim.component_build("bench", None).on(rails), "A");
     let mut chip = sim.build(u1);
     let b = inverter(&mut chip, a, "B", ns(5));
     let c = inverter(&mut chip, b, "C", ns(7));
     let d = inverter(&mut chip, c, "D", ns(3));
-    sim.schedule_drive(stimulus, Drive::High, ns(100));
+    sim.driver_schedule(stimulus, Drive::High, ns(100));
     assert_eq!(sim.run_until(ns(500)), Ok(Stop::Deadline));
     assert_eq!(
         sim.nets().history(d),

@@ -5,7 +5,7 @@ use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time};
 
 use super::{Pins, Timing, add};
-use crate::testing::{check_function_table, contenders, output_delay, settled};
+use crate::testing::{contenders, function_table_check, output_delay, settled};
 
 /// A 74HC138 with its inputs in the order of table 8-1: G1, G2A, G2B, C, B
 /// and A.
@@ -35,7 +35,7 @@ fn the_outputs_follow_the_function_table() {
         "H L L  H H L  H H H H H H L H",
         "H L L  H H H  H H H H H H H L",
     ];
-    check_function_table(chip(Timing::TYPICAL_4V5), &rows);
+    function_table_check(chip(Timing::TYPICAL_4V5), &rows);
 }
 
 /// An unknown select input leaves every output unknown only while the chip is
@@ -106,7 +106,7 @@ fn another_driver_on_an_output_is_a_contention() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{SN74HC138, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = SN74HC138.wiring(package_nets(&SN74HC138));
     let pins = pinout(&|pin| wiring.pads[pin]);
@@ -114,7 +114,7 @@ fn the_pinout_follows_the_datasheet() {
     let enables = [pins.g1, pins.g2a, pins.g2b];
     assert_eq!(enables.map(pin_number), [6, 4, 5]);
     assert_eq!(pins.y.map(pin_number), [15, 14, 13, 12, 11, 10, 9, 7]);
-    check_pinout(&SN74HC138, pins.select.into_iter().chain(enables).chain(pins.y));
+    pinout_check(&SN74HC138, pins.select.into_iter().chain(enables).chain(pins.y));
 }
 
 /// Sections 6.9 and 6.10: each delay at 2 V and at 4.5 V, typical and at most.
@@ -126,7 +126,7 @@ fn each_delay_has_a_parameter() {
     use super::{SN74_2V, SN74_4V5, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
     assert_eq!(of(SN74_4V5, Param::Typical), Timing::TYPICAL_4V5);

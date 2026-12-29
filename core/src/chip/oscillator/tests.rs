@@ -30,14 +30,14 @@ struct Bench {
 impl Bench {
     fn new() -> Bench {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
-        let [input, output, other] = ["XIN", "XOUT", "OTHER"].map(|name| sim.add_net(name));
+        let rails = sim.supply_add("VCC", "GND", 3.3);
+        let [input, output, other] = ["XIN", "XOUT", "OTHER"].map(|name| sim.net_add(name));
         Bench { sim, rails, pins: Pins { input, output, ground: rails.gnd }, other }
     }
 
     fn place(&mut self, reference: &str, element: Element) -> ComponentId {
-        let mut component = self.sim.build_component(reference, None).on(self.rails);
-        component.add_element(element);
+        let mut component = self.sim.component_build(reference, None).on(self.rails);
+        component.element_add(element);
         component.component()
     }
 
@@ -207,8 +207,8 @@ fn a_part_that_drives_a_net_of_the_circuit_is_named_and_one_that_listens_is_not(
     for drive in [Drive::Low, Drive::PullUp, Drive::Unknown, Drive::HighZ] {
         let mut bench = Bench::new();
         bench.crystal("Y1", [bench.pins.input, bench.pins.output]);
-        let mut u2 = bench.sim.build_component("U2", None).on(bench.rails);
-        let driver = u2.add_driver(bench.pins.input, Electrical::PLACEHOLDER);
+        let mut u2 = bench.sim.component_build("U2", None).on(bench.rails);
+        let driver = u2.driver_add(bench.pins.input, Electrical::PLACEHOLDER);
         u2.drive(driver, drive);
         match drive {
             Drive::HighZ => assert!(matches!(bench.circuit(), Ok(Some(_)))),
@@ -250,8 +250,8 @@ fn an_end_of_the_crystal_without_a_capacitor_is_a_finding_on_its_pin() {
 #[test]
 fn a_crystal_added_with_its_capacitors_is_a_whole_circuit() {
     let mut bench = Bench::new();
-    let mut y1 = bench.sim.build_component("Y1", None);
-    add_crystal(&mut y1, bench.pins, CRYSTAL, PF_15);
+    let mut y1 = bench.sim.component_build("Y1", None);
+    crystal_add(&mut y1, bench.pins, CRYSTAL, PF_15);
     let circuit = bench.circuit().unwrap().unwrap();
     assert_eq!(circuit.crystal, CRYSTAL);
     assert_eq!(circuit.input_capacitance, Some(PF_15));
@@ -269,21 +269,21 @@ fn a_clock_is_found_by_the_pin_that_reads_it() {
         let thresholds = Thresholds { low: Threshold::volts(1.0), high: Threshold::volts(2.3) }
             .always()
             .to_vec();
-        let input = bench.sim.nets_mut().add_input(net, bench.rails, thresholds, Time::ZERO);
+        let input = bench.sim.nets_mut().input_add(net, bench.rails, thresholds, Time::ZERO);
         assert_eq!(external_clock(bench.sim.nets(), input), None);
 
-        let vcc = bench.sim.add_net("VX");
+        let vcc = bench.sim.net_add("VX");
         let rails = Rails { vcc, gnd: bench.rails.gnd };
-        bench.sim.add_source(vcc, rails.gnd, volts);
-        let mut x1 = bench.sim.build_component("X1", None).on(rails);
-        let driver = x1.add_driver(net, Electrical::PLACEHOLDER);
+        bench.sim.source_add(vcc, rails.gnd, volts);
+        let mut x1 = bench.sim.component_build("X1", None).on(rails);
+        let driver = x1.driver_add(net, Electrical::PLACEHOLDER);
         bench.sim.drive(driver, Drive::High);
         assert_eq!(external_clock(bench.sim.nets(), input), None, "a level is no clock");
 
         bench.sim.drive(driver, Drive::Clock(square));
         let found = external_clock(bench.sim.nets(), input).unwrap();
         assert_eq!(found.clock, square);
-        let finding = found.check_levels(net, Time::ZERO, "XTAL1").map(|finding| finding.kind);
+        let finding = found.levels_check(net, Time::ZERO, "XTAL1").map(|finding| finding.kind);
         assert_eq!(finding, (!clear).then_some(FindingKind::UnknownInput), "{volts} V");
     }
 }

@@ -245,7 +245,7 @@ impl Target {
     /// Wait for a reset that must come next.
     ///
     /// A slot before it stops the run with `fault`.
-    pub async fn expect_reset(&mut self, fault: ComponentFault) {
+    pub async fn reset_expect(&mut self, fault: ComponentFault) {
         if self.slot(Part::None).await.is_ok() {
             self.cx.fault(fault);
             self.idle().await;
@@ -256,7 +256,7 @@ impl Target {
     pub async fn receive(&mut self) -> Result<u8, Reset> {
         let mut byte = 0;
         for bit in 0..8 {
-            byte |= u8::from(self.receive_bit().await?) << bit;
+            byte |= u8::from(self.bit_receive().await?) << bit;
         }
         Ok(byte)
     }
@@ -285,11 +285,11 @@ impl Target {
         self.slot(Part::Done(done)).await
     }
 
-    pub async fn receive_bit(&mut self) -> Result<bool, Reset> {
+    pub async fn bit_receive(&mut self) -> Result<bool, Reset> {
         self.slot(Part::Receive).await
     }
 
-    pub async fn send_bit(&mut self, bit: bool) -> Result<(), Reset> {
+    pub async fn bit_send(&mut self, bit: bool) -> Result<(), Reset> {
         self.slot(Part::Send(Some(bit))).await.map(|_| ())
     }
 
@@ -329,9 +329,9 @@ impl Target {
     async fn search(&mut self) -> Result<Rom, Reset> {
         for index in 0..64 {
             let bit = self.rom[index / 8] >> (index % 8) & 1 != 0;
-            self.send_bit(bit).await?;
-            self.send_bit(!bit).await?;
-            if self.receive_bit().await? != bit {
+            self.bit_send(bit).await?;
+            self.bit_send(!bit).await?;
+            if self.bit_receive().await? != bit {
                 return Ok(Rom::Deselected);
             }
         }
@@ -346,7 +346,7 @@ impl Target {
     /// but its figure 13 has the function command follow. A slot
     /// stops the run.
     async fn searched(&mut self) {
-        self.expect_reset(ComponentFault::Undefined {
+        self.reset_expect(ComponentFault::Undefined {
             what: "a 1-Wire slot after Search ROM without a reset, which the DS18B20 data \
                    sheet forbids and its figure 13 allows",
         })

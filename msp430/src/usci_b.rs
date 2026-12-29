@@ -386,7 +386,7 @@ impl Regs {
         };
         let value = f(&mut self.spi, &mut regs, cx);
         if flags != before {
-            cx.shared_mut::<Shared>().set_flags((RX, TX), flags);
+            cx.shared_mut::<Shared>().flags_set((RX, TX), flags);
         }
         value
     }
@@ -513,7 +513,7 @@ impl Regs {
 
     /// A write of UCBxCTL0, which in reset may select I2C mode, which sets
     /// UCBxTXIFG. Section 17.3.7.1.
-    fn write_ctl0(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn ctl0_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.ctl0 = self.configure(self.ctl0, value)?;
         if self.i2c_mode() {
             self.i2c.tx_set(cx.time());
@@ -524,7 +524,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_ctl1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn ctl1_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let releasing = !self.enabled() && value & ctl1::UCSWRST == 0;
         let operating = if self.i2c_mode() { i2c::ctl1::OPERATING } else { 0 };
         let configured = !(ctl1::UCSWRST | operating);
@@ -533,7 +533,7 @@ impl Regs {
         }
         if self.enabled() && value & ctl1::UCSWRST == 0 && self.i2c_mode() {
             let old = std::mem::replace(&mut self.ctl1, value);
-            return self.with_i2c(cx, |i2c, regs, cx| i2c.write_ctl1(old, regs, cx));
+            return self.with_i2c(cx, |i2c, regs, cx| i2c.ctl1_write(old, regs, cx));
         }
         let old = std::mem::replace(&mut self.ctl1, value);
         if releasing {
@@ -548,7 +548,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_stat(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn stat_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if self.i2c_mode() {
             self.stat = value & i2c::stat::WRITABLE;
             self.unsettled = 0;
@@ -567,7 +567,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_txbuf(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn txbuf_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.enabled() {
             return Err(PeripheralFault::Undefined {
                 what: "a write to UCBxTXBUF while UCSWRST holds USCI in reset",
@@ -580,11 +580,11 @@ impl Regs {
         }
         if self.i2c_mode() {
             self.txbuf = value;
-            return self.with_i2c(cx, I2c::write_txbuf);
+            return self.with_i2c(cx, I2c::txbuf_write);
         }
         // "The MSB of UCxTXBUF is not used for 7-bit data and is reset."
         self.txbuf = if self.ctl0 & ctl0::UC7BIT != 0 { value & 0x7F } else { value };
-        self.with_spi(cx, Spi::write_txbuf);
+        self.with_spi(cx, Spi::txbuf_write);
         Ok(())
     }
 }
@@ -593,7 +593,7 @@ impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let register = self.register(addr, size)?;
         self.catch_up(cx)?;
-        let value = self.read_register(register, cx);
+        let value = self.register_read(register, cx);
         self.publish(cx);
         value
     }
@@ -607,14 +607,14 @@ impl MemoryMapped for Regs {
     ) -> Result<(), PeripheralFault> {
         let register = self.register(addr, size)?;
         self.catch_up(cx)?;
-        let written = self.write_register(register, value, cx);
+        let written = self.register_write(register, value, cx);
         self.publish(cx);
         written
     }
 }
 
 impl Regs {
-    fn read_register(
+    fn register_read(
         &mut self,
         register: Register,
         cx: &mut BusCx,
@@ -627,7 +627,7 @@ impl Regs {
                 self.stat | self.i2c.status()
             }
             Register::Rxbuf if self.enabled() && self.i2c_mode() => {
-                let (value, wake) = self.with_i2c(cx, I2c::read_rxbuf)?;
+                let (value, wake) = self.with_i2c(cx, I2c::rxbuf_read)?;
                 if wake {
                     cx.wake();
                 }
@@ -639,7 +639,7 @@ impl Regs {
             Register::Br1 => (self.br >> 8) as u8,
             Register::I2cie => self.i2cie,
             Register::Stat => self.stat | u8::from(self.spi.busy()),
-            Register::Rxbuf if self.enabled() => self.with_spi(cx, Spi::read_rxbuf),
+            Register::Rxbuf if self.enabled() => self.with_spi(cx, Spi::rxbuf_read),
             Register::Rxbuf => self.rxbuf,
             Register::Txbuf => self.txbuf,
             Register::I2coa => return Ok(self.i2coa.into()),
@@ -648,7 +648,7 @@ impl Regs {
         Ok(value.into())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         register: Register,
         value: u32,
@@ -656,8 +656,8 @@ impl Regs {
     ) -> Result<(), PeripheralFault> {
         let (value, wide) = (value as u8, value as u16);
         match register {
-            Register::Ctl0 => self.write_ctl0(value, cx)?,
-            Register::Ctl1 => self.write_ctl1(value, cx)?,
+            Register::Ctl0 => self.ctl0_write(value, cx)?,
+            Register::Ctl1 => self.ctl1_write(value, cx)?,
             Register::Br0 => {
                 let low = self.configure(self.br as u8, value)?;
                 self.br = self.br & 0xFF00 | u16::from(low);
@@ -673,13 +673,13 @@ impl Regs {
                 }
                 self.i2cie = value;
             }
-            Register::Stat => self.write_stat(value)?,
+            Register::Stat => self.stat_write(value)?,
             Register::Rxbuf => {
                 return Err(PeripheralFault::Undefined {
                     what: "a write to UCBxRXBUF, which SLAU144K table 16-2 makes read-only",
                 });
             }
-            Register::Txbuf => self.write_txbuf(value, cx)?,
+            Register::Txbuf => self.txbuf_write(value, cx)?,
             Register::I2coa => self.i2coa = self.configure(self.i2coa, wide)?,
             Register::I2csa => self.i2csa = wide,
         }

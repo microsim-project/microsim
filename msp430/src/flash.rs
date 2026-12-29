@@ -549,7 +549,7 @@ impl Regs {
     }
 
     /// Set or clear ACCVIFG, which the SFRs request the NMI from.
-    fn set_accvifg(&mut self, set: bool, cx: &mut BusCx) {
+    fn accvifg_set(&mut self, set: bool, cx: &mut BusCx) {
         self.fctl3 = self.fctl3 & !fctl3::ACCVIFG | if set { fctl3::ACCVIFG } else { 0 };
         if cx.shared::<Shared>().accvifg != set {
             cx.shared_mut::<Shared>().accvifg = set;
@@ -557,7 +557,7 @@ impl Regs {
     }
 
     /// A write of `value` to flash at `addr`.
-    fn write_memory(
+    fn memory_write(
         &mut self,
         addr: u32,
         size: Size,
@@ -589,7 +589,7 @@ impl Regs {
         let range = addr..addr + bytes(size);
         let mode = self.fctl1 & fctl1::MODE;
         if mode == 0 {
-            self.set_accvifg(true, cx);
+            self.accvifg_set(true, cx);
             return Ok(());
         }
         let program = Effect::Program { addr, size, value };
@@ -652,7 +652,7 @@ impl Regs {
     }
 
     /// End a block write, whose next write may come.
-    fn end_block(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn block_end(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let State::Block { block, since, phase: Phase::Ready } = self.state else {
             unreachable!("only a block write that is ready ends")
         };
@@ -677,7 +677,7 @@ impl Regs {
         }
     }
 
-    fn write_fctl1(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn fctl1_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & fctl1::RESERVED != 0 {
             return Err(PeripheralFault::Undefined { what: "setting a reserved bit of FCTL1" });
         }
@@ -692,14 +692,14 @@ impl Regs {
             State::Block { phase: Phase::Ready, .. } if value == self.fctl1 => {}
             State::Block { phase: Phase::Ready, .. } if value & !fctl1::WRT == 0 => {
                 self.fctl1 = value;
-                self.end_block(cx)?;
+                self.block_end(cx)?;
             }
             _ => return Err(Regs::while_busy("FCTL1")),
         }
         Ok(())
     }
 
-    fn write_fctl3(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn fctl3_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & fctl3::EMEX != 0 {
             return Err(PeripheralFault::Undefined {
                 what: "setting EMEX, after which SLAU144K section 7.3.5 calls the result of the \
@@ -724,16 +724,16 @@ impl Regs {
         };
         let locka = (self.fctl3 ^ value) & fctl3::LOCKA;
         self.fctl3 = locka | value & (fctl3::FAIL | fctl3::LOCK | fctl3::KEYV);
-        self.set_accvifg(value & fctl3::ACCVIFG != 0, cx);
+        self.accvifg_set(value & fctl3::ACCVIFG != 0, cx);
         if locked && block {
             self.fctl1 &= !fctl1::BLKWRT;
-            self.end_block(cx)?;
+            self.block_end(cx)?;
         }
         Ok(())
     }
 
     /// A write of `value` to the register `n`, FCTL1 as 0.
-    fn write_register(
+    fn register_write(
         &mut self,
         n: usize,
         value: u32,
@@ -746,13 +746,13 @@ impl Regs {
         }
         let value = value as u8;
         match n {
-            0 => self.write_fctl1(value, cx),
+            0 => self.fctl1_write(value, cx),
             1 if self.state != State::Idle => Err(Regs::while_busy("FCTL2")),
             1 => {
                 self.fctl2 = value;
                 Ok(())
             }
-            _ => self.write_fctl3(value, cx),
+            _ => self.fctl3_write(value, cx),
         }
     }
 
@@ -810,10 +810,10 @@ impl MemoryMapped for Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         if self.in_memory(addr) {
-            return self.write_memory(addr, size, value, cx);
+            return self.memory_write(addr, size, value, cx);
         }
         let n = self.register(addr, size)?;
-        self.write_register(n, value, cx)
+        self.register_write(n, value, cx)
     }
 }
 

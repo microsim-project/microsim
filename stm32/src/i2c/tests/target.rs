@@ -26,10 +26,10 @@ impl Controller {
     fn new(b: &mut Bench) -> Self {
         let rails = b.mcu.rails;
         let sim = &mut b.mcu.sim;
-        let controller = sim.add_component("controller", None);
-        sim.set_rails(controller, rails);
-        let scl = sim.build(controller).add_driver(b.scl, Electrical::PLACEHOLDER);
-        let sda = sim.build(controller).add_driver(b.sda, Electrical::PLACEHOLDER);
+        let controller = sim.component_add("controller", None);
+        sim.rails_set(controller, rails);
+        let scl = sim.build(controller).driver_add(b.scl, Electrical::PLACEHOLDER);
+        let sda = sim.build(controller).driver_add(b.sda, Electrical::PLACEHOLDER);
         Controller { scl, sda }
     }
 

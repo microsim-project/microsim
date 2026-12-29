@@ -85,7 +85,7 @@ async fn clock_fails(cx: Cx<Regs>) {
         let source = cx.access(|regs, bus| regs.source(bus));
         cx.wave_changed(source).await;
         if !cx.regs(|regs| regs.reset)
-            && let Err(what) = cx.access(Regs::follow_clock)
+            && let Err(what) = cx.access(Regs::clock_follow)
         {
             cx.fault(PeripheralFault::Unmodelled { what });
         }

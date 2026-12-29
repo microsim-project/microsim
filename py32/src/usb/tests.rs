@@ -70,10 +70,10 @@ impl Bus {
             b.mcu.write(address, Size::Word, value).unwrap();
         }
         let pins = Pins { dp: b.mcu.pad("PA12").unwrap(), dm: b.mcu.pad("PA11").unwrap() };
-        let mut j1 = b.mcu.sim.build_component("J1", None).on(b.mcu.rails);
+        let mut j1 = b.mcu.sim.component_build("J1", None).on(b.mcu.rails);
         // The model's levels take no side between two pulls, so the host has
         // only the pull-down of D-.
-        let pull_down = j1.add_driver(pins.dm, Electrical::PLACEHOLDER);
+        let pull_down = j1.driver_add(pins.dm, Electrical::PLACEHOLDER);
         j1.drive(pull_down, Drive::PullDown);
         let host = Host::new(&mut j1, pins, "a USB host");
         let mut bus = Bus { b, host };
@@ -147,11 +147,11 @@ impl Bus {
         F: Future<Output = T> + Send + 'static,
     {
         let host = self.host.clone();
-        let mut part = self.b.mcu.sim.build_component("the test's script", None);
+        let mut part = self.b.mcu.sim.component_build("the test's script", None);
         let task = part.spawn(move |_| script(host));
         for _ in 0..20_000 {
             self.try_wait(Time::from_us(5))?;
-            if let Some(result) = self.b.mcu.sim.take_result(&task) {
+            if let Some(result) = self.b.mcu.sim.result_take(&task) {
                 return Ok(result);
             }
         }
@@ -349,7 +349,7 @@ fn a_reset_of_the_bus_resets_the_device_and_enables_its_interrupts() {
     bus.load(1, &[1, 2, 3]);
     bus.set(IN_CSR1, super::pipe::IN_PKT_RDY);
     let mut host = bus.host.clone();
-    let mut part = bus.b.mcu.sim.build_component("the test's script", None);
+    let mut part = bus.b.mcu.sim.component_build("the test's script", None);
     part.spawn(async move |_| host.reset().await);
     bus.wait(Time::from_ms(1));
     assert_eq!(bus.get(POWER), 0b1001, "Reset and Enable Suspend");
@@ -433,7 +433,7 @@ fn a_suspended_device_can_do_without_its_clock() {
     bus.b.mcu.write(RCC_APBENR1, Size::Word, 0).unwrap();
     bus.b.mcu.write(RCC_CR, Size::Word, HSION).unwrap();
     let mut host = bus.host.clone();
-    let mut part = bus.b.mcu.sim.build_component("the test's script", None);
+    let mut part = bus.b.mcu.sim.component_build("the test's script", None);
     part.spawn(async move |_| host.resume().await);
     bus.wait(Time::from_ms(5));
     bus.b.mcu.write(RCC_APBENR1, Size::Word, USBEN).unwrap();

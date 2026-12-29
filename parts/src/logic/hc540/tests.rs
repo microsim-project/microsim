@@ -5,7 +5,7 @@ use microsim_core::sim::{Builder, Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 
 use super::{Pins, Timing, add};
-use crate::testing::{check_function_table, output_delay, settled};
+use crate::testing::{function_table_check, output_delay, settled};
 
 /// A 74HC540 with `timing`, with OE1, OE2 and the A of buffer `channel`, and
 /// its Y, on the nets a bench gives, and the other pins on nets of their own.
@@ -13,8 +13,8 @@ fn buffer(timing: Timing, channel: usize) -> impl Fn(&mut Builder, [NetId; 3], [
     move |sim, [oe1, oe2, a], [y]| {
         let mut pins = Pins {
             oe: [oe1, oe2],
-            a: [1, 2, 3, 4, 5, 6, 7, 8].map(|index| sim.add_net(format!("A{index}"))),
-            y: [1, 2, 3, 4, 5, 6, 7, 8].map(|index| sim.add_net(format!("Y{index}"))),
+            a: [1, 2, 3, 4, 5, 6, 7, 8].map(|index| sim.net_add(format!("A{index}"))),
+            y: [1, 2, 3, 4, 5, 6, 7, 8].map(|index| sim.net_add(format!("Y{index}"))),
         };
         pins.a[channel] = a;
         pins.y[channel] = y;
@@ -39,7 +39,7 @@ fn each_buffer_follows_the_function_table() {
         "X H X  Z",
     ];
     for channel in 0..8 {
-        check_function_table(buffer(Timing::TYPICAL_4V5, channel), &rows);
+        function_table_check(buffer(Timing::TYPICAL_4V5, channel), &rows);
     }
 }
 
@@ -101,19 +101,19 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
     use Drive::{High, HighZ, Low};
     for (oe, a, bus) in [([Low, Low], High, Low), ([Low, HighZ], Low, Low)] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
-        let [oe1, oe2, a_net, y] = ["OE1", "OE2", "A1", "BUS"].map(|name| sim.add_net(name));
-        let chip = sim.add_component("U1", Some("74HC540"));
-        sim.set_rails(chip, rails);
+        let rails = sim.rails_add("VCC", "GND");
+        let [oe1, oe2, a_net, y] = ["OE1", "OE2", "A1", "BUS"].map(|name| sim.net_add(name));
+        let chip = sim.component_add("U1", Some("74HC540"));
+        sim.rails_set(chip, rails);
         buffer(Timing::TYPICAL_4V5, 0)(&mut sim.build(chip), [oe1, oe2, a_net], [y]);
-        let bench = sim.add_component("bench", None);
-        sim.set_rails(bench, rails);
+        let bench = sim.component_add("bench", None);
+        sim.rails_set(bench, rails);
         for (net, drive) in [(oe1, oe[0]), (oe2, oe[1]), (a_net, a)] {
-            let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+            let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
             sim.drive(driver, drive);
         }
-        let other = sim.build(bench).add_driver(y, Electrical::PLACEHOLDER);
-        sim.schedule_drive(other, bus, Time::from_us(1));
+        let other = sim.build(bench).driver_add(y, Electrical::PLACEHOLDER);
+        sim.driver_schedule(other, bus, Time::from_us(1));
         let found = Fault::Component {
             component: u1(),
             fault: ComponentFault::Finding {
@@ -127,19 +127,19 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
     }
     // With OE2 high, the outputs keep off the bus, whatever OE1 does.
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let [oe1, oe2, a_net, y] = ["OE1", "OE2", "A1", "BUS"].map(|name| sim.add_net(name));
-    let chip = sim.add_component("U1", Some("74HC540"));
-    sim.set_rails(chip, rails);
+    let rails = sim.rails_add("VCC", "GND");
+    let [oe1, oe2, a_net, y] = ["OE1", "OE2", "A1", "BUS"].map(|name| sim.net_add(name));
+    let chip = sim.component_add("U1", Some("74HC540"));
+    sim.rails_set(chip, rails);
     buffer(Timing::TYPICAL_4V5, 0)(&mut sim.build(chip), [oe1, oe2, a_net], [y]);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     for (net, drive) in [(oe1, HighZ), (oe2, High), (a_net, Low)] {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
     }
-    let other = sim.build(bench).add_driver(y, Electrical::PLACEHOLDER);
-    sim.schedule_drive(other, Low, Time::from_us(1));
+    let other = sim.build(bench).driver_add(y, Electrical::PLACEHOLDER);
+    sim.driver_schedule(other, Low, Time::from_us(1));
     assert_eq!(sim.run_until(Time::from_us(2)), Ok(Stop::Deadline));
 }
 
@@ -150,14 +150,14 @@ fn driving_a_bus_with_another_driver_is_a_contention() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{SN74HC540, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = SN74HC540.wiring(package_nets(&SN74HC540));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.oe.map(pin_number), [1, 19]);
     assert_eq!(pins.a.map(pin_number), [2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!(pins.y.map(pin_number), [18, 17, 16, 15, 14, 13, 12, 11]);
-    check_pinout(&SN74HC540, pins.oe.into_iter().chain(pins.a).chain(pins.y));
+    pinout_check(&SN74HC540, pins.oe.into_iter().chain(pins.a).chain(pins.y));
 }
 
 /// U1, the chip under test, as faults name it.
@@ -174,7 +174,7 @@ fn each_delay_has_a_parameter() {
     use super::{SN74_2V, SN74_4V5, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
     assert_eq!(of(SN74_4V5, Param::Typical), Timing::TYPICAL_4V5);

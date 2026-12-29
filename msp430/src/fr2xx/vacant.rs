@@ -23,7 +23,7 @@ use std::ops::Range;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
-use super::read_lane;
+use super::lane_read;
 use super::sfr::{IFG1, ifg1};
 use super::sys::Shared;
 
@@ -63,7 +63,7 @@ pub fn accessed(cx: &mut BusCx) {
 impl MemoryMapped for Vacant {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         accessed(cx);
-        Ok(read_lane(WORD, addr, size))
+        Ok(lane_read(WORD, addr, size))
     }
 
     fn write(&mut self, _: u32, _: Size, _: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {

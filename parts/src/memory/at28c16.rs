@@ -275,7 +275,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing, memory: Vec<u8>) -> Ee
             controls: [Level::Unknown; 3],
         },
     };
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut chip = chip.clone();
         async move {
             chip.power_up(cx);
@@ -388,13 +388,13 @@ impl At28c16 {
             refresh = true;
         }
         if address_changed {
-            self.check_address_hold(cx, before, now);
+            self.address_hold_check(cx, before, now);
         }
         // The write pulse: CE and WE low with OE high.
         match (self.pulse, write_pulse(self.ce, self.oe, self.we)) {
             (None, true) => {
                 self.started_at = Some(at);
-                self.pulse = Some(Pulse { started: at, latched: self.start_write(cx) });
+                self.pulse = Some(Pulse { started: at, latched: self.write_start(cx) });
             }
             (Some(pulse), false) => {
                 let ended_by = if we_changed {
@@ -404,18 +404,18 @@ impl At28c16 {
                 } else {
                     self.oe
                 };
-                refresh |= self.end_write(cx, pulse, ended_by);
+                refresh |= self.write_end(cx, pulse, ended_by);
             }
             _ => {}
         }
         self.check_after_pulse(cx, before, now, oe_changed);
         if refresh {
-            self.drive_outputs(cx);
+            self.outputs_drive(cx);
         }
     }
 
     /// Report an address that changed too soon after a write pulse started.
-    fn check_address_hold(&self, cx: TaskCx, before: Levels, now: Levels) {
+    fn address_hold_check(&self, cx: TaskCx, before: Levels, now: Levels) {
         let at = cx.now();
         let limit = self.timing.requirements.address_after_write;
         if !self.started_at.is_some_and(|edge| at - edge < limit) {
@@ -431,7 +431,7 @@ impl At28c16 {
 
     /// Start a write: check the setup times, and latch the address, unless
     /// the write is to be ignored.
-    fn start_write(&mut self, cx: TaskCx) -> Option<usize> {
+    fn write_start(&mut self, cx: TaskCx) -> Option<usize> {
         let required = self.timing.requirements;
         let at = cx.now();
         for input in self.address {
@@ -463,7 +463,7 @@ impl At28c16 {
     /// End a write pulse, which `ended_by` ended: check its timing, and
     /// start the write cycle if the write was not ignored. Gives whether it
     /// started one.
-    fn end_write(&mut self, cx: TaskCx, pulse: Pulse, ended_by: In) -> bool {
+    fn write_end(&mut self, cx: TaskCx, pulse: Pulse, ended_by: In) -> bool {
         let required = self.timing.requirements;
         let at = cx.now();
         self.pulse = None;
@@ -515,7 +515,7 @@ impl At28c16 {
 
     /// Drive the data pins as CE, OE and WE say: the byte at the address,
     /// DATA polling during a write cycle, or nothing.
-    fn drive_outputs(&mut self, cx: TaskCx) {
+    fn outputs_drive(&mut self, cx: TaskCx) {
         let timing = self.timing;
         let at = cx.now();
         let showing = match (self.ce.bit(), self.oe.bit(), self.we.bit()) {
@@ -567,7 +567,7 @@ impl At28c16 {
             bits[7] = Some(cycle.byte & 0x80 == 0);
             return bits;
         }
-        match read_address(&self.address) {
+        match address_read(&self.address) {
             Some(address) => {
                 let byte = self.stored.get(|memory| memory.bytes[address]);
                 std::array::from_fn(|bit| Some(byte >> bit & 1 != 0))
@@ -593,7 +593,7 @@ fn write_pulse(ce: In, oe: In, we: In) -> bool {
 }
 
 /// The address A0 to A10 give, if every one is a plain 0 or 1.
-fn read_address(address: &[In; 11]) -> Option<usize> {
+fn address_read(address: &[In; 11]) -> Option<usize> {
     address
         .iter()
         .enumerate()

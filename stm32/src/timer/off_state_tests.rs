@@ -14,7 +14,7 @@ const H: Level = Level::High;
 /// `on` in TIM1_BDTR and MOE set, with BKIN and BKIN2 high.
 fn running(cr2: u32, ccer: u32, on: u32) -> Bench {
     let mut b = bench();
-    b.drive_break(0, Drive::High, 20).drive_break(1, Drive::High, 20).at(30);
+    b.break_drive(0, Drive::High, 20).break_drive(1, Drive::High, 20).at(30);
     let active = oc1m(mode::FORCE_ACTIVE);
     b.set(reg::CCMR1, active | active << 8).set(reg::CCMR2, active | active << 8);
     b.set(reg::CR2, cr2).set(reg::CCER, ccer).set(reg::BDTR, MOE | OSSI | OSSR | 4 | on).at(60);
@@ -43,7 +43,7 @@ fn a_break_has_the_idle_levels_follow_a_dead_time() {
     ] {
         let case = format!("CR2 {cr2:#x}, CCER {ccer:#x}");
         let mut b = running(cr2, ccer, BKE);
-        b.drive_break(0, Drive::Low, 100);
+        b.break_drive(0, Drive::Low, 100);
         assert_eq!(pair(&mut b, 100), inactive, "{case}");
         assert_eq!(pair(&mut b, 105), inactive, "{case}");
         assert_eq!(pair(&mut b, 106), idle, "{case}");
@@ -57,10 +57,10 @@ fn a_break_has_the_idle_levels_follow_a_dead_time() {
 #[test]
 fn idle_levels_that_are_both_active_leave_both_outputs_inactive() {
     let mut b = running(ois(1) | oisn(1), CC1E | CC1NE, BKE);
-    b.drive_break(0, Drive::Low, 100);
+    b.break_drive(0, Drive::Low, 100);
     assert_eq!(pair(&mut b, 200), (L, L));
     let mut b = running(0, CC1E | CC1NE | CC1P | CC1NP, BKE);
-    b.drive_break(0, Drive::Low, 100);
+    b.break_drive(0, Drive::Low, 100);
     assert_eq!(pair(&mut b, 200), (H, H));
 }
 
@@ -71,7 +71,7 @@ fn idle_levels_that_are_both_active_leave_both_outputs_inactive() {
 fn a_channel_without_a_complementary_output_is_idle_at_once() {
     for (cr2, polarity, idle) in [(ois(4), 0, H), (0, 0, L), (ois(4), ccp(4), H), (0, ccp(4), L)] {
         let mut b = running(cr2, cce(4) | polarity, BKE);
-        b.drive_break(0, Drive::Low, 100);
+        b.break_drive(0, Drive::Low, 100);
         assert_eq!(b.at(100).level(4), idle, "OIS4 {cr2:#x}, CC4P {polarity:#x}");
     }
 }
@@ -96,10 +96,10 @@ fn software_brings_the_idle_levels_too() {
 #[test]
 fn break_2_holds_the_outputs_inactive_until_break_1() {
     let mut b = running(oisn(1), CC1E | CC1NE, BKE | BK2E);
-    b.drive_break(1, Drive::Low, 100);
+    b.break_drive(1, Drive::Low, 100);
     assert_eq!(pair(&mut b, 100), (L, L));
     assert_eq!(pair(&mut b, 200), (L, L));
-    b.drive_break(0, Drive::Low, 300);
+    b.break_drive(0, Drive::Low, 300);
     assert_eq!(pair(&mut b, 305), (L, L));
     assert_eq!(pair(&mut b, 306), (L, H));
     let mut b = running(oisn(1), CC1E | CC1NE, 0);
@@ -112,10 +112,10 @@ fn break_2_holds_the_outputs_inactive_until_break_1() {
 #[test]
 fn break_1_has_priority_over_break_2() {
     let mut b = running(oisn(1), CC1E | CC1NE, BKE | BK2E);
-    b.drive_break(0, Drive::Low, 100).drive_break(1, Drive::Low, 103);
+    b.break_drive(0, Drive::Low, 100).break_drive(1, Drive::Low, 103);
     assert_eq!(pair(&mut b, 105), (L, L));
     assert_eq!(pair(&mut b, 106), (L, H));
-    b.drive_break(1, Drive::High, 150).drive_break(1, Drive::Low, 160);
+    b.break_drive(1, Drive::High, 150).break_drive(1, Drive::Low, 160);
     assert_eq!(pair(&mut b, 200), (L, H));
 }
 
@@ -124,7 +124,7 @@ fn break_1_has_priority_over_break_2() {
 #[test]
 fn aoe_ends_the_idle_levels() {
     let mut b = running(oisn(1), CC1E | CC1NE, BKE | AOE);
-    b.drive_break(0, Drive::Low, 100).drive_break(0, Drive::High, 120);
+    b.break_drive(0, Drive::Low, 100).break_drive(0, Drive::High, 120);
     assert_eq!(pair(&mut b, 150), (L, H));
     b.set(reg::EGR, UG);
     assert_eq!(pair(&mut b, 151), (H, L));
@@ -208,8 +208,8 @@ fn lock_level_1_protects_the_dead_time_the_break_and_the_idle_levels() {
 #[test]
 fn a_locked_break_stays_enabled() {
     let mut b = bench();
-    b.drive_break(0, Drive::Low, 20).at(30).set(reg::BDTR, 1 << 8 | BKE | BKP | OSSI | OSSR);
-    b.at(50).set(reg::BDTR, MOE | OSSI | OSSR).drive_break(0, Drive::High, 100).at(100);
+    b.break_drive(0, Drive::Low, 20).at(30).set(reg::BDTR, 1 << 8 | BKE | BKP | OSSI | OSSR);
+    b.at(50).set(reg::BDTR, MOE | OSSI | OSSR).break_drive(0, Drive::High, 100).at(100);
     assert_eq!(b.read(reg::SR) & BIF, BIF);
     assert_eq!(b.read(reg::BDTR), 1 << 8 | BKE | BKP | OSSI | OSSR);
 }

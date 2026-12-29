@@ -262,11 +262,11 @@ impl Packet {
             Packet::Token { address, endpoint, .. } => {
                 assert!(*address <= MAX_ADDRESS, "a USB address has 7 bits");
                 assert!(*endpoint <= MAX_ENDPOINT, "a USB endpoint number has 4 bits");
-                push_token_fields(&mut bytes, u16::from(*address) | u16::from(*endpoint) << 7);
+                token_fields_push(&mut bytes, u16::from(*address) | u16::from(*endpoint) << 7);
             }
             Packet::Sof { frame } => {
                 assert!(*frame <= MAX_FRAME, "a USB frame number has 11 bits");
-                push_token_fields(&mut bytes, *frame);
+                token_fields_push(&mut bytes, *frame);
             }
             Packet::Data { data, .. } => {
                 assert!(
@@ -333,7 +333,7 @@ impl Packet {
 }
 
 /// Push the 11 bits of a token's or SOF's fields, and their CRC5.
-fn push_token_fields(bytes: &mut Vec<u8>, field: u16) {
+fn token_fields_push(bytes: &mut Vec<u8>, field: u16) {
     let crc = CRC5.generate(bits(&field.to_le_bytes()).take(11));
     let fields = field | (crc as u16) << 11;
     bytes.extend_from_slice(&fields.to_le_bytes());

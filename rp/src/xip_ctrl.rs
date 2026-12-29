@@ -74,7 +74,7 @@ impl Block for XipCtrl {
             // flush completes" (table 157).
             FLUSH => {
                 let flushed = cx.shared::<Shared>().cache.flushed;
-                cx.halt_core(flushed.saturating_sub(cx.cycle));
+                cx.core_halt(flushed.saturating_sub(cx.cycle));
                 Ok(0)
             }
             _ => Err(Refused::NoModel),

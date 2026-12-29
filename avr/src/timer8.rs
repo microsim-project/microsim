@@ -280,7 +280,7 @@ impl Timer8 {
     /// In power-down and standby mode the oscillator stops, and "the contents
     /// of all Timer/Counter2 Registers must be considered lost after a
     /// wake-up". The timer stops, and its registers are as after a switch of
-    /// AS2 (see [`Timer8::write_assr`]). What becomes of a write that waits, or
+    /// AS2 (see [`Timer8::assr_write`]). What becomes of a write that waits, or
     /// of an enabled interrupt, the datasheet does not say: either faults.
     fn fall_asleep(&mut self, mode: sleep::Mode, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if mode == sleep::Mode::Idle {
@@ -294,7 +294,7 @@ impl Timer8 {
                            TIMSK2)",
                 });
             }
-            self.base.select_clock(0, cx)?;
+            self.base.clock_select(0, cx)?;
             self.tccrb &= !CS;
             self.corrupt = (1 << BUSY.len()) - 1;
             self.unsure = self.base.flags;
@@ -373,16 +373,16 @@ impl Timer8 {
         while let Some((at, bit)) = self.latched_by(cycle) {
             self.base.count(at, cx.clock);
             let pending = self.pending[bit].take().expect("the write waits");
-            self.switch_compares();
+            self.compares_switch();
             self.apply(BUSY[bit], pending.value, Some(pending.time), cx)?;
             if let Some(fault) = self.base.undefined.take() {
                 return Err(fault);
             }
         }
-        self.base.detect_tn(cycle, cx);
+        self.base.tn_detect(cycle, cx);
         self.base.count(cycle, cx.clock);
-        self.base.drive_outputs(cx);
-        self.base.drive_triggers(cx);
+        self.base.outputs_drive(cx);
+        self.base.triggers_drive(cx);
         self.base.undefined.take().map_or(Ok(()), Err)
     }
 
@@ -416,7 +416,7 @@ impl Timer8 {
     /// Compare function is disabled during writing to OCR2x or TCNT2". Which
     /// units a write of TCNT2 disables they do not say. The model has it
     /// disable both.
-    fn switch_compares(&mut self) {
+    fn compares_switch(&mut self) {
         let waits = |reg| Self::busy_bit(reg).is_some_and(|bit| self.pending[bit].is_some());
         let tcnt = if waits(TCNT0) { 0b11 } else { 0 };
         let a = u8::from(waits(OCR0A));
@@ -500,7 +500,7 @@ impl Timer8 {
             self.corrupt &= !(1 << bit);
         }
         match (reg, bit) {
-            (ASSR, _) => self.write_assr(value, cx)?,
+            (ASSR, _) => self.assr_write(value, cx)?,
             (_, Some(bit)) if self.counts_tosc1() => {
                 if self.pending[bit].is_some() {
                     return Err(PeripheralFault::Undefined {
@@ -512,12 +512,12 @@ impl Timer8 {
                 let time = rises.nth_after(cx.time(), 2).expect("an edge before the end of time");
                 let at = crate::timer::edge_seeing(cx.clock, time);
                 self.pending[bit] = Some(Pending { value, at, time });
-                self.switch_compares();
+                self.compares_switch();
             }
             _ => self.apply(reg, value, None, cx)?,
         }
-        self.base.drive_outputs(cx);
-        self.base.drive_triggers(cx);
+        self.base.outputs_drive(cx);
+        self.base.triggers_drive(cx);
         Ok(())
     }
 
@@ -549,7 +549,7 @@ impl Timer8 {
             TCCR0A => {
                 let tccra = value & !0b1100;
                 let mode = Self::mode(tccra, self.tccrb)?;
-                self.base.set_mode(mode, tccra);
+                self.base.mode_set(mode, tccra);
             }
             TCCR0B => {
                 // Bits 5 and 4 are reserved and read as 0. FOCnA and FOCnB,
@@ -563,17 +563,17 @@ impl Timer8 {
                 }
                 let mode = Self::mode(self.base.tccra, tccrb)?;
                 let starts = self.base.cs & CS == 0 && tccrb & CS != 0;
-                self.base.select_clock(tccrb & CS, cx)?;
+                self.base.clock_select(tccrb & CS, cx)?;
                 if let Some(time) = latched.filter(|_| starts) {
-                    self.base.start_tosc_prescaler(time);
+                    self.base.tosc_prescaler_start(time);
                 }
-                self.base.set_mode(mode, self.base.tccra);
+                self.base.mode_set(mode, self.base.tccra);
                 self.tccrb = tccrb;
                 self.base.force(value.reverse_bits() & 0b11);
             }
-            TCNT0 => self.base.write_tcnt(u16::from(value)),
-            OCR0A => self.base.write_ocr(0, u16::from(value)),
-            OCR0B => self.base.write_ocr(1, u16::from(value)),
+            TCNT0 => self.base.tcnt_write(u16::from(value)),
+            OCR0A => self.base.ocr_write(0, u16::from(value)),
+            OCR0B => self.base.ocr_write(1, u16::from(value)),
             _ => unreachable!("not an 8-bit timer register: {reg:#x}"),
         }
         Ok(())
@@ -591,7 +591,7 @@ impl Timer8 {
     /// write waits for TOSC1. EXCLK "should be done before asynchronous
     /// operation is selected": a change of it with AS2 set, or in the write
     /// that sets AS2, faults.
-    fn write_assr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn assr_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let assr = value & (EXCLK | AS2);
         let oscillator = match self.oscillator {
             _ if assr == 0 && self.assr == 0 => return Ok(()),
@@ -628,7 +628,7 @@ impl Timer8 {
                            (ASSR AS2)",
                 });
             }
-            self.base.select_clock(0, cx)?;
+            self.base.clock_select(0, cx)?;
             self.tccrb &= !CS;
             self.external = None;
             self.base.tosc = None;
@@ -669,7 +669,7 @@ impl Timer8 {
                            (ASSR EXCLK)",
                 });
             };
-            if let Some(finding) = found.check_levels(oscillator.nets.input, cx.time(), BY_TOSC1) {
+            if let Some(finding) = found.levels_check(oscillator.nets.input, cx.time(), BY_TOSC1) {
                 cx.report(finding);
             }
             self.external = Some(found.clock);
@@ -705,7 +705,7 @@ impl Timer8 {
 
     /// SBI or CBI, which reach TIFRn only. There only setting a bit does
     /// anything.
-    pub fn write_bit(
+    pub fn bit_write(
         &mut self,
         addr: u16,
         bit: u8,
@@ -794,14 +794,14 @@ impl MemoryMapped for Timer8 {
         Timer8::write(self, addr as u16, value as u8, cx)
     }
 
-    fn write_bit(
+    fn bit_write(
         &mut self,
         addr: u32,
         bit: u8,
         value: bool,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        Timer8::write_bit(self, addr as u16, bit, value, cx)
+        Timer8::bit_write(self, addr as u16, bit, value, cx)
     }
 }
 
@@ -816,7 +816,7 @@ impl Registers for Timer8 {
         }
         let before = self.base.tifr;
         Timer8::acknowledge(self, vector);
-        self.base.drive_triggers(cx);
+        self.base.triggers_drive(cx);
         self.base.tifr != before
     }
 

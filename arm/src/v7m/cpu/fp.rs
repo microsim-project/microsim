@@ -36,7 +36,7 @@ impl Cpu {
                 "an instruction for a coprocessor the core does not have",
             ));
         }
-        self.check_fp_enabled()?;
+        self.fp_enabled_check()?;
         // T, bit 12, selects the encodings of later FP extensions, which
         // FPv4-SP does not have (A6.4 to A6.7).
         if op1 & 0x1000 != 0 {
@@ -80,7 +80,7 @@ impl Cpu {
     /// use, or only privileged use, or no use, which raises a NOCP
     /// UsageFault (DDI 0403E.e B1.6.3). CPACR does not take different
     /// values for the two.
-    fn check_fp_enabled(&self) -> Result<(), Trap> {
+    fn fp_enabled_check(&self) -> Result<(), Trap> {
         match self.scs.cp10() {
             0b11 => Ok(()),
             0b01 if self.privileged() => Ok(()),
@@ -104,7 +104,7 @@ impl Cpu {
     /// lazy stacking. Until then, the flags still drive the FPU's interrupt.
     pub(super) fn begin_fp(&mut self) -> Result<(), Trap> {
         if self.scs.lspact() {
-            return Err(self.preserve_fp_state());
+            return Err(self.fp_state_preserve());
         }
         if self.scs.aspen() && !self.fpca {
             self.fpscr = self.scs.fpdscr();
@@ -124,7 +124,7 @@ impl Cpu {
     /// A MemManage fault needs the MPU, and a bus error from the chip stops
     /// the run, so only a save to the private peripheral bus could, and that
     /// is not modelled.
-    fn preserve_fp_state(&mut self) -> Trap {
+    fn fp_state_preserve(&mut self) -> Trap {
         let addr = self.scs.fpcar();
         let ppb = PPB_FIRST..=PPB_LAST;
         if ppb.contains(&addr) || ppb.contains(&addr.wrapping_add(0x40)) {

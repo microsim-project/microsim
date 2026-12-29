@@ -82,12 +82,12 @@ impl Output {
         };
         let Rails { gnd, .. } = sim.rails(sim.component()).expect("a chip is built on its rails");
         // What the output drives high from: a net inside the chip.
-        let regulated = sim.add_net("VREG");
-        sim.add_source(regulated, gnd, VOLTS);
+        let regulated = sim.net_add("VREG");
+        sim.source_add(regulated, gnd, VOLTS);
         let rails = Rails { vcc: regulated, gnd };
         let (component, now) = (sim.component(), sim.now());
         let nets = sim.nets_mut();
-        let driver = nets.add_driver_on(vout, component, rails, OUTPUT);
+        let driver = nets.driver_add_on(vout, component, rails, OUTPUT);
         nets.drive(driver, Drive::High, now);
         Output { driver: Some(driver), supplies_core: net("DVDD") == Some(vout) }
     }
@@ -243,13 +243,13 @@ mod tests {
     /// the pins.
     fn board(supplies_core: bool) -> (Standalone, NetId) {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("3V3", "GND", 3.3);
-        let vout = sim.add_net("VOUT");
+        let rails = sim.supply_add("3V3", "GND", 3.3);
+        let vout = sim.net_add("VOUT");
         let dvdd = if supplies_core {
             vout
         } else {
-            let external = sim.add_net("1V1");
-            sim.add_source(external, rails.gnd, 1.1);
+            let external = sim.net_add("1V1");
+            sim.source_add(external, rails.gnd, 1.1);
             external
         };
         // nop, and a branch back to it.

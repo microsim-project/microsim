@@ -205,7 +205,7 @@ impl Shared {
             let clock = output.or_else(|| clocks::inputs::of_gpio(pin).map(pad::ClockSignal::In));
             pad::Pad { pio, pwm, spi, i2c, clock, ..pad }
         });
-        let xin = pad::add_input(sim, crystal.input, &characteristics.xin_thresholds);
+        let xin = pad::input_add(sim, crystal.input, &characteristics.xin_thresholds);
         Shared {
             held: resets::ALL,
             qspi,
@@ -317,17 +317,17 @@ mod tests {
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
         let mut chip = Standalone::new(config(&rom)).unwrap();
-        add_crystal(&mut chip, Crystal::new(Frequency::from_mhz(12)));
+        crystal_add(&mut chip, Crystal::new(Frequency::from_mhz(12)));
         chip
     }
 
     /// Put `crystal` on the board as Y1, between XIN and XOUT, with load
     /// capacitors of 15 pF.
-    pub(crate) fn add_crystal(chip: &mut Standalone, crystal: Crystal) {
+    pub(crate) fn crystal_add(chip: &mut Standalone, crystal: Crystal) {
         let [input, output] = crate::rp2040::CRYSTAL.map(|pin| chip.pad(pin).unwrap());
         let pins = Pins { input, output, ground: chip.rails.gnd };
-        let mut y1 = chip.sim.build_component("Y1", None);
-        oscillator::add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(15));
+        let mut y1 = chip.sim.component_build("Y1", None);
+        oscillator::crystal_add(&mut y1, pins, crystal, Capacitance::from_pf(15));
     }
 
     /// [`chip_with_crystal`] with its crystal oscillator stable, after a
@@ -362,12 +362,12 @@ mod tests {
         use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
 
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
-        let nets = crate::rp2040::PINS.map(|name| sim.add_net(name));
+        let rails = sim.supply_add("VCC", "GND", 3.3);
+        let nets = crate::rp2040::PINS.map(|name| sim.net_add(name));
         let [clk, cs, di, r#do, wp, hold] = nets;
         let pins = Pins { cs, clk, di, r#do, wp, hold };
-        let u2 = sim.add_component("U2", Some("W25Q16JV"));
-        sim.set_rails(u2, rails);
+        let u2 = sim.component_add("U2", Some("W25Q16JV"));
+        sim.rails_set(u2, rails);
         w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, Timing::MAX_3V0, image);
         sim.allow_on(FindingKind::FloatingInput, r#do);
         let mut chip = Mcu::builder("U1", config(&rom_with(program)));
@@ -409,7 +409,7 @@ mod tests {
     /// The code of a program from `thumb_asm!`, to put where a test wants
     /// it. It must not depend on where it is.
     pub(crate) fn code(elf: &[u8]) -> Vec<u8> {
-        let segments = microsim_loader::parse_elf(elf, microsim_loader::EM_ARM).unwrap();
+        let segments = microsim_loader::elf_parse(elf, microsim_loader::EM_ARM).unwrap();
         let [segment] = &segments[..] else { panic!("the program is one segment") };
         segment.data.clone()
     }

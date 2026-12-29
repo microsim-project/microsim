@@ -513,7 +513,7 @@ impl Timer10 {
     }
 
     /// Drive the nets of the ADC's triggers as their flags are now.
-    fn drive_triggers(&mut self, cx: &mut BusCx) {
+    fn triggers_drive(&mut self, cx: &mut BusCx) {
         for &(flag, wired) in &self.triggers {
             let set = self.tifr & flag != 0;
             if set != (self.triggering & flag != 0) {
@@ -625,10 +625,10 @@ impl Timer10 {
             self.settles_at = [None; 4];
         }
         if self.division().is_some() {
-            self.check_clock(cycle, cx.clock);
+            self.clock_check(cycle, cx.clock);
         }
-        self.drive_outputs(cx);
-        self.drive_triggers(cx);
+        self.outputs_drive(cx);
+        self.triggers_drive(cx);
         self.undefined.take().map_or(Ok(()), Err)
     }
 
@@ -687,7 +687,7 @@ impl Timer10 {
     /// Drive each output's pin with what the timer connects to it, and leave
     /// it to the port otherwise (section 15.6). The change is at the cycle
     /// the timer has caught up to.
-    fn drive_outputs(&mut self, cx: &mut BusCx) {
+    fn outputs_drive(&mut self, cx: &mut BusCx) {
         let edge = self.edges_by(self.synced, cx.clock);
         for i in 0..PINS.len() {
             let Some(driver) = self.outputs[i] else { continue };
@@ -718,7 +718,7 @@ impl Timer10 {
     /// Fault where the timer counts on a PCK the datasheet does not
     /// cover: one that does not run, one from a PLL that has not locked, and
     /// one too slow for the system clock.
-    fn check_clock(&mut self, cycle: u64, clock: &Clock) {
+    fn clock_check(&mut self, cycle: u64, clock: &Clock) {
         let TimerClock::Pll(pck) = self.clock else { return };
         let what = match pck {
             None => "Timer/Counter4 counting on the PLL while it is disabled (PLLCSR PLLE)",
@@ -915,27 +915,27 @@ impl Timer10 {
                 // OC4OE5:0 connect the pins in the PWM6 modes only.
                 self.tccre = value;
             }
-            OCR4A => self.write_ocr(A, self.word(value)),
-            OCR4B => self.write_ocr(B, self.word(value)),
+            OCR4A => self.ocr_write(A, self.word(value)),
+            OCR4B => self.ocr_write(B, self.word(value)),
             // Section 15.12.10: "if a smaller value than three is written
             // to the Output Compare Register C, the value is automatically
             // replaced by three".
-            OCR4C => self.write_ocr(C, self.word(value).max(3)),
-            OCR4D => self.write_ocr(D, self.word(value)),
+            OCR4C => self.ocr_write(C, self.word(value).max(3)),
+            OCR4D => self.ocr_write(D, self.word(value)),
             DT4 => self.dt = value,
             _ => unreachable!("not a Timer/Counter4 register: {addr:#x}"),
         }
         // Section 15.4.3: "Changing the COM4x1:0 bits will take effect
         // immediately."
-        self.drive_outputs(cx);
-        self.drive_triggers(cx);
+        self.outputs_drive(cx);
+        self.triggers_drive(cx);
         Ok(())
     }
 
     /// Write OCR4x of unit `x`. In a PWM mode the write goes to the buffer,
     /// and the compare register takes it at TOP or BOTTOM as table 15-18
     /// says (section 15.4).
-    fn write_ocr(&mut self, x: usize, value: u16) {
+    fn ocr_write(&mut self, x: usize, value: u16) {
         let counter = &mut self.counter;
         counter.buffer[x] = value;
         if !counter.buffered(x) {
@@ -1035,7 +1035,7 @@ impl Timer10 {
 
     /// SBI or CBI, which reach TIFR4 only. There only setting a bit does
     /// anything.
-    pub fn write_bit(
+    pub fn bit_write(
         &mut self,
         addr: u16,
         bit: u8,
@@ -1103,14 +1103,14 @@ impl MemoryMapped for Timer10 {
         Timer10::write(self, addr as u16, value as u8, cx)
     }
 
-    fn write_bit(
+    fn bit_write(
         &mut self,
         addr: u32,
         bit: u8,
         value: bool,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        Timer10::write_bit(self, addr as u16, bit, value, cx)
+        Timer10::bit_write(self, addr as u16, bit, value, cx)
     }
 }
 
@@ -1125,7 +1125,7 @@ impl Registers for Timer10 {
         }
         let before = self.tifr;
         Timer10::acknowledge(self, vector);
-        self.drive_triggers(cx);
+        self.triggers_drive(cx);
         self.tifr != before
     }
 

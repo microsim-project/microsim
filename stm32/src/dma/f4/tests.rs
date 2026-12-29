@@ -11,7 +11,7 @@ use microsim_arm::v7m::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
 use microsim_core::{ComponentFault, Fault, FindingKind, Lines};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32f411::{Config, device};
@@ -100,7 +100,7 @@ impl Bench {
             "
         );
         let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-        mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+        mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
         let mut b = Bench { mcu };
         b.set(RCC + 0x30, AHB1ENR).set(RCC + 0x40, 0b11).set(RCC + 0x44, 1);
         b.set(TIM2 + DIER, UDE);

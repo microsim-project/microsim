@@ -29,13 +29,13 @@ const ADDRESS: u8 = 3;
 /// yet resolve it against the stronger pull-up. The pulls are the bench's,
 /// which it returns too.
 fn bus(sim: &mut Sim, rails: Rails) -> (Pins, ComponentId) {
-    let pins = Pins { dp: sim.add_net("D+"), dm: sim.add_net("D-") };
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let pins = Pins { dp: sim.net_add("D+"), dm: sim.net_add("D-") };
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut builder = sim.build(bench);
-    let pull_up = builder.add_driver(pins.dp, Electrical::PLACEHOLDER);
+    let pull_up = builder.driver_add(pins.dp, Electrical::PLACEHOLDER);
     builder.drive(pull_up, Drive::PullUp);
-    let pull_down = builder.add_driver(pins.dm, Electrical::PLACEHOLDER);
+    let pull_down = builder.driver_add(pins.dm, Electrical::PLACEHOLDER);
     builder.drive(pull_down, Drive::PullDown);
     (pins, bench)
 }
@@ -66,11 +66,11 @@ where
     FF: Future<Output = F> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
-    let (u1, u2) = (sim.add_component("U1", None), sim.add_component("U2", None));
-    sim.set_rails(u1, rails);
-    sim.set_rails(u2, rails);
+    let (u1, u2) = (sim.component_add("U1", None), sim.component_add("U2", None));
+    sim.rails_set(u1, rails);
+    sim.rails_set(u2, rails);
     let mut hosted = Host::new(&mut sim.build(u1), pins, "a USB host");
     let host = sim.build(bench).spawn(move |cx| async move {
         cx.until(START).await;
@@ -81,7 +81,7 @@ where
     let mut functioned = Function::new(&mut sim.build(u2), pins, "a USB function");
     let function = sim.build(bench).spawn(move |_| async move {
         assert_eq!(functioned.token().await, Err(Reset));
-        functioned.set_address(ADDRESS);
+        functioned.address_set(ADDRESS);
         function(functioned).await
     });
     Bench { sim, pins, host, function }
@@ -92,8 +92,8 @@ impl<H, F> Bench<H, F> {
     /// if it finished.
     fn run(mut self) -> (H, Option<F>) {
         assert_eq!(self.sim.run_until(END), Ok(Stop::Deadline));
-        let host = self.sim.take_result(&self.host).expect("the host is done");
-        (host, self.sim.take_result(&self.function))
+        let host = self.sim.result_take(&self.host).expect("the host is done");
+        (host, self.sim.result_take(&self.function))
     }
 
     /// Run, and return the finding the run stops with.
@@ -309,7 +309,7 @@ fn in_data_that_the_host_does_not_acknowledge_leaves_the_toggle() {
         |mut host, _| async move {
             let token = Packet::Token { pid: TokenPid::In, address: ADDRESS, endpoint: 1 };
             host.transceiver().send(&token).await;
-            host.transceiver().receive_response().await
+            host.transceiver().response_receive().await
         },
         |mut function| async move {
             let (_, endpoint) = function.token().await.expect("no reset");
@@ -356,7 +356,7 @@ fn after_a_timeout_the_next_token_waits_18_bit_times() {
     let pins = bench.pins;
     let mut sim = bench.sim;
     assert_eq!(sim.run_until(END), Ok(Stop::Deadline));
-    let (first, end) = sim.take_result(&bench.host).expect("the host is done");
+    let (first, end) = sim.result_take(&bench.host).expect("the host is done");
     assert_eq!(first, Err(Failure::Timeout));
     // The SOF's first K raises D−.
     let rise =
@@ -370,9 +370,9 @@ fn a_host_sends_raw_packets_and_takes_the_responses() {
     let bench = bench(
         |mut host, _| async move {
             let token = Packet::Token { pid: TokenPid::In, address: ADDRESS, endpoint: 1 };
-            host.send_bytes(&token.to_bytes()).await;
+            host.bytes_send(&token.to_bytes()).await;
             let data = host.receive().await;
-            host.send_bytes(&Packet::Handshake(HandshakePid::Ack).to_bytes()).await;
+            host.bytes_send(&Packet::Handshake(HandshakePid::Ack).to_bytes()).await;
             data
         },
         |mut function| async move {
@@ -391,10 +391,10 @@ fn after_a_raw_packet_without_a_response_the_next_waits_18_bit_times() {
     let bench = bench(
         |mut host, _| async move {
             let token = Packet::Token { pid: TokenPid::In, address: ADDRESS + 1, endpoint: 1 };
-            host.send_bytes(&token.to_bytes()).await;
+            host.bytes_send(&token.to_bytes()).await;
             let response = host.receive().await;
             let end = host.transceiver().last_end().expect("sent");
-            host.send_bytes(&token.to_bytes()).await;
+            host.bytes_send(&token.to_bytes()).await;
             (response, end)
         },
         |_| async {},
@@ -402,7 +402,7 @@ fn after_a_raw_packet_without_a_response_the_next_waits_18_bit_times() {
     let pins = bench.pins;
     let mut sim = bench.sim;
     assert_eq!(sim.run_until(END), Ok(Stop::Deadline));
-    let (response, end) = sim.take_result(&bench.host).expect("the host is done");
+    let (response, end) = sim.result_take(&bench.host).expect("the host is done");
     assert_eq!(response, None);
     // The token's first K raises D−.
     let rise =
@@ -427,7 +427,7 @@ where
         |mut function| async move {
             function.token().await.expect("no reset");
             let (mut function, taken) = answer(function).await;
-            let heard = function.transceiver().receive_response().await.is_some();
+            let heard = function.transceiver().response_receive().await.is_some();
             (taken, heard)
         },
     );
@@ -479,12 +479,12 @@ fn isochronous_data_goes_as_data0_whatever_the_toggle() {
             endpoint.toggle = DataPid::Data1;
             host.isochronous_out(&endpoint, &[1]).await.unwrap();
             host.transceiver().send_next(&in_token()).await;
-            host.transceiver().receive_response().await
+            host.transceiver().response_receive().await
         },
         |mut function| async move {
-            function.set_toggle(1, Direction::In, DataPid::Data1);
+            function.toggle_set(1, Direction::In, DataPid::Data1);
             function.token().await.expect("no reset");
-            let out = function.transceiver().receive_response().await;
+            let out = function.transceiver().response_receive().await;
             function.token().await.expect("no reset");
             function.isochronous_in(vec![2]).await;
             out
@@ -550,7 +550,7 @@ fn a_nak_in_answer_to_a_setup_is_a_finding() {
         |mut host, _| async move { host.setup(&mut endpoint(), REQUEST).await },
         |mut function| async move {
             function.token().await.expect("no reset");
-            function.transceiver().receive_response().await;
+            function.transceiver().response_receive().await;
             function.transceiver().send_next(&Packet::Handshake(HandshakePid::Nak)).await;
         },
     );
@@ -618,7 +618,7 @@ fn a_nak_from_the_host_is_a_finding() {
         |mut host, _| async move {
             let token = Packet::Token { pid: TokenPid::In, address: ADDRESS, endpoint: 1 };
             host.transceiver().send(&token).await;
-            host.transceiver().receive_response().await;
+            host.transceiver().response_receive().await;
             host.transceiver().send_next(&Packet::Handshake(HandshakePid::Nak)).await;
         },
         |mut function| async move {
@@ -634,11 +634,11 @@ fn a_nak_from_the_host_is_a_finding() {
 #[test]
 fn a_function_answers_nothing_until_it_is_reset() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
-    let (u1, u2) = (sim.add_component("U1", None), sim.add_component("U2", None));
-    sim.set_rails(u1, rails);
-    sim.set_rails(u2, rails);
+    let (u1, u2) = (sim.component_add("U1", None), sim.component_add("U2", None));
+    sim.rails_set(u1, rails);
+    sim.rails_set(u2, rails);
     let mut host = Host::new(&mut sim.build(u1), pins, "a USB host");
     let host = sim.build(bench).spawn(move |cx| async move {
         cx.until(START).await;
@@ -655,9 +655,9 @@ fn a_function_answers_nothing_until_it_is_reset() {
         reset
     });
     assert_eq!(sim.run_until(END), Ok(Stop::Deadline));
-    let host = sim.take_result(&host).expect("the host is done");
+    let host = sim.result_take(&host).expect("the host is done");
     assert_eq!(host, (Err(Failure::Timeout), Ok(vec![5])));
-    assert_eq!(sim.take_result(&function), Some(Err(Reset)));
+    assert_eq!(sim.result_take(&function), Some(Err(Reset)));
 }
 
 // USB 2.0 section 9.1.1.4.
@@ -709,9 +709,9 @@ fn a_reset_right_after_a_transaction_waits_two_bit_times() {
     let pins = bench.pins;
     let mut sim = bench.sim;
     assert_eq!(sim.run_until(END), Ok(Stop::Deadline));
-    let (result, end) = sim.take_result(&bench.host).expect("the host is done");
+    let (result, end) = sim.result_take(&bench.host).expect("the host is done");
     assert_eq!(result, Ok(()));
-    assert_eq!(sim.take_result(&bench.function), Some(Err(Reset)));
+    assert_eq!(sim.result_take(&bench.function), Some(Err(Reset)));
     let history = sim.nets().history(pins.dp);
     let fell = history.iter().find(|&&(at, level)| at > end && level == Level::Low);
     assert_eq!(fell.map(|&(at, _)| at), Some(end + bit(2)));

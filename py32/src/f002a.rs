@@ -12,14 +12,14 @@ use microsim_stm32::{Context, ModelledRegister, PeripheralDescription};
 use crate::{Description, adc, dbg, exti, i2c, pwr, spi, syscfg, timer, usart};
 
 /// Add the ADC. Section 13.10.4: ADC_CFGR1 has no DMAEN and DMACFG.
-pub fn add_adc(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn adc_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     adc::add(description, chip, cx);
     lacking::add(description, &[(0x0C, Lack::Bits(0b11))], cx);
 }
 
 /// Add DBG. Sections 22.9.3 and 22.9.4: DBG_APB_FZ1 has only the bits of the
 /// LPTIM and the IWDG, and DBG_APB_FZ2 those of TIM1 and TIM16.
-pub fn add_dbg(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn dbg_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     dbg::add(description, chip, cx);
     lacking::add(
         description,
@@ -31,7 +31,7 @@ pub fn add_dbg(description: &PeripheralDescription, chip: &Description, cx: &mut
 /// Add EXTI. Section 11.2.6: line 16, the voltage detector's, is reserved.
 ///
 /// Sections 11.3.1 to 11.3.9 still have its bits.
-pub fn add_exti(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn exti_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     const LINE: u32 = 1 << 16;
     exti::add(description, chip, cx);
     let registers = &[
@@ -45,7 +45,7 @@ pub fn add_exti(description: &PeripheralDescription, chip: &Description, cx: &mu
 }
 
 /// Add the I2C. Section 19.5.2: I2C_CR2 has no DMAEN and LAST.
-pub fn add_i2c(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn i2c_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     i2c::add(description, chip, cx);
     lacking::add(description, &[(0x04, Lack::Bits(0b11 << 11))], cx);
 }
@@ -57,14 +57,14 @@ pub const PWR_REGISTERS: &[ModelledRegister] = pwr::REGISTERS.split_at(1).0;
 ///
 /// Section 6.6.1 gives bit 8 of PWR_CR1 as DBP in its figure and as reserved in
 /// its table, and section 8.5.17 needs it to write RCC_BDCR. The model has it.
-pub fn add_pwr(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn pwr_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     pwr::add(description, chip, cx);
     lacking::add(description, &[(0x04, Lack::Register), (0x14, Lack::Register)], cx);
 }
 
 /// Add the SPI. Section 21.4.2: SPI_CR2 has no RXDMAEN, TXDMAEN, LDMA_RX and
 /// LDMA_TX.
-pub fn add_spi(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn spi_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     spi::add(description, chip, cx);
     lacking::add(description, &[(0x04, Lack::Bits(0b11 << 13 | 0b11))], cx);
 }
@@ -74,7 +74,7 @@ pub const SYSCFG_REGISTERS: &[ModelledRegister] = syscfg::REGISTERS.split_at(2).
 
 /// Add SYSCFG. Section 10.1.2: SYSCFG_CFGR2 has no PVD_LOCK, and no comparators
 /// as TIM17's break inputs.
-pub fn add_syscfg(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn syscfg_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     syscfg::add(description, chip, cx);
     lacking::add(
         description,
@@ -88,7 +88,7 @@ pub const TIM1_REGISTERS: &[ModelledRegister] = timer::TIM1_REGISTERS.split_at(1
 
 /// Add TIM1. Sections 14.4.2 and 14.4.4: TIM1_CR2 has no CCDS, and TIM1_DIER no
 /// DMA requests.
-pub fn add_tim1(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn tim1_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     microsim_stm32::timer::add(&timer::TIM1_F002A, description, cx);
     lacking::add(description, TIM1_LACKS, cx);
 }
@@ -116,8 +116,8 @@ pub const TIM16_REGISTERS: &[ModelledRegister] = &[
 /// Add TIM16. Sections 16.3.2 to 16.3.4: TIM16_DIER has only UIE, TIM16_SR only
 /// UIF and TIM16_EGR only UG.
 // TODO: whether the die sets TIM16_SR's CC1IF.
-pub fn add_tim16(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    timer::add_tim16(description, chip, cx);
+pub fn tim16_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    timer::tim16_add(description, chip, cx);
     let lacks = &[
         (tim::CR2, Lack::Register),
         (tim::DIER, Lack::Bits(0xFFFE)),
@@ -134,7 +134,7 @@ pub fn add_tim16(description: &PeripheralDescription, chip: &Description, cx: &m
 }
 
 /// Add USART1. Section 20.5.6: USART_CR3 has no DMAR and DMAT.
-pub fn add_usart(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn usart_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     usart::add(description, chip, cx);
     lacking::add(description, &[(0x14, Lack::Bits(0b11 << 6))], cx);
 }

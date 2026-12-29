@@ -22,9 +22,9 @@ pub fn add(sim: &mut Builder, out: NetId, frequency: Frequency) {
     // Refused here rather than when it starts.
     let _ = Square::new(frequency, sim.now());
     sim.power_from(rails.vcc, rails.gnd);
-    let driver = sim.add_driver(out, Electrical::PLACEHOLDER);
+    let driver = sim.driver_add(out, Electrical::PLACEHOLDER);
     sim.push_pull(driver, "OUT");
-    sim.spawn_powered(move |cx| async move {
+    sim.powered_spawn(move |cx| async move {
         cx.drive(driver, Drive::Clock(Square::new(frequency, cx.now())));
     });
 }

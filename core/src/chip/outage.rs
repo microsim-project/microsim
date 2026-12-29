@@ -75,7 +75,7 @@ impl PowerSwitch {
         let nets = sim.nets_mut();
         nets.power_from(component, &[vcc], gnd, now);
         let backups = supplies.iter().filter(|supply| supply.backup && supply.net != vcc);
-        let backups = backups.map(|supply| nets.add_supply_crossing(supply.net, gnd, now));
+        let backups = backups.map(|supply| nets.supply_crossing_add(supply.net, gnd, now));
         let backups = backups.collect();
         let built = nets.drives_of(component).collect();
         PowerSwitch { component, backups, built, state: State::On }
@@ -147,7 +147,7 @@ impl PowerSwitch {
 
     /// The fault of a chip that is off while a backup supply is on, as that
     /// keeps a part of it running.
-    pub(super) fn check_backups(&self, nets: &Nets, now: Time) -> Result<(), ComponentFault> {
+    pub(super) fn backups_check(&self, nets: &Nets, now: Time) -> Result<(), ComponentFault> {
         let State::Off { since, .. } = self.state else { return Ok(()) };
         if now > since && self.backups.iter().any(|&on| nets.reading(on) != Level::Low) {
             return Err(ComponentFault::Unmodelled {
@@ -162,7 +162,7 @@ impl PowerSwitch {
 ///
 /// A chip that resets says what the drivers that the reset changes drive. The
 /// others are at what its peripherals last drove, as far as those know.
-pub(super) fn keep_drives(drove: Drives, effects: &mut Vec<Effect>, built: &Drives, time: Time) {
+pub(super) fn drives_keep(drove: Drives, effects: &mut Vec<Effect>, built: &Drives, time: Time) {
     let mut left = drove;
     left.retain(|driver, drive| built.get(driver) != Some(drive));
     for effect in &*effects {

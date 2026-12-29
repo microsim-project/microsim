@@ -553,7 +553,7 @@ impl Chip {
 
     /// Report an access to the PWM registers within the oscillator's
     /// start (table 5 note 2).
-    fn check_pwm_access(&self, register: u8) {
+    fn pwm_access_check(&self, register: u8) {
         let (_, soon) = self.woken();
         if Registers::channel_byte(register).is_some() && soon {
             self.report(SLEEP_TO_PWM);
@@ -582,9 +582,9 @@ impl Chip {
     }
 
     fn write(&mut self, register: u8, value: u8) -> Result<(), ComponentFault> {
-        self.check_pwm_access(register);
+        self.pwm_access_check(register);
         match register {
-            MODE1 => self.write_mode1(value)?,
+            MODE1 => self.mode1_write(value)?,
             MODE2 => {
                 // Bits 7 to 5 are read only (table 6).
                 self.registers.with(|r| r.mode2 = value & 0x1F);
@@ -623,7 +623,7 @@ impl Chip {
         Ok(())
     }
 
-    fn write_mode1(&mut self, value: u8) -> Result<(), ComponentFault> {
+    fn mode1_write(&mut self, value: u8) -> Result<(), ComponentFault> {
         let now = self.cx.now();
         let was = self.registers.get(|r| r.mode1);
         if value & EXTCLK != 0 && was & EXTCLK == 0 && (was & SLEEP == 0 || value & SLEEP == 0) {
@@ -659,7 +659,7 @@ impl Chip {
                 what: "what the PCA9685's TestMode register reads",
             });
         }
-        self.check_pwm_access(register);
+        self.pwm_access_check(register);
         Ok(self.registers.get(|r| match register {
             MODE1 => r.mode1.into(),
             MODE2 => r.mode2.into(),
@@ -744,7 +744,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let bus_pins = i2c::Pins { scl: pins.scl, sda: pins.sda };
     let bus = Target::new(sim, bus_pins, timing.bus, &LABELS, SDA.of(sim));
     let served = chip.clone();
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let (mut bus, mut chip) = (bus.clone(), served.clone());
         async move {
             if let Err(fault) = serve(&mut bus, &mut chip).await {
@@ -753,7 +753,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         }
     });
     let counter = chip.clone();
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut chip = counter.clone();
         async move {
             chip.power_on();
@@ -763,23 +763,23 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         }
     });
     let enabled = chip.clone();
-    sim.spawn_powered(move |_| {
+    sim.powered_spawn(move |_| {
         let mut chip = enabled.clone();
         async move {
             chip.power_on();
             chip.driven.with(|driven| *driven = [Drive::HighZ; 16]);
-            watch_oe(&mut chip).await;
+            oe_watch(&mut chip).await;
         }
     });
     for net in [pins.scl, pins.sda] {
         let line = In::new(sim, net);
         let registers = chip.registers.clone();
-        sim.spawn_powered(move |cx| watch_bus_timeout(cx, line, registers.clone()));
+        sim.powered_spawn(move |cx| bus_timeout_watch(cx, line, registers.clone()));
     }
 }
 
 /// Drive the outputs as OE says, after its delays.
-async fn watch_oe(chip: &mut Chip) {
+async fn oe_watch(chip: &mut Chip) {
     // Power-on: the outputs are low (table 6 note 1).
     let oe = chip.oe.sample();
     chip.update(oe, false);
@@ -792,7 +792,7 @@ async fn watch_oe(chip: &mut Chip) {
 
 /// Stop the run when SDA or SCL is held low long enough for the bus
 /// interface to reset itself in a transfer to the chip.
-async fn watch_bus_timeout(cx: TaskCx, line: In, registers: State<Registers>) {
+async fn bus_timeout_watch(cx: TaskCx, line: In, registers: State<Registers>) {
     loop {
         if line.level() != Level::Low {
             line.changed().await;
@@ -908,7 +908,7 @@ async fn write(
             return Ok(Err(interrupted));
         }
         chip.acknowledged_write();
-        if let Err(interrupted) = bus.end_ninth_clock().await {
+        if let Err(interrupted) = bus.ninth_clock_end().await {
             return Ok(Err(interrupted));
         }
         chip.registers.with(|r| r.pointer = Some(r.next(register)));

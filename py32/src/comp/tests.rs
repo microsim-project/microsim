@@ -71,7 +71,7 @@ fn bench() -> Bench {
 /// The same with `config`.
 fn bench_with(config: Config) -> Bench {
     let mut chip = Chip::with(config, COMP1).enable(RCC_APBENR2, 0b11 << 21);
-    chip.mcu.set_volts(3.3);
+    chip.mcu.volts_set(3.3);
     chip.at(100);
     Bench { chip, sources: BTreeMap::new() }
 }
@@ -92,10 +92,10 @@ impl Bench {
     fn volts(&mut self, pin: &'static str, volts: f64) -> &mut Self {
         if let Some(&source) = self.sources.get(pin) {
             let now = self.mcu.now();
-            self.mcu.nets_mut().set_source(source, volts, now);
+            self.mcu.nets_mut().source_set(source, volts, now);
         } else {
             let (net, gnd) = (self.mcu.pad(pin).unwrap(), self.mcu.rails.gnd);
-            let source = self.mcu.sim.add_source(net, gnd, volts);
+            let source = self.mcu.sim.source_add(net, gnd, volts);
             self.sources.insert(pin, source);
         }
         self
@@ -206,7 +206,7 @@ fn a_comparison_with_vcc_follows_the_supply() {
     let mut b = bench();
     b.volts("PB8", 3.0).put(COMP1, 4 << 4 | EN).wait(100);
     assert!(!b.out(COMP1));
-    b.mcu.set_volts(2.9);
+    b.mcu.volts_set(2.9);
     b.wait(2);
     assert!(b.out(COMP1));
 }
@@ -303,7 +303,7 @@ fn the_delay_counts_from_the_crossing() {
         let crossing = b.mcu.time_of_cycle(cycle) - Time::from_ns(before);
         assert_eq!(b.mcu.advance_to(crossing), Ok(Stop::Deadline));
         let source = b.sources["PA1"];
-        b.mcu.nets_mut().set_source(source, 3.0, crossing);
+        b.mcu.nets_mut().source_set(source, 3.0, crossing);
         b.at(cycle);
         assert_eq!(b.out(COMP1), cycles == 0, "{before} ns before");
         b.wait(1);

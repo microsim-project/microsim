@@ -2,7 +2,7 @@
 //! LSCOSEL in RCC_CSR1, RCC_BDCR on the G0, set it up.
 //!
 //! It goes on in Stop mode, and on the G0 in Standby, and in Shutdown on the
-//! LSE: see [`Rcc::check_lsco_standby`]. Only a power-on reset of
+//! LSE: see [`Rcc::lsco_standby_check`]. Only a power-on reset of
 //! the RTC domain clears its bits (RM0490 rev 6 section 6.4.22 and RM0444 rev 6
 //! section 5.4.23), so it goes on through other resets, where the LSI stops
 //! unless the RTC or the watchdog asks for it. It has no clock then.
@@ -41,9 +41,9 @@ use crate::mco::{Carried, Output, Source};
 use crate::{LscoPin, Shared};
 
 /// Give LSCO its pin, or give it back to the port, and tell the ports.
-pub(super) fn give_lsco_pin(on: bool, cx: &mut BusCx) {
+pub(super) fn lsco_pin_give(on: bool, cx: &mut BusCx) {
     let shared = cx.shared_mut::<Shared>();
-    shared.give_lsco_pin(on);
+    shared.lsco_pin_give(on);
     if let Some(lsco) = &shared.lsco {
         let taken = lsco.taken;
         cx.pass_on(taken, if on { Drive::High } else { Drive::Low });
@@ -70,7 +70,7 @@ impl Rcc {
 
     /// Note a change of LSCOSEL from the LSE to the LSI at `now`, by a write of
     /// RCC_CSR1 that found it at `old`, with LSCO on before and after.
-    pub(super) fn note_lsco_select(&mut self, old: u32, now: Time) {
+    pub(super) fn lsco_select_note(&mut self, old: u32, now: Time) {
         let lsi = self.csr1 & (LSCOEN | LSCOSEL) == LSCOEN;
         if !lsi {
             self.lsco_to_lsi = None;
@@ -82,7 +82,7 @@ impl Rcc {
 
     /// Refuse what a write has made of LSCO, which was set up as `before`.
     /// After a reset it may be on without a clock, which other writes leave so.
-    pub(super) fn check_lsco(
+    pub(super) fn lsco_check(
         &self,
         before: (u32, bool),
         shared: &Shared,
@@ -100,7 +100,7 @@ impl Rcc {
 
     /// Give LSCO its pin, or give it back, as a write of RCC_CSR1 switches it
     /// to `on`.
-    pub(super) fn switch_lsco(&self, on: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    pub(super) fn lsco_switch(&self, on: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if on {
             let Some(lsco) = &cx.shared::<Shared>().lsco else {
                 return Err(PeripheralFault::Unmodelled {
@@ -114,12 +114,12 @@ impl Rcc {
                 });
             }
         }
-        give_lsco_pin(on, cx);
+        lsco_pin_give(on, cx);
         Ok(())
     }
 
     /// Have LSCO carry what RCC_CSR1 asks for, as RCC is polled.
-    pub(super) fn follow_lsco(&mut self, cx: &mut BusCx) {
+    pub(super) fn lsco_follow(&mut self, cx: &mut BusCx) {
         let shared = cx.shared::<Shared>();
         let Some(LscoPin { pin, driver, .. }) = &shared.lsco else { return };
         let what = match self.lsco_clock(shared) {
@@ -140,7 +140,7 @@ impl Rcc {
     /// STM32G071 on a NUCLEO-G071RB has it go on in Standby, on the LSI that
     /// LSION keeps and on the LSE, and in Shutdown on the LSE. In Shutdown on
     /// the LSI the pin stops, as the LSI does (table 27).
-    pub(super) fn check_lsco_standby(&self, mode: Reset) -> Result<(), PeripheralFault> {
+    pub(super) fn lsco_standby_check(&self, mode: Reset) -> Result<(), PeripheralFault> {
         // The C0's RTC domain has no supply then, which switches LSCO off.
         if self.csr1 & LSCOEN == 0 || !self.layout.rtc_in_standby {
             return Ok(());

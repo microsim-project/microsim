@@ -177,7 +177,7 @@ pub struct Exint {
     pins: Pins,
     /// The inputs whose changes the logic follows, each once: on the
     /// ATmega328P, INT0 and INT1 are also PCINT18 and PCINT19. See
-    /// [`Exint::follow_pins`].
+    /// [`Exint::pins_follow`].
     inputs: Vec<InputId>,
     /// The INTn the device has, by n.
     ints: Vec<usize>,
@@ -293,7 +293,7 @@ impl Exint {
             trigger: None,
             triggering: false,
         };
-        exint.follow_pins();
+        exint.pins_follow();
         exint
     }
 
@@ -302,7 +302,7 @@ impl Exint {
     ///
     /// The others cannot set a flag. One may carry a clock, such as XTAL1,
     /// whose every edge the logic would otherwise look at.
-    fn follow_pins(&mut self) {
+    fn pins_follow(&mut self) {
         let mut inputs: Vec<InputId> =
             self.ints.iter().filter_map(|&int| self.pins.int[int]).collect();
         for &group in &self.groups {
@@ -317,9 +317,9 @@ impl Exint {
     /// Set PCMSKx of `group` to `mask`, once the logic has run up to now. A pin
     /// that is set from now on starts from the level that the synchroniser has
     /// of it.
-    fn write_pcmsk(&mut self, group: usize, mask: u8, cx: &BusCx) {
+    fn pcmsk_write(&mut self, group: usize, mask: u8, cx: &BusCx) {
         self.pcmsk[group] = mask & self.pcmsk_mask[group];
-        self.follow_pins();
+        self.pins_follow();
         self.pcint_level[group] = self.sampled(group, self.done, cx);
     }
 
@@ -380,11 +380,11 @@ impl Exint {
             self.done = to;
         }
         self.raise(to);
-        self.drive_trigger(to, cx);
+        self.trigger_drive(to, cx);
     }
 
     /// Drive the ADC's trigger as INTF0 is at `cycle`.
-    fn drive_trigger(&mut self, cycle: u64, cx: &mut BusCx) {
+    fn trigger_drive(&mut self, cycle: u64, cx: &mut BusCx) {
         let Some(trigger) = self.trigger else { return };
         let set = self.intf(0, cycle);
         if set != self.triggering {
@@ -506,8 +506,8 @@ impl Exint {
         self.catch_up(cx.cycle, cx);
         let before: Vec<InputId> = self.enabled().collect();
         match self.layout.model(addr) {
-            EICRA => self.write_eicr(self.eicr & 0xFF00 | u16::from(value), cx.cycle),
-            EICRB => self.write_eicr(self.eicr & 0x00FF | u16::from(value) << 8, cx.cycle),
+            EICRA => self.eicr_write(self.eicr & 0xFF00 | u16::from(value), cx.cycle),
+            EICRB => self.eicr_write(self.eicr & 0x00FF | u16::from(value) << 8, cx.cycle),
             EIMSK => self.eimsk = value & self.eimsk_mask,
             // Flags are cleared by writing 1 to them, and with INTFn its
             // records, whether it shows them or not.
@@ -518,12 +518,12 @@ impl Exint {
             }
             PCICR => self.pcicr = value & self.pcicr_mask,
             PCIFR => self.pcifr &= !value,
-            PCMSK0 => self.write_pcmsk(0, value, cx),
-            PCMSK1 => self.write_pcmsk(1, value, cx),
-            PCMSK2 => self.write_pcmsk(2, value, cx),
+            PCMSK0 => self.pcmsk_write(0, value, cx),
+            PCMSK1 => self.pcmsk_write(1, value, cx),
+            PCMSK2 => self.pcmsk_write(2, value, cx),
             _ => unreachable!("not an external interrupt register: {addr:#x}"),
         }
-        self.drive_trigger(cx.cycle, cx);
+        self.trigger_drive(cx.cycle, cx);
         // The logic looks at a pin as it changes, and one whose level is not
         // known, such as a pin of a crystal, may never do so.
         for input in self.enabled().filter(|input| !before.contains(input)) {
@@ -541,7 +541,7 @@ impl Exint {
     }
 
     /// Write EICRA and EICRB, as `eicr` holds them, at `cycle`.
-    fn write_eicr(&mut self, eicr: u16, cycle: u64) {
+    fn eicr_write(&mut self, eicr: u16, cycle: u64) {
         self.eicr_before = self.eicr;
         self.eicr = eicr & self.eicr_mask;
         self.eicr_from = cycle;
@@ -549,7 +549,7 @@ impl Exint {
 
     /// SBI or CBI on a register. On EIFR and PCIFR only setting a bit does
     /// anything: it clears that flag alone.
-    pub fn write_bit(&mut self, addr: u16, bit: u8, value: bool, cx: &mut BusCx) {
+    pub fn bit_write(&mut self, addr: u16, bit: u8, value: bool, cx: &mut BusCx) {
         match self.layout.model(addr) {
             EIFR | PCIFR => self.write(addr, if value { 1 << bit } else { 0 }, cx),
             _ => {
@@ -611,7 +611,7 @@ impl Exint {
         for group in (0..GROUPS).filter(|&group| self.vectors.pcint[group] == Some(vector)) {
             clear(&mut self.pcifr, group, &mut self.pcint_raised[group]);
         }
-        self.drive_trigger(cycle, cx);
+        self.trigger_drive(cycle, cx);
     }
 
     /// The pins that can change an interrupt request as the registers are:
@@ -753,14 +753,14 @@ impl MemoryMapped for Exint {
         self.tell_didr(cx)
     }
 
-    fn write_bit(
+    fn bit_write(
         &mut self,
         addr: u32,
         bit: u8,
         value: bool,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        Exint::write_bit(self, addr as u16, bit, value, cx);
+        Exint::bit_write(self, addr as u16, bit, value, cx);
         self.tell_didr(cx)
     }
 }

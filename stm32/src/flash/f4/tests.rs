@@ -8,7 +8,7 @@ use microsim_core::Lines;
 use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
-use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 use super::*;
 use crate::clocks::TOO_FAST;
@@ -67,8 +67,8 @@ impl Bench {
         );
         let config = config.params(Param::Typical).skip_start_up();
         let mut mcu = Standalone::new(config).unwrap();
-        mcu.set_volts(3.3);
-        mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+        mcu.volts_set(3.3);
+        mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
         let halves: Vec<u16> = STUBS.iter().flat_map(|&stub| [stub, LOOP]).collect();
         // In the flash, a store and a move after it too.
         let data: Vec<u8> = halves
@@ -104,7 +104,7 @@ impl Bench {
 
     /// Program the option bytes with `options`. The time that takes.
     #[track_caller]
-    fn program_options(&mut self, options: u32) -> Time {
+    fn options_program(&mut self, options: u32) -> Time {
         let start = self.mcu.now();
         self.choose(options).set(reg::OPTCR, options | OPTSTRT);
         assert_eq!(self.sr() & BSY, BSY);
@@ -224,12 +224,12 @@ fn the_supply_decides_the_wait_states_for_100_mhz() {
         [(3.6, 3), (2.7, 3), (2.69, 4), (2.4, 4), (2.39, 5), (2.1, 5), (2.09, 6), (1.8, 6)]
     {
         let mut b = Bench::locked();
-        b.mcu.set_volts(volts);
+        b.mcu.volts_set(volts);
         b.set(reg::ACR, needed - 1);
         let clocks = |b: &Bench| b.mcu.chip.shared::<Shared>().clocks.clone();
-        assert_eq!(clocks(&b).set_hclk(100_000_000), refused(TOO_FAST), "{volts} V");
+        assert_eq!(clocks(&b).hclk_set(100_000_000), refused(TOO_FAST), "{volts} V");
         b.set(reg::ACR, needed);
-        assert_eq!(clocks(&b).set_hclk(100_000_000), Ok(()), "{volts} V");
+        assert_eq!(clocks(&b).hclk_set(100_000_000), Ok(()), "{volts} V");
     }
 }
 
@@ -265,8 +265,8 @@ fn latency_takes_up_to_15_wait_states() {
 #[test]
 fn the_prefetch_needs_a_supply_of_2_1_v() {
     let mut b = Bench::locked();
-    b.mcu.set_volts(2.1);
-    b.set(reg::ACR, PRFTEN).set(reg::ACR, 0).mcu.set_volts(2.0);
+    b.mcu.volts_set(2.1);
+    b.set(reg::ACR, PRFTEN).set(reg::ACR, 0).mcu.volts_set(2.0);
     assert!(b.refusal(reg::ACR, PRFTEN).contains("the flash prefetch at a supply below 2.1 V"));
 }
 
@@ -535,7 +535,7 @@ fn options_are_programmed_by_optstrt_and_loaded_by_a_reset() {
     let changed = SHIPPED & !(0b101 << 16);
     b.choose(changed).reset();
     assert_eq!(b.get(reg::OPTCR), SHIPPED | OPTLOCK);
-    b.program_options(changed);
+    b.options_program(changed);
     assert_eq!(b.get(reg::OPTCR), changed, "OPTSTRT is cleared");
     let half = |at| b.mcu.read(OPTION_BYTES + at, Size::Half).unwrap();
     assert_eq!([0, 8].map(half), [0xAAED, 0x0FFA]);
@@ -580,7 +580,7 @@ fn a_write_protected_sector_is_neither_programmed_nor_erased() {
 fn a_sector_is_programmed_after_its_protection_is_taken_off() {
     let mut b = Bench::of(Config::new(device()).option("nWRP", 0));
     b.unlock();
-    b.program_options(SHIPPED);
+    b.options_program(SHIPPED);
     b.set(reg::CR, PG | X32).store(TARGET, Size::Word, 0).pass_us(20);
     assert_eq!((b.sr(), b.word(TARGET)), (0, 0));
 }
@@ -592,7 +592,7 @@ fn a_sector_is_programmed_after_its_protection_is_taken_off() {
 #[test]
 fn the_hardware_watchdog_starts_with_the_reset_after_wdg_sw_is_programmed() {
     let mut b = Bench::locked();
-    b.program_options(SHIPPED & !WDG_SW);
+    b.options_program(SHIPPED & !WDG_SW);
     let resets = |b: &Bench| b.mcu.chip.last_reset().map(|(cause, _)| cause);
     b.pass_us(1_000_000);
     assert_eq!(resets(&b), None);
@@ -612,13 +612,13 @@ fn taking_back_the_read_protection_erases_the_main_flash() {
     for address in [TARGET, OTP] {
         b.store(address, Size::Word, 0x1234_5678).pass_us(20);
     }
-    b.program_options(level(0x55));
+    b.options_program(level(0x55));
     b.reset().unlock();
     b.set(reg::CR, X32);
-    b.program_options(level(0x33));
+    b.options_program(level(0x33));
     assert_eq!(b.word(TARGET), 0x1234_5678, "one level 1 for another");
     b.set(reg::OPTCR, level(0x33) | OPTLOCK);
-    let took = b.program_options(level(0xAA));
+    let took = b.options_program(level(0xAA));
     // DS table 45: 4 s for the mass erase.
     assert!(took >= Time::from_ms(4000), "{took}");
     assert_eq!([TARGET, FLASH, OTP].map(|at| b.word(at)), [u32::MAX, u32::MAX, 0x1234_5678]);
@@ -649,7 +649,7 @@ fn other_changes_of_the_options_are_a_fault() {
         assert!(text.contains(what), "{text}");
     }
     let mut b = Bench::locked();
-    b.program_options(SHIPPED & !RDP);
+    b.options_program(SHIPPED & !RDP);
     let text = b.set(reg::OPTCR, SHIPPED).refusal(reg::OPTCR, SHIPPED | OPTSTRT);
     assert!(text.contains("without a reset"), "{text}");
     let text = b.mcu.write(OPTION_BYTES, Size::Half, 0).unwrap_err().to_string();
@@ -735,7 +735,7 @@ fn psize_is_limited_by_the_supply() {
         (1.8, 0, Size::Byte, true),
     ] {
         let mut b = bench(PG | psize);
-        b.mcu.set_volts(volts);
+        b.mcu.volts_set(volts);
         let result = b.try_store(TARGET, size, 0);
         assert_eq!(result.is_ok(), fine, "{volts} V {size:?}");
         if let Err(text) = result {

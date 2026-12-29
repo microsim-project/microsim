@@ -15,7 +15,7 @@ use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
 use microsim_proto::usb::transaction::{Endpoint as Pipe, Failure};
 
 use super::*;
-use crate::tests::{add_crystal, config, release, rom_with};
+use crate::tests::{config, crystal_add, release, rom_with};
 
 mod device;
 mod registers;
@@ -60,7 +60,7 @@ impl Bench {
     fn new() -> Bench {
         // wfi, and a branch back to it.
         let mut chip = Standalone::new(config(&rom_with(&[0x30, 0xBF, 0xFD, 0xE7]))).unwrap();
-        add_crystal(&mut chip, Crystal::new(Frequency::from_mhz(12)));
+        crystal_add(&mut chip, Crystal::new(Frequency::from_mhz(12)));
         chip.write(0x4002_400C, Size::Word, 1).unwrap();
         chip.write(0x4002_4000, Size::Word, 0xFAB_AA0).unwrap();
         chip.advance_to(chip.now() + Time::from_us(22)).unwrap();
@@ -78,10 +78,10 @@ impl Bench {
         chip.write(CLK_USB_CTRL, Size::Word, CLK_USB_ON).unwrap();
         release(&mut chip, "USBCTRL");
         let [dp, dm] = crate::rp2040::USB.map(|name| chip.pad(name).unwrap());
-        let mut j1 = chip.sim.build_component("J1", None).on(chip.rails);
+        let mut j1 = chip.sim.component_build("J1", None).on(chip.rails);
         // The model's levels take no side between two pulls, so the host has
         // only the pull-down of DM.
-        let pull_down = j1.add_driver(dm, Electrical::PLACEHOLDER);
+        let pull_down = j1.driver_add(dm, Electrical::PLACEHOLDER);
         j1.drive(pull_down, Drive::PullDown);
         let host = Host::new(&mut j1, Pins { dp, dm }, "a USB host");
         Bench { chip, host }
@@ -104,11 +104,11 @@ impl Bench {
         bench.run(async |mut host| host.reset().await);
         // The host leaves the device this long to recover.
         bench.wait(Time::from_ms(10));
-        bench.clear_status();
+        bench.status_clear();
         bench
     }
 
-    fn clear_status(&mut self) {
+    fn status_clear(&mut self) {
         self.set(SIE_STATUS, 0xFFFF_FFFF);
         self.get(SOF_RD);
     }
@@ -181,11 +181,11 @@ impl Bench {
         F: Future<Output = T> + Send + 'static,
     {
         let host = self.host.clone();
-        let mut part = self.chip.sim.build_component("the test's script", None);
+        let mut part = self.chip.sim.component_build("the test's script", None);
         let task = part.spawn(move |_| script(host));
         for _ in 0..20_000 {
             self.try_wait(Time::from_us(5))?;
-            if let Some(result) = self.chip.sim.take_result(&task) {
+            if let Some(result) = self.chip.sim.result_take(&task) {
                 return Ok(result);
             }
         }

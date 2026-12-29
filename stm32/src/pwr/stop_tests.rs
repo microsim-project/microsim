@@ -12,12 +12,12 @@ use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::{ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::crystal::LSE_HZ;
 use crate::stm32c031::{Config, device};
-use crate::testing::{WFE, WFI, in_u1, patched, place_crystal};
+use crate::testing::{WFE, WFI, crystal_place, in_u1, patched};
 use crate::timer::{BIE, BIF, BKBID, BKE, BKF, BKP, CC1NE, MOE, OSSI, cce, ois, oisn};
 
 const PWR_CR1: u32 = 0x4000_7000;
@@ -134,11 +134,11 @@ fn with_wfe() -> Bench {
 
 fn running(elf: &[u8], config: Config) -> Bench {
     let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
-    let part = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(part, mcu.rails);
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
+    let part = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(part, mcu.rails);
     let net = mcu.pad("PA0").unwrap();
-    let pa0 = mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
+    let pa0 = mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
     mcu.drive(pa0, Drive::Low);
     let mut b = Bench { mcu, pa0 };
     b.set(RCC_IOPENR, 1).set(RCC_APBENR1, APB1).set(RCC_APBENR2, TIM1EN);
@@ -343,7 +343,7 @@ fn the_alarm_ends_wfe_through_its_direct_line() {
 fn the_alarm_wakes_the_chip_from_stop() {
     for (source, hz) in [(FROM_LSI, 32_000), (FROM_LSE, LSE_HZ)] {
         let mut b = bench();
-        place_crystal(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
+        crystal_place(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
         b.rtc(source).set(RTC_CR, crate::rtc::ALRAE | crate::rtc::ALRAIE);
         let set = b.mcu.sim.now();
         b.stop().after(Time::from_ms(1));
@@ -415,7 +415,7 @@ fn the_independent_watchdog_resets_the_chip_in_stop() {
 #[test]
 fn hsisys_is_the_system_clock_after_stop() {
     let mut b = bench();
-    place_crystal(&mut b.mcu, ["PF0", "PF1"], 8_000_000, Time::from_us(100));
+    crystal_place(&mut b.mcu, ["PF0", "PF1"], 8_000_000, Time::from_us(100));
     // HSIRDYIE, HSIDIV 011 for 6 MHz, HSEON, and SW on the HSE.
     b.set(RCC_CIER, 1 << 3).modify(RCC_CR, 0b111 << 11, 0b011 << 11 | 1 << 16);
     b.set(RCC_CFGR, 0b001).after(Time::from_us(200));
@@ -668,10 +668,10 @@ fn stop_with_a_bidirectional_break_input_is_refused() {
 /// 17.4.8 for OCxM and section 17.4.2 for OISx.
 fn breaking(bdtr: u32) -> (Bench, DriverId) {
     let mut b = bench();
-    let part = b.mcu.sim.add_component("break", None);
-    b.mcu.sim.set_rails(part, b.mcu.rails);
+    let part = b.mcu.sim.component_add("break", None);
+    b.mcu.sim.rails_set(part, b.mcu.rails);
     let net = b.mcu.pad("PA6").unwrap();
-    let bkin = b.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
+    let bkin = b.mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
     b.mcu.drive(bkin, Drive::Low);
     // PA6, PA7, PA8 and PA11 on AF2.
     b.set(GPIOA + 0x20, 2 << 24 | 2 << 28).set(GPIOA + 0x24, 2 | 2 << 12);
@@ -746,9 +746,9 @@ fn a_frame_to_an_spi_target_in_stop_mode_is_a_fault() {
     let mut b = bench();
     // PB3 is SCK (AF0), and SSM without SSI selects the target.
     let sck = b.mcu.pad("PB3").unwrap();
-    let part = b.mcu.sim.add_component("controller", None);
-    b.mcu.sim.set_rails(part, b.mcu.rails);
-    let sck = b.mcu.nets_mut().add_driver(sck, part, Electrical::PLACEHOLDER);
+    let part = b.mcu.sim.component_add("controller", None);
+    b.mcu.sim.rails_set(part, b.mcu.rails);
+    let sck = b.mcu.nets_mut().driver_add(sck, part, Electrical::PLACEHOLDER);
     b.mcu.drive(sck, Drive::Low);
     b.modify(RCC_IOPENR, 0, 0b10).modify(GPIOB, 0b11 << 6, 0b10 << 6);
     b.modify(RCC_APBENR2, 0, 1 << 12).after(Time::from_us(1));

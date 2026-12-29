@@ -146,7 +146,7 @@ impl Backup {
         if let (true, Some(lse)) = ((starts | stops) & LSEON != 0, &mut self.lse) {
             lse.request(Requester::Rcc, value & LSEON != 0, now);
             shared.lse = Some(lse.clone());
-            shared.give_lse_pins(value & LSEON != 0);
+            shared.lse_pins_give(value & LSEON != 0);
         }
         if (starts | stops) & LSION != 0 {
             shared.lsi.request(Requester::Rcc, value & LSION != 0, now);
@@ -163,7 +163,7 @@ impl Backup {
     /// put the shared state back.
     pub fn resume(&self, shared: &mut Shared) {
         shared.lse.clone_from(&self.lse);
-        shared.give_lse_pins(self.bdcr & LSEON != 0);
+        shared.lse_pins_give(self.bdcr & LSEON != 0);
         if let Some(since) = self.lsi_since {
             shared.lsi.resume(Requester::Rcc, since);
         }

@@ -58,8 +58,8 @@ pub use domain::{DomainId, Domains, OscillatorSource};
 use io::{Also, Performed};
 pub use io::{Io, IoAccess};
 pub use machine::{Machine, MachineBuilder, Wiring};
-use outage::{Drives, PowerSwitch, Supplying, keep_drives};
-pub use power::{Power, Supplied, Supply, SupplyPin, power, watch_backed_up, watch_supplies};
+use outage::{Drives, PowerSwitch, Supplying, drives_keep};
+pub use power::{Power, Supplied, Supply, SupplyPin, backed_up_watch, power, supplies_watch};
 use speed::SpeedCheck;
 pub use speed::SpeedGrade;
 pub use standalone::Standalone;
@@ -119,7 +119,7 @@ pub struct BoardClock {
 
 /// Works out a chip's clock, or that of an oscillator on it, from what is on
 /// its board, and tells the peripherals that need to know. See
-/// [`Chip::clocked_by_board`] and [`Chip::add_board_oscillator`].
+/// [`Chip::clocked_by_board`] and [`Chip::oscillator_add_board`].
 type FindClock = Box<dyn Fn(&mut StartCx) -> Result<BoardClock, ComponentFault> + Send>;
 
 /// What finds a chip's clock on its board as the chip starts has to do it with.
@@ -225,10 +225,10 @@ pub struct Chip {
     /// What checks the clock against the supplies that limit it.
     speeds: Vec<SpeedCheck>,
     /// Cycles for which the instruction being executed asked to halt the
-    /// core after it. See [`BusCx::halt_core`].
+    /// core after it. See [`BusCx::core_halt`].
     halt: u64,
     /// A peripheral sent the core an event, which it has yet to see. See
-    /// [`BusCx::send_event`].
+    /// [`BusCx::event_send`].
     event: bool,
     /// A peripheral has yet to answer an access. See [`BusCx::defer`].
     deferred: bool,
@@ -258,7 +258,7 @@ pub struct Chip {
     /// The time of a poll, until the poll takes it.
     polled: Option<Time>,
     /// Where the core starts, if a peripheral let the chip out of reset
-    /// with an address of its own. See [`BusCx::release_reset_from`].
+    /// with an address of its own. See [`BusCx::reset_release_from`].
     start_from: Option<u32>,
     /// A fault found while the peripherals were at work rather than in an
     /// access by the core: one that a peripheral stopped the machine with
@@ -376,27 +376,27 @@ impl Chip {
                         self.rate = hz.into();
                         let rate = self.rate;
                         let change = ClockChange { from_edge, rate, phase, at: None };
-                        self.domains.change_chip(time, change);
+                        self.domains.chip_change(time, change);
                     } else if self.has_run {
-                        self.domains.restart_oscillator(domain, clock, time);
+                        self.domains.oscillator_restart(domain, clock, time);
                     } else {
-                        self.domains.set_oscillator(domain, clock);
+                        self.domains.oscillator_set(domain, clock);
                     }
                 }
                 self.clocks_found = true;
                 self.fault = None;
             }
             Err(fault) => {
-                look_again.into_iter().for_each(|net| cx.watch_wave(net));
+                look_again.into_iter().for_each(|net| cx.wave_watch(net));
                 self.fault = Some(fault);
-                self.await_clock(awaited, cx);
+                self.clock_await(awaited, cx);
             }
         }
     }
 
     /// Wait for the clock on the pin of `awaited`, if the chip cannot start for
     /// want of it, and report it once if it does not come.
-    fn await_clock(&mut self, awaited: Option<(NetId, Option<&'static str>)>, cx: &mut DeviceCx) {
+    fn clock_await(&mut self, awaited: Option<(NetId, Option<&'static str>)>, cx: &mut DeviceCx) {
         let since = |waits: Awaited| (waits.since, waits.over);
         let (since, over) = self.awaited.map_or((cx.time, false), since);
         self.awaited = awaited.map(|(net, by)| Awaited { net, by, since, over });
@@ -496,7 +496,7 @@ impl Chip {
     /// Add a clock domain under `parent`, its gate open or closed at
     /// power-on and after a reset. A peripheral asks for it to open or
     /// close with [`BusCx::gate`].
-    pub fn add_domain(&mut self, parent: DomainId, open: bool) -> DomainId {
+    pub fn domain_add(&mut self, parent: DomainId, open: bool) -> DomainId {
         assert_eq!(self.domains.chip().changes(), 0, "domains are added before the clock runs");
         self.domains.add(parent, open)
     }
@@ -505,43 +505,43 @@ impl Chip {
     /// peripheral times its bits from. Its edge 0 is on the chip's, and it
     /// runs from then on if `running`, as at power-on and after a reset.
     /// Otherwise it waits for a peripheral to start it, with
-    /// [`BusCx::start_oscillator`], and a peripheral may stop it again.
+    /// [`BusCx::oscillator_start`], and a peripheral may stop it again.
     ///
     /// A peripheral in it counts its edges, and is polled at those it waits
     /// for, between the chip's edges: what it drives then changes at that
     /// time. The chip sees its interrupt requests at its own next edge. An
     /// access to its registers comes at an edge of the chip, which it sees
     /// at its own last edge: a synchroniser's delay is the model's to add.
-    pub fn add_oscillator(&mut self, hz: u64, running: bool) -> DomainId {
+    pub fn oscillator_add(&mut self, hz: u64, running: bool) -> DomainId {
         assert_eq!(self.domains.chip().changes(), 0, "domains are added before the clock runs");
-        self.domains.add_oscillator(hz, running)
+        self.domains.oscillator_add(hz, running)
     }
 
     /// Add an oscillator domain that follows the chip's clock from the chip's
     /// start, as at power-on and after a reset, such as a peripheral's clock
     /// that is the core's until the firmware selects another. A peripheral
-    /// switches it with [`BusCx::switch_oscillator`], and may stop it. It is
-    /// otherwise as [`Chip::add_oscillator`] has it.
-    pub fn add_following_oscillator(&mut self) -> DomainId {
+    /// switches it with [`BusCx::oscillator_switch`], and may stop it. It is
+    /// otherwise as [`Chip::oscillator_add`] has it.
+    pub fn oscillator_add_following(&mut self) -> DomainId {
         assert_eq!(self.domains.chip().changes(), 0, "domains are added before the clock runs");
         self.domains.add_following()
     }
 
     /// Add an oscillator that runs from the chip's start, as
-    /// [`Chip::add_oscillator`] does, at a frequency that comes from the board,
+    /// [`Chip::oscillator_add`] does, at a frequency that comes from the board,
     /// such as from a crystal on the oscillator's own pins, or as a clock on
     /// one of them.
     ///
     /// `find` gives the clock. As in [`Chip::clocked_by_board`], it is called
     /// as the chip starts, and the chip does not start while it faults. The
     /// chip's own clock is known before that.
-    pub fn add_board_oscillator(
+    pub fn oscillator_add_board(
         &mut self,
         find: impl Fn(&mut StartCx) -> Result<BoardClock, ComponentFault> + Send + 'static,
     ) -> DomainId {
         // Edge 0 is on the chip's whatever the frequency.
         let unknown = 1;
-        let domain = self.add_oscillator(unknown, true);
+        let domain = self.oscillator_add(unknown, true);
         self.find_clocks.push((domain, Box::new(find)));
         self.clocks_found = false;
         domain
@@ -583,7 +583,7 @@ impl Chip {
         while !clocks.is_empty() {
             changes += 1;
             assert!(changes <= 100, "peripherals keep changing the clocks at cycle {cycle}");
-            self.change_clocks(clocks.frequency, &clocks.gates, cycle);
+            self.clocks_change(clocks.frequency, &clocks.gates, cycle);
             self.oscillate(&clocks.oscillators);
 
             // The peripherals were polled with the clocks as they were.
@@ -613,7 +613,7 @@ impl Chip {
         for watch in self.watch.drain(..) {
             match watch {
                 Watch::Changes(net) => cx.watch(net),
-                Watch::Wave(net) => cx.watch_wave(net),
+                Watch::Wave(net) => cx.wave_watch(net),
             }
         }
         if let Some(time) = self.wake_time(None) {
@@ -628,7 +628,7 @@ impl Chip {
         // until its supply is up, nor in a sleep mode that stops the clock.
         let hz = if self.held || self.clock_stopped { 0 } else { self.clock().nominal_hz() };
         for speed in &mut self.speeds {
-            speed.set_clock(Frequency::from_hz(hz), cx);
+            speed.clock_set(Frequency::from_hz(hz), cx);
         }
         result
     }
@@ -648,8 +648,8 @@ impl Chip {
         act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
     ) -> (Performed<R>, ClockRequests) {
         let mut bus = BusCx::new(cycle, cx.nets, self.domains.chip(), cx.effects);
-        bus.set_states(cx.states);
-        bus.set_chip(
+        bus.states_set(cx.states);
+        bus.chip_set(
             &self.domains,
             &mut *self.shared.value,
             self.last_reset,
@@ -660,15 +660,15 @@ impl Chip {
         if let Some(time) = polled {
             bus.set_polled(time);
             if time < self.domains.chip().time_of_edge(cycle) {
-                bus.set_moment(time);
+                bus.moment_set(time);
             }
         }
 
         let mut performed = self.io.perform(&mut bus, &mut self.watch, mem, act);
         let clocks = ClockRequests {
             frequency: performed.frequency.take(),
-            gates: bus.take_gates(),
-            oscillators: bus.take_oscillators(),
+            gates: bus.gates_take(),
+            oscillators: bus.oscillators_take(),
         };
         if let Some(fault) = performed.fault.take() {
             self.fault.get_or_insert(fault);
@@ -727,7 +727,7 @@ impl Chip {
 
     /// Change the chip's clock as `frequency` says, then open and close
     /// `gates` in order, from the edge after `cycle`.
-    fn change_clocks(
+    fn clocks_change(
         &mut self,
         frequency: Option<ClockChange>,
         gates: &[(DomainId, bool)],
@@ -735,7 +735,7 @@ impl Chip {
     ) {
         if let Some(change) = frequency {
             let now = self.clock().time_of_edge(cycle);
-            self.domains.change_chip(now, change);
+            self.domains.chip_change(now, change);
         }
         for &(domain, open) in gates {
             let changed = self.domains.set(domain, open, cycle);
@@ -777,11 +777,11 @@ impl Chip {
         self.running_since = Some(cycle);
         self.domains.note_running(cycle);
         self.start_from = start_from;
-        mem.take_remapped();
+        mem.remapped_take();
         self.perform(cx, mem, cycle, |_, _| ((), Also::Nothing));
         // The core has its reset vector from when the reset began. It reads it
         // again if the chip now boots from another memory.
-        self.core_reset |= mem.take_remapped();
+        self.core_reset |= mem.remapped_take();
     }
 
     /// What a read at `cycle` will read, if the peripheral there can
@@ -819,9 +819,9 @@ impl Chip {
 
     /// The core starts again alone, and abandons its instruction. If that
     /// waits for a peripheral, the answer goes to nobody.
-    fn abandon_instruction(&mut self) {
+    fn instruction_abandon(&mut self) {
         if std::mem::take(&mut self.deferred) {
-            self.io.drop_answer();
+            self.io.answer_drop();
         }
         (self.halt, self.event, self.answer) = (0, false, None);
         self.clock_stopped = false;
@@ -851,19 +851,19 @@ impl Chip {
         if self.clock().rate() != rate || self.clock().changes_after(cycle) {
             let now = self.clock().time_of_edge(cycle);
             self.domains
-                .change_chip(now, ClockChange { from_edge: cycle, rate, phase: None, at: None });
+                .chip_change(now, ClockChange { from_edge: cycle, rate, phase: None, at: None });
         }
         let changed = self.domains.reset(cycle);
         self.io.domains_changed(&changed, cycle);
         let oscillators = self.domains.oscillators_to_reset(cycle);
         self.oscillate(&oscillators);
-        self.domains.note_reset(cause, cycle, self.held);
+        self.domains.reset_note(cause, cycle, self.held);
         self.shared.reset();
         self.perform(cx, mem, cycle, |io, bus| io.reset(cause, bus))
     }
 
     /// Follow the chip's supply. Returns whether the chip has it.
-    fn follow_supply(&mut self, cx: &mut DeviceCx) -> bool {
+    fn supply_follow(&mut self, cx: &mut DeviceCx) -> bool {
         self.looked = Some(cx.time);
         let Some(power) = &mut self.power else { return true };
         match power.follow(cx) {
@@ -880,7 +880,7 @@ impl Chip {
                 (self.deferred, self.answer) = (false, None);
                 self.core_reset = true;
                 for speed in &mut self.speeds {
-                    speed.set_clock(Frequency::from_hz(0), cx);
+                    speed.clock_set(Frequency::from_hz(0), cx);
                 }
             }
             Supplying::Off => {}
@@ -893,7 +893,7 @@ impl Chip {
                 return true;
             }
         }
-        if let Err(fault) = power.check_backups(cx.nets, cx.time) {
+        if let Err(fault) = power.backups_check(cx.nets, cx.time) {
             self.fault = Some(fault);
         }
         if let Some(time) = power.deadline(self.looked) {
@@ -917,7 +917,7 @@ impl Chip {
         }
         let mut effects = cx.effects.split_off(from);
         let built = self.power.as_ref().expect("the chip's supply returned").built();
-        keep_drives(drove, &mut effects, built, self.clock().time_of_edge(cycle));
+        drives_keep(drove, &mut effects, built, self.clock().time_of_edge(cycle));
         cx.effects.append(&mut effects);
     }
 
@@ -927,7 +927,7 @@ impl Chip {
     /// The first poll starts the chip, and so does the one at which its supply
     /// returns. One that cannot start is not polled.
     fn poll(&mut self, cx: &mut DeviceCx, mem: &mut dyn Memory) {
-        if !self.follow_supply(cx) {
+        if !self.supply_follow(cx) {
             return;
         }
         self.start(cx);
@@ -1038,7 +1038,7 @@ pub trait Core: Sized + Send + 'static {
 
     /// Start from `address`, not the reset vector, as the chip comes out of
     /// reset: a peripheral asked for it with
-    /// [`BusCx::release_reset_from`]. Only a core whose chips have such a
+    /// [`BusCx::reset_release_from`]. Only a core whose chips have such a
     /// peripheral takes it.
     fn start_from(&mut self, address: u32) {
         panic!("the core cannot start from {address:#x}: it starts from its reset vector");
@@ -1064,9 +1064,9 @@ pub trait Core: Sized + Send + 'static {
         chip: &Chip,
     ) -> Result<Step, ComponentFault>;
 
-    /// A peripheral sent the core an event, with [`BusCx::send_event`]. Only a
+    /// A peripheral sent the core an event, with [`BusCx::event_send`]. Only a
     /// core that waits for events takes it.
-    fn receive_event(&mut self) {
+    fn event_receive(&mut self) {
         panic!("a peripheral sent an event to a core that takes none");
     }
 
@@ -1136,7 +1136,7 @@ pub trait Memory: Send + 'static {
 
     /// Whether a [`MemoryRequest::Show`] has had an address range show another
     /// memory since this was last asked.
-    fn take_remapped(&mut self) -> bool {
+    fn remapped_take(&mut self) -> bool {
         false
     }
 

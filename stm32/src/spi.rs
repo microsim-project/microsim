@@ -3,7 +3,7 @@
 //!
 //! RM0490 rev 6 chapter 27, RM0444 rev 6 chapter 35 and RM0316 rev 10 chapter
 //! 30 describe it. The sections cited are RM0490's. The F3's differences are
-//! at [`add_f3`].
+//! at [`f3_add`].
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and the function shifts frames over the signals
@@ -231,7 +231,7 @@ pub const MODEL: Model =
 
 /// The model of the G0's SPIs, which are as the C0's, but for an SPI without
 /// I2S: see [`Regs::write_absent_i2s`].
-pub(crate) const G0_MODEL: Model = Model { add: add_g0, ..MODEL };
+pub(crate) const G0_MODEL: Model = Model { add: g0_add, ..MODEL };
 
 /// The registers of an SPI interface, with the reset values of section 27.9,
 /// but for those of I2S.
@@ -264,13 +264,13 @@ pub const SIGNALS: &[(&str, Direction)] = &[
 /// Add an SPI interface of the STM32C0 or G0, with its SCK, MOSI, MISO and NSS
 /// signals.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    add_variant(description, Variant::C0G0, Apb::One, false, cx);
+    variant_add(description, Variant::C0G0, Apb::One, false, cx);
 }
 
 /// Add an SPI interface of the STM32G0, whose SPIx_I2SCFGR and SPIx_I2SPR read
 /// as 0 and ignore writes where it has no I2S.
-fn add_g0(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    add_variant(description, Variant::C0G0, Apb::One, true, cx);
+fn g0_add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    variant_add(description, Variant::C0G0, Apb::One, true, cx);
 }
 
 /// Add an SPI interface of the STM32F3, on its APB.
@@ -279,11 +279,11 @@ fn add_g0(description: &PeripheralDescription, _chip: &Description, cx: &mut Con
 /// reserved. DocID026415 rev 5 table 74 allows a slower SCK than fPCLK / 2,
 /// and ES0261 rev 5 does not have BSY stay set as SPE is cleared after RXNE
 /// rises.
-pub fn add_f3(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f3_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let name = &description.name;
     let apb = apb_of(chip, name).expect("an SPI is on an APB");
     let fast = matches!(name.as_str(), "SPI1" | "SPI4");
-    add_variant(description, Variant::F3 { fast }, apb, false, cx);
+    variant_add(description, Variant::F3 { fast }, apb, false, cx);
 }
 
 /// The SPIs that share this model.
@@ -298,7 +298,7 @@ enum Variant {
 
 /// Add an SPI interface. With `absent_i2s`, SPIx_I2SCFGR and SPIx_I2SPR of
 /// one without I2S read as 0 and ignore writes.
-fn add_variant(
+fn variant_add(
     description: &PeripheralDescription,
     variant: Variant,
     apb: Apb,
@@ -308,7 +308,7 @@ fn add_variant(
     let name = &description.name;
     let output = |signal: &str| {
         let net = cx.signal(&format!("{name}_{signal}"));
-        cx.sim.add_driver(net, INTERNAL)
+        cx.sim.driver_add(net, INTERNAL)
     };
     let [sck, mosi, miso, nss] = ["SCK", "MOSI", "MISO", "NSS"].map(output);
     let input = |signal: &str| cx.signal(&format!("{name}_{}", input_signal(signal)));
@@ -347,12 +347,12 @@ async fn behaviour(cx: Cx<Regs>) {
         }
         let nss = cx.regs(|regs| regs.watched_nss());
         if nss.is_some_and(|net| cx.level(net) == Level::Low) {
-            cx.access(Regs::check_nss);
+            cx.access(Regs::nss_check);
             continue;
         }
         let nss_changed = nss.map(|net| cx.changed(net));
         if first(nss_changed.into_iter().chain([cx.written()])).await.0 == 0 && nss.is_some() {
-            cx.access(Regs::check_nss);
+            cx.access(Regs::nss_check);
         }
     }
 }
@@ -422,7 +422,7 @@ impl<'a> Shifter<'a> {
             let nss = self.nss.map(|net| self.cx.changed(net));
             let others = [self.cx.until(cycle), self.cx.written()];
             if first(nss.into_iter().chain(others)).await.0 == 0 && self.nss.is_some() {
-                self.cx.access(Regs::check_nss);
+                self.cx.access(Regs::nss_check);
             }
         }
     }
@@ -449,7 +449,7 @@ impl<'a> Shifter<'a> {
     /// Shift frames while there are any, from the cycle after now: while
     /// TXFIFO has them, or until a receive-only mode ends.
     async fn run(&self) -> Result<(), Disabled> {
-        let end = if self.ti { self.run_ti().await? } else { self.run_motorola().await? };
+        let end = if self.ti { self.ti_run().await? } else { self.motorola_run().await? };
         if self.cx.regs(|regs| regs.stopping) {
             // The pins are released after the last edge of SCK, not with it.
             self.until(end + 1).await?;
@@ -467,7 +467,7 @@ impl<'a> Shifter<'a> {
     /// Take the next frame, if there is one.
     fn take(&self) -> Option<Frame> {
         self.cx.access(|regs, bus| {
-            let frame = regs.noting(bus, |regs, _| regs.take_frame());
+            let frame = regs.noting(bus, |regs, _| regs.frame_take());
             regs.drive_requests(bus);
             frame
         })
@@ -488,7 +488,7 @@ impl<'a> Shifter<'a> {
 
     /// Shift frames in Motorola mode while there are any, and return when the
     /// last ended, with its NSS pulse.
-    async fn run_motorola(&self) -> Result<u64, Disabled> {
+    async fn motorola_run(&self) -> Result<u64, Disabled> {
         let mut start = self.cx.now() + 1;
         loop {
             self.until(start).await?;
@@ -781,7 +781,7 @@ impl Regs {
 
     /// Take the next frame, if there is one, from TXFIFO to the shift
     /// register if it sends.
-    fn take_frame(&mut self) -> Option<Frame> {
+    fn frame_take(&mut self) -> Option<Frame> {
         if !self.has_frame() {
             return None;
         }
@@ -812,7 +812,7 @@ impl Regs {
         if !data {
             return None;
         }
-        let frame = self.pop_frame();
+        let frame = self.frame_pop();
         if self.cr1 & CRCEN != 0 {
             self.crc.sent = f4::crc::step(self.crc.sent, frame, self.bits(), self.crc.polynomial);
         }
@@ -820,7 +820,7 @@ impl Regs {
     }
 
     /// Take a frame from TXFIFO, which has one.
-    fn pop_frame(&mut self) -> u16 {
+    fn frame_pop(&mut self) -> u16 {
         let low = self.tx.pop_front().expect("a frame is there");
         let two = self.frame_bytes() == 2;
         let high = if two { self.tx.pop_front().expect("a frame") } else { 0 };
@@ -963,7 +963,7 @@ impl Regs {
             Hold::Working(BY)
         };
         if std::mem::replace(&mut self.told, hold) != hold {
-            cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+            cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
         }
     }
 
@@ -1019,7 +1019,7 @@ impl Regs {
     /// idle, MOSI unknown if it sends, and NSS low, or high with NSS pulses, if
     /// it drives that, while SPE is set. Otherwise the pins are released
     /// (section 27.5.9, "Communication diagrams", note 1).
-    fn enable_pins(&mut self, on: bool, cx: &mut BusCx) {
+    fn pins_enable(&mut self, on: bool, cx: &mut BusCx) {
         let (sck, mosi, nss) = if on {
             let level = |high: bool| if high { Drive::High } else { Drive::Low };
             let nss = if self.drives_nss() { level(self.pulses()) } else { Drive::HighZ };
@@ -1047,7 +1047,7 @@ impl Regs {
 
     /// Take a mode fault if NSS is low and must not be. A floating NSS, or
     /// one at a level nobody knows, is a finding, and high if it is allowed.
-    fn check_nss(&mut self, cx: &mut BusCx) {
+    fn nss_check(&mut self, cx: &mut BusCx) {
         let Some(nss) = self.watched_nss() else { return };
         let level = cx.nets.level(nss);
         if let Some(finding) = Finding::unclear_input(level, nss, cx.time(), BY) {
@@ -1061,7 +1061,7 @@ impl Regs {
 
     // ---- registers ----
 
-    fn read_register(
+    fn register_read(
         &mut self,
         offset: u32,
         size: Size,
@@ -1072,7 +1072,7 @@ impl Regs {
             reg::CR2 => self.cr2,
             reg::SR if self.i2s.is_selected() => {
                 let sr = self.i2s.sr();
-                self.i2s.read_sr();
+                self.i2s.sr_read();
                 sr
             }
             reg::SR => {
@@ -1088,7 +1088,7 @@ impl Regs {
                 self.fre = false;
                 sr
             }
-            reg::DR => self.read_dr(size, cx)?,
+            reg::DR => self.dr_read(size, cx)?,
             reg::CRCPR => u32::from(self.crc.polynomial),
             reg::RXCRCR | reg::TXCRCR => {
                 if self.sr() & BSY != 0 {
@@ -1110,11 +1110,11 @@ impl Regs {
     /// Take a byte from RXFIFO, or two for a half-word. What RXFIFO does not
     /// have is a finding, and reads as 0. ST's HAL makes such a read at the end
     /// of HAL_SPI_Transmit, to clear OVR, and ignores the value.
-    fn read_dr(&mut self, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn dr_read(&mut self, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if self.i2s.is_selected() {
-            Self::check_i2s_size(size)?;
+            Self::i2s_size_check(size)?;
             // Section 27.9.4: it resets to 0.
-            return Ok(u32::from(self.i2s.read_dr().unwrap_or(0)));
+            return Ok(u32::from(self.i2s.dr_read().unwrap_or(0)));
         }
         let bytes = self.access_bytes(size, 1, LDMA_RX | RXDMAEN, cx);
         if bytes < self.frame_bytes() {
@@ -1132,10 +1132,10 @@ impl Regs {
     }
 
     /// Put a byte in TXFIFO, or two for a half-word.
-    fn write_dr(&mut self, value: u32, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn dr_write(&mut self, value: u32, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
         if self.i2s.is_selected() {
-            Self::check_i2s_size(size)?;
-            return self.i2s.write_dr(value as u16);
+            Self::i2s_size_check(size)?;
+            return self.i2s.dr_write(value as u16);
         }
         let bytes = self.access_bytes(size, 0, LDMA_TX | TXDMAEN, cx);
         if bytes < self.frame_bytes() {
@@ -1169,7 +1169,7 @@ impl Regs {
 
     /// Section 27.7.1: "The I2S uses the same SPI register for data transfer
     /// (SPIx_DR) in 16-bit wide mode."
-    fn check_i2s_size(size: Size) -> Result<(), PeripheralFault> {
+    fn i2s_size_check(size: Size) -> Result<(), PeripheralFault> {
         if size == Size::Byte {
             return Err(PeripheralFault::Unmodelled {
                 what: "a byte access to SPI_DR in I2S mode",
@@ -1194,7 +1194,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr1(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.i2s.is_selected() && value & SPE != 0 {
             // Section 27.7.1: "The SPIx_CR1 register and all CRC registers are
             // not used in the I2S mode."
@@ -1210,7 +1210,7 @@ impl Regs {
         self.while_disabled(changed & (CPOL | CPHA), "changing CPOL or CPHA while SPE is set")?;
         // Section 27.9.1 has both "written only when SPI is disabled".
         self.while_disabled(changed & (CRCEN | CRCL), "changing CRCEN or CRCL while SPE is set")?;
-        self.check_crcnext(value)?;
+        self.crcnext_check(value)?;
         self.while_idle(
             changed & (BR | MSTR | LSBFIRST),
             "changing BR, MSTR or LSBFIRST while SPI is busy",
@@ -1226,7 +1226,7 @@ impl Regs {
                 what: "setting SPE before the last frame since it was cleared has ended",
             });
         }
-        self.check_end(changed & !value, cx)?;
+        self.end_check(changed & !value, cx)?;
         let target = self.is_target();
         let unfinished = match target {
             true => (self.target_busy() && !self.sends()) || !self.tx.is_empty(),
@@ -1252,7 +1252,7 @@ impl Regs {
                 value &= !(SPE | MSTR);
             }
         }
-        self.check_crc(value, self.cr2, self.crc.polynomial)?;
+        self.crc_check(value, self.cr2, self.crc.polynomial)?;
         if changed & value & CRCEN != 0 {
             // Sections 27.9.6 and 27.9.7 reset the CRCs "when the CRCEN bit in
             // SPIx_CR1 register is written to 1". That has to be as it is set,
@@ -1282,10 +1282,10 @@ impl Regs {
         } else {
             self.switch(on, cx);
         }
-        self.check_nss(cx);
+        self.nss_check(cx);
         if changed & (SPE | MSTR | BR) != 0 && self.running() {
             let hz = cx.shared::<Shared>().clocks.hclk() / (2 * self.half());
-            self.check_sck(hz, BY, cx)?;
+            self.sck_check(hz, BY, cx)?;
         }
         Ok(())
     }
@@ -1294,7 +1294,7 @@ impl Regs {
     /// STM32F3, whose fastest PCLK / 2 is faster than it allows: up to 18 MHz,
     /// and on SPI1 and SPI4 up to 24 MHz with VDD at 2.7 V or more. The model
     /// does not know VDD, so that range is a fault there.
-    fn check_sck(&self, hz: u64, by: &'static str, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn sck_check(&self, hz: u64, by: &'static str, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let Variant::F3 { fast } = self.variant else { return Ok(()) };
         if hz > 24_000_000 || (hz > 18_000_000 && !fast) {
             cx.report(Finding::clock_frequency(self.pins.sck_in, cx.time(), by));
@@ -1313,7 +1313,7 @@ impl Regs {
     /// Section 27.5.9: "This must occur in specific time window within last
     /// data frame transaction just between the sampling time of its first bit
     /// and before its last bit transfer starts".
-    fn check_end(&self, cleared: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn end_check(&self, cleared: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.shifting || self.sends() || cleared & (SPE | RXONLY) == 0 {
             return Ok(());
         }
@@ -1350,13 +1350,13 @@ impl Regs {
     /// the pins.
     fn switch(&mut self, on: bool, cx: &mut BusCx) {
         let shared = cx.shared_mut::<Shared>();
-        shared.clocks.hold_pclk(on);
+        shared.clocks.pclk_hold(on);
         self.pclk = shared.clocks.divider(self.apb);
         self.enabled += 1;
         self.shifting = false;
         self.stopping = false;
-        self.enable_pins(on && self.running(), cx);
-        self.switch_target(cx);
+        self.pins_enable(on && self.running(), cx);
+        self.target_switch(cx);
         self.tell_gate(cx);
     }
 
@@ -1374,7 +1374,7 @@ impl Regs {
     // TODO: check on hardware the order of a CRC of 16 bits in frames of 8
     // bits, what a CRC of 8 bits does with frames of 16, and the CRC with
     // LSBFIRST.
-    fn check_crc(&self, cr1: u32, cr2: u32, polynomial: u16) -> Result<(), PeripheralFault> {
+    fn crc_check(&self, cr1: u32, cr2: u32, polynomial: u16) -> Result<(), PeripheralFault> {
         if cr1 & (SPE | CRCEN) != SPE | CRCEN {
             return Ok(());
         }
@@ -1407,7 +1407,7 @@ impl Regs {
     /// transaction", and it does nothing without CRCEN. Setting it once the
     /// last frame has ended is a fault, as the section does not say whether the
     /// CRC then follows.
-    fn check_crcnext(&self, value: u32) -> Result<(), PeripheralFault> {
+    fn crcnext_check(&self, value: u32) -> Result<(), PeripheralFault> {
         if value & !self.cr1 & CRCNEXT == 0 {
             return Ok(());
         }
@@ -1421,7 +1421,7 @@ impl Regs {
         Err(PeripheralFault::Unmodelled { what })
     }
 
-    fn write_cr2(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & 1 << 15 != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SPIx_CR2" });
         }
@@ -1440,12 +1440,12 @@ impl Regs {
         let odd = changed & (LDMA_TX | LDMA_RX);
         self.while_disabled(odd, "changing LDMA_TX or LDMA_RX while SPE is set")?;
         self.while_idle(changed & DS, "changing DS while SPI is busy")?;
-        self.check_crc(self.cr1, value, self.crc.polynomial)?;
+        self.crc_check(self.cr1, value, self.crc.polynomial)?;
         self.cr2 = value;
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -1453,15 +1453,15 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match offset {
-            reg::CR1 => self.write_cr1(value, cx)?,
-            reg::CR2 => self.write_cr2(value)?,
+            reg::CR1 => self.cr1_write(value, cx)?,
+            reg::CR2 => self.cr2_write(value)?,
             // The flags are read-only, but for CRCERR, which writing 0 clears
             // (section 27.9.3).
             reg::SR => {
                 self.modf_seen |= self.modf;
                 self.crc.error &= value & CRCERR != 0;
             }
-            reg::DR => self.write_dr(value, size, cx)?,
+            reg::DR => self.dr_write(value, size, cx)?,
             reg::CRCPR => {
                 // Section 27.5.14: "the change on-fly of the polynomial value
                 // [...] can not be performed during a CRC calculation", as the
@@ -1476,8 +1476,8 @@ impl Regs {
                 self.crc.polynomial = value as u16;
             }
             reg::RXCRCR | reg::TXCRCR => {}
-            reg::I2SCFGR if self.has_i2s => i2s::write_cfgr(self, value, cx)?,
-            reg::I2SPR if self.has_i2s => i2s::write_pr(self, value)?,
+            reg::I2SCFGR if self.has_i2s => i2s::cfgr_write(self, value, cx)?,
+            reg::I2SPR if self.has_i2s => i2s::pr_write(self, value)?,
             reg::I2SCFGR | reg::I2SPR if self.absent_i2s => Self::write_absent_i2s(value)?,
             offset => return Err(self.names.no_model(offset)),
         }
@@ -1503,7 +1503,7 @@ impl Regs {
     /// The offset of the register an access is to. A word covers a 16-bit
     /// register and the 16 bits after it, which section 27.9's accesses by
     /// words take.
-    fn check_access(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn access_check(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
             return Err(PeripheralFault::Unmodelled {
                 what: "an SPI interface with its clock disabled in RCC",
@@ -1530,8 +1530,8 @@ impl Regs {
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let result = self
-            .check_access(addr, size, cx)
-            .and_then(|offset| self.noting(cx, |regs, cx| regs.read_register(offset, size, cx)));
+            .access_check(addr, size, cx)
+            .and_then(|offset| self.noting(cx, |regs, cx| regs.register_read(offset, size, cx)));
         self.drive_requests(cx);
         result
     }
@@ -1543,13 +1543,13 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let result = self.check_access(addr, size, cx).and_then(|offset| {
+        let result = self.access_check(addr, size, cx).and_then(|offset| {
             if size == Size::Word && value >> 16 != 0 {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a reserved bit of an SPI register",
                 });
             }
-            self.noting(cx, |regs, cx| regs.write_register(offset, value, size, cx))
+            self.noting(cx, |regs, cx| regs.register_write(offset, value, size, cx))
         });
         self.drive_requests(cx);
         result
@@ -1615,14 +1615,14 @@ impl i2s::Host for Regs {
         self.i2s_fastest[usize::from(!sends)]
     }
 
-    fn change_i2s<T>(&mut self, cx: &mut BusCx, change: impl FnOnce(&mut I2s) -> T) -> T {
+    fn i2s_change<T>(&mut self, cx: &mut BusCx, change: impl FnOnce(&mut I2s) -> T) -> T {
         let result = self.noting(cx, |regs, _| change(&mut regs.i2s));
         self.drive_requests(cx);
         result
     }
 
-    fn hold_i2s_clock(&mut self, on: bool, cx: &mut BusCx) {
-        cx.shared_mut::<Shared>().clocks.hold_sysclk(on);
+    fn i2s_clock_hold(&mut self, on: bool, cx: &mut BusCx) {
+        cx.shared_mut::<Shared>().clocks.sysclk_hold(on);
         self.enabled += 1;
     }
 
@@ -1651,12 +1651,12 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared_mut::<Shared>();
-        shared.gates.set_hold(self.gate, Hold::Idle);
+        shared.gates.hold_set(self.gate, Hold::Idle);
         if self.cr1 & SPE != 0 || self.stopping {
-            shared.clocks.hold_pclk(false);
+            shared.clocks.pclk_hold(false);
         }
         if self.i2s.is_on() {
-            shared.clocks.hold_sysclk(false);
+            shared.clocks.sysclk_hold(false);
         }
         self.clone_from(initial);
         Ok(())

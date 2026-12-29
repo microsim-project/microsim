@@ -614,18 +614,18 @@ impl Tree {
 
     /// Have the clock domain of `clk_peri` run as these clocks say, where
     /// the clocks were `old` before.
-    fn run_peri(&self, old: &Tree, now: Time, cx: &mut BusCx) {
+    fn peri_run(&self, old: &Tree, now: Time, cx: &mut BusCx) {
         let (peri, domain) = (self.peri(now), cx.shared::<Shared>().clk_peri);
         if peri == old.peri(now) {
             return;
         }
         match peri {
-            None => cx.stop_oscillator(domain),
-            Some(Peri::Sys) => cx.switch_oscillator(domain, OscillatorSource::Chip),
+            None => cx.oscillator_stop(domain),
+            Some(Peri::Sys) => cx.oscillator_switch(domain, OscillatorSource::Chip),
             Some(Peri::Own(hz, on_pin)) => {
                 let edge = on_pin.and_then(|clock| clock.rises().nth_after(now, 1));
                 let first = edge.unwrap_or(now + Time::from_ps(PS as u64 / hz));
-                cx.switch_oscillator(domain, OscillatorSource::Own { hz, first });
+                cx.oscillator_switch(domain, OscillatorSource::Own { hz, first });
             }
         }
     }
@@ -668,9 +668,9 @@ impl Tree {
         }
         if runs {
             let first = now + Time::from_ps(PS as u64 / USB_HZ);
-            cx.switch_oscillator(domain, OscillatorSource::Own { hz: USB_HZ, first });
+            cx.oscillator_switch(domain, OscillatorSource::Own { hz: USB_HZ, first });
         } else {
-            cx.stop_oscillator(domain);
+            cx.oscillator_stop(domain);
         }
     }
 
@@ -686,7 +686,7 @@ impl Tree {
 
     /// Whether every generator that is enabled has a source that gives a
     /// clock at `now`, or what about one has no model.
-    fn check_generators(&self, now: Time) -> Result<(), &'static str> {
+    fn generators_check(&self, now: Time) -> Result<(), &'static str> {
         for index in 0..GENERATORS.len() {
             if self.ctrl[index] & ENABLE == 0 {
                 continue;
@@ -713,7 +713,7 @@ impl Tree {
         if tick_changes {
             (self.ticks, self.ticks_at) = (old.tick_count(now), now);
         }
-        self.find_pins(cx).map_err(Refused::Unmodelled)?;
+        self.pins_find(cx).map_err(Refused::Unmodelled)?;
         let shared = cx.shared::<Shared>();
         let sys = self.sys_rate(now).map_err(Refused::Unmodelled)?;
         let hz = sys.hz();
@@ -721,8 +721,8 @@ impl Tree {
         let edges =
             sys.on_pin.filter(|_| old.sys_rate(now).ok().and_then(|old| old.on_pin) != sys.on_pin);
         let sys_changes = edges.is_some() || hz != cx.clock.hz();
-        self.check_generators(now).map_err(Refused::Unmodelled)?;
-        self.check_pins(shared, now).map_err(Refused::Unmodelled)?;
+        self.generators_check(now).map_err(Refused::Unmodelled)?;
+        self.pins_check(shared, now).map_err(Refused::Unmodelled)?;
         if hz == 0 {
             return Err(Refused::Unmodelled("a clk_sys of less than 1 Hz"));
         }
@@ -757,11 +757,11 @@ impl Tree {
         }
         cx.shared_mut::<Shared>().clocks = self;
         match edges.and_then(|clock| clock.rise_at_or_after(now)) {
-            Some(edge) => cx.switch_clock(cx.cycle, hz, edge),
-            None if sys_changes => cx.set_frequency(cx.cycle, hz),
+            Some(edge) => cx.clock_switch(cx.cycle, hz, edge),
+            None if sys_changes => cx.frequency_set(cx.cycle, hz),
             None => {}
         }
-        self.run_peri(&old, now, cx);
+        self.peri_run(&old, now, cx);
         let shared = cx.shared::<Shared>();
         for (generator, domain) in [(CLK_USB, shared.clk_usb), (CLK_ADC, shared.clk_adc)] {
             self.run_at_48_mhz(generator, domain, &old, now, cx);
@@ -784,7 +784,7 @@ pub(crate) fn needs_peri(cx: &mut BusCx, by: &'static str) {
 ///
 /// `at_work` gives the peripheral's name if it has a character or a frame on
 /// the line.
-pub(crate) async fn watch_peri<B: Block>(
+pub(crate) async fn peri_watch<B: Block>(
     cx: &Cx<Bus<B>>,
     at_work: impl Fn(&mut B, &BusCx) -> Option<&'static str>,
 ) {
@@ -842,7 +842,7 @@ impl Clocks {
     }
 
     /// Write a register of the generator `index`.
-    fn write_generator(
+    fn generator_write(
         index: usize,
         register: u32,
         value: u32,
@@ -913,7 +913,7 @@ impl Block for Clocks {
             false => Err(Refused::Unmodelled("a clock disabled in wake mode (WAKE_EN0, WAKE_EN1)")),
         };
         if let Some((index, register)) = generator(offset) {
-            return Clocks::write_generator(index, register, value, cx);
+            return Clocks::generator_write(index, register, value, cx);
         }
         let tree = cx.shared::<Shared>().clocks;
         match offset {
@@ -985,7 +985,7 @@ impl Block for Clocks {
         }
     }
 
-    fn set_waker(&mut self, waker: Waker) {
+    fn waker_set(&mut self, waker: Waker) {
         self.waker = Some(waker);
     }
 }

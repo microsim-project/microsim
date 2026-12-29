@@ -3,12 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use microsim_core::chip::oscillator::{Pins, add_crystal};
+use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::param::Parameters;
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Crystal, Drive, NetId, Rails, SourceId};
 use microsim_core::{FindingKind, Part as Placed};
-use microsim_loader::{LoadError, Segment, parse_elf, parse_ihex};
+use microsim_loader::{LoadError, Segment, elf_parse, ihex_parse};
 use microsim_parts::passive::resistor::Resistor;
 use microsim_parts::passive::{capacitor, crystal, resistor};
 use microsim_registry::registry::Source as Described;
@@ -131,7 +131,7 @@ impl<'a> Loader<'a> {
 
     /// Leave out the supply `name`, such as `"5V"`, or `"UNO.5V"` for one of a
     /// board inside this one. Its nets stay, and something else has to hold
-    /// them, such as a [source](Sim::add_source). An input that is tied to them
+    /// them, such as a [source](Sim::source_add). An input that is tied to them
     /// needs a driver there too, as a source gives a net no level.
     #[must_use]
     pub fn power_disable(mut self, name: impl Into<String>) -> Self {
@@ -164,8 +164,8 @@ impl<'a> Loader<'a> {
         let joined = Joined::of(&tree)?;
         let supplies = supplies(&tree, &joined, &self.disabled)?;
         let mut build = Build { nets: BTreeMap::new(), joined, board: Board::default(), sim };
-        build.add_nets();
-        build.add_supplies(supplies);
+        build.nets_add();
+        build.supplies_add(supplies);
         for board in tree.all() {
             build.components(board).map_err(|error| in_scope(&board.scope, error))?;
             build.allow(board).map_err(|error| in_scope(&board.scope, error))?;
@@ -201,7 +201,7 @@ impl Board {
     }
 
     /// The source of the supply `name`, such as `"5V"`, with which
-    /// [`Sim::set_source`] changes its voltage. There is none for a supply that
+    /// [`Sim::source_set`] changes its voltage. There is none for a supply that
     /// was left out.
     pub fn supply(&self, name: &str) -> Option<SourceId> {
         self.supplies.get(name).copied()
@@ -270,14 +270,14 @@ struct Build<'s> {
 impl Build<'_> {
     /// Add a net for each group of points, named after the first: a net of the
     /// outermost board, if one is among them.
-    fn add_nets(&mut self) {
+    fn nets_add(&mut self) {
         for (point, group) in self.joined.points() {
             let name = match point {
                 Point::Net { name, .. } | Point::Own { name, .. } => name.clone(),
                 Point::Pin { reference, pin, .. } => within(reference, pin),
             };
             let sim = &mut *self.sim;
-            let net = *self.nets.entry(group).or_insert_with(|| sim.add_net(&name[..]));
+            let net = *self.nets.entry(group).or_insert_with(|| sim.net_add(&name[..]));
             self.board.nets.insert(name, net);
         }
     }
@@ -286,19 +286,19 @@ impl Build<'_> {
     /// no level, drivers hold them high and low too, for the inputs that are
     /// tied to them. A net that one supply holds and another is above is high.
     /// One that several supplies are above has one driver.
-    fn add_supplies(&mut self, supplies: Vec<Supply>) {
+    fn supplies_add(&mut self, supplies: Vec<Supply>) {
         let mut held: BTreeSet<NetId> =
             supplies.iter().map(|supply| self.nets[&supply.ends[0]]).collect();
         for Supply { name, ends, volts } in supplies {
             let [vcc, gnd] = ends.map(|group| self.nets[&group]);
-            let source = self.sim.add_source(vcc, gnd, volts);
-            let component = self.sim.add_component(&name[..], Some("supply"));
-            self.sim.set_rails(component, Rails { vcc, gnd });
+            let source = self.sim.source_add(vcc, gnd, volts);
+            let component = self.sim.component_add(&name[..], Some("supply"));
+            self.sim.rails_set(component, Rails { vcc, gnd });
             let mut sim = self.sim.build(component);
             for (net, drive, by) in [(vcc, Drive::High, "positive"), (gnd, Drive::Low, "negative")]
             {
                 if drive == Drive::High || held.insert(net) {
-                    let driver = sim.add_driver(net, ELECTRICAL);
+                    let driver = sim.driver_add(net, ELECTRICAL);
                     sim.push_pull(driver, by);
                     sim.drive(driver, drive);
                 }
@@ -339,28 +339,28 @@ impl Build<'_> {
                     }
                     let parameters = Parameters::new(vec![of.parameter()]);
                     let value = resistance.to_string();
-                    let mut sim = self.sim.build_component(name, Some(&value));
+                    let mut sim = self.sim.component_build(name, Some(&value));
                     let resistance = parameters.resistance("R", &sim);
                     resistor::add(&mut sim, ends, resistance);
                 }
                 Kind::Capacitor(capacitance) => {
                     let ends = self.ends(&name, ["1", "2"]);
                     let value = capacitance.to_string();
-                    let mut sim = self.sim.build_component(name, Some(&value));
+                    let mut sim = self.sim.component_build(name, Some(&value));
                     capacitor::add(&mut sim, ends, *capacitance);
                 }
                 Kind::Crystal(frequency) => {
                     let ends = self.ends(&name, ["1", "2"]);
                     let value = frequency.to_string();
-                    let mut sim = self.sim.build_component(name, Some(&value));
+                    let mut sim = self.sim.component_build(name, Some(&value));
                     crystal::add(&mut sim, ends, Crystal::new(*frequency));
                 }
                 Kind::Resonator { frequency, capacitors } => {
                     let [input, ground, output] = self.ends(&name, ["1", "2", "3"]);
                     let value = frequency.to_string();
-                    let mut sim = self.sim.build_component(name, Some(&value));
+                    let mut sim = self.sim.component_build(name, Some(&value));
                     let pins = Pins { input, output, ground };
-                    add_crystal(&mut sim, pins, Crystal::new(*frequency), *capacitors);
+                    crystal_add(&mut sim, pins, Crystal::new(*frequency), *capacitors);
                 }
                 // Its components are placed as those of a board of their own.
                 Kind::Board { .. } => {}
@@ -375,7 +375,7 @@ impl Build<'_> {
         pins.map(|pin| {
             let name = within(reference, pin);
             let sim = &mut *self.sim;
-            *self.board.nets.entry(name).or_insert_with_key(|name| sim.add_net(&name[..]))
+            *self.board.nets.entry(name).or_insert_with_key(|name| sim.net_add(&name[..]))
         })
     }
 
@@ -499,7 +499,7 @@ fn image(file: &[u8], address: u32, placement: &Placement) -> Result<Vec<u8>, St
     };
     let segments = match is_elf(file) {
         // For whichever chip it is: the memory does not know who reads it.
-        true => machine(file).and_then(|machine| parse_elf(file, machine)),
+        true => machine(file).and_then(|machine| elf_parse(file, machine)),
         false => hex(file),
     };
     for Segment { addr, data } in segments.map_err(|error| error.to_string())? {
@@ -531,5 +531,5 @@ fn machine(elf: &[u8]) -> Result<u16, LoadError> {
 fn hex(file: &[u8]) -> Result<Vec<Segment>, LoadError> {
     let text = str::from_utf8(file)
         .map_err(|_| LoadError::Refused("it is neither an ELF file nor Intel HEX".into()))?;
-    parse_ihex(text)
+    ihex_parse(text)
 }

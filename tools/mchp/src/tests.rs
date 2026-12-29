@@ -7,7 +7,7 @@ use super::*;
 fn model_with(words: &[u16]) -> Model {
     let mut model = Model::atmega168p().unwrap();
     let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-    model.load_flash(0, &bytes);
+    model.flash_load(0, &bytes);
     model.reset();
     model
 }
@@ -103,7 +103,7 @@ fn the_atmega2560s_core_runs_with_a_three_byte_return_address() {
     let mut model = Model::atmega2560().unwrap();
     // rcall .+0; rjmp .
     let bytes: Vec<u8> = [0xD000u16, 0xCFFF].iter().flat_map(|word| word.to_le_bytes()).collect();
-    model.load_flash(0, &bytes);
+    model.flash_load(0, &bytes);
     model.reset();
     assert_eq!((model.pc(), model.sp()), (0, 0x21FF));
     model.step();

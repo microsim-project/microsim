@@ -86,8 +86,8 @@ impl Hse {
         }
         let shared = cx.shared_mut::<Shared>();
         match self.bypass {
-            Some(_) => shared.give_hse_input(on),
-            None => shared.give_hse_pins(on),
+            Some(_) => shared.hse_input_give(on),
+            None => shared.hse_pins_give(on),
         }
         self.watch(if on { HSEON } else { 0 }, waker, cx);
     }

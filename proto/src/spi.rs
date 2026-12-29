@@ -31,7 +31,7 @@
 //! Some parts can use four data lines in parts of a transfer: DI and DO
 //! become IO0 and IO1, and two more pins IO2 and IO3. A target made with
 //! [`Target::with_four_lines`] takes and sends four bits per clock, IO3
-//! the highest, with [`Target::receive_quad`] and [`Target::send_quad`].
+//! the highest, with [`Target::quad_receive`] and [`Target::quad_send`].
 //! The timing is that of DI and DO.
 
 use microsim_core::Finding;
@@ -295,7 +295,7 @@ impl Target {
     ///
     /// If the target has no four data lines, as for the other methods for
     /// them.
-    pub async fn receive_quad(&mut self) -> Result<u8, Deselected> {
+    pub async fn quad_receive(&mut self) -> Result<u8, Deselected> {
         let mut byte = 0;
         for _ in 0..2 {
             while self.edge().await? != Edge::Rose {}
@@ -313,7 +313,7 @@ impl Target {
 
     /// Shift a byte out on IO3 to IO0, four bits per clock, the high four
     /// first, each four from a falling edge of CLK.
-    pub async fn send_quad(&mut self, byte: u8) -> Result<(), Deselected> {
+    pub async fn quad_send(&mut self, byte: u8) -> Result<(), Deselected> {
         for four in [byte >> 4, byte & 0xF] {
             while self.edge().await? != Edge::Fell {}
             let bit = |io: u32| if four >> io & 1 != 0 { Drive::High } else { Drive::Low };
@@ -324,7 +324,7 @@ impl Target {
 
     /// From the next falling edge of CLK, drive IO0 to IO3 to a level
     /// nobody knows.
-    pub async fn send_quad_unknown(&mut self) -> Result<(), Deselected> {
+    pub async fn quad_send_unknown(&mut self) -> Result<(), Deselected> {
         while self.edge().await? != Edge::Fell {}
         self.drive_quad([Drive::Unknown; 4]);
         Ok(())
@@ -379,14 +379,14 @@ impl Target {
             }
             self.clk_was = is;
             let Some(high) = self.clk.sample() else { continue };
-            self.check_pulse(was);
+            self.pulse_check(was);
             return Ok(if high { Edge::Rose } else { Edge::Fell });
         }
     }
 
     /// Report the high or low time of CLK that just ended, if it began
     /// within this transfer and was too short.
-    fn check_pulse(&self, was: Level) {
+    fn pulse_check(&self, was: Level) {
         let Some((began, _)) = self.clk.previous() else { return };
         let (clock, labels) = self.clock;
         let (minimum, by) = match was {

@@ -230,7 +230,7 @@ use microsim_core::{Finding, PeripheralFault};
 
 use self::auto_baud::{Detected, detect};
 use self::irda::{Pulse, decode};
-use self::lin::detect_breaks;
+use self::lin::breaks_detect;
 use self::sync::Sync;
 use crate::apb::Word;
 use crate::dmamux::Requests;
@@ -443,12 +443,12 @@ pub fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx
     let [tx, rx, cts, rts, ck] =
         ["TX", "RX", "CTS", "RTS", "CK"].map(|signal| cx.signal(&format!("{name}_{signal}")));
     let tx_in = cx.signal(&input_signal(&format!("{name}_TX")));
-    let [tx, rts, ck] = [tx, rts, ck].map(|signal| cx.sim.add_driver(signal, INTERNAL));
+    let [tx, rts, ck] = [tx, rts, ck].map(|signal| cx.sim.driver_add(signal, INTERNAL));
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
     let requests = Requests::add(name, cx);
     let decoded = traits.modes.then(|| {
         let net = cx.signal(&format!("{name}_IR"));
-        (cx.sim.add_driver(net, INTERNAL), net)
+        (cx.sim.driver_add(net, INTERNAL), net)
     });
     let pins = Pins { tx, tx_in, rx, decoded, cts, rts, ck };
     let regs = Regs::new(traits, description, cx.gate(name), irq, pins, requests);
@@ -457,10 +457,10 @@ pub fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx
 }
 
 async fn behaviour(cx: Cx<Regs>) {
-    let usart = join(join(transmit(&cx), receive(&cx)), watch_cts(&cx));
+    let usart = join(join(transmit(&cx), receive(&cx)), cts_watch(&cx));
     match cx.regs(|regs| regs.pins.decoded) {
         Some((decoded, _)) => {
-            let modes = join(detect_breaks(&cx), decode(&cx, decoded));
+            let modes = join(breaks_detect(&cx), decode(&cx, decoded));
             join(usart, join(modes, smartcard::clock(&cx))).await;
         }
         None => {
@@ -475,10 +475,10 @@ async fn transmit(cx: &Cx<Regs>) {
         while cx.regs(|regs| !regs.idle_frame && !regs.break_due() && regs.tdr.is_none()) {
             cx.written().await;
         }
-        send_idle_frames(cx).await;
+        idle_frames_send(cx).await;
         loop {
             if cx.regs(|regs| regs.break_due()) {
-                send_break(cx, tx).await;
+                break_send(cx, tx).await;
                 continue;
             }
             clear_to_send(cx).await;
@@ -487,7 +487,7 @@ async fn transmit(cx: &Cx<Regs>) {
             }
             let now = cx.now();
             let Some((data, frame)) = cx.regs(|regs| regs.load_shifter(now)) else { break };
-            drive_outputs(cx);
+            outputs_drive(cx);
             if cx.regs(|regs| regs.cr3 & IREN != 0 && regs.receiving) {
                 // PY32F040 Reference Manual V0.2 section 30.3.12.1: such data
                 // "will not be encoded by the IrDA".
@@ -497,12 +497,12 @@ async fn transmit(cx: &Cx<Regs>) {
             if frame.is_card() {
                 smartcard::wait_for_line(cx, frame).await;
             }
-            send_bit(cx, tx, false, frame).await;
+            bit_send(cx, tx, false, frame).await;
             if let Some(sync) = cx.regs(|regs| Sync::of(regs)) {
                 sync.exchange(cx, tx, data, frame).await;
             } else {
                 for index in 0..frame.data_bits {
-                    send_bit(cx, tx, data >> index & 1 != 0, frame).await;
+                    bit_send(cx, tx, data >> index & 1 != 0, frame).await;
                 }
                 cx.drive(tx, cx.regs(|regs| regs.tx_in_stop_bits()));
                 cx.clocks(frame.stop()).await;
@@ -523,7 +523,7 @@ async fn transmit(cx: &Cx<Regs>) {
 
 /// Send the idle frame that is due. Clearing TE ends it, and setting TE again
 /// starts another.
-async fn send_idle_frames(cx: &Cx<Regs>) {
+async fn idle_frames_send(cx: &Cx<Regs>) {
     while cx.regs(|regs| std::mem::take(&mut regs.idle_frame)) {
         let length = cx.regs(|regs| {
             regs.idling = true;
@@ -539,7 +539,7 @@ async fn send_idle_frames(cx: &Cx<Regs>) {
 }
 
 /// Send one bit of a frame.
-async fn send_bit(cx: &Cx<Regs>, tx: DriverId, high: bool, frame: Frame) {
+async fn bit_send(cx: &Cx<Regs>, tx: DriverId, high: bool, frame: Frame) {
     if let Some(pulse) = frame.pulse {
         pulse.send(cx, tx, high, frame.bit()).await;
     } else {
@@ -549,7 +549,7 @@ async fn send_bit(cx: &Cx<Regs>, tx: DriverId, high: bool, frame: Frame) {
 }
 
 /// Send a break character.
-async fn send_break(cx: &Cx<Regs>, tx: DriverId) {
+async fn break_send(cx: &Cx<Regs>, tx: DriverId) {
     let (frame, length) = cx.regs(|regs| {
         regs.sending = true;
         let frame = regs.frame();
@@ -584,7 +584,7 @@ async fn clear_to_send(cx: &Cx<Regs>) {
 }
 
 /// Set the flag CTS when the pin changes.
-async fn watch_cts(cx: &Cx<Regs>) {
+async fn cts_watch(cx: &Cx<Regs>) {
     let cts = cx.regs(|regs| regs.pins.cts);
     loop {
         cx.changed(cts).await;
@@ -630,11 +630,11 @@ async fn receive(cx: &Cx<Regs>) {
             (regs.rx_epoch, regs.measuring)
         });
         if detects && !measure(cx, rx, start).await {
-            drive_outputs(cx);
+            outputs_drive(cx);
             continue;
         }
         let frame = cx.regs(|regs| regs.frame());
-        let received = receive_frame(cx, rx, start, epoch, frame).await;
+        let received = frame_receive(cx, rx, start, epoch, frame).await;
         let now = cx.now();
         cx.regs(|regs| {
             // Disabling the receiver drops the frame.
@@ -653,7 +653,7 @@ async fn receive(cx: &Cx<Regs>) {
                 regs.character_end = Some(start - 1 + frame.length());
             }
         });
-        drive_outputs(cx);
+        outputs_drive(cx);
     }
 }
 
@@ -682,8 +682,8 @@ async fn measure(cx: &Cx<Regs>, rx: NetId, start: u64) -> bool {
 }
 
 /// Drive RTS and the DMA requests, if they changed, and tell the gate.
-fn drive_outputs(cx: &Cx<Regs>) {
-    cx.access(Regs::drive_outputs);
+fn outputs_drive(cx: &Cx<Regs>) {
+    cx.access(Regs::outputs_drive);
 }
 
 /// What the receiver made of a frame.
@@ -724,7 +724,7 @@ async fn start_bit(cx: &Cx<Regs>, rx: NetId, first: u64, frame: Frame) -> Option
 
 /// Receive the frame whose start bit's sample 1 is cycle `first`, or None if
 /// that was no start bit, or once the receiver is disabled.
-async fn receive_frame(
+async fn frame_receive(
     cx: &Cx<Regs>,
     rx: NetId,
     first: u64,
@@ -755,7 +755,7 @@ async fn receive_frame(
     }
     if frame.is_card() {
         received.framing_error =
-            smartcard::receive_stop(cx, rx, first, epoch, frame, received.data).await?;
+            smartcard::stop_receive(cx, rx, first, epoch, frame, received.data).await?;
     } else if frame.stop_halves == 4 {
         // The end of the first stop bit.
         cx.until(first + (frame.stop_bit() + 1) * frame.bit()).await;
@@ -1153,7 +1153,7 @@ impl Regs {
     }
 
     /// Drive the outputs that changed, and tell the gate.
-    fn drive_outputs(&mut self, cx: &mut BusCx) {
+    fn outputs_drive(&mut self, cx: &mut BusCx) {
         for (driver, drive) in self.output_changes() {
             cx.drive(driver, drive);
         }
@@ -1178,7 +1178,7 @@ impl Regs {
             Hold::Working("a USART")
         };
         if std::mem::replace(&mut self.told, hold) != hold {
-            cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+            cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
         }
     }
 
@@ -1355,7 +1355,7 @@ impl Regs {
 
     /// A fault if the USART is on with settings that the manual does not have
     /// together.
-    fn check_settings(&self) -> Result<(), PeripheralFault> {
+    fn settings_check(&self) -> Result<(), PeripheralFault> {
         let [cr1, cr2, cr3] =
             [self.cr1, self.cr2, self.cr3].map(|cr| move |bits: u32| cr & bits != 0);
         let refused = [
@@ -1386,14 +1386,14 @@ impl Regs {
         match refused.iter().find(|&&(is_so, _)| is_so && self.cr1 & UE != 0) {
             Some(&(_, what)) => Err(unmodelled(what)),
             None if self.cr1 & UE != 0 => {
-                irda::check_settings(self)?;
-                smartcard::check_settings(self)
+                irda::settings_check(self)?;
+                smartcard::settings_check(self)
             }
             None => Ok(()),
         }
     }
 
-    fn write_cr1(&mut self, mut value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, mut value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         check(value, self.traits.cr1)?;
         // Section 26.5.4: "the RWU bit cannot be modified by software when RXNE
         // is set" with WAKE set.
@@ -1468,7 +1468,7 @@ impl Regs {
         }
         if (old ^ value) & UE != 0 {
             let shared = cx.shared_mut::<Shared>();
-            shared.clocks.hold_pclk(value & UE != 0);
+            shared.clocks.pclk_hold(value & UE != 0);
             self.apb_divider = if self.traits.apb2.is_some_and(|apb2| self.base >= apb2) {
                 shared.clocks.apb2_divider()
             } else {
@@ -1479,7 +1479,7 @@ impl Regs {
     }
 
     /// A fault if the bits `changed` of USART_CR3 cannot change now.
-    fn check_cr3_change(&self, changed: u32) -> Result<(), PeripheralFault> {
+    fn cr3_change_check(&self, changed: u32) -> Result<(), PeripheralFault> {
         let on = self.cr1 & UE != 0;
         let [_, over8] = self.traits.over8;
         let refused = [
@@ -1526,7 +1526,7 @@ impl Regs {
         !self.gate.is_on(cx) && register == 0 && value == 0
     }
 
-    fn check_clock(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn clock_check(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.gate.is_on(cx) {
             Ok(())
         } else {
@@ -1534,7 +1534,7 @@ impl Regs {
         }
     }
 
-    fn read_register(&mut self, offset: u32) -> Result<u32, PeripheralFault> {
+    fn register_read(&mut self, offset: u32) -> Result<u32, PeripheralFault> {
         Ok(match offset {
             reg::SR => {
                 self.seen = self.sr & (READ_CLEARS | TC);
@@ -1553,7 +1553,7 @@ impl Regs {
         })
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -1589,11 +1589,11 @@ impl Regs {
                     return Err(unmodelled("a USART with USARTDIV below 1"));
                 }
                 self.brr = value;
-                self.check_settings()?;
+                self.settings_check()?;
             }
             reg::CR1 => {
-                self.write_cr1(value, cx)?;
-                self.check_settings()?;
+                self.cr1_write(value, cx)?;
+                self.settings_check()?;
             }
             reg::CR2 => {
                 check(value, self.traits.cr2)?;
@@ -1620,16 +1620,16 @@ impl Regs {
                     ));
                 }
                 self.cr2 = value;
-                self.check_settings()?;
+                self.settings_check()?;
             }
             reg::CR3 => {
                 check(value, self.traits.cr3)?;
-                self.check_cr3_change(self.cr3 ^ value)?;
+                self.cr3_change_check(self.cr3 ^ value)?;
                 if value & !self.cr3 & CTSE != 0 {
                     self.cts_seen = cx.cycle;
                 }
                 self.cr3 = value;
-                self.check_settings()?;
+                self.settings_check()?;
             }
             reg::GTPR if self.traits.gtpr => {
                 let value = value & 0xFFFF;
@@ -1667,9 +1667,9 @@ impl MemoryMapped for Regs {
         if self.is_idle(word.addr, 0, cx) {
             return Ok(0);
         }
-        self.check_clock(cx)?;
-        let value = self.read_register(word.addr - self.base)?;
-        self.drive_outputs(cx);
+        self.clock_check(cx)?;
+        let value = self.register_read(word.addr - self.base)?;
+        self.outputs_drive(cx);
         Ok(word.read(value))
     }
 
@@ -1684,9 +1684,9 @@ impl MemoryMapped for Regs {
         if self.is_idle(word.addr, value, cx) {
             return Ok(());
         }
-        self.check_clock(cx)?;
-        self.write_register(word.addr - self.base, word.written(value), cx)?;
-        self.drive_outputs(cx);
+        self.clock_check(cx)?;
+        self.register_write(word.addr - self.base, word.written(value), cx)?;
+        self.outputs_drive(cx);
         Ok(())
     }
 }
@@ -1732,9 +1732,9 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared_mut::<Shared>();
-        shared.gates.set_hold(self.gate, Hold::Idle);
+        shared.gates.hold_set(self.gate, Hold::Idle);
         if self.cr1 & UE != 0 {
-            shared.clocks.hold_pclk(false);
+            shared.clocks.pclk_hold(false);
         }
         self.clone_from(initial);
         Ok(())

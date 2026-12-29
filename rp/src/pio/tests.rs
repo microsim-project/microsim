@@ -80,10 +80,10 @@ const CLOCK: u32 = 5;
 /// so that it floats while PIO0 does not drive it.
 fn chip() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
-    let wire = sim.add_net("HOST");
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let wire = sim.net_add("HOST");
     let host =
-        sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
+        sim.component_build("bench", None).on(rails).driver_add(wire, Electrical::PLACEHOLDER);
     sim.drive(host, Drive::Low);
     // nop, and a branch back to it.
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
@@ -201,7 +201,7 @@ fn wave(chip: &Standalone, pin: u32, from: u64, cycles: u64) -> String {
 
 /// Have the host drive GPIO3 at `time`.
 fn host_drives(chip: &mut Standalone, host: DriverId, drive: Drive, time: Time) {
-    chip.schedule_drive(host, drive, time);
+    chip.driver_schedule(host, drive, time);
 }
 
 fn unmodelled(peripheral: &str, what: &'static str) -> Fault {
@@ -448,14 +448,14 @@ fn wait_follows_a_pin_by_its_voltage() {
     let (mut chip, host) = chip();
     let (wire, rails) = (chip.pad("GPIO3").unwrap(), chip.rails);
     chip.sim.drive(host, Drive::HighZ);
-    let source = chip.sim.add_source(wire, rails.gnd, 0.8);
+    let source = chip.sim.source_add(wire, rails.gnd, 0.8);
     load(&mut chip, &program.instructions);
     write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
     enable(&mut chip, 1);
     run_for(&mut chip, 20);
     let out = chip.pad("GPIO2").unwrap();
     assert_eq!(chip.nets().level(out), Level::Low);
-    chip.sim.set_source(source, 2.0);
+    chip.sim.source_set(source, 2.0);
     run_for(&mut chip, 10);
     assert_eq!(chip.nets().level(out), Level::High);
 }

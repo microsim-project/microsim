@@ -11,7 +11,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use super::{Kind, Register};
 use crate::chip::{Config, Standalone};
@@ -77,7 +77,7 @@ const MAX_CYCLES: u64 = 10_000;
 fn chip(hex: &str) -> Standalone {
     let config = Config::new(stm8s103::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu
 }
 
@@ -91,7 +91,7 @@ fn idle() -> Standalone {
 /// A chip made from `config` whose core sleeps in WFI.
 fn idle_with(config: Config) -> Standalone {
     let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
-    mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
+    mcu.load(&ihex_parse(stm8_asm!("wfi")).unwrap()).unwrap();
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     mcu
 }
@@ -149,19 +149,19 @@ fn frame_of_0x55(div: u64) -> Vec<(u64, Level)> {
 /// A driver on PD6, idle high, as a serial adapter's TX would be.
 fn line(mcu: &mut Standalone) -> DriverId {
     let pd6 = mcu.pad("PD6").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(pd6, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(pd6, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::High);
     driver
 }
 
 /// Schedule `levels` on `driver`, one bit of `div` cycles each, from cycle
 /// `start` on.
-fn send_bits(mcu: &mut Standalone, driver: DriverId, start: u64, div: u64, levels: &[bool]) {
+fn bits_send(mcu: &mut Standalone, driver: DriverId, start: u64, div: u64, levels: &[bool]) {
     for (bit, &high) in (0..).zip(levels) {
         let time = mcu.time_of_cycle(start + bit * div);
-        mcu.schedule_drive(driver, if high { Drive::High } else { Drive::Low }, time);
+        mcu.driver_schedule(driver, if high { Drive::High } else { Drive::Low }, time);
     }
 }
 
@@ -392,7 +392,7 @@ fn a_frame_on_rx_sets_rxne_with_the_byte_in_dr() {
     let (mut mcu, ren) = uart(REN);
     let driver = line(&mut mcu);
     let start = ren + 10;
-    send_bits(&mut mcu, driver, start, DIV, &frame(0xA7, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame(0xA7, true));
     // Sample 1 is the edge after the fall, and sample 10 of bit 9, the stop
     // bit, (16 × 9 + 9) / 16 bits after it.
     let rxne = start + 1 + (16 * 9 + 9) * DIV / 16;
@@ -412,8 +412,8 @@ fn a_frame_on_rx_sets_rxne_with_the_byte_in_dr() {
 fn a_byte_arriving_while_rxne_is_set_is_lost_and_sets_or() {
     let (mut mcu, ren) = uart(REN);
     let driver = line(&mut mcu);
-    send_bits(&mut mcu, driver, ren + 10, DIV, &frame(0x12, true));
-    send_bits(&mut mcu, driver, ren + 10 + 10 * DIV, DIV, &frame(0x34, true));
+    bits_send(&mut mcu, driver, ren + 10, DIV, &frame(0x12, true));
+    bits_send(&mut mcu, driver, ren + 10 + 10 * DIV, DIV, &frame(0x34, true));
     run_to(&mut mcu, ren, 21 * DIV);
     assert_eq!(read(&mut mcu, DR), 0x12, "DR without a read of SR first");
     assert_eq!(read(&mut mcu, SR), TXE | TC | OR);
@@ -428,7 +428,7 @@ fn a_byte_arriving_while_rxne_is_set_is_lost_and_sets_or() {
 fn a_low_stop_bit_sets_fe_with_rxne() {
     let (mut mcu, ren) = uart(REN);
     let driver = line(&mut mcu);
-    send_bits(&mut mcu, driver, ren + 10, DIV, &frame(0x00, false));
+    bits_send(&mut mcu, driver, ren + 10, DIV, &frame(0x00, false));
     run_to(&mut mcu, ren, 11 * DIV);
     assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE | FE);
     assert_eq!(read(&mut mcu, DR), 0x00);
@@ -442,12 +442,12 @@ fn a_glitch_on_one_sample_of_a_bit_sets_nf_and_the_majority_wins() {
     let (mut mcu, ren) = uart(REN);
     let driver = line(&mut mcu);
     let start = ren + 10;
-    send_bits(&mut mcu, driver, start, DIV, &frame(0x00, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame(0x00, true));
     // Bit 0 of the data, the frame's bit 1, high at its 9th sample only.
     let sample = |k: u64| start + 1 + (16 + k - 1) * DIV / 16;
     let (rise, fall) = (mcu.time_of_cycle(sample(9) - 1), mcu.time_of_cycle(sample(9)));
-    mcu.schedule_drive(driver, Drive::High, rise);
-    mcu.schedule_drive(driver, Drive::Low, fall);
+    mcu.driver_schedule(driver, Drive::High, rise);
+    mcu.driver_schedule(driver, Drive::Low, fall);
     run_to(&mut mcu, ren, 11 * DIV);
     assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE | NF);
     assert_eq!(read(&mut mcu, DR), 0x00);
@@ -461,7 +461,7 @@ fn a_glitch_on_one_sample_of_a_bit_sets_nf_and_the_majority_wins() {
 fn a_short_low_pulse_is_no_start_bit() {
     let (mut mcu, ren) = uart(REN);
     let driver = line(&mut mcu);
-    send_bits(&mut mcu, driver, ren + 10, 4, &[false, true]);
+    bits_send(&mut mcu, driver, ren + 10, 4, &[false, true]);
     run_to(&mut mcu, ren, 12 * DIV);
     assert_eq!(read(&mut mcu, SR), TXE | TC);
 }
@@ -474,7 +474,7 @@ fn a_short_low_pulse_is_no_start_bit() {
 fn clearing_rxne_by_writing_0_is_undefined() {
     let (mut mcu, ren) = uart(REN);
     let driver = line(&mut mcu);
-    send_bits(&mut mcu, driver, ren + 10, DIV, &frame(0x12, true));
+    bits_send(&mut mcu, driver, ren + 10, DIV, &frame(0x12, true));
     run_to(&mut mcu, ren, 11 * DIV);
     assert!(
         matches!(mcu.write(SR, Size::Byte, 0).map_err(of_u1), Err(ComponentFault::Peripheral { ref peripheral, fault: PeripheralFault::Undefined { .. } }) if peripheral == "UART1")
@@ -514,7 +514,7 @@ fn a_frame_of_high_after_a_byte_sets_idle_but_not_rxne() {
     let (mut mcu, ren) = uart(REN);
     let driver = line(&mut mcu);
     let start = ren + 10;
-    send_bits(&mut mcu, driver, start, DIV, &frame(0xA7, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame(0xA7, true));
     run_to(&mut mcu, start + 1, DECIDED);
     assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE);
     assert_eq!(read(&mut mcu, DR), 0xA7);
@@ -541,7 +541,7 @@ fn with_two_stop_bits_the_idle_frame_is_11_bits() {
     let start = ren + 10;
     let mut bits = frame(0xA7, true);
     bits.push(true);
-    send_bits(&mut mcu, driver, start, DIV, &bits);
+    bits_send(&mut mcu, driver, start, DIV, &bits);
     let idle = start + 1 + 11 * DIV + 10 * DIV;
     run_to(&mut mcu, idle - 1, 0);
     assert_eq!(read(&mut mcu, SR) & IDLE, 0);
@@ -568,8 +568,8 @@ fn a_byte_within_a_frame_of_the_last_holds_off_idle() {
     let driver = line(&mut mcu);
     let start = ren + 10;
     let second = start + 15 * DIV;
-    send_bits(&mut mcu, driver, start, DIV, &frame(0x01, true));
-    send_bits(&mut mcu, driver, second, DIV, &frame(0x02, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame(0x01, true));
+    bits_send(&mut mcu, driver, second, DIV, &frame(0x02, true));
     let idle = second + 1 + 10 * DIV + DECIDED;
     run_to(&mut mcu, idle - 1, 0);
     assert_eq!(read(&mut mcu, SR) & IDLE, 0);
@@ -585,11 +585,11 @@ fn a_short_low_pulse_restarts_the_idle_frame() {
     let (mut mcu, ren) = uart(REN);
     let driver = line(&mut mcu);
     let start = ren + 10;
-    send_bits(&mut mcu, driver, start, DIV, &frame(0xA7, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame(0xA7, true));
     let glitch = start + 1 + 13 * DIV;
     let (low, high) = (mcu.time_of_cycle(glitch), mcu.time_of_cycle(glitch + 2));
-    mcu.schedule_drive(driver, Drive::Low, low);
-    mcu.schedule_drive(driver, Drive::High, high);
+    mcu.driver_schedule(driver, Drive::Low, low);
+    mcu.driver_schedule(driver, Drive::High, high);
     // The edge after the rise is the first to sample RX high.
     let idle = glitch + 3 + DECIDED;
     run_to(&mut mcu, idle - 1, 0);
@@ -607,7 +607,7 @@ fn idle_is_cleared_by_reading_sr_then_dr_and_waits_for_the_next_byte() {
     let (mut mcu, ren) = uart(REN);
     let driver = line(&mut mcu);
     let start = ren + 10;
-    send_bits(&mut mcu, driver, start, DIV, &frame(0xA7, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame(0xA7, true));
     run_to(&mut mcu, start + 1 + 10 * DIV, DECIDED);
     assert_eq!(read(&mut mcu, DR), 0xA7);
     assert_eq!(read(&mut mcu, SR), TXE | TC | IDLE);
@@ -616,7 +616,7 @@ fn idle_is_cleared_by_reading_sr_then_dr_and_waits_for_the_next_byte() {
     after(&mut mcu, 40 * DIV);
     assert_eq!(read(&mut mcu, SR), TXE | TC);
     let next = mcu.cycles() + 10;
-    send_bits(&mut mcu, driver, next, DIV, &frame(0x5A, true));
+    bits_send(&mut mcu, driver, next, DIV, &frame(0x5A, true));
     run_to(&mut mcu, next + 1 + 10 * DIV, DECIDED);
     assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE | IDLE);
 }
@@ -640,7 +640,7 @@ fn the_receive_interrupt_echoes_each_byte() {
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     let driver = line(&mut mcu);
     let start = mcu.cycles() + 20 * DIV;
-    send_bits(&mut mcu, driver, start, DIV, &frame(0x41, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame(0x41, true));
     run_to(&mut mcu, start, 25 * DIV);
     let echoed = changes(&mcu, "PD5", start + 9 * DIV);
     let (begun, level) = echoed[0];
@@ -680,7 +680,7 @@ fn ilien_requests_the_receive_interrupt_on_an_idle_line() {
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     let driver = line(&mut mcu);
     let start = mcu.cycles() + 10;
-    send_bits(&mut mcu, driver, start, DIV, &frame(0x41, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame(0x41, true));
     let idle = start + 1 + 10 * DIV + DECIDED;
     run_to(&mut mcu, idle, 0);
     assert_eq!(mcu.mem.peek(0x0000), Some(0));
@@ -841,7 +841,7 @@ fn a_9_bit_frame_puts_its_ninth_bit_in_r8() {
     let (mut mcu, ren) = uart_with(M, REN);
     let driver = line(&mut mcu);
     let start = ren + 10;
-    send_bits(&mut mcu, driver, start, DIV, &frame_of(0x1A5, 9, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame_of(0x1A5, 9, true));
     run_to(&mut mcu, start + 1, DECIDED_9 - 1);
     assert_eq!(read(&mut mcu, SR), TXE | TC);
     run_to(&mut mcu, start + 1, DECIDED_9);
@@ -849,7 +849,7 @@ fn a_9_bit_frame_puts_its_ninth_bit_in_r8() {
     assert_eq!(read(&mut mcu, CR1), M | R8);
     assert_eq!(read(&mut mcu, DR), 0xA5);
     let second = start + 12 * DIV;
-    send_bits(&mut mcu, driver, second, DIV, &frame_of(0x05A, 9, true));
+    bits_send(&mut mcu, driver, second, DIV, &frame_of(0x05A, 9, true));
     run_to(&mut mcu, second + 1, DECIDED_9);
     assert_eq!(read(&mut mcu, CR1), M);
     assert_eq!(read(&mut mcu, DR), 0x5A);
@@ -866,12 +866,12 @@ fn a_frame_with_the_wrong_parity_sets_pe_with_rxne() {
     let (mut mcu, ren) = uart_with(PCEN, REN);
     let driver = line(&mut mcu);
     let start = ren + 10;
-    send_bits(&mut mcu, driver, start, DIV, &frame_of(0x87, 8, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame_of(0x87, 8, true));
     run_to(&mut mcu, start + 1, DECIDED);
     assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE);
     assert_eq!(read(&mut mcu, DR), 0x87);
     let second = start + 11 * DIV;
-    send_bits(&mut mcu, driver, second, DIV, &frame_of(0x07, 8, true));
+    bits_send(&mut mcu, driver, second, DIV, &frame_of(0x07, 8, true));
     run_to(&mut mcu, second + 1, DECIDED - 1);
     assert_eq!(read(&mut mcu, SR), TXE | TC);
     run_to(&mut mcu, second + 1, DECIDED);
@@ -888,13 +888,13 @@ fn with_m_and_odd_parity_the_parity_bit_lands_in_r8() {
     let (mut mcu, ren) = uart_with(M | PCEN | PS, REN);
     let driver = line(&mut mcu);
     let start = ren + 10;
-    send_bits(&mut mcu, driver, start, DIV, &frame_of(0x103, 9, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame_of(0x103, 9, true));
     run_to(&mut mcu, start + 1, DECIDED_9);
     assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE);
     assert_eq!(read(&mut mcu, CR1), M | PCEN | PS | R8);
     assert_eq!(read(&mut mcu, DR), 0x03);
     let second = start + 12 * DIV;
-    send_bits(&mut mcu, driver, second, DIV, &frame_of(0x003, 9, true));
+    bits_send(&mut mcu, driver, second, DIV, &frame_of(0x003, 9, true));
     run_to(&mut mcu, second + 1, DECIDED_9);
     assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE | PE);
     assert_eq!(read(&mut mcu, CR1), M | PCEN | PS);
@@ -907,8 +907,8 @@ fn with_m_and_odd_parity_the_parity_bit_lands_in_r8() {
 fn a_frame_that_overruns_sets_or_but_not_pe() {
     let (mut mcu, ren) = uart_with(PCEN, REN);
     let driver = line(&mut mcu);
-    send_bits(&mut mcu, driver, ren + 10, DIV, &frame_of(0x87, 8, true));
-    send_bits(&mut mcu, driver, ren + 10 + 10 * DIV, DIV, &frame_of(0x07, 8, true));
+    bits_send(&mut mcu, driver, ren + 10, DIV, &frame_of(0x87, 8, true));
+    bits_send(&mut mcu, driver, ren + 10 + 10 * DIV, DIV, &frame_of(0x07, 8, true));
     run_to(&mut mcu, ren, 21 * DIV);
     assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE | OR);
     assert_eq!(read(&mut mcu, DR), 0x87);
@@ -922,14 +922,14 @@ fn the_receiver_takes_pcen_from_the_next_frame() {
     let (mut mcu, ren) = uart(REN);
     let driver = line(&mut mcu);
     let start = ren + 10;
-    send_bits(&mut mcu, driver, start, DIV, &frame_of(0x07, 8, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame_of(0x07, 8, true));
     run_to(&mut mcu, start, 4 * DIV);
     write(&mut mcu, CR1, PCEN);
     run_to(&mut mcu, start + 1, DECIDED);
     assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE);
     assert_eq!(read(&mut mcu, DR), 0x07);
     let second = start + 11 * DIV;
-    send_bits(&mut mcu, driver, second, DIV, &frame_of(0x07, 8, true));
+    bits_send(&mut mcu, driver, second, DIV, &frame_of(0x07, 8, true));
     run_to(&mut mcu, second + 1, DECIDED);
     assert_eq!(read(&mut mcu, SR), TXE | TC | RXNE | PE);
 }
@@ -953,12 +953,12 @@ fn pien_requests_the_receive_interrupt_on_a_parity_error() {
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     let driver = line(&mut mcu);
     let start = mcu.cycles() + 10;
-    send_bits(&mut mcu, driver, start, DIV, &frame_of(0x87, 8, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame_of(0x87, 8, true));
     run_to(&mut mcu, start, 11 * DIV);
     assert_eq!(mcu.mem.peek(0x0000), Some(0));
     assert_eq!(read(&mut mcu, DR), 0x87);
     let second = start + 11 * DIV;
-    send_bits(&mut mcu, driver, second, DIV, &frame_of(0x07, 8, true));
+    bits_send(&mut mcu, driver, second, DIV, &frame_of(0x07, 8, true));
     run_to(&mut mcu, second + 1, DECIDED);
     assert_eq!(mcu.mem.peek(0x0000), Some(0));
     after(&mut mcu, DIV);
@@ -973,7 +973,7 @@ fn echo(mut mcu: Standalone, word: u16, data_bits: u32) -> Vec<(u64, Level)> {
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     let driver = line(&mut mcu);
     let start = mcu.cycles() + 20 * DIV;
-    send_bits(&mut mcu, driver, start, DIV, &frame_of(word, data_bits, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame_of(word, data_bits, true));
     run_to(&mut mcu, start, 30 * DIV);
     let echoed = changes(&mcu, "PD5", start + u64::from(data_bits + 1) * DIV);
     let (begun, level) = echoed[0];
@@ -1056,7 +1056,7 @@ fn changing_the_word_length_while_the_uart_is_enabled_faults() {
 fn writing_r8_is_undefined() {
     let (mut mcu, ren) = uart_with(M, REN);
     let driver = line(&mut mcu);
-    send_bits(&mut mcu, driver, ren + 10, DIV, &frame_of(0x100, 9, true));
+    bits_send(&mut mcu, driver, ren + 10, DIV, &frame_of(0x100, 9, true));
     run_to(&mut mcu, ren, 12 * DIV);
     assert!(matches!(
         mcu.write(CR1, Size::Byte, M).map_err(of_u1),
@@ -1107,13 +1107,13 @@ fn on_the_stm8s207_uart1_is_on_pa5_and_pa4_behind_pcken12() {
     run_to(&mut mcu, write_cycle, 10 * DIV + 1);
     assert_eq!(changes(&mcu, "PA5", write_cycle), frame_of_0x55(DIV));
     let pa4 = mcu.pad("PA4").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(pa4, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(pa4, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::High);
     write(&mut mcu, CR2, TEN | REN);
     let start = mcu.cycles() + DIV;
-    send_bits(&mut mcu, driver, start, DIV, &frame(0xA5, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame(0xA5, true));
     run_to(&mut mcu, start, 10 * DIV);
     assert_eq!(read(&mut mcu, SR) & RXNE, RXNE);
     assert_eq!(read(&mut mcu, DR), 0xA5);
@@ -1148,13 +1148,13 @@ fn a_frame_sent_to_a_gated_uart_is_lost() {
     let driver = line(&mut mcu);
     write(&mut mcu, CLK_PCKENR1, 0xF7);
     let start = mcu.cycles() + DIV;
-    send_bits(&mut mcu, driver, start, DIV, &frame(0x55, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame(0x55, true));
     run_to(&mut mcu, start, 11 * DIV);
     write(&mut mcu, CLK_PCKENR1, 0xFF);
     after(&mut mcu, DIV);
     assert_eq!(read(&mut mcu, SR) & RXNE, 0);
     let start = mcu.cycles() + DIV;
-    send_bits(&mut mcu, driver, start, DIV, &frame(0xA5, true));
+    bits_send(&mut mcu, driver, start, DIV, &frame(0xA5, true));
     run_to(&mut mcu, start, 10 * DIV);
     assert_eq!(read(&mut mcu, SR) & RXNE, RXNE);
     assert_eq!(read(&mut mcu, DR), 0xA5);
@@ -1294,7 +1294,7 @@ fn send_and_receive_at_0x5240(mcu: &mut Standalone, driver: DriverId) {
     run_to(mcu, write_cycle, 10 * DIV + 1);
     assert_eq!(changes(mcu, "PD5", write_cycle), frame_of_0x55(DIV));
     let start = mcu.cycles() + DIV;
-    send_bits(mcu, driver, start, DIV, &frame(0xA5, true));
+    bits_send(mcu, driver, start, DIV, &frame(0xA5, true));
     run_to(mcu, start, 10 * DIV);
     assert_eq!(read(mcu, X_SR) & RXNE, RXNE);
     assert_eq!(read(mcu, X_DR), 0xA5);
@@ -1346,13 +1346,13 @@ fn on_uart2_and_uart3_writing_0_to_rxne_clears_it() {
         let (mut mcu, driver) = uart_at_0x5240(Config::new(device));
         let ren = mcu.cycles();
         write(&mut mcu, X_CR2, REN);
-        send_bits(&mut mcu, driver, ren + 10, DIV, &frame(0x12, true));
+        bits_send(&mut mcu, driver, ren + 10, DIV, &frame(0x12, true));
         run_to(&mut mcu, ren, 11 * DIV);
         assert_eq!(read(&mut mcu, X_SR), TXE | TC | RXNE);
         // TC is rc_w0 too: writing 1 keeps it.
         write(&mut mcu, X_SR, TC);
         assert_eq!(read(&mut mcu, X_SR), TXE | TC);
-        send_bits(&mut mcu, driver, ren + 12 * DIV, DIV, &frame(0x34, true));
+        bits_send(&mut mcu, driver, ren + 12 * DIV, DIV, &frame(0x34, true));
         run_to(&mut mcu, ren, 23 * DIV);
         assert_eq!(read(&mut mcu, X_SR), TXE | TC | RXNE);
         assert_eq!(read(&mut mcu, X_DR), 0x34);
@@ -1427,13 +1427,13 @@ fn uart3_has_no_cr5_gtr_pscr_or_clock_bits() {
 #[test]
 fn a_data_bit_between_the_thresholds_is_a_finding() {
     let (mut mcu, ren) = uart(REN);
-    mcu.set_volts(5.0);
+    mcu.volts_set(5.0);
     let (pd6, gnd) = (mcu.pad("PD6").unwrap(), mcu.rails.gnd);
-    let source = mcu.sim.add_source(pd6, gnd, 5.0);
+    let source = mcu.sim.source_add(pd6, gnd, 5.0);
     run_to(&mut mcu, ren, 10);
-    mcu.sim.set_source(source, 0.0);
+    mcu.sim.source_set(source, 0.0);
     after(&mut mcu, DIV);
-    mcu.sim.set_source(source, 2.5);
+    mcu.sim.source_set(source, 2.5);
     let end = mcu.time_of_cycle(mcu.cycles() + 10 * DIV);
     let fault = of_u1(mcu.advance_to(end).unwrap_err());
     let ComponentFault::Finding { kind, net, by, .. } = fault else { panic!("{fault}") };

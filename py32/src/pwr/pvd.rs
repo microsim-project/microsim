@@ -88,10 +88,10 @@ impl Pvd {
         let rails = cx.sim.rails(cx.sim.component()).expect("a chip with a PWR has rails");
         let volts = resting(rails).1.as_volts();
         let crossing =
-            cx.sim.nets_mut().add_movable_crossing(rails.gnd, rails.gnd, volts, Time::ZERO);
+            cx.sim.nets_mut().crossing_add_movable(rails.gnd, rails.gnd, volts, Time::ZERO);
         let thresholds = (0..8).map(|n| cx.voltages.get(&format!("VPVD{n}")).copied());
         let wiring = Wiring {
-            out: cx.sim.add_driver(out, Electrical::PLACEHOLDER),
+            out: cx.sim.driver_add(out, Electrical::PLACEHOLDER),
             crossing,
             rails,
             thresholds: thresholds.collect::<Option<_>>().unwrap_or_default(),
@@ -124,7 +124,7 @@ impl Pvd {
         self.aimed.filter(|_| self.is_on()).map(|(net, _)| net)
     }
 
-    pub fn write_cr2(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    pub fn cr2_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !BITS != 0 {
             return refused("a reserved bit of PWR_CR2");
         }
@@ -200,7 +200,7 @@ impl Pvd {
     fn aim(&mut self, aim: Aim, cx: &mut BusCx) {
         if self.aimed != Some(aim) {
             (self.aimed, self.since) = (Some(aim), cx.time());
-            cx.aim_crossing(self.wiring.crossing, aim.0, self.wiring.rails.gnd, aim.1);
+            cx.crossing_aim(self.wiring.crossing, aim.0, self.wiring.rails.gnd, aim.1);
         }
     }
 
@@ -272,7 +272,7 @@ impl Pvd {
         };
         let (before, after) = (counts_pclk(self.pending), counts_pclk(pending));
         if before != after {
-            cx.shared_mut::<Shared>().clocks.hold_pclk(after);
+            cx.shared_mut::<Shared>().clocks.pclk_hold(after);
         }
         self.pending = pending;
     }

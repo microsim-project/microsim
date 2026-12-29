@@ -1,7 +1,7 @@
 //! Chips on boards with a 16 MHz crystal.
 
 use microsim_avr::mega::{Config, Standalone};
-use microsim_core::chip::oscillator::{Pins, add_crystal};
+use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Crystal, NetId};
 use microsim_core::units::{Capacitance, Frequency};
@@ -19,6 +19,6 @@ pub fn on_16_mhz(config: Config, xtal: [&str; 2]) -> Standalone {
 /// each to `ground`.
 pub fn place_16_mhz(sim: &mut Sim, [input, output]: [NetId; 2], ground: NetId) {
     let crystal = Crystal::new(Frequency::from_mhz(16));
-    let mut y1 = sim.build_component("Y1", None);
-    add_crystal(&mut y1, Pins { input, output, ground }, crystal, Capacitance::from_pf(22));
+    let mut y1 = sim.component_build("Y1", None);
+    crystal_add(&mut y1, Pins { input, output, ground }, crystal, Capacitance::from_pf(22));
 }

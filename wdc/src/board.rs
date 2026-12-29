@@ -350,7 +350,7 @@ fn acia_pins(
         (acia_pins.rxd, Drive::PullUp),
     ];
     for (net, pull) in pulls {
-        let driver = nets.add_driver(net, component, PULLS);
+        let driver = nets.driver_add(net, component, PULLS);
         nets.drive(driver, pull, now);
     }
     acia_pins
@@ -378,18 +378,18 @@ impl Oscillator {
         if let Some(hz) = hz {
             let crystal = Crystal::new(Frequency::from_hz(hz));
             let reference = format!("{name}'s crystal");
-            let mut part = sim.build_component(reference, None);
-            part.add_element(Element::Crystal { ends, crystal });
+            let mut part = sim.component_build(reference, None);
+            part.element_add(Element::Crystal { ends, crystal });
             let capacitance = Capacitance::from_pf(30);
-            part.add_element(Element::Capacitor { ends: [ends[0], rails.gnd], capacitance });
+            part.element_add(Element::Capacitor { ends: [ends[0], rails.gnd], capacitance });
         }
         let pins = oscillator::Pins { input: ends[0], output: ends[1], ground: rails.gnd };
         // Without thresholds, as the board's supply is not modelled: it reads
         // the net's level, as the board's other inputs do.
         let now = sim.now();
-        let xtli = sim.nets_mut().add_input(ends[0], rails, Vec::new(), now);
-        let domain = chip.add_board_oscillator(move |cx| {
-            w65c51n::find_clock(cx, id, pins, xtli)
+        let xtli = sim.nets_mut().input_add(ends[0], rails, Vec::new(), now);
+        let domain = chip.oscillator_add_board(move |cx| {
+            w65c51n::clock_find(cx, id, pins, xtli)
                 .map_err(|fault| ComponentFault::Peripheral { peripheral: name.clone(), fault })
         });
         chip.place(id, domain);
@@ -426,7 +426,7 @@ impl Core for Processor {
         };
         let (irqb, nmib) = (pin("IRQB".to_owned(), nets), pin("NMIB".to_owned(), nets));
         for net in [irqb, nmib] {
-            let pull_up = nets.add_driver(net, component, PULLS);
+            let pull_up = nets.driver_add(net, component, PULLS);
             nets.drive(pull_up, Drive::PullUp, now);
         }
 

@@ -91,7 +91,7 @@ use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, FindingKind, Lines};
 use microsim_desc::{
     Chip as Description, Function, PadDrivers, Peripheral as PeripheralDescription, Revision,
-    set_param,
+    param_set,
 };
 use microsim_loader::{LoadError, Segment};
 
@@ -309,14 +309,14 @@ impl Config {
     /// `"tWAKE-UP-RESET"`, to one of the datasheet's values or to a value of
     /// its own within the datasheet's limits. See [`microsim_core::param`].
     pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
-        self.set_param(symbol, &value, false)
+        self.param_set(symbol, &value, false)
     }
 
     /// Set the parameter `symbol` as [`Config::param`] does, but to a value
     /// outside the datasheet's limits too, as of a chip out of its
     /// specification.
     pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
-        self.set_param(symbol, &value, true)
+        self.param_set(symbol, &value, true)
     }
 
     /// Choose which of its datasheet's values each parameter takes that is
@@ -326,7 +326,7 @@ impl Config {
         self
     }
 
-    fn set_param(
+    fn param_set(
         mut self,
         symbol: &str,
         value: &dyn Parameter,
@@ -334,7 +334,7 @@ impl Config {
     ) -> Result<Config, SetupError> {
         let device = self.device;
         let (name, parameters) = (&device.name, &device.parameters);
-        set_param(name, parameters, &pads(device), &mut self.params, symbol, value, force)?;
+        param_set(name, parameters, &pads(device), &mut self.params, symbol, value, force)?;
         Ok(self)
     }
 }
@@ -448,7 +448,7 @@ impl Processor {
     /// Follow the handlers in progress as the core enters and leaves them.
     /// A maskable interrupt's handler within an NMI's faults, as SLAU445I
     /// does not say whether its RETI ends the NMI's masking.
-    fn follow_handlers(&mut self, step: Step) -> Result<(), ComponentFault> {
+    fn handlers_follow(&mut self, step: Step) -> Result<(), ComponentFault> {
         if let Step::Entered { vector, .. } = step {
             if !self.is_nmi(vector) && self.handling.iter().any(|&v| self.is_nmi(v)) {
                 return Err(ComponentFault::Unmodelled {
@@ -502,7 +502,7 @@ impl Processor {
         mem: &Memory,
     ) -> Result<CoreStep, ComponentFault> {
         let now = self.cpu.now();
-        self.follow_handlers(step)?;
+        self.handlers_follow(step)?;
         if let Some(before) = before {
             let gc4 = errata.gc4 && mem.is_fram(before.pc());
             if gc4 && !self.gc4 {
@@ -524,7 +524,7 @@ impl Processor {
                 if blank {
                     let mut registers = self.cpu.registers();
                     registers.r[2] |= u32::from(LOW_POWER);
-                    self.cpu.set_registers(registers);
+                    self.cpu.registers_set(registers);
                 }
                 CoreStep::Running
             }
@@ -955,7 +955,7 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
         let name = &peripheral.name;
         for x in 0..timer_a::blocks(peripheral) {
             let output = format!("{name}.OUT{x}");
-            functions.outputs.insert(output.clone(), sim.add_net(output));
+            functions.outputs.insert(output.clone(), sim.net_add(output));
             functions.inputs.insert(format!("{name}.CCI{x}A"));
             functions.inputs.insert(format!("{name}.CCI{x}B"));
         }
@@ -970,7 +970,7 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
             let Some(input) = signals.iter().find(|signal| signal.starts_with('A')) else {
                 continue;
             };
-            let net = sim.add_net(format!("{name}.{input}.AE"));
+            let net = sim.net_add(format!("{name}.{input}.AE"));
             for signal in signals {
                 functions.analog.insert(format!("{name}.{signal}"), net);
             }
@@ -988,7 +988,7 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
             inputs.extend(["SCL", "SDA"]);
         }
         for output in outputs.into_iter().map(|signal| format!("{name}.{signal}")) {
-            functions.outputs.insert(output.clone(), sim.add_net(output));
+            functions.outputs.insert(output.clone(), sim.net_add(output));
         }
         functions.inputs.extend(inputs.into_iter().map(|signal| format!("{name}.{signal}")));
     }
@@ -1005,7 +1005,7 @@ fn adc_enables(
     let Some(adc) = device.peripherals.iter().find(|p| p.kind == "adc") else { return Vec::new() };
     let input = |x: u16| functions.analog.get(&format!("{}.A{x}", adc.name)).map(|&net| (x, net));
     let inputs: Vec<(u16, NetId)> = (0..16).filter_map(input).collect();
-    inputs.into_iter().map(|(x, net)| (1 << x, sim.add_driver(net, INTERNAL))).collect()
+    inputs.into_iter().map(|(x, net)| (1 << x, sim.driver_add(net, INTERNAL))).collect()
 }
 
 /// The fastest clock that a peripheral of `device` may count at a pin: the
@@ -1032,7 +1032,7 @@ fn timer(
 ) -> Result<timer_a::Timer<Shared>, String> {
     let name = &peripheral.name;
     let outputs = (0..timer_a::blocks(peripheral))
-        .map(|x| sim.add_driver(functions.outputs[&format!("{name}.OUT{x}")], INTERNAL))
+        .map(|x| sim.driver_add(functions.outputs[&format!("{name}.OUT{x}")], INTERNAL))
         .collect();
     let limit = pin_limit(device, "fTA")?;
     timer_a::new::<Shared>(device, peripheral, (pins, &BTreeMap::new()), (outputs, limit))
@@ -1041,7 +1041,7 @@ fn timer(
 /// Add the eUSCI `peripheral` of `device`, A or B, to `peripherals`: it
 /// drives the nets of its outputs in `functions` and reads its inputs from
 /// `pins`.
-fn push_eusci(
+fn eusci_push(
     device: &Description,
     peripheral: &PeripheralDescription,
     (pins, functions): (&Pins, &Functions),
@@ -1052,14 +1052,14 @@ fn push_eusci(
     let drivers = spi_drivers(name, functions, sim);
     if peripheral.kind == "eusci_b" {
         let net = |signal| functions.outputs[&format!("{name}.{signal}")];
-        let [scl, sda] = ["SCL", "SDA"].map(|signal| sim.add_driver(net(signal), INTERNAL));
+        let [scl, sda] = ["SCL", "SDA"].map(|signal| sim.driver_add(net(signal), INTERNAL));
         let i2c = i2c::Drivers { scl, sda };
         let limit = pin_limit(device, "feUSCI(I2C)")?;
         let new = fr2xx::eusci_b::new(device, peripheral, pins, (drivers, limit), i2c)?;
         return Ok(peripherals.push(name, new));
     }
     let txd = functions.outputs[&format!("{name}.TXD")];
-    let driver = sim.add_driver(txd, INTERNAL);
+    let driver = sim.driver_add(txd, INTERNAL);
     let limit = pin_limit(device, "feUSCI(UART)")?;
     let new = fr2xx::eusci_a::new(device, peripheral, pins, (txd, driver), (drivers, limit))?;
     Ok(peripherals.push(name, new))
@@ -1070,7 +1070,7 @@ fn push_eusci(
 fn spi_drivers(name: &str, functions: &Functions, sim: &mut Builder) -> spi::Drivers {
     let net = |signal| functions.outputs[&format!("{name}.{signal}")];
     let [clk, simo, somi] =
-        ["CLK", "SIMO", "SOMI"].map(|signal| sim.add_driver(net(signal), INTERNAL));
+        ["CLK", "SIMO", "SOMI"].map(|signal| sim.driver_add(net(signal), INTERNAL));
     spi::Drivers { clk, simo, somi }
 }
 
@@ -1091,7 +1091,7 @@ fn rst(
     let sfr = device.peripherals.iter().find(|p| p.kind == "sfr");
     let sfrrpcr = sfr.and_then(|sfr| sfr.registers.iter().find(|r| r.name == "SFRRPCR"));
     let Some(sfrrpcr) = sfrrpcr else { return Err("its SFRs have no SFRRPCR".to_owned()) };
-    let pull = sim.add_driver(pin.net, pad_drivers.of(&pad.name));
+    let pull = sim.driver_add(pin.net, pad_drivers.of(&pad.name));
     Ok(Rst { pin, pull, sfrrpcr: sfrrpcr.address })
 }
 
@@ -1136,7 +1136,7 @@ struct Parts<'a> {
 
 /// Add the peripheral `peripheral` of `parts.device` to `peripherals`, one
 /// that needs no more than `parts`, or one without a model.
-fn push_peripheral(
+fn peripheral_push(
     peripheral: &PeripheralDescription,
     parts: &Parts,
     peripherals: &mut Peripherals,
@@ -1161,7 +1161,7 @@ fn push_peripheral(
         "crc" => peripherals.push(name, Crc::new(base)),
         "mpy32" => peripherals.push(name, Mpy32::new(base)),
         "rtc" => {
-            let wake = sim.add_driver(wake, INTERNAL);
+            let wake = sim.driver_add(wake, INTERNAL);
             peripherals.push(name, fr2xx::rtc::new(peripheral, (lock, wake))?)
         }
         _ => peripherals.push(name, Unmodelled::new(peripheral)),
@@ -1222,13 +1222,13 @@ fn claim_all(id: PeripheralId, range: Range<u32>, map: &mut AddressMap) -> Range
 /// in `chip`: the watchdog, the timers, the RTC, the ADC and eUSCI, whose
 /// domains follow MCLK until they count a clock, see [`crate::bcs::Counting`].
 /// The chip has a peripheral for each of the description's, in its order.
-fn place_counters(device: &Description, chip: &mut Chip) {
+fn counters_place(device: &Description, chip: &mut Chip) {
     for (index, peripheral) in device.peripherals.iter().enumerate() {
         if matches!(
             &peripheral.kind[..],
             "wdt_a" | "timer_a3" | "timer_a2" | "eusci_a" | "eusci_b" | "rtc" | "adc"
         ) {
-            let domain = chip.add_following_oscillator();
+            let domain = chip.oscillator_add_following();
             chip.place(PeripheralId::from_index(index), domain);
         }
     }
@@ -1349,9 +1349,9 @@ impl Core for Processor {
         let pad_drivers = pad_drivers(device, &params, sim).map_err(refuse)?;
         let rst = rst(device, (&pins, &pad_drivers), sim).map_err(refuse)?;
         let functions = functions(device, sim);
-        let lock = sim.add_net("PMM.LOCKLPM5");
-        let lock_driver = sim.add_driver(lock, INTERNAL);
-        let wake = sim.add_net("PMM.WAKE");
+        let lock = sim.net_add("PMM.LOCKLPM5");
+        let lock_driver = sim.driver_add(lock, INTERNAL);
+        let wake = sim.net_add("PMM.WAKE");
         let cs = clock_system(device, &params, &dco, sim).map_err(refuse)?;
         let shared = Shared::new(device, cs.clocks()).map_err(refuse)?;
         let mclk = cs.reset_hz();
@@ -1385,13 +1385,13 @@ impl Core for Processor {
                 }
                 "eusci_a" | "eusci_b" => {
                     let wired = (&pins, &functions);
-                    push_eusci(device, peripheral, wired, &mut peripherals, sim).map_err(refuse)?
+                    eusci_push(device, peripheral, wired, &mut peripherals, sim).map_err(refuse)?
                 }
                 "cs" => match cs.take() {
                     Some(cs) => peripherals.push(name, cs),
                     None => return Err(refuse("it has more than one clock system".to_owned())),
                 },
-                _ => push_peripheral(peripheral, &parts, &mut peripherals, sim).map_err(refuse)?,
+                _ => peripheral_push(peripheral, &parts, &mut peripherals, sim).map_err(refuse)?,
             };
             // SFRRPCR is the reset logic's.
             let claimed = peripheral.registers.iter().filter(|r| r.address != rst.sfrrpcr);
@@ -1409,7 +1409,7 @@ impl Core for Processor {
         }
         let shared = SharedState::new(shared);
         let mut chip = Chip::new(Io::new(peripherals, map), mclk).with_shared(shared);
-        place_counters(device, &mut chip);
+        counters_place(device, &mut chip);
         let processor = Processor::new(nonmaskable(device), system_nmi(device), blank_sleeps);
         Ok(Machine::new(device.name.clone(), processor, memory, chip, nets(&pins)))
     }
@@ -1439,7 +1439,7 @@ impl Core for Processor {
         // The chip's lines end at 63.
         let lines = lines.low();
         self.check_returned(lines)?;
-        self.cpu.set_requests(self.requests(lines));
+        self.cpu.requests_set(self.requests(lines));
         self.requested = lines != 0;
         let before = self.cpu.registers();
         let mut bus = ChipBus::new(mem, chip);
@@ -1479,7 +1479,7 @@ impl Core for Processor {
         if self.returned.is_some_and(|vector| lines & 1 << vector == 0) {
             self.returned = None;
         }
-        self.cpu.set_requests(self.requests(lines));
+        self.cpu.requests_set(self.requests(lines));
         self.cpu.next_interrupt().is_some()
     }
 

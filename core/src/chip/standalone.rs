@@ -28,7 +28,7 @@ impl<C: Core> Standalone<C> {
     /// It is on the typical voltage that its description gives a supply, or
     /// else on the highest that suits them all. Where the description gives
     /// none, no source holds a voltage between the rails. See
-    /// [`Standalone::set_volts`].
+    /// [`Standalone::volts_set`].
     pub fn new(config: impl Into<C::Config>) -> Result<Self, BuildError> {
         Standalone::wired(config, |_, _, chip| chip)
     }
@@ -55,8 +55,8 @@ impl<C: Core> Standalone<C> {
     ) -> Result<Self, BuildError> {
         let config = config.into();
         let rails = match nominal(&C::supplies(&config)) {
-            Some(volts) => sim.add_supply("VCC", "GND", volts),
-            None => sim.add_rails("VCC", "GND"),
+            Some(volts) => sim.supply_add("VCC", "GND", volts),
+            None => sim.rails_add("VCC", "GND"),
         };
         let chip = wire(&mut sim, rails, Machine::builder("U1", config).rails(rails));
         let id = chip.build(&mut sim)?;
@@ -64,11 +64,11 @@ impl<C: Core> Standalone<C> {
     }
 
     /// Put the chip on a supply of `volts`, from now on.
-    pub fn set_volts(&mut self, volts: impl Into<Voltage>) {
+    pub fn volts_set(&mut self, volts: impl Into<Voltage>) {
         let Rails { vcc, gnd } = self.rails;
         match self.sim.nets().source_between(vcc, gnd) {
-            Some(source) => self.sim.set_source(source, volts),
-            None => _ = self.sim.add_source(vcc, gnd, volts),
+            Some(source) => self.sim.source_set(source, volts),
+            None => _ = self.sim.source_add(vcc, gnd, volts),
         }
     }
 
@@ -104,8 +104,8 @@ impl<C: Core> Standalone<C> {
 
     /// Change a driver at a future time. This is how a test puts a waveform
     /// on a net with exact timing.
-    pub fn schedule_drive(&mut self, driver: DriverId, drive: Drive, time: Time) {
-        self.sim.schedule_drive(driver, drive, time);
+    pub fn driver_schedule(&mut self, driver: DriverId, drive: Drive, time: Time) {
+        self.sim.driver_schedule(driver, drive, time);
     }
 
     /// Reset the chip after `cause`: see [`Machine::reset_in`].

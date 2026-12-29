@@ -426,7 +426,7 @@ impl Channel {
 
     /// Take a beat `value` from the source, which the FIFO has at the end of
     /// cycle `at`.
-    pub fn take_beat(&mut self, value: u32, at: u64) {
+    pub fn beat_take(&mut self, value: u32, at: u64) {
         let (width, kept) = (self.source_width(), self.footprints().0);
         let mut bytes = value.to_le_bytes();
         // Section 17.4.10: with SBX, "the two bytes of the unaligned half-word
@@ -474,12 +474,12 @@ impl Channel {
     }
 
     /// The destination port is granted for `beats`.
-    pub fn grant_write(&mut self, beats: u32) {
+    pub fn write_grant(&mut self, beats: u32) {
         self.leaving = beats * self.footprints().1;
     }
 
     /// The next beat to the destination, off the FIFO.
-    pub fn give_beat(&mut self) -> u32 {
+    pub fn beat_give(&mut self) -> u32 {
         let len = self.footprints().1 as usize;
         self.leaving = self.leaving.saturating_sub(len as u32);
         let mut bytes = [0; 4];
@@ -578,7 +578,7 @@ impl Channel {
     }
 
     /// Begin a block of the item.
-    pub fn start_block(&mut self) {
+    pub fn block_start(&mut self) {
         self.out = 0;
         self.block_begun = false;
     }
@@ -590,7 +590,7 @@ impl Channel {
     }
 
     /// Give BNDT and BRC the values that were programmed.
-    pub fn restore_counts(&mut self) {
+    pub fn counts_restore(&mut self) {
         self.bndt = self.block();
         self.brc = (self.br1 & BRC) >> BRC.trailing_zeros();
     }
@@ -608,7 +608,7 @@ impl Channel {
     // ---- the trigger ----
 
     /// Take the trigger's edges up to `now`, at `cycle`.
-    pub fn follow_trigger(&mut self, nets: &Nets, now: Time, cycle: u64) {
+    pub fn trigger_follow(&mut self, nets: &Nets, now: Time, cycle: u64) {
         if self.trigger.as_mut().is_some_and(|trigger| trigger.follow(nets, now)) {
             self.raise(TOF, cycle);
         }
@@ -641,7 +641,7 @@ impl Channel {
         self.raised_at[flag.trailing_zeros() as usize] = cycle;
     }
 
-    pub fn clear_flags(&mut self, flags: u32) {
+    pub fn flags_clear(&mut self, flags: u32) {
         self.flags &= !flags;
     }
 

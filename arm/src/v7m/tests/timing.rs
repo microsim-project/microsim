@@ -207,7 +207,7 @@ fn cps_and_msr_take_2_cycles_where_they_mask_more() {
 /// that halts. IRQ 0 is enabled.
 fn exception_machine(main: &[u8]) -> M4 {
     let mut m = Machine::cortex_m4();
-    m.load(&parse_elf(main, EM_ARM).unwrap()).unwrap();
+    m.load(&elf_parse(main, EM_ARM).unwrap()).unwrap();
     m.reset().unwrap();
     // NVIC_ISER0, as a debugger would write it.
     m.cpu.scs.write(0x100, Size::Word, 1, 0, 0).unwrap();

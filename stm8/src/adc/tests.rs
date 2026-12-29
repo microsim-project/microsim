@@ -10,7 +10,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::SourceId;
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use crate::chip::{Config, Standalone};
 use crate::description::Description;
@@ -66,8 +66,8 @@ struct Bench {
 fn chip_of(device: &'static Description, hex: &str) -> Standalone {
     let mut mcu =
         Standalone::new(Config::new(device).params(Param::Typical).skip_start_up()).unwrap();
-    mcu.set_volts(5.0);
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.volts_set(5.0);
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu
 }
 
@@ -86,7 +86,7 @@ fn bench_running(hex: &str, volts: f64) -> Bench {
 fn bench_on(mut mcu: Standalone, volts: f64) -> Bench {
     let pin = mcu.pad("PD2").unwrap();
     let gnd = mcu.rails.gnd;
-    let source = mcu.sim.add_source(pin, gnd, volts);
+    let source = mcu.sim.source_add(pin, gnd, volts);
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     let mut b = Bench { mcu, source };
     b.set(CSR, AIN3);
@@ -163,7 +163,7 @@ impl Bench {
     fn convert(&mut self, volts: f64) -> u32 {
         let csr = self.read(CSR);
         self.set(CSR, csr & !EOC);
-        self.mcu.sim.set_source(self.source, volts);
+        self.mcu.sim.source_set(self.source, volts);
         self.start();
         self.until_eoc();
         self.left()
@@ -255,7 +255,7 @@ fn a_conversion_samples_the_pin_for_its_first_3_cycles_of_fadc() {
         b.power_up(ADON);
         let start = b.start();
         b.at(start + change);
-        b.mcu.sim.set_source(b.source, 4.0);
+        b.mcu.sim.source_set(b.source, 4.0);
         b.until_eoc();
         assert_eq!(b.left(), code, "the pin changing {change} cycles in");
     }
@@ -297,7 +297,7 @@ fn changing_the_channel_during_a_conversion_starts_it_again() {
     let mut b = bench(2.5);
     let pd3 = b.mcu.pad("PD3").unwrap();
     let gnd = b.mcu.rails.gnd;
-    b.mcu.sim.add_source(pd3, gnd, 1.0);
+    b.mcu.sim.source_add(pd3, gnd, 1.0);
     b.power_up(ADON);
     let start = b.start();
     b.at(start + 10);
@@ -354,7 +354,7 @@ fn reading_the_first_byte_of_dr_holds_the_other_for_its_read() {
     let start = b.start();
     b.until_eoc();
     assert_eq!(b.read(DRL), 0xCC);
-    b.mcu.sim.set_source(b.source, 4.0);
+    b.mcu.sim.source_set(b.source, 4.0);
     b.at(start + 2 * CONVERSION + 1);
     assert_eq!(b.read(DRH), 0);
     assert_eq!(b.right(), 819);
@@ -467,7 +467,7 @@ fn eoc_with_eocie_requests_the_interrupt() {
 fn fadc_above_its_most_is_a_finding() {
     for (volts, spsel, finding) in [(5.0, 0b001, false), (5.0, 0b000, true), (3.3, 0b001, true)] {
         let mut b = bench(1.0);
-        b.mcu.set_volts(volts);
+        b.mcu.volts_set(volts);
         b.mcu.sim.allow(FindingKind::ClockFrequency);
         b.set(CLK_CKDIVR, 0x00);
         b.set(CR1, spsel << 4 | ADON);
@@ -490,8 +490,8 @@ fn an_hsi_that_is_off_keeps_fadc_within_its_limits() {
     for (param, ckdivr, spsel) in [(Param::Maximum, 0x00, 0b010), (Param::Minimum, 0x18, 0b000)] {
         let config = Config::new(stm8s103::device()).params(param).skip_start_up();
         let mut mcu = Standalone::new(config).unwrap();
-        mcu.set_volts(3.3);
-        mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
+        mcu.volts_set(3.3);
+        mcu.load(&ihex_parse(stm8_asm!("wfi")).unwrap()).unwrap();
         let mut b = bench_on(mcu, 1.0);
         b.set(CLK_CKDIVR, ckdivr);
         b.set(CR1, spsel << 4 | ADON);
@@ -563,19 +563,19 @@ fn stm8s207(vref: Option<f64>, volts: f64) -> Bench {
         let chip = chip.supply("19", rails.vcc);
         match vref {
             Some(vref) => {
-                let net = sim.add_net("VREF+");
-                sim.add_source(net, rails.gnd, vref);
+                let net = sim.net_add("VREF+");
+                sim.source_add(net, rails.gnd, vref);
                 chip.supply("18", net).supply("21", rails.gnd)
             }
             None => chip,
         }
     })
     .unwrap();
-    mcu.set_volts(5.0);
-    mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
+    mcu.volts_set(5.0);
+    mcu.load(&ihex_parse(stm8_asm!("wfi")).unwrap()).unwrap();
     let pin = mcu.pad("PB0").unwrap();
     let gnd = mcu.rails.gnd;
-    let source = mcu.sim.add_source(pin, gnd, volts);
+    let source = mcu.sim.source_add(pin, gnd, volts);
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     Bench { mcu, source }
 }
@@ -699,7 +699,7 @@ fn halt_mode_switches_adc1_off() {
     );
     let pin = mcu.pad("PD2").unwrap();
     let gnd = mcu.rails.gnd;
-    mcu.sim.add_source(pin, gnd, 2.5);
+    mcu.sim.source_add(pin, gnd, 2.5);
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     assert_eq!(mcu.read(CR1, Size::Byte), Ok(0));
     assert_eq!(mcu.read(CSR, Size::Byte), Ok(AIN3));

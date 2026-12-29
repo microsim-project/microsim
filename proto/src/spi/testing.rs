@@ -35,9 +35,9 @@ impl Controller {
         let controller = Controller {
             cx: sim.cx(),
             pins,
-            cs: sim.add_driver(pins.cs, Electrical::PLACEHOLDER),
-            clk: sim.add_driver(pins.clk, Electrical::PLACEHOLDER),
-            di: sim.add_driver(pins.di, Electrical::PLACEHOLDER),
+            cs: sim.driver_add(pins.cs, Electrical::PLACEHOLDER),
+            clk: sim.driver_add(pins.clk, Electrical::PLACEHOLDER),
+            di: sim.driver_add(pins.di, Electrical::PLACEHOLDER),
             half: HALF,
             mode_3: false,
         };

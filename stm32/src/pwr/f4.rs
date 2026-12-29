@@ -122,7 +122,7 @@ impl Pwr {
     }
 
     /// Take a new PWR_CR. CSBF and CWUF read 0, and have no flag to clear.
-    fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(CR_KEPT | CSBF | CWUF | PVDE | ADCDC1 | FMSSR | FISSR) != 0 {
             return refused("setting a reserved bit of PWR_CR");
         }
@@ -148,7 +148,7 @@ impl Pwr {
     }
 
     /// Take a new PWR_CSR, whose flags are read-only.
-    fn write_csr(value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn csr_write(value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         if value & !(EWUP | BRE | CSR_FLAGS) != 0 {
             return refused("setting a reserved bit of PWR_CSR");
         }
@@ -186,8 +186,8 @@ impl MemoryMapped for Pwr {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match self.check(addr, size, cx)? {
-            CR => self.write_cr(value, cx),
-            _ => Pwr::write_csr(value, cx),
+            CR => self.cr_write(value, cx),
+            _ => Pwr::csr_write(value, cx),
         }
     }
 }
@@ -204,7 +204,7 @@ impl Peripheral for Pwr {
 
     /// RCC's PWRRST puts PWR_CR back, and DBP and the voltage scale with it.
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.write_cr(CR_RESET, cx)
+        self.cr_write(CR_RESET, cx)
     }
 }
 

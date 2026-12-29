@@ -8,7 +8,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::Level;
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{in_chip, in_u1, named, of_u1};
@@ -37,7 +37,7 @@ const MAX_CYCLES: u64 = 10_000;
 fn chip(hex: &str) -> Standalone {
     let config = Config::new(stm8s103::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu
 }
 
@@ -321,7 +321,7 @@ fn what_is_not_modelled_faults() {
 fn idle_stm8s105() -> Standalone {
     let config = Config::new(stm8s105::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(stm8_asm!("wfi")).unwrap()).unwrap();
+    mcu.load(&ihex_parse(stm8_asm!("wfi")).unwrap()).unwrap();
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     mcu
 }

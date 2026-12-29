@@ -45,7 +45,7 @@ fn bench() -> Bench {
         .enable(RCC_APBENR2, LCDEN)
         .enable(RCC_APBENR1, 1 << 28)
         .enable(PWR_CR1, 1 << 8);
-    b.mcu.set_volts(3.0);
+    b.mcu.volts_set(3.0);
     b.at(100).or(RCC_CSR, 1).or(RCC_BDCR, LSCOEN).at(lsi_edge(100, FIRST) - 20);
     b
 }
@@ -183,7 +183,7 @@ fn contrast_lowers_the_voltage() {
 fn the_voltages_follow_vcc() {
     let mut b = bench();
     b.set(reg::POEN1, 0xEFF).set(reg::CR0, HIGH | STATIC | FAST | EN).at(half_at(1, 32) + 2);
-    b.mcu.set_volts(2.4);
+    b.mcu.volts_set(2.4);
     b.at(half_at(2, 32) + 2);
     assert_eq!(volts(&b, "PA9"), Some(2.4));
 }
@@ -195,8 +195,8 @@ fn bsel_selects_the_resistance_behind_the_voltages() {
     for (bsel, ohms) in [(0b100, 270_000), (0b010, 135_000), (0b110, 90_000)] {
         let mut b = bench();
         let ends = [b.mcu.pad("PA9").unwrap(), b.mcu.rails.gnd];
-        let mut load = b.mcu.sim.build_component("R1", None);
-        load.add_element(Element::Resistor { ends, resistance: Resistance::from_ohms(ohms) });
+        let mut load = b.mcu.sim.component_build("R1", None);
+        load.element_add(Element::Resistor { ends, resistance: Resistance::from_ohms(ohms) });
         drop(load);
         b.set(reg::POEN1, 0xEFF).set(reg::CR0, bsel << 9 | STATIC | FAST | EN);
         b.at(half_at(0, 32) + 2);

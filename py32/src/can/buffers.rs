@@ -569,7 +569,7 @@ impl Transmit {
         }
     }
 
-    pub fn write_slot(
+    pub fn slot_write(
         &mut self,
         pointer: usize,
         offset: u32,
@@ -587,7 +587,7 @@ impl Transmit {
     }
 
     /// TBF is written as 1.
-    pub fn fill_slot(&mut self, pointer: usize) -> Result<(), PeripheralFault> {
+    pub fn slot_fill(&mut self, pointer: usize) -> Result<(), PeripheralFault> {
         if self.filled[pointer].is_none() {
             self.filled[pointer] = Some(self.written_slot(pointer).slot()?);
         }
@@ -625,7 +625,7 @@ impl Transmit {
 
     /// A stop trigger says to end sending `slot`. Returns whether that dropped
     /// the message. One that is being sent waits for how that goes.
-    pub fn stop_slot(&mut self, slot: usize) -> bool {
+    pub fn slot_stop(&mut self, slot: usize) -> bool {
         let Some(triggered) = self.triggered.as_mut().filter(|now| now.slot == slot) else {
             return false;
         };
@@ -638,7 +638,7 @@ impl Transmit {
 
     /// The window of a single shot has ended. Returns whether that dropped the
     /// message, which it does not once that is being sent.
-    pub fn close_window(&mut self) -> bool {
+    pub fn window_close(&mut self) -> bool {
         self.current.is_none()
             && self.triggered.is_some_and(|triggered| triggered.once)
             && self.drop_triggered()

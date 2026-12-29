@@ -19,7 +19,7 @@ fn mcusr(mcu: &mut Standalone) -> u32 {
     mcu.read(u32::from(MCUSR), Size::Byte).unwrap()
 }
 
-fn write_mcusr(mcu: &mut Standalone, value: u32) -> Result<(), Fault> {
+fn mcusr_write(mcu: &mut Standalone, value: u32) -> Result<(), Fault> {
     mcu.write(u32::from(MCUSR), Size::Byte, value)
 }
 
@@ -40,7 +40,7 @@ fn an_external_reset_sets_extrf_and_keeps_the_other_flags() {
     let mut mcu = chip();
     assert_eq!(mcu.reset(Reset::External), Ok(()));
     assert_eq!(mcusr(&mut mcu), 0b0011);
-    assert_eq!(write_mcusr(&mut mcu, 0), Ok(()));
+    assert_eq!(mcusr_write(&mut mcu, 0), Ok(()));
     assert_eq!(mcu.reset(Reset::External), Ok(()));
     assert_eq!(mcusr(&mut mcu), 0b0010);
 }
@@ -55,7 +55,7 @@ fn a_watchdog_reset_sets_wdrf_and_keeps_the_other_flags() {
     assert_eq!(mcu.reset(Reset::External), Ok(()));
     assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
     assert_eq!(mcusr(&mut mcu), 0b1011);
-    assert_eq!(write_mcusr(&mut mcu, 0b0011), Ok(()));
+    assert_eq!(mcusr_write(&mut mcu, 0b0011), Ok(()));
     assert_eq!(mcusr(&mut mcu), 0b0011);
 }
 
@@ -68,7 +68,7 @@ fn a_power_on_reset_sets_porf_and_clears_the_other_flags() {
     let mut mcu = chip();
     assert_eq!(mcu.reset(Reset::External), Ok(()));
     assert_eq!(mcu.reset(Reset::Watchdog), Ok(()));
-    assert_eq!(write_mcusr(&mut mcu, 0b1010), Ok(()));
+    assert_eq!(mcusr_write(&mut mcu, 0b1010), Ok(()));
     assert_eq!(mcu.reset(Reset::PowerOn), Ok(()));
     assert_eq!(mcusr(&mut mcu), 0b0001);
 }
@@ -82,9 +82,9 @@ fn a_power_on_reset_sets_porf_and_clears_the_other_flags() {
 fn a_flag_is_cleared_by_writing_a_zero() {
     let mut mcu = chip();
     assert_eq!(mcu.reset(Reset::External), Ok(()));
-    assert_eq!(write_mcusr(&mut mcu, 0b0010), Ok(()));
+    assert_eq!(mcusr_write(&mut mcu, 0b0010), Ok(()));
     assert_eq!(mcusr(&mut mcu), 0b0010);
-    assert_eq!(write_mcusr(&mut mcu, 0), Ok(()));
+    assert_eq!(mcusr_write(&mut mcu, 0), Ok(()));
     assert_eq!(mcusr(&mut mcu), 0);
 }
 
@@ -101,11 +101,11 @@ fn a_reset_by_the_usb_bus_sets_usbrf_and_keeps_the_other_flags() {
             .unwrap();
         assert_eq!(mcu.reset(Reset::Usb), Ok(()));
         assert_eq!(mcusr(&mut mcu), 0b10_0001);
-        assert_eq!(write_mcusr(&mut mcu, 0b10_0000), Ok(()));
+        assert_eq!(mcusr_write(&mut mcu, 0b10_0000), Ok(()));
         assert_eq!(mcusr(&mut mcu), 0b10_0000);
-        assert_eq!(write_mcusr(&mut mcu, 0), Ok(()));
+        assert_eq!(mcusr_write(&mut mcu, 0), Ok(()));
         assert_eq!(mcusr(&mut mcu), 0);
-        assert!(write_mcusr(&mut mcu, 0b10_0000).is_err());
+        assert!(mcusr_write(&mut mcu, 0b10_0000).is_err());
         assert_eq!(mcu.reset(Reset::Usb), Ok(()));
         assert_eq!(mcu.reset(Reset::PowerOn), Ok(()));
         assert_eq!(mcusr(&mut mcu), 0b0001);
@@ -129,7 +129,7 @@ fn writing_a_one_to_a_clear_flag_is_undefined() {
     let mut mcu = chip();
     let fault = PeripheralFault::Undefined { what: "writing a one to a clear reset flag in MCUSR" };
     let fault = in_atmega328p(in_peripheral("SYSTEM", fault));
-    assert_eq!(write_mcusr(&mut mcu, 0b0011), Err(fault));
+    assert_eq!(mcusr_write(&mut mcu, 0b0011), Err(fault));
     assert_eq!(mcusr(&mut mcu), 0b0001);
 }
 
@@ -139,7 +139,7 @@ fn writing_a_one_to_a_clear_flag_is_undefined() {
 #[test]
 fn the_reserved_bits_read_as_zero() {
     let mut mcu = chip();
-    assert_eq!(write_mcusr(&mut mcu, 0xF1), Ok(()));
+    assert_eq!(mcusr_write(&mut mcu, 0xF1), Ok(()));
     assert_eq!(mcusr(&mut mcu), 0b0001);
 }
 

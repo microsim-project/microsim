@@ -3,7 +3,7 @@
 
 use microsim_asm::msp430_asm;
 use microsim_core::ComponentFault;
-use microsim_loader::{EM_MSP430, parse_elf};
+use microsim_loader::{EM_MSP430, elf_parse};
 
 use crate::{Access, Answer, Bus, Cpu, Requests, Step, Width};
 
@@ -54,7 +54,7 @@ impl Bus for Waits {
 /// A core that has started the program, and its bus.
 fn core(elf: &[u8]) -> (Cpu, Waits) {
     let mut mem = vec![0xFF; 0x1_0000];
-    for segment in parse_elf(elf, EM_MSP430).unwrap() {
+    for segment in elf_parse(elf, EM_MSP430).unwrap() {
         let start = segment.addr as usize;
         mem[start..start + segment.data.len()].copy_from_slice(&segment.data);
     }
@@ -135,7 +135,7 @@ fn an_interrupt_waits_for_its_stack() {
     for _ in 0..3 {
         cpu.step(&mut bus).unwrap();
     }
-    cpu.set_requests(Requests { maskable: 1 << 3, nonmaskable: 0 });
+    cpu.requests_set(Requests { maskable: 1 << 3, nonmaskable: 0 });
     assert!(matches!(
         cpu.step(&mut bus),
         Ok(Step::Waiting { access: Access::Write(0x00FE, ..), .. })

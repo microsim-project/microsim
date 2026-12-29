@@ -222,17 +222,17 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 }
 
 /// Add the PY32F002B's LPTIM.
-pub fn add_f002b(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn f002b_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(description, F002B, cx);
 }
 
 /// Add the PY32F002B-C's LPTIM, which has a rule for its prescaler.
-pub fn add_f002b_c(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn f002b_c_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(description, F002B_C, cx);
 }
 
 /// Add the PY32F040's LPTIM.
-pub fn add_f040(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn f040_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(description, if cx.is_revision(&["C"]) { F040_C } else { F040 }, cx);
 }
 
@@ -441,7 +441,7 @@ impl Regs {
                     if self.traits.flags & ARROK != 0 {
                         self.arrok.raise(kernel.cycle_of(at, cx));
                     }
-                    self.take_arr(at)?;
+                    self.arr_take(at)?;
                 }
                 Event::Reset => {
                     self.reset = None;
@@ -477,7 +477,7 @@ impl Regs {
     }
 
     /// Take the LPTIM_ARR that has arrived at kernel edge `at`.
-    fn take_arr(&mut self, at: u64) -> Result<(), PeripheralFault> {
+    fn arr_take(&mut self, at: u64) -> Result<(), PeripheralFault> {
         match self.counter {
             Counter::Stopped(_) => self.arr = self.written,
             _ if self.cfgr & PRELOAD != 0 => self.preload = Some(self.written),
@@ -512,7 +512,7 @@ impl Regs {
             Some(Kernel::Pclk { .. }) if self.next_event().is_none() => Hold::Idle,
             Some(Kernel::Pclk { .. }) => Hold::Working("an LPTIM"),
         };
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
     }
 
     /// When to wake next: at the next event, and at the cycle after a flag
@@ -586,7 +586,7 @@ impl Regs {
 
     /// Report what the application note rules out of the `kernel` clock that
     /// the LPTIM is enabled on.
-    fn check_kernel(&self, kernel: Kernel, cx: &mut BusCx) {
+    fn kernel_check(&self, kernel: Kernel, cx: &mut BusCx) {
         let by = match kernel {
             Kernel::Pclk { .. } if self.traits.note != Note::None && self.prescaler() == 1 => {
                 "enabling the LPTIM on PCLK with a prescaler of 1"
@@ -628,7 +628,7 @@ impl Regs {
             | bit(self.rstare, RSTARE)
     }
 
-    fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !self.traits.cr != 0 {
             return refused("a reserved bit of LPTIM_CR");
         }
@@ -661,7 +661,7 @@ impl Regs {
                 if on_pclk && self.prescaler() < self.traits.least_on_pclk {
                     return refused("enabling the LPTIM on PCLK with a prescaler of 1");
                 }
-                self.check_kernel(kernel, cx);
+                self.kernel_check(kernel, cx);
                 let from = kernel.after(2 * self.prescaler(), cx);
                 self.enabled = Some(Enabled { kernel, from });
                 kernel.hold(true, cx);
@@ -696,7 +696,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_arr(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn arr_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         let Ok(value) = u16::try_from(value) else {
             return refused("a reserved bit of LPTIM_ARR");
         };
@@ -716,7 +716,7 @@ impl Regs {
     }
 
     /// LPTIM_CNT, which a read resets with RSTARE (section 21.3.8).
-    fn read_cnt(&mut self, cx: &mut BusCx) -> u32 {
+    fn cnt_read(&mut self, cx: &mut BusCx) -> u32 {
         let now = self.enabled.and_then(|enabled| enabled.kernel.now(cx));
         let count = self.count_at(now);
         if self.rstare {
@@ -758,7 +758,7 @@ impl MemoryMapped for Regs {
             reg::CFGR => self.cfgr,
             reg::CR => self.cr(),
             reg::ARR => u32::from(self.written),
-            reg::CNT => self.read_cnt(cx),
+            reg::CNT => self.cnt_read(cx),
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -810,8 +810,8 @@ impl MemoryMapped for Regs {
                 }
                 self.cfgr = value;
             }
-            reg::CR => self.write_cr(value, cx)?,
-            reg::ARR => self.write_arr(value, cx)?,
+            reg::CR => self.cr_write(value, cx)?,
+            reg::ARR => self.arr_write(value, cx)?,
             offset => return Err(self.names.no_model(offset)),
         }
         self.tell_gate(cx);
@@ -836,7 +836,7 @@ impl Registers for Regs {
         if let Some(enabled) = self.enabled {
             enabled.kernel.hold(false, cx);
         }
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, Hold::Idle);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
         self.clone_from(initial);
         Ok(())
     }

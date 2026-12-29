@@ -166,11 +166,11 @@ async fn keep(cx: Cx<Keeper>) {
     for (at, act) in plan {
         cx.until(at).await;
         cx.access(|_, bus| match act {
-            Act::Start(first) => bus.start_oscillator(domain, first),
-            Act::Stop => bus.stop_oscillator(domain),
-            Act::Switch(source) => bus.switch_oscillator(domain, source),
-            Act::Chip(hz) => bus.set_frequency(bus.cycle, hz),
-            Act::StartAnother(first) => bus.start_oscillator(another, first),
+            Act::Start(first) => bus.oscillator_start(domain, first),
+            Act::Stop => bus.oscillator_stop(domain),
+            Act::Switch(source) => bus.oscillator_switch(domain, source),
+            Act::Chip(hz) => bus.frequency_set(bus.cycle, hz),
+            Act::StartAnother(first) => bus.oscillator_start(another, first),
         });
     }
 }
@@ -233,7 +233,7 @@ fn chip_planned(
     running: bool,
     plan: Vec<(u64, Act)>,
 ) -> (Standalone<Toy>, Pins) {
-    chip_with(ops, irq_from, move |chip| chip.add_oscillator(HZ, running), plan)
+    chip_with(ops, irq_from, move |chip| chip.oscillator_add(HZ, running), plan)
 }
 
 /// [`chip_planned`], with the domain of the toggler and of a [`Listener`]
@@ -252,18 +252,18 @@ fn chip_with(
     let another = Arc::new(OnceLock::new());
     let keeper_another = another.clone();
     let peripherals = Box::new(move |b: &mut Builder| {
-        let output = b.add_net("OUTPUT");
-        let input = b.add_net("INPUT");
-        let pin = b.add_net("PIN");
-        let pins = Pins { output, pin, bench: b.add_driver(input, Electrical::PLACEHOLDER) };
+        let output = b.net_add("OUTPUT");
+        let input = b.net_add("INPUT");
+        let pin = b.net_add("PIN");
+        let pins = Pins { output, pin, bench: b.driver_add(input, Electrical::PLACEHOLDER) };
         built.set(pins).unwrap_or_else(|_| unreachable!("built once"));
         let toggler = Toggler {
-            output: b.add_driver(output, Electrical::PLACEHOLDER),
+            output: b.driver_add(output, Electrical::PLACEHOLDER),
             input,
             irq_from,
             heard: Vec::new(),
         };
-        let pin = b.add_driver(pin, Electrical::PLACEHOLDER);
+        let pin = b.driver_add(pin, Electrical::PLACEHOLDER);
         let port = Port { input: output, pin, domain: port_domain, passed: Vec::new() };
         let keeper = Keeper { domain: keeper_domain, another: keeper_another, plan };
         let mut peripherals = Peripherals::new();
@@ -280,7 +280,7 @@ fn chip_with(
         chip.place(PeripheralId::from_index(0), crystal);
         chip.place(listener_id(), crystal);
         domain.set(crystal).expect("set once");
-        another.set(chip.add_oscillator(HZ, false)).expect("set once");
+        another.set(chip.oscillator_add(HZ, false)).expect("set once");
     });
     let config = Config {
         rate: 1_000_000.into(),
@@ -352,7 +352,7 @@ fn a_peripheral_in_an_oscillator_stopped_before_its_first_edge_is_not_polled_the
 /// toggler drives.
 #[test]
 fn a_peripheral_between_the_chips_edges_sees_an_oscillators_cycle_at_the_time() {
-    let add = |chip: &mut Chip| chip.add_oscillator(4_000_000, true);
+    let add = |chip: &mut Chip| chip.oscillator_add(4_000_000, true);
     let (mut chip, _) = chip_with(&[], u64::MAX, add, Vec::new());
     let _ = chip.run_until(ns(1_600));
     let port = chip.chip.io.peripherals.typed::<Async<Port>>(PeripheralId::from_index(1));
@@ -422,7 +422,7 @@ fn the_chip_sees_an_oscillators_request_at_its_next_edge() {
 #[test]
 fn a_peripheral_in_an_oscillator_hears_a_change_when_it_comes() {
     let (mut chip, pins) = chip(&[], u64::MAX);
-    chip.schedule_drive(pins.bench, Drive::High, ns(41_300));
+    chip.driver_schedule(pins.bench, Drive::High, ns(41_300));
     let _ = chip.run_until(ns(50_000));
     assert_eq!(heard(&chip), [(16, ns(41_300))]);
 }
@@ -511,7 +511,7 @@ fn a_reset_stops_an_oscillator_stopped_at_power_on() {
 fn a_peripheral_in_a_stopped_oscillator_still_hears_a_change() {
     let plan = vec![(10, Act::Start(ns(10_300))), (20, Act::Stop)];
     let (mut chip, pins) = chip_planned(&[], u64::MAX, false, plan);
-    chip.schedule_drive(pins.bench, Drive::High, ns(41_300));
+    chip.driver_schedule(pins.bench, Drive::High, ns(41_300));
     let _ = chip.run_until(ns(50_000));
     assert_eq!(heard(&chip), [(4, ns(41_300))]);
 }
@@ -698,7 +698,7 @@ fn the_next_edge_is_the_first_at_or_after_the_time() {
 fn an_oscillator_can_follow_the_chips_clock_from_its_start() {
     let own = OscillatorSource::Own { hz: HZ, first: ns(10_500) };
     let plan = vec![(10, Act::Switch(own))];
-    let add = |chip: &mut Chip| chip.add_following_oscillator();
+    let add = |chip: &mut Chip| chip.oscillator_add_following();
     let (mut chip, pins) = chip_with(&[Op::Sleep(1_000)], u64::MAX, add, plan);
     let _ = chip.run_until(ns(20_000));
     chip.reset(Reset::External).expect("the chip resets");

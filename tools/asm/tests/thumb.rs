@@ -2,11 +2,11 @@
 //! Manual, DDI 0419E.
 
 use microsim_asm::thumb_asm;
-use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 /// The program's flash at 0x0800_0000, as halfwords.
 fn halfwords(elf: &[u8]) -> Vec<u16> {
-    let segments = parse_elf(elf, EM_ARM).unwrap();
+    let segments = elf_parse(elf, EM_ARM).unwrap();
     let flash: Vec<&Segment> = segments.iter().filter(|s| !s.data.is_empty()).collect();
     assert_eq!(flash.len(), 1, "one segment of code");
     assert_eq!(flash[0].addr, 0x0800_0000, "linked at the start of flash");

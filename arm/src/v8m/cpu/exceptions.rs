@@ -69,7 +69,7 @@ impl<Io> Cx<Cpu, Io> {
                     cpu.at = cpu.pc;
                     cpu.pc
                 });
-                self.take_exception(number, pc).await?
+                self.exception_take(number, pc).await?
             }
             Slow::Fetch => {
                 let result = self.fetched().await;
@@ -111,12 +111,12 @@ impl<Io> Cx<Cpu, Io> {
             Err(Trap::Raise(fault, why)) => {
                 let (number, at) =
                     self.with(|cpu, _| cpu.fault_handler(fault, why).map(|n| (n, cpu.at)))?;
-                self.take_exception(number, at).await
+                self.exception_take(number, at).await
             }
             Err(Trap::Svc) => {
                 let (number, pc) =
                     self.with(|cpu, _| cpu.supervisor_call().map(|n| (n, cpu.pc)))?;
-                self.take_exception(number, pc).await
+                self.exception_take(number, pc).await
             }
             Err(Trap::Restart(cycles)) => Ok(cycles),
         }
@@ -125,7 +125,7 @@ impl<Io> Cx<Cpu, Io> {
     /// Stack the registers, and enter the handler for exception `number`
     /// (DDI 0553B.z section E2.1.119, ExceptionEntry()). `return_address` is
     /// where the interrupted code carries on.
-    async fn take_exception(&self, number: u32, return_address: u32) -> Finished {
+    async fn exception_take(&self, number: u32, return_address: u32) -> Finished {
         let Frame { addr, words, len } = self.with(|cpu, _| cpu.exception_frame(return_address))?;
         let number = if self.with(|cpu, _| cpu.below_limit(addr)) {
             self.with(|cpu, _| cpu.overflow_on_entry(number, addr))?
@@ -136,14 +136,14 @@ impl<Io> Cx<Cpu, Io> {
             self.with(|cpu, _| cpu.stacked(addr, addr));
             number
         };
-        self.enter_handler(number).await?;
+        self.handler_enter(number).await?;
         Ok(if len > 8 { cycles::FP_ENTRY } else { cycles::ENTRY })
     }
 
     /// Switch to Handler mode and branch to the vector (section E2.1.122,
     /// ExceptionTaken()). The registers are already stacked, and LR is the
     /// EXC_RETURN value.
-    async fn enter_handler(&self, number: u32) -> Result<(), ComponentFault> {
+    async fn handler_enter(&self, number: u32) -> Result<(), ComponentFault> {
         let vector = self.with(|cpu, _| cpu.activate(number));
         let vector = self.read(vector, Size::Word, 9).await?;
         self.with(|cpu, _| {
@@ -159,10 +159,10 @@ impl<Io> Cx<Cpu, Io> {
     /// straight to the next handler if one is waiting (section E2.1.121,
     /// ExceptionReturn()).
     async fn exception_return(&self, exc_return: u32) -> Finished {
-        let why = match self.with(|cpu, _| cpu.leave_handler(exc_return))? {
+        let why = match self.with(|cpu, _| cpu.handler_leave(exc_return))? {
             Return::Chain(next) => {
                 self.with(|cpu, _| cpu.lr = exc_return);
-                self.enter_handler(next).await?;
+                self.handler_enter(next).await?;
                 return Ok(cycles::TAIL_CHAIN);
             }
             Return::Unstack(frame) => {
@@ -170,7 +170,7 @@ impl<Io> Cx<Cpu, Io> {
                 for (i, word) in (0..).zip(&mut words) {
                     *word = self.read(frame + 4 * i, Size::Word, 1 + i).await?;
                 }
-                match self.with(|cpu, _| cpu.unstack_check(words, exc_return))? {
+                match self.with(|cpu, _| cpu.check_unstack(words, exc_return))? {
                     None => {
                         // S0 to S15 and FPSCR, unless their lazy save never
                         // happened.
@@ -201,7 +201,7 @@ impl<Io> Cx<Cpu, Io> {
             cpu.lr = exc_return;
             Ok::<_, ComponentFault>(number)
         })?;
-        self.enter_handler(number).await?;
+        self.handler_enter(number).await?;
         Ok(cycles::TAIL_CHAIN)
     }
 }
@@ -229,7 +229,7 @@ impl Cpu {
         if !self.fpca || self.scs.lspen() {
             return Ok(Frame { addr, words, len: 8 });
         }
-        self.check_fp_context(self.privileged())?;
+        self.fp_context_check(self.privileged())?;
         words[8..24].copy_from_slice(&self.s[..16]);
         words[24] = self.fpscr;
         Ok(Frame { addr, words, len: 25 })
@@ -244,7 +244,7 @@ impl Cpu {
             let priority = self.scs.nvic.execution_priority(self.masks());
             let (privileged, thread) = (self.privileged(), self.ipsr == 0);
             let violates = self.below_limit(addr);
-            self.scs.update_fpccr(addr, violates, privileged, thread, priority);
+            self.scs.fpccr_update(addr, violates, privileged, thread, priority);
         }
         self.set_sp(sp);
         let frame_type = if self.fpca { exc_return::STANDARD_FRAME } else { 0 };
@@ -294,7 +294,7 @@ impl Cpu {
     ///
     /// Unlike in ARMv7-M, a return to Thread mode may leave other
     /// exceptions active.
-    fn leave_handler(&mut self, exc_return: u32) -> Result<Return, ComponentFault> {
+    fn handler_leave(&mut self, exc_return: u32) -> Result<Return, ComponentFault> {
         if exc_return & exc_return::CHECKED != exc_return::FIXED & exc_return::CHECKED {
             return Err(self.unpredictable_fault(
                 "an EXC_RETURN with a bit of [23:7] or bit 5 clear, or bit 6, 1 or 0 set",
@@ -356,7 +356,7 @@ impl Cpu {
     /// Whether a return can carry on with the registers unstacked, `words`
     /// (section E2.1.330, PopStack()): why it raises an INVPC UsageFault, if
     /// it does.
-    fn unstack_check(
+    fn check_unstack(
         &self,
         words: [u32; 8],
         exc_return: u32,
@@ -394,7 +394,7 @@ impl Cpu {
         if exc_return & exc_return::STANDARD_FRAME != 0 || self.scs.lspact() {
             return Ok(false);
         }
-        self.check_fp_context(exc_return & exc_return::THREAD == 0 || !self.npriv)?;
+        self.fp_context_check(exc_return & exc_return::THREAD == 0 || !self.npriv)?;
         Ok(true)
     }
 
@@ -413,7 +413,7 @@ impl Cpu {
                 self.s[..16].copy_from_slice(&state[..16]);
                 self.fpscr = state[16];
             }
-            None if extended => self.scs.set_lspact(false),
+            None if extended => self.scs.lspact_set(false),
             None => {}
         }
         self.fpca = extended;
@@ -493,7 +493,7 @@ impl Cpu {
     /// Set or clear FAULTMASK, as CPS and MSR do once they find the core
     /// privileged. It cannot be set at priority -1 or -2, where it is left
     /// as it is (sections C2.4.43 and C2.4.126).
-    pub(super) fn set_faultmask(&mut self, set: bool) {
+    pub(super) fn faultmask_set(&mut self, set: bool) {
         if !set || self.scs.nvic.execution_priority(self.masks()) > -1 {
             self.faultmask = set;
         }
@@ -503,12 +503,12 @@ impl Cpu {
 
     /// Set the interrupt request lines from the chip: bit n of word i for
     /// IRQ 64i + n. A line that is high keeps its interrupt pending.
-    pub fn set_irq_lines(&mut self, lines: &[u64]) {
-        self.event |= self.scs.nvic.set_lines(lines);
+    pub fn irq_lines_set(&mut self, lines: &[u64]) {
+        self.event |= self.scs.nvic.lines_set(lines);
     }
 
     /// Set the event register, as an event from outside the core does.
-    pub fn receive_event(&mut self) {
+    pub fn event_receive(&mut self) {
         self.event = true;
     }
 

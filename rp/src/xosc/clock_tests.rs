@@ -42,10 +42,10 @@ fn chip_and_u2(volts: f64) -> (Standalone, DriverId) {
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
     let mut chip = Standalone::new(config(&rom)).unwrap();
     let (net, gnd) = (chip.pad("XIN").unwrap(), chip.rails.gnd);
-    let vcc = chip.sim.add_net("VX");
-    chip.sim.add_source(vcc, gnd, volts);
-    let mut u2 = chip.sim.build_component("U2", None).on(Rails { vcc, gnd });
-    let driver = u2.add_driver(net, Electrical::PLACEHOLDER);
+    let vcc = chip.sim.net_add("VX");
+    chip.sim.source_add(vcc, gnd, volts);
+    let mut u2 = chip.sim.component_build("U2", None).on(Rails { vcc, gnd });
+    let driver = u2.driver_add(net, Electrical::PLACEHOLDER);
     (chip, driver)
 }
 
@@ -75,7 +75,7 @@ fn wait(chip: &mut Standalone, time: Time) -> Result<(), String> {
 
 /// Start the system PLL at 1500 MHz from 12 MHz, with post dividers of 6 and 2
 /// (section 2.18.3).
-fn start_pll(chip: &mut Standalone) {
+fn pll_start(chip: &mut Standalone) {
     release(chip, "PLL_SYS");
     write(chip, PLL_SYS + 0x8, 125);
     write(chip, PLL_SYS + 0xC, 6 << 16 | 2 << 12);
@@ -112,7 +112,7 @@ fn the_chip_runs_at_the_edges_of_the_clock_on_xin_with_the_oscillator_disabled()
 #[test]
 fn a_pll_runs_from_the_clock_on_xin() {
     let (mut chip, driver) = chip(12 * MHZ, ns(0));
-    start_pll(&mut chip);
+    pll_start(&mut chip);
     write(&mut chip, CLK_SYS_CTRL, 1);
     wait(&mut chip, ns(1_000)).unwrap();
     assert_eq!(chip.chip.clock().hz(), 125 * MHZ);
@@ -143,7 +143,7 @@ fn an_enabled_oscillator_is_stable_once_the_clock_on_xin_has_made_its_periods() 
     assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
     chip.advance_to(start + ns(2_002_900)).unwrap();
     assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED));
-    start_pll(&mut chip);
+    pll_start(&mut chip);
     write(&mut chip, CLK_REF_CTRL, REF_FROM_XOSC);
     wait(&mut chip, ns(1_000)).unwrap();
     assert_eq!(chip.chip.clock().hz(), 12 * MHZ);
@@ -187,8 +187,8 @@ fn xout_has_to_be_left_open() {
     let (mut chip, _) = chip(12 * MHZ, ns(0));
     let (rails, xout) = (chip.rails, chip.pad("XOUT").unwrap());
     let driver = {
-        let mut u3 = chip.sim.build_component("U3", None).on(rails);
-        u3.add_driver(xout, Electrical::PLACEHOLDER)
+        let mut u3 = chip.sim.component_build("U3", None).on(rails);
+        u3.driver_add(xout, Electrical::PLACEHOLDER)
     };
     chip.sim.drive(driver, Drive::Low);
     let fault = refusal(&mut chip, CLK_REF_CTRL, REF_FROM_XOSC);

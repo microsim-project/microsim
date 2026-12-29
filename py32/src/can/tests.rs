@@ -13,7 +13,7 @@ use microsim_proto::can::{Id, transceiver};
 
 use super::*;
 use crate::py32f072::{Config, device};
-use crate::testing::{Bench, HSE_PADS, RCC_APBENR1, RCC_CCIPR, RCC_CFGR, add_crystal};
+use crate::testing::{Bench, HSE_PADS, RCC_APBENR1, RCC_CCIPR, RCC_CFGR, crystal_add};
 
 mod errors;
 mod filters;
@@ -85,12 +85,12 @@ impl Bus {
         b.mcu.write(GPIOB, Size::Word, moder & !(0xF << 16) | 0b1010 << 16).unwrap();
         b.mcu.write(GPIOB + 0x24, Size::Word, 0x44).unwrap();
         let pins = Pins { rx: b.mcu.pad("PB8").unwrap(), tx: b.mcu.pad("PB9").unwrap() };
-        let mut u2 = b.mcu.sim.build_component("U2", None).on(b.mcu.rails);
-        let net = u2.add_net("CAN");
-        let pull_up = u2.add_driver(net, Electrical::PLACEHOLDER);
+        let mut u2 = b.mcu.sim.component_build("U2", None).on(b.mcu.rails);
+        let net = u2.net_add("CAN");
+        let pull_up = u2.driver_add(net, Electrical::PLACEHOLDER);
         u2.drive(pull_up, Drive::PullUp);
         transceiver(&mut u2, pins, net, Time::from_ns(200));
-        let noise = u2.add_driver(net, Electrical::PLACEHOLDER);
+        let noise = u2.driver_add(net, Electrical::PLACEHOLDER);
         let node = other.map(|bit_rate| CanNode::new(&mut u2, net, bit_rate));
         let mut bus = Bus { b, node, noise };
         bus.wait(Time::from_ms(1));
@@ -205,14 +205,14 @@ impl Bus {
     /// Have the other node send a frame.
     fn queue(&mut self, frame: Frame) {
         let node = self.other();
-        let mut part = self.b.mcu.sim.build_component("the test's script", None);
+        let mut part = self.b.mcu.sim.component_build("the test's script", None);
         part.spawn(move |_| async move { node.send(frame).await });
     }
 
     /// The frames that the other node has received by now.
     fn arrived(&mut self) -> Vec<Frame> {
         let mut node = self.other();
-        let mut part = self.b.mcu.sim.build_component("the test's script", None);
+        let mut part = self.b.mcu.sim.component_build("the test's script", None);
         let task = part.spawn(move |cx| async move {
             let mut frames = vec![];
             while let Some(frame) = cx.within(Time::from_ps(1), node.receive()).await {
@@ -221,7 +221,7 @@ impl Bus {
             frames
         });
         self.wait(Time::from_ps(1));
-        self.b.mcu.sim.take_result(&task).unwrap()
+        self.b.mcu.sim.result_take(&task).unwrap()
     }
 
     /// Hold the bus dominant for some bits.

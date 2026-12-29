@@ -7,10 +7,10 @@ use super::add;
 /// An oscillator of 10 MHz on a supply of 5 V.
 fn bench() -> (Sim, NetId, SourceId) {
     let mut sim = Sim::new();
-    let Rails { vcc, gnd } = sim.add_rails("VCC", "GND");
-    let source = sim.add_source(vcc, gnd, 5.0);
-    let out = sim.add_net("CLK");
-    let mut x1 = sim.build_component("X1", Some("10MHz")).on(Rails { vcc, gnd });
+    let Rails { vcc, gnd } = sim.rails_add("VCC", "GND");
+    let source = sim.source_add(vcc, gnd, 5.0);
+    let out = sim.net_add("CLK");
+    let mut x1 = sim.component_build("X1", Some("10MHz")).on(Rails { vcc, gnd });
     add(&mut x1, out, Frequency::from_mhz(10));
     (sim, out, source)
 }
@@ -35,10 +35,10 @@ fn an_oscillator_drives_its_frequency() {
 fn an_oscillator_without_power_stops_and_starts_again_with_a_rising_edge() {
     let (mut sim, out, source) = bench();
     sim.advance_to(Time::from_ns(330)).unwrap();
-    sim.set_source(source, 0.0);
+    sim.source_set(source, 0.0);
     sim.advance_to(Time::from_ns(420)).unwrap();
     assert_eq!(sim.nets().wave(out), Wave::Steady(Level::Floating));
-    sim.set_source(source, 5.0);
+    sim.source_set(source, 5.0);
     sim.advance_to(Time::from_us(1)).unwrap();
     assert_eq!(sim.nets().wave(out), clock(Time::from_ns(420)));
 }
@@ -47,7 +47,7 @@ fn an_oscillator_without_power_stops_and_starts_again_with_a_rising_edge() {
 #[should_panic(expected = "a clock of 0 Hz")]
 fn an_oscillator_of_no_frequency_is_refused() {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
-    let out = sim.add_net("CLK");
-    add(&mut sim.build_component("X1", None).on(rails), out, Frequency::from_hz(0));
+    let rails = sim.supply_add("VCC", "GND", 5.0);
+    let out = sim.net_add("CLK");
+    add(&mut sim.component_build("X1", None).on(rails), out, Frequency::from_hz(0));
 }

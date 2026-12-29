@@ -373,7 +373,7 @@ impl Pll {
             (_, false) => next.lock = None,
             (true, true) => {}
         }
-        switch.hold_rc(next.enabled() && next.pllfrq & PLLFRQ_PINMUX != 0, now);
+        switch.rc_hold(next.enabled() && next.pllfrq & PLLFRQ_PINMUX != 0, now);
         *self = next;
         Ok(())
     }

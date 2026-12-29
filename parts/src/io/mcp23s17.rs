@@ -217,7 +217,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     let sck = In::new(sim, pins.sck).named(LABELS.clk);
     let bus = spi::Pins { cs: pins.cs, clk: pins.sck, di: pins.si, r#do: pins.so };
     let bus = Target::new(sim, bus, timing.bus, &LABELS, SO.of(sim));
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let (mut bus, mut chip) = (bus.clone(), chip.clone());
         async move {
             // Whether CS has fallen and risen since power-up.
@@ -259,7 +259,7 @@ async fn transfer(
         bus.ignore().await;
         return Ok(());
     }
-    chip.check_reset()?;
+    chip.reset_check()?;
     let Ok(mut register) = bus.receive().await else { return Ok(()) };
     if opcode & 1 == 0 {
         // Section 3.2.3.1: a write.

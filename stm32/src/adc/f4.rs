@@ -328,7 +328,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let request_signal = dmamux::request_of(name, "");
     let request = cx.signal(&request_signal);
     let wiring = Wiring {
-        request: cx.sim.add_driver(request, INTERNAL),
+        request: cx.sim.driver_add(request, INTERNAL),
         request_signal,
         triggers: std::array::from_fn(|index| {
             cx.signal(&trigger_output_of(&format!("TIM{}", index + 1)))
@@ -431,7 +431,7 @@ async fn behaviour(cx: Cx<Regs>) {
                 }
                 if regular { regs.start(false, bus) } else { Ok(()) }
             });
-            regs.drive_outputs(bus);
+            regs.outputs_drive(bus);
             if let Err(fault) = result {
                 bus.fault(fault);
             }
@@ -589,7 +589,7 @@ impl Regs {
         }
         self.busy = busy;
         let shared = cx.shared_mut::<Shared>();
-        shared.clocks.hold_pclk(busy);
+        shared.clocks.pclk_hold(busy);
         let hold = if !busy {
             Hold::Idle
         } else if shared.clocks.divider(Apb::Two) > 1 {
@@ -598,7 +598,7 @@ impl Regs {
         } else {
             Hold::Working("an ADC")
         };
-        shared.gates.set_hold(self.gate, hold);
+        shared.gates.hold_set(self.gate, hold);
     }
 
     // ---- starts ----
@@ -628,8 +628,8 @@ impl Regs {
         if self.regular.running {
             return undefined("a start of the ADC's conversions during a conversion");
         }
-        self.check_sequence()?;
-        self.check_supply(cx)?;
+        self.sequence_check()?;
+        self.supply_check(cx)?;
         (self.regular.running, self.regular.by_software) = (true, by_software);
         if self.injected.running {
             // Section 11.3.9: "the regular sequence is executed at the end of
@@ -650,7 +650,7 @@ impl Regs {
             return undefined("a start of the ADC's injected conversions with JAUTO in ADC_CR1");
         }
         self.check_injected()?;
-        self.check_supply(cx)?;
+        self.supply_check(cx)?;
         (self.injected.running, self.injected.by_software) = (true, by_software);
         // A regular conversion under way is reset, and starts again.
         self.begin(cx.cycle, cx);
@@ -658,7 +658,7 @@ impl Regs {
     }
 
     /// Refuse modes of both groups that no document gives a meaning together.
-    fn check_modes(&self) -> Result<(), PeripheralFault> {
+    fn modes_check(&self) -> Result<(), PeripheralFault> {
         let set = |bit| self.cr1 & bit != 0;
         if set(DISCEN) && set(JDISCEN) {
             return undefined("DISCEN together with JDISCEN in ADC_CR1");
@@ -678,7 +678,7 @@ impl Regs {
     /// Refuse a start of the injected group with settings that no document
     /// gives a meaning.
     fn check_injected(&self) -> Result<(), PeripheralFault> {
-        self.check_modes()?;
+        self.modes_check()?;
         if self.cr1 & JDISCEN != 0 && self.cr1 & SCAN == 0 && self.jsqr & JL != 0 {
             return undefined("JDISCEN with several injected channels but without SCAN in ADC_CR1");
         }
@@ -686,13 +686,13 @@ impl Regs {
             return refused("the ADC's watchdog on injected channels with an offset (ADC_JOFRx)");
         }
         (0..self.injected_length())
-            .try_for_each(|position| check_channel(self.injected_at(position)))
+            .try_for_each(|position| channel_check(self.injected_at(position)))
     }
 
     /// Refuse a start of the regular sequence with settings that no document
     /// gives a meaning.
-    fn check_sequence(&self) -> Result<(), PeripheralFault> {
-        self.check_modes()?;
+    fn sequence_check(&self) -> Result<(), PeripheralFault> {
+        self.modes_check()?;
         if self.cr1 & JAUTO != 0 {
             self.check_injected()?;
         }
@@ -704,11 +704,11 @@ impl Regs {
                 return undefined("DISCEN with a sequence of channels but without SCAN in ADC_CR1");
             }
         }
-        (0..self.length()).try_for_each(|position| check_channel(self.listed_at(position)))
+        (0..self.length()).try_for_each(|position| channel_check(self.listed_at(position)))
     }
 
     /// Check VDDA, ADCCLK and tSTAB for a start.
-    fn check_supply(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn supply_check(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let vdda = self.vdda(cx)?;
         if vdda < 1.7 {
             return undefined("an ADC conversion with VDDA below 1.7 V");
@@ -829,7 +829,7 @@ impl Regs {
 
     /// Report a sample of `channel`, one inside the chip, that takes less than
     /// `least`.
-    fn check_sampling(&self, channel: usize, least: Time, by: &'static str, cx: &mut BusCx) {
+    fn sampling_check(&self, channel: usize, least: Time, by: &'static str, cx: &mut BusCx) {
         let cycles = SAMPLING[self.smp(channel)] * self.adcclk(cx);
         let hclk = cx.shared::<Shared>().clocks.hclk();
         if Time::from_ps(cycles * 1_000_000_000_000 / hclk) < least {
@@ -846,14 +846,14 @@ impl Regs {
             hasty("an ADC conversion of VREFINT within its tSTART (10 us) of TSVREFE", cx);
         }
         let by = "an ADC sample of VREFINT shorter than TS_vrefint (10 us)";
-        self.check_sampling(VREFINT, self.wiring.vrefint_sampling, by, cx);
+        self.sampling_check(VREFINT, self.wiring.vrefint_sampling, by, cx);
         Ok(self.wiring.vrefint)
     }
 
     /// VBAT.
     fn vbat(&self, cx: &mut BusCx) -> Result<f64, PeripheralFault> {
         let by = "an ADC sample of VBAT shorter than TS_vbat (5 us)";
-        self.check_sampling(SENSOR, self.wiring.vbat_sampling, by, cx);
+        self.sampling_check(SENSOR, self.wiring.vbat_sampling, by, cx);
         let nets = self.wiring.vbat.zip(self.wiring.rails);
         let volts = nets.and_then(|(vbat, rails)| cx.nets.voltage(vbat, rails.gnd));
         volts.ok_or(PeripheralFault::Unmodelled { what: "the ADC with no voltage known for VBAT" })
@@ -880,7 +880,7 @@ impl Regs {
             hasty("an ADC conversion of the temperature sensor within its tSTART (10 us)", cx);
         }
         let by = "an ADC sample of the temperature sensor shorter than TS_temp (10 us)";
-        self.check_sampling(SENSOR, self.wiring.sensor_sampling, by, cx);
+        self.sampling_check(SENSOR, self.wiring.sensor_sampling, by, cx);
         Ok(self.wiring.sensor.volts(celsius))
     }
 
@@ -1004,7 +1004,7 @@ impl Regs {
     }
 
     /// Drive the DMA request, if it changed, and tell RCC.
-    fn drive_outputs(&mut self, cx: &mut BusCx) {
+    fn outputs_drive(&mut self, cx: &mut BusCx) {
         self.tell_rcc(cx);
         if self.requested != Some(self.requesting) {
             self.requested = Some(self.requesting);
@@ -1022,7 +1022,7 @@ impl Regs {
     // ---- registers ----
 
     /// Read ADC_DR.
-    fn take_result(&mut self, cx: &mut BusCx) -> u32 {
+    fn result_take(&mut self, cx: &mut BusCx) -> u32 {
         if self.requesting && cx.outside() && self.cr2 & DDS == 0 && self.is_last_item(cx) {
             self.requests_over = true;
         }
@@ -1031,7 +1031,7 @@ impl Regs {
         defined(self.dr, cx)
     }
 
-    fn read_register(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn register_read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if let Some(index) = reg::SMPR.iter().position(|&at| at == offset) {
             return Ok(self.smpr[index]);
         }
@@ -1051,13 +1051,13 @@ impl Regs {
             reg::JSQR => self.jsqr,
             reg::HTR => self.htr,
             reg::LTR => self.ltr,
-            reg::DR => self.take_result(cx),
+            reg::DR => self.result_take(cx),
             reg::CCR => self.ccr,
             offset => return Err(self.names.no_model(offset)),
         })
     }
 
-    fn write_sr(&mut self, value: u32) {
+    fn sr_write(&mut self, value: u32) {
         let cleared = self.sr & !value;
         self.sr &= value;
         if cleared & (EOC | OVR) != 0 {
@@ -1065,7 +1065,7 @@ impl Regs {
         }
     }
 
-    fn write_cr1(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & !CR1_BITS != 0 {
             return refused(RESERVED);
         }
@@ -1087,7 +1087,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_cr2(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr2_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !CR2_BITS != 0 {
             return refused(RESERVED);
         }
@@ -1125,7 +1125,7 @@ impl Regs {
         Ok(())
     }
 
-    fn write_smpr(&mut self, index: usize, value: u32) -> Result<(), PeripheralFault> {
+    fn smpr_write(&mut self, index: usize, value: u32) -> Result<(), PeripheralFault> {
         let bits = [0x07FF_FFFF, 0x3FFF_FFFF][index];
         if value & !bits != 0 {
             return refused(RESERVED);
@@ -1167,7 +1167,7 @@ impl Regs {
         self.stop();
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -1177,7 +1177,7 @@ impl Regs {
             return self.write_sequence(index, value, cx);
         }
         if let Some(index) = reg::SMPR.iter().position(|&at| at == offset) {
-            return self.write_smpr(index, value);
+            return self.smpr_write(index, value);
         }
         if let Some(index) = reg::JOFR.iter().position(|&at| at == offset) {
             self.jofr[index] = twelve_bits(value)?;
@@ -1185,9 +1185,9 @@ impl Regs {
         }
         match offset {
             // Writing 1 does nothing.
-            reg::SR => self.write_sr(value),
-            reg::CR1 => self.write_cr1(value)?,
-            reg::CR2 => self.write_cr2(value, cx)?,
+            reg::SR => self.sr_write(value),
+            reg::CR1 => self.cr1_write(value)?,
+            reg::CR2 => self.cr2_write(value, cx)?,
             reg::HTR => self.htr = twelve_bits(value)?,
             reg::LTR => self.ltr = twelve_bits(value)?,
             reg::JSQR => {
@@ -1217,7 +1217,7 @@ impl Regs {
     }
 
     /// Refuse an access while the ADC has no clock.
-    fn check_clock(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn clock_check(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.gate.is_on(cx) {
             return Ok(());
         }
@@ -1272,7 +1272,7 @@ fn defined(data: Option<u16>, cx: &mut BusCx) -> u32 {
 }
 
 /// Refuse a channel that the chip does not have, or that has no model.
-fn check_channel(channel: usize) -> Result<(), PeripheralFault> {
+fn channel_check(channel: usize) -> Result<(), PeripheralFault> {
     match channel {
         0..=15 | VREFINT | SENSOR => Ok(()),
         16 => refused("the ADC's channel 16, of which the manual does not agree what it is"),
@@ -1285,10 +1285,10 @@ const IN_CONVERSION: &str = "a change of the ADC's settings during a conversion"
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.check_clock(cx)?;
+        self.clock_check(cx)?;
         let offset = (addr & !3) - self.base;
-        let word = self.noting(cx.cycle, |regs| regs.read_register(offset, cx))?;
-        self.drive_outputs(cx);
+        let word = self.noting(cx.cycle, |regs| regs.register_read(offset, cx))?;
+        self.outputs_drive(cx);
         let (mask, shift) = lanes(addr, size);
         Ok((word & mask) >> shift)
     }
@@ -1300,12 +1300,12 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.check_clock(cx)?;
+        self.clock_check(cx)?;
         if size != Size::Word {
             return refused("a byte or half-word write to an ADC register");
         }
-        let result = self.noting(cx.cycle, |regs| regs.write_register(addr - regs.base, value, cx));
-        self.drive_outputs(cx);
+        let result = self.noting(cx.cycle, |regs| regs.register_write(addr - regs.base, value, cx));
+        self.outputs_drive(cx);
         result
     }
 }
@@ -1320,7 +1320,7 @@ impl Registers for Regs {
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.stop();
         self.requesting = false;
-        self.drive_outputs(cx);
+        self.outputs_drive(cx);
         self.clone_from(initial);
         Ok(())
     }

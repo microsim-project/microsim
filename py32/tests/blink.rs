@@ -3,7 +3,7 @@
 
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_py32::py32f030::{Config, Param, Standalone, device};
 
 /// The PY32F030's tRSTTEMPO, typical: Datasheet V1.8 table 5-6.
@@ -14,7 +14,7 @@ const TYPICAL: Time = Time::from_us(4_000);
 fn check(name: &str, start_up: Time) {
     let path = format!("{}/tests/firmware/{name}", env!("CARGO_MANIFEST_DIR"));
     let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
-    mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
     assert_eq!(mcu.run_until(Time::from_ms(1_050)).unwrap(), Stop::Deadline);
     // PA5 starts in analog mode, undriven.
     let [_, (start, Level::Low), toggles @ ..] = mcu.nets().history(mcu.pad("PA5").unwrap()) else {

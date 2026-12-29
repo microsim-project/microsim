@@ -8,7 +8,7 @@
 
 use microsim_arm::Size;
 use microsim_arm::bare::{BareCore, Machine, RAM_BASE, Stop};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 const GROUPS: [&str; 12] = [
     "int8",
@@ -32,7 +32,7 @@ fn run_arith<C: BareCore>(mut machine: Machine<C>, name: &str) {
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../firmware/arith.expected")).unwrap();
     assert_eq!(expected.len(), GROUPS.len() * 4);
 
-    machine.load(&parse_elf(&elf, EM_ARM).unwrap()).unwrap();
+    machine.load(&elf_parse(&elf, EM_ARM).unwrap()).unwrap();
     machine.reset().unwrap();
     let stop = machine.run(100_000_000).unwrap_or_else(|fault| panic!("{name}: {fault}"));
     assert_eq!(stop, Stop::Halted, "{name} did not finish");
@@ -88,7 +88,7 @@ fn the_directed_instruction_test_runs_to_the_end() {
     let elf =
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/instr.elf")).unwrap();
     let mut machine = Machine::new();
-    machine.load(&parse_elf(&elf, EM_ARM).unwrap()).unwrap();
+    machine.load(&elf_parse(&elf, EM_ARM).unwrap()).unwrap();
     machine.reset().unwrap();
     assert_eq!(machine.run(10_000).unwrap(), Stop::Halted);
 }
@@ -105,7 +105,7 @@ fn exceptions_run_their_handlers() {
     let elf = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/exceptions.elf"))
         .unwrap();
     let mut machine = Machine::with_config(Config::cortex_m0plus());
-    machine.load(&parse_elf(&elf, EM_ARM).unwrap()).unwrap();
+    machine.load(&elf_parse(&elf, EM_ARM).unwrap()).unwrap();
     machine.reset().unwrap();
     assert_eq!(machine.run(100_000).unwrap(), Stop::Halted);
     assert_eq!(machine.cpu.ipsr, 0, "stopped in a handler");

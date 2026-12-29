@@ -182,16 +182,16 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         let request = cx.signal(&signal);
         Output {
             drivers: [
-                cx.sim.add_driver(pin, BUFFER),
-                cx.sim.add_driver(pin, LADDER),
-                cx.sim.add_driver(inside, Electrical::PLACEHOLDER),
+                cx.sim.driver_add(pin, BUFFER),
+                cx.sim.driver_add(pin, LADDER),
+                cx.sim.driver_add(inside, Electrical::PLACEHOLDER),
             ],
-            request: cx.sim.add_driver(request, Electrical::PLACEHOLDER),
+            request: cx.sim.driver_add(request, Electrical::PLACEHOLDER),
             acknowledge: cx.signal(&acknowledge_of(&signal)),
         }
     });
     let mut crossing =
-        || cx.sim.nets_mut().add_movable_crossing(rails.gnd, rails.gnd, 1.0, Time::ZERO);
+        || cx.sim.nets_mut().crossing_add_movable(rails.gnd, rails.gnd, 1.0, Time::ZERO);
     let supply = [crossing(), crossing()];
     let wiring = Wiring {
         outputs,
@@ -457,7 +457,7 @@ impl Regs {
         let result = self.noting(cx.cycle, |regs| {
             [0, 1].into_iter().try_for_each(|which| regs.follow(which, cx))
         });
-        self.watch_supply(cx);
+        self.supply_watch(cx);
         let mut wake = None;
         for which in [0, 1] {
             wake = wake.into_iter().chain(self.convert(which, cx)?).min();
@@ -488,7 +488,7 @@ impl Regs {
                 self.start(which, edge, AFTER_TRGO, Source::Timer, cx);
             }
         }
-        while let Some(step) = self.take_step(which, cx.cycle) {
+        while let Some(step) = self.step_take(which, cx.cycle) {
             self.do_step(which, step, cx.time())?;
         }
         let channel = &mut self.channels[which];
@@ -523,7 +523,7 @@ impl Regs {
     }
 
     /// The first step of channel `which` that is due by `cycle`.
-    fn take_step(&mut self, which: usize, cycle: u64) -> Option<(u64, Step)> {
+    fn step_take(&mut self, which: usize, cycle: u64) -> Option<(u64, Step)> {
         let steps = &mut self.channels[which].steps;
         let (index, _) = steps.iter().enumerate().min_by_key(|(_, (due, _))| *due)?;
         (steps[index].0 <= cycle).then(|| steps.remove(index))
@@ -626,7 +626,7 @@ impl Regs {
     }
 
     /// Have the crossings wake the function once VCC is another.
-    fn watch_supply(&mut self, cx: &mut BusCx) {
+    fn supply_watch(&mut self, cx: &mut BusCx) {
         let Rails { vcc, gnd } = self.wiring.rails;
         let volts = self.is_on().then(|| cx.nets.voltage(vcc, gnd)).flatten().map(microvolts);
         if self.watched == volts {
@@ -635,9 +635,9 @@ impl Regs {
         self.watched = volts;
         for (crossing, aside) in iter::zip(self.wiring.supply, [-10, 10]) {
             match volts {
-                Some(volts) => cx.aim_crossing(crossing, vcc, gnd, Voltage::from_uv(volts + aside)),
+                Some(volts) => cx.crossing_aim(crossing, vcc, gnd, Voltage::from_uv(volts + aside)),
                 // What never changes.
-                None => cx.aim_crossing(crossing, gnd, gnd, Voltage::from_volts(1)),
+                None => cx.crossing_aim(crossing, gnd, gnd, Voltage::from_volts(1)),
             }
         }
     }
@@ -662,7 +662,7 @@ impl Regs {
 
     // ---- registers ----
 
-    fn write_cr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !both([CR_BITS; 2]) != 0 {
             return refused(RESERVED);
         }
@@ -708,11 +708,11 @@ impl Regs {
         } else {
             Hold::Idle
         };
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
         Ok(())
     }
 
-    fn write_dhr(&mut self, which: usize, dhr: u16, cx: &mut BusCx) {
+    fn dhr_write(&mut self, which: usize, dhr: u16, cx: &mut BusCx) {
         let cr = self.cr(which);
         let channel = &mut self.channels[which];
         if channel.dhr != dhr {
@@ -728,7 +728,7 @@ impl Regs {
         }
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -736,7 +736,7 @@ impl Regs {
     ) -> Result<(), PeripheralFault> {
         for (which, registers) in reg::DHR.iter().enumerate() {
             if let Some(form) = registers.iter().position(|&at| at == offset) {
-                self.write_dhr(which, unaligned(value, form)?, cx);
+                self.dhr_write(which, unaligned(value, form)?, cx);
                 return Ok(());
             }
         }
@@ -747,12 +747,12 @@ impl Regs {
             };
             let values = [unaligned(first, form)?, unaligned(second, form)?];
             for (which, dhr) in values.into_iter().enumerate() {
-                self.write_dhr(which, dhr, cx);
+                self.dhr_write(which, dhr, cx);
             }
             return Ok(());
         }
         match offset {
-            reg::CR => self.write_cr(value, cx)?,
+            reg::CR => self.cr_write(value, cx)?,
             reg::SWTRIGR => {
                 if value & !0b11 != 0 {
                     return refused(RESERVED);
@@ -779,7 +779,7 @@ impl Regs {
     }
 
     /// The offset of the register that an access is to.
-    fn check_access(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn access_check(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
             return refused("the DAC with its clock disabled in RCC_APBENR1");
         }
@@ -792,7 +792,7 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let offset = self.check_access(addr, size, cx)?;
+        let offset = self.access_check(addr, size, cx)?;
         self.catch_up(cx)?;
         let dhr = |form| self.channels.each_ref().map(|channel| aligned(channel.dhr, form));
         for (which, registers) in reg::DHR.iter().enumerate() {
@@ -828,9 +828,9 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let offset = self.check_access(addr, size, cx)?;
+        let offset = self.access_check(addr, size, cx)?;
         self.catch_up(cx)?;
-        self.noting(cx.cycle, |regs| regs.write_register(offset, value, cx))?;
+        self.noting(cx.cycle, |regs| regs.register_write(offset, value, cx))?;
         self.catch_up(cx)?;
         Ok(())
     }
@@ -851,7 +851,7 @@ impl Registers for Regs {
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, Hold::Idle);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
         let channels = [0, 1].map(|which| {
             let Channel { driven, requested, acknowledged, .. } = self.channels[which].clone();
             Channel { driven, requested, acknowledged, ..Channel::default() }

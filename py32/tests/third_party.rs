@@ -9,7 +9,7 @@ use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, TaskCx, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_devices::usb::Host;
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_proto::usb::transaction::Endpoint;
 use microsim_proto::{i2c, usb};
 use microsim_py32::{Config, Description, Param, Standalone, py32f002b, py32f030, py32f072};
@@ -24,10 +24,10 @@ impl Board {
     fn new(device: &'static Description, program: &str) -> Board {
         let path = format!("{}/tests/third_party/{program}.elf", env!("CARGO_MANIFEST_DIR"));
         let mut mcu = Standalone::new(Config::new(device).params(Param::Typical)).unwrap();
-        mcu.load(&parse_elf(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
-        mcu.set_volts(3.3);
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
+        mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
+        mcu.volts_set(3.3);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
         Board { mcu, bench }
     }
 
@@ -40,7 +40,7 @@ impl Board {
 
     fn drive(&mut self, pin: &str, drive: Drive) -> NetId {
         let net = self.mcu.pad(pin).unwrap();
-        let driver = self.mcu.sim.build(self.bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = self.mcu.sim.build(self.bench).driver_add(net, Electrical::PLACEHOLDER);
         self.mcu.sim.drive(driver, drive);
         net
     }
@@ -53,7 +53,7 @@ impl Board {
     {
         let task = self.mcu.sim.build(self.bench).spawn(session);
         assert_eq!(self.mcu.run_until(end), Ok(Stop::Deadline));
-        assert!(self.mcu.sim.take_result(&task).is_some(), "the session has not ended by {end}");
+        assert!(self.mcu.sim.result_take(&task).is_some(), "the session has not ended by {end}");
     }
 
     /// Expect `greeting` on the pin `tx`, and then what is sent to `rx`.
@@ -62,10 +62,10 @@ impl Board {
         let [tx, rx] = [tx, rx].map(|pin| self.mcu.pad(pin).unwrap());
         let mut port = SerialPort::new(&mut self.mcu.sim.build(self.bench), rx, tx, 115_200);
         self.run(Time::from_ms(20), async move |_| {
-            assert_eq!(port.receive_bytes(greeting.len()).await, greeting);
+            assert_eq!(port.bytes_receive(greeting.len()).await, greeting);
             for text in [b"tests", b"a UAR", b"T now"] {
                 port.send(text).await;
-                assert_eq!(port.receive_bytes(5).await, text);
+                assert_eq!(port.bytes_receive(5).await, text);
             }
         });
     }
@@ -149,7 +149,7 @@ fn py32_hal_echoes_usb_packets() {
         let mut found = host.enumerate(5).await.unwrap();
         assert_eq!((found.device.vendor, found.device.product), (0xC0DE, 0xCAFE));
         assert_eq!(found.strings[&2], "USB-serial example");
-        host.set_configuration(&mut found.control, 1).await.unwrap();
+        host.configuration_set(&mut found.control, 1).await.unwrap();
         cx.delay(Time::from_ms(5)).await;
         let [mut out, mut r#in] =
             [2, 3].map(|n| Endpoint { max_packet: 64, ..Endpoint::new(5, n) });

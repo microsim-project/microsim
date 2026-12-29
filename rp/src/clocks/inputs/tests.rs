@@ -79,10 +79,10 @@ fn chip_and_u2(volts: f64) -> (Standalone, DriverId) {
     write(&mut chip, GPIO20_CTRL, 8);
     write(&mut chip, GPIO22_CTRL, 8);
     let (net, gnd) = (chip.pad("GPIO20").unwrap(), chip.rails.gnd);
-    let vcc = chip.sim.add_net("VX");
-    chip.sim.add_source(vcc, gnd, volts);
-    let mut u2 = chip.sim.build_component("U2", None).on(Rails { vcc, gnd });
-    let driver = u2.add_driver(net, Electrical::PLACEHOLDER);
+    let vcc = chip.sim.net_add("VX");
+    chip.sim.source_add(vcc, gnd, volts);
+    let mut u2 = chip.sim.component_build("U2", None).on(Rails { vcc, gnd });
+    let driver = u2.driver_add(net, Electrical::PLACEHOLDER);
     (chip, driver)
 }
 
@@ -114,8 +114,8 @@ fn the_system_clock_runs_at_the_edges_of_the_clock_on_either_input() {
     for (index, pin) in ["GPIO20", "GPIO22"].into_iter().enumerate() {
         let (mut chip, _) = chip_and_u2(3.3);
         let (rails, net) = (chip.rails, chip.pad(pin).unwrap());
-        let mut u3 = chip.sim.build_component("U3", None).on(rails);
-        let driver = u3.add_driver(net, Electrical::PLACEHOLDER);
+        let mut u3 = chip.sim.component_build("U3", None).on(rails);
+        let driver = u3.driver_add(net, Electrical::PLACEHOLDER);
         chip.sim.drive(driver, clock(12_500_000, ns(7)));
         write(&mut chip, CLK_SYS_CTRL, (4 + index as u32) << 5);
         write(&mut chip, CLK_SYS_CTRL, (4 + index as u32) << 5 | AUX);

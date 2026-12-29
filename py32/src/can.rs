@@ -381,7 +381,7 @@ impl Regs {
 
     /// Have its clock run as the one that CANSEL selects, or say what is wrong
     /// with that. While the controller takes part it cannot change.
-    fn follow_clock(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
+    fn clock_follow(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
         let now = cx.time();
         let (_, wave) = cx.nets.wave_at(self.source(cx), now);
         let clock = wave.clock().filter(|clock| clock.from() <= now);
@@ -396,9 +396,9 @@ impl Regs {
                 Some(clock) => {
                     let hz = clock.hz().ok_or("a CAN clock of no whole number of hertz")?;
                     let source = OscillatorSource::Phased { hz, phase: clock.from(), lead: None };
-                    cx.switch_oscillator(domain, source);
+                    cx.oscillator_switch(domain, source);
                 }
-                None => cx.stop_oscillator(domain),
+                None => cx.oscillator_stop(domain),
             }
             self.runs = clock;
         }
@@ -419,7 +419,7 @@ impl Regs {
     fn hold(&self, cx: &mut BusCx) {
         let what = "stopping the clock of a CAN controller whose RESET in CAN_MCR is clear";
         let hold = if self.reset { Hold::Idle } else { Hold::Unstoppable(what) };
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
     }
 
     // ---- taking part ----
@@ -453,7 +453,7 @@ impl Regs {
         self.received.clear();
         self.time.stop();
         self.transmit.reset();
-        self.compare_errors();
+        self.errors_compare();
     }
 
     /// The node's counters, with which it starts.
@@ -484,12 +484,12 @@ impl Regs {
             self.stop();
             self.ifr |= EIF;
         }
-        self.compare_errors();
+        self.errors_compare();
     }
 
     /// Set EWARN and EPASS as the counters have it, and what follows from a
     /// change of them.
-    fn compare_errors(&mut self) {
+    fn errors_compare(&mut self) {
         let limit = (self.ewl + 1) * 8;
         let recnt = if self.bus_off { 0 } else { self.recnt };
         let ewarn = u32::from(self.tecnt.max(recnt.into())) >= limit;
@@ -613,7 +613,7 @@ impl Regs {
     /// Write CAN_MCR. A write acts as if on the bits from the left column to
     /// the right of what the bits need: the reset first, then the modes and the
     /// buffers, and then what sends and cancels.
-    fn write_mcr(&mut self, new: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn mcr_write(&mut self, new: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if new & MCR_RESERVED != 0 {
             return Err(RESERVED);
         }
@@ -626,14 +626,14 @@ impl Regs {
             }
         }
         let held = if self.reset { MCR_HELD } else { 0 };
-        self.write_modes(new & MCR_KEPT & !held)?;
+        self.modes_write(new & MCR_KEPT & !held)?;
         if new & BUSOFF != 0 {
-            self.clear_counters()?;
+            self.counters_clear()?;
         }
         if self.reset {
             if new & RESET == 0 {
                 self.start(cx)?;
-                self.write_modes(new & MCR_KEPT)?;
+                self.modes_write(new & MCR_KEPT)?;
             } else {
                 return Ok(());
             }
@@ -664,7 +664,7 @@ impl Regs {
     }
 
     /// Write the bits of [`MCR_KEPT`].
-    fn write_modes(&mut self, mut new: u32) -> Result<(), PeripheralFault> {
+    fn modes_write(&mut self, mut new: u32) -> Result<(), PeripheralFault> {
         let changed = new ^ self.mcr;
         if changed & (LOM | LBME | LBMI) != 0 && self.in_frame {
             return undefined(IN_COMMUNICATION);
@@ -692,14 +692,14 @@ impl Regs {
     }
 
     /// BUSOFF is written as 1.
-    fn clear_counters(&mut self) -> Result<(), PeripheralFault> {
+    fn counters_clear(&mut self) -> Result<(), PeripheralFault> {
         if !self.reset && !self.bus_off {
             return unmodelled("writing 1 to CAN_MCR's BUSOFF while the controller takes part");
         }
         (self.tecnt, self.recnt) = (0, 0);
         // The recovery counts anew.
         self.turns += u64::from(!self.reset);
-        self.compare_errors();
+        self.errors_compare();
         Ok(())
     }
 
@@ -712,7 +712,7 @@ impl Regs {
             | self.ewl
     }
 
-    fn write_wecr(&mut self, new: u32) -> Result<(), PeripheralFault> {
+    fn wecr_write(&mut self, new: u32) -> Result<(), PeripheralFault> {
         let (afwl, ewl) = (new >> AFWL & 0xF, new & 0xF);
         if afwl as usize > RECEIVES {
             return undefined("an AFWL of CAN_WECR above the receive buffer's three slots");
@@ -721,7 +721,7 @@ impl Regs {
             return undefined("a change of CAN_WECR's EWL, which CAN_MCR's RESET holds");
         }
         (self.afwl, self.ewl) = (afwl, ewl);
-        self.compare_errors();
+        self.errors_compare();
         Ok(())
     }
 
@@ -730,7 +730,7 @@ impl Regs {
         &mut self.filters[self.acfcr as usize & 0xF]
     }
 
-    fn write_acfcr(&mut self, new: u32) -> Result<(), PeripheralFault> {
+    fn acfcr_write(&mut self, new: u32) -> Result<(), PeripheralFault> {
         if new & !ACFCR_BITS != 0 {
             return Err(RESERVED);
         }
@@ -777,16 +777,16 @@ impl Regs {
         }
     }
 
-    fn write_tbuf(&mut self, offset: u32, value: u32) -> Result<(), PeripheralFault> {
+    fn tbuf_write(&mut self, offset: u32, value: u32) -> Result<(), PeripheralFault> {
         if self.transmit.is_slotted() {
-            self.transmit.write_slot(self.time.pointer(), offset, value)
+            self.transmit.slot_write(self.time.pointer(), offset, value)
         } else {
             self.transmit.write(self.mcr & TBSEL != 0, offset, value)
         }
     }
 
     /// Write CAN_TSNCR. The rest of it is the version, and reserved.
-    fn write_tsncr(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn tsncr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let restricted = value & ROP != 0;
         // "ROP cannot be changed while a transmission is active."
         if restricted != self.restricted && self.transmit.is_sending() {
@@ -796,14 +796,14 @@ impl Regs {
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         match offset {
-            reg::TSNCR => self.write_tsncr(value)?,
+            reg::TSNCR => self.tsncr_write(value)?,
             reg::ACBTR | reg::RLSSP => {
                 let (register, bits, fixed) = match offset {
                     reg::ACBTR => (&mut self.acbtr, ACBTR_BITS, ACBTR_BITS),
@@ -825,33 +825,33 @@ impl Regs {
             // The table has it as "rw", but it tells of what is sent.
             reg::TSR => return undefined("a write of CAN_TSR"),
             reg::MCR => {
-                self.write_mcr(value, cx)?;
+                self.mcr_write(value, cx)?;
                 self.hold(cx);
             }
-            reg::WECR => self.write_wecr(value)?,
-            reg::REFMSG => self.time.write_refmsg(value)?,
-            reg::TTCR => self.write_ttcr(value, cx.cycle)?,
-            reg::TTTR => self.write_tttr(value, cx.cycle)?,
+            reg::WECR => self.wecr_write(value)?,
+            reg::REFMSG => self.time.refmsg_write(value)?,
+            reg::TTCR => self.ttcr_write(value, cx.cycle)?,
+            reg::TTTR => self.tttr_write(value, cx.cycle)?,
             reg::SCMS if value & FSTIM != 0 => return unmodelled("CAN_SCMS's FSTIM"),
             // A 1 clears ACFA, and the rest is read-only.
             reg::SCMS => {}
-            reg::ACFCR => self.write_acfcr(value)?,
+            reg::ACFCR => self.acfcr_write(value)?,
             reg::ACFC..0x68 if !self.reset => return undefined(NOT_IN_RESET),
             reg::ACFC..reg::ACFM => self.filter().code.write(offset - reg::ACFC, value)?,
             reg::ACFM..0x68 => self.filter().mask.write(offset - reg::ACFM, value)?,
             reg::RBUF..reg::TBUF => return undefined("a write of CAN_RBUF"),
-            reg::TBUF..reg::END => self.write_tbuf(offset - reg::TBUF, value)?,
+            reg::TBUF..reg::END => self.tbuf_write(offset - reg::TBUF, value)?,
             _ => return Err(self.names.no_model(offset)),
         }
         Ok(())
     }
 
     /// Check an access, and return its offset.
-    fn check_access(&mut self, addr: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn access_check(&mut self, addr: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
             return unmodelled("CAN with its clock disabled in RCC_APBENR1");
         }
-        self.follow_clock(cx).or_else(undefined)?;
+        self.clock_follow(cx).or_else(undefined)?;
         Ok(addr - self.base)
     }
 }
@@ -864,7 +864,7 @@ fn attempts(limit: u32) -> Option<u32> {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let offset = self.check_access(addr, cx)?;
+        let offset = self.access_check(addr, cx)?;
         match (offset, size) {
             // Puya's HAL reads the data a byte at a time.
             (reg::RBUF..reg::TBUF, _) => {
@@ -886,11 +886,11 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let offset = self.check_access(addr, cx)?;
+        let offset = self.access_check(addr, cx)?;
         if size != Size::Word {
             return undefined("a write of less than a word of a CAN register");
         }
-        self.noting(cx.cycle, |regs| regs.write_register(offset, value, cx))
+        self.noting(cx.cycle, |regs| regs.register_write(offset, value, cx))
     }
 }
 
@@ -902,9 +902,9 @@ impl Registers for Regs {
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, Hold::Idle);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
         let domain = cx.shared::<Shared>().own_clocks[self.clock];
-        cx.stop_oscillator(domain);
+        cx.oscillator_stop(domain);
         self.clone_from(initial);
         Ok(())
     }

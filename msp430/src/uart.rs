@@ -456,7 +456,7 @@ impl Uart {
     }
 
     /// A write to UCAxTXBUF, which clears UCTXIFG.
-    pub fn write_txbuf(&mut self, regs: &mut Registers, cx: &mut BusCx) {
+    pub fn txbuf_write(&mut self, regs: &mut Registers, cx: &mut BusCx) {
         if self.pending.is_some() {
             cx.report(Finding::busy(cx.time(), "a UART transmitter"));
         }
@@ -631,7 +631,7 @@ impl Uart {
 
     /// A read of UCAxRXBUF, which clears UCRXIFG and the error flags.
     /// SLAU144K section 15.4.7, SLAU445I section 22.4.6.
-    pub fn read_rxbuf(&mut self, regs: &mut Registers) -> u8 {
+    pub fn rxbuf_read(&mut self, regs: &mut Registers) -> u8 {
         *regs.stat &= !stat::CLEARED_BY_READ;
         self.unread = false;
         *regs.flags &= !flags::RX;

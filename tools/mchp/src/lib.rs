@@ -287,7 +287,7 @@ impl Model {
     }
 
     /// Write bytes into flash from a byte address.
-    pub fn load_flash(&mut self, addr: u32, bytes: &[u8]) {
+    pub fn flash_load(&mut self, addr: u32, bytes: &[u8]) {
         for (byte_addr, &byte) in (addr..).zip(bytes) {
             self.poke(Space::Flash, byte_addr, byte);
         }

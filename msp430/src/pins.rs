@@ -77,9 +77,9 @@ pub(crate) fn pin_nets(
     let thresholds: Vec<_> = device.thresholds.iter().map(Thresholds::by_supply).collect();
     let mut pins = Pins::new();
     for name in names {
-        let net = board.get(&name).copied().unwrap_or_else(|| sim.add_net(&name));
+        let net = board.get(&name).copied().unwrap_or_else(|| sim.net_add(&name));
         let now = sim.now();
-        let input = sim.nets_mut().add_input(net, rails, thresholds.clone(), now);
+        let input = sim.nets_mut().input_add(net, rails, thresholds.clone(), now);
         pins.insert(name, Pin { net, input });
     }
     Ok(pins)

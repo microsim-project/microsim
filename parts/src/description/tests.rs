@@ -33,17 +33,17 @@ impl Bench {
     /// A bench whose supply is at `volts`.
     fn new(volts: f64) -> Bench {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
-        let supply = sim.add_source(rails.vcc, rails.gnd, volts);
+        let rails = sim.rails_add("VCC", "GND");
+        let supply = sim.source_add(rails.vcc, rails.gnd, volts);
         let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
         let column = SN74HC595.column("U1", &wiring, &sim).unwrap();
         let parameters = Parameters::new(SN74HC595.parameters(column)).params(Param::Typical);
         let u1 = SN74HC595.place(&mut sim, "U1", "74HC595", &wiring, &parameters, None).unwrap();
         // What drives the inputs has a supply that stays on.
-        let on = sim.add_supply("+5V", "0V", 5.0);
-        let mut bench = sim.build_component("bench", None).on(on);
+        let on = sim.supply_add("+5V", "0V", 5.0);
+        let mut bench = sim.component_build("bench", None).on(on);
         let mut hold = |pin, drive| {
-            let driver = bench.add_driver(u1.pad(pin).unwrap(), Electrical::PLACEHOLDER);
+            let driver = bench.driver_add(u1.pad(pin).unwrap(), Electrical::PLACEHOLDER);
             bench.drive(driver, drive);
             driver
         };
@@ -118,7 +118,7 @@ fn a_supply_that_is_off_or_out_of_range_is_a_finding() {
 #[test]
 fn a_supply_whose_voltage_nobody_knows_is_a_finding() {
     let mut sim = Sim::new();
-    let wiring = Wiring { rails: Some(sim.add_rails("VCC", "GND")), ..Wiring::default() };
+    let wiring = Wiring { rails: Some(sim.rails_add("VCC", "GND")), ..Wiring::default() };
     let column = SN74HC595.column("U1", &wiring, &sim).unwrap();
     let parameters = Parameters::new(SN74HC595.parameters(column));
     SN74HC595.place(&mut sim, "U1", "74HC595", &wiring, &parameters, None).unwrap();
@@ -171,7 +171,7 @@ fn a_supply_that_falls_below_that_of_the_timing_stops_the_run() {
         let mut bench = Bench::new(built);
         bench.sim.allow(FindingKind::Unpowered);
         bench.run(NS(100));
-        bench.sim.set_source(bench.supply, 3.3);
+        bench.sim.source_set(bench.supply, 3.3);
         let stopped = bench.sim.run_until(NS(200)).unwrap_err();
         let Fault::Component { fault: ComponentFault::Unmodelled { what }, .. } = stopped else {
             panic!("{stopped}");
@@ -179,7 +179,7 @@ fn a_supply_that_falls_below_that_of_the_timing_stops_the_run() {
         assert_eq!(what, "a supply lower than the part's timing is for");
     }
     let mut bench = Bench::new(3.3);
-    bench.sim.set_source(bench.supply, 5.0);
+    bench.sim.source_set(bench.supply, 5.0);
     bench.run(NS(100));
 }
 
@@ -206,7 +206,7 @@ fn every_description_has_columns_in_its_supply_range_with_the_same_parameters() 
 fn a_parameter_has_to_be_within_the_limits_at_the_supply() {
     let build = |volts, value: &str| {
         let mut sim = Sim::new();
-        let rails = Some(sim.add_supply("VCC", "GND", volts));
+        let rails = Some(sim.supply_add("VCC", "GND", volts));
         let mut part = blueprint(&SN74HC595, "SN74HC595N");
         part.param("tpd(RCLK-Q)", &value, false).map_err(|why| why.to_string())?;
         let built = part.build("U1", Wiring { rails, ..Wiring::default() }, &[], &mut sim);
@@ -234,11 +234,11 @@ fn a_part_without_power_releases_its_outputs_and_forgets_what_it_held() {
     bench.run(NS(100));
     assert_eq!(bench.level("QA"), Level::High);
 
-    bench.sim.set_source(bench.supply, 0.0);
+    bench.sim.source_set(bench.supply, 0.0);
     bench.clock();
     assert_eq!((bench.level("QA"), bench.level("QH'")), (Level::Floating, Level::Floating));
 
-    bench.sim.set_source(bench.supply, 5.0);
+    bench.sim.source_set(bench.supply, 5.0);
     bench.run(NS(100));
     assert_eq!((bench.level("QA"), bench.level("QH'")), (Level::Unknown, Level::Unknown));
     bench.clock();
@@ -249,7 +249,7 @@ fn a_part_without_power_releases_its_outputs_and_forgets_what_it_held() {
 #[test]
 fn a_part_is_refused_a_pin_it_does_not_have_and_a_supply_it_does_not_get() {
     let mut sim = Sim::new();
-    let Rails { vcc, gnd } = sim.add_supply("VCC", "GND", 5.0);
+    let Rails { vcc, gnd } = sim.supply_add("VCC", "GND", 5.0);
     let mut place = |pins: &[&str], supplies: &[(&str, _)]| {
         let pins = pins.iter().map(|&pin| (pin.to_owned(), vcc)).collect();
         let supplies = supplies.iter().map(|&(pin, net)| (pin.to_owned(), net)).collect();
@@ -276,8 +276,8 @@ fn every_description_places_a_part_that_stops_without_power() {
         for column in description.columns {
             let name = description.names[0].0;
             let mut sim = Sim::new();
-            let rails = sim.add_rails("VCC", "GND");
-            let supply = sim.add_source(rails.vcc, rails.gnd, column.from);
+            let rails = sim.rails_add("VCC", "GND");
+            let supply = sim.source_add(rails.vcc, rails.gnd, column.from);
             let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
             let parameters = Parameters::new(description.parameters(column));
             let part = description
@@ -294,7 +294,7 @@ fn every_description_places_a_part_that_stops_without_power() {
             let on_a_bus = ["SDA", "DO", "DQ"].iter().any(|pin| description.pins.contains(pin));
             let idle = on_a_bus && description.contents.is_some();
             assert_eq!(driven(&sim) == 0, idle, "{name}");
-            sim.set_source(supply, 0.0);
+            sim.source_set(supply, 0.0);
             sim.run_until(Time::from_us(2)).unwrap();
             let at_0_v = |&net: &NetId| sim.nets().level(net) == Level::Low;
             let made = part.pad("3V3").into_iter().filter(at_0_v).count();
@@ -313,8 +313,8 @@ fn a_part_without_registers_shows_its_outputs_a_delay_after_power_returns() {
     for description in parts {
         let name = description.names[0].0;
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
-        let supply = sim.add_source(rails.vcc, rails.gnd, 0.0);
+        let rails = sim.rails_add("VCC", "GND");
+        let supply = sim.source_add(rails.vcc, rails.gnd, 0.0);
         let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
         let column = description.column("U1", &wiring, &sim).unwrap();
         let parameters = Parameters::new(description.parameters(column));
@@ -325,7 +325,7 @@ fn a_part_without_registers_shows_its_outputs_a_delay_after_power_returns() {
             sim.allow(kind);
         }
         sim.run_until(NS(1000)).unwrap();
-        sim.set_source(supply, 5.0);
+        sim.source_set(supply, 5.0);
         sim.run_until(NS(2000)).unwrap();
         let shown: Vec<Time> = description
             .signals()
@@ -347,7 +347,7 @@ fn a_supply_that_the_datasheet_has_no_timing_for_stops_the_run() {
     let run = |volts| {
         let mut sim = Sim::new();
         let wiring =
-            Wiring { rails: Some(sim.add_supply("VDD", "VSS", volts)), ..Wiring::default() };
+            Wiring { rails: Some(sim.supply_add("VDD", "VSS", volts)), ..Wiring::default() };
         let column = CD4017B.column("U1", &wiring, &sim).unwrap();
         let parameters = Parameters::new(CD4017B.parameters(column));
         CD4017B.place(&mut sim, "U1", "CD4017B", &wiring, &parameters, None).unwrap();
@@ -374,7 +374,7 @@ fn a_part_built_without_power_or_a_typical_supply_has_its_slowest_timing() {
     use crate::logic::cd4017::CD4017B;
 
     let mut sim = Sim::new();
-    let wiring = Wiring { rails: Some(sim.add_supply("VDD", "VSS", 0.0)), ..Wiring::default() };
+    let wiring = Wiring { rails: Some(sim.supply_add("VDD", "VSS", 0.0)), ..Wiring::default() };
     assert_eq!(CD4017B.column("U1", &wiring, &sim).unwrap().from.as_volts(), 5.0);
 }
 

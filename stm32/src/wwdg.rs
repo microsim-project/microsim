@@ -116,7 +116,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
 pub const F3_WDGTB: u32 = 0b11 << 7;
 
 /// Add the WWDG of the STM32F3 or the STM32F4, with WDGTB in two bits.
-pub fn add_f3(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+pub fn f3_add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     add_with(description, cx, F3_WDGTB);
 }
 
@@ -256,7 +256,7 @@ impl Regs {
         }
         if self.prescaler.is_none() {
             let shared = cx.shared_mut::<Shared>();
-            shared.clocks.hold_pclk(true);
+            shared.clocks.pclk_hold(true);
             shared.gates.hold(self.gate, true);
             let apb = shared.clocks.apb_divider();
             let since = shared.gates.opened(self.gate);
@@ -283,7 +283,7 @@ impl Regs {
         })
     }
 
-    fn write_cr(&mut self, value: u32, cx: &mut BusCx) {
+    fn cr_write(&mut self, value: u32, cx: &mut BusCx) {
         // Section 23.3: "If the software reloads the counter while the
         // counter is greater than the value stored in the window register,
         // then a reset is generated."
@@ -303,7 +303,7 @@ impl Regs {
         }
     }
 
-    fn write_cfr(&mut self, value: u32, cycle: u64) {
+    fn cfr_write(&mut self, value: u32, cycle: u64) {
         // A new division counts from where the counter is now.
         self.loaded = self.count_at(cycle).map(|count| (cycle, count));
         // EWI is set by software and "cleared by hardware after a reset"
@@ -311,7 +311,7 @@ impl Regs {
         self.cfr = value | self.cfr & EWI;
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -323,11 +323,11 @@ impl Regs {
         match offset {
             reg::CR => {
                 reserved(WDGA | COUNTER, "a reserved bit of WWDG_CR")?;
-                self.write_cr(value, cx);
+                self.cr_write(value, cx);
             }
             reg::CFR => {
                 reserved(self.wdgtb | EWI | COUNTER, "a reserved bit of WWDG_CFR")?;
-                self.write_cfr(value, cx.cycle);
+                self.cfr_write(value, cx.cycle);
             }
             reg::SR => {
                 // Section 23.5.3: "cleared by software by writing 0. Writing
@@ -340,7 +340,7 @@ impl Regs {
         Ok(())
     }
 
-    fn check_size(size: Size) -> Result<(), PeripheralFault> {
+    fn size_check(size: Size) -> Result<(), PeripheralFault> {
         // Section 23.5: "The peripheral registers can be accessed by
         // halfwords (16-bit) or words (32-bit)."
         if size == Size::Byte {
@@ -349,13 +349,13 @@ impl Regs {
         Ok(())
     }
 
-    fn read_register(
+    fn register_read(
         &mut self,
         addr: u32,
         size: Size,
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
-        Regs::check_size(size)?;
+        Regs::size_check(size)?;
         self.start(cx)?;
         let offset = addr - self.base;
         if offset & 2 != 0 {
@@ -373,7 +373,7 @@ impl Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        Regs::check_size(size)?;
+        Regs::size_check(size)?;
         self.start(cx)?;
         let offset = addr - self.base;
         if offset & 2 != 0 {
@@ -386,13 +386,13 @@ impl Regs {
             return Ok(());
         }
         let value = if size == Size::Half { value & 0xFFFF } else { value };
-        self.write_register(offset, value, cx)
+        self.register_write(offset, value, cx)
     }
 }
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.read_register(addr, size, cx)
+        self.register_read(addr, size, cx)
     }
 
     fn write(

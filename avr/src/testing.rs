@@ -2,7 +2,7 @@
 //! runs to a point in the program.
 
 use microsim_core::chip::BuildError;
-use microsim_core::chip::oscillator::{Pins, add_crystal};
+use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::param::{Param, Parameter};
 use microsim_core::part::SetupError;
 use microsim_core::sim::net::{
@@ -11,7 +11,7 @@ use microsim_core::sim::net::{
 use microsim_core::sim::{Id, Measured, Sim};
 use microsim_core::units::{Capacitance, Frequency};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
-use microsim_loader::{EM_AVR, elf_symbol, parse_elf};
+use microsim_loader::{EM_AVR, elf_parse, elf_symbol};
 use microsim_parts::clock::oscillator;
 
 use crate::asm::Asm;
@@ -150,16 +150,16 @@ impl Board {
         })?;
         if let Some(crystal) = self.crystal {
             let pins = crystal_pins(&mcu.sim, mcu.id, device);
-            let mut y1 = mcu.sim.build_component("Y1", None);
+            let mut y1 = mcu.sim.component_build("Y1", None);
             if self.without_load {
-                y1.add_element(Element::Crystal { ends: [pins.input, pins.output], crystal });
+                y1.element_add(Element::Crystal { ends: [pins.input, pins.output], crystal });
             } else {
-                add_crystal(&mut y1, pins, crystal, LOAD);
+                crystal_add(&mut y1, pins, crystal, LOAD);
             }
         }
         if let Some(hz) = self.external {
             let xtal1 = crystal_pins(&mcu.sim, mcu.id, device).input;
-            let mut x1 = mcu.sim.build_component("X1", None).on(mcu.rails);
+            let mut x1 = mcu.sim.component_build("X1", None).on(mcu.rails);
             oscillator::add(&mut x1, xtal1, Frequency::from_hz(hz));
         }
         Ok(mcu)
@@ -189,11 +189,11 @@ pub fn aref(mcu: &Standalone, device: &Device) -> NetId {
 /// oscillator.
 pub fn crystal_board(hz: u64) -> (Sim, Pins) {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 5.0);
-    let [input, output] = ["XTAL1", "XTAL2"].map(|name| sim.add_net(name));
+    let rails = sim.supply_add("VCC", "GND", 5.0);
+    let [input, output] = ["XTAL1", "XTAL2"].map(|name| sim.net_add(name));
     let pins = Pins { input, output, ground: rails.gnd };
-    let mut y1 = sim.build_component("Y1", None);
-    add_crystal(&mut y1, pins, Crystal::new(Frequency::from_hz(hz)), LOAD);
+    let mut y1 = sim.component_build("Y1", None);
+    crystal_add(&mut y1, pins, Crystal::new(Frequency::from_hz(hz)), LOAD);
     (sim, pins)
 }
 
@@ -214,10 +214,10 @@ fn crystal_pins(sim: &Sim, id: Id<Mcu>, device: &Device) -> Pins {
 
 /// Put a crystal of `hz` between XTAL1 and XTAL2 of the chip `id`, with its
 /// load capacitors, as the component Y1.
-pub fn place_crystal(sim: &mut Sim, id: Id<Mcu>, device: &Device, hz: u64) {
+pub fn crystal_place(sim: &mut Sim, id: Id<Mcu>, device: &Device, hz: u64) {
     let pins = crystal_pins(sim, id, device);
-    let mut y1 = sim.build_component("Y1", None);
-    add_crystal(&mut y1, pins, Crystal::new(Frequency::from_hz(hz)), LOAD);
+    let mut y1 = sim.component_build("Y1", None);
+    crystal_add(&mut y1, pins, Crystal::new(Frequency::from_hz(hz)), LOAD);
 }
 
 /// A `device` on a crystal of `hz`, with the fuses set to run from it
@@ -249,7 +249,7 @@ pub fn without_self_programming() -> &'static Device {
 /// and the findings on the pin. The supplies share their GND, and the chip's
 /// may be outside its operating range, or too low for its clock. Its brown-out
 /// detector is off.
-pub fn read_pd2(config: impl Into<Board>, supply: f64, pin: f64) -> (bool, Vec<FindingKind>) {
+pub fn pd2_read(config: impl Into<Board>, supply: f64, pin: f64) -> (bool, Vec<FindingKind>) {
     // PIND is at I/O address 0x09 on every chip here: DS40002061B section
     // 14.4.10, Atmel-7766J section 10.4.12.
     let mut mcu = build_for(config.into().fuse("BODLEVEL", 0b111), |a| {
@@ -274,12 +274,12 @@ pub fn read_pd2(config: impl Into<Board>, supply: f64, pin: f64) -> (bool, Vec<F
 /// supply.
 pub fn part_on(mcu: &mut Standalone, supply: f64, part: f64, pin: &str) -> (DriverId, SourceId) {
     let rails = mcu.rails;
-    mcu.set_volts(supply);
-    let on = Rails { vcc: mcu.sim.add_net("PART VCC"), gnd: rails.gnd };
-    let source = mcu.sim.add_source(on.vcc, on.gnd, part);
+    mcu.volts_set(supply);
+    let on = Rails { vcc: mcu.sim.net_add("PART VCC"), gnd: rails.gnd };
+    let source = mcu.sim.source_add(on.vcc, on.gnd, part);
     let net = mcu.pad(pin).unwrap();
     let output =
-        mcu.sim.build_component("U2", None).on(on).add_driver(net, Electrical::PLACEHOLDER);
+        mcu.sim.component_build("U2", None).on(on).driver_add(net, Electrical::PLACEHOLDER);
     mcu.drive(output, Drive::Low);
     (output, source)
 }
@@ -289,13 +289,13 @@ pub fn part_on(mcu: &mut Standalone, supply: f64, part: f64, pin: &str) -> (Driv
 /// that drives it high: the driver.
 pub fn part_between(mcu: &mut Standalone, supply: f64, low: f64, high: f64, pin: &str) -> DriverId {
     let rails = mcu.rails;
-    mcu.set_volts(supply);
-    let on = Rails { vcc: mcu.sim.add_net("PART VCC"), gnd: mcu.sim.add_net("PART GND") };
-    mcu.sim.add_source(on.gnd, rails.gnd, low);
-    mcu.sim.add_source(on.vcc, rails.gnd, high);
+    mcu.volts_set(supply);
+    let on = Rails { vcc: mcu.sim.net_add("PART VCC"), gnd: mcu.sim.net_add("PART GND") };
+    mcu.sim.source_add(on.gnd, rails.gnd, low);
+    mcu.sim.source_add(on.vcc, rails.gnd, high);
     let net = mcu.pad(pin).unwrap();
     let output =
-        mcu.sim.build_component("U2", None).on(on).add_driver(net, Electrical::PLACEHOLDER);
+        mcu.sim.component_build("U2", None).on(on).driver_add(net, Electrical::PLACEHOLDER);
     mcu.drive(output, Drive::High);
     output
 }
@@ -319,7 +319,7 @@ fn bytes(words: &[u16]) -> Vec<u8> {
 /// A chip of `config` with `bytes` at the start of its flash.
 fn with_flash(config: impl Into<Board>, bytes: &[u8]) -> Standalone {
     let mut mcu = config.into().build().unwrap();
-    mcu.mem.load_flash(0, bytes).unwrap();
+    mcu.mem.flash_load(0, bytes).unwrap();
     mcu
 }
 
@@ -339,28 +339,28 @@ pub fn build_for(config: impl Into<Board>, program: impl FnOnce(&mut Asm)) -> St
 }
 
 /// An ATmega328P at 16 MHz with the program of an ELF file.
-pub fn load_elf(elf: &[u8]) -> Standalone {
-    load_elf_for(crystal(16_000_000), elf)
+pub fn elf_load(elf: &[u8]) -> Standalone {
+    elf_load_for(crystal(16_000_000), elf)
 }
 
 /// A chip of `config` with the program of an ELF file.
-pub fn load_elf_for(config: impl Into<Board>, elf: &[u8]) -> Standalone {
+pub fn elf_load_for(config: impl Into<Board>, elf: &[u8]) -> Standalone {
     let mut mcu = config.into().build().unwrap();
-    mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_AVR).unwrap()).unwrap();
     mcu
 }
 
 /// Pull D- of a USB device down, as the host on its bus does.
-pub fn pull_dm_down(mcu: &mut Standalone) {
+pub fn dm_pull_down(mcu: &mut Standalone) {
     let dm = mcu.pad("DM").unwrap();
-    let mut part = mcu.sim.build_component("J1", None).on(mcu.rails);
-    let driver = part.add_driver(dm, Electrical::PLACEHOLDER);
+    let mut part = mcu.sim.component_build("J1", None).on(mcu.rails);
+    let driver = part.driver_add(dm, Electrical::PLACEHOLDER);
     part.drive(driver, Drive::PullDown);
 }
 
 /// The bytes at the start of flash that the program of an ELF file holds.
 pub fn elf_flash(elf: &[u8]) -> Vec<u8> {
-    let segments = parse_elf(elf, EM_AVR).unwrap();
+    let segments = elf_parse(elf, EM_AVR).unwrap();
     segments.into_iter().find(|segment| segment.addr == 0).unwrap().data
 }
 

@@ -197,7 +197,7 @@ fn line(b: &mut Bench, start: u64, bits: u32, count: u64, length: u64) {
     for index in 0..=count {
         let high = index == count || bits >> index & 1 != 0;
         let time = b.mcu.time_of_cycle(start + index * length);
-        b.mcu.schedule_drive(b.sender, if high { Drive::High } else { Drive::Low }, time);
+        b.mcu.driver_schedule(b.sender, if high { Drive::High } else { Drive::Low }, time);
     }
 }
 

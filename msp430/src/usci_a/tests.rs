@@ -16,7 +16,7 @@ use microsim_core::sim::{Stop, Time};
 use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_devices::serial::SerialPort;
-use microsim_loader::{EM_MSP430, parse_elf};
+use microsim_loader::{EM_MSP430, elf_parse};
 
 use crate::bcs::Calibrated;
 use crate::chip::tests::{chip, config, fault, named, of_u1, r, run, standalone};
@@ -34,15 +34,15 @@ const BIT: Time = Time::from_ps(1_000_000_000_000 / 9600);
 /// The chip built as `config`, with `elf` loaded.
 pub(crate) fn built(config: Config, elf: &[u8]) -> Standalone {
     let mut mcu = standalone(config).unwrap();
-    mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_MSP430).unwrap()).unwrap();
     mcu
 }
 
 /// A USB serial adapter at `baud` wired to P1.1 and P1.2.
 fn adapter(mcu: &mut Standalone, baud: u64) -> SerialPort {
     let (rxd, txd) = (mcu.pad("P1.1").unwrap(), mcu.pad("P1.2").unwrap());
-    let adapter = mcu.sim.add_component("adapter", None);
-    mcu.sim.set_rails(adapter, mcu.rails);
+    let adapter = mcu.sim.component_add("adapter", None);
+    mcu.sim.rails_set(adapter, mcu.rails);
     SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, baud)
 }
 
@@ -50,28 +50,28 @@ fn adapter(mcu: &mut Standalone, baud: u64) -> SerialPort {
 /// `bytes`, if any, 1 ms into the run.
 fn exchange(mcu: &mut Standalone, mut port: SerialPort, bytes: &[u8], count: usize) -> Vec<u8> {
     let bytes = bytes.to_vec();
-    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let script = bench.spawn(|_| async move {
         if !bytes.is_empty() {
             cx.delay(Time::from_ms(1)).await;
             port.send(&bytes).await;
         }
-        let received = port.receive_bytes(count).await;
+        let received = port.bytes_receive(count).await;
         cx.stop();
         received
     });
     assert_eq!(mcu.run_until(Time::from_secs(1)), Ok(Stop::Requested));
-    mcu.sim.take_result(&script).unwrap()
+    mcu.sim.result_take(&script).unwrap()
 }
 
 /// A driver on the chip's pin `name`, as something on the board, which
 /// holds it high.
 pub(crate) fn bench(mcu: &mut Standalone, name: &str) -> DriverId {
     let net = mcu.pad(name).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::High);
     driver
 }
@@ -81,10 +81,10 @@ pub(crate) fn bench(mcu: &mut Standalone, name: &str) -> DriverId {
 fn send(mcu: &mut Standalone, driver: DriverId, at: Time, bits: &[bool]) {
     for (i, &bit) in (0..).zip(bits) {
         let drive = if bit { Drive::High } else { Drive::Low };
-        mcu.schedule_drive(driver, drive, at + Time::from_ps(BIT.as_ps() * i));
+        mcu.driver_schedule(driver, drive, at + Time::from_ps(BIT.as_ps() * i));
     }
     let end = at + Time::from_ps(BIT.as_ps() * bits.len() as u64);
-    mcu.schedule_drive(driver, Drive::High, end);
+    mcu.driver_schedule(driver, Drive::High, end);
 }
 
 /// The bits of a frame of `byte`, eight data bits LSB first, with the
@@ -663,8 +663,8 @@ fn a_glitch_on_rxd_is_ignored() {
          jmp ."
     ));
     let line = bench(&mut mcu, "P1.1");
-    mcu.schedule_drive(line, Drive::Low, Time::from_ms(1));
-    mcu.schedule_drive(line, Drive::High, Time::from_ms(1) + Time::from_ns(30));
+    mcu.driver_schedule(line, Drive::Low, Time::from_ms(1));
+    mcu.driver_schedule(line, Drive::High, Time::from_ms(1) + Time::from_ns(30));
     run_to(&mut mcu, Time::from_ms(3));
     assert_eq!(read(&mut mcu, IFG2) & 0x01, 0);
     assert_eq!(read(&mut mcu, UCA0STAT) & 0x01, 0, "not busy");
@@ -685,8 +685,8 @@ fn a_pulse_on_rxd_within_the_deglitch_time_is_a_finding() {
          jmp ."
     ));
     let line = bench(&mut mcu, "P1.1");
-    mcu.schedule_drive(line, Drive::Low, Time::from_ms(1));
-    mcu.schedule_drive(line, Drive::High, Time::from_ms(1) + Time::from_ns(300));
+    mcu.driver_schedule(line, Drive::Low, Time::from_ms(1));
+    mcu.driver_schedule(line, Drive::High, Time::from_ms(1) + Time::from_ns(300));
     assert_eq!(finding(&mut mcu, Time::from_ms(3)), FindingKind::PulseDuration);
 }
 
@@ -706,8 +706,8 @@ fn a_start_bit_that_the_vote_finds_high_starts_no_character() {
          jmp ."
     ));
     let line = bench(&mut mcu, "P1.1");
-    mcu.schedule_drive(line, Drive::Low, Time::from_ms(1));
-    mcu.schedule_drive(line, Drive::High, Time::from_ms(1) + Time::from_us(10));
+    mcu.driver_schedule(line, Drive::Low, Time::from_ms(1));
+    mcu.driver_schedule(line, Drive::High, Time::from_ms(1) + Time::from_us(10));
     send(&mut mcu, line, Time::from_us(1100), &frame(0x42, None, true));
     run_to(&mut mcu, Time::from_ms(3));
     assert_eq!(read(&mut mcu, UCA0STAT), 0x00);
@@ -726,7 +726,7 @@ fn an_edge_at_rxd_s_pin_before_the_port_gives_it_faults() {
          jmp ."
     ));
     let line = bench(&mut mcu, "P1.1");
-    mcu.schedule_drive(line, Drive::Low, Time::from_ms(1));
+    mcu.driver_schedule(line, Drive::Low, Time::from_ms(1));
     let Err(fault) = mcu.advance_to(Time::from_ms(2)) else { panic!("no fault") };
     let ComponentFault::Peripheral { peripheral, fault } = of_u1(fault) else {
         panic!("not a peripheral's")
@@ -931,8 +931,8 @@ fn sends_two_as_a_slave(ckph: bool) -> Result<Stop, Fault> {
     mcu.drive(simo, Drive::Low);
     let start = Time::from_ms(1);
     for i in 0..16 {
-        mcu.schedule_drive(clk, Drive::High, start + Time::from_us(10 * i + 5));
-        mcu.schedule_drive(clk, Drive::Low, start + Time::from_us(10 * i + 10));
+        mcu.driver_schedule(clk, Drive::High, start + Time::from_us(10 * i + 5));
+        mcu.driver_schedule(clk, Drive::Low, start + Time::from_us(10 * i + 10));
     }
     mcu.advance_to(Time::from_ms(2))
 }
@@ -1046,7 +1046,7 @@ fn the_uart_on_uclk_times_its_bits_from_the_clock_at_uca0clk() {
 #[test]
 fn a_clock_at_uclk_above_fsystem_is_a_finding() {
     let (mut mcu, _) = on_uclk(config(), PRINTS_FROM_UCLK, 8_000_000);
-    mcu.set_volts(1.8);
+    mcu.volts_set(1.8);
     let fault = of_u1(mcu.advance_to(Time::from_us(100)).unwrap_err());
     let ComponentFault::Finding { kind, by, .. } = fault else { panic!("{fault:?}") };
     assert_eq!((kind, by), (FindingKind::ClockFrequency, "USCI's UCLK"));
@@ -1059,7 +1059,7 @@ fn a_change_of_the_clock_at_uclk_while_counting_faults() {
     for at in [Time::from_us(500), Time::from_ms(10)] {
         let (mut mcu, driver) = on_uclk(config(), PRINTS_FROM_UCLK, 1_000_000);
         let faster = Drive::Clock(Square::new(Frequency::from_hz(2_000_000), at));
-        mcu.schedule_drive(driver, faster, at);
+        mcu.driver_schedule(driver, faster, at);
         let fault = of_u1(mcu.advance_to(at + Time::from_ms(1)).unwrap_err());
         let what = "a change of the clock at UCAxCLK while USCI counts it";
         assert_eq!(fault, named("USCI_A0", PeripheralFault::Unmodelled { what }));

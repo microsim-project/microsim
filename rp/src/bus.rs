@@ -193,8 +193,8 @@ pub(crate) trait Block: Send + 'static {
     fn poll(&mut self, _cx: &mut BusCx) {}
 
     /// Take the waker that has the chip poll the block. See
-    /// [`Peripheral::set_waker`].
-    fn set_waker(&mut self, _waker: Waker) {}
+    /// [`Peripheral::waker_set`].
+    fn waker_set(&mut self, _waker: Waker) {}
 
     /// The interrupts requested at the clock edge `cycle`. See
     /// [`Peripheral::interrupts`].
@@ -337,8 +337,8 @@ impl<B: Block> Peripheral for Bus<B> {
         self.block.interrupts(cycle)
     }
 
-    fn set_waker(&mut self, waker: Waker) {
-        self.block.set_waker(waker);
+    fn waker_set(&mut self, waker: Waker) {
+        self.block.waker_set(waker);
     }
 
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -468,8 +468,8 @@ mod tests {
             builder.peripheral("PLAIN", BASE, BASE + 4 * BLOCK - 1, plain);
             let resets = Bus { block: Resets, names: names(RESETS), reset: None };
             builder.peripheral("RESETS", RESETS, RESETS + 4 * BLOCK - 1, resets);
-            let nets = crate::pad::QSPI.map(|name| sim.add_net(name));
-            let gpios = crate::pad::GPIOS.map(|name| sim.add_net(name));
+            let nets = crate::pad::QSPI.map(|name| sim.net_add(name));
+            let gpios = crate::pad::GPIOS.map(|name| sim.net_add(name));
             let pio = [0, 1].map(|block| crate::pio::Outputs::new(sim, block));
             let pwm = crate::pwm::Outputs::new(sim);
             let spi = [0, 1].map(|index| crate::spi::Outputs::new(sim, index));

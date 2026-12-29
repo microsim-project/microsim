@@ -8,7 +8,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, Electrical};
 use microsim_core::{Component, ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32g071::{PART, device};
@@ -49,7 +49,7 @@ fn bench() -> Bench {
     "
     );
     let mut mcu = Standalone::new(device()).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     Bench(mcu)
 }
 
@@ -126,15 +126,15 @@ fn an_edge_on_a_pin_requests_its_lines_interrupt() {
     let mut b = bench();
     let mcu = &mut b.0;
     mcu.write(RCC_IOPENR, Size::Word, 1 << 2).unwrap();
-    let driver = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(driver, mcu.rails);
+    let driver = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(driver, mcu.rails);
     let net = mcu.pad("PC13").unwrap();
-    let button = mcu.nets_mut().add_driver(net, driver, Electrical::PLACEHOLDER);
+    let button = mcu.nets_mut().driver_add(net, driver, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::High);
     let moder = mcu.read(GPIOC, Size::Word).unwrap();
     mcu.write(GPIOC, Size::Word, moder & !(0b11 << 26)).unwrap();
     let press = mcu.time_of_cycle(100);
-    mcu.schedule_drive(button, Drive::Low, press);
+    mcu.driver_schedule(button, Drive::Low, press);
 
     b.set(reg::EXTICR4, 0x02 << 8).set(reg::FTSR1, 1 << 13).set(reg::IMR1, IMR_RESET | 1 << 13);
     assert_eq!(b.at(100).read(reg::FPR1), 0);

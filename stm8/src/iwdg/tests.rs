@@ -7,7 +7,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, PeripheralFault};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{in_u1, named, of_u1};
@@ -45,7 +45,7 @@ fn chip_with(config: Config) -> Standalone {
 /// address, as a programmer writes them, as [`chip_with`].
 fn chip_with_options(config: Config, options: &[(u32, u8)]) -> Standalone {
     let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
-    mcu.load(&parse_ihex(COUNTS).unwrap()).unwrap();
+    mcu.load(&ihex_parse(COUNTS).unwrap()).unwrap();
     for &(addr, value) in options {
         mcu.write(addr, Size::Byte, value.into()).unwrap();
     }
@@ -303,7 +303,7 @@ fn what_is_not_modelled_or_undefined_faults() {
 fn the_lsi_is_as_the_simulation_chooses() {
     let device = stm8s103::device();
     let mut mcu = Standalone::new(Config::new(device).skip_start_up()).unwrap();
-    mcu.load(&parse_ihex(stm8_asm!("loop: jra loop")).unwrap()).unwrap();
+    mcu.load(&ihex_parse(stm8_asm!("loop: jra loop")).unwrap()).unwrap();
     let draw = microsim_core::param::draw(mcu.sim.seed(), "U1", "fLSI");
     let hz = device.lsi_frequency.nearest(Param::Random, draw).unwrap().as_hz();
     assert_ne!(hz, 128_000);

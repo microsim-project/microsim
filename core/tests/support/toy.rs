@@ -196,7 +196,7 @@ impl Core for Toy {
         Ok(Step::Running)
     }
 
-    fn receive_event(&mut self) {
+    fn event_receive(&mut self) {
         self.done.push((self.cycle, Done::Event));
     }
 

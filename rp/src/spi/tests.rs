@@ -6,7 +6,7 @@ use microsim_core::sim::{Sim, Time};
 use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
-use crate::tests::{add_crystal, config, in_u1, release, rom_with};
+use crate::tests::{config, crystal_add, in_u1, release, rom_with};
 
 const SPI0: u32 = 0x4003_C000;
 const SPI1: u32 = 0x4004_0000;
@@ -68,7 +68,7 @@ fn chip_with(sim: Sim, pins: &[(&str, NetId)], rails: Rails) -> Standalone {
     let chip = pins.iter().fold(chip, |chip, &(pin, net)| chip.pad(pin, net));
     let id = chip.rails(rails).build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id, rails };
-    add_crystal(&mut chip, Crystal::new(Frequency::from_mhz(4)));
+    crystal_add(&mut chip, Crystal::new(Frequency::from_mhz(4)));
     write(&mut chip, CLK_PERI_CTRL, 1 << 11);
     for name in ["SPI0", "SPI1", "IO_BANK0", "PADS_BANK0"] {
         release(&mut chip, name);
@@ -85,25 +85,25 @@ fn chip_with(sim: Sim, pins: &[(&str, NetId)], rails: Rails) -> Standalone {
 /// [`chip_with`] with nothing on the board.
 fn chip() -> Standalone {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
+    let rails = sim.supply_add("VCC", "GND", 3.3);
     chip_with(sim, &[], rails)
 }
 
 /// [`chip_with`] with RX wired to TX on the board.
 fn looped() -> Standalone {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
-    let wire = sim.add_net("MOSI_MISO");
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let wire = sim.net_add("MOSI_MISO");
     chip_with(sim, &[("GPIO0", wire), ("GPIO3", wire)], rails)
 }
 
 /// [`chip_with`] with a host on the board that drives RX low.
 fn chip_with_host() -> (Standalone, DriverId) {
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
-    let wire = sim.add_net("MISO");
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let wire = sim.net_add("MISO");
     let host =
-        sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
+        sim.component_build("bench", None).on(rails).driver_add(wire, Electrical::PLACEHOLDER);
     sim.drive(host, Drive::Low);
     (chip_with(sim, &[("GPIO0", wire)], rails), host)
 }
@@ -1085,22 +1085,22 @@ fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled() {
 fn chip_with_hc595() -> (Standalone, DriverId, [NetId; 8]) {
     use microsim_parts::logic::hc595::{self, Pins, Timing};
     let mut sim = Sim::new();
-    let rails = sim.add_supply("VCC", "GND", 3.3);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut tied = |name: &str, drive: Drive| {
-        let net = sim.add_net(name);
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let net = sim.net_add(name);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         (net, driver)
     };
     let ((srclr, clear), (oe, _)) = (tied("SRCLR", Drive::High), tied("OE", Drive::Low));
     let [ser, srclk, rclk, qh_serial] =
-        ["SER", "SRCLK", "RCLK", "QH_SERIAL"].map(|name| sim.add_net(name));
-    let q = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"].map(|name| sim.add_net(name));
+        ["SER", "SRCLK", "RCLK", "QH_SERIAL"].map(|name| sim.net_add(name));
+    let q = ["QA", "QB", "QC", "QD", "QE", "QF", "QG", "QH"].map(|name| sim.net_add(name));
     let pins = Pins { ser, srclk, srclr, rclk, oe, q, qh_serial };
-    let u2 = sim.add_component("U2", Some("74HC595"));
-    sim.set_rails(u2, rails);
+    let u2 = sim.component_add("U2", Some("74HC595"));
+    sim.rails_set(u2, rails);
     hc595::add(&mut sim.build(u2), pins, Timing::TYPICAL_4V5);
     let board = [("GPIO0", qh_serial), ("GPIO1", rclk), ("GPIO2", srclk), ("GPIO3", ser)];
     (chip_with(sim, &board, rails), clear, q)

@@ -11,12 +11,12 @@ use std::sync::{Arc, Mutex};
 
 use microsim_avr::atmega2560::{Config, Standalone, device};
 use microsim_core::Fault;
-use microsim_core::chip::oscillator::{Pins, add_crystal};
+use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Crystal;
 use microsim_core::units::{Capacitance, Frequency};
 use microsim_devices::serial::SerialPort;
-use microsim_loader::{EM_AVR, parse_elf};
+use microsim_loader::{EM_AVR, elf_parse};
 
 const FIRMWARE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/sleep.elf");
 
@@ -43,30 +43,30 @@ fn board() -> Standalone {
     let ground = mcu.rails.gnd;
     let crystal =
         Crystal { start_up: Some(CRYSTAL_START), ..Crystal::new(Frequency::from_mhz(16)) };
-    let mut y1 = mcu.sim.build_component("Y1", None);
-    add_crystal(&mut y1, Pins { input, output, ground }, crystal, Capacitance::from_pf(22));
+    let mut y1 = mcu.sim.component_build("Y1", None);
+    crystal_add(&mut y1, Pins { input, output, ground }, crystal, Capacitance::from_pf(22));
     mcu
 }
 
 /// What the firmware writes on the board, until the run stops.
 fn run() -> (String, Result<(), Fault>) {
     let mut mcu = board();
-    mcu.load(&parse_elf(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap()).unwrap();
+    mcu.load(&elf_parse(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap()).unwrap();
     let (rxd, txd) = (mcu.pad("PE0").unwrap(), mcu.pad("PE1").unwrap());
-    let adapter = mcu.sim.add_component("adapter", None);
-    mcu.sim.set_rails(adapter, mcu.rails);
+    let adapter = mcu.sim.component_add("adapter", None);
+    mcu.sim.rails_set(adapter, mcu.rails);
     let mut port = SerialPort::new(&mut mcu.sim.build(adapter), rxd, txd, 4800);
     let received = Arc::new(Mutex::new(Vec::new()));
     let log = received.clone();
-    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
     bench.spawn(move |cx| async move {
         loop {
-            let byte = port.receive_bytes(1).await;
+            let byte = port.bytes_receive(1).await;
             // Answer `@` a while later, as `arduino.py` does, which does not
             // show the `?`.
             if byte == *b"?" {
                 cx.until(cx.now() + Time::from_ms(1)).await;
-                port.send_byte(b'@').await;
+                port.byte_send(b'@').await;
             } else {
                 log.lock().unwrap().extend(byte);
             }

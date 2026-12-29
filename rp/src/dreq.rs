@@ -64,8 +64,8 @@ impl Dreq {
     /// `words` and no channel.
     pub(crate) fn new(sim: &mut sim::Builder, name: &str, words: usize) -> Dreq {
         let mut net = |name: String, high: bool| {
-            let net = sim.add_net(&name);
-            let driver = sim.add_driver(net, INTERNAL);
+            let net = sim.net_add(&name);
+            let driver = sim.driver_add(net, INTERNAL);
             sim.drive(driver, if high { Drive::High } else { Drive::Low });
             (net, driver)
         };
@@ -141,8 +141,8 @@ impl Pulse {
     /// with no channel.
     pub(crate) fn new(sim: &mut sim::Builder, name: &str) -> Pulse {
         let mut net = |name: String| {
-            let net = sim.add_net(&name);
-            let driver = sim.add_driver(net, INTERNAL);
+            let net = sim.net_add(&name);
+            let driver = sim.driver_add(net, INTERNAL);
             sim.drive(driver, Drive::Low);
             (net, driver)
         };

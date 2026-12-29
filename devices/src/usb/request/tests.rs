@@ -120,7 +120,7 @@ pub(crate) fn device(
                     if function.r#in(0, reply).await {
                         let value = request[2];
                         match request[..2] {
-                            [0x00, 0x05] => function.set_address(value),
+                            [0x00, 0x05] => function.address_set(value),
                             [0x00, 0x09] => configuration = value,
                             _ => {}
                         }
@@ -252,7 +252,7 @@ fn a_host_reads_the_languages_and_a_string_in_one() {
 fn set_address_moves_the_endpoint_to_the_new_address_2_ms_after_the_status_stage() {
     let ((result, address, back), seen) =
         with_device(Descriptors::new(), |mut host, mut endpoint| async move {
-            let result = host.set_address(&mut endpoint, 7).await;
+            let result = host.address_set(&mut endpoint, 7).await;
             let back = host.cx.now();
             (result, endpoint.address, back)
         });
@@ -269,7 +269,7 @@ fn set_address_moves_the_endpoint_to_the_new_address_2_ms_after_the_status_stage
 #[test]
 fn a_device_answers_at_its_new_address_after_set_address() {
     let (result, _) = with_device(Descriptors::new(), |mut host, mut endpoint| async move {
-        host.set_address(&mut endpoint, 7).await.expect("addressed");
+        host.address_set(&mut endpoint, 7).await.expect("addressed");
         let at_new = host.device_descriptor(&mut endpoint).await.map(|device| device.vendor);
         let mut old = Endpoint { max_packet: 8, ..Endpoint::new(0, 0) };
         let at_old = host.device_descriptor(&mut old).await.map(|device| device.vendor);
@@ -284,9 +284,9 @@ fn a_device_answers_at_its_new_address_after_set_address() {
 #[test]
 fn set_configuration_selects_the_configuration_that_get_configuration_returns() {
     let (values, seen) = with_device(Descriptors::new(), |mut host, mut endpoint| async move {
-        let before = host.get_configuration(&mut endpoint).await;
-        host.set_configuration(&mut endpoint, 1).await.expect("configured");
-        let after = host.get_configuration(&mut endpoint).await;
+        let before = host.configuration_get(&mut endpoint).await;
+        host.configuration_set(&mut endpoint, 1).await.expect("configured");
+        let after = host.configuration_get(&mut endpoint).await;
         (before, after)
     });
     assert_eq!(values, (Ok(0), Ok(1)));
@@ -297,7 +297,7 @@ fn set_configuration_selects_the_configuration_that_get_configuration_returns() 
 #[test]
 fn set_interface_names_the_alternate_setting_and_the_interface() {
     let (result, seen) = with_device(Descriptors::new(), |mut host, mut endpoint| async move {
-        host.set_interface(&mut endpoint, 2, 1).await
+        host.interface_set(&mut endpoint, 2, 1).await
     });
     assert_eq!(result, Ok(()));
     assert_eq!(seen.requests[0].1, [0x01, 0x0b, 1, 0, 2, 0, 0, 0]);
@@ -307,8 +307,8 @@ fn set_interface_names_the_alternate_setting_and_the_interface() {
 #[test]
 fn get_status_asks_the_recipient_it_names() {
     let (statuses, seen) = with_device(Descriptors::new(), |mut host, mut endpoint| async move {
-        let device = host.get_status(&mut endpoint, Recipient::Device).await;
-        let halted = host.get_status(&mut endpoint, Recipient::Endpoint(0x81)).await;
+        let device = host.status_get(&mut endpoint, Recipient::Device).await;
+        let halted = host.status_get(&mut endpoint, Recipient::Endpoint(0x81)).await;
         (device, halted)
     });
     assert_eq!(statuses, (Ok(0), Ok(1)));

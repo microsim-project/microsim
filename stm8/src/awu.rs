@@ -192,7 +192,7 @@ impl Regs {
         awuf | awuen
     }
 
-    fn write_register(&mut self, offset: u32, value: u8) -> Result<(), PeripheralFault> {
+    fn register_write(&mut self, offset: u32, value: u8) -> Result<(), PeripheralFault> {
         let reserved = |bits: u8| {
             if value & !bits != 0 {
                 return Err(PeripheralFault::Unmodelled {
@@ -254,7 +254,7 @@ impl MemoryMapped for Regs {
                 what: "an access to the AWU wider than a byte",
             });
         }
-        self.write_register(addr - self.base, value as u8)
+        self.register_write(addr - self.base, value as u8)
     }
 
     fn peek(&self, addr: u32, size: Size, _: &PeekCx) -> Option<u32> {

@@ -31,7 +31,7 @@ fn bench() -> Bench {
 
 fn bench_of(config: Config) -> Bench {
     let mut b = Bench::with(config, OPA).enable(RCC_APBENR1, OPAEN);
-    b.mcu.set_volts(VCC);
+    b.mcu.volts_set(VCC);
     b.at(100);
     b
 }
@@ -49,26 +49,26 @@ impl Bench {
 
     fn source(&mut self, pin: &str, volts: f64) -> SourceId {
         let (net, gnd) = (self.net(pin), self.mcu.rails.gnd);
-        self.mcu.sim.add_source(net, gnd, volts)
+        self.mcu.sim.source_add(net, gnd, volts)
     }
 
     fn turn(&mut self, source: SourceId, volts: f64) -> &mut Self {
         let now = self.mcu.now();
-        self.mcu.nets_mut().set_source(source, volts, now);
+        self.mcu.nets_mut().source_set(source, volts, now);
         self
     }
 
     /// Put a resistor between two nets.
     fn resistor(&mut self, name: &str, ends: [NetId; 2], ohms: u64) -> &mut Self {
         let resistance = Resistance::from_ohms(ohms);
-        let mut part = self.mcu.sim.build_component(name, None);
-        part.add_element(Element::Resistor { ends, resistance });
+        let mut part = self.mcu.sim.component_build(name, None);
+        part.element_add(Element::Resistor { ends, resistance });
         self
     }
 
     /// Switch on amplifier `which` with its output on its pin.
     #[track_caller]
-    fn enable_amplifier(&mut self, which: usize) -> &mut Self {
+    fn amplifier_enable(&mut self, which: usize) -> &mut Self {
         self.set(reg::CR1, EN[which]).set(reg::CR0, OEN[which])
     }
 
@@ -109,7 +109,7 @@ fn follower_on(mut b: Bench, which: usize, volts: f64) -> (Bench, SourceId) {
     let [plus, minus, out] = AT[which];
     let ends = [b.net(minus), b.net(out)];
     let source = b.source(plus, volts);
-    b.resistor("R1", ends, 1_000).enable_amplifier(which);
+    b.resistor("R1", ends, 1_000).amplifier_enable(which);
     (b, source)
 }
 
@@ -135,7 +135,7 @@ fn resistors_set_the_gain_of_a_non_inverting_amplifier() {
     let (minus, out, gnd) = (b.net("PA6"), b.net("PA5"), b.mcu.rails.gnd);
     let source = b.source("PA7", 0.1);
     b.resistor("R1", [minus, gnd], 10_000).resistor("R2", [out, minus], 90_000);
-    b.enable_amplifier(1).later(START + SETTLED).assert_volts("PA5", 1.0);
+    b.amplifier_enable(1).later(START + SETTLED).assert_volts("PA5", 1.0);
     b.turn(source, 0.25).later(SETTLED).assert_volts("PA5", 2.5);
     assert_eq!(b.seen(), []);
 }
@@ -149,7 +149,7 @@ fn an_inverting_amplifier_works_around_the_voltage_of_its_positive_input() {
     b.source("PA7", 1.65);
     let source = b.source("PB1", 1.65);
     b.resistor("R1", [input, minus], 10_000).resistor("R2", [out, minus], 20_000);
-    b.enable_amplifier(1).later(START + SETTLED).assert_volts("PA5", 1.65);
+    b.amplifier_enable(1).later(START + SETTLED).assert_volts("PA5", 1.65);
     b.turn(source, 2.15).later(SETTLED).assert_volts("PA5", 0.65);
     b.turn(source, 1.15).later(SETTLED).assert_volts("PA5", 2.65);
     assert_eq!(b.seen(), []);
@@ -181,9 +181,9 @@ fn an_output_stays_within_its_range() {
     b.turn(source, 1.0).later(SETTLED).assert_volts("PA5", 1.0);
     // The end of the range moves with the supply.
     b.turn(source, 2.6).later(SETTLED);
-    b.mcu.set_volts(2.7);
+    b.mcu.volts_set(2.7);
     b.later(SETTLED).assert_volts("PA5", 2.5);
-    b.mcu.set_volts(3.0);
+    b.mcu.volts_set(3.0);
     b.later(SETTLED).assert_volts("PA5", 2.6);
     assert_eq!(b.seen(), []);
 }
@@ -195,7 +195,7 @@ fn an_output_without_feedback_goes_to_an_end_of_its_range() {
     let mut b = bench();
     b.source("PA6", 1.0);
     let source = b.source("PA7", 1.001);
-    b.enable_amplifier(1).later(START + SETTLED).assert_volts("PA5", 3.1);
+    b.amplifier_enable(1).later(START + SETTLED).assert_volts("PA5", 3.1);
     b.turn(source, 0.999).later(SETTLED).assert_volts("PA5", 0.1);
     b.turn(source, 1.001).later(SETTLED).assert_volts("PA5", 3.1);
     assert_eq!(b.seen(), []);
@@ -210,7 +210,7 @@ fn feedback_to_the_positive_input_gives_a_hysteresis() {
     b.source("PB1", 1.65);
     let source = b.source("PA6", 1.0);
     b.resistor("R1", [middle, plus], 10_000).resistor("R2", [out, plus], 100_000);
-    b.enable_amplifier(1).later(START + SETTLED).assert_volts("PA5", 3.1);
+    b.amplifier_enable(1).later(START + SETTLED).assert_volts("PA5", 3.1);
     for (input, output) in [(1.77, 3.1), (1.79, 0.1), (1.52, 0.1), (1.50, 3.1), (1.77, 3.1)] {
         b.turn(source, input).later(SETTLED).assert_volts("PA5", output);
     }
@@ -313,7 +313,7 @@ fn an_output_that_carries_more_than_its_most_current_is_a_finding() {
 fn what_the_datasheet_rules_out_is_refused() {
     let (mut b, _) = follower(1, 1.0);
     b.later(START + SETTLED);
-    b.mcu.set_volts(2.1);
+    b.mcu.volts_set(2.1);
     assert!(b.stops(2).contains("VCC below 2.2 V"));
 
     let (mut b, source) = follower(1, 1.0);

@@ -6,7 +6,7 @@
 
 use microsim_core::sim::Time;
 use microsim_core::{Fault, Lines};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::super::*;
 use super::{EWCR, EWIC, EWIE, EWIF, EWU};
@@ -280,7 +280,7 @@ fn a_value_is_not_written_while_its_update_is_under_way() {
 fn the_option_iwdg_sw_starts_the_watchdog_at_reset() {
     let config = Config::new(device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config.option("IWDG_SW", 0)).unwrap();
-    mcu.load(&parse_elf(SPIN, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SPIN, EM_ARM).unwrap()).unwrap();
     pass(&mut mcu, Time::from_ms(511));
     assert_eq!(mcu.read(RCC_CSR, Size::Word).unwrap() & IWDGRSTF, 0);
     pass(&mut mcu, Time::from_ms(2));

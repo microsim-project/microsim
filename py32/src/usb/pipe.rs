@@ -417,7 +417,7 @@ impl Pipe {
             | flag(!self.is_in() && !self.packets.is_empty(), OUT_PKT_RDY)
     }
 
-    pub fn write_out_settings(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    pub fn out_settings_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if value & 0b1111 != 0 {
             return Err(RESERVED);
         }
@@ -428,7 +428,7 @@ impl Pipe {
         Ok(())
     }
 
-    pub fn write_out_max(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    pub fn out_max_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         self.check_max(value, false)?;
         self.out.max = value;
         Ok(())
@@ -436,7 +436,7 @@ impl Pipe {
 
     /// Write the byte with OutPktRdy, which writing 0 clears. DataError goes
     /// with its packet.
-    pub fn write_out_status(&mut self, value: u8) {
+    pub fn out_status_write(&mut self, value: u8) {
         self.over_run &= value & OVER_RUN != 0;
         self.out.sent_stall &= value & OUT_SENT_STALL != 0;
         self.out.send_stall = value & OUT_SEND_STALL != 0;

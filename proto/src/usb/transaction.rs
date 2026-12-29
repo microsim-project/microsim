@@ -128,7 +128,7 @@ impl Host {
         if let Some(end) = self.transceiver.last_end() {
             self.cx.until(end + bit_span(INTER_PACKET)).await;
         }
-        self.transceiver.send_reset(ROOT_RESET).await;
+        self.transceiver.reset_send(ROOT_RESET).await;
         self.quiet_until = self.cx.now() + bit_span(INTER_PACKET);
     }
 
@@ -142,7 +142,7 @@ impl Host {
     /// are the caller's.
     pub async fn resume(&mut self) {
         self.quiet().await;
-        self.transceiver.send_resume(ROOT_RESUME).await;
+        self.transceiver.resume_send(ROOT_RESUME).await;
     }
 
     /// Send a start-of-frame packet.
@@ -254,16 +254,16 @@ impl Host {
     ///
     /// This and [`Host::receive`] make up transactions that the methods
     /// above do not, such as malformed or out-of-order ones.
-    pub async fn send_bytes(&mut self, bytes: &[u8]) {
+    pub async fn bytes_send(&mut self, bytes: &[u8]) {
         self.quiet().await;
         if let Some(end) = self.transceiver.last_end() {
             self.cx.until(end + bit_span(INTER_PACKET)).await;
         }
-        self.transceiver.send_bytes(bytes).await;
+        self.transceiver.bytes_send(bytes).await;
     }
 
     /// Wait for the response to the packet just sent or received, and take
-    /// it, as [`Transceiver::receive_response`] does.
+    /// it, as [`Transceiver::response_receive`] does.
     ///
     /// After none, the next packet waits until 18 bit times after the end
     /// of the one before (section 7.1.19.1). After a corrupted one, it
@@ -274,7 +274,7 @@ impl Host {
     ///
     /// If the host has sent or received no packet since the last reset.
     pub async fn receive(&mut self) -> Option<Result<Packet, PacketError>> {
-        let response = self.transceiver.receive_response().await;
+        let response = self.transceiver.response_receive().await;
         let end = self.transceiver.last_end().expect("a packet was sent");
         match response {
             None => self.quiet_until = end + bit_span(HOST_TIMEOUT),
@@ -393,7 +393,7 @@ impl<C: Context> Function<C> {
     }
 
     /// Take tokens sent to `address` from now on (section 8.3.2.1).
-    pub fn set_address(&mut self, address: u8) {
+    pub fn address_set(&mut self, address: u8) {
         self.address = address;
     }
 
@@ -404,7 +404,7 @@ impl<C: Context> Function<C> {
 
     /// Set a toggle, as a configuration event sets it to DATA0 (section
     /// 8.5.2).
-    pub fn set_toggle(&mut self, endpoint: u8, direction: Direction, toggle: DataPid) {
+    pub fn toggle_set(&mut self, endpoint: u8, direction: Direction, toggle: DataPid) {
         self.toggles[direction as usize][usize::from(endpoint)] = toggle;
     }
 
@@ -442,7 +442,7 @@ impl<C: Context> Function<C> {
     /// Data that is not DATA0 (section 8.5.3) or not eight bytes (section
     /// 9.3) is a finding, and taken all the same.
     pub async fn setup(&mut self, endpoint: u8) -> Option<Vec<u8>> {
-        let Some(Ok(Packet::Data { pid, data })) = self.transceiver.receive_response().await else {
+        let Some(Ok(Packet::Data { pid, data })) = self.transceiver.response_receive().await else {
             return None;
         };
         if pid != DataPid::Data0 {
@@ -451,8 +451,8 @@ impl<C: Context> Function<C> {
         if data.len() != 8 {
             self.report("USB, SETUP data that is not eight bytes");
         }
-        self.set_toggle(endpoint, Direction::Out, DataPid::Data1);
-        self.set_toggle(endpoint, Direction::In, DataPid::Data1);
+        self.toggle_set(endpoint, Direction::Out, DataPid::Data1);
+        self.toggle_set(endpoint, Direction::In, DataPid::Data1);
         self.handshake(HandshakePid::Ack).await;
         Some(data)
     }
@@ -465,7 +465,7 @@ impl<C: Context> Function<C> {
     /// Returns `None`, without a handshake, if no data packet came in time
     /// or it had an error.
     pub async fn out(&mut self, endpoint: u8, reply: OutReply) -> Option<Vec<u8>> {
-        let Some(Ok(Packet::Data { pid, data })) = self.transceiver.receive_response().await else {
+        let Some(Ok(Packet::Data { pid, data })) = self.transceiver.response_receive().await else {
             return None;
         };
         let toggle = self.toggle(endpoint, Direction::Out);
@@ -476,7 +476,7 @@ impl<C: Context> Function<C> {
             OutReply::Accept => (HandshakePid::Ack, Some(data)),
         };
         if taken.is_some() {
-            self.set_toggle(endpoint, Direction::Out, toggle.other());
+            self.toggle_set(endpoint, Direction::Out, toggle.other());
         }
         self.handshake(handshake).await;
         taken
@@ -502,9 +502,9 @@ impl<C: Context> Function<C> {
         };
         let toggle = self.toggle(endpoint, Direction::In);
         self.transceiver.send_next(&Packet::Data { pid: toggle, data }).await;
-        match self.transceiver.receive_response().await {
+        match self.transceiver.response_receive().await {
             Some(Ok(Packet::Handshake(HandshakePid::Ack))) => {
-                self.set_toggle(endpoint, Direction::In, toggle.other());
+                self.toggle_set(endpoint, Direction::In, toggle.other());
                 true
             }
             Some(Ok(Packet::Handshake(_))) => {
@@ -519,7 +519,7 @@ impl<C: Context> Function<C> {
     /// handshake (section 8.5.5). Returns `None` if no data packet came in
     /// time or it had an error.
     pub async fn isochronous_out(&mut self) -> Option<Vec<u8>> {
-        match self.transceiver.receive_response().await {
+        match self.transceiver.response_receive().await {
             Some(Ok(Packet::Data { data, .. })) => Some(data),
             _ => None,
         }

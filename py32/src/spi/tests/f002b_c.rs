@@ -26,9 +26,9 @@ fn chip_with(pin: &str) -> (Bench, DriverId) {
 /// A driver outside the chip on `pin`.
 fn drive(b: &mut Bench, pin: &str, level: Drive) -> DriverId {
     let net = b.mcu.pad(pin).unwrap();
-    let outside = b.mcu.sim.add_component("outside", None);
-    b.mcu.sim.set_rails(outside, b.mcu.rails);
-    let driver = b.mcu.nets_mut().add_driver(net, outside, Electrical::PLACEHOLDER);
+    let outside = b.mcu.sim.component_add("outside", None);
+    b.mcu.sim.rails_set(outside, b.mcu.rails);
+    let driver = b.mcu.nets_mut().driver_add(net, outside, Electrical::PLACEHOLDER);
     b.mcu.drive(driver, level);
     driver
 }
@@ -139,7 +139,7 @@ fn a_target_takes_an_sck_of_pclk_over_8_at_most() {
         for bit in 0..8 {
             for (edge, level) in [(1, Drive::High), (2, Drive::Low)] {
                 let time = b.mcu.time_of_cycle(200 + half * (2 * bit + edge));
-                b.mcu.schedule_drive(sck, level, time);
+                b.mcu.driver_schedule(sck, level, time);
             }
         }
         let _ = mosi;

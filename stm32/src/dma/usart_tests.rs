@@ -14,7 +14,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{ComponentFault, Fault, FindingKind};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32c031::{Config, device};
@@ -75,7 +75,7 @@ fn bench_with(apb: u32) -> Bench {
             b main
         "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let w =
         |mcu: &mut Standalone, addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
     let ppre = match apb {
@@ -92,9 +92,9 @@ fn bench_with(apb: u32) -> Bench {
     w(&mut mcu, 0x5000_0000, moder & !(0xF << 4) | 0xA << 4);
     let tx = mcu.pad("PA2").unwrap();
     let pa3 = mcu.pad("PA3").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let sender = mcu.nets_mut().add_driver(pa3, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let sender = mcu.nets_mut().driver_add(pa3, bench, Electrical::PLACEHOLDER);
     mcu.drive(sender, Drive::High);
     Bench { mcu, tx, sender, bit: BIT * u64::from(apb) }
 }
@@ -177,7 +177,11 @@ impl Bench {
         }
         for (cycle, high) in levels {
             let time = self.mcu.time_of_cycle(cycle);
-            self.mcu.schedule_drive(self.sender, if high { Drive::High } else { Drive::Low }, time);
+            self.mcu.driver_schedule(
+                self.sender,
+                if high { Drive::High } else { Drive::Low },
+                time,
+            );
         }
     }
 
@@ -545,7 +549,7 @@ fn firmware_sends_a_string_with_the_dma() {
     );
     let config = Config::new(device()).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let tx = mcu.pad("PA2").unwrap();
     assert_eq!(mcu.advance_to(mcu.time_of_cycle(2000)), Ok(Stop::Deadline));
     assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());

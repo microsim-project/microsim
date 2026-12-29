@@ -36,12 +36,12 @@ fn drive(chip: &mut Standalone, high: bool) {
 fn measured(config: Config, volts: f64, high: bool) -> [f64; 4] {
     let mut chip = Standalone::new(config).unwrap();
     drive(&mut chip, high);
-    chip.set_volts(volts);
+    chip.volts_set(volts);
     let (net, rails) = (chip.pad("GPIO4").unwrap(), chip.rails);
     let ends = [net, if high { rails.gnd } else { rails.vcc }];
     let resistance = Resistance::from_ohms(1_000);
-    let mut r1 = chip.sim.build_component("R1", None).on(rails);
-    r1.add_element(Element::Resistor { ends, resistance });
+    let mut r1 = chip.sim.component_build("R1", None).on(rails);
+    r1.element_add(Element::Resistor { ends, resistance });
     [0, 1, 2, 3].map(|strength| {
         chip.write(PAD_GPIO4, Size::Word, control(strength)).unwrap();
         let [at, vcc] = [net, rails.vcc].map(|net| chip.sim.voltage(net, rails.gnd).unwrap());

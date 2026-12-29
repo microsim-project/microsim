@@ -82,11 +82,11 @@ fn sampled(pc13: Drive, pa0: Drive) -> Pins {
 }
 
 fn pins_on(mut b: Bench, pc13: Drive, pa0: Drive) -> Pins {
-    let part = b.mcu.sim.add_component("bench", None);
-    b.mcu.sim.set_rails(part, b.mcu.rails);
+    let part = b.mcu.sim.component_add("bench", None);
+    b.mcu.sim.rails_set(part, b.mcu.rails);
     let drivers = ["PC13", "PA0"].map(|pin| {
         let net = b.mcu.pad(pin).unwrap();
-        b.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER)
+        b.mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER)
     });
     let mut pins = Pins { b, drivers };
     pins.drive(0, pc13).drive(1, pa0);
@@ -281,7 +281,7 @@ fn the_calendar_can_overflow_again() {
 fn a_calendar_stopped_before_its_end_does_not_overflow() {
     let mut b = bench();
     let overflow = before_the_overflow(&mut b);
-    b.at(b.edge(overflow - 3) + 10).enter_init();
+    b.at(b.edge(overflow - 3) + 10).init_enter();
     b.at(b.edge(overflow + 10));
     assert_eq!(read(&mut b, reg::SR), Ok(0));
     b.set(rtc_reg::TR, 0).set(rtc_reg::DR, DR_RESET).set(rtc_reg::ICSR, 0);

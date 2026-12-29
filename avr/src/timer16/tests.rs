@@ -29,21 +29,21 @@ fn bench() -> Bench {
 /// A bench whose timer has `channels` compare units.
 fn bench_with(channels: usize) -> Bench {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let u1 = sim.add_component("U1", Some("ATmega328P"));
-    sim.set_rails(u1, rails);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let rails = sim.rails_add("VCC", "GND");
+    let u1 = sim.component_add("U1", Some("ATmega328P"));
+    sim.rails_set(u1, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let nets = sim.nets_mut();
     let net = nets.add("PB0");
-    let icp = nets.add_driver(net, bench, Electrical::PLACEHOLDER);
+    let icp = nets.driver_add(net, bench, Electrical::PLACEHOLDER);
     nets.drive(icp, Drive::Low, Time::ZERO);
     let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.6) };
-    let input = nets.add_input(net, rails, cmos.always().to_vec(), Time::ZERO);
+    let input = nets.input_add(net, rails, cmos.always().to_vec(), Time::ZERO);
     let t1_net = nets.add("PD5");
-    let t1 = nets.add_driver(t1_net, bench, Electrical::PLACEHOLDER);
+    let t1 = nets.driver_add(t1_net, bench, Electrical::PLACEHOLDER);
     nets.drive(t1, Drive::Low, Time::ZERO);
-    let t1_input = nets.add_input(t1_net, rails, cmos.always().to_vec(), Time::ZERO);
+    let t1_input = nets.input_add(t1_net, rails, cmos.always().to_vec(), Time::ZERO);
     let layout = Layout::as_on_the_atmega328p();
     let mut vectors = Vectors::as_on_the_atmega328p();
     if channels == 3 {
@@ -52,7 +52,7 @@ fn bench_with(channels: usize) -> Bench {
     let outputs: Vec<NetId> = (0..channels).map(|x| nets.add(format!("OC1{x}"))).collect();
     let mut drivers = [None; 3];
     for (x, &output) in outputs.iter().enumerate() {
-        drivers[x] = Some(nets.add_driver(output, u1, Electrical::PLACEHOLDER));
+        drivers[x] = Some(nets.driver_add(output, u1, Electrical::PLACEHOLDER));
     }
     let timer = Timer16::placed(layout, vectors, channels, input, Some(t1_input), drivers);
     let clock = Clock::new(16_000_000);
@@ -906,7 +906,7 @@ mod at_the_pins {
 
     use super::*;
     use crate::mega::Stop;
-    use crate::testing::{crystal, load_elf_for, part_on};
+    use crate::testing::{crystal, elf_load_for, part_on};
 
     /// Counts capture interrupts in r20, with ICR1 in r22:r21, and Timer/
     /// Counter1 at clk/1 capturing rising edges.
@@ -940,14 +940,14 @@ mod at_the_pins {
     /// (`tests/firmware/analog-edges.c`).
     #[test]
     fn a_rising_edge_on_pb0_runs_the_capture_handler() {
-        let mut mcu = load_elf_for(crystal(16_000_000), CAPTURES);
+        let mut mcu = elf_load_for(crystal(16_000_000), CAPTURES);
         let pb0 = mcu.pad("PB0").unwrap();
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
-        let button = mcu.nets_mut().add_driver(pb0, bench, Electrical::PLACEHOLDER);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
+        let button = mcu.nets_mut().driver_add(pb0, bench, Electrical::PLACEHOLDER);
         mcu.drive(button, Drive::Low);
         mcu.start().unwrap();
-        mcu.schedule_drive(button, Drive::High, mcu.time_of_cycle(100));
+        mcu.driver_schedule(button, Drive::High, mcu.time_of_cycle(100));
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));
         assert_eq!(mcu.cpu.r[20], 1);
         // The JMP takes cycles 0 to 2, the LDI cycle 3 and the STS to TCCR1B
@@ -977,11 +977,11 @@ mod at_the_pins {
                 rjmp done
             "
         );
-        let mut mcu = load_elf_for(crystal(16_000_000), program);
+        let mut mcu = elf_load_for(crystal(16_000_000), program);
         let pb0 = mcu.pad("PB0").unwrap();
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
-        let pull_down = mcu.nets_mut().add_driver(pb0, bench, Electrical::PLACEHOLDER);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
+        let pull_down = mcu.nets_mut().driver_add(pb0, bench, Electrical::PLACEHOLDER);
         mcu.drive(pull_down, Drive::PullDown);
         assert_eq!(mcu.run(100), Ok(Stop::Halted));
         assert_eq!(mcu.reset(Reset::External), Ok(()));
@@ -993,14 +993,14 @@ mod at_the_pins {
     /// it reads as noise on hardware.
     #[test]
     fn a_floating_icp1_with_its_interrupt_enabled_is_a_finding() {
-        let mut mcu = load_elf_for(crystal(16_000_000), CAPTURES);
+        let mut mcu = elf_load_for(crystal(16_000_000), CAPTURES);
         let pb0 = mcu.pad("PB0").unwrap();
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
-        let button = mcu.nets_mut().add_driver(pb0, bench, Electrical::PLACEHOLDER);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
+        let button = mcu.nets_mut().driver_add(pb0, bench, Electrical::PLACEHOLDER);
         mcu.drive(button, Drive::Low);
         mcu.start().unwrap();
-        mcu.schedule_drive(button, Drive::HighZ, mcu.time_of_cycle(100));
+        mcu.driver_schedule(button, Drive::HighZ, mcu.time_of_cycle(100));
         let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
             mcu.run(1000)
         else {
@@ -1019,17 +1019,17 @@ mod at_the_pins {
     /// 5 V.
     #[test]
     fn icp1_reads_high_from_0v6_of_vcc() {
-        let mut mcu = load_elf_for(crystal(16_000_000), CAPTURES);
+        let mut mcu = elf_load_for(crystal(16_000_000), CAPTURES);
         let (button, _) = part_on(&mut mcu, 5.0, 3.3, "PB0");
         mcu.start().unwrap();
-        mcu.schedule_drive(button, Drive::High, mcu.time_of_cycle(100));
+        mcu.driver_schedule(button, Drive::High, mcu.time_of_cycle(100));
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));
         assert_eq!(mcu.cpu.r[20], 1);
 
-        let mut mcu = load_elf_for(crystal(16_000_000), CAPTURES);
+        let mut mcu = elf_load_for(crystal(16_000_000), CAPTURES);
         let (button, _) = part_on(&mut mcu, 5.0, 2.5, "PB0");
         mcu.start().unwrap();
-        mcu.schedule_drive(button, Drive::High, mcu.time_of_cycle(100));
+        mcu.driver_schedule(button, Drive::High, mcu.time_of_cycle(100));
         let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
             mcu.run(1000)
         else {
@@ -1072,7 +1072,7 @@ mod at_the_pins {
                 rjmp done
             "
         );
-        let mut mcu = load_elf_for(crystal(16_000_000), program);
+        let mut mcu = elf_load_for(crystal(16_000_000), program);
         assert_eq!(mcu.run(1000), Ok(Stop::Deadline));
         let changes = changes(&mcu, "PB1", 0);
         assert!(changes.len() > 10, "{changes:?}");
@@ -1104,7 +1104,7 @@ mod at_the_pins {
                 rjmp done
             "
         );
-        let mut mcu = load_elf_for(crystal(16_000_000), program);
+        let mut mcu = elf_load_for(crystal(16_000_000), program);
         assert_eq!(mcu.run(100), Ok(Stop::Halted));
         // The SBI starts at cycle 8. Until then the pin is not driven.
         let changes = changes(&mcu, "PB2", 1);
@@ -1145,7 +1145,7 @@ mod at_the_pins {
                 rjmp done
             "
         );
-        let mut mcu = load_elf_for(crystal(16_000_000), program);
+        let mut mcu = elf_load_for(crystal(16_000_000), program);
         assert_eq!(mcu.run(5000), Ok(Stop::Deadline));
         let changes = changes(&mcu, "PB1", 1000);
         assert!(changes.len() > 6, "{changes:?}");
@@ -1183,7 +1183,7 @@ mod at_the_pins {
                 rjmp done
             "
         );
-        let mut mcu = load_elf_for(crystal(16_000_000), program);
+        let mut mcu = elf_load_for(crystal(16_000_000), program);
         assert_eq!(mcu.run(2000), Ok(Stop::Deadline));
         let rises = rises(&mcu, "PB2", 300);
         assert!(rises.len() > 4, "{rises:?}");

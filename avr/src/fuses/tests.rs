@@ -3,7 +3,7 @@ use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::Crystal;
 use microsim_core::units::{Capacitance, Frequency};
-use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
+use microsim_loader::{EM_AVR, LoadError, Segment, elf_parse};
 
 use super::*;
 use crate::asm::Asm;
@@ -28,7 +28,7 @@ fn a_shipped_chip_runs_from_the_internal_rc_oscillator_divided_by_8() {
     let program = |p: &mut Asm| {
         p.lds(16, CLKPR).halt();
     };
-    mcu.mem.load_flash(0, &crate::testing::flash(program)).unwrap();
+    mcu.mem.flash_load(0, &crate::testing::flash(program)).unwrap();
     assert_eq!(mcu.chip.clock().hz(), 1_000_000);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[16], 0b0011);
@@ -89,7 +89,7 @@ fn a_fast_rc_oscillator_is_within_the_speed_grade_of_its_nominal_frequency() {
     let mut mcu = crate::testing::build_for(config, |p| {
         p.halt();
     });
-    mcu.set_volts(2.7);
+    mcu.volts_set(2.7);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.sim.findings(), []);
 }
@@ -102,7 +102,7 @@ fn ckdiv8_unprogrammed_leaves_the_clock_undivided() {
     let program = |p: &mut Asm| {
         p.ldi(16, 0xFF).lds(16, CLKPR).halt();
     };
-    mcu.mem.load_flash(0, &crate::testing::flash(program)).unwrap();
+    mcu.mem.flash_load(0, &crate::testing::flash(program)).unwrap();
     assert_eq!(mcu.chip.clock().hz(), 8_000_000);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[16], 0);
@@ -551,7 +551,7 @@ fn an_elf_file_for_the_chip_as_it_is_built_loads() {
             rjmp .-2
         "
     );
-    let segments = parse_elf(elf, EM_AVR).unwrap();
+    let segments = elf_parse(elf, EM_AVR).unwrap();
     let mut addresses: Vec<_> = segments.iter().map(|segment| segment.addr).collect();
     addresses.sort();
     assert_eq!(addresses, [0, 0x82_0000, 0x83_0000, 0x84_0000]);
@@ -678,9 +678,9 @@ fn an_image_checks_its_sections_as_loading_does() {
     assert!(image(locks).is_ok());
 
     let image = image(segment(0x82_0000, &[0x62])).unwrap();
-    assert_eq!(shipped().build().unwrap().load_image(&image), Ok(()));
+    assert_eq!(shipped().build().unwrap().image_load(&image), Ok(()));
     let mut other = shipped().unprogram("CKDIV8").build().unwrap();
-    assert!(matches!(other.load_image(&image), Err(LoadError::Refused(_))));
+    assert!(matches!(other.image_load(&image), Err(LoadError::Refused(_))));
     assert_eq!(other.mem.flash_word(0), Some(0xFFFF));
 }
 
@@ -693,7 +693,7 @@ fn a_reset_sets_the_prescaler_as_ckdiv8_says() {
     let program = |p: &mut Asm| {
         p.ldi(16, 0x80).sts(CLKPR, 16).ldi(16, 0).sts(CLKPR, 16).halt();
     };
-    mcu.mem.load_flash(0, &crate::testing::flash(program)).unwrap();
+    mcu.mem.flash_load(0, &crate::testing::flash(program)).unwrap();
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.chip.clock().hz(), 8_000_000);
     assert_eq!(mcu.reset(Reset::External), Ok(()));

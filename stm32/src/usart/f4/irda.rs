@@ -58,7 +58,7 @@ fn psc(regs: &Regs) -> u64 {
 }
 
 /// A fault if IrDA mode is on with settings that it does not have.
-pub(super) fn check_settings(regs: &Regs) -> Result<(), PeripheralFault> {
+pub(super) fn settings_check(regs: &Regs) -> Result<(), PeripheralFault> {
     if regs.cr3 & IREN == 0 {
         return Ok(());
     }

@@ -7,7 +7,7 @@ use microsim_core::peripheral::Reset;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::Level;
 use microsim_core::{Component, ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32g071::device;
@@ -72,7 +72,7 @@ struct Bench {
 /// An STM32G071 in an LQFP64 with SYSCFG clocked.
 fn bench() -> Bench {
     let mut mcu = Standalone::new(device()).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
     let mut b = Bench { mcu };
     b.clock();
     b

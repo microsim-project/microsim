@@ -10,7 +10,7 @@ use microsim_asm::msp430_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::{ComponentFault, PeripheralFault};
-use microsim_loader::{EM_MSP430, Segment, parse_elf};
+use microsim_loader::{EM_MSP430, Segment, elf_parse};
 
 use super::{cycles, fctl3};
 use crate::bcs::Calibrated;
@@ -31,7 +31,7 @@ const CYCLES: u64 = 40_000;
 /// RAM.
 fn in_ram(config: Config, elf: &[u8]) -> Standalone {
     let mut mcu = standalone(config).unwrap();
-    for segment in parse_elf(elf, EM_MSP430).unwrap() {
+    for segment in elf_parse(elf, EM_MSP430).unwrap() {
         if (0x0200..0x0400).contains(&segment.addr) {
             for (addr, &byte) in (segment.addr..).zip(&segment.data) {
                 mcu.write(addr, Size::Byte, byte.into()).unwrap();

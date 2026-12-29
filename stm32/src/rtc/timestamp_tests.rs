@@ -65,10 +65,10 @@ impl Pin {
 
 fn pin(pc13: Drive) -> Pin {
     let mut b = bench();
-    let part = b.mcu.sim.add_component("bench", None);
-    b.mcu.sim.set_rails(part, b.mcu.rails);
+    let part = b.mcu.sim.component_add("bench", None);
+    b.mcu.sim.rails_set(part, b.mcu.rails);
     let net = b.mcu.pad("PC13").unwrap();
-    let driver = b.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
+    let driver = b.mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
     let mut p = Pin { b, driver };
     p.drive(pc13);
     p

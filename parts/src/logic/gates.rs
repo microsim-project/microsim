@@ -56,7 +56,7 @@ mod tests {
     fn each_gate_gets_the_nets_of_the_pins_with_its_number() {
         let mut sim = Sim::new();
         let names = ["1A", "1B", "1C", "1Y", "2A", "2B", "2C", "2Y"];
-        let nets = names.map(|name| sim.add_net(name));
+        let nets = names.map(|name| sim.net_add(name));
         let pin = |name: &str| nets[names.iter().position(|other| *other == name).unwrap()];
         let [_, second]: [OneInput; 2] = one_input(&pin);
         assert_eq!([second.a, second.y], [nets[4], nets[7]]);

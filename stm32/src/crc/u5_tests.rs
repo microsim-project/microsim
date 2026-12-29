@@ -20,7 +20,7 @@ fn clocked() -> Standalone {
 }
 
 /// The CRC of `"123456789"`, as two words and a byte, with CRC_CR at `cr`.
-fn check_value(cr: u32) -> u32 {
+fn value_check(cr: u32) -> u32 {
     let mut mcu = clocked();
     mcu.write(CRC + reg::CR, Size::Word, cr).unwrap();
     for (size, data) in [(Size::Word, 0x3132_3334), (Size::Word, 0x3536_3738), (Size::Byte, 0x39)] {
@@ -36,8 +36,8 @@ fn check_value(cr: u32) -> u32 {
 /// and of CRC-32, whose last step inverts the result.
 #[test]
 fn the_u545_has_the_crc_of_the_c031() {
-    assert_eq!(check_value(0), 0x0376_E6E7);
-    assert_eq!(check_value(0b01 << 5 | REV_OUT), !0xCBF4_3926);
+    assert_eq!(value_check(0), 0x0376_E6E7);
+    assert_eq!(value_check(0b01 << 5 | REV_OUT), !0xCBF4_3926);
 }
 
 /// RM0456 rev 7 section 24.4.2: "General-purpose 32-bit data register bits".

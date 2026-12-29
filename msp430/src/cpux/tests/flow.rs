@@ -143,7 +143,7 @@ fn vector_n_is_at_0ff80h_plus_2n() {
     ));
     m.step().unwrap();
     m.step().unwrap();
-    m.cpu.set_requests(maskable(62));
+    m.cpu.requests_set(maskable(62));
     // The NOP after EINT runs before the interrupt.
     m.step().unwrap();
     assert_eq!(m.step(), Ok(Stepped::Cycles(6)));
@@ -175,9 +175,9 @@ fn an_interrupt_keeps_the_pc_s_bits_19_to_16_with_sr() {
     for _ in 0..4 {
         m.step().unwrap();
     }
-    m.cpu.set_requests(maskable(5));
+    m.cpu.requests_set(maskable(5));
     assert_eq!(m.step(), Ok(Stepped::Cycles(6)));
-    m.cpu.set_requests(Requests::default());
+    m.cpu.requests_set(Requests::default());
     assert_eq!((word(&m, 0x03FE), word(&m, 0x03FC)), (0x0006, 0x1000 | GIE | SCG0));
     assert_eq!(m.cpu.registers().sr(), SCG0);
     assert_eq!(m.step(), Ok(Stepped::Cycles(5)));

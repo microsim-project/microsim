@@ -11,7 +11,7 @@ use super::pll::REN;
 use super::tests::{assert_khz, chip, pass, read, refusal, write};
 use super::*;
 use crate::stm32u545::Standalone;
-use crate::testing::place_crystal;
+use crate::testing::crystal_place;
 
 const FLASH_ACR: u32 = 0x4002_2000;
 const PWR_VOSR: u32 = 0x4602_080C;
@@ -25,7 +25,7 @@ const MHZ: u64 = 1_000_000;
 /// the clocks of PWR and GPIOH.
 fn with_crystal(hz: u64) -> Standalone {
     let mut mcu = powered();
-    place_crystal(&mut mcu, ["PH0", "PH1"], hz, Time::from_ms(1));
+    crystal_place(&mut mcu, ["PH0", "PH1"], hz, Time::from_ms(1));
     mcu
 }
 
@@ -40,8 +40,8 @@ fn powered() -> Standalone {
 fn with_clock(hz: u64) -> (Standalone, DriverId) {
     let mut mcu = powered();
     let (rails, net) = (mcu.rails, mcu.pad("PH0").unwrap());
-    let mut u2 = mcu.sim.build_component("U2", None).on(rails);
-    let driver = u2.add_driver(net, Electrical::PLACEHOLDER);
+    let mut u2 = mcu.sim.component_build("U2", None).on(rails);
+    let driver = u2.driver_add(net, Electrical::PLACEHOLDER);
     mcu.sim.drive(driver, clock(hz));
     (mcu, driver)
 }
@@ -51,7 +51,7 @@ fn clock(hz: u64) -> Drive {
 }
 
 /// Set the voltage range, and wait until it is there.
-fn set_range(mcu: &mut Standalone, range: u32) {
+fn range_set(mcu: &mut Standalone, range: u32) {
     mcu.write(PWR_VOSR, Size::Word, (4 - range) << 16).unwrap();
     pass(mcu, Time::from_us(100));
 }
@@ -106,7 +106,7 @@ fn sysclk_runs_from_the_hse_once_it_is_ready() {
 #[test]
 fn pll1_runs_from_the_hse() {
     let mut mcu = with_crystal(16 * MHZ);
-    set_range(&mut mcu, 3);
+    range_set(&mut mcu, 3);
     mcu.write(FLASH_ACR, Size::Word, 2).unwrap();
     write(&mut mcu, reg::PLL1CFGR, FROM_HSE | 1 << 8 | REN).unwrap();
     write(&mut mcu, reg::PLL1DIVR, 3 << 24 | 1 << 16 | 1 << 9 | 26).unwrap();
@@ -127,7 +127,7 @@ fn pll1_runs_from_the_hse() {
 #[test]
 fn pll1_from_the_hse_needs_it_to_have_run() {
     let mut mcu = powered();
-    set_range(&mut mcu, 3);
+    range_set(&mut mcu, 3);
     write(&mut mcu, reg::PLL1CFGR, FROM_HSE | REN).unwrap();
     let what = "PLL1 without a source (RCC_PLL1CFGR PLL1SRC)";
     assert_eq!(write(&mut mcu, reg::CR, CR | PLL1ON), refusal(what));
@@ -139,7 +139,7 @@ fn a_crystal_is_4_to_50_mhz() {
     for (hz, ok) in [(4 * MHZ, true), (50 * MHZ, true), (4 * MHZ - 1, false), (50 * MHZ + 1, false)]
     {
         let mut mcu = with_crystal(hz);
-        set_range(&mut mcu, 3);
+        range_set(&mut mcu, 3);
         let result = write(&mut mcu, reg::CR, CR | HSEON).map_err(|fault| fault.to_string());
         let what = "a crystal outside the HSE's 4 to 50 MHz (RCC_CR HSEON)";
         assert_eq!(result.is_ok(), ok, "{hz}");
@@ -158,7 +158,7 @@ fn the_hse_has_25_mhz_in_voltage_range_4() {
     let mut mcu = with_crystal(26 * MHZ);
     assert_eq!(write(&mut mcu, reg::CR, CR | HSEON), refusal(what));
     // Nor may the range go down while it runs.
-    set_range(&mut mcu, 3);
+    range_set(&mut mcu, 3);
     write(&mut mcu, reg::CR, CR | HSEON).unwrap();
     let result: Result<(), Fault> = mcu.write(PWR_VOSR, Size::Word, 0);
     assert!(result.unwrap_err().to_string().contains(what));
@@ -201,7 +201,7 @@ fn a_clock_on_osc_in_has_the_limits_of_its_mode() {
         (56 * MHZ, HSEEXT, false),
     ] {
         let (mut mcu, _) = with_clock(hz);
-        set_range(&mut mcu, 3);
+        range_set(&mut mcu, 3);
         if ok {
             write(&mut mcu, reg::CR, CR | HSEBYP | mode | HSEON).unwrap();
         } else {

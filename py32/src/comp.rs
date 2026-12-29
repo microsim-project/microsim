@@ -84,7 +84,7 @@
 //! - the comparators as ETR, clears or captures of the timers, which
 //!   [`crate::syscfg`] and [`crate::timer`] refuse
 //!
-//! The PY32F002B's comparators ([`add_f002b`]) differ in what follows. By
+//! The PY32F002B's comparators ([`f002b_add`]) differ in what follows. By
 //! the PY32F002B Reference Manual V1.0 chapter 14 and the PY32F002B Datasheet
 //! V1.8 tables 5-25, 5-28 and 5-29:
 //!
@@ -102,7 +102,7 @@
 //!   available" then.
 //! - They run on in Stop mode on either regulator (section 14.3.5).
 //!
-//! The PY32F002B-C's comparators ([`add_f002b_c`]) are those but for this, by
+//! The PY32F002B-C's comparators ([`f002b_c_add`]) are those but for this, by
 //! the PY32F002B-C Reference Manual V1.0 chapter 14:
 //!
 //! - VREFCMP from VREFBUF needs VREFEN in ADC_CCR too (section 14.3.8), without
@@ -110,7 +110,7 @@
 //! - COMP_OUT is the output before POLARITY (section 14.4.1), which reverses
 //!   `<name>_OUT` alone.
 //!
-//! The PY32F040's ([`add_f040`]) are the PY32F030's but for this, by the
+//! The PY32F040's ([`f040_add`]) are the PY32F030's but for this, by the
 //! PY32F040 Reference Manual V0.2 chapter 16 and the PY32F040 Datasheet V1.1
 //! table 5-28:
 //!
@@ -129,7 +129,7 @@
 //!   OPA1 for COMP1 and OPA2 for COMP2.
 //! - The temperature sensor needs TSVREFE in ADC_CR2.
 //!
-//! The PY32F07x's COMP1 and COMP2 are those, and COMP3 ([`add_comp3`]) is but
+//! The PY32F07x's COMP1 and COMP2 are those, and COMP3 ([`comp3_add`]) is but
 //! for this, by the PY32F07X Reference Manual V0.2 chapter 18:
 //!
 //! - INPSEL and INNSEL select five pins each, and the latter OPA3.
@@ -433,23 +433,23 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 
 /// Add a comparator of the PY32F002B, with its output `<name>_OUT`. The signal
 /// `ADC_VREFBUF` says that VREFBUF is on.
-pub fn add_f002b(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f002b_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(&F002B, description, chip, cx);
 }
 
 /// Add a comparator of the PY32F002B-C, with its output `<name>_OUT`. The
 /// signals of [`crate::adc`] say how VREFBUF is.
-pub fn add_f002b_c(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f002b_c_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(&F002B_C, description, chip, cx);
 }
 
 /// Add a comparator of the PY32F040, with its output `<name>_OUT`.
-pub fn add_f040(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(&F040, description, chip, cx);
 }
 
 /// Add COMP3 of the PY32F07x, with its output `<name>_OUT`.
-pub fn add_comp3(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn comp3_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(&COMP3, description, chip, cx);
 }
 
@@ -608,13 +608,13 @@ impl Wiring {
         let reference_start = StartUp::of(chip, traits.reference_start, cx);
         let mut crossing = || {
             let (net, against, volts) = resting(rails);
-            cx.sim.nets_mut().add_movable_crossing(net, against, volts, Time::ZERO)
+            cx.sim.nets_mut().crossing_add_movable(net, against, volts, Time::ZERO)
         };
         Wiring {
             crossing: crossing(),
             supply: [crossing(), crossing()],
-            out: cx.sim.add_driver(out, INTERNAL),
-            own: own.into_iter().map(|net| cx.sim.add_driver(net, INTERNAL)).collect(),
+            out: cx.sim.driver_add(out, INTERNAL),
+            own: own.into_iter().map(|net| cx.sim.driver_add(net, INTERNAL)).collect(),
             others,
             vrefbuf,
             vrefint_on,
@@ -647,8 +647,8 @@ impl SensorInput {
         let output = cx.signal("ADC_TS_VIN");
         let temperature = cx.temperature.clone();
         if let Some(temperature) = temperature.clone().filter(|_| which == 0) {
-            let (driver, sensor) = (cx.sim.add_driver(output, INTERNAL), Sensor::new(&cx.voltages));
-            cx.sim.spawn_powered(move |cx| {
+            let (driver, sensor) = (cx.sim.driver_add(output, INTERNAL), Sensor::new(&cx.voltages));
+            cx.sim.powered_spawn(move |cx| {
                 let temperature = temperature.clone();
                 async move {
                     loop {
@@ -1110,13 +1110,13 @@ impl Regs {
         if self.aimed != Some(aim) {
             (self.aimed, self.aimed_at) = (Some(aim), cx.time());
             let (net, against, volts) = aim;
-            cx.aim_crossing(self.wiring.crossing, net, against, volts);
+            cx.crossing_aim(self.wiring.crossing, net, against, volts);
         }
     }
 
     /// Have two crossings watch VCC, if the input is a part of it, so that a
     /// change of it wakes the function.
-    fn watch_supply(&mut self, vcc: Option<Voltage>, cx: &mut BusCx) {
+    fn supply_watch(&mut self, vcc: Option<Voltage>, cx: &mut BusCx) {
         if self.supply == vcc {
             return;
         }
@@ -1125,7 +1125,7 @@ impl Regs {
         for (crossing, aside) in iter::zip(self.wiring.supply, [-10, 10]) {
             let near = |vcc: Voltage| (rails.vcc, rails.gnd, Voltage::from_uv(vcc.as_uv() + aside));
             let (net, against, volts) = vcc.map_or(resting(rails), near);
-            cx.aim_crossing(crossing, net, against, volts);
+            cx.crossing_aim(crossing, net, against, volts);
         }
     }
 
@@ -1156,13 +1156,13 @@ impl Regs {
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<Option<u64>, PeripheralFault> {
         let Some(enabled) = self.enabled else {
             self.aim(resting(self.wiring.rails), cx);
-            self.watch_supply(None, cx);
+            self.supply_watch(None, cx);
             return Ok(None);
         };
         let kernel = enabled.kernel;
         self.pass_on(kernel, cx);
         let inputs = (self.traits.inputs)(self, cx)?;
-        self.watch_supply(inputs.vcc, cx);
+        self.supply_watch(inputs.vcc, cx);
         let (now, ready) = (cx.time(), self.ready(enabled, inputs.started).chip);
         let above = now >= ready && self.compare(&inputs, cx)?;
         if above != self.above {
@@ -1245,10 +1245,10 @@ impl Regs {
             ),
             Some(Kernel::Pclk { .. }) => Hold::Working("a comparator"),
         };
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, hold);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
     }
 
-    fn write_csr(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn csr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !self.traits.bits[self.which] != 0 {
             return refused("a reserved bit of COMPx_CSR");
         }
@@ -1335,7 +1335,7 @@ impl MemoryMapped for Regs {
         }
         self.check(size, cx)?;
         match addr - self.base {
-            reg::CSR => self.write_csr(value, cx)?,
+            reg::CSR => self.csr_write(value, cx)?,
             reg::FR if value & !(FLTCNT | FLTEN) != 0 => {
                 return refused("a reserved bit of COMPx_FR");
             }
@@ -1373,7 +1373,7 @@ impl Registers for Regs {
         if let Some(enabled) = self.enabled {
             enabled.kernel.hold(false, cx);
         }
-        cx.shared_mut::<Shared>().gates.set_hold(self.gate, Hold::Idle);
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
         self.clone_from(initial);
         Ok(())
     }

@@ -8,7 +8,7 @@ use microsim_loader::Segment;
 
 use super::*;
 use crate::py32f030::Config;
-use crate::testing::{Bench, HSE_PADS, LSE_PADS, add_crystal};
+use crate::testing::{Bench, HSE_PADS, LSE_PADS, crystal_add};
 use crate::{py32f002a, py32f003};
 
 const BASE: u32 = 0x4002_1000;
@@ -44,7 +44,7 @@ fn with_all_clocks() -> Bench {
     let mut b = bench();
     for (pads, hz) in [(HSE_PADS, 24 * MHZ), (LSE_PADS, 32_768)] {
         let ends = pads.map(|pad| b.mcu.pad(pad).unwrap());
-        add_crystal(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(us(100)));
+        crystal_add(&mut b.mcu.sim, ends, b.mcu.rails.gnd, hz, Some(us(100)));
     }
     // PWREN and DBP.
     b.or(BASE + 0x3C, 1 << 28).or(0x4000_7000, 1 << 8);

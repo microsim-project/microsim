@@ -89,6 +89,10 @@ model. Read what it says from the extract, never from memory.
 - Prefer simple, clear code over clever code. Cleverness has to earn its place:
   keep it only where a measurement shows it pays off in performance, and say so
   in a comment.
+- Function names put the noun first: `net_add`, not `add_net`. The docs then list
+  related functions together. Predicates (`is_`, `has_`), conversions and
+  builders (`from_`, `as_`, `with_`) and names without a noun (`run_until`) keep
+  their form.
 
 ## Tests
 

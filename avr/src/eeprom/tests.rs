@@ -7,13 +7,13 @@
 use microsim_asm::avr_asm;
 use microsim_core::FindingKind;
 use microsim_core::peripheral::{Reset, Size};
-use microsim_loader::{EM_AVR, LoadError, Segment, parse_elf};
+use microsim_loader::{EM_AVR, LoadError, Segment, elf_parse};
 
 use super::*;
 use crate::device::Device;
 use crate::mega::{Mega, Standalone, Stop};
 use crate::testing::{
-    crystal, crystal_for, in_atmega328p, in_peripheral, load_elf, load_elf_for, run_to_halt,
+    crystal, crystal_for, elf_load, elf_load_for, in_atmega328p, in_peripheral, run_to_halt,
 };
 use crate::{atmega16u2, atmega32u4, atmega168p, atmega328p, atmega2560};
 
@@ -25,7 +25,7 @@ use crate::{atmega16u2, atmega32u4, atmega168p, atmega328p, atmega2560};
 /// executed."
 #[test]
 fn a_read_fills_eedr_at_once_and_halts_the_cpu_for_four_cycles() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, hi8(0x305)
             out EEARH, r16
@@ -63,7 +63,7 @@ fn a_read_fills_eedr_at_once_and_halts_the_cpu_for_four_cycles() {
 /// simulator core has 0xFF.
 #[test]
 fn erased_eeprom_reads_as_all_ones() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, hi8(0x3FF)
             out EEARH, r16
@@ -97,12 +97,12 @@ fn eear_keeps_the_bits_that_address_the_eeprom() {
             rjmp done
         "
     );
-    let mut mcu = load_elf(program);
+    let mut mcu = elf_load(program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0x03, 0xFF));
 
     let atmega168p = crystal_for(atmega168p::device(), 16_000_000);
-    let mut mcu = load_elf_for(atmega168p, program);
+    let mut mcu = elf_load_for(atmega168p, program);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0x01, 0xFF));
 }
@@ -114,7 +114,7 @@ fn eear_keeps_the_bits_that_address_the_eeprom() {
 /// EEPE as zero after either.
 #[test]
 fn eecr_keeps_the_mode_and_the_interrupt_enable_only() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, hi8(0)
             out EEARH, r16
@@ -139,7 +139,7 @@ fn eecr_keeps_the_mode_and_the_interrupt_enable_only() {
 /// DS40002061B section 8.6.2.
 #[test]
 fn a_read_replaces_what_was_written_to_eedr() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, hi8(1)
             out EEARH, r16
@@ -168,7 +168,7 @@ fn a_read_replaces_what_was_written_to_eedr() {
 fn eear_is_undefined_until_written() {
     let read =
         PeripheralFault::Undefined { what: "an EEPROM read before EEARL and EEARH were written" };
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             sbi EECR, EERE
         done:
@@ -177,7 +177,7 @@ fn eear_is_undefined_until_written() {
     ));
     assert_eq!(mcu.run(100), Err(in_atmega328p(in_peripheral("EEPROM", read.clone()))));
 
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 0
             out EEARL, r16
@@ -188,7 +188,7 @@ fn eear_is_undefined_until_written() {
     ));
     assert_eq!(mcu.run(100), Err(in_atmega328p(in_peripheral("EEPROM", read))));
 
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             in r2, EEARL
         done:
@@ -203,7 +203,7 @@ fn eear_is_undefined_until_written() {
         )))
     );
 
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 0
             out EEARL, r16
@@ -246,7 +246,7 @@ const WRITE: &[u8] = avr_asm!(
 fn writes(device: &'static Device, eecr: u8, old: u8, data: u8) -> Standalone {
     // CKSEL 1111 is a crystal of 8 to 16 MHz on every chip.
     let board = crystal_for(device, 16_000_000).fuse("CKSEL", 0b1111).fuse("SUT", 0b11);
-    let mut mcu = load_elf_for(board, WRITE);
+    let mut mcu = elf_load_for(board, WRITE);
     mcu.eeprom_mut().contents_mut()[0x105] = old;
     (mcu.cpu.r[17], mcu.cpu.r[18]) = (eecr, data);
     mcu
@@ -300,7 +300,7 @@ fn a_write_takes_its_modes_time_and_does_what_the_mode_says() {
 /// EEPROM accesses", so a slower system clock takes fewer cycles.
 #[test]
 fn a_write_takes_as_long_on_a_slower_clock() {
-    let mut mcu = load_elf_for(crystal(4_000_000), WRITE);
+    let mut mcu = elf_load_for(crystal(4_000_000), WRITE);
     (mcu.cpu.r[17], mcu.cpu.r[18]) = (0, 0x5A);
     let cycles = run_to_halt(&mut mcu);
     assert!((tenths(34) / 4..tenths(34) / 4 + 30).contains(&cycles), "{cycles}");
@@ -324,7 +324,7 @@ fn a_write_halts_the_cpu_for_two_cycles() {
 /// zero after four clock cycles". Microchip's core takes the fourth too.
 #[test]
 fn eepe_starts_a_write_within_four_cycles_of_eempe() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 0
             out EEARH, r16
@@ -363,7 +363,7 @@ fn eepe_starts_a_write_within_four_cycles_of_eempe() {
 /// set EEMPE otherwise. "If EEMPE is zero, setting EEPE will have no effect."
 #[test]
 fn eempe_written_along_with_eepe_starts_no_write() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 0
             out EEARH, r16
@@ -384,7 +384,7 @@ fn eempe_written_along_with_eepe_starts_no_write() {
 /// EEAR Register", and "any write to EEPMn will be ignored".
 #[test]
 fn eear_and_eepm_keep_what_they_have_during_a_write() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, 1
             out EEARH, r16
@@ -434,7 +434,7 @@ fn what_the_datasheet_does_not_say_of_writes_faults() {
         ([0x04, 0x03, 0x00], "an EEPROM read and write at once"),
     ];
     for (eecr, what) in cases {
-        let mut mcu = load_elf(ACCESSES);
+        let mut mcu = elf_load(ACCESSES);
         mcu.eeprom_mut().contents_mut()[0] = 0x3C;
         mcu.cpu.r[17..20].copy_from_slice(&eecr);
         let fault = in_peripheral("EEPROM", PeripheralFault::Undefined { what });
@@ -474,7 +474,7 @@ const DURING_A_WRITE: &[u8] = avr_asm!(
 /// `eecr` and `eedr`.
 fn during_a_write(eecr: [u8; 2], eedr: u8) -> Standalone {
     let board = crystal_for(atmega2560::device(), 16_000_000).fuse("CKSEL", 0b1111);
-    let mut mcu = load_elf_for(board.fuse("SUT", 0b11), DURING_A_WRITE);
+    let mut mcu = elf_load_for(board.fuse("SUT", 0b11), DURING_A_WRITE);
     mcu.eeprom_mut().contents_mut()[0x105] = 0x3C;
     (mcu.cpu.r[17], mcu.cpu.r[18], mcu.cpu.r[19]) = (eecr[0], eecr[1], eedr);
     mcu
@@ -529,7 +529,7 @@ fn a_write_only_ands_the_byte_with_eedr() {
 /// may be accessed."
 #[test]
 fn a_write_before_eear_is_written_faults() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             sbi EECR, EEMPE
             sbi EECR, EEPE
@@ -575,7 +575,7 @@ const WRITE_ONCE: &[u8] = avr_asm!(
 #[test]
 fn a_write_goes_on_through_a_reset() {
     for cause in [Reset::External, Reset::BrownOut] {
-        let mut mcu = load_elf(WRITE_ONCE);
+        let mut mcu = elf_load(WRITE_ONCE);
         mcu.eeprom_mut().contents_mut()[0] = 0x3C;
         mcu.advance_to(Time::from_ms(1)).unwrap();
         mcu.reset(cause).unwrap();
@@ -591,15 +591,15 @@ fn a_write_goes_on_through_a_reset() {
 /// say.
 #[test]
 fn a_loss_of_the_supply_during_a_write_faults() {
-    let mut mcu = load_elf(WRITE_ONCE);
-    mcu.set_volts(5.0);
+    let mut mcu = elf_load(WRITE_ONCE);
+    mcu.volts_set(5.0);
     mcu.sim.allow(FindingKind::Unpowered);
     mcu.advance_to(Time::from_us(500)).unwrap();
-    mcu.set_volts(0.0);
+    mcu.volts_set(0.0);
     let what = "a loss of the supply during an EEPROM write";
     let fault = in_atmega328p(in_peripheral("EEPROM", PeripheralFault::Undefined { what }));
     let ran = mcu.advance_to(Time::from_ms(10)).and_then(|_| {
-        mcu.set_volts(5.0);
+        mcu.volts_set(5.0);
         mcu.advance_to(Time::from_ms(100))
     });
     assert_eq!(ran, Err(fault));
@@ -639,7 +639,7 @@ const SLEEP: &[u8] = avr_asm!(
 #[test]
 fn the_ready_interrupt_comes_once_a_write_is_over_and_wakes_the_chip() {
     for smcr in [0b0001, 0b0011] {
-        let mut mcu = load_elf(SLEEP);
+        let mut mcu = elf_load(SLEEP);
         mcu.cpu.r[17] = smcr;
         let cycles = run_to_halt(&mut mcu);
         assert!((tenths(34)..tenths(34) + 60).contains(&cycles), "{smcr:#06b}: {cycles}");
@@ -652,7 +652,7 @@ fn the_ready_interrupt_comes_once_a_write_is_over_and_wakes_the_chip() {
 /// that stop the main clock, here power-down.
 #[test]
 fn a_sleep_mode_that_stops_the_main_clock_during_a_write_faults() {
-    let mut mcu = load_elf(SLEEP);
+    let mut mcu = elf_load(SLEEP);
     mcu.cpu.r[17] = 0b0101;
     let what = "a sleep mode that stops the main clock during an EEPROM write";
     let fault = in_peripheral("EEPROM", PeripheralFault::Undefined { what });
@@ -667,7 +667,7 @@ fn a_sleep_mode_that_stops_the_main_clock_during_a_write_faults() {
 /// every instruction outside it, as in Microchip's simulator core.
 #[test]
 fn the_ready_interrupt_is_requested_while_it_is_enabled() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             jmp main
             .org 4 * EE_READY_vect_num, 0xff
@@ -708,7 +708,7 @@ fn firmware_brings_its_eeprom_contents_in_its_eeprom_section() {
     );
     let mut mcu = crystal(16_000_000).build().unwrap();
     mcu.eeprom_mut().contents_mut()[0x10] = 0x77;
-    mcu.load(&parse_elf(elf, EM_AVR).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_AVR).unwrap()).unwrap();
     assert_eq!(mcu.eeprom().contents()[..4], [3, 4, 0xFF, 0xFF]);
     assert_eq!(mcu.eeprom().contents()[0x10], 0x77);
 
@@ -723,7 +723,7 @@ fn firmware_brings_its_eeprom_contents_in_its_eeprom_section() {
 /// EEPROM is non-volatile.
 #[test]
 fn a_reset_keeps_the_contents_and_leaves_eear_undefined() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             ldi r16, hi8(0x305)
             out EEARH, r16
@@ -779,7 +779,7 @@ fn a_4_kb_eeprom_reads_at_its_top_address() {
             rjmp done
         "
     );
-    let mut mcu = load_elf_for(crystal_for(with_4_kb(), 16_000_000), program);
+    let mut mcu = elf_load_for(crystal_for(with_4_kb(), 16_000_000), program);
     assert_eq!(mcu.eeprom().contents().len(), 0x1000);
     mcu.eeprom_mut().contents_mut()[0xFFF] = 0x5A;
     assert_eq!(mcu.run(100), Ok(Stop::Halted));

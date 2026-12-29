@@ -193,12 +193,12 @@ mod tests {
         at: Time,
         read: impl FnOnce() -> R + Send + 'static,
     ) -> R {
-        let task = sim.build_component("bench", None).spawn(move |cx| async move {
+        let task = sim.component_build("bench", None).spawn(move |cx| async move {
             cx.until(at).await;
             read()
         });
         sim.run_until(at).expect("no fault");
-        sim.take_result(&task).expect("the task is done")
+        sim.result_take(&task).expect("the task is done")
     }
 
     #[test]
@@ -276,7 +276,7 @@ mod tests {
     fn follow(sim: &mut Sim, quantity: &Quantity<i32>) -> State<Vec<(Time, Option<i32>)>> {
         let seen = sim.state(Vec::new());
         let (measured, mut log) = (Measured::from(quantity.clone()), seen.clone());
-        sim.build_component("bench", None).spawn(move |cx| async move {
+        sim.component_build("bench", None).spawn(move |cx| async move {
             loop {
                 measured.changed(&cx).await;
                 log.with(|log| log.push((cx.now(), measured.now(&cx))));
@@ -325,7 +325,7 @@ mod tests {
     fn measure(sim: &Sim, measured: &Measured<f64>, times: [Time; 3]) -> [Option<f64>; 3] {
         let (clock, mut effects) = (Clock::new(1_000_000), Vec::new());
         let mut cx = BusCx::new(0, sim.nets(), &clock, &mut effects);
-        cx.set_states(States(&sim.scope));
+        cx.states_set(States(&sim.scope));
         times.map(|time| cx.measure(measured, time))
     }
 

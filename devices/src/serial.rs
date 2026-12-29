@@ -53,7 +53,7 @@ impl SerialPort {
     /// The line it drives is high, the idle level, from now on.
     pub fn new(sim: &mut Builder, tx: NetId, rx: NetId, baud: u64) -> SerialPort {
         assert!(baud > 0, "baud rate out of range");
-        let tx = sim.add_driver(tx, ELECTRICAL);
+        let tx = sim.driver_add(tx, ELECTRICAL);
         sim.drive(tx, Drive::High);
         let received = sim.state(VecDeque::new());
         let arrived = sim.signal();
@@ -65,7 +65,7 @@ impl SerialPort {
     }
 
     /// Send one byte. Returns at the end of its stop bit.
-    pub async fn send_byte(&self, byte: u8) {
+    pub async fn byte_send(&self, byte: u8) {
         let start = self.cx.now();
         // Start bit, data bits with the lowest first, stop bit.
         let bits =
@@ -79,7 +79,7 @@ impl SerialPort {
     /// Send bytes back to back.
     pub async fn send(&self, bytes: &[u8]) {
         for &byte in bytes {
-            self.send_byte(byte).await;
+            self.byte_send(byte).await;
         }
     }
 
@@ -94,7 +94,7 @@ impl SerialPort {
     }
 
     /// The next `count` bytes. Panics on a framing error.
-    pub async fn receive_bytes(&mut self, count: usize) -> Vec<u8> {
+    pub async fn bytes_receive(&mut self, count: usize) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(count);
         for _ in 0..count {
             let frame = self.receive().await;
@@ -155,11 +155,11 @@ mod tests {
 
     /// Two ports wired to each other, U1 and U2.
     fn pair(sim: &mut Sim, baud_a: u64, baud_b: u64) -> (SerialPort, SerialPort) {
-        let (a_to_b, b_to_a) = (sim.add_net("A_TO_B"), sim.add_net("B_TO_A"));
-        let (u1, u2) = (sim.add_component("U1", None), sim.add_component("U2", None));
-        let rails = sim.add_rails("VCC", "GND");
-        sim.set_rails(u1, rails);
-        sim.set_rails(u2, rails);
+        let (a_to_b, b_to_a) = (sim.net_add("A_TO_B"), sim.net_add("B_TO_A"));
+        let (u1, u2) = (sim.component_add("U1", None), sim.component_add("U2", None));
+        let rails = sim.rails_add("VCC", "GND");
+        sim.rails_set(u1, rails);
+        sim.rails_set(u2, rails);
         let a = SerialPort::new(&mut sim.build(u1), a_to_b, b_to_a, baud_a);
         (a, SerialPort::new(&mut sim.build(u2), b_to_a, a_to_b, baud_b))
     }
@@ -169,16 +169,16 @@ mod tests {
     #[test]
     fn a_line_released_mid_frame_is_a_finding() {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
-        let (tx, line) = (sim.add_net("TX"), sim.add_net("LINE"));
-        let u1 = sim.add_component("U1", None);
-        sim.set_rails(u1, rails);
+        let rails = sim.rails_add("VCC", "GND");
+        let (tx, line) = (sim.net_add("TX"), sim.net_add("LINE"));
+        let u1 = sim.component_add("U1", None);
+        sim.rails_set(u1, rails);
         let _port = SerialPort::new(&mut sim.build(u1), tx, line, 9600);
         let sender =
-            sim.build_component("bench", None).on(rails).add_driver(line, Electrical::PLACEHOLDER);
+            sim.component_build("bench", None).on(rails).driver_add(line, Electrical::PLACEHOLDER);
         sim.drive(sender, Drive::High);
-        sim.schedule_drive(sender, Drive::Low, Time::from_ms(1));
-        sim.schedule_drive(sender, Drive::HighZ, Time::from_us(1300));
+        sim.driver_schedule(sender, Drive::Low, Time::from_ms(1));
+        sim.driver_schedule(sender, Drive::HighZ, Time::from_us(1300));
         let Err(Fault::Component {
             component,
             fault: ComponentFault::Finding { kind, net, by, .. },
@@ -196,10 +196,10 @@ mod tests {
     #[test]
     fn two_ports_talk_to_each_other() {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (a, mut b) = pair(&mut sim, 9600, 9600);
         let wire = sim.nets().find("A_TO_B").unwrap();
-        let mut bench = sim.build_component("bench", None).on(rails);
+        let mut bench = sim.component_build("bench", None).on(rails);
         let cx = bench.cx();
 
         let sender = bench.spawn(|_| async move {
@@ -221,7 +221,7 @@ mod tests {
         ];
         // A frame is known in the middle of its stop bit.
         let known = second + Time::from_ps(989_583_333);
-        assert_eq!(sim.take_result(&receiver), Some((frames, known)));
+        assert_eq!(sim.result_take(&receiver), Some((frames, known)));
         // 'H' is 0x48: start, 0 0 0 1 0 0 1 0, stop. The stop bit of the
         // first frame runs into the start bit of the second.
         let bit = |n: u64| span(9600, n);
@@ -241,20 +241,20 @@ mod tests {
     #[test]
     fn a_port_listens_while_it_sends() {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (mut a, mut b) = pair(&mut sim, 115_200, 115_200);
-        let mut bench = sim.build_component("bench", None).on(rails);
+        let mut bench = sim.component_build("bench", None).on(rails);
         let from_a = bench.spawn(|_| async move {
             a.send(b"ping").await;
-            a.receive_bytes(4).await
+            a.bytes_receive(4).await
         });
         let from_b = bench.spawn(|_| async move {
             b.send(b"pong").await;
-            b.receive_bytes(4).await
+            b.bytes_receive(4).await
         });
         sim.run_until(Time::from_ms(10)).unwrap();
         assert_eq!(
-            (sim.take_result(&from_a).unwrap(), sim.take_result(&from_b).unwrap()),
+            (sim.result_take(&from_a).unwrap(), sim.result_take(&from_b).unwrap()),
             (b"pong".to_vec(), b"ping".to_vec())
         );
     }
@@ -262,16 +262,16 @@ mod tests {
     #[test]
     fn a_port_at_the_wrong_baud_rate_reports_what_it_sees() {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (a, mut b) = pair(&mut sim, 9600, 19_200);
-        let mut bench = sim.build_component("bench", None).on(rails);
-        bench.spawn(|_| async move { a.send_byte(0x00).await });
+        let mut bench = sim.component_build("bench", None).on(rails);
+        bench.spawn(|_| async move { a.byte_send(0x00).await });
         let seen = bench.spawn(|_| async move { b.receive().await });
         sim.run_until(Time::from_ms(10)).unwrap();
         // Nine low bits at 9600 Bd look like eighteen at 19200 Bd: all
         // zeroes, and no stop bit where one should be.
         assert_eq!(
-            sim.take_result(&seen),
+            sim.result_take(&seen),
             Some(Frame { byte: 0, start: Time::ZERO, framing_error: true })
         );
     }

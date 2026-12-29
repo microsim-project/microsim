@@ -6,7 +6,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::sim::net::{Drive, Electrical};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32g071::{Config, PART, device};
@@ -35,7 +35,7 @@ fn usart2_on_sysclk_counts_sysclk_with_an_apb_prescaler() {
         b main
     "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let mut w = |addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
     w(0x4002_1034, 1); // RCC_IOPENR: GPIOA
     w(RCC_CCIPR, 0b01 << 2);
@@ -76,7 +76,7 @@ fn sleeping() -> Standalone {
         b main
     "
     );
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu.write(0x4002_1034, Size::Word, 1).unwrap(); // RCC_IOPENR: GPIOA
     mcu.write(0x5000_0020, Size::Word, 0x0000_0100).unwrap(); // GPIOA_AFRL: PA2 on AF1
     mcu.write(0x5000_0000, Size::Word, 0xEBFF_FFEF).unwrap(); // GPIOA_MODER: PA2 alternate
@@ -163,11 +163,11 @@ fn usart2_on_the_lse_sends_and_receives_at_2048_baud() {
     const PWR_CR1: u32 = 0x4000_7000;
     const RCC_BDCR: u32 = 0x4002_105C;
     let mut mcu = sleeping();
-    crate::testing::place_crystal(&mut mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+    crate::testing::crystal_place(&mut mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
     let pa3 = mcu.pad("PA3").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let sender = mcu.nets_mut().add_driver(pa3, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let sender = mcu.nets_mut().driver_add(pa3, bench, Electrical::PLACEHOLDER);
     mcu.drive(sender, Drive::High);
     let mut w = |addr: u32, value: u32| mcu.write(addr, Size::Word, value).unwrap();
     w(0x5000_0020, 0x0000_1100); // GPIOA_AFRL: PA2 and PA3 on AF1
@@ -191,7 +191,7 @@ fn usart2_on_the_lse_sends_and_receives_at_2048_baud() {
     let levels = [false, true, true, false, false, false, true, false, true, true];
     for (index, high) in levels.into_iter().enumerate() {
         let drive = if high { Drive::High } else { Drive::Low };
-        mcu.schedule_drive(sender, drive, at + bit * index as u64);
+        mcu.driver_schedule(sender, drive, at + bit * index as u64);
     }
     assert_eq!(mcu.advance_to(at + bit * 11), Ok(Stop::Deadline));
     let pa2 = mcu.pad("PA2").unwrap();

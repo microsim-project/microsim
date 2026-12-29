@@ -8,12 +8,12 @@ use microsim_arm::mcu::Standalone;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::stop_tests::{DEEP, FIRMWARE, GO, ISER};
 use super::*;
 use crate::stm32g071::{Config, PART, Param, device};
-use crate::testing::{WFE, WFI, patched, place_crystal};
+use crate::testing::{WFE, WFI, crystal_place, patched};
 use crate::{lptim, rtc, tamp};
 
 const RTC: u32 = 0x4000_2800;
@@ -88,11 +88,11 @@ fn with_wfe(patches: &[(u16, u16)]) -> Bench {
 fn running(elf: &[u8], config: Config) -> Bench {
     let config = config.params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
-    let part = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(part, mcu.rails);
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
+    let part = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(part, mcu.rails);
     let net = mcu.pad("PA0").unwrap();
-    let pa0 = mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
+    let pa0 = mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
     mcu.drive(pa0, Drive::Low);
     let mut b = Bench { mcu, pa0 };
     b.set(RCC_IOPENR, 1).set(RCC_APBENR1, APB1);
@@ -105,7 +105,7 @@ fn running(elf: &[u8], config: Config) -> Bench {
 /// at `hsidiv`.
 fn on_the_hse(hsidiv: u32) -> Bench {
     let mut b = bench();
-    place_crystal(&mut b.mcu, ["PF0", "PF1"], 8_000_000, Time::from_us(100));
+    crystal_place(&mut b.mcu, ["PF0", "PF1"], 8_000_000, Time::from_us(100));
     b.modify(RCC_CR, 0, 1 << 16 | hsidiv << 11).set(RCC_CFGR, 0b001).after(Time::from_us(200));
     assert_eq!(b.mcu.chip.clock().hz(), 8_000_000);
     b
@@ -363,10 +363,10 @@ fn the_lptims_end_wfe_through_their_direct_lines() {
 #[test]
 fn rtc_ts_wakes_the_chip() {
     let mut b = bench();
-    let part = b.mcu.sim.add_component("bench", None);
-    b.mcu.sim.set_rails(part, b.mcu.rails);
+    let part = b.mcu.sim.component_add("bench", None);
+    b.mcu.sim.rails_set(part, b.mcu.rails);
     let net = b.mcu.pad("PC13").unwrap();
-    let pc13 = b.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
+    let pc13 = b.mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
     b.mcu.drive(pc13, Drive::Low);
     b.set(RCC_APBENR1, APB1 | 1 << 10).set(PWR_CR1, CR1_RESET | DBP);
     b.set(RCC_BDCR, 1 << 15 | 0b10 << 8).modify(ISER, 0, 1 << 2);
@@ -665,7 +665,7 @@ fn stop_with_usart2_on_hsi16_is_refused() {
 fn stop_with_usart2_on_the_lse_is_refused() {
     const RCC_CCIPR: u32 = 0x4002_1054;
     let mut b = bench();
-    place_crystal(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
+    crystal_place(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_ms(1));
     b.set(RCC_APBENR1, APB1).set(PWR_CR1, CR1_RESET | DBP);
     b.set(RCC_BDCR, 1).after(Time::from_ms(2));
     b.set(RCC_CCIPR, 0b11 << 2).set(RCC_APBENR1, APB1 | 1 << 17);

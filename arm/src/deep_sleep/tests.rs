@@ -9,7 +9,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{self, Sim, Stop, Time};
 use microsim_core::{Fault, PeripheralFault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::{DEEP_SLEEP, UNMODELLED};
 use crate::mcu::{Builder, Describe, Memory};
@@ -60,7 +60,7 @@ impl Registers for Power {
             }
             None => {
                 cx.drive(self.asleep, Drive::Low);
-                cx.halt_core(wake_up);
+                cx.core_halt(wake_up);
             }
         }
         Ok(false)
@@ -93,10 +93,10 @@ where
         .alias(0, "flash")
         .memory("ram", RAM, 0x1000, true, 0);
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let [asleep, led] = ["ASLEEP", "LED"].map(|name| sim.add_net(name));
+    let rails = sim.rails_add("VCC", "GND");
+    let [asleep, led] = ["ASLEEP", "LED"].map(|name| sim.net_add(name));
     let described = Described(move |sim: &mut sim::Builder| {
-        let [asleep, led] = [asleep, led].map(|net| sim.add_driver(net, Electrical::PLACEHOLDER));
+        let [asleep, led] = [asleep, led].map(|net| sim.driver_add(net, Electrical::PLACEHOLDER));
         let power = Power { asleep, led, wake_up };
         builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
         builder.peripheral("POWER", POWER, POWER + 3, Async::new(power, idle));
@@ -105,7 +105,7 @@ where
     let described: Box<dyn Describe<K>> = Box::new(described);
     let id = Machine::<C>::builder("U1", described).rails(rails).build(&mut sim).unwrap();
     let mut mcu = Standalone { sim, id, rails };
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     Bench { mcu, asleep, led }
 }
 

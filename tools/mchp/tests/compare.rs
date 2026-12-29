@@ -11,11 +11,11 @@ use std::path::Path;
 use microsim_asm::avr_asm;
 use microsim_avr::atmega168p;
 use microsim_avr::mega::{Config, Mega, Standalone};
-use microsim_core::chip::oscillator::{Pins, add_crystal};
+use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical};
 use microsim_core::units::{Capacitance, Frequency};
-use microsim_loader::{EM_AVR, Segment, elf_symbol, parse_elf};
+use microsim_loader::{EM_AVR, Segment, elf_parse, elf_symbol};
 use microsim_mchp::{Model, Space};
 
 /// The bits of PINB, DDRB and PORTB that are the port's. Those of PB6 and PB7,
@@ -150,8 +150,8 @@ impl Pair {
         let [input, output] = ["PB6", "PB7"].map(|pin| ours.pad(pin).unwrap());
         let crystal = Crystal::new(Frequency::from_mhz(16));
         let pins = Pins { input, output, ground: ours.rails.gnd };
-        let mut y1 = ours.sim.build_component("Y1", None);
-        add_crystal(&mut y1, pins, crystal, Capacitance::from_pf(22));
+        let mut y1 = ours.sim.component_build("Y1", None);
+        crystal_add(&mut y1, pins, crystal, Capacitance::from_pf(22));
         let mut theirs = Model::atmega168p().unwrap();
         load(&mut ours, &mut theirs);
         theirs.reset();
@@ -179,8 +179,8 @@ impl Pair {
     /// The pins a stimulus drives are low until then. The firmware must not
     /// wait in a loop Microsim skips while stimuli are to come.
     fn with_stimuli(mut self, stimuli: &[Stimulus]) -> Pair {
-        let bench = self.ours.sim.add_component("bench", None);
-        self.ours.sim.set_rails(bench, self.ours.rails);
+        let bench = self.ours.sim.component_add("bench", None);
+        self.ours.sim.rails_set(bench, self.ours.rails);
         for stimulus in stimuli {
             for bit in 0..8 {
                 let driven =
@@ -188,7 +188,7 @@ impl Pair {
                 if stimulus.value & 1 << bit != 0 && !driven {
                     let net = self.ours.pad(&format!("P{}{bit}", stimulus.port)).unwrap();
                     let driver =
-                        self.ours.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+                        self.ours.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
                     self.ours.drive(driver, Drive::Low);
                     self.drivers.push((stimulus.port, bit, driver));
                 }
@@ -210,7 +210,11 @@ impl Pair {
                 self.drivers.iter().filter(|&&(port, ..)| port == stimulus.port)
             {
                 let high = stimulus.value & 1 << bit != 0;
-                self.ours.schedule_drive(driver, if high { Drive::High } else { Drive::Low }, time);
+                self.ours.driver_schedule(
+                    driver,
+                    if high { Drive::High } else { Drive::Low },
+                    time,
+                );
             }
         }
     }
@@ -223,7 +227,7 @@ impl Pair {
 
     /// Both sides with the program of an ELF file, such as `avr_asm!` gives.
     fn from_elf(name: &str, elf: &[u8]) -> Pair {
-        let segments = parse_elf(elf, EM_AVR).unwrap();
+        let segments = elf_parse(elf, EM_AVR).unwrap();
         Pair::new(name, |ours, theirs| load(ours, theirs, &segments))
     }
 
@@ -377,7 +381,7 @@ fn load(ours: &mut Standalone, theirs: &mut Model, segments: &[Segment]) {
                     theirs.poke(Space::Eeprom, addr, byte);
                 }
             }
-            None => theirs.load_flash(segment.addr, &segment.data),
+            None => theirs.flash_load(segment.addr, &segment.data),
         }
     }
 }
@@ -666,13 +670,13 @@ fn the_interrupt_vectors_move_as_in_microchips_core() {
         "
     );
     let vector = avr_asm!(mcu = "atmega168p", "jmp 0x100");
-    let [elf, vector] = [elf, vector].map(|elf| parse_elf(elf, EM_AVR).unwrap());
+    let [elf, vector] = [elf, vector].map(|elf| elf_parse(elf, EM_AVR).unwrap());
     let mut pair = Pair::new("vectors", |ours, theirs| {
         load(ours, theirs, &elf);
         // The boot loader section starts at word 0x1C00, as shipped.
         let boot = 2 * 0x1C00 + 0x58;
-        ours.mem.load_flash(boot, &vector[0].data).unwrap();
-        theirs.load_flash(boot, &vector[0].data);
+        ours.mem.flash_load(boot, &vector[0].data).unwrap();
+        theirs.flash_load(boot, &vector[0].data);
     });
     pair.compare(u64::MAX);
     let seen: Vec<_> = (0x200..0x215).map(|addr| pair.ours.mem.peek(addr).unwrap()).collect();

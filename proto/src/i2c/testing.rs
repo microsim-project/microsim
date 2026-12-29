@@ -42,13 +42,13 @@ impl Controller {
     /// Put pull-ups on the bus, and a controller that leaves it idle.
     pub fn on(sim: &mut Builder, pins: Pins) -> Controller {
         for net in [pins.scl, pins.sda] {
-            let pull_up = sim.add_driver(net, Electrical::PLACEHOLDER);
+            let pull_up = sim.driver_add(net, Electrical::PLACEHOLDER);
             sim.drive(pull_up, Drive::PullUp);
         }
         Controller {
             cx: sim.cx(),
-            scl: sim.add_driver(pins.scl, Electrical::PLACEHOLDER),
-            sda: sim.add_driver(pins.sda, Electrical::PLACEHOLDER),
+            scl: sim.driver_add(pins.scl, Electrical::PLACEHOLDER),
+            sda: sim.driver_add(pins.sda, Electrical::PLACEHOLDER),
             scl_net: pins.scl,
             sda_net: pins.sda,
             quarter: QUARTER,
@@ -66,7 +66,7 @@ impl Controller {
     }
 
     /// Let SCL go, and wait until it reads high: a target may hold it low.
-    pub async fn release_scl(self) {
+    pub async fn scl_release(self) {
         self.scl(true);
         while self.cx.level(self.scl_net) == Level::Low {
             self.cx.changed(self.scl_net).await;
@@ -82,7 +82,7 @@ impl Controller {
     pub async fn start(self) {
         self.sda(true);
         self.wait().await;
-        self.release_scl().await;
+        self.scl_release().await;
         self.wait().await;
         self.sda(false);
         self.wait().await;
@@ -94,7 +94,7 @@ impl Controller {
     pub async fn stop(self) {
         self.sda(false);
         self.wait().await;
-        self.release_scl().await;
+        self.scl_release().await;
         self.wait().await;
         self.sda(true);
         self.wait().await;
@@ -105,7 +105,7 @@ impl Controller {
     pub async fn clock(self, bit: bool) -> Level {
         self.sda(bit);
         self.wait().await;
-        self.release_scl().await;
+        self.scl_release().await;
         self.wait().await;
         let level = self.cx.level(self.sda_net);
         self.wait().await;
@@ -124,7 +124,7 @@ impl Controller {
 
     /// Take a byte, and acknowledge it or not.
     pub async fn receive(self, acknowledge: bool) -> u8 {
-        let levels = self.receive_levels(acknowledge).await;
+        let levels = self.levels_receive(acknowledge).await;
         levels
             .into_iter()
             .fold(0, |byte, level| byte << 1 | u8::from(level.bit().expect("SDA is 0 or 1")))
@@ -132,7 +132,7 @@ impl Controller {
 
     /// Take a byte as the levels of its bits, the most significant first,
     /// and acknowledge it or not.
-    pub async fn receive_levels(self, acknowledge: bool) -> [Level; 8] {
+    pub async fn levels_receive(self, acknowledge: bool) -> [Level; 8] {
         let mut levels = [Level::Floating; 8];
         for level in &mut levels {
             *level = self.clock(true).await;

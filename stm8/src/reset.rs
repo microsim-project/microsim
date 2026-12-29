@@ -120,7 +120,7 @@ pub fn new(
     times: Times,
 ) -> Async<Logic> {
     let input = gpio::input(sim, nrst, thresholds);
-    let driver = sim.add_driver(nrst, electricals);
+    let driver = sim.driver_add(nrst, electricals);
     let now = sim.now();
     sim.nets_mut().drive(driver, Drive::PullUp, now);
     Async::new(Logic { nrst: (nrst, input, driver), times }, behaviour)
@@ -222,11 +222,11 @@ async fn behaviour(cx: Cx<Logic>) {
                 // Resets the chip if a pulse came and went unseen.
                 cx.access(|_, bus| bus.hold_in_reset(cause));
                 if first([cx.until(release), changed]).await.0 == 0 {
-                    cx.access(|_, bus| bus.release_reset());
+                    cx.access(|_, bus| bus.reset_release());
                 }
             }
             State::Running => {
-                cx.access(|_, bus| bus.release_reset());
+                cx.access(|_, bus| bus.reset_release());
                 changed.await;
             }
         }

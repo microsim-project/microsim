@@ -48,11 +48,11 @@ impl Bench {
         let mut mcu = build_for(board, |a| {
             a.halt();
         });
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
         let [rts, cts, txd, rxd] = [rts, cts, "PD3", "PD2"].map(|pin| mcu.pad(pin).unwrap());
         let [cts, rxd] =
-            [cts, rxd].map(|net| mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER));
+            [cts, rxd].map(|net| mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER));
         mcu.drive(cts, Drive::Low);
         mcu.drive(rxd, Drive::High);
         let mut bench = Bench { mcu, name, rts, txd, cts, rxd };
@@ -194,7 +194,7 @@ fn a_byte_written_while_cts_is_low_is_sent() {
         let mut bench = Bench::new(name, CTSEN);
         bench.run_to(1000);
         bench.write(UDR1, 0x55);
-        bench.mcu.schedule_drive(bench.cts, Drive::High, cycle(1001));
+        bench.mcu.driver_schedule(bench.cts, Drive::High, cycle(1001));
         bench.run_to(3000);
         let sent = bench.sent();
         assert_eq!(sent.len(), 1, "{name}");
@@ -216,7 +216,7 @@ fn a_byte_written_while_cts_is_high_waits_until_it_falls() {
         bench.run_to(5000);
         assert_eq!(bench.sent(), [], "{name}");
         assert_eq!(bench.read(UCSR1A), 0);
-        bench.mcu.schedule_drive(bench.cts, Drive::Low, cycle(5001));
+        bench.mcu.driver_schedule(bench.cts, Drive::Low, cycle(5001));
         bench.run_to(7000);
         let sent = bench.sent();
         assert_eq!(sent.len(), 1, "{name}");
@@ -241,8 +241,8 @@ fn cts_is_sampled_in_the_middle_of_the_stop_bit() {
             let start = 1000 + BIT_CYCLES;
             let cts = bench.cts;
             let at = |bits| cycle(start + bits * BIT_CYCLES);
-            bench.mcu.schedule_drive(cts, Drive::High, at(rises));
-            bench.mcu.schedule_drive(cts, Drive::Low, at(falls));
+            bench.mcu.driver_schedule(cts, Drive::High, at(rises));
+            bench.mcu.driver_schedule(cts, Drive::Low, at(falls));
             bench.run_to(start + 30 * BIT_CYCLES);
             assert_eq!(bench.sent().len(), if held { 1 } else { 2 }, "{name}");
             assert_eq!(bench.read(UCSR1A) & TXC != 0, !held, "{name}");

@@ -92,7 +92,7 @@ pub fn place<C: Core>(
     firmware: &[Segment],
     sim: &mut Sim,
 ) -> Result<Part, BuildError> {
-    Machine::<C>::builder(reference, config).wiring(wiring).load(firmware).build_part(sim)
+    Machine::<C>::builder(reference, config).wiring(wiring).load(firmware).part_build(sim)
 }
 
 /// A part placed in a simulation, whatever it is: a microcontroller, a
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn a_part_gives_its_handle_only_as_the_type_it_is() {
         let mut sim = Sim::new();
-        let component = sim.add_component("U1", None);
+        let component = sim.component_add("U1", None);
         let plain = Part::new(component, "SN74HC595N", BTreeMap::new(), None);
         let error = plain.handle::<u8>().unwrap_err();
         assert_eq!(error.to_string(), "the SN74HC595N has no handle: a test sees only its pins");

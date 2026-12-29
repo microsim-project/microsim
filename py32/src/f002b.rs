@@ -26,8 +26,8 @@ use crate::{Description, adc, dbg, exti, f002a, flash, pwr, spi, syscfg, timer, 
 pub(crate) const ADC_LACKS: &[(u32, Lack)] = &[(adc::reg::CFGR1, Lack::Bits(0b11))];
 
 /// Add the ADC.
-pub fn add_adc(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    adc::add_f002b(description, chip, cx);
+pub fn adc_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    adc::f002b_add(description, chip, cx);
     lacking::add(description, ADC_LACKS, cx);
 }
 
@@ -35,7 +35,7 @@ pub fn add_adc(description: &PeripheralDescription, chip: &Description, cx: &mut
 /// 22.9.4: DBG_APB_FZ2 has those of TIM1 and TIM14.
 // TODO: check on hardware whether DBG_APB_FZ1 has bits for the IWDG, 12, and
 // the I2C, 21, which Puya's header has.
-pub fn add_dbg(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn dbg_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     dbg::add(description, chip, cx);
     let lacks = &[(0x08, Lack::Bits(1 << 1 | 0b111 << 10)), (0x0C, Lack::Bits(0b11 << 17))];
     lacking::add(description, lacks, cx);
@@ -43,20 +43,20 @@ pub fn add_dbg(description: &PeripheralDescription, chip: &Description, cx: &mut
 
 /// Add EXTI. Section 11.3.6: EXTI_EXTICR2 is the last of its kind, as there are
 /// eight lines on pins.
-pub fn add_exti(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    exti::add_f002b(description, cx);
+pub fn exti_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    exti::f002b_add(description, cx);
     let lacks = &[(exti::reg::EXTICR3, Lack::Register), (exti::reg::EXTICR4, Lack::Register)];
     lacking::add(description, lacks, cx);
 }
 
 /// Add the flash memory interface, and what boots the chip by its options.
-pub fn add_flash(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    flash::add_f002b(description, chip, cx);
-    add_boot(chip, cx);
+pub fn flash_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    flash::f002b_add(description, chip, cx);
+    boot_add(chip, cx);
 }
 
 /// Add what boots the chip by its options.
-pub(crate) fn add_boot(chip: &Description, cx: &mut Context) {
+pub(crate) fn boot_add(chip: &Description, cx: &mut Context) {
     let boot = Boot { flash: chip.flash.0, ram: chip.ram.0 };
     cx.builder.unmapped("BOOT", Async::new(boot, behaviour));
 }
@@ -108,13 +108,13 @@ async fn behaviour(cx: Cx<Boot>) {
 
 /// Add the I2C. Section 19.5.2: I2C_CR2 has no DMAEN and LAST, as on the
 /// PY32F002A.
-pub fn add_i2c(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    f002a::add_i2c(description, chip, cx);
+pub fn i2c_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    f002a::i2c_add(description, chip, cx);
 }
 
 /// Add PWR. Section 6.6.2 has no PWR_CR2 and PWR_SR.
-pub fn add_pwr(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    pwr::add_f002b(description, cx);
+pub fn pwr_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    pwr::f002b_add(description, cx);
     lacking::add(description, PWR_LACKS, cx);
 }
 
@@ -127,16 +127,16 @@ pub(crate) const PWR_LACKS: &[(u32, Lack)] =
 ///
 /// The section has DS too, at bit 11, but the register map of section 21.4.5
 /// reserves it, and Puya's header has only DFF, in SPI_CR1.
-pub fn add_spi(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn spi_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     const BITS: u32 = spi::SLVFM | spi::TXEIE | spi::RXNEIE | spi::ERRIE | spi::SSOE;
-    spi::add_f002b(description, cx);
+    spi::f002b_add(description, cx);
     lacking::add(description, &[(spi::reg::CR2, Lack::Bits(0xFFFF & !BITS))], cx);
 }
 
 /// Add SYSCFG. Section 10.1.2: SYSCFG_CFGR2 has no PVD_LOCK, and the
 /// comparators only as TIM1's break inputs.
-pub fn add_syscfg(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    syscfg::add_f002b(description, chip, cx);
+pub fn syscfg_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    syscfg::f002b_add(description, chip, cx);
     lacking::add(description, SYSCFG_LACKS, cx);
 }
 
@@ -146,13 +146,13 @@ pub(crate) const SYSCFG_LACKS: &[(u32, Lack)] =
 
 /// Add TIM1. Sections 15.4.2 and 15.4.4: TIM1_CR2 has no CCDS, and TIM1_DIER no
 /// DMA requests. Section 15.4 has no TIM1_DCR and TIM1_DMAR.
-pub fn add_tim1(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn tim1_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     microsim_stm32::timer::add(&timer::TIM1_F002B, description, cx);
     lacking::add(description, f002a::TIM1_LACKS, cx);
 }
 
 /// Add TIM14. Section 16.4.5: TIM14_CCMR1 has no OC1FE.
-pub fn add_tim14(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn tim14_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     microsim_stm32::timer::add(&timer::TIM14_F002B, description, cx);
     lacking::add(description, TIM14_LACKS, cx);
 }
@@ -162,7 +162,7 @@ pub(crate) const TIM14_LACKS: &[(u32, Lack)] = &[(tim::CCMR1, Lack::Bits(1 << 2)
 
 /// Add USART1. Section 20.5.4: USART_CR1 has no SBK. Section 20.5.6: USART_CR3
 /// has no DMAR and DMAT.
-pub fn add_usart(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn usart_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     usart::add(description, chip, cx);
     let lacks =
         &[(usart::reg::CR1, Lack::Bits(usart::SBK)), (usart::reg::CR3, Lack::Bits(0b11 << 6))];
@@ -190,7 +190,7 @@ const WITH_SWDIO_ON_PC0: [(char, &str, u32); 6] = [
 /// Datasheet V1.8 table 3-2). Section 9.4 describes the registers for sixteen.
 /// The bits of the pins that are not there are a fault to set, and so are those
 /// of alternate functions above 7 (section 9.4.9).
-pub fn add_gpio(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn gpio_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     const EIGHT: [(u32, Lack); 9] = lacks_of_port(8, 7);
     const TWO: [(u32, Lack); 9] = lacks_of_port(2, 7);
     let letter = description.name.chars().last().expect("a port's name ends in its letter");

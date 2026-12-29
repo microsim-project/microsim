@@ -210,7 +210,7 @@ impl Fp {
 
     /// FPUnpack() of a half-precision value. Flush-to-zero does not apply,
     /// and with AHP the top exponent is that of normal numbers.
-    fn unpack_half(&self, bits: u32) -> Unpacked {
+    fn half_unpack(&self, bits: u32) -> Unpacked {
         let sign = bits >> 15 & 1 != 0;
         let exp = bits >> 10 & 0x1F;
         let frac = bits & 0x3FF;
@@ -606,7 +606,7 @@ impl Fp {
 
     /// FPHalfToSingle(): the half-precision value in the low 16 bits of `a`.
     pub(crate) fn half_to_single(&mut self, a: u32) -> u32 {
-        let x = self.unpack_half(a);
+        let x = self.half_unpack(a);
         match x.kind {
             Kind::Quiet | Kind::Signalling => {
                 if x.kind == Kind::Signalling {

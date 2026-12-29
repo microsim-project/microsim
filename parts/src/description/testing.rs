@@ -51,17 +51,17 @@ impl Bench {
     ) -> Bench {
         let mut sim = Sim::new();
         sim.allow(FindingKind::Unpowered);
-        let rails = sim.add_rails("VCC", "GND");
-        let supply = sim.add_source(rails.vcc, rails.gnd, volts);
+        let rails = sim.rails_add("VCC", "GND");
+        let supply = sim.source_add(rails.vcc, rails.gnd, volts);
         let wiring = Wiring { rails: Some(rails), ..Wiring::default() };
         let name = description.names[0].0;
         let part = description.place(&mut sim, "U1", name, &wiring, parameters, contents).unwrap();
-        let on = sim.add_supply("bench VCC", "bench GND", volts);
-        let component = sim.add_component("bench", None);
+        let on = sim.supply_add("bench VCC", "bench GND", volts);
+        let component = sim.component_add("bench", None);
         let mut bench = sim.build(component).on(on);
         let pins = description
             .signals()
-            .map(|pin| (pin, bench.add_driver(part.pad(pin).unwrap(), Electrical::PLACEHOLDER)))
+            .map(|pin| (pin, bench.driver_add(part.pad(pin).unwrap(), Electrical::PLACEHOLDER)))
             .collect();
         Bench { sim, part, component, supply, volts, pins }
     }
@@ -75,7 +75,7 @@ impl Bench {
     /// Run until `task` is done, and return its result.
     pub fn finish<T: 'static>(&mut self, task: &Task<T>) -> T {
         self.run(Time::from_ms(50));
-        self.sim.take_result(task).expect("the bench is done")
+        self.sim.result_take(task).expect("the bench is done")
     }
 
     /// The findings so far, but for the loss of power: of which kind, and about
@@ -106,7 +106,7 @@ impl Bench {
 
     /// Switch the part's supply on or off.
     pub fn power(&mut self, on: bool) {
-        self.sim.set_source(self.supply, if on { self.volts } else { 0.0 });
+        self.sim.source_set(self.supply, if on { self.volts } else { 0.0 });
     }
 
     pub fn run(&mut self, span: Time) {

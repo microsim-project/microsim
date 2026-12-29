@@ -10,7 +10,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::{Component, ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32f303::{Config, PART, Standalone, device};
@@ -78,14 +78,14 @@ fn bench() -> Bench {
 /// The chip of [`bench`] running `elf`.
 fn bench_running(elf: &[u8]) -> Bench {
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu.write(RCC_AHBENR, Size::Word, AHBENR).unwrap();
     mcu.write(RCC_APB2ENR, Size::Word, 1).unwrap(); // SYSCFGEN
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let driver = |mcu: &mut Standalone, pin: &str| {
         let net = mcu.pad(pin).unwrap();
-        let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+        let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
         mcu.drive(driver, Drive::High);
         driver
     };
@@ -125,7 +125,7 @@ impl Bench {
     /// Drive a pin from outside at the edge of `cycle`.
     fn drive(&mut self, driver: DriverId, drive: Drive, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
-        self.mcu.schedule_drive(driver, drive, time);
+        self.mcu.driver_schedule(driver, drive, time);
         self
     }
 

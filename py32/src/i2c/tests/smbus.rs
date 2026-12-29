@@ -217,12 +217,12 @@ fn alert_line(board: &mut Board) -> (NetId, DriverId) {
         mcu.write(GPIOB + offset, Size::Word, old & !clear | set).unwrap();
     }
     let net = mcu.pad("PB5").unwrap();
-    let bench = mcu.sim.add_component("alert", None);
+    let bench = mcu.sim.component_add("alert", None);
     let rails = mcu.rails;
-    mcu.sim.set_rails(bench, rails);
-    let pull_up = mcu.sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+    mcu.sim.rails_set(bench, rails);
+    let pull_up = mcu.sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
     mcu.sim.drive(pull_up, Drive::PullUp);
-    let other = mcu.sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+    let other = mcu.sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
     mcu.sim.drive(other, Drive::HighZ);
     (net, other)
 }

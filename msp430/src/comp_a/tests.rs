@@ -13,7 +13,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Level, SourceId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
-use microsim_loader::{EM_MSP430, parse_elf};
+use microsim_loader::{EM_MSP430, elf_parse};
 
 use super::{ctl1, ctl2};
 use crate::chip::Standalone;
@@ -46,8 +46,8 @@ struct Bench {
 /// A bench whose chip runs `elf`.
 fn bench_with(elf: &[u8]) -> Bench {
     let mut mcu = standalone(config()).unwrap();
-    mcu.set_volts(3.0);
-    mcu.load(&parse_elf(elf, EM_MSP430).unwrap()).unwrap();
+    mcu.volts_set(3.0);
+    mcu.load(&elf_parse(elf, EM_MSP430).unwrap()).unwrap();
     Bench { mcu, sources: BTreeMap::new() }
 }
 
@@ -66,10 +66,10 @@ impl Bench {
     fn volts(&mut self, pin: &'static str, volts: f64) -> &mut Self {
         let now = self.mcu.now();
         if let Some(&source) = self.sources.get(pin) {
-            self.mcu.nets_mut().set_source(source, volts, now);
+            self.mcu.nets_mut().source_set(source, volts, now);
         } else {
             let (net, gnd) = (self.mcu.pad(pin).unwrap(), self.mcu.rails.gnd);
-            let source = self.mcu.sim.add_source(net, gnd, volts);
+            let source = self.mcu.sim.source_add(net, gnd, volts);
             self.sources.insert(pin, source);
         }
         self
@@ -106,7 +106,7 @@ impl Bench {
     }
 
     /// CAIFG, cleared as it is read.
-    fn take_flag(&mut self) -> bool {
+    fn flag_take(&mut self) -> bool {
         let ctl1 = self.get(CACTL1);
         self.put(CACTL1, ctl1 & !ctl1::CAIFG);
         ctl1 & ctl1::CAIFG != 0
@@ -155,14 +155,14 @@ fn the_quarter_tap_is_0_24_of_vcc_within_the_offset() {
     b.volts("P1.0", 0.70).put(CACTL2, ctl2::P2CA0);
     b.put(CACTL1, ctl1::CARSEL | QUARTER | ctl1::CAON).run_us(10);
     b.volts("P1.0", 0.729).run_us(10);
-    assert!(!b.take_flag());
+    assert!(!b.flag_take());
     b.volts("P1.0", 0.731).run_us(10);
-    assert!(b.take_flag());
+    assert!(b.flag_take());
     b.put(CACTL1, ctl1::CARSEL | QUARTER | ctl1::CAON | ctl1::CAIES);
     b.volts("P1.0", 0.711).run_us(10);
-    assert!(!b.take_flag());
+    assert!(!b.flag_take());
     b.volts("P1.0", 0.709).run_us(10);
-    assert!(b.take_flag());
+    assert!(b.flag_take());
 }
 
 /// V(Ref050) is 0.48 VCC, 1.44 V at 3 V. SLAS735J "Comparator_A+".
@@ -172,9 +172,9 @@ fn the_half_tap_is_0_48_of_vcc_within_the_offset() {
     b.volts("P1.0", 1.0).put(CACTL2, ctl2::P2CA0);
     b.put(CACTL1, ctl1::CARSEL | HALF | ctl1::CAON).run_us(10);
     b.volts("P1.0", 1.449).run_us(10);
-    assert!(!b.take_flag());
+    assert!(!b.flag_take());
     b.volts("P1.0", 1.451).run_us(10);
-    assert!(b.take_flag());
+    assert!(b.flag_take());
 }
 
 /// With CARSEL clear, VCAREF is on the + terminal, so CAOUT is high while
@@ -251,7 +251,7 @@ fn the_reference_follows_vcc() {
     b.volts("P1.0", 0.8).put(CACTL2, ctl2::P2CA0);
     b.put(CACTL1, ctl1::CARSEL | QUARTER | ctl1::CAON).run_us(10);
     assert!(b.out());
-    b.mcu.set_volts(3.6);
+    b.mcu.volts_set(3.6);
     b.run_us(10);
     assert!(!b.out());
 }
@@ -340,7 +340,7 @@ fn caies_sets_caifg_on_the_falling_edge() {
     let mut b = bench();
     b.volts("P1.0", 0.5).put(CACTL2, ctl2::P2CA0);
     b.put(CACTL1, ctl1::CARSEL | QUARTER | ctl1::CAON | ctl1::CAIES).run_us(10);
-    b.take_flag();
+    b.flag_take();
     b.volts("P1.0", 1.0).run_us(10);
     assert_eq!(b.get(CACTL1) & ctl1::CAIFG, 0);
     b.volts("P1.0", 0.5).run_us(10);

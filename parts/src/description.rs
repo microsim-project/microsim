@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use microsim_core::ComponentFault;
 use microsim_core::chip::{
-    BuildError, NoSuchPad, Supplied, Supply as Kind, SupplyPin, Wiring, power, watch_backed_up,
-    watch_supplies,
+    BuildError, NoSuchPad, Supplied, Supply as Kind, SupplyPin, Wiring, backed_up_watch, power,
+    supplies_watch,
 };
 use microsim_core::param::{Limits, Parameters, Row, Table};
 use microsim_core::part::{Handle, Item, Part, SetupError};
@@ -52,7 +52,7 @@ pub struct Column {
     pub from: Voltage,
     pub parameters: Table,
     /// Adds the model with this timing. Everything it starts has to stop
-    /// without power: see [`Builder::spawn_powered`].
+    /// without power: see [`Builder::powered_spawn`].
     pub add: Add,
 }
 
@@ -217,7 +217,7 @@ impl Description {
     /// datasheet does not say what that is.
     ///
     /// While the simulation runs, the supply is checked as a chip's is: see
-    /// [`watch_supplies`]. Without power, the part does nothing and forgets
+    /// [`supplies_watch`]. Without power, the part does nothing and forgets
     /// what it held: see [`Builder::power_from`].
     pub fn place(
         &self,
@@ -241,7 +241,7 @@ impl Description {
             .signals()
             .map(|pin| {
                 let net = wiring.pads.get(pin).copied();
-                (pin.to_owned(), net.unwrap_or_else(|| sim.add_net(format!("{reference} {pin}"))))
+                (pin.to_owned(), net.unwrap_or_else(|| sim.net_add(format!("{reference} {pin}"))))
             })
             .collect();
         let Rails { vcc, gnd } = power.rails;
@@ -250,7 +250,7 @@ impl Description {
             power.pins.get(&number.to_string()).copied()
         };
         let io = self.supply.io.and_then(|io| supply(io.name)).unwrap_or(vcc);
-        let component = sim.add_component(reference, Some(name));
+        let component = sim.component_add(reference, Some(name));
         let mut part = sim.build(component).choosing(parameters).on(Rails { vcc: io, gnd });
         if let Some(Second { name, range }) = self.supply.backup {
             let net = supply(name).unwrap_or(gnd);
@@ -263,12 +263,12 @@ impl Description {
                 backup: true,
             };
             part.power_from_any(&[vcc, net], gnd);
-            watch_backed_up(&mut part, power.supplies, backup, gnd);
+            backed_up_watch(&mut part, power.supplies, backup, gnd);
         } else {
             part.power_from(vcc, gnd);
-            watch_supplies(&mut part, power.supplies, gnd);
+            supplies_watch(&mut part, power.supplies, gnd);
         }
-        self.supply.watch_timing(column.from, &mut part, power.rails);
+        self.supply.timing_watch(column.from, &mut part, power.rails);
         // A supply that is on no net is a backup that the part does without.
         let net = |pin: &str| pins.get(pin).copied().or_else(|| supply(pin)).unwrap_or(gnd);
         let handle = (column.add)(&mut part, &net, parameters, &contents);
@@ -314,14 +314,14 @@ impl Supply {
     /// Stop the run when the supply is within its range, but below `from`, the
     /// voltage of the column that the part was built with. The part is slower
     /// then than its model, by how much the datasheet may not say.
-    fn watch_timing(self, from: Voltage, sim: &mut Builder, Rails { vcc, gnd }: Rails) {
+    fn timing_watch(self, from: Voltage, sim: &mut Builder, Rails { vcc, gnd }: Rails) {
         let least = self.range.minimum.unwrap_or(ON);
         if from <= least {
             return;
         }
         let now = sim.now();
         let [in_range, in_time] =
-            [least, from].map(|volts| sim.nets_mut().add_crossing(vcc, gnd, volts, now));
+            [least, from].map(|volts| sim.nets_mut().crossing_add(vcc, gnd, volts, now));
         sim.spawn(move |cx| async move {
             loop {
                 let slow = cx.nets(|nets| {

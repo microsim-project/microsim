@@ -421,10 +421,10 @@ mod pin_tests {
     /// A chip with a part of the board on its pin `name`.
     fn wired(name: &str) -> (Standalone, DriverId) {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
-        let wire = sim.add_net("WIRE");
+        let rails = sim.supply_add("VCC", "GND", 3.3);
+        let wire = sim.net_add("WIRE");
         let other =
-            sim.build_component("bench", None).on(rails).add_driver(wire, Electrical::PLACEHOLDER);
+            sim.component_build("bench", None).on(rails).driver_add(wire, Electrical::PLACEHOLDER);
         let id = Mcu::builder("U1", config(&rom()))
             .pad(name, wire)
             .rails(rails)
@@ -435,7 +435,7 @@ mod pin_tests {
 
     fn drive(chip: &mut Standalone, driver: DriverId, drive: Drive) {
         let now = chip.sim.now();
-        chip.schedule_drive(driver, drive, now + Time::from_us(1));
+        chip.driver_schedule(driver, drive, now + Time::from_us(1));
         chip.sim.advance_to(now + Time::from_us(2)).unwrap();
     }
 
@@ -628,8 +628,8 @@ mod pin_tests {
     #[test]
     fn a_board_cannot_wire_a_pad_the_chip_lacks() {
         let mut sim = Sim::new();
-        let rails = sim.add_supply("VCC", "GND", 3.3);
-        let wire = sim.add_net("WIRE");
+        let rails = sim.supply_add("VCC", "GND", 3.3);
+        let wire = sim.net_add("WIRE");
         let chip = Mcu::builder("U1", config(&rom())).pad("QSPI_SD4", wire);
         let Err(BuildError::NoSuchPad(error)) = chip.rails(rails).build(&mut sim) else {
             panic!("the chip was built");

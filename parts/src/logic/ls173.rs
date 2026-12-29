@@ -39,7 +39,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::pin::check::check_pulse;
+use microsim_core::pin::check::pulse_check;
 use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::{Electrical, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
@@ -213,7 +213,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
     };
     for (index, [name, _, _, q_name, inside_name]) in NAMES.into_iter().enumerate() {
         d[index] = In::new(sim, pins.d[index]).named(name);
-        let net = sim.add_net(inside_name);
+        let net = sim.net_add(inside_name);
         inside.push(Out::delayed(sim, net, Time::ZERO, INTERNAL));
         let output = Out::delayed(sim, pins.q[index], Time::ZERO, &through).push_pull(sim, q_name);
         buffer(sim, In::new(sim, net), controls, enabled, output, delays);
@@ -236,7 +236,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) {
         loaded_at: None,
         clocked_at: None,
     };
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let mut chip = chip.clone();
         async move {
             chip.power_up();
@@ -312,7 +312,7 @@ impl Ls173 {
     /// Act on the inputs' changes at this instant.
     fn step(&mut self, cx: TaskCx) {
         let now = self.levels();
-        self.check_pulses(cx);
+        self.pulses_check(cx);
         self.check_holds(cx, now);
         let before = std::mem::replace(&mut self.before, now);
         let was = self.held;
@@ -333,11 +333,11 @@ impl Ls173 {
     }
 
     /// Report the CLR and CLK pulses that just ended too short.
-    fn check_pulses(&self, cx: TaskCx) {
+    fn pulses_check(&self, cx: TaskCx) {
         let pulse = self.timing.requirements.pulse;
-        check_pulse(cx, self.clr, self.before.clr, None, Some(("CLR high", pulse)));
+        pulse_check(cx, self.clr, self.before.clr, None, Some(("CLR high", pulse)));
         let (low, high) = (("CLK low", pulse), ("CLK high", pulse));
-        check_pulse(cx, self.clk, self.before.clk, Some(low), Some(high));
+        pulse_check(cx, self.clk, self.before.clk, Some(low), Some(high));
     }
 
     /// Report the inputs that changed too soon after the edge that sampled

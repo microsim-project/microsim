@@ -412,14 +412,14 @@ impl Regs {
         if cycle > self.written_at { self.spmie } else { self.spmie_before }
     }
 
-    fn read_spmcsr(&self, cycle: u64) -> u8 {
+    fn spmcsr_read(&self, cycle: u64) -> u8 {
         let bit = |set: bool, bit: u8| if set { bit } else { 0 };
         let armed = self.armed_at(cycle).map_or(0, |armed| armed.bits);
         let busy = self.busy.as_ref().map_or(0, |operation| operation.bit() | SPMEN);
         bit(self.spmie, SPMIE) | bit(self.rwwsb, RWWSB) | armed | busy
     }
 
-    fn write_spmcsr(&mut self, value: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
+    fn spmcsr_write(&mut self, value: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
         if self.armed_at(cx.cycle).is_some() {
             return Err(PeripheralFault::Undefined {
                 what: "a write of SPMCSR while a command waits for its SPM",
@@ -514,7 +514,7 @@ impl Regs {
             }
             bits => unreachable!("not a command: {bits:#04x}"),
         }
-        cx.halt_core(ACTING);
+        cx.core_halt(ACTING);
         Ok(())
     }
 
@@ -568,7 +568,7 @@ impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         debug_assert_eq!(self.layout.model(addr as u16), SPMCSR);
-        Ok(self.read_spmcsr(cx.cycle).into())
+        Ok(self.spmcsr_read(cx.cycle).into())
     }
 
     fn write(
@@ -580,7 +580,7 @@ impl MemoryMapped for Regs {
     ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         debug_assert_eq!(self.layout.model(addr as u16), SPMCSR);
-        self.write_spmcsr(value as u8, cx)
+        self.spmcsr_write(value as u8, cx)
     }
 }
 

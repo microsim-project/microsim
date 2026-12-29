@@ -7,7 +7,7 @@ use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Drive, Electrical};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, PeripheralFault};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use super::{ILLOPF, IWDGF, WWDGF};
 use crate::chip::{Config, Standalone};
@@ -29,7 +29,7 @@ const ILLEGAL_UNLESS_ILLOPF: &str =
 fn chip(hex: &str) -> Standalone {
     let config = Config::new(stm8s103::device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu
 }
 
@@ -72,12 +72,12 @@ fn writing_1_clears_a_flag() {
 fn a_reset_on_nrst_keeps_the_flags() {
     let mut mcu = after_illegal_opcode();
     let nrst = mcu.pad("NRST").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(nrst, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(nrst, bench, Electrical::PLACEHOLDER);
     let pressed = mcu.time_of_cycle(mcu.cycles() + 10);
-    mcu.schedule_drive(driver, Drive::Low, pressed);
-    mcu.schedule_drive(driver, Drive::HighZ, pressed + Time::from_us(1));
+    mcu.driver_schedule(driver, Drive::Low, pressed);
+    mcu.driver_schedule(driver, Drive::HighZ, pressed + Time::from_us(1));
     mcu.write(0x0000, Size::Byte, 0).unwrap();
     assert_eq!(mcu.advance_to(pressed + Time::from_us(30)), Ok(Stop::Deadline));
     assert_eq!(mcu.mem.peek(0x0000), Some(ILLOPF), "the program ran again");

@@ -253,7 +253,7 @@ async fn behaviour(cx: Cx<Regs>) {
             Mode::Master if cx.regs(|regs| regs.started.is_some()) => master_byte(&cx).await,
             Mode::Master => {
                 first([cx.written(), cx.changed(ss), cx.changed(wires.ss_output)]).await;
-                cx.access(Regs::check_ss);
+                cx.access(Regs::ss_check);
             }
             Mode::Slave => {
                 first([cx.written(), cx.changed(sck), cx.changed(ss)]).await;
@@ -427,7 +427,7 @@ impl Regs {
 
     /// A master whose SS is an input driven low becomes a slave, with SPIF
     /// set (section 19.3.2).
-    fn check_ss(&mut self, cx: &mut BusCx) {
+    fn ss_check(&mut self, cx: &mut BusCx) {
         if self.mode() != Mode::Master {
             return;
         }
@@ -617,7 +617,7 @@ impl Regs {
 
     // ---- registers ----
 
-    fn write_spcr(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn spcr_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let changed = self.spcr ^ value;
         if self.busy() && changed & !SPIE != 0 {
             return Err(PeripheralFault::Unmodelled {
@@ -633,11 +633,11 @@ impl Regs {
         } else if self.mode() == Mode::Slave && changed & DORD != 0 && self.slave.edges == 0 {
             self.slave.miso = self.first_out();
         }
-        self.check_ss(cx);
+        self.ss_check(cx);
         Ok(())
     }
 
-    fn write_spdr(&mut self, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
+    fn spdr_write(&mut self, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         self.access_spdr();
         if self.spcr & SPE == 0 {
             return Err(PeripheralFault::Unmodelled {
@@ -658,7 +658,7 @@ impl Regs {
         Ok(())
     }
 
-    fn read_spdr(&mut self) -> Result<u8, PeripheralFault> {
+    fn spdr_read(&mut self) -> Result<u8, PeripheralFault> {
         self.access_spdr();
         self.received.ok_or(PeripheralFault::Undefined {
             what: "reading SPDR before a byte came in (section 19.5.3: undefined)",
@@ -689,7 +689,7 @@ impl MemoryMapped for Regs {
                 self.seen = spsr & (SPIF | WCOL);
                 spsr
             }
-            SPDR => self.read_spdr()?,
+            SPDR => self.spdr_read()?,
             _ => unreachable!("not an SPI register: {addr:#x}"),
         };
         Ok(u32::from(value))
@@ -706,11 +706,11 @@ impl MemoryMapped for Regs {
         self.catch_up(cx)?;
         let value = value as u8;
         match self.layout.model(addr as u16) {
-            SPCR => self.write_spcr(value, cx)?,
+            SPCR => self.spcr_write(value, cx)?,
             // Only SPI2X can be written: SPIF and WCOL are read-only, and
             // the reserved bits read as 0.
             SPSR => self.spi2x = value & SPI2X != 0,
-            SPDR => self.write_spdr(value, cx.cycle)?,
+            SPDR => self.spdr_write(value, cx.cycle)?,
             _ => unreachable!("not an SPI register: {addr:#x}"),
         }
         self.catch_up(cx)

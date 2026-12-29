@@ -24,7 +24,7 @@ fn image_byte(address: usize) -> u8 {
 /// left open, and a controller that leaves the bus idle. Returns the
 /// controller, the EEPROM and the driver of WP.
 fn bench(sim: &mut Sim, size: Size, rails: Rails) -> (ComponentId, Controller, Eeprom, DriverId) {
-    let mut net = |name: &str| sim.add_net(name);
+    let mut net = |name: &str| sim.net_add(name);
     let pins = Pins {
         a0: net("A0"),
         a1: net("A1"),
@@ -35,11 +35,11 @@ fn bench(sim: &mut Sim, size: Size, rails: Rails) -> (ComponentId, Controller, E
     };
     let memory = (0..size.bytes()).map(image_byte).collect();
     let eeprom = chip(sim, pins, size, Timing::VCC_2V5_UP_TO_16_KBIT, memory, rails);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let controller =
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
-    let wp = sim.build(bench).add_driver(pins.wp, Electrical::PLACEHOLDER);
+    let wp = sim.build(bench).driver_add(pins.wp, Electrical::PLACEHOLDER);
     sim.drive(wp, Drive::Low);
     (bench, controller, eeprom, wp)
 }
@@ -73,7 +73,7 @@ async fn read(controller: Controller, bits: u8, address: u8, count: usize) -> Ve
     assert!(controller.send(control(bits, true)).await, "the chip acknowledges the read");
     let mut levels = Vec::new();
     for left in (0..count).rev() {
-        levels.push(controller.receive_levels(left > 0).await);
+        levels.push(controller.levels_receive(left > 0).await);
     }
     controller.stop().await;
     levels
@@ -87,14 +87,14 @@ fn levels_of(byte: u8) -> [Level; 8] {
 /// Run the simulation until the bench is done and return its result.
 fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
     assert_eq!(sim.run_until(Time::from_ms(50)), Ok(Stop::Deadline));
-    sim.take_result(task).expect("the bench is done")
+    sim.result_take(task).expect("the bench is done")
 }
 
 /// What random reads of one byte, each from a block and an address given
 /// with the three bits to send, read from a chip of `size`.
 fn read_each(size: Size, reads: &'static [(u8, u8)]) -> Vec<u8> {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (bench, controller, ..) = bench(&mut sim, size, rails);
     let task = sim.build(bench).spawn(move |_| async move {
         let mut bytes = Vec::new();
@@ -180,7 +180,7 @@ fn a_24xx16_takes_all_three_bits_as_its_block() {
 #[test]
 fn a_24xx16_reads_on_from_one_block_into_the_next() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (bench, controller, ..) = bench(&mut sim, Size::Kbit16, rails);
     let task = sim.build(bench).spawn(move |_| read(controller, 0b010, 0xFF, 2));
     assert_eq!(
@@ -194,7 +194,7 @@ fn a_24xx16_reads_on_from_one_block_into_the_next() {
 /// memory holds after it.
 fn write_across_a_page(size: Size, bits: u8, start: u8, page: u8) -> Vec<u8> {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (bench, controller, eeprom, _) = bench(&mut sim, size, rails);
     sim.build(bench).spawn(move |_| async move {
         assert!(write(controller, bits, start + page - 2, &[1, 2, 3, 4]).await);
@@ -277,7 +277,7 @@ fn nobody_knows_what_a_read_sends_after_the_last_address() {
         (Size::Kbit16, 0b111, 0xFF),
     ] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (bench, controller, ..) = bench(&mut sim, size, rails);
         let task = sim.build(bench).spawn(move |_| read(controller, bits, last, 3));
         let end = size.bytes() - 1;
@@ -298,13 +298,13 @@ fn nobody_knows_what_a_read_sends_after_the_last_address() {
 #[test]
 fn a_read_with_block_bits_other_than_the_counters_is_undefined() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (bench, controller, ..) = bench(&mut sim, Size::Kbit16, rails);
     sim.build(bench).spawn(move |_| async move {
         assert!(write(controller, 0b010, 0x10, &[]).await);
         controller.start().await;
         controller.send(control(0b011, true)).await;
-        controller.receive_levels(false).await;
+        controller.levels_receive(false).await;
     });
     let fault = sim.run_until(Time::from_ms(50)).expect_err("the run stops with a fault");
     assert!(
@@ -327,7 +327,7 @@ fn up_to_16_kbit_the_timing_is_the_same_but_wp_is_not_checked() {
 
     // WP falls just before the STOP, which the larger sizes find.
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (bench, controller, eeprom, wp) = bench(&mut sim, Size::Kbit2, rails);
     sim.drive(wp, Drive::High);
     sim.build(bench).spawn(move |cx| async move {

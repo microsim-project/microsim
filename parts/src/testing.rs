@@ -17,34 +17,34 @@ const SETTLE: Time = Time::from_us(1);
 /// bench that drives its inputs.
 fn board() -> (Sim, ComponentId, ComponentId) {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let chip = sim.add_component("U1", None);
-    sim.set_rails(chip, rails);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let rails = sim.rails_add("VCC", "GND");
+    let chip = sim.component_add("U1", None);
+    sim.rails_set(chip, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     (sim, chip, bench)
 }
 
 /// Drive `net` from a new driver of the bench's own.
 fn drive(bench: &mut Builder, net: NetId, high: bool) {
-    let driver = bench.add_driver(net, Electrical::PLACEHOLDER);
+    let driver = bench.driver_add(net, Electrical::PLACEHOLDER);
     bench.drive(driver, if high { Drive::High } else { Drive::Low });
 }
 
 /// The four gates of a chip, each on nets of its own.
 pub fn four_gates(sim: &mut Sim) -> [TwoInputs; 4] {
     std::array::from_fn(|gate| TwoInputs {
-        a: sim.add_net(format!("{}A", gate + 1)),
-        b: sim.add_net(format!("{}B", gate + 1)),
-        y: sim.add_net(format!("{}Y", gate + 1)),
+        a: sim.net_add(format!("{}A", gate + 1)),
+        b: sim.net_add(format!("{}B", gate + 1)),
+        y: sim.net_add(format!("{}Y", gate + 1)),
     })
 }
 
 /// The six inverters of a chip, each on nets of its own.
 fn six_inverters(sim: &mut Sim) -> [OneInput; 6] {
     std::array::from_fn(|index| OneInput {
-        a: sim.add_net(format!("{}A", index + 1)),
-        y: sim.add_net(format!("{}Y", index + 1)),
+        a: sim.net_add(format!("{}A", index + 1)),
+        y: sim.net_add(format!("{}Y", index + 1)),
     })
 }
 
@@ -63,7 +63,7 @@ pub fn contender(mut sim: Sim, bench: ComponentId, net: NetId) -> &'static str {
         Level::Unknown => Drive::Unknown,
         level => panic!("the chip drives the output {level:?}"),
     };
-    let other = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+    let other = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
     sim.drive(other, same);
     match sim.run_until(SETTLE * 2) {
         Err(Fault::Component {
@@ -150,7 +150,7 @@ pub fn two_input_delay_after(
     let gates = four_gates(&mut sim);
     add(&mut sim.build(chip), gates);
     let mut bench = sim.build(bench);
-    let a = bench.add_driver(gates[0].a, Electrical::PLACEHOLDER);
+    let a = bench.driver_add(gates[0].a, Electrical::PLACEHOLDER);
     bench.drive(a, if rises { Drive::Low } else { Drive::High });
     drive(&mut bench, gates[0].b, b);
     for pins in &gates[1..] {
@@ -178,7 +178,7 @@ pub fn inverter_delay_after(add: impl Fn(&mut Builder, [OneInput; 6]), rises: bo
     let inverters = six_inverters(&mut sim);
     add(&mut sim.build(chip), inverters);
     let mut bench = sim.build(bench);
-    let a = bench.add_driver(inverters[0].a, Electrical::PLACEHOLDER);
+    let a = bench.driver_add(inverters[0].a, Electrical::PLACEHOLDER);
     bench.drive(a, if rises { Drive::Low } else { Drive::High });
     for pins in &inverters[1..] {
         drive(&mut bench, pins.a, false);
@@ -201,8 +201,8 @@ impl<const I: usize, const O: usize, F: Fn(&mut Builder, [NetId; I], [NetId; O])
 
 /// Nets for a chip's inputs and outputs.
 fn nets<const I: usize, const O: usize>(sim: &mut Sim) -> ([NetId; I], [NetId; O]) {
-    let inputs = std::array::from_fn(|index| sim.add_net(format!("I{index}")));
-    let outputs = std::array::from_fn(|index| sim.add_net(format!("O{index}")));
+    let inputs = std::array::from_fn(|index| sim.net_add(format!("I{index}")));
+    let outputs = std::array::from_fn(|index| sim.net_add(format!("O{index}")));
     (inputs, outputs)
 }
 
@@ -217,7 +217,7 @@ pub fn settled<const I: usize, const O: usize>(
     add(&mut sim.build(chip), inputs, outputs);
     let mut bench = sim.build(bench);
     for (net, drive) in inputs.into_iter().zip(drives) {
-        let driver = bench.add_driver(net, Electrical::PLACEHOLDER);
+        let driver = bench.driver_add(net, Electrical::PLACEHOLDER);
         bench.drive(driver, drive);
     }
     assert_eq!(sim.run_until(SETTLE), Ok(Stop::Deadline));
@@ -268,7 +268,7 @@ pub fn function_table<const I: usize, const O: usize>(
 
 /// Check that a chip's outputs settle as `rows` of its function table say,
 /// for each combination of inputs, and that the rows give every one.
-pub fn check_function_table<const I: usize, const O: usize>(add: impl Chip<I, O>, rows: &[&str]) {
+pub fn function_table_check<const I: usize, const O: usize>(add: impl Chip<I, O>, rows: &[&str]) {
     let table = function_table::<I, O>(rows);
     let mut seen = std::collections::BTreeSet::new();
     for (inputs, outputs) in table {
@@ -292,7 +292,7 @@ pub fn output_delay<const I: usize, const O: usize>(
     add(&mut sim.build(chip), inputs, outputs);
     let mut bench = sim.build(bench);
     let level = |high| if high { Drive::High } else { Drive::Low };
-    let drivers = inputs.map(|net| bench.add_driver(net, Electrical::PLACEHOLDER));
+    let drivers = inputs.map(|net| bench.driver_add(net, Electrical::PLACEHOLDER));
     for (driver, high) in drivers.into_iter().zip(from) {
         bench.drive(driver, level(high));
     }
@@ -319,7 +319,7 @@ pub fn contenders<const I: usize, const O: usize>(
         add(&mut sim.build(chip), inputs, outputs);
         let mut b = sim.build(bench);
         for (net, drive) in inputs.into_iter().zip(drives) {
-            let driver = b.add_driver(net, Electrical::PLACEHOLDER);
+            let driver = b.driver_add(net, Electrical::PLACEHOLDER);
             b.drive(driver, drive);
         }
         contender(sim, bench, outputs[output])
@@ -331,7 +331,7 @@ pub fn contenders<const I: usize, const O: usize>(
 pub fn package_nets(description: &Description) -> impl Fn(u8) -> NetId + use<> {
     let mut sim = Sim::new();
     let pins = description.pins.len();
-    let nets: Vec<NetId> = (1..=pins).map(|pin| sim.add_net(format!("pin {pin}"))).collect();
+    let nets: Vec<NetId> = (1..=pins).map(|pin| sim.net_add(format!("pin {pin}"))).collect();
     move |pin| match usize::from(pin).checked_sub(1).and_then(|index| nets.get(index)) {
         Some(&net) => net,
         None => panic!("a package of {pins} pins has no pin {pin}"),
@@ -351,7 +351,7 @@ pub fn supply_pins(description: &Description) -> [Vec<u8>; 2] {
 
 /// Check that a pinout puts `nets`, from [`package_nets`], on every pin of
 /// the part but its VCC and GND pins, each on one.
-pub fn check_pinout(description: &Description, nets: impl IntoIterator<Item = NetId>) {
+pub fn pinout_check(description: &Description, nets: impl IntoIterator<Item = NetId>) {
     let mut used: Vec<u8> = nets.into_iter().map(pin_number).collect();
     used.extend(supply_pins(description).concat());
     used.sort_unstable();

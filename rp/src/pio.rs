@@ -254,8 +254,8 @@ impl Outputs {
     /// The outputs of PIO`block`, low as after reset.
     pub(crate) fn new(sim: &mut sim::Builder, block: usize) -> Outputs {
         let mut net = |name: String| {
-            let net = sim.add_net(&name);
-            let driver = sim.add_driver(net, INTERNAL);
+            let net = sim.net_add(&name);
+            let driver = sim.driver_add(net, INTERNAL);
             sim.drive(driver, Drive::Low);
             (net, driver)
         };

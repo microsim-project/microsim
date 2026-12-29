@@ -28,7 +28,7 @@ fn config(level: u32) -> Config {
 /// The bench at 3.3 V, with the brown-out reset at `level`.
 fn bench(level: u32) -> Bench {
     let mut b = Bench::with(config(level), FLASH);
-    b.mcu.set_volts(3.3);
+    b.mcu.volts_set(3.3);
     b.at(100);
     b
 }
@@ -37,7 +37,7 @@ fn bench(level: u32) -> Bench {
 /// VCC may go below what the chip is specified for, which is a finding, and so
 /// is NRST then.
 fn held(mcu: &mut Standalone, volts: f64, us: u64) -> bool {
-    mcu.set_volts(volts);
+    mcu.volts_set(volts);
     let deadline = mcu.now() + Time::from_us(us);
     loop {
         match mcu.advance_to(deadline) {
@@ -136,7 +136,7 @@ fn a_short_dip_of_vcc_resets_the_chip() {
     let start = b.mcu.now();
     for (ns, volts) in [(10, 2.0), (30, 3.3)] {
         assert_eq!(b.mcu.advance_to(start + Time::from_ns(ns)), Ok(Stop::Deadline));
-        b.mcu.set_volts(volts);
+        b.mcu.volts_set(volts);
     }
     assert!(!held(&mut b.mcu, 3.3, 10));
     assert_ne!(b.mcu.read(RCC_CSR, Size::Word).unwrap() & PWRRSTF, 0);

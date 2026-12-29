@@ -2,6 +2,14 @@
 
 What changes for users of `microsim-registry`.
 
+## 0.2.0 (unreleased)
+
+- Breaking: uses `microsim-avr` 0.3.0, `microsim-core` 0.3.0, `microsim-desc`
+  0.3.0, `microsim-loader` 0.3.0, `microsim-msp430` 0.3.0, `microsim-parts`
+  0.3.0, `microsim-py32` 0.3.0, `microsim-rp` 0.3.0, `microsim-stm32` 0.3.0 and
+  `microsim-stm8` 0.3.0.
+- Needs Rust 1.95 or later. It was 1.91.
+
 ## 0.1.0
 
 The first release, with the registry of parts and the builder that `microsim`

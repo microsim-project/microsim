@@ -9,7 +9,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, PeripheralFault};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::{in_chip, in_u1, named};
@@ -50,7 +50,7 @@ const SLACK: Time = Time::from_us(20);
 fn chip_of(device: &'static Description, hex: &str) -> Standalone {
     let config = Config::new(device).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu
 }
 
@@ -118,7 +118,7 @@ fn a_byte_takes_half_tprog_to_an_erased_word_and_tprog_otherwise() {
 fn a_slow_chip_programs_in_the_longest_tprog() {
     let config = Config::new(stm8s103::device()).params(Param::Maximum).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(TWO_BYTES).unwrap()).unwrap();
+    mcu.load(&ihex_parse(TWO_BYTES).unwrap()).unwrap();
     run(&mut mcu, Time::from_ms(12));
     let marks = marks(&mcu);
     assert_eq!(marks.len(), 3, "{marks:?}");
@@ -519,7 +519,7 @@ fn firmware_writes_the_eeprom_and_reads_it_back_after_a_reset() {
 /// for 0x0100, put into RAM there by the debugger.
 fn chip_with_routine(device: &'static Description, hex: &str, routine: &str) -> Standalone {
     let mut mcu = chip_of(device, hex);
-    for segment in parse_ihex(routine).unwrap() {
+    for segment in ihex_parse(routine).unwrap() {
         for (addr, &byte) in (segment.addr..).zip(&segment.data) {
             mcu.write(addr, Size::Byte, byte.into()).unwrap();
         }

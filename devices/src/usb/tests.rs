@@ -29,13 +29,13 @@ pub(super) const ADDRESS: u8 = 3;
 /// yet resolve it against the stronger pull-up. The pulls are the bench's,
 /// which it returns too.
 pub(super) fn bus(sim: &mut Sim, rails: Rails) -> (Pins, ComponentId) {
-    let pins = Pins { dp: sim.add_net("D+"), dm: sim.add_net("D-") };
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let pins = Pins { dp: sim.net_add("D+"), dm: sim.net_add("D-") };
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut builder = sim.build(bench);
-    let pull_up = builder.add_driver(pins.dp, Electrical::PLACEHOLDER);
+    let pull_up = builder.driver_add(pins.dp, Electrical::PLACEHOLDER);
     builder.drive(pull_up, Drive::PullUp);
-    let pull_down = builder.add_driver(pins.dm, Electrical::PLACEHOLDER);
+    let pull_down = builder.driver_add(pins.dm, Electrical::PLACEHOLDER);
     builder.drive(pull_down, Drive::PullDown);
     (pins, bench)
 }
@@ -50,10 +50,10 @@ where
     F: Future<Output = T> + Send + 'static,
 {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
-    let u1 = sim.add_component("U1", None);
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", None);
+    sim.rails_set(u1, rails);
     let host = Host::new(&mut sim.build(u1), pins, "a USB host");
     let task = sim.build(bench).spawn(move |cx| async move {
         cx.until(START).await;
@@ -65,7 +65,7 @@ where
 /// Run until `end`, and return what `task` returned.
 pub(super) fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>, end: Time) -> T {
     assert_eq!(sim.run_until(end), Ok(Stop::Deadline));
-    sim.take_result(task).expect("the task is done")
+    sim.result_take(task).expect("the task is done")
 }
 
 /// When each packet on the bus started: when the bus went from J, after at
@@ -114,7 +114,7 @@ fn function(
     let mut function = Function::new(&mut bench, pins, "a USB function");
     bench.spawn(move |cx| async move {
         assert_eq!(function.token().await, Err(Reset));
-        function.set_address(ADDRESS);
+        function.address_set(ADDRESS);
         let mut tokens = Vec::new();
         while tokens.len() < count {
             let Ok((pid, endpoint)) = function.token().await else {
@@ -189,7 +189,7 @@ fn a_function_does_not_suspend_while_the_host_sends_frames() {
         }
     });
     assert_eq!(sim.run_until(Time::from_ms(80)), Ok(Stop::Deadline));
-    assert_eq!(sim.take_result(&suspended), None);
+    assert_eq!(sim.result_take(&suspended), None);
 }
 
 // USB 2.0 sections 7.1.7.5 and 9.2.6.2: TRSTRCY is 10 ms.

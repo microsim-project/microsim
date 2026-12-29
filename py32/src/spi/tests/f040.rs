@@ -23,9 +23,9 @@ fn chip() -> Bench {
 /// A driver outside the chip on `pin`.
 fn drive(b: &mut Bench, pin: &str, level: Drive) -> DriverId {
     let net = b.mcu.pad(pin).unwrap();
-    let outside = b.mcu.sim.add_component("outside", None);
-    b.mcu.sim.set_rails(outside, b.mcu.rails);
-    let driver = b.mcu.nets_mut().add_driver(net, outside, Electrical::PLACEHOLDER);
+    let outside = b.mcu.sim.component_add("outside", None);
+    b.mcu.sim.rails_set(outside, b.mcu.rails);
+    let driver = b.mcu.nets_mut().driver_add(net, outside, Electrical::PLACEHOLDER);
     b.mcu.drive(driver, level);
     driver
 }
@@ -41,8 +41,8 @@ fn controller() -> Bench {
 fn looped() -> Bench {
     let mut b = chip();
     let [miso, mosi] = [PINS[1], PINS[2]].map(|pin| b.mcu.pad(pin).unwrap());
-    let component = b.mcu.sim.add_component("loop", None);
-    b.mcu.sim.set_rails(component, b.mcu.rails);
+    let component = b.mcu.sim.component_add("loop", None);
+    b.mcu.sim.rails_set(component, b.mcu.rails);
     let mut board = b.mcu.sim.build(component);
     let input = In::new(&board, mosi);
     let output = Out::delayed(&mut board, miso, Time::ZERO, Electrical::PLACEHOLDER);
@@ -219,7 +219,7 @@ fn target(cr1: u32, half: u64, frames: u64) -> Bench {
         for edge in 0..16 {
             let level = if edge % 2 == 0 { Drive::High } else { Drive::Low };
             let time = b.mcu.time_of_cycle(200 + 100 * frame + half * (edge + 1));
-            b.mcu.schedule_drive(sck, level, time);
+            b.mcu.driver_schedule(sck, level, time);
         }
     }
     b

@@ -159,7 +159,7 @@ pub(crate) struct Output {
 impl Output {
     pub(crate) fn new(signal: &str, cx: &mut Context) -> Self {
         let net = cx.signal(signal);
-        Output { driver: cx.sim.add_driver(net, Electrical::PLACEHOLDER), driven: None }
+        Output { driver: cx.sim.driver_add(net, Electrical::PLACEHOLDER), driven: None }
     }
 
     pub(crate) fn set(&mut self, drive: Drive, cx: &mut BusCx) {
@@ -308,13 +308,13 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 }
 
 /// Add the PY32F002B's SYSCFG, with the bits that [`crate::f002b`] takes away.
-pub(crate) fn add_f002b(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub(crate) fn f002b_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(Pins::Noise, description, chip, cx);
 }
 
 /// Add the PY32F002B-C's SYSCFG, with the bits that [`crate::f002b`] takes
 /// away.
-pub(crate) fn add_f002b_c(
+pub(crate) fn f002b_c_add(
     description: &PeripheralDescription,
     chip: &Description,
     cx: &mut Context,
@@ -386,7 +386,7 @@ fn route(
     Ok(())
 }
 
-fn check_clock(gate: Gate, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+fn clock_check(gate: Gate, cx: &mut BusCx) -> Result<(), PeripheralFault> {
     refuse(!gate.is_on(cx), "SYSCFG with its clock disabled in RCC")
 }
 
@@ -406,7 +406,7 @@ impl Syscfg {
     }
 
     /// Route the DMA's requests as `value` says.
-    fn write_cfgr3(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cfgr3_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let fields = 0x0001_0101 * (DMA_MAP | DMA_ACKLVL);
         refuse(value & !fields != 0, "a reserved bit of SYSCFG_CFGR3")?;
         let requests = [0, 1, 2].map(|x| value >> (8 * x) & DMA_MAP);
@@ -419,7 +419,7 @@ impl Syscfg {
         Ok(())
     }
 
-    fn write_register(
+    fn register_write(
         &mut self,
         offset: u32,
         value: u32,
@@ -452,7 +452,7 @@ impl Syscfg {
                 refuse(value & !ENS != 0, "a reserved bit of GPIO_ENS")?;
                 self.cfgr3 = value;
             }
-            reg::CFGR3 => self.write_cfgr3(value, cx)?,
+            reg::CFGR3 => self.cfgr3_write(value, cx)?,
             _ => return Err(self.names.no_model(offset)),
         }
         Ok(())
@@ -461,7 +461,7 @@ impl Syscfg {
 
 impl MemoryMapped for Syscfg {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        check_clock(self.gate, cx)?;
+        clock_check(self.gate, cx)?;
         let word = Word::of(addr, size);
         let value = match word.addr - self.base {
             reg::CFGR1 => self.cfgr1 | self.mapping.mode(cx),
@@ -479,16 +479,16 @@ impl MemoryMapped for Syscfg {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        check_clock(self.gate, cx)?;
+        clock_check(self.gate, cx)?;
         let word = Word::of(addr, size);
-        self.write_register(word.addr - self.base, word.written(value), cx)
+        self.register_write(word.addr - self.base, word.written(value), cx)
     }
 }
 
 impl Registers for Syscfg {
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         refuse(self.cfgr2 & PVD_LOCK != 0, "a reset by RCC_APBRSTR2 of SYSCFG with PVD_LOCK set")?;
-        self.write_register(reg::CFGR3, 0, cx)?;
+        self.register_write(reg::CFGR3, 0, cx)?;
         self.mapping.reset(cx);
         self.clone_from(initial);
         Ok(())
@@ -619,7 +619,7 @@ mod tests {
         const PWR_CR2: u32 = 0x4000_7004;
         for pvde in [0, 1] {
             let mut mcu = chip();
-            mcu.set_volts(3.3);
+            mcu.volts_set(3.3);
             let clock_pwr = |mcu: &mut Standalone| mcu.write(0x4002_103C, Size::Word, 1 << 28);
             clock_pwr(&mut mcu).unwrap();
             mcu.write(PWR_CR2, Size::Word, pvde).unwrap();

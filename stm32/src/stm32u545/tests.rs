@@ -2,7 +2,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::dbg::u5::reg;
@@ -18,7 +18,7 @@ fn in_u1(fault: ComponentFault) -> Fault {
 /// power-on.
 fn running(elf: &[u8]) -> Standalone {
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu
 }
 
@@ -83,7 +83,7 @@ fn the_core_starts_on_the_msi_at_4_mhz() {
     let spin = thumb_asm!(".word 0x20001000, main\n .thumb_func\nmain:\n nop\n b main");
     let cycles_in_1_ms = |config: Config| {
         let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
-        mcu.load(&parse_elf(spin, EM_ARM).unwrap()).unwrap();
+        mcu.load(&elf_parse(spin, EM_ARM).unwrap()).unwrap();
         mcu.advance_to(microsim_core::sim::Time::from_ms(1)).unwrap();
         mcu.cpu.now()
     };
@@ -204,7 +204,7 @@ fn every_peripheral_register_faults_by_name() {
             str r1, [r0]
         "
     );
-    let elf = parse_elf(elf, EM_ARM).unwrap();
+    let elf = elf_parse(elf, EM_ARM).unwrap();
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     let mut registers = 0;
     let unmodelled =

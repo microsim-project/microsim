@@ -10,7 +10,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Square};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use crate::chip::{Config, Standalone};
 use crate::description::Description;
@@ -67,7 +67,7 @@ const CYCLE: Time = Time::from_ns(500);
 fn chip_of(device: &'static Description, hex: &str) -> Standalone {
     let config = Config::new(device).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu
 }
 
@@ -134,11 +134,11 @@ fn changes(mcu: &Standalone, pin: &str, from: Time) -> Vec<(Time, Level)> {
 /// cycle on.
 fn board(mcu: &mut Standalone, pin: &str) -> DriverId {
     let net = mcu.pad(pin).unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
     let now = mcu.cycles();
-    mcu.schedule_drive(driver, Drive::Low, mcu.time_of_cycle(now));
+    mcu.driver_schedule(driver, Drive::Low, mcu.time_of_cycle(now));
     run_to(mcu, now, 1);
     driver
 }
@@ -147,7 +147,7 @@ fn board(mcu: &mut Standalone, pin: &str) -> DriverId {
 /// the clock when `between`.
 fn drive_at(mcu: &mut Standalone, driver: DriverId, cycle: u64, level: Drive, between: bool) {
     let at = mcu.time_of_cycle(cycle) + if between { Time::from_ns(200) } else { Time::ZERO };
-    mcu.schedule_drive(driver, level, at);
+    mcu.driver_schedule(driver, level, at);
 }
 
 /// RM0016 rev 14 section 17.3: "The actual counter enable signal CNT_EN is
@@ -435,8 +435,8 @@ fn two_inputs_that_change_in_one_cycle_are_both_captured() {
     write(&mut mcu, CCER1, 0x11);
     let cen = start(&mut mcu, 0);
     let between = mcu.time_of_cycle(cen + 100);
-    mcu.schedule_drive(pd4, Drive::High, between + Time::from_ns(100));
-    mcu.schedule_drive(pd3, Drive::High, between + Time::from_ns(300));
+    mcu.driver_schedule(pd4, Drive::High, between + Time::from_ns(100));
+    mcu.driver_schedule(pd3, Drive::High, between + Time::from_ns(300));
     run_to(&mut mcu, cen, 150);
     assert_eq!(read(&mut mcu, SR1), CC1IF | CC2IF);
     assert_eq!([CCR1H, CCR2H].map(|ccr| read16(&mut mcu, ccr)), [101; 2]);
@@ -457,7 +457,7 @@ fn a_filter_samples_after_all_changes_of_a_cycle() {
         [(pd3, Drive::High, 100, 200), (pd4, Drive::High, 107, 100), (pd3, Drive::Low, 107, 300)]
     {
         let time = mcu.time_of_cycle(cen + cycle) + Time::from_ns(ns);
-        mcu.schedule_drive(driver, drive, time);
+        mcu.driver_schedule(driver, drive, time);
     }
     run_to(&mut mcu, cen, 150);
     assert_eq!(read(&mut mcu, SR1), CC1IF);
@@ -660,9 +660,9 @@ fn capturing_from_a_floating_pin_is_a_finding() {
 #[test]
 fn capturing_from_a_pin_between_the_thresholds_is_a_finding() {
     let mut mcu = idle();
-    mcu.set_volts(5.0);
+    mcu.volts_set(5.0);
     let (pd3, gnd) = (mcu.pad("PD3").unwrap(), mcu.rails.gnd);
-    mcu.sim.add_source(pd3, gnd, 2.5);
+    mcu.sim.source_add(pd3, gnd, 2.5);
     mcu.sim.allow(FindingKind::UnknownInput);
     write(&mut mcu, CCMR2, 0x01);
     write(&mut mcu, CCER1, 0x10);

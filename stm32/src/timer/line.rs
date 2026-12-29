@@ -40,7 +40,7 @@ impl Line {
     }
 
     /// Take the next stretch up to `now` in one, if the input is a clock in it.
-    pub(super) fn pass_clock(&mut self, now: Time, cx: &BusCx) -> Option<Stretch> {
+    pub(super) fn clock_pass(&mut self, now: Time, cx: &BusCx) -> Option<Stretch> {
         let [(net, seen, level)] = &mut self.nets[..] else { return None };
         let from = seen.time();
         let (during, wave) = cx.nets.wave_at(*net, from);

@@ -49,7 +49,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 /// PY32F040 Reference Manual V0.2 section 9.1: port F has pins 0 to 9. Section
 /// 9.4 describes the registers for sixteen, and the bits of those that are not
 /// there are a fault to set.
-pub fn add_f040(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(F040_BOOT0, description, chip, cx);
     if description.name == "GPIOF" {
         const TEN: [(u32, Lack); 9] = lacks_of_port(10, 0xF);

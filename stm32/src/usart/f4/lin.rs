@@ -20,7 +20,7 @@ use super::{Cx, LBD, LBDL, LINEN, Level, NetId, Regs, first, highs, start_bit};
 pub(super) const BREAK: u64 = 13;
 
 /// Set LBD at the end of each break.
-pub(super) async fn detect_breaks(cx: &Cx<Regs>) {
+pub(super) async fn breaks_detect(cx: &Cx<Regs>) {
     let rx = cx.regs(|regs| regs.pins.rx);
     loop {
         let now = cx.now();

@@ -63,7 +63,7 @@ pub(crate) fn msp430fr2433() -> Result<Chip, Error> {
 /// What an access of `size` at `offset` reads from the 16-bit register
 /// `value`: a byte at an odd offset is its high byte. SLAU445I section 1.14,
 /// "the suffix "_L" ... refers to the lower byte".
-pub(crate) fn read_lane(value: u16, offset: u32, size: Size) -> u32 {
+pub(crate) fn lane_read(value: u16, offset: u32, size: Size) -> u32 {
     match size {
         Size::Byte => u32::from(value >> (8 * (offset & 1)) & 0xFF),
         _ => u32::from(value),
@@ -72,7 +72,7 @@ pub(crate) fn read_lane(value: u16, offset: u32, size: Size) -> u32 {
 
 /// The 16-bit register `old` after an access of `size` at `offset` writes
 /// `value` to it.
-pub(crate) fn write_lane(old: u16, offset: u32, size: Size, value: u32) -> u16 {
+pub(crate) fn lane_write(old: u16, offset: u32, size: Size, value: u32) -> u16 {
     match size {
         Size::Byte => {
             let shift = 8 * (offset & 1);

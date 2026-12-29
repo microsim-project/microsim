@@ -7,7 +7,7 @@ use microsim_core::param::Param;
 use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 use microsim_stm8::chip::Config;
 use microsim_stm8::stm8s103::Standalone;
 use microsim_stm8::{Description, stm8s103, stm8s105, stm8s207};
@@ -59,22 +59,22 @@ fn echoes(device: &'static Description, firmware: &str) {
 fn echoes_with(config: Config, firmware: &str) {
     let path = format!("{}/tests/firmware/{firmware}.ihx", env!("CARGO_MANIFEST_DIR"));
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap();
+    mcu.load(&ihex_parse(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap();
     let (pd5, pd6) = (mcu.pad("PD5").unwrap(), mcu.pad("PD6").unwrap());
-    let adapter = mcu.sim.add_component("adapter", None);
-    mcu.sim.set_rails(adapter, mcu.rails);
+    let adapter = mcu.sim.component_add("adapter", None);
+    mcu.sim.rails_set(adapter, mcu.rails);
     let mut adapter = SerialPort::new(&mut mcu.sim.build(adapter), pd6, pd5, 115_200);
-    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let session = bench.spawn(|_| async move {
         // Give the firmware time to start, after tTEMP, and set up.
         cx.delay(MAXIMUM + Time::from_us(200)).await;
         adapter.send(b"Hello, World! 123").await;
-        adapter.receive_bytes(17).await
+        adapter.bytes_receive(17).await
     });
     // Once the last byte is back, the core sleeps and nothing is pending.
     assert_eq!(mcu.run_until(Time::from_ms(5)), Ok(Stop::Halted));
-    assert_eq!(mcu.sim.take_result(&session).as_deref(), Some(&b"HELLO, WORLD! 123"[..]));
+    assert_eq!(mcu.sim.result_take(&session).as_deref(), Some(&b"HELLO, WORLD! 123"[..]));
     assert_eq!(mcu.chip.clock().nominal_hz(), 16_000_000);
 
     // Every change on PD5 after the line goes high lies a whole number of

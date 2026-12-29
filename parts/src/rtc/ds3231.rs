@@ -20,7 +20,7 @@
 //! addressed. It typically takes less than a second to start, which the model
 //! takes to be none. Without both supplies the chip forgets everything.
 //!
-//! [`Rtc::set_time`] makes it a chip that has kept time since firmware set it.
+//! [`Rtc::time_set`] makes it a chip that has kept time since firmware set it.
 //!
 //! How fast VCC falls is not checked against tVCCF, as a supply in a
 //! simulation steps.
@@ -672,7 +672,7 @@ impl Registers {
 
     /// Write the status register. A1F and A2F are only cleared, OSF too as
     /// far as the data sheet says (Status Register). BSY only reads.
-    fn set_status(&mut self, value: u8) -> Result<(), ComponentFault> {
+    fn status_set(&mut self, value: u8) -> Result<(), ComponentFault> {
         if value & STATUS_ZERO != 0 {
             return Err(FIXED);
         }
@@ -735,7 +735,7 @@ impl Rtc {
     /// # Panics
     ///
     /// If `time` is illogical, such as 30 February.
-    pub fn set_time(&self, sim: &mut Sim, time: DateTime) {
+    pub fn time_set(&self, sim: &mut Sim, time: DateTime) {
         let encoded = DateTime::decode(&time.encode(false));
         assert_eq!(encoded, Some((time, false)), "{time:?} is illogical");
         let now = sim.now();
@@ -744,7 +744,7 @@ impl Rtc {
     }
 
     /// Have the chip measure `celsius` from now on.
-    pub fn set_temperature(&self, sim: &mut Sim, celsius: f64) {
+    pub fn temperature_set(&self, sim: &mut Sim, celsius: f64) {
         self.temperature.set_now(sim, celsius);
     }
 
@@ -771,20 +771,20 @@ pub fn add(
     let rtc = Rtc { registers: registers.clone(), wake, temperature: temperature.clone() };
     // Before the tasks of the pins, which go by what this finds.
     let supplied = registers.clone();
-    sim.spawn_powered(move |cx| switch.follow(cx, supplied.clone(), wake));
+    sim.powered_spawn(move |cx| switch.follow(cx, supplied.clone(), wake));
     let chip = Chip { cx: sim.cx(), registers: registers.clone(), wake, operating, temperature };
     let i2c = i2c::Pins { scl: pins.scl, sda: pins.sda };
     let bus = Target::new(sim, i2c, timing.bus, &LABELS, OUTPUT.of(sim));
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let (mut bus, mut chip) = (bus.clone(), chip.clone());
         async move { registers::serve(cx, &mut bus, &mut chip).await }
     });
     let int_sqw = Out::new(sim, pins.int_sqw, OUTPUT.of(sim));
     let of_clock = registers.clone();
-    sim.spawn_powered(move |cx| clock(cx, of_clock.clone(), wake, int_sqw.clone()));
+    sim.powered_spawn(move |cx| clock(cx, of_clock.clone(), wake, int_sqw.clone()));
     let out_32khz = Out::new(sim, pins.out_32khz, OUTPUT.of(sim));
     let of_32khz = registers.clone();
-    sim.spawn_powered(move |cx| oscillator(cx, of_32khz.clone(), wake, out_32khz.clone()));
+    sim.powered_spawn(move |cx| oscillator(cx, of_32khz.clone(), wake, out_32khz.clone()));
     let rst = Reset {
         input: In::new(sim, pins.rst).named("RST"),
         out: Out::new(sim, pins.rst, RST.of(sim)),
@@ -792,7 +792,7 @@ pub fn add(
         registers: registers.clone(),
         wake,
     };
-    sim.spawn_powered(move |cx| rst.clone().run(cx));
+    sim.powered_spawn(move |cx| rst.clone().run(cx));
     sim.spawn(move |cx| forget(cx, registers));
     rtc
 }
@@ -1073,7 +1073,7 @@ impl RegisterMap for Chip {
         self.registers.get(|r| r.pointer)
     }
 
-    fn set_pointer(&mut self, pointer: Option<u8>) {
+    fn pointer_set(&mut self, pointer: Option<u8>) {
         self.registers.with(|r| r.pointer = pointer);
     }
 
@@ -1110,7 +1110,7 @@ impl RegisterMap for Chip {
                     r.control = value & !CONV;
                     r.enable(now);
                 }
-                0x0F => r.set_status(value)?,
+                0x0F => r.status_set(value)?,
                 0x10 => r.aging = value,
                 // Read only.
                 0x11 | 0x12 => {}

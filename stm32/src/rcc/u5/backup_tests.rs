@@ -10,7 +10,7 @@ use super::tests::{chip, pass, read, refusal, with, write};
 use super::*;
 use crate::Param;
 use crate::stm32u545::Standalone;
-use crate::testing::place_crystal;
+use crate::testing::crystal_place;
 
 const PWR_DBPR: u32 = 0x4602_0828;
 /// GPIOC's MODER.
@@ -27,20 +27,20 @@ fn unlocked(mut mcu: Standalone) -> Standalone {
 /// The chip with a crystal of `hz` on PC14 and PC15 that starts in 1 ms.
 fn with_crystal(hz: u64) -> Standalone {
     let mut mcu = unlocked(chip());
-    place_crystal(&mut mcu, ["PC14", "PC15"], hz, Time::from_ms(1));
+    crystal_place(&mut mcu, ["PC14", "PC15"], hz, Time::from_ms(1));
     mcu
 }
 
 /// The chip with the LSE ready.
 fn on_lse() -> Standalone {
     let mut mcu = with_crystal(32_768);
-    write_bdcr(&mut mcu, LSEON).unwrap();
+    bdcr_write(&mut mcu, LSEON).unwrap();
     pass(&mut mcu, Time::from_us(1010));
     assert_eq!(read(&mut mcu, reg::BDCR), LSEON | LSERDY);
     mcu
 }
 
-fn write_bdcr(mcu: &mut Standalone, value: u32) -> Result<(), Fault> {
+fn bdcr_write(mcu: &mut Standalone, value: u32) -> Result<(), Fault> {
     write(mcu, reg::BDCR, value)
 }
 
@@ -50,17 +50,17 @@ fn write_bdcr(mcu: &mut Standalone, value: u32) -> Result<(), Fault> {
 fn lserdy_follows_the_crystal_and_drops_six_cycles_after_lseon() {
     let mut mcu = with_crystal(32_768);
     write(&mut mcu, reg::CIER, LSERDYF).unwrap();
-    write_bdcr(&mut mcu, LSEON).unwrap();
+    bdcr_write(&mut mcu, LSEON).unwrap();
     pass(&mut mcu, Time::from_us(990));
     assert_eq!((read(&mut mcu, reg::BDCR), read(&mut mcu, reg::CIFR)), (LSEON, 0));
     pass(&mut mcu, Time::from_us(20));
     assert_eq!(read(&mut mcu, reg::BDCR), LSEON | LSERDY);
     assert_eq!(read(&mut mcu, reg::CIFR), LSERDYF);
-    write_bdcr(&mut mcu, 0).unwrap();
+    bdcr_write(&mut mcu, 0).unwrap();
     pass(&mut mcu, Time::from_us(180));
     assert_eq!(read(&mut mcu, reg::BDCR), LSERDY);
     let what = "switching the LSE or the LSI on again before its ready flag drops";
-    assert_eq!(write_bdcr(&mut mcu, LSEON), refusal(what));
+    assert_eq!(bdcr_write(&mut mcu, LSEON), refusal(what));
     pass(&mut mcu, Time::from_us(10));
     assert_eq!(read(&mut mcu, reg::BDCR), 0);
 }
@@ -69,8 +69,8 @@ fn lserdy_follows_the_crystal_and_drops_six_cycles_after_lseon() {
 #[test]
 fn the_lse_needs_its_crystal() {
     let missing = "the LSE on a board without an LSE crystal (RCC_BDCR LSEON)";
-    assert_eq!(write_bdcr(&mut unlocked(chip()), LSEON), refusal(missing));
-    let fault = write_bdcr(&mut with_crystal(38_000), LSEON).unwrap_err().to_string();
+    assert_eq!(bdcr_write(&mut unlocked(chip()), LSEON), refusal(missing));
+    let fault = bdcr_write(&mut with_crystal(38_000), LSEON).unwrap_err().to_string();
     assert!(fault.contains("a crystal of another frequency than the LSE's 32.768 kHz"), "{fault}");
 }
 
@@ -83,7 +83,7 @@ fn the_lse_has_its_pins_while_it_runs() {
     let output = moder & !(0b11 << 28) | 1 << 28;
     let fault = mcu.write(GPIOC_MODER, Size::Word, output).unwrap_err().to_string();
     assert!(fault.contains("a change of a GPIO pin that the LSE has while it runs"), "{fault}");
-    write_bdcr(&mut mcu, 0).unwrap();
+    bdcr_write(&mut mcu, 0).unwrap();
     mcu.write(GPIOC_MODER, Size::Word, output).unwrap();
 }
 
@@ -93,14 +93,14 @@ fn the_lse_has_its_pins_while_it_runs() {
 fn lsesysrdy_rises_two_cycles_after_lsesysen() {
     let mut mcu = with_crystal(32_768);
     let what = "setting RCC_BDCR's LSESYSEN before LSERDY is set";
-    assert_eq!(write_bdcr(&mut mcu, LSEON | LSESYSEN), refusal(what));
+    assert_eq!(bdcr_write(&mut mcu, LSEON | LSESYSEN), refusal(what));
     let mut mcu = on_lse();
-    write_bdcr(&mut mcu, LSEON | LSESYSEN).unwrap();
+    bdcr_write(&mut mcu, LSEON | LSESYSEN).unwrap();
     pass(&mut mcu, Time::from_us(60));
     assert_eq!(read(&mut mcu, reg::BDCR), LSEON | LSERDY | LSESYSEN);
     pass(&mut mcu, Time::from_us(2));
     assert_eq!(read(&mut mcu, reg::BDCR), LSEON | LSERDY | LSESYSEN | LSESYSRDY);
-    write_bdcr(&mut mcu, LSEON).unwrap();
+    bdcr_write(&mut mcu, LSEON).unwrap();
     assert_eq!(read(&mut mcu, reg::BDCR), LSEON | LSERDY);
 }
 
@@ -109,14 +109,14 @@ fn lsesysrdy_rises_two_cycles_after_lsesysen() {
 #[test]
 fn lsedrv_stays_while_the_lse_runs() {
     let mut mcu = with_crystal(32_768);
-    write_bdcr(&mut mcu, LSEDRV).unwrap();
-    write_bdcr(&mut mcu, LSEDRV | LSEON).unwrap();
+    bdcr_write(&mut mcu, LSEDRV).unwrap();
+    bdcr_write(&mut mcu, LSEDRV | LSEON).unwrap();
     assert_eq!(read(&mut mcu, reg::BDCR), LSEDRV | LSEON);
     pass(&mut mcu, Time::from_us(1010));
     let what = "a change of RCC_BDCR's LSEDRV before LSEON and LSERDY are clear";
-    assert_eq!(write_bdcr(&mut mcu, LSEON), refusal(what));
-    write_bdcr(&mut mcu, LSEDRV).unwrap();
-    assert_eq!(write_bdcr(&mut mcu, 0), refusal(what), "LSERDY is still set");
+    assert_eq!(bdcr_write(&mut mcu, LSEON), refusal(what));
+    bdcr_write(&mut mcu, LSEDRV).unwrap();
+    assert_eq!(bdcr_write(&mut mcu, 0), refusal(what), "LSERDY is still set");
 }
 
 /// DS14216 rev 5 table 86: tSU(LSI) is 230 µs, and at most 260. RM0456 rev 7
@@ -127,13 +127,13 @@ fn lsirdy_follows_tsu_and_drops_three_cycles_after_lsion() {
     for (param, us) in [(Param::Typical, 230), (Param::Maximum, 260)] {
         let mut mcu = unlocked(with(param));
         write(&mut mcu, reg::CIER, LSIRDYF).unwrap();
-        write_bdcr(&mut mcu, LSION).unwrap();
+        bdcr_write(&mut mcu, LSION).unwrap();
         pass(&mut mcu, Time::from_us(us - 1));
         assert_eq!((read(&mut mcu, reg::BDCR), read(&mut mcu, reg::CIFR)), (LSION, 0));
         pass(&mut mcu, Time::from_us(2));
         assert_eq!(read(&mut mcu, reg::BDCR), LSION | LSIRDY);
         assert_eq!(read(&mut mcu, reg::CIFR), LSIRDYF);
-        write_bdcr(&mut mcu, 0).unwrap();
+        bdcr_write(&mut mcu, 0).unwrap();
         pass(&mut mcu, Time::from_us(90));
         assert_eq!(read(&mut mcu, reg::BDCR), LSIRDY);
         pass(&mut mcu, Time::from_us(7));
@@ -148,20 +148,20 @@ fn lsirdy_follows_tsu_and_drops_three_cycles_after_lsion() {
 fn the_low_speed_clocks_run_on_over_a_reset() {
     let mut mcu = on_lse();
     let on = LSEON | LSESYSEN | LSION;
-    write_bdcr(&mut mcu, on).unwrap();
+    bdcr_write(&mut mcu, on).unwrap();
     pass(&mut mcu, Time::from_us(300));
     let ready = on | LSERDY | LSESYSRDY | LSIRDY;
     assert_eq!(read(&mut mcu, reg::BDCR), ready);
     mcu.reset(Reset::Software).unwrap();
     assert_eq!(read(&mut mcu, reg::BDCR), ready);
     // DBP is clear again.
-    write_bdcr(&mut mcu, 0).unwrap();
+    bdcr_write(&mut mcu, 0).unwrap();
     assert_eq!(read(&mut mcu, reg::BDCR), ready);
     let mut mcu = unlocked(mcu);
-    write_bdcr(&mut mcu, 0).unwrap();
+    bdcr_write(&mut mcu, 0).unwrap();
     pass(&mut mcu, Time::from_us(200));
     assert_eq!(read(&mut mcu, reg::BDCR), 0, "they still stop");
-    write_bdcr(&mut mcu, LSION).unwrap();
+    bdcr_write(&mut mcu, LSION).unwrap();
     mcu.reset(Reset::PowerOn).unwrap();
     assert_eq!(read(&mut mcu, reg::BDCR), 0);
 }
@@ -172,14 +172,14 @@ fn the_low_speed_clocks_run_on_over_a_reset() {
 fn bdrst_resets_rcc_bdcr() {
     let mut mcu = on_lse();
     let what = "a backup domain reset while the LSE runs or LSERDY is set";
-    assert_eq!(write_bdcr(&mut mcu, LSEON | BDRST), refusal(what));
+    assert_eq!(bdcr_write(&mut mcu, LSEON | BDRST), refusal(what));
     let mut mcu = unlocked(chip());
-    write_bdcr(&mut mcu, LSEDRV | LSION).unwrap();
+    bdcr_write(&mut mcu, LSEDRV | LSION).unwrap();
     pass(&mut mcu, Time::from_us(300));
-    write_bdcr(&mut mcu, LSEDRV | LSION | BDRST).unwrap();
+    bdcr_write(&mut mcu, LSEDRV | LSION | BDRST).unwrap();
     pass(&mut mcu, Time::from_us(100));
     assert_eq!(read(&mut mcu, reg::BDCR), BDRST, "the LSI has stopped");
-    write_bdcr(&mut mcu, 0).unwrap();
+    bdcr_write(&mut mcu, 0).unwrap();
     assert_eq!(read(&mut mcu, reg::BDCR), 0);
 }
 
@@ -198,6 +198,6 @@ fn what_rcc_bdcr_does_not_model_is_refused() {
         (1 << 10, RESERVED),
         (1 << 31, RESERVED),
     ] {
-        assert_eq!(write_bdcr(&mut mcu, value), refusal(what), "{value:#x}");
+        assert_eq!(bdcr_write(&mut mcu, value), refusal(what), "{value:#x}");
     }
 }

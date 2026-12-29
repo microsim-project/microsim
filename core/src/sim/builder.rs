@@ -40,20 +40,20 @@ impl Builder<'_> {
     ) -> Id<T> {
         let (component, chosen) = (self.component, self.chosen.clone());
         let build = |sim: &mut Sim, id| build(&mut Builder { sim, component, chosen }, id);
-        self.sim.add_device(component, build, |device| Held::Passive(Box::new(device)))
+        self.sim.device_add(component, build, |device| Held::Passive(Box::new(device)))
     }
 
     /// Add a CPU: a device that runs on a timeline of its own. It is polled
     /// as any device is, and runs when the simulation does.
-    pub fn add_cpu<T: Cpu>(&mut self, cpu: T) -> Id<T> {
-        self.sim.add_device(self.component, |_, _| cpu, |cpu| Held::Cpu(Box::new(cpu)))
+    pub fn cpu_add<T: Cpu>(&mut self, cpu: T) -> Id<T> {
+        self.sim.device_add(self.component, |_, _| cpu, |cpu| Held::Cpu(Box::new(cpu)))
     }
 
-    /// Put the component on `rails`, as [`Sim::set_rails`] does, before
+    /// Put the component on `rails`, as [`Sim::rails_set`] does, before
     /// its model is built.
     #[must_use]
     pub fn on(self, rails: Rails) -> Self {
-        self.sim.set_rails(self.component, rails);
+        self.sim.rails_set(self.component, rails);
         self
     }
 
@@ -78,19 +78,19 @@ impl Builder<'_> {
     }
 
     /// Add a driver of `net`, on the component's rails if it has any,
-    /// with `electricals`. See [`Sim::set_rails`] and
-    /// [`Nets::add_driver`](super::net::Nets::add_driver).
-    pub fn add_driver(&mut self, net: NetId, electricals: impl Into<Electricals>) -> DriverId {
-        self.sim.nets.add_driver(net, self.component, electricals)
+    /// with `electricals`. See [`Sim::rails_set`] and
+    /// [`Nets::driver_add`](super::net::Nets::driver_add).
+    pub fn driver_add(&mut self, net: NetId, electricals: impl Into<Electricals>) -> DriverId {
+        self.sim.nets.driver_add(net, self.component, electricals)
     }
 
     /// Add an analog element, which is the component or a part of it. A model
     /// that reads a net whose voltage depends on one that is not solved stops
     /// the run with [`ComponentFault::Unsolved`](crate::ComponentFault::Unsolved).
-    /// See [`Nets::add_element`](super::net::Nets::add_element).
-    pub fn add_element(&mut self, element: Element) -> ElementId {
+    /// See [`Nets::element_add`](super::net::Nets::element_add).
+    pub fn element_add(&mut self, element: Element) -> ElementId {
         let now = self.sim.now();
-        self.sim.nets.add_element(self.component, element, now)
+        self.sim.nets.element_add(self.component, element, now)
     }
 
     /// Mark a driver as a push-pull output, named `by`: while it drives its

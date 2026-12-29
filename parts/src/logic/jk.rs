@@ -22,7 +22,7 @@
 //!   as if it had been met.
 
 use microsim_core::Finding;
-use microsim_core::pin::check::{check_frequency, check_pulse};
+use microsim_core::pin::check::{frequency_check, pulse_check};
 use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
@@ -148,7 +148,7 @@ pub(crate) fn add(
     let q = Out::delayed(sim, pins.q, Time::ZERO, &through).push_pull(sim, names.q);
     let q_bar = Out::delayed(sim, pins.q_bar, Time::ZERO, &through).push_pull(sim, names.q_bar);
 
-    sim.spawn_powered(move |cx| {
+    sim.powered_spawn(move |cx| {
         let (mut q, mut q_bar) = (q.clone(), q_bar.clone());
         async move {
             // Without PRE, the flip-flop is as one whose PRE is high.
@@ -176,11 +176,11 @@ pub(crate) fn add(
                 first(inputs.iter().map(|input| input.changed())).await;
                 let now: Vec<Level> = inputs.iter().map(|input| input.level()).collect();
                 let at = cx.now();
-                check_pulse(cx, clk, before[0], None, Some((names.clk_high, required.clock_high)));
-                check_pulse(cx, clr, before[1], Some((names.clr_low, required.clear_low)), None);
+                pulse_check(cx, clk, before[0], None, Some((names.clk_high, required.clock_high)));
+                pulse_check(cx, clr, before[1], Some((names.clr_low, required.clear_low)), None);
                 if let Some(pre) = pre {
                     let low = Some((names.pre_low, required.preset_low));
-                    check_pulse(cx, pre, before[4], low, None);
+                    pulse_check(cx, pre, before[4], low, None);
                 }
                 let soon_after = clocked_at.is_some_and(|edge| at - edge < required.data_after_clk);
                 for (input, by, index) in [(j, names.j_after_clk, 2), (k, names.k_after_clk, 3)] {
@@ -193,7 +193,7 @@ pub(crate) fn add(
 
                 // A clock edge counts only while PRE and CLR are high.
                 if clk_fell && clr.is_high() && pre.is_none_or(In::is_high) {
-                    check_frequency(
+                    frequency_check(
                         cx,
                         clk,
                         clocked_at,

@@ -117,14 +117,14 @@ impl Gates {
 
     /// Have `gate` stop and start the clock of `domain`. Panics for
     /// [`Gate::ALWAYS_ON`].
-    pub fn set_domain(&mut self, gate: Gate, domain: DomainId) {
+    pub fn domain_set(&mut self, gate: Gate, domain: DomainId) {
         self.0[Gates::index(gate)].domain = Some(Domain::Gated(domain));
     }
 
     /// Have `gate` start and stop the oscillator `domain`, which runs at
     /// `kernel` until RCC selects another: see [`select`]. Panics for
     /// [`Gate::ALWAYS_ON`].
-    pub fn set_oscillator(&mut self, gate: Gate, domain: DomainId, kernel: Kernel) {
+    pub fn oscillator_set(&mut self, gate: Gate, domain: DomainId, kernel: Kernel) {
         self.0[Gates::index(gate)].domain = Some(Domain::Oscillator { id: domain, kernel });
     }
 
@@ -147,7 +147,7 @@ impl Gates {
 
     /// Have the oscillator behind `gate` run at `kernel` once it starts.
     /// Panics for a gate without one.
-    pub fn set_kernel(&mut self, gate: Gate, new: Kernel) {
+    pub fn kernel_set(&mut self, gate: Gate, new: Kernel) {
         match &mut self.0[Gates::index(gate)].domain {
             Some(Domain::Oscillator { kernel, .. }) => *kernel = new,
             _ => panic!("a gate without an oscillator"),
@@ -183,11 +183,11 @@ impl Gates {
     /// its gate stays open: RCC refuses to close it, as the model would go
     /// on running without its clock.
     pub fn hold(&mut self, gate: Gate, running: bool) {
-        self.set_hold(gate, if running { Hold::Unstoppable(RUNNING) } else { Hold::Idle });
+        self.hold_set(gate, if running { Hold::Unstoppable(RUNNING) } else { Hold::Idle });
     }
 
     /// Closing `gate` does `hold` to the peripheral behind it from now on.
-    pub fn set_hold(&mut self, gate: Gate, hold: Hold) {
+    pub fn hold_set(&mut self, gate: Gate, hold: Hold) {
         if let Some(index) = gate.0 {
             self.0[index].hold = hold;
         }
@@ -233,9 +233,9 @@ pub fn switch(gates: &[(Gate, bool)], cx: &mut BusCx) -> Result<(), PeripheralFa
             Some(Domain::Oscillator { .. }) if cx.shared::<Shared>().oscillators_stopped => {}
             Some(Domain::Oscillator { id, kernel }) if on => {
                 let source = source(kernel, cx.shared());
-                cx.switch_oscillator(id, source);
+                cx.oscillator_switch(id, source);
             }
-            Some(Domain::Oscillator { id, .. }) => cx.stop_oscillator(id),
+            Some(Domain::Oscillator { id, .. }) => cx.oscillator_stop(id),
             None => {}
         }
     }
@@ -265,13 +265,13 @@ fn start(starts: impl Fn(Kernel) -> bool, cx: &mut BusCx) {
         _ => None,
     });
     for (id, source) in started.collect::<Vec<_>>() {
-        cx.switch_oscillator(id, source);
+        cx.oscillator_switch(id, source);
     }
 }
 
 /// Run the oscillators at SYSCLK from `source`, those whose gates are open
 /// at once, unless Stop mode stops them.
-pub fn follow_sysclk(source: OscillatorSource, cx: &mut BusCx) {
+pub fn sysclk_follow(source: OscillatorSource, cx: &mut BusCx) {
     cx.shared_mut::<Shared>().sysclk = source;
     start(|kernel| kernel == Kernel::Sysclk, cx);
 }
@@ -279,25 +279,25 @@ pub fn follow_sysclk(source: OscillatorSource, cx: &mut BusCx) {
 /// Run the oscillator behind `gate` at `kernel`, at once if the gate is
 /// open, unless Stop mode stops it. Panics for a gate without one.
 pub fn select(gate: Gate, kernel: Kernel, cx: &mut BusCx) {
-    cx.shared_mut::<Shared>().gates.set_kernel(gate, kernel);
+    cx.shared_mut::<Shared>().gates.kernel_set(gate, kernel);
     let state = cx.shared::<Shared>().gates.0[Gates::index(gate)];
     if let (true, false, Some(Domain::Oscillator { id, .. })) =
         (state.on, cx.shared::<Shared>().oscillators_stopped, state.domain)
     {
         let source = source(kernel, cx.shared());
-        cx.switch_oscillator(id, source);
+        cx.oscillator_switch(id, source);
     }
 }
 
 /// Stop the oscillators behind gates as Stop mode stops the clocks, or start
 /// those whose gates are open as they start again, from the chip's edge being
 /// processed.
-pub fn stop_oscillators(stopped: bool, cx: &mut BusCx) {
+pub fn oscillators_stop(stopped: bool, cx: &mut BusCx) {
     cx.shared_mut::<Shared>().oscillators_stopped = stopped;
     if stopped {
         for (domain, on) in cx.shared::<Shared>().gates.oscillators() {
             if on {
-                cx.stop_oscillator(domain);
+                cx.oscillator_stop(domain);
             }
         }
         return;

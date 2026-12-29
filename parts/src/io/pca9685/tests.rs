@@ -9,7 +9,7 @@ use microsim_proto::i2c::testing::Controller;
 
 use super::{PARAMETERS, PCA9685, Pins, Timing, add, pinout};
 use crate::description::testing;
-use crate::testing::{check_pinout, package_nets, pin_number};
+use crate::testing::{package_nets, pin_number, pinout_check};
 
 const fn us(us: u64) -> Time {
     Time::from_us(us)
@@ -68,7 +68,7 @@ struct Bench {
 
 /// One PCA9685 on a Fast-mode Plus bus, with A5 to A0, OE and EXTCLK low.
 fn bench(sim: &mut Sim, rails: Rails) -> Bench {
-    let mut net = |name: String| sim.add_net(&name);
+    let mut net = |name: String| sim.net_add(&name);
     let pins = Pins {
         address: std::array::from_fn(|bit| net(format!("A{bit}"))),
         scl: net("SCL".into()),
@@ -77,15 +77,15 @@ fn bench(sim: &mut Sim, rails: Rails) -> Bench {
         extclk: net("EXTCLK".into()),
         led: std::array::from_fn(|channel| net(format!("LED{channel}"))),
     };
-    let u1 = sim.add_component("U1", Some("PCA9685"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("PCA9685"));
+    sim.rails_set(u1, rails);
     add(&mut sim.build(u1), pins, Timing::FAST_MODE_PLUS);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let controller =
         Controller::on(&mut sim.build(bench), i2c::Pins { scl: pins.scl, sda: pins.sda });
     let mut driver = |net, drive| {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };
@@ -129,7 +129,7 @@ fn channel(on: u16, off: u16) -> [u8; 4] {
 
 /// Set PRE_SCALE to 3 and channel 0 while asleep, then wake with
 /// auto-increment. Returns when MODE1 was written.
-async fn run_channel_0(controller: Controller, on: u16, off: u16) -> Time {
+async fn channel_0_run(controller: Controller, on: u16, off: u16) -> Time {
     write(controller, MODE1, &[SLEEP | AI]).await;
     write(controller, PRE_SCALE, &[3]).await;
     write(controller, LED0_ON_L, &channel(on, off)).await;
@@ -152,7 +152,7 @@ async fn wake(controller: Controller) -> Time {
 /// return its result.
 fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>, until: Time) -> T {
     assert_eq!(sim.run_until(until), Ok(Stop::Deadline));
-    sim.take_result(task).expect("the bench is done")
+    sim.result_take(task).expect("the bench is done")
 }
 
 /// The changes of a net after time zero.
@@ -176,7 +176,7 @@ fn stopped_by(sim: &mut Sim, until: Time) -> (FindingKind, &'static str) {
 #[test]
 fn the_chip_answers_to_its_address_pins_and_the_all_call() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let bench = bench(&mut sim, rails);
     for (bit, driver) in bench.address.into_iter().enumerate() {
         sim.drive(driver, if 0b10_1010 >> bit & 1 != 0 { Drive::High } else { Drive::Low });
@@ -202,7 +202,7 @@ fn the_chip_answers_to_its_address_pins_and_the_all_call() {
 #[test]
 fn a_floating_address_pin_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let bench = bench(&mut sim, rails);
     sim.drive(bench.address[4], Drive::HighZ);
     sim.allow(FindingKind::FloatingInput);
@@ -223,7 +223,7 @@ fn a_floating_address_pin_is_a_finding() {
 #[test]
 fn sub_call_and_all_call_addresses_follow_their_registers() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench(&mut sim, rails);
     let task = sim.build(bench).spawn(move |_| async move {
         let answers = |address: u8| async move {
@@ -251,7 +251,7 @@ fn sub_call_and_all_call_addresses_follow_their_registers() {
 #[test]
 fn the_registers_power_up_as_the_tables_give_them() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench(&mut sim, rails);
     let task = sim.build(bench).spawn(move |_| async move {
         let mut values = Vec::new();
@@ -277,7 +277,7 @@ fn the_registers_power_up_as_the_tables_give_them() {
 #[test]
 fn the_control_register_moves_on_only_with_auto_increment() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench(&mut sim, rails);
     let task = sim.build(bench).spawn(move |_| async move {
         controller.start().await;
@@ -302,7 +302,7 @@ fn the_control_register_moves_on_only_with_auto_increment() {
 #[test]
 fn a_reserved_register_address_is_not_acknowledged() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench(&mut sim, rails);
     let task = sim.build(bench).spawn(move |_| async move {
         let mut acknowledged = Vec::new();
@@ -321,7 +321,7 @@ fn a_reserved_register_address_is_not_acknowledged() {
 #[test]
 fn writing_test_mode_stops_the_run() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench(&mut sim, rails);
     sim.build(bench).spawn(move |_| write(controller, 0xFF, &[0]));
     let undefined = ComponentFault::Undefined {
@@ -335,7 +335,7 @@ fn writing_test_mode_stops_the_run() {
 #[test]
 fn pre_scale_is_written_only_in_sleep_and_is_at_least_3() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench(&mut sim, rails);
     let task = sim.build(bench).spawn(move |cx| async move {
         write(controller, PRE_SCALE, &[1]).await;
@@ -354,10 +354,10 @@ fn pre_scale_is_written_only_in_sleep_and_is_at_least_3() {
 #[test]
 fn a_channel_is_on_from_its_on_count_to_its_off_count() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let bench = bench(&mut sim, rails);
     let controller = bench.controller;
-    let task = sim.build(bench.bench).spawn(move |_| run_channel_0(controller, 409, 1228));
+    let task = sim.build(bench.bench).spawn(move |_| channel_0_run(controller, 409, 1228));
     let woke = finish(&mut sim, &task, Time::from_ms(10));
     let start = woke + START;
     let cycle = COUNT * 4096;
@@ -375,10 +375,10 @@ fn a_channel_is_on_from_its_on_count_to_its_off_count() {
 #[test]
 fn an_off_count_before_the_on_count_ends_the_pulse_in_the_next_cycle() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let bench = bench(&mut sim, rails);
     let controller = bench.controller;
-    let task = sim.build(bench.bench).spawn(move |_| run_channel_0(controller, 3685, 3275));
+    let task = sim.build(bench.bench).spawn(move |_| channel_0_run(controller, 3685, 3275));
     let start = finish(&mut sim, &task, Time::from_ms(10)) + START;
     let cycle = COUNT * 4096;
     assert_eq!(
@@ -402,10 +402,10 @@ fn the_full_bits_make_a_channel_always_on_or_off() {
         (100, 100, vec![]),
     ] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let bench = bench(&mut sim, rails);
         let controller = bench.controller;
-        let task = sim.build(bench.bench).spawn(move |_| run_channel_0(controller, on, off));
+        let task = sim.build(bench.bench).spawn(move |_| channel_0_run(controller, on, off));
         let start = finish(&mut sim, &task, Time::from_ms(10)) + START;
         let edges: Vec<_> = changes(&sim, bench.pins.led[0])
             .into_iter()
@@ -421,7 +421,7 @@ fn the_full_bits_make_a_channel_always_on_or_off() {
 #[test]
 fn asleep_from_power_up_the_outputs_stay_low() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let bench = bench(&mut sim, rails);
     let controller = bench.controller;
     let task =
@@ -438,11 +438,11 @@ fn asleep_from_power_up_the_outputs_stay_low() {
 #[test]
 fn a_write_takes_effect_in_the_cycle_after_its_stop() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let bench = bench(&mut sim, rails);
     let controller = bench.controller;
     let task = sim.build(bench.bench).spawn(move |cx| async move {
-        let woke = run_channel_0(controller, 0, 2048).await;
+        let woke = channel_0_run(controller, 0, 2048).await;
         // At 100 kHz the write takes most of a cycle, and its STOP comes
         // before the next.
         cx.until(woke + START + COUNT * 10).await;
@@ -467,12 +467,12 @@ fn a_write_takes_effect_in_the_cycle_after_its_stop() {
 #[test]
 fn with_och_a_channel_takes_its_four_registers_at_the_acknowledge() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let bench = bench(&mut sim, rails);
     let controller = bench.controller;
     let task = sim.build(bench.bench).spawn(move |cx| async move {
         write(controller, MODE2, &[OCH | OUTDRV]).await;
-        let woke = run_channel_0(controller, 0, 2048).await;
+        let woke = channel_0_run(controller, 0, 2048).await;
         let start = woke + START;
         cx.until(start + COUNT * 10).await;
         // Three registers, then a STOP: nothing changes, though OFF_L
@@ -513,12 +513,12 @@ fn mode2_and_oe_decide_what_an_asserted_output_drives() {
     ];
     for (mode2, oe_high, level) in cases {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let bench = bench(&mut sim, rails);
         let (controller, oe) = (bench.controller, bench.oe);
         let task = sim.build(bench.bench).spawn(move |cx| async move {
             write(controller, MODE2, &[mode2]).await;
-            let woke = run_channel_0(controller, FULL, 0).await;
+            let woke = channel_0_run(controller, FULL, 0).await;
             cx.until(woke + START + us(10)).await;
             if oe_high {
                 cx.drive(oe, Drive::High);
@@ -542,12 +542,12 @@ fn oe_changes_the_outputs_after_the_delays_of_table_15() {
     ];
     for (mode2, off, on, delays) in cases {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let bench = bench(&mut sim, rails);
         let (controller, oe) = (bench.controller, bench.oe);
         let task = sim.build(bench.bench).spawn(move |cx| async move {
             write(controller, MODE2, &[mode2]).await;
-            let woke = run_channel_0(controller, FULL, 0).await;
+            let woke = channel_0_run(controller, FULL, 0).await;
             let at = woke + START + us(10);
             cx.until(at).await;
             cx.drive(oe, Drive::High);
@@ -570,7 +570,7 @@ fn oe_changes_the_outputs_after_the_delays_of_table_15() {
 #[test]
 fn a_floating_oe_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let bench = bench(&mut sim, rails);
     sim.drive(bench.oe, Drive::HighZ);
     assert_eq!(stopped_by(&mut sim, us(1)), (FindingKind::FloatingInput, "OE"));
@@ -583,11 +583,11 @@ fn a_floating_oe_is_a_finding() {
 #[test]
 fn sleep_stops_at_the_end_of_the_cycle_and_restart_resumes() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let bench = bench(&mut sim, rails);
     let controller = bench.controller;
     let task = sim.build(bench.bench).spawn(move |cx| async move {
-        let woke = run_channel_0(controller, 0, 2048).await;
+        let woke = channel_0_run(controller, 0, 2048).await;
         let start = woke + START;
         cx.until(start + COUNT * 10).await;
         write(controller, MODE1, &[SLEEP | AI]).await;
@@ -624,10 +624,10 @@ fn sleep_stops_at_the_end_of_the_cycle_and_restart_resumes() {
 #[test]
 fn a_restart_within_500_us_of_waking_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench(&mut sim, rails);
     sim.build(bench).spawn(move |cx| async move {
-        let woke = run_channel_0(controller, 0, 2048).await;
+        let woke = channel_0_run(controller, 0, 2048).await;
         cx.until(woke + START + us(10)).await;
         write(controller, MODE1, &[SLEEP | AI]).await;
         cx.delay(Time::from_ms(1)).await;
@@ -643,7 +643,7 @@ fn a_restart_within_500_us_of_waking_is_a_finding() {
 #[test]
 fn a_pwm_register_access_within_500_us_of_waking_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench(&mut sim, rails);
     sim.build(bench).spawn(move |_| async move {
         wake(controller).await;
@@ -658,11 +658,11 @@ fn a_pwm_register_access_within_500_us_of_waking_is_a_finding() {
 #[test]
 fn a_write_that_takes_effect_clears_a_pending_restart() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let bench = bench(&mut sim, rails);
     let controller = bench.controller;
     let task = sim.build(bench.bench).spawn(move |cx| async move {
-        let woke = run_channel_0(controller, 0, 2048).await;
+        let woke = channel_0_run(controller, 0, 2048).await;
         cx.until(woke + START + us(10)).await;
         write(controller, MODE1, &[SLEEP | AI]).await;
         cx.delay(Time::from_ms(1)).await;
@@ -684,11 +684,11 @@ fn a_write_that_takes_effect_clears_a_pending_restart() {
 #[test]
 fn an_orderly_shutdown_invalidates_the_pwm_registers() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let bench = bench(&mut sim, rails);
     let controller = bench.controller;
     let task = sim.build(bench.bench).spawn(move |cx| async move {
-        let woke = run_channel_0(controller, 0, FULL).await;
+        let woke = channel_0_run(controller, 0, FULL).await;
         cx.until(woke + START + us(10)).await;
         write(controller, MODE1, &[SLEEP | AI]).await;
         cx.delay(Time::from_ms(1)).await;
@@ -697,10 +697,10 @@ fn an_orderly_shutdown_invalidates_the_pwm_registers() {
         controller.send(LED0_ON_L).await;
         controller.start().await;
         controller.send(READ).await;
-        let levels = controller.receive_levels(true).await;
-        let on_h = controller.receive_levels(true).await;
-        controller.receive_levels(true).await;
-        let off_h = controller.receive_levels(false).await;
+        let levels = controller.levels_receive(true).await;
+        let on_h = controller.levels_receive(true).await;
+        controller.levels_receive(true).await;
+        let off_h = controller.levels_receive(false).await;
         controller.stop().await;
         (read(controller, MODE1, 1).await[0], levels, on_h, off_h)
     });
@@ -719,10 +719,10 @@ fn an_orderly_shutdown_invalidates_the_pwm_registers() {
 #[test]
 fn running_a_channel_on_invalidated_registers_stops_the_run() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench(&mut sim, rails);
     sim.build(bench).spawn(move |cx| async move {
-        let woke = run_channel_0(controller, 0, FULL).await;
+        let woke = channel_0_run(controller, 0, FULL).await;
         cx.until(woke + START + us(10)).await;
         write(controller, MODE1, &[SLEEP | AI]).await;
         cx.delay(Time::from_ms(1)).await;
@@ -741,7 +741,7 @@ fn running_a_channel_on_invalidated_registers_stops_the_run() {
 #[test]
 fn with_extclk_the_counter_counts_edges_of_the_pin() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let bench = bench(&mut sim, rails);
     let (controller, extclk) = (bench.controller, bench.extclk);
     let task = sim.build(bench.bench).spawn(move |cx| async move {
@@ -772,7 +772,7 @@ fn with_extclk_the_counter_counts_edges_of_the_pin() {
 #[test]
 fn setting_extclk_while_awake_stops_the_run() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench(&mut sim, rails);
     sim.build(bench).spawn(move |_| async move {
         write(controller, MODE1, &[AI]).await;
@@ -791,11 +791,11 @@ fn setting_extclk_while_awake_stops_the_run() {
 #[test]
 fn a_software_reset_restores_the_power_up_state() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let bench = bench(&mut sim, rails);
     let controller = bench.controller;
     let task = sim.build(bench.bench).spawn(move |cx| async move {
-        let woke = run_channel_0(controller, FULL, 0).await;
+        let woke = channel_0_run(controller, FULL, 0).await;
         cx.until(woke + START + us(10)).await;
         controller.start().await;
         let read_acknowledged = controller.send(0x01).await;
@@ -822,7 +822,7 @@ fn a_software_reset_restores_the_power_up_state() {
 #[test]
 fn a_bus_held_low_for_25_ms_in_a_transfer_stops_the_run() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench(&mut sim, rails);
     sim.build(bench).spawn(move |cx| async move {
         controller.start().await;
@@ -841,13 +841,13 @@ fn a_bus_held_low_for_25_ms_in_a_transfer_stops_the_run() {
 fn an_unknown_oe_leaves_the_outputs_unknown_unless_both_agree() {
     for (mode2, level) in [(OUTDRV | INVRT, Level::Low), (OUTDRV, Level::Unknown)] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let bench = bench(&mut sim, rails);
         sim.allow(FindingKind::UnknownInput);
         let (controller, oe) = (bench.controller, bench.oe);
         let task = sim.build(bench.bench).spawn(move |cx| async move {
             write(controller, MODE2, &[mode2]).await;
-            let woke = run_channel_0(controller, FULL, 0).await;
+            let woke = channel_0_run(controller, FULL, 0).await;
             cx.until(woke + START + us(10)).await;
             cx.drive(oe, Drive::Unknown);
         });
@@ -862,7 +862,7 @@ fn an_unknown_oe_leaves_the_outputs_unknown_unless_both_agree() {
 #[test]
 fn always_off_turns_an_output_off_at_the_next_cycle() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let bench = bench(&mut sim, rails);
     let controller = bench.controller;
     let task = sim.build(bench.bench).spawn(move |cx| async move {
@@ -886,7 +886,7 @@ fn always_off_turns_an_output_off_at_the_next_cycle() {
 #[test]
 fn read_only_bits_read_0() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench(&mut sim, rails);
     let task = sim.build(bench).spawn(move |_| async move {
         let mut values = Vec::new();
@@ -905,7 +905,7 @@ fn read_only_bits_read_0() {
 fn the_window_after_waking_lasts_500_us() {
     for (sooner, finding) in [(ns(1), true), (Time::ZERO, false)] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let Bench { bench, controller, .. } = bench(&mut sim, rails);
         sim.build(bench).spawn(move |cx| async move {
             let woke = wake(controller).await;
@@ -924,10 +924,10 @@ fn the_window_after_waking_lasts_500_us() {
 #[test]
 fn a_restart_while_still_asleep_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench(&mut sim, rails);
     sim.build(bench).spawn(move |cx| async move {
-        let woke = run_channel_0(controller, 0, 2048).await;
+        let woke = channel_0_run(controller, 0, 2048).await;
         cx.until(woke + START + us(10)).await;
         write(controller, MODE1, &[SLEEP | AI]).await;
         cx.delay(Time::from_ms(1)).await;
@@ -942,7 +942,7 @@ fn a_restart_while_still_asleep_is_a_finding() {
 #[test]
 fn writing_restart_with_none_pending_does_nothing() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench(&mut sim, rails);
     let task = sim.build(bench).spawn(move |_| async move {
         write(controller, MODE1, &[RESTART | SLEEP | ALLCALL]).await;
@@ -956,7 +956,7 @@ fn writing_restart_with_none_pending_does_nothing() {
 #[test]
 fn extclk_is_set_together_with_sleep_and_sticks() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench: id, controller, .. } = bench(&mut sim, rails);
     let task = sim.build(id).spawn(move |_| async move {
         write(controller, MODE1, &[SLEEP | EXTCLK]).await;
@@ -966,7 +966,7 @@ fn extclk_is_set_together_with_sleep_and_sticks() {
     assert_eq!(finish(&mut sim, &task, Time::from_ms(10)), EXTCLK | SLEEP);
 
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench(&mut sim, rails);
     sim.build(bench).spawn(move |_| write(controller, MODE1, &[EXTCLK | AI]));
     let undefined = ComponentFault::Undefined {
@@ -982,11 +982,11 @@ fn extclk_is_set_together_with_sleep_and_sticks() {
 fn after_an_orderly_shutdown_reloaded_or_off_channels_run() {
     for reload in [true, false] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let bench = bench(&mut sim, rails);
         let controller = bench.controller;
         let task = sim.build(bench.bench).spawn(move |cx| async move {
-            let woke = run_channel_0(controller, 0, FULL).await;
+            let woke = channel_0_run(controller, 0, FULL).await;
             cx.until(woke + START + us(10)).await;
             write(controller, MODE1, &[SLEEP | AI]).await;
             cx.delay(Time::from_ms(1)).await;
@@ -1008,7 +1008,7 @@ fn after_an_orderly_shutdown_reloaded_or_off_channels_run() {
 fn a_software_reset_out_of_format_does_nothing() {
     for repeated_start in [false, true] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let Bench { bench, controller, .. } = bench(&mut sim, rails);
         let task = sim.build(bench).spawn(move |_| async move {
             write(controller, MODE1, &[SLEEP]).await;
@@ -1034,7 +1034,7 @@ fn a_software_reset_out_of_format_does_nothing() {
 #[test]
 fn a_bus_held_low_outside_a_transfer_to_the_chip_is_no_fault() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, controller, .. } = bench(&mut sim, rails);
     let task = sim.build(bench).spawn(move |cx| async move {
         controller.start().await;
@@ -1050,7 +1050,7 @@ fn a_bus_held_low_outside_a_transfer_to_the_chip_is_no_fault() {
 #[test]
 fn back_asleep_within_the_window_the_pwm_registers_may_be_accessed() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let Bench { bench, mut controller, .. } = bench(&mut sim, rails);
     // 250 kHz, so that all of it comes within the window.
     controller.quarter = us(1);
@@ -1092,7 +1092,7 @@ fn the_pinout_follows_the_datasheet() {
         led[8..].iter().copied().map(pin_number).collect::<Vec<_>>(),
         [15, 16, 17, 18, 19, 20, 21, 22]
     );
-    check_pinout(&PCA9685, address.into_iter().chain([scl, sda, oe, extclk]).chain(led));
+    pinout_check(&PCA9685, address.into_iter().chain([scl, sda, oe, extclk]).chain(led));
 }
 
 /// Table 15, Fast-mode Plus: tVD;DAT is 0.05 µs to 0.45 µs. tPLZ, tPZH and tPLH
@@ -1100,7 +1100,7 @@ fn the_pinout_follows_the_datasheet() {
 #[test]
 fn each_delay_has_a_parameter() {
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let mut of = |param| Timing::of(&Parameters::new(PARAMETERS).params(param), &sim.build(u1));
     let longest = of(Param::Maximum);
     assert_eq!(longest, Timing::FAST_MODE_PLUS);
@@ -1120,7 +1120,7 @@ fn a_loss_of_power_resets_the_registers_and_stops_the_pwm() {
     bench.set(&["A0", "A1", "A2", "A3", "A4", "A5", "OE", "EXTCLK"], false);
     let controller = bench.i2c();
     let task = bench.sim.build(bench.component).spawn(move |cx| async move {
-        run_channel_0(controller, FULL, 0).await;
+        channel_0_run(controller, FULL, 0).await;
         cx.until(Time::from_ms(20)).await;
         (read(controller, MODE1, 1).await, read(controller, LED0_ON_L, 1).await)
     });

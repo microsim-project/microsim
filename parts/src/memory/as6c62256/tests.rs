@@ -70,21 +70,21 @@ struct Run {
 /// until 2 µs.
 fn run(events: Vec<Event>) -> Run {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let pins = Pins {
-        address: std::array::from_fn(|bit| sim.add_net(format!("A{bit}"))),
-        data: std::array::from_fn(|bit| sim.add_net(format!("DQ{bit}"))),
-        ce: sim.add_net("CE#"),
-        oe: sim.add_net("OE#"),
-        we: sim.add_net("WE#"),
+        address: std::array::from_fn(|bit| sim.net_add(format!("A{bit}"))),
+        data: std::array::from_fn(|bit| sim.net_add(format!("DQ{bit}"))),
+        ce: sim.net_add("CE#"),
+        oe: sim.net_add("OE#"),
+        we: sim.net_add("WE#"),
     };
-    let u1 = sim.add_component("U1", Some("AS6C62256"));
-    sim.set_rails(u1, rails);
+    let u1 = sim.component_add("U1", Some("AS6C62256"));
+    sim.rails_set(u1, rails);
     let ram = add(&mut sim.build(u1), pins, Timing::AS6C62256_55);
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut driver = |net, drive| {
-        let driver = sim.build(bench).add_driver(net, Electrical::PLACEHOLDER);
+        let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
         sim.drive(driver, drive);
         driver
     };
@@ -468,7 +468,7 @@ fn another_driver_on_an_output_is_a_contention() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{AS6C62256_55, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number, supply_pins};
+    use crate::testing::{package_nets, pin_number, pinout_check, supply_pins};
 
     let wiring = AS6C62256_55.wiring(package_nets(&AS6C62256_55));
     let pins = pinout(&|pin| wiring.pads[pin]);
@@ -476,7 +476,7 @@ fn the_pinout_follows_the_datasheet() {
     assert_eq!(pins.data.map(pin_number), [11, 12, 13, 15, 16, 17, 18, 19]);
     assert_eq!([pins.ce, pins.oe, pins.we].map(pin_number), [20, 22, 27]);
     assert_eq!(supply_pins(&AS6C62256_55), [vec![28], vec![14]]);
-    check_pinout(
+    pinout_check(
         &AS6C62256_55,
         pins.address.into_iter().chain(pins.data).chain([pins.ce, pins.oe, pins.we]),
     );
@@ -490,7 +490,7 @@ fn each_delay_has_a_parameter() {
     use super::AS6C62256_55;
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let parameters = Parameters::new(AS6C62256_55.parameters(&AS6C62256_55.columns[0]));
     for param in [Param::Minimum, Param::Maximum] {

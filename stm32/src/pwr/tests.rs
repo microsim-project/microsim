@@ -5,7 +5,7 @@ use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
 use microsim_core::sim::net::Level;
 use microsim_core::{ComponentFault, Fault};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::stm32c031::{Config, device};
@@ -60,7 +60,7 @@ const SLEEP: &[u8] = thumb_asm!(
 /// A C031 sleeping in a WFI loop, with PWR's clock enabled.
 fn bench() -> Standalone {
     let mut mcu = Standalone::new(device()).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
     clock(&mut mcu);
     mcu
 }
@@ -69,7 +69,7 @@ fn bench() -> Standalone {
 fn started_with_pf2() -> Standalone {
     let config = Config::new(device()).option("NRST_MODE", 0b10).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
     clock(&mut mcu);
     mcu
 }
@@ -465,7 +465,7 @@ fn byte_accesses_are_refused() {
 #[test]
 fn accesses_need_the_clock() {
     let mut mcu = Standalone::new(device()).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
     let refusal = refused("PWR with its clock disabled in RCC_APBENR1");
     assert_eq!(read(&mut mcu, reg::CR1), refusal);
 }

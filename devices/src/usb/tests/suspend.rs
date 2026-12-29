@@ -162,12 +162,12 @@ fn a_host_takes_over_the_remote_wakeup_of_a_device_at_once() {
     let mut function = Function::new(&mut built, pins, "a USB function");
     let device = built.spawn(move |cx| async move {
         assert_eq!(function.token().await, Err(Reset));
-        function.set_address(ADDRESS);
+        function.address_set(ADDRESS);
         while function.transceiver().next_event().await != Event::Suspend {}
         // The bus has been idle for 3 ms: wake the host after 5 (TWTRSM).
         cx.delay(Time::from_ms(2)).await;
         let wakeup = cx.now();
-        function.transceiver().send_resume(Time::from_ms(2)).await;
+        function.transceiver().resume_send(Time::from_ms(2)).await;
         let token = function.token().await;
         let at = cx.now();
         (wakeup, token, at, function.out(1, OutReply::Accept).await)
@@ -203,8 +203,8 @@ fn a_reset_ends_a_suspend() {
         function.out(1, OutReply::Accept).await
     });
     assert_eq!(sim.run_until(Time::from_ms(140)), Ok(Stop::Deadline));
-    assert_eq!(sim.take_result(&task), Some(Ok(())));
-    assert_eq!(sim.take_result(&device), Some(Some(vec![5])));
+    assert_eq!(sim.result_take(&task), Some(Ok(())));
+    assert_eq!(sim.result_take(&device), Some(Some(vec![5])));
 }
 
 // USB 2.0 section 7.1.7.6.1: there are no transactions on a suspended bus.

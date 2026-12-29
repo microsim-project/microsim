@@ -9,13 +9,13 @@ use f3_reg as reg;
 use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::tests::{FAST, dr, tr};
 use super::*;
 use crate::crystal::LSE_HZ;
 use crate::stm32f411::{Config, PART, Standalone, device};
-use crate::testing::place_crystal;
+use crate::testing::crystal_place;
 
 /// RM0383 rev 4 table 1.
 const RTC: u32 = 0x4000_2800;
@@ -85,7 +85,7 @@ pub struct Bench {
 /// RTCCLK from cycle 0.
 pub fn bench() -> Bench {
     let mut b = unclocked();
-    place_crystal(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
+    crystal_place(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
     b.mcu.write(RCC_BDCR, Size::Word, FROM_LSE).unwrap();
     b
 }
@@ -104,7 +104,7 @@ pub fn unclocked() -> Bench {
     );
     let config = Config::new(device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(elf, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let mut b = Bench { mcu };
     b.enable();
     b
@@ -171,7 +171,7 @@ impl Bench {
 
     /// Unlock the registers, set INIT, and run to INITF, at the second RTCCLK
     /// edge after the write.
-    pub fn enter_init(&mut self) -> &mut Self {
+    pub fn init_enter(&mut self) -> &mut Self {
         self.unlock().set(reg::ISR, INIT);
         self.at_edge(self.next_edge() + 1)
     }
@@ -180,7 +180,7 @@ impl Bench {
     /// it. The edge from which the calendar counts: the fourth after INIT is
     /// cleared (RM0383 rev 4 section 17.3.5).
     pub fn start(&mut self, prer: u32, time: u32, date: u32) -> u64 {
-        self.enter_init().set(reg::PRER, prer).set(reg::TR, time).set(reg::DR, date);
+        self.init_enter().set(reg::PRER, prer).set(reg::TR, time).set(reg::DR, date);
         let from = self.next_edge() + 3;
         self.set(reg::ISR, 0);
         from
@@ -200,10 +200,10 @@ impl Bench {
 
     /// A driver of a part outside the chip on PC13, at `drive`.
     pub fn pc13(&mut self, drive: Drive) -> DriverId {
-        let part = self.mcu.sim.add_component("bench", None);
-        self.mcu.sim.set_rails(part, self.mcu.rails);
+        let part = self.mcu.sim.component_add("bench", None);
+        self.mcu.sim.rails_set(part, self.mcu.rails);
         let net = self.mcu.pad("PC13").unwrap();
-        let driver = self.mcu.nets_mut().add_driver(net, part, Electrical::PLACEHOLDER);
+        let driver = self.mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
         self.mcu.drive(driver, drive);
         driver
     }

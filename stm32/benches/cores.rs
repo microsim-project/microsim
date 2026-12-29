@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use microsim_arm::bare;
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
-use microsim_loader::{EM_ARM, Segment, parse_elf};
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 use microsim_stm32::stm32c031::{Config, Standalone, device};
 
 const RUNS: usize = 5;
@@ -37,7 +37,7 @@ type Bench = fn(&[Segment]) -> u64;
 
 fn firmware(path: &str) -> Vec<Segment> {
     let path = format!("{}/{path}", env!("CARGO_MANIFEST_DIR"));
-    parse_elf(&std::fs::read(&path).unwrap(), EM_ARM).unwrap()
+    elf_parse(&std::fs::read(&path).unwrap(), EM_ARM).unwrap()
 }
 
 /// The chip running `segments` from power-on: what is measured is the
@@ -75,18 +75,18 @@ fn blink(segments: &[Segment]) -> u64 {
 fn echo(segments: &[Segment]) -> u64 {
     let mut mcu = chip(segments);
     let (pa2, pa3) = (mcu.pad("PA2").unwrap(), mcu.pad("PA3").unwrap());
-    let adapter = mcu.sim.add_component("adapter", None);
-    mcu.sim.set_rails(adapter, mcu.rails);
+    let adapter = mcu.sim.component_add("adapter", None);
+    mcu.sim.rails_set(adapter, mcu.rails);
     let mut adapter = SerialPort::new(&mut mcu.sim.build(adapter), pa3, pa2, 115_200);
-    let mut bench = mcu.sim.build_component("bench", None).on(mcu.rails);
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
     let cx = bench.cx();
     let session = bench.spawn(|_| async move {
         cx.delay(Time::from_us(100)).await;
         adapter.send(b"Hello, World! 123").await;
-        adapter.receive_bytes(17).await
+        adapter.bytes_receive(17).await
     });
     assert_eq!(mcu.run_until(Time::from_ms(5)), Ok(Stop::Halted));
-    assert_eq!(mcu.sim.take_result(&session).as_deref(), Some(&b"HELLO, WORLD! 123"[..]));
+    assert_eq!(mcu.sim.result_take(&session).as_deref(), Some(&b"HELLO, WORLD! 123"[..]));
     mcu.cycles()
 }
 

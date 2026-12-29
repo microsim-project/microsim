@@ -18,13 +18,13 @@ const START: Time = Time::from_us(1);
 /// yet resolve it against the stronger pull-up. The pulls are the bench's,
 /// which it returns too.
 fn bus(sim: &mut Sim, rails: Rails) -> (Pins, ComponentId) {
-    let pins = Pins { dp: sim.add_net("D+"), dm: sim.add_net("D-") };
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let pins = Pins { dp: sim.net_add("D+"), dm: sim.net_add("D-") };
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let mut builder = sim.build(bench);
-    let pull_up = builder.add_driver(pins.dp, Electrical::PLACEHOLDER);
+    let pull_up = builder.driver_add(pins.dp, Electrical::PLACEHOLDER);
     builder.drive(pull_up, Drive::PullUp);
-    let pull_down = builder.add_driver(pins.dm, Electrical::PLACEHOLDER);
+    let pull_down = builder.driver_add(pins.dm, Electrical::PLACEHOLDER);
     builder.drive(pull_down, Drive::PullDown);
     (pins, bench)
 }
@@ -42,8 +42,8 @@ fn transceiver(
         Role::Host => "U1",
         Role::Device => "U2",
     };
-    let component = sim.add_component(reference, None);
-    sim.set_rails(component, rails);
+    let component = sim.component_add(reference, None);
+    sim.rails_set(component, rails);
     Transceiver::new(&mut sim.build(component), pins, role, by)
 }
 
@@ -69,7 +69,7 @@ fn host(sim: &mut Sim, bench: ComponentId, pins: Pins, packets: Vec<Vec<u8>>, ra
             if let Some(end) = host.last_end() {
                 cx.until(end + bit(2)).await;
             }
-            host.send_bytes(&bytes).await;
+            host.bytes_send(&bytes).await;
         }
     });
 }
@@ -100,13 +100,13 @@ fn finish<T: 'static>(sim: &mut Sim, task: &Task<T>) -> T {
 /// Run until `end` and return the result of a task, which is done by then.
 fn finish_at<T: 'static>(sim: &mut Sim, task: &Task<T>, end: Time) -> T {
     assert_eq!(sim.run_until(end), Ok(Stop::Deadline));
-    sim.take_result(task).expect("the task is done")
+    sim.result_take(task).expect("the task is done")
 }
 
 /// Send `packets` from a host and receive them at a device.
 fn across(packets: &[Vec<u8>]) -> Vec<Result<Packet, PacketError>> {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     host(&mut sim, bench, pins, packets.to_vec(), rails);
     let device = device(&mut sim, bench, pins, packets.len(), rails);
@@ -117,7 +117,7 @@ fn across(packets: &[Vec<u8>]) -> Vec<Result<Packet, PacketError>> {
 /// and who noticed.
 fn finding(transmit: impl FnOnce(&mut Sim, ComponentId, Pins)) -> (FindingKind, &'static str) {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     transmit(&mut sim, bench, pins);
     device(&mut sim, bench, pins, 2, rails);
@@ -175,7 +175,7 @@ fn states(bytes: &[u8]) -> Vec<LineState> {
 /// [`START`] and levels.
 fn wave(send: Vec<u8>, net: impl Fn(Pins) -> NetId) -> Vec<(Time, Level)> {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     host(&mut sim, bench, pins, vec![send], rails);
     assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
@@ -240,7 +240,7 @@ fn a_packet_ends_with_two_bit_times_of_se0_and_one_of_j_then_the_bus_is_let_go()
 #[test]
 fn after_the_end_of_a_packet_the_pulls_hold_the_bus_in_j() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     host(&mut sim, bench, pins, vec![setup().to_bytes()], rails);
     assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Deadline));
@@ -249,7 +249,7 @@ fn after_the_end_of_a_packet_the_pulls_hold_the_bus_in_j() {
     // Let go means a pull could change the level: nothing else drives it,
     // so a pull-down against the pull-up leaves a divider, whose level
     // depends on the reader.
-    let other = sim.build(bench).add_driver(pins.dp, Electrical::PLACEHOLDER);
+    let other = sim.build(bench).driver_add(pins.dp, Electrical::PLACEHOLDER);
     sim.drive(other, Drive::PullDown);
     assert_eq!(sim.nets().level(pins.dp), Level::Unknown);
 }
@@ -266,7 +266,7 @@ fn a_packet_two_bit_times_after_the_last_is_taken() {
 #[test]
 fn a_receiver_that_starts_in_the_middle_of_a_packet_takes_the_next() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     let nak = Packet::Handshake(HandshakePid::Nak);
     host(
@@ -300,7 +300,7 @@ fn a_packet_whose_crc_finds_an_error_is_a_finding() {
 #[test]
 fn a_packet_with_an_error_is_not_returned() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     sim.allow(FindingKind::Protocol);
     let (pins, bench) = bus(&mut sim, rails);
     let mut bytes = setup().to_bytes();
@@ -321,7 +321,7 @@ fn seven_ones_in_a_row_are_a_finding() {
         let mut host = transceiver(sim, pins, Role::Host, "a USB host", rails);
         sim.build(bench).spawn(move |cx| async move {
             cx.until(START).await;
-            host.send_symbols(&symbols).await;
+            host.symbols_send(&symbols).await;
         });
     });
     assert_eq!(found, (FindingKind::Protocol, "a USB packet with a bit stuffing error"));
@@ -378,7 +378,7 @@ const PID_START: u64 = 8;
 fn a_transition_3_5_ns_off_its_bit_time_is_within_tdj1() {
     for late in [-3500, 3500] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (pins, bench) = bus(&mut sim, rails);
         let shift = move |bit| if bit == PID_START { late } else { 0 };
         transmit(&mut sim, bench, pins, BIT_RATE, states(&[Pid::Ack.byte()]), shift);
@@ -449,7 +449,7 @@ fn a_data_rate_over_12_03_mb_s_is_a_finding() {
 fn a_data_rate_within_0_25_percent_of_12_mb_s_is_within_tfdrate() {
     for hz in [11_975_000, 12_025_000] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (pins, bench) = bus(&mut sim, rails);
         let packet = Packet::Data { pid: DataPid::Data0, data: vec![0; 16] };
         transmit(&mut sim, bench, pins, hz, states(&packet.to_bytes()), |_| 0);
@@ -462,7 +462,7 @@ fn a_data_rate_within_0_25_percent_of_12_mb_s_is_within_tfdrate() {
 #[test]
 fn a_pid_that_full_speed_has_no_use_for_is_not_modelled() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     host(&mut sim, bench, pins, vec![vec![Pid::Ping.byte(), 0x00, 0x10]], rails);
     device(&mut sim, bench, pins, 1, rails);
@@ -473,10 +473,10 @@ fn a_pid_that_full_speed_has_no_use_for_is_not_modelled() {
 #[test]
 fn receiving_on_a_floating_bus_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let pins = Pins { dp: sim.add_net("D+"), dm: sim.add_net("D-") };
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let rails = sim.rails_add("VCC", "GND");
+    let pins = Pins { dp: sim.net_add("D+"), dm: sim.net_add("D-") };
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     device(&mut sim, bench, pins, 1, rails);
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) =
         sim.run_until(Time::from_ms(1))
@@ -489,7 +489,7 @@ fn receiving_on_a_floating_bus_is_a_finding() {
 #[test]
 fn two_transceivers_that_send_at_once_contend() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     host(&mut sim, bench, pins, vec![setup().to_bytes()], rails);
     let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device", rails);
@@ -525,7 +525,7 @@ fn ask(
     sim.build(bench).spawn(move |cx| async move {
         cx.until(START).await;
         asker.send(&packet).await;
-        let response = asker.receive_response().await;
+        let response = asker.response_receive().await;
         (response, cx.now() - asker.last_end().expect("sent"))
     })
 }
@@ -562,7 +562,7 @@ fn nak() -> Packet {
 #[test]
 fn a_response_sent_next_starts_two_bit_times_after_the_end_of_the_packet() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     let asker = ask(&mut sim, bench, pins, Role::Host, in_token(), rails);
     let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device", rails);
@@ -575,14 +575,14 @@ fn a_response_sent_next_starts_two_bit_times_after_the_end_of_the_packet() {
     });
     let (response, _) = finish(&mut sim, &asker);
     assert_eq!(response, Some(Ok(nak())));
-    assert_eq!(sim.take_result(&started), Some(bit(2)));
+    assert_eq!(sim.result_take(&started), Some(bit(2)));
 }
 
 // USB 2.0 section 7.1.18.1.
 #[test]
 fn a_device_response_6_5_bit_times_after_the_end_of_the_packet_is_in_time() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     let asker = ask(&mut sim, bench, pins, Role::Host, in_token(), rails);
     answer(&mut sim, bench, pins, Role::Device, nak(), 13, rails);
@@ -601,7 +601,7 @@ fn a_device_response_later_than_6_5_bit_times_is_a_finding() {
 #[test]
 fn a_host_response_7_5_bit_times_after_the_end_of_the_packet_is_in_time() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     let data = Packet::Data { pid: DataPid::Data1, data: vec![1, 2, 3] };
     let asker = ask(&mut sim, bench, pins, Role::Device, data, rails);
@@ -628,7 +628,7 @@ fn finding_of(
     after: u64,
 ) -> (FindingKind, &'static str) {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     ask(&mut sim, bench, pins, role, packet, rails);
     let other = if role == Role::Host { Role::Device } else { Role::Host };
@@ -643,7 +643,7 @@ fn finding_of(
 #[test]
 fn a_response_that_does_not_start_within_16_bit_times_times_out_then() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     let asker = ask(&mut sim, bench, pins, Role::Host, in_token(), rails);
     assert_eq!(finish(&mut sim, &asker), (None, bit(16)));
@@ -653,7 +653,7 @@ fn a_response_that_does_not_start_within_16_bit_times_times_out_then() {
 #[test]
 fn a_response_that_starts_after_16_bit_times_is_not_taken() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     let asker = ask(&mut sim, bench, pins, Role::Host, in_token(), rails);
     answer(&mut sim, bench, pins, Role::Device, nak(), 33, rails);
@@ -679,7 +679,7 @@ fn reset_then_setup(sim: &mut Sim, bench: ComponentId, pins: Pins, span: Time, r
     let mut host = transceiver(sim, pins, Role::Host, "a USB host", rails);
     sim.build(bench).spawn(move |cx| async move {
         cx.until(START).await;
-        host.send_reset(span).await;
+        host.reset_send(span).await;
         cx.delay(Time::from_us(1)).await;
         host.send(&setup()).await;
     });
@@ -708,7 +708,7 @@ fn events(
 #[test]
 fn a_device_takes_se0_of_2_5_us_as_a_reset_before_it_ends() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     reset_then_setup(&mut sim, bench, pins, RESET, rails);
     let device = events(&mut sim, bench, pins, Time::ZERO, rails);
@@ -721,7 +721,7 @@ fn a_device_takes_se0_of_2_5_us_as_a_reset_before_it_ends() {
 #[test]
 fn se0_shorter_than_2_5_us_is_no_reset() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     reset_then_setup(&mut sim, bench, pins, Time::from_ns(2400), rails);
     let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device", rails);
@@ -733,7 +733,7 @@ fn se0_shorter_than_2_5_us_is_no_reset() {
 #[test]
 fn a_reset_shorter_than_10_ms_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     reset_then_setup(&mut sim, bench, pins, RESET - Time::from_ns(1), rails);
     events(&mut sim, bench, pins, Time::ZERO, rails);
@@ -749,7 +749,7 @@ fn a_reset_shorter_than_10_ms_is_a_finding() {
 #[test]
 fn a_short_reset_is_a_finding_even_when_the_device_looks_again_after_it() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     reset_then_setup(&mut sim, bench, pins, Time::from_ms(5), rails);
     events(&mut sim, bench, pins, Time::from_ms(8), rails);
@@ -765,7 +765,7 @@ fn a_short_reset_is_a_finding_even_when_the_device_looks_again_after_it() {
 #[test]
 fn receiving_passes_over_a_reset() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     reset_then_setup(&mut sim, bench, pins, RESET, rails);
     let device = device(&mut sim, bench, pins, 1, rails);
@@ -776,12 +776,12 @@ fn receiving_passes_over_a_reset() {
 #[test]
 fn se0_of_2_5_us_at_a_host_is_a_disconnect_which_is_not_modelled() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device", rails);
     sim.build(bench).spawn(move |cx| async move {
         cx.until(START).await;
-        device.send_reset(Time::from_us(3)).await;
+        device.reset_send(Time::from_us(3)).await;
     });
     let mut host = transceiver(&mut sim, pins, Role::Host, "a USB host", rails);
     sim.build(bench).spawn(move |_| async move { host.next_event().await });
@@ -864,7 +864,7 @@ fn resume_then_setup(
     let mut host = transceiver(sim, pins, Role::Host, "a USB host", rails);
     sim.build(bench).spawn(move |cx| async move {
         cx.until(at).await;
-        host.send_resume(span).await;
+        host.resume_send(span).await;
         cx.delay(Time::from_us(1)).await;
         host.send(&setup()).await;
     });
@@ -874,7 +874,7 @@ fn resume_then_setup(
 #[test]
 fn a_bus_idle_for_3_ms_suspends() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     let device = listener(&mut sim, bench, pins, Role::Device, 1, rails);
     assert_eq!(finish_at(&mut sim, &device, RESUME_END), [(Time::from_ms(3), Event::Suspend)]);
@@ -884,7 +884,7 @@ fn a_bus_idle_for_3_ms_suspends() {
 #[test]
 fn a_packet_every_millisecond_keeps_the_bus_from_suspending() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     let mut host = transceiver(&mut sim, pins, Role::Host, "a USB host", rails);
     let host = sim.build(bench).spawn(move |cx| async move {
@@ -896,7 +896,7 @@ fn a_packet_every_millisecond_keeps_the_bus_from_suspending() {
     });
     let device = listener(&mut sim, bench, pins, Role::Device, 5, rails);
     let events = finish_at(&mut sim, &device, RESUME_END);
-    let last_end = sim.take_result(&host).expect("the host is done");
+    let last_end = sim.result_take(&host).expect("the host is done");
     assert!(events[..4].iter().all(|(_, event)| matches!(event, Event::Packet(Ok(_)))));
     assert_eq!(events[4], (last_end + Time::from_ms(3), Event::Suspend));
 }
@@ -905,7 +905,7 @@ fn a_packet_every_millisecond_keeps_the_bus_from_suspending() {
 #[test]
 fn a_host_resumes_a_suspended_device_with_20_ms_of_k_and_a_low_speed_eop() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     let at = Time::from_ms(5);
     resume_then_setup(&mut sim, bench, pins, at, Time::from_ms(20), rails);
@@ -960,12 +960,12 @@ impl Context for Stopped {
 #[test]
 fn a_suspend_and_a_resume_are_told_from_a_packet_after_a_stopped_clock() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     let (at, span) = (Time::from_ms(5), Time::from_ms(20));
     resume_then_setup(&mut sim, bench, pins, at, span, rails);
-    let component = sim.add_component("U2", None);
-    sim.set_rails(component, rails);
+    let component = sim.component_add("U2", None);
+    sim.rails_set(component, rails);
     let mut builder = sim.build(component);
     let connection = Connection::new(&mut builder, pins, "a USB device");
     let device = builder.spawn(move |cx| async move {
@@ -985,7 +985,7 @@ fn a_suspend_and_a_resume_are_told_from_a_packet_after_a_stopped_clock() {
 #[test]
 fn resume_signalling_from_a_host_shorter_than_20_ms_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     resume_then_setup(
         &mut sim,
@@ -1004,7 +1004,7 @@ fn resume_signalling_from_a_host_shorter_than_20_ms_is_a_finding() {
 #[test]
 fn resume_signalling_that_does_not_end_with_a_low_speed_eop_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     resume_shaped(&mut sim, bench, pins, Time::from_ms(5), Time::from_ms(20), vec![]);
     listener(&mut sim, bench, pins, Role::Device, 3, rails);
@@ -1016,7 +1016,7 @@ fn resume_signalling_that_does_not_end_with_a_low_speed_eop_is_a_finding() {
 #[test]
 fn a_low_speed_eop_whose_se0_is_shorter_than_1_25_us_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     let end = vec![(LineState::Se0, Time::from_ns(1249)), (LineState::J, Time::from_ns(667))];
     resume_shaped(&mut sim, bench, pins, Time::from_ms(5), Time::from_ms(20), end);
@@ -1029,7 +1029,7 @@ fn a_low_speed_eop_whose_se0_is_shorter_than_1_25_us_is_a_finding() {
 #[test]
 fn a_packet_on_a_suspended_bus_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     let mut host = transceiver(&mut sim, pins, Role::Host, "a USB host", rails);
     sim.build(bench).spawn(move |cx| async move {
@@ -1045,12 +1045,12 @@ fn a_packet_on_a_suspended_bus_is_a_finding() {
 #[test]
 fn a_reset_wakes_a_suspended_device() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     let mut host = transceiver(&mut sim, pins, Role::Host, "a USB host", rails);
     sim.build(bench).spawn(move |cx| async move {
         cx.until(Time::from_ms(4)).await;
-        host.send_reset(RESET).await;
+        host.reset_send(RESET).await;
         cx.delay(Time::from_us(1)).await;
         host.send(&setup()).await;
     });
@@ -1074,7 +1074,7 @@ fn remote_wakeup(
     let mut device = transceiver(sim, pins, Role::Device, "a USB device", rails);
     sim.build(bench).spawn(move |cx| async move {
         cx.until(at).await;
-        device.send_resume(span).await;
+        device.resume_send(span).await;
         device.next_event().await
     })
 }
@@ -1083,7 +1083,7 @@ fn remote_wakeup(
 #[test]
 fn a_host_takes_over_the_resume_signalling_of_a_device_that_wakes_it() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     let at = Time::from_ms(5);
     let device = remote_wakeup(&mut sim, bench, pins, at, Time::from_ms(2), rails);
@@ -1095,15 +1095,15 @@ fn a_host_takes_over_the_resume_signalling_of_a_device_that_wakes_it() {
         // The host takes over within 1 ms (TURSM), while the device still
         // drives K.
         cx.delay(Time::from_us(100)).await;
-        host.send_resume(Time::from_ms(20)).await;
+        host.resume_send(Time::from_ms(20)).await;
         cx.delay(Time::from_us(1)).await;
         host.send(&setup()).await;
         (suspend, resume, heard)
     });
     assert_eq!(sim.run_until(RESUME_END), Ok(Stop::Deadline));
-    let host = sim.take_result(&host).expect("the host is done");
+    let host = sim.result_take(&host).expect("the host is done");
     assert_eq!(host, (Event::Suspend, Event::Resume, at + bit(8)));
-    assert_eq!(sim.take_result(&device), Some(Event::Packet(Ok(setup()))));
+    assert_eq!(sim.result_take(&device), Some(Event::Packet(Ok(setup()))));
 }
 
 // USB 2.0 section 7.1.7.7, table 7-14.
@@ -1111,18 +1111,18 @@ fn a_host_takes_over_the_resume_signalling_of_a_device_that_wakes_it() {
 fn a_device_can_end_remote_wakeup_by_an_event_of_its_own() {
     for (end, is_long) in [(Time::from_ms(7), false), (Time::from_ms(21), true)] {
         let mut sim = Sim::new();
-        let rails = sim.add_rails("VCC", "GND");
+        let rails = sim.rails_add("VCC", "GND");
         let (pins, bench) = bus(&mut sim, rails);
         let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device", rails);
         sim.build(bench).spawn(move |cx| async move {
             cx.until(Time::from_ms(5)).await;
-            device.send_resume_until(cx.until(end)).await;
+            device.resume_send_until(cx.until(end)).await;
         });
         let mut host = transceiver(&mut sim, pins, Role::Host, "a USB host", rails);
         sim.build(bench).spawn(move |_| async move {
             assert_eq!(host.next_event().await, Event::Suspend);
             assert_eq!(host.next_event().await, Event::Resume);
-            host.send_resume(Time::from_ms(20)).await;
+            host.resume_send(Time::from_ms(20)).await;
         });
         if is_long {
             let by = "USB TDRSMUP, the duration of remote wakeup signalling";
@@ -1137,7 +1137,7 @@ fn a_device_can_end_remote_wakeup_by_an_event_of_its_own() {
 #[test]
 fn a_device_that_wakes_its_host_before_5_ms_of_idle_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     remote_wakeup(
         &mut sim,
@@ -1155,7 +1155,7 @@ fn a_device_that_wakes_its_host_before_5_ms_of_idle_is_a_finding() {
 #[test]
 fn remote_wakeup_shorter_than_1_ms_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     remote_wakeup(
         &mut sim,
@@ -1172,7 +1172,7 @@ fn remote_wakeup_shorter_than_1_ms_is_a_finding() {
 #[test]
 fn remote_wakeup_longer_than_15_ms_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     remote_wakeup(
         &mut sim,
@@ -1189,7 +1189,7 @@ fn remote_wakeup_longer_than_15_ms_is_a_finding() {
 #[test]
 fn a_remote_wakeup_that_the_host_does_not_take_over_is_a_finding() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
+    let rails = sim.rails_add("VCC", "GND");
     let (pins, bench) = bus(&mut sim, rails);
     remote_wakeup(&mut sim, bench, pins, Time::from_ms(5), Time::from_ms(2), rails);
     let by = "USB TDRSMDN, the duration of resume signalling from the host";

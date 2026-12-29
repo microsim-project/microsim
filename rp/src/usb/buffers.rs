@@ -167,7 +167,7 @@ impl Buffers {
     }
 
     /// Write EP_ABORT. An endpoint that is idle is safe at once.
-    pub fn set_abort(&mut self, abort: u32) {
+    pub fn abort_set(&mut self, abort: u32) {
         let busy = self.busy.map_or(0, Endpoint::bit);
         self.abort_done |= abort & !self.abort & !busy;
         self.abort = abort;

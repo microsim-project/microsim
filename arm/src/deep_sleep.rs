@@ -15,10 +15,10 @@
 //!
 //! The peripherals hear that the core wakes at the cycle of the event that
 //! wakes it. One that knows how long the chip takes to wake then halts the
-//! core for that time, with [`BusCx::halt_core`]. SysTick counts on when the
+//! core for that time, with [`BusCx::core_halt`]. SysTick counts on when the
 //! core runs again.
 //!
-//! [`BusCx::halt_core`]: microsim_core::peripheral::BusCx::halt_core
+//! [`BusCx::core_halt`]: microsim_core::peripheral::BusCx::core_halt
 
 use microsim_core::ComponentFault;
 use microsim_core::chip::{Request, Step};
@@ -52,7 +52,7 @@ pub(crate) fn advance<C: Cortex>(core: &mut C) -> Option<Step> {
     let wakes = core.wakes();
     let (state, mode) = match state {
         DeepSleep::Entering if !wakes => {
-            core.stop_systick();
+            core.systick_stop();
             (DeepSleep::Asleep, Some(DEEP_SLEEP))
         }
         DeepSleep::Asleep if !wakes => return Some(Step::Idle(1)),
@@ -62,7 +62,7 @@ pub(crate) fn advance<C: Cortex>(core: &mut C) -> Option<Step> {
             return None;
         }
         DeepSleep::Waking => {
-            core.start_systick();
+            core.systick_start();
             *core.deep_sleep() = None;
             return None;
         }

@@ -15,7 +15,7 @@ use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 use super::*;
 use crate::Shared;
 use crate::mega::{Standalone, Stop};
-use crate::testing::{build, label, load_elf, part_on, step_to};
+use crate::testing::{build, elf_load, label, part_on, step_to};
 
 // The programs start with a jump over the vector table, as firmware does,
 // and leave the vectors they do not use erased, so that a stray interrupt
@@ -24,7 +24,7 @@ use crate::testing::{build, label, load_elf, part_on, step_to};
 /// A driver of `bench` on a pin, low from the start.
 fn driver(mcu: &mut Standalone, bench: ComponentId, pin: &str) -> DriverId {
     let net = mcu.pad(pin).unwrap();
-    let driver = mcu.nets_mut().add_driver(net, bench, Electrical::PLACEHOLDER);
+    let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
     mcu.drive(driver, Drive::Low);
     driver
 }
@@ -97,12 +97,12 @@ fn the_flags_follow_the_synchroniser_one_and_two_edges_later() {
         ),
     ];
     for elf in programs {
-        let mut mcu = load_elf(elf);
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
+        let mut mcu = elf_load(elf);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
         let pd2 = driver(&mut mcu, bench, "PD2");
         let start = step_to(&mut mcu, label(elf, "reads"));
-        mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(start + 2));
+        mcu.driver_schedule(pd2, Drive::High, mcu.time_of_cycle(start + 2));
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));
         seen.push(first_with(&mcu, 0x04 | 0x01));
     }
@@ -195,13 +195,13 @@ fn each_sense_mode_sets_intf0_on_its_edges() {
         ),
     ];
     for (mode, program, after_rise, after_fall) in modes {
-        let mut mcu = load_elf(program);
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
+        let mut mcu = elf_load(program);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
         let pd2 = driver(&mut mcu, bench, "PD2");
         mcu.start().unwrap();
-        mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(10));
-        mcu.schedule_drive(pd2, Drive::Low, mcu.time_of_cycle(35));
+        mcu.driver_schedule(pd2, Drive::High, mcu.time_of_cycle(10));
+        mcu.driver_schedule(pd2, Drive::Low, mcu.time_of_cycle(35));
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));
         assert_eq!(
             (mcu.cpu.r[20] == 1, mcu.cpu.r[21] == 1),
@@ -219,7 +219,7 @@ fn each_sense_mode_sets_intf0_on_its_edges() {
 /// core the flag does not need PCICR, only the interrupt does.
 #[test]
 fn a_pin_change_flag_needs_its_mask_bit_but_not_pcicr() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             jmp main
             .org _VECTORS_SIZE, 0xff
@@ -240,12 +240,12 @@ fn a_pin_change_flag_needs_its_mask_bit_but_not_pcicr() {
             rjmp done
         "
     ));
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let (pd2, pb0) = (driver(&mut mcu, bench, "PD2"), driver(&mut mcu, bench, "PB0"));
     mcu.start().unwrap();
-    mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(10)); // not enabled
-    mcu.schedule_drive(pb0, Drive::High, mcu.time_of_cycle(40));
+    mcu.driver_schedule(pd2, Drive::High, mcu.time_of_cycle(10)); // not enabled
+    mcu.driver_schedule(pb0, Drive::High, mcu.time_of_cycle(40));
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0x00, 0x01));
 }
@@ -258,7 +258,7 @@ fn a_pin_change_flag_needs_its_mask_bit_but_not_pcicr() {
 /// configured as a level interrupt".
 #[test]
 fn a_low_level_requests_the_interrupt_while_it_lasts() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             jmp main
             .org 4 * INT0_vect_num, 0xff
@@ -280,13 +280,13 @@ fn a_low_level_requests_the_interrupt_while_it_lasts() {
             rjmp done
         "
     ));
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let pd2 = driver(&mut mcu, bench, "PD2");
     mcu.drive(pd2, Drive::High);
     mcu.start().unwrap();
-    mcu.schedule_drive(pd2, Drive::Low, mcu.time_of_cycle(50));
-    mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(100));
+    mcu.driver_schedule(pd2, Drive::Low, mcu.time_of_cycle(50));
+    mcu.driver_schedule(pd2, Drive::High, mcu.time_of_cycle(100));
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
     // Each round is the entry (3 cycles after the boundary), the jmp (3),
     // inc (1), reti (4), and the one instruction that runs after reti:
@@ -302,7 +302,7 @@ fn a_low_level_requests_the_interrupt_while_it_lasts() {
 /// bit".
 #[test]
 fn sbi_clears_only_its_own_flag() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             jmp main
             .org _VECTORS_SIZE, 0xff
@@ -319,12 +319,12 @@ fn sbi_clears_only_its_own_flag() {
             rjmp done
         "
     ));
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let (pd2, pd3) = (driver(&mut mcu, bench, "PD2"), driver(&mut mcu, bench, "PD3"));
     mcu.start().unwrap();
-    mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(5));
-    mcu.schedule_drive(pd3, Drive::High, mcu.time_of_cycle(5));
+    mcu.driver_schedule(pd2, Drive::High, mcu.time_of_cycle(5));
+    mcu.driver_schedule(pd3, Drive::High, mcu.time_of_cycle(5));
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0x03, 0x02));
 }
@@ -336,7 +336,7 @@ fn sbi_clears_only_its_own_flag() {
 /// Writing a one to INTF0 clears the record whether it shows or not.
 #[test]
 fn a_change_of_sense_mode_shows_an_earlier_edge() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             jmp main
             .org _VECTORS_SIZE, 0xff
@@ -371,11 +371,11 @@ fn a_change_of_sense_mode_shows_an_earlier_edge() {
             rjmp done
         "
     ));
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let pd2 = driver(&mut mcu, bench, "PD2");
     mcu.start().unwrap();
-    mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(3));
+    mcu.driver_schedule(pd2, Drive::High, mcu.time_of_cycle(3));
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20..25], [1, 0, 1, 0, 0]);
 }
@@ -413,12 +413,12 @@ fn a_pin_change_wakes_the_cpu_from_idle_sleep() {
             rjmp done
         "
     );
-    let mut mcu = load_elf(elf);
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let mut mcu = elf_load(elf);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let pd4 = driver(&mut mcu, bench, "PD4");
     mcu.start().unwrap();
-    mcu.schedule_drive(pd4, Drive::High, mcu.time_of_cycle(1000));
+    mcu.driver_schedule(pd4, Drive::High, mcu.time_of_cycle(1000));
     let vector = step_to(&mut mcu, label(elf, "pcint2_vector"));
     // The synchroniser has the change at 1001 and PCIF2 goes up at 1003.
     // Four cycles from the flag to the vector (DS40002061B section 7.7.1),
@@ -434,7 +434,7 @@ fn a_pin_change_wakes_the_cpu_from_idle_sleep() {
 /// INT1 or PCINT23...0 pins are configured as outputs".
 #[test]
 fn the_chip_can_interrupt_itself_through_an_output_pin() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             jmp main
             .org 4 * INT0_vect_num, 0xff
@@ -491,9 +491,9 @@ fn a_pulse_between_two_samples_is_missed() {
         "
     );
     for (from, to, seen) in [(100.0, 101.0, true), (100.0, 100.4, false), (100.4, 100.6, true)] {
-        let mut mcu = load_elf(program);
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
+        let mut mcu = elf_load(program);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
         let pd2 = driver(&mut mcu, bench, "PD2");
         mcu.start().unwrap();
         let at = |cycle: f64| {
@@ -501,8 +501,8 @@ fn a_pulse_between_two_samples_is_missed() {
             Time::from_ps((cycle * period as f64) as u64)
         };
         let (rise, fall) = (at(from), at(to));
-        mcu.schedule_drive(pd2, Drive::High, rise);
-        mcu.schedule_drive(pd2, Drive::Low, fall);
+        mcu.driver_schedule(pd2, Drive::High, rise);
+        mcu.driver_schedule(pd2, Drive::Low, fall);
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));
         assert_eq!(mcu.cpu.r[20] == 1, seen, "high from cycle {from} to {to}");
     }
@@ -513,7 +513,7 @@ fn a_pulse_between_two_samples_is_missed() {
 /// It reads as noise on hardware.
 #[test]
 fn an_enabled_interrupt_on_a_floating_pin_is_a_finding() {
-    let mut mcu = load_elf(avr_asm!(
+    let mut mcu = elf_load(avr_asm!(
         "
             jmp main
             .org _VECTORS_SIZE, 0xff
@@ -528,12 +528,12 @@ fn an_enabled_interrupt_on_a_floating_pin_is_a_finding() {
         "
     ));
     let pd2 = mcu.pad("PD2").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    let button = mcu.nets_mut().add_driver(pd2, bench, Electrical::PLACEHOLDER);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let button = mcu.nets_mut().driver_add(pd2, bench, Electrical::PLACEHOLDER);
     mcu.drive(button, Drive::Low);
     mcu.start().unwrap();
-    mcu.schedule_drive(button, Drive::HighZ, mcu.time_of_cycle(5));
+    mcu.driver_schedule(button, Drive::HighZ, mcu.time_of_cycle(5));
     let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, by, .. }, .. }) =
         mcu.run(1000)
     else {
@@ -576,10 +576,10 @@ fn finding(run: Result<Stop, Fault>) -> ((FindingKind, Option<String>, &'static 
 #[test]
 fn int0_reads_high_from_0v6_of_vcc() {
     for (part, unknown) in [(3.3, false), (2.5, true)] {
-        let mut mcu = load_elf(INT0_LOW_LEVEL);
+        let mut mcu = elf_load(INT0_LOW_LEVEL);
         let (button, _) = part_on(&mut mcu, 5.0, part, "PD2");
         mcu.start().unwrap();
-        mcu.schedule_drive(button, Drive::High, mcu.time_of_cycle(10));
+        mcu.driver_schedule(button, Drive::High, mcu.time_of_cycle(10));
         let run = mcu.run(1000);
         if unknown {
             let expected = (FindingKind::UnknownInput, Some("PD2".into()), "an external interrupt");
@@ -596,13 +596,13 @@ fn int0_reads_high_from_0v6_of_vcc() {
 /// DS40002061B table 30-1: from a VCC of 2.4 V, VIH is 0.6 VCC, 3 V at 5 V.
 #[test]
 fn a_falling_supply_of_what_drives_int0_is_a_finding_at_once() {
-    let mut mcu = load_elf(INT0_LOW_LEVEL);
+    let mut mcu = elf_load(INT0_LOW_LEVEL);
     let (button, supply) = part_on(&mut mcu, 5.0, 5.0, "PD2");
     mcu.drive(button, Drive::High);
     mcu.start().unwrap();
     let fell = mcu.time_of_cycle(100);
     assert_eq!(mcu.advance_to(fell), Ok(Stop::Deadline));
-    mcu.sim.set_source(supply, 2.5);
+    mcu.sim.source_set(supply, 2.5);
     let (found, at) = finding(mcu.run(1000));
     let expected = (FindingKind::UnknownInput, Some("PD2".into()), "an external interrupt");
     assert_eq!(found, expected);
@@ -684,12 +684,12 @@ fn an_edge_from_before_its_interrupt_is_enabled_is_served_once_it_is() {
         ),
     ];
     for (vector, program) in programs {
-        let mut mcu = load_elf(program);
-        let bench = mcu.sim.add_component("bench", None);
-        mcu.sim.set_rails(bench, mcu.rails);
+        let mut mcu = elf_load(program);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
         let pd2 = driver(&mut mcu, bench, "PD2");
         mcu.start().unwrap();
-        mcu.schedule_drive(pd2, Drive::High, mcu.time_of_cycle(20));
+        mcu.driver_schedule(pd2, Drive::High, mcu.time_of_cycle(20));
         assert_eq!(mcu.run(1000), Ok(Stop::Halted));
         assert_eq!((mcu.cpu.r[21], mcu.cpu.r[22]), (0x01, 0x04), "the flags before");
         assert_eq!(mcu.cpu.r[20], 1, "vector {vector}");
@@ -707,7 +707,7 @@ fn only_the_pins_with_an_enabled_interrupt_are_watched() {
     let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.6) };
     let mut net = |name: &str| {
         let net = nets.add(name);
-        (net, nets.add_input(net, rails, cmos.always().to_vec(), Time::ZERO))
+        (net, nets.input_add(net, rails, cmos.always().to_vec(), Time::ZERO))
     };
     let (pd2, pd3, pb0, pb1) = (net("PD2"), net("PD3"), net("PB0"), net("PB1"));
     let mut pcint = [[None; 8]; GROUPS];
@@ -748,12 +748,12 @@ fn setting_a_mask_bit_is_no_pin_change() {
         nops(p);
         p.input(21, PCIFR - 0x20).halt();
     });
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
     let pd4 = driver(&mut mcu, bench, "PD4");
     mcu.start().unwrap();
-    mcu.schedule_drive(pd4, Drive::High, mcu.time_of_cycle(8));
-    mcu.schedule_drive(pd4, Drive::Low, mcu.time_of_cycle(50));
+    mcu.driver_schedule(pd4, Drive::High, mcu.time_of_cycle(8));
+    mcu.driver_schedule(pd4, Drive::Low, mcu.time_of_cycle(50));
     assert_eq!(mcu.run(1000), Ok(Stop::Halted));
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0, 1 << 2), "PCIFR");
 }
@@ -763,14 +763,14 @@ fn setting_a_mask_bit_is_no_pin_change() {
 #[test]
 fn a_clock_on_int0_wakes_the_logic_only_for_its_edges() {
     let mut sim = Sim::new();
-    let rails = sim.add_rails("VCC", "GND");
-    let bench = sim.add_component("bench", None);
-    sim.set_rails(bench, rails);
+    let rails = sim.rails_add("VCC", "GND");
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
     let nets = sim.nets_mut();
     let pd2 = nets.add("PD2");
     let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.6) };
-    let input = nets.add_input(pd2, rails, cmos.always().to_vec(), Time::ZERO);
-    let driver = nets.add_driver(pd2, bench, Electrical::PLACEHOLDER);
+    let input = nets.input_add(pd2, rails, cmos.always().to_vec(), Time::ZERO);
+    let driver = nets.driver_add(pd2, bench, Electrical::PLACEHOLDER);
     let square = Square::new(Frequency::from_hz(1_000_000), Time::ZERO);
     nets.drive(driver, Drive::Clock(square), Time::ZERO);
     let mut int = [None; INTS];

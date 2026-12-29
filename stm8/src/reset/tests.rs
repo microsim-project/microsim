@@ -8,7 +8,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, FindingKind};
 use microsim_desc::Limits;
-use microsim_loader::parse_ihex;
+use microsim_loader::ihex_parse;
 
 use crate::chip::{Config, Standalone};
 use crate::halt::tests::of_u1;
@@ -49,7 +49,7 @@ fn typical_hsi() -> Config {
 /// A chip from `config` with `hex` loaded, with its count of runs cleared.
 fn chip_with(config: Config, hex: &str) -> Standalone {
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_ihex(hex).unwrap()).unwrap();
+    mcu.load(&ihex_parse(hex).unwrap()).unwrap();
     mcu.write(0x0001, Size::Byte, 0).unwrap();
     mcu
 }
@@ -71,15 +71,15 @@ fn nrst_changes(mcu: &Standalone, from: Time) -> Vec<(Time, Level)> {
 /// A driver on NRST, as a reset button would be.
 fn button(mcu: &mut Standalone) -> DriverId {
     let nrst = mcu.pad("NRST").unwrap();
-    let bench = mcu.sim.add_component("bench", None);
-    mcu.sim.set_rails(bench, mcu.rails);
-    mcu.nets_mut().add_driver(nrst, bench, Electrical::PLACEHOLDER)
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    mcu.nets_mut().driver_add(nrst, bench, Electrical::PLACEHOLDER)
 }
 
 /// Pull NRST low from `from` for `width`.
 fn press(mcu: &mut Standalone, driver: DriverId, from: Time, width: Time) {
-    mcu.schedule_drive(driver, Drive::Low, from);
-    mcu.schedule_drive(driver, Drive::HighZ, from + width);
+    mcu.driver_schedule(driver, Drive::Low, from);
+    mcu.driver_schedule(driver, Drive::HighZ, from + width);
 }
 
 /// RM0016 rev 14 section 8.2: NRST has an "integrated RPU weak pull-up
@@ -95,9 +95,9 @@ fn nrst_is_pulled_up() {
 /// at `volts` above VSS.
 fn nrst_held_at(volts: f64) -> (Standalone, Result<Stop, microsim_core::Fault>) {
     let mut mcu = chip(COUNTS);
-    mcu.set_volts(5.0);
+    mcu.volts_set(5.0);
     let (nrst, gnd) = (mcu.pad("NRST").unwrap(), mcu.rails.gnd);
-    mcu.sim.add_source(nrst, gnd, volts);
+    mcu.sim.source_add(nrst, gnd, volts);
     let stop = mcu.advance_to(Time::from_us(100));
     (mcu, stop)
 }
@@ -269,7 +269,7 @@ fn an_unknown_level_on_nrst_is_a_finding() {
     assert_eq!(mcu.run(MAX_CYCLES), Ok(Stop::Halted));
     let driver = button(&mut mcu);
     let at = mcu.time_of_cycle(mcu.cycles() + 10);
-    mcu.schedule_drive(driver, Drive::Unknown, at);
+    mcu.driver_schedule(driver, Drive::Unknown, at);
     let Err(ComponentFault::Finding { kind, by, .. }) =
         mcu.advance_to(at + Time::from_us(10)).map_err(of_u1)
     else {
@@ -285,15 +285,15 @@ fn a_chip_whose_supply_returns_starts_as_at_power_on() {
     const EEPROM: u32 = 0x4000;
     let mut mcu = chip_with(typical_hsi(), COUNTS);
     let before = mcu.mem.peek(EEPROM);
-    mcu.set_volts(5.0);
+    mcu.volts_set(5.0);
     mcu.sim.allow(FindingKind::Unpowered);
     assert_eq!(mcu.advance_to(Time::from_ms(3)), Ok(Stop::Deadline));
     assert_eq!(count(&mcu), Some(1));
-    mcu.set_volts(0.0);
+    mcu.volts_set(0.0);
     let back = Time::from_ms(5);
     assert_eq!(mcu.advance_to(back), Ok(Stop::Deadline));
     assert_eq!(level(&mcu), Level::Floating);
-    mcu.set_volts(5.0);
+    mcu.volts_set(5.0);
     assert_eq!(mcu.advance_to(back + MAXIMUM - Time::from_us(1)), Ok(Stop::Deadline));
     assert_eq!((level(&mcu), count(&mcu)), (Level::Low, Some(0)));
     assert_eq!(mcu.mem.peek(EEPROM), before);

@@ -36,7 +36,7 @@ fn bench() -> Bench {
 
 fn bench_of(config: Config) -> Bench {
     let mut b = Bench::with(config, DAC).enable(RCC_APBENR1, DACEN);
-    b.mcu.set_volts(VCC);
+    b.mcu.volts_set(VCC);
     b.at(100);
     b
 }
@@ -228,7 +228,7 @@ fn an_output_has_its_part_of_vcc() {
         assert_volts(&b, "PA4", VCC * f64::from(first) / 4096.0);
         assert_volts(&b, "PA5", VCC * f64::from(second) / 4096.0);
     }
-    b.mcu.set_volts(3.0);
+    b.mcu.volts_set(3.0);
     wait(&mut b, SETTLED);
     assert_volts(&b, "PA5", 2.25);
     assert_eq!(found(&b), []);
@@ -262,8 +262,8 @@ fn an_output_without_its_buffer_has_15_kilohms() {
         b.mcu.sim.allow(FindingKind::Overcurrent);
         let ends = [b.mcu.pad("PA4").unwrap(), b.mcu.rails.gnd];
         let resistance = Resistance::from_ohms(ohms);
-        let mut part = b.mcu.sim.build_component("R1", None);
-        part.add_element(Element::Resistor { ends, resistance });
+        let mut part = b.mcu.sim.component_build("R1", None);
+        part.element_add(Element::Resistor { ends, resistance });
         b.set(reg::CR, EN | boff).set(DHR12R1, 0x800);
         wait(&mut b, AWAKE + SETTLED);
         let volts = volts(&b, "PA4").unwrap();
@@ -398,7 +398,7 @@ fn the_comparators_compare_the_outputs() {
             b.or(RCC_APBENR2, 0b111 << 20);
             for pin in ["PA0", "PB1"] {
                 let (net, gnd) = (b.mcu.pad(pin).unwrap(), b.mcu.rails.gnd);
-                b.mcu.sim.add_source(net, gnd, 1.65);
+                b.mcu.sim.source_add(net, gnd, 1.65);
             }
             b.set(reg::CR, both([EN | DACCEN; 2])).set(reg::DHRD[0], both([0x400; 2]));
             wait(&mut b, AWAKE + SETTLED);
@@ -642,7 +642,7 @@ fn a_channel_needs_2_2_volts() {
     let mut b = bench();
     b.set(reg::CR, EN);
     wait(&mut b, AWAKE + SETTLED);
-    b.mcu.set_volts(2.1);
+    b.mcu.volts_set(2.1);
     assert!(fault(&mut b, 2).contains("VCC below 2.2 V"));
 }
 

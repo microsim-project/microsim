@@ -223,7 +223,7 @@ impl Regs {
     /// Give RST/NMI the function that WDTNMI selects, `nmi` being whether
     /// it did before and does now, with WDTNMIES `falling`. Reset mode
     /// with the pin low resets the chip, see [`crate::reset`].
-    fn select_nmi(nmi: (bool, bool), falling: bool, cx: &mut BusCx) {
+    fn nmi_select(nmi: (bool, bool), falling: bool, cx: &mut BusCx) {
         let time = cx.time();
         match nmi {
             (false, true) => cx.shared_mut::<Shared>().nmi = Some(Nmi { falling, since: time }),
@@ -301,7 +301,7 @@ impl MemoryMapped for Regs {
             self.next = self.interval();
         }
         self.follow(cx)?;
-        Regs::select_nmi(nmi, value & ctl::WDTNMIES != 0, cx);
+        Regs::nmi_select(nmi, value & ctl::WDTNMIES != 0, cx);
         let interval = self.interval_mode();
         if cx.shared::<Shared>().wdt_interval != interval {
             cx.shared_mut::<Shared>().wdt_interval = interval;

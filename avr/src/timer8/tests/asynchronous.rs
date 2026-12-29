@@ -4,7 +4,7 @@
 //! The chip runs NOPs, a cycle each, and the tests access the registers
 //! between them, as a debugger does.
 
-use microsim_core::chip::oscillator::{Pins, add_crystal};
+use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Crystal, Edges, Wave};
@@ -89,7 +89,7 @@ fn with_clock(hz: u64) -> Standalone {
 /// `mcu` with a clock of `hz` on TOSC1, PG4.
 fn clock_on_tosc1(mut mcu: Standalone, hz: u64) -> Standalone {
     let pg4 = mcu.pad("PG4").unwrap();
-    let mut x2 = mcu.sim.build_component("X2", None).on(mcu.rails);
+    let mut x2 = mcu.sim.component_build("X2", None).on(mcu.rails);
     oscillator::add(&mut x2, pg4, Frequency::from_hz(hz));
     mcu
 }
@@ -100,9 +100,9 @@ fn with_crystal() -> Standalone {
     let mut mcu = chip(board());
     let (input, output) = (mcu.pad("PG4").unwrap(), mcu.pad("PG3").unwrap());
     let pins = Pins { input, output, ground: mcu.rails.gnd };
-    let mut y2 = mcu.sim.build_component("Y2", None);
+    let mut y2 = mcu.sim.component_build("Y2", None);
     let crystal = Crystal::new(Frequency::from_hz(WATCH_HZ));
-    add_crystal(&mut y2, pins, crystal, Capacitance::from_pf(12));
+    crystal_add(&mut y2, pins, crystal, Capacitance::from_pf(12));
     mcu
 }
 
@@ -174,7 +174,7 @@ fn step_to(mcu: &mut Standalone, cycle: u64) {
 }
 
 /// Select the clock on TOSC1, EXCLK first, as section 20.10.6 asks.
-fn select_clock(mcu: &mut Standalone) {
+fn clock_select(mcu: &mut Standalone) {
     write(mcu, ASSR, EXCLK);
     write(mcu, ASSR, EXCLK | AS2);
 }
@@ -196,7 +196,7 @@ fn start(mcu: &mut Standalone, ocr2a: u8, tccr2b: u8) {
 /// on TOSC1 undivided, with `ocr2a`.
 fn counting(ocr2a: u8) -> Standalone {
     let mut mcu = with_clock(WATCH_HZ);
-    select_clock(&mut mcu);
+    clock_select(&mut mcu);
     start(&mut mcu, ocr2a, UNDIVIDED);
     mcu
 }
@@ -206,7 +206,7 @@ fn counting(ocr2a: u8) -> Standalone {
 #[test]
 fn a_write_of_tccr2b_latches_at_the_second_rise_of_tosc1() {
     let mut mcu = with_clock(WATCH_HZ);
-    select_clock(&mut mcu);
+    clock_select(&mut mcu);
     let rises = tosc1(&mcu);
     let written = now(&mcu);
     write(&mut mcu, TCCR2B, UNDIVIDED);
@@ -221,7 +221,7 @@ fn a_write_of_tccr2b_latches_at_the_second_rise_of_tosc1() {
 #[test]
 fn writes_of_tcnt2_and_ocr2a_wait_side_by_side() {
     let mut mcu = with_clock(WATCH_HZ);
-    select_clock(&mut mcu);
+    clock_select(&mut mcu);
     write(&mut mcu, TCNT2, 0x12);
     write(&mut mcu, OCR2A, 0x34);
     assert_eq!(read(&mut mcu, ASSR) & BUSY, TCN2UB | OCR2AUB);
@@ -235,7 +235,7 @@ fn writes_of_tcnt2_and_ocr2a_wait_side_by_side() {
 #[test]
 fn a_second_write_before_the_latch_faults() {
     let mut mcu = with_clock(WATCH_HZ);
-    select_clock(&mut mcu);
+    clock_select(&mut mcu);
     write(&mut mcu, OCR2A, 1);
     let what = "a write of a register of Timer/Counter2 while its update busy flag is set (ASSR)";
     assert_eq!(set(&mut mcu, OCR2A, 2), Err(undefined(what)));
@@ -309,7 +309,7 @@ fn a_counter_that_passes_ocr2a_while_a_write_of_it_waits_sets_no_flag() {
 #[test]
 fn tov2_is_set_as_tcnt2_wraps() {
     let mut mcu = with_clock(WATCH_HZ);
-    select_clock(&mut mcu);
+    clock_select(&mut mcu);
     write(&mut mcu, TCNT2, 0xFD);
     write(&mut mcu, OCR2A, 0);
     write(&mut mcu, OCR2B, 0);
@@ -341,7 +341,7 @@ fn a_watch_crystal_counts_timer2_with_as2() {
 #[test]
 fn a_register_that_a_switch_of_as2_may_have_corrupted_faults_until_written() {
     let mut mcu = with_clock(WATCH_HZ);
-    select_clock(&mut mcu);
+    clock_select(&mut mcu);
     let what = "a read of a register of Timer/Counter2 that a switch of AS2 may have corrupted, \
                 before it is written (ASSR)";
     assert_eq!(get(&mut mcu, OCR2A), Err(undefined(what)));
@@ -354,7 +354,7 @@ fn a_register_that_a_switch_of_as2_may_have_corrupted_faults_until_written() {
 #[test]
 fn starting_timer2_before_its_registers_are_written_after_the_switch_faults() {
     let mut mcu = with_clock(WATCH_HZ);
-    select_clock(&mut mcu);
+    clock_select(&mut mcu);
     write(&mut mcu, TCCR2B, UNDIVIDED);
     let what = "starting Timer/Counter2 after a switch of AS2 before TCNT2, OCR2x and TCCR2x are \
                 written (ASSR)";
@@ -373,7 +373,7 @@ fn starting_timer2_before_its_registers_are_written_after_the_switch_faults() {
 #[test]
 fn tifr2_faults_after_the_switch_until_its_flags_are_cleared() {
     let mut mcu = with_clock(WATCH_HZ);
-    select_clock(&mut mcu);
+    clock_select(&mut mcu);
     let what = "a read of TIFR2 after a switch of AS2, before its flags are cleared (ASSR)";
     assert_eq!(get(&mut mcu, TIFR2), Err(undefined(what)));
     let what = "enabling an interrupt of Timer/Counter2 after a switch of AS2, before its flag is \
@@ -439,7 +439,7 @@ fn as2_without_a_crystal_faults() {
 #[test]
 fn exclk_takes_pg4_from_the_port_and_ping_reads_tosc1() {
     let mut mcu = with_clock(WATCH_HZ);
-    select_clock(&mut mcu);
+    clock_select(&mut mcu);
     // The port would drive PG4 low.
     write(&mut mcu, DDRG, 1 << 4 | 1 << 3);
     write(&mut mcu, PORTG, 0);
@@ -505,9 +505,9 @@ fn an_atmega328p_on_its_rc_oscillator_counts_a_watch_crystal() {
     let mut mcu = chip(Board::new(atmega328p::device()).unprogram("CKDIV8").skip_start_up());
     let (input, output) = (mcu.pad("PB6").unwrap(), mcu.pad("PB7").unwrap());
     let pins = Pins { input, output, ground: mcu.rails.gnd };
-    let mut y2 = mcu.sim.build_component("Y2", None);
+    let mut y2 = mcu.sim.component_build("Y2", None);
     let crystal = Crystal::new(Frequency::from_hz(WATCH_HZ));
-    add_crystal(&mut y2, pins, crystal, Capacitance::from_pf(12));
+    crystal_add(&mut y2, pins, crystal, Capacitance::from_pf(12));
     // The ATmega328P's ASSR is at 0xB6 too.
     write(&mut mcu, ASSR, AS2);
     start(&mut mcu, 0, UNDIVIDED);
@@ -523,7 +523,7 @@ fn an_atmega328p_on_its_rc_oscillator_counts_a_watch_crystal() {
 #[test]
 fn reaching_top_in_ocr2a_while_a_write_of_it_waits_faults() {
     let mut mcu = with_clock(WATCH_HZ);
-    select_clock(&mut mcu);
+    clock_select(&mut mcu);
     write(&mut mcu, TCNT2, 0);
     write(&mut mcu, OCR2A, 5);
     write(&mut mcu, OCR2B, 0);

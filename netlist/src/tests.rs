@@ -5,7 +5,7 @@
 //! reference manual, revision 10.0.8, which shows it only by example, and
 //! against the form in which Eeschema 10.0.8 exports it.
 
-use super::{Component, Error, LibPart, LibPin, Net, Node, Symbol, read_kicad};
+use super::{Component, Error, LibPart, LibPin, Net, Node, Symbol, kicad_read};
 
 /// The manual's sample netlist, section 15.5, as S-expressions: a 74LS74 and a
 /// 74LS04 with a connector, a capacitor and a resistor.
@@ -100,7 +100,7 @@ fn message(result: Result<impl std::fmt::Debug, Error>) -> String {
 /// is the library and `part` the component's name inside it.
 #[test]
 fn components_have_a_reference_value_and_symbol() {
-    let netlist = read_kicad(SAMPLE).expect("the sample reads");
+    let netlist = kicad_read(SAMPLE).expect("the sample reads");
     let references: Vec<_> = netlist.components.iter().map(|c| c.reference.as_str()).collect();
     assert_eq!(references, ["P1", "U2", "U1", "C1", "R1"]);
     assert_eq!(
@@ -123,7 +123,7 @@ fn components_have_a_reference_value_and_symbol() {
 /// Section 15.5's sample has nets named "" and a net of one node.
 #[test]
 fn nets_list_the_pins_they_connect() {
-    let netlist = read_kicad(SAMPLE).expect("the sample reads");
+    let netlist = kicad_read(SAMPLE).expect("the sample reads");
     assert_eq!(netlist.nets.len(), 6);
     assert_eq!(
         netlist.nets[4],
@@ -155,7 +155,7 @@ fn library_parts_give_the_pins_of_each_symbol() {
           (pins
             (pin (num 1) (name 1) (type passive))
             (pin (num 2) (name 2) (type passive))))))"#;
-    let netlist = read_kicad(text).expect("the netlist reads");
+    let netlist = kicad_read(text).expect("the netlist reads");
     let pin = |number: &str| LibPin {
         number: number.into(),
         name: number.into(),
@@ -173,7 +173,7 @@ fn library_parts_give_the_pins_of_each_symbol() {
 #[test]
 fn a_component_may_have_a_footprint() {
     let text = netlist("(comp (ref U1) (value 74LS00) (footprint Package_DIP:DIP-14_W7.62mm))", "");
-    let netlist = read_kicad(&text).expect("the netlist reads");
+    let netlist = kicad_read(&text).expect("the netlist reads");
     assert_eq!(netlist.components[0].footprint.as_deref(), Some("Package_DIP:DIP-14_W7.62mm"));
 }
 
@@ -187,7 +187,7 @@ fn quoted_names_may_have_spaces() {
         r#"(comp (ref U1) (value "")) (comp (ref U2) (value 74LS173))"#,
         r#"(net (code 1) (name "/A register/A_0") (node (ref U1) (pin 1)) (node (ref U2) (pin 3)))"#,
     );
-    let netlist = read_kicad(&text).expect("the netlist reads");
+    let netlist = kicad_read(&text).expect("the netlist reads");
     assert_eq!(netlist.components[0].value, "");
     assert_eq!(netlist.nets[0].name, "/A register/A_0");
 }
@@ -199,14 +199,14 @@ fn quoted_names_may_have_spaces() {
 /// (version "E")`.
 #[test]
 fn only_versions_d_and_e_are_read() {
-    assert!(read_kicad("(export (version D))").is_ok());
-    assert!(read_kicad("(export (version \"E\"))").is_ok());
-    let message_f = message(read_kicad("(export (version F))"));
+    assert!(kicad_read("(export (version D))").is_ok());
+    assert!(kicad_read("(export (version \"E\"))").is_ok());
+    let message_f = message(kicad_read("(export (version F))"));
     assert_eq!(message_f, "line 1: netlist version F is neither D nor E");
-    let message_c = message(read_kicad("(export (version C))"));
+    let message_c = message(kicad_read("(export (version C))"));
     assert_eq!(message_c, "line 1: netlist version C is neither D nor E");
-    assert_eq!(message(read_kicad("(export)")), "line 1: the netlist has no version");
-    assert_eq!(message(read_kicad("(kicad_sch)")), "line 1: a KiCad netlist starts with (export");
+    assert_eq!(message(kicad_read("(export)")), "line 1: the netlist has no version");
+    assert_eq!(message(kicad_read("(kicad_sch)")), "line 1: a KiCad netlist starts with (export");
 }
 
 /// A netlist in version E, laid out as Eeschema 10.0.8 exports it: every value
@@ -363,8 +363,8 @@ const VERSION_D: &str = r#"(export (version D)
 /// Eeschema 10.0.8 exports them.
 #[test]
 fn version_e_reads_as_version_d() {
-    let e = read_kicad(VERSION_E).expect("version E reads");
-    let d = read_kicad(VERSION_D).expect("version D reads");
+    let e = kicad_read(VERSION_E).expect("version E reads");
+    let d = kicad_read(VERSION_D).expect("version D reads");
     assert_eq!(e, d);
     assert_eq!(e.components[0].footprint.as_deref(), Some("Package_DIP:DIP-14_W7.62mm"));
     assert_eq!(e.nets[1].name, "~{CLOCK}");
@@ -375,23 +375,23 @@ fn version_e_reads_as_version_d() {
 #[test]
 fn a_netlist_that_does_not_add_up_is_an_error() {
     let two = "(comp (ref U1) (value 74LS00))\n(comp (ref U1) (value 74LS04))";
-    assert_eq!(message(read_kicad(&netlist(two, ""))), "line 2: two components are U1");
+    assert_eq!(message(kicad_read(&netlist(two, ""))), "line 2: two components are U1");
     let no_value = "(comp (ref U1))";
-    assert_eq!(message(read_kicad(&netlist(no_value, ""))), "line 1: a component has no value");
+    assert_eq!(message(kicad_read(&netlist(no_value, ""))), "line 1: a component has no value");
     let unknown = "(net (code 1) (name A) (node (ref U9) (pin 1)))";
     assert_eq!(
-        message(read_kicad(&netlist("(comp (ref U1) (value 74LS00))", unknown))),
+        message(kicad_read(&netlist("(comp (ref U1) (value 74LS00))", unknown))),
         "line 1: net A names no component U9"
     );
     let twice = "(net (code 1) (name A) (node (ref U1) (pin 1)))\n(net (code 2) (name B) (node (ref U1) (pin 1)))";
     assert_eq!(
-        message(read_kicad(&netlist("(comp (ref U1) (value 74LS00))", twice))),
+        message(kicad_read(&netlist("(comp (ref U1) (value 74LS00))", twice))),
         "line 2: pin 1 of U1 is on nets 1 and 2"
     );
     let codes = "(net (code 1) (name A))\n(net (code 1) (name B))";
-    assert_eq!(message(read_kicad(&netlist("", codes))), "line 2: two nets have code 1");
+    assert_eq!(message(kicad_read(&netlist("", codes))), "line 2: two nets have code 1");
     let doubled = "(comp (ref U1) (value 74LS00) (value 74LS04))";
-    assert_eq!(message(read_kicad(&netlist(doubled, ""))), "line 1: (value is given twice");
+    assert_eq!(message(kicad_read(&netlist(doubled, ""))), "line 1: (value is given twice");
 }
 
 /// A string with a backslash is an error, as the manual does not say how
@@ -399,20 +399,20 @@ fn a_netlist_that_does_not_add_up_is_an_error() {
 #[test]
 fn escapes_in_strings_are_an_error() {
     let text = netlist(r#"(comp (ref U1) (value "a\"b"))"#, "");
-    assert_eq!(message(read_kicad(&text)), "line 1: escapes in strings are not supported");
+    assert_eq!(message(kicad_read(&text)), "line 1: escapes in strings are not supported");
 }
 
 /// Text that is not one list is an error.
 #[test]
 fn text_that_is_not_one_list_is_an_error() {
-    assert_eq!(message(read_kicad("")), "line 1: the netlist is empty");
-    assert_eq!(message(read_kicad("(export (version D)\n")), "line 1: a list is not closed");
-    assert_eq!(message(read_kicad("(export (version D)))")), "line 1: a ) closes no list");
+    assert_eq!(message(kicad_read("")), "line 1: the netlist is empty");
+    assert_eq!(message(kicad_read("(export (version D)\n")), "line 1: a list is not closed");
+    assert_eq!(message(kicad_read("(export (version D)))")), "line 1: a ) closes no list");
     assert_eq!(
-        message(read_kicad("(export (version D))\n(export)")),
+        message(kicad_read("(export (version D))\n(export)")),
         "line 2: text after the netlist"
     );
-    assert_eq!(message(read_kicad("(export (version \"D))")), "line 1: a string is not closed");
+    assert_eq!(message(kicad_read("(export (version \"D))")), "line 1: a string is not closed");
 }
 
 /// A pin listed twice on one net is one connection.
@@ -423,6 +423,6 @@ fn text_that_is_not_one_list_is_an_error() {
 #[test]
 fn a_pin_listed_twice_on_one_net_is_one_connection() {
     let nets = "(net (code 1) (name VCC) (node (ref U1) (pin 14)) (node (ref U1) (pin 14)))";
-    let netlist = read_kicad(&netlist("(comp (ref U1) (value 74LS00))", nets)).expect("it reads");
+    let netlist = kicad_read(&netlist("(comp (ref U1) (value 74LS00))", nets)).expect("it reads");
     assert_eq!(netlist.nets[0].nodes, [node("U1", "14")]);
 }

@@ -7,7 +7,7 @@ use microsim_core::{Fault, FindingKind};
 
 use super::*;
 use crate::atmega16u2::{Standalone, device};
-use crate::testing::{Board, in_peripheral, in_u1, label, load_elf_for};
+use crate::testing::{Board, elf_load_for, in_peripheral, in_u1, label};
 
 /// ACIS's rising edge (table 22-1).
 const RISING: u8 = 0b11;
@@ -65,14 +65,14 @@ fn board(bodlevel: u8) -> Board {
 /// A chip that runs [`COMPARE`] with ACMUX at `acmux` and ACSR at `acsr`, and
 /// AIN0 to AIN6 at `volts`. Findings of tBG do not stop it.
 fn comparing(board: Board, acmux: u8, acsr: u8, volts: [f64; 7]) -> (Standalone, [SourceId; 7]) {
-    let mut mcu = load_elf_for(board, COMPARE);
-    mcu.set_volts(5.0);
+    let mut mcu = elf_load_for(board, COMPARE);
+    mcu.volts_set(5.0);
     mcu.sim.allow(FindingKind::SetupTime);
     (mcu.cpu.r[17], mcu.cpu.r[18], mcu.cpu.r[19]) = (acmux, 0, acsr);
     let gnd = mcu.rails.gnd;
     let sources = std::array::from_fn(|input| {
         let net = mcu.pad(PINS[input]).unwrap();
-        mcu.sim.add_source(net, gnd, volts[input])
+        mcu.sim.source_add(net, gnd, volts[input])
     });
     (mcu, sources)
 }
@@ -176,7 +176,7 @@ fn the_interrupt_wakes_the_chip_from_idle_mode_at_the_selected_edges() {
         settle(&mut mcu);
         let mut counted = Vec::new();
         for ain6 in [3.0, 1.0] {
-            mcu.sim.set_source(sources[6], ain6);
+            mcu.sim.source_set(sources[6], ain6);
             mcu.advance_to(mcu.sim.now() + Time::from_us(10)).unwrap();
             counted.push(mcu.cpu.r[20]);
         }
@@ -222,7 +222,7 @@ fn acic_has_timer_counter1_capture_the_comparator() {
     let volts = [1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let (mut mcu, _) = comparing(board(0b100), 0, ACIC, volts);
     let (pc7, gnd) = (mcu.pad("PC7").unwrap(), mcu.rails.gnd);
-    mcu.sim.add_source(pc7, gnd, 5.0);
+    mcu.sim.source_add(pc7, gnd, 5.0);
     settle(&mut mcu);
     assert_eq!(mcu.cpu.r[24] & ACIC, ACIC, "ACIC reads as written");
     let icf1 = 1 << 5;

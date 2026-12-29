@@ -12,13 +12,13 @@ use microsim_asm::thumb_asm;
 use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::{ComponentFault, Fault, FindingKind};
-use microsim_loader::{EM_ARM, parse_elf};
+use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
 use crate::crystal::LSE_HZ;
 use crate::rtc::INITS;
 use crate::stm32c031::{Config, device};
-use crate::testing::{in_u1, place_crystal};
+use crate::testing::{crystal_place, in_u1};
 
 const RTC: u32 = 0x4000_2800;
 pub(crate) const RCC_APBENR1: u32 = 0x4002_103C;
@@ -112,7 +112,7 @@ fn lse_edge(k: u64) -> u64 {
 /// with the LSE as RTCCLK from cycle 0.
 fn lse_bench() -> Bench {
     let mut b = unclocked();
-    place_crystal(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
+    crystal_place(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
     b.mcu.write(RCC_CSR1, Size::Word, LSEON | RTCSEL_LSE | RTCEN).unwrap();
     b
 }
@@ -121,7 +121,7 @@ fn lse_bench() -> Bench {
 /// clock enabled.
 fn on(config: Config) -> Bench {
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&parse_elf(SLEEP, EM_ARM).unwrap()).unwrap();
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
     let mut b = Bench { mcu, ready: READY, period: PERIOD, counts_after: 3 };
     b.enable();
     b
@@ -180,7 +180,7 @@ impl Bench {
 
     /// Unlock the registers, set INIT, and run to INITF: the second RTCCLK
     /// edge after the write.
-    pub fn enter_init(&mut self) -> &mut Self {
+    pub fn init_enter(&mut self) -> &mut Self {
         self.unlock().set(reg::ICSR, INIT);
         let initf = self.next_edge() + 1;
         self.at(self.edge(initf))
@@ -190,7 +190,7 @@ impl Bench {
     /// mode, and leave it. The edge from which the calendar counts: the
     /// fourth after INIT is cleared, or on the G0 the second.
     pub fn start(&mut self, prer: u32, cr: u32, time: u32, date: u32) -> u64 {
-        self.enter_init().set(reg::PRER, prer).set(reg::CR, cr);
+        self.init_enter().set(reg::PRER, prer).set(reg::CR, cr);
         self.set(reg::TR, time).set(reg::DR, date);
         let from = self.next_edge() + self.counts_after;
         self.set(reg::ICSR, 0);
@@ -440,7 +440,7 @@ fn a_time_or_date_that_is_none_is_refused() {
         (0, 0, dr(0x24, 0, 0x01, 0x01)),
     ] {
         let mut b = bench();
-        b.enter_init().set(reg::CR, cr).set(reg::TR, time).set(reg::DR, date);
+        b.init_enter().set(reg::CR, cr).set(reg::TR, time).set(reg::DR, date);
         assert_eq!(b.write(reg::ICSR, 0), refusal, "{time:#x} {date:#x}");
     }
 }
@@ -476,7 +476,7 @@ fn the_calendar_stops_in_initialisation_mode() {
     let date = dr(0x24, 1, 0x01, 0x01);
     let from = b.start(FAST, 0, tr(0x10, 0, 0), date);
     b.at(edge(from + 4) + 10);
-    b.enter_init();
+    b.init_enter();
     assert_eq!(b.time(), (tr(0x10, 0, 1), date));
     b.at(edge(from + 40));
     assert_eq!(b.time(), (tr(0x10, 0, 1), date));
@@ -509,7 +509,7 @@ fn rtcclk_may_stop_in_initialisation_mode() {
     let mut b = bench();
     let date = dr(0x24, 1, 0x01, 0x01);
     b.start(FAST, 0, tr(0x10, 0, 0), date);
-    b.enter_init();
+    b.init_enter();
     b.mcu.write(RCC_CSR1, Size::Word, RTCSEL_LSI).unwrap();
     b.at(b.mcu.cycles() + 10_000);
     assert_eq!(

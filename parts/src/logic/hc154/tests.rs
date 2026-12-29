@@ -5,7 +5,7 @@ use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time};
 
 use super::{Pins, Timing, add};
-use crate::testing::{check_function_table, contenders, output_delay, settled};
+use crate::testing::{contenders, function_table_check, output_delay, settled};
 
 /// A 74HC154 with its inputs in the order of the truth table: E1, E2, A3,
 /// A2, A1 and A0.
@@ -43,7 +43,7 @@ fn the_outputs_follow_the_truth_table() {
         "H L  X X X X  H H H H H H H H H H H H H H H H",
         "H H  X X X X  H H H H H H H H H H H H H H H H",
     ];
-    check_function_table(chip(Timing::MAX_25C_4V5), &rows);
+    function_table_check(chip(Timing::MAX_25C_4V5), &rows);
 }
 
 /// An unknown address input leaves every output unknown only while both enables
@@ -106,14 +106,14 @@ fn another_driver_on_an_output_is_a_contention() {
 #[test]
 fn the_pinout_follows_the_datasheet() {
     use super::{CD74HC154, pinout};
-    use crate::testing::{check_pinout, package_nets, pin_number};
+    use crate::testing::{package_nets, pin_number, pinout_check};
 
     let wiring = CD74HC154.wiring(package_nets(&CD74HC154));
     let pins = pinout(&|pin| wiring.pads[pin]);
     assert_eq!(pins.address.map(pin_number), [23, 22, 21, 20]);
     assert_eq!([pins.e1, pins.e2].map(pin_number), [18, 19]);
     assert_eq!(pins.y.map(pin_number), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17]);
-    check_pinout(&CD74HC154, pins.address.into_iter().chain([pins.e1, pins.e2]).chain(pins.y));
+    pinout_check(&CD74HC154, pins.address.into_iter().chain([pins.e1, pins.e2]).chain(pins.y));
 }
 
 /// Pages 4 and 5, HC types: each delay at 2 V, where there is no typical one,
@@ -126,7 +126,7 @@ fn each_delay_has_a_parameter() {
     use super::{CD74_2V, CD74_4V5, Timing};
 
     let mut sim = Sim::new();
-    let u1 = sim.add_component("U1", None);
+    let u1 = sim.component_add("U1", None);
     let sim = sim.build(u1);
     let of = |table: Table, param| Timing::of(&Parameters::new(table).params(param), &sim);
     assert_eq!(of(CD74_4V5, Param::Typical), Timing::TYPICAL_5V);

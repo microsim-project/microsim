@@ -68,7 +68,7 @@ pub(crate) trait Thumb2: Stepping {
 
     /// Write r0 to r14. PC is written by [`branch_to`](Thumb2::branch_to)
     /// and [`bx_write_pc`](Thumb2::bx_write_pc).
-    fn set_reg(&mut self, n: usize, value: u32);
+    fn reg_set(&mut self, n: usize, value: u32);
 
     /// The address of the instruction being executed.
     fn at(&self) -> u32;
@@ -142,20 +142,20 @@ pub(crate) trait Thumb2: Stepping {
         self.apsr() >> bit & 1 != 0
     }
 
-    fn set_flag(&mut self, bit: u32, value: bool) {
+    fn flag_set(&mut self, bit: u32, value: bool) {
         let apsr = self.apsr_mut();
         *apsr = (*apsr & !(1 << bit)) | u32::from(value) << bit;
     }
 
     fn set_nz(&mut self, result: u32) {
-        self.set_flag(flag::N, result >> 31 != 0);
-        self.set_flag(flag::Z, result == 0);
+        self.flag_set(flag::N, result >> 31 != 0);
+        self.flag_set(flag::Z, result == 0);
     }
 
-    fn set_nzcv(&mut self, result: u32, carry: bool, overflow: bool) {
+    fn nzcv_set(&mut self, result: u32, carry: bool, overflow: bool) {
         self.set_nz(result);
-        self.set_flag(flag::C, carry);
-        self.set_flag(flag::V, overflow);
+        self.flag_set(flag::C, carry);
+        self.flag_set(flag::V, overflow);
     }
 
     /// An UNDEFINED encoding.

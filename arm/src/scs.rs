@@ -196,18 +196,18 @@ impl Scs {
     /// Interrupts are level-sensitive: a line that is high makes its
     /// interrupt pending whenever the interrupt is not active, including
     /// after its handler returns or software clears it.
-    pub fn set_lines(&mut self, lines: u32) -> Requests {
+    pub fn lines_set(&mut self, lines: u32) -> Requests {
         self.lines = lines & self.irq_mask();
         self.latch()
     }
 
     /// The NMI's line from the chip, which is level-sensitive too.
-    pub fn set_nmi_line(&mut self, line: bool) {
+    pub fn nmi_line_set(&mut self, line: bool) {
         self.nmi_line = line;
-        self.latch_nmi();
+        self.nmi_latch();
     }
 
-    fn latch_nmi(&mut self) {
+    fn nmi_latch(&mut self) {
         if self.nmi_line && !self.is_active(NMI) {
             self.set_pending(NMI);
         }
@@ -215,7 +215,7 @@ impl Scs {
 
     /// Make the interrupts of high lines pending.
     pub fn latch(&mut self) -> Requests {
-        self.latch_nmi();
+        self.nmi_latch();
         let active_irqs = (self.active >> IRQ0) as u32;
         self.pend_irqs(self.lines & !active_irqs)
     }
@@ -243,13 +243,13 @@ impl Scs {
     }
 
     /// Stop SysTick's clocks at `cycle`, as deep sleep does.
-    pub(crate) fn stop_systick(&mut self, cycle: u64) {
+    pub(crate) fn systick_stop(&mut self, cycle: u64) {
         self.sync(cycle);
         self.systick.stop(cycle);
     }
 
     /// Start SysTick's clocks again at `cycle`.
-    pub(crate) fn start_systick(&mut self, cycle: u64) {
+    pub(crate) fn systick_start(&mut self, cycle: u64) {
         self.systick.start(cycle);
     }
 
@@ -428,10 +428,10 @@ mod tests {
     #[test]
     fn a_high_line_keeps_its_interrupt_pending() {
         let mut scs = scs();
-        scs.set_lines(0b10);
+        scs.lines_set(0b10);
         scs.write(reg::NVIC_ICPR, 0b10, 0, 0).unwrap();
         assert_eq!(scs.read(reg::NVIC_ISPR, 0, 0), Ok(0b10));
-        scs.set_lines(0);
+        scs.lines_set(0);
         scs.write(reg::NVIC_ICPR, 0b10, 0, 0).unwrap();
         assert_eq!(scs.read(reg::NVIC_ISPR, 0, 0), Ok(0));
     }

@@ -18,9 +18,9 @@ fn chip() -> Bench {
         b.mcu.write(port, Size::Word, moder & !pins | 0b1010 & pins).unwrap();
     }
     let miso = b.mcu.pad("PA1").unwrap();
-    let outside = b.mcu.sim.add_component("outside", None);
-    b.mcu.sim.set_rails(outside, b.mcu.rails);
-    let driver = b.mcu.nets_mut().add_driver(miso, outside, Electrical::PLACEHOLDER);
+    let outside = b.mcu.sim.component_add("outside", None);
+    b.mcu.sim.rails_set(outside, b.mcu.rails);
+    let driver = b.mcu.nets_mut().driver_add(miso, outside, Electrical::PLACEHOLDER);
     b.mcu.drive(driver, Drive::High);
     b
 }

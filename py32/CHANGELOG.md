@@ -2,8 +2,10 @@
 
 What changes for users of `microsim-py32`.
 
-## 0.2.1 (unreleased)
+## 0.3.0 (unreleased)
 
+- Breaking: uses `microsim-arm` 0.3.0, `microsim-core` 0.3.0, `microsim-desc`
+  0.3.0, `microsim-proto` 0.3.0 and `microsim-stm32` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.
 - PY32F07x: The PLL triples 16 MHz too, which its manual requires for the USB
   device.
@@ -19,7 +21,6 @@ What changes for users of `microsim-py32`.
 - A timer's register that holds 0 can be read without the timer's clock.
 - A write that disables a channel of the DMA can change the other bits of
   DMA_CCRx.
-- Uses `microsim-stm32` 0.2.1 and `microsim-proto` 0.2.1.
 
 ## 0.2.0
 

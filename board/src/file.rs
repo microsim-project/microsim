@@ -229,14 +229,14 @@ impl File {
         let mut components = BTreeMap::new();
         for (reference, component) in raw.component {
             let key = format!("component.{reference}");
-            check_name(&key, &reference)?;
+            name_check(&key, &reference)?;
             components.insert(reference, component.check(&key)?);
         }
         let mut supplies = BTreeMap::new();
         for (net, supply) in raw.power {
             let key = format!("power.{net}");
-            check_name(&key, &net)?;
-            check_name(&format!("{key}.reference"), &supply.reference)?;
+            name_check(&key, &net)?;
+            name_check(&format!("{key}.reference"), &supply.reference)?;
             let voltage = quantity(&format!("{key}.voltage"), &supply.voltage)?;
             if voltage <= Voltage::default() {
                 let why = "a supply holds its net above the reference, not at it or below";
@@ -245,7 +245,7 @@ impl File {
             supplies.insert(net, Supply { voltage, reference: supply.reference });
         }
         for name in raw.pins.keys() {
-            check_name(&format!("pins.{name}"), name)?;
+            name_check(&format!("pins.{name}"), name)?;
         }
         let pins = wiring("pins", raw.pins)?;
         let firmware = raw
@@ -264,7 +264,7 @@ impl File {
         if self.name.is_empty() {
             return invalid("name", "it is empty");
         }
-        self.check_firmware()?;
+        self.firmware_check()?;
         for (key, on) in self.wires() {
             self.check_on(&key, on)?;
         }
@@ -274,7 +274,7 @@ impl File {
         nets::check(self)
     }
 
-    fn check_firmware(&self) -> Result<(), Error> {
+    fn firmware_check(&self) -> Result<(), Error> {
         let Some(Firmware { component, address }) = &self.firmware else { return Ok(()) };
         let key = "firmware.component";
         match self.components.get(component).map(|component| &component.kind) {
@@ -337,7 +337,7 @@ fn list(names: &[&str]) -> String {
 
 /// Refuse a name of a net, of a component or of a board's pin that a pin could
 /// not be put on.
-fn check_name(key: &str, name: &str) -> Result<(), Error> {
+fn name_check(key: &str, name: &str) -> Result<(), Error> {
     match name {
         "" => invalid(key, "the name is empty"),
         name if name.contains('.') => {

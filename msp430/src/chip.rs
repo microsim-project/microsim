@@ -87,7 +87,7 @@ use microsim_core::units::Ratio;
 use microsim_core::{ComponentFault, ComponentId, FindingKind, Lines};
 use microsim_desc::{
     Chip as Description, Function, Pad, PadDrivers, Peripheral as PeripheralDescription,
-    Thresholds, set_param,
+    Thresholds, param_set,
 };
 use microsim_loader::{LoadError, Segment};
 
@@ -248,14 +248,14 @@ impl Config {
     /// `"td(BOR)"`, to one of the datasheet's values or to a value of its
     /// own within the datasheet's limits. See [`microsim_core::param`].
     pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
-        self.set_param(symbol, &value, false)
+        self.param_set(symbol, &value, false)
     }
 
     /// Set the parameter `symbol` as [`Config::param`] does, but to a value
     /// outside the datasheet's limits too, as of a chip out of its
     /// specification.
     pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
-        self.set_param(symbol, &value, true)
+        self.param_set(symbol, &value, true)
     }
 
     /// Choose which of its datasheet's values each parameter takes that is
@@ -265,14 +265,14 @@ impl Config {
         self
     }
 
-    fn set_param(
+    fn param_set(
         mut self,
         symbol: &str,
         value: &dyn Parameter,
         force: bool,
     ) -> Result<Config, SetupError> {
         let device = self.device;
-        set_param(
+        param_set(
             &device.name,
             &device.parameters,
             &pads(device),
@@ -473,7 +473,7 @@ fn place_counting(mut chip: Chip, device: &Description) -> Chip {
             &peripheral.kind[..],
             "usci_a" | "usci_b" | "timer_a3" | "adc10" | "wdt_plus" | "comparator_a_plus"
         ) {
-            let domain = chip.add_following_oscillator();
+            let domain = chip.oscillator_add_following();
             chip.place(PeripheralId::from_index(index), domain);
         }
     }
@@ -513,7 +513,7 @@ fn push_wired(
 
 /// Add the USCI `peripheral` of `device`, A or B, to `peripherals`, on
 /// `pins` and with the functions in `functions`, on a supply on `rails`.
-fn push_usci(
+fn usci_push(
     device: &Description,
     peripheral: &PeripheralDescription,
     (pins, functions, rails): (&Pins, &Functions, Rails),
@@ -525,7 +525,7 @@ fn push_usci(
     match &peripheral.kind[..] {
         "usci_a" => {
             let txd = functions.outputs[&format!("{name}.TXD")];
-            let driver = sim.add_driver(txd, INTERNAL);
+            let driver = sim.driver_add(txd, INTERNAL);
             // SLAS735J, "USCI (UART Mode)": fUSCI is at most fSYSTEM.
             let limit = system_limit(device, rails)?;
             let new = usci_a::new(device, peripheral, pins, (txd, driver), (drivers, limit))?;
@@ -588,7 +588,7 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
         let name = &peripheral.name;
         for x in 0..timer_a::blocks(peripheral) {
             let output = format!("{name}.OUT{x}");
-            functions.outputs.insert(output.clone(), sim.add_net(output));
+            functions.outputs.insert(output.clone(), sim.net_add(output));
             functions.inputs.insert(format!("{name}.CCI{x}A"));
             functions.inputs.insert(format!("{name}.CCI{x}B"));
         }
@@ -602,24 +602,24 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
         outputs.extend(own.iter().filter(|&&signal| signal != "RXD"));
         inputs.extend(own.iter().filter(|&&signal| signal != "TXD"));
         for output in outputs.into_iter().map(|signal| format!("{name}.{signal}")) {
-            functions.outputs.insert(output.clone(), sim.add_net(output));
+            functions.outputs.insert(output.clone(), sim.net_add(output));
         }
         functions.inputs.extend(inputs.into_iter().map(|signal| format!("{name}.{signal}")));
     }
     for peripheral in device.peripherals.iter().filter(|p| p.kind == "adc10") {
         for (_, y) in channels_of(device, &peripheral.name, "A") {
             let name = format!("{}.A{y}", peripheral.name);
-            functions.analog.insert(name.clone(), sim.add_net(format!("{name}.AE")));
+            functions.analog.insert(name.clone(), sim.net_add(format!("{name}.AE")));
         }
     }
     for peripheral in device.peripherals.iter().filter(|p| p.kind == "comparator_a_plus") {
         let name = &peripheral.name;
         for (_, y) in channels_of(device, name, "CA") {
             let name = format!("{name}.CA{y}");
-            functions.analog.insert(name.clone(), sim.add_net(format!("{name}.AE")));
+            functions.analog.insert(name.clone(), sim.net_add(format!("{name}.AE")));
         }
         let output = format!("{name}.CAOUT");
-        functions.outputs.insert(output.clone(), sim.add_net(output));
+        functions.outputs.insert(output.clone(), sim.net_add(output));
     }
     functions
 }
@@ -664,7 +664,7 @@ fn new_adc10(
         let net = functions.analog[&format!("{name}.A{y}")];
         // ADC10AE0's bits are A0 to A7, and ADC10AE1's 4 to 7 are A12 to
         // A15, so that bit y of both is Ay. SLAU144K tables 22-6 and 22-7.
-        enables.push((y, sim.add_driver(net, INTERNAL)));
+        enables.push((y, sim.driver_add(net, INTERNAL)));
     }
     let timer =
         device.peripherals.iter().find(|p| p.kind == "timer_a3" && p.n.as_deref() == Some("0"));
@@ -680,7 +680,7 @@ fn new_adc10(
     let flash = flash.collect::<Option<_>>().ok_or("a memory of it has no size")?;
     let vref_output = carries("VREF+").and_then(|net| {
         let channel = channels.iter().position(|&channel| channel == Some(net))?;
-        let driver = sim.add_driver(net, adc10::VREF_OUTPUT);
+        let driver = sim.driver_add(net, adc10::VREF_OUTPUT);
         sim.push_pull(driver, "VREF+");
         Some((driver, channel as u16))
     });
@@ -721,11 +721,11 @@ fn new_comp_a(
         let y = usize::from(y);
         nets[y] = pins.get(&pad).map(|pin| pin.net);
         let net = functions.analog[&format!("{name}.CA{y}")];
-        enables[y] = Some(sim.add_driver(net, INTERNAL));
+        enables[y] = Some(sim.driver_add(net, INTERNAL));
     }
-    let out = sim.add_driver(functions.outputs[&format!("{name}.CAOUT")], INTERNAL);
+    let out = sim.driver_add(functions.outputs[&format!("{name}.CAOUT")], INTERNAL);
     let mut crossing =
-        || sim.nets_mut().add_movable_crossing(rails.gnd, rails.gnd, 1.0, Time::ZERO);
+        || sim.nets_mut().crossing_add_movable(rails.gnd, rails.gnd, 1.0, Time::ZERO);
     let (crossing, supply) = (crossing(), [crossing(), crossing()]);
     let wiring = comp_a::Wiring { pins: nets, enables, out, crossing, supply, rails };
     let component = sim.component();
@@ -767,7 +767,7 @@ fn usci(peripheral: &PeripheralDescription) -> bool {
 fn spi_drivers(name: &str, functions: &Functions, sim: &mut Builder) -> spi::Drivers {
     let net = |signal| functions.outputs[&format!("{name}.{signal}")];
     let [clk, simo, somi] =
-        ["CLK", "SIMO", "SOMI"].map(|signal| sim.add_driver(net(signal), INTERNAL));
+        ["CLK", "SIMO", "SOMI"].map(|signal| sim.driver_add(net(signal), INTERNAL));
     spi::Drivers { clk, simo, somi }
 }
 
@@ -775,13 +775,13 @@ fn spi_drivers(name: &str, functions: &Functions, sim: &mut Builder) -> spi::Dri
 /// `functions`.
 fn i2c_drivers(name: &str, functions: &Functions, sim: &mut Builder) -> i2c::Drivers {
     let net = |signal| functions.outputs[&format!("{name}.{signal}")];
-    let [scl, sda] = ["SCL", "SDA"].map(|signal| sim.add_driver(net(signal), INTERNAL));
+    let [scl, sda] = ["SCL", "SDA"].map(|signal| sim.driver_add(net(signal), INTERNAL));
     i2c::Drivers { scl, sda }
 }
 
 /// Gives the flash controller `id` the memories of `device` other than
 /// RAM in `map`, as the core's writes to them go to it.
-fn claim_memories(device: &Description, map: &mut AddressMap, id: PeripheralId) {
+fn memories_claim(device: &Description, map: &mut AddressMap, id: PeripheralId) {
     for memory in device.memories.iter().filter(|memory| memory.name != "ram") {
         let size = memory.size.unwrap_or(0);
         map.claim(memory.start, memory.start + size - 1, id);
@@ -790,7 +790,7 @@ fn claim_memories(device: &Description, map: &mut AddressMap, id: PeripheralId) 
 
 /// Writes segment A of `memory` with the DCO's `calibrated` settings and
 /// the ADC10's calibration `adc10`, see [`tlv::segment_a`].
-fn write_segment_a(
+fn segment_a_write(
     memory: &mut Memory,
     calibrated: &[(Calibrated, u8, u8, u64)],
     adc10: Option<Adc10Calibration>,
@@ -819,7 +819,7 @@ fn new_timer(
 ) -> Result<timer_a::Timer<Shared>, String> {
     let name = &peripheral.name;
     let outputs: Vec<_> = (0..timer_a::blocks(peripheral))
-        .map(|x| sim.add_driver(functions.outputs[&format!("{name}.OUT{x}")], INTERNAL))
+        .map(|x| sim.driver_add(functions.outputs[&format!("{name}.OUT{x}")], INTERNAL))
         .collect();
     let mut internal = BTreeMap::new();
     let comparator = device.peripherals.iter().find(|p| p.kind == "comparator_a_plus");
@@ -827,7 +827,7 @@ fn new_timer(
     if let (Some(&net), Some("0")) = (caout, peripheral.n.as_deref()) {
         let thresholds = device.thresholds.iter().map(Thresholds::by_supply).collect();
         let now = sim.now();
-        let input = sim.nets_mut().add_input(net, rails, thresholds, now);
+        let input = sim.nets_mut().input_add(net, rails, thresholds, now);
         internal.insert("CCI1B".to_owned(), timer_a::Signal::Output(Pin { net, input }));
     }
     if peripheral.n.as_deref() == Some("0") {
@@ -1275,7 +1275,7 @@ impl Core for Processor {
                 "flash" => {
                     let new = flash::new(device, peripheral).map_err(refuse)?;
                     let id = peripherals.push(name, new);
-                    claim_memories(device, &mut map, id);
+                    memories_claim(device, &mut map, id);
                     *flash_id.insert(id)
                 }
                 "port" | "port_no_interrupt" | "timer_a3" | "comparator_a_plus" => {
@@ -1284,7 +1284,7 @@ impl Core for Processor {
                 }
                 "usci_a" | "usci_b" if usci(peripheral) => {
                     let wired = (&pins, &functions, rails);
-                    push_usci(device, peripheral, wired, &mut peripherals, sim).map_err(refuse)?
+                    usci_push(device, peripheral, wired, &mut peripherals, sim).map_err(refuse)?
                 }
                 "adc10" => {
                     let analog = (rails, &params, temperature.clone());
@@ -1307,7 +1307,7 @@ impl Core for Processor {
         let chip = Chip::new(Io::new(peripherals, map), hz).with_shared(SharedState::new(shared));
         let chip = place_counting(chip, device);
         let mut memory = Memory::new(device).map_err(refuse)?;
-        write_segment_a(&mut memory, &calibrated, adc10).map_err(refuse)?;
+        segment_a_write(&mut memory, &calibrated, adc10).map_err(refuse)?;
         let processor = Processor::new(flash_id, adc10_id);
         Ok(Machine::new(device.name.clone(), processor, memory, chip, nets(&pins)))
     }
@@ -1342,7 +1342,7 @@ impl Core for Processor {
             self.cpu.skip_until(self.cpu.now() + halts);
             return Ok(CoreStep::Running);
         }
-        self.cpu.set_requests(requests(lines));
+        self.cpu.requests_set(requests(lines));
         let wake = self.wake(chip)?;
         if wake > 0 {
             self.cpu.skip_until(self.cpu.now() + wake);
@@ -1353,7 +1353,7 @@ impl Core for Processor {
         // SLAU144K section 7.3.4: "Interrupts are automatically disabled
         // during any flash operation" on the MSP430G2xx.
         let lines = if busy.is_some_and(|busy| busy.busy) { 0 } else { lines };
-        self.cpu.set_requests(requests(lines));
+        self.cpu.requests_set(requests(lines));
         let before = self.cpu.registers();
         let step = self.cpu.step(&mut ChipBus { mem, busy })?;
         self.stepped(step, Some(before), mem)
@@ -1384,7 +1384,7 @@ impl Core for Processor {
 
     fn has_work(&mut self, lines: &Lines) -> bool {
         let lines = lines.low();
-        self.cpu.set_requests(requests(lines));
+        self.cpu.requests_set(requests(lines));
         self.cpu.next_interrupt().is_some()
     }
 

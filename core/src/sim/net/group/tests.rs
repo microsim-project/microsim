@@ -22,7 +22,7 @@ impl Bench {
     /// Rails 5 V apart.
     fn new() -> Bench {
         let mut bench = Bench::without_source();
-        bench.nets.add_source(bench.rails.vcc, bench.rails.gnd, 5.0);
+        bench.nets.source_add(bench.rails.vcc, bench.rails.gnd, 5.0);
         bench
     }
 
@@ -30,7 +30,7 @@ impl Bench {
     fn without_source() -> Bench {
         let mut nets = Nets::new();
         let rails = Rails { vcc: nets.add("VCC"), gnd: nets.add("GND") };
-        nets.set_rails(BENCH, rails);
+        nets.rails_set(BENCH, rails);
         Bench { nets, rails }
     }
 
@@ -44,17 +44,17 @@ impl Bench {
 
     fn resistor_at(&mut self, ends: [NetId; 2], ohms: u64, time: Time) {
         let resistance = Resistance::from_ohms(ohms);
-        self.nets.add_element(R, Element::Resistor { ends, resistance }, time);
+        self.nets.element_add(R, Element::Resistor { ends, resistance }, time);
     }
 
     fn capacitor(&mut self, ends: [NetId; 2]) {
         let capacitance = Capacitance::from_nf(100);
-        self.nets.add_element(C, Element::Capacitor { ends, capacitance }, Time::ZERO);
+        self.nets.element_add(C, Element::Capacitor { ends, capacitance }, Time::ZERO);
     }
 
     /// A driver of `net` that drives `drive`.
     fn drive(&mut self, net: NetId, drive: Drive) -> DriverId {
-        let driver = self.nets.add_driver(net, BENCH, Electrical::PLACEHOLDER);
+        let driver = self.nets.driver_add(net, BENCH, Electrical::PLACEHOLDER);
         self.nets.drive(driver, drive, Time::ZERO);
         driver
     }
@@ -66,7 +66,7 @@ impl Bench {
     /// An input on `net` with the thresholds of CMOS.
     fn input(&mut self, net: NetId) -> InputId {
         let cmos = Thresholds { low: Threshold::of_supply(0.3), high: Threshold::of_supply(0.7) };
-        self.nets.add_input(net, self.rails, cmos.always().to_vec(), Time::ZERO)
+        self.nets.input_add(net, self.rails, cmos.always().to_vec(), Time::ZERO)
     }
 }
 
@@ -94,7 +94,7 @@ fn a_net_behind_resistors_follows_the_output_before_them() {
         (30, Drive::PullUp, Level::High, Some(5.0)),
         (40, Drive::HighZ, Level::Floating, None),
     ] {
-        while b.nets.take_change().is_some() {}
+        while b.nets.change_take().is_some() {}
         let at = Time::from_ns(ns);
         b.nets.drive(driver, drive, at);
         for net in [near, middle, far] {
@@ -102,7 +102,7 @@ fn a_net_behind_resistors_follows_the_output_before_them() {
             assert_eq!(b.nets.stretch_at(net, at), (at, level));
         }
         assert_eq!(b.nets.reading_at(input, at), level);
-        assert_eq!(b.nets.take_change(), Some(far), "{drive:?} wakes who waits for the net");
+        assert_eq!(b.nets.change_take(), Some(far), "{drive:?} wakes who waits for the net");
     }
 }
 
@@ -120,8 +120,8 @@ fn outputs_that_oppose_each_other_through_a_resistor_divide_and_are_no_short() {
     assert_near(b.volts(high), 5.0 - 5.0 * 25.0 / 1_050.0);
     assert_near(b.volts(low), 5.0 * 25.0 / 1_050.0);
     assert_eq!((b.nets.level(high), b.nets.level(low)), (Level::High, Level::Low));
-    assert_eq!((b.nets.take_short(), b.nets.take_contention()), (None, None));
-    assert_eq!(b.nets.take_overcurrent(), None);
+    assert_eq!((b.nets.short_take(), b.nets.contention_take()), (None, None));
+    assert_eq!(b.nets.overcurrent_take(), None);
 }
 
 /// 5 V over 25 Ω, 50 Ω and 25 Ω is 50 mA, through an output that may carry
@@ -136,17 +136,17 @@ fn an_output_that_carries_too_much_through_a_resistor_is_found() {
         max_source: max_current,
         ..Electrical::PLACEHOLDER
     };
-    let output = b.nets.add_driver(weak, BENCH, limited(0.040));
+    let output = b.nets.driver_add(weak, BENCH, limited(0.040));
     b.nets.drive(output, Drive::High, Time::ZERO);
-    let other = b.nets.add_driver(strong, BENCH, limited(0.060));
+    let other = b.nets.driver_add(strong, BENCH, limited(0.060));
     b.nets.settle();
-    assert_eq!(b.nets.take_overcurrent(), None);
+    assert_eq!(b.nets.overcurrent_take(), None);
     b.nets.drive(other, Drive::Low, Time::from_ns(10));
     b.nets.settle();
-    let over = b.nets.take_overcurrent().expect("too much current");
+    let over = b.nets.overcurrent_take().expect("too much current");
     assert_eq!((over.net, over.time), (weak, Time::from_ns(10)));
     assert!((over.amps - 0.050).abs() < 1e-12, "{} A", over.amps);
-    assert_eq!(b.nets.take_overcurrent(), None);
+    assert_eq!(b.nets.overcurrent_take(), None);
 }
 
 /// The output of an R-2R ladder of 4 bits is at the code's sixteenths of the
@@ -212,7 +212,7 @@ fn a_resistor_to_any_supply_pulls_to_that_supply() {
     let [net, supply] = b.nets();
     b.resistor([net, supply], 10_000);
     assert_eq!(b.volts(net), None, "nothing holds the supply yet");
-    b.nets.add_source(supply, b.rails.gnd, 3.3);
+    b.nets.source_add(supply, b.rails.gnd, 3.3);
     assert_eq!((b.nets.level(net), b.volts(net)), (Level::High, Some(3.3)));
     b.drive(net, Drive::Low);
     assert_near(b.volts(net), 3.3 * 25.0 / 10_025.0);
@@ -227,7 +227,7 @@ fn a_net_that_becomes_a_supply_parts_what_it_connected() {
     b.resistor([middle, right], 1_000);
     b.capacitor([right, middle]);
     assert_eq!(b.nets.unsolved(left), [C]);
-    b.nets.add_source(middle, b.rails.gnd, 2.0);
+    b.nets.source_add(middle, b.rails.gnd, 2.0);
     assert_eq!((b.nets.level(left), b.volts(left)), (Level::High, Some(2.0)));
     assert_eq!(b.nets.unsolved(left), []);
     assert_eq!(b.nets.unsolved(middle), []);
@@ -241,9 +241,9 @@ fn a_net_behind_a_resistor_follows_a_switched_supply() {
     let mut b = Bench::new();
     let [switched, net] = b.nets();
     let rails = Rails { vcc: switched, gnd: b.rails.gnd };
-    b.nets.set_rails(C, rails);
+    b.nets.rails_set(C, rails);
     let [unused] = b.nets();
-    b.nets.add_driver(unused, C, Electrical::PLACEHOLDER);
+    b.nets.driver_add(unused, C, Electrical::PLACEHOLDER);
     b.resistor([switched, net], 1_000);
     let input = b.input(net);
     let switch = b.drive(switched, Drive::High);
@@ -326,8 +326,8 @@ fn resistances_far_apart_are_solved_as_exactly() {
     let Rails { vcc, gnd } = b.rails;
     b.resistor([vcc, top], 10_000_000);
     let resistance = Resistance::from_uohms(1_000);
-    b.nets.add_element(R, Element::Resistor { ends: [top, middle], resistance }, Time::ZERO);
-    b.nets.add_element(R, Element::Resistor { ends: [middle, bottom], resistance }, Time::ZERO);
+    b.nets.element_add(R, Element::Resistor { ends: [top, middle], resistance }, Time::ZERO);
+    b.nets.element_add(R, Element::Resistor { ends: [middle, bottom], resistance }, Time::ZERO);
     b.resistor([bottom, gnd], 10_000_000);
     let amps = 5.0 / (20_000_000.0 + 0.002);
     let volts = b.nets.voltage(top, bottom).unwrap();
@@ -356,7 +356,7 @@ fn the_currents_into_every_net_add_up_to_zero() {
         let mut b = Bench::new();
         let leaves: [NetId; 7] = b.nets();
         let [third] = b.nets();
-        b.nets.add_source(third, b.rails.gnd, 3.3);
+        b.nets.source_add(third, b.rails.gnd, 3.3);
         let all: Vec<NetId> = leaves.into_iter().chain([third, b.rails.vcc]).collect();
         let mut resistors = Vec::new();
         for _ in 0..random.below(12) {
@@ -429,10 +429,10 @@ fn a_net_that_pulls_oppose_pulls_those_behind_it_both_ways() {
 fn a_pull_resistor_on_a_net_of_a_group_is_counted_once() {
     let mut b = Bench::new();
     let [pulled, output] = b.nets();
-    b.nets.set_rails(C, b.rails);
+    b.nets.rails_set(C, b.rails);
     let resistance = Resistance::from_ohms(10_000);
     let pull = Element::Resistor { ends: [b.rails.vcc, pulled], resistance };
-    b.nets.add_element(C, pull, Time::ZERO);
+    b.nets.element_add(C, pull, Time::ZERO);
     b.resistor([pulled, output], 10_000);
     b.drive(output, Drive::Low);
     assert_near(b.volts(pulled), 5.0 * 10_025.0 / 20_025.0);
@@ -442,8 +442,8 @@ fn a_pull_resistor_on_a_net_of_a_group_is_counted_once() {
 fn second_circuit(b: &mut Bench, net: NetId) -> Rails {
     let [vcc, gnd] = b.nets();
     let rails = Rails { vcc, gnd };
-    b.nets.add_source(vcc, gnd, 3.0);
-    let driver = b.nets.add_driver_on(net, C, rails, Electrical::PLACEHOLDER);
+    b.nets.source_add(vcc, gnd, 3.0);
+    let driver = b.nets.driver_add_on(net, C, rails, Electrical::PLACEHOLDER);
     b.nets.drive(driver, Drive::Low, Time::ZERO);
     rails
 }
