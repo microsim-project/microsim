@@ -11,7 +11,7 @@ use microsim_avr::{Device, atmega16u2, atmega32u4};
 use microsim_core::Fault;
 use microsim_core::sim::net::{Drive, Electrical};
 use microsim_core::sim::{Builder, Stop, Time};
-use microsim_devices::usb::descriptor::TransferType;
+use microsim_devices::usb::descriptor::{Configuration, Interface, TransferType};
 use microsim_devices::usb::{ControlError, Host, Recipient, RequestError, Stage, TransferError};
 use microsim_loader::{EM_AVR, elf_parse};
 use microsim_proto::usb::Pins;
@@ -71,8 +71,17 @@ fn run<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
     script: impl FnOnce(Host) -> F + Send + 'static,
 ) -> Result<T, Fault> {
     let config = Config::new((target.device)()).fuses(&target.fuses).skip_start_up();
-    let mut mcu: Standalone = on_16_mhz(config, target.xtal);
-    mcu.load(&elf_parse(&std::fs::read(target.elf).unwrap(), EM_AVR).unwrap()).unwrap();
+    run_on(on_16_mhz(config, target.xtal), target.elf, host_on, script)
+}
+
+/// As [`run`], for the device in `elf` on `mcu` and the host that `host` makes.
+fn run_on<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
+    mut mcu: Standalone,
+    elf: &str,
+    host: impl FnOnce(&mut Builder<'_>, Pins) -> Host,
+    script: impl FnOnce(Host) -> F + Send + 'static,
+) -> Result<T, Fault> {
+    mcu.load(&elf_parse(&std::fs::read(elf).unwrap(), EM_AVR).unwrap()).unwrap();
     let pins = Pins { dp: mcu.pad("DP").unwrap(), dm: mcu.pad("DM").unwrap() };
     let vbus = mcu.pad("VBUS").ok();
     let mut socket = mcu.sim.component_build("J1", None).on(mcu.rails);
@@ -80,7 +89,7 @@ fn run<T: Send + 'static, F: Future<Output = T> + Send + 'static>(
         let driver = socket.driver_add(vbus, Electrical::PLACEHOLDER);
         socket.drive(driver, Drive::High);
     }
-    let host = host_on(&mut socket, pins);
+    let host = host(&mut socket, pins);
     let task = socket.spawn(|cx| async move {
         cx.until(Time::from_ms(5)).await;
         let result = script(host).await;
@@ -106,19 +115,23 @@ fn a_host_enumerates_the_device() {
         assert_eq!((found.language, found.strings), (Some(0x0409), strings));
 
         let [configuration] = &found.configurations[..] else { panic!("one configuration") };
-        let [interface] = &configuration.interfaces[..] else { panic!("one interface") };
-        let endpoints: Vec<_> = interface
-            .endpoints
-            .iter()
-            .map(|endpoint| (endpoint.address, endpoint.transfer_type()))
-            .collect();
-        let expected = [
-            (0x81, TransferType::Interrupt),
-            (0x03, TransferType::Bulk),
-            (0x84, TransferType::Bulk),
-        ];
-        assert_eq!(endpoints, expected);
+        let settings = [TransferType::Bulk, TransferType::Isochronous].map(endpoints_of);
+        assert_eq!(endpoints(configuration), settings);
     }
+}
+
+/// The endpoints of each alternate setting of a configuration's interface.
+fn endpoints(configuration: &Configuration) -> Vec<Vec<(u8, TransferType)>> {
+    let endpoints = |interface: &Interface| {
+        let endpoints = interface.endpoints.iter();
+        endpoints.map(|endpoint| (endpoint.address, endpoint.transfer_type())).collect()
+    };
+    configuration.interfaces.iter().map(endpoints).collect()
+}
+
+/// The endpoints of the device's interface, with 3 and 4 of type `data`.
+fn endpoints_of(data: TransferType) -> Vec<(u8, TransferType)> {
+    vec![(0x81, TransferType::Interrupt), (0x03, data), (0x84, data)]
 }
 
 /// Section 9.4.7: the host selects the configuration, which GET_CONFIGURATION
@@ -221,4 +234,87 @@ fn the_host_halts_an_endpoint_and_clears_the_halt() {
 /// SET_FEATURE of ENDPOINT_HALT for the endpoint at `address` (section 9.4.9).
 fn halt(address: u8) -> [u8; 8] {
     [0x02, 3, 0, 0, address, 0, 0, 0]
+}
+
+/// Section 9.4.10: the host selects the interface's alternate setting, whose
+/// data endpoints are isochronous. Section 5.6: a packet in each frame, without
+/// a handshake. The device sends an empty one while it has nothing to send
+/// back.
+#[test]
+fn isochronous_data_comes_back_a_frame_later() {
+    for target in &TARGETS {
+        let size = target.bulk;
+        let packet = move |n: u8| vec![n; size - usize::from(n)];
+        let script = move |mut host: Host| async move {
+            let Pipes { mut control, output, input } = configure(&mut host, size).await;
+            host.interface_set(&mut control, 0, 1).await.unwrap();
+            let mut back = vec![host.isochronous_in(&input).await.unwrap()];
+            for n in 0..5 {
+                host.isochronous_out(&output, &packet(n)).await.unwrap();
+                back.push(host.isochronous_in(&input).await.unwrap());
+            }
+            back
+        };
+        let expected = (0..5).map(|n| plus_one(&packet(n)));
+        let expected: Vec<_> = std::iter::once(vec![]).chain(expected).collect();
+        assert_eq!(run(target, script).unwrap(), expected);
+    }
+}
+
+/// Section 9.4.9: SET_FEATURE of DEVICE_REMOTE_WAKEUP lets the device wake the
+/// host. Section 7.1.7.7: it signals once the bus has been idle for 5 ms, and
+/// the host then resumes the bus. The device is configured as before.
+#[test]
+fn the_device_wakes_the_host_from_a_suspend() {
+    for target in &TARGETS {
+        let size = target.bulk;
+        let script = move |mut host: Host| async move {
+            let mut pipes = configure(&mut host, size).await;
+            wake_up(&mut host, &mut pipes.control).await;
+            echo(&mut host, &mut pipes, &[1, 2, 3]).await
+        };
+        assert_eq!(run(target, script).unwrap(), Ok(vec![2, 3, 4]));
+    }
+}
+
+/// Let the device wake the host, and suspend the bus until it does.
+async fn wake_up(host: &mut Host, control: &mut Endpoint) {
+    host.control_write(control, [0, 3, 1, 0, 0, 0, 0, 0], &[]).await.unwrap();
+    assert_eq!(host.status_get(control, Recipient::Device).await, Ok(1 << 1));
+    host.suspend().await;
+    host.resumed().await;
+}
+
+/// The device at low speed on an ATmega32U4 without a crystal: the CPU and the
+/// PLL run from the RC oscillator (Atmel-7766J section 21.4). It has only
+/// control and interrupt endpoints (sections 5.6.4 and 5.8.4), of 8 bytes. The
+/// host enumerates it, sends data that comes back, and is woken by it.
+#[test]
+fn a_low_speed_device_works_without_a_crystal() {
+    const ELF: &str =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/usb-device-low-speed.elf");
+    // The RC oscillator without CKDIV8, and neither the boot loader nor HWB.
+    let config = Config::new(atmega32u4::device()).fuses(&[0xE2, 0xD9, 0xFB]).skip_start_up();
+    let host = |socket: &mut Builder<'_>, pins: Pins| {
+        let pull_down = socket.driver_add(pins.dp, Electrical::PLACEHOLDER);
+        socket.drive(pull_down, Drive::PullDown);
+        Host::low_speed(socket, pins, "a USB host")
+    };
+    let script = |mut host: Host| async move {
+        let found = host.enumerate(ADDRESS).await.unwrap();
+        let mut control = found.control;
+        host.configuration_set(&mut control, 1).await.unwrap();
+        let endpoint = |number| Endpoint { max_packet: 8, ..Endpoint::new(ADDRESS, number) };
+        let (mut output, mut input) = (endpoint(3), endpoint(4));
+        let mut back = Vec::new();
+        for data in [&[1, 2, 3, 4, 5, 6, 7, 8][..], &[9]] {
+            host.interrupt_out(&mut output, 10, data).await.unwrap();
+            back.push(host.interrupt_in(&mut input, 10).await.unwrap());
+            wake_up(&mut host, &mut control).await;
+        }
+        (endpoints(&found.configurations[0]), back)
+    };
+    let (endpoints, back) = run_on(Standalone::new(config).unwrap(), ELF, host, script).unwrap();
+    assert_eq!(endpoints, [endpoints_of(TransferType::Interrupt)]);
+    assert_eq!(back, [vec![2, 3, 4, 5, 6, 7, 8, 9], vec![10]]);
 }

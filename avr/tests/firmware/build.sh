@@ -76,9 +76,11 @@ avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o first-different
 avr-gcc -mmcu=atmega2560 -DF_CPU=16000000UL -Os -Wall -Wextra -o triggered.elf triggered.c
 
 # A USB device that answers the standard requests and sends back what it
-# receives, on the ATmega32U4 and the ATmega16U2.
+# receives, on the ATmega32U4 and the ATmega16U2, and at low speed on the
+# ATmega32U4.
 avr-gcc -mmcu=atmega32u4 -Os -Wall -Wextra -o usb-device-32u4.elf usb-device.c
 avr-gcc -mmcu=atmega16u2 -Os -Wall -Wextra -o usb-device-16u2.elf usb-device.c
+avr-gcc -mmcu=atmega32u4 -DLOW_SPEED -Os -Wall -Wextra -o usb-device-low-speed.elf usb-device.c
 
 # What follows builds from Arduino's core for AVR and two versions of LUFA, which
 # are submodules.

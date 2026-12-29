@@ -21,7 +21,7 @@ use microsim_core::sim::{Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_proto::Context;
 use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
-use microsim_proto::usb::{Connection, Event, LineState, Pins, Role, Transceiver};
+use microsim_proto::usb::{Connection, Event, LineState, Pins, Role, Speed, Transceiver};
 
 use super::endpoints::Endpoints;
 use super::endpoints::transactions::{InAnswer, OutAnswer};
@@ -61,6 +61,12 @@ const UNCLOCKED: PeripheralFault = PeripheralFault::Undefined {
            (PLLCSR PLLE, PLOCK)",
 };
 
+/// Section 21.4: "For USB full-speed operation only external crystal oscillator
+/// or external source clock can be used."
+const INACCURATE: PeripheralFault = PeripheralFault::Undefined {
+    what: "USB at full speed with the PLL on the RC oscillator (PLLFRQ PINMUX, CLKSEL0)",
+};
+
 const BROKEN: PeripheralFault = PeripheralFault::Undefined {
     what: "data for a USB isochronous endpoint with an error other than of its CRC",
 };
@@ -95,6 +101,8 @@ pub struct Link {
     clock: UsbClock,
     /// Whether USBCON lets the clock in: USBE set and FRZCLK clear.
     open: bool,
+    /// The speed that the device attaches at.
+    speed: Speed,
     /// The address that the device answers to.
     address: u8,
     /// The device is sending a packet or a remote wake-up.
@@ -118,7 +126,8 @@ impl Link {
     /// edge 0 comes.
     fn running(&self) -> Option<(u64, Time)> {
         match self.clock {
-            UsbClock::Runs { hz, from } if self.open => Some((hz, from)),
+            UsbClock::Runs { is_rc: true, .. } if self.speed == Speed::Full => None,
+            UsbClock::Runs { hz, from, .. } if self.open => Some((hz, from)),
             _ => None,
         }
     }
@@ -139,6 +148,7 @@ impl Link {
     pub(super) fn missing_clock(&self) -> Option<PeripheralFault> {
         match &self.clock {
             _ if !self.open => None,
+            UsbClock::Runs { is_rc: true, .. } if self.speed == Speed::Full => Some(INACCURATE),
             UsbClock::Runs { .. } => None,
             UsbClock::Unusable(what) => Some(PeripheralFault::Undefined { what }),
             UsbClock::Stopped => Some(UNCLOCKED),
@@ -178,9 +188,10 @@ pub(crate) fn clock_from_pll(cx: &mut BusCx, clock: UsbClock) {
     update(cx, |link| link.clock = clock);
 }
 
-/// USBCON lets the clock in if `open`, and the device answers to `address`.
-pub(super) fn set(cx: &mut BusCx, open: bool, address: u8) {
-    update(cx, |link| (link.open, link.address) = (open, address));
+/// USBCON lets the clock in if `open`, and the device is one of `speed` that
+/// answers to `address`.
+pub(super) fn set(cx: &mut BusCx, open: bool, speed: Speed, address: u8) {
+    update(cx, |link| (link.open, link.speed, link.address) = (open, speed, address));
 }
 
 /// Take what was heard since the last time.
@@ -253,7 +264,8 @@ async fn behaviour(cx: Cx<Bus>) {
 
 /// Tell the registers what happens on the bus.
 async fn listen(cx: Cx<Bus>, wires: Wires) {
-    let mut bus = Transceiver::connect(cx, wires.connection, Role::Device);
+    let speed = cx.access(|_, bus| bus.shared::<Shared>().usb.speed);
+    let mut bus = Transceiver::connect(cx, wires.connection.with_speed(speed), Role::Device);
     let mut suspended = false;
     loop {
         let event = if suspended {

@@ -16,15 +16,17 @@
 //! device (section 21.6.2), and while USBE is clear or FRZCLK set only the
 //! registers of section 21.7.3 can be accessed.
 //!
-//! The device attaches to the bus with the pull-up on D+, which UDCON's
-//! DETACH switches, and on the ATmega32U4 VBUS too (sections 21.11 and 22.2).
-//! It pulls D+ to the chip's VCC: the regulator of the USB pads, UVREGE or
+//! The device attaches to the bus with the pull-up on D+, or on D- at low
+//! speed, which the ATmega32U4's LSM selects (section 21.8). UDCON's DETACH
+//! switches it, and on the ATmega32U4 VBUS too (sections 21.11 and 22.2). It
+//! pulls the line to the chip's VCC: the regulator of the USB pads, UVREGE or
 //! REGDIS and the voltage at UCAP, is not modelled.
 //!
-//! [`bus`] hears the bus with the clock from the PLL, at full speed: a reset,
-//! which disables the endpoints and clears UDADDR, its end, start-of-frame
-//! packets, a suspend and the end of a resume. It signals a remote wake-up on a
-//! suspended bus (RMWKUP). Without that clock the
+//! [`bus`] hears the bus with the clock from the PLL: a reset, which disables
+//! the endpoints and clears UDADDR, its end, start-of-frame packets, a suspend
+//! and the end of a resume. It signals a remote wake-up on a suspended bus
+//! (RMWKUP). At low speed there are no start-of-frame packets, and the clock
+//! can come from the RC oscillator (section 21.4). Without that clock the
 //! controller still takes signalling for WAKEUPI. With FRZCLK set the rest is
 //! missed, as on the chip, and so it is in a sleep mode that stops the main
 //! clock. With FRZCLK clear and no usable clock, a host that signals is a
@@ -37,9 +39,8 @@
 //! the rest of the chip, so the controller has no clock until the firmware
 //! starts the PLL again. The datasheets do not say so.
 //!
-//! Not modelled, and a fault when used: packets with an
-//! error, and so FNCERR, low speed (LSM), and on the ATmega16U2 direct drive of
-//! D+ and D- and reading them (UPOE).
+//! Not modelled, and a fault when used: packets with an error, and so FNCERR,
+//! and on the ATmega16U2 direct drive of D+ and D- and reading them (UPOE).
 //!
 //! The VBUS pad is read while OTGPADE enables it. Section 21.11 has the VBUS
 //! bit follow the pad and VBUSTI "set each time the VBUS state changes". It
@@ -60,6 +61,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
+use microsim_proto::usb::Speed;
 
 use crate::layout::{Layout, ModelledRegister};
 use crate::{Shared, power, sleep};
@@ -334,13 +336,16 @@ const STOPPED_WAKE_UP: &str = "a remote wake-up while the USB controller has no 
 const DETACHED_WAKE_UP: &str = "detaching the USB device before its remote wake-up has ended \
                                 (UDCON RMWKUP, DETACH)";
 
+const ATTACHED_SPEED: &str =
+    "changing the speed of the USB device while it is attached (UDCON LSM, DETACH)";
+
 const STOPPED_FLAG: &str = "clearing a flag of UDINT while the USB controller has no clock (USBCON \
                             FRZCLK, PLLCSR PLLE)";
 
 /// What findings about the VBUS pad name it by.
 const BY: &str = "the USB controller's VBUS pad";
 
-/// The electrical characteristics of the pull-up on D+.
+/// The electrical characteristics of the pull-ups on D+ and D-.
 ///
 /// The datasheets do not give its resistance. USB 2.0 section 7.1.5.1 has a
 /// device pull its line up through 1.5 kΩ, within 5%.
@@ -351,8 +356,10 @@ pub(crate) const PULL_UP: Electrical = Electrical { pull_up: 1_500.0, ..Electric
 pub struct Pads {
     pub dp: NetId,
     pub dm: NetId,
-    /// What pulls D+ up while the device is attached.
-    pub pull_up: DriverId,
+    /// What pulls D+ up while a full-speed device is attached.
+    pub dp_pull_up: DriverId,
+    /// What pulls D- up while a low-speed device is attached.
+    pub dm_pull_up: DriverId,
     /// The VBUS pad, where the chip and its package have it.
     pub vbus: Option<NetId>,
     /// Tells the controller's side of the bus, with a high level, that the
@@ -362,6 +369,12 @@ pub struct Pads {
     pub wake_up: DriverId,
     /// Changes when that side has heard something.
     pub heard: NetId,
+}
+
+/// The lines of an idle bus, by their level.
+struct Idle {
+    high: NetId,
+    low: NetId,
 }
 
 #[derive(Clone, Debug)]
@@ -455,7 +468,7 @@ impl Usb {
         self.wake_up_follow(cx);
         let enabled = self.udaddr & UDADDR_ADDEN != 0;
         let address = if enabled { self.udaddr & !UDADDR_ADDEN } else { 0 };
-        bus::set(cx, self.clocked() && !self.halted, address);
+        bus::set(cx, self.clocked() && !self.halted, self.speed(), address);
     }
 
     /// Take up at `cx.cycle` the flags that transactions have raised.
@@ -531,7 +544,7 @@ impl Usb {
             Heard::EndOfWakeUp => {
                 self.udcon &= !UDCON_RMWKUP;
                 self.waking = false;
-                if cx.nets.level_at(self.pads.dm, cx.time()) == Level::High {
+                if cx.nets.level_at(self.idle_levels().low, cx.time()) == Level::High {
                     self.raise(UDINT_WAKEUPI, cycle);
                 }
             }
@@ -548,7 +561,27 @@ impl Usb {
         self.udcon & UDCON_DETACH == 0 && (self.vbus || self.kind == Kind::WithoutVbus)
     }
 
-    /// Pull D+ up from `cx.cycle` on while the device is attached.
+    /// The speed that LSM selects. Section 21.8: it "allows to select an
+    /// internal pull up on D- (Low Speed mode) or D+ (Full Speed mode) data
+    /// lines."
+    fn speed(&self) -> Speed {
+        match self.kind {
+            Kind::WithVbus if self.udcon & UDCON_LSM != 0 => Speed::Low,
+            Kind::WithVbus | Kind::WithoutVbus => Speed::Full,
+        }
+    }
+
+    /// Which line the bus idles with high and which with low: the one that the
+    /// device pulls up, and the other.
+    fn idle_levels(&self) -> Idle {
+        let Pads { dp, dm, .. } = self.pads;
+        match self.speed() {
+            Speed::Full => Idle { high: dp, low: dm },
+            Speed::Low => Idle { high: dm, low: dp },
+        }
+    }
+
+    /// Pull D+ or D- up from `cx.cycle` on while the device is attached.
     fn attachment_follow(&mut self, cx: &mut BusCx) {
         let attached = self.attached();
         if attached != self.heard.is_some() {
@@ -573,7 +606,9 @@ impl Usb {
     }
 
     fn drive(&self, attached: bool, cx: &mut BusCx) {
-        cx.drive(self.pads.pull_up, if attached { Drive::PullUp } else { Drive::HighZ });
+        let pull = |on| if on { Drive::PullUp } else { Drive::HighZ };
+        cx.drive(self.pads.dp_pull_up, pull(attached && self.speed() == Speed::Full));
+        cx.drive(self.pads.dm_pull_up, pull(attached && self.speed() == Speed::Low));
         cx.drive(self.pads.attached, if attached { Drive::High } else { Drive::Low });
     }
 
@@ -591,8 +626,8 @@ impl Usb {
             let since = (Bound::Excluded(heard), Bound::Included(now));
             cx.nets.changes_in(net, since).any(|change| change.to == level)
         };
-        // At full speed the bus idles with D+ high and D- low.
-        if !self.waking && (went(self.pads.dp, Level::Low) || went(self.pads.dm, Level::High)) {
+        let idle = self.idle_levels();
+        if !self.waking && (went(idle.high, Level::Low) || went(idle.low, Level::High)) {
             self.suspended = false;
             self.raise(UDINT_WAKEUPI, cx.cycle);
             self.udint &= !UDINT_SUSPI;
@@ -863,7 +898,9 @@ impl Usb {
         }
     }
 
-    /// Write UDCON. Low speed, which the model does not have, faults.
+    /// Write UDCON. The datasheet does not say what changing LSM does while the
+    /// device is attached: it faults, unless the same write detaches the
+    /// device.
     ///
     /// Section 22.18.1: RMWKUP is "set to send an "upstream-resume" to the
     /// host", and "Clearing by software has no effect." It adds that "the SUSPI
@@ -876,12 +913,12 @@ impl Usb {
     // cleared.
     fn udcon_write(&mut self, value: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
         self.device_enabled(value != self.udcon, DISABLED_UDCON)?;
-        let unmodelled = |what| Err(PeripheralFault::Unmodelled { what });
-        if self.kind == Kind::WithVbus && value & UDCON_LSM != 0 {
-            return unmodelled("USB low speed (UDCON LSM)");
+        let undefined = |what| Err(PeripheralFault::Undefined { what });
+        let lsm = if self.kind == Kind::WithVbus { UDCON_LSM } else { 0 };
+        if (value ^ self.udcon) & lsm != 0 && self.attached() && value & UDCON_DETACH == 0 {
+            return undefined(ATTACHED_SPEED);
         }
         if value & !self.udcon & UDCON_RMWKUP != 0 {
-            let undefined = |what| Err(PeripheralFault::Undefined { what });
             if !self.suspended {
                 return undefined(AWAKE_WAKE_UP);
             }

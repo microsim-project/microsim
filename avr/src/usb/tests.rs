@@ -36,7 +36,8 @@ fn bench_of(kind: Kind) -> Bench {
     let pad = sim.nets_mut().add("VBUS");
     let vbus = sim.nets_mut().driver_add(pad, bench, Electrical::PLACEHOLDER);
     let [dp, dm] = ["D+", "D-"].map(|name| sim.nets_mut().add(name));
-    let pull_up = sim.nets_mut().driver_add(dp, bench, PULL_UP);
+    let [dp_pull_up, dm_pull_up] =
+        [dp, dm].map(|net| sim.nets_mut().driver_add(net, bench, PULL_UP));
     let layout = Layout::as_on_the_atmega328p();
     let (vectors, pad) = match kind {
         Kind::WithVbus => (Vectors::as_on_the_atmega32u4(), Some(pad)),
@@ -46,7 +47,7 @@ fn bench_of(kind: Kind) -> Bench {
         ["ATTACHED", "WAKE-UP", "HEARD"].map(|name| sim.nets_mut().add(name));
     let [attached, wake_up] = [attached, wake_up]
         .map(|net| sim.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER));
-    let pads = Pads { dp, dm, pull_up, vbus: pad, attached, wake_up, heard };
+    let pads = Pads { dp, dm, dp_pull_up, dm_pull_up, vbus: pad, attached, wake_up, heard };
     let usb = Usb::placed(kind, layout, vectors, pads);
     let [dp, dm] =
         [dp, dm].map(|net| sim.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER));
@@ -95,7 +96,10 @@ impl Bench {
     fn attached(kind: Kind) -> Bench {
         let mut bench = Bench::enabled_of(kind);
         bench.at(0, |_, cx| {
-            bus::clock_from_pll(cx, UsbClock::Runs { hz: 48_000_000, from: Time::ZERO });
+            bus::clock_from_pll(
+                cx,
+                UsbClock::Runs { hz: 48_000_000, from: Time::ZERO, is_rc: false },
+            );
         });
         if kind == Kind::WithVbus {
             bench.write(USBCON, USBCON_USBE | USBCON_OTGPADE, 1).unwrap();
@@ -123,7 +127,13 @@ impl Bench {
 
     /// What the controller's pull-up on D+ does.
     fn pull_up(&self) -> Drive {
-        self.sim.nets().drive_of(self.usb.pads.pull_up)
+        self.sim.nets().drive_of(self.usb.pads.dp_pull_up)
+    }
+
+    /// What the controller's pull-ups on D+ and D- do.
+    fn pull_ups(&self) -> [Drive; 2] {
+        let Pads { dp_pull_up, dm_pull_up, .. } = self.usb.pads;
+        [dp_pull_up, dm_pull_up].map(|driver| self.sim.nets().drive_of(driver))
     }
 
     /// The controller enabled, with its clock running.
@@ -419,15 +429,64 @@ fn setting_a_reserved_bit_faults_and_read_only_registers_stay() {
     assert_eq!(bench.read(UDMFN, 0), Ok(0));
 }
 
-/// What the model does not have faults, naming its register: low speed
-/// (section 21.8).
+/// Section 21.8: LSM selects "an internal pull up on D- (Low Speed mode) or D+
+/// (Full Speed mode)". Section 22.18.1: the pull-up is on once the device
+/// attaches.
 #[test]
-fn what_the_model_does_not_have_faults() {
+fn lsm_selects_the_line_that_the_device_pulls_up() {
     let mut bench = Bench::enabled();
-    let fault = |what| Err(PeripheralFault::Unmodelled { what });
-    let low_speed = fault("USB low speed (UDCON LSM)");
-    assert_eq!(bench.write(UDCON, UDCON_DETACH | UDCON_LSM, 0), low_speed);
-    assert_eq!(bench.read(UDCON, 0), Ok(UDCON_DETACH));
+    bench.write(USBCON, USBCON_USBE | USBCON_OTGPADE, 1).unwrap();
+    bench.vbus(Drive::High, 1);
+    let off = [Drive::HighZ; 2];
+    let speeds = [
+        (UDCON_LSM, [Drive::HighZ, Drive::PullUp]),
+        (0, [Drive::PullUp, Drive::HighZ]),
+        (UDCON_LSM, [Drive::HighZ, Drive::PullUp]),
+    ];
+    for (cycle, (lsm, on)) in (10..).step_by(10).zip(speeds) {
+        bench.write(UDCON, lsm | UDCON_DETACH, cycle).unwrap();
+        assert_eq!(bench.pull_ups(), off);
+        bench.write(UDCON, lsm, cycle + 1).unwrap();
+        assert_eq!(bench.pull_ups(), on);
+        assert_eq!(bench.read(UDCON, cycle + 1), Ok(lsm));
+    }
+    // Section 22.2: the reset of the device detaches it and selects full speed.
+    bench.write(USBCON, USBCON_FRZCLK, 40).unwrap();
+    assert_eq!(bench.pull_ups(), off);
+    assert_eq!(bench.read(UDCON, 40), Ok(UDCON_DETACH));
+}
+
+/// The datasheet does not say what LSM does to a device that is attached:
+/// changing it faults.
+#[test]
+fn changing_the_speed_of_an_attached_device_faults() {
+    let fault = Err(PeripheralFault::Undefined { what: ATTACHED_SPEED });
+    let mut bench = Bench::attached(Kind::WithVbus);
+    assert_eq!(bench.write(UDCON, UDCON_LSM, 4), fault);
+    bench.write(UDCON, UDCON_LSM | UDCON_DETACH, 5).unwrap();
+    bench.write(UDCON, UDCON_LSM, 6).unwrap();
+    assert_eq!(bench.write(UDCON, 0, 7), fault);
+}
+
+/// Section 22.8: WAKEUPI is raised by "non-idle patterns on the data lines". A
+/// low-speed bus idles with D- high and D+ low (USB 2.0 section 7.1.7.1), so
+/// both a K and the SE0 of a keep-alive are such.
+#[test]
+fn at_low_speed_the_bus_idles_with_d_minus_high() {
+    let mut bench = Bench::attached(Kind::WithVbus);
+    bench.write(UDCON, UDCON_DETACH, 4).unwrap();
+    bench.bus(Drive::PullDown, Drive::HighZ, 5);
+    bench.write(UDCON, UDCON_LSM, 6).unwrap();
+    bench.write(UDINT, 0, 7).unwrap();
+    assert_eq!(bench.read(UDINT, 8), Ok(0), "the pull-up is no signalling");
+    let signals = [(Drive::High, Drive::Low), (Drive::Low, Drive::Low)];
+    for (cycle, (dp, dm)) in (10..).step_by(10).zip(signals) {
+        bench.bus(dp, dm, cycle);
+        assert_eq!(bench.read(UDINT, cycle), Ok(UDINT_WAKEUPI));
+        bench.bus(Drive::Low, Drive::High, cycle + 1);
+        bench.write(UDINT, 0, cycle + 2).unwrap();
+        assert_eq!(bench.read(UDINT, cycle + 3), Ok(0), "J is idle");
+    }
 }
 
 /// Section 22.2: "The D+ or D- pull-up will be activated as soon as the DETACH
@@ -664,4 +723,5 @@ fn direct_drive_and_reading_d_plus_and_d_minus_fault() {
 
 mod endpoints;
 mod host;
+mod low_speed;
 mod transfers;

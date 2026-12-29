@@ -96,10 +96,11 @@ pub enum UsbClock {
     #[default]
     Stopped,
     /// It is at 48 MHz, at `hz` in truth, with its edge 0 at `from`, when the
-    /// PLL locks.
-    Runs { hz: u64, from: Time },
-    /// The PLL runs, but not so that the controller can work at full speed.
-    /// This is what using it is a fault for.
+    /// PLL locks. From the RC oscillator, if `is_rc`, it is good enough for low
+    /// speed only.
+    Runs { hz: u64, from: Time, is_rc: bool },
+    /// The PLL runs, but not so that the controller can work. This is what
+    /// using it is a fault for.
     Unusable(&'static str),
 }
 
@@ -416,19 +417,12 @@ impl Pll {
     /// PLLUSB set (section 6.11.6).
     pub fn usb_clock(&self) -> UsbClock {
         let Some(from) = self.lock else { return UsbClock::Stopped };
-        // Section 21.4: "For USB full-speed operation only external crystal
-        // oscillator or external source clock can be used."
-        if self.from_rc {
-            return UsbClock::Unusable(
-                "USB at full speed with the PLL on the RC oscillator (PLLFRQ PINMUX, CLKSEL0)",
-            );
-        }
         let output = output_hz(self.pllfrq & PLLFRQ_PDIV).expect("the PLL runs at an allowed PDIV");
         let hz = if self.pllfrq & PLLFRQ_PLLUSB != 0 { output / 2 } else { output };
         if hz != USB_HZ {
             return UsbClock::Unusable("a USB clock that is not 48 MHz (PLLFRQ PDIV, PLLUSB)");
         }
-        UsbClock::Runs { hz: self.input.derived(hz).hz, from }
+        UsbClock::Runs { hz: self.input.derived(hz).hz, from, is_rc: self.from_rc }
     }
 }
 

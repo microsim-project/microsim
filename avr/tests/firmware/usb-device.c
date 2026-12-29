@@ -4,7 +4,12 @@
  * It answers the standard requests, and sends what it receives on the bulk
  * endpoint 3 back on the bulk endpoint 4, each byte plus one. After each packet
  * it offers the number of packets so far, two bytes, on the interrupt
- * endpoint 1.
+ * endpoint 1. The alternate setting 1 of its interface has endpoints 3 and 4
+ * isochronous. With DEVICE_REMOTE_WAKEUP set it wakes the host from each
+ * suspend.
+ *
+ * With LOW_SPEED defined, for the ATmega32U4, it is a low-speed device whose
+ * endpoints 3 and 4 are interrupt endpoints, and it needs no crystal.
  *
  * Endpoint 0 is handled by polling and the others by the endpoint interrupt.
  */
@@ -12,7 +17,12 @@
 #include <avr/io.h>
 #include <stdint.h>
 
-#if defined(__AVR_ATmega32U4__)
+#if defined(LOW_SPEED)
+#define EP0_SIZE 8
+#define EP0_EPSIZE 0
+#define BULK_SIZE 8
+#define BULK_EPSIZE 0
+#elif defined(__AVR_ATmega32U4__)
 #define EP0_SIZE 64
 #define EP0_EPSIZE 3
 #define BULK_SIZE 64
@@ -32,9 +42,11 @@
 #define EP_IN 4
 
 #define CONTROL 0
-#define BULK_OUT (2 << EPTYPE0)
-#define BULK_IN (BULK_OUT | 1 << EPDIR)
-#define INTERRUPT_IN (3 << EPTYPE0 | 1 << EPDIR)
+#define ISOCHRONOUS 1
+#define BULK 2
+#define INTERRUPT 3
+#define OUT(type) ((type) << EPTYPE0)
+#define IN(type) ((type) << EPTYPE0 | 1 << EPDIR)
 #define TWO_BANKS (1 << EPBK0)
 
 /* Clears flags of UEINTX by writing 0 to them. Bit 2, RXOUTI, is KILLBK on an IN
@@ -48,13 +60,27 @@ static const uint8_t device_descriptor[] = {
     0x00, 0x01, 1, 2, 0, 1,
 };
 
+#if defined(LOW_SPEED)
 static const uint8_t configuration_descriptor[] = {
-    9, 2, 39, 0, 1, 1, 0, 0x80, 50,
+    9, 2, 39, 0, 1, 1, 0, 0xA0, 50,
     9, 4, 0, 0, 3, 0xFF, 0, 0, 0,
-    7, 5, 0x80 | EP_COUNT, 3, 8, 0, 1,
-    7, 5, EP_OUT, 2, BULK_SIZE, 0, 0,
-    7, 5, 0x80 | EP_IN, 2, BULK_SIZE, 0, 0,
+    7, 5, 0x80 | EP_COUNT, INTERRUPT, 8, 0, 10,
+    7, 5, EP_OUT, INTERRUPT, BULK_SIZE, 0, 10,
+    7, 5, 0x80 | EP_IN, INTERRUPT, BULK_SIZE, 0, 10,
 };
+#else
+static const uint8_t configuration_descriptor[] = {
+    9, 2, 69, 0, 1, 1, 0, 0xA0, 50,
+    9, 4, 0, 0, 3, 0xFF, 0, 0, 0,
+    7, 5, 0x80 | EP_COUNT, INTERRUPT, 8, 0, 1,
+    7, 5, EP_OUT, BULK, BULK_SIZE, 0, 0,
+    7, 5, 0x80 | EP_IN, BULK, BULK_SIZE, 0, 0,
+    9, 4, 0, 1, 3, 0xFF, 0, 0, 0,
+    7, 5, 0x80 | EP_COUNT, INTERRUPT, 8, 0, 1,
+    7, 5, EP_OUT, ISOCHRONOUS, BULK_SIZE, 0, 1,
+    7, 5, 0x80 | EP_IN, ISOCHRONOUS, BULK_SIZE, 0, 1,
+};
+#endif
 
 static const uint8_t languages[] = { 4, 3, 0x09, 0x04 };
 static const uint8_t manufacturer[] = {
@@ -74,6 +100,7 @@ struct request {
 };
 
 static uint8_t configured;
+static uint8_t wakes_host;
 static uint16_t packets;
 
 static void activate(uint8_t n, uint8_t type, uint8_t size, uint8_t interrupts) {
@@ -82,6 +109,22 @@ static void activate(uint8_t n, uint8_t type, uint8_t size, uint8_t interrupts) 
     UECFG0X = type;
     UECFG1X = size | 1 << ALLOC;
     UEIENX = interrupts;
+}
+
+/* The endpoints of the interface, with 3 and 4 of `type`. */
+static void interface(uint8_t type) {
+    uint8_t banks = BULK_EPSIZE << EPSIZE0 | TWO_BANKS;
+    cli();
+    for (uint8_t n = EP_IN; n; n--) {
+        UENUM = n;
+        UECONX = 0;
+        UECFG1X = 0;
+    }
+    activate(EP_COUNT, IN(INTERRUPT), 0, 0);
+    activate(EP_OUT, OUT(type), banks, 1 << RXOUTE);
+    activate(EP_IN, IN(type), banks, 0);
+    UENUM = 0;
+    sei();
 }
 
 /* Section 22.12.2's algorithm: the host can end the data stage early. */
@@ -164,7 +207,13 @@ static void answer(const struct request *r) {
     case 0x8006:
         get_descriptor(r);
         break;
+    case 0x0001: /* CLEAR_FEATURE and SET_FEATURE of DEVICE_REMOTE_WAKEUP */
+    case 0x0003:
+        wakes_host = r->request == 3;
+        acknowledge();
+        break;
     case 0x8000: /* GET_STATUS of the device */
+        status[0] = wakes_host << 1;
         send(status, 2, r->length);
         break;
     case 0x8008: /* GET_CONFIGURATION */
@@ -172,16 +221,21 @@ static void answer(const struct request *r) {
         break;
     case 0x0009: /* SET_CONFIGURATION */
         configured = r->value;
-        cli();
-        if (configured) {
-            activate(EP_COUNT, INTERRUPT_IN, 0, 0);
-            activate(EP_OUT, BULK_OUT, BULK_EPSIZE << EPSIZE0 | TWO_BANKS, 1 << RXOUTE);
-            activate(EP_IN, BULK_IN, BULK_EPSIZE << EPSIZE0 | TWO_BANKS, 0);
-        }
-        UENUM = 0;
-        sei();
+#if defined(LOW_SPEED)
+        if (configured)
+            interface(INTERRUPT);
+#else
+        if (configured)
+            interface(BULK);
+#endif
         acknowledge();
         break;
+#if !defined(LOW_SPEED)
+    case 0x010B: /* SET_INTERFACE */
+        interface(r->value ? ISOCHRONOUS : BULK);
+        acknowledge();
+        break;
+#endif
     case 0x0201:
         halt(r->index & 0x7F, 0);
         break;
@@ -232,7 +286,13 @@ int main(void) {
     UHWCON = 1 << UVREGE;
 #endif
     USBCON = 1 << USBE | 1 << FRZCLK;
+#if defined(LOW_SPEED)
+    /* Section 21.4: from the RC oscillator, of 8 MHz. */
+    PLLFRQ = 1 << PINMUX | 1 << PDIV2;
+    PLLCSR = 1 << PLLE;
+#else
     PLLCSR = PLL_FROM_16_MHZ | 1 << PLLE;
+#endif
     while (!(PLLCSR & 1 << PLOCK))
         ;
 #if defined(__AVR_ATmega32U4__)
@@ -240,14 +300,26 @@ int main(void) {
 #else
     USBCON = 1 << USBE;
 #endif
+#if defined(LOW_SPEED)
+    UDCON = 1 << LSM | 1 << DETACH;
+    UDCON = 1 << LSM;
+#else
     UDCON = 0;
+#endif
     sei();
 
     for (;;) {
         if (UDINT & 1 << EORSTI) {
             UDINT = ~(1 << EORSTI) & 0x7D;
             configured = 0;
+            wakes_host = 0;
             activate(0, CONTROL, EP0_EPSIZE << EPSIZE0, 0);
+        }
+        if (wakes_host && UDINT & 1 << SUSPI) {
+            /* Section 22.10: the hardware waits for 5 ms without activity. */
+            UDCON |= 1 << RMWKUP;
+            while (UDCON & 1 << RMWKUP)
+                ;
         }
         if (UEINTX & 1 << RXSTPI) {
             struct request request;

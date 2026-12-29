@@ -1717,7 +1717,7 @@ fn usb_wires(
     vbus: Option<NetId>,
     sim: &mut Builder,
 ) -> (usb::Pads, usb::bus::Wires) {
-    let pull_up = sim.driver_add(dp, usb::PULL_UP);
+    let [dp_pull_up, dm_pull_up] = [dp, dm].map(|net| sim.driver_add(net, usb::PULL_UP));
     let pins = UsbPins { dp, dm };
     let connection = Connection::new(sim, pins, "the USB controller");
     let mut internal = |name| {
@@ -1730,7 +1730,8 @@ fn usb_wires(
     let (wake_up_net, wake_up) = internal("USB WAKE-UP");
     let (heard_net, heard) = internal("USB HEARD");
     let reset_after = kind.reset_after();
-    let pads = usb::Pads { dp, dm, pull_up, vbus, attached, wake_up, heard: heard_net };
+    let pads =
+        usb::Pads { dp, dm, dp_pull_up, dm_pull_up, vbus, attached, wake_up, heard: heard_net };
     let wires = usb::bus::Wires {
         pins,
         connection,

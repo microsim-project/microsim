@@ -5,7 +5,7 @@ use microsim_core::Fault;
 use microsim_core::sim::TaskCx;
 use microsim_proto::usb::packet::Packet;
 use microsim_proto::usb::transaction::Host;
-use microsim_proto::usb::{Event, Pins};
+use microsim_proto::usb::{Connection, Event, Pins, Speed};
 
 use super::*;
 use crate::asm::Asm;
@@ -50,19 +50,31 @@ fn on_a_bus<F: Future<Output = ()> + Send + 'static>(
     program: impl FnOnce(&mut Asm),
     script: impl FnOnce(TaskCx, Host) -> F + Send + 'static,
 ) -> Standalone {
+    on_a_bus_at(Speed::Full, kind, program, script)
+}
+
+/// As [`on_a_bus`], with a bus at `speed`.
+fn on_a_bus_at<F: Future<Output = ()> + Send + 'static>(
+    speed: Speed,
+    kind: Kind,
+    program: impl FnOnce(&mut Asm),
+    script: impl FnOnce(TaskCx, Host) -> F + Send + 'static,
+) -> Standalone {
     let mut mcu = build_for(board(kind), program);
     let pins = Pins { dp: mcu.pad("DP").unwrap(), dm: mcu.pad("DM").unwrap() };
     let vbus = mcu.pad("VBUS").ok();
     let mut part = mcu.sim.component_build("J1", None).on(mcu.rails);
     // The model's levels take no side between two pulls, so the host has only
-    // the pull-down of D-.
-    let pull_down = part.driver_add(pins.dm, Electrical::PLACEHOLDER);
+    // the pull-down of the line that the device leaves alone.
+    let low = if speed == Speed::Full { pins.dm } else { pins.dp };
+    let pull_down = part.driver_add(low, Electrical::PLACEHOLDER);
     part.drive(pull_down, Drive::PullDown);
     if let Some(vbus) = vbus {
         let driver = part.driver_add(vbus, Electrical::PLACEHOLDER);
         part.drive(driver, Drive::High);
     }
-    let host = Host::new(&mut part, pins, "a USB host");
+    let connection = Connection::new(&mut part, pins, "a USB host").with_speed(speed);
+    let host = Host::connect(part.cx(), connection);
     part.spawn(|cx| script(cx, host));
     mcu
 }
@@ -73,7 +85,17 @@ pub(super) fn attached<F: Future<Output = ()> + Send + 'static>(
     kind: Kind,
     script: impl FnOnce(TaskCx, Host) -> F + Send + 'static,
 ) -> Standalone {
-    let mut mcu = on_a_bus(
+    attached_at(Speed::Full, kind, script)
+}
+
+/// As [`attached`], at `speed`.
+pub(super) fn attached_at<F: Future<Output = ()> + Send + 'static>(
+    speed: Speed,
+    kind: Kind,
+    script: impl FnOnce(TaskCx, Host) -> F + Send + 'static,
+) -> Standalone {
+    let mut mcu = on_a_bus_at(
+        speed,
         kind,
         // SLEEP is for a test that has the CPU go on there.
         |a| _ = a.halt().sleep().halt(),
@@ -86,7 +108,7 @@ pub(super) fn attached<F: Future<Output = ()> + Send + 'static>(
     set(&mut mcu, PLLCSR, if kind == Kind::WithVbus { PLL_32U4 } else { PLL_16U2 });
     to(&mut mcu, ms(2)).unwrap();
     set(&mut mcu, USBCON, awake(kind));
-    set(&mut mcu, UDCON, 0);
+    set(&mut mcu, UDCON, if speed == Speed::Low { UDCON_LSM } else { 0 });
     mcu
 }
 
@@ -99,7 +121,7 @@ pub(super) fn get(mcu: &mut Standalone, addr: u16) -> u8 {
 }
 
 /// Read UDINT and clear its flags.
-fn take_udint(mcu: &mut Standalone) -> u8 {
+pub(super) fn take_udint(mcu: &mut Standalone) -> u8 {
     let flags = get(mcu, UDINT);
     set(mcu, UDINT, 0);
     flags
@@ -221,7 +243,7 @@ fn an_idle_bus_suspends_the_device_and_the_host_resumes_it() {
 
 /// A host that resumes the bus as soon as the device wakes it (USB 2.0 section
 /// 7.1.7.7).
-async fn woken(_: TaskCx, mut host: Host) {
+pub(super) async fn woken(_: TaskCx, mut host: Host) {
     assert_eq!(host.transceiver().next_event().await, Event::Suspend);
     assert_eq!(host.transceiver().next_event().await, Event::Resume);
     host.resume().await;
