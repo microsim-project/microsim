@@ -243,6 +243,7 @@ fn dithering_refuses_what_restarts_the_counter() {
     let dithered = "a dithered TIMx_ARR in centre-aligned mode";
     for (offset, value, what) in [
         (reg::SMCR, ts::TI1FP1 << 4 | sms::RESET, restarts),
+        (reg::SMCR, 1 << 16 | ts::TI1FP1 << 4, restarts),
         (reg::SMCR, sms::ENCODER_3, restarts),
         (reg::CCMR1, oc1m(mode::RETRIGGERABLE_2), pulse),
         (reg::CR1, CENTRE | DITHEN | CEN, dithered),
@@ -287,4 +288,60 @@ fn a_dithered_value_can_be_preloaded() {
         pass(&mut mcu, Time::from_us(18));
         assert_eq!(TIM3.read(&mut mcu, reg::SR) & UIF != 0, second == 50);
     }
+}
+
+/// UG, which restarts the counter, restarts the pattern in the model, with an
+/// update event or without one.
+#[test]
+fn ug_restarts_the_pattern() {
+    for udis in [0, UDIS] {
+        let mut mcu = chip();
+        TIM2.enable(&mut mcu);
+        let net = alternate(&mut mcu, "PA0", 1);
+        // One of 16 periods has 42 cycles, the first.
+        TIM2.set(&mut mcu, &[(reg::CR1, DITHEN), (reg::ARR, value(40, 1))]);
+        pwm(TIM2, &mut mcu, 1, value(20, 0), CC1E);
+        let cr1 = DITHEN | udis | CEN;
+        TIM2.set(&mut mcu, &[(reg::EGR, UG), (reg::CR1, cr1)]);
+        pass(&mut mcu, Time::from_us(50));
+        let start = mcu.sim.now();
+        TIM2.set(&mut mcu, &[(reg::EGR, UG)]);
+        pass(&mut mcu, Time::from_us(50));
+        let edges = edges(&mcu, net, start).into_iter();
+        let falls: Vec<_> = edges.filter(|&(_, level)| level == Level::Low).collect();
+        let periods: Vec<_> = falls.windows(2).map(|pair| pair[1].0 - pair[0].0).collect();
+        assert_eq!(periods[..3], [42, 41, 41], "{udis}");
+    }
+}
+
+/// An ARR that starts to act below CNT would have the counter run past it: at
+/// the end of its preload, or as DITHEN takes its low bits for a fraction.
+#[test]
+fn an_arr_that_comes_to_be_below_cnt_is_a_fault() {
+    let what = "TIMx_ARR set below TIMx_CNT without preload";
+    let mut mcu = chip();
+    TIM2.enable(&mut mcu);
+    TIM2.set(&mut mcu, &[(reg::ARR, 1000), (reg::CNT, 500)]);
+    TIM2.refuses(&mut mcu, reg::CR1, DITHEN, what);
+    TIM2.set(&mut mcu, &[(reg::CR1, ARPE), (reg::ARR, 100)]);
+    TIM2.refuses(&mut mcu, reg::CR1, 0, what);
+}
+
+/// A preloaded CCRx acts once OCxPE is clear, and counts before that for what
+/// the timer keeps without dithering.
+#[test]
+fn a_dithered_ccr_leaves_its_preload() {
+    let mut mcu = chip();
+    TIM1.enable(&mut mcu);
+    let net = alternate(&mut mcu, "PA8", 1);
+    TIM1.set(&mut mcu, &[(reg::ARR, 0x100), (reg::CR1, DITHEN), (reg::BDTR, MOE)]);
+    pwm(TIM1, &mut mcu, 1, 0, CC1E);
+    TIM1.set(&mut mcu, &[(reg::CCR1, 1 << 19)]);
+    let what = "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone";
+    TIM1.refuses(&mut mcu, reg::CR1, 0, what);
+    pass(&mut mcu, Time::from_us(1));
+    assert_eq!(mcu.nets().level(net), Level::Low);
+    TIM1.set(&mut mcu, &[(reg::CCMR1, oc1m(mode::PWM1))]);
+    pass(&mut mcu, Time::from_us(1));
+    assert_eq!(mcu.nets().level(net), Level::High);
 }
