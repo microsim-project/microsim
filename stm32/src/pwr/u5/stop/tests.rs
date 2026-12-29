@@ -9,7 +9,8 @@
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Stop;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Square};
+use microsim_core::units::Frequency;
 use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, elf_parse};
 
@@ -418,6 +419,26 @@ fn mco_and_lsco_go_on_in_stop_mode() {
     let what = "Stop mode with the clock output MCO (RCC_CFGR1 MCOSEL) of a clock that stops";
     let until = b.mcu.now() + Time::from_us(100);
     assert_eq!(b.mcu.advance_to(until), refusal(what));
+}
+
+/// A bypassed LSE runs on in Stop mode, where a change of its clock is a fault
+/// too.
+///
+/// RM0456 rev 7 section 11.4.7. The manual does not say what becomes of the
+/// chip then.
+#[test]
+fn a_change_of_the_clock_on_osc32_in_is_a_fault_in_stop_mode() {
+    let mut b = bench();
+    let (rails, net) = (b.mcu.rails, b.mcu.pad("PC14").unwrap());
+    let mut u2 = b.mcu.sim.component_build("U2", None).on(rails);
+    let driver = u2.driver_add(net, Electrical::PLACEHOLDER);
+    let clock = Square::new(Frequency::from_hz(LSE_HZ), Time::ZERO);
+    b.mcu.drive(driver, Drive::Clock(clock));
+    b.set(PWR + pwr::DBPR, 1).set(RCC + rcc::BDCR, 0b101).after(Time::from_us(100));
+    b.stop(2).after(Time::from_ms(1));
+    b.mcu.drive(driver, Drive::Low);
+    let what = "a change of the clock on the LSE's pin while LSEON is set";
+    assert_eq!(b.run(Time::from_ms(1)), refusal(what));
 }
 
 /// Range 0 of MSIS and MSIK, 48 MHz, becomes range 1, 24 MHz.

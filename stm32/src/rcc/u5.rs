@@ -31,7 +31,8 @@
 //! The HSI48 and the SHSI run at 48 MHz from HSI48ON and SHSION on (sections
 //! 11.4.4 and 11.4.5). None of the peripherals that they clock has a model.
 //!
-//! RCC_BDCR switches the LSE, from its crystal, and the LSI, once PWR_DBPR's
+//! RCC_BDCR switches the LSE, from its crystal or a clock on OSC32_IN, and the
+//! LSI, once PWR_DBPR's
 //! DBP lets a write through. While DBP is clear, it ignores writes. It and its
 //! clocks stay as they are over a reset, but a power-on reset. It also gives
 //! the RTC and the TAMP their clock, the LSE or the LSI.
@@ -96,9 +97,9 @@
 //! its bias mode and its trimming, that of the HSI16, SysTick on another clock,
 //! switching off the clock of a whole bus, setting an enable bit again before
 //! its ready flag drops, privileged access only (RCC_PRIVCFGR's NSPRIV),
-//! reserved values, setting reserved bits, and in RCC_BDCR the LSE's bypass,
-//! its security system and its glitch filter, the HSE as the clock of the RTC
-//! and the TAMP, dividing the LSI, and BDRST while the LSE runs.
+//! reserved values, setting reserved bits, and in RCC_BDCR the LSE's security
+//! system, the HSE as the clock of the RTC and the TAMP, and BDRST while the
+//! LSE runs.
 // TODO: measure on hardware the wait states of RCC_CFGR1 to RCC_CFGR3 during a
 // switch, and of successive accesses to RCC_BDCR and RCC_CSR (sections 11.8.6 to
 // 11.8.8, 11.8.49 and 11.8.50). The model inserts none.
@@ -566,6 +567,8 @@ impl Tree {
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let rcc = Rcc::new(description, chip, cx);
     rcc.counted_publish(&mut cx.shared);
+    let input = chip.lse_pins.as_ref().map(|[input, _]| input);
+    cx.shared.lse_input = cx.clock_pin(chip, input);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
 }
@@ -1546,7 +1549,9 @@ impl Rcc {
                     is_used(Source::Lse) || is_output(outputs::LSE),
                     is_used(Source::Lsi) || is_output(outputs::LSI),
                 );
-                self.backup.write(new, used, cx)
+                self.backup.write(new, used, cx)?;
+                self.backup.bypass_watch(self.waker.as_ref(), cx);
+                Ok(())
             }
             reg::CCIPR1 if new & SYSTICKSEL != 0 => {
                 refused("SysTick on the LSI or the LSE (RCC_CCIPR1 SYSTICKSEL)")
@@ -1626,10 +1631,11 @@ impl Peripheral for Rcc {
         if let Err(fault) = self.hse.check(self.tree.cr, cx).and_then(|()| self.sw_follow(cx)) {
             cx.fault(fault);
         }
-        if let Err(fault) = self.outputs_follow(cx) {
+        if let Err(fault) = self.backup.bypass_check(cx).and_then(|()| self.outputs_follow(cx)) {
             cx.fault(fault);
         }
         self.hse.watch(self.tree.cr, self.waker.as_ref(), cx);
+        self.backup.bypass_watch(self.waker.as_ref(), cx);
         self.flags_update(cx);
     }
 

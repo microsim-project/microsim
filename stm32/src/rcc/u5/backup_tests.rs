@@ -4,6 +4,8 @@
 use microsim_core::Fault;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Square};
+use microsim_core::units::Frequency;
 
 use super::backup::*;
 use super::tests::{chip, pass, read, refusal, with, write};
@@ -104,19 +106,178 @@ fn lsesysrdy_rises_two_cycles_after_lsesysen() {
     assert_eq!(read(&mut mcu, reg::BDCR), LSEON | LSERDY);
 }
 
-/// RM0456 rev 7 section 11.8.49: LSEDRV "can be written only when the external
-/// 32 kHz oscillator is disabled (LSEON = 0 and LSERDY = 0)".
+/// RM0456 rev 7 section 11.8.49: LSEBYP, LSEDRV and LSEGFON "can be written
+/// only when" the LSE "is disabled (LSEON = 0 and LSERDY = 0)".
 #[test]
-fn lsedrv_stays_while_the_lse_runs() {
-    let mut mcu = with_crystal(32_768);
-    bdcr_write(&mut mcu, LSEDRV).unwrap();
-    bdcr_write(&mut mcu, LSEDRV | LSEON).unwrap();
-    assert_eq!(read(&mut mcu, reg::BDCR), LSEDRV | LSEON);
-    pass(&mut mcu, Time::from_us(1010));
-    let what = "a change of RCC_BDCR's LSEDRV before LSEON and LSERDY are clear";
-    assert_eq!(bdcr_write(&mut mcu, LSEON), refusal(what));
-    bdcr_write(&mut mcu, LSEDRV).unwrap();
-    assert_eq!(bdcr_write(&mut mcu, 0), refusal(what), "LSERDY is still set");
+fn the_settings_of_the_lse_stay_while_it_runs() {
+    let what = "a change of RCC_BDCR's LSEBYP, LSEDRV or LSEGFON before LSEON and LSERDY are clear";
+    for setting in [LSEDRV, LSEGFON] {
+        let mut mcu = with_crystal(32_768);
+        bdcr_write(&mut mcu, setting).unwrap();
+        bdcr_write(&mut mcu, setting | LSEON).unwrap();
+        assert_eq!(read(&mut mcu, reg::BDCR), setting | LSEON);
+        assert_eq!(bdcr_write(&mut mcu, LSEON), refusal(what), "LSEON is set");
+        pass(&mut mcu, Time::from_us(1010));
+        assert_eq!(read(&mut mcu, reg::BDCR), setting | LSEON | LSERDY);
+        bdcr_write(&mut mcu, setting).unwrap();
+        assert_eq!(bdcr_write(&mut mcu, 0), refusal(what), "LSERDY is still set");
+    }
+    assert_eq!(bdcr_write(&mut on_lse(), LSEON | LSEBYP), refusal(what));
+}
+
+/// The chip with a clock of `hz` on PC14.
+fn with_clock(hz: u64) -> (Standalone, DriverId) {
+    let mut mcu = unlocked(chip());
+    let (rails, net) = (mcu.rails, mcu.pad("PC14").unwrap());
+    let mut u2 = mcu.sim.component_build("U2", None).on(rails);
+    let driver = u2.driver_add(net, Electrical::PLACEHOLDER);
+    mcu.sim.drive(driver, clock(hz));
+    (mcu, driver)
+}
+
+fn clock(hz: u64) -> Drive {
+    Drive::Clock(Square::new(Frequency::from_hz(hz), Time::from_ns(7)))
+}
+
+/// The clock on PA2, LSCO's pin, in hertz.
+fn lsco_hz(mcu: &Standalone) -> Option<u64> {
+    let clock = mcu.nets().wave(mcu.pad("PA2").unwrap()).clock()?;
+    Some(clock.frequency().as_hz())
+}
+
+/// RM0456 rev 7 section 11.4.7: with LSEBYP and LSEON, the external clock
+/// "must drive the OSC32_IN pin while the OSC32_OUT pin can be used as GPIO".
+/// It goes on over a reset, as section 11.8.49 has it.
+#[test]
+fn a_bypassed_lse_is_the_clock_on_osc32_in() {
+    let (mut mcu, _) = with_clock(20_000);
+    let on = LSEBYP | LSEON;
+    bdcr_write(&mut mcu, on).unwrap();
+    // The first rising edge is at most a period, 50 µs, away.
+    pass(&mut mcu, Time::from_us(51));
+    assert_eq!(read(&mut mcu, reg::BDCR), on | LSERDY);
+    let moder = mcu.read(GPIOC_MODER, Size::Word).unwrap();
+    mcu.write(GPIOC_MODER, Size::Word, moder & !(0b11 << 30) | 1 << 30).unwrap();
+    let fault = mcu.write(GPIOC_MODER, Size::Word, 0).unwrap_err().to_string();
+    assert!(fault.contains("a change of a GPIO pin that the LSE has while it runs"), "{fault}");
+    // Two cycles are 100 µs.
+    bdcr_write(&mut mcu, on | LSESYSEN).unwrap();
+    pass(&mut mcu, Time::from_us(98));
+    assert_eq!(read(&mut mcu, reg::BDCR), on | LSESYSEN | LSERDY);
+    pass(&mut mcu, Time::from_us(3));
+    let on = on | LSESYSEN | LSCOEN | LSCOSEL;
+    bdcr_write(&mut mcu, on).unwrap();
+    pass(&mut mcu, Time::from_us(200));
+    assert_eq!(lsco_hz(&mcu), Some(20_000));
+    mcu.reset(Reset::Software).unwrap();
+    pass(&mut mcu, Time::from_us(200));
+    assert_eq!(read(&mut mcu, reg::BDCR), on | LSERDY | LSESYSRDY);
+    assert_eq!(lsco_hz(&mcu), Some(20_000));
+}
+
+/// DS14216 rev 5 table 79: fLSE_ext is 5 to 40 kHz. RM0456 rev 7 section
+/// 11.4.7: "In this mode, an external clock source must be provided."
+#[test]
+fn a_bypassed_lse_takes_5_to_40_khz() {
+    for (hz, takes) in [(4_999, false), (5_000, true), (40_000, true), (40_001, false)] {
+        let result = bdcr_write(&mut with_clock(hz).0, LSEBYP | LSEON);
+        let fault = result.err().map(|fault| fault.to_string());
+        let what = "a clock on the LSE's pin outside the datasheet's range (RCC_BDCR LSEBYP)";
+        assert_eq!(fault.is_none(), takes, "{hz} Hz: {fault:?}");
+        assert!(fault.is_none_or(|fault| fault.contains(what)));
+    }
+    let what = "the LSE bypass without a clock on its pin (RCC_BDCR LSEBYP and LSEON)";
+    assert_eq!(bdcr_write(&mut with_crystal(32_768), LSEBYP | LSEON), refusal(what));
+}
+
+/// The manual does not say what becomes of the chip when the clock changes, but
+/// for the clock security system. The clock may stop once LSEON is clear.
+#[test]
+fn a_change_of_the_clock_on_osc32_in_is_a_fault() {
+    let changed = "a change of the clock on the LSE's pin while LSEON is set";
+    for resets in [false, true] {
+        for drive in [Drive::Low, clock(30_000)] {
+            let (mut mcu, driver) = with_clock(32_768);
+            bdcr_write(&mut mcu, LSEBYP | LSEON).unwrap();
+            pass(&mut mcu, Time::from_us(100));
+            if resets {
+                mcu.reset(Reset::Software).unwrap();
+                pass(&mut mcu, Time::from_us(100));
+            }
+            mcu.sim.drive(driver, drive);
+            let until = mcu.now() + Time::from_us(1);
+            assert_eq!(mcu.advance_to(until), refusal(changed), "{drive:?}, {resets}");
+        }
+    }
+    let (mut mcu, driver) = with_clock(32_768);
+    bdcr_write(&mut mcu, LSEBYP | LSEON).unwrap();
+    bdcr_write(&mut mcu, LSEBYP).unwrap();
+    mcu.sim.drive(driver, Drive::Low);
+    pass(&mut mcu, Time::from_us(100));
+}
+
+/// RM0456 rev 7 section 11.4.8: the LSI's frequency "is either 32 kHz or 250 Hz
+/// depending on LSIPREDIV". DS14216 rev 5 table 86 has the same start-up time
+/// for both.
+#[test]
+fn lsiprediv_has_the_lsi_run_at_250_hz() {
+    let mut mcu = unlocked(chip());
+    let on = LSION | LSIPREDIV;
+    bdcr_write(&mut mcu, on).unwrap();
+    pass(&mut mcu, Time::from_us(231));
+    assert_eq!(read(&mut mcu, reg::BDCR), on | LSIRDY);
+    bdcr_write(&mut mcu, on | LSCOEN).unwrap();
+    pass(&mut mcu, Time::from_ms(10));
+    assert_eq!(lsco_hz(&mcu), Some(250));
+    mcu.reset(Reset::Software).unwrap();
+    pass(&mut mcu, Time::from_ms(10));
+    assert_eq!(lsco_hz(&mcu), Some(250), "after a reset");
+}
+
+/// The watchdog counts the divided LSI: 4 × 10 of its cycles are 160 ms, after
+/// up to three cycles for the refresh (RM0456 rev 7 table 625).
+#[test]
+fn the_iwdg_counts_the_divided_lsi() {
+    const IWDG: u32 = 0x4000_3000;
+    const IWDGRSTF: u32 = 1 << 29;
+    let mut mcu = unlocked(chip());
+    bdcr_write(&mut mcu, LSIPREDIV).unwrap();
+    for (offset, value) in [(0, 0xCCCC), (0, 0x5555), (8, 9)] {
+        mcu.write(IWDG + offset, Size::Word, value).unwrap();
+    }
+    pass(&mut mcu, Time::from_ms(30));
+    mcu.write(IWDG, Size::Word, 0xAAAA).unwrap();
+    pass(&mut mcu, Time::from_ms(155));
+    assert_eq!(read(&mut mcu, reg::CSR) & IWDGRSTF, 0);
+    pass(&mut mcu, Time::from_ms(25));
+    assert_eq!(read(&mut mcu, reg::CSR) & IWDGRSTF, IWDGRSTF);
+}
+
+/// RM0456 rev 7 section 11.8.49: LSIPREDIV "can be written only when the LSI is
+/// disabled (LSION = 0 and LSIRDY = 0)", and "cannot be changed if the LSI is
+/// used by the IWDG or by the RTC".
+#[test]
+fn lsiprediv_stays_while_the_lsi_runs() {
+    let what = "a change of RCC_BDCR's LSIPREDIV before the LSI and LSIRDY are off";
+    let mut mcu = unlocked(chip());
+    bdcr_write(&mut mcu, LSION).unwrap();
+    assert_eq!(bdcr_write(&mut mcu, LSION | LSIPREDIV), refusal(what));
+    pass(&mut mcu, Time::from_us(300));
+    bdcr_write(&mut mcu, 0).unwrap();
+    assert_eq!(bdcr_write(&mut mcu, LSIPREDIV), refusal(what), "LSIRDY is still set");
+    pass(&mut mcu, Time::from_us(100));
+    let on_rtc = RTCSEL_LSI | RTCEN;
+    bdcr_write(&mut mcu, on_rtc | LSIPREDIV).unwrap();
+    assert_eq!(bdcr_write(&mut mcu, on_rtc), refusal(what));
+    // A backup domain reset stops the LSI and clears LSIPREDIV.
+    bdcr_write(&mut mcu, on_rtc | LSIPREDIV | BDRST).unwrap();
+    pass(&mut mcu, Time::from_us(100));
+    assert_eq!(read(&mut mcu, reg::BDCR), BDRST);
+    bdcr_write(&mut mcu, LSION).unwrap();
+    pass(&mut mcu, Time::from_us(300));
+    bdcr_write(&mut mcu, LSION | LSCOEN).unwrap();
+    pass(&mut mcu, Time::from_us(100));
+    assert_eq!(lsco_hz(&mcu), Some(32_000));
 }
 
 /// DS14216 rev 5 table 86: tSU(LSI) is 230 µs, and at most 260. RM0456 rev 7
@@ -187,11 +348,8 @@ fn bdrst_resets_rcc_bdcr() {
 fn what_rcc_bdcr_does_not_model_is_refused() {
     let mut mcu = unlocked(chip());
     for (value, what) in [
-        (LSEBYP, "the LSE bypass, a clock on OSC32_IN (RCC_BDCR LSEBYP)"),
         (LSECSSON, "the clock security system on the LSE (RCC_BDCR LSECSSON)"),
-        (LSEGFON, "the glitch filter of the LSE (RCC_BDCR LSEGFON)"),
         (RTCSEL, "HSE / 32 as the clock of the RTC and the TAMP (RCC_BDCR RTCSEL)"),
-        (LSIPREDIV, "the LSI divided by 128 (RCC_BDCR LSIPREDIV)"),
         (1 << 10, RESERVED),
         (1 << 31, RESERVED),
     ] {

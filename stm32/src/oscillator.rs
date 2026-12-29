@@ -24,6 +24,8 @@ pub enum Requester {
 #[derive(Clone, Debug)]
 pub struct Oscillator {
     hz: u64,
+    /// What its clock is divided by.
+    divider: u64,
     /// From asking for it to its ready flag.
     start_up: Time,
     /// The cycles for which the ready flag stays set after it stops.
@@ -45,6 +47,7 @@ impl Oscillator {
     pub fn new(hz: u64, start_up: Time, stop_cycles: u64) -> Self {
         Oscillator {
             hz,
+            divider: 1,
             start_up,
             stop_cycles,
             by_rcc: false,
@@ -62,8 +65,15 @@ impl Oscillator {
         Oscillator { stop_cycles, ..self }
     }
 
+    /// The frequency of its clock, rounded down to a hertz if it is divided.
     pub fn hz(&self) -> u64 {
-        self.hz
+        self.hz / self.divider
+    }
+
+    /// Divide its clock by `divider`, while it is off. The ready flag still
+    /// goes by the oscillator's own cycles.
+    pub fn divider_set(&mut self, divider: u64) {
+        self.divider = divider;
     }
 
     /// `by` asks for the oscillator to run or no longer asks, at `now`.
@@ -93,7 +103,8 @@ impl Oscillator {
     /// Nobody asks for the oscillator any more, and its ready flag is clear, as
     /// after a reset.
     pub fn halt(&mut self) {
-        *self = Oscillator::new(self.hz, self.start_up, self.stop_cycles);
+        let off = Oscillator::new(self.hz, self.start_up, self.stop_cycles);
+        *self = Oscillator { divider: self.divider, ..off };
     }
 
     /// Whether the independent watchdog asks for the oscillator.
@@ -126,7 +137,7 @@ impl Oscillator {
         self.started = Some(started);
     }
 
-    /// One period, rounded down to a picosecond.
+    /// One period before the divider, rounded down to a picosecond.
     fn period(&self) -> Time {
         Time::from_ps(1_000_000_000_000 / self.hz)
     }
@@ -147,7 +158,7 @@ impl Oscillator {
     /// The time of edge `k`, counting from the edge at which the oscillator
     /// became ready, while it runs.
     pub fn edge(&self, k: u64) -> Option<Time> {
-        let ps = u128::from(k) * 1_000_000_000_000 / u128::from(self.hz);
+        let ps = u128::from(k) * 1_000_000_000_000 / u128::from(self.hz());
         Some(self.ready_at()? + Time::from_ps(u64::try_from(ps).ok()?))
     }
 
@@ -158,7 +169,7 @@ impl Oscillator {
             return None;
         }
         let ps = u128::from((time - ready).as_ps());
-        let mut k = u64::try_from(ps * u128::from(self.hz) / 1_000_000_000_000).ok()?;
+        let mut k = u64::try_from(ps * u128::from(self.hz()) / 1_000_000_000_000).ok()?;
         // The edges are rounded down to a picosecond, so k may be one short.
         while self.edge(k + 1).is_some_and(|edge| edge <= time) {
             k += 1;
@@ -192,6 +203,20 @@ mod tests {
         osc.request(Requester::Rcc, false, us(20));
         assert!(osc.ready(Time::from_ns(23_999)));
         assert!(!osc.ready(us(24)));
+    }
+
+    /// A divided clock has fewer edges, and the ready flag drops as before.
+    #[test]
+    fn a_divider_leaves_the_ready_flag_alone() {
+        let mut osc = Oscillator::new(32_000, Time::from_us(230), 3);
+        osc.divider_set(128);
+        assert_eq!(osc.hz(), 250);
+        osc.request(Requester::Rcc, true, Time::ZERO);
+        assert_eq!(osc.edge(1), Some(Time::from_us(4230)));
+        assert_eq!(osc.edge_at_or_before(Time::from_us(8229)), Some(1));
+        osc.request(Requester::Rcc, false, Time::from_ms(10));
+        assert!(osc.ready(Time::from_us(10_093)));
+        assert!(!osc.ready(Time::from_us(10_094)));
     }
 
     /// Asked for again while its ready flag is still set, the oscillator
