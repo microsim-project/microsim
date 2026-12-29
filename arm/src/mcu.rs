@@ -48,8 +48,11 @@ struct Region {
     base: u32,
     data: Vec<u8>,
     writes: Writes,
-    /// A peripheral that programs the region keeps the core from reading it.
-    closed: bool,
+    /// The banks that a peripheral which programs the region keeps the core
+    /// from reading, a bit for each.
+    closed: u32,
+    /// The size of a bank, or more if the region has none.
+    bank: usize,
     /// Bus masters reach the region, and not only the core.
     masters: bool,
     /// What a writable region is filled with at power-on.
@@ -57,6 +60,12 @@ struct Region {
 }
 
 impl Region {
+    /// Whether an access of `size` at `offset` reaches a bank that is closed.
+    fn is_closed(&self, offset: usize, size: Size) -> bool {
+        let last = offset + size.bytes() as usize - 1;
+        [offset, last].iter().any(|offset| self.closed & 1 << (offset / self.bank) != 0)
+    }
+
     /// The little-endian value at `offset`.
     fn value(&self, offset: usize, size: Size) -> u32 {
         let bytes = &self.data[offset..offset + size.bytes() as usize];
@@ -164,7 +173,7 @@ impl Memory {
     fn fetch(&self, addr: u32, size: Size) -> Option<u32> {
         let (region, offset) = self.locate(addr, size)?;
         let region = &self.regions[region];
-        if region.closed {
+        if region.closed != 0 && region.is_closed(offset, size) {
             return None;
         }
         Some(region.value(offset, size))
@@ -311,8 +320,8 @@ impl chip::Memory for Memory {
             .ok_or(ComponentFault::BadDataAddress { addr })?;
         let region = &mut self.regions[index];
         match request {
-            MemoryRequest::Close(_) => region.closed = true,
-            MemoryRequest::Open(_) => region.closed = false,
+            MemoryRequest::Close(_) => region.closed |= 1 << (offset / region.bank),
+            MemoryRequest::Open(_) => region.closed &= !(1 << (offset / region.bank)),
             MemoryRequest::Program { data, .. } => region
                 .data
                 .get_mut(offset..offset + data.len())
@@ -531,7 +540,8 @@ impl Layout {
     ) -> &mut Self {
         let writes = if writable { Writes::Stored } else { Writes::Unmodelled };
         let data = vec![fill; size as usize];
-        let region = Region { name, base, data, writes, closed: false, masters: true, fill };
+        let region =
+            Region { name, base, data, writes, closed: 0, bank: usize::MAX, masters: true, fill };
         self.mem.regions.push(region);
         self
     }
@@ -541,7 +551,8 @@ impl Layout {
     pub fn core_ram(&mut self, name: &'static str, base: u32, size: u32, fill: u8) -> &mut Self {
         let data = vec![fill; size as usize];
         let writes = Writes::Stored;
-        let region = Region { name, base, data, writes, closed: false, masters: false, fill };
+        let region =
+            Region { name, base, data, writes, closed: 0, bank: usize::MAX, masters: false, fill };
         self.mem.regions.push(region);
         self
     }
@@ -555,7 +566,8 @@ impl Layout {
             base,
             data: contents,
             writes,
-            closed: false,
+            closed: 0,
+            bank: usize::MAX,
             masters: true,
             fill: 0,
         });
@@ -594,9 +606,25 @@ impl Layout {
     /// [`BusCx::memory`]: microsim_core::peripheral::BusCx::memory
     /// [`BusCx::defer`]: microsim_core::peripheral::BusCx::defer
     pub fn programs(&mut self, peripheral: PeripheralId, name: &str) -> &mut Self {
+        self.programs_in_banks(peripheral, name, 1)
+    }
+
+    /// Have `peripheral` program the region called `name`, as with
+    /// [`Self::programs`], where the region has `banks` banks of the same size.
+    ///
+    /// [`MemoryRequest::Close`] and [`MemoryRequest::Open`] close and open the
+    /// bank at their address, and the others read on.
+    pub fn programs_in_banks(
+        &mut self,
+        peripheral: PeripheralId,
+        name: &str,
+        banks: usize,
+    ) -> &mut Self {
         let index = self.region(name);
         let region = &mut self.mem.regions[index];
+        assert!((1..=32).contains(&banks) && region.data.len().is_multiple_of(banks));
         region.writes = Writes::Programmed;
+        region.bank = region.data.len() / banks;
         let (base, size) = (region.base, region.data.len() as u32);
         let aliases = self.mem.aliases.iter().filter(|&&(_, shown, _)| shown == index);
         for first in std::iter::once(base).chain(aliases.map(|&(base, ..)| base)) {

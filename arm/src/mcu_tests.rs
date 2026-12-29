@@ -675,13 +675,18 @@ async fn program(cx: Cx<FlashRegs>) {
 /// A chip with [`FlashRegs`], and the program `elf` in its flash, which 0
 /// shows too.
 fn flash_chip(elf: &[u8]) -> Standalone {
+    banked_flash_chip(elf, 1)
+}
+
+/// [`flash_chip`], with a flash of `banks` banks.
+fn banked_flash_chip(elf: &[u8], banks: usize) -> Standalone {
     let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
     builder
         .memory("flash", FLASH, 0x1000, false, 0xFF)
         .alias(0, "flash")
         .memory("ram", RAM, 0x1000, true, 0);
     let id = builder.unmapped("FLASH", Async::new(FlashRegs::default(), program));
-    builder.programs(id, "flash");
+    builder.programs_in_banks(id, "flash", banks);
     let mut mcu = Standalone::new(builder).unwrap();
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu
@@ -752,6 +757,34 @@ fn only_an_access_to_the_memory_that_is_being_programmed_waits() {
     assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0, 7));
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[2], 0x1234_5678);
+}
+
+/// A flash with two banks closes the one that is being programmed, and the core
+/// runs on from the other, at its alias too, until it reads the first.
+#[test]
+fn only_the_bank_that_is_being_programmed_closes() {
+    for (code, target) in [(0, FLASH + 0x800), (FLASH, FLASH + 0x800), (FLASH, FLASH + 0xFFC)] {
+        let mut mcu = banked_flash_chip(
+            thumb_asm!(
+                "
+                    .word 0x20001000, main
+                    .thumb_func
+                main:
+                    str r1, [r0]
+                    ldr r3, [r5]
+                    ldr r2, [r0]
+                    b .
+                "
+            ),
+            2,
+        );
+        mcu.cpu.pc = code + 8;
+        (mcu.cpu.r[0], mcu.cpu.r[1], mcu.cpu.r[5]) = (target, 0x1234_5678, FLASH);
+        assert_eq!(mcu.run_until(us(15)), Ok(Stop::Deadline));
+        assert_eq!((mcu.cpu.r[2], mcu.cpu.r[3]), (0, 0x2000_1000));
+        assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+        assert_eq!(mcu.cpu.r[2], 0x1234_5678);
+    }
 }
 
 /// Jumps to the address in `r4`.
