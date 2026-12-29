@@ -4,7 +4,7 @@
 //! The register is in the backup domain. PWR_DBPR's DBP lets writes through,
 //! and "Any internal or external reset does not have any effect" on it. The LSE
 //! and the LSI run on over such a reset. BDRST resets it, but for LSESYSEN,
-//! which a power-on reset clears.
+//! LSCOEN and LSCOSEL, which a power-on reset clears.
 //!
 //! The independent watchdog has the LSI run without LSION (section 11.4.16),
 //! and so does the RTC with the LSI as its clock: LSIRDY "is set when the LSI
@@ -30,6 +30,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use super::{RESERVED, refused};
 use crate::crystal::{self, Accepts};
 use crate::oscillator::{Oscillator, Requester};
+use crate::rcc::lsco::lsco_pin_give;
 use crate::rcc::{RTC_DOMAIN_RESET, RtcClock, RtcDomain};
 use crate::{Context, Shared};
 
@@ -53,7 +54,7 @@ pub const LSION: u32 = 1 << 26;
 pub const LSIRDY: u32 = 1 << 27;
 pub const LSIPREDIV: u32 = 1 << 28;
 /// The bits that the model keeps.
-const KEPT: u32 = LSEON | LSEDRV | LSESYSEN | RTCSEL | RTCEN | BDRST | LSION;
+const KEPT: u32 = LSEON | LSEDRV | LSESYSEN | RTCSEL | RTCEN | BDRST | LSCOEN | LSCOSEL | LSION;
 const READ_ONLY: u32 = LSERDY | LSECSSD | LSESYSRDY | LSIRDY;
 
 /// The LSE. DS14216 rev 5 table 81 has tSU(LSE) 2 s, typical, as
@@ -64,7 +65,7 @@ const CRYSTAL: Accepts = crystal::LSE;
 #[derive(Default)]
 pub struct Backup {
     /// The register, but its read-only bits.
-    bdcr: u32,
+    pub(super) bdcr: u32,
     /// The LSE, from when LSEON is first set.
     lse: Option<Oscillator>,
     /// When LSION started the LSI, while it is set.
@@ -97,7 +98,6 @@ fn unmodelled_check(value: u32) -> Result<(), PeripheralFault> {
         (LSEBYP, "the LSE bypass, a clock on OSC32_IN (RCC_BDCR LSEBYP)"),
         (LSECSSON, "the clock security system on the LSE (RCC_BDCR LSECSSON)"),
         (LSEGFON, "the glitch filter of the LSE (RCC_BDCR LSEGFON)"),
-        (LSCOEN | LSCOSEL, "the clock output LSCO (RCC_BDCR LSCOEN or LSCOSEL)"),
         (LSIPREDIV, "the LSI divided by 128 (RCC_BDCR LSIPREDIV)"),
         (!(KEPT | READ_ONLY), RESERVED),
     ] {
@@ -195,7 +195,7 @@ impl Backup {
                 );
             }
             // Whatever the write has for the bits that the reset clears.
-            value = value & LSESYSEN | BDRST;
+            value = value & (LSESYSEN | LSCOEN | LSCOSEL) | BDRST;
         } else {
             self.rtc_check(value, cx.shared::<Shared>())?;
         }
@@ -204,13 +204,25 @@ impl Backup {
         // The RTC and the watchdog keep the LSI on.
         let lsi_runs = value & LSION != 0 || on_lsi || cx.shared::<Shared>().lsi.runs_watchdog();
         if used.1 && !lsi_runs {
-            return refused("switching off the LSI while an LPTIM runs from it");
+            return refused("switching off the LSI while an LPTIM runs from it or MCO carries it");
         }
         if used.0 && stops & (LSEON | LSESYSEN) != 0 {
             return refused(
                 "switching off the LSE while a peripheral with it as kernel clock is clocked in \
-                 RCC",
+                 RCC, or MCO carries it",
             );
+        }
+        // An LSE that is ready stays so, but for a write that switches it off.
+        let has_lse = stops & (LSEON | LSESYSEN) == 0 && self.is_lse_sys_ready(now);
+        let has_clock = if value & LSCOSEL == 0 { lsi_runs } else { has_lse };
+        if value & LSCOEN != 0 && !has_clock {
+            return refused(
+                "the clock output LSCO (RCC_BDCR LSCOEN) of the LSI while it is off, or of the \
+                 LSE without LSESYSRDY",
+            );
+        }
+        if value & LSCOEN != 0 && cx.shared::<Shared>().lsco.is_none() {
+            return refused("the clock output LSCO (RCC_BDCR LSCOEN) on a part without its pin");
         }
         let lse_is_off = self.bdcr & LSEON == 0 && !self.lse_ready(now);
         if (value ^ self.bdcr) & LSEDRV != 0 && !lse_is_off {
@@ -249,6 +261,9 @@ impl Backup {
         }
         self.bdcr = value;
         self.lse_publish(shared);
+        if (starts | stops) & LSCOEN != 0 {
+            lsco_pin_give(value & LSCOEN != 0, cx);
+        }
         self.rtc_publish(starts, now, cx);
         Ok(())
     }

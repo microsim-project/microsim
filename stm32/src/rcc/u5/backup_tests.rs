@@ -191,8 +191,6 @@ fn what_rcc_bdcr_does_not_model_is_refused() {
         (LSECSSON, "the clock security system on the LSE (RCC_BDCR LSECSSON)"),
         (LSEGFON, "the glitch filter of the LSE (RCC_BDCR LSEGFON)"),
         (RTCSEL, "HSE / 32 as the clock of the RTC and the TAMP (RCC_BDCR RTCSEL)"),
-        (LSCOEN, "the clock output LSCO (RCC_BDCR LSCOEN or LSCOSEL)"),
-        (LSCOSEL, "the clock output LSCO (RCC_BDCR LSCOEN or LSCOSEL)"),
         (LSIPREDIV, "the LSI divided by 128 (RCC_BDCR LSIPREDIV)"),
         (1 << 10, RESERVED),
         (1 << 31, RESERVED),

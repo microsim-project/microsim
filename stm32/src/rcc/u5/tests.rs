@@ -279,6 +279,17 @@ fn the_hsi48_and_the_shsi_have_their_ready_flags() {
     }
 }
 
+/// Section 11.8.1 has the same for SHSIRDY.
+#[test]
+fn the_shsi_may_not_start_again_before_shsirdy_drops() {
+    let mut mcu = chip();
+    write(&mut mcu, reg::CR, 0x35 | SHSION).unwrap();
+    pass(&mut mcu, Time::from_us(4));
+    write(&mut mcu, reg::CR, 0x35).unwrap();
+    let what = "switching a clock on again before its ready flag in RCC_CR drops";
+    assert_eq!(write(&mut mcu, reg::CR, 0x35 | SHSION), refusal(what));
+}
+
 /// RM0456 rev 7 section 11.8.7: HPRE divides SYSCLK by 2 to 16 and by 64 to
 /// 512.
 #[test]
@@ -510,7 +521,6 @@ fn what_rcc_does_not_model_is_refused() {
         (reg::ICSCR1, 0x4440_0000, "the MSI's sampling bias mode (RCC_ICSCR1 MSIBIAS)"),
         (reg::ICSCR2, 0, "trimming the MSI (RCC_ICSCR2)"),
         (reg::ICSCR3, 0, "trimming the HSI16 (RCC_ICSCR3 HSITRIM)"),
-        (reg::CFGR1, 1 << 24, "the clock output MCO (RCC_CFGR1 MCOSEL and MCOPRE)"),
         (reg::CFGR1, 1 << 8, RESERVED),
         (reg::CFGR2, 1 << 16, "switching off the clock of a whole bus (RCC_CFGR2 or RCC_CFGR3)"),
         (reg::CFGR2, 1 << 14, RESERVED),

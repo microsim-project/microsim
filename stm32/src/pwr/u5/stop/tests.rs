@@ -382,6 +382,44 @@ fn pll2_and_pll3_are_off_after_stop_mode() {
     assert_eq!(b.mcu.write(RCC + rcc::CR, Size::Word, cr), refusal(what));
 }
 
+/// MCO goes on in Stop mode with the LSI or the LSE, and LSCO too. With a clock
+/// that Stop mode stops, MCO refuses it.
+///
+/// RM0456 rev 7 section 11.4.22: MCO "remains available in Stop0, Stop1 and
+/// Stop2. In Stop modes, selection of available clock signals may be limited."
+/// LSCO "remains available in all Stop modes".
+#[test]
+fn mco_and_lsco_go_on_in_stop_mode() {
+    for lpms in [0, 1, 2] {
+        let mut b = bench();
+        b.set(PWR + pwr::DBPR, 1).set(RCC + rcc::BDCR, 1 << 26).after(Time::from_ms(1));
+        b.set(RCC + rcc::BDCR, 1 << 26 | 1 << 24).set(RCC + rcc::CFGR1, 0b0110 << 24);
+        b.modify(GPIOA, 0b11 << 16, 0b10 << 16).stop(lpms);
+        let from = b.mcu.now();
+        b.after(Time::from_ms(1));
+        for pad in ["PA8", "PA2"] {
+            let changes = b.mcu.nets().changes_in(b.mcu.pad(pad).unwrap(), from..b.mcu.now());
+            assert!((63..=65).contains(&changes.count()), "Stop {lpms}, {pad}");
+        }
+        b.press();
+    }
+    // The LSE on MCO.
+    let mut b = bench();
+    crystal_place(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_us(100));
+    b.set(PWR + pwr::DBPR, 1).set(RCC + rcc::BDCR, 1).after(Time::from_ms(1));
+    b.set(RCC + rcc::BDCR, 1 << 7 | 1).after(Time::from_ms(1));
+    b.set(RCC + rcc::CFGR1, 0b0111 << 24).modify(GPIOA, 0b11 << 16, 0b10 << 16).stop(2);
+    let from = b.mcu.now();
+    b.after(Time::from_ms(1));
+    let changes = b.mcu.nets().changes_in(b.mcu.pad("PA8").unwrap(), from..b.mcu.now());
+    assert!((64..=67).contains(&changes.count()));
+    let mut b = bench();
+    b.set(RCC + rcc::CFGR1, 0b0010 << 24).set(GO, 1);
+    let what = "Stop mode with the clock output MCO (RCC_CFGR1 MCOSEL) of a clock that stops";
+    let until = b.mcu.now() + Time::from_us(100);
+    assert_eq!(b.mcu.advance_to(until), refusal(what));
+}
+
 /// Range 0 of MSIS and MSIK, 48 MHz, becomes range 1, 24 MHz.
 ///
 /// RM0456 rev 7 section 11.6: "In this case, the MSIS or MSIK range is the 24

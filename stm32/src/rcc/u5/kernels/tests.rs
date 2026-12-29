@@ -139,7 +139,8 @@ fn a_peripheral_on_the_lse_needs_lsesysen() {
     write(&mut mcu, reg::BDCR, LSEON | LSESYSEN).unwrap();
     pass(&mut mcu, Time::from_us(100));
     write(&mut mcu, APB2ENR, USART1EN).unwrap();
-    let what = "switching off the LSE while a peripheral with it as kernel clock is clocked in RCC";
+    let what = "switching off the LSE while a peripheral with it as kernel clock is clocked in \
+                RCC, or MCO carries it";
     for value in [LSEON, 0] {
         assert_eq!(write(&mut mcu, reg::BDCR, value), refusal(what));
     }

@@ -15,6 +15,7 @@ name = "STM32U545"
 # BOOT0 selects the boot address, DS14216 table 6. Table 28 gives the pins of
 # the debug port and the trace, the IRTIM's IR_OUT, and CSLEEP, CDSTOP and
 # SRDSTOP, which tell of the low-power modes. Table 29 gives the core's EVENTOUT.
+# LSCO is the low-speed clock output of RCC, on the pin of table 27.
 # WKUP1_0 is what WUSEL1 of PWR_WUCR3 selects as WKUP1 at 0, and so on: RM0456
 # table 97. DS14216 table 27 has WKUP1 to WKUP8 on the same pads.
 signals = [
@@ -38,6 +39,7 @@ signals = [
   "CSLEEP",
   "CDSTOP",
   "SRDSTOP",
+  "LSCO",
   "WKUP1_0",
   "WKUP1_1",
   "WKUP1_2",
@@ -153,7 +155,7 @@ af.8 = "LPUART1.TX"
 af.10 = "OCTOSPI1.NCS"
 af.14 = "TIM15.CH1"
 af.15 = "EVENTOUT"
-functions = ["WKUP4_0"]
+functions = ["WKUP4_0", "LSCO"]
 checked = true
 
 [pad.PA3]

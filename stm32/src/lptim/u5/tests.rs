@@ -782,8 +782,8 @@ fn an_enabled_lptim_keeps_its_clock() {
     let all_on = LSEON | LSESYSEN | LSION;
     let hsi16 = "switching off the HSI16 while a peripheral with it as kernel clock is clocked in \
                  RCC";
-    let lse = "switching off the LSE while a peripheral with it as kernel clock is clocked in RCC";
-    let lsi = "switching off the LSI while an LPTIM runs from it";
+    let lse = "switching off the LSE while a peripheral with it as kernel clock is clocked in RCC, or MCO carries it";
+    let lsi = "switching off the LSI while an LPTIM runs from it or MCO carries it";
     for (value, register, off, what) in [
         (0b01, BDCR, LSEON | LSESYSEN, lsi),
         (0b10, RCC_CR, MSISON, hsi16),

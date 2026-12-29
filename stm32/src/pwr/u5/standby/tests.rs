@@ -690,6 +690,31 @@ fn the_lsi_runs_on_in_standby() {
     assert_eq!(b.read(RCC + rcc::BDCR), 0b11 << 26, "LSION and LSIRDY");
 }
 
+/// LSCO goes on in Standby with the LSI, and in Shutdown with the LSE. The
+/// other pins are let go.
+///
+/// RM0456 rev 7 section 11.4.22: LSCO "remains available in all Stop modes,
+/// Standby, and Shutdown modes".
+#[test]
+fn lsco_goes_on_in_standby_and_shutdown() {
+    const LSCOEN: u32 = 1 << 24;
+    let lse = LSCOEN | 1 << 25 | 1 << 7 | 1;
+    for (lpms, clock, hz) in [(0b100, LSCOEN | 1 << 26, 32_000), (0b110, lse, 32_768)] {
+        let mut b = bench();
+        crystal_place(&mut b.mcu, ["PC14", "PC15"], 32_768, Time::from_us(100));
+        b.set(PWR + pwr::DBPR, DBP);
+        for bits in [1 << 26 | 1, 1 << 26 | 1 | 1 << 7, clock] {
+            let bits = if clock == lse { bits & !(1 << 26) } else { bits & !(1 << 7 | 1) };
+            b.set(RCC + rcc::BDCR, bits).after(Time::from_ms(3));
+        }
+        b.enter(lpms).after(Time::from_ms(1));
+        let on = |b: &Bench| b.mcu.nets().wave(b.mcu.pad("PA2").unwrap()).clock();
+        assert_eq!(on(&b).map(|clock| clock.frequency().as_hz()), Some(hz), "{lpms:#b}");
+        b.press();
+        assert_eq!(on(&b).map(|clock| clock.frequency().as_hz()), Some(hz), "{lpms:#b}");
+    }
+}
+
 /// A hardware watchdog counts on over Standby, and starts anew only once the
 /// chip has left Shutdown.
 ///

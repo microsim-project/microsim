@@ -1,6 +1,7 @@
 //! A clock output of RCC, MCO or MCO2, up to the port that carries it, or LSCO:
 //! RM0490 rev 6 section 6.2.13 on the C0, RM0444 rev 6 section 5.2.15 on the
-//! G0.
+//! G0, and RM0456 rev 7 section 11.4.22 on the U5, whose outputs do as the
+//! C0's.
 //!
 //! RCC says which clock its registers select, and the [`Output`] drives it on a
 //! net inside the chip as one [`Drive::Clock`], which the port passes on to the

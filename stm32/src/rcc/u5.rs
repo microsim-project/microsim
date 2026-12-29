@@ -90,14 +90,15 @@
 //! TrustZone is off, so RCC_SECCFGR reads as 0 and ignores writes (section
 //! 11.8.51), as SPRIV in RCC_PRIVCFGR does.
 //!
+//! The clock outputs MCO and LSCO put clocks on pins: see `outputs`.
+//!
 //! Not modelled, and a fault: the clock security system, the MSI's PLL mode,
-//! its bias mode and its trimming, that of the HSI16, the clock output
-//! MCO, SysTick on another clock, switching off the clock of a whole
-//! bus, setting an enable bit again before its ready flag drops, privileged
-//! access only (RCC_PRIVCFGR's NSPRIV), reserved values, setting reserved bits,
-//! and in RCC_BDCR the LSE's bypass, its security system and its glitch filter,
-//! the HSE as the clock of the RTC and the TAMP, the clock output LSCO,
-//! dividing the LSI, and BDRST while the LSE runs.
+//! its bias mode and its trimming, that of the HSI16, SysTick on another clock,
+//! switching off the clock of a whole bus, setting an enable bit again before
+//! its ready flag drops, privileged access only (RCC_PRIVCFGR's NSPRIV),
+//! reserved values, setting reserved bits, and in RCC_BDCR the LSE's bypass,
+//! its security system and its glitch filter, the HSE as the clock of the RTC
+//! and the TAMP, dividing the LSI, and BDRST while the LSE runs.
 // TODO: measure on hardware the wait states of RCC_CFGR1 to RCC_CFGR3 during a
 // switch, and of successive accesses to RCC_BDCR and RCC_CSR (sections 11.8.6 to
 // 11.8.8, 11.8.49 and 11.8.50). The model inserts none.
@@ -113,13 +114,15 @@ use microsim_core::peripheral::{
 };
 use microsim_core::sim::{Rate, Time};
 
-use self::backup::Backup;
+use self::backup::{Backup, LSCOEN};
 use self::hse::Hse;
 use self::kernels::{Ccipr, Kernels, Ready, Source};
 use self::pll::{FRACEN, FROM_HSE, FROM_HSI16, FROM_MSIS, PLLS, Pll, of_pll};
 use super::lanes;
+use super::lsco::lsco_pin_give;
 use crate::gate::{self, Gate};
 use crate::hsi::Hsi;
+use crate::mco::{self, Output, Traits};
 use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{self, PeripheralResets};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, ramcfg};
@@ -127,6 +130,7 @@ use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription
 pub mod backup;
 mod hse;
 pub mod kernels;
+mod outputs;
 pub mod pll;
 
 pub mod reg {
@@ -242,6 +246,7 @@ pub const SWS: u32 = 0b11 << 2;
 pub const STOPWUCK: u32 = 1 << 4;
 pub const STOPKERWUCK: u32 = 1 << 5;
 const STOP_WAKE_UP: u32 = STOPWUCK | STOPKERWUCK;
+/// MCOSEL and MCOPRE.
 const MCO: u32 = 0b1111 << 24 | 0b111 << 28;
 
 /// SW's and SWS's values.
@@ -576,6 +581,11 @@ pub struct Rcc {
     sw: u32,
     /// RCC_CFGR1's STOPWUCK and STOPKERWUCK.
     stop_wake_up: u32,
+    /// RCC_CFGR1's MCOSEL and MCOPRE.
+    mco: u32,
+    mco_output: Output,
+    /// The output LSCO, from when RCC is first polled.
+    lsco_output: Option<Output>,
     msis: Oscillator,
     msik: Oscillator,
     hsi16: Oscillator,
@@ -640,6 +650,9 @@ impl Rcc {
             tree: Tree::RESET,
             sw: MSIS,
             stop_wake_up: 0,
+            mco: 0,
+            mco_output: Output::new(mco::MCO, outputs::MCO_WAIT, Traits::UNMEASURED, cx),
+            lsco_output: None,
             msis: msi.running(4, Time::ZERO),
             msik: msi.running(4, Time::ZERO),
             hsi16: Oscillator::new(cx.hsi.rate.hz, cx.hsi.start_up, STOP_CYCLES),
@@ -851,7 +864,7 @@ impl Rcc {
             }
             reg::ICSCR1 => self.tree.icscr1,
             reg::ICSCR3 => ICSCR3_RESET,
-            reg::CFGR1 => self.stop_wake_up | self.tree.sws << 2 | self.sw,
+            reg::CFGR1 => self.mco | self.stop_wake_up | self.tree.sws << 2 | self.sw,
             reg::CFGR2 => self.tree.cfgr2,
             reg::CFGR3 => self.tree.cfgr3,
             reg::PLL1CFGR..=reg::PLL3FRACR => {
@@ -992,6 +1005,7 @@ impl Rcc {
                 "Stop mode with the HSI16 or the MSI kept on (RCC_CR HSIKERON or MSIKERON)",
             );
         }
+        self.mco_stop_check()?;
         let now = cx.clock.time_of_edge(cx.cycle);
         let shared = cx.shared::<Shared>();
         let is_awaited = |flag: u32| {
@@ -1072,6 +1086,17 @@ impl Rcc {
             || stops & HSEON != 0 && self.feeds(FROM_HSE, cx)
         {
             return refused("switching off the source of a PLL or the booster while it runs");
+        }
+        let outputs = [
+            (MSISON, outputs::MSIS),
+            (MSIKON, outputs::MSIK),
+            (HSION, outputs::HSI16),
+            (HSI48ON, outputs::HSI48),
+            (HSEON, outputs::HSE_OUT),
+            (PLL1ON, outputs::PLL1_R),
+        ];
+        if outputs.iter().any(|&(on, sel)| stops & on != 0 && self.mcosel() == sel) {
+            return refused("switching off a clock that MCO carries (RCC_CFGR1 MCOSEL)");
         }
         if stops & MSIKON != 0 && self.is_msik_used(cx) {
             return refused(MSIK_USED);
@@ -1233,6 +1258,9 @@ impl Rcc {
             if boosts && changed & (pll::SRC | pll::MBOOST) != 0 {
                 return refused("a change of the booster's clock while the booster is on");
             }
+            if value & pll::REN == 0 && self.mcosel() == outputs::PLL1_R {
+                return refused("switching off PLL1's output R while MCO carries it");
+            }
             if value & pll::REN == 0 && (self.sw == PLL1 || self.tree.sws == PLL1) {
                 return refused(
                     "switching off PLL1's output R while it is SYSCLK or is asked to be",
@@ -1364,19 +1392,17 @@ impl Rcc {
 
     /// Take a new RCC_CFGR1, section 11.8.6.
     fn cfgr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & MCO != 0 {
-            return refused("the clock output MCO (RCC_CFGR1 MCOSEL and MCOPRE)");
-        }
-        if value & !(SW | SWS | STOP_WAKE_UP) != 0 {
+        if value & !(SW | SWS | STOP_WAKE_UP | MCO) != 0 {
             return refused(RESERVED);
         }
-        let old = self.sw;
+        let (old, old_mco) = (self.sw, self.mco);
         if value & SW == PLL1 && self.tree.plls[0].cfgr & pll::REN == 0 {
             return refused("PLL1 as SYSCLK with its output R off (RCC_PLL1CFGR PLL1REN)");
         }
+        self.mco_write(value & MCO, cx)?;
         self.sw = value & SW;
         if let Err(fault) = self.sw_follow(cx) {
-            self.sw = old;
+            (self.sw, self.mco) = (old, old_mco);
             return Err(fault);
         }
         self.stop_wake_up = value & STOP_WAKE_UP;
@@ -1515,7 +1541,11 @@ impl Rcc {
             reg::CIER => self.cier_write(new, cx),
             reg::BDCR => {
                 let is_used = |source| self.kernels.is_used(source, &self.ccipr, cx);
-                let used = (is_used(Source::Lse), is_used(Source::Lsi));
+                let is_output = |sel| self.mcosel() == sel;
+                let used = (
+                    is_used(Source::Lse) || is_output(outputs::LSE),
+                    is_used(Source::Lsi) || is_output(outputs::LSI),
+                );
                 self.backup.write(new, used, cx)
             }
             reg::CCIPR1 if new & SYSTICKSEL != 0 => {
@@ -1596,6 +1626,9 @@ impl Peripheral for Rcc {
         if let Err(fault) = self.hse.check(self.tree.cr, cx).and_then(|()| self.sw_follow(cx)) {
             cx.fault(fault);
         }
+        if let Err(fault) = self.outputs_follow(cx) {
+            cx.fault(fault);
+        }
         self.hse.watch(self.tree.cr, self.waker.as_ref(), cx);
         self.flags_update(cx);
     }
@@ -1643,6 +1676,10 @@ impl Peripheral for Rcc {
             self.backup.power_on(cx.clock.time_of_edge(cx.cycle));
         }
         self.backup.resume(cx.shared_mut::<Shared>());
+        lsco_pin_give(self.backup.lsco() & LSCOEN != 0, cx);
+        self.lsco_output.iter_mut().for_each(Output::wait_forget);
+        self.mco = 0;
+        self.mco_output.reset(cx);
         if cause != Reset::Standby {
             self.csr = self.csr & RESET_FLAGS | CSR_RESET | flags(cause);
         }

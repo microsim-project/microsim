@@ -1185,7 +1185,8 @@ impl Family {
         strengths: syscfg::u5::FAST_MODE_PLUS,
         stops: Some(pwr::u5::stop::stops),
         freezes: gate::freezes,
-        lsco_over_port: false,
+        // RM0456 rev 7 section 13.3.2.
+        lsco_over_port: true,
         rtc_domain_output: None,
         factory: &[],
         calibration: signature::u5,

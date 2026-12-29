@@ -144,6 +144,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "i2c" => (i2c::U5_REGISTERS, &[("SCL", Direction::Both), ("SDA", Direction::Both)]),
         "iwdg" => (iwdg::u5::EXTRA_REGISTERS, &[]),
         "lptim" => (&[], lptim::u5::SIGNALS),
+        "rcc" => (&[], &[("MCO", Direction::Out)]),
         "spi" => (&[], spi::u5::SIGNALS),
         "tim1" => (&[], timer::u5::TIM1_SIGNALS),
         "tim15" => (&[], timer::TIM15_SIGNALS),
