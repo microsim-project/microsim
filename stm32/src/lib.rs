@@ -218,6 +218,8 @@ pub struct Shared {
     /// Whether TAMP samples a tamper input on RTCCLK: RCC refuses to change
     /// RTCCLK then too (see [`tamp`]).
     pub tamp_needs_clock: bool,
+    /// Whether the TAMP of the U5 takes a failure of the LSE as a tamper.
+    pub lse_tamper: bool,
     /// The nets of the pins that the RTC drives as RTC_OUT1 and RTC_OUT2, or
     /// takes at CALIB's next rising edge: the RTC tells TAMP, which refuses
     /// a tamper input on them.
@@ -387,6 +389,7 @@ impl Shared {
             rtc: rcc::RtcDomain::default(),
             rtc_needs_clock: false,
             tamp_needs_clock: false,
+            lse_tamper: false,
             rtc_outputs: [None; 2],
             rtc_prescaler: None,
             tampts: false,

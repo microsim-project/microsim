@@ -14,9 +14,11 @@
 //! cannot be written (section 64.7.9).
 //!
 //! Nothing in the model sets off an internal tamper, but the overflow of the
-//! calendar. The supply, the temperature, the LSE and ADC4 have no monitors,
-//! the readout protection is off, and an IWDG reset is a tamper only with
-//! another flag set. So the enables of these are kept, and TAMP_SR reads as 0.
+//! calendar and the LSE's clock security system, on whose failure RCC faults
+//! with internal tamper 3 enabled. The supply, the temperature and ADC4 have no
+//! monitors, the readout protection is off, and an IWDG reset is a tamper only
+//! with another flag set. So the enables of these are kept, and TAMP_SR reads
+//! as 0.
 //!
 //! A tamper would do more than on the STM32G071: it erases SRAM2 and the
 //! caches' content, or blocks SRAM2, with the backup registers (table 644). Not
@@ -65,6 +67,8 @@ pub const TAMP: u32 = 0xFF;
 pub const ITAMP_NOER: u32 = 0x1DF7;
 /// Their bits in TAMP_CR1, TAMP_IER and TAMP_SCR.
 pub const ITAMP: u32 = ITAMP_NOER << 16;
+/// The bit of internal tamper 3, the LSE's clock security system, there.
+pub const ITAMP3: u32 = 1 << 18;
 /// The bit of internal tamper 5, the calendar's overflow, there.
 pub const ITAMP5: u32 = 1 << 20;
 // TAMP_CR2, section 64.7.2.
@@ -278,6 +282,11 @@ impl Regs {
 }
 
 impl Tamp {
+    /// Tell RCC whether internal tamper 3 is enabled.
+    fn publish(&self, cx: &mut BusCx) {
+        cx.shared_mut::<Shared>().lse_tamper = self.regs.cr1 & ITAMP3 != 0;
+    }
+
     /// Catch up with RCC, and give the offset of the register that `addr` has.
     fn check(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
@@ -336,7 +345,9 @@ impl MemoryMapped for Tamp {
         if !cx.shared::<Shared>().dbp {
             return refused("a write to TAMP while PWR_DBPR's DBP is clear");
         }
-        self.regs.write(offset, value)
+        self.regs.write(offset, value)?;
+        self.publish(cx);
+        Ok(())
     }
 }
 
@@ -345,10 +356,11 @@ impl Peripheral for Tamp {
     fn poll(&mut self, _: &mut BusCx) {}
 
     /// Sections 64.7.1 to 64.7.18: "System reset: not affected".
-    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if cause == Reset::PowerOn {
             self.regs = Regs::default();
         }
+        self.publish(cx);
         Ok(())
     }
 }

@@ -19,7 +19,7 @@ const PWR_DBPR: u32 = 0x4602_0828;
 const GPIOC_MODER: u32 = 0x4202_0800;
 
 /// `mcu` with DBP set and the clock of GPIOC on.
-fn unlocked(mut mcu: Standalone) -> Standalone {
+pub fn unlocked(mut mcu: Standalone) -> Standalone {
     write(&mut mcu, reg::AHB3ENR, 1 << 31 | 1 << 2).unwrap();
     write(&mut mcu, reg::AHB2ENR1, 1 << 30 | 1 << 2).unwrap();
     mcu.write(PWR_DBPR, Size::Word, 1).unwrap();
@@ -42,7 +42,7 @@ fn on_lse() -> Standalone {
     mcu
 }
 
-fn bdcr_write(mcu: &mut Standalone, value: u32) -> Result<(), Fault> {
+pub fn bdcr_write(mcu: &mut Standalone, value: u32) -> Result<(), Fault> {
     write(mcu, reg::BDCR, value)
 }
 
@@ -126,7 +126,7 @@ fn the_settings_of_the_lse_stay_while_it_runs() {
 }
 
 /// The chip with a clock of `hz` on PC14.
-fn with_clock(hz: u64) -> (Standalone, DriverId) {
+pub fn with_clock(hz: u64) -> (Standalone, DriverId) {
     let mut mcu = unlocked(chip());
     let (rails, net) = (mcu.rails, mcu.pad("PC14").unwrap());
     let mut u2 = mcu.sim.component_build("U2", None).on(rails);
@@ -135,7 +135,7 @@ fn with_clock(hz: u64) -> (Standalone, DriverId) {
     (mcu, driver)
 }
 
-fn clock(hz: u64) -> Drive {
+pub fn clock(hz: u64) -> Drive {
     Drive::Clock(Square::new(Frequency::from_hz(hz), Time::from_ns(7)))
 }
 
@@ -348,7 +348,6 @@ fn bdrst_resets_rcc_bdcr() {
 fn what_rcc_bdcr_does_not_model_is_refused() {
     let mut mcu = unlocked(chip());
     for (value, what) in [
-        (LSECSSON, "the clock security system on the LSE (RCC_BDCR LSECSSON)"),
         (RTCSEL, "HSE / 32 as the clock of the RTC and the TAMP (RCC_BDCR RTCSEL)"),
         (1 << 10, RESERVED),
         (1 << 31, RESERVED),
@@ -363,7 +362,8 @@ fn what_rcc_bdcr_does_not_model_is_refused() {
 fn rtcsel_stays_until_a_backup_domain_reset() {
     let mut mcu = unlocked(chip());
     bdcr_write(&mut mcu, RTCSEL_LSI).unwrap();
-    let what = "a change of RCC_BDCR's RTCSEL once set, which only a backup domain reset allows";
+    let what = "a change of RCC_BDCR's RTCSEL once set, which only a backup domain reset or a \
+                failure of the LSE allows";
     for value in [0, RTCSEL_LSE, RTCSEL] {
         assert_eq!(bdcr_write(&mut mcu, value), refusal(what), "{value:#X}");
     }

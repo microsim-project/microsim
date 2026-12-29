@@ -11,13 +11,15 @@
 //! is used by IWDG or RTC, even if LSION = 0".
 //!
 //! RTCSEL gives the RTC and the TAMP the LSE or the LSI as RTCCLK, and RTCEN
-//! switches it on. Once set, RTCSEL only changes with a backup domain reset.
+//! switches it on. Once set, RTCSEL only changes with a backup domain reset, or
+//! after a failure of the LSE.
 //! The RTC tells whether it needs RTCCLK's edges, and a change of RTCCLK then
 //! is a fault, as its model cannot follow one.
 //!
 //! With LSEBYP, the LSE is the clock on OSC32_IN: see [`crate::bypass`]. It
 //! goes on over a reset too, and a change of the clock while LSEON is set is a
-//! fault. LSEGFON has no effect, as no clock of the model has glitches.
+//! fault. The clock security system, LSECSSON, watches the LSE: see `css`.
+//! LSEGFON has no effect, as no clock of the model has glitches.
 //!
 //! LSIPREDIV divides the LSI by 128 for all that it clocks. LSIRDY goes by the
 //! cycles before the divider.
@@ -33,7 +35,6 @@
 // PC13 may disturb the LSE from a crystal. The model does not report them.
 
 use std::ops::RangeInclusive;
-use std::task::Waker;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
@@ -53,7 +54,7 @@ pub const LSERDY: u32 = 1 << 1;
 pub const LSEBYP: u32 = 1 << 2;
 pub const LSEDRV: u32 = 0b11 << 3;
 pub const LSECSSON: u32 = 1 << 5;
-const LSECSSD: u32 = 1 << 6;
+pub const LSECSSD: u32 = 1 << 6;
 pub const LSESYSEN: u32 = 1 << 7;
 pub const RTCSEL: u32 = 0b11 << 8;
 pub const RTCSEL_LSE: u32 = 0b01 << 8;
@@ -71,6 +72,7 @@ pub const LSIPREDIV: u32 = 1 << 28;
 const KEPT: u32 = LSEON
     | LSEBYP
     | LSEDRV
+    | LSECSSON
     | LSESYSEN
     | RTCSEL
     | LSEGFON
@@ -89,18 +91,17 @@ const CRYSTAL: Accepts = crystal::LSE;
 /// fLSE_ext: DS14216 rev 5 table 79.
 const BYPASS_HZ: RangeInclusive<u64> = 5_000..=40_000;
 
-/// RCC's wait for a change of the clock on OSC32_IN.
-const BYPASS_WAIT: u64 = 5;
-
 /// RCC_BDCR and its clocks.
 #[derive(Default)]
 pub struct Backup {
     /// The register, but its read-only bits.
     pub(super) bdcr: u32,
-    /// The LSE, from when LSEON is first set.
-    lse: Option<Oscillator>,
+    /// The LSE, from when LSEON is first set, until it fails.
+    pub(super) lse: Option<Oscillator>,
+    /// LSECSSD: the LSE has failed since the last reset of the backup domain.
+    pub(super) failed: bool,
     /// The clock on OSC32_IN that the LSE runs from, if it is bypassed.
-    bypass: Option<Bypass>,
+    pub(super) bypass: Option<Bypass>,
     /// When LSION started the LSI, while it is set.
     lsi_since: Option<Time>,
     /// When LSESYSEN was last set.
@@ -123,19 +124,6 @@ fn rtc_clock(bdcr: u32) -> Option<RtcClock> {
         RTCSEL_LSI => Some(RtcClock::Lsi),
         _ => None,
     }
-}
-
-/// Refuse a value of RCC_BDCR that the model does not have.
-fn unmodelled_check(value: u32) -> Result<(), PeripheralFault> {
-    for (bits, what) in [
-        (LSECSSON, "the clock security system on the LSE (RCC_BDCR LSECSSON)"),
-        (!(KEPT | READ_ONLY), RESERVED),
-    ] {
-        if value & bits != 0 {
-            return refused(what);
-        }
-    }
-    Ok(())
 }
 
 impl Backup {
@@ -195,9 +183,12 @@ impl Backup {
 
     /// RCC_BDCR as it reads at `now`.
     pub fn read(&self, now: Time, shared: &Shared) -> u32 {
+        // A failure makes "no hardware action" to the register.
+        let stays = |on| self.bdcr & (LSEON | on) == LSEON | on && self.lse.is_none();
         let flags = [
-            (LSERDY, self.lse_ready(now)),
-            (LSESYSRDY, self.is_lse_sys_ready(now)),
+            (LSERDY, self.lse_ready(now) || stays(LSEON)),
+            (LSECSSD, self.failed),
+            (LSESYSRDY, self.is_lse_sys_ready(now) || stays(LSESYSEN)),
             (LSIRDY, shared.lsi.ready(now)),
         ];
         flags.iter().filter(|(_, is_set)| *is_set).fold(self.bdcr, |bdcr, (flag, _)| bdcr | flag)
@@ -211,7 +202,9 @@ impl Backup {
         used: (bool, bool),
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        unmodelled_check(value)?;
+        if value & !(KEPT | READ_ONLY) != 0 {
+            return refused(RESERVED);
+        }
         let now = cx.clock.time_of_edge(cx.cycle);
         let mut value = value & KEPT;
         if value & BDRST != 0 {
@@ -227,6 +220,7 @@ impl Backup {
             // Whatever the write has for the bits that the reset clears.
             value = value & (LSESYSEN | LSCOEN | LSCOSEL) | BDRST;
         } else {
+            value = self.security_check(value, now)?;
             self.rtc_check(value, cx.shared::<Shared>())?;
             self.settings_check(value, now, cx.shared::<Shared>())?;
         }
@@ -271,9 +265,11 @@ impl Backup {
             self.lse_find(value, now, cx)?;
         }
         let shared = cx.shared_mut::<Shared>();
-        if let (true, Some(lse)) = ((starts | stops) & LSEON != 0, &mut self.lse) {
-            lse.request(Requester::Rcc, value & LSEON != 0, now);
-            shared.lse = Some(lse.clone());
+        if (starts | stops) & LSEON != 0 {
+            if let Some(lse) = &mut self.lse {
+                lse.request(Requester::Rcc, value & LSEON != 0, now);
+            }
+            shared.lse.clone_from(&self.lse);
             self.lse_pins_give(value & LSEON != 0, shared);
         }
         if (starts | stops) & LSION != 0 {
@@ -348,24 +344,6 @@ impl Backup {
         }
     }
 
-    /// The clock on OSC32_IN, while the LSE runs from it.
-    fn running_bypass(&self) -> Option<Bypass> {
-        self.bypass.filter(|_| self.bdcr & LSEON != 0)
-    }
-
-    /// Have the chip poll RCC when the clock on OSC32_IN changes, while the LSE
-    /// runs from it.
-    pub fn bypass_watch(&self, waker: Option<&Waker>, cx: &mut BusCx) {
-        if let (Some(bypass), Some(waker)) = (self.running_bypass(), waker) {
-            bypass.watch(BYPASS_WAIT, waker, cx);
-        }
-    }
-
-    /// Refuse a change of the clock on OSC32_IN while the LSE runs from it.
-    pub fn bypass_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
-        self.running_bypass().map_or(Ok(()), |bypass| bypass.check(cx.nets))
-    }
-
     /// Tell the peripherals of the backup domain of RTCCLK and of its reset,
     /// after a write that set `starts` at `now`, and ask for the LSI while it
     /// is RTCCLK.
@@ -373,10 +351,11 @@ impl Backup {
         if starts & RTCEN != 0 {
             self.rtc_enabled_at = now;
         }
-        if starts & BDRST != 0 {
-            self.reset_at = now;
-        }
         let shared = cx.shared_mut::<Shared>();
+        if starts & BDRST != 0 {
+            (self.reset_at, self.failed) = (now, false);
+            shared.lse_tamper = false;
+        }
         let on_lsi = rtc_clock(self.bdcr) == Some(RtcClock::Lsi);
         shared.lsi.request(Requester::Rtc, on_lsi, now);
         self.rtc_lsi_since = shared.lsi.started().filter(|_| on_lsi);
@@ -392,9 +371,10 @@ impl Backup {
     /// RTCCLK where the manual or the RTC's model rules it out.
     fn rtc_check(&self, value: u32, shared: &Shared) -> Result<(), PeripheralFault> {
         let selected = self.bdcr & RTCSEL;
-        if selected != 0 && value & RTCSEL != selected {
+        if selected != 0 && value & RTCSEL != selected && !self.failed {
             return refused(
-                "a change of RCC_BDCR's RTCSEL once set, which only a backup domain reset allows",
+                "a change of RCC_BDCR's RTCSEL once set, which only a backup domain reset or a \
+                 failure of the LSE allows",
             );
         }
         if value & RTCSEL == RTCSEL {
@@ -410,7 +390,7 @@ impl Backup {
     }
 
     /// Tell the LPTIMs of the LSE.
-    fn lse_publish(&self, shared: &mut Shared) {
+    pub(super) fn lse_publish(&self, shared: &mut Shared) {
         shared.counted.lse = self.lse.clone().zip(self.lse_sys_ready_at());
     }
 

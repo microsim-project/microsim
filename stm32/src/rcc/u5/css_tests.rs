@@ -11,7 +11,7 @@ use microsim_loader::{EM_ARM, elf_parse};
 
 use super::hse_tests::{CR, MHZ, clock, range_set, with_clock, with_crystal};
 use super::pll::{PEN, REN};
-use super::tests::{pass, read, refusal, write};
+use super::tests::{one_wait_state, pass, read, refusal, write};
 use super::*;
 use crate::stm32u545::Standalone;
 use crate::timer::{BIE, BIF, BKE, MOE, SBIF, reg as tim};
@@ -198,15 +198,33 @@ fn a_failed_hse_takes_pll1_with_it() {
 /// HSE. PLL1 on the MSIS runs on.
 #[test]
 fn an_hse_that_clocks_nothing_fails_alone() {
-    let mut s = Failing::crystal(16 * MHZ, CSSON);
-    range_set(&mut s.mcu, 3);
-    write(&mut s.mcu, reg::PLL1CFGR, FROM_MSIS | REN).unwrap();
-    write(&mut s.mcu, reg::PLL1DIVR, 3 << 24 | 1 << 16 | 1 << 9 | 39).unwrap();
-    write(&mut s.mcu, reg::CR, CR | HSEON | PLL1ON).unwrap();
-    s.pass(100);
-    s.fail();
-    assert_eq!(s.read(reg::CR), CR | CSSON | PLL1ON | PLL1RDY);
-    assert_eq!((s.read(reg::CFGR1), s.read(reg::CIFR)), (0, CSSF));
+    for sysclk in [0, PLL1] {
+        let mut s = Failing::crystal(16 * MHZ, CSSON);
+        one_wait_state(&mut s.mcu);
+        range_set(&mut s.mcu, 3);
+        write(&mut s.mcu, reg::PLL1CFGR, FROM_MSIS | REN).unwrap();
+        write(&mut s.mcu, reg::PLL1DIVR, 3 << 24 | 1 << 16 | 1 << 9 | 39).unwrap();
+        write(&mut s.mcu, reg::CR, CR | HSEON | PLL1ON).unwrap();
+        s.pass(100);
+        write(&mut s.mcu, reg::CFGR1, sysclk).unwrap();
+        s.pass(10);
+        let hz = s.mcu.chip.clock().hz();
+        s.fail();
+        assert_eq!(s.read(reg::CR), CR | CSSON | PLL1ON | PLL1RDY);
+        assert_eq!((s.read(reg::CFGR1), s.read(reg::CIFR)), (sysclk << 2 | sysclk, CSSF));
+        assert_eq!(s.mcu.chip.clock().hz(), hz);
+    }
+}
+
+/// RM0456 rev 7 section 11.4.11: "the HSE oscillator is automatically
+/// disabled". HSERDY does not wait for six cycles, 1.5 µs, of a clock that has
+/// stopped.
+#[test]
+fn hserdy_drops_with_the_failure() {
+    let mut s = Failing::crystal(4 * MHZ, CSSON);
+    s.mcu.sim.drive(s.driver, Drive::Low);
+    s.pass(1);
+    assert_eq!(s.read(reg::CR) & (HSEON | HSERDY), 0);
 }
 
 /// RM0456 rev 7 does not say what a PLL does that loses its input and is not
@@ -276,6 +294,9 @@ fn a_failed_hse_is_a_break_of_the_timers() {
             };
             assert_eq!(state(&mut s), (0, MOE), "{timer:#x}");
             s.fail();
+            assert_eq!(state(&mut s), (sr | flag, moe), "{timer:#x}");
+            // SBIF keeps MOE from being set, but does not clear it.
+            s.mcu.write(timer + tim::BDTR, Size::Word, bke | MOE).unwrap();
             assert_eq!(state(&mut s), (sr | flag, moe), "{timer:#x}");
             let has_interrupt = s.requests() != Lines::line(NMI_LINE);
             assert_eq!(has_interrupt, sr | flag != 0, "{timer:#x}");

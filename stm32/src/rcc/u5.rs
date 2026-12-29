@@ -1817,11 +1817,11 @@ impl Peripheral for Rcc {
         if let Err(fault) = self.hse_check(cx).and_then(|()| self.sw_follow(cx)) {
             cx.fault(fault);
         }
-        if let Err(fault) = self.backup.bypass_check(cx).and_then(|()| self.outputs_follow(cx)) {
+        if let Err(fault) = self.lse_check(cx).and_then(|()| self.outputs_follow(cx)) {
             cx.fault(fault);
         }
         self.hse.watch(self.tree.cr, self.waker.as_ref(), cx);
-        self.backup.bypass_watch(self.waker.as_ref(), cx);
+        self.backup.lse_watch(self.waker.as_ref(), cx);
         self.flags_update(cx);
         self.failure_signal(cx);
     }
@@ -1909,6 +1909,8 @@ mod backup_tests;
 mod css_tests;
 #[cfg(test)]
 mod hse_tests;
+#[cfg(test)]
+mod lse_css_tests;
 #[cfg(test)]
 mod msi_tests;
 #[cfg(test)]
