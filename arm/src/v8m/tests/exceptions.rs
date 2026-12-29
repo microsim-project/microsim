@@ -518,6 +518,28 @@ fn icsr_shows_and_clears_a_pending_nmi() {
     assert!(matches!(poke(&mut m, ICSR, 3 << 30), Err(ComponentFault::Unpredictable { .. })));
 }
 
+/// The NMI's line keeps it pending while it is high, whatever PRIMASK is, and
+/// wakes the core. The handler runs again until the line is low. Sections B3.9,
+/// with NMI at priority -2, and B12.2 on level-sensitive interrupts, I_WTFS.
+#[test]
+fn the_nmi_line_interrupts_a_core_that_masks_and_sleeps() {
+    let main = code(thumb_asm!(cpu = "cortex-m33", "cpsid i\n wfi\n b ."));
+    let nmi = code(thumb_asm!(cpu = "cortex-m33", "adds r4, #1\n bx lr"));
+    let mut m = machine_with_handlers(&main, &[(NMI, &nmi)]);
+    m.step().unwrap();
+    m.step().unwrap();
+    assert!(m.cpu.sleeping() && !m.cpu.has_work());
+    m.cpu.irq_lines_set(&[0, 0, 0, 1 << 63]);
+    assert!(m.cpu.has_work());
+    while m.cpu.r[4] < 3 {
+        m.step().unwrap();
+        assert_eq!(m.cpu.ipsr, NMI);
+    }
+    m.cpu.irq_lines_set(&[0; 4]);
+    m.step().unwrap();
+    assert_eq!((m.cpu.ipsr, m.cpu.pc), (0, MAIN + 4));
+}
+
 /// Section D1.2.3: AIRCR takes PRIGROUP with the key only, and SYSRESETREQ
 /// asks for a reset.
 #[test]

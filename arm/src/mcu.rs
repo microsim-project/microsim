@@ -1321,7 +1321,8 @@ impl Core for v8m::Cpu {
 }
 
 /// The line with which a peripheral of an ARMv6-M chip requests the NMI, past
-/// IRQ0 to IRQ31.
+/// IRQ0 to IRQ31. That of an ARMv7-M or ARMv8-M chip is
+/// [`nvic::NMI_LINE`](crate::nvic::NMI_LINE).
 pub const NMI_LINE: u32 = 32;
 
 /// The chip's interrupt request lines as the NVIC takes them, IRQ0 to IRQ31,

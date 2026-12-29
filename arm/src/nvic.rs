@@ -37,6 +37,10 @@ use exception::*;
 /// 480 (100230 0004-00 section B4.1.2).
 pub const MAX_IRQS: u32 = 240;
 
+/// The line with which a peripheral of an ARMv7-M or ARMv8-M chip requests the
+/// NMI: the last that the chip has, past [`MAX_IRQS`].
+pub const NMI_LINE: u32 = 255;
+
 /// The execution priority of Thread mode with nothing active: lower than
 /// any configurable priority.
 const THREAD_PRIORITY: i32 = 256;
@@ -161,7 +165,7 @@ pub struct Nvic {
     /// The external interrupts that are enabled, by exception number.
     enabled: Set,
     /// The external interrupts whose request line is high, by exception
-    /// number.
+    /// number, and the NMI if its line is.
     lines: Set,
     irq_priority: [u8; MAX_IRQS as usize],
     /// The priorities of the system exceptions, by exception number, of
@@ -300,7 +304,8 @@ impl Nvic {
     // ---- interrupt lines ----
 
     /// The interrupt request lines from the chip: bit n of word i for IRQ
-    /// 64i + n. Lines the chip does not have are ignored.
+    /// 64i + n, and at [`NMI_LINE`] the NMI's. Lines the chip does not have are
+    /// ignored.
     ///
     /// Interrupts are level-sensitive: a line that is high makes its
     /// interrupt pending whenever the interrupt is not active, including
@@ -321,19 +326,27 @@ impl Nvic {
             }
         }
         self.lines = set.intersection(self.irqs);
+        if lines.get(NMI_LINE as usize / 64).is_some_and(|word| word >> (NMI_LINE % 64) & 1 != 0) {
+            self.lines.insert(NMI);
+        }
         self.latch()
     }
 
     /// Make the interrupts of high lines pending. Returns whether that is an
     /// event for WFE.
     pub fn latch(&mut self) -> bool {
-        self.pend_irqs(self.lines.difference(self.active))
+        self.pend(self.lines.difference(self.active))
     }
 
     /// Make the external interrupts in `irqs` pending, of those the chip
     /// has. Returns whether that is an event for WFE.
     fn pend_irqs(&mut self, irqs: Set) -> bool {
-        let new = irqs.intersection(self.irqs).difference(self.pending);
+        self.pend(irqs.intersection(self.irqs))
+    }
+
+    /// Make `exceptions` pending. Returns whether that is an event for WFE.
+    fn pend(&mut self, exceptions: Set) -> bool {
+        let new = exceptions.difference(self.pending);
         self.pending = self.pending.union(new);
         self.sev_on_pend && !new.is_empty()
     }

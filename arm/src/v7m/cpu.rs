@@ -1190,7 +1190,8 @@ impl Cpu {
     // ---- interrupts and sleep ----
 
     /// Set the interrupt request lines from the chip: bit n of word i for
-    /// IRQ 64i + n. A line that is high keeps its interrupt pending.
+    /// IRQ 64i + n, and at [`NMI_LINE`](crate::nvic::NMI_LINE) the NMI's. A
+    /// line that is high keeps its interrupt pending.
     pub fn irq_lines_set(&mut self, lines: &[u64]) {
         self.event |= self.scs.nvic.lines_set(lines);
     }
