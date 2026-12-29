@@ -2554,6 +2554,35 @@ maximum = "6 us"
 conditions = "at 1% of target frequency"
 checked = true
 
+# DS14216 rev 5 table 84: the HSI48's frequency.
+[parameter.fHSI48]
+type = "frequency"
+minimum = "47.5 MHz"
+typical = "48 MHz"
+maximum = "48.5 MHz"
+conditions = "VDD = 3.0 V, TJ = 30 C"
+checked = true
+
+# DS14216 rev 5 table 84: the HSI48's start-up time.
+[parameter."tsu(HSI48)"]
+type = "time"
+typical = "2.5 us"
+maximum = "6 us"
+checked = true
+
+# DS14216 rev 5 table 85: the SHSI's frequency.
+[parameter.fSHSI]
+type = "frequency"
+typical = "48 MHz"
+checked = true
+
+# DS14216 rev 5 table 85: the SHSI's start-up time.
+[parameter."tSU(SHSI)"]
+type = "time"
+typical = "2.5 us"
+maximum = "6 us"
+checked = true
+
 # DS14216 rev 5 table 86: the LSI's frequency.
 [parameter.fLSI]
 type = "frequency"

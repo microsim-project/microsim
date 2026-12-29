@@ -250,6 +250,35 @@ fn hsirdy_drops_six_cycles_after_hsion() {
     assert_eq!(read(&mut mcu, reg::CR), 0x35);
 }
 
+/// DS14216 rev 5 tables 84 and 85: the HSI48 and the SHSI start in 2.5 us, and
+/// 6 at most. RM0456 rev 7 section 11.8.1: "Once the SHSION bit is cleared,
+/// SHSIRDY goes low after six SHSI clock cycles", 125 ns.
+#[test]
+fn the_hsi48_and_the_shsi_have_their_ready_flags() {
+    let hsi48 = (HSI48ON, HSI48RDY, HSI48RDYF, 0);
+    let shsi = (SHSION, SHSIRDY, SHSIRDYF, SHSIRDY);
+    for (param, before) in [(Param::Typical, 2_000), (Param::Maximum, 5_500)] {
+        for (on, ready, flag, after) in [hsi48, shsi] {
+            let mut mcu = with(param);
+            write(&mut mcu, reg::CIER, HSI48RDYF | SHSIRDYF).unwrap();
+            write(&mut mcu, reg::CR, 0x35 | on).unwrap();
+            pass(&mut mcu, Time::from_ns(before));
+            assert_eq!((read(&mut mcu, reg::CR), read(&mut mcu, reg::CIFR)), (0x35 | on, 0));
+            pass(&mut mcu, Time::from_us(1));
+            assert_eq!(read(&mut mcu, reg::CR), 0x35 | on | ready);
+            assert_eq!(read(&mut mcu, reg::CIFR), flag);
+            write(&mut mcu, reg::CR, 0x35).unwrap();
+            assert_eq!(read(&mut mcu, reg::CR), 0x35 | after);
+            pass(&mut mcu, Time::from_ns(500));
+            assert_eq!(read(&mut mcu, reg::CR), 0x35);
+            write(&mut mcu, reg::CR, 0x35 | on).unwrap();
+            pass(&mut mcu, Time::from_us(10));
+            mcu.reset(Reset::Software).unwrap();
+            assert_eq!(read(&mut mcu, reg::CR), 0x35);
+        }
+    }
+}
+
 /// RM0456 rev 7 section 11.8.7: HPRE divides SYSCLK by 2 to 16 and by 64 to
 /// 512.
 #[test]
@@ -471,7 +500,6 @@ fn what_rcc_does_not_model_is_refused() {
     let mut mcu = chip();
     for (offset, value, what) in [
         (reg::CR, 0x35 | MSIPLLEN, "the MSI's PLL mode (RCC_CR MSIPLLEN)"),
-        (reg::CR, 0x35 | 1 << 12, "the HSI48 or the SHSI (RCC_CR HSI48ON or SHSION)"),
         (reg::CR, 0x35 | CSSON, "the clock security system (RCC_CR CSSON)"),
         (reg::PLL1FRACR, 1, RESERVED),
         (reg::PLL3FRACR, 1 << 16, RESERVED),

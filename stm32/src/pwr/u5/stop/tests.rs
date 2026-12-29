@@ -16,12 +16,13 @@ use microsim_loader::{EM_ARM, elf_parse};
 use super::super::{APC, BOOSTEN, CSSF, FSTEN, REGSEL, RRSB, STOPF, VOS, reg as pwr};
 use super::*;
 use crate::crystal::LSE_HZ;
-use crate::rcc::u5::pll::{FRACEN, FROM_MSIS};
+use crate::rcc::u5::pll::{FRACEN, FROM_MSIS, PEN};
 use crate::rcc::u5::pll_tests::to_160_mhz;
 use crate::rcc::u5::tests::{assert_khz, one_wait_state, refusal, refusal_of};
 use crate::rcc::u5::{
-    HSE, HSEON, HSERDY, HSION, HSIRDY, MSIKON, MSIKRDY, MSIRGSEL, MSISON, MSISRDY, PLL1ON, PLL2ON,
-    PLL2RDY, PLL3ON, PLL3RDY, RMVF, RTCAPBAMEN, STOPKERWUCK, STOPWUCK, reg as rcc,
+    HSE, HSEON, HSERDY, HSI48ON, HSI48RDY, HSION, HSIRDY, MSIKON, MSIKRDY, MSIRGSEL, MSISON,
+    MSISRDY, PLL1ON, PLL2ON, PLL2RDY, PLL3ON, PLL3RDY, RMVF, RTCAPBAMEN, SHSION, SHSIRDY,
+    STOPKERWUCK, STOPWUCK, reg as rcc,
 };
 use crate::stm32u545::{Standalone, device};
 use crate::testing::{WFE, WFI, crystal_place, patched};
@@ -327,8 +328,8 @@ fn an_event_of_an_exti_line_ends_wfe() {
 }
 
 /// MSIS and MSIK start again as the chip wakes, in the ranges they had, and the
-/// HSI16, the HSE and PLL1 do not. The chip is in voltage range 4, without the
-/// booster, after Stop 2.
+/// other oscillators and PLL1 do not. The chip is in voltage range 4, without
+/// the booster, after Stop 2.
 ///
 /// RM0456 rev 7 section 11.6: "The frequency (range and user trim) of MSIS and
 /// MSIK oscillators is the one configured before entering Stop mode, except if
@@ -339,14 +340,14 @@ fn an_event_of_an_exti_line_ends_wfe() {
 fn the_chip_wakes_from_stop_2_on_msis_in_range_4() {
     let mut b = bench();
     b.mcu = to_160_mhz(b.mcu);
-    b.modify(RCC + rcc::CR, 0, HSION).after(Time::from_us(10));
+    b.modify(RCC + rcc::CR, 0, HSION | HSI48ON | SHSION).after(Time::from_us(10));
     assert_khz(&mut b.mcu, 160_000);
     let vosr = b.read(PWR + pwr::VOSR);
     assert_eq!(vosr & (VOS | BOOSTEN), VOS | BOOSTEN);
     b.stop(2);
     assert!(b.press() > Time::from_us(23));
     let on = MSISON | MSISRDY | MSIKON | MSIKRDY;
-    let clocks = on | HSION | HSIRDY | HSEON | PLL1ON;
+    let clocks = on | HSION | HSIRDY | HSI48ON | HSI48RDY | SHSION | SHSIRDY | HSEON | PLL1ON;
     assert_eq!(b.read(RCC + rcc::CR) & clocks, on);
     assert_eq!(b.read(RCC + rcc::CFGR1), 0);
     assert_eq!(b.read(PWR + pwr::VOSR), 1 << 15);
@@ -373,6 +374,8 @@ fn pll2_and_pll3_are_off_after_stop_mode() {
     assert_eq!(b.read(RCC + rcc::CR) & bits, 0);
     b.set(PWR + pwr::VOSR, VOS).after(Time::from_us(100));
     b.modify(RCC + rcc::CR, 0, PLL3ON);
+    // Another bit of the register does not latch the fraction.
+    b.set(RCC + rcc::PLL2CFGR, cfgr | PEN);
     let cr = b.read(RCC + rcc::CR) | PLL2ON;
     let what = "PLL2 on again with a fraction that PLLxFRACEN, still set, did not latch since \
                 (RM0456 rev 7 section 11.4.6)";

@@ -90,6 +90,12 @@ impl Oscillator {
         }
     }
 
+    /// Nobody asks for the oscillator any more, and its ready flag is clear, as
+    /// after a reset.
+    pub fn halt(&mut self) {
+        *self = Oscillator::new(self.hz, self.start_up, self.stop_cycles);
+    }
+
     /// Whether the independent watchdog asks for the oscillator.
     pub fn runs_watchdog(&self) -> bool {
         self.by_iwdg
