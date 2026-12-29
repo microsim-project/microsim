@@ -72,11 +72,16 @@ impl Backup {
         self.lse.as_ref().is_some_and(|lse| lse.ready(now))
     }
 
-    /// Whether the LSE has been ready with LSESYSEN set for two of its cycles.
-    fn is_lse_sys_ready(&self, now: Time) -> bool {
+    /// When LSESYSRDY is set: once the LSE has been ready with LSESYSEN set for
+    /// two of its cycles.
+    fn lse_sys_ready_at(&self) -> Option<Time> {
         let cycles = Time::from_ps(2 * 1_000_000_000_000 / crystal::LSE_HZ);
-        let since = self.lse_ready_at().map(|at| at.max(self.lse_sys_since));
-        self.bdcr & LSESYSEN != 0 && since.is_some_and(|since| now >= since + cycles)
+        let since = self.lse_ready_at().filter(|_| self.bdcr & LSESYSEN != 0);
+        since.map(|at| at.max(self.lse_sys_since) + cycles)
+    }
+
+    fn is_lse_sys_ready(&self, now: Time) -> bool {
+        self.lse_sys_ready_at().is_some_and(|at| now >= at)
     }
 
     /// The LSE as the peripherals get it, once LSESYSRDY is set.
@@ -94,9 +99,14 @@ impl Backup {
         flags.iter().filter(|(_, is_set)| *is_set).fold(self.bdcr, |bdcr, (flag, _)| bdcr | flag)
     }
 
-    /// Take a new RCC_BDCR, with DBP set. `used` tells whether a peripheral has
-    /// the LSE as its kernel clock.
-    pub fn write(&mut self, value: u32, used: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    /// Take a new RCC_BDCR, with DBP set. `used` tells whether peripherals have
+    /// the LSE and the LSI as their kernel clocks.
+    pub fn write(
+        &mut self,
+        value: u32,
+        used: (bool, bool),
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         for (bits, what) in [
             (LSEBYP, "the LSE bypass, a clock on OSC32_IN (RCC_BDCR LSEBYP)"),
             (LSECSSON, "the clock security system on the LSE (RCC_BDCR LSECSSON)"),
@@ -126,7 +136,11 @@ impl Backup {
             value = value & LSESYSEN | BDRST;
         }
         let (starts, stops) = (value & !self.bdcr, self.bdcr & !value);
-        if used && stops & (LSEON | LSESYSEN) != 0 {
+        // The watchdog keeps the LSI on.
+        if used.1 && stops & LSION != 0 && !cx.shared::<Shared>().lsi.runs_watchdog() {
+            return refused("switching off the LSI while an LPTIM runs from it");
+        }
+        if used.0 && stops & (LSEON | LSESYSEN) != 0 {
             return refused(
                 "switching off the LSE while a peripheral with it as kernel clock is clocked in \
                  RCC",
@@ -168,13 +182,20 @@ impl Backup {
             self.lse_sys_since = now;
         }
         self.bdcr = value;
+        self.lse_publish(shared);
         Ok(())
+    }
+
+    /// Tell the LPTIMs of the LSE.
+    fn lse_publish(&self, shared: &mut Shared) {
+        shared.counted.lse = self.lse.clone().zip(self.lse_sys_ready_at());
     }
 
     /// Have the clocks run on over a reset that is no power-on reset, which
     /// put the shared state back.
     pub fn resume(&self, shared: &mut Shared) {
         shared.lse.clone_from(&self.lse);
+        self.lse_publish(shared);
         shared.lse_pins_give(self.bdcr & LSEON != 0);
         if let Some(since) = self.lsi_since {
             shared.lsi.resume(Requester::Rcc, since);

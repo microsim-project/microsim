@@ -9,9 +9,10 @@
 //!
 //! # Timing model
 //!
-//! The kernel clock is the one that RCC selects after a reset: PCLK1 for LPTIM2
-//! and MSIK for the others. The model counts its edges, and what an edge does
-//! shows at the first edge of HCLK at or after it. The counter clock is the
+//! The kernel clock is the one that RCC selects: the LSI, the HSI16, the LSE,
+//! or PCLK1 for LPTIM2 and MSIK for the others, as after a reset. The model
+//! counts its edges, and what an edge does shows at the first edge of HCLK at
+//! or after it. The counter clock is the
 //! kernel clock divided by PRESC (section 58.4.6). The LPTIM is enabled two
 //! counter clocks after ENABLE is set (section 58.4.13).
 //!
@@ -49,9 +50,8 @@
 //!
 //! # Not modelled, and a fault
 //!
-//! - another kernel clock, which RCC refuses, the external clock and the
-//!   counting of Input1's edges, the encoder, external triggers and the timeout
-//!   function
+//! - the external clock and the counting of Input1's edges, the encoder,
+//!   external triggers and the timeout function
 //! - input capture and DMA requests
 //! - RSTARE, which "must be triggered within a timeframe in which no LPTIM core
 //!   clock is provided" (section 58.4.14)
@@ -76,6 +76,7 @@ use super::{
 use crate::clocks::Apb;
 use crate::gate::{Gate, Hold};
 use crate::oscillator::Oscillator;
+use crate::rcc::u5::kernels::{self, Selection, Source};
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
 };
@@ -160,7 +161,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 
 /// Catch up and drive the outputs, again at each event, whenever a register is
 /// written, and when the chip's clock changes, which moves the cycle at which
-/// an edge of MSIK falls.
+/// an edge of the kernel clock falls.
 async fn behaviour(cx: Cx<Regs>) {
     loop {
         let wake = cx.access(|regs, bus| {
@@ -184,7 +185,7 @@ fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
 enum Kernel {
     /// PCLK, by its HCLK cycles. Its edges are at the multiples of them.
     Pclk(u64),
-    Msik(Oscillator),
+    Own(Source, Oscillator),
 }
 
 impl Kernel {
@@ -192,8 +193,8 @@ impl Kernel {
     fn after(&self, cycle: u64, cx: &BusCx) -> u64 {
         match self {
             Kernel::Pclk(divider) => cycle / divider + 1,
-            Kernel::Msik(msik) => {
-                msik.edge_at_or_before(cx.clock.time_of_edge(cycle)).map_or(0, |edge| edge + 1)
+            Kernel::Own(_, clock) => {
+                clock.edge_at_or_before(cx.clock.time_of_edge(cycle)).map_or(0, |edge| edge + 1)
             }
         }
     }
@@ -202,8 +203,8 @@ impl Kernel {
     fn cycle(&self, edge: u64, cx: &BusCx) -> u64 {
         match self {
             Kernel::Pclk(divider) => edge * divider,
-            Kernel::Msik(msik) => {
-                cx.clock.edge_at_or_after(msik.edge(edge).expect("RCC keeps MSIK on"))
+            Kernel::Own(_, clock) => {
+                cx.clock.edge_at_or_after(clock.edge(edge).expect("RCC keeps the clock on"))
             }
         }
     }
@@ -330,6 +331,8 @@ pub struct Regs {
     names: Names,
     irq: u32,
     apb: Apb,
+    /// Which kernel clock RCC selects.
+    selection: &'static Selection,
     gate: Gate,
     /// What the gate was last told.
     told: Hold,
@@ -379,6 +382,7 @@ impl Regs {
             names: Names::new(description),
             irq,
             apb,
+            selection: kernels::lptim(&description.name),
             gate,
             told: Hold::Idle,
             outputs,
@@ -407,13 +411,15 @@ impl Regs {
         self.outputs.len() == 2
     }
 
-    /// The kernel clock that RCC selects, if it runs.
+    /// The kernel clock that RCC selects, if it is ready.
     fn kernel(&self, cx: &BusCx) -> Option<Kernel> {
         let shared = cx.shared::<Shared>();
-        match self.apb {
-            Apb::Three => shared.msik.clone().map(Kernel::Msik),
-            apb => Some(Kernel::Pclk(shared.clocks.divider(apb))),
+        let source = self.selection.source(&shared.counted.ccipr)?;
+        if source == Source::Pclk {
+            return Some(Kernel::Pclk(shared.clocks.divider(self.apb)));
         }
+        let clock = kernels::counted(source, cx.time(), shared)?;
+        Some(Kernel::Own(source, clock.clone()))
     }
 
     /// Kernel cycles per counter clock (section 58.4.6).
@@ -610,10 +616,10 @@ impl Regs {
             }
         }
         let hold = match (&self.enabled, self.next_event()) {
-            // The edges of MSIK go on behind a closed gate.
-            (Some((Kernel::Msik(_), _)), _) => {
-                Hold::Unstoppable("stopping the clock of an LPTIM on MSIK that is enabled")
-            }
+            // The edges of the kernel clock go on behind a closed gate.
+            (Some((Kernel::Own(..), _)), _) => Hold::Unstoppable(
+                "stopping the clock of an enabled LPTIM whose kernel clock is not PCLK",
+            ),
             (None, _) | (_, None) => Hold::Idle,
             (Some((Kernel::Pclk(1), _)), _) => Hold::Working("an LPTIM"),
             _ => Hold::Unstoppable(
@@ -687,22 +693,28 @@ impl Regs {
 
     fn enable(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let Some(kernel) = self.kernel(cx) else {
-            return refused("enabling an LPTIM on MSIK while MSIK is off (RCC_CR MSIKON)");
+            return refused(
+                "enabling an LPTIM while its kernel clock (RCC_CCIPR) is off or not ready",
+            );
         };
         // The last of the two counter clocks.
         let from = kernel.after(cx.cycle, cx) + 2 * self.prescaler() - 1;
+        let shared = cx.shared_mut::<Shared>();
+        match &kernel {
+            Kernel::Pclk(_) => shared.clocks.pclk_hold(true),
+            Kernel::Own(source, _) => shared.counted.user_add(self.gate, *source),
+        }
         self.enabled = Some((kernel, from));
-        self.kernel_hold(true, cx);
         Ok(())
     }
 
-    /// Have RCC keep the kernel clock as it is, or no longer.
-    fn kernel_hold(&self, on: bool, cx: &mut BusCx) {
+    /// ENABLE clears, and RCC need no longer keep the kernel clock as it is.
+    fn kernel_release(&mut self, cx: &mut BusCx) {
         let shared = cx.shared_mut::<Shared>();
-        match self.apb {
-            Apb::Three if on => shared.on_msik += 1,
-            Apb::Three => shared.on_msik -= 1,
-            _ => shared.clocks.pclk_hold(on),
+        match self.enabled.take() {
+            Some((Kernel::Pclk(_), _)) => shared.clocks.pclk_hold(false),
+            Some((Kernel::Own(..), _)) => shared.counted.user_remove(self.gate),
+            None => {}
         }
     }
 
@@ -710,8 +722,7 @@ impl Regs {
         if !self.pending.is_empty() || self.reset.is_some() {
             return refused("clearing LPTIM_CR's ENABLE before a write of a register has arrived");
         }
-        self.enabled = None;
-        self.kernel_hold(false, cx);
+        self.kernel_release(cx);
         self.active = self.preloaded;
         (self.start, self.run, self.high) = (None, None, [false; 2]);
         Ok(())
@@ -759,16 +770,16 @@ impl Regs {
     /// CCxIF may be missing unless "{ARR, CMP} ≥ KER_CLK / (2* APB_CLK)". The
     /// comparisons that count are those that drive a pin or interrupt.
     fn misses_flags(&self, cx: &BusCx) -> bool {
-        let Some((Kernel::Msik(msik), _)) = &self.enabled else { return false };
+        let Some((Kernel::Own(_, kernel), _)) = &self.enabled else { return false };
         let clocks = &cx.shared::<Shared>().clocks;
         let enough = |value: u32| {
-            2 * u64::from(value) * clocks.hclk() >= msik.hz() * clocks.divider(self.apb)
+            2 * u64::from(value) * clocks.hclk() >= kernel.hz() * clocks.divider(self.apb)
         };
         let used = |index: usize| {
             self.drive(index) != Drive::HighZ || self.dier & [CC1IF, CC2IF][index] != 0
         };
         let mut compares = (0..self.outputs.len()).filter(|&index| used(index));
-        let slow = clocks.hclk() < msik.hz() * clocks.divider(self.apb);
+        let slow = clocks.hclk() < kernel.hz() * clocks.divider(self.apb);
         slow && self.written.rcr % 2 == 1
             && !(enough(self.written.arr) && compares.all(|index| enough(self.written.ccr[index])))
     }
@@ -946,9 +957,7 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
-        if self.enabled.is_some() {
-            self.kernel_hold(false, cx);
-        }
+        self.kernel_release(cx);
         self.clone_from(initial);
         Ok(())
     }

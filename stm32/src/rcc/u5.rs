@@ -54,7 +54,7 @@
 // allows it at once. Measure on hardware what an access sooner does.
 //!
 //! RCC_CCIPR1 to RCC_CCIPR3 select the kernel clocks of peripherals: see
-//! [`kernels`]. An LPTIM's stays the one after reset, and SysTick's HCLK / 8.
+//! [`kernels`]. SysTick's stays the one after reset, HCLK / 8.
 //! The selections of peripherals without a model are kept.
 //!
 //! RCC_CSR has the reset flags, which only a power reset clears, or RMVF. The
@@ -100,7 +100,7 @@ use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{self, PeripheralResets};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, ramcfg};
 
-mod backup;
+pub mod backup;
 mod hse;
 pub mod kernels;
 pub mod pll;
@@ -297,10 +297,6 @@ const CCIPR: [(u32, u32); 3] =
     [(reg::CCIPR1, 0xEFFF_FFF3), (reg::CCIPR2, 0x0030_78E7), (reg::CCIPR3, 0x0007_FFDF)];
 /// SYSTICKSEL in RCC_CCIPR1.
 const SYSTICKSEL: u32 = 0b11 << 22;
-/// LPTIM2SEL in RCC_CCIPR1, of which 0 is PCLK1, and LPTIM34SEL and LPTIM1SEL
-/// in RCC_CCIPR3, of which 0 is MSIK.
-const LPTIM2SEL: u32 = 0b11 << 18;
-const LPTIMSEL: u32 = 0b1111 << 8;
 
 // RCC_CSR, section 11.8.50.
 const MSIKSRANGE: u32 = 0b1111 << 8;
@@ -498,7 +494,7 @@ impl Tree {
 /// Add the U5's RCC.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let rcc = Rcc::new(description, chip, cx);
-    rcc.msik_publish(&mut cx.shared);
+    rcc.counted_publish(&mut cx.shared);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
 }
@@ -698,14 +694,16 @@ impl Rcc {
         (booster.sysclk_hz, booster.clock) = (sysclk_hz, clock);
     }
 
-    /// Tell the peripherals that run from MSIK of it.
-    fn msik_publish(&self, shared: &mut Shared) {
-        shared.msik = self.msik.started().map(|_| self.msik.clone());
+    /// Tell the LPTIMs of the HSI16 and MSIK, and of the clocks selected.
+    fn counted_publish(&self, shared: &mut Shared) {
+        let counted = &mut shared.counted;
+        (counted.hsi16, counted.msik) = (Some(self.hsi16.clone()), Some(self.msik.clone()));
+        counted.ccipr = self.ccipr;
     }
 
     /// Whether MSIK clocks a peripheral.
     fn is_msik_used(&self, cx: &BusCx) -> bool {
-        cx.shared::<Shared>().on_msik > 0 || self.kernels.is_used(Source::Msik, &self.ccipr, cx)
+        self.kernels.is_used(Source::Msik, &self.ccipr, cx)
     }
 
     /// The oscillator that `sw` asks for as the system clock, if it is there.
@@ -958,7 +956,7 @@ impl Rcc {
                 clock.request(Requester::Rcc, false, now);
             }
         }
-        self.msik_publish(cx.shared_mut::<Shared>());
+        self.counted_publish(cx.shared_mut::<Shared>());
         self.publish(cx);
         self.sw_follow(cx)
     }
@@ -1041,7 +1039,7 @@ impl Rcc {
                 *clock = msi.running(new[index], at);
             }
         }
-        self.msik_publish(cx.shared_mut::<Shared>());
+        self.counted_publish(cx.shared_mut::<Shared>());
         Ok(())
     }
 
@@ -1191,19 +1189,13 @@ impl Rcc {
             reg::PLL1DIVR => self.pll1divr_write(new, cx),
             reg::CIER => self.cier_write(new, cx),
             reg::BDCR => {
-                let used = self.kernels.is_used(Source::Lse, &self.ccipr, cx);
+                let is_used = |source| self.kernels.is_used(source, &self.ccipr, cx);
+                let used = (is_used(Source::Lse), is_used(Source::Lsi));
                 self.backup.write(new, used, cx)
             }
             reg::CCIPR1 if new & SYSTICKSEL != 0 => {
                 refused("SysTick on the LSI or the LSE (RCC_CCIPR1 SYSTICKSEL)")
             }
-            reg::CCIPR1 if new & LPTIM2SEL != 0 => {
-                refused("a kernel clock of LPTIM2 other than PCLK1 (RCC_CCIPR1 LPTIM2SEL)")
-            }
-            reg::CCIPR3 if new & LPTIMSEL != 0 => refused(
-                "a kernel clock of LPTIM1, LPTIM3 or LPTIM4 other than MSIK (RCC_CCIPR3 LPTIM1SEL \
-                 and LPTIM34SEL)",
-            ),
             // SPRIV is secure code's to write.
             reg::PRIVCFGR if new == SPRIV => Ok(()),
             _ => {
@@ -1215,6 +1207,7 @@ impl Rcc {
                     ccipr[index] = new;
                     self.kernels.check(&self.ccipr, &ccipr, cx)?;
                     self.ccipr = ccipr;
+                    self.counted_publish(cx.shared_mut::<Shared>());
                     return Ok(());
                 }
                 if self.resets.read(offset).is_some() {
@@ -1307,7 +1300,6 @@ impl Peripheral for Rcc {
         (self.sw, self.stop_wake_up) = (MSIS, 0);
         self.msis = self.msi.running(4, Time::ZERO);
         self.msik = self.msis.clone();
-        self.msik_publish(cx.shared_mut::<Shared>());
         self.hsi16 = self.hsi16_off();
         self.hse = Hse::default();
         self.pll1 = pll1_off(self.lock);
@@ -1315,6 +1307,7 @@ impl Peripheral for Rcc {
         // The chip has forgotten RCC's waits.
         (self.flagged, self.flag_wait) = ([None; FLAGS.len()], None);
         self.ccipr = [0; 3];
+        self.counted_publish(cx.shared_mut::<Shared>());
         Kernels::reset(cx);
         self.reset_enables();
         self.resets.reset();

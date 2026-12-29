@@ -6,7 +6,7 @@
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
 
-use super::super::backup::{LSEON, LSESYSEN};
+use super::super::backup::{LSEON, LSESYSEN, LSION};
 use super::super::tests::{chip, pass, read, refusal, write};
 use super::super::{HSION, MSIKON, MSIRGSEL, reg};
 use super::*;
@@ -47,6 +47,14 @@ pub fn lse_start(mcu: &mut Standalone) {
     pass(mcu, Time::from_us(100));
 }
 
+/// Switch the LSI on, in the backup domain that [`lse_start`] opened, and wait
+/// until it is ready.
+pub fn lsi_start(mcu: &mut Standalone) {
+    let bdcr = read(mcu, reg::BDCR);
+    write(mcu, reg::BDCR, bdcr | LSION).unwrap();
+    pass(mcu, Time::from_ms(1));
+}
+
 /// Set `field` of the register at `offset`, at its lowest bit, to `value`,
 /// with the peripheral at `enable`, a register and a bit, not clocked
 /// meanwhile.
@@ -63,7 +71,7 @@ pub fn select(mcu: &mut Standalone, enable: (u32, u32), offset: u32, field: u32,
 #[test]
 fn the_selections_read_back() {
     let mut mcu = chip();
-    for selection in SELECTIONS {
+    for selection in SELECTIONS.iter().chain(LPTIMS) {
         let offset = [reg::CCIPR1, reg::CCIPR2, reg::CCIPR3][selection.register];
         let values = (selection.field >> selection.field.trailing_zeros()) + 1;
         for value in 0..values {

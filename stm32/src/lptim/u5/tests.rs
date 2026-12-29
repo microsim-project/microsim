@@ -5,12 +5,15 @@
 //! write falls on the edge that the test chose.
 
 use microsim_asm::thumb_asm;
+use microsim_core::peripheral::Reset;
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{Fault, FindingKind, Lines};
 use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
+use crate::rcc::u5::backup::{LSEON, LSESYSEN, LSION};
+use crate::rcc::u5::kernels::tests::{hsi16_start, lse_start, lsi_start};
 use crate::rcc::u5::pll_tests::at_160_mhz;
 use crate::rcc::u5::tests::{chip, pass, refusal, refusal_of};
 use crate::stm32u545::{Config, Param, Standalone, device};
@@ -67,6 +70,12 @@ const LPTIM4: Lptim = Lptim {
     outputs: &["LPTIM4_OUT"],
 };
 const ALL: [Lptim; 4] = [LPTIM1, LPTIM2, LPTIM3, LPTIM4];
+
+/// RCC_CCIPR1 or RCC_CCIPR3 and the lowest bit of the field that selects the
+/// kernel clock of each: sections 11.8.46 and 11.8.48.
+const FIELDS: [(u32, u32); 4] = [(0xE8, 10), (0xE0, 18), (0xE8, 8), (0xE8, 8)];
+const BDCR: u32 = RCC + 0xF0;
+const NOT_READY: &str = "enabling an LPTIM while its kernel clock (RCC_CCIPR) is off or not ready";
 
 /// CC1E and CC2E.
 const BOTH: u32 = CC1E | CC1E << 16;
@@ -724,7 +733,7 @@ fn msik_stays_on_while_an_lptim_runs_from_it() {
     let used = "switching MSIK off or changing its range while a peripheral runs from it";
     assert_eq!(mcu.write(RCC_CR, Size::Word, MSISON), refusal(used));
     assert_eq!(mcu.write(RCC_ICSCR1, Size::Word, 0x4580_0000), refusal(used));
-    let gated = "stopping the clock of an LPTIM on MSIK that is enabled";
+    let gated = "stopping the clock of an enabled LPTIM whose kernel clock is not PCLK";
     assert_eq!(LPTIM1.clock(&mut mcu, false), refusal(gated));
     for reset in [1 << 11, 0] {
         mcu.write(RCC + APB3ENR - ENR_TO_RSTR, Size::Word, reset).unwrap();
@@ -732,10 +741,124 @@ fn msik_stays_on_while_an_lptim_runs_from_it() {
     }
     assert_eq!(LPTIM1.read(&mut mcu, reg::CR), 0);
     mcu.write(RCC_CR, Size::Word, MSISON).unwrap();
-    let off = "enabling an LPTIM on MSIK while MSIK is off (RCC_CR MSIKON)";
-    LPTIM1.refuses(&mut mcu, reg::CR, ENABLE, off);
+    LPTIM1.refuses(&mut mcu, reg::CR, ENABLE, NOT_READY);
     LPTIM2.clock(&mut mcu, true).unwrap();
     LPTIM2.set(&mut mcu, reg::CR, ENABLE);
+}
+
+/// RM0456 rev 7 sections 11.8.46 and 11.8.48: 01 selects the LSI, 10 the HSI16
+/// and 11 the LSE. The LSI runs at 32 kHz (DS14216 rev 5 table 86).
+#[test]
+fn each_lptim_counts_the_kernel_clock_that_rcc_selects() {
+    for (lptim, (register, field)) in ALL.into_iter().zip(FIELDS) {
+        for (value, hz) in [(0b01, 32_000), (0b10, 16_000_000), (0b11, 32_768)] {
+            let mut mcu = asleep();
+            hsi16_start(&mut mcu);
+            lse_start(&mut mcu);
+            lsi_start(&mut mcu);
+            mcu.write(RCC + register, Size::Word, value << field).unwrap();
+            lptim.prepare(&mut mcu, 0, &[(reg::ARR, 39), (reg::CCR1, 29)]);
+            lptim.set(&mut mcu, reg::CR, ENABLE | CNTSTRT);
+            let net = lptim.output(&mcu, 0);
+            let (start, period) = (mcu.now(), 40 * 1_000_000_000_000 / hz);
+            pass(&mut mcu, Time::from_ps(period * 11));
+            let history = mcu.nets().history(net).iter().filter(|edge| edge.0 > start);
+            let rises: Vec<_> =
+                history.filter(|edge| edge.1 == Level::High).map(|edge| edge.0).collect();
+            assert!(rises.len() >= 10, "{} {value:b}: {} periods", lptim.name, rises.len());
+            for (index, &rise) in rises.iter().enumerate() {
+                let off = (rise - rises[0]).as_ps().abs_diff(period * index as u64);
+                // A cycle of HCLK.
+                assert!(off <= 250_000, "{} {value:b}: {off} ps off", lptim.name);
+            }
+        }
+    }
+}
+
+/// While an LPTIM is enabled, RCC keeps the clock that it counts, and the
+/// selection.
+#[test]
+fn an_enabled_lptim_keeps_its_clock() {
+    let all_on = LSEON | LSESYSEN | LSION;
+    let hsi16 = "switching off the HSI16 while a peripheral with it as kernel clock is clocked in \
+                 RCC";
+    let lse = "switching off the LSE while a peripheral with it as kernel clock is clocked in RCC";
+    let lsi = "switching off the LSI while an LPTIM runs from it";
+    for (value, register, off, what) in [
+        (0b01, BDCR, LSEON | LSESYSEN, lsi),
+        (0b10, RCC_CR, MSISON, hsi16),
+        (0b11, BDCR, LSEON | LSION, lse),
+        (0b11, BDCR, LSION, lse),
+    ] {
+        let mut mcu = asleep();
+        mcu.write(RCC + 0xE8, Size::Word, value << 8).unwrap();
+        LPTIM3.clock(&mut mcu, true).unwrap();
+        LPTIM3.refuses(&mut mcu, reg::CR, ENABLE, NOT_READY);
+        hsi16_start(&mut mcu);
+        lse_start(&mut mcu);
+        lsi_start(&mut mcu);
+        LPTIM3.set(&mut mcu, reg::CR, ENABLE);
+        assert_eq!(mcu.write(register, Size::Word, off), refusal(what));
+        let what = "a change of an LPTIM's kernel clock in RCC_CCIPR while it is enabled";
+        assert_eq!(mcu.write(RCC + 0xE8, Size::Word, 0), refusal(what));
+        // LPTIM1's may change.
+        mcu.write(RCC + 0xE8, Size::Word, value << 8 | 1 << 10).unwrap();
+        LPTIM3.set(&mut mcu, reg::CR, 0);
+        assert_eq!(mcu.read(BDCR, Size::Word).unwrap() & all_on, all_on);
+        mcu.write(register, Size::Word, off).unwrap();
+        mcu.write(RCC + 0xE8, Size::Word, 0).unwrap();
+    }
+}
+
+/// The IWDG has the LSI run without LSION (RM0456 rev 7 section 11.4.16), so
+/// LSION may clear then, and the LPTIM counts on.
+#[test]
+fn the_watchdogs_lsi_clocks_an_lptim_without_lsion() {
+    let mut mcu = asleep();
+    lse_start(&mut mcu);
+    lsi_start(&mut mcu);
+    mcu.write(RCC + 0xE8, Size::Word, 0b01 << 10).unwrap();
+    LPTIM1.prepare(&mut mcu, 0, &[(reg::ARR, 999)]);
+    // IWDG_KR.
+    mcu.write(0x4000_3000, Size::Word, 0xCCCC).unwrap();
+    mcu.write(BDCR, Size::Word, LSEON | LSESYSEN).unwrap();
+    LPTIM1.set(&mut mcu, reg::CR, ENABLE | CNTSTRT);
+    pass(&mut mcu, Time::from_ms(10));
+    assert!((315..=320).contains(&LPTIM1.read(&mut mcu, reg::CNT)));
+}
+
+/// Section 11.4.7: LSESYSRDY rises some time after LSESYSEN is set. The LSE
+/// stays ready for the LPTIMs over a reset, after which MSIK is selected again.
+#[test]
+fn an_lptim_needs_lsesysrdy_which_a_reset_keeps() {
+    let mut mcu = asleep();
+    lse_start(&mut mcu);
+    let select = |mcu: &mut Standalone| {
+        mcu.write(RCC + 0xE8, Size::Word, 0b11 << 10).unwrap();
+        LPTIM1.clock(mcu, true).unwrap();
+        step(mcu, 1);
+    };
+    select(&mut mcu);
+    mcu.write(BDCR, Size::Word, LSEON).unwrap();
+    LPTIM1.refuses(&mut mcu, reg::CR, ENABLE, NOT_READY);
+    mcu.write(BDCR, Size::Word, LSEON | LSESYSEN).unwrap();
+    LPTIM1.refuses(&mut mcu, reg::CR, ENABLE, NOT_READY);
+    pass(&mut mcu, Time::from_us(62));
+    LPTIM1.set(&mut mcu, reg::CR, ENABLE);
+    mcu.reset(Reset::Software).unwrap();
+    pass(&mut mcu, Time::from_us(10));
+    select(&mut mcu);
+    LPTIM1.set(&mut mcu, reg::CR, ENABLE);
+}
+
+/// While LPTIM2 is enabled on PCLK1, the APB prescaler may not change.
+#[test]
+fn the_apb_prescaler_may_change_once_lptim2_is_disabled() {
+    let mut mcu = asleep();
+    LPTIM2.prepare(&mut mcu, 0, &[]);
+    assert!(mcu.write(RCC + 0x20, Size::Word, 0b101 << 4).is_err());
+    LPTIM2.set(&mut mcu, reg::CR, 0);
+    mcu.write(RCC + 0x20, Size::Word, 0b101 << 4).unwrap();
 }
 
 /// An LPTIM on PCLK stands still without its clock, which is a finding.
