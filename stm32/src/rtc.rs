@@ -96,7 +96,7 @@
 //! follow RTCCLK stopping or changing while it waits for them: while the
 //! calendar or the wakeup timer counts, or INITF or a write flag is to rise.
 //! The RTC tells RCC so in [`Shared::rtc_needs_clock`], and RCC refuses such a
-//! change of RCC_CSR1.
+//! change of RCC_CSR1. A reset that stops the HSE then is a fault too.
 //!
 //! ES0568 rev 4 section 2.7.1 and ES0418 rev 6 section 2.10.1: setting INIT
 //! again one to two RTCCLK cycles after clearing it is an erratum, which the
@@ -1110,6 +1110,12 @@ async fn behaviour(cx: Cx<Regs>) {
         cx.regs(|regs| (regs.domain_reset, regs.tamper_event, regs.tamper_flags));
     loop {
         let (wake, pins) = cx.access(|regs, bus| {
+            if regs.has_lost_hse(bus) {
+                bus.fault(PeripheralFault::Unmodelled {
+                    what: "a reset that stops the HSE while the RTC counts it",
+                });
+                return (None, Vec::new());
+            }
             let synced = regs.sync(bus).and_then(|()| regs.pins_follow(bus));
             regs.publish(bus);
             if let Err(fault) = synced {
@@ -1625,6 +1631,13 @@ impl Regs {
         cx.shared::<Shared>().rtc
     }
 
+    /// Whether a reset has switched off the HSE that the RTC counted, which is
+    /// not in its domain.
+    fn has_lost_hse(&self, cx: &BusCx) -> bool {
+        let on_hse = Regs::domain(cx).source == Some(RtcClock::Hse);
+        on_hse && Regs::rtcclk(cx).is_none() && self.needs_rtcclk()
+    }
+
     /// RTCCLK's oscillator, while it runs and reaches the RTC.
     fn rtcclk<'a>(cx: &'a BusCx) -> Option<&'a Oscillator> {
         let domain = Regs::domain(cx);
@@ -1636,8 +1649,7 @@ impl Regs {
             RtcClock::Lsi => Some(&shared.lsi),
             // RCC_CSR1's LSEON runs the LSE, and the RTC does not ask for it.
             RtcClock::Lse => shared.lse.as_ref().filter(|lse| lse.started().is_some()),
-            // RCC refuses it.
-            RtcClock::Hse => None,
+            RtcClock::Hse => shared.hse.as_ref(),
         }
     }
 

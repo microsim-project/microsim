@@ -18,7 +18,8 @@
 //! as long (tables 543 and 582).
 //!
 //! The manual does not say what a PLL does that is not SYSCLK and loses the
-//! HSE, so that is a fault. So is MCO of a clock that stops with the failure.
+//! HSE, so that is a fault. So is MCO of a clock that stops with the failure,
+//! and an RTC that counts the HSE.
 //!
 //! The LSE fails in the same way, and without LSECSSON that is a fault too.
 //! LSECSSON takes a 1 once LSERDY and RTCSEL are set, and a 0 only after a
@@ -238,6 +239,7 @@ impl Rcc {
                  not describe",
             );
         }
+        self.rtc_hse_check(cx)?;
         let (starts, sws) = self.backup();
         tree.cr |= starts;
         let starts = tree.cr & !self.tree.cr;

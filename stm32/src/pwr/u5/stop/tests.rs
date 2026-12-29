@@ -367,6 +367,13 @@ fn a_failure_of_the_lse_wakes_the_chip_from_stop_0_to_stop_2() {
             assert_ne!(b.read(RCC + rcc::BDCR) & 1 << 6, 0);
         }
     }
+    // Awake again, it is not in the Stop 3 mode that LPMS selects.
+    let (mut b, short) = watched(FIRMWARE);
+    b.set(EXTI, 1).set(EXTI_IMR1, 1).set(ISER, EXTI0_IRQ).stop(2).press();
+    b.modify(PWR + pwr::CR1, LPMS, 0b011);
+    b.mcu.drive(short, Drive::Low);
+    b.after(Time::from_us(10));
+    assert_ne!(b.read(RCC + rcc::BDCR) & 1 << 6, 0);
 }
 
 /// MSIS and MSIK start again as the chip wakes, in the ranges they had, and the
@@ -480,6 +487,25 @@ fn a_change_of_the_clock_on_osc32_in_is_a_fault_in_stop_mode() {
     b.mcu.drive(driver, Drive::Low);
     let what = "a change of the clock on the LSE's pin while LSEON is set";
     assert_eq!(b.run(Time::from_ms(1)), refusal(what));
+}
+
+/// The HSE stops in Stop mode, and an RTC that counts it with it, which the
+/// model does not follow.
+#[test]
+fn stop_mode_with_an_rtc_on_the_hse_is_a_fault() {
+    for (cr, expected) in [
+        (0, Ok(Stop::Deadline)),
+        (1 << 10, refusal("the HSE stopping while the RTC or the TAMP counts it")),
+    ] {
+        let mut b = bench();
+        crystal_place(&mut b.mcu, ["PH0", "PH1"], 16_000_000, Time::from_ms(1));
+        b.modify(RCC + AHB2ENR1, 0, 1 << 7).modify(RCC + APB3ENR, 0, RTCAPBEN);
+        b.modify(RCC + rcc::CR, 0, HSEON).set(PWR + pwr::DBPR, 1);
+        b.set(RCC + rcc::BDCR, 1 << 15 | 0b11 << 8).after(Time::from_ms(2));
+        // RTC_WPR's keys, and RTC_CR's WUTE.
+        b.set(RTC + 0x24, 0xCA).set(RTC + 0x24, 0x53).set(RTC + 0x18, cr);
+        assert_eq!(b.sleep(1), expected);
+    }
 }
 
 /// The MSI is in PLL mode again after Stop mode.

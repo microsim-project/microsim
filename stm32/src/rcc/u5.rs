@@ -110,11 +110,10 @@
 //! The clock outputs MCO and LSCO put clocks on pins: see `outputs`.
 //!
 //! Not modelled, and a fault: the trimming of the MSI and the HSI16, SysTick on
-//! another clock, setting an enable bit again before
-//! its ready flag drops, privileged access only (RCC_PRIVCFGR's NSPRIV),
-//! reserved values, setting reserved bits, and in RCC_BDCR the LSE's security
-//! system, the HSE as the clock of the RTC and the TAMP, and BDRST while the
-//! LSE runs.
+//! another clock, setting an enable bit again before its ready flag drops,
+//! privileged access only (RCC_PRIVCFGR's NSPRIV), reserved values, setting
+//! reserved bits, BDRST while the LSE runs, and the HSE stopping while the RTC
+//! counts it.
 // TODO: measure on hardware the wait states of RCC_CFGR1 to RCC_CFGR3 during a
 // switch, and of successive accesses to RCC_BDCR and RCC_CSR (sections 11.8.6 to
 // 11.8.8, 11.8.49 and 11.8.50). The model inserts none.
@@ -582,6 +581,9 @@ fn pll_runs(index: usize) -> Result<(), PeripheralFault> {
 /// (section 11.8.1).
 const STOP_CYCLES: u64 = 6;
 
+/// What RTCCLK is of the HSE. RM0456 rev 7 section 11.4.14.
+const RTC_HSE_DIVIDER: u64 = 32;
+
 /// A clock enable register and the gates behind its bits.
 struct Enable {
     offset: u32,
@@ -883,6 +885,29 @@ impl Rcc {
         };
         let booster = &mut cx.shared_mut::<Shared>().booster;
         (booster.sysclk_hz, booster.clock) = (sysclk_hz, clock);
+        self.rtc_hse_publish(cx);
+    }
+
+    /// Tell the RTC of the HSE divided by 32, while RCC_BDCR selects it and it
+    /// is on.
+    fn rtc_hse_publish(&self, cx: &mut BusCx) {
+        let is_on = self.tree.cr & HSEON != 0 && self.backup.has_rtc_on_hse();
+        let hse = self.hse.oscillator().filter(|_| is_on);
+        if hse.is_some() || cx.shared::<Shared>().hse.is_some() {
+            let mut hse = hse.cloned();
+            hse.iter_mut().for_each(|hse| hse.divider_set(RTC_HSE_DIVIDER));
+            cx.shared_mut::<Shared>().hse = hse;
+        }
+    }
+
+    /// Refuse to stop the HSE while the RTC or the TAMP counts it.
+    fn rtc_hse_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let shared = cx.shared::<Shared>();
+        let is_counted = shared.rtc_needs_clock || shared.tamp_needs_clock;
+        if is_counted && shared.hse.is_some() {
+            return refused("the HSE stopping while the RTC or the TAMP counts it");
+        }
+        Ok(())
     }
 
     /// Tell the LPTIMs of the HSI16 and MSIK, and of the clocks selected.
@@ -1185,6 +1210,9 @@ impl Rcc {
     /// Refuse a write of RCC_CR that clears `stops` if one of the clocks is in
     /// use.
     fn stops_check(&self, stops: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if stops & HSEON != 0 {
+            self.rtc_hse_check(cx)?;
+        }
         let clocks_system = |sw| self.sw == sw || self.tree.sws == sw;
         if [(MSISON, MSIS), (HSION, HSI16), (HSEON, HSE), (PLL1ON, PLL1)]
             .iter()
@@ -1410,6 +1438,7 @@ impl Rcc {
             self.msik_lptims_check(Tree { cr: self.tree.cr & !MSIPLLEN, ..self.tree }, cx)?;
         }
         self.backup.write(value, used, cx)?;
+        self.rtc_hse_publish(cx);
         if ends { self.msi_pll_end(cx) } else { Ok(()) }
     }
 
@@ -1832,6 +1861,9 @@ impl Peripheral for Rcc {
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if mode.is_some() {
+            self.rtc_hse_check(cx)?;
+        }
         match mode {
             Some(_)
                 if cx.shared::<Shared>().standby == Some(Reset::Shutdown)

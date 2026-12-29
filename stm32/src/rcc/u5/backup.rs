@@ -10,9 +10,10 @@
 //! and so does the RTC with the LSI as its clock: LSIRDY "is set when the LSI
 //! is used by IWDG or RTC, even if LSION = 0".
 //!
-//! RTCSEL gives the RTC and the TAMP the LSE or the LSI as RTCCLK, and RTCEN
-//! switches it on. Once set, RTCSEL only changes with a backup domain reset, or
-//! after a failure of the LSE.
+//! RTCSEL gives the RTC and the TAMP the LSE, the LSI or the HSE divided by 32
+//! as RTCCLK, and RTCEN switches it on. The HSE is not in the backup domain, so
+//! that it stops in the low-power modes and at a reset. Once set, RTCSEL only
+//! changes with a backup domain reset, or after a failure of the LSE.
 //! The RTC tells whether it needs RTCCLK's edges, and a change of RTCCLK then
 //! is a fault, as its model cannot follow one.
 //!
@@ -20,6 +21,8 @@
 //! goes on over a reset too, and a change of the clock while LSEON is set is a
 //! fault. The clock security system, LSECSSON, watches the LSE: see `css`.
 //! LSEGFON has no effect, as no clock of the model has glitches.
+// TODO: measure on hardware what the divider of the HSE starts with. The model
+// has RTCCLK's first edge with the HSE's.
 //!
 //! LSIPREDIV divides the LSI by 128 for all that it clocks. LSIRDY goes by the
 //! cycles before the divider.
@@ -59,6 +62,7 @@ pub const LSESYSEN: u32 = 1 << 7;
 pub const RTCSEL: u32 = 0b11 << 8;
 pub const RTCSEL_LSE: u32 = 0b01 << 8;
 pub const RTCSEL_LSI: u32 = 0b10 << 8;
+pub const RTCSEL_HSE: u32 = 0b11 << 8;
 pub const LSESYSRDY: u32 = 1 << 11;
 pub const LSEGFON: u32 = 1 << 12;
 pub const RTCEN: u32 = 1 << 15;
@@ -122,6 +126,7 @@ fn rtc_clock(bdcr: u32) -> Option<RtcClock> {
         _ if bdcr & RTCEN == 0 => None,
         RTCSEL_LSE => Some(RtcClock::Lse),
         RTCSEL_LSI => Some(RtcClock::Lsi),
+        RTCSEL_HSE => Some(RtcClock::Hse),
         _ => None,
     }
 }
@@ -148,6 +153,11 @@ impl Backup {
             held: self.bdcr & BDRST != 0,
             reset_at: self.reset_at,
         }
+    }
+
+    /// Whether RCC_BDCR selects the HSE as RTCCLK.
+    pub fn has_rtc_on_hse(&self) -> bool {
+        self.bdcr & RTCSEL == RTCSEL_HSE
     }
 
     /// Whether RCC_BDCR has the LSI on, by LSION or as RTCCLK.
@@ -376,9 +386,6 @@ impl Backup {
                 "a change of RCC_BDCR's RTCSEL once set, which only a backup domain reset or a \
                  failure of the LSE allows",
             );
-        }
-        if value & RTCSEL == RTCSEL {
-            return refused("HSE / 32 as the clock of the RTC and the TAMP (RCC_BDCR RTCSEL)");
         }
         let clock = rtc_clock(value);
         let changes = clock != rtc_clock(self.bdcr)

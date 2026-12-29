@@ -103,6 +103,20 @@ impl Bench {
         self.mcu.write(PWR_DBPR, Size::Word, 1).unwrap();
     }
 
+    /// Set `bits` of the register at `addr`.
+    fn modify(&mut self, addr: u32, bits: u32) -> &mut Self {
+        let old = self.mcu.read(addr, Size::Word).unwrap();
+        self.mcu.write(addr, Size::Word, old | bits).unwrap();
+        self
+    }
+
+    /// Let `time` pass.
+    fn after(&mut self, time: Time) -> &mut Self {
+        let until = self.mcu.sim.now() + time;
+        assert_eq!(self.mcu.advance_to(until), Ok(Stop::Deadline));
+        self
+    }
+
     /// Let the chip run up to `cycle`.
     fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
@@ -514,6 +528,80 @@ fn the_shadow_registers_need_pclk3_at_seven_times_rtcclk() {
     // HCLK at 500 kHz, and PCLK3 at 31.25 kHz.
     b.mcu.write(RCC + 0x20, Size::Word, 0b1010).unwrap();
     assert_eq!(b.read(reg::CR), refused("PCLK below twice RTCCLK, which the manual rules out"));
+}
+
+/// A U545 whose calendar counts the HSE, 16 MHz, divided by 32 and by 500000.
+fn on_hse() -> Bench {
+    let mut b = unclocked();
+    crystal_place(&mut b.mcu, ["PH0", "PH1"], 16_000_000, Time::from_ms(1));
+    // HSEON, and RCC_AHB2ENR1's GPIOHEN.
+    b.modify(RCC + 0x8C, 1 << 7).modify(RCC, 1 << 16);
+    b.mcu.write(BDCR, Size::Word, 1 << 15 | 0b11 << 8).unwrap();
+    b.after(Time::from_ms(2));
+    b.unlock().set(reg::ICSR, INIT).after(Time::from_us(8));
+    b.set(reg::PRER, 124 << 16 | 3999).set(reg::TR, 0).set(reg::ICSR, 0);
+    b
+}
+
+/// RM0456 rev 7 section 11.8.49: RTCSEL 11 is "HSE oscillator clock divided by
+/// 32".
+#[test]
+fn the_calendar_counts_the_hse_divided_by_32() {
+    let mut b = on_hse();
+    b.after(Time::from_ms(999));
+    assert_eq!(b.time().0, 0);
+    b.after(Time::from_ms(2));
+    assert_eq!(b.time().0, 1);
+    b.after(Time::from_secs(1));
+    assert_eq!(b.time().0, 2);
+}
+
+/// RM0456 rev 7 section 11.4.14: "LSE and LSI clocks are in the backup domain,
+/// whereas the HSE clock is not", and only with those "the RTC remains clocked
+/// and functional under system reset". How the RTC goes on after its clock was
+/// gone the manual does not say.
+#[test]
+fn the_hse_may_not_stop_while_the_rtc_counts_it() {
+    let what = "the HSE stopping while the RTC or the TAMP counts it";
+    let mut b = on_hse();
+    let cr = b.mcu.read(RCC, Size::Word).unwrap();
+    assert_eq!(b.mcu.write(RCC, Size::Word, cr & !(1 << 16)), refused_by("RCC", what));
+    // CSSON, and a short of OSC_IN to ground.
+    b.modify(RCC, 1 << 19);
+    let (rails, net) = (b.mcu.rails, b.mcu.pad("PH0").unwrap());
+    let mut u2 = b.mcu.sim.component_build("U2", None).on(rails);
+    let driver = u2.driver_add(net, Electrical::PLACEHOLDER);
+    b.mcu.sim.drive(driver, Drive::Low);
+    let until = b.mcu.sim.now() + Time::from_us(10);
+    assert_eq!(b.mcu.advance_to(until), refused_by("RCC", what));
+    let mut b = on_hse();
+    b.mcu.reset(Reset::Software).unwrap();
+    let until = b.mcu.sim.now() + Time::from_us(10);
+    let what = "a reset that stops the HSE while the RTC counts it";
+    assert_eq!(b.mcu.advance_to(until), refused_by("RTC", what));
+}
+
+/// Without the calendar the HSE may stop, and RTCCLK starts again with it.
+#[test]
+fn the_hse_may_stop_while_the_rtc_does_not_count_it() {
+    let mut b = unclocked();
+    crystal_place(&mut b.mcu, ["PH0", "PH1"], 16_000_000, Time::from_ms(1));
+    b.modify(RCC + 0x8C, 1 << 7);
+    b.mcu.write(BDCR, Size::Word, 1 << 15 | 0b11 << 8).unwrap();
+    b.unlock();
+    let what = "the RTC's initialisation mode without RTCCLK";
+    let cr = b.mcu.read(RCC, Size::Word).unwrap();
+    for _ in 0..2 {
+        assert_eq!(b.write(reg::ICSR, INIT), refused(what));
+        b.mcu.write(RCC, Size::Word, cr | 1 << 16).unwrap();
+        b.after(Time::from_ms(2));
+        b.mcu.write(RCC, Size::Word, cr).unwrap();
+        b.after(Time::from_us(10));
+    }
+    b.mcu.write(RCC, Size::Word, cr | 1 << 16).unwrap();
+    b.after(Time::from_ms(2));
+    b.set(reg::ICSR, INIT).after(Time::from_us(8));
+    assert_ne!(b.icsr() & INITF, 0);
 }
 
 /// The parts of RM0456 rev 7 chapter 63 without a model.

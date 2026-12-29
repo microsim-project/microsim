@@ -347,11 +347,7 @@ fn bdrst_resets_rcc_bdcr() {
 #[test]
 fn what_rcc_bdcr_does_not_model_is_refused() {
     let mut mcu = unlocked(chip());
-    for (value, what) in [
-        (RTCSEL, "HSE / 32 as the clock of the RTC and the TAMP (RCC_BDCR RTCSEL)"),
-        (1 << 10, RESERVED),
-        (1 << 31, RESERVED),
-    ] {
+    for (value, what) in [(1 << 10, RESERVED), (1 << 31, RESERVED)] {
         assert_eq!(bdcr_write(&mut mcu, value), refusal(what), "{value:#x}");
     }
 }

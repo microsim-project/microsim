@@ -255,6 +255,17 @@ fn a_failure_of_an_lse_that_something_uses_is_a_fault() {
     assert!(s.fault().contains(used));
 }
 
+/// With Stop 3 mode selected, but the chip in Run mode, before it or after
+/// another Stop mode.
+#[test]
+fn a_failure_in_run_mode_does_not_mind_which_stop_mode_is_selected() {
+    let mut s = Failing::running(WATCHED);
+    // PWR_CR1's LPMS.
+    s.mcu.write(0x4602_0800, Size::Word, 0b011).unwrap();
+    s.fail();
+    assert_ne!(s.read() & LSECSSD, 0);
+}
+
 /// The wakeup timer and the calendar cannot follow a loss of RTCCLK, unless it
 /// is the LSI.
 #[test]

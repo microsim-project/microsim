@@ -203,7 +203,8 @@ pub struct Shared {
     /// The pin of the LSE that takes a clock, on a chip whose model has the
     /// LSE's bypass.
     pub lse_input: Option<ClockPin>,
-    /// The HSE, while it clocks the RTC.
+    /// The HSE, while it clocks the RTC. A chip whose RTC is [`rtc`]'s has its
+    /// divider set to what RTCCLK is of it.
     pub hse: Option<oscillator::Oscillator>,
     /// The HSE's pins, if the part's package has both.
     pub hse_pins: Option<CrystalPins>,
