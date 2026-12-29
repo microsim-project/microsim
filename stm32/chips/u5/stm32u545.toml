@@ -1965,6 +1965,43 @@ maximum = "900 us"
 conditions = "VDD rising"
 checked = true
 
+# DS14216 rev 5 table 88: the times of the flash's operations, "specified by
+# design". Those of erasing are for up to 10 000 cycles.
+[parameter.tprog]
+type = "time"
+typical = "118 us"
+maximum = "118 us"
+conditions = "128 bits, normal mode"
+checked = true
+
+[parameter."tprog(burst)"]
+type = "time"
+typical = "48 us"
+maximum = "48 us"
+conditions = "128 bits, burst mode"
+checked = true
+
+[parameter.tERASE]
+type = "time"
+typical = "1.5 ms"
+maximum = "2.4 ms"
+conditions = "page of 8 Kbytes, 10 k endurance cycles"
+checked = true
+
+[parameter."tME(bank)"]
+type = "time"
+typical = "49 ms"
+maximum = "77 ms"
+conditions = "one bank, 10 k endurance cycles"
+checked = true
+
+[parameter.tME]
+type = "time"
+typical = "98 ms"
+maximum = "154 ms"
+conditions = "two banks, 10 k endurance cycles"
+checked = true
+
 # DS14216 rev 5 table 102: the shortest pulse on NRST that is not filtered.
 [parameter."tNF(NRST)"]
 type = "time"

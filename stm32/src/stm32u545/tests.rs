@@ -365,8 +365,7 @@ const FLASH_ACR: u32 = 0x4002_2000;
 /// RM0456 rev 7 section 7.9.1: FLASH_ACR resets to 0 and takes "word,
 /// half-word, and byte access". LATENCY is bits 3:0, PRFTEN bit 8 and LPM bit
 /// 11. Section 7.3.3 has PRFTEN set only with a wait state, but ST's HAL sets
-///     it
-/// without one.
+/// it without one.
 #[test]
 fn flash_acr_starts_at_0_and_takes_bytes_and_half_words() {
     let mut mcu = running(LOAD);
@@ -389,8 +388,8 @@ fn a_reset_puts_flash_acr_back() {
 }
 
 /// RM0456 rev 7 section 7.9.1: bits 31:15, 10, 9 and 7:4 are reserved, and bits
-/// 14 to 12 are for the power-down modes. Section 7.9.2 has FLASH_NSKEYR at
-/// 0x08.
+/// 14 to 12 are for the power-down modes. Section 7.9.3 has FLASH_SECKEYR at
+/// 0x0C.
 #[test]
 fn what_flash_does_not_model_is_refused() {
     let mut mcu = running(LOAD);
@@ -402,9 +401,9 @@ fn what_flash_does_not_model_is_refused() {
         let what = "a power-down mode of the flash (FLASH_ACR PDREQ or SLEEP_PD)";
         assert_eq!(mcu.write(FLASH_ACR, Size::Word, 1 << bit), refuses("FLASH", what), "{bit}");
     }
-    let fault = PeripheralFault::NoModel { register: Some("NSKEYR".into()), offset: 8 };
+    let fault = PeripheralFault::NoModel { register: Some("SECKEYR".into()), offset: 0xC };
     let no_model = ComponentFault::Peripheral { peripheral: "FLASH".into(), fault };
-    assert_eq!(mcu.write(FLASH_ACR + 8, Size::Word, 0x4567_0123), Err(in_u1(no_model)));
+    assert_eq!(mcu.write(FLASH_ACR + 0xC, Size::Word, 0x4567_0123), Err(in_u1(no_model)));
 }
 
 /// RM0456 rev 7 table 6.
