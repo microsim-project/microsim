@@ -4,16 +4,16 @@
 //! Deep sleep with PWR_CR1's LPMS at 0 to 3 is Stop 0 to Stop 3. HCLK
 //! and the PCLKs stop, and with them the core, SysTick and the peripherals of
 //! [`stops`], which hold where they were. The LSI and the LSE run on, and so do
-//! the IWDG and the RTC on them. The pins and the SRAMs stay as they are, but
-//! in Stop 3. RCC stops the other oscillators: see [`crate::rcc::u5`]. PWR_SR's
-//! STOPF is set, and the booster is off.
+//! the IWDG, the RTC and the LPTIMs on them. The pins and the SRAMs stay as
+//! they are, but in Stop 3. RCC stops the other oscillators: see
+//! [`crate::rcc::u5`]. PWR_SR's STOPF is set, and the booster is off.
 //!
-//! From Stop 0 to Stop 2, an interrupt from a line of EXTI, or the RTC's, wakes
-//! the chip, and so does an event of a line if WFE entered the mode. HCLK runs
-//! again, and the core with it, the wake-up time after that. The datasheet has
-//! the time for MSIS at 24 MHz and at 1 MHz, and for the HSI16. The model takes
-//! a part of it for cycles of MSIS, which a line through both gives, and so has
-//! the time for its other ranges.
+//! From Stop 0 to Stop 2, an interrupt from a line of EXTI, the RTC or an LPTIM
+//! wakes the chip, and so does an event of a line if WFE entered the mode. HCLK
+//! runs again, and the core with it, the wake-up time after that. The datasheet
+//! has the time for MSIS at 24 MHz and at 1 MHz, and for the HSI16. The model
+//! takes a part of it for cycles of MSIS, which a line through both gives, and
+//! so has the time for its other ranges.
 //!
 //! From Stop 2 and Stop 3, the chip wakes in voltage range 4 (sections 10.7.8
 //! and 10.7.9), whatever range it was in.
@@ -44,7 +44,8 @@
 //!   once (table 105)
 //! - a peripheral at work that Stop 0 to 2 may clock on its request (section
 //!   10.7.2), and that has to be off in Stop 3 (section 10.7.9): a U(S)ART, an
-//!   SPI, an I2C, an LPTIM, the GPDMA or the LPDMA
+//!   SPI, an I2C, an LPTIM on another clock than the LSI and the LSE, the GPDMA
+//!   or the LPDMA
 //! - a mode entered while the voltage or the regulator changes
 
 use microsim_core::PeripheralFault;
@@ -65,9 +66,10 @@ const STOP_3: u32 = 0b011;
 const RANGE_4: usize = 4;
 
 /// Whether a peripheral of `kind` runs on HCLK or a PCLK, so that Stop mode
-/// freezes it: those of [`crate::pwr::stops`], and the GPDMA and the LPDMA.
+/// freezes it: those of [`crate::pwr::stops`] but the LPTIMs, and the GPDMA and
+/// the LPDMA. An LPTIM runs on in Stop mode on the LSI or the LSE.
 pub fn stops(kind: &str) -> bool {
-    crate::pwr::stops(kind) || matches!(kind, "gpdma" | "lpdma")
+    kind != "lptim" && crate::pwr::stops(kind) || matches!(kind, "gpdma" | "lpdma")
 }
 
 /// Whether a peripheral of `kind` may ask for its clocks in Stop mode. RM0456

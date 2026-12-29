@@ -40,7 +40,6 @@ const TIM2: u32 = 0x4000_0000;
 const TIM2_CNT: u32 = TIM2 + 0x24;
 const IWDG: u32 = 0x4000_3000;
 const USART1: u32 = 0x4001_3800;
-const LPTIM1: u32 = 0x4600_4400;
 const RTC: u32 = 0x4600_7800;
 const DBGMCU_CR: u32 = 0xE004_4004;
 
@@ -48,11 +47,11 @@ const DBGMCU_CR: u32 = 0xE004_4004;
 const AHB2ENR1: u32 = 0x8C;
 const AHB3ENR: u32 = 0x94;
 const APB1ENR1: u32 = 0x9C;
+const APB1ENR2: u32 = 0xA0;
 const APB2ENR: u32 = 0xA4;
 const APB3ENR: u32 = 0xA8;
 const TIM2EN: u32 = 1 << 0;
 const USART1EN: u32 = 1 << 14;
-const LPTIM1EN: u32 = 1 << 11;
 const RTCAPBEN: u32 = 1 << 21;
 
 /// The vectors EXTI0 and RTC, table 186.
@@ -519,7 +518,7 @@ fn only_a_power_on_reset_clears_fsten() {
 fn the_rtc_wakes_the_chip_with_rtcapbamen() {
     for lpms in 0..=2 {
         let mut b = bench();
-        b.wakeup_timer();
+        b.wakeup_timer().set(RCC + rcc::SRDAMR, 0b111 << 11);
         assert_eq!(
             b.sleep(lpms),
             refusal_of(
@@ -630,7 +629,7 @@ fn a_mode_that_pwr_does_not_model_is_refused() {
 /// RM0456 rev 7 sections 10.7.2 and 75.12.2, and tables 102 and 625.
 #[test]
 fn a_peripheral_at_work_refuses_stop_mode() {
-    let cases: [(u32, Prepare, &str, &'static str); 6] = [
+    let cases: [(u32, Prepare, &str, &'static str); 5] = [
         (
             0,
             |b| {
@@ -641,15 +640,6 @@ fn a_peripheral_at_work_refuses_stop_mode() {
             "PWR",
             "Stop mode with a U(S)ART, an SPI, an I2C or a DMA at work, which may ask for its \
              clock there",
-        ),
-        (
-            0,
-            |b| {
-                b.modify(RCC + APB3ENR, 0, LPTIM1EN).set(LPTIM1 + 0x10, 1);
-            },
-            "LPTIM1",
-            "Stop mode with the LPTIM enabled (LPTIM_CR ENABLE), which may count and wake the \
-             chip there",
         ),
         (
             0,
@@ -734,6 +724,122 @@ fn a_clock_ready_interrupt_to_come_in_stop_mode_is_refused() {
     let mut b = bench();
     b.set(PWR + pwr::DBPR, 1).set(RCC + rcc::CIER, 1).set(RCC + rcc::BDCR, 1 << 26);
     b.after(Time::from_us(300)).stop(0);
+}
+
+/// An LPTIM, by its base, its number, its interrupt from 64 on, and the enable
+/// register and bit of RCC: RM0456 rev 7 tables 6 and 186, and sections 11.8.34
+/// and 11.8.36.
+const LPTIMS: [(u32, u32, u32, u32, u32); 4] = [
+    (0x4600_4400, 1, 67 - 64, APB3ENR, 1 << 11),
+    (0x4000_9400, 2, 68 - 64, APB1ENR2, 1 << 5),
+    (0x4600_4800, 3, 98 - 64, APB3ENR, 1 << 12),
+    (0x4600_4C00, 4, 110 - 64, APB3ENR, 1 << 13),
+];
+
+/// The bench with the LSI on, every LPTIM's kernel clock the LSI, and the LPTIM
+/// of [`LPTIMS`] at `index` enabled. LPTIM_ARR has 319, which is 10 ms, and the
+/// interrupt of its match is enabled.
+fn lptim_bench(index: usize) -> Bench {
+    let (base, _, _, enr, bit) = LPTIMS[index];
+    let mut b = bench();
+    b.set(PWR + pwr::DBPR, 1).modify(RCC + rcc::BDCR, 0, 1 << 26).after(Time::from_ms(1));
+    b.set(RCC + rcc::CCIPR1, 0b01 << 18).set(RCC + rcc::CCIPR3, 0b01 << 10 | 0b01 << 8);
+    b.modify(RCC + enr, 0, bit).set(ISER, 0).set(RCC + rcc::SRDAMR, bit & 0b111 << 11);
+    b.set(base + 0x10, 1).set(base + 0x18, 319).set(base + 0x08, 1 << 1);
+    b.after(Time::from_ms(1));
+    b
+}
+
+/// An LPTIM on the LSI counts on in Stop mode, and its interrupt wakes the
+/// chip: LPTIM1, LPTIM3 and LPTIM4 down to Stop 2, and LPTIM2 down to Stop 1.
+///
+/// RM0456 rev 7 table 614, and table 100, note 18: "LPTIM is functional and
+/// autonomous in Stop mode, and generates a wake-up interrupt on events."
+#[test]
+fn an_lptim_on_the_lsi_wakes_the_chip() {
+    for (index, (base, number, line, ..)) in LPTIMS.into_iter().enumerate() {
+        // The firmware enables the interrupts of 64 to 95 only.
+        if line >= 32 {
+            continue;
+        }
+        for lpms in 0..=if number == 2 { 1 } else { 2 } {
+            let mut b = lptim_bench(index);
+            b.set(ISER2, 1 << line);
+            // CNTSTRT.
+            b.set(base + 0x10, 1 << 2 | 1);
+            let start = b.mcu.sim.now();
+            b.stop(lpms).after(Time::from_ms(9));
+            assert!(b.stopped(), "LPTIM{number}");
+            b.after(Time::from_ms(2));
+            assert!(!b.stopped(), "LPTIM{number} in Stop {lpms}");
+            let slept = b.went(Level::Low) - start;
+            // Three edges until it starts, and 320 of 32 kHz.
+            assert!(Time::from_us(10_050) < slept && slept < Time::from_us(10_160), "{slept:?}");
+            assert_eq!(b.read(base) & 0b10, 0b10);
+        }
+    }
+}
+
+/// An LPTIM's output goes on in Stop mode, and its count is right after it.
+///
+/// RM0456 rev 7 table 614.
+#[test]
+fn an_lptim_on_the_lsi_gives_pwm_in_stop_mode() {
+    let mut b = lptim_bench(0);
+    let base = LPTIMS[0].0;
+    // PB3 as LPTIM1_CH1 (AF2), high from 160 counts on: 5 ms of 10 ms.
+    b.modify(RCC + AHB2ENR1, 0, 0b10);
+    b.modify(GPIOA + 0x400, 0b11 << 6, 0b10 << 6).set(GPIOA + 0x420, 2 << 12);
+    b.set(base + 0x08, 0).after(Time::from_ms(1));
+    b.set(base + 0x14, 159).set(base + 0x2C, 1 << 1).after(Time::from_ms(1));
+    b.set(ISER, EXTI0_IRQ).set(base + 0x10, 1 << 2 | 1).stop(2).after(Time::from_ms(42));
+    let net = b.mcu.pad("PB3").unwrap();
+    let edges: Vec<_> = b.mcu.nets().history(net).iter().map(|&(time, _)| time).collect();
+    for pair in edges[edges.len() - 7..].windows(2) {
+        let us = (pair[1] - pair[0]).as_ps() / 1_000_000;
+        assert!((4_998..=5_002).contains(&us), "{us} µs");
+    }
+    assert!(b.stopped());
+    // 43.1 ms after the start are 1379 edges, of which three start the counter,
+    // modulo 320.
+    b.press();
+    let count = b.read(base + 0x1C);
+    assert!((95..=97).contains(&count), "{count}");
+}
+
+/// An LPTIM that is enabled refuses the Stop modes in which it has no function,
+/// a kernel clock that stops there, and an interrupt that would not wake the
+/// chip.
+///
+/// RM0456 rev 7 tables 100 and 614 and section 11.8.45.
+#[test]
+fn an_lptim_refuses_a_stop_mode_it_does_not_run_in() {
+    let deep = "a Stop mode in which the LPTIM has no function with LPTIM_CR's ENABLE set: Stop \
+                3, and for LPTIM2 Stop 2";
+    for (index, lpms) in [(0, 3), (1, 2), (1, 3), (2, 3), (3, 3)] {
+        let name = ["LPTIM1", "LPTIM2", "LPTIM3", "LPTIM4"][index];
+        assert_eq!(lptim_bench(index).sleep(lpms), refusal_of(name, deep));
+    }
+    let asleep = "Stop mode with an interrupt of an LPTIM on and its LPTIMxAMEN in RCC_SRDAMR \
+                  clear, so that it does not wake the chip";
+    for (index, name) in [(0, "LPTIM1"), (2, "LPTIM3"), (3, "LPTIM4")] {
+        let mut b = lptim_bench(index);
+        b.set(RCC + rcc::SRDAMR, 0b111 << 11 & !LPTIMS[index].4);
+        assert_eq!(b.sleep(0), refusal_of(name, asleep));
+    }
+    // Without an interrupt, it need not wake the chip.
+    let mut b = lptim_bench(0);
+    b.set(RCC + rcc::SRDAMR, 0).set(LPTIMS[0].0 + 0x08, 0).after(Time::from_ms(1)).stop(2);
+
+    // PCLK1 and MSIK, as after a reset.
+    let clock = "Stop mode with an LPTIM enabled on another clock than the LSI and the LSE, for \
+                 which it may ask there";
+    for (index, name) in [(1, "LPTIM2"), (0, "LPTIM1")] {
+        let (base, _, _, enr, bit) = LPTIMS[index];
+        let mut b = bench();
+        b.modify(RCC + enr, 0, bit).set(base + 0x10, 1);
+        assert_eq!(b.sleep(0), refusal_of(name, clock));
+    }
 }
 
 /// A flash operation that has yet to end delays the entry, which the model

@@ -51,7 +51,7 @@
 //! registers for the clocks in Sleep and Stop mode, the SMENRs, keep their
 //! reset values, as the model does not stop a clock there: changing one is a
 //! fault. RCC_SRDAMR is kept. Its RTCAPBAMEN lets the RTC wake the chip from
-//! Stop mode.
+//! Stop mode, and its LPTIMxAMEN the LPTIMs.
 // TODO: section 11.4.24 has the software wait two cycles of the bus clock after
 // it enables a peripheral's clock, before it accesses the peripheral. The model
 // allows it at once. Measure on hardware what an access sooner does.
@@ -1306,7 +1306,7 @@ impl Rcc {
             reg::SRDAMR if new & !SRDAMR != 0 => refused(RESERVED),
             reg::SRDAMR => {
                 self.srdamr = new;
-                cx.shared_mut::<Shared>().rtc_is_autonomous = new & RTCAPBAMEN != 0;
+                cx.shared_mut::<Shared>().srdamr = new;
                 Ok(())
             }
             // SPRIV is secure code's to write.

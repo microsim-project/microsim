@@ -48,12 +48,18 @@
 //! Changing a bit of LPTIM_DIER clears its flag in LPTIM_ISR (ES0587 rev 6
 //! section 2.12.3), when the write arrives.
 //!
+//! In Stop 0 to Stop 2, an LPTIM on the LSI or the LSE counts on, and its
+//! interrupt wakes the chip (table 614). LPTIM2 has to be disabled before Stop
+//! 2, and every LPTIM before Stop 3 (table 100). For the others to wake the
+//! chip, RCC_SRDAMR's LPTIMxAMEN has to be set (section 11.8.45).
+//!
 //! # Not modelled, and a fault
 //!
 //! - the external clock and the counting of Input1's edges, the encoder,
 //!   external triggers and the timeout function
 //! - input capture and DMA requests
-//! - Stop mode while it is enabled
+//! - Stop mode while it is enabled on another clock than the LSI and the LSE
+//! - Stop mode with an interrupt enabled in LPTIM_DIER and LPTIMxAMEN clear
 //! - RSTARE, which "must be triggered within a timeframe in which no LPTIM core
 //!   clock is provided" (section 58.4.14)
 //! - LPTIM_RCR written without PRELOAD while the counter runs, of which the
@@ -61,8 +67,9 @@
 //! - one-shot counting that may miss flags by ES0587 rev 6 section 2.12.2
 //!
 //! The selectors, filters and polarities of the inputs are kept, as they act
-//! only on those. ES0587 rev 6 section 2.12.1, an interrupt that sticks when
-//! ENABLE is cleared, only matters to Stop mode, which RCC refuses.
+//! only on those. ES0587 rev 6 section 2.12.1 has clearing ENABLE "within a
+//! small time window around one LPTIM interrupt occurrence" keep the chip out
+//! of Stop mode. It does not say how small, and the model has none.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -113,6 +120,9 @@ pub const DIEROK: u32 = 1 << 24;
 const OVERCAPTURE: u32 = 0b11 << 12;
 /// CC1DE, UEDE and CC2DE in LPTIM_DIER.
 const DMA: u32 = 1 << 16 | 1 << 23 | 1 << 25;
+
+/// PWR_CR1's LPMS for Stop 2 mode.
+const STOP_2: u32 = 0b010;
 
 /// LPTIM_CFGR's bits but ENC and WAVPOL (section 58.7.10).
 const CFGR_BITS: u32 = 0x00DE_EEDF;
@@ -334,6 +344,8 @@ pub struct Regs {
     apb: Apb,
     /// Which kernel clock RCC selects.
     selection: &'static Selection,
+    /// Its bit in RCC_SRDAMR, if it is in the SmartRun domain: LPTIM2 is not.
+    autonomous: Option<u32>,
     gate: Gate,
     /// What the gate was last told.
     told: Hold,
@@ -384,6 +396,13 @@ impl Regs {
             irq,
             apb,
             selection: kernels::lptim(&description.name),
+            // LPTIM1AMEN, LPTIM3AMEN and LPTIM4AMEN, section 11.8.45.
+            autonomous: match description.name.as_str() {
+                "LPTIM1" => Some(1 << 11),
+                "LPTIM3" => Some(1 << 12),
+                "LPTIM4" => Some(1 << 13),
+                _ => None,
+            },
             gate,
             told: Hold::Idle,
             outputs,
@@ -957,13 +976,30 @@ impl Registers for Regs {
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let shared = cx.shared::<Shared>();
         // Standby and Shutdown reset it.
-        let standby = cx.shared::<Shared>().standby.is_some();
-        if mode.is_some() && !standby && self.enabled.is_some() {
-            return Err(PeripheralFault::Unmodelled {
-                what: "Stop mode with the LPTIM enabled (LPTIM_CR ENABLE), which may count and \
-                       wake the chip there",
-            });
+        let Some((kernel, _)) = &self.enabled else { return Ok(false) };
+        if mode.is_none() || shared.standby.is_some() {
+            return Ok(false);
+        }
+        let last = if self.autonomous.is_some() { STOP_2 } else { STOP_2 - 1 };
+        if shared.lpms > last {
+            return refused(
+                "a Stop mode in which the LPTIM has no function with LPTIM_CR's ENABLE set: Stop \
+                 3, and for LPTIM2 Stop 2",
+            );
+        }
+        if !matches!(kernel, Kernel::Own(Source::Lse | Source::Lsi, _)) {
+            return refused(
+                "Stop mode with an LPTIM enabled on another clock than the LSI and the LSE, for \
+                 which it may ask there",
+            );
+        }
+        if self.dier_written != 0 && self.autonomous.is_some_and(|bit| shared.srdamr & bit == 0) {
+            return refused(
+                "Stop mode with an interrupt of an LPTIM on and its LPTIMxAMEN in RCC_SRDAMR \
+                 clear, so that it does not wake the chip",
+            );
         }
         Ok(false)
     }

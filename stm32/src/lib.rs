@@ -267,9 +267,12 @@ pub struct Shared {
     /// The HSI16 is SYSCLK as the chip wakes from Stop mode, and not MSIS, on a
     /// chip that has both: RCC tells PWR.
     pub wakes_on_hsi16: bool,
-    /// RCC_SRDAMR's RTCAPBAMEN: the RTC wakes the chip from Stop mode, on a
-    /// chip that has the bit.
-    pub rtc_is_autonomous: bool,
+    /// RCC_SRDAMR, on a chip that has it: which peripherals of the SmartRun
+    /// domain wake the chip from Stop mode.
+    pub srdamr: u32,
+    /// PWR_CR1's LPMS, on a chip whose peripherals ask which Stop mode it
+    /// selects.
+    pub lpms: u32,
     /// PWR_CR1's LPMS selects Stop 3 mode for deep sleep, which only PWR's
     /// wake-up events end: whether the RTC is the source of one that is
     /// enabled.
@@ -368,7 +371,8 @@ impl Shared {
             sysclk: microsim_core::chip::OscillatorSource::Chip,
             oscillators_stopped: false,
             wakes_on_hsi16: false,
-            rtc_is_autonomous: false,
+            srdamr: 0,
+            lpms: 0,
             inputs: BTreeMap::new(),
             lsi: lsi.oscillator(),
             counted: rcc::u5::kernels::Counted::default(),

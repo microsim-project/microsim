@@ -343,6 +343,7 @@ use crate::clocks::{Apb, apb_of};
 use crate::exti::DirectLine;
 use crate::gate::Gate;
 use crate::oscillator::Oscillator;
+use crate::rcc::u5::RTCAPBAMEN;
 use crate::rcc::{RTC_DOMAIN_RESET, RtcClock, RtcDomain};
 use crate::tamp::TAMPFLT;
 use crate::tamp::input::{Found, Inputs, Setup};
@@ -526,7 +527,7 @@ pub struct Layout {
     /// EXTI has a direct line of its interrupt: see [`EXTI_LINE`].
     direct_line: bool,
     /// Its interrupt wakes the chip from Stop mode by itself, while
-    /// [`Shared::rtc_is_autonomous`] is set.
+    /// RTCAPBAMEN in [`Shared::srdamr`] is set.
     autonomous: bool,
     /// PCLK has to be at least this many times RTCCLK, and the fault of a
     /// PCLK below it.
@@ -2391,7 +2392,7 @@ impl Regs {
                     "Stop 3 mode with an interrupt of the RTC on and not as the source of WKUP7 \
                      (PWR_WUCR1 and PWR_WUCR3), so that it does not wake the chip",
                 ),
-            None if cx.shared::<Shared>().rtc_is_autonomous => None,
+            None if cx.shared::<Shared>().srdamr & RTCAPBAMEN != 0 => None,
             None => Some(
                 "Stop mode with an interrupt of the RTC on and RCC_SRDAMR's RTCAPBAMEN clear, so \
                  that it does not wake the chip",

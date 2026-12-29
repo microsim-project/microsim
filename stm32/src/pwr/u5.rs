@@ -453,7 +453,8 @@ impl Pwr {
             return refused("setting a reserved bit of PWR_CR1");
         }
         self.cr1 = value;
-        cx.shared_mut::<Shared>().standby = standby::mode(value);
+        let shared = cx.shared_mut::<Shared>();
+        (shared.standby, shared.lpms) = (standby::mode(value), value & LPMS);
         self.stop_3_publish(cx);
         Ok(())
     }
