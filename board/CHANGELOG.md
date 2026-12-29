@@ -12,6 +12,8 @@ What changes for users of `microsim-board`.
   `microsim-netlist` 0.2.0, `microsim-parts` 0.3.0 and `microsim-registry`
   0.2.0.
 - Needs Rust 1.95 or later. It was 1.91.
+- `fuse` in a board file also takes a whole fuse byte of an AVR, by the names
+  `LOW`, `HIGH` and `EXTENDED`.
 
 ## 0.2.0
 

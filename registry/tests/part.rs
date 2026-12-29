@@ -602,8 +602,9 @@ fn a_fuse_the_part_lacks_or_a_value_too_wide_is_refused() {
     let error = refused(part("ATmega328P-PU").unwrap().fuse("CKSEL4", 0));
     assert_eq!(
         error.to_string(),
-        "cannot set a fuse of the ATmega328P-PU: the ATmega328P has no fuse CKSEL4, only CKSEL, \
-         SUT, CKOUT, CKDIV8, BOOTRST, BOOTSZ, EESAVE, WDTON, SPIEN, DWEN, RSTDISBL, BODLEVEL"
+        "cannot set a fuse of the ATmega328P-PU: the ATmega328P has no fuse CKSEL4, only LOW, HIGH, \
+         EXTENDED, CKSEL, SUT, CKOUT, CKDIV8, BOOTRST, BOOTSZ, EESAVE, WDTON, SPIEN, DWEN, \
+         RSTDISBL, BODLEVEL"
     );
     let error = refused(part("ATmega328P-PU").unwrap().fuse("SUT", 0b100));
     let PartError::Fuse { error: why, .. } = error else { panic!("{error}") };
@@ -611,6 +612,28 @@ fn a_fuse_the_part_lacks_or_a_value_too_wide_is_refused() {
     let error = refused(part("ATmega328P-PU").unwrap().fuse("SUT", 0x100));
     let PartError::Fuse { error: why, .. } = error else { panic!("{error}") };
     assert_eq!(why.to_string(), "fuse SUT has 2 bits, too few for 0b100000000");
+}
+
+/// DS40002061B tables 28-9 and 28-8: CKSEL is in the low byte, and BOOTSZ in
+/// the high byte.
+#[test]
+fn a_fuse_byte_and_a_fuse_in_it_are_refused_together() {
+    let fuses = |names: [&str; 2]| {
+        names.into_iter().try_fold(part("ATmega328P-PU").unwrap(), |part, name| part.fuse(name, 1))
+    };
+    for (names, why) in [
+        (["LOW", "CKSEL"], "CKSEL and LOW have bits in common: only one can be set"),
+        (["CKSEL", "LOW"], "LOW and CKSEL have bits in common: only one can be set"),
+    ] {
+        let PartError::Fuse { error, .. } = refused(fuses(names)) else { panic!("{names:?}") };
+        assert_eq!(error.to_string(), why);
+    }
+    for names in [["LOW", "BOOTSZ"], ["LOW", "HIGH"], ["CKSEL", "SUT"], ["LOW", "LOW"]] {
+        assert!(fuses(names).is_ok(), "{names:?}");
+    }
+    let error = refused(part("ATmega328P-PU").unwrap().fuse("LOW", 0x100));
+    let PartError::Fuse { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "fuse LOW has 8 bits, too few for 0b100000000");
 }
 
 /// RM0490 rev 6 section 4.7.6: NRST_MODE has two bits.

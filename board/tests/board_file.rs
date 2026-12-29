@@ -556,6 +556,7 @@ fn what_a_part_does_not_have_is_refused_at_its_key() {
         ("PB5 =", "29 =", "component.U1.pin.29"),
         ("U1.PD7", "U1.PD9", "pin.D7"),
         ("fuse = {", "revision = \"Q\"\nfuse = {", "component.U1.revision"),
+        ("CKDIV8 = 1", "CKDIV8 = 1, LOW = 0xFF", "component.U1.fuse.LOW"),
         ("fRC = \"typical\"", "fQ = \"typical\"", "component.U1.param.fQ"),
         ("fRC = \"typical\"", "fRC = \"5 V\"", "component.U1.param.fRC"),
     ] {

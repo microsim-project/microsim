@@ -9,6 +9,8 @@ What changes for users of `microsim-registry`.
   0.3.0, `microsim-py32` 0.3.0, `microsim-rp` 0.3.0, `microsim-stm32` 0.3.0 and
   `microsim-stm8` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.
+- `PartBuilder::fuse` also sets a whole fuse byte of an AVR, by the names `LOW`,
+  `HIGH` and `EXTENDED`, but not together with a fuse in it.
 
 ## 0.1.0
 

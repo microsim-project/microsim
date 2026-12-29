@@ -192,6 +192,9 @@ impl PartBuilder {
     /// Set the fuse called `name`, such as `"CKSEL"`, to `value`, in the
     /// bits as the datasheet writes them, as a programmer does. An STM32's
     /// options are its fuses.
+    ///
+    /// An AVR also takes a whole fuse byte by its name, `"LOW"`, `"HIGH"` or
+    /// `"EXTENDED"`, as avrdude does, but not together with a fuse in it.
     pub fn fuse(mut self, name: &str, value: u32) -> Result<Self, PartError> {
         match self.blueprint.fuse(name, value) {
             Ok(()) => Ok(self),

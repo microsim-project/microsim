@@ -266,6 +266,24 @@ fn fuse_bytes_are_set_all_at_once() {
     );
 }
 
+/// DS40002061B tables 28-6, 28-8 and 28-9: the extended, the high and the low
+/// byte.
+#[test]
+fn a_fuse_byte_is_set_by_its_name() {
+    let config = shipped().fuse("HIGH", 0xDE).config;
+    assert_eq!(config.fuse_bytes(), [0x62, 0xDE, 0xFF]);
+    assert_eq!((config.fuse_value("BOOTRST"), config.fuse_value("HIGH")), (0, 0xDE));
+    let config = shipped().fuse("LOW", 0xFF).fuse("EXTENDED", 0xFD).config;
+    assert_eq!(config.fuse_bytes(), [0xFF, 0xD9, 0xFD]);
+}
+
+#[test]
+fn of_a_fuse_byte_and_a_fuse_in_it_the_last_counts() {
+    let config = shipped().fuse("LOW", 0xFF).fuse("CKDIV8", 0).config;
+    assert_eq!(config.fuse_value("LOW"), 0x7F);
+    assert_eq!(config.fuse("LOW", 0xFF).fuse_value("CKDIV8"), 1);
+}
+
 #[test]
 #[should_panic(expected = "the ATmega328P has no fuse CKSEL4")]
 fn an_unknown_fuse_panics() {

@@ -51,12 +51,13 @@ RESET = "RESET"
 GND = "GND"
 
 # The fuses are those that Arduino programs, 0xFF, 0xDE and 0xFD in boards.txt
-# of ArduinoCore-avr 1.8.6, but for BOOTRST. Arduino programs it, to start in the
-# boot loader. The firmware that is given for the board has none, so the chip
-# starts at address 0 here, as it does once the boot loader is done.
+# of ArduinoCore-avr 1.8.6, but for BOOTRST, which is bit 0 of the high byte.
+# Arduino programs it, to start in the boot loader. The firmware that is given
+# for the board has none, so the chip starts at address 0 here, as it does once
+# the boot loader is done.
 [component.ZU4]
 part = "ATmega328P-PU"
-fuse = { CKDIV8 = 1, SUT = 0b11, CKSEL = 0b1111, BOOTSZ = 0b11, BODLEVEL = 0b101 }
+fuse = { LOW = 0xFF, HIGH = 0xDF, EXTENDED = 0xFD }
 
 # AVCC is on 5V through the inductor L2, which is not simulated.
 [component.ZU4.pin]

@@ -96,6 +96,16 @@ The other keys are optional, but for `capacitors`:
 | `tolerance` | `resistor`        | the tolerance, without which it is exact        |
 | `capacitors` | `resonator`      | the capacitance from either end to the pin 2    |
 
+A fuse is a number, in the bits as the datasheet writes them. An AVR also takes
+its fuse bytes whole, by the names `LOW`, `HIGH` and `EXTENDED`, as avrdude and
+Arduino's `boards.txt` have them:
+
+```toml
+fuse = { LOW = 0xFF, HIGH = 0xDE, EXTENDED = 0xFD }
+```
+
+A byte and a fuse in it, such as `LOW` and `CKSEL`, are refused together.
+
 A parameter is a value, such as `"70 ms"`, or `"minimum"`, `"typical"` or
 `"maximum"`. One that is not given follows from the simulation's seed and the
 component's reference, which is `UNO.ZU4` for a component inside the board UNO.

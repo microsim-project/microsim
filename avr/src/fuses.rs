@@ -99,6 +99,14 @@ pub(crate) fn find<'a>(device: &'a Device, name: &str) -> Option<(usize, &'a Fus
     })
 }
 
+/// Where what `name` sets is: a fuse, as [`find`] has it, or all the bits of
+/// the fuse byte of that name, such as `"LOW"`.
+pub(crate) fn place(device: &Device, name: &str) -> Option<(usize, FuseField)> {
+    let byte = device.fuses.iter().position(|byte| byte.name == name);
+    let whole = |index| (index, FuseField { name: name.to_owned(), bit: 0, width: 8 });
+    byte.map(whole).or_else(|| find(device, name).map(|(index, field)| (index, field.clone())))
+}
+
 /// The value of the fuse `name` in the fuse bytes `bytes`. The device has
 /// it: the planner checks for the fuses [`KNOWN`] has as needed.
 pub(crate) fn value(device: &Device, bytes: &[u8], name: &str) -> u8 {

@@ -271,6 +271,10 @@ impl Config {
     /// Set the fuse `name`, such as `"CKSEL"`, to `value`, in the bits as the
     /// datasheet writes them: 0 for a programmed bit.
     ///
+    /// The name of a fuse byte, `"LOW"`, `"HIGH"` or `"EXTENDED"`, sets all the
+    /// fuses in it, as avrdude does. Of a byte and a fuse in it, the one set
+    /// last counts.
+    ///
     /// # Panics
     ///
     /// If the chip has no such fuse, or the value does not fit in it.
@@ -292,9 +296,10 @@ impl Config {
     /// Set the fuse `name` to `value`, of any width, as [`Config::fuse_set`]
     /// does.
     pub(crate) fn fuse_bits_set(&mut self, name: &str, value: u32) -> Result<(), SetupError> {
-        let Some((index, field)) = fuses::find(self.device, name) else {
+        let Some((index, field)) = fuses::place(self.device, name) else {
+            let bytes = self.device.fuses.iter().map(|byte| &byte.name[..]);
             let fields = self.device.fuses.iter().flat_map(|byte| &byte.fields);
-            let known = fields.map(|field| &field.name[..]);
+            let known = bytes.chain(fields.map(|field| &field.name[..]));
             return Err(SetupError::unknown(&self.device.name, Item::Fuse, name, known));
         };
         let mask = field.mask();
@@ -321,7 +326,8 @@ impl Config {
         self.fuse(name, 1)
     }
 
-    /// The value of the fuse `name`, such as `"CKSEL"`.
+    /// The value of the fuse `name`, such as `"CKSEL"`, or of the fuse byte
+    /// `name`, such as `"LOW"`.
     #[track_caller]
     pub fn fuse_value(&self, name: &str) -> u8 {
         let (index, field) = self.field(name);
@@ -533,8 +539,8 @@ impl Config {
     }
 
     #[track_caller]
-    fn field(&self, name: &str) -> (usize, &'static fuses::FuseField) {
-        match fuses::find(self.device, name) {
+    fn field(&self, name: &str) -> (usize, fuses::FuseField) {
+        match fuses::place(self.device, name) {
             Some(found) => found,
             None => panic!("the {} has no fuse {name}", self.device.name),
         }

@@ -10,6 +10,8 @@ What changes for users of `microsim-avr`.
 - Breaking: the name of a built chip, which its faults and findings show too, is
   its part's, such as `ATmega328P-PU`, not `ATmega328P`.
 - Needs Rust 1.95 or later. It was 1.91.
+- `Config::fuse` and `fuse_set` also set a whole fuse byte, by the names `LOW`,
+  `HIGH` and `EXTENDED`, and `fuse_value` reads one.
 
 ## 0.2.0
 

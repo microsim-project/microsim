@@ -78,27 +78,14 @@ fn the_uno_is_connected_as_in_arduinos_schematic() {
     }
 }
 
-/// DS40002061B section 28.2: the fields of the fuse bytes, and the bytes of a
-/// chip as it is shipped, 0x62, 0xD9 and 0xFF. ArduinoCore-avr 1.8.6 gives the
-/// Uno 0xFF, 0xDE and 0xFD in `boards.txt`, of which BOOTRST is bit 0 of the
-/// high byte.
+/// ArduinoCore-avr 1.8.6 gives the Uno 0xFF, 0xDE and 0xFD in `boards.txt`.
+/// BOOTRST is bit 0 of the high byte (DS40002061B table 28-8).
 #[test]
 fn the_unos_fuses_are_arduinos_but_for_bootrst() {
     let file = File::parse(boards::ARDUINO_UNO_R3_SANS_USB).unwrap();
     let Kind::Part(part) = &file.components["ZU4"].kind else { panic!("ZU4 is a part") };
-    let mut bytes = [0x62, 0xD9, 0xFF];
-    for (name, &value) in &part.fuses {
-        let (byte, shift, width) = match &name[..] {
-            "CKDIV8" => (0, 7, 1),
-            "SUT" => (0, 4, 2),
-            "CKSEL" => (0, 0, 4),
-            "BOOTSZ" => (1, 1, 2),
-            "BODLEVEL" => (2, 0, 3),
-            _ => panic!("{name} is not expected"),
-        };
-        bytes[byte] = bytes[byte] & !(((1 << width) - 1) << shift) | value << shift;
-    }
-    assert_eq!(bytes, [0xFF, 0xDE | 1, 0xFD]);
+    let fuses = [("LOW", 0xFF), ("HIGH", 0xDE | 1), ("EXTENDED", 0xFD)];
+    assert_eq!(part.fuses, fuses.map(|(name, value)| (name.to_owned(), value)).into());
 }
 
 /// `blink.c` toggles PB5 every 15990784 cycles, which at 16 MHz take 0.999424
