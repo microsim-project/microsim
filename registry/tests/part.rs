@@ -98,9 +98,8 @@ fn a_builder_tells_its_parts_name_package_and_pins() {
 }
 
 /// A part that is built has the name of its builder: the ordering code, in
-/// every family. Left out are the parts that cannot be built by name, the
-/// memories that need contents, and the STM8S in packages where I2C has no pins
-/// with the option bytes as shipped, which the model does not take.
+/// every family. Left out are the parts that cannot be built by name and the
+/// memories that need contents.
 #[test]
 fn every_part_keeps_its_name_when_it_is_built() {
     let mut chips = 0;
@@ -114,8 +113,7 @@ fn every_part_keeps_its_name_when_it_is_built() {
         let (mut sim, rails, _) = board();
         let u1 = match builder.and_then(|part| part.rails(rails).build("U1", &mut sim)) {
             Err(PartError::Build(BuildError::Config { why, .. }))
-                if why.starts_with("it needs contents")
-                    || why == "I2C's SCL or SDA is on no pin" =>
+                if why.starts_with("it needs contents") =>
             {
                 continue;
             }

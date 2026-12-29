@@ -1337,6 +1337,27 @@ fn on_the_stm8s207_uart3_is_at_0x5240_on_pd5_and_pd6_behind_pcken13() {
     send_and_receive_at_0x5240(&mut mcu, driver);
 }
 
+/// DS5839 rev 13 table 6: in LQFP32 the STM8S207 has UART3 on PD5 and PD6,
+/// but no pins for UART1, neither PA4 nor PA5. Enabling UART1 there is not
+/// modelled. Its registers are there all the same.
+#[test]
+fn enabling_uart1_of_the_stm8s207_in_lqfp32_faults_as_it_has_no_pins() {
+    let device = Box::leak(Box::new(stm8s207::part("STM8S207K8T").unwrap()));
+    let (mut mcu, driver) = uart_at_0x5240(Config::new(device));
+    write(&mut mcu, BRR1, 0x02);
+    assert_eq!(read(&mut mcu, SR), TXE | TC);
+    for enable in [TEN, REN] {
+        let fault = unmodelled("a UART enabled in a package that has no pins for it");
+        assert_eq!(
+            mcu.write(CR2, Size::Byte, enable),
+            Err(in_chip("STM8S207K8T", fault)),
+            "{enable:#04x}"
+        );
+    }
+    assert_eq!(read(&mut mcu, CR2), 0);
+    send_and_receive_at_0x5240(&mut mcu, driver);
+}
+
 /// RM0016 rev 14 section 22.7.1: RXNE "is cleared by a read to the
 /// UART_DR register. In UART2 and UART3, it can also be cleared by writing
 /// 0". The next byte then arrives without an overrun.

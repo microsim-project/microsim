@@ -379,14 +379,16 @@ struct Slave {
 pub type I2c = Async<Regs>;
 
 /// The I2C at `base`, with PECR if `pec`, behind `gate`, requesting IRQ
-/// `irq`, on `pins`. None if I2C_SCL or I2C_SDA is on no pin with the option
-/// bytes as shipped.
+/// `irq`, on `pins`. None if no AFR bits put I2C_SCL or I2C_SDA on a pin.
 pub fn new(base: u32, pec: bool, gate: Gate, irq: u32, pins: Pins) -> Option<I2c> {
+    // A package can lack the pins that carry them with the option bytes as
+    // shipped. Any other then stands in, until the AFR bits are looked up.
+    let first = |route: &Route| route.at(0).or_else(|| route.pins().next());
     let wires = Wires {
         scl: pins.scl,
         sda: pins.sda,
-        scl_pin: pins.scl_pin.at(0)?,
-        sda_pin: pins.sda_pin.at(0)?,
+        scl_pin: first(&pins.scl_pin)?,
+        sda_pin: first(&pins.sda_pin)?,
     };
     let regs = Regs {
         base,
@@ -1014,8 +1016,14 @@ impl Regs {
     /// finding, as it is when PE is set or the line changes to it. With PE
     /// clear such a line counts as high, so that unused, floating pins on a
     /// board without I2C are none.
+    ///
+    /// With SCL or SDA on no pin there is no bus to follow, and PE cannot be
+    /// set.
     fn bus_watch(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.wire(cx);
+        if self.unrouted {
+            return Ok(());
+        }
         let now = cx.time();
         let pe = self.cr1 & PE != 0;
         if pe && !self.watching {

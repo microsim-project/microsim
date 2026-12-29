@@ -14,7 +14,9 @@
 //! a receiver side by side. The transmitter of UART*n* drives the net
 //! `UARTn.TX`, which the port gives the pin that carries it (see
 //! [`crate::gpio`]). The receiver reads the pin that carries UART*n*_RX,
-//! whatever its port does with it (section 11.7.1).
+//! whatever its port does with it (section 11.7.1). Setting TEN or REN of a
+//! UART that the package has no pins for, such as UART1 of the STM8S207 in
+//! LQFP32, is not modelled, and a fault.
 //!
 //! # Frames
 //!
@@ -400,8 +402,9 @@ pub struct Regs {
     irqs: [u32; 2],
     /// The driver on the net `UARTn.TX`.
     tx: DriverId,
-    /// The pin that carries UARTn_RX.
-    rx: Pin,
+    /// The pin that carries UARTn_RX. None if the package has no pins for
+    /// the UART, which then cannot be enabled.
+    rx: Option<Pin>,
     cr1: u8,
     cr2: u8,
     cr3: u8,
@@ -456,8 +459,16 @@ pub type Uart = Async<Regs>;
 /// and the receiver's IRQs `irqs`.
 ///
 /// It drives `tx`, a driver on the net `UARTn.TX`, and reads `rx`, the pin
-/// that carries UARTn_RX, through its input.
-pub fn new(kind: Kind, base: u32, gate: Gate, irqs: [u32; 2], tx: DriverId, rx: Pin) -> Uart {
+/// that carries UARTn_RX, through its input. Without `rx`, the package has no
+/// pins for the UART.
+pub fn new(
+    kind: Kind,
+    base: u32,
+    gate: Gate,
+    irqs: [u32; 2],
+    tx: DriverId,
+    rx: Option<Pin>,
+) -> Uart {
     let regs = Regs {
         kind,
         base,
@@ -500,7 +511,10 @@ pub fn new(kind: Kind, base: u32, gate: Gate, irqs: [u32; 2], tx: DriverId, rx: 
 }
 
 async fn behaviour(cx: Cx<Regs>) {
-    join(transmit(&cx), receive(&cx)).await;
+    // Without pins it cannot be enabled, so that there is nothing to do.
+    if let Some(rx) = cx.regs(|regs| regs.rx) {
+        join(transmit(&cx), receive(&cx, rx)).await;
+    }
 }
 
 async fn transmit(cx: &Cx<Regs>) {
@@ -536,8 +550,8 @@ async fn transmit(cx: &Cx<Regs>) {
     }
 }
 
-async fn receive(cx: &Cx<Regs>) {
-    let rx = cx.regs(|regs| regs.rx);
+/// Receive from `rx`.
+async fn receive(cx: &Cx<Regs>, rx: Pin) {
     loop {
         // Find a falling edge since the receiver started looking, and set
         // IDLE if the line stays high for a frame first.
@@ -710,7 +724,7 @@ impl Regs {
         if !self.receiver_on() {
             return None;
         }
-        let last = nets.reading_changes_in(self.rx.input, ..=now).next_back()?;
+        let last = nets.reading_changes_in(self.rx?.input, ..=now).next_back()?;
         let edge = clock.edge_at_or_after(last.time + Time::from_ps(1));
         let fell = (last.from, last.to) == (Level::High, Level::Low);
         (fell && edge >= self.search_from).then_some(edge)
@@ -722,7 +736,7 @@ impl Regs {
         if !self.idle_armed || !self.receiver_on() {
             return None;
         }
-        let (changed, level) = nets.reading_stretch_at(self.rx.input, now);
+        let (changed, level) = nets.reading_stretch_at(self.rx?.input, now);
         if level != Level::High {
             return None;
         }
@@ -855,6 +869,11 @@ impl Regs {
         refuse(value, CR2_UNMODELLED)?;
         let (was_sending, was_receiving) = (self.transmitter_on(), self.receiver_on());
         let (sending, receiving) = (value & TEN != 0, value & REN != 0);
+        if (sending || receiving) && self.rx.is_none() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a UART enabled in a package that has no pins for it",
+            });
+        }
         if (sending || receiving) && !(was_sending || was_receiving) {
             self.baud_rate_check()?;
             if self.cr1 & M != 0 && self.stop_bits() == 2 {

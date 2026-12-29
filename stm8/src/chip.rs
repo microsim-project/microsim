@@ -1069,7 +1069,7 @@ fn adc_supplies(
 }
 
 /// A UART of kind `kind`, which receives from its RX pin, which `pin` gives
-/// by the pad's name.
+/// by the pad's name, unless the package has neither its RX nor its TX.
 fn new_uart(
     peripheral: &PeripheralDescription,
     kind: uart::Kind,
@@ -1087,12 +1087,15 @@ fn new_uart(
         let function = format!("{name}.{signal}");
         let mut pads = device.pads.iter().filter(|pad| pad.functions.contains(&function));
         match (pads.next(), pads.next()) {
-            (Some(pad), None) => Ok(pad),
-            _ => Err(format!("{function} is not on one pin")),
+            (pad, None) => Ok(pad),
+            _ => Err(format!("{function} is on more than one pin")),
         }
     };
-    carrying("TX")?;
-    let rx = pin(&carrying("RX")?.name);
+    let rx = match (carrying("TX")?, carrying("RX")?) {
+        (Some(_), Some(rx)) => Some(pin(&rx.name)),
+        (None, None) => None,
+        _ => return Err(format!("only one of {name}.TX and {name}.RX is on a pin")),
+    };
     let tx = sim.driver_add(outputs[&format!("{name}.TX")], INTERNAL);
     let irqs = [tx_irq, rx_irq];
     Ok(uart::new(kind, peripheral.base, gate, irqs, tx, rx))

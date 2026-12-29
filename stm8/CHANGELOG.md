@@ -8,6 +8,10 @@ What changes for users of `microsim-stm8`.
 - Breaking: uses `microsim-core` 0.3.0, `microsim-desc` 0.3.0 and
   `microsim-loader` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.
+- The STM8S105 and STM8S207 in 32-pin packages, such as the STM8S105K4T, can be
+  built. Their I2C has pins only with AFR6 set in OPT2, and the STM8S207's UART1
+  has none.
+- An I2C that the AFR bits of OPT2 leave without pins no longer sets BUSY.
 
 ## 0.2.0
 

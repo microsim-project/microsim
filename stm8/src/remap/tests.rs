@@ -11,7 +11,7 @@ use microsim_loader::ihex_parse;
 
 use super::Remap;
 use crate::chip::{Config, Standalone};
-use crate::halt::tests::{in_u1, named};
+use crate::halt::tests::{in_chip, in_u1, named};
 use crate::{Description, stm8s103, stm8s105, stm8s207};
 
 /// OPT2 and NOPT2. DS6120 rev 15 table 11.
@@ -178,6 +178,68 @@ fn afr6_moves_the_stm8s105s_i2c_to_pb4_and_pb5() {
     mcu.advance_to(Time::from_us(100)).unwrap();
     assert_eq!(level(&mcu, "PB5"), Level::Low, "START");
     assert_eq!(level(&mcu, "PE2"), Level::High);
+}
+
+/// The STM8S105 and STM8S207 in 32-pin packages, which have PB4 and PB5 but
+/// neither PE1 nor PE2. DS5855 rev 16 table 5 and DS5839 rev 13 table 6.
+fn parts_in_32_pins() -> [&'static Description; 4] {
+    [
+        stm8s105::part("STM8S105K4T"),
+        stm8s105::part("STM8S105K6U"),
+        stm8s105::part("STM8S105K6B"),
+        stm8s207::part("STM8S207K8T"),
+    ]
+    .map(|part| &*Box::leak(Box::new(part.unwrap())))
+}
+
+/// DS5855 rev 16 table 13 and DS5839 rev 13 table 13: AFR6 makes PB5
+/// I2C_SDA and PB4 I2C_SCL, the only pins that carry them in 32-pin
+/// packages.
+#[test]
+fn afr6_gives_the_i2c_pins_in_a_32_pin_package() {
+    for device in parts_in_32_pins() {
+        let mut mcu = chip_with_afr(device, START, 1 << 6);
+        let bench = mcu.sim.component_add("bench", None);
+        mcu.sim.rails_set(bench, mcu.rails);
+        for pin in ["PB4", "PB5"] {
+            let net = mcu.pad(pin).unwrap();
+            let driver = mcu.sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
+            mcu.sim.drive(driver, Drive::PullUp);
+        }
+        mcu.advance_to(Time::from_us(100)).unwrap();
+        assert_eq!(level(&mcu, "PB5"), Level::Low, "START");
+    }
+}
+
+/// Without AFR6, the I2C of a 32-pin package is on no pin (DS5855 rev 16
+/// table 5). Enabling it is not modelled.
+#[test]
+fn enabling_the_i2c_of_a_32_pin_package_without_afr6_faults() {
+    for device in parts_in_32_pins() {
+        let mut mcu = chip_with_afr(device, START, 0);
+        let what =
+            "the I2C enabled with I2C_SCL or I2C_SDA on no pin, as the AFR bits of OPT2 have it";
+        let fault = in_chip(&device.name, named("I2C", PeripheralFault::Unmodelled { what }));
+        assert_eq!(mcu.advance_to(Time::from_us(100)), Err(fault));
+    }
+}
+
+/// Without AFR6, PB4 and PB5 are not the I2C's, so that a low level there
+/// is no transfer: BUSY in I2C_SR3 stays clear. RM0016 rev 14 section 21.7.9
+/// has it set by "SDA or SCL low".
+#[test]
+fn port_b_does_not_make_the_i2c_busy_without_afr6() {
+    for device in parts_in_32_pins() {
+        for (afr, busy) in [(0, 0), (1 << 6, 1 << 1)] {
+            let mut mcu = chip_with_afr(device, stm8_asm!("jra ."), afr);
+            let net = mcu.pad("PB5").unwrap();
+            let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
+            let driver = bench.driver_add(net, Electrical::PLACEHOLDER);
+            mcu.sim.drive(driver, Drive::Low);
+            mcu.advance_to(Time::from_us(100)).unwrap();
+            assert_eq!(mcu.read(0x5219, Size::Byte).unwrap(), busy, "AFR bits {afr:#04x}");
+        }
+    }
 }
 
 /// OPT2 and NOPT2 have to be complementary, as every option byte and its
