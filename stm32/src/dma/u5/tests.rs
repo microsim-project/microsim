@@ -632,10 +632,8 @@ fn requests_are_four_cycles_apart() {
 fn the_requests_have_the_numbers_of_the_manual() {
     let gpdma = [
         (4, "tim6_upd tim7_upd spi1_rx spi1_tx spi2_rx spi2_tx spi3_rx spi3_tx"),
-        (12, "i2c1_rx i2c1_tx"),
-        (15, "i2c2_rx i2c2_tx"),
-        (18, "i2c3_rx i2c3_tx"),
-        (21, "i2c4_rx i2c4_tx"),
+        (12, "i2c1_rx i2c1_tx i2c1_evc i2c2_rx i2c2_tx i2c2_evc"),
+        (18, "i2c3_rx i2c3_tx i2c3_evc i2c4_rx i2c4_tx i2c4_evc"),
         (24, "usart1_rx usart1_tx"),
         (28, "usart3_rx usart3_tx uart4_rx uart4_tx uart5_rx uart5_tx lpuart1_rx lpuart1_tx"),
         (42, "tim1_cc1 tim1_cc2 tim1_cc3 tim1_cc4 tim1_upd tim1_trg tim1_com"),
@@ -650,7 +648,7 @@ fn the_requests_have_the_numbers_of_the_manual() {
         (111, "lptim3_ic1 lptim3_ic2"),
     ];
     let lpdma = [
-        (0, "lpuart1_rx lpuart1_tx spi3_rx spi3_tx i2c3_rx i2c3_tx"),
+        (0, "lpuart1_rx lpuart1_tx spi3_rx spi3_tx i2c3_rx i2c3_tx i2c3_evc"),
         (11, "lptim1_ic1 lptim1_ic2 lptim1_ue lptim3_ic1 lptim3_ic2 lptim3_ue"),
     ];
     for (table, manual) in [(GPDMA_REQUESTS, &gpdma[..]), (LPDMA_REQUESTS, &lpdma)] {

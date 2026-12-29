@@ -90,8 +90,28 @@ pub const FAST_MODE_PLUS: &[Strength] = &[
     fast_mode_plus("SYSCFG_PB9_FMP", "PB9"),
 ];
 
+/// Those, and the pins of an I2C with FMP set in I2C_CR1: section 13.3.20, "An
+/// I/O is in Fm+ mode when it is configured as I2C alternate function, with
+/// FMP=1 in I2C_CR1 register".
+pub const STRENGTHS: &[Strength] = &[
+    FAST_MODE_PLUS[0],
+    FAST_MODE_PLUS[1],
+    FAST_MODE_PLUS[2],
+    FAST_MODE_PLUS[3],
+    of_i2c("I2C1_FMP", &["I2C1_SCL", "I2C1_SDA"]),
+    of_i2c("I2C2_FMP", &["I2C2_SCL", "I2C2_SDA"]),
+    of_i2c("I2C3_FMP", &["I2C3_SCL", "I2C3_SDA"]),
+    of_i2c("I2C4_FMP", &["I2C4_SCL", "I2C4_SDA"]),
+];
+
+const FM_PLUS: &[&str] = &["FM_plus"];
+
 const fn fast_mode_plus(signal: &'static str, pad: &'static str) -> Strength {
-    Strength { signal, pads: Pads::Named(pad), kinds: &["FM_plus"] }
+    Strength { signal, pads: Pads::Named(pad), kinds: FM_PLUS }
+}
+
+const fn of_i2c(signal: &'static str, signals: &'static [&'static str]) -> Strength {
+    Strength { signal, pads: Pads::Carrying(signals), kinds: FM_PLUS }
 }
 
 /// The registers of SYSCFG, with the reset values of section 15.3.

@@ -1196,7 +1196,7 @@ impl Family {
         // RM0456 rev 7 section 11.3 gives no wait after tRSTTEMPO.
         reset: reset::Traits { load_cycles: 0, ..reset::Traits::STM32 },
         remaps: &[],
-        strengths: syscfg::u5::FAST_MODE_PLUS,
+        strengths: syscfg::u5::STRENGTHS,
         stops: Some(pwr::u5::stop::stops),
         freezes: gate::freezes,
         // RM0456 rev 7 section 13.3.2.

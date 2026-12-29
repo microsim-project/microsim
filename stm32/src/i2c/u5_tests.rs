@@ -19,6 +19,8 @@ use crate::dma::u5::reg as dma_reg;
 use crate::rcc::u5::kernels::tests::{hsi16_start, select};
 use crate::stm32u545::{Config, Standalone, device};
 
+mod autonomous;
+
 /// PRESC 0, SCLDEL 4, SDADEL 2, SCLH 15, SCLL 19.
 const TIMING: u32 = 0x0042_0F13;
 /// The PCF8574's address in SADD[7:1].
@@ -278,32 +280,18 @@ fn each_i2c_runs_on_the_kernel_clock_that_rcc_selects() {
     }
 }
 
-/// The bits that the U5 adds are refused, but for the settings of the trigger,
-/// which PE protects.
-///
 /// RM0456 rev 7 sections 65.9.1 and 65.9.12.
 #[test]
-fn the_autonomous_mode_is_refused() {
+fn reserved_bits_are_refused() {
     let mut b = bench(&I2C1);
     let (cr1, autocr) = (I2C1.base + reg::CR1, I2C1.base + reg::AUTOCR);
-    let events = "an I2C's DMA requests for control events (I2C_AUTOCR TCDMAEN, TCRDMAEN)";
-    let clears = "I2C target mode (ADDRACLR, STOPFACLR)";
     for (addr, value, what) in [
-        (cr1, 1 << 24, "the drive of I2C Fast-mode Plus (I2C_CR1 FMP)"),
-        (cr1, 1 << 30, clears),
-        (cr1, 1 << 31, clears),
         (cr1, 1 << 13, "a reserved bit of I2C_CR1"),
         (cr1, 1 << 25, "a reserved bit of I2C_CR1"),
-        (autocr, 1 << 21, "an I2C's trigger (I2C_AUTOCR TRIGEN)"),
-        (autocr, 1 << 6, events),
-        (autocr, 1 << 7, events),
         (autocr, 1 << 22, "a reserved bit of I2C_AUTOCR"),
     ] {
         assert_eq!(b.refused(addr, value), what);
     }
-    b.set(reg::AUTOCR, 0x1F << 16).set(reg::CR1, PE).set(reg::AUTOCR, 0x1F << 16);
-    assert_eq!(b.get(reg::AUTOCR), 0x1F << 16);
-    assert_eq!(b.refused(autocr, 0), "changing I2C_AUTOCR while PE is set");
 }
 
 /// A START with ERRIE set is a finding.
@@ -389,7 +377,7 @@ fn the_dmas_serve_the_i2cs() {
 }
 
 impl Bench {
-    /// Have channel 0 of the DMA at `base` move three bytes.
+    /// Have the channel whose registers are at `base` move three bytes.
     fn channel(&mut self, base: u32, tr1: u32, tr2: u32, from: u32, to: u32) {
         self.poke(base + dma_reg::TR1, tr1).poke(base + dma_reg::TR2, tr2);
         self.poke(base + dma_reg::SAR, from).poke(base + dma_reg::DAR, to);

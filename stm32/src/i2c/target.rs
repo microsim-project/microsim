@@ -15,7 +15,9 @@
 //! RXNE set, holding SCL low before the ninth while RXNE is still set. It
 //! acknowledges each byte, but with I2C_CR2's NACK set, which the NACK clears.
 //!
-//! A STOP after an acknowledged address sets STOPF, and clears NACK. The
+//! A STOP after an acknowledged address sets STOPF, and clears NACK. On the
+//! STM32U5, ADDRACLR and STOPFACLR keep ADDR and STOPF clear, so that the
+//! target acknowledges its address at once (RM0456 rev 7 section 65.9.1). The
 //! figures 231 and 234 have the stretches: after the address, before its
 //! acknowledge, and before a byte that I2C_TXDR does not have yet, or the
 //! acknowledge of one that I2C_RXDR has no room for.
@@ -39,7 +41,7 @@ use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, Level};
 
-use super::{DNF, GCEN, Line, NACK, OA_EN, OA1MODE, Regs, Stopped};
+use super::{ADDRACLR, DNF, GCEN, Line, NACK, OA_EN, OA1MODE, Regs, STOPFACLR, Stopped};
 
 /// What reads of the lines are reported as.
 const BY: &str = "an I2C target";
@@ -280,7 +282,7 @@ impl<'a> Target<'a> {
                 regs.following = false;
                 regs.sending = false;
                 if addressed {
-                    regs.stopf = true;
+                    regs.stopf = regs.cr1 & STOPFACLR == 0;
                     regs.cr2 &= !NACK;
                 }
             });
@@ -297,7 +299,7 @@ impl<'a> Target<'a> {
         *addressed = true;
         let read = byte & 1 != 0;
         self.change(|regs| {
-            regs.addr = true;
+            regs.addr = regs.cr1 & ADDRACLR == 0;
             regs.dir = read;
             regs.addcode = code;
             regs.cr2 &= !NACK;

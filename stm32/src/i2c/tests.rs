@@ -378,6 +378,9 @@ fn without_autoend_tc_waits_for_a_repeated_start() {
     b.at(later);
     assert_eq!(b.mcu.nets().level(b.scl), Level::Low, "held low");
     assert_eq!(b.read(reg::ISR) & (BUSY | STOPF), BUSY);
+    // Only RM0456 rev 7 section 65.7.3, of the STM32U5, says what that does.
+    let both = b.write(reg::CR2, PCF8574 | 1 << 16 | START | STOP);
+    assert_eq!(both, refused("setting START and STOP together"));
     b.set(reg::CR2, PCF8574 | RD_WRN | 1 << 16 | AUTOEND | START);
     assert_eq!(b.read(reg::ISR) & TC, 0);
     b.until(RXNE);

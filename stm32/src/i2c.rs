@@ -102,8 +102,10 @@ use microsim_core::{Finding, PeripheralFault};
 
 use crate::apb::Word;
 use crate::clocks::{Apb, apb_of};
-use crate::dmamux::Requests;
+use crate::dmamux::{Requests, request_of};
 use crate::gate::{Gate, Hold};
+use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
+use crate::trigger::{Input, Triggers};
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, input_signal,
 };
@@ -228,8 +230,6 @@ const CR1_REFUSED: &[(u32, &str)] = &[
     (SBC | NOSTRETCH, "I2C target byte control and NOSTRETCH (SBC, NOSTRETCH)"),
     (WUPEN, "I2C wake-up from Stop mode (WUPEN)"),
     (SMBHEN | SMBDEN | ALERTEN | PECEN, "SMBus (SMBHEN, SMBDEN, ALERTEN, PECEN)"),
-    (FMP, "the drive of I2C Fast-mode Plus (I2C_CR1 FMP)"),
-    (ADDRACLR | STOPFACLR, "I2C target mode (ADDRACLR, STOPFACLR)"),
 ];
 
 /// The registers of I2C1, with the reset values of section 25.9.
@@ -262,7 +262,8 @@ struct Line {
 /// Add an I2C interface of the STM32C0 or G0, with its SCL and SDA signals.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else { panic!("I2C1 has one interrupt") };
-    variant_add(description, irq, Variant::C0G0, cx);
+    let regs = variant_add(description, irq, Variant::C0G0, cx);
+    regs_add(description, regs, cx);
 }
 
 /// Add an I2C interface of the STM32F3.
@@ -279,18 +280,27 @@ pub fn f3_add(description: &PeripheralDescription, _chip: &Description, cx: &mut
     let &[ev, _er] = description.interrupts.as_slice() else {
         panic!("an I2C of the STM32F3 has two interrupts")
     };
-    variant_add(description, ev, Variant::F3, cx);
+    let regs = variant_add(description, ev, Variant::F3, cx);
+    regs_add(description, regs, cx);
 }
 
 /// Add an I2C interface of the STM32U5.
 ///
 /// RM0456 rev 7 chapter 65 has the C0's I2C, with two vectors as on the F3
 /// (table 186). I2CCLK is the clock that RCC_CCIPR1 and RCC_CCIPR3 select, the
-/// PCLK of its APB after reset. I2C_AUTOCR is new: its
-/// trigger and its DMA requests for control events are faults, as are
-/// I2C_CR1's FMP and the bits that clear a target's flags. ES0587 rev 6 section
-/// 2.15.2 has the spurious BERR of the F3, and section 2.15.1 the set-up time
-/// of SDA of the C0.
+/// PCLK of its APB after reset. ES0587 rev 6 section 2.15.2 has the spurious
+/// BERR of the F3, and section 2.15.1 the set-up time of SDA of the C0.
+///
+/// I2C_AUTOCR is new. With TRIGEN an edge of the trigger that TRIGSEL selects
+/// sets START (section 65.4.16). One during a transfer is a fault, as no
+/// document says what it does, and so are the comparators as triggers and the
+/// clock stopped while a trigger is awaited. TC with TCDMAEN and TCR with
+/// TCRDMAEN request a write of I2C_CR2 on the signal `<name>_EVC_DMA` (section
+/// 65.7.3). START and STOP together, once TC is set, send a STOP and then a
+/// START.
+///
+/// FMP in I2C_CR1 has the pins drive with their Fast-mode Plus output (see
+/// [`crate::strength`]), and ADDRACLR and STOPFACLR keep ADDR and STOPF clear.
 // TODO: measure how long a write of I2C_CR1, I2C_CR2 or an own address waits
 // for the one before. Section 65.9.1 has "up to 2 x i2c_pclk + 6 x i2c_ker_ck",
 // and the model no wait.
@@ -299,7 +309,69 @@ pub fn u5_add(description: &PeripheralDescription, chip: &Description, cx: &mut 
         panic!("an I2C of the STM32U5 has two interrupts")
     };
     let apb = apb_of(chip, &description.name).expect("an I2C is on an APB");
-    variant_add(description, ev, Variant::U5(apb), cx);
+    let regs = variant_add(description, ev, Variant::U5(apb), cx);
+    let name = &description.name;
+    let inputs = if name == "I2C3" { I2C3_TRIGGERS } else { TRIGGERS };
+    let signals = [request_of(name, "EVC"), format!("{name}_FMP")];
+    let regs = Regs {
+        autonomous: Some(Autonomous {
+            triggers: Triggers::new(description.base, "an I2C's trigger", inputs, cx),
+            drivers: signals.map(|signal| {
+                let net = cx.signal(&signal);
+                (cx.sim.driver_add(net, INTERNAL), None)
+            }),
+        }),
+        ..regs
+    };
+    regs_add(description, regs, cx);
+}
+
+/// The triggers of I2C1, I2C2 and I2C4 that have a model, by TRIGSEL: RM0456
+/// rev 7 table 657.
+const TRIGGERS: &[(u32, Input)] = &[
+    (0, Input::Signal("GPDMA1_CH0_TC")),
+    (1, Input::Signal("GPDMA1_CH1_TC")),
+    (2, Input::Signal("GPDMA1_CH2_TC")),
+    (3, Input::Signal("GPDMA1_CH3_TC")),
+    (4, Input::Exti(5)),
+    (5, Input::Exti(9)),
+    (6, Input::Signal("LPTIM1_CH1")),
+    (7, Input::Signal("LPTIM2_CH1")),
+    (10, Input::Signal(ALARM_TRIGGERS[0])),
+    (11, Input::Signal(WAKE_UP)),
+];
+
+/// Those of I2C3: table 658.
+const I2C3_TRIGGERS: &[(u32, Input)] = &[
+    (0, Input::Signal("LPDMA1_CH0_TC")),
+    (1, Input::Signal("LPDMA1_CH1_TC")),
+    (2, Input::Signal("LPDMA1_CH2_TC")),
+    (3, Input::Signal("LPDMA1_CH3_TC")),
+    (4, Input::Exti(5)),
+    (5, Input::Exti(8)),
+    (6, Input::Signal("LPTIM1_CH1")),
+    (7, Input::Signal("LPTIM3_CH1")),
+    (10, Input::Signal(ALARM_TRIGGERS[0])),
+    (11, Input::Signal(WAKE_UP)),
+];
+
+/// What only the STM32U5's I2Cs have.
+#[derive(Clone)]
+struct Autonomous {
+    triggers: Triggers,
+    /// The drivers of the DMA request for control events and of the signal of
+    /// FMP, and what each last drove.
+    drivers: [(DriverId, Option<bool>); 2],
+}
+
+impl Autonomous {
+    fn drive(&mut self, levels: [bool; 2], cx: &mut BusCx) {
+        for ((driver, driven), level) in self.drivers.iter_mut().zip(levels) {
+            if driven.replace(level) != Some(level) {
+                cx.drive(*driver, if level { Drive::High } else { Drive::Low });
+            }
+        }
+    }
 }
 
 /// The I2Cs that share this model.
@@ -334,7 +406,13 @@ impl Variant {
 /// 9.2.2.
 const HSI_HZ: u64 = 8_000_000;
 
-fn variant_add(description: &PeripheralDescription, irq: u32, variant: Variant, cx: &mut Context) {
+/// The registers of an I2C, with its signals.
+fn variant_add(
+    description: &PeripheralDescription,
+    irq: u32,
+    variant: Variant,
+    cx: &mut Context,
+) -> Regs {
     let name = &description.name;
     let mut line = |signal: &str| {
         let signal = format!("{name}_{signal}");
@@ -348,22 +426,26 @@ fn variant_add(description: &PeripheralDescription, irq: u32, variant: Variant, 
     let requests = Requests::add(name, cx);
     let mut regs = Regs::new(description, cx.gate(name), irq, scl, sda, requests);
     regs.variant = variant;
+    regs
+}
+
+fn regs_add(description: &PeripheralDescription, regs: Regs, cx: &mut Context) {
     let last = description.base + description.size - 1;
+    let name = &description.name;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
 
-/// Wait for START with PE set, and run the transfers that follow, until a
-/// STOP or until PE is cleared.
+/// Wait for START with PE set, or for the trigger that sets it, and run the
+/// transfers that follow, until a STOP or until PE is cleared.
 async fn behaviour(cx: Cx<Regs>) {
     let (scl, sda) = cx.regs(|regs| (regs.scl.input, regs.sda.input));
     loop {
         let mut before = cx.level(sda);
         while !cx.regs(|regs| regs.cr1 & PE != 0 && regs.cr2 & START != 0) {
-            if cx.regs(|regs| regs.listens()) {
-                first([cx.written(), cx.changed(sda)]).await;
-            } else {
-                cx.written().await;
-            }
+            let (listens, trigger) = cx.regs(|regs| (regs.listens(), regs.trigger()));
+            let nets = listens.then_some(sda).into_iter().chain(trigger);
+            first(nets.map(|net| cx.changed(net)).chain([cx.written()])).await;
+            cx.access(|regs, bus| regs.trigger_take(false, bus));
             let after = cx.level(sda);
             let start = before == Level::High && after == Level::Low;
             if start && cx.level(scl) == Level::High && cx.regs(|regs| regs.listens()) {
@@ -371,6 +453,7 @@ async fn behaviour(cx: Cx<Regs>) {
                 if let Err(Stopped::Faulted) = target::Target::new(&cx).run().await {
                     std::future::pending::<()>().await;
                 }
+                cx.access(|regs, bus| regs.trigger_take(true, bus));
                 before = cx.level(sda);
                 continue;
             }
@@ -386,6 +469,7 @@ async fn behaviour(cx: Cx<Regs>) {
         if let Err(Stopped::Faulted) = controller.run().await {
             std::future::pending::<()>().await;
         }
+        cx.access(|regs, bus| regs.trigger_take(true, bus));
     }
 }
 
@@ -666,7 +750,7 @@ impl<'a> Controller<'a> {
         self.hold_high(high_at + self.sclh, false).await?;
         self.drive(self.sda, true);
         self.change(|regs, cycle| {
-            regs.stopf = true;
+            regs.stopf = regs.cr1 & STOPFACLR == 0;
             regs.busy = false;
             regs.cr2 &= !(STOP | NACK);
             regs.writing = false;
@@ -790,6 +874,8 @@ pub struct Regs {
     scl: Line,
     sda: Line,
     requests: Requests,
+    /// On the STM32U5.
+    autonomous: Option<Autonomous>,
     cr1: u32,
     cr2: u32,
     oar1: u32,
@@ -868,6 +954,7 @@ impl Regs {
             scl,
             sda,
             requests,
+            autonomous: None,
             cr1: 0,
             cr2: 0,
             oar1: 0,
@@ -982,13 +1069,58 @@ impl Regs {
         for (driver, drive) in self.requests.changes(levels) {
             cx.drive(driver, drive);
         }
+        let event = self.tc && self.autocr & TCDMAEN != 0;
+        let levels = [event || self.tcr && self.autocr & TCRDMAEN != 0, on(FMP)];
+        if let Some(autonomous) = &mut self.autonomous {
+            autonomous.drive(levels, cx);
+        }
+        self.tell_gate(cx);
+    }
+
+    // ---- the trigger ----
+
+    /// Watch the trigger that I2C_AUTOCR selects, if PE and TRIGEN are set.
+    fn trigger_select(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let Some(autonomous) = &mut self.autonomous else { return Ok(()) };
+        let is_on = self.cr1 & PE != 0 && self.autocr & TRIGEN != 0;
+        let id = (self.autocr & TRIGSEL) >> TRIGSEL.trailing_zeros();
+        autonomous.triggers.select(is_on.then_some((id, self.autocr & TRIGPOL != 0)), cx)
+    }
+
+    /// The net of the trigger that it watches.
+    fn trigger(&self) -> Option<NetId> {
+        self.autonomous.as_ref()?.triggers.net()
+    }
+
+    /// Take the trigger's edges up to now, one of which sets START. A transfer
+    /// that `ended` now leaves no room for one.
+    fn trigger_take(&mut self, ended: bool, cx: &mut BusCx) {
+        let Some(autonomous) = &mut self.autonomous else { return };
+        let taken = autonomous.triggers.take(cx).and_then(|taken| match taken {
+            true if ended => Err(PeripheralFault::Unmodelled {
+                what: "a trigger of an I2C while a transfer is under way (I2C_AUTOCR TRIGEN)",
+            }),
+            taken => Ok(taken),
+        });
+        match taken {
+            Ok(true) => self.noting(cx.cycle, |regs| regs.cr2 |= START),
+            Ok(false) => {}
+            Err(fault) => cx.fault(fault),
+        }
         self.tell_gate(cx);
     }
 
     /// Tell the gate what closing it would do to the I2C now, if that changed.
     fn tell_gate(&mut self, cx: &mut BusCx) {
         let hold = if self.cr1 & PE == 0 || (self.cr2 & START == 0 && !self.busy) {
-            Hold::Idle
+            match self.trigger() {
+                // RM0456 rev 7 section 65.4.16 has it ask for its clock at the
+                // trigger.
+                Some(_) => {
+                    Hold::Unstoppable("stopping the clock of an I2C that waits for its trigger")
+                }
+                None => Hold::Idle,
+            }
         } else if self.i2cclk > 1 && self.variant == Variant::F3 {
             Hold::Unstoppable(
                 "stopping the clock of a busy I2C whose I2CCLK, the HSI, is slower than HCLK",
@@ -1135,7 +1267,10 @@ impl Regs {
             if !on {
                 self.disable(cx);
             }
+            self.trigger_select(cx)?;
         }
+        self.addr &= value & ADDRACLR == 0;
+        self.stopf &= value & STOPFACLR == 0;
         Ok(())
     }
 
@@ -1196,7 +1331,7 @@ impl Regs {
                 what: "setting STOP while the I2C is a target",
             });
         }
-        if value & START != 0 && value & STOP != 0 {
+        if value & START != 0 && value & STOP != 0 && !(self.autonomous.is_some() && self.tc) {
             return Err(PeripheralFault::Unmodelled { what: "setting START and STOP together" });
         }
         // START, STOP and NACK stay set until the hardware clears them: writing
@@ -1279,31 +1414,29 @@ impl Regs {
                 self.txdr = value as u8;
                 self.txe = false;
             }
-            reg::AUTOCR if matches!(self.variant, Variant::U5(_)) => self.autocr_write(value)?,
+            reg::AUTOCR if matches!(self.variant, Variant::U5(_)) => {
+                self.autocr_write(value, cx)?;
+            }
             offset => return Err(self.names.no_model(offset)),
         }
         Ok(())
     }
 
-    fn autocr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn autocr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & AUTOCR_RESERVED != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of I2C_AUTOCR" });
         }
-        if value & TRIGEN != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "an I2C's trigger (I2C_AUTOCR TRIGEN)",
-            });
-        }
-        if value & (TCDMAEN | TCRDMAEN) != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "an I2C's DMA requests for control events (I2C_AUTOCR TCDMAEN, TCRDMAEN)",
-            });
-        }
         // RM0456 rev 7 section 65.9.12: TRIGPOL and TRIGSEL "can be written
         // only when PE = 0".
-        self.while_disabled(self.autocr, value, "changing I2C_AUTOCR while PE is set")?;
+        let trigger = TRIGPOL | TRIGSEL;
+        self.while_disabled(
+            self.autocr & trigger,
+            value & trigger,
+            "changing TRIGPOL or TRIGSEL of I2C_AUTOCR while PE is set",
+        )?;
+        let changed = self.autocr ^ value;
         self.autocr = value;
-        Ok(())
+        if changed & TRIGEN != 0 { self.trigger_select(cx) } else { Ok(()) }
     }
 }
 
@@ -1367,7 +1500,7 @@ impl Registers for Regs {
             }
         }
         self.clone_from(initial);
-        Ok(())
+        self.trigger_select(cx)
     }
 }
 
