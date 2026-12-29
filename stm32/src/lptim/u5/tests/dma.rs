@@ -3,38 +3,8 @@
 
 use super::inputs::{capture, etr, pin, pulses};
 use super::*;
-use crate::dma::u5::{self as dma, BREQ, DINC, DREQ, EN, SINC, TCF};
-
-/// RCC_AHB1ENR and RCC_AHB3ENR, sections 11.8.29 and 11.8.32, with the bits of
-/// the DMAs, and their channels 0 (table 6).
-const GPDMA1: (u32, u32, u32) = (RCC + 0x88, 1 << 0, 0x4002_0000);
-const LPDMA1: (u32, u32, u32) = (RCC + 0x94, 1 << 9, 0x4602_5000);
-/// SRAM4, which both reach.
-const SRAM4: u32 = 0x2800_0000;
-/// CxTR1 for words.
-const WORDS: u32 = 0b10 | 0b10 << 16;
-
-/// Set channel `x` of a DMA up for `bytes`, and enable it.
-fn channel(
-    mcu: &mut Standalone,
-    (enr, bit, base): (u32, u32, u32),
-    x: u32,
-    [tr1, tr2, br1, sar, dar]: [u32; 5],
-) -> Result<(), Fault> {
-    let old = mcu.read(enr, Size::Word).unwrap();
-    mcu.write(enr, Size::Word, old | bit).unwrap();
-    let base = base + x * dma::reg::STRIDE;
-    for (offset, value) in [
-        (dma::reg::TR1, tr1),
-        (dma::reg::TR2, tr2),
-        (dma::reg::BR1, br1),
-        (dma::reg::SAR, sar),
-        (dma::reg::DAR, dar),
-    ] {
-        mcu.write(base + offset, Size::Word, value).unwrap();
-    }
-    mcu.write(base + dma::reg::CR, Size::Word, EN)
-}
+use crate::dma::u5::tests::{FIXED_WORDS, GPDMA, LPDMA, SRAM4, channel};
+use crate::dma::u5::{self as dma, BREQ, DINC, DREQ, SINC, TCF};
 
 /// "A DMA request is generated (if CCxDE bit is set in LPTIM_DIER) and CCxIF is
 /// set each time a capture is ready", and "The CCxIF is automatically cleared
@@ -42,14 +12,14 @@ fn channel(
 /// 137 and 148 have the requests.
 #[test]
 fn the_dma_stores_the_captured_values() {
-    for (dma, request) in [(GPDMA1, 105), (LPDMA1, 11)] {
+    for (dma, request) in [(GPDMA, 105), (LPDMA, 11)] {
         let mut mcu = asleep();
         let ch1 = capture(&mut mcu, 0, 0);
         LPTIM1.set(&mut mcu, reg::DIER, CC1DE);
         step(&mut mcu, 3);
         LPTIM1.set(&mut mcu, reg::ICR, DIEROK);
         let from = LPTIM1.base + reg::CCR1;
-        channel(&mut mcu, dma, 0, [WORDS | DINC, request, 16, from, SRAM4]).unwrap();
+        channel(&mut mcu, dma, 0, [FIXED_WORDS | DINC, request, 16, from, SRAM4]).unwrap();
         let mut captured = Vec::new();
         for _ in 0..4 {
             captured.push(LPTIM1.read(&mut mcu, reg::CNT) + 2);
@@ -84,14 +54,14 @@ fn an_update_event_has_the_dma_write_a_block() {
     // Channel 12 repeats its block three times, and goes back to LPTIM_CCR1
     // after each: BRC and BRDDEC in GPDMA_C12BR1, and BRDAO in GPDMA_C12BR2
     // (sections 17.8.13 and 17.8.18).
-    let br2 = GPDMA1.2 + 12 * dma::reg::STRIDE + dma::reg::BR2;
-    let old = mcu.read(GPDMA1.0, Size::Word).unwrap();
-    mcu.write(GPDMA1.0, Size::Word, old | GPDMA1.1).unwrap();
+    let br2 = GPDMA.2 + 12 * dma::reg::STRIDE + dma::reg::BR2;
+    let old = mcu.read(GPDMA.0, Size::Word).unwrap();
+    mcu.write(GPDMA.0, Size::Word, old | GPDMA.1).unwrap();
     mcu.write(br2, Size::Word, 8 << 16).unwrap();
     let br1 = 1 << 31 | 3 << 16 | 8;
     let to = LPTIM1.base + reg::CCR1;
     let tr2 = 107 | BREQ | DREQ;
-    channel(&mut mcu, GPDMA1, 12, [WORDS | SINC | DINC, tr2, br1, SRAM4, to]).unwrap();
+    channel(&mut mcu, GPDMA, 12, [FIXED_WORDS | SINC | DINC, tr2, br1, SRAM4, to]).unwrap();
     let start = mcu.sim.now();
     LPTIM1.set(&mut mcu, reg::CR, ENABLE | CNTSTRT);
     step(&mut mcu, 700);
@@ -108,13 +78,13 @@ fn an_update_event_has_the_dma_write_a_block() {
 /// all of it though its first write to LPTIM_ARR ends the request.
 #[test]
 fn a_block_goes_on_after_its_request_has_ended() {
-    for (dma, tr2) in [(GPDMA1, 107 | BREQ | DREQ), (LPDMA1, 13 | BREQ)] {
+    for (dma, tr2) in [(GPDMA, 107 | BREQ | DREQ), (LPDMA, 13 | BREQ)] {
         let mut mcu = asleep();
         LPTIM1.prepare(&mut mcu, 0, &[(reg::ARR, 9), (reg::DIER, UEDE)]);
         mcu.write(SRAM4, Size::Word, 19).unwrap();
         mcu.write(SRAM4 + 4, Size::Word, 29).unwrap();
         let to = LPTIM1.base + reg::ARR;
-        channel(&mut mcu, dma, 0, [WORDS | SINC, tr2, 8, SRAM4, to]).unwrap();
+        channel(&mut mcu, dma, 0, [FIXED_WORDS | SINC, tr2, 8, SRAM4, to]).unwrap();
         LPTIM1.set(&mut mcu, reg::CR, ENABLE | SNGSTRT);
         step(&mut mcu, 30);
         assert_eq!(mcu.read(dma.2 + dma::reg::SR, Size::Word).unwrap() & TCF, TCF);
@@ -185,7 +155,7 @@ fn a_request_wants_its_enable_before_the_event() {
 /// CC2IF and CC2DE are the same for channel 2, on PB4: requests 106 and 12.
 #[test]
 fn channel_2_has_a_request_of_its_own() {
-    for (dma, request) in [(GPDMA1, 106), (LPDMA1, 12)] {
+    for (dma, request) in [(GPDMA, 106), (LPDMA, 12)] {
         let mut mcu = asleep();
         capture(&mut mcu, 0, 0);
         let ch2 = pin(&mut mcu, "PB4", 1);
@@ -194,7 +164,7 @@ fn channel_2_has_a_request_of_its_own() {
         LPTIM1.set(&mut mcu, reg::DIER, CC2DE);
         step(&mut mcu, 3);
         let from = LPTIM1.base + reg::CCR2;
-        channel(&mut mcu, dma, 0, [WORDS, request, 4, from, SRAM4]).unwrap();
+        channel(&mut mcu, dma, 0, [FIXED_WORDS, request, 4, from, SRAM4]).unwrap();
         let captured = LPTIM1.read(&mut mcu, reg::CNT) + 2;
         pulses(&mut mcu, ch2, 1, 20);
         assert_eq!(mcu.read(SRAM4, Size::Word).unwrap(), captured);
@@ -209,15 +179,15 @@ fn a_request_of_the_wrong_kind_is_refused() {
     let kind = "a DMA request by block that is for a burst, or the other way (BREQ)";
     let unknown = "a DMA request that is reserved or has no model (REQSEL)";
     for (name, dma, tr2, what) in [
-        ("GPDMA1", GPDMA1, 107, kind),
-        ("GPDMA1", GPDMA1, 110, kind),
-        ("GPDMA1", GPDMA1, 105 | BREQ, kind),
-        ("GPDMA1", GPDMA1, 113 | BREQ, unknown),
-        ("LPDMA1", LPDMA1, 16, kind),
-        ("LPDMA1", LPDMA1, 15 | BREQ, kind),
+        ("GPDMA1", GPDMA, 107, kind),
+        ("GPDMA1", GPDMA, 110, kind),
+        ("GPDMA1", GPDMA, 105 | BREQ, kind),
+        ("GPDMA1", GPDMA, 113 | BREQ, unknown),
+        ("LPDMA1", LPDMA, 16, kind),
+        ("LPDMA1", LPDMA, 15 | BREQ, kind),
     ] {
         let mut mcu = asleep();
-        let result = channel(&mut mcu, dma, 0, [WORDS, tr2, 4, SRAM4, SRAM4]);
+        let result = channel(&mut mcu, dma, 0, [FIXED_WORDS, tr2, 4, SRAM4, SRAM4]);
         assert_eq!(result, refusal_of(name, what), "{tr2:#x}");
     }
 }
@@ -245,7 +215,7 @@ fn a_triggered_lptim_captures_for_the_dma() {
     LPTIM1.set(&mut mcu, reg::DIER, CC1DE);
     step(&mut mcu, 3);
     let from = LPTIM1.base + reg::CCR1;
-    channel(&mut mcu, LPDMA1, 0, [WORDS | DINC, 11, 4, from, SRAM4]).unwrap();
+    channel(&mut mcu, LPDMA, 0, [FIXED_WORDS | DINC, 11, 4, from, SRAM4]).unwrap();
     pulses(&mut mcu, etr, 1, 10);
     pulses(&mut mcu, ch1, 1, 20);
     // The start is 3 cycles after the trigger, and the latency 2.

@@ -260,7 +260,8 @@
 //! the acknowledge of an item to the access of the burst's next is an
 //! overrun too: the burst raises the request for its next item anyway. A
 //! write of TIMx_DCR starts the burst again at index 0, as a revision B
-//! STM32G071 does.
+//! STM32G071 does. On the U5, the request that is raised again is that of the
+//! event which DBSS in TIMx_DCR selects (RM0456 rev 7 section 54.3.32).
 //!
 //! An access to TIMx_DMAR reaches the register with its own size. RM0444 rev
 //! 6 section 22.4.21 draws TIMx_DMAR 16 bits wide, also for TIM2, but on a
@@ -467,6 +468,8 @@ pub const ARPE: u32 = 1 << 7;
 pub const CKD: u32 = 0b11 << 8;
 pub const UIFREMAP: u32 = 1 << 11;
 pub const DITHEN: u32 = 1 << 12;
+/// The bits of TIMx_ARR and TIMx_CCRx that only dithering uses.
+const DITHERED: u32 = 0xF << 16;
 
 /// CMS values, section 18.4.1.
 pub mod cms {
@@ -552,6 +555,8 @@ pub const fn ccde(n: usize) -> u32 {
 // TIMx_DCR, sections 17.4.21, 18.4.20 and 20.6.15.
 pub const DBA: u32 = 0b1_1111;
 pub const DBL: u32 = 0b1_1111 << 8;
+/// DBSS of the second [`Generation`], RM0456 rev 7 section 54.6.29.
+pub const DBSS: u32 = 0xF << 16;
 
 // TIMx_SR, sections 18.4.5, 19.4.3 and 20.6.4.
 pub const UIF: u32 = 1 << 0;
@@ -4260,19 +4265,7 @@ impl Regs {
                 self.rcr = value;
             }
             reg::BDTR if caps.breaks() => self.bdtr_write(value, cx)?,
-            reg::DCR if caps.burst => {
-                reserved(value, DBL | DBA, "a reserved bit of TIMx_DCR")?;
-                // Sections 17.4.21, 18.4.20 and 20.6.15: DBL goes up to
-                // "10001: 18 transfers".
-                if (value & DBL) >> 8 > 17 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "a reserved DBL value in TIMx_DCR",
-                    });
-                }
-                self.dcr = value;
-                self.burst = 0;
-                self.burst_by_dma = false;
-            }
+            reg::DCR if caps.burst => self.dcr_write(value)?,
             reg::AF1 if caps.af1 == Some(0) => {
                 reserved(value, 0, "a reserved TIMx_AF1 value")?;
             }
@@ -5279,13 +5272,13 @@ impl Regs {
     fn plain_reserved(&self, register: u32) -> Option<u32> {
         let ccr =
             (0..self.caps.channels.min(4) as u32).any(|index| register == reg::CCR1 + 4 * index);
-        // Bits 19:16 of the second generation's are those of dithering, and
-        // what a copy does there is not known.
-        let dithers = self.caps.generation == Generation::Second && self.caps.counter == 0xFFFF;
         match register {
-            reg::CNT => Some(!self.caps.counter),
-            reg::ARR if !dithers => Some(!self.caps.counter),
-            _ if ccr && !dithers => Some(!self.caps.counter),
+            // Bits 19:16 of the second generation's TIMx_ARR and TIMx_CCRx are
+            // those of dithering. Without it they "are reset" (RM0456 rev 7
+            // section 54.6.15), so a copy does nothing there, as the DMA's
+            // "half words into the CCRx registers" need (section 54.3.32).
+            reg::CNT | reg::ARR => Some(!self.caps.counter),
+            _ if ccr => Some(!self.caps.counter),
             reg::CR1 | reg::EGR | reg::PSC => Some(!0xFFFF),
             reg::RCR if self.caps.rcr != 0 => Some(!self.caps.rcr),
             _ => None,
@@ -5316,8 +5309,13 @@ impl Regs {
         let word = Word::of(addr, size);
         let register = word.addr - self.base;
         let described = self.reserved.iter().find(|(offset, _)| *offset == register);
-        let plain = self.plain_reserved(self.place(register)?);
-        let reserved = described.map(|&(_, bits)| bits.or(plain));
+        let place = self.place(register)?;
+        let plain = self.plain_reserved(place);
+        // The description has the bits of dithering.
+        let dithered =
+            self.caps.unmodelled.iter().any(|&(at, bits, _)| at == place && bits == DITHERED);
+        let reserved =
+            described.map(|&(_, bits)| if dithered { plain.or(bits) } else { bits.or(plain) });
         if size == Size::Half && reserved == Some(None) {
             return Err(PeripheralFault::Unmodelled { what: HALF_OF_32_BITS });
         }
@@ -5331,12 +5329,46 @@ impl Regs {
 }
 
 impl Regs {
+    /// The request, by index, that `dcr`, a TIMx_DCR, has DBSS select.
+    fn burst_source(&self, dcr: u32) -> Option<usize> {
+        let enable = match (dcr & DBSS) >> DBSS.trailing_zeros() {
+            0b0001 => UDE,
+            channel @ 0b0010..=0b0101 => ccde(channel as usize - 1),
+            0b0110 => COMDE,
+            0b0111 => TDE,
+            _ => return None,
+        };
+        let enable = enable & self.caps.dier;
+        self.requests.iter().position(|request| request.enables & enable != 0)
+    }
+
+    /// Take a write of TIMx_DCR.
+    fn dcr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        let second = self.caps.generation == Generation::Second;
+        let bits = if second { DBL | DBA | DBSS } else { DBL | DBA };
+        reserved(value, bits, "a reserved bit of TIMx_DCR")?;
+        // Sections 17.4.21, 18.4.20 and 20.6.15: DBL goes up to "10001: 18
+        // transfers". RM0456 rev 7 sections 54.6.29 and 55.5.23: up to "11010:
+        // 26 transfers", which is off by one.
+        let last = if second && self.caps.channels > 2 { 25 } else { 17 };
+        if (value & DBL) >> 8 > last {
+            return Err(PeripheralFault::Unmodelled { what: "a reserved DBL value in TIMx_DCR" });
+        }
+        if value & DBSS != 0 && self.burst_source(value).is_none() {
+            return Err(PeripheralFault::Unmodelled { what: "a reserved DBSS value in TIMx_DCR" });
+        }
+        self.dcr = value;
+        self.burst = 0;
+        self.burst_by_dma = false;
+        Ok(())
+    }
+
     /// The address that an access to TIMx_DMAR at `addr` reaches, or None
     /// for another register.
     fn burst_target(&self, addr: u32, cx: &mut BusCx) -> Result<Option<u32>, PeripheralFault> {
         let offset = addr - self.base;
-        // The second generation's bursts are refused.
-        if !self.caps.burst || offset & !3 != reg::DMAR {
+        let place = |offset| self.caps.generation.register(offset);
+        if !self.caps.burst || place(offset & !3) != Some(reg::DMAR) {
             return Ok(None);
         }
         self.gate_check(cx)?;
@@ -5351,10 +5383,16 @@ impl Regs {
                 what: "an access to TIMx_DMAR from the core in the middle of a DMA burst",
             });
         }
+        // RM0456 rev 7 section 54.6.29: DBSS 0000 is reserved.
+        if self.caps.generation == Generation::Second && self.burst_source(self.dcr).is_none() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an access to TIMx_DMAR without an event for the burst (TIMx_DCR DBSS)",
+            });
+        }
         // Sections 17.4.22, 18.4.21 and 20.6.16: "(TIMx_CR1 address) + (DBA +
         // DMA index) x 4".
         let target = ((self.dcr & DBA) + self.burst) * 4;
-        if target == reg::DCR || target == reg::DMAR {
+        if matches!(place(target), Some(reg::DCR | reg::DMAR)) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a timer DMA burst that reaches TIMx_DCR or TIMx_DMAR",
             });
@@ -5372,7 +5410,11 @@ impl Regs {
         if self.burst < (self.dcr & DBL) >> 8 {
             self.burst += 1;
             self.burst_by_dma = dma;
-            if let Some(index) = self.acknowledged.filter(|_| dma) {
+            let request = match self.caps.generation {
+                Generation::First => self.acknowledged,
+                Generation::Second => self.burst_source(self.dcr),
+            };
+            if let Some(index) = request.filter(|_| dma) {
                 // A request raised already has had an event since the DMA
                 // acknowledged the item, which the burst's next item takes.
                 let request = &mut self.requests[index];

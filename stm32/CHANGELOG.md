@@ -73,6 +73,9 @@ What changes for users of `microsim-stm32`.
   the latter for a whole block, with BREQ.
 - STM32U545: the alarms and the wakeup timer of the RTC and the pins of EXTI's
   lines trigger the DMAs, and the alarms the LPTIMs.
+- STM32U545: TIM1 to TIM5, TIM8 and TIM15 to TIM17 have the DMA bursts, which
+  TIMx_DCR's DBSS starts. A halfword write to TIMx_ARR and TIMx_CCRx, which was a
+  fault, leaves bits 31:16 of a 16-bit timer's at 0.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

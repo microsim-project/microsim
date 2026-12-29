@@ -3,8 +3,8 @@
 //! They are of ST's second [`Generation`]: the G0's with more on top, of which
 //! the internal triggers from ITR4 on are modelled. The rest is refused by
 //! name: dithering, the encoder modes with their index input, the pulse on
-//! compare, the asymmetric dead-time and DMA bursts, which select their source
-//! with DBSS. ES0587 rev 6 has no erratum of the timers.
+//! compare and the asymmetric dead-time. ES0587 rev 6 has no erratum of the
+//! timers.
 
 use super::*;
 
@@ -25,7 +25,6 @@ pub const TIM6: Capabilities = Capabilities {
 
 const LONG_DEAD_TIME: &str = "a timer's asymmetric or preloaded dead-time (TIMx_DTR2)";
 const DITHERED_CCR: &str = "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone";
-const BURST: &str = "a timer's DMA bursts, which DBSS starts (TIMx_DCR)";
 const ENCODER_SETTINGS: &str = "a timer's index input or pulse generator (TIMx_ECR)";
 const ENCODER_INTERRUPTS: &str =
     "a timer's index, direction change or transition error interrupt (TIMx_DIER)";
@@ -39,9 +38,6 @@ const DITHERED_ARR: &str = "bits 19:16 of TIMx_ARR, which a timer uses for dithe
 /// that OCRSEL in TIMx_AF2 selects, which has no model.
 const COMPARATOR: ClearInput =
     ClearInput::Unmodelled("COMP1 as the source of the timer's OCREF clear (TIMx_AF2 OCRSEL)");
-
-/// The bits of ARR and CCRx that only dithering uses.
-const DITHERED: u32 = 0xF << 16;
 
 /// OCRSEL in TIMx_AF2, the source of OCREF clear.
 const OCRSEL: u32 = 0b111 << 16;
@@ -85,7 +81,7 @@ pub const TIM2: Capabilities = Capabilities {
         (0b1011, "the LSE as the timer's ETR source (TIMx_AF1 ETRSEL)"),
     ],
     or1: false,
-    burst: false,
+    burst: true,
     // Tables 559 to 562.
     tisel: Tisel::Sources(&[
         &[(0b0001, COMP1_ANY)],
@@ -104,7 +100,6 @@ pub const TIM2: Capabilities = Capabilities {
         (reg::DIER, 0xF << 20, ENCODER_INTERRUPTS),
         (reg::ECR, u32::MAX, ENCODER_SETTINGS),
         (reg::AF2, u32::MAX, CLEAR_SELECTION),
-        (reg::DCR, u32::MAX, BURST),
     ],
     ..g0::TIM2
 };
@@ -163,7 +158,6 @@ pub const TIM5: Capabilities = Capabilities {
 };
 
 /// The registers of TIM2 to TIM5, with the reset values of section 55.5.
-/// TIMx_DMAR has no model, as the bursts have none.
 pub const TIM2_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
     ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
@@ -186,6 +180,7 @@ pub const TIM2_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "AF1", offset: reg::AF1, reset: Some(0) },
     ModelledRegister { name: "AF2", offset: reg::AF2, reset: Some(0) },
     ModelledRegister { name: "DCR", offset: 0x3DC, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: 0x3E0, reset: Some(0) },
 ];
 
 /// The bits of TIMx_AF1 that enable a break by a comparator or MDF1.
@@ -212,7 +207,7 @@ pub const TIM15: Capabilities = Capabilities {
     dier: UIE | ccie(1) | ccie(2) | COMIE | TIE | BIE | UDE | ccde(1) | COMDE | TDE,
     // Table 137 of chapter 17 has a request for each event.
     event_requests: EVENT_REQUESTS,
-    burst: false,
+    burst: true,
     // Section 56.7.19.
     af1: Some(BKINE | BKINP | BREAK_SOURCES | BREAK_POLARITIES),
     // Table 582: the clock security system.
@@ -233,7 +228,6 @@ pub const TIM15: Capabilities = Capabilities {
         (reg::DTR2, u32::MAX, LONG_DEAD_TIME),
         (reg::AF1, BREAK_SOURCES, BREAK_SOURCE),
         (reg::AF2, u32::MAX, CLEAR_SELECTION),
-        (reg::DCR, u32::MAX, BURST),
     ],
     ..g0::TIM15
 };
@@ -244,7 +238,7 @@ pub const TIM16: Capabilities = Capabilities {
     // Section 56.8.7.
     ocref_clear: true,
     clear_input: COMPARATOR,
-    burst: false,
+    burst: true,
     // Section 56.8.17.
     af1: Some(BKINE | BKINP | BREAK_SOURCES | BREAK_POLARITIES),
     // Table 582: the clock security system.
@@ -274,13 +268,11 @@ pub const TIM16: Capabilities = Capabilities {
         (reg::AF1, BREAK_SOURCES, BREAK_SOURCE),
         (reg::AF2, u32::MAX, CLEAR_SELECTION),
         (reg::OR1, u32::MAX, "the HSE divided by 32 for a timer (TIMx_OR1 HSE32EN)"),
-        (reg::DCR, u32::MAX, BURST),
     ],
     ..g0::TIM16
 };
 
-/// The registers of TIM15, with the reset values of section 56.7. TIM15_DMAR
-/// has no model, as the bursts have none.
+/// The registers of TIM15, with the reset values of section 56.7.
 pub const TIM15_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
     ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
@@ -302,6 +294,7 @@ pub const TIM15_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "AF1", offset: reg::AF1, reset: Some(BKINE) },
     ModelledRegister { name: "AF2", offset: reg::AF2, reset: Some(0) },
     ModelledRegister { name: "DCR", offset: 0x3DC, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: 0x3E0, reset: Some(0) },
 ];
 
 /// The registers of TIM16 and TIM17, with the reset values of section 56.8, as
@@ -326,6 +319,7 @@ pub const TIM16_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "AF2", offset: reg::AF2, reset: Some(0) },
     ModelledRegister { name: "OR1", offset: 0x68, reset: Some(0) },
     ModelledRegister { name: "DCR", offset: 0x3DC, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: 0x3E0, reset: Some(0) },
 ];
 
 /// TIM1 (section 54.6): the G0's, with a complementary output on its fourth
@@ -347,7 +341,7 @@ pub const TIM1: Capabilities = Capabilities {
     cr2: c0::TIM1.cr2 | oisn(4),
     // Table 137 of chapter 17 has a request for each event.
     event_requests: EVENT_REQUESTS,
-    burst: false,
+    burst: true,
     // Sections 54.6.27 and 54.6.28.
     af1: Some(BKINE | BKINP | BREAK_SOURCES | BREAK_POLARITIES | ETRSEL),
     af2: BK2INE | BK2INP | BREAK_SOURCES | BREAK_POLARITIES | OCRSEL,
@@ -395,7 +389,6 @@ pub const TIM1: Capabilities = Capabilities {
         (reg::AF1, BREAK_SOURCES, BREAK_SOURCE),
         (reg::AF2, BREAK_SOURCES, BREAK_SOURCE),
         (reg::AF2, OCRSEL, CLEAR_SELECTION),
-        (reg::DCR, u32::MAX, BURST),
     ],
     ..g0::TIM1
 };
@@ -443,6 +436,7 @@ pub const TIM1_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "AF1", offset: reg::AF1, reset: Some(BKINE) },
     ModelledRegister { name: "AF2", offset: reg::AF2, reset: Some(BK2INE) },
     ModelledRegister { name: "DCR", offset: 0x3DC, reset: Some(0) },
+    ModelledRegister { name: "DMAR", offset: 0x3E0, reset: Some(0) },
 ];
 
 /// The signals of TIM1 and TIM8, as [`TIM1_SIGNALS`](super::TIM1_SIGNALS), with

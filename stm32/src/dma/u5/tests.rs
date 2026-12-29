@@ -93,6 +93,33 @@ struct Bench {
     mcu: Standalone,
 }
 
+/// RCC_AHB1ENR and RCC_AHB3ENR, sections 11.8.29 and 11.8.32, with the bits of
+/// the DMAs, and their channels 0 (table 6).
+pub(crate) const GPDMA: (u32, u32, u32) = (RCC + 0x88, 1 << 0, 0x4002_0000);
+pub(crate) const LPDMA: (u32, u32, u32) = (RCC + 0x94, 1 << 9, 0x4602_5000);
+/// SRAM4, which both reach.
+pub(crate) const SRAM4: u32 = 0x2800_0000;
+/// CxTR1 for words, at addresses that stay.
+pub(crate) const FIXED_WORDS: u32 = 0b10 | 0b10 << 16;
+
+/// Set channel `x` of a DMA up for `bytes`, and enable it.
+pub(crate) fn channel(
+    mcu: &mut Standalone,
+    (enr, bit, base): (u32, u32, u32),
+    x: u32,
+    [tr1, tr2, br1, sar, dar]: [u32; 5],
+) -> Result<(), Fault> {
+    let old = mcu.read(enr, Size::Word).unwrap();
+    mcu.write(enr, Size::Word, old | bit).unwrap();
+    let base = base + x * reg::STRIDE;
+    for (offset, value) in
+        [(reg::TR1, tr1), (reg::TR2, tr2), (reg::BR1, br1), (reg::SAR, sar), (reg::DAR, dar)]
+    {
+        mcu.write(base + offset, Size::Word, value).unwrap();
+    }
+    mcu.write(base + reg::CR, Size::Word, EN)
+}
+
 /// A DMA of the bench.
 struct Dma<'a> {
     b: &'a mut Bench,
@@ -1331,6 +1358,30 @@ fn a_trigger_in_analog_mode_is_refused_at_its_edge() {
     let until = b.mcu.cycles() + 100;
     let analog = "a DMA trigger on an EXTI line whose pin is in analog mode or not a GPIO";
     assert_eq!(b.refused_by(until), analog);
+}
+
+/// A trigger's pin that stops being driven while a channel waits is a finding.
+#[test]
+fn a_trigger_that_starts_to_float_is_a_finding() {
+    let mut b = Bench::new();
+    let pin = pb3(&mut b);
+    b.gpdma().as_(0, WORDS, SWREQ | 3 << 16 | 0b01 << 24).point(0, SOURCE, DESTINATION, 4);
+    b.gpdma().enable(0);
+    b.mcu.drive(pin, Drive::HighZ);
+    let time = b.mcu.time_of_cycle(b.mcu.cycles() + 100);
+    let fault = b.mcu.advance_to(time).unwrap_err().to_string();
+    assert!(fault.contains("a DMA trigger"), "{fault}");
+}
+
+/// Section 58.4.21: a trigger from an output of an LPTIM that is off, which
+/// nothing drives, is no finding.
+#[test]
+fn an_output_that_is_off_is_no_trigger() {
+    let mut b = Bench::new();
+    b.gpdma().as_(0, WORDS, SWREQ | 15 << 16 | 0b01 << 24).point(0, SOURCE, DESTINATION, 4);
+    b.gpdma().enable(0);
+    let cycle = b.mcu.cycles();
+    assert!(b.at(cycle + 100).gpdma().enabled(0));
 }
 
 /// A trigger's pin that floats is a finding.

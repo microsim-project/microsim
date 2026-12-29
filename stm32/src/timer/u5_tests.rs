@@ -4,6 +4,8 @@
 use microsim_core::{ComponentFault, Fault, Lines};
 
 use super::*;
+use crate::dma::u5::tests::{FIXED_WORDS, GPDMA, SRAM4, channel};
+use crate::dma::u5::{DINC, DREQ, SINC};
 use crate::rcc::u5::pll_tests::at_160_mhz;
 use crate::rcc::u5::tests::{chip, pass, refusal_of};
 use crate::stm32u545::Standalone;
@@ -118,18 +120,19 @@ fn dithering_is_refused() {
 }
 
 /// RM0456 rev 7 section 57.4: "The peripheral registers can be accessed by
-/// half-words (16-bit) or words (32-bit)." What the bridge makes of the upper
-/// half of ARR, which has bits for dithering, is not said.
+/// half-words (16-bit) or words (32-bit)." The bridge copies a half word into
+/// bits 31:16 (section 2.1.12), of which ARR has none without dithering: "The
+/// ARR\[19:16\] bits are reserved" (section 57.4.8).
 #[test]
-fn a_timer_of_the_u545_takes_half_words_where_the_upper_half_is_reserved() {
+fn a_timer_of_the_u545_takes_half_words() {
     let mut mcu = chip();
     TIM6.enable(&mut mcu);
-    for (offset, value) in [(reg::PSC, 0x1234), (reg::CNT, 0x4321), (reg::CR1, ARPE)] {
+    for (offset, value) in
+        [(reg::PSC, 0x1234), (reg::CNT, 0x4321), (reg::CR1, ARPE), (reg::ARR, 0x5678)]
+    {
         mcu.write(TIM6.base + offset, Size::Half, value).unwrap();
         assert_eq!(TIM6.read(&mut mcu, offset), value);
     }
-    let half = mcu.write(TIM6.base + reg::ARR, Size::Half, 0x1234);
-    assert_eq!(half, refusal_of("TIM6", HALF_OF_32_BITS));
 }
 
 /// Give `pad` the alternate function `af`, and return its net.
@@ -338,7 +341,8 @@ fn what_the_timers_of_the_u545_add_is_refused_by_name() {
         (0x60, 0b0001 << 14, "COMP1 as the timer's ETR source (TIMx_AF1 ETRSEL)"),
         (0x60, 0b0110 << 14, "a reserved TIMx_AF1 ETRSEL value"),
         (0x64, 1 << 16, "a source of the timer's OCREF clear other than COMP1 (TIMx_AF2 OCRSEL)"),
-        (0x3DC, 1 << 16, "a timer's DMA bursts, which DBSS starts (TIMx_DCR)"),
+        (0x3DC, 0b0110 << 16, "a reserved DBSS value in TIMx_DCR"),
+        (0x3DC, 26 << 8, "a reserved DBL value in TIMx_DCR"),
     ] {
         TIM2.refuses(&mut mcu, offset, value, what);
         TIM2.set(&mut mcu, &[(offset, 0)]);
@@ -348,21 +352,14 @@ fn what_the_timers_of_the_u545_add_is_refused_by_name() {
     TIM2.refuses(&mut mcu, reg::CCMR1, OC1CE, clear);
 }
 
-/// RM0456 rev 7 table 575: TIMx_DMAR is at 0x3E0, and 0x048 and 0x04C, where
-/// other series have the registers of the bursts, are reserved.
+/// RM0456 rev 7 table 575: 0x048 and 0x04C, where other series have the
+/// registers of the bursts, are reserved.
 #[test]
-fn an_offset_without_a_model_is_a_fault_that_names_it() {
+fn an_offset_without_a_register_is_a_fault_that_names_it() {
     let mut mcu = chip();
     TIM2.enable(&mut mcu);
-    for (offset, register) in [
-        (0x3E0, Some("DMAR")),
-        (0x48, None),
-        (0x4C, None),
-        (0x50, None),
-        (0x54, None),
-        (0x68, None),
-    ] {
-        let fault = PeripheralFault::NoModel { register: register.map(Into::into), offset };
+    for offset in [0x48, 0x4C, 0x50, 0x54, 0x68] {
+        let fault = PeripheralFault::NoModel { register: None, offset };
         let Err(Fault::Component { fault: found, .. }) = mcu.read(TIM2.base + offset, Size::Word)
         else {
             panic!("{offset:#x} reads");
@@ -461,7 +458,9 @@ fn what_tim15_and_tim16_of_the_u545_add_is_refused_by_name() {
         (TIM16, 0x5C, 1, "a reserved TIMx_TISEL value"),
         (TIM16, 0x60, 1 << 8, breaks),
         (TIM17, 0x68, 1 << 1, "the HSE divided by 32 for a timer (TIMx_OR1 HSE32EN)"),
-        (TIM17, 0x3DC, 1 << 16, "a timer's DMA bursts, which DBSS starts (TIMx_DCR)"),
+        (TIM15, 0x3DC, 0b0011 << 16, "a reserved DBSS value in TIMx_DCR"),
+        (TIM16, 0x3DC, 0b0111 << 16, "a reserved DBSS value in TIMx_DCR"),
+        (TIM17, 0x3DC, 18 << 8, "a reserved DBL value in TIMx_DCR"),
     ] {
         let mut mcu = chip();
         timer.enable(&mut mcu);
@@ -583,10 +582,80 @@ fn what_tim1_of_the_u545_adds_is_refused_by_name() {
         (0x60, 1 << 7, breaks),
         (0x64, 1 << 1, breaks),
         (0x64, 1 << 16, "a source of the timer's OCREF clear other than COMP1 (TIMx_AF2 OCRSEL)"),
-        (0x3DC, 1, "a timer's DMA bursts, which DBSS starts (TIMx_DCR)"),
+        (0x3DC, 0b1000 << 16, "a reserved DBSS value in TIMx_DCR"),
     ] {
         let mut mcu = chip();
         TIM1.enable(&mut mcu);
         TIM1.refuses(&mut mcu, offset, value, what);
     }
+}
+
+/// Set `timer` up for the example of RM0456 rev 7 section 54.3.32, with DBSS at
+/// `source`: DBA is that of TIMx_CCR2, and DBL three transfers. The DMA moves
+/// six half words from SRAM4 with `request`.
+fn burst(timer: Timer, mcu: &mut Standalone, source: u32, dier: u32, request: u32) {
+    for (i, value) in (0..).zip([11, 12, 13, 21, 22, 23]) {
+        mcu.write(SRAM4 + 2 * i, Size::Half, value).unwrap();
+    }
+    timer.enable(mcu);
+    timer.set(mcu, &[(0x3DC, source << 16 | 2 << 8 | 0xE), (reg::DIER, dier)]);
+    // CxTR1 for half words, and REQSEL with DREQ.
+    let halves = 0b01 | 0b01 << 16 | SINC;
+    channel(mcu, GPDMA, 0, [halves, request | DREQ, 12, SRAM4, timer.base + 0x3E0]).unwrap();
+}
+
+/// RM0456 rev 7 section 54.3.32: "on the first update DMA request, data1 is
+/// transferred to CCR2, data2 is transferred to CCR3, data3 is transferred to
+/// CCR4 and on the second update DMA request, data4 is transferred to CCR2".
+/// Section 54.6.29: DBSS is 0001 for the update and 0010 for channel 1. The
+/// bridge copies a half word into bits 31:16 (section 2.1.12), of which
+/// TIM1_CCRx takes nothing without dithering: "The CCR2\[19:16\] bits are
+/// reset".
+#[test]
+fn an_event_that_dbss_selects_has_the_dma_write_a_burst() {
+    for (timer, source, dier, event, request) in [
+        (TIM1, 0b0001, UDE, UG, 46),
+        (TIM1, 0b0010, ccde(1), ccg(1), 42),
+        (TIM2, 0b0001, UDE, UG, 60),
+    ] {
+        let mut mcu = at_160_mhz();
+        burst(timer, &mut mcu, source, dier, request);
+        let ccrs = [reg::CCR2, reg::CCR3, reg::CCR4];
+        let each = |value: u32| if timer.name == "TIM2" { value * 0x1_0001 } else { value };
+        for values in [[0; 3], [11, 12, 13], [21, 22, 23], [21, 22, 23]] {
+            assert_eq!(ccrs.map(|ccr| timer.read(&mut mcu, ccr)), values.map(each));
+            timer.set(&mut mcu, &[(reg::EGR, event)]);
+            pass(&mut mcu, Time::from_us(2));
+        }
+    }
+}
+
+/// Section 54.6.29: DBSS 0000 is reserved, so an access to TIMx_DMAR has no
+/// burst.
+#[test]
+fn a_burst_without_a_source_is_refused() {
+    let mut mcu = chip();
+    burst(TIM1, &mut mcu, 0, UDE, 46);
+    TIM1.set(&mut mcu, &[(reg::EGR, UG)]);
+    let time = mcu.sim.now() + Time::from_us(5);
+    let fault = mcu.advance_to(time).unwrap_err().to_string();
+    assert!(fault.contains("without an event for the burst (TIMx_DCR DBSS)"), "{fault}");
+}
+
+/// The registers from TIMx_CR1 on, by the offsets of table 555: 26 transfers
+/// from DBA 0 end with TIM1_AF2, at 0x64.
+#[test]
+fn a_burst_of_tim1_reaches_the_registers_of_the_second_generation() {
+    let mut mcu = at_160_mhz();
+    TIM1.enable(&mut mcu);
+    TIM1.set(&mut mcu, &[(reg::RCR, 3), (0x48, 0x55), (0x4C, 0x66)]);
+    TIM1.set(&mut mcu, &[(0x3DC, 0b0001 << 16 | 25 << 8), (reg::DIER, UDE)]);
+    channel(&mut mcu, GPDMA, 0, [FIXED_WORDS | DINC, 46, 104, TIM1.base + 0x3E0, SRAM4]).unwrap();
+    TIM1.set(&mut mcu, &[(reg::EGR, UG)]);
+    pass(&mut mcu, Time::from_us(5));
+    let mut word = |i: u32| mcu.read(SRAM4 + 4 * i, Size::Word).unwrap();
+    assert_eq!(
+        [0x2C, 0x30, 0x48, 0x4C, 0x60, 0x64].map(|offset| word(offset / 4)),
+        [0xFFFF, 3, 0x55, 0x66, BKINE, BK2INE]
+    );
 }
