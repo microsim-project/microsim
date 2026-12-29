@@ -34,6 +34,7 @@ fn tracer() -> PathBuf {
 }
 
 /// Run a flash image on the RTL and on the bare machine side by side.
+///
 /// Returns the number of instructions compared.
 fn compare(name: &str, image: &[u8]) -> u64 {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("hazard3-{name}.bin"));
@@ -201,8 +202,9 @@ fn arithmetic_loads_and_branches_run_as_on_hazard3() {
 }
 
 /// Exceptions, each skipped by its handler, and the CSRs the handler
-/// reads, minstret among them. The handler returns to 16-bit and to
-/// misaligned 32-bit instructions.
+/// reads, minstret among them.
+///
+/// The handler returns to 16-bit and to misaligned 32-bit instructions.
 #[test]
 #[ignore = "needs the Hazard3 tracer"]
 fn exceptions_and_their_returns_run_as_on_hazard3() {
@@ -376,8 +378,9 @@ fn zcmp_runs_as_on_hazard3() {
 
 /// The CSRs a program reads and writes in machine mode: the trap CSRs,
 /// the counters, either half of which a write leaves the other counting,
-/// and Xh3irq's. A read of mcycle counts the cycles the instruction waited
-/// for a load.
+/// and Xh3irq's.
+///
+/// A read of mcycle counts the cycles the instruction waited for a load.
 #[test]
 #[ignore = "needs the Hazard3 tracer"]
 fn csrs_run_as_on_hazard3() {
@@ -630,8 +633,10 @@ fn amos_the_pmp_refuses_lock_up_as_on_hazard3() {
 
 /// cm.push, cm.pop, cm.popret and cm.popretz that the PMP stops at their
 /// first, a middle or their last store or load, with minstret read after
-/// each. Region 0 refuses 0x20000020 to 0x2000003f, region 1 allows the
-/// rest of RAM, and PMPCFGM0 applies them to M-mode.
+/// each.
+///
+/// Region 0 refuses 0x20000020 to 0x2000003f, region 1 allows the rest of
+/// RAM, and PMPCFGM0 applies them to M-mode.
 #[test]
 #[ignore = "needs the Hazard3 tracer"]
 fn zcmp_the_pmp_stops_runs_as_on_hazard3() {
@@ -878,9 +883,10 @@ fn interrupts_run_as_on_hazard3() {
 /// Xh3power's hints where h3.block falls through: after h3.unblock, which
 /// the RTL feeds back to the core as the RP2350 does, after a load and
 /// compressed instructions, with an interrupt ready, taken or not, in
-/// U-mode with mstatus.TW clear and set, and with msleep set. The
-/// instruction after an h3.block waits a cycle, which a read of mcycle
-/// counts.
+/// U-mode with mstatus.TW clear and set, and with msleep set.
+///
+/// The instruction after an h3.block waits a cycle, which a read of
+/// mcycle counts.
 #[test]
 #[ignore = "needs the Hazard3 tracer"]
 #[expect(clippy::too_many_lines, reason = "the test's program is inline")]
@@ -1018,8 +1024,10 @@ impl Rng {
     fn pick<T: Copy>(&mut self, items: &[T]) -> T {
         items[self.below(items.len() as u32) as usize]
     }
-    /// A register the program may overwrite. Not sp, which the stack
-    /// instructions use, nor s0, which holds the base of the scratch area.
+    /// A register the program may overwrite.
+    ///
+    /// Not sp, which the stack instructions use, nor s0, which holds the
+    /// base of the scratch area.
     fn dest(&mut self) -> u32 {
         self.pick(&DEST)
     }
@@ -1039,8 +1047,10 @@ const DEST: [u32; 13] = [1, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15];
 const SP: u32 = 2;
 const S0: u32 = 8;
 
-/// The base of the scratch area in RAM that loads, stores and atomics use,
-/// in s0. Offsets reach 2 KiB either side.
+/// The base of the scratch area in RAM that loads, stores and atomics
+/// use, in s0.
+///
+/// Offsets reach 2 KiB either side.
 const BASE: u32 = 0x2000_0800;
 /// The stack pointer at the start, in the middle of RAM.
 const STACK: u32 = RAM_BASE + RAM_SIZE / 2;

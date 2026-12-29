@@ -804,9 +804,10 @@ impl Cpu {
     /// section 3.1.6.1.
     ///
     /// The return ends the local monitor's reservation, as a trap does.
-    /// Section 3.8.1.13 names only interrupts and exceptions. Hazard3's
-    /// hdl/hazard3_core.v at commit 86fc4e3 clears the local monitor on
-    /// "trap entry/exit". No test on hardware settles it yet.
+    /// RP2350 datasheet f6dffdf503a8, section 3.8.1.13, names only
+    /// interrupts and exceptions. Hazard3's hdl/hazard3_core.v at commit
+    /// 86fc4e3 clears the local monitor on "trap entry/exit". No test on
+    /// hardware settles it yet.
     fn mret(&mut self) {
         let mstatus = self.csrs.mstatus;
         let user = mstatus & MSTATUS_MPP == 0;

@@ -696,9 +696,10 @@ fn cm_push_stores_its_registers_below_sp_and_lowers_it() {
     assert_eq!(stored, [0, 1, 2, 3, 4], "s3 is not in the list");
 }
 
-/// cm.pop loads what cm.push stored, from the top of the frame, and raises
-/// sp by the frame's size. All twelve saved registers come with
-/// {ra, s0-s11}.
+/// cm.pop loads what cm.push stored, from the top of the frame, and
+/// raises sp by the frame's size.
+///
+/// All twelve saved registers come with {ra, s0-s11}.
 ///
 /// Zc v1.0.3-1, sections 3.4.2, 3.7 and 3.8.
 #[test]
@@ -865,8 +866,10 @@ fn reserved_zcb_and_zcmp_encodings_are_no_instructions() {
 }
 
 /// cm.push and cm.pop take one cycle and one for each register, ra
-/// included. cm.popret takes two and cm.popretz three, and one for each
-/// register but at least two. The moves take two.
+/// included.
+///
+/// cm.popret takes two and cm.popretz three, and one for each register
+/// but at least two. The moves take two.
 ///
 /// RP2350 datasheet f6dffdf503a8, table 386 and section 3.8.7.9, footnote
 /// 5.
@@ -1118,9 +1121,10 @@ fn a_loop_of_one_misaligned_16_bit_instruction_is_predicted() {
 }
 
 /// A predicted loop takes a cycle more per iteration when the frontend
-/// cannot fetch it as fast as it runs. Its two misaligned 32-bit
-/// instructions and branch run in three cycles but span four words, which
-/// take four cycles to fetch.
+/// cannot fetch it as fast as it runs.
+///
+/// Its two misaligned 32-bit instructions and branch run in three cycles
+/// but span four words, which take four cycles to fetch.
 ///
 /// RP2350 datasheet f6dffdf503a8, section 3.8.7.10, does not describe it.
 /// Hazard3's hdl/hazard3_frontend.v at commit 86fc4e3 fetches a word a
@@ -1146,7 +1150,9 @@ fn a_loop_the_frontend_cannot_keep_up_with_takes_a_cycle_more() {
 
 /// FENCE.I just after a loop clears the branch target buffer while the
 /// loop runs, as the frontend fetches it ahead: the loop's branch is
-/// predicted only every other time. A no-op there leaves it predicted.
+/// predicted only every other time.
+///
+/// A no-op there leaves it predicted.
 ///
 /// Hazard3's hdl/hazard3_decode.v at commit 86fc4e3 decodes FENCE.I from
 /// whatever the current instruction register holds, and
@@ -1662,8 +1668,11 @@ fn lr_and_sc_store_while_the_reservation_holds() {
     assert_eq!(machine.mem.peek(RAM_BASE, Size::Word), Some(6));
 }
 
-/// SC.W without a reservation stores nothing and sets rd to 1 for failure.
-/// Every SC.W ends the reservation, so a second one after a success fails.
+/// SC.W without a reservation stores nothing and sets rd to 1 for
+/// failure.
+///
+/// Every SC.W ends the reservation, so a second one after a success
+/// fails.
 ///
 /// RP2350 datasheet f6dffdf503a8, section 3.8.1.13.
 #[test]
@@ -1775,7 +1784,9 @@ fn lr_without_exclusive_support_reserves_nothing() {
 }
 
 /// An SC.W to memory without exclusive support stores even though it
-/// fails. On the bare machine, the store to flash stops the run.
+/// fails.
+///
+/// On the bare machine, the store to flash stops the run.
 ///
 /// The reservation comes from an LR.W of RAM. RP2350 datasheet
 /// f6dffdf503a8, section 2.1.6.2.
@@ -2013,8 +2024,9 @@ fn lr_and_sc_take_one_cycle() {
 }
 
 /// An instruction that reads the result of LR.W or SC.W in stage 2 right
-/// after it waits a cycle, as after a load. SC.W's data is not read in
-/// stage 2.
+/// after it waits a cycle, as after a load.
+///
+/// SC.W's data is not read in stage 2.
 ///
 /// RP2350 datasheet f6dffdf503a8, table 383 and section 3.8.7.9, footnote
 /// 2, which names `sc.w -> beqz`.
@@ -2055,8 +2067,9 @@ fn an_exclusive_access_right_after_lr_or_sc_waits_a_cycle() {
     assert_eq!(cycles, [1, 1, 2, 2, 5, 1]);
 }
 
-/// An AMO takes four cycles, two for each of its accesses. Its result is
-/// ready for the next instruction.
+/// An AMO takes four cycles, two for each of its accesses.
+///
+/// Its result is ready for the next instruction.
 ///
 /// RP2350 datasheet f6dffdf503a8, table 383 and section 3.8.7.9, footnote
 /// 3. The table notes a dependent instruction's bubble for LR.W and SC.W
@@ -2454,7 +2467,9 @@ fn fences_with_reserved_fields_set_are_illegal() {
 // ---- CSRs and traps ----
 
 /// CSRRW writes a CSR, CSRRS sets bits and CSRRC clears them, each
-/// returning the old value. The immediate forms take a 5-bit value.
+/// returning the old value.
+///
+/// The immediate forms take a 5-bit value.
 ///
 /// RP2350 datasheet f6dffdf503a8, section 3.8.1.22.
 #[test]
@@ -2602,8 +2617,10 @@ fn hardwired_csrs_read_as_zero() {
 
 /// Once mcountinhibit allows them, mcycle counts cycles and minstret
 /// retired instructions, from the instruction after the write to
-/// mcountinhibit. The instruction that reads a counter is not yet counted
-/// in what it reads, and a write sets the counter.
+/// mcountinhibit.
+///
+/// The instruction that reads a counter is not yet counted in what it
+/// reads, and a write sets the counter.
 ///
 /// RP2350 datasheet f6dffdf503a8, tables 399 and 435 to 438. Hazard3's
 /// hdl/hazard3_csr.v at commit 86fc4e3 gives a write precedence over the
@@ -2680,8 +2697,9 @@ fn a_read_of_mcycle_counts_the_cycles_it_waited_for() {
     assert_eq!(machine.cpu.x(A0), 1 + 1, "the lw, and the wait for it");
 }
 
-/// ECALL and EBREAK count in minstret, though they trap. A misaligned load
-/// does not.
+/// ECALL and EBREAK count in minstret, though they trap.
+///
+/// A misaligned load does not.
 ///
 /// That is Hazard3's RTL at commit 86fc4e3, which the differential tests
 /// run: hdl/hazard3_core.v counts them as "x_except_counts_as_retire".
@@ -2757,9 +2775,10 @@ fn a_trap_counts_the_instruction_after_it_unless_that_one_stays() {
 }
 
 /// A write to a read-only CSR is an illegal instruction, and so is an
-/// access to a CSR Hazard3 does not have, such as time, medeleg, an S-mode
-/// one, or a debug CSR outside Debug Mode. Reading a read-only CSR is
-/// fine.
+/// access to a CSR Hazard3 does not have, such as time, medeleg, an
+/// S-mode one, or a debug CSR outside Debug Mode.
+///
+/// Reading a read-only CSR is fine.
 ///
 /// RP2350 datasheet f6dffdf503a8, section 3.8.4.1 and tables 388, 391
 /// and 435.
@@ -2912,10 +2931,11 @@ fn a_trap_counts_the_instruction_it_squashes() {
     assert_eq!(x(20) - x(19), 1 + 1 + HANDLER + 1, "SC.W");
 }
 
-/// When a trap squashes cm.push or cm.pop, the next of its micro-ops is in
-/// stage 2, and counts in minstret if it is the last: here after a fault at
-/// the last store of a cm.push, but not at the first. The nop after the
-/// handler's MRET counts as the MRET squashes it.
+/// When a trap squashes cm.push or cm.pop, the next of its micro-ops is
+/// in stage 2, and counts in minstret if it is the last: here after a
+/// fault at the last store of a cm.push, but not at the first.
+///
+/// The nop after the handler's MRET counts as the MRET squashes it.
 ///
 /// Hazard3's hdl/hazard3_core.v and hdl/hazard3_instr_decompress.v at
 /// commit 86fc4e3, which the differential tests run. No test on hardware
@@ -3154,6 +3174,7 @@ fn csr_instructions_traps_and_mret_take_their_cycles() {
 // ---- U-mode and memory protection ----
 
 /// MRET with U-mode in mstatus.MPP enters U-mode and sets MPP to U-mode.
+///
 /// ECALL there raises cause 8, and the trap returns to M-mode with U-mode
 /// in MPP. MRET to U-mode clears MPRV.
 ///
@@ -3187,9 +3208,10 @@ fn mret_enters_u_mode_where_ecall_raises_cause_8() {
 }
 
 /// U-mode may not run MRET, access M-mode's CSRs, or run WFI, h3.block or
-/// h3.unblock with mstatus.TW set: each is an illegal instruction. It may
-/// read cycle and instret, and their high halves, only where mcounteren
-/// allows, and write none of them.
+/// h3.unblock with mstatus.TW set: each is an illegal instruction.
+///
+/// It may read cycle and instret, and their high halves, only where
+/// mcounteren allows, and write none of them.
 ///
 /// RP2350 datasheet f6dffdf503a8, sections 3.8.1.22, 3.8.1.23 and
 /// 3.8.6.3, and tables 389 and 395.
@@ -3280,8 +3302,10 @@ fn u_mode_takes_interrupts_only_with_mie_set() {
 
 /// The PMP's registers keep only what the RP2350 implements: regions 0 to
 /// 7 take writes, with A only off or NAPOT and the address's top two bits
-/// zero. Regions 8 to 10 are hardwired, 11 to 15 read as zero, and
-/// PMPCFGM0 has a bit for each of regions 0 to 7.
+/// zero.
+///
+/// Regions 8 to 10 are hardwired, 11 to 15 read as zero, and PMPCFGM0 has
+/// a bit for each of regions 0 to 7.
 ///
 /// RP2350 datasheet f6dffdf503a8, sections 3.8.3, 3.8.3.1 and 3.8.8.1.
 #[test]
@@ -3452,7 +3476,9 @@ fn the_lowest_numbered_matching_region_decides() {
 }
 
 /// A region's permissions apply to M-mode only once it is locked or its
-/// PMPCFGM0 bit is set. A locked region ignores writes to its registers.
+/// PMPCFGM0 bit is set.
+///
+/// A locked region ignores writes to its registers.
 ///
 /// RP2350 datasheet f6dffdf503a8, section 3.8.3.2.
 #[test]
@@ -3639,8 +3665,10 @@ fn an_instruction_across_a_region_edge_faults_in_any_mode() {
 }
 
 /// LR.W raises the load access fault exception where the PMP refuses the
-/// read. SC.W raises the store/AMO one where it refuses the write, but
-/// only with a reservation: without one, it makes no access.
+/// read.
+///
+/// SC.W raises the store/AMO one where it refuses the write, but only
+/// with a reservation: without one, it makes no access.
 ///
 /// RP2350 datasheet f6dffdf503a8, sections 3.8.1.13 and 3.8.3.2.
 #[test]
@@ -3872,8 +3900,9 @@ fn an_external_interrupt_needs_all_three_enables() {
 }
 
 /// An interrupt is taken between instructions, with mepc at the next one.
-/// Its entry takes two cycles, and the instruction in stage 2 as it enters
-/// counts as retired, though it does not run.
+///
+/// Its entry takes two cycles, and the instruction in stage 2 as it
+/// enters counts as retired, though it does not run.
 ///
 /// RP2350 datasheet f6dffdf503a8, section 3.8.4, does not give the cycles.
 /// They and the count are Hazard3's hdl/hazard3_core.v at commit 86fc4e3,
@@ -3955,8 +3984,10 @@ fn an_interrupt_an_instruction_enables_is_taken_the_cycle_after() {
 }
 
 /// With mtvec vectored, an interrupt goes to 4 times its cause past the
-/// base. When several are ready, the external one goes first, then the
-/// software one, then the timer.
+/// base.
+///
+/// When several are ready, the external one goes first, then the software
+/// one, then the timer.
 ///
 /// RP2350 datasheet f6dffdf503a8, section 3.8.4.2.
 #[test]
@@ -4002,9 +4033,11 @@ fn vectored_interrupts_go_to_their_entry_in_priority_order() {
 }
 
 /// MEINEXT shows the highest-priority interrupt that is pending and
-/// enabled, the lowest-numbered on a tie, shifted left by two. Writing
-/// MEINEXT.UPDATE loads MEICONTEXT from it, with PREEMPT one above its
-/// priority, after which mip.MEIP ignores interrupts below that.
+/// enabled, the lowest-numbered on a tie, shifted left by two.
+///
+/// Writing MEINEXT.UPDATE loads MEICONTEXT from it, with PREEMPT one
+/// above its priority, after which mip.MEIP ignores interrupts below
+/// that.
 ///
 /// RP2350 datasheet f6dffdf503a8, sections 3.8.6.1.3 to 3.8.6.1.5.
 #[test]
@@ -4034,12 +4067,14 @@ fn meinext_shows_the_highest_priority_interrupt() {
 }
 
 /// A force bit in MEIFA makes its interrupt pending, until a read of
-/// MEINEXT shows that interrupt. A CSRRW with rd x0 does not read, so it
-/// leaves the bit. An update from MEINEXT with no interrupt to show sets
-/// MEICONTEXT.PREEMPT to 0x10, which no interrupt reaches.
+/// MEINEXT shows that interrupt.
 ///
-/// RP2350 datasheet f6dffdf503a8, section 3.8.6.1.2 and table 429, and
-/// RISC-V unprivileged ISA 20191213, section 9.1.
+/// A CSRRW with rd x0 does not read, so it leaves the bit. An update from
+/// MEINEXT with no interrupt to show sets MEICONTEXT.PREEMPT to 0x10,
+/// which no interrupt reaches.
+///
+/// RP2350 datasheet f6dffdf503a8, sections 3.8.6.1.2 and 3.8.6.1.5 and
+/// table 429, and RISC-V unprivileged ISA 20191213, section 9.1.
 #[test]
 fn reading_meinext_clears_the_force_bit_it_shows() {
     let machine = run(riscv_asm!(
@@ -4195,8 +4230,9 @@ fn mret_pops_the_priority_stack_only_after_an_external_interrupt() {
 }
 
 /// MEICONTEXT.CLEARTS clears mie.MTIE and mie.MSIE and reads them in
-/// MTIESAVE and MSIESAVE. Writing those back sets them again. A CSRRC
-/// does not act on CLEARTS.
+/// MTIESAVE and MSIESAVE. Writing those back sets them again.
+///
+/// A CSRRC does not act on CLEARTS.
 ///
 /// RP2350 datasheet f6dffdf503a8, section 3.8.6.1.5 and table 432, and
 /// Hazard3's hdl/hazard3_irq_ctrl.v at commit 86fc4e3 for the CSRRC.
@@ -4224,8 +4260,10 @@ fn meicontext_saves_and_restores_the_timer_and_software_enables() {
 }
 
 /// WFI sleeps until an interrupt is pending and enabled in mie, even with
-/// mstatus.MIE clear. Then it carries on without taking it. mcycle counts
-/// while the core sleeps.
+/// mstatus.MIE clear.
+///
+/// Then it carries on without taking it. mcycle counts while the core
+/// sleeps.
 ///
 /// RP2350 datasheet f6dffdf503a8, sections 3.8.1.23 and 3.8.6.3.
 #[test]
@@ -4282,8 +4320,9 @@ fn an_interrupt_that_wakes_wfi_returns_after_it() {
 }
 
 /// WFI with an interrupt already pending and enabled falls through at
-/// once, in two cycles. The second is a stall, in which the instruction
-/// after it waits.
+/// once, in two cycles.
+///
+/// The second is a stall, in which the instruction after it waits.
 ///
 /// RP2350 datasheet f6dffdf503a8, section 3.8.1.23 and table 384. Hazard3's
 /// hdl/hazard3_core.v at commit 86fc4e3 stalls stage 3 while the WFI is
@@ -4398,8 +4437,9 @@ fn h3_block_wakes_for_an_interrupt_as_wfi_does() {
 }
 
 /// The unblock signal is sticky: the next h3.block falls through, and
-/// takes the signal, so the one after it sleeps. An h3.block
-/// that an interrupt makes fall through takes it too.
+/// takes the signal, so the one after it sleeps.
+///
+/// An h3.block that an interrupt makes fall through takes it too.
 ///
 /// RP2350 datasheet f6dffdf503a8, sections 3.4 and 3.8.6.3.1.
 #[test]
@@ -4470,9 +4510,10 @@ fn other_slts_to_x0_are_no_ops() {
     assert_eq!(machine.cpu.pc, 8);
 }
 
-/// h3.block is a plain stall unless msleep.SLEEPONBLOCK is set. With it
-/// set, h3.block into a deep sleep state stops the run, until the core
-/// models those.
+/// h3.block is a plain stall unless msleep.SLEEPONBLOCK is set.
+///
+/// With it set, h3.block into a deep sleep state stops the run, until the
+/// core models those.
 ///
 /// RP2350 datasheet f6dffdf503a8, table 433.
 #[test]
@@ -4528,7 +4569,9 @@ impl Bus for Deferred {
     /// The access: its address, size, and the value of a write.
     type Io = (u32, Size, Option<u32>);
 
-    /// The code, from address 0. A fetch past it fails.
+    /// The code, from address 0.
+    ///
+    /// A fetch past it fails.
     fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
         let at = addr as usize;
         match self.code.get(at..at + 2) {
@@ -4606,7 +4649,9 @@ fn a_store_waits_for_an_access_the_bus_leaves_to_others() {
 }
 
 /// LR.W and SC.W wait for accesses the bus leaves to whoever runs the
-/// core, as a load and a store do. SC.W sets rd before it waits.
+/// core, as a load and a store do.
+///
+/// SC.W sets rd before it waits.
 #[test]
 fn lr_and_sc_wait_for_accesses_the_bus_leaves_to_others() {
     let mut bus = deferred(riscv_asm!(

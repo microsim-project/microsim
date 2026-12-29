@@ -86,8 +86,8 @@ impl Pmp {
             // the differential tests run. RP2350 datasheet f6dffdf503a8,
             // section 3.8.3.1, says they are "hardwired to all-ones when
             // the region is enabled", as the RISC-V privileged architecture
-            // 20211203, section 3.7.1.1, has them. No test on hardware
-            // settles it yet.
+            // 20211203, section 3.7.1, "Address Matching", has them. No test
+            // on hardware settles it yet.
             PMPADDR0..=PMPADDR15 => Some(match usize::from(csr - PMPADDR0) {
                 i if i < HARDWIRED && self.cfg[i] & CFG_A != 0 => self.addr[i] & !GRAIN_BITS,
                 i if i < REGIONS => self.addr[i],

@@ -21,8 +21,9 @@ use microsim_core::ComponentFault;
 use microsim_loader::{EM_RISCV, elf_parse};
 use microsim_riscv::{Answer, Bus, Config, Cpu, Cycles, Exclusive, Progress, Size};
 
-/// RAM, where the programs are linked and run. `link.ld` and `sail.json`
-/// in the configuration agree on it.
+/// RAM, where the programs are linked and run.
+///
+/// `link.ld` and `sail.json` in the configuration agree on it.
 const RAM_BASE: u32 = 0x8000_0000;
 const RAM_SIZE: u32 = 0x0100_0000;
 
@@ -56,8 +57,9 @@ struct Bench {
     exit: Option<u32>,
     softirq: bool,
     irq: bool,
-    /// Whether the global exclusive monitor is on. Until it is, every
-    /// exclusive write succeeds.
+    /// Whether the global exclusive monitor is on.
+    ///
+    /// Until it is, every exclusive write succeeds.
     globmon: bool,
     reservation: Option<u32>,
     /// mtime counts cycles, from `mtime_offset` past the core's.
@@ -355,17 +357,21 @@ fn the_zihintpause_programs_pass() {
 }
 
 /// Programs that make an access the bus fails, to check the access-fault
-/// exceptions. The core stops the run on a failed access instead, as a
+/// exceptions.
+///
+/// The core stops the run on a failed access instead, as a
 /// [`ComponentFault`], until it tells a bus error from an unmodelled
 /// peripheral.
 const ACCESS_FAULTS: [&str; 4] =
     ["Exceptions_Sm-00", "Exceptions_U-00", "Exceptions_Zc-00", "Sm_Zicntr-00"];
 
 /// Programs that read mip.MEIP in the external interrupt's handler, and
-/// expect it set. With Xh3irq, entry to the handler raises
-/// MEICONTEXT.PREEMPT above the interrupt's priority, so mip.MEIP reads 0
-/// there. Sail does not model Xh3irq. RP2350 datasheet f6dffdf503a8,
-/// section 3.8.6.1.5 and table 405.
+/// expect it set.
+///
+/// With Xh3irq, entry to the handler raises MEICONTEXT.PREEMPT above the
+/// interrupt's priority, so mip.MEIP reads 0 there. Sail does not model
+/// Xh3irq. RP2350 datasheet f6dffdf503a8, section 3.8.6.1.5 and table
+/// 405.
 const MEIP_IN_THE_HANDLER: [&str; 8] = [
     "Interrupts_Sm_enable_M-00",
     "Interrupts_Sm_enable_U-00",
@@ -405,7 +411,7 @@ const RETIRED_ACROSS_TRAPS: [&str; 1] = ["U_Zicntr-00"];
 /// permissions also follow the standard's order of the R, W and X bits,
 /// where erratum RP2350-E6 swaps R and X, and PMP_Zaamo_cfg_wr-00 makes an
 /// AMO the PMP refuses, which locks Hazard3 at commit 86fc4e3 up. The core
-/// does as the RP2350 does. RP2350 datasheet f6dffdf503a8, section 3.8.3.1
+/// does as the RP2350 does. RP2350 datasheet f6dffdf503a8, section 3.8.8.1
 /// and erratum RP2350-E6.
 const RP2350_PMP: [&str; 26] = [
     "PMP_Sm_cfg_A_all-00",
