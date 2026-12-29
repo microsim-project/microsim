@@ -5,19 +5,21 @@
 //! interrupt of its own, and EXTI_EXTICRx selects ports A to H. All lines are
 //! configurable, and masked after reset (section 23.6.10). Line 16 is the PVD's
 //! and lines 19 to 22 are the supply monitors', which share PVD_PVM (tables 186
-//! and 189).
+//! and 189). Line 24 is LSECSS, a failure of the LSE that its clock security
+//! system finds.
 //!
 //! Without TrustZone, every access is a nonsecure one, so that EXTI_SECCFGR1
 //! and EXTI_LOCKR read 0 and ignore writes (sections 23.6.6 and 23.6.9).
 //!
-//! Not modelled, and a fault: the edges of lines 16, 17 and 19 to 25, whose
-//! sources have no model; a software trigger of lines 17 and 23 to 25, for the
-//! vectors COMP, LSECSS and the IWDG's; and a privileged line (EXTI_PRIVCFGR1),
-//! as peripherals do not see the privilege of an access.
+//! Not modelled, and a fault: the edges of lines 16, 17, 19 to 23 and 25,
+//! whose sources have no model; a software trigger of lines 17, 23 and 25, for
+//! the vectors COMP, LSECSS and the IWDG's; and a privileged line
+//! (EXTI_PRIVCFGR1), as peripherals do not see the privilege of an access.
 // TODO: measure on hardware what the TODO of the C0's EXTI lists.
 
 use super::f3::WithoutModel;
 use super::{PVD_LINE, Traits, add_with, reg};
+use crate::rcc::u5::css::LSE_FAILURE;
 use crate::{Context, Description, ModelledRegister, PeripheralDescription};
 
 /// The registers of EXTI, with the reset values of section 23.6.
@@ -38,15 +40,21 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "EMR1", offset: reg::EMR1, reset: Some(0) },
 ];
 
-/// The interrupts of EXTI's that the model never requests.
+/// The interrupts of EXTI's that it does not request itself: the model never
+/// requests COMP, and LSECSS is beyond the 64 lines of a peripheral.
 pub const UNRAISED: &[&str] = &["COMP", "LSECSS"];
+
+/// The line of the LSE's clock security system. Table 189.
+const LSECSS_LINE: usize = 24;
 
 /// The lines of the voltage monitors of VDDUSB, VDDIO2 and VDDA. Table 189.
 const MONITOR_LINES: u32 = 0b1111 << 19;
 
-/// The lines of COMP1's output, the MSI's PLL, the LSE's clock security system
-/// and the IWDG's early interrupt. Table 189.
-const FOREIGN_LINES: u32 = 1 << 17 | 0b111 << 23;
+/// The lines of COMP1's output, the MSI's PLL and the IWDG's early interrupt.
+/// Table 189.
+// TODO: vector 125 is for line 23, MSI_PLL_UNLOCK, too. The model's MSI never
+// loses the LSE's pulses but with a failure.
+const FOREIGN_LINES: u32 = 1 << 17 | 1 << 23 | 1 << 25;
 
 const TRAITS: Traits = Traits {
     // Table 186.
@@ -69,15 +77,15 @@ const TRAITS: Traits = Traits {
         ("EXTI14", 1 << 14),
         ("EXTI15", 1 << 15),
         ("COMP", 0),
-        ("LSECSS", 0),
+        ("LSECSS", 1 << LSECSS_LINE),
     ],
     without_model: &[
         WithoutModel {
             lines: FOREIGN_LINES as u64,
-            edge: "an edge of COMP1's output, of the MSI's PLL, of the LSE's clock security \
-                   system or of the IWDG, on EXTI lines 17 and 23 to 25",
+            edge: "an edge of COMP1's output, of the MSI's PLL or of the IWDG, on EXTI lines 17, \
+                   23 and 25",
             trigger: Some(
-                "a software trigger of EXTI lines 17 and 23 to 25, whose vectors the model does \
+                "a software trigger of EXTI lines 17, 23 and 25, whose vectors the model does \
                  not request",
             ),
         },
@@ -94,6 +102,7 @@ const TRAITS: Traits = Traits {
     ],
     imr_reset: 0,
     event_lines: 0,
+    signals: &[(LSECSS_LINE, LSE_FAILURE)],
     port,
 };
 

@@ -329,6 +329,46 @@ fn an_event_of_an_exti_line_ends_wfe() {
     b.set(EXTI_IMR1, 0).set(EXTI_EMR1, 1).set(ISER, 0).stop(2).press();
 }
 
+/// A failure of the LSE that its clock security system finds wakes the chip by
+/// EXTI line 24, with its interrupt, vector 125, or its event.
+///
+/// RM0456 rev 7 section 11.4.12: the line supports "wake-up from Stop 0, Stop
+/// 1, or Stop 2 mode". What it does in Stop 3 the manual does not say.
+#[test]
+fn a_failure_of_the_lse_wakes_the_chip_from_stop_0_to_stop_2() {
+    let watched = |elf: &[u8]| {
+        let mut b = running(elf, Param::Typical);
+        lse_start(&mut b.mcu);
+        // LSECSSON, and the LSE for the RTC.
+        b.modify(RCC + rcc::BDCR, 0, 0b01 << 8 | 1 << 5);
+        b.set(EXTI, 1 << 24).set(EXTI_IMR1, 0).set(ISER, 0);
+        let (rails, net) = (b.mcu.rails, b.mcu.pad("PC14").unwrap());
+        let mut u2 = b.mcu.sim.component_build("U2", None).on(rails);
+        let short = u2.driver_add(net, Electrical::PLACEHOLDER);
+        (b, short)
+    };
+    // STR R6, [R1, #12] in place of #8: NVIC_ISER3, which has vector 125.
+    let with_iser3 = patched(FIRMWARE, &[(0x608E, 0x60CE)]);
+    let with_wfe = patched(FIRMWARE, &[(WFI, WFE)]);
+    for (elf, mask, iser) in [(&with_iser3, EXTI_IMR1, 1 << 29), (&with_wfe, EXTI_EMR1, 0)] {
+        for lpms in 0..=3 {
+            let (mut b, short) = watched(elf);
+            b.set(mask, 1 << 24).set(ISER2, iser).stop(lpms);
+            b.mcu.drive(short, Drive::Low);
+            if lpms == 3 {
+                let what = "a failure of the LSE in Stop 3 mode, after which RM0456 does not say \
+                            what EXTI line 24 sees";
+                assert_eq!(b.run(Time::from_ms(1)), refusal(what));
+                continue;
+            }
+            b.after(Time::from_ms(1));
+            assert!(!b.stopped(), "Stop {lpms}");
+            // LSECSSD.
+            assert_ne!(b.read(RCC + rcc::BDCR) & 1 << 6, 0);
+        }
+    }
+}
+
 /// MSIS and MSIK start again as the chip wakes, in the ranges they had, and the
 /// other oscillators and PLL1 do not. The chip is in voltage range 4, without
 /// the booster, after Stop 2.

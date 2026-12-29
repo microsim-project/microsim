@@ -1,10 +1,10 @@
 //! Tests of the clock security system of the LSE on the STM32U545, on the whole
 //! chip: RM0456 rev 7 sections 11.4.12 and 11.8.49.
 
-use microsim_core::Fault;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
+use microsim_core::{Fault, Lines};
 
 use super::backup::*;
 use super::backup_tests::{bdcr_write, clock, unlocked, with_clock};
@@ -293,8 +293,46 @@ fn a_failure_with_internal_tamper_3_enabled_is_a_fault() {
     let mut s = enabled(1 << 18);
     s.mcu.write(TAMP_CR1, Size::Word, 0).unwrap();
     s.fail();
+    // A reset of the backup domain, for which the LSE has to be off.
+    let mut s = Failing::running(LSEON | RTCSEL_LSE);
+    write(&mut s.mcu, reg::APB3ENR, 1 << 21).unwrap();
+    s.mcu.write(TAMP_CR1, Size::Word, 1 << 18).unwrap();
+    s.write(RTCSEL_LSE).unwrap();
+    s.pass(200);
+    s.write(BDRST).unwrap();
+    s.write(0).unwrap();
+    s.start(WATCHED);
+    s.fail();
     // Over a system reset it stays enabled.
     let mut s = enabled(1 << 18);
     s.mcu.reset(Reset::Software).unwrap();
     assert!(s.fault().contains(what));
+}
+
+/// RM0456 rev 7 section 11.4.12: "the CSS on LSE detection event is also
+/// connected to an EXTI line", line 24 by table 189, with vector 125 by table
+/// 186.
+#[test]
+fn a_failed_lse_is_a_rising_edge_on_exti_line_24() {
+    const EXTI: u32 = 0x4602_2000;
+    let [rtsr, ftsr, rpr, fpr, imr] = [0x00, 0x04, 0x0C, 0x10, 0x80].map(|offset| EXTI + offset);
+    for (edges, pending, requests) in
+        [(rtsr, [1 << 24, 0], Lines::line(125)), (ftsr, [0, 0], Lines::NONE)]
+    {
+        let mut s = Failing::running(WATCHED);
+        s.mcu.write(edges, Size::Word, 1 << 24).unwrap();
+        s.mcu.write(imr, Size::Word, 1 << 24).unwrap();
+        s.pass(10);
+        assert_eq!(*s.mcu.chip.io.interrupts(s.mcu.cycles()), Lines::NONE);
+        s.fail();
+        assert_eq!([rpr, fpr].map(|reg| s.mcu.read(reg, Size::Word).unwrap()), pending);
+        assert_eq!(*s.mcu.chip.io.interrupts(s.mcu.cycles()), requests);
+        // LSECSSD drops with the reset of the backup domain.
+        s.mcu.write(rpr, Size::Word, 1 << 24).unwrap();
+        s.write(0).unwrap();
+        s.write(BDRST).unwrap();
+        s.pass(10);
+        let expected = [0, if edges == ftsr { 1 << 24 } else { 0 }];
+        assert_eq!([rpr, fpr].map(|reg| s.mcu.read(reg, Size::Word).unwrap()), expected);
+    }
 }

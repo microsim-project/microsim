@@ -131,7 +131,7 @@ use microsim_core::peripheral::{
 use microsim_core::sim::{Rate, Time};
 
 use self::backup::{Backup, LSCOEN, LSEON, LSESYSEN};
-use self::css::Failure;
+use self::css::Failures;
 use self::hse::Hse;
 use self::kernels::{Ccipr, Kernels, Ready, Source};
 use self::pll::{FRACEN, FROM_HSE, FROM_HSI16, FROM_MSIS, PLLS, Pll, of_pll};
@@ -147,7 +147,7 @@ use crate::{
 };
 
 pub mod backup;
-mod css;
+pub mod css;
 mod hse;
 pub mod kernels;
 mod outputs;
@@ -700,8 +700,10 @@ pub struct Rcc {
     /// The peripherals whose kernel clocks these select.
     kernels: Kernels,
     csr: u32,
-    /// Where CSSF goes.
-    failure: Failure,
+    /// Where CSSF and LSECSSD go.
+    failures: Failures,
+    /// In Stop mode.
+    is_stopped: bool,
     /// The interrupt line.
     irq: u32,
     waker: Option<Waker>,
@@ -765,7 +767,8 @@ impl Rcc {
             srdamr: 0,
             kernels: Kernels::new(cx),
             csr: CSR_RESET | flags(Reset::PowerOn),
-            failure: Failure::new(cx),
+            failures: Failures::new(cx),
+            is_stopped: false,
             // The other interrupt, RCC_S, is secure code's.
             irq: description.interrupts[0],
             waker: None,
@@ -1140,6 +1143,7 @@ impl Rcc {
         let plls = self.tree.plls.map(Pll::stopped);
         self.switch(Tree { cr, icscr1, sws, plls, ..self.tree }, cx)?;
         self.sw = sws;
+        self.is_stopped = true;
         cx.shared_mut::<Shared>().wakes_on_hsi16 = sws == HSI16;
         if had_hse {
             self.hse.switch(false, self.waker.as_ref(), cx);
@@ -1156,6 +1160,7 @@ impl Rcc {
 
     /// Wake from Stop mode: the oscillators that are to run start.
     fn wake(&mut self, cx: &mut BusCx) {
+        self.is_stopped = false;
         let now = cx.clock.time_of_edge(cx.cycle);
         let msi = self.msi.in_mode(self.tree);
         let [msis, msik] = self.tree.msi_ranges().map(|range| msi.oscillator(range));
@@ -1823,7 +1828,7 @@ impl Peripheral for Rcc {
         self.hse.watch(self.tree.cr, self.waker.as_ref(), cx);
         self.backup.lse_watch(self.waker.as_ref(), cx);
         self.flags_update(cx);
-        self.failure_signal(cx);
+        self.failures_signal(cx);
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -1880,7 +1885,7 @@ impl Peripheral for Rcc {
         let off = matches!(cause, Reset::PowerOn | Reset::Standby | Reset::Shutdown);
         let kept = if off { 0 } else { self.tree.cr & CR_POWER_ON };
         self.tree = Tree { cr: CR_RESET | kept, ..Tree::RESET };
-        (self.sw, self.stop_wake_up) = (MSIS, 0);
+        (self.sw, self.stop_wake_up, self.is_stopped) = (MSIS, 0, false);
         let ranges = [self.csr >> 12 & 0b1111, self.csr >> 8 & 0b1111];
         [self.msis, self.msik] = ranges.map(|range| self.msi.running(range, Time::ZERO));
         self.hsi16 = self.hsi16_off();
@@ -1893,7 +1898,7 @@ impl Peripheral for Rcc {
         // The chip has forgotten RCC's waits.
         (self.flagged, self.flag_wait) = ([None; FLAGS.len()], None);
         (self.ccipr, self.srdamr) = ([0; 3], 0);
-        self.failure_signal(cx);
+        self.failures_signal(cx);
         self.counted_publish(cx.shared_mut::<Shared>());
         Kernels::reset(cx);
         self.reset_enables();

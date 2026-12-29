@@ -3,10 +3,10 @@
 //! What it shares with the C0's EXTI is tested on the STM32C031.
 
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
-use microsim_core::peripheral::Size;
+use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
+use microsim_core::{Fault, Lines};
 use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
@@ -70,6 +70,28 @@ fn every_line_with_a_vector_of_extis_requests_it() {
         write(&mut mcu, reg::RPR1, 1 << line).unwrap();
         assert_eq!(requested(&mut mcu), 0, "line {line}");
     }
+}
+
+/// Tables 186 and 189: line 24, LSECSS's, has vector 125.
+#[test]
+fn line_24_requests_vector_125() {
+    let requests = |mcu: &mut Standalone| {
+        pass(mcu, Time::from_us(2));
+        *mcu.chip.io.interrupts(mcu.cycles())
+    };
+    let mut mcu = chip();
+    write(&mut mcu, reg::SWIER1, 1 << 24).unwrap();
+    assert_eq!((read(&mut mcu, reg::RPR1), requests(&mut mcu)), (0, Lines::NONE), "masked");
+    write(&mut mcu, reg::IMR1, 1 << 24).unwrap();
+    write(&mut mcu, reg::SWIER1, 1 << 24).unwrap();
+    assert_eq!(read(&mut mcu, reg::RPR1), 1 << 24);
+    assert_eq!(requests(&mut mcu), Lines::line(125));
+    write(&mut mcu, reg::RPR1, 1 << 24).unwrap();
+    assert_eq!(requests(&mut mcu), Lines::NONE);
+    write(&mut mcu, reg::SWIER1, 1 << 24).unwrap();
+    assert_eq!(requests(&mut mcu), Lines::line(125));
+    mcu.reset(Reset::Software).unwrap();
+    assert_eq!(requests(&mut mcu), Lines::NONE);
 }
 
 /// Section 23.6.10: EXTI_IMR1 resets to 0, and section 23.3.1: "The pending
@@ -158,17 +180,18 @@ fn seccfgr_and_lockr_stay_0_without_trustzone() {
 
 #[test]
 fn what_exti_does_not_model_is_refused() {
-    let foreign = "an edge of COMP1's output, of the MSI's PLL, of the LSE's clock security \
-                   system or of the IWDG, on EXTI lines 17 and 23 to 25";
+    let foreign = "an edge of COMP1's output, of the MSI's PLL or of the IWDG, on EXTI lines 17, \
+                   23 and 25";
     let pvd = "an edge of the PVD's output, on EXTI line 16";
     let monitor = "an edge of a supply monitor's output, on EXTI lines 19 to 22";
-    let trigger = "a software trigger of EXTI lines 17 and 23 to 25, whose vectors the model does not request";
+    let trigger = "a software trigger of EXTI lines 17, 23 and 25, whose vectors the model does \
+                   not request";
     let mut mcu = chip();
     for (line, edge) in [(16, pvd), (19, monitor), (22, monitor)] {
         assert_eq!(write(&mut mcu, reg::RTSR1, 1 << line), refusal(edge));
         assert_eq!(write(&mut mcu, reg::FTSR1, 1 << line), refusal(edge));
     }
-    for line in [17, 23, 24, 25] {
+    for line in [17, 23, 25] {
         assert_eq!(write(&mut mcu, reg::RTSR1, 1 << line), refusal(foreign));
         assert_eq!(write(&mut mcu, reg::FTSR1, 1 << line), refusal(foreign));
         assert_eq!(write(&mut mcu, reg::SWIER1, 1 << line), refusal(trigger));

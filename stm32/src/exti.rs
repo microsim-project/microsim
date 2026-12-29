@@ -65,13 +65,13 @@ use std::ops::{Bound, RangeBounds};
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Change, Changes, Level, NetId, Nets};
+use microsim_core::sim::net::{Change, Changes, Drive, DriverId, Electrical, Level, NetId, Nets};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Pin, PortInputs, Shared,
-    syscfg,
+    signal_interrupt, syscfg,
 };
 
 pub mod f3;
@@ -130,8 +130,19 @@ struct Traits {
     imr_reset: u32,
     /// The direct lines whose sources send events.
     event_lines: u32,
+    /// The lines whose source is a signal inside the chip, by their numbers and
+    /// the signals' names.
+    signals: &'static [(usize, &'static str)],
     /// The port that a value of EXTI_EXTICRx selects, if it is not reserved.
     port: fn(u32) -> Option<char>,
+}
+
+impl Traits {
+    /// The configurable lines of the interrupt `name`.
+    fn lines_of(&self, name: &str) -> u32 {
+        let group = self.groups.iter().find(|(group, _)| *group == name);
+        group.unwrap_or_else(|| panic!("no EXTI lines for the interrupt {name}")).1
+    }
 }
 
 /// The STM32C0's and G0's.
@@ -158,6 +169,7 @@ const TRAITS: Traits = Traits {
     ],
     imr_reset: IMR_RESET,
     event_lines: EVENT_LINES,
+    signals: &[],
     port,
 };
 
@@ -224,7 +236,18 @@ fn add_with(
     cx: &mut Context,
 ) {
     let remaps = syscfg::remaps(chip).iter().map(|remap| cx.signal(&remap.signal())).collect();
-    let regs = Regs::new(traits, description, remaps);
+    let mut regs = Regs::new(traits, description, remaps);
+    regs.signals = traits.signals.iter().map(|&(line, name)| (line, cx.signal(name))).collect();
+    for (&irq, name) in description.interrupts.iter().zip(&description.interrupt_names) {
+        let lines = traits.lines_of(name);
+        if irq >= 64 && lines != 0 {
+            let name = format!("{}_{name}", description.name);
+            let net = cx.signal(&name);
+            signal_interrupt::add(&name, net, irq, cx);
+            let driver = cx.sim.driver_add(net, Electrical::PLACEHOLDER);
+            regs.far.push((lines, driver, None));
+        }
+    }
     cx.shared.exti_lines = traits.imr_reset;
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
@@ -266,6 +289,7 @@ async fn behaviour(cx: Cx<Regs>) {
     loop {
         let (watched, wake) = cx.access(|regs, bus| {
             regs.catch_up(bus);
+            regs.far_signal(bus);
             let mut watched = regs.watched(bus.shared::<Shared>());
             watched.extend(&regs.remaps);
             (watched, regs.next_wake(bus.cycle))
@@ -382,6 +406,12 @@ pub struct Regs {
     protects: bool,
     /// Each interrupt's number and its lines.
     groups: Vec<(u32, u32)>,
+    /// The lines of each interrupt from IRQ64 on, where EXTI requests it, and
+    /// whether it does, from when EXTI is first polled: see
+    /// [`signal_interrupt`].
+    far: Vec<(u32, DriverId, Option<bool>)>,
+    /// The lines whose source is a signal, and the signals.
+    signals: Vec<(usize, NetId)>,
     rtsr: u32,
     ftsr: u32,
     rpr: u32,
@@ -402,8 +432,8 @@ pub struct Regs {
     /// For each active line (see [`Regs::active`]), its port value and the
     /// net it was last caught up on.
     watching: [Option<(u32, NetId)>; 16],
-    /// What each of these lines has seen at `seen`.
-    last: [Option<Seen>; 16],
+    /// What each sensitive line has seen at `seen`.
+    last: [Option<Seen>; 32],
 }
 
 impl Regs {
@@ -420,10 +450,7 @@ impl Regs {
             .interrupts
             .iter()
             .zip(&description.interrupt_names)
-            .map(|(&irq, name)| {
-                let group = traits.groups.iter().find(|(group, _)| group == name);
-                (irq, group.unwrap_or_else(|| panic!("no EXTI lines for the interrupt {name}")).1)
-            })
+            .map(|(&irq, name)| (irq, traits.lines_of(name)))
             .collect();
         let grouped = groups.iter().fold(0, |lines, (_, group)| lines | group);
         let foreign = traits.without_model.iter().filter(|source| source.trigger.is_some());
@@ -443,6 +470,8 @@ impl Regs {
             imr2_bits: description.register("IMR2").map(|_| bits(description, "IMR2")),
             protects: description.register("SECCFGR1").is_some(),
             groups,
+            far: Vec::new(),
+            signals: Vec::new(),
             rtsr: 0,
             ftsr: 0,
             rpr: 0,
@@ -456,14 +485,25 @@ impl Regs {
             raised_at: [0; 32],
             remaps,
             watching: [None; 16],
-            last: [None; 16],
+            last: [None; 32],
         }
     }
 
-    /// The lines whose pin can set a pending bit or send an event: an edge
+    /// The lines whose source can set a pending bit or send an event: an edge
     /// selected, and the interrupt or the event unmasked.
+    fn sensitive(&self) -> u32 {
+        (self.rtsr | self.ftsr) & (self.imr | self.emr)
+    }
+
+    /// The sensitive lines on a pin.
     fn active(&self) -> u32 {
-        (self.rtsr | self.ftsr) & (self.imr | self.emr) & GPIO_LINES
+        self.sensitive() & GPIO_LINES
+    }
+
+    /// The sensitive lines on a signal, and the signals.
+    fn active_signals(&self) -> impl Iterator<Item = (usize, NetId)> + '_ {
+        let lines = self.sensitive();
+        self.signals.iter().copied().filter(move |(line, _)| lines >> line & 1 != 0)
     }
 
     /// The port value that EXTI_EXTICRx gives `line`.
@@ -476,15 +516,16 @@ impl Regs {
         shared.inputs.get(&(self.traits.port)(self.port_value(line))?)
     }
 
-    /// The nets of the active lines' pins.
+    /// The nets of the active lines' pins and signals.
     fn watched(&self, shared: &Shared) -> Vec<NetId> {
         each(self.active())
             .filter_map(|line| self.source(line, shared).map(|inputs| inputs.pins[line].net))
+            .chain(self.active_signals().map(|(_, net)| net))
             .collect()
     }
 
-    /// Look at the active lines' pins up to `cx.cycle`, and set the pending
-    /// bits that are due.
+    /// Look at the active lines' pins and signals up to `cx.cycle`, and set the
+    /// pending bits that are due.
     fn catch_up(&mut self, cx: &mut BusCx) {
         let mut findings = Vec::new();
         let until = cx.clock.time_of_edge(cx.cycle);
@@ -505,14 +546,18 @@ impl Regs {
             let (changes, seen) =
                 Seen::changes(last[line], cx.nets, Source::Pin(pin), self.seen, until);
             self.last[line] = Some(seen);
-            for Change { time, from, to } in changes {
-                findings.extend(Finding::unclear_input(to, net, time, BY));
-                let [was_high, high] = [from, to].map(|level| level == Level::High);
-                let selected = if high { self.rtsr } else { self.ftsr };
-                if high != was_high && selected >> line & 1 != 0 {
-                    let at = cx.clock.edge_at_or_after(time + Time::from_ps(1));
-                    self.arriving.push((at, line, high));
-                }
+            for change in changes {
+                findings.extend(Finding::unclear_input(change.to, net, change.time, BY));
+                self.edge_detect(line, change, cx);
+            }
+        }
+        for index in 0..self.signals.len() {
+            let (line, net) = self.signals[index];
+            if self.sensitive() >> line & 1 != 0 {
+                let source = Source::Signal(net);
+                let (changes, seen) = Seen::changes(last[line], cx.nets, source, self.seen, until);
+                self.last[line] = Some(seen);
+                changes.into_iter().for_each(|change| self.edge_detect(line, change, cx));
             }
         }
         self.seen = until;
@@ -529,6 +574,17 @@ impl Regs {
         self.arriving = later;
         for (at, line, rising) in due {
             self.trigger(line, rising, at, cx);
+        }
+    }
+
+    /// Take `change` of the source of `line`, if it is an edge that is
+    /// selected.
+    fn edge_detect(&mut self, line: usize, change: Change, cx: &BusCx) {
+        let [was_high, high] = [change.from, change.to].map(|level| level == Level::High);
+        let selected = if high { self.rtsr } else { self.ftsr };
+        if high != was_high && selected >> line & 1 != 0 {
+            let at = cx.clock.edge_at_or_after(change.time + Time::from_ps(1));
+            self.arriving.push((at, line, high));
         }
     }
 
@@ -741,8 +797,20 @@ impl Regs {
         let requesting = self.requesting(cycle);
         self.groups
             .iter()
-            .filter(|&&(_, group)| requesting & group != 0)
+            .filter(|&&(irq, group)| irq < 64 && requesting & group != 0)
             .fold(0, |requests, (irq, _)| requests | 1 << irq)
+    }
+
+    /// Request the interrupts from IRQ64 on.
+    fn far_signal(&mut self, cx: &mut BusCx) {
+        let requesting = self.requesting(cx.cycle);
+        for (lines, driver, driven) in &mut self.far {
+            let requests = requesting & *lines != 0;
+            if *driven != Some(requests) {
+                *driven = Some(requests);
+                cx.drive(*driver, if requests { Drive::High } else { Drive::Low });
+            }
+        }
     }
 
     /// The lines whose pending bits request their interrupts at `cycle`.

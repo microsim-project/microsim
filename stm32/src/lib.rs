@@ -62,6 +62,7 @@ mod lptim;
 mod pwr;
 mod ramcfg;
 mod rtc;
+mod signal_interrupt;
 mod supply;
 mod tamp;
 

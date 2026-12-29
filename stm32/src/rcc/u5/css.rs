@@ -24,13 +24,13 @@
 //! LSECSSON takes a 1 once LSERDY and RTCSEL are set, and a 0 only after a
 //! failure, which LSECSSD tells until the backup domain's reset. A failure
 //! clears MSIPLLEN, and the LSE clocks nothing any more, though LSEON and
-//! LSERDY stay set. Then RTCSEL may change. The system goes on over every reset
-//! but a power-on reset.
+//! LSERDY stay set. EXTI has a line on LSECSSD. Then RTCSEL may change. The
+//! system goes on over every reset but a power-on reset.
 //!
 //! The RTC cannot follow a loss of its clock: a failure of the LSE while the
 //! RTC counts it is a fault. So is one of an LSE that clocks anything else, and
 //! one with internal tamper 3 enabled (TAMP_CR1 ITAMP3E), which erases the
-//! device's secrets.
+//! device's secrets, and one in Stop 3 mode, where EXTI is off.
 // TODO: measure on hardware: how long the detection takes (the model: until the
 // next edge of HCLK), whether the break lasts until CSSC (the model: yes) or is
 // a pulse, and what a clock does that changes and does not stop, which the
@@ -44,14 +44,11 @@ use std::task::Waker;
 
 use microsim_arm::nvic::NMI_LINE;
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::{
-    BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
-};
+use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
 use super::backup::{Backup, LSCOEN, LSCOSEL, LSECSSON, LSEON, RTCSEL, RTCSEL_LSE};
-use super::hse::Hse;
 use super::kernels::Source;
 use super::pll::{FROM_HSE, PLLS, SRC};
 use super::{
@@ -60,10 +57,13 @@ use super::{
 };
 use crate::oscillator::{Oscillator, Requester};
 use crate::timer::internal_break_of;
-use crate::{Context, Shared};
+use crate::{Context, Shared, signal_interrupt};
 
 /// The signal that is high while CSSF is set.
-const FAILURE: &str = "RCC_CSS";
+const HSE_FAILURE: &str = "RCC_CSS";
+
+/// The signal that is high while LSECSSD is set, which EXTI has a line on.
+pub const LSE_FAILURE: &str = "RCC_LSECSS";
 
 /// The timers with a break input.
 const TIMERS: [&str; 5] = ["TIM1", "TIM8", "TIM15", "TIM16", "TIM17"];
@@ -73,64 +73,25 @@ const TIMERS: [&str; 5] = ["TIM1", "TIM8", "TIM15", "TIM16", "TIM17"];
 const LSE_WAIT: u64 = 5;
 const LSE_CRYSTAL_WAITS: [u64; 2] = [LSE_WAIT, 7];
 
-/// Where CSSF goes: the NMI and the breaks of the timers.
-pub struct Failure {
-    drivers: Vec<DriverId>,
+/// Where CSSF goes, the NMI and the breaks of the timers, and LSECSSD, EXTI.
+pub struct Failures {
+    hse: Vec<DriverId>,
+    lse: DriverId,
     /// What they drive, from when RCC is first polled.
-    driven: Option<bool>,
+    driven: Option<[bool; 2]>,
 }
 
-impl Failure {
-    /// The signals, and the peripheral that requests the NMI.
-    pub fn new(cx: &mut Context) -> Failure {
-        let net = cx.signal(FAILURE);
-        let nmi = cx.builder.unmapped("RCC_NMI", Nmi { failure: net, high: false, waker: None });
-        cx.builder.lines_place(nmi, NMI_LINE);
+impl Failures {
+    /// The signals, and what requests the NMI.
+    pub fn new(cx: &mut Context) -> Failures {
+        let net = cx.signal(HSE_FAILURE);
+        signal_interrupt::add("RCC_NMI", net, NMI_LINE, cx);
         let nets = TIMERS.map(|timer| cx.signal(&internal_break_of(timer)));
         let nets = std::iter::once(net).chain(nets);
-        let drivers = nets.map(|net| cx.sim.driver_add(net, Electrical::PLACEHOLDER)).collect();
-        Failure { drivers, driven: None }
-    }
-}
-
-/// What requests the NMI while [`FAILURE`] is high. RCC's own lines do not
-/// reach [`NMI_LINE`].
-struct Nmi {
-    failure: NetId,
-    high: bool,
-    waker: Option<Waker>,
-}
-
-impl MemoryMapped for Nmi {
-    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
-        unreachable!("the NMI has no registers")
-    }
-
-    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        unreachable!("the NMI has no registers")
-    }
-}
-
-impl Peripheral for Nmi {
-    fn poll(&mut self, cx: &mut BusCx) {
-        self.high = cx.nets.level(self.failure) == Level::High;
-        if let Some(waker) = &self.waker {
-            cx.wait(WaitRequest::Cancel(0, WaitFor::Net(self.failure)));
-            cx.wait(WaitRequest::Wait(0, WaitFor::Net(self.failure), waker.clone()));
-        }
-    }
-
-    fn interrupts(&self, _: u64) -> u64 {
-        u64::from(self.high)
-    }
-
-    fn waker_set(&mut self, waker: Waker) {
-        self.waker = Some(waker);
-    }
-
-    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.high = false;
-        Ok(())
+        let hse = nets.map(|net| cx.sim.driver_add(net, Electrical::PLACEHOLDER)).collect();
+        let lse = cx.signal(LSE_FAILURE);
+        let lse = cx.sim.driver_add(lse, Electrical::PLACEHOLDER);
+        Failures { hse, lse, driven: None }
     }
 }
 
@@ -232,6 +193,12 @@ impl Rcc {
                 "a failure of the LSE while the RTC counts it, which the RTC's model cannot follow",
             );
         }
+        if self.is_stopped && shared.stop_3_with_rtc.is_some() {
+            return refused(
+                "a failure of the LSE in Stop 3 mode, after which RM0456 does not say what EXTI \
+                 line 24 sees",
+            );
+        }
         if shared.lse_tamper {
             return refused(
                 "a failure of the LSE with internal tamper 3 enabled (TAMP_CR1 ITAMP3E)",
@@ -295,7 +262,6 @@ impl Rcc {
         }
         self.switch_at(tree, start, cx)?;
         self.hse.switch(false, None, cx);
-        self.hse = Hse::default();
         if is_pll1 {
             self.plls[0].request(Requester::Rcc, false, now);
         }
@@ -322,14 +288,15 @@ impl Rcc {
         Ok(())
     }
 
-    /// Have the signals of CSSF follow it.
-    pub(super) fn failure_signal(&mut self, cx: &mut BusCx) {
-        let failed = self.cifr & CSSF != 0;
-        if self.failure.driven != Some(failed) {
-            self.failure.driven = Some(failed);
-            for &driver in &self.failure.drivers {
-                cx.drive(driver, if failed { Drive::High } else { Drive::Low });
-            }
+    /// Have the signals of CSSF and LSECSSD follow them.
+    pub(super) fn failures_signal(&mut self, cx: &mut BusCx) {
+        let failed = [self.cifr & CSSF != 0, self.backup.failed];
+        if self.failures.driven == Some(failed) {
+            return;
         }
+        self.failures.driven = Some(failed);
+        let [hse, lse] = failed.map(|failed| if failed { Drive::High } else { Drive::Low });
+        self.failures.hse.iter().for_each(|&driver| cx.drive(driver, hse));
+        cx.drive(self.failures.lse, lse);
     }
 }

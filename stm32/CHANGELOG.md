@@ -61,6 +61,8 @@ What changes for users of `microsim-stm32`.
 - STM32U545: RCC has the clock security system on the LSE (RCC_BDCR's
   LSECSSON), whose failure sets LSECSSD and ends the MSI's PLL mode. An LSE
   crystal that something on the board stops is a fault without it.
+- STM32U545: EXTI has line 24, a failure of the LSE, with the vector LSECSS.
+  Its interrupt and its event wake the chip from Stop 0 to Stop 2.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.
