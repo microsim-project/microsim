@@ -1727,10 +1727,19 @@ fn usb_wires(
         (net, driver)
     };
     let (attached_net, attached) = internal("USB ATTACHED");
+    let (wake_up_net, wake_up) = internal("USB WAKE-UP");
     let (heard_net, heard) = internal("USB HEARD");
     let reset_after = kind.reset_after();
-    let pads = usb::Pads { dp, dm, pull_up, vbus, attached, heard: heard_net };
-    (pads, usb::bus::Wires { pins, connection, attached: attached_net, heard, reset_after })
+    let pads = usb::Pads { dp, dm, pull_up, vbus, attached, wake_up, heard: heard_net };
+    let wires = usb::bus::Wires {
+        pins,
+        connection,
+        attached: attached_net,
+        wake_up: wake_up_net,
+        heard,
+        reset_after,
+    };
+    (pads, wires)
 }
 
 /// The pins whose digital inputs DIDR0, DIDR1 and DIDR2 disable, by bit.

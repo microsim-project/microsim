@@ -24,7 +24,8 @@
 //!
 //! [`bus`] hears the bus with the clock from the PLL, at full speed: a reset,
 //! which disables the endpoints and clears UDADDR, its end, start-of-frame
-//! packets, a suspend and the end of a resume. Without that clock the
+//! packets, a suspend and the end of a resume. It signals a remote wake-up on a
+//! suspended bus (RMWKUP). Without that clock the
 //! controller still takes signalling for WAKEUPI. With FRZCLK set the rest is
 //! missed, as on the chip, and so it is in a sleep mode that stops the main
 //! clock. With FRZCLK clear and no usable clock, a host that signals is a
@@ -38,8 +39,8 @@
 //! starts the PLL again. The datasheets do not say so.
 //!
 //! Not modelled, and a fault when used: isochronous endpoints, packets with an
-//! error, and so FNCERR, low speed (LSM), remote wake-up (RMWKUP), and on the
-//! ATmega16U2 direct drive of D+ and D- and reading them (UPOE).
+//! error, and so FNCERR, low speed (LSM), and on the ATmega16U2 direct drive of
+//! D+ and D- and reading them (UPOE).
 //!
 //! The VBUS pad is read while OTGPADE enables it. Section 21.11 has the VBUS
 //! bit follow the pad and VBUSTI "set each time the VBUS state changes". It
@@ -152,6 +153,7 @@ const UDCON_RESET: u8 = UDCON_DETACH;
 /// The flags of UDINT and their enables in UDIEN, section 22.18.1: UPRSMI,
 /// EORSMI, WAKEUPI, EORSTI, SOFI and SUSPI. Bits 7 and 1 are reserved.
 const UDINT_FLAGS: u8 = 0b0111_1101;
+const UDINT_UPRSMI: u8 = 1 << 6;
 const UDINT_EORSMI: u8 = 1 << 5;
 const UDINT_WAKEUPI: u8 = 1 << 4;
 const UDINT_EORSTI: u8 = 1 << 3;
@@ -278,13 +280,12 @@ impl Kind {
     /// its clock.
     ///
     /// Atmel-7799E section 21.18.2 says so of all but WAKEUPI: "USB clocks must
-    /// be enabled before". Atmel-7766J section 22.18.1 says so of UPRSMI, which
-    /// the model never sets, and WAKEUPI. But the algorithm of its section
-    /// 6.10.2 clears WAKEUPI before it enables the PLL, so the model allows
-    /// that.
+    /// be enabled before". Atmel-7766J section 22.18.1 says so of UPRSMI and
+    /// WAKEUPI. But the algorithm of its section 6.10.2 clears WAKEUPI before
+    /// it enables the PLL, so the model allows that.
     fn clocked_flags(self) -> u8 {
         match self {
-            Kind::WithVbus => 0,
+            Kind::WithVbus => UDINT_UPRSMI,
             Kind::WithoutVbus => UDINT_FLAGS & !UDINT_WAKEUPI,
         }
     }
@@ -327,6 +328,13 @@ const FROZEN_ENDPOINTS: &str =
 const DISABLED_UDCON: &str = "writing UDCON while the USB controller is disabled (USBCON USBE)";
 const DISABLED_UDIEN: &str = "writing UDIEN while the USB controller is disabled (USBCON USBE)";
 
+// What a remote wake-up faults with.
+const AWAKE_WAKE_UP: &str = "a remote wake-up while the USB bus is not suspended (UDCON RMWKUP)";
+const STOPPED_WAKE_UP: &str = "a remote wake-up while the USB controller has no clock (UDCON \
+                               RMWKUP, USBCON FRZCLK, PLLCSR PLLE)";
+const DETACHED_WAKE_UP: &str = "detaching the USB device before its remote wake-up has ended \
+                                (UDCON RMWKUP, DETACH)";
+
 const STOPPED_FLAG: &str = "clearing a flag of UDINT while the USB controller has no clock (USBCON \
                             FRZCLK, PLLCSR PLLE)";
 
@@ -351,6 +359,8 @@ pub struct Pads {
     /// Tells the controller's side of the bus, with a high level, that the
     /// device is attached.
     pub attached: DriverId,
+    /// Asks that side for a remote wake-up, with a high level, until its end.
+    pub wake_up: DriverId,
     /// Changes when that side has heard something.
     pub heard: NetId,
 }
@@ -374,6 +384,12 @@ pub struct Usb {
     udaddr: u8,
     /// The frame number of the last start-of-frame packet.
     udfnum: u16,
+    /// The bus is suspended, as far as the controller has heard.
+    suspended: bool,
+    /// `pads.wake_up` is high.
+    asking: bool,
+    /// The controller signals a remote wake-up.
+    waking: bool,
     /// The chip is in a sleep mode that stops the controller's clock.
     halted: bool,
     /// Since which cycle the endpoints request their interrupt.
@@ -412,6 +428,9 @@ impl Usb {
             udien: 0,
             udaddr: 0,
             udfnum: 0,
+            suspended: false,
+            asking: false,
+            waking: false,
             halted: false,
             endpoints_request: None,
             pads,
@@ -434,6 +453,7 @@ impl Usb {
         self.endpoints_follow(cx);
         self.listen(cx);
         self.attachment_follow(cx);
+        self.wake_up_follow(cx);
         let enabled = self.udaddr & UDADDR_ADDEN != 0;
         let address = if enabled { self.udaddr & !UDADDR_ADDEN } else { 0 };
         bus::set(cx, self.clocked() && !self.halted, address);
@@ -489,6 +509,32 @@ impl Usb {
             Heard::Suspend => {
                 self.udint &= !UDINT_WAKEUPI;
                 self.raise(UDINT_SUSPI, cycle);
+                self.suspended = true;
+            }
+            // Section 22.10: "When the controller starts to send the "upstream
+            // resume", the UPRSMI interrupt is triggered", and "SUSPI is
+            // cleared by hardware". Atmel-7799E section 21.10 says the same,
+            // but its section 21.18.2 has UPRSMI set when the controller "has
+            // successfully sent the Upstream Resume sequence". No hardware test
+            // settles which.
+            Heard::WakeUp => {
+                self.raise(UDINT_UPRSMI, cycle);
+                self.udint &= !UDINT_SUSPI;
+                (self.suspended, self.waking) = (false, true);
+            }
+            // Section 22.10: "RMWKUP is cleared by hardware at the end of the
+            // "upstream resume"". Atmel-7799E section 21.10 says the same, but
+            // its section 21.18.1 has the bit "immediately cleared by
+            // hardware". No hardware test settles which.
+            //
+            // The host has taken over by then, and its signalling sets WAKEUPI.
+            // The datasheets do not say when.
+            Heard::EndOfWakeUp => {
+                self.udcon &= !UDCON_RMWKUP;
+                self.waking = false;
+                if cx.nets.level_at(self.pads.dm, cx.time()) == Level::High {
+                    self.raise(UDINT_WAKEUPI, cycle);
+                }
             }
             Heard::EndOfResume => self.raise(UDINT_EORSMI, cycle),
         }
@@ -510,6 +556,21 @@ impl Usb {
             self.heard = attached.then(|| cx.time());
             self.drive(attached, cx);
         }
+        if !attached {
+            (self.suspended, self.waking) = (false, false);
+            if self.udcon & UDCON_RMWKUP != 0 {
+                self.fault = Some(PeripheralFault::Undefined { what: DETACHED_WAKE_UP });
+            }
+        }
+    }
+
+    /// Ask for a remote wake-up at `cx.cycle` while RMWKUP is set.
+    fn wake_up_follow(&mut self, cx: &mut BusCx) {
+        let asks = self.udcon & UDCON_RMWKUP != 0;
+        if asks != self.asking {
+            self.asking = asks;
+            cx.drive(self.pads.wake_up, if asks { Drive::High } else { Drive::Low });
+        }
     }
 
     fn drive(&self, attached: bool, cx: &mut BusCx) {
@@ -521,7 +582,8 @@ impl Usb {
     /// which needs no clock. Section 22.8: "the WAKEUPI interrupt is triggered
     /// as soon as there are non-idle patterns on the data lines", also "if the
     /// controller is not in the "suspend" mode", and "if the SUSPI interrupt
-    /// bit was already set, it is cleared by hardware".
+    /// bit was already set, it is cleared by hardware". Section 22.18.1:
+    /// WAKEUPI is set by a signal "from the lines (not by an upstream resume)".
     fn listen(&mut self, cx: &BusCx) {
         let Some(heard) = self.heard else { return };
         let now = cx.time();
@@ -531,7 +593,8 @@ impl Usb {
             cx.nets.changes_in(net, since).any(|change| change.to == level)
         };
         // At full speed the bus idles with D+ high and D- low.
-        if went(self.pads.dp, Level::Low) || went(self.pads.dm, Level::High) {
+        if !self.waking && (went(self.pads.dp, Level::Low) || went(self.pads.dm, Level::High)) {
+            self.suspended = false;
             self.raise(UDINT_WAKEUPI, cx.cycle);
             self.udint &= !UDINT_SUSPI;
             let missing = cx.shared::<Shared>().usb.missing_clock();
@@ -718,7 +781,7 @@ impl Usb {
             }
             UDCON => {
                 reserved(self.kind.udcon_bits(), "setting a reserved bit of UDCON")?;
-                self.udcon_write(value)?;
+                self.udcon_write(value, cx)?;
             }
             // Section 22.18.1: each flag "shall be cleared by software.
             // Setting by software has no effect."
@@ -801,18 +864,33 @@ impl Usb {
         }
     }
 
-    /// Write UDCON: what the model does not have faults, low speed and remote
-    /// wake-up.
-    fn udcon_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    /// Write UDCON. Low speed, which the model does not have, faults.
+    ///
+    /// Section 22.18.1: RMWKUP is "set to send an "upstream-resume" to the
+    /// host", and "Clearing by software has no effect." It adds that "the SUSPI
+    /// bit must be set", but Arduino's core for AVR clears SUSPI in its handler
+    /// and sets RMWKUP later. So the model asks for the bus to be suspended,
+    /// whether or not SUSPI still says so. The datasheets do not say what
+    /// RMWKUP does otherwise, or without a clock to send with: setting it
+    /// faults.
+    // TODO: check on hardware that a remote wake-up works once SUSPI has been
+    // cleared.
+    fn udcon_write(&mut self, value: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
         self.device_enabled(value != self.udcon, DISABLED_UDCON)?;
         let unmodelled = |what| Err(PeripheralFault::Unmodelled { what });
         if self.kind == Kind::WithVbus && value & UDCON_LSM != 0 {
             return unmodelled("USB low speed (UDCON LSM)");
         }
-        if value & UDCON_RMWKUP != 0 {
-            return unmodelled("USB remote wake-up (UDCON RMWKUP)");
+        if value & !self.udcon & UDCON_RMWKUP != 0 {
+            let undefined = |what| Err(PeripheralFault::Undefined { what });
+            if !self.suspended {
+                return undefined(AWAKE_WAKE_UP);
+            }
+            if !cx.shared::<Shared>().usb.clocked(cx.time()) {
+                return undefined(STOPPED_WAKE_UP);
+            }
         }
-        self.udcon = value;
+        self.udcon = value | self.udcon & UDCON_RMWKUP;
         Ok(())
     }
 

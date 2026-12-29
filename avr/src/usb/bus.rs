@@ -35,6 +35,23 @@ pub(crate) const CLOCK_HZ: u64 = 48_000_000;
 /// How long SE0 has lasted as the transceiver takes it for a reset.
 const DETECTED: Time = Time::from_ns(2500);
 
+/// How long the bus has been idle before the controller signals a remote
+/// wake-up. Section 22.10: "This will automatically be done by the controller
+/// after 5ms of inactivity on the USB line."
+const WAKE_UP_IDLE: Time = Time::from_ms(5);
+
+/// How long the controller signals a remote wake-up for.
+///
+/// The datasheets do not say. USB 2.0 section 7.1.7.7 has a device do so for 1
+/// ms to 15 ms, and its host take over within 1 ms, so only the firmware can
+/// tell, by when RMWKUP clears.
+// TODO: measure on hardware.
+const WAKE_UP: Time = Time::from_ms(10);
+
+const PREEMPTED: PeripheralFault = PeripheralFault::Undefined {
+    what: "a USB host ending the suspend before the remote wake-up that UDCON RMWKUP asks for",
+};
+
 const UNCLOCKED: PeripheralFault = PeripheralFault::Undefined {
     what: "a USB host signalling while the USB controller has no 48 MHz clock from the PLL \
            (PLLCSR PLLE, PLOCK)",
@@ -55,6 +72,10 @@ pub(super) enum Heard {
     Suspend,
     /// The host's resume signalling, to its end.
     EndOfResume,
+    /// The controller starts to signal a remote wake-up.
+    WakeUp,
+    /// The controller has let go of the bus after a remote wake-up.
+    EndOfWakeUp,
 }
 
 /// What the registers, the PLL and this side share.
@@ -68,7 +89,7 @@ pub struct Link {
     open: bool,
     /// The address that the device answers to.
     address: u8,
-    /// The device is sending a packet.
+    /// The device is sending a packet or a remote wake-up.
     pub(super) sending: bool,
     /// What was heard and the registers have yet to take up.
     pub(super) heard: Vec<Heard>,
@@ -170,6 +191,8 @@ pub(crate) struct Wires {
     pub connection: Connection,
     /// High while the device is attached.
     pub attached: NetId,
+    /// High from when the firmware asks for a remote wake-up to its end.
+    pub wake_up: NetId,
     /// Changes with each thing heard.
     pub heard: DriverId,
     /// How long SE0 lasts before the controller takes it for a reset.
@@ -223,8 +246,20 @@ async fn behaviour(cx: Cx<Bus>) {
 /// Tell the registers what happens on the bus.
 async fn listen(cx: Cx<Bus>, wires: Wires) {
     let mut bus = Transceiver::connect(cx, wires.connection, Role::Device);
+    let mut suspended = false;
     loop {
-        match bus.next_event().await {
+        let event = if suspended {
+            let Some(event) = suspended_event(cx, &mut bus, wires).await else {
+                wake_up(cx, &mut bus, wires.pins).await;
+                suspended = false;
+                continue;
+            };
+            event
+        } else {
+            bus.next_event().await
+        };
+        suspended = event == Event::Suspend;
+        match event {
             Event::Reset => reset(cx, &bus, wires).await,
             Event::Suspend => hear(cx, Heard::Suspend),
             Event::Resume => resume(cx, &bus, wires.pins).await,
@@ -242,6 +277,46 @@ async fn listen(cx: Cx<Bus>, wires: Wires) {
             Event::Packet(_) => {}
         }
     }
+}
+
+/// Wait on the suspended bus for what it does next, or return `None` when it is
+/// time to signal the remote wake-up that the firmware has asked for.
+///
+/// The datasheets do not say what becomes of a request where the host resumes
+/// or resets the bus first: it faults.
+async fn suspended_event(
+    cx: Cx<Bus>,
+    bus: &mut Transceiver<Cx<Bus>>,
+    wires: Wires,
+) -> Option<Event> {
+    type Waiting<'a> = Pin<Box<dyn Future<Output = Option<Event>> + Send + 'a>>;
+    let event: Waiting = Box::pin(async { Some(bus.next_event().await) });
+    let wake_up: Waiting = Box::pin(async {
+        while Cx::level(&cx, wires.wake_up) != Level::High {
+            cx.changed(wires.wake_up).await;
+        }
+        let now = Context::now(&cx);
+        let since = |net| cx.access(|_, bus| bus.nets.stretch_at(net, now).0);
+        let idle = since(wires.pins.dp).max(since(wires.pins.dm));
+        Context::until(&cx, idle + WAKE_UP_IDLE).await;
+        None
+    });
+    let (_, event) = first([event, wake_up]).await;
+    if event.is_some() && Cx::level(&cx, wires.wake_up) == Level::High {
+        cx.fault(PREEMPTED);
+    }
+    event
+}
+
+/// Signal a remote wake-up, and see the host's resume signalling through, which
+/// takes over from it.
+async fn wake_up(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, pins: Pins) {
+    hear(cx, Heard::WakeUp);
+    sending(cx, true);
+    bus.resume_send(WAKE_UP).await;
+    sending(cx, false);
+    hear(cx, Heard::EndOfWakeUp);
+    resume(cx, bus, pins).await;
 }
 
 /// Take part in the transaction that a token to endpoint `n` starts. One that

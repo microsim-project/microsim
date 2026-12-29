@@ -3,9 +3,9 @@
 
 use microsim_core::Fault;
 use microsim_core::sim::TaskCx;
-use microsim_proto::usb::Pins;
 use microsim_proto::usb::packet::Packet;
 use microsim_proto::usb::transaction::Host;
+use microsim_proto::usb::{Event, Pins};
 
 use super::*;
 use crate::asm::Asm;
@@ -216,6 +216,143 @@ fn an_idle_bus_suspends_the_device_and_the_host_resumes_it() {
         assert_eq!(get(&mut mcu, UDINT), 0, "{kind:?}: the resume goes on");
         to(&mut mcu, Time::from_us(28_010)).unwrap();
         assert_eq!(get(&mut mcu, UDINT) & UDINT_EORSMI, UDINT_EORSMI, "{kind:?}");
+    }
+}
+
+/// A host that resumes the bus as soon as the device wakes it (USB 2.0 section
+/// 7.1.7.7).
+async fn woken(_: TaskCx, mut host: Host) {
+    assert_eq!(host.transceiver().next_event().await, Event::Suspend);
+    assert_eq!(host.transceiver().next_event().await, Event::Resume);
+    host.resume().await;
+}
+
+/// Section 22.10: with the bus suspended, setting RMWKUP sends "the "upstream
+/// resume"", "automatically" done "after 5ms of inactivity on the USB line".
+/// "When the controller starts to send" it, UPRSMI is set and SUSPI cleared,
+/// RMWKUP is cleared at its end, and EORSMI set by the host's "good "End Of
+/// Resume" signal". Section 22.18.1: WAKEUPI is not set "by an upstream
+/// resume", and clearing RMWKUP by software "has no effect". Atmel-7799E
+/// section 21.10 says the same.
+///
+/// The bus is idle from 2 ms on. The model has the device signal for 10 ms, and
+/// the host goes on for 20 ms from when it hears it.
+#[test]
+fn rmwkup_wakes_the_host_after_5_ms_without_activity() {
+    for kind in KINDS {
+        let mut mcu = attached(kind, woken);
+        to(&mut mcu, Time::from_us(5500)).unwrap();
+        set(&mut mcu, UDCON, UDCON_RMWKUP);
+        set(&mut mcu, UDCON, 0);
+        to(&mut mcu, Time::from_us(6990)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT), UDINT_SUSPI, "{kind:?}");
+        to(&mut mcu, Time::from_us(7010)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT), UDINT_UPRSMI, "{kind:?}");
+        to(&mut mcu, Time::from_us(16_990)).unwrap();
+        assert_eq!(get(&mut mcu, UDCON), UDCON_RMWKUP, "{kind:?}");
+        assert_eq!(take_udint(&mut mcu), UDINT_UPRSMI, "{kind:?}");
+        to(&mut mcu, Time::from_us(17_010)).unwrap();
+        assert_eq!(get(&mut mcu, UDCON), 0, "{kind:?}");
+        assert_eq!(take_udint(&mut mcu), UDINT_WAKEUPI, "{kind:?}: the host has taken over");
+        to(&mut mcu, ms(27)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT), 0, "{kind:?}: the resume goes on");
+        to(&mut mcu, Time::from_us(27_010)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT) & UDINT_EORSMI, UDINT_EORSMI, "{kind:?}");
+    }
+}
+
+/// As LUFA does it, which freezes the clock and stops the PLL in a suspend and
+/// starts both again before it sets RMWKUP, and as Arduino's core does it,
+/// which clears SUSPI before. The bus has been idle for long enough by then, so
+/// the device signals at once.
+#[test]
+fn a_device_that_stopped_its_clock_and_cleared_suspi_wakes_the_host() {
+    for kind in KINDS {
+        let mut mcu = attached(kind, woken);
+        to(&mut mcu, ms(6)).unwrap();
+        assert_eq!(take_udint(&mut mcu), UDINT_SUSPI, "{kind:?}");
+        let pll = get(&mut mcu, PLLCSR);
+        set(&mut mcu, USBCON, awake(kind) | USBCON_FRZCLK);
+        set(&mut mcu, PLLCSR, 0);
+        to(&mut mcu, ms(9)).unwrap();
+        set(&mut mcu, PLLCSR, pll & !1);
+        to(&mut mcu, ms(11)).unwrap();
+        set(&mut mcu, USBCON, awake(kind));
+        set(&mut mcu, UDCON, UDCON_RMWKUP);
+        to(&mut mcu, Time::from_us(11_010)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT), UDINT_UPRSMI, "{kind:?}");
+        to(&mut mcu, Time::from_us(31_020)).unwrap();
+        let flags = UDINT_UPRSMI | UDINT_WAKEUPI | UDINT_EORSMI;
+        assert_eq!(get(&mut mcu, UDINT), flags, "{kind:?}");
+    }
+}
+
+/// Section 22.10: "the remote wake-up can only be sent when a SUSPI flag is
+/// set". The datasheets do not say what RMWKUP does otherwise, nor without a
+/// clock, nor what becomes of it if the device detaches or the host resumes the
+/// bus first.
+#[test]
+fn a_remote_wake_up_that_the_datasheets_do_not_describe_faults() {
+    let undefined = |what| PeripheralFault::Undefined { what };
+    for kind in KINDS {
+        let mut mcu = attached(kind, |cx, mut host| async move {
+            cx.until(Time::from_us(6500)).await;
+            host.resume().await;
+        });
+        to(&mut mcu, ms(4)).unwrap();
+        let write = |mcu: &mut Standalone, addr: u16, value: u8| {
+            mcu.write(addr.into(), Size::Byte, value.into())
+        };
+        let awake_bus = "a remote wake-up while the USB bus is not suspended (UDCON RMWKUP)";
+        assert_eq!(
+            write(&mut mcu, UDCON, UDCON_RMWKUP),
+            fault(kind, "USB_DEVICE", undefined(awake_bus)),
+            "{kind:?}"
+        );
+
+        to(&mut mcu, Time::from_us(5500)).unwrap();
+        set(&mut mcu, USBCON, awake(kind) | USBCON_FRZCLK);
+        let stopped = "a remote wake-up while the USB controller has no clock (UDCON RMWKUP, \
+                       USBCON FRZCLK, PLLCSR PLLE)";
+        assert_eq!(
+            write(&mut mcu, UDCON, UDCON_RMWKUP),
+            fault(kind, "USB_DEVICE", undefined(stopped)),
+            "{kind:?}"
+        );
+
+        set(&mut mcu, USBCON, awake(kind));
+        set(&mut mcu, UDCON, UDCON_RMWKUP);
+        let what = "a USB host ending the suspend before the remote wake-up that UDCON RMWKUP \
+                    asks for";
+        assert_eq!(to(&mut mcu, ms(7)), fault(kind, "USB BUS", undefined(what)));
+
+        let mut mcu = attached(kind, woken);
+        to(&mut mcu, ms(8)).unwrap();
+        set(&mut mcu, UDCON, UDCON_RMWKUP);
+        to(&mut mcu, ms(9)).unwrap();
+        set(&mut mcu, UDCON, UDCON_DETACH);
+        let what = "detaching the USB device before its remote wake-up has ended (UDCON RMWKUP, \
+                    DETACH)";
+        assert_eq!(to(&mut mcu, ms(10)), fault(kind, "USB_DEVICE", undefined(what)));
+    }
+}
+
+/// Atmel-7766J section 22.18.1 and Atmel-7799E section 21.18.2: UPRSMI is
+/// cleared by software, and "USB clocks must be enabled before".
+#[test]
+fn clearing_uprsmi_needs_the_clock() {
+    for kind in KINDS {
+        let mut mcu = attached(kind, woken);
+        to(&mut mcu, ms(8)).unwrap();
+        set(&mut mcu, UDCON, UDCON_RMWKUP);
+        to(&mut mcu, ms(40)).unwrap();
+        set(&mut mcu, USBCON, awake(kind) | USBCON_FRZCLK);
+        let expected = fault(kind, "USB_DEVICE", PeripheralFault::Undefined { what: STOPPED_FLAG });
+        let clear = u32::from(!UDINT_UPRSMI & UDINT_FLAGS);
+        assert_eq!(mcu.write(UDINT.into(), Size::Byte, clear), expected, "{kind:?}");
+        set(&mut mcu, USBCON, awake(kind));
+        set(&mut mcu, UDINT, clear as u8);
+        assert_eq!(get(&mut mcu, UDINT) & UDINT_UPRSMI, 0, "{kind:?}");
     }
 }
 

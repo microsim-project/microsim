@@ -42,9 +42,11 @@ fn bench_of(kind: Kind) -> Bench {
         Kind::WithVbus => (Vectors::as_on_the_atmega32u4(), Some(pad)),
         Kind::WithoutVbus => (VECTORS_WITHOUT_VBUS, None),
     };
-    let [attached, heard] = ["ATTACHED", "HEARD"].map(|name| sim.nets_mut().add(name));
-    let attached = sim.nets_mut().driver_add(attached, bench, Electrical::PLACEHOLDER);
-    let pads = Pads { dp, dm, pull_up, vbus: pad, attached, heard };
+    let [attached, wake_up, heard] =
+        ["ATTACHED", "WAKE-UP", "HEARD"].map(|name| sim.nets_mut().add(name));
+    let [attached, wake_up] = [attached, wake_up]
+        .map(|net| sim.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER));
+    let pads = Pads { dp, dm, pull_up, vbus: pad, attached, wake_up, heard };
     let usb = Usb::placed(kind, layout, vectors, pads);
     let [dp, dm] =
         [dp, dm].map(|net| sim.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER));
@@ -418,15 +420,13 @@ fn setting_a_reserved_bit_faults_and_read_only_registers_stay() {
 }
 
 /// What the model does not have faults, naming its register: low speed
-/// (section 21.8) and remote wake-up (section 22.10).
+/// (section 21.8).
 #[test]
 fn what_the_model_does_not_have_faults() {
     let mut bench = Bench::enabled();
     let fault = |what| Err(PeripheralFault::Unmodelled { what });
     let low_speed = fault("USB low speed (UDCON LSM)");
     assert_eq!(bench.write(UDCON, UDCON_DETACH | UDCON_LSM, 0), low_speed);
-    let wake_up = fault("USB remote wake-up (UDCON RMWKUP)");
-    assert_eq!(bench.write(UDCON, UDCON_DETACH | UDCON_RMWKUP, 0), wake_up);
     assert_eq!(bench.read(UDCON, 0), Ok(UDCON_DETACH));
 }
 
