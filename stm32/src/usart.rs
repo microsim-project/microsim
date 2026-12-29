@@ -112,11 +112,11 @@
 //! # The STM32U5
 //!
 //! RM0456 rev 7 table 674 gives both feature sets the prescaler. The U5's have
-//! a register more, USART_AUTOCR, for the autonomous mode, in which a trigger
-//! starts the transmitter in Stop mode. It has no model, so the register keeps
-//! its reset value. RCC selects the kernel clock, which is the PCLK of the
-//! instance's APB after a reset: PCLK2 for USART1, PCLK3 for LPUART1 and PCLK1
-//! for the others (sections 11.8.46 and 11.8.48).
+//! a register more, USART_AUTOCR, for the triggers that start the transmitter.
+//! They have no model, so the register keeps its reset value. RCC selects the
+//! kernel clock, which is the PCLK of the instance's APB after a reset: PCLK2
+//! for USART1, PCLK3 for LPUART1 and PCLK1 for the others (sections 11.8.46 and
+//! 11.8.48).
 //!
 //! # The LPUART
 //!
@@ -167,9 +167,9 @@
 //! one-bit sampling, the receiver timeout, character match, mute mode, break
 //! characters, auto baud rate, LIN, IrDA, smartcard, synchronous, half-duplex
 //! and RS-485 modes, disabling DMA on a reception error (DDRE), inverted or
-//! swapped pins, MSB first, wake-up from Stop, the autonomous mode, the kernel
-//! clocks that RCC refuses, and disabling the transmitter or the USART while it
-//! is sending.
+//! swapped pins, MSB first, wake-up from Stop but on the U5, the triggers of
+//! USART_AUTOCR, the kernel clocks that RCC refuses, and disabling the
+//! transmitter or the USART while it is sending.
 //!
 //! Stop mode stops the USART's clock. A USART that cannot wake the chip "must
 //! be disabled before entering this Stop mode" (section 26.6, and RM0444 rev 6
@@ -177,6 +177,16 @@
 //! is Stop mode with CTSE. With
 //! only the transmitter on it freezes, and TX holds its level until the chip
 //! wakes, in the middle of a frame too.
+//!
+//! With UESM, one of the U5 works in Stop mode (RM0456 rev 7 section 66.5.22).
+//! It asks for its kernel clock while it sends, and from RX's falling edge to
+//! the end of the frame, so on an oscillator that has to start then, it samples
+//! the frame late. RCC says which clocks it can have: see
+//! [`crate::rcc::u5::kernels`]. A flag whose interrupt is enabled wakes the
+//! chip.
+// TODO: measure on hardware: the wake-up time from a USART's interrupt while its
+// oscillator, or the one of SYSCLK, runs already. The model takes that from a
+// pin.
 //!
 //! RCC may stop the clock of a USART. One that sends, or has its receiver on,
 //! stands still until the clock is back, which is a finding, and then goes on
@@ -196,7 +206,7 @@ use microsim_core::{Finding, PeripheralFault};
 use crate::apb::Word;
 use crate::clocks::{Apb, apb_of};
 use crate::dmamux::Requests;
-use crate::gate::{Gate, Hold};
+use crate::gate::{Gate, Hold, InStop};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -225,6 +235,7 @@ pub mod reg {
 
 // USART_CR1, FIFOs disabled.
 pub const UE: u32 = 1 << 0;
+pub const UESM: u32 = 1 << 1;
 pub const RE: u32 = 1 << 2;
 pub const TE: u32 = 1 << 3;
 pub const IDLEIE: u32 = 1 << 4;
@@ -241,10 +252,11 @@ pub const M1: u32 = 1 << 28;
 const FORMAT: u32 = M1 | M0 | PCE | PS;
 /// What the model supports in CR1: the enables and interrupt enables
 /// above, the frame's format, and WAKE, which does nothing without mute mode.
-const CR1_MODELLED: u32 = UE | RE | TE | IDLEIE | RXNEIE | TCIE | TXEIE | PEIE | FORMAT | 1 << 11;
+/// UESM only on the STM32U5.
+const CR1_MODELLED: u32 =
+    UE | UESM | RE | TE | IDLEIE | RXNEIE | TCIE | TXEIE | PEIE | FORMAT | 1 << 11;
 /// What the rest of CR1 is, for the fault.
 const CR1_UNMODELLED: &[(u32, &str)] = &[
-    (1 << 1, "USART wake-up from Stop mode (UESM)"),
     (1 << 13, "USART mute mode (MME)"),
     (1 << 14, "USART character match (CMIE)"),
     (1 << 15, "USART oversampling by 8 (OVER8)"),
@@ -548,10 +560,19 @@ async fn transmit(cx: &Cx<Regs>) {
             cx.clocks(timing.advance(&mut sent_bits, timing.stop_bits)).await;
         }
         let now = cx.now();
-        cx.access(|regs, bus| {
+        let lingers = cx.access(|regs, bus| {
             regs.transmitter_idle(sent, now);
+            regs.lingers = regs.works_in_stop();
             regs.tell_gate(bus);
+            regs.lingers
         });
+        if lingers {
+            sim::first([cx.written(), cx.clocks(1)]).await;
+            cx.access(|regs, bus| {
+                regs.lingers = false;
+                regs.tell_gate(bus);
+            });
+        }
     }
 }
 
@@ -578,13 +599,11 @@ async fn receive(cx: &Cx<Regs>) {
                         cx.regs(|regs| regs.idle_line(now));
                     }
                 }
-                Some((_, at)) => {
-                    sim::first([cx.changed(rx), cx.until(at)]).await;
-                }
-                None => cx.changed(rx).await,
+                _ => frame_await(cx, rx, idle.map(|idle| idle.1)).await,
             }
         };
         idle = None;
+        cx.access(Regs::frame_begin);
         let (epoch, timing, low_power) =
             cx.regs(|regs| (regs.rx_epoch, regs.bit_timing(), regs.variant == Variant::LowPower));
         let samples = Samples { first, timing, low_power };
@@ -635,6 +654,36 @@ async fn receive(cx: &Cx<Regs>) {
             idle = Some((epoch, samples.idle()));
         }
         cx.access(Regs::drive_requests);
+    }
+}
+
+/// Wait for RX to change, or until the cycle `end`. If the receiver works in
+/// Stop mode, let go of its clock until RX falls, and wait for the clock then
+/// if it had stopped.
+async fn frame_await(cx: &Cx<Regs>, rx: NetId, end: Option<u64>) {
+    let releases = cx.regs(|regs| regs.receives_since.is_some());
+    // What the last frame raised is requested from the next edge on.
+    let end = if releases { Some(cx.now() + 1) } else { end };
+    let changed = cx.changed(rx);
+    if sim::first([Some(changed), end.map(|end| cx.until(end))].into_iter().flatten()).await.0 == 1
+    {
+        if releases {
+            cx.access(|regs, bus| {
+                regs.receives_since = None;
+                regs.tell_gate(bus);
+            });
+        }
+        return;
+    }
+    let has_stopped = cx.access(|regs, bus| {
+        let has_stopped = regs.works_in_stop() && !bus.running(bus.domain());
+        if has_stopped {
+            regs.frame_begin(bus);
+        }
+        has_stopped
+    });
+    if has_stopped {
+        cx.clocks(1).await;
     }
 }
 
@@ -796,6 +845,13 @@ pub struct Regs {
     apb_divider: u64,
     irq: u32,
     pins: Pins,
+    /// Since when the receiver has needed its clock for a frame.
+    receives_since: Option<Time>,
+    /// The transmitter needs its clock for the edge from which it requests
+    /// what it raised last.
+    lingers: bool,
+    /// What it does in Stop mode, as the gate was last told.
+    in_stop: InStop,
     /// What RTS was last driven to.
     rts_driven: Drive,
     /// Up to which cycle CTS's changes have been seen.
@@ -851,6 +907,9 @@ impl Regs {
             apb: Apb::One,
             gate,
             told: Hold::Idle,
+            receives_since: None,
+            lingers: false,
+            in_stop: InStop::default(),
             apb_divider: 1,
             irq,
             pins,
@@ -1089,6 +1148,11 @@ impl Regs {
         if self.variant.f3() && value & F3_CR1_RESERVED != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of USART_CR1" });
         }
+        if value & UESM != 0 && !self.is_u5 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "USART wake-up from Stop mode (UESM)",
+            });
+        }
         if let Some(&(_, what)) = CR1_UNMODELLED.iter().find(|&&(bits, _)| value & bits != 0) {
             return Err(PeripheralFault::Unmodelled { what });
         }
@@ -1241,6 +1305,40 @@ impl Regs {
         };
         if std::mem::replace(&mut self.told, hold) != hold {
             cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
+        }
+        self.clock_ask(cx);
+    }
+
+    /// Whether it works in Stop mode: with UESM (RM0456 rev 7 section 66.5.22).
+    fn works_in_stop(&self) -> bool {
+        self.cr1 & (UE | UESM) == UE | UESM
+    }
+
+    /// Whether the transmitter or the receiver is at work on a frame.
+    fn is_busy(&self) -> bool {
+        self.tx_busy || self.tdr.is_some() || self.lingers || self.receives_since.is_some()
+    }
+
+    /// RX fell, so the receiver needs its clock until it knows what follows.
+    fn frame_begin(&mut self, cx: &mut BusCx) {
+        if self.receives_since.is_none() && self.works_in_stop() {
+            let fell = cx.nets.changes_in(self.pins.rx, ..).next_back();
+            self.receives_since = Some(fell.map_or_else(|| cx.time(), |change| change.time));
+            self.tell_gate(cx);
+        }
+    }
+
+    /// Tell the gate whether the USART works in Stop mode, and needs its clock.
+    fn clock_ask(&mut self, cx: &mut BusCx) {
+        let works = self.works_in_stop();
+        let since = self.in_stop.asks.or(self.receives_since).unwrap_or(cx.time());
+        let told = InStop {
+            works,
+            counts: works && self.receiver_on() && self.cr1 & IDLEIE != 0,
+            asks: (works && self.is_busy()).then_some(since),
+        };
+        if std::mem::replace(&mut self.in_stop, told) != told {
+            cx.shared_mut::<Shared>().gates.in_stop_set(self.gate, told);
         }
     }
 
@@ -1499,7 +1597,9 @@ impl Registers for Regs {
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
-        if mode.is_some() && cx.shared::<Shared>().standby.is_none() && self.receiver_on() {
+        let works = self.works_in_stop();
+        if mode.is_some() && cx.shared::<Shared>().standby.is_none() && self.receiver_on() && !works
+        {
             return Err(PeripheralFault::Unmodelled {
                 what: "Stop mode with the receiver on, whose clock it stops",
             });
@@ -1516,6 +1616,9 @@ impl Registers for Regs {
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared_mut::<Shared>();
         shared.gates.hold_set(self.gate, Hold::Idle);
+        if self.is_u5 {
+            shared.gates.in_stop_set(self.gate, InStop::default());
+        }
         if self.cr1 & UE != 0 {
             shared.clocks.pclk_hold(false);
         }

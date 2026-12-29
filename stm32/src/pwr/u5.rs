@@ -452,9 +452,11 @@ impl Pwr {
         Ok(clocks.is_rising() || self.changes_regulator(now))
     }
 
-    /// Whether a peripheral is at work that may ask for its clock in Stop mode.
+    /// Whether a peripheral is at work that may ask for its clock in Stop mode
+    /// and is not set up to work there.
     fn is_autonomous_at_work(&self, cx: &BusCx) -> bool {
-        self.autonomous.iter().any(|&gate| cx.shared::<Shared>().gates.is_held(gate))
+        let gates = &cx.shared::<Shared>().gates;
+        self.autonomous.iter().any(|&gate| gates.is_held(gate) && !gates.in_stop(gate).works)
     }
 
     /// Clear the registers that Standby keeps, but for PWR_CR3's FSTEN and

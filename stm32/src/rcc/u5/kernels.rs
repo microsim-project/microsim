@@ -17,6 +17,16 @@
 //! LSE. It counts the edges of its clock itself, as [`Counted`] has them, and
 //! what holds for the others while they are clocked holds for it while it is
 //! enabled.
+//!
+//! In Stop 0 to Stop 2, a U(S)ART or LPUART1 with UESM set works on the LSE,
+//! which runs on, or on the HSI16 or MSIK, which runs while a peripheral asks
+//! for it or RCC_CR's HSIKERON or MSIKERON keeps it on (section 11.4.24). Those
+//! of the SmartRun domain need their AMEN bit in RCC_SRDAMR, and only they work
+//! in Stop 2 (table 116). One that asks for its clock while the oscillator is
+//! off after the wake-up is a fault, as the manual has that for Stop mode only.
+// TODO: measure on hardware: a request for the HSI16 or MSIK in Run mode, and
+// whether HSIKERON and MSIKERON have a kernel clock there without HSION and
+// MSIKON.
 // TODO: measure on hardware what a change of the selection does while the
 // peripheral's clock is enabled, but the peripheral is off.
 
@@ -32,6 +42,9 @@ use crate::{Context, Shared};
 
 /// The values of RCC_CCIPR1 to RCC_CCIPR3.
 pub type Ccipr = [u32; 3];
+
+/// PWR_CR1's LPMS for Stop 2 mode.
+const STOP_2: u32 = 2;
 
 /// A clock that peripherals run from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +188,17 @@ pub fn ready(clock: Option<&Oscillator>, now: Time) -> Option<&Oscillator> {
     clock.filter(|clock| clock.ready_at().is_some_and(|at| now >= at))
 }
 
+/// The bit in RCC_SRDAMR of a peripheral of the SmartRun domain whose kernel
+/// clock RCC selects (section 11.8.45), but for the LPTIMs.
+fn autonomous(peripheral: &str) -> Option<u32> {
+    match peripheral {
+        "SPI3" => Some(1 << 5),
+        "LPUART1" => Some(1 << 6),
+        "I2C3" => Some(1 << 7),
+        _ => None,
+    }
+}
+
 /// The peripherals whose kernel clocks RCC selects, by their gates.
 pub struct Kernels {
     /// Those with an oscillator each.
@@ -270,7 +294,117 @@ impl Kernels {
             if gates.is_on(gate) && gates.kernel(gate) != Some(kernel) {
                 gate::select(gate, kernel, cx);
             }
+            // One that works in Stop mode does while the chip wakes too.
+            if cx.shared::<Shared>().oscillators_stopped {
+                let works = cx.shared::<Shared>().gates.in_stop(gate).works;
+                let clock = Some(kernel).filter(|&kernel| works && kernel != gate::Kernel::Off);
+                gate::clock_in_stop(gate, clock, cx);
+            }
         }
+    }
+
+    /// The peripherals that work in Stop mode, with their clocks and since when
+    /// they have asked for them.
+    fn working<'a>(
+        &'a self,
+        ccipr: &'a Ccipr,
+        cx: &'a BusCx,
+    ) -> impl Iterator<Item = (Gate, Source, Option<Time>)> + 'a {
+        let gates = &cx.shared::<Shared>().gates;
+        self.clocked.iter().filter_map(|&(gate, selection)| {
+            let stop = gates.in_stop(gate);
+            let source = selection.source(ccipr)?;
+            (gates.is_on(gate) && stop.works).then_some((gate, source, stop.asks))
+        })
+    }
+
+    /// Refuse a Stop mode in which a peripheral cannot work that is to.
+    /// `kept` are the oscillators that RCC keeps on there.
+    pub fn stop_check(
+        &self,
+        ccipr: &Ccipr,
+        kept: &[Source],
+        cx: &BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let Shared { gates, lpms, srdamr, .. } = cx.shared::<Shared>();
+        for (gate, selection) in &self.clocked {
+            if !gates.is_on(*gate) || !gates.in_stop(*gate).works {
+                continue;
+            }
+            let last = match autonomous(selection.peripheral) {
+                Some(bit) if srdamr & bit == 0 => {
+                    return refused(
+                        "Stop mode with a peripheral of the SmartRun domain that is to work there \
+                         and its AMEN bit in RCC_SRDAMR clear",
+                    );
+                }
+                Some(_) => STOP_2,
+                None => STOP_2 - 1,
+            };
+            if *lpms > last {
+                return refused(
+                    "a Stop mode in which a peripheral has no function that is to work there: Stop \
+                     3, and Stop 2 but for LPUART1, SPI3 and I2C3",
+                );
+            }
+            let source = selection.source(ccipr).expect("RCC refuses a reserved selection");
+            if matches!(source, Source::Pclk | Source::Sysclk) {
+                return refused(
+                    "Stop mode with a peripheral that is to work there on PCLK or SYSCLK \
+                     (RCC_CCIPR), which stop",
+                );
+            }
+            // TODO: measure on hardware whether a U(S)ART asks for its clock
+            // until it knows whether an idle frame follows.
+            let is_steady = source == Source::Lse || kept.contains(&source);
+            if gates.in_stop(*gate).counts && !is_steady {
+                return refused(
+                    "Stop mode with IDLEIE of a U(S)ART set and its kernel clock on only while it \
+                     asks for it",
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Since when `source` has to run in Stop mode for a peripheral that asks
+    /// for its clock, if one does.
+    pub fn asked(&self, source: Source, ccipr: &Ccipr, cx: &BusCx) -> Option<Time> {
+        let on = self.working(ccipr, cx).filter(|working| working.1 == source);
+        on.filter_map(|(.., asks)| asks).min()
+    }
+
+    /// Whether a peripheral is to work in Stop mode on `source`.
+    pub fn is_for_stop(&self, source: Source, ccipr: &Ccipr, cx: &BusCx) -> bool {
+        self.working(ccipr, cx).any(|working| working.1 == source)
+    }
+
+    /// Clock the peripherals that work in Stop mode: those that ask for it, and
+    /// those on the LSE or on one of `kept`, the oscillators that RCC keeps on.
+    ///
+    /// Section 11.4.24: "the kernel clock is propagated only to the peripheral
+    /// requesting it", but one that is kept on "to the kernel clock of the
+    /// enabled autonomous peripherals with this oscillator selected".
+    pub fn stop_follow(&self, ccipr: &Ccipr, clocks: &Ready, kept: &[Source], cx: &mut BusCx) {
+        for (gate, source, asks) in self.working(ccipr, cx).collect::<Vec<_>>() {
+            let clock = if source == Source::Lse {
+                cx.shared::<Shared>().gates.kernel(gate)
+            } else if asks.is_some() || kept.contains(&source) {
+                clocks.kernel(source)
+            } else {
+                None
+            };
+            gate::clock_in_stop(gate, clock, cx);
+        }
+    }
+
+    /// Whether a peripheral asks for a kernel clock that is off outside Stop
+    /// mode.
+    pub fn lacks(&self, ccipr: &Ccipr, cx: &BusCx) -> bool {
+        let gates = &cx.shared::<Shared>().gates;
+        let mut working = self.working(ccipr, cx);
+        working
+            .any(|(gate, _, asks)| asks.is_some() && gates.kernel(gate) == Some(gate::Kernel::Off))
     }
 
     /// Have the oscillators stop, as the gates close in a reset.

@@ -89,7 +89,7 @@
 //! 1, 24 MHz. MSIK starts too, unless both STOPWUCK and STOPKERWUCK are set,
 //! and the HSI16 if either is (sections 11.8.1 and 11.8.6). A peripheral on the
 //! HSI16 or MSIK that was idle has its clock again once that is ready: see
-//! [`kernels`]. Refused are HSIKERON and MSIKERON, which keep an oscillator on.
+//! [`kernels`], which also has the peripherals that work in Stop mode.
 // TODO: measure on hardware: whether the wake-up sets the clock ready flags of
 // RCC_CIFR whose enables are set (the model does), and MSISRANGE after Stop mode
 // from range 0. Section 11.8.2 has "range 2 (24 MHz)", but gives range 2 16 MHz.
@@ -1143,9 +1143,18 @@ impl Rcc {
     /// SYSCLK is the clock that the chip wakes on, with which its cycles count
     /// time until then.
     fn stop(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if self.tree.cr & (HSIKERON | MSIKERON) != 0 {
+        if cx.shared::<Shared>().lpms > 2 && self.tree.cr & (HSIKERON | MSIKERON) != 0 {
             return refused(
-                "Stop mode with the HSI16 or the MSI kept on (RCC_CR HSIKERON or MSIKERON)",
+                "Stop 3 mode with HSIKERON or MSIKERON set, which RM0456 rev 7 section 11.8.1 \
+                 wants clear",
+            );
+        }
+        self.kernels.stop_check(&self.ccipr, &self.kept(), cx)?;
+        let has_fast_msik = self.tree.msi_ranges()[1] == 0;
+        if has_fast_msik && self.kernels.is_for_stop(Source::Msik, &self.ccipr, cx) {
+            return refused(
+                "Stop mode with a peripheral that is to work there on MSIK at 48 MHz, which the \
+                 wake-up slows down to 24 MHz",
             );
         }
         self.mco_stop_check()?;
@@ -1178,24 +1187,62 @@ impl Rcc {
         if had_hse {
             self.hse.switch(false, self.waker.as_ref(), cx);
         }
-        let own =
-            [&mut self.msis, &mut self.msik, &mut self.hsi16, &mut self.hsi48, &mut self.shsi];
+        let own = [&mut self.msis, &mut self.hsi48, &mut self.shsi];
         for clock in own.into_iter().chain(&mut self.plls) {
             clock.request(Requester::Rcc, false, now);
         }
+        self.stop_follow(cx);
         self.counted_publish(cx.shared_mut::<Shared>());
         self.publish(cx);
         Ok(())
     }
 
-    /// Wake from Stop mode: the oscillators that are to run start.
+    /// The oscillators that HSIKERON and MSIKERON keep on in Stop mode.
+    fn kept(&self) -> Vec<Source> {
+        let kept = [(HSIKERON, Source::Hsi16), (MSIKERON, Source::Msik)].into_iter();
+        kept.filter(|&(keron, _)| self.tree.cr & keron != 0).map(|(_, source)| source).collect()
+    }
+
+    /// In Stop mode, run the HSI16 and MSIK while a peripheral asks for them or
+    /// HSIKERON and MSIKERON keep them on, and clock the peripherals that work
+    /// there.
+    fn stop_follow(&mut self, cx: &mut BusCx) {
+        let now = cx.time();
+        let msik = self.msi.in_mode(self.tree).oscillator(self.tree.msi_ranges()[1]);
+        let hsi16 = self.hsi16_off();
+        let kept = self.kept();
+        for (source, clock, off) in
+            [(Source::Hsi16, &mut self.hsi16, hsi16), (Source::Msik, &mut self.msik, msik)]
+        {
+            let is_kept = kept.contains(&source);
+            let asked = self.kernels.asked(source, &self.ccipr, cx);
+            match asked.or(is_kept.then_some(now)) {
+                Some(since) if clock.started().is_none() => {
+                    *clock = off;
+                    clock.request(Requester::Rcc, true, since);
+                }
+                Some(_) => {}
+                None => clock.request(Requester::Rcc, false, now),
+            }
+        }
+        let clocks = Ready { hsi16: Some(&self.hsi16), lse: None, msik: Some(&self.msik) };
+        self.kernels.stop_follow(&self.ccipr, &clocks, &kept, cx);
+    }
+
+    /// Wake from Stop mode: the oscillators that are to run start, but those
+    /// that run for a peripheral already.
     fn wake(&mut self, cx: &mut BusCx) {
         self.is_stopped = false;
         let now = cx.clock.time_of_edge(cx.cycle);
         let msi = self.msi.in_mode(self.tree);
         let [msis, msik] = self.tree.msi_ranges().map(|range| msi.oscillator(range));
-        (self.msis, self.msik) = (msis, msik);
-        self.hsi16 = self.hsi16_off();
+        self.msis = msis;
+        if self.msik.started().is_none() {
+            self.msik = msik;
+        }
+        if self.hsi16.started().is_none() {
+            self.hsi16 = self.hsi16_off();
+        }
         for (on, clock) in
             [(MSISON, &mut self.msis), (MSIKON, &mut self.msik), (HSION, &mut self.hsi16)]
         {
@@ -1865,6 +1912,14 @@ impl Peripheral for Rcc {
         self.backup.lse_watch(self.waker.as_ref(), cx);
         self.flags_update(cx);
         self.failures_signal(cx);
+        if self.is_stopped {
+            self.stop_follow(cx);
+        } else if self.kernels.lacks(&self.ccipr, cx) {
+            cx.fault(PeripheralFault::Unmodelled {
+                what: "a peripheral that works in Stop mode asking for its kernel clock after it \
+                       while that is off (RCC_CR)",
+            });
+        }
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {

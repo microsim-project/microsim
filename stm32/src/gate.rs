@@ -81,6 +81,21 @@ struct State {
     openings: u64,
     hold: Hold,
     domain: Option<Domain>,
+    in_stop: InStop,
+    /// The peripheral has its kernel clock in Stop mode.
+    clocked_in_stop: bool,
+}
+
+/// What a peripheral does with its kernel clock in Stop mode, on a chip with
+/// peripherals that ask for it there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InStop {
+    /// It works there, if it has its clock.
+    pub works: bool,
+    /// It counts its clock while it does not ask for it too.
+    pub counts: bool,
+    /// Since when it has asked for its clock, while it does.
+    pub asks: Option<Time>,
 }
 
 /// The clock domain behind a gate.
@@ -113,7 +128,15 @@ pub struct Gates(Vec<State>);
 impl Gates {
     /// A new gate, open or closed.
     pub fn add(&mut self, on: bool) -> Gate {
-        self.0.push(State { on, opened: None, openings: 0, hold: Hold::Idle, domain: None });
+        self.0.push(State {
+            on,
+            opened: None,
+            openings: 0,
+            hold: Hold::Idle,
+            domain: None,
+            in_stop: InStop::default(),
+            clocked_in_stop: false,
+        });
         Gate(Some(self.0.len() - 1))
     }
 
@@ -139,6 +162,16 @@ impl Gates {
     /// [`Gate::ALWAYS_ON`].
     pub fn oscillator_set(&mut self, gate: Gate, domain: DomainId, kernel: Kernel) {
         self.0[Gates::index(gate)].domain = Some(Domain::Oscillator { id: domain, kernel });
+    }
+
+    /// The peripheral behind `gate` does `in_stop` in Stop mode from now on.
+    pub fn in_stop_set(&mut self, gate: Gate, in_stop: InStop) {
+        self.0[Gates::index(gate)].in_stop = in_stop;
+    }
+
+    /// What the peripheral behind `gate` does in Stop mode.
+    pub fn in_stop(&self, gate: Gate) -> InStop {
+        gate.0.map_or_else(InStop::default, |index| self.0[index].in_stop)
     }
 
     /// The oscillators behind gates, and whether those are open.
@@ -278,8 +311,9 @@ fn start(starts: impl Fn(Kernel) -> bool, cx: &mut BusCx) {
     if shared.oscillators_stopped {
         return;
     }
-    let started = shared.gates.0.iter().filter_map(|state| match state.domain {
-        Some(Domain::Oscillator { id, kernel }) if state.on && starts(kernel) => Some((id, kernel)),
+    let gates = shared.gates.0.iter().filter(|state| state.on && !state.clocked_in_stop);
+    let started = gates.filter_map(|state| match state.domain {
+        Some(Domain::Oscillator { id, kernel }) if starts(kernel) => Some((id, kernel)),
         _ => None,
     });
     for (id, kernel) in started.collect::<Vec<_>>() {
@@ -306,16 +340,43 @@ pub fn select(gate: Gate, kernel: Kernel, cx: &mut BusCx) {
     }
 }
 
-/// Stop the oscillators behind gates as Stop mode stops the clocks, or start
-/// those whose gates are open as they start again, from the chip's edge being
-/// processed.
+/// Give the peripheral behind `gate` its kernel clock in Stop mode, or stop
+/// that with `None`. Panics for a gate without an oscillator.
+pub fn clock_in_stop(gate: Gate, clock: Option<Kernel>, cx: &mut BusCx) {
+    let shared = cx.shared::<Shared>();
+    let (state, stopped) = (shared.gates.0[Gates::index(gate)], shared.oscillators_stopped);
+    let Some(Domain::Oscillator { id, kernel: old }) = state.domain else {
+        panic!("a gate without an oscillator")
+    };
+    let kernel = clock.unwrap_or(old);
+    let is_clocked = clock.is_some();
+    if (state.clocked_in_stop, old) == (is_clocked, kernel) {
+        return;
+    }
+    let gates = &mut cx.shared_mut::<Shared>().gates;
+    gates.kernel_set(gate, kernel);
+    gates.0[Gates::index(gate)].clocked_in_stop = is_clocked;
+    if is_clocked {
+        run(id, kernel, cx);
+    } else if stopped {
+        cx.oscillator_stop(id);
+    }
+}
+
+/// Stop the oscillators behind gates as Stop mode stops the clocks, but for
+/// those of [`clock_in_stop`], or start those whose gates are open as they
+/// start again, from the chip's edge being processed.
 pub fn oscillators_stop(stopped: bool, cx: &mut BusCx) {
     cx.shared_mut::<Shared>().oscillators_stopped = stopped;
     if stopped {
-        for (domain, on) in cx.shared::<Shared>().gates.oscillators() {
-            if on {
-                cx.oscillator_stop(domain);
-            }
+        let gates = cx.shared::<Shared>().gates.0.iter();
+        let running = gates.filter(|state| state.on && !state.clocked_in_stop);
+        let domains = running.filter_map(|state| match state.domain {
+            Some(Domain::Oscillator { id, .. }) => Some(id),
+            _ => None,
+        });
+        for domain in domains.collect::<Vec<_>>() {
+            cx.oscillator_stop(domain);
         }
         return;
     }
@@ -323,6 +384,9 @@ pub fn oscillators_stop(stopped: bool, cx: &mut BusCx) {
     let sysclk = sysclk(cx.shared::<Shared>().hpre, cx.clock.hz(), cx.time());
     cx.shared_mut::<Shared>().sysclk = sysclk;
     start(|_| true, cx);
+    for state in &mut cx.shared_mut::<Shared>().gates.0 {
+        state.clocked_in_stop = false;
+    }
 }
 
 /// SYSCLK, as the source of an oscillator domain.

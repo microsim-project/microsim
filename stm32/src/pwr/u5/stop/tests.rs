@@ -71,6 +71,8 @@ const ISER: u32 = 0x2000_0004;
 /// before it goes into deep sleep.
 const ISER2: u32 = 0x2000_0008;
 const ISPR2: u32 = 0x2000_000C;
+/// The interrupts to enable from 32 on.
+const ISER1: u32 = 0x2000_0010;
 
 /// Deep sleep with WFI each time the test sets [`GO`].
 const FIRMWARE: &[u8] = thumb_asm!(
@@ -98,6 +100,8 @@ const FIRMWARE: &[u8] = thumb_asm!(
         str r6, [r1]
         ldr r6, [r0, #8]
         str r6, [r1, #8]
+        ldr r6, [r0, #16]
+        str r6, [r1, #4]
         ldr r6, [r1, #0x108]
         str r6, [r0, #12]
         str r4, [r3]
@@ -891,14 +895,16 @@ fn a_peripheral_at_work_refuses_stop_mode() {
     }
 }
 
-/// An oscillator that Stop mode would have to keep on is refused.
+/// HSIKERON and MSIKERON "must be configured at 0 before entering Stop 3 mode".
 ///
 /// RM0456 rev 7 section 11.8.1.
 #[test]
-fn an_oscillator_that_runs_on_in_stop_mode_is_refused() {
-    let kept = "Stop mode with the HSI16 or the MSI kept on (RCC_CR HSIKERON or MSIKERON)";
+fn an_oscillator_kept_on_is_refused_in_stop_3() {
+    let what = "Stop 3 mode with HSIKERON or MSIKERON set, which RM0456 rev 7 section 11.8.1 wants \
+                clear";
     for keron in [1 << 9, 1 << 1] {
-        assert_eq!(bench().modify(RCC + rcc::CR, 0, keron).sleep(0), refusal(kept));
+        assert_eq!(bench().modify(RCC + rcc::CR, 0, keron).sleep(3), refusal(what));
+        bench().modify(RCC + rcc::CR, 0, keron).stop(0).press();
     }
 }
 
@@ -1471,3 +1477,5 @@ fn stop_mode_stops_the_clocks_to_capture() {
     b.press();
     assert!(clock(&b, "RCC_MSIS") && clock(&b, "RCC_MSI_1024") && clock(&b, "RCC_LSI"));
 }
+
+mod serial;
