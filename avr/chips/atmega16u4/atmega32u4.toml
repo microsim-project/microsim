@@ -14,10 +14,13 @@ signals = ["RESET", "HWB"]
 # 28.3: the signature bytes. Table 27-8: the boot loader section's size in
 # words, by BOOTSZ. Table 28-11: pages of 64 words. Table 27-9: the No
 # Read-While-Write section is the last 32 pages, from word 0x3800. Section
-# 27.7.7: SPM programs the lock bits 5 to 2, the boot lock bits.
+# 27.7.7: SPM programs the lock bits 5 to 2, the boot lock bits. Table 27-6 has
+# 0x0E to 0x17 of the signature row as reserved, but one on a Pro Micro board has
+# ten bytes there, which LUFA reads as a unique serial number.
 [core.avr]
 instruction_set = "AVRe+"
 signature = [0x1E, 0x95, 0x87]
+serial_number = [0x0E, 0x17]
 boot_words = [2048, 1024, 512, 256]
 page_words = 64
 nrww_words = 2048

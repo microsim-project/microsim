@@ -39,20 +39,22 @@ const DATA1: u8 = 0x4B;
 /// How long SE0 has lasted as the transceiver takes it for a reset.
 const DETECTED: Time = Time::from_ns(2500);
 
-/// How long the bus has been idle before the controller signals a remote
-/// wake-up. Section 22.10: "This will automatically be done by the controller
-/// after 5ms of inactivity on the USB line."
-const WAKE_UP_IDLE: Time = Time::from_ms(5);
+/// How long after RMWKUP is set the controller signals a remote wake-up.
+///
+/// Section 22.10: "This will automatically be done by the controller after 5ms
+/// of inactivity on the USB line." An ATmega32U4 on a Pro Micro board starts
+/// 2.0 ms after the write also on a bus that has been idle for 50 ms and more.
+/// The two agree, as the bus is suspended after 3 ms.
+const WAKE_UP_AFTER: Time = Time::from_ms(2);
 
 /// How long the controller signals a remote wake-up for.
 ///
-/// The datasheets do not say. USB 2.0 section 7.1.7.7 has a device do so for 1
-/// ms to 15 ms, and its host take over within 1 ms, so only the firmware can
-/// tell, by when RMWKUP clears.
-// TODO: measure on hardware.
-const WAKE_UP: Time = Time::from_ms(10);
+/// The datasheets do not say, and USB 2.0 section 7.1.7.7 has a device do so
+/// for 1 ms to 15 ms. An ATmega32U4 on a Pro Micro board clears RMWKUP 4.36 ms
+/// after it sets UPRSMI.
+const WAKE_UP: Time = Time::from_us(4360);
 
-const PREEMPTED: PeripheralFault = PeripheralFault::Undefined {
+pub(super) const PREEMPTED: PeripheralFault = PeripheralFault::Undefined {
     what: "a USB host ending the suspend before the remote wake-up that UDCON RMWKUP asks for",
 };
 
@@ -122,14 +124,25 @@ impl Link {
         self.domain.is_some()
     }
 
-    /// The clock that the controller runs from: its frequency, and when its
-    /// edge 0 comes.
-    fn running(&self) -> Option<(u64, Time)> {
+    /// The clock from the PLL, if it is good enough: its frequency, and when
+    /// its edge 0 comes.
+    fn source(&self) -> Option<(u64, Time)> {
         match self.clock {
             UsbClock::Runs { is_rc: true, .. } if self.speed == Speed::Full => None,
-            UsbClock::Runs { hz, from, .. } if self.open => Some((hz, from)),
+            UsbClock::Runs { hz, from, .. } => Some((hz, from)),
             _ => None,
         }
+    }
+
+    /// The clock that the controller runs from, as [`Self::source`] gives it.
+    fn running(&self) -> Option<(u64, Time)> {
+        self.source().filter(|_| self.open)
+    }
+
+    /// Whether the PLL gives a clock at `now`, whether or not USBCON lets it
+    /// in.
+    pub(super) fn has_source(&self, now: Time) -> bool {
+        self.source().is_some_and(|(_, from)| from <= now)
     }
 
     /// Whether the controller has a clock at `now`.
@@ -210,7 +223,8 @@ pub(crate) struct Wires {
     pub connection: Connection,
     /// High while the device is attached.
     pub attached: NetId,
-    /// High from when the firmware asks for a remote wake-up to its end.
+    /// High from when the firmware asks for a remote wake-up to its end, while
+    /// the controller has its clock.
     pub wake_up: NetId,
     /// Changes with each thing heard.
     pub heard: DriverId,
@@ -312,14 +326,12 @@ async fn suspended_event(
     type Waiting<'a> = Pin<Box<dyn Future<Output = Option<Event>> + Send + 'a>>;
     let event: Waiting = Box::pin(async { Some(bus.next_event().await) });
     let wake_up: Waiting = Box::pin(async {
-        while Cx::level(&cx, wires.wake_up) != Level::High {
-            cx.changed(wires.wake_up).await;
+        loop {
+            while Cx::level(&cx, wires.wake_up) != Level::High {
+                cx.changed(wires.wake_up).await;
+            }
+            cx.within(WAKE_UP_AFTER, cx.changed(wires.wake_up)).await?;
         }
-        let now = Context::now(&cx);
-        let since = |net| cx.access(|_, bus| bus.nets.stretch_at(net, now).0);
-        let idle = since(wires.pins.dp).max(since(wires.pins.dm));
-        Context::until(&cx, idle + WAKE_UP_IDLE).await;
-        None
     });
     let (_, event) = first([event, wake_up]).await;
     if event.is_some() && Cx::level(&cx, wires.wake_up) == Level::High {

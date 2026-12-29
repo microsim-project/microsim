@@ -72,8 +72,9 @@ pub enum Kind {
 /// Atmel-7799E section 8.11.6 says "several ms" too, and Atmel-7707 section
 /// 6.9.2, of the AT90USB82/162 with the same PLL, "about 1ms up to 100 ms".
 /// It is no parameter of a chip, as no table of a datasheet gives it, and the
-/// texts disagree.
-// TODO: measure on hardware.
+/// texts disagree. An ATmega32U4 on a Pro Micro board, whose PLL had been off
+/// for 0.8 s, set PLOCK about 10 µs after PLLE. That is one chip, so the model
+/// keeps to the documents.
 pub const LOCK_TIME: Time = Time::from_ms(1);
 
 /// The clock Timer/Counter4 counts on, which PLLTM selects (Atmel-7766J
@@ -167,8 +168,9 @@ pub(crate) struct Pll {
     from_rc: bool,
     /// When PLLTM was last changed, which starts the postscaler.
     postscaled_from: Time,
-    /// The chip is in a sleep mode that stops the PLL's input.
-    halted: bool,
+    /// While the chip is in a sleep mode that stops the PLL's input: whether
+    /// the PLL had locked.
+    halted: Option<bool>,
 }
 
 impl Pll {
@@ -202,7 +204,7 @@ impl Pll {
             input: INPUT_HZ.into(),
             from_rc: false,
             postscaled_from: Time::ZERO,
-            halted: false,
+            halted: None,
         }
     }
 
@@ -225,12 +227,11 @@ impl Pll {
     /// extra-consumption." So with PINMUX set the RC oscillator runs on, and
     /// the text does not say what else does. That faults. From the clock
     /// switch's source, which the mode stops (section 7.3), the PLL has no
-    /// input. The model has it lose its lock.
+    /// input, and gives no clock.
     ///
     /// Standby mode keeps "the Oscillator" running (section 7.5), and the
     /// datasheets do not say whether the PLL runs from it: a fault.
-    // TODO: measure on hardware what PLOCK reads after each mode.
-    pub fn halt(&mut self, is_standby: bool) -> Result<bool, PeripheralFault> {
+    pub fn halt(&mut self, is_standby: bool, now: Time) -> Result<bool, PeripheralFault> {
         if !self.enabled() {
             return Ok(false);
         }
@@ -244,18 +245,21 @@ impl Pll {
         if is_standby {
             return unmodelled("a standby mode with the PLL enabled (PLLCSR PLLE)");
         }
-        (self.halted, self.lock) = (true, None);
+        let locked = self.lock.take().is_some_and(|from| from <= now);
+        self.halted = Some(locked);
         Ok(true)
     }
 
-    /// The chip wakes at `now`. A PLL that was halted locks to its input anew,
-    /// as after PLLE is set. Returns whether it was.
+    /// The chip wakes at `now`. Returns whether the PLL was halted.
+    ///
+    /// The datasheets do not say what PLOCK reads then. On an ATmega32U4 on a
+    /// Pro Micro board, with a crystal, it reads 1 as soon as the CPU runs
+    /// again after power-down mode, and the USB controller works. One that had
+    /// yet to lock starts over, as after PLLE is set.
     pub fn resume(&mut self, now: Time) -> bool {
-        let halted = std::mem::take(&mut self.halted);
-        if halted {
-            self.lock = Some(now + LOCK_TIME);
-        }
-        halted
+        let Some(locked) = self.halted.take() else { return false };
+        self.lock = Some(if locked { now } else { now + LOCK_TIME });
+        true
     }
 
     /// The frequency of the PLL's input, from what `switch` runs, after

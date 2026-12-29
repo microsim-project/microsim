@@ -29,8 +29,8 @@
 //! can come from the RC oscillator (section 21.4). Without that clock the
 //! controller still takes signalling for WAKEUPI. With FRZCLK set the rest is
 //! missed, as on the chip, and so it is in a sleep mode that stops the main
-//! clock. With FRZCLK clear and no usable clock, a host that signals is a
-//! fault while the chip is awake.
+//! clock, where with FRZCLK clear WAKEUPI is missed too. With FRZCLK clear and
+//! no usable clock, a host that signals is a fault while the chip is awake.
 //!
 //! With RSTCPU set, the end of a reset of the bus resets the chip but for this
 //! controller. Section 21.6.1 has the controller "reset, but not disabled", and
@@ -44,8 +44,9 @@
 //!
 //! The VBUS pad is read while OTGPADE enables it. Section 21.11 has the VBUS
 //! bit follow the pad and VBUSTI "set each time the VBUS state changes". It
-//! does not say what the bit reads while the pad is disabled: the model has
-//! it read 0, so that enabling the pad with VBUS present sets VBUSTI too.
+//! does not say what the bit reads while the pad is disabled. On an ATmega32U4
+//! on a Pro Micro board it reads 0, and enabling the pad with VBUS present sets
+//! VBUSTI too.
 //! The pad's level is that of its net: the 1.4 V of "Session_valid" is not
 //! modelled.
 
@@ -320,19 +321,19 @@ const STOPPED_UDMFN: &str =
 const STOPPED_ENDPOINTS: &str =
     "UENUM to UEINT while the USB controller's clock is stopped (USBCON USBE, FRZCLK)";
 
-// What selecting an endpoint or reading its registers is a finding of with
-// FRZCLK set.
-const FROZEN_ENDPOINTS: &str =
-    "UENUM to UEINT while the USB controller's clock is frozen (USBCON FRZCLK)";
+// What selecting another endpoint is a finding of with FRZCLK set.
+const FROZEN_UENUM: &str =
+    "a write of UENUM that is lost, as the USB controller's clock is frozen (USBCON FRZCLK)";
 
 // What writing a device register faults with while the device is in reset.
 const DISABLED_UDCON: &str = "writing UDCON while the USB controller is disabled (USBCON USBE)";
 const DISABLED_UDIEN: &str = "writing UDIEN while the USB controller is disabled (USBCON USBE)";
 
 // What a remote wake-up faults with.
-const AWAKE_WAKE_UP: &str = "a remote wake-up while the USB bus is not suspended (UDCON RMWKUP)";
+const REPEATED_WAKE_UP: &str = "a remote wake-up after one that was asked for without a suspend of \
+                                the USB bus and is still set (UDCON RMWKUP)";
 const STOPPED_WAKE_UP: &str = "a remote wake-up while the USB controller has no clock (UDCON \
-                               RMWKUP, USBCON FRZCLK, PLLCSR PLLE)";
+                               RMWKUP, PLLCSR PLLE)";
 const DETACHED_WAKE_UP: &str = "detaching the USB device before its remote wake-up has ended \
                                 (UDCON RMWKUP, DETACH)";
 
@@ -398,10 +399,10 @@ pub struct Usb {
     udfnum: u16,
     /// The bus is suspended, as far as the controller has heard.
     suspended: bool,
+    /// RMWKUP was set while the bus was not suspended, and so does nothing.
+    early: bool,
     /// `pads.wake_up` is high.
     asking: bool,
-    /// The controller signals a remote wake-up.
-    waking: bool,
     /// The chip is in a sleep mode that stops the controller's clock.
     halted: bool,
     /// Since which cycle the endpoints request their interrupt.
@@ -441,8 +442,8 @@ impl Usb {
             udaddr: 0,
             udfnum: 0,
             suspended: false,
+            early: false,
             asking: false,
-            waking: false,
             halted: false,
             endpoints_request: None,
             pads,
@@ -527,27 +528,18 @@ impl Usb {
             // resume", the UPRSMI interrupt is triggered", and "SUSPI is
             // cleared by hardware". Atmel-7799E section 21.10 says the same,
             // but its section 21.18.2 has UPRSMI set when the controller "has
-            // successfully sent the Upstream Resume sequence". No hardware test
-            // settles which.
+            // successfully sent the Upstream Resume sequence". An ATmega32U4 on
+            // a Pro Micro board sets it at the start.
             Heard::WakeUp => {
                 self.raise(UDINT_UPRSMI, cycle);
                 self.udint &= !UDINT_SUSPI;
-                (self.suspended, self.waking) = (false, true);
             }
             // Section 22.10: "RMWKUP is cleared by hardware at the end of the
             // "upstream resume"". Atmel-7799E section 21.10 says the same, but
             // its section 21.18.1 has the bit "immediately cleared by
-            // hardware". No hardware test settles which.
-            //
-            // The host has taken over by then, and its signalling sets WAKEUPI.
-            // The datasheets do not say when.
-            Heard::EndOfWakeUp => {
-                self.udcon &= !UDCON_RMWKUP;
-                self.waking = false;
-                if cx.nets.level_at(self.idle_levels().low, cx.time()) == Level::High {
-                    self.raise(UDINT_WAKEUPI, cycle);
-                }
-            }
+            // hardware". An ATmega32U4 on a Pro Micro board clears it 4.36 ms
+            // after it sets UPRSMI.
+            Heard::EndOfWakeUp => self.udcon &= !UDCON_RMWKUP,
             Heard::EndOfResume => self.raise(UDINT_EORSMI, cycle),
         }
     }
@@ -557,8 +549,15 @@ impl Usb {
     /// present", and section 21.11: "The USB peripheral cannot attach to the
     /// bus while VBUS bit is not set." Without a VBUS pad it is "as soon as the
     /// DETACH bit is cleared" (Atmel-7799E section 21.2).
+    ///
+    /// The datasheet does not say what disabling the VBUS pad does to a device
+    /// that has attached. An ATmega32U4 on a Pro Micro board stays attached
+    /// with OTGPADE clear for 1 ms, as Arduino's core has it before a remote
+    /// wake-up.
     fn attached(&self) -> bool {
-        self.udcon & UDCON_DETACH == 0 && (self.vbus || self.kind == Kind::WithoutVbus)
+        let pad_is_off = self.usbcon & USBCON_OTGPADE == 0;
+        let has_vbus = self.vbus || pad_is_off && self.heard.is_some();
+        self.udcon & UDCON_DETACH == 0 && (has_vbus || self.kind == Kind::WithoutVbus)
     }
 
     /// The speed that LSM selects. Section 21.8: it "allows to select an
@@ -589,16 +588,22 @@ impl Usb {
             self.drive(attached, cx);
         }
         if !attached {
-            (self.suspended, self.waking) = (false, false);
-            if self.udcon & UDCON_RMWKUP != 0 {
+            self.suspended = false;
+            if self.wakes_host() {
                 self.fault = Some(PeripheralFault::Undefined { what: DETACHED_WAKE_UP });
             }
         }
     }
 
-    /// Ask for a remote wake-up at `cx.cycle` while RMWKUP is set.
+    /// Whether RMWKUP asks for a remote wake-up that is yet to end.
+    fn wakes_host(&self) -> bool {
+        self.udcon & UDCON_RMWKUP != 0 && !self.early
+    }
+
+    /// Ask for a remote wake-up at `cx.cycle` while RMWKUP does and the
+    /// controller has its clock.
     fn wake_up_follow(&mut self, cx: &mut BusCx) {
-        let asks = self.udcon & UDCON_RMWKUP != 0;
+        let asks = self.wakes_host() && self.clocked() && !self.halted;
         if asks != self.asking {
             self.asking = asks;
             cx.drive(self.pads.wake_up, if asks { Drive::High } else { Drive::Low });
@@ -616,19 +621,33 @@ impl Usb {
     /// which needs no clock. Section 22.8: "the WAKEUPI interrupt is triggered
     /// as soon as there are non-idle patterns on the data lines", also "if the
     /// controller is not in the "suspend" mode", and "if the SUSPI interrupt
-    /// bit was already set, it is cleared by hardware". Section 22.18.1:
-    /// WAKEUPI is set by a signal "from the lines (not by an upstream resume)".
+    /// bit was already set, it is cleared by hardware".
+    ///
+    /// Section 22.18.1 has WAKEUPI set by a signal "from the lines (not by an
+    /// upstream resume)". An ATmega32U4 on a Pro Micro board sets it by its own
+    /// too, together with UPRSMI.
+    ///
+    /// That chip hears nothing in power-down mode with FRZCLK clear, whether or
+    /// not the PLL is on. The host's resume does not wake it then, and once
+    /// something else does, WAKEUPI is clear. With FRZCLK set the resume wakes
+    /// it. The model has the same in the other modes that stop the main clock.
     fn listen(&mut self, cx: &BusCx) {
         let Some(heard) = self.heard else { return };
         let now = cx.time();
         self.heard = Some(now);
+        if self.halted && self.clocked() {
+            return;
+        }
         let went = |net, level| {
             let since = (Bound::Excluded(heard), Bound::Included(now));
             cx.nets.changes_in(net, since).any(|change| change.to == level)
         };
         let idle = self.idle_levels();
-        if !self.waking && (went(idle.high, Level::Low) || went(idle.low, Level::High)) {
+        if went(idle.high, Level::Low) || went(idle.low, Level::High) {
             self.suspended = false;
+            if self.wakes_host() && !self.clocked() {
+                self.fault = Some(bus::PREEMPTED);
+            }
             self.raise(UDINT_WAKEUPI, cx.cycle);
             self.udint &= !UDINT_SUSPI;
             let missing = cx.shared::<Shared>().usb.missing_clock();
@@ -685,25 +704,38 @@ impl Usb {
         if self.clocked() { Ok(()) } else { Err(PeripheralFault::Undefined { what }) }
     }
 
-    /// As [`Self::needs_clock`], but a finding while only FRZCLK stops the
-    /// clock, after which the access is as with the clock running.
+    /// Fault where an endpoint's register is read while USBE holds the
+    /// controller in reset.
+    fn needs_enabled(&self) -> Result<(), PeripheralFault> {
+        if self.usbcon & USBCON_USBE != 0 { Ok(()) } else { self.needs_clock(STOPPED_ENDPOINTS) }
+    }
+
+    /// Whether FRZCLK keeps UENUM from taking a write of `value`.
     ///
-    /// Section 21.7.3 leaves the endpoints' registers out of those that are
-    /// accessible then. Caterina, the boot loader of the Arduino Leonardo,
-    /// which is built with LUFA, selects an endpoint and reads UEINTX in its
-    /// main loop also while the bus is suspended, with FRZCLK set, and works on
-    /// hardware. It would whatever it reads there, so that does not show what
-    /// the hardware does.
-    // TODO: measure on hardware what UENUM and the endpoints' registers read
-    // as with FRZCLK set, and whether UENUM takes a write.
-    fn frozen(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if self.usbcon & USBCON_USBE == 0 {
-            return self.needs_clock(STOPPED_ENDPOINTS);
+    /// Section 21.7.3 leaves UENUM out of the registers that are accessible
+    /// then. An ATmega32U4 on a Pro Micro board ignores the write, also once
+    /// the clock runs again. That is a finding, unless the endpoint is the
+    /// selected one.
+    fn uenum_is_frozen(&self, value: u8, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        self.needs_enabled()?;
+        if self.clocked() {
+            return Ok(false);
         }
-        if !self.clocked() {
-            cx.report(Finding::undefined_register(cx.time(), FROZEN_ENDPOINTS));
+        if value != cx.shared::<Shared>().usb_endpoints.read(UENUM) {
+            cx.report(Finding::undefined_register(cx.time(), FROZEN_UENUM));
         }
-        Ok(())
+        Ok(true)
+    }
+
+    /// Read UEDATX with no data in the bank: a finding, and 0.
+    ///
+    /// The datasheets do not say what it reads. An ATmega32U4 on a Pro Micro
+    /// board gives values that mean nothing, and the data that the host sends
+    /// later is all there. A read past the end of a packet has UEBCLX count on
+    /// below 0, until the bank is freed. The model does not.
+    fn uedat_read_empty(&self, cx: &mut BusCx) -> u8 {
+        cx.report(Finding::undefined_register(cx.time(), endpoints::NO_DATA));
+        0
     }
 
     /// Interrupt requests visible to the CPU at the instruction boundary at
@@ -756,6 +788,9 @@ impl Usb {
                 self.needs_clock(STOPPED_UDMFN)?;
                 0
             }
+            // An ATmega32U4 on a Pro Micro board reads the selected endpoint's
+            // registers with FRZCLK set as with it clear.
+            //
             // Atmel-7799E section 20.5.3 lists "DPRAM direct access registers
             // (DPADD7:0, UEDATX)" among those still accessible with FRZCLK
             // set, but the chip has no DPADD, and section 21.7.3 of
@@ -764,9 +799,10 @@ impl Usb {
             addr @ UEINTX..=UEINT => {
                 if addr == UEDATX {
                     self.needs_clock(STOPPED_ENDPOINTS)?;
-                    cx.shared_mut::<Shared>().usb_endpoints.take()?
+                    let byte = cx.shared_mut::<Shared>().usb_endpoints.take()?;
+                    byte.unwrap_or_else(|| self.uedat_read_empty(cx))
                 } else {
-                    self.frozen(cx)?;
+                    self.needs_enabled()?;
                     cx.shared::<Shared>().usb_endpoints.read(addr)
                 }
             }
@@ -841,10 +877,10 @@ impl Usb {
             UDFNUML | UDFNUMH => self.needs_clock(STOPPED_UDFNUM)?,
             UDMFN => self.needs_clock(STOPPED_UDMFN)?,
             addr @ UEINTX..=UEINT => {
-                match addr {
-                    UENUM => self.frozen(cx)?,
-                    _ => self.needs_clock(STOPPED_ENDPOINTS)?,
+                if addr == UENUM && self.uenum_is_frozen(value, cx)? {
+                    return Ok(());
                 }
+                self.needs_clock(STOPPED_ENDPOINTS)?;
                 let cycle = cx.cycle;
                 cx.shared_mut::<Shared>().usb_endpoints.write(addr, value, cycle)?;
             }
@@ -874,9 +910,14 @@ impl Usb {
                 what: "freezing the USB controller's clock while it sends a packet (USBCON FRZCLK)",
             });
         }
+        let asks = self.wakes_host();
         self.usbcon = value;
+        if asks && self.clocked() && !cx.shared::<Shared>().usb.has_source(cx.time()) {
+            return Err(PeripheralFault::Undefined { what: STOPPED_WAKE_UP });
+        }
         if value & USBCON_USBE == 0 {
             self.udcon = UDCON_RESET;
+            self.early = false;
             self.udint = 0;
             self.udien = 0;
             self.udaddr = 0;
@@ -904,13 +945,12 @@ impl Usb {
     ///
     /// Section 22.18.1: RMWKUP is "set to send an "upstream-resume" to the
     /// host", and "Clearing by software has no effect." It adds that "the SUSPI
-    /// bit must be set", but Arduino's core for AVR clears SUSPI in its handler
-    /// and sets RMWKUP later. So the model asks for the bus to be suspended,
-    /// whether or not SUSPI still says so. The datasheets do not say what
-    /// RMWKUP does otherwise, or without a clock to send with: setting it
-    /// faults.
-    // TODO: check on hardware that a remote wake-up works once SUSPI has been
-    // cleared.
+    /// bit must be set". An ATmega32U4 on a Pro Micro board wakes its host also
+    /// once the firmware has cleared SUSPI, as Arduino's core does. With FRZCLK
+    /// set RMWKUP waits there for the clock. Set while the bus is not suspended
+    /// it stays set and does nothing, also at the next suspend. The datasheets
+    /// do not say what setting it again does then, nor what it does without a
+    /// clock from the PLL: both fault.
     fn udcon_write(&mut self, value: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
         self.device_enabled(value != self.udcon, DISABLED_UDCON)?;
         let undefined = |what| Err(PeripheralFault::Undefined { what });
@@ -918,13 +958,16 @@ impl Usb {
         if (value ^ self.udcon) & lsm != 0 && self.attached() && value & UDCON_DETACH == 0 {
             return undefined(ATTACHED_SPEED);
         }
-        if value & !self.udcon & UDCON_RMWKUP != 0 {
-            if !self.suspended {
-                return undefined(AWAKE_WAKE_UP);
-            }
-            if !cx.shared::<Shared>().usb.clocked(cx.time()) {
-                return undefined(STOPPED_WAKE_UP);
-            }
+        let asks = value & !self.udcon & UDCON_RMWKUP != 0;
+        if self.early && self.suspended && value & UDCON_RMWKUP != 0 {
+            return undefined(REPEATED_WAKE_UP);
+        }
+        let clockless = self.clocked() && !cx.shared::<Shared>().usb.has_source(cx.time());
+        if asks && self.suspended && clockless {
+            return undefined(STOPPED_WAKE_UP);
+        }
+        if asks {
+            self.early = !self.suspended;
         }
         self.udcon = value | self.udcon & UDCON_RMWKUP;
         Ok(())
@@ -1029,9 +1072,9 @@ impl Registers for Usb {
 
     /// Section 21.7.2: power-down mode "halts all the clocks (CPU and
     /// peripherals)", and the controller wakes the chip by WAKEUPI and VBUSTI.
-    /// So the controller is as with FRZCLK set, whatever FRZCLK says. Table
-    /// 7-1 has the same for the other modes that stop the main clock. After
-    /// the wake it hears the bus as FRZCLK says.
+    /// So the controller has no clock, whatever FRZCLK says. Table 7-1 has the
+    /// same for the other modes that stop the main clock. After the wake it
+    /// hears the bus as FRZCLK says. See [`Usb::listen`] on WAKEUPI.
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         let halted = mode.and_then(sleep::Mode::of).is_some_and(sleep::Mode::stops_main_clock);
         if halted == self.halted {

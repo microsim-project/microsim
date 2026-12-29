@@ -253,40 +253,40 @@ pub(super) async fn woken(_: TaskCx, mut host: Host) {
 /// resume"", "automatically" done "after 5ms of inactivity on the USB line".
 /// "When the controller starts to send" it, UPRSMI is set and SUSPI cleared,
 /// RMWKUP is cleared at its end, and EORSMI set by the host's "good "End Of
-/// Resume" signal". Section 22.18.1: WAKEUPI is not set "by an upstream
-/// resume", and clearing RMWKUP by software "has no effect". Atmel-7799E
-/// section 21.10 says the same.
+/// Resume" signal". Section 22.18.1: clearing RMWKUP by software "has no
+/// effect". Atmel-7799E section 21.10 says the same.
 ///
-/// The bus is idle from 2 ms on. The model has the device signal for 10 ms, and
-/// the host goes on for 20 ms from when it hears it.
+/// The rest is as an ATmega32U4 on a Pro Micro board does it. It signals 2 ms
+/// after RMWKUP is set, for 4.36 ms, and sets WAKEUPI together with UPRSMI,
+/// against section 22.18.1, which has it set "not by an upstream resume". The
+/// host goes on for 20 ms from when it hears it.
 #[test]
-fn rmwkup_wakes_the_host_after_5_ms_without_activity() {
+fn rmwkup_wakes_the_host_2_ms_later() {
     for kind in KINDS {
         let mut mcu = attached(kind, woken);
         to(&mut mcu, Time::from_us(5500)).unwrap();
         set(&mut mcu, UDCON, UDCON_RMWKUP);
         set(&mut mcu, UDCON, 0);
-        to(&mut mcu, Time::from_us(6990)).unwrap();
+        to(&mut mcu, Time::from_us(7490)).unwrap();
         assert_eq!(get(&mut mcu, UDINT), UDINT_SUSPI, "{kind:?}");
-        to(&mut mcu, Time::from_us(7010)).unwrap();
-        assert_eq!(get(&mut mcu, UDINT), UDINT_UPRSMI, "{kind:?}");
-        to(&mut mcu, Time::from_us(16_990)).unwrap();
+        to(&mut mcu, Time::from_us(7510)).unwrap();
+        assert_eq!(take_udint(&mut mcu), UDINT_UPRSMI | UDINT_WAKEUPI, "{kind:?}");
+        to(&mut mcu, Time::from_us(11_850)).unwrap();
         assert_eq!(get(&mut mcu, UDCON), UDCON_RMWKUP, "{kind:?}");
-        assert_eq!(take_udint(&mut mcu), UDINT_UPRSMI, "{kind:?}");
-        to(&mut mcu, Time::from_us(17_010)).unwrap();
+        to(&mut mcu, Time::from_us(11_870)).unwrap();
         assert_eq!(get(&mut mcu, UDCON), 0, "{kind:?}");
-        assert_eq!(take_udint(&mut mcu), UDINT_WAKEUPI, "{kind:?}: the host has taken over");
-        to(&mut mcu, ms(27)).unwrap();
+        to(&mut mcu, Time::from_us(27_490)).unwrap();
         assert_eq!(get(&mut mcu, UDINT), 0, "{kind:?}: the resume goes on");
-        to(&mut mcu, Time::from_us(27_010)).unwrap();
+        to(&mut mcu, Time::from_us(27_520)).unwrap();
         assert_eq!(get(&mut mcu, UDINT) & UDINT_EORSMI, UDINT_EORSMI, "{kind:?}");
     }
 }
 
 /// As LUFA does it, which freezes the clock and stops the PLL in a suspend and
 /// starts both again before it sets RMWKUP, and as Arduino's core does it,
-/// which clears SUSPI before. The bus has been idle for long enough by then, so
-/// the device signals at once.
+/// which clears SUSPI before. An ATmega32U4 on a Pro Micro board wakes its host
+/// too once SUSPI is cleared, and 2 ms after RMWKUP is set, although the bus
+/// has been idle for longer than 5 ms.
 #[test]
 fn a_device_that_stopped_its_clock_and_cleared_suspi_wakes_the_host() {
     for kind in KINDS {
@@ -301,61 +301,131 @@ fn a_device_that_stopped_its_clock_and_cleared_suspi_wakes_the_host() {
         to(&mut mcu, ms(11)).unwrap();
         set(&mut mcu, USBCON, awake(kind));
         set(&mut mcu, UDCON, UDCON_RMWKUP);
-        to(&mut mcu, Time::from_us(11_010)).unwrap();
-        assert_eq!(get(&mut mcu, UDINT), UDINT_UPRSMI, "{kind:?}");
-        to(&mut mcu, Time::from_us(31_020)).unwrap();
+        to(&mut mcu, Time::from_us(12_990)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT), 0, "{kind:?}");
+        to(&mut mcu, Time::from_us(33_020)).unwrap();
         let flags = UDINT_UPRSMI | UDINT_WAKEUPI | UDINT_EORSMI;
         assert_eq!(get(&mut mcu, UDINT), flags, "{kind:?}");
     }
 }
 
+/// Section 21.7.3 lets UDCON be written with FRZCLK set, and does not say what
+/// RMWKUP does then. On an ATmega32U4 on a Pro Micro board it waits, and the
+/// device signals 2 ms after the clock is let in again.
+#[test]
+fn rmwkup_with_frzclk_set_waits_for_the_clock() {
+    for kind in KINDS {
+        let mut mcu = attached(kind, woken);
+        to(&mut mcu, ms(6)).unwrap();
+        set(&mut mcu, USBCON, awake(kind) | USBCON_FRZCLK);
+        set(&mut mcu, UDCON, UDCON_RMWKUP);
+        to(&mut mcu, ms(20)).unwrap();
+        set(&mut mcu, USBCON, awake(kind));
+        to(&mut mcu, Time::from_us(21_990)).unwrap();
+        assert_eq!(get(&mut mcu, UDCON), UDCON_RMWKUP, "{kind:?}");
+        assert_eq!(get(&mut mcu, UDINT), UDINT_SUSPI, "{kind:?}");
+        to(&mut mcu, Time::from_us(22_010)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT), UDINT_UPRSMI | UDINT_WAKEUPI, "{kind:?}");
+    }
+}
+
+/// What Arduino's core does to wake its host: `USB_ClockEnable` clears OTGPADE,
+/// and sets it again 1 ms later. An ATmega32U4 on a Pro Micro board stays
+/// attached meanwhile.
+#[test]
+fn a_device_stays_attached_while_its_vbus_pad_is_off() {
+    let kind = Kind::WithVbus;
+    let mut mcu = attached(kind, woken);
+    to(&mut mcu, ms(6)).unwrap();
+    set(&mut mcu, UDINT, 0);
+    set(&mut mcu, USBCON, USBCON_USBE | USBCON_FRZCLK);
+    to(&mut mcu, ms(7)).unwrap();
+    set(&mut mcu, USBCON, awake(kind));
+    set(&mut mcu, UDCON, UDCON_RMWKUP);
+    to(&mut mcu, ms(30)).unwrap();
+    let flags = UDINT_UPRSMI | UDINT_WAKEUPI | UDINT_EORSMI;
+    assert_eq!(get(&mut mcu, UDINT), flags);
+}
+
 /// Section 22.10: "the remote wake-up can only be sent when a SUSPI flag is
-/// set". The datasheets do not say what RMWKUP does otherwise, nor without a
-/// clock, nor what becomes of it if the device detaches or the host resumes the
-/// bus first.
+/// set". On an ATmega32U4 on a Pro Micro board RMWKUP then stays set on a bus
+/// that is not suspended, and nothing else happens, not in the next suspend
+/// either. What setting it again does then is not known: that faults.
+#[test]
+fn rmwkup_on_a_bus_that_is_not_suspended_does_nothing() {
+    for kind in KINDS {
+        let mut mcu = attached(kind, |cx, mut host| async move {
+            host.sof(1).await;
+            cx.until(ms(20)).await;
+            host.resume().await;
+        });
+        to(&mut mcu, Time::from_us(3500)).unwrap();
+        set(&mut mcu, UDINT, 0);
+        set(&mut mcu, UDCON, UDCON_RMWKUP);
+        to(&mut mcu, ms(5)).unwrap();
+        assert_eq!(get(&mut mcu, UDCON), UDCON_RMWKUP, "{kind:?}");
+        assert_eq!(get(&mut mcu, UDINT), 0, "{kind:?}");
+        to(&mut mcu, ms(19)).unwrap();
+        assert_eq!(get(&mut mcu, UDCON), UDCON_RMWKUP, "{kind:?}");
+        assert_eq!(get(&mut mcu, UDINT), UDINT_SUSPI, "{kind:?}");
+        let what = "a remote wake-up after one that was asked for without a suspend of the USB \
+                    bus and is still set (UDCON RMWKUP)";
+        let again = mcu.write(UDCON.into(), Size::Byte, UDCON_RMWKUP.into());
+        let expected = fault(kind, "USB_DEVICE", PeripheralFault::Undefined { what });
+        assert_eq!(again, expected, "{kind:?}");
+        to(&mut mcu, ms(41)).unwrap();
+        assert_eq!(get(&mut mcu, UDINT), UDINT_WAKEUPI | UDINT_EORSMI, "{kind:?}");
+        assert_eq!(get(&mut mcu, UDCON), UDCON_RMWKUP, "{kind:?}");
+    }
+}
+
+/// The datasheets do not say what RMWKUP does without a clock from the PLL, nor
+/// what becomes of it if the device detaches or the host resumes the bus first.
 #[test]
 fn a_remote_wake_up_that_the_datasheets_do_not_describe_faults() {
     let undefined = |what| PeripheralFault::Undefined { what };
+    let write = |mcu: &mut Standalone, addr: u16, value: u8| {
+        mcu.write(addr.into(), Size::Byte, value.into())
+    };
     for kind in KINDS {
+        let stopped = "a remote wake-up while the USB controller has no clock (UDCON RMWKUP, \
+                       PLLCSR PLLE)";
+        let stopped = fault(kind, "USB_DEVICE", undefined(stopped));
+        let mut mcu = attached(kind, woken);
+        to(&mut mcu, Time::from_us(5500)).unwrap();
+        set(&mut mcu, PLLCSR, 0);
+        assert_eq!(write(&mut mcu, UDCON, UDCON_RMWKUP), stopped, "{kind:?}");
+        set(&mut mcu, USBCON, awake(kind) | USBCON_FRZCLK);
+        set(&mut mcu, UDCON, UDCON_RMWKUP);
+        assert_eq!(write(&mut mcu, USBCON, awake(kind)), stopped, "{kind:?}");
+
         let mut mcu = attached(kind, |cx, mut host| async move {
             cx.until(Time::from_us(6500)).await;
             host.resume().await;
         });
-        to(&mut mcu, ms(4)).unwrap();
-        let write = |mcu: &mut Standalone, addr: u16, value: u8| {
-            mcu.write(addr.into(), Size::Byte, value.into())
-        };
-        let awake_bus = "a remote wake-up while the USB bus is not suspended (UDCON RMWKUP)";
-        assert_eq!(
-            write(&mut mcu, UDCON, UDCON_RMWKUP),
-            fault(kind, "USB_DEVICE", undefined(awake_bus)),
-            "{kind:?}"
-        );
-
         to(&mut mcu, Time::from_us(5500)).unwrap();
-        set(&mut mcu, USBCON, awake(kind) | USBCON_FRZCLK);
-        let stopped = "a remote wake-up while the USB controller has no clock (UDCON RMWKUP, \
-                       USBCON FRZCLK, PLLCSR PLLE)";
-        assert_eq!(
-            write(&mut mcu, UDCON, UDCON_RMWKUP),
-            fault(kind, "USB_DEVICE", undefined(stopped)),
-            "{kind:?}"
-        );
-
-        set(&mut mcu, USBCON, awake(kind));
         set(&mut mcu, UDCON, UDCON_RMWKUP);
         let what = "a USB host ending the suspend before the remote wake-up that UDCON RMWKUP \
                     asks for";
         assert_eq!(to(&mut mcu, ms(7)), fault(kind, "USB BUS", undefined(what)));
 
+        let mut mcu = attached(kind, |cx, mut host| async move {
+            cx.until(Time::from_us(6500)).await;
+            host.resume().await;
+        });
+        to(&mut mcu, Time::from_us(5500)).unwrap();
+        set(&mut mcu, USBCON, awake(kind) | USBCON_FRZCLK);
+        set(&mut mcu, UDCON, UDCON_RMWKUP);
+        assert_eq!(to(&mut mcu, ms(7)), fault(kind, "USB_DEVICE", undefined(what)));
+
         let mut mcu = attached(kind, woken);
         to(&mut mcu, ms(8)).unwrap();
         set(&mut mcu, UDCON, UDCON_RMWKUP);
-        to(&mut mcu, ms(9)).unwrap();
+        to(&mut mcu, ms(11)).unwrap();
         set(&mut mcu, UDCON, UDCON_DETACH);
         let what = "detaching the USB device before its remote wake-up has ended (UDCON RMWKUP, \
                     DETACH)";
-        assert_eq!(to(&mut mcu, ms(10)), fault(kind, "USB_DEVICE", undefined(what)));
+        assert_eq!(to(&mut mcu, ms(12)), fault(kind, "USB_DEVICE", undefined(what)));
     }
 }
 
@@ -620,13 +690,45 @@ fn a_resume_wakes_the_chip_from_power_down() {
     }
 }
 
-/// Section 21.7.2: in power-down mode "the oscillator is stopped and halts all
-/// the clocks (CPU and peripherals)", and the controller wakes up as WAKEUPI is
-/// triggered. Atmel-7799E section 20.5.2 says the same. So it is with FRZCLK
-/// clear too: the host's signalling is no fault for want of a clock. The
-/// firmware then starts the PLL, and the resume is heard to its end.
+/// The datasheets do not say that FRZCLK matters to the wake-up. An ATmega32U4
+/// on a Pro Micro board that is in power-down mode with FRZCLK clear sleeps
+/// through the host's resume, with the PLL on or off, although WAKEUPE is set.
+/// With FRZCLK set the resume wakes it, with the PLL on or off. Leaving the PLL
+/// on is against section 6.11.5: a finding.
 #[test]
-fn with_frzclk_clear_the_controller_sleeps_and_wakes_the_chip_too() {
+fn the_bus_wakes_the_chip_only_with_frzclk_set() {
+    let cases = [(0, false), (0, true), (USBCON_FRZCLK, false), (USBCON_FRZCLK, true)];
+    for (kind, (frozen, pll)) in KINDS.into_iter().flat_map(|k| cases.map(|case| (k, case))) {
+        let case = format!("{kind:?}, FRZCLK {frozen:#x}, PLL {pll}");
+        let program = move |a: &mut Asm| {
+            sleeper(a, POWER_DOWN, |a| {
+                a.ldi(16, USBCON_USBE | USBCON_FRZCLK).sts(USBCON, 16);
+                if pll {
+                    let pllcsr = if kind == Kind::WithVbus { PLL_32U4 } else { PLL_16U2 };
+                    a.ldi(16, pllcsr).sts(PLLCSR, 16);
+                }
+                a.ldi(16, awake(kind) | frozen).sts(USBCON, 16);
+                a.ldi(16, 0).sts(UDCON, 16);
+            });
+        };
+        let mut mcu = on_a_bus(kind, program, |cx, mut host| async move {
+            cx.until(ms(8)).await;
+            host.resume().await;
+        });
+        mcu.sim.allow(FindingKind::ClockStopped);
+        to(&mut mcu, ms(7)).unwrap();
+        assert!(mcu.cpu.sleeping, "{case}");
+        let found: Vec<_> = mcu.sim.findings().iter().map(|found| found.by).collect();
+        assert_eq!(found, if pll { vec!["an enabled PLL"] } else { vec![] }, "{case}");
+        to(&mut mcu, ms(29)).unwrap();
+        let woken = u8::from(frozen != 0);
+        assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (woken, woken), "{case}");
+    }
+}
+
+/// So it is in the model in each mode that stops the main clock.
+#[test]
+fn with_frzclk_clear_the_bus_ends_no_mode_that_stops_the_main_clock() {
     for (kind, sm) in KINDS.into_iter().flat_map(|kind| STOPPING.map(|sm| (kind, sm))) {
         let program = move |a: &mut Asm| {
             sleeper(a, sm, |a| {
@@ -639,50 +741,7 @@ fn with_frzclk_clear_the_controller_sleeps_and_wakes_the_chip_too() {
             cx.until(ms(8)).await;
             host.resume().await;
         });
-        to(&mut mcu, ms(7)).unwrap();
-        assert!(mcu.cpu.sleeping, "{kind:?}, {sm:#b}");
-        assert_eq!(get(&mut mcu, UDINT), 0, "{kind:?}, {sm:#b}: no suspend is heard");
-        to(&mut mcu, ms(12)).unwrap();
-        assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 1), "{kind:?}, {sm:#b}");
-        assert_eq!(take_udint(&mut mcu), UDINT_WAKEUPI, "{kind:?}, {sm:#b}");
-        set(&mut mcu, PLLCSR, if kind == Kind::WithVbus { PLL_32U4 } else { PLL_16U2 });
         to(&mut mcu, ms(29)).unwrap();
-        assert_ne!(get(&mut mcu, UDINT) & UDINT_EORSMI, 0, "{kind:?}, {sm:#b}");
-    }
-}
-
-/// Leaving the PLL on in power-down mode is against section 6.11.5: a finding.
-/// The PLL loses its input in power-down and power-save mode, and locks anew
-/// after the wake, from when on the device hears the bus again: the end of the
-/// resume that wakes the chip, and a frame at 30 ms. Atmel-7799E section 8.11.6
-/// says the same of the PLL.
-#[test]
-fn a_device_that_sleeps_with_the_pll_on_hears_the_bus_once_it_has_locked_again() {
-    for (kind, sm) in KINDS.into_iter().flat_map(|kind| [(kind, POWER_DOWN), (kind, 0b011)]) {
-        let program = move |a: &mut Asm| {
-            sleeper(a, sm, |a| {
-                a.ldi(16, USBCON_USBE | USBCON_FRZCLK).sts(USBCON, 16);
-                let pllcsr = if kind == Kind::WithVbus { PLL_32U4 } else { PLL_16U2 };
-                a.ldi(16, pllcsr).sts(PLLCSR, 16);
-                a.ldi(16, awake(kind)).sts(USBCON, 16);
-                a.ldi(16, 0).sts(UDCON, 16);
-            });
-        };
-        let mut mcu = on_a_bus(kind, program, |cx, mut host| async move {
-            cx.until(ms(8)).await;
-            host.resume().await;
-            cx.until(ms(30)).await;
-            host.sof(7).await;
-        });
-        mcu.sim.allow(FindingKind::ClockStopped);
-        to(&mut mcu, ms(7)).unwrap();
         assert!(mcu.cpu.sleeping, "{kind:?}, {sm:#b}");
-        let found: Vec<_> = mcu.sim.findings().iter().map(|found| found.by).collect();
-        assert_eq!(found, ["an enabled PLL"], "{kind:?}, {sm:#b}");
-        to(&mut mcu, ms(29)).unwrap();
-        assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (1, 1), "{kind:?}, {sm:#b}");
-        assert_eq!(take_udint(&mut mcu), UDINT_WAKEUPI | UDINT_EORSMI);
-        to(&mut mcu, ms(31)).unwrap();
-        assert_eq!(get(&mut mcu, UDFNUML), 7, "{kind:?}, {sm:#b}");
     }
 }

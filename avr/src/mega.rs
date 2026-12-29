@@ -908,7 +908,8 @@ impl Memory {
     ///
     /// On the ATmega16U2, Atmel-7799E table 23-6 has the unique serial number
     /// "From 0x000E to 0x0018", eleven addresses, and section 23.8.10 gives it
-    /// ten bytes. The last address therefore faults.
+    /// ten bytes. The last address therefore faults. The ATmega32U4 has ten
+    /// addresses: see its description.
     fn row_byte(&self, row: spm::Row, z: u32) -> Result<u8, ComponentFault> {
         let byte = match (row, z) {
             (spm::Row::FusesAndLocks, 0) => self.fuses.first(),

@@ -535,11 +535,12 @@ impl Endpoints {
         }
     }
 
-    /// Read UEDATX: take a byte from the bank the CPU has.
+    /// Read UEDATX: take a byte from the bank the CPU has, or `None` where it
+    /// has no more.
     ///
     /// The datasheet has the CPU write an IN endpoint's banks and read an OUT
     /// endpoint's.
-    pub fn take(&mut self) -> Result<u8, PeripheralFault> {
+    pub fn take(&mut self) -> Result<Option<u8>, PeripheralFault> {
         let n = self.selected();
         if !self.active(n) {
             return Err(PeripheralFault::Undefined { what: INACTIVE });
@@ -548,8 +549,7 @@ impl Endpoints {
         if endpoint.is_in() {
             return Err(PeripheralFault::Undefined { what: "reading UEDATX of a USB IN endpoint" });
         }
-        let byte = endpoint.received.front_mut().and_then(VecDeque::pop_front);
-        byte.ok_or(PeripheralFault::Undefined { what: NO_DATA })
+        Ok(endpoint.received.front_mut().and_then(VecDeque::pop_front))
     }
 
     /// Read the register at `addr`, one of UEINTX to UEINT but UEDATX.
@@ -831,13 +831,9 @@ impl Endpoints {
         // none is written there is nothing to kill: the USB core of the Arduino
         // Leonardo sets it on an empty endpoint each time the host configures
         // the device, and the endpoint works on hardware. The datasheet does
-        // not say what it does where the CPU has written to its bank alone.
-        let kill = value & UEINTX_KILLBK != 0 && endpoint.holds_data();
-        if kill && endpoint.busy.is_empty() {
-            return Err(PeripheralFault::Undefined {
-                what: "killing a bank of a USB IN endpoint with no busy bank (UEINTX KILLBK)",
-            });
-        }
+        // not say what it does where the CPU has written to its bank alone. An
+        // ATmega32U4 on a Pro Micro board keeps those bytes.
+        let kill = value & UEINTX_KILLBK != 0 && !endpoint.busy.is_empty();
         if kill && endpoint.sent && endpoint.busy.len() == 1 {
             return Err(PeripheralFault::Undefined {
                 what: "killing a bank of a USB IN endpoint that is being sent (UEINTX KILLBK)",
@@ -948,11 +944,13 @@ impl Endpoint {
 
     /// Kill the last bank handed over, as setting KILLBK does (section
     /// 22.18.2), "Cleared by hardware when the bank is killed", at once in
-    /// the model. Where the CPU had no bank, the killed one becomes its
-    /// bank, free, and TXINI is set as for any bank that becomes free.
+    /// the model. Where the CPU had no bank, or one that it has not written to,
+    /// the killed one becomes its bank, free, and TXINI is set as for any bank
+    /// that becomes free. The datasheet does not say so, but an ATmega32U4 on a
+    /// Pro Micro board has CURRBK go back to the killed bank.
     fn kill(&mut self, cycle: u64) {
         self.busy.pop();
-        if self.filling.is_none() && self.banks() == 2 {
+        if self.filling.as_ref().is_none_or(Vec::is_empty) && self.banks() == 2 {
             self.bank ^= 1;
         }
         self.offer(cycle);

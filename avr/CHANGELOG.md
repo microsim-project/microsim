@@ -22,6 +22,27 @@ What changes for users of `microsim-avr`.
   XCK as the clock. It faulted before.
 - The USB device of the ATmega32U4 and the ATmega16U2 wakes its host as RMWKUP is
   set, with UPRSMI. It faulted before.
+- The USB device of the ATmega32U4 and the ATmega16U2 does what measurements on an
+  ATmega32U4 show, where the datasheets say nothing or contradict each other:
+  - RMWKUP takes effect 2 ms after it is set, and the device then signals for 4.36
+    ms. With FRZCLK set it waits for the clock. Set on a bus that is not
+    suspended it does nothing, also at the next suspend.
+  - Clearing OTGPADE leaves a device attached, so that `wakeupHost()` of
+    Arduino's core works. The device detached before.
+  - Reading UEDATX with no data in the bank gives 0 and is a
+    `FindingKind::UndefinedRegister`. It faulted before.
+  - With FRZCLK set, reading the endpoints' registers is no finding, and a write
+    of UENUM is lost. It took effect before.
+  - Setting KILLBK on a bank that is written but not handed over does nothing. It
+    faulted before.
+  - Setting KILLBK on an endpoint with two banks goes back to the killed bank, if
+    the current one is empty.
+  - In a sleep mode that stops the main clock the host's resume raises WAKEUPI and
+    wakes the chip only with FRZCLK set. It did with FRZCLK clear too.
+- A locked PLL is locked as the chip wakes from power-down or power-save mode. It
+  took 1 ms to lock again before.
+- The ATmega32U4 has a unique serial number in its signature row, which
+  `Config::unique_id` sets. Reading it faulted before.
 - The USB device of the ATmega32U4 and the ATmega16U2 has isochronous endpoints,
   with UNDERFI, OVERFI and STALLEDI for their errors. They faulted before.
 - The USB device of the ATmega32U4 has low speed, LSM, also with the PLL on the

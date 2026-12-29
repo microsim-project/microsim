@@ -98,12 +98,11 @@ fn a_low_speed_device_is_resumed_and_wakes_its_host() {
     let mut mcu = attached(woken);
     to(&mut mcu, ms(8)).unwrap();
     set(&mut mcu, UDCON, UDCON_LSM | UDCON_RMWKUP);
-    to(&mut mcu, ms(17)).unwrap();
-    assert_eq!(take_udint(&mut mcu), UDINT_UPRSMI);
-    to(&mut mcu, Time::from_us(18_010)).unwrap();
+    to(&mut mcu, ms(12)).unwrap();
+    assert_eq!(take_udint(&mut mcu), UDINT_UPRSMI | UDINT_WAKEUPI);
+    to(&mut mcu, ms(15)).unwrap();
     assert_eq!(get(&mut mcu, UDCON), UDCON_LSM);
-    assert_eq!(take_udint(&mut mcu), UDINT_WAKEUPI, "the host has taken over");
-    to(&mut mcu, Time::from_us(28_020)).unwrap();
+    to(&mut mcu, Time::from_us(30_020)).unwrap();
     assert_eq!(get(&mut mcu, UDINT) & UDINT_EORSMI, UDINT_EORSMI);
 }
 

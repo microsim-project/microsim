@@ -709,7 +709,7 @@ impl Peripheral for System {
         let stops = mode.and_then(Mode::of).filter(|mode| mode.stops_main_clock());
         if let Some(pll) = &mut self.pll {
             let changed = match stops {
-                Some(mode) => pll.halt(mode.is_standby())?,
+                Some(mode) => pll.halt(mode.is_standby(), cx.time())?,
                 None => pll.resume(cx.time()),
             };
             if changed {

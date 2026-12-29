@@ -430,12 +430,18 @@ fn signature_row(config: Config, z: u32) -> u8 {
 
 /// Atmel-7799E section 23.8.10: the ATmega16U2 "includes a unique 10 bytes
 /// serial number located in the signature row", from 0x0E (table 23-6).
+///
+/// Atmel-7766J table 27-6 has these addresses "reserved for future use" on the
+/// ATmega32U4, but one on a Pro Micro board has ten bytes there, between
+/// addresses that read 0xFF. LUFA reads them as a serial number.
 #[test]
 fn the_unique_serial_number_is_the_one_the_chip_is_built_with() {
     let id = [0xF0, 0xE1, 0xD2, 0xC3, 0xB4, 0xA5, 0x96, 0x87, 0x78, 0x69];
-    let config = Config::new((ATMEGA16U2.device)()).unique_id(&id).unwrap();
-    for (z, byte) in (0x0E..).zip(id) {
-        assert_eq!(signature_row(config.clone(), z), byte, "{z:#x}");
+    for chip in [&ATMEGA16U2, &ATMEGA32U4] {
+        let config = Config::new((chip.device)()).unique_id(&id).unwrap();
+        for (z, byte) in (0x0E..).zip(id) {
+            assert_eq!(signature_row(config.clone(), z), byte, "{}, {z:#x}", chip.name);
+        }
     }
 }
 
@@ -451,15 +457,15 @@ fn without_a_choice_the_unique_serial_number_is_the_same_in_every_run() {
 fn a_unique_serial_number_the_chip_cannot_have_is_refused() {
     let why = Config::new((ATMEGA16U2.device)()).unique_id(&[0; 11]).unwrap_err();
     assert_eq!(why.to_string(), "the unique ID of the ATmega16U2 has 10 bytes, not 11");
-    let why = Config::new((ATMEGA32U4.device)()).unique_id(&[0; 10]).unwrap_err();
-    assert_eq!(why.to_string(), "the ATmega32U4 has no unique ID");
+    let why = Config::new((ATMEGA328P.device)()).unique_id(&[0; 10]).unwrap_err();
+    assert_eq!(why.to_string(), "the ATmega328P has no unique ID");
 }
 
 /// Atmel-7799E table 23-6: the ATmega16U2's unique serial number is "From
 /// 0x000E to 0x0018", eleven addresses, and section 23.8.10 gives it ten bytes,
-/// so the last address faults. "All other addresses are reserved",
-/// and Atmel-7766J table 27-6 has no serial number on the ATmega32U4, nor has
-/// table 27-5 of DS40002061B and DS40002065A on the ATmega328P and ATmega168P.
+/// so the last address faults. "All other addresses are reserved", and table
+/// 27-5 of DS40002061B and DS40002065A has no serial number on the ATmega328P
+/// and ATmega168P.
 #[test]
 fn reading_the_signature_row_beyond_the_serial_number_faults() {
     let eleventh = ComponentFault::Unmodelled {
@@ -472,7 +478,8 @@ fn reading_the_signature_row_beyond_the_serial_number_faults() {
         (&ATMEGA16U2, 0x0D, &reserved),
         (&ATMEGA16U2, 0x18, &eleventh),
         (&ATMEGA16U2, 0x19, &reserved),
-        (&ATMEGA32U4, 0x0E, &reserved),
+        (&ATMEGA32U4, 0x0D, &reserved),
+        (&ATMEGA32U4, 0x18, &reserved),
         (&ATMEGA328P, 0x0E, &reserved),
         (&ATMEGA168P, 0x0E, &reserved),
     ];

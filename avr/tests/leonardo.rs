@@ -8,10 +8,10 @@ use microsim_avr::atmega32u4;
 use microsim_avr::mega::{Config, Standalone};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, TaskCx, Time};
-use microsim_core::{Component, ComponentFault, Fault, Finding, FindingKind, PeripheralFault};
+use microsim_core::{Component, ComponentFault, Fault, Finding, FindingKind};
 use microsim_devices::serial::SerialPort;
+use microsim_devices::usb::Host;
 use microsim_devices::usb::cdc::{AcmPort, LineCoding};
-use microsim_devices::usb::{Enumerated, Host};
 use microsim_loader::{EM_AVR, elf_parse};
 use microsim_proto::usb::Pins;
 use microsim_proto::usb::transaction::Endpoint;
@@ -145,13 +145,14 @@ fn a_host_enumerates_caterina() {
 }
 
 /// Until the host resets the bus it is suspended, and LUFA freezes the USB
-/// controller's clock. Caterina's main loop then goes on to select an endpoint
-/// and to read UEINTX, which Atmel-7766J section 21.7.3 does not list among the
-/// registers that are accessible.
+/// controller's clock. Caterina's main loop then goes on to select endpoints,
+/// which Atmel-7766J section 21.7.3 does not list as possible. An ATmega32U4 on
+/// a Pro Micro board ignores it.
 #[test]
-fn caterina_uses_the_endpoints_while_their_clock_is_frozen() {
+fn caterina_selects_endpoints_while_their_clock_is_frozen() {
     let (_, findings) = run(&CATERINA, |_| async {}).unwrap();
-    let frozen = "UENUM to UEINT while the USB controller's clock is frozen (USBCON FRZCLK)";
+    let frozen = "a write of UENUM that is lost, as the USB controller's clock is frozen (USBCON \
+                  FRZCLK)";
     assert!(!findings.is_empty());
     assert!(findings.iter().all(|f| f.by == frozen), "{findings:?}");
 }
@@ -276,35 +277,28 @@ fn lufas_keyboard_types_and_takes_the_leds() {
 
 /// LUFA reads the chip's unique serial number at 0x0E to 0x17 of the signature
 /// row, also on the ATmega32U4, for which Atmel-7766J table 27-6 has these
-/// addresses "reserved for future use".
+/// addresses "reserved for future use". The chip has ten bytes there: see
+/// `the_unique_serial_number_is_the_one_the_chip_is_built_with`.
 #[test]
-fn lufas_virtual_serial_port_reads_an_undocumented_serial_number() {
-    let result = run(&VIRTUAL_SERIAL, |mut b| async move { b.host.enumerate(5).await });
-    let what = "a read of a reserved address of the fuses, lock bits or signature";
-    let fault = in_u1(ComponentFault::Undefined { what });
-    assert_eq!(result.err(), Some(fault));
+fn lufas_virtual_serial_port_has_the_chips_serial_number() {
+    let enumerate = |mut b: Bench| async move { b.host.enumerate(5).await };
+    let (found, _) = run(&VIRTUAL_SERIAL, enumerate).unwrap();
+    let found = found.unwrap();
+    let serial = found.strings.get(&found.device.serial_string).unwrap();
+    assert_eq!(serial.len(), 20, "{serial}");
 }
 
 /// The CDC driver of LUFA 111009 reads SET_LINE_CODING's data as soon as it has
 /// cleared RXSTPI, without waiting for RXOUTI, and so before the host has sent
-/// it. LUFA 120730 waits. The host does not ask for the strings, of which the
-/// serial number faults.
+/// it. LUFA 120730 waits. Reading the empty bank is a finding, and the port
+/// opens all the same, as an ATmega32U4 on a Pro Micro board keeps the data
+/// that comes later.
 #[test]
 fn lufas_virtual_serial_port_reads_the_line_coding_before_it_has_come() {
-    let open = |mut b: Bench| async move {
-        b.host.reset().await;
-        let mut control = Endpoint { max_packet: 8, ..Endpoint::new(0, 0) };
-        b.host.address_set(&mut control, 5).await.unwrap();
-        let device = b.host.device_descriptor(&mut control).await.unwrap();
-        let configurations = vec![b.host.configuration_descriptor(&mut control, 0).await.unwrap()];
-        let strings = BTreeMap::new();
-        let device = Enumerated { control, device, configurations, language: None, strings };
-        b.usb.open(&device, LineCoding::new(115_200)).await
-    };
-    let what = "reading UEDATX with no data in the USB endpoint's bank (UEINTX RWAL)";
-    let fault = PeripheralFault::Undefined { what };
-    let fault = ComponentFault::Peripheral { peripheral: "USB_DEVICE".into(), fault };
-    assert_eq!(run(&VIRTUAL_SERIAL, open).err(), Some(in_u1(fault)));
+    let open = |mut b: Bench| async move { b.open().await };
+    let ((), findings) = run(&VIRTUAL_SERIAL, open).unwrap();
+    let empty = "reading UEDATX with no data in the USB endpoint's bank (UEINTX RWAL)";
+    assert_eq!(findings.iter().filter(|finding| finding.by == empty).count(), 7);
 }
 
 /// The share of the time for which `history` is high, from its first rise to

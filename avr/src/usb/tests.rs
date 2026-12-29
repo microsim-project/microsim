@@ -201,10 +201,9 @@ fn vbus_follows_the_pad_and_each_change_sets_vbusti() {
     assert_eq!(bench.read(USBINT, 20), Ok(USBINT_VBUSTI));
 }
 
-/// Section 21.13.1: OTGPADE enables the VBUS pad. The datasheet does not
-/// say what VBUS reads while the pad is disabled: the model has it read 0,
-/// so that enabling the pad with VBUS present changes VBUS and sets
-/// VBUSTI.
+/// Section 21.13.1: OTGPADE enables the VBUS pad. The datasheet does not say
+/// what VBUS reads while the pad is disabled. On an ATmega32U4 on a Pro Micro
+/// board it reads 0, and enabling the pad with VBUS present sets VBUSTI.
 #[test]
 fn enabling_the_pad_with_vbus_present_sets_vbusti() {
     let mut bench = bench();
@@ -309,21 +308,24 @@ fn registers_that_need_the_clock_fault_while_it_is_stopped() {
 }
 
 /// Section 21.7.3 leaves the endpoints' registers out of those accessible with
-/// FRZCLK set. Caterina, the Arduino Leonardo's boot loader, selects endpoints
-/// and reads their registers then: that is a finding, and goes on as with the
-/// clock running.
+/// FRZCLK set. An ATmega32U4 on a Pro Micro board reads those of the selected
+/// endpoint all the same, and loses a write of UENUM, for good.
 #[test]
-fn selecting_and_reading_endpoints_while_the_clock_is_frozen_is_a_finding() {
-    let mut bench = bench();
-    bench.write(USBCON, USBCON_USBE | USBCON_FRZCLK, 0).unwrap();
+fn with_the_clock_frozen_the_endpoints_are_read_and_not_selected() {
+    let mut bench = Bench::enabled();
     bench.write(UENUM, 3, 0).unwrap();
-    assert_eq!(bench.read(UENUM, 0), Ok(3));
-    let reads: Vec<_> = (UEINTX..=UEINT).filter(|addr| *addr != UEDATX).collect();
-    for addr in &reads {
-        assert!(bench.read(*addr, 0).is_ok(), "{addr:#x}");
+    bench.write(USBCON, USBCON_USBE | USBCON_FRZCLK, 0).unwrap();
+    for addr in (UEINTX..=UEINT).filter(|addr| *addr != UEDATX) {
+        assert!(bench.read(addr, 0).is_ok(), "{addr:#x}");
     }
-    let finding = Finding::undefined_register(bench.findings[0].time, FROZEN_ENDPOINTS);
-    assert_eq!(bench.findings, vec![finding; 2 + reads.len()]);
+    bench.write(UENUM, 3, 0).unwrap();
+    assert_eq!(bench.findings, []);
+    bench.write(UENUM, 1, 0).unwrap();
+    let time = bench.findings[0].time;
+    assert_eq!(bench.findings, [Finding::undefined_register(time, FROZEN_UENUM)]);
+    assert_eq!(bench.read(UENUM, 0), Ok(3));
+    bench.write(USBCON, USBCON_USBE, 0).unwrap();
+    assert_eq!(bench.read(UENUM, 0), Ok(3));
 }
 
 /// Section 22.2: with USBE clear the device is held in reset. The datasheet
@@ -553,6 +555,22 @@ fn suspi_and_wakeupi_clear_each_other() {
     bench.bus(Drive::Low, Drive::High, 1);
     bench.hear(Heard::EndOfReset, 2);
     assert_eq!(bench.read(UDINT, 2), Ok(0));
+}
+
+/// An ATmega32U4 on a Pro Micro board that slept through a resume with FRZCLK
+/// clear has WAKEUPI clear as the watchdog wakes it. The next signal on the bus
+/// sets it.
+#[test]
+fn what_the_bus_did_in_a_sleep_with_frzclk_clear_is_lost() {
+    let mode = Some(sleep::Mode::PowerDown.code());
+    let mut bench = Bench::attached(Kind::WithVbus);
+    bench.at(4, |usb, cx| Registers::sleep(usb, mode, cx)).unwrap();
+    bench.bus(Drive::Low, Drive::High, 5);
+    bench.bus(Drive::HighZ, Drive::PullDown, 6);
+    bench.at(7, |usb, cx| Registers::sleep(usb, None, cx)).unwrap();
+    assert_eq!(bench.read(UDINT, 8), Ok(0));
+    bench.bus(Drive::Low, Drive::High, 9);
+    assert_eq!(bench.read(UDINT, 9), Ok(UDINT_WAKEUPI));
 }
 
 /// Section 22.17, figure 22-4: a flag of UDINT requests the USB General

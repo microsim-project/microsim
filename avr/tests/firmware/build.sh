@@ -82,6 +82,10 @@ avr-gcc -mmcu=atmega32u4 -Os -Wall -Wextra -o usb-device-32u4.elf usb-device.c
 avr-gcc -mmcu=atmega16u2 -Os -Wall -Wextra -o usb-device-16u2.elf usb-device.c
 avr-gcc -mmcu=atmega32u4 -DLOW_SPEED -Os -Wall -Wextra -o usb-device-low-speed.elf usb-device.c
 
+# What the ATmega32U4's datasheet leaves open about its USB controller. A test
+# to run on a board with usb-measure.py: see the source.
+avr-gcc -mmcu=atmega32u4 -DF_CPU=16000000UL -Os -Wall -Wextra -o usb-measure.elf usb-measure.c
+
 # What follows builds from Arduino's core for AVR and two versions of LUFA, which
 # are submodules.
 vendor=$(cd ../../.. && pwd)/vendor

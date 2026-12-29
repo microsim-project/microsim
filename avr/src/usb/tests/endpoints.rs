@@ -194,19 +194,19 @@ fn an_in_endpoint_offers_a_free_bank_once_configured() {
 
 /// Section 22.13: an OUT endpoint's RXOUTI, FIFOCON and RWAL are set as the
 /// host fills a bank. Until then UEINTX is clear and there is nothing to
-/// read: the datasheet does not say what reading UEDATX does then, and it
-/// faults. Section 22.18.2: TXINI "is inactive (cleared) if the endpoint is
-/// an OUT endpoint".
+/// read. The datasheet does not say what reading UEDATX does then. On an
+/// ATmega32U4 on a Pro Micro board it gives values that mean nothing: a
+/// finding. Section 22.18.2: TXINI "is inactive (cleared) if the endpoint is an
+/// OUT endpoint".
 #[test]
 fn an_out_endpoint_has_no_data_until_the_host_sends_some() {
     let mut bench = Bench::enabled();
     bench.activate(2, BULK, epsize(64), 0).unwrap();
     assert_eq!(bench.ueintx(), 0);
     assert_eq!(bench.byte_count(), 0);
-    let fault = PeripheralFault::Undefined {
-        what: "reading UEDATX with no data in the USB endpoint's bank (UEINTX RWAL)",
-    };
-    assert_eq!(bench.read(UEDATX, 0), Err(fault));
+    assert_eq!(bench.read(UEDATX, 0), Ok(0));
+    let by = "reading UEDATX with no data in the USB endpoint's bank (UEINTX RWAL)";
+    assert_eq!(bench.findings, [Finding::undefined_register(bench.findings[0].time, by)]);
     assert_eq!(bench.write(UEDATX, 0, 0), undefined("writing UEDATX of a USB OUT endpoint"));
 }
 
@@ -340,15 +340,32 @@ fn killbk_kills_the_last_bank_handed_over() {
     assert_eq!(bench.ueintx() & UEINTX_TXINI, UEINTX_TXINI);
 }
 
+/// Section 22.18.2: CURRBK is the current bank. The datasheet does not say
+/// which that is after KILLBK, if the CPU has not written to its own. An
+/// ATmega32U4 on a Pro Micro board goes back to the killed one.
+#[test]
+fn killbk_goes_back_to_the_killed_bank() {
+    let mut bench = Bench::with_in_endpoint(2, 2);
+    bench.fill(3);
+    bench.send().unwrap();
+    assert_eq!(bench.read(UESTA1X, 0), Ok(1));
+    bench.write(UEINTX, !0, 0).unwrap();
+    assert_eq!(bench.read(UESTA1X, 0), Ok(0));
+    assert_eq!((bench.nbusybk(), bench.byte_count()), (0, 0));
+    assert_eq!(bench.ueintx(), UEINTX_FIFOCON | UEINTX_RWAL | UEINTX_TXINI);
+}
+
 /// The abort flow of section 22.14.1.1 kills banks only while NBUSYBK is
 /// not 0. The datasheet does not say what KILLBK does to bytes that the CPU
-/// has written but not handed over, with no busy bank: it faults.
+/// has written but not handed over, with no busy bank. An ATmega32U4 on a Pro
+/// Micro board keeps them.
 #[test]
-fn killbk_with_only_the_cpus_bank_written_faults() {
+fn killbk_with_only_the_cpus_bank_written_does_nothing() {
     let mut bench = Bench::with_in_endpoint(1, 1);
     bench.write(UEDATX, 0x55, 0).unwrap();
-    let fault = undefined("killing a bank of a USB IN endpoint with no busy bank (UEINTX KILLBK)");
-    assert_eq!(bench.write(UEINTX, UEINTX_FIFOCON | UEINTX_KILLBK | UEINTX_TXINI, 0), fault);
+    let before = bench.ueintx();
+    bench.write(UEINTX, UEINTX_FIFOCON | UEINTX_KILLBK | UEINTX_TXINI, 0).unwrap();
+    assert_eq!((bench.ueintx(), bench.byte_count()), (before, 1));
 }
 
 /// Section 22.18.2: KILLBK is set "to kill the last written bank". With none
@@ -602,7 +619,8 @@ fn a_control_endpoint_offers_its_bank_without_fifocon_and_rwal() {
     assert_eq!(bench.ueintx(), UEINTX_TXINI);
     bench.fill(3);
     assert_eq!(bench.byte_count(), 3);
-    assert_eq!(bench.read(UEDATX, 0), Err(PeripheralFault::Undefined { what: NO_DATA }));
+    assert_eq!(bench.read(UEDATX, 0), Ok(0));
+    assert_eq!(bench.findings.len(), 1, "there is nothing to read");
     // Clearing FIFOCON, which is 0, does nothing.
     bench.write(UEINTX, !UEINTX_FIFOCON, 0).unwrap();
     assert_eq!((bench.ueintx(), bench.nbusybk()), (UEINTX_TXINI, 0));

@@ -62,6 +62,25 @@ fn plock_is_set_1_ms_after_plle() {
     assert_eq!(pll.read(PLLCSR, at_us(1_010)), enable | PLLCSR_PLOCK);
 }
 
+/// The datasheets do not say what PLOCK reads after a sleep mode that stops the
+/// PLL's input. On an ATmega32U4 on a Pro Micro board it reads 1 as soon as the
+/// CPU runs again after power-down mode. A PLL that had yet to lock starts
+/// over.
+#[test]
+fn a_locked_pll_has_its_lock_as_the_chip_wakes() {
+    let enable = PLLCSR_PINDIV | PLLCSR_PLLE;
+    for (slept_at, locked_at) in [(2_000, 9_000), (500, 10_000)] {
+        let (mut pll, mut switch) = pll();
+        pll.write(PLLCSR, enable, Time::ZERO, &mut switch).unwrap();
+        assert_eq!(pll.halt(false, at_us(slept_at)), Ok(true));
+        assert_eq!(pll.read(PLLCSR, at_us(8_000)), enable);
+        assert_eq!(pll.usb_clock(), UsbClock::Stopped);
+        assert!(pll.resume(at_us(9_000)));
+        assert_eq!(pll.read(PLLCSR, at_us(locked_at)), enable | PLLCSR_PLOCK);
+        assert_eq!(pll.read(PLLCSR, at_us(locked_at - 1)), enable);
+    }
+}
+
 /// Section 6.11.5: "To clear PLOCK, clear PLLE."
 #[test]
 fn clearing_plle_clears_plock() {

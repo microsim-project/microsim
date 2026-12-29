@@ -23,5 +23,6 @@ mod leonardo;
 mod serial_echo;
 mod simavr_diff;
 mod usb_device;
+mod usb_measure;
 mod usb_serial;
 mod witness;
