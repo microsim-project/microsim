@@ -506,6 +506,39 @@ fn some_registers_ignore_writes() {
     }
 }
 
+/// RM0456 rev 7 sections 11.8.7 and 11.8.8: a bus clock may be off "when none
+/// of the" bus's "peripherals are used and when their clocks are disabled".
+/// The caches, the flash and the SRAMs go on.
+#[test]
+fn the_clock_of_a_bus_without_peripherals_may_be_off() {
+    let mut mcu = chip();
+    let used = "switching off the clock of a bus (RCC_CFGR2 or RCC_CFGR3) with a peripheral on it \
+                enabled";
+    let stopped = "enabling a peripheral on a bus whose clock is off (RCC_CFGR2 or RCC_CFGR3)";
+    // CRC, GPIOA, OCTOSPI1, TIM2, I2C4, USART1 and SPI3.
+    for (register, bit, enr, enable) in [
+        (reg::CFGR2, 1 << 16, reg::AHB1ENR, 1 << 12),
+        (reg::CFGR2, 1 << 17, reg::AHB2ENR1, 1),
+        (reg::CFGR2, 1 << 18, reg::AHB2ENR2, 1 << 4),
+        (reg::CFGR2, 1 << 19, reg::APB1ENR1, 1),
+        (reg::CFGR2, 1 << 19, reg::APB1ENR2, 1 << 1),
+        (reg::CFGR2, 1 << 20, reg::APB2ENR, 1 << 14),
+        (reg::CFGR3, 1 << 17, reg::APB3ENR, 1 << 5),
+    ] {
+        let old = read(&mut mcu, enr);
+        write(&mut mcu, enr, old | enable).unwrap();
+        assert_eq!(write(&mut mcu, register, bit), refusal(used), "{enr:#x}");
+        write(&mut mcu, enr, old).unwrap();
+        write(&mut mcu, register, bit).unwrap();
+        assert_eq!(read(&mut mcu, register), bit);
+        assert_eq!(write(&mut mcu, enr, old | enable), refusal(stopped), "{enr:#x}");
+        write(&mut mcu, enr, old).unwrap();
+        write(&mut mcu, register, 0).unwrap();
+        write(&mut mcu, enr, old | enable).unwrap();
+        write(&mut mcu, enr, old).unwrap();
+    }
+}
+
 #[test]
 fn what_rcc_does_not_model_is_refused() {
     let mut mcu = chip();
@@ -521,9 +554,9 @@ fn what_rcc_does_not_model_is_refused() {
         (reg::ICSCR2, 0, "trimming the MSI (RCC_ICSCR2)"),
         (reg::ICSCR3, 0, "trimming the HSI16 (RCC_ICSCR3 HSITRIM)"),
         (reg::CFGR1, 1 << 8, RESERVED),
-        (reg::CFGR2, 1 << 16, "switching off the clock of a whole bus (RCC_CFGR2 or RCC_CFGR3)"),
         (reg::CFGR2, 1 << 14, RESERVED),
         (reg::CFGR3, 1, RESERVED),
+        (reg::CFGR3, 1 << 16, "switching off the clock of AHB3 (RCC_CFGR3 AHB3DIS), RCC's own"),
         (reg::PLL2CFGR, 1 << 12, RESERVED),
         (reg::PLL3CFGR, 1 << 12, RESERVED),
         (reg::PLL3DIVR, 1 << 23, RESERVED),

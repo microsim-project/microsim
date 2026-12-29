@@ -167,10 +167,16 @@ fn a_peripheral_on_msik_follows_it() {
     mcu.write(SPI3, Size::Word, 1 << 12).unwrap();
     mcu.write(SPI3 + 8, Size::Word, 0b111 << 28 | 7).unwrap();
     mcu.write(SPI3 + 12, Size::Word, 1 << 31 | 1 << 26 | 1 << 22 | 1 << 17).unwrap();
-    for (cr, bits_7_ps) in
-        [(CR, 448_000_000_u64), (FOR_MSIK, 448_258_197), (CR | MSIPLLSEL, 448_000_000)]
-    {
-        write(&mut mcu, reg::CR, cr).unwrap();
+    let (free, locked) = (448_000_000_u64, 448_258_197);
+    for (register, value, bits_7_ps) in [
+        (reg::CR, CR, free),
+        (reg::CR, FOR_MSIK, locked),
+        (reg::CR, CR, free),
+        (reg::CR, FOR_MSIK, locked),
+        // The LSE goes off, and the mode with it.
+        (reg::BDCR, 0, free),
+    ] {
+        write(&mut mcu, register, value).unwrap();
         // SPE and CSTART.
         for cr1 in [1 << 12 | 1, 1 << 12 | 1 | 1 << 9] {
             mcu.write(SPI3, Size::Word, cr1).unwrap();
@@ -203,4 +209,12 @@ fn an_lptim_on_msik_refuses_a_change_of_the_mode() {
     assert_eq!(write(&mut mcu, reg::BDCR, 0), refusal(what));
     // MSIS going to MSIRC1 or from it leaves MSIK as it is.
     write(&mut mcu, reg::ICSCR1, ranges(5, 4)).unwrap();
+    // In MSIS's PLL mode it does not.
+    let mut mcu = with_lse();
+    write(&mut mcu, reg::ICSCR1, ranges(4, 4)).unwrap();
+    write(&mut mcu, reg::CR, FOR_MSIS).unwrap();
+    write(&mut mcu, 0xA8, 1 << 11).unwrap();
+    pass(&mut mcu, Time::from_us(10));
+    mcu.write(LPTIM1 + 0x10, Size::Word, 1).unwrap();
+    assert_eq!(write(&mut mcu, reg::ICSCR1, ranges(8, 4)), refusal(what));
 }

@@ -66,7 +66,9 @@
 //! The enable registers switch the clock gates of the peripherals, from
 //! [`Description::gates`], and the reset registers hold peripherals in reset
 //! (see [`crate::peripheral_reset`]). The clocks of the SRAMs may not be
-//! switched off, nor that of the flash, whose power-down mode has no model. The
+//! switched off, nor that of the flash, whose power-down mode has no model.
+//! RCC_CFGR2 and RCC_CFGR3 can switch off the clock of a whole bus, but for
+//! AHB3, which is RCC's own, while no peripheral on it is enabled. The
 //! registers for the clocks in Sleep and Stop mode, the SMENRs, keep their
 //! reset values, as the model does not stop a clock there: changing one is a
 //! fault. RCC_SRDAMR is kept. Its RTCAPBAMEN lets the RTC wake the chip from
@@ -108,7 +110,7 @@
 //!
 //! Not modelled, and a fault: the clock security system, the trimming of the
 //! MSI and the HSI16, SysTick on another clock,
-//! switching off the clock of a whole bus, setting an enable bit again before
+//! setting an enable bit again before
 //! its ready flag drops, privileged access only (RCC_PRIVCFGR's NSPRIV),
 //! reserved values, setting reserved bits, and in RCC_BDCR the LSE's security
 //! system, the HSE as the clock of the RTC and the TAMP, and BDRST while the
@@ -172,7 +174,12 @@ pub mod reg {
     pub const CICR: u32 = 0x58;
     pub const AHB1ENR: u32 = 0x88;
     pub const AHB2ENR1: u32 = 0x8C;
+    pub const AHB2ENR2: u32 = 0x90;
     pub const AHB3ENR: u32 = 0x94;
+    pub const APB1ENR1: u32 = 0x9C;
+    pub const APB1ENR2: u32 = 0xA0;
+    pub const APB2ENR: u32 = 0xA4;
+    pub const APB3ENR: u32 = 0xA8;
     pub const AHB1SMENR: u32 = 0xB0;
     pub const AHB2SMENR1: u32 = 0xB4;
     pub const AHB2SMENR2: u32 = 0xB8;
@@ -276,11 +283,37 @@ pub const PLL1: u32 = 0b11;
 const HPRE: u32 = 0b1111;
 const PPRE1: u32 = 0b111 << 4;
 const PPRE2: u32 = 0b111 << 8;
-/// AHB1DIS, AHB2DIS1, AHB2DIS2, APB1DIS and APB2DIS.
-const CFGR2_DIS: u32 = 0b1_1111 << 16;
 const PPRE3: u32 = 0b111 << 4;
-/// AHB3DIS and APB3DIS.
-const CFGR3_DIS: u32 = 0b11 << 16;
+/// A bit of RCC_CFGR2 or RCC_CFGR3, `register`, that switches off a bus.
+struct BusDisable {
+    register: u32,
+    bit: u32,
+    /// An enable register of the bus, and the enables there that the bit leaves
+    /// alone.
+    enables: u32,
+    kept: u32,
+}
+
+const fn bus(register: u32, bit: u32, enables: u32, kept: u32) -> BusDisable {
+    BusDisable { register, bit, enables, kept }
+}
+
+/// AHB1DIS, AHB2DIS1, AHB2DIS2, APB1DIS and APB2DIS in RCC_CFGR2, and APB3DIS
+/// in RCC_CFGR3.
+const BUSES_DIS: [BusDisable; 7] = [
+    // FLASHEN, BKPSRAMEN, DCACHE1EN and SRAM1EN.
+    bus(reg::CFGR2, 1 << 16, reg::AHB1ENR, 1 << 8 | 0b1101 << 28),
+    // SRAM2EN and SRAM3EN.
+    bus(reg::CFGR2, 1 << 17, reg::AHB2ENR1, 0b11 << 30),
+    bus(reg::CFGR2, 1 << 18, reg::AHB2ENR2, 0),
+    bus(reg::CFGR2, 1 << 19, reg::APB1ENR1, 0),
+    bus(reg::CFGR2, 1 << 19, reg::APB1ENR2, 0),
+    bus(reg::CFGR2, 1 << 20, reg::APB2ENR, 0),
+    bus(reg::CFGR3, 1 << 17, reg::APB3ENR, 0),
+];
+const CFGR2_DIS: u32 = 0b1_1111 << 16;
+const AHB3DIS: u32 = 1 << 16;
+const APB3DIS: u32 = 1 << 17;
 
 // RCC_CIER, RCC_CIFR and RCC_CICR, sections 11.8.18 to 11.8.20.
 pub const LSIRDYF: u32 = 1 << 0;
@@ -591,6 +624,16 @@ impl Tree {
             0 => self.first_ranges,
             _ => [self.icscr1 >> 28, self.icscr1 >> 24 & 0b1111],
         }
+    }
+
+    /// The bits of the enable register at `offset` that enable nothing, as
+    /// RCC_CFGR2 or RCC_CFGR3 has the clock of their bus off.
+    fn stopped_enables(self, offset: u32) -> u32 {
+        let is_off = |bus: &&BusDisable| {
+            let value = if bus.register == reg::CFGR2 { self.cfgr2 } else { self.cfgr3 };
+            bus.enables == offset && value & bus.bit != 0
+        };
+        BUSES_DIS.iter().find(is_off).map_or(0, |bus| !bus.kept)
     }
 
     /// The division factors of the APB prescalers.
@@ -1532,11 +1575,21 @@ impl Rcc {
     /// Take a new RCC_CFGR2 or RCC_CFGR3, sections 11.8.7 and 11.8.8, which
     /// `tree` has.
     fn prescalers_write(&mut self, tree: Tree, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if tree.cfgr2 & CFGR2_DIS != 0 || tree.cfgr3 & CFGR3_DIS != 0 {
-            return refused("switching off the clock of a whole bus (RCC_CFGR2 or RCC_CFGR3)");
+        if tree.cfgr3 & AHB3DIS != 0 {
+            return refused("switching off the clock of AHB3 (RCC_CFGR3 AHB3DIS), RCC's own");
         }
-        if tree.cfgr2 & !(HPRE | PPRE1 | PPRE2) != 0 || tree.cfgr3 & !PPRE3 != 0 {
+        if tree.cfgr2 & !(HPRE | PPRE1 | PPRE2 | CFGR2_DIS) != 0
+            || tree.cfgr3 & !(PPRE3 | APB3DIS) != 0
+        {
             return refused(RESERVED);
+        }
+        for enable in &self.enables {
+            if enable.value & tree.stopped_enables(enable.offset) != 0 {
+                return refused(
+                    "switching off the clock of a bus (RCC_CFGR2 or RCC_CFGR3) with a peripheral \
+                     on it enabled",
+                );
+            }
         }
         self.switch(tree, cx)
     }
@@ -1594,6 +1647,11 @@ impl Rcc {
         let mask = enable.gates.iter().fold(enable.memories, |mask, (bit, _)| mask | bit);
         if value & !mask != 0 {
             return refused("setting a reserved bit in an RCC clock enable register");
+        }
+        if value & self.tree.stopped_enables(offset) != 0 {
+            return refused(
+                "enabling a peripheral on a bus whose clock is off (RCC_CFGR2 or RCC_CFGR3)",
+            );
         }
         if !value & enable.memories & !BKPSRAMEN != 0 {
             return refused("switching off the clock of an SRAM");

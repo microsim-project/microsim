@@ -52,6 +52,8 @@ What changes for users of `microsim-stm32`.
   filter's bit. LSIPREDIV divides the LSI by 128.
 - STM32U545: The MSI has its PLL mode, in which the LSE calibrates it, with
   MSIPLLEN, and takes its bias mode's bit.
+- STM32U545: RCC_CFGR2 and RCC_CFGR3 take the bits that switch off the clock of
+  a bus, while no peripheral on it is enabled.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.
