@@ -133,6 +133,7 @@ use crate::rtc::{self, CALENDAR_OVERFLOW};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, pwr};
 
 pub mod input;
+pub mod u5;
 
 pub mod reg {
     pub const CR1: u32 = 0x00;

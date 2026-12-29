@@ -11,8 +11,8 @@ use microsim_desc::Chip;
 use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dbg,
-    dma, exti, flash, gpio, i2c, icache, iwdg, lptim, pwr, ramcfg, rcc, rtc, spi, syscfg, timer,
-    usart, wwdg,
+    dma, exti, flash, gpio, i2c, icache, iwdg, lptim, pwr, ramcfg, rcc, rtc, spi, syscfg, tamp,
+    timer, usart, wwdg,
 };
 
 /// The family file.
@@ -103,11 +103,12 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
     //
     // PWR's is for the wake-up from Stop 3 mode, which has no model (table
     // 110), and RAMCFG's for ECC errors, of which there are none (table 49).
+    // Nothing in the model sets off a tamper, which TAMP's is for.
     let unraised: &[_] = match kind {
         "exti" => exti::u5::UNRAISED,
         "flash" | "rcc" | "rtc" => &["S"],
         "pwr" => &["S3WU"],
-        "ramcfg" => &["global"],
+        "ramcfg" | "tamp" => &["global"],
         _ => &[],
     };
     let (add, registers): (Constructor, _) = match kind {
@@ -130,6 +131,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "rtc" => (RTC, rtc::U5_REGISTERS),
         "spi" => (spi::u5::add, spi::u5::REGISTERS),
         "syscfg" => (syscfg::u5::add, syscfg::u5::REGISTERS),
+        "tamp" => (tamp::u5::add, tamp::u5::REGISTERS),
         "tim1" => (TIM1, timer::u5::TIM1_REGISTERS),
         "tim15" => (TIM15, timer::u5::TIM15_REGISTERS),
         "tim16" => (TIM16, timer::u5::TIM16_REGISTERS),

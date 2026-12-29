@@ -2,7 +2,8 @@
 //!
 //! RCC, PWR, the flash interface, the ICACHE, RAMCFG, the GPIO ports, SYSCFG,
 //! EXTI, DBGMCU, the U(S)ARTs, LPUART1, SPI1 to SPI3, I2C1 to I2C4, TIM1 to
-//! TIM8, TIM15 to TIM17, LPTIM1 to LPTIM4, GPDMA1, LPDMA1, the RTC, the IWDG,
+//! TIM8, TIM15 to TIM17, LPTIM1 to LPTIM4, GPDMA1, LPDMA1, the RTC, TAMP, the
+//! IWDG,
 //! the WWDG and the CRC have models. The other peripherals have none, and stop
 //! the run when touched, naming the register. So do the option bytes'
 //! registers, the backup SRAM, the OTP area, the bootloader and the addresses

@@ -22,6 +22,9 @@ What changes for users of `microsim-stm32`.
 - STM32U545: the RTC has its calendar, both alarms, the wakeup timer and its
   interrupt, on the LSE or the LSI, which RTCSEL and RTCEN in RCC_BDCR give it.
   Binary mode, calibration, the timestamp and the outputs are faults.
+- STM32U545: TAMP has its 32 backup registers, the monotonic counter and the
+  setup of its tampers. The tamper inputs, internal tamper 5, BKERASE and
+  BKBLOCK are faults, as a tamper erases SRAM2 too.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.
