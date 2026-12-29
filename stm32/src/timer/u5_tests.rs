@@ -7,6 +7,7 @@ use super::*;
 
 mod clocks;
 mod dead_time;
+mod dithering;
 mod encoder;
 mod pulse;
 
@@ -112,17 +113,6 @@ fn a_timer_of_the_u545_runs_at_twice_a_divided_pclk1() {
         pass(&mut mcu, Time::from_ms(1));
         assert!(TIM6.read(&mut mcu, reg::CNT).abs_diff(khz) <= 1, "{ppre1:03b}");
     }
-}
-
-/// RM0456 rev 7 section 57.3.4: DITHEN has "the actual ARR value slightly
-/// changed" over 16 periods, and only then is ARR 20 bits (section 57.4.8).
-#[test]
-fn dithering_is_refused() {
-    let mut mcu = chip();
-    TIM6.enable(&mut mcu);
-    TIM6.refuses(&mut mcu, reg::CR1, 1 << 12, "a timer's dithering mode (TIMx_CR1 DITHEN)");
-    let what = "bits 19:16 of TIMx_ARR, which a timer uses for dithering alone";
-    TIM6.refuses(&mut mcu, reg::ARR, 1 << 16, what);
 }
 
 /// RM0456 rev 7 section 57.4: "The peripheral registers can be accessed by
@@ -325,7 +315,6 @@ fn what_the_timers_of_the_u545_add_is_refused_by_name() {
     let mut mcu = chip();
     TIM2.enable(&mut mcu);
     for (offset, value, what) in [
-        (0x00, 1 << 12, "a timer's dithering mode (TIMx_CR1 DITHEN)"),
         (0x04, 1 << 25 | 1 << 4, "a reserved TIMx_CR2 MMS value"),
         (0x08, 1 << 16 | 0b001, "timer combined gated and reset mode (TIMx_SMCR SMS)"),
         (
@@ -449,7 +438,6 @@ fn tim15_of_the_u545_counts_the_periods_of_tim16() {
 fn what_tim15_and_tim16_of_the_u545_add_is_refused_by_name() {
     let breaks = "a comparator or MDF1 as a timer break input (BKCMPxE, BK2CMPxE)";
     for (timer, offset, value, what) in [
-        (TIM15, 0x00, 1 << 12, "a timer's dithering mode (TIMx_CR1 DITHEN)"),
         (TIM15, 0x08, 0b0011, "a reserved TIMx_SMCR SMS value"),
         (TIM15, 0x08, 1 << 25, "a reserved bit of TIMx_SMCR"),
         (TIM15, 0x04, 1 << 25, "a reserved bit of TIMx_CR2"),

@@ -344,14 +344,20 @@
 //! it. With TI1S and the reset mode, that is the interface to Hall sensors
 //! (section 17.3.25).
 //!
+//! The second generation has dithering, which lengthens some of 16 periods of
+//! ARR and CCRx by a cycle (RM0456 rev 7 section 54.3.13).
+// TODO: measure on hardware where the pattern starts (the model: at the first
+// period after an update by UG, and it goes on when CEN stops the counter), and
+// whether a new value of ARR or CCRx restarts it (the model: no).
+//!
 //! Not modelled, and a fault when selected: encoder modes 1 and 2 but on the
-//! second generation, ETR's
-//! sources on the chip, OCREF clear by a comparator, retriggerable one-pulse
-//! mode 2 counting down, a combined PWM mode whose neighbour is not in the
-//! opposite PWM mode, the core's accesses to TIMx_DMAR, which the
-//! manual describes only for the DMA, but for the G071's TIM1, TIM2 and TIM3,
-//! and on those in the middle of a DMA burst, a burst that reaches TIMx_DCR
-//! or TIMx_DMAR, CCxNE on a channel that captures,
+//! second generation, the second generation's index input, dithering where the
+//! counter does not count whole periods, ETR's sources on the chip, OCREF clear
+//! by a comparator, retriggerable one-pulse mode 2 counting down, a combined
+//! PWM mode whose neighbour is not in the opposite PWM mode, the core's
+//! accesses to TIMx_DMAR, which the manual describes only for the DMA, but for
+//! the G071's TIM1, TIM2 and TIM3, and on those in the middle of a DMA burst, a
+//! burst that reaches TIMx_DCR or TIMx_DMAR, CCxNE on a channel that captures,
 //! break 2 without OSSI and OSSR set (BK2E, B2G), the system break sources,
 //! none of which arises (a lockup ends the run, RCC refuses the clock security
 //! system but on the U5, the option bytes as shipped leave the SRAM parity
@@ -471,8 +477,15 @@ pub const ARPE: u32 = 1 << 7;
 pub const CKD: u32 = 0b11 << 8;
 pub const UIFREMAP: u32 = 1 << 11;
 pub const DITHEN: u32 = 1 << 12;
-/// The bits of TIMx_ARR and TIMx_CCRx that only dithering uses.
+/// The bits of a 16-bit timer's TIMx_ARR and TIMx_CCRx that only dithering
+/// uses.
 const DITHERED: u32 = 0xF << 16;
+
+/// The periods in which dithering adds one to ARR or CCRx: those whose number
+/// here the four fractional bits reach. RM0456 rev 7 table 545 gives them for
+/// 16 periods, and table 546 for 8 centre-aligned ones, counting up and down,
+/// which come to the same.
+const PATTERN: [u32; 16] = [1, 9, 5, 13, 3, 11, 7, 15, 2, 10, 6, 14, 4, 12, 8, 16];
 
 /// CMS values, section 18.4.1.
 pub mod cms {
@@ -2852,6 +2865,16 @@ struct Request {
     overrun: bool,
 }
 
+/// What dithering makes ARR from, and its place in the pattern.
+#[derive(Clone)]
+struct Dither {
+    /// The active ARR, with the fraction. [`Channel::ccr_active`] is the same
+    /// for a CCRx.
+    arr: u32,
+    /// The period of [`PATTERN`], from 0.
+    period: usize,
+}
+
 /// The dead-times.
 #[derive(Clone, Default)]
 struct DeadTime {
@@ -2883,7 +2906,9 @@ struct Channel {
     /// The preload register, as firmware reads and writes it. An input
     /// channel captures into it.
     ccr: u32,
-    /// The active register, which the comparison uses.
+    /// The active register, and the value the comparison uses, which differs
+    /// with dithering.
+    ccr_active: u32,
     ccr_now: u32,
     /// The output reference, OCxREF.
     ocref: bool,
@@ -2917,6 +2942,7 @@ impl Channel {
             output,
             complement,
             ccr: 0,
+            ccr_active: 0,
             ccr_now: 0,
             ocref: false,
             compare: false,
@@ -3032,6 +3058,7 @@ pub struct Regs {
     /// The active registers, which the counter uses.
     psc_now: u32,
     arr_now: u32,
+    dither: Dither,
     /// The cycle at which each flag of TIMx_SR was set, by bit.
     raised_at: [u64; 24],
     /// HCLK cycles per CK_PSC cycle, from the clock tree when CEN is set.
@@ -3186,6 +3213,7 @@ impl Regs {
             arr: caps.reload,
             psc_now: 0,
             arr_now: caps.reload,
+            dither: Dither { arr: caps.reload, period: 0 },
             raised_at: [0; 24],
             ck_psc: 1,
             held: false,
@@ -3515,6 +3543,9 @@ impl Regs {
             self.pulse_trigger(mms::UPDATE, cycle);
             self.raise(UIF, cycle);
         }
+        if wrapped && self.cr1 & DITHEN != 0 {
+            self.dither_step();
+        }
         if wrapped && !centre && counting_down {
             // Section 18.3.2: "the auto-reload is updated before the counter
             // is reloaded".
@@ -3564,7 +3595,7 @@ impl Regs {
     /// OCxREF in the output compare modes (section 18.4.7).
     fn act_on_match(&mut self, index: usize, cycle: u64) {
         let mode = self.mode(index);
-        if mode == mode::PULSE_ON_COMPARE && self.generator.ecr & PW != 0 {
+        if mode == mode::PULSE_ON_COMPARE {
             self.generator.started = Some(cycle);
             self.channels[index].ocref = true;
         }
@@ -3660,13 +3691,14 @@ impl Regs {
     /// break requested, MOE is set (section 20.6.14). With OPM set, the counter
     /// stops.
     fn update(&mut self) {
-        (self.psc_now, self.arr_now) = (self.psc, self.arr);
+        (self.psc_now, self.dither.arr) = (self.psc, self.arr);
         self.dead_time_take();
         self.grouped_now = self.grouped;
         self.pulsing = false;
         for channel in &mut self.channels {
-            channel.ccr_now = channel.ccr;
+            channel.ccr_active = channel.ccr;
         }
+        self.dither_follow();
         // Section 20.6.14: AOE sets MOE "if the break input is not be
         // active".
         if self.bdtr & AOE != 0 && !self.breaking() && !self.holds_restart() {
@@ -3675,6 +3707,143 @@ impl Regs {
         if self.cr1 & OPM != 0 {
             self.cr1 &= !CEN;
         }
+    }
+
+    // ---- dithering ----
+
+    /// What `raw`, an active ARR or CCRx, is in this period, with TIMx_CR1 at
+    /// `cr1`: with dithering, "the four LSBs are coding for the enhanced
+    /// resolution part (fractional part)", which adds "or not one timer clock
+    /// period" as [`PATTERN`] has it (RM0456 rev 7 section 54.3.13).
+    fn dithered(&self, raw: u32, cr1: u32) -> u32 {
+        if cr1 & DITHEN == 0 {
+            return raw;
+        }
+        let period = if cr1 & CMS != 0 {
+            self.dither.period & !1 | usize::from(self.down)
+        } else {
+            self.dither.period
+        };
+        (raw >> 4) + u32::from(raw & 0xF >= PATTERN[period])
+    }
+
+    /// Have the active ARR and CCRx act as this period has them.
+    fn dither_follow(&mut self) {
+        self.arr_now = self.dithered(self.dither.arr, self.cr1);
+        for index in 0..self.channels.len() {
+            let ccr = self.dithered(self.channels[index].ccr_active, self.cr1);
+            self.channels[index].ccr_now = ccr;
+        }
+    }
+
+    /// The counter has wrapped or turned: go on to the next period of the
+    /// pattern.
+    fn dither_step(&mut self) {
+        self.dither.period = match (self.centre(), self.down) {
+            (false, _) => self.dither.period + 1,
+            (true, true) => self.dither.period,
+            (true, false) => (self.dither.period & !1) + 2,
+        } % PATTERN.len();
+        self.dither_follow();
+    }
+
+    /// Refuse `value` for TIMx_ARR or a TIMx_CCRx where the timer has no such
+    /// value with TIMx_CR1 at `cr1`. `what` is the fault of the bits that only
+    /// dithering uses.
+    fn dither_range_check(
+        &self,
+        value: u32,
+        cr1: u32,
+        what: &'static str,
+    ) -> Result<(), PeripheralFault> {
+        let short = self.caps.counter <= 0xFFFF;
+        let dithers = self.caps.generation == Generation::Second;
+        if cr1 & DITHEN == 0 {
+            if dithers && short && value & DITHERED != 0 {
+                return Err(PeripheralFault::Unmodelled { what });
+            }
+        } else if value > if short { 0xF_FFEF } else { 0xFFFF_FFEF } {
+            // Section 54.3.13: "The maximum TIMx_ARR and TIMxCCRy values are
+            // limited to 0xFFFEF in dithering mode", and section 55.4.10 for 32
+            // bits.
+            return Err(PeripheralFault::Unmodelled {
+                what: "a TIMx_ARR or TIMx_CCRx above the limit of dithering",
+            });
+        }
+        Ok(())
+    }
+
+    /// Refuse the TIMx_ARR `arr` with TIMx_CR1 at `cr1` if it blocks the
+    /// counter, or if the manual does not say what dithering does with it.
+    pub(super) fn reload_check(&self, arr: u32, cr1: u32) -> Result<(), PeripheralFault> {
+        self.dither_range_check(arr, cr1, DITHERED_ARR)?;
+        let dithers = cr1 & DITHEN != 0;
+        if arr >> if dithers { 4 } else { 0 } == 0 {
+            // Section 18.4.15: "The counter is blocked while the
+            // auto-reload value is null."
+            return Err(PeripheralFault::Unmodelled {
+                what: "a timer auto-reload value of 0, which blocks the counter",
+            });
+        }
+        if dithers && cr1 & CMS != 0 && arr & 0xF != 0 {
+            // Table 546 has the pattern "in center-aligned PWM mode" for CCRx
+            // alone.
+            return Err(PeripheralFault::Unmodelled {
+                what: "a dithered TIMx_ARR in centre-aligned mode",
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether DITHEN can become as `cr1`, a value for TIMx_CR1, has it.
+    fn dithen_check(&self, cr1: u32) -> Result<(), PeripheralFault> {
+        let dithers = cr1 & DITHEN != 0;
+        if (cr1 ^ self.cr1) & DITHEN == 0 {
+            return Ok(());
+        }
+        let what = if self.running() {
+            // Section 54.6.1: "The DITHEN bit can only be modified when CEN bit
+            // is reset."
+            "changing TIMx_CR1 DITHEN while the counter runs"
+        } else if !dithers && self.cr1 & ARPE != 0 {
+            // Section 54.3.13: "CEN and ARPE bits must be reset" first.
+            "clearing TIMx_CR1 DITHEN while ARPE is set"
+        } else {
+            for channel in &self.channels {
+                for ccr in [channel.ccr, channel.ccr_active] {
+                    self.dither_range_check(ccr, cr1, DITHERED_CCR)?;
+                }
+            }
+            if dithers {
+                // TIM2's TIMx_ARR resets to a value above the limit, which
+                // matters once the counter starts.
+                return Ok(());
+            }
+            return self.dither_range_check(self.arr, cr1, DITHERED_ARR);
+        };
+        Err(PeripheralFault::Unmodelled { what })
+    }
+
+    /// Refuse what the manual does not describe dithering with: a counter that
+    /// restarts or turns otherwise than at the end of a period, and the
+    /// retriggerable one-pulse modes, whose CCRx are 0 or at ARR.
+    fn dither_check(&self, cr1: u32, smcr: u32, ccmr: [u32; 3]) -> Result<(), PeripheralFault> {
+        if cr1 & DITHEN == 0 {
+            return Ok(());
+        }
+        let retriggerable = |index: usize| {
+            let output = ccmr[index / 2] & ccmr_bit(index + 1, CC1S) == 0;
+            let mode = mode_of(ccmr, index);
+            output && matches!(mode, mode::RETRIGGERABLE_1 | mode::RETRIGGERABLE_2)
+        };
+        let what = if slave::restarts(smcr) {
+            "a timer's dithering with a slave mode that resets the counter or an encoder mode"
+        } else if (0..self.channels.len()).any(retriggerable) {
+            "a timer's dithering with a retriggerable one-pulse mode"
+        } else {
+            return Ok(());
+        };
+        Err(PeripheralFault::Unmodelled { what })
     }
 
     /// Compare CNT with each CCRx again, which in PWM mode moves OCxREF when
@@ -4154,7 +4323,10 @@ impl Regs {
     /// and CCxOF if CCxIF was set already (section 18.3.5).
     fn capture_now(&mut self, index: usize, cycle: u64) {
         let n = index + 1;
-        self.channels[index].ccr = self.cnt;
+        // RM0456 rev 7 section 54.6.16: "The register holds the capture in
+        // CCR1\[19:4\]. The CCR1\[3:0\] bits are reset."
+        let shift = if self.cr1 & DITHEN != 0 { 4 } else { 0 };
+        self.channels[index].ccr = self.cnt << shift;
         if self.sr & ccif(n) != 0 {
             self.raise(ccof(n), cycle);
         }
@@ -4477,20 +4649,7 @@ impl Regs {
                 self.psc = value;
             }
             reg::ARR => {
-                reserved(value, caps.counter, "a reserved bit of TIMx_ARR")?;
-                if value == 0 {
-                    // Section 18.4.15: "The counter is blocked while the
-                    // auto-reload value is null."
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "a timer auto-reload value of 0, which blocks the counter",
-                    });
-                }
-                self.pulses_check(self.control(), value)?;
-                if self.cr1 & ARPE == 0 {
-                    self.arr_check(value)?;
-                    self.arr_now = value;
-                }
-                self.arr = value;
+                self.arr_write(value)?;
             }
             register if self.channel_of(register).is_some() => {
                 self.ccr_write(self.channel_of(register).unwrap(), value, cx.cycle)?;
@@ -4711,7 +4870,8 @@ impl Regs {
     fn ccr_write(&mut self, index: usize, value: u32, cycle: u64) -> Result<(), PeripheralFault> {
         let grouped = if index == 4 { value & GC5C } else { 0 };
         let value = value & !grouped;
-        reserved(value, self.caps.counter, "a reserved bit of TIMx_CCRx")?;
+        self.dither_range_check(value, self.cr1, DITHERED_CCR)?;
+        reserved(value, self.value_bits(), "a reserved bit of TIMx_CCRx")?;
         if self.is_input(index) {
             // Section 18.4.16: "The TIMx_CCR1 register is read-only
             // and cannot be programmed."
@@ -4731,11 +4891,30 @@ impl Regs {
         }
         self.channels[index].ccr = value;
         if self.ccmr[index / 2] & ccmr_bit(index + 1, OC1PE) == 0 {
-            self.channels[index].ccr_now = value;
+            self.channels[index].ccr_active = value;
+            self.dither_follow();
             self.rematch(cycle);
             self.compare();
         }
         Ok(())
+    }
+
+    fn arr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        self.reload_check(value, self.cr1)?;
+        reserved(value, self.value_bits(), "a reserved bit of TIMx_ARR")?;
+        self.pulses_check(self.control(), value)?;
+        if self.cr1 & ARPE == 0 {
+            self.arr_check(self.dithered(value, self.cr1))?;
+            self.dither.arr = value;
+            self.dither_follow();
+        }
+        self.arr = value;
+        Ok(())
+    }
+
+    /// The bits that TIMx_ARR and the TIMx_CCRx have.
+    fn value_bits(&self) -> u32 {
+        self.caps.counter | if self.cr1 & DITHEN != 0 { DITHERED } else { 0 }
     }
 
     /// Have the GC5Cx of the channels without preload act. Section 17.4.24:
@@ -4958,9 +5137,9 @@ impl Regs {
     }
 
     fn cr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & !self.caps.cr1 != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of TIMx_CR1" });
-        }
+        let dithen = if self.caps.generation == Generation::Second { DITHEN } else { 0 };
+        reserved(value, self.caps.cr1 | dithen, "a reserved bit of TIMx_CR1")?;
+        self.dithen_check(value)?;
         if value & CKD == CKD {
             return Err(PeripheralFault::Unmodelled { what: "the reserved TIMx_CR1 CKD value 11" });
         }
@@ -4994,19 +5173,24 @@ impl Regs {
                 what: "changing TIMx_CR1 DIR while the counter runs",
             });
         }
-        if value & ARPE == 0 && self.arr != self.arr_now {
-            self.arr_check(self.arr)?;
+        let arr = if value & ARPE == 0 { self.arr } else { self.dither.arr };
+        if !running && value & CEN != 0 {
+            self.reload_check(arr, value)?;
         }
-        let arr_now = if value & ARPE == 0 { self.arr } else { self.arr_now };
+        let arr_now = self.dithered(arr, value);
+        if arr_now != self.arr_now {
+            self.arr_check(arr_now)?;
+        }
         let start = !running && value & CEN != 0;
         if start && centre && (if down { self.cnt == 0 } else { self.cnt >= arr_now }) {
             return Err(PeripheralFault::Unmodelled {
                 what: "starting centre-aligned counting where the counter turns",
             });
         }
-        self.arr_now = arr_now;
+        self.dither.arr = arr;
         self.cr1 = value & !(DIR | CEN) | self.cr1 & CEN;
         self.down = down;
+        self.dither_follow();
         self.enable(value & CEN != 0, cx);
         self.clock_follow(cx);
         self.compare();
@@ -5063,6 +5247,7 @@ impl Regs {
     fn update_generate(&mut self, cycle: u64) {
         // Section 20.4.3: "the repetition counter is reloaded".
         self.repetitions = self.rcr;
+        self.dither.period = 0;
         self.pulse_trigger(mms::RESET, cycle);
         if self.cr1 & UDIS == 0 {
             self.update();
@@ -5075,6 +5260,7 @@ impl Regs {
             // Section 18.3.2: "the counter restarts counting from 0".
             self.down = false;
         }
+        self.dither_follow();
         self.cnt = if self.down { self.arr_now } else { 0 };
         self.rematch(cycle);
         self.prescaled = 0;
@@ -5233,9 +5419,10 @@ impl Regs {
                 _ => {}
             }
             if ccmr[index / 2] & ccmr_bit(index + 1, OC1PE) == 0 {
-                channel.ccr_now = channel.ccr;
+                channel.ccr_active = channel.ccr;
             }
         }
+        self.dither_follow();
         self.group_at_once();
         self.rematch(cx.cycle);
         self.compare();
@@ -5464,6 +5651,9 @@ fn size_mask(size: Size) -> u32 {
 
 /// The fault for a halfword write to a register of 32 bits whose reserved bits
 /// are not known.
+const DITHERED_ARR: &str = "bits 19:16 of TIMx_ARR, which a timer uses for dithering alone";
+const DITHERED_CCR: &str = "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone";
+
 const HALF_OF_32_BITS: &str =
     "a halfword write to a 32-bit timer register, which the APB bridge copies into both halves";
 
@@ -5541,9 +5731,11 @@ impl Regs {
             // Bits 19:16 of the second generation's TIMx_ARR and TIMx_CCRx are
             // those of dithering. Without it they "are reset" (RM0456 rev 7
             // section 54.6.15), so a copy does nothing there, as the DMA's
-            // "half words into the CCRx registers" need (section 54.3.32).
-            reg::CNT | reg::ARR => Some(!self.caps.counter),
-            _ if ccr => Some(!self.caps.counter),
+            // "half words into the CCRx registers" need (section 54.3.32). With
+            // it, they are bits like the others, which the copy reaches.
+            reg::CNT => Some(!self.caps.counter),
+            reg::ARR => Some(!self.value_bits()),
+            _ if ccr => Some(!self.value_bits()),
             reg::CR1 | reg::EGR | reg::PSC => Some(!0xFFFF),
             reg::RCR if self.caps.rcr != 0 => Some(!self.caps.rcr),
             _ => None,
@@ -5577,8 +5769,9 @@ impl Regs {
         let place = self.place(register)?;
         let plain = self.plain_reserved(place);
         // The description has the bits of dithering.
-        let dithered =
-            self.caps.unmodelled.iter().any(|&(at, bits, _)| at == place && bits == DITHERED);
+        let dithered = self.caps.generation == Generation::Second
+            && self.caps.counter <= 0xFFFF
+            && (place == reg::ARR || self.channel_of(place).is_some());
         let reserved =
             described.map(|&(_, bits)| if dithered { plain.or(bits) } else { bits.or(plain) });
         if size == Size::Half && reserved == Some(None) {

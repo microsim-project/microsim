@@ -2,30 +2,26 @@
 //!
 //! They are of ST's second [`Generation`]: the G0's with more on top, of which
 //! the internal triggers from ITR4 on are modelled. The rest is refused by
-//! name: dithering, the encoders' index input and the combined gated and
-//! reset mode. ES0587 rev 6 has no erratum of the
-//! timers.
+//! name: the encoders' index input and the combined gated and reset mode.
+//! ES0587 rev 6 has no erratum of the timers.
 
 use super::*;
 use crate::mco::{HSI_256, HSI16, MSI_4, MSI_1024, MSIK, MSIS};
 use crate::rtc::WAKE_UP;
 
-const DITHERING: &str = "a timer's dithering mode (TIMx_CR1 DITHEN)";
-
 /// The DMA requests of the trigger and the commutation event, which are one on
 /// the G0.
 const EVENT_REQUESTS: &[(&str, u32)] = &[("TRGI", TDE), ("COM", COMDE)];
 
-/// TIM6 and TIM7, the basic timers (chapter 57): the G0's with dithering.
+/// TIM6 and TIM7, the basic timers (chapter 57): the G0's, with the additions
+/// of the generation.
 pub const TIM6: Capabilities = Capabilities {
     misses_matches: false,
     generation: Generation::Second,
     // Sections 57.4.1 and 57.4.8.
-    unmodelled: &[(reg::CR1, DITHEN, DITHERING), (reg::ARR, DITHERED, DITHERED_ARR)],
     ..g0::TIM6
 };
 
-const DITHERED_CCR: &str = "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone";
 /// All but the pulse generator in TIMx_ECR.
 const INDEX_INPUT: (u32, u32, &str) = (reg::ECR, 0xFF, "a timer's index input (TIMx_ECR)");
 const INDEX_INTERRUPTS: &str = "a timer's index or index error interrupt (TIMx_DIER)";
@@ -33,7 +29,6 @@ const INDEX_PRELOAD: &str =
     "the preload of a timer's slave mode until an index event (TIMx_SMCR SMSPS)";
 const CLEAR_SELECTION: &str =
     "a source of the timer's OCREF clear other than COMP1 (TIMx_AF2 OCRSEL)";
-const DITHERED_ARR: &str = "bits 19:16 of TIMx_ARR, which a timer uses for dithering alone";
 
 /// The input of OCREF clear with OCCS clear, or without OCCS: the comparator
 /// that OCRSEL in TIMx_AF2 selects, which has no model.
@@ -93,7 +88,6 @@ pub const TIM2: Capabilities = Capabilities {
     generation: Generation::Second,
     // Sections 55.5.1 to 55.5.4, 55.5.21, 55.5.24 and 55.5.25.
     unmodelled: &[
-        (reg::CR1, DITHEN, DITHERING),
         (reg::SMCR, SMSPS, INDEX_PRELOAD),
         (reg::DIER, 0b101 << 20, INDEX_INTERRUPTS),
         INDEX_INPUT,
@@ -233,14 +227,7 @@ pub const TIM15: Capabilities = Capabilities {
     misses_breaks: false,
     generation: Generation::Second,
     // Sections 56.7.1, 56.7.3, 56.7.11 and 56.7.13 to 56.7.21.
-    unmodelled: &[
-        (reg::CR1, DITHEN, DITHERING),
-        (reg::ARR, DITHERED, DITHERED_ARR),
-        (reg::CCR1, DITHERED, DITHERED_CCR),
-        (reg::CCR2, DITHERED, DITHERED_CCR),
-        (reg::AF1, BREAK_SOURCES, BREAK_SOURCE),
-        (reg::AF2, u32::MAX, CLEAR_SELECTION),
-    ],
+    unmodelled: &[(reg::AF1, BREAK_SOURCES, BREAK_SOURCE), (reg::AF2, u32::MAX, CLEAR_SELECTION)],
     ..g0::TIM15
 };
 
@@ -273,13 +260,7 @@ pub const TIM16: Capabilities = Capabilities {
     misses_breaks: false,
     generation: Generation::Second,
     // Sections 56.8.1, 56.8.11, 56.8.13 and 56.8.15 to 56.8.20.
-    unmodelled: &[
-        (reg::CR1, DITHEN, DITHERING),
-        (reg::ARR, DITHERED, DITHERED_ARR),
-        (reg::CCR1, DITHERED, DITHERED_CCR),
-        (reg::AF1, BREAK_SOURCES, BREAK_SOURCE),
-        (reg::AF2, u32::MAX, CLEAR_SELECTION),
-    ],
+    unmodelled: &[(reg::AF1, BREAK_SOURCES, BREAK_SOURCE), (reg::AF2, u32::MAX, CLEAR_SELECTION)],
     ..g0::TIM16
 };
 
@@ -387,16 +368,8 @@ pub const TIM1: Capabilities = Capabilities {
     // Sections 54.6.1 to 54.6.4, 54.6.14, 54.6.16 to 54.6.19, 54.6.21,
     // 54.6.22, 54.6.24, 54.6.25 and 54.6.27 to 54.6.29.
     unmodelled: &[
-        (reg::CR1, DITHEN, DITHERING),
         (reg::SMCR, SMSPS, INDEX_PRELOAD),
         (reg::DIER, 0b101 << 20, INDEX_INTERRUPTS),
-        (reg::ARR, DITHERED, DITHERED_ARR),
-        (reg::CCR1, DITHERED, DITHERED_CCR),
-        (reg::CCR2, DITHERED, DITHERED_CCR),
-        (reg::CCR3, DITHERED, DITHERED_CCR),
-        (reg::CCR4, DITHERED, DITHERED_CCR),
-        (reg::CCR5, DITHERED, DITHERED_CCR),
-        (reg::CCR6, DITHERED, DITHERED_CCR),
         INDEX_INPUT,
         (reg::AF1, BREAK_SOURCES, BREAK_SOURCE),
         (reg::AF2, BREAK_SOURCES, BREAK_SOURCE),

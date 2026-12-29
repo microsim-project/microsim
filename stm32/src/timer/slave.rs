@@ -146,6 +146,13 @@ pub(super) const UNCLEAR_SMS: &str = "an update event other than by the counter 
 /// Both parts of SMS.
 const SMS_ALL: u32 = SMS | SMS_3;
 
+/// Whether the SMS of `smcr`, a TIMx_SMCR, resets the counter at a trigger, or
+/// has an encoder turn it.
+pub(super) fn restarts(smcr: u32) -> bool {
+    let mode = sms_of(smcr);
+    matches!(mode, sms::RESET | sms::RESET_TRIGGER) || sms::is_encoder(mode)
+}
+
 /// The SMS of `smcr`, a TIMx_SMCR.
 pub(super) fn sms_of(smcr: u32) -> u32 {
     smcr & SMS | (smcr & SMS_3) >> 13
@@ -368,6 +375,9 @@ impl Regs {
     pub(super) fn enable(&mut self, on: bool, cx: &mut BusCx) {
         if on == self.running() {
             return;
+        }
+        if on && let Err(fault) = self.reload_check(self.dither.arr, self.cr1) {
+            cx.fault(fault);
         }
         self.cr1 = if on { self.cr1 | CEN } else { self.cr1 & !CEN };
         self.clock_hold(cx);
@@ -927,6 +937,7 @@ impl Regs {
         ccmr: [u32; 3],
         ccer: u32,
     ) -> Result<(), PeripheralFault> {
+        self.dither_check(cr1, smcr, ccmr)?;
         let (mode, trigger) = (sms_of(smcr), ts_of(smcr));
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         self.clear_check(smcr, ccmr)?;
