@@ -2797,18 +2797,26 @@ fn memories<K>(chip: &Description, builder: &mut Builder<K>) {
     // main flash whatever BOOT0 is (RM0490 rev 6 table 9). The config
     // refuses other values.
     // TODO: the other boot modes (system memory, SRAM).
-    builder.memory("flash", flash, flash_size, false, 0xFF).memory("ram", ram, ram_size, true, 0);
+    builder.memory("flash", flash, flash_size, false, 0xFF);
+    // A region for each page of the SRAM1 and SRAM2 of a U5, as each has a
+    // supply of its own.
+    let page = if chip.sram2.is_some() { pwr::u5::stop::SRAM1_PAGE } else { ram_size };
+    let names = ["ram", "sram1 page 2", "sram1 page 3"];
+    assert!(ram_size.div_ceil(page) <= 3, "SRAM1 has three pages");
+    for (name, base) in names.into_iter().zip((ram..ram + ram_size).step_by(page as usize)) {
+        let size = page.min(ram + ram_size - base);
+        builder.memory(name, base, size, true, 0);
+        if let Some(alias) = chip.family.memory_map.sram_alias {
+            builder.alias(alias + (base - ram), name);
+        }
+    }
     if let Some((ccm, ccm_size)) = chip.ccm {
         builder.core_ram("ccm", ccm, ccm_size, 0);
     }
     if !matches!(chip.core, CoreConfig::Armv8m(_)) {
         builder.alias(0, "flash");
     }
-    if let Some(base) = chip.family.memory_map.sram_alias {
-        builder.alias(base, "ram");
-    }
     if let Some((base, size)) = chip.sram2 {
-        // A region for each page, as each has a supply of its own.
         let page_1 = pwr::u5::standby::SRAM2_PAGE_1;
         let pages =
             [("sram2 page 1", base, page_1), ("sram2 page 2", base + page_1, size - page_1)];

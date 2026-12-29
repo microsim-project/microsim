@@ -31,6 +31,8 @@ What changes for users of `microsim-stm32`.
   is kept. From Stop 3, only the interrupt PWR_S3WU wakes the chip.
 - STM32U545: an LPTIM on the LSI or the LSE counts on in Stop 0 to Stop 2, or
   LPTIM2 in Stop 0 and Stop 1, and its interrupt wakes the chip.
+- STM32U545: PWR_CR2 switches the pages of SRAM1 and SRAM2, and SRAM4, off in
+  Stop mode, and FLASHFWU and SRAM4FWU shorten the wake-up.
 - STM32U545: LPMS selects Standby and Shutdown too. Standby keeps the pages of
   SRAM2 that RRSB1 and RRSB2 select, and the chip runs on the ranges of
   RCC_CSR's MSISSRANGE and MSIKSRANGE after it. The wake-up events, the RTC

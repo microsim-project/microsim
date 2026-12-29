@@ -13,7 +13,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, elf_parse};
 
-use super::super::{APC, BOOSTEN, CSSF, FSTEN, REGSEL, STOPF, VOS, reg as pwr};
+use super::super::{APC, BOOSTEN, CSSF, FSTEN, REGSEL, RRSB, STOPF, VOS, reg as pwr};
 use super::*;
 use crate::crystal::LSE_HZ;
 use crate::rcc::u5::pll_tests::to_160_mhz;
@@ -245,6 +245,38 @@ fn a_pin_wakes_the_chip_in_the_time_the_datasheet_gives() {
                     "{took} µs from Stop {lpms} at {mhz} MHz, and not {us} µs"
                 );
             }
+        }
+    }
+}
+
+/// FLASHFWU and SRAM4FWU shorten the wake-up from Stop 0 and Stop 1, and
+/// SRAM4FWU alone that from Stop 2.
+///
+/// DS14216 rev 5 tables 74 and 75: "Wake-up in FLASH", typical and at most, for
+/// MSI at 24 MHz. RM0456 rev 7 section 10.10.2 has FLASHFWU for Stop 0 and Stop
+/// 1 only. No document has the time with one of the two for those.
+#[test]
+fn flashfwu_and_sram4fwu_shorten_the_wake_up() {
+    let both = FLASHFWU | SRAM4FWU;
+    for (smps, lpms, cr2, times) in [
+        (0, 0, both, [2.35, 2.5]),
+        (0, 1, both, [13.0, 15.0]),
+        (0, 2, both, [20.0, 23.0]),
+        (0, 2, SRAM4FWU, [20.0, 23.0]),
+        (REGSEL, 0, both, [2.35, 2.5]),
+        (REGSEL, 1, both, [7.65, 8.3]),
+        (REGSEL, 2, SRAM4FWU, [17.5, 19.0]),
+        (0, 0, FLASHFWU, [11.0, 12.0]),
+        (0, 1, SRAM4FWU, [22.0, 24.0]),
+        (0, 2, FLASHFWU, [23.0, 25.0]),
+    ] {
+        for (param, us) in [Param::Typical, Param::Maximum].into_iter().zip(times) {
+            let mut b = running(FIRMWARE, param);
+            b.set(PWR + pwr::CR3, smps | FSTEN).after(Time::from_us(30));
+            b.ranges(1, 4).set(PWR + pwr::CR2, cr2);
+            let took = b.stop(lpms).press().as_ps() as f64 / 1e6;
+            let cycles = (took - us) * 24.0;
+            assert!((3.0..5.0).contains(&cycles), "{took} µs from Stop {lpms}, and not {us} µs");
         }
     }
 }
@@ -994,6 +1026,41 @@ fn stop_3_keeps_the_pages_of_sram2_that_rrsb_selects() {
         b.set(PWR + pwr::CR1, rrsb).stop(3).press();
         let kept = words.map(|addr| b.read(addr));
         assert_eq!(kept, [7, 7, page_1, page_1, page_2, page_2], "RRSB {rrsb:#x}");
+    }
+}
+
+/// PWR_CR2 switches off the pages of SRAM1 and SRAM2, and SRAM4, in every Stop
+/// mode, but for SRAM2 in Stop 3.
+///
+/// RM0456 rev 7 section 10.10.2 and its note: "The SRAM2 page 2 retention in
+/// Stop 3 is controlled by RRSB2 bit in PWR_CR1".
+#[test]
+fn pwr_cr2_switches_the_srams_off_in_stop_mode() {
+    // The ends of the pages, by their bit of PWR_CR2.
+    let pages = [
+        (0, [0x2000_0100, 0x2000_FFFC]),
+        (1, [0x2001_0000, 0x2001_FFFC]),
+        (2, [0x2002_0000, 0x2002_FFFC]),
+        (4, [0x2003_0000, 0x2003_1FFC]),
+        (5, [0x2003_2000, 0x2003_FFFC]),
+        (6, [0x2800_0000, 0x2800_3FFC]),
+    ];
+    for lpms in 0..=3 {
+        for (off, _) in pages {
+            let mut b = stop_3_bench(Param::Typical);
+            // From Stop 0 to Stop 2 EXTI wakes the chip, and PWR from Stop 3.
+            b.set(ISER, EXTI0_IRQ);
+            pages.iter().flat_map(|(_, words)| words).for_each(|&addr| _ = b.set(addr, 7));
+            b.set(PWR + pwr::CR1, RRSB).set(PWR + pwr::CR2, 1 << off);
+            b.stop(lpms).press();
+            assert_eq!(b.read(PWR + pwr::CR2), 1 << off);
+            for (bit, words) in pages {
+                let is_kept = bit != off || lpms == 3 && matches!(bit, 4 | 5);
+                let expected = if is_kept { 7 } else { 0 };
+                let read = words.map(|addr| b.read(addr));
+                assert_eq!(read, [expected; 2], "SRAM {bit} in Stop {lpms} with {off} off");
+            }
+        }
     }
 }
 

@@ -325,6 +325,12 @@ fn what_pwr_does_not_model_is_refused() {
         (reg::CR1, 1 << 8, "switching off the power of an SRAM (PWR_CR1 SRAM1PD to SRAM4PD)"),
         (reg::CR1, 1 << 11, "switching off the power of an SRAM (PWR_CR1 SRAM1PD to SRAM4PD)"),
         (reg::CR1, 1 << 10, "setting a reserved bit of PWR_CR1"),
+        (reg::CR2, 1 << 31, "the SmartRun domain's clocks kept on in Stop mode (PWR_CR2 SRDRUN)"),
+        (reg::CR2, 1 << 8, "the ICACHE's SRAM switched off in Stop mode (PWR_CR2 ICRAMPDS)"),
+        (reg::CR2, 1 << 3, "setting a reserved bit of PWR_CR2"),
+        (reg::CR2, 1 << 7, "setting a reserved bit of PWR_CR2"),
+        (reg::CR2, 1 << 10, "setting a reserved bit of PWR_CR2"),
+        (reg::CR2, 1 << 15, "setting a reserved bit of PWR_CR2"),
         (reg::CR3, 1, "setting a reserved bit of PWR_CR3"),
         (reg::VOSR, BOOSTEN, "the booster in voltage range 3 or 4 (PWR_VOSR BOOSTEN)"),
         (reg::VOSR, 1 << 19, "setting a reserved bit of PWR_VOSR"),
@@ -346,4 +352,18 @@ fn what_pwr_does_not_model_is_refused() {
     }
     let narrow = "a byte or half-word access to PWR, of which RM0456 says nothing";
     assert_eq!(chip().read(PWR, Size::Byte), refusal("PWR", narrow));
+}
+
+/// PWR_CR2 keeps the bits of the SRAMs of peripherals without a model too, and
+/// a reset clears it.
+///
+/// RM0456 rev 7 section 10.10.2: "Reset value: 0x0000 0000".
+#[test]
+fn a_reset_clears_pwr_cr2() {
+    let mut mcu = chip();
+    write(&mut mcu, reg::CR2, 0x7A77).unwrap();
+    assert_eq!(read(&mut mcu, reg::CR2), 0x7A77);
+    mcu.reset(Reset::Software).unwrap();
+    mcu.write(RCC_AHB3ENR, Size::Word, PWREN).unwrap();
+    assert_eq!(read(&mut mcu, reg::CR2), 0);
 }

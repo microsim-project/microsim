@@ -37,6 +37,7 @@ use microsim_core::peripheral::{BusCx, MemoryRequest, Reset};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive;
 
+use super::stop::SRAM1_PAGE;
 use super::{LPMS, Pwr, RRSB, refused};
 use crate::pwr::Standby;
 use crate::{Context, Description, Shared};
@@ -88,13 +89,29 @@ impl WakeUpTimes {
     }
 }
 
-/// The addresses of the SRAMs that lose their supply, with the bits of PWR_CR1
-/// that keep it in Standby.
-pub fn srams(chip: &Description) -> Vec<(u32, u32)> {
-    let sram4 = chip.sram4.map(|(base, _)| (base, 0));
+/// A page of an SRAM, or SRAM4, with a supply of its own.
+#[derive(Clone, Copy, Debug)]
+pub struct Sram {
+    pub base: u32,
+    /// The bit of PWR_CR2 that switches its supply off in Stop mode.
+    pub stop_off: u32,
+    /// The bit of PWR_CR1 that keeps its supply in Standby and in Stop 3, if it
+    /// is a page of SRAM2.
+    pub standby_on: u32,
+}
+
+/// The SRAMs that may lose their supply.
+pub fn srams(chip: &Description) -> Vec<Sram> {
+    let (sram1, size) = chip.ram;
+    let sram1 = (sram1..sram1 + size).step_by(SRAM1_PAGE as usize).enumerate();
+    let sram1 = sram1.map(|(page, base)| Sram { base, stop_off: 1 << page, standby_on: 0 });
     let (sram2, _) = chip.sram2.expect("a U5 has SRAM2");
-    let pages = [(sram2, 1 << 5), (sram2 + SRAM2_PAGE_1, 1 << 6)];
-    [(chip.ram.0, 0)].into_iter().chain(sram4).chain(pages).collect()
+    let sram2 = [
+        Sram { base: sram2, stop_off: 1 << 4, standby_on: 1 << 5 },
+        Sram { base: sram2 + SRAM2_PAGE_1, stop_off: 1 << 5, standby_on: 1 << 6 },
+    ];
+    let sram4 = chip.sram4.map(|(base, _)| Sram { base, stop_off: 1 << 6, standby_on: 0 });
+    sram1.chain(sram2).chain(sram4).collect()
 }
 
 /// The reset that the mode `cr1` selects is left by, if it is Standby or
@@ -140,8 +157,8 @@ impl Pwr {
         if self.standby == Standby::Entering {
             self.standby = Standby::Asleep;
             let kept = if self.shutdown { 0 } else { self.cr1 & RRSB };
-            for &(sram, _) in self.srams.iter().filter(|&&(_, keeps)| kept & keeps == 0) {
-                cx.memory(MemoryRequest::PowerOff(sram));
+            for sram in self.srams.iter().filter(|sram| kept & sram.standby_on == 0) {
+                cx.memory(MemoryRequest::PowerOff(sram.base));
             }
         }
         if self.standby != Standby::Asleep || self.wake_up.status(cx) == 0 {

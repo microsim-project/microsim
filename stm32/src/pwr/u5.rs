@@ -30,6 +30,10 @@
 //! ULPMEN, for the power that Standby mode takes, is kept. PWR_SR has
 //! STOPF and SBF, which CSSF clears.
 //!
+//! PWR_CR2 switches the SRAMs off in Stop mode, and has the flash and SRAM4
+//! wake faster: see [`stop`]. Its bits for the SRAMs of peripherals without a
+//! model are kept.
+//!
 //! PWR_CR3's FSTEN has the regulators start faster as the chip wakes. Only a
 //! power-on reset clears it (section 10.10.3), and with it Shutdown.
 //!
@@ -53,10 +57,12 @@
 //! Not modelled, and a fault: the booster in ranges 3 and 4, a new range or
 //! regulator while the last change goes on, switching off the power of an SRAM,
 //! privileged access only (NSPRIV), the PVD and the monitors of
-//! the other supplies, IO2SV, as the STM32U545's package has no VDDIO2,
+//! the other supplies, IO2SV, as the STM32U545's package has no VDDIO2, the
+//! clocks of the SmartRun domain kept on in Stop mode (SRDRUN), the ICACHE's
+//! SRAM switched off there (ICRAMPDS),
 //! reserved bits, accesses with the clock disabled in RCC, byte and half-word
 //! accesses, of which section 10.10 says nothing, and the other registers, for
-//! the memories in Stop mode, the backup domain's supply and the UCPD.
+//! the backup domain's supply and the UCPD.
 // TODO: accesses to PWR_CR1, PWR_CR3, PWR_WUCR1 to PWR_WUCR3, PWR_WUSR,
 // PWR_WUSCR, PWR_APCR and the pull registers take 14 AHB cycles more (sections
 // 10.10.1, 10.10.3, 10.10.6 to 10.10.8 and 10.10.18 to 10.10.40). The model has
@@ -86,6 +92,7 @@ mod wake_up;
 /// The offsets of the registers.
 mod reg {
     pub const CR1: u32 = 0x00;
+    pub const CR2: u32 = 0x04;
     pub const CR3: u32 = 0x08;
     pub const VOSR: u32 = 0x0C;
     pub const SVMCR: u32 = 0x10;
@@ -112,6 +119,17 @@ const RRSB: u32 = 0b11 << 5;
 const ULPMEN: u32 = 1 << 7;
 /// SRAM1PD, SRAM2PD and SRAM4PD. The STM32U545 has no other SRAMs.
 const SRAM_PD: u32 = 0b1011 << 8;
+
+// PWR_CR2, section 10.10.2.
+/// SRAM1PDS1 to SRAM1PDS3, SRAM2PDS1, SRAM2PDS2 and SRAM4PDS.
+const SRAM_PDS: u32 = 0b111_0111;
+const ICRAMPDS: u32 = 1 << 8;
+/// DC1RAMPDS, PRAMPDS and PKARAMPDS, for the SRAMs of peripherals without a
+/// model.
+const OTHER_PDS: u32 = 1 << 9 | 1 << 11 | 1 << 12;
+const SRAM4FWU: u32 = 1 << 13;
+const FLASHFWU: u32 = 1 << 14;
+const SRDRUN: u32 = 1 << 31;
 
 // PWR_CR3, section 10.10.3.
 const REGSEL: u32 = 1 << 1;
@@ -166,6 +184,7 @@ fn pulls_reserved(port: char) -> [u32; 2] {
 /// section 10.10.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
     ModelledRegister { name: "CR3", offset: reg::CR3, reset: Some(0) },
     ModelledRegister { name: "VOSR", offset: reg::VOSR, reset: Some(VOSRDY) },
     ModelledRegister { name: "SVMCR", offset: reg::SVMCR, reset: Some(0) },
@@ -280,6 +299,7 @@ pub struct Pwr {
     /// The LDO and the SMPS.
     regulators: [Regulator; 2],
     cr1: u32,
+    cr2: u32,
     svmcr: u32,
     vos: u32,
     /// REGSEL: the SMPS is selected.
@@ -298,8 +318,7 @@ pub struct Pwr {
     /// The wake-up times of the Stop modes, by regulator.
     wake_up_times: [[stop::WakeUpTimes; 4]; 2],
     standby_times: standby::WakeUpTimes,
-    /// The SRAMs, and the bits of PWR_CR1 that keep each in Standby.
-    srams: Vec<(u32, u32)>,
+    srams: Vec<standby::Sram>,
     /// Where the chip stands with Standby or Shutdown, and which it is.
     standby: Standby,
     shutdown: bool,
@@ -327,6 +346,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         gate: cx.gate(&description.name),
         regulators: [Regulator::ldo(cx), Regulator::smps(cx)],
         cr1: 0,
+        cr2: 0,
         svmcr: 0,
         vos: 0,
         smps: false,
@@ -459,6 +479,21 @@ impl Pwr {
         Ok(())
     }
 
+    /// Take a new PWR_CR2, section 10.10.2.
+    fn cr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        if value & SRDRUN != 0 {
+            return refused("the SmartRun domain's clocks kept on in Stop mode (PWR_CR2 SRDRUN)");
+        }
+        if value & ICRAMPDS != 0 {
+            return refused("the ICACHE's SRAM switched off in Stop mode (PWR_CR2 ICRAMPDS)");
+        }
+        if value & !(SRAM_PDS | OTHER_PDS | SRAM4FWU | FLASHFWU) != 0 {
+            return refused("setting a reserved bit of PWR_CR2");
+        }
+        self.cr2 = value;
+        Ok(())
+    }
+
     /// Take a new PWR_SVMCR, section 10.10.5.
     fn svmcr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & PVD != 0 {
@@ -548,6 +583,7 @@ impl MemoryMapped for Pwr {
         let booster = shared.booster;
         Ok(match offset {
             reg::CR1 => self.cr1,
+            reg::CR2 => self.cr2,
             reg::CR3 => flag(REGSEL, self.smps) | flag(FSTEN, self.fsten),
             reg::SVMCR => self.svmcr,
             reg::VOSR => {
@@ -585,6 +621,7 @@ impl MemoryMapped for Pwr {
         cx.shared_mut::<Shared>().clocks.settle(now)?;
         match offset {
             reg::CR1 => self.cr1_write(value, cx),
+            reg::CR2 => self.cr2_write(value),
             reg::CR3 => self.cr3_write(value, cx),
             reg::SVMCR => self.svmcr_write(value),
             reg::VOSR => self.vosr_write(value, cx),
@@ -678,7 +715,7 @@ impl Peripheral for Pwr {
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         (self.stopf, self.starts, self.requests) = (false, None, false);
         cx.drive(self.pins_off, Drive::Low);
-        (self.svmcr, self.vos) = (0, 0);
+        (self.cr2, self.svmcr, self.vos) = (0, 0, 0);
         self.regulator_at = Time::ZERO;
         if matches!(cause, Reset::PowerOn | Reset::Shutdown) {
             (self.fsten, self.sbf) = (false, false);

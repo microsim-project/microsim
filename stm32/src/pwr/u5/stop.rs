@@ -23,6 +23,13 @@
 //! by a flag of PWR_WUSR. The pages of SRAM2 lose what they hold unless RRSB1
 //! or RRSB2 keeps them.
 //!
+//! PWR_CR2's SRAMxPDSy switch off the supply of SRAM1 and SRAM2 by the page and
+//! of SRAM4 in Stop mode, and they lose what they hold. The datasheet has a
+//! shorter time from Stop 0 and Stop 1 with FLASHFWU and SRAM4FWU set, and from
+//! Stop 2 with SRAM4FWU, for MSIS at 24 MHz. The model takes the difference off
+//! at every clock. With only one of the two set, Stop 0 and Stop 1 have the
+//! time of neither.
+//!
 //! The datasheet has a longer time from Stop 3 with FSTEN clear, for MSIS at 24
 //! MHz. The model adds the difference at every clock.
 // TODO: measure on hardware: when the pins leave analog mode (the model: as HCLK
@@ -30,8 +37,8 @@
 // interrupt that is not PWR_S3WU's does, such as the RTC's own beside WKUP7,
 // whose request ES0587 rev 6 section 2.2.2 has beside it.
 // TODO: measure on hardware: the wake-up times at other ranges of MSIS, with an
-// AHB prescaler, from the SRAMs, for which tables 74 and 75 have others, and
-// from Stop 0 to Stop 2 with FSTEN clear, for which they have none (the model:
+// AHB prescaler, with only one of FLASHFWU and SRAM4FWU, from the SRAMs, for which tables 74 and 75
+// have others, and from Stop 0 to Stop 2 with FSTEN clear, for which they have none (the model:
 // the same time).
 //!
 //! Not modelled, and a fault:
@@ -54,13 +61,16 @@ use microsim_core::peripheral::{BusCx, MemoryRequest, WaitFor, WaitRequest};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive;
 
-use super::{LPMS, Pwr, refused};
+use super::{FLASHFWU, LPMS, Pwr, SRAM4FWU, refused};
 use crate::gate::{self, Gate};
 use crate::{Context, Description, Shared, ramcfg};
 
 /// LPMS of Stop 2 and Stop 3.
 const STOP_2: u32 = 0b010;
 const STOP_3: u32 = 0b011;
+
+/// The size of a page of SRAM1 (section 10.10.2).
+pub const SRAM1_PAGE: u32 = 0x1_0000;
 
 /// The voltage range after a reset, and after Stop 2 and Stop 3.
 const RANGE_4: usize = 4;
@@ -94,6 +104,8 @@ pub struct WakeUpTimes {
     /// What FSTEN clear adds, in picoseconds. It is negative if the two times
     /// of the chip are so.
     slower: i128,
+    /// What FLASHFWU and SRAM4FWU take off, in picoseconds.
+    faster: i128,
 }
 
 impl WakeUpTimes {
@@ -104,24 +116,27 @@ impl WakeUpTimes {
                 let time = |clock| cx.time(&format!("twu({regulator},Stop{mode},{clock})"));
                 let ps = |clock| i128::from(time(clock).as_ps());
                 let slower = if mode == 3 { ps("MSI24,FSTEN0") - ps("MSI24") } else { 0 };
+                let faster = if mode == 3 { 0 } else { ps("MSI24") - ps("MSI24,FWU1") };
                 let msis = [time("MSI24"), time("MSI1")];
-                WakeUpTimes { msis, hsi16: time("HSI16"), slower }
+                WakeUpTimes { msis, hsi16: time("HSI16"), slower, faster }
             })
         })
     }
 
     /// The time on MSIS at `msis_hz`, or on the HSI16 without it, with or
-    /// without FSTEN.
+    /// without FSTEN, and with `fwu` the flash and SRAM4 in normal
+    /// mode.
     ///
     /// With `a` a time and `n` a number of cycles, `a + n / 24 MHz` and `a + n
     /// / 1 MHz` are the datasheet's times.
-    fn on(self, msis_hz: Option<u64>, fsten: bool) -> Time {
+    fn on(self, msis_hz: Option<u64>, fsten: bool, fwu: bool) -> Time {
         let [fast, slow] = self.msis.map(|time| i128::from(time.as_ps()));
         let time = match msis_hz.map(i128::from) {
             Some(hz) => fast + (slow - fast) * (24_000_000 - hz) / (23 * hz),
             None => i128::from(self.hsi16.as_ps()),
         };
         let time = time + if fsten { 0 } else { self.slower };
+        let time = time - if fwu { self.faster } else { 0 };
         Time::from_ps(u64::try_from(time).expect("a slower clock takes longer"))
     }
 }
@@ -157,8 +172,17 @@ impl Pwr {
         self.stopf = true;
         if mode == STOP_3 {
             cx.drive(self.pins_off, Drive::High);
-            for &(page, _) in self.srams.iter().filter(|&&(_, keeps)| keeps & !self.cr1 != 0) {
-                cx.memory(MemoryRequest::PowerOff(page));
+        }
+        for sram in &self.srams {
+            // Section 10.10.2: RRSB1 and RRSB2 have the pages of SRAM2 in Stop
+            // 3.
+            let is_off = if mode == STOP_3 && sram.standby_on != 0 {
+                self.cr1 & sram.standby_on == 0
+            } else {
+                self.cr2 & sram.stop_off != 0
+            };
+            if is_off {
+                cx.memory(MemoryRequest::PowerOff(sram.base));
             }
         }
         cx.gate(Pwr::stopped(cx), false);
@@ -177,8 +201,11 @@ impl Pwr {
         }
         let shared = cx.shared::<Shared>();
         let msis_hz = (!shared.wakes_on_hsi16).then_some(shared.booster.sysclk_hz);
-        let time =
-            self.wake_up_times[usize::from(self.smps)][mode as usize].on(msis_hz, self.fsten);
+        // The flash's bit is for Stop 0 and Stop 1 only (section 10.10.2).
+        let bits = if mode < STOP_2 { FLASHFWU | SRAM4FWU } else { SRAM4FWU };
+        let fwu = self.cr2 & bits == bits;
+        let times = self.wake_up_times[usize::from(self.smps)][mode as usize];
+        let time = times.on(msis_hz, self.fsten, fwu);
         let ps = u128::from(time.as_ps()) * u128::from(shared.clocks.rate().hz);
         let cycles = ps.div_ceil(1_000_000_000_000) as u64;
         cx.core_halt(cycles);
