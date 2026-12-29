@@ -22,7 +22,9 @@ use std::convert::Infallible;
 
 mod exceptions;
 mod fp;
+mod protection;
 
+use super::mpu::is_device;
 use super::scs::{self, Scs};
 use crate::deep_sleep::DeepSleep;
 use crate::faults::Fault;
@@ -103,8 +105,7 @@ pub struct Config {
     /// Whether the core has the floating-point extension, FPv5-SP.
     pub fpu: bool,
     /// The regions of the MPU: 0, 4, 8, 12 or 16, where 0 is no MPU (100230
-    /// 0004-00 section B3.1). Only its registers have a model: enabling it
-    /// is a fault.
+    /// 0004-00 section B3.1).
     pub mpu_regions: u32,
     /// Stop the run with [`ComponentFault::HardFault`] instead of running the
     /// HardFault handler, including for a fault that escalates to it. For
@@ -193,13 +194,11 @@ fn external_answer<T>(answer: Result<T, ComponentFault>) -> Result<T, Trap> {
 /// Why an instruction or an exception entry raises an STKOF UsageFault.
 const BELOW_LIMIT: &str = "SP below its limit";
 
+/// Why an unaligned access to Device memory raises an UNALIGNED UsageFault.
+const UNALIGNED_DEVICE: &str = "an unaligned access to Device memory";
+
 /// The secure gateway instruction, SG (DDI 0553B.z section C2.4.180).
 const SG: (u32, u32) = (0xE97F, 0xE97F);
-
-/// TT_RESP's R and RW, "Readable" and "Read and writable" (DDI 0553B.z
-/// section D1.2.269).
-const TT_RESP_R: u32 = 1 << 18;
-const TT_RESP_RW: u32 = 1 << 19;
 
 /// Why an instruction did not finish normally.
 #[derive(Clone, Debug)]
@@ -210,6 +209,8 @@ pub(crate) enum Trap {
     Raise(Fault, &'static str),
     /// SVC: a supervisor call.
     Svc,
+    /// Take this exception, for a fault that is recorded already.
+    Take(u32),
     /// Run the instruction again, after the access it left, which takes
     /// these cycles: the lazy save of the floating-point state.
     Restart(Cycles),
@@ -330,13 +331,6 @@ impl Stepping for Cpu {
     fn waiting(&mut self) -> &mut Option<Waiting> {
         &mut self.waiting
     }
-}
-
-/// Whether `addr` is Device memory in the default memory map: the
-/// Peripheral, Device and System regions (DDI 0553B.z section B8.1). The
-/// MPU could change that, but cannot be enabled.
-fn device(addr: u32) -> bool {
-    matches!(addr >> 29, 2 | 5 | 6 | 7)
 }
 
 impl Cpu {
@@ -477,8 +471,8 @@ impl Cpu {
 
     // ---- memory ----
 
-    /// The rules for where an instruction may access memory in the default
-    /// memory map.
+    /// The rules for where an instruction may access memory, but for the MPU's
+    /// permissions of a store, which has each of its words checked.
     ///
     /// "An unaligned or multi-word access that crosses a 0.5GB memory region
     /// boundary is UNPREDICTABLE" (DDI 0553B.z R_DNBD), and "Any unaligned
@@ -489,21 +483,19 @@ impl Cpu {
         if first >> 29 != last >> 29 {
             return Err(self.unpredictable("an access across a region boundary"));
         }
-        match access.single() {
-            Some((addr, size)) if !addr.is_multiple_of(size.bytes()) => {
-                if self.scs.unalign_trp() {
-                    return Err(self
-                        .raise(Raised::Unaligned, "an unaligned access with CCR.UNALIGN_TRP set"));
-                }
-                if device(addr) {
-                    return Err(
-                        self.raise(Raised::Unaligned, "an unaligned access to Device memory")
-                    );
-                }
-                Ok(())
-            }
-            _ => Ok(()),
+        let unaligned =
+            access.single().is_some_and(|(addr, size)| !addr.is_multiple_of(size.bytes()));
+        if unaligned && self.scs.unalign_trp() {
+            let why = "an unaligned access with CCR.UNALIGN_TRP set";
+            return Err(self.raise(Raised::Unaligned, why));
         }
+        if self.mpu_is_on() {
+            return self.mpu_access_check(access, unaligned);
+        }
+        if unaligned && is_device(first) {
+            return Err(self.raise(Raised::Unaligned, UNALIGNED_DEVICE));
+        }
+        Ok(())
     }
 
     /// Check an access to the core's own registers. Returns the offset
@@ -905,6 +897,7 @@ impl Cpu {
         // 0004-00 section C.9).
         let ppb = (PPB_FIRST..=PPB_LAST).contains(&exclusive.addr);
         let mut tagged = if ppb { Some(exclusive.size) } else { self.exclusive };
+        self.mpu_exclusive_check(exclusive.addr)?;
         let effect = exclusive.run(self, &mut tagged);
         if !ppb {
             self.exclusive = tagged;
@@ -968,12 +961,7 @@ impl Cpu {
         if d == SP || d == PC || n == PC {
             return Err(self.unpredictable("TT or TTT into SP or PC, or of PC"));
         }
-        // The MPU cannot be enabled. Then every address can be read
-        // and written, with privilege or without, and is in no region
-        // (sections E2.1.102, DefaultPermissions(), and E2.1.306,
-        // MPUCheck()). Unprivileged code is told nothing (section E2.1.408,
-        // TTResp()).
-        let response = if self.privileged() { TT_RESP_RW | TT_RESP_R } else { 0 };
+        let response = self.tt_response(self.reg(n), op2 & 0x40 != 0)?;
         self.reg_set(d, response);
         Ok(cycles::PLAIN)
     }
@@ -1278,10 +1266,14 @@ impl Thumb2 for Cpu {
         self.branch_to(addr);
     }
 
-    /// Device memory is Execute Never. A fetch from it raises an IACCVIOL
-    /// MemManage fault (DDI 0553B.z section B8.1).
+    /// Device memory is Execute Never in the system address map. A fetch from
+    /// it, or one that the MPU does not permit, raises an IACCVIOL MemManage
+    /// fault (DDI 0553B.z sections B8.1 and E2.1.48, CheckPermission()).
     fn check_fetch(&self, addr: u32) -> Result<(), Trap> {
-        if device(addr) {
+        if self.mpu_is_on() {
+            return self.mpu_fetch_check(addr);
+        }
+        if is_device(addr) {
             return Err(Trap::Raise(Fault::ExecuteNever, "a fetch from an Execute Never region"));
         }
         Ok(())
@@ -1316,6 +1308,9 @@ impl Thumb2 for Cpu {
         cycle: Cycles,
         user: bool,
     ) -> Result<Answer<(), B::Io>, Trap> {
+        if self.mpu_is_on() {
+            self.mpu_store_check(addr, user)?;
+        }
         if (EXTERNAL_PPB_FIRST..=PPB_LAST).contains(&addr) {
             self.external_ppb_access(addr, user)?;
             return external_answer(bus.write(addr, size, value, cycle));
@@ -1329,6 +1324,19 @@ impl Thumb2 for Cpu {
             return Ok(Answer::Now(()));
         }
         Ok(bus.write(addr, size, value, cycle)?)
+    }
+
+    /// What permits it is checked before it starts, for the code that the state
+    /// belongs to, and it is not to the private peripheral bus.
+    fn preserve<B: Bus + ?Sized>(
+        &mut self,
+        bus: &mut B,
+        addr: u32,
+        value: u32,
+        cycle: Cycles,
+        _: bool,
+    ) -> Result<Answer<(), B::Io>, Trap> {
+        Ok(bus.write(addr, Size::Word, value, cycle)?)
     }
 
     fn preserved(&mut self) {

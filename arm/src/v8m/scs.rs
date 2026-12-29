@@ -263,7 +263,7 @@ pub struct Scs {
     /// D1.2.14 leaves them UNKNOWN at reset. Here they deny access, so that
     /// firmware that forgets to permit it finds out.
     cpacr: u32,
-    mpu: Mpu,
+    pub(super) mpu: Mpu,
     fpccr: u32,
     /// FPCAR and FPDSCR: where a lazy save goes, and what FPSCR starts from.
     /// Both are zero at reset (100230 0004-00 table B5-1).
@@ -372,6 +372,17 @@ impl Scs {
         self.fpccr = self.fpccr & FPCCR_CONTROL | state;
     }
 
+    /// FPCCR.HFRDY: a HardFault could have been taken when exception entry left
+    /// the floating-point state to a lazy save.
+    pub(crate) fn hfrdy(&self) -> bool {
+        self.fpccr & HFRDY != 0
+    }
+
+    /// FPCCR.MMRDY: as [`Scs::hfrdy`], for a MemManage fault.
+    pub(crate) fn mmrdy(&self) -> bool {
+        self.fpccr & MMRDY != 0
+    }
+
     /// CCR.UNALIGN_TRP.
     pub(crate) fn unalign_trp(&self) -> bool {
         self.ccr & UNALIGN_TRP != 0
@@ -401,6 +412,16 @@ impl Scs {
     /// it, as [`Faults::raise`] does.
     pub(crate) fn raise(&mut self, fault: Fault, masks: Masks) -> u32 {
         self.faults.raise(fault, &self.nvic, masks)
+    }
+
+    /// Whether SHCSR enables the configurable fault exception `number`.
+    pub(crate) fn fault_enabled(&self, number: u32) -> bool {
+        self.faults.enabled(number)
+    }
+
+    /// Record that `fault` happened, as [`Faults::record`] does.
+    pub(crate) fn fault_record(&mut self, fault: Fault) {
+        self.faults.record(fault);
     }
 
     /// Escalate to HardFault, as [`Faults::escalate`] does.

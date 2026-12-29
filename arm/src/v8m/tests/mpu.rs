@@ -82,19 +82,20 @@ fn the_memory_attributes_read_back() {
     assert_eq!((get(&mut scs, MPU_MAIR0), get(&mut scs, MPU_MAIR1)), (0x0044_FFAA, 0x1234_5678));
 }
 
-/// Section D1.2.168: PRIVDEFENA is kept while the MPU is off. "If HFNMIENA is
-/// set to 1 when ENABLE is set to 0, behavior is UNPREDICTABLE". Turning the
-/// MPU on has no model.
+/// Section D1.2.168: the bits of MPU_CTRL read back. "If HFNMIENA is set to 1
+/// when ENABLE is set to 0, behavior is UNPREDICTABLE".
 #[test]
-fn turning_the_mpu_on_faults_by_name() {
+fn hfnmiena_needs_enable() {
     let mut scs = system(8);
-    assert_eq!(set(&mut scs, MPU_CTRL, 4), None);
-    assert_eq!(get(&mut scs, MPU_CTRL), 4);
-    let enable = ComponentFault::Unmodelled { what: "the MPU (MPU_CTRL.ENABLE)" };
-    assert_eq!(set(&mut scs, MPU_CTRL, 5), Some(enable));
+    for value in [4, 1, 5, 3, 7, 0] {
+        assert_eq!(set(&mut scs, MPU_CTRL, value), None);
+        assert_eq!(get(&mut scs, MPU_CTRL), value);
+    }
     let what = "MPU_CTRL.HFNMIENA with the MPU disabled";
-    assert_eq!(set(&mut scs, MPU_CTRL, 2), Some(ComponentFault::Unpredictable { pc: 0x100, what }));
-    assert_eq!(get(&mut scs, MPU_CTRL), 4);
+    for value in [2, 6] {
+        let fault = ComponentFault::Unpredictable { pc: 0x100, what };
+        assert_eq!(set(&mut scs, MPU_CTRL, value), Some(fault));
+    }
 }
 
 /// Section D1.2.175: "Writing a value corresponding to an unimplemented
@@ -135,3 +136,5 @@ fn without_regions_the_registers_read_as_zero_and_ignore_writes() {
         assert_eq!(get(&mut scs, addr), 0, "{addr:#x}");
     }
 }
+
+mod protection;

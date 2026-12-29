@@ -135,6 +135,28 @@ impl Access {
         (addr, addr.wrapping_add(bytes - 1))
     }
 
+    /// Whether the access is a load.
+    pub(crate) fn is_load(&self) -> bool {
+        match *self {
+            Access::Load { .. } | Access::Table { .. } => true,
+            Access::Bit { reg, .. } => reg.is_some(),
+            Access::Double { load, .. }
+            | Access::Multiple { load, .. }
+            | Access::Float { load, .. } => load,
+            Access::Store { .. } | Access::Preserve { .. } => false,
+        }
+    }
+
+    /// Whether the access is made as unprivileged code makes it, whatever runs.
+    pub(crate) fn is_unprivileged(&self) -> bool {
+        matches!(
+            self,
+            Access::Load { user: true, .. }
+                | Access::Store { user: true, .. }
+                | Access::Preserve { user: true, .. }
+        )
+    }
+
     /// The address and size of a single access, which may be unaligned.
     pub(crate) fn single(&self) -> Option<(u32, Size)> {
         match *self {
@@ -262,7 +284,7 @@ pub(crate) fn attempt<C: Thumb2, B: Bus + ?Sized>(
         Access::Preserve { addr, done, user } => {
             let value = if done < 16 { core.s()[done as usize] } else { *core.fpscr() };
             let addr = addr.wrapping_add(4 * done);
-            core.store(bus, addr, Size::Word, value, 1 + done, user).map(written)
+            core.preserve(bus, addr, value, 1 + done, user).map(written)
         }
     }
 }

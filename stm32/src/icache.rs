@@ -13,8 +13,8 @@
 // says, whether starting one clears BSYENDF, and what a miss costs.
 //!
 //! The cache takes a write to memory it caches for an error, and sets ERRF. The
-//! model does not, as the memory's attributes are the MPU's, which has no model
-//! while it is enabled.
+//! model does not, as it does not hear the memory's attributes, which are the
+//! MPU's.
 //!
 //! Not modelled, and a fault: the hit and miss monitors, the remapping of
 //! external memories, an invalidation while another runs, reserved bits, and

@@ -1,0 +1,193 @@
+//! What the MPU makes of the core's accesses (DDI 0553B.z sections E2.1.48,
+//! CheckPermission(), E2.1.306, MPUCheck(), and E2.1.419, ValidateAddress()).
+//!
+//! The regions are of multiples of 32 bytes, and an access is checked in each
+//! that it touches: "each access to a different 32-byte aligned region makes a
+//! new MPU lookup" (100230 0004-00 section C.8).
+
+use super::super::mpu::Found;
+use super::{Cpu, Fault, Raised, Thumb2, Trap, UNALIGNED_DEVICE};
+use crate::ComponentFault;
+use crate::nvic::exception::{HARD_FAULT, MEM_MANAGE, NMI};
+use crate::thumb2::memory::Access;
+
+/// TT_RESP's MRVALID, R and RW, "Readable" and "Read and writable" (section
+/// D1.2.269).
+const MRVALID: u32 = 1 << 16;
+const R: u32 = 1 << 18;
+const RW: u32 = 1 << 19;
+
+const NOT_PERMITTED: &str = "a data access that the MPU does not permit";
+
+/// The first address of an access from `first` to `last`, and those of each
+/// further 32 bytes that it touches.
+fn granules(first: u32, last: u32) -> impl Iterator<Item = u32> {
+    (first >> 5..=last >> 5).map(move |granule| first.max(granule << 5))
+}
+
+impl Cpu {
+    /// Whether the execution priority asked for is negative (section E2.1.262,
+    /// IsReqExcPriNeg()).
+    fn asks_negative_priority(&self) -> bool {
+        let nvic = &self.scs.nvic;
+        self.faultmask || nvic.is_active(HARD_FAULT) || nvic.is_active(NMI)
+    }
+
+    /// Whether the MPU's regions matter to an access made now.
+    #[inline]
+    pub(super) fn mpu_is_on(&self) -> bool {
+        self.scs.mpu.is_on(|| self.asks_negative_priority())
+    }
+
+    /// What the MPU says of `addr`, for the instruction being executed.
+    fn mpu_find(&self, addr: u32, privileged: bool) -> Result<Found, Trap> {
+        self.scs.mpu.find(addr, privileged).map_err(|what| self.unpredictable(what))
+    }
+
+    /// Check a fetch from `addr`. One from Device memory without XN is
+    /// UNPREDICTABLE. The Cortex-M33 makes it (100230 0004-00 section C.8).
+    #[cold]
+    pub(super) fn mpu_fetch_check(&self, addr: u32) -> Result<(), Trap> {
+        let found = self.mpu_find(addr, self.privileged())?;
+        if !found.execute {
+            return Err(Trap::Raise(Fault::ExecuteNever, "a fetch that the MPU does not permit"));
+        }
+        if found.device {
+            return Err(self.unpredictable("a fetch from Device memory that is not Execute Never"));
+        }
+        Ok(())
+    }
+
+    /// Check the access of an instruction, before any of it is done, for the
+    /// type of the memory, and a load for the permission to read all of it. The
+    /// registers that a load would write stay as they are if it faults, which
+    /// the architecture asks only of the base register.
+    pub(super) fn mpu_access_check(&self, access: &Access, unaligned: bool) -> Result<(), Trap> {
+        let (first, last) = access.range();
+        let privileged = self.privileged() && !access.is_unprivileged();
+        let mut device = None;
+        for addr in granules(first, last) {
+            let found = self.mpu_find(addr, privileged)?;
+            if found.refused {
+                // A store gets as far as it may, and then faults.
+                return match access.is_load() {
+                    true => Err(Trap::Raise(Fault::DataAccess(addr), NOT_PERMITTED)),
+                    false => Ok(()),
+                };
+            }
+            if device.is_some_and(|device| device != found.device) {
+                return Err(self.unpredictable("an access to both Normal and Device memory"));
+            }
+            device = Some(found.device);
+            if unaligned && found.device {
+                return Err(self.raise(Raised::Unaligned, UNALIGNED_DEVICE));
+            }
+            if access.is_load() && !found.read {
+                return Err(Trap::Raise(Fault::DataAccess(addr), NOT_PERMITTED));
+            }
+        }
+        Ok(())
+    }
+
+    /// Check a store of an aligned word or less at `addr`, `user` if made as
+    /// unprivileged code makes it.
+    pub(super) fn mpu_store_check(&self, addr: u32, user: bool) -> Result<(), Trap> {
+        if !self.mpu_find(addr, self.privileged() && !user)?.write {
+            return Err(Trap::Raise(Fault::DataAccess(addr), NOT_PERMITTED));
+        }
+        Ok(())
+    }
+
+    /// Exclusive accesses to shareable Normal memory use a global monitor,
+    /// outside the core (section B9.3), which no chip has a model of.
+    pub(super) fn mpu_exclusive_check(&self, addr: u32) -> Result<(), Trap> {
+        if self.mpu_is_on() && self.mpu_find(addr, self.privileged())?.shareable {
+            return Err(self.unsupported("an exclusive access to shareable memory"));
+        }
+        Ok(())
+    }
+
+    /// Whether the MPU permits to store or load the `words` words of a stack
+    /// frame from `addr` up, `privileged` or not. If not, that raises `fault`,
+    /// which tells what is done with the frame.
+    ///
+    /// None of a frame is accessed that the MPU does not permit in full. "Only
+    /// the stack locations, not the store order, are architected" (section
+    /// E2.1.331), so neither is what the frame has after a fault.
+    pub(super) fn mpu_permits_frame(
+        &self,
+        fault: Fault,
+        addr: u32,
+        words: u32,
+        privileged: bool,
+    ) -> Result<bool, ComponentFault> {
+        let negative = match fault {
+            // Whether the code that the state belongs to ran at a negative
+            // priority (section E2.1.262).
+            Fault::LazySave => !self.scs.hfrdy(),
+            _ => self.asks_negative_priority(),
+        };
+        if !self.scs.mpu.is_on(|| negative) {
+            return Ok(true);
+        }
+        for addr in granules(addr, addr.wrapping_add(4 * words - 1)) {
+            let found = self.scs.mpu.find(addr, privileged);
+            let found = found.map_err(|what| self.unpredictable_fault(what))?;
+            if !(if fault == Fault::Unstacking { found.read } else { found.write }) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The MPU does not permit the lazy save of the floating-point state
+    /// (section E2.1.401, TakePreserveFPException()).
+    ///
+    /// Whether the fault escalates depends on the code that the state belongs
+    /// to, as FPCCR has recorded it. If the exception preempts what runs now,
+    /// it is taken, and LSPACT stays set. Otherwise it is left pending, and the
+    /// instruction carries on without the save.
+    pub(super) fn lazy_save_fault(&mut self) -> Result<(), Trap> {
+        const WHY: &str = "a lazy save of the floating-point state that the MPU does not permit";
+        self.scs.fault_record(Fault::LazySave);
+        let number = if self.scs.mmrdy() { MEM_MANAGE } else { HARD_FAULT };
+        if number == MEM_MANAGE && !self.scs.fault_enabled(MEM_MANAGE) {
+            return Err(self.unsupported(
+                "a lazy save of the floating-point state that the MPU does not permit, with \
+                 MemManage disabled since the exception entry",
+            ));
+        }
+        if number == HARD_FAULT && self.config.stop_on_hard_fault {
+            return Err(ComponentFault::HardFault { pc: self.at, why: WHY }.into());
+        }
+        let nvic = &self.scs.nvic;
+        let preempts = nvic.group_priority(number) < nvic.execution_priority(self.masks());
+        if !preempts && !self.scs.hfrdy() {
+            return Err(ComponentFault::Lockup { pc: self.at, why: WHY }.into());
+        }
+        if number == HARD_FAULT {
+            self.scs.escalate();
+        }
+        if preempts {
+            return Err(Trap::Take(number));
+        }
+        self.scs.nvic.set_pending(number);
+        Ok(())
+    }
+
+    /// TT_RESP for `addr`, `unprivileged` for TTT (section E2.1.408, TTResp()).
+    /// Unprivileged code is told nothing. With the MPU off, every address can
+    /// be read and written, and is in no region.
+    pub(super) fn tt_response(&self, addr: u32, unprivileged: bool) -> Result<u32, Trap> {
+        if !self.privileged() {
+            return Ok(0);
+        }
+        if !self.mpu_is_on() {
+            return Ok(R | RW);
+        }
+        let found = self.mpu_find(addr, !unprivileged)?;
+        Ok(found.region.map_or(0, |region| MRVALID | region)
+            | if found.read { R } else { 0 }
+            | if found.write { RW } else { 0 })
+    }
+}

@@ -11,7 +11,7 @@ use crate::nvic::{Masks, exception};
 use crate::step::{Cx, Finished};
 use crate::thumb2::it::ItState;
 use crate::thumb2::{Thumb2, dsp, fetch, memory};
-use crate::{ComponentFault, Size, deep_sleep};
+use crate::{ComponentFault, Cycles, Size, deep_sleep};
 
 /// The bits of an EXC_RETURN value, of those that change without the
 /// Security Extension (DDI 0553B.z section D1.2.96).
@@ -118,6 +118,10 @@ impl<Io> Cx<Cpu, Io> {
                     self.with(|cpu, _| cpu.supervisor_call().map(|n| (n, cpu.pc)))?;
                 self.exception_take(number, pc).await
             }
+            Err(Trap::Take(number)) => {
+                let at = self.with(|cpu, _| cpu.at);
+                self.exception_take(number, at).await
+            }
             Err(Trap::Restart(cycles)) => Ok(cycles),
         }
     }
@@ -127,14 +131,17 @@ impl<Io> Cx<Cpu, Io> {
     /// where the interrupted code carries on.
     async fn exception_take(&self, number: u32, return_address: u32) -> Finished {
         let Frame { addr, words, len } = self.with(|cpu, _| cpu.exception_frame(return_address))?;
-        let number = if self.with(|cpu, _| cpu.below_limit(addr)) {
-            self.with(|cpu, _| cpu.overflow_on_entry(number, addr))?
-        } else {
-            for (i, &word) in (0..).zip(&words[..len]) {
-                self.write(addr + 4 * i, Size::Word, word, 1 + i).await?;
+        let number = match self.with(|cpu, _| cpu.frame_fault(addr, len as u32))? {
+            Some((fault, why)) => {
+                self.with(|cpu, _| cpu.fault_on_entry(number, addr, fault, why))?
             }
-            self.with(|cpu, _| cpu.stacked(addr, addr));
-            number
+            None => {
+                for (i, &word) in (0..).zip(&words[..len]) {
+                    self.write(addr + 4 * i, Size::Word, word, 1 + i).await?;
+                }
+                self.with(|cpu, _| cpu.stacked(addr, addr));
+                number
+            }
         };
         self.handler_enter(number).await?;
         Ok(if len > 8 { cycles::FP_ENTRY } else { cycles::ENTRY })
@@ -159,50 +166,65 @@ impl<Io> Cx<Cpu, Io> {
     /// straight to the next handler if one is waiting (section E2.1.121,
     /// ExceptionReturn()).
     async fn exception_return(&self, exc_return: u32) -> Finished {
-        let why = match self.with(|cpu, _| cpu.handler_leave(exc_return))? {
+        let (fault, why) = match self.with(|cpu, _| cpu.handler_leave(exc_return))? {
             Return::Chain(next) => {
                 self.with(|cpu, _| cpu.lr = exc_return);
                 self.handler_enter(next).await?;
                 return Ok(cycles::TAIL_CHAIN);
             }
-            Return::Unstack(frame) => {
-                let mut words = [0; 8];
-                for (i, word) in (0..).zip(&mut words) {
-                    *word = self.read(frame + 4 * i, Size::Word, 1 + i).await?;
-                }
-                match self.with(|cpu, _| cpu.check_unstack(words, exc_return))? {
-                    None => {
-                        // S0 to S15 and FPSCR, unless their lazy save never
-                        // happened.
-                        let mut fp = None;
-                        if self.with(|cpu, _| cpu.fp_to_unstack(exc_return))? {
-                            let mut state = [0; 17];
-                            for (i, word) in (8..).zip(&mut state) {
-                                *word = self.read(frame + 4 * i, Size::Word, 1 + i).await?;
-                            }
-                            fp = Some(state);
-                        }
-                        self.with(|cpu, _| cpu.unstacked(words, fp, exc_return))?;
-                        return Ok(match fp {
-                            Some(_) => cycles::FP_RETURN,
-                            None => cycles::RETURN,
-                        });
-                    }
-                    Some(why) => why,
-                }
-            }
-            Return::Invalid(why) => why,
+            Return::Unstack(frame) => match self.unstack(frame, exc_return).await? {
+                Ok(cycles) => return Ok(cycles),
+                Err(failed) => failed,
+            },
+            Return::Invalid(why) => (Fault::InvalidPc, why),
         };
         // The frame stays on the stack, and the fault's handler is entered "as
         // if it were a tail-chain" (section E2.1.196,
         // HandleExceptionTransitions()).
         let number = self.with(|cpu, _| {
-            let number = cpu.fault_handler(Fault::InvalidPc, why)?;
+            let number = cpu.fault_handler(fault, why)?;
             cpu.lr = exc_return;
             Ok::<_, ComponentFault>(number)
         })?;
         self.handler_enter(number).await?;
         Ok(cycles::TAIL_CHAIN)
+    }
+
+    /// Unstack the registers from `frame`, and carry on with them (section
+    /// E2.1.330, PopStack()). Returns the cycles, or the fault that this raises
+    /// instead and why.
+    async fn unstack(
+        &self,
+        frame: u32,
+        exc_return: u32,
+    ) -> Result<Result<Cycles, (Fault, &'static str)>, ComponentFault> {
+        const DENIED: (Fault, &str) =
+            (Fault::Unstacking, "an exception return from a stack that the MPU does not permit");
+        if !self.with(|cpu, _| cpu.permits_unstack(frame, 8, exc_return))? {
+            return Ok(Err(DENIED));
+        }
+        let mut words = [0; 8];
+        for (i, word) in (0..).zip(&mut words) {
+            *word = self.read(frame + 4 * i, Size::Word, 1 + i).await?;
+        }
+        if let Some(why) = self.with(|cpu, _| cpu.check_unstack(words, exc_return))? {
+            return Ok(Err((Fault::InvalidPc, why)));
+        }
+        // S0 to S15 and FPSCR, unless their lazy save never happened.
+        let mut fp = None;
+        if self.with(|cpu, _| cpu.fp_to_unstack(exc_return))? {
+            let frame = frame + FRAME_SIZE;
+            if !self.with(|cpu, _| cpu.permits_unstack(frame, 17, exc_return))? {
+                return Ok(Err(DENIED));
+            }
+            let mut state = [0; 17];
+            for (i, word) in (0..).zip(&mut state) {
+                *word = self.read(frame + 4 * i, Size::Word, 9 + i).await?;
+            }
+            fp = Some(state);
+        }
+        self.with(|cpu, _| cpu.unstacked(words, fp, exc_return))?;
+        Ok(Ok(if fp.is_some() { cycles::FP_RETURN } else { cycles::RETURN }))
     }
 }
 
@@ -253,18 +275,45 @@ impl Cpu {
             | if self.spsel { exc_return::SPSEL } else { 0 };
     }
 
-    /// `frame`, that of an entry to the handler of exception `original`, goes
-    /// below the stack limit (section B3.21, R_ZLZG).
+    /// Why the `words` words of a frame at `addr` cannot be stacked, if they
+    /// cannot: the frame goes below the stack limit (section B3.21, R_ZLZG), or
+    /// the MPU does not permit it.
+    fn frame_fault(
+        &self,
+        addr: u32,
+        words: u32,
+    ) -> Result<Option<(Fault, &'static str)>, ComponentFault> {
+        if self.below_limit(addr) {
+            return Ok(Some((Fault::StackOverflow, BELOW_LIMIT)));
+        }
+        let permits = self.mpu_permits_frame(Fault::Stacking, addr, words, self.privileged())?;
+        let why = "an exception entry to a stack that the MPU does not permit";
+        Ok((!permits).then_some((Fault::Stacking, why)))
+    }
+
+    /// `frame`, that of an entry to the handler of exception `original`, raises
+    /// `fault`, for the reason `why`.
     ///
-    /// SP goes to the limit, and nothing is stacked: the architecture leaves
-    /// it open whether what is above the limit would be. That raises an STKOF
-    /// UsageFault. The more urgent of the two exceptions is taken now, and
-    /// the other left pending (section E2.1.103, DerivedLateArrival()).
-    /// Returns its number.
-    fn overflow_on_entry(&mut self, original: u32, frame: u32) -> Result<u32, ComponentFault> {
+    /// Nothing is stacked, and SP goes to the frame, or to the stack limit if
+    /// the frame is below it: the architecture leaves it open whether what is
+    /// above the limit would be stacked. The more urgent of the two exceptions
+    /// is taken now, and the other left pending (section E2.1.103,
+    /// DerivedLateArrival()). Returns its number.
+    fn fault_on_entry(
+        &mut self,
+        original: u32,
+        frame: u32,
+        fault: Fault,
+        why: &'static str,
+    ) -> Result<u32, ComponentFault> {
         // Whether it escalates depends on the priority before the entry.
-        let derived = self.fault_handler(Fault::StackOverflow, BELOW_LIMIT)?;
-        self.stacked(frame, if self.uses_psp() { self.psplim } else { self.msplim });
+        let derived = self.fault_handler(fault, why)?;
+        let sp = match fault {
+            Fault::StackOverflow if self.uses_psp() => self.psplim,
+            Fault::StackOverflow => self.msplim,
+            _ => frame,
+        };
+        self.stacked(frame, sp);
         let nvic = &mut self.scs.nvic;
         nvic.set_pending(original);
         nvic.set_pending(derived);
@@ -351,6 +400,18 @@ impl Cpu {
                 self.faultmask = false;
             }
         }
+    }
+
+    /// Whether the MPU permits to unstack `words` words from `addr`, as the
+    /// code returned to.
+    fn permits_unstack(
+        &self,
+        addr: u32,
+        words: u32,
+        exc_return: u32,
+    ) -> Result<bool, ComponentFault> {
+        let privileged = exc_return & exc_return::THREAD == 0 || !self.npriv;
+        self.mpu_permits_frame(Fault::Unstacking, addr, words, privileged)
     }
 
     /// Whether a return can carry on with the registers unstacked, `words`
@@ -561,7 +622,7 @@ impl Cpu {
 
     /// The fault for UNPREDICTABLE behaviour of the instruction at
     /// `self.at`, outside an instruction's own checks.
-    fn unpredictable_fault(&self, what: &'static str) -> ComponentFault {
+    pub(super) fn unpredictable_fault(&self, what: &'static str) -> ComponentFault {
         ComponentFault::Unpredictable { pc: self.at, what }
     }
 }

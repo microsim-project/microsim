@@ -35,6 +35,10 @@ mod hfsr {
 /// The bits of CFSR (DDI 0403E.e B3.2.15).
 mod cfsr {
     pub const IACCVIOL: u32 = 1 << 0;
+    pub const DACCVIOL: u32 = 1 << 1;
+    pub const MUNSTKERR: u32 = 1 << 3;
+    pub const MSTKERR: u32 = 1 << 4;
+    pub const MLSPERR: u32 = 1 << 5;
     pub const PRECISERR: u32 = 1 << 9;
     pub const BFARVALID: u32 = 1 << 15;
     pub const MMARVALID: u32 = 1 << 7;
@@ -74,8 +78,19 @@ pub enum Fault {
     StackOverflow,
     /// PRECISERR: a precise bus error on a data access, at this address.
     PreciseBusError(u32),
-    /// IACCVIOL: a fetch from an Execute Never region.
+    /// IACCVIOL: a fetch from an Execute Never region, or one that the MPU does
+    /// not permit.
     ExecuteNever,
+    /// DACCVIOL: a data access at this address that the MPU does not permit.
+    /// Only an ARMv8-M core has a model of the MPU.
+    DataAccess(u32),
+    /// MSTKERR: exception entry stacking where the MPU does not permit it.
+    Stacking,
+    /// MUNSTKERR: exception return unstacking where the MPU does not permit it.
+    Unstacking,
+    /// MLSPERR: a lazy save of the floating-point state where the MPU does not
+    /// permit it.
+    LazySave,
     /// BKPT, which escalates to a HardFault with DEBUGEVT: without a
     /// debugger, DEMCR.MON_EN is clear and DebugMonitor is disabled.
     Breakpoint,
@@ -93,7 +108,11 @@ impl Fault {
             | Fault::NoCoprocessor
             | Fault::StackOverflow => USAGE_FAULT,
             Fault::PreciseBusError(_) => BUS_FAULT,
-            Fault::ExecuteNever => MEM_MANAGE,
+            Fault::ExecuteNever
+            | Fault::DataAccess(_)
+            | Fault::Stacking
+            | Fault::Unstacking
+            | Fault::LazySave => MEM_MANAGE,
             Fault::Breakpoint => DEBUG_MONITOR,
         }
     }
@@ -110,6 +129,10 @@ impl Fault {
             Fault::StackOverflow => cfsr::STKOF,
             Fault::PreciseBusError(_) => cfsr::PRECISERR | cfsr::BFARVALID,
             Fault::ExecuteNever => cfsr::IACCVIOL,
+            Fault::DataAccess(_) => cfsr::DACCVIOL | cfsr::MMARVALID,
+            Fault::Stacking => cfsr::MSTKERR,
+            Fault::Unstacking => cfsr::MUNSTKERR,
+            Fault::LazySave => cfsr::MLSPERR,
             Fault::Breakpoint => hfsr::DEBUGEVT,
         }
     }
@@ -142,19 +165,23 @@ impl Faults {
             return HARD_FAULT;
         }
         let number = fault.exception();
-        self.cfsr |= fault.status();
-        if let Fault::PreciseBusError(address) = fault {
-            // MMFAR and BFAR are one register, so "the BFARVALID and
-            // MMFARVALID bits are mutually exclusive" (100166 0001-04 table
-            // 4-1).
-            self.cfsr &= !cfsr::MMARVALID;
-            self.address = Some(address);
-        }
+        self.record(fault);
         if self.enabled(number) && nvic.group_priority(number) < nvic.execution_priority(masks) {
             number
         } else {
             self.escalate()
         }
+    }
+
+    /// Set the bits of CFSR for `fault`, and its address.
+    pub(crate) fn record(&mut self, fault: Fault) {
+        // MMFAR and BFAR are one register, so "the BFARVALID and MMFARVALID
+        // bits are mutually exclusive" (100166 0001-04 table 4-1).
+        if let Fault::PreciseBusError(address) | Fault::DataAccess(address) = fault {
+            self.cfsr &= !(cfsr::MMARVALID | cfsr::BFARVALID);
+            self.address = Some(address);
+        }
+        self.cfsr |= fault.status();
     }
 
     /// An exception that cannot be taken escalates to HardFault, and sets

@@ -6,67 +6,67 @@ use crate::nvic::exception::*;
 
 const NVIC_ISER0: u32 = 0xE000_E100;
 const NVIC_ISPR0: u32 = 0xE000_E200;
-const ICSR: u32 = 0xE000_ED04;
-const VTOR: u32 = 0xE000_ED08;
+pub(super) const ICSR: u32 = 0xE000_ED04;
+pub(super) const VTOR: u32 = 0xE000_ED08;
 const AIRCR: u32 = 0xE000_ED0C;
 const SCR: u32 = 0xE000_ED10;
 const CCR: u32 = 0xE000_ED14;
-const SHPR2: u32 = 0xE000_ED1C;
+pub(super) const SHPR2: u32 = 0xE000_ED1C;
 const SHPR3: u32 = 0xE000_ED20;
-const SHCSR: u32 = 0xE000_ED24;
-const CFSR: u32 = 0xE000_ED28;
-const HFSR: u32 = 0xE000_ED2C;
-const BFAR: u32 = 0xE000_ED38;
+pub(super) const SHCSR: u32 = 0xE000_ED24;
+pub(super) const CFSR: u32 = 0xE000_ED28;
+pub(super) const HFSR: u32 = 0xE000_ED2C;
+pub(super) const BFAR: u32 = 0xE000_ED38;
 const AFSR: u32 = 0xE000_ED3C;
 const STIR: u32 = 0xE000_EF00;
 
-const MEMFAULTENA: u32 = 1 << 16;
-const BUSFAULTENA: u32 = 1 << 17;
-const USGFAULTENA: u32 = 1 << 18;
+pub(super) const MEMFAULTENA: u32 = 1 << 16;
+pub(super) const BUSFAULTENA: u32 = 1 << 17;
+pub(super) const USGFAULTENA: u32 = 1 << 18;
 
-const IACCVIOL: u32 = 1 << 0;
-const PRECISERR: u32 = 1 << 9;
-const BFARVALID: u32 = 1 << 15;
+pub(super) const IACCVIOL: u32 = 1 << 0;
+pub(super) const PRECISERR: u32 = 1 << 9;
+pub(super) const BFARVALID: u32 = 1 << 15;
 const UNDEFINSTR: u32 = 1 << 16;
 const INVSTATE: u32 = 1 << 17;
 const INVPC: u32 = 1 << 18;
 const NOCP: u32 = 1 << 19;
-const UNALIGNED: u32 = 1 << 24;
+pub(super) const UNALIGNED: u32 = 1 << 24;
 const DIVBYZERO: u32 = 1 << 25;
 
-const FORCED: u32 = 1 << 30;
+pub(super) const FORCED: u32 = 1 << 30;
 const DEBUGEVT: u32 = 1 << 31;
 
 /// EXC_RETURN values, for a return to Handler mode, to Thread mode on the
 /// main stack, and to Thread mode on the process stack (section D1.2.96).
 const TO_HANDLER: u32 = 0xFFFF_FFB0;
-const TO_THREAD: u32 = 0xFFFF_FFB8;
-const TO_THREAD_ON_PSP: u32 = 0xFFFF_FFBC;
+pub(super) const TO_THREAD: u32 = 0xFFFF_FFB8;
+pub(super) const TO_THREAD_ON_PSP: u32 = 0xFFFF_FFBC;
 
 /// Special registers, as MSR numbers them (section C2.4.126).
-const PSP: u32 = 9;
+pub(super) const PSP: u32 = 9;
 const MSPLIM: u32 = 10;
 const BASEPRI: u32 = 17;
-const FAULTMASK: u32 = 19;
+pub(super) const FAULTMASK: u32 = 19;
 
 /// Where the handlers that loop on themselves are: exception n's at
 /// `HANDLERS + 4n`.
 const HANDLERS: u32 = FLASH_BASE + 0x100;
 /// Where the code that reset enters is.
-const MAIN: u32 = FLASH_BASE + 0x200;
+pub(super) const MAIN: u32 = FLASH_BASE + 0x200;
 /// Where the handlers with code of their own are, 0x100 bytes apart.
-const OWN_HANDLERS: u32 = FLASH_BASE + 0x400;
+pub(super) const OWN_HANDLERS: u32 = FLASH_BASE + 0x400;
 
 /// The address of exception `number`'s handler, if it has no code of its
 /// own: a `b .` that loops on itself.
-fn handler(number: u32) -> u32 {
+pub(super) fn handler(number: u32) -> u32 {
     HANDLERS + 4 * number
 }
 
 /// A machine that takes its faults rather than stop, running `main` from
 /// reset. The handler of exception n is the code `own` gives for it, or
 /// else [`handler`]`(n)`.
-fn machine_with_handlers(main: &[u16], own: &[(u32, &[u16])]) -> M33 {
+pub(super) fn machine_with_handlers(main: &[u16], own: &[(u32, &[u16])]) -> M33 {
     let bytes = |code: &[u16]| code.iter().flat_map(|h| h.to_le_bytes()).collect::<Vec<u8>>();
     let mut vectors = vec![STACK_TOP, MAIN | 1];
     vectors.extend((2..48).map(|n| handler(n) | 1));
@@ -91,7 +91,7 @@ fn machine_with_handlers(main: &[u16], own: &[(u32, &[u16])]) -> M33 {
 }
 
 /// Run until the core is at `addr`.
-fn run_to(m: &mut M33, addr: u32) {
+pub(super) fn run_to(m: &mut M33, addr: u32) {
     for _ in 0..100 {
         if m.cpu.pc == addr {
             return;
@@ -102,7 +102,7 @@ fn run_to(m: &mut M33, addr: u32) {
 }
 
 /// Run to a fault that stops the run.
-fn run_to_fault(m: &mut M33) -> ComponentFault {
+pub(super) fn run_to_fault(m: &mut M33) -> ComponentFault {
     for _ in 0..100 {
         if let Err(fault) = m.step() {
             return fault;
@@ -112,27 +112,27 @@ fn run_to_fault(m: &mut M33) -> ComponentFault {
 }
 
 /// Read a System Control Space register without running an instruction.
-fn peek(m: &mut M33, addr: u32) -> u32 {
+pub(super) fn peek(m: &mut M33, addr: u32) -> u32 {
     let cycle = m.cycles();
     m.cpu.scs.read(addr - scs::BASE, Size::Word, cycle, m.cpu.ipsr).unwrap()
 }
 
 /// Write a System Control Space register without running an instruction.
-fn poke(m: &mut M33, addr: u32, value: u32) -> Result<scs::Requests, ComponentFault> {
+pub(super) fn poke(m: &mut M33, addr: u32, value: u32) -> Result<scs::Requests, ComponentFault> {
     let cycle = m.cycles();
     m.cpu.scs.write(addr - scs::BASE, Size::Word, value, cycle, 0)
 }
 
 /// The word `n` of the frame at the stack pointer.
-fn stacked(m: &M33, n: u32) -> u32 {
+pub(super) fn stacked(m: &M33, n: u32) -> u32 {
     m.mem.peek(m.cpu.sp() + 4 * n, Size::Word).unwrap()
 }
 
-fn bx_lr() -> Vec<u16> {
+pub(super) fn bx_lr() -> Vec<u16> {
     code(thumb_asm!(cpu = "cortex-m33", "bx lr"))
 }
 
-fn svc() -> Vec<u16> {
+pub(super) fn svc() -> Vec<u16> {
     code(thumb_asm!(cpu = "cortex-m33", "svc #0"))
 }
 

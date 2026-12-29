@@ -58,7 +58,7 @@ impl Cpu {
             // The frame went below the stack limit: "Only perform the memory
             // accesses if the stack limit has not been violated".
             if !self.scs.splimviol() {
-                return Err(self.fp_state_preserve());
+                self.fp_state_preserve()?;
             }
             self.scs.lspact_set(false);
         }
@@ -74,14 +74,19 @@ impl Cpu {
     ///
     /// The save is a step of its own, after which the instruction that needed
     /// it runs again. A bus error during it stops the run, as any does.
-    fn fp_state_preserve(&mut self) -> Trap {
+    /// Returns without one if the MPU does not permit it, and the instruction
+    /// carries on nevertheless.
+    fn fp_state_preserve(&mut self) -> Result<(), Trap> {
         let addr = self.scs.fpcar();
         let ppb = PPB_FIRST..=PPB_LAST;
         if ppb.contains(&addr) || ppb.contains(&addr.wrapping_add(0x40)) {
-            return self.unsupported("a lazy save of the floating-point state to the PPB");
+            return Err(self.unsupported("a lazy save of the floating-point state to the PPB"));
+        }
+        if !self.mpu_permits_frame(Fault::LazySave, addr, 17, !self.scs.fpccr_user())? {
+            return self.lazy_save_fault();
         }
         self.pc = self.at;
         self.access = Some(Access::Preserve { addr, done: 0, user: self.scs.fpccr_user() });
-        Trap::Restart(cycles::PRESERVE)
+        Err(Trap::Restart(cycles::PRESERVE))
     }
 }

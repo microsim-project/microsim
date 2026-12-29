@@ -135,6 +135,19 @@ pub(crate) trait Thumb2: Stepping {
         user: bool,
     ) -> Result<Answer<(), B::Io>, Self::Trap>;
 
+    /// Write a word of the lazy save of the floating-point state, `user` if as
+    /// unprivileged code.
+    fn preserve<B: Bus + ?Sized>(
+        &mut self,
+        bus: &mut B,
+        addr: u32,
+        value: u32,
+        cycle: Cycles,
+        user: bool,
+    ) -> Result<Answer<(), B::Io>, Self::Trap> {
+        self.store(bus, addr, Size::Word, value, cycle, user)
+    }
+
     /// The lazy save of the floating-point state is complete.
     fn preserved(&mut self);
 

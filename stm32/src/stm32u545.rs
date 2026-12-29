@@ -12,8 +12,8 @@
 //! the run too.
 //!
 //! Its core is a Cortex-M33, so it is built as a [`Mcu`], the ARMv8-M one.
-//! TrustZone is off, as TZEN is 0 in the option bytes as shipped, and another
-//! value is refused.
+//! It has the MPU. TrustZone is off, as TZEN is 0 in the option bytes as
+//! shipped, and another value is refused.
 
 use std::sync::OnceLock;
 
