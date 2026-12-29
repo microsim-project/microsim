@@ -94,6 +94,8 @@ What changes for users of `microsim-stm32`.
 - STM32U545: with TRIGEN in SPI_AUTOCR an edge of a trigger starts a transfer of
   an SPI: the transfer complete event of a DMA's channel, a pin on a line of
   EXTI, an LPTIM's output or the RTC's alarm A or wakeup timer.
+- STM32U545: the SPIs have TI mode, as a controller and as a target, but for the
+  CRC in it.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

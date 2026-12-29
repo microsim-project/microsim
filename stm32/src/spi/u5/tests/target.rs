@@ -4,17 +4,17 @@
 use super::*;
 
 /// The bench with SPI1 as a target and the controller's pins, NSS high.
-struct Pair {
-    b: Bench,
-    nss: DriverId,
-    sck: DriverId,
-    mosi: DriverId,
+pub struct Pair {
+    pub b: Bench,
+    pub nss: DriverId,
+    pub sck: DriverId,
+    pub mosi: DriverId,
     cfg2: u32,
     half: u64,
 }
 
 /// SPI1 with `cfg1`, `cfg2` and `tsize`, SPE set, and SCK idle as CPOL has it.
-fn pair(cfg1: u32, cfg2: u32, tsize: u32) -> Pair {
+pub fn pair(cfg1: u32, cfg2: u32, tsize: u32) -> Pair {
     pair_on(asleep(), cfg1, cfg2, tsize)
 }
 
@@ -61,7 +61,7 @@ impl Pair {
     }
 
     /// What the controller finds on MISO at the edges `captures`.
-    fn miso(&self, captures: &[u64]) -> Vec<Level> {
+    pub fn miso(&self, captures: &[u64]) -> Vec<Level> {
         let nets = self.b.mcu.nets();
         let time = |&cycle| self.b.mcu.time_of_cycle(cycle);
         captures.iter().map(|cycle| nets.level_before(self.b.miso, time(cycle))).collect()
@@ -69,7 +69,7 @@ impl Pair {
 }
 
 /// The levels of the bits of `bytes`.
-fn levels(bytes: &[u32]) -> Vec<Level> {
+pub fn levels(bytes: &[u32]) -> Vec<Level> {
     let bits = bytes.iter().flat_map(|&byte| bits(byte, 8));
     bits.map(|bit| if bit == 1 { Level::High } else { Level::Low }).collect()
 }

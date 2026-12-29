@@ -21,6 +21,7 @@ use crate::stm32u545::{Config, Param, Standalone, device};
 
 mod dma;
 mod target;
+mod ti;
 mod triggers;
 
 /// RM0456 rev 7 table 6.
@@ -1376,7 +1377,7 @@ fn what_is_not_modelled_is_refused() {
         (reg::CFG1, 1 << 29 | 1 << 21, RESERVED),
         (reg::CFG1, BPASS, "the bypass of an SPI's prescaler (SPI_CFG1 BPASS)"),
         (reg::CFG2, 1 << 27, RESERVED),
-        (reg::CFG2, 1 << 19, "an SPI's TI mode (SPI_CFG2 SP)"),
+        (reg::CFG2, 2 << 19, RESERVED),
         (reg::CFG2, RDIOM, "an SPI's RDY signal (SPI_CFG2 RDIOM)"),
         (reg::CFG2, AFCNTR, "the pins of an SPI target with SPE clear (SPI_CFG2 AFCNTR)"),
         (reg::IER, 1 << 10, RESERVED),

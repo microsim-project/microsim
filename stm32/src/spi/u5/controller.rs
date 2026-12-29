@@ -22,19 +22,20 @@ enum Next {
 
 /// The controller during a transfer, with the settings that SPE protects.
 pub(super) struct Shifter<'a> {
-    cx: &'a Cx<Regs>,
+    pub(super) cx: &'a Cx<Regs>,
     /// [`Regs::enabled`] when the transfer began.
     enabled: u64,
-    pins: Pins,
+    pub(super) pins: Pins,
     out: Pin,
     /// The signal that comes in, if one does.
     input: Option<NetId>,
     /// Half a period of SCK, in cycles of HCLK.
-    half: u64,
+    pub(super) half: u64,
     /// SCK's idle level, CPOL.
     idle: bool,
     cpha: bool,
-    /// NSS as it is driven active and inactive, if it is.
+    ti: bool,
+    /// NSS as it is driven active and inactive, if it is, but for TI mode.
     nss: Option<[Drive; 2]>,
     /// MSSI, MIDI and SSOM, in half periods for the first two.
     mssi: u64,
@@ -47,7 +48,8 @@ pub(super) struct Shifter<'a> {
 impl<'a> Shifter<'a> {
     pub(super) fn new(cx: &'a Cx<Regs>) -> Self {
         cx.regs(|regs| {
-            let field = |field: u32| u64::from((regs.cfg2 & field) >> field.trailing_zeros());
+            let format = regs.format();
+            let field = |field: u32| u64::from((format & field) >> field.trailing_zeros());
             Shifter {
                 cx,
                 enabled: regs.enabled,
@@ -55,12 +57,14 @@ impl<'a> Shifter<'a> {
                 out: regs.out_pin(),
                 input: regs.receives().then(|| regs.in_pin().input),
                 half: regs.pclk << ((regs.cfg1 & MBR) >> MBR.trailing_zeros()),
-                idle: regs.cfg2 & CPOL != 0,
-                cpha: regs.cfg2 & CPHA != 0,
-                nss: regs.drives_nss().then(|| [true, false].map(|on| regs.nss_level(on))),
+                idle: format & CPOL != 0,
+                cpha: format & CPHA != 0,
+                ti: regs.is_ti(),
+                nss: (regs.drives_nss() && !regs.is_ti())
+                    .then(|| [true, false].map(|on| regs.nss_level(on))),
                 mssi: 2 * field(MSSI),
                 midi: 2 * field(MIDI),
-                pulses: regs.cfg2 & SSOM != 0,
+                pulses: format & SSOM != 0,
                 watched: regs.watched_nss(),
             }
         })
@@ -90,11 +94,11 @@ impl<'a> Shifter<'a> {
         }
     }
 
-    async fn at(&self, cycle: u64) -> Result<(), Disabled> {
+    pub(super) async fn at(&self, cycle: u64) -> Result<(), Disabled> {
         self.until(Some(cycle)).await
     }
 
-    fn drive(&self, pin: Pin, high: bool) {
+    pub(super) fn drive(&self, pin: Pin, high: bool) {
         self.cx.drive(pin.driver, if high { Drive::High } else { Drive::Low });
     }
 
@@ -139,6 +143,9 @@ impl<'a> Shifter<'a> {
             // captures or shifts.
             start += (self.mssi + u64::from(!self.cpha)) * self.half;
         }
+        // In TI mode, whether the last bit of a frame had the pulse of the
+        // next.
+        let mut pulsed = false;
         loop {
             self.at(start).await?;
             let next = self.cx.access(|regs, bus| {
@@ -165,8 +172,15 @@ impl<'a> Shifter<'a> {
                     break;
                 }
             };
-            self.frame(start, frame).await?;
+            if self.ti && !pulsed {
+                start = self.ti_pulse(start).await?;
+            }
+            pulsed = self.frame(start, frame).await?;
             start += 2 * u64::from(frame.bits) * self.half;
+            if self.ti && !pulsed {
+                // The last bit has the second half of its period.
+                start += self.half;
+            }
             let (is_over, suspending) = self.cx.regs(|regs| (regs.is_over, regs.suspending));
             if is_over {
                 self.nss_end(start).await?;
@@ -197,9 +211,11 @@ impl<'a> Shifter<'a> {
     }
 
     /// Shift one frame, starting at `start`, which is now. Returns at its last
-    /// edge, or the cycle after with CPHA, as that edge captures the last bit.
-    async fn frame(&self, start: u64, frame: Frame) -> Result<(), Disabled> {
+    /// edge, or the cycle after with CPHA, as that edge captures the last bit,
+    /// with whether NSS has the pulse of another frame in TI mode.
+    async fn frame(&self, start: u64, frame: Frame) -> Result<bool, Disabled> {
         let mut received = 0;
+        let mut pulsed = false;
         for index in 0..frame.bits {
             let shift = self.cx.regs(|regs| regs.shift(index, frame.bits));
             let shift_out = || {
@@ -215,6 +231,9 @@ impl<'a> Shifter<'a> {
             }
             self.at(leading).await?;
             self.drive(self.pins.sck, !self.idle);
+            if self.ti {
+                pulsed = self.ti_nss(index == frame.bits - 1);
+            }
             let captured = if self.cpha {
                 shift_out();
                 self.at(trailing).await?;
@@ -242,15 +261,17 @@ impl<'a> Shifter<'a> {
                 self.drive(self.pins.sck, self.idle);
             }
         }
-        self.cx.access(|regs, bus| regs.noting(bus, |regs, _| regs.shifting = false));
-        Ok(())
+        self.cx.access(|regs, bus| {
+            regs.noting(bus, |regs, _| (regs.shifting, regs.pulsed) = (false, pulsed));
+        });
+        Ok(pulsed)
     }
 }
 
 impl Regs {
     /// What a controller does as the next frame can start.
     fn next(&mut self) -> Result<Next, PeripheralFault> {
-        if self.suspending {
+        if self.suspending && !self.pulsed {
             // Section 68.8.1: "the CSTART bit is reset at the end of the
             // current frame and communication is suspended."
             self.flags |= SUSP;
@@ -268,7 +289,7 @@ impl Regs {
             return Ok(Next::Wait);
         }
         if self.cr1 & MASRX != 0 && is_full {
-            let idle = (self.cfg2 & MIDI) >> MIDI.trailing_zeros();
+            let idle = (self.format() & MIDI) >> MIDI.trailing_zeros();
             if self.bits() + idle < 8 {
                 // Section 68.8.1: "not quite reliable when size of data drops
                 // below 8 bits".

@@ -66,6 +66,8 @@
 //! DMA (section 68.4.14): TXP and RXP request a whole packet each, and after
 //! EOT RXDMAEN requests what is left in RxFIFO.
 //!
+//! TI mode is in the module `ti`.
+//!
 //! Findings, from ES0587 rev 6: CRCSIZE below 7 without CRCEN and with TSIZE,
 //! as a last frame comes in (section 2.18.1), MODFIE as a mode fault comes
 //! (section 2.18.2), and SPE cleared after EOT before the outputs are done
@@ -80,7 +82,7 @@
 // TODO: check on hardware that a trigger during a transfer has no effect after
 // it, which no document says.
 //!
-//! Not modelled, and a fault: TI mode, the RDY signal, BPASS, a trigger for a
+//! Not modelled, and a fault: the RDY signal, BPASS, a trigger for a
 //! target and those of the comparators, the clock stopped while a trigger is
 //! awaited, the CRC with LSBFRST, a packet of more than half a
 //! FIFO, access to the FIFOs by less than a frame, a write to SPI_TXDR with SPE
@@ -90,6 +92,7 @@
 mod controller;
 mod crc;
 mod target;
+mod ti;
 
 use std::collections::VecDeque;
 
@@ -168,6 +171,7 @@ const LIMITED_RESERVED: u32 = 1 << 20 | 0b11 << 7 | 1 << 4;
 pub const MSSI: u32 = 0xF;
 pub const MIDI: u32 = 0xF << 4;
 pub const RDIOM: u32 = 1 << 13;
+pub const RDIOP: u32 = 1 << 14;
 pub const IOSWP: u32 = 1 << 15;
 pub const COMM: u32 = 0b11 << 17;
 pub const SP: u32 = 0b111 << 19;
@@ -192,13 +196,14 @@ pub const TXTF: u32 = 1 << 4;
 pub const UDR: u32 = 1 << 5;
 pub const OVR: u32 = 1 << 6;
 pub const CRCE: u32 = 1 << 7;
+pub const TIFRE: u32 = 1 << 8;
 pub const MODF: u32 = 1 << 9;
 pub const SUSP: u32 = 1 << 11;
 pub const TXC: u32 = 1 << 12;
 pub const RXPLVL: u32 = 0b11 << 13;
 pub const RXWNE: u32 = 1 << 15;
 const IER_BITS: u32 = 0x3FF;
-/// The flags that SPI_IFCR clears, with TIFRE.
+/// The flags that SPI_IFCR clears.
 const CLEARED: u32 = 0xBF8;
 
 // SPI_AUTOCR, section 68.8.8.
@@ -313,6 +318,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         in_crc: false,
         is_over: false,
         suspending: false,
+        pulsed: false,
         shifting: false,
         closing: false,
         crc: Crc::default(),
@@ -422,6 +428,9 @@ pub struct Regs {
     is_over: bool,
     /// CSUSP was set, and takes effect after the frame.
     suspending: bool,
+    /// NSS has the pulse of the next frame in TI mode, which CSUSP does not
+    /// keep any more.
+    pulsed: bool,
     /// A frame is under way.
     shifting: bool,
     /// EOT is set, and the outputs have not finished.
@@ -540,26 +549,26 @@ impl Regs {
     /// Where in a frame of `bits` the bit is that goes over the line as number
     /// `index`.
     fn shift(&self, index: u32, bits: u32) -> u32 {
-        if self.cfg2 & LSBFRST != 0 { index } else { bits - 1 - index }
+        if self.format() & LSBFRST != 0 { index } else { bits - 1 - index }
     }
 
     /// Whether a controller drives NSS.
     fn drives_nss(&self) -> bool {
-        self.is_master() && self.cfg2 & (SSM | SSOE) == SSOE
+        self.is_master() && self.format() & (SSM | SSOE) == SSOE
     }
 
     /// A level of NSS, active or not, as SSIOP has it.
     fn nss_level(&self, active: bool) -> Drive {
-        if active == (self.cfg2 & SSIOP != 0) { Drive::High } else { Drive::Low }
+        if active == (self.format() & SSIOP != 0) { Drive::High } else { Drive::Low }
     }
 
     fn is_active(&self, nss: Level) -> bool {
-        nss == if self.cfg2 & SSIOP != 0 { Level::High } else { Level::Low }
+        nss == if self.format() & SSIOP != 0 { Level::High } else { Level::Low }
     }
 
     /// Whether SSI has the internal NSS active, with SSM.
     fn is_selected_by_ssi(&self) -> bool {
-        (self.cr1 & SSI != 0) == (self.cfg2 & SSIOP != 0)
+        (self.cr1 & SSI != 0) == (self.format() & SSIOP != 0)
     }
 
     // ---- the frames ----
@@ -801,7 +810,7 @@ impl Regs {
     fn rest_pins(&mut self, cx: &mut BusCx) {
         let held = self.is_master() && (self.is_on() || self.cfg2 & AFCNTR != 0);
         let when = |held: bool, drive: Drive| if held { drive } else { Drive::HighZ };
-        let idle = if self.cfg2 & CPOL != 0 { Drive::High } else { Drive::Low };
+        let idle = if self.format() & CPOL != 0 { Drive::High } else { Drive::Low };
         cx.drive(self.pins.sck.driver, when(held, idle));
         cx.drive(self.pins.nss.driver, when(held && self.drives_nss(), self.nss_level(false)));
         // Section 68.4.13: the data line "can immediately change its level
@@ -813,7 +822,7 @@ impl Regs {
     /// The NSS signal, while an active level on it is a mode fault: with
     /// MASTER, and without SSM and SSOE (section 68.4.7).
     fn watched_nss(&self) -> Option<NetId> {
-        let watched = self.is_master() && self.cfg2 & (SSM | SSOE) == 0;
+        let watched = self.is_master() && self.format() & (SSM | SSOE) == 0;
         watched.then_some(self.pins.nss.input)
     }
 
@@ -830,7 +839,7 @@ impl Regs {
             }
             self.is_active(level)
         } else {
-            self.is_master() && self.cfg2 & SSM != 0 && self.is_selected_by_ssi()
+            self.is_master() && self.format() & SSM != 0 && self.is_selected_by_ssi()
         };
         if is_fault {
             self.noting(cx, Regs::mode_fault);
@@ -879,7 +888,7 @@ impl Regs {
         (self.written, self.begun, self.done) = (0, 0, 0);
         self.owed = [0; 2];
         (self.in_crc, self.is_over, self.suspending) = (false, false, false);
-        (self.shifting, self.closing) = (false, false);
+        (self.shifting, self.closing, self.pulsed) = (false, false, false);
         self.crc_reset();
         let sck = cx.nets.level(self.pins.sck.input);
         self.target = Target::new(cx.time(), sck);
@@ -910,6 +919,9 @@ impl Regs {
         if !self.has_crc() {
             return Ok(());
         }
+        if self.is_ti() {
+            return refused("an SPI's CRC (CRCEN) in TI mode");
+        }
         let most = if self.is_limited { 0x3FF } else { 0xFFFF };
         if self.tsize == 0 || self.tsize == most {
             // Section 68.5.3: "The length of the transfer must be defined by
@@ -922,7 +934,7 @@ impl Regs {
         if self.crc.degree() < self.bits() {
             return refused("an SPI's CRC polynomial that is not longer than DSIZE");
         }
-        if self.cfg2 & LSBFRST != 0 {
+        if self.format() & LSBFRST != 0 {
             // No document says in which order the bits enter the CRC.
             return refused("an SPI's CRC (CRCEN) with LSBFRST set");
         }
@@ -1013,10 +1025,11 @@ impl Regs {
         if self.is_on() || self.cr1 & IOLOCK != 0 {
             return Ok(());
         }
-        if value & SP != 0 {
-            return refused("an SPI's TI mode (SPI_CFG2 SP)");
+        if value & SP > ti::TI {
+            // Section 68.8.4: "others: reserved, must not be used".
+            return refused(RESERVED);
         }
-        if value & RDIOM != 0 {
+        if value & SP == 0 && value & RDIOM != 0 {
             return refused("an SPI's RDY signal (SPI_CFG2 RDIOM)");
         }
         if value & (AFCNTR | MASTER) == AFCNTR {

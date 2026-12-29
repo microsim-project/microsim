@@ -47,17 +47,22 @@ pub(super) struct Target {
     seen: Time,
     sck: Level,
     /// The edges of the frame that is under way, and when its first came.
-    edges: u32,
+    pub(super) edges: u32,
     first_edge: Time,
+    /// In TI mode, NSS was high as SCK last fell outside a frame or at its end,
+    /// so that a frame starts.
+    pub(super) pulsed: bool,
+    /// In TI mode, the cycle at which MISO is released after a frame.
+    pub(super) release: Option<u64>,
     /// The frame that goes out, and the bits that have come in.
-    frame: Frame,
+    pub(super) frame: Frame,
     received: u32,
     /// The last frame that came in.
     last: Option<u32>,
     /// It has sent the frame that comes before SPI_UDRDR in an underrun.
     has_sent_dummy: bool,
     /// What MISO has during a frame, and with CPHA after it.
-    miso: Drive,
+    pub(super) miso: Drive,
     /// What the target drives MISO with.
     driven: Drive,
 }
@@ -71,6 +76,8 @@ impl Target {
         sck: Level::Floating,
         edges: 0,
         first_edge: Time::ZERO,
+        pulsed: false,
+        release: None,
         frame: Frame { out: None, bits: 0 },
         received: 0,
         last: None,
@@ -99,9 +106,10 @@ pub(super) async fn follow(cx: &Cx<Regs>) {
                 bus.fault(fault);
             }
         });
-        let pins = cx.regs(|regs| regs.pins);
+        let (pins, release) = cx.regs(|regs| (regs.pins, regs.target.release));
         let changed = [pins.sck, pins.nss].map(|pin| cx.changed(pin.input));
-        first(changed.into_iter().chain([cx.written()])).await;
+        let release = release.map(|cycle| cx.until(cycle));
+        first(changed.into_iter().chain(release).chain([cx.written()])).await;
     }
 }
 
@@ -109,6 +117,10 @@ impl Regs {
     /// Whether the internal NSS is active. A floating NSS pin, or one at a
     /// level nobody knows, is a finding, and selects nothing if it is allowed.
     fn is_selected(&mut self, cx: &mut BusCx) -> bool {
+        if self.is_ti() {
+            // NSS only has pulses, which SCK captures.
+            return true;
+        }
         if self.cfg2 & SSM != 0 {
             return self.is_selected_by_ssi();
         }
@@ -154,6 +166,7 @@ impl Regs {
             }
             self.target.is_selected = false;
         }
+        self.target.release = self.target.release.filter(|&cycle| cycle > cx.cycle);
         self.miso_drive(cx);
         Ok(())
     }
@@ -174,6 +187,8 @@ impl Regs {
     fn miso_drive(&mut self, cx: &mut BusCx) {
         let drive = if !self.sends() || !self.target.is_selected {
             Drive::HighZ
+        } else if self.is_ti() {
+            self.ti_miso()
         } else if !self.target.in_frame() && self.cfg2 & CPHA == 0 {
             // The first bit of the next frame is there before its first edge.
             if self.is_complete() { self.target.miso } else { self.bit(self.next_out(), 0) }
@@ -187,7 +202,7 @@ impl Regs {
     }
 
     /// Bit `index` of `frame`, as it goes out.
-    fn bit(&self, frame: Frame, index: u32) -> Drive {
+    pub(super) fn bit(&self, frame: Frame, index: u32) -> Drive {
         let shift = self.shift(index, frame.bits);
         match frame.out {
             None => Drive::Unknown,
@@ -222,6 +237,9 @@ impl Regs {
 
     /// An edge of SCK, to `high`, at `time`.
     fn edge(&mut self, time: Time, high: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.is_ti() {
+            return self.ti_edge(time, high, cx);
+        }
         let leading = high != (self.cfg2 & CPOL != 0);
         if self.target.edges == 0 {
             self.frame_start(time, leading)?;
@@ -247,7 +265,7 @@ impl Regs {
     }
 
     /// The first edge of a frame.
-    fn frame_start(&mut self, time: Time, leading: bool) -> Result<(), PeripheralFault> {
+    pub(super) fn frame_start(&mut self, time: Time, leading: bool) -> Result<(), PeripheralFault> {
         if !leading {
             // Section 68.4.11: "The SCK signal must be settled to the idle
             // state level corresponding to the selected polarity, before the
@@ -279,7 +297,7 @@ impl Regs {
     }
 
     /// Take a bit in, and with the last the frame.
-    fn capture(&mut self, index: u32, time: Time, cx: &mut BusCx) {
+    pub(super) fn capture(&mut self, index: u32, time: Time, cx: &mut BusCx) {
         let frame = self.target.frame;
         if self.receives() {
             let input = self.in_pin().input;
@@ -300,7 +318,7 @@ impl Regs {
 
     /// Check the frequency of SCK over a frame, whose last leading edge is at
     /// `time`, against what the model can follow and table 136.
-    fn speed_check(&self, time: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    pub(super) fn speed_check(&self, time: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         // What the pins did took less than a cycle more or less.
         let cycle = |time| cx.clock.edge_at_or_after(time);
         let taken = cycle(time) - cycle(self.target.first_edge);
