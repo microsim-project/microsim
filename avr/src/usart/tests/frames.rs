@@ -10,17 +10,17 @@ use crate::usart::{RXB8, TXB8, UBRR0L, UCSR0A, UCSZ02, UDR0, UPE};
 const START: u64 = 10 + BIT_CYCLES;
 
 /// UCSR0C's parity modes, table 20-9.
-const EVEN: u8 = 0b10 << 4;
+pub(super) const EVEN: u8 = 0b10 << 4;
 const ODD: u8 = 0b11 << 4;
 
 /// UCSR0B's and UCSR0C's bits for a format, tables 20-9 to 20-11.
-fn format(data: u8, parity: u8, stop: u8) -> (u8, u8) {
+pub(super) fn format(data: u8, parity: u8, stop: u8) -> (u8, u8) {
     let (ucsz2, ucsz) = if data == 9 { (UCSZ02, 0b11) } else { (0, data - 5) };
     (ucsz2, parity | (stop - 1) << 3 | ucsz << 1)
 }
 
 /// The 30 formats of section 20.4, as data bits, parity mode and stop bits.
-fn formats() -> impl Iterator<Item = (u8, u8, u8)> {
+pub(super) fn formats() -> impl Iterator<Item = (u8, u8, u8)> {
     (5..=9).flat_map(|data| {
         [0, EVEN, ODD].into_iter().flat_map(move |parity| [1, 2].map(|stop| (data, parity, stop)))
     })
@@ -354,16 +354,13 @@ fn a_transmitter_enabled_again_while_it_sends_keeps_txd() {
     assert_eq!(bench.mcu.nets().level(txd), Level::Floating);
 }
 
-/// Table 20-8: synchronous mode has no model, and 10 is reserved.
+/// Table 20-8 has mode 10 reserved.
 #[test]
-fn the_other_modes_fault_even_while_the_usart_is_off() {
-    let synchronous =
-        PeripheralFault::Unmodelled { what: "the USART's synchronous mode (UMSELn1:0)" };
-    let reserved = PeripheralFault::Undefined { what: "a reserved USART mode (UMSELn1:0)" };
-    for (mode, fault) in [(0b01, synchronous), (0b10, reserved)] {
-        let mut mcu = build(|a| {
-            a.ldi(16, mode << 6).sts(UCSR0C, 16).halt();
-        });
-        assert_eq!(mcu.run(1000), Err(in_atmega328p(in_peripheral("USART0", fault))));
-    }
+fn the_reserved_mode_faults_even_while_the_usart_is_off() {
+    let what = "a reserved USART mode (UMSELn1:0)";
+    let mut mcu = build(|a| {
+        a.ldi(16, 0b10 << 6).sts(UCSR0C, 16).halt();
+    });
+    let fault = in_peripheral("USART0", PeripheralFault::Undefined { what });
+    assert_eq!(mcu.run(1000), Err(in_atmega328p(fault)));
 }

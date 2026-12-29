@@ -1,8 +1,8 @@
-//! USART0 of the ATmega328P, in asynchronous mode and as an SPI master.
+//! USART0 of the ATmega328P, in asynchronous, synchronous and master SPI mode.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the registers
 //! are [`Regs`], and what happens over time is the function `behaviour`, a
-//! transmitter and a receiver side by side.
+//! transmitter, a receiver and the synchronous mode side by side.
 //!
 //! # Timing model
 //!
@@ -55,6 +55,30 @@
 // control: when RTS rises within the stop bit, and how long after CTS falls a
 // byte held back starts.
 //!
+//! # Synchronous mode
+//!
+//! In synchronous mode (DS40002061B section 20.3.4) a bit lasts a period of
+//! XCKn. TXD changes at one edge and RXD is sampled once at the other, as
+//! UCPOL0 selects. The frames are those of the asynchronous mode. A frame
+//! starts at the first edge that changes TXD after the write of UDR0, and TXC0
+//! is raised at the one that ends its last stop bit. A start bit is a low
+//! sample after RXD was high, at the last sample or as the receiver was turned
+//! on. RXC0 is raised with the sample of the first
+//! stop bit.
+//!
+//! DDRx makes XCKn an output on a master and an input on a slave (section
+//! 20.3). A master's edges are ticks of the baud-rate generator, two to a bit
+//! (table 20-1). They go on while the transmitter or the receiver is on, as
+//! figure 20-2 has the clock come from the generator, whatever is sent.
+//!
+//! A slave sees an edge 2 cycles after the first clock edge that finds it
+//! (section 20.3.3), and changes TXD then. RXD is as it was at the edge. XCKn
+//! high or low for less than 2 cycles, faster than fosc/4, is a finding. In the
+//! sleep modes that stop clkI/O a slave does not see the edges, and one it
+//! misses is a finding.
+// TODO: measure on hardware whether a master's XCK runs between frames, when a
+// slave's TXD changes after an edge, and which sample of RXD it takes.
+//!
 //! # Master SPI mode
 //!
 //! In master SPI mode (DS40002061B chapter 21) XCKn is the clock, while DDRx
@@ -73,10 +97,12 @@
 // TODO: measure on hardware when the first edge of XCKn follows the write of
 // UDR0, and when RXC0 and TXC0 rise against its edges.
 //!
-//! Not modelled, and a fault when selected: the synchronous mode, and flow
-//! control in master SPI mode.
+//! Not modelled, and a fault: flow control in the modes other than
+//! asynchronous, and turning a synchronous master into a slave, or a slave into
+//! a master, during a frame.
 
 use std::collections::VecDeque;
+use std::ops::Bound;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
@@ -85,7 +111,7 @@ use microsim_core::sim::{Clock, Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
-use crate::power;
+use crate::{power, sleep};
 
 #[cfg(test)]
 mod tests;
@@ -153,6 +179,7 @@ const UCPHA: u8 = 1 << 1;
 
 // UMSELn, table 20-8.
 const ASYNCHRONOUS: u8 = 0b00 << 6;
+const SYNCHRONOUS: u8 = 0b01 << 6;
 const RESERVED_MODE: u8 = 0b10 << 6;
 const MASTER_SPI: u8 = 0b11 << 6;
 
@@ -225,7 +252,7 @@ impl Format {
             0b11 => Some(Parity::Odd),
             _ => return undefined("a reserved USART parity mode (UPMn1:0)"),
         };
-        if ucsrc & UCPOL != 0 {
+        if ucsrc & (UMSEL | UCPOL) == ASYNCHRONOUS | UCPOL {
             return undefined("a USART clock polarity in asynchronous mode (UCPOLn)");
         }
         Ok(Format { data, parity, stop: if ucsrc & USBS != 0 { 2 } else { 1 } })
@@ -240,6 +267,17 @@ impl Format {
     /// The number of the first stop bit in a frame, whose start bit is 0.
     fn stop_bit(self) -> u64 {
         1 + u64::from(self.data) + u64::from(self.parity.is_some())
+    }
+
+    /// The frame whose bits, from its start bit on, `bit` gives by number.
+    fn received(self, bit: impl Fn(u64) -> bool) -> Received {
+        let bits = u64::from(self.data);
+        let data = (0..bits).fold(0, |data, n| data | u16::from(bit(n + 1)) << n);
+        Received {
+            data,
+            frame_error: !bit(self.stop_bit()),
+            parity_error: self.parity(data).is_some_and(|parity| bit(bits + 1) != parity),
+        }
     }
 
     /// The bits of a frame in the order they are sent.
@@ -279,6 +317,12 @@ impl Spi {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Setup {
     Asynchronous(Format),
+    Synchronous {
+        format: Format,
+        /// UCPOLn: TXD changes at the falling edge of XCKn, not at the rising
+        /// one.
+        cpol: bool,
+    },
     Spi(Spi),
 }
 
@@ -290,9 +334,10 @@ impl Setup {
             RESERVED_MODE => {
                 Err(PeripheralFault::Undefined { what: "a reserved USART mode (UMSELn1:0)" })
             }
-            _ => Err(PeripheralFault::Unmodelled {
-                what: "the USART's synchronous mode (UMSELn1:0)",
-            }),
+            _ => {
+                let format = Format::of(ucsrb, ucsrc)?;
+                Ok(Setup::Synchronous { format, cpol: ucsrc & UCPOL != 0 })
+            }
         }
     }
 }
@@ -328,6 +373,8 @@ pub struct Wires {
     pub xck: DriverId,
     /// High while DDRx makes XCK an output, as the port reports it.
     pub xck_output: NetId,
+    /// The input that reads the XCK pin.
+    pub xck_in: InputId,
     /// On a USART with hardware flow control.
     pub flow: Option<FlowWires>,
 }
@@ -352,13 +399,13 @@ pub fn placed(wires: Wires, layout: Layout, vectors: Vectors) -> Usart0 {
 
 /// Everything USART0 does over time.
 async fn behaviour(cx: Cx<Regs>) {
-    join(transmit(&cx), receive(&cx)).await;
+    join(join(transmit(&cx), receive(&cx)), synchronous(&cx)).await;
 }
 
 async fn transmit(cx: &Cx<Regs>) {
     loop {
         // Wait for a byte, then for the next tick of the bit clock.
-        while cx.regs(|regs| regs.tx_buffer.is_none()) {
+        while cx.regs(|regs| regs.tx_buffer.is_none() || regs.synchronous().is_some()) {
             cx.written().await;
         }
         let released = clear_to_send(cx).await;
@@ -373,6 +420,7 @@ async fn transmit(cx: &Cx<Regs>) {
             match setup {
                 Setup::Asynchronous(format) => frame_send(cx, format, data, bit).await,
                 Setup::Spi(spi) => byte_transfer(cx, spi, data as u8, bit / 2).await,
+                Setup::Synchronous { .. } => unreachable!("`synchronous` sends these"),
             }
         }
         let now = cx.now();
@@ -448,6 +496,64 @@ async fn clear_to_send(cx: &Cx<Regs>) -> Option<u64> {
     released
 }
 
+/// Run the synchronous mode, edge by edge of XCK.
+async fn synchronous(cx: &Cx<Regs>) {
+    let wires = cx.regs(|regs| regs.wires);
+    let xck = cx.nets(|nets, _| nets.input_net(wires.xck_in));
+    let mut was_master = None;
+    loop {
+        if !cx.regs(|regs| regs.synchronous().is_some() && regs.slept.is_none()) {
+            if was_master.take() == Some(true) {
+                cx.drive(wires.xck, cx.regs(|regs| regs.xck_idle()));
+            }
+            cx.written().await;
+            continue;
+        }
+        let is_master = cx.level(wires.xck_output) == Level::High;
+        if was_master != Some(is_master) {
+            if was_master.is_some() && cx.regs(|regs| regs.sending() || regs.receiving) {
+                cx.fault(PeripheralFault::Undefined {
+                    what: "changing XCKn's direction during a frame of the USART (DDR_XCKn)",
+                });
+            }
+            was_master = Some(is_master);
+            cx.access(Regs::slave_start);
+        }
+        // The next edge, as the cycle it takes effect at, its time and level.
+        let now = cx.now();
+        let next = cx.nets(|nets, clock| {
+            cx.regs(|regs| {
+                if is_master {
+                    let (cycle, level) = regs.xck_next(now)?;
+                    Some((cycle, clock.time_of_edge(cycle), level))
+                } else {
+                    let edge = regs.xck_seen_next(nets, clock.time_of_edge(now))?;
+                    let cycle = clock.edge_at_or_after(edge.0) + SYNCHRONISER_CYCLES;
+                    Some((cycle, edge.0, edge.1))
+                }
+            })
+        });
+        let Some((cycle, time, level)) = next else {
+            first([cx.changed(xck), cx.changed(wires.xck_output), cx.written()]).await;
+            continue;
+        };
+        if now < cycle {
+            let waits = [cx.until(cycle), cx.changed(wires.xck_output), cx.written()];
+            if first(waits).await.0 != 0 || !is_master {
+                continue;
+            }
+        }
+        cx.access(|regs, bus| {
+            if is_master {
+                bus.drive(wires.xck, drive_of(level == Level::High));
+            } else {
+                regs.xck_check(time, level, bus);
+            }
+            regs.xck_edge(time, level, bus);
+        });
+    }
+}
+
 async fn receive(cx: &Cx<Regs>) {
     let rxd = cx.regs(|regs| regs.wires.rxd);
     let net = cx.nets(|nets, _| nets.input_net(rxd));
@@ -455,7 +561,8 @@ async fn receive(cx: &Cx<Regs>) {
         // Wait for a falling edge while enabled.
         cx.changed(net).await;
         let low = cx.nets(|nets, _| nets.reading(rxd)) == Level::Low;
-        // The transmitter receives in master SPI mode, with each byte it sends.
+        // The transmitter receives in master SPI mode, with each byte it sends,
+        // and `synchronous` in that mode.
         let format = cx.regs(|regs| match regs.setup {
             Setup::Asynchronous(format) if regs.rx_enabled() => Some(format),
             _ => None,
@@ -500,15 +607,7 @@ async fn receive(cx: &Cx<Regs>) {
             cx.nets(|nets, clock| cx.regs(|regs| regs.frame(format, first_sample, nets, clock)));
         cx.access(|regs, bus| {
             let rts = regs.rts();
-            regs.receiving = false;
-            // DS40002061B section 20.9: with MPCMn set only address frames get
-            // into the receive buffer. The ninth data bit is high in those, or
-            // the first stop bit if there are fewer data bits.
-            let is_address =
-                if format.data == 9 { frame.data >> 8 != 0 } else { !frame.frame_error };
-            if is_address || !regs.addresses_only {
-                regs.receive(frame, now);
-            }
+            regs.frame_received(format, frame, now);
             regs.rts_drive(rts, bus);
         });
     }
@@ -522,6 +621,27 @@ async fn bit_received(cx: &Cx<Regs>, first_sample: u64, bit: u64) -> bool {
         first([cx.until(decided), cx.written()]).await;
     }
     cx.regs(|regs| regs.receiving)
+}
+
+/// The cycles that the synchroniser and the edge detector of XCK take: "a two
+/// CPU clock period delay", DS40002061B section 20.3.3.
+const SYNCHRONISER_CYCLES: u64 = 2;
+
+/// What a synchronous slave reports itself as, in findings.
+const SLAVE: &str = "the USART as a synchronous slave";
+
+/// The shift registers in synchronous mode.
+#[derive(Clone, Copy, Debug, Default)]
+struct Shifters {
+    /// The bits of the frame that are still to be sent, the next one lowest,
+    /// and how many they are.
+    tx: (u16, u8),
+    /// The bits of the frame that is coming in, the start bit lowest, and how
+    /// many they are.
+    rx: (u16, u8),
+    /// Whether RXD was high at the last sample, or as the receiver was turned
+    /// on.
+    rx_high: bool,
 }
 
 /// The registers and flags.
@@ -557,6 +677,14 @@ pub struct Regs {
     has_txd: bool,
     /// MPCMn.
     addresses_only: bool,
+    shifters: Shifters,
+    /// The time up to which a synchronous slave has taken XCK's edges.
+    xck_seen: Time,
+    /// The time of the last edge of XCK that a synchronous slave took.
+    xck_last: Option<Time>,
+    /// When the chip went into a sleep mode that stops clkI/O, while it is in
+    /// one with the USART a synchronous slave.
+    slept: Option<Time>,
     overrun: bool,
     /// The cycle at which each interrupt condition last became true.
     raised_at: [u64; 3],
@@ -587,6 +715,10 @@ impl Regs {
             receiving: false,
             has_txd: false,
             addresses_only: false,
+            shifters: Shifters::default(),
+            xck_seen: Time::ZERO,
+            xck_last: None,
+            slept: None,
             overrun: false,
             raised_at: [0; 3],
             baud_origin: 0,
@@ -661,6 +793,7 @@ impl Regs {
             UCSR0B => {
                 if value & RXEN == 0 {
                     self.receiving = false;
+                    self.shifters.rx = (0, 0);
                     self.rx_fifo.clear();
                     self.rx_shifted = None;
                     self.overrun = false;
@@ -750,7 +883,7 @@ impl Regs {
     /// What the USART has on XCKn while nothing is on its way.
     fn xck_idle(&self) -> Drive {
         match self.ucsr0c & UMSEL {
-            MASTER_SPI => drive_of(self.ucsr0c & UCPOL != 0),
+            MASTER_SPI | SYNCHRONOUS => drive_of(self.ucsr0c & UCPOL != 0),
             _ => Drive::HighZ,
         }
     }
@@ -761,6 +894,133 @@ impl Regs {
         self.txd_release(cx);
         if self.has_txd {
             cx.drive(self.wires.txd, Drive::High);
+        }
+    }
+
+    // ---- synchronous mode ----
+
+    /// The frame format and UCPOLn, while the USART is on in synchronous mode.
+    fn synchronous(&self) -> Option<(Format, bool)> {
+        match self.setup {
+            Setup::Synchronous { format, cpol } if self.has_txd || self.rx_enabled() => {
+                Some((format, cpol))
+            }
+            _ => None,
+        }
+    }
+
+    /// The next edge of XCK after `cycle` as a master makes it: its cycle, and
+    /// XCK's level after it. TXD changes at every second tick of the baud-rate
+    /// generator.
+    fn xck_next(&self, cycle: u64) -> Option<(u64, Level)> {
+        let (_, cpol) = self.synchronous()?;
+        let period = self.sample_cycles();
+        let tick = cycle.saturating_sub(self.baud_origin) / period + 1;
+        let changes = tick.is_multiple_of(2);
+        let level = if changes != cpol { Level::High } else { Level::Low };
+        Some((self.baud_origin + tick * period, level))
+    }
+
+    /// The first edge of XCK up to `now` that a slave has not taken.
+    fn xck_seen_next(&self, nets: &Nets, now: Time) -> Option<(Time, Level)> {
+        let unseen = (Bound::Excluded(self.xck_seen), Bound::Included(now));
+        let change = nets.reading_changes_in(self.wires.xck_in, unseen).next()?;
+        Some((change.time, change.to))
+    }
+
+    /// The USART becomes a synchronous slave, or a master, which has no use for
+    /// this. An XCK that floats is a finding.
+    fn slave_start(&mut self, cx: &mut BusCx) {
+        self.xck_seen = cx.time();
+        self.xck_last = None;
+        self.shifters = Shifters::default();
+        self.shifters.rx_high = cx.nets.reading(self.wires.rxd) == Level::High;
+        if cx.nets.level(self.wires.xck_output) != Level::High {
+            let level = cx.nets.reading(self.wires.xck_in);
+            self.xck_unclear(cx.time(), level, cx);
+        }
+    }
+
+    fn xck_unclear(&self, time: Time, level: Level, cx: &mut BusCx) {
+        let net = cx.nets.input_net(self.wires.xck_in);
+        if let Some(finding) = Finding::unclear_input(level, net, time, SLAVE) {
+            cx.report(finding);
+        }
+    }
+
+    /// A slave takes an edge of XCK, which comes too soon after the one before
+    /// if XCK is faster than fosc/4 (DS40002061B section 20.3.3).
+    fn xck_check(&mut self, time: Time, level: Level, cx: &mut BusCx) {
+        self.xck_seen = time;
+        self.xck_unclear(time, level, cx);
+        let cycle = cx.clock.time_of_edge(cx.cycle + 1) - cx.clock.time_of_edge(cx.cycle);
+        if self.xck_last.replace(time).is_some_and(|last| time - last < cycle * 2) {
+            let net = cx.nets.input_net(self.wires.xck_in);
+            cx.report(Finding::clock_frequency(net, time, SLAVE));
+        }
+    }
+
+    /// Whether the USART is on as a synchronous slave.
+    fn is_slave(&self, cx: &BusCx) -> bool {
+        self.synchronous().is_some() && cx.nets.level(self.wires.xck_output) != Level::High
+    }
+
+    /// An edge of XCK at `time` to `level`.
+    fn xck_edge(&mut self, time: Time, level: Level, cx: &mut BusCx) {
+        let Some((format, cpol)) = self.synchronous() else { return };
+        // Table 20-12.
+        if (level == Level::High) != cpol {
+            self.txd_change(format, cx);
+        } else if self.rx_enabled() {
+            self.rxd_sample(format, time, cx);
+        }
+    }
+
+    /// Put the next bit on TXD.
+    fn txd_change(&mut self, format: Format, cx: &mut BusCx) {
+        if self.shifters.tx.1 == 0 {
+            if self.tx_buffer.is_some() && self.tx_written_at < cx.cycle {
+                let data = self.tx_data_take(cx.cycle);
+                self.shifters.tx = format
+                    .frame(data)
+                    .fold((0, 0), |(bits, n), bit| (bits | u16::from(bit) << n, n + 1));
+            } else {
+                if self.tx_busy {
+                    self.end_of_frames(cx.cycle);
+                    self.txd_idle(cx);
+                }
+                return;
+            }
+        }
+        let (bits, n) = &mut self.shifters.tx;
+        cx.drive(self.wires.txd, drive_of(*bits & 1 != 0));
+        (*bits, *n) = (*bits >> 1, *n - 1);
+    }
+
+    /// Take a bit from RXD.
+    fn rxd_sample(&mut self, format: Format, time: Time, cx: &mut BusCx) {
+        let level = cx.nets.reading_at(self.wires.rxd, time);
+        let net = cx.nets.input_net(self.wires.rxd);
+        if let Some(finding) =
+            Finding::unclear_input(level, net, time, "a USART in synchronous mode")
+        {
+            cx.report(finding);
+        }
+        let high = level == Level::High;
+        let was_high = std::mem::replace(&mut self.shifters.rx_high, high);
+        if self.shifters.rx.1 == 0 {
+            if high || !was_high {
+                return;
+            }
+            self.receiving = true;
+            self.start_bit();
+        }
+        let (bits, n) = &mut self.shifters.rx;
+        *bits |= u16::from(high) << *n;
+        *n += 1;
+        if u64::from(*n) > format.stop_bit() {
+            let bits = std::mem::take(&mut self.shifters.rx).0;
+            self.frame_received(format, format.received(|n| bits >> n & 1 != 0), cx.cycle);
         }
     }
 
@@ -861,6 +1121,19 @@ impl Regs {
         self.overrun |= self.rx_shifted.take().is_some();
     }
 
+    /// A frame has come in, up to its first stop bit.
+    ///
+    /// DS40002061B section 20.9: with MPCMn set only address frames get into
+    /// the receive buffer. The ninth data bit is high in those, or the first
+    /// stop bit if there are fewer data bits.
+    fn frame_received(&mut self, format: Format, frame: Received, cycle: u64) {
+        self.receiving = false;
+        let is_address = if format.data == 9 { frame.data >> 8 != 0 } else { !frame.frame_error };
+        if is_address || !self.addresses_only {
+            self.receive(frame, cycle);
+        }
+    }
+
     /// Deliver a received frame.
     fn receive(&mut self, frame: Received, cycle: u64) {
         if self.rx_fifo.len() == 2 {
@@ -908,7 +1181,7 @@ impl Regs {
 
     fn samples_per_bit(&self) -> u64 {
         match self.setup {
-            Setup::Spi(_) => 2,
+            Setup::Spi(_) | Setup::Synchronous { .. } => 2,
             Setup::Asynchronous(_) if self.double_speed => 8,
             Setup::Asynchronous(_) => 16,
         }
@@ -976,15 +1249,7 @@ impl Regs {
 
     /// Read a whole frame from what RXD read.
     fn frame(&self, format: Format, first_sample: u64, nets: &Nets, clock: &Clock) -> Received {
-        let vote = |bit| self.vote(first_sample, bit, nets, clock);
-        let bits = u64::from(format.data);
-        let data = (0..bits).fold(0, |data, bit| data | u16::from(vote(bit + 1)) << bit);
-        let parity = format.parity(data);
-        Received {
-            data,
-            frame_error: !vote(format.stop_bit()),
-            parity_error: parity.is_some_and(|parity| vote(bits + 1) != parity),
-        }
+        format.received(|bit| self.vote(first_sample, bit, nets, clock))
     }
 }
 
@@ -1017,6 +1282,7 @@ impl MemoryMapped for Regs {
         }
         self.txd_release(cx);
         if self.rx_enabled() != rx_enabled {
+            self.shifters.rx_high = cx.nets.reading(self.wires.rxd) == Level::High;
             let rxen = if self.rx_enabled() { Drive::High } else { Drive::HighZ };
             cx.drive(self.wires.rxen, rxen);
         }
@@ -1045,8 +1311,28 @@ impl Registers for Regs {
         Regs::acknowledge(self, vector)
     }
 
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let woken = self.slept.take();
+        if woken.is_some() {
+            let now = cx.time();
+            if let Some((time, _)) = self.xck_seen_next(cx.nets, now) {
+                cx.report(Finding::clock_stopped(time, SLAVE));
+            }
+            (self.xck_seen, self.xck_last) = (now, None);
+        }
+        if sleep::stops_io(mode) && self.is_slave(cx) {
+            self.slept = Some(cx.time());
+        }
+        Ok(woken.is_some())
+    }
+
     /// See `power.rs`.
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if signal == power::STOP && self.is_slave(cx) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "stopping the clock of the USART as a synchronous slave (PRR PRUSART)",
+            });
+        }
         if signal == power::STOP && (self.has_txd || self.rx_enabled()) {
             cx.report(Finding::clock_stopped(cx.time(), "an enabled USART"));
         }

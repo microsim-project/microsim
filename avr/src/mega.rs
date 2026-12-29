@@ -1946,8 +1946,10 @@ fn usart_pins<'a>(
         let port = pins.get_mut(&xck.port).expect("a pin is on a port");
         port.take_over(xck.bit, Takeover::PortValue(xck_net));
         port.direction_report(xck.bit, xck_direction);
+        let xck_in = port.input(xck.bit);
         let xck = sim.driver_add(xck_net, INTERNAL);
-        let wires = usart::Wires { txd: txd_driver, rxen, rxd, xck, xck_output, flow: flow_wires };
+        let wires =
+            usart::Wires { txd: txd_driver, rxen, rxd, xck, xck_output, xck_in, flow: flow_wires };
         usarts.insert(name, wires);
     }
     usarts

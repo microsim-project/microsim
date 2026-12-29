@@ -19,6 +19,7 @@ mod flow_control;
 mod frames;
 mod master_spi;
 mod multi_processor;
+mod synchronous;
 
 const BIT_CYCLES: u64 = 32;
 const CYCLE_PS: u64 = 62_500;
