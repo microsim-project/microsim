@@ -10,7 +10,7 @@
 use std::sync::{Arc, Mutex};
 
 use microsim_avr::atmega2560::{Config, Standalone, device};
-use microsim_core::sim::Time;
+use microsim_core::sim::{Stop, Time};
 use microsim_core::{Fault, FindingKind};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_AVR, elf_parse};
@@ -30,8 +30,8 @@ fn board() -> Standalone {
     crystal::on_16_mhz(config, XTAL)
 }
 
-/// What the firmware writes on the board, until the run stops.
-fn run() -> (String, Result<(), Fault>) {
+/// What the firmware writes on the board, until it is done.
+fn run() -> (String, Result<Stop, Fault>) {
     let mut mcu = board();
     // The differential channel is of a pin that nothing is on.
     mcu.sim.allow(FindingKind::FloatingInput);
@@ -43,13 +43,17 @@ fn run() -> (String, Result<(), Fault>) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let log = received.clone();
     let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
-    bench.spawn(move |_| async move {
+    bench.spawn(move |cx| async move {
         loop {
             let byte = port.bytes_receive(1).await;
-            log.lock().unwrap().extend(byte);
+            let mut text = log.lock().unwrap();
+            text.extend(byte);
+            if text.ends_with(b"done\r\n") {
+                cx.stop();
+            }
         }
     });
-    let stop = mcu.run_until(Time::from_secs(8)).map(|_| ());
+    let stop = mcu.run_until(Time::from_secs(8));
     let text = String::from_utf8_lossy(&received.lock().unwrap()).replace("\r\n", "\n");
     (text, stop)
 }
@@ -105,7 +109,7 @@ const UNLIKE: (&str, &str) = ("A0 rises, OCR1B from 8: ", "----------11111111111
 #[test]
 fn auto_triggered_conversions_and_acd_go_as_on_the_board() {
     let (text, stop) = run();
-    assert_eq!(stop, Ok(()));
+    assert_eq!(stop, Ok(Stop::Requested));
     let (prefix, model) = UNLIKE;
     let expected: String = BOARD
         .lines()

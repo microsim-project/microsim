@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use microsim_avr::atmega2560::{Config, Standalone, device};
 use microsim_core::Fault;
 use microsim_core::chip::oscillator::{Pins, crystal_add};
-use microsim_core::sim::Time;
 use microsim_core::sim::net::Crystal;
+use microsim_core::sim::{Stop, Time};
 use microsim_core::units::{Capacitance, Frequency};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_AVR, elf_parse};
@@ -40,9 +40,9 @@ fn board() -> Standalone {
     mcu
 }
 
-/// What the firmware writes, until the run stops. The bench answers `done`
+/// What the firmware writes, until it is done. The bench answers `done`
 /// with `r`, as `arduino.py --reset` does.
-fn run() -> (String, Result<(), Fault>) {
+fn run() -> (String, Result<Stop, Fault>) {
     let mut mcu = board();
     mcu.load(&elf_parse(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap()).unwrap();
     let (rxd, txd) = (mcu.pad("PE0").unwrap(), mcu.pad("PE1").unwrap());
@@ -52,7 +52,7 @@ fn run() -> (String, Result<(), Fault>) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let log = received.clone();
     let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
-    bench.spawn(move |_| async move {
+    bench.spawn(move |cx| async move {
         let mut text = Vec::new();
         loop {
             let byte = port.bytes_receive(1).await;
@@ -61,10 +61,12 @@ fn run() -> (String, Result<(), Fault>) {
             if text.ends_with(b"done\r\n") {
                 port.byte_send(b'r').await;
                 text.clear();
+            } else if text.ends_with(b"\r\nend\r\n") {
+                cx.stop();
             }
         }
     });
-    let stop = mcu.run_until(Time::from_secs(14)).map(|_| ());
+    let stop = mcu.run_until(Time::from_secs(14));
     let text = String::from_utf8_lossy(&received.lock().unwrap()).replace("\r\n", "\n");
     (text, stop)
 }
@@ -130,7 +132,7 @@ fn numbers(line: &str) -> Vec<i64> {
 /// resets: the firmware starts over after them.
 fn model() -> Vec<String> {
     let (text, stop) = run();
-    assert_eq!(stop, Ok(()));
+    assert_eq!(stop, Ok(Stop::Requested));
     let lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let end = lines.iter().position(|line| line == "end").expect("the resets are done");
     lines[..=end].to_vec()

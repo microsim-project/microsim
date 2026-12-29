@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use microsim_avr::atmega2560::{Config, Standalone, device};
 use microsim_core::Fault;
-use microsim_core::sim::Time;
+use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_AVR, elf_parse};
 
@@ -31,8 +31,8 @@ fn board() -> Standalone {
     crystal::on_16_mhz(config, XTAL)
 }
 
-/// What the firmware writes on the board, until the run stops.
-fn run() -> (String, Result<(), Fault>) {
+/// What the firmware writes on the board, until it is done.
+fn run() -> (String, Result<Stop, Fault>) {
     let mut mcu = board();
     mcu.load(&elf_parse(&std::fs::read(FIRMWARE).unwrap(), EM_AVR).unwrap()).unwrap();
     let (rxd, txd) = (mcu.pad("PE0").unwrap(), mcu.pad("PE1").unwrap());
@@ -42,13 +42,17 @@ fn run() -> (String, Result<(), Fault>) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let log = received.clone();
     let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
-    bench.spawn(move |_| async move {
+    bench.spawn(move |cx| async move {
         loop {
             let byte = port.bytes_receive(1).await;
-            log.lock().unwrap().extend(byte);
+            let mut text = log.lock().unwrap();
+            text.extend(byte);
+            if text.ends_with(b"done\r\n") {
+                cx.stop();
+            }
         }
     });
-    let stop = mcu.run_until(Time::from_secs(3)).map(|_| ());
+    let stop = mcu.run_until(Time::from_secs(3));
     let text = String::from_utf8_lossy(&received.lock().unwrap()).replace("\r\n", "\n");
     (text, stop)
 }
@@ -107,7 +111,7 @@ const TIMER2: &str = "Timer/Counter2's first count after";
 #[test]
 fn the_open_timings_are_as_on_the_board() {
     let (text, stop) = run();
-    assert_eq!(stop, Ok(()));
+    assert_eq!(stop, Ok(Stop::Requested));
     let board: Vec<&str> = BOARD.lines().collect();
     let model: Vec<&str> = text.lines().collect();
     assert_eq!(model.len(), board.len(), "the model writes:\n{text}");
