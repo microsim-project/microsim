@@ -1,11 +1,14 @@
 //! The STM32U5's SPI as a controller, which shifts the frames of a transfer.
 
+use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
-use super::{BY, CPHA, CPOL, Frame, MASRX, MBR, MIDI, MSSI, Pin, Pins, Regs, SSOM, SUSP, refused};
+use super::{
+    BPASS, BY, CPHA, CPOL, Frame, MASRX, MBR, MIDI, MSSI, Pin, Pins, Regs, SSOM, SUSP, refused,
+};
 use crate::supply;
 
 /// SPE was cleared, so the frames stopped short.
@@ -14,7 +17,7 @@ pub(super) struct Disabled;
 /// What a controller does next.
 enum Next {
     Shift(Frame),
-    /// TxFIFO is empty, or RxFIFO full with MASRX.
+    /// TxFIFO is empty, RxFIFO full with MASRX, or the target not ready.
     Wait,
     /// CSUSP ended the transfer.
     Suspended,
@@ -43,6 +46,8 @@ pub(super) struct Shifter<'a> {
     pulses: bool,
     /// The NSS signal, if an active level on it is a mode fault.
     watched: Option<NetId>,
+    /// The RDY signal, if it is used.
+    rdy: Option<NetId>,
 }
 
 impl<'a> Shifter<'a> {
@@ -56,7 +61,10 @@ impl<'a> Shifter<'a> {
                 pins: regs.pins,
                 out: regs.out_pin(),
                 input: regs.receives().then(|| regs.in_pin().input),
-                half: regs.pclk << ((regs.cfg1 & MBR) >> MBR.trailing_zeros()),
+                half: match regs.cfg1 & BPASS {
+                    0 => regs.pclk << ((regs.cfg1 & MBR) >> MBR.trailing_zeros()),
+                    _ => regs.pclk / 2,
+                },
                 idle: format & CPOL != 0,
                 cpha: format & CPHA != 0,
                 ti: regs.is_ti(),
@@ -66,6 +74,7 @@ impl<'a> Shifter<'a> {
                 midi: 2 * field(MIDI),
                 pulses: format & SSOM != 0,
                 watched: regs.watched_nss(),
+                rdy: regs.rdy(),
             }
         })
     }
@@ -75,7 +84,7 @@ impl<'a> Shifter<'a> {
         if self.cx.regs(|regs| regs.enabled == self.enabled) { Ok(()) } else { Err(Disabled) }
     }
 
-    /// Wait until `cycle`, or for a write if there is none.
+    /// Wait until `cycle`, or for a write or a change of RDY if there is none.
     async fn until(&self, cycle: Option<u64>) -> Result<(), Disabled> {
         loop {
             self.check()?;
@@ -84,7 +93,11 @@ impl<'a> Shifter<'a> {
             }
             // First, as a change of NSS at `cycle` counts.
             let watched = self.watched.map(|net| self.cx.changed(net));
-            let others = [Some(self.cx.written()), cycle.map(|cycle| self.cx.until(cycle))];
+            let due = match cycle {
+                Some(cycle) => Some(self.cx.until(cycle)),
+                None => self.rdy.map(|net| self.cx.changed(net)),
+            };
+            let others = [Some(self.cx.written()), due];
             let woken = first(watched.into_iter().chain(others.into_iter().flatten())).await.0;
             if woken == 0 && self.watched.is_some() {
                 self.cx.access(Regs::nss_check);
@@ -150,7 +163,7 @@ impl<'a> Shifter<'a> {
             self.at(start).await?;
             let next = self.cx.access(|regs, bus| {
                 regs.noting(bus, |regs, bus| {
-                    let next = regs.next().unwrap_or_else(|fault| {
+                    let next = regs.next(bus).unwrap_or_else(|fault| {
                         bus.fault(fault);
                         Next::Wait
                     });
@@ -270,12 +283,15 @@ impl<'a> Shifter<'a> {
 
 impl Regs {
     /// What a controller does as the next frame can start.
-    fn next(&mut self) -> Result<Next, PeripheralFault> {
+    fn next(&mut self, cx: &mut BusCx) -> Result<Next, PeripheralFault> {
         if self.suspending && !self.pulsed {
             // Section 68.8.1: "the CSTART bit is reset at the end of the
             // current frame and communication is suspended."
             self.flags |= SUSP;
             return Ok(Next::Suspended);
+        }
+        if !self.is_ready(cx) {
+            return Ok(Next::Wait);
         }
         if self.is_crc_next() {
             (self.shifting, self.in_crc) = (true, true);

@@ -20,6 +20,7 @@ use crate::rcc::u5::tests::pass;
 use crate::stm32u545::{Config, Param, Standalone, device};
 
 mod dma;
+mod rdy;
 mod target;
 mod ti;
 mod triggers;
@@ -398,6 +399,34 @@ fn mbr_divides_the_clock() {
         assert_eq!(b.edges(b.sck, start - 1), clock(start, 1 << mbr, 16, Level::Low));
         assert_eq!(b.receive(Size::Half), 0x5A0F);
     }
+}
+
+/// With BPASS SCK has the frequency of the kernel clock, whatever MBR.
+///
+/// Section 68.8.3: "bypass of the prescaler at master baud rate clock
+/// generator".
+#[test]
+fn bpass_has_sck_at_the_kernel_clock() {
+    for (ppre, half) in [(0b100, 1), (0b101, 2)] {
+        for cpha in [0, CPHA] {
+            let mut b = bench();
+            b.or(CFGR2, ppre << 8);
+            b.configure(BYTES | BPASS, CONTROLLER | cpha, 2).enable(0).send(Size::Half, 0xC5_3A);
+            let start = b.start();
+            b.until(EOT);
+            b.wait(4);
+            assert_eq!(b.edges(b.sck, start), clock(start, half, 16, Level::Low));
+            assert_eq!(b.receive(Size::Half), 0xC5_3A);
+            b.clean();
+        }
+    }
+    let mut b = bench();
+    b.configure(BYTES | BPASS, CONTROLLER, 1);
+    let what = "an SPI's BPASS with a kernel clock whose high time the model does not follow";
+    assert_eq!(b.refused(reg::CR1, SSI | SPE), what);
+    // Section 68.4.10: a target does not take it into account.
+    let mut b = bench();
+    b.configure(BYTES | BPASS, SSM, 1).enable(0);
 }
 
 /// DSIZE sets a frame of 4 to 32 bits, and unused bits are nothing.
@@ -1375,10 +1404,8 @@ fn what_is_not_modelled_is_refused() {
         (reg::CR1, CSTART | SPE, "setting an SPI's CSTART with SPE clear"),
         (reg::CR2, 1 << 16, RESERVED),
         (reg::CFG1, 1 << 29 | 1 << 21, RESERVED),
-        (reg::CFG1, BPASS, "the bypass of an SPI's prescaler (SPI_CFG1 BPASS)"),
         (reg::CFG2, 1 << 27, RESERVED),
         (reg::CFG2, 2 << 19, RESERVED),
-        (reg::CFG2, RDIOM, "an SPI's RDY signal (SPI_CFG2 RDIOM)"),
         (reg::CFG2, AFCNTR, "the pins of an SPI target with SPE clear (SPI_CFG2 AFCNTR)"),
         (reg::IER, 1 << 10, RESERVED),
         (reg::IFCR, 1 << 0, RESERVED),

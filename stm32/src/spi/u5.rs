@@ -6,8 +6,8 @@
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], the module `controller` shifts frames with MASTER
 //! set, and the module `target` follows a controller with MASTER clear. They
-//! drive the signals `<name>_SCK`, `<name>_MOSI`, `<name>_MISO` and
-//! `<name>_NSS`, and read the pins from the same names with `_IN` (see
+//! drive the signals `<name>_SCK`, `<name>_MOSI`, `<name>_MISO`, `<name>_NSS`
+//! and `<name>_RDY`, and read the pins from the same names with `_IN` (see
 //! [`crate::input_signal`]). IOSWP swaps MOSI and MISO.
 //!
 //! Instances (table 696): SPI1 and SPI2 have frames of 4 to 32 bits, FIFOs of
@@ -82,7 +82,19 @@
 // TODO: check on hardware that a trigger during a transfer has no effect after
 // it, which no document says.
 //!
-//! Not modelled, and a fault: the RDY signal, BPASS, a trigger for a
+//! RDY (section 68.4.8): with RDIOM a controller starts no frame while its
+//! target is not ready, at the level that RDIOP says. The level that a target
+//! drives RDY with is unknown.
+// The section calls the logic of a target's RDY "rather complex" and
+// "pessimistic", and does not give it.
+// TODO: measure on hardware where in a frame RDY stops SCK. The section has a
+// frame suspended in its middle "occasionally", "despite the frame still can be
+// completed without any constraint". The model stops between frames.
+//!
+//! With BPASS SCK is the kernel clock, which the model follows if that is a
+//! PCLK below HCLK by an even factor.
+//!
+//! Not modelled, and a fault: BPASS on another kernel clock, a trigger for a
 //! target and those of the comparators, the clock stopped while a trigger is
 //! awaited, the CRC with LSBFRST, a packet of more than half a
 //! FIFO, access to the FIFOs by less than a frame, a write to SPI_TXDR with SPE
@@ -249,7 +261,13 @@ const BY: &str = "an SPI controller";
 const BY_TARGET: &str = "an SPI target";
 
 /// The signals of an SPI interface that the model has.
-pub const SIGNALS: &[(&str, Direction)] = super::f4::SIGNALS;
+pub const SIGNALS: &[(&str, Direction)] = &[
+    ("SCK", Direction::Both),
+    ("MOSI", Direction::Both),
+    ("MISO", Direction::Both),
+    ("NSS", Direction::Both),
+    ("RDY", Direction::Both),
+];
 
 /// The registers, with their reset values.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -276,7 +294,7 @@ const CRCPOLY_RESET: u32 = 0x107;
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let name = &description.name;
     let apb = apb_of(chip, name).expect("an SPI interface is on an APB");
-    let [sck, mosi, miso, nss] = ["SCK", "MOSI", "MISO", "NSS"].map(|signal| {
+    let [sck, mosi, miso, nss, rdy] = ["SCK", "MOSI", "MISO", "NSS", "RDY"].map(|signal| {
         let net = cx.signal(&format!("{name}_{signal}"));
         let driver = cx.sim.driver_add(net, INTERNAL);
         Pin { driver, input: cx.signal(&format!("{name}_{}", input_signal(signal))) }
@@ -295,7 +313,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         gate: cx.gate(name),
         told: Hold::Idle,
         irq,
-        pins: Pins { sck, mosi, miso, nss, sck_out },
+        pins: Pins { sck, mosi, miso, nss, rdy, sck_out },
         requests,
         triggers,
         apb,
@@ -372,6 +390,7 @@ struct Pins {
     mosi: Pin,
     miso: Pin,
     nss: Pin,
+    rdy: Pin,
     /// What SCK's driver drives.
     sck_out: NetId,
 }
@@ -817,6 +836,25 @@ impl Regs {
         // depending on the actual TxFIFO content".
         cx.drive(self.mosi().driver, when(held && self.sends(), Drive::Unknown));
         cx.drive(self.miso().driver, Drive::HighZ);
+        cx.drive(self.pins.rdy.driver, when(!self.is_master(), Drive::Unknown));
+    }
+
+    /// The RDY signal, if RDIOM has a controller wait for its target to be
+    /// ready.
+    fn rdy(&self) -> Option<NetId> {
+        (self.format() & RDIOM != 0).then_some(self.pins.rdy.input)
+    }
+
+    /// Whether the target is ready, or a controller does not ask. An RDY that
+    /// floats, or is at a level nobody knows, is a finding, and not ready if it
+    /// is allowed.
+    fn is_ready(&self, cx: &mut BusCx) -> bool {
+        let Some(net) = self.rdy() else { return true };
+        let level = cx.nets.level(net);
+        if let Some(finding) = Finding::unclear_input(level, net, cx.time(), BY) {
+            cx.report(finding);
+        }
+        level == if self.cfg2 & RDIOP == 0 { Level::High } else { Level::Low }
     }
 
     /// The NSS signal, while an active level on it is a mode fault: with
@@ -909,6 +947,10 @@ impl Regs {
 
     /// A fault if SPE cannot be set with the settings as they are.
     fn settings_check(&self) -> Result<(), PeripheralFault> {
+        if self.bits() < 8 && self.rdy().is_some() {
+            // Section 68.8.4: "the RDIOM bit must be kept at zero".
+            return refused("an SPI's RDY signal (SPI_CFG2 RDIOM) with DSIZE below 8 bits");
+        }
         if self.bits() < 4 {
             return refused("an SPI's DSIZE below 3, which is \"not used\"");
         }
@@ -993,6 +1035,11 @@ impl Regs {
         }
         if on != was_on {
             self.switch(cx);
+            if on && self.is_master() && self.cfg1 & BPASS != 0 && !self.pclk.is_multiple_of(2) {
+                return refused(
+                    "an SPI's BPASS with a kernel clock whose high time the model does not follow",
+                );
+            }
             self.trigger_select(cx)?;
         } else if !on {
             self.rest_pins(cx);
@@ -1004,9 +1051,6 @@ impl Regs {
     fn cfg1_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & !CFG1_BITS != 0 || self.is_limited && value & LIMITED_RESERVED != 0 {
             return refused(RESERVED);
-        }
-        if value & BPASS != 0 {
-            return refused("the bypass of an SPI's prescaler (SPI_CFG1 BPASS)");
         }
         // Section 68.8.3: "write protected when SPI is enabled, except TXDMAEN
         // and RXDMAEN bits".
@@ -1028,9 +1072,6 @@ impl Regs {
         if value & SP > ti::TI {
             // Section 68.8.4: "others: reserved, must not be used".
             return refused(RESERVED);
-        }
-        if value & SP == 0 && value & RDIOM != 0 {
-            return refused("an SPI's RDY signal (SPI_CFG2 RDIOM)");
         }
         if value & (AFCNTR | MASTER) == AFCNTR {
             return refused("the pins of an SPI target with SPE clear (SPI_CFG2 AFCNTR)");

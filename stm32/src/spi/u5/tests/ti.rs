@@ -82,6 +82,18 @@ fn receiver() -> Bench {
     b
 }
 
+/// NSS stays low while a transfer waits for its data.
+#[test]
+fn a_ti_controller_without_data_does_not_pulse() {
+    let mut b = bench();
+    b.configure(BYTES, TI | MASTER, 1).enable(0);
+    let start = b.start();
+    b.wait(20);
+    assert_eq!(b.edges(b.nss, start - 1), []);
+    b.send(Size::Byte, 0x96).until(EOT);
+    assert_eq!(b.edges(b.nss, start - 1).len(), 2);
+}
+
 /// CSUSP ends the transfer after the frame, or after the one whose pulse NSS
 /// already has.
 ///
