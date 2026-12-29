@@ -1,4 +1,4 @@
-//! A USB host at full speed on D+ and D−, which a test drives through
+//! A USB host at full or low speed on D+ and D−, which a test drives through
 //! `async` methods.
 //!
 //! Written from the USB 2.0 specification of 27 April 2000. The host runs
@@ -7,6 +7,12 @@
 //! else goes on (sections 8.4.3 and 10.2.3), so that the function on the
 //! bus does not suspend. The frame number counts up from 0 after each reset
 //! and rolls over after 7FFh (section 8.3.3).
+//!
+//! At low speed, which [`Host::low_speed`] is for, each frame starts with a
+//! keep-alive instead (section 11.8.4.1), packets carry 8 bytes at most, and
+//! there are only control and interrupt transfers (sections 5.6.4 and 5.8.4).
+//! The test says which speed the bus has, as the host does not look at the
+//! pull-ups.
 //!
 //! The transactions that tests ask for go out in the order asked, between
 //! the start-of-frame packets. A transaction waits:
@@ -38,10 +44,10 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
 
-use microsim_core::sim::{Builder, Clock, Signal, State, TaskCx, Time, first};
+use microsim_core::sim::{Builder, Signal, State, TaskCx, Time, first};
 use microsim_proto::usb::packet::{MAX_DATA, Packet, PacketError};
-use microsim_proto::usb::transaction::{self, Endpoint, Failure, MAX_PACKET};
-use microsim_proto::usb::{BIT_RATE, Event, Pins};
+use microsim_proto::usb::transaction::{self, Endpoint, Failure, LOW_SPEED_MAX_PACKET, MAX_PACKET};
+use microsim_proto::usb::{Connection, Event, Pins, Speed};
 
 pub mod cdc;
 mod control;
@@ -72,13 +78,15 @@ const RESET_RECOVERY: Time = Time::from_ms(10);
 /// to recover (section 7.1.7.7).
 const RESUME_RECOVERY: Time = Time::from_ms(10);
 
-/// The bit times of a frame.
-const FRAME_BITS: u64 = BIT_RATE / 1000;
+/// The bit times of a frame at `speed`.
+const fn frame_bits(speed: Speed) -> u64 {
+    speed.bit_rate() / 1000
+}
 
 /// The bit times before the next start-of-frame packet by which a
 /// transaction must have ended. A host may not start a packet later than
 /// bit time 42 before it, and a function's packet must end by bit time 41
-/// (sections 11.3.1 and 11.3.3).
+/// (sections 11.3.1 and 11.3.3). They are of full speed on a low-speed bus too.
 const END_OF_FRAME: u64 = 42;
 
 /// The most bit times between two packets of a transaction: a host waits
@@ -88,6 +96,8 @@ const GAP: u64 = 18;
 /// The bit times of an EOP: two of SE0 and one of J (section 7.1.13.2).
 const EOP: u64 = 3;
 
+const NO_ISOCHRONOUS: &str = "low speed has no isochronous transfers";
+
 /// A USB host. Its methods are for use inside tasks, and each returns once
 /// the host has done what it asked. Clones are handles on the same host,
 /// for tasks of their own.
@@ -95,6 +105,7 @@ const EOP: u64 = 3;
 pub struct Host {
     cx: TaskCx,
     pins: Pins,
+    speed: Speed,
     shared: State<Shared>,
     requested: Signal,
     answered: Signal,
@@ -189,18 +200,29 @@ enum Answer {
 }
 
 impl Host {
-    /// Connect a host to the bus. `by` names it in findings. It does
-    /// nothing until a test resets the bus.
+    /// Connect a host to a bus with a full-speed device. `by` names it in
+    /// findings. It does nothing until a test resets the bus.
     pub fn new(sim: &mut Builder, pins: Pins, by: &'static str) -> Host {
-        let bus = transaction::Host::new(sim, pins, by);
+        Host::at_speed(sim, pins, Speed::Full, by)
+    }
+
+    /// Connect a host to a bus with a low-speed device. Otherwise as
+    /// [`Host::new`].
+    pub fn low_speed(sim: &mut Builder, pins: Pins, by: &'static str) -> Host {
+        Host::at_speed(sim, pins, Speed::Low, by)
+    }
+
+    fn at_speed(sim: &mut Builder, pins: Pins, speed: Speed, by: &'static str) -> Host {
+        let connection = Connection::new(sim, pins, by).with_speed(speed);
+        let bus = transaction::Host::connect(sim.cx(), connection);
         let shared = sim.state(Shared::default());
         let requested = sim.signal();
         let answered = sim.signal();
         sim.spawn({
             let shared = shared.clone();
-            move |cx| run(cx, bus, shared, requested, answered)
+            move |cx| run(cx, bus, speed, shared, requested, answered)
         });
-        Host { cx: sim.cx(), pins, shared, requested, answered }
+        Host { cx: sim.cx(), pins, speed, shared, requested, answered }
     }
 
     /// Reset the bus for 50 ms (section 7.1.7.5). Returns at the end of
@@ -262,9 +284,21 @@ impl Host {
     /// Send an OUT transaction with `data` to `endpoint`, as
     /// [`transaction::Host::out`] does.
     ///
-    /// Panics if `data` is longer than [`MAX_PACKET`].
+    /// Panics if `data` is longer than [`MAX_PACKET`], or at low speed than
+    /// [`LOW_SPEED_MAX_PACKET`].
     pub async fn out(&mut self, endpoint: &mut Endpoint, data: &[u8]) -> Result<(), Failure> {
-        assert!(data.len() <= MAX_PACKET, "a full-speed data packet carries at most 64 bytes");
+        match self.speed {
+            Speed::Full => {
+                assert!(
+                    data.len() <= MAX_PACKET,
+                    "a full-speed data packet carries at most 64 bytes"
+                );
+            }
+            Speed::Low => assert!(
+                data.len() <= LOW_SPEED_MAX_PACKET,
+                "a low-speed data packet carries at most 8 bytes"
+            ),
+        }
         let Answer::Sent(after, result) = self.ask(Request::Out(*endpoint, data.to_vec())).await
         else {
             unreachable!("an OUT is answered as sent");
@@ -292,13 +326,15 @@ impl Host {
     /// task of its own. Nothing is retried (section 5.6.5).
     ///
     /// Panics if `data` is longer than the endpoint's maximum packet size or
-    /// than [`MAX_DATA`], or if there are no frames: before the first reset,
-    /// or while the bus is suspended.
+    /// than [`MAX_DATA`], at low speed, which has no isochronous transfers
+    /// (section 5.6.4), or if there are no frames: before the first reset, or
+    /// while the bus is suspended.
     pub async fn isochronous_out(
         &mut self,
         endpoint: &Endpoint,
         data: &[u8],
     ) -> Result<(), Failure> {
+        assert_eq!(self.speed, Speed::Full, "{NO_ISOCHRONOUS}");
         assert!(
             data.len() <= endpoint.max_packet.min(MAX_DATA),
             "an isochronous packet is no longer than the endpoint's maximum packet size and 1023 bytes"
@@ -318,8 +354,9 @@ impl Host {
     /// A packet longer than the maximum packet size is a finding.
     ///
     /// Panics if the endpoint's maximum packet size is more than
-    /// [`MAX_DATA`], or if there are no frames.
+    /// [`MAX_DATA`], at low speed, or if there are no frames.
     pub async fn isochronous_in(&mut self, endpoint: &Endpoint) -> Result<Vec<u8>, Failure> {
+        assert_eq!(self.speed, Speed::Full, "{NO_ISOCHRONOUS}");
         assert!(endpoint.max_packet <= MAX_DATA, "an isochronous packet has at most 1023 bytes");
         self.frame(0).await;
         let Answer::Received(_, result) = self.ask(Request::IsochronousIn(*endpoint)).await else {
@@ -347,7 +384,7 @@ impl Host {
         steps: &[Exchange],
     ) -> Vec<Option<Result<Packet, PacketError>>> {
         let bits: u64 = steps.iter().map(Exchange::bits).sum();
-        let room = FRAME_BITS - packet_bits(16) - END_OF_FRAME;
+        let room = frame_bits(self.speed) - packet_bits(16) - END_OF_FRAME;
         assert!(bits <= room, "an exchange of raw USB packets fits in a frame");
         let Answer::Exchanged(responses) = self.ask(Request::Exchange(steps.to_vec())).await else {
             unreachable!("an exchange is answered as exchanged");
@@ -402,6 +439,7 @@ struct Frame {
 async fn run(
     cx: TaskCx,
     mut bus: transaction::Host,
+    speed: Speed,
     mut shared: State<Shared>,
     requested: Signal,
     answered: Signal,
@@ -470,7 +508,7 @@ async fn run(
                 panic!("a USB host sends no transaction until it resets the bus")
             }
             (Some(Kind::Transaction(bits)), Some(frame)) => {
-                let latest = frame.start - bit_span(END_OF_FRAME + bits);
+                let latest = frame.start - Speed::Full.bits(END_OF_FRAME) - speed.bits(bits);
                 if now < recovered {
                     cx.until(recovered.min(frame.start)).await;
                 } else if now > latest {
@@ -596,9 +634,4 @@ const fn transaction_bits(data: usize) -> u64 {
 /// 7.1.9), and the EOP.
 const fn packet_bits(bits: u64) -> u64 {
     (16 + bits) * 7 / 6 + 1 + EOP
-}
-
-/// The span of `bits` bit times.
-fn bit_span(bits: u64) -> Time {
-    Clock::new(BIT_RATE).time_of_edge(bits)
 }

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use microsim_proto::usb::Speed;
 use microsim_proto::usb::transaction::Endpoint;
 
 use super::descriptor::{self, Configuration, Device, Malformed};
@@ -58,7 +59,7 @@ impl Host {
         let mut control = Endpoint::new(0, 0);
         let head =
             self.descriptor_get(&mut control, descriptor::DEVICE, 0, 0, FIRST_REQUEST).await?;
-        let max_packet0 = self.checked(max_packet0(&head))?;
+        let max_packet0 = self.checked(max_packet0(&head, self.speed))?;
         self.reset().await;
         control = Endpoint { max_packet: usize::from(max_packet0), ..Endpoint::new(0, 0) };
         self.address_set(&mut control, address).await?;
@@ -117,7 +118,7 @@ impl Host {
 }
 
 /// bMaxPacketSize0 from the first bytes of a device descriptor.
-fn max_packet0(head: &[u8]) -> Result<u8, Malformed> {
+fn max_packet0(head: &[u8], speed: Speed) -> Result<u8, Malformed> {
     if head.len() < UP_TO_MAX_PACKET0 {
         return Err(Malformed("USB, a device descriptor of fewer than 8 bytes"));
     }
@@ -125,6 +126,10 @@ fn max_packet0(head: &[u8]) -> Result<u8, Malformed> {
         return Err(Malformed("USB, a device descriptor whose bDescriptorType is not DEVICE"));
     }
     match head[7] {
+        // Section 5.5.3.
+        16 | 32 | 64 if speed == Speed::Low => {
+            Err(Malformed("USB, a bMaxPacketSize0 other than 8 at low speed"))
+        }
         size @ (8 | 16 | 32 | 64) => Ok(size),
         _ => Err(Malformed("USB, a bMaxPacketSize0 other than 8, 16, 32 or 64")),
     }

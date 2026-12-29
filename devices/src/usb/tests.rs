@@ -8,11 +8,12 @@ use microsim_core::sim::{Sim, Stop, Task, TaskCx, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
 use microsim_proto::usb::transaction::{Endpoint, Failure, Function, InReply, OutReply, Reset};
-use microsim_proto::usb::{Event, Pins, Role, Transceiver};
+use microsim_proto::usb::{Event, Pins, Role, Speed, Transceiver};
 
-use super::{Exchange, Host, MAX_PACKET, bit_span};
+use super::{Exchange, Host, MAX_PACKET};
 
 mod isochronous;
+mod low_speed;
 mod suspend;
 
 /// When the test starts the host, with the bus long settled as idle.
@@ -49,12 +50,28 @@ where
     T: Send + 'static,
     F: Future<Output = T> + Send + 'static,
 {
+    bench_at(Speed::Full, test)
+}
+
+/// As [`bench`], on a bus at `speed`.
+pub(super) fn bench_at<T, F>(
+    speed: Speed,
+    test: impl FnOnce(Host, TaskCx) -> F + Send + 'static,
+) -> (Sim, Pins, ComponentId, Task<T>)
+where
+    T: Send + 'static,
+    F: Future<Output = T> + Send + 'static,
+{
     let mut sim = Sim::new();
     let rails = sim.rails_add("VCC", "GND");
-    let (pins, bench) = bus(&mut sim, rails);
+    let (mut pins, bench) = bus(&mut sim, rails);
+    if speed == Speed::Low {
+        // The device pulls D− up instead (section 7.1.5.1).
+        pins = Pins { dp: pins.dm, dm: pins.dp };
+    }
     let u1 = sim.component_add("U1", None);
     sim.rails_set(u1, rails);
-    let host = Host::new(&mut sim.build(u1), pins, "a USB host");
+    let host = Host::at_speed(&mut sim.build(u1), pins, speed, "a USB host");
     let task = sim.build(bench).spawn(move |cx| async move {
         cx.until(START).await;
         test(host, cx).await
@@ -239,7 +256,7 @@ fn a_transaction_that_fits_in_the_frame_ends_42_bit_times_before_its_end() {
     let (_, _, token, done) = late_out(Time::from_us(80));
     let end = LATE_FRAME + Time::from_ms(1);
     assert!(token < end, "the token ended at {token}");
-    assert!(done <= end - bit_span(42), "the transaction ended at {done}");
+    assert!(done <= end - Speed::Full.bits(42), "the transaction ended at {done}");
 }
 
 // USB 2.0 sections 11.3.1 and 11.3.3: a host that cannot predict that a

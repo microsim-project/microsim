@@ -3,9 +3,9 @@
 
 use microsim_core::sim::{Sim, State, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
-use microsim_proto::usb::Pins;
 use microsim_proto::usb::packet::TokenPid;
 use microsim_proto::usb::transaction::{Endpoint, Function, InReply, OutReply, Reset};
+use microsim_proto::usb::{Connection, Pins, Speed};
 
 use super::{Recipient, RequestError};
 use crate::usb::descriptor::tests::{CONFIGURATION, DEVICE};
@@ -65,8 +65,20 @@ pub(crate) fn device(
     pins: Pins,
     descriptors: Descriptors,
 ) -> State<Seen> {
+    device_at(Speed::Full, sim, bench, pins, descriptors)
+}
+
+/// As [`device`], on a bus at `speed`.
+pub(crate) fn device_at(
+    speed: Speed,
+    sim: &mut Sim,
+    bench: ComponentId,
+    pins: Pins,
+    descriptors: Descriptors,
+) -> State<Seen> {
     let mut bench = sim.build(bench);
-    let mut function = Function::new(&mut bench, pins, "a USB device");
+    let connection = Connection::new(&mut bench, pins, "a USB device").with_speed(speed);
+    let mut function = Function::connect(bench.cx(), connection);
     let seen = bench.state(Seen::default());
     let mut record = seen.clone();
     let max_packet = usize::from(descriptors.device[7]);

@@ -7,6 +7,8 @@ What changes for users of `microsim-devices`.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0 and `microsim-proto` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.
+- The USB host has low speed: `Host::low_speed` connects one to a bus with a
+  low-speed device.
 
 ## 0.2.0
 

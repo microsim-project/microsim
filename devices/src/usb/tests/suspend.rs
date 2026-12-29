@@ -5,10 +5,9 @@ use microsim_core::ComponentId;
 use microsim_core::sim::{Sim, State, Stop, Time};
 use microsim_proto::usb::packet::{Packet, TokenPid};
 use microsim_proto::usb::transaction::{Endpoint, Function, InReply, OutReply, Reset};
-use microsim_proto::usb::{Event, Pins, Role, Transceiver};
+use microsim_proto::usb::{Event, Pins, Role, Speed, Transceiver};
 
 use super::{ADDRESS, bench, finish, starts_of_packets};
-use crate::usb::bit_span;
 
 /// When the tests suspend the bus: in the frame that starts at 60.001 ms.
 const SUSPEND_AT: Time = Time::from_us(60_500);
@@ -175,7 +174,7 @@ fn a_host_takes_over_the_remote_wakeup_of_a_device_at_once() {
     let (resumed, sent) = finish(&mut sim, &task, END);
     let (wakeup, token, at, taken) = finish(&mut sim, &device, END);
     // The host hears K that lasts longer than any in a packet, 8 bit times.
-    assert_eq!(resumed, wakeup + bit_span(8) + RESUME);
+    assert_eq!(resumed, wakeup + Speed::Full.bits(8) + RESUME);
     assert_eq!(sent, Ok(()));
     assert_eq!(token, Ok((TokenPid::Out, 1)));
     assert!(at > resumed + Time::from_ms(10), "a token at {at}");

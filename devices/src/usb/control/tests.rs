@@ -3,12 +3,11 @@
 
 use microsim_core::sim::{Sim, State, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
-use microsim_proto::usb::Pins;
 use microsim_proto::usb::packet::TokenPid;
 use microsim_proto::usb::transaction::{Endpoint, Failure, Function, InReply, OutReply, Reset};
+use microsim_proto::usb::{Pins, Speed};
 
 use super::{ControlError, Stage};
-use crate::usb::bit_span;
 use crate::usb::tests::{ADDRESS, bench, finish};
 
 /// A GET_DESCRIPTOR request for the device descriptor, of `length` bytes
@@ -298,7 +297,7 @@ fn a_nakked_transaction_is_retried_as_soon_as_there_is_bus_time() {
     // times, with the 2 between packets.
     assert!(ins.len() > 30, "{} INs", ins.len());
     for pair in ins.windows(2) {
-        assert!(pair[1] - pair[0] < bit_span(80), "INs {} apart", pair[1] - pair[0]);
+        assert!(pair[1] - pair[0] < Speed::Full.bits(80), "INs {} apart", pair[1] - pair[0]);
     }
 }
 
