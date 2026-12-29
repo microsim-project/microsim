@@ -9,8 +9,6 @@
 //! was received apart from what is to be sent, as the firmware can hand over
 //! the empty packet of a status stage before the host has sent the last of its
 //! data (section 22.12.1).
-//!
-//! Not modelled, and a fault when used: isochronous endpoints.
 
 pub mod transactions;
 
@@ -51,6 +49,7 @@ pub(super) const UECFG1X_BITS: u8 = UECFG1X_EPSIZE | UECFG1X_EPBK | UECFG1X_ALLO
 // reserved, then DTSEQ and NBUSYBK.
 pub(super) const UESTA0X_CFGOK: u8 = 1 << 7;
 pub(super) const UESTA0X_OVERFI: u8 = 1 << 6;
+pub(super) const UESTA0X_UNDERFI: u8 = 1 << 5;
 pub(super) const UESTA0X_RESERVED: u8 = 1 << 4;
 
 /// UESTA1X's CTRLDIR, section 22.18.2: 1 after a SETUP whose data goes to the
@@ -87,6 +86,10 @@ pub(super) const NO_DATA: &str =
 /// What accessing UEDATX of an endpoint that cannot be used faults with.
 pub(super) const INACTIVE: &str = "UEDATX of a USB endpoint that is not enabled, allocated and configured (UECONX EPEN, \
      UECFG1X ALLOC, UESTA0X CFGOK) or is held in reset (UERST)";
+
+/// What asking an isochronous endpoint for a STALL faults with.
+pub(super) const ISOCHRONOUS_STALL: &str =
+    "requesting a STALL of a USB isochronous endpoint (UECONX STALLRQ)";
 
 /// When a flag was raised that the registers have yet to take up.
 const UNSEEN: u64 = u64::MAX;
@@ -173,8 +176,8 @@ struct Endpoint {
     out_toggle: bool,
     /// Whether the last data packet received in each bank was DATA1.
     received_toggles: [bool; 2],
-    /// UESTA0X's OVERFI.
-    overflow: bool,
+    /// UESTA0X's OVERFI and UNDERFI.
+    errors: u8,
     /// UESTA1X's CTRLDIR.
     to_host: bool,
     /// The host has begun the status stage of a control read.
@@ -211,6 +214,10 @@ impl Endpoint {
 
     fn is_control(&self) -> bool {
         self.uecfg0 & UECFG0X_EPTYPE == EPTYPE_CONTROL
+    }
+
+    fn is_isochronous(&self) -> bool {
+        self.uecfg0 & UECFG0X_EPTYPE == EPTYPE_ISOCHRONOUS
     }
 
     /// Whether a bank holds bytes written by the CPU or received.
@@ -259,11 +266,13 @@ impl Endpoint {
 
     /// Whether the CPU can read from the bank it has: RWAL of an OUT endpoint,
     /// which is "never set if STALLRQ is set, or in case of error" (section
-    /// 22.18.2).
+    /// 22.18.2). The model takes only OVERFI for one: after UNDERFI, and after
+    /// a CRC error of an isochronous endpoint, the CPU can read the bank.
+    // TODO: check on hardware which errors clear RWAL.
     fn readable(&self) -> bool {
         self.received.front().is_some_and(|bank| !bank.is_empty())
             && self.uecon & UECONX_STALLRQ == 0
-            && !self.overflow
+            && self.errors & UESTA0X_OVERFI == 0
     }
 
     /// Reset the endpoint's banks, and the flags and status of UEINTX, UESTA0X
@@ -274,7 +283,7 @@ impl Endpoint {
         self.busy.clear();
         self.sent = false;
         self.received.clear();
-        self.overflow = false;
+        self.errors = 0;
         self.to_host = false;
         self.status = false;
         self.bank = 0;
@@ -291,6 +300,13 @@ impl Endpoint {
     fn raise(&mut self, flags: u8, cycle: u64) {
         self.flags |= flags;
         self.raised_at = cycle;
+    }
+
+    /// Raise `flag` of UESTA0X, OVERFI or UNDERFI, for the registers to take
+    /// up.
+    fn error(&mut self, flag: u8) {
+        self.errors |= flag;
+        self.raised_at = UNSEEN;
     }
 
     /// Give the CPU a free bank of an IN endpoint if it has none, raising
@@ -320,11 +336,10 @@ impl Endpoint {
     }
 
     /// The endpoint's interrupt, EPINTx: a flag of UEINTX with its enable in
-    /// UEIENX (figure 22-5). FLERRE enables OVERFI, and UNDERFI, which is of
-    /// isochronous endpoints, which the model does not have.
+    /// UEIENX (figure 22-5). FLERRE enables OVERFI and UNDERFI.
     fn interrupt(&self) -> bool {
         self.flags & self.ueien & UEINTX_INTERRUPTS != 0
-            || self.overflow && self.ueien & UEIENX_FLERRE != 0
+            || self.errors != 0 && self.ueien & UEIENX_FLERRE != 0
     }
 
     /// UESTA0X's DTSEQ. Section 22.18.2: "For OUT transfer, this value
@@ -549,11 +564,10 @@ impl Endpoints {
             UECFG1X => endpoint.uecfg1,
             UESTA0X => {
                 let cfgok = if endpoint.cfgok { UESTA0X_CFGOK } else { 0 };
-                let overfi = if endpoint.overflow { UESTA0X_OVERFI } else { 0 };
                 let busy = endpoint.busy.len() + endpoint.received.len();
                 // A control endpoint has one bank.
                 let busy = busy.min(usize::from(endpoint.banks())) as u8;
-                cfgok | overfi | endpoint.dtseq() << 2 | busy
+                cfgok | endpoint.errors | endpoint.dtseq() << 2 | busy
             }
             // CURRBK is "all endpoints except Control endpoint".
             UESTA1X => {
@@ -610,7 +624,7 @@ impl Endpoints {
             }
             UECONX => {
                 reserved(UECONX_BITS, "setting a reserved bit of UECONX")?;
-                self.uecon_write(n, value, cycle);
+                self.uecon_write(n, value, cycle)?;
             }
             UECFG0X => {
                 reserved(UECFG0X_EPTYPE | UECFG0X_EPDIR, "setting a reserved bit of UECFG0X")?;
@@ -620,11 +634,11 @@ impl Endpoints {
                 reserved(UECFG1X_BITS, "setting a reserved bit of UECFG1X")?;
                 self.uecfg1_write(n, value, cycle)?;
             }
-            // OVERFI and UNDERFI, which is of isochronous endpoints, can only
-            // be cleared by software. The other bits are read-only.
+            // OVERFI and UNDERFI can only be cleared by software. The other
+            // bits are read-only.
             UESTA0X => {
                 reserved(!UESTA0X_RESERVED, "setting a reserved bit of UESTA0X")?;
-                self.endpoints[n].overflow &= value & UESTA0X_OVERFI != 0;
+                self.endpoints[n].errors &= value;
             }
             UEIENX => {
                 reserved(UEIENX_BITS, "setting a reserved bit of UEIENX")?;
@@ -650,8 +664,16 @@ impl Endpoints {
     /// RSTDT, which resets the data toggle. Section 22.6: clearing EPEN "acts
     /// as an endpoint reset" that keeps the endpoint's configuration and
     /// memory, and "It resets the data toggle field".
-    fn uecon_write(&mut self, n: usize, value: u8, cycle: u64) {
+    ///
+    /// An isochronous endpoint has no handshake (USB 2.0 section 8.5.5), so no
+    /// STALL to send. The datasheets do not say what STALLRQ does to one:
+    /// setting it faults.
+    fn uecon_write(&mut self, n: usize, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         let endpoint = &mut self.endpoints[n];
+        if endpoint.is_isochronous() && value & (UECONX_STALLRQ | UECONX_STALLRQC) == UECONX_STALLRQ
+        {
+            return Err(PeripheralFault::Undefined { what: ISOCHRONOUS_STALL });
+        }
         let stallrq = if value & UECONX_STALLRQC != 0 {
             0
         } else {
@@ -662,6 +684,7 @@ impl Endpoints {
             endpoint.toggles_clear();
         }
         self.settle(n, cycle);
+        Ok(())
     }
 
     /// Write UECFG0X of endpoint `n`.
@@ -673,10 +696,8 @@ impl Endpoints {
     /// the activation flow of section 22.6 does not do.
     fn uecfg0_write(&mut self, n: usize, value: u8) -> Result<(), PeripheralFault> {
         let endpoint = &mut self.endpoints[n];
-        if value & UECFG0X_EPTYPE == EPTYPE_ISOCHRONOUS {
-            return Err(PeripheralFault::Unmodelled {
-                what: "USB isochronous endpoints (UECFG0X EPTYPE)",
-            });
+        if value & UECFG0X_EPTYPE == EPTYPE_ISOCHRONOUS && endpoint.uecon & UECONX_STALLRQ != 0 {
+            return Err(PeripheralFault::Undefined { what: ISOCHRONOUS_STALL });
         }
         if value & UECFG0X_EPTYPE == EPTYPE_CONTROL && value & UECFG0X_EPDIR != 0 {
             return Err(PeripheralFault::Undefined {

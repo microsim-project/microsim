@@ -574,13 +574,21 @@ fn an_in_control_endpoint_faults() {
     assert_eq!(bench.activate(0, IN, epsize(64), 0), fault);
 }
 
-/// Isochronous endpoints (section 22.15) are not modelled.
+/// An isochronous endpoint has no handshake (USB 2.0 section 8.5.5), so the
+/// datasheet's STALLRQ, which sends a STALL (section 22.11), has no meaning
+/// there: it faults.
 #[test]
-fn isochronous_endpoints_fault() {
+fn requesting_a_stall_of_an_isochronous_endpoint_faults() {
+    let fault = undefined("requesting a STALL of a USB isochronous endpoint (UECONX STALLRQ)");
     let mut bench = Bench::enabled();
-    let isochronous =
-        PeripheralFault::Unmodelled { what: "USB isochronous endpoints (UECFG0X EPTYPE)" };
-    assert_eq!(bench.activate(1, 0b01 << 6, epsize(64), 0), Err(isochronous));
+    bench.activate(1, EPTYPE_ISOCHRONOUS, epsize(64), 0).unwrap();
+    assert_eq!(bench.write(UECONX, UECONX_EPEN | UECONX_STALLRQ, 0), fault);
+    assert_eq!(bench.write(UECONX, UECONX_EPEN | UECONX_STALLRQC, 0), Ok(()));
+
+    let mut bench = Bench::enabled();
+    bench.write(UENUM, 1, 0).unwrap();
+    bench.write(UECONX, UECONX_EPEN | UECONX_STALLRQ, 0).unwrap();
+    assert_eq!(bench.write(UECFG0X, EPTYPE_ISOCHRONOUS, 0), fault);
 }
 
 /// Section 22.12: TXINI "is set when the bank is ready to accept a new IN

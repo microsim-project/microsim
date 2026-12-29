@@ -22,6 +22,8 @@ What changes for users of `microsim-avr`.
   XCK as the clock. It faulted before.
 - The USB device of the ATmega32U4 and the ATmega16U2 wakes its host as RMWKUP is
   set, with UPRSMI. It faulted before.
+- The USB device of the ATmega32U4 and the ATmega16U2 has isochronous endpoints,
+  with UNDERFI, OVERFI and STALLEDI for their errors. They faulted before.
 - Disabling the USART's transmitter while it sends lets it finish, and TXD goes
   back to the port then. It faulted before.
 - Disabling the USART's receiver loses the frame that is coming in, also if it

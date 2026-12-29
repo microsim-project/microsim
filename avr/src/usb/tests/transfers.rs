@@ -17,6 +17,7 @@ use crate::usb::endpoints::*;
 mod control;
 mod data_in;
 mod data_out;
+mod isochronous;
 
 /// A transaction with an endpoint of the device.
 #[derive(Clone, Debug)]
@@ -28,6 +29,12 @@ enum Step {
     /// An IN whose data the host does not acknowledge, as if it had not
     /// received it.
     InLost,
+    /// Data for an isochronous endpoint, with this PID.
+    IsochronousOut(DataPid, Vec<u8>),
+    /// As `IsochronousOut` with DATA1, with an error in the CRC.
+    Corrupted(Vec<u8>),
+    /// The host takes data with DATA0 and does not acknowledge it.
+    IsochronousIn,
 }
 
 /// What came of a transaction: the data of an IN, or why it did not succeed.
@@ -132,6 +139,23 @@ async fn transact(host: &mut Host, mut endpoint: Endpoint, step: Step) -> Outcom
             endpoint.toggle = toggle;
             host.r#in(&mut endpoint).await
         }
+        Step::IsochronousOut(pid, data) => {
+            isochronous_out(host, endpoint, Packet::Data { pid, data }.to_bytes()).await
+        }
+        Step::Corrupted(data) => {
+            let mut bytes = Packet::Data { pid: DataPid::Data1, data }.to_bytes();
+            *bytes.last_mut().unwrap() ^= 1;
+            isochronous_out(host, endpoint, bytes).await
+        }
+        Step::IsochronousIn => {
+            let (pid, address) = (TokenPid::In, endpoint.address);
+            let token = Packet::Token { pid, address, endpoint: endpoint.number };
+            host.transceiver().send(&token).await;
+            match host.receive().await {
+                Some(Ok(Packet::Data { pid: DataPid::Data0, data })) => Ok(data),
+                other => panic!("no DATA0 but {other:?}"),
+            }
+        }
         Step::InLost => {
             let (pid, address) = (TokenPid::In, endpoint.address);
             let token = Packet::Token { pid, address, endpoint: endpoint.number };
@@ -142,4 +166,15 @@ async fn transact(host: &mut Host, mut endpoint: Endpoint, step: Step) -> Outcom
             }
         }
     }
+}
+
+/// Send the bytes of a data packet to an isochronous endpoint, which does not
+/// answer.
+async fn isochronous_out(host: &mut Host, endpoint: Endpoint, data: Vec<u8>) -> Outcome {
+    let (pid, address) = (TokenPid::Out, endpoint.address);
+    let token = Packet::Token { pid, address, endpoint: endpoint.number };
+    host.bytes_send(&token.to_bytes()).await;
+    host.bytes_send(&data).await;
+    assert_eq!(host.receive().await, None, "there is no handshake");
+    Ok(Vec::new())
 }

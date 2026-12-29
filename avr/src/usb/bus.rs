@@ -20,7 +20,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::sim::{Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_proto::Context;
-use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
+use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
 use microsim_proto::usb::{Connection, Event, LineState, Pins, Role, Transceiver};
 
 use super::endpoints::Endpoints;
@@ -31,6 +31,10 @@ use crate::pll::UsbClock;
 /// The frequency of the controller's clock. Section 21.2: "The USB controller
 /// requires a 48MHz ±0.25% reference clock (for Full-Speed operation)".
 pub(crate) const CLOCK_HZ: u64 = 48_000_000;
+
+/// The PIDs of data with their check fields (USB 2.0 section 8.3.1, table 8-1).
+const DATA0: u8 = 0xC3;
+const DATA1: u8 = 0x4B;
 
 /// How long SE0 has lasted as the transceiver takes it for a reset.
 const DETECTED: Time = Time::from_ns(2500);
@@ -55,6 +59,10 @@ const PREEMPTED: PeripheralFault = PeripheralFault::Undefined {
 const UNCLOCKED: PeripheralFault = PeripheralFault::Undefined {
     what: "a USB host signalling while the USB controller has no 48 MHz clock from the PLL \
            (PLLCSR PLLE, PLOCK)",
+};
+
+const BROKEN: PeripheralFault = PeripheralFault::Undefined {
+    what: "data for a USB isochronous endpoint with an error other than of its CRC",
 };
 
 const CORRUPTED: PeripheralFault =
@@ -327,7 +335,10 @@ async fn transact(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, pid: TokenPid, n:
         return;
     }
     let (control, is_in) = endpoints(cx, |all| (all.is_control(n), all.is_in(n)));
+    let isochronous = endpoints(cx, |all| all.is_isochronous(n));
     match pid {
+        TokenPid::Out if isochronous && !is_in => isochronous_out(cx, bus, n).await,
+        TokenPid::In if isochronous && is_in => isochronous_in(cx, bus, n).await,
         TokenPid::Setup if control => setup(cx, bus, n).await,
         TokenPid::Out if !is_in => out(cx, bus, n).await,
         TokenPid::In if control || is_in => r#in(cx, bus, n).await,
@@ -388,6 +399,60 @@ async fn r#in(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, n: usize) {
     };
     send(cx, bus, &Packet::Handshake(refusal)).await;
     endpoints(cx, |endpoints| endpoints.refused_in(n, refusal == HandshakePid::Stall));
+    tell(cx);
+}
+
+/// Take the data of an OUT to an isochronous endpoint, whether DATA0 or DATA1,
+/// without a handshake (USB 2.0 section 8.5.5).
+///
+/// Section 22.15.2: "A CRC error can occur during OUT stage if the USB
+/// controller detects a bad received packet." The datasheets do not say what
+/// another kind of error does: it faults.
+async fn isochronous_out(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, n: usize) {
+    let bytes = match bus.response_bytes_receive().await {
+        None => return,
+        Some(Ok(bytes)) => bytes,
+        Some(Err(_)) => return cx.fault(BROKEN),
+    };
+    let (pid, data, corrupted) = match Packet::from_bytes(&bytes) {
+        Ok(Packet::Data { pid, data }) => (pid, data, false),
+        Ok(_) => return,
+        Err(error) => {
+            report(cx, error.describe());
+            let pid = match bytes.first() {
+                Some(&DATA0) => DataPid::Data0,
+                Some(&DATA1) => DataPid::Data1,
+                _ => return cx.fault(BROKEN),
+            };
+            if error != PacketError::Crc {
+                return cx.fault(BROKEN);
+            }
+            // Without the PID and the CRC.
+            (pid, bytes[1..bytes.len() - 2].to_vec(), true)
+        }
+    };
+    if let Err(fault) = endpoints(cx, |all| all.isochronous_out(n, pid, data, corrupted)) {
+        return cx.fault(fault);
+    }
+    tell(cx);
+}
+
+/// Answer an IN from an isochronous endpoint with DATA0, which the host does
+/// not acknowledge (USB 2.0 section 8.5.5).
+///
+/// The datasheets do not say what the controller sends where it has no packet.
+/// USB 2.0 section 5.6.4 has an endpoint that is asked too often return a
+/// zero-length one, and the model sends that.
+// TODO: check on hardware.
+async fn isochronous_in(cx: Cx<Bus>, bus: &mut Transceiver<Cx<Bus>>, n: usize) {
+    let data = endpoints(cx, |endpoints| endpoints.isochronous_in(n));
+    let has_data = data.is_some();
+    let packet = Packet::Data { pid: DataPid::Data0, data: data.unwrap_or_default() };
+    send(cx, bus, &packet).await;
+    endpoints(cx, |endpoints| match has_data {
+        true => endpoints.acknowledged(n),
+        false => endpoints.underflow(n),
+    });
     tell(cx);
 }
 

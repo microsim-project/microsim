@@ -9,7 +9,7 @@ use microsim_proto::usb::packet::DataPid;
 
 use super::{
     Endpoints, PeripheralFault, UECONX_STALLRQ, UEINTX_NAKINI, UEINTX_NAKOUTI, UEINTX_RXSTPI,
-    UEINTX_STALLEDI, UEINTX_TXINI, UNSEEN,
+    UEINTX_STALLEDI, UEINTX_TXINI, UESTA0X_OVERFI, UESTA0X_UNDERFI, UNSEEN,
 };
 
 /// Bit 7 of a request's bmRequestType: its data goes to the host (USB 2.0 table
@@ -51,6 +51,10 @@ impl Endpoints {
 
     pub fn is_control(&self, n: usize) -> bool {
         self.endpoints[n].is_control()
+    }
+
+    pub fn is_isochronous(&self, n: usize) -> bool {
+        self.endpoints[n].is_isochronous()
     }
 
     pub fn is_in(&self, n: usize) -> bool {
@@ -147,8 +151,10 @@ impl Endpoints {
         let endpoint = &mut self.endpoints[n];
         match answer {
             OutAnswer::Take => {
-                endpoint.overflow |= data.len() > size;
-                data.truncate(size);
+                if data.len() > size {
+                    endpoint.error(UESTA0X_OVERFI);
+                    data.truncate(size);
+                }
                 endpoint.received_toggles[bank] = endpoint.out_toggle;
                 endpoint.out_toggle = !endpoint.out_toggle;
                 endpoint.received.push_back(data.into());
@@ -187,13 +193,75 @@ impl Endpoints {
         }
     }
 
+    /// The packet that isochronous endpoint `n` sends for an IN, or `None` if
+    /// it has none.
+    pub fn isochronous_in(&mut self, n: usize) -> Option<Vec<u8>> {
+        let endpoint = &mut self.endpoints[n];
+        let data = endpoint.busy.first()?;
+        endpoint.sent = true;
+        Some(data.clone())
+    }
+
+    /// The host has read from isochronous endpoint `n`, which had no packet for
+    /// it. Section 22.15.1: "An underflow can occur during IN stage if the host
+    /// attempts to read a bank which is empty", which sets UNDERFI.
+    pub fn underflow(&mut self, n: usize) {
+        if self.active(n) {
+            self.endpoints[n].error(UESTA0X_UNDERFI);
+        }
+    }
+
+    /// Isochronous endpoint `n` has received `data` with PID `toggle`, and with
+    /// a CRC error if `corrupted`.
+    ///
+    /// Section 22.15.1: UNDERFI is set too "if the host send a packet while the
+    /// banks are already full", and "The packet is lost." Section 22.15.2: with
+    /// a CRC error "the STALLEDI interrupt is triggered. This does not prevent
+    /// the RXOUTI interrupt from being triggered." The model has the bank hold
+    /// the data as it came then. Section 22.16 has OVERFI and what is taken of
+    /// a packet that is longer than the bank.
+    pub fn isochronous_out(
+        &mut self,
+        n: usize,
+        toggle: DataPid,
+        mut data: Vec<u8>,
+        corrupted: bool,
+    ) -> Result<(), PeripheralFault> {
+        if !self.active(n) {
+            return Ok(());
+        }
+        let endpoint = &mut self.endpoints[n];
+        if corrupted {
+            endpoint.raise(UEINTX_STALLEDI, UNSEEN);
+        }
+        if endpoint.received.len() == usize::from(endpoint.banks()) {
+            endpoint.error(UESTA0X_UNDERFI);
+            return Ok(());
+        }
+        let size = usize::from(endpoint.size());
+        let bank = endpoint.bank_at(endpoint.received.len() as isize);
+        self.overwrite(n, bank, 0, data.len().min(size))?;
+        let endpoint = &mut self.endpoints[n];
+        if data.len() > size {
+            endpoint.error(UESTA0X_OVERFI);
+            data.truncate(size);
+        }
+        endpoint.received_toggles[bank] = toggle == DataPid::Data1;
+        endpoint.received.push_back(data.into());
+        if endpoint.received.len() == 1 {
+            endpoint.present(UNSEEN);
+        }
+        Ok(())
+    }
+
     /// The host has acknowledged the data that endpoint `n` sent, which frees
-    /// its bank. One that was reset meanwhile has none.
+    /// its bank. One that was reset meanwhile has none. An isochronous endpoint
+    /// gets no acknowledgement, and always sends DATA0 (USB 2.0 section 8.5.5).
     pub fn acknowledged(&mut self, n: usize) {
         let endpoint = &mut self.endpoints[n];
         if std::mem::take(&mut endpoint.sent) {
             endpoint.busy.remove(0);
-            endpoint.in_toggle = !endpoint.in_toggle;
+            endpoint.in_toggle ^= !endpoint.is_isochronous();
             endpoint.offer(UNSEEN);
         }
     }
