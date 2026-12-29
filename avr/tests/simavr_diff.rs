@@ -368,7 +368,7 @@ fn random_instruction_streams_run_as_on_simavr() {
     for seed in 1..=40u64 {
         let words = random_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 12_000);
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let path = dir.join(format!("random-{seed}.bin"));
+        let path = dir.join(format!("simavr-random-{seed}.bin"));
         std::fs::write(&path, &bytes).unwrap();
 
         let mut mcu = crystal_16mhz();

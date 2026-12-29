@@ -158,7 +158,7 @@ impl Traced for v8m::Cpu {
 /// Run a flash image in Unicorn and on the bare machine side by side, on
 /// core `C`. Returns the number of instructions compared.
 fn compare<C: Traced>(name: &str, image: &[u8]) -> u64 {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.bin"));
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("unicorn-{name}.bin"));
     std::fs::write(&path, image).unwrap();
     let mut machine = C::machine();
     machine.load(&[Segment { addr: FLASH_BASE, data: image.to_vec() }]).unwrap();

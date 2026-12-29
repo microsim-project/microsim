@@ -17,7 +17,7 @@ fn run(directory: &Path) -> std::process::Output {
 
 #[test]
 fn a_draft_never_overwrites_a_file() {
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("never-overwrites");
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("svd2chipdesc-never-overwrites");
     let _ = std::fs::remove_dir_all(&directory);
 
     let first = run(&directory);
@@ -33,7 +33,7 @@ fn a_draft_never_overwrites_a_file() {
 
 #[test]
 fn the_notes_go_to_standard_error() {
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("notes");
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("svd2chipdesc-notes");
     let _ = std::fs::remove_dir_all(&directory);
     let output = run(&directory);
     assert!(String::from_utf8_lossy(&output.stderr).contains("group TIM"));
