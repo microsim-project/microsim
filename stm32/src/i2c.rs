@@ -391,7 +391,7 @@ async fn behaviour(cx: Cx<Regs>) {
 
 /// Why the controller stopped short.
 enum Stopped {
-    /// PE was cleared.
+    /// PE was cleared, or START before it was sent.
     Disabled,
     /// Something the model does not cover, now a fault.
     Faulted,
@@ -631,6 +631,9 @@ impl<'a> Controller<'a> {
     async fn start(&mut self) -> Result<(), Stopped> {
         let free = self.cx.regs(|regs| regs.free_at) + self.scll;
         self.until(free).await?;
+        if self.cx.regs(|regs| regs.cr2 & START == 0) {
+            return Err(Stopped::Disabled);
+        }
         if !self.level(self.scl)? || !self.level(self.sda)? {
             return Err(self.fault("a START while another device holds the I2C bus"));
         }
@@ -1255,7 +1258,11 @@ impl Regs {
                 }
                 self.nackf &= value & NACKCF == 0;
                 self.stopf &= value & STOPCF == 0;
-                self.addr &= value & ADDRCF == 0;
+                if value & ADDRCF != 0 {
+                    // Section 25.9.8: it "also clears the START bit".
+                    self.addr = false;
+                    self.cr2 &= !START;
+                }
             }
             reg::PECR | reg::RXDR => {}
             reg::TXDR => {

@@ -942,6 +942,31 @@ fn smbus_timeouts_are_a_fault() {
     assert_eq!(b.write(reg::TIMEOUTR, 1 << 15), refused("SMBus timeouts (TIMOUTEN, TEXTEN)"));
 }
 
+/// ADDRCF clears START, which calls a START off that waits for the bus free
+/// time, and no transfer that has begun.
+///
+/// RM0490 rev 6 section 25.9.8: "Writing 1 to this bit also clears the START
+/// bit in the I2C_CR2 register."
+#[test]
+fn addrcf_calls_off_a_start_that_waits() {
+    let command = PCF8574 | 1 << 16 | AUTOEND;
+    let mut b = bench();
+    b.set(reg::TXDR, 0x5A).set(reg::CR2, command | START).until(STOPF);
+    b.set(reg::ICR, STOPCF).set(reg::TXDR, 0xA5).set(reg::CR2, command | START);
+    let waits = b.now() + SCLL / 2;
+    b.at(waits).set(reg::ICR, ADDRCF);
+    assert_eq!(b.read(reg::CR2), command);
+    let later = b.now() + 5000;
+    b.at(later);
+    assert_eq!((b.port(), b.read(reg::ISR)), (0x5A, 0));
+    b.set(reg::CR2, command | START);
+    let sent = b.now() + 200;
+    b.at(sent).set(reg::ICR, ADDRCF);
+    assert_eq!(b.read(reg::CR2), command);
+    b.until(STOPF);
+    assert_eq!(b.port(), 0xA5);
+}
+
 // ---- without the clock ----
 
 const RCC_CFGR: u32 = 0x4002_1008;
