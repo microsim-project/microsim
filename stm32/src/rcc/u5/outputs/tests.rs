@@ -27,12 +27,12 @@ const CR: u32 = 0x35;
 const MHZ: u64 = 1_000_000;
 
 /// RCC_CFGR1's MCOSEL and MCOPRE.
-fn mco(select: u32, pre: u32) -> u32 {
+pub fn mco(select: u32, pre: u32) -> u32 {
     pre << 28 | select << 24
 }
 
 /// `mcu` with port A and PWR clocked, DBP set and PA8 on AF0.
-fn set_up(mut mcu: Standalone) -> Standalone {
+pub fn set_up(mut mcu: Standalone) -> Standalone {
     write(&mut mcu, reg::AHB2ENR1, 1 << 30 | 1).unwrap();
     write(&mut mcu, reg::AHB3ENR, 1 << 31 | 1 << 2).unwrap();
     mcu.write(PWR_DBPR, Size::Word, 1).unwrap();
@@ -65,7 +65,7 @@ fn wave(mcu: &Standalone, pad: &str) -> Wave {
 }
 
 /// The clock on `pad`, if it carries one, as its frequency over its divider.
-fn clock_on(mcu: &Standalone, pad: &str) -> Option<(u64, u32)> {
+pub fn clock_on(mcu: &Standalone, pad: &str) -> Option<(u64, u32)> {
     let clock = wave(mcu, pad).clock()?;
     Some((clock.frequency().as_hz(), clock.divider()))
 }

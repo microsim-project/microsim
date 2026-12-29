@@ -172,7 +172,7 @@ impl Backup {
         self.lse.as_ref().and_then(Oscillator::ready_at)
     }
 
-    fn lse_ready(&self, now: Time) -> bool {
+    pub fn lse_ready(&self, now: Time) -> bool {
         self.lse.as_ref().is_some_and(|lse| lse.ready(now))
     }
 

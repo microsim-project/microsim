@@ -115,6 +115,11 @@ impl Counted {
         self.users.push((gate, source));
     }
 
+    /// Whether an LPTIM counts the edges of `source`.
+    pub fn has_user(&self, source: Source) -> bool {
+        self.users.iter().any(|user| user.1 == source)
+    }
+
     /// It no longer does.
     pub fn user_remove(&mut self, gate: Gate) {
         self.users.retain(|user| user.0 != gate);
@@ -198,7 +203,7 @@ impl Kernels {
         let is_on = |(gate, selection): &(Gate, &Selection)| {
             gates.is_on(*gate) && selection.source(ccipr) == Some(source)
         };
-        self.clocked.iter().any(is_on) || counted.users.iter().any(|user| user.1 == source)
+        self.clocked.iter().any(is_on) || counted.has_user(source)
     }
 
     /// Check a change of the registers from `old` to `new`.

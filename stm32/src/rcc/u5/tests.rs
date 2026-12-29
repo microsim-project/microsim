@@ -510,7 +510,6 @@ fn some_registers_ignore_writes() {
 fn what_rcc_does_not_model_is_refused() {
     let mut mcu = chip();
     for (offset, value, what) in [
-        (reg::CR, 0x35 | MSIPLLEN, "the MSI's PLL mode (RCC_CR MSIPLLEN)"),
         (reg::CR, 0x35 | CSSON, "the clock security system (RCC_CR CSSON)"),
         (reg::PLL1FRACR, 1, RESERVED),
         (reg::PLL3FRACR, 1 << 16, RESERVED),
@@ -518,7 +517,7 @@ fn what_rcc_does_not_model_is_refused() {
         (reg::PLL1CFGR, 9 << 12, "a reserved value of RCC_PLL1CFGR's PLL1MBOOST"),
         (reg::PLL1DIVR, 1 << 31, RESERVED),
         (reg::CR, 0x35 | 1 << 11, RESERVED),
-        (reg::ICSCR1, 0x4440_0000, "the MSI's sampling bias mode (RCC_ICSCR1 MSIBIAS)"),
+        (reg::ICSCR1, 0x4410_0000, RESERVED),
         (reg::ICSCR2, 0, "trimming the MSI (RCC_ICSCR2)"),
         (reg::ICSCR3, 0, "trimming the HSI16 (RCC_ICSCR3 HSITRIM)"),
         (reg::CFGR1, 1 << 8, RESERVED),

@@ -17,6 +17,7 @@ use microsim_loader::{EM_ARM, elf_parse};
 use super::super::{APC, BOOSTEN, CSSF, FSTEN, REGSEL, RRSB, STOPF, VOS, reg as pwr};
 use super::*;
 use crate::crystal::LSE_HZ;
+use crate::rcc::u5::kernels::tests::lse_start;
 use crate::rcc::u5::pll::{FRACEN, FROM_MSIS, PEN};
 use crate::rcc::u5::pll_tests::to_160_mhz;
 use crate::rcc::u5::tests::{assert_khz, one_wait_state, refusal, refusal_of};
@@ -439,6 +440,24 @@ fn a_change_of_the_clock_on_osc32_in_is_a_fault_in_stop_mode() {
     b.mcu.drive(driver, Drive::Low);
     let what = "a change of the clock on the LSE's pin while LSEON is set";
     assert_eq!(b.run(Time::from_ms(1)), refusal(what));
+}
+
+/// The MSI is in PLL mode again after Stop mode.
+///
+/// RM0456 rev 7 section 11.6: "The PLL-mode accuracy is kept after wake-up from
+/// Stop 0, Stop 1, or Stop 2 mode without stabilization time if MSIPLLFAST =
+/// 1."
+#[test]
+fn the_msi_wakes_in_pll_mode() {
+    let mut b = bench();
+    lse_start(&mut b.mcu);
+    // MSIPLLEN, MSIPLLSEL and MSIPLLFAST.
+    b.modify(RCC + rcc::CR, 0, 1 << 7 | 1 << 6 | 1 << 3).stop(2).press();
+    // MSIS on MCO.
+    b.modify(GPIOA, 0b11 << 16, 0b10 << 16).set(RCC + rcc::CFGR1, 0b0010 << 24);
+    b.after(Time::from_us(10));
+    let clock = b.mcu.nets().wave(b.mcu.pad("PA8").unwrap()).clock().unwrap();
+    assert_eq!(clock.frequency().as_hz(), 3_997_696);
 }
 
 /// Range 0 of MSIS and MSIK, 48 MHz, becomes range 1, 24 MHz.

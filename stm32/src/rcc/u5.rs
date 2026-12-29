@@ -18,6 +18,19 @@
 // has three cycles of the new clock. The model changes it at once, and keeps
 // the ready flag set.
 //!
+//! RCC_CR's MSIPLLEN has the LSE calibrate the RC oscillator that MSIPLLSEL's
+//! output uses, and so both outputs if they share it. It then runs at a
+//! multiple of 32.768 kHz, those of DS14216 rev 5 table 83. The bit stays
+//! clear without LSERDY, and is cleared with LSEON (section 11.8.1). The PLLs
+//! and the peripherals on MSIK follow the frequency, but an LPTIM that counts
+//! MSIK: that is a fault. MSIPLLFAST only matters to the time until the
+//! frequency is exact, and MSIBIAS to the consumption, and to the frequency by
+//! 0.2 percent at most, which the model leaves out.
+// The model has the exact frequency at once. DS14216 rev 5 table 83 has it
+// within 1 percent after 0.8 ms at most, which it is from the start.
+// TODO: ES0587 rev 6 section 2.2.15: some chips unlock the PLL mode without a
+// cause. The model does not.
+//!
 //! A clock may not be switched off while it is the system clock or is asked for
 //! as one: "When a clock source is used directly or through the PLL as a system
 //! clock, it is not possible to stop it" (section 11.4.9). Ready flags drop six
@@ -32,10 +45,10 @@
 //! 11.4.4 and 11.4.5). None of the peripherals that they clock has a model.
 //!
 //! RCC_BDCR switches the LSE, from its crystal or a clock on OSC32_IN, and the
-//! LSI, once PWR_DBPR's
-//! DBP lets a write through. While DBP is clear, it ignores writes. It and its
-//! clocks stay as they are over a reset, but a power-on reset. It also gives
-//! the RTC and the TAMP their clock, the LSE or the LSI.
+//! LSI, once PWR_DBPR's DBP lets a write through. While DBP is clear, it
+//! ignores writes. It and its clocks stay as they are over a reset, but a
+//! power-on reset. It also gives the RTC and the TAMP their clock, the LSE or
+//! the LSI.
 //!
 //! PLL1 to PLL3 multiply MSIS, the HSI16 or the HSE, and PLL1's output R may be
 //! the system clock. They lock after DS14216 rev 5 table 87's tLOCK. Their
@@ -93,8 +106,8 @@
 //!
 //! The clock outputs MCO and LSCO put clocks on pins: see `outputs`.
 //!
-//! Not modelled, and a fault: the clock security system, the MSI's PLL mode,
-//! its bias mode and its trimming, that of the HSI16, SysTick on another clock,
+//! Not modelled, and a fault: the clock security system, the trimming of the
+//! MSI and the HSI16, SysTick on another clock,
 //! switching off the clock of a whole bus, setting an enable bit again before
 //! its ready flag drops, privileged access only (RCC_PRIVCFGR's NSPRIV),
 //! reserved values, setting reserved bits, and in RCC_BDCR the LSE's security
@@ -115,7 +128,7 @@ use microsim_core::peripheral::{
 };
 use microsim_core::sim::{Rate, Time};
 
-use self::backup::{Backup, LSCOEN};
+use self::backup::{Backup, LSCOEN, LSEON, LSESYSEN};
 use self::hse::Hse;
 use self::kernels::{Ccipr, Kernels, Ready, Source};
 use self::pll::{FRACEN, FROM_HSE, FROM_HSI16, FROM_MSIS, PLLS, Pll, of_pll};
@@ -126,7 +139,9 @@ use crate::hsi::Hsi;
 use crate::mco::{self, Output, Traits};
 use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{self, PeripheralResets};
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, ramcfg};
+use crate::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, crystal, ramcfg,
+};
 
 pub mod backup;
 mod hse;
@@ -208,9 +223,10 @@ const PLLS_ON: u32 = PLL1ON | PLL2ON | PLL3ON;
 const CR_READY: u32 =
     MSISRDY | MSIKRDY | HSIRDY | HSI48RDY | SHSIRDY | HSERDY | PLL1RDY | PLL2RDY | PLL3RDY;
 /// The bits that the model keeps. HSIKERON and MSIKERON matter in Stop mode
-/// only, and MSIPLLSEL and MSIPLLFAST with MSIPLLEN only.
+/// only.
 const CR_KEPT: u32 = MSISON
     | MSIKERON
+    | MSIPLLEN
     | MSIKON
     | MSIPLLSEL
     | MSIPLLFAST
@@ -449,6 +465,26 @@ impl Msi {
             rate("fMSI(8)", 3_072_000),
             rate("fMSI(12)", 400_000),
         ])
+    }
+
+    /// The oscillators as RCC_CR in `tree` has them, in PLL mode or not.
+    ///
+    /// DS14216 rev 5 table 83 has the frequencies in PLL mode, rounded, with
+    /// the LSE at 32.768 kHz.
+    fn in_mode(mut self, tree: Tree) -> Msi {
+        const FACTORS: [u64; 4] = [1465, 122, 94, 12];
+        if tree.cr & MSIPLLEN != 0 {
+            let output = usize::from(tree.cr & MSIPLLSEL == 0);
+            let index = tree.msi_ranges()[output] as usize / 4;
+            self.0[index].hz = FACTORS[index] * crystal::LSE_HZ;
+        }
+        self
+    }
+
+    /// The frequencies of MSIS and MSIK, before and over their dividers.
+    fn rates(self, tree: Tree) -> [(Rate, u64); 2] {
+        let msi = self.in_mode(tree);
+        tree.msi_ranges().map(|range| msi.range(range))
     }
 
     /// The oscillator of `range`, and what it is divided by (section 11.4.3).
@@ -700,7 +736,7 @@ impl Rcc {
     /// divided by, if PLLxSRC selects one that the model runs.
     fn pll_source(&self, tree: Tree, pll: Pll) -> Option<(Rate, u64)> {
         match pll.cfgr & pll::SRC {
-            FROM_MSIS => Some(self.msi.range(tree.msi_ranges()[0])),
+            FROM_MSIS => Some(self.msi.rates(tree)[0]),
             FROM_HSI16 => Some((self.hsi.rate, 1)),
             FROM_HSE => self.hse.rate().map(|rate| (rate, 1)),
             _ => None,
@@ -726,7 +762,7 @@ impl Rcc {
             (HSI16, ..) => (self.hsi.rate, 1, 1),
             (HSE, _, Some(rate)) => (rate, 1, 1),
             _ => {
-                let (rate, divider) = self.msi.range(tree.msi_ranges()[0]);
+                let (rate, divider) = self.msi.rates(tree)[0];
                 (rate, 1, divider)
             }
         };
@@ -1055,7 +1091,8 @@ impl Rcc {
     /// Wake from Stop mode: the oscillators that are to run start.
     fn wake(&mut self, cx: &mut BusCx) {
         let now = cx.clock.time_of_edge(cx.cycle);
-        let [msis, msik] = self.tree.msi_ranges().map(|range| self.msi.oscillator(range));
+        let msi = self.msi.in_mode(self.tree);
+        let [msis, msik] = self.tree.msi_ranges().map(|range| msi.oscillator(range));
         (self.msis, self.msik) = (msis, msik);
         self.hsi16 = self.hsi16_off();
         for (on, clock) in
@@ -1155,11 +1192,9 @@ impl Rcc {
 
     /// Take a new RCC_CR, section 11.8.1.
     fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        for (bits, what) in [
-            (MSIPLLEN, "the MSI's PLL mode (RCC_CR MSIPLLEN)"),
-            (CSSON, "the clock security system (RCC_CR CSSON)"),
-            (!(CR_KEPT | CR_READY), RESERVED),
-        ] {
+        for (bits, what) in
+            [(CSSON, "the clock security system (RCC_CR CSSON)"), (!(CR_KEPT | CR_READY), RESERVED)]
+        {
             if value & bits != 0 {
                 return refused(what);
             }
@@ -1167,8 +1202,10 @@ impl Rcc {
         if self.tree.cr & HSEON != 0 && (value ^ self.tree.cr) & (HSEBYP | HSEEXT) != 0 {
             return refused("a change of RCC_CR's HSEBYP or HSEEXT while HSEON is set");
         }
+        let value = self.msi_pll_check(value, cx)?;
         let now = cx.clock.time_of_edge(cx.cycle);
-        let mut tree = Tree { cr: value & CR_KEPT, ..self.tree };
+        let old = self.tree;
+        let mut tree = Tree { cr: value & CR_KEPT, ..old };
         let (starts, stops) = (tree.cr & !self.tree.cr, self.tree.cr & !tree.cr);
         self.stops_check(stops, cx)?;
         self.plls_switch(&mut tree.plls, starts, stops, now)?;
@@ -1190,11 +1227,14 @@ impl Rcc {
         if starts & HSEON != 0 {
             self.hse = Hse::find(value, cx)?;
         }
+        self.msik_lptims_check(tree, cx)?;
         self.switch(tree, cx)?;
+        self.msi_follow(old);
         if (starts | stops) & HSEON != 0 {
             self.hse.switch(starts & HSEON != 0, self.waker.as_ref(), cx);
         }
-        let [msis, msik] = tree.msi_ranges().map(|range| self.msi.oscillator(range));
+        let msi = self.msi.in_mode(tree);
+        let [msis, msik] = tree.msi_ranges().map(|range| msi.oscillator(range));
         let hsi16 = self.hsi16_off();
         let [pll1, pll2, pll3] =
             tree.plls.map(|pll| pll_off(self.locks[usize::from(pll.latched != 0)]));
@@ -1221,6 +1261,88 @@ impl Rcc {
         self.kernels_follow(cx);
         self.publish(cx);
         self.sw_follow(cx)
+    }
+
+    /// The value of RCC_CR that a write of `value` gives, by the rules for the
+    /// MSI's PLL mode.
+    ///
+    /// Section 11.8.1: "A hardware protection prevents from enabling MSIPLLEN
+    /// if LSE is not ready", and MSIPLLSEL "can be written only when the MSI
+    /// PLL mode is disabled".
+    fn msi_pll_check(&self, value: u32, cx: &BusCx) -> Result<u32, PeripheralFault> {
+        let now = cx.clock.time_of_edge(cx.cycle);
+        if self.tree.cr & MSIPLLEN != 0 {
+            return if (value ^ self.tree.cr) & MSIPLLSEL == 0 || value & MSIPLLEN == 0 {
+                Ok(value)
+            } else {
+                refused("a change of RCC_CR's MSIPLLSEL while MSIPLLEN is set")
+            };
+        }
+        if value & MSIPLLEN == 0 || !self.backup.lse_ready(now) {
+            return Ok(value & !MSIPLLEN);
+        }
+        match self.backup.lse_sys(now) {
+            None => refused(
+                "the MSI's PLL mode (RCC_CR MSIPLLEN) before RCC_BDCR's LSESYSRDY is set (RM0456 \
+                 rev 7 section 11.4.7)",
+            ),
+            Some(lse) if lse.hz() != crystal::LSE_HZ => {
+                refused("the MSI's PLL mode (RCC_CR MSIPLLEN) with an LSE of no 32.768 kHz")
+            }
+            Some(_) => Ok(value),
+        }
+    }
+
+    /// Refuse `tree` if it changes MSIK's frequency while an LPTIM counts it.
+    fn msik_lptims_check(&self, tree: Tree, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let changes = self.msi.rates(tree)[1] != self.msi.rates(self.tree)[1];
+        if changes && cx.shared::<Shared>().counted.has_user(Source::Msik) {
+            return refused("a change of MSIK's frequency while an LPTIM counts its edges");
+        }
+        Ok(())
+    }
+
+    /// Have MSIS and MSIK run at the frequencies that the clock tree has, after
+    /// the change from `old`.
+    fn msi_follow(&mut self, old: Tree) {
+        let msi = self.msi.in_mode(self.tree);
+        let (old, new) = (self.msi.rates(old), self.msi.rates(self.tree));
+        let ranges = self.tree.msi_ranges();
+        for (index, clock) in [&mut self.msis, &mut self.msik].into_iter().enumerate() {
+            if let (true, Some(at)) = (old[index] != new[index], clock.ready_at()) {
+                *clock = msi.running(ranges[index], at);
+            }
+        }
+    }
+
+    /// Clear MSIPLLEN, as the LSE is switched off.
+    fn msi_pll_end(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let old = self.tree;
+        self.switch(Tree { cr: old.cr & !MSIPLLEN, ..old }, cx)?;
+        self.msi_follow(old);
+        self.counted_publish(cx.shared_mut::<Shared>());
+        self.kernels_follow(cx);
+        Ok(())
+    }
+
+    /// Take a new RCC_BDCR, with DBP set.
+    fn bdcr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let is_used = |source| self.kernels.is_used(source, &self.ccipr, cx);
+        let is_output = |sel| self.mcosel() == sel;
+        let used = (
+            is_used(Source::Lse) || is_output(outputs::LSE),
+            is_used(Source::Lsi) || is_output(outputs::LSI),
+        );
+        let locks = self.tree.cr & MSIPLLEN != 0;
+        let ends = locks && value & LSEON == 0;
+        if locks && !ends && value & LSESYSEN == 0 {
+            return refused("clearing RCC_BDCR's LSESYSEN while RCC_CR's MSIPLLEN is set");
+        }
+        if ends {
+            self.msik_lptims_check(Tree { cr: self.tree.cr & !MSIPLLEN, ..self.tree }, cx)?;
+        }
+        self.backup.write(value, used, cx)?;
+        if ends { self.msi_pll_end(cx) } else { Ok(()) }
     }
 
     /// Take a new RCC_PLLxCFGR, sections 11.8.9 to 11.8.11, of the PLL with the
@@ -1356,14 +1478,12 @@ impl Rcc {
     /// Take a new RCC_ICSCR1, section 11.8.2. MSICAL is read-only, and writing
     /// 0 to MSIRGSEL "has no effect".
     fn icscr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & MSIBIAS != 0 {
-            return refused("the MSI's sampling bias mode (RCC_ICSCR1 MSIBIAS)");
-        }
-        if value & !(MSISRANGE | MSIKRANGE | MSIRGSEL | MSICAL) != 0 {
+        if value & !(MSISRANGE | MSIKRANGE | MSIRGSEL | MSIBIAS | MSICAL) != 0 {
             return refused(RESERVED);
         }
         let value = value & !MSICAL | self.tree.icscr1 & MSIRGSEL;
-        let tree = Tree { icscr1: value, ..self.tree };
+        let was = self.tree;
+        let tree = Tree { icscr1: value, ..was };
         let now = cx.clock.time_of_edge(cx.cycle);
         let (old, new) = (self.tree.msi_ranges(), tree.msi_ranges());
         let starting = |clock: &Oscillator| clock.ready_at().is_some_and(|at| now < at);
@@ -1382,14 +1502,11 @@ impl Rcc {
         if old[1] != new[1] && self.is_msik_used(cx) {
             return refused(MSIK_USED);
         }
+        self.msik_lptims_check(tree, cx)?;
         self.switch(tree, cx)?;
-        let msi = self.msi;
-        for (index, clock) in [&mut self.msis, &mut self.msik].into_iter().enumerate() {
-            if let (true, Some(at)) = (old[index] != new[index], clock.ready_at()) {
-                *clock = msi.running(new[index], at);
-            }
-        }
+        self.msi_follow(was);
         self.counted_publish(cx.shared_mut::<Shared>());
+        self.kernels_follow(cx);
         Ok(())
     }
 
@@ -1542,17 +1659,7 @@ impl Rcc {
                 }
             }
             reg::CIER => self.cier_write(new, cx),
-            reg::BDCR => {
-                let is_used = |source| self.kernels.is_used(source, &self.ccipr, cx);
-                let is_output = |sel| self.mcosel() == sel;
-                let used = (
-                    is_used(Source::Lse) || is_output(outputs::LSE),
-                    is_used(Source::Lsi) || is_output(outputs::LSI),
-                );
-                self.backup.write(new, used, cx)?;
-                self.backup.bypass_watch(self.waker.as_ref(), cx);
-                Ok(())
-            }
+            reg::BDCR => self.bdcr_write(new, cx),
             reg::CCIPR1 if new & SYSTICKSEL != 0 => {
                 refused("SysTick on the LSI or the LSE (RCC_CCIPR1 SYSTICKSEL)")
             }
@@ -1719,6 +1826,8 @@ impl Peripheral for Rcc {
 mod backup_tests;
 #[cfg(test)]
 mod hse_tests;
+#[cfg(test)]
+mod msi_tests;
 #[cfg(test)]
 pub mod pll_tests;
 #[cfg(test)]

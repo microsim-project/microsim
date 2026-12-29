@@ -217,6 +217,8 @@ mod tests {
         osc.request(Requester::Rcc, false, Time::from_ms(10));
         assert!(osc.ready(Time::from_us(10_093)));
         assert!(!osc.ready(Time::from_us(10_094)));
+        osc.halt();
+        assert_eq!(osc.hz(), 250);
     }
 
     /// Asked for again while its ready flag is still set, the oscillator

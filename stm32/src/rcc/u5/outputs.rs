@@ -143,4 +143,4 @@ impl super::Backup {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;
