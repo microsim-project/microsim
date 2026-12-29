@@ -81,6 +81,8 @@ What changes for users of `microsim-stm32`.
   count the MSI, the HSI16, the LSE and the ETR pins of other timers as ETR.
   LPTIM1 and LPTIM2 capture clocks too. A change of TIMICSEL that does not stop
   the dividers first is a fault.
+- STM32U545: TIM1, TIM8 and TIM15 to TIM17 have a dead-time of its own for the
+  falling edge and the preload of both, with TIMx_DTR2.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

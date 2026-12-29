@@ -108,7 +108,9 @@
 //! TIMx_BDTR times tDTS, the timer clock times 1, 2 or 4 as CKD says, for DTG
 //! below 128. Above, it is (64 + `DTG[5:0]`) × 2, (32 + `DTG[4:0]`) × 8 or
 //! (32 + `DTG[4:0]`) × 16 times tDTS as `DTG[7:5]` is 10x, 110 or 111 (section
-//! 17.4.20). A channel without a complementary output, on TIM1 or the others,
+//! 17.4.20). On the second generation, TIMx_DTR2 can give OCxN a dead-time of
+//! its own, and have both wait for the update event (RM0456 rev 7 section
+//! 54.3.15). A channel without a complementary output, on TIM1 or the others,
 //! drives its pin as OCxREF, inverted by CCxP, while CCxE is set, and is not
 //! driven otherwise.
 //!
@@ -662,6 +664,12 @@ pub const UIFCPY: u32 = 1 << 31;
 
 // TIMx_BDTR, section 20.6.14.
 pub const DTG: u32 = 0xFF;
+
+/// TIMx_DTR2, of the second generation.
+pub const DTGF: u32 = 0xFF;
+pub const DTAE: u32 = 1 << 16;
+pub const DTPE: u32 = 1 << 17;
+
 pub const LOCK: u32 = 0b11 << 8;
 pub const OSSI: u32 = 1 << 10;
 pub const OSSR: u32 = 1 << 11;
@@ -1863,6 +1871,11 @@ impl Capabilities {
         !self.ti1_rmp.is_empty() || !self.remaps.is_empty()
     }
 
+    /// Whether it has TIMx_DTR2, a dead-time for falling edges.
+    fn second_dead_time(&self) -> bool {
+        self.breaks() && self.generation == Generation::Second
+    }
+
     /// Whether it has the break and dead-time register, the main output
     /// enable and the output idle states.
     fn breaks(&self) -> bool {
@@ -2986,8 +2999,13 @@ pub struct Regs {
     /// Whether a trigger has started a pulse in the retriggerable one-pulse
     /// modes, which the next update event ends.
     pulsing: bool,
-    /// The dead-time in HCLK cycles, as of the last drive of the pins.
-    dead_time: u64,
+    /// TIMx_DTR2, of the second generation.
+    dtr2: u32,
+    /// DTG and DTGF as they act, which DTPE has wait for an update event.
+    dead_acting: [u32; 2],
+    /// The dead-times after a rising and after a falling edge of OCxREF in HCLK
+    /// cycles, as of the last drive of the pins.
+    dead_time: [u64; 2],
     /// How much longer than it the outputs are inactive before their idle
     /// levels, in HCLK cycles.
     resynchronisation: u64,
@@ -3129,7 +3147,9 @@ impl Regs {
             next_tick: None,
             prescaled: 0,
             pulsing: false,
-            dead_time: 0,
+            dtr2: 0,
+            dead_acting: [0; 2],
+            dead_time: [0; 2],
             resynchronisation: 0,
             triggers,
             pulse: 1,
@@ -3547,6 +3567,7 @@ impl Regs {
     /// stops.
     fn update(&mut self) {
         (self.psc_now, self.arr_now) = (self.psc, self.arr);
+        self.dead_time_take();
         self.grouped_now = self.grouped;
         self.pulsing = false;
         for channel in &mut self.channels {
@@ -3854,7 +3875,7 @@ impl Regs {
     fn idle_at(&self) -> Option<u64> {
         match self.off {
             Off::Idle => Some(0),
-            Off::IdleFrom(cycle) => Some(cycle + self.dead_time + self.resynchronisation),
+            Off::IdleFrom(cycle) => Some(cycle + self.dead_time[0] + self.resynchronisation),
             Off::Inactive | Off::Disputed => None,
         }
     }
@@ -4074,7 +4095,7 @@ impl Regs {
         // out the dead-time. Waking when none is changes nothing.
         let settled = (0..self.caps.pins)
             .filter(|&index| self.caps.complementary(index))
-            .map(|index| self.channels[index].ref_at + self.dead_time)
+            .map(|index| self.settles_at(index, self.channels[index].ref_seen))
             .chain(self.idle_at())
             .filter(|&at| at > cycle)
             .min();
@@ -4091,17 +4112,80 @@ impl Regs {
         event.into_iter().chain(pending).chain(settled).chain(breaks).chain(pulse).min()
     }
 
-    /// The dead-time in HCLK cycles, with `ck_int` HCLK cycles per timer
-    /// clock cycle: DTG and CKD as section 17.4.20 gives them.
-    fn dead_time_of(&self, ck_int: u64) -> u64 {
-        let dtg = u64::from(self.bdtr & DTG);
-        let units = match dtg >> 5 {
-            0..=3 => dtg,
-            4 | 5 => (64 + (dtg & 0x3F)) * 2,
-            6 => (32 + (dtg & 0x1F)) * 8,
-            _ => (32 + (dtg & 0x1F)) * 16,
-        };
-        units * (ck_int << ((self.cr1 & CKD) >> 8))
+    /// The dead-times in HCLK cycles, with `ck_int` HCLK cycles per timer clock
+    /// cycle: DTG and CKD as section 17.4.20 gives them, and DTGF in place of
+    /// DTG after a falling edge with DTAE set (RM0456 rev 7 section 54.6.24).
+    fn dead_time_of(&self, ck_int: u64) -> [u64; 2] {
+        let [dtg, dtgf] = self.dead_acting;
+        [dtg, if self.dtr2 & DTAE != 0 { dtgf } else { dtg }].map(|setting| {
+            let setting = u64::from(setting);
+            let units = match setting >> 5 {
+                0..=3 => setting,
+                4 | 5 => (64 + (setting & 0x3F)) * 2,
+                6 => (32 + (setting & 0x1F)) * 8,
+                _ => (32 + (setting & 0x1F)) * 16,
+            };
+            units * (ck_int << ((self.cr1 & CKD) >> 8))
+        })
+    }
+
+    /// The cycle at which the dead-time of channel `index` ends, whose OCxREF
+    /// has become `high`, or low.
+    fn settles_at(&self, index: usize, high: bool) -> u64 {
+        self.channels[index].ref_at + self.dead_time[usize::from(!high)]
+    }
+
+    /// Have DTG and DTGF act.
+    fn dead_time_take(&mut self) {
+        self.dead_acting = [self.bdtr & DTG, self.dtr2 & DTGF];
+    }
+
+    /// Take a write of TIMx_DTR2 (RM0456 rev 7 sections 54.6.24, 56.7.17 and
+    /// 56.8.15).
+    fn dtr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        reserved(value, DTPE | DTAE | DTGF, "a reserved bit of TIMx_DTR2")?;
+        // Of each of its fields: "can not be modified as long as LOCK level 1,
+        // 2 or 3 has been programmed".
+        if self.lock_level() >= 1 {
+            return Ok(());
+        }
+        let changed = value ^ self.dtr2;
+        if self.running() && changed & DTAE != 0 {
+            // Section 54.3.15: "The DTAE bit must be written before enabling
+            // the counter and must not be modified while CEN = 1."
+            return Err(PeripheralFault::Unmodelled {
+                what: "changing TIMx_DTR2 DTAE while the counter runs",
+            });
+        }
+        if self.running() && changed & DTPE != 0 {
+            // Section 54.3.15: "any new value written since last update is
+            // discarded and previous value is used", though without DTPE a new
+            // value acts at once.
+            return Err(PeripheralFault::Unmodelled {
+                what: "changing TIMx_DTR2 DTPE while the counter runs",
+            });
+        }
+        self.dtr2 = value;
+        if value & DTPE == 0 {
+            self.dead_time_take();
+        }
+        Ok(())
+    }
+
+    /// Whether an output is to go to an active idle level after dead-times that
+    /// differ, of which the manual does not say which one counts.
+    fn idles_after_which(&self) -> bool {
+        let [rise, fall] = self.dead_time;
+        let idles = self.bdtr & (MOE | OSSI) == OSSI && matches!(self.off, Off::IdleFrom(_));
+        rise != fall
+            && idles
+            && self.outputs().into_iter().any(|index| {
+                let n = index + 1;
+                self.caps.complementary(index)
+                    && self.ccer & (cce(n) | CC1NE << (4 * index)) != 0
+                    && ((self.cr2 & ois(n) != 0) != (self.ccer & ccp(n) != 0)
+                        || (self.cr2 & oisn(n) != 0) != (self.ccer & ccnp(n) != 0))
+            })
     }
 
     /// The levels channel `index` drives its pin and its complementary
@@ -4113,7 +4197,6 @@ impl Regs {
         let enabled = self.ccer & cce(n) != 0;
         let enabled_n = self.caps.complementary(index) && self.ccer & CC1NE << (4 * index) != 0;
         let (polarity, polarity_n) = (self.ccer & ccp(n) != 0, self.ccer & ccnp(n) != 0);
-        let channel = &self.channels[index];
         let ocref = self.combined_reference(index);
         if self.is_input(index) {
             (None, None)
@@ -4132,7 +4215,7 @@ impl Regs {
                 // Section 17.3.15: each output's rising edge is delayed by
                 // the dead-time, and a pulse shorter than it is lost.
                 (true, true) => {
-                    let settled = now >= channel.ref_at + self.dead_time;
+                    let settled = now >= self.settles_at(index, ocref);
                     let active = ocref && settled;
                     let active_n = !ocref && settled;
                     (Some(active != polarity), Some(active_n != polarity_n))
@@ -4166,6 +4249,12 @@ impl Regs {
         let ck_int = self.timer_clock(cx);
         self.dead_time = self.dead_time_of(ck_int);
         self.resynchronisation = 2 * ck_int;
+        if self.idles_after_which() {
+            cx.fault(PeripheralFault::Unmodelled {
+                what: "a timer's active idle level (OISx, OISxN) after an asymmetric dead-time \
+                       (TIMx_DTR2 DTAE)",
+            });
+        }
         for index in 0..self.caps.pins {
             let reference = self.combined_reference(index);
             let channel = &mut self.channels[index];
@@ -4223,6 +4312,7 @@ impl Regs {
             reg::AF2 if caps.af2 != 0 => self.af2,
             reg::RCR if caps.rcr != 0 || caps.null_rcr => self.rcr,
             reg::BDTR if caps.breaks() => self.bdtr,
+            reg::DTR2 if caps.second_dead_time() => self.dtr2,
             reg::DIER => self.dier,
             reg::SR => self.sr,
             reg::EGR => 0,
@@ -4311,6 +4401,7 @@ impl Regs {
                 self.rcr = value;
             }
             reg::BDTR if caps.breaks() => self.bdtr_write(value, cx)?,
+            reg::DTR2 if caps.second_dead_time() => self.dtr2_write(value)?,
             reg::DCR if caps.burst => self.dcr_write(value)?,
             reg::AF1 if caps.af1 == Some(0) => {
                 reserved(value, 0, "a reserved TIMx_AF1 value")?;
@@ -4667,6 +4758,9 @@ impl Regs {
         let apb = cx.shared::<Shared>().clocks.divider(self.apb);
         let before = self.break_bits(cycle);
         let old = std::mem::replace(&mut self.bdtr, value);
+        if self.dtr2 & DTPE == 0 {
+            self.dead_time_take();
+        }
         if (old ^ value) & BREAK_BITS != 0 {
             (self.breaks_before, self.breaks_at) = (before, cycle + apb + 1);
             self.breaks_pending = true;

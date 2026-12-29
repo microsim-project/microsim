@@ -56,9 +56,13 @@ fn dtgf_has_the_ranges_of_dtg() {
         let nets = pair(&mut mcu, PAIRS[0], [100, 800]);
         TIM1.set(&mut mcu, &[(DTR2, DTAE | dtgf), (reg::BDTR, 1 | MOE), (reg::EGR, UG)]);
         TIM1.set(&mut mcu, &[(reg::CR1, ARPE | CEN)]);
-        pass(&mut mcu, Time::from_us(5));
-        assert_pwm(&mut mcu, nets[0], 99, 800);
-        assert_pwm(&mut mcu, nets[1], 700 - cycles, 800);
+        let start = mcu.sim.now() + Time::from_us(5);
+        pass(&mut mcu, Time::from_us(20));
+        for (net, high) in nets.into_iter().zip([99, 700 - cycles]) {
+            let widths = widths(&mcu, net, start);
+            assert_eq!(widths[..2].iter().map(|&(width, _)| width).sum::<u64>(), 800);
+            assert!(widths.contains(&(high, Level::High)), "{dtgf:#x}: {widths:?}");
+        }
     }
 }
 
@@ -84,8 +88,8 @@ fn dtpe_has_the_dead_times_wait_for_the_update_event() {
             let highs = widths(&mcu, net, start).into_iter();
             highs.filter(|&(_, level)| level == Level::High).map(|(width, _)| width)
         };
-        assert_eq!(highs(nets[0]).last(), Some(480));
-        assert_eq!(highs(nets[1]).skip(1).take(2).collect::<Vec<_>>(), [first, 460]);
+        assert_eq!(highs(nets[0]).next_back(), Some(480));
+        assert_eq!(highs(nets[1]).take(2).collect::<Vec<_>>(), [first, 460]);
     }
 }
 

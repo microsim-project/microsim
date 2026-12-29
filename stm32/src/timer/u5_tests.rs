@@ -6,6 +6,7 @@ use microsim_core::{ComponentFault, Fault, Lines};
 use super::*;
 
 mod clocks;
+mod dead_time;
 
 use crate::dma::u5::tests::{FIXED_WORDS, GPDMA, SRAM4, channel};
 use crate::dma::u5::{DINC, DREQ, SINC};
@@ -454,7 +455,7 @@ fn what_tim15_and_tim16_of_the_u545_add_is_refused_by_name() {
         (TIM15, 0x08, 1 << 24, "the preload of a timer's slave mode (TIMx_SMCR SMSPE)"),
         (TIM15, 0x0C, 1 << 10, "a reserved bit of TIMx_DIER"),
         (TIM15, 0x38, 1 << 16, "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone"),
-        (TIM15, 0x54, 1 << 16, "a timer's asymmetric or preloaded dead-time (TIMx_DTR2)"),
+        (TIM15, 0x54, 1 << 18, "a reserved bit of TIMx_DTR2"),
         (TIM15, 0x5C, 2, "COMP1 as an input of the timer (TIMx_TISEL TIxSEL)"),
         (TIM15, 0x60, 1 << 1, breaks),
         (TIM16, 0x5C, 10, "a reserved TIMx_TISEL value"),
@@ -579,7 +580,7 @@ fn what_tim1_of_the_u545_adds_is_refused_by_name() {
     for (offset, value, what) in [
         (0x34, 1 << 16, dithered),
         (0x4C, 1 << 19, dithered),
-        (0x54, 1, "a timer's asymmetric or preloaded dead-time (TIMx_DTR2)"),
+        (0x54, 1 << 8, "a reserved bit of TIMx_DTR2"),
         (0x58, 1, "a timer's index input or pulse generator (TIMx_ECR)"),
         (0x60, 1 << 7, breaks),
         (0x64, 1 << 1, breaks),

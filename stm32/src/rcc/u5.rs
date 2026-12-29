@@ -1871,7 +1871,7 @@ impl Peripheral for Rcc {
         if mode.is_some() {
             self.rtc_hse_check(cx)?;
         }
-        let result = match mode {
+        match mode {
             Some(_)
                 if cx.shared::<Shared>().standby == Some(Reset::Shutdown)
                     && self.backup.has_lsi_on() =>
@@ -1885,9 +1885,7 @@ impl Peripheral for Rcc {
                 self.wake(cx);
                 Ok(())
             }
-        };
-        self.timer_clocks_follow(cx);
-        result
+        }
     }
 
     /// The clock ready interrupt, while a flag is set.
@@ -1919,7 +1917,6 @@ impl Peripheral for Rcc {
         self.lsco_output.iter_mut().for_each(Output::wait_forget);
         self.mco = 0;
         self.mco_output.reset(cx);
-        self.timer_clocks.iter_mut().for_each(|clock| clock.reset(cx));
         if cause != Reset::Standby {
             self.csr = self.csr & RESET_FLAGS | CSR_RESET | flags(cause);
         }

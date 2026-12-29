@@ -2,8 +2,8 @@
 //!
 //! They are of ST's second [`Generation`]: the G0's with more on top, of which
 //! the internal triggers from ITR4 on are modelled. The rest is refused by
-//! name: dithering, the encoder modes with their index input, the pulse on
-//! compare and the asymmetric dead-time. ES0587 rev 6 has no erratum of the
+//! name: dithering, the encoder modes with their index input and the pulse on
+//! compare. ES0587 rev 6 has no erratum of the
 //! timers.
 
 use super::*;
@@ -25,7 +25,6 @@ pub const TIM6: Capabilities = Capabilities {
     ..g0::TIM6
 };
 
-const LONG_DEAD_TIME: &str = "a timer's asymmetric or preloaded dead-time (TIMx_DTR2)";
 const DITHERED_CCR: &str = "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone";
 const ENCODER_SETTINGS: &str = "a timer's index input or pulse generator (TIMx_ECR)";
 const ENCODER_INTERRUPTS: &str =
@@ -235,7 +234,6 @@ pub const TIM15: Capabilities = Capabilities {
         (reg::ARR, DITHERED, DITHERED_ARR),
         (reg::CCR1, DITHERED, DITHERED_CCR),
         (reg::CCR2, DITHERED, DITHERED_CCR),
-        (reg::DTR2, u32::MAX, LONG_DEAD_TIME),
         (reg::AF1, BREAK_SOURCES, BREAK_SOURCE),
         (reg::AF2, u32::MAX, CLEAR_SELECTION),
     ],
@@ -275,7 +273,6 @@ pub const TIM16: Capabilities = Capabilities {
         (reg::CR1, DITHEN, DITHERING),
         (reg::ARR, DITHERED, DITHERED_ARR),
         (reg::CCR1, DITHERED, DITHERED_CCR),
-        (reg::DTR2, u32::MAX, LONG_DEAD_TIME),
         (reg::AF1, BREAK_SOURCES, BREAK_SOURCE),
         (reg::AF2, u32::MAX, CLEAR_SELECTION),
     ],
@@ -394,7 +391,6 @@ pub const TIM1: Capabilities = Capabilities {
         (reg::CCR4, DITHERED, DITHERED_CCR),
         (reg::CCR5, DITHERED, DITHERED_CCR),
         (reg::CCR6, DITHERED, DITHERED_CCR),
-        (reg::DTR2, u32::MAX, LONG_DEAD_TIME),
         (reg::ECR, u32::MAX, ENCODER_SETTINGS),
         (reg::AF1, BREAK_SOURCES, BREAK_SOURCE),
         (reg::AF2, BREAK_SOURCES, BREAK_SOURCE),
