@@ -1100,6 +1100,45 @@ fn an_lptim_on_the_lsi_gives_pwm_in_stop_mode() {
     assert!((95..=97).contains(&count), "{count}");
 }
 
+/// An LPTIM clocked by Input1 counts its edges in Stop mode without any
+/// oscillator, and its interrupt wakes the chip.
+///
+/// RM0456 rev 7 section 58.4.4: "pulse counter function when all the embedded
+/// oscillators are turned off after entering a low-power mode".
+#[test]
+fn an_lptim_counts_the_edges_of_input1_in_stop_mode() {
+    let mut b = bench();
+    let (base, _, line, enr, bit) = LPTIMS[0];
+    // PB5 as LPTIM1_IN1 (AF1).
+    b.modify(RCC + AHB2ENR1, 0, 0b10);
+    b.modify(GPIOA + 0x400, 0b11 << 10, 0b10 << 10).set(GPIOA + 0x420, 1 << 20);
+    let part = b.mcu.sim.component_add("counted", None);
+    b.mcu.sim.rails_set(part, b.mcu.rails);
+    let net = b.mcu.pad("PB5").unwrap();
+    let in1 = b.mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
+    b.mcu.drive(in1, Drive::Low);
+    let pulses = |b: &mut Bench, count| {
+        for _ in 0..count {
+            b.mcu.drive(in1, Drive::High);
+            b.after(Time::from_us(50));
+            b.mcu.drive(in1, Drive::Low);
+            b.after(Time::from_us(50));
+        }
+    };
+    b.modify(RCC + enr, 0, bit).set(RCC + rcc::SRDAMR, bit);
+    // CKSEL, ENABLE, LPTIM_ARR, ARRMIE and CNTSTRT.
+    b.set(base + 0x0C, 1).set(base + 0x10, 1).set(base + 0x18, 9).set(base + 0x08, 1 << 1);
+    b.set(base + 0x10, 1 << 2 | 1);
+    // The first five edges are lost.
+    pulses(&mut b, 5);
+    b.set(ISER2, 1 << line).stop(2);
+    pulses(&mut b, 9);
+    assert!(b.stopped());
+    pulses(&mut b, 1);
+    assert!(!b.stopped());
+    assert_eq!(b.read(base) & 0b10, 0b10);
+}
+
 /// An LPTIM that is enabled refuses the Stop modes in which it has no function,
 /// a kernel clock that stops there, and an interrupt that would not wake the
 /// chip.
@@ -1125,8 +1164,8 @@ fn an_lptim_refuses_a_stop_mode_it_does_not_run_in() {
     b.set(RCC + rcc::SRDAMR, 0).set(LPTIMS[0].0 + 0x08, 0).after(Time::from_ms(1)).stop(2);
 
     // PCLK1 and MSIK, as after a reset.
-    let clock = "Stop mode with an LPTIM enabled on another clock than the LSI and the LSE, for \
-                 which it may ask there";
+    let clock = "Stop mode with an LPTIM enabled on another clock than the LSI, the LSE and \
+                 Input1, for which it may ask there";
     for (index, name) in [(1, "LPTIM2"), (0, "LPTIM1")] {
         let (base, _, _, enr, bit) = LPTIMS[index];
         let mut b = bench();

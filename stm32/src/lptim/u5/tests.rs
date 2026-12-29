@@ -18,6 +18,8 @@ use crate::rcc::u5::pll_tests::at_160_mhz;
 use crate::rcc::u5::tests::{chip, pass, refusal, refusal_of};
 use crate::stm32u545::{Config, Param, Standalone, device};
 
+mod inputs;
+
 const RCC: u32 = 0x4602_0C00;
 /// RCC_CR and RCC_ICSCR1, sections 11.8.1 and 11.8.2, with their values after a
 /// reset but for the ready flags.
@@ -639,20 +641,10 @@ fn what_has_no_model_is_refused_by_name() {
     let mut mcu = asleep();
     for lptim in ALL {
         lptim.clock(&mut mcu, true).unwrap();
-        let encoder = if matches!(lptim.name, "LPTIM1" | "LPTIM2") {
-            "the LPTIM encoder mode (LPTIM_CFGR ENC)"
-        } else {
-            "a reserved bit of LPTIM_CFGR"
-        };
-        for (value, what) in [
-            (CKSEL, "an LPTIM clocked through Input1 (LPTIM_CFGR CKSEL)"),
-            (COUNTMODE, "an LPTIM counting the edges of Input1 (LPTIM_CFGR COUNTMODE)"),
-            (1 << 17, "an LPTIM started by an external trigger (LPTIM_CFGR TRIGEN)"),
-            (TIMOUT, "the LPTIM timeout function (LPTIM_CFGR TIMOUT)"),
-            (CKPOL, "LPTIM_CFGR CKPOL = 11, which RM0456 rev 7 does not allow"),
-            (ENC, encoder),
-        ] {
-            lptim.refuses(&mut mcu, reg::CFGR, value, what);
+        let what = "LPTIM_CFGR CKPOL = 11, which RM0456 rev 7 does not allow";
+        lptim.refuses(&mut mcu, reg::CFGR, CKPOL, what);
+        if !matches!(lptim.name, "LPTIM1" | "LPTIM2") {
+            lptim.refuses(&mut mcu, reg::CFGR, ENC, "a reserved bit of LPTIM_CFGR");
         }
         lptim.set(&mut mcu, reg::CR, ENABLE);
         let what = "resetting LPTIM_CNT by reading it (LPTIM_CR RSTARE) while the LPTIM has a \
@@ -662,13 +654,7 @@ fn what_has_no_model_is_refused_by_name() {
         let channels = lptim.name != "LPTIM4";
         let dma = "a DMA request of an LPTIM (LPTIM_DIER UEDE, CC1DE and CC2DE)";
         lptim.refuses(&mut mcu, reg::DIER, 1 << 23, if channels { dma } else { reserved });
-        let capture = "input capture of an LPTIM (LPTIM_DIER CC1OIE and CC2OIE)";
-        lptim.refuses(&mut mcu, reg::DIER, 1 << 12, if channels { capture } else { reserved });
         lptim.refuses(&mut mcu, reg::DIER, DIEROK, reserved);
-        if channels {
-            let what = "input capture of an LPTIM (LPTIM_CCMR1 CC1SEL and CC2SEL)";
-            lptim.refuses(&mut mcu, reg::CCMR1, CC1SEL << 16, what);
-        }
     }
 }
 

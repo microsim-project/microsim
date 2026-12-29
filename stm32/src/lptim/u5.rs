@@ -53,12 +53,39 @@
 //! 2, and every LPTIM before Stop 3 (table 100). For the others to wake the
 //! chip, RCC_SRDAMR's LPTIMxAMEN has to be set (section 11.8.45).
 //!
+//! # The inputs
+//!
+//! An external trigger is detected at the first kernel edge after its edge, or
+//! at the last sample that its filter wants, and sets EXTTRIG there. The
+//! counter starts two counter clocks later (section 58.4.7). The triggers are
+//! the pin ETR and the transfer complete events of the DMAs (table 604).
+//!
+//! With COUNTMODE set, or in encoder mode, the counter counts at the kernel
+//! edge that samples Input1 or Input2 with the new level, or with the last
+//! sample that the filter wants. The flags and the output are those of the
+//! counter as above, a count after the match. The encoder's also change as it
+//! counts down, and it goes from 0 to LPTIM_ARR.
+// TODO: measure on hardware: how many kernel edges after an edge of Input1 the
+// counter counts; whether EXTTRIG is set by a trigger before SNGSTRT or CNTSTRT
+// is (the model: yes); whether UP is set as an encoder starts to count up (the
+// model: no); and the flags of an encoder that counts down.
+//!
+//! With CKSEL set, the active edges of Input1 are the kernel clock, whose
+//! delays above lose "the first five active edges" (section 58.4.12). No other
+//! clock is needed, in Stop 0 to Stop 2 either.
+//!
+//! An input capture takes the count that the counter had at the input's edge
+//! plus the latency of table 613, once the counter has that.
+//!
 //! # Not modelled, and a fault
 //!
-//! - the external clock and the counting of Input1's edges, the encoder,
-//!   external triggers and the timeout function
-//! - input capture and DMA requests
-//! - Stop mode while it is enabled on another clock than the LSI and the LSE
+//! - the inputs from the RTC, TAMP, the comparators and the oscillators
+//! - the filters of the inputs of an LPTIM clocked by Input1
+//! - DMA requests
+//! - an update event of an encoder that counts down from 0, which the manual
+//!   does not describe, and Input1 and Input2 changing at once
+//! - Stop mode while it is enabled on another clock than the LSI, the LSE and
+//!   Input1
 //! - Stop mode with an interrupt enabled in LPTIM_DIER and LPTIMxAMEN clear
 //! - RSTARE, which "must be triggered within a timeframe in which no LPTIM core
 //!   clock is provided" (section 58.4.14)
@@ -66,16 +93,20 @@
 //!   manual does not say whether it changes the repetition counter at once
 //! - one-shot counting that may miss flags by ES0587 rev 6 section 2.12.2
 //!
-//! The selectors, filters and polarities of the inputs are kept, as they act
-//! only on those. ES0587 rev 6 section 2.12.1 has clearing ENABLE "within a
+//! ES0587 rev 6 section 2.12.1 has clearing ENABLE "within a
 //! small time window around one LPTIM interrupt occurrence" keep the chip out
 //! of Stop mode. It does not say how small, and the model has none.
 
+mod inputs;
+
+use std::collections::BTreeMap;
+
+use inputs::{Input, Passed, Role, Wanted};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId};
+use microsim_core::sim::net::{Drive, DriverId, NetId};
+use microsim_core::sim::{Time, first};
 
 use super::{
     ARRM, ARROK, CKPOL, CKSEL, CNTSTRT, COUNTMODE, COUNTRST, ENABLE, ENC, EXTTRIG, INTERNAL,
@@ -87,6 +118,7 @@ use crate::oscillator::Oscillator;
 use crate::rcc::u5::kernels::{self, Selection, Source};
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
+    input_signal,
 };
 
 pub mod reg {
@@ -108,21 +140,29 @@ pub mod reg {
 // compare mode, beside those that the STM32G0 has.
 pub const CC1IF: u32 = 1 << 0;
 pub const CMP1OK: u32 = 1 << 3;
-/// UP and DOWN, of the encoder.
-const DIRECTION: u32 = 0b11 << 5;
+/// Of the encoder.
+pub const UP: u32 = 1 << 5;
+pub const DOWN: u32 = 1 << 6;
 pub const UE: u32 = 1 << 7;
 pub const REPOK: u32 = 1 << 8;
 pub const CC2IF: u32 = 1 << 9;
 pub const CMP2OK: u32 = 1 << 19;
 /// It has no enable in LPTIM_DIER.
 pub const DIEROK: u32 = 1 << 24;
-/// CC1OF and CC2OF, of input capture.
-const OVERCAPTURE: u32 = 0b11 << 12;
+/// Of input capture.
+pub const CC1OF: u32 = 1 << 12;
+pub const CC2OF: u32 = 1 << 13;
 /// CC1DE, UEDE and CC2DE in LPTIM_DIER.
 const DMA: u32 = 1 << 16 | 1 << 23 | 1 << 25;
 
 /// PWR_CR1's LPMS for Stop 2 mode.
 const STOP_2: u32 = 0b010;
+
+// LPTIM_CFGR's fields beside those that the STM32G0's model uses (section
+// 58.7.10), by their lowest bits.
+const CKFLT: u32 = 3;
+const TRGFLT: u32 = 6;
+const TRIGSEL: u32 = 13;
 
 /// LPTIM_CFGR's bits but ENC and WAVPOL (section 58.7.10).
 const CFGR_BITS: u32 = 0x00DE_EEDF;
@@ -131,8 +171,25 @@ const CFGR_BITS: u32 = 0x00DE_EEDF;
 pub const CC1SEL: u32 = 1 << 0;
 pub const CC1E: u32 = 1 << 1;
 pub const CC1P: u32 = 1 << 2;
-/// CC1P's second bit, IC1PSC and IC1F, which act on an input only.
-const INPUT_ONLY: u32 = 1 << 3 | 0b11 << 8 | 0b11 << 12;
+/// CC1P as a field, of two bits for an input.
+const IC1P: u32 = 0b11 << 2;
+pub const IC1PSC: u32 = 0b11 << 8;
+pub const IC1F: u32 = 0b11 << 12;
+
+/// The latency of an input capture in counter clocks, by PRESC and ICxF: table
+/// 613.
+const CAPTURE_LATENCY: [[u64; 4]; 8] =
+    [[2, 7, 9, 13], [3, 5, 6, 8], [2, 3, 4, 5], [2, 2, 3, 3], [2; 4], [2; 4], [2; 4], [2; 4]];
+
+/// The triggers with a model but the pin: the LPTIM, TRIGSEL and the signal
+/// (table 604).
+const TRIGGERS: &[(&str, u32, &str)] = &[
+    ("LPTIM1", 5, "LPDMA1_CH2_TC"),
+    ("LPTIM2", 4, "GPDMA1_CH0_TC"),
+    ("LPTIM2", 5, "GPDMA1_CH4_TC"),
+    ("LPTIM3", 4, "LPDMA1_CH1_TC"),
+    ("LPTIM4", 3, "LPDMA1_CH0_TC"),
+];
 
 /// The registers that every LPTIM has.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -150,9 +207,20 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CCR2", offset: reg::CCR2, reset: Some(0) },
 ];
 
-/// The signals that the model drives.
-pub const SIGNALS: &[(&str, Direction)] =
-    &[("CH1", Direction::Out), ("CH2", Direction::Out), ("OUT", Direction::Out)];
+/// The signals between the LPTIMs and the pins.
+pub const SIGNALS: &[(&str, Direction)] = &[
+    ("CH1", Direction::Both),
+    ("CH2", Direction::Both),
+    ("OUT", Direction::Out),
+    ("IN1", Direction::In),
+    ("IN2", Direction::In),
+    ("ETR", Direction::In),
+];
+
+/// Whether the LPTIM `name` has the encoder and with it Input2 (table 599).
+fn has_encoder(name: &str) -> bool {
+    matches!(name, "LPTIM1" | "LPTIM2")
+}
 
 /// Add an LPTIM of the STM32U5.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
@@ -164,26 +232,42 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         Output { driver: cx.sim.driver_add(net, INTERNAL), driven: None }
     });
     let outputs = outputs.collect();
+    let mut pins = vec![(Role::Input1, "IN1".to_owned()), (Role::Trigger, "ETR".to_owned())];
+    if has_encoder(name) {
+        pins.push((Role::Input2, "IN2".to_owned()));
+    }
+    if name != "LPTIM4" {
+        pins.push((Role::Capture(0), input_signal("CH1")));
+        pins.push((Role::Capture(1), input_signal("CH2")));
+    }
+    let pins = pins.into_iter();
+    let pins = pins.map(|(role, signal)| ((role, 0), cx.signal(&format!("{name}_{signal}"))));
+    let mut sources: BTreeMap<_, _> = pins.collect();
+    for (_, select, signal) in TRIGGERS.iter().filter(|(lptim, ..)| lptim == name) {
+        sources.insert((Role::Trigger, *select), cx.signal(signal));
+    }
     let apb = crate::clocks::apb_of(chip, name).expect("an LPTIM is on an APB");
-    let regs = Regs::new(description, irq, apb, cx.gate(name), outputs);
+    let regs = Regs::new(description, irq, apb, cx.gate(name), outputs, sources);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
 
 /// Catch up and drive the outputs, again at each event, whenever a register is
-/// written, and when the chip's clock changes, which moves the cycle at which
-/// an edge of the kernel clock falls.
+/// written or an input changes, and when the chip's clock changes, which moves
+/// the cycle at which an edge of the kernel clock falls.
 async fn behaviour(cx: Cx<Regs>) {
     loop {
-        let wake = cx.access(|regs, bus| {
+        let (wake, inputs) = cx.access(|regs, bus| {
             if let Err(fault) = regs.sync(bus) {
                 bus.fault(fault);
             }
             regs.show(bus);
-            regs.next_wake(bus)
+            let inputs: Vec<_> = regs.inputs.iter().map(|input| input.net).collect();
+            (regs.next_wake(bus), inputs)
         });
         let waits = [cx.written(), cx.clock_changed()].into_iter();
-        first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
+        let inputs = inputs.into_iter().map(|net| cx.changed(net));
+        first(waits.chain(wake.map(|cycle| cx.until(cycle))).chain(inputs)).await;
     }
 }
 
@@ -197,6 +281,8 @@ enum Kernel {
     /// PCLK, by its HCLK cycles. Its edges are at the multiples of them.
     Pclk(u64),
     Own(Source, Oscillator),
+    /// Input1, by the number of its active edges so far.
+    Input1(u64),
 }
 
 impl Kernel {
@@ -207,16 +293,32 @@ impl Kernel {
             Kernel::Own(_, clock) => {
                 clock.edge_at_or_before(cx.clock.time_of_edge(cycle)).map_or(0, |edge| edge + 1)
             }
+            Kernel::Input1(edges) => edges + 1,
         }
     }
 
-    /// The first edge of HCLK at or after the edge `edge`.
-    fn cycle(&self, edge: u64, cx: &BusCx) -> u64 {
+    /// The first edge after `time`, which is not in the future.
+    fn after_time(&self, time: Time, cx: &BusCx) -> u64 {
         match self {
-            Kernel::Pclk(divider) => edge * divider,
-            Kernel::Own(_, clock) => {
-                cx.clock.edge_at_or_after(clock.edge(edge).expect("RCC keeps the clock on"))
+            Kernel::Pclk(_) => {
+                let cycle = cx.clock.edge_at_or_after(time);
+                let before = u64::from(cx.clock.time_of_edge(cycle) > time);
+                self.after(cycle - before, cx)
             }
+            Kernel::Own(_, clock) => clock.edge_at_or_before(time).map_or(0, |edge| edge + 1),
+            Kernel::Input1(edges) => edges + 1,
+        }
+    }
+
+    /// The first edge of HCLK at or after the edge `edge`, if that is known.
+    fn cycle(&self, edge: u64, cx: &BusCx) -> Option<u64> {
+        match self {
+            Kernel::Pclk(divider) => Some(edge * divider),
+            Kernel::Own(_, clock) => {
+                let time = clock.edge(edge).expect("RCC keeps the clock on");
+                Some(cx.clock.edge_at_or_after(time))
+            }
+            Kernel::Input1(_) => None,
         }
     }
 }
@@ -307,6 +409,9 @@ impl Values {
 struct Run {
     /// The kernel edge at which the counter was last 0.
     origin: u64,
+    /// The counter, if it counts the edges of inputs that the kernel clock
+    /// samples.
+    stepped: Option<u32>,
     one_shot: bool,
     /// The repetition counter.
     repetitions: u32,
@@ -323,9 +428,15 @@ struct Run {
 enum Event {
     Compare(usize),
     Overflow,
+    /// An input becomes high, or low, after its filter.
+    Input(Role, bool),
+    /// The counter starts by an external trigger.
+    Begin,
     Arrival(Value),
     Reset,
     Start,
+    /// A channel captures the counter.
+    Capture(usize),
 }
 
 /// An output, and what it last drove: None before the first time.
@@ -353,6 +464,9 @@ pub struct Regs {
     outputs: Vec<Output>,
     /// LPTIM1 and LPTIM2 have the encoder.
     encoder: bool,
+    /// The sources with a model, by what they are for and the value that
+    /// selects them. Those with the value 0 are pins.
+    sources: BTreeMap<(Role, u32), NetId>,
     isr: u32,
     /// LPTIM_DIER as it reads, and as it has arrived.
     dier_written: u32,
@@ -362,6 +476,8 @@ pub struct Regs {
     ccmr1: u32,
     /// The cycle from which LPTIM_CCMR1 takes another write.
     ccmr1_from: u64,
+    /// The same for an LPTIM clocked by Input1, as a kernel edge.
+    ccmr1_from_edge: u64,
     /// The kernel clock and the edge from which the LPTIM is enabled, while
     /// ENABLE is set.
     enabled: Option<(Kernel, u64)>,
@@ -378,6 +494,20 @@ pub struct Regs {
     run: Option<Run>,
     /// OCxREF.
     high: [bool; 2],
+    /// The inputs in use while it is enabled.
+    inputs: Vec<Input>,
+    /// What the inputs lead to, with the kernel edges.
+    due: Vec<(u64, Event)>,
+    /// SNGSTRT or CNTSTRT has arrived and an external trigger starts the
+    /// counter: whether that is one-shot.
+    armed: Option<bool>,
+    /// The one start of set-once mode has been.
+    spent: bool,
+    /// The encoder's inputs, and whether it last counted up.
+    phases: [bool; 2],
+    up: bool,
+    /// The edges of each input capture since its last capture (ICxPSC).
+    captures: [u32; 2],
 }
 
 const ARR_TOO_LOW: &str = "an LPTIM counting with LPTIM_ARR not above LPTIM_CCRx";
@@ -389,6 +519,7 @@ impl Regs {
         apb: Apb,
         gate: Gate,
         outputs: Vec<Output>,
+        sources: BTreeMap<(Role, u32), NetId>,
     ) -> Self {
         Regs {
             base: description.base,
@@ -406,7 +537,8 @@ impl Regs {
             gate,
             told: Hold::Idle,
             outputs,
-            encoder: matches!(description.name.as_str(), "LPTIM1" | "LPTIM2"),
+            encoder: has_encoder(&description.name),
+            sources,
             isr: 0,
             dier_written: 0,
             dier: 0,
@@ -414,6 +546,7 @@ impl Regs {
             cfgr2: 0,
             ccmr1: 0,
             ccmr1_from: 0,
+            ccmr1_from_edge: 0,
             enabled: None,
             written: Values::RESET,
             active: Values::RESET,
@@ -423,6 +556,13 @@ impl Regs {
             reset: None,
             run: None,
             high: [false; 2],
+            inputs: Vec::new(),
+            due: Vec::new(),
+            armed: None,
+            spent: false,
+            phases: [false; 2],
+            up: true,
+            captures: [0; 2],
         }
     }
 
@@ -431,8 +571,11 @@ impl Regs {
         self.outputs.len() == 2
     }
 
-    /// The kernel clock that RCC selects, if it is ready.
+    /// The kernel clock that RCC selects, if it is ready, or Input1.
     fn kernel(&self, cx: &BusCx) -> Option<Kernel> {
+        if self.cfgr & CKSEL != 0 {
+            return Some(Kernel::Input1(0));
+        }
         let shared = cx.shared::<Shared>();
         let source = self.selection.source(&shared.counted.ccipr)?;
         if source == Source::Pclk {
@@ -455,7 +598,212 @@ impl Regs {
 
     /// The counter at the kernel edge `edge`, at or after the last event.
     fn count_at(&self, edge: u64) -> u32 {
-        self.run.map_or(0, |run| ((edge - run.origin) / self.prescaler()) as u32)
+        let since = |run: Run| ((edge - run.origin) / self.prescaler()) as u32;
+        self.run.map_or(0, |run| run.stepped.unwrap_or_else(|| since(run)))
+    }
+
+    /// Whether the counter counts the edges of sampled inputs, not those of
+    /// the kernel clock (section 58.4.12).
+    fn is_stepped(&self) -> bool {
+        self.cfgr & CKSEL == 0 && self.cfgr & (COUNTMODE | ENC) != 0
+    }
+
+    /// Whether the channel `index` captures its input.
+    fn is_capture(&self, index: usize) -> bool {
+        self.ccmr1 & CC1SEL << (16 * index) != 0
+    }
+
+    // ---- the inputs ----
+
+    /// The inputs that the settings use.
+    fn inputs_wanted(&self) -> Result<Vec<Wanted>, PeripheralFault> {
+        let field = |register: u32, lowest: u32| register >> lowest & 0b11;
+        let mut roles = Vec::new();
+        if self.cfgr & (CKSEL | COUNTMODE | ENC) != 0 {
+            roles.push((Role::Input1, field(self.cfgr2, 0), field(self.cfgr, CKFLT)));
+        }
+        if self.cfgr & ENC != 0 {
+            roles.push((Role::Input2, field(self.cfgr2, 4), field(self.cfgr, CKFLT)));
+        }
+        if self.cfgr & TRIGEN != 0 {
+            let select = self.cfgr >> TRIGSEL & 0b111;
+            roles.push((Role::Trigger, select, field(self.cfgr, TRGFLT)));
+        }
+        for index in 0..2 {
+            if self.is_capture(index) && self.ccmr1 & CC1E << (16 * index) != 0 {
+                let filter = field(self.ccmr1, 12 + 16 * index as u32);
+                let select = field(self.cfgr2, 16 + 4 * index as u32);
+                roles.push((Role::Capture(index), select, filter));
+            }
+        }
+        let wanted = roles.into_iter().map(|(role, select, filter)| {
+            let Some(&net) = self.sources.get(&(role, select)) else {
+                return refused(match role {
+                    Role::Trigger => {
+                        "a trigger of an LPTIM from the RTC, TAMP or a comparator (LPTIM_CFGR \
+                         TRIGSEL)"
+                    }
+                    _ => {
+                        "an input of an LPTIM from something else than its pin (LPTIM_CFGR2 \
+                         IN1SEL, IN2SEL, IC1SEL and IC2SEL)"
+                    }
+                });
+            };
+            if self.cfgr & CKSEL != 0 && filter != 0 {
+                return refused(
+                    "the digital filter of an input of an LPTIM clocked through Input1 \
+                     (LPTIM_CFGR CKSEL)",
+                );
+            }
+            Ok(Wanted { role, net, pin: select == 0, samples: 1 << filter })
+        });
+        wanted.collect()
+    }
+
+    /// Follow the inputs that the settings use, while enabled. One that is new
+    /// has its level now for long.
+    fn inputs_select(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let wanted = if self.enabled.is_some() { self.inputs_wanted()? } else { Vec::new() };
+        let mut inputs = Vec::new();
+        for wanted in wanted {
+            let known = self.inputs.iter().find(|input| input.is(&wanted)).cloned();
+            inputs.push(known.unwrap_or_else(|| Input::new(wanted, cx)));
+        }
+        self.inputs = inputs;
+        Ok(())
+    }
+
+    /// Whether an input that becomes `high`, or low, makes an edge that
+    /// `polarity` selects: 0 for rising, 1 for falling and else both.
+    fn is_active(polarity: u32, high: bool) -> bool {
+        match polarity {
+            0b00 => high,
+            0b01 => !high,
+            _ => true,
+        }
+    }
+
+    /// An input has a new level at the kernel edge `edge`, after its filter.
+    fn input_change(&mut self, role: Role, high: bool, edge: u64) -> Result<(), PeripheralFault> {
+        let polarity = (self.cfgr & CKPOL) >> 1;
+        match role {
+            Role::Input1 | Role::Input2 if self.cfgr & ENC != 0 => {
+                if self.due.iter().any(|&(at, event)| {
+                    at == edge && matches!(event, Event::Input(Role::Input1 | Role::Input2, _))
+                }) {
+                    return refused(
+                        "Input1 and Input2 of an LPTIM's encoder changing at one edge of its \
+                         kernel clock, which gives no direction",
+                    );
+                }
+                let index = usize::from(role == Role::Input2);
+                self.phases[index] = high;
+                if Self::is_active(polarity, high) {
+                    // Table 612.
+                    let up = (high == self.phases[1 - index]) == (role == Role::Input2);
+                    self.step(up, edge)?;
+                }
+            }
+            Role::Input1 | Role::Input2 => {
+                if Self::is_active(polarity, high) {
+                    self.step(true, edge)?;
+                }
+            }
+            Role::Trigger => {
+                // TRIGEN has 01 for rising and 10 for falling.
+                let trigen = (self.cfgr & TRIGEN) >> 17;
+                if Self::is_active(trigen - 1, high) {
+                    self.trigger(edge);
+                }
+            }
+            Role::Capture(index) => {
+                let ccmr = self.ccmr1 >> (16 * index);
+                if Self::is_active((ccmr & IC1P) >> 2, high) {
+                    self.capture(index, edge);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// An external trigger, two counter clocks before the counter starts
+    /// (section 58.4.7).
+    fn trigger(&mut self, edge: u64) {
+        let started = self.run.is_some()
+            || self.due.iter().any(|&(_, event)| event == Event::Begin)
+            || self.spent;
+        if started && self.cfgr & TIMOUT == 0 {
+            return;
+        }
+        self.isr |= EXTTRIG;
+        if self.armed.is_some() || self.run.is_some() {
+            self.due.retain(|&(_, event)| event != Event::Begin);
+            self.due.push((edge + 2 * self.prescaler(), Event::Begin));
+        }
+    }
+
+    /// An active edge of the input capture `index` has passed its filter at
+    /// `edge`. The counter is captured the latency of table 613 after its
+    /// value at the edge of the input.
+    fn capture(&mut self, index: usize, edge: u64) {
+        let ccmr = self.ccmr1 >> (16 * index);
+        self.captures[index] += 1;
+        if self.captures[index] < 1 << ((ccmr & IC1PSC) >> 8) {
+            return;
+        }
+        self.captures[index] = 0;
+        let filter = (ccmr & IC1F) >> 12;
+        let presc = (self.cfgr & PRESC) >> 9;
+        // The last kernel edge before the input changed.
+        let before = edge.saturating_sub(1 << filter);
+        // The counter clock begins at an edge that is a multiple of PRESC
+        // from where the counter was 0.
+        let into = self.run.map_or(0, |run| {
+            let prescaler = self.prescaler();
+            (before + prescaler - run.origin % prescaler) % prescaler
+        });
+        let latency = CAPTURE_LATENCY[presc as usize][filter as usize] * self.prescaler();
+        self.due.push((before - into.min(before) + latency, Event::Capture(index)));
+    }
+
+    /// The counter counts an edge of a sampled input, up or down.
+    fn step(&mut self, up: bool, edge: u64) -> Result<(), PeripheralFault> {
+        let Some(Run { stepped: Some(count), .. }) = self.run else { return Ok(()) };
+        if std::mem::replace(&mut self.up, up) != up {
+            self.isr |= if up { UP } else { DOWN };
+        }
+        let Values { arr, ccr, .. } = self.active;
+        for index in 0..self.outputs.len() {
+            if !self.is_capture(index) && count == ccr[index] {
+                self.isr |= [CC1IF, CC2IF][index];
+            }
+        }
+        if up && count == arr {
+            return self.overflow(edge);
+        }
+        if count == arr {
+            self.isr |= ARRM;
+        }
+        if !up && count == 0 {
+            let update = self.active.rcr != 0 || self.preloaded != self.active;
+            if update || self.dier & UE != 0 {
+                return refused(
+                    "the update event of an LPTIM whose encoder counts down from 0 (UEIE, \
+                     LPTIM_RCR and PRELOAD)",
+                );
+            }
+        }
+        let count = match (up, count) {
+            (true, _) => count + 1,
+            (false, 0) => arr,
+            (false, _) => count - 1,
+        };
+        self.run.as_mut().expect("running").stepped = Some(count);
+        for index in 0..self.outputs.len() {
+            let high = !self.is_capture(index) && count > ccr[index];
+            self.high[index] = high || self.high[index] && self.cfgr & WAVE != 0;
+        }
+        Ok(())
     }
 
     // ---- the counter ----
@@ -466,18 +814,60 @@ impl Regs {
         let arrivals = pending.map(|pending| (pending.edge, Event::Arrival(pending.register)));
         let reset = self.reset.map(|edge| (edge, Event::Reset));
         let start = self.start.map(|(edge, _)| (edge, Event::Start));
-        let counting = self.run.into_iter().flat_map(|run| {
+        let due = self.due.iter().copied();
+        let counting = self.run.filter(|run| run.stepped.is_none());
+        let counting = counting.into_iter().flat_map(|run| {
             let overflow = run.origin + (u64::from(self.active.arr) + 1) * self.prescaler();
             let compare = |index: usize| Some((run.compares[index]?, Event::Compare(index)));
             [Some((overflow, Event::Overflow)), compare(0), compare(1)]
         });
-        arrivals.chain(reset).chain(start).chain(counting.flatten()).min()
+        arrivals.chain(reset).chain(start).chain(due).chain(counting.flatten()).min()
     }
 
     /// Catch up with every event up to the cycle being processed.
-    fn sync(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
-        while let (Some((kernel, _)), Some((edge, event))) = (&self.enabled, self.next_event())
-            && edge < kernel.after(cx.cycle, cx)
+    fn sync(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.enabled.is_none() {
+            return Ok(());
+        }
+        let mut changes = Vec::new();
+        for (index, input) in self.inputs.iter_mut().enumerate() {
+            let new = input.changes(cx.time(), cx);
+            changes.extend(new.into_iter().map(|(time, high)| (time, index, high)));
+        }
+        changes.sort();
+        let mut passed = Vec::new();
+        for (time, index, high) in changes {
+            let (kernel, _) = self.enabled.as_mut().expect("enabled");
+            if let Kernel::Input1(edges) = kernel
+                && self.inputs[index].role == Role::Input1
+            {
+                if Self::is_active((self.cfgr & CKPOL) >> 1, high) {
+                    *edges += 1;
+                    let last = *edges;
+                    self.advance(last, &mut passed)?;
+                }
+                continue;
+            }
+            let edge = kernel.after_time(time, cx);
+            self.inputs[index].change(edge, high, &mut passed);
+        }
+        // Before the first edge there is none to handle.
+        match self.enabled.as_ref().expect("enabled").0.after(cx.cycle, cx).checked_sub(1) {
+            Some(last) => self.advance(last, &mut passed),
+            None => Ok(()),
+        }
+    }
+
+    /// Handle every event up to the kernel edge `last`, with what has `passed`
+    /// the filters of the inputs.
+    fn advance(&mut self, last: u64, passed: &mut Vec<Passed>) -> Result<(), PeripheralFault> {
+        for input in &mut self.inputs {
+            input.pass(last, passed);
+        }
+        let passed = passed.drain(..);
+        self.due.extend(passed.map(|Passed { edge, role, high }| (edge, Event::Input(role, high))));
+        while let Some((edge, event)) = self.next_event()
+            && edge <= last
         {
             self.handle(edge, event)?;
         }
@@ -485,7 +875,29 @@ impl Regs {
     }
 
     fn handle(&mut self, edge: u64, event: Event) -> Result<(), PeripheralFault> {
+        if let Some(index) = self.due.iter().position(|&due| due == (edge, event)) {
+            self.due.remove(index);
+        }
         match event {
+            Event::Input(role, high) => self.input_change(role, high, edge)?,
+            Event::Begin => {
+                let one_shot = self.armed.or(self.run.map(|run| run.one_shot));
+                // Without either, a one-shot has ended since the trigger.
+                let Some(one_shot) = one_shot else { return Ok(()) };
+                if one_shot && self.cfgr & WAVE != 0 {
+                    // Figure 740: the triggers after the first are discarded.
+                    (self.armed, self.spent) = (None, true);
+                }
+                self.start(edge, one_shot)?;
+            }
+            Event::Capture(index) => {
+                let count = self.count_at(edge);
+                for values in [&mut self.written, &mut self.active, &mut self.preloaded] {
+                    values.ccr[index] = count;
+                }
+                let (flag, over) = [(CC1IF, CC1OF), (CC2IF, CC2OF)][index];
+                self.isr |= if self.isr & flag != 0 { over } else { flag };
+            }
             Event::Arrival(register) => {
                 let index = self.pending.iter().position(|pending| pending.register == register);
                 let Pending { value, .. } = self.pending.remove(index.expect("it is on its way"));
@@ -500,9 +912,11 @@ impl Regs {
             }
             Event::Start => {
                 let (_, one_shot) = self.start.take().expect("a start is due");
-                self.values_check()?;
-                let repetitions = self.active.rcr;
-                self.begin(Run { origin: edge, one_shot, repetitions, compares: [None; 2] });
+                if self.cfgr & TRIGEN == 0 {
+                    self.start(edge, one_shot)?;
+                } else {
+                    (self.armed, self.spent) = (Some(one_shot), false);
+                }
             }
             Event::Compare(index) => {
                 self.run.as_mut().expect("running").compares[index] = None;
@@ -511,6 +925,15 @@ impl Regs {
             }
             Event::Overflow => self.overflow(edge)?,
         }
+        Ok(())
+    }
+
+    /// The counter starts from 0, as does the repetition counter.
+    fn start(&mut self, edge: u64, one_shot: bool) -> Result<(), PeripheralFault> {
+        self.values_check()?;
+        let repetitions = self.active.rcr;
+        let compares = [None; 2];
+        self.begin(Run { origin: edge, stepped: None, one_shot, repetitions, compares });
         Ok(())
     }
 
@@ -539,10 +962,13 @@ impl Regs {
         let prescaler = self.prescaler();
         let compare = |ccr: u32| run.origin + (u64::from(ccr) + 1) * prescaler;
         let mut compares = self.active.ccr.map(|ccr| Some(compare(ccr)));
-        if !self.has_channels() {
-            compares[1] = None;
+        for (index, compare) in compares.iter_mut().enumerate() {
+            if index >= self.outputs.len() || self.is_capture(index) {
+                *compare = None;
+            }
         }
-        self.run = Some(Run { compares, ..run });
+        let stepped = self.is_stepped().then_some(0);
+        self.run = Some(Run { stepped, compares, ..run });
     }
 
     /// OCxREF falls, but not in set-once mode.
@@ -556,7 +982,8 @@ impl Regs {
     /// be strictly greater than the LPTIM_CCRx register value".
     fn values_check(&self) -> Result<(), PeripheralFault> {
         let Values { arr, ccr, .. } = self.active;
-        if ccr.iter().any(|&ccr| arr <= ccr) { refused(ARR_TOO_LOW) } else { Ok(()) }
+        let mut compares = (0..2).filter(|&index| !self.is_capture(index));
+        if compares.any(|index| arr <= ccr[index]) { refused(ARR_TOO_LOW) } else { Ok(()) }
     }
 
     /// A write arrives. With PRELOAD it waits for the update event while the
@@ -616,7 +1043,7 @@ impl Regs {
     fn drive(&self, index: usize) -> Drive {
         let inverted = if self.has_channels() {
             let ccmr = self.ccmr1 >> (16 * index);
-            if ccmr & CC1E == 0 {
+            if ccmr & CC1E == 0 || ccmr & CC1SEL != 0 {
                 return Drive::HighZ;
             }
             ccmr & CC1P != 0
@@ -637,9 +1064,12 @@ impl Regs {
         }
         let hold = match (&self.enabled, self.next_event()) {
             // The edges of the kernel clock go on behind a closed gate.
-            (Some((Kernel::Own(..), _)), _) => Hold::Unstoppable(
+            (Some((Kernel::Own(..) | Kernel::Input1(_), _)), _) => Hold::Unstoppable(
                 "stopping the clock of an enabled LPTIM whose kernel clock is not PCLK",
             ),
+            (Some(_), _) if !self.inputs.is_empty() => {
+                Hold::Unstoppable("stopping the clock of an enabled LPTIM that uses an input")
+            }
             (None, _) | (_, None) => Hold::Idle,
             (Some((Kernel::Pclk(1), _)), _) => Hold::Working("an LPTIM"),
             _ => Hold::Unstoppable(
@@ -654,16 +1084,18 @@ impl Regs {
     /// The cycle of the next event.
     fn next_wake(&self, cx: &BusCx) -> Option<u64> {
         let (kernel, _) = self.enabled.as_ref()?;
-        Some(kernel.cycle(self.next_event()?.0, cx))
+        let filters = self.inputs.iter().filter_map(Input::due);
+        let edge = self.next_event().map(|(edge, _)| edge).into_iter().chain(filters).min()?;
+        kernel.cycle(edge, cx)
     }
 
     // ---- registers ----
 
-    /// The flags of LPTIM_ISR in output compare mode.
+    /// The flags of LPTIM_ISR in output compare and input capture mode.
     fn flags(&self) -> u32 {
         let common = CC1IF | ARRM | EXTTRIG | CMP1OK | ARROK | UE | REPOK | DIEROK;
-        let channels = if self.has_channels() { CC2IF | CMP2OK } else { 0 };
-        common | channels | if self.encoder { DIRECTION } else { 0 }
+        let channels = if self.has_channels() { CC2IF | CMP2OK | CC1OF | CC2OF } else { 0 };
+        common | channels | if self.encoder { UP | DOWN } else { 0 }
     }
 
     /// Section 58.7.10: LPTIM_CFGR "must only be modified when the LPTIM is
@@ -671,16 +1103,8 @@ impl Regs {
     fn cfgr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let polarity = if self.has_channels() { 0 } else { WAVPOL };
         let bits = CFGR_BITS | polarity | if self.encoder { ENC } else { 0 };
-        let what = [
-            (!bits, "a reserved bit of LPTIM_CFGR"),
-            (CKSEL, "an LPTIM clocked through Input1 (LPTIM_CFGR CKSEL)"),
-            (COUNTMODE, "an LPTIM counting the edges of Input1 (LPTIM_CFGR COUNTMODE)"),
-            (ENC, "the LPTIM encoder mode (LPTIM_CFGR ENC)"),
-            (TRIGEN, "an LPTIM started by an external trigger (LPTIM_CFGR TRIGEN)"),
-            (TIMOUT, "the LPTIM timeout function (LPTIM_CFGR TIMOUT)"),
-        ];
-        if let Some(&(_, what)) = what.iter().find(|&&(field, _)| value & field != 0) {
-            return refused(what);
+        if value & !bits != 0 {
+            return refused("a reserved bit of LPTIM_CFGR");
         }
         if value & CKPOL == CKPOL {
             return refused("LPTIM_CFGR CKPOL = 11, which RM0456 rev 7 does not allow");
@@ -711,7 +1135,32 @@ impl Regs {
         }
     }
 
+    /// The settings of LPTIM_CFGR that do not go together.
+    fn cfgr_check(&self) -> Result<(), PeripheralFault> {
+        let set = |bits: u32| self.cfgr & bits != 0;
+        if set(CKSEL) && self.cfgr & CKPOL == 0b10 << 1 {
+            // Section 58.4.12 has "not on both rising and falling edges" of a
+            // clock at Input1, while section 58.4.4 has it with an internal
+            // clock beside it.
+            return refused(
+                "an LPTIM clocked by both edges of Input1 (LPTIM_CFGR CKSEL and CKPOL)",
+            );
+        }
+        // Sections 58.4.12 and 58.4.15.
+        if self.is_stepped() && set(PRESC) {
+            return refused(
+                "an LPTIM counting the edges of its inputs with a prescaler (LPTIM_CFGR PRESC)",
+            );
+        }
+        if set(ENC) && set(CKSEL | COUNTMODE) {
+            return refused("the LPTIM encoder mode with LPTIM_CFGR's CKSEL or COUNTMODE");
+        }
+        Ok(())
+    }
+
     fn enable(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.cfgr_check()?;
+        self.inputs_wanted()?;
         let Some(kernel) = self.kernel(cx) else {
             return refused(
                 "enabling an LPTIM while its kernel clock (RCC_CCIPR) is off or not ready",
@@ -723,8 +1172,17 @@ impl Regs {
         match &kernel {
             Kernel::Pclk(_) => shared.clocks.pclk_hold(true),
             Kernel::Own(source, _) => shared.counted.user_add(self.gate, *source),
+            Kernel::Input1(_) => {}
         }
         self.enabled = Some((kernel, from));
+        self.inputs_select(cx)?;
+        for input in &self.inputs {
+            match input.role {
+                Role::Input1 => self.phases[0] = input.is_high(),
+                Role::Input2 => self.phases[1] = input.is_high(),
+                _ => {}
+            }
+        }
         Ok(())
     }
 
@@ -734,7 +1192,7 @@ impl Regs {
         match self.enabled.take() {
             Some((Kernel::Pclk(_), _)) => shared.clocks.pclk_hold(false),
             Some((Kernel::Own(..), _)) => shared.counted.user_remove(self.gate),
-            None => {}
+            Some((Kernel::Input1(_), _)) | None => {}
         }
     }
 
@@ -745,7 +1203,10 @@ impl Regs {
         self.kernel_release(cx);
         self.active = self.preloaded;
         (self.start, self.run, self.high) = (None, None, [false; 2]);
-        Ok(())
+        self.due.clear();
+        (self.armed, self.spent, self.up) = (None, false, true);
+        (self.captures, self.ccmr1_from_edge) = ([0; 2], 0);
+        self.inputs_select(cx)
     }
 
     /// SNGSTRT, CNTSTRT, COUNTRST and RSTARE, written while enabled.
@@ -764,6 +1225,11 @@ impl Regs {
         if start == SNGSTRT | CNTSTRT {
             return refused("setting LPTIM_CR's SNGSTRT and CNTSTRT together");
         }
+        if start == SNGSTRT && self.cfgr & ENC != 0 {
+            // Section 58.4.15: "The LPTIM must first be configured in
+            // Continuous mode."
+            return refused("the LPTIM encoder mode in one-shot mode (LPTIM_CR SNGSTRT)");
+        }
         if start == SNGSTRT && self.misses_flags(cx) {
             return refused(
                 "one-shot counting on an APB clock so slow that ARRM and CCxIF may not be set \
@@ -777,6 +1243,9 @@ impl Regs {
             let one_shot = start == SNGSTRT;
             if let Some(run) = &mut self.run {
                 run.one_shot = one_shot;
+                if self.cfgr & TRIGEN != 0 {
+                    self.armed = Some(one_shot);
+                }
             } else {
                 let on_its_way = self.start.map(|(edge, _)| edge);
                 let edge = on_its_way.unwrap_or_else(|| self.arrival(cx.cycle, cx));
@@ -796,7 +1265,8 @@ impl Regs {
             2 * u64::from(value) * clocks.hclk() >= kernel.hz() * clocks.divider(self.apb)
         };
         let used = |index: usize| {
-            self.drive(index) != Drive::HighZ || self.dier & [CC1IF, CC2IF][index] != 0
+            let interrupts = self.dier & [CC1IF, CC2IF][index] != 0;
+            !self.is_capture(index) && (self.drive(index) != Drive::HighZ || interrupts)
         };
         let mut compares = (0..self.outputs.len()).filter(|&index| used(index));
         let slow = clocks.hclk() < kernel.hz() * clocks.divider(self.apb);
@@ -811,6 +1281,9 @@ impl Regs {
             Value::Rcr => 0xFF,
             Value::Dier => self.flags() & !DIEROK,
         };
+        if matches!(register, Value::Ccr(index) if self.is_capture(index)) {
+            return refused("writing LPTIM_CCRx of a channel that captures its input");
+        }
         let [reserved, disabled, early] = register.faults();
         if value & !bits != 0 {
             return refused(reserved);
@@ -843,25 +1316,23 @@ impl Regs {
         if self.has_channels() && value & DMA != 0 {
             return refused("a DMA request of an LPTIM (LPTIM_DIER UEDE, CC1DE and CC2DE)");
         }
-        if self.has_channels() && value & OVERCAPTURE != 0 {
-            return refused("input capture of an LPTIM (LPTIM_DIER CC1OIE and CC2OIE)");
-        }
         self.send(Value::Dier, value, cx)
     }
 
     /// Section 58.7.17.
-    fn ccmr1_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
-        let channel = CC1SEL | CC1E | CC1P | INPUT_ONLY;
+    fn ccmr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let channel = CC1SEL | CC1E | IC1P | IC1PSC | IC1F;
         if value & !(channel | channel << 16) != 0 {
             return refused("a reserved bit of LPTIM_CCMR1");
-        }
-        if value & (CC1SEL | CC1SEL << 16) != 0 {
-            return refused("input capture of an LPTIM (LPTIM_CCMR1 CC1SEL and CC2SEL)");
         }
         // "After a write to the LPTIM_CCMRx register, a new write operation to
         // the same register can only be performed after a delay that must be
         // equal or greater than the value of (PRESC × 3) kernel clock cycles".
-        if cx.cycle < self.ccmr1_from {
+        let edges = match self.enabled {
+            Some((Kernel::Input1(edges), _)) => edges,
+            _ => u64::MAX,
+        };
+        if cx.cycle < self.ccmr1_from || edges < self.ccmr1_from_edge {
             return refused("writing LPTIM_CCMR1 again within PRESC × 3 kernel clock cycles");
         }
         for shift in [0, 16] {
@@ -869,16 +1340,40 @@ impl Regs {
             if self.ccmr1 >> shift & CC1E != 0 && changes != 0 {
                 return refused("changing a channel in LPTIM_CCMR1 while its CCxE is set");
             }
+            if (value ^ self.ccmr1) >> shift & CC1SEL != 0 && self.run.is_some() {
+                return refused(
+                    "changing a channel between input and output (LPTIM_CCMR1 CCxSEL) while the \
+                     counter runs",
+                );
+            }
+            if value >> shift & (CC1SEL | IC1P) == CC1SEL | 0b10 << 2 {
+                return refused("LPTIM_CCMR1 CCxP = 10 for an input, which is reserved");
+            }
         }
-        if let Some(kernel) = self.kernel(cx) {
-            let next = kernel.after(cx.cycle, cx);
-            self.ccmr1_from = kernel.cycle(next - 1 + 3 * self.prescaler(), cx);
+        if self.cfgr & CKSEL == 0 {
+            if let Some(kernel) = self.kernel(cx) {
+                let next = kernel.after(cx.cycle, cx);
+                let from = kernel.cycle(next - 1 + 3 * self.prescaler(), cx);
+                self.ccmr1_from = from.expect("a kernel clock with a known frequency");
+            }
+        } else if self.enabled.is_some() {
+            self.ccmr1_from_edge = edges + 3 * self.prescaler();
         }
-        self.ccmr1 = value;
-        Ok(())
+        let old = std::mem::replace(&mut self.ccmr1, value);
+        for index in 0..2 {
+            if old & CC1E << (16 * index) != 0 && value & CC1E << (16 * index) == 0 {
+                self.captures[index] = 0;
+                let event = |event: Event| {
+                    matches!(event, Event::Capture(i) | Event::Input(Role::Capture(i), _)
+                        if i == index)
+                };
+                self.due.retain(|&(_, due)| !event(due));
+            }
+        }
+        self.inputs_select(cx)
     }
 
-    fn cfgr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cfgr2_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         // IN1SEL, IN2SEL, IC1SEL and IC2SEL (section 58.7.15).
         let captures = if self.has_channels() { 0b11 << 16 | 0b11 << 20 } else { 0 };
         let bits = 0b11 | captures | if self.encoder { 0b11 << 4 } else { 0 };
@@ -886,7 +1381,15 @@ impl Regs {
             return refused("a reserved bit of LPTIM_CFGR2");
         }
         self.cfgr2 = value;
-        Ok(())
+        self.inputs_select(cx)
+    }
+
+    /// Reading a captured value clears CCxIF (section 58.7.3).
+    fn ccr_read(&mut self, index: usize) -> u32 {
+        if self.is_capture(index) {
+            self.isr &= ![CC1IF, CC2IF][index];
+        }
+        self.written.ccr[index]
     }
 
     fn access_check(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -921,7 +1424,7 @@ impl MemoryMapped for Regs {
                 u32::from(self.enabled.is_some()) | start | reset
             }
             reg::CCMR1 | reg::CCR2 if !self.has_channels() => return refused(NO_CHANNELS),
-            reg::CCR1 => self.written.ccr[0],
+            reg::CCR1 => self.ccr_read(0),
             reg::ARR => self.written.arr,
             reg::CNT => match &self.enabled {
                 Some((kernel, _)) if self.run.is_some() => {
@@ -932,7 +1435,7 @@ impl MemoryMapped for Regs {
             reg::CFGR2 => self.cfgr2,
             reg::RCR => self.written.rcr,
             reg::CCMR1 => self.ccmr1,
-            reg::CCR2 => self.written.ccr[1],
+            reg::CCR2 => self.ccr_read(1),
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -959,7 +1462,7 @@ impl MemoryMapped for Regs {
             reg::CCMR1 | reg::CCR2 if !self.has_channels() => return refused(NO_CHANNELS),
             reg::CCR1 => self.send(Value::Ccr(0), value, cx)?,
             reg::ARR => self.send(Value::Arr, value, cx)?,
-            reg::CFGR2 => self.cfgr2_write(value)?,
+            reg::CFGR2 => self.cfgr2_write(value, cx)?,
             reg::RCR => self.send(Value::Rcr, value, cx)?,
             reg::CCMR1 => self.ccmr1_write(value, cx)?,
             reg::CCR2 => self.send(Value::Ccr(1), value, cx)?,
@@ -989,10 +1492,10 @@ impl Registers for Regs {
                  3, and for LPTIM2 Stop 2",
             );
         }
-        if !matches!(kernel, Kernel::Own(Source::Lse | Source::Lsi, _)) {
+        if !matches!(kernel, Kernel::Own(Source::Lse | Source::Lsi, _) | Kernel::Input1(_)) {
             return refused(
-                "Stop mode with an LPTIM enabled on another clock than the LSI and the LSE, for \
-                 which it may ask there",
+                "Stop mode with an LPTIM enabled on another clock than the LSI, the LSE and \
+                 Input1, for which it may ask there",
             );
         }
         if self.dier_written != 0 && self.autonomous.is_some_and(|bit| shared.srdamr & bit == 0) {
