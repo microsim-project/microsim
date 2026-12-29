@@ -12,7 +12,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::{Rate, Time};
 
-use super::{HSEBYP, HSEEXT, HSEON};
+use super::{CSSON, HSEBYP, HSEEXT, HSEON, refused};
 use crate::Shared;
 use crate::bypass::{self, Bypass};
 use crate::crystal::{self, Accepts};
@@ -34,8 +34,10 @@ const DIGITAL_HZ: RangeInclusive<u64> = 1..=55_000_000;
 /// RM0456 rev 7 table 115.
 pub const RANGE_4_HZ: u64 = 25_000_000;
 
-/// RCC's wait for a change of the clock on OSC_IN.
+/// RCC's wait for a change of the clock on OSC_IN, and those for a change on a
+/// pin of the crystal.
 const WAIT: u64 = 2;
+const CRYSTAL_WAITS: [u64; 2] = [WAIT, 6];
 
 /// The HSE, with what it runs from.
 #[derive(Default)]
@@ -92,20 +94,44 @@ impl Hse {
         self.watch(if on { HSEON } else { 0 }, waker, cx);
     }
 
-    /// Have the chip poll RCC when the clock on OSC_IN changes, while RCC_CR's
-    /// value `cr` has the HSE run from it.
+    /// Have the chip poll RCC when what the HSE runs from changes, while
+    /// RCC_CR's value `cr` has it on.
     pub fn watch(&self, cr: u32, waker: Option<&Waker>, cx: &mut BusCx) {
-        if let (true, Some(bypass), Some(waker)) = (cr & HSEON != 0, self.bypass, waker) {
-            bypass.watch(WAIT, waker, cx);
+        let (true, Some(waker)) = (cr & HSEON != 0, waker) else { return };
+        match self.bypass {
+            Some(bypass) => bypass.watch(WAIT, waker, cx),
+            None => {
+                let pins = cx.shared::<Shared>().hse_pins.clone();
+                pins.iter().for_each(|pins| pins.watch(CRYSTAL_WAITS, waker, cx));
+            }
         }
     }
 
-    /// Refuse a change of the clock on OSC_IN while RCC_CR's value `cr` has the
-    /// HSE run from it.
-    pub fn check(&self, cr: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+    /// Whether the clock security system finds that the HSE failed, while
+    /// RCC_CR's value `cr` has it on. A clock that changes and does not stop is
+    /// a fault, and so is an HSE that stops without CSSON or before it is
+    /// ready.
+    pub fn has_failed(&self, cr: u32, cx: &BusCx) -> Result<bool, PeripheralFault> {
+        if cr & HSEON == 0 {
+            return Ok(false);
+        }
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let is_watched =
+            cr & CSSON != 0 && self.oscillator.as_ref().is_some_and(|hse| hse.ready(now));
         match self.bypass {
-            Some(bypass) if cr & HSEON != 0 => bypass.check(cx.nets),
-            _ => Ok(()),
+            Some(bypass) if is_watched && bypass.has_stopped(cx.nets) => Ok(true),
+            Some(bypass) => bypass.check(cx.nets).map(|()| false),
+            None => {
+                let pins = cx.shared::<Shared>().hse_pins.as_ref();
+                match pins.is_some_and(|pins| pins.runs(cx.nets)) {
+                    true => Ok(false),
+                    false if is_watched => Ok(true),
+                    false => refused(
+                        "an HSE crystal that something stops, without the clock security system \
+                         (RCC_CR CSSON) or before HSERDY",
+                    ),
+                }
+            }
         }
     }
 }

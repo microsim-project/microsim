@@ -215,6 +215,8 @@ pub const TIM15: Capabilities = Capabilities {
     burst: false,
     // Section 56.7.19.
     af1: Some(BKINE | BKINP | BREAK_SOURCES | BREAK_POLARITIES),
+    // Table 582: the clock security system.
+    internal_break: true,
     break_comparators: 0,
     // Tables 578 and 579: the LSE and COMP1.
     tisel: Tisel::Sources(&[&[(0b0001, CLOCK_TI1), (0b0010, COMP1_ANY)], &[]]),
@@ -245,6 +247,8 @@ pub const TIM16: Capabilities = Capabilities {
     burst: false,
     // Section 56.8.17.
     af1: Some(BKINE | BKINP | BREAK_SOURCES | BREAK_POLARITIES),
+    // Table 582: the clock security system.
+    internal_break: true,
     break_comparators: 0,
     // Table 578: MCO, the HSE/32, the RTC's wake-up, the LSE, the LSI, the
     // MSIS/1024, the MSIS/4 and the HSI16/256.
@@ -360,6 +364,9 @@ pub const TIM1: Capabilities = Capabilities {
         (0b1100, ADC_AWD),
         (0b1101, ADC_AWD),
     ],
+    // Table 543: the clock security system.
+    internal_break: true,
+    system_flag: true,
     break_comparators: 0,
     or1: false,
     // Tables 534 to 537.

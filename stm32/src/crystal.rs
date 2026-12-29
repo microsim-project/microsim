@@ -29,8 +29,10 @@
 
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
+use std::task::Waker;
 
 use microsim_core::chip::oscillator::{Pins, Why, crystal_circuit};
+use microsim_core::peripheral::{BusCx, WaitFor, WaitRequest};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Nets;
 use microsim_core::{ComponentId, Finding, PeripheralFault};
@@ -71,6 +73,20 @@ impl CrystalPins {
         to_oscillator: bool,
     ) {
         give(self.pads.iter().chain(&self.bonded), inputs, taken, to_oscillator);
+    }
+
+    /// Whether a crystal between the pins still has nothing else on it.
+    pub fn runs(&self, nets: &Nets) -> bool {
+        matches!(crystal_circuit(nets, self.nets), Ok(Some(_)))
+    }
+
+    /// Have the chip poll RCC, as its waits `ids`, when what a pin carries
+    /// changes.
+    pub fn watch(&self, ids: [u64; 2], waker: &Waker, cx: &mut BusCx) {
+        for (id, net) in std::iter::zip(ids, [self.nets.input, self.nets.output]) {
+            cx.wait(WaitRequest::Cancel(id, WaitFor::Wave(net)));
+            cx.wait(WaitRequest::Wait(id, WaitFor::Wave(net), waker.clone()));
+        }
     }
 
     /// Whether the port has both pins in analog mode.

@@ -54,6 +54,10 @@ What changes for users of `microsim-stm32`.
   MSIPLLEN, and takes its bias mode's bit.
 - STM32U545: RCC_CFGR2 and RCC_CFGR3 take the bits that switch off the clock of
   a bus, while no peripheral on it is enabled.
+- STM32U545: RCC has the clock security system on the HSE (RCC_CR's CSSON). A
+  failure requests the NMI, and is a break of TIM1, TIM8 and TIM15 to TIM17.
+- STM32U545: an HSE crystal that something on the board stops is a fault, unless
+  the clock security system watches it. RCC did not notice before.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

@@ -350,10 +350,10 @@
 //! or TIMx_DMAR, CCxNE on a channel that captures,
 //! break 2 without OSSI and OSSR set (BK2E, B2G), the system break sources,
 //! none of which arises (a lockup ends the run, RCC refuses the clock security
-//! system, the option bytes as shipped leave the SRAM parity check off, and on
-//! the G0 the PVD and the flash memory's ECC errors break only through
-//! SYSCFG_CFGR2, which refuses PVD_LOCK, RM0444 rev 6 section 8.1.2, and the
-//! model has no ECC errors), COMG without
+//! system but on the U5, the option bytes as shipped leave the SRAM parity
+//! check off, and on the G0 the PVD and the flash memory's ECC errors break
+//! only through SYSCFG_CFGR2, which refuses PVD_LOCK, RM0444 rev 6 section
+//! 8.1.2, and the model has no ECC errors), COMG without
 //! CCPC and a change of CCxS with it, TIM15's inputs other than the pins, an
 //! idle level OISx or OISxN other than the inactive level after
 //! software cleared MOE with AOE set, for which section 17.3.16 has the
@@ -560,6 +560,10 @@ pub const COMIF: u32 = 1 << 5;
 pub const TIF: u32 = 1 << 6;
 pub const BIF: u32 = 1 << 7;
 pub const B2IF: u32 = 1 << 8;
+/// On the TIM1 and TIM8 of the U5: RM0456 rev 7 section 54.6.5.
+pub const SBIF: u32 = 1 << 13;
+/// The flags of the breaks, whose interrupts BIE enables.
+const BREAK_FLAGS: u32 = BIF | B2IF | SBIF;
 
 /// CCnIF, for channels 1 to 6. CC5IF and CC6IF are bits 16 and 17 of
 /// TIM1_SR (section 17.4.5).
@@ -894,6 +898,9 @@ pub struct Capabilities {
     /// `<TIMx>_BRK_ACTH`, active high, whatever BKP says. They request break 1
     /// while BKE is set.
     pub internal_break: bool,
+    /// Whether SBIF in TIMx_SR tells that an internal break source is active,
+    /// whatever BKE says.
+    pub system_flag: bool,
     /// TIMx_AF1. A mask of 0 is a register whose values but 0 are all
     /// reserved, and `None` no register.
     pub af1: Option<u32>,
@@ -1041,6 +1048,7 @@ pub mod c0 {
             | BK2BID,
         break_inputs: 2,
         internal_break: false,
+        system_flag: false,
         // Sections 17.4.26 and 17.4.27.
         af1: Some(BKINE | BKINP | ETRSEL),
         af2: BK2INE | BK2INP,
@@ -1116,6 +1124,7 @@ pub mod c0 {
         bdtr: 0,
         break_inputs: 0,
         internal_break: false,
+        system_flag: false,
         // Section 18.4.23: ETRSEL values but 0000 are reserved.
         af1: Some(0),
         af2: 0,
@@ -1173,6 +1182,7 @@ pub mod c0 {
         bdtr: 0,
         break_inputs: 0,
         internal_break: false,
+        system_flag: false,
         af1: None,
         af2: 0,
         etr_sources: &[],
@@ -1238,6 +1248,7 @@ pub mod c0 {
         bdtr: DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE | BKF | BKDSRM | BKBID,
         break_inputs: 1,
         internal_break: false,
+        system_flag: false,
         // Sections 20.6.17 and 20.6.19.
         af1: Some(BKINE | BKINP),
         af2: 0,
@@ -1399,6 +1410,7 @@ pub mod g0 {
         bdtr: 0,
         break_inputs: 0,
         internal_break: false,
+        system_flag: false,
         af1: None,
         af2: 0,
         etr_sources: &[],
@@ -1466,6 +1478,7 @@ pub mod g0 {
         bdtr: DTG | LOCK | OSSI | OSSR | BKE | BKP | AOE | MOE | BKF | BKDSRM | BKBID,
         break_inputs: 1,
         internal_break: false,
+        system_flag: false,
         // Section 25.5.19. BKCMP3E and BKCMP3P are on the G0B1 and G0C1 only.
         af1: Some(BKINE | BKCMPE | BKINP | BKCMPP),
         af2: 0,
@@ -3494,7 +3507,7 @@ impl Regs {
         }
         // Section 20.6.14: AOE sets MOE "if the break input is not be
         // active".
-        if self.bdtr & AOE != 0 && !self.breaking() {
+        if self.bdtr & AOE != 0 && !self.breaking() && !self.holds_restart() {
             self.bdtr |= MOE;
         }
         if self.cr1 & OPM != 0 {
@@ -3745,6 +3758,9 @@ impl Regs {
             self.raise(source.flag(), cycle);
             self.break_signal(which, cycle, false, cx);
         }
+        if self.is_system_break(&self.breaks[which]) {
+            self.raise(SBIF, cycle);
+        }
         let brk = &mut self.breaks[which];
         if !active && brk.signalled_at.is_some_and(|at| cycle < at) {
             brk.signalled_at = None;
@@ -3878,7 +3894,22 @@ impl Regs {
     /// 17.4.5).
     fn held_flags(&self) -> u32 {
         let active = self.breaks.iter().filter(|brk| brk.active);
-        active.fold(0, |flags, brk| flags | brk.source.flag())
+        let flags = active.fold(0, |flags, brk| flags | brk.source.flag());
+        if self.breaks.iter().any(|brk| self.is_system_break(brk)) { flags | SBIF } else { flags }
+    }
+
+    /// Whether `brk` is an internal source that is active and that SBIF tells
+    /// of: figure 556 of RM0456 rev 7 has the flag before BKE.
+    fn is_system_break(&self, brk: &Break) -> bool {
+        self.caps.system_flag && brk.source == BreakSource::Internal && brk.level == Level::High
+    }
+
+    /// Whether SBIF keeps MOE from being set: "This flag must be reset to
+    /// re-start PWM operation" (RM0456 rev 7 section 54.6.5).
+    // TODO: measure on hardware what setting MOE with SBIF set does. The model
+    // leaves MOE clear.
+    fn holds_restart(&self) -> bool {
+        self.bdtr & MOE == 0 && self.sr & SBIF != 0
     }
 
     /// Channel `index`'s input changed to `level` at `time`, the edge
@@ -4565,7 +4596,8 @@ impl Regs {
         }
         // Section 17.3.16: "the MOE cannot be set while the break input is
         // active (neither automatically nor by software)."
-        let value = if self.breaking() { value & !MOE } else { value };
+        let held = self.breaking() || self.holds_restart();
+        let value = if held { value & !MOE } else { value };
         // Sections 17.3.16 and 20.4.13: a write of BKE, BKP, BK2E or BK2P
         // takes "1 APB clock cycle" to become effective and to show in a
         // read, and one that sets MOE needs "a delay" before a read too.
@@ -5062,10 +5094,10 @@ impl Regs {
     // ---- interrupts ----
 
     /// The flags of TIMx_SR that are set with their interrupts enabled. BIE
-    /// enables both BIF and B2IF (section 17.4.5).
+    /// enables all of [`BREAK_FLAGS`] (section 17.4.5).
     fn pending(&self) -> u32 {
-        let b2ie = if self.dier & BIE != 0 { B2IF } else { 0 };
-        self.sr & (self.dier & INTERRUPT_FLAGS | b2ie)
+        let breaks = if self.dier & BIE != 0 { BREAK_FLAGS } else { 0 };
+        self.sr & (self.dier & INTERRUPT_FLAGS | breaks)
     }
 
     /// The interrupt lines requested at `cycle`. The C0's and G0's TIM1
@@ -5077,7 +5109,7 @@ impl Regs {
             [irq] => line(irq, u32::MAX),
             [other, cc] => line(other, !CC_FLAGS) | line(cc, CC_FLAGS),
             [brk, up, trg_com, cc] => {
-                line(brk, BIF | B2IF)
+                line(brk, BREAK_FLAGS)
                     | line(up, UIF)
                     | line(trg_com, TIF | COMIF)
                     | line(cc, CC_FLAGS)
@@ -5089,7 +5121,8 @@ impl Regs {
     /// Whether any of `flags` requests its interrupt at `cycle`.
     fn requested(&self, flags: u32, cycle: u64) -> bool {
         let pending = self.pending();
-        (0..9).any(|bit| pending & flags & 1 << bit != 0 && self.raised_at[bit] < cycle)
+        (0..=SBIF.trailing_zeros() as usize)
+            .any(|bit| pending & flags & 1 << bit != 0 && self.raised_at[bit] < cycle)
     }
 
     /// The sources that request interrupt `line` at `cycle`. TIM1's
@@ -5098,7 +5131,7 @@ impl Regs {
     /// 9.1.17). Break 2 is a break. The other lines have one source each.
     pub fn interrupt_sources(&self, line: u32, cycle: u64) -> u32 {
         match self.irqs[..] {
-            [other, _] if line == other => [BIF | B2IF, UIF, TIF, COMIF]
+            [other, _] if line == other => [BREAK_FLAGS, UIF, TIF, COMIF]
                 .into_iter()
                 .fold(0, |bits, flags| bits << 1 | u32::from(self.requested(flags, cycle))),
             _ => 1,

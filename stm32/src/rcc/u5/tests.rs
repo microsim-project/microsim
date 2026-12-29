@@ -543,7 +543,6 @@ fn the_clock_of_a_bus_without_peripherals_may_be_off() {
 fn what_rcc_does_not_model_is_refused() {
     let mut mcu = chip();
     for (offset, value, what) in [
-        (reg::CR, 0x35 | CSSON, "the clock security system (RCC_CR CSSON)"),
         (reg::PLL1FRACR, 1, RESERVED),
         (reg::PLL3FRACR, 1 << 16, RESERVED),
         (reg::PLL1CFGR, 1 << 5, RESERVED),

@@ -233,8 +233,12 @@ impl Booster {
         self.ready_at.is_some()
     }
 
+    /// Whether BOOSTRDY is set. The booster needs its clock, which it loses
+    /// with an HSE that fails.
+    // TODO: measure on hardware whether BOOSTRDY drops as the clock stops.
     fn is_ready(&self, now: Time) -> bool {
-        self.ready_at.is_some_and(|at| now >= at)
+        let has_clock = self.clock.is_some_and(|(_, at)| now >= at);
+        has_clock && self.ready_at.is_some_and(|at| now >= at)
     }
 
     /// Whether SYSCLK may run at `sysclk_hz` at `now`.

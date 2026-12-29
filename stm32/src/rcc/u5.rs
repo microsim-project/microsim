@@ -39,7 +39,8 @@
 //! The HSE runs from a crystal of 4 to 50 MHz between OSC_IN and OSC_OUT, or
 //! with HSEBYP from a clock on OSC_IN. Without one, HSEON is a fault. HSEBYP
 //! and HSEEXT stay as they are over every reset but a power-on reset (section
-//! 11.8.1). In voltage range 4 the HSE runs at up to 25 MHz (table 115).
+//! 11.8.1). In voltage range 4 the HSE runs at up to 25 MHz (table 115). The
+//! clock security system, CSSON, watches it: see `css`.
 //!
 //! The HSI48 and the SHSI run at 48 MHz from HSI48ON and SHSION on (sections
 //! 11.4.4 and 11.4.5). None of the peripherals that they clock has a model.
@@ -108,9 +109,8 @@
 //!
 //! The clock outputs MCO and LSCO put clocks on pins: see `outputs`.
 //!
-//! Not modelled, and a fault: the clock security system, the trimming of the
-//! MSI and the HSI16, SysTick on another clock,
-//! setting an enable bit again before
+//! Not modelled, and a fault: the trimming of the MSI and the HSI16, SysTick on
+//! another clock, setting an enable bit again before
 //! its ready flag drops, privileged access only (RCC_PRIVCFGR's NSPRIV),
 //! reserved values, setting reserved bits, and in RCC_BDCR the LSE's security
 //! system, the HSE as the clock of the RTC and the TAMP, and BDRST while the
@@ -131,6 +131,7 @@ use microsim_core::peripheral::{
 use microsim_core::sim::{Rate, Time};
 
 use self::backup::{Backup, LSCOEN, LSEON, LSESYSEN};
+use self::css::Failure;
 use self::hse::Hse;
 use self::kernels::{Ccipr, Kernels, Ready, Source};
 use self::pll::{FRACEN, FROM_HSE, FROM_HSI16, FROM_MSIS, PLLS, Pll, of_pll};
@@ -146,6 +147,7 @@ use crate::{
 };
 
 pub mod backup;
+mod css;
 mod hse;
 pub mod kernels;
 mod outputs;
@@ -244,6 +246,7 @@ const CR_KEPT: u32 = MSISON
     | HSEON
     | HSEBYP
     | HSEEXT
+    | CSSON
     | PLLS_ON;
 /// The bits that only a power-on reset clears.
 const CR_POWER_ON: u32 = HSEBYP | HSEEXT;
@@ -328,8 +331,8 @@ pub const PLL3RDYF: u32 = 1 << 8;
 pub const MSIKRDYF: u32 = 1 << 11;
 pub const SHSIRDYF: u32 = 1 << 12;
 const READY_FLAGS: u32 = 0b1_1001_1111_1111;
-/// CSSC, which clears a flag that the model never sets.
-const CSSC: u32 = 1 << 10;
+/// CSSF, and CSSC, which clears it.
+pub const CSSF: u32 = 1 << 10;
 /// The clock ready flags that the model sets.
 const FLAGS: [u32; 11] = [
     LSIRDYF, LSERDYF, MSISRDYF, HSIRDYF, HSERDYF, HSI48RDYF, PLL1RDYF, PLL2RDYF, PLL3RDYF,
@@ -697,6 +700,8 @@ pub struct Rcc {
     /// The peripherals whose kernel clocks these select.
     kernels: Kernels,
     csr: u32,
+    /// Where CSSF goes.
+    failure: Failure,
     /// The interrupt line.
     irq: u32,
     waker: Option<Waker>,
@@ -760,6 +765,7 @@ impl Rcc {
             srdamr: 0,
             kernels: Kernels::new(cx),
             csr: CSR_RESET | flags(Reset::PowerOn),
+            failure: Failure::new(cx),
             // The other interrupt, RCC_S, is secure code's.
             irq: description.interrupts[0],
             waker: None,
@@ -979,6 +985,18 @@ impl Rcc {
 
     /// Take a new clock tree, or refuse it and change nothing.
     fn switch(&mut self, tree: Tree, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        // With the HSE from a clock on OSC_IN as SYSCLK, HCLK has its edges.
+        self.switch_at(tree, self.hse.edges().filter(|_| tree.sws == HSE), cx)
+    }
+
+    /// The same, with the edges of a new SYSCLK at `phase` and whole periods
+    /// from it, if that is given.
+    fn switch_at(
+        &mut self,
+        tree: Tree,
+        phase: Option<Time>,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         let rate = self.hclk(tree);
         let sysclk_hz = self.sysclk(tree, 1).nominal_hz;
         let ruled_out = self.ruled_out(tree);
@@ -1009,8 +1027,7 @@ impl Rcc {
         if new != old {
             cx.shared_mut::<Shared>().gates.pclk_changed();
         }
-        // With the HSE from a clock on OSC_IN as SYSCLK, HCLK has its edges.
-        match self.hse.edges().filter(|_| tree.sws == HSE) {
+        match phase {
             Some(phase) if changed || tree.sws != self.tree.sws => {
                 cx.clock_switch(cx.cycle + 1, rate, phase);
             }
@@ -1018,8 +1035,7 @@ impl Rcc {
             _ => {}
         }
         if changed || tree.sws != self.tree.sws || (tree.cfgr2 ^ self.tree.cfgr2) & HPRE != 0 {
-            let edge = self.hse.edges().filter(|_| tree.sws == HSE);
-            let edge = edge.unwrap_or_else(|| cx.time());
+            let edge = phase.unwrap_or_else(|| cx.time());
             let prescaler = hpre(tree.cfgr2);
             cx.shared_mut::<Shared>().hpre = prescaler;
             gate::sysclk_follow(gate::sysclk(prescaler, rate.hz, edge), cx);
@@ -1078,6 +1094,18 @@ impl Rcc {
         }
     }
 
+    /// The oscillators that RCC_CFGR1's STOPWUCK and STOPKERWUCK have the
+    /// hardware switch on as the chip wakes from Stop mode or the HSE fails, as
+    /// bits of RCC_CR, and which of them is SYSCLK then, by its SW (section
+    /// 11.8.1).
+    fn backup(&self) -> (u32, u32) {
+        let on_hsi16 = self.stop_wake_up & STOPWUCK != 0;
+        let msis = if on_hsi16 { 0 } else { MSISON };
+        let msik = if self.stop_wake_up == STOP_WAKE_UP { 0 } else { MSIKON };
+        let hsi16 = if self.stop_wake_up == 0 { 0 } else { HSION };
+        (msis | msik | hsi16, if on_hsi16 { HSI16 } else { MSIS })
+    }
+
     /// Go into Stop mode: the oscillators but the LSI and the LSE stop, and
     /// SYSCLK is the clock that the chip wakes on, with which its cycles count
     /// time until then.
@@ -1099,25 +1127,20 @@ impl Rcc {
                  RCC_CIER",
             );
         }
-        let on_hsi16 = self.stop_wake_up & STOPWUCK != 0;
-        let both_on_hsi16 = self.stop_wake_up == STOP_WAKE_UP;
         let off = MSISON | MSIKON | HSION | HSI48ON | SHSION | HSEON | PLLS_ON;
-        let mut cr = self.tree.cr & !off;
-        cr |= if on_hsi16 { 0 } else { MSISON };
-        cr |= if both_on_hsi16 { 0 } else { MSIKON };
-        cr |= if self.stop_wake_up == 0 { 0 } else { HSION };
+        let (starts, sws) = self.backup();
+        let cr = self.tree.cr & !off | starts;
         let mut icscr1 = self.tree.icscr1;
         for range in [MSISRANGE, MSIKRANGE] {
             if icscr1 & MSIRGSEL != 0 && icscr1 & range == 0 {
                 icscr1 |= range & range >> 3;
             }
         }
-        let sws = if on_hsi16 { HSI16 } else { MSIS };
         let had_hse = self.tree.cr & HSEON != 0;
         let plls = self.tree.plls.map(Pll::stopped);
         self.switch(Tree { cr, icscr1, sws, plls, ..self.tree }, cx)?;
         self.sw = sws;
-        cx.shared_mut::<Shared>().wakes_on_hsi16 = on_hsi16;
+        cx.shared_mut::<Shared>().wakes_on_hsi16 = sws == HSI16;
         if had_hse {
             self.hse.switch(false, self.waker.as_ref(), cx);
         }
@@ -1235,17 +1258,14 @@ impl Rcc {
 
     /// Take a new RCC_CR, section 11.8.1.
     fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        for (bits, what) in
-            [(CSSON, "the clock security system (RCC_CR CSSON)"), (!(CR_KEPT | CR_READY), RESERVED)]
-        {
-            if value & bits != 0 {
-                return refused(what);
-            }
+        if value & !(CR_KEPT | CR_READY) != 0 {
+            return refused(RESERVED);
         }
         if self.tree.cr & HSEON != 0 && (value ^ self.tree.cr) & (HSEBYP | HSEEXT) != 0 {
             return refused("a change of RCC_CR's HSEBYP or HSEEXT while HSEON is set");
         }
-        let value = self.msi_pll_check(value, cx)?;
+        // CSSON "is set only and is cleared by reset".
+        let value = self.msi_pll_check(value, cx)? | self.tree.cr & CSSON;
         let now = cx.clock.time_of_edge(cx.cycle);
         let old = self.tree;
         let mut tree = Tree { cr: value & CR_KEPT, ..old };
@@ -1562,6 +1582,7 @@ impl Rcc {
         if value & SW == PLL1 && self.tree.plls[0].cfgr & pll::REN == 0 {
             return refused("PLL1 as SYSCLK with its output R off (RCC_PLL1CFGR PLL1REN)");
         }
+        self.stop_wake_up_check(value)?;
         self.mco_write(value & MCO, cx)?;
         self.sw = value & SW;
         if let Err(fault) = self.sw_follow(cx) {
@@ -1683,7 +1704,7 @@ impl Rcc {
     ) -> Result<(), PeripheralFault> {
         match offset {
             reg::CSR => return self.csr_write(mask, value),
-            reg::CICR if value & !(READY_FLAGS | CSSC) != 0 => return refused(RESERVED),
+            reg::CICR if value & !(READY_FLAGS | CSSF) != 0 => return refused(RESERVED),
             reg::CICR => {
                 self.flags_update(cx);
                 self.cifr &= !value;
@@ -1793,7 +1814,7 @@ impl MemoryMapped for Rcc {
 /// The system clock switches when the clock SW asks for becomes ready.
 impl Peripheral for Rcc {
     fn poll(&mut self, cx: &mut BusCx) {
-        if let Err(fault) = self.hse.check(self.tree.cr, cx).and_then(|()| self.sw_follow(cx)) {
+        if let Err(fault) = self.hse_check(cx).and_then(|()| self.sw_follow(cx)) {
             cx.fault(fault);
         }
         if let Err(fault) = self.backup.bypass_check(cx).and_then(|()| self.outputs_follow(cx)) {
@@ -1802,6 +1823,7 @@ impl Peripheral for Rcc {
         self.hse.watch(self.tree.cr, self.waker.as_ref(), cx);
         self.backup.bypass_watch(self.waker.as_ref(), cx);
         self.flags_update(cx);
+        self.failure_signal(cx);
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -1827,7 +1849,7 @@ impl Peripheral for Rcc {
     // withdraws the request of a flag that is set. The model requests the
     // interrupt while any flag is set.
     fn interrupts(&self, _: u64) -> u64 {
-        if self.cifr != 0 { 1 << self.irq } else { 0 }
+        if self.cifr & !CSSF != 0 { 1 << self.irq } else { 0 }
     }
 
     fn waker_set(&mut self, waker: Waker) {
@@ -1871,6 +1893,7 @@ impl Peripheral for Rcc {
         // The chip has forgotten RCC's waits.
         (self.flagged, self.flag_wait) = ([None; FLAGS.len()], None);
         (self.ccipr, self.srdamr) = ([0; 3], 0);
+        self.failure_signal(cx);
         self.counted_publish(cx.shared_mut::<Shared>());
         Kernels::reset(cx);
         self.reset_enables();
@@ -1882,6 +1905,8 @@ impl Peripheral for Rcc {
 
 #[cfg(test)]
 mod backup_tests;
+#[cfg(test)]
+mod css_tests;
 #[cfg(test)]
 mod hse_tests;
 #[cfg(test)]

@@ -18,12 +18,12 @@ const PWR_VOSR: u32 = 0x4602_080C;
 /// GPIOH's MODER.
 const GPIOH_MODER: u32 = 0x4202_1C00;
 /// RCC_CR after reset, with MSIS and MSIK on.
-const CR: u32 = 0x35;
-const MHZ: u64 = 1_000_000;
+pub const CR: u32 = 0x35;
+pub const MHZ: u64 = 1_000_000;
 
 /// The chip with a crystal of `hz` on PH0 and PH1 that starts in 1 ms, and with
 /// the clocks of PWR and GPIOH.
-fn with_crystal(hz: u64) -> Standalone {
+pub fn with_crystal(hz: u64) -> Standalone {
     let mut mcu = powered();
     crystal_place(&mut mcu, ["PH0", "PH1"], hz, Time::from_ms(1));
     mcu
@@ -37,7 +37,7 @@ fn powered() -> Standalone {
 }
 
 /// The chip with a clock of `hz` on PH0.
-fn with_clock(hz: u64) -> (Standalone, DriverId) {
+pub fn with_clock(hz: u64) -> (Standalone, DriverId) {
     let mut mcu = powered();
     let (rails, net) = (mcu.rails, mcu.pad("PH0").unwrap());
     let mut u2 = mcu.sim.component_build("U2", None).on(rails);
@@ -46,12 +46,12 @@ fn with_clock(hz: u64) -> (Standalone, DriverId) {
     (mcu, driver)
 }
 
-fn clock(hz: u64) -> Drive {
+pub fn clock(hz: u64) -> Drive {
     Drive::Clock(Square::new(Frequency::from_hz(hz), Time::from_ns(7)))
 }
 
 /// Set the voltage range, and wait until it is there.
-fn range_set(mcu: &mut Standalone, range: u32) {
+pub fn range_set(mcu: &mut Standalone, range: u32) {
     mcu.write(PWR_VOSR, Size::Word, (4 - range) << 16).unwrap();
     pass(mcu, Time::from_us(100));
 }
