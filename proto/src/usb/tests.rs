@@ -10,8 +10,10 @@ use super::packet::{DataPid, HandshakePid, Packet, PacketError, Pid, Symbol, Tok
 use super::{BIT_RATE, Connection, Event, LineState, Pins, RESET, Role, Transceiver};
 use crate::Context;
 
+mod low_speed;
+
 /// When the host starts to send, long after the bus has settled as idle.
-const START: Time = Time::from_us(1);
+const START: Time = Time::from_us(10);
 
 /// The bus with the pulls that hold it idle: the device's on D+ and the
 /// host's on D−. The host's pull-down on D+ is left out, as a net cannot

@@ -1,4 +1,4 @@
-//! The transactions of USB at full speed: a token, and the data and
+//! The transactions of USB at full and low speed: a token, and the data and
 //! handshake packets that follow it.
 //!
 //! Written from the USB 2.0 specification, sections 8.4.6, 8.5.2, 8.5.3,
@@ -23,10 +23,10 @@
 //! takes it back to the default address, 0 (sections 9.1.1.3 and 9.1.1.4).
 
 use microsim_core::Finding;
-use microsim_core::sim::{Builder, Clock, TaskCx, Time};
+use microsim_core::sim::{Builder, TaskCx, Time};
 
 use super::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
-use super::{BIT_RATE, Connection, Event, INTER_PACKET, Pins, Role, Transceiver};
+use super::{Connection, Event, INTER_PACKET, Pins, Role, Speed, Transceiver};
 use crate::Context;
 
 #[cfg(test)]
@@ -51,6 +51,9 @@ const ROOT_RESUME: Time = Time::from_ms(20);
 /// The most data that a packet carries outside isochronous transfers at
 /// full speed (sections 5.5.3, 5.7.3 and 5.8.3).
 pub const MAX_PACKET: usize = 64;
+
+/// The most data that a packet carries at low speed (sections 5.5.3 and 5.7.3).
+pub const LOW_SPEED_MAX_PACKET: usize = 8;
 
 const UNEXPECTED: &str = "USB, a response that the transaction does not allow";
 
@@ -98,15 +101,23 @@ pub enum Failure {
 pub struct Host {
     cx: TaskCx,
     transceiver: Transceiver,
+    speed: Speed,
     /// The earliest that the next token may start.
     quiet_until: Time,
 }
 
 impl Host {
-    /// Connect a host to the bus. `by` names it in findings.
+    /// Connect a host to a bus at full speed. `by` names it in findings.
     pub fn new(sim: &mut Builder, pins: Pins, by: &'static str) -> Host {
-        let transceiver = Transceiver::new(sim, pins, Role::Host, by);
-        Host { cx: sim.cx(), transceiver, quiet_until: Time::ZERO }
+        let connection = Connection::new(sim, pins, by);
+        Host::connect(sim.cx(), connection)
+    }
+
+    /// Connect a host to the bus, at the speed of `connection`, from the task
+    /// that `cx` is the context of.
+    pub fn connect(cx: TaskCx, connection: Connection) -> Host {
+        let transceiver = Transceiver::connect(cx, connection, Role::Host);
+        Host { cx, transceiver, speed: connection.speed, quiet_until: Time::ZERO }
     }
 
     /// The host's transceiver, to send and receive packets of its own.
@@ -126,10 +137,10 @@ impl Host {
     pub async fn reset(&mut self) {
         self.quiet().await;
         if let Some(end) = self.transceiver.last_end() {
-            self.cx.until(end + bit_span(INTER_PACKET)).await;
+            self.cx.until(end + self.speed.bits(INTER_PACKET)).await;
         }
         self.transceiver.reset_send(ROOT_RESET).await;
-        self.quiet_until = self.cx.now() + bit_span(INTER_PACKET);
+        self.quiet_until = self.cx.now() + self.speed.bits(INTER_PACKET);
     }
 
     /// Resume the suspended bus: drive K for 20 ms (TDRSMDN) and end it
@@ -145,10 +156,14 @@ impl Host {
         self.transceiver.resume_send(ROOT_RESUME).await;
     }
 
-    /// Send a start-of-frame packet.
+    /// Start frame `frame`: send a start-of-frame packet, or at low speed a
+    /// keep-alive, which has no number (section 11.8.4.1).
     pub async fn sof(&mut self, frame: u16) {
         self.quiet().await;
-        self.transceiver.send_next(&Packet::Sof { frame }).await;
+        match self.speed {
+            Speed::Full => self.transceiver.send_next(&Packet::Sof { frame }).await,
+            Speed::Low => self.transceiver.keep_alive_send().await,
+        }
     }
 
     /// Send a SETUP transaction: the token, then the request as DATA0
@@ -257,7 +272,7 @@ impl Host {
     pub async fn bytes_send(&mut self, bytes: &[u8]) {
         self.quiet().await;
         if let Some(end) = self.transceiver.last_end() {
-            self.cx.until(end + bit_span(INTER_PACKET)).await;
+            self.cx.until(end + self.speed.bits(INTER_PACKET)).await;
         }
         self.transceiver.bytes_send(bytes).await;
     }
@@ -277,8 +292,8 @@ impl Host {
         let response = self.transceiver.response_receive().await;
         let end = self.transceiver.last_end().expect("a packet was sent");
         match response {
-            None => self.quiet_until = end + bit_span(HOST_TIMEOUT),
-            Some(Err(_)) => self.quiet_until = end + bit_span(FALSE_EOP),
+            None => self.quiet_until = end + self.speed.bits(HOST_TIMEOUT),
+            Some(Err(_)) => self.quiet_until = end + self.speed.bits(FALSE_EOP),
             Some(Ok(_)) => {}
         }
         response
@@ -539,9 +554,4 @@ impl<C: Context> Function<C> {
         let dp = self.transceiver.pins.dp;
         self.cx.report(Finding::protocol(dp, self.cx.now(), by));
     }
-}
-
-/// The span of `bits` bit times.
-fn bit_span(bits: u64) -> Time {
-    Clock::new(BIT_RATE).time_of_edge(bits)
 }

@@ -1,30 +1,30 @@
-//! USB at full speed: what hosts, devices and the USB controllers of chips
-//! share to take part in its transfers.
+//! USB at full and low speed: what hosts, devices and the USB controllers of
+//! chips share to take part in its transfers.
 //!
 //! Written from the USB 2.0 specification of 27 April 2000. Of its three
-//! speeds, only full speed, 12 Mb/s, is modelled: low speed and high speed
-//! are not. [`packet`] has the packets, from their fields to the J and K
-//! states they are sent as, and [`transaction`] the transactions they make
-//! up.
+//! speeds, full speed, 12 Mb/s, and low speed, 1.5 Mb/s, are modelled, and high
+//! speed is not. A [`Connection`] says which the bus has. [`packet`] has the
+//! packets, from their fields to the J and K states they are sent as, and
+//! [`transaction`] the transactions they make up.
 //!
 //! # The bus
 //!
 //! The bus is two lines, D+ and D−. A [`Transceiver`] drives them push-pull
 //! while it sends a packet, and lets go of them between packets. Then the
-//! pull-up of the device, on D+ at full speed, and the pull-down of the
-//! host on D− hold the bus in its idle state, J. The pulls are the board's
-//! to add, as [`Pins`] says.
+//! pull-up of the device, on D+ at full speed and on D− at low speed, and the
+//! pull-down of the host on the other line hold the bus in its idle state, J.
+//! The pulls are the board's to add, as [`Pins`] says.
 //!
 //! A packet starts with the bus leaving idle for K, the first bit of SYNC,
 //! and ends with two bit times of SE0 and one of J: the end of packet, EOP
 //! (section 7.1.7.4.1). The transceiver sends each bit time on an edge of
-//! a 12 MHz clock that starts with the packet.
+//! a clock of the bit rate that starts with the packet.
 //!
 //! # Checks
 //!
 //! The receiving transceiver checks what was sent against the limits of
-//! table 7-9 on its source: the jitter of each transition, the width of
-//! the SE0 of the EOP and the data rate. A packet that misses one, or that
+//! tables 7-9 and 7-10 on its source: the jitter of each transition, the width
+//! of the SE0 of the EOP and the data rate. A packet that misses one, or that
 //! [`packet::decode`] or [`Packet::from_bytes`] finds an error in, is a
 //! [`Protocol`](microsim_core::FindingKind::Protocol) finding. A packet
 //! with an error is not returned, as its receiver would ignore it, but
@@ -56,10 +56,11 @@
 //! The bus suspends when it has been idle for 3 ms, and
 //! [`Transceiver::next_event`] returns [`Event::Suspend`] then (section
 //! 7.1.7.6). A host's start-of-frame packet, once a millisecond, keeps it
-//! awake. On a suspended bus, K for longer than a packet holds a state is
-//! resume signalling, and returns [`Event::Resume`]. Anything else that
-//! wakes the bus but a reset, such as a packet, is a finding, as a device
-//! that has stopped its clock may miss it.
+//! awake, and at low speed a keep-alive, an EOP on its own
+//! ([`Transceiver::keep_alive_send`]). On a suspended bus, K for longer than a
+//! packet holds a state is resume signalling, and returns [`Event::Resume`].
+//! Anything else that wakes the bus but a reset, such as a packet, is a
+//! finding, as a device that has stopped its clock may miss it.
 //!
 //! A host resumes the bus with K for at least 20 ms and a low-speed EOP,
 //! which a device checks. A device that wakes its host drives K for 1 to
@@ -80,10 +81,11 @@
 //! multiple of the bit rate, such as the 48 MHz of a USB controller's clock. It
 //! sends each bit at an edge of that clock, and sees the bus change when it
 //! does. On the clock of the CPU, it would do both at the CPU's next edge,
-//! which is off by more than table 7-9 allows.
+//! which is off by more than table 7-9 allows at full speed.
 //!
 //! Not modelled: rise and fall times and the crossover of D+ and D−, which
-//! change at once, the brief SE0 of a slow transition (TFST), and hubs.
+//! change at once, the brief SE0 of a slow transition (TFST, TLST), and hubs,
+//! with the PRE packets that reach low-speed devices behind them.
 
 use std::iter;
 use std::ops::Bound;
@@ -109,26 +111,138 @@ mod tests;
 /// The bit rate of full speed, 12 Mb/s (section 7.1.11).
 pub const BIT_RATE: u64 = 12_000_000;
 
+/// The speed of the device on a bus, and of everything on it (section 7.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Speed {
+    /// 1.5 Mb/s, of a device that pulls D− up. J and K are the opposite of
+    /// those of full speed (section 7.1.7.1).
+    Low,
+    /// 12 Mb/s, of a device that pulls D+ up.
+    #[default]
+    Full,
+}
+
+impl Speed {
+    /// The bits per second (section 7.1.11).
+    pub const fn bit_rate(self) -> u64 {
+        match self {
+            Speed::Low => LOW_SPEED_BIT_RATE,
+            Speed::Full => BIT_RATE,
+        }
+    }
+
+    /// The span of `count` bit times.
+    pub fn bits(self, count: u64) -> Time {
+        Clock::new(self.bit_rate()).time_of_edge(count)
+    }
+
+    /// The whole number of bit times nearest to `span`.
+    fn bits_in(self, span: Time) -> u64 {
+        let ps = u128::from(span.as_ps());
+        let second = PS_PER_SECOND as u128;
+        let bits = (ps * u128::from(self.bit_rate()) + second / 2) / second;
+        u64::try_from(bits).expect("a span of the simulation's time")
+    }
+
+    /// How far, in picoseconds, the time from one transition to another is off
+    /// the bit times between them: positive if late.
+    fn deviation(self, from: Transition, to: Transition) -> i128 {
+        let span = i128::from((to.at - from.at).as_ps());
+        let bits = i128::from(to.bits - from.bits);
+        let rate = i128::from(self.bit_rate());
+        (span * rate - bits * PS_PER_SECOND) / rate
+    }
+
+    /// The limits on what the end that `source` says sends.
+    fn limits(self, source: Role) -> &'static Limits {
+        match (self, source) {
+            (Speed::Full, _) => &FULL_SPEED,
+            (Speed::Low, Role::Device) => &LOW_SPEED_DEVICE,
+            (Speed::Low, Role::Host) => &LOW_SPEED_HOST,
+        }
+    }
+}
+
 const PS_PER_SECOND: i128 = 1_000_000_000_000;
 
-/// TDJ1, the most a transition may be off a whole number of bit times
-/// after the last, in picoseconds (table 7-9).
-const NEXT_JITTER: i128 = 3500;
+/// A limit on a source, and what a finding names it by.
+struct Limit<T> {
+    range: (T, T),
+    by: &'static str,
+}
 
-/// TDJ2, the most a transition may be off a whole number of bit times
-/// after the last in the same direction, in picoseconds (table 7-9).
-const PAIRED_JITTER: i128 = 4000;
+/// The limits on the timing of a source (tables 7-9 and 7-10). Jitter is in
+/// picoseconds.
+struct Limits {
+    /// How far a transition may be off a whole number of bit times after the
+    /// last.
+    next: Limit<i128>,
+    /// How far a transition may be off a whole number of bit times after the
+    /// last in the same direction.
+    paired: Limit<i128>,
+    /// How far the SE0 of an EOP may be off a whole number of bit times after
+    /// the last transition. The specification gives none for a host at low
+    /// speed.
+    eop: Option<Limit<i128>>,
+    /// The width of the SE0 of an EOP.
+    se0: Limit<Time>,
+    /// The average bit rate, in bits per second (section 7.1.11).
+    rate: Limit<u64>,
+}
 
-/// TFDEOP, how far the SE0 of an EOP may be off a whole number of bit times
-/// after the last transition, in picoseconds (table 7-9).
-const EOP_SKEW: (i128, i128) = (-2000, 5000);
+/// Table 7-9.
+static FULL_SPEED: Limits = Limits {
+    next: Limit { range: (-3500, 3500), by: "USB TDJ1, source jitter to the next transition" },
+    paired: Limit { range: (-4000, 4000), by: "USB TDJ2, source jitter for paired transitions" },
+    eop: Some(Limit {
+        range: (-2000, 5000),
+        by: "USB TFDEOP, source jitter from a transition to the SE0 of an EOP",
+    }),
+    se0: Limit {
+        range: (Time::from_ns(160), Time::from_ns(175)),
+        by: "USB TFEOPT, the SE0 of an EOP",
+    },
+    rate: Limit { range: (11_970_000, 12_030_000), by: "USB TFDRATE, the full-speed data rate" },
+};
 
-/// TFEOPT, the width of the SE0 of an EOP that a source sends (table 7-9).
-const EOP_SE0: (Time, Time) = (Time::from_ns(160), Time::from_ns(175));
+const LOW_SPEED_SE0: Limit<Time> =
+    Limit { range: LOW_SPEED_EOP_SE0, by: "USB TLEOPT, the SE0 of a low-speed EOP" };
 
-/// TFDRATE, the average bit rate of a full-speed device, in bits per
-/// second (section 7.1.11, table 7-9).
-const DATA_RATE: (u64, u64) = (11_970_000, 12_030_000);
+const LOW_SPEED_RATE: Limit<u64> =
+    Limit { range: (1_477_500, 1_522_500), by: "USB TLDRATE, the low-speed data rate" };
+
+/// Table 7-10, a source whose port faces upstream.
+static LOW_SPEED_DEVICE: Limits = Limits {
+    next: Limit {
+        range: (-95_000, 95_000),
+        by: "USB TUDJ1, a low-speed device's jitter to the next transition",
+    },
+    paired: Limit {
+        range: (-150_000, 150_000),
+        by: "USB TUDJ2, a low-speed device's jitter for paired transitions",
+    },
+    eop: Some(Limit {
+        range: (-40_000, 100_000),
+        by: "USB TLDEOP, a low-speed device's jitter from a transition to the SE0 of an EOP",
+    }),
+    se0: LOW_SPEED_SE0,
+    rate: LOW_SPEED_RATE,
+};
+
+/// Table 7-10, a source whose port faces downstream.
+static LOW_SPEED_HOST: Limits = Limits {
+    next: Limit {
+        range: (-25_000, 25_000),
+        by: "USB TDDJ1, a host's low-speed jitter to the next transition",
+    },
+    paired: Limit {
+        range: (-14_000, 14_000),
+        by: "USB TDDJ2, a host's low-speed jitter for paired transitions",
+    },
+    eop: None,
+    se0: LOW_SPEED_SE0,
+    rate: LOW_SPEED_RATE,
+};
 
 /// TIPD, the least time from the end of one packet to the start of the
 /// next, in bit times (section 7.1.18.1).
@@ -161,8 +275,8 @@ const REMOTE_WAKEUP: (Time, Time) = (Time::from_ms(1), Time::from_ms(15));
 /// its host (section 7.1.7.7, table 7-14).
 const REMOTE_WAKEUP_IDLE: Time = Time::from_ms(5);
 
-/// The bit rate of low speed, 1.5 Mb/s (section 7.1.11), whose EOP ends
-/// resume signalling from a host.
+/// The bit rate of low speed, 1.5 Mb/s (section 7.1.11). An EOP of low speed
+/// ends resume signalling from a host at full speed too.
 const LOW_SPEED_BIT_RATE: u64 = 1_500_000;
 
 /// TLEOPT, the width of the SE0 of a low-speed EOP that a source sends
@@ -177,7 +291,8 @@ const LONGEST_RUN: u64 = 7;
 ///
 /// For the bus to idle as J, something has to pull D+ up and D− down when
 /// no transceiver drives them, as the 1.5 kΩ pull-up of a full-speed device
-/// and the 15 kΩ pull-downs of the host do (section 7.1.5.1).
+/// and the 15 kΩ pull-downs of the host do (section 7.1.5.1). A low-speed
+/// device pulls D− up instead.
 #[derive(Clone, Copy, Debug)]
 pub struct Pins {
     pub dp: NetId,
@@ -199,6 +314,7 @@ pub struct Connection {
     /// drives it (section 7.1.7.7).
     dp_resume: DriverId,
     dm_resume: DriverId,
+    speed: Speed,
 }
 
 impl Connection {
@@ -210,7 +326,12 @@ impl Connection {
         let (dp_resume, dm_resume) = (driver(pins.dp), driver(pins.dm));
         sim.push_pull(dp, by);
         sim.push_pull(dm, by);
-        Connection { pins, by, dp, dm, dp_resume, dm_resume }
+        Connection { pins, by, dp, dm, dp_resume, dm_resume, speed: Speed::Full }
+    }
+
+    /// The same connection to a bus at `speed`, which is full speed otherwise.
+    pub fn with_speed(self, speed: Speed) -> Connection {
+        Connection { speed, ..self }
     }
 
     /// Let go of the bus, for when a [`Transceiver`] was dropped while it sent
@@ -230,6 +351,13 @@ pub enum Role {
 }
 
 impl Role {
+    fn other(self) -> Role {
+        match self {
+            Role::Host => Role::Device,
+            Role::Device => Role::Host,
+        }
+    }
+
     /// The most half bit times that the other end may take to start its
     /// response after the end of a packet, and what a finding names it by
     /// (section 7.1.18.1, table 7-14).
@@ -244,7 +372,8 @@ impl Role {
     }
 }
 
-/// The state of the bus (section 7.1.7.1, table 7-2).
+/// The state of the bus (section 7.1.7.1, table 7-2). J and K are as at full
+/// speed here, and the opposite at low speed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineState {
     /// D+ high and D− low: J, and idle when nothing drives the bus.
@@ -253,18 +382,28 @@ pub enum LineState {
     K,
     /// Both low: single-ended zero.
     Se0,
-    /// Both high: single-ended one, which no full-speed driver sends.
+    /// Both high: single-ended one, which no driver sends.
     Se1,
 }
 
 impl LineState {
-    /// What drives D+ and D− to the state.
-    fn drives(self) -> (Drive, Drive) {
-        match self {
-            LineState::J => (Drive::High, Drive::Low),
-            LineState::K => (Drive::Low, Drive::High),
-            LineState::Se0 => (Drive::Low, Drive::Low),
-            LineState::Se1 => (Drive::High, Drive::High),
+    /// What drives D+ and D− to the state at `speed`.
+    fn drives(self, speed: Speed) -> (Drive, Drive) {
+        match (self, speed) {
+            (LineState::J, Speed::Full) | (LineState::K, Speed::Low) => (Drive::High, Drive::Low),
+            (LineState::K, Speed::Full) | (LineState::J, Speed::Low) => (Drive::Low, Drive::High),
+            (LineState::Se0, _) => (Drive::Low, Drive::Low),
+            (LineState::Se1, _) => (Drive::High, Drive::High),
+        }
+    }
+
+    /// The state at `speed` with D+ and D− high or not.
+    fn of(speed: Speed, dp: bool, dm: bool) -> LineState {
+        match (dp, dm, speed) {
+            (true, false, Speed::Full) | (false, true, Speed::Low) => LineState::J,
+            (false, true, Speed::Full) | (true, false, Speed::Low) => LineState::K,
+            (false, false, _) => LineState::Se0,
+            (true, true, _) => LineState::Se1,
         }
     }
 }
@@ -358,7 +497,7 @@ impl<C: Context> Transceiver<C> {
 
     /// Drive D+ and D− to `state`.
     fn drive(&self, state: LineState) {
-        let (dp, dm) = state.drives();
+        let (dp, dm) = state.drives(self.connection.speed);
         self.cx.drive(self.connection.dp, dp);
         self.cx.drive(self.connection.dm, dm);
     }
@@ -370,7 +509,7 @@ impl<C: Context> Transceiver<C> {
 
     /// Drive D+ and D− to `state` with the drivers for resume signalling.
     fn drive_resume(&self, state: LineState) {
-        let (dp, dm) = state.drives();
+        let (dp, dm) = state.drives(self.connection.speed);
         self.cx.drive(self.connection.dp_resume, dp);
         self.cx.drive(self.connection.dm_resume, dm);
     }
@@ -400,12 +539,8 @@ impl<C: Context> Transceiver<C> {
     /// The state of the bus now. A line that floats, or whose level nobody
     /// knows, reads as low and is a finding.
     pub fn line_state(&self) -> LineState {
-        match (self.is_high(self.pins.dp), self.is_high(self.pins.dm)) {
-            (true, false) => LineState::J,
-            (false, true) => LineState::K,
-            (false, false) => LineState::Se0,
-            (true, true) => LineState::Se1,
-        }
+        let (dp, dm) = (self.is_high(self.pins.dp), self.is_high(self.pins.dm));
+        LineState::of(self.connection.speed, dp, dm)
     }
 
     /// When the last packet that this transceiver sent or received ended:
@@ -419,7 +554,7 @@ impl<C: Context> Transceiver<C> {
     /// the end of its EOP, with the bus let go.
     pub async fn send_next(&mut self, packet: &Packet) {
         if let Some(end) = self.last_end {
-            self.cx.until(end + bit_span(INTER_PACKET)).await;
+            self.cx.until(end + self.connection.speed.bits(INTER_PACKET)).await;
         }
         self.send(packet).await;
     }
@@ -442,6 +577,17 @@ impl<C: Context> Transceiver<C> {
         let states: Vec<LineState> =
             symbols.iter().map(|&symbol| symbol.into()).chain(eop).collect();
         self.states_send(&states).await;
+    }
+
+    /// Send a low-speed keep-alive, an EOP on its own, which a host has at the
+    /// start of each frame at low speed instead of a start-of-frame packet
+    /// (sections 7.1.7.6 and 11.8.4.1). Otherwise as
+    /// [`Transceiver::send_next`].
+    pub async fn keep_alive_send(&mut self) {
+        if let Some(end) = self.last_end {
+            self.cx.until(end + self.connection.speed.bits(INTER_PACKET)).await;
+        }
+        self.symbols_send(&[]).await;
     }
 
     /// Drive SE0 for `span`, as a host resets the device on the bus
@@ -496,7 +642,7 @@ impl<C: Context> Transceiver<C> {
     /// Drive the bus to each state for a bit time, from now, whatever they
     /// are. Returns after the last, with the bus let go.
     pub async fn states_send(&mut self, states: &[LineState]) {
-        let clock = Clock::starting(BIT_RATE, self.cx.now());
+        let clock = Clock::starting(self.connection.speed.bit_rate(), self.cx.now());
         let mut driven = None;
         for (bit, &state) in (0..).zip(states) {
             if driven == Some(state) {
@@ -576,7 +722,7 @@ impl<C: Context> Transceiver<C> {
     /// If the transceiver has sent or received no packet.
     pub async fn response_bytes_receive(&mut self) -> Option<Result<Vec<u8>, PacketError>> {
         let end = self.last_end.expect("a response follows a packet");
-        let deadline = end + bit_span(TIMEOUT);
+        let deadline = end + self.connection.speed.bits(TIMEOUT);
         let now = self.cx.now();
         let wait = deadline.max(now) - now;
         let cx = self.cx;
@@ -584,7 +730,7 @@ impl<C: Context> Transceiver<C> {
             return None;
         };
         let (half_bits, by) = self.role.response_limit();
-        if start - end > Clock::new(2 * BIT_RATE).time_of_edge(half_bits) {
+        if start - end > Clock::new(2 * self.connection.speed.bit_rate()).time_of_edge(half_bits) {
             self.cx.report(Finding::protocol(self.pins.dp, start, by));
         }
         Some(self.rest_of_packet(start).await)
@@ -607,7 +753,8 @@ impl<C: Context> Transceiver<C> {
                 continue;
             }
             let since = transitions.last().expect("never empty").at;
-            symbols.extend(iter::repeat_n(state, bit_times(now - since) as usize));
+            symbols
+                .extend(iter::repeat_n(state, self.connection.speed.bits_in(now - since) as usize));
             let transition = Transition { at: now, bits: symbols.len() as u64 };
             state = match next {
                 LineState::J => Symbol::J,
@@ -636,8 +783,8 @@ impl<C: Context> Transceiver<C> {
     /// last is a finding.
     async fn start_of_packet(&mut self) -> Start {
         let mut was = self.line_state();
-        let dm_since = self.changed_at(self.pins.dm);
-        let mut since = self.changed_at(self.pins.dp).max(dm_since);
+        let (dp_since, dm_since) = (self.changed_at(self.pins.dp), self.changed_at(self.pins.dm));
+        let mut since = dp_since.max(dm_since);
         if was != LineState::Se0
             && let Some(start) = self.reset.take()
         {
@@ -648,12 +795,15 @@ impl<C: Context> Transceiver<C> {
         {
             self.check_resume(start);
         }
-        let mut idle = (was == LineState::J).then(|| (since, dm_since < since));
+        // Only one line changes from SE0 to J.
+        let mut idle = (was == LineState::J).then(|| (since, dp_since != dm_since));
         loop {
             let deadline = match was {
                 LineState::Se0 if self.reset.is_none() => Some(since + RESET_DETECT),
                 LineState::J if !self.suspended => Some(since + SUSPEND),
-                LineState::K if self.suspended => Some(since + bit_span(LONGEST_RUN + 1)),
+                LineState::K if self.suspended => {
+                    Some(since + self.connection.speed.bits(LONGEST_RUN + 1))
+                }
                 _ => None,
             };
             let change = match deadline {
@@ -695,9 +845,9 @@ impl<C: Context> Transceiver<C> {
                 LineState::J => idle = Some((now, was == LineState::Se0)),
                 LineState::K if !self.suspended => {
                     if let Some((since, after_se0)) = idle
-                        && (after_se0 || bit_times(now - since) > LONGEST_RUN)
+                        && (after_se0 || self.connection.speed.bits_in(now - since) > LONGEST_RUN)
                     {
-                        if after_se0 && now - since < bit_span(INTER_PACKET) {
+                        if after_se0 && now - since < self.connection.speed.bits(INTER_PACKET) {
                             let by = "USB TIPD, the inter-packet delay";
                             self.cx.report(Finding::protocol(self.pins.dp, now, by));
                         }
@@ -813,12 +963,7 @@ impl<C: Context> Transceiver<C> {
     /// The state of the bus at `at`, from the history of its lines.
     fn state_at(&self, at: Time) -> LineState {
         let high = |net| self.cx.nets(|nets| nets.level_at(net, at)) == Level::High;
-        match (high(self.pins.dp), high(self.pins.dm)) {
-            (true, false) => LineState::J,
-            (false, true) => LineState::K,
-            (false, false) => LineState::Se0,
-            (true, true) => LineState::Se1,
-        }
+        LineState::of(self.connection.speed, high(self.pins.dp), high(self.pins.dm))
     }
 
     /// Wait for D+ or D− to change, and return when and the state after.
@@ -830,31 +975,38 @@ impl<C: Context> Transceiver<C> {
     }
 
     /// Check the transitions of a packet and its EOP against the limits on
-    /// a source, as table 7-9 has them.
+    /// a source at the other end, as tables 7-9 and 7-10 have them.
     fn timing_check(&self, transitions: &[Transition], eop: Transition, se0: Time) {
         let report = |at: Time, by| self.cx.report(Finding::protocol(self.pins.dp, at, by));
+        let speed = self.connection.speed;
+        let limits = speed.limits(self.role.other());
+        let within = |limit: &Limit<i128>, from, to| {
+            (limit.range.0..=limit.range.1).contains(&speed.deviation(from, to))
+        };
         for pair in transitions.windows(2) {
-            if deviation(pair[0], pair[1]).abs() > NEXT_JITTER {
-                report(pair[1].at, "USB TDJ1, source jitter to the next transition");
+            if !within(&limits.next, pair[0], pair[1]) {
+                report(pair[1].at, limits.next.by);
             }
         }
         for three in transitions.windows(3) {
-            if deviation(three[0], three[2]).abs() > PAIRED_JITTER {
-                report(three[2].at, "USB TDJ2, source jitter for paired transitions");
+            if !within(&limits.paired, three[0], three[2]) {
+                report(three[2].at, limits.paired.by);
             }
         }
         let last = *transitions.last().expect("never empty");
-        if !(EOP_SKEW.0..=EOP_SKEW.1).contains(&deviation(last, eop)) {
-            report(eop.at, "USB TFDEOP, source jitter from a transition to the SE0 of an EOP");
+        if let Some(limit) = &limits.eop
+            && !within(limit, last, eop)
+        {
+            report(eop.at, limit.by);
         }
-        if !(EOP_SE0.0..=EOP_SE0.1).contains(&se0) {
-            report(eop.at + se0, "USB TFEOPT, the SE0 of an EOP");
+        if !(limits.se0.range.0..=limits.se0.range.1).contains(&se0) {
+            report(eop.at + se0, limits.se0.by);
         }
         let span = u128::from((eop.at - transitions[0].at).as_ps());
         let bits = u128::from(eop.bits) * PS_PER_SECOND as u128;
-        let (slowest, fastest) = (u128::from(DATA_RATE.0), u128::from(DATA_RATE.1));
-        if bits < span * slowest || bits > span * fastest {
-            report(eop.at, "USB TFDRATE, the full-speed data rate");
+        let (slowest, fastest) = limits.rate.range;
+        if bits < span * u128::from(slowest) || bits > span * u128::from(fastest) {
+            report(eop.at, limits.rate.by);
         }
     }
 
@@ -867,24 +1019,4 @@ impl<C: Context> Transceiver<C> {
         }
         error
     }
-}
-
-/// The span of `bits` bit times.
-fn bit_span(bits: u64) -> Time {
-    Clock::new(BIT_RATE).time_of_edge(bits)
-}
-
-/// The whole number of bit times nearest to `span`.
-fn bit_times(span: Time) -> u64 {
-    let ps = u128::from(span.as_ps());
-    let bits = (ps * u128::from(BIT_RATE) + PS_PER_SECOND as u128 / 2) / PS_PER_SECOND as u128;
-    u64::try_from(bits).expect("a span of the simulation's time")
-}
-
-/// How far, in picoseconds, the time from one transition to another is off
-/// the bit times between them: positive if late.
-fn deviation(from: Transition, to: Transition) -> i128 {
-    let span = i128::from((to.at - from.at).as_ps());
-    let bits = i128::from(to.bits - from.bits);
-    (span * BIT_RATE as i128 - bits * PS_PER_SECOND) / BIT_RATE as i128
 }
