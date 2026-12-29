@@ -8,6 +8,7 @@ use super::*;
 mod clocks;
 mod dead_time;
 mod encoder;
+mod pulse;
 
 use crate::dma::u5::tests::{FIXED_WORDS, GPDMA, SRAM4, channel};
 use crate::dma::u5::{DINC, DREQ, SINC};
@@ -334,10 +335,10 @@ fn what_the_timers_of_the_u545_add_is_refused_by_name() {
         ),
         (0x0C, 1 << 20, "a timer's index or index error interrupt (TIMx_DIER)"),
         (0x0C, 1 << 22, "a timer's index or index error interrupt (TIMx_DIER)"),
-        (0x1C, 1 << 16 | 0b010 << 4, "a timer's pulse on compare (TIMx_CCMR2 OCxM 1010)"),
-        (0x1C, 1 << 24 | 0b011 << 12, "a timer's direction output (TIMx_CCMR2 OCxM 1011)"),
         (0x18, 1 << 16 | 0b010 << 4, "a reserved TIMx_CCMRx OCxM value"),
-        (0x58, 1, "a timer's index input or pulse generator (TIMx_ECR)"),
+        (0x18, 1 << 24 | 0b011 << 12, "a reserved TIMx_CCMRx OCxM value"),
+        (0x58, 1 << 8, "a reserved bit of TIMx_ECR"),
+        (0x58, 1, "a timer's index input (TIMx_ECR)"),
         (0x5C, 1, "COMP1 as an input of the timer (TIMx_TISEL TIxSEL)"),
         (0x5C, 6, "a reserved TIMx_TISEL value"),
         (0x60, 0b0001 << 14, "COMP1 as the timer's ETR source (TIMx_AF1 ETRSEL)"),
@@ -580,7 +581,7 @@ fn what_tim1_of_the_u545_adds_is_refused_by_name() {
         (0x34, 1 << 16, dithered),
         (0x4C, 1 << 19, dithered),
         (0x54, 1 << 8, "a reserved bit of TIMx_DTR2"),
-        (0x58, 1, "a timer's index input or pulse generator (TIMx_ECR)"),
+        (0x58, 1, "a timer's index input (TIMx_ECR)"),
         (0x60, 1 << 7, breaks),
         (0x64, 1 << 1, breaks),
         (0x64, 1 << 16, "a source of the timer's OCREF clear other than COMP1 (TIMx_AF2 OCRSEL)"),

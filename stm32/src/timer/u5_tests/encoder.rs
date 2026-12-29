@@ -335,16 +335,15 @@ fn an_unclear_end_of_the_wait_for_an_update_event_is_a_fault() {
     TIM2.refuses(&mut mcu, reg::EGR, UG, what);
     TIM2.set(&mut mcu, &[(reg::CR1, UDIS), (reg::EGR, UG)]);
 
-    let mut encoder = encoder(TIMERS[1], sms::ENCODER_3, 0, [false; 2]);
     let resets = ts::TI1FP1 << 4 | sms::RESET;
-    let settings = [
-        (reg::SMCR, 0),
-        (reg::SMCR, resets),
-        (reg::SMCR, SMSPE | resets),
-        (reg::SMCR, SMSPE | ts::TI1FP1 << 4),
-    ];
-    TIM2.set(&mut encoder.mcu, &settings);
-    encoder.drive(0, true);
-    let time = encoder.mcu.sim.now() + Time::from_us(5);
-    assert_eq!(encoder.mcu.advance_to(time).map(drop), refusal_of("TIM2", what));
+    for udis in [0, UDIS] {
+        let mut encoder = encoder(TIMERS[1], sms::ENCODER_3, 0, [false; 2]);
+        let settings = [0, resets, SMSPE | resets, SMSPE | ts::TI1FP1 << 4];
+        TIM2.set(&mut encoder.mcu, &settings.map(|smcr| (reg::SMCR, smcr)));
+        TIM2.set(&mut encoder.mcu, &[(reg::CR1, udis | CEN)]);
+        encoder.drive(0, true);
+        let time = encoder.mcu.sim.now() + Time::from_us(5);
+        let expected = if udis == 0 { refusal_of("TIM2", what) } else { Ok(()) };
+        assert_eq!(encoder.mcu.advance_to(time).map(drop), expected);
+    }
 }

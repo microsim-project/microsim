@@ -683,6 +683,10 @@ pub const DTGF: u32 = 0xFF;
 pub const DTAE: u32 = 1 << 16;
 pub const DTPE: u32 = 1 << 17;
 
+/// The pulse generator in TIMx_ECR, of the second generation.
+pub const PW: u32 = 0xFF << 16;
+pub const PWPRSC: u32 = 0b111 << 24;
+
 pub const LOCK: u32 = 0b11 << 8;
 pub const OSSI: u32 = 1 << 10;
 pub const OSSR: u32 = 1 << 11;
@@ -767,6 +771,10 @@ pub mod mode {
     pub const PWM2: u32 = 0b0111;
     pub const RETRIGGERABLE_1: u32 = 0b1000;
     pub const RETRIGGERABLE_2: u32 = 0b1001;
+    /// Of channels 3 and 4 of the second generation (RM0456 rev 7 section
+    /// 54.6.10).
+    pub const PULSE_ON_COMPARE: u32 = 0b1010;
+    pub const DIRECTION: u32 = 0b1011;
     pub const COMBINED_1: u32 = 0b1100;
     pub const COMBINED_2: u32 = 0b1101;
     pub const ASYMMETRIC_1: u32 = 0b1110;
@@ -1889,6 +1897,11 @@ impl Capabilities {
         self.breaks() && self.generation == Generation::Second
     }
 
+    /// Whether it has TIMx_ECR, the pulse on compare and the direction output.
+    fn pulse_on_compare(&self) -> bool {
+        self.up_down && self.channels > 3 && self.generation == Generation::Second
+    }
+
     /// Whether it has the break and dead-time register, the main output
     /// enable and the output idle states.
     fn breaks(&self) -> bool {
@@ -2839,6 +2852,27 @@ struct Request {
     overrun: bool,
 }
 
+/// The dead-times.
+#[derive(Clone, Default)]
+struct DeadTime {
+    /// TIMx_DTR2, of the second generation.
+    dtr2: u32,
+    /// DTG and DTGF as they act, which DTPE has wait for the update event.
+    acting: [u32; 2],
+    /// The dead-times after a rising and after a falling edge of OCxREF in HCLK
+    /// cycles, as of the last drive of the pins.
+    cycles: [u64; 2],
+}
+
+/// The generator of the pulse on compare.
+#[derive(Clone, Default)]
+struct PulseGenerator {
+    /// TIMx_ECR.
+    ecr: u32,
+    /// The cycle at which it last started, while its pulse lasts.
+    started: Option<u64>,
+}
+
 /// A channel, as an output or an input.
 #[derive(Clone)]
 struct Channel {
@@ -3016,20 +3050,15 @@ pub struct Regs {
     /// Whether a trigger has started a pulse in the retriggerable one-pulse
     /// modes, which the next update event ends.
     pulsing: bool,
-    /// TIMx_DTR2, of the second generation.
-    dtr2: u32,
-    /// DTG and DTGF as they act, which DTPE has wait for an update event.
-    dead_acting: [u32; 2],
-    /// The dead-times after a rising and after a falling edge of OCxREF in HCLK
-    /// cycles, as of the last drive of the pins.
-    dead_time: [u64; 2],
-    /// How much longer than it the outputs are inactive before their idle
-    /// levels, in HCLK cycles.
+    dead_time: DeadTime,
+    /// How much longer than the dead-time the outputs are inactive before their
+    /// idle levels, in HCLK cycles.
     resynchronisation: u64,
     /// TRGO and TRGO2, for a timer with MMS and MMS2, and how many cycles their
     /// pulses last.
     triggers: Vec<TriggerOutput>,
     pulse: u64,
+    generator: PulseGenerator,
     /// The OCxREFC as the trigger outputs last saw them, by channel.
     refs_seen: [bool; 6],
 }
@@ -3164,12 +3193,11 @@ impl Regs {
             next_tick: None,
             prescaled: 0,
             pulsing: false,
-            dtr2: 0,
-            dead_acting: [0; 2],
-            dead_time: [0; 2],
+            dead_time: DeadTime::default(),
             resynchronisation: 0,
             triggers,
             pulse: 1,
+            generator: PulseGenerator::default(),
             refs_seen: [false; 6],
         }
     }
@@ -3386,6 +3414,7 @@ impl Regs {
             // One-pulse mode may have stopped the counter.
             self.next_tick = self.running().then(|| at + self.period());
         }
+        self.pulse_generator_follow(cycle);
     }
 
     /// Ticks that only count, `ticks` of them.
@@ -3454,6 +3483,7 @@ impl Regs {
     /// cases, as does the F4's, ES0287 rev 6 section 2.6.3, and the model takes
     /// their comparators to work alike.
     fn tick(&mut self, cycle: u64) {
+        self.pulse_generator_follow(cycle);
         let centre = self.centre();
         let counting_down = self.down;
         // The overflow or the underflow.
@@ -3510,7 +3540,7 @@ impl Regs {
                 self.raise(ccif(index + 1), cycle);
             }
             if matched {
-                self.act_on_match(index);
+                self.act_on_match(index, cycle);
             }
         }
         if past_arr {
@@ -3530,10 +3560,14 @@ impl Regs {
         }
     }
 
-    /// What a compare event on output channel `index` does to OCxREF in the
-    /// output compare modes (section 18.4.7).
-    fn act_on_match(&mut self, index: usize) {
+    /// What a compare event on output channel `index` at `cycle` does to
+    /// OCxREF in the output compare modes (section 18.4.7).
+    fn act_on_match(&mut self, index: usize, cycle: u64) {
         let mode = self.mode(index);
+        if mode == mode::PULSE_ON_COMPARE && self.generator.ecr & PW != 0 {
+            self.generator.started = Some(cycle);
+            self.channels[index].ocref = true;
+        }
         let channel = &mut self.channels[index];
         match mode {
             mode::ACTIVE_ON_MATCH => channel.ocref = true,
@@ -3541,6 +3575,47 @@ impl Regs {
             mode::TOGGLE => channel.ocref = !channel.ocref,
             _ => {}
         }
+    }
+
+    // ---- the pulse on compare ----
+
+    /// The cycle at which the pulse under way ends, which a match on either
+    /// channel makes later: "tPW = PW\[7:0\] x tPWG where tPWG =
+    /// (2(PWPRSC\[2:0\])) x ttim_ker_ck" (RM0456 rev 7 section 54.3.24).
+    // TODO: measure on hardware how long after the match the pulse starts, and
+    // whether the prescaler runs freely, which would shorten it (the model: at
+    // the match, and with a prescaler that starts with it).
+    fn pulse_generator_end(&self) -> Option<u64> {
+        let units =
+            u64::from((self.generator.ecr & PW) >> 16) << ((self.generator.ecr & PWPRSC) >> 24);
+        self.generator.started.map(|start| start + units * self.pulse)
+    }
+
+    /// End the pulse of the generator if it is over at `cycle`: it resets
+    /// OCxREF of both channels, as figure 566 has it.
+    fn pulse_generator_follow(&mut self, cycle: u64) {
+        if self.pulse_generator_end().is_none_or(|end| end > cycle) {
+            return;
+        }
+        self.generator.started = None;
+        for index in self.outputs() {
+            if self.mode(index) == mode::PULSE_ON_COMPARE {
+                self.channels[index].ocref = false;
+            }
+        }
+    }
+
+    /// Take a write of TIMx_ECR (RM0456 rev 7 sections 54.6.25 and 55.5.19).
+    fn ecr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        reserved(value, PW | PWPRSC, "a reserved bit of TIMx_ECR")?;
+        if self.generator.started.is_some() && value != self.generator.ecr {
+            // The manual does not say what becomes of the pulse.
+            return Err(PeripheralFault::Unmodelled {
+                what: "changing the width of a timer's pulse on compare (TIMx_ECR) during a pulse",
+            });
+        }
+        self.generator.ecr = value;
+        Ok(())
     }
 
     /// Compare CNT with each CCRx after a change other than a tick, at
@@ -3563,7 +3638,7 @@ impl Regs {
             if self.flags_counting(self.down) {
                 self.raise(ccif(index + 1), cycle);
             }
-            self.act_on_match(index);
+            self.act_on_match(index, cycle);
         }
     }
 
@@ -3608,6 +3683,9 @@ impl Regs {
         for index in self.outputs() {
             if let Some(level) = self.retriggered(index) {
                 self.channels[index].ocref = level;
+            }
+            if self.mode(index) == mode::DIRECTION {
+                self.channels[index].ocref = self.down;
             }
             let pwm2 = self.pwm2(index);
             let (cnt, down) = (self.cnt, self.down);
@@ -3896,7 +3974,7 @@ impl Regs {
     fn idle_at(&self) -> Option<u64> {
         match self.off {
             Off::Idle => Some(0),
-            Off::IdleFrom(cycle) => Some(cycle + self.dead_time[0] + self.resynchronisation),
+            Off::IdleFrom(cycle) => Some(cycle + self.dead_time.cycles[0] + self.resynchronisation),
             Off::Inactive | Off::Disputed => None,
         }
     }
@@ -4123,7 +4201,8 @@ impl Regs {
         let signalled = self.breaks.iter().filter_map(|brk| brk.signalled_at);
         let breaks = signalled.filter(|&at| at > cycle);
         let breaks = breaks.chain(self.breaks_pending.then_some(self.breaks_at)).min();
-        let pulse = self.pulse_ends().filter(|&end| end > cycle).min();
+        let pulse = self.pulse_ends().chain(self.pulse_generator_end());
+        let pulse = pulse.filter(|&end| end > cycle).min();
         let captures = self.capturing().map(|index| &self.channels[index].filter);
         let triggers = self.slave.inputs.iter().filter(|input| input.used);
         let breaks_in = self.breaks.iter().map(|brk| &brk.filter);
@@ -4137,8 +4216,8 @@ impl Regs {
     /// cycle: DTG and CKD as section 17.4.20 gives them, and DTGF in place of
     /// DTG after a falling edge with DTAE set (RM0456 rev 7 section 54.6.24).
     fn dead_time_of(&self, ck_int: u64) -> [u64; 2] {
-        let [dtg, dtgf] = self.dead_acting;
-        [dtg, if self.dtr2 & DTAE != 0 { dtgf } else { dtg }].map(|setting| {
+        let [dtg, dtgf] = self.dead_time.acting;
+        [dtg, if self.dead_time.dtr2 & DTAE != 0 { dtgf } else { dtg }].map(|setting| {
             let setting = u64::from(setting);
             let units = match setting >> 5 {
                 0..=3 => setting,
@@ -4153,12 +4232,12 @@ impl Regs {
     /// The cycle at which the dead-time of channel `index` ends, whose OCxREF
     /// has become `high`, or low.
     fn settles_at(&self, index: usize, high: bool) -> u64 {
-        self.channels[index].ref_at + self.dead_time[usize::from(!high)]
+        self.channels[index].ref_at + self.dead_time.cycles[usize::from(!high)]
     }
 
     /// Have DTG and DTGF act.
     fn dead_time_take(&mut self) {
-        self.dead_acting = [self.bdtr & DTG, self.dtr2 & DTGF];
+        self.dead_time.acting = [self.bdtr & DTG, self.dead_time.dtr2 & DTGF];
     }
 
     /// Take a write of TIMx_DTR2 (RM0456 rev 7 sections 54.6.24, 56.7.17 and
@@ -4170,7 +4249,7 @@ impl Regs {
         if self.lock_level() >= 1 {
             return Ok(());
         }
-        let changed = value ^ self.dtr2;
+        let changed = value ^ self.dead_time.dtr2;
         if self.running() && changed & DTAE != 0 {
             // Section 54.3.15: "The DTAE bit must be written before enabling
             // the counter and must not be modified while CEN = 1."
@@ -4186,7 +4265,7 @@ impl Regs {
                 what: "changing TIMx_DTR2 DTPE while the counter runs",
             });
         }
-        self.dtr2 = value;
+        self.dead_time.dtr2 = value;
         if value & DTPE == 0 {
             self.dead_time_take();
         }
@@ -4196,7 +4275,7 @@ impl Regs {
     /// Whether an output is to go to an active idle level after dead-times that
     /// differ, of which the manual does not say which one counts.
     fn idles_after_which(&self) -> bool {
-        let [rise, fall] = self.dead_time;
+        let [rise, fall] = self.dead_time.cycles;
         let idles = self.bdtr & (MOE | OSSI) == OSSI && matches!(self.off, Off::IdleFrom(_));
         rise != fall
             && idles
@@ -4268,7 +4347,7 @@ impl Regs {
     fn outputs_drive(&mut self, cx: &mut BusCx) {
         let now = cx.cycle;
         let ck_int = self.timer_clock(cx);
-        self.dead_time = self.dead_time_of(ck_int);
+        self.dead_time.cycles = self.dead_time_of(ck_int);
         self.resynchronisation = 2 * ck_int;
         if self.idles_after_which() {
             cx.fault(PeripheralFault::Unmodelled {
@@ -4333,7 +4412,8 @@ impl Regs {
             reg::AF2 if caps.af2 != 0 => self.af2,
             reg::RCR if caps.rcr != 0 || caps.null_rcr => self.rcr,
             reg::BDTR if caps.breaks() => self.bdtr,
-            reg::DTR2 if caps.second_dead_time() => self.dtr2,
+            reg::DTR2 if caps.second_dead_time() => self.dead_time.dtr2,
+            reg::ECR if caps.pulse_on_compare() => self.generator.ecr,
             reg::DIER => self.dier,
             reg::SR => self.sr,
             reg::EGR => 0,
@@ -4423,6 +4503,7 @@ impl Regs {
             }
             reg::BDTR if caps.breaks() => self.bdtr_write(value, cx)?,
             reg::DTR2 if caps.second_dead_time() => self.dtr2_write(value)?,
+            reg::ECR if caps.pulse_on_compare() => self.ecr_write(value)?,
             reg::DCR if caps.burst => self.dcr_write(value)?,
             reg::AF1 if caps.af1 == Some(0) => {
                 reserved(value, 0, "a reserved TIMx_AF1 value")?;
@@ -4784,7 +4865,7 @@ impl Regs {
         let apb = cx.shared::<Shared>().clocks.divider(self.apb);
         let before = self.break_bits(cycle);
         let old = std::mem::replace(&mut self.bdtr, value);
-        if self.dtr2 & DTPE == 0 {
+        if self.dead_time.dtr2 & DTPE == 0 {
             self.dead_time_take();
         }
         if (old ^ value) & BREAK_BITS != 0 {
@@ -5003,21 +5084,24 @@ impl Regs {
         self.compare();
     }
 
-    /// Refuse an output compare mode OCxM, `mode`, of channel `index`, from 0,
-    /// that is not modelled or that the timer does not have.
-    fn mode_check(&self, index: usize, mode: u32) -> Result<(), PeripheralFault> {
-        let second = self.caps.generation == Generation::Second;
-        let what = match mode {
+    /// Refuse an output compare mode OCxM in `ccmr`, the TIMx_CCMRx, of channel
+    /// `index`, from 0, that is not modelled or that the timer does not have.
+    fn mode_check(&self, index: usize, ccmr: [u32; 3]) -> Result<(), PeripheralFault> {
+        let what = match mode_of(ccmr, index) {
             0b0000..=0b0111 => return Ok(()),
             0b1000 | 0b1001 if self.caps.retriggerable => return Ok(()),
             0b1100 | 0b1101 if self.caps.combined => return Ok(()),
             0b1110 | 0b1111 if self.caps.asymmetric => return Ok(()),
-            // RM0456 rev 7 section 54.6.10.
-            0b1010 if second && matches!(index, 2 | 3) => {
-                "a timer's pulse on compare (TIMx_CCMR2 OCxM 1010)"
-            }
-            0b1011 if second && matches!(index, 2 | 3) => {
-                "a timer's direction output (TIMx_CCMR2 OCxM 1011)"
+            mode::PULSE_ON_COMPARE | mode::DIRECTION
+                if self.caps.pulse_on_compare() && matches!(index, 2 | 3) =>
+            {
+                // OCxCE clears OCxREF until an update event in PWM mode, and
+                // the manual does not say until when in these.
+                if ccmr[index / 2] & ccmr_bit(index + 1, OC1CE) == 0 {
+                    return Ok(());
+                }
+                "the OCREF clear of a timer channel with a pulse on compare or the direction \
+                 (TIMx_CCMR2 OCxCE)"
             }
             _ => "a reserved TIMx_CCMRx OCxM value",
         };
@@ -5089,7 +5173,7 @@ impl Regs {
             if selection != 0 {
                 continue;
             }
-            self.mode_check(index, mode_of(preload, index))?;
+            self.mode_check(index, preload)?;
         }
         self.ccmr_preload = preload;
         self.ccmr_set(ccmr, cx);
@@ -5133,6 +5217,8 @@ impl Regs {
             match mode {
                 mode::FORCE_INACTIVE => channel.ocref = false,
                 mode::FORCE_ACTIVE => channel.ocref = true,
+                // The pulse generator has not set it yet.
+                mode::PULSE_ON_COMPARE if old != mode => channel.ocref = false,
                 // Section 18.4.8: OCxREF changes "when the output compare
                 // mode switches from “frozen” mode to “PWM” mode". RM0456 rev 7
                 // section 54.6.8 adds "from “force active/inactive” mode".

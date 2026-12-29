@@ -2,8 +2,8 @@
 //!
 //! They are of ST's second [`Generation`]: the G0's with more on top, of which
 //! the internal triggers from ITR4 on are modelled. The rest is refused by
-//! name: dithering, the encoders' index input, the combined gated and reset
-//! mode and the pulse on compare. ES0587 rev 6 has no erratum of the
+//! name: dithering, the encoders' index input and the combined gated and
+//! reset mode. ES0587 rev 6 has no erratum of the
 //! timers.
 
 use super::*;
@@ -26,7 +26,8 @@ pub const TIM6: Capabilities = Capabilities {
 };
 
 const DITHERED_CCR: &str = "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone";
-const ENCODER_SETTINGS: &str = "a timer's index input or pulse generator (TIMx_ECR)";
+/// All but the pulse generator in TIMx_ECR.
+const INDEX_INPUT: (u32, u32, &str) = (reg::ECR, 0xFF, "a timer's index input (TIMx_ECR)");
 const INDEX_INTERRUPTS: &str = "a timer's index or index error interrupt (TIMx_DIER)";
 const INDEX_PRELOAD: &str =
     "the preload of a timer's slave mode until an index event (TIMx_SMCR SMSPS)";
@@ -95,7 +96,7 @@ pub const TIM2: Capabilities = Capabilities {
         (reg::CR1, DITHEN, DITHERING),
         (reg::SMCR, SMSPS, INDEX_PRELOAD),
         (reg::DIER, 0b101 << 20, INDEX_INTERRUPTS),
-        (reg::ECR, u32::MAX, ENCODER_SETTINGS),
+        INDEX_INPUT,
         (reg::AF2, u32::MAX, CLEAR_SELECTION),
     ],
     ..g0::TIM2
@@ -396,7 +397,7 @@ pub const TIM1: Capabilities = Capabilities {
         (reg::CCR4, DITHERED, DITHERED_CCR),
         (reg::CCR5, DITHERED, DITHERED_CCR),
         (reg::CCR6, DITHERED, DITHERED_CCR),
-        (reg::ECR, u32::MAX, ENCODER_SETTINGS),
+        INDEX_INPUT,
         (reg::AF1, BREAK_SOURCES, BREAK_SOURCE),
         (reg::AF2, BREAK_SOURCES, BREAK_SOURCE),
         (reg::AF2, OCRSEL, CLEAR_SELECTION),
