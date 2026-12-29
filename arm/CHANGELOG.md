@@ -19,6 +19,7 @@ What changes for users of `microsim-arm`.
   provisional.
 - `Layout::hears_fp_flags` has a peripheral hear the flags of an ARMv8-M core
   with the FPU too. A chip that used it with one did not build.
+- A segment of an image may go on from one memory into the next.
 - `Layout::programs_in_banks` has a peripheral program a memory whose banks
   close one by one, so that the core runs on from the others.
 

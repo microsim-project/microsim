@@ -71,10 +71,16 @@
 // RCC_CIFR whose enables are set (the model does), and MSISRANGE after Stop mode
 // from range 0. Section 11.8.2 has "range 2 (24 MHz)", but gives range 2 16 MHz.
 //!
+//! Standby and Shutdown mode reset RCC, but for the backup domain. RCC_CSR's
+//! MSISSRANGE and MSIKSRANGE select the ranges of MSIS and MSIK after Standby,
+//! until MSIRGSEL is set. After Shutdown, they are in range 4. Shutdown stops
+//! the LSI, and is refused while RCC_BDCR has it on.
+//!
 //! RCC_CSR has the reset flags, which only a power reset clears, or RMVF. The
+//! model has Standby keep them and set none. The
 //! reset sources "act on the NRST pin" (section 11.3.2), so each sets PINRSTF
 //! too.
-// TODO: measure on hardware which flags each reset sets.
+// TODO: measure on hardware which flags each reset sets, and Standby keeps.
 //!
 //! TrustZone is off, so RCC_SECCFGR reads as 0 and ignores writes (section
 //! 11.8.51), as SPRIV in RCC_PRIVCFGR does.
@@ -83,12 +89,11 @@
 //! fractional factor of PLL1, the HSI48, the SHSI, the MSI's PLL mode, its bias
 //! mode and its trimming, that of the HSI16, the clock output
 //! MCO, SysTick on another clock, switching off the clock of a whole
-//! bus, a reset out of Standby or Shutdown mode, setting an enable bit again
-//! before its ready flag drops, privileged access only (RCC_PRIVCFGR's NSPRIV),
-//! reserved values, setting reserved bits, and in RCC_BDCR the LSE's bypass,
-//! its security system and its glitch filter, the HSE as the clock of the RTC
-//! and the TAMP, the clock output LSCO, dividing the LSI, and BDRST while the
-//! LSE runs.
+//! bus, setting an enable bit again before its ready flag drops, privileged
+//! access only (RCC_PRIVCFGR's NSPRIV), reserved values, setting reserved bits,
+//! and in RCC_BDCR the LSE's bypass, its security system and its glitch filter,
+//! the HSE as the clock of the RTC and the TAMP, the clock output LSCO,
+//! dividing the LSI, and BDRST while the LSE runs.
 // TODO: measure on hardware the wait states of RCC_CFGR1 to RCC_CFGR3 during a
 // switch, and of successive accesses to RCC_BDCR and RCC_CSR (sections 11.8.6 to
 // 11.8.8, 11.8.49 and 11.8.50). The model inserts none.
@@ -489,19 +494,28 @@ struct Tree {
     cfgr2: u32,
     cfgr3: u32,
     pll: Pll,
+    /// The ranges of MSIS and MSIK until MSIRGSEL is set. Those of RCC_CSR
+    /// count from the next Standby mode on.
+    first_ranges: [u32; 2],
     /// The system clock in use, as SWS shows it.
     sws: u32,
 }
 
 impl Tree {
-    const RESET: Tree =
-        Tree { cr: CR_RESET, icscr1: ICSCR1_RESET, cfgr2: 0, cfgr3: 0, pll: Pll::RESET, sws: MSIS };
+    const RESET: Tree = Tree {
+        cr: CR_RESET,
+        icscr1: ICSCR1_RESET,
+        cfgr2: 0,
+        cfgr3: 0,
+        pll: Pll::RESET,
+        first_ranges: [4; 2],
+        sws: MSIS,
+    };
 
-    /// The ranges of MSIS and MSIK. RCC_CSR's, which they have until MSIRGSEL
-    /// is set, are both 4 after a reset, and only change after it is set.
+    /// The ranges of MSIS and MSIK.
     fn msi_ranges(self) -> [u32; 2] {
         match self.icscr1 & MSIRGSEL {
-            0 => [4; 2],
+            0 => self.first_ranges,
             _ => [self.icscr1 >> 28, self.icscr1 >> 24 & 0b1111],
         }
     }
@@ -1360,6 +1374,14 @@ impl Peripheral for Rcc {
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         match mode {
+            Some(_)
+                if cx.shared::<Shared>().standby == Some(Reset::Shutdown)
+                    && self.backup.has_lsi_on() =>
+            {
+                refused("Shutdown mode with the LSI on (RCC_BDCR), which stops there")
+            }
+            // They reset RCC.
+            Some(_) if cx.shared::<Shared>().standby.is_some() => Ok(()),
             Some(_) => self.stop(cx),
             None => {
                 self.wake(cx);
@@ -1382,24 +1404,27 @@ impl Peripheral for Rcc {
 
     /// The registers go back to their reset values, but for the reset flags,
     /// and RCC_CR's HSEBYP and HSEEXT, which "are cleared upon power-on reset"
-    /// alone (section 11.8.1), and the backup domain.
+    /// alone (section 11.8.1), and the backup domain. Standby keeps RCC_CSR.
     /// The clock tree and the gates are shared, and the chip puts those back
     /// itself.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if matches!(cause, Reset::Standby | Reset::Shutdown) {
-            return refused("a reset out of Standby or Shutdown mode, which RCC does not model");
+        if matches!(cause, Reset::PowerOn | Reset::Shutdown) {
+            self.csr = 0;
         }
         if cause == Reset::PowerOn {
-            self.csr = 0;
             self.backup.power_on(cx.clock.time_of_edge(cx.cycle));
         }
         self.backup.resume(cx.shared_mut::<Shared>());
-        self.csr = self.csr & RESET_FLAGS | CSR_RESET | flags(cause);
-        let kept = if cause == Reset::PowerOn { 0 } else { self.tree.cr & CR_POWER_ON };
+        if cause != Reset::Standby {
+            self.csr = self.csr & RESET_FLAGS | CSR_RESET | flags(cause);
+        }
+        // Section 11.3.1 has Standby and Shutdown end by a power reset.
+        let off = matches!(cause, Reset::PowerOn | Reset::Standby | Reset::Shutdown);
+        let kept = if off { 0 } else { self.tree.cr & CR_POWER_ON };
         self.tree = Tree { cr: CR_RESET | kept, ..Tree::RESET };
         (self.sw, self.stop_wake_up) = (MSIS, 0);
-        self.msis = self.msi.running(4, Time::ZERO);
-        self.msik = self.msis.clone();
+        let ranges = [self.csr >> 12 & 0b1111, self.csr >> 8 & 0b1111];
+        [self.msis, self.msik] = ranges.map(|range| self.msi.running(range, Time::ZERO));
         self.hsi16 = self.hsi16_off();
         self.hse = Hse::default();
         self.pll1 = pll1_off(self.lock);
@@ -1411,7 +1436,8 @@ impl Peripheral for Rcc {
         Kernels::reset(cx);
         self.reset_enables();
         self.resets.reset();
-        Ok(())
+        // The chip has put its clock back to range 4.
+        self.switch(Tree { first_ranges: ranges, ..self.tree }, cx)
     }
 }
 

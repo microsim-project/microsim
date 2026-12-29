@@ -568,10 +568,8 @@ type Prepare = fn(&mut Bench);
 /// RM0456 rev 7 sections 10.5.2 and 10.7.6 to 10.7.11.
 #[test]
 fn a_mode_that_pwr_does_not_model_is_refused() {
-    let cases: [(u32, Prepare, &str, &'static str); 6] = [
-        (3, |_| {}, "PWR", "Stop 3, Standby or Shutdown mode (PWR_CR1 LPMS)"),
-        (4, |_| {}, "PWR", "Stop 3, Standby or Shutdown mode (PWR_CR1 LPMS)"),
-        (6, |_| {}, "PWR", "Stop 3, Standby or Shutdown mode (PWR_CR1 LPMS)"),
+    let cases: [(u32, Prepare, &str, &'static str); 4] = [
+        (3, |_| {}, "PWR", "Stop 3 mode (PWR_CR1 LPMS)"),
         (
             0,
             |b| {
@@ -648,7 +646,7 @@ fn a_peripheral_at_work_refuses_stop_mode() {
                 b.set(IWDG, 0xCCCC).set(IWDG, 0x5555).set(IWDG + 0x08, 0x800);
             },
             "IWDG",
-            "Stop mode while IWDG_SR shows an update under way",
+            "Stop, Standby or Shutdown mode while IWDG_SR shows an update under way",
         ),
         (
             0,

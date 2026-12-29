@@ -648,6 +648,10 @@ pub struct Description {
     /// only the core reaches.
     #[doc(hidden)]
     pub ccm: Option<(u32, u32)>,
+    /// SRAM2, the memory right after [`Description::ram`], on a chip whose
+    /// Standby mode can keep its pages.
+    #[doc(hidden)]
+    pub sram2: Option<(u32, u32)>,
     /// SRAM4, a memory apart from the others, on a chip that has it.
     #[doc(hidden)]
     pub sram4: Option<(u32, u32)>,
@@ -1395,7 +1399,7 @@ impl Description {
             }
         };
         let flash = memory("flash")?;
-        let has_sram4 = chip.memories.iter().any(|memory| memory.name == "sram4");
+        let has = |name: &str| chip.memories.iter().any(|memory| memory.name == name);
         let (config, reset_hz) = core_config(chip, stops.is_some(), flash.0)?;
         let peripherals = peripherals(family, chip)?;
         let (pins, bonds) = pins(chip, &part.package)?;
@@ -1406,11 +1410,9 @@ impl Description {
             reset_hz,
             flash,
             ram: memory("sram")?,
-            ccm: match chip.memories.iter().any(|memory| memory.name == "ccm") {
-                true => Some(memory("ccm")?),
-                false => None,
-            },
-            sram4: has_sram4.then(|| memory("sram4")).transpose()?,
+            ccm: has("ccm").then(|| memory("ccm")).transpose()?,
+            sram2: has("sram2").then(|| memory("sram2")).transpose()?,
+            sram4: has("sram4").then(|| memory("sram4")).transpose()?,
             gates: gates(family, chip, &peripherals)?,
             routes: routes(family, chip)?,
             nrst: nrst(chip, &pins)?,
@@ -2795,6 +2797,18 @@ fn memories<K>(chip: &Description, builder: &mut Builder<K>) {
     }
     if let Some(base) = chip.family.memory_map.sram_alias {
         builder.alias(base, "ram");
+    }
+    if let Some((base, size)) = chip.sram2 {
+        // A region for each page, as each has a supply of its own.
+        let page_1 = pwr::u5::standby::SRAM2_PAGE_1;
+        let pages =
+            [("sram2 page 1", base, page_1), ("sram2 page 2", base + page_1, size - page_1)];
+        for (name, base, size) in pages {
+            builder.memory(name, base, size, true, 0);
+            if let Some(alias) = chip.family.memory_map.sram_alias {
+                builder.alias(alias + (base - ram), name);
+            }
+        }
     }
     if let Some((base, size)) = chip.sram4 {
         builder.memory("sram4", base, size, true, 0);

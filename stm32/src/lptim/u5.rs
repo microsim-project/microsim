@@ -956,8 +956,10 @@ impl Registers for Regs {
         if self.isr & self.dier != 0 { 1 << self.irq } else { 0 }
     }
 
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        if mode.is_some() && self.enabled.is_some() {
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        // Standby and Shutdown reset it.
+        let standby = cx.shared::<Shared>().standby.is_some();
+        if mode.is_some() && !standby && self.enabled.is_some() {
             return Err(PeripheralFault::Unmodelled {
                 what: "Stop mode with the LPTIM enabled (LPTIM_CR ENABLE), which may count and \
                        wake the chip there",

@@ -27,7 +27,7 @@
 //!   regulator remain "in the same range as in Run mode", and section 10.5.2
 //!   has the chip leave Stop mode in range 4.
 // TODO: measure on hardware: the range after Stop 0 and Stop 1.
-//! - Stop 3, Standby and Shutdown mode
+//! - Stop 3 mode
 //! - a peripheral at work that Stop 0 to 2 may clock on its request (section
 //!   10.7.2): a U(S)ART, an SPI, an I2C, an LPTIM, the GPDMA or the LPDMA
 //! - a mode entered while the voltage or the regulator changes
@@ -103,28 +103,24 @@ impl Pwr {
     pub(super) fn stop_enter(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let mode = self.cr1 & LPMS;
         if mode > STOP_2 {
-            return refused("Stop 3, Standby or Shutdown mode (PWR_CR1 LPMS)");
+            return refused("Stop 3 mode (PWR_CR1 LPMS)");
         }
-        let now = cx.clock.time_of_edge(cx.cycle);
-        let changes_regulator = self.changes_regulator(now);
-        let shared = cx.shared_mut::<Shared>();
-        shared.clocks.settle(now)?;
-        if shared.clocks.is_rising() || changes_regulator {
+        if self.is_changing(cx)? {
             return refused("Stop mode while the voltage or the regulator still changes");
         }
-        if mode != STOP_2 && shared.clocks.range() != RANGE_4 {
+        if mode != STOP_2 && cx.shared::<Shared>().clocks.range() != RANGE_4 {
             return refused(
                 "Stop 0 or Stop 1 mode in voltage range 1 to 3, as RM0456 rev 7 sections 10.5.2 \
                  and 10.7.6 disagree on the range after it",
             );
         }
-        if self.autonomous.iter().any(|&gate| shared.gates.is_held(gate)) {
+        if self.is_autonomous_at_work(cx) {
             return refused(
                 "Stop mode with a U(S)ART, an SPI, an I2C or a DMA at work, which may ask for its \
                  clock there",
             );
         }
-        shared.booster.ready_at = None;
+        cx.shared_mut::<Shared>().booster.ready_at = None;
         self.stopf = true;
         cx.gate(Pwr::stopped(cx), false);
         gate::oscillators_stop(true, cx);

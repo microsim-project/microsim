@@ -28,7 +28,11 @@ What changes for users of `microsim-stm32`.
 - STM32U545: deep sleep is Stop 0, Stop 1 or Stop 2, by PWR_CR1's LPMS, where
   it stopped the run before. The lines of EXTI wake the chip, and so does the
   RTC with RTCAPBAMEN set in RCC_SRDAMR, on MSIS or the HSI16. PWR_CR3's FSTEN
-  is kept. Stop 3, Standby and Shutdown stop the run.
+  is kept. Stop 3 stops the run.
+- STM32U545: LPMS selects Standby and Shutdown too. Standby keeps the pages of
+  SRAM2 that RRSB1 and RRSB2 select, and the chip runs on the ranges of
+  RCC_CSR's MSISSRANGE and MSIKSRANGE after it. The wake-up events, the RTC
+  through WKUP7, a reset and, from Standby, the IWDG end them.
 - STM32U545: PWR has the wake-up events WKUP1 to WKUP8, from their pins and the
   RTC, and the pulls of PWR_PUCRx and PWR_PDCRx, which act while PWR_APCR's APC
   is set.

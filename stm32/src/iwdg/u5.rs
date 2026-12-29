@@ -43,10 +43,15 @@
 //!   while its update is under way, and byte accesses.
 //!
 //! - Stop mode with EWIE set, whose interrupt wakes the chip through EXTI's
-//!   line 25, or while an update is under way
+//!   line 25
+//! - Stop, Standby and Shutdown mode while an update is under way
 //!
-//! In Stop mode, the counter goes on. The option IWDG_STOP, which would freeze
-//! it there, is refused unless as shipped.
+//! In Stop and Standby mode, the counter goes on. The options IWDG_STOP and
+//! IWDG_STDBY, which would freeze it there, are refused unless as shipped.
+//! Standby leaves the registers alone too (section 11.3.1), but the model takes
+//! it to lock them. Shutdown stops the watchdog (table 625), so a hardware
+//! watchdog starts once the chip has left it.
+// TODO: measure on hardware whether Standby locks the registers.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -90,6 +95,9 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
 /// does next, after a write, and when the chip's clock changes, which moves the
 /// cycle at which an LSI edge falls.
 async fn behaviour(cx: Cx<Regs>) {
+    if let Some((Reset::Shutdown, _)) = cx.last_reset() {
+        cx.running().await;
+    }
     cx.access(Regs::start_hardware);
     loop {
         let wake = cx.access(|regs, bus| {
@@ -174,7 +182,8 @@ pub struct Regs {
     counter: Option<Counter>,
     /// The watchdog resets the chip.
     expired: bool,
-    /// Since when the LSI runs for a hardware watchdog, over resets.
+    /// Since when the LSI runs for the watchdog: over Standby, and for a
+    /// hardware watchdog over resets.
     lsi_since: Option<Time>,
 }
 
@@ -222,7 +231,12 @@ impl Regs {
     /// Start a hardware watchdog after a reset. The LSI runs from the first
     /// such reset, and the next ones leave it running.
     fn start_hardware(&mut self, cx: &mut BusCx) {
+        // It runs on from Standby.
+        if self.counter.is_some() {
+            return;
+        }
         if !cx.shared::<Shared>().loaded.hardware_watchdog {
+            self.lsi_since = None;
             return;
         }
         let now = super::Regs::now(cx);
@@ -326,7 +340,9 @@ impl Regs {
             (START, None) => {
                 // Section 11.4.16: "the LSI oscillator is forced on".
                 let now = super::Regs::now(cx);
-                cx.shared_mut::<Shared>().lsi.request(Requester::Iwdg, true, now);
+                let lsi = &mut cx.shared_mut::<Shared>().lsi;
+                lsi.request(Requester::Iwdg, true, now);
+                self.lsi_since = lsi.started();
                 self.start(cx);
             }
             (RELOAD, Some(Counter { count, .. })) if self.refresh.is_none() => {
@@ -455,23 +471,32 @@ impl Registers for Regs {
         if self.ewif && self.ewcr & EWIE != 0 { 1 << self.irq } else { 0 }
     }
 
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         let refusal = match mode {
-            Some(_) if self.ewcr & EWIE != 0 => {
+            // Section 61.3: its interrupts do not wake the chip from Standby.
+            Some(_) if self.ewcr & EWIE != 0 && cx.shared::<Shared>().standby.is_none() => {
                 "Stop mode with the IWDG's early interrupt on (IWDG_EWCR EWIE)"
             }
             Some(_) if !self.updates.is_empty() => {
-                "Stop mode while IWDG_SR shows an update under way"
+                "Stop, Standby or Shutdown mode while IWDG_SR shows an update under way"
             }
             _ => return Ok(false),
         };
         Err(PeripheralFault::Unmodelled { what: refusal })
     }
 
-    /// Every reset stops the watchdog, and one starts a hardware watchdog
-    /// again, for which the LSI runs on unless the power was off.
-    fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
-        let lsi_since = self.lsi_since.filter(|_| cause != Reset::PowerOn);
+    /// Every reset but Standby stops the watchdog, and one starts a hardware
+    /// watchdog again, for which the LSI runs on unless the power was off.
+    fn reset(&mut self, initial: &Self, cause: Reset, cx: &mut BusCx) {
+        if cause == Reset::Standby {
+            self.unlocked = false;
+            if let Some(since) = self.lsi_since {
+                cx.shared_mut::<Shared>().lsi.resume(Requester::Iwdg, since);
+            }
+            return;
+        }
+        let off = matches!(cause, Reset::PowerOn | Reset::Shutdown);
+        let lsi_since = self.lsi_since.filter(|_| !off);
         *self = Regs { lsi_since, ..initial.clone() };
     }
 }

@@ -2509,3 +2509,23 @@ fn an_armv7m_core_reaches_the_chips_peripheral_on_its_private_bus() {
     assert_eq!(mcu.cpu.reg(3), 1);
     assert_eq!(mcu.nets().level(mcu.pad("LED").unwrap()), Level::High);
 }
+
+/// A segment of an image may go on from one memory into the one after it, but
+/// not beyond.
+#[test]
+fn a_segment_loads_into_adjacent_memories() {
+    let build = || {
+        let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
+        builder.memory("flash", FLASH, 0x1000, false, 0xFF).alias(0, "flash");
+        builder.memory("low", RAM, 0x10, true, 0).memory("high", RAM + 0x10, 0x10, true, 0);
+        Standalone::new(builder).unwrap()
+    };
+    let data = |len: u32| (1..=len).map(|byte| byte as u8).collect::<Vec<_>>();
+    let mut mcu = build();
+    mcu.load(&[Segment { addr: RAM + 0x0C, data: data(20) }]).unwrap();
+    for (addr, word) in [(0x08, 0), (0x0C, 0x0403_0201), (0x10, 0x0807_0605), (0x1C, 0x1413_1211)] {
+        assert_eq!(mcu.read(RAM + addr, Size::Word), Ok(word), "{addr:#x}");
+    }
+    let error = build().load(&[Segment { addr: RAM + 0x0C, data: data(21) }]).unwrap_err();
+    assert_eq!(error, microsim_loader::LoadError::OutOfRange { addr: RAM + 0x0C, len: 21 });
+}

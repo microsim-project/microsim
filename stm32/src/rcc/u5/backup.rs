@@ -132,6 +132,11 @@ impl Backup {
         }
     }
 
+    /// Whether RCC_BDCR has the LSI on, by LSION or as RTCCLK.
+    pub fn has_lsi_on(&self) -> bool {
+        self.lsi_since.is_some() || self.rtc_lsi_since.is_some()
+    }
+
     /// When the LSE is, or was, ready, while it runs.
     pub fn lse_ready_at(&self) -> Option<Time> {
         self.lse.as_ref().and_then(Oscillator::ready_at)

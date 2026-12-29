@@ -30,13 +30,14 @@ fn refused(config: Config) -> String {
     }
 }
 
-/// RM0456 rev 7 table 45 and section 2.3.3: flash from 0x0800_0000, and SRAM1
-/// and SRAM2 as 256 Kbytes from 0x2000_0000. DS14216 rev 5 table 2: 512 Kbytes
-/// of flash.
+/// RM0456 rev 7 table 45 and section 2.3.3: flash from 0x0800_0000, SRAM1 of
+/// 192 Kbytes from 0x2000_0000 and SRAM2 of 64 Kbytes after it. DS14216 rev 5
+/// table 2: 512 Kbytes of flash.
 #[test]
 fn the_part_has_the_flash_and_sram_of_its_size() {
     assert_eq!(device().flash, (0x0800_0000, 0x8_0000));
-    assert_eq!(device().ram, (0x2000_0000, 0x4_0000));
+    assert_eq!(device().ram, (0x2000_0000, 0x3_0000));
+    assert_eq!(device().sram2, Some((0x2003_0000, 0x1_0000)));
 }
 
 #[test]

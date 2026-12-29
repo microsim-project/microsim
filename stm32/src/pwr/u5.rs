@@ -26,12 +26,12 @@
 // when the voltage is there.
 //!
 //! DBP lifts the write protection of the backup domain: see [`Shared::dbp`].
-//! PWR_CR1's LPMS selects what deep sleep is: see [`stop`]. RRSB1, RRSB2 and
-//! ULPMEN are for Stop 3 and Standby mode, and are kept. PWR_SR has STOPF,
-//! which CSSF clears.
+//! PWR_CR1's LPMS selects what deep sleep is: see [`stop`] and [`standby`].
+//! ULPMEN, for the power that Stop 3 and Standby mode take, is kept. PWR_SR has
+//! STOPF and SBF, which CSSF clears.
 //!
 //! PWR_CR3's FSTEN has the regulators start faster as the chip wakes. Only a
-//! power-on reset clears it (section 10.10.3).
+//! power-on reset clears it (section 10.10.3), and with it Shutdown.
 //!
 //! PWR_SVMCR's ASV and USV lift the isolation of the parts on VDDA and VDDUSB
 //! (sections 10.4.4 and 10.4.6). They are kept, for the peripherals there, none
@@ -51,12 +51,11 @@
 //!
 //! Not modelled, and a fault: the booster in ranges 3 and 4, a new range or
 //! regulator while the last change goes on, switching off the power of an SRAM,
-//! Stop 3, Standby and Shutdown mode, privileged access only (NSPRIV), the PVD
-//! and the monitors of the other supplies, IO2SV, as the STM32U545's package
-//! has no VDDIO2, reserved bits, accesses with the clock disabled in RCC, byte
-//! and half-word accesses, of which section 10.10 says nothing, and the other
-//! registers, for the memories in Stop mode, the backup domain's supply and the
-//! UCPD.
+//! Stop 3 mode, privileged access only (NSPRIV), the PVD and the monitors of
+//! the other supplies, IO2SV, as the STM32U545's package has no VDDIO2,
+//! reserved bits, accesses with the clock disabled in RCC, byte and half-word
+//! accesses, of which section 10.10 says nothing, and the other registers, for
+//! the memories in Stop mode, the backup domain's supply and the UCPD.
 // TODO: accesses to PWR_CR1, PWR_CR3, PWR_WUCR1 to PWR_WUCR3, PWR_WUSR,
 // PWR_WUSCR, PWR_APCR and the pull registers take 14 AHB cycles more (sections
 // 10.10.1, 10.10.3, 10.10.6 to 10.10.8 and 10.10.18 to 10.10.40). The model has
@@ -68,12 +67,17 @@ use std::task::Waker;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::Time;
+use microsim_core::sim::net::{DriverId, Electrical};
 
 use self::wake_up::WakeUp;
+use super::Standby;
 use super::pulls::Pulls;
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, ramcfg};
+use crate::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, ramcfg, reset,
+};
 
+pub mod standby;
 pub mod stop;
 mod wake_up;
 
@@ -281,8 +285,9 @@ pub struct Pwr {
     /// When the regulator is, or was, the one selected.
     regulator_at: Time,
     fsten: bool,
-    /// PWR_SR's STOPF.
+    /// PWR_SR's STOPF and SBF.
     stopf: bool,
+    sbf: bool,
     wake_up: WakeUp,
     /// PWR_APCR's APC.
     apc: bool,
@@ -290,6 +295,14 @@ pub struct Pwr {
     pulls: Pulls,
     /// The wake-up times of the Stop modes, by regulator.
     wake_up_times: [[stop::WakeUpTimes; 3]; 2],
+    standby_times: standby::WakeUpTimes,
+    /// The SRAMs, and the bits of PWR_CR1 that keep each in Standby.
+    srams: Vec<(u32, u32)>,
+    /// Where the chip stands with Standby or Shutdown, and which it is.
+    standby: Standby,
+    shutdown: bool,
+    /// The driver of [`reset::WOKEN`], and whether it is high.
+    woken: (DriverId, bool),
     /// The gates of the peripherals that may ask for their clocks in Stop mode.
     autonomous: Vec<Gate>,
     /// The last cycle without HCLK, while the chip wakes from Stop mode.
@@ -298,6 +311,8 @@ pub struct Pwr {
 }
 
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let woken = cx.signal(reset::WOKEN);
+    let woken = cx.sim.driver_add(woken, Electrical::PLACEHOLDER);
     let pwr = Pwr {
         base: description.base,
         names: Names::new(description),
@@ -310,10 +325,16 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         regulator_at: Time::ZERO,
         fsten: false,
         stopf: false,
+        sbf: false,
         wake_up: WakeUp::new(chip, cx),
         apc: false,
         pulls: Pulls::new('J', pulls_reserved, chip, cx),
         wake_up_times: stop::WakeUpTimes::new(cx),
+        standby_times: standby::WakeUpTimes::new(cx),
+        srams: standby::srams(chip),
+        standby: Standby::No,
+        shutdown: false,
+        woken: (woken, false),
         autonomous: stop::autonomous(chip, cx),
         starts: None,
         waker: None,
@@ -389,8 +410,32 @@ impl Pwr {
         now < self.regulator_at
     }
 
+    /// Whether the voltage or the regulator still changes.
+    fn is_changing(&self, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let clocks = &mut cx.shared_mut::<Shared>().clocks;
+        clocks.settle(now)?;
+        Ok(clocks.is_rising() || self.changes_regulator(now))
+    }
+
+    /// Whether a peripheral is at work that may ask for its clock in Stop mode.
+    fn is_autonomous_at_work(&self, cx: &BusCx) -> bool {
+        self.autonomous.iter().any(|&gate| cx.shared::<Shared>().gates.is_held(gate))
+    }
+
+    /// Clear the registers that Standby keeps, but for PWR_CR3's FSTEN and
+    /// PWR_SR's SBF.
+    fn kept_clear(&mut self, cx: &mut BusCx) {
+        self.cr1 = 0;
+        self.smps = false;
+        self.wake_up.clear();
+        self.apc = false;
+        self.pulls.clear();
+        self.pulls.apply(false, cx);
+    }
+
     /// Take a new PWR_CR1, section 10.10.1.
-    fn cr1_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn cr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & SRAM_PD != 0 {
             return refused("switching off the power of an SRAM (PWR_CR1 SRAM1PD to SRAM4PD)");
         }
@@ -398,6 +443,7 @@ impl Pwr {
             return refused("setting a reserved bit of PWR_CR1");
         }
         self.cr1 = value;
+        cx.shared_mut::<Shared>().standby = standby::mode(value);
         Ok(())
     }
 
@@ -502,7 +548,7 @@ impl MemoryMapped for Pwr {
                 let smps = self.smps != self.changes_regulator(now);
                 self.vos | flag(ACTVOSRDY, ready) | flag(REGS, smps)
             }
-            reg::SR => flag(STOPF, self.stopf),
+            reg::SR => flag(STOPF, self.stopf) | flag(SBF, self.sbf),
             reg::WUCR1 => self.wake_up.enabled,
             reg::WUCR2 => self.wake_up.low,
             reg::WUCR3 => self.wake_up.selected,
@@ -526,7 +572,7 @@ impl MemoryMapped for Pwr {
         let now = cx.clock.time_of_edge(cx.cycle);
         cx.shared_mut::<Shared>().clocks.settle(now)?;
         match offset {
-            reg::CR1 => self.cr1_write(value),
+            reg::CR1 => self.cr1_write(value, cx),
             reg::CR3 => self.cr3_write(value, cx),
             reg::SVMCR => self.svmcr_write(value),
             reg::VOSR => self.vosr_write(value, cx),
@@ -545,7 +591,9 @@ impl MemoryMapped for Pwr {
                 refused("setting a reserved bit of PWR_SR")
             }
             reg::SR => {
-                self.stopf &= value & CSSF == 0;
+                if value & CSSF != 0 {
+                    (self.stopf, self.sbf) = (false, false);
+                }
                 Ok(())
             }
             reg::WUCR1 => {
@@ -582,12 +630,16 @@ impl Peripheral for Pwr {
     fn poll(&mut self, cx: &mut BusCx) {
         self.wake_up.read(cx);
         self.wake_up_watch(cx);
+        self.standby_follow(cx);
         self.stop_follow(cx);
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         match mode {
-            Some(_) => self.stop_enter(cx),
+            Some(_) => match standby::mode(self.cr1) {
+                Some(cause) => self.standby_enter(cause, cx),
+                None => self.stop_enter(cx),
+            },
             None => self.stop_wake(cx),
         }
     }
@@ -596,19 +648,31 @@ impl Peripheral for Pwr {
         self.waker = Some(waker);
     }
 
-    /// Every reset puts the registers back, but only a power-on reset PWR_CR3's
-    /// FSTEN (section 10.10.3). The chip puts back what is shared.
+    /// Every reset puts the registers back, but for PWR_CR3's FSTEN and
+    /// PWR_SR's SBF, which only a power-on reset clears (sections 10.10.3 and
+    /// 10.10.15), or Shutdown. What Standby keeps, [`standby`] has. Shutdown
+    /// keeps what wakes the chip and the pulls until the wake-up. The chip puts
+    /// back what is shared.
     // TODO: measure on hardware how long the regulator takes to change to the
     // LDO in a reset. The model changes it at once.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.fsten &= cause != Reset::PowerOn;
         (self.stopf, self.starts) = (false, None);
-        (self.cr1, self.svmcr, self.vos) = (0, 0, 0);
-        (self.smps, self.regulator_at) = (false, Time::ZERO);
-        self.wake_up.clear();
-        self.apc = false;
-        self.pulls.clear();
-        self.pulls.apply(false, cx);
+        (self.svmcr, self.vos) = (0, 0);
+        self.regulator_at = Time::ZERO;
+        if matches!(cause, Reset::PowerOn | Reset::Shutdown) {
+            (self.fsten, self.sbf) = (false, false);
+        }
+        if matches!(cause, Reset::Standby | Reset::Shutdown) {
+            self.standby = Standby::Entering;
+            self.shutdown = cause == Reset::Shutdown;
+            if !self.shutdown {
+                self.sbf = true;
+                cx.shared_mut::<Shared>().standby = standby::mode(self.cr1);
+            }
+            return Ok(());
+        }
+        self.standby = Standby::No;
+        self.kept_clear(cx);
         Ok(())
     }
 }

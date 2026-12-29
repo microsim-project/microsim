@@ -100,7 +100,8 @@ checked = true
 # and the OTP area at 0x0BFA_0000, which stop the run when touched.
 [memory]
 flash = { start = 0x0800_0000, checked = true }
-sram = { start = 0x2000_0000, size = 0x4_0000, checked = true }
+sram = { start = 0x2000_0000, size = 0x3_0000, checked = true }
+sram2 = { start = 0x2003_0000, size = 0x1_0000, checked = true }
 sram4 = { start = 0x2800_0000, size = 0x4000, checked = true }
 
 # DS14216 table 2 and section 7: the RET6Q of the NUCLEO-U545RE-Q, E being 512
@@ -2301,6 +2302,100 @@ type = "time"
 typical = "54 us"
 maximum = "70 us"
 conditions = "SMPS, MSI at 1 MHz, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+# DS14216 rev 5 tables 74 and 75: the wake-up times from Standby mode, without
+# SRAM2 and with it, by regulator and by MSIS, and from Shutdown mode.
+
+[parameter."twu(LDO,Standby,MSI4)"]
+type = "time"
+typical = "100 us"
+maximum = "130 us"
+conditions = "LDO, MSI at 4 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Standby,MSI1)"]
+type = "time"
+typical = "210 us"
+maximum = "290 us"
+conditions = "LDO, MSI at 1 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Standby,MSI4,FSTEN0)"]
+type = "time"
+typical = "340 us"
+maximum = "420 us"
+conditions = "LDO, MSI at 4 MHz, FSTEN = 0, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,StandbySRAM2,MSI4)"]
+type = "time"
+typical = "64.5 us"
+maximum = "83 us"
+conditions = "LDO, MSI at 4 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,StandbySRAM2,MSI1)"]
+type = "time"
+typical = "155 us"
+maximum = "240 us"
+conditions = "LDO, MSI at 1 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,StandbySRAM2,MSI4,FSTEN0)"]
+type = "time"
+typical = "64.5 us"
+maximum = "110 us"
+conditions = "LDO, MSI at 4 MHz, FSTEN = 0, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Standby,MSI4)"]
+type = "time"
+typical = "100 us"
+maximum = "130 us"
+conditions = "SMPS, MSI at 4 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Standby,MSI1)"]
+type = "time"
+typical = "210 us"
+maximum = "290 us"
+conditions = "SMPS, MSI at 1 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Standby,MSI4,FSTEN0)"]
+type = "time"
+typical = "340 us"
+maximum = "420 us"
+conditions = "SMPS, MSI at 4 MHz, FSTEN = 0, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,StandbySRAM2,MSI4)"]
+type = "time"
+typical = "61.5 us"
+maximum = "80 us"
+conditions = "SMPS, MSI at 4 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,StandbySRAM2,MSI1)"]
+type = "time"
+typical = "150 us"
+maximum = "240 us"
+conditions = "SMPS, MSI at 1 MHz, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,StandbySRAM2,MSI4,FSTEN0)"]
+type = "time"
+typical = "61.5 us"
+maximum = "80 us"
+conditions = "SMPS, MSI at 4 MHz, FSTEN = 0, VDD = 3 V"
+checked = true
+
+[parameter."twu(Shutdown)"]
+type = "time"
+typical = "610 us"
+maximum = "710 us"
+conditions = "MSI at 4 MHz, VDD = 3 V"
 checked = true
 
 # DS14216 rev 5 table 83: the MSI's frequency in range 4, which it resets to, and
