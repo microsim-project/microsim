@@ -497,3 +497,137 @@ fn inexact_and_underflow_follow_the_exact_product() {
         assert_eq!(flags & UFC != 0, underflow, "{a:08x} * {b:08x}: {flags:#x}");
     }
 }
+
+/// The rounding modes that instructions of FPv5 name, and the integer that
+/// each rounds to.
+type Directed = (Rounding, fn(f32) -> f32);
+const DIRECTED: [Directed; 5] = [
+    (Rounding::NearestAway, f32::round),
+    (Rounding::Nearest, f32::round_ties_even),
+    (Rounding::Plus, f32::ceil),
+    (Rounding::Minus, f32::floor),
+    (Rounding::Zero, f32::trunc),
+];
+
+/// The value of `a` for FPRoundInt() and FPToFixedDirected(): half of the
+/// values are small and near a tie, where the modes differ.
+fn near_an_integer(values: &mut Values) -> u32 {
+    if values.next() & 1 == 0 {
+        return values.value();
+    }
+    let quarters = (values.next() % 65) as f32 / 4.0 - 8.0;
+    values.near(quarters.to_bits())
+}
+
+/// DDI 0553B.z section E2.1.171, FPRoundInt(): each mode rounds as the
+/// host does. The result keeps the sign when it is zero, and Inexact is raised
+/// only with `exact`, for a result that is not the operand.
+#[test]
+fn round_int_rounds_as_each_mode_says() {
+    let mut values = Values(0x0BAD_CAFE_1234_5679);
+    for _ in 0..100_000 {
+        let a = near_an_integer(&mut values);
+        let x = f32::from_bits(a);
+        for (rounding, host) in DIRECTED {
+            let (result, flags) = run(RN, |fp| fp.round_int(a, Some(rounding), true));
+            check_against_host("round_int", result, host(x), &[a]);
+            if !x.is_nan() {
+                assert_eq!(result >> 31, a >> 31, "{rounding:?} {a:08x}");
+                assert_eq!(flags, if host(x) == x { 0 } else { IXC }, "{rounding:?} {a:08x}");
+                let quiet = run(RN, |fp| fp.round_int(a, Some(rounding), false));
+                assert_eq!(quiet, (result, 0));
+            }
+        }
+        for (fpscr, (_, host)) in [RN, RP, RM, RZ].into_iter().zip(&DIRECTED[1..]) {
+            let (result, _) = run(fpscr, |fp| fp.round_int(a, None, false));
+            check_against_host("round_int", result, host(x), &[a]);
+        }
+    }
+}
+
+/// DDI 0553B.z sections E2.1.165 and E2.1.171: "a NaN is propagated as for
+/// normal arithmetic", and a denormal is flushed to zero as FPSCR selects.
+#[test]
+fn round_int_takes_nans_and_denormals_as_arithmetic_does() {
+    let round = |fpscr, a| run(fpscr, |fp| fp.round_int(a, Some(Rounding::Plus), true));
+    assert_eq!(round(0, 0x7F80_0001), (0x7FC0_0001, IOC));
+    assert_eq!(round(0, 0xFFC0_0001), (0xFFC0_0001, 0));
+    assert_eq!(round(DN, 0xFFC0_0001), (DEFAULT_NAN, 0));
+    assert_eq!(round(0, 1), (0x3F80_0000, IXC));
+    assert_eq!(round(FZ, 1), (0, IDC));
+    assert_eq!(round(FZ, NEG | 1), (NEG, IDC));
+}
+
+/// DDI 0553B.z section E2.1.177, FPToFixedDirected(): each mode rounds as
+/// the host does. A result out of range saturates and raises Invalid Operation,
+/// and so does a NaN, which gives 0. Otherwise a rounded one raises Inexact.
+#[test]
+fn conversions_to_integers_round_as_the_instruction_says() {
+    let mut values = Values(0x5EED_0000_1234_5677);
+    for _ in 0..100_000 {
+        let a = near_an_integer(&mut values);
+        let x = f32::from_bits(a);
+        for (rounding, host) in DIRECTED {
+            // The host's conversions saturate, and give 0 for a NaN.
+            let integer = host(x);
+            let (signed, unsigned) = (integer as i32 as u32, integer as u32);
+            let flags = |fits: bool| match (fits, integer == x) {
+                (false, _) => IOC,
+                (true, exact) => {
+                    if exact {
+                        0
+                    } else {
+                        IXC
+                    }
+                }
+            };
+            let fits = (-2147483648.0..2147483648.0).contains(&integer);
+            let result = run(RN, |fp| fp.fp_to_int_directed(a, false, rounding));
+            assert_eq!(result, (signed, flags(fits)), "s32 {rounding:?} {a:08x}");
+            let fits = (0.0..4294967296.0).contains(&integer);
+            let result = run(RN, |fp| fp.fp_to_int_directed(a, true, rounding));
+            assert_eq!(result, (unsigned, flags(fits)), "u32 {rounding:?} {a:08x}");
+        }
+    }
+}
+
+/// DDI 0553B.z sections E2.1.156 to E2.1.160, FPMaxNum() and FPMinNum(): "Treat
+/// a single quiet-NaN as -Infinity", or for the minimum as +Infinity. A
+/// signalling NaN, or two quiet ones, propagate. Of two zeros the maximum is
+/// the one with the "most positive sign".
+#[test]
+fn max_num_and_min_num_prefer_a_number_to_a_quiet_nan() {
+    const ONE: u32 = 0x3F80_0000;
+    const INF: u32 = 0x7F80_0000;
+    const QNAN: u32 = 0x7FC0_0001;
+    const SNAN: u32 = 0x7F80_0001;
+    // a, b, FPSCR, the maximum, the minimum, and the flags of both.
+    let cases = [
+        (ONE, NEG | ONE, 0, ONE, NEG | ONE, 0),
+        (NEG | INF, INF, 0, INF, NEG | INF, 0),
+        (0, NEG, 0, 0, NEG, 0),
+        (NEG, NEG, 0, NEG, NEG, 0),
+        (0, 0, 0, 0, 0, 0),
+        (QNAN, ONE, 0, ONE, ONE, 0),
+        (QNAN, NEG | INF, 0, NEG | INF, NEG | INF, 0),
+        (QNAN, NEG, DN, NEG, NEG, 0),
+        (QNAN, 0xFFC0_0002, 0, QNAN, QNAN, 0),
+        (QNAN, 0xFFC0_0002, DN, DEFAULT_NAN, DEFAULT_NAN, 0),
+        (SNAN, ONE, 0, QNAN, QNAN, IOC),
+        (QNAN, SNAN | 2, 0, QNAN | 2, QNAN | 2, IOC),
+        (1, 2, 0, 2, 1, 0),
+        (NEG | 1, 2, FZ, 0, NEG, IDC),
+        (QNAN, NEG | 1, FZ, NEG, NEG, IDC),
+        (ONE, 1, FZ, ONE, 0, IDC),
+    ];
+    for (a, b, fpscr, max, min, flags) in cases {
+        let case = format!("{a:08x} {b:08x} with {fpscr:08x}");
+        assert_eq!(run(fpscr, |fp| fp.max_num(a, b)), (max, flags), "maximum of {case}");
+        assert_eq!(run(fpscr, |fp| fp.min_num(a, b)), (min, flags), "minimum of {case}");
+        // Two quiet NaNs give the first, all else goes either way round.
+        if max != QNAN || flags != 0 {
+            assert_eq!(run(fpscr, |fp| fp.max_num(b, a)), (max, flags), "maximum of {case}");
+            assert_eq!(run(fpscr, |fp| fp.min_num(b, a)), (min, flags), "minimum of {case}");
+        }
+    }
+}

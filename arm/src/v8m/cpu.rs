@@ -2,8 +2,7 @@
 //! it, without the Security Extension: the Thumb-2 instruction set and the
 //! ARMv8-M exception model.
 //!
-//! With the DSP extension, and the registers, loads, stores and transfers
-//! of the floating-point extension, FPv5-SP.
+//! With the DSP extension and the floating-point extension, FPv5-SP.
 //!
 //! Instruction semantics follow the ARMv8-M Architecture Reference Manual
 //! (DDI 0553B.z), and what it leaves to the implementation the Cortex-M33
@@ -17,9 +16,7 @@
 //! Cycle counts are provisional. 100230 0004-00 gives none, and none are
 //! measured: see [`cycles`].
 //
-// TODO:
-// - The floating-point data processing.
-// - The Security Extension.
+// TODO: the Security Extension.
 
 use std::convert::Infallible;
 
@@ -30,6 +27,7 @@ use super::scs::{self, Scs};
 use crate::deep_sleep::DeepSleep;
 use crate::faults::Fault;
 use crate::step::{self, Cx, Finished, Stepping, Waiting};
+use crate::thumb2::float::Timing;
 use crate::thumb2::it::ItState;
 use crate::thumb2::memory::{Access, Split, Then};
 use crate::thumb2::{
@@ -66,6 +64,11 @@ pub mod cycles {
     /// From an instruction that returns from an exception to the first
     /// instruction of the next handler, when the core goes straight there.
     pub const TAIL_CHAIN: Cycles = 6;
+    /// A floating-point multiply that accumulates, fused or not (100166
+    /// 0001-04 table 7-1, as for VDIV and VSQRT).
+    pub const FP_ACCUMULATE: Cycles = 3;
+    /// VDIV and VSQRT.
+    pub const FP_DIVIDE: Cycles = 14;
     /// Exception entry that stacks the floating-point state too, with lazy
     /// stacking off.
     pub const FP_ENTRY: Cycles = 29;
@@ -1163,8 +1166,15 @@ impl Cpu {
         }
         self.fp_enabled_check()?;
         match op {
+            // The instructions that only run outside an IT block are
+            // UNPREDICTABLE in one. The Cortex-M33 runs them as conditional
+            // ones (100230 0004-00 section C.7).
             0b10_0000..=0b10_1111 if op2 & 0x10 == 0 => {
-                Err(self.unsupported("floating-point data processing, which is not modelled yet"))
+                Ok(match float::v5_data_processing(self, op1, op2)? {
+                    Timing::Single => cycles::PLAIN,
+                    Timing::Accumulate => cycles::FP_ACCUMULATE,
+                    Timing::DivideOrRoot => cycles::FP_DIVIDE,
+                })
             }
             // Bit 12, T, selects only data processing.
             _ if op1 & 0x1000 != 0 => Err(self.undefined()),

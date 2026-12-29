@@ -28,13 +28,17 @@ pub(crate) const DEFAULT_NAN: u32 = 0x7FC0_0000;
 /// The half-precision default NaN.
 const DEFAULT_NAN_16: u32 = 0x7E00;
 
-/// FPSCR.RMode (DDI 0403E.e A2.5.3).
+/// A rounding mode: those of FPSCR.RMode (DDI 0403E.e A2.5.3), and the one
+/// that only instructions of FPv5 select.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Rounding {
+    /// To nearest, ties to even.
     Nearest,
     Plus,
     Minus,
     Zero,
+    /// To nearest, ties away from zero, only to an integer.
+    NearestAway,
 }
 
 /// What VCMP and VCMPE find: the flags of DDI 0403E.e table A2-4, as N, Z,
@@ -314,6 +318,7 @@ impl Fp {
             Rounding::Plus => (error != Error::Nothing && !value.sign, !value.sign),
             Rounding::Minus => (error != Error::Nothing && value.sign, value.sign),
             Rounding::Zero => (false, false),
+            Rounding::NearestAway => unreachable!("FPSCR does not select it"),
         };
         if round_up {
             int_mant += 1;
@@ -517,6 +522,23 @@ impl Fp {
         round_zero: bool,
     ) -> u32 {
         let rounding = if round_zero { Rounding::Zero } else { self.rounding };
+        self.fp_to_fixed_rounded(a, size, frac_bits, unsigned, rounding)
+    }
+
+    /// FPToFixedDirected(): `a` as a 32-bit integer, rounded as `rounding`
+    /// says, whatever FPSCR selects.
+    pub(crate) fn fp_to_int_directed(&mut self, a: u32, unsigned: bool, rounding: Rounding) -> u32 {
+        self.fp_to_fixed_rounded(a, 32, 0, unsigned, rounding)
+    }
+
+    fn fp_to_fixed_rounded(
+        &mut self,
+        a: u32,
+        size: u32,
+        frac_bits: u32,
+        unsigned: bool,
+        rounding: Rounding,
+    ) -> u32 {
         let x = self.unpack(a);
         let (min, max): (i128, i128) = if unsigned {
             (0, (1 << size) - 1)
@@ -524,8 +546,7 @@ impl Fp {
             (-(1 << (size - 1)), (1 << (size - 1)) - 1)
         };
         let saturate = |value: i128| value.clamp(min, max) as u32 & (((1u64 << size) - 1) as u32);
-        // The magnitude, rounded down, and the error.
-        let (magnitude, error): (i128, Error) = match x.kind {
+        let (int_result, inexact) = match x.kind {
             Kind::Quiet | Kind::Signalling => {
                 self.flags |= IOC;
                 return 0;
@@ -536,49 +557,69 @@ impl Fp {
                 return saturate(if x.sign { min } else { max });
             }
             Kind::Finite { exp, mant } => {
-                let exp = exp + frac_bits as i32;
-                if exp >= 0 {
-                    // 24 bits shifted by 40 are past any 33-bit range.
-                    (i128::from(mant) << exp.min(40), Error::Nothing)
-                } else {
-                    let shift = (-exp).min(64);
-                    let mant = u128::from(mant);
-                    let rest = mant & ((1 << shift) - 1);
-                    let half = 1 << (shift - 1);
-                    let error = match rest.cmp(&half) {
-                        _ if rest == 0 => Error::Nothing,
-                        std::cmp::Ordering::Less => Error::BelowHalf,
-                        std::cmp::Ordering::Equal => Error::Half,
-                        std::cmp::Ordering::Greater => Error::AboveHalf,
-                    };
-                    ((mant >> shift) as i128, error)
-                }
+                to_integer(x.sign, exp + frac_bits as i32, mant, rounding)
             }
         };
-        // RoundDown() of the signed value, and the error above it.
-        let (int_result, error) = match (x.sign, error) {
-            (false, _) | (true, Error::Nothing) => {
-                (if x.sign { -magnitude } else { magnitude }, error)
-            }
-            (true, Error::BelowHalf) => (-magnitude - 1, Error::AboveHalf),
-            (true, Error::AboveHalf) => (-magnitude - 1, Error::BelowHalf),
-            (true, Error::Half) => (-magnitude - 1, Error::Half),
-        };
-        let round_up = match rounding {
-            Rounding::Nearest => {
-                error == Error::AboveHalf || error == Error::Half && int_result & 1 != 0
-            }
-            Rounding::Plus => error != Error::Nothing,
-            Rounding::Minus => false,
-            Rounding::Zero => error != Error::Nothing && int_result < 0,
-        };
-        let int_result = int_result + i128::from(round_up);
         if int_result < min || int_result > max {
             self.flags |= IOC;
-        } else if error != Error::Nothing {
+        } else if inexact {
             self.flags |= IXC;
         }
         saturate(int_result)
+    }
+
+    /// FPRoundInt(): `a` rounded to an integer, in floating point, as
+    /// `rounding` says, or without it as FPSCR selects. Only with `exact` does
+    /// a result that is not `a` raise Inexact.
+    pub(crate) fn round_int(&mut self, a: u32, rounding: Option<Rounding>, exact: bool) -> u32 {
+        let x = self.unpack(a);
+        match x.kind {
+            Kind::Quiet | Kind::Signalling => self.process_nan(x, a),
+            Kind::Infinity => a,
+            Kind::Zero => zero(x.sign),
+            // An integer already.
+            Kind::Finite { exp, .. } if exp >= 0 => a,
+            Kind::Finite { exp, mant } => {
+                let rounding = rounding.unwrap_or(self.rounding);
+                let (integer, inexact) = to_integer(x.sign, exp, mant, rounding);
+                if exact && inexact {
+                    self.flags |= IXC;
+                }
+                if integer == 0 {
+                    return zero(x.sign);
+                }
+                self.round(Exact { sign: x.sign, exp: 0, mant: integer.unsigned_abs() }, SINGLE)
+            }
+        }
+    }
+
+    /// FPMaxNum(): the larger of `a` and `b`, +0 being larger than -0. A
+    /// quiet NaN gives way to a number.
+    pub(crate) fn max_num(&mut self, a: u32, b: u32) -> u32 {
+        self.extreme_num(a, b, true)
+    }
+
+    /// FPMinNum(): the smaller of `a` and `b`, -0 being smaller than +0. A
+    /// quiet NaN gives way to a number.
+    pub(crate) fn min_num(&mut self, a: u32, b: u32) -> u32 {
+        self.extreme_num(a, b, false)
+    }
+
+    fn extreme_num(&mut self, a: u32, b: u32, largest: bool) -> u32 {
+        let (x, y) = (self.unpack(a), self.unpack(b));
+        // A denormal that was flushed is a zero.
+        let value = |x: Unpacked, bits| if x.kind == Kind::Zero { zero(x.sign) } else { bits };
+        match (x.kind, y.kind) {
+            (Kind::Quiet, _) if !y.is_nan() => return value(y, b),
+            (_, Kind::Quiet) if !x.is_nan() => return value(x, a),
+            _ => {}
+        }
+        if let Some(nan) = self.process_nans(&[(x, a), (y, b)]) {
+            return nan;
+        }
+        // Between two zeros the sign decides.
+        let key = |x: Unpacked| (order(x), !x.sign);
+        if (key(x) > key(y)) == largest { value(x, a) } else { value(y, b) }
     }
 
     /// FixedToFP(): the low `size` bits of `a`, signed or not, divided by 2
@@ -657,6 +698,45 @@ impl Fp {
 fn finite(exp: i32, mant: u64) -> Kind {
     let shift = mant.leading_zeros() as i32 - 40;
     Kind::Finite { exp: exp - shift, mant: mant << shift }
+}
+
+/// The value of `mant` times 2 to the `exp`, negative with `sign`, rounded
+/// to an integer, and whether that changed it.
+fn to_integer(sign: bool, exp: i32, mant: u64, rounding: Rounding) -> (i128, bool) {
+    // The magnitude, rounded down, and the error.
+    let (magnitude, error): (i128, Error) = if exp >= 0 {
+        // 24 bits shifted by 40 are past any 33-bit range.
+        (i128::from(mant) << exp.min(40), Error::Nothing)
+    } else {
+        let shift = (-exp).min(64);
+        let mant = u128::from(mant);
+        let rest = mant & ((1 << shift) - 1);
+        let half = 1 << (shift - 1);
+        let error = match rest.cmp(&half) {
+            _ if rest == 0 => Error::Nothing,
+            std::cmp::Ordering::Less => Error::BelowHalf,
+            std::cmp::Ordering::Equal => Error::Half,
+            std::cmp::Ordering::Greater => Error::AboveHalf,
+        };
+        ((mant >> shift) as i128, error)
+    };
+    // RoundDown() of the signed value, and the error above it.
+    let (integer, error) = match (sign, error) {
+        (false, _) => (magnitude, error),
+        (true, Error::Nothing) => (-magnitude, error),
+        (true, Error::BelowHalf) => (-magnitude - 1, Error::AboveHalf),
+        (true, Error::AboveHalf) => (-magnitude - 1, Error::BelowHalf),
+        (true, Error::Half) => (-magnitude - 1, Error::Half),
+    };
+    let inexact = error != Error::Nothing;
+    let round_up = match rounding {
+        Rounding::Nearest => error == Error::AboveHalf || error == Error::Half && integer & 1 != 0,
+        Rounding::Plus => inexact,
+        Rounding::Minus => false,
+        Rounding::Zero => inexact && integer < 0,
+        Rounding::NearestAway => error == Error::AboveHalf || error == Error::Half && integer >= 0,
+    };
+    (integer + i128::from(round_up), inexact)
 }
 
 fn zero(sign: bool) -> u32 {

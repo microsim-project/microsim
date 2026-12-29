@@ -75,7 +75,15 @@ fn the_arithmetic_program_computes_what_the_host_does_with_the_cortex_m4_s_fpu()
     }
 }
 
-/// Built for `thumbv8m.main`, at three optimisation levels.
+/// Built for the Cortex-M33 with its FPU, at three optimisation levels.
+#[test]
+fn the_arithmetic_program_computes_what_the_host_does_with_the_cortex_m33_s_fpu() {
+    for name in ["arith-m33f-O0.elf", "arith-m33f-Os.elf", "arith-m33f-O2.elf"] {
+        run_arith(Machine::cortex_m33(), name);
+    }
+}
+
+/// Built for `thumbv8m.main` without the FPU, at three optimisation levels.
 #[test]
 fn the_arithmetic_program_computes_what_the_host_does_on_a_cortex_m33() {
     for name in ["arith-m33-O0.elf", "arith-m33-Os.elf", "arith-m33-O2.elf"] {

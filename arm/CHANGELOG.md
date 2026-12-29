@@ -7,6 +7,10 @@ What changes for users of `microsim-arm`.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0 and `microsim-loader` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.
+- An ARMv8-M core with the FPU runs FPv5-SP's data processing, with VSEL,
+  VMAXNM, VMINNM, VRINT and the VCVT with a rounding mode that it adds to
+  FPv4-SP. It stopped the run before. The cycles are the Cortex-M4's, and
+  provisional.
 
 ## 0.2.0
 

@@ -8,7 +8,7 @@ use microsim_core::ComponentFault;
 
 use super::memory::{Access, Then};
 use super::{PC, Raised, SP, Thumb2};
-use crate::softfloat::{self, Fp};
+use crate::softfloat::{self, Fp, Rounding};
 
 /// FPSCR's fields: N, Z, C and V, AHP, DN, FZ and RMode, IDC, and the
 /// other cumulative exception flags (DDI 0403E.e A2.5.3). The rest is
@@ -378,4 +378,82 @@ fn other<C: Thumb2>(
     core.s()[d] = result;
     *core.fpscr() |= fp.flags;
     Ok(timing)
+}
+
+/// A data-processing instruction of FPv5-SP: those of FPv4-SP, and the ones
+/// it adds (DDI 0553B.z section C2.3.1.1.3). FPv5 has single precision only
+/// here, as the Cortex-M33 does.
+pub(crate) fn v5_data_processing<C: Thumb2>(
+    core: &mut C,
+    op1: u32,
+    op2: u32,
+) -> Result<Timing, C::Trap> {
+    let (vd, vn, vm) = (op2 >> 12 & 0xF, op1 & 0xF, op2 & 0xF);
+    let d = (vd << 1 | op1 >> 6 & 1) as usize;
+    let n = (vn << 1 | op2 >> 7 & 1) as usize;
+    let m = (vm << 1 | op2 >> 5 & 1) as usize;
+    let (op, top) = (op2 & 0x40 != 0, op2 & 0x80 != 0);
+    let opc1 = op1 >> 4 & 0b1011;
+    // Bit 12 of op1 selects the instructions that have no condition.
+    let unconditional = op1 & 0x1000 != 0;
+    let rounds = !unconditional && opc1 == 0b1011 && op && matches!(vn, 0b0110 | 0b0111);
+    if !unconditional && !rounds {
+        return data_processing(core, op1, op2);
+    }
+    // sz selects double precision.
+    if op2 & 0x100 != 0 {
+        return Err(core.undefined());
+    }
+    let directed = match vn & 3 {
+        0b00 => Rounding::NearestAway,
+        0b01 => Rounding::Nearest,
+        0b10 => Rounding::Plus,
+        _ => Rounding::Minus,
+    };
+    let operation: fn(&mut Fp, u32, u32, Rounding) -> u32 = match (unconditional, opc1) {
+        // VRINTR, VRINTZ and VRINTX (C2.4.460 to C2.4.462).
+        (false, _) => match (vn, top) {
+            (0b0110, false) => |fp, _, sm, _| fp.round_int(sm, None, false),
+            (0b0110, true) => |fp, _, sm, _| fp.round_int(sm, Some(Rounding::Zero), false),
+            (_, false) => |fp, _, sm, _| fp.round_int(sm, None, true),
+            // VCVT between double and single precision.
+            (_, true) => return Err(core.undefined()),
+        },
+        // VSEL (C2.4.471), which only moves the bits.
+        (true, 0b0000..=0b0011) if !op => {
+            let apsr = core.apsr();
+            let flag = |bit: u32| apsr >> bit & 1 != 0;
+            let (negative, zero, overflow) = (flag(31), flag(30), flag(28));
+            let holds = match opc1 {
+                0b00 => zero,
+                0b01 => overflow,
+                0b10 => negative == overflow,
+                _ => !zero && negative == overflow,
+            };
+            if holds { |_, sn, _, _| sn } else { |_, _, sm, _| sm }
+        }
+        // VMAXNM and VMINNM (C2.4.370 and C2.4.375).
+        (true, 0b1000) if op => |fp, sn, sm, _| fp.min_num(sn, sm),
+        (true, 0b1000) => |fp, sn, sm, _| fp.max_num(sn, sm),
+        // VRINTA, VRINTN, VRINTP and VRINTM (C2.4.456 to C2.4.459).
+        (true, 0b1011) if op && !top && vn >> 2 == 0b10 => {
+            |fp, _, sm, rounding| fp.round_int(sm, Some(rounding), false)
+        }
+        // VCVTA, VCVTN, VCVTP and VCVTM (C2.4.331 and C2.4.333 to C2.4.335),
+        // signed with bit 7 set.
+        (true, 0b1011) if op && vn >> 2 == 0b11 => {
+            if top {
+                |fp, _, sm, rounding| fp.fp_to_int_directed(sm, false, rounding)
+            } else {
+                |fp, _, sm, rounding| fp.fp_to_int_directed(sm, true, rounding)
+            }
+        }
+        _ => return Err(core.undefined()),
+    };
+    core.fp_begin()?;
+    let (sn, sm) = (core.s()[n], core.s()[m]);
+    let mut fp = Fp::new(*core.fpscr());
+    core.s()[d] = operation(&mut fp, sn, sm, directed);
+    *core.fpscr() |= fp.flags;
+    Ok(Timing::Single)
 }

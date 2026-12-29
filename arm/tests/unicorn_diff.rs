@@ -1027,6 +1027,38 @@ fn random_fp_data_processing(rng: &mut Rng) -> Item {
     Item::Code(code)
 }
 
+/// A data-processing instruction that FPv5-SP adds, on random S registers,
+/// then a VMOV of its result to a core register (DDI 0553B.z section
+/// C2.3.1.1.3).
+///
+/// VRINTR and VRINTX take the rounding mode from FPSCR, which Unicorn keeps at
+/// its reset value: see [`random_fp_data_processing`].
+fn random_fpv5_data_processing(rng: &mut Rng) -> Item {
+    let s = |rng: &mut Rng| rng.below(32);
+    let (sd, sn, sm) = (s(rng), s(rng), s(rng));
+    let (vd, d) = (sd >> 1, sd & 1);
+    let op2 = vd << 12 | 0x0A00 | (sm & 1) << 5 | sm >> 1;
+    let code = match rng.below(4) {
+        // VSEL.
+        0 => [0xFE00 | d << 6 | rng.below(4) << 4 | sn >> 1, op2 | (sn & 1) << 7],
+        // VMAXNM and VMINNM.
+        1 => [0xFE80 | d << 6 | sn >> 1, op2 | (sn & 1) << 7 | rng.below(2) << 6],
+        // VRINTA to VRINTM, and VCVTA to VCVTM.
+        2 => {
+            let (convert, mode) = (rng.below(2), rng.below(4));
+            let signed = convert & rng.below(2);
+            [0xFEB8 | d << 6 | convert << 2 | mode, op2 | signed << 7 | 0x40]
+        }
+        // VRINTR, VRINTZ and VRINTX.
+        _ => {
+            let (opc2, top) = [(0b0110, 0), (0b0110, 1), (0b0111, 0)][rng.below(3) as usize];
+            [0xEEB0 | d << 6 | opc2, op2 | top << 7 | 0x40]
+        }
+    };
+    let read_back = [0xEE10 | vd, rng.dest() << 12 | 0x0A10 | d << 7];
+    Item::Code([code, read_back].concat())
+}
+
 /// Write the halfwords of `value` as a word.
 fn word(value: u32) -> [u16; 2] {
     [value as u16, (value >> 16) as u16]
@@ -1065,6 +1097,17 @@ fn random_armv8m_program(seed: u64, instructions: usize) -> Vec<u8> {
     random_program_with(seed, instructions, |rng| match rng.below(12) {
         0 => random_acquire_or_release(rng),
         _ => random_armv7m_item(rng, true),
+    })
+}
+
+/// A random program of mostly the data processing of the Cortex-M33's FPU, as
+/// [`random_fpv4_program`] makes for the Cortex-M4.
+fn random_fpv5_program(seed: u64, instructions: usize) -> Vec<u8> {
+    random_program_with(seed, instructions, |rng| match rng.below(8) {
+        0 | 1 => random_fp_data_processing(rng),
+        2..=4 => random_fpv5_data_processing(rng),
+        5 => random_fp(rng, false),
+        _ => random_armv7m_item(rng, false),
     })
 }
 
@@ -1258,6 +1301,20 @@ fn random_instruction_streams_run_on_armv8m_as_on_unicorn() {
         let image = random_armv8m_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 5_000);
         let steps = compare::<v8m::Cpu>(&format!("random-m33-{seed}"), &image);
         assert!(steps > 3_000, "seed {seed} ended after only {steps} instructions");
+        total += steps;
+    }
+    println!("compared {total} random instructions");
+}
+
+#[test]
+#[ignore = "needs the Unicorn tracer"]
+#[expect(clippy::print_stdout, reason = "tells whoever runs the test how much it compared")]
+fn random_floating_point_streams_run_on_armv8m_as_on_unicorn() {
+    let mut total = 0;
+    for seed in 1..=40u64 {
+        let image = random_fpv5_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 3_000);
+        let steps = compare::<v8m::Cpu>(&format!("random-fpv5-{seed}"), &image);
+        assert!(steps > 2_000, "seed {seed} ended after only {steps} instructions");
         total += steps;
     }
     println!("compared {total} random instructions");

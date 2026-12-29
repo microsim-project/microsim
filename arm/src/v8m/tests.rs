@@ -22,6 +22,7 @@ type M33 = Machine<Cpu>;
 
 mod exceptions;
 mod fp;
+mod fp_data_processing;
 mod mpu;
 
 /// A core that stops on a HardFault, for code without handlers.
@@ -294,18 +295,14 @@ fn the_private_peripheral_bus_faults_outside_the_system_control_space() {
 #[test]
 fn instructions_that_are_not_modelled_fault_by_name() {
     let security = "a register of the Non-secure state, of the Security Extension";
-    let cases: [(&[u8], &str); 4] = [
+    let cases: [(&[u8], &str); 2] = [
         (thumb_asm!(cpu = "cortex-m33", "mrs r0, msp_ns"), security),
         (thumb_asm!(cpu = "cortex-m33", "msr control_ns, r0"), security),
-        (thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vadd.f32 s0, s1, s2"), FP),
-        (thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vmaxnm.f32 s0, s1, s2"), FP),
     ];
     for (elf, what) in cases {
         assert_eq!(unsupported(&code(elf)), what);
     }
 }
-
-const FP: &str = "floating-point data processing, which is not modelled yet";
 
 // ---- instructions that differ from ARMv7-M ----
 

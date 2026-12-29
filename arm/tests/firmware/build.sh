@@ -22,8 +22,12 @@ for opt in O0 Os O2; do
         $LINK -o "arith-m4f-$opt.elf" start.S ../../../firmware/arith.c
 done
 
-# The same for the Cortex-M33, without the FPU, whose data processing has no
-# model yet.
+# The same for the Cortex-M33, with its FPU and without.
+for opt in O0 Os O2; do
+    arm-none-eabi-gcc -mcpu=cortex-m33 -mfpu=fpv5-sp-d16 -mfloat-abi=hard -mthumb \
+        -ffp-contract=off -"$opt" -Wall -Wextra \
+        $LINK -o "arith-m33f-$opt.elf" start.S ../../../firmware/arith.c
+done
 for opt in O0 Os O2; do
     arm-none-eabi-gcc -mcpu=cortex-m33 -mfloat-abi=soft -mthumb -"$opt" -Wall -Wextra \
         $LINK -o "arith-m33-$opt.elf" start.S ../../../firmware/arith.c
