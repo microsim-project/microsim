@@ -65,6 +65,7 @@ mod rtc;
 mod signal_interrupt;
 mod supply;
 mod tamp;
+mod trigger;
 
 // These are public for `microsim-py32`, whose chips share models with these,
 // and for tests. They are no part of the API, and may change in any release.
@@ -216,9 +217,9 @@ pub struct Shared {
     /// The port of each of EXTI's lines on a pin, if there is one for the value
     /// in EXTI_EXTICRx.
     pub exti_ports: [Option<char>; 16],
-    /// The lines of EXTI whose edges trigger a channel of the U5's GPDMA and
-    /// LPDMA, one bit each.
-    pub exti_triggers: [u16; 2],
+    /// The lines of EXTI whose edges trigger a peripheral of the U5, one bit
+    /// each, by the peripheral's base address.
+    pub exti_triggers: BTreeMap<u32, u16>,
     pub rtc: rcc::RtcDomain,
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
     /// RCC refuses to change RTCCLK then (see [`rtc`]).
@@ -395,7 +396,7 @@ impl Shared {
             lsco: None,
             dma: dmamux::Routes::default(),
             exti_ports: [Some('A'); 16],
-            exti_triggers: [0; 2],
+            exti_triggers: BTreeMap::new(),
             rtc: rcc::RtcDomain::default(),
             rtc_needs_clock: false,
             tamp_needs_clock: false,

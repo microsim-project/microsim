@@ -60,6 +60,7 @@
 //! aborts the entry then, whatever the NVIC has enabled (RM0490 rev 6 table 28,
 //! note 2).
 
+use std::collections::BTreeMap;
 use std::iter;
 use std::ops::{Bound, RangeBounds};
 
@@ -733,7 +734,7 @@ impl Regs {
                         what: "an EXTI_EXTICRx value of no port of the chip",
                     });
                 }
-                self.exticr_write(offset, merge, cx.shared::<Shared>().exti_triggers)?;
+                self.exticr_write(offset, merge, &cx.shared::<Shared>().exti_triggers)?;
             }
             reg::IMR1 => {
                 // Section 14.5.12: the reserved bits "must be kept at reset
@@ -774,21 +775,21 @@ impl Regs {
         Ok(())
     }
 
-    /// Write EXTI_EXTICRx, where `triggers` are the lines that trigger the U5's
-    /// DMAs.
+    /// Write EXTI_EXTICRx, where `triggers` has the lines that trigger the U5's
+    /// peripherals.
     fn exticr_write(
         &mut self,
         offset: u32,
         merge: impl Fn(u32) -> u32,
-        triggers: [u16; 2],
+        triggers: &BTreeMap<u32, u16>,
     ) -> Result<(), PeripheralFault> {
         let index = ((offset - reg::EXTICR1) / 4) as usize;
         let new = merge(self.exticr[index]);
         let changes = new ^ self.exticr[index];
-        let triggers = u32::from(triggers[0] | triggers[1]) >> (4 * index);
+        let triggers = triggers.values().fold(0, |all, lines| all | lines) >> (4 * index);
         if (0..4).any(|line| triggers >> line & 1 != 0 && changes >> (8 * line) & 0xFF != 0) {
             return Err(PeripheralFault::Unmodelled {
-                what: "changing EXTI_EXTICRx for a line that triggers an enabled DMA channel",
+                what: "changing EXTI_EXTICRx for a line that triggers a DMA or another peripheral",
             });
         }
         self.exticr[index] = new;

@@ -5,9 +5,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
-use super::{
-    BY, CPHA, CPOL, CSTART, Frame, MASRX, MBR, MIDI, MSSI, Pin, Pins, Regs, SSOM, SUSP, refused,
-};
+use super::{BY, CPHA, CPOL, Frame, MASRX, MBR, MIDI, MSSI, Pin, Pins, Regs, SSOM, SUSP, refused};
 use crate::supply;
 
 /// SPE was cleared, so the frames stopped short.
@@ -145,10 +143,14 @@ impl<'a> Shifter<'a> {
             self.at(start).await?;
             let next = self.cx.access(|regs, bus| {
                 regs.noting(bus, |regs, bus| {
-                    regs.next().unwrap_or_else(|fault| {
+                    let next = regs.next().unwrap_or_else(|fault| {
                         bus.fault(fault);
                         Next::Wait
-                    })
+                    });
+                    if matches!(next, Next::Suspended) {
+                        regs.over(bus);
+                    }
+                    next
                 })
             });
             let frame = match next {
@@ -252,8 +254,6 @@ impl Regs {
             // Section 68.8.1: "the CSTART bit is reset at the end of the
             // current frame and communication is suspended."
             self.flags |= SUSP;
-            self.cr1 &= !CSTART;
-            self.is_over = true;
             return Ok(Next::Suspended);
         }
         if self.is_crc_next() {

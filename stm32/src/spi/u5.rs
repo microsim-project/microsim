@@ -74,8 +74,15 @@
 // Not in the model: section 2.18.5, SPE set at the instant that NSS becomes
 // active, which leaves SPE set.
 //!
-//! Not modelled, and a fault: TI mode, the RDY signal, the triggers of the
-//! autonomous mode, BPASS, the CRC with LSBFRST, a packet of more than half a
+//! Triggers (section 68.4.15): with TRIGEN an edge of the trigger that
+//! SPI_AUTOCR's TRIGSEL selects sets CSTART. It does nothing during a transfer,
+//! and after one the fault is that of CSTART.
+// TODO: check on hardware that a trigger during a transfer has no effect after
+// it, which no document says.
+//!
+//! Not modelled, and a fault: TI mode, the RDY signal, BPASS, a trigger for a
+//! target and those of the comparators, the clock stopped while a trigger is
+//! awaited, the CRC with LSBFRST, a packet of more than half a
 //! FIFO, access to the FIFOs by less than a frame, a write to SPI_TXDR with SPE
 //! clear, with TxFIFO full or in a receive-only mode, and changes of TSIZE,
 //! HDDIR and the CRC's bits in SPI_CR1 while SPE is set.
@@ -98,6 +105,8 @@ use target::Target;
 use crate::clocks::{Apb, apb_of};
 use crate::dmamux::Requests;
 use crate::gate::{Gate, Hold};
+use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
+use crate::trigger::{Input, Triggers};
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
     input_signal,
@@ -192,9 +201,39 @@ const IER_BITS: u32 = 0x3FF;
 /// The flags that SPI_IFCR clears, with TIFRE.
 const CLEARED: u32 = 0xBF8;
 
-/// SPI_AUTOCR, section 68.8.8.
+// SPI_AUTOCR, section 68.8.8.
+pub const TRIGSEL: u32 = 0xF << 16;
+pub const TRIGPOL: u32 = 1 << 20;
 pub const TRIGEN: u32 = 1 << 21;
 const AUTOCR_BITS: u32 = 0x3F << 16;
+
+/// The triggers of SPI1 and SPI2 that have a model, by TRIGSEL: table 699.
+const TRIGGERS: &[(u32, Input)] = &[
+    (0, Input::Signal("GPDMA1_CH0_TC")),
+    (1, Input::Signal("GPDMA1_CH1_TC")),
+    (2, Input::Signal("GPDMA1_CH2_TC")),
+    (3, Input::Signal("GPDMA1_CH3_TC")),
+    (4, Input::Exti(4)),
+    (5, Input::Exti(9)),
+    (6, Input::Signal("LPTIM1_CH1")),
+    (7, Input::Signal("LPTIM2_CH1")),
+    (10, Input::Signal(ALARM_TRIGGERS[0])),
+    (11, Input::Signal(WAKE_UP)),
+];
+
+/// Those of SPI3: table 700.
+const SPI3_TRIGGERS: &[(u32, Input)] = &[
+    (0, Input::Signal("LPDMA1_CH0_TC")),
+    (1, Input::Signal("LPDMA1_CH1_TC")),
+    (2, Input::Signal("LPDMA1_CH2_TC")),
+    (3, Input::Signal("LPDMA1_CH3_TC")),
+    (4, Input::Exti(4)),
+    (5, Input::Exti(8)),
+    (6, Input::Signal("LPTIM1_CH1")),
+    (7, Input::Signal("LPTIM3_CH1")),
+    (10, Input::Signal(ALARM_TRIGGERS[0])),
+    (11, Input::Signal(WAKE_UP)),
+];
 
 /// The DMA requests, in the order of [`Requests`].
 const TX: usize = 0;
@@ -239,6 +278,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     });
     let sck_out = cx.signal(&format!("{name}_SCK"));
     let requests = Requests::add(name, cx);
+    let is_limited = name == "SPI3";
+    let inputs = if is_limited { SPI3_TRIGGERS } else { TRIGGERS };
+    let triggers = Triggers::new(description.base, "an SPI's trigger", inputs, cx);
     let &[irq] = description.interrupts.as_slice() else {
         panic!("an SPI interface has one interrupt")
     };
@@ -250,8 +292,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         irq,
         pins: Pins { sck, mosi, miso, nss, sck_out },
         requests,
+        triggers,
         apb,
-        is_limited: name == "SPI3",
+        is_limited,
         cr1: 0,
         tsize: 0,
         cfg1: CFG1_RESET,
@@ -286,6 +329,11 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 /// Shift a transfer once it is started, or follow a controller.
 async fn behaviour(cx: Cx<Regs>) {
     loop {
+        cx.access(|regs, bus| {
+            if let Err(fault) = regs.noting(bus, Regs::trigger_take) {
+                bus.fault(fault);
+            }
+        });
         if cx.regs(|regs| regs.is_started()) {
             // Clearing SPE, or a mode fault, stops the frames, and the pins
             // with them.
@@ -297,8 +345,9 @@ async fn behaviour(cx: Cx<Regs>) {
             continue;
         }
         let nss = cx.regs(|regs| regs.watched_nss());
-        let nss_changed = nss.map(|net| cx.changed(net));
-        if first(nss_changed.into_iter().chain([cx.written()])).await.0 == 0 && nss.is_some() {
+        let nets = nss.into_iter().chain(cx.regs(|regs| regs.triggers.net()));
+        let changes = nets.map(|net| cx.changed(net));
+        if first(changes.chain([cx.written()])).await.0 == 0 && nss.is_some() {
             cx.access(Regs::nss_check);
         }
     }
@@ -341,6 +390,7 @@ pub struct Regs {
     irq: u32,
     pins: Pins,
     requests: Requests,
+    triggers: Triggers,
     /// The APB it is on.
     apb: Apb,
     is_limited: bool,
@@ -543,7 +593,7 @@ impl Regs {
             if received.is_some_and(|received| received != self.crc.expected(frame.bits)) {
                 self.flags |= CRCE;
             }
-            self.transfer_end();
+            self.transfer_end(cx);
             return;
         }
         self.done += u32::from(self.tsize > 0);
@@ -566,16 +616,58 @@ impl Regs {
             }
         }
         if is_last && !self.has_crc() {
-            self.transfer_end();
+            self.transfer_end(cx);
         }
     }
 
     /// TSIZE frames, and the CRC, are through: section 68.8.1 has CSTART
     /// cleared "when end of transfer (EOT) flag is set".
-    fn transfer_end(&mut self) {
+    fn transfer_end(&mut self, cx: &mut BusCx) {
         self.flags |= EOT;
+        self.over(cx);
+    }
+
+    /// The transfer is over, and took what triggers came during it.
+    fn over(&mut self, cx: &mut BusCx) {
+        if let Err(fault) = self.triggers.take(cx) {
+            cx.fault(fault);
+        }
         self.cr1 &= !CSTART;
         self.is_over = true;
+    }
+
+    // ---- the triggers ----
+
+    /// Watch the trigger that SPI_AUTOCR selects, if SPE and TRIGEN are set.
+    fn trigger_select(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let is_on = self.is_on() && self.autocr & TRIGEN != 0;
+        if is_on && !self.is_master() {
+            // Section 68.8.1 has CSTART as the "master transfer start".
+            return refused("the trigger of an SPI target (SPI_AUTOCR TRIGEN)");
+        }
+        let id = (self.autocr & TRIGSEL) >> TRIGSEL.trailing_zeros();
+        self.triggers.select(is_on.then_some((id, self.autocr & TRIGPOL != 0)), cx)
+    }
+
+    /// Take the trigger's edges up to now, between transfers, one of which sets
+    /// CSTART.
+    fn trigger_take(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if !self.triggers.take(cx)? {
+            return Ok(());
+        }
+        self.start_check()?;
+        self.cr1 |= CSTART;
+        Ok(())
+    }
+
+    /// A fault if a controller cannot start a transfer after the last.
+    fn start_check(&self) -> Result<(), PeripheralFault> {
+        if self.is_over || self.flags & SUSP != 0 {
+            return refused(
+                "setting an SPI's CSTART after a transfer without clearing SUSP and SPE",
+            );
+        }
+        Ok(())
     }
 
     // ---- the flags ----
@@ -684,7 +776,13 @@ impl Regs {
         let hold = if self.is_target() {
             Hold::Unstoppable("stopping the clock of an SPI target with SPE set")
         } else if !self.is_started() && !self.closing {
-            Hold::Idle
+            match self.triggers.net() {
+                // Section 68.4.15 has it ask for its clock at the trigger.
+                Some(_) if !self.is_over => {
+                    Hold::Unstoppable("stopping the clock of an SPI that waits for its trigger")
+                }
+                _ => Hold::Idle,
+            }
         } else if self.pclk > 1 {
             Hold::Unstoppable("stopping the clock of a busy SPI with an APB prescaler above 1")
         } else {
@@ -748,6 +846,10 @@ impl Regs {
             cx.report(Finding::erratum(cx.time(), by));
         }
         let was_on = self.is_on();
+        // No trigger can set CSTART without SPE.
+        if let Err(fault) = self.triggers.select(None, cx) {
+            cx.fault(fault);
+        }
         self.flags |= MODF;
         self.cr1 &= !(SPE | IOLOCK);
         // While it is known which pins it drove.
@@ -849,10 +951,8 @@ impl Regs {
             // enabled only".
             return refused("setting an SPI's CSTART with SPE clear");
         }
-        if starts && self.is_master() && (self.is_over || self.flags & SUSP != 0) {
-            return refused(
-                "setting an SPI's CSTART after a transfer without clearing SUSP and SPE",
-            );
+        if starts && self.is_master() {
+            self.start_check()?;
         }
         if value & CSUSP != 0 && !(on && self.is_started()) {
             return refused("setting an SPI's CSUSP without a controller's transfer under way");
@@ -881,6 +981,7 @@ impl Regs {
         }
         if on != was_on {
             self.switch(cx);
+            self.trigger_select(cx)?;
         } else if !on {
             self.rest_pins(cx);
         }
@@ -1033,12 +1134,18 @@ impl Regs {
             reg::IFCR if value & !CLEARED != 0 => return refused(RESERVED),
             reg::IFCR => self.flags &= !value,
             reg::AUTOCR if value & !AUTOCR_BITS != 0 => return refused(RESERVED),
-            reg::AUTOCR if value & TRIGEN != 0 => {
-                return refused("an SPI's trigger (SPI_AUTOCR TRIGEN)");
+            reg::AUTOCR => {
+                // Section 68.8.8: TRIGPOL and TRIGSEL "can be written only when
+                // SPE = 0".
+                let writable = if self.is_on() { TRIGEN } else { u32::MAX };
+                let old = self.autocr;
+                self.autocr = old & !writable | value & writable;
+                if self.autocr != old {
+                    return self.trigger_select(cx);
+                }
             }
-            // SPE protects these three (sections 68.8.8, 68.8.11 and 68.8.14).
-            reg::AUTOCR | reg::CRCPOLY | reg::UDRDR if self.is_on() => {}
-            reg::AUTOCR => self.autocr = value,
+            // SPE protects these two (sections 68.8.11 and 68.8.14).
+            reg::CRCPOLY | reg::UDRDR if self.is_on() => {}
             reg::TXDR => return self.txdr_write(value, size),
             reg::CRCPOLY => self.crcpoly = value,
             reg::UDRDR => self.udrdr = value,
@@ -1098,7 +1205,7 @@ impl Registers for Regs {
             shared.clocks.pclk_hold(false);
         }
         self.clone_from(initial);
-        Ok(())
+        self.triggers.select(None, cx)
     }
 }
 

@@ -21,6 +21,7 @@ use crate::stm32u545::{Config, Param, Standalone, device};
 
 mod dma;
 mod target;
+mod triggers;
 
 /// RM0456 rev 7 table 6.
 const SPI1: u32 = 0x4001_3000;
@@ -1381,7 +1382,6 @@ fn what_is_not_modelled_is_refused() {
         (reg::IER, 1 << 10, RESERVED),
         (reg::IFCR, 1 << 0, RESERVED),
         (reg::AUTOCR, 1, RESERVED),
-        (reg::AUTOCR, TRIGEN, "an SPI's trigger (SPI_AUTOCR TRIGEN)"),
     ] {
         assert_eq!(b.refused(offset, value), refusal);
     }

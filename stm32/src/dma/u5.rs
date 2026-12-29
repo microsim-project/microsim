@@ -87,9 +87,8 @@ use crate::dmamux::Progress;
 use crate::exti::Source;
 use crate::gate::{Gate, Hold};
 use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
-use crate::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, Pin, Shared, dmamux,
-};
+use crate::trigger::exti_pin;
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux};
 
 mod arbiter;
 mod channel;
@@ -431,18 +430,6 @@ fn events(lpdma: bool) -> Vec<(u32, &'static str, u32)> {
 /// manual names `gpdma1_ch0_tc`.
 fn event_of(dma: &str, x: u32) -> String {
     format!("{dma}_CH{x}_TC")
-}
-
-/// The pin that EXTI's `line` is on. Section 23.3.2: "The EXTI mux outputs are
-/// available as output signals from the EXTI to trigger other peripherals,
-/// whatever the masking".
-fn exti_pin(line: usize, shared: &Shared) -> Result<Pin, &'static str> {
-    let port = shared.exti_ports[line].and_then(|port| shared.inputs.get(&port));
-    let port = port.ok_or("a DMA trigger on an EXTI line of a port that the chip lacks")?;
-    if port.reads_nothing(line) || port.reserved[line].is_some() {
-        return Err("a DMA trigger on an EXTI line whose pin is in analog mode or not a GPIO");
-    }
-    Ok(port.pins[line])
 }
 
 /// Add the GPDMA or the LPDMA, by its kind.
@@ -816,7 +803,7 @@ impl Regs {
             Source::Pin(exti_pin(id as usize, cx.shared())?)
         } else {
             let net = self.triggers.iter().find(|&&(known, _)| known == id).map(|&(_, net)| net);
-            Source::Signal(net.ok_or("a DMA trigger that is reserved or has no model (TRIGSEL)")?)
+            Source::Signal(net.ok_or("a trigger that is reserved or has no model (TRIGSEL)")?)
         };
         Ok(match &channel.trigger {
             Some(trigger) if trigger.watches(source, falling) => channel.trigger.clone(),
@@ -1096,7 +1083,7 @@ impl Regs {
         let selected = self.channels.iter().filter(|channel| channel.enabled());
         let selected = selected.filter_map(|channel| Some(channel.selected_trigger()?.0));
         let lines = selected.filter(|&id| id < self.exti_lines()).fold(0, |all, id| all | 1 << id);
-        cx.shared_mut::<Shared>().exti_triggers[usize::from(self.lpdma)] = lines;
+        cx.shared_mut::<Shared>().exti_triggers.insert(self.base, lines);
         let working = self.channels.iter().any(|channel| channel.enabled() && !channel.suspended);
         let hold = if working { Hold::Working("a DMA") } else { Hold::Idle };
         cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);

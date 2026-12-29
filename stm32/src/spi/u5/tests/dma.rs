@@ -5,27 +5,27 @@ use crate::dma::u5 as dma;
 use crate::dma::u5::reg as dma_reg;
 
 /// RM0456 rev 7 table 6.
-const GPDMA1: u32 = 0x4002_0000;
-const LPDMA1: u32 = 0x4602_5000;
+pub const GPDMA1: u32 = 0x4002_0000;
+pub const LPDMA1: u32 = 0x4602_5000;
 const AHB3ENR: u32 = 0x4602_0C94;
 /// SRAM1 and SRAM4.
-const SOURCE: u32 = 0x2000_1000;
-const DESTINATION: u32 = 0x2000_1800;
-const LP_SOURCE: u32 = 0x2800_0000;
-const LP_DESTINATION: u32 = 0x2800_0100;
+pub const SOURCE: u32 = 0x2000_1000;
+pub const DESTINATION: u32 = 0x2000_1800;
+pub const LP_SOURCE: u32 = 0x2800_0000;
+pub const LP_DESTINATION: u32 = 0x2800_0100;
 
 /// A channel's transfer of `bytes` in items of `width`.
-struct Item {
-    tr1: u32,
-    request: u32,
-    from: u32,
-    to: u32,
-    bytes: u32,
+pub struct Item {
+    pub tr1: u32,
+    pub request: u32,
+    pub from: u32,
+    pub to: u32,
+    pub bytes: u32,
 }
 
 impl Bench {
     /// Enable channel `x` of the DMA at `base`.
-    fn channel(&mut self, base: u32, x: u32, item: &Item) {
+    pub fn channel(&mut self, base: u32, x: u32, item: &Item) {
         let base = base + dma_reg::STRIDE * x;
         self.poke(base + dma_reg::TR1, item.tr1).poke(base + dma_reg::TR2, item.request);
         self.poke(base + dma_reg::SAR, item.from).poke(base + dma_reg::DAR, item.to);

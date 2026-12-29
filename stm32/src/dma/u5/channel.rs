@@ -2,17 +2,16 @@
 
 use std::collections::VecDeque;
 
-use microsim_core::Finding;
 use microsim_core::peripheral::{BusCx, Size};
-use microsim_core::sim::Time;
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::NetId;
 
 use super::{
     BNDT, BRC, BRDDEC, BREQ, BRSDEC, DBX, DDEC, DHX, DINC, DREQ, DTEF, DTEIE, EN, FIFOL, HTF, HTIE,
     IDLEF, LA, PACK, PAM, SBX, SDEC, SINC, SUSP, SUSPF, SUSPIE, SWREQ, TCF, TCIE, TOF, TOIE,
     TRIGPOL, TRIGSEL, UB1, ULEF, ULEIE, UPDATES, USEF, USEIE,
 };
-use crate::exti::{Seen, Source};
+use crate::exti::Source;
+use crate::trigger::Edges;
 
 /// The registers that a linked-list item holds, in the order of its data
 /// structure, with the bit of CxLLR that says that it has each (RM0456 rev 7
@@ -86,12 +85,7 @@ pub struct Link {
 /// The events of a trigger, as a channel takes them (figure 69).
 #[derive(Clone, Debug)]
 pub struct Trigger {
-    source: Source,
-    /// What it has seen of that, and up to when.
-    seen: Seen,
-    until: Time,
-    /// The level that its edge goes to.
-    to: Level,
+    edges: Edges,
     /// A hit lets the transfer that it conditions go on.
     pub fired: bool,
     /// Another hit waits for that transfer to end.
@@ -99,49 +93,27 @@ pub struct Trigger {
 }
 
 impl Trigger {
-    /// Watch `source` from now on, for falling edges or for rising ones. A pin
-    /// at an unclear level is a finding.
+    /// Watch `source` from now on, for falling edges or for rising ones.
     pub fn new(source: Source, falling: bool, cx: &mut BusCx) -> Self {
-        let to = if falling { Level::Low } else { Level::High };
-        let until = cx.time();
-        let (_, seen) = Seen::changes(None, cx.nets, source, until, until);
-        let trigger = Trigger { source, seen, until, to, fired: false, memorised: false };
-        trigger.level_check(source.level_at(cx.nets, until), until, cx);
-        trigger
+        let edges = Edges::new(source, falling, "a DMA trigger", cx);
+        Trigger { edges, fired: false, memorised: false }
     }
 
     pub fn net(&self) -> NetId {
-        self.source.net()
+        self.edges.net()
     }
 
     /// Whether it watches `source` for falling edges, or for rising ones.
     pub fn watches(&self, source: Source, falling: bool) -> bool {
-        self.net() == source.net() && (self.to == Level::Low) == falling
+        self.edges.watches(source, falling)
     }
 
-    fn level_check(&self, level: Level, time: Time, cx: &mut BusCx) {
-        if matches!(self.source, Source::Pin(_))
-            && let Some(finding) = Finding::unclear_input(level, self.net(), time, "a DMA trigger")
-        {
-            cx.report(finding);
-        }
-    }
-
-    /// Take the edges up to now, and say whether there was one, and whether one
-    /// was lost.
+    /// Take the edges up to now, and say whether the source changed, and
+    /// whether an edge was lost.
     fn follow(&mut self, cx: &mut BusCx) -> (bool, bool) {
-        let to = self.to;
-        let now = cx.time();
-        let (changes, seen) = Seen::changes(Some(self.seen), cx.nets, self.source, self.until, now);
-        (self.seen, self.until) = (seen, now);
-        for change in &changes {
-            self.level_check(change.to, change.time, cx);
-        }
-        let changed = !changes.is_empty();
-        let changes = changes.into_iter();
-        let edges = changes.filter(|change| change.to == to && change.from.bit().is_some());
+        let (changed, edges) = self.edges.take(cx);
         let mut lost = false;
-        for _ in 0..edges.count() {
+        for _ in 0..edges {
             if self.fired {
                 lost |= self.memorised;
                 self.memorised = true;

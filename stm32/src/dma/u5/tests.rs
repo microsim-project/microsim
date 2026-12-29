@@ -1327,7 +1327,7 @@ fn the_pin_of_an_exti_line_is_a_trigger() {
 #[test]
 fn an_exti_line_keeps_its_pin_while_a_channel_waits_for_it() {
     let mut b = Bench::new();
-    let analog = "a DMA trigger on an EXTI line whose pin is in analog mode or not a GPIO";
+    let analog = "a trigger on an EXTI line whose pin is in analog mode or not a GPIO";
     b.gpdma().as_(0, WORDS, SWREQ | 3 << 16 | 0b01 << 24).point(0, SOURCE, DESTINATION, 4);
     assert_eq!(b.gpdma().refused(0, reg::CR, EN), analog);
 
@@ -1337,7 +1337,7 @@ fn an_exti_line_keeps_its_pin_while_a_channel_waits_for_it() {
     b.set(EXTI_EXTICR1, 2 << 24).set(EXTI_EXTICR1, 1 << 24);
     b.gpdma().enable(0);
     b.set(EXTI_EXTICR1, 1 << 24 | 1 << 16);
-    let kept = "changing EXTI_EXTICRx for a line that triggers an enabled DMA channel";
+    let kept = "changing EXTI_EXTICRx for a line that triggers a DMA or another peripheral";
     assert_eq!(what(b.mcu.write(EXTI_EXTICR1, Size::Word, 0).unwrap_err()), kept);
     let cycle = b.mcu.cycles();
     b.mcu.drive(pin, Drive::High);
@@ -1356,7 +1356,7 @@ fn a_trigger_in_analog_mode_is_refused_at_its_edge() {
     b.or(GPIOB, 0b11 << 6);
     b.mcu.drive(pin, Drive::High);
     let until = b.mcu.cycles() + 100;
-    let analog = "a DMA trigger on an EXTI line whose pin is in analog mode or not a GPIO";
+    let analog = "a trigger on an EXTI line whose pin is in analog mode or not a GPIO";
     assert_eq!(b.refused_by(until), analog);
 }
 
@@ -1403,7 +1403,7 @@ fn a_trigger_without_a_model_is_refused() {
         let tr2 = SWREQ | id << 16 | 0b01 << 24;
         b.gpdma().as_(0, WORDS, tr2).point(0, SOURCE, DESTINATION, 4);
         let what = b.gpdma().refused(0, reg::CR, EN);
-        assert_eq!(what, "a DMA trigger that is reserved or has no model (TRIGSEL)");
+        assert_eq!(what, "a trigger that is reserved or has no model (TRIGSEL)");
     }
 }
 
