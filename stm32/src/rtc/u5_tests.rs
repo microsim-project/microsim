@@ -277,6 +277,68 @@ fn alarm_b_sets_alrbf_and_requests_only_with_alrbie() {
     assert!(b.requests(IRQ));
 }
 
+/// The alarms and the wakeup timer trigger the DMAs and the LPTIMs, without an
+/// interrupt: RM0456 rev 7 tables 139, 150 and 604, and figure 773. Alarm A and
+/// B are GPDMA1's triggers 18 and 19 and the wakeup timer 20, and LPDMA1's 14
+/// to 16. An alarm is LPTIM1's trigger 1 or 2.
+#[test]
+fn the_events_of_the_rtc_are_triggers() {
+    let (gpdma, lpdma) = (0x4002_0000, 0x4602_5000);
+    let source = 0x2800_0000;
+    for (event, flag) in [(ALRAE, ALRAF), (ALRBE, ALRBF), (WUTE, WUTF)] {
+        let mut b = bench();
+        // GPDMA1EN, LPDMA1EN and LPTIM1EN.
+        b.modify(RCC + 0x88, 1).modify(AHB3ENR, 1 << 9).modify(APB3ENR, 1 << 11);
+        let from = b.start(FAST, 0, DR_RESET);
+        b.set(reg::ALRMAR, MSK4 | tr(0, 0, 0x02)).set(reg::ALRMBR, MSK4 | tr(0, 0, 0x02));
+        // Eight periods of RTCCLK / 2, which is 2^WUCKSEL off its reset.
+        b.set(reg::WUTR, 7);
+        for (dma, first) in [(gpdma, 18), (lpdma, 14)] {
+            let trigger = first + flag.trailing_zeros();
+            // CxTR2 with SWREQ and a rising edge, CxBR1, CxSAR, CxDAR and EN.
+            for (offset, value) in [
+                (0x94, 1 << 9 | trigger << 16 | 0b01 << 24),
+                (0x98, 1),
+                (0x9C, source),
+                (0xA0, source + 4),
+                (0x64, 1),
+            ] {
+                b.mcu.write(dma + offset, Size::Word, value).unwrap();
+            }
+        }
+        let lptim = 0x4600_4400;
+        if flag != WUTF {
+            let select = flag.trailing_zeros() + 1;
+            // LPTIM_CFGR, ENABLE, LPTIM_ARR and CNTSTRT.
+            for (offset, value) in
+                [(0x0C, 0b01 << 17 | select << 13), (0x10, 1), (0x18, 0xFFFF), (0x10, 0b101)]
+            {
+                b.mcu.write(lptim + offset, Size::Word, value).unwrap();
+            }
+        }
+        b.set(reg::CR, event);
+        let edge = if flag == WUTF { None } else { Some(b.edge(from + 8)) };
+        let done = |b: &mut Bench| {
+            [gpdma, lpdma].map(|dma| b.mcu.read(dma + 0x64, Size::Word).unwrap() & 1 == 0)
+        };
+        if let Some(edge) = edge {
+            b.at(edge - 1);
+        }
+        assert_eq!((b.sr(), done(&mut b)), (0, [false; 2]));
+        let raised = match edge {
+            Some(edge) => edge,
+            None => (b.mcu.cycles()..).find(|&cycle| b.at(cycle).sr() != 0).unwrap(),
+        };
+        b.at(raised + 20);
+        assert_eq!((b.sr(), done(&mut b)), (flag, [true; 2]));
+        if flag != WUTF {
+            // Detected at the first edge of MSIK, and started two after that.
+            let count = b.mcu.read(lptim + 0x1C, Size::Word).unwrap();
+            assert!((16..=17).contains(&count), "{count}");
+        }
+    }
+}
+
 /// RM0456 rev 7 section 63.6.17: MASKSS has six bits, and "From 32 to 63: All
 /// 32 SS bits are compared", where "In BCD mode (BIN=00) the overflow bits of
 /// the synchronous counter (bits 31:15) are never compared".

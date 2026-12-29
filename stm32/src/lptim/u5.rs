@@ -58,7 +58,8 @@
 //! An external trigger is detected at the first kernel edge after its edge, or
 //! at the last sample that its filter wants, and sets EXTTRIG there. The
 //! counter starts two counter clocks later (section 58.4.7). The triggers are
-//! the pin ETR and the transfer complete events of the DMAs (table 604).
+//! the pin ETR, the RTC's alarms and the transfer complete events of the DMAs
+//! (table 604).
 //!
 //! With COUNTMODE set, or in encoder mode, the counter counts at the kernel
 //! edge that samples Input1 or Input2 with the new level, or with the last
@@ -86,7 +87,7 @@
 //!
 //! # Not modelled, and a fault
 //!
-//! - the inputs from the RTC, TAMP, the comparators and the oscillators
+//! - the inputs from TAMP, the comparators and the oscillators
 //! - the filters of the inputs of an LPTIM clocked by Input1
 //! - Stop mode with a DMA request enabled
 //! - an update event of an encoder that counts down from 0, which the manual
@@ -123,6 +124,7 @@ use crate::clocks::Apb;
 use crate::gate::{Gate, Hold};
 use crate::oscillator::Oscillator;
 use crate::rcc::u5::kernels::{self, Selection, Source};
+use crate::rtc::ALARM_TRIGGERS;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
     dmamux, input_signal,
@@ -191,7 +193,7 @@ const CAPTURE_LATENCY: [[u64; 4]; 8] =
     [[2, 7, 9, 13], [3, 5, 6, 8], [2, 3, 4, 5], [2, 2, 3, 3], [2; 4], [2; 4], [2; 4], [2; 4]];
 
 /// The triggers with a model but the pin: the LPTIM, TRIGSEL and the signal
-/// (table 604).
+/// (table 604). Each has the RTC's alarms as triggers 1 and 2 too.
 const TRIGGERS: &[(&str, u32, &str)] = &[
     ("LPTIM1", 5, "LPDMA1_CH2_TC"),
     ("LPTIM2", 4, "GPDMA1_CH0_TC"),
@@ -252,6 +254,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let pins = pins.into_iter();
     let pins = pins.map(|(role, signal)| ((role, 0), cx.signal(&format!("{name}_{signal}"))));
     let mut sources: BTreeMap<_, _> = pins.collect();
+    for (select, signal) in (1..).zip(ALARM_TRIGGERS) {
+        sources.insert((Role::Trigger, select), cx.signal(signal));
+    }
     for (_, select, signal) in TRIGGERS.iter().filter(|(lptim, ..)| lptim == name) {
         sources.insert((Role::Trigger, *select), cx.signal(signal));
     }
@@ -674,8 +679,7 @@ impl Regs {
             let Some(&net) = self.sources.get(&(role, select)) else {
                 return refused(match role {
                     Role::Trigger => {
-                        "a trigger of an LPTIM from the RTC, TAMP or a comparator (LPTIM_CFGR \
-                         TRIGSEL)"
+                        "a trigger of an LPTIM from TAMP or a comparator (LPTIM_CFGR TRIGSEL)"
                     }
                     _ => {
                         "an input of an LPTIM from something else than its pin (LPTIM_CFGR2 \

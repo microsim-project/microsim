@@ -1,7 +1,7 @@
 //! The DMA requests of the LPTIMs, on the whole chip (RM0456 rev 7 section
 //! 58.4.21).
 
-use super::inputs::{capture, etr, pulses};
+use super::inputs::{capture, etr, pin, pulses};
 use super::*;
 use crate::dma::u5::{self as dma, BREQ, DINC, DREQ, EN, SINC, TCF};
 
@@ -104,6 +104,24 @@ fn an_update_event_has_the_dma_write_a_block() {
     assert_eq!(highs[..7], [49, 49, 79, 39, 29, 59, 59], "{edges:?}");
 }
 
+/// Section 17.8.11: with BREQ, a request is for a whole block, so the DMA moves
+/// all of it though its first write to LPTIM_ARR ends the request.
+#[test]
+fn a_block_goes_on_after_its_request_has_ended() {
+    for (dma, tr2) in [(GPDMA1, 107 | BREQ | DREQ), (LPDMA1, 13 | BREQ)] {
+        let mut mcu = asleep();
+        LPTIM1.prepare(&mut mcu, 0, &[(reg::ARR, 9), (reg::DIER, UEDE)]);
+        mcu.write(SRAM4, Size::Word, 19).unwrap();
+        mcu.write(SRAM4 + 4, Size::Word, 29).unwrap();
+        let to = LPTIM1.base + reg::ARR;
+        channel(&mut mcu, dma, 0, [WORDS | SINC, tr2, 8, SRAM4, to]).unwrap();
+        LPTIM1.set(&mut mcu, reg::CR, ENABLE | SNGSTRT);
+        step(&mut mcu, 30);
+        assert_eq!(mcu.read(dma.2 + dma::reg::SR, Size::Word).unwrap() & TCF, TCF);
+        assert_eq!(LPTIM1.read(&mut mcu, reg::ARR), 29);
+    }
+}
+
 /// The request of an update event ends as UE is cleared, as UEDE is, with
 /// ENABLE, and with CCxE of the last enabled channel: the note in section
 /// 58.4.21.
@@ -162,6 +180,25 @@ fn a_request_wants_its_enable_before_the_event() {
     assert_eq!(mcu.nets().level(net), Level::High);
     LPTIM1.set(&mut mcu, reg::CCMR1, CC1SEL << 16 | CC1SEL);
     assert_eq!(mcu.nets().level(net), Level::Low);
+}
+
+/// CC2IF and CC2DE are the same for channel 2, on PB4: requests 106 and 12.
+#[test]
+fn channel_2_has_a_request_of_its_own() {
+    for (dma, request) in [(GPDMA1, 106), (LPDMA1, 12)] {
+        let mut mcu = asleep();
+        capture(&mut mcu, 0, 0);
+        let ch2 = pin(&mut mcu, "PB4", 1);
+        step(&mut mcu, 3);
+        LPTIM1.set(&mut mcu, reg::CCMR1, CC1SEL | (CC1SEL | CC1E) << 16);
+        LPTIM1.set(&mut mcu, reg::DIER, CC2DE);
+        step(&mut mcu, 3);
+        let from = LPTIM1.base + reg::CCR2;
+        channel(&mut mcu, dma, 0, [WORDS, request, 4, from, SRAM4]).unwrap();
+        let captured = LPTIM1.read(&mut mcu, reg::CNT) + 2;
+        pulses(&mut mcu, ch2, 1, 20);
+        assert_eq!(mcu.read(SRAM4, Size::Word).unwrap(), captured);
+    }
 }
 
 /// Tables 138 and 149: the update events are "block requests", for which "BREQ

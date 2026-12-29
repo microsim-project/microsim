@@ -2,15 +2,17 @@
 
 use std::collections::VecDeque;
 
-use microsim_core::peripheral::Size;
+use microsim_core::Finding;
+use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Cursor, Level, NetId, Nets};
+use microsim_core::sim::net::{Level, NetId};
 
 use super::{
     BNDT, BRC, BRDDEC, BREQ, BRSDEC, DBX, DDEC, DHX, DINC, DREQ, DTEF, DTEIE, EN, FIFOL, HTF, HTIE,
     IDLEF, LA, PACK, PAM, SBX, SDEC, SINC, SUSP, SUSPF, SUSPIE, SWREQ, TCF, TCIE, TOF, TOIE,
     TRIGPOL, TRIGSEL, UB1, ULEF, ULEIE, UPDATES, USEF, USEIE,
 };
+use crate::exti::{Seen, Source};
 
 /// The registers that a linked-list item holds, in the order of its data
 /// structure, with the bit of CxLLR that says that it has each (RM0456 rev 7
@@ -84,8 +86,10 @@ pub struct Link {
 /// The events of a trigger, as a channel takes them (figure 69).
 #[derive(Clone, Debug)]
 pub struct Trigger {
-    pub net: NetId,
-    cursor: Cursor,
+    source: Source,
+    /// What it has seen of that, and up to when.
+    seen: Seen,
+    until: Time,
     /// The level that its edge goes to.
     to: Level,
     /// A hit lets the transfer that it conditions go on.
@@ -95,21 +99,46 @@ pub struct Trigger {
 }
 
 impl Trigger {
-    /// Watch `net` from `now` on, for falling edges or for rising ones.
-    pub fn new(net: NetId, falling: bool, nets: &Nets, now: Time) -> Self {
+    /// Watch `source` from now on, for falling edges or for rising ones. A pin
+    /// at an unclear level is a finding.
+    pub fn new(source: Source, falling: bool, cx: &mut BusCx) -> Self {
         let to = if falling { Level::Low } else { Level::High };
-        Trigger { net, cursor: nets.cursor(net, now), to, fired: false, memorised: false }
+        let until = cx.time();
+        let (_, seen) = Seen::changes(None, cx.nets, source, until, until);
+        let trigger = Trigger { source, seen, until, to, fired: false, memorised: false };
+        trigger.level_check(source.level_at(cx.nets, until), until, cx);
+        trigger
     }
 
-    /// Whether it watches `net` for falling edges, or for rising ones.
-    pub fn watches(&self, net: NetId, falling: bool) -> bool {
-        self.net == net && (self.to == Level::Low) == falling
+    pub fn net(&self) -> NetId {
+        self.source.net()
     }
 
-    /// Take the edges up to `now`, and say whether one was lost.
-    fn follow(&mut self, nets: &Nets, now: Time) -> bool {
+    /// Whether it watches `source` for falling edges, or for rising ones.
+    pub fn watches(&self, source: Source, falling: bool) -> bool {
+        self.net() == source.net() && (self.to == Level::Low) == falling
+    }
+
+    fn level_check(&self, level: Level, time: Time, cx: &mut BusCx) {
+        if matches!(self.source, Source::Pin(_))
+            && let Some(finding) = Finding::unclear_input(level, self.net(), time, "a DMA trigger")
+        {
+            cx.report(finding);
+        }
+    }
+
+    /// Take the edges up to now, and say whether there was one, and whether one
+    /// was lost.
+    fn follow(&mut self, cx: &mut BusCx) -> (bool, bool) {
         let to = self.to;
-        let changes = nets.changes_since(self.net, &mut self.cursor, now);
+        let now = cx.time();
+        let (changes, seen) = Seen::changes(Some(self.seen), cx.nets, self.source, self.until, now);
+        (self.seen, self.until) = (seen, now);
+        for change in &changes {
+            self.level_check(change.to, change.time, cx);
+        }
+        let changed = !changes.is_empty();
+        let changes = changes.into_iter();
         let edges = changes.filter(|change| change.to == to && change.from.bit().is_some());
         let mut lost = false;
         for _ in 0..edges.count() {
@@ -120,7 +149,7 @@ impl Trigger {
                 self.fired = true;
             }
         }
-        lost
+        (changed, lost)
     }
 
     /// The transfer that it conditions is over.
@@ -610,11 +639,14 @@ impl Channel {
 
     // ---- the trigger ----
 
-    /// Take the trigger's edges up to `now`, at `cycle`.
-    pub fn trigger_follow(&mut self, nets: &Nets, now: Time, cycle: u64) {
-        if self.trigger.as_mut().is_some_and(|trigger| trigger.follow(nets, now)) {
-            self.raise(TOF, cycle);
+    /// Take the trigger's changes up to now, and say whether there was one.
+    pub fn trigger_follow(&mut self, cx: &mut BusCx) -> bool {
+        let Some(trigger) = &mut self.trigger else { return false };
+        let (changed, lost) = trigger.follow(cx);
+        if lost {
+            self.raise(TOF, cx.cycle);
         }
+        changed
     }
 
     /// A transfer that `level` has a trigger condition is over.

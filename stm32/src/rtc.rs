@@ -1052,6 +1052,7 @@ pub fn add(
         wakes: signal(pwr::RTC_WAKES),
         overflows: signal(CALENDAR_OVERFLOW),
         wake_up: signal(WAKE_UP),
+        alarms: ALARM_TRIGGERS.map(&mut signal),
     });
     let requests = layout
         .exti_requests
@@ -1337,6 +1338,12 @@ pub const CALENDAR_OVERFLOW: &str = "RTC_CALOVF";
 /// The signal of the wakeup timer for TIM16's TI1: high while WUTF is set.
 pub const WAKE_UP: &str = "RTC_WKUP";
 
+/// The signals of alarm A and B for the peripherals that they trigger, high
+/// while ALRAF and ALRBF are set: `rtc_alra_trg` and `rtc_alrb_trg` of RM0456
+/// rev 7 figure 773.
+#[doc(hidden)]
+pub const ALARM_TRIGGERS: [&str; 2] = ["RTC_ALRA_TRG", "RTC_ALRB_TRG"];
+
 /// The signal by which the RTC tells the port of RTC_TS that it has the pin,
 /// while it is high.
 pub const TS_TAKEN: &str = "RTC_TS_TAKEN";
@@ -1413,6 +1420,8 @@ struct Signals {
     overflows: Signal,
     /// [`WAKE_UP`].
     wake_up: Signal,
+    /// [`ALARM_TRIGGERS`].
+    alarms: [Signal; 2],
 }
 
 /// What sets a flag at an RTCCLK edge: alarm A or B or the wakeup timer.
@@ -2450,13 +2459,16 @@ impl Regs {
             None => self.line.iter_mut().for_each(|line| line.follow(requests, cx)),
         }
         let (overflowed, prescaler, sr) = (self.overflowed, self.prescaler(), self.sr());
-        if let Some(Signals { wakes, overflows, wake_up }) = &mut self.signals {
+        if let Some(Signals { wakes, overflows, wake_up, alarms }) = &mut self.signals {
             cx.shared_mut::<Shared>().rtc_prescaler = prescaler;
             cx.shared_mut::<Shared>().tampts = self.cr & TAMPTS != 0;
             cx.shared_mut::<Shared>().calendar_overflowed = overflowed;
             wakes.set(requests, cx);
             overflows.set(overflowed.is_some(), cx);
             wake_up.set(sr & WUTF != 0, cx);
+            for (alarm, flag) in alarms.iter_mut().zip([ALRAF, ALRBF]) {
+                alarm.set(sr & flag != 0, cx);
+            }
         }
     }
 

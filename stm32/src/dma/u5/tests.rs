@@ -7,6 +7,7 @@
 //! registers are what a channel reads or writes at a peripheral.
 
 use microsim_asm::thumb_asm;
+use microsim_core::sim::net::Electrical;
 use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind, Lines};
 use microsim_loader::{EM_ARM, elf_parse};
@@ -1255,11 +1256,98 @@ fn a_channel_triggers_another_as_it_completes() {
     assert_eq!(times[1] - times[0], Time::from_ns(250).as_ps());
 }
 
-/// A trigger without a model is refused: EXTI0's, a reserved one, and the
-/// RTC's.
+/// PB3 as an input that the test drives low, and on EXTI's line 3: RCC_AHB2ENR1
+/// (section 11.8.30), GPIOB_MODER and EXTI_EXTICR1 (section 23.6.8).
+fn pb3(b: &mut Bench) -> DriverId {
+    b.or(RCC + 0x8C, 1 << 1).set(GPIOB, 0xFFFF_FEBF & !(0b11 << 6)).set(EXTI_EXTICR1, 1 << 24);
+    let bench = b.mcu.sim.component_add("bench", None);
+    b.mcu.sim.rails_set(bench, b.mcu.rails);
+    let net = b.mcu.pad("PB3").unwrap();
+    let driver = b.mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
+    b.mcu.drive(driver, Drive::Low);
+    driver
+}
+
+const GPIOB: u32 = 0x4202_0400;
+const EXTI_EXTICR1: u32 = 0x4602_2060;
+
+/// RM0456 rev 7 tables 139 and 150: exti3 is trigger 3 of both DMAs. Section
+/// 23.3.2: the outputs of EXTI's multiplexer trigger other peripherals
+/// "whatever the masking in EXTI_IMR and EXTI_EMR registers".
+#[test]
+fn the_pin_of_an_exti_line_is_a_trigger() {
+    for (falling, moved) in [(0b01, [4, 4, 8]), (0b10, [0, 4, 4])] {
+        for lpdma in [false, true] {
+            let mut b = Bench::new();
+            let pin = pb3(&mut b);
+            b.at(E);
+            let mut dma = if lpdma { b.lpdma() } else { b.gpdma() };
+            dma.as_(0, WORDS, SWREQ | 3 << 16 | falling << 24 | trigm(0b11));
+            dma.point(0, 0x2800_0000, 0x2800_0100, 12).enable(0);
+            for (change, moved) in (0..).zip(moved) {
+                let drive = if change % 2 == 0 { Drive::High } else { Drive::Low };
+                b.mcu.drive(pin, drive);
+                b.at(E + 100 * (change + 1));
+                let mut dma = if lpdma { b.lpdma() } else { b.gpdma() };
+                assert_eq!(dma.get(0, reg::DAR) - 0x2800_0100, moved, "{falling} {lpdma}");
+            }
+        }
+    }
+}
+
+/// While a channel waits for a line's pin, EXTI_EXTICRx keeps that, and another
+/// line's may change. A pin in analog mode gives no trigger.
+#[test]
+fn an_exti_line_keeps_its_pin_while_a_channel_waits_for_it() {
+    let mut b = Bench::new();
+    let analog = "a DMA trigger on an EXTI line whose pin is in analog mode or not a GPIO";
+    b.gpdma().as_(0, WORDS, SWREQ | 3 << 16 | 0b01 << 24).point(0, SOURCE, DESTINATION, 4);
+    assert_eq!(b.gpdma().refused(0, reg::CR, EN), analog);
+
+    let mut b = Bench::new();
+    let pin = pb3(&mut b);
+    b.gpdma().as_(0, WORDS, SWREQ | 3 << 16 | 0b01 << 24).point(0, SOURCE, DESTINATION, 4);
+    b.set(EXTI_EXTICR1, 2 << 24).set(EXTI_EXTICR1, 1 << 24);
+    b.gpdma().enable(0);
+    b.set(EXTI_EXTICR1, 1 << 24 | 1 << 16);
+    let kept = "changing EXTI_EXTICRx for a line that triggers an enabled DMA channel";
+    assert_eq!(what(b.mcu.write(EXTI_EXTICR1, Size::Word, 0).unwrap_err()), kept);
+    let cycle = b.mcu.cycles();
+    b.mcu.drive(pin, Drive::High);
+    b.at(cycle + 100).set(EXTI_EXTICR1, 0);
+    assert!(!b.gpdma().enabled(0));
+}
+
+/// A pin that goes to analog mode while a channel waits for it is refused at
+/// its next edge.
+#[test]
+fn a_trigger_in_analog_mode_is_refused_at_its_edge() {
+    let mut b = Bench::new();
+    let pin = pb3(&mut b);
+    b.gpdma().as_(0, WORDS, SWREQ | 3 << 16 | 0b01 << 24).point(0, SOURCE, DESTINATION, 4);
+    b.gpdma().enable(0);
+    b.or(GPIOB, 0b11 << 6);
+    b.mcu.drive(pin, Drive::High);
+    let until = b.mcu.cycles() + 100;
+    let analog = "a DMA trigger on an EXTI line whose pin is in analog mode or not a GPIO";
+    assert_eq!(b.refused_by(until), analog);
+}
+
+/// A trigger's pin that floats is a finding.
+#[test]
+fn a_floating_trigger_is_a_finding() {
+    let mut b = Bench::new();
+    b.or(RCC + 0x8C, 1 << 1).set(GPIOB, 0xFFFF_FEBF & !(0b11 << 6)).set(EXTI_EXTICR1, 1 << 24);
+    b.gpdma().as_(0, WORDS, SWREQ | 3 << 16 | 0b01 << 24).point(0, SOURCE, DESTINATION, 4);
+    let fault = b.mcu.write(GPDMA1 + reg::CR, Size::Word, EN).unwrap_err().to_string();
+    assert!(fault.contains("a DMA trigger"), "{fault}");
+}
+
+/// A trigger without a model is refused: TAMP's, a comparator's and a reserved
+/// one.
 #[test]
 fn a_trigger_without_a_model_is_refused() {
-    for id in [0, 18, 63] {
+    for id in [8, 16, 63] {
         let mut b = Bench::new();
         let tr2 = SWREQ | id << 16 | 0b01 << 24;
         b.gpdma().as_(0, WORDS, tr2).point(0, SOURCE, DESTINATION, 4);

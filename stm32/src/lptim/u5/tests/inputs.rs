@@ -19,7 +19,7 @@ const EITHER: u32 = 0b10 << 1;
 
 /// The pins of the inputs, all of them low, with the alternate functions of
 /// DS14216 rev 5 table 28.
-fn pin(mcu: &mut Standalone, pad: &str, af: u32) -> DriverId {
+pub(super) fn pin(mcu: &mut Standalone, pad: &str, af: u32) -> DriverId {
     let net = alternate(mcu, pad, af);
     let bench = mcu.sim.component_add("bench", None);
     mcu.sim.rails_set(bench, mcu.rails);
@@ -388,13 +388,13 @@ fn the_end_of_a_dma_transfer_is_a_trigger() {
 /// RM0456 rev 7 tables 604 to 610: the sources without a model.
 #[test]
 fn a_source_without_a_model_is_refused_as_it_comes_to_use() {
-    let trigger = "a trigger of an LPTIM from the RTC, TAMP or a comparator (LPTIM_CFGR TRIGSEL)";
+    let trigger = "a trigger of an LPTIM from TAMP or a comparator (LPTIM_CFGR TRIGSEL)";
     let input = "an input of an LPTIM from something else than its pin (LPTIM_CFGR2 IN1SEL, \
                  IN2SEL, IC1SEL and IC2SEL)";
     for lptim in ALL {
         let mut mcu = asleep();
         lptim.clock(&mut mcu, true).unwrap();
-        for select in [1, 2, 6, 7] {
+        for select in [6, 7] {
             lptim.set(&mut mcu, reg::CFGR, RISING | select << 13);
             lptim.refuses(&mut mcu, reg::CR, ENABLE, trigger);
         }

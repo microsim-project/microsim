@@ -511,6 +511,11 @@ impl Regs {
         self.exticr[line / 4] >> (8 * (line % 4)) & 0xFF
     }
 
+    /// The port of each line, if the chip has it.
+    fn ports(&self) -> [Option<char>; 16] {
+        std::array::from_fn(|line| (self.traits.port)(self.port_value(line)))
+    }
+
     /// The port of `line`, and its inputs, if the chip has it.
     fn source<'a>(&self, line: usize, shared: &'a Shared) -> Option<&'a PortInputs> {
         shared.inputs.get(&(self.traits.port)(self.port_value(line))?)
@@ -728,8 +733,7 @@ impl Regs {
                         what: "an EXTI_EXTICRx value of no port of the chip",
                     });
                 }
-                let index = ((offset - reg::EXTICR1) / 4) as usize;
-                self.exticr[index] = merge(self.exticr[index]);
+                self.exticr_write(offset, merge, cx.shared::<Shared>().exti_triggers)?;
             }
             reg::IMR1 => {
                 // Section 14.5.12: the reserved bits "must be kept at reset
@@ -759,11 +763,35 @@ impl Regs {
             (self.rtsr, self.ftsr, self.exticr, self.imr, self.emr) = old;
             return Err(fault);
         }
+        if self.exticr != old.2 {
+            cx.shared_mut::<Shared>().exti_ports = self.ports();
+        }
         // Borrowing what is shared to change it has every peripheral polled.
         if (self.imr, self.emr) != (old.3, old.4) {
             let shared = cx.shared_mut::<Shared>();
             (shared.exti_lines, shared.exti_events) = (self.imr, self.emr);
         }
+        Ok(())
+    }
+
+    /// Write EXTI_EXTICRx, where `triggers` are the lines that trigger the U5's
+    /// DMAs.
+    fn exticr_write(
+        &mut self,
+        offset: u32,
+        merge: impl Fn(u32) -> u32,
+        triggers: [u16; 2],
+    ) -> Result<(), PeripheralFault> {
+        let index = ((offset - reg::EXTICR1) / 4) as usize;
+        let new = merge(self.exticr[index]);
+        let changes = new ^ self.exticr[index];
+        let triggers = u32::from(triggers[0] | triggers[1]) >> (4 * index);
+        if (0..4).any(|line| triggers >> line & 1 != 0 && changes >> (8 * line) & 0xFF != 0) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "changing EXTI_EXTICRx for a line that triggers an enabled DMA channel",
+            });
+        }
+        self.exticr[index] = new;
         Ok(())
     }
 

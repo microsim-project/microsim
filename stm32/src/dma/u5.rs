@@ -24,14 +24,16 @@
 //! have no data, if it loads a next one (sections 17.4.5 to 17.4.9).
 //!
 //! A burst at the peripheral waits for the request that REQSEL selects, or for
-//! none with SWREQ. The U(S)ARTs, LPUART1, the SPIs, the I2Cs, the timers
-//! and LPTIM1 to LPTIM3 make requests. An update event of an LPTIM requests a
-//! whole block, with BREQ (sections 17.3.4 and 18.3.4). TRIGSEL selects a
-//! trigger that a block, an item, a link transfer or a burst waits for. It is
-//! the transfer complete event of a channel of either DMA, TRGO of TIM2 or
-//! TIM15, or an output of an LPTIM while that is enabled. A hit during the
-//! transfer that the last one started waits for its end, and one more is lost
-//! and sets TOF (figure 69).
+//! none with SWREQ. The U(S)ARTs, LPUART1, the SPIs, the I2Cs, the timers and
+//! LPTIM1 to LPTIM3 make requests. An update event of an LPTIM requests a whole
+//! block, with BREQ (sections 17.3.4 and 18.3.4).
+//!
+//! TRIGSEL selects a trigger that a block, an item, a link transfer or a burst
+//! waits for. It is the pin that EXTI has on one of its first lines, an alarm
+//! or the wakeup timer of the RTC, the transfer complete event of a channel of
+//! either DMA, TRGO of TIM2 or TIM15, or an output of an LPTIM while that is
+//! enabled. A hit during the transfer that the last one started waits for its
+//! end, and one more is lost and sets TOF (figure 69).
 //!
 //! CxTR2's TCEM says after what TCF and HTF rise, and the event goes to the
 //! other channels at the same time, as a pulse of a cycle. A bus error sets
@@ -55,7 +57,8 @@
 //!
 //! Not modelled, and a fault: a privileged channel, the update event of LPTIM3
 //! at the GPDMA, of which the manual does not say whether it is for a block,
-//! the requests and triggers of peripherals without a model and of EXTI, two
+//! the requests and triggers of peripherals without a model, a trigger from a
+//! pin in analog mode, a change of the pin of one in EXTI_EXTICRx, two
 //! enabled channels for one request, reserved bits, a linked-list item across
 //! the end of its 64 Kbytes, SUSP set in a disabled channel, RESET of a channel
 //! at work that is not suspended, and an enable without what section 17.4.16
@@ -81,8 +84,12 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use super::{INTERNAL, Line, Target};
 use crate::clocks::Apb;
 use crate::dmamux::Progress;
+use crate::exti::Source;
 use crate::gate::{Gate, Hold};
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux};
+use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
+use crate::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Pin, Shared, dmamux,
+};
 
 mod arbiter;
 mod channel;
@@ -379,14 +386,17 @@ const LPDMA_REQUESTS: Requests = &[
     (16, "LPTIM3", "UE"),
 ];
 
-/// The triggers of table 139 that have a model, but for the transfer complete
-/// events of the DMAs.
+/// The triggers of table 139 that have a model, but for the lines of EXTI and
+/// the transfer complete events of the DMAs.
 const GPDMA_TRIGGERS: &[(u32, &str)] = &[
     (11, "LPTIM1_CH1"),
     (12, "LPTIM1_CH2"),
     (13, "LPTIM2_CH1"),
     (14, "LPTIM2_CH2"),
     (15, "LPTIM4_OUT"),
+    (18, ALARM_TRIGGERS[0]),
+    (19, ALARM_TRIGGERS[1]),
+    (20, WAKE_UP),
     (42, "TIM2_TRGO"),
     (43, "TIM15_TRGO"),
 ];
@@ -397,6 +407,9 @@ const LPDMA_TRIGGERS: &[(u32, &str)] = &[
     (9, "LPTIM1_CH2"),
     (10, "LPTIM3_CH1"),
     (11, "LPTIM4_OUT"),
+    (14, ALARM_TRIGGERS[0]),
+    (15, ALARM_TRIGGERS[1]),
+    (16, WAKE_UP),
     (30, "TIM2_TRGO"),
     (31, "TIM15_TRGO"),
 ];
@@ -418,6 +431,18 @@ fn events(lpdma: bool) -> Vec<(u32, &'static str, u32)> {
 /// manual names `gpdma1_ch0_tc`.
 fn event_of(dma: &str, x: u32) -> String {
     format!("{dma}_CH{x}_TC")
+}
+
+/// The pin that EXTI's `line` is on. Section 23.3.2: "The EXTI mux outputs are
+/// available as output signals from the EXTI to trigger other peripherals,
+/// whatever the masking".
+fn exti_pin(line: usize, shared: &Shared) -> Result<Pin, &'static str> {
+    let port = shared.exti_ports[line].and_then(|port| shared.inputs.get(&port));
+    let port = port.ok_or("a DMA trigger on an EXTI line of a port that the chip lacks")?;
+    if port.reads_nothing(line) || port.reserved[line].is_some() {
+        return Err("a DMA trigger on an EXTI line whose pin is in analog mode or not a GPIO");
+    }
+    Ok(port.pins[line])
 }
 
 /// Add the GPDMA or the LPDMA, by its kind.
@@ -625,10 +650,16 @@ impl Regs {
     /// Put what the ports have read by now in the FIFOs, and take the edges of
     /// the triggers.
     fn arrive(&mut self, cx: &mut BusCx) {
-        let (cycle, now) = (cx.cycle, cx.time());
+        let lines = self.exti_lines();
         for channel in &mut self.channels {
-            channel.arrive(cycle);
-            channel.trigger_follow(cx.nets, now, cycle);
+            channel.arrive(cx.cycle);
+            if channel.trigger_follow(cx)
+                && let Some((line, _)) = channel.selected_trigger()
+                && line < lines
+                && let Err(what) = exti_pin(line as usize, cx.shared())
+            {
+                cx.fault(PeripheralFault::Unmodelled { what });
+            }
         }
     }
 
@@ -775,14 +806,28 @@ impl Regs {
     /// The trigger that `channel` waits for: the one it has, if its next item
     /// keeps it. Section 17.4.12: a new TRIGSEL or TRIGPOL "resets the
     /// monitoring, trashing the possible memorized hit".
-    fn trigger_of(&self, channel: &Channel, cx: &BusCx) -> Result<Option<Trigger>, &'static str> {
+    fn trigger_of(
+        &self,
+        channel: &Channel,
+        cx: &mut BusCx,
+    ) -> Result<Option<Trigger>, &'static str> {
         let Some((id, falling)) = channel.selected_trigger() else { return Ok(None) };
-        let net = self.triggers.iter().find(|&&(known, _)| known == id).map(|&(_, net)| net);
-        let net = net.ok_or("a DMA trigger that is reserved or has no model (TRIGSEL)")?;
+        let source = if id < self.exti_lines() {
+            Source::Pin(exti_pin(id as usize, cx.shared())?)
+        } else {
+            let net = self.triggers.iter().find(|&&(known, _)| known == id).map(|&(_, net)| net);
+            Source::Signal(net.ok_or("a DMA trigger that is reserved or has no model (TRIGSEL)")?)
+        };
         Ok(match &channel.trigger {
-            Some(trigger) if trigger.watches(net, falling) => channel.trigger.clone(),
-            _ => Some(Trigger::new(net, falling, cx.nets, cx.time())),
+            Some(trigger) if trigger.watches(source, falling) => channel.trigger.clone(),
+            _ => Some(Trigger::new(source, falling, cx)),
         })
+    }
+
+    /// How many lines of EXTI are triggers, the first of TRIGSEL (tables 139
+    /// and 150).
+    fn exti_lines(&self) -> u32 {
+        if self.lpdma { 5 } else { 8 }
     }
 
     /// The request that REQSEL selects for channel `x`, by index.
@@ -1012,7 +1057,7 @@ impl Regs {
         let (mut nets, mut cycles) = (Vec::new(), Vec::new());
         for channel in self.channels.iter().filter(|channel| channel.enabled()) {
             nets.extend(channel.line.map(|line| self.requests[line].net));
-            nets.extend(channel.trigger.as_ref().map(|trigger| trigger.net));
+            nets.extend(channel.trigger.as_ref().map(Trigger::net));
             cycles.extend(channel.arriving.front().map(|beat| beat.at));
             cycles.push(channel.request_from);
         }
@@ -1048,6 +1093,10 @@ impl Regs {
             }
             request.published = serving.is_some();
         }
+        let selected = self.channels.iter().filter(|channel| channel.enabled());
+        let selected = selected.filter_map(|channel| Some(channel.selected_trigger()?.0));
+        let lines = selected.filter(|&id| id < self.exti_lines()).fold(0, |all, id| all | 1 << id);
+        cx.shared_mut::<Shared>().exti_triggers[usize::from(self.lpdma)] = lines;
         let working = self.channels.iter().any(|channel| channel.enabled() && !channel.suspended);
         let hold = if working { Hold::Working("a DMA") } else { Hold::Idle };
         cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);

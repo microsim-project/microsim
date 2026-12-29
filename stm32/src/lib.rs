@@ -213,6 +213,12 @@ pub struct Shared {
     /// The pin of the clock output LSCO, if the part's package has it.
     pub lsco: Option<LscoPin>,
     pub dma: dmamux::Routes,
+    /// The port of each of EXTI's lines on a pin, if there is one for the value
+    /// in EXTI_EXTICRx.
+    pub exti_ports: [Option<char>; 16],
+    /// The lines of EXTI whose edges trigger a channel of the U5's GPDMA and
+    /// LPDMA, one bit each.
+    pub exti_triggers: [u16; 2],
     pub rtc: rcc::RtcDomain,
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
     /// RCC refuses to change RTCCLK then (see [`rtc`]).
@@ -388,6 +394,8 @@ impl Shared {
             hse_input: None,
             lsco: None,
             dma: dmamux::Routes::default(),
+            exti_ports: [Some('A'); 16],
+            exti_triggers: [0; 2],
             rtc: rcc::RtcDomain::default(),
             rtc_needs_clock: false,
             tamp_needs_clock: false,
