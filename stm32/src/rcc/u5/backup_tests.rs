@@ -190,8 +190,7 @@ fn what_rcc_bdcr_does_not_model_is_refused() {
         (LSEBYP, "the LSE bypass, a clock on OSC32_IN (RCC_BDCR LSEBYP)"),
         (LSECSSON, "the clock security system on the LSE (RCC_BDCR LSECSSON)"),
         (LSEGFON, "the glitch filter of the LSE (RCC_BDCR LSEGFON)"),
-        (RTCSEL, "the clock of the RTC and the TAMP (RCC_BDCR RTCSEL or RTCEN)"),
-        (RTCEN, "the clock of the RTC and the TAMP (RCC_BDCR RTCSEL or RTCEN)"),
+        (RTCSEL, "HSE / 32 as the clock of the RTC and the TAMP (RCC_BDCR RTCSEL)"),
         (LSCOEN, "the clock output LSCO (RCC_BDCR LSCOEN or LSCOSEL)"),
         (LSCOSEL, "the clock output LSCO (RCC_BDCR LSCOEN or LSCOSEL)"),
         (LSIPREDIV, "the LSI divided by 128 (RCC_BDCR LSIPREDIV)"),
@@ -200,4 +199,45 @@ fn what_rcc_bdcr_does_not_model_is_refused() {
     ] {
         assert_eq!(bdcr_write(&mut mcu, value), refusal(what), "{value:#x}");
     }
+}
+
+/// RM0456 rev 7 section 11.8.49: "Once the RTC and TAMP clock source has been
+/// selected, it cannot be changed anymore unless the backup domain is reset".
+#[test]
+fn rtcsel_stays_until_a_backup_domain_reset() {
+    let mut mcu = unlocked(chip());
+    bdcr_write(&mut mcu, RTCSEL_LSI).unwrap();
+    let what = "a change of RCC_BDCR's RTCSEL once set, which only a backup domain reset allows";
+    for value in [0, RTCSEL_LSE, RTCSEL] {
+        assert_eq!(bdcr_write(&mut mcu, value), refusal(what), "{value:#X}");
+    }
+    bdcr_write(&mut mcu, BDRST).unwrap();
+    assert_eq!(read(&mut mcu, reg::BDCR), BDRST);
+    bdcr_write(&mut mcu, RTCSEL_LSE).unwrap();
+    assert_eq!(read(&mut mcu, reg::BDCR), RTCSEL_LSE);
+}
+
+/// RM0456 rev 7 section 11.8.49: LSIRDY "is set when the LSI is used by IWDG or
+/// RTC, even if LSION = 0". RTCSEL alone does not use it.
+#[test]
+fn rtcen_runs_the_lsi_if_rtcsel_selects_it() {
+    let mut mcu = unlocked(chip());
+    bdcr_write(&mut mcu, RTCSEL_LSI).unwrap();
+    pass(&mut mcu, Time::from_us(300));
+    assert_eq!(read(&mut mcu, reg::BDCR), RTCSEL_LSI);
+    bdcr_write(&mut mcu, RTCSEL_LSI | RTCEN).unwrap();
+    pass(&mut mcu, Time::from_us(229));
+    assert_eq!(read(&mut mcu, reg::BDCR), RTCSEL_LSI | RTCEN);
+    pass(&mut mcu, Time::from_us(2));
+    assert_eq!(read(&mut mcu, reg::BDCR), RTCSEL_LSI | RTCEN | LSIRDY);
+    // LSION takes no start of its own, and leaves the LSI to the RTC.
+    bdcr_write(&mut mcu, RTCSEL_LSI | RTCEN | LSION).unwrap();
+    bdcr_write(&mut mcu, RTCSEL_LSI | RTCEN).unwrap();
+    pass(&mut mcu, Time::from_us(200));
+    assert_eq!(read(&mut mcu, reg::BDCR), RTCSEL_LSI | RTCEN | LSIRDY);
+    bdcr_write(&mut mcu, RTCSEL_LSI).unwrap();
+    let what = "switching the LSE or the LSI on again before its ready flag drops";
+    assert_eq!(bdcr_write(&mut mcu, RTCSEL_LSI | RTCEN), refusal(what));
+    pass(&mut mcu, Time::from_us(100));
+    assert_eq!(read(&mut mcu, reg::BDCR), RTCSEL_LSI);
 }

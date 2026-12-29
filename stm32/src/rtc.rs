@@ -1,6 +1,7 @@
-//! The real-time clock, RTC, of the STM32C0, the STM32G0, the STM32F3 and the
-//! STM32F4: RM0490 rev 6 chapter 24, RM0444 rev 6 chapter 30, RM0316 rev 10
-//! chapter 27 and RM0383 rev 4 chapter 17.
+//! The real-time clock, RTC, of the STM32C0, the STM32G0, the STM32F3, the
+//! STM32F4 and the STM32U5: RM0490 rev 6 chapter 24, RM0444 rev 6 chapter 30,
+//! RM0316 rev 10 chapter 27, RM0383 rev 4 chapter 17 and RM0456 rev 7 chapter
+//! 63.
 //!
 //! The sections cited are RM0490's, unless they say otherwise.
 //!
@@ -301,6 +302,36 @@
 //!
 //! Not modelled, and a fault: the coarse calibration of RTC_CALIBR and DCE, and
 //! what the F3's does not have.
+//!
+//! # The STM32U5
+//!
+//! The U5's RTC has the registers of the G0's, and RTC_ALRABINR and
+//! RTC_ALRBBINR for binary mode, whose SS\[14:0\] are those of RTC_ALRMASSR and
+//! RTC_ALRMBSSR (RM0456 rev 7 sections 63.6.24 and 63.6.25). It is on APB3, in
+//! the backup domain behind PWR_DBPR's DBP, and a system reset is as on the G0
+//! (section 63.3.13). TrustZone is off, so its interrupt is the one that is not
+//! secure, and RTC_SECCFGR and RTC_SMISR read as 0.
+//!
+//! RTC_WUTR and the alarms' registers take writes without the keys in RTC_WPR,
+//! as their sections do not call them write protected, where those of the G0
+//! do. Its RTC_ICSR has no ALRAWF and ALRBWF. The alarms' registers "can be
+//! written only when ALRAE is reset", and RTC_WUTR only while WUTWF is set
+//! (sections 63.6.6 and 63.6.16 to 63.6.19). Other writes are faults.
+//!
+//! Its timing is the manual's, as the F3's. INITF is set "around 2 RTCCLK
+//! cycles after INIT bit is set", the calendar counts "after 4 RTCCLK clock
+//! cycles", and WUTWF follows WUTE "around 1 ck_wut + 1 RTCCLK cycles" later,
+//! or with ck_spre "up to 1 ck_apre + 1 RTCCLK cycles" (section 63.3.11). The
+//! first WUTF comes "between WUT and (WUT + 2) ck_wut cycles after WUTE is set"
+//! (section 63.6.6).
+// TODO: measure on hardware: the U5's RTC timing, as the F3's, and whether its
+// alarm registers take writes without the keys. ES0587 rev 6 section 2.14.4 has
+// seldom wrong reads of the shadow registers, which the model does not have.
+//!
+//! Not modelled, and a fault: binary and mixed mode (RTC_ICSR's BIN and BCDU,
+//! SSRUIE and SSCLR), WUTOCLR, flags that hardware clears (ALRAFCLR and
+//! ALRBFCLR), the timestamp, the outputs, privileged access only
+//! (RTC_PRIVCFGR), and Stop, Standby and Shutdown mode, which RCC refuses too.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
@@ -308,6 +339,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
+use crate::clocks::{Apb, apb_of};
 use crate::exti::DirectLine;
 use crate::gate::Gate;
 use crate::oscillator::Oscillator;
@@ -339,6 +371,12 @@ pub mod reg {
     pub const SR: u32 = 0x50;
     pub const MISR: u32 = 0x54;
     pub const SCR: u32 = 0x5C;
+    // The STM32U5's.
+    pub const PRIVCFGR: u32 = 0x1C;
+    pub const SECCFGR: u32 = 0x20;
+    pub const SMISR: u32 = 0x58;
+    pub const ALRABINR: u32 = 0x70;
+    pub const ALRBBINR: u32 = 0x74;
 }
 
 /// The bits of RTC_TR, section 24.6.1.
@@ -392,6 +430,11 @@ pub const COSEL: u32 = 1 << 19;
 pub const POL: u32 = 1 << 20;
 pub const OSEL: u32 = 0b11 << 21;
 pub const COE: u32 = 1 << 23;
+/// The STM32U5's, RM0456 rev 7 section 63.6.7. SSRUIE has the bit of the
+/// STM32F4's DCE.
+pub const SSRUIE: u32 = 1 << 7;
+pub const ALRAFCLR: u32 = 1 << 27;
+pub const ALRBFCLR: u32 = 1 << 28;
 pub const TAMPALRM_PU: u32 = 1 << 29;
 pub const TAMPALRM_TYPE: u32 = 1 << 30;
 pub const OUT2EN: u32 = 1 << 31;
@@ -437,7 +480,17 @@ pub const MSK4: u32 = 1 << 31;
 
 // RTC_ALRMASSR, section 24.6.14.
 pub const MASKSS: u32 = 0xF << 24;
-const ALRMASSR_BITS: u32 = MASKSS | 0x7FFF;
+/// RTC_ALRMASSR's SS.
+const ALARM_SS: u32 = 0x7FFF;
+const ALRMASSR_BITS: u32 = MASKSS | ALARM_SS;
+/// The STM32U5's MASKSS, and its SSCLR, for binary mode. RM0456 rev 7 section
+/// 63.6.17.
+pub const U5_MASKSS: u32 = 0x3F << 24;
+pub const SSCLR: u32 = 1 << 31;
+/// The STM32U5's BIN and BCDU in RTC_ICSR, 0 in BCD mode. RM0456 rev 7 section
+/// 63.6.4.
+pub const BIN: u32 = 0b11 << 8;
+pub const BCDU: u32 = 0b111 << 10;
 
 // RTC_SR and RTC_SCR, sections 24.6.15 and 24.6.17.
 pub const ALRAF: u32 = 1 << 0;
@@ -470,6 +523,8 @@ pub struct Layout {
     /// vectors: see [`ALARM_REQUEST`]. Otherwise it has its interrupt, and
     /// EXTI a direct line of it.
     exti_requests: bool,
+    /// EXTI has a direct line of its interrupt: see [`EXTI_LINE`].
+    direct_line: bool,
     /// PCLK has to be at least this many times RTCCLK, and the fault of a
     /// PCLK below it.
     min_pclk: (u64, &'static str),
@@ -491,9 +546,18 @@ pub struct Layout {
     /// Its ALRxWF fall while their alarm is enabled or in initialisation
     /// mode, as the manuals have them. Otherwise they always read 1.
     alarm_write_flags: bool,
-    /// RTC_WUTR ignores a write while WUTE is set and WUTWF clear, as on a
-    /// revision B STM32G071. Otherwise such a write is a fault.
-    wutr_ignores: bool,
+    /// RTC_WUTR ignores a write while WUTE is set and WUTWF clear, and
+    /// RTC_ALRMxR while its alarm is enabled, as on a revision B STM32G071.
+    /// Otherwise such a write is a fault.
+    writes_ignored: bool,
+    /// RTC_WUTR, RTC_ALRMxR and RTC_ALRMxSSR take writes only with the keys in
+    /// RTC_WPR.
+    timers_protected: bool,
+    /// WUTWF follows WUTE a period of ck_wut later than otherwise, or one of
+    /// ck_apre while the wakeup timer counts ck_spre.
+    slow_wutwf: bool,
+    /// The bits of its RTC_ALRMxSSR.
+    alarm_ssr_bits: u32,
     /// How many cycles of the bus clock before an RTCCLK edge a write of
     /// INIT, ALRxE or WUTE must come for that edge to take it. Otherwise the
     /// first edge after the write takes it, whenever it comes.
@@ -559,6 +623,7 @@ pub const C0: Layout = Layout {
     in_standby: false,
     signals: false,
     exti_requests: false,
+    direct_line: true,
     min_pclk: TWICE_RTCCLK,
     lost_at_reset: true,
     cr_bits: CR_BITS,
@@ -572,7 +637,10 @@ pub const C0: Layout = Layout {
     outputs: false,
     tafcr: None,
     alarm_write_flags: true,
-    wutr_ignores: false,
+    writes_ignored: false,
+    timers_protected: true,
+    slow_wutwf: false,
+    alarm_ssr_bits: ALRMASSR_BITS,
     write_cutoff: None,
     falling_ticks: false,
 };
@@ -583,6 +651,7 @@ pub const G0: Layout = Layout {
     in_standby: true,
     signals: true,
     exti_requests: false,
+    direct_line: true,
     min_pclk: TWICE_RTCCLK,
     lost_at_reset: false,
     cr_bits: G0_CR_BITS,
@@ -596,7 +665,10 @@ pub const G0: Layout = Layout {
     outputs: true,
     tafcr: None,
     alarm_write_flags: false,
-    wutr_ignores: true,
+    writes_ignored: true,
+    timers_protected: true,
+    slow_wutwf: false,
+    alarm_ssr_bits: ALRMASSR_BITS,
     write_cutoff: Some(15),
     falling_ticks: true,
 };
@@ -630,6 +702,7 @@ pub const F3: Layout = Layout {
     in_standby: true,
     signals: false,
     exti_requests: true,
+    direct_line: false,
     // Section 27.3.8: "the APB1 clock frequency must never be lower than the
     // RTC clock frequency".
     min_pclk: (1, "PCLK1 below RTCCLK, which the manual rules out"),
@@ -642,7 +715,10 @@ pub const F3: Layout = Layout {
     outputs: true,
     tafcr: Some(Tafcr { bits: F3_TAFCR_BITS, disable_erratum: None, alarm_needs_input: true }),
     alarm_write_flags: true,
-    wutr_ignores: false,
+    writes_ignored: false,
+    timers_protected: true,
+    slow_wutwf: false,
+    alarm_ssr_bits: ALRMASSR_BITS,
     write_cutoff: None,
     falling_ticks: false,
 };
@@ -670,6 +746,30 @@ pub const F4: Layout = Layout {
         alarm_needs_input: false,
     }),
     ..F3
+};
+
+/// The STM32U5's, RM0456 rev 7 chapter 63, in BCD mode.
+///
+/// Its RTC_WUTR and RTC_ALRMxR are "written only when WUTWF is set" and "only
+/// when ALRAE is reset" (sections 63.6.6 and 63.6.16). The manual does not say
+/// what comes of another write.
+pub const U5: Layout = Layout {
+    dbp: Some("a write to the RTC while PWR_DBPR's DBP is clear"),
+    signals: false,
+    direct_line: false,
+    cr_bits: G0_CR_BITS | SSRUIE | ALRAFCLR | ALRBFCLR,
+    // CITSF and CSSRUF too.
+    scr_bits: G0_SCR_BITS | 1 << 6,
+    init_erratum: None,
+    timestamp: false,
+    outputs: false,
+    writes_ignored: false,
+    timers_protected: false,
+    slow_wutwf: true,
+    alarm_ssr_bits: U5_MASKSS | SSCLR | ALARM_SS,
+    write_cutoff: None,
+    falling_ticks: false,
+    ..G0
 };
 
 /// The RTC's line in EXTI. RM0490 rev 6 section 5.3 and table 60.
@@ -763,6 +863,30 @@ pub const G0_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "SCR", offset: reg::SCR, reset: Some(0) },
 ];
 
+/// The registers that the STM32U5's RTC has and the STM32G0's does not, with
+/// their reset values after a backup domain reset. RM0456 rev 7 section 63.6.
+const U5_EXTRA_REGISTERS: [ModelledRegister; 5] = [
+    ModelledRegister { name: "PRIVCFGR", offset: reg::PRIVCFGR, reset: Some(0) },
+    ModelledRegister { name: "SECCFGR", offset: reg::SECCFGR, reset: Some(0) },
+    ModelledRegister { name: "SMISR", offset: reg::SMISR, reset: Some(0) },
+    ModelledRegister { name: "ALRABINR", offset: reg::ALRABINR, reset: Some(0) },
+    ModelledRegister { name: "ALRBBINR", offset: reg::ALRBBINR, reset: Some(0) },
+];
+
+/// The registers of the STM32U5's RTC.
+pub const U5_REGISTERS: &[ModelledRegister] = &{
+    let mut registers = [G0_REGISTERS[0]; G0_REGISTERS.len() + U5_EXTRA_REGISTERS.len()];
+    let mut i = 0;
+    while i < registers.len() {
+        registers[i] = match i.checked_sub(G0_REGISTERS.len()) {
+            None => G0_REGISTERS[i],
+            Some(extra) => U5_EXTRA_REGISTERS[extra],
+        };
+        i += 1;
+    }
+    registers
+};
+
 /// The registers of the STM32F3's RTC, with their reset values after an RTC
 /// domain reset. RM0316 rev 10 section 27.6.
 pub const F3_REGISTERS: &[ModelledRegister] = &[
@@ -845,6 +969,11 @@ enum Register {
     Scr,
     Tafcr,
     Calibr,
+    Privcfgr,
+    Seccfgr,
+    Smisr,
+    Alrabinr,
+    Alrbbinr,
     /// RTC_BKPxR, by its number.
     Bkp(usize),
 }
@@ -876,6 +1005,11 @@ impl Register {
             "SCR" => Scr,
             "TAFCR" => Tafcr,
             "CALIBR" => Calibr,
+            "PRIVCFGR" => Privcfgr,
+            "SECCFGR" => Seccfgr,
+            "SMISR" => Smisr,
+            "ALRABINR" => Alrabinr,
+            "ALRBBINR" => Alrbbinr,
             name => Bkp(name.strip_prefix("BKP")?.strip_suffix('R')?.parse().ok()?),
         })
     }
@@ -888,9 +1022,14 @@ pub fn add(
     chip: &Description,
     cx: &mut Context,
 ) {
-    let irq = match *description.interrupts.as_slice() {
-        [] if layout.exti_requests => None,
-        [irq] if !layout.exti_requests => Some(irq),
+    // The STM32U5's has the interrupt of secure code beside its own, "global".
+    let irq = match (description.interrupts.as_slice(), layout.exti_requests) {
+        ([], true) => None,
+        (&[irq], false) => Some(irq),
+        (irqs, false) => {
+            let own = description.interrupt_names.iter().position(|name| name == "global");
+            Some(irqs[own.expect("one of the RTC's interrupts is its own")])
+        }
         _ => panic!("the RTC has one interrupt, or EXTI has its vectors"),
     };
     let reset = cx.signal(RTC_DOMAIN_RESET);
@@ -917,6 +1056,7 @@ pub fn add(
     let mut regs = Regs::new(layout, description, gate, irq, reset, signals);
     (regs.timestamp_input, regs.tamper_event) = (input, tamper_event);
     regs.requests = requests;
+    regs.apb = apb_of(chip, &description.name).unwrap_or(Apb::One);
     regs.tampers = tampers;
     if layout.outputs {
         regs.outputs = output::outputs(&chip.rtc_outputs, cx);
@@ -1290,9 +1430,17 @@ struct Alarm {
     fields: u32,
     /// RTC_ALRMxSSR.
     ssr: u32,
+    /// SS\[31:15\] of the STM32U5's RTC_ALRxBINR, which BCD mode does not
+    /// compare.
+    ss_high: u32,
 }
 
 impl Alarm {
+    /// The STM32U5's RTC_ALRxBINR, whose SS\[14:0\] is RTC_ALRMxSSR's.
+    fn binr(&self) -> u32 {
+        self.ss_high | self.ssr & ALARM_SS
+    }
+
     /// Whether its day field matches RTC_DR `dr`.
     fn day_matches(&self, dr: u32) -> bool {
         let a = self.fields;
@@ -1321,9 +1469,11 @@ pub struct Regs {
     registers: Vec<(u32, Register)>,
     /// Its interrupt, unless EXTI has its vectors.
     irq: Option<u32>,
-    /// The line in EXTI that the interrupt request is on, unless EXTI has its
-    /// vectors.
-    line: DirectLine,
+    /// The line in EXTI that the interrupt request is on, by
+    /// [`Layout::direct_line`].
+    line: Option<DirectLine>,
+    /// The APB that clocks it.
+    apb: Apb,
     /// The signals of the interrupt requests to EXTI, if EXTI has the vectors:
     /// [`ALARM_REQUEST`], [`TAMP_STAMP_REQUEST`] and [`WKUP_REQUEST`].
     requests: Option<[Signal; 3]>,
@@ -1423,7 +1573,8 @@ impl Regs {
             gate,
             registers,
             irq,
-            line: DirectLine::new(EXTI_LINE),
+            line: layout.direct_line.then(|| DirectLine::new(EXTI_LINE)),
+            apb: Apb::One,
             requests: None,
             backup,
             protection: Protection::Locked,
@@ -1658,7 +1809,9 @@ impl Regs {
     /// matches, counting ticks from the counter's start, if it does within
     /// 62 days, which reaches every date RTC_ALRMAR can hold.
     fn next_alarm_tick(&self, alarm: &Alarm, counter: &Counter, after: u64) -> Option<u64> {
-        let bits = (alarm.ssr & MASKSS) >> 24;
+        // "In BCD mode (BIN=00) the overflow bits of the synchronous counter
+        // (bits 31:15) are never compared", RM0456 rev 7 section 63.6.17.
+        let bits = ((alarm.ssr & U5_MASKSS) >> 24).min(15);
         let mask = (1u32 << bits) - 1;
         let target = alarm.ssr & mask;
         let period = u64::from(self.prediv_s()) + 1;
@@ -1742,6 +1895,20 @@ impl Regs {
         match self.cr & WUCKSEL {
             sel @ 0..=0b011 => 16 >> sel,
             _ => (u64::from(self.prediv_s()) + 1) * self.prediv_a(),
+        }
+    }
+
+    /// How many RTCCLK edges later than otherwise WUTWF follows WUTE, with
+    /// WUCKSEL in `cr`: see [`Layout::slow_wutwf`].
+    ///
+    /// RM0456 rev 7 section 63.3.11: "around 1 ck_wut + 1 RTCCLK cycles", and
+    /// "up to 1 ck_apre + 1 RTCCLK cycles" if WUCKSEL\[2\] is 1.
+    // TODO: measure on hardware: when WUTWF follows WUTE.
+    fn wutwf_delay(&self, cr: u32) -> u64 {
+        match cr & WUCKSEL {
+            _ if !self.layout.slow_wutwf => 0,
+            sel @ 0..=0b011 => 16 >> sel,
+            _ => self.prediv_a(),
         }
     }
 
@@ -2110,7 +2277,7 @@ impl Regs {
         self.settle(cx);
         let (times, what) = self.layout.min_pclk;
         if let Some(clock) = Regs::rtcclk(cx)
-            && Regs::pclk(cx) < times * clock.hz()
+            && self.pclk(cx) < times * clock.hz()
         {
             return Err(PeripheralFault::Unmodelled { what });
         }
@@ -2150,9 +2317,9 @@ impl Regs {
         }
     }
 
-    fn pclk(cx: &BusCx) -> u64 {
+    fn pclk(&self, cx: &BusCx) -> u64 {
         let clocks = &cx.shared::<Shared>().clocks;
-        clocks.hclk() / clocks.apb_divider()
+        clocks.hclk() / clocks.divider(self.apb)
     }
 
     /// Fix what RTCCLK's edges have decided by now, INITF, a stop for
@@ -2201,11 +2368,11 @@ impl Regs {
 
     /// The chip goes into Stop mode, where no copies are made.
     fn stop(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
-        if self.requests.is_some() {
+        let Some(line) = self.line else {
             return Err(PeripheralFault::Unmodelled {
-                what: "Stop and Standby mode with an RTC whose interrupts EXTI has",
+                what: "Stop and Standby mode with an RTC without a direct line of EXTI",
             });
-        }
+        };
         let standby = cx.shared::<Shared>().standby.is_some();
         let cr = self.cr;
         let events = (0..self.layout.events)
@@ -2215,7 +2382,7 @@ impl Regs {
             if !enabled {
                 continue;
             }
-            if !standby && on && !self.line.wakes(cx) {
+            if !standby && on && !line.wakes(cx) {
                 return Err(PeripheralFault::Unmodelled {
                     what: "Stop mode with an interrupt of the RTC on and its line 19 masked in \
                            EXTI_IMR1 and EXTI_EMR1, so that it does not wake the chip",
@@ -2246,7 +2413,7 @@ impl Regs {
                 tamp_stamp.set(misr & (TSF | TAMPERS) != 0, cx);
                 wkup.set(misr & WUTF != 0, cx);
             }
-            None => self.line.follow(requests, cx),
+            None => self.line.iter_mut().for_each(|line| line.follow(requests, cx)),
         }
         let (overflowed, prescaler, sr) = (self.overflowed, self.prescaler(), self.sr());
         if let Some(Signals { wakes, overflows, wake_up }) = &mut self.signals {
@@ -2354,7 +2521,7 @@ impl Regs {
     fn check(&self, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
         if !cx.shared::<Shared>().gates.is_on(self.gate) {
             return Err(PeripheralFault::Unmodelled {
-                what: "the RTC with its clock disabled in RCC_APBENR1 (RTCAPBEN)",
+                what: "the RTC with its clock disabled in RCC (RTCAPBEN)",
             });
         }
         if Regs::domain(cx).held {
@@ -2390,7 +2557,7 @@ impl Regs {
             return false;
         }
         let edge = Regs::next_edge(cx);
-        let apb = cx.shared::<Shared>().clocks.apb_divider();
+        let apb = cx.shared::<Shared>().clocks.divider(self.apb);
         let soon = cx.clock.time_of_edge(cx.cycle + apb);
         let copied = self.copies_from().is_some_and(|from| edge >= from);
         let near = Regs::rtcclk(cx).and_then(|clock| clock.edge(edge)).is_some_and(|at| at <= soon);
@@ -2421,7 +2588,7 @@ impl Regs {
             });
         }
         if let Some(clock) = Regs::rtcclk(cx)
-            && Regs::pclk(cx) < 7 * clock.hz()
+            && self.pclk(cx) < 7 * clock.hz()
         {
             return Err(PeripheralFault::Unmodelled {
                 what: "reading the RTC's shadow registers with PCLK below seven times \
@@ -2488,8 +2655,11 @@ impl Regs {
             Some(Tstr) => self.stamp.map_or(0, |stamp| stamp.tr),
             Some(Tsdr) => self.stamp.map_or(0, |stamp| stamp.dr),
             Some(Tsssr) => self.stamp.map_or(0, |stamp| stamp.ss),
-            // Write-only, or taking only 0.
-            Some(Wpr | Calr | Shiftr | Scr | Calibr) => 0,
+            // Write-only, or taking only 0, or those of secure code, of which
+            // there is none with TrustZone off.
+            Some(Wpr | Calr | Shiftr | Scr | Calibr | Privcfgr | Seccfgr | Smisr) => 0,
+            Some(Alrabinr) => self.alarms[0].binr(),
+            Some(Alrbbinr) => self.alarms[1].binr(),
             Some(Tafcr) => self.tafcr,
             Some(Bkp(i)) => self.backup[i],
             _ => return Err(self.names.no_model(offset)),
@@ -2515,6 +2685,12 @@ impl Regs {
         Ok(())
     }
 
+    /// Whether it is the STM32U5's, which has binary mode and more that the
+    /// others do not.
+    fn has_binary_mode(&self) -> bool {
+        self.layout.alarm_ssr_bits & SSCLR != 0
+    }
+
     /// Take a write of RTC_ICSR, of which only INIT and RSF can be written.
     ///
     /// Sources disagree on the reserved bits. RM0490 rev 6 section 24.6.4 has
@@ -2522,6 +2698,11 @@ impl Regs {
     /// LL_RTC_DisableInitMode of ST's STM32CubeC0 1.4 write 1 to all of them.
     /// The model ignores what is written there.
     fn icsr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.has_binary_mode() && value & (BIN | BCDU) != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the RTC's binary and mixed modes (RTC_ICSR BIN, BCDU)",
+            });
+        }
         // RSF is rc_w0: writing 0 clears it until the next copy.
         if value & RSF == 0 {
             self.rsf_kept = false;
@@ -2680,8 +2861,15 @@ impl Regs {
         }
         self.timestamp_check(value, cx)?;
         self.check_shared_pin(value, self.tafcr)?;
+        // SSRUIE, the STM32U5's, is of binary and mixed mode.
+        if value & SSRUIE != 0 && self.has_binary_mode() {
+            return refuse("the RTC's interrupt of SSR's underflow (RTC_CR SSRUIE)");
+        }
         if value & DCE != 0 {
             return refuse("coarse calibration (RTC_CR DCE)");
+        }
+        if value & (ALRAFCLR | ALRBFCLR) != 0 {
+            return refuse("alarm flags that hardware clears (RTC_CR ALRAFCLR, ALRBFCLR)");
         }
         if value & REFCKON != 0 {
             return refuse("the RTC's reference clock detection (RTC_CR REFCKON)");
@@ -2716,14 +2904,17 @@ impl Regs {
             let on = ALRAE << i;
             if old & !value & on != 0 {
                 // WUTWF rises at the edge after the one that takes the write.
-                let taken = if i == WAKEUP { self.taking_edge(cx) } else { Regs::next_edge(cx) };
+                let taken = match i {
+                    WAKEUP => self.taking_edge(cx) + self.wutwf_delay(old),
+                    _ => Regs::next_edge(cx),
+                };
                 self.events[i].next = None;
                 self.events[i].write_from = taken + 1;
                 self.events[i].write_until = 0;
             }
             if i == WAKEUP && value & !old & on != 0 {
                 self.events[i].write_from = 0;
-                self.events[i].write_until = self.taking_edge(cx) + 1;
+                self.events[i].write_until = self.taking_edge(cx) + self.wutwf_delay(value) + 1;
             }
             if value & !old & on != 0
                 && let Err(fault) = self.enable(i, cx)
@@ -2835,11 +3026,17 @@ impl Regs {
         value: u32,
         cx: &BusCx,
     ) -> Result<(), PeripheralFault> {
-        if sub_second && value & !ALRMASSR_BITS != 0 {
+        if sub_second && value & !self.layout.alarm_ssr_bits != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "a reserved bit of RTC_ALRMASSR or RTC_ALRMBSSR",
             });
         }
+        if sub_second && value & SSCLR != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "clearing SSR on an alarm (RTC_ALRMASSR or RTC_ALRMBSSR SSCLR)",
+            });
+        }
+        self.alarm_disabled_check(i)?;
         let enabled = self.cr & ALRAE << i != 0 && !self.initf(cx);
         if !self.layout.alarm_write_flags && enabled {
             if sub_second {
@@ -2865,15 +3062,40 @@ impl Regs {
         Ok(())
     }
 
+    /// Refuse a write of alarm `i`'s registers while it is enabled, on an RTC
+    /// that has no ALRxWF and was not seen to ignore it.
+    fn alarm_disabled_check(&self, i: usize) -> Result<(), PeripheralFault> {
+        let layout = self.layout;
+        if layout.alarm_write_flags || layout.writes_ignored || self.cr & ALRAE << i == 0 {
+            return Ok(());
+        }
+        Err(PeripheralFault::Unmodelled {
+            what: "a write to an alarm's registers while it is enabled, which the manual rules out",
+        })
+    }
+
+    /// Write alarm `i`'s RTC_ALRxBINR.
+    fn binr_write(&mut self, i: usize, value: u32) -> Result<(), PeripheralFault> {
+        self.alarm_disabled_check(i)?;
+        let alarm = &mut self.alarms[i];
+        alarm.ss_high = value & !ALARM_SS;
+        alarm.ssr = alarm.ssr & !ALARM_SS | value & ALARM_SS;
+        Ok(())
+    }
+
     /// Write RTC_WUTR.
     ///
     /// It ignores a write while WUTE is set and WUTWF clear, as on a revision B
     /// STM32G071.
     fn wutr_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         if value & !0xFFFF != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of RTC_WUTR" });
+            let what = match self.has_binary_mode() {
+                true => "a WUTF that hardware clears (RTC_WUTR WUTOCLR)",
+                false => "a reserved bit of RTC_WUTR",
+            };
+            return Err(PeripheralFault::Unmodelled { what });
         }
-        if self.cr & WUTE != 0 && self.layout.wutr_ignores {
+        if self.cr & WUTE != 0 && self.layout.writes_ignored {
             if self.writable(WAKEUP, cx) {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a write to RTC_WUTR after WUTE is set, while WUTWF still reads 1",
@@ -2937,23 +3159,10 @@ impl Regs {
         }
         use Register::*;
         let register = self.register(offset);
-        let protected = matches!(
-            register,
-            Some(
-                Tr | Dr
-                    | Icsr
-                    | Prer
-                    | Wutr
-                    | Cr
-                    | Calr
-                    | Calibr
-                    | Shiftr
-                    | Alrmar
-                    | Alrmassr
-                    | Alrmbr
-                    | Alrmbssr
-            )
-        );
+        let protected =
+            matches!(register, Some(Tr | Dr | Icsr | Prer | Cr | Calr | Calibr | Shiftr));
+        let of_timers = matches!(register, Some(Wutr | Alrmar | Alrmassr | Alrmbr | Alrmbssr));
+        let protected = protected || of_timers && self.layout.timers_protected;
         if protected && self.protection != Protection::Unlocked {
             // Section 24.3.7: the register is write-protected.
             return Ok(());
@@ -2976,9 +3185,16 @@ impl Regs {
             Some(Tafcr) if let Some(layout) = &self.layout.tafcr => {
                 self.tafcr_write(layout, value, cx)?;
             }
-            // RTC_CALR and RTC_CALIBR at 0 change nothing, and the rest are
-            // read-only.
-            Some(Calr | Calibr | Ssr | Tstr | Tsdr | Tsssr | Sr | Misr) => {}
+            Some(Alrabinr) => self.binr_write(0, value)?,
+            Some(Alrbbinr) => self.binr_write(1, value)?,
+            Some(Privcfgr) if value != 0 => {
+                return refuse("privileged access only to the RTC (RTC_PRIVCFGR)");
+            }
+            // RTC_CALR, RTC_CALIBR and RTC_PRIVCFGR at 0 change nothing,
+            // RTC_SECCFGR is secure code's, and the rest are read-only.
+            Some(
+                Calr | Calibr | Ssr | Tstr | Tsdr | Tsssr | Sr | Misr | Smisr | Privcfgr | Seccfgr,
+            ) => {}
             Some(Scr) => self.scr_write(value, cx)?,
             // RM0383 rev 4 section 17.6.20 and RM0316 rev 10 section 27.6.19:
             // "This register is reset on a tamper detection event, as long as
@@ -3082,3 +3298,5 @@ mod tafcr_tests;
 pub(crate) mod tests;
 #[cfg(test)]
 mod timestamp_tests;
+#[cfg(test)]
+mod u5_tests;

@@ -11,8 +11,8 @@ use microsim_desc::Chip;
 use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dbg,
-    dma, exti, flash, gpio, i2c, icache, iwdg, lptim, pwr, ramcfg, rcc, spi, syscfg, timer, usart,
-    wwdg,
+    dma, exti, flash, gpio, i2c, icache, iwdg, lptim, pwr, ramcfg, rcc, rtc, spi, syscfg, timer,
+    usart, wwdg,
 };
 
 /// The family file.
@@ -105,7 +105,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
     // 110), and RAMCFG's for ECC errors, of which there are none (table 49).
     let unraised: &[_] = match kind {
         "exti" => exti::u5::UNRAISED,
-        "flash" | "rcc" => &["S"],
+        "flash" | "rcc" | "rtc" => &["S"],
         "pwr" => &["S3WU"],
         "ramcfg" => &["global"],
         _ => &[],
@@ -127,6 +127,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "pwr" => (pwr::u5::add, pwr::u5::REGISTERS),
         "ramcfg" => (ramcfg::add, ramcfg::REGISTERS),
         "rcc" => (rcc::u5::add, rcc::u5::REGISTERS),
+        "rtc" => (RTC, rtc::U5_REGISTERS),
         "spi" => (spi::u5::add, spi::u5::REGISTERS),
         "syscfg" => (syscfg::u5::add, syscfg::u5::REGISTERS),
         "tim1" => (TIM1, timer::u5::TIM1_REGISTERS),
@@ -189,6 +190,9 @@ const TIM15: Constructor =
     |description, chip, cx| timer_add(&timer::u5::TIM15, description, chip, cx);
 const TIM16: Constructor =
     |description, chip, cx| timer_add(&timer::u5::TIM16, description, chip, cx);
+
+/// The RTC, of the STM32U5's layout.
+const RTC: Constructor = |description, chip, cx| rtc::add(&rtc::U5, description, chip, cx);
 
 /// TIM1 and TIM8, which share their kind, but not their triggers.
 const TIM1: Constructor = |description, chip, cx| {

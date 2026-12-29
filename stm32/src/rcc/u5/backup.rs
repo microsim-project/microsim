@@ -6,7 +6,14 @@
 //! and the LSI run on over such a reset. BDRST resets it, but for LSESYSEN,
 //! which a power-on reset clears.
 //!
-//! The independent watchdog has the LSI run without LSION (section 11.4.16).
+//! The independent watchdog has the LSI run without LSION (section 11.4.16),
+//! and so does the RTC with the LSI as its clock: LSIRDY "is set when the LSI
+//! is used by IWDG or RTC, even if LSION = 0".
+//!
+//! RTCSEL gives the RTC and the TAMP the LSE or the LSI as RTCCLK, and RTCEN
+//! switches it on. Once set, RTCSEL only changes with a backup domain reset.
+//! The RTC tells whether it needs RTCCLK's edges, and a change of RTCCLK then
+//! is a fault, as its model cannot follow one.
 //!
 //! LSESYSEN gives the LSE to the peripherals but the RTC and the TAMP.
 //! LSESYSRDY rises two cycles of the LSE after both run.
@@ -18,11 +25,13 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
 use super::{RESERVED, refused};
-use crate::Shared;
 use crate::crystal::{self, Accepts};
 use crate::oscillator::{Oscillator, Requester};
+use crate::rcc::{RTC_DOMAIN_RESET, RtcClock, RtcDomain};
+use crate::{Context, Shared};
 
 pub const LSEON: u32 = 1 << 0;
 pub const LSERDY: u32 = 1 << 1;
@@ -32,6 +41,8 @@ pub const LSECSSON: u32 = 1 << 5;
 const LSECSSD: u32 = 1 << 6;
 pub const LSESYSEN: u32 = 1 << 7;
 pub const RTCSEL: u32 = 0b11 << 8;
+pub const RTCSEL_LSE: u32 = 0b01 << 8;
+pub const RTCSEL_LSI: u32 = 0b10 << 8;
 pub const LSESYSRDY: u32 = 1 << 11;
 pub const LSEGFON: u32 = 1 << 12;
 pub const RTCEN: u32 = 1 << 15;
@@ -42,7 +53,7 @@ pub const LSION: u32 = 1 << 26;
 pub const LSIRDY: u32 = 1 << 27;
 pub const LSIPREDIV: u32 = 1 << 28;
 /// The bits that the model keeps.
-const KEPT: u32 = LSEON | LSEDRV | LSESYSEN | BDRST | LSION;
+const KEPT: u32 = LSEON | LSEDRV | LSESYSEN | RTCSEL | RTCEN | BDRST | LSION;
 const READ_ONLY: u32 = LSERDY | LSECSSD | LSESYSRDY | LSIRDY;
 
 /// The LSE. DS14216 rev 5 table 81 has tSU(LSE) 2 s, typical, as
@@ -60,9 +71,67 @@ pub struct Backup {
     lsi_since: Option<Time>,
     /// When LSESYSEN was last set.
     lse_sys_since: Time,
+    /// When the LSI started, while it is RTCCLK.
+    rtc_lsi_since: Option<Time>,
+    /// When RTCEN was last set.
+    rtc_enabled_at: Time,
+    /// When the backup domain was last reset.
+    reset_at: Time,
+    /// The driver of [`RTC_DOMAIN_RESET`], and whether it is high.
+    reset: Option<(DriverId, bool)>,
+}
+
+/// RTCCLK, as RTCSEL and RTCEN in `bdcr` give it.
+fn rtc_clock(bdcr: u32) -> Option<RtcClock> {
+    match bdcr & RTCSEL {
+        _ if bdcr & RTCEN == 0 => None,
+        RTCSEL_LSE => Some(RtcClock::Lse),
+        RTCSEL_LSI => Some(RtcClock::Lsi),
+        _ => None,
+    }
+}
+
+/// Refuse a value of RCC_BDCR that the model does not have.
+fn unmodelled_check(value: u32) -> Result<(), PeripheralFault> {
+    for (bits, what) in [
+        (LSEBYP, "the LSE bypass, a clock on OSC32_IN (RCC_BDCR LSEBYP)"),
+        (LSECSSON, "the clock security system on the LSE (RCC_BDCR LSECSSON)"),
+        (LSEGFON, "the glitch filter of the LSE (RCC_BDCR LSEGFON)"),
+        (LSCOEN | LSCOSEL, "the clock output LSCO (RCC_BDCR LSCOEN or LSCOSEL)"),
+        (LSIPREDIV, "the LSI divided by 128 (RCC_BDCR LSIPREDIV)"),
+        (!(KEPT | READ_ONLY), RESERVED),
+    ] {
+        if value & bits != 0 {
+            return refused(what);
+        }
+    }
+    Ok(())
 }
 
 impl Backup {
+    /// The register with the signal of its domain's reset.
+    pub fn new(cx: &mut Context) -> Self {
+        let net = cx.signal(RTC_DOMAIN_RESET);
+        let driver = cx.sim.driver_add(net, Electrical::PLACEHOLDER);
+        Backup { reset: Some((driver, false)), ..Backup::default() }
+    }
+
+    /// Reset the register at power-on, and the backup domain with it.
+    pub fn power_on(&mut self, now: Time) {
+        *self = Backup { reset: self.reset, reset_at: now, ..Backup::default() };
+    }
+
+    /// The RTC domain as the register sets it.
+    fn rtc_domain(&self) -> RtcDomain {
+        RtcDomain {
+            source: rtc_clock(self.bdcr | RTCEN),
+            enabled: self.bdcr & RTCEN != 0,
+            enabled_at: self.rtc_enabled_at,
+            held: self.bdcr & BDRST != 0,
+            reset_at: self.reset_at,
+        }
+    }
+
     /// When the LSE is, or was, ready, while it runs.
     pub fn lse_ready_at(&self) -> Option<Time> {
         self.lse.as_ref().and_then(Oscillator::ready_at)
@@ -107,19 +176,7 @@ impl Backup {
         used: (bool, bool),
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        for (bits, what) in [
-            (LSEBYP, "the LSE bypass, a clock on OSC32_IN (RCC_BDCR LSEBYP)"),
-            (LSECSSON, "the clock security system on the LSE (RCC_BDCR LSECSSON)"),
-            (LSEGFON, "the glitch filter of the LSE (RCC_BDCR LSEGFON)"),
-            (RTCSEL | RTCEN, "the clock of the RTC and the TAMP (RCC_BDCR RTCSEL or RTCEN)"),
-            (LSCOEN | LSCOSEL, "the clock output LSCO (RCC_BDCR LSCOEN or LSCOSEL)"),
-            (LSIPREDIV, "the LSI divided by 128 (RCC_BDCR LSIPREDIV)"),
-            (!(KEPT | READ_ONLY), RESERVED),
-        ] {
-            if value & bits != 0 {
-                return refused(what);
-            }
-        }
+        unmodelled_check(value)?;
         let now = cx.clock.time_of_edge(cx.cycle);
         let mut value = value & KEPT;
         if value & BDRST != 0 {
@@ -134,10 +191,14 @@ impl Backup {
             }
             // Whatever the write has for the bits that the reset clears.
             value = value & LSESYSEN | BDRST;
+        } else {
+            self.rtc_check(value, cx.shared::<Shared>())?;
         }
         let (starts, stops) = (value & !self.bdcr, self.bdcr & !value);
-        // The watchdog keeps the LSI on.
-        if used.1 && stops & LSION != 0 && !cx.shared::<Shared>().lsi.runs_watchdog() {
+        let on_lsi = rtc_clock(value) == Some(RtcClock::Lsi);
+        // The RTC and the watchdog keep the LSI on.
+        let lsi_runs = value & LSION != 0 || on_lsi || cx.shared::<Shared>().lsi.runs_watchdog();
+        if used.1 && !lsi_runs {
             return refused("switching off the LSI while an LPTIM runs from it");
         }
         if used.0 && stops & (LSEON | LSESYSEN) != 0 {
@@ -155,7 +216,7 @@ impl Backup {
         }
         let lsi = &cx.shared::<Shared>().lsi;
         if starts & LSEON != 0 && self.lse_ready(now)
-            || starts & LSION != 0 && lsi.started().is_none() && lsi.ready(now)
+            || lsi_runs && lsi.started().is_none() && lsi.ready(now)
         {
             // TODO: measure on hardware: whether an oscillator starts again
             // from the beginning when it is switched on before its ready flag
@@ -183,6 +244,50 @@ impl Backup {
         }
         self.bdcr = value;
         self.lse_publish(shared);
+        self.rtc_publish(starts, now, cx);
+        Ok(())
+    }
+
+    /// Tell the peripherals of the backup domain of RTCCLK and of its reset,
+    /// after a write that set `starts` at `now`, and ask for the LSI while it
+    /// is RTCCLK.
+    fn rtc_publish(&mut self, starts: u32, now: Time, cx: &mut BusCx) {
+        if starts & RTCEN != 0 {
+            self.rtc_enabled_at = now;
+        }
+        if starts & BDRST != 0 {
+            self.reset_at = now;
+        }
+        let shared = cx.shared_mut::<Shared>();
+        let on_lsi = rtc_clock(self.bdcr) == Some(RtcClock::Lsi);
+        shared.lsi.request(Requester::Rtc, on_lsi, now);
+        self.rtc_lsi_since = shared.lsi.started().filter(|_| on_lsi);
+        shared.rtc = self.rtc_domain();
+        // The signal wakes them to see the reset.
+        if let (true, Some((driver, high))) = (starts & BDRST != 0, &mut self.reset) {
+            *high = !*high;
+            cx.drive(*driver, if *high { Drive::High } else { Drive::Low });
+        }
+    }
+
+    /// Refuse a `value` whose RTCCLK the model does not have, or that changes
+    /// RTCCLK where the manual or the RTC's model rules it out.
+    fn rtc_check(&self, value: u32, shared: &Shared) -> Result<(), PeripheralFault> {
+        let selected = self.bdcr & RTCSEL;
+        if selected != 0 && value & RTCSEL != selected {
+            return refused(
+                "a change of RCC_BDCR's RTCSEL once set, which only a backup domain reset allows",
+            );
+        }
+        if value & RTCSEL == RTCSEL {
+            return refused("HSE / 32 as the clock of the RTC and the TAMP (RCC_BDCR RTCSEL)");
+        }
+        let clock = rtc_clock(value);
+        let changes = clock != rtc_clock(self.bdcr)
+            || clock == Some(RtcClock::Lse) && (value ^ self.bdcr) & LSEON != 0;
+        if (shared.rtc_needs_clock || shared.tamp_needs_clock) && changes {
+            return refused("a change of RTCCLK in RCC_BDCR while the RTC or the TAMP counts it");
+        }
         Ok(())
     }
 
@@ -194,11 +299,15 @@ impl Backup {
     /// Have the clocks run on over a reset that is no power-on reset, which
     /// put the shared state back.
     pub fn resume(&self, shared: &mut Shared) {
+        shared.rtc = self.rtc_domain();
         shared.lse.clone_from(&self.lse);
         self.lse_publish(shared);
         shared.lse_pins_give(self.bdcr & LSEON != 0);
         if let Some(since) = self.lsi_since {
             shared.lsi.resume(Requester::Rcc, since);
+        }
+        if let Some(since) = self.rtc_lsi_since {
+            shared.lsi.resume(Requester::Rtc, since);
         }
     }
 }

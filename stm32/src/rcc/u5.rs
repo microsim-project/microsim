@@ -30,7 +30,8 @@
 //!
 //! RCC_BDCR switches the LSE, from its crystal, and the LSI, once PWR_DBPR's
 //! DBP lets a write through. While DBP is clear, it ignores writes. It and its
-//! clocks stay as they are over a reset, but a power-on reset.
+//! clocks stay as they are over a reset, but a power-on reset. It also gives
+//! the RTC and the TAMP their clock, the LSE or the LSI.
 //!
 //! PLL1 multiplies MSIS, the HSI16 or the HSE, and its output R may be the
 //! system clock. It locks after DS14216 rev 5 table 87's tLOCK. Its limits, by
@@ -72,8 +73,9 @@
 //! bus, Stop, Standby and Shutdown mode, setting an enable bit again before its
 //! ready flag drops, privileged access only (RCC_PRIVCFGR's NSPRIV), reserved
 //! values, setting reserved bits, and in RCC_BDCR the LSE's bypass, its
-//! security system and its glitch filter, the clock of the RTC and the TAMP,
-//! the clock output LSCO, dividing the LSI, and BDRST while the LSE runs.
+//! security system and its glitch filter, the HSE as the clock of the RTC and
+//! the TAMP, the clock output LSCO, dividing the LSI, and BDRST while the LSE
+//! runs.
 // TODO: measure on hardware the wait states of RCC_CFGR1 to RCC_CFGR3 during a
 // switch, and of successive accesses to RCC_BDCR and RCC_CSR (sections 11.8.6 to
 // 11.8.8, 11.8.49 and 11.8.50). The model inserts none.
@@ -574,7 +576,7 @@ impl Rcc {
             hse: Hse::default(),
             pll1: pll1_off(cx.time("tLOCK")),
             lock: cx.time("tLOCK"),
-            backup: Backup::default(),
+            backup: Backup::new(cx),
             cier: 0,
             cifr: 0,
             enabled_at: [Time::ZERO; FLAGS.len()],
@@ -1291,7 +1293,7 @@ impl Peripheral for Rcc {
         }
         if cause == Reset::PowerOn {
             self.csr = 0;
-            self.backup = Backup::default();
+            self.backup.power_on(cx.clock.time_of_edge(cx.cycle));
         }
         self.backup.resume(cx.shared_mut::<Shared>());
         self.csr = self.csr & RESET_FLAGS | CSR_RESET | flags(cause);

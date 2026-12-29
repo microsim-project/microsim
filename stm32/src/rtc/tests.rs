@@ -886,8 +886,5 @@ fn what_is_not_modelled_is_refused() {
     assert_eq!(b.write(reg::SCR, 1 << 1), refused("a reserved bit of RTC_SCR"));
     let apbenr1 = b.mcu.read(RCC_APBENR1, Size::Word).unwrap();
     b.mcu.write(RCC_APBENR1, Size::Word, apbenr1 & !RTCAPBEN).unwrap();
-    assert_eq!(
-        b.read(reg::ICSR),
-        refused("the RTC with its clock disabled in RCC_APBENR1 (RTCAPBEN)")
-    );
+    assert_eq!(b.read(reg::ICSR), refused("the RTC with its clock disabled in RCC (RTCAPBEN)"));
 }
