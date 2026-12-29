@@ -53,6 +53,7 @@
 //! - the external clock and the counting of Input1's edges, the encoder,
 //!   external triggers and the timeout function
 //! - input capture and DMA requests
+//! - Stop mode while it is enabled
 //! - RSTARE, which "must be triggered within a timeframe in which no LPTIM core
 //!   clock is provided" (section 58.4.14)
 //! - LPTIM_RCR written without PRELOAD while the counter runs, of which the
@@ -953,6 +954,16 @@ impl MemoryMapped for Regs {
 impl Registers for Regs {
     fn interrupts(&self, _cycle: u64) -> u64 {
         if self.isr & self.dier != 0 { 1 << self.irq } else { 0 }
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_some() && self.enabled.is_some() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Stop mode with the LPTIM enabled (LPTIM_CR ENABLE), which may count and \
+                       wake the chip there",
+            });
+        }
+        Ok(false)
     }
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {

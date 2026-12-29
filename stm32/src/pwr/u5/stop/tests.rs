@@ -1,0 +1,734 @@
+//! Tests of Stop 0 to Stop 2 on a whole STM32U545 that goes into the mode when
+//! the test tells it to: RM0456 rev 7 and DS14216 rev 5.
+//!
+//! The firmware drives PA5 high right before it goes into deep sleep, and low
+//! with its first instructions after it. It runs with PRIMASK set, so that an
+//! interrupt wakes it without a handler. The test sets the peripherals up from
+//! outside, as a debugger would.
+
+use microsim_asm::thumb_asm;
+use microsim_core::peripheral::{Reset, Size};
+use microsim_core::sim::Stop;
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
+use microsim_core::{ComponentFault, Fault, FindingKind};
+use microsim_loader::{EM_ARM, elf_parse};
+
+use super::super::{BOOSTEN, CSSF, FSTEN, REGSEL, STOPF, VOS, reg as pwr};
+use super::*;
+use crate::crystal::LSE_HZ;
+use crate::rcc::u5::pll_tests::to_160_mhz;
+use crate::rcc::u5::tests::{assert_khz, one_wait_state, refusal, refusal_of};
+use crate::rcc::u5::{
+    HSE, HSEON, HSERDY, HSION, HSIRDY, MSIKON, MSIKRDY, MSIRGSEL, MSISON, MSISRDY, PLL1ON, RMVF,
+    RTCAPBAMEN, STOPKERWUCK, STOPWUCK, reg as rcc,
+};
+use crate::stm32u545::{Standalone, device};
+use crate::testing::{WFE, WFI, crystal_place, patched};
+use crate::{Config, Param};
+
+/// RM0456 rev 7 table 6.
+const PWR: u32 = 0x4602_0800;
+const RCC: u32 = 0x4602_0C00;
+const EXTI: u32 = 0x4602_2000;
+const EXTI_SWIER1: u32 = EXTI + 0x08;
+const EXTI_RPR1: u32 = EXTI + 0x0C;
+const EXTI_IMR1: u32 = EXTI + 0x80;
+const EXTI_EMR1: u32 = EXTI + 0x84;
+const FLASH_ACR: u32 = 0x4002_2000;
+const GPIOA: u32 = 0x4202_0000;
+const TIM2: u32 = 0x4000_0000;
+const TIM2_CNT: u32 = TIM2 + 0x24;
+const IWDG: u32 = 0x4000_3000;
+const USART1: u32 = 0x4001_3800;
+const LPTIM1: u32 = 0x4600_4400;
+const RTC: u32 = 0x4600_7800;
+const DBGMCU_CR: u32 = 0xE004_4004;
+
+// The enable registers, sections 11.8.30 to 11.8.36.
+const AHB2ENR1: u32 = 0x8C;
+const AHB3ENR: u32 = 0x94;
+const APB1ENR1: u32 = 0x9C;
+const APB2ENR: u32 = 0xA4;
+const APB3ENR: u32 = 0xA8;
+const TIM2EN: u32 = 1 << 0;
+const USART1EN: u32 = 1 << 14;
+const LPTIM1EN: u32 = 1 << 11;
+const RTCAPBEN: u32 = 1 << 21;
+
+/// The vectors EXTI0 and RTC, table 186.
+const EXTI0_IRQ: u32 = 1 << 11;
+const RTC_IRQ: u32 = 1 << 2;
+
+/// What the firmware reads from the SRAM: whether to go into deep sleep, and
+/// the interrupts to enable before.
+const GO: u32 = 0x2000_0000;
+const ISER: u32 = 0x2000_0004;
+
+/// Deep sleep with WFI each time the test sets [`GO`].
+const FIRMWARE: &[u8] = thumb_asm!(
+    cpu = "cortex-m33",
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        cpsid i
+        ldr r0, =0x20000000
+        ldr r1, =0xE000E100   @ NVIC_ISER0
+        ldr r2, =0xE000ED10   @ SCR
+        ldr r3, =0x42020018   @ GPIOA_BSRR
+        movs r4, #0x20        @ PA5
+        lsls r5, r4, #16
+        movs r6, #4           @ SLEEPDEEP
+        str r6, [r2]
+    wait:
+        ldr r6, [r0]
+        cmp r6, #0
+        beq wait
+        movs r6, #0
+        str r6, [r0]
+        ldr r6, [r0, #4]
+        str r6, [r1]
+        str r4, [r3]
+        dsb
+        wfi
+        str r5, [r3]
+        b wait
+    "
+);
+
+struct Bench {
+    mcu: Standalone,
+    pa0: DriverId,
+}
+
+/// A U545 with the clocks of its peripherals on, PA0 driven low from outside
+/// and under EXTI's line 0 for rising edges, and PA5 an output.
+fn bench() -> Bench {
+    running(FIRMWARE, Param::Typical)
+}
+
+fn running(elf: &[u8], param: Param) -> Bench {
+    let config = Config::new(device()).params(param).skip_start_up();
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
+    let part = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(part, mcu.rails);
+    let net = mcu.pad("PA0").unwrap();
+    let pa0 = mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
+    mcu.drive(pa0, Drive::Low);
+    let mut b = Bench { mcu, pa0 };
+    b.modify(RCC + AHB2ENR1, 0, 1).modify(RCC + AHB3ENR, 0, 1 << 2);
+    b.modify(RCC + APB1ENR1, 0, TIM2EN);
+    b.modify(GPIOA, 0b11 | 0b11 << 10, 0b01 << 10);
+    // PA0 is line 0's after a reset (section 23.6.8).
+    b.set(EXTI, 1).set(EXTI_IMR1, 1).set(ISER, EXTI0_IRQ);
+    one_wait_state(&mut b.mcu);
+    b
+}
+
+impl Bench {
+    fn read(&mut self, addr: u32) -> u32 {
+        self.mcu.read(addr, Size::Word).unwrap()
+    }
+
+    fn set(&mut self, addr: u32, value: u32) -> &mut Self {
+        self.mcu.write(addr, Size::Word, value).unwrap();
+        self
+    }
+
+    fn modify(&mut self, addr: u32, clear: u32, set: u32) -> &mut Self {
+        let value = self.read(addr) & !clear | set;
+        self.set(addr, value)
+    }
+
+    fn run(&mut self, time: Time) -> Result<Stop, Fault> {
+        let end = self.mcu.sim.now() + time;
+        self.mcu.advance_to(end)
+    }
+
+    fn after(&mut self, time: Time) -> &mut Self {
+        assert_eq!(self.run(time), Ok(Stop::Deadline));
+        self
+    }
+
+    /// Select `lpms`, have the firmware go into deep sleep, and run on.
+    fn sleep(&mut self, lpms: u32) -> Result<Stop, Fault> {
+        self.modify(PWR + pwr::CR1, LPMS, lpms).set(GO, 1).run(Time::from_us(100))
+    }
+
+    fn stop(&mut self, lpms: u32) -> &mut Self {
+        assert_eq!(self.sleep(lpms), Ok(Stop::Deadline));
+        assert!(self.stopped(), "nothing woke the chip");
+        self
+    }
+
+    /// Raise PA0, and return how long the chip takes until its first
+    /// instructions.
+    fn press(&mut self) -> Time {
+        self.mcu.drive(self.pa0, Drive::High);
+        let pressed = self.mcu.sim.now();
+        self.after(Time::from_ms(1));
+        assert!(!self.stopped());
+        self.went(Level::Low) - pressed
+    }
+
+    /// Whether PA5 is high: the firmware is in deep sleep.
+    fn stopped(&self) -> bool {
+        self.mcu.nets().level(self.mcu.pad("PA5").unwrap()) == Level::High
+    }
+
+    /// When PA5 last went to `level`.
+    fn went(&self, level: Level) -> Time {
+        let history = self.mcu.nets().history(self.mcu.pad("PA5").unwrap());
+        history.iter().rev().find(|&&(_, to)| to == level).unwrap().0
+    }
+
+    /// Have MSIS and MSIK in the ranges `msis` and `msik`.
+    fn ranges(&mut self, msis: u32, msik: u32) -> &mut Self {
+        self.set(RCC + rcc::ICSCR1, msis << 28 | msik << 24 | MSIRGSEL)
+    }
+
+    /// Change to voltage range `range`.
+    fn range(&mut self, range: u32) -> &mut Self {
+        self.set(PWR + pwr::VOSR, (4 - range) << 16).after(Time::from_us(100))
+    }
+
+    /// Give the RTC the LSE, and have its wakeup timer request the interrupt
+    /// 2.5 ms from WUTE on: RTCCLK / 16, with a reload value of 4.
+    fn wakeup_timer(&mut self) -> &mut Self {
+        crystal_place(&mut self.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
+        self.modify(RCC + APB3ENR, 0, RTCAPBEN).set(PWR + pwr::DBPR, 1);
+        self.set(RCC + rcc::BDCR, 1 << 15 | 0b01 << 8 | 1).after(Time::from_ms(2));
+        self.set(RTC + 0x24, 0xCA).set(RTC + 0x24, 0x53);
+        self.set(RTC + 0x14, 4).set(ISER, RTC_IRQ).set(RTC + 0x18, 1 << 14 | 1 << 10)
+    }
+}
+
+/// An edge on a pin under an EXTI line wakes the chip, in the time that the
+/// datasheet gives.
+///
+/// DS14216 rev 5 tables 74 and 75: "Wake-up in FLASH", on the LDO and the SMPS,
+/// with FLASHFWU and SRAM4FWU clear, typical and at most. About four cycles of
+/// EXTI and the firmware come on top.
+#[test]
+fn a_pin_wakes_the_chip_in_the_time_the_datasheet_gives() {
+    for (smps, lpms, [msi_24, hsi_16, msi_1]) in [
+        (0, 0, [[11.0, 12.0], [11.0, 12.0], [37.0, 39.0]]),
+        (0, 1, [[22.0, 24.0], [21.5, 24.0], [48.0, 51.0]]),
+        (0, 2, [[23.0, 25.0], [22.5, 25.0], [57.0, 60.0]]),
+        (REGSEL, 0, [[11.0, 12.0], [11.0, 12.0], [37.0, 39.0]]),
+        (REGSEL, 1, [[16.5, 18.0], [16.0, 18.0], [42.5, 45.0]]),
+        (REGSEL, 2, [[20.5, 22.0], [20.0, 22.0], [54.0, 70.0]]),
+    ] {
+        for (stopwuck, range, mhz, times) in
+            [(0, 1, 24.0, msi_24), (STOPWUCK, 4, 16.0, hsi_16), (0, 7, 1.0, msi_1)]
+        {
+            for (param, us) in [Param::Typical, Param::Maximum].into_iter().zip(times) {
+                let mut b = running(FIRMWARE, param);
+                b.set(PWR + pwr::CR3, smps | FSTEN).after(Time::from_us(30));
+                b.ranges(range, 4).set(RCC + rcc::CFGR1, stopwuck);
+                let took = b.stop(lpms).press().as_ps() as f64 / 1e6;
+                let cycles = (took - us) * mhz;
+                assert!(
+                    (3.3..5.0).contains(&cycles),
+                    "{took} µs from Stop {lpms} at {mhz} MHz, and not {us} µs"
+                );
+            }
+        }
+    }
+}
+
+/// On MSIS at another frequency, the wake-up time is on the line through the
+/// datasheet's two, in periods of the clock.
+///
+/// DS14216 rev 5 table 74, Stop 2: 23 µs at 24 MHz, and 57 µs at 1 MHz. That is
+/// 21.52 µs and 35.48 cycles, so 30.39 µs at 4 MHz. No document has the times
+/// between.
+#[test]
+fn the_wake_up_time_follows_the_frequency_of_msis() {
+    let took = bench().stop(2).press();
+    // Four cycles of 250 ns come on top, as above, and up to one to the edge.
+    assert!(Time::from_ns(31_390) <= took && took < Time::from_ns(31_640), "{took:?}");
+}
+
+/// The mode stops SysTick and the timers, which go on where they were. The
+/// first instruction runs when they do.
+///
+/// RM0456 rev 7 section 10.7.6: "all clocks in the core domain are stopped",
+/// and "All SRAMs and register contents are preserved".
+#[test]
+fn a_timer_holds_its_count_in_stop_mode() {
+    let mut b = bench();
+    b.set(TIM2, 1).stop(1);
+    let stands = b.read(TIM2_CNT);
+    assert_ne!(stands, 0);
+    assert_eq!(b.after(Time::from_ms(5)).read(TIM2_CNT), stands);
+    b.press();
+    let awake = b.mcu.sim.now() - b.went(Level::Low);
+    let counted = u64::from(b.read(TIM2_CNT) - stands);
+    // 4 MHz.
+    let expected = awake.as_ps() / 250_000;
+    assert!((expected..expected + 15).contains(&counted), "{counted} and not {expected}");
+}
+
+/// An event of an EXTI line ends WFE, and no interrupt is needed.
+///
+/// RM0456 rev 7 tables 102 to 104: "If WFE was used for entry and SEVONPEND =
+/// 0: any EXTI line configured in event mode".
+#[test]
+fn an_event_of_an_exti_line_ends_wfe() {
+    let mut b = running(&patched(FIRMWARE, &[(WFI, WFE)]), Param::Typical);
+    b.set(EXTI_IMR1, 0).set(EXTI_EMR1, 1).set(ISER, 0).stop(2).press();
+}
+
+/// MSIS and MSIK start again as the chip wakes, in the ranges they had, and the
+/// HSI16, the HSE and PLL1 do not. The chip is in voltage range 4, without the
+/// booster, after Stop 2.
+///
+/// RM0456 rev 7 section 11.6: "The frequency (range and user trim) of MSIS and
+/// MSIK oscillators is the one configured before entering Stop mode, except if
+/// above 24 MHz." Section 10.7.8: "When exiting the Stop 2 mode, the MCU is in
+/// Run mode, range 4." Section 10.10.4: BOOSTEN "is reset when going in all
+/// Stop modes".
+#[test]
+fn the_chip_wakes_from_stop_2_on_msis_in_range_4() {
+    let mut b = bench();
+    b.mcu = to_160_mhz(b.mcu);
+    b.modify(RCC + rcc::CR, 0, HSION).after(Time::from_us(10));
+    assert_khz(&mut b.mcu, 160_000);
+    let vosr = b.read(PWR + pwr::VOSR);
+    assert_eq!(vosr & (VOS | BOOSTEN), VOS | BOOSTEN);
+    b.stop(2);
+    assert!(b.press() > Time::from_us(23));
+    let on = MSISON | MSISRDY | MSIKON | MSIKRDY;
+    let clocks = on | HSION | HSIRDY | HSEON | PLL1ON;
+    assert_eq!(b.read(RCC + rcc::CR) & clocks, on);
+    assert_eq!(b.read(RCC + rcc::CFGR1), 0);
+    assert_eq!(b.read(PWR + pwr::VOSR), 1 << 15);
+    assert_khz(&mut b.mcu, 4_000);
+}
+
+/// Range 0 of MSIS and MSIK, 48 MHz, becomes range 1, 24 MHz.
+///
+/// RM0456 rev 7 section 11.6: "In this case, the MSIS or MSIK range is the 24
+/// MHz range." Section 11.8.2 calls that "range 2 (24 MHz)", but lists 24 MHz
+/// as range 1.
+#[test]
+fn msis_and_msik_wake_at_24_mhz_at_most() {
+    let mut b = bench();
+    b.range(1).ranges(0, 0);
+    assert_khz(&mut b.mcu, 48_000);
+    b.stop(2).press();
+    assert_eq!(b.read(RCC + rcc::ICSCR1), 1 << 28 | 1 << 24 | MSIRGSEL);
+    assert_khz(&mut b.mcu, 24_000);
+    // The MSI at 48 MHz is too fast for range 4, in which the chip is now.
+    let write = b.mcu.write(RCC + rcc::ICSCR1, Size::Word, MSIRGSEL);
+    assert_eq!(
+        write,
+        refusal(
+            "the MSI at 48 MHz in voltage range 4, which allows 24 MHz (RM0456 rev 7 table 115)"
+        )
+    );
+}
+
+/// The ranges in RCC_ICSCR1 stay as they are while MSIRGSEL does not select
+/// them.
+///
+/// RM0456 rev 7 section 11.8.2: MSIRGSEL selects the ranges "provided by
+/// MSISRANGE[3:0] and MSIKRANGE[3:0]", and MSIS and MSIK are at 4 MHz before.
+#[test]
+fn ranges_that_are_not_selected_stay_over_stop_mode() {
+    let mut b = bench();
+    b.set(RCC + rcc::ICSCR1, 0).stop(2).press();
+    assert_eq!(b.read(RCC + rcc::ICSCR1), 0);
+    assert_khz(&mut b.mcu, 4_000);
+}
+
+/// The HSE stops, and starts again when the firmware says so, in its start-up
+/// time.
+///
+/// RM0456 rev 7 section 10.7.6: "The PLL, MSIS, MSIK, HSI16 and HSE oscillators
+/// are disabled."
+#[test]
+fn the_hse_is_off_after_stop_mode() {
+    let mut b = bench();
+    crystal_place(&mut b.mcu, ["PH0", "PH1"], 16_000_000, Time::from_ms(1));
+    b.modify(RCC + rcc::CR, 0, HSEON).after(Time::from_ms(2));
+    b.set(RCC + rcc::CFGR1, HSE).after(Time::from_us(1));
+    assert_khz(&mut b.mcu, 16_000);
+    b.stop(0).press();
+    assert_eq!(b.read(RCC + rcc::CR) & (HSEON | HSERDY), 0);
+    assert_khz(&mut b.mcu, 4_000);
+    b.modify(RCC + rcc::CR, 0, HSEON).after(Time::from_us(900));
+    assert_eq!(b.read(RCC + rcc::CR) & HSERDY, 0);
+    b.after(Time::from_us(200));
+    assert_eq!(b.read(RCC + rcc::CR) & HSERDY, HSERDY);
+}
+
+/// STOPWUCK and STOPKERWUCK select the oscillators that start as the chip
+/// wakes.
+///
+/// RM0456 rev 7 section 11.8.6, and section 11.8.1: MSIKON "is set by hardware
+/// to force the MSIK oscillator on when STOPWUCK = 0 or STOPKERWUCK = 0 when
+/// exiting Stop modes".
+#[test]
+fn stopwuck_and_stopkerwuck_select_the_oscillators_after_stop() {
+    let msis = MSISON | MSISRDY;
+    let msik = MSIKON | MSIKRDY;
+    let hsi16 = HSION | HSIRDY;
+    for (cfgr1, on, sws, khz) in [
+        (0, msis | msik, 0b00, 4_000),
+        (STOPKERWUCK, msis | msik | hsi16, 0b00, 4_000),
+        (STOPWUCK, hsi16 | msik, 0b01, 16_000),
+        (STOPWUCK | STOPKERWUCK, hsi16, 0b01, 16_000),
+    ] {
+        let mut b = bench();
+        b.set(RCC + rcc::CFGR1, cfgr1).modify(RCC + rcc::CR, MSIKON, 0);
+        b.stop(0).press();
+        assert_eq!(b.read(RCC + rcc::CR), on, "{cfgr1:#x}");
+        assert_eq!(b.read(RCC + rcc::CFGR1), cfgr1 | sws << 2 | sws);
+        assert_khz(&mut b.mcu, khz);
+    }
+}
+
+/// The chip wakes on a clock too fast for the wait states or the range that it
+/// has then only by a mistake of the firmware's, which is a fault.
+///
+/// RM0456 rev 7 table 54: range 4 allows 12 MHz without a wait state.
+#[test]
+fn waking_on_a_clock_too_fast_for_the_flash_is_refused() {
+    let mut b = bench();
+    b.modify(FLASH_ACR, 0b1111, 0).set(RCC + rcc::CFGR1, STOPWUCK);
+    assert_eq!(b.sleep(0), refusal_of("RCC", crate::clocks::TOO_FAST));
+}
+
+/// Range 4 may need a wait state of the SRAMs that the range before Stop 2 did
+/// not.
+///
+/// RM0456 rev 7 section 6.3.4: a wait state above 16 MHz in range 4.
+#[test]
+fn waking_from_stop_2_too_fast_for_the_srams_is_a_finding() {
+    let mut b = bench();
+    b.range(1).ranges(1, 4);
+    b.set(0x4002_6000, 0).set(0x4002_6040, 0);
+    b.stop(2);
+    b.mcu.drive(b.pa0, Drive::High);
+    let woken = b.run(Time::from_ms(1));
+    assert!(
+        matches!(
+            woken,
+            Err(Fault::Component {
+                fault: ComponentFault::Finding { kind: FindingKind::SpeedGrade, .. },
+                ..
+            })
+        ),
+        "{woken:?}"
+    );
+}
+
+/// A USART that is idle over Stop mode sends as before after it, at the baud
+/// rate of the clock that runs then.
+///
+/// RM0456 rev 7 table 102: "All I/O pins keep the same state as in Run mode",
+/// and section 10.7.6 as above. BRR is 417.
+#[test]
+fn a_usart_sends_after_stop_mode() {
+    // USART1SEL at PCLK2 and SYSCLK (section 11.8.46), and STOPWUCK.
+    for (sel, stopwuck, mhz) in [(0, 0, 4), (1, 0, 4), (0, STOPWUCK, 16), (1, STOPWUCK, 16)] {
+        let mut b = bench();
+        b.set(RCC + rcc::CFGR1, stopwuck).set(RCC + rcc::CCIPR1, sel);
+        b.modify(RCC + APB2ENR, 0, USART1EN);
+        // PA9 is TX, AF7 (DS14216 rev 5 table 27).
+        b.modify(GPIOA + 0x24, 0xF << 4, 7 << 4).modify(GPIOA, 0b11 << 18, 0b10 << 18);
+        b.set(USART1 + 0x0C, 417).set(USART1, 1 << 3 | 1).after(Time::from_ms(5));
+        b.stop(0).press();
+        // The start bit and bit 0 of 0x55: 0, then 1, a bit each.
+        b.set(USART1 + 0x28, 0x55).after(Time::from_ms(3));
+        let history = b.mcu.nets().history(b.mcu.pad("PA9").unwrap());
+        let edges: Vec<_> = history.iter().rev().take(10).map(|&(at, _)| at).collect();
+        for pair in edges.windows(2) {
+            assert_eq!(pair[0] - pair[1], Time::from_ps(417_000_000 / mhz), "{sel} at {mhz} MHz");
+        }
+    }
+}
+
+/// A reset while the chip wakes ends the wake-up, and clears STOPF. The next
+/// Stop mode is a whole one.
+///
+/// RM0456 rev 7 section 10.10.15.
+#[test]
+fn a_reset_ends_a_wake_up() {
+    let mut b = bench();
+    b.ranges(7, 4).stop(2);
+    b.mcu.drive(b.pa0, Drive::High);
+    b.after(Time::from_us(20)).mcu.reset(Reset::External).unwrap();
+    b.modify(RCC + AHB3ENR, 0, 1 << 2).modify(RCC + AHB2ENR1, 0, 1);
+    assert_eq!(b.read(PWR + pwr::SR), 0);
+    b.modify(GPIOA, 0b11 << 10, 0b01 << 10).stop(2).after(Time::from_ms(2));
+    assert!(b.stopped());
+}
+
+/// STOPF is set in Stop mode, until CSSF clears it.
+///
+/// RM0456 rev 7 section 10.10.15.
+#[test]
+fn stopf_is_set_until_cssf() {
+    let mut b = bench();
+    assert_eq!(b.read(PWR + pwr::SR), 0);
+    b.stop(0).press();
+    assert_eq!(b.read(PWR + pwr::SR), STOPF);
+    b.set(PWR + pwr::SR, 0);
+    assert_eq!(b.read(PWR + pwr::SR), STOPF);
+    b.set(PWR + pwr::SR, CSSF);
+    assert_eq!(b.read(PWR + pwr::SR), 0);
+}
+
+/// FSTEN is kept over every reset but a power-on reset.
+///
+/// RM0456 rev 7 section 10.10.3: "System reset: not affected, except REGSEL
+/// that is cleared to 0".
+#[test]
+fn only_a_power_on_reset_clears_fsten() {
+    let mut b = bench();
+    b.set(PWR + pwr::CR3, FSTEN | REGSEL).after(Time::from_us(30));
+    for (cause, cr3) in [(Reset::External, FSTEN), (Reset::PowerOn, 0)] {
+        b.mcu.reset(cause).unwrap();
+        b.modify(RCC + AHB3ENR, 0, 1 << 2);
+        assert_eq!(b.read(PWR + pwr::CR3), cr3, "{cause:?}");
+    }
+}
+
+/// The RTC's wakeup timer wakes the chip, on the LSE, with RTCAPBAMEN set.
+/// Without it, the entry is refused.
+///
+/// RM0456 rev 7 table 637, and section 11.8.45: "This bit must be set to allow
+/// the peripheral to wake up from Stop modes."
+#[test]
+fn the_rtc_wakes_the_chip_with_rtcapbamen() {
+    for lpms in 0..=2 {
+        let mut b = bench();
+        b.wakeup_timer();
+        assert_eq!(
+            b.sleep(lpms),
+            refusal_of(
+                "RTC",
+                "Stop mode with an interrupt of the RTC on and RCC_SRDAMR's RTCAPBAMEN clear, so \
+                 that it does not wake the chip"
+            )
+        );
+        let mut b = bench();
+        b.set(RCC + rcc::SRDAMR, RTCAPBAMEN).wakeup_timer().stop(lpms);
+        let since = b.went(Level::High);
+        b.after(Time::from_ms(4));
+        assert!(!b.stopped());
+        let slept = b.went(Level::Low) - since;
+        assert!(Time::from_us(2_300) < slept && slept < Time::from_us(2_700), "{slept:?}");
+    }
+}
+
+/// A flag of the RTC whose interrupt the NVIC does not have enabled aborts the
+/// entry, which the model refuses.
+///
+/// RM0456 rev 7 table 102: "the peripheral flags generating wake-up interrupts
+/// must be cleared. Otherwise, the Stop 0 mode entry procedure is ignored".
+#[test]
+fn stop_mode_with_a_flag_of_the_rtc_set_is_refused() {
+    let mut b = bench();
+    b.set(RCC + rcc::SRDAMR, RTCAPBAMEN).wakeup_timer();
+    b.set(ISER, 0).after(Time::from_ms(4));
+    let what = "Stop, Standby or Shutdown mode with a flag of the RTC and its interrupt enable \
+                set, which aborts the entry";
+    assert_eq!(b.sleep(0), refusal_of("RTC", what));
+}
+
+/// The IWDG counts on in Stop mode, and resets the chip out of it.
+///
+/// RM0456 rev 7 table 625, and DS14216 rev 5 table 126: 4096 steps of 4 periods
+/// of the LSI are 512 ms at 32 kHz.
+#[test]
+fn the_iwdg_resets_the_chip_out_of_stop_mode() {
+    let mut b = bench();
+    let start = b.mcu.sim.now();
+    b.modify(RCC + rcc::CSR, 0, RMVF).set(IWDG, 0xCCCC).stop(2);
+    b.after(Time::from_ms(490) - (b.mcu.sim.now() - start));
+    assert!(b.stopped());
+    b.after(Time::from_ms(50));
+    assert_eq!(b.read(RCC + rcc::CSR) >> 25, 1 << 4 | 1 << 1, "IWDGRSTF and PINRSTF");
+    // HCLK runs, and the core: the firmware takes the next request.
+    assert_khz(&mut b.mcu, 4_000);
+    b.modify(RCC + AHB2ENR1, 0, 1).set(GO, 1).after(Time::from_us(100));
+    assert_eq!(b.read(GO), 0);
+}
+
+/// What sets a chip up for a mode that is refused.
+type Prepare = fn(&mut Bench);
+
+/// What Stop mode would do that the model does not have is refused.
+///
+/// RM0456 rev 7 sections 10.5.2 and 10.7.6 to 10.7.11.
+#[test]
+fn a_mode_that_pwr_does_not_model_is_refused() {
+    let cases: [(u32, Prepare, &str, &'static str); 6] = [
+        (3, |_| {}, "PWR", "Stop 3, Standby or Shutdown mode (PWR_CR1 LPMS)"),
+        (4, |_| {}, "PWR", "Stop 3, Standby or Shutdown mode (PWR_CR1 LPMS)"),
+        (6, |_| {}, "PWR", "Stop 3, Standby or Shutdown mode (PWR_CR1 LPMS)"),
+        (
+            0,
+            |b| {
+                b.range(3);
+            },
+            "PWR",
+            "Stop 0 or Stop 1 mode in voltage range 1 to 3, as RM0456 rev 7 sections 10.5.2 and \
+             10.7.6 disagree on the range after it",
+        ),
+        (
+            2,
+            |b| {
+                b.set(PWR + pwr::VOSR, 0b01 << 16);
+            },
+            "PWR",
+            "Stop mode while the voltage or the regulator still changes",
+        ),
+        (
+            0,
+            |b| {
+                b.set(PWR + pwr::CR3, REGSEL);
+            },
+            "PWR",
+            "Stop mode while the voltage or the regulator still changes",
+        ),
+    ];
+    for (lpms, prepare, peripheral, what) in cases {
+        let mut b = bench();
+        prepare(&mut b);
+        assert_eq!(b.sleep(lpms), refusal_of(peripheral, what));
+    }
+}
+
+/// A peripheral that may be at work in Stop mode, or keeps the chip out of it,
+/// refuses it.
+///
+/// RM0456 rev 7 sections 10.7.2 and 75.12.2, and tables 102 and 625.
+#[test]
+fn a_peripheral_at_work_refuses_stop_mode() {
+    let cases: [(u32, Prepare, &str, &'static str); 6] = [
+        (
+            0,
+            |b| {
+                b.modify(RCC + APB2ENR, 0, USART1EN);
+                // UE and TE, at 9600 baud, and a byte to send.
+                b.set(USART1 + 0x0C, 417).set(USART1, 1 << 3 | 1).set(USART1 + 0x28, 0x55);
+            },
+            "PWR",
+            "Stop mode with a U(S)ART, an SPI, an I2C or a DMA at work, which may ask for its \
+             clock there",
+        ),
+        (
+            0,
+            |b| {
+                b.modify(RCC + APB3ENR, 0, LPTIM1EN).set(LPTIM1 + 0x10, 1);
+            },
+            "LPTIM1",
+            "Stop mode with the LPTIM enabled (LPTIM_CR ENABLE), which may count and wake the \
+             chip there",
+        ),
+        (
+            0,
+            |b| {
+                b.set(ISER, 0).set(EXTI_SWIER1, 1);
+                assert_eq!(b.read(EXTI_RPR1), 1);
+            },
+            "EXTI",
+            "Stop, Standby or Shutdown mode with a bit of EXTI_RPR1 or EXTI_FPR1 set, which aborts \
+             the entry",
+        ),
+        (
+            0,
+            |b| {
+                b.set(IWDG, 0xCCCC).set(IWDG, 0x5555).set(IWDG + 0x08, 0x800);
+            },
+            "IWDG",
+            "Stop mode while IWDG_SR shows an update under way",
+        ),
+        (
+            0,
+            |b| {
+                b.set(IWDG, 0xCCCC).set(IWDG, 0x5555).set(IWDG + 0x14, 1 << 15 | 0x100);
+                b.after(Time::from_ms(1));
+            },
+            "IWDG",
+            "Stop mode with the IWDG's early interrupt on (IWDG_EWCR EWIE)",
+        ),
+        (
+            0,
+            |b| {
+                b.set(DBGMCU_CR, 1 << 1);
+            },
+            "DBGMCU",
+            "Stop mode with DBG_CR's DBG_STOP set, which keeps HCLK running",
+        ),
+    ];
+    for (lpms, prepare, peripheral, what) in cases {
+        let mut b = bench();
+        prepare(&mut b);
+        assert_eq!(b.sleep(lpms), refusal_of(peripheral, what));
+    }
+}
+
+/// An oscillator that Stop mode would have to keep on, or start again at a
+/// peripheral's request, is refused.
+///
+/// RM0456 rev 7 sections 11.4.24 and 11.8.1.
+#[test]
+fn an_oscillator_that_runs_on_in_stop_mode_is_refused() {
+    let kept = "Stop mode with the HSI16 or the MSI kept on (RCC_CR HSIKERON or MSIKERON)";
+    let asked = "Stop mode with a peripheral on the HSI16 or MSIK, for which it may ask there";
+    for keron in [1 << 9, 1 << 1] {
+        assert_eq!(bench().modify(RCC + rcc::CR, 0, keron).sleep(0), refusal(kept));
+    }
+    // USART1SEL, at the HSI16, and I2C1SEL, at MSIK (section 11.8.46).
+    for (ccipr1, enable, bit) in [(0b10, APB2ENR, USART1EN), (0b11 << 10, APB1ENR1, 1 << 21)] {
+        let mut b = bench();
+        b.modify(RCC + rcc::CR, 0, HSION).after(Time::from_us(10));
+        b.set(RCC + rcc::CCIPR1, ccipr1).modify(RCC + enable, 0, bit);
+        assert_eq!(b.sleep(0), refusal(asked));
+    }
+}
+
+/// Stop mode before the LSI or the LSE is ready, with its interrupt enabled, is
+/// refused: it does not wake the chip, and the flag has to rise there.
+///
+/// RM0456 rev 7 table 118.
+#[test]
+fn a_clock_ready_interrupt_to_come_in_stop_mode_is_refused() {
+    let mut b = bench();
+    b.set(PWR + pwr::DBPR, 1).set(RCC + rcc::CIER, 1).set(RCC + rcc::BDCR, 1 << 26);
+    let what =
+        "Stop mode before the LSI or the LSE is ready with its interrupt enabled in RCC_CIER";
+    assert_eq!(b.sleep(0), refusal(what));
+    // The LSE, by LSERDYIE.
+    let mut b = bench();
+    crystal_place(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
+    b.set(PWR + pwr::DBPR, 1).set(RCC + rcc::CIER, 2).set(RCC + rcc::BDCR, 1);
+    assert_eq!(b.sleep(0), refusal(what));
+    // The LSI's start-up takes 230 µs (DS14216 rev 5 table 86).
+    let mut b = bench();
+    b.set(PWR + pwr::DBPR, 1).set(RCC + rcc::CIER, 1).set(RCC + rcc::BDCR, 1 << 26);
+    b.after(Time::from_us(300)).stop(0);
+}
+
+/// A flash operation that has yet to end delays the entry, which the model
+/// refuses.
+///
+/// RM0456 rev 7 section 10.7.6: "If the flash memory programming is ongoing,
+/// the Stop 0 mode entry is delayed until the memory access is finished."
+#[test]
+fn stop_mode_during_a_flash_operation_is_refused() {
+    let mut b = bench();
+    // The keys, and PER, BKER and STRT for page 0 of bank 2, as the firmware is
+    // in bank 1 (section 7.9.9).
+    b.set(0x4002_2008, 0x4567_0123).set(0x4002_2008, 0xCDEF_89AB);
+    b.set(0x4002_2028, 1 << 1 | 1 << 11).set(0x4002_2028, 1 << 16 | 1 << 11 | 1 << 1);
+    let what = "a low-power mode while FLASH_NSSR's BSY is set";
+    assert_eq!(b.sleep(0), refusal_of("FLASH", what));
+}

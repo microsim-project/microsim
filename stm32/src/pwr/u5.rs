@@ -26,9 +26,12 @@
 // when the voltage is there.
 //!
 //! DBP lifts the write protection of the backup domain: see [`Shared::dbp`].
-//! PWR_CR1's LPMS, RRSB1, RRSB2 and ULPMEN say what deep sleep does, and are
-//! kept, but the chip's RCC refuses deep sleep. So PWR_SR's flags stay clear,
-//! and CSSF has nothing to clear.
+//! PWR_CR1's LPMS selects what deep sleep is: see [`stop`]. RRSB1, RRSB2 and
+//! ULPMEN are for Stop 3 and Standby mode, and are kept. PWR_SR has STOPF,
+//! which CSSF clears.
+//!
+//! PWR_CR3's FSTEN has the regulators start faster as the chip wakes. Only a
+//! power-on reset clears it (section 10.10.3).
 //!
 //! PWR_SVMCR's ASV and USV lift the isolation of the parts on VDDA and VDDUSB
 //! (sections 10.4.4 and 10.4.6). They are kept, for the peripherals there, none
@@ -39,17 +42,18 @@
 //! 10.10.14).
 //!
 //! Not modelled, and a fault: the booster in ranges 3 and 4, a new range or
-//! regulator while the last change goes on, the fast start of the regulators
-//! (FSTEN), switching off the power of an SRAM, privileged access only
-//! (NSPRIV), the PVD and the monitors of the other supplies, IO2SV, as the
-//! STM32U545's package has no VDDIO2, reserved bits, accesses with the clock
-//! disabled in RCC, byte and half-word accesses, of which section 10.10 says
-//! nothing, and the other registers, for the wake-up pins, the pulls of Standby
-//! mode and the backup domain's supply.
+//! regulator while the last change goes on, switching off the power of an SRAM,
+//! Stop 3, Standby and Shutdown mode, privileged access only (NSPRIV), the PVD
+//! and the monitors of the other supplies, IO2SV, as the STM32U545's package
+//! has no VDDIO2, reserved bits, accesses with the clock disabled in RCC, byte
+//! and half-word accesses, of which section 10.10 says nothing, and the other
+//! registers, for the wake-up pins, the pulls of Standby mode and the backup
+//! domain's supply.
 // TODO: accesses to PWR_CR1 and PWR_CR3 take 14 AHB cycles more (sections
 // 10.10.1 and 10.10.3). The model has none of them.
 
 use std::cmp::Ordering;
+use std::task::Waker;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
@@ -57,6 +61,8 @@ use microsim_core::sim::Time;
 
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, ramcfg};
+
+pub mod stop;
 
 /// The offsets of the registers.
 mod reg {
@@ -203,7 +209,7 @@ impl Regulator {
     }
 }
 
-/// The power controller of the STM32U5, without its low-power modes.
+/// The power controller of the STM32U5.
 pub struct Pwr {
     base: u32,
     names: Names,
@@ -217,9 +223,19 @@ pub struct Pwr {
     smps: bool,
     /// When the regulator is, or was, the one selected.
     regulator_at: Time,
+    fsten: bool,
+    /// PWR_SR's STOPF.
+    stopf: bool,
+    /// The wake-up times of the Stop modes, by regulator.
+    wake_up_times: [[stop::WakeUpTimes; 3]; 2],
+    /// The gates of the peripherals that may ask for their clocks in Stop mode.
+    autonomous: Vec<Gate>,
+    /// The last cycle without HCLK, while the chip wakes from Stop mode.
+    starts: Option<u64>,
+    waker: Option<Waker>,
 }
 
-pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let pwr = Pwr {
         base: description.base,
         names: Names::new(description),
@@ -230,6 +246,12 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         vos: 0,
         smps: false,
         regulator_at: Time::ZERO,
+        fsten: false,
+        stopf: false,
+        wake_up_times: stop::WakeUpTimes::new(cx),
+        autonomous: stop::autonomous(chip, cx),
+        starts: None,
+        waker: None,
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, pwr);
@@ -325,21 +347,19 @@ impl Pwr {
 
     /// Take a new PWR_CR3, section 10.10.3.
     fn cr3_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & FSTEN != 0 {
-            return refused("the fast start of the regulators (PWR_CR3 FSTEN)");
-        }
-        if value & !REGSEL != 0 {
+        if value & !(REGSEL | FSTEN) != 0 {
             return refused("setting a reserved bit of PWR_CR3");
         }
         let smps = value & REGSEL != 0;
         if smps == self.smps {
+            self.fsten = value & FSTEN != 0;
             return Ok(());
         }
         let now = cx.clock.time_of_edge(cx.cycle);
         if self.changes_regulator(now) || cx.shared::<Shared>().clocks.is_rising() {
             return refused("another regulator while the voltage or the regulator still changes");
         }
-        self.smps = smps;
+        (self.smps, self.fsten) = (smps, value & FSTEN != 0);
         self.regulator_at = now + self.regulators[usize::from(smps)].start[range(self.vos) - 1];
         Ok(())
     }
@@ -393,7 +413,7 @@ impl MemoryMapped for Pwr {
         let booster = shared.booster;
         Ok(match offset {
             reg::CR1 => self.cr1,
-            reg::CR3 => flag(REGSEL, self.smps),
+            reg::CR3 => flag(REGSEL, self.smps) | flag(FSTEN, self.fsten),
             reg::SVMCR => self.svmcr,
             reg::VOSR => {
                 let booster =
@@ -405,7 +425,8 @@ impl MemoryMapped for Pwr {
                 let smps = self.smps != self.changes_regulator(now);
                 self.vos | flag(ACTVOSRDY, ready) | flag(REGS, smps)
             }
-            // PWR_SECCFGR, PWR_PRIVCFGR and PWR_SR.
+            reg::SR => flag(STOPF, self.stopf),
+            // PWR_SECCFGR and PWR_PRIVCFGR.
             _ => 0,
         })
     }
@@ -439,7 +460,11 @@ impl MemoryMapped for Pwr {
             reg::SR if value & !(CSSF | STOPF | SBF) != 0 => {
                 refused("setting a reserved bit of PWR_SR")
             }
-            // Read-only, secure code's, or a flag to clear that is not set.
+            reg::SR => {
+                self.stopf &= value & CSSF == 0;
+                Ok(())
+            }
+            // Read-only, or secure code's.
             _ => Ok(()),
         }
     }
@@ -447,13 +472,28 @@ impl MemoryMapped for Pwr {
 
 /// The voltage and the regulator have changed by the time someone looks.
 impl Peripheral for Pwr {
-    fn poll(&mut self, _: &mut BusCx) {}
+    fn poll(&mut self, cx: &mut BusCx) {
+        self.stop_follow(cx);
+    }
 
-    /// Every reset puts the registers back: PWR_CR3 keeps only FSTEN. The chip
-    /// puts back what is shared.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        match mode {
+            Some(_) => self.stop_enter(cx),
+            None => self.stop_wake(cx),
+        }
+    }
+
+    fn waker_set(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
+    /// Every reset puts the registers back, but only a power-on reset PWR_CR3's
+    /// FSTEN (section 10.10.3). The chip puts back what is shared.
     // TODO: measure on hardware how long the regulator takes to change to the
     // LDO in a reset. The model changes it at once.
-    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.fsten &= cause != Reset::PowerOn;
+        (self.stopf, self.starts) = (false, None);
         (self.cr1, self.svmcr, self.vos) = (0, 0, 0);
         (self.smps, self.regulator_at) = (false, Time::ZERO);
         Ok(())

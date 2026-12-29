@@ -525,6 +525,9 @@ pub struct Layout {
     exti_requests: bool,
     /// EXTI has a direct line of its interrupt: see [`EXTI_LINE`].
     direct_line: bool,
+    /// Its interrupt wakes the chip from Stop mode by itself, while
+    /// [`Shared::rtc_is_autonomous`] is set.
+    autonomous: bool,
     /// PCLK has to be at least this many times RTCCLK, and the fault of a
     /// PCLK below it.
     min_pclk: (u64, &'static str),
@@ -624,6 +627,7 @@ pub const C0: Layout = Layout {
     signals: false,
     exti_requests: false,
     direct_line: true,
+    autonomous: false,
     min_pclk: TWICE_RTCCLK,
     lost_at_reset: true,
     cr_bits: CR_BITS,
@@ -652,6 +656,7 @@ pub const G0: Layout = Layout {
     signals: true,
     exti_requests: false,
     direct_line: true,
+    autonomous: false,
     min_pclk: TWICE_RTCCLK,
     lost_at_reset: false,
     cr_bits: G0_CR_BITS,
@@ -703,6 +708,7 @@ pub const F3: Layout = Layout {
     signals: false,
     exti_requests: true,
     direct_line: false,
+    autonomous: false,
     // Section 27.3.8: "the APB1 clock frequency must never be lower than the
     // RTC clock frequency".
     min_pclk: (1, "PCLK1 below RTCCLK, which the manual rules out"),
@@ -757,6 +763,7 @@ pub const U5: Layout = Layout {
     dbp: Some("a write to the RTC while PWR_DBPR's DBP is clear"),
     signals: false,
     direct_line: false,
+    autonomous: true,
     cr_bits: G0_CR_BITS | SSRUIE | ALRAFCLR | ALRBFCLR,
     // CITSF and CSSRUF too.
     scr_bits: G0_SCR_BITS | 1 << 6,
@@ -2368,10 +2375,22 @@ impl Regs {
 
     /// The chip goes into Stop mode, where no copies are made.
     fn stop(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
-        let Some(line) = self.line else {
-            return Err(PeripheralFault::Unmodelled {
-                what: "Stop and Standby mode with an RTC without a direct line of EXTI",
-            });
+        let masked = match &self.line {
+            Some(line) if line.wakes(cx) => None,
+            Some(_) => Some(
+                "Stop mode with an interrupt of the RTC on and its line 19 masked in EXTI_IMR1 and \
+                 EXTI_EMR1, so that it does not wake the chip",
+            ),
+            None if !self.layout.autonomous => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "Stop and Standby mode with an RTC without a direct line of EXTI",
+                });
+            }
+            None if cx.shared::<Shared>().rtc_is_autonomous => None,
+            None => Some(
+                "Stop mode with an interrupt of the RTC on and RCC_SRDAMR's RTCAPBAMEN clear, so \
+                 that it does not wake the chip",
+            ),
         };
         let standby = cx.shared::<Shared>().standby.is_some();
         let cr = self.cr;
@@ -2382,11 +2401,8 @@ impl Regs {
             if !enabled {
                 continue;
             }
-            if !standby && on && !line.wakes(cx) {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "Stop mode with an interrupt of the RTC on and its line 19 masked in \
-                           EXTI_IMR1 and EXTI_EMR1, so that it does not wake the chip",
-                });
+            if let Some(what) = masked.filter(|_| !standby && on) {
+                return Err(PeripheralFault::Unmodelled { what });
             }
             if flagged {
                 return Err(PeripheralFault::Unmodelled {

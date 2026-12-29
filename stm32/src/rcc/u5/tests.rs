@@ -74,7 +74,7 @@ pub fn assert_khz(mcu: &mut Standalone, expected: u64) {
 
 /// Give the flash, SRAM1 and SRAM2 the wait state that 25 MHz needs in range 4
 /// (RM0456 rev 7 tables 54 and 47).
-fn one_wait_state(mcu: &mut Standalone) {
+pub fn one_wait_state(mcu: &mut Standalone) {
     mcu.write(FLASH_ACR, Size::Word, 1).unwrap();
     // RAMCFGEN, section 11.8.29.
     write(mcu, reg::AHB1ENR, 0xD000_0100 | 1 << 17).unwrap();
@@ -484,10 +484,22 @@ fn what_rcc_does_not_model_is_refused() {
         (reg::PLL2CFGR, 1, "PLL2"),
         (reg::CIER, 1 << 10, RESERVED),
         (reg::AHB1SMENR, 0, SLEEP_CLOCKS),
+        (reg::SRDAMR, 1, RESERVED),
         (reg::PRIVCFGR, 2, "RCC for privileged accesses only (RCC_PRIVCFGR NSPRIV)"),
     ] {
         assert_eq!(write(&mut mcu, offset, value), refusal(what), "{offset:#x}");
     }
     // Section 11.8 has nothing at 0x04.
     assert!(mcu.read(RCC + 4, Size::Word).is_err());
+}
+
+/// RM0456 rev 7 section 11.8.45: the bits of RCC_SRDAMR that the chip has are
+/// kept until a reset.
+#[test]
+fn srdamr_keeps_the_autonomous_modes_until_a_reset() {
+    let mut mcu = chip();
+    write(&mut mcu, reg::SRDAMR, 0xBE30_F8E0).unwrap();
+    assert_eq!(read(&mut mcu, reg::SRDAMR), 0xBE30_F8E0);
+    mcu.reset(Reset::External).unwrap();
+    assert_eq!(read(&mut mcu, reg::SRDAMR), 0);
 }

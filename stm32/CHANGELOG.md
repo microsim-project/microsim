@@ -25,6 +25,10 @@ What changes for users of `microsim-stm32`.
 - STM32U545: TAMP has its 32 backup registers, the monotonic counter and the
   setup of its tampers. The tamper inputs, internal tamper 5, BKERASE and
   BKBLOCK are faults, as a tamper erases SRAM2 too.
+- STM32U545: deep sleep is Stop 0, Stop 1 or Stop 2, by PWR_CR1's LPMS, where
+  it stopped the run before. The lines of EXTI wake the chip, and so does the
+  RTC with RTCAPBAMEN set in RCC_SRDAMR, on MSIS or the HSI16. PWR_CR3's FSTEN
+  is kept. Stop 3, Standby and Shutdown stop the run.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

@@ -264,6 +264,12 @@ pub struct Shared {
     /// The domains of the clocks that [`Context::own_clock`] gave out, by its
     /// numbers.
     pub own_clocks: Vec<DomainId>,
+    /// The HSI16 is SYSCLK as the chip wakes from Stop mode, and not MSIS, on a
+    /// chip that has both: RCC tells PWR.
+    pub wakes_on_hsi16: bool,
+    /// RCC_SRDAMR's RTCAPBAMEN: the RTC wakes the chip from Stop mode, on a
+    /// chip that has the bit.
+    pub rtc_is_autonomous: bool,
     /// The mode that PWR_CR1's LPMS selects for deep sleep if it is Standby or
     /// Shutdown.
     ///
@@ -357,6 +363,8 @@ impl Shared {
             hpre: 1,
             sysclk: microsim_core::chip::OscillatorSource::Chip,
             oscillators_stopped: false,
+            wakes_on_hsi16: false,
+            rtc_is_autonomous: false,
             inputs: BTreeMap::new(),
             lsi: lsi.oscillator(),
             counted: rcc::u5::kernels::Counted::default(),
@@ -1157,7 +1165,7 @@ impl Family {
         reset: reset::Traits { load_cycles: 0, ..reset::Traits::STM32 },
         remaps: &[],
         strengths: syscfg::u5::FAST_MODE_PLUS,
-        stops: None,
+        stops: Some(pwr::u5::stop::stops),
         freezes: gate::freezes,
         lsco_over_port: false,
         rtc_domain_output: None,

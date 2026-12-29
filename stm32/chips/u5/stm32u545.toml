@@ -2125,6 +2125,135 @@ maximum = "16 us"
 conditions = "LDO to SMPS, range 4, VDD = 3 V"
 checked = true
 
+# DS14216 rev 5 tables 74 and 75: the wake-up times from Stop mode into the flash
+# memory, with every SRAM retained, by regulator and by the clock the chip wakes on.
+
+[parameter."twu(LDO,Stop0,MSI24)"]
+type = "time"
+typical = "11 us"
+maximum = "12 us"
+conditions = "LDO, MSI at 24 MHz, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop0,HSI16)"]
+type = "time"
+typical = "11 us"
+maximum = "12 us"
+conditions = "LDO, HSI16, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop0,MSI1)"]
+type = "time"
+typical = "37 us"
+maximum = "39 us"
+conditions = "LDO, MSI at 1 MHz, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop1,MSI24)"]
+type = "time"
+typical = "22 us"
+maximum = "24 us"
+conditions = "LDO, MSI at 24 MHz, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop1,HSI16)"]
+type = "time"
+typical = "21.5 us"
+maximum = "24 us"
+conditions = "LDO, HSI16, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop1,MSI1)"]
+type = "time"
+typical = "48 us"
+maximum = "51 us"
+conditions = "LDO, MSI at 1 MHz, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop2,MSI24)"]
+type = "time"
+typical = "23 us"
+maximum = "25 us"
+conditions = "LDO, MSI at 24 MHz, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop2,HSI16)"]
+type = "time"
+typical = "22.5 us"
+maximum = "25 us"
+conditions = "LDO, HSI16, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(LDO,Stop2,MSI1)"]
+type = "time"
+typical = "57 us"
+maximum = "60 us"
+conditions = "LDO, MSI at 1 MHz, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop0,MSI24)"]
+type = "time"
+typical = "11 us"
+maximum = "12 us"
+conditions = "SMPS, MSI at 24 MHz, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop0,HSI16)"]
+type = "time"
+typical = "11 us"
+maximum = "12 us"
+conditions = "SMPS, HSI16, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop0,MSI1)"]
+type = "time"
+typical = "37 us"
+maximum = "39 us"
+conditions = "SMPS, MSI at 1 MHz, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop1,MSI24)"]
+type = "time"
+typical = "16.5 us"
+maximum = "18 us"
+conditions = "SMPS, MSI at 24 MHz, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop1,HSI16)"]
+type = "time"
+typical = "16 us"
+maximum = "18 us"
+conditions = "SMPS, HSI16, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop1,MSI1)"]
+type = "time"
+typical = "42.5 us"
+maximum = "45 us"
+conditions = "SMPS, MSI at 1 MHz, FLASHFWU = 0, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop2,MSI24)"]
+type = "time"
+typical = "20.5 us"
+maximum = "22 us"
+conditions = "SMPS, MSI at 24 MHz, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop2,HSI16)"]
+type = "time"
+typical = "20 us"
+maximum = "22 us"
+conditions = "SMPS, HSI16, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
+[parameter."twu(SMPS,Stop2,MSI1)"]
+type = "time"
+typical = "54 us"
+maximum = "70 us"
+conditions = "SMPS, MSI at 1 MHz, SRAM4FWU = 0, FSTEN = 1, VDD = 3 V"
+checked = true
+
 # DS14216 rev 5 table 83: the MSI's frequency in range 4, which it resets to, and
 # in the first range of its other oscillators. The other ranges divide these.
 [parameter.fMSI]

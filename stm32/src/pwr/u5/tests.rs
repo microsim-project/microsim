@@ -325,7 +325,6 @@ fn what_pwr_does_not_model_is_refused() {
         (reg::CR1, 1 << 8, "switching off the power of an SRAM (PWR_CR1 SRAM1PD to SRAM4PD)"),
         (reg::CR1, 1 << 11, "switching off the power of an SRAM (PWR_CR1 SRAM1PD to SRAM4PD)"),
         (reg::CR1, 1 << 10, "setting a reserved bit of PWR_CR1"),
-        (reg::CR3, FSTEN, "the fast start of the regulators (PWR_CR3 FSTEN)"),
         (reg::CR3, 1, "setting a reserved bit of PWR_CR3"),
         (reg::VOSR, BOOSTEN, "the booster in voltage range 3 or 4 (PWR_VOSR BOOSTEN)"),
         (reg::VOSR, 1 << 19, "setting a reserved bit of PWR_VOSR"),

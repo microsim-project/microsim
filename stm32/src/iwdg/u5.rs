@@ -42,7 +42,11 @@
 //! - what [`super`] refuses too: writing a value before the watchdog runs or
 //!   while its update is under way, and byte accesses.
 //!
-//! The low-power modes that would freeze the counter have no model.
+//! - Stop mode with EWIE set, whose interrupt wakes the chip through EXTI's
+//!   line 25, or while an update is under way
+//!
+//! In Stop mode, the counter goes on. The option IWDG_STOP, which would freeze
+//! it there, is refused unless as shipped.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -449,6 +453,19 @@ impl Registers for Regs {
     /// The early interrupt: section 61.6.
     fn interrupts(&self, _cycle: u64) -> u64 {
         if self.ewif && self.ewcr & EWIE != 0 { 1 << self.irq } else { 0 }
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let refusal = match mode {
+            Some(_) if self.ewcr & EWIE != 0 => {
+                "Stop mode with the IWDG's early interrupt on (IWDG_EWCR EWIE)"
+            }
+            Some(_) if !self.updates.is_empty() => {
+                "Stop mode while IWDG_SR shows an update under way"
+            }
+            _ => return Ok(false),
+        };
+        Err(PeripheralFault::Unmodelled { what: refusal })
     }
 
     /// Every reset stops the watchdog, and one starts a hardware watchdog

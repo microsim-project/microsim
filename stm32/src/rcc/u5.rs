@@ -48,8 +48,10 @@
 //! [`Description::gates`], and the reset registers hold peripherals in reset
 //! (see [`crate::peripheral_reset`]). The clocks of the SRAMs may not be
 //! switched off, nor that of the flash, whose power-down mode has no model. The
-//! registers for the clocks in Sleep and Stop mode keep their reset values, as
-//! the model does not stop a clock there: changing one is a fault.
+//! registers for the clocks in Sleep and Stop mode, the SMENRs, keep their
+//! reset values, as the model does not stop a clock there: changing one is a
+//! fault. RCC_SRDAMR is kept. Its RTCAPBAMEN lets the RTC wake the chip from
+//! Stop mode.
 // TODO: section 11.4.24 has the software wait two cycles of the bus clock after
 // it enables a peripheral's clock, before it accesses the peripheral. The model
 // allows it at once. Measure on hardware what an access sooner does.
@@ -57,6 +59,17 @@
 //! RCC_CCIPR1 to RCC_CCIPR3 select the kernel clocks of peripherals: see
 //! [`kernels`]. SysTick's stays the one after reset, HCLK / 8.
 //! The selections of peripherals without a model are kept.
+//!
+//! In Stop mode, every oscillator but the LSI and the LSE is off (section
+//! 11.6). The chip wakes on MSIS, or on the HSI16 with RCC_CFGR1's STOPWUCK,
+//! with the prescalers it had. Range 0 of MSIS and MSIK, 48 MHz, becomes range
+//! 1, 24 MHz. MSIK starts too, unless both STOPWUCK and STOPKERWUCK are set,
+//! and the HSI16 if either is (sections 11.8.1 and 11.8.6). Refused are
+//! HSIKERON and MSIKERON, which keep an oscillator on, and a peripheral clocked
+//! in RCC with the HSI16 or MSIK as its kernel clock, which may ask for it.
+// TODO: measure on hardware: whether the wake-up sets the clock ready flags of
+// RCC_CIFR whose enables are set (the model does), and MSISRANGE after Stop mode
+// from range 0. Section 11.8.2 has "range 2 (24 MHz)", but gives range 2 16 MHz.
 //!
 //! RCC_CSR has the reset flags, which only a power reset clears, or RMVF. The
 //! reset sources "act on the NRST pin" (section 11.3.2), so each sets PINRSTF
@@ -70,12 +83,12 @@
 //! fractional factor of PLL1, the HSI48, the SHSI, the MSI's PLL mode, its bias
 //! mode and its trimming, that of the HSI16, the clock output
 //! MCO, SysTick on another clock, switching off the clock of a whole
-//! bus, Stop, Standby and Shutdown mode, setting an enable bit again before its
-//! ready flag drops, privileged access only (RCC_PRIVCFGR's NSPRIV), reserved
-//! values, setting reserved bits, and in RCC_BDCR the LSE's bypass, its
-//! security system and its glitch filter, the HSE as the clock of the RTC and
-//! the TAMP, the clock output LSCO, dividing the LSI, and BDRST while the LSE
-//! runs.
+//! bus, a reset out of Standby or Shutdown mode, setting an enable bit again
+//! before its ready flag drops, privileged access only (RCC_PRIVCFGR's NSPRIV),
+//! reserved values, setting reserved bits, and in RCC_BDCR the LSE's bypass,
+//! its security system and its glitch filter, the HSE as the clock of the RTC
+//! and the TAMP, the clock output LSCO, dividing the LSI, and BDRST while the
+//! LSE runs.
 // TODO: measure on hardware the wait states of RCC_CFGR1 to RCC_CFGR3 during a
 // switch, and of successive accesses to RCC_BDCR and RCC_CSR (sections 11.8.6 to
 // 11.8.8, 11.8.49 and 11.8.50). The model inserts none.
@@ -210,7 +223,9 @@ const HSICAL: u32 = 0xFFF;
 // RCC_CFGR1, section 11.8.6.
 pub const SW: u32 = 0b11;
 pub const SWS: u32 = 0b11 << 2;
-const STOP_WAKE_UP: u32 = 0b11 << 4;
+pub const STOPWUCK: u32 = 1 << 4;
+pub const STOPKERWUCK: u32 = 1 << 5;
+const STOP_WAKE_UP: u32 = STOPWUCK | STOPKERWUCK;
 const MCO: u32 = 0b1111 << 24 | 0b111 << 28;
 
 /// SW's and SWS's values.
@@ -267,7 +282,7 @@ const FLASHEN: u32 = 1 << 8;
 
 /// The registers that keep their values from reset, with what changing one
 /// asks for.
-const FIXED: [(u32, u32, &str); 19] = [
+const FIXED: [(u32, u32, &str); 18] = [
     (reg::ICSCR2, ICSCR2_RESET, "trimming the MSI (RCC_ICSCR2)"),
     (reg::PLL1FRACR, 0, "a fractional factor of PLL1 (RCC_PLL1FRACR)"),
     (reg::PLL2CFGR, 0, "PLL2"),
@@ -284,7 +299,6 @@ const FIXED: [(u32, u32, &str); 19] = [
     (reg::APB1SMENR2, u32::MAX, SLEEP_CLOCKS),
     (reg::APB2SMENR, u32::MAX, SLEEP_CLOCKS),
     (reg::APB3SMENR, u32::MAX, SLEEP_CLOCKS),
-    (reg::SRDAMR, 0, "the autonomous mode of a peripheral in Stop mode (RCC_SRDAMR)"),
     (reg::PRIVCFGR, 0, "RCC for privileged accesses only (RCC_PRIVCFGR NSPRIV)"),
     // Read-only: its HSI48CAL reads as 0.
     (reg::CRRCR, 0, "setting a reserved bit in RCC_CRRCR"),
@@ -299,6 +313,10 @@ const CCIPR: [(u32, u32); 3] =
     [(reg::CCIPR1, 0xEFFF_FFF3), (reg::CCIPR2, 0x0030_78E7), (reg::CCIPR3, 0x0007_FFDF)];
 /// SYSTICKSEL in RCC_CCIPR1.
 const SYSTICKSEL: u32 = 0b11 << 22;
+
+/// The bits of RCC_SRDAMR, section 11.8.45, and the RTC's.
+const SRDAMR: u32 = 0xBE30_F8E0;
+pub const RTCAPBAMEN: u32 = 1 << 21;
 
 // RCC_CSR, section 11.8.50.
 const MSIKSRANGE: u32 = 0b1111 << 8;
@@ -338,6 +356,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "AHB1ENR", offset: reg::AHB1ENR, reset: Some(0xD000_0100) },
     ModelledRegister { name: "AHB2ENR1", offset: reg::AHB2ENR1, reset: Some(0x4000_0000) },
     ModelledRegister { name: "AHB3ENR", offset: reg::AHB3ENR, reset: Some(0x8000_0000) },
+    ModelledRegister { name: "SRDAMR", offset: reg::SRDAMR, reset: Some(0) },
     ModelledRegister { name: "CCIPR1", offset: reg::CCIPR1, reset: Some(0) },
     ModelledRegister { name: "CCIPR2", offset: reg::CCIPR2, reset: Some(0) },
     ModelledRegister { name: "CCIPR3", offset: reg::CCIPR3, reset: Some(0) },
@@ -532,6 +551,7 @@ pub struct Rcc {
     resets: PeripheralResets,
     /// RCC_CCIPR1 to RCC_CCIPR3.
     ccipr: Ccipr,
+    srdamr: u32,
     /// The peripherals whose kernel clocks these select.
     kernels: Kernels,
     csr: u32,
@@ -585,6 +605,7 @@ impl Rcc {
             enables,
             resets: PeripheralResets::with(chip, &peripheral_reset::U5),
             ccipr: [0; 3],
+            srdamr: 0,
             kernels: Kernels::new(cx),
             csr: CSR_RESET | flags(Reset::PowerOn),
             // The other interrupt, RCC_S, is secure code's.
@@ -760,6 +781,7 @@ impl Rcc {
             reg::CCIPR1 => self.ccipr[0],
             reg::CCIPR2 => self.ccipr[1],
             reg::CCIPR3 => self.ccipr[2],
+            reg::SRDAMR => self.srdamr,
             reg::CSR => self.csr,
             reg::BDCR => self.backup.read(cx.clock.time_of_edge(cx.cycle), cx.shared::<Shared>()),
             // Write-only, and RAZ without TrustZone.
@@ -873,6 +895,75 @@ impl Rcc {
             }
             self.flag_wait = cycle;
         }
+    }
+
+    /// Go into Stop mode: the oscillators but the LSI and the LSE stop, and
+    /// SYSCLK is the clock that the chip wakes on, with which its cycles count
+    /// time until then.
+    fn stop(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.tree.cr & (HSIKERON | MSIKERON) != 0 {
+            return refused(
+                "Stop mode with the HSI16 or the MSI kept on (RCC_CR HSIKERON or MSIKERON)",
+            );
+        }
+        if [Source::Hsi16, Source::Msik].iter().any(|&it| self.kernels.is_used(it, &self.ccipr, cx))
+        {
+            return refused(
+                "Stop mode with a peripheral on the HSI16 or MSIK, for which it may ask there",
+            );
+        }
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let shared = cx.shared::<Shared>();
+        let is_awaited = |flag: u32| {
+            self.cier & flag != 0 && self.ready_at(flag, shared).is_some_and(|at| at > now)
+        };
+        if is_awaited(LSIRDYF) || is_awaited(LSERDYF) {
+            return refused(
+                "Stop mode before the LSI or the LSE is ready with its interrupt enabled in \
+                 RCC_CIER",
+            );
+        }
+        let on_hsi16 = self.stop_wake_up & STOPWUCK != 0;
+        let both_on_hsi16 = self.stop_wake_up == STOP_WAKE_UP;
+        let mut cr = self.tree.cr & !(MSISON | MSIKON | HSION | HSEON | PLL1ON);
+        cr |= if on_hsi16 { 0 } else { MSISON };
+        cr |= if both_on_hsi16 { 0 } else { MSIKON };
+        cr |= if self.stop_wake_up == 0 { 0 } else { HSION };
+        let mut icscr1 = self.tree.icscr1;
+        for range in [MSISRANGE, MSIKRANGE] {
+            if icscr1 & MSIRGSEL != 0 && icscr1 & range == 0 {
+                icscr1 |= range & range >> 3;
+            }
+        }
+        let sws = if on_hsi16 { HSI16 } else { MSIS };
+        let had_hse = self.tree.cr & HSEON != 0;
+        self.switch(Tree { cr, icscr1, sws, ..self.tree }, cx)?;
+        self.sw = sws;
+        cx.shared_mut::<Shared>().wakes_on_hsi16 = on_hsi16;
+        if had_hse {
+            self.hse.switch(false, self.waker.as_ref(), cx);
+        }
+        for clock in [&mut self.msis, &mut self.msik, &mut self.hsi16, &mut self.pll1] {
+            clock.request(Requester::Rcc, false, now);
+        }
+        self.counted_publish(cx.shared_mut::<Shared>());
+        self.publish(cx);
+        Ok(())
+    }
+
+    /// Wake from Stop mode: the oscillators that are to run start.
+    fn wake(&mut self, cx: &mut BusCx) {
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let [msis, msik] = self.tree.msi_ranges().map(|range| self.msi.oscillator(range));
+        (self.msis, self.msik) = (msis, msik);
+        (self.hsi16, self.pll1) = (self.hsi16_off(), pll1_off(self.lock));
+        for (on, clock) in
+            [(MSISON, &mut self.msis), (MSIKON, &mut self.msik), (HSION, &mut self.hsi16)]
+        {
+            clock.request(Requester::Rcc, self.tree.cr & on != 0, now);
+        }
+        self.counted_publish(cx.shared_mut::<Shared>());
+        self.publish(cx);
     }
 
     /// Take a new RCC_CR, section 11.8.1.
@@ -1198,6 +1289,12 @@ impl Rcc {
             reg::CCIPR1 if new & SYSTICKSEL != 0 => {
                 refused("SysTick on the LSI or the LSE (RCC_CCIPR1 SYSTICKSEL)")
             }
+            reg::SRDAMR if new & !SRDAMR != 0 => refused(RESERVED),
+            reg::SRDAMR => {
+                self.srdamr = new;
+                cx.shared_mut::<Shared>().rtc_is_autonomous = new & RTCAPBAMEN != 0;
+                Ok(())
+            }
             // SPRIV is secure code's to write.
             reg::PRIVCFGR if new == SPRIV => Ok(()),
             _ => {
@@ -1261,12 +1358,13 @@ impl Peripheral for Rcc {
         self.flags_update(cx);
     }
 
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         match mode {
-            Some(_) => refused(
-                "Stop, Standby or Shutdown mode, whose clocks RCC of the STM32U5 does not model",
-            ),
-            None => Ok(()),
+            Some(_) => self.stop(cx),
+            None => {
+                self.wake(cx);
+                Ok(())
+            }
         }
     }
 
@@ -1308,7 +1406,7 @@ impl Peripheral for Rcc {
         (self.cier, self.cifr) = (0, 0);
         // The chip has forgotten RCC's waits.
         (self.flagged, self.flag_wait) = ([None; FLAGS.len()], None);
-        self.ccipr = [0; 3];
+        (self.ccipr, self.srdamr) = ([0; 3], 0);
         self.counted_publish(cx.shared_mut::<Shared>());
         Kernels::reset(cx);
         self.reset_enables();
