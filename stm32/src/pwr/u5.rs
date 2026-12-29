@@ -37,6 +37,14 @@
 //! (sections 10.4.4 and 10.4.6). They are kept, for the peripherals there, none
 //! of which has a model.
 //!
+//! PWR_WUCR1 to PWR_WUCR3 select and enable the wake-up events, whose flags
+//! PWR_WUSR has: see [`wake_up`].
+//!
+//! While PWR_APCR's APC is set, the pads have the pulls of PWR_PUCRx and
+//! PWR_PDCRx beside those of GPIOx_PUPDR (section 10.10.20), with the pull-down
+//! for a pad that is set in both. Opposite pulls from PWR and the port leave
+//! the pin at an unknown level.
+//!
 //! TrustZone is off, so PWR_SECCFGR and SPRIV in PWR_PRIVCFGR read as 0 and
 //! ignore writes, which only a secure access may do (sections 10.10.13 and
 //! 10.10.14).
@@ -47,10 +55,12 @@
 //! and the monitors of the other supplies, IO2SV, as the STM32U545's package
 //! has no VDDIO2, reserved bits, accesses with the clock disabled in RCC, byte
 //! and half-word accesses, of which section 10.10 says nothing, and the other
-//! registers, for the wake-up pins, the pulls of Standby mode and the backup
-//! domain's supply.
-// TODO: accesses to PWR_CR1 and PWR_CR3 take 14 AHB cycles more (sections
-// 10.10.1 and 10.10.3). The model has none of them.
+//! registers, for the memories in Stop mode, the backup domain's supply and the
+//! UCPD.
+// TODO: accesses to PWR_CR1, PWR_CR3, PWR_WUCR1 to PWR_WUCR3, PWR_WUSR,
+// PWR_WUSCR, PWR_APCR and the pull registers take 14 AHB cycles more (sections
+// 10.10.1, 10.10.3, 10.10.6 to 10.10.8 and 10.10.18 to 10.10.40). The model has
+// none of them.
 
 use std::cmp::Ordering;
 use std::task::Waker;
@@ -59,10 +69,13 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::Time;
 
+use self::wake_up::WakeUp;
+use super::pulls::Pulls;
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, ramcfg};
 
 pub mod stop;
+mod wake_up;
 
 /// The offsets of the registers.
 mod reg {
@@ -70,11 +83,21 @@ mod reg {
     pub const CR3: u32 = 0x08;
     pub const VOSR: u32 = 0x0C;
     pub const SVMCR: u32 = 0x10;
+    pub const WUCR1: u32 = 0x14;
+    pub const WUCR2: u32 = 0x18;
+    pub const WUCR3: u32 = 0x1C;
     pub const DBPR: u32 = 0x28;
     pub const SECCFGR: u32 = 0x30;
     pub const PRIVCFGR: u32 = 0x34;
     pub const SR: u32 = 0x38;
     pub const SVMSR: u32 = 0x3C;
+    pub const WUSR: u32 = 0x44;
+    pub const WUSCR: u32 = 0x48;
+    pub const APCR: u32 = 0x4C;
+    /// The first of the pull registers, PWR_PUCRx and PWR_PDCRx of each port in
+    /// turn, up to PWR_PDCRJ.
+    pub const PUCRA: u32 = 0x50;
+    pub const PDCRJ: u32 = 0x9C;
 }
 
 // PWR_CR1, section 10.10.1.
@@ -119,6 +142,20 @@ const SBF: u32 = 1 << 2;
 const REGS: u32 = 1 << 1;
 const ACTVOSRDY: u32 = 1 << 15;
 
+// PWR_APCR, section 10.10.20.
+const APC: u32 = 1 << 0;
+
+/// The bits of PWR_PUCRx and PWR_PDCRx that are reserved for pads of port
+/// `port`: sections 10.10.21, 10.10.22 and 10.10.24. The pads are those of the
+/// debug port, which take their pull of the reset alone (section 10.7.9).
+fn pulls_reserved(port: char) -> [u32; 2] {
+    match port {
+        'A' => [1 << 14, 1 << 13 | 1 << 15],
+        'B' => [0, 1 << 4],
+        _ => [0, 0],
+    }
+}
+
 /// The registers the model implements, with the reset values of RM0456 rev 7
 /// section 10.10.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -131,6 +168,26 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "PRIVCFGR", offset: reg::PRIVCFGR, reset: Some(0) },
     ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
     ModelledRegister { name: "SVMSR", offset: reg::SVMSR, reset: Some(ACTVOSRDY) },
+    ModelledRegister { name: "WUCR1", offset: reg::WUCR1, reset: Some(0) },
+    ModelledRegister { name: "WUCR2", offset: reg::WUCR2, reset: Some(0) },
+    ModelledRegister { name: "WUCR3", offset: reg::WUCR3, reset: Some(0) },
+    ModelledRegister { name: "WUSR", offset: reg::WUSR, reset: Some(0) },
+    ModelledRegister { name: "WUSCR", offset: reg::WUSCR, reset: Some(0) },
+    ModelledRegister { name: "APCR", offset: reg::APCR, reset: Some(0) },
+    ModelledRegister { name: "PUCRA", offset: reg::PUCRA, reset: Some(0) },
+    ModelledRegister { name: "PDCRA", offset: reg::PUCRA + 0x04, reset: Some(0) },
+    ModelledRegister { name: "PUCRB", offset: reg::PUCRA + 0x08, reset: Some(0) },
+    ModelledRegister { name: "PDCRB", offset: reg::PUCRA + 0x0c, reset: Some(0) },
+    ModelledRegister { name: "PUCRC", offset: reg::PUCRA + 0x10, reset: Some(0) },
+    ModelledRegister { name: "PDCRC", offset: reg::PUCRA + 0x14, reset: Some(0) },
+    ModelledRegister { name: "PUCRD", offset: reg::PUCRA + 0x18, reset: Some(0) },
+    ModelledRegister { name: "PDCRD", offset: reg::PUCRA + 0x1c, reset: Some(0) },
+    ModelledRegister { name: "PUCRE", offset: reg::PUCRA + 0x20, reset: Some(0) },
+    ModelledRegister { name: "PDCRE", offset: reg::PUCRA + 0x24, reset: Some(0) },
+    ModelledRegister { name: "PUCRG", offset: reg::PUCRA + 0x30, reset: Some(0) },
+    ModelledRegister { name: "PDCRG", offset: reg::PUCRA + 0x34, reset: Some(0) },
+    ModelledRegister { name: "PUCRH", offset: reg::PUCRA + 0x38, reset: Some(0) },
+    ModelledRegister { name: "PDCRH", offset: reg::PUCRA + 0x3c, reset: Some(0) },
 ];
 
 /// The booster of the core's supply, as PWR and RCC share it.
@@ -226,6 +283,11 @@ pub struct Pwr {
     fsten: bool,
     /// PWR_SR's STOPF.
     stopf: bool,
+    wake_up: WakeUp,
+    /// PWR_APCR's APC.
+    apc: bool,
+    /// PWR_PUCRx and PWR_PDCRx.
+    pulls: Pulls,
     /// The wake-up times of the Stop modes, by regulator.
     wake_up_times: [[stop::WakeUpTimes; 3]; 2],
     /// The gates of the peripherals that may ask for their clocks in Stop mode.
@@ -248,6 +310,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         regulator_at: Time::ZERO,
         fsten: false,
         stopf: false,
+        wake_up: WakeUp::new(chip, cx),
+        apc: false,
+        pulls: Pulls::new('J', pulls_reserved, chip, cx),
         wake_up_times: stop::WakeUpTimes::new(cx),
         autonomous: stop::autonomous(chip, cx),
         starts: None,
@@ -299,13 +364,24 @@ impl Pwr {
             return refused("PWR with its clock disabled in RCC_AHB3ENR");
         }
         let offset = addr - self.base;
-        if REGISTERS.iter().all(|register| register.offset != offset & !3) {
+        let modelled = match offset & !3 {
+            offset @ reg::PUCRA..=reg::PDCRJ => self.pulls.bits(offset - reg::PUCRA).is_some(),
+            offset => REGISTERS.iter().any(|register| register.offset == offset),
+        };
+        if !modelled {
             return Err(self.names.no_model(offset));
         }
         if size != Size::Word {
             return refused("a byte or half-word access to PWR, of which RM0456 says nothing");
         }
         Ok(offset)
+    }
+
+    /// Have the chip poll PWR when a wake-up event may come.
+    fn wake_up_watch(&self, cx: &mut BusCx) {
+        if let Some(waker) = &self.waker {
+            self.wake_up.watch(waker, cx);
+        }
     }
 
     /// Whether the regulator still changes at `now`.
@@ -406,6 +482,7 @@ impl Pwr {
 impl MemoryMapped for Pwr {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let offset = self.check(addr, size, cx)?;
+        self.wake_up.read(cx);
         let now = cx.clock.time_of_edge(cx.cycle);
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.settle(now)?;
@@ -426,7 +503,13 @@ impl MemoryMapped for Pwr {
                 self.vos | flag(ACTVOSRDY, ready) | flag(REGS, smps)
             }
             reg::SR => flag(STOPF, self.stopf),
-            // PWR_SECCFGR and PWR_PRIVCFGR.
+            reg::WUCR1 => self.wake_up.enabled,
+            reg::WUCR2 => self.wake_up.low,
+            reg::WUCR3 => self.wake_up.selected,
+            reg::WUSR => self.wake_up.status(cx),
+            reg::APCR => flag(APC, self.apc),
+            reg::PUCRA..=reg::PDCRJ => self.pulls.value(offset - reg::PUCRA),
+            // PWR_SECCFGR and PWR_PRIVCFGR, and PWR_WUSCR.
             _ => 0,
         })
     }
@@ -439,6 +522,7 @@ impl MemoryMapped for Pwr {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let offset = self.check(addr, size, cx)?;
+        self.wake_up.read(cx);
         let now = cx.clock.time_of_edge(cx.cycle);
         cx.shared_mut::<Shared>().clocks.settle(now)?;
         match offset {
@@ -464,6 +548,29 @@ impl MemoryMapped for Pwr {
                 self.stopf &= value & CSSF == 0;
                 Ok(())
             }
+            reg::WUCR1 => {
+                self.wake_up.enabled_write(value, cx)?;
+                self.wake_up_watch(cx);
+                Ok(())
+            }
+            reg::WUCR2 => self.wake_up.low_write(value),
+            reg::WUCR3 => self.wake_up.selected_write(value),
+            reg::WUSCR => self.wake_up.flags_clear(value),
+            reg::APCR if value & !APC != 0 => refused("setting a reserved bit of PWR_APCR"),
+            reg::APCR => {
+                self.apc = value & APC != 0;
+                self.pulls.apply(self.apc, cx);
+                Ok(())
+            }
+            reg::PUCRA..=reg::PDCRJ => {
+                let register = offset - reg::PUCRA;
+                if self.pulls.bits(register).is_none_or(|bits| value & !bits != 0) {
+                    return refused("setting a reserved bit of PWR_PUCRx or PWR_PDCRx");
+                }
+                self.pulls.value_set(register, value);
+                self.pulls.apply(self.apc, cx);
+                Ok(())
+            }
             // Read-only, or secure code's.
             _ => Ok(()),
         }
@@ -473,6 +580,8 @@ impl MemoryMapped for Pwr {
 /// The voltage and the regulator have changed by the time someone looks.
 impl Peripheral for Pwr {
     fn poll(&mut self, cx: &mut BusCx) {
+        self.wake_up.read(cx);
+        self.wake_up_watch(cx);
         self.stop_follow(cx);
     }
 
@@ -491,11 +600,15 @@ impl Peripheral for Pwr {
     /// FSTEN (section 10.10.3). The chip puts back what is shared.
     // TODO: measure on hardware how long the regulator takes to change to the
     // LDO in a reset. The model changes it at once.
-    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.fsten &= cause != Reset::PowerOn;
         (self.stopf, self.starts) = (false, None);
         (self.cr1, self.svmcr, self.vos) = (0, 0, 0);
         (self.smps, self.regulator_at) = (false, Time::ZERO);
+        self.wake_up.clear();
+        self.apc = false;
+        self.pulls.clear();
+        self.pulls.apply(false, cx);
         Ok(())
     }
 }

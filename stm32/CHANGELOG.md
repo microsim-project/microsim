@@ -29,6 +29,9 @@ What changes for users of `microsim-stm32`.
   it stopped the run before. The lines of EXTI wake the chip, and so does the
   RTC with RTCAPBAMEN set in RCC_SRDAMR, on MSIS or the HSI16. PWR_CR3's FSTEN
   is kept. Stop 3, Standby and Shutdown stop the run.
+- STM32U545: PWR has the wake-up events WKUP1 to WKUP8, from their pins and the
+  RTC, and the pulls of PWR_PUCRx and PWR_PDCRx, which act while PWR_APCR's APC
+  is set.
 - STM32U545: the MPU can be enabled, and stopped the run before. The ICACHE does
   not hear the attributes of its regions, which only matter to the time of an
   access.

@@ -15,6 +15,8 @@ name = "STM32U545"
 # BOOT0 selects the boot address, DS14216 table 6. Table 28 gives the pins of
 # the debug port and the trace, the IRTIM's IR_OUT, and CSLEEP, CDSTOP and
 # SRDSTOP, which tell of the low-power modes. Table 29 gives the core's EVENTOUT.
+# WKUP1_0 is what WUSEL1 of PWR_WUCR3 selects as WKUP1 at 0, and so on: RM0456
+# table 97. DS14216 table 27 has WKUP1 to WKUP8 on the same pads.
 signals = [
   "OSC_IN",
   "OSC_OUT",
@@ -36,6 +38,29 @@ signals = [
   "CSLEEP",
   "CDSTOP",
   "SRDSTOP",
+  "WKUP1_0",
+  "WKUP1_1",
+  "WKUP1_2",
+  "WKUP2_0",
+  "WKUP2_1",
+  "WKUP2_2",
+  "WKUP3_0",
+  "WKUP3_1",
+  "WKUP3_2",
+  "WKUP4_0",
+  "WKUP4_1",
+  "WKUP4_2",
+  "WKUP5_0",
+  "WKUP5_1",
+  "WKUP5_2",
+  "WKUP6_0",
+  "WKUP6_1",
+  "WKUP6_2",
+  "WKUP7_0",
+  "WKUP7_1",
+  "WKUP7_2",
+  "WKUP8_1",
+  "WKUP8_2",
 ]
 
 # ES0587 rev 6 table 2, the REV_ID of DBGMCU_IDCODE. RM0456 section 75.12.4
@@ -85,7 +110,8 @@ sram4 = { start = 0x2800_0000, size = 0x4000, checked = true }
 STM32U545RETQ = { package = "LQFP64_SMPS", memory = { flash = 0x8_0000 }, checked = true }
 
 # DS14216 table 27: what the pads carry besides their alternate functions: the
-# oscillators' pins, BOOT0, and NRST, a pin of its own and no port's.
+# oscillators' pins, BOOT0, the wake-up pins, and NRST, a pin of its own and no
+# port's.
 [pad]
 NRST = { functions = ["RCC.NRST"], port = false, checked = true }
 
@@ -101,6 +127,7 @@ af.10 = "OCTOSPI1.NCS"
 af.13 = "RCC.AUDIOCLK"
 af.14 = "TIM2.ETR"
 af.15 = "EVENTOUT"
+functions = ["WKUP1_0"]
 checked = true
 
 [pad.PA1]
@@ -114,6 +141,7 @@ af.10 = "OCTOSPI1.DQS"
 af.11 = "LPGPIO1.P0"
 af.14 = "TIM15.CH1N"
 af.15 = "EVENTOUT"
+functions = ["WKUP3_1"]
 checked = true
 
 [pad.PA2]
@@ -124,6 +152,7 @@ af.8 = "LPUART1.TX"
 af.10 = "OCTOSPI1.NCS"
 af.14 = "TIM15.CH1"
 af.15 = "EVENTOUT"
+functions = ["WKUP4_0"]
 checked = true
 
 [pad.PA3]
@@ -136,6 +165,7 @@ af.11 = "LPGPIO1.P1"
 af.13 = "SAI1.MCLK_A"
 af.14 = "TIM15.CH2"
 af.15 = "EVENTOUT"
+functions = ["WKUP5_1"]
 checked = true
 
 [pad.PA4]
@@ -146,6 +176,7 @@ af.10 = ["DCMI.HSYNC", "PSSI.DE"]
 af.13 = "SAI1.FS_B"
 af.14 = "LPTIM2.CH1"
 af.15 = "EVENTOUT"
+functions = ["WKUP2_0"]
 checked = true
 
 [pad.PA5]
@@ -158,6 +189,7 @@ af.5 = "SPI1.SCK"
 af.7 = "USART3.RX"
 af.14 = "LPTIM2.ETR"
 af.15 = "EVENTOUT"
+functions = ["WKUP6_1"]
 checked = true
 
 [pad.PA6]
@@ -173,6 +205,7 @@ af.10 = "OCTOSPI1.IO3"
 af.11 = "LPGPIO1.P2"
 af.14 = "TIM16.CH1"
 af.15 = "EVENTOUT"
+functions = ["WKUP7_1"]
 checked = true
 
 [pad.PA7]
@@ -187,6 +220,7 @@ af.10 = "OCTOSPI1.IO2"
 af.13 = "LPTIM2.CH2"
 af.14 = "TIM17.CH1"
 af.15 = "EVENTOUT"
+functions = ["WKUP8_1"]
 checked = true
 
 [pad.PA8]
@@ -299,6 +333,7 @@ af.10 = "OCTOSPI1.IO0"
 af.11 = "LPGPIO1.P3"
 af.14 = "LPTIM2.IN1"
 af.15 = "EVENTOUT"
+functions = ["WKUP4_1"]
 checked = true
 
 [pad.PB2]
@@ -309,6 +344,7 @@ af.5 = "SPI1.RDY"
 af.6 = "MDF1.CKI0"
 af.10 = "OCTOSPI1.DQS"
 af.15 = "EVENTOUT"
+functions = ["WKUP1_1"]
 checked = true
 
 [pad.PB3]
@@ -358,6 +394,7 @@ af.10 = ["DCMI.D10", "PSSI.D10"]
 af.13 = "SAI1.SD_B"
 af.14 = "TIM16.BKIN"
 af.15 = "EVENTOUT"
+functions = ["WKUP6_0"]
 checked = true
 
 [pad.PB6]
@@ -372,6 +409,7 @@ af.10 = ["DCMI.D5", "PSSI.D5"]
 af.13 = "SAI1.FS_B"
 af.14 = "TIM16.CH1N"
 af.15 = "EVENTOUT"
+functions = ["WKUP3_2"]
 checked = true
 
 [pad.PB7]
@@ -386,6 +424,7 @@ af.9 = "TSC.G2_IO4"
 af.10 = ["DCMI.VSYNC", "PSSI.RDY"]
 af.14 = "TIM17.CH1N"
 af.15 = "EVENTOUT"
+functions = ["WKUP4_2"]
 checked = true
 
 [pad.PB8]
@@ -401,6 +440,7 @@ af.12 = "SDMMC1.D4"
 af.13 = "SAI1.MCLK_A"
 af.14 = "TIM16.CH1"
 af.15 = "EVENTOUT"
+functions = ["WKUP5_2"]
 checked = true
 
 [pad.PB9]
@@ -432,6 +472,7 @@ af.11 = "LPGPIO1.P4"
 af.12 = "COMP.COMP1_OUT"
 af.13 = "SAI1.SCK_A"
 af.15 = "EVENTOUT"
+functions = ["WKUP8_2"]
 checked = true
 
 [pad.PB11]
@@ -491,6 +532,7 @@ af.3 = "TIM8.CH3N"
 af.5 = "SPI2.MOSI"
 af.14 = "TIM15.CH2"
 af.15 = "EVENTOUT"
+functions = ["WKUP7_0"]
 checked = true
 
 [pad.PC0]
@@ -547,6 +589,7 @@ af.3 = "SAI1.D3"
 af.4 = "PSSI.D15"
 af.7 = "USART3.RX"
 af.15 = "EVENTOUT"
+functions = ["WKUP5_0"]
 checked = true
 
 [pad.PC6]
@@ -639,6 +682,7 @@ checked = true
 [pad.PC13]
 af.15 = "EVENTOUT"
 output = "power_switch"
+functions = ["WKUP2_1"]
 checked = true
 
 [pad.PC14]
@@ -821,6 +865,7 @@ af.9 = "TSC.G7_IO3"
 af.10 = ["DCMI.D4", "PSSI.D4"]
 af.13 = "SAI1.FS_A"
 af.15 = "EVENTOUT"
+functions = ["WKUP1_2"]
 checked = true
 
 [pad.PE5]
@@ -831,6 +876,7 @@ af.9 = "TSC.G7_IO4"
 af.10 = ["DCMI.D6", "PSSI.D6"]
 af.13 = "SAI1.SCK_A"
 af.15 = "EVENTOUT"
+functions = ["WKUP2_2"]
 checked = true
 
 [pad.PE6]
@@ -840,18 +886,21 @@ af.3 = "SAI1.D1"
 af.10 = ["DCMI.D7", "PSSI.D7"]
 af.13 = "SAI1.SD_A"
 af.15 = "EVENTOUT"
+functions = ["WKUP3_0"]
 checked = true
 
 [pad.PE7]
 af.1 = "TIM1.ETR"
 af.13 = "SAI1.SD_B"
 af.15 = "EVENTOUT"
+functions = ["WKUP6_2"]
 checked = true
 
 [pad.PE8]
 af.1 = "TIM1.CH1N"
 af.13 = "SAI1.SCK_B"
 af.15 = "EVENTOUT"
+functions = ["WKUP7_2"]
 checked = true
 
 [pad.PE9]

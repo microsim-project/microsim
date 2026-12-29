@@ -763,6 +763,11 @@ pub struct Description {
     /// carries it on the part's package, if one does.
     #[doc(hidden)]
     pub wake_up_pins: BTreeMap<u32, Option<String>>,
+    /// The pads that a wake-up event can come from, by its number, 1 for WKUP1,
+    /// and that of the source, on a chip that selects between several. A pad
+    /// that the part's package lacks is `None`.
+    #[doc(hidden)]
+    pub wake_up_sources: BTreeMap<(u32, u32), Option<String>>,
 }
 
 impl Description {
@@ -1304,6 +1309,10 @@ fn wake_up_pins(chip: &Chip, pins: &[String]) -> Result<BTreeMap<u32, Option<Str
     for pad in &chip.pads {
         for function in pad.functions.iter().filter(|function| function.peripheral.is_none()) {
             let Some(number) = function.signal.strip_prefix("WKUP") else { continue };
+            // One of the sources of an event: see [`wake_up_sources`].
+            if number.contains('_') {
+                continue;
+            }
             let Ok(number @ 1..=6) = number.parse() else {
                 return error(format!("{} is not a wake-up pin", function.signal));
             };
@@ -1326,6 +1335,33 @@ fn wake_up_pins(chip: &Chip, pins: &[String]) -> Result<BTreeMap<u32, Option<Str
         }
     }
     Ok(wake_up_pins)
+}
+
+/// The sources of the wake-up events of `chip`, on a package with the pads
+/// `pins`, from the functions with names such as `WKUP2_1`: see
+/// [`Description::wake_up_sources`].
+fn wake_up_sources(
+    chip: &Chip,
+    pins: &[String],
+) -> Result<BTreeMap<(u32, u32), Option<String>>, Error> {
+    let mut sources = BTreeMap::new();
+    for pad in &chip.pads {
+        for function in pad.functions.iter().filter(|function| function.peripheral.is_none()) {
+            let name = function.signal.strip_prefix("WKUP").and_then(|name| name.split_once('_'));
+            let Some((number, source)) = name else { continue };
+            let (Ok(number @ 1..=8), Ok(source @ 0..=2)) = (number.parse(), source.parse()) else {
+                return error(format!("{} is not a wake-up source", function.signal));
+            };
+            if !pad.checked {
+                return error(format!("pad {} is not checked", pad.name));
+            }
+            let carrier = pins.contains(&pad.name).then(|| pad.name.clone());
+            if sources.insert((number, source), carrier).is_some() {
+                return error(format!("several pads carry {}", function.signal));
+            }
+        }
+    }
+    Ok(sources)
 }
 
 /// The blocks of registers of `peripheral` at `base`, each with its first and
@@ -1408,6 +1444,7 @@ impl Description {
             supplies: chip.supply_pins_of(part),
             ports: ports(chip),
             wake_up_pins: wake_up_pins(chip, &pins)?,
+            wake_up_sources: wake_up_sources(chip, &pins)?,
             package: part.package.clone(),
             pins,
             bonds,

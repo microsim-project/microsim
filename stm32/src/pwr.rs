@@ -219,14 +219,14 @@ use microsim_core::peripheral::{
     BusCx, MemoryMapped, MemoryRequest, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Change, Cursor, Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
+use self::pulls::Pulls;
+use self::wake_up::WakeUpPins;
 use crate::gate::{self, Gate};
 use crate::rcc::lanes;
-use crate::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, Pin, Shared, reset,
-};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, reset};
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -449,9 +449,6 @@ pub fn extra_apb_cycles(offset: u32, write: bool) -> u64 {
 /// description says which pins it has.
 const WAKE_UP_PINS: u32 = 0b11_1111;
 
-/// Who reports an unclear input.
-const BY: &str = "a wake-up pin";
-
 /// The number of the first of PWR's waits for the wake-up pins' nets, one
 /// for each. Those before it are for cycles and the clock.
 const FIRST_PIN_WAIT: u64 = 2;
@@ -596,17 +593,10 @@ pub fn add(
     chip: &Description,
     cx: &mut Context,
 ) {
-    let mut ports = [0; 6];
-    for (&letter, &bits) in &chip.ports {
-        if let Some(port) = (letter as usize).checked_sub('A' as usize)
-            && let Some(port) = ports.get_mut(port)
-        {
-            *port = bits;
-        }
-    }
-    ports[5] &= !layout.port_f_reserved;
+    let reserved = |port| [if port == 'F' { layout.port_f_reserved } else { 0 }; 2];
+    let pulls = Pulls::new('F', reserved, chip, cx);
     let voltage_scaling = if layout.voltage_scaling { cx.time("tVOST") } else { Time::ZERO };
-    let wake_up_pins = chip.wake_up_pins.iter().map(|(&number, pad)| {
+    let wake_up_pins = WakeUpPins::new(chip.wake_up_pins.iter().map(|(&number, pad)| {
         let input = |pad: &String| {
             let mut name = pad.strip_prefix('P')?.chars();
             let inputs = cx.shared.inputs.get(&name.next()?)?;
@@ -615,18 +605,8 @@ pub fn add(
         let pin = pad.as_ref().map(|pad| {
             input(pad).unwrap_or_else(|| panic!("no port before PWR has the wake-up pin on {pad}"))
         });
-        WakeUpPin { bit: number - 1, pin, seen: None }
-    });
-    let wake_up_pins = wake_up_pins.collect();
-    let mut pads = Vec::new();
-    for (port, letter) in ('A'..='F').enumerate() {
-        for pin in (0..16).filter(|pin| ports[port] >> pin & 1 != 0) {
-            let net = cx.shared.inputs[&letter].pads[pin].net;
-            let electrical = cx.pad_drivers.of(&format!("P{letter}{pin}"));
-            let driver = cx.sim.driver_add(net, electrical);
-            pads.push(Pull { port, pin, driver, driven: Drive::HighZ });
-        }
-    }
+        (number - 1, pin)
+    }));
     let line = layout.line.iter().map(|signal| cx.signal(signal)).collect();
     let woken = cx.signal(reset::WOKEN);
     let woken = cx.sim.driver_add(woken, Electrical::PLACEHOLDER);
@@ -637,7 +617,6 @@ pub fn add(
         gate: cx.gate(&description.name),
         wake_up_pins,
         line,
-        ports,
         voltage_scaling,
         wake_up_times: WakeUpTimes::new(layout, cx),
         cr1: CR1_RESET,
@@ -649,8 +628,7 @@ pub fn add(
         shutdown: false,
         sram: chip.ram.0,
         woken: (woken, false),
-        pulls: [0; 12],
-        pads,
+        pulls,
         bkp: [0; 4],
         waker: None,
         entered: Time::ZERO,
@@ -659,18 +637,6 @@ pub fn add(
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, pwr);
-}
-
-/// A wake-up pin of the chip.
-#[derive(Clone)]
-struct WakeUpPin {
-    /// Its bit in PWR_CR3, PWR_CR4, PWR_SR1 and PWR_SCR.
-    bit: u32,
-    /// The pin that carries it, if the part's package has one.
-    pin: Option<Pin>,
-    /// How far the pin has been read, while it is enabled, and the level
-    /// there.
-    seen: Option<(Cursor, Level)>,
 }
 
 /// Where the chip stands with Standby or Shutdown.
@@ -684,21 +650,6 @@ enum Standby {
     Asleep,
 }
 
-/// PWR's own pull on a pad.
-#[derive(Clone, Debug)]
-struct Pull {
-    /// The port, from 0 for A, and the pin.
-    port: usize,
-    pin: usize,
-    driver: DriverId,
-    driven: Drive,
-}
-
-/// The bits of `pins`.
-fn mask<'a>(pins: impl Iterator<Item = &'a WakeUpPin>) -> u32 {
-    pins.fold(0, |bits, pin| bits | 1 << pin.bit)
-}
-
 /// PWR's registers.
 #[derive(Clone)]
 pub struct Pwr {
@@ -707,13 +658,10 @@ pub struct Pwr {
     names: Names,
     gate: Gate,
     /// The chip's wake-up pins: see [`Description::wake_up_pins`].
-    wake_up_pins: Vec<WakeUpPin>,
+    wake_up_pins: WakeUpPins,
     /// The nets of what is on the internal wake-up line, which is high while
     /// one of them is.
     line: Vec<NetId>,
-    /// The bits of the pull registers of ports A to F, 0 for a port the chip
-    /// lacks.
-    ports: [u32; 6],
     /// tVOST.
     voltage_scaling: Time,
     wake_up_times: WakeUpTimes,
@@ -730,11 +678,8 @@ pub struct Pwr {
     sram: u32,
     /// The driver of [`reset::WOKEN`], and whether it drives it high.
     woken: (DriverId, bool),
-    /// PWR_PUCRx and PWR_PDCRx, by `(offset - PUCRA) / 4`, with those of a
-    /// port the chip lacks unused.
-    pulls: [u32; 12],
-    /// The pads that have pulls.
-    pads: Vec<Pull>,
+    /// PWR_PUCRx and PWR_PDCRx.
+    pulls: Pulls,
     bkp: [u32; 4],
     waker: Option<Waker>,
     /// When the chip last went into Stop mode.
@@ -782,8 +727,7 @@ impl Pwr {
 
     /// The bits of the pull register at `offset`, if the chip has it.
     fn pull_bits(&self, offset: u32) -> Option<u32> {
-        let port = offset.checked_sub(reg::PUCRA)? / 8;
-        self.ports.get(port as usize).copied().filter(|&bits| bits != 0)
+        self.pulls.bits(offset.checked_sub(reg::PUCRA)?)
     }
 
     /// PWR_SR1's WUFI: the internal wake-up line is on and high.
@@ -803,33 +747,9 @@ impl Pwr {
             reg::BKP0R..=reg::BKP3R if self.layout.backup_registers => {
                 self.bkp[((offset - reg::BKP0R) / 4) as usize]
             }
-            _ if self.pull_bits(offset).is_some() => {
-                self.pulls[((offset - reg::PUCRA) / 4) as usize]
-            }
+            _ if self.pull_bits(offset).is_some() => self.pulls.value(offset - reg::PUCRA),
             _ => return Err(self.names.no_model(offset)),
         })
-    }
-
-    /// Pull the pads as PWR_PUCRx, PWR_PDCRx and APC say.
-    ///
-    /// Sections 5.4.8 to 5.4.17: a pull-up acts only "while the corresponding
-    /// PDi bit is zero", and a pull-down whatever PUi is.
-    fn pulls_apply(&mut self, cx: &mut BusCx) {
-        let applied = self.cr3 & APC != 0;
-        for Pull { port, pin, driver, driven } in &mut self.pads {
-            let set = |register: usize| applied && self.pulls[register] >> *pin & 1 != 0;
-            let drive = if set(2 * *port + 1) {
-                Drive::PullDown
-            } else if set(2 * *port) {
-                Drive::PullUp
-            } else {
-                Drive::HighZ
-            };
-            if drive != *driven {
-                *driven = drive;
-                cx.drive(*driver, drive);
-            }
-        }
     }
 
     /// Refuse a register's `value` with a bit set that is neither one of
@@ -841,7 +761,7 @@ impl Pwr {
         bits: u32,
         reserved: &'static str,
     ) -> Result<(), PeripheralFault> {
-        let pins = mask(self.wake_up_pins.iter());
+        let pins = self.wake_up_pins.bits();
         refuse(
             value,
             &[
@@ -875,16 +795,15 @@ impl Pwr {
             }
             reg::CR3 => {
                 self.pins_check(value, self.layout.cr3_bits, "a reserved bit of PWR_CR3")?;
-                let without = self.wake_up_pins.iter().filter(|pin| pin.pin.is_none());
                 refuse(
                     value,
                     &[(
-                        mask(without),
+                        self.wake_up_pins.without_pin(),
                         "a wake-up pin enabled in PWR_CR3 that the package has no pin for",
                     )],
                 )?;
                 self.pins_configure(value, self.cr4, cx);
-                self.pulls_apply(cx);
+                self.pulls.apply(self.cr3 & APC != 0, cx);
             }
             reg::CR4 => {
                 self.pins_check(value, self.layout.cr4_bits, "a reserved bit of PWR_CR4")?;
@@ -911,86 +830,34 @@ impl Pwr {
                     "a reserved bit of PWR_PDCRx"
                 };
                 refuse(value, &[(!bits, what)])?;
-                self.pulls[((offset - reg::PUCRA) / 4) as usize] = value;
-                self.pulls_apply(cx);
+                self.pulls.value_set(offset - reg::PUCRA, value);
+                self.pulls.apply(self.cr3 & APC != 0, cx);
             }
         }
         Ok(())
     }
 
-    /// The wake-up pins at their active level, which are enabled.
-    fn active_pins(&self) -> u32 {
-        let active = |pin: &&WakeUpPin| pin.seen.is_some_and(|(_, level)| self.wakes(pin, level));
-        mask(self.wake_up_pins.iter().filter(active))
-    }
-
-    /// Whether `level` is the one at which `pin` wakes the chip. An unclear
-    /// one is taken for low.
-    fn wakes(&self, pin: &WakeUpPin, level: Level) -> bool {
-        (level == Level::High) != (self.cr4 >> pin.bit & 1 != 0)
-    }
-
     /// Take new values of PWR_CR3 and PWR_CR4, with the wake-up pins read up
     /// to now: a pin that they put at its active level sets its flag.
     fn pins_configure(&mut self, cr3: u32, cr4: u32, cx: &mut BusCx) {
-        let before = self.active_pins();
+        let before = self.wake_up_pins.active(self.cr4);
         (self.cr3, self.cr4) = (cr3, cr4);
-        let now = cx.clock.time_of_edge(cx.cycle);
-        for wake_up in &mut self.wake_up_pins {
-            let Some(pin) = wake_up.pin.filter(|_| cr3 >> wake_up.bit & 1 != 0) else {
-                wake_up.seen = None;
-                continue;
-            };
-            if wake_up.seen.is_none() {
-                let level = cx.nets.reading_at(pin.input, now);
-                wake_up.seen = Some((cx.nets.reading_cursor(pin.input, now), level));
-                if let Some(finding) = Finding::unclear_input(level, pin.net, now, BY) {
-                    cx.report(finding);
-                }
-            }
-        }
-        self.flags |= self.active_pins() & !before;
+        self.wake_up_pins.enable(cr3, cx);
+        self.flags |= self.wake_up_pins.active(cr4) & !before;
         self.pins_watch(cx);
     }
 
     /// Read the enabled wake-up pins up to now, and set the flags of those
     /// that went to their active level.
     fn pins_read(&mut self, cx: &mut BusCx) {
-        let now = cx.clock.time_of_edge(cx.cycle);
-        for index in 0..self.wake_up_pins.len() {
-            let wake_up = &mut self.wake_up_pins[index];
-            let (Some(pin), Some((cursor, level))) = (wake_up.pin, &mut wake_up.seen) else {
-                continue;
-            };
-            let changes: Vec<Change> =
-                cx.nets.reading_changes_since(pin.input, cursor, now).collect();
-            if let Some(last) = changes.last() {
-                *level = last.to;
-            }
-            let wake_up = &self.wake_up_pins[index];
-            for Change { time, from, to } in changes {
-                if let Some(finding) = Finding::unclear_input(to, pin.net, time, BY) {
-                    cx.report(finding);
-                }
-                if self.wakes(wake_up, to) && !self.wakes(wake_up, from) {
-                    self.flags |= 1 << wake_up.bit;
-                }
-            }
-        }
+        self.flags |= self.wake_up_pins.read(self.cr4, cx);
     }
 
     /// Have the chip poll PWR when an enabled wake-up pin or the internal
     /// wake-up line changes.
     fn pins_watch(&self, cx: &mut BusCx) {
         let Some(waker) = &self.waker else { return };
-        for wake_up in &self.wake_up_pins {
-            let Some(pin) = wake_up.pin else { continue };
-            let (wait, on) = (FIRST_PIN_WAIT + u64::from(wake_up.bit), WaitFor::Net(pin.net));
-            cx.wait(WaitRequest::Cancel(wait, on));
-            if wake_up.seen.is_some() {
-                cx.wait(WaitRequest::Wait(wait, on, waker.clone()));
-            }
-        }
+        self.wake_up_pins.watch(FIRST_PIN_WAIT, waker, cx);
         for (wait, &net) in (LINE_WAIT..).zip(&self.line) {
             cx.wait(WaitRequest::Cancel(wait, WaitFor::Net(net)));
             cx.wait(WaitRequest::Wait(wait, WaitFor::Net(net), waker.clone()));
@@ -1187,11 +1054,9 @@ impl Pwr {
         self.flags = 0;
         self.cr3 = CR3_RESET;
         self.cr4 = 0;
-        for pin in &mut self.wake_up_pins {
-            pin.seen = None;
-        }
-        self.pulls = [0; 12];
-        self.pulls_apply(cx);
+        self.wake_up_pins.clear();
+        self.pulls.clear();
+        self.pulls.apply(self.cr3 & APC != 0, cx);
         self.bkp = [0; 4];
     }
 
@@ -1312,7 +1177,9 @@ impl Peripheral for Pwr {
 
 pub mod f3;
 pub mod f4;
+mod pulls;
 pub mod u5;
+mod wake_up;
 
 #[cfg(test)]
 mod g0_standby_tests;

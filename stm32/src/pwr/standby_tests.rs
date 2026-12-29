@@ -671,5 +671,5 @@ fn a_wake_up_pin_that_floats_in_standby_is_a_finding() {
     b.mcu.drive(b.pa0, Drive::HighZ);
     b.after(Time::from_us(1));
     let found: Vec<_> = b.mcu.sim.findings().iter().map(|found| found.by).collect();
-    assert_eq!(found, [BY]);
+    assert_eq!(found, [wake_up::BY]);
 }

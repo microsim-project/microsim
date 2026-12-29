@@ -761,7 +761,7 @@ pub const F4: Layout = Layout {
 /// what comes of another write.
 pub const U5: Layout = Layout {
     dbp: Some("a write to the RTC while PWR_DBPR's DBP is clear"),
-    signals: false,
+    signals: true,
     direct_line: false,
     autonomous: true,
     cr_bits: G0_CR_BITS | SSRUIE | ALRAFCLR | ALRBFCLR,

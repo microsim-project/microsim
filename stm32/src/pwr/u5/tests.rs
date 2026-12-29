@@ -39,28 +39,28 @@ fn with(param: Param) -> Standalone {
     mcu
 }
 
-fn chip() -> Standalone {
+pub(super) fn chip() -> Standalone {
     with(Param::Typical)
 }
 
 /// `peripheral` refusing something it does not model.
-fn refusal<T>(peripheral: &str, what: &'static str) -> Result<T, Fault> {
+pub(super) fn refusal<T>(peripheral: &str, what: &'static str) -> Result<T, Fault> {
     let component = Component { reference: "U1".into(), value: Some(PART.into()) };
     let fault = PeripheralFault::Unmodelled { what };
     let fault = ComponentFault::Peripheral { peripheral: peripheral.into(), fault };
     Err(Fault::Component { component, fault })
 }
 
-fn read(mcu: &mut Standalone, offset: u32) -> u32 {
+pub(super) fn read(mcu: &mut Standalone, offset: u32) -> u32 {
     mcu.read(PWR + offset, Size::Word).unwrap()
 }
 
-fn write(mcu: &mut Standalone, offset: u32, value: u32) -> Result<(), Fault> {
+pub(super) fn write(mcu: &mut Standalone, offset: u32, value: u32) -> Result<(), Fault> {
     mcu.write(PWR + offset, Size::Word, value)
 }
 
 /// Run the chip for `us` microseconds.
-fn pass(mcu: &mut Standalone, us: u64) {
+pub(super) fn pass(mcu: &mut Standalone, us: u64) {
     let until = mcu.sim.now() + Time::from_us(us);
     mcu.advance_to(until).unwrap();
 }
