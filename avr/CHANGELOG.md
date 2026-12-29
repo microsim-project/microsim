@@ -15,6 +15,9 @@ What changes for users of `microsim-avr`.
 - The USART sends and receives all its asynchronous frame formats: 5 to 9 data
   bits, even and odd parity with UPE, and 1 or 2 stop bits. All but 8N1 faulted
   before. A new format in the middle of a frame is a fault.
+- The USART has multi-processor mode, MPCM, which faulted before.
+- Disabling the USART's transmitter while it sends lets it finish, and TXD goes
+  back to the port then. It faulted before.
 - Disabling the USART's receiver loses the frame that is coming in, also if it
   is enabled again before the frame ends.
 

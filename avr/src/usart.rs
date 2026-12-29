@@ -16,7 +16,8 @@
 //! the parity bit if there is one and the stop bits each last one tick. UDRE0
 //! is raised when the byte moves from the buffer to the shifter, at the start
 //! of its start bit. At the end of the last stop bit the next byte starts if
-//! one is waiting, otherwise TXC0 is raised.
+//! one is waiting, otherwise TXC0 is raised. A transmitter that is disabled
+//! goes on until then, and lets go of TXD.
 //!
 //! Receiver: a falling edge on RXD while idle makes the next sample "sample
 //! 1" of a start bit. Each bit is decided by the majority of samples 8, 9
@@ -26,7 +27,8 @@
 //! that does not match the data sets UPE0. A byte that arrives
 //! while two are already waiting stays in the shift register until a read of
 //! UDR0 makes room for it. A new start bit before that loses it and sets DOR0.
-//! Disabling the receiver loses the frame that is coming in.
+//! Disabling the receiver loses the frame that is coming in. With MPCM0 set as
+//! a frame arrives, one that is not an address is dropped.
 //!
 //! A frame format takes effect with the receiver or the transmitter on. A new
 //! one "will corrupt all ongoing communication" (DS40002061B section 20.4), so
@@ -53,8 +55,7 @@
 // control: when RTS rises within the stop bit, and how long after CTS falls a
 // byte held back starts.
 //!
-//! Not modelled, and a fault when selected: synchronous and SPI modes,
-//! multi-processor mode, and disabling the transmitter while it is sending.
+//! Not modelled, and a fault when selected: the synchronous and SPI modes.
 
 use std::collections::VecDeque;
 
@@ -300,7 +301,10 @@ async fn transmit(cx: &Cx<Regs>) {
             }
         }
         let now = cx.now();
-        cx.regs(|regs| regs.end_of_frames(now));
+        cx.access(|regs, bus| {
+            regs.end_of_frames(now);
+            regs.txd_release(bus);
+        });
     }
 }
 
@@ -411,6 +415,11 @@ pub struct Regs {
     rx_shifted: Option<Received>,
     /// The receiver is in the middle of a frame.
     receiving: bool,
+    /// The transmitter has TXD. It keeps the pin after TXENn is cleared, until
+    /// all frames are out.
+    has_txd: bool,
+    /// MPCMn.
+    addresses_only: bool,
     overrun: bool,
     /// The cycle at which each interrupt condition last became true.
     raised_at: [u64; 3],
@@ -439,6 +448,8 @@ impl Regs {
             rx_fifo: VecDeque::new(),
             rx_shifted: None,
             receiving: false,
+            has_txd: false,
+            addresses_only: false,
             overrun: false,
             raised_at: [0; 3],
             baud_origin: 0,
@@ -457,6 +468,11 @@ impl Regs {
         self.ucsr0b & RXEN != 0
     }
 
+    /// Whether a frame is on its way out or waits to be.
+    fn sending(&self) -> bool {
+        self.tx_busy || self.tx_buffer.is_some()
+    }
+
     // ---- register access ----
 
     fn read(&mut self, addr: u16) -> u8 {
@@ -470,6 +486,7 @@ impl Regs {
                     | (if self.overrun { DOR } else { 0 })
                     | (if front.is_some_and(|frame| frame.parity_error) { UPE } else { 0 })
                     | (if self.double_speed { U2X } else { 0 })
+                    | (if self.addresses_only { MPCM } else { 0 })
             }
             UCSR0B => {
                 let ninth = self.rx_fifo.front().is_some_and(|frame| frame.data >> 8 != 0);
@@ -493,21 +510,13 @@ impl Regs {
     fn write(&mut self, addr: u16, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         match self.layout.model(addr) {
             UCSR0A => {
-                if value & MPCM != 0 {
-                    return Err(PeripheralFault::Unmodelled { what: "USART multi-processor mode" });
-                }
                 if value & TXC != 0 {
                     self.txc = false;
                 }
                 self.double_speed = value & U2X != 0;
+                self.addresses_only = value & MPCM != 0;
             }
             UCSR0B => {
-                let sending = self.tx_busy || self.tx_buffer.is_some();
-                if sending && self.tx_enabled() && value & TXEN == 0 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "disabling the USART transmitter while it is sending",
-                    });
-                }
                 if value & RXEN == 0 {
                     self.receiving = false;
                     self.rx_fifo.clear();
@@ -567,9 +576,9 @@ impl Regs {
                 });
             }
         }
-        if ucsrb & (TXEN | RXEN) != 0 {
+        let busy = self.sending() || self.receiving;
+        if busy || ucsrb & (TXEN | RXEN) != 0 {
             let format = Format::of(ucsrb, ucsrc)?;
-            let busy = self.tx_busy || self.tx_buffer.is_some() || self.receiving;
             if busy && format != self.format {
                 return Err(FORMAT_CHANGED);
             }
@@ -596,6 +605,15 @@ impl Regs {
         if self.tx_buffer.is_none() {
             self.txc = true;
             self.raised_at[DONE] = cycle;
+        }
+    }
+
+    /// Let go of TXD if the transmitter is disabled and has nothing more to
+    /// send.
+    fn txd_release(&mut self, cx: &mut BusCx) {
+        if self.has_txd && !self.tx_enabled() && !self.sending() {
+            self.has_txd = false;
+            cx.drive(self.wires.txd, Drive::HighZ);
         }
     }
 
@@ -644,7 +662,16 @@ impl Regs {
     }
 
     /// Deliver a received frame.
+    ///
+    /// DS40002061B section 20.9: with MPCMn set only address frames get into
+    /// the receive buffer. The ninth data bit is high in those, or the first
+    /// stop bit if there are fewer data bits.
     fn receive(&mut self, frame: Received, cycle: u64) {
+        let is_address =
+            if self.format.data == 9 { frame.data >> 8 != 0 } else { !frame.frame_error };
+        if self.addresses_only && !is_address {
+            return;
+        }
         if self.rx_fifo.len() == 2 {
             self.rx_shifted = Some(frame);
             return;
@@ -785,14 +812,16 @@ impl MemoryMapped for Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
-        let was_enabled = (self.tx_enabled(), self.rx_enabled());
+        let rx_enabled = self.rx_enabled();
         let (rts, flow_control) = (self.rts(), self.flow_control);
         Regs::write(self, addr as u16, value as u8, cx.cycle)?;
-        if self.tx_enabled() != was_enabled.0 {
+        if self.tx_enabled() && !self.has_txd {
             // An idle line is high.
-            cx.drive(self.wires.txd, if self.tx_enabled() { Drive::High } else { Drive::HighZ });
+            self.has_txd = true;
+            cx.drive(self.wires.txd, Drive::High);
         }
-        if self.rx_enabled() != was_enabled.1 {
+        self.txd_release(cx);
+        if self.rx_enabled() != rx_enabled {
             let rxen = if self.rx_enabled() { Drive::High } else { Drive::HighZ };
             cx.drive(self.wires.rxen, rxen);
         }
@@ -820,7 +849,7 @@ impl Registers for Regs {
 
     /// See `power.rs`.
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if signal == power::STOP && self.ucsr0b & (RXEN | TXEN) != 0 {
+        if signal == power::STOP && (self.has_txd || self.rx_enabled()) {
             cx.report(Finding::clock_stopped(cx.time(), "an enabled USART"));
         }
         Ok(())

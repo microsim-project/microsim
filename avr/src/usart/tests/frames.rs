@@ -28,7 +28,7 @@ fn formats() -> impl Iterator<Item = (u8, u8, u8)> {
 
 /// The bits of a frame, figure 20-4. The parity bit is the exclusive-or of the
 /// data bits, inverted if odd (section 20.4.1).
-fn bits((data, parity, stop): (u8, u8, u8), value: u16) -> Vec<bool> {
+pub(super) fn bits((data, parity, stop): (u8, u8, u8), value: u16) -> Vec<bool> {
     let mut bits = vec![false];
     bits.extend((0..data).map(|bit| value >> bit & 1 != 0));
     let ones = bits.iter().filter(|&&bit| bit).count();
@@ -42,15 +42,15 @@ fn bits((data, parity, stop): (u8, u8, u8), value: u16) -> Vec<bool> {
 }
 
 /// A chip whose program does nothing, with the bench on its USART.
-struct Bench {
-    mcu: Standalone,
+pub(super) struct Bench {
+    pub(super) mcu: Standalone,
     /// Drives RXD, high at first.
     rxd: DriverId,
 }
 
 impl Bench {
     /// The USART on at 500 kBd with a frame format.
-    fn new((data, parity, stop): (u8, u8, u8)) -> Bench {
+    pub(super) fn new((data, parity, stop): (u8, u8, u8)) -> Bench {
         let mut mcu = build(|a| {
             a.halt();
         });
@@ -64,7 +64,7 @@ impl Bench {
         bench
     }
 
-    fn write(&mut self, addr: u16, value: u8) {
+    pub(super) fn write(&mut self, addr: u16, value: u8) {
         self.try_write(addr, value).unwrap();
     }
 
@@ -74,11 +74,11 @@ impl Bench {
         self.mcu.write(addr.into(), Size::Byte, value.into())
     }
 
-    fn read(&mut self, addr: u16) -> u8 {
+    pub(super) fn read(&mut self, addr: u16) -> u8 {
         self.mcu.read(addr.into(), Size::Byte).unwrap() as u8
     }
 
-    fn run_to(&mut self, n: u64) {
+    pub(super) fn run_to(&mut self, n: u64) {
         while !matches!(self.mcu.advance_to(cycle(n)), Ok(Stop::Deadline)) {
             assert!(self.mcu.sim.now() <= cycle(n));
         }
@@ -86,7 +86,7 @@ impl Bench {
 
     /// Have the sender put `bits` on RXD, from the cycle `start` on, and leave
     /// it high.
-    fn send(&mut self, start: u64, bits: &[bool]) {
+    pub(super) fn send(&mut self, start: u64, bits: &[bool]) {
         let ends = std::iter::once(&true);
         for (n, &high) in (0..).zip(bits.iter().chain(ends)) {
             let drive = if high { Drive::High } else { Drive::Low };
@@ -312,6 +312,46 @@ fn disabling_the_receiver_loses_the_frame_that_is_coming_in() {
     assert_eq!(bench.read(UCSR0A), RXC | UDRE);
     assert_eq!(bench.read(UDR0), 0x35);
     assert_eq!(bench.read(UCSR0A), UDRE);
+}
+
+/// Section 20.6.5: disabling the transmitter "will not become effective until
+/// ongoing and pending transmissions are completed", and it "will no longer
+/// override the TxDn pin" then.
+#[test]
+fn a_disabled_transmitter_sends_what_it_has_and_lets_go_of_txd() {
+    let mut bench = Bench::new((8, 0, 1));
+    let txd = bench.mcu.pad("PD1").unwrap();
+    bench.write(UDR0, 0x35);
+    bench.run_to(START + 10);
+    bench.write(UDR0, 0xCA);
+    bench.write(UCSR0B, 0);
+    assert_eq!(bench.read(UCSR0B), 0);
+    let end = START + 20 * BIT_CYCLES;
+    bench.run_to(end - 1);
+    assert_eq!(bench.mcu.nets().level(txd), Level::High);
+    bench.run_to(end + 1);
+    assert_eq!(bench.mcu.nets().level(txd), Level::Floating);
+    assert_eq!(bench.read(UCSR0A), TXC | UDRE);
+    let frames = decode(&bench.mcu, txd, BIT);
+    assert_eq!(frames, [(cycle(START), 0x35), (cycle(START + 10 * BIT_CYCLES), 0xCA)]);
+}
+
+/// Section 20.6.5: a transmitter that is enabled again before it is done keeps
+/// TXD. One that has nothing to send lets go at once.
+#[test]
+fn a_transmitter_enabled_again_while_it_sends_keeps_txd() {
+    let mut bench = Bench::new((8, 0, 1));
+    let txd = bench.mcu.pad("PD1").unwrap();
+    bench.write(UDR0, 0x35);
+    bench.run_to(100);
+    bench.write(UCSR0B, 0);
+    bench.run_to(200);
+    bench.write(UCSR0B, TXEN);
+    bench.run_to(START + 11 * BIT_CYCLES);
+    assert_eq!(bench.mcu.nets().level(txd), Level::High);
+    bench.write(UCSR0B, 0);
+    bench.run_to(START + 12 * BIT_CYCLES);
+    assert_eq!(bench.mcu.nets().level(txd), Level::Floating);
 }
 
 /// Table 20-8: synchronous and master SPI mode have no model, and 10 is

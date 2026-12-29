@@ -17,6 +17,7 @@ use crate::testing::{build, elf_load, in_atmega328p, in_peripheral, label, part_
 
 mod flow_control;
 mod frames;
+mod multi_processor;
 
 const BIT_CYCLES: u64 = 32;
 const CYCLE_PS: u64 = 62_500;
@@ -717,24 +718,6 @@ fn unmodelled_settings_are_faults() {
         Err(in_atmega328p(in_peripheral(
             "USART0",
             PeripheralFault::Unmodelled { what: "writing UDR0 while the transmitter is disabled" }
-        )))
-    );
-    assert_eq!(
-        fault(avr_asm!(
-            "
-            ldi r16, 1 << TXEN0
-            sts UCSR0B, r16
-            ldi r16, 0
-            sts UDR0, r16
-            ldi r16, 0
-            sts UCSR0B, r16
-        "
-        )),
-        Err(in_atmega328p(in_peripheral(
-            "USART0",
-            PeripheralFault::Unmodelled {
-                what: "disabling the USART transmitter while it is sending"
-            }
         )))
     );
     // The reset value of UCSR0C is accepted.
