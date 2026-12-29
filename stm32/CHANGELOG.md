@@ -43,6 +43,8 @@ What changes for users of `microsim-stm32`.
 - STM32U545: the MPU can be enabled, and stopped the run before. The ICACHE does
   not hear the attributes of its regions, which only matter to the time of an
   access.
+- STM32U545: RCC has PLL2 and PLL3, and the fractional factors of all three
+  PLLs. The kernel clocks they give have no peripherals with a model yet.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

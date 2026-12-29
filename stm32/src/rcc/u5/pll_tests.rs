@@ -5,7 +5,7 @@ use microsim_core::Fault;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
 
-use super::pll::{FRACEN, FROM_HSI16, FROM_MSIS, PEN, REN};
+use super::pll::{FRACEN, FROM_HSI16, FROM_MSIS, PEN, QEN, REN};
 use super::tests::{assert_khz, chip, pass, read, refusal, refusal_of, with, write};
 use super::*;
 use crate::Param;
@@ -170,7 +170,7 @@ fn a_step_left_out_on_the_way_to_160_mhz_is_refused() {
     // PLL1's source, its being ready, and PLL1's output R.
     let mut mcu = prepare(chip(), false);
     write(&mut mcu, reg::PLL1CFGR, 0).unwrap();
-    let source = "PLL1 without a source (RCC_PLL1CFGR PLL1SRC)";
+    let source = "PLL1 without a source (RCC_PLLxCFGR PLLxSRC)";
     assert_eq!(write(&mut mcu, reg::CR, CR | PLL1ON), refusal(source));
     write(&mut mcu, reg::PLL1CFGR, FROM_HSI16 | RGE_HIGH).unwrap();
     write(&mut mcu, reg::PLL1DIVR, divr(20, 2)).unwrap();
@@ -194,11 +194,15 @@ fn pll1_and_its_source_stay_as_they_are_while_it_runs() {
     let mut mcu = at_160_mhz();
     for (offset, value, what) in [
         (reg::CR, CR, "switching a clock off that is SYSCLK or is asked to be"),
-        (reg::CR, MSIKON | PLL1ON, "switching off the source of PLL1 or the booster while it runs"),
+        (
+            reg::CR,
+            MSIKON | PLL1ON,
+            "switching off the source of a PLL or the booster while it runs",
+        ),
         (
             reg::ICSCR1,
             0x5400_0000 | MSIRGSEL,
-            "a change of the range of MSIS while PLL1 or the booster runs from it",
+            "a change of the range of MSIS while a PLL or the booster runs from it",
         ),
         (reg::PLL1DIVR, divr(79, 2), settings),
         (reg::PLL1CFGR, FROM_MSIS | REN | 1 << 8, settings),
@@ -255,7 +259,7 @@ fn the_booster_needs_its_clock() {
     vosr_write(&mut mcu, boost).unwrap();
     let change = "a change of the booster's clock while the booster is on";
     assert_eq!(write(&mut mcu, reg::PLL1CFGR, FROM_HSI16 | 1 << 12), refusal(change));
-    let stop = "switching off the source of PLL1 or the booster while it runs";
+    let stop = "switching off the source of a PLL or the booster while it runs";
     assert_eq!(write(&mut mcu, reg::CR, CR), refusal(stop));
 }
 
@@ -289,4 +293,183 @@ fn a_reset_goes_back_to_the_msis_without_pll1_and_the_booster() {
     assert_eq!(mcu.read(PWR_VOSR, Size::Word), Ok(VOSRDY));
     let source = "the booster without a source of PLL1 (RCC_PLL1CFGR PLL1SRC)";
     assert_eq!(vosr_write(&mut mcu, vos(1) | BOOSTEN), refusal_of("PWR", source));
+}
+
+/// The chip in voltage range 3, with two of the flash's wait states and PLL1's
+/// registers set for 40 MHz: 4 MHz x 40 / 4.
+fn at_range_3(param: Param) -> Standalone {
+    let mut mcu = powered(with(param));
+    vosr_write(&mut mcu, vos(3)).unwrap();
+    pass(&mut mcu, Time::from_us(100));
+    mcu.write(FLASH_ACR, Size::Word, 2).unwrap();
+    write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | REN).unwrap();
+    write(&mut mcu, reg::PLL1DIVR, divr(40, 4)).unwrap();
+    mcu
+}
+
+/// RM0456 rev 7 section 11.4.6: PLLxFRACEN latches PLLxFRACN as it goes from 0
+/// to 1, before PLL1 starts or "on-the-fly". "The old PLLxFRACN value is kept
+/// used until the new value is activated". The VCO runs at 4 MHz x (40 +
+/// PLL1FRACN / 8192), so at 40.5 it gives 162 MHz / 4.
+#[test]
+fn pll1_takes_a_fraction_as_pll1fracen_is_set() {
+    let mut mcu = at_range_3(Param::Typical);
+    write(&mut mcu, reg::PLL1FRACR, 4096 << 3).unwrap();
+    write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | REN | FRACEN).unwrap();
+    write(&mut mcu, reg::CR, CR | PLL1ON).unwrap();
+    write(&mut mcu, reg::CFGR1, PLL1).unwrap();
+    pass(&mut mcu, Time::from_us(60));
+    assert_khz(&mut mcu, 40_500);
+    // The next value, by the steps of figure 42.
+    write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | REN).unwrap();
+    let early = "a change of PLL1's fraction within three periods of its input after PLLxFRACEN is \
+                 cleared (RM0456 rev 7 section 11.4.6)";
+    assert_eq!(write(&mut mcu, reg::PLL1FRACR, 6144 << 3), refusal(early));
+    pass(&mut mcu, Time::from_us(1));
+    write(&mut mcu, reg::PLL1FRACR, 6144 << 3).unwrap();
+    assert_eq!(read(&mut mcu, reg::PLL1FRACR), 6144 << 3);
+    assert_khz(&mut mcu, 40_500);
+    write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | REN | FRACEN).unwrap();
+    assert_khz(&mut mcu, 40_750);
+    let set =
+        "a change of PLL1's fraction while its PLLxFRACEN is set (RM0456 rev 7 section 11.4.6)";
+    assert_eq!(write(&mut mcu, reg::PLL1FRACR, 0), refusal(set));
+}
+
+/// RM0456 rev 7 section 11.4.6: a PLL runs in integer mode "when PLLxFRACEN is
+/// 0, and the PLL is enabled with PLLxON".
+#[test]
+fn pll1_starts_in_integer_mode_without_pll1fracen() {
+    let mut mcu = at_range_3(Param::Typical);
+    write(&mut mcu, reg::PLL1FRACR, 4096 << 3).unwrap();
+    write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | REN | FRACEN).unwrap();
+    write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | REN).unwrap();
+    write(&mut mcu, reg::CR, CR | PLL1ON).unwrap();
+    pass(&mut mcu, Time::from_us(30));
+    write(&mut mcu, reg::CFGR1, PLL1).unwrap();
+    assert_khz(&mut mcu, 40_000);
+}
+
+/// DS14216 rev 5 table 87: tLOCK in fractional mode is 40 us, and at most 65.
+/// RM0456 rev 7 section 11.4.6: "As long as PLLxRDY = 0, PLLxFRACEN must not be
+/// altered."
+#[test]
+fn a_pll_locks_later_in_fractional_mode() {
+    for (param, lock) in [(Param::Typical, 40), (Param::Maximum, 65)] {
+        let mut mcu = at_range_3(param);
+        write(&mut mcu, reg::PLL1FRACR, 1 << 3).unwrap();
+        write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | REN | FRACEN).unwrap();
+        write(&mut mcu, reg::CR, CR | PLL1ON).unwrap();
+        pass(&mut mcu, Time::from_us(lock - 1));
+        assert_eq!(read(&mut mcu, reg::CR), CR | PLL1ON);
+        let what = "a change of PLLxFRACEN before PLL1 is ready (RM0456 rev 7 section 11.4.6)";
+        assert_eq!(write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | REN), refusal(what));
+        pass(&mut mcu, Time::from_us(2));
+        assert_eq!(read(&mut mcu, reg::CR), CR | PLL1ON | PLL1RDY);
+        write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | REN).unwrap();
+    }
+}
+
+/// RM0456 rev 7 section 11.4.6: "The fractional information used by the PLL is
+/// reset when disabling the PLL."
+#[test]
+fn a_pll_needs_its_fraction_latched_again_after_it_was_off() {
+    let mut mcu = at_range_3(Param::Typical);
+    write(&mut mcu, reg::PLL1FRACR, 4096 << 3).unwrap();
+    write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | REN | FRACEN).unwrap();
+    write(&mut mcu, reg::CR, CR | PLL1ON).unwrap();
+    pass(&mut mcu, Time::from_us(60));
+    write(&mut mcu, reg::CR, CR).unwrap();
+    let what = "PLL1 on again with a fraction that PLLxFRACEN, still set, did not latch since \
+                (RM0456 rev 7 section 11.4.6)";
+    assert_eq!(write(&mut mcu, reg::CR, CR | PLL1ON), refusal(what));
+    write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | REN).unwrap();
+    write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | REN | FRACEN).unwrap();
+    write(&mut mcu, reg::CR, CR | PLL1ON).unwrap();
+    pass(&mut mcu, Time::from_us(60));
+    write(&mut mcu, reg::CFGR1, PLL1).unwrap();
+    assert_khz(&mut mcu, 40_500);
+}
+
+/// RM0456 rev 7 sections 11.8.1, 11.8.10, 11.8.11 and 11.8.19: PLL2 and PLL3
+/// have registers, a ready flag and an interrupt flag of their own.
+#[test]
+fn pll2_and_pll3_lock_on_their_own() {
+    for (index, on, ready, flag) in [(1, PLL2ON, PLL2RDY, PLL2RDYF), (2, PLL3ON, PLL3RDY, PLL3RDYF)]
+    {
+        let pll = &PLLS[index];
+        let mut mcu = at_range_3(Param::Typical);
+        write(&mut mcu, pll.cfgr, FROM_MSIS | PEN | QEN | REN).unwrap();
+        // 4 MHz x 40, by 4, 5 and 3.
+        let divr = 2 << 24 | 4 << 16 | 3 << 9 | 39;
+        write(&mut mcu, pll.divr, divr).unwrap();
+        write(&mut mcu, pll.fracr, 5 << 3).unwrap();
+        assert_eq!([pll.divr, pll.fracr].map(|offset| read(&mut mcu, offset)), [divr, 5 << 3]);
+        write(&mut mcu, reg::CIER, PLL2RDYF | PLL3RDYF).unwrap();
+        write(&mut mcu, reg::CR, CR | on).unwrap();
+        pass(&mut mcu, Time::from_us(24));
+        assert_eq!((read(&mut mcu, reg::CR), read(&mut mcu, reg::CIFR)), (CR | on, 0));
+        pass(&mut mcu, Time::from_us(2));
+        assert_eq!((read(&mut mcu, reg::CR), read(&mut mcu, reg::CIFR)), (CR | on | ready, flag));
+        assert_khz(&mut mcu, 4_000);
+        write(&mut mcu, reg::CR, CR).unwrap();
+        assert_eq!(read(&mut mcu, reg::CR), CR);
+        mcu.reset(Reset::Software).unwrap();
+        assert_eq!([pll.cfgr, pll.fracr].map(|offset| read(&mut mcu, offset)), [0, 0]);
+    }
+}
+
+/// RM0456 rev 7 section 11.4.6 and DS14216 rev 5 table 87: what holds for PLL1
+/// holds for the others.
+#[test]
+fn pll2_and_pll3_have_the_limits_of_pll1() {
+    let mut mcu = powered(chip());
+    let source = "PLL2 without a source (RCC_PLLxCFGR PLLxSRC)";
+    assert_eq!(write(&mut mcu, reg::CR, CR | PLL2ON), refusal(source));
+    write(&mut mcu, reg::PLL2CFGR, FROM_MSIS).unwrap();
+    let range_4 = "PLL2 in voltage range 4 (RM0456 rev 7 table 115)";
+    assert_eq!(write(&mut mcu, reg::CR, CR | PLL2ON), refusal(range_4));
+
+    let mut mcu = at_range_3(Param::Typical);
+    write(&mut mcu, reg::PLL3CFGR, FROM_HSI16).unwrap();
+    write(&mut mcu, reg::CR, CR | HSION).unwrap();
+    let ready = "PLL3 on a source that is not ready (RM0456 rev 7 section 11.4.6)";
+    assert_eq!(write(&mut mcu, reg::CR, CR | HSION | PLL3ON), refusal(ready));
+    write(&mut mcu, reg::PLL3CFGR, FROM_MSIS | QEN).unwrap();
+    write(&mut mcu, reg::PLL3DIVR, divr(40, 2)).unwrap();
+    let output = "an output of PLL3 too fast for the voltage range (DS14216 rev 5 table 87)";
+    assert_eq!(write(&mut mcu, reg::CR, CR | HSION | PLL3ON), refusal(output));
+    write(&mut mcu, reg::PLL3CFGR, FROM_MSIS).unwrap();
+    write(&mut mcu, reg::CR, CR | HSION | PLL3ON).unwrap();
+    for (offset, value, what) in [
+        (
+            reg::ICSCR1,
+            0x5400_0000 | MSIRGSEL,
+            "a change of the range of MSIS while a PLL or the booster runs from it",
+        ),
+        (
+            reg::PLL3DIVR,
+            divr(41, 2),
+            "a change of PLL3's settings while it is on (RM0456 rev 7 section 11.4.6)",
+        ),
+    ] {
+        assert_eq!(write(&mut mcu, offset, value), refusal(what));
+    }
+    // PLL2 is off.
+    write(&mut mcu, reg::PLL2DIVR, divr(41, 2)).unwrap();
+}
+
+/// RM0456 rev 7 sections 11.8.13, 11.8.15 and 11.8.17: "word and half-word
+/// access".
+#[test]
+fn the_fractions_take_no_bytes() {
+    let mut mcu = chip();
+    let what = "a byte access to RCC_PLLxFRACR, which takes words and half-words";
+    for pll in &PLLS {
+        let addr = 0x4602_0C00 + pll.fracr;
+        assert_eq!(mcu.write(addr, Size::Byte, 8), refusal(what));
+        assert_eq!(mcu.read(addr + 1, Size::Byte), refusal(what));
+        mcu.write(addr, Size::Half, 8).unwrap();
+        assert_eq!(mcu.read(addr, Size::Half), Ok(8));
+    }
 }

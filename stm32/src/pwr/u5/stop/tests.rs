@@ -16,11 +16,12 @@ use microsim_loader::{EM_ARM, elf_parse};
 use super::super::{APC, BOOSTEN, CSSF, FSTEN, REGSEL, RRSB, STOPF, VOS, reg as pwr};
 use super::*;
 use crate::crystal::LSE_HZ;
+use crate::rcc::u5::pll::{FRACEN, FROM_MSIS};
 use crate::rcc::u5::pll_tests::to_160_mhz;
 use crate::rcc::u5::tests::{assert_khz, one_wait_state, refusal, refusal_of};
 use crate::rcc::u5::{
-    HSE, HSEON, HSERDY, HSION, HSIRDY, MSIKON, MSIKRDY, MSIRGSEL, MSISON, MSISRDY, PLL1ON, RMVF,
-    RTCAPBAMEN, STOPKERWUCK, STOPWUCK, reg as rcc,
+    HSE, HSEON, HSERDY, HSION, HSIRDY, MSIKON, MSIKRDY, MSIRGSEL, MSISON, MSISRDY, PLL1ON, PLL2ON,
+    PLL2RDY, PLL3ON, PLL3RDY, RMVF, RTCAPBAMEN, STOPKERWUCK, STOPWUCK, reg as rcc,
 };
 use crate::stm32u545::{Standalone, device};
 use crate::testing::{WFE, WFI, crystal_place, patched};
@@ -350,6 +351,32 @@ fn the_chip_wakes_from_stop_2_on_msis_in_range_4() {
     assert_eq!(b.read(RCC + rcc::CFGR1), 0);
     assert_eq!(b.read(PWR + pwr::VOSR), 1 << 15);
     assert_khz(&mut b.mcu, 4_000);
+}
+
+/// PLL2 and PLL3 go off in Stop mode, and lose the fraction they use.
+///
+/// RM0456 rev 7 section 11.8.1: PLL2ON and PLL3ON are "cleared by hardware when
+/// entering Stop, Standby, or Shutdown mode". Section 11.4.6: "The fractional
+/// information used by the PLL is reset when disabling the PLL."
+#[test]
+fn pll2_and_pll3_are_off_after_stop_mode() {
+    let mut b = bench();
+    b.mcu = to_160_mhz(b.mcu);
+    // MSIS x (40 + 1 / 8192).
+    let cfgr = FROM_MSIS | FRACEN;
+    b.set(RCC + rcc::PLL2DIVR, 39).set(RCC + rcc::PLL2FRACR, 1 << 3).set(RCC + rcc::PLL2CFGR, cfgr);
+    b.set(RCC + rcc::PLL3DIVR, 39).set(RCC + rcc::PLL3CFGR, cfgr);
+    b.modify(RCC + rcc::CR, 0, PLL2ON | PLL3ON).after(Time::from_us(60));
+    let bits = PLL2ON | PLL2RDY | PLL3ON | PLL3RDY;
+    assert_eq!(b.read(RCC + rcc::CR) & bits, bits);
+    b.stop(2).press();
+    assert_eq!(b.read(RCC + rcc::CR) & bits, 0);
+    b.set(PWR + pwr::VOSR, VOS).after(Time::from_us(100));
+    b.modify(RCC + rcc::CR, 0, PLL3ON);
+    let cr = b.read(RCC + rcc::CR) | PLL2ON;
+    let what = "PLL2 on again with a fraction that PLLxFRACEN, still set, did not latch since \
+                (RM0456 rev 7 section 11.4.6)";
+    assert_eq!(b.mcu.write(RCC + rcc::CR, Size::Word, cr), refusal(what));
 }
 
 /// Range 0 of MSIS and MSIK, 48 MHz, becomes range 1, 24 MHz.

@@ -1,13 +1,21 @@
-//! PLL1 of the STM32U5, in integer mode, and what its registers ask for: RM0456
-//! rev 7 sections 11.4.6, 11.8.9 and 11.8.12, and DS14216 rev 5 table 87.
+//! The three PLLs of the STM32U5, and what their registers ask for: RM0456 rev
+//! 7 sections 11.4.6 and 11.8.9 to 11.8.17, and DS14216 rev 5 table 87.
+//!
+//! PLLxFRACEN latches the fraction in RCC_PLLxFRACR as it goes from 0 to 1. The
+//! VCO runs at N plus that fraction times the input. "The fractional
+//! information used by the PLL is reset when disabling the PLL".
 
 use microsim_core::PeripheralFault;
+use microsim_core::sim::Time;
 
-// RCC_PLL1CFGR, section 11.8.9.
+use super::reg;
+
+// RCC_PLL1CFGR to RCC_PLL3CFGR, sections 11.8.9 to 11.8.11.
 pub const SRC: u32 = 0b11;
 const RGE: u32 = 0b11 << 2;
 pub const FRACEN: u32 = 1 << 4;
 const M: u32 = 0b1111 << 8;
+/// PLL1's alone.
 pub const MBOOST: u32 = 0b1111 << 12;
 pub const PEN: u32 = 1 << 16;
 pub const QEN: u32 = 1 << 17;
@@ -21,29 +29,109 @@ pub const FROM_MSIS: u32 = 1;
 pub const FROM_HSI16: u32 = 2;
 pub const FROM_HSE: u32 = 3;
 
-/// The bits of RCC_PLL1DIVR, section 11.8.12: N, P, Q and R.
+/// The bits of RCC_PLL1DIVR, section 11.8.12, and of those of the other PLLs:
+/// N, P, Q and R.
 pub const DIVR: u32 = 0x7F7F_FFFF;
 /// N at 129, and the dividers at 2.
 pub const DIVR_RESET: u32 = 0x0101_0280;
 
-/// RCC_PLL1CFGR and RCC_PLL1DIVR.
+/// PLLxFRACN in RCC_PLL1FRACR, section 11.8.13, and in those of the other PLLs.
+pub const FRACR: u32 = 0x1FFF << 3;
+/// What PLLxFRACN counts in: 2 to the power of 13.
+const FRACTIONS: u64 = 1 << 13;
+
+/// `$before`, the name of the PLL with the index `$index`, and `$after`.
+macro_rules! of_pll {
+    ($index:expr, $before:literal, $after:literal) => {
+        [
+            concat!($before, "PLL1", $after),
+            concat!($before, "PLL2", $after),
+            concat!($before, "PLL3", $after),
+        ][$index]
+    };
+}
+pub(super) use of_pll;
+
+/// The registers of a PLL, and its bits in RCC_CR and RCC_CIFR.
+pub struct Registers {
+    pub cfgr: u32,
+    pub divr: u32,
+    pub fracr: u32,
+    pub on: u32,
+    pub ready: u32,
+    pub flag: u32,
+}
+
+/// Those of PLL1 to PLL3.
+pub const PLLS: [Registers; 3] = [
+    Registers {
+        cfgr: reg::PLL1CFGR,
+        divr: reg::PLL1DIVR,
+        fracr: reg::PLL1FRACR,
+        on: super::PLL1ON,
+        ready: super::PLL1RDY,
+        flag: super::PLL1RDYF,
+    },
+    Registers {
+        cfgr: reg::PLL2CFGR,
+        divr: reg::PLL2DIVR,
+        fracr: reg::PLL2FRACR,
+        on: super::PLL2ON,
+        ready: super::PLL2RDY,
+        flag: super::PLL2RDYF,
+    },
+    Registers {
+        cfgr: reg::PLL3CFGR,
+        divr: reg::PLL3DIVR,
+        fracr: reg::PLL3FRACR,
+        on: super::PLL3ON,
+        ready: super::PLL3RDY,
+        flag: super::PLL3RDYF,
+    },
+];
+
+/// The registers of a PLL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pll {
     pub cfgr: u32,
     pub divr: u32,
+    pub fracr: u32,
+    /// The PLLxFRACN that the PLL uses.
+    pub latched: u32,
 }
 
 impl Pll {
-    pub const RESET: Pll = Pll { cfgr: 0, divr: DIVR_RESET };
+    pub const RESET: Pll = Pll { cfgr: 0, divr: DIVR_RESET, fracr: 0, latched: 0 };
+
+    /// The PLL as it starts: in integer mode if PLLxFRACEN is clear.
+    pub fn started(self) -> Pll {
+        let latched = if self.cfgr & FRACEN == 0 { 0 } else { self.latched };
+        Pll { latched, ..self }
+    }
+
+    /// The PLL with `cfgr`, which latches the fraction if it sets PLLxFRACEN.
+    pub fn with_cfgr(self, cfgr: u32) -> Pll {
+        let latches = cfgr & !self.cfgr & FRACEN != 0;
+        Pll { cfgr, latched: if latches { self.fracr } else { self.latched }, ..self }
+    }
+
+    /// The PLL switched off, without its fraction.
+    pub fn stopped(self) -> Pll {
+        Pll { latched: 0, ..self }
+    }
 
     /// The prescaler M.
     fn m(self) -> u64 {
         u64::from((self.cfgr & M) >> 8) + 1
     }
 
-    /// The factor N of the VCO.
-    pub fn n(self) -> u64 {
+    fn n(self) -> u64 {
         u64::from(self.divr & 0x1FF) + 1
+    }
+
+    /// N and the fraction that the PLL uses, in [`FRACTIONS`].
+    pub fn factor(self) -> u64 {
+        self.n() * FRACTIONS + u64::from(self.latched >> 3)
     }
 
     /// What the outputs P, Q and R divide the VCO by.
@@ -51,9 +139,15 @@ impl Pll {
         [9, 16, 24].map(|shift| u64::from(self.divr >> shift & 0x7F) + 1)
     }
 
-    /// What the output R divides the source by, before N multiplies it.
+    /// What the output R divides the source by, before [`Pll::factor`]
+    /// multiplies it.
     pub fn r(self) -> u64 {
-        self.m() * self.dividers()[2]
+        self.m() * self.dividers()[2] * FRACTIONS
+    }
+
+    /// Three periods of the PLL's input from a source of `source_hz`.
+    pub fn three_inputs(self, source_hz: u64) -> Time {
+        Time::from_ps(3 * self.m() * 1_000_000_000_000 / source_hz)
     }
 
     /// What divides the PLL's source for the booster's clock, or `None` for a
@@ -66,50 +160,65 @@ impl Pll {
         }
     }
 
-    /// Whether the PLL may run from a source of nominally `source_hz` in the
-    /// voltage range `range`.
+    /// Whether the PLL with the index `index` may run from a source of
+    /// nominally `source_hz` in the voltage range `range`.
     ///
     /// The output limits are the datasheet's. RM0456 rev 7 table 115 has
     /// 208 MHz in range 1, but DS14216 rev 5 table 87 has 160 MHz, and 200 MHz
-    /// for the output Q as the clock of the OCTOSPI, which has no model.
-    pub fn check(self, source_hz: u64, range: usize) -> Result<(), PeripheralFault> {
+    /// for the output Q of PLL1 and PLL2 as the clock of the OCTOSPI, which has
+    /// no model.
+    pub fn check(self, index: usize, source_hz: u64, range: usize) -> Result<(), PeripheralFault> {
         let refused = |what| Err(PeripheralFault::Unmodelled { what });
         let (most_vco, most_output) = match range {
             1 => (544, 160),
             2 => (544, 110),
             3 => (330, 55),
-            _ => return refused("PLL1 in voltage range 4 (RM0456 rev 7 table 115)"),
+            _ => {
+                return refused(of_pll!(index, "", " in voltage range 4 (RM0456 rev 7 table 115)"));
+            }
         };
         // In units that make the input a whole number: the input times M.
-        let (m, mhz) = (self.m(), 1_000_000 * self.m());
+        let mhz = 1_000_000 * self.m();
         if source_hz < 4 * mhz || source_hz > 16 * mhz {
-            return refused("an input of PLL1 outside 4 to 16 MHz (RM0456 rev 7 section 11.4.6)");
+            return refused(of_pll!(
+                index,
+                "an input of ",
+                " outside 4 to 16 MHz (RM0456 rev 7 section 11.4.6)"
+            ));
         }
         // 8 MHz is at the end of both ranges.
         let high = self.cfgr & RGE == RGE;
         if high && source_hz < 8 * mhz || !high && source_hz > 8 * mhz {
-            return refused(
-                "an input of PLL1 outside the range of PLL1RGE (RM0456 rev 7 section 11.8.9)",
-            );
+            return refused(of_pll!(
+                index,
+                "an input of ",
+                " outside the range of its PLLxRGE (RM0456 rev 7 section 11.8.9)"
+            ));
         }
         if self.n() < 4 {
-            return refused("a reserved value of RCC_PLL1DIVR's PLL1N");
+            return refused(of_pll!(index, "a reserved N of ", " in RCC_PLLxDIVR"));
         }
-        let vco = source_hz * self.n();
+        // The VCO's frequency, and a MHz of it, with the fraction.
+        let (vco, mhz) = (source_hz * self.factor(), mhz * FRACTIONS);
         if vco < 128 * mhz || vco > most_vco * mhz {
-            return refused(
-                "PLL1's VCO outside 128 to 544 MHz, or 330 MHz in range 3 (DS14216 rev 5 table 87)",
-            );
+            return refused(of_pll!(
+                index,
+                "",
+                "'s VCO outside 128 to 544 MHz, or 330 MHz in range 3 (DS14216 rev 5 table 87)"
+            ));
         }
         for (enable, divider) in [PEN, QEN, REN].into_iter().zip(self.dividers()) {
-            if self.cfgr & enable != 0 && vco > most_output * 1_000_000 * m * divider {
-                return refused(
-                    "an output of PLL1 too fast for the voltage range (DS14216 rev 5 table 87)",
-                );
+            if self.cfgr & enable != 0 && vco > most_output * mhz * divider {
+                return refused(of_pll!(
+                    index,
+                    "an output of ",
+                    " too fast for the voltage range (DS14216 rev 5 table 87)"
+                ));
             }
         }
         let r = self.dividers()[2];
-        if self.cfgr & REN != 0 && r > 1 && !r.is_multiple_of(2) {
+        // The other PLLs divide by any number there.
+        if index == 0 && self.cfgr & REN != 0 && r > 1 && !r.is_multiple_of(2) {
             return refused("a reserved value of RCC_PLL1DIVR's PLL1R");
         }
         Ok(())
@@ -124,11 +233,12 @@ mod tests {
     /// outputs on, and PLL1RGE for an input from 8 MHz if `high`.
     fn pll(n: u32, [m, p, q, r]: [u32; 4], high: bool) -> Pll {
         let cfgr = OUTPUTS | (m - 1) << 8 | if high { RGE } else { 0 };
-        Pll { cfgr, divr: (r - 1) << 24 | (q - 1) << 16 | (p - 1) << 9 | (n - 1) }
+        let divr = (r - 1) << 24 | (q - 1) << 16 | (p - 1) << 9 | (n - 1);
+        Pll { cfgr, divr, ..Pll::RESET }
     }
 
     fn allowed(pll: Pll, source_mhz: u64, range: usize) -> bool {
-        pll.check(source_mhz * 1_000_000, range).is_ok()
+        pll.check(0, source_mhz * 1_000_000, range).is_ok()
     }
 
     /// RM0456 rev 7 sections 11.4.6 and 11.8.9: the input is 4 to 16 MHz, and
@@ -202,13 +312,31 @@ mod tests {
         assert!(allowed(pll(8, [1, 4, 4, 4], true), 16, 1));
         assert!(!allowed(pll(3, [1, 4, 4, 4], true), 16, 1));
         assert!(allowed(pll(10, [1, 3, 3, 1], true), 16, 1));
-        assert!(!allowed(pll(10, [1, 3, 3, 3], true), 16, 1));
+        let odd = pll(10, [1, 3, 3, 3], true);
+        assert!(!allowed(odd, 16, 1));
+        // Sections 11.8.14 and 11.8.16 have PLL2 and PLL3 divide by 3 too.
+        assert_eq!([1, 2].map(|index| odd.check(index, 16_000_000, 1)), [Ok(()), Ok(())]);
+    }
+
+    /// RM0456 rev 7 section 11.4.6: the VCO runs at the input times N plus
+    /// PLLxFRACN / 8192, so the limits of DS14216 rev 5 table 87 count with it.
+    #[test]
+    fn the_fraction_counts_for_the_limits() {
+        let with = |n, [p, fraction]: [u32; 2]| Pll {
+            latched: fraction << 3,
+            ..pll(n, [1, p, 4, 4], false)
+        };
+        assert_eq!(with(40, [4, 8191]).factor(), 40 * 8192 + 8191);
+        assert!(allowed(with(136, [4, 0]), 4, 1));
+        assert!(!allowed(with(136, [4, 1]), 4, 1));
+        assert!(allowed(with(80, [2, 0]), 4, 1));
+        assert!(!allowed(with(80, [2, 1]), 4, 1));
     }
 
     /// RM0456 rev 7 section 11.8.9: PLL1MBOOST.
     #[test]
     fn mboost_divides_by_1_or_an_even_number_up_to_16() {
-        let divider = |mboost: u32| Pll { cfgr: mboost << 12, divr: 0 }.booster_divider();
+        let divider = |mboost: u32| Pll { cfgr: mboost << 12, ..Pll::RESET }.booster_divider();
         let dividers: Vec<_> = (0..16).map_while(divider).collect();
         assert_eq!(dividers, [1, 2, 4, 6, 8, 10, 12, 14, 16]);
         assert_eq!(divider(15), None);

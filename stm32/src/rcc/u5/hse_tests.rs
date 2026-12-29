@@ -120,7 +120,7 @@ fn pll1_runs_from_the_hse() {
     assert_khz(&mut mcu, 54_000);
     // Section 11.8.1: HSEON "cannot be reset if the HSE oscillator is used
     // directly or indirectly as the system clock".
-    let what = "switching off the source of PLL1 or the booster while it runs";
+    let what = "switching off the source of a PLL or the booster while it runs";
     assert_eq!(write(&mut mcu, reg::CR, CR | PLL1ON), refusal(what));
 }
 
@@ -129,7 +129,7 @@ fn pll1_from_the_hse_needs_it_to_have_run() {
     let mut mcu = powered();
     range_set(&mut mcu, 3);
     write(&mut mcu, reg::PLL1CFGR, FROM_HSE | REN).unwrap();
-    let what = "PLL1 without a source (RCC_PLL1CFGR PLL1SRC)";
+    let what = "PLL1 without a source (RCC_PLLxCFGR PLLxSRC)";
     assert_eq!(write(&mut mcu, reg::CR, CR | PLL1ON), refusal(what));
 }
 
