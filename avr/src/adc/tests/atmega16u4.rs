@@ -460,7 +460,7 @@ fn pradc_with_acme_set_faults() {
     set(&mut mcu, 0x64, 1); // PRR0
     let what = "shutting the ADC down with ACME set, which the comparator needs it for";
     let fault = in_peripheral("ADC", PeripheralFault::Undefined { what });
-    assert_eq!(fault_of(mcu), in_u1("ATmega32U4", fault));
+    assert_eq!(fault_of(mcu), in_u1("ATmega32U4-AU", fault));
 }
 
 // ---- the digital inputs ----

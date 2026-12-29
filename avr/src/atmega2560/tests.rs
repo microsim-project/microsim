@@ -28,7 +28,7 @@ fn board() -> Board {
 /// The fault a run stops with where U1, the ATmega2560 under test, faults
 /// with `fault`.
 fn in_atmega2560(fault: ComponentFault) -> Fault {
-    in_u1("ATmega2560", fault)
+    in_u1("ATmega2560-16AU", fault)
 }
 
 fn pin(port: char, bit: u8) -> Pin {
@@ -226,7 +226,7 @@ fn the_reserved_clock_option_is_refused() {
 fn an_external_clock_goes_up_to_16_mhz() {
     let config = |hz| board().fuse("CKSEL", 0b0000).fuse("SUT", 0b10).external_clock(hz);
     assert_eq!(config(16_000_000).starts_at(), Ok(16_000_000));
-    let why = "U1 (ATmega2560): SYSTEM: a clock on XTAL1 above the highest frequency for an external clock, which the datasheet leaves undefined";
+    let why = "U1 (ATmega2560-16AU): SYSTEM: a clock on XTAL1 above the highest frequency for an external clock, which the datasheet leaves undefined";
     assert_eq!(config(16_000_001).starts_at(), Err(why.into()));
 }
 

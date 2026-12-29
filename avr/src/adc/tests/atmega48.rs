@@ -152,7 +152,7 @@ fn the_temperature_sensor_without_a_temperature_is_not_modelled() {
     let what = "the ADC's temperature sensor without a temperature for it to read \
                 (Config::temperature)";
     let fault = in_peripheral("ADC", PeripheralFault::Unmodelled { what });
-    assert_eq!(fault_of(mcu), in_u1("ATmega328P", fault));
+    assert_eq!(fault_of(mcu), in_u1("ATmega328P-AU", fault));
 }
 
 /// Section 24.8: "The internal 1.1V voltage reference must also be selected for

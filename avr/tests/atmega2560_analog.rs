@@ -123,7 +123,7 @@ fn the_adc_and_the_comparator_are_as_on_the_board() {
         assert_eq!(model != board, unlike, "the model writes {model:?}, the board {board:?}");
     }
     let what = "ADC noise reduction mode with the ADC busy or auto triggered";
-    let component = Component { reference: "U1".into(), value: Some("ATmega2560".into()) };
+    let component = Component { reference: "U1".into(), value: Some("ATmega2560-16AU".into()) };
     let fault = ComponentFault::Peripheral {
         peripheral: "ADC".into(),
         fault: PeripheralFault::Undefined { what },

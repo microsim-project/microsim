@@ -526,14 +526,14 @@ fn undefined(peripheral: &str, what: &'static str) -> ComponentFault {
 }
 
 fn mega328() -> (&'static str, Board) {
-    ("ATmega328P", crystal(16_000_000))
+    ("ATmega328P-AU", crystal(16_000_000))
 }
 
 /// An ATmega32U4 on a 16 MHz crystal.
 fn mega32u4() -> (&'static str, Board) {
     let config = Board::new(atmega32u4::device()).crystal(16_000_000).fuse("CKSEL", 0b1111);
     let config = config.fuse("SUT", 0b01).unprogram("CKDIV8").unprogram("JTAGEN");
-    ("ATmega32U4", config.unprogram("HWBE").skip_start_up())
+    ("ATmega32U4-AU", config.unprogram("HWBE").skip_start_up())
 }
 
 /// DS40002061B table 10-2 has SM2:0 = 100 and 101 reserved, and Atmel-7799E
@@ -545,7 +545,7 @@ fn a_reserved_sleep_mode_is_undefined() {
         assert_faults(mega328(), sm << 1 | SE, reserved(), |_| {});
     }
     let config = Board::new(atmega16u2::device()).crystal(8_000_000).skip_start_up();
-    let mega16u2 = ("ATmega16U2", config);
+    let mega16u2 = ("ATmega16U2-AU", config);
     assert_faults(mega16u2, smcr(Mode::AdcNoiseReduction), reserved(), |_| {});
 }
 
@@ -554,7 +554,7 @@ fn a_reserved_sleep_mode_is_undefined() {
 #[test]
 fn a_standby_mode_without_a_crystal_is_undefined() {
     let what = "a standby mode without a crystal or resonator as the clock source";
-    let rc = || ("ATmega328P", Board::new(crate::atmega328p::device()).skip_start_up());
+    let rc = || ("ATmega328P-AU", Board::new(crate::atmega328p::device()).skip_start_up());
     for mode in [Mode::Standby, Mode::ExtendedStandby] {
         assert_faults(rc(), smcr(mode), undefined("SYSTEM", what), |_| {});
     }

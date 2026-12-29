@@ -591,7 +591,7 @@ fn a_chip_takes_its_pins_from_the_boards_wiring() {
     let Err(BuildError::NoSuchPad(error)) = chip().pad("P3.0", led).build(&mut sim) else {
         panic!("the chip was built");
     };
-    assert_eq!((&error.chip[..], &error.pad[..]), ("MSP430G2553", "P3.0"));
+    assert_eq!((&error.chip[..], &error.pad[..]), ("MSP430G2553IN20", "P3.0"));
     assert!(error.pads.contains(&"P1.0".to_owned()) && error.pads.contains(&"P2.7".to_owned()));
 }
 

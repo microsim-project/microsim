@@ -294,7 +294,7 @@ fn changing_the_plls_input_through_the_clock_switch_is_unmodelled() {
         p.lds(17, CLKSTA).cpi(17, 0b11).brne(wait);
         p.ldi(16, 0b0001_1100).sts(CLKSEL0, 16).halt();
     });
-    let in_system = |fault| Err(in_u1("ATmega32U4", in_peripheral("SYSTEM", fault)));
+    let in_system = |fault| Err(in_u1("ATmega32U4-AU", in_peripheral("SYSTEM", fault)));
     assert_eq!(mcu.run(1000), in_system(fault.clone()));
     // RCFREQ with PINMUX.
     let mut mcu = chip(|p| {

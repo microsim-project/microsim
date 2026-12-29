@@ -271,7 +271,7 @@ fn a_program_on_the_atmega168p_ends_where_its_memory_does() {
     );
     let mut mcu = elf_load_for(crystal_for(atmega168p::device(), 16_000_000), program);
     assert_eq!(mcu.cpu.sp, 0x04FF, "the stack starts at the end of SRAM");
-    let fault = in_u1("ATmega168P", ComponentFault::BadDataAddress { addr: 0x0500 });
+    let fault = in_u1("ATmega168P-20AU", ComponentFault::BadDataAddress { addr: 0x0500 });
     assert_eq!(mcu.run(100), Err(fault));
     assert_eq!(mcu.cpu.r[17], 0x5A);
     assert_eq!(mcu.mem.flash_load(0x3FFF, &[0]), Ok(()));

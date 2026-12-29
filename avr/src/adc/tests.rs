@@ -299,7 +299,7 @@ fn convert(channel: u8, volts: f64, admux: u8) -> u16 {
 }
 
 fn in_adc(fault: PeripheralFault) -> Fault {
-    in_u1("ATmega2560", in_peripheral("ADC", fault))
+    in_u1("ATmega2560-16AU", in_peripheral("ADC", fault))
 }
 
 /// Run until the chip stops, and return the fault it stopped for.

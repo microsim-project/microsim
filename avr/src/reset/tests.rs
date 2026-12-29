@@ -514,7 +514,7 @@ fn a_watchdog_oscillator_of_0_hz_is_refused() {
     };
     assert_eq!(
         error.to_string(),
-        "cannot build the ATmega328P: parameter fWDT: an oscillator does not run at 0 Hz"
+        "cannot build the ATmega328P-AU: parameter fWDT: an oscillator does not run at 0 Hz"
     );
 }
 

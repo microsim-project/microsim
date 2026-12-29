@@ -1236,11 +1236,12 @@ impl Core for Processor {
             adc10,
             temperature,
         } = config;
-        let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
+        let (part, package) = package(device, part.as_deref())
+            .map_err(|why| BuildError::Config { chip: device.name.clone(), why })?;
+        let refuse = |why: String| BuildError::Config { chip: part.to_owned(), why };
         let rails =
             wiring.rails.ok_or_else(|| refuse("it is built without its rails".to_owned()))?;
-        let package = package(device, part.as_deref()).map_err(refuse)?;
-        let pins = pin_nets(device, (package, true), &wiring.pads, rails, sim)
+        let pins = pin_nets(device, (part, package, true), &wiring.pads, rails, sim)
             .map_err(BuildError::NoSuchPad)?;
         let oscillator = oscillator_pins(device, &pins, rails.gnd);
         let rst = rst_pin(device, &pins);
@@ -1309,7 +1310,7 @@ impl Core for Processor {
         let mut memory = Memory::new(device).map_err(refuse)?;
         segment_a_write(&mut memory, &calibrated, adc10).map_err(refuse)?;
         let processor = Processor::new(flash_id, adc10_id);
-        Ok(Machine::new(device.name.clone(), processor, memory, chip, nets(&pins)))
+        Ok(Machine::new(part, processor, memory, chip, nets(&pins)))
     }
 
     fn now(&self) -> u64 {

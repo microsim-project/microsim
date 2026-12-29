@@ -191,7 +191,7 @@ fn an_mclk_beyond_the_safe_operating_area_is_a_finding() {
     };
     assert_eq!(run(2.1), None);
     let fault = run(2.09).unwrap();
-    let finding = "U1 (MSP430G2553): the clock (8 MHz, which needs DVCC at 2.1 V) was faster \
+    let finding = "U1 (MSP430G2553IN20): the clock (8 MHz, which needs DVCC at 2.1 V) was faster \
                    than the supply allows";
     assert!(fault.starts_with(finding), "{fault}");
 }

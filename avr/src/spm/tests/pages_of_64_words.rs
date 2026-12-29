@@ -37,7 +37,7 @@ struct Chip {
 /// to 25-5: the low byte all unprogrammed, HWBE and BODLEVEL as shipped, and
 /// SPIEN and BOOTRST programmed.
 const ATMEGA16U2: Chip = Chip {
-    name: "ATmega16U2",
+    name: "ATmega16U2-AU",
     device: atmega16u2::device,
     bootsz: 0b11,
     boot: 0x3E00,
@@ -50,7 +50,7 @@ const ATMEGA16U2: Chip = Chip {
 /// Atmel-7766J tables 27-8 and 27-9, and section 28.3. The fuses are those of
 /// tables 28-3 to 28-5, as on the ATmega16U2 but with JTAGEN programmed.
 const ATMEGA32U4: Chip = Chip {
-    name: "ATmega32U4",
+    name: "ATmega32U4-AU",
     device: atmega32u4::device,
     bootsz: 0b11,
     boot: 0x7E00,
@@ -64,7 +64,7 @@ const ATMEGA32U4: Chip = Chip {
 /// 28-6, 28-8 and 28-9: the low byte all unprogrammed, BODLEVEL as shipped,
 /// and SPIEN and BOOTRST programmed.
 const ATMEGA328P: Chip = Chip {
-    name: "ATmega328P",
+    name: "ATmega328P-AU",
     device: atmega328p::device,
     bootsz: 0b11,
     boot: 0x7E00,
@@ -78,7 +78,7 @@ const ATMEGA328P: Chip = Chip {
 /// the ATmega328P, but BOOTSZ and BOOTRST are in the extended byte, and
 /// BODLEVEL in the high one.
 const ATMEGA168P: Chip = Chip {
-    name: "ATmega168P",
+    name: "ATmega168P-20AU",
     device: atmega168p::device,
     bootsz: 0b10,
     boot: 0x3E00,

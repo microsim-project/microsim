@@ -112,7 +112,7 @@ pub(super) fn to(mcu: &mut Standalone, time: Time) -> Result<(), Fault> {
 /// The fault that a chip of `kind` stops with as its peripheral `peripheral`
 /// faults with `fault`.
 pub(super) fn fault(kind: Kind, peripheral: &str, fault: PeripheralFault) -> Result<(), Fault> {
-    let chip = if kind == Kind::WithVbus { "ATmega32U4" } else { "ATmega16U2" };
+    let chip = if kind == Kind::WithVbus { "ATmega32U4-AU" } else { "ATmega16U2-AU" };
     Err(in_u1(chip, in_peripheral(peripheral, fault)))
 }
 

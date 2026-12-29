@@ -125,7 +125,7 @@ fn write(mcu: &mut Standalone, addr: u16, value: u8) {
 }
 
 fn in_tc2(fault: PeripheralFault) -> Fault {
-    in_u1("ATmega2560", in_peripheral("TC2", fault))
+    in_u1("ATmega2560-16AU", in_peripheral("TC2", fault))
 }
 
 fn undefined(what: &'static str) -> Fault {
@@ -494,7 +494,7 @@ fn as2_on_an_atmega328p_that_runs_from_a_crystal_faults() {
     let mut mcu = chip(crate::testing::crystal(16_000_000));
     let what = "Timer/Counter2's asynchronous operation on a chip that runs from XTAL1 and XTAL2, \
                 which are TOSC1 and TOSC2 (ASSR, CKSEL)";
-    let fault = in_u1("ATmega328P", in_peripheral("TC2", PeripheralFault::Undefined { what }));
+    let fault = in_u1("ATmega328P-AU", in_peripheral("TC2", PeripheralFault::Undefined { what }));
     assert_eq!(set(&mut mcu, ASSR, AS2), Err(fault));
 }
 

@@ -103,7 +103,7 @@ fn fault_of(acmux: u8, didr1: u8, acsr: u8) -> Fault {
 }
 
 fn in_ac(fault: PeripheralFault) -> Fault {
-    in_u1("ATmega16U2", in_peripheral("AC", fault))
+    in_u1("ATmega16U2-AU", in_peripheral("AC", fault))
 }
 
 /// Atmel-7799E section 22.1: "When the voltage on the positive pin AIN0 is

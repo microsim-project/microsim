@@ -33,7 +33,7 @@ pub fn in_u1(chip: &str, fault: ComponentFault) -> Fault {
 /// The fault a run stops with where U1, the ATmega328P that most tests
 /// build, faults with `fault`.
 pub fn in_atmega328p(fault: ComponentFault) -> Fault {
-    in_u1("ATmega328P", fault)
+    in_u1("ATmega328P-AU", fault)
 }
 
 /// The fault a chip stops with where its peripheral `peripheral` raises

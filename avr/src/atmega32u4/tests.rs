@@ -29,7 +29,7 @@ fn board() -> Board {
 /// The fault a run stops with where U1, the ATmega32U4 under test, faults
 /// with `fault`.
 fn in_atmega32u4(fault: ComponentFault) -> Fault {
-    in_u1("ATmega32U4", fault)
+    in_u1("ATmega32U4-AU", fault)
 }
 
 /// A part other than [`PART`], for as long as the tests run.
@@ -260,7 +260,7 @@ fn the_reserved_clock_options_are_refused() {
 fn an_external_clock_goes_up_to_16_mhz() {
     let config = |hz| board().fuse("CKSEL", 0b0000).external_clock(hz);
     assert_eq!(config(16_000_000).starts_at(), Ok(16_000_000));
-    let why = "U1 (ATmega32U4): SYSTEM: a clock on XTAL1 above the highest frequency for an external clock, which the datasheet leaves undefined";
+    let why = "U1 (ATmega32U4-AU): SYSTEM: a clock on XTAL1 above the highest frequency for an external clock, which the datasheet leaves undefined";
     assert_eq!(config(16_000_001).starts_at(), Err(why.into()));
 }
 

@@ -215,4 +215,4 @@ A finding says what noticed it, such as the pin `CP`, and in which component.
 A model is built through the `Builder` of a component, which `Sim::build`
 gives, and its findings name that component. The board builder builds each part
 it places in its own, such as "IC7 (74HCT574)", and a chip is one too, such as
-"U1 (ATmega328P)".
+"U1 (ATmega328P-AU)".

@@ -112,8 +112,8 @@ pub struct Part {
 }
 
 impl Part {
-    /// A part built in `component`, called `name`, such as `"ATmega328P"`,
-    /// with its pads on the nets `pads` names.
+    /// A part built in `component`, called `name`, such as
+    /// `"ATmega328P-PU"`, with its pads on the nets `pads` names.
     pub fn new(
         component: ComponentId,
         name: impl Into<String>,
@@ -135,7 +135,8 @@ impl Part {
         self.component
     }
 
-    /// The part's name, such as `"ATmega328P"`.
+    /// The part's name as its description spells it, such as
+    /// `"ATmega328P-PU"`: the ordering code, not only the chip.
     pub fn name(&self) -> &str {
         &self.name
     }

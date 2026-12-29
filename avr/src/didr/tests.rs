@@ -333,6 +333,6 @@ fn an_external_interrupt_on_a_disabled_input_faults() {
         mcu.cpu.r[17] = eimsk;
         mcu.run(1000).map(drop)
     };
-    let fault: Fault = in_u1("ATmega16U2", in_peripheral("EXINT", CONFLICT));
+    let fault: Fault = in_u1("ATmega16U2-AU", in_peripheral("EXINT", CONFLICT));
     assert_eq!((run(1 << 6), run(1 << 1)), (Err(fault), Ok(())));
 }

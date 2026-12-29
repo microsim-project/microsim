@@ -466,7 +466,7 @@ fn starting_the_crystal_with_xtal2_driven_by_its_port_is_a_fault() {
     let board = || Board::new(crate::atmega16u2::device()).crystal(CRYSTAL_HZ);
     assert_eq!(crystal_start(board(), CLKSEL0, |_| ()), Ok(Stop::Halted));
     let fault = crystal_start(board(), CLKSEL0, |p| _ = p.ldi(18, 1).out(DDRC, 18)).unwrap_err();
-    assert!(fault.contains("U1 (ATmega16U2) on the board, a driver"), "{fault}");
+    assert!(fault.contains("U1 (ATmega16U2-AU) on the board, a driver"), "{fault}");
 }
 
 /// RCFREQ slows the CPU to 1 MHz from the edge after the write, when it

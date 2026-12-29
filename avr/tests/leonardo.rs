@@ -77,7 +77,7 @@ impl Bench {
 
 /// The fault that a run stops with where the chip faults with `fault`.
 fn in_u1(fault: ComponentFault) -> Fault {
-    let component = Component { reference: "U1".into(), value: Some("ATmega32U4".into()) };
+    let component = Component { reference: "U1".into(), value: Some("ATmega32U4-AU".into()) };
     Fault::Component { component, fault }
 }
 

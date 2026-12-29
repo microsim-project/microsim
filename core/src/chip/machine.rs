@@ -162,7 +162,7 @@ impl<C: Core> MachineBuilder<C> {
 
 /// A microcontroller: a device in a [`Sim`].
 pub struct Machine<C: Core> {
-    /// The chip's name, such as `"ATmega328P"`.
+    /// The part's name, such as `"ATmega328P-PU"`.
     name: String,
     pub cpu: C,
     pub mem: C::Memory,
@@ -184,8 +184,8 @@ pub struct Machine<C: Core> {
 }
 
 impl<C: Core> Machine<C> {
-    /// Put the parts together. `name` is the chip's, such as
-    /// `"ATmega328P"`, and `pads` names the nets of its pads.
+    /// Put the parts together. `name` is the part's, such as
+    /// `"ATmega328P-PU"`, and `pads` names the nets of its pads.
     pub fn new(
         name: impl Into<String>,
         cpu: C,
@@ -211,7 +211,7 @@ impl<C: Core> Machine<C> {
     /// with [`MachineBuilder::build`].
     ///
     /// The chip is a component of the simulation, named by `reference`,
-    /// such as "U1", with the chip's name as its value: its findings name
+    /// such as "U1", with the part's name as its value: its findings name
     /// it.
     pub fn builder(
         reference: impl Into<String>,
@@ -225,7 +225,8 @@ impl<C: Core> Machine<C> {
         }
     }
 
-    /// The chip's name, such as `"ATmega328P"`.
+    /// The part's name as its description spells it, such as
+    /// `"ATmega328P-PU"`: the ordering code, not only the chip.
     pub fn name(&self) -> &str {
         &self.name
     }

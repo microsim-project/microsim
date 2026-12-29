@@ -35,7 +35,7 @@ fn tc2() -> Bench {
 fn bench(asynchronous: bool) -> Bench {
     let mut sim = Sim::new();
     let rails = sim.rails_add("VCC", "GND");
-    let u1 = sim.component_add("U1", Some("ATmega328P"));
+    let u1 = sim.component_add("U1", Some("ATmega328P-AU"));
     sim.rails_set(u1, rails);
     let bench = sim.component_add("bench", None);
     sim.rails_set(bench, rails);

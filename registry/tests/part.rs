@@ -8,6 +8,7 @@ use microsim_core::sim::net::{Crystal, Drive, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::{Capacitance, Frequency};
 use microsim_loader::{LoadError, Segment};
+use microsim_registry::registry::parts;
 use microsim_registry::{PartBuilder, PartError, part};
 
 /// A simulation with a supply of 3.3 V and a net for a part's pin.
@@ -56,10 +57,13 @@ fn an_avr_built_by_name_runs_its_firmware_on_the_boards_net() {
         .and_then(|part| part.firmware(&firmware("avr/tests/firmware/blink-sleep.elf")))
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(u1.name(), "ATmega328P");
+    assert_eq!(u1.name(), "ATmega328P-PU");
     assert_eq!(u1.pad("PB5"), Ok(led));
     let component = sim.component(u1.component());
-    assert_eq!((&component.reference[..], component.value.as_deref()), ("U1", Some("ATmega328P")));
+    assert_eq!(
+        (&component.reference[..], component.value.as_deref()),
+        ("U1", Some("ATmega328P-PU"))
+    );
 
     assert_eq!(sim.run_until(Time::from_ms(2100)), Ok(Stop::Deadline));
     assert_eq!(levels(&sim, led), [Level::Low, Level::High]);
@@ -91,6 +95,36 @@ fn a_builder_tells_its_parts_name_package_and_pins() {
     let builder = part("stm32c031f4p").unwrap();
     assert_eq!((builder.name(), builder.package()), ("STM32C031F4P", "TSSOP20"));
     assert_eq!(builder.pins().next(), Some(("1", &["PB7".to_owned()][..])));
+}
+
+/// A part that is built has the name of its builder: the ordering code, in
+/// every family. Left out are the parts that cannot be built by name, the
+/// memories that need contents, and the STM8S in packages where I2C has no pins
+/// with the option bytes as shipped, which the model does not take.
+#[test]
+fn every_part_keeps_its_name_when_it_is_built() {
+    let mut chips = 0;
+    for listing in parts() {
+        let name = listing.name();
+        let builder = match part(name) {
+            Err(PartError::NotBuildable { .. }) => continue,
+            Ok(builder) if name == "RP2040" => builder.memory("rom", &rp2040_rom()),
+            builder => builder,
+        };
+        let (mut sim, rails, _) = board();
+        let u1 = match builder.and_then(|part| part.rails(rails).build("U1", &mut sim)) {
+            Err(PartError::Build(BuildError::Config { why, .. }))
+                if why.starts_with("it needs contents")
+                    || why == "I2C's SCL or SDA is on no pin" =>
+            {
+                continue;
+            }
+            built => built.unwrap_or_else(|error| panic!("{name}: {error}")),
+        };
+        assert_eq!(u1.name(), name);
+        chips += usize::from(listing.chip().is_some());
+    }
+    assert!(chips > 0);
 }
 
 #[test]
@@ -250,7 +284,7 @@ fn an_msp430fr2433_built_by_name_runs_from_the_fram_it_was_programmed_with() {
         .and_then(|part| part.memory("fram", &msp430fr_toggler()))
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(u1.name(), "MSP430FR2433");
+    assert_eq!(u1.name(), "MSP430FR2433IRGE");
 
     assert_eq!(sim.run_until(Time::from_ms(5)), Ok(Stop::Deadline));
     let levels = levels(&sim, led);
@@ -321,7 +355,7 @@ fn an_msp430_built_by_name_runs_from_the_flash_it_was_programmed_with() {
         .and_then(|part| part.memory("flash", &toggler()))
         .and_then(|part| part.rails(rails).build("U1", &mut sim))
         .unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(u1.name(), "MSP430G2553");
+    assert_eq!(u1.name(), "MSP430G2553IN20");
     assert_eq!(u1.pad("P1.0"), Ok(led));
 
     assert_eq!(sim.run_until(Time::from_ms(5)), Ok(Stop::Deadline));

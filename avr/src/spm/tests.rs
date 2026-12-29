@@ -55,7 +55,7 @@ fn step_to(mcu: &mut Standalone, pc: u32) -> u64 {
 }
 
 fn in_spm(fault: PeripheralFault) -> Fault {
-    in_u1("ATmega2560", in_peripheral("SPM", fault))
+    in_u1("ATmega2560-16AU", in_peripheral("SPM", fault))
 }
 
 /// Erase the page at byte 0x200, fill two words of the buffer, write the page
@@ -151,7 +151,7 @@ fn the_rww_section_cannot_be_read_while_rwwsb_is_set() {
     let fault = ComponentFault::Undefined {
         what: "a read of the Read-While-Write section while RWWSB is set",
     };
-    assert_eq!(mcu.run(1_000_000), Err(in_u1("ATmega2560", fault)));
+    assert_eq!(mcu.run(1_000_000), Err(in_u1("ATmega2560-16AU", fault)));
     // SPMEN and PGERS while the erase is under way, and RWWSB after it.
     assert_eq!((mcu.cpu.r[20], mcu.cpu.r[21]), (0x43, 0x40));
 }
@@ -404,7 +404,7 @@ fn a_page_write_of_a_page_that_is_not_erased_faults() {
     ));
     mcu.mem.flash_load(0x204, &[0x12, 0x34]).unwrap();
     let fault = ComponentFault::Undefined { what: "a page write to flash that is not erased" };
-    assert_eq!(mcu.run(1_000_000), Err(in_u1("ATmega2560", fault)));
+    assert_eq!(mcu.run(1_000_000), Err(in_u1("ATmega2560-16AU", fault)));
 }
 
 /// Section 29.6.3: for a page write "the rest of the bits in the Z-pointer
@@ -829,7 +829,7 @@ fn lpm_just_past_the_measured_window_faults() {
         "
     ));
     let fault = ComponentFault::Undefined { what: UNMEASURED_READ };
-    assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560", fault)));
+    assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560-16AU", fault)));
 }
 
 /// Section 29.6.9: BLBSET and SPMEN auto-clear "if no (E)LPM instruction is
@@ -878,7 +878,7 @@ fn the_calibration_byte_reads_as_the_chips_own() {
     assert_eq!(mcu.cpu.r[20], 0x83);
     let mut mcu = in_application(program);
     let fault = ComponentFault::Unmodelled { what: crate::system::NO_CALIBRATION };
-    assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560", fault)));
+    assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560-16AU", fault)));
 }
 
 /// Table 29-5: "All other addresses are reserved for future use", and
@@ -898,7 +898,7 @@ fn a_read_of_a_reserved_address_of_the_rows_faults() {
         "
     ));
     let what = "a read of a reserved address of the fuses, lock bits or signature";
-    assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560", ComponentFault::Undefined { what })));
+    assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560-16AU", ComponentFault::Undefined { what })));
 }
 
 /// The chip of [`board`] with the program of an ELF file in the boot loader
@@ -1012,7 +1012,7 @@ fn erase_locked(addr: u32, lock: u8) -> Result<Stop, Fault> {
 #[test]
 fn spm_does_not_write_a_section_that_the_boot_lock_bits_protect() {
     let what = "an SPM erase or write of a section that the boot lock bits protect";
-    let locked = Err(in_u1("ATmega2560", ComponentFault::Undefined { what }));
+    let locked = Err(in_u1("ATmega2560-16AU", ComponentFault::Undefined { what }));
     for blb0 in [0b10, 0b00] {
         assert_eq!(erase_locked(0x200, 0xF3 | blb0 << 2), locked, "BLB0 = {blb0:02b}");
     }
@@ -1041,7 +1041,7 @@ const READ_APPLICATION: &[u8] = avr_asm!(
 #[test]
 fn lpm_from_the_boot_loader_section_does_not_read_a_protected_application_section() {
     let what = "an (E)LPM of a section that the boot lock bits protect";
-    let locked = Err(in_u1("ATmega2560", ComponentFault::Undefined { what }));
+    let locked = Err(in_u1("ATmega2560-16AU", ComponentFault::Undefined { what }));
     for lock in [0xF3, 0xF7] {
         assert_eq!(in_boot_locked(READ_APPLICATION, lock).run(1000), locked, "{lock:#04x}");
     }
@@ -1082,7 +1082,7 @@ fn lpm_from_the_application_section_does_not_read_a_protected_boot_loader_sectio
         mcu.run(1000)
     };
     let what = "an (E)LPM of a section that the boot lock bits protect";
-    let locked = Err(in_u1("ATmega2560", ComponentFault::Undefined { what }));
+    let locked = Err(in_u1("ATmega2560-16AU", ComponentFault::Undefined { what }));
     assert_eq!(read(0xCF), locked, "mode 3");
     assert_eq!(read(0xDF), locked, "mode 4");
     assert_eq!(read(0xEF), Ok(Stop::Halted), "mode 2");
@@ -1193,7 +1193,7 @@ fn an_interrupt_in_sleep_in_a_locked_boot_loader_section_faults() {
         0xDF,
     );
     let what = "an interrupt in sleep while the boot lock bits disable interrupts";
-    assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560", ComponentFault::Undefined { what })));
+    assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560-16AU", ComponentFault::Undefined { what })));
 }
 
 /// Erase the page at 0x200, load 0x1234 into its first word of the temporary
@@ -1303,7 +1303,7 @@ fn an_eeprom_write_while_the_flash_is_busy_faults() {
     ));
     let what = "an EEPROM write while SPM programs the flash";
     let fault = in_peripheral("EEPROM", PeripheralFault::Undefined { what });
-    assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560", fault)));
+    assert_eq!(mcu.run(1000), Err(in_u1("ATmega2560-16AU", fault)));
 }
 
 /// DS40002061B section 8.6.3: the EEPROM Ready interrupt "will not be generated
@@ -1329,7 +1329,7 @@ fn the_eeprom_ready_interrupt_faults_while_the_lock_bits_are_written() {
     let before = in_spm(PeripheralFault::Unmodelled { what });
     let what = "enabling the EEPROM Ready interrupt while SPM programs the flash";
     let after = in_peripheral("EEPROM", PeripheralFault::Unmodelled { what });
-    for (r17, r18, fault) in [(8, 0, before), (0, 8, in_u1("ATmega2560", after))] {
+    for (r17, r18, fault) in [(8, 0, before), (0, 8, in_u1("ATmega2560-16AU", after))] {
         let mut mcu = in_boot(program);
         (mcu.cpu.r[17], mcu.cpu.r[18]) = (r17, r18);
         assert_eq!(mcu.run(1000), Err(fault));

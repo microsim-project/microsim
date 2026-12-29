@@ -77,7 +77,7 @@ fn the_divider_makes_the_time_outs_those_of_tables_10_4_to_10_6() {
 #[test]
 fn the_dividers_above_7_are_not_modelled() {
     let what = "a watchdog clock divider above 7 (WDTCKD WCLKD2)";
-    let fault = in_u1("ATmega16U2", in_peripheral("WDT", PeripheralFault::Unmodelled { what }));
+    let fault = in_u1("ATmega16U2-AU", in_peripheral("WDT", PeripheralFault::Unmodelled { what }));
     for wclkd in 0..=3 {
         let mut mcu = atmega16u2(|a| divider_set(a, WCLKD2 | wclkd));
         assert_eq!(mcu.run(1_000), Err(fault.clone()));
@@ -211,7 +211,7 @@ fn the_warnings_handler_in_the_interrupt_and_system_reset_mode_is_not_modelled()
     });
     run_to(&mut mcu, MS_16 - MARGIN);
     let what = "the early warning's handler with WDE and WDIE set (WDTCKD WDEWIE)";
-    let fault = in_u1("ATmega16U2", in_peripheral("WDT", PeripheralFault::Unmodelled { what }));
+    let fault = in_u1("ATmega16U2-AU", in_peripheral("WDT", PeripheralFault::Unmodelled { what }));
     assert_eq!(mcu.advance_to(MS_16 + CYCLE * 20), Err(fault));
 }
 

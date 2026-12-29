@@ -1340,11 +1340,12 @@ impl Core for Processor {
         let Config {
             device, part, params, skip_start_up, descriptors: unit, temperature, dco, ..
         } = config;
-        let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
+        let (part, package) = package(device, part.as_deref())
+            .map_err(|why| BuildError::Config { chip: device.name.clone(), why })?;
+        let refuse = |why: String| BuildError::Config { chip: part.to_owned(), why };
         let rails =
             wiring.rails.ok_or_else(|| refuse("it is built without its rails".to_owned()))?;
-        let package = package(device, part.as_deref()).map_err(refuse)?;
-        let pins = pin_nets(device, (package, true), &wiring.pads, rails, sim)
+        let pins = pin_nets(device, (part, package, true), &wiring.pads, rails, sim)
             .map_err(BuildError::NoSuchPad)?;
         let pad_drivers = pad_drivers(device, &params, sim).map_err(refuse)?;
         let rst = rst(device, (&pins, &pad_drivers), sim).map_err(refuse)?;
@@ -1411,7 +1412,7 @@ impl Core for Processor {
         let mut chip = Chip::new(Io::new(peripherals, map), mclk).with_shared(shared);
         counters_place(device, &mut chip);
         let processor = Processor::new(nonmaskable(device), system_nmi(device), blank_sleeps);
-        Ok(Machine::new(device.name.clone(), processor, memory, chip, nets(&pins)))
+        Ok(Machine::new(part, processor, memory, chip, nets(&pins)))
     }
 
     fn now(&self) -> u64 {

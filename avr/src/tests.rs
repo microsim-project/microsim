@@ -1006,14 +1006,14 @@ fn unmodelled_io_registers_are_faults() {
         ),
     );
     let fault = ComponentFault::Unmodelled { what: "OCDR" };
-    assert_eq!(mcu.run(100), Err(in_u1("ATmega2560", fault)));
+    assert_eq!(mcu.run(100), Err(in_u1("ATmega2560-16AU", fault)));
     let mega32u4 = Board::new(atmega32u4::device()).crystal(16_000_000).unprogram("HWBE");
     // OCDR through the I/O space.
     let mut mcu = build_for(mega32u4.skip_start_up(), |a| {
         a.input(16, 0x31).halt();
     });
     let fault = ComponentFault::Unmodelled { what: "OCDR" };
-    assert_eq!(mcu.run(100), Err(in_u1("ATmega32U4", fault)));
+    assert_eq!(mcu.run(100), Err(in_u1("ATmega32U4-AU", fault)));
     let mut mcu = elf_load(avr_asm!("in r16, 0x00 ; data address 0x20: reserved"));
     let reserved = ComponentFault::Unmodelled { what: "a reserved I/O register" };
     assert_eq!(mcu.run(100), Err(in_atmega328p(reserved)));
@@ -1670,7 +1670,7 @@ fn a_pull_up_loses_to_a_switch_and_an_output_shorts_against_one() {
     assert_eq!(mcu.nets().level(pd3), Level::Conflict);
     let time = mcu.sim.now();
     let components = vec![
-        Component { reference: "U1".into(), value: Some("ATmega328P".into()) },
+        Component { reference: "U1".into(), value: Some("ATmega328P-AU".into()) },
         Component { reference: "bench".into(), value: None },
     ];
     assert_eq!(mcu.run(100), Err(Fault::ShortCircuit { net: "PD3".into(), time, components }));
@@ -1825,7 +1825,7 @@ fn a_chip_does_not_start_with_a_driver_on_its_crystal() {
     mcu.drive(driver, Drive::Low);
     assert_eq!(
         mcu.start().unwrap_err().to_string(),
-        "U1 (ATmega328P): SYSTEM: U2 on the board, a driver on a net of a crystal's circuit, is \
+        "U1 (ATmega328P-AU): SYSTEM: U2 on the board, a driver on a net of a crystal's circuit, is \
          not modelled yet"
     );
 }
@@ -1884,7 +1884,7 @@ fn a_clock_beyond_the_speed_grade_at_the_supplys_voltage_is_a_finding() {
         let result = mcu.run(100);
         (result.err().map(|fault| fault.to_string()), mcu.now())
     };
-    let too_fast = "U1 (ATmega328P): the clock (16 MHz, which needs VCC at 3.78 V) was faster \
+    let too_fast = "U1 (ATmega328P-AU): the clock (16 MHz, which needs VCC at 3.78 V) was faster \
                     than the supply allows on VCC at ";
     let undivided = || crystal(16_000_000);
     assert_eq!(run(undivided(), 3.78).0, None);
@@ -2191,12 +2191,12 @@ fn a_board_cannot_wire_a_pad_the_chip_lacks() {
     else {
         panic!("the chip was built");
     };
-    assert_eq!((&error.chip[..], &error.pad[..]), ("ATmega328P", "PC7"));
+    assert_eq!((&error.chip[..], &error.pad[..]), ("ATmega328P-AU", "PC7"));
     assert!(error.pads.iter().any(|pin| pin == "PC6"));
     assert!(
         error
             .to_string()
-            .starts_with("the ATmega328P has no pad PC7. Its pads are ADC6, ADC7, PB0, ")
+            .starts_with("the ATmega328P-AU has no pad PC7. Its pads are ADC6, ADC7, PB0, ")
     );
 }
 

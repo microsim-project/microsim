@@ -63,7 +63,7 @@ fn fault_of(config: Board, program: impl FnOnce(&mut Asm)) -> ComponentFault {
     });
     match mcu.run(100_000) {
         Err(microsim_core::Fault::Component { fault, component }) => {
-            assert_eq!(component.value.as_deref(), Some(&device.name[..]));
+            assert_eq!(component.value.as_deref(), Some(&device.part[..]));
             fault
         }
         other => panic!("no fault: {other:?}"),
@@ -418,7 +418,7 @@ fn stopping_a_timer_that_counts_tn_is_undefined() {
             let driver = part.driver_add(net, Electrical::PLACEHOLDER);
             mcu.drive(driver, Drive::Low);
         }
-        let fault = in_u1("ATmega328P", undefined(name, what));
+        let fault = in_u1("ATmega328P-AU", undefined(name, what));
         assert_eq!(mcu.run(1000), Err(fault));
     }
 }

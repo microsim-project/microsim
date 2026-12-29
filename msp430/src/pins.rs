@@ -33,11 +33,15 @@ pub(crate) fn pad_drivers(
     PadDrivers::new(symbols, &pads(device), &outputs, parameters, params, sim, sim.component())
 }
 
-/// The package of `device`'s part `part`, which bonds its pads to pins.
+/// The pins of a package, each with the pads it is bonded to.
+pub(crate) type Bonds = [(String, Vec<String>)];
+
+/// The name of `device`'s part `part`, and its package, which bonds its pads
+/// to pins.
 pub(crate) fn package<'a>(
     device: &'a Description,
     part: Option<&str>,
-) -> Result<&'a [(String, Vec<String>)], String> {
+) -> Result<(&'a str, &'a Bonds), String> {
     let Some(part) = part else {
         let parts = device.parts.iter().map(|part| &part.name[..]).collect::<Vec<_>>();
         return Err(format!(
@@ -52,16 +56,16 @@ pub(crate) fn package<'a>(
     let Some(package) = package else {
         return Err(format!("it has no package {}", part.package));
     };
-    Ok(&package.pins)
+    Ok((&part.name, &package.pins))
 }
 
-/// Each pad of a port that `package` bonds to a pin, and RST/NMI with
-/// `rst`, by the pad's name: on the board's net, where `board` puts it on
+/// Each pad of a port that the `package` of `part` bonds to a pin, and RST/NMI
+/// with `rst`, by the pad's name: on the board's net, where `board` puts it on
 /// one, or else on one of its own, read by the ports' thresholds. A pin of
 /// the board's that is no such pad is refused.
 pub(crate) fn pin_nets(
     device: &Description,
-    (package, rst): (&[(String, Vec<String>)], bool),
+    (part, package, rst): (&str, &Bonds, bool),
     board: &BTreeMap<String, NetId>,
     rails: Rails,
     sim: &mut Builder,
@@ -71,7 +75,7 @@ pub(crate) fn pin_nets(
     let pads = device.every_pad().filter(|pad| wired(pad) && bonded(&pad.name));
     let names: Vec<String> = pads.map(|pad| pad.name.clone()).collect();
     if let Some(pin) = board.keys().find(|pin| !names.contains(pin)) {
-        let (chip, pin, pins) = (device.name.clone(), pin.clone(), names);
+        let (chip, pin, pins) = (part.to_owned(), pin.clone(), names);
         return Err(NoSuchPad { chip, pad: pin, pads: pins });
     }
     let thresholds: Vec<_> = device.thresholds.iter().map(Thresholds::by_supply).collect();

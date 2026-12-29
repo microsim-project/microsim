@@ -7,6 +7,8 @@ What changes for users of `microsim-msp430`.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0, `microsim-desc` 0.3.0 and
   `microsim-loader` 0.3.0.
+- Breaking: the name of a built chip, which its faults and findings show too, is
+  its part's, such as `MSP430G2553IN20`, not `MSP430G2553`.
 - Needs Rust 1.95 or later. It was 1.91.
 - Timer_A counts the rising edges at TACLK and INCLK, TASSELx 00b and 11b,
   whatever the pin reads: pulses at any time, as from a flow meter, which were

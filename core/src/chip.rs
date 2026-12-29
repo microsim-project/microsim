@@ -1209,7 +1209,7 @@ impl From<NoSuchPad> for BuildError {
 /// A pad that a chip does not have, asked for by name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoSuchPad {
-    /// The chip's name, such as `"ATmega328P"`.
+    /// The part's name, such as `"ATmega328P-PU"`.
     pub chip: String,
     /// The name asked for.
     pub pad: String,

@@ -318,6 +318,6 @@ fn vectors_in_the_boot_loader_section_fault_without_self_programming() {
     let mut mcu = chip_with(on(device), BOOT_328P, EE_READY_328P, 0xFF);
     fill(&mut mcu, 0, &[(0, IVCE), (1, IVSEL)]);
     let what = "interrupt vectors in the boot loader section (IVSEL) without self-programming";
-    let fault = in_u1(&device.name, ComponentFault::Unmodelled { what });
+    let fault = in_u1(&device.part, ComponentFault::Unmodelled { what });
     assert_eq!(mcu.run(10_000), Err(fault));
 }

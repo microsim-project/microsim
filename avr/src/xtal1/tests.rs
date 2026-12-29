@@ -114,7 +114,7 @@ fn a_missing_clock_is_a_finding() {
     let fault = mcu.run_until(Time::from_ms(1)).unwrap_err();
     assert_eq!(
         fault.to_string(),
-        "U1 (ATmega328P): XTAL1 had no clock on PB6 at 1 ps (allow NoClock findings if intended)"
+        "U1 (ATmega328P-AU): XTAL1 had no clock on PB6 at 1 ps (allow NoClock findings if intended)"
     );
     assert!(!mcu.chip.started());
 }
@@ -201,7 +201,7 @@ fn a_clock_that_does_not_reach_vih1_is_a_finding() {
     };
     assert_eq!(run(3.6, false), (Ok(Stop::Halted), vec![]));
     let (result, _) = run(3.3, false);
-    let message = "U1 (ATmega328P): XTAL1 read an input whose level nobody knows on PB6 at 0 s \
+    let message = "U1 (ATmega328P-AU): XTAL1 read an input whose level nobody knows on PB6 at 0 s \
                    (allow UnknownInput findings if intended)";
     assert_eq!(result, Err(message.into()));
     let expected = vec![(FindingKind::UnknownInput, "XTAL1")];
@@ -275,7 +275,7 @@ fn the_clock_switch_runs_the_cpu_at_the_edges_of_the_clock() {
     mcu.drive(driver, Drive::Low);
     let what = "stopping the clock on XTAL1 outside a reset";
     let fault = in_peripheral("XTAL1", PeripheralFault::Undefined { what });
-    assert_eq!(mcu.run_until(ns(30_000)), Err(in_u1("ATmega32U4", fault)));
+    assert_eq!(mcu.run_until(ns(30_000)), Err(in_u1("ATmega32U4-AU", fault)));
 }
 
 /// While the clock switch does not have the external clock enabled, the clock

@@ -131,8 +131,8 @@ fn the_128_khz_clock_source_runs_at_the_watchdog_oscillators_frequency() {
 fn cksel_0000_selects_the_external_clock() {
     let external = || shipped().fuse("CKSEL", 0).unprogram("CKDIV8");
     assert_eq!(external().external_clock(12_000_000).starts_at(), Ok(12_000_000));
-    assert_eq!(external().crystal(12_000_000).starts_at(), Err("U1 (ATmega328P): SYSTEM: running from an external clock (CKSEL) without one on XTAL1, which the datasheet leaves undefined".into()));
-    assert_eq!(external().external_clock(24_000_000).starts_at(), Err("U1 (ATmega328P): SYSTEM: a clock on XTAL1 above the highest frequency for an external clock, which the datasheet leaves undefined".into()));
+    assert_eq!(external().crystal(12_000_000).starts_at(), Err("U1 (ATmega328P-AU): SYSTEM: running from an external clock (CKSEL) without one on XTAL1, which the datasheet leaves undefined".into()));
+    assert_eq!(external().external_clock(24_000_000).starts_at(), Err("U1 (ATmega328P-AU): SYSTEM: a clock on XTAL1 above the highest frequency for an external clock, which the datasheet leaves undefined".into()));
 }
 
 /// DS40002061B table 9-1: CKSEL = 0001 is reserved.
@@ -155,13 +155,13 @@ fn the_low_power_crystal_oscillator_takes_a_crystal_in_its_range() {
     assert_eq!(low_power(0b1110, 8_000_000), Ok(8_000_000));
     assert_eq!(
         low_power(0b1101, 16_000_000),
-        Err("U1 (ATmega328P): SYSTEM: Y1 on the board, a crystal outside the range of the low \
+        Err("U1 (ATmega328P-AU): SYSTEM: Y1 on the board, a crystal outside the range of the low \
              power crystal oscillator (CKSEL), is not modelled yet"
             .into())
     );
     assert_eq!(
         shipped().fuse("CKSEL", 0b1111).starts_at(),
-        Err("U1 (ATmega328P): SYSTEM: running from the low power crystal oscillator (CKSEL) \
+        Err("U1 (ATmega328P-AU): SYSTEM: running from the low power crystal oscillator (CKSEL) \
              without a crystal on XTAL1 and XTAL2, which the datasheet leaves undefined"
             .into())
     );
@@ -242,7 +242,7 @@ fn a_chip_whose_fuses_cannot_run_is_not_built() {
     let Err(error) = shipped().fuse("CKSEL", 0b0001).build() else {
         panic!("the chip was built");
     };
-    assert_eq!(error.to_string(), "cannot build the ATmega328P: CKSEL = 0001 is reserved");
+    assert_eq!(error.to_string(), "cannot build the ATmega328P-AU: CKSEL = 0001 is reserved");
 }
 
 #[test]
@@ -425,7 +425,7 @@ fn a_crystal_oscillator_without_load_capacitors_is_a_finding() {
 fn a_run_stops_where_a_load_capacitor_is_missing() {
     let crystal = Crystal::new(Frequency::from_mhz(16));
     let fault = shipped().fuse("CKSEL", 0b1111).crystal_alone(crystal).starts_at().unwrap_err();
-    let what = "U1 (ATmega328P): the low power crystal oscillator started without a load capacitor \
+    let what = "U1 (ATmega328P-AU): the low power crystal oscillator started without a load capacitor \
                 on PB6 at 0 s";
     assert!(fault.starts_with(what), "{fault}");
 }
@@ -473,7 +473,7 @@ fn a_chip_with_a_reserved_start_up_time_is_not_built() {
     };
     assert_eq!(
         error.to_string(),
-        "cannot build the ATmega328P: SUT = 11 is reserved for CKSEL = 0010"
+        "cannot build the ATmega328P-AU: SUT = 11 is reserved for CKSEL = 0010"
     );
 }
 

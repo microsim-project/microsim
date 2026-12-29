@@ -37,11 +37,11 @@ impl Bench {
     /// as an output" (section 18.11.5), RTS is an output.
     fn new(name: &'static str, flow: u8) -> Bench {
         let (device, rts, cts) = match name {
-            "ATmega16U2" => (atmega16u2::device(), "PD6", "PD7"),
+            "ATmega16U2-AU" => (atmega16u2::device(), "PD6", "PD7"),
             _ => (atmega32u4::device(), "PB7", "PD5"),
         };
         let mut board = Board::new(device).crystal(16_000_000).unprogram("CKDIV8");
-        if name == "ATmega32U4" {
+        if name == "ATmega32U4-AU" {
             board = board.fuse("CKSEL", 0b1111).fuse("SUT", 0b01).unprogram("JTAGEN");
         }
         let board = board.unprogram("HWBE").skip_start_up();
@@ -57,7 +57,7 @@ impl Bench {
         mcu.drive(rxd, Drive::High);
         let mut bench = Bench { mcu, name, rts, txd, cts, rxd };
         bench.run_to(10);
-        if name == "ATmega32U4" {
+        if name == "ATmega32U4-AU" {
             bench.write(DDRB, 1 << 7);
         }
         bench.write(UBRR1L, 1);
@@ -97,7 +97,7 @@ impl Bench {
     }
 }
 
-const CHIPS: [&str; 2] = ["ATmega16U2", "ATmega32U4"];
+const CHIPS: [&str; 2] = ["ATmega16U2-AU", "ATmega32U4-AU"];
 
 /// "RTS will rise at 2/3 of the last received stop bit if the receive fifo is
 /// full" (sections 18.10.1 and 18.9.1), and not for the first byte. Figure
@@ -149,7 +149,7 @@ fn a_byte_sent_after_rts_has_risen_is_kept() {
 /// 18.7.6.
 #[test]
 fn disabling_the_receiver_has_rts_fall() {
-    let mut bench = Bench::new("ATmega16U2", RTSEN);
+    let mut bench = Bench::new("ATmega16U2-AU", RTSEN);
     bench.receive(1000, 0x11);
     bench.receive(1000 + FRAME, 0x22);
     bench.run_to(3000);
@@ -163,7 +163,7 @@ fn disabling_the_receiver_has_rts_fall() {
 /// clearing it gives the pin back.
 #[test]
 fn rts_is_an_output_on_the_atmega16u2_while_rtsen_is_set() {
-    let mut bench = Bench::new("ATmega16U2", 0);
+    let mut bench = Bench::new("ATmega16U2-AU", 0);
     bench.run_to(20);
     assert_eq!(bench.level(bench.rts), Level::Floating);
     bench.write(UCSR1D, RTSEN);
@@ -178,7 +178,7 @@ fn rts_is_an_output_on_the_atmega16u2_while_rtsen_is_set() {
 /// set to enable the pin as an output."
 #[test]
 fn rts_on_the_atmega32u4_needs_its_direction_bit() {
-    let mut bench = Bench::new("ATmega32U4", RTSEN);
+    let mut bench = Bench::new("ATmega32U4-AU", RTSEN);
     bench.run_to(20);
     assert_eq!(bench.level(bench.rts), Level::Low);
     bench.write(DDRB, 0);
@@ -254,7 +254,7 @@ fn cts_is_sampled_in_the_middle_of_the_stop_bit() {
 /// allowed."
 #[test]
 fn without_ctsen_cts_does_not_matter() {
-    let mut bench = Bench::new("ATmega16U2", CTSEN);
+    let mut bench = Bench::new("ATmega16U2-AU", CTSEN);
     bench.mcu.drive(bench.cts, Drive::High);
     bench.run_to(1000);
     bench.write(UDR1, 0x55);
@@ -272,7 +272,7 @@ fn without_ctsen_cts_does_not_matter() {
 /// its pull-up as PORTD7 says.
 #[test]
 fn cts_is_an_input_on_the_atmega16u2_while_ctsen_is_set() {
-    let mut bench = Bench::new("ATmega16U2", 0);
+    let mut bench = Bench::new("ATmega16U2-AU", 0);
     bench.mcu.drive(bench.cts, Drive::HighZ);
     let pin = bench.mcu.pad("PD7").unwrap();
     bench.write(DDRD, 1 << 7);
@@ -291,7 +291,7 @@ fn cts_is_an_input_on_the_atmega16u2_while_ctsen_is_set() {
 /// A floating CTS works by luck on hardware.
 #[test]
 fn a_floating_cts_is_a_finding() {
-    let mut bench = Bench::new("ATmega32U4", CTSEN);
+    let mut bench = Bench::new("ATmega32U4-AU", CTSEN);
     bench.mcu.sim.allow(FindingKind::FloatingInput);
     bench.mcu.drive(bench.cts, Drive::HighZ);
     bench.run_to(1000);

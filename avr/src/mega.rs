@@ -1694,7 +1694,7 @@ fn chip_pins(
     let usb = usb.map(|(kind, dp, dm, vbus)| usb_wires(kind, dp, dm, vbus, sim));
     if let Some(name) = board.keys().next() {
         return Err(BuildError::NoSuchPad(NoSuchPad {
-            chip: device.name.clone(),
+            chip: device.part.clone(),
             pad: name.clone(),
             pads: names.keys().cloned().collect(),
         }));
@@ -2689,7 +2689,7 @@ impl Core for Cpu {
     /// named `XTAL1` and `XTAL2`.
     #[expect(clippy::too_many_lines, reason = "builds the chip in one pass, each step once")]
     fn build(sim: &mut Builder, config: Config, wiring: chip::Wiring) -> Result<Mcu, BuildError> {
-        let refused = |why| BuildError::Config { chip: config.device.name.clone(), why };
+        let refused = |why| BuildError::Config { chip: config.device.part.clone(), why };
         let Clocking { rc, watchdog_hz, selected, clock, delay } =
             config.clocking(sim).map_err(refused)?;
         let (pad_drivers, reset_electrical) =
@@ -2843,7 +2843,7 @@ impl Core for Cpu {
         if let Some((_, driver, ..)) = jtag {
             sim.drive(driver, Drive::High);
         }
-        Ok(Machine::new(&device.name[..], Cpu::new(config), memory, chip, names))
+        Ok(Machine::new(&device.part[..], Cpu::new(config), memory, chip, names))
     }
 
     fn now(&self) -> u64 {
