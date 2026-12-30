@@ -66,10 +66,12 @@
 //! clkI/O is stopped (section 7.1), and so are the shift register and the
 //! counter. Once it runs again, USCK at another level than before is one edge,
 //! and edges that came and went are lost, which is a finding if USCK is the
-//! clock. The start detector works without a clock, and its interrupt wakes the
-//! chip (section 14.3.5). USISIE keeps the digital inputs of SDA and SCL on
-//! (tables 10-4 and 10-5), which are clamped to ground without it in the modes
-//! that stop the main clock.
+//! clock. It is none for a two-wire slave that waits for a start condition,
+//! with USISIE set and USIOIE clear, as those clocks are of transfers between
+//! others and it begins to count after the start. The start detector works
+//! without a clock, and its interrupt wakes the chip (section 14.3.5). USISIE
+//! keeps the digital inputs of SDA and SCL on (tables 10-4 and 10-5), which are
+//! clamped to ground without it in the modes that stop the main clock.
 //!
 //! # Not modelled
 //!
@@ -319,6 +321,12 @@ impl Regs {
     /// Whether a change of USCK matters as it comes.
     fn follows_usck(&self) -> bool {
         self.external() || self.two_wire() || self.usicr & USISIE != 0
+    }
+
+    /// Whether the USI is a two-wire slave that waits for a start condition, to
+    /// which SCL means nothing before.
+    fn awaits_start(&self) -> bool {
+        self.two_wire() && self.usicr & (USISIE | USIOIE) == USISIE
     }
 
     // ---- the shift register and the counter ----
@@ -726,7 +734,8 @@ impl Registers for Regs {
         if let Some(slept) = self.slept.take() {
             let window = (Bound::Excluded(slept), Bound::Included(cx.time()));
             let lost = cx.nets.reading_changes_in(self.wires.usck, window).nth(1);
-            if let Some(lost) = lost.map(|change| change.time).filter(|_| self.external()) {
+            let counted = self.external() && !self.awaits_start();
+            if let Some(lost) = lost.map(|change| change.time).filter(|_| counted) {
                 cx.report(Finding::clock_stopped(lost, "the USI, which USCK clocks"));
             }
             let time = sample_time(cx.clock, cycle);

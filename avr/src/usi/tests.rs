@@ -723,6 +723,50 @@ fn clocks_in_power_down_are_lost_and_a_finding() {
     assert_eq!(mcu.cpu.r[20], USISIF | 1);
 }
 
+/// A chip in power-down mode in two-wire mode with `usicr`, which a pin change
+/// of PB0 wakes after two clocks on SCL.
+fn asleep_on_a_bus(usicr: u8) -> Standalone {
+    let mut mcu = build_for(board(), |a| {
+        a.rjmp(20);
+        while a.here() < 20 {
+            a.reti();
+        }
+        a.ldi(16, SDA | SCL).sts(PORTA, 16).sts(DDRA, 16).ldi(16, 0xFF).sts(USIDR, 16);
+        a.ldi(16, usicr).sts(USICR, 16).ldi(16, FLAGS).sts(USISR, 16);
+        a.ldi(16, 1).sts(0x40, 16).ldi(16, 1 << 5).sts(0x5B, 16);
+        a.ldi(16, POWER_DOWN).sts(MCUCR, 16).sei().sleep();
+        a.ldi(16, 0).sts(0x5B, 16).halt();
+    });
+    mcu.sim.allow(FindingKind::ClockStopped);
+    for pin in ["PA6", "PA4"] {
+        driver(&mut mcu, pin, Drive::PullUp);
+    }
+    let scl = driver(&mut mcu, "PA4", Drive::HighZ);
+    let wake = driver(&mut mcu, "PB0", Drive::Low);
+    mcu.start().unwrap();
+    for (us, drive) in
+        [(1000, Drive::Low), (1010, Drive::HighZ), (1020, Drive::Low), (1030, Drive::HighZ)]
+    {
+        mcu.driver_schedule(scl, drive, Time::from_us(us));
+    }
+    mcu.driver_schedule(wake, Drive::High, Time::from_us(1100));
+    mcu.advance_to(Time::from_ms(50)).unwrap();
+    assert!(!mcu.cpu.sleeping);
+    mcu
+}
+
+/// Section 14.3.4 step 4: a slave that is not addressed "waits for a new start
+/// condition", and step 2 has it reset the counter after one. So the clocks of
+/// a transfer between others are nothing to it. With the overflow interrupt
+/// on it counts them, and losing them is a finding.
+#[test]
+fn a_two_wire_slave_that_waits_for_a_start_sleeps_through_the_clocks_of_others() {
+    assert_eq!(kinds(&asleep_on_a_bus(TWO_WIRE | USISIE)), []);
+    for usicr in [TWO_WIRE, TWO_WIRE_HOLD | USIOIE | USISIE] {
+        assert_eq!(kinds(&asleep_on_a_bus(usicr)), [FindingKind::ClockStopped], "{usicr:#04x}");
+    }
+}
+
 /// Section 14.5.2 has the start condition interrupt wake the chip from all
 /// sleep modes, and any edge of USCK set its flag outside the two-wire modes,
 /// but section 14.3.5 enables the detector only in those.
