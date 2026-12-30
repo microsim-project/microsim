@@ -74,7 +74,8 @@
 //! same memory (AN2548 rev 9 section 5.3).
 //!
 //! Another family's DMA with these registers can use the model through
-//! [`add_with`], with what differs in [`Traits`].
+//! [`add_with`], with what differs in [`Traits`]. The PY32F032's channels
+//! transfer in blocks, which `blocks` has.
 //!
 //! # The STM32F3
 //!
@@ -102,6 +103,7 @@ use microsim_core::peripheral::{BusCx, BusError, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 
+use self::blocks::Blocks;
 use crate::clocks::{Apb, apb_of};
 use crate::dmamux::{Progress, Serving};
 use crate::gate::{Gate, Hold};
@@ -201,6 +203,28 @@ pub const SEVEN_CHANNELS: &[ModelledRegister] = &[
     ModelledRegister { name: "CMAR7", offset: reg::CMAR + 6 * reg::STRIDE, reset: Some(0) },
 ];
 
+/// The registers of a DMA with three channels that have blocks: PY32F032
+/// Reference Manual (Chinese) V0.3 section 11.4.
+pub const BLOCK_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "ISR", offset: reg::ISR, reset: Some(0) },
+    ModelledRegister { name: "IFCR", offset: reg::IFCR, reset: Some(0) },
+    ModelledRegister { name: "CCR1", offset: reg::CCR, reset: Some(0) },
+    ModelledRegister { name: "CNDTR1", offset: reg::CNDTR, reset: Some(0) },
+    ModelledRegister { name: "CPAR1", offset: reg::CPAR, reset: Some(0) },
+    ModelledRegister { name: "CMAR1", offset: reg::CMAR, reset: Some(0) },
+    ModelledRegister { name: "CCCFGR1", offset: blocks::CCCFGR, reset: Some(0) },
+    ModelledRegister { name: "CCR2", offset: reg::CCR + reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CNDTR2", offset: reg::CNDTR + reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CPAR2", offset: reg::CPAR + reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CMAR2", offset: reg::CMAR + reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CCCFGR2", offset: blocks::CCCFGR + reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CCR3", offset: reg::CCR + 2 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CNDTR3", offset: reg::CNDTR + 2 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CPAR3", offset: reg::CPAR + 2 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CMAR3", offset: reg::CMAR + 2 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CCCFGR3", offset: blocks::CCCFGR + 2 * reg::STRIDE, reset: Some(0) },
+];
+
 /// The registers of channels 4 to 7, which a DMA of the STM32F3 has where its
 /// description gives them, with the reset values of RM0316 rev 10 section
 /// 13.6.
@@ -264,6 +288,9 @@ const F3_DMA2_REQUESTS: [&[(&str, &str)]; 5] = [
 /// What differs between the DMAs that share this model.
 #[derive(Clone, Copy, Debug)]
 pub struct Traits {
+    /// Whether the channels have blocks, as the PY32F032's: see
+    /// `blocks`.
+    pub blocks: bool,
     /// After how many items of a block HTIF rises, for the items of the block.
     /// It does not rise for 0.
     pub half: fn(u32) -> u32,
@@ -283,6 +310,7 @@ pub struct Traits {
 impl Traits {
     /// Those of the STM32C0.
     pub const STM32C0: Traits = Traits {
+        blocks: false,
         // The model's choice for an odd number: see the module's documentation.
         half: |items| items.div_ceil(2),
         // Section 11.4.4.
@@ -297,6 +325,7 @@ impl Traits {
 
     /// Those of the STM32F3.
     pub const STM32F3: Traits = Traits {
+        blocks: false,
         // Measured on a revision Y STM32F303RET6 on a NUCLEO-F303RE: a
         // memory-to-memory block of one item leaves DMA_ISR at 0x7. An odd
         // number of more is the model's choice, as on the STM32C0.
@@ -446,7 +475,7 @@ async fn behaviour(cx: Cx<Regs>) {
             regs.transferred(x, bus.cycle, done);
             regs.under_way = None;
             regs.drive_ready(bus);
-            regs.tell_gate(bus);
+            regs.publish_enabled(bus);
             if let Some(routes) = regs.routes(bus) {
                 routes.serving = None;
             }
@@ -569,6 +598,11 @@ struct Channel {
     lines: Vec<usize>,
     /// The cycle from which it may serve its next request.
     ready_from: u64,
+    /// The items of the block under way, which is [`Channel::programmed`] but
+    /// for the last of a DMA with blocks.
+    block: u32,
+    /// What a DMA with blocks has besides.
+    blocks: Option<Blocks>,
 }
 
 impl Channel {
@@ -588,7 +622,27 @@ impl Channel {
         };
         self.enabled()
             && self.ndt != 0
-            && (self.memory_to_memory() || self.lines.iter().any(|&line| requested(line)))
+            && !self.is_suspended()
+            && (self.memory_to_memory()
+                || self.is_in_bulk()
+                || self.lines.iter().any(|&line| requested(line)))
+    }
+
+    /// A block is over, and waits for its flag to be cleared.
+    fn is_suspended(&self) -> bool {
+        self.flags & TCIF != 0 && self.blocks.is_some_and(|blocks| blocks.suspends())
+    }
+
+    /// One request has started a block that is not over.
+    fn is_in_bulk(&self) -> bool {
+        (1..self.block).contains(&self.ndt) && self.blocks.is_some_and(|blocks| blocks.is_bulk())
+    }
+
+    /// Keep the bus from the other channels after an item.
+    fn holds_the_bus(&self) -> bool {
+        self.enabled()
+            && self.ndt != 0
+            && (self.is_in_bulk() || self.blocks.is_some_and(|blocks| blocks.holds_the_bus()))
     }
 
     fn priority(&self) -> u32 {
@@ -631,6 +685,26 @@ impl Channel {
         self.ma = self.cmar;
     }
 
+    /// A block is over at `cycle`, on a DMA with blocks: go on with the next,
+    /// or stop.
+    fn block_end(&mut self, cycle: u64) {
+        let Some(blocks) = &mut self.blocks else { return };
+        let (reloads_pa, reloads_ma) = blocks.reloads();
+        match blocks.next(self.programmed) {
+            Some(items) => {
+                (self.ndt, self.block) = (items, items);
+                self.pa = if reloads_pa { self.cpar } else { self.pa };
+                self.ma = if reloads_ma { self.cmar } else { self.ma };
+            }
+            None => {
+                self.ccr &= !EN;
+                // In circular mode, DMA_CNDTRx has its value again.
+                self.ndt = if self.ccr & CIRC != 0 { self.programmed } else { 0 };
+                self.raise(GIF, cycle);
+            }
+        }
+    }
+
     fn raise(&mut self, flag: u32, cycle: u64) {
         self.flags |= flag;
         self.raised_at[flag.trailing_zeros() as usize] = cycle;
@@ -639,11 +713,14 @@ impl Channel {
     /// Whether an enabled flag has requested the interrupt by `cycle`: from
     /// the cycle after it rose.
     fn interrupt(&self, cycle: u64) -> bool {
-        [(TCIF, TCIE), (HTIF, HTIE), (TEIF, TEIE)].into_iter().any(|(flag, enable)| {
-            self.flags & flag != 0
-                && self.ccr & enable != 0
-                && self.raised_at[flag.trailing_zeros() as usize] < cycle
-        })
+        let raised = |flag: u32| {
+            self.flags & flag != 0 && self.raised_at[flag.trailing_zeros() as usize] < cycle
+        };
+        let enabled = [(TCIF, TCIE), (HTIF, HTIE), (TEIF, TEIE)]
+            .into_iter()
+            .any(|(flag, enable)| self.ccr & enable != 0 && raised(flag));
+        // Without blocks, GIF is none of the channel's flags.
+        enabled || raised(GIF) && self.blocks.is_some_and(|blocks| blocks.interrupts_at_the_end())
     }
 }
 
@@ -670,6 +747,8 @@ pub struct Regs {
     /// The channel whose item was the last, if it is a memory-to-memory
     /// transfer.
     after_memory: Option<usize>,
+    /// The channel that keeps the bus, on a DMA with blocks.
+    holding: Option<usize>,
     /// The channel whose item is under way, from its arbitration to its
     /// last cycle.
     serving: Option<usize>,
@@ -751,9 +830,16 @@ impl Regs {
             gate,
             traits,
             irqs,
-            channels: vec![Channel::default(); channels],
+            channels: vec![
+                Channel {
+                    blocks: traits.blocks.then(Blocks::default),
+                    ..Channel::default()
+                };
+                channels
+            ],
             fixed: false,
             after_memory: None,
+            holding: None,
             serving: None,
             under_way: None,
             peripherals: Target::all(chip, traits.extra_pwr_cycles),
@@ -765,6 +851,9 @@ impl Regs {
     /// and of those the lowest number. After an item of a memory-to-memory
     /// transfer, another channel if one requests (section 11.4.4).
     fn arbitrate(&self, cycle: u64, nets: &Nets) -> Option<usize> {
+        if self.holding.is_some() {
+            return self.holding;
+        }
         let best = |passed: Option<usize>| {
             let channels = self.channels.iter().enumerate();
             let requesting = channels
@@ -807,7 +896,9 @@ impl Regs {
     fn item_under_way(&self, x: usize) -> Serving {
         let channel = &self.channels[x];
         let last = channel.ndt == 1;
-        let left = if last && channel.ccr & CIRC != 0 {
+        let left = if let Some(mut blocks) = channel.blocks.filter(|_| last) {
+            blocks.next(channel.programmed).unwrap_or(0)
+        } else if last && channel.ccr & CIRC != 0 {
             channel.programmed
         } else {
             channel.ndt.saturating_sub(1)
@@ -834,17 +925,27 @@ impl Regs {
         self.after_memory = (self.traits.alternates && channel.memory_to_memory()).then_some(x);
         channel.ready_from = done + 1 + ACKNOWLEDGE;
         let (psize, msize) = channel.sizes();
+        let (pa_falls, ma_falls) = channel.blocks.map_or((false, false), |b| b.goes_down());
+        let moved = |addr: u32, size: Size, falls: bool| {
+            if falls { addr.wrapping_sub(size.bytes()) } else { addr.wrapping_add(size.bytes()) }
+        };
         if channel.ccr & PINC != 0 {
-            channel.pa = channel.pa.wrapping_add(psize.bytes());
+            channel.pa = moved(channel.pa, psize, pa_falls);
         }
         if channel.ccr & MINC != 0 {
-            channel.ma = channel.ma.wrapping_add(msize.bytes());
+            channel.ma = moved(channel.ma, msize, ma_falls);
         }
         channel.ndt -= 1;
-        if channel.programmed - channel.ndt == (self.traits.half)(channel.programmed) {
+        if let Some(blocks) = &mut channel.blocks {
+            blocks.count();
+        }
+        if channel.block - channel.ndt == (self.traits.half)(channel.block) {
             channel.raise(HTIF, cycle);
         }
-        if channel.ndt == 0 {
+        if channel.ndt == 0 && channel.blocks.is_some() {
+            channel.raise(TCIF, cycle);
+            channel.block_end(cycle);
+        } else if channel.ndt == 0 {
             channel.raise(TCIF, cycle);
             // Section 11.4.5: "In circular mode, after the last data
             // transfer, the DMA_CNDTRx register is automatically reloaded".
@@ -853,6 +954,7 @@ impl Regs {
                 channel.restart();
             }
         }
+        self.holding = self.channels[x].holds_the_bus().then_some(x);
     }
 
     /// The item under way is done at `cycle`. Returns how many channels
@@ -867,6 +969,7 @@ impl Regs {
     /// is disabled and TEIF rises (section 11.4.7).
     fn transfer_error(&mut self, x: usize, cycle: u64) {
         self.after_memory = None;
+        self.holding = None;
         self.serving = None;
         let channel = &mut self.channels[x];
         channel.ccr &= !EN;
@@ -877,7 +980,7 @@ impl Regs {
 
     fn isr(&self) -> u32 {
         let flags = self.channels.iter().map(|channel| {
-            let global = if channel.flags != 0 { GIF } else { 0 };
+            let global = if channel.flags != 0 && !self.traits.blocks { GIF } else { 0 };
             channel.flags | global
         });
         flags.enumerate().fold(0, |isr, (x, flags)| isr | flags << (4 * x))
@@ -889,16 +992,20 @@ impl Regs {
         let from = offset.checked_sub(reg::CCR)?;
         let x = usize::try_from(from / reg::STRIDE).ok()?;
         let register = reg::CCR + from % reg::STRIDE;
-        (x < self.channels.len() && register <= reg::CMAR).then_some((x, register))
+        let last = if self.traits.blocks { blocks::CCCFGR } else { reg::CMAR };
+        (x < self.channels.len() && register <= last).then_some((x, register))
     }
 
     fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         if let Some((x, register)) = self.channel_register(offset) {
             let channel = &self.channels[x];
-            return Ok(match register {
-                reg::CCR => channel.ccr,
-                reg::CNDTR => channel.ndt,
-                reg::CPAR => channel.cpar,
+            return Ok(match (register, channel.blocks) {
+                (reg::CCR, Some(blocks)) => blocks.ccr & !EN | channel.ccr & EN,
+                (blocks::CCCFGR, Some(blocks)) => blocks.cccfgr(),
+                (reg::CNDTR, Some(blocks)) if blocks.is_tail() => channel.programmed,
+                (reg::CCR, _) => channel.ccr,
+                (reg::CNDTR, _) => channel.ndt,
+                (reg::CPAR, _) => channel.cpar,
                 _ => channel.cmar,
             });
         }
@@ -921,19 +1028,27 @@ impl Regs {
             let clear = value >> (4 * x) & 0b1111;
             // Section 11.6.2: CGIFx clears every flag of the channel. GIFx is
             // the others' OR, so it clears with the last of them.
-            channel.flags &= if clear & GIF != 0 { 0 } else { !clear };
+            channel.flags &= if clear & GIF != 0 && !self.traits.blocks { 0 } else { !clear };
         }
         Ok(())
     }
 
     fn ccr_write(&mut self, x: usize, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
-        if value & !0x7FFF != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of DMA_CCRx" });
-        }
         let channel = &self.channels[x];
         let old = channel.ccr;
+        let mut blocks = channel.blocks;
+        let (changed, value) = match &mut blocks {
+            Some(blocks) => {
+                let changed = (blocks.ccr ^ value) & !blocks::WHILE_ENABLED;
+                (changed, blocks.ccr_take(value)?)
+            }
+            None if value & !0x7FFF != 0 => {
+                return Err(PeripheralFault::Unmodelled { what: "a reserved bit of DMA_CCRx" });
+            }
+            None => ((old ^ value) & !WHILE_ENABLED, value),
+        };
         let disables = value & EN == 0 && self.traits.rewrites_disabled;
-        if old & EN != 0 && (old ^ value) & !WHILE_ENABLED != 0 && !disables {
+        if old & EN != 0 && changed != 0 && !disables {
             // Section 11.6.3: the fields "must not be written when the channel
             // is enabled".
             return Err(PeripheralFault::Unmodelled {
@@ -952,7 +1067,8 @@ impl Regs {
         }
         let enabling = old & EN == 0 && value & EN != 0;
         if enabling {
-            if value & (MEM2MEM | CIRC) == MEM2MEM | CIRC {
+            let may_circle = blocks.is_some_and(|blocks| !blocks.holds_the_bus());
+            if value & (MEM2MEM | CIRC) == MEM2MEM | CIRC && !may_circle {
                 // Section 11.4.5: "The memory-to-memory mode must not be used
                 // in circular mode."
                 return Err(PeripheralFault::Unmodelled {
@@ -969,8 +1085,8 @@ impl Regs {
         }
         let lines = if enabling && value & MEM2MEM == 0 { self.line(x, cx)? } else { Vec::new() };
         let disabling = old & EN != 0 && value & EN == 0;
-        let transferring =
-            self.serving == Some(x) || channel.memory_to_memory() && channel.ndt != 0;
+        let transferring = self.serving == Some(x)
+            || channel.memory_to_memory() && channel.ndt != 0 && !channel.is_suspended();
         if disabling && transferring {
             // A memory-to-memory channel transfers until its last item.
             return Err(PeripheralFault::Unmodelled {
@@ -985,8 +1101,16 @@ impl Regs {
             channel.restart();
             channel.lines = lines;
             channel.ready_from = 0;
+            channel.block = channel.ndt;
+            blocks.iter_mut().for_each(Blocks::start);
         }
+        channel.blocks = blocks;
         channel.ccr = value;
+        if channel.blocks.is_some() && channel.ndt == 0 {
+            // PY32F032 Reference Manual (Chinese) V0.3 section 11.4.3: hardware
+            // clears EN with nothing to transfer.
+            channel.ccr &= !EN;
+        }
         Ok(())
     }
 
@@ -1086,7 +1210,11 @@ impl Regs {
     /// 13.3.2 has "only one request must be enabled at a time".
     fn acknowledge(&mut self, x: usize, cx: &mut BusCx) -> Result<(), &'static str> {
         let high = |&&line: &&usize| cx.nets.level(self.lines[line].request) == Level::High;
-        let requesting: Vec<_> = self.channels[x].lines.iter().filter(high).copied().collect();
+        let channel = &self.channels[x];
+        if channel.ndt > 1 && channel.blocks.is_some_and(|blocks| blocks.is_bulk()) {
+            return Ok(());
+        }
+        let requesting: Vec<_> = channel.lines.iter().filter(high).copied().collect();
         if requesting.len() > 1 {
             return Err("two DMA requests at once on one channel");
         }
@@ -1116,6 +1244,7 @@ impl Regs {
         let channel = &mut self.channels[x];
         let old = match register {
             reg::CNDTR => channel.ndt,
+            blocks::CCCFGR => channel.blocks.as_ref().map_or(0, Blocks::cccfgr),
             reg::CPAR => channel.cpar,
             _ => channel.cmar,
         };
@@ -1124,7 +1253,8 @@ impl Regs {
                 // Sections 11.6.4 to 11.6.6: "It must not be written when the
                 // channel is enabled".
                 return Err(PeripheralFault::Unmodelled {
-                    what: "a change of DMA_CNDTRx, DMA_CPARx or DMA_CMARx while EN is set",
+                    what: "a change of DMA_CNDTRx, DMA_CPARx, DMA_CMARx or DMA_CCCFGRx while EN is \
+                           set",
                 });
             }
             return Ok(());
@@ -1139,6 +1269,11 @@ impl Regs {
                 channel.ndt = value;
                 channel.programmed = value;
                 channel.stopped = false;
+            }
+            blocks::CCCFGR => {
+                if let Some(blocks) = &mut channel.blocks {
+                    blocks.cccfgr_write(value)?;
+                }
             }
             reg::CPAR => channel.cpar = value,
             _ => channel.cmar = value,
@@ -1227,6 +1362,7 @@ impl Registers for Regs {
     }
 }
 
+mod blocks;
 pub mod f4;
 pub mod u5;
 

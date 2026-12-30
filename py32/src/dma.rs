@@ -32,6 +32,7 @@ use microsim_stm32::dmamux::request_of;
 use microsim_stm32::{Context, Description, PeripheralDescription};
 
 const TRAITS: Traits = Traits {
+    blocks: false,
     half: |items| if items == 1 { 0 } else { items.div_ceil(2) },
     alternates: false,
     error_locks: false,

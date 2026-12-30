@@ -661,7 +661,7 @@ fn changes_while_enabled_are_refused() {
     for bit in [DIR, CIRC, PINC, MINC, 1 << 8, 1 << 10, 1 << 12, MEM2MEM] {
         assert_eq!(b.write(reg::CCR, ccr ^ bit), refused(ccr_refusal), "{bit:#x}");
     }
-    let refusal = "a change of DMA_CNDTRx, DMA_CPARx or DMA_CMARx while EN is set";
+    let refusal = "a change of DMA_CNDTRx, DMA_CPARx, DMA_CMARx or DMA_CCCFGRx while EN is set";
     for (register, value) in [(reg::CNDTR, 1), (reg::CPAR, SOURCE), (reg::CMAR, DESTINATION)] {
         assert_eq!(b.write(register, value + 1), refused(refusal));
         assert_eq!(b.write(register, value), Ok(()));
