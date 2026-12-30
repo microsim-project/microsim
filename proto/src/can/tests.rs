@@ -13,6 +13,8 @@ use microsim_core::sim::{Signal, Sim, TaskCx};
 
 use super::*;
 
+mod flexible;
+
 const CLOCK_HZ: u64 = 10_000_000;
 const TIMING: BitTiming =
     BitTiming { prescaler: 1, before_sample: 15, after_sample: 4, jump_width: 4 };
@@ -35,6 +37,13 @@ struct Station {
     recoveries: Option<u8>,
     pause: u32,
     fragments: Vec<Fragment>,
+    /// What the node has for CAN FD, as the bench starts.
+    flexible: Option<Flexible>,
+    /// How often it heard of a data phase and of an exception, and the
+    /// secondary sample points.
+    data_phases: u32,
+    exceptions: u32,
+    compensated: Vec<u32>,
 }
 
 /// A host that keeps what it hears, and sends a queue of frames until each is
@@ -85,6 +94,18 @@ impl Host for Recorder {
 
     fn damaged(&mut self, fragment: Fragment) {
         self.station.lock().unwrap().fragments.push(fragment);
+    }
+
+    fn data_phase(&mut self) {
+        self.station.lock().unwrap().data_phases += 1;
+    }
+
+    fn exception(&mut self) {
+        self.station.lock().unwrap().exceptions += 1;
+    }
+
+    fn compensated(&mut self, position: u32) {
+        self.station.lock().unwrap().compensated.push(position);
     }
 
     fn counted(&mut self, counters: Counters) {
@@ -169,7 +190,12 @@ impl Bench {
         builder.spawn(move |cx| async move {
             let host = Recorder { cx, station: host, queued };
             let clock = Clock::starting(hz, cx.now());
-            Node::new(cx, connection, clock, TIMING, counters, host).run().await;
+            let flexible = host.station.lock().unwrap().flexible;
+            let node = Node::new(cx, connection, clock, TIMING, counters, host);
+            match flexible {
+                Some(flexible) => node.with_flexible(flexible).run().await,
+                None => node.run().await,
+            }
         });
         Handle { station, queued }
     }

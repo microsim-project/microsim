@@ -1,9 +1,12 @@
-//! CAN 2.0: what the controllers of chips and the nodes of a test bench share
-//! to take part in the traffic of a bus.
+//! CAN 2.0 and CAN FD: what the controllers of chips and the nodes of a test
+//! bench share to take part in the traffic of a bus.
 //!
 //! Written from Robert Bosch's CAN Specification 2.0 of September 1991, whose
 //! part B has frames in the Standard Format and the Extended Format. The
-//! sections cited are those of part B. CAN FD is not modelled.
+//! sections cited are those of part B. CAN FD is from Bosch's CAN with Flexible
+//! Data-Rate, version 1.0 of April 17th, 2012, whose sections are cited as
+//! "CAN FD section 8", and its CRC field as ISO 11898-1:2015 has it from an
+//! article by Bosch's Arthur Mutter in the CAN Newsletter 1/2015.
 //!
 //! # The bus
 //!
@@ -35,6 +38,15 @@
 //! are too far apart, or whose bit rates differ, therefore get errors as on
 //! hardware. These are part of the protocol, and not findings.
 //!
+//! # CAN FD
+//!
+//! A node takes part in CAN FD [`with_flexible`](Node::with_flexible). Its
+//! frames have up to 64 bytes, and can have a data phase at a higher bit rate,
+//! with bits of [`Flexible::data`]. A transmitter then checks its bits against
+//! the bus within the shorter bit, unless it compensates the transceiver's
+//! delay. In a frame that does not switch the rate, the data phase is as the
+//! rest: the transmitter resynchronises, and does not compensate.
+//!
 //! # Inside a chip
 //!
 //! A [`Node`] runs as a task, or inside a chip as part of an `async`
@@ -44,15 +56,19 @@
 // TODO: measure on hardware: how a controller's input lags the bus by its
 // synchroniser, and whether it takes three samples of a bit.
 
+use std::collections::VecDeque;
 use std::pin::{Pin, pin};
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Builder, Clock, Time, first};
 
+pub use self::flexible::{Compensation, CrcField, Flexible};
+use self::frame::Bits;
 pub use self::frame::{Fragment, Frame, Id};
 use crate::Context;
 
+mod flexible;
 mod frame;
 
 #[cfg(test)]
@@ -326,6 +342,20 @@ pub trait Host: Send {
         let _ = fragment;
     }
 
+    /// The frame under way has switched to the higher bit rate of CAN FD. It
+    /// has it until the CRC delimiter, or an error.
+    fn data_phase(&mut self) {}
+
+    /// The node takes a frame with a recessive reserved bit after FDF as a
+    /// protocol exception: see [`Flexible::has_exceptions`].
+    fn exception(&mut self) {}
+
+    /// The secondary sample point of the frame of CAN FD that the node sends is
+    /// at `position`, in the quanta of [`Compensation`].
+    fn compensated(&mut self, position: u32) {
+        let _ = position;
+    }
+
     /// The error counters have changed. With them the node may have become
     /// error passive or bus off, or ended being so.
     fn counted(&mut self, counters: Counters) {
@@ -367,7 +397,22 @@ pub struct Node<C, H> {
     host: H,
     connection: Connection,
     clock: Clock,
+    /// The timing of the bits under way.
     timing: BitTiming,
+    /// That of all bits but those of a data phase at a higher rate.
+    nominal: BitTiming,
+    flexible: Option<Flexible>,
+    /// The frame under way is in a data phase at a higher rate.
+    is_fast: bool,
+    /// Measure the transceiver's delay with the next bit.
+    measures: Option<Compensation>,
+    /// The cycles of `clock` from the start of a bit to the secondary sample
+    /// point, once they are known for the frame that the node sends.
+    secondary: Option<u64>,
+    /// The bits to compare at a secondary sample point, and when.
+    checks: VecDeque<(Time, bool)>,
+    /// The first bit sent that was another there.
+    mismatch: Option<bool>,
     /// The edge of `clock` that the quanta count from.
     origin: u64,
     /// The quantum at which the next bit starts.
@@ -410,6 +455,13 @@ impl<C: Context, H: Host> Node<C, H> {
             connection,
             clock,
             timing,
+            nominal: timing,
+            flexible: None,
+            is_fast: false,
+            measures: None,
+            secondary: None,
+            checks: VecDeque::new(),
+            mismatch: None,
             origin,
             next: 0,
             last: RECESSIVE,
@@ -418,6 +470,24 @@ impl<C: Context, H: Host> Node<C, H> {
             transmitted: false,
             driven: RECESSIVE,
         }
+    }
+
+    /// The same node, but one that takes part in CAN FD: it can send frames of
+    /// it, and receives them. One without takes the bit FDF as reserved, and
+    /// signals errors in such frames.
+    ///
+    /// # Panics
+    ///
+    /// If the data phase has a prescaler or a segment of 0, or the compensation
+    /// has a quantum of 0.
+    #[must_use]
+    pub fn with_flexible(mut self, flexible: Flexible) -> Node<C, H> {
+        let BitTiming { prescaler, before_sample, after_sample, .. } = flexible.data;
+        assert!(prescaler > 0 && before_sample > 0 && after_sample > 0, "a segment of no length");
+        let has_quantum = flexible.compensation.is_none_or(|by| by.quantum > 0);
+        assert!(has_quantum, "a quantum of no length");
+        self.flexible = Some(flexible);
+        self
     }
 
     /// Take part in the traffic: first wait for the bus to be recessive for 11
@@ -445,15 +515,40 @@ impl<C: Context, H: Host> Node<C, H> {
     // ---- bits ----
 
     fn time_of(&self, quantum: u64) -> Time {
-        self.clock.time_of_edge(self.origin + quantum * u64::from(self.timing.prescaler))
+        self.clock.time_of_edge(self.cycle_of(quantum))
+    }
+
+    /// The cycle of `clock` that is under way.
+    fn cycle(&self) -> u64 {
+        let now = self.cx.now();
+        let edge = self.clock.edge_at_or_after(now);
+        if self.clock.time_of_edge(edge) > now { edge - 1 } else { edge }
     }
 
     /// The quantum that is under way.
     fn quantum(&self) -> u64 {
-        let now = self.cx.now();
-        let edge = self.clock.edge_at_or_after(now);
-        let edge = if self.clock.time_of_edge(edge) > now { edge - 1 } else { edge };
-        (edge - self.origin) / u64::from(self.timing.prescaler)
+        (self.cycle() - self.origin) / u64::from(self.timing.prescaler)
+    }
+
+    /// The edge of `clock` at which `quantum` starts.
+    fn cycle_of(&self, quantum: u64) -> u64 {
+        self.origin + quantum * u64::from(self.timing.prescaler)
+    }
+
+    /// Go on with `timing` from the sample point of the last bit, which is now
+    /// (CAN FD section 8).
+    fn retime(&mut self, timing: BitTiming) {
+        self.origin = self.cycle_of(self.next - u64::from(self.timing.after_sample));
+        self.timing = timing;
+        self.next = timing.after_sample.into();
+    }
+
+    /// Return from the higher bit rate, if the node is at it.
+    fn rate_restore(&mut self) {
+        if std::mem::take(&mut self.is_fast) {
+            self.retime(self.nominal);
+        }
+        self.checks.clear();
     }
 
     fn drive(&mut self, bit: bool) {
@@ -485,10 +580,18 @@ impl<C: Context, H: Host> Node<C, H> {
     /// With `hard`, an edge starts the bit anew, however far off it is. The
     /// node resynchronises once at most from one sample point to the next, and
     /// only if it sampled the last bit as recessive (section 10). While it
-    /// sends a dominant bit, a late edge is its own, which it passes over.
+    /// sends a dominant bit, a late edge is its own, which it passes over. "A
+    /// Transmitter shall not resynchronize while it transmits in the CAN FD
+    /// DATA-PHASE" (CAN FD section 8).
     async fn bit(&mut self, bit: bool, hard: bool) -> bool {
+        let sends_fast = self.is_fast && self.transmits;
+        if let Some(position) = self.secondary
+            && sends_fast
+        {
+            return self.bit_compensated(bit, position).await;
+        }
         let limit = if hard { u64::MAX } else { self.timing.jump_width.into() };
-        let mut synchronises = self.last == RECESSIVE;
+        let mut synchronises = self.last == RECESSIVE && !sends_fast;
         if synchronises && let Some(edge) = self.edge_before(self.next).await {
             self.next -= (self.next - edge).min(limit);
             synchronises = false;
@@ -503,10 +606,77 @@ impl<C: Context, H: Host> Node<C, H> {
         {
             self.next += edge.saturating_sub(self.next).min(limit);
         }
-        self.cx.until(self.time_of(self.next + to_sample)).await;
+        let sample = self.time_of(self.next + to_sample);
+        if let Some(compensation) = self.measures.take() {
+            self.delay_measure(compensation, sample).await;
+        }
+        self.cx.until(sample).await;
         self.next += u64::from(self.timing.quanta());
         self.last = if mode.hears_itself() { bit } else { self.sample() };
         self.last
+    }
+
+    /// Send a bit of the data phase that is compared at the secondary sample
+    /// point, `position` cycles from its start. What was compared until the
+    /// sample point is in `mismatch`.
+    async fn bit_compensated(&mut self, bit: bool, position: u64) -> bool {
+        self.check_until(self.time_of(self.next)).await;
+        self.drive(bit);
+        let at = self.clock.time_of_edge(self.cycle_of(self.next) + position);
+        self.checks.push_back((at, bit));
+        let to_sample = 1 + u64::from(self.timing.before_sample);
+        self.check_until(self.time_of(self.next + to_sample)).await;
+        self.next += u64::from(self.timing.quanta());
+        self.last = bit;
+        bit
+    }
+
+    /// Wait until `time`, and compare the bits whose secondary sample point
+    /// comes before.
+    async fn check_until(&mut self, time: Time) {
+        while let Some(&(at, sent)) = self.checks.front()
+            && at <= time
+        {
+            self.cx.until(at).await;
+            if self.sample() != sent {
+                self.mismatch.get_or_insert(sent);
+            }
+            self.checks.pop_front();
+        }
+        self.cx.until(time).await;
+    }
+
+    /// Measure how long the edge that the node has just sent takes to come
+    /// back, until `end`, the sample point (CAN FD section 8.1). A window that
+    /// is still open then ends there.
+    async fn delay_measure(&mut self, compensation: Compensation, end: Time) {
+        let Compensation { quantum, offset, least, most } = compensation;
+        let start = self.cycle_of(self.next);
+        let quantum = u64::from(quantum);
+        let least = u64::from(least.saturating_sub(offset));
+        let hears_itself = self.host.mode().hears_itself();
+        let delay = loop {
+            let passed = (self.cycle() - start) / quantum;
+            let is_back = self.cx.level(self.connection.rx) == Level::Low;
+            if hears_itself {
+                break least;
+            }
+            let now = self.cx.now();
+            if is_back && (passed >= least || now >= end) {
+                break passed.max(least);
+            }
+            let earliest = self.clock.time_of_edge(start + least * quantum);
+            let until = if is_back { earliest.min(end) } else { end };
+            if now >= end {
+                // The sample is an error.
+                return;
+            }
+            self.cx.within(until - now, self.cx.changed(self.connection.rx)).await;
+        };
+        let position = (delay + u64::from(offset)).min(most.into());
+        self.host.compensated(position as u32);
+        // The node hears the bits as it sends them.
+        self.secondary = (!hears_itself).then_some(position * quantum);
     }
 
     /// The level of the bus. One that floats, or that nobody knows, reads as
@@ -642,6 +812,9 @@ impl<C: Context, H: Host> Node<C, H> {
     /// Take note of an error, which costs a transmitter `transmitter` errors,
     /// and a receiver `receiver`.
     fn fail(&mut self, kind: ErrorKind, transmitter: u8, receiver: u8) -> Next {
+        // "CAN FD ERROR FRAMES [...] are transmitted with the NOMINAL BIT RATE"
+        // (CAN FD section 8).
+        self.rate_restore();
         let passive = self.counters.is_passive();
         self.host.event(Event::Error { kind, transmits: self.transmits });
         self.add(if self.transmits { transmitter } else { receiver });
@@ -718,95 +891,197 @@ impl<C: Context, H: Host> Node<C, H> {
     /// Take part in a frame, `sending` it, or receiving it with `None`. `start`
     /// is the sample of its SOF.
     async fn message(&mut self, sending: Option<Frame>, start: bool) -> Next {
+        let is_passive = self.counters.is_passive();
+        let sending = sending.map(|frame| {
+            assert!(self.flexible.is_some() || !frame.is_flexible(), "a node without CAN FD");
+            if frame.is_flexible() && is_passive { frame.with_passive_sender() } else { frame }
+        });
         let mut bits = vec![DOMINANT];
-        let next = self.message_of(&mut bits, sending, start).await;
+        let next = self.message_of(&mut bits, sending, start).await.unwrap_or_else(|next| next);
         if !self.transmits && matches!(next, Next::Error { .. } | Next::Exception) {
-            self.host.damaged(Fragment::of(&bits));
+            self.host.damaged(self.known(&bits).fragment());
         }
         next
     }
 
-    /// The same. `bits` has those of the frame so far, without stuff bits.
+    /// What the bits of a frame so far, without stuff bits, are to the node.
+    fn known<'a>(&self, bits: &'a [bool]) -> Bits<'a> {
+        Bits { bits, has_flexible: self.flexible.is_some() }
+    }
+
+    /// The same. `bits` has those of the frame so far, without stuff bits. An
+    /// error or an exception is an `Err`.
     async fn message_of(
         &mut self,
         bits: &mut Vec<bool>,
         mut sending: Option<Frame>,
         start: bool,
-    ) -> Next {
+    ) -> Result<Next, Next> {
         self.transmits = sending.is_some();
         self.transmitted = false;
         self.host.event(Event::Started { transmits: self.transmits });
         if start == RECESSIVE {
-            return self.error(ErrorKind::Bit { recessive: false });
+            return Err(self.error(ErrorKind::Bit { recessive: false }));
         }
         let mut outgoing = sending.map(|frame| frame.bits()).unwrap_or_default();
-        let (mut last, mut equal) = (DOMINANT, 1);
+        // The bits with stuff bits, of which `equal` at the end are equal.
+        let (mut stuffed, mut stuff_bits, mut equal) = (vec![DOMINANT], 0, 1);
         // The part with stuff bits: section 6.
         loop {
+            let known = self.known(bits);
             let is_stuffed = equal == STUFFED_AFTER;
-            if !is_stuffed && bits.len() >= frame::length(bits) {
+            let is_whole = bits.len() >= known.stuffed_length();
+            // The CRC field of CAN FD starts with a stuff bit anyway.
+            if is_whole && (known.is_flexible() || !is_stuffed) {
                 break;
             }
-            let arbitrates = frame::arbitrates(bits);
+            let last = stuffed[stuffed.len() - 1];
+            let arbitrates = known.arbitrates();
             let bit = match (self.transmits, is_stuffed) {
                 (false, _) => RECESSIVE,
                 (true, true) => !last,
                 (true, false) => outgoing[bits.len()],
             };
-            let sample = self.bit(bit, false).await;
+            // "HARD SYNCHRONIZATION is also performed at the recessive to
+            // dominant edge from EDL to r0" (CAN FD section 8).
+            let is_reserved = known.ends_with_fdf();
+            if is_reserved && self.transmits {
+                self.measures = self.flexible.and_then(|flexible| flexible.compensation);
+            }
+            let sample = self.bit(bit, is_reserved && !self.transmits).await;
+            self.compared()?;
             if self.transmits && sample != bit {
                 if !(arbitrates && bit == RECESSIVE) {
-                    return self.error(ErrorKind::Bit { recessive: bit });
+                    return Err(self.error(ErrorKind::Bit { recessive: bit }));
                 }
                 if is_stuffed {
                     // Section 8, exception 2 of rule 3.
-                    return self.fail(ErrorKind::Stuff, 0, 0);
+                    return Err(self.fail(ErrorKind::Stuff, 0, 0));
                 }
                 (self.transmits, sending) = (false, None);
                 outgoing.clear();
                 self.host.event(Event::ArbitrationLost { position: (bits.len() - 1) as u8 });
             }
             if is_stuffed && sample == last {
-                return self.error(ErrorKind::Stuff);
+                return Err(self.error(ErrorKind::Stuff));
             }
             equal = if sample == last { equal + 1 } else { 1 };
-            last = sample;
-            if !is_stuffed {
+            stuffed.push(sample);
+            if is_stuffed {
+                stuff_bits += 1;
+            } else {
                 bits.push(sample);
+                self.flexible_control(bits)?;
             }
         }
+        let known = self.known(bits);
+        let is_flexible = known.is_flexible();
+        let mut is_intact = true;
+        if let Some(flexible) = self.flexible
+            && is_flexible
+        {
+            let bytes = known.fragment().bytes().len();
+            let field = flexible::crc_field(flexible.crc, bytes, &stuffed, stuff_bits);
+            is_intact = self.crc_field(&field, stuffed[stuffed.len() - 1]).await?;
+        }
         // A receiver's, unless the CRC sequence is wrong.
-        let received = sending.or_else(|| Frame::from_bits(bits));
-        self.end_of_message(received).await
+        let received = sending.or_else(|| known.frame().filter(|_| is_intact));
+        self.end_of_message(received, is_flexible).await
+    }
+
+    /// An error, if a bit was another at its secondary sample point.
+    fn compared(&mut self) -> Result<(), Next> {
+        match self.mismatch.take() {
+            Some(recessive) => Err(self.error(ErrorKind::Bit { recessive })),
+            None => Ok(()),
+        }
+    }
+
+    /// Do what the last bit of `bits` asks for if it is res or BRS of a frame
+    /// of CAN FD (CAN FD sections 3.2.1 and 8).
+    fn flexible_control(&mut self, bits: &[bool]) -> Result<(), Next> {
+        let Some(flexible) = self.flexible else { return Ok(()) };
+        let known = self.known(bits);
+        if known.last_res() == Some(RECESSIVE) {
+            if !flexible.has_exceptions {
+                return Err(self.error(ErrorKind::Form));
+            }
+            self.host.exception();
+            return Err(Next::Exception);
+        }
+        if known.last_brs() == Some(RECESSIVE) {
+            self.retime(flexible.data);
+            self.is_fast = true;
+            self.host.data_phase();
+        }
+        Ok(())
+    }
+
+    /// Send the CRC field of a frame of CAN FD, which is `field`, or compare
+    /// what arrives with it. `last` is the bit before it.
+    async fn crc_field(&mut self, field: &[bool], mut last: bool) -> Result<bool, Next> {
+        let mut is_intact = true;
+        for (index, &expected) in field.iter().enumerate() {
+            let bit = if self.transmits { expected } else { RECESSIVE };
+            let sample = self.bit(bit, false).await;
+            self.compared()?;
+            if self.transmits && sample != bit {
+                return Err(self.error(ErrorKind::Bit { recessive: bit }));
+            }
+            if flexible::is_fixed(index) && sample == last {
+                // A form error by CAN FD section 6.1, and by RM0456 rev 7
+                // section 70.4.13. CAN FD section 5 has it as a stuff error.
+                return Err(self.error(ErrorKind::Form));
+            }
+            is_intact &= sample == expected;
+            last = sample;
+        }
+        Ok(is_intact)
     }
 
     /// Take part in a frame from the CRC delimiter on. `frame` is what was sent
     /// so far, or `None` in a receiver that found the CRC sequence wrong.
-    async fn end_of_message(&mut self, frame: Option<Frame>) -> Next {
+    ///
+    /// In CAN FD the delays of the bus may have the acknowledgement start a bit
+    /// late, and be two bits long (CAN FD section 3.2.1).
+    async fn end_of_message(
+        &mut self,
+        frame: Option<Frame>,
+        is_flexible: bool,
+    ) -> Result<Next, Next> {
         let sent = ErrorKind::Bit { recessive: true };
         let form = if self.transmits { sent } else { ErrorKind::Form };
-        if self.bit(RECESSIVE, false).await == DOMINANT {
-            return self.error(form);
+        let delimiter = self.bit(RECESSIVE, false).await;
+        self.compared()?;
+        if delimiter == DOMINANT {
+            return Err(self.error(form));
         }
+        self.rate_restore();
         let mode = self.host.mode();
         let acknowledges = match self.transmits {
             true => mode.acknowledges_itself,
             false => frame.is_some() && !mode.silent,
         };
-        let is_dominant = self.bit(!acknowledges, false).await == DOMINANT;
+        let mut is_dominant = self.bit(!acknowledges, false).await == DOMINANT;
+        // Whether the ACK DELIMITER was the last bit.
+        let mut is_delimited = false;
+        if is_flexible && !is_dominant && !acknowledges {
+            is_dominant = self.bit(RECESSIVE, false).await == DOMINANT;
+            is_delimited = !is_dominant;
+        }
         let acknowledged = is_dominant || self.transmits && mode.hears_itself();
         if !acknowledged && self.transmits {
             // Section 8, exception 1 of rule 3.
             if self.counters.is_passive() {
-                return match self.fail(ErrorKind::Acknowledgement, 0, 0) {
+                return Err(match self.fail(ErrorKind::Acknowledgement, 0, 0) {
                     Next::Error { passive, .. } => Next::Error { passive, if_dominant: true },
                     next => next,
-                };
+                });
             }
-            return self.error(ErrorKind::Acknowledgement);
+            return Err(self.error(ErrorKind::Acknowledgement));
         }
         if !acknowledged && acknowledges {
-            return self.error(ErrorKind::Bit { recessive: false });
+            return Err(self.error(ErrorKind::Bit { recessive: false }));
         }
         if !self.transmits && frame.is_some() {
             // Section 8, rule 8, which allows 119 to 127 after a count above
@@ -815,20 +1090,27 @@ impl<C: Context, H: Host> Node<C, H> {
                 counters.receive = counters.receive.saturating_sub(1).min(PASSIVE as u8 - 1);
             });
         }
-        if self.bit(RECESSIVE, false).await == DOMINANT {
-            return self.error(form);
+        if !is_delimited {
+            let mut delimiter = self.bit(RECESSIVE, false).await;
+            if is_flexible && delimiter == DOMINANT {
+                delimiter = self.bit(RECESSIVE, false).await;
+            }
+            if delimiter == DOMINANT {
+                return Err(self.error(form));
+            }
         }
         let Some(frame) = frame else {
             // "Transmission of an ERROR FLAG starts at the bit following the
             // ACK DELIMITER" (section 7.2).
-            return self.error(ErrorKind::Crc);
+            return Err(self.error(ErrorKind::Crc));
         };
         for bit in 1..=END_OF_FRAME {
             let is_last = bit == END_OF_FRAME;
             if self.bit(RECESSIVE, false).await == DOMINANT {
                 // The last bit is "don't care" to a receiver, which takes a
                 // dominant one as overload (sections 3.2.4 and 5).
-                return if is_last && !self.transmits { Next::Overload } else { self.error(form) };
+                let is_overload = is_last && !self.transmits;
+                return if is_overload { Ok(Next::Overload) } else { Err(self.error(form)) };
             }
             if !self.transmits && bit == END_OF_FRAME - 1 {
                 self.host.event(Event::Received(frame));
@@ -839,6 +1121,6 @@ impl<C: Context, H: Host> Node<C, H> {
             self.transmitted = true;
             self.host.event(Event::Transmitted);
         }
-        Next::Interframe
+        Ok(Next::Interframe)
     }
 }
