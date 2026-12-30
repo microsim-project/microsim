@@ -11,6 +11,8 @@ What changes for users of `microsim-desc`.
   shares, so that their registers may overlap.
 - Breaking: `AvrCore` has a new field, `vector_words`, and `[core.avr]` a key of
   the same name: how many words an interrupt vector takes.
+- Breaking: `AvrCore` has a new field, `spm_ignores_other_commands`, and
+  `[core.avr]` a key of the same name: whether SPMCSR ignores what is no command.
 - Breaking: `Register` has a new field, `fields`, and the registers of a kind and
   of `[shared]` a key of the same name: names for some of their bits.
 - Needs Rust 1.95 or later. It was 1.91.

@@ -136,6 +136,17 @@ pub const REGISTERS: [ModelledRegister; 5] = [
     ModelledRegister { name: "UDR{n}", bytes: &[UDR0], reset: Some(0) },
 ];
 
+/// The same of a USART without a number, whose UBRRL and UBRRH may be apart
+/// (doc8246B section 14.10).
+pub const UNNUMBERED: [ModelledRegister; 6] = [
+    ModelledRegister { name: "UCSRA", bytes: &[UCSR0A], reset: Some(UDRE as u32) },
+    ModelledRegister { name: "UCSRB", bytes: &[UCSR0B], reset: Some(0) },
+    ModelledRegister { name: "UCSRC", bytes: &[UCSR0C], reset: Some(FRAME_8N1 as u32) },
+    ModelledRegister { name: "UBRRL", bytes: &[UBRR0L], reset: Some(0) },
+    ModelledRegister { name: "UBRRH", bytes: &[UBRR0H], reset: Some(0) },
+    ModelledRegister { name: "UDR", bytes: &[UDR0], reset: Some(0) },
+];
+
 /// The register of a USART with flow control, besides [`REGISTERS`].
 pub const FLOW_CONTROL: ModelledRegister =
     ModelledRegister { name: "UCSR{n}D", bytes: &[UCSR0D], reset: Some(0) };

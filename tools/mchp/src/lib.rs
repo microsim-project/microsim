@@ -1,11 +1,13 @@
-//! Microchip's simulator cores for the ATmega168P, the ATmega2560 and the
-//! ATtiny24A, 44A and 84A, as references to compare Microsim against.
+//! Microchip's simulator cores for the ATmega168P, the ATmega2560, the
+//! ATtiny24A, 44A and 84A and the ATtiny2313A and 4313, as references to
+//! compare Microsim against.
 //!
 //! The cores are `libatmega168p.so` and `libatmega256.so` from Microchip's
-//! ATmega_DFP pack and `libattiny84a.so` from its ATtiny_DFP pack, in the
-//! `resources` submodule. The second models the ATmega1280, 2560 and 2561, by
-//! the name it is given, and the third the three ATtiny. Each is a Verilator or
-//! Carbon model, compiled from Microchip's hardware description of the chip,
+//! ATmega_DFP pack and `libattiny84a.so` and `libattiny4313.so` from its
+//! ATtiny_DFP pack, in the `resources` submodule. The second models the
+//! ATmega1280, 2560 and 2561, by the name it is given, the third the first
+//! three ATtiny and the fourth the other two. Each is a Verilator or Carbon
+//! model, compiled from Microchip's hardware description of the chip,
 //! with a debugger's interface around it. They ship without a header. What this
 //! crate calls was worked out from the 168P's library's exported symbols and
 //! its machine code, and checked by running programs on it.
@@ -66,9 +68,9 @@ const ATMEGA256: &str = "ATmega_DFP/simulator/linux64/libatmega256.so";
 /// A Carbon model needs `libcarbon5.so`, which has no SONAME, from beside
 /// it. As shipped, its RPATH names a directory on Microchip's build machine.
 /// The copy of the ATmega2560's in `resources` has it patched to `$ORIGIN`. The
-/// ATtiny84A's has not: it takes the `libcarbon5.so` that the ATmega2560's has
+/// ATtiny's have not: they take the `libcarbon5.so` that the ATmega2560's has
 /// loaded, which is the same file.
-const CORES: [Core; 3] = [
+const CORES: [Core; 4] = [
     Core {
         library: "ATmega_DFP/simulator/linux64/libatmega168p.so",
         after: None,
@@ -87,6 +89,12 @@ const CORES: [Core; 3] = [
         library: "ATtiny_DFP/simulator/linux64/libattiny84a.so",
         after: Some(ATMEGA256),
         devices: &["ATtiny24A", "ATtiny44A", "ATtiny84A"],
+        methods: CARBON,
+    },
+    Core {
+        library: "ATtiny_DFP/simulator/linux64/libattiny4313.so",
+        after: Some(ATMEGA256),
+        devices: &["ATtiny2313A", "ATtiny4313"],
         methods: CARBON,
     },
 ];
@@ -249,6 +257,16 @@ impl Model {
     /// A model of an ATtiny84A, held in reset until [`Model::reset`].
     pub fn attiny84a() -> Result<Model, Error> {
         Model::new("ATtiny84A")
+    }
+
+    /// A model of an ATtiny2313A, held in reset until [`Model::reset`].
+    pub fn attiny2313a() -> Result<Model, Error> {
+        Model::new("ATtiny2313A")
+    }
+
+    /// A model of an ATtiny4313, held in reset until [`Model::reset`].
+    pub fn attiny4313() -> Result<Model, Error> {
+        Model::new("ATtiny4313")
     }
 
     /// A model of one of the devices the cores cover.

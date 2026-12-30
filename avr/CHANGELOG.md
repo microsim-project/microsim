@@ -14,6 +14,9 @@ What changes for users of `microsim-avr`.
 - Adds the ATtiny13A, in `attiny13a`, with its port, external interrupts, EEPROM,
   Timer/Counter0, watchdog, ADC, analog comparator and self-programming. A write
   of its EEPROM below 1.9 V, which its errata say might fail, is a finding.
+- Adds the ATtiny2313A and ATtiny4313, in `attiny2313a` and `attiny4313`, with
+  their ports, external interrupts, EEPROM, Timer/Counter0 and 1, watchdog,
+  USART, USI, analog comparator and self-programming.
 - Adds the ATtiny24A, ATtiny44A and ATtiny84A, in `attiny24a`, `attiny44a` and
   `attiny84a`, with their ports, external interrupts, EEPROM, Timer/Counter0 and
   1, watchdog, ADC, analog comparator, USI and self-programming.
@@ -25,8 +28,8 @@ What changes for users of `microsim-avr`.
   none.
 - Breaking: `cpu::Config` has `long_jumps`, whether the core has JMP and CALL, and
   `sph`, whether the stack pointer has a high byte.
-- `Device::new` takes chips without a boot loader section, and six more clock
-  sources in `cksel`: `crystal`, `low_frequency_crystal_by_sut`, `pll`,
+- `Device::new` takes chips without a boot loader section, and seven more clock
+  sources in `cksel`: `crystal`, `low_frequency_crystal_by_sut`, `pll`, `rc_4m`,
   `rc_4800k`, `rc_9600k`, and `attiny15`, which is refused as not modelled.
 - `Config::fuse` and `fuse_set` also set a whole fuse byte, by the names `LOW`,
   `HIGH` and `EXTENDED`, and `fuse_value` reads one.

@@ -982,6 +982,12 @@ impl Memory {
                     what: "a read of the RC oscillator's calibration byte at 6.4 MHz",
                 });
             }
+            // Doc8246B table 20-6.
+            (spm::Row::Signature, 3) if self.device.clocks.has_4_mhz() => {
+                return Err(ComponentFault::Unmodelled {
+                    what: "a read of the RC oscillator's calibration byte at 4 MHz",
+                });
+            }
             (spm::Row::Signature, z) => match self.device.serial_number {
                 Some((first, last)) if (first..=last).contains(&z) => {
                     let byte = self.unique_id.get((z - first) as usize);
@@ -1836,7 +1842,9 @@ fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 3] {
             }
             Model::Ac { ain0, negatives, .. } => {
                 pins[1][0] = Some(*ain0);
-                pins[1][1..7].copy_from_slice(&negatives.map(Some));
+                for (bit, pin) in pins[1][1..].iter_mut().zip(negatives) {
+                    *bit = Some(*pin);
+                }
             }
             _ => {}
         }
@@ -1962,12 +1970,12 @@ impl Triggers {
 }
 
 /// The nets of the comparator that is not part of the ADC, its crossing, and
-/// the nets of its negative inputs, AIN1 to AIN6.
+/// the nets of its negative inputs, AIN1 on.
 fn comparator_wires(
     device: &Device,
     names: &BTreeMap<String, NetId>,
     sim: &mut Builder,
-) -> (comparator::Wires, [NetId; 6]) {
+) -> (comparator::Wires, Vec<NetId>) {
     let planned = device.models.iter().find(|planned| matches!(planned.model, Model::Ac { .. }));
     let Some(Model::Ac { ain0, negatives, .. }) = planned.map(|planned| &planned.model) else {
         unreachable!("the chip has a model of the comparator");
@@ -1975,7 +1983,7 @@ fn comparator_wires(
     let gnd = sim.rails(sim.component()).expect("a chip is built on its rails").gnd;
     let crossing = sim.nets_mut().crossing_add_movable(gnd, gnd, 1.0, Time::ZERO);
     let net = |pin: &Pin| names[&port_pin_name(pin)];
-    (comparator::Wires { ain0: net(ain0), crossing, gnd }, negatives.map(|pin| net(&pin)))
+    (comparator::Wires { ain0: net(ain0), crossing, gnd }, negatives.iter().map(net).collect())
 }
 
 /// Such as `PB5`.
@@ -2422,7 +2430,7 @@ struct Wiring<'a> {
     triggers: Triggers,
     /// The comparator's nets and its negative inputs, if it is not part of
     /// the ADC, and its bandgap reference and propagation delay.
-    comparator: Option<((comparator::Wires, [NetId; 6]), comparator::Parameters)>,
+    comparator: Option<((comparator::Wires, Vec<NetId>), comparator::Parameters)>,
     /// See [`comparator_capture`].
     capture: Option<(comparator::Capture, timer16::Comparator)>,
     /// See [`tosc_pins`].
@@ -2835,7 +2843,7 @@ fn model_add(
         }
         Model::Ac { layout, vector, .. } => {
             let ((wires, negatives), parameters) =
-                wiring.comparator.expect("the comparator is wired");
+                wiring.comparator.clone().expect("the comparator is wired");
             let capture = wiring.capture.map(|(capture, _)| capture);
             let ac = comparator::placed(
                 layout.clone(),
@@ -2857,8 +2865,8 @@ fn model_add(
             let int = int.map(|pin| pin.as_ref().map(|pin| wiring.input(pin)));
             let mut pins =
                 exint::Pins { int, pcint: [[None; 8]; exint::GROUPS], clock: wiring.clock };
-            for (index, pin) in pcint {
-                pins.pcint[*index as usize / 8][*index as usize % 8] = Some(wiring.input(pin));
+            for (place, pin) in pcint {
+                pins.pcint[*place as usize / 8][*place as usize % 8] = Some(wiring.input(pin));
             }
             let [intf0, pcif0] = ["INTF0", "PCIF"].map(|flag| wiring.triggers.of_flag(flag));
             let triggers = exint::Triggers { intf0, pcif0 };

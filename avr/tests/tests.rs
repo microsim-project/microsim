@@ -17,6 +17,7 @@ mod atmega48_description;
 mod atmega640_description;
 mod atmega8u2_description;
 mod attiny13a_description;
+mod attiny2313a_description;
 mod attiny24a_description;
 mod attiny25_description;
 mod attiny_usi;

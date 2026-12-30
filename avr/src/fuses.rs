@@ -144,6 +144,11 @@ pub(crate) enum Source {
     /// The same, divided by 2: "the only difference between 4.8 MHz and 9.6 MHz
     /// mode is an internal clock divider".
     Rc4800k,
+    /// The calibrated internal RC oscillator at 4 MHz, on a chip where CKSEL
+    /// selects that too: doc8246B section 6.2.3. The model has it at half the 8
+    /// MHz, as the hardware loads the calibration for that.
+    // TODO: measure on hardware how far off half it is.
+    Rc4m,
     /// The PLL on the calibrated internal RC oscillator, divided by 4:
     /// doc2586Q section 6.2.2.
     Pll,
@@ -205,6 +210,11 @@ impl Clocks {
         })
     }
 
+    /// Whether a value of CKSEL selects the RC oscillator at 4 MHz.
+    pub fn has_4_mhz(&self) -> bool {
+        self.sources.contains(&Source::Rc4m)
+    }
+
     /// Whether a value of CKSEL selects the RC oscillator at 6.4 MHz.
     pub fn has_attiny15(&self) -> bool {
         self.sources.contains(&Source::Attiny15)
@@ -219,6 +229,7 @@ impl Source {
             "rc" => Source::Rc,
             "rc_9600k" => Source::Rc9600k,
             "rc_4800k" => Source::Rc4800k,
+            "rc_4m" => Source::Rc4m,
             "pll" => Source::Pll,
             "attiny15" => Source::Attiny15,
             "rc_128k" => Source::Rc128k,
@@ -358,6 +369,7 @@ pub(crate) fn clock_source(
         }
         Source::Rc | Source::Rc9600k => Selected::Internal(rc),
         Source::Rc4800k => Selected::Internal(rc.derived(FAST_RC_HZ / 2)),
+        Source::Rc4m => Selected::Internal(rc.derived(RC_HZ / 2)),
         Source::Pll => Selected::Internal(rc.derived(fast_pll::SYSTEM_HZ)),
         Source::Attiny15 => {
             return Err(format!(
@@ -410,6 +422,7 @@ pub(crate) fn clock_pins(device: &Device, bytes: &[u8]) -> [bool; 2] {
         Source::Rc
         | Source::Rc9600k
         | Source::Rc4800k
+        | Source::Rc4m
         | Source::Pll
         | Source::Attiny15
         | Source::Rc128k
@@ -536,9 +549,12 @@ pub(crate) fn delay(
         // 6-8, and DS40002211A tables 10-14, 10-10 and 10-12: the external
         // clock and the internal oscillators. DS40002307A tables 6-3, 6-5 and
         // 6-6 have the same.
-        Source::External | Source::Rc | Source::Rc9600k | Source::Rc4800k | Source::Rc128k => {
-            by_sut(14)?
-        }
+        Source::External
+        | Source::Rc
+        | Source::Rc9600k
+        | Source::Rc4800k
+        | Source::Rc4m
+        | Source::Rc128k => by_sut(14)?,
         // Doc2586Q table 6-5, by SUT only from power-down.
         Source::Pll => (0, SHORT_TIME_OUT),
         // DS40002061B table 9-9, Atmel-7766J table 6-6 and DS40002211A table
@@ -570,8 +586,10 @@ pub(crate) fn delay(
     // 6-6: "If the RSTDISBL fuse is
     // programmed, this start-up time will be increased to 14CK + 4.1ms". A
     // longer one stays: it is not increased by shortening it.
-    let internal =
-        matches!(source, Source::Rc | Source::Rc9600k | Source::Rc4800k | Source::Rc128k);
+    let internal = matches!(
+        source,
+        Source::Rc | Source::Rc9600k | Source::Rc4800k | Source::Rc4m | Source::Rc128k
+    );
     let time_out = if internal && programmed(device, bytes, "RSTDISBL") {
         time_out.max(SHORT_TIME_OUT)
     } else {
@@ -600,9 +618,12 @@ pub(crate) fn start_up(clocks: &Clocks, cksel: u8, sut: u8) -> StartUp {
         // DS40002061B tables 9-16, 9-12 and 9-14, Atmel-7766J tables 6-9 and
         // 6-8, DS40002211A tables 10-14, 10-10 and 10-12, and Atmel-7799E
         // tables 8-8 and 8-7. DS40002307A tables 6-3, 6-5 and 6-6.
-        Source::External | Source::Rc | Source::Rc9600k | Source::Rc4800k | Source::Rc128k => {
-            StartUp { ck: 6, time_out: 0, crystal: false }
-        }
+        Source::External
+        | Source::Rc
+        | Source::Rc9600k
+        | Source::Rc4800k
+        | Source::Rc4m
+        | Source::Rc128k => StartUp { ck: 6, time_out: 0, crystal: false },
         // Doc2586Q table 6-5.
         Source::Pll => StartUp {
             ck: 14 + if sut & 1 == 0 { 1024 } else { 16 * 1024 },

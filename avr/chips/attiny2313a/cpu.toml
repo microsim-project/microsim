@@ -1,0 +1,36 @@
+# The registers the ATDF groups as the CPU's: the core's, the clock's, power
+# management's, the reset's and self-programming's. Doc8246B. Section 18.6.1 has
+# debugWIRE's DWDR without an address, and chapter 24 does not list it.
+
+# Section 7.2: firmware can turn off the brown-out detector in sleep. Chapter 24
+# has SPL alone, and the 4313 needs more: see its description.
+variants = ["bod_sleep", "bod_sleep_short_sp"]
+
+# Table 9-1 has no vector for self-programming.
+interrupts = []
+
+# Tables 10-3 and 10-8: CLKO is the datasheet's CKOUT, the system clock output.
+# XTAL1 is the input of the oscillator's inverting amplifier, or of an external
+# clock, which the datasheet calls CLKI, and XTAL2 its output, section 6.2.
+signals = { CLKO = "out", XTAL1 = "in", XTAL2 = "out" }
+
+[register]
+PRR = { reset = 0x00, checked = true }    # 7.5.2
+BODCR = { reset = 0x00, checked = true }  # 7.5.3
+GPIOR0 = { reset = 0x00, checked = true } # 5.4.6
+GPIOR1 = { reset = 0x00, checked = true } # 5.4.5
+GPIOR2 = { reset = 0x00, checked = true } # 5.4.4
+# 6.5.2: CLKPS is 0000 or 0011 as the CKDIV8 fuse is unprogrammed or
+# programmed.
+CLKPR = { reset = "0b0000_XXXX", checked = true }
+# 6.5.1: a calibration value of 7 bits for each device. Bit 7 reads as zero.
+OSCCAL = { reset = "0b0XXX_XXXX", checked = true }
+# 8.5.1: the flags say which reset it was.
+MCUSR = { reset = "0b0000_XXXX", checked = true }
+# 7.5.1, 9.3.1 and 10.3.1. Other chips have PUD, SM1 and SM0 in other places.
+MCUCR = { reset = 0x00, fields = { PUD = 7, SM1 = 6, SE = 5, SM0 = 4, ISC11 = 3, ISC10 = 2, ISC01 = 1, ISC00 = 0 }, checked = true }
+SPMCSR = { reset = 0x00, checked = true }                                                                                            # 19.7.1
+# 4.5: RAMEND, which each chip gives.
+SP = { size = 16, reset = "0xXXXX", variants = ["bod_sleep"], checked = true }
+SPL = { reset = "0xXX", variants = ["bod_sleep_short_sp"], checked = true }
+SREG = { reset = 0x00, checked = true }                                        # 4.3.1

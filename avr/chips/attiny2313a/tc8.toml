@@ -1,0 +1,16 @@
+# The 8-bit Timer/Counter0 with PWM. Doc8246B chapter 11. It has its interrupt
+# flags in TIFR and their enable bits in TIMSK, both shared with Timer/Counter1.
+
+# Table 9-1: TIMER0 COMPA, TIMER0 COMPB and TIMER0 OVF.
+interrupts = ["COMPA", "COMPB", "OVF"]
+
+# Tables 10-5 and 10-8: OCA and OCB are the datasheet's OC0A and OC0B, the
+# compare match outputs, and T its T0, the external counter input.
+signals = { OCA = "out", OCB = "out", T = "in" }
+
+[register]
+"TCCR{n}A" = { reset = 0x00, checked = true } # 11.9.1
+"TCCR{n}B" = { reset = 0x00, checked = true } # 11.9.2
+"TCNT{n}" = { reset = 0x00, checked = true }  # 11.9.3
+"OCR{n}A" = { reset = 0x00, checked = true }  # 11.9.4
+"OCR{n}B" = { reset = 0x00, checked = true }  # 11.9.5

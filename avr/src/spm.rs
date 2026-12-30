@@ -114,7 +114,8 @@
 //!   not say what it does.
 //! - On the ATtiny13A such a combination "will have no effect" (DS40002307A
 //!   section 16.9.1). One with CTPB faults, as the bit's description has it
-//!   clear the buffer. There is no RSIG, and a one written to its bit faults.
+//!   clear the buffer. The ATtiny2313A is the same (doc8246B section 19.7.1).
+//! - The ATtiny13A has no RSIG, and a one written to its bit faults.
 //! - An LPM reads the row "within three CPU cycles" (section 18.6.1). One in
 //!   the next cycles faults, as no measurement says where the window ends.
 //!
@@ -276,6 +277,9 @@ pub struct Flash {
     /// Whether the temporary page buffer keeps its words through a write of
     /// the EEPROM.
     pub buffer_survives_eeprom_write: bool,
+    /// Whether SPMEN with a combination of the other bits that is no command
+    /// has no effect, on a chip whose flash is one section.
+    pub ignores_other_commands: bool,
 }
 
 /// What a page erase or write does to the flash, or a write of the lock
@@ -508,13 +512,15 @@ impl Regs {
             // DS40002307A section 16.9.1: "Writing any other combination than
             // "10001", "01001", "00101", "00011" or "00001" in the lower five
             // bits will have no effect." But it also has a write of CTPB clear
-            // the buffer, without a condition.
-            if !has_rsig && bits & RWWSRE != 0 && bits != ENABLE_RWW {
+            // the buffer, without a condition. Doc8246B section 19.7.1 has
+            // both.
+            let ignores = self.flash.ignores_other_commands;
+            if ignores && bits & RWWSRE != 0 && bits != ENABLE_RWW {
                 return Err(PeripheralFault::Undefined {
-                    what: "a write of SPMCSR with CTPB and not SELFPRGEN alone",
+                    what: "a write of SPMCSR with CTPB and not SPMEN alone",
                 });
             }
-            if has_rsig && bits & SPMEN != 0 && !COMMANDS.contains(&bits) {
+            if !ignores && bits & SPMEN != 0 && !COMMANDS.contains(&bits) {
                 return Err(PeripheralFault::Undefined {
                     what: "a write of SPMCSR with SPMEN and more than one command",
                 });

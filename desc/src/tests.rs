@@ -1788,6 +1788,19 @@ fn spms_page_buffer_survives_an_eeprom_write_only_if_described() {
 }
 
 #[test]
+fn spm_ignores_what_is_no_command_only_if_described() {
+    let ignores = |text: &str| {
+        let chip = with(AVR_CHIP, "spm_lock_bits = 0x3C", text);
+        let Core::Avr(core) = load(AVR_FAMILY, &avr_kinds(), &chip).unwrap().core else {
+            panic!("not an AVR")
+        };
+        core.spm_ignores_other_commands
+    };
+    assert!(!ignores("spm_lock_bits = 0x3C"));
+    assert!(ignores("spm_lock_bits = 0x3C\nspm_ignores_other_commands = true"));
+}
+
+#[test]
 fn lock_bits_are_described_as_fuses_are() {
     let chip = avr();
     let lock = &chip.locks[0];

@@ -8,9 +8,10 @@
 //! ATmega32U4, which has the bandgap reference in place of AIN1 (Atmel-7766J
 //! table 23-2). The ATmega16U2 has no ADC. Its
 //! comparator is [`Regs`], a peripheral of its own, whose ACMUX selects AIN1 to
-//! AIN6 (Atmel-7799E table 22-2). The sections below are DS40002211A's, and
-//! Atmel-7799E's section 22.2.1 and DS40002061B's section 23.3.2 say the same
-//! of ACSR.
+//! AIN6 (Atmel-7799E table 22-2). So is the ATtiny2313A's, which has AIN1 alone
+//! and no ACMUX (doc8246B chapter 17). The sections below are DS40002211A's,
+//! and Atmel-7799E's section 22.2.1 and DS40002061B's section 23.3.2 say the
+//! same of ACSR.
 //!
 //! The comparison is high while the positive input is above the negative one.
 //! It reaches the synchroniser tACID after the inputs cross, the parameter of
@@ -113,6 +114,11 @@ pub const REGISTERS: [ModelledRegister; 3] = [
     ModelledRegister { name: "ACMUX", bytes: &[ACMUX], reset: Some(0) },
     DIDR1_REGISTER,
 ];
+
+/// The registers of a comparator that compares AIN0 and AIN1 alone. Its DIDR is
+/// the others' DIDR1.
+pub const WITHOUT_ACMUX: [ModelledRegister; 2] =
+    [ACSR_REGISTER, ModelledRegister { name: "DIDR", bytes: &[DIDR1], reset: Some(0) }];
 
 /// What reads the inputs, in findings.
 const BY: &str = "the analog comparator";
@@ -542,13 +548,13 @@ pub(crate) async fn behaviour<R: Compares>(cx: &Cx<R>) {
     }
 }
 
-/// The registers of a comparator with a multiplexer of its own.
+/// The registers of a comparator that does not share the ADC's multiplexer.
 #[derive(Clone, Debug)]
 pub struct Regs {
     layout: Layout,
     comparator: Comparator,
-    /// The nets of AIN1 to AIN6.
-    negatives: [NetId; 6],
+    /// The nets of AIN1 on, which ACMUX selects from.
+    negatives: Vec<NetId>,
     cmux: u8,
     didr1: Didr,
 }
@@ -558,13 +564,15 @@ pub type Ac = Async<Regs>;
 /// The comparator with its registers where a device has them.
 ///
 /// Its interrupt is at `vector`, and it compares `wires` with one of
-/// `negatives`, AIN1 to AIN6, as `parameters` have it. Timer/Counter1
-/// captures it through `capture`, where it can. DIDR1 disables `didr1`.
+/// `negatives`, AIN1 on, as `parameters` have it. Timer/Counter1 captures it
+/// through `capture`, where it can. DIDR1 disables `didr1`, and on a chip
+/// without ACMUX, which `negatives` of AIN1 alone tell, it is not known what an
+/// interrupt on such a pin sees (doc8246B section 17.1.2 and table 10-7).
 pub fn placed(
     layout: Layout,
     vector: u32,
     wires: Wires,
-    negatives: [NetId; 6],
+    negatives: Vec<NetId>,
     didr1: didr::Bits,
     parameters: Parameters,
     capture: Option<Capture>,
@@ -573,7 +581,12 @@ pub fn placed(
     let comparator = Comparator::new(vector, wires, bandgap, delay).with_capture(capture);
     let regs = Regs { layout, comparator, negatives, cmux: 0, didr1: Didr::new(didr1) };
     Async::new(regs, async |cx: Cx<Regs>| {
-        cx.access(|regs, bus| regs.didr1.start(bus));
+        cx.access(|regs, bus| {
+            if regs.negatives.len() == 1 {
+                didr::interrupts_undecided(bus);
+            }
+            regs.didr1.start(bus);
+        });
         behaviour(&cx).await;
     })
 }

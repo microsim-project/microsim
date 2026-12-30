@@ -32,7 +32,8 @@
 //! DIEOV be ADCnD, which would disable the input of every pin with a pin change
 //! interrupt alone, and so has likely lost a bar. It is a fault on them.
 //! DS40002307A section 14.12.5 and tables 10-4 and 10-5 have the ATtiny13A so
-//! too.
+//! too, and doc8246B section 17.1.2 and table 10-7 the ATtiny2313A's AIN0 and
+//! AIN1.
 // TODO: measure on an ATmega16U2, and on an ATtiny85, what the input reads with
 // both.
 
@@ -81,7 +82,7 @@ impl Inputs {
         if self.undecided && self.disabled.iter().any(kept) {
             return Err(PeripheralFault::Undefined {
                 what: "a pin change or start condition interrupt on a pin whose digital input is \
-                       disabled (DIDR0)",
+                       disabled (DIDRn)",
             });
         }
         Ok(())

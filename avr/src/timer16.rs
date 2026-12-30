@@ -356,8 +356,14 @@ impl Timer16 {
         // access to the OCR1x Buffer Register".
         let [ocr_a, ocr_b, ocr_c] = [0, 1, 2].map(|x| self.base.ocr(x));
         Ok(match self.layout.model(addr) {
-            TIFR1 => self.base.tifr,
-            TIMSK1 => self.base.timsk,
+            TIFR1 => {
+                self.base.stopped_check(self.base.tifr == 0, cx)?;
+                self.layout.flags_read(self.base.tifr)
+            }
+            TIMSK1 => {
+                self.base.stopped_check(self.base.timsk == 0, cx)?;
+                self.layout.flags_read(self.base.timsk)
+            }
             TCCR1A => self.base.tccra,
             TCCR1B => self.tccrb,
             // The force output compare bits are strobes, which read as 0.
@@ -398,8 +404,16 @@ impl Timer16 {
         self.catch_up(cx.cycle, cx)?;
         match self.layout.model(addr) {
             // Flags are cleared by writing 1 to them.
-            TIFR1 => self.base.tifr &= !(value & self.base.flags),
-            TIMSK1 => self.base.timsk = value & self.base.flags,
+            TIFR1 => {
+                let value = self.layout.flags_written(value);
+                self.base.stopped_check(value & self.base.tifr == 0, cx)?;
+                self.base.tifr &= !(value & self.base.flags);
+            }
+            TIMSK1 => {
+                let value = self.layout.flags_written(value) & self.base.flags;
+                self.base.stopped_check(value == self.base.timsk, cx)?;
+                self.base.timsk = value;
+            }
             // Reserved COMnx bits, of a compare unit there is not, read as
             // 0.
             TCCR1A => self.mode_set(value & (self.base.com | 0b11), self.tccrb)?,

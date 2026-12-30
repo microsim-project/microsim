@@ -406,6 +406,8 @@ pub(crate) enum Model {
         layout: Layout,
         vectors: exint::Vectors,
         int: [Option<Pin>; exint::INTS],
+        /// The pins of the pin change interrupts, by the group times eight plus
+        /// the bit in PCMSKx, which is n of PCINTn but on the ATtiny2313A.
         pcint: Vec<(u32, Pin)>,
         /// The INTn, a bit each, whose edges only a running clkI/O detects.
         synchronous: u8,
@@ -426,13 +428,14 @@ pub(crate) enum Model {
         size: usize,
         eear_bits: u16,
     },
-    /// The analog comparator with a multiplexer of its own.
+    /// The analog comparator, where it does not share the ADC's multiplexer.
     Ac {
         layout: Layout,
         vector: u32,
-        /// The pins of AIN0, and of AIN1 to AIN6.
+        /// The pin of AIN0, and those of AIN1 on, which ACMUX selects from
+        /// where there are several.
         ain0: Pin,
-        negatives: [Pin; 6],
+        negatives: Vec<Pin>,
     },
     /// The ADC, with the analog comparator, which shares its multiplexer.
     Adc {
@@ -673,8 +676,8 @@ fn exint_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
         }
     }
     let general = peripheral.registers.iter().any(|register| register.name == "GIMSK");
-    if general && (vectors.int[1..].iter().any(Option::is_some) || vectors.pcint[2].is_some()) {
-        return unsupported(format!("{name} has GIMSK for more than INT0, PCINT0 and PCINT1"));
+    if general && vectors.int[2..].iter().any(Option::is_some) {
+        return unsupported(format!("{name} has GIMSK for more than INT0 and INT1"));
     }
     let registers = exint::registers(&vectors, general);
     let (layout, addresses) = planner.layout(peripheral, name, &registers)?;
@@ -688,12 +691,14 @@ fn exint_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
     if let Some(n) = (0..exint::INTS).find(|&n| vectors.int[n].is_some() && int[n].is_none()) {
         return unsupported(format!("{name} has a vector for INT{n}, but no pin"));
     }
-    let pcint = planner.signals(peripheral, "PCINT")?;
-    for &(index, _) in &pcint {
-        let group = index as usize / 8;
+    let mut pcint = Vec::new();
+    for (index, pin) in planner.signals(peripheral, "PCINT")? {
+        let place = pcint_place(peripheral, index);
+        let group = place as usize / 8;
         if vectors.pcint.get(group).copied().flatten().is_none() {
             return unsupported(format!("{name} has PCINT{index}, but no vector PCINT{group}"));
         }
+        pcint.push((place, pin));
     }
     // What wakes the chip while clkI/O is stopped: "For INT7:4, only level
     // interrupt" in note 3 of DS40002211A table 11-1, with the same for the
@@ -710,6 +715,21 @@ fn exint_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
         Model::Exint { layout, vectors, int, pcint, synchronous, general },
     );
     Ok(())
+}
+
+/// The group of PCINT`index` times eight plus its bit in the group's PCMSKx: of
+/// the field with its name, or `index` where the description names none.
+///
+/// The ATtiny2313A has PCINT11 in bit 0 of PCMSK2 (doc8246B section 9.3.4).
+fn pcint_place(peripheral: &desc::Peripheral, index: u32) -> u32 {
+    let name = format!("PCINT{index}");
+    let named = (0..exint::GROUPS as u32).find_map(|group| {
+        let mask = format!("PCMSK{group}");
+        let register = peripheral.registers.iter().find(|register| register.name == mask)?;
+        let field = register.fields.iter().find(|field| field.name == name)?;
+        Some(group * 8 + field.mask().trailing_zeros())
+    });
+    named.unwrap_or(index)
 }
 
 /// The external memory interface, which has the data space from the end of
@@ -747,8 +767,16 @@ fn eeprom_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(
     if start != 0 || !size.is_power_of_two() || size > 0x1_0000 {
         return unsupported(format!("EEPROM of {size:#x} bytes from {start:#x}"));
     }
-    // EEARL alone where one byte addresses it all, DS40002307A section 5.5.1.
-    let eear = if has_register(peripheral, "EEARL") { Eeprom::EEARL } else { Eeprom::EEAR };
+    // EEARL alone where one byte addresses it all, DS40002307A section 5.5.1,
+    // which doc8246B section 5.4.1 calls EEAR.
+    let is_byte = |register: &desc::Register| register.name == "EEAR" && register.size == 8;
+    let eear = if has_register(peripheral, "EEARL") {
+        Eeprom::EEARL
+    } else if peripheral.registers.iter().any(is_byte) {
+        ModelledRegister { name: "EEAR", ..Eeprom::EEARL }
+    } else {
+        Eeprom::EEAR
+    };
     let registers = [eear, Eeprom::EEDR, Eeprom::EECR];
     let (layout, addresses) = planner.layout(peripheral, name, &registers)?;
     let vector = planner.vector_of(peripheral, &["EE_READY", "EE_RDY"])?;
@@ -822,23 +850,30 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     Ok(())
 }
 
-/// The analog comparator of the ATmega8U2 family, whose ACMUX selects the
-/// negative input (Atmel-7799E section 22.2.2). [`adc_plan`] takes one that
-/// shares the ADC's multiplexer.
+/// The analog comparator of a chip without an ADC: that of the ATmega8U2
+/// family, whose ACMUX selects the negative input (Atmel-7799E section 22.2.2),
+/// or that of the ATtiny2313A, which has AIN1 alone (doc8246B chapter 17).
+/// [`adc_plan`] takes one that shares the ADC's multiplexer.
 fn ac_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
-    if !peripheral.registers.iter().any(|r| r.name == "ACMUX") {
+    if planner.chip.peripherals.iter().any(|other| other.kind.starts_with("adc")) {
         return Ok(());
     }
+    let (registers, expected) = if has_register(peripheral, "ACMUX") {
+        (&comparator::REGISTERS[..], 0..7)
+    } else {
+        (&comparator::WITHOUT_ACMUX[..], 0..2)
+    };
     let inputs = planner.signals(peripheral, "AIN")?;
     let numbers: Vec<u32> = inputs.iter().map(|&(number, _)| number).collect();
-    if numbers != Vec::from_iter(0..7) {
-        return unsupported(format!("{name} has the inputs {numbers:?}, not AIN0 to AIN6"));
+    if numbers != Vec::from_iter(expected.clone()) {
+        let last = expected.end - 1;
+        return unsupported(format!("{name} has the inputs {numbers:?}, not AIN0 to AIN{last}"));
     }
-    let (layout, addresses) = planner.layout(peripheral, name, &comparator::REGISTERS)?;
-    let vector = planner.vector(peripheral, "ANALOG_COMP")?;
+    let (layout, addresses) = planner.layout(peripheral, name, registers)?;
+    let vector = planner.vector_of(peripheral, &["ANALOG_COMP", "ANA_COMP"])?;
     let ain0 = inputs[0].1;
-    let negatives = std::array::from_fn(|input| inputs[input + 1].1);
+    let negatives = inputs[1..].iter().map(|&(_, pin)| pin).collect();
     planner.add(name, addresses, Model::Ac { layout, vector, ain0, negatives });
     Ok(())
 }
@@ -893,7 +928,15 @@ fn timer16_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<
     let has = |register: &str| peripheral.registers.iter().any(|r| r.name == register);
     let channels = if has(&format!("OCR{n}C")) { 3 } else { 2 };
     let registers = timer16::registers(channels);
-    let (layout, addresses) = planner.layout(peripheral, name, registers)?;
+    let flags = [
+        (timer16::TOV, "TOV{n}", "TOIE{n}"),
+        (timer16::OCFA, "OCF{n}A", "OCIE{n}A"),
+        (timer16::OCFB, "OCF{n}B", "OCIE{n}B"),
+        (timer16::ICF, "ICF{n}", "ICIE{n}"),
+        (timer16::OCFC, "OCF{n}C", "OCIE{n}C"),
+    ];
+    let flags = &flags[..channels + 2];
+    let (layout, addresses) = planner.timer_layout(peripheral, registers, flags)?;
     let vector = |vector| planner.vector(peripheral, vector);
     let compc = if channels == 3 { Some(vector("COMPC")?) } else { None };
     let vectors = timer16::Vectors {
@@ -958,13 +1001,18 @@ fn fast_timer_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Resu
     Ok(())
 }
 
-/// A USART. UCSRnD tells one with hardware flow control.
+/// A USART. UCSRnD tells one with hardware flow control, and UCSRA the only one
+/// of a chip, whose registers have no number.
 fn usart_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let ucsrnd = peripheral.n.as_ref().map(|n| format!("UCSR{n}D"));
     let has_flow =
         peripheral.registers.iter().any(|register| Some(&register.name) == ucsrnd.as_ref());
-    let mut registers = usart::REGISTERS.to_vec();
+    let mut registers = if has_register(peripheral, "UCSRA") {
+        usart::UNNUMBERED.to_vec()
+    } else {
+        usart::REGISTERS.to_vec()
+    };
     let mut flow = None;
     if has_flow {
         registers.push(usart::FLOW_CONTROL);
@@ -1195,7 +1243,13 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let (control, exint) = if has("SMCR") {
         (Control::atmega(bod_sleep), None)
     } else if has("BODCR") {
-        (Control::attiny_with_bodcr(), Some(general_exint(planner)?))
+        let fields = &planner.register(peripheral, "MCUCR")?.fields;
+        let sm0 = fields.iter().find(|field| field.name == "SM0").map(desc::Field::mask);
+        let control = match sm0 {
+            Some(0x10) => Control::attiny2313(),
+            _ => Control::attiny_with_bodcr(),
+        };
+        (control, Some(general_exint(planner)?))
     } else {
         (Control::attiny(bod_sleep), Some(general_exint(planner)?))
     };
@@ -1233,8 +1287,8 @@ fn bod_wake_up(cpu: &desc::Peripheral) -> Option<BodWakeUp> {
     }
 }
 
-/// A register of the external interrupts of a chip whose MCUCR has the sense
-/// control of INT0.
+/// A register of the external interrupts of a chip whose MCUCR has their sense
+/// control.
 fn general_exint(planner: &Planner) -> Result<u16, Error> {
     let general = planner.models.iter().find_map(|planned| match &planned.model {
         Model::Exint { general: true, .. } => Some(planned.addresses[0]),
@@ -1355,6 +1409,7 @@ fn spm_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         words,
         sections,
         buffer_survives_eeprom_write: core.spm_buffer_survives_eeprom_write,
+        ignores_other_commands: core.spm_ignores_other_commands,
     };
     planner.add("SPM", addresses, Model::Spm { layout, flash });
     Ok(())

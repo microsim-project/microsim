@@ -19,6 +19,8 @@ instruction_set = "AVRe"
 signature = [0x1E, 0x90, 0x07]
 vector_words = 1
 page_words = 16
+# Section 16.9.1: "any other combination ... will have no effect".
+spm_ignores_other_commands = true
 checked = true
 
 # Table 6-1: the clock sources by CKSEL, and table 6-4 the RC oscillator's. Table

@@ -6,103 +6,17 @@
 //! which.
 
 use microsim_asm::avr_asm;
-use microsim_avr::attiny84a::{Config, Standalone, device};
-use microsim_core::FindingKind;
-use microsim_core::param::Param;
-use microsim_loader::{EM_AVR, elf_parse};
+use microsim_avr::attiny84a::device;
 use microsim_mchp::{Model, Space};
 
-/// `rjmp .`, which ends a program when interrupts are off.
-const HALT: u16 = 0xCFFF;
+use crate::attiny::{Chip, HALT};
 
-/// DS40002269A figure 5-2: SRAM.
-const RAM: std::ops::RangeInclusive<u16> = 0x0060..=0x025F;
-
-#[derive(Debug, PartialEq, Eq)]
-struct State {
-    pc: u32,
-    cycle: u64,
-    sp: u16,
-    sreg: u8,
-    r: [u8; 32],
-}
-
-fn ours(mcu: &Standalone) -> State {
-    State { pc: mcu.cpu.pc, cycle: mcu.cycles(), sp: mcu.cpu.sp, sreg: mcu.cpu.sreg, r: mcu.cpu.r }
-}
-
-fn theirs(model: &Model, offset: u64) -> State {
-    State {
-        pc: model.pc(),
-        cycle: model.cycles().wrapping_sub(offset),
-        sp: model.sp(),
-        sreg: model.sreg(),
-        r: model.registers(),
-    }
-}
-
-/// Run the program `elf` on both until it halts, comparing after every step:
-/// one instruction or one interrupt entry, once the side that is behind has
-/// caught up. PA0 is at 2 V and PA1 at 1 V on ours, as Microchip's core has no
-/// pins, and `r` sets registers before the start on both. Returns what the
-/// first disagreement is, if there is one.
+/// Run the program `elf` on both, with PA0 at 2 V and PA1 at 1 V on ours.
 fn compare(elf: &[u8], r: &[(u8, u8)]) -> Result<(), String> {
-    let segments = elf_parse(elf, EM_AVR).unwrap();
-    let config = Config::new(device()).unprogram("CKDIV8").skip_start_up().params(Param::Typical);
-    let mut mcu = Standalone::new(config).unwrap();
-    for (pin, volts) in [("PA0", 2.0), ("PA1", 1.0)] {
-        let (net, gnd) = (mcu.pad(pin).unwrap(), mcu.rails.gnd);
-        mcu.sim.source_add(net, gnd, volts);
-    }
-    // The programs convert faster than a differential channel may, to be short.
-    mcu.sim.allow(FindingKind::ClockFrequency);
-    mcu.load(&segments).unwrap();
-    let mut model = Model::attiny84a().unwrap();
-    for segment in &segments {
-        model.flash_load(segment.addr, &segment.data);
-    }
-    model.reset();
-    for &(register, value) in r {
-        mcu.cpu.r[usize::from(register)] = value;
-        model.poke(Space::Data, register.into(), value);
-    }
-    let offset = model.cycles();
-    let mut steps = 0;
-    let mut before = ours(&mcu);
-    loop {
-        let (ours, theirs) = (ours(&mcu), theirs(&model, offset));
-        if ours != theirs {
-            return Err(format!(
-                "step {steps} disagrees\nbefore:    {before:02x?}\nmicrosim:  {ours:02x?}\nmicrochip: {theirs:02x?}"
-            ));
-        }
-        let opcode = mcu.mem.flash_word(ours.pc).unwrap();
-        if opcode == HALT && ours.sreg & 0x80 == 0 {
-            break;
-        }
-        before = ours;
-        mcu.step().unwrap_or_else(|fault| panic!("step {steps}: Microsim faulted: {fault}"));
-        // Microchip's core enters an interrupt in the same step as the
-        // instruction before it. Whichever side is behind catches up.
-        for _ in 0..1_000 {
-            let theirs = model.cycles().wrapping_sub(offset);
-            if theirs < mcu.cycles() {
-                model.step();
-            } else if mcu.cycles() < theirs {
-                mcu.step().unwrap_or_else(|fault| panic!("step {steps}: {fault}"));
-            } else {
-                break;
-            }
-        }
-        steps += 1;
-    }
-    for addr in RAM {
-        let (ours, theirs) = (mcu.mem.peek(addr).unwrap(), model.peek(Space::Data, addr.into()));
-        if ours != theirs {
-            return Err(format!("SRAM differs at {addr:#06x}: {ours:#04x}, {theirs:#04x}"));
-        }
-    }
-    Ok(())
+    let volts = &[("PA0", 2.0), ("PA1", 1.0)];
+    // Figure 5-2.
+    let ram = 0x0060..=0x025F;
+    crate::attiny::compare(&Chip { device: device(), model: Model::attiny84a, ram, volts }, elf, r)
 }
 
 /// Convert three times with ADMUX from r17 and ADPS 3, each r18 loops of 3

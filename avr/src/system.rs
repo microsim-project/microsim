@@ -5,7 +5,8 @@
 //! sleep mode, in other places than SMCR, and the sense control of INT0, of
 //! which the model tells the external interrupts (`exint.rs`). [`Control`] says
 //! where MCUCR has its bits. The ATtiny13A is like them, but has the bits of
-//! the brown-out detector in a register of its own, BODCR.
+//! the brown-out detector in a register of its own, BODCR. So has the
+//! ATtiny2313A, whose MCUCR has the sense control of INT1 too.
 //!
 //! On a chip with a JTAG interface, MCUCR has JTD, which disables it. The
 //! model drives a net of the chip's own high while the interface is enabled
@@ -81,9 +82,12 @@ pub(crate) struct Control {
     has_ivsel: bool,
     /// SE, where MCUCR has the sleep mode and not SMCR.
     se: u8,
-    /// SM1:0, along with `se`: the lower bit's number.
-    sm: u32,
-    /// ISC01 and ISC00, the sense control of INT0.
+    /// SM0 and SM1, along with `se`.
+    sm: [u8; 2],
+    /// The mode of each value of SM1:0.
+    modes: [Mode; 4],
+    /// ISC01 and ISC00, the sense control of INT0, and ISC11 and ISC10 where
+    /// there is an INT1.
     isc: u8,
 }
 
@@ -101,7 +105,8 @@ impl Control {
             bod_wake_up,
             has_ivsel: true,
             se: 0,
-            sm: 0,
+            sm: [0, 0],
+            modes: [Mode::Idle; 4],
             isc: 0,
         }
     }
@@ -120,7 +125,9 @@ impl Control {
             bod_wake_up,
             has_ivsel: false,
             se: 1 << 5,
-            sm: 3,
+            sm: [1 << 3, 1 << 4],
+            // DS40002269A table 7-2.
+            modes: [Mode::Idle, Mode::AdcNoiseReduction, Mode::PowerDown, Mode::Standby],
             isc: 0b11,
         }
     }
@@ -132,6 +139,19 @@ impl Control {
         Control { bods, bodse, has_bodcr: true, ..Control::attiny(None) }
     }
 
+    /// The MCUCR of the ATtiny2313A and 4313, whose BODS and BODSE are in BODCR
+    /// too: doc8246B sections 7.5.1, 7.5.3, 9.3.1 and 10.3.1. SM1:0 are apart,
+    /// and table 7-2 has two values for power-down mode.
+    pub fn attiny2313() -> Control {
+        Control {
+            pud: 1 << 7,
+            sm: [1 << 4, 1 << 6],
+            modes: [Mode::Idle, Mode::PowerDown, Mode::Standby, Mode::PowerDown],
+            isc: 0b1111,
+            ..Control::attiny_with_bodcr()
+        }
+    }
+
     /// Whether MCUCR has the sleep mode.
     const fn has_sleep(self) -> bool {
         self.se != 0
@@ -140,18 +160,13 @@ impl Control {
     /// The bits that keep what is written to them, and that no function sets
     /// besides.
     const fn plain(self) -> u8 {
-        let sleep = if self.has_sleep() { self.se | 0b11 << self.sm } else { 0 };
-        sleep | self.isc
+        self.se | self.sm[0] | self.sm[1] | self.isc
     }
 
-    /// The sleep mode of SM1:0 in `mcucr`: DS40002269A table 7-2.
+    /// The sleep mode of SM1:0 in `mcucr`.
     fn mode(self, mcucr: u8) -> Mode {
-        match mcucr >> self.sm & 0b11 {
-            0b00 => Mode::Idle,
-            0b01 => Mode::AdcNoiseReduction,
-            0b10 => Mode::PowerDown,
-            _ => Mode::Standby,
-        }
+        let [sm0, sm1] = self.sm.map(|bit| usize::from(mcucr & bit != 0));
+        self.modes[sm1 << 1 | sm0]
     }
 }
 
@@ -410,7 +425,11 @@ impl System {
     /// the address of a register of the external interrupts, where MCUCR has
     /// the sense control of INT0.
     pub(crate) fn with_control(mut self, control: Control, exint: Option<u16>) -> Self {
-        assert_eq!(control.isc != 0, exint.is_some(), "the sense control is that of INT0");
+        assert_eq!(
+            control.isc != 0,
+            exint.is_some(),
+            "the sense control is the external interrupts'"
+        );
         (self.control, self.exint) = (control, exint);
         self
     }

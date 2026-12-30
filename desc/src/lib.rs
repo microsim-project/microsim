@@ -419,6 +419,10 @@ pub struct AvrCore {
     /// Whether the words that SPM has loaded into the temporary page buffer
     /// survive a write of the EEPROM. Unless described, they are lost.
     pub spm_buffer_survives_eeprom_write: bool,
+    /// Whether a write of SPMCSR that enables SPM along with a combination of
+    /// bits that is no command has no effect. Unless described, nothing says
+    /// what it does.
+    pub spm_ignores_other_commands: bool,
     /// The first and the last address of the chip's unique serial number in
     /// its signature row, if it has one.
     pub serial_number: Option<(u32, u32)>,
@@ -1361,6 +1365,7 @@ fn avr(core: &file::AvrCore) -> Core {
         nrww_words: core.nrww_words,
         spm_lock_bits: core.spm_lock_bits,
         spm_buffer_survives_eeprom_write: core.spm_buffer_survives_eeprom_write,
+        spm_ignores_other_commands: core.spm_ignores_other_commands,
         serial_number: core.serial_number.map(|[first, last]| (first, last)),
         clocks: core.clocks.as_ref().map(|clocks| AvrClocks {
             cksel: clocks.cksel.clone(),

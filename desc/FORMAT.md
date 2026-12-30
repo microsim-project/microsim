@@ -198,6 +198,8 @@ reset_hz = 12_000_000
 # page_words = 64
 # nrww_words = 2048
 # spm_lock_bits = 0x3F
+# spm_buffer_survives_eeprom_write = true
+# spm_ignores_other_commands = true
 # serial_number = [0x0E, 0x18]
 #
 # [core.avr.clocks]
@@ -218,6 +220,10 @@ reset_hz = 12_000_000
 # the mask of the lock bits that self-programming can program, and serial_number
 # the first and the last address of the unique serial number in the signature
 # row. All seven are optional.
+# spm_buffer_survives_eeprom_write is whether what SPM has loaded into the
+# temporary page buffer survives a write of the EEPROM, and
+# spm_ignores_other_commands whether a write of SPMCSR that is no command has no
+# effect. Both are false unless given.
 # clocks, also optional, gives the clock source each value of the CKSEL fuses
 # selects, from 0, and the fastest clock that may be driven into XTAL1.
 # full_swing_crystal_hz gives the range of a crystal for the full swing crystal

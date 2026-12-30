@@ -14,6 +14,7 @@ use microsim_asm::avr_asm;
 use microsim_avr::atmega328p::{Config, Standalone, device};
 use microsim_avr::{
     Device, atmega2560, attiny13a, attiny24a, attiny25, attiny44a, attiny45, attiny84a, attiny85,
+    attiny2313a, attiny4313,
 };
 use microsim_loader::{EM_AVR, elf_parse};
 
@@ -438,6 +439,11 @@ impl Safe {
         Safe { data: 0x0100..0x0160, stack: 0x00C0, ..Safe::attiny84a() }
     }
 
+    /// On the ATtiny4313, whose GPIOR0 to GPIOR2 are the ATtiny24A's.
+    fn attiny4313() -> Safe {
+        Safe::attiny44a()
+    }
+
     /// On the ATtiny24A, without LDS and STS: its SRAM's addresses decode as
     /// reserved opcodes. So do those of the larger chips' SRAM below 0x0100.
     /// From there they decode as MOVW, and from 0x0200 as MULS.
@@ -583,6 +589,23 @@ fn random_instruction_streams_run_on_the_attiny45_as_on_simavr() {
 fn random_instruction_streams_run_on_the_attiny25_as_on_simavr() {
     let board = || attiny_board(attiny25::device());
     random_programs_compare("attiny25", board, &Safe::attiny25(), 480, 850);
+}
+
+/// The programs fit the 2048 words of the ATtiny4313. Its SP has a high byte in
+/// simavr too.
+#[test]
+#[ignore = "needs the simavr tracer"]
+fn random_instruction_streams_run_on_the_attiny4313_as_on_simavr() {
+    let board = || attiny_board(attiny4313::device());
+    random_programs_compare("attiny4313", board, &Safe::attiny4313(), 240, 1_700);
+}
+
+/// The programs fit the 1024 words of the ATtiny2313A.
+#[test]
+#[ignore = "needs the simavr tracer"]
+fn random_instruction_streams_run_on_the_attiny2313a_as_on_simavr() {
+    let board = || attiny_board(attiny2313a::device());
+    random_programs_compare("attiny2313a", board, &Safe::attiny24a(), 480, 850);
 }
 
 /// The programs fit the 512 words of the ATtiny13A.

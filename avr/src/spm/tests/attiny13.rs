@@ -136,7 +136,7 @@ fn ctpb_with_selfprgen_clears_the_page_buffer() {
 // TODO: measure on hardware what CTPB does with SELFPRGEN clear.
 #[test]
 fn ctpb_in_another_combination_faults() {
-    let fault = undefined("a write of SPMCSR with CTPB and not SELFPRGEN alone");
+    let fault = undefined("a write of SPMCSR with CTPB and not SPMEN alone");
     for bits in [CTPB, CTPB | PGWRT | SELFPRGEN] {
         assert_eq!(pages_after(|a| spm(a, PAGE, 0, bits)), Err(fault.clone()), "{bits:#07b}");
     }

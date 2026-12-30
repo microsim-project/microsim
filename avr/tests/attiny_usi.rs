@@ -1,12 +1,14 @@
-//! Firmware for the ATtiny24A, 44A, 84A, 25, 45 and 85 from outside: C
-//! compiled by avr-gcc that uses the USI for SPI and as a two-wire slave,
-//! tested at the pins.
+//! Firmware for the ATtiny2313A, 4313, 24A, 44A, 84A, 25, 45 and 85 from
+//! outside: C compiled by avr-gcc that uses the USI for SPI and as a two-wire
+//! slave, tested at the pins.
 //!
 //! The programs are `tests/firmware/attiny-spi.c` and `attiny-two-wire.c`,
 //! which say what each does.
 
 use microsim_avr::chip::{Config, Standalone, Stop};
-use microsim_avr::{Device, attiny24a, attiny25, attiny44a, attiny45, attiny84a, attiny85};
+use microsim_avr::{
+    Device, attiny24a, attiny25, attiny44a, attiny45, attiny84a, attiny85, attiny2313a, attiny4313,
+};
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{TaskCx, Time};
 use microsim_core::units::Voltage;
@@ -53,6 +55,20 @@ const ATTINY85: Chip = Chip {
     leds: &["PB4", "PB3", "PB1"],
 };
 
+/// Doc8246B table 10-5. It has no ADC, so that only the two-wire program is
+/// built for it.
+const ATTINY4313: Chip = Chip {
+    device: attiny4313::device,
+    clock: "PB7",
+    data_out: "PB6",
+    sda: "PB5",
+    select: "PB4",
+    oc0a: "PB2",
+    voltage: "",
+    leds: &["PB3", "PB2", "PB1", "PB0"],
+};
+
+/// The chips with an ADC.
 const CHIPS: [Chip; 6] = [
     Chip { device: attiny24a::device, ..ATTINY84A },
     Chip { device: attiny44a::device, ..ATTINY84A },
@@ -180,7 +196,8 @@ const READ: u8 = WRITE | 1;
 
 #[test]
 fn registers_are_written_and_read_back_over_two_wires() {
-    for chip in CHIPS {
+    let without_adc = [Chip { device: attiny2313a::device, ..ATTINY4313 }, ATTINY4313];
+    for chip in CHIPS.into_iter().chain(without_adc) {
         registers_exchange(chip);
     }
 }
@@ -208,12 +225,12 @@ fn registers_exchange(chip: Chip) {
     assert_eq!(leds, expected[4 - leds.len()..]);
 }
 
-/// DS40002269A section 14.3.4 and doc2586Q section 15.3.4, step 4: "If the
-/// slave is not the one the master has addressed, it releases the SCL line and
-/// waits for a new start condition."
+/// DS40002269A section 14.3.4, doc2586Q section 15.3.4 and doc8246B section
+/// 16.3.4, step 4: "If the slave is not the one the master has addressed, it
+/// releases the SCL line and waits for a new start condition."
 #[test]
 fn another_address_is_not_acknowledged_and_the_next_start_is_seen() {
-    for chip in [ATTINY84A, ATTINY85] {
+    for chip in [ATTINY84A, ATTINY85, ATTINY4313] {
         two_wire(chip, |_, master| async move {
             master.start().await;
             assert!(!master.send(0x50 << 1).await);
@@ -226,13 +243,13 @@ fn another_address_is_not_acknowledged_and_the_next_start_is_seen() {
     }
 }
 
-/// DS40002269A section 14.3.4 and doc2586Q section 15.3.4, step 2: after a
-/// start condition the detector holds SCL low once the master has pulled it
-/// low, which "allows the slave to wake up from sleep". The master lets SCL go
-/// before the slave is ready, and waits for it.
+/// DS40002269A section 14.3.4, doc2586Q section 15.3.4 and doc8246B section
+/// 16.3.4, step 2: after a start condition the detector holds SCL low once the
+/// master has pulled it low, which "allows the slave to wake up from sleep".
+/// The master lets SCL go before the slave is ready, and waits for it.
 #[test]
 fn a_start_condition_wakes_the_slave_and_the_clock_waits_for_it() {
-    for chip in [ATTINY84A, ATTINY85] {
+    for chip in [ATTINY84A, ATTINY85, ATTINY4313] {
         let mcu = two_wire(chip, |cx, master| async move {
             cx.drive(master.sda, Drive::Low);
             cx.delay(Time::from_ns(500)).await;

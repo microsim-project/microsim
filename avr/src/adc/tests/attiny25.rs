@@ -379,7 +379,7 @@ fn a_pin_change_interrupt_on_a_disabled_input_faults() {
     set(&mut mcu, PCMSK, 1 << 3);
     let fault = mcu.write(u32::from(GIMSK), Size::Byte, 1 << 5).unwrap_err();
     let what = "a pin change or start condition interrupt on a pin whose digital input is \
-                disabled (DIDR0)";
+                disabled (DIDRn)";
     let fault = format!("{fault:?}");
     assert!(fault.contains(what), "{fault}");
 }
@@ -393,7 +393,7 @@ fn the_usis_start_condition_interrupt_on_a_disabled_input_faults() {
     // USICR: USISIE and the two-wire mode, clocked by SCL.
     let fault = mcu.write(0x2D, Size::Byte, 0b1010_1000).unwrap_err();
     let fault = format!("{fault:?}");
-    assert!(fault.contains("on a pin whose digital input is disabled (DIDR0)"), "{fault}");
+    assert!(fault.contains("on a pin whose digital input is disabled (DIDRn)"), "{fault}");
 }
 
 /// The result of the conversion that the source `adts` starts once `event` has

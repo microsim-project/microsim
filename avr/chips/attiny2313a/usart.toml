@@ -1,0 +1,17 @@
+# The USART. Doc8246B chapter 14, and chapter 15 for its SPI mode.
+
+# Table 9-1: USART0 RX, USART0 UDRE and USART0 TX.
+interrupts = ["RX", "UDRE", "TX"]
+
+# Table 10-8: TXD is the USART's output, RXD its input, and XCK its external
+# clock input or output.
+signals = { TXD = "out", RXD = "in", XCK = "inout" }
+
+[register]
+UDR = { reset = 0x00, checked = true }   # 14.10.1
+UCSRA = { reset = 0x20, checked = true } # 14.10.2
+UCSRB = { reset = 0x00, checked = true } # 14.10.3
+UCSRC = { reset = 0x06, checked = true } # 14.10.4
+# 14.10.5: the two bytes of UBRR are not next to each other.
+UBRRL = { reset = 0x00, checked = true }
+UBRRH = { reset = 0x00, checked = true }

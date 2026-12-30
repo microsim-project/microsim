@@ -19,13 +19,16 @@ for chip in attiny84a attiny85; do
 done
 
 # A voltage sampled and sent over SPI, and registers behind a two-wire slave,
-# both with the USI of the ATtiny24A, 44A, 84A, 25, 45 and 85.
+# both with the USI of the ATtiny. The ATtiny2313A and 4313 have no ADC for the
+# first.
 #
 # avr-gcc does not find the start-up code of chips without SPH in the avr-libc of
 # nixpkgs, so this names its directory.
 tiny_stack="$(dirname "$(avr-gcc -mmcu=attiny84a -print-file-name=crtattiny84a.o)")/tiny-stack/"
 for chip in attiny24a attiny44a attiny84a attiny25 attiny45 attiny85; do
     avr-gcc -mmcu="$chip" -B"$tiny_stack" -Os -Wall -Wextra -o "$chip-spi.elf" attiny-spi.c
+done
+for chip in attiny2313a attiny4313 attiny24a attiny44a attiny84a attiny25 attiny45 attiny85; do
     avr-gcc -mmcu="$chip" -B"$tiny_stack" -Os -Wall -Wextra -o "$chip-two-wire.elf" attiny-two-wire.c
 done
 

@@ -1,17 +1,19 @@
 //! The external interrupts INT0 to INT7 and the pin change interrupts.
 //!
-//! The pin change interrupts come in groups of eight, PCINT0 to PCINT23, of
-//! which a device has some. The ATmega328P has INT0 and INT1 and three groups
-//! (DS40002061B section 13), the ATmega32U4 INT0 to INT3, INT6 and one group
-//! (Atmel-7766J chapter 11). The sense control of INT0 to INT3 is in EICRA, and
-//! of INT4 to INT7 in EICRB, two bits each, as INTn's bit in EIMSK and EIFR is
-//! bit n.
+//! The pin change interrupts come in groups of up to eight, PCINT0 to PCINT23,
+//! of which a device has some. The ATmega328P has INT0 and INT1 and three
+//! groups (DS40002061B section 13), the ATmega32U4 INT0 to INT3, INT6 and one
+//! group (Atmel-7766J chapter 11). The sense control of INT0 to INT3 is in
+//! EICRA, and of INT4 to INT7 in EICRB, two bits each, as INTn's bit in EIMSK
+//! and EIFR is bit n.
 //!
 //! The ATtiny24A, 44A and 84A have the masks of both kinds of interrupt in
 //! GIMSK and their flags in GIFR, and no EICRA: MCUCR has the sense control of
 //! INT0, of which the system registers tell the model with [`sense`]
 //! (DS40002269A section 9.3). The ATtiny25, 45 and 85 have them too, with one
 //! group of pin change interrupts, whose mask is PCMSK (doc2586Q section 9.3).
+//! The ATtiny2313A and 4313 have INT1 there too and three groups, of eight,
+//! three and seven pins (doc8246B section 9.3).
 //!
 //! Each pin is read through the same synchroniser as PINx: what a PINx read
 //! in cycle k sees, the interrupt logic sees at edge k. From there:
@@ -109,17 +111,18 @@ pub const EICRB: u16 = 0x6A;
 pub const GIFR: u16 = 0x5A;
 pub const GIMSK: u16 = 0x5B;
 
-/// INT0's bit in GIMSK and GIFR, DS40002269A sections 9.3.2 and 9.3.3.
+/// INT0's bit in GIMSK and GIFR, DS40002269A sections 9.3.2 and 9.3.3. INT1's
+/// is above it, doc8246B sections 9.3.2 and 9.3.3.
 const GENERAL_INT0: u8 = 6;
-/// PCIE0's bit in GIMSK and PCIF0's in GIFR, on a chip with two groups of pin
-/// change interrupts. The bits of the other group are above them.
-const GENERAL_PCINT0: u8 = 4;
-/// PCIE's bit in GIMSK and PCIF's in GIFR, on a chip with one group (doc2586Q
-/// sections 9.3.2 and 9.3.3).
-const GENERAL_PCINT: u8 = 5;
+/// The bits of PCIEx in GIMSK and of PCIFx in GIFR by group, on a chip with
+/// one group of pin change interrupts (doc2586Q sections 9.3.2 and 9.3.3), two
+/// (DS40002269A sections 9.3.2 and 9.3.3) and three (doc8246B sections 9.3.2
+/// and 9.3.3).
+const GENERAL_PCINT: [[u8; GROUPS]; GROUPS] =
+    [[1 << 5, 0, 0], [1 << 4, 1 << 5, 0], [1 << 5, 1 << 3, 1 << 4]];
 
 /// What the system registers tell the model as the program writes the sense
-/// control of INT0, ISC01 and ISC00, to MCUCR.
+/// control of INT0, and of INT1 above it, to MCUCR.
 pub fn sense(isc: u8) -> Signal {
     Signal { number: 0, data: [isc.into(), 0] }
 }
@@ -238,8 +241,8 @@ pub struct Exint {
     eimsk_mask: u8,
     eicr_mask: u16,
     pcicr_mask: u8,
-    /// The bit of the first group in GIMSK and GIFR.
-    general_pcint: u8,
+    /// The bit of each group in GIMSK and GIFR.
+    general_pcint: [u8; GROUPS],
     /// The bits of each PCMSKx that are pins of the device. The others are
     /// reserved.
     pcmsk_mask: [u8; GROUPS],
@@ -303,6 +306,7 @@ impl Exint {
         for &n in &ints {
             assert!(pins.int[n].is_some(), "INT{n} has a vector, but no pin");
         }
+        let groups_count = groups.len();
         let eimsk_mask = ints.iter().fold(0, |mask, &n| mask | 1 << n);
         let eicr_mask = ints.iter().fold(0, |mask, &n| mask | 3 << (2 * n));
         let pcicr_mask = groups.iter().fold(0, |mask, &group| mask | 1 << group);
@@ -318,7 +322,7 @@ impl Exint {
             eimsk_mask,
             eicr_mask,
             pcicr_mask,
-            general_pcint: if vectors.pcint[1].is_some() { GENERAL_PCINT0 } else { GENERAL_PCINT },
+            general_pcint: GENERAL_PCINT[groups_count.saturating_sub(1)],
             pcmsk_mask,
             edges: Vec::new(),
             eicr: 0,
@@ -566,8 +570,8 @@ impl Exint {
             EIFR => self.eifr(cx.cycle),
             PCICR => self.pcicr,
             PCIFR => self.pcifr,
-            GIMSK => self.eimsk << GENERAL_INT0 | self.pcicr << self.general_pcint,
-            GIFR => self.eifr(cx.cycle) << GENERAL_INT0 | self.pcifr << self.general_pcint,
+            GIMSK => self.eimsk << GENERAL_INT0 | self.general(self.pcicr),
+            GIFR => self.eifr(cx.cycle) << GENERAL_INT0 | self.general(self.pcifr),
             PCMSK0 => self.pcmsk[0],
             PCMSK1 => self.pcmsk[1],
             PCMSK2 => self.pcmsk[2],
@@ -587,11 +591,11 @@ impl Exint {
             EIFR => self.eifr_clear(value),
             GIMSK => {
                 self.eimsk = value >> GENERAL_INT0 & self.eimsk_mask;
-                self.pcicr = value >> self.general_pcint & self.pcicr_mask;
+                self.pcicr = self.of_general(value) & self.pcicr_mask;
             }
             GIFR => {
                 self.eifr_clear(value >> GENERAL_INT0);
-                self.pcifr &= !(value >> self.general_pcint);
+                self.pcifr &= !self.of_general(value);
             }
             PCICR => self.pcicr = value & self.pcicr_mask,
             PCIFR => self.pcifr &= !value,
@@ -615,6 +619,19 @@ impl Exint {
                 cx.report(Finding::unknown_input(net, cx.time(), "an external interrupt"));
             }
         }
+    }
+
+    /// `groups`, as PCICR and PCIFR have them, as GIMSK and GIFR do.
+    fn general(&self, groups: u8) -> u8 {
+        let set = (0..GROUPS).filter(|group| groups & 1 << group != 0);
+        set.fold(0, |value, group| value | self.general_pcint[group])
+    }
+
+    /// The groups whose bits `value`, of GIMSK or GIFR, has set, as PCICR and
+    /// PCIFR have them.
+    fn of_general(&self, value: u8) -> u8 {
+        let set = (0..GROUPS).filter(|&group| value & self.general_pcint[group] != 0);
+        set.fold(0, |groups, group| groups | 1 << group)
     }
 
     /// Clear the flags INTFn whose bits `value` has set, as EIFR has them.
@@ -868,7 +885,8 @@ impl Registers for Exint {
         (self.records, self.pcifr) != before
     }
 
-    /// A write of MCUCR that changes the sense control of INT0. See [`sense`].
+    /// A write of MCUCR that changes the sense control of its INTn. See
+    /// [`sense`].
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.catch_up(cx.cycle.max(self.done), cx);
         self.eicr_write(signal.data[0] as u16, cx.cycle);
