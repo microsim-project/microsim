@@ -91,11 +91,22 @@
 // frame suspended in its middle "occasionally", "despite the frame still can be
 // completed without any constraint". The model stops between frames.
 //!
+//! Stop mode (section 68.4.15): a controller asks for its kernel clock from
+//! CSTART or the trigger until EOT or SUSP and the outputs after it, and a
+//! target, which SCK clocks, only until the change of a flag has requested the
+//! interrupt.
+// TODO: measure on hardware how long a target in Stop mode takes to raise a
+// flag. It asks for the APB clock, which the model takes as one edge of the
+// kernel clock.
+//! A target there with RDIOM is a finding, from ES0587 rev 6 section 2.18.6.
+//! CSUSP with TRIGEN, which has the SPI "blocked" (section 2.18.4), is a fault,
+//! and so is a target in TI mode.
+//!
 //! With BPASS SCK is the kernel clock, which the model follows if that is a
 //! PCLK below HCLK by an even factor.
 //!
 //! Not modelled, and a fault: BPASS on another kernel clock, a trigger for a
-//! target and those of the comparators, the clock stopped while a trigger is
+//! target and those of the comparators, RCC closing the gate while a trigger is
 //! awaited, the CRC with LSBFRST, a packet of more than half a
 //! FIFO, access to the FIFOs by less than a frame, a write to SPI_TXDR with SPE
 //! clear, with TxFIFO full or in a receive-only mode, and changes of TSIZE,
@@ -119,7 +130,7 @@ use target::Target;
 
 use crate::clocks::{Apb, apb_of};
 use crate::dmamux::Requests;
-use crate::gate::{Gate, Hold};
+use crate::gate::{self, Gate, Hold, InStop, is_unclocked};
 use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
 use crate::trigger::{Input, Triggers};
 use crate::{
@@ -312,6 +323,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         names: Names::new(description),
         gate: cx.gate(name),
         told: Hold::Idle,
+        in_stop: InStop::default(),
         irq,
         pins: Pins { sck, mosi, miso, nss, rdy, sck_out },
         requests,
@@ -358,7 +370,9 @@ async fn behaviour(cx: Cx<Regs>) {
                 bus.fault(fault);
             }
         });
-        if cx.regs(|regs| regs.is_started()) {
+        let (is_started, is_due) = cx.regs(|regs| (regs.is_started(), regs.is_due(cx.now())));
+        let is_unclocked = cx.access(|_, bus| is_unclocked(bus));
+        if is_started && !is_unclocked {
             // Clearing SPE, or a mode fault, stops the frames, and the pins
             // with them.
             let _: Result<(), controller::Disabled> = Shifter::new(&cx).run().await;
@@ -371,7 +385,8 @@ async fn behaviour(cx: Cx<Regs>) {
         let nss = cx.regs(|regs| regs.watched_nss());
         let nets = nss.into_iter().chain(cx.regs(|regs| regs.triggers.net()));
         let changes = nets.map(|net| cx.changed(net));
-        if first(changes.chain([cx.written()])).await.0 == 0 && nss.is_some() {
+        let edge = (is_started || is_due).then(|| cx.until(cx.now() + 1));
+        if first(changes.chain([cx.written()]).chain(edge)).await.0 == 0 && nss.is_some() {
             cx.access(Regs::nss_check);
         }
     }
@@ -412,6 +427,8 @@ pub struct Regs {
     gate: Gate,
     /// What the gate was last told: see [`Regs::tell_gate`].
     told: Hold,
+    /// What it does in Stop mode, as the gate knows it.
+    in_stop: InStop,
     irq: u32,
     pins: Pins,
     requests: Requests,
@@ -819,6 +836,30 @@ impl Regs {
         if std::mem::replace(&mut self.told, hold) != hold {
             cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
         }
+        self.clock_ask(cx);
+    }
+
+    /// Tell the gate whether the SPI works in Stop mode, and needs its clock:
+    /// section 68.4.15.
+    fn clock_ask(&mut self, cx: &mut BusCx) {
+        let is_shifting = self.is_started() || self.closing;
+        let waits = self.triggers.net().is_some();
+        let works = self.is_target() || is_shifting || waits || self.is_on() && self.is_over;
+        let asks = works && (is_shifting || self.changes_request(cx.cycle));
+        let since = self.in_stop.asks.unwrap_or(cx.time());
+        let told = InStop { works, asks: asks.then_some(since), ..InStop::default() };
+        gate::in_stop_tell(self.gate, &mut self.in_stop, told, cx);
+    }
+
+    /// Whether the interrupt request changes at the edge after `cycle`.
+    fn changes_request(&self, cycle: u64) -> bool {
+        self.changed_at >= cycle && self.request() != self.requested_before
+    }
+
+    /// Whether it asks for its clock at `cycle` until the interrupt request has
+    /// changed.
+    fn is_due(&self, cycle: u64) -> bool {
+        self.in_stop.asks.is_some() && self.changes_request(cycle)
     }
 
     // ---- pins ----
@@ -1010,6 +1051,13 @@ impl Regs {
         }
         if value & CSUSP != 0 && !(on && self.is_started()) {
             return refused("setting an SPI's CSUSP without a controller's transfer under way");
+        }
+        let is_triggered = self.autocr & TRIGEN != 0;
+        if value & CSUSP != 0 && is_triggered && cx.shared::<Shared>().oscillators_stopped {
+            return refused(
+                "an SPI's CSUSP set in Stop mode with TRIGEN, which blocks it (ES0587 rev 6 \
+                 section 2.18.4)",
+            );
         }
         // SPE protects IOLOCK, and only hardware clears it.
         let lock = if was_on { self.cr1 & IOLOCK } else { (self.cr1 | value) & IOLOCK };
@@ -1252,9 +1300,28 @@ impl Registers for Regs {
         if requested { 1 << self.irq } else { 0 }
     }
 
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_none() || cx.shared::<Shared>().standby.is_some() || !self.is_target() {
+            return Ok(false);
+        }
+        if self.is_ti() {
+            // Section 68.5.1: "the clock generator is used to define the time"
+            // at which it releases MISO.
+            return refused("Stop mode with an SPI target in TI mode, whose clock it stops");
+        }
+        if self.format() & RDIOM != 0 {
+            let by = "an SPI target with RDIOM set may stall in Stop mode if SCK stops as it is \
+                      not ready (ES0587 rev 6 section 2.18.6)";
+            cx.report(Finding::erratum(cx.time(), by));
+        }
+        self.target.is_timed = false;
+        Ok(false)
+    }
+
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared_mut::<Shared>();
         shared.gates.hold_set(self.gate, Hold::Idle);
+        shared.gates.in_stop_set(self.gate, InStop::default());
         if self.is_on() {
             shared.clocks.pclk_hold(false);
         }

@@ -391,7 +391,14 @@ impl Kernels {
     /// requesting it", but one that is kept on "to the kernel clock of the
     /// enabled autonomous peripherals with this oscillator selected".
     pub fn stop_follow(&self, ccipr: &Ccipr, clocks: &Ready, kept: &[Source], cx: &mut BusCx) {
-        for (gate, source, asks) in self.working(ccipr, cx).collect::<Vec<_>>() {
+        let working: Vec<_> = self.working(ccipr, cx).collect();
+        // Those that a DMA switched off.
+        for &(gate, _) in &self.clocked {
+            if !working.iter().any(|working| working.0 == gate) {
+                gate::clock_in_stop(gate, None, cx);
+            }
+        }
+        for (gate, source, asks) in working {
             let clock = if source == Source::Lse {
                 cx.shared::<Shared>().gates.kernel(gate)
             } else if asks.is_some() || kept.contains(&source) {

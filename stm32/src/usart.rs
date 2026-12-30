@@ -206,7 +206,7 @@ use microsim_core::{Finding, PeripheralFault};
 use crate::apb::Word;
 use crate::clocks::{Apb, apb_of};
 use crate::dmamux::Requests;
-use crate::gate::{Gate, Hold, InStop};
+use crate::gate::{self, Gate, Hold, InStop, is_unclocked};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -680,11 +680,6 @@ async fn frame_await(cx: &Cx<Regs>, rx: NetId, end: Option<u64>) {
         cx.access(Regs::frame_begin);
         cx.clocks(1).await;
     }
-}
-
-/// Whether the clock is off or starts: it has no edge at this time or after it.
-fn is_unclocked(cx: &BusCx) -> bool {
-    cx.clock.time_of_edge(cx.cycle) < cx.time()
 }
 
 /// Wait for the clock's next edge if it is off, or starts, as a DMA writes
@@ -1345,9 +1340,7 @@ impl Regs {
             asks: (works && self.is_busy()).then_some(since),
             asks_bus: None,
         };
-        if std::mem::replace(&mut self.in_stop, told) != told {
-            cx.shared_mut::<Shared>().gates.in_stop_set(self.gate, told);
-        }
+        gate::in_stop_tell(self.gate, &mut self.in_stop, told, cx);
     }
 
     // ---- interrupts ----

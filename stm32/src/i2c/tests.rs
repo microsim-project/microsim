@@ -595,6 +595,7 @@ fn unmodelled_settings_are_faults() {
         b.write(reg::CR1, PE | NOSTRETCH),
         refused("I2C target byte control and NOSTRETCH (SBC, NOSTRETCH)")
     );
+    assert_eq!(b.write(reg::CR1, PE | WUPEN), refused("I2C wake-up from Stop mode (WUPEN)"));
     assert_eq!(
         b.write(reg::CR1, PE | 1 << 8),
         refused("changing the I2C noise filters while PE is set")

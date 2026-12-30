@@ -42,6 +42,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, Level};
 
 use super::{ADDRACLR, DNF, GCEN, Line, NACK, OA_EN, OA1MODE, Regs, STOPFACLR, Stopped};
+use crate::gate::is_unclocked;
 
 /// What reads of the lines are reported as.
 const BY: &str = "an I2C target";
@@ -267,6 +268,7 @@ impl<'a> Target<'a> {
             regs.busy = true;
             regs.following = true;
         });
+        self.clock_await().await?;
         let mut addressed = false;
         let end = loop {
             match self.transfer(&mut addressed).await {
@@ -294,7 +296,7 @@ impl<'a> Target<'a> {
     async fn transfer(&mut self, addressed: &mut bool) -> Result<End, Cut> {
         let byte = self.receive().await?;
         let Some(code) = self.cx.regs(|regs| regs.matches(byte)) else {
-            return self.ignore().await;
+            return self.pass().await;
         };
         *addressed = true;
         let read = byte & 1 != 0;
@@ -307,6 +309,53 @@ impl<'a> Target<'a> {
         self.stretch(|regs| !regs.addr).await?;
         self.acknowledge(true).await?;
         if read { self.send().await } else { self.take().await }
+    }
+
+    /// Hold SCL low once the controller pulls it so, while the clock starts in
+    /// Stop mode.
+    async fn clock_await(&self) -> Result<(), Stopped> {
+        // Without its clock in RCC it holds nothing.
+        let is_starting = self.cx.access(|regs, bus| {
+            let asks = regs.in_stop.asks.is_some() && regs.gate.is_on(bus);
+            asks && is_unclocked(bus)
+        });
+        if !is_starting {
+            return Ok(());
+        }
+        let edge = self.cx.now() + 1;
+        while self.cx.now() < edge {
+            self.check()?;
+            if !self.level(self.scl)? {
+                self.drive(self.scl, false);
+            }
+            let changed = self.cx.changed(self.scl.input);
+            first([self.cx.until(edge), changed, self.cx.written()]).await;
+        }
+        self.drive(self.scl, true);
+        Ok(())
+    }
+
+    /// Let a transfer to another target pass, until the next START or STOP,
+    /// which needs no clock.
+    async fn pass(&mut self) -> Result<End, Cut> {
+        self.change(|regs| regs.ignoring = true);
+        let mut before = self.level(self.sda)?;
+        loop {
+            let changes = [self.cx.changed(self.scl.input), self.cx.changed(self.sda.input)];
+            first(changes.into_iter().chain([self.cx.written()])).await;
+            self.check()?;
+            let (scl, sda) = (self.level(self.scl)?, self.level(self.sda)?);
+            if scl && sda != before {
+                self.change(|regs| regs.ignoring = false);
+                (self.scl_high, self.sda_high) = (true, sda);
+                if sda {
+                    return Ok(End::Stop);
+                }
+                self.clock_await().await?;
+                return Ok(End::Start);
+            }
+            before = sda;
+        }
     }
 
     /// Ignore the bus until the next START or STOP.

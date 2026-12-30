@@ -1930,6 +1930,10 @@ impl Peripheral for Rcc {
         self.flags_update(cx);
         self.failures_signal(cx);
         if self.is_stopped {
+            // A DMA may have set another peripheral to work.
+            if let Err(fault) = self.kernels.stop_check(&self.ccipr, &self.kept(), cx) {
+                cx.fault(fault);
+            }
             self.stop_follow(cx);
         } else if self.kernels.lacks(&self.ccipr, &self.clocks(), cx) {
             cx.fault(PeripheralFault::Unmodelled {

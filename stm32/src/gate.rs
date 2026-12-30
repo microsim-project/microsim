@@ -100,6 +100,20 @@ pub struct InStop {
     pub asks_bus: Option<Time>,
 }
 
+/// Tell the gate that the peripheral behind it does `new` in Stop mode, if that
+/// is not what it was `told`.
+pub fn in_stop_tell(gate: Gate, told: &mut InStop, new: InStop, cx: &mut BusCx) {
+    if std::mem::replace(told, new) != new {
+        cx.shared_mut::<Shared>().gates.in_stop_set(gate, new);
+    }
+}
+
+/// Whether the clock of the peripheral being polled is off or starts: it has no
+/// edge at this time or after it.
+pub fn is_unclocked(cx: &BusCx) -> bool {
+    cx.clock.time_of_edge(cx.cycle) < cx.time()
+}
+
 /// The clock domain behind a gate.
 #[derive(Clone, Copy, Debug)]
 enum Domain {

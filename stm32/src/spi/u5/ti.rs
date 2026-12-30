@@ -85,7 +85,7 @@ impl Regs {
             if !self.target.pulsed {
                 return Ok(());
             }
-            self.frame_start(time, true)?;
+            self.frame_start(time, true, cx)?;
         }
         let index = self.target.edges / 2;
         self.target.edges += 1;

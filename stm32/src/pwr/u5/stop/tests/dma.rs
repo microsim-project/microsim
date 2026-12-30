@@ -8,11 +8,11 @@ use crate::pwr::u5::SRDRUN;
 use crate::usart::{RE, TE};
 
 /// RM0456 rev 7 table 6.
-const GPDMA1: u32 = 0x4002_0000;
-const LPDMA1: u32 = 0x4602_5000;
-const SRAM4: u32 = 0x2800_0000;
+pub(super) const GPDMA1: u32 = 0x4002_0000;
+pub(super) const LPDMA1: u32 = 0x4602_5000;
+pub(super) const SRAM4: u32 = 0x2800_0000;
 /// Above what the firmware uses.
-const SRAM1: u32 = 0x2000_0800;
+pub(super) const SRAM1: u32 = 0x2000_0800;
 
 const AHB1ENR: u32 = 0x88;
 const CFGR3_DMAR: u32 = 1 << 6;
@@ -42,7 +42,7 @@ const ON_PA0: u32 = 0b01 << 24 | SWREQ;
 impl Bench {
     /// Clock both DMAs, with the AMEN bits that LPDMA1 needs, and have the
     /// interrupts of their channels 0 wake the chip.
-    fn dmas(&mut self) -> &mut Self {
+    pub fn dmas(&mut self) -> &mut Self {
         self.modify(RCC + AHB1ENR, 0, 1).modify(RCC + AHB3ENR, 0, 1 << 9 | 1 << 31);
         self.modify(RCC + rcc::SRDAMR, 0, SRAM4AMEN | LPDMA1AMEN);
         self.modify(ISER, 0, GPDMA1_IRQ).modify(ISER3, 0, LPDMA1_IRQ)
@@ -50,12 +50,12 @@ impl Bench {
 
     /// Enable channel 0 of `base` for `bytes` bytes from `from` to `to`, with
     /// `tr1` and `tr2`, and TCIE.
-    fn channel(&mut self, base: u32, [from, to, bytes]: [u32; 3], tr1: u32, tr2: u32) {
+    pub fn channel(&mut self, base: u32, [from, to, bytes]: [u32; 3], tr1: u32, tr2: u32) {
         self.set(base + dma::TR1, tr1).set(base + dma::TR2, tr2).set(base + dma::BR1, bytes);
         self.set(base + dma::SAR, from).set(base + dma::DAR, to).set(base + dma::CR, TCIE | EN);
     }
 
-    fn bytes(&mut self, from: u32, count: u32) -> Vec<u8> {
+    pub fn bytes(&mut self, from: u32, count: u32) -> Vec<u8> {
         let byte = |index| self.mcu.read(from + index, Size::Byte).unwrap() as u8;
         (0..count).map(byte).collect()
     }

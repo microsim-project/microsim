@@ -108,6 +108,10 @@ What changes for users of `microsim-stm32`.
   on the requests of the U(S)ARTs, LPUART1 and the LPTIMs and on triggers. The
   bus clocks run while a channel has something to do, or for the LPDMA all the
   time with PWR_CR2's SRDRUN.
+- STM32U545: the SPIs work in Stop 0 and Stop 1, and SPI3 in Stop 2 too, on the
+  HSI16 or MSIK, as controllers and as targets, and so do the I2Cs with WUPEN,
+  with I2C3 in Stop 2. Triggers start their transfers there, and the DMAs serve
+  them.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
   20.8 µs after PLLON, no longer with PLLRDY. PWR takes half-words and bytes,

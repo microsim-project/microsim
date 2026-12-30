@@ -84,15 +84,15 @@
 //!
 //! Not modelled, and a fault: target byte control and NOSTRETCH, 10-bit
 //! addressing, SMBus (PEC, alerts,
-//! timeouts, the host and device addresses), wake-up from Stop, an I2CCLK
-//! other than PCLK, SYSCLK or the F3's HSI, which RCC refuses, configuration
-//! that sections 25.4.5 and 25.9 rule out while PE is set, I2C_TIMINGR that
-//! breaks the clock requirements of section 25.4.3, and setting STOP outside a
-//! transfer. So is Stop mode with PE set: without the wake-up from Stop, "the
-//! I2C peripheral must be disabled before entering Stop mode" (section
-//! 25.4.16). On the bus: another device that pulls SCL low in the high period,
-//! or SDA low while the controller sends a 1, which means arbitration with
-//! another controller, and a START or STOP from another device.
+//! timeouts, the host and device addresses), wake-up from Stop but on the U5,
+//! an I2CCLK other than PCLK, SYSCLK or the F3's HSI, which RCC refuses,
+//! configuration that sections 25.4.5 and 25.9 rule out while PE is set,
+//! I2C_TIMINGR that breaks the clock requirements of section 25.4.3, and
+//! setting STOP outside a transfer. So is Stop mode with PE set and WUPEN
+//! clear: "the I2C peripheral must be disabled before entering Stop mode"
+//! (section 25.4.16). On the bus: another device that pulls SCL low in the high
+//! period, or SDA low while the controller sends a 1, which means arbitration
+//! with another controller, and a START or STOP from another device.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
@@ -103,7 +103,7 @@ use microsim_core::{Finding, PeripheralFault};
 use crate::apb::Word;
 use crate::clocks::{Apb, apb_of};
 use crate::dmamux::{Requests, request_of};
-use crate::gate::{Gate, Hold};
+use crate::gate::{self, Gate, Hold, InStop, is_unclocked};
 use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
 use crate::trigger::{Input, Triggers};
 use crate::{
@@ -228,7 +228,6 @@ const AUTOCR_RESERVED: u32 = !(TCDMAEN | TCRDMAEN | TRIGSEL | TRIGPOL | TRIGEN);
 /// are.
 const CR1_REFUSED: &[(u32, &str)] = &[
     (SBC | NOSTRETCH, "I2C target byte control and NOSTRETCH (SBC, NOSTRETCH)"),
-    (WUPEN, "I2C wake-up from Stop mode (WUPEN)"),
     (SMBHEN | SMBDEN | ALERTEN | PECEN, "SMBus (SMBHEN, SMBDEN, ALERTEN, PECEN)"),
 ];
 
@@ -293,11 +292,19 @@ pub fn f3_add(description: &PeripheralDescription, _chip: &Description, cx: &mut
 ///
 /// I2C_AUTOCR is new. With TRIGEN an edge of the trigger that TRIGSEL selects
 /// sets START (section 65.4.16). One during a transfer is a fault, as no
-/// document says what it does, and so are the comparators as triggers and the
-/// clock stopped while a trigger is awaited. TC with TCDMAEN and TCR with
+/// document says what it does, and so are the comparators as triggers and RCC
+/// closing the gate while a trigger is awaited. TC with TCDMAEN and TCR with
 /// TCRDMAEN request a write of I2C_CR2 on the signal `<name>_EVC_DMA` (section
 /// 65.7.3). START and STOP together, once TC is set, send a STOP and then a
 /// START.
+///
+/// With WUPEN the I2C works in Stop mode (section 65.4.16). A START of another
+/// controller has it ask for its kernel clock, until the STOP if it is
+/// addressed and until the end of the address if not. Its own transfer has it
+/// ask from START to STOP. A target holds SCL low while the clock starts.
+// Section 65.4.16 does not say so. RM0444 rev 6 section 32.4.16 does: the I2C
+// "starts the HSI16 oscillator and stretches SCL low until the oscillator wakes
+// up". TODO: check on hardware.
 ///
 /// FMP in I2C_CR1 has the pins drive with their Fast-mode Plus output (see
 /// [`crate::strength`]), and ADDRACLR and STOPFACLR keep ADDR and STOPF clear.
@@ -444,7 +451,10 @@ async fn behaviour(cx: Cx<Regs>) {
         while !cx.regs(|regs| regs.cr1 & PE != 0 && regs.cr2 & START != 0) {
             let (listens, trigger) = cx.regs(|regs| (regs.listens(), regs.trigger()));
             let nets = listens.then_some(sda).into_iter().chain(trigger);
-            first(nets.map(|net| cx.changed(net)).chain([cx.written()])).await;
+            // The edge at which the interrupt is requested, in Stop mode.
+            let is_due = cx.regs(|regs| regs.is_due(cx.now()));
+            let due = is_due.then(|| cx.until(cx.now() + 1));
+            first(nets.map(|net| cx.changed(net)).chain([cx.written()]).chain(due)).await;
             cx.access(|regs, bus| regs.trigger_take(false, bus));
             let after = cx.level(sda);
             let start = before == Level::High && after == Level::Low;
@@ -458,6 +468,10 @@ async fn behaviour(cx: Cx<Regs>) {
                 continue;
             }
             before = after;
+        }
+        if cx.access(|_, bus| is_unclocked(bus)) {
+            // The clock starts, as it was asked for in Stop mode.
+            cx.clocks(1).await;
         }
         let errors_on = cx.regs(|regs| (regs.cr1 & ERRIE != 0).then_some(regs.variant));
         if let Some(by) = errors_on.and_then(Variant::spurious_bus_error) {
@@ -870,6 +884,8 @@ pub struct Regs {
     gate: Gate,
     /// What the gate was last told: see [`Regs::tell_gate`].
     told: Hold,
+    /// What it does in Stop mode, as the gate knows it.
+    in_stop: InStop,
     irq: u32,
     scl: Line,
     sda: Line,
@@ -900,6 +916,8 @@ pub struct Regs {
     addcode: u8,
     /// The target follows a transfer of another controller.
     following: bool,
+    /// That is to another target, so it only waits for its end.
+    ignoring: bool,
     /// The target sends: TXIS may be set.
     sending: bool,
     /// The bytes of the NBYTES still to be taken from I2C_TXDR.
@@ -950,6 +968,7 @@ impl Regs {
             names: Names::new(description),
             gate,
             told: Hold::Idle,
+            in_stop: InStop::default(),
             irq,
             scl,
             sda,
@@ -976,6 +995,7 @@ impl Regs {
             dir: false,
             addcode: 0,
             following: false,
+            ignoring: false,
             sending: false,
             to_load: 0,
             i2cclk: 1,
@@ -1133,6 +1153,31 @@ impl Regs {
         if std::mem::replace(&mut self.told, hold) != hold {
             cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
         }
+        if matches!(self.variant, Variant::U5(_)) {
+            self.clock_ask(cx);
+        }
+    }
+
+    /// Tell the gate whether the I2C works in Stop mode, and needs its clock:
+    /// RM0456 rev 7 section 65.4.16.
+    fn clock_ask(&mut self, cx: &mut BusCx) {
+        let works = self.cr1 & (PE | WUPEN) == PE | WUPEN;
+        let has_transfer = self.cr2 & START != 0 || self.busy && !self.ignoring;
+        let asks = works && (has_transfer || self.changes_request(cx.cycle));
+        let since = self.in_stop.asks.unwrap_or(cx.time());
+        let told = InStop { works, asks: asks.then_some(since), ..InStop::default() };
+        gate::in_stop_tell(self.gate, &mut self.in_stop, told, cx);
+    }
+
+    /// Whether the interrupt request changes at the edge after `cycle`.
+    fn changes_request(&self, cycle: u64) -> bool {
+        self.changed_at >= cycle && self.request() != self.requested_before
+    }
+
+    /// Whether it asks for its clock at `cycle` until the interrupt request has
+    /// changed.
+    fn is_due(&self, cycle: u64) -> bool {
+        self.in_stop.asks.is_some() && self.changes_request(cycle)
     }
 
     // ---- interrupts ----
@@ -1234,6 +1279,20 @@ impl Regs {
         if let Some(&(_, what)) = CR1_REFUSED.iter().find(|&&(bits, _)| value & bits != 0) {
             return Err(PeripheralFault::Unmodelled { what });
         }
+        if value & WUPEN != 0 {
+            if !matches!(self.variant, Variant::U5(_)) {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "I2C wake-up from Stop mode (WUPEN)",
+                });
+            }
+            if value & DNF != 0 {
+                // RM0456 rev 7 section 65.9.1: "WUPEN can be set only when
+                // DNF[3:0] = 0000."
+                return Err(PeripheralFault::Unmodelled {
+                    what: "I2C_CR1's WUPEN set with a digital filter (DNF)",
+                });
+            }
+        }
         let filters = DNF | ANFOFF;
         self.while_disabled(
             self.cr1 & filters,
@@ -1291,6 +1350,7 @@ impl Regs {
         self.writing = false;
         self.addr = false;
         self.following = false;
+        self.ignoring = false;
         self.sending = false;
     }
 
@@ -1479,10 +1539,12 @@ impl Registers for Regs {
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
-        // RM0490 rev 6 section 25.4.16 and RM0444 rev 6 section 32.4.16: with
+        // RM0490 rev 6 section 25.4.16, RM0444 rev 6 section 32.4.16 and RM0456
+        // rev 7 section 65.4.16: with
         // WUPEN clear, "the I2C peripheral must be disabled before entering
         // Stop mode (PE = 0)".
-        if mode.is_some() && cx.shared::<Shared>().standby.is_none() && self.cr1 & PE != 0 {
+        let is_on = self.cr1 & (PE | WUPEN) == PE;
+        if mode.is_some() && cx.shared::<Shared>().standby.is_none() && is_on {
             return Err(PeripheralFault::Unmodelled {
                 what: "Stop mode with the I2C on (I2C_CR1 PE), whose clock it stops",
             });
@@ -1493,6 +1555,9 @@ impl Registers for Regs {
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared_mut::<Shared>();
         shared.gates.hold_set(self.gate, Hold::Idle);
+        if matches!(self.variant, Variant::U5(_)) {
+            shared.gates.in_stop_set(self.gate, InStop::default());
+        }
         if self.cr1 & PE != 0 {
             match self.variant {
                 Variant::C0G0 | Variant::U5(_) => shared.clocks.pclk_hold(false),

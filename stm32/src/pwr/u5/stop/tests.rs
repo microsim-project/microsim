@@ -1473,4 +1473,6 @@ fn stop_mode_stops_the_clocks_to_capture() {
 }
 
 mod dma;
+mod i2c;
 mod serial;
+mod spi;

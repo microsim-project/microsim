@@ -33,7 +33,7 @@ use microsim_core::{Finding, PeripheralFault};
 
 use super::controller::VDD_2V7;
 use super::{BY_TARGET as BY, COMM, CPHA, CPOL, Frame, Regs, SSM, UDR, UDRCFG, refused};
-use crate::supply;
+use crate::{Shared, supply};
 
 /// What a target keeps besides the registers.
 #[derive(Clone, Copy)]
@@ -49,6 +49,8 @@ pub(super) struct Target {
     /// The edges of the frame that is under way, and when its first came.
     pub(super) edges: u32,
     first_edge: Time,
+    /// The clock has run since that edge, so that it can time the frame.
+    pub(super) is_timed: bool,
     /// In TI mode, NSS was high as SCK last fell outside a frame or at its end,
     /// so that a frame starts.
     pub(super) pulsed: bool,
@@ -76,6 +78,7 @@ impl Target {
         sck: Level::Floating,
         edges: 0,
         first_edge: Time::ZERO,
+        is_timed: false,
         pulsed: false,
         release: None,
         frame: Frame { out: None, bits: 0 },
@@ -108,8 +111,10 @@ pub(super) async fn follow(cx: &Cx<Regs>) {
         });
         let (pins, release) = cx.regs(|regs| (regs.pins, regs.target.release));
         let changed = [pins.sck, pins.nss].map(|pin| cx.changed(pin.input));
+        // The edge at which the interrupt is requested, in Stop mode.
+        let due = cx.regs(|regs| regs.is_due(cx.now())).then(|| cx.until(cx.now() + 1));
         let release = release.map(|cycle| cx.until(cycle));
-        first(changed.into_iter().chain(release).chain([cx.written()])).await;
+        first(changed.into_iter().chain(release).chain(due).chain([cx.written()])).await;
     }
 }
 
@@ -242,7 +247,7 @@ impl Regs {
         }
         let leading = high != (self.cfg2 & CPOL != 0);
         if self.target.edges == 0 {
-            self.frame_start(time, leading)?;
+            self.frame_start(time, leading, cx)?;
         }
         self.target.edges += 1;
         let (frame, cpha) = (self.target.frame, self.cfg2 & CPHA != 0);
@@ -265,7 +270,12 @@ impl Regs {
     }
 
     /// The first edge of a frame.
-    pub(super) fn frame_start(&mut self, time: Time, leading: bool) -> Result<(), PeripheralFault> {
+    pub(super) fn frame_start(
+        &mut self,
+        time: Time,
+        leading: bool,
+        cx: &BusCx,
+    ) -> Result<(), PeripheralFault> {
         if !leading {
             // Section 68.4.11: "The SCK signal must be settled to the idle
             // state level corresponding to the selected polarity, before the
@@ -293,6 +303,7 @@ impl Regs {
         self.target.frame = frame;
         self.target.received = 0;
         self.target.first_edge = time;
+        self.target.is_timed = !cx.shared::<Shared>().oscillators_stopped;
         Ok(())
     }
 
@@ -319,10 +330,20 @@ impl Regs {
     /// Check the frequency of SCK over a frame, whose last leading edge is at
     /// `time`, against what the model can follow and table 136.
     pub(super) fn speed_check(&self, time: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let periods = u64::from(self.target.frame.bits - 1);
+        if !self.target.is_timed {
+            // Section 68.4.15: in Stop mode, "all the data flow between the SPI
+            // interface and associated FIFOs is handled by an external SCK".
+            let taken = u128::from((time - self.target.first_edge).as_ps());
+            let most = u128::from(fastest(supply::vdd(cx))) * taken;
+            if self.sends() && u128::from(periods) * 1_000_000_000_000 > most {
+                cx.report(Finding::clock_frequency(self.pins.sck.input, time, BY));
+            }
+            return Ok(());
+        }
         // What the pins did took less than a cycle more or less.
         let cycle = |time| cx.clock.edge_at_or_after(time);
         let taken = cycle(time) - cycle(self.target.first_edge);
-        let periods = u64::from(self.target.frame.bits - 1);
         if taken < 4 * periods {
             return refused(
                 "an SPI target with an SCK faster than a quarter of the clock it runs on",

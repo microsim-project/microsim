@@ -363,15 +363,20 @@ fn a_frame_after_the_wake_up_needs_the_oscillator() {
         s.b.after(Time::from_ps(s.bit.as_ps() * 3 / 4) + Time::from_us(1));
         assert_eq!(s.b.read(USART1 + RDR), u32::from(byte));
     }
-    let mut s = serial(false, Clock::Hsi16, 9600, RE | RXNEIE);
-    s.b.stop(0);
-    s.send(0x12);
-    s.b.after(s.bit * 2);
-    assert_eq!(s.b.read(USART1 + RDR), 0x12);
-    s.b.mcu.drive(s.sender, Drive::Low);
-    let what = "a peripheral that works in Stop mode asking for its kernel clock after it while \
-                that is off (RCC_CR)";
-    assert_eq!(s.b.run(s.bit), refusal(what));
+    // The wake-up has MSIK on instead of the HSI16, or the HSI16 instead of it.
+    for (low_power, clock, after) in
+        [(false, Clock::Hsi16, 0), (true, Clock::Msik, STOPWUCK | STOPKERWUCK)]
+    {
+        let mut s = serial(low_power, clock, 9600, RE | RXNEIE);
+        s.b.modify(RCC + rcc::CFGR1, 0, after).stop(0);
+        s.send(0x12);
+        s.b.after(s.bit * 2);
+        assert_eq!(s.b.read(s.base + RDR), 0x12);
+        s.b.mcu.drive(s.sender, Drive::Low);
+        let what = "a peripheral that works in Stop mode asking for its kernel clock after it \
+                    while that is off (RCC_CR)";
+        assert_eq!(s.b.run(s.bit), refusal(what), "{clock:?}");
+    }
 }
 
 /// A Stop mode in which the USART would not work is refused: on PCLK, in Stop
