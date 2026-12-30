@@ -139,8 +139,6 @@ pub const TIM14: Capabilities = Capabilities {
         (0b0010, TiSource::Signal(mco::HSE_32)),
         (0b0011, TiSource::Signal(mco::MCO)),
     ]]),
-    // Puya's HAL reads TIMx_SMCR on the timers alone that have it.
-    null_smcr: false,
     generation: Generation::Rearranged,
     ..super::TIM14
 };
@@ -166,7 +164,6 @@ pub const TIM16: Capabilities = Capabilities {
         ),
         (0b0110, TiSource::Signal(mco::LSI)),
     ]]),
-    null_smcr: false,
     generation: Generation::Rearranged,
     ..super::TIM16
 };

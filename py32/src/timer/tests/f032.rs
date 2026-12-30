@@ -461,6 +461,17 @@ fn each_update_moves_a_burst_as_a_bulk_transfer() {
     }
 }
 
+/// TIM14, TIM16 and TIM17 have no TIMx_SMCR (RM chapters 19 and 20), which
+/// HAL_TIM_IC_Start_IT and its like read on every timer.
+#[test]
+fn the_place_of_smcr_takes_only_0() {
+    for base in [TIM14_BASE, TIM16_BASE, TIM17_BASE] {
+        let mut b = chip(base);
+        assert_eq!(b.set(reg::SMCR, 0).read(reg::SMCR), 0);
+        assert!(b.refused(reg::SMCR, 1).contains("reserved bit of TIMx_SMCR"));
+    }
+}
+
 /// RM sections 17.4.1 and 18.4.1, OPM: the counter stops at the next update
 /// event. Sections 19.4.1 and 20.3.1 have none.
 #[test]
