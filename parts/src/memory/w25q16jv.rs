@@ -14,18 +14,32 @@
 //!
 //! # What is modelled
 //!
-//! Of the instruction set tables on pages 20 and 21, these:
+//! All instructions of the tables on pages 20 and 21, but Read SFDP Register
+//! (5Ah), whose contents are in an application note, and Erase / Program
+//! Suspend (75h) of an operation that it suspends. These stop the run with
+//! [`ComponentFault::Unmodelled`], which names them. So does a low /HOLD while
+//! the chip is selected and the Quad Enable bit is 0.
 //!
-//! - Read Data (03h),
-//! - Read Status Register-1 (05h) and Register-2 (35h),
-//! - Read JEDEC ID (9Fh),
-//! - Read Unique ID Number (4Bh),
-//! - Fast Read Quad I/O (EBh), without Set Burst with Wrap.
+//! A program or an erase, and a write of the non-volatile status registers,
+//! needs Write Enable (06h) first, and is ignored without it, as is one that
+//! ends in the middle of a byte. It takes the times of page 62 from the rise of
+//! /CS, for which BUSY is set and the chip takes the reads of the status
+//! registers alone ("Erase/Write In Progress (BUSY)", page 11). The memory has
+//! the new data from the start of it, which only a test can see.
 //!
-//! Any other instruction of the tables stops the run with
-//! [`ComponentFault::Unmodelled`], which names it. So does a low /HOLD while
-//! the chip is selected and the Quad Enable bit is 0. Nothing can change the
-//! memory or the status registers yet, so the chip is never busy.
+//! A program or an erase of memory that the block protect bits, or with WPS the
+//! individual locks, protect is ignored, and Write Enable stays in effect. The
+//! status registers are protected by SRP, with /WP low while Quad Enable is 0,
+//! and by SRL.
+//!
+//! Programming clears bits and sets none, as in every NOR flash. The datasheet
+//! only has it on "previously erased (FFh) memory locations".
+// TODO: measure on hardware: what programming a byte that is not erased gives
+// (the model: the bits that are 1 in both).
+//!
+//! The output driver strength, DRV1 and DRV0, reads as it is written, and
+//! changes nothing. Reserved bits of the status registers read as 0, and so do
+//! the bits of a Read Block Lock above the lock.
 //!
 //! Each chip has a 64-bit unique ID of its own, so it is the parameter `UID`
 //! of a part built by its name. Unless a test sets it, it follows from the
@@ -34,9 +48,21 @@
 //! # What the datasheet leaves open
 //!
 //! A code that is not in the tables stops the run with
-//! [`ComponentFault::Undefined`]. For an address beyond the memory, and after
-//! the last byte of the JEDEC ID, DO is driven to a level nobody knows, which
-//! is a finding for whoever samples it.
+//! [`ComponentFault::Undefined`]. For a read beyond the memory, and after
+//! the last byte of an ID that does not repeat, DO is driven to a level nobody
+//! knows, which is a finding for whoever samples it.
+//!
+//! These stop the run too:
+//!
+//! - an instruction that uses four data lines while Quad Enable is 0,
+//! - a program or an erase beyond the memory, a program without data, and a
+//!   security register at another address than the three have,
+//! - a write of more bytes than the status registers have, or of the volatile
+//!   status registers that sets a lock bit of a security register,
+//! - a write of the status registers after both Write Enable (06h) and Volatile
+//!   SR Write Enable (50h),
+//! - Reset Device (99h) while the chip is busy, of which page 56 says "Data
+//!   corruption may happen".
 //!
 //! FFh is the exception. It is not in the tables either, but the RP2040's
 //! boot ROM sends it to every flash chip before it reads from it, to end a
@@ -55,7 +81,9 @@
 //! the next instruction starts at the address of a Fast Read Quad I/O, and
 //! so on until one has mode bits of Fxh.
 //!
-//! Other mode bits stop the run with [`ComponentFault::Undefined`]. So does a
+//! Other mode bits stop the run with [`ComponentFault::Undefined`], as do mode
+//! bits other than Fxh in the instructions on two data lines and in
+//! Manufacturer/Device ID Quad I/O (94h). So does a
 //! /CS that rises before the mode bits of a read without its code, as nothing
 //! says which mode the chip is in after that.
 //!
@@ -68,24 +96,35 @@
 //! or [`SetupTime`](microsim_core::FindingKind::SetupTime) finding, and
 //! the model carries on as if it had been met.
 //!
+//! The chip ignores everything for tRST after Reset Device, and for tRES1 or
+//! tRES2 after Release Power-down.
+//!
 //! # Power
 //!
-//! The chip keeps its memory without power, and leaves continuous read. When
-//! the power returns, /CS has to fall before the chip takes an instruction
-//! ("Chip Select (/CS)", page 7).
+//! The chip keeps its memory, its security registers and the non-volatile bits
+//! of its status registers without power, and loses the rest. When the power
+//! returns, /CS has to fall before the chip takes an instruction ("Chip Select
+//! (/CS)", page 7). The datasheet does not say what a program, an erase or a
+//! write of the status registers does that a loss of power cuts short, so the
+//! run stops when the power returns after one.
+//!
+//! [`ComponentFault::Undefined`]: microsim_core::ComponentFault::Undefined
+//! [`ComponentFault::Unmodelled`]: microsim_core::ComponentFault::Unmodelled
 
-use std::sync::Arc;
-
-use microsim_core::ComponentFault;
-use microsim_core::param::{Identifier, Parameters, Params, Row, Table};
+use chip::Chip;
+use microsim_core::param::{Identifier, Parameters, Params};
 use microsim_core::pin::In;
 use microsim_core::sim::net::NetId;
-use microsim_core::sim::{Builder, TaskCx, Time};
-use microsim_core::units::Voltage;
-use microsim_proto::spi::{self, Clock, ClockLabels, Deselected, Labels, QuadLabels, Target};
+use microsim_core::sim::{Builder, Sim, State, Time};
+use microsim_proto::spi::{self, Clock, ClockLabels, Labels, QuadLabels, Target};
 
-use crate::description::{Column, Contents, Description, Supply};
 use crate::output::{Loaded, Output, Voltages};
+
+mod chip;
+mod described;
+mod protection;
+
+pub use described::*;
 
 /// The outputs, from section 10.4, which gives VOL and VOH at 100 µA only. The
 /// datasheet gives no maximum current.
@@ -119,7 +158,8 @@ pub enum Part {
     /// W25Q16JV-IQ or -JQ: Quad Enable is fixed at 1, so /HOLD does
     /// nothing.
     Iq,
-    /// W25Q16JV-IM or -JM: Quad Enable is 0 from the factory.
+    /// W25Q16JV-IM or -JM: Quad Enable is 0 from the factory, and firmware may
+    /// set it.
     Im,
 }
 
@@ -132,20 +172,51 @@ impl Part {
         }
     }
 
-    /// Status Register-2 from the factory: only QE, S9, differs.
-    fn status_2(self) -> u8 {
-        match self {
+    /// The status registers from the factory, pages 11 to 15: the driver
+    /// strength is 25%, and of the others only QE differs from 0.
+    fn status(self) -> [u8; 3] {
+        let quad_enable = match self {
             Part::Iq => QUAD_ENABLE,
             Part::Im => 0,
-        }
+        };
+        [0, quad_enable, DRIVER_STRENGTH]
     }
 }
 
 /// QE, S9, in Status Register-2.
-const QUAD_ENABLE: u8 = 0b10;
+const QUAD_ENABLE: u8 = 1 << 1;
+/// DRV1 and DRV0, S22 and S21, in Status Register-3.
+const DRIVER_STRENGTH: u8 = 0b11 << 5;
 
-/// The manufacturer ID of Winbond, MF7 to MF0.
-const MANUFACTURER: u8 = 0xEF;
+/// What the chip keeps without power.
+#[derive(Clone, Debug)]
+struct Stored {
+    memory: Vec<u8>,
+    /// The three security registers.
+    security: [[u8; PAGE]; 3],
+    /// The non-volatile bits of the status registers.
+    status: [u8; 3],
+    /// Until when a write goes on, which a loss of power cuts short.
+    writing_until: Option<Time>,
+}
+
+/// The size of a page, which a program stays within, and of a security
+/// register.
+const PAGE: usize = 256;
+
+/// A W25Q16JV on the board, as seen by a test.
+#[derive(Clone, Debug)]
+pub struct Flash {
+    stored: State<Stored>,
+}
+
+impl Flash {
+    /// What the memory holds, with the data of a program or an erase that still
+    /// goes on.
+    pub fn memory(&self, sim: &mut Sim) -> Vec<u8> {
+        sim.with_state(&self.stored, |stored| stored.memory.clone())
+    }
+}
 
 /// Output delays and what the chip asks of its inputs, from the
 /// datasheet's "AC Electrical Characteristics", page 61.
@@ -155,15 +226,56 @@ pub struct Timing {
     pub clock_to_output: Time,
     /// tSHQZ, output disable time after /CS rises.
     pub disable: Time,
+    /// How long the chip is busy after its instructions.
+    pub cycles: Cycles,
     /// What is checked on the inputs. Inputs that do not meet it are
     /// findings.
     pub requirements: Requirements,
 }
 
+/// How long the chip is busy, from /CS rising, or takes nothing: page 62.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cycles {
+    /// tW, a write of the non-volatile status registers.
+    pub status: Time,
+    /// tPP, a program of a page or of a security register.
+    pub program: Time,
+    /// tSE, an erase of a sector or of a security register.
+    pub sector: Time,
+    /// tBE1, an erase of a block of 32 Kbyte.
+    pub half_block: Time,
+    /// tBE2, an erase of a block of 64 Kbyte.
+    pub block: Time,
+    /// tCE, an erase of the whole memory.
+    pub chip: Time,
+    /// tRES1, a release from power-down without a read of the ID.
+    pub release: Time,
+    /// tRES2, a release from power-down with one.
+    pub release_with_id: Time,
+    /// tRST, a reset.
+    pub reset: Time,
+}
+
+impl Cycles {
+    /// The longest times.
+    pub const MAX: Cycles = Cycles {
+        status: Time::from_ms(15),
+        program: Time::from_ms(3),
+        sector: Time::from_ms(400),
+        half_block: Time::from_ms(1_600),
+        block: Time::from_ms(2_000),
+        chip: Time::from_ms(25_000),
+        release: Time::from_us(3),
+        release_with_id: Time::from_ns(1_800),
+        reset: Time::from_us(30),
+    };
+}
+
 /// What is checked on the inputs.
 ///
 /// Not checked: the set-up and hold times of /CS relative to CLK, the hold
-/// time of DI, and the time from power-up to the first instruction.
+/// time of DI, the times from power-up to the first instruction and the first
+/// write, and the set-up and hold times of /WP.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Requirements {
     /// tCLH and tCLL, clock high or low: 45% of the period of the highest
@@ -177,6 +289,9 @@ pub struct Requirements {
     pub di_before_clk: Time,
     /// tSHSL1, /CS high between instructions.
     pub deselect: Time,
+    /// tSHSL2, /CS high after a program, an erase or a write of the status
+    /// registers.
+    pub write_deselect: Time,
 }
 
 impl Timing {
@@ -197,64 +312,33 @@ impl Timing {
     pub const MAX_3V0: Timing = Timing {
         clock_to_output: Time::from_ns(6),
         disable: Time::from_ns(7),
+        cycles: Cycles::MAX,
         requirements: Requirements {
             // 45% of 1 / 133 MHz, rounded up.
             clock_pulse: Time::from_ps(3384),
             read_clock_pulse: Time::from_ns(9),
             di_before_clk: Time::from_ns(1),
             deselect: Time::from_ns(10),
+            write_deselect: Time::from_ns(50),
         },
     };
 
-    /// This timing with the tCLQV and tSHQZ of `parameters`, for the component
-    /// that `sim` builds.
+    /// This timing with the delays and the cycles of `parameters`, for the
+    /// component that `sim` builds.
     fn with(self, parameters: &Parameters, sim: &Builder) -> Timing {
         let time = |symbol| parameters.time(symbol, sim);
-        Timing { clock_to_output: time("tCLQV"), disable: time("tSHQZ"), ..self }
+        let cycles = Cycles {
+            status: time("tW"),
+            program: time("tPP"),
+            sector: time("tSE"),
+            half_block: time("tBE1"),
+            block: time("tBE2"),
+            chip: time("tCE"),
+            ..self.cycles
+        };
+        Timing { clock_to_output: time("tCLQV"), disable: time("tSHQZ"), cycles, ..self }
     }
 }
-
-/// The instructions of the tables on pages 20 and 21 that have no model,
-/// by code.
-const UNMODELLED: &[(u8, &str)] = &[
-    (0x06, "the W25Q16JV's Write Enable (06h)"),
-    (0x50, "the W25Q16JV's Volatile SR Write Enable (50h)"),
-    (0x04, "the W25Q16JV's Write Disable (04h)"),
-    (0xAB, "the W25Q16JV's Release Power-down / ID (ABh)"),
-    (0x90, "the W25Q16JV's Manufacturer/Device ID (90h)"),
-    (0x0B, "the W25Q16JV's Fast Read (0Bh)"),
-    (0x02, "the W25Q16JV's Page Program (02h)"),
-    (0x20, "the W25Q16JV's Sector Erase (20h)"),
-    (0x52, "the W25Q16JV's Block Erase (52h)"),
-    (0xD8, "the W25Q16JV's Block Erase (D8h)"),
-    (0xC7, "the W25Q16JV's Chip Erase (C7h)"),
-    (0x60, "the W25Q16JV's Chip Erase (60h)"),
-    (0x01, "the W25Q16JV's Write Status Register-1 (01h)"),
-    (0x31, "the W25Q16JV's Write Status Register-2 (31h)"),
-    (0x15, "the W25Q16JV's Read Status Register-3 (15h)"),
-    (0x11, "the W25Q16JV's Write Status Register-3 (11h)"),
-    (0x5A, "the W25Q16JV's Read SFDP Register (5Ah)"),
-    (0x44, "the W25Q16JV's Erase Security Register (44h)"),
-    (0x42, "the W25Q16JV's Program Security Register (42h)"),
-    (0x48, "the W25Q16JV's Read Security Register (48h)"),
-    (0x7E, "the W25Q16JV's Global Block Lock (7Eh)"),
-    (0x98, "the W25Q16JV's Global Block Unlock (98h)"),
-    (0x3D, "the W25Q16JV's Read Block Lock (3Dh)"),
-    (0x36, "the W25Q16JV's Individual Block Lock (36h)"),
-    (0x39, "the W25Q16JV's Individual Block Unlock (39h)"),
-    (0x75, "the W25Q16JV's Erase / Program Suspend (75h)"),
-    (0x7A, "the W25Q16JV's Erase / Program Resume (7Ah)"),
-    (0xB9, "the W25Q16JV's Power-down (B9h)"),
-    (0x66, "the W25Q16JV's Enable Reset (66h)"),
-    (0x99, "the W25Q16JV's Reset Device (99h)"),
-    (0x3B, "the W25Q16JV's Fast Read Dual Output (3Bh)"),
-    (0xBB, "the W25Q16JV's Fast Read Dual I/O (BBh)"),
-    (0x92, "the W25Q16JV's Mftr./Device ID Dual I/O (92h)"),
-    (0x32, "the W25Q16JV's Quad Input Page Program (32h)"),
-    (0x6B, "the W25Q16JV's Fast Read Quad Output (6Bh)"),
-    (0x94, "the W25Q16JV's Mftr./Device ID Quad I/O (94h)"),
-    (0x77, "the W25Q16JV's Set Burst with Wrap (77h)"),
-];
 
 /// What the chip's findings name its inputs and requirements.
 const LABELS: Labels = Labels {
@@ -265,6 +349,9 @@ const LABELS: Labels = Labels {
     data_setup: "DI before CLK↑",
     deselect: "/CS high",
 };
+
+/// What the findings name the time that /CS is high after a write.
+const WRITE_DESELECT: &str = "/CS high after a write";
 
 /// What the chip's findings name IO0 to IO3 where they are inputs.
 const QUAD_LABELS: QuadLabels =
@@ -284,9 +371,9 @@ static READ_CLOCK: ClockLabels =
 /// # Panics
 ///
 /// If the image is larger than the memory.
-pub fn add(sim: &mut Builder, pins: Pins, part: Part, timing: Timing, image: &[u8]) {
+pub fn add(sim: &mut Builder, pins: Pins, part: Part, timing: Timing, image: &[u8]) -> Flash {
     let id = Params::default().identifier("UID", 8, sim, sim.component());
-    add_with_unique_id(sim, pins, part, timing, image, id);
+    add_with_unique_id(sim, pins, part, timing, image, id)
 }
 
 /// Put a W25Q16JV on the board as [`add`] does, with the 64-bit unique ID
@@ -302,15 +389,21 @@ pub fn add_with_unique_id(
     timing: Timing,
     image: &[u8],
     id: Identifier,
-) {
+) -> Flash {
     assert_eq!(id.bytes(), 8, "a W25Q16JV's unique ID has 64 bits");
     let id = id.value() as u64;
     let through = OUTPUT.of(sim);
     assert!(image.len() <= SIZE, "a W25Q16JV holds {SIZE} bytes, not {}", image.len());
     let mut memory = image.to_vec();
     memory.resize(SIZE, 0xFF);
-    let memory: Arc<[u8]> = memory.into();
+    let stored = sim.state(Stored {
+        memory,
+        security: [[0xFF; PAGE]; 3],
+        status: part.status(),
+        writing_until: None,
+    });
     let hold = In::new(sim, pins.hold).named("/HOLD");
+    let wp = In::new(sim, pins.wp).named("/WP");
     let required = timing.requirements;
     let clock = |pulse| Clock { high: pulse, low: pulse };
     let bus = spi::Pins { cs: pins.cs, clk: pins.clk, di: pins.di, r#do: pins.r#do };
@@ -330,294 +423,27 @@ pub fn add_with_unique_id(
         &QUAD_LABELS,
     );
     let read_clock = clock(required.read_clock_pulse);
+    let (kept, writes) = (stored.clone(), sim.signal());
     sim.powered_spawn(move |cx| {
-        let (mut target, memory) = (target.clone(), memory.clone());
+        let chip = Chip::new(cx, target.clone(), [wp, hold], part, id, kept.clone(), writes);
+        let chip = chip.with_timing(timing.cycles, read_clock, required.write_deselect);
+        chip.run()
+    });
+    let kept = stored.clone();
+    sim.powered_spawn(move |cx| {
+        let mut kept = kept.clone();
         async move {
-            // The last Fast Read Quad I/O left the chip in continuous read:
-            // the next instruction has no code.
-            let mut continuous = false;
             loop {
-                target.select().await;
-                if part == Part::Im && hold.sample() == Some(false) {
-                    cx.fault(ComponentFault::Unmodelled { what: "the W25Q16JV's /HOLD" });
+                writes.wait().await;
+                if let Some(until) = kept.get(|stored| stored.writing_until) {
+                    cx.delay(until - cx.now()).await;
+                    kept.with(|stored| stored.writing_until = None);
                 }
-                let chip = Chip { part, read_clock, memory: &memory, id };
-                let _: Result<(), Deselected> =
-                    instruction(&cx, &mut target, chip, &mut continuous).await;
             }
         }
     });
+    Flash { stored }
 }
-
-/// Take the address and the mode bits of a "Fast Read Quad I/O (EBh)",
-/// page 31, from all four pins. Returns the address, and sets whether the
-/// chip is in continuous read from here on.
-async fn quad_address(
-    cx: &TaskCx,
-    spi: &mut Target,
-    continuous: &mut bool,
-) -> Result<usize, Deselected> {
-    let mut address = 0;
-    for _ in 0..3 {
-        address = address << 8 | usize::from(spi.quad_receive().await?);
-    }
-    let mode = spi.quad_receive().await?;
-    // See the module's documentation.
-    *continuous = match mode >> 4 {
-        0xF => false,
-        0xA => true,
-        _ => {
-            cx.fault(ComponentFault::Undefined {
-                what: "what a W25Q16JV does with mode bits that are neither Fxh nor Axh",
-            });
-            false
-        }
-    };
-    Ok(address)
-}
-
-/// The rest of a Fast Read Quad I/O: four dummy clocks, and then the data
-/// on all four pins.
-async fn quad_data(spi: &mut Target, memory: &[u8], mut address: usize) -> Result<(), Deselected> {
-    spi.skip(4).await?;
-    while let Some(&byte) = memory.get(address) {
-        spi.quad_send(byte).await?;
-        address += 1;
-    }
-    // As for Read Data: nothing says that addresses wrap.
-    spi.quad_send_unknown().await
-}
-
-/// What a chip answers instructions with.
-#[derive(Clone, Copy)]
-struct Chip<'a> {
-    part: Part,
-    /// The clock that Read Data (03h) needs.
-    read_clock: Clock,
-    memory: &'a [u8],
-    /// The unique ID.
-    id: u64,
-}
-
-/// Carry out one instruction, until /CS rises.
-async fn instruction(
-    cx: &TaskCx,
-    spi: &mut Target,
-    chip: Chip<'_>,
-    continuous: &mut bool,
-) -> Result<(), Deselected> {
-    let Chip { part, read_clock, memory, id } = chip;
-    if *continuous {
-        let address = match quad_address(cx, spi, continuous).await {
-            Ok(address) => address,
-            Err(deselected) => {
-                cx.fault(ComponentFault::Undefined {
-                    what: "which mode a W25Q16JV in continuous read is in after /CS rises before \
-                           the mode bits",
-                });
-                return Err(deselected);
-            }
-        };
-        quad_data(spi, memory, address).await?;
-        return Err(spi.ignore().await);
-    }
-    let code = spi.receive().await?;
-    match code {
-        0xEB if part.status_2() & QUAD_ENABLE != 0 => {
-            let address = quad_address(cx, spi, continuous).await?;
-            quad_data(spi, memory, address).await?;
-        }
-        // Page 31: "The Quad Enable bit (QE) of Status Register-2 must be
-        // set to enable the Fast Read Quad I/O Instruction."
-        0xEB => cx.fault(ComponentFault::Undefined {
-            what: "what a W25Q16JV does with Fast Read Quad I/O (EBh) while Quad Enable is 0",
-        }),
-        // "Read Data (03h)", page 26.
-        0x03 => {
-            spi.retime(read_clock, &READ_CLOCK);
-            let mut address = 0;
-            for _ in 0..3 {
-                address = address << 8 | usize::from(spi.receive().await?);
-            }
-            while let Some(&byte) = memory.get(address) {
-                spi.send(byte).await?;
-                address += 1;
-            }
-            // The datasheet has no address above the memory's last, and
-            // does not say that addresses wrap.
-            spi.transmit(0, 0xFF).await?;
-        }
-        // "Read Status Register-1 (05h), Status Register-2 (35h)", page
-        // 23. Register-1 is all factory defaults, 0, with the chip neither
-        // busy nor write enabled.
-        0x05 | 0x35 => {
-            let status = if code == 0x05 { 0 } else { part.status_2() };
-            loop {
-                spi.send(status).await?;
-            }
-        }
-        // "Read JEDEC ID (9Fh)", page 47.
-        0x9F => {
-            let [memory_type, capacity] = part.device_id();
-            for byte in [MANUFACTURER, memory_type, capacity] {
-                spi.send(byte).await?;
-            }
-            // Note 2 on page 21, about answers that repeat, is not on this
-            // instruction.
-            spi.transmit(0, 0xFF).await?;
-        }
-        // "Read Unique ID Number (4Bh)", page 46: "followed by a four bytes
-        // of dummy clocks. After which, the 64-bit ID is shifted out", UID63
-        // first (table 1, page 20), as every answer is the most significant
-        // bit first.
-        0x4B => {
-            for _ in 0..4 {
-                spi.receive().await?;
-            }
-            for byte in id.to_be_bytes() {
-                spi.send(byte).await?;
-            }
-            // As for the JEDEC ID, note 2 on page 21 is not on this
-            // instruction.
-            spi.transmit(0, 0xFF).await?;
-        }
-        // Not an instruction, and ignored: see the module's documentation.
-        0xFF => {}
-        _ => {
-            let unmodelled = UNMODELLED.iter().find(|&&(other, _)| other == code);
-            cx.fault(match unmodelled {
-                Some(&(_, what)) => ComponentFault::Unmodelled { what },
-                None => ComponentFault::Undefined {
-                    what: "what a W25Q16JV does with a code that is not an instruction",
-                },
-            });
-        }
-    }
-    Err(spi.ignore().await)
-}
-
-/// The pins of the packages with eight pins or pads, from section 3.3. IO0 to
-/// IO3 are DI, DO, WP and HOLD.
-const PINS: &[&str] = &["CS", "DO", "WP", "GND", "DI", "CLK", "HOLD", "VCC"];
-
-/// The supply of the operating ranges on page 57.
-const SUPPLY: Supply = Supply::vcc_to_gnd_between(2_700, 3_600);
-
-/// The datasheet does not say what a new chip holds.
-const CONTENTS: Option<Contents> = Some(Contents { bytes: SIZE, new: None });
-
-/// The delays of page 61, which are the same at every supply.
-const PARAMETERS: Table = Table {
-    rows: &[
-        Row::at_most("tCLQV", Timing::MAX_3V0.clock_to_output),
-        Row::at_most("tSHQZ", Timing::MAX_3V0.disable),
-        // "Read Unique ID Number (4Bh)", page 46: "a factory-set read-only
-        // 64-bit number that is unique to each W25Q16JV device".
-        Row::identifier("UID", 8),
-    ],
-};
-
-/// The nets of the chip's pins, from the net on each pin of [`PINS`] by name.
-fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
-    Pins {
-        cs: pin("CS"),
-        clk: pin("CLK"),
-        di: pin("DI"),
-        r#do: pin("DO"),
-        wp: pin("WP"),
-        hold: pin("HOLD"),
-    }
-}
-
-/// Winbond's W25Q16JV-IQ and -JQ, whose Quad Enable is fixed at 1.
-///
-/// Its names are the product numbers of page 72, without the WLCSP.
-pub static W25Q16JV_Q: Description = Description {
-    names: &[
-        ("W25Q16JVSNIQ", "SN"),
-        ("W25Q16JVSSIQ", "SS"),
-        ("W25Q16JVUXIQ", "UX"),
-        ("W25Q16JVUUIQ", "UU"),
-        ("W25Q16JVXGIQ", "XG"),
-        ("W25Q16JVZPIQ", "ZP"),
-        ("W25Q16JVSNJQ", "SN"),
-        ("W25Q16JVSSJQ", "SS"),
-        ("W25Q16JVUXJQ", "UX"),
-        ("W25Q16JVUUJQ", "UU"),
-        ("W25Q16JVXGJQ", "XG"),
-        ("W25Q16JVZPJQ", "ZP"),
-    ],
-    pins: PINS,
-    supply: SUPPLY,
-    outputs: &[&OUTPUT],
-    contents: CONTENTS,
-    columns: &[
-        Column {
-            from: Voltage::from_mv(2_700),
-            parameters: PARAMETERS,
-            add: |sim, pin, parameters, contents| {
-                let timing = Timing::MAX_2V7.with(parameters, sim);
-                let id = parameters.identifier("UID", sim);
-                add_with_unique_id(sim, pinout(pin), Part::Iq, timing, contents, id);
-                None
-            },
-        },
-        Column {
-            from: Voltage::from_mv(3_000),
-            parameters: PARAMETERS,
-            add: |sim, pin, parameters, contents| {
-                let timing = Timing::MAX_3V0.with(parameters, sim);
-                let id = parameters.identifier("UID", sim);
-                add_with_unique_id(sim, pinout(pin), Part::Iq, timing, contents, id);
-                None
-            },
-        },
-    ],
-};
-
-/// Winbond's W25Q16JV-IM and -JM, whose Quad Enable is 0 from the factory.
-///
-/// Its names are the product numbers of page 73.
-pub static W25Q16JV_M: Description = Description {
-    names: &[
-        ("W25Q16JVSNIM", "SN"),
-        ("W25Q16JVSSIM", "SS"),
-        ("W25Q16JVUXIM", "UX"),
-        ("W25Q16JVUUIM", "UU"),
-        ("W25Q16JVZPIM", "ZP"),
-        ("W25Q16JVSNJM", "SN"),
-        ("W25Q16JVSSJM", "SS"),
-        ("W25Q16JVUXJM", "UX"),
-        ("W25Q16JVUUJM", "UU"),
-        ("W25Q16JVZPJM", "ZP"),
-    ],
-    pins: PINS,
-    supply: SUPPLY,
-    outputs: &[&OUTPUT],
-    contents: CONTENTS,
-    columns: &[
-        Column {
-            from: Voltage::from_mv(2_700),
-            parameters: PARAMETERS,
-            add: |sim, pin, parameters, contents| {
-                let timing = Timing::MAX_2V7.with(parameters, sim);
-                let id = parameters.identifier("UID", sim);
-                add_with_unique_id(sim, pinout(pin), Part::Im, timing, contents, id);
-                None
-            },
-        },
-        Column {
-            from: Voltage::from_mv(3_000),
-            parameters: PARAMETERS,
-            add: |sim, pin, parameters, contents| {
-                let timing = Timing::MAX_3V0.with(parameters, sim);
-                let id = parameters.identifier("UID", sim);
-                add_with_unique_id(sim, pinout(pin), Part::Im, timing, contents, id);
-                None
-            },
-        },
-    ],
-};
 
 #[cfg(test)]
 mod tests;

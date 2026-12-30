@@ -11,10 +11,12 @@ use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use microsim_proto::spi;
 use microsim_proto::spi::testing::{Controller, HALF};
 
-use super::{
-    PARAMETERS, Part, Pins, SIZE, Timing, UNMODELLED, W25Q16JV_M, W25Q16JV_Q, add, pinout,
-};
+use super::{Flash, PARAMETERS, Part, Pins, SIZE, Timing, W25Q16JV_M, W25Q16JV_Q, add, pinout};
 use crate::description::testing::Bench;
+
+mod reads;
+mod registers;
+mod writes;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -41,6 +43,11 @@ struct Wide {
 /// that can use all four data lines. It holds /CS high and the clock low,
 /// /WP and /HOLD are high, and it does not drive DO.
 fn wide_bench(sim: &mut Sim, part: Part, rails: Rails) -> Wide {
+    flash_bench(sim, part, rails).0
+}
+
+/// The same, with the chip.
+fn flash_bench(sim: &mut Sim, part: Part, rails: Rails) -> (Wide, Flash) {
     let mut net = |name: &str| sim.net_add(name);
     let pins = Pins {
         cs: net("CS"),
@@ -53,7 +60,7 @@ fn wide_bench(sim: &mut Sim, part: Part, rails: Rails) -> Wide {
     let image: Vec<u8> = (0..1024).map(image_byte).collect();
     let u1 = sim.component_add("U1", Some("W25Q16JV"));
     sim.rails_set(u1, rails);
-    add(&mut sim.build(u1), pins, part, Timing::MAX_3V0, &image);
+    let flash = add(&mut sim.build(u1), pins, part, Timing::MAX_3V0, &image);
     let bus = spi::Pins { cs: pins.cs, clk: pins.clk, di: pins.di, r#do: pins.r#do };
     let bench = sim.component_add("bench", None);
     sim.rails_set(bench, rails);
@@ -64,7 +71,7 @@ fn wide_bench(sim: &mut Sim, part: Part, rails: Rails) -> Wide {
         sim.drive(driver, Drive::High);
     }
     let nets = [pins.di, pins.r#do, pins.wp, pins.hold];
-    Wide { bench, controller, io: [controller.di, r#do, wp, hold], nets }
+    (Wide { bench, controller, io: [controller.di, r#do, wp, hold], nets }, flash)
 }
 
 /// One W25Q16JV as [`wide_bench`] has it, with its controller and a
@@ -382,20 +389,9 @@ fn the_memory_after_the_image_is_erased_and_ends_at_2_mbyte() {
 #[test]
 fn an_instruction_without_a_model_stops_the_run_and_is_named() {
     assert_eq!(
-        fault_of(Part::Iq, &[0x6B]),
-        ComponentFault::Unmodelled { what: "the W25Q16JV's Fast Read Quad Output (6Bh)" }
+        fault_of(Part::Iq, &[0x5A]),
+        ComponentFault::Unmodelled { what: "the W25Q16JV's Read SFDP Register (5Ah)" }
     );
-    for &(code, what) in UNMODELLED {
-        assert!(
-            ![0x03, 0x05, 0x35, 0x4B, 0x9F, 0xEB, 0xFF].contains(&code),
-            "{code:#x} has a model"
-        );
-        assert!(what.contains(&format!("({code:02X}h)")), "{what} is not {code:#x}");
-        let bytes: &'static [u8] = vec![code].leak();
-        assert_eq!(fault_of(Part::Iq, bytes), ComponentFault::Unmodelled { what });
-    }
-    // The tables have 43 codes, and six of them have a model.
-    assert_eq!(UNMODELLED.len(), 43 - 6);
 }
 
 /// A code that is not an instruction is undefined.
@@ -410,6 +406,22 @@ fn a_code_that_is_not_an_instruction_is_undefined() {
             what: "what a W25Q16JV does with a code that is not an instruction"
         }
     );
+    let codes = [
+        0x06, 0x50, 0x04, 0xAB, 0x90, 0x9F, 0x4B, 0x03, 0x0B, 0x02, 0x20, 0x52, 0xD8, 0xC7, 0x60,
+        0x05, 0x01, 0x35, 0x31, 0x15, 0x11, 0x5A, 0x44, 0x42, 0x48, 0x7E, 0x98, 0x3D, 0x36, 0x39,
+        0x75, 0x7A, 0xB9, 0x66, 0x99, 0x3B, 0xBB, 0x92, 0x32, 0x6B, 0x94, 0xEB, 0x77,
+    ];
+    for code in 0..=0xFF {
+        let mut sim = Sim::new();
+        let rails = sim.rails_add("VCC", "GND");
+        let (bench, controller) = bench(&mut sim, Part::Iq, rails);
+        sim.build(bench).spawn(move |_| async move {
+            controller.ask(&[code], 0).await;
+        });
+        let result = sim.run_until(Time::from_us(10));
+        let is_known = codes.contains(&code) && code != 0x5A || code == 0xFF;
+        assert_eq!(result.is_ok(), is_known, "{code:#04x}");
+    }
 }
 
 /// FFh is ignored, with the rest of the transfer, until /CS rises.
@@ -687,19 +699,22 @@ fn the_ios_are_released_through_the_dummy_clocks_and_after_deselect() {
     );
 }
 
-/// Fast Read Quad I/O while Quad Enable is 0 is undefined.
+/// An instruction on four data lines while Quad Enable is 0 is undefined.
 ///
-/// Page 31: "The Quad Enable bit (QE) of Status Register-2 must be set to
-/// enable the Fast Read Quad I/O Instruction." Nothing says what the chip does
-/// without it.
+/// Page 7: "Quad SPI instructions require the non-volatile Quad Enable bit (QE)
+/// in Status Register-2 to be set." Nothing says what the chip does without it.
 #[test]
-fn fast_read_quad_io_without_quad_enable_is_undefined() {
-    assert_eq!(
-        fault_of(Part::Im, &[0xEB]),
-        ComponentFault::Undefined {
-            what: "what a W25Q16JV does with Fast Read Quad I/O (EBh) while Quad Enable is 0"
-        }
-    );
+fn an_instruction_on_four_lines_without_quad_enable_is_undefined() {
+    let codes: [&[u8]; 5] = [&[0xEB], &[0x6B], &[0x32], &[0x77], &[0x94]];
+    for code in codes {
+        assert_eq!(
+            fault_of(Part::Im, code),
+            ComponentFault::Undefined {
+                what: "what a W25Q16JV does with an instruction on four data lines while Quad \
+                       Enable is 0"
+            }
+        );
+    }
 }
 
 /// After mode bits of Axh the next read has no code, until mode bits of Fxh end
