@@ -12,8 +12,12 @@
 #include <avr/pgmspace.h>
 // A fixed RAM address the emulator test reads back. It lies between the
 // program's small data area and the stack: 0x0600 on the ATmega328P and
-// 0x0200 on the ATmega168P.
+// 0x0200 on the ATmega168P. In the 512 bytes of the ATtiny84A it is 0x0100.
+#if RAMEND < 0x0300
+#define RESULTS ((volatile uint8_t *)(RAMEND - 0x15F))
+#else
 #define RESULTS ((volatile uint8_t *)(RAMEND - 0x2FF))
+#endif
 #elif defined(__ARM_ARCH)
 // The start of RAM, which the linker script keeps free for this.
 #define RESULTS ((volatile uint8_t *)0x20000000)

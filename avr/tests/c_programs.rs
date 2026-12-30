@@ -6,10 +6,13 @@
 //! `firmware/build.sh` in the repository root.
 
 use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
+use microsim_avr::attiny84a;
 use microsim_loader::{EM_AVR, elf_parse};
 
-/// Address of the result buffer in `arith.c`.
+/// Address of the result buffer in `arith.c` on the ATmega328P.
 const RESULTS: u16 = 0x0600;
+/// Its address on the ATtiny84A, which has 512 bytes of SRAM.
+const RESULTS_ATTINY84A: u16 = 0x0100;
 
 const GROUPS: [&str; 12] = [
     "int8",
@@ -27,19 +30,22 @@ const GROUPS: [&str; 12] = [
 ];
 
 fn run_arith(name: &str) -> u64 {
+    run_arith_on(crystal_16mhz(), name, RESULTS)
+}
+
+fn run_arith_on(mut mcu: Standalone, name: &str, results: u16) -> u64 {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware");
     let elf = std::fs::read(format!("{dir}/{name}")).unwrap();
     let expected =
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../firmware/arith.expected")).unwrap();
     assert_eq!(expected.len(), GROUPS.len() * 4);
 
-    let mut mcu = crystal_16mhz();
     mcu.load(&elf_parse(&elf, EM_AVR).unwrap()).unwrap();
     let stop = mcu.run(2_000_000_000).unwrap_or_else(|fault| panic!("{name}: {fault}"));
     assert_eq!(stop, Stop::Halted, "{name} did not finish");
 
     let actual: Vec<u8> =
-        (0..expected.len() as u16).map(|i| mcu.mem.peek(RESULTS + i).unwrap()).collect();
+        (0..expected.len() as u16).map(|i| mcu.mem.peek(results + i).unwrap()).collect();
     for (i, group) in GROUPS.iter().enumerate() {
         let range = i * 4..i * 4 + 4;
         assert_eq!(
@@ -64,6 +70,24 @@ fn the_arithmetic_program_optimised_for_size_computes_what_the_host_does() {
 #[test]
 fn the_arithmetic_program_optimised_for_speed_computes_what_the_host_does() {
     run_arith("arith-O2.elf");
+}
+
+/// The ATtiny84A has no multiplications (DS40002269A section 23), so avr-gcc
+/// calls its own routines for them. The unoptimised program does not fit its
+/// flash.
+fn run_arith_on_the_attiny84a(name: &str) {
+    let config = Config::new(attiny84a::device()).unprogram("CKDIV8").skip_start_up();
+    run_arith_on(Standalone::new(config).unwrap(), name, RESULTS_ATTINY84A);
+}
+
+#[test]
+fn the_arithmetic_program_computes_on_the_attiny84a_what_the_host_does() {
+    run_arith_on_the_attiny84a("arith-attiny84a-O1.elf");
+}
+
+#[test]
+fn the_arithmetic_program_optimised_for_size_computes_on_the_attiny84a_what_the_host_does() {
+    run_arith_on_the_attiny84a("arith-attiny84a-Os.elf");
 }
 
 // ---- timer interrupts and pins ----

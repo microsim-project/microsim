@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 
 use microsim_asm::avr_asm;
 use microsim_avr::atmega328p::{Config, Standalone, device};
-use microsim_avr::atmega2560;
+use microsim_avr::{atmega2560, attiny84a};
 use microsim_loader::{EM_AVR, elf_parse};
 
 use crate::crystal;
@@ -156,6 +156,27 @@ fn the_arithmetic_program_optimised_for_speed_runs_as_on_simavr() {
     assert!(compare_elf("arith-O2.elf") > 1_000_000);
 }
 
+/// DS40002269A section 23 has the ATtiny84A's instructions: none that
+/// multiplies, RCALL of 3 cycles and RET of 4.
+fn compare_on_the_attiny84a(name: &str) -> u64 {
+    let path = Path::new(ROOT).join("tests/firmware").join(name);
+    let mut mcu = attiny84a_board();
+    mcu.load(&elf_parse(&std::fs::read(&path).unwrap(), EM_AVR).unwrap()).unwrap();
+    compare_on("attiny84", mcu, &path, u64::MAX)
+}
+
+#[test]
+#[ignore = "needs the simavr tracer"]
+fn the_arithmetic_program_runs_on_the_attiny84a_as_on_simavr() {
+    assert!(compare_on_the_attiny84a("arith-attiny84a-O1.elf") > 1_000_000);
+}
+
+#[test]
+#[ignore = "needs the simavr tracer"]
+fn the_arithmetic_program_optimised_for_size_runs_on_the_attiny84a_as_on_simavr() {
+    assert!(compare_on_the_attiny84a("arith-attiny84a-Os.elf") > 1_000_000);
+}
+
 /// DS40002211A sections 7.6 to 7.6.2: on the ATmega2560, calls, returns and
 /// interrupts move three bytes, EICALL and EIJMP take EIND, and ELPM takes
 /// RAMPZ, which ELPM Rd, Z+ carries into. `far.S` runs each, with code at
@@ -243,6 +264,13 @@ fn atmega2560_board() -> Standalone {
         .unprogram("JTAGEN")
         .skip_start_up();
     crystal::on_16_mhz(config, ["XTAL1", "XTAL2"])
+}
+
+/// An ATtiny84A on its internal 8 MHz oscillator, undivided. Like simavr, it
+/// runs its first instruction at power-on.
+fn attiny84a_board() -> Standalone {
+    let config = Config::new(attiny84a::device()).unprogram("CKDIV8").skip_start_up();
+    Standalone::new(config).unwrap()
 }
 
 // ---- random instruction streams ----
@@ -345,6 +373,21 @@ impl Safe {
         ];
         Safe { forms: forms.concat(), data: 0x0100..0x0900, stack: 0x0500 }
     }
+
+    /// On the ATtiny84A, where the data addresses decode as MOVW. The rest of
+    /// its SRAM would decode as MULS and as reserved opcodes.
+    fn attiny84a() -> Safe {
+        let forms = [
+            SAFE_FORMS,
+            &bit_forms(0x13), // GPIOR0
+            &bit_forms(0x15), // GPIOR2
+            &io_forms(0x13),
+            &io_forms(0x14), // GPIOR1
+            &io_forms(0x15),
+            &io_forms(0x3F), // SREG
+        ];
+        Safe { forms: forms.concat(), data: 0x0100..0x0200, stack: 0x0180 }
+    }
 }
 
 /// A random program: straight-line code with skips, short forward branches,
@@ -389,26 +432,47 @@ fn random_program(safe: &Safe, seed: u64, instructions: usize) -> Vec<u16> {
     words
 }
 
-#[test]
-#[ignore = "needs the simavr tracer"]
+/// Compare `seeds` random programs of `instructions` each on `chip`, which
+/// `board` builds.
 #[expect(clippy::print_stdout, reason = "tells whoever runs the test how much it compared")]
-fn random_instruction_streams_run_as_on_simavr() {
+fn random_programs_compare(
+    chip: &str,
+    board: fn() -> Standalone,
+    safe: &Safe,
+    seeds: u64,
+    instructions: usize,
+) {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let mut total = 0;
-    for seed in 1..=40u64 {
-        let words =
-            random_program(&Safe::atmega328p(), seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 12_000);
+    for seed in 1..=seeds {
+        let words = random_program(safe, seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), instructions);
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let path = dir.join(format!("simavr-random-{seed}.bin"));
+        let path = dir.join(format!("simavr-random-{chip}-{seed}.bin"));
         std::fs::write(&path, &bytes).unwrap();
 
-        let mut mcu = crystal_16mhz();
+        let mut mcu = board();
         mcu.mem.flash_load(0, &bytes).unwrap();
-        let steps = compare(mcu, &path, u64::MAX);
-        assert!(steps > 6_000, "seed {seed} ended after only {steps} instructions");
+        let steps = compare_on(chip, mcu, &path, u64::MAX);
+        assert!(
+            steps > instructions as u64 / 2,
+            "seed {seed} ended after only {steps} instructions"
+        );
         total += steps;
     }
-    println!("compared {total} random instructions");
+    println!("compared {total} random instructions on the {chip}");
+}
+
+#[test]
+#[ignore = "needs the simavr tracer"]
+fn random_instruction_streams_run_as_on_simavr() {
+    random_programs_compare("atmega328p", crystal_16mhz, &Safe::atmega328p(), 40, 12_000);
+}
+
+/// The programs fit the ATtiny84A's 4096 words of flash.
+#[test]
+#[ignore = "needs the simavr tracer"]
+fn random_instruction_streams_run_on_the_attiny84a_as_on_simavr() {
+    random_programs_compare("attiny84", attiny84a_board, &Safe::attiny84a(), 120, 3_500);
 }
 
 /// An ATmega328P on a 16 MHz crystal, undivided: the full swing crystal

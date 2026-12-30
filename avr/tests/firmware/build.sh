@@ -10,6 +10,17 @@ for opt in O0 Os O2; do
     avr-gcc -mmcu=atmega328p -"$opt" -Wall -Wextra -o "arith-$opt.elf" ../../../firmware/arith.c
 done
 
+# The unoptimised program and the one optimised for speed do not fit the
+# ATtiny84A's flash.
+for opt in O1 Os; do
+    avr-gcc -mmcu=attiny84a -"$opt" -Wall -Wextra -o "arith-attiny84a-$opt.elf" ../../../firmware/arith.c
+done
+
+# A voltage sampled and sent over SPI, and registers behind a two-wire slave,
+# both with the USI of the ATtiny84A.
+avr-gcc -mmcu=attiny84a -Os -Wall -Wextra -o attiny84a-spi.elf attiny-spi.c
+avr-gcc -mmcu=attiny84a -Os -Wall -Wextra -o attiny84a-two-wire.elf attiny-two-wire.c
+
 # Directed instruction test, assembled without the C runtime.
 avr-gcc -mmcu=atmega328p -nostartfiles -nostdlib -o instr.elf instr.S
 
