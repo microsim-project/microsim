@@ -492,6 +492,7 @@ fn f032_model(kind: &str) -> Option<Parts> {
         "tim14_f032" => (f032::tim14_add, f032::TIM14_REGISTERS, timer::TIM14_SIGNALS),
         "tim16_f032" => (f032::tim16_add, f032::TIM16_REGISTERS, timer::TIM16_SIGNALS),
         "tim1_f032" => (f032::tim1_add, f032::TIM1_REGISTERS, timer::TIM1_SIGNALS),
+        "usart_f032" => (usart::f032_add, usart::F032_REGISTERS, usart::SWAP_SIGNALS),
         "tim3_f032" => (f032::tim3_add, f032::TIM3_REGISTERS, f040::TIM2_SIGNALS),
         _ => return None,
     })

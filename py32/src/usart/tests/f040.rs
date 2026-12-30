@@ -56,7 +56,7 @@ const USART4: Usart = Usart {
 pub(super) struct Wired {
     pub(super) bench: testing::Bench,
     pub(super) tx: NetId,
-    sender: DriverId,
+    pub(super) sender: DriverId,
     pub(super) irq: u32,
 }
 

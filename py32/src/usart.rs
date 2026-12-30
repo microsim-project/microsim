@@ -10,6 +10,9 @@
 //!
 //! So do the PY32F031's: PY32F031 Reference Manual V0.6 chapter 28. Its USART1
 //! has LIN mode as well.
+//!
+//! The PY32F032's USART1 has more: PY32F032 Reference Manual (Chinese) V0.3
+//! chapter 27. What that is, the model's documentation has.
 
 use microsim_stm32::usart::f4;
 pub use microsim_stm32::usart::f4::*;
@@ -30,6 +33,18 @@ pub const REGISTERS: &[ModelledRegister] = &[
 
 /// Those of the PY32F040's USART1 and USART2.
 pub const F040_REGISTERS: &[ModelledRegister] = f4::REGISTERS;
+
+/// Those of the PY32F032's USART1, with the reset values of PY32F032 Reference
+/// Manual (Chinese) V0.3 section 27.4.
+pub const F032_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(1 << 31 | TXE | TC) },
+    ModelledRegister { name: "DR", offset: reg::DR, reset: Some(0) },
+    ModelledRegister { name: "BRR", offset: reg::BRR, reset: Some(0) },
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "CR3", offset: reg::CR3, reset: Some(0) },
+    ModelledRegister { name: "RTOR", offset: reg::RTOR, reset: Some(0) },
+];
 
 /// The PY32F030's, and the PY32F040's USART3 and USART4: "does not support lin,
 /// scen, irda" (PY32F040 Reference Manual V0.2 section 30.2).
@@ -53,6 +68,7 @@ const F030: Traits = Traits {
     rts_checks_receiver: true,
     without_clock: true,
     modes: false,
+    extended: false,
 };
 
 /// The PY32F040's USART1 and USART2, which have all functions.
@@ -84,6 +100,17 @@ const F031: Traits = Traits {
     ..F030
 };
 
+/// The PY32F032's USART1, which has LIN mode. PY32F032 Reference Manual
+/// (Chinese) V0.3 sections 27.4.4 to 27.4.6.
+const F032: Traits = Traits {
+    cr1: &[(!(0x3FFF | MSBFIRST | SWAP | DATAINV), "a reserved bit of USART_CR1")],
+    cr2: &[(!(0x7FFF | RTOEN) | 1 << 12 | 1 << 7 | 1 << 4, "a reserved bit of USART_CR2")],
+    cr3: &[(!(0x7FFF | RTOIE) | 0b11 << 4 | 0b11 << 1, "a reserved bit of USART_CR3")],
+    modes: true,
+    extended: true,
+    ..F030
+};
+
 /// Add a USART, with its signals.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(&F030, description, cx);
@@ -93,6 +120,11 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let traits = if description.name == "USART1" { &F031_USART1 } else { &F031 };
     add_with(traits, description, cx);
+}
+
+/// Add the PY32F032's USART1.
+pub fn f032_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(&F032, description, cx);
 }
 
 /// Add the PY32F040's USART1 or USART2.

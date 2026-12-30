@@ -967,6 +967,7 @@ fn a_byte_written_to_dr_is_sent() {
 }
 
 mod f031;
+mod f032;
 mod f040;
 mod gate;
 mod modes;
