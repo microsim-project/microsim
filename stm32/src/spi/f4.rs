@@ -306,6 +306,9 @@ pub const LDMA_RX: u32 = 1 << 13;
 pub const LDMA_TX: u32 = 1 << 14;
 /// Slave fast mode.
 pub const SLVFM: u32 = 1 << 15;
+/// FRF of an interface with CLRTXFIFO, where the others have SLVFM: PY32F032
+/// Reference Manual V0.3 section 30.5.2.
+const TI_MODE: u32 = 1 << 15;
 
 // SPI_SR, section 27.4.3.
 pub const RXNE: u32 = 1 << 0;
@@ -1612,6 +1615,9 @@ impl Regs {
         }
         if value & self.traits.cr2_reserved != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SPI_CR2" });
+        }
+        if self.traits.has_clrtxfifo && value & TI_MODE != 0 {
+            return Err(PeripheralFault::Unmodelled { what: "the SPI's TI mode (SPI_CR2 FRF)" });
         }
         let value = value & !CR2_READ_ONLY | self.traits.cr2 & CR2_READ_ONLY;
         let changed = self.cr2 ^ value;
