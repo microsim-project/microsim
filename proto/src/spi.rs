@@ -26,13 +26,14 @@
 //! Not checked: the set-up and hold times of /CS relative to CLK, and the
 //! hold time of DI.
 //!
-//! # Four data lines
+//! # Two and four data lines
 //!
 //! Some parts can use four data lines in parts of a transfer: DI and DO
 //! become IO0 and IO1, and two more pins IO2 and IO3. A target made with
 //! [`Target::with_four_lines`] takes and sends four bits per clock, IO3
-//! the highest, with [`Target::quad_receive`] and [`Target::quad_send`].
-//! The timing is that of DI and DO.
+//! the highest, with [`Target::quad_receive`] and [`Target::quad_send`],
+//! and two bits, IO1 the higher, with [`Target::dual_receive`] and
+//! [`Target::dual_send`]. The timing is that of DI and DO.
 
 use microsim_core::Finding;
 use microsim_core::pin::{In, Out};
@@ -138,6 +139,13 @@ pub struct Target {
     /// The level of CLK at its last edge, or when the part was selected.
     clk_was: Level,
     selected_at: Time,
+    /// The rising edges of CLK since.
+    clocks: u64,
+    /// Whether /CS has risen since.
+    is_over: bool,
+    /// How long /CS has to be high before the next transfer, and what the
+    /// finding of one that comes too soon names that.
+    deselect: (Time, &'static str),
 }
 
 /// What a target with four data lines has besides DI and DO.
@@ -174,6 +182,9 @@ impl Target {
             clock: (timing.requirements.clock, &labels.clock),
             clk_was: Level::Floating,
             selected_at: Time::ZERO,
+            clocks: 0,
+            is_over: false,
+            deselect: (timing.requirements.deselect, labels.deselect),
         }
     }
 
@@ -205,10 +216,13 @@ impl Target {
         self.cs.falling().await;
         let now = self.cx.now();
         if let Some((began, Level::High)) = self.cs.previous()
-            && now - began < self.timing.requirements.deselect
+            && now - began < self.deselect.0
         {
-            self.cx.report(Finding::pulse_duration(self.cs.net(), now, self.labels.deselect));
+            self.cx.report(Finding::pulse_duration(self.cs.net(), now, self.deselect.1));
         }
+        self.deselect = (self.timing.requirements.deselect, self.labels.deselect);
+        self.clocks = 0;
+        self.is_over = false;
         self.clk_was = self.clk.level();
         self.selected_at = now;
         self.clock = (self.timing.requirements.clock, &self.labels.clock);
@@ -221,6 +235,22 @@ impl Target {
     /// the next edge on.
     pub fn retime(&mut self, clock: Clock, labels: &'static ClockLabels) {
         self.clock = (clock, labels);
+    }
+
+    /// Have /CS stay high for `time` after this transfer instead, with a
+    /// finding named `label` if it does not.
+    ///
+    /// For parts that need longer after some of their transfers, such as a
+    /// flash memory after a write.
+    pub fn deselect_set(&mut self, time: Time, label: &'static str) {
+        self.deselect = (time, label);
+    }
+
+    /// The rising edges of CLK in the last transfer, or so far in this one.
+    ///
+    /// For parts that take a transfer only if it ends after a whole byte.
+    pub fn clocks(&self) -> u64 {
+        self.clocks
     }
 
     /// Take a byte from DI, most significant bit first. Returns at the
@@ -296,12 +326,27 @@ impl Target {
     /// If the target has no four data lines, as for the other methods for
     /// them.
     pub async fn quad_receive(&mut self) -> Result<u8, Deselected> {
+        self.lines_receive(4).await
+    }
+
+    /// Take a byte from IO1 and IO0, two bits per clock, the high two first.
+    /// Returns at the rising edge of the fourth clock.
+    ///
+    /// # Panics
+    ///
+    /// If the target has no four data lines.
+    pub async fn dual_receive(&mut self) -> Result<u8, Deselected> {
+        self.lines_receive(2).await
+    }
+
+    /// Take a byte from the lowest `lines` of IO0 to IO3.
+    async fn lines_receive(&mut self, lines: usize) -> Result<u8, Deselected> {
         let mut byte = 0;
-        for _ in 0..2 {
+        for _ in 0..8 / lines {
             while self.edge().await? != Edge::Rose {}
             let now = self.cx.now();
             let quad = self.quad.as_ref().expect(NO_QUAD);
-            for input in quad.inputs.iter().rev() {
+            for input in quad.inputs[..lines].iter().rev() {
                 if now - input.changed_at() < self.timing.requirements.data_setup {
                     self.cx.report(Finding::setup_time(input.net(), now, quad.data_setup));
                 }
@@ -320,6 +365,31 @@ impl Target {
             self.drive_quad([bit(0), bit(1), bit(2), bit(3)]);
         }
         Ok(())
+    }
+
+    /// Shift a byte out on IO1 and IO0, two bits per clock, the high two
+    /// first, each two from a falling edge of CLK.
+    pub async fn dual_send(&mut self, byte: u8) -> Result<(), Deselected> {
+        for shift in [6, 4, 2, 0] {
+            while self.edge().await? != Edge::Fell {}
+            let bit = |io: u32| if byte >> shift >> io & 1 != 0 { Drive::High } else { Drive::Low };
+            self.drive_dual([bit(0), bit(1)]);
+        }
+        Ok(())
+    }
+
+    /// From the next falling edge of CLK, drive IO0 and IO1 to a level
+    /// nobody knows.
+    pub async fn dual_send_unknown(&mut self) -> Result<(), Deselected> {
+        while self.edge().await? != Edge::Fell {}
+        self.drive_dual([Drive::Unknown; 2]);
+        Ok(())
+    }
+
+    /// Drive IO0 and IO1, after the output delay.
+    fn drive_dual(&mut self, [io0, io1]: [Drive; 2]) {
+        self.out.drive(io1);
+        self.quad.as_mut().expect(NO_QUAD).outputs[0].drive(io0);
     }
 
     /// From the next falling edge of CLK, drive IO0 to IO3 to a level
@@ -349,7 +419,7 @@ impl Target {
         Ok(())
     }
 
-    /// Let the clocks pass until /CS rises.
+    /// Let the clocks pass until /CS rises. Returns at once if it has.
     pub async fn ignore(&mut self) -> Deselected {
         loop {
             if let Err(deselected) = self.edge().await {
@@ -361,9 +431,9 @@ impl Target {
     /// Wait for the next edge of CLK.
     ///
     /// Once /CS is no longer low, the outputs are released and the transfer
-    /// is over.
+    /// is over until the next [`Target::select`].
     async fn edge(&mut self) -> Result<Edge, Deselected> {
-        loop {
+        while !self.is_over {
             first([self.clk.changed(), self.cs.changed()]).await;
             // A /CS that floats deselects the part, and is a finding.
             if self.cs.sample() != Some(false) {
@@ -371,7 +441,8 @@ impl Target {
                 for output in self.quad.iter_mut().flat_map(|quad| &mut quad.outputs) {
                     output.drive_after(Drive::HighZ, self.timing.disable);
                 }
-                return Err(Deselected);
+                self.is_over = true;
+                break;
             }
             let (was, is) = (self.clk_was, self.clk.level());
             if was == is {
@@ -380,8 +451,10 @@ impl Target {
             self.clk_was = is;
             let Some(high) = self.clk.sample() else { continue };
             self.pulse_check(was);
+            self.clocks += u64::from(high);
             return Ok(if high { Edge::Rose } else { Edge::Fell });
         }
+        Err(Deselected)
     }
 
     /// Report the high or low time of CLK that just ended, if it began

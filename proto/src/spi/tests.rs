@@ -5,12 +5,14 @@
 //! numbered unreliably. The test part's timing is made up, and the parts' own
 //! tests hold them to their datasheets.
 
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, State, Stop, Task, Time};
 use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::testing::{Controller, HALF};
-use super::{Clock, ClockLabels, Deselected, Labels, Pins, Requirements, Target, Timing};
+use super::{
+    Clock, ClockLabels, Deselected, Labels, Pins, QuadLabels, Requirements, Target, Timing,
+};
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -440,4 +442,179 @@ fn a_loaded_byte_is_taken_only_once_its_first_bit_is_clocked_in() {
             ("loaded", 2, fall(23)),
         ]
     );
+}
+
+/// What [`wide_bus`]'s part saw of a transfer: the bytes, and the clocks.
+type Seen = Vec<(Vec<u8>, u64)>;
+
+/// A controller with four data lines, and a part that has them too.
+///
+/// In each transfer the part takes one byte on IO1 and IO0, sends its
+/// complement on them, and then two bits that nobody knows. It wants /CS high
+/// for 40 ns after a transfer of four clocks. Returns the drivers of IO0 and
+/// IO1, the nets of IO0 to IO3 and what the part saw.
+fn wide_bus(sim: &mut Sim) -> (Controller, [DriverId; 2], [NetId; 4], State<Seen>, ComponentId) {
+    let rails = sim.rails_add("VCC", "GND");
+    let mut net = |name: &str| sim.net_add(name);
+    let pins = Pins { cs: net("CS"), clk: net("CLK"), di: net("IO0"), r#do: net("IO1") };
+    let [io2, io3] = [net("IO2"), net("IO3")];
+    let u1 = sim.component_add("U1", None);
+    sim.rails_set(u1, rails);
+    let mut part = sim.build(u1);
+    let mut target = Target::new(&mut part, pins, TIMING, &LABELS, Electrical::PLACEHOLDER)
+        .with_four_lines(&mut part, io2, io3, &QUAD_LABELS);
+    let seen = part.state(Vec::new());
+    let mut kept = seen.clone();
+    part.spawn(move |_| async move {
+        loop {
+            target.select().await;
+            let mut bytes = Vec::new();
+            let _: Result<(), Deselected> = async {
+                let byte = target.dual_receive().await?;
+                bytes.push(byte);
+                target.dual_send(!byte).await?;
+                target.dual_send_unknown().await
+            }
+            .await;
+            // Twice, as it returns at once when the transfer is over.
+            target.ignore().await;
+            target.ignore().await;
+            if target.clocks() == 4 {
+                target.deselect_set(ns(40), "target /CS high after a write");
+            }
+            kept.with(|seen| seen.push((bytes, target.clocks())));
+        }
+    });
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
+    let mut bench_part = sim.build(bench);
+    let controller = Controller::on(&mut bench_part, pins);
+    let io1 = bench_part.driver_add(pins.r#do, Electrical::PLACEHOLDER);
+    (controller, [controller.di, io1], [pins.di, pins.r#do, io2, io3], seen, bench)
+}
+
+const QUAD_LABELS: QuadLabels = QuadLabels {
+    io: ["target IO0", "target IO1", "target IO2", "target IO3"],
+    data_setup: "target IO before CLK↑",
+};
+
+/// One clock with `bits` on IO1 and IO0, or with none, and the levels of `nets`
+/// at its rising edge.
+async fn wide_clock(
+    controller: Controller,
+    ios: [DriverId; 2],
+    nets: [NetId; 4],
+    bits: Option<u8>,
+) -> [Level; 4] {
+    let Controller { cx, clk, half, .. } = controller;
+    for (io, driver) in ios.into_iter().enumerate() {
+        let drive = match bits.map(|bits| bits >> io & 1) {
+            Some(0) => Drive::Low,
+            Some(_) => Drive::High,
+            None => Drive::HighZ,
+        };
+        cx.drive(driver, drive);
+    }
+    cx.delay(half).await;
+    cx.drive(clk, Drive::High);
+    let levels = nets.map(|net| cx.level(net));
+    cx.delay(half).await;
+    cx.drive(clk, Drive::Low);
+    for driver in ios {
+        cx.drive(driver, Drive::HighZ);
+    }
+    levels
+}
+
+/// On two data lines a byte takes four clocks, with IO1 as the higher bit, and
+/// IO2 and IO3 stay as they are.
+///
+/// Pages 27 and 30 show it for the W25Q16JV's Fast Read Dual Output and Dual
+/// I/O: IO1 has bits 7, 5, 3 and 1, and IO0 bits 6, 4, 2 and 0.
+#[test]
+fn a_byte_on_two_lines_takes_four_clocks_with_io1_the_higher() {
+    let mut sim = Sim::new();
+    let (controller, ios, nets, seen, bench) = wide_bus(&mut sim);
+    let task = sim.build(bench).spawn(move |cx| async move {
+        controller.select().await;
+        for bits in [0b11, 0b01, 0b10, 0b00] {
+            wide_clock(controller, ios, nets, Some(bits)).await;
+        }
+        let mut levels = Vec::new();
+        for _ in 0..5 {
+            levels.push(wide_clock(controller, ios, nets, None).await);
+        }
+        controller.deselect().await;
+        levels.push(nets.map(|net| cx.level(net)));
+        levels
+    });
+    let (high, low, none) = (Level::High, Level::Low, Level::Floating);
+    assert_eq!(
+        finish(&mut sim, &task),
+        [
+            [low, low, none, none],
+            [low, high, none, none],
+            [high, low, none, none],
+            [high, high, none, none],
+            [Level::Unknown, Level::Unknown, none, none],
+            [none; 4],
+        ]
+    );
+    assert_eq!(sim.with_state(&seen, |seen| seen.clone()), [(vec![0b1101_1000], 9)]);
+}
+
+/// The clocks of a transfer count from its start, those of a part of a byte
+/// too.
+#[test]
+fn the_clocks_of_each_transfer_are_counted() {
+    let mut sim = Sim::new();
+    let (controller, ios, nets, seen, bench) = wide_bus(&mut sim);
+    let task = sim.build(bench).spawn(move |_| async move {
+        for clocks in [3, 0, 4] {
+            controller.select().await;
+            for _ in 0..clocks {
+                wide_clock(controller, ios, nets, Some(0)).await;
+            }
+            controller.deselect().await;
+        }
+    });
+    finish(&mut sim, &task);
+    let seen = sim.with_state(&seen, |seen| seen.clone());
+    assert_eq!(seen, [(vec![], 3), (vec![], 0), (vec![0], 4)]);
+}
+
+/// A part can want /CS high for longer after one transfer, and only that one.
+///
+/// Page 61 has such a limit for the W25Q16JV, tSHSL2 "for Erase or Program or
+/// Write". The test part's is made up.
+#[test]
+fn a_part_can_ask_for_a_longer_deselect_after_a_transfer() {
+    let finding = |transfers: &'static [(u32, u64)]| {
+        let mut sim = Sim::new();
+        let (controller, ios, nets, _, bench) = wide_bus(&mut sim);
+        sim.build(bench).spawn(move |cx| async move {
+            cx.delay(HALF).await;
+            for &(clocks, high) in transfers {
+                cx.drive(controller.cs, Drive::Low);
+                cx.delay(HALF).await;
+                for _ in 0..clocks {
+                    wide_clock(controller, ios, nets, Some(0)).await;
+                }
+                cx.drive(controller.cs, Drive::High);
+                cx.delay(ns(high)).await;
+            }
+            cx.drive(controller.cs, Drive::Low);
+            cx.delay(HALF).await;
+        });
+        match sim.run_until(Time::from_us(10)) {
+            Err(Fault::Component { fault: ComponentFault::Finding { by, .. }, .. }) => Some(by),
+            result => {
+                assert_eq!(result, Ok(Stop::Deadline));
+                None
+            }
+        }
+    };
+    assert_eq!(finding(&[(4, 40), (3, 20)]), None);
+    assert_eq!(finding(&[(4, 39)]), Some("target /CS high after a write"));
+    assert_eq!(finding(&[(4, 40), (3, 19)]), Some("target /CS high"));
 }

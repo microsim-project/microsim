@@ -13,6 +13,9 @@ What changes for users of `microsim-proto`.
 - `can::Host` has `signals_errors`, for a node that takes an error as a protocol
   exception instead of signalling it, and `damaged`, which hears what arrived of
   a frame before its error, as a `can::Fragment`.
+- SPI: a `Target` with four data lines takes and sends bytes on two of them,
+  with `dual_receive` and `dual_send`. `clocks` counts the clocks of a transfer,
+  and `deselect_set` has /CS stay high for longer after one.
 
 ## 0.2.0
 
