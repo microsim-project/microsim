@@ -4,7 +4,7 @@
 use microsim_stm32::timer::Capabilities;
 
 use super::*;
-use crate::timer::f040 as model;
+use crate::timer::{f032, f040 as model};
 
 type Timer = (&'static str, &'static Capabilities);
 
@@ -18,8 +18,9 @@ fn missing(variable: &str, timers: &[Timer]) -> Vec<String> {
     for &(name, caps) in timers {
         for register in &svd.peripheral(name).unwrap().registers {
             // TIMx_DMAR stands for other registers.
-            let bits = register.bits.unwrap() & !caps.bits(register.offset);
-            if register.offset != reg::DMAR && bits != 0 {
+            let known = caps.generation.register(register.offset);
+            let bits = register.bits.unwrap() & !known.map_or(0, |known| caps.bits(known));
+            if known != Some(reg::DMAR) && bits != 0 {
                 missing.push(format!("{name}.{}: {bits:#X}", register.name));
             }
         }
@@ -116,6 +117,13 @@ fn the_f002as_tables_have_the_bits_of_the_svd() {
 fn the_f002bs_tables_have_the_bits_of_the_svd() {
     let timers = [("TIM1", &TIM1_F002B), ("TIM14", &TIM14_F002B)];
     assert_eq!(missing("PY32F002B_SVD", &timers), [""; 0]);
+}
+
+#[test]
+#[ignore = "needs Puya's SVD in PY32F032_SVD"]
+fn the_f032s_tables_have_the_bits_of_the_svd() {
+    // The SVD gives the other timers the fields of TIM1 too.
+    assert_eq!(missing("PY32F032_SVD", &[("TIM1", &f032::TIM1)]), [""; 0]);
 }
 
 #[test]

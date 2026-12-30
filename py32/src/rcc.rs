@@ -1110,8 +1110,9 @@ pub struct Rcc {
     /// How often SYSCLK has changed.
     sysclk_changes: u32,
     mco: Output,
-    /// The nets of RTCCLK and HSE/32, for TIM14.
-    timer_clocks: [Output; 2],
+    /// The nets of RTCCLK and HSE/32, for TIM14, and of the LSI on the
+    /// PY32F032, for TIM16 and TIM17.
+    timer_clocks: Vec<Output>,
     /// What drives [`ADC_DIVIDER`], on a chip with ADC_DIV.
     adc_divider: Option<[DriverId; 2]>,
     /// What it has to do with the CTC, on a chip with one.
@@ -1330,6 +1331,7 @@ impl Rcc {
         };
         let trims = traits.hsi_words.map(|address| Some(word(address?)? & traits.icscr.hsi_trim));
         let lsi_trim = traits.icscr.lsi_trim_of(traits.lsi_word.and_then(word));
+        let timer_clocks = outputs::timer_clocks(&traits, cx);
         let lptim = if traits.f032 { "LPTIM1" } else { "LPTIM" };
         // AN1065 V1.6 sections 16 and 7.
         let is_e = chip.name.ends_with("-E");
@@ -1354,10 +1356,7 @@ impl Rcc {
             sysclk_changes: 0,
             // RCC's other waits are 0 to 2, and those for the CTC from 6 on.
             mco: Output::new(mco::MCO, 3, mco::Traits::UNMEASURED, cx),
-            timer_clocks: [
-                Output::new(mco::RTCCLK, 4, mco::Traits::UNMEASURED, cx),
-                Output::new(mco::HSE_32, 5, mco::Traits::UNMEASURED, cx),
-            ],
+            timer_clocks,
             adc_divider,
             calibration: Calibration::new(chip, cx),
             failure: syscfg::Output::new(css::FAILURE, cx),

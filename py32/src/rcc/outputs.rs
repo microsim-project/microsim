@@ -7,7 +7,8 @@
 //! have edges from when they are ready.
 //!
 //! RTCCLK and the HSE over 32 are on nets of their own while they run, for
-//! TIM14 to capture. RTCCLK runs with RTCEN set.
+//! TIM14 to capture. RTCCLK runs with RTCEN set. The PY32F032 has the LSI on
+//! one too, for TIM16 and TIM17.
 //!
 //! MCO of a clock that is off is a fault, also as the clock is switched off.
 //! MCO of the HSI_10M is a fault too. It clocks the filter of NRST and the
@@ -19,13 +20,21 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::{Rate, Time};
-use microsim_stm32::Shared;
-use microsim_stm32::mco::Source;
+use microsim_stm32::mco::{self, Output, Source};
+use microsim_stm32::{Context, Shared};
 
 use super::{
     HSE, HSERDYF, HSIRDYF, LSE, LSERDYF, LSIRDYF, MCOPRE, MCOSEL, PLL, PLLRDYF, Rcc, RtcClock,
-    Tree, hpre, ppre, refused,
+    Traits, Tree, hpre, ppre, refused,
 };
+
+/// The nets of the clocks that only the timers capture: RTCCLK, HSE/32 and, on
+/// the PY32F032, the LSI. It has no CTC, which has RCC's waits from 6 on.
+pub(super) fn timer_clocks(traits: &Traits, cx: &mut Context) -> Vec<Output> {
+    let clocks = [(mco::RTCCLK, 4), (mco::HSE_32, 5), (mco::LSI, 6)];
+    let clocks = clocks.into_iter().take(if traits.f032 { 3 } else { 2 });
+    clocks.map(|(signal, wait)| Output::new(signal, wait, mco::Traits::UNMEASURED, cx)).collect()
+}
 
 impl Rcc {
     /// The clock that MCO carries with RCC_CFGR `cfgr`, if one, or a refusal if
@@ -89,7 +98,7 @@ impl Rcc {
             // Section 8.6.18.
             RtcClock::Hse => of(self.hse_hz(), HSERDYF, 128),
         });
-        let sources = [rtc, of(self.hse_hz(), HSERDYF, 32)];
+        let sources = [rtc, of(self.hse_hz(), HSERDYF, 32), of(self.lsi_hz, LSIRDYF, 1)];
         for (output, source) in self.timer_clocks.iter_mut().zip(sources) {
             output.follow(source, self.waker.as_ref(), cx);
         }

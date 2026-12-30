@@ -23,6 +23,7 @@ use crate::testing::{Bench as Chip, HSE_PADS, LSE_PADS, crystal_add};
 mod f002b;
 mod f002b_c;
 mod f031;
+mod f032;
 mod f040;
 mod f040_e;
 mod f07x;
@@ -414,7 +415,13 @@ fn an_update_requests_the_dma() {
 /// counts that are 2 ms apart.
 #[track_caller]
 fn captures(b: &mut Chip, hz: u64, source: u32, expected: f64) {
-    b.set(reg::CCER, 0).set(reg::OR, source).set(reg::CCMR1, 0b01);
+    captures_at(b, hz, (reg::OR, source), expected);
+}
+
+/// The same with the register, by its offset, that selects the source.
+#[track_caller]
+fn captures_at(b: &mut Chip, hz: u64, (register, source): (u32, u32), expected: f64) {
+    b.set(reg::CCER, 0).set(register, source).set(reg::CCMR1, 0b01);
     b.set(reg::CR1, CEN).set(reg::CCER, CC1E);
     let mut wait = |time| {
         let until = b.mcu.now() + time;
@@ -507,7 +514,8 @@ fn what_the_timers_do_not_have_is_refused() {
 
 /// Check that `registers` are those that `caps` names.
 fn lists(caps: &Capabilities, registers: &[ModelledRegister]) {
-    let has = |offset| registers.iter().any(|register| register.offset == offset);
+    let place = |offset| caps.generation.register(offset);
+    let has = |known| registers.iter().any(|register| place(register.offset) == Some(known));
     assert_eq!(has(reg::CR2), caps.cr2 != 0);
     assert_eq!(has(reg::SMCR), caps.smcr != 0);
     assert_eq!(has(reg::RCR), caps.rcr != 0);

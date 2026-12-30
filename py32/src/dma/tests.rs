@@ -382,6 +382,7 @@ mod f032_ccr {
     pub const TEIE: u32 = 1 << 4;
     pub const DIR: u32 = 1 << 5;
     pub const CIRC: u32 = 1 << 6;
+    pub const TRANST: u32 = 1 << 7;
     pub const PINC: u32 = 1 << 8;
     pub const PDEC: u32 = 2 << 8;
     pub const MINC: u32 = 1 << 10;
@@ -681,4 +682,32 @@ fn the_py32f032s_requests_are_those_of_its_syscfg_cfgr3() {
         assert_eq!(f032_request(number), expected, "{number:#x}");
     }
     assert_eq!(f032_request(0x3F), Ok(None));
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 11.4.3, TRANST, bit 7: with
+/// it set a request moves a block, and without one item. The requests are
+/// TIM1's updates, number 0x19 in section 10.1.3.
+#[test]
+fn a_bulk_request_moves_a_whole_block() {
+    const TIM1: u32 = 0x4001_2C00;
+    for (transfer, moved) in [(ccr::TRANST, 4), (0, 1)] {
+        let mut mcu = f032();
+        for (at, value) in [
+            (0x4002_1040, 1 | 1 << 11), // RCC_APBENR2: SYSCFG and TIM1
+            (0x4001_0008, 0x3F_3F19),   // SYSCFG_CFGR3: DMA1_MAP
+            (TIM1 + 0x0C, 1 << 8),      // TIM1_DIER: UDE
+        ] {
+            mcu.write(at, Size::Word, value).unwrap();
+        }
+        let bits = ccr::DIR | ccr::PINC | ccr::MINC | ccr::MNORLD | ccr::PNORLD | ccr::CIRC;
+        blocks(&mut mcu, 1, [DESTINATION, SOURCE], [4, 2], bits | transfer);
+        for requests in 1..=2 {
+            mcu.write(TIM1 + 0x14, Size::Word, 1).unwrap(); // TIM1_EGR: UG
+            mcu.advance_to(mcu.now() + Time::from_us(20)).unwrap();
+            let bytes =
+                (0..16).map(|n| mcu.read(DESTINATION + n, Size::Byte).unwrap()).collect::<Vec<_>>();
+            let found = bytes.iter().filter(|&&byte| byte != 0).count();
+            assert_eq!(found, requests * moved, "{transfer:#x}");
+        }
+    }
 }
