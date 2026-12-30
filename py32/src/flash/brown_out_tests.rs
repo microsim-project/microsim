@@ -86,6 +86,21 @@ fn the_py32f040_has_the_brown_out_resets_options_in_flash_sdkr() {
     }
 }
 
+/// PY32F040-E Reference Manual V0.2 section 4.7.7: they are in FLASH_BORCR,
+/// with the same bits and thresholds.
+#[test]
+fn the_py32f040_e_has_the_brown_out_resets_options_in_flash_borcr() {
+    for (level, rising) in (0..).zip(RISING) {
+        let config = Config::new(crate::py32f040_e::device());
+        let config = config.option("BOR_EN", 1).option("BOR_LEV", level).params(Param::Typical);
+        let mut b = Bench::with(config, FLASH);
+        assert_eq!(b.read(0x24), level << 13 | 1 << 5, "{level}");
+        assert!(!held(&mut b.mcu, 3.3, 1), "{level}");
+        assert!(held(&mut b.mcu, rising - 0.11, 1), "{level}, falling");
+        assert!(!held(&mut b.mcu, rising + 0.01, 1), "{level}, rising");
+    }
+}
+
 /// DS table 5-6: a chip's thresholds lie within 0.1 V of the typical ones. The
 /// tables of the PY32F003 Datasheet V1.9 and the PY32F002A Datasheet V0.2 have
 /// the same.

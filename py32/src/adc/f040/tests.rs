@@ -14,7 +14,7 @@ use crate::py32f040::{Config, device};
 use crate::testing::{Bench, RCC_AHBENR, RCC_APBENR1, RCC_CFGR};
 
 const ADC: u32 = 0x4001_2400;
-const RCC_CR: u32 = 0x4002_1000;
+pub(super) const RCC_CR: u32 = 0x4002_1000;
 const RCC_APBENR2: u32 = 0x4002_1040;
 const SYSCFG_CFGR3: u32 = 0x4001_0008;
 const DMA1: u32 = 0x4002_0000;
@@ -26,16 +26,16 @@ const ADCEN: u32 = 1 << 9;
 /// The ADC's interrupt. RM section 12.1.3.
 const IRQ: u32 = 12;
 /// VCC, in volts.
-const VCC: f64 = 3.3;
+pub(super) const VCC: f64 = 3.3;
 /// Cycles of a conversion with the shortest sampling.
-const CONVERSION: u64 = 32;
+pub(super) const CONVERSION: u64 = 32;
 /// Cycles of tSTAB, 20 µs.
 const TSTAB: u64 = 160;
 /// ADC_CR2 for starts by software, and what starts one.
-const ON: u32 = EXTTRIG | EXTSEL_SWSTART | ADON;
-const START: u32 = ON | SWSTART;
+pub(super) const ON: u32 = EXTTRIG | EXTSEL_SWSTART | ADON;
+pub(super) const START: u32 = ON | SWSTART;
 
-fn bench_with(config: Config) -> Bench {
+pub(super) fn bench_with(config: Config) -> Bench {
     let mut b = Bench::with(config, ADC).enable(RCC_APBENR2, ADCEN);
     b.mcu.volts_set(VCC);
     b.at(100);
@@ -61,19 +61,19 @@ fn with_inputs(volts: &[(usize, f64)]) -> Bench {
 }
 
 impl Bench {
-    fn cycle(&self) -> u64 {
+    pub(super) fn cycle(&self) -> u64 {
         self.mcu.cycles()
     }
 
     #[track_caller]
-    fn pass(&mut self, cycles: u64) -> &mut Self {
+    pub(super) fn pass(&mut self, cycles: u64) -> &mut Self {
         let now = self.cycle();
         self.at(now + cycles)
     }
 
     /// Have the sequence convert `channels`.
     #[track_caller]
-    fn list(&mut self, channels: &[usize]) -> &mut Self {
+    pub(super) fn list(&mut self, channels: &[usize]) -> &mut Self {
         let mut sqr = [0; 3];
         for (index, channel) in channels.iter().enumerate() {
             sqr[2 - index / 6] |= (*channel as u32) << (5 * (index % 6));
@@ -87,21 +87,21 @@ impl Bench {
 
     /// Set ADON with `extra` in ADC_CR2, and wait for tSTAB.
     #[track_caller]
-    fn power_up(&mut self, extra: u32) -> &mut Self {
+    pub(super) fn power_up(&mut self, extra: u32) -> &mut Self {
         self.set(reg::CR2, ON | extra).pass(TSTAB)
     }
 
     /// Set ADON, wait for tSTAB and start, with `extra` in ADC_CR2. The cycle
     /// of the start.
     #[track_caller]
-    fn convert(&mut self, extra: u32) -> u64 {
+    pub(super) fn convert(&mut self, extra: u32) -> u64 {
         self.power_up(extra).set(reg::CR2, START | extra);
         self.cycle()
     }
 
     /// Wait for `flag` in ADC_SR, and return the first cycle that has it.
     #[track_caller]
-    fn until_flag(&mut self, flag: u32) -> u64 {
+    pub(super) fn until_flag(&mut self, flag: u32) -> u64 {
         for _ in 0..20_000 {
             if self.read(reg::SR) & flag != 0 {
                 return self.cycle();
@@ -113,19 +113,19 @@ impl Bench {
 
     /// Wait for the end of the sequence, and read the result.
     #[track_caller]
-    fn data(&mut self) -> u32 {
+    pub(super) fn data(&mut self) -> u32 {
         self.until_flag(EOC);
         self.read(reg::DR)
     }
 
     /// The kinds of the findings so far.
-    fn found(&self) -> Vec<FindingKind> {
+    pub(super) fn found(&self) -> Vec<FindingKind> {
         self.mcu.sim.findings().iter().map(|finding| finding.kind).collect()
     }
 
     /// The text of the fault that stops the chip within `cycles`.
     #[track_caller]
-    fn stops_within(&mut self, cycles: u64) -> String {
+    pub(super) fn stops_within(&mut self, cycles: u64) -> String {
         let later = self.mcu.time_of_cycle(self.cycle() + cycles);
         self.mcu.advance_to(later).unwrap_err().to_string()
     }
@@ -133,7 +133,7 @@ impl Bench {
 
 /// The code of `volts` with a full scale of `full`, by the formula of RM
 /// section 14.9 for channels in general.
-fn scaled(volts: f64, full: f64) -> u32 {
+pub(super) fn scaled(volts: f64, full: f64) -> u32 {
     (volts / full * 4095.0).round() as u32
 }
 

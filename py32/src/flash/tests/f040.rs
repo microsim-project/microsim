@@ -24,6 +24,10 @@ fn unlocked() -> Rig {
 }
 
 impl Rig {
+    pub(super) fn copy_factorys_of_8_mhz(&mut self) {
+        self.copy_factorys(1);
+    }
+
     /// Copy the factory's timing for the frequency that HSI_FS `index` selects:
     /// RM sections 4.4.3 to 4.4.7.
     fn copy_factorys(&mut self, index: u32) {

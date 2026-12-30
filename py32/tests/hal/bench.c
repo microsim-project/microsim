@@ -100,7 +100,7 @@ static void fastest(void) {
         .AHBCLKDivider = RCC_SYSCLK_DIV1,
         .APB1CLKDivider = RCC_HCLK_DIV1,
     };
-#ifdef PY32F040xB
+#if defined(PY32F040xB) || defined(PY32F040ExB)
     // PCLK at 36 MHz is the fastest that the I2C works at.
     clock.APB1CLKDivider = RCC_HCLK_DIV2;
     clock.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;

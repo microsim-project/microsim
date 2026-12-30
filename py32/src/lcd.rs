@@ -35,6 +35,14 @@
 //! than 2 PCLK and 1 LSC after the first, and Stop mode less than 2 LSC after a
 //! write of an LCD_RAMx.
 //!
+//! The PY32F040-E's is the PY32F040's but for this, by the PY32F040-E Reference
+//! Manual V0.2 chapter 16 and the PY32F040-E Datasheet V1.2:
+//!
+//! - SEG0 and the COMs are on other pins, and the contrasts are a little
+//!   different (table 16-2).
+//! - Two writes of the same LCD_RAMx need 2 LSC between them (section 16.10.6),
+//!   and AN1034E is not about it, so Stop mode has no limit.
+//!
 //! Not modelled, and a fault:
 //!
 //! - the external divider, BSEL 000, with the pins VLCDH and VLCD1 to VLCD3
@@ -182,6 +190,18 @@ const PINS: [(char, usize); 44] = [
     ('A', 11),
     ('A', 12),
 ];
+
+/// The same on the PY32F040-E: PY32F040-E Datasheet V1.2 table 3-2, in which
+/// SEG0 and the COMs are elsewhere.
+const E_PINS: [(char, usize); 44] = {
+    let mut pins = PINS;
+    pins[0] = ('A', 11);
+    pins[SEGS] = ('A', 8);
+    pins[SEGS + 1] = ('A', 9);
+    pins[SEGS + 2] = ('A', 10);
+    pins[SEGS + 3] = ('F', 5);
+    pins
+};
 const SEGS: usize = 40;
 
 /// BSEL of the divider in the chip and its resistance in ohms: section 15.10.1,
@@ -196,12 +216,52 @@ const VLCD: [[i64; 16]; 2] = [
     [100, 92, 85, 80, 75, 70, 66, 63, 61, 58, 55, 53, 51, 48, 47, 45],
 ];
 
+/// The same on the PY32F040-E: PY32F040-E Reference Manual V0.2 table 16-2.
+const E_VLCD: [[i64; 16]; 2] = [
+    [100, 95, 90, 86, 82, 78, 75, 72, 69, 67, 64, 62, 60, 58, 56, 55],
+    [100, 92, 86, 80, 75, 71, 67, 63, 60, 57, 55, 52, 50, 48, 46, 44],
+];
+
+/// What the LCD controllers of the chips differ in.
+struct Traits {
+    pins: [(char, usize); 44],
+    vlcd: [[i64; 16]; 2],
+    /// The periods of the LSC and of PCLK between two writes of an LCD_RAMx,
+    /// and what a write before that is reported as.
+    rewrite: (u64, u64, &'static str),
+    /// The periods of the LSC from a write of an LCD_RAMx to Stop mode.
+    settle: u64,
+}
+
+const F040: Traits = Traits {
+    pins: PINS,
+    vlcd: VLCD,
+    rewrite: (1, 2, "a write of an LCD_RAMx less than 2 PCLK and 1 LSC after the last"),
+    settle: 2,
+};
+
+const F040_E: Traits = Traits {
+    pins: E_PINS,
+    vlcd: E_VLCD,
+    rewrite: (2, 0, "a write of an LCD_RAMx less than 2 LSC after the last"),
+    settle: 0,
+};
+
 /// Add the LCD controller.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(&F040, description, cx);
+}
+
+/// Add the PY32F040-E's LCD controller.
+pub fn f040_e_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(&F040_E, description, cx);
+}
+
+fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else {
         panic!("the LCD controller has one interrupt")
     };
-    let pins = PINS.map(|(port, pin)| {
+    let pins = traits.pins.map(|(port, pin)| {
         let net = cx.shared.inputs[&port].pads[pin].net;
         DIVIDERS.map(|(_, ohms)| {
             let through = ohms / 4.0;
@@ -210,6 +270,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         })
     });
     let regs = Regs {
+        traits,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
@@ -260,6 +321,7 @@ struct Scan {
 /// The registers, and where the scan is.
 #[derive(Clone)]
 pub struct Regs {
+    traits: &'static Traits,
     base: u32,
     names: Names,
     gate: Gate,
@@ -300,10 +362,13 @@ fn divider(cr0: u32) -> Option<usize> {
 ///
 /// Section 15.10.5: "SEG COM pin function selection is determined by CR0.DUTY".
 /// The glossary of section 15.1 has 4 COMs with 40 SEGs, and 8 with 36.
+///
+/// The pins of COM6 and COM7 are SEG37 and SEG36 at 1/6 duty (figures 15-13 and
+/// 15-17).
 fn com_of(index: usize, coms: usize) -> Option<usize> {
     match index {
         SEGS.. => Some(index - SEGS),
-        36.. if coms > 4 => Some(43 - index),
+        36.. if coms > 4 && 43 - index < coms => Some(43 - index),
         _ => None,
     }
 }
@@ -355,7 +420,7 @@ impl Regs {
                 return refused("the LCD controller with no voltage known for VCC");
             };
             let bias = usize::from(self.cr0 & BIAS != 0);
-            let percent = VLCD[bias][((self.cr0 & CONTRAST) >> 12) as usize];
+            let percent = self.traits.vlcd[bias][((self.cr0 & CONTRAST) >> 12) as usize];
             (vcc * 1e6).round() as i64 * percent / 100
         } else {
             0
@@ -420,7 +485,7 @@ impl Regs {
     // ---- registers ----
 
     /// Refuse what the model does not cover while EN is set.
-    fn setup_check(cr0: u32, poen: [u32; 2]) -> Result<(), PeripheralFault> {
+    fn setup_check(&self, cr0: u32, poen: [u32; 2]) -> Result<(), PeripheralFault> {
         let Some(coms) = coms(cr0) else { return refused("a reserved DUTY of LCD_CR0") };
         if cr0 & BSEL == 0 {
             return refused("the LCD controller with an external divider (LCD_CR0 BSEL = 000)");
@@ -452,7 +517,7 @@ impl Regs {
             return refused("a change of LCD_CR0's DUTY, BIAS or LCDCLK while EN is set");
         }
         if value & EN != 0 {
-            Regs::setup_check(value, self.poen)?;
+            self.setup_check(value, self.poen)?;
         }
         if changed & EN != 0 {
             let on = value & EN != 0;
@@ -509,7 +574,7 @@ impl Regs {
         let mut poen = self.poen;
         poen[which] = value;
         if self.is_on() {
-            Regs::setup_check(self.cr0, poen)?;
+            self.setup_check(self.cr0, poen)?;
         }
         self.poen = poen;
         self.show(cx)
@@ -524,8 +589,8 @@ impl Regs {
         if index >= 8 && value > 0xFF {
             return refused("a reserved bit of LCD_RAM8 to LCD_RAM15");
         }
-        if self.is_recent(self.written[index], 1, 2, cx) {
-            let by = "a write of an LCD_RAMx less than 2 PCLK and 1 LSC after the last";
+        let (lsc, pclk, by) = self.traits.rewrite;
+        if self.is_recent(self.written[index], lsc, pclk, cx) {
             cx.report(Finding::erratum(cx.time(), by));
         }
         if self.is_on() {
@@ -601,7 +666,7 @@ impl Registers for Regs {
             return refused("Stop mode with the LCD controller's interrupt on (LCD_CR1 IE)");
         }
         let last = self.written.into_iter().flatten().max();
-        if self.is_recent(last, 2, 0, cx) {
+        if self.traits.settle > 0 && self.is_recent(last, self.traits.settle, 0, cx) {
             let by = "Stop mode less than 2 LSC after a write of an LCD_RAMx";
             cx.report(Finding::erratum(cx.time(), by));
         }

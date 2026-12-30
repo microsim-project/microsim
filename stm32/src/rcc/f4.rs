@@ -1144,7 +1144,9 @@ impl Rcc {
             BDCR => self.bdcr_write(new, cx),
             DCKCFGR if new & !TIMPRE != 0 => refused(RESERVED),
             DCKCFGR => {
-                cx.shared_mut::<Shared>().clocks.fast_timers_set(new & TIMPRE != 0)?;
+                let multiple = if new & TIMPRE != 0 { 4 } else { 2 };
+                let what = "changing RCC_DCKCFGR TIMPRE while a peripheral counts PCLK cycles";
+                cx.shared_mut::<Shared>().clocks.timer_multiple_set(multiple, what)?;
                 self.dckcfgr = new;
                 Ok(())
             }

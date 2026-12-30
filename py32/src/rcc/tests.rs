@@ -596,3 +596,4 @@ fn an_lsi_outside_the_datasheet_is_refused() {
 }
 
 mod f040;
+mod f040_e;

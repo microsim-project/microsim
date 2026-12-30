@@ -114,6 +114,24 @@
 //!
 //! The PY32F040 has no pin LSCO. There RCC_BDCR's LSCOEN gives the LSC to the
 //! LCD controller (PY32F040 Reference Manual V0.2 section 15.4).
+//!
+//! The PY32F040-E's (PY32F040-E Reference Manual V0.2 chapter 8) is the
+//! PY32F040's but for this:
+//!
+//! - TIMDIV_EN in RCC_APBENR1 has the timers run on PCLK where they run on
+//!   twice PCLK without it. It is where the PY32F040 has RTCAPBEN, and the
+//!   RTC's registers always have their clock.
+//! - HSIDIV and the clock security systems are in the manual, but not in Puya's
+//!   header for the chip, nor in its HAL, so using them is a fault.
+//! - The filter of NRST is 40 µs wide.
+//! - Before Stop mode, firmware has to switch the system clock from the PLL or
+//!   the HSE to the HSI, "to ensure successful system clock switching" (section
+//!   6.3.1). Not to is a finding, as the manual does not say what goes wrong.
+//!
+//! Section 8.5.16 has SYSCFGEN set after reset, and Puya's SVD not. The model
+//! goes by the latter, with which firmware that does not set it faults.
+// TODO: check on hardware what of HSIDIV and the clock security systems works
+// on the PY32F040-E, and what RCC_APBENR2 is after reset.
 
 use std::ops::RangeInclusive;
 use std::task::Waker;
@@ -229,6 +247,11 @@ const READY_FLAGS: u32 = LSIRDYF | LSERDYF | HSIRDYF | HSERDYF | PLLRDYF;
 /// RCC_CIFR's CSSF and LSECSSF, and what clears them in RCC_CICR.
 const CSSC: u32 = 1 << 8;
 const LSECSSC: u32 = 1 << 9;
+
+/// RCC_APBENR1 of the PY32F040-E has TIMDIV_EN: PY32F040-E Reference Manual
+/// V0.2 section 8.5.15.
+const APBENR1: u32 = 0x3C;
+const TIMDIV_EN: u32 = 1 << 10;
 
 /// RCC_AHBENR's FLASHEN and SRAMEN, section 8.6.14, which act in sleep mode
 /// only.
@@ -467,6 +490,13 @@ struct Traits {
     settles_after_reset: bool,
     /// RCC_AHBRSTR has FLASHRST.
     resets_flash: bool,
+    /// RCC_APBENR1 has TIMDIV_EN.
+    divides_timers: bool,
+    /// Stop mode needs the HSI as the system clock.
+    stops_on_hsi: bool,
+    /// Bits that Puya's sources disagree on, by register, and the fault of
+    /// setting one.
+    disputed: &'static [(u32, u32, &'static str)],
 }
 
 /// What the manual has go on with the LSI as the LSE fails with LSECSSON set.
@@ -512,6 +542,9 @@ const F030: Traits = Traits {
     an1065: true,
     settles_after_reset: true,
     resets_flash: false,
+    divides_timers: false,
+    stops_on_hsi: false,
+    disputed: &[],
 };
 
 /// The PY32F003 has no PLL, no LSE and no HSIDIV: PY32F003 Reference Manual
@@ -652,6 +685,22 @@ const F040: Traits = Traits {
     ..F030
 };
 
+/// The PY32F040-E: PY32F040-E Reference Manual V0.2 sections 8.5.1 to 8.5.19.
+///
+/// Its Datasheet V1.2 has the HSE, the LSE and the PLL of the PY32F040, in
+/// tables 5-12 to 5-18. AN1034E is not about it.
+const F040_E: Traits = Traits {
+    settles_after_reset: false,
+    divides_timers: true,
+    stops_on_hsi: true,
+    disputed: &[
+        (CR, HSIDIV, "HSIDIV in RCC_CR, which Puya's header for the chip does not have"),
+        (CR, CSSON, "CSSON in RCC_CR, which Puya's header for the chip does not have"),
+        (BDCR, LSECSSON, "LSECSSON in RCC_BDCR, which Puya's header for the chip does not have"),
+    ],
+    ..F040
+};
+
 impl Traits {
     /// The index in [`HSI`] of the frequency that HSI_FS in RCC_ICSCR selects,
     /// if this chip has it.
@@ -671,6 +720,11 @@ impl Traits {
         let value = |&(register, field, value): &(u32, u32, u32)| {
             register == offset && new & field == value
         };
+        let disputed =
+            |&&(register, bits, _): &&(u32, u32, _)| register == offset && (old ^ new) & bits != 0;
+        if let Some(&(.., what)) = self.disputed.iter().find(disputed) {
+            return refused(what);
+        }
         if self.reserved_values.iter().any(value) {
             return refused("a clock in an RCC register that the PY32F030 has and this chip not");
         }
@@ -860,6 +914,11 @@ pub fn f002a_add(description: &PeripheralDescription, chip: &Description, cx: &m
 /// Add the PY32F040's RCC.
 pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(F040, description, chip, cx);
+}
+
+/// Add the PY32F040-E's RCC.
+pub fn f040_e_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F040_E, description, chip, cx);
 }
 
 /// Add the PY32F002B's RCC.
@@ -1366,6 +1425,10 @@ impl Rcc {
         if self.traits.an1065 && self.tree.cr & PLLON != 0 {
             cx.report(Finding::erratum(cx.time(), "Stop mode with the PLL on (RCC_CR PLLON)"));
         }
+        if self.traits.stops_on_hsi && self.tree.sws != HSISYS {
+            let by = "Stop mode with the PLL or the HSE as the system clock (RCC_CFGR SWS)";
+            cx.report(Finding::erratum(cx.time(), by));
+        }
         let cr = HSION | self.tree.cr & (ADC_DIV | CSSON);
         self.switch(Tree { cr, sws: HSISYS, ..self.tree }, cx)?;
         self.sw = HSISYS;
@@ -1855,12 +1918,20 @@ impl Rcc {
         if value & fixed != fixed {
             return refused("stopping the flash or the SRAM in sleep mode (RCC_AHBENR)");
         }
-        let mask = enable.gates.iter().fold(fixed, |mask, (bit, _)| mask | bit);
+        let divides_timers = self.traits.divides_timers && offset == APBENR1;
+        let others = fixed | if divides_timers { TIMDIV_EN } else { 0 };
+        let mask = enable.gates.iter().fold(others, |mask, (bit, _)| mask | bit);
         if value & !mask != 0 {
             return refused(RESERVED);
         }
         let gates = enable.gates.iter().map(|&(bit, gate)| (gate, value & bit != 0));
-        gate::switch(&gates.collect::<Vec<_>>(), cx)?;
+        let gates = gates.collect::<Vec<_>>();
+        if divides_timers {
+            let multiple = if value & TIMDIV_EN != 0 { 1 } else { 2 };
+            let what = "changing RCC_APBENR1 TIMDIV_EN while a peripheral counts PCLK cycles";
+            cx.shared_mut::<Shared>().clocks.timer_multiple_set(multiple, what)?;
+        }
+        gate::switch(&gates, cx)?;
         enable.value = value;
         Ok(())
     }

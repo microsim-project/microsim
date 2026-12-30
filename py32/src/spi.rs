@@ -53,6 +53,11 @@ pub fn f040_add(description: &PeripheralDescription, _: &Description, cx: &mut C
     add_with(&F040, Apb::One, description, cx);
 }
 
+/// Add the PY32F040-E's SPI interface.
+pub fn f040_e_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(&F040_E, Apb::One, description, cx);
+}
+
 /// Table 5-35 of the datasheets of the PY32F030 (V1.8), the PY32F003 (V1.9) and
 /// the PY32F002A (V0.2) has the limits.
 const F030: Traits = Traits {
@@ -101,6 +106,11 @@ const F040: Traits = Traits {
     has_an1034: true,
     ..F002B
 };
+/// The PY32F040-E's: PY32F040-E Reference Manual V0.2 chapter 30 and Datasheet
+/// V1.2 table 5-39. AN1034E is not about it.
+// TODO: check on hardware whether the warnings of AN1034E V1.7 section 12 hold
+// for the PY32F040-E too. Puya's HAL has the same driver for both.
+const F040_E: Traits = Traits { has_an1034: false, ..F040 };
 
 #[cfg(test)]
 mod tests;

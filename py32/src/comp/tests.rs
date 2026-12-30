@@ -18,6 +18,7 @@ use crate::testing::{Bench as Chip, RCC_APBENR1, RCC_CCIPR, RCC_CSR, lsi_edge};
 mod f002b;
 mod f002b_c;
 mod f040;
+mod f040_e;
 mod f07x;
 mod gate;
 mod sensor;

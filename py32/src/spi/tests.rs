@@ -20,6 +20,7 @@ use crate::py32f030::{Config, Standalone, device};
 mod f002b;
 mod f002b_c;
 mod f040;
+mod f040_e;
 mod gate;
 mod i2s;
 mod target;

@@ -18,6 +18,7 @@ use crate::testing::{RCC_AHBENR, RCC_CFGR, RCC_CSR};
 mod f002b;
 mod f002b_c;
 mod f040;
+mod f040_e;
 
 const FLASH: u32 = 0x0800_0000;
 const BASE: u32 = 0x4002_2000;

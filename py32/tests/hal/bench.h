@@ -13,7 +13,7 @@
     } while (0)
 
 // The PY32F040's HAL has other names for some of the same.
-#ifdef PY32F040xB
+#if defined(PY32F040xB) || defined(PY32F040ExB)
 #define DMA_CHANNEL_MAP_USART1_TX DMA_CHANNEL_MAP_USART1_WR
 #define DMA_CHANNEL_MAP_USART1_RX DMA_CHANNEL_MAP_USART1_RD
 #define DMA_CHANNEL_MAP_SPI1_TX DMA_CHANNEL_MAP_SPI1_WR
@@ -28,6 +28,16 @@
 #define LPTIM1_IRQHandler TIM6_LPTIM1_IRQHandler
 #define CONSOLE_PINS (GPIO_PIN_9 | GPIO_PIN_10)
 #define PLL_MULTIPLIER RCC_PLL_MUL3
+#ifdef PY32F040ExB
+// The E's reference has 2.5 V in place of 2.66 V, its RTC has no clock gate, and
+// TIM3 is its TIM15's internal trigger 1.
+#define VREFBUF ADC_VREFBUF_2P5V
+#define TIM15_TRIGGER TIM_TS_ITR1
+#define __HAL_RCC_RTCAPB_CLK_ENABLE()
+#else
+#define VREFBUF ADC_VREFBUF_2P66V
+#define TIM15_TRIGGER TIM_TS_ITR2
+#endif
 #elif defined(PY32F072xB)
 #define CONSOLE_PINS (GPIO_PIN_9 | GPIO_PIN_10)
 #define PLL_MULTIPLIER RCC_PLL_MUL2

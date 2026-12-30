@@ -7,13 +7,13 @@
 use super::*;
 use crate::{Param, py32f040};
 
-const VCC: f64 = 3.2;
+pub(super) const VCC: f64 = 3.2;
 /// The most that a comparator takes to start in medium speed mode, and the
 /// divider: DS table 5-28.
-const START: u64 = 120;
-const DIVIDER_START: u64 = 1600;
+pub(super) const START: u64 = 120;
+pub(super) const DIVIDER_START: u64 = 1600;
 /// INNSEL for the divider.
-const DIVIDER: u32 = 0b1011 << 2;
+pub(super) const DIVIDER: u32 = 0b1011 << 2;
 
 /// The bench with the comparators' clocks on.
 fn chip() -> Bench {
@@ -21,7 +21,7 @@ fn chip() -> Bench {
 }
 
 /// The same with `config`.
-fn chip_with(config: Config) -> Bench {
+pub(super) fn chip_with(config: Config) -> Bench {
     let mut chip = Chip::with(config, COMP1).enable(RCC_APBENR2, 0b11 << 20);
     chip.mcu.volts_set(VCC);
     chip.at(100);
@@ -30,7 +30,7 @@ fn chip_with(config: Config) -> Bench {
 
 /// The text of the fault that stops the chip within a microsecond.
 #[track_caller]
-fn fault(b: &mut Bench) -> String {
+pub(super) fn fault(b: &mut Bench) -> String {
     let later = b.mcu.now() + Time::from_us(1);
     b.mcu.advance_to(later).unwrap_err().to_string()
 }
@@ -222,11 +222,11 @@ fn inputs_that_are_not_modelled_are_refused() {
 }
 
 /// The ADC, with its clock on.
-const ADC_CR2: u32 = 0x4001_2408;
-const TSVREFE: u32 = 1 << 23;
-const VREFBUFFERE: u32 = 1 << 25;
-const VREF1P2: u32 = 0b1101 << 2;
-const VREFBUF: u32 = 0b1110 << 2;
+pub(super) const ADC_CR2: u32 = 0x4001_2408;
+pub(super) const TSVREFE: u32 = 1 << 23;
+pub(super) const VREFBUFFERE: u32 = 1 << 25;
+pub(super) const VREF1P2: u32 = 0b1101 << 2;
+pub(super) const VREFBUF: u32 = 0b1110 << 2;
 
 fn chip_with_adc() -> Bench {
     let mut b = chip();

@@ -15,6 +15,9 @@
 //! channel 4 of TIM2, and ETR of TIM1, TIM2 and, from version C on, TIM3 (see
 //! [`crate::timer::f040`]).
 //!
+//! The PY32F040-E's is that of version C, with fewer bits in SYSCFG_EIIC
+//! (PY32F040-E Reference Manual V0.2 section 11.1).
+//!
 //! Not modelled, and a fault: the ADC as an ETR, a change of an enabled
 //! channel's request, and GPIO_AHB_SEL, which moves the core's accesses to the
 //! ports from its I/O port to the AHB.
@@ -85,6 +88,12 @@ const REQUESTS: [u32; 2] = [0x3F3F_3F3F, 0x003F_3F3F];
 /// to 10.1.9.
 const FILTERS: [u32; 5] = [0xFFFF, 0xFFFF, 0xFFFF, 0x3FF, 0x0307_FF03];
 
+/// The same on the PY32F040-E: PY32F040-E Reference Manual V0.2 sections 11.1.5
+/// to 11.1.9. The table of SYSCFG_EIIC has eight bits for port B, each for a
+/// pin. The register's drawing has eleven, and Puya's header nine.
+// TODO: check on hardware.
+const E_FILTERS: [u32; 5] = [FILTERS[0], FILTERS[1], FILTERS[2], FILTERS[3], 0x0300_FF03];
+
 /// The registers that have a model. SYSCFG_CFGR1 resets to the boot mode's
 /// MEM_MODE.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -110,8 +119,9 @@ struct Syscfg {
     cfgr2: u32,
     /// SYSCFG_CFGR3 and SYSCFG_CFGR4.
     requests: [u32; 2],
-    /// The registers of [`FILTERS`].
+    /// The registers of [`FILTERS`], and the bits that they have.
     filters: [u32; 5],
+    filter_bits: [u32; 5],
     /// The outputs of the voltage detector and of COMP1 to COMP3.
     sources: [NetId; 4],
     /// A clock failure, a break of each timer whatever SYSCFG_CFGR2 has.
@@ -172,6 +182,22 @@ impl Selected {
 
 /// Add SYSCFG.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    // AN1034E V1.7 section 13.
+    add_with(cx.is_revision(&["C"]), FILTERS, description, chip, cx);
+}
+
+/// Add the PY32F040-E's SYSCFG.
+pub fn e_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(true, E_FILTERS, description, chip, cx);
+}
+
+fn add_with(
+    has_tim3_etr: bool,
+    filter_bits: [u32; 5],
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
     let syscfg = Syscfg {
         base: description.base,
         names: Names::new(description),
@@ -181,6 +207,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         cfgr2: 0,
         requests: REQUESTS,
         filters: [0; 5],
+        filter_bits,
         sources: ["PVD_OUT", "COMP1_OUT", "COMP2_OUT", "COMP3_OUT"].map(|signal| cx.signal(signal)),
         failure: cx.signal(FAILURE),
         breaks: BREAKS.map(|(timer, _)| Output::new(&internal_break_of(timer), cx)),
@@ -193,8 +220,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
             Selected::trigger(12, "TIM2_ETR", &external_trigger_of("TIM2"), cx),
             Selected::trigger(16, "TIM3_ETR", &external_trigger_of("TIM3"), cx),
         ],
-        // AN1034E V1.7 section 13.
-        has_tim3_etr: cx.is_revision(&["C"]),
+        has_tim3_etr,
         has_comp3: chip.peripheral("COMP3").is_some(),
         has_dac: chip.peripheral("DAC").is_some(),
         has_usb: chip.peripheral("USB").is_some(),
@@ -299,7 +325,7 @@ impl Syscfg {
             reg::ENS..=reg::EIIC => {
                 let index = ((offset - reg::ENS) / 4) as usize;
                 let what = "a reserved bit of SYSCFG's noise filters (Px_ENS, SYSCFG_EIIC)";
-                refuse(value & !FILTERS[index] != 0, what)?;
+                refuse(value & !self.filter_bits[index] != 0, what)?;
                 self.filters[index] = value;
             }
             _ => return Err(self.names.no_model(offset)),
@@ -510,6 +536,20 @@ mod tests {
         ] {
             let fault = chip().write(SYSCFG + offset, Size::Word, value).unwrap_err().to_string();
             assert!(fault.contains(what), "{fault}");
+        }
+    }
+
+    /// PY32F040-E Reference Manual V0.2 section 11.1.9: PB_EIIC has eight bits,
+    /// from 8 on, and the register no others above bit 1 but 24 and 25.
+    #[test]
+    fn syscfg_eiic_of_the_py32f040_e_has_eight_bits_for_port_b() {
+        let config = Config::new(crate::py32f040_e::device()).skip_start_up();
+        let mut mcu = Standalone::new(config).unwrap();
+        clock(&mut mcu);
+        mcu.write(SYSCFG + 0x20, Size::Word, 0x0300_FF03).unwrap();
+        assert_eq!(mcu.read(SYSCFG + 0x20, Size::Word), Ok(0x0300_FF03));
+        for bit in [2, 16, 17, 18, 26] {
+            assert!(mcu.write(SYSCFG + 0x20, Size::Word, 1 << bit).is_err(), "bit {bit}");
         }
     }
 }

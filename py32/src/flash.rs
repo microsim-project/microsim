@@ -131,6 +131,13 @@
 //! the brown-out reset's options are in FLASH_SDKR. IWDG_STOP is as on the
 //! PY32F002B-C.
 //!
+//! # The PY32F040-E
+//!
+//! It is the PY32F040's without an SDK area. FLASH_BORCR is in the place of
+//! FLASH_SDKR, with the brown-out reset's options alone (PY32F040-E Reference
+//! Manual V0.2 sections 4.5 and 4.7.7). The registers of the timing have other
+//! values after reset.
+//!
 //! # Not modelled
 //!
 //! A fault: what the manual has raise a HardFault, which is a wrong key and a
@@ -297,7 +304,7 @@ struct Traits {
     /// The sizes of a page and of a sector, section 4.1.
     page: u32,
     sector: u32,
-    /// A step of FLASH_SDKR, section 4.8.7.
+    /// A step of FLASH_SDKR, section 4.8.7, or 0 without an SDK area.
     sdk_step: u32,
     /// The highest LATENCY of FLASH_ACR, what its reserved bits read, and what
     /// Puya's SVD has them at instead.
@@ -396,6 +403,17 @@ const F040: Traits = Traits {
     ..F030
 };
 
+/// PY32F040-E Reference Manual V0.2.
+const F040_E: Traits = Traits {
+    // Section 4.5.
+    sdk_step: 0,
+    // Section 4.7.7.
+    loads: [0xFFFF, 0xE020, 0, 0xFFFF],
+    bits: [0xF8FF, 0xE020, 0, 0xFFFF],
+    timing_reset: F040_E_TIMING,
+    ..F040
+};
+
 /// PY32F002B Reference Manual V1.0.
 const F002B: Traits = Traits {
     options: 0x1FFF_0080,
@@ -452,6 +470,15 @@ const TIMING_24_MHZ: [u32; 9] = [180, 432, 180, 1728, 180, 72_000, 72_000, 24_00
 /// The same for the PY32F002B, whose typical tERASE is 3.5 ms (PY32F002B
 /// Datasheet V1.8 table 5-18). Its manual gives FLASH_PRETPE.
 const F002B_TIMING: [u32; 9] = [180, 432, 180, 1728, 180, 84_000, 84_000, 24_000, 4_800];
+
+/// What the registers of [`TIMING`] hold on the PY32F040-E after reset:
+/// PY32F040-E Reference Manual V0.2 sections 4.7.10 to 4.7.18.
+///
+/// Section 4.7 also has a table with the values for each frequency of the HSI,
+/// in which FLASH_PERTPE, FLASH_SMERTPE and FLASH_PRGTPE are [`F002B_TIMING`]'s
+/// at 24 MHz. The factory's words have those.
+// TODO: read the registers and the factory's words on hardware.
+const F040_E_TIMING: [u32; 9] = [180, 432, 180, 1728, 180, 72_000, 72_000, 43_200, 4_800];
 
 /// The first of the factory's words, HSI_4M_EPPARA0. Section 4.5, table 4-4.
 const EPPARA: u32 = 0x1FFF_0F1C;
@@ -598,6 +625,24 @@ pub const F040_REGISTERS: &[ModelledRegister] = &{
     registers
 };
 
+/// The registers of the PY32F040-E's.
+pub const F040_E_REGISTERS: &[ModelledRegister] = &{
+    let mut registers = [REGISTERS[0]; REGISTERS.len()];
+    let mut index = 0;
+    while index < registers.len() {
+        let register = F040_REGISTERS[index];
+        registers[index] = match register.offset {
+            reg::SDKR => ModelledRegister { name: "BORCR", ..register },
+            reg::PERTPE => ModelledRegister { reset: Some(F040_E_TIMING[5]), ..register },
+            reg::SMERTPE => ModelledRegister { reset: Some(F040_E_TIMING[6]), ..register },
+            reg::PRGTPE => ModelledRegister { reset: Some(F040_E_TIMING[7]), ..register },
+            _ => register,
+        };
+        index += 1;
+    }
+    registers
+};
+
 /// The registers of the PY32F002B's.
 pub const F002B_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "ACR", offset: reg::ACR, reset: Some(0) },
@@ -632,9 +677,24 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 
 /// Add the PY32F040's.
 pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with_sdk(F040, description, chip, cx);
+}
+
+/// Add the PY32F040-E's.
+pub fn f040_e_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with_sdk(F040_E, description, chip, cx);
+}
+
+/// Add one whose second option is the word [`SDK`].
+fn add_with_sdk(
+    traits: Traits,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
     let &[user, sdk] = cx.options.as_slice() else { panic!("the options are two words") };
-    let page = [with_complement(user), with_complement(sdk), 0, F040.shipped[WRP]];
-    add_with(F040, page, description, chip, cx);
+    let page = [with_complement(user), with_complement(sdk), 0, traits.shipped[WRP]];
+    add_with(traits, page, description, chip, cx);
 }
 
 /// Add the PY32F002B's. The function that boots the chip is
@@ -743,10 +803,10 @@ fn options(traits: &Traits, page: Options) -> Options {
 /// The first and the last step of the SDK area that these options have, if
 /// they have one: "When SDK_STRT[4:0] is greater than SDK_END[4:0], SDK
 /// protection is invalid" (section 4.6.1).
-fn sdk_area(options: Options) -> Option<(u32, u32)> {
+fn sdk_area(traits: &Traits, options: Options) -> Option<(u32, u32)> {
     let sdk = options[SDK];
     let (start, end) = (sdk & 0x1F, sdk >> 8 & 0x1F);
-    (start <= end).then_some((start, end))
+    (traits.sdk_step != 0 && start <= end).then_some((start, end))
 }
 
 async fn behaviour(cx: Cx<Regs>) {
@@ -962,7 +1022,7 @@ impl Regs {
     /// The addresses of the SDK area in the flash, first and last.
     fn private(&self) -> Option<(u32, u32)> {
         let (start, size) = self.flash;
-        let (first, last) = sdk_area(self.loaded)?;
+        let (first, last) = sdk_area(&self.traits, self.loaded)?;
         let step = self.traits.sdk_step;
         let end = ((last + 1) * step).min(size);
         (first * step < end).then(|| (start + first * step, start + end - 1))
@@ -1318,7 +1378,7 @@ impl Regs {
     /// (PY32F002B Reference Manual V1.0 section 4.6.3).
     fn lifts_protection(&self, words: Options) -> Result<bool, PeripheralFault> {
         let (loaded, page) = (self.loaded, options(&self.traits, self.page));
-        let (old, new) = (sdk_area(loaded), sdk_area(words));
+        let (old, new) = (sdk_area(&self.traits, loaded), sdk_area(&self.traits, words));
         if old.is_some() && new.is_some() && old != new {
             return refused("changing the SDK area to another one (FLASH_SDKR)");
         }
@@ -1329,7 +1389,7 @@ impl Regs {
                  loaded (FLASH_BTCR)",
             );
         }
-        let has_area = |words| sdk_area(words).is_some();
+        let has_area = |words| sdk_area(&self.traits, words).is_some();
         let is_protected = |words| self.is_read_protected(words);
         let has: [&dyn Fn(Options) -> bool; 2] = [&has_area, &is_protected];
         if has.iter().any(|has| has(page) && !has(loaded) && !has(words)) {
@@ -1386,8 +1446,8 @@ impl Regs {
                 let word = ((offset - reg::OPTR) / 4) as usize;
                 if (value ^ self.loaded[word]) & !self.traits.bits[word] != 0 {
                     return refused(
-                        "a change of a reserved bit of FLASH_OPTR, FLASH_SDKR, FLASH_BTCR or \
-                         FLASH_WRPR",
+                        "a change of a reserved bit of FLASH_OPTR, FLASH_SDKR, FLASH_BORCR, \
+                         FLASH_BTCR or FLASH_WRPR",
                     );
                 }
                 // Section 4.6.4: the option bytes are write-protected while

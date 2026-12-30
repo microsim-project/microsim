@@ -41,7 +41,12 @@ const FIRST: u64 = 10;
 
 /// The bench with the LSC running, just before the LSI's edge [`FIRST`].
 fn bench() -> Bench {
-    let mut b = Bench::with(Config::new(device()), LCD)
+    bench_of(device())
+}
+
+/// The same with `chip`.
+fn bench_of(chip: &'static Description) -> Bench {
+    let mut b = Bench::with(Config::new(chip), LCD)
         .enable(RCC_APBENR2, LCDEN)
         .enable(RCC_APBENR1, 1 << 28)
         .enable(PWR_CR1, 1 << 8);
@@ -412,7 +417,7 @@ fn what_is_not_modelled_is_refused() {
         let fault = b.set(reg::CR0, on).refused(offset, value);
         assert!(fault.contains(what), "{fault}");
     }
-    for (duty, poen1) in [(STATIC, 0xDFF), (HALF, 0xBFF), (SIXTH, 0xFEF)] {
+    for (duty, poen1) in [(STATIC, 0xDFF), (HALF, 0xBFF), (0b010 << 6, 0x7FF)] {
         let fault = bench().set(reg::POEN1, poen1).refused(reg::CR0, HIGH | duty | EN);
         assert!(fault.contains("DUTY does not have"), "{fault}");
     }
@@ -469,7 +474,12 @@ fn a_reset_by_rcc_lets_the_pins_go() {
 /// The bench about to go into Stop mode, with a static display on and `cr1` in
 /// LCD_CR1. The LSI has its first edge 1200 cycles later.
 fn stopping(cr1: u32) -> Bench {
-    let mut b = bench();
+    stopping_of(device(), cr1)
+}
+
+/// The same with `chip`.
+fn stopping_of(chip: &'static Description, cr1: u32) -> Bench {
+    let mut b = bench_of(chip);
     // Sets SLEEPDEEP in the SCR and sleeps: `ldr r0, =0xE000ED10`,
     // `movs r1, #4`, `str r1, [r0]`, `wfi`, `b .`.
     let words = [0x2000_1000_u32, 0x0800_0009, 0x2104_4802, 0xBF30_6001, 0xBF00_E7FE, 0xE000_ED10];
@@ -510,4 +520,78 @@ fn stop_mode_with_the_interrupt_on_is_refused() {
     let mut b = stopping(IE);
     let fault = b.mcu.advance_to(b.mcu.now() + Time::from_us(50)).unwrap_err().to_string();
     assert!(fault.contains("Stop mode with the LCD controller's interrupt"), "{fault}");
+}
+
+/// RM figures 15-13 and 15-17: at 1/6 duty there are SEG36 and SEG37, in
+/// LCD_RAM8 to LCD_RAM13 in mode 1 and LCD_RAM12 and LCD_RAM13 in mode 0.
+#[test]
+fn at_sixth_duty_the_pins_of_com7_and_com6_are_segs() {
+    for (mode, offset, bit) in [(MODE, reg::RAM8, 1 << 4), (0, reg::RAM8 + 16, 1)] {
+        let mut b = bench();
+        b.set(reg::CR1, mode).set(offset, bit);
+        // SEG36 and SEG37, on PF7 and PC12.
+        b.set(reg::POEN1, 0xFCF).set(reg::CR0, HIGH | SIXTH | FAST | EN);
+        let [lit, dark] = waves(&mut b, ["PF7", "PC12"]);
+        assert_eq!(lit, [0.0, 3.0, 2.0, 1.0], "{mode:#x}");
+        assert_eq!(dark, [2.0, 1.0, 2.0, 1.0], "{mode:#x}");
+    }
+}
+
+// ---- the PY32F040-E ----
+
+fn e() -> &'static Description {
+    crate::py32f040_e::device()
+}
+
+/// PY32F040-E Datasheet V1.2 table 3-2: SEG0 is on PA11, COM0 to COM2 on PA8 to
+/// PA10 and COM3 on PF5.
+#[test]
+fn the_py32f040_e_has_seg0_and_the_coms_on_other_pins() {
+    let mut b = bench_of(e());
+    b.set(reg::RAM0, 0b0101).set(reg::POEN0, !1).set(reg::POEN1, COM0_3);
+    b.set(reg::CR0, HIGH | QUARTER | FAST | EN);
+    let [com0, com1, com2, com3, seg] = waves(&mut b, ["PA8", "PA9", "PA10", "PF5", "PA11"]);
+    assert_eq!(com0, [3.0, 0.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0]);
+    assert_eq!(com1, [1.0, 2.0, 3.0, 0.0, 1.0, 2.0, 1.0, 2.0]);
+    assert_eq!(com2, [1.0, 2.0, 1.0, 2.0, 3.0, 0.0, 1.0, 2.0]);
+    assert_eq!(com3, [1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 3.0, 0.0]);
+    assert_eq!(seg, [0.0, 3.0, 2.0, 1.0, 0.0, 3.0, 2.0, 1.0]);
+}
+
+/// PY32F040-E Reference Manual V0.2 table 16-2.
+#[test]
+fn contrast_lowers_the_voltage_of_the_py32f040_e() {
+    for (bias, contrast, expected) in
+        [(0, 0, 3.0), (0, 1, 2.85), (0, 15, 1.65), (BIAS, 1, 2.76), (BIAS, 15, 1.32)]
+    {
+        let mut b = bench_of(e());
+        b.set(reg::POEN1, 0xCFF).set(reg::CR0, HIGH | HALF | bias | contrast << 12 | FAST | EN);
+        b.at(half_at(0, 32) + 2);
+        let highest = volts(&b, "PA8").unwrap();
+        assert!((highest - expected).abs() < 1e-4, "{highest} V, not {expected} V");
+    }
+}
+
+/// PY32F040-E Reference Manual V0.2 section 16.10.6: two periods of the LSC
+/// between two writes of a register. That is 488.3 cycles.
+#[test]
+fn the_py32f040_e_needs_two_lsc_between_two_writes_of_a_ram_register() {
+    for (cycles, expected) in [(480, 1), (495, 0)] {
+        let mut b = bench_of(e());
+        b.mcu.sim.allow(FindingKind::Erratum);
+        b.set(reg::CR0, HIGH | STATIC | FAST | EN);
+        let now = b.mcu.cycles();
+        b.set(reg::RAM0, 1).at(now + cycles).set(reg::RAM0, 2);
+        assert_eq!(b.mcu.sim.findings().len(), expected, "after {cycles}");
+    }
+}
+
+/// AN1034E is about the PY32F040 alone, and PY32F040-E Reference Manual V0.2
+/// has no limit from a write to Stop mode.
+#[test]
+fn the_py32f040_e_can_stop_right_after_a_write_of_the_ram() {
+    let mut b = stopping_of(e(), 0);
+    b.set(reg::RAM0, 1);
+    b.mcu.advance_to(b.mcu.now() + Time::from_us(50)).unwrap();
+    assert_eq!(b.mcu.sim.findings().len(), 0);
 }

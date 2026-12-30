@@ -1,6 +1,7 @@
 // The LCD controller with four COMs (PA9 to PA12), SEG0 (PA8) and SEG1 (PC9) at
 // 1/4 duty and 1/3 bias. SEG0 is lit with COM0 and COM2, and SEG1 with COM3. The
 // COMs take the pins of the console, so what goes wrong shows on the display.
+// The PY32F040-E has its COMs on PA8, PA9, PA10 and PF5 and SEG0 on PA11.
 #include "bench.h"
 
 int main(void) {
@@ -34,6 +35,9 @@ int main(void) {
     setup(GPIOA, GPIO_PIN_8 | GPIO_PIN_9 | GPIO_PIN_10 | GPIO_PIN_11 | GPIO_PIN_12,
           GPIO_MODE_ANALOG, GPIO_NOPULL, 0);
     setup(GPIOC, GPIO_PIN_9, GPIO_MODE_ANALOG, GPIO_NOPULL, 0);
+#ifdef PY32F040ExB
+    setup(GPIOF, GPIO_PIN_5, GPIO_MODE_ANALOG, GPIO_NOPULL, 0);
+#endif
     TRY(HAL_LCD_Init(&lcd));
     TRY(HAL_LCD_SetSegCom(&lcd, &pins));
     TRY(HAL_LCD_Write(&lcd, LCD_RAM_REGISTER0, 0x0805));

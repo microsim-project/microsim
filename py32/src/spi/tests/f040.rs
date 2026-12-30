@@ -13,7 +13,12 @@ const PINS: [&str; 3] = ["PA5", "PA6", "PA7"];
 
 /// The chip with SPI1 on its pins.
 fn chip() -> Bench {
-    let mut b = Bench::with(Config::new(py32f040::device()), SPI1);
+    chip_of(py32f040::device())
+}
+
+/// The same with `device`, which has it as the PY32F040 does.
+pub(super) fn chip_of(device: &'static Description) -> Bench {
+    let mut b = Bench::with(Config::new(device), SPI1);
     b.or(RCC_IOPENR, 0b11).or(RCC_APBENR2, 1 << 12);
     let moder = b.mcu.read(GPIOA, Size::Word).unwrap();
     b.mcu.write(GPIOA, Size::Word, moder & !(0xFC << 8) | 0xA8 << 8).unwrap();
@@ -21,7 +26,7 @@ fn chip() -> Bench {
 }
 
 /// A driver outside the chip on `pin`.
-fn drive(b: &mut Bench, pin: &str, level: Drive) -> DriverId {
+pub(super) fn drive(b: &mut Bench, pin: &str, level: Drive) -> DriverId {
     let net = b.mcu.pad(pin).unwrap();
     let outside = b.mcu.sim.component_add("outside", None);
     b.mcu.sim.rails_set(outside, b.mcu.rails);
@@ -51,7 +56,7 @@ fn looped() -> Bench {
     b
 }
 
-fn send(b: &mut Bench, size: Size, value: u32) {
+pub(super) fn send(b: &mut Bench, size: Size, value: u32) {
     b.mcu.write(SPI1 + reg::DR, size, value).unwrap();
 }
 
@@ -209,7 +214,11 @@ fn a_controllers_sck_is_24_mhz_at_most() {
 /// SCK has half periods of `half` cycles, and which sends `frames` frames of
 /// ones from cycle 200, 100 cycles apart.
 fn target(cr1: u32, half: u64, frames: u64) -> Bench {
-    let mut b = chip();
+    target_on(chip(), cr1, half, frames)
+}
+
+/// The same on the chip of `b`.
+pub(super) fn target_on(mut b: Bench, cr1: u32, half: u64, frames: u64) -> Bench {
     drive(&mut b, PINS[2], Drive::High);
     let sck = drive(&mut b, PINS[0], Drive::Low);
     b.mcu.sim.allow(FindingKind::ClockFrequency);

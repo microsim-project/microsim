@@ -586,6 +586,31 @@ fn the_py32f040s_countrst_sets_the_counter_to_0() {
     assert_eq!((b.at(123).read(reg::CR), b.read(reg::CNT)), (ENABLE, 0));
 }
 
+/// PY32F040-E Reference Manual V0.2 section 25.3.7: "the delay is 3 counter
+/// clocks" until the LPTIM is enabled, one more than the PY32F040's. With a
+/// prescaler of 2, a start before that waits for two cycles more.
+#[test]
+fn the_py32f040_e_is_enabled_after_three_counter_clocks() {
+    let counting = |chip: &'static Description| {
+        let mut b = Bench::with(Config::new(chip), LPTIM).enable(RCC_APBENR1, LPTIMEN);
+        b.at(100).set(reg::CFGR, 1 << 9).set(reg::CR, ENABLE).set(reg::ARR, 100);
+        b.set(reg::CR, ENABLE | CNTSTRT);
+        (100..200).find(|&cycle| b.at(cycle).read(reg::CNT) == 1).unwrap()
+    };
+    let (plain, e) = (crate::py32f040::device(), crate::py32f040_e::device());
+    assert_eq!(counting(e), counting(plain) + 2);
+}
+
+/// AN1034E is about the PY32F040 alone, so a prescaler of 1 on PCLK is no
+/// finding on the PY32F040-E. No hardware test has settled it.
+#[test]
+fn the_py32f040_e_has_no_erratum() {
+    let config = Config::new(crate::py32f040_e::device());
+    let mut b = Bench::with(config, LPTIM).enable(RCC_APBENR1, LPTIMEN);
+    b.at(100).set(reg::CR, ENABLE);
+    assert_eq!(found(&b), Vec::<&str>::new());
+}
+
 /// AN1034E V1.7 section 10: with PCLK "the prescaler cannot be set to 1", and
 /// with RSTARE "the interval between two reads of the CNT registers should
 /// satisfy 4 LSI clocks".

@@ -27,6 +27,14 @@
 //! one output idles active and the other inactive, either way round, and
 //! reports it.
 //!
+//! The PY32F040-E's timers are those of version C but for this, by the
+//! PY32F040-E Reference Manual V0.2 chapters 20 to 24: TIM2 has 32 bits in
+//! TIMx_ARR too, all of them set after reset, and other timers trigger TIM15.
+//! RCC can have them run on PCLK alone (see [`crate::rcc`]). No document says
+//! that this chip has the errata fixed, but AN1034E is not about it, and its
+//! manual has TIM3's ETR without a restriction.
+// TODO: check that on hardware.
+//!
 //! Not modelled, and a fault: what the PY32F030's timers lack too.
 // TODO: measure on hardware what TIM2's TIMx_ARR is after reset, and what the
 // place of TIM2's and TIM3's TIMx_RCR reads.
@@ -107,6 +115,24 @@ pub const TIM2: Capabilities = Capabilities {
     ..TIM3
 };
 
+/// TIM2 of the PY32F040-E: PY32F040-E Reference Manual V0.2 section 21.4.12.
+pub const TIM2_E: Capabilities = Capabilities { reload: 0xFFFF_FFFF, ..TIM2 };
+
+/// The registers of TIM2 of the PY32F040-E: PY32F040-E Reference Manual V0.2
+/// section 21.4.
+pub const TIM2_E_REGISTERS: &[ModelledRegister] = &{
+    let mut registers = [super::TIM3_REGISTERS[0]; super::TIM3_REGISTERS.len()];
+    let mut index = 0;
+    while index < registers.len() {
+        registers[index] = super::TIM3_REGISTERS[index];
+        if registers[index].offset == reg::ARR {
+            registers[index].reset = Some(0xFFFF_FFFF);
+        }
+        index += 1;
+    }
+    registers
+};
+
 /// TIM6 and TIM7 (chapter 21), the basic timers.
 pub const TIM6: Capabilities = Capabilities {
     // Section 21.4.1.
@@ -171,6 +197,13 @@ pub const TIM15: Capabilities = Capabilities {
 };
 /// TIM15 from version C on.
 pub const TIM15_C: Capabilities = Capabilities { misidles: false, ..TIM15 };
+/// TIM15 of the PY32F040-E.
+pub const TIM15_E: Capabilities = Capabilities {
+    // The table of PY32F040-E Reference Manual V0.2 section 24.7.3, and the
+    // field TS there.
+    triggers: [Some("TIM2_TRGO"), Some("TIM3_TRGO"), Some("TIM16_CH1"), Some("TIM17_CH1")],
+    ..TIM15_C
+};
 
 /// TIM16 and TIM17 (section 23.8).
 pub const TIM16: Capabilities = Capabilities {
@@ -273,4 +306,29 @@ pub fn tim15_add(description: &PeripheralDescription, _: &Description, cx: &mut 
 /// Add TIM16 or TIM17.
 pub fn tim16_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     timer::add(if is_fixed(cx) { &TIM16_C } else { &TIM16 }, description, cx);
+}
+
+/// Add the PY32F040-E's TIM1.
+pub fn e_tim1_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    timer::add(&TIM1_C, description, cx);
+}
+
+/// Add the PY32F040-E's TIM2.
+pub fn e_tim2_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    timer::add(&TIM2_E, description, cx);
+}
+
+/// Add the PY32F040-E's TIM3.
+pub fn e_tim3_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    timer::add(&TIM3_C, description, cx);
+}
+
+/// Add the PY32F040-E's TIM15.
+pub fn e_tim15_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    timer::add(&TIM15_E, description, cx);
+}
+
+/// Add the PY32F040-E's TIM16 or TIM17.
+pub fn e_tim16_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    timer::add(&TIM16_C, description, cx);
 }

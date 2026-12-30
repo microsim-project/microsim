@@ -11,6 +11,9 @@
 //! The PY32F040's DBG_IDCODE has no value in its manual either, and it has more
 //! freeze bits (PY32F040 Reference Manual V0.2 section 31.9). DBG_SLEEP, which
 //! keeps HCLK running for a debugger while the core sleeps, changes nothing.
+//!
+//! The PY32F040-E's has the same bits, and its DBG_IDCODE is 0x0618_8061
+//! (PY32F040-E Reference Manual V0.2 section 32.9.1).
 
 use microsim_stm32::dbg::{
     Bits, DBG_I2C1_SMBUS_TIMEOUT, DBG_IWDG_STOP, DBG_LPTIM1_STOP, DBG_RTC_STOP, DBG_STOP,
@@ -61,6 +64,12 @@ pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mu
         bits.fz[0] |= DBG_CAN_STOP;
     }
     add_with(description, cx, bits, None);
+}
+
+/// Add the PY32F040-E's DBG, with the DBG_IDCODE of its description.
+pub fn f040_e_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    let idcode = description.register("IDCODE").expect("DBG has DBG_IDCODE").reset.value;
+    add_with(description, cx, F040_BITS, Some(idcode));
 }
 
 /// Add the PY32F002B-C's DBG, with the DBG_IDCODE of its description:

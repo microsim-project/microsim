@@ -138,6 +138,13 @@
 //!
 //! The outputs of the DAC (see [`crate::dac`]) are inputs of the three: the
 //! first of COMP1, the second of COMP2 and either of COMP3.
+//! The PY32F040-E's ([`f040_e_add`]) are the PY32F040's but for this, by the
+//! PY32F040-E Reference Manual V0.2 chapter 17:
+//!
+//! - COMP_VCSEL has two bits, which switch the divider off or put it on VCC, on
+//!   VREFBUF or on VREF1P2. There is no COMP_VCDIV_EN.
+//! - INPSEL 0000 of COMP1 and 1001 of COMP2 are the output of the operational
+//!   amplifier, and INNSEL 1111 is the pin that this was.
 // Section 16.4.1 does not say that VREF1P2 needs TSVREFE. HAL_COMP_Init of
 // Puya's HAL sets it for that input. It does so for VREFBUF too, which works
 // without it in Puya's example ADC_Vrefbuf.
@@ -148,6 +155,12 @@
 // TODO: check on hardware whether COMP1_CSR takes writes with COMP2's clock on
 // alone, which are a fault until then. HAL_COMP_Init of Puya's HAL writes it so
 // for COMP2.
+// The PY32F040-E's manual asks for TSVREFE for VREF1P2 as INNSEL 1101 alone.
+// Its COMP_VCSEL has no such note, and HAL_COMP_Init of Puya's HAL does not set
+// TSVREFE for the divider on VREF1P2, so the model does not ask for it there.
+// Its field COMP_VCDIV is 100000 after reset by the table of section 17.4.1,
+// and 0 by the reset value of the register, which the model takes.
+// TODO: check both on hardware.
 // TODO: an input above VCC - 1.5 V, the end of the PY32F002B's range in table
 // 5-25, as a finding.
 
@@ -211,6 +224,12 @@ pub const F040_INNSEL: u32 = 0xF << 2;
 pub const F040_INPSEL: u32 = 0xF << 6;
 /// In COMP1_CSR only.
 pub const F040_VCDIV: u32 = 0x3F << 20;
+/// `COMP_VCSEL` of the PY32F040-E, in COMP1_CSR only: PY32F040-E Reference
+/// Manual V0.2 section 17.4.1.
+pub const F040_E_VCSEL: u32 = 0b11 << 26;
+pub const F040_E_VCSEL_VCC: u32 = 0b01 << 26;
+pub const F040_E_VCSEL_VREFBUF: u32 = 0b10 << 26;
+pub const F040_E_VCSEL_VREF1P2: u32 = 0b11 << 26;
 const F040_BOTH_HAVE: u32 =
     EN | F040_INNSEL | F040_INPSEL | WINMODE | POLARITY | PWRMODE | COMP_OUT;
 
@@ -269,6 +288,12 @@ const F040_PLUS: [[(char, usize); 15]; 2] = [
     ],
 ];
 
+/// The INPSEL with the output of the operational amplifier on the PY32F040-E,
+/// whose other inputs are the PY32F040's. INNSEL 1111 is the pin that the
+/// PY32F040 has here, PC0 and PB12: PY32F040-E Reference Manual V0.2 sections
+/// 17.4.1 and 17.4.3.
+const F040_E_AMPLIFIED: [usize; 2] = [0, 9];
+
 /// Those of its negative inputs, by INNSEL.
 const F040_MINUS: [[(char, usize); 10]; 2] = [
     [
@@ -311,10 +336,12 @@ struct Traits {
     /// The bits that the other comparator looks at: what selects the positive
     /// input, for the window mode, and for COMP2, what only COMP1 has.
     wired: &'static [u32],
-    /// The one of these that switches a reference on.
+    /// Those of these that switch a reference on, or select it.
     reference: u32,
     /// The inputs that the registers select.
     inputs: fn(&Regs, &BusCx) -> Result<Inputs, PeripheralFault>,
+    /// What the divider of [`Minus::Divider`] is on.
+    divided: fn(&Regs, &BusCx) -> Result<Divided, PeripheralFault>,
     /// The parameters with the propagation delay of a rising and of a falling
     /// comparison, in high speed and in medium speed mode.
     delay: [[&'static str; 2]; 2],
@@ -348,6 +375,7 @@ const F030: Traits = Traits {
     wired: &[1 << 8, 1 << 9, WINMODE, HYST, SCALER_EN],
     reference: SCALER_EN,
     inputs: Regs::inputs,
+    divided: Regs::f040_divided,
     delay: [["tD(HS)"; 2], ["tD(MS)"; 2]],
     start: ["tSTART(HS)", "tSTART(MS)"],
     reference_start: "tSTART_SCALER",
@@ -366,6 +394,7 @@ const F002B: Traits = Traits {
     wired: &[F002B_INPSEL, 1 << 22, 1 << 23, 1 << 24, 1 << 25, VCDIV_EN, VCSEL],
     reference: VCDIV_EN,
     inputs: Regs::f002b_inputs,
+    divided: Regs::f040_divided,
     delay: [["tD(rise)", "tD(fall)"]; 2],
     start: ["tSTART(COMP)"; 2],
     reference_start: "tstart_VREFCMP",
@@ -411,6 +440,15 @@ const F040: Traits = Traits {
     ..F030
 };
 
+/// Its two bits of COMP_VCSEL are where the PY32F040 has VCDIV_EN and VCSEL.
+const F040_E: Traits = Traits {
+    reference: F040_E_VCSEL,
+    inputs: Regs::f040_e_inputs,
+    divided: Regs::f040_e_divided,
+    vrefbuf: &[(0, "VREFBUF15"), (1, "VREFBUF20"), (2, "VREFBUF25")],
+    ..F040
+};
+
 /// COMP3 looks at no other comparator, and none looks at it.
 const COMP3: Traits = Traits {
     bits: [0, 0, F040_BOTH_HAVE & !WINMODE | F040_COMP2_HYST],
@@ -446,6 +484,11 @@ pub fn f002b_c_add(description: &PeripheralDescription, chip: &Description, cx: 
 /// Add a comparator of the PY32F040, with its output `<name>_OUT`.
 pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(&F040, description, chip, cx);
+}
+
+/// Add a comparator of the PY32F040-E, with its output `<name>_OUT`.
+pub fn f040_e_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&F040_E, description, chip, cx);
 }
 
 /// Add COMP3 of the PY32F07x, with its output `<name>_OUT`.
@@ -573,8 +616,9 @@ struct Wiring {
     /// tstart_VREFINT, if that is an input.
     vrefint_on: Option<(NetId, StartUp)>,
     sensor: Option<SensorInput>,
-    /// The output of the operational amplifier with its number, if that is.
-    amplifier: Option<NetId>,
+    /// The outputs of the operational amplifiers with the numbers of COMP1, of
+    /// COMP2 and of this comparator, if they are.
+    amplifiers: Option<[NetId; 3]>,
     /// The outputs of the DAC inside the chip, if it has one.
     dac: Option<[NetId; 2]>,
     /// This chip's propagation delays, by [`Traits::delay`].
@@ -596,7 +640,9 @@ impl Wiring {
         let out = cx.signal(&format!("COMP{}_OUT", which + 1));
         let rails = cx.sim.rails(cx.sim.component()).expect("the chip has rails");
         let vrefbuf = Vrefbuf::new(traits, chip, cx);
-        let amplifier = traits.takes_internal.then(|| cx.signal(&output_of("OPA", which)));
+        let amplifiers = traits
+            .takes_internal
+            .then(|| [0, 1, which].map(|which| cx.signal(&output_of("OPA", which))));
         let dac = chip.peripheral("DAC").is_some();
         let dac = dac.then(|| [0, 1].map(|channel| cx.signal(&output_of("DAC", channel))));
         let vrefint_on = traits
@@ -619,7 +665,7 @@ impl Wiring {
             vrefbuf,
             vrefint_on,
             sensor,
-            amplifier,
+            amplifiers,
             dac,
             delay,
             start,
@@ -748,6 +794,10 @@ enum Minus {
     Amplifier,
 }
 
+/// What the divider of the PY32F040 is on: its voltage, when it has started, if
+/// it is a reference that has to, and VCC, if it depends on that.
+type Divided = (f64, Option<Started>, Option<f64>);
+
 /// The inputs that the registers select.
 struct Inputs {
     plus: NetId,
@@ -828,14 +878,16 @@ impl Regs {
         if self.which == 0 { self.csr } else { self.others(cx) }
     }
 
-    /// When the bit of COMP1_CSR that switches a reference on was last set.
+    /// When the bits of COMP1_CSR that switch a reference on last changed.
     fn reference_since(&self, cx: &BusCx) -> Time {
         if self.which == 0 {
             return self.reference_since;
         }
-        let index = self.traits.wired.iter().position(|&bit| bit == self.traits.reference);
-        let net = self.wiring.others[index.expect("COMP2 needs the bit")];
-        cx.nets.stretch_at(net, cx.time()).0
+        iter::zip(self.traits.wired, &self.wiring.others)
+            .filter(|&(bit, _)| bit & self.traits.reference != 0)
+            .map(|(_, &net)| cx.nets.stretch_at(net, cx.time()).0)
+            .max()
+            .expect("COMP2 needs the bits")
     }
 
     /// The PY32F002B's inputs: PY32F002B Reference Manual V1.0 sections 14.4.1
@@ -940,6 +992,38 @@ impl Regs {
         self.against(plus, minus, cx)
     }
 
+    /// The PY32F040-E's inputs: PY32F040-E Reference Manual V0.2 sections
+    /// 17.4.1 and 17.4.3.
+    fn f040_e_inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
+        if self.csr & PWRMODE > MEDIUM_SPEED {
+            return refused("a reserved value of COMPx_CSR's PWRMODE");
+        }
+        let (which, select) = self.window(cx)?;
+        let pads = |(port, pin): (char, usize)| cx.shared::<Shared>().inputs[&port].pads[pin].net;
+        let plus = match ((select & F040_INPSEL) >> 6) as usize {
+            inpsel if inpsel == F040_E_AMPLIFIED[which] => {
+                self.wiring.amplifiers.expect("the chip has them as inputs")[which]
+            }
+            inpsel => match F040_PLUS[which].get(inpsel) {
+                Some(&pad) => pads(pad),
+                None => return refused("the reserved input 1111 of COMPx_CSR's INPSEL"),
+            },
+        };
+        let innsel = (self.csr & F040_INNSEL) >> 2;
+        let minus = match F040_MINUS[self.which].get(innsel as usize) {
+            Some(&pad) => Minus::Pin(pad),
+            None => match innsel {
+                0b1010 => return refused("the reserved input 1010 of COMPx_CSR's INNSEL"),
+                0b1011 => Minus::Divider,
+                0b1100 => Minus::Sensor,
+                0b1101 => Minus::Vrefint,
+                0b1110 => Minus::Vrefbuf,
+                _ => Minus::Pin(F040_PLUS[self.which][F040_E_AMPLIFIED[self.which]]),
+            },
+        };
+        self.against(plus, minus, cx)
+    }
+
     /// The inputs of the PY32F07x's COMP3: PY32F07X Reference Manual V0.2
     /// section 18.4.5.
     fn comp3_inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
@@ -979,8 +1063,11 @@ impl Regs {
             Minus::Pin((port, pin)) => Ok(net(cx.shared::<Shared>().inputs[&port].pads[pin].net)),
             Minus::Net(output) => Ok(net(output)),
             Minus::Divider => {
-                let (volts, started, vcc) = self.f040_divider(cx)?;
-                Ok(against_volts(volts, started, Some(vcc)))
+                let (volts, reference, vcc) = (self.traits.divided)(self, cx)?;
+                let part = f64::from(((self.common(cx) & F040_VCDIV) >> 20) + 1) / 64.0;
+                let started = Started::after(self.reference_since(cx), self.wiring.reference_start);
+                let started = reference.map_or(started, |reference| started.max(reference));
+                Ok(against_volts(volts * part, started, vcc))
             }
             Minus::Sensor => {
                 let (output, started) = self.sensor().get(cx)?;
@@ -999,26 +1086,39 @@ impl Regs {
                 Ok(against_volts(volts, started, Some(vcc)))
             }
             Minus::Amplifier => {
-                Ok(net(self.wiring.amplifier.expect("the chip has it as an input")))
+                let amplifiers = self.wiring.amplifiers.expect("the chip has them as inputs");
+                Ok(net(amplifiers[2]))
             }
         }
     }
 
-    /// The PY32F040's divider, in volts, when it has started, and VCC, which it
-    /// depends on.
-    fn f040_divider(&self, cx: &BusCx) -> Result<(f64, Started, f64), PeripheralFault> {
+    /// What the PY32F040's divider is on.
+    fn f040_divided(&self, cx: &BusCx) -> Result<Divided, PeripheralFault> {
         let csr = self.common(cx);
         if csr & VCDIV_EN == 0 {
             return undefined("a comparator on the divider without COMP1_CSR's COMP_VCDIV_EN");
         }
-        let part = f64::from(((csr & F040_VCDIV) >> 20) + 1) / 64.0;
-        let started = Started::after(self.reference_since(cx), self.wiring.reference_start);
-        if csr & VCSEL != 0 {
-            let (volts, buffer, vcc) = self.f040_vrefbuf(cx)?;
-            return Ok((volts * part, started.max(buffer), vcc));
+        if csr & VCSEL != 0 { self.divided_vrefbuf(cx) } else { self.divided_vcc(cx) }
+    }
+
+    /// What the PY32F040-E's divider is on.
+    fn f040_e_divided(&self, cx: &BusCx) -> Result<Divided, PeripheralFault> {
+        match self.common(cx) & F040_E_VCSEL {
+            F040_E_VCSEL_VCC => self.divided_vcc(cx),
+            F040_E_VCSEL_VREFBUF => self.divided_vrefbuf(cx),
+            F040_E_VCSEL_VREF1P2 => Ok((self.wiring.vrefint, None, None)),
+            _ => undefined("a comparator on the divider with COMP1_CSR's COMP_VCSEL at 00"),
         }
+    }
+
+    fn divided_vcc(&self, cx: &BusCx) -> Result<Divided, PeripheralFault> {
         let vcc = self.vcc(cx)?;
-        Ok((vcc * part, started, vcc))
+        Ok((vcc, None, Some(vcc)))
+    }
+
+    fn divided_vrefbuf(&self, cx: &BusCx) -> Result<Divided, PeripheralFault> {
+        let (volts, started, vcc) = self.f040_vrefbuf(cx)?;
+        Ok((volts, Some(started), Some(vcc)))
     }
 
     /// The PY32F040's VREFBUF, in volts, when it has started, and VCC, which
@@ -1267,7 +1367,7 @@ impl Regs {
             (self.above, self.latched, self.out) = (false, false, false);
             (self.clear, self.latching, self.filtering) = (true, None, None);
         }
-        if changed & value & self.traits.reference != 0 {
+        if changed & self.traits.reference != 0 && value & self.traits.reference != 0 {
             self.reference_since = cx.time();
         }
         self.csr = value;

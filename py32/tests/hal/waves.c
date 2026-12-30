@@ -53,7 +53,7 @@ int main(void) {
     };
     TIM_SlaveConfigTypeDef tim3s = {
         .SlaveMode = TIM_SLAVEMODE_TRIGGER,
-        .InputTrigger = TIM_TS_ITR2,
+        .InputTrigger = TIM15_TRIGGER,
     };
     start();
     setup(GPIOA, GPIO_PIN_8, GPIO_MODE_AF_PP, GPIO_NOPULL, GPIO_AF2_TIM1);

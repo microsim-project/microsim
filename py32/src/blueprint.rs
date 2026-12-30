@@ -17,7 +17,24 @@ pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
         "PY32F002B-C" => blueprint_in(f0::F002B_C_FAMILY, chip, part),
         "PY32F003" => blueprint_in(f0::F003_FAMILY, chip, part),
         "PY32F030" => blueprint_in(f0::FAMILY, chip, part),
-        "PY32F040" => blueprint_in(f0::F040_FAMILY, chip, part),
+        "PY32F040-E" => blueprint_in(f0::F040_E_FAMILY, chip, part),
+        "PY32F040" | "PY32F071" | "PY32F072" => blueprint_in(f0::F040_FAMILY, chip, part),
         name => Err(Error { message: format!("the {name} is not a chip of this crate") }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_part_of_every_chip_has_a_blueprint() {
+        for chip in crate::CHIPS {
+            let chip = chip().unwrap();
+            for part in chip.parts.iter().map(|part| &part.name) {
+                let built = blueprint(&chip, part);
+                assert!(built.is_ok(), "{part}: {}", built.err().unwrap());
+            }
+        }
     }
 }

@@ -1,6 +1,6 @@
-// The ADC on PA0 and PA4 by DMA, started by TIM15, first against VCC and then
-// against the 2.66 V of its own reference. OPA2 follows PA7 to PA5 through a wire
-// to PA6, COMP2 compares PA3 with VREFINT by interrupt, and the divider divides.
+// The ADC on PA0 and PA4 by DMA, started by TIM15, against VCC and then its own
+// reference at VREFBUF. OPA2 follows PA7 to PA5 through a wire to PA6, COMP2
+// compares PA3 with VREFINT by interrupt, and the divider divides.
 #include "bench.h"
 
 static ADC_HandleTypeDef adc;
@@ -101,7 +101,7 @@ int main(void) {
     adc.Init.NbrOfConversion = 3;
     adc.Init.ExternalTrigConv = ADC_EXTERNALTRIGCONV_T15_TRGO;
     measure(ADC_VREFBUF_VCCA);
-    measure(ADC_VREFBUF_2P66V);
+    measure(VREFBUF);
 
     comp.Instance = COMP2;
     comp.Init.InputPlus = COMP_INPUT_PLUS_IO3;

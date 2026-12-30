@@ -28,6 +28,15 @@ What changes for users of `microsim-py32`.
   worked before.
 - PY32F040, PY32F07x: The fault for the ETR of TIM3, which AN1034E has disabled
   before version C, names it.
+- Adds the PY32F040-E, in `py32f040_e`, with the models of the PY32F040. It has
+  no revisions, and AN1034E's errata are not about it. The documentation of the
+  models says what differs, such as the division of the timers' clock, the
+  comparators' reference, the pins of the LCD's COMs and the trigger inputs of
+  TIM15. Its CTC has no model.
+- `blueprint` takes the parts of the PY32F071 and the PY32F072, so that
+  `microsim-registry` builds them by name.
+- PY32F040, PY32F07x: At 1/6 duty the LCD controller drives SEG36 and SEG37, on
+  the pins of COM7 and COM6. It was a fault to enable them.
 
 ## 0.2.0
 

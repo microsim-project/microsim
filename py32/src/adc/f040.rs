@@ -85,6 +85,20 @@
 //! RCC may stop the ADC's clock. In a conversion or a calibration, that is a
 //! finding, and the ADC stands still until the clock is back.
 //!
+//! The PY32F040-E's ([`f040_e_add`]) is that but for this, by the PY32F040-E
+//! Reference Manual V0.2 chapter 15 and the PY32F040-E Datasheet V1.2 table
+//! 5-25:
+//!
+//! - The temperature sensor is channel 23, and channel 16 is reserved (section
+//!   15.3.5).
+//! - VREFBUF is 1.5 V, 2.048 V or 2.5 V by VREFBUFF_SEL (section 15.11.3).
+//! - tSTAB is 1 µs (section 15.3.3), and the ADC works from a VCC of 1.8 V.
+//! - EXTTRIG and an event start a conversion, and nothing says that setting
+//!   ADON does (section 15.3.8), so a write that leaves ADC_CR2 as it is does
+//!   nothing.
+//! - AN1034E is not about it, so nothing that only that rules out is a finding
+//!   or a fault. Its injected conversions are not modelled either.
+//!
 //! Not modelled, and a fault:
 //!
 //! - injected conversions, as AN1034E section 3.1 says that they "cannot be
@@ -246,6 +260,8 @@ const PINS: [(char, usize); 16] = [
 
 // The channels inside the chip, section 14.3.5.
 const TEMPERATURE: usize = 16;
+/// The PY32F040-E's.
+const E_TEMPERATURE: usize = 23;
 const VREFINT: usize = 17;
 const SUPPLY: usize = 18;
 /// Those of the outputs of the DAC and of the operational amplifiers. The
@@ -254,17 +270,52 @@ const OUTPUTS: [(usize, &str, usize); 5] =
     [(19, "DAC", 0), (20, "DAC", 1), (21, "OPA", 0), (22, "OPA", 1), (23, "OPA", 2)];
 const F040_OUTPUTS: [usize; 2] = [21, 22];
 
-/// tSTAB. Section 14.3.3: "not less than 20 us".
-const START_UP: Time = Time::from_us(20);
+/// What the ADCs of the chips differ in.
+#[derive(Debug)]
+struct Traits {
+    /// The channel of the temperature sensor.
+    temperature: usize,
+    /// The parameters with the voltages of VREFBUF, by VREFBUFF_SEL.
+    vrefbuf: [Option<&'static str>; 3],
+    /// tSTAB, and what a start within it is reported as.
+    start_up: (Time, &'static str),
+    /// The least VCC of the ADC, in volts, and what a conversion below it is.
+    least_vcc: (f64, &'static str),
+    /// AN1034E is about the chip.
+    has_an1034: bool,
+    /// Setting ADON again may start a conversion.
+    adon_may_start: bool,
+    /// What injected conversions are refused with.
+    injected: &'static str,
+}
+
+const F040: Traits = Traits {
+    temperature: TEMPERATURE,
+    vrefbuf: [None, Some("VREFBUF21"), Some("VREFBUF26")],
+    // Section 14.3.3: "not less than 20 us".
+    start_up: (Time::from_us(20), "the ADC, within tSTAB (20 us) of ADON"),
+    // DS table 5-25. RM section 14.2 has it work from 1.7 V.
+    least_vcc: (2.0, "an ADC conversion with VCC below 2.0 V"),
+    has_an1034: true,
+    adon_may_start: true,
+    injected: "the ADC's injected conversions, which AN1034E section 3.1 says cannot be used",
+};
+
+// TODO: check on hardware whether the errata of AN1034E are fixed.
+const F040_E: Traits = Traits {
+    temperature: E_TEMPERATURE,
+    vrefbuf: [Some("VREFBUF15"), Some("VREFBUF20"), Some("VREFBUF25")],
+    start_up: (Time::from_us(1), "the ADC, within tSTAB (1 us) of ADON"),
+    least_vcc: (1.8, "an ADC conversion with VCC below 1.8 V"),
+    has_an1034: false,
+    adon_may_start: false,
+    injected: "the ADC's injected conversions",
+};
 
 /// Half cycles of the ADC's clock that a calibration takes. DS table 5-25 gives
 /// 70 to 119 cycles: at most.
 // TODO: measure on hardware how that depends on CALSMP and CALSEL.
 const CALIBRATION: u64 = 238;
-
-/// The least VCC of the ADC, in volts. DS table 5-25. RM section 14.2 has it
-/// work from 1.7 V.
-const LEAST_VCC: f64 = 2.0;
 
 /// The factory's words with measurements of a typical chip: VREFINT, TS_CAL1
 /// and TS_CAL2. See [`calibration`].
@@ -284,13 +335,23 @@ const TS_CAL2: u32 = 0x1FFF_3230;
 // TODO: check on hardware whether TS_CAL2 of the x7 parts is at 105 °C, which
 // Puya's examples allow for.
 pub fn calibration(_: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
+    calibration_with(85.0, voltages)
+}
+
+/// The same of a PY32F040-E, whose TS_CAL2 is measured at 105 °C: PY32F040-E
+/// Reference Manual V0.2 section 4.4.2.
+pub fn f040_e_calibration(_: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
+    calibration_with(105.0, voltages)
+}
+
+fn calibration_with(hot: f64, voltages: &Voltages) -> Vec<(u32, u32)> {
     let sensor = Sensor::new(voltages);
     let result = |celsius| u32::from(code(sensor.volts(celsius), 3.3));
     let bcd = millivolts_in_bcd(voltages, "VREFINT");
     vec![
         (VREFINT_CAL, bcd << 16 | (!bcd & 0xFFFF)),
         (TS_CAL1, result(30.0)),
-        (TS_CAL2, result(85.0)),
+        (TS_CAL2, result(hot)),
     ]
 }
 
@@ -328,6 +389,20 @@ pub const REGISTERS: &[ModelledRegister] = &{
 /// Add the ADC, with its DMA request `<name>_DMA` and its signals for the
 /// comparators.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&F040, description, chip, cx);
+}
+
+/// Add the PY32F040-E's ADC, with the same signals.
+pub fn f040_e_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&F040_E, description, chip, cx);
+}
+
+fn add_with(
+    traits: &'static Traits,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
     let name = &description.name;
     let &[irq] = description.interrupts.as_slice() else { panic!("the ADC has one interrupt") };
     let request = cx.signal(&format!("{name}_DMA"));
@@ -352,7 +427,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         triggers: ["TIM3", "TIM15"].map(|timer| cx.signal(&trigger_output_of(timer))),
         rails: cx.sim.rails(cx.sim.component()),
         vrefint: volts("VREFINT", cx),
-        vrefbuf: [volts("VREFBUF21", cx), volts("VREFBUF26", cx)],
+        vrefbuf: traits.vrefbuf.map(|symbol| symbol.map(|symbol| volts(symbol, cx))),
         sensor: Sensor::new(&cx.voltages),
         internal_sampling: limits::least(chip, "tsamp_int"),
         vrefint_start: limits::longest(chip, "tstart_VREFINT"),
@@ -361,6 +436,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         temperature: cx.temperature.clone(),
     };
     let regs = Regs {
+        traits,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(name),
@@ -409,9 +485,9 @@ struct Wiring {
     triggers: [NetId; 2],
     rails: Option<Rails>,
     /// This chip's references, in volts: VREFINT, and VREFBUF by VREFBUFF_SEL
-    /// from 01 on.
+    /// if the chip has that.
     vrefint: f64,
-    vrefbuf: [f64; 2],
+    vrefbuf: [Option<f64>; 3],
     sensor: Sensor,
     /// tsamp_int, the least sampling time of a channel inside the chip.
     internal_sampling: Time,
@@ -547,6 +623,7 @@ impl<'a> Run<'a> {
 /// The registers.
 #[derive(Clone)]
 pub struct Regs {
+    traits: &'static Traits,
     base: u32,
     names: Names,
     gate: Gate,
@@ -627,7 +704,8 @@ impl Regs {
         if self.cr2 & VREFBUF_EN == 0 {
             return Ok(vcc);
         }
-        let volts = self.wiring.vrefbuf[usize::from(self.cr2 & VREFBUF_SEL != 1 << 26)];
+        let volts = self.wiring.vrefbuf[((self.cr2 & VREFBUF_SEL) >> 26) as usize];
+        let volts = volts.expect("a write of ADC_CR2 refuses others");
         if volts >= vcc {
             return undefined("an ADC conversion on VREFBUF with VCC no higher than it");
         }
@@ -690,7 +768,7 @@ impl Regs {
     }
 
     fn start_by_trigger(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if self.divider(cx) == 0b11 {
+        if self.traits.has_an1034 && self.divider(cx) == 0b11 {
             let by = "a timer as the ADC's trigger with ADC_DIV in RCC_CR at 8";
             cx.report(Finding::erratum(cx.time(), by));
         }
@@ -701,8 +779,9 @@ impl Regs {
     fn start(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.settings_check()?;
         let (hz, vcc) = (self.hz(cx), self.vcc(cx)?);
-        if vcc < LEAST_VCC {
-            return undefined("an ADC conversion with VCC below 2.0 V");
+        let (least, below) = self.traits.least_vcc;
+        if vcc < least {
+            return undefined(below);
         }
         let most = if vcc < 2.3 { 8_000_000 } else { 16_000_000 };
         if !(800_000..=most).contains(&hz) {
@@ -711,7 +790,7 @@ impl Regs {
             cx.report(Finding { kind, net: None, time, by, component: () });
         }
         if cx.time() < self.ready_at {
-            cx.report(Finding::busy(cx.time(), "the ADC, within tSTAB (20 us) of ADON"));
+            cx.report(Finding::busy(cx.time(), self.traits.start_up.1));
         }
         self.ccsr &= !CALBYP;
         self.converting = true;
@@ -746,7 +825,8 @@ impl Regs {
     /// Refuse a channel that the chip does not have, or that has no model.
     fn channel_check(&self, channel: usize) -> Result<(), PeripheralFault> {
         match channel {
-            0..=SUPPLY => Ok(()),
+            0..=15 | VREFINT | SUPPLY => Ok(()),
+            _ if channel == self.traits.temperature => Ok(()),
             _ if self.output(channel).is_some() => Ok(()),
             _ => refused("a reserved channel of the ADC"),
         }
@@ -775,7 +855,9 @@ impl Regs {
             let rails = self.wiring.rails?;
             cx.nets.voltage(self.net(channel, cx), rails.gnd)
         };
-        if (0..PINS.len()).filter_map(volts).any(|volts| volts > vcc + 0.3) {
+        if self.traits.has_an1034
+            && (0..PINS.len()).filter_map(volts).any(|volts| volts > vcc + 0.3)
+        {
             return undefined("an ADC conversion with an ADC pin at more than VCC + 0.3 V");
         }
         Ok(())
@@ -832,7 +914,7 @@ impl Regs {
         if cx.time() < self.internal_since + self.wiring.sensor_start {
             hasty("an ADC conversion of the temperature sensor within tSTART(TS) of TSVREFE", cx);
         }
-        if self.sampling(0) != self.sampling(TEMPERATURE) {
+        if self.traits.has_an1034 && self.sampling(0) != self.sampling(TEMPERATURE) {
             // AN1034E section 3.1, which calls channel 16 "OPA3_IN". The chip
             // has no OPA3, and Puya's examples convert the sensor without it.
             let by = "the ADC's channel 16 with another sampling time than channel 0";
@@ -858,7 +940,7 @@ impl Regs {
             hasty("an ADC sample of an internal channel shorter than tsamp_int", cx);
         }
         let volts = match channel {
-            TEMPERATURE => Some(self.sensor(cx)?),
+            _ if channel == self.traits.temperature => Some(self.sensor(cx)?),
             VREFINT => Some(self.reference(cx)?),
             SUPPLY => Some(vcc / 3.0),
             _ => self.outside(channel, cx),
@@ -985,7 +1067,7 @@ impl Regs {
 
     fn cr1_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & (JAUTO | JDISCEN) != 0 {
-            return refused(INJECTED);
+            return refused(self.traits.injected);
         }
         if value & !(CR1_BITS | ADSTP) != 0 {
             return refused(RESERVED);
@@ -1010,7 +1092,7 @@ impl Regs {
 
     fn cr2_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & (JEXTSEL | JEXTTRIG | JSWSTART) != 0 {
-            return refused(INJECTED);
+            return refused(self.traits.injected);
         }
         if value & !(CR2_BITS | RSTCAL | CAL | SWSTART) != 0 {
             return refused(RESERVED);
@@ -1027,7 +1109,7 @@ impl Regs {
         }
         let new = value & CR2_BITS;
         let changed = self.cr2 ^ new;
-        if new & ADON != 0 && value == self.cr2 {
+        if self.traits.adon_may_start && new & ADON != 0 && value == self.cr2 {
             return undefined(
                 "a write to ADC_CR2 that changes nothing with ADON set, which may start a \
                  conversion",
@@ -1036,7 +1118,7 @@ impl Regs {
         if self.converting && new & ADON != 0 && changed & !CR2_LIVE != 0 {
             return undefined(IN_CONVERSION);
         }
-        if new & VREFBUF_EN != 0 && new & VREFBUF_SEL == 0 {
+        if new & VREFBUF_EN != 0 && new & VREFBUF_SEL == 0 && self.traits.vrefbuf[0].is_none() {
             return refused("VREFBUF at 1.5 V (VREFBUFF_SEL in ADC_CR2 at 00)");
         }
         if new & VREFBUF_SEL == VREFBUF_SEL {
@@ -1058,7 +1140,7 @@ impl Regs {
         }
         if changed & ADON != 0 {
             self.stop();
-            self.ready_at = cx.time() + START_UP;
+            self.ready_at = cx.time() + self.traits.start_up.0;
         }
         if changed & new & TSVREFE != 0 {
             self.internal_since = cx.time();
@@ -1082,7 +1164,8 @@ impl Regs {
     }
 
     fn calibrate(&mut self, cx: &mut BusCx) {
-        if cx.shared::<Shared>().clocks.hclk() == 8_000_000 && self.divider(cx) == 0 {
+        let hclk = cx.shared::<Shared>().clocks.hclk();
+        if self.traits.has_an1034 && hclk == 8_000_000 && self.divider(cx) == 0 {
             let by = "calibrating the ADC at 8 MHz with ADC_DIV in RCC_CR at 2";
             cx.report(Finding::erratum(cx.time(), by));
         }
@@ -1097,7 +1180,7 @@ impl Regs {
         if self.converting {
             return undefined("SWSTART in ADC_CR2 during a conversion");
         }
-        if self.sr & EOC != 0 {
+        if self.traits.has_an1034 && self.sr & EOC != 0 {
             let by = "SWSTART in ADC_CR2 with EOC still set";
             cx.report(Finding::erratum(cx.time(), by));
         }
@@ -1173,7 +1256,7 @@ impl Regs {
             reg::CCSR => self.ccsr_write(value)?,
             offset if is_injected(offset) => {
                 if value != 0 {
-                    return refused(INJECTED);
+                    return refused(self.traits.injected);
                 }
             }
             offset => return Err(self.names.no_model(offset)),
@@ -1196,8 +1279,6 @@ impl Regs {
 }
 
 const RESERVED: &str = "a reserved bit of an ADC register";
-const INJECTED: &str =
-    "the ADC's injected conversions, which AN1034E section 3.1 says cannot be used";
 const IN_CONVERSION: &str = "a change of the ADC's settings during a conversion";
 
 fn is_injected(offset: u32) -> bool {
@@ -1253,3 +1334,6 @@ impl Registers for Regs {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod f040_e_tests;

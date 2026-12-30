@@ -18,7 +18,7 @@ use microsim_proto::can::{Frame, Id};
 use microsim_proto::{can, i2c, spi, usb};
 use microsim_py32::{
     Config, Description, Param, Standalone, py32f002a, py32f002b, py32f003, py32f030, py32f040,
-    py32f072,
+    py32f040_e, py32f072,
 };
 
 /// The other end of the console.
@@ -94,7 +94,20 @@ impl Board {
     }
 
     fn f040_wired(program: &str, wires: &[[&str; 2]]) -> Board {
-        let mut b = Board::wired(py32f040::device(), &format!("py32f040-{program}"), wires);
+        Board::large(py32f040::device(), &format!("py32f040-{program}"), wires)
+    }
+
+    fn f040_e(program: &str) -> Board {
+        Board::f040_e_wired(program, &[])
+    }
+
+    fn f040_e_wired(program: &str, wires: &[[&str; 2]]) -> Board {
+        Board::large(py32f040_e::device(), &format!("py32f040e-{program}"), wires)
+    }
+
+    /// A PY32F040 or PY32F040-E.
+    fn large(device: &'static Description, program: &str, wires: &[[&str; 2]]) -> Board {
+        let mut b = Board::wired(device, program, wires);
         b.console = ["PA9", "PA10"];
         let boot0 = b.pin("PF8");
         b.drive(boot0, Drive::Low);
@@ -216,6 +229,11 @@ fn gpio_delays_and_external_interrupts_on_the_py32f040() {
     edges_and_delays(Board::f040("gpio"));
 }
 
+#[test]
+fn gpio_delays_and_external_interrupts_on_the_py32f040_e() {
+    edges_and_delays(Board::f040_e("gpio"));
+}
+
 #[track_caller]
 fn edges_and_delays(mut b: Board) {
     let pins = [b.pin("PB3"), b.pin("PA12")];
@@ -252,6 +270,11 @@ fn the_py32f040s_usart_echoes_polled_by_interrupt_and_by_dma() {
     echo(Board::f040("uart"));
 }
 
+#[test]
+fn the_py32f040_es_usart_echoes_polled_by_interrupt_and_by_dma() {
+    echo(Board::f040_e("uart"));
+}
+
 #[track_caller]
 fn echo(mut b: Board) {
     b.run(Time::from_ms(30), |cx, mut console| async move {
@@ -276,6 +299,11 @@ fn the_py32f040s_spi_works_a_flash() {
     work_a_flash(Board::f040("spi"));
 }
 
+#[test]
+fn the_py32f040_es_spi_works_a_flash() {
+    work_a_flash(Board::f040_e("spi"));
+}
+
 #[track_caller]
 fn work_a_flash(mut b: Board) {
     b.flash_add(["PA4", "PA5", "PA7", "PA6"]);
@@ -296,6 +324,11 @@ fn the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma() {
 #[test]
 fn the_py32f040s_i2c_works_an_eeprom() {
     work_an_eeprom(Board::f040("i2c"));
+}
+
+#[test]
+fn the_py32f040_es_i2c_works_an_eeprom() {
+    work_an_eeprom(Board::f040_e("i2c"));
 }
 
 #[track_caller]
@@ -329,6 +362,11 @@ fn the_py32f040_answers_on_both_buses() {
     // HAL does not do.
     b.mcu.sim.allow(FindingKind::Erratum);
     ask_a_target(b);
+}
+
+#[test]
+fn the_py32f040_e_answers_on_both_buses() {
+    ask_a_target(Board::f040_e("target"));
 }
 
 #[track_caller]
@@ -447,6 +485,11 @@ fn the_py32f040s_stop_mode_ends_by_a_pin_the_lptim_and_the_rtc() {
     stop_and_wake(Board::f040("stop"));
 }
 
+#[test]
+fn the_py32f040_es_stop_mode_ends_by_a_pin_the_lptim_and_the_rtc() {
+    stop_and_wake(Board::f040_e("stop"));
+}
+
 #[track_caller]
 fn stop_and_wake(mut b: Board) {
     let net = b.pin("PA0");
@@ -480,6 +523,11 @@ fn the_flash_is_programmed_and_then_protected() {
 #[test]
 fn the_py32f040s_flash_is_programmed_and_then_protected() {
     program_and_protect(Board::f040("storage"), 64);
+}
+
+#[test]
+fn the_py32f040_es_flash_is_programmed_and_then_protected() {
+    program_and_protect(Board::f040_e("storage"), 64);
 }
 
 /// The pages have `words`.
@@ -535,7 +583,16 @@ fn the_led_controller_shows_digits() {
 /// kHz and 2 kHz.
 #[test]
 fn the_py32f040s_timers_make_waves_and_trigger_each_other() {
-    let mut b = Board::f040("waves");
+    make_waves(Board::f040("waves"));
+}
+
+#[test]
+fn the_py32f040_es_timers_make_waves_and_trigger_each_other() {
+    make_waves(Board::f040_e("waves"));
+}
+
+#[track_caller]
+fn make_waves(mut b: Board) {
     b.run(Time::from_ms(25), |_, mut console| async move {
         console.expect("ready").await;
         assert!((9..=10).contains(&console.number("tim6").await));
@@ -567,9 +624,19 @@ fn the_py32f040s_timers_make_waves_and_trigger_each_other() {
 /// What one of the chip's peripherals sends another receives.
 #[test]
 fn the_py32f040s_i2s_and_i2c_work_with_each_other() {
-    let wires =
-        [["PA15", "PB12"], ["PB3", "PB13"], ["PB5", "PB15"], ["PB6", "PB10"], ["PB7", "PB11"]];
-    let mut b = Board::f040_wired("links", &wires);
+    link(Board::f040_wired("links", &LINKS));
+}
+
+#[test]
+fn the_py32f040_es_i2s_and_i2c_work_with_each_other() {
+    link(Board::f040_e_wired("links", &LINKS));
+}
+
+const LINKS: [[&str; 2]; 5] =
+    [["PA15", "PB12"], ["PB3", "PB13"], ["PB5", "PB15"], ["PB6", "PB10"], ["PB7", "PB11"]];
+
+#[track_caller]
+fn link(mut b: Board) {
     for name in ["PB6", "PB7"] {
         let net = b.pin(name);
         b.drive(net, Drive::PullUp);
@@ -581,10 +648,21 @@ fn the_py32f040s_i2s_and_i2c_work_with_each_other() {
     });
 }
 
-/// VREFINT is 1.2 V: PY32F040 Datasheet V1.1 table 5-10.
+/// VREFINT is 1.2 V and VREFBUF 2.66 V: PY32F040 Datasheet V1.1 tables 5-10 and
+/// 5-33. The PY32F040-E's VREFBUF is 2.5 V: Reference Manual V0.2 section
+/// 15.11.3.
 #[test]
 fn the_py32f040s_analogue_parts_measure_and_amplify() {
-    let mut b = Board::f040("sense");
+    measure_and_amplify(Board::f040("sense"), 2.66);
+}
+
+#[test]
+fn the_py32f040_es_analogue_parts_measure_and_amplify() {
+    measure_and_amplify(Board::f040_e("sense"), 2.5);
+}
+
+#[track_caller]
+fn measure_and_amplify(mut b: Board, vrefbuf: f64) {
     b.supply("PA0", 0.825);
     b.supply("PA4", 1.25);
     b.supply("PA7", 2.0);
@@ -594,8 +672,8 @@ fn the_py32f040s_analogue_parts_measure_and_amplify() {
     let net = b.pin("PA3");
     let pa3 = b.drive(net, Drive::Low);
     b.run(Time::from_ms(60), move |cx, mut console| async move {
-        // Against VCC, 3.3 V, and against VREFBUF, 2.66 V (table 5-33).
-        for reference in [3.3, 2.66] {
+        // Against VCC, 3.3 V, and against VREFBUF.
+        for reference in [3.3, vrefbuf] {
             for volts in [0.825, 1.25, 2.0, 0.825, 1.25, 2.0] {
                 let result = f64::from(console.number("adc").await);
                 assert_near(result, 4096.0 * volts / reference, 4.0);
@@ -614,9 +692,18 @@ fn the_py32f040s_analogue_parts_measure_and_amplify() {
 /// V0.2 figure 15-8.
 #[test]
 fn the_py32f040s_lcd_controller_lights_dots() {
-    let mut b = Board::f040("lcd");
-    let coms = ["PA9", "PA10", "PA11", "PA12"].map(|name| b.pin(name));
-    let segs = ["PA8", "PC9"].map(|name| b.pin(name));
+    light_dots(Board::f040("lcd"), ["PA9", "PA10", "PA11", "PA12"], ["PA8", "PC9"]);
+}
+
+#[test]
+fn the_py32f040_es_lcd_controller_lights_dots() {
+    light_dots(Board::f040_e("lcd"), ["PA8", "PA9", "PA10", "PF5"], ["PA11", "PC9"]);
+}
+
+#[track_caller]
+fn light_dots(mut b: Board, coms: [&str; 4], segs: [&str; 2]) {
+    let coms = coms.map(|name| b.pin(name));
+    let segs = segs.map(|name| b.pin(name));
     // The greatest voltage either way in 20 ms, some ten frames.
     let mut greatest = [[[0.0_f64; 2]; 4]; 2];
     for step in 1..=400 {

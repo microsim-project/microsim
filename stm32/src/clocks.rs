@@ -56,8 +56,8 @@ pub struct Clocks {
     apb2_divider: u64,
     /// APB3's, on a chip with three APBs. It is 1 on the others.
     apb3_divider: u64,
-    /// RCC_DCKCFGR's TIMPRE, on a chip that has it.
-    fast_timers: bool,
+    /// The most times PCLK that the timers' clock is, but no more than HCLK.
+    timer_multiple: u64,
     /// FLASH_ACR LATENCY: wait states on a flash read.
     flash_latency: u32,
     limits: FlashLimits,
@@ -212,7 +212,7 @@ impl Clocks {
             apb_divider: 1,
             apb2_divider: 1,
             apb3_divider: 1,
-            fast_timers: false,
+            timer_multiple: 2,
             flash_latency: 0,
             limits,
             range: limits.reset_range,
@@ -320,8 +320,7 @@ impl Clocks {
     /// twice PCLK. RM0383 rev 4 section 6.2: with TIMPRE set, HCLK with it at 1
     /// or 2, else four times PCLK.
     pub fn timer_divider(&self, apb: Apb) -> u64 {
-        let multiple = if self.fast_timers { 4 } else { 2 };
-        (self.divider(apb) / multiple).max(1)
+        (self.divider(apb) / self.timer_multiple).max(1)
     }
 
     pub fn flash_latency(&self) -> u32 {
@@ -390,15 +389,19 @@ impl Clocks {
         Ok(())
     }
 
-    /// Change whether the timers run on up to four times PCLK, RCC_DCKCFGR's
-    /// TIMPRE, unless a peripheral is counting PCLK cycles.
-    pub fn fast_timers_set(&mut self, fast: bool) -> Result<(), PeripheralFault> {
-        if fast != self.fast_timers && self.on_pclk > 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "changing RCC_DCKCFGR TIMPRE while a peripheral counts PCLK cycles",
-            });
+    /// Have the timers run on up to `multiple` times PCLK, 2 after reset,
+    /// unless a peripheral is counting PCLK cycles. That is the fault `what`.
+    ///
+    /// RCC_DCKCFGR's TIMPRE selects 4 on the STM32F4.
+    pub fn timer_multiple_set(
+        &mut self,
+        multiple: u64,
+        what: &'static str,
+    ) -> Result<(), PeripheralFault> {
+        if multiple != self.timer_multiple && self.on_pclk > 0 {
+            return Err(PeripheralFault::Unmodelled { what });
         }
-        self.fast_timers = fast;
+        self.timer_multiple = multiple;
         Ok(())
     }
 
@@ -680,9 +683,9 @@ mod tests {
         for (divider, twice, four_times) in [(1, 1, 1), (2, 1, 1), (4, 2, 1), (8, 4, 2), (16, 8, 4)]
         {
             clocks.apb2_divider_set(divider).unwrap();
-            clocks.fast_timers_set(false).unwrap();
+            clocks.timer_multiple_set(2, "").unwrap();
             assert_eq!(clocks.timer_divider(Apb::Two), twice);
-            clocks.fast_timers_set(true).unwrap();
+            clocks.timer_multiple_set(4, "").unwrap();
             assert_eq!(clocks.timer_divider(Apb::Two), four_times);
         }
     }

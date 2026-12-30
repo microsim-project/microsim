@@ -107,6 +107,10 @@
 //!   woke the chip
 // The note's four cycles around a change of LPTIM_ARR are as vague as AN1065's.
 //!
+//! The PY32F040-E's is the PY32F040's, but is enabled three counter clocks
+//! after ENABLE is set (PY32F040-E Reference Manual V0.2 section 25.3.7).
+//! AN1034E is not about it.
+//!
 //! With the LSI or the LSE, LPTIM_CNT "may return unreliable values", and
 //! firmware is to read it until two reads agree (section 21.6.7). The model
 //! always reads the count.
@@ -199,10 +203,17 @@ struct Traits {
     note: Note,
     /// The least prescaler with PCLK as the kernel clock.
     least_on_pclk: u64,
+    /// The counter clocks from ENABLE until the LPTIM is enabled.
+    enabled_after: u64,
 }
 
-const F030: Traits =
-    Traits { flags: ARRM, cr: ENABLE | SNGSTRT | RSTARE, note: Note::An1065, least_on_pclk: 1 };
+const F030: Traits = Traits {
+    flags: ARRM,
+    cr: ENABLE | SNGSTRT | RSTARE,
+    note: Note::An1065,
+    least_on_pclk: 1,
+    enabled_after: 2,
+};
 
 ///
 /// CNTSTRT and COUNTRST are Puya's header's. The manual does not have them.
@@ -215,6 +226,9 @@ const F002B_C: Traits = Traits { least_on_pclk: 2, ..F002B };
 /// PY32F040 Reference Manual V0.2 section 24.6.
 const F040: Traits = Traits { note: Note::An1034, ..F002B };
 const F040_C: Traits = Traits { note: Note::An1034C, ..F040 };
+
+/// PY32F040-E Reference Manual V0.2 sections 25.3.7 and 25.6.
+const F040_E: Traits = Traits { note: Note::None, enabled_after: 3, ..F040 };
 
 /// Add the LPTIM.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
@@ -234,6 +248,11 @@ pub fn f002b_c_add(description: &PeripheralDescription, _: &Description, cx: &mu
 /// Add the PY32F040's LPTIM.
 pub fn f040_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(description, if cx.is_revision(&["C"]) { F040_C } else { F040 }, cx);
+}
+
+/// Add the PY32F040-E's LPTIM.
+pub fn f040_e_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(description, F040_E, cx);
 }
 
 fn add_with(description: &PeripheralDescription, traits: Traits, cx: &mut Context) {
@@ -662,7 +681,7 @@ impl Regs {
                     return refused("enabling the LPTIM on PCLK with a prescaler of 1");
                 }
                 self.kernel_check(kernel, cx);
-                let from = kernel.after(2 * self.prescaler(), cx);
+                let from = kernel.after(self.traits.enabled_after * self.prescaler(), cx);
                 self.enabled = Some(Enabled { kernel, from });
                 kernel.hold(true, cx);
             }

@@ -32,6 +32,10 @@
 //! the ADC, the comparators, the operational amplifiers, the divider and the
 //! LCD controller have models.
 //!
+//! [`py32f040_e`] has the PY32F040-E's, which has the PY32F040's peripherals
+//! with other references for the ADC and the comparators, and a TIM2 of 32
+//! bits.
+//!
 //! [`py32f071`] and [`py32f072`] have those chips', which are the PY32F040 with
 //! more peripherals: a third comparator and operational amplifier, a DAC and a
 //! USB device, and the PY32F072 a CAN controller. The PY32F040's CTC, which its
@@ -42,8 +46,9 @@
 //! PY32F002A Reference Manual V1.4, the PY32F002A Datasheet V0.2, the PY32F002B
 //! Reference Manual V1.0, the PY32F002B Datasheet V1.8, the PY32F002B-C
 //! Reference Manual V1.0, the PY32F002B-C Datasheet V1.1, the PY32F040
-//! Reference Manual V0.2, the PY32F040 Datasheet V1.1, the PY32F07X Reference
-//! Manual V0.2, the PY32F071 Datasheet V0.8 and the PY32F072 Datasheet V1.3.
+//! Reference Manual V0.2, the PY32F040 Datasheet V1.1, the PY32F040-E Reference
+//! Manual V0.2, the PY32F040-E Datasheet V1.2, the PY32F07X Reference Manual
+//! V0.2, the PY32F071 Datasheet V0.8 and the PY32F072 Datasheet V1.3.
 //! The models cite the PY32F030's where they do not name another.
 
 use microsim_desc::Chip;
@@ -80,6 +85,7 @@ pub mod py32f002b_c;
 pub mod py32f003;
 pub mod py32f030;
 pub mod py32f040;
+pub mod py32f040_e;
 pub mod py32f071;
 pub mod py32f072;
 mod rcc;
@@ -104,6 +110,7 @@ pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[
     f0::py32f003,
     f0::py32f030,
     f0::py32f040,
+    f0::py32f040_e,
     f0::py32f071,
     f0::py32f072,
 ];

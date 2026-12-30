@@ -31,11 +31,12 @@ APBRSTR2 = { offset = 0x30, reset = 0x0000_0000, checked = true } # 8.5.12
 IOPENR = { offset = 0x34, reset = 0x0000_0000, checked = true }   # 8.5.13
 AHBENR = { offset = 0x38, reset = 0x0000_0300, checked = true }   # 8.5.14
 APBENR1 = { offset = 0x3C, reset = 0x0000_0000, checked = true }  # 8.5.15
+# The PY32F040-E's manual, V0.2, gives 1 in the same section, and its SVD 0.
 # Section 8.5.16 gives 0, but its table of bits gives SYSCFGEN, bit 0, the reset
 # value 1. Puya's SVD gives 0. Left to hardware.
 APBENR2 = { offset = 0x40, reset = 0x0000_0000 }               # 8.5.16
 CCIPR = { offset = 0x54, reset = 0x0000_0000, checked = true } # 8.5.17
 BDCR = { offset = 0x5C, reset = 0x0000_0000, checked = true }  # 8.5.18
 # Section 8.5.19 gives 0, but the flag of the reset that a program starts from
-# is set in bits 30:25.
+# is set in bits 30:25. The PY32F040-E's manual gives 0x0800_0000, the power-on's.
 CSR = { offset = 0x60, reset = 0x0000_0000 } # 8.5.19

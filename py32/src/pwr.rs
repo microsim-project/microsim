@@ -247,7 +247,7 @@ pub fn freezes(kind: &str) -> bool {
 
 /// `kind` without the name of the chip whose variant it is.
 fn common_kind(kind: &str) -> &str {
-    let suffixes = ["_f002a", "_f002b", "_f002b_c", "_f040"];
+    let suffixes = ["_f002a", "_f002b", "_f002b_c", "_f040", "_f040_e"];
     suffixes.iter().find_map(|suffix| kind.strip_suffix(suffix)).unwrap_or(kind)
 }
 

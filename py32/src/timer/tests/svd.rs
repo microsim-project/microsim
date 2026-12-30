@@ -29,6 +29,17 @@ fn missing(variable: &str, timers: &[Timer]) -> Vec<String> {
 
 const F030: [Timer; 5] =
     [("TIM1", &TIM1), ("TIM3", &TIM3), ("TIM14", &TIM14), ("TIM16", &TIM16), ("TIM17", &TIM16)];
+const F040_E: [Timer; 9] = [
+    ("TIM1", &model::TIM1_C),
+    ("TIM2", &model::TIM2_E),
+    ("TIM3", &model::TIM3_C),
+    ("TIM6", &model::TIM6),
+    ("TIM7", &model::TIM6),
+    ("TIM14", &model::TIM14),
+    ("TIM15", &model::TIM15_E),
+    ("TIM16", &model::TIM16_C),
+    ("TIM17", &model::TIM16_C),
+];
 const F040: [Timer; 9] = [
     ("TIM1", &model::TIM1),
     ("TIM2", &model::TIM2),
@@ -111,6 +122,12 @@ fn the_f002bs_tables_have_the_bits_of_the_svd() {
 #[ignore = "needs Puya's SVD in PY32F040_SVD"]
 fn the_f040s_tables_have_the_bits_of_the_svd() {
     assert_eq!(missing("PY32F040_SVD", &F040), RESERVED);
+}
+
+#[test]
+#[ignore = "needs Puya's SVD in PY32F040E_SVD"]
+fn the_f040_es_tables_have_the_bits_of_the_svd() {
+    assert_eq!(missing("PY32F040E_SVD", &F040_E), RESERVED);
 }
 
 #[test]
