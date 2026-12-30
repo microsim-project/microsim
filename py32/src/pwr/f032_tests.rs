@@ -60,9 +60,7 @@ fn the_settings_for_stop_mode_read_back() {
 fn what_is_not_modelled_is_refused() {
     let mut b = bench();
     for (offset, value, what) in [
-        (reg::CR1, F032_CR1_RESET | 1, "low-power run mode"),
         (reg::CR1, F032_CR1_RESET | 2, "a reserved value of PWR_CR1's LPMS"),
-        (reg::CR1, F032_CR1_RESET | 0b01 << 9, "the low-power regulator"),
         (reg::CR1, F032_CR1_RESET | 0b11 << 9, "a reserved value of PWR_CR1's VR_MODE"),
         (reg::CR1, F032_CR1_RESET | 0b11 << 18, "LPR_VSEL"),
         (reg::CR1, F032_CR1_RESET | 0b11 << 20, "DLPR_VSEL"),

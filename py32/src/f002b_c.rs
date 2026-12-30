@@ -45,14 +45,14 @@ pub fn l020_flash_add(description: &PeripheralDescription, chip: &Description, c
 }
 
 /// Add PWR. Section 6.6 has no PWR_CR2 and PWR_SR either.
-pub fn pwr_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    pwr::f002b_c_add(description, cx);
+pub fn pwr_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    pwr::f002b_c_add(description, chip, cx);
     lacking::add(description, PWR_LACKS, cx);
 }
 
 /// Add the PY32L020's PWR, without the same registers.
-pub fn l020_pwr_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    pwr::l020_add(description, cx);
+pub fn l020_pwr_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    pwr::l020_add(description, chip, cx);
     lacking::add(description, PWR_LACKS, cx);
 }
 

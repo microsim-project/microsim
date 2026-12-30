@@ -1684,6 +1684,7 @@ impl Rcc {
     ) -> Result<(), PeripheralFault> {
         let rate = self.hclk(tree)?;
         self.timers_check(tree, cx)?;
+        self.low_power_check(tree, cx)?;
         let now = cx.clock.time_of_edge(cx.cycle);
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.ahb_divider_check(shared.hpre, hpre(tree.cfgr))?;
@@ -1723,6 +1724,26 @@ impl Rcc {
             let set = (tree.cr & ADC_DIV) >> ADC_DIV.trailing_zeros() >> bit & 1 != 0;
             cx.drive(driver, if set { Drive::High } else { Drive::Low });
         }
+        Ok(())
+    }
+
+    /// Tell PWR whether SYSCLK from `tree` is one for the PY32F032's low-power
+    /// run mode, and refuse another in it: see
+    /// [`crate::pwr`](mod@crate::pwr).
+    fn low_power_check(&self, tree: Tree, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if !self.traits.f032 {
+            return Ok(());
+        }
+        let (rate, divider) = self.sysclk(tree)?;
+        let is_low = tree.sws == HSISYS && rate.nominal_hz / divider <= 2_000_000;
+        let shared = cx.shared_mut::<Shared>();
+        if shared.low_power_run && !is_low {
+            return refused(
+                "another system clock than HSISYS at 2 MHz or below in low-power run mode, or \
+                 before PWR_SR's MR_RDY and LPRUN2RUN_RDY are set after it",
+            );
+        }
+        shared.low_power_sysclk = is_low;
         Ok(())
     }
 
@@ -1802,7 +1823,9 @@ impl Rcc {
             let by = "Stop mode with the PLL or the HSE as the system clock (RCC_CFGR SWS)";
             cx.report(Finding::erratum(cx.time(), by));
         }
-        let cr = HSION | self.tree.cr & (ADC_DIV | CSSON | PLLDIV);
+        // The PY32F032 wakes into low-power run mode on the HSISYS it had.
+        let kept = if cx.shared::<Shared>().low_power_run { HSIDIV } else { 0 };
+        let cr = HSION | self.tree.cr & (ADC_DIV | CSSON | PLLDIV | kept);
         self.switch(Tree { cr, sws: HSISYS, ..self.tree }, cx)?;
         self.sw = HSISYS;
         if let Some(hse) = &mut self.hse {

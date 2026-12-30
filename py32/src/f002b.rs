@@ -113,8 +113,8 @@ pub fn i2c_add(description: &PeripheralDescription, chip: &Description, cx: &mut
 }
 
 /// Add PWR. Section 6.6.2 has no PWR_CR2 and PWR_SR.
-pub fn pwr_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    pwr::f002b_add(description, cx);
+pub fn pwr_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    pwr::f002b_add(description, chip, cx);
     lacking::add(description, PWR_LACKS, cx);
 }
 

@@ -45,13 +45,14 @@
 //! and 6.4.2). VR_MODE selects the regulator, and Stop mode takes the deep
 //! low-power one alone (the note above table 6-2). The chip wakes with the main
 //! regulator on, and VR_MODE stays as it was. MR_RDY in PWR_SR is 1 while
-//! VR_MODE selects the main regulator (section 6.4.3).
+//! VR_MODE selects the main regulator (section 6.4.3). Low-power run mode is in
+//! [`low_power_run`].
 //!
 //! The voltage detector's output passes the filter with PVD_OUT_SEL at 1 alone,
 //! and it has no input at a pin. PVDL locks PVDT too.
 //!
-//! A fault: the low-power regulator, low-power run mode, FLSSLP_CTRL, which is
-//! for a chip that wakes into that, a PVDT that changes while the detector is
+//! A fault: FLSSLP_CTRL, which is for a chip that wakes into low-power run
+//! mode, a PVDT that changes while the detector is
 //! on, which the manual rules out, and an MR_VSEL other than the one after
 //! reset. The manual does not agree with itself on what that selects: section
 //! 6.4.1 has 01, the reset value, as the lower voltage for up to 16 MHz, and
@@ -106,8 +107,6 @@
 //! 01, for code that wakes in the SRAM and leaves the flash alone for 3 us, as
 //! the model does not check that it does.
 
-use std::iter;
-
 use microsim_core::PeripheralFault;
 use microsim_core::chip::DomainId;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -117,6 +116,7 @@ use microsim_stm32::gate::{self, Gate};
 use microsim_stm32::rcc::lanes;
 use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
 
+use self::low_power_run::{Flag, LPRUN};
 pub(crate) use self::pvd::HYSTERESIS;
 use self::pvd::Pvd;
 use crate::Description;
@@ -262,7 +262,7 @@ const F032: Traits = Traits {
     f032: true,
     hsion_ctrl: F032_HSION_CTRL,
     hsi: F032_HSI,
-    bits: DBP | VR_MODE | FLS_SLPTIME | LPR_VSEL | DLPR_VSEL | F032_HSION_CTRL,
+    bits: LPMS | DBP | VR_MODE | FLS_SLPTIME | LPR_VSEL | DLPR_VSEL | F032_HSION_CTRL,
     reset: F032_CR1_RESET,
     regulator: |_| Time::from_us(3),
     wake_up: |_| Time::from_us(4),
@@ -348,6 +348,7 @@ const CR2_RESET: u32 = 0x0000_0500;
 const PVDO: u32 = 1 << 11;
 // The PY32F032's, PY32F032 Reference Manual (Chinese) V0.3 section 6.4.3.
 const MR_RDY: u32 = 1 << 9;
+const LPRUN2RUN_RDY: u32 = 1 << 11;
 const F032_PVDO: u32 = 1 << 16;
 
 /// The registers of PWR.
@@ -433,6 +434,13 @@ pub struct Pwr {
     gate: Gate,
     cr1: u32,
     pvd: Pvd,
+    /// PWR_SR's MR_RDY and LPRUN2RUN_RDY, which only the PY32F032 has.
+    mr_ready: Flag,
+    run_ready: Flag,
+    /// The chip has low-power run mode.
+    has_low_power_run: bool,
+    /// The last reset was one that low-power run mode does not support.
+    reset_in_low_power_run: bool,
     /// The HSI's start-up time.
     hsi_start_up: Time,
     /// The last cycle without HCLK, while the chip wakes from Stop mode.
@@ -440,43 +448,52 @@ pub struct Pwr {
 }
 
 /// Add PWR.
-pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(F030, description, cx);
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F030, description, chip, cx);
 }
 
 /// Add the PY32F040's PWR.
-pub fn f040_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(F040, description, cx);
+pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F040, description, chip, cx);
 }
 
 /// Add the PY32F031's PWR.
-pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(F031, description, cx);
+pub fn f031_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F031, description, chip, cx);
 }
 
 /// Add the PY32F032's PWR.
-pub fn f032_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(F032, description, cx);
+pub fn f032_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F032, description, chip, cx);
 }
 
 /// Add the PY32F002B's PWR, with the registers that [`crate::f002b`] takes
 /// away.
-pub(crate) fn f002b_add(description: &PeripheralDescription, cx: &mut Context) {
-    add_with(F002B, description, cx);
+pub(crate) fn f002b_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F002B, description, chip, cx);
 }
 
 /// Add the PY32F002B-C's PWR, with the registers that [`crate::f002b`] takes
 /// away.
-pub(crate) fn f002b_c_add(description: &PeripheralDescription, cx: &mut Context) {
-    add_with(F002B_C, description, cx);
+pub(crate) fn f002b_c_add(
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
+    add_with(F002B_C, description, chip, cx);
 }
 
 /// Add the PY32L020's PWR, with the registers that [`crate::f002b`] takes away.
-pub(crate) fn l020_add(description: &PeripheralDescription, cx: &mut Context) {
-    add_with(L020, description, cx);
+pub(crate) fn l020_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(L020, description, chip, cx);
 }
 
-fn add_with(traits: Traits, description: &PeripheralDescription, cx: &mut Context) {
+fn add_with(
+    traits: Traits,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
     let pwr = Pwr {
         traits,
         base: description.base,
@@ -484,6 +501,10 @@ fn add_with(traits: Traits, description: &PeripheralDescription, cx: &mut Contex
         gate: cx.gate(&description.name),
         cr1: traits.reset,
         pvd: Pvd::new(CR2_RESET, traits.f032, cx),
+        mr_ready: Flag::set(),
+        run_ready: Flag::default(),
+        has_low_power_run: traits.f032 && !chip.name.ends_with("-B"),
+        reset_in_low_power_run: false,
         hsi_start_up: cx.hsi.start_up,
         starts: None,
     };
@@ -495,6 +516,12 @@ fn add_with(traits: Traits, description: &PeripheralDescription, cx: &mut Contex
 /// or the detector's input changes, or something is due.
 async fn behaviour(cx: Cx<Pwr>) {
     cx.access(|pwr, bus| {
+        if pwr.reset_in_low_power_run {
+            bus.fault(PeripheralFault::Unmodelled {
+                what: "a reset by software, the window watchdog or the option bytes in low-power \
+                       run mode",
+            });
+        }
         pwr.publish(bus);
         pwr.pvd.publish(bus);
     });
@@ -504,7 +531,8 @@ async fn behaviour(cx: Cx<Pwr>) {
                 bus.fault(fault);
                 None
             });
-            (iter::chain(pwr.start(bus), due).min(), pwr.pvd.input())
+            let flag = pwr.low_power_follow(bus);
+            (pwr.start(bus).into_iter().chain(due).chain(flag).min(), pwr.pvd.input())
         });
         let cycle = wake.map(|cycle| cx.until(cycle));
         let input = input.map(|net| cx.changed(net));
@@ -539,8 +567,12 @@ impl Pwr {
                 }
             }
             reg::F032_SR if self.traits.f032 => {
-                (if self.cr1 & VR_MODE == 0 { MR_RDY } else { 0 })
-                    | if self.pvd.out { F032_PVDO } else { 0 }
+                let flags = [
+                    (self.mr_ready.is_set, MR_RDY),
+                    (self.run_ready.is_set, LPRUN2RUN_RDY),
+                    (self.pvd.out, F032_PVDO),
+                ];
+                flags.into_iter().filter(|(is_set, _)| *is_set).map(|(_, bit)| bit).sum()
             }
             offset => return Err(self.names.no_model(offset)),
         })
@@ -562,6 +594,9 @@ impl Pwr {
         if value & LPR != 0 && value & DEEP != 0 {
             return refused("a reserved value of PWR_CR1's LPR");
         }
+        if self.traits.f032 {
+            self.low_power_write(value, cx)?;
+        }
         self.cr1 = value;
         self.publish(cx);
         Ok(())
@@ -570,15 +605,11 @@ impl Pwr {
     /// Refuse what the model of the PY32F032 does not have.
     fn f032_cr1_check(&self, value: u32) -> Result<(), PeripheralFault> {
         let has = |field: u32| value & field == field;
-        match value & LPMS {
-            0 => {}
-            1 => return refused("low-power run mode (PWR_CR1 LPMS)"),
-            _ => return refused("a reserved value of PWR_CR1's LPMS"),
+        if value & LPMS > LPRUN {
+            return refused("a reserved value of PWR_CR1's LPMS");
         }
-        match value & VR_MODE {
-            0 | VR_MODE_DLPR => {}
-            VR_MODE => return refused("a reserved value of PWR_CR1's VR_MODE"),
-            _ => return refused("the low-power regulator (PWR_CR1 VR_MODE)"),
+        if has(VR_MODE) {
+            return refused("a reserved value of PWR_CR1's VR_MODE");
         }
         if has(LPR_VSEL) || has(DLPR_VSEL) {
             return refused("a reserved value of PWR_CR1's LPR_VSEL or DLPR_VSEL");
@@ -622,6 +653,9 @@ impl Pwr {
         }
         if self.traits.f032 && self.cr1 & VR_MODE != VR_MODE_DLPR {
             return refused("Stop mode without the deep low-power regulator (PWR_CR1 VR_MODE)");
+        }
+        if self.is_leaving_low_power_run() {
+            return refused("Stop mode before PWR_SR's MR_RDY and LPRUN2RUN_RDY are set");
         }
         if self.pvd.stops(cx) {
             return refused("Stop mode while the voltage detector's filter has PCLK, which stops");
@@ -677,6 +711,7 @@ impl Pwr {
         shared.dbp = self.cr1 & DBP != 0;
         shared.low_power_regulator = self.cr1 & LPR != 0;
         shared.deep_stop = self.cr1 & DEEP != 0;
+        self.low_power_publish(cx);
     }
 }
 
@@ -721,9 +756,11 @@ impl Registers for Pwr {
     /// Section 6.6: "reset by POR". On the PY32F032 a system reset clears them
     /// too: PY32F032 Reference Manual (Chinese) V0.3 sections 6.4.1 and 6.4.2.
     fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
+        let refused = self.resets_low_power_run(cause);
         if cause == Reset::PowerOn || self.traits.f032 {
             self.clone_from(initial);
         }
+        self.reset_in_low_power_run = refused;
         self.starts = None;
         self.pvd.restart();
     }
@@ -734,6 +771,8 @@ impl Registers for Pwr {
         Ok(())
     }
 }
+
+mod low_power_run;
 
 #[cfg(test)]
 mod f032_tests;

@@ -42,8 +42,9 @@
 //! A fault: a PCROP area that is loaded, as the manual does not say what a read
 //! of it gives, SECPROT with an area, whose size sections 4.5.3.2 and 4.7.9
 //! have one page apart, clearing BOOT_LOCK at level 1, another timing than that
-//! after reset, the flash's sleep (FLASH_LPCR SLEEP_EN), another WWDG_SW or
-//! SWD_MODE than the chip was built with, and what the PY32F030's model
+//! after reset, the flash's sleep (FLASH_LPCR SLEEP_EN), other
+//! times for low-power run mode (LPRUN_ENTERT and LPRUN_EXITT), another WWDG_SW
+//! or SWD_MODE than the chip was built with, and what the PY32F030's model
 //! refuses.
 // TODO: check on hardware what a read of the PCROP area gives, and the size of
 // the secure area.
@@ -256,6 +257,11 @@ async fn run(cx: &Cx<Regs>, operation: Operation) {
         if cx.access(|_, bus| bus.shared::<Shared>().hsi).is_none() {
             return cx.fault(PeripheralFault::Undefined {
                 what: "a program or erase operation while RCC switches the HSI off",
+            });
+        }
+        if cx.access(|_, bus| bus.shared::<Shared>().low_power_run) {
+            return cx.fault(PeripheralFault::Undefined {
+                what: "a program or erase operation in low-power run mode",
             });
         }
         if cx.now() >= cycle {
@@ -661,6 +667,11 @@ impl Regs {
         if value & LOCK != 0 {
             cr |= OPTLOCK;
         }
+        // Section 4.7.5: these "cannot be written in lprun mode".
+        if cx.shared::<Shared>().low_power_run {
+            let kept = MODES | STARTS | OPTSTRT;
+            cr = cr & !kept | self.cr & kept;
+        }
         let words = self.written.as_ref().map_or(0, |(_, words)| words.len());
         if words != 0 && (cr ^ self.cr) & !(FREE | STARTS) != 0 {
             return refused("a change of FLASH_CR's operation or lock with part of a page written");
@@ -738,7 +749,18 @@ impl Regs {
             reg::LPCR if value & !LPCR_BITS != 0 => {
                 return refused("the flash's sleep, or a reserved bit (FLASH_LPCR SLEEP_EN)");
             }
-            reg::LPCR => self.low_power = value,
+            reg::LPCR => {
+                for shift in [16, 20] {
+                    // The table's reset value is 6, the register's 0.
+                    if !matches!(value >> shift & 0b111, 0 | 6) {
+                        return refused(
+                            "another time into or out of low-power run mode (FLASH_LPCR \
+                             LPRUN_ENTERT, LPRUN_EXITT)",
+                        );
+                    }
+                }
+                self.low_power = value;
+            }
             offset => {
                 let index = self.timing_index(offset)?;
                 if self.cr & LOCK == 0 {

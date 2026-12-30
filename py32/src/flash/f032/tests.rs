@@ -473,12 +473,14 @@ fn latency_goes_up_to_3() {
 }
 
 /// RM section 4.7.10: SLEEP_EN puts the flash to sleep, which the model does
-/// not have. The times read back.
+/// not have. The times for low-power run mode read back, if they are those
+/// after reset: 0x2800 for the register, and 6 for the fields.
 #[test]
 fn the_flashs_sleep_is_refused() {
     let mut rig = unlocked();
-    rig.set(reg::LPCR, 0x0012_2800);
-    assert_eq!(rig.get(reg::LPCR), 0x0012_2800);
+    rig.set(reg::LPCR, 0x0066_2800);
+    assert_eq!(rig.get(reg::LPCR), 0x0066_2800);
+    assert!(rig.refused(reg::LPCR, 0x0012_2800).contains("LPRUN_ENTERT"));
     assert!(rig.refused(reg::LPCR, 0x2801).contains("SLEEP_EN"));
 }
 
