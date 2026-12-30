@@ -215,6 +215,11 @@ What changes for users of `microsim-stm32`.
 - STM32F411: the write to SPI_CR1 that clears MODF does not set SPE or MSTR, and
   an SCK that runs while an SPI target is not selected leaves its CRC alone,
   which made the next frame a fault. Both were measured on a chip.
+- STM32F411: the channels of timers and the pin of EXTI line 11 trigger the ADC,
+  channel 16 is the temperature sensor and VBAT, as channel 18 is, and the
+  watchdog compares results of any resolution and injected ones with an offset,
+  all of which were faults. A start during a regular conversion is ignored, as
+  measured on a chip, and was a fault too.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

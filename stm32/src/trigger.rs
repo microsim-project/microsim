@@ -82,7 +82,12 @@ impl Edges {
 /// available as output signals from the EXTI to trigger other peripherals,
 /// whatever the masking".
 pub fn exti_pin(line: usize, shared: &Shared) -> Result<Pin, &'static str> {
-    let port = shared.exti_ports[line].and_then(|port| shared.inputs.get(&port));
+    line_pin(shared.exti_ports[line], line, shared)
+}
+
+/// The pin that EXTI's `line` is on, with `port` selected for it.
+pub fn line_pin(port: Option<char>, line: usize, shared: &Shared) -> Result<Pin, &'static str> {
+    let port = port.and_then(|port| shared.inputs.get(&port));
     let port = port.ok_or("a trigger on an EXTI line of a port that the chip lacks")?;
     if port.reads_nothing(line) || port.reserved[line].is_some() {
         return Err("a trigger on an EXTI line whose pin is in analog mode or not a GPIO");

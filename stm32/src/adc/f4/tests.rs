@@ -39,6 +39,20 @@ const TSTAB: u64 = 48;
 /// EXTSEL for TRGO of TIM2 and TIM3, with a rising edge.
 const TIM2_TRGO: u32 = 0b0110 << 24 | 0b01 << 28;
 const TIM3_TRGO: u32 = 0b1000 << 24 | 0b01 << 28;
+/// EXTSEL for EXTI's line 11.
+const LINE_11: u32 = 0xF << 24;
+
+const EXTI: u32 = 0x4001_3C00;
+/// SYSCFG_EXTICR3, and its clock in RCC_APB2ENR.
+const EXTICR3: u32 = 0x4001_3810;
+const SYSCFGEN: u32 = 1 << 14;
+
+/// OCxM that forces OCxREF, and CCxE and CCxP of channel 1: RM sections 13.4.7
+/// and 13.4.9.
+const FORCED_LOW: u32 = 0b100;
+const FORCED_HIGH: u32 = 0b101;
+const CCE: u32 = 1 << 0;
+const CCP: u32 = 1 << 1;
 
 struct Bench {
     mcu: Standalone,
@@ -205,6 +219,20 @@ impl Bench {
     #[track_caller]
     fn trigger(&mut self, timer: usize) -> &mut Self {
         self.mcu.write(TIM[timer - 1] + 0x14, Size::Word, 1).unwrap();
+        self
+    }
+
+    /// Have channel `channel` of TIM1 to TIM5 be an output with `mode` in OCxM
+    /// and `ccer` as its bits of TIMx_CCER. MOE lets TIM1's reach the pins.
+    #[track_caller]
+    fn output(&mut self, timer: usize, channel: usize, mode: u32, ccer: u32) -> &mut Self {
+        let (base, index) = (TIM[timer - 1], channel as u32 - 1);
+        let ccmr = base + 0x18 + 4 * (index / 2);
+        self.mcu.write(ccmr, Size::Word, mode << (4 + 8 * (index % 2))).unwrap();
+        self.mcu.write(base + 0x20, Size::Word, ccer << (4 * index)).unwrap();
+        if timer == 1 {
+            self.mcu.write(base + 0x44, Size::Word, 1 << 15).unwrap();
+        }
         self
     }
 
@@ -518,6 +546,34 @@ fn with_discen_each_start_converts_a_part_of_the_sequence() {
     }
 }
 
+/// Section 11.3.10 has "an EOC event" at each part, without saying with which
+/// EOCS. An STM32F411RET6 without EOCS sets EOC after the last part alone.
+#[test]
+fn with_discen_and_without_eocs_the_last_part_sets_eoc() {
+    let mut b = Bench::with_inputs(&THREE);
+    b.set(reg::CR1, SCAN | DISCEN).power_up(0);
+    for eoc in [0, 0, EOC, 0] {
+        b.set(reg::CR2, ADON | SWSTART).pass(100);
+        assert_eq!(b.get(reg::SR), STRT | eoc);
+        b.set(reg::SR, 0);
+    }
+}
+
+/// An STM32F411RET6 takes ADC_DR as read once EOC or ADON is cleared, and sets
+/// no OVR at the next result. ST's HAL clears EOC before it starts.
+#[test]
+fn clearing_eoc_or_adon_counts_as_a_read_of_the_result() {
+    for (register, value, overrun) in
+        [(reg::SR, !EOC, 0), (reg::CR2, EOCS, 0), (reg::CR2, ADON | EOCS, OVR)]
+    {
+        let mut b = Bench::with_inputs(&[(1, 1.0)]);
+        b.convert(EOCS);
+        b.until_flag(EOC);
+        b.set(register, value).power_up(EOCS).set(reg::CR2, ADON | EOCS | SWSTART).pass(100);
+        assert_eq!(b.get(reg::SR) & OVR, overrun, "{register:#x} {value:#x}");
+    }
+}
+
 /// RM section 11.3.1: "You can stop conversion and put the ADC in power down
 /// mode by clearing the ADON bit."
 #[test]
@@ -580,14 +636,162 @@ fn an_edge_of_a_timers_trgo_starts_the_sequence() {
 }
 
 /// RM table 41: with EXTEN at 11 both edges trigger. The second one of this
-/// pulse comes during a conversion, of which the manual does not say what it
-/// does.
+/// pulse comes during a conversion. The manual does not say what that does, and
+/// an STM32F411RET6 ignores a start then: one conversion runs, for as long as
+/// ever.
 #[test]
-fn a_trigger_during_a_conversion_is_a_fault() {
+fn a_start_during_a_conversion_is_ignored() {
     let mut b = Bench::with_inputs(&[(1, 1.0)]);
     b.power_up(TIM2_TRGO | EXTEN).trigger(2);
-    let text = b.stops_within(5);
-    assert!(text.contains("a start of the ADC's conversions during a conversion"), "{text}");
+    let start = b.cycle();
+    b.pass(10).set(reg::CR2, ADON | SWSTART | TIM2_TRGO | EXTEN);
+    assert_eq!(b.until_flag(EOC) - start, CONVERSION);
+    b.data();
+    b.pass(200);
+    assert_eq!(b.get(reg::SR), STRT);
+}
+
+/// RM tables 42 and 43: the channels of timers that start the regular sequence
+/// and the injected group. The manual does not say what their "CCx event" is.
+/// On an STM32F411RET6 it is an edge of the output OCx, which EXTEN picks.
+/// OCxM forces the output here (RM section 13.4.7).
+#[test]
+fn an_edge_of_a_timers_output_starts_the_conversions() {
+    let regular = [
+        (0, 1, 1),
+        (1, 1, 2),
+        (2, 1, 3),
+        (3, 2, 2),
+        (4, 2, 3),
+        (5, 2, 4),
+        (7, 3, 1),
+        (9, 4, 4),
+        (10, 5, 1),
+        (11, 5, 2),
+        (12, 5, 3),
+    ];
+    let injected =
+        [(0, 1, 4), (2, 2, 1), (4, 3, 2), (5, 3, 4), (6, 4, 1), (7, 4, 2), (8, 4, 3), (10, 5, 4)];
+    let regular = regular.map(|(select, timer, n)| (select << 24, 28, EOC, timer, n));
+    let injected = injected.map(|(select, timer, n)| (select << 16, 20, JEOC, timer, n));
+    for (select, enable, flag, timer, channel) in regular.into_iter().chain(injected) {
+        for (edges, on_rise, on_fall) in [(1, true, false), (2, false, true), (3, true, true)] {
+            let mut b = Bench::with_inputs(&[(1, 1.0)]);
+            b.list_injected(&[1]).output(timer, channel, FORCED_LOW, CCE);
+            b.power_up(select | edges << enable).pass(100);
+            for (mode, starts) in [(FORCED_HIGH, on_rise), (FORCED_LOW, on_fall)] {
+                b.set(reg::SR, 0).output(timer, channel, mode, CCE).pass(100);
+                let started = b.get(reg::SR) & flag != 0;
+                assert_eq!(started, starts, "TIM{timer} CH{channel}, {edges:02b}, {mode}");
+            }
+        }
+    }
+}
+
+/// On an STM32F411RET6, CCxP turns the edges round, and without CCxE nothing
+/// starts. RM table 56: "Output Disabled (OCx=0, OCx_EN=0)".
+#[test]
+fn a_timers_channel_triggers_after_its_polarity_and_only_while_enabled() {
+    let rising = 0b0011 << 24 | 0b01 << 28;
+    for (ccer, on_rise, on_fall) in
+        [(CCE, true, false), (CCE | CCP, false, true), (0, false, false)]
+    {
+        let mut b = Bench::with_inputs(&[(1, 1.0)]);
+        b.output(2, 2, FORCED_LOW, ccer).power_up(rising).pass(100);
+        for (mode, starts) in [(FORCED_HIGH, on_rise), (FORCED_LOW, on_fall)] {
+            b.set(reg::SR, 0).output(2, 2, mode, ccer).pass(100);
+            assert_eq!(b.get(reg::SR) & EOC != 0, starts, "{ccer:#x}, {mode}");
+        }
+    }
+}
+
+/// A match in the frozen mode starts nothing on an STM32F411RET6, and one that
+/// toggles the output does. The match itself is no trigger.
+#[test]
+fn a_match_that_leaves_the_output_alone_starts_nothing() {
+    const FROZEN: u32 = 0;
+    const TOGGLE: u32 = 0b011;
+    for (mode, starts) in [(FROZEN, false), (TOGGLE, true)] {
+        let mut b = Bench::with_inputs(&[(1, 1.0)]);
+        let tim2 = TIM[1];
+        b.mcu.write(tim2 + 0x2C, Size::Word, 199).unwrap();
+        b.mcu.write(tim2 + 0x38, Size::Word, 50).unwrap();
+        b.output(2, 2, mode, CCE).power_up(0b0011 << 24 | EXTEN);
+        b.mcu.write(tim2, Size::Word, 1).unwrap();
+        b.pass(150);
+        assert_ne!(b.mcu.read(tim2 + 0x10, Size::Word).unwrap() & 1 << 2, 0, "CC2IF");
+        assert_eq!(b.get(reg::SR) & EOC != 0, starts, "OC2M {mode}");
+    }
+}
+
+/// RM section 11.6 has a "timer capture" as an example of a trigger. What one
+/// does was not measured.
+#[test]
+fn a_capture_of_the_triggering_channel_is_a_fault() {
+    for (extsel, faults) in [(0b0011, true), (0b0100, false)] {
+        let mut b = Bench::with_inputs(&[(1, 1.0)]);
+        let tim2 = TIM[1];
+        // CC2S 01, CC2E, and CC2G as the capture.
+        b.mcu.sim.allow(FindingKind::FloatingInput);
+        b.mcu.write(tim2 + 0x18, Size::Word, 1 << 8).unwrap();
+        b.mcu.write(tim2 + 0x20, Size::Word, CCE << 4).unwrap();
+        b.power_up(extsel << 24 | 0b01 << 28);
+        b.mcu.write(tim2 + 0x14, Size::Word, 1 << 2).unwrap();
+        let read = b.mcu.read(tim2 + 0x10, Size::Word);
+        if faults {
+            let text = b.stops_within(10);
+            assert!(text.contains("a capture of a timer's channel"), "{text}");
+        } else {
+            assert_ne!(read.unwrap() & 1 << 2, 0);
+            b.pass(10);
+        }
+    }
+}
+
+/// RM table 42: "EXTI line11" is an "External pin". On an STM32F411RET6 its
+/// edges start conversions as EXTEN picks them, whatever EXTI_IMR, EXTI_EMR and
+/// EXTI_RTSR have, and a software trigger of the line does not.
+#[test]
+fn an_edge_of_the_pin_of_exti_line_11_starts_the_sequence() {
+    for (port, pin) in [(0, "PA11"), (2, "PC11")] {
+        for (edges, on_rise, on_fall) in [(1, true, false), (2, false, true), (3, true, true)] {
+            let mut b = Bench::with_inputs(&[(1, 1.0)]);
+            b.mcu.write(RCC_APB2ENR, Size::Word, ADC1 | 1 | SYSCFGEN).unwrap();
+            b.pass(2).mcu.write(EXTICR3, Size::Word, port << 12).unwrap();
+            let pad = b.mcu.pad(pin).unwrap();
+            let bench = b.mcu.sim.component_add("bench", None);
+            b.mcu.sim.rails_set(bench, b.mcu.rails);
+            let driver = b.mcu.nets_mut().driver_add(pad, bench, Electrical::PLACEHOLDER);
+            b.mcu.drive(driver, Drive::Low);
+            b.pass(1).power_up(LINE_11 | edges << 28);
+            for (drive, starts) in [(Drive::High, on_rise), (Drive::Low, on_fall)] {
+                b.set(reg::SR, 0).mcu.drive(driver, drive);
+                b.pass(100);
+                assert_eq!(b.get(reg::SR) & EOC != 0, starts, "{pin}, {edges:02b}, {drive:?}");
+            }
+            // EXTI_IMR and EXTI_SWIER.
+            b.set(reg::SR, 0);
+            for register in [0x00, 0x10] {
+                b.mcu.write(EXTI + register, Size::Word, 1 << 11).unwrap();
+            }
+            b.pass(100);
+            assert_eq!(b.get(reg::SR), 0, "a software trigger");
+        }
+    }
+}
+
+/// A floating trigger is a finding. No document says whether moving the line to
+/// another port is an edge.
+#[test]
+fn a_floating_pin_or_a_new_port_of_the_triggering_line_is_reported() {
+    let mut b = Bench::with_inputs(&[(1, 1.0)]);
+    b.mcu.sim.allow(FindingKind::FloatingInput);
+    b.mcu.write(RCC_APB2ENR, Size::Word, ADC1 | 1 | SYSCFGEN).unwrap();
+    b.pass(2).power_up(LINE_11 | 0b01 << 28);
+    assert_eq!(b.found(), [FindingKind::FloatingInput]);
+    let text = b.mcu.write(EXTICR3, Size::Word, 2 << 12).unwrap_err().to_string();
+    assert!(text.contains("an EXTI line that triggers a peripheral"), "{text}");
+    b.set(reg::CR2, ADON).mcu.write(EXTICR3, Size::Word, 2 << 12).unwrap();
 }
 
 /// RM section 11.6: without EXTEN "Trigger detection disabled", whatever EXTSEL
@@ -937,6 +1141,52 @@ fn the_watchdog_guards_the_channels_of_table_40() {
     }
 }
 
+/// The manual does not say what the watchdog compares below 12 bits. On an
+/// STM32F411RET6 it is the result with its lowest bit in bit 0.
+#[test]
+fn the_watchdog_compares_a_result_of_fewer_bits_as_it_is() {
+    // 1 V is code 1241 of 4096, 310 of 1024, 78 of 256 and 19 of 64.
+    for (res, code) in (0..).zip([1241, 310, 78, 19]) {
+        for (low, high, flagged) in
+            [(code, code, false), (code + 1, 0xFFF, true), (0, code - 1, true)]
+        {
+            for align in [0, ALIGN] {
+                let mut b = Bench::with_inputs(&[(1, 1.0)]);
+                b.set(reg::LTR, low).set(reg::HTR, high);
+                b.set(reg::CR1, AWDEN | res << 24).convert(align);
+                b.until_flag(EOC);
+                assert_eq!(b.get(reg::SR) & AWD != 0, flagged, "RES {res}, {low} to {high}");
+            }
+        }
+    }
+}
+
+/// Nor does it say whether the watchdog compares an injected result before its
+/// offset is subtracted. On an STM32F411RET6 it does.
+#[test]
+fn the_watchdog_compares_an_injected_result_before_its_offset() {
+    let code = scaled(1.0);
+    for (low, high, flagged) in [(code, code, false), (0, code - 1, true), (code + 1, 0xFFF, true)]
+    {
+        let mut b = Bench::with_inputs(&[(1, 1.0)]);
+        b.list_injected(&[1]).set(reg::JOFR[0], 0x200);
+        b.set(reg::LTR, low).set(reg::HTR, high).set(reg::CR1, JAWDEN);
+        b.power_up(0).set(reg::CR2, ADON | JSWSTART).until_flag(JEOC);
+        assert_eq!(b.injected(), [code - 0x200]);
+        assert_eq!(b.get(reg::SR) & AWD != 0, flagged, "{low} to {high}");
+    }
+}
+
+/// RM section 11.12.2 ends AWDCH at channel 16, but an STM32F411RET6 has it
+/// guard channel 17.
+#[test]
+fn the_watchdog_guards_vrefint() {
+    let mut b = inside(17, Bench::new(), TSVREFE);
+    b.set(reg::HTR, 0).set(reg::CR1, AWDSGL | AWDEN | 17).set(reg::CR2, ADON | SWSTART);
+    b.until_flag(EOC);
+    assert_ne!(b.get(reg::SR) & AWD, 0);
+}
+
 // ---- the channels inside the chip ----
 
 /// `b` ready to convert `channel`, one inside the chip, with 480 cycles of
@@ -953,12 +1203,18 @@ fn typical() -> Config {
 
 /// DS tables 71 and 74: VREFINT is 1.21 V typically, V25 0.76 V and Avg_Slope
 /// 2.5 mV/°C. RM section 11.9: "Temperature (in °C) = {(VSENSE - V25) /
-/// Avg_Slope} + 25".
+/// Avg_Slope} + 25". It has the sensor on channel 16 too, which the note of
+/// figure 38 does not. An STM32F411RET6 reads it on both.
 #[test]
-fn channels_17_and_18_are_vrefint_and_the_temperature_sensor() {
-    for (channel, celsius, volts) in
-        [(17, 25.0, 1.21), (18, 25.0, 0.76), (18, 85.0, 0.91), (18, -40.0, 0.5975)]
-    {
+fn channels_16_to_18_are_vrefint_and_the_temperature_sensor() {
+    for (channel, celsius, volts) in [
+        (17, 25.0, 1.21),
+        (16, 25.0, 0.76),
+        (18, 25.0, 0.76),
+        (16, 85.0, 0.91),
+        (18, 85.0, 0.91),
+        (18, -40.0, 0.5975),
+    ] {
         let mut b = inside(channel, Bench::of(typical().temperature(celsius)), TSVREFE);
         b.set(reg::CR2, ADON | SWSTART);
         assert_eq!(b.data(), scaled(volts), "channel {channel} at {celsius} °C");
@@ -968,11 +1224,12 @@ fn channels_17_and_18_are_vrefint_and_the_temperature_sensor() {
 
 /// RM section 11.10: VBATE connects "VBAT/4 to the ADC1_IN18 input channel",
 /// and with TSVREFE set too "only the VBAT conversion is performed". The
-/// board's VBAT is on VDD here, and on a battery in the next test.
+/// board's VBAT is on VDD here, and on a battery in the next test. On an
+/// STM32F411RET6, channel 16 is the same.
 #[test]
-fn channel_18_is_a_quarter_of_vbat_with_vbate() {
-    for ccr in [VBATE, VBATE | TSVREFE] {
-        let mut b = inside(18, Bench::new(), ccr);
+fn channels_16_and_18_are_a_quarter_of_vbat_with_vbate() {
+    for (channel, ccr) in [16, 18].into_iter().flat_map(|n| [(n, VBATE), (n, VBATE | TSVREFE)]) {
+        let mut b = inside(channel, Bench::new(), ccr);
         b.set(reg::CR2, ADON | SWSTART);
         assert_eq!((b.data(), b.found()), (1024, vec![]));
     }
@@ -1004,10 +1261,13 @@ fn a_hasty_conversion_inside_the_chip_is_a_finding() {
         (18, TSVREFE, 3, 160, false),
         (18, VBATE, 3, 0, true),
         (18, VBATE, 2, 160, false),
+        (16, TSVREFE, 4, 160, true),
+        (16, TSVREFE, 3, 160, false),
+        (16, VBATE, 2, 160, false),
     ] {
         let mut b = Bench::of(typical().temperature(25.0));
         b.mcu.sim.allow(FindingKind::SetupTime);
-        b.list(&[channel]).set(reg::SMPR[0], (smp * 0o11) << 21).power_up(0);
+        b.list(&[channel]).set(reg::SMPR[0], (smp * 0o111) << 18).power_up(0);
         b.set(reg::CCR, ccr).pass(wait).set(reg::CR2, ADON | SWSTART);
         b.data();
         assert_eq!(b.found().is_empty(), fine, "channel {channel}, SMP {smp}");
@@ -1030,6 +1290,7 @@ fn a_hasty_conversion_inside_the_chip_is_a_finding() {
 fn a_channel_inside_the_chip_that_is_off_or_has_nothing_to_measure_is_a_fault() {
     for (channel, config, ccr, what) in [
         (17, typical(), 0, "VREFINT with TSVREFE"),
+        (16, typical().temperature(25.0), 0, "TSVREFE and VBATE"),
         (18, typical().temperature(25.0), 0, "TSVREFE and VBATE"),
         (18, typical(), TSVREFE, "without a temperature"),
         (18, typical().temperature(126.0), TSVREFE, "outside -40 to 125"),
@@ -1148,14 +1409,11 @@ fn what_makes_no_sense_or_has_no_model_is_a_fault() {
         (on(ADON | SWSTART), "in the write that sets ADON"),
         (on(1 << 2), "a reserved bit"),
         (on(ADON | JSWSTART), "in the write that sets ADON"),
-        (on(0b01 << 20), "a timer's channel"),
         (on(0b1100 << 16 | JEXTEN), "a reserved trigger"),
         (on(0xF << 16 | JEXTEN), "EXTI's line 15"),
-        (on(0b01 << 28), "a timer's channel"),
         (on(0b1101 << 24 | EXTEN), "a reserved trigger"),
-        (on(0xF << 24 | EXTEN), "EXTI's line 11"),
         ((reg::CR1, 1 << 27), "a reserved bit"),
-        ((reg::CR1, AWDEN | AWDSGL | 17), "a reserved channel"),
+        ((reg::CR1, AWDEN | AWDSGL | 18), "a reserved channel"),
         ((reg::JSQR, 1 << 22), "a reserved bit"),
         ((reg::JOFR[3], 1 << 12), "a reserved bit"),
         ((reg::SQR[0], 1 << 24), "a reserved bit"),
@@ -1173,8 +1431,6 @@ fn what_makes_no_sense_or_has_no_model_is_a_fault() {
         (DISCEN | JDISCEN, 0, 1, "DISCEN together with JDISCEN"),
         (DISCEN | JAUTO, 0, 1, "JAUTO together with DISCEN"),
         (JAUTO, 0b1001 << 16 | JEXTEN, 1, "JAUTO in ADC_CR1 together with a trigger"),
-        (AWDEN | RES, 0, 1, "the ADC's watchdog with results of 10"),
-        (0, 0, 16, "channel 16"),
         (0, 0, 19, "a reserved channel"),
     ] {
         let mut b = Bench::new();
@@ -1185,14 +1441,13 @@ fn what_makes_no_sense_or_has_no_model_is_a_fault() {
     let mut b = Bench::with_inputs(&THREE);
     b.set(reg::CR1, DISCEN).power_up(0);
     assert!(b.refused(reg::CR2, ADON | SWSTART).contains("without SCAN"));
-    for (cr1, jofr, jsqr, what) in [
-        (JAUTO, 0, 0, "with JAUTO"),
-        (JDISCEN, 0, JL, "without SCAN"),
-        (JAWDEN, 1, 0, "with an offset"),
-        (0, 0, 19 << 15, "a reserved channel"),
+    for (cr1, jsqr, what) in [
+        (JAUTO, 0, "with JAUTO"),
+        (JDISCEN, JL, "without SCAN"),
+        (0, 19 << 15, "a reserved channel"),
     ] {
         let mut b = Bench::new();
-        b.set(reg::JSQR, jsqr).set(reg::JOFR[0], jofr).set(reg::CR1, cr1).power_up(0);
+        b.set(reg::JSQR, jsqr).set(reg::CR1, cr1).power_up(0);
         let text = b.refused(reg::CR2, ADON | JSWSTART);
         assert!(text.contains(what), "{text}");
     }
@@ -1210,7 +1465,6 @@ fn a_change_of_the_settings_during_a_conversion_is_a_fault() {
         (reg::CR2, ADON | EOCS),
         (reg::CCR, ADCPRE),
         (reg::SMPR[1], 1 << 3),
-        (reg::CR2, ADON | SWSTART),
     ] {
         let mut b = Bench::with_inputs(&[(1, 1.0)]);
         b.convert(0);

@@ -27,13 +27,19 @@
 //! EOC rises after the last conversion of the sequence, or with EOCS after each
 //! one. Reading ADC_DR clears it, and so does writing 0 to it.
 // Section 11.3.10 has "an EOC event" at each conversion in discontinuous mode,
-// and does not say with which EOCS. The descriptions of SCAN and EOCS in
-// section 11.12 make no exception for the mode, and neither does the model.
-// TODO: measure it on hardware.
+// and does not say with which EOCS. An STM32F411RET6 without EOCS sets EOC only
+// after the last part of the sequence.
 //!
-//! Starts: SWSTART, or with EXTEN a rising, falling or either edge of TRGO of
-//! TIM2 or TIM3, as EXTSEL selects (section 11.6). SWSTART with ADON clear does
-//! nothing (section 11.12.3).
+//! Starts: SWSTART, or with EXTEN a rising, falling or either edge of the
+//! trigger that EXTSEL selects (section 11.6). SWSTART with ADON clear does
+//! nothing (section 11.12.3), and neither does a start during a regular
+//! conversion.
+//!
+//! A trigger is TRGO of a timer, one of its "CCx events" or the pin of EXTI's
+//! line 11 (tables 42 and 43). The CCx event is the output OCx, after CCxP, and
+//! 0 while CCxE is clear, so EXTEN selects among the edges of the output. The
+//! pin is the one that SYSCFG_EXTICR3 gives the line. EXTI's own registers do
+//! not matter to it, nor does a software trigger of the line.
 //!
 //! The result is the nearest code to 2ⁿ × V / VREF+ for n bits, at most 2ⁿ - 1
 //! (DS figure 40). VREF+ is on VDDA's pin on the parts with up to 64 pins, and
@@ -55,7 +61,8 @@
 //! One counts as read, too, once firmware clears EOC, OVR, DMA or ADON, as ST's
 //! HAL clears EOC before it starts a conversion, and section 11.8 has firmware
 //! clear OVR and start again without reading ADC_DR.
-// TODO: measure on hardware: whether clearing EOC, DMA or ADON does that, and whether the
+// An STM32F411RET6 takes it as read as EOC or ADON is cleared.
+// TODO: measure on hardware: whether clearing DMA does that, and whether the
 // sequence starts over after OVR (the model: yes, as "re-initialize ... the
 // ADC" reads).
 //!
@@ -65,20 +72,22 @@
 //! finding if software started the conversion.
 //!
 //! Injected conversions (section 11.3.9): JSWSTART, or with JEXTEN an edge of
-//! TRGO of TIM1, TIM2, TIM4 or TIM5, as JEXTSEL selects, has the group of
-//! ADC_JSQR converted, up to JSQ4, or one channel for each start with JDISCEN.
-//! That resets a regular conversion under way, which starts again after the
-//! group. A regular start in the meantime waits for the group's end. With
-//! JAUTO, the group follows each regular sequence instead. The results go to
-//! ADC_JDR1 and on, each less its ADC_JOFRx, as signed values, and JEOC rises
-//! after the last. JSTRT rises as the group starts.
+//! the trigger that JEXTSEL selects, has the group of ADC_JSQR converted, up to
+//! JSQ4, or one channel for each start with JDISCEN. That resets a regular
+//! conversion under way, which starts again after the group. A regular start in
+//! the meantime waits for the group's end. With JAUTO, the group follows each
+//! regular sequence instead. The results go to ADC_JDR1 and on, each less its
+//! ADC_JOFRx, as signed values, and JEOC rises after the last. JSTRT rises as
+//! the group starts.
 //!
 //! The analog watchdog (section 11.3.7) sets AWD for a result below LT or above
-//! HT, of the channels that table 40 has it guard.
+//! HT, of the channels that table 40 has it guard. It compares the result
+//! before ALIGN and ADC_JOFRx change it, whatever RES is.
 //!
-//! Channel 17 is VREFINT, and channel 18 the temperature sensor, which gives
-//! V25 at 25 °C and Avg_Slope more for each degree, or with VBATE a quarter of
-//! VBAT (sections 11.3.3, 11.9 and 11.10). TSVREFE switches the first two on. A
+//! Channel 17 is VREFINT, and channels 16 and 18 are the temperature sensor,
+//! which gives V25 at 25 °C and Avg_Slope more for each degree, or with VBATE a
+//! quarter of VBAT (sections 11.3.3, 11.9 and 11.10). TSVREFE switches the
+//! first two on. A
 //! sample of one of the three that is shorter than DS tables 71, 73 and 74 have
 //! it is a finding, and so is one within the sensor's or VREFINT's tSTART. The
 //! test gives the temperature, as
@@ -90,23 +99,16 @@
 //!
 //! Not modelled, and a fault:
 //!
-//! - a channel of a timer, and EXTI's lines 11 and 15, as the trigger
-//! - channel 16. Sections 11.3.3 and 11.9 have the sensor on it as well as on
-//!   channel 18, but the note of figure 38 and section 11.10 only on 18.
-//! - the watchdog with results of fewer than 12 bits, or on injected channels
-//!   with an offset. The manual does not say which bits it compares, nor
-//!   whether before the offset.
+//! - a capture of a timer's channel that is the trigger, and EXTI's line 15 as
+//!   the trigger
 //! - the temperature sensor without a temperature for it to measure
-// TODO: measure on hardware what a timer's "CCx event" of section 11.12.3 is: a
-// pulse as the channel matches or captures, or an edge of OCxREF or of the
-// output. And what of EXTI's lines 11 and 15 starts a conversion: the pin, or
-// the edges that EXTI's registers select. And what channel 16 is, and what the
-// watchdog compares.
+// TODO: measure on hardware whether a capture starts a conversion, and that
+// line 15 is the pin as line 11 is.
 //!
 //! What the documents rule out or leave open is a fault too:
 //!
-//! - a trigger or SWSTART during a conversion, and SWSTART in the write that
-//!   sets ADON
+//! - a start of the injected group during one, a regular start while the group
+//!   interrupts the sequence, and SWSTART in the write that sets ADON
 //! - a start with VDDA below the 1.7 V of DS table 65
 //! - DISCEN with CONT, and DISCEN or JDISCEN with a longer sequence but without
 //!   SCAN
@@ -115,7 +117,7 @@
 //! - during a conversion, a change of the prescaler, of the resolution, of the
 //!   alignment, of EOCS or of the kind of sequence, and of the sampling time of
 //!   the channel being sampled (section 11.12.4)
-//! - channel 17 with TSVREFE clear, and channel 18 with VBATE clear too
+//! - channel 17 with TSVREFE clear, and channels 16 and 18 with VBATE clear too
 //! - the temperature sensor outside its range, -40 °C to 125 °C (section 11.9)
 //! - the reserved triggers and channels, and writes by bytes or half-words
 //!   (section 11.12)
@@ -124,16 +126,20 @@ use std::sync::Arc;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
+use microsim_core::sim::net::{Change, Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Measured, Time, first};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use super::{code, defined, hasty, volts};
 use crate::clocks::Apb;
+use crate::exti::{Seen, Source};
 use crate::gate::{Gate, Hold};
 use crate::limits::{least, longest};
 use crate::rcc::lanes;
+use crate::syscfg::f3::port_value;
+use crate::syscfg::f4::port;
 use crate::timer::trigger_output_of;
+use crate::trigger::line_pin;
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, Voltages, dmamux,
 };
@@ -240,9 +246,17 @@ pub const PINS: [(char, usize); 16] = [
 /// The cycles of ADCCLK for which SMPx has a channel sampled. Section 11.12.4.
 const SAMPLING: [u64; 8] = [3, 15, 28, 56, 84, 112, 144, 480];
 
-/// The channels inside the chip: VREFINT, and the temperature sensor or VBAT.
+/// The channels inside the chip: VREFINT, and the two of the temperature sensor
+/// or VBAT.
+///
+/// RM sections 11.3.3 and 11.9 have the sensor on channels 16 and 18, but the
+/// note of figure 38 and section 11.10 only on 18. An STM32F411RET6 reads the
+/// same on both, of the sensor and of VBAT.
 const VREFINT: usize = 17;
-const SENSOR: usize = 18;
+const SENSORS: [usize; 2] = [16, 18];
+
+/// The line of EXTI that can start the regular sequence. Table 42.
+const LINE: usize = 11;
 
 /// The temperatures that the sensor measures, in °C. Section 11.9.
 const SENSED: std::ops::RangeInclusive<f64> = -40.0..=125.0;
@@ -286,6 +300,7 @@ impl Sensor {
 
 /// What reads the pins, for the findings.
 const BY: &str = "an ADC input";
+const BY_TRIGGER: &str = "the ADC's trigger, a pin";
 
 /// The registers of the ADC, with the reset values of section 11.12.
 pub const REGISTERS: &[ModelledRegister] = &{
@@ -327,7 +342,15 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         request: cx.sim.driver_add(request, INTERNAL),
         request_signal,
         triggers: std::array::from_fn(|index| {
-            cx.signal(&trigger_output_of(&format!("TIM{}", index + 1)))
+            let name = format!("TIM{}", index + 1);
+            let timer = chip.peripherals.iter().find(|peripheral| peripheral.name == name);
+            Timer {
+                base: timer.expect("the ADC's triggers have TIM1 to TIM5").base,
+                trgo: cx.signal(&trigger_output_of(&name)),
+                channels: std::array::from_fn(|index| {
+                    cx.signal(&format!("{name}_CH{}", index + 1))
+                }),
+            }
         }),
         rails: cx.sim.rails(cx.sim.component()),
         vbat: cx.vbat,
@@ -383,8 +406,8 @@ struct Wiring {
     /// The DMA request, and the name of its signal.
     request: DriverId,
     request_signal: String,
-    /// TRGO of TIM1 to TIM5.
-    triggers: [NetId; 5],
+    /// TIM1 to TIM5.
+    triggers: [Timer; 5],
     rails: Option<Rails>,
     vbat: Option<NetId>,
     /// This chip's VREFINT, in volts.
@@ -403,23 +426,38 @@ struct Wiring {
     vbat_sampling: Time,
 }
 
+/// The outputs of a timer that can trigger the ADC.
+#[derive(Debug)]
+struct Timer {
+    base: u32,
+    trgo: NetId,
+    /// OC1 to OC4.
+    channels: [NetId; 4],
+}
+
 /// Convert as the starts and the triggers ask.
 async fn behaviour(cx: Cx<Regs>) {
     let mut triggers = [Trigger::default(), Trigger::default()];
     loop {
-        let (due, selected) = cx.regs(|regs| (regs.due(), regs.triggers()));
-        for (trigger, selected) in triggers.iter_mut().zip(selected) {
-            trigger.select(selected, &cx);
-        }
+        let (due, nets) = cx.access(|regs, bus| {
+            let selected = regs.triggers(bus.shared()).unwrap_or_default();
+            for (trigger, selected) in triggers.iter_mut().zip(selected) {
+                trigger.select(selected, bus);
+            }
+            (regs.due(), selected.map(|selected| selected.map(|(source, _)| source.net())))
+        });
         let due = due.map(|cycle| cx.until(cycle));
-        let changed = selected.into_iter().flatten().map(|(net, _)| cx.changed(net));
+        let changed = nets.into_iter().flatten().map(|net| cx.changed(net));
         first([cx.written()].into_iter().chain(due).chain(changed)).await;
-        // A write may have selected another trigger.
-        let now = cx.regs(|regs| regs.triggers());
-        let [regular, injected]: [bool; 2] =
-            std::array::from_fn(|i| triggers[i].fired(&cx) && now[i] == selected[i]);
         cx.access(|regs, bus| {
             let cycle = bus.cycle;
+            // A write may have selected another trigger.
+            let now = match regs.triggers(bus.shared()) {
+                Ok(now) => now,
+                Err(fault) => return bus.fault(fault),
+            };
+            let [regular, injected]: [bool; 2] =
+                std::array::from_fn(|i| triggers[i].fired(bus) && triggers[i].is(now[i]));
             let result = regs.noting(cycle, |regs| {
                 regs.catch_up(bus)?;
                 if injected {
@@ -439,31 +477,71 @@ async fn behaviour(cx: Cx<Regs>) {
 /// 41.
 type Edges = [bool; 2];
 
-/// The selected trigger, and its level when last seen.
+/// The selected trigger, and what was seen of it up to when.
 #[derive(Default)]
 struct Trigger {
-    selected: Option<(NetId, Edges)>,
-    level: Option<Level>,
+    selected: Option<(Source, Edges)>,
+    seen: Option<Seen>,
+    until: Time,
 }
 
 impl Trigger {
+    /// Whether `selected` is what it follows.
+    fn is(&self, selected: Option<(Source, Edges)>) -> bool {
+        let key = |(source, edges): (Source, Edges)| (source.net(), edges);
+        self.selected.map(key) == selected.map(key)
+    }
+
     /// Follow `selected`. A trigger that was not selected before has no edge
     /// yet: the note of section 11.6 has the detection off as the selection
-    /// changes.
-    fn select(&mut self, selected: Option<(NetId, Edges)>, cx: &Cx<Regs>) {
-        if self.selected.map(|(net, _)| net) != selected.map(|(net, _)| net) {
-            self.level = selected.map(|(net, _)| cx.level(net));
+    /// changes. A pin at an unclear level is a finding.
+    fn select(&mut self, selected: Option<(Source, Edges)>, cx: &mut BusCx) {
+        let net = |selected: Option<(Source, Edges)>| selected.map(|(source, _)| source.net());
+        if net(self.selected) != net(selected) {
+            self.until = cx.time();
+            self.seen = selected.map(|(source, _)| {
+                level_check(source, source.level_at(cx.nets, self.until), self.until, cx);
+                Seen::changes(None, cx.nets, source, self.until, self.until).1
+            });
         }
         self.selected = selected;
     }
 
     /// Whether it has had one of its edges since the last call.
-    fn fired(&mut self, cx: &Cx<Regs>) -> bool {
-        let Some((net, [rising, falling])) = self.selected else { return false };
-        let now = cx.level(net) == Level::High;
-        let before = self.level.replace(cx.level(net)) == Some(Level::High);
-        now && !before && rising || !now && before && falling
+    fn fired(&mut self, cx: &mut BusCx) -> bool {
+        let Some((source, [rising, falling])) = self.selected else { return false };
+        let now = cx.time();
+        let (changes, seen) = Seen::changes(self.seen, cx.nets, source, self.until, now);
+        (self.seen, self.until) = (Some(seen), now);
+        let mut fired = false;
+        for Change { time, from, to } in changes {
+            level_check(source, to, time, cx);
+            // A timer's output that is not driven is 0: RM tables 50 and 56.
+            let [before, now] = [from, to].map(|level| level == Level::High);
+            fired |= now && !before && rising || !now && before && falling;
+        }
+        fired
     }
+}
+
+/// Report a trigger that is a pin at an unclear `level`.
+fn level_check(source: Source, level: Level, time: Time, cx: &mut BusCx) {
+    if matches!(source, Source::Pin(_))
+        && let Some(finding) = Finding::unclear_input(level, source.net(), time, BY_TRIGGER)
+    {
+        cx.report(finding);
+    }
+}
+
+/// What starts conversions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Start {
+    /// TRGO of a timer, by its number.
+    Trgo(usize),
+    /// An output of a timer, by its number and the channel's.
+    Channel(usize, usize),
+    /// The pin of a line of EXTI.
+    Line(usize),
 }
 
 /// A group of channels, and how far its sequence is.
@@ -586,20 +664,62 @@ impl Regs {
 
     // ---- starts ----
 
-    /// The signals whose edges start the regular sequence and the injected
+    /// What starts the regular sequence and the injected group, if anything
+    /// does.
+    fn starts(&self) -> [Option<Start>; 2] {
+        let selected = [regular_trigger(self.cr2), injected_trigger(self.cr2)];
+        selected.map(|start| start.ok().flatten().filter(|_| self.cr2 & ADON != 0))
+    }
+
+    /// The sources whose edges start the regular sequence and the injected
     /// group, if any do.
-    fn triggers(&self) -> [Option<(NetId, Edges)>; 2] {
-        if self.cr2 & ADON == 0 {
-            return [None; 2];
-        }
-        let selected = |timer: Result<Option<usize>, _>, edges: u32| {
-            let timer = timer.ok()??;
-            Some((self.wiring.triggers[timer - 1], [edges & 0b01 != 0, edges & 0b10 != 0]))
+    fn triggers(&self, shared: &Shared) -> Result<[Option<(Source, Edges)>; 2], PeripheralFault> {
+        let selected = |start: Option<Start>, edges: u32| -> Result<_, PeripheralFault> {
+            let Some(start) = start else { return Ok(None) };
+            let source = match start {
+                Start::Trgo(timer) => Source::Signal(self.wiring.triggers[timer - 1].trgo),
+                Start::Channel(timer, channel) => {
+                    Source::Signal(self.wiring.triggers[timer - 1].channels[channel - 1])
+                }
+                Start::Line(line) => {
+                    let port = port(port_value(&shared.exticr, line), line);
+                    let pin = line_pin(port, line, shared);
+                    Source::Pin(pin.map_err(|what| PeripheralFault::Unmodelled { what })?)
+                }
+            };
+            Ok(Some((source, [edges & 0b01 != 0, edges & 0b10 != 0])))
         };
-        [
-            selected(regular_trigger(self.cr2), (self.cr2 & EXTEN) >> 28),
-            selected(injected_trigger(self.cr2), (self.cr2 & JEXTEN) >> 20),
-        ]
+        let [regular, injected] = self.starts();
+        Ok([
+            selected(regular, (self.cr2 & EXTEN) >> 28)?,
+            selected(injected, (self.cr2 & JEXTEN) >> 20)?,
+        ])
+    }
+
+    /// Tell SYSCFG which lines of EXTI are triggers, and the timers which of
+    /// their channels are.
+    fn triggers_tell(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.triggers(cx.shared())?;
+        let starts = self.starts();
+        let lines = starts.into_iter().fold(0, |lines, start| match start {
+            Some(Start::Line(line)) => lines | 1 << line,
+            _ => lines,
+        });
+        let channels = starts.map(|start| match start {
+            Some(Start::Channel(timer, channel)) => {
+                Some((self.wiring.triggers[timer - 1].base, channel))
+            }
+            _ => None,
+        });
+        // Borrowing what is shared to change it has every peripheral polled.
+        let shared = cx.shared::<Shared>();
+        let told = shared.exti_triggers.get(&self.base).copied().unwrap_or_default();
+        if (told, shared.adc_channels) != (lines, channels) {
+            let shared = cx.shared_mut::<Shared>();
+            shared.exti_triggers.insert(self.base, lines);
+            shared.adc_channels = channels;
+        }
+        Ok(())
     }
 
     /// Start converting the regular sequence, or the next part of it.
@@ -609,7 +729,13 @@ impl Regs {
             return Ok(());
         }
         if self.regular.running {
-            return undefined("a start of the ADC's conversions during a conversion");
+            if self.injected.running {
+                return undefined(
+                    "a start of the ADC's conversions that the injected group resets",
+                );
+            }
+            // An STM32F411RET6 ignores one during a conversion.
+            return Ok(());
         }
         self.sequence_check()?;
         self.supply_check(cx)?;
@@ -652,9 +778,6 @@ impl Regs {
         if set(JAUTO) && self.cr2 & JEXTEN != 0 {
             return undefined("JAUTO in ADC_CR1 together with a trigger (JEXTEN in ADC_CR2)");
         }
-        if set(AWDEN | JAWDEN) && set(RES) {
-            return refused("the ADC's watchdog with results of 10, 8 or 6 bits (ADC_CR1 RES)");
-        }
         Ok(())
     }
 
@@ -664,9 +787,6 @@ impl Regs {
         self.modes_check()?;
         if self.cr1 & JDISCEN != 0 && self.cr1 & SCAN == 0 && self.jsqr & JL != 0 {
             return undefined("JDISCEN with several injected channels but without SCAN in ADC_CR1");
-        }
-        if self.cr1 & JAWDEN != 0 && self.jofr != [0; 4] {
-            return refused("the ADC's watchdog on injected channels with an offset (ADC_JOFRx)");
         }
         (0..self.injected_length())
             .try_for_each(|position| channel_check(self.injected_at(position)))
@@ -803,9 +923,9 @@ impl Regs {
         let vdda = self.vdda(cx)?;
         let volts = match channel {
             VREFINT => Some(self.reference(cx)?),
-            SENSOR if self.ccr & VBATE != 0 => Some(self.vbat(cx)? / 4.0),
-            SENSOR => Some(self.sensor(cx)?),
-            _ => self.outside(channel, cx),
+            _ if !SENSORS.contains(&channel) => self.outside(channel, cx),
+            _ if self.ccr & VBATE != 0 => Some(self.vbat(channel, cx)? / 4.0),
+            _ => Some(self.sensor(channel, cx)?),
         };
         Ok(volts.map(|volts| code(volts, vdda, self.bits())))
     }
@@ -833,20 +953,20 @@ impl Regs {
         Ok(self.wiring.vrefint)
     }
 
-    /// VBAT.
-    fn vbat(&self, cx: &mut BusCx) -> Result<f64, PeripheralFault> {
+    /// VBAT, sampled on `channel`.
+    fn vbat(&self, channel: usize, cx: &mut BusCx) -> Result<f64, PeripheralFault> {
         let by = "an ADC sample of VBAT shorter than TS_vbat (5 us)";
-        self.sampling_check(SENSOR, self.wiring.vbat_sampling, by, cx);
+        self.sampling_check(channel, self.wiring.vbat_sampling, by, cx);
         let nets = self.wiring.vbat.zip(self.wiring.rails);
         let volts = nets.and_then(|(vbat, rails)| cx.nets.voltage(vbat, rails.gnd));
         volts.ok_or(PeripheralFault::Unmodelled { what: "the ADC with no voltage known for VBAT" })
     }
 
-    /// The voltage of the temperature sensor.
-    fn sensor(&self, cx: &mut BusCx) -> Result<f64, PeripheralFault> {
+    /// The voltage of the temperature sensor, sampled on `channel`.
+    fn sensor(&self, channel: usize, cx: &mut BusCx) -> Result<f64, PeripheralFault> {
         if self.ccr & TSVREFE == 0 {
             return undefined(
-                "a conversion of the ADC's channel 18 with TSVREFE and VBATE in ADC_CCR clear",
+                "a conversion of the ADC's channel 16 or 18 with TSVREFE and VBATE in ADC_CCR clear",
             );
         }
         let temperature = self.wiring.temperature.as_ref();
@@ -863,7 +983,7 @@ impl Regs {
             hasty("an ADC conversion of the temperature sensor within its tSTART (10 us)", cx);
         }
         let by = "an ADC sample of the temperature sensor shorter than TS_temp (10 us)";
-        self.sampling_check(SENSOR, self.wiring.sensor_sampling, by, cx);
+        self.sampling_check(channel, self.wiring.sensor_sampling, by, cx);
         Ok(self.wiring.sensor.volts(celsius))
     }
 
@@ -1052,8 +1172,9 @@ impl Regs {
         if value & !CR1_BITS != 0 {
             return refused(RESERVED);
         }
-        // Section 11.12.2: "Other values reserved".
-        if value & (AWDEN | JAWDEN) != 0 && value & AWDSGL != 0 && value & AWDCH > 16 {
+        // Section 11.12.2 ends at channel 16, "Other values reserved", but 17
+        // has an STM32F411RET6 guard channel 17.
+        if value & (AWDEN | JAWDEN) != 0 && value & AWDSGL != 0 && value & AWDCH > 17 {
             return refused("a reserved channel of the ADC's watchdog (ADC_CR1 AWDCH)");
         }
         let changed = self.cr1 ^ value;
@@ -1090,6 +1211,7 @@ impl Regs {
             self.stable_at = cx.time() + self.wiring.stabilisation;
         }
         self.cr2 = new;
+        self.triggers_tell(cx)?;
         if new & DMA == 0 {
             (self.requesting, self.requests_over) = (false, false);
         }
@@ -1208,36 +1330,53 @@ impl Regs {
     }
 }
 
-/// The timer whose TRGO EXTSEL selects in `cr2`, ADC_CR2, if EXTEN enables the
-/// trigger. Table 42.
-fn regular_trigger(cr2: u32) -> Result<Option<usize>, PeripheralFault> {
+/// What EXTSEL selects in `cr2`, ADC_CR2, if EXTEN enables the trigger. Table
+/// 42.
+fn regular_trigger(cr2: u32) -> Result<Option<Start>, PeripheralFault> {
     if cr2 & EXTEN == 0 {
         return Ok(None);
     }
-    match (cr2 & EXTSEL) >> 24 {
-        0b0110 => Ok(Some(2)),
-        0b1000 => Ok(Some(3)),
-        0b1101 | 0b1110 => refused("a reserved trigger of the ADC (ADC_CR2 EXTSEL)"),
-        0b1111 => refused("EXTI's line 11 as the ADC's trigger (ADC_CR2 EXTSEL)"),
-        _ => refused("a timer's channel as the ADC's trigger (ADC_CR2 EXTSEL)"),
-    }
+    Ok(Some(match (cr2 & EXTSEL) >> 24 {
+        0b0000 => Start::Channel(1, 1),
+        0b0001 => Start::Channel(1, 2),
+        0b0010 => Start::Channel(1, 3),
+        0b0011 => Start::Channel(2, 2),
+        0b0100 => Start::Channel(2, 3),
+        0b0101 => Start::Channel(2, 4),
+        0b0110 => Start::Trgo(2),
+        0b0111 => Start::Channel(3, 1),
+        0b1000 => Start::Trgo(3),
+        0b1001 => Start::Channel(4, 4),
+        0b1010 => Start::Channel(5, 1),
+        0b1011 => Start::Channel(5, 2),
+        0b1100 => Start::Channel(5, 3),
+        0b1111 => Start::Line(LINE),
+        _ => return refused("a reserved trigger of the ADC (ADC_CR2 EXTSEL)"),
+    }))
 }
 
-/// The timer whose TRGO JEXTSEL selects in `cr2`, ADC_CR2, if JEXTEN enables
-/// the trigger. Table 43.
-fn injected_trigger(cr2: u32) -> Result<Option<usize>, PeripheralFault> {
+/// What JEXTSEL selects in `cr2`, ADC_CR2, if JEXTEN enables the trigger. Table
+/// 43.
+fn injected_trigger(cr2: u32) -> Result<Option<Start>, PeripheralFault> {
     if cr2 & JEXTEN == 0 {
         return Ok(None);
     }
-    match (cr2 & JEXTSEL) >> 16 {
-        0b0001 => Ok(Some(1)),
-        0b0011 => Ok(Some(2)),
-        0b1001 => Ok(Some(4)),
-        0b1011 => Ok(Some(5)),
-        0b1100..=0b1110 => refused("a reserved trigger of the ADC (ADC_CR2 JEXTSEL)"),
-        0b1111 => refused("EXTI's line 15 as the ADC's trigger (ADC_CR2 JEXTSEL)"),
-        _ => refused("a timer's channel as the ADC's trigger (ADC_CR2 JEXTSEL)"),
-    }
+    Ok(Some(match (cr2 & JEXTSEL) >> 16 {
+        0b0000 => Start::Channel(1, 4),
+        0b0001 => Start::Trgo(1),
+        0b0010 => Start::Channel(2, 1),
+        0b0011 => Start::Trgo(2),
+        0b0100 => Start::Channel(3, 2),
+        0b0101 => Start::Channel(3, 4),
+        0b0110 => Start::Channel(4, 1),
+        0b0111 => Start::Channel(4, 2),
+        0b1000 => Start::Channel(4, 3),
+        0b1001 => Start::Trgo(4),
+        0b1010 => Start::Channel(5, 4),
+        0b1011 => Start::Trgo(5),
+        0b1111 => return refused("EXTI's line 15 as the ADC's trigger (ADC_CR2 JEXTSEL)"),
+        _ => return refused("a reserved trigger of the ADC (ADC_CR2 JEXTSEL)"),
+    }))
 }
 
 /// `value`, for a register of 12 bits.
@@ -1245,11 +1384,10 @@ fn twelve_bits(value: u32) -> Result<u32, PeripheralFault> {
     if value & !0xFFF != 0 { refused(RESERVED) } else { Ok(value) }
 }
 
-/// Refuse a channel that the chip does not have, or that has no model.
+/// Refuse a channel that the chip does not have.
 fn channel_check(channel: usize) -> Result<(), PeripheralFault> {
     match channel {
-        0..=15 | VREFINT | SENSOR => Ok(()),
-        16 => refused("the ADC's channel 16, of which the manual does not agree what it is"),
+        0..=18 => Ok(()),
         _ => refused("a reserved channel of the ADC"),
     }
 }
@@ -1296,7 +1434,7 @@ impl Registers for Regs {
         self.requesting = false;
         self.outputs_drive(cx);
         self.clone_from(initial);
-        Ok(())
+        self.triggers_tell(cx)
     }
 }
 

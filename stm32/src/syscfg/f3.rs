@@ -308,9 +308,15 @@ pub(super) fn exticr_set(
 ) -> Result<(), PeripheralFault> {
     let shared = cx.shared::<Shared>();
     let moved = (0..16).filter(|&line| port_value(&old, line) != port_value(&exticr, line));
-    if moved.into_iter().any(|line| shared.exti_watched >> line & 1 != 0) {
+    let moved = moved.fold(0u32, |lines, line| lines | 1 << line);
+    if moved & shared.exti_watched != 0 {
         return refused(
             "moving an unmasked EXTI line with an edge selected to another port (SYSCFG_EXTICRx)",
+        );
+    }
+    if shared.exti_triggers.values().any(|&lines| moved & u32::from(lines) != 0) {
+        return refused(
+            "moving an EXTI line that triggers a peripheral to another port (SYSCFG_EXTICRx)",
         );
     }
     if exticr != old {

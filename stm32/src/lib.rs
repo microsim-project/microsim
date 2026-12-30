@@ -243,9 +243,12 @@ pub struct Shared {
     /// The port of each of EXTI's lines on a pin, if there is one for the value
     /// in EXTI_EXTICRx.
     pub exti_ports: [Option<char>; 16],
-    /// The lines of EXTI whose edges trigger a peripheral of the U5, one bit
-    /// each, by the peripheral's base address.
+    /// The lines of EXTI whose edges trigger a peripheral of the U5 or the F4's
+    /// ADC, one bit each, by the peripheral's base address.
     pub exti_triggers: BTreeMap<u32, u16>,
+    /// The channels of timers that trigger the F4's ADC, by the timer's base
+    /// address and the channel's number.
+    pub adc_channels: [Option<(u32, usize)>; 2],
     pub rtc: rcc::RtcDomain,
     /// How often a Stop mode switched off the SRAMs of the peripherals of the
     /// U5, by PWR_CR2's PRAMPDS.
@@ -434,6 +437,7 @@ impl Shared {
             adc1_samplings: adc::u5::Samplings::default(),
             exti_ports: [Some('A'); 16],
             exti_triggers: BTreeMap::new(),
+            adc_channels: [None; 2],
             rtc: rcc::RtcDomain::default(),
             pram_losses: 0,
             rtc_needs_clock: false,

@@ -3269,6 +3269,9 @@ pub struct Regs {
     generator: PulseGenerator,
     /// The OCxREFC as the trigger outputs last saw them, by channel.
     refs_seen: [bool; 6],
+    /// The channels that have captured since [`Regs::captures_check`] last
+    /// looked, one bit each from bit 1.
+    captured: u32,
 }
 
 /// What a channel reads its input for, in findings.
@@ -3407,6 +3410,7 @@ impl Regs {
             pulse: 1,
             generator: PulseGenerator::default(),
             refs_seen: [false; 6],
+            captured: 0,
         }
     }
 
@@ -3598,9 +3602,25 @@ impl Regs {
     pub fn catch_up(&mut self, cx: &mut BusCx) {
         self.acknowledges_follow(cx);
         self.inputs_follow(cx);
+        self.captures_check(cx);
         self.sync(cx.cycle);
         self.sms_take(cx);
         self.clock_hold(cx);
+    }
+
+    /// Refuse a capture of a channel that triggers the ADC, as no document says
+    /// whether that starts a conversion.
+    fn captures_check(&mut self, cx: &mut BusCx) {
+        let captured = std::mem::take(&mut self.captured);
+        if captured == 0 {
+            return;
+        }
+        let mut triggers = cx.shared::<Shared>().adc_channels.iter().flatten();
+        if triggers.any(|&(base, channel)| base == self.base && captured >> channel & 1 != 0) {
+            cx.fault(PeripheralFault::Unmodelled {
+                what: "a capture of a timer's channel that is the ADC's trigger",
+            });
+        }
     }
 
     /// Catch up with every tick at or before `cycle`.
@@ -4559,6 +4579,7 @@ impl Regs {
     /// and CCxOF if CCxIF was set already (section 18.3.5).
     fn capture_now(&mut self, index: usize, cycle: u64) {
         let n = index + 1;
+        self.captured |= 1 << n;
         // RM0456 rev 7 section 54.6.16: "The register holds the capture in
         // CCR1\[19:4\]. The CCR1\[3:0\] bits are reset."
         let shift = if self.cr1 & DITHEN != 0 { 4 } else { 0 };
