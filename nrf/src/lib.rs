@@ -18,6 +18,7 @@ mod nvmc;
 mod pads;
 mod power;
 mod ppi;
+mod pwm;
 mod reset;
 mod rtc;
 mod saadc;

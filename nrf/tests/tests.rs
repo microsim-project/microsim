@@ -13,6 +13,7 @@ mod nrf52840_description;
 mod nvmc;
 mod power;
 mod ppi;
+mod pwm;
 mod reset;
 mod rtc;
 mod saadc;
