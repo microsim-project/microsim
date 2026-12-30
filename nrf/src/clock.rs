@@ -48,8 +48,9 @@ use microsim_core::chip::oscillator::{Pins, crystal_circuit};
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
 
+use crate::Shared;
 use crate::interface::{Io, Refused};
-use crate::lfclk::lfclk_set;
+use crate::lfclk::{LFRC_START, lfclk_set};
 
 const HFCLKSTART: u32 = 0x000;
 const HFCLKSTOP: u32 = 0x004;
@@ -97,8 +98,6 @@ const HFXO_POWER_UP: Time = Time::from_us(50);
 const DEBOUNCE: u64 = 16;
 /// tSTART_LFXO, with a crystal that gives no time of its own.
 const LFXO_START: Time = Time::from_ms(250);
-/// tSTART_LFRC.
-const LFRC_START: Time = Time::from_us(1000);
 /// The time that a calibration of the LFRC takes, of which the document has
 /// only a lower bound.
 const CALIBRATION: Time = Time::from_us(7500);
@@ -128,9 +127,8 @@ enum Source {
 #[derive(Clone, Copy)]
 struct Lfclk {
     source: Source,
-    /// The cycle from which it runs, and the one from which it runs from its
-    /// source. They differ for the crystal, before which the LFRC runs.
-    runs: u64,
+    /// The cycle from which it runs from its source. Before the crystal does,
+    /// the LFRC runs.
     started: u64,
     /// LFCLKSTARTED was generated.
     told: bool,
@@ -259,7 +257,9 @@ impl Clock {
             _ => return Err(Refused::Undefined("an LFCLKSRC that table 8 says not to use")),
         };
         let now = io.bus.cycle;
-        let rc = after(LFRC_START, io.bus);
+        // The watchdog may have it running.
+        let is_running = io.bus.shared::<Shared>().lfclk.is_running(now);
+        let rc = if is_running { now } else { after(LFRC_START, io.bus) };
         let (runs, started) = match source {
             Source::Rc => (rc, rc),
             Source::Xtal => {
@@ -275,14 +275,14 @@ impl Clock {
             Source::Synth => (now, now),
         };
         self.copy = self.lfclksrc;
-        self.lfclk = Some(Lfclk { source, runs, started, told: false });
+        self.lfclk = Some(Lfclk { source, started, told: false });
         lfclk_set(io.bus, Some(runs));
         Ok(())
     }
 
     /// Start to calibrate the LFRC, by section 5.4.2.2.
     fn calibrate(&mut self, io: &mut Io) -> Result<(), Refused> {
-        let state = self.lfclk_state(io.bus.cycle);
+        let state = self.lfclk_state(io.bus);
         let selected = self.lfclk.is_some_and(|lfclk| lfclk.source == Source::Rc);
         if !selected || state == 0 {
             return Err(Refused::Undefined("CAL while the LFCLK does not run from the LFRC"));
@@ -299,7 +299,7 @@ impl Clock {
 
     /// Start the calibration timer, by section 5.4.2.3.
     fn timer_start(&mut self, io: &mut Io) -> Result<(), Refused> {
-        if self.lfclk_state(io.bus.cycle) == 0 {
+        if self.lfclk_state(io.bus) == 0 {
             return Err(Refused::Undefined("CTSTART while the LFCLK does not run"));
         }
         if self.ctiv == 0 {
@@ -315,15 +315,13 @@ impl Clock {
         Ok(())
     }
 
-    /// LFCLKSTAT.
-    fn lfclk_state(&self, now: u64) -> u32 {
-        match self.lfclk {
-            Some(lfclk) if now >= lfclk.runs => {
-                let source = if now >= lfclk.started { lfclk.source } else { Source::Rc };
-                RUNNING | source as u32
-            }
-            _ => 0,
+    /// LFCLKSTAT. The watchdog may have the LFRC run without a LFCLKSTART.
+    fn lfclk_state(&self, bus: &BusCx) -> u32 {
+        if !bus.shared::<Shared>().lfclk.is_running(bus.cycle) {
+            return 0;
         }
+        let started = self.lfclk.filter(|lfclk| lfclk.started <= bus.cycle);
+        RUNNING | started.map_or(Source::Rc, |lfclk| lfclk.source) as u32
     }
 
     pub fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused> {
@@ -336,7 +334,7 @@ impl Clock {
             LFCLKSTART => return self.lfclk_start(io),
             // "the LFCLKSTOP task can only be triggered after the STATE field
             // in register LFCLKSTAT indicates LFCLK running state."
-            LFCLKSTOP if self.lfclk_state(io.bus.cycle) == 0 => {
+            LFCLKSTOP if self.lfclk_state(io.bus) == 0 => {
                 return Err(Refused::Undefined("LFCLKSTOP before the LFCLK runs"));
             }
             LFCLKSTOP if self.timeout.is_some() => {
@@ -362,7 +360,7 @@ impl Clock {
             HFCLKRUN => u32::from(self.hfxo != Hfxo::Off),
             HFCLKSTAT => RUNNING | if self.hfxo == Hfxo::On { XTAL } else { 0 },
             LFCLKRUN => u32::from(self.lfclk.is_some()),
-            LFCLKSTAT => self.lfclk_state(io.bus.cycle),
+            LFCLKSTAT => self.lfclk_state(io.bus),
             LFCLKSRCCOPY => self.copy & SRC,
             LFCLKSRC => self.lfclksrc,
             HFXODEBOUNCE => self.debounce,

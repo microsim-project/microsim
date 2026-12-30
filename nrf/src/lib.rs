@@ -20,6 +20,7 @@ mod power;
 mod ppi;
 mod pwm;
 mod reset;
+mod rng;
 mod rtc;
 mod saadc;
 mod serial;
@@ -33,6 +34,7 @@ mod twi_bus;
 mod twis;
 mod uarte;
 mod unmodelled;
+mod wdt;
 
 use microsim_desc::{Chip, Error};
 

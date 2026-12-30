@@ -171,6 +171,13 @@ pub(crate) trait Model: Clone + Send + 'static {
         &[]
     }
 
+    /// Whether a reset by `cause` leaves the registers of the interface as they
+    /// are.
+    fn survives(cause: Reset) -> bool {
+        let _ = cause;
+        false
+    }
+
     /// Return to the state after a reset by `cause`. `initial` is the model as
     /// it was built.
     fn reset(&mut self, initial: &Self, cause: Reset, bus: &mut BusCx) {
@@ -543,10 +550,13 @@ impl<M: Model> Behaviour for Block<M> {
     }
 
     fn reset(&mut self, initial: &Self, cause: Reset, bus: &mut BusCx) {
-        let retained = M::retained(cause).iter().fold(0, |bits, event| bits | event_bit(*event));
-        let generated = self.interface.generated & retained;
-        self.interface.clone_from(&initial.interface);
-        self.interface.generated |= generated;
+        if !M::survives(cause) {
+            let retained = M::retained(cause).iter();
+            let retained = retained.fold(0, |bits, event| bits | event_bit(*event));
+            let generated = self.interface.generated & retained;
+            self.interface.clone_from(&initial.interface);
+            self.interface.generated |= generated;
+        }
         self.model.reset(&initial.model, cause, bus);
     }
 }

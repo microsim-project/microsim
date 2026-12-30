@@ -1,14 +1,17 @@
 //! LFCLK, the 32.768 kHz clock, as the peripherals that run from it see it.
 //!
-//! CLOCK starts and stops it. Its rising edges are numbered from 1 on, through
-//! all the times that it ran, so that a peripheral can tell what it does at an
-//! edge that may not come soon.
+//! CLOCK starts and stops it, and the watchdog has the LFRC run as long as no
+//! other source does (4413_417 v1.11 section 6.36). Its rising edges are
+//! numbered from 1 on, through all the times that it ran, so that a peripheral
+//! can tell what it does at an edge that may not come soon.
 //!
 //! The first rising edge comes a period after the clock started, with a falling
 //! edge between. The change from the LFRC to the LFXO, once that runs, leaves
-//! the edges as they were.
+//! the edges as they were. So does LFCLKSTOP while the watchdog runs, though
+//! the LFRC may have to start then on the chip.
 
 use microsim_core::peripheral::{BusCx, Signal};
+use microsim_core::sim::Time;
 
 use crate::Shared;
 use crate::interface::WAKE;
@@ -17,12 +20,19 @@ use crate::interface::WAKE;
 const PERIOD: u64 = 15625;
 const PARTS: u64 = 8;
 
+/// tSTART_LFRC (section 5.4.4.4).
+pub(crate) const LFRC_START: Time = Time::from_us(1000);
+
 #[derive(Clone, Default)]
 pub(crate) struct Lfclk {
     /// The rising edges up to when it last stopped.
     before: u64,
     /// The cycle from which it runs, if it is started.
     from: Option<u64>,
+    /// The cycles from which CLOCK has it run, and from which the watchdog
+    /// does.
+    clock: Option<u64>,
+    watchdog: Option<u64>,
     /// The addresses of the peripherals that run from it.
     pub users: Vec<u32>,
 }
@@ -53,19 +63,50 @@ impl Lfclk {
         self.before + falling + 1
     }
 
-    /// Have it run from the cycle `from` on, or stop now.
-    fn set(&mut self, from: Option<u64>, now: u64) {
+    /// It after a reset that only the watchdog survives.
+    pub fn after_reset(mut self) -> Lfclk {
+        self.clock = None;
+        self
+    }
+
+    /// Have it run as CLOCK and the watchdog say.
+    fn update(&mut self, now: u64) {
+        let from = self.clock.into_iter().chain(self.watchdog).min();
+        if from.is_some() && self.is_running(now) {
+            return;
+        }
         self.before = self.edge_at(now);
         self.from = from;
+    }
+
+    /// Have it run from the cycle `from` on for CLOCK, or no longer.
+    fn set(&mut self, from: Option<u64>, now: u64) {
+        self.clock = from;
+        self.update(now);
     }
 }
 
 /// Have the LFCLK run from the cycle `from` on, or stop now, and tell the
 /// peripherals that run from it.
 pub(crate) fn lfclk_set(bus: &mut BusCx, from: Option<u64>) {
+    lfclk_change(bus, |lfclk, now| lfclk.set(from, now));
+}
+
+/// Have the LFCLK run for the watchdog, from the LFRC if nothing else has
+/// started it.
+pub(crate) fn lfclk_force(bus: &mut BusCx) {
+    let started = bus.clock.edge_at_or_after(bus.time() + LFRC_START);
+    lfclk_change(bus, |lfclk, now| {
+        let from = if lfclk.is_running(now) { now } else { started };
+        lfclk.watchdog = Some(from);
+        lfclk.update(now);
+    });
+}
+
+fn lfclk_change(bus: &mut BusCx, change: impl FnOnce(&mut Lfclk, u64)) {
     let now = bus.cycle;
     let lfclk = &mut bus.shared_mut::<Shared>().lfclk;
-    lfclk.set(from, now);
+    change(lfclk, now);
     for user in lfclk.users.clone() {
         bus.peripheral_signal(user, Signal { number: WAKE, data: [user, 0] });
     }
