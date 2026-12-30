@@ -134,6 +134,8 @@ pub mod rcc;
 #[doc(hidden)]
 pub mod reset;
 #[doc(hidden)]
+pub mod rng;
+#[doc(hidden)]
 pub mod signature;
 #[doc(hidden)]
 pub mod spi;

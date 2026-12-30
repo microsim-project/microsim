@@ -20,7 +20,8 @@
 //!
 //! RCC puts other clocks on nets of their own in the same way, for the timers
 //! to capture: RTCCLK, the HSE over 32, the LSI and the LSE, and on the U5 its
-//! other oscillators. A net whose clock is off is at a level nobody knows.
+//! other oscillators and the RNG's clock. A net whose clock is off is at a
+//! level nobody knows.
 //!
 //! With no clock, the output drives its idle level. On the C0 that is a level
 //! nobody knows, as RM0490 does not say what a pin with the output's alternate
@@ -63,6 +64,9 @@ pub const HSI16: &str = "RCC_HSI16";
 pub const MSI_1024: &str = "RCC_MSI_1024";
 pub const MSI_4: &str = "RCC_MSI_4";
 pub const HSI_256: &str = "RCC_HSI_256";
+
+/// The signal of the clock that RCC_CCIPR2's RNGSEL has for the U5's RNG.
+pub const RNG: &str = "RCC_RNG";
 
 /// What refuses Stop mode while an output has a clock.
 pub const IN_STOP: PeripheralFault = PeripheralFault::Unmodelled {

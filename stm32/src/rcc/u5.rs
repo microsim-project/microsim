@@ -672,10 +672,12 @@ pub struct Rcc {
     /// RCC_CFGR1's MCOSEL and MCOPRE.
     mco: u32,
     mco_output: Output,
+    /// The clock gate of the RNG.
+    rng_gate: Gate,
     /// The output LSCO, from when RCC is first polled.
     lsco_output: Option<Output>,
-    /// The clocks of [`outputs::TIMER_CLOCKS`].
-    timer_clocks: [Output; outputs::TIMER_CLOCKS.len()],
+    /// The clocks of [`outputs::PERIPHERAL_CLOCKS`].
+    peripheral_clocks: [Output; outputs::PERIPHERAL_CLOCKS.len()],
     msis: Oscillator,
     msik: Oscillator,
     hsi16: Oscillator,
@@ -745,10 +747,11 @@ impl Rcc {
             sw: MSIS,
             stop_wake_up: 0,
             mco: 0,
+            rng_gate: cx.gate("RNG"),
             mco_output: Output::new(mco::MCO, outputs::MCO_WAIT, Traits::UNMEASURED, cx),
             lsco_output: None,
-            timer_clocks: outputs::TIMER_CLOCKS
-                .map(|signal| Output::new(signal, 0, outputs::TIMER_CLOCK, cx)),
+            peripheral_clocks: outputs::PERIPHERAL_CLOCKS
+                .map(|signal| Output::new(signal, 0, outputs::PERIPHERAL_CLOCK, cx)),
             msis: msi.running(4, Time::ZERO),
             msik: msi.running(4, Time::ZERO),
             hsi16: Oscillator::new(cx.hsi.rate.hz, cx.hsi.start_up, STOP_CYCLES),
@@ -1852,6 +1855,9 @@ impl Rcc {
                     if new & !CCIPR[index].1 != 0 {
                         return refused(RESERVED);
                     }
+                    if offset == reg::CCIPR2 && new & outputs::RNGSEL == outputs::RNGSEL {
+                        return refused(RESERVED);
+                    }
                     let mut ccipr = self.ccipr;
                     ccipr[index] = new;
                     outputs::timicsel_check(self.ccipr[0], ccipr[0])?;
@@ -1918,7 +1924,7 @@ impl Peripheral for Rcc {
         if let Err(fault) = self.lse_check(cx).and_then(|()| self.outputs_follow(cx)) {
             cx.fault(fault);
         }
-        self.timer_clocks_follow(cx);
+        self.peripheral_clocks_follow(cx);
         self.hse.watch(self.tree.cr, self.waker.as_ref(), cx);
         self.backup.lse_watch(self.waker.as_ref(), cx);
         self.flags_update(cx);

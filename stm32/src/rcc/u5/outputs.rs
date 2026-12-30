@@ -14,7 +14,8 @@
 //!
 //! The clocks that the timers and the LPTIMs capture are on nets of their own
 //! while they run (section 11.4.23), and TIMICSEL in RCC_CCIPR1 has the
-//! dividers of the HSI16 and the MSI run.
+//! dividers of the HSI16 and the MSI run. So is the clock of the RNG, while the
+//! RNG is clocked in RCC. It may be off, which the RNG checks itself.
 //!
 //! In Stop mode, MCO goes on with the LSI or the LSE. "In Stop modes, selection
 //! of available clock signals may be limited", so with another clock Stop mode
@@ -51,8 +52,12 @@ const LSCO_WAIT: u64 = 4;
 /// has the MSIK in place of the MSIS over 1024, and bit 0 over 4.
 pub const TIMICSEL: u32 = 0b111 << 29;
 
-/// The signals of the clocks that RCC gives the timers and the LPTIMs.
-pub const TIMER_CLOCKS: [&str; 9] = [
+/// RNGSEL in RCC_CCIPR2 (section 11.8.47): the HSI48, the HSI48 over 2, or the
+/// HSI16.
+pub const RNGSEL: u32 = 0b11 << 12;
+
+/// The signals of the clocks that RCC gives the timers, the LPTIMs and the RNG.
+pub const PERIPHERAL_CLOCKS: [&str; 10] = [
     mco::LSI,
     mco::LSE,
     mco::HSE_32,
@@ -62,10 +67,11 @@ pub const TIMER_CLOCKS: [&str; 9] = [
     mco::MSI_1024,
     mco::MSI_4,
     mco::HSI_256,
+    mco::RNG,
 ];
 
 /// What these do as they change, which nothing outside the chip sees.
-pub const TIMER_CLOCK: Traits = Traits { idle: Drive::Unknown, at_once: true };
+pub const PERIPHERAL_CLOCK: Traits = Traits { idle: Drive::Unknown, at_once: true };
 
 /// Refuse a change of TIMICSEL that moves a divider while it runs, from `old`
 /// to `new`, values of RCC_CCIPR1.
@@ -157,16 +163,21 @@ impl Rcc {
         Ok(())
     }
 
-    /// Have the nets of [`TIMER_CLOCKS`] carry the clocks that run. The LSE is
-    /// there from when LSESYSRDY is set.
+    /// Have the nets of [`PERIPHERAL_CLOCKS`] carry the clocks that run. The
+    /// LSE is there from when LSESYSRDY is set.
     // TODO: measure on hardware where the dividers of TIMICSEL start. The model
     // has them divide from the oscillator's first edge.
-    pub(super) fn timer_clocks_follow(&mut self, cx: &mut BusCx) {
+    pub(super) fn peripheral_clocks_follow(&mut self, cx: &mut BusCx) {
         let timicsel = self.ccipr[0] >> 29;
         let msi = |bit: u32| if timicsel & bit != 0 { &self.msik } else { &self.msis };
         let divided = |oscillator, divider| {
             let clock = clock(Some(oscillator)).filter(|_| timicsel & 0b100 != 0)?;
             Some(clock.divided_by(divider))
+        };
+        let rng = match (self.ccipr[1] & RNGSEL) >> RNGSEL.trailing_zeros() {
+            0b00 => clock(Some(&self.hsi48)),
+            0b01 => clock(Some(&self.hsi48)).map(|hsi48| hsi48.divided_by(2)),
+            _ => clock(Some(&self.hsi16)),
         };
         let sources = [
             clock(Some(&cx.shared::<Shared>().lsi)),
@@ -178,8 +189,9 @@ impl Rcc {
             divided(msi(0b010), 1024),
             divided(msi(0b001), 4),
             divided(&self.hsi16, 256),
+            rng.filter(|_| cx.shared::<Shared>().gates.is_on(self.rng_gate)),
         ];
-        for (output, source) in self.timer_clocks.iter_mut().zip(sources) {
+        for (output, source) in self.peripheral_clocks.iter_mut().zip(sources) {
             output.follow(source, None, cx);
         }
     }

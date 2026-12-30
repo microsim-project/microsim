@@ -128,6 +128,8 @@ What changes for users of `microsim-stm32`.
   and CCM, the saving and restoring of a message, its interrupt and its DMA
   requests. AES_SUSPxR have a layout of the model's own. A key shared by the
   SAES is a fault.
+- STM32U545: the RNG, with its timing, its clock checker and its interrupt. Its
+  numbers follow from the simulation's seed.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
   20.8 µs after PLLON, no longer with PLLRDY. PWR takes half-words and bytes,
