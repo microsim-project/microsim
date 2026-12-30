@@ -107,6 +107,11 @@ What changes for users of `microsim-stm32`.
   and VOS written as 00 reads 01, where both were faults. HSEBYP in RCC_CR
   survives all resets but a power-on reset. Bit 29 of RCC_PLLCFGR can be
   cleared, and RCC_AHB1LPENR and RCC_APB2LPENR have other reset values.
+- STM32F411: the flash interface behaves as measured on a chip. A write with
+  several errors sets the flag of each. A 1 programmed over a 0 leaves the 0, a
+  write to the flash while BSY is set waits, and one write can select an erase
+  or change an option and start it, all of which were faults. Erases go by nWRP
+  in FLASH_OPTCR, and programming by the option bytes.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

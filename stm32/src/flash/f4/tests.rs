@@ -1,7 +1,8 @@
 //! Tests of the STM32F4's flash memory interface.
 //!
-//! RM is RM0383 rev 4, DS is DS10314 rev 8. The parameters are typical:
-//! programming takes 16 µs (DS table 45). HCLK is the HSI's 16 MHz.
+//! RM is RM0383 rev 4, DS is DS10314 rev 8. "The chip" is an STM32F411RET6 on
+//! its NUCLEO-F411RE, on which the behaviour was measured. The parameters are
+//! typical: programming takes 16 µs (DS table 45). HCLK is the HSI's 16 MHz.
 
 use microsim_asm::thumb_asm;
 use microsim_core::Lines;
@@ -336,20 +337,24 @@ fn a_write_programs_as_wide_as_psize_in_tprog() {
 
 /// RM section 3.5.4: "Successive write operations are possible without the need
 /// of an erase operation when changing bits from '1' to '0'. Writing '1'
-/// requires a flash memory erase operation."
+/// requires a flash memory erase operation." The chip leaves the AND of both,
+/// and sets no flag.
 #[test]
-fn programming_clears_bits_and_a_1_over_a_0_is_a_fault() {
+fn programming_clears_bits_and_a_1_over_a_0_leaves_the_0() {
     let mut b = bench(PG | X32);
     for value in [0xFFFF_0F0F, 0x0F0F_0F0F, 0x0F0F_0F0F, 0] {
         b.store(TARGET, Size::Word, value).pass_us(20);
         assert_eq!(b.word(TARGET), value);
     }
-    let text = b.try_store(TARGET, Size::Word, 1).unwrap_err();
-    assert!(text.contains("programming a 1 where the flash has a 0"), "{text}");
+    b.store(TARGET + 4, Size::Word, 0x0000_FFFF).pass_us(20);
+    b.store(TARGET + 4, Size::Word, 0xFFFF_00FF).pass_us(20);
+    assert_eq!((b.sr(), b.word(TARGET + 4)), (0, 0x0000_00FF));
 }
 
 /// RM section 3.5.4: an access of another size than PSIZE sets PGPERR, and one
-/// without PG PGSERR. "The write operation is not performed."
+/// without PG PGSERR. "The write operation is not performed." On the chip, a
+/// write with both errors sets both flags, and one of a word with PSIZE x64,
+/// without VPP, sets PGSERR.
 #[test]
 fn a_write_that_does_not_fit_cr_sets_an_error_and_programs_nothing() {
     for (cr, size, flag) in [
@@ -359,6 +364,9 @@ fn a_write_that_does_not_fit_cr_sets_an_error_and_programs_nothing() {
         (PG, Size::Word, PGPERR),
         (X32, Size::Word, PGSERR),
         (SER | X32, Size::Word, PGSERR),
+        (0, Size::Word, PGSERR | PGPERR),
+        (X32, Size::Byte, PGSERR | PGPERR),
+        (PG | PSIZE, Size::Word, PGSERR),
     ] {
         let mut b = bench(cr);
         b.store(TARGET, size, 0);
@@ -368,7 +376,29 @@ fn a_write_that_does_not_fit_cr_sets_an_error_and_programs_nothing() {
     }
     let mut b = Bench::locked();
     b.store(TARGET, Size::Word, 0);
-    assert_eq!(b.sr(), PGSERR, "while FLASH_CR is locked");
+    assert_eq!(b.sr(), PGSERR | PGPERR, "while FLASH_CR is locked, with PSIZE x8");
+}
+
+/// RM section 3.8.5 has PG as "Flash programming activated", and does not say
+/// what it does while SER is set. The chip programs.
+#[test]
+fn a_write_programs_with_a_sector_erase_selected() {
+    let mut b = bench(PG | sector_bits(7) | X32);
+    b.store(TARGET, Size::Word, 0).pass_us(20);
+    assert_eq!((b.sr(), b.word(TARGET)), (0, 0));
+}
+
+/// RM section 3.5 has the bus stall for a read during an operation, and does
+/// not speak of a write to the flash. On the chip it waits, and programs then:
+/// 0xF7 cycles of 16 MHz after the first of two, BSY is set for the second.
+#[test]
+fn a_write_of_the_flash_waits_until_the_operation_is_over() {
+    let mut b = bench(PG | X32);
+    b.store(TARGET, Size::Word, 0x1111_1111).store(TARGET + 4, Size::Word, 0x2222_2222);
+    b.pass_us(16);
+    assert_eq!((b.sr(), b.mcu.cpu.pc), (BSY, IN_RAM + 2), "the second store is done");
+    b.pass_us(20);
+    assert_eq!((b.sr(), b.word(TARGET), b.word(TARGET + 4)), (0, 0x1111_1111, 0x2222_2222));
 }
 
 /// RM section 3.5: a read of the flash during an operation "causes the bus to
@@ -476,19 +506,31 @@ fn a_sector_that_does_not_exist_sets_wrperr() {
 }
 
 /// RM section 3.5.3 on neither SER nor MER, sections 3.5.3 and 3.6.4 on both,
-/// and the procedures there, which set STRT in a write of its own.
+/// and no section on a write that locks FLASH_CR too. The chip's BSY stays set
+/// with neither SER nor MER.
 #[test]
 fn a_start_that_the_manual_leaves_open_is_a_fault() {
     for (cr, more, what) in [
         (X32, 0, "with neither SER nor MER"),
         (X32 | SER | MER, 0, "with both SER and MER"),
-        (X32, SER, "in the write that selects the erase"),
-        (X32 | SER, 1 << 3, "in the write that selects the erase"),
-        (SER, X32, "in the write that selects the erase"),
+        (X32 | SER, LOCK, "in the write that locks it"),
     ] {
         let text = bench(cr).refusal(reg::CR, cr | more | STRT);
         assert!(text.contains(what), "{text}");
     }
+}
+
+/// RM section 3.5.3 has STRT set after SER and SNB. The chip takes all of them,
+/// and PSIZE, in one write.
+#[test]
+fn one_write_selects_an_erase_and_starts_it() {
+    let mut b = bench(PG | X32);
+    b.store(TARGET, Size::Word, 0).pass_us(20).set(reg::CR, 0);
+    let start = b.mcu.now();
+    b.set(reg::CR, sector_bits(2) | X32 | STRT);
+    assert_eq!(b.sr(), BSY);
+    assert_eq!(b.until_ready(start).as_ps() / 1_000_000_000, 250);
+    assert_eq!((b.sr(), b.word(TARGET)), (0, u32::MAX));
 }
 
 // ---- the option bytes ----
@@ -499,13 +541,14 @@ const SHIPPED: u32 = 0x0FFF_AAEC;
 
 /// RM section 3.8.6: the reset value has the option bytes and OPTLOCK. RM
 /// tables 8 and 9: RDP and the user options are at 0x1FFF_C000, nWRP at
-/// 0x1FFF_C008.
+/// 0x1FFF_C008. Bits 1:0 of the user options read 0b11 on the chip, where table
+/// 9 has 0x1.
 #[test]
 fn optcr_and_the_option_bytes_are_as_shipped() {
     let mut b = Bench::locked();
     assert_eq!(b.get(reg::OPTCR), SHIPPED | OPTLOCK);
     let half = |b: &mut Bench, at| b.mcu.read(OPTION_BYTES + at, Size::Half).unwrap();
-    assert_eq!((half(&mut b, 0), half(&mut b, 8)), (0xAAED, 0x0FFF));
+    assert_eq!((half(&mut b, 0), half(&mut b, 8)), (0xAAEF, 0x0FFF));
     assert_eq!(b.mcu.read(OPTION_BYTES + 1, Size::Byte).unwrap(), 0xAA);
     let text = b.mcu.read(OPTION_BYTES + 2, Size::Half).unwrap_err().to_string();
     assert!(text.contains("a reserved part of the option bytes"), "{text}");
@@ -538,7 +581,7 @@ fn options_are_programmed_by_optstrt_and_loaded_by_a_reset() {
     b.options_program(changed);
     assert_eq!(b.get(reg::OPTCR), changed, "OPTSTRT is cleared");
     let half = |at| b.mcu.read(OPTION_BYTES + at, Size::Half).unwrap();
-    assert_eq!([0, 8].map(half), [0xAAED, 0x0FFA]);
+    assert_eq!([0, 8].map(half), [0xAAEF, 0x0FFA]);
     assert_eq!(b.reset().get(reg::OPTCR), changed | OPTLOCK);
 }
 
@@ -574,8 +617,65 @@ fn a_write_protected_sector_is_neither_programmed_nor_erased() {
     assert_eq!(b.word(FLASH + 0xC000), u32::MAX);
 }
 
-/// The same with a protection that firmware takes off: the sector can be
-/// programmed as FLASH_OPTCR's bit is high.
+/// RM section 3.6.4 has a sector protected while its "nWRP bit is low", and
+/// does not say whether in FLASH_OPTCR or in the option bytes. On the chip an
+/// erase goes by the register, and programming by the option bytes.
+#[test]
+fn an_erase_goes_by_optcr_and_programming_by_the_option_bytes() {
+    let protected = SHIPPED & !(1 << 18);
+    let erase = sector_bits(2) | X32 | STRT;
+    // Protected in FLASH_OPTCR alone.
+    let mut b = bench(PG | X32);
+    b.choose(protected).store(TARGET, Size::Word, 0).pass_us(20);
+    assert_eq!((b.sr(), b.word(TARGET)), (0, 0));
+    assert_eq!(b.set(reg::CR, erase).sr(), WRPERR);
+    // Protected in the option bytes alone, as they were just programmed.
+    b.set(reg::SR, WRPERR).set(reg::CR, X32);
+    b.set(reg::OPTCR, protected | OPTSTRT);
+    b.until_ready(Time::ZERO);
+    b.set(reg::OPTCR, SHIPPED).set(reg::CR, PG | X32).store(TARGET + 4, Size::Word, 0);
+    assert_eq!((b.sr(), b.word(TARGET + 4)), (WRPERR, u32::MAX));
+    b.set(reg::SR, WRPERR).set(reg::CR, erase);
+    b.until_ready(Time::ZERO);
+    assert_eq!((b.sr(), b.word(TARGET)), (0, u32::MAX));
+}
+
+/// RM section 3.8.4 has a flag for each error. On the chip, a write to a
+/// protected sector that has another error too sets both flags.
+#[test]
+fn a_write_to_a_protected_sector_sets_the_flags_of_its_other_errors_too() {
+    for (cr, size, flags) in [
+        (X32, Size::Word, WRPERR | PGSERR),
+        (PG | X32, Size::Byte, WRPERR | PGPERR),
+        (PG | X16 | ERRIE, Size::Half, WRPERR | OPERR),
+    ] {
+        let mut b = Bench::of(Config::new(device()).option("nWRP", 0));
+        b.unlock();
+        b.set(reg::CR, cr).store(TARGET, size, 0);
+        assert_eq!((b.sr(), b.word(TARGET)), (flags, u32::MAX), "{cr:#x} {size:?}");
+    }
+}
+
+/// RM section 3.6.2 has OPTSTRT set after the options. The chip takes both in
+/// one write.
+///
+/// The documents do not say how long that takes. The chip took 0.396 and 0.398
+/// s with PSIZE x8, which is an erase of 16 KB, 400 ms in DS table 45.
+#[test]
+fn one_write_changes_an_option_and_programs_it() {
+    let mut b = Bench::locked();
+    b.choose(SHIPPED);
+    let start = b.mcu.now();
+    let changed = SHIPPED & !(1 << 23);
+    b.set(reg::OPTCR, changed | OPTSTRT);
+    // To the next step of 1 ms: the two words take 32 µs more.
+    assert_eq!(b.until_ready(start).as_ps() / 1_000_000_000, 401);
+    assert_eq!(b.get(reg::OPTCR), changed);
+    assert_eq!(b.reset().get(reg::OPTCR), changed | OPTLOCK);
+}
+
+/// A sector whose protection firmware takes off can be programmed once the
+/// option bytes are.
 #[test]
 fn a_sector_is_programmed_after_its_protection_is_taken_off() {
     let mut b = Bench::of(Config::new(device()).option("nWRP", 0));
@@ -633,7 +733,7 @@ fn other_changes_of_the_options_are_a_fault() {
         (config(), SHIPPED | SPRMOD, "PCROP"),
         (config(), SHIPPED & !(1 << 24), "a reserved bit of FLASH_OPTCR"),
         (config(), SHIPPED | 1 << 4, "a reserved bit of FLASH_OPTCR"),
-        (config(), SHIPPED & !(1 << 16) | OPTSTRT, "in the write that changes an option"),
+        (config(), SHIPPED | OPTSTRT | OPTLOCK, "in the write that locks it"),
     ] {
         let mut b = Bench::of(config);
         let text = b.choose(SHIPPED).refusal(reg::OPTCR, options);
@@ -742,7 +842,8 @@ fn psize_is_limited_by_the_supply() {
             assert!(text.contains("a PSIZE beyond what the supply voltage allows"), "{text}");
         }
     }
-    let text = bench(PG | X16 | X32).try_store(TARGET, Size::Word, 0).unwrap_err();
+    let x64 = sector_bits(2) | PSIZE;
+    let text = bench(x64).refusal(reg::CR, x64 | STRT);
     assert!(text.contains("external VPP"), "{text}");
 }
 
@@ -803,15 +904,12 @@ fn other_writes_are_a_fault() {
     }
     let text = b.mcu.write(TARGET, Size::Word, 0).unwrap_err().to_string();
     assert!(text.contains("by a debugger or a DMA"), "{text}");
-    for (address, cr, what) in [
-        (0x8000, PG | X32, "its addresses from 0"),
-        (TARGET, PG | SER | X32, "both PG and an erase"),
-    ] {
+    for (address, cr, what) in
+        [(0x8000, PG | X32, "its addresses from 0"), (TARGET, PG | MER | X32, "both PG and MER")]
+    {
         let text = bench(cr).try_store(address, Size::Word, 0).unwrap_err();
         assert!(text.contains(what), "{text}");
     }
-    let mut b = bench(PG | X32);
-    b.store(TARGET, Size::Word, 0);
-    let text = b.try_store(TARGET + 4, Size::Word, 0).unwrap_err();
-    assert!(text.contains("while FLASH_SR's BSY is set"), "{text}");
+    let text = bench(PG | PSIZE).try_store(TARGET, Size::Byte, 0).unwrap_err();
+    assert!(text.contains("a PSIZE of 64 bits"), "{text}");
 }
