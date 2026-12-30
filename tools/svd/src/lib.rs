@@ -26,11 +26,17 @@
 //! A scale such as `4k` is refused, as the specification does not say whether
 //! `k` is 1000 or 1024.
 //!
-//! Only what Microsim uses is read. Of the fields only the bits that they cover
-//! are, and enumerated values, access rights and vendor extensions are skipped.
-//! Arrays (`<dim>`), clusters and derived registers are refused with
-//! [`Error::Unsupported`] rather than skipped, so that no register goes missing
-//! unnoticed.
+//! Clusters and arrays (`<dim>`) of registers are flattened, so a peripheral
+//! has a plain list of registers. A register's name has the clusters it is in,
+//! outermost first, joined by underscores, and an array's index in the place
+//! of `%s` or `[%s]`: register `EEP` of cluster `CH[%s]` becomes `CH0_EEP`,
+//! `CH1_EEP` and so on.
+//!
+//! Only what Microsim uses is read. Fields, enumerated values, access rights
+//! and vendor extensions are skipped. Arrays of peripherals, arrays with an
+//! index of their own (`<dimIndex>`), and derived registers and clusters are
+//! refused with [`Error::Unsupported`] rather than skipped, so that no
+//! register goes missing unnoticed.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -113,7 +119,8 @@ pub struct Interrupt {
 /// One register of a peripheral, with what it inherits resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Register {
-    /// Such as `"USART_CR1"`.
+    /// Such as `"USART_CR1"`, or `"PSEL_TXD"` for `TXD` in the cluster
+    /// `PSEL`.
     pub name: String,
     pub description: Option<String>,
     /// From the peripheral's base address.
@@ -270,13 +277,22 @@ fn elements<'a, 'input>(
     node.children().filter(move |child| child.has_tag_name(name))
 }
 
-/// The register properties that the device, a peripheral and a register can
-/// each give, a lower level taking the place of a higher one.
+/// The register properties that the device, a peripheral, a cluster and a
+/// register can each give, a lower level taking the place of a higher one.
 #[derive(Clone, Copy, Default)]
 struct Properties {
     size: Option<u32>,
     reset_value: Option<u32>,
     reset_mask: Option<u32>,
+}
+
+/// Where a register or a cluster is: in the peripheral itself or in a cluster.
+#[derive(Clone, Default)]
+struct Place {
+    /// What goes before its name, such as `"CH0_"`.
+    prefix: String,
+    /// What its offset counts from, from the peripheral's base address.
+    offset: u32,
 }
 
 /// The document, for line numbers in errors.
@@ -409,7 +425,7 @@ impl<'a, 'input> Cx<'a, 'input> {
             .find(|&&p| self.optional_child(p, "addressBlock").is_some())
             .map_or(Vec::new(), |&p| elements(p, "addressBlock").collect());
         let registers = match lineage.iter().find_map(|&p| self.optional_child(p, "registers")) {
-            Some(registers) => self.registers(registers, properties)?,
+            Some(registers) => self.registers(registers, properties, &Place::default())?,
             None => Vec::new(),
         };
 
@@ -441,43 +457,107 @@ impl<'a, 'input> Cx<'a, 'input> {
         })
     }
 
+    /// The registers in `node`, a `<registers>` or a `<cluster>`, in the order
+    /// the file lists them, with those of its clusters.
     fn registers(
         self,
-        registers: Node<'a, 'input>,
+        node: Node<'a, 'input>,
         above: Properties,
+        place: &Place,
     ) -> Result<Vec<Register>, Error> {
-        self.refuse(registers, "cluster", "a cluster of registers")?;
-        elements(registers, "register").map(|register| self.register(register, above)).collect()
+        let mut registers = Vec::new();
+        for child in node.children() {
+            if child.has_tag_name("register") {
+                for (name, offset) in self.elements_of_array(child, place)? {
+                    registers.push(self.register(child, above, name, offset, place)?);
+                }
+            } else if child.has_tag_name("cluster") {
+                self.refuse(child, "alternateCluster", "an alternate cluster")?;
+                let properties = self.properties(child, above)?;
+                for (name, offset) in self.elements_of_array(child, place)? {
+                    let inner = Place { prefix: format!("{name}_"), offset };
+                    registers.extend(self.registers(child, properties, &inner)?);
+                }
+            }
+        }
+        Ok(registers)
     }
 
-    fn register(self, register: Node<'a, 'input>, above: Properties) -> Result<Register, Error> {
-        let name = self.text(register, "name")?;
-        self.refuse(register, "dim", "an array of registers (<dim>)")?;
-        if register.attribute("derivedFrom").is_some() {
-            return Err(Error::Unsupported {
-                what: "a derived register".into(),
-                line: self.line(register),
-            });
+    /// The full name and the offset of each element that `node` stands for, a
+    /// register or a cluster: one, or as many as its `<dim>` says.
+    fn elements_of_array(
+        self,
+        node: Node<'a, 'input>,
+        place: &Place,
+    ) -> Result<Vec<(String, u32)>, Error> {
+        let kind = node.tag_name().name();
+        let unsupported = |what: String| Error::Unsupported { what, line: self.line(node) };
+        if node.attribute("derivedFrom").is_some() {
+            return Err(unsupported(format!("a derived {kind}")));
         }
-        let properties = self.properties(register, above)?;
+        self.refuse(node, "dimIndex", "an array with an index of its own (<dimIndex>)")?;
+        let name = self.text(node, "name")?;
+        let first = self.number(node, "addressOffset")?;
+        let offset = |index: u32, increment: u32| {
+            index
+                .checked_mul(increment)
+                .and_then(|offset| offset.checked_add(first))
+                .and_then(|offset| offset.checked_add(place.offset))
+                .ok_or_else(|| unsupported(format!("{kind} {name}, at an offset beyond 32 bits,")))
+        };
+        let Some(count) = self.optional_number(node, "dim")? else {
+            return Ok(vec![(format!("{}{name}", place.prefix), offset(0, 0)?)]);
+        };
+        let increment = self.number(node, "dimIncrement")?;
+        let placeholder = if name.contains("[%s]") { "[%s]" } else { "%s" };
+        if !name.contains(placeholder) {
+            return Err(unsupported(format!("{kind} {name}, an array without %s in its name,")));
+        }
+        (0..count)
+            .map(|index| {
+                let name = name.replace(placeholder, &index.to_string());
+                Ok((format!("{}{name}", place.prefix), offset(index, increment)?))
+            })
+            .collect()
+    }
+
+    /// The register `node` describes, or one of them if it is an array, with
+    /// its full `name` and its `offset` from the peripheral's base address.
+    fn register(
+        self,
+        node: Node<'a, 'input>,
+        above: Properties,
+        name: String,
+        offset: u32,
+        place: &Place,
+    ) -> Result<Register, Error> {
+        // Its name would be that of a register in the same cluster or array.
+        if !place.prefix.is_empty() || self.optional_child(node, "dim").is_some() {
+            self.refuse(
+                node,
+                "alternateRegister",
+                "an alternate register in a cluster or an array",
+            )?;
+        }
+        let properties = self.properties(node, above)?;
         let resolved = |value: Option<u32>, element: &str| {
             value.ok_or_else(|| Error::Missing {
                 what: format!(
                     "<{element}> of register {name}, at the register, its peripheral or the device"
                 ),
-                line: self.line(register),
+                line: self.line(node),
             })
         };
         Ok(Register {
-            name: name.into(),
-            description: self.optional_text(register, "description").map(String::from),
-            offset: self.number(register, "addressOffset")?,
+            description: self.optional_text(node, "description").map(String::from),
+            offset,
             size: resolved(properties.size, "size")?,
             reset_value: resolved(properties.reset_value, "resetValue")?,
             reset_mask: resolved(properties.reset_mask, "resetMask")?,
-            bits: self.field_bits(register),
-            alternate_group: self.optional_text(register, "alternateGroup").map(String::from),
-            alternate_register: self.optional_text(register, "alternateRegister").map(String::from),
+            bits: self.field_bits(node),
+            alternate_group: self.optional_text(node, "alternateGroup").map(String::from),
+            alternate_register: self.optional_text(node, "alternateRegister").map(String::from),
+            name,
         })
     }
 

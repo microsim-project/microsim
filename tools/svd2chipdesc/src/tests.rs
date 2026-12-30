@@ -168,3 +168,32 @@ fn a_peripheral_without_its_kinds_interrupts_is_noted() {
         draft.notes
     );
 }
+
+/// An SVD whose UART0 and UARTE0 share a base address, as Nordic's do, and
+/// whose TIM1 has two interrupts, as ST's do.
+const SHARED: &str = r#"<device>
+  <name>SHARED</name>
+  <addressUnitBits>8</addressUnitBits>
+  <width>32</width>
+  <peripherals>
+    <peripheral><name>UART0</name><baseAddress>0x40002000</baseAddress>
+      <interrupt><name>UART0_UARTE0</name><value>2</value></interrupt></peripheral>
+    <peripheral><name>UARTE0</name><baseAddress>0x40002000</baseAddress>
+      <interrupt><name>UART0_UARTE0</name><value>2</value></interrupt></peripheral>
+    <peripheral><name>TIM1</name><baseAddress>0x40003000</baseAddress>
+      <interrupt><name>TIM1_BRK</name><value>3</value></interrupt>
+      <interrupt><name>TIM1_UARTE0</name><value>4</value></interrupt></peripheral>
+  </peripherals>
+</device>"#;
+
+#[test]
+fn an_interrupt_named_after_all_that_share_it_is_the_global_one() {
+    let device = microsim_svd::parse(SHARED).unwrap();
+    let names = |peripheral: &str| -> Vec<String> {
+        let svd = device.peripheral(peripheral).unwrap();
+        svd.interrupts.iter().map(|i| interrupt_name(&i.name, svd, &device)).collect()
+    };
+    assert_eq!(names("UART0"), ["global"]);
+    assert_eq!(names("UARTE0"), ["global"]);
+    assert_eq!(names("TIM1"), ["BRK", "UARTE0"]);
+}

@@ -343,32 +343,150 @@ fn two_peripherals_of_one_name_are_an_error() {
     assert_eq!(parse(&xml), Err(Error::Duplicate { peripheral: "USART2".into() }));
 }
 
+/// The registers of TIM14 as names and offsets, with `extra` after its CR1.
+fn timer_with(extra: &str) -> Result<Vec<(String, u32)>, Error> {
+    let xml = with(
+        SAMPLE,
+        "<register>\n          <name>TIM14_CNT</name>",
+        &format!("{extra}<register>\n          <name>TIM14_CNT</name>"),
+    );
+    let device = parse(&xml)?;
+    let timer = device.peripheral("TIM14").unwrap();
+    Ok(timer.registers.iter().map(|r| (r.name.clone(), r.offset)).collect())
+}
+
+fn named(registers: &[(&str, u32)]) -> Vec<(String, u32)> {
+    registers.iter().map(|&(name, offset)| (name.to_owned(), offset)).collect()
+}
+
+/// The specification, cluster: a cluster's registers count from its own offset,
+/// and clusters nest.
 #[test]
-fn arrays_clusters_and_derived_registers_are_refused() {
-    for (old, new, what) in [
-        (
-            "<name>GPIOA_IDR</name>",
-            "<dim>2</dim><dimIncrement>4</dimIncrement><name>GPIOA_IDR%s</name>",
-            "an array of registers",
-        ),
-        ("<name>TIM14</name>", "<dim>2</dim><name>TIM14</name>", "an array of peripherals"),
-        (
-            "<name>TIM14_CR1</name>",
-            "<name>TIM14_CR1</name></register><cluster><name>C</name></cluster><register>",
-            "a cluster",
-        ),
-        (
-            "<register>\n          <name>GPIOA_IDR</name>",
-            "<register derivedFrom=\"GPIOA_MODER\">\n          <name>GPIOA_IDR</name>",
-            "a derived register",
-        ),
-    ] {
-        let xml = with(SAMPLE, old, new);
-        assert!(
-            matches!(parse(&xml), Err(Error::Unsupported { what: refused, .. }) if refused.starts_with(what)),
-            "{what}"
+fn registers_of_a_cluster_are_named_after_it_and_count_from_its_offset() {
+    let registers = timer_with(
+        "<cluster><name>PSEL</name><addressOffset>0x8</addressOffset>
+           <register><name>TXD</name><addressOffset>0x4</addressOffset></register>
+           <cluster><name>IN</name><addressOffset>0x8</addressOffset>
+             <register><name>RXD</name><addressOffset>0x4</addressOffset></register>
+           </cluster>
+         </cluster>",
+    );
+    assert_eq!(
+        registers.unwrap(),
+        named(&[("TIM14_CR1", 0), ("PSEL_TXD", 0xC), ("PSEL_IN_RXD", 0x14), ("TIM14_CNT", 0x24)])
+    );
+}
+
+/// The specification, dimElementGroup: `%s` or `[%s]` in the name stands for
+/// the index, and each element is `<dimIncrement>` after the one before.
+#[test]
+fn an_array_of_registers_becomes_a_register_for_each_index() {
+    for name in ["CC[%s]", "CC%s"] {
+        let registers = timer_with(&format!(
+            "<register><dim>3</dim><dimIncrement>4</dimIncrement><name>{name}</name>
+             <addressOffset>0x10</addressOffset></register>"
+        ));
+        assert_eq!(
+            registers.unwrap(),
+            named(&[
+                ("TIM14_CR1", 0),
+                ("CC0", 0x10),
+                ("CC1", 0x14),
+                ("CC2", 0x18),
+                ("TIM14_CNT", 0x24)
+            ]),
+            "{name}"
         );
     }
+}
+
+#[test]
+fn an_array_of_clusters_repeats_its_registers_and_arrays() {
+    let registers = timer_with(
+        "<cluster><dim>2</dim><dimIncrement>0x20</dimIncrement><name>CH[%s]</name>
+           <addressOffset>0x100</addressOffset>
+           <register><name>EEP</name><addressOffset>0</addressOffset></register>
+           <register><dim>0x2</dim><dimIncrement>4</dimIncrement><name>TEP[%s]</name>
+             <addressOffset>4</addressOffset></register>
+         </cluster>",
+    );
+    assert_eq!(
+        registers.unwrap(),
+        named(&[
+            ("TIM14_CR1", 0),
+            ("CH0_EEP", 0x100),
+            ("CH0_TEP0", 0x104),
+            ("CH0_TEP1", 0x108),
+            ("CH1_EEP", 0x120),
+            ("CH1_TEP0", 0x124),
+            ("CH1_TEP1", 0x128),
+            ("TIM14_CNT", 0x24)
+        ])
+    );
+}
+
+#[test]
+fn a_register_takes_what_it_does_not_give_from_its_cluster_before_the_peripheral() {
+    let xml = with(
+        SAMPLE,
+        "<register>\n          <name>TIM14_CNT</name>",
+        "<cluster><name>C</name><addressOffset>8</addressOffset><resetValue>7</resetValue>
+           <register><name>R</name><addressOffset>0</addressOffset></register>
+         </cluster><register>\n          <name>TIM14_CNT</name>",
+    );
+    let device = parse(&xml).unwrap();
+    let register = device.peripheral("TIM14").unwrap().register("C_R").unwrap();
+    assert_eq!((register.size, register.reset_value, register.reset_mask), (16, 7, 0xFFFF));
+}
+
+#[test]
+fn what_cannot_be_flattened_is_refused() {
+    let register =
+        |inner: &str| format!("<register>{inner}<addressOffset>0x10</addressOffset></register>");
+    for (extra, what) in [
+        (
+            register(
+                "<dim>2</dim><dimIncrement>4</dimIncrement><dimIndex>A,B</dimIndex>\
+                 <name>R%s</name>",
+            ),
+            "an array with an index of its own",
+        ),
+        (
+            register("<dim>2</dim><dimIncrement>4</dimIncrement><name>R</name>"),
+            "register R, an array without %s",
+        ),
+        (
+            register("<dim>2</dim><dimIncrement>0xFFFFFFFF</dimIncrement><name>R%s</name>"),
+            "register R%s, at an offset beyond 32 bits",
+        ),
+        (
+            "<register derivedFrom=\"TIM14_CR1\"><name>R</name></register>".into(),
+            "a derived register",
+        ),
+        ("<cluster derivedFrom=\"C\"><name>D</name></cluster>".into(), "a derived cluster"),
+        (
+            "<cluster><name>D</name><alternateCluster>C</alternateCluster></cluster>".into(),
+            "an alternate cluster",
+        ),
+        (
+            format!(
+                "<cluster><name>C</name><addressOffset>0</addressOffset>{}</cluster>",
+                register("<name>R</name><alternateRegister>S</alternateRegister>")
+            ),
+            "an alternate register in a cluster",
+        ),
+    ] {
+        let result = timer_with(&extra);
+        assert!(
+            matches!(&result, Err(Error::Unsupported { what: refused, .. }) if refused.starts_with(what)),
+            "{what}: {result:?}"
+        );
+    }
+    let xml = with(SAMPLE, "<name>TIM14</name>", "<dim>2</dim><name>TIM14</name>");
+    assert!(matches!(
+        parse(&xml),
+        Err(Error::Unsupported { what, .. }) if what.starts_with("an array of peripherals")
+    ));
 }
 
 #[test]

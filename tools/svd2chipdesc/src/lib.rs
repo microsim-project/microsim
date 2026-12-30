@@ -81,7 +81,7 @@ pub fn draft(svd: &Device, source: &str) -> Result<Draft, Error> {
         most_common(svd.peripherals.iter().flat_map(|p| &p.registers).map(|r| r.size))
             .unwrap_or(32);
     let peripherals: Vec<Peripheral> =
-        svd.peripherals.iter().map(describe).collect::<Result<_, _>>()?;
+        svd.peripherals.iter().map(|p| describe(p, svd)).collect::<Result<_, _>>()?;
 
     // Kinds: by group, then by register layout.
     let mut kinds: BTreeMap<String, Vec<&Peripheral>> = BTreeMap::new();
@@ -151,7 +151,10 @@ fn most_common(values: impl Iterator<Item = u32>) -> Option<u32> {
 }
 
 /// A peripheral's registers and interrupts, named as in a kind file.
-fn describe(svd: &microsim_svd::Peripheral) -> Result<Peripheral<'_>, Error> {
+fn describe<'a>(
+    svd: &'a microsim_svd::Peripheral,
+    device: &Device,
+) -> Result<Peripheral<'a>, Error> {
     let group = svd.group_name.clone().unwrap_or_else(|| svd.name.clone());
     let short = |name: &str| strip_prefix(name, &svd.name, &group).to_owned();
 
@@ -200,16 +203,29 @@ fn describe(svd: &microsim_svd::Peripheral) -> Result<Peripheral<'_>, Error> {
     let interrupts = svd
         .interrupts
         .iter()
-        .map(|interrupt| {
-            let name = match interrupt.name.strip_prefix(&svd.name[..]) {
-                Some("") => "global".to_owned(),
-                Some(rest) if rest.starts_with('_') => rest[1..].to_owned(),
-                _ => interrupt.name.clone(),
-            };
-            (name, interrupt.value)
-        })
+        .map(|interrupt| (interrupt_name(&interrupt.name, svd, device), interrupt.value))
         .collect();
     Ok(Peripheral { svd, group, registers, interrupts })
+}
+
+/// The name in its kind of the interrupt that the SVD calls `name`.
+///
+/// `global` is one named after the peripheral, as `USART2`, or its only one
+/// if it is named after all the peripherals that share it, as Nordic's
+/// `UART0_UARTE0`. Another one loses the peripheral's name in front, as `BRK`
+/// of `TIM1_BRK`.
+fn interrupt_name(name: &str, peripheral: &microsim_svd::Peripheral, device: &Device) -> String {
+    let own = &peripheral.name[..];
+    let shared = peripheral.interrupts.len() == 1
+        && name.split('_').any(|part| part == own)
+        && name.split('_').all(|part| device.peripheral(part).is_some());
+    if name == own || shared {
+        return "global".to_owned();
+    }
+    match name.strip_prefix(own).and_then(|rest| rest.strip_prefix('_')) {
+        Some(rest) => rest.to_owned(),
+        None => name.to_owned(),
+    }
 }
 
 /// A register's name without the peripheral's or the group's name and an
