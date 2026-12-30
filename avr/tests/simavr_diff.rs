@@ -261,7 +261,8 @@ impl Rng {
     }
 }
 
-/// Instructions that are safe with any operands: `(base, operand bit mask)`.
+/// Instructions that are safe with any operands on every chip:
+/// `(base, operand bit mask)`.
 const SAFE_FORMS: &[(u16, u16)] = &[
     (0x0400, 0x03FF), // cpc
     (0x0800, 0x03FF), // sbc
@@ -273,7 +274,6 @@ const SAFE_FORMS: &[(u16, u16)] = &[
     (0x2400, 0x03FF), // eor
     (0x2800, 0x03FF), // or
     (0x2C00, 0x03FF), // mov
-    (0x9C00, 0x03FF), // mul
     (0x1000, 0x03FF), // cpse
     (0x3000, 0x0FFF), // cpi
     (0x4000, 0x0FFF), // sbci
@@ -291,8 +291,6 @@ const SAFE_FORMS: &[(u16, u16)] = &[
     (0x9407, 0x01F0), // ror
     (0x940A, 0x01F0), // dec
     (0x0100, 0x00FF), // movw
-    (0x0200, 0x00FF), // muls
-    (0x0300, 0x00FF), // mulsu, fmul, fmuls, fmulsu
     (0x9600, 0x00FF), // adiw
     (0x9700, 0x00FF), // sbiw
     (0x9408, 0x00F0), // bset and bclr
@@ -300,19 +298,54 @@ const SAFE_FORMS: &[(u16, u16)] = &[
     (0xFA00, 0x01F7), // bst
     (0xFC00, 0x01F7), // sbrc
     (0xFE00, 0x01F7), // sbrs
-    (0x98F0, 0x0007), // cbi GPIOR0
-    (0x99F0, 0x0007), // sbic GPIOR0
-    (0x9AF0, 0x0007), // sbi GPIOR0
-    (0x9BF0, 0x0007), // sbis GPIOR0
-    (0xB01E, 0x01F0), // in  Rd, GPIOR0
-    (0xB81E, 0x01F0), // out GPIOR0, Rr
-    (0xB02A, 0x01F0), // in  Rd, GPIOR1
-    (0xB82A, 0x01F0), // out GPIOR1, Rr
-    (0xB03F, 0x01F0), // in  Rd, SREG
-    (0xB83F, 0x01F0), // out SREG, Rr
     (0xF000, 0x0007), // brbs with offset 0
     (0xF400, 0x0007), // brbc with offset 0
 ];
+
+/// The multiplications, which the ATtiny do not have.
+const MULTIPLICATIONS: &[(u16, u16)] = &[
+    (0x9C00, 0x03FF), // mul
+    (0x0200, 0x00FF), // muls
+    (0x0300, 0x00FF), // mulsu, fmul, fmuls, fmulsu
+];
+
+/// CBI, SBIC, SBI and SBIS on any bit of the register at I/O address `io`.
+fn bit_forms(io: u16) -> [(u16, u16); 4] {
+    [0x9800, 0x9900, 0x9A00, 0x9B00].map(|base| (base | (io << 3), 0x0007))
+}
+
+/// IN and OUT with any register and the one at I/O address `io`.
+fn io_forms(io: u16) -> [(u16, u16); 2] {
+    let address = ((io & 0x30) << 5) | (io & 0x0F);
+    [(0xB000 | address, 0x01F0), (0xB800 | address, 0x01F0)]
+}
+
+/// What a random program may use on a chip.
+struct Safe {
+    /// Instructions with their operand bits.
+    forms: Vec<(u16, u16)>,
+    /// Where LDS and STS go. A short forward jump can land on their address
+    /// word, so each address must decode as a harmless instruction too.
+    data: std::ops::Range<u16>,
+    /// Where the stack starts.
+    stack: u16,
+}
+
+impl Safe {
+    /// On the ATmega328P, where the data addresses decode as MOVW,
+    /// multiplications, CPC and SBC.
+    fn atmega328p() -> Safe {
+        let forms = [
+            SAFE_FORMS,
+            MULTIPLICATIONS,
+            &bit_forms(0x1E), // GPIOR0
+            &io_forms(0x1E),
+            &io_forms(0x2A), // GPIOR1
+            &io_forms(0x3F), // SREG
+        ];
+        Safe { forms: forms.concat(), data: 0x0100..0x0900, stack: 0x0500 }
+    }
+}
 
 /// A random program: straight-line code with skips, short forward branches,
 /// pushes and pops, and direct loads and stores into RAM.
@@ -320,14 +353,11 @@ const SAFE_FORMS: &[(u16, u16)] = &[
 /// The stack starts in the middle of RAM. Pushes and pops are not balanced,
 /// because either can be skipped at run time, so the stack pointer drifts a
 /// little in both directions.
-///
-/// Short forward jumps can land on the address word of LDS or STS. That word
-/// is a RAM address between 0x0100 and 0x08FF, which decodes as a harmless
-/// MOVW, multiply, CPC or SBC.
-fn random_program(seed: u64, instructions: usize) -> Vec<u16> {
+fn random_program(safe: &Safe, seed: u64, instructions: usize) -> Vec<u16> {
     let mut rng = Rng(seed);
-    // ldi r16, 0x05; out SPH, r16; ldi r16, 0x00; out SPL, r16
-    let mut words = vec![0xE005, 0xBF0E, 0xE000, 0xBF0D];
+    // ldi r16, high; out SPH, r16; ldi r16, low; out SPL, r16
+    let ldi_r16 = |value: u16| 0xE000 | ((value & 0xF0) << 4) | (value & 0x0F);
+    let mut words = vec![ldi_r16(safe.stack >> 8), 0xBF0E, ldi_r16(safe.stack & 0xFF), 0xBF0D];
     for _ in 0..instructions {
         let reg = (rng.below(32) as u16) << 4;
         match rng.below(40) {
@@ -336,7 +366,7 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u16> {
             2 | 3 => {
                 let base = if rng.below(2) == 0 { 0x9000 } else { 0x9200 }; // lds or sts
                 words.push(base | reg);
-                words.push(0x0100 + rng.below(0x0800) as u16);
+                words.push(safe.data.start + rng.below(safe.data.len() as u32) as u16);
             }
             4 => {
                 // Conditional branch or rjmp, one to three words forward.
@@ -348,7 +378,7 @@ fn random_program(seed: u64, instructions: usize) -> Vec<u16> {
                 });
             }
             _ => {
-                let (base, mask) = SAFE_FORMS[rng.below(SAFE_FORMS.len() as u32) as usize];
+                let (base, mask) = safe.forms[rng.below(safe.forms.len() as u32) as usize];
                 words.push(base | (rng.next() as u16 & mask));
             }
         }
@@ -366,15 +396,13 @@ fn random_instruction_streams_run_as_on_simavr() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let mut total = 0;
     for seed in 1..=40u64 {
-        let words = random_program(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 12_000);
+        let words =
+            random_program(&Safe::atmega328p(), seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), 12_000);
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         let path = dir.join(format!("simavr-random-{seed}.bin"));
         std::fs::write(&path, &bytes).unwrap();
 
         let mut mcu = crystal_16mhz();
-        // Random instructions touch random I/O registers, which simavr
-        // treats as memory when it has no model for them.
-        mcu.mem.unmodelled_io_as_memory();
         mcu.mem.flash_load(0, &bytes).unwrap();
         let steps = compare(mcu, &path, u64::MAX);
         assert!(steps > 6_000, "seed {seed} ended after only {steps} instructions");
