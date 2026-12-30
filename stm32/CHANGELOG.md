@@ -129,6 +129,9 @@ What changes for users of `microsim-stm32`.
   being set. With OVER8, a start bit may have one high sample, which was a fault.
 - STM32F411: an I2C that receives with POS set acknowledges the first byte
   whatever ACK is, as measured on a chip.
+- STM32F411: the write to SPI_CR1 that clears MODF does not set SPE or MSTR, and
+  an SCK that runs while an SPI target is not selected leaves its CRC alone,
+  which made the next frame a fault. Both were measured on a chip.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

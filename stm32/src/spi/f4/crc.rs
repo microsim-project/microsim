@@ -11,22 +11,24 @@
 //! the last of its items to SPI_DR has the same done (section 29.3.13.3).
 //!
 //! On the STM32F4 it works in the receive-only modes and the bidirectional ones
-//! too, and an SCK that runs while a target is not selected or not enabled
-//! disturbs its CRC (RM0383 rev 4 section 20.3.6). The frame after that is a
-//! fault, unless CRCEN is cleared and set before it.
+//! too, and an SCK that runs while a target is not enabled disturbs its CRC
+//! (RM0383 rev 4 section 20.3.6). The frame after that is a fault, unless CRCEN
+//! is cleared and set before it. The section has it so with NSS high too, but
+//! on an STM32F411RET6 a frame that an enabled target was not selected for left
+//! its CRC alone.
 //!
 //! The model clears CRCNEXT as the CRC's frame starts, which the manual does
-//! not say. Section 29.3.13.2 has the CRC follow the frame "currently
-//! processed", and section 29.5.1 has CRCNEXT set after "the last data is
-//! written". They agree with TXFIFO empty.
+//! not say. On that chip it was clear within a bit of the start. Section
+//! 29.3.13.2 has the CRC follow the frame "currently processed", and section
+//! 29.5.1 has CRCNEXT set after "the last data is written". They agree with
+//! TXFIFO empty.
 //!
 //! A fault: CRCEN with LSBFIRST, of which the section does not say what order
 //! it gives the CRC, and on the PY32F040 an even polynomial, and CRCEN with
 //! BIDIMODE or RXONLY, as it "can only be used in full duplex mode". A read of
 //! the CRC with BSY set is a finding, as it "will likely read an incorrect
 //! value".
-// TODO: check on hardware when CRCNEXT clears, and what the CRC is with
-// LSBFIRST.
+// TODO: check on hardware what the CRC is with LSBFIRST.
 
 use microsim_core::sim::Time;
 
@@ -44,8 +46,8 @@ pub(super) struct Crc {
     pub(super) after_dma: bool,
     /// The frame under way is the CRC's.
     pub(super) in_frame: bool,
-    /// SCK has disturbed the CRC of a target, on the STM32F4, and up to when
-    /// that has been looked for.
+    /// SCK has disturbed the CRC of a target without SPE, on the STM32F4, and
+    /// up to when that has been looked for.
     pub(super) disturbed: bool,
     pub(super) watched: Time,
 }

@@ -186,16 +186,19 @@
 //!   receives after RXNE rises and before SCK captures the next bit (section
 //!   2.11.1), making a controller of a receive-only target without SPE (section
 //!   2.11.2), and CRCEN with an even polynomial (section 2.11.3).
+//! - The write to SPI_CR1 that clears MODF sets neither SPE nor MSTR. The next
+//!   may, as on an STM32F411RET6.
 //! - Any access with the clock off in RCC is a fault.
 //! - The I2S registers are there, but I2SMOD is a fault. So is TI mode, FRF.
 //!
 //! Not in the model, from ES0287 rev 6: the last bit that a controller loses if
 //! the pad of SCK is slow for PCLK (section 2.11.4), and the BSY of a target
 //! that at times stays set (section 2.11.5).
-// TODO: check on hardware on the STM32F411: when CRCNEXT clears, that SPI_DR
-// takes a byte with frames of 16 bits and what it sends then, what SPI_DR reads
-// before a first frame, and for how long clearing SPE keeps the next frame of a
-// receive-only controller from starting.
+//!
+//! On an STM32F411RET6, clearing SPE at any time in a frame of a receive-only
+//! controller kept the next one from starting, as the model has it.
+// TODO: check on hardware on the STM32F411 what SPI_DR reads before a first
+// frame.
 //!
 //! No document says what a PY32's register does with the clock off in RCC.
 //! Puya's HAL clears bits in SPI_CR1 or SPI_I2SCFGR, as it deinitialises an SPI
@@ -388,7 +391,7 @@ pub struct Traits {
     /// It has the CRC.
     pub has_crc: bool,
     /// The CRC is as RM0383 has it: it works in every direction, and SCK
-    /// disturbs that of a target that is not selected or not enabled.
+    /// disturbs that of a target that is not enabled.
     pub has_f4_crc: bool,
     /// It has the registers of I2S mode.
     pub has_i2s: bool,
@@ -398,6 +401,8 @@ pub struct Traits {
     pub request: Option<fn(&str, &str) -> u32>,
     /// The errata of ES0287 rev 6 section 2.11 hold.
     pub has_es0287: bool,
+    /// Whether the write to SPI_CR1 that clears MODF does not set SPE and MSTR.
+    pub modf_blocks_its_clear: bool,
     /// The warnings of Puya's application note AN1034E V1.7 section 12 hold.
     pub has_an1034: bool,
     /// What Puya's application note AN1065 V1.6 section 8 says of a target with
@@ -455,6 +460,7 @@ const TRAITS: Traits = Traits {
     models_i2s: false,
     request: None,
     has_es0287: true,
+    modf_blocks_its_clear: true,
     has_an1034: false,
     has_an1065: false,
 };
@@ -1463,10 +1469,9 @@ impl Regs {
         }
         let mut value = value;
         if self.modf {
-            if self.modf_seen {
-                self.modf = false;
-                self.modf_seen = false;
-            } else {
+            let clears = std::mem::take(&mut self.modf_seen);
+            self.modf = !clears;
+            if !clears || self.traits.modf_blocks_its_clear {
                 // Section 27.3.11.1: "hardware does not allow the SPE and MSTR
                 // bits to be set while the MODF bit is set".
                 value &= !(SPE | MSTR);

@@ -701,35 +701,75 @@ fn an_even_polynomial_is_a_finding_with_crcen() {
 }
 
 /// RM0383 rev 4 section 20.3.6: "the CRC is sensitive to the SCK slave input
-/// clock as soon as CRCEN is set, and this, whatever the value of the SPE bit",
-/// and "even if a high level is applied on the NSS pin". Clearing CRCEN and
-/// setting it again clears the CRC.
+/// clock as soon as CRCEN is set, and this, whatever the value of the SPE bit".
+/// Clearing CRCEN and setting it again clears the CRC.
 #[test]
-fn an_sck_that_a_target_does_not_follow_disturbs_its_crc() {
-    for enabled in [false, true] {
-        for clears in [false, true] {
-            let mut t = Target::new(RXONLY | CRCEN);
-            if !enabled {
-                t.b.set(reg::CR1, RXONLY | CRCEN);
-            }
-            t.clock(0xA5);
-            t.b.wait(2 * FRAME).set(reg::CR1, RXONLY | CRCEN);
-            if clears {
-                t.b.set(reg::CR1, 0);
-            }
-            t.b.set(reg::CR1, RXONLY | CRCEN).set(reg::CR1, RXONLY | CRCEN | SPE);
-            t.select();
-            t.clock(0);
-            let time = t.b.mcu.time_of_cycle(t.b.now() + 2 * FRAME);
-            let ran = t.b.mcu.advance_to(time);
-            if clears {
-                assert_eq!((ran, t.b.get(reg::RXCRCR)), (Ok(Stop::Deadline), 0));
-            } else {
-                let text = ran.unwrap_err().to_string();
-                assert!(text.contains("whose CRC counts an SCK"), "{text}");
-            }
+fn an_sck_that_a_target_without_spe_does_not_follow_disturbs_its_crc() {
+    for clears in [false, true] {
+        let mut t = Target::new(RXONLY | CRCEN);
+        t.b.set(reg::CR1, RXONLY | CRCEN);
+        t.clock(0xA5);
+        t.b.wait(2 * FRAME);
+        if clears {
+            t.b.set(reg::CR1, 0);
+        }
+        t.b.set(reg::CR1, RXONLY | CRCEN).set(reg::CR1, RXONLY | CRCEN | SPE);
+        t.select();
+        t.clock(0);
+        let time = t.b.mcu.time_of_cycle(t.b.now() + 2 * FRAME);
+        let ran = t.b.mcu.advance_to(time);
+        if clears {
+            assert_eq!((ran, t.b.get(reg::RXCRCR)), (Ok(Stop::Deadline), 0));
+        } else {
+            let text = ran.unwrap_err().to_string();
+            assert!(text.contains("whose CRC counts an SCK"), "{text}");
         }
     }
+}
+
+/// An SCK that runs while an enabled target is not selected leaves its CRC
+/// alone.
+///
+/// RM0383 rev 4 section 20.3.6 has the CRC calculated "even if a high level is
+/// applied on the NSS pin". An STM32F411RET6 kept SPI_RXCRCR at 0 over a frame
+/// with SSI high, and had the CRC of the next frame alone after it. That of 3Ch
+/// is B4h.
+#[test]
+fn an_sck_for_another_target_leaves_the_crc_alone() {
+    let mut t = Target::new(RXONLY | CRCEN);
+    t.clock(0xA5);
+    t.b.wait(2 * FRAME);
+    assert_eq!(t.b.get(reg::RXCRCR), 0);
+    t.select();
+    t.clock(0x3C);
+    t.b.wait(2 * FRAME);
+    assert_eq!((t.b.get(reg::RXCRCR), t.b.get(reg::DR)), (0xB4, 0x3C));
+}
+
+/// A low NSS makes a mode fault, which clears SPE and MSTR. A read of SPI_SR
+/// and then a write to SPI_CR1 clears MODF, and that write sets neither bit.
+/// The next one does, with NSS high again.
+///
+/// RM0383 rev 4 section 20.3.10: "The SPE and MSTR bits can be restored to
+/// their original state after this clearing sequence." An STM32F411RET6 does
+/// not set them in it, here with NSS still low.
+#[test]
+fn the_write_that_clears_modf_sets_neither_spe_nor_mstr() {
+    let mut b = Bench::spi1();
+    alternate(&mut b.mcu, NSS, 5);
+    let nss = b.mcu.pad(NSS).unwrap();
+    let nss = b.hold(nss, Drive::High);
+    let on = 5 << 3 | MSTR | SPE;
+    b.wait(4).set(reg::CR1, on);
+    assert_eq!((b.get(reg::SR) & MODF, b.get(reg::CR1)), (0, on));
+    b.mcu.drive(nss, Drive::Low);
+    b.wait(4);
+    assert_eq!((b.get(reg::SR) & MODF, b.get(reg::CR1)), (MODF, 5 << 3));
+    b.set(reg::CR1, on);
+    assert_eq!((b.get(reg::SR) & MODF, b.get(reg::CR1)), (0, 5 << 3));
+    b.mcu.drive(nss, Drive::High);
+    b.wait(4).set(reg::CR1, on);
+    assert_eq!((b.get(reg::SR) & MODF, b.get(reg::CR1)), (0, on));
 }
 
 /// RM0383 rev 4 section 20.5.2: bits 3 and 8 to 15 of SPI_CR2 are reserved. FRF

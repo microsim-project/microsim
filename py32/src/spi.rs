@@ -82,6 +82,7 @@ const F030: Traits = Traits {
     models_i2s: true,
     request: Some(dma::request),
     has_es0287: false,
+    modf_blocks_its_clear: false,
     has_an1034: false,
     has_an1065: true,
 };

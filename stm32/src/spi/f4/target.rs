@@ -197,8 +197,6 @@ impl Regs {
         for Change { time, from, to } in changes {
             self.target.sck = to;
             if !self.target.selected {
-                let edge = is_edge(&Change { time, from, to });
-                self.crc.disturbed |= self.traits.has_f4_crc && self.cr1 & CRCEN != 0 && edge;
                 continue;
             }
             if self.in_stop(time, cx) {
