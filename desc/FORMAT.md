@@ -256,7 +256,11 @@ ATmega2560-16AU = { package = "100A", supply = { VCC = { minimum = "4.5 V" } }, 
 # have where they differ. repeat, which needs base and size, says that the
 # registers repeat through the block every so many bytes, as where a board
 # decodes only some address lines: a W65C22 that sees A0 to A3 and is selected
-# for 0x6000 to 0x7FFF has repeat = 0x10. clock is the frequency in hertz of a
+# for 0x6000 to 0x7FFF has repeat = 0x10. shares names the first of several
+# peripherals that have the same base and share their addresses, of which a
+# program uses one at a time, as the nRF52840's UARTE0 has shares = "UART0".
+# Registers of theirs may be at the same address, which is an error otherwise.
+# clock is the frequency in hertz of a
 # clock of the peripheral's own, apart from the chip's, such as the crystal on
 # a W65C51N's XTLI: clock = 1_843_200. An interrupt that wakes the chip from
 # some of the family's sleep modes is a table with its number and those

@@ -1026,6 +1026,42 @@ fn overlapping_blocks_are_refused() {
     assert!(message.contains("GPIOA's block and GPIOB's block overlap"), "{message}");
 }
 
+/// GPIOB of the sample, at `base` and sharing `shares`.
+fn sharing(base: &str, shares: &str) -> String {
+    let old = "[peripheral.GPIOB]\nkind = \"gpio\"\nbase = 0x5000_0400\n";
+    let new = format!("[peripheral.GPIOB]\nkind = \"gpio\"\nbase = {base}\nshares = {shares:?}\n");
+    with(ARM_CHIP, old, &new)
+}
+
+#[test]
+fn peripherals_that_share_their_addresses_may_overlap() {
+    let chip = load(ARM_FAMILY, &arm_kinds(), &sharing("0x5000_0000", "GPIOA")).unwrap();
+    let [a, b] = ["GPIOA", "GPIOB"].map(|name| chip.peripheral(name).unwrap());
+    assert_eq!((a.shares.as_deref(), b.shares.as_deref()), (None, Some("GPIOA")));
+    assert_eq!(a.registers[0].address, b.registers[0].address);
+}
+
+#[test]
+fn a_peripheral_that_shares_still_overlaps_no_other() {
+    // USART2 is moved onto the two that share.
+    let text = sharing("0x5000_0000", "GPIOA");
+    let text = with(&text, "base = 0x4000_4400", "base = 0x5000_0000");
+    let error = load(ARM_FAMILY, &arm_kinds(), &text).unwrap_err();
+    assert!(error.message.contains("USART2's block overlap"), "{}", error.message);
+}
+
+#[test]
+fn a_peripheral_shares_only_the_first_at_its_base() {
+    for (base, shares, message) in [
+        ("0x5000_0400", "GPIOA", "GPIOB shares GPIOA, which is at another base"),
+        ("0x5000_0000", "GPIOC", "GPIOB shares GPIOC, which the chip does not have"),
+        ("0x5000_0000", "GPIOB", "GPIOB shares GPIOB, which is not the first of those that share"),
+    ] {
+        let error = load(ARM_FAMILY, &arm_kinds(), &sharing(base, shares)).unwrap_err();
+        assert_eq!(error.message, message);
+    }
+}
+
 #[test]
 fn a_register_outside_its_block_is_refused() {
     let message = arm_error("base = 0x4002_1000\nsize = 0x400", "base = 0x4002_1000\nsize = 0x40");

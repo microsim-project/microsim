@@ -6,6 +6,9 @@ What changes for users of `microsim-desc`.
 
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0.
+- Breaking: `Peripheral` has a new field, `shares`, which a peripheral in a chip
+  file may give: the peripheral at the same base address whose addresses it
+  shares, so that their registers may overlap.
 - Needs Rust 1.95 or later. It was 1.91.
 
 ## 0.2.0

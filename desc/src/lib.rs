@@ -512,6 +512,9 @@ pub struct Peripheral {
     /// copy to the next. A board that decodes only some of the address
     /// lines sees a peripheral's registers many times over.
     pub repeat: Option<u32>,
+    /// The peripheral whose addresses this one shares, such as `"UART0"` for
+    /// Nordic's UARTE0. Their registers may be at the same addresses.
+    pub shares: Option<String>,
     /// The frequency in hertz of a clock of the peripheral's own, apart
     /// from the chip's, such as the crystal on a W65C51N's XTLI.
     pub clock: Option<u64>,
@@ -1483,6 +1486,7 @@ impl Loader<'_> {
             outputs,
             parameters,
         };
+        check_shares(&chip)?;
         check_overlaps(&chip)?;
         gates_check(&chip)?;
         Ok(chip)
@@ -1656,6 +1660,7 @@ impl Loader<'_> {
             base: peripheral.base,
             size: peripheral.size,
             repeat: peripheral.repeat,
+            shares: peripheral.shares.clone(),
             clock: peripheral.clock,
             interrupts,
             gate,
@@ -2437,12 +2442,35 @@ fn gates_check(chip: &Chip) -> Result<(), Error> {
     Ok(())
 }
 
-/// Refuse registers, and peripherals' blocks, that overlap.
+/// Refuse a peripheral that shares the addresses of one that is not at its
+/// base address, or that shares another's itself.
+fn check_shares(chip: &Chip) -> Result<(), Error> {
+    for peripheral in &chip.peripherals {
+        let (name, Some(shares)) = (&peripheral.name, &peripheral.shares) else { continue };
+        let Some(other) = chip.peripheral(shares) else {
+            return invalid(CHIP, format!("{name} shares {shares}, which the chip does not have"));
+        };
+        if other.shares.is_some() || shares == name {
+            return invalid(
+                CHIP,
+                format!("{name} shares {shares}, which is not the first of those that share"),
+            );
+        }
+        if peripheral.base.is_none() || peripheral.base != other.base {
+            return invalid(CHIP, format!("{name} shares {shares}, which is at another base"));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse registers, and peripherals' blocks, that overlap, but for those of
+/// peripherals that share their addresses.
 fn check_overlaps(chip: &Chip) -> Result<(), Error> {
     let mut ranges = Vec::new();
     for peripheral in &chip.peripherals {
         if let (Some(base), Some(size)) = (peripheral.base, peripheral.size) {
-            ranges.push(Range::new(base, size, format!("{}'s block", peripheral.name)));
+            let range = Range::new(base, size, format!("{}'s block", peripheral.name));
+            ranges.push(range.of(peripheral));
         }
     }
     check_disjoint(ranges)?;
@@ -2450,7 +2478,7 @@ fn check_overlaps(chip: &Chip) -> Result<(), Error> {
     for peripheral in &chip.peripherals {
         for register in &peripheral.registers {
             let name = format!("{}.{}", peripheral.name, register.name);
-            ranges.push(Range::new(register.address, register.size / 8, name));
+            ranges.push(Range::new(register.address, register.size / 8, name).of(peripheral));
         }
     }
     for shared in &chip.shared {
@@ -2462,24 +2490,50 @@ fn check_overlaps(chip: &Chip) -> Result<(), Error> {
 
 /// Addresses from `start` up to `end`, for what `name` says.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct Range {
+struct Range<'a> {
     start: u64,
     end: u64,
     name: String,
+    /// The peripheral it is of, and the first of those that share its
+    /// addresses, if it is a peripheral's.
+    owner: Option<(&'a str, &'a str)>,
 }
 
-impl Range {
-    fn new(start: u32, size: u32, name: String) -> Range {
-        Range { start: start.into(), end: u64::from(start) + u64::from(size), name }
+impl<'a> Range<'a> {
+    fn new(start: u32, size: u32, name: String) -> Range<'a> {
+        let end = u64::from(start) + u64::from(size);
+        Range { start: start.into(), end, name, owner: None }
+    }
+
+    /// The same range, of `peripheral`.
+    fn of(self, peripheral: &'a Peripheral) -> Range<'a> {
+        let name = &peripheral.name[..];
+        let first = peripheral.shares.as_deref().unwrap_or(name);
+        Range { owner: Some((name, first)), ..self }
+    }
+
+    /// Whether the range and `other` may overlap, as they are of two
+    /// peripherals that share their addresses.
+    fn may_overlap(&self, other: &Range) -> bool {
+        match (self.owner, other.owner) {
+            (Some((name, first)), Some((other, others_first))) => {
+                name != other && first == others_first
+            }
+            _ => false,
+        }
     }
 }
 
 fn check_disjoint(mut ranges: Vec<Range>) -> Result<(), Error> {
     ranges.sort();
-    for pair in ranges.windows(2) {
-        if pair[1].start < pair[0].end {
-            return invalid(CHIP, format!("{} and {} overlap", pair[0].name, pair[1].name));
+    // The ranges so far that reach beyond the start of the next.
+    let mut open: Vec<&Range> = Vec::new();
+    for range in &ranges {
+        open.retain(|before| range.start < before.end);
+        if let Some(before) = open.iter().find(|before| !range.may_overlap(before)) {
+            return invalid(CHIP, format!("{} and {} overlap", before.name, range.name));
         }
+        open.push(range);
     }
     Ok(())
 }
