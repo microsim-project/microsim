@@ -13,8 +13,15 @@ const HFCLKSTART: u32 = CLOCK;
 const HFCLKSTOP: u32 = CLOCK + 0x004;
 const LFCLKSTART: u32 = CLOCK + 0x008;
 const LFCLKSTOP: u32 = CLOCK + 0x00C;
+const CAL: u32 = CLOCK + 0x010;
+const CTSTART: u32 = CLOCK + 0x014;
+const CTSTOP: u32 = CLOCK + 0x018;
 const HFCLKSTARTED: u32 = CLOCK + 0x100;
 const LFCLKSTARTED: u32 = CLOCK + 0x104;
+const DONE: u32 = CLOCK + 0x10C;
+const CTTO: u32 = CLOCK + 0x110;
+const CTSTARTED: u32 = CLOCK + 0x128;
+const CTSTOPPED: u32 = CLOCK + 0x12C;
 const INTENSET: u32 = CLOCK + 0x304;
 const HFCLKRUN: u32 = CLOCK + 0x408;
 const HFCLKSTAT: u32 = CLOCK + 0x40C;
@@ -223,15 +230,138 @@ fn the_lfclk_is_left_alone_as_the_document_says() {
     }
 }
 
-/// TASKS_CAL, and the events of the calibration and its timer.
+/// A chip whose LFCLK runs from `source`, and whose HFXO runs.
+fn started(source: u32) -> Standalone {
+    let mut mcu = with_crystal(XC, 32_000_000, None);
+    crystal_place(&mut mcu, XL, 32_768, Some(Time::from_ms(2)));
+    mcu.set(LFCLKSRC, source);
+    mcu.set(LFCLKSTART, 1);
+    mcu.set(HFCLKSTART, 1);
+    wait(&mut mcu, Time::from_ms(3));
+    mcu
+}
+
+/// Section 5.4.2.2: "A DONE event will be generated when calibration has
+/// finished." The document has no number for its time, only an averaging
+/// interval of more than 7.5 ms (section 5.4.4.4).
 #[test]
-fn the_calibration_of_the_lfrc_is_a_fault() {
-    refuses(&mut idle(), CLOCK + 0x010, 1, "TASKS_CAL is not modelled yet");
-    refuses(&mut idle(), INTENSET, 1 << 3, "the interrupt of an event without a model");
-    let text = idle().try_get(CLOCK + 0x10C).unwrap_err().to_string();
-    assert!(text.contains("EVENTS_DONE is not modelled yet"), "{text}");
-    // Firmware clears them after a reset, for erratum 36.
-    idle().set(CLOCK + 0x10C, 0);
+fn a_calibration_of_the_lfrc_ends_with_done() {
+    let mut mcu = started(0);
+    mcu.set(INTENSET, 1 << 3);
+    mcu.set(CAL, 1);
+    assert!(!mcu.requested(0));
+    comes_after(&mut mcu, DONE, Time::from_us(7500) - Time::from_ps(6 * 15_625));
+    assert!(mcu.requested(0));
+    mcu.set(DONE, 0);
+    mcu.set(CAL, 1);
+    wait(&mut mcu, Time::from_ms(8));
+    assert_eq!(mcu.get(DONE), 1);
+}
+
+/// Section 5.4.2.2: the LFRC has to be "started and running", and "the HFCLK
+/// crystal oscillator has to be started".
+#[test]
+fn a_calibration_needs_the_lfrc_and_the_hfxo() {
+    refuses(&mut idle(), CAL, 1, "CAL while the LFCLK does not run from the LFRC");
+    refuses(&mut started(1), CAL, 1, "CAL while the LFCLK does not run from the LFRC");
+    let mut mcu = started(0);
+    mcu.set(HFCLKSTOP, 1);
+    refuses(&mut mcu, CAL, 1, "CAL while the HFXO does not run");
+}
+
+/// Section 5.4.2.2: "It is not allowed to stop the LFRC or write to LFRCMODE
+/// during an ongoing calibration."
+#[test]
+fn a_calibration_is_left_to_end() {
+    for (task, why) in [
+        (LFCLKSTOP, "a stop of an oscillator before DONE"),
+        (HFCLKSTOP, "a stop of an oscillator before DONE"),
+        (CAL, "CAL before the last calibration is done"),
+    ] {
+        let mut mcu = started(0);
+        mcu.set(CAL, 1);
+        refuses(&mut mcu, task, 1, why);
+    }
+}
+
+/// Section 5.4.2.3: "The calibration timer will always start counting down from
+/// the value specified in CTIV", in steps of 0.25 s (section 5.4.3.23), "and
+/// generate a CTTO event when it reaches 0. The calibration timer will
+/// automatically stop when it reaches 0."
+#[test]
+fn the_calibration_timer_counts_quarters_of_a_second() {
+    let mut mcu = started(1);
+    mcu.set(CTIV, 3);
+    mcu.set(CTSTART, 1);
+    assert_eq!([mcu.get(CTSTARTED), mcu.get(CTTO)], [1, 0]);
+    comes_after(&mut mcu, CTTO, Time::from_ms(750));
+    mcu.set(CTTO, 0);
+    wait(&mut mcu, Time::from_secs(1));
+    assert_eq!(mcu.get(CTTO), 0);
+    mcu.set(CTSTART, 1);
+    comes_after(&mut mcu, CTTO, Time::from_ms(750));
+}
+
+/// Section 5.4.2.3: "Triggering CTSTART while the calibration timer is running
+/// will immediately return a CTSTARTED event."
+#[test]
+fn a_second_start_does_not_restart_the_calibration_timer() {
+    let mut mcu = started(0);
+    mcu.set(CTIV, 1);
+    mcu.set(CTSTART, 1);
+    mcu.set(CTSTARTED, 0);
+    wait(&mut mcu, Time::from_ms(100));
+    mcu.set(CTSTART, 1);
+    assert_eq!(mcu.get(CTSTARTED), 1);
+    comes_after(&mut mcu, CTTO, Time::from_ms(150));
+}
+
+/// Section 5.4.2.3: "Triggering CTSTOP when the calibration timer is stopped
+/// will immediately return a CTSTOPPED event."
+#[test]
+fn a_stopped_calibration_timer_has_no_timeout() {
+    let mut mcu = started(0);
+    mcu.set(CTIV, 1);
+    mcu.set(CTSTART, 1);
+    mcu.set(CTSTOP, 1);
+    assert_eq!(mcu.get(CTSTOPPED), 1);
+    wait(&mut mcu, Time::from_ms(300));
+    assert_eq!(mcu.get(CTTO), 0);
+    mcu.set(CTSTOPPED, 0);
+    mcu.set(CTSTOP, 1);
+    assert_eq!(mcu.get(CTSTOPPED), 1);
+}
+
+#[test]
+fn the_calibration_timer_needs_the_lfclk_and_an_interval() {
+    let mut mcu = idle();
+    mcu.set(CTIV, 1);
+    refuses(&mut mcu, CTSTART, 1, "CTSTART while the LFCLK does not run");
+    refuses(&mut started(0), CTSTART, 1, "CTSTART with a CTIV of 0");
+    let mut mcu = started(0);
+    mcu.set(CTIV, 1);
+    mcu.set(CTSTART, 1);
+    refuses(&mut mcu, LFCLKSTOP, 1, "LFCLKSTOP while the calibration timer runs");
+}
+
+/// 4413_679 v1.4 section 3.2, erratum 36: nor are EVENTS_DONE and EVENTS_CTTO,
+/// which "may cause undesired interrupts in case of enabling interrupts without
+/// clearing the DONE or CTTO events".
+#[test]
+fn only_a_reset_of_the_supply_clears_done_and_ctto() {
+    for (cause, left) in [(Reset::Software, 1), (Reset::External, 1), (Reset::PowerOn, 0)] {
+        let mut mcu = started(0);
+        mcu.set(CTIV, 1);
+        mcu.set(CTSTART, 1);
+        mcu.set(CAL, 1);
+        wait(&mut mcu, Time::from_ms(260));
+        mcu.reset(cause).unwrap();
+        let events = [DONE, CTTO, CTSTARTED].map(|event| mcu.get(event));
+        assert_eq!(events, [left, left, 0], "{cause:?}");
+        assert!(!mcu.requested(0));
+        mcu.set(INTENSET, 1 << 3);
+        assert_eq!(mcu.requested(0), left == 1);
+    }
 }
 
 /// 4413_679 v1.4 section 3.2, erratum 36: "After watchdog timeout reset, CPU

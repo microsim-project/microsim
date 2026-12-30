@@ -23,15 +23,24 @@
 //! time for LFSYNT, which starts at once here. All of them have their nominal
 //! frequency.
 //!
+//! # The calibration of the LFRC
+//!
+//! It changes nothing here, as the LFRC has its nominal frequency. The document
+//! gives no time for it, only that the accuracy holds for an averaging interval
+//! of more than 7.5 ms (section 5.4.4.4), so it takes [`CALIBRATION`]. The
+//! calibration timer tells with CTSTARTED and CTSTOPPED at once that it was
+//! started or stopped.
+// TODO: measure on hardware how long a calibration takes.
+//!
 //! # What has no model, and faults
 //!
-//! The calibration of LFRC, for whose time there is no number, and the
-//! calibration timer, LFRC's ultra-low power mode, an external clock on XL1,
-//! and the trace port.
+//! LFRC's ultra-low power mode, an external clock on XL1, and the trace port.
 //!
 //! What the document does not allow or define is a fault too: starting an
 //! oscillator that is started, stopping the low frequency clock before it runs,
-//! and changing LFCLKSRC while it does.
+//! and changing LFCLKSRC while it does. So are a calibration without the LFRC
+//! or the HFXO running, or stopping one of them before DONE, and the
+//! calibration timer without the low frequency clock or with an interval of 0.
 // TODO: check on hardware what a second HFCLKSTART or LFCLKSTART does, such as
 // whether it generates the event again.
 
@@ -46,8 +55,15 @@ const HFCLKSTART: u32 = 0x000;
 const HFCLKSTOP: u32 = 0x004;
 const LFCLKSTART: u32 = 0x008;
 const LFCLKSTOP: u32 = 0x00C;
+const CAL: u32 = 0x010;
+const CTSTART: u32 = 0x014;
+const CTSTOP: u32 = 0x018;
 const HFCLKSTARTED: u32 = 0x100;
 const LFCLKSTARTED: u32 = 0x104;
+const DONE: u32 = 0x10C;
+const CTTO: u32 = 0x110;
+const CTSTARTED: u32 = 0x128;
+const CTSTOPPED: u32 = 0x12C;
 const HFCLKRUN: u32 = 0x408;
 const HFCLKSTAT: u32 = 0x40C;
 const LFCLKRUN: u32 = 0x414;
@@ -59,9 +75,9 @@ const CTIV: u32 = 0x538;
 const TRACECONFIG: u32 = 0x55C;
 const LFRCMODE: u32 = 0x5B4;
 
-/// EVENTS_DONE, EVENTS_CTTO, EVENTS_CTSTARTED and EVENTS_CTSTOPPED, of the
-/// calibration and its timer.
-pub(crate) const SILENT: [u32; 4] = [0x10C, 0x110, 0x128, 0x12C];
+/// The events that only a power-on or brownout reset clears, by erratum 36
+/// (4413_679 v1.4 section 3.2).
+pub(crate) const RETAINED: [u32; 2] = [DONE, CTTO];
 
 /// STATE of HFCLKSTAT and LFCLKSTAT.
 const RUNNING: u32 = 1 << 16;
@@ -83,6 +99,11 @@ const DEBOUNCE: u64 = 16;
 const LFXO_START: Time = Time::from_ms(250);
 /// tSTART_LFRC.
 const LFRC_START: Time = Time::from_us(1000);
+/// The time that a calibration of the LFRC takes, of which the document has
+/// only a lower bound.
+const CALIBRATION: Time = Time::from_us(7500);
+/// The unit of CTIV, "in multiple of 0.25 seconds".
+const INTERVAL: u64 = 250;
 
 const HFXO_HZ: u64 = 32_000_000;
 const LFXO_HZ: u64 = 32_768;
@@ -127,6 +148,10 @@ pub(crate) struct Clock {
     copy: u32,
     debounce: u32,
     ctiv: u32,
+    /// The cycle at which the calibration is done.
+    calibrated: Option<u64>,
+    /// The cycle at which the calibration timer reaches 0.
+    timeout: Option<u64>,
 }
 
 /// The time that the crystal of `hz` between `pins` takes to start, or `none`
@@ -166,10 +191,13 @@ impl Clock {
             copy: 0,
             debounce: 0x10,
             ctiv: 0,
+            calibrated: None,
+            timeout: None,
         }
     }
 
-    /// Generate the events of the oscillators that have started by now.
+    /// Generate the events of the oscillators that have started by now, and of
+    /// the calibration and its timer.
     pub fn catch_up(&mut self, io: &mut Io) {
         let now = io.bus.cycle;
         if matches!(self.hfxo, Hfxo::Starting(at) if at <= now) {
@@ -183,16 +211,22 @@ impl Clock {
             lfclk.told = true;
             io.event(LFCLKSTARTED);
         }
+        if self.calibrated.take_if(|at| *at <= now).is_some() {
+            io.event(DONE);
+        }
+        if self.timeout.take_if(|at| *at <= now).is_some() {
+            io.event(CTTO);
+        }
     }
 
-    /// The cycle at which an oscillator has started next.
+    /// The cycle at which the next of these events comes.
     pub fn next(&self) -> Option<u64> {
         let hfxo = match self.hfxo {
             Hfxo::Starting(at) => Some(at),
             _ => None,
         };
         let lfclk = self.lfclk.filter(|lfclk| !lfclk.told).map(|lfclk| lfclk.started);
-        hfxo.into_iter().chain(lfclk).min()
+        [hfxo, lfclk, self.calibrated, self.timeout].into_iter().flatten().min()
     }
 
     fn hfxo_start(&mut self, io: &mut Io) -> Result<(), Refused> {
@@ -246,6 +280,41 @@ impl Clock {
         Ok(())
     }
 
+    /// Start to calibrate the LFRC, by section 5.4.2.2.
+    fn calibrate(&mut self, io: &mut Io) -> Result<(), Refused> {
+        let state = self.lfclk_state(io.bus.cycle);
+        let selected = self.lfclk.is_some_and(|lfclk| lfclk.source == Source::Rc);
+        if !selected || state == 0 {
+            return Err(Refused::Undefined("CAL while the LFCLK does not run from the LFRC"));
+        }
+        if self.hfxo != Hfxo::On {
+            return Err(Refused::Undefined("CAL while the HFXO does not run"));
+        }
+        if self.calibrated.is_some() {
+            return Err(Refused::Undefined("CAL before the last calibration is done"));
+        }
+        self.calibrated = Some(after(CALIBRATION, io.bus));
+        Ok(())
+    }
+
+    /// Start the calibration timer, by section 5.4.2.3.
+    fn timer_start(&mut self, io: &mut Io) -> Result<(), Refused> {
+        if self.lfclk_state(io.bus.cycle) == 0 {
+            return Err(Refused::Undefined("CTSTART while the LFCLK does not run"));
+        }
+        if self.ctiv == 0 {
+            return Err(Refused::Undefined("CTSTART with a CTIV of 0"));
+        }
+        // "Triggering CTSTART while the calibration timer is running will
+        // immediately return a CTSTARTED event."
+        if self.timeout.is_none() {
+            let interval = Time::from_ms(INTERVAL * u64::from(self.ctiv));
+            self.timeout = Some(after(interval, io.bus));
+        }
+        io.event(CTSTARTED);
+        Ok(())
+    }
+
     /// LFCLKSTAT.
     fn lfclk_state(&self, now: u64) -> u32 {
         match self.lfclk {
@@ -260,12 +329,24 @@ impl Clock {
     pub fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused> {
         match task {
             HFCLKSTART => return self.hfxo_start(io),
+            HFCLKSTOP | LFCLKSTOP if self.calibrated.is_some() => {
+                return Err(Refused::Undefined("a stop of an oscillator before DONE"));
+            }
             HFCLKSTOP => self.hfxo = Hfxo::Off,
             LFCLKSTART => return self.lfclk_start(io),
             // "the LFCLKSTOP task can only be triggered after the STATE field
             // in register LFCLKSTAT indicates LFCLK running state."
             LFCLKSTOP if self.lfclk_state(io.bus.cycle) == 0 => {
                 return Err(Refused::Undefined("LFCLKSTOP before the LFCLK runs"));
+            }
+            LFCLKSTOP if self.timeout.is_some() => {
+                return Err(Refused::Undefined("LFCLKSTOP while the calibration timer runs"));
+            }
+            CAL => return self.calibrate(io),
+            CTSTART => return self.timer_start(io),
+            CTSTOP => {
+                self.timeout = None;
+                io.event(CTSTOPPED);
             }
             LFCLKSTOP => {
                 self.lfclk = None;

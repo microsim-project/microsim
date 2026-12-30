@@ -24,9 +24,14 @@ impl ClockPower {
     }
 }
 
+/// Whether a reset by `cause` is one of the supply.
+fn is_supply(cause: Reset) -> bool {
+    !matches!(cause, Reset::External | Reset::Watchdog | Reset::Software)
+}
+
 impl Model for ClockPower {
     fn silent() -> Vec<u32> {
-        [&clock::SILENT[..], &power::SILENT].concat()
+        power::SILENT.to_vec()
     }
 
     fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused> {
@@ -59,9 +64,12 @@ impl Model for ClockPower {
         }
     }
 
+    fn retained(cause: Reset) -> &'static [u32] {
+        if is_supply(cause) { &[] } else { &clock::RETAINED }
+    }
+
     fn reset(&mut self, initial: &Self, cause: Reset, bus: &mut BusCx) {
-        let supply = !matches!(cause, Reset::External | Reset::Watchdog | Reset::Software);
-        self.clock.reset(&initial.clock, supply, bus);
+        self.clock.reset(&initial.clock, is_supply(cause), bus);
         self.power.reset(cause);
     }
 }
