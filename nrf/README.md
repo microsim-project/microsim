@@ -1,7 +1,7 @@
 # microsim-nrf
 
 Nordic's microcontrollers for Microsim: the nRF52840. So far it has the core, the
-memories, the EGUs and the FPU's interrupt.
+memories, the PPI, the EGUs and the FPU's interrupt.
 
 A peripheral that is not modelled stops the run with a fault that names it when
 the firmware touches it.

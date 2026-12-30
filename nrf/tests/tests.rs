@@ -5,3 +5,4 @@ mod chip;
 mod interface;
 mod nrf52840;
 mod nrf52840_description;
+mod ppi;

@@ -7,6 +7,7 @@ mod egu;
 mod fpu;
 mod interface;
 pub mod nrf52840;
+mod ppi;
 mod unmodelled;
 
 use microsim_desc::{Chip, Error};

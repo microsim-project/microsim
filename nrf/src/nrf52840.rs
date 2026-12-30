@@ -9,7 +9,8 @@
 //! RAM, which the chip has at two addresses (section 4.2). The RAM reads as
 //! zero after power-on.
 //!
-//! Of the peripherals, the EGUs and the FPU's interrupt have a model. The
+//! Of the peripherals, the PPI, the EGUs and the FPU's interrupt have a
+//! model. The
 //! others are on the bus without one: touching a register stops the run with a
 //! fault that names it. That includes the UICR and the FICR, so that firmware
 //! that brings contents for the UICR does not load. The external flash that the
@@ -40,6 +41,7 @@ use microsim_desc::{Chip, Core, Error, Package, Part};
 use crate::egu::Egu;
 use crate::fpu::Fpu;
 use crate::interface::Block;
+use crate::ppi::{self, Connected, Ppi};
 use crate::unmodelled::{Unmodelled, groups};
 
 /// An nRF52840 in a simulation.
@@ -207,6 +209,9 @@ impl Config {
             .memory("flash", flash, flash_size, false, 0xFF)
             .memory("ram", ram, ram_size, true, 0)
             .alias(code_ram, "ram");
+        builder.shared(Connected::default());
+        let ppi = chip.peripherals.iter().find(|peripheral| peripheral.kind == "ppi");
+        let ppi = ppi.and_then(|ppi| ppi.base).ok_or_else(|| refused("it has no PPI".into()))?;
         for group in groups(&chip.peripherals) {
             let (name, registers) = (group.name(), group.registers());
             let (first, last) = (group.first, group.last);
@@ -219,8 +224,14 @@ impl Config {
                 }
                 // The SWI that shares its ID is only the interrupt.
                 ["egu"] | ["egu", "swi"] => {
-                    let egu = Async::new(Block::new(&group, Egu), |_| async {});
+                    let egu = Async::new(Block::new(&group, ppi, Egu), |_| async {});
                     builder.peripheral(&name, first, last, egu);
+                }
+                ["ppi"] => {
+                    let model = Ppi::new(group.base, &chip.peripherals);
+                    let model = model.map_err(|register| refused(format!("it has no {register}")));
+                    let block = Block::new(&group, ppi, model?);
+                    builder.peripheral(&name, first, last, Async::new(block, ppi::run));
                 }
                 _ => {
                     builder.peripheral(&name, first, last, Unmodelled(registers));

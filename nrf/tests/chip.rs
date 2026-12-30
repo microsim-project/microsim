@@ -10,11 +10,12 @@ pub fn chip() -> Standalone {
     Standalone::new(Config::new(device()).part("nRF52840-QIAA-F")).unwrap()
 }
 
-/// A chip whose firmware does nothing, a branch to itself, so that a test uses
-/// the registers through the debug port.
+/// A chip whose firmware only sleeps, so that a test uses the registers through
+/// the debug port, at the cycle it wants.
 pub fn idle() -> Standalone {
     let mut mcu = chip();
-    let words = [0x2004_0000_u32, 9, 0xE7FE_E7FE];
+    // WFI, and a branch back to it.
+    let words = [0x2004_0000_u32, 9, 0xE7FD_BF30];
     let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     mcu.load(&[Segment { addr: 0, data }]).unwrap();
     mcu.run(16).unwrap();

@@ -13,7 +13,8 @@
 //!
 //! # Timing
 //!
-//! A shortcut triggers its task at the cycle of the event. An event requests
+//! A shortcut triggers its task at the cycle of the event, and the PPI those of
+//! its channels later: see [`crate::ppi`]. An event requests
 //! its interrupt from the next cycle.
 //!
 //! An event that is cleared, or an interrupt that is disabled, stops requesting
@@ -34,6 +35,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::Registers as Behaviour;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 
+use crate::ppi::{EVENT, event_tell};
 use crate::unmodelled::{Group, Registers};
 
 /// The signal that triggers a task, the one whose register is at the address in
@@ -69,6 +71,14 @@ pub(crate) trait Model: Clone + Send + 'static {
     /// Do the task whose register is at `task`, one that the description has.
     fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused>;
 
+    /// An event of another peripheral that an enabled channel waits for has
+    /// come, the one whose register has the address `event`. Only the PPI hears
+    /// of any.
+    fn event(&mut self, event: u32, io: &mut Io) {
+        let _ = (event, io);
+        unreachable!("only the PPI is told of events");
+    }
+
     fn read(&mut self, offset: u32, io: &mut Io) -> Result<u32, Refused> {
         let _ = (offset, io);
         Err(Refused::NoModel)
@@ -92,6 +102,8 @@ pub(crate) trait Model: Clone + Send + 'static {
 struct Interface {
     /// The registers of the block, for their names and for which there are.
     registers: Registers,
+    /// The address of the PPI.
+    ppi: u32,
     /// The number of the interrupt, if it has one.
     irq: Option<u32>,
     /// The events that there are: bit n is the one with the nth register.
@@ -136,16 +148,17 @@ impl Requests {
     }
 }
 
-/// What a model reaches besides its own registers: the interface.
-pub(crate) struct Io<'a> {
+/// What a model reaches besides its own registers: the interface, and the chip.
+pub(crate) struct Io<'a, 'b> {
     interface: &'a mut Interface,
     shorts: &'static [Short],
+    pub bus: &'a mut BusCx<'b>,
 }
 
-impl Io<'_> {
+impl Io<'_, '_> {
     /// Generate the event whose register is at `event`, at the cycle being
     /// processed. The tasks that shortcuts connect it with are done once the
-    /// model returns.
+    /// model returns, and the PPI hears of it.
     pub fn event(&mut self, event: u32) {
         let bit = 1 << ((event - EVENTS) / 4);
         assert!(self.interface.events & bit != 0, "the description has the event at {event:#x}");
@@ -155,6 +168,7 @@ impl Io<'_> {
                 self.interface.triggered.push_back(task);
             }
         }
+        event_tell(self.interface.ppi, self.interface.registers.base + event, self.bus);
     }
 }
 
@@ -169,12 +183,14 @@ pub(crate) struct Block<M> {
 impl<M: Model> Block<M> {
     /// The peripherals of `group`, with `model`. The tasks and events are those
     /// that the description has.
-    pub fn new(group: &Group, model: M) -> Block<M> {
+    /// The PPI is at `ppi`.
+    pub fn new(group: &Group, ppi: u32, model: M) -> Block<M> {
         let registers = group.registers();
         let events = (0..32).filter(|n| registers.name(EVENTS + 4 * n).is_some());
         let events = events.fold(0, |bits, n| bits | 1 << n);
         let shortcuts = M::SHORTS.iter().fold(0, |bits, &(short, ..)| bits | 1 << short);
         let interface = Interface {
+            ppi,
             irq: group.irq(),
             events,
             registers,
@@ -195,13 +211,25 @@ impl<M: Model> Block<M> {
         bus: &mut BusCx,
         act: impl FnOnce(&mut M, &mut Io) -> Result<T, Refused>,
     ) -> Result<T, Refused> {
-        let mut io = Io { interface: &mut self.interface, shorts: M::SHORTS };
+        let mut io = Io { interface: &mut self.interface, shorts: M::SHORTS, bus };
         let result = act(&mut self.model, &mut io)?;
         while let Some(task) = io.interface.triggered.pop_front() {
             self.model.task(task, &mut io)?;
         }
         self.request(bus);
         Ok(result)
+    }
+
+    /// Have the model do something as the peripheral is polled. What it refuses
+    /// stops the run.
+    pub fn drive(
+        &mut self,
+        bus: &mut BusCx,
+        act: impl FnOnce(&mut M, &mut Io) -> Result<(), Refused>,
+    ) {
+        if let Err(refused) = self.run(bus, act) {
+            bus.fault(self.fault(self.interface.registers.base, refused));
+        }
     }
 
     /// Request the interrupt, or stop to.
@@ -316,10 +344,16 @@ impl<M: Model> Behaviour for Block<M> {
     }
 
     fn signal(&mut self, signal: Signal, bus: &mut BusCx) -> Result<(), PeripheralFault> {
-        assert_eq!(signal.number, TASK, "a peripheral is told only of tasks");
         let address = signal.data[0];
-        let task = address - self.interface.registers.base;
-        self.task(task, bus).map_err(|refused| self.fault(address, refused))
+        let done = match signal.number {
+            TASK => self.task(address - self.interface.registers.base, bus),
+            EVENT => self.run(bus, |model, io| {
+                model.event(address, io);
+                Ok(())
+            }),
+            number => unreachable!("a peripheral is told of tasks and events, not of {number}"),
+        };
+        done.map_err(|refused| self.fault(address, refused))
     }
 
     fn reset(&mut self, initial: &Self, cause: Reset, bus: &mut BusCx) {
