@@ -12,6 +12,8 @@ What changes for users of `microsim-stm32`.
 - A USART or LPUART whose UE is cleared while it sends, but for those of the
   STM32F411, discards what it was sending, which was a fault. ST's HAL does so
   during the idle frame.
+- The RTC starts in the 12-hour format with the hour 0 that a reset leaves, which
+  was a fault. ST's `HAL_RTC_Init` does so.
 - STM32U545: the core runs the FPU's arithmetic, which stopped the run before,
   and SYSCFG requests the FPU interrupt, IRQ 95, while one of FPSCR's flags
   that SYSCFG_FPUIMR enables is set.

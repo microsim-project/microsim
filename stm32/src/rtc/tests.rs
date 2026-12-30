@@ -418,6 +418,21 @@ fn twelve_hour_format_counts_through_noon_and_midnight() {
     }
 }
 
+/// With FMT set and RTC_TR as a reset leaves it, which is the hour 0 that the
+/// 12-hour format does not have. No manual says what follows it.
+#[test]
+fn an_hour_0_in_the_12_hour_format_is_followed_by_1() {
+    for (minutes, seconds, after) in
+        [(0, 0, tr(0, 0, 0x01)), (0x59, 0x58, tr(0, 0x59, 0x59)), (0x59, 0x59, tr(0x01, 0, 0))]
+    {
+        let mut b = bench();
+        let from = b.start(FAST, FMT, tr(0, minutes, seconds), DR_RESET);
+        assert_eq!(b.time(), (tr(0, minutes, seconds), DR_RESET));
+        b.at(edge(from + 4));
+        assert_eq!(b.time(), (after, DR_RESET));
+    }
+}
+
 /// A time or date that is none, in the format FMT gives, is refused when
 /// INIT is cleared, as is the forbidden week day 0.
 ///
@@ -432,7 +447,7 @@ fn a_time_or_date_that_is_none_is_refused() {
         (0, tr(0, 0, 0x5A), DR_RESET),
         (0, PM | tr(0x01, 0, 0), DR_RESET),
         (FMT, tr(0x13, 0, 0), DR_RESET),
-        (FMT, tr(0, 0, 0), DR_RESET),
+        (FMT, PM, DR_RESET),
         (0, 0, dr(0x23, 1, 0x02, 0x29)),
         (0, 0, dr(0x24, 1, 0x04, 0x31)),
         (0, 0, dr(0x24, 1, 0x13, 0x01)),

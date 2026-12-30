@@ -1232,6 +1232,9 @@ pub mod calendar {
         ((value / 10) << 4) | (value % 10)
     }
 
+    /// PM, HT and HU of RTC_TR.
+    pub const HOURS: u32 = 0x7F << 16;
+
     /// The hour in 24-hour form of an RTC_TR or RTC_ALRMAR hour field (PM,
     /// HT, HU), in the format FMT gives.
     pub fn hour(field: u32, twelve: bool) -> Option<u32> {
@@ -1258,11 +1261,12 @@ pub mod calendar {
     }
 
     /// The calendar, in seconds from 00-01-01 00:00:00, and the week day of
-    /// RTC_TR and RTC_DR, if they hold a time and a date.
+    /// RTC_TR and RTC_DR, if they hold a time and a date. The hour may be 0
+    /// with `twelve`, as RTC_TR has it after a reset.
     pub fn parse(tr: u32, dr: u32, twelve: bool) -> Option<(u64, u32)> {
         let seconds = bcd(tr & 0x7F).filter(|&s| s < 60)?;
         let minutes = bcd(tr >> 8 & 0x7F).filter(|&m| m < 60)?;
-        let hours = hour(tr >> 16 & 0x7F, twelve)?;
+        let hours = hour(tr >> 16 & 0x7F, twelve && tr & HOURS != 0)?;
         let year = bcd(dr >> 16 & 0xFF)?;
         let month = bcd(dr >> 8 & 0x1F).filter(|m| (1..=12).contains(m))?;
         let date = bcd(dr & 0x3F).filter(|&d| d >= 1 && d <= days_in_month(year, month))?;
@@ -1581,6 +1585,11 @@ pub struct Regs {
     shadow_from: u64,
     /// When firmware last cleared INIT.
     left_init: Option<Time>,
+    /// The end of the hour 0 that firmware started the calendar with in the
+    /// 12-hour format, in its seconds. RTC_TR has it after a reset, and ST's
+    /// `HAL_RTC_Init` leaves it. It reads as it is, and 1 follows it.
+    // TODO: measure on hardware what follows it.
+    hour_zero_until: u64,
     /// A system reset happened, which [`Regs::sync`] completes; and it
     /// happened in initialisation mode.
     reset: Option<bool>,
@@ -1669,6 +1678,7 @@ impl Regs {
             rsf_kept: false,
             shadow_from: 0,
             left_init: None,
+            hour_zero_until: 0,
             reset: None,
             domain_reset_at: Time::ZERO,
             domain_reset,
@@ -1812,7 +1822,13 @@ impl Regs {
         let Some(counter) = &self.counter else { return (0, DR_RESET, 0) };
         let (seconds, weekday, ss) = self.state_at(counter, edge);
         let (tr, dr) = calendar::encode(seconds, weekday, self.twelve());
-        (tr, dr, ss)
+        (self.hour_zero(tr, seconds), dr, ss)
+    }
+
+    /// `tr`, RTC_TR at `seconds` of the calendar, in the hour 0 that the
+    /// calendar was started with if that is not over.
+    fn hour_zero(&self, tr: u32, seconds: u64) -> u32 {
+        if seconds < self.hour_zero_until { tr & !calendar::HOURS } else { tr }
     }
 
     /// When the calendar, as it counts, reaches its largest value.
@@ -1930,6 +1946,7 @@ impl Regs {
                 continue;
             }
             let tr = calendar::time_field((seconds % calendar::DAY) as u32, twelve);
+            let tr = self.hour_zero(tr, seconds);
             if alarm.time_matches(tr) {
                 if bits == 0 {
                     // Section 24.6.14: "The alarm is set when the seconds
@@ -2577,6 +2594,7 @@ impl Regs {
         regs.rsf_kept = false;
         regs.shadow_from = 0;
         regs.left_init = None;
+        regs.hour_zero_until = 0;
         regs.overflowed = None;
         regs.reset = None;
         regs.stamp = None;
@@ -2946,6 +2964,8 @@ impl Regs {
                 what: "RTC_TR and RTC_DR not holding a time and a date in the format FMT gives",
             });
         };
+        let is_hour_zero = self.twelve() && tr & calendar::HOURS == 0;
+        self.hour_zero_until = if is_hour_zero { (seconds / 3600 + 1) * 3600 } else { 0 };
         // Counting starts again at the fourth edge after the write, or at the
         // edge after the one that takes it.
         let from = match self.layout.falling_ticks {
