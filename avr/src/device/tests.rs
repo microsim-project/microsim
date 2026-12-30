@@ -7,6 +7,7 @@ use super::*;
 use crate::atmega48::{self, ATMEGA328P};
 use crate::atmega328p::{self, FLASH_WORDS, PART, RAM_END, RAM_START, Standalone};
 use crate::chip::Stop;
+use crate::spm::Sections;
 use crate::testing::{
     Board, build_for, crystal, crystal_for, elf_load_for, in_atmega328p, in_u1, label, step_to,
     without_self_programming,
@@ -114,10 +115,11 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             // Table 12-6: SPM_Ready is vector 26, counted from 1. Table 28-11:
             // pages of 64 words. Table 27-14: the RWW section ends at 0x37FF.
             // Section 27.8.7: SPM programs all six lock bits.
-            Model::Spm { layout, vector, flash } => {
-                assert_eq!((layout, *vector), (&Layout::default(), 25));
+            Model::Spm { layout, flash } => {
+                assert_eq!(layout, &Layout::default());
                 assert_eq!((flash.page_words, flash.words), (64, 0x4000));
-                assert_eq!((flash.rww_words, flash.lock_bits), (0x3800, 0x3F));
+                let sections = Sections::Two { rww_words: 0x3800, lock_bits: 0x3F, vector: 25 };
+                assert_eq!(flash.sections, sections);
             }
             Model::Usart { layout, vectors, txd, rxd, xck, flow } => {
                 assert_eq!(*flow, None);
@@ -1203,6 +1205,22 @@ fn an_nrww_section_of_part_of_a_page_is_unsupported() {
 fn flash_pages_without_the_lock_bits_that_spm_programs_are_unsupported() {
     let why = "flash pages without the lock bits that SPM programs";
     assert_eq!(unsupported_core("spm_lock_bits = 0x3F\n", ""), why);
+}
+
+/// Only a chip with a boot loader section has lock bits for it that SPM
+/// programs, and an NRWW section.
+#[test]
+fn an_nrww_section_without_a_boot_section_is_unsupported() {
+    use crate::attiny24a::{ATTINY84A, chip};
+    for with in ["nrww_words = 1024", "spm_lock_bits = 0x3F"] {
+        let text = ATTINY84A.replace("page_words = 32", &format!("page_words = 32\n{with}"));
+        match Device::new(&chip(&text).unwrap(), crate::attiny84a::PART) {
+            Err(Error::Unsupported(why)) => {
+                assert_eq!(why, "an NRWW section or boot lock bits without a boot section");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 /// A boot loader section larger than the NRWW section would run from the

@@ -373,7 +373,6 @@ pub(crate) enum Model {
     },
     Spm {
         layout: Layout,
-        vector: u32,
         flash: spm::Flash,
     },
     Exint {
@@ -1098,9 +1097,10 @@ fn gtccr_plan(planner: &mut Planner) -> Result<(), Error> {
     Ok(())
 }
 
-/// Self-programming, where the description gives the flash's pages and its
-/// No Read-While-Write section. Elsewhere SPMCSR is left to no model, so that
-/// firmware that touches it faults, and so does SPM.
+/// Self-programming, where the description gives the flash's pages, and its No
+/// Read-While-Write section if it has a boot loader section. Elsewhere SPMCSR
+/// is left to no model, so that firmware that touches it faults, and so does
+/// SPM.
 ///
 /// DS40002211A section 29.3.1: "The Boot Loader section is always located in
 /// the NRWW section."
@@ -1109,33 +1109,56 @@ fn gtccr_plan(planner: &mut Planner) -> Result<(), Error> {
 /// SPM_Ready in DS40002061B table 12-6, and SPM READY in the others.
 fn spm_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let (core, _) = avr_core(planner.chip)?;
-    let (Some(page_words), Some(nrww_words)) = (core.page_words, core.nrww_words) else {
+    let Some(page_words) = core.page_words else {
         return Ok(());
-    };
-    let Some(lock_bits) = core.spm_lock_bits else {
-        return unsupported("flash pages without the lock bits that SPM programs");
     };
     let words = planner.flash_words;
     if !page_words.is_power_of_two() || !words.is_multiple_of(page_words) {
         return unsupported(format!("pages of {page_words} words, in flash of {words}"));
     }
+    let one = planner.boot_words.is_empty();
+    let sections = match (core.nrww_words, core.spm_lock_bits) {
+        (None, None) if one => spm::Sections::One,
+        (Some(_), _) | (_, Some(_)) if one => {
+            return unsupported("an NRWW section or boot lock bits without a boot section");
+        }
+        (None, _) => return Ok(()),
+        (Some(_), None) => {
+            return unsupported("flash pages without the lock bits that SPM programs");
+        }
+        (Some(nrww_words), Some(lock_bits)) => {
+            two_sections(planner, peripheral, page_words, nrww_words, lock_bits)?
+        }
+    };
+    let (layout, addresses) = planner.layout(peripheral, "SPM", &spm::REGISTERS)?;
+    let flash = spm::Flash {
+        page_words,
+        words,
+        sections,
+        buffer_survives_eeprom_write: core.spm_buffer_survives_eeprom_write,
+    };
+    planner.add("SPM", addresses, Model::Spm { layout, flash });
+    Ok(())
+}
+
+/// The sections of a flash with a boot loader section, which is within the
+/// `nrww_words` at its end.
+fn two_sections(
+    planner: &Planner,
+    peripheral: &desc::Peripheral,
+    page_words: u32,
+    nrww_words: u32,
+    lock_bits: u8,
+) -> Result<spm::Sections, Error> {
+    let words = planner.flash_words;
     if !nrww_words.is_multiple_of(page_words) || nrww_words > words {
         return unsupported(format!("a No Read-While-Write section of {nrww_words} words"));
     }
     if let Some(boot) = planner.boot_words.iter().find(|&&boot| boot > nrww_words) {
         return unsupported(format!("a boot section of {boot} words, past the NRWW section"));
     }
-    let (layout, addresses) = planner.layout(peripheral, "SPM", &spm::REGISTERS)?;
     let vector = planner.vector_of(peripheral, &["SPM_Ready", "SPM_READY"])?;
-    let flash = spm::Flash {
-        page_words,
-        words,
-        rww_words: words - nrww_words,
-        lock_bits,
-        buffer_survives_eeprom_write: core.spm_buffer_survives_eeprom_write,
-    };
-    planner.add("SPM", addresses, Model::Spm { layout, vector, flash });
-    Ok(())
+    Ok(spm::Sections::Two { rww_words: words - nrww_words, lock_bits, vector })
 }
 
 /// EIND, which only a chip with a 22-bit program counter can use.

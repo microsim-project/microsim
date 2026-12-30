@@ -752,8 +752,12 @@ pub struct Memory {
 struct SelfProgramming {
     /// The model.
     id: PeripheralId,
-    /// The word address of the boot loader section, from which SPM acts.
+    /// The word address of the boot loader section, from which SPM acts. 0 on a
+    /// chip whose flash is one section, where it acts from anywhere.
     boot: u32,
+    /// Whether SPM acts at all: the SELFPRGEN fuse is programmed, or the chip
+    /// has none.
+    enabled: bool,
     /// The words of the Read-While-Write section, from 0.
     rww_words: u32,
     /// The model has the Read-While-Write section closed, while RWWSB is
@@ -906,7 +910,8 @@ impl Memory {
     /// low fuse byte, the lock bits, the extended and the high fuse byte, as
     /// DS40002061B section 27.8.9 has them on the ATmega328P. Table 29-5 has
     /// the signature bytes at 0, 2 and 4, and the RC oscillator's calibration
-    /// byte at 1. "All other addresses are reserved".
+    /// byte at 1. "All other addresses are reserved". The ATtiny84A has the
+    /// same at the same addresses (DS40002269A section 18.6 and table 19-6).
     ///
     /// On the ATmega16U2, Atmel-7799E table 23-6 has the unique serial number
     /// "From 0x000E to 0x0018", eleven addresses, and section 23.8.10 gives it
@@ -1409,25 +1414,24 @@ impl Bus for InstructionBus<'_> {
 
     /// A chip without a model of self-programming faults, as SPM is not
     /// modelled there. The model hears of every SPM, which acts only from
-    /// the boot loader section. It may answer later, for as long as it
-    /// halts the CPU.
+    /// the boot loader section, or with the SELFPRGEN fuse programmed
+    /// (DS40002269A chapter 18). It may answer later, for as long as it halts
+    /// the CPU.
     fn spm(&mut self, at: u32, z: u32, data: u16) -> Result<(), Stopped> {
         let Some(spm) = self.mem.spm else {
             return Err(ComponentFault::Unsupported { pc: at, what: "SPM" }.into());
         };
-        let from_boot = at >= spm.boot;
+        let enabled = spm.enabled && at >= spm.boot;
         let regs = self.io.peripherals.typed::<spm::Spm>(spm.id);
         let word = z / 2 % self.mem.device.flash_words;
-        if from_boot
-            && regs.regs(|regs| regs.writes_at(self.start))
-            && self.mem.boot_lock_of(word).0
+        if enabled && regs.regs(|regs| regs.writes_at(self.start)) && self.mem.boot_lock_of(word).0
         {
             return Err(ComponentFault::Undefined {
                 what: "an SPM erase or write of a section that the boot lock bits protect",
             }
             .into());
         }
-        let signal = spm::store(z, data, from_boot);
+        let signal = spm::store(z, data, enabled);
         self.request(self.start, Request::Signal(spm.id, signal))?;
         self.halted += self.waited[self.made - 1];
         Ok(())
@@ -2371,7 +2375,7 @@ fn models_add(
             reached.xmem = Some(id);
         }
         if let Model::Spm { flash, .. } = planned.model {
-            reached.spm = Some((id, flash.rww_words));
+            reached.spm = Some((id, flash.sections.rww_words()));
         }
     }
     reached
@@ -2644,9 +2648,9 @@ fn model_add(
         }
         Model::Gpior { layout } => peripherals.push(name, Gpior::placed(layout.clone())),
         Model::Gtccr { bits, timers } => peripherals.push(name, Gtccr::new(*bits, timers.clone())),
-        Model::Spm { layout, vector, flash } => {
+        Model::Spm { layout, flash } => {
             let duration = wiring.spm_time.expect("the chip has tSPM");
-            peripherals.push(name, spm::placed(layout.clone(), *vector, *flash, duration))
+            peripherals.push(name, spm::placed(layout.clone(), *flash, duration))
         }
         Model::Xmem { layout, external, .. } => {
             let wires = wiring.xmem.expect("the interface is wired");
@@ -2864,6 +2868,8 @@ impl Core for Cpu {
         memory.spm = reached.spm.map(|(id, rww_words)| SelfProgramming {
             id,
             boot: fuses::boot_reset(device, &memory.fuses),
+            enabled: fuses::find(device, "SELFPRGEN").is_none()
+                || fuses::value(device, &memory.fuses, "SELFPRGEN") == 0,
             rww_words,
             closed: false,
         });

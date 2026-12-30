@@ -8,6 +8,7 @@ use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
 use super::*;
 use crate::device::{Model, Pin, SignalPin};
+use crate::spm::Sections;
 use crate::testing::{Board, WATCHDOG_HZ, elf_load_for, in_u1};
 use crate::{exint, timer16};
 
@@ -172,12 +173,10 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
             // Table 14-1: SPM READY is vector 41, counted from 1. Table 30-7:
             // pages of 128 words. Table 29-14: the NRWW section is the last
             // 4096 words.
-            Model::Spm { vector, flash, .. } => {
-                assert_eq!(*vector, 40);
-                assert_eq!(
-                    (flash.page_words, flash.words, flash.rww_words),
-                    (128, 0x2_0000, 0x1_F000)
-                );
+            Model::Spm { flash, .. } => {
+                assert_eq!((flash.page_words, flash.words), (128, 0x2_0000));
+                let sections = Sections::Two { rww_words: 0x1_F000, lock_bits: 0x3F, vector: 40 };
+                assert_eq!(flash.sections, sections);
             }
             Model::System { .. } | Model::Gpior { .. } | Model::Gtccr { .. } => {}
             other => panic!("{other:?}"),

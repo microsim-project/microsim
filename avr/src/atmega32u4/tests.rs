@@ -8,6 +8,7 @@ use microsim_core::{ComponentFault, Fault, Finding, FindingKind, Lines, Peripher
 
 use super::*;
 use crate::device::{FlowPins, Model, Pin, SignalPin};
+use crate::spm::Sections;
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{
     Board, WATCHDOG_HZ, dm_pull_down, elf_load_for, in_peripheral, in_u1, part_between, pd2_read,
@@ -179,9 +180,12 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             Model::Wdt { vector, .. } => assert_eq!(*vector, 12),
             // Table 9-1: SPM READY is vector 38, counted from 1. Tables 28-11
             // and 27-9: 256 pages of 64 words, 224 of them in the RWW section.
-            Model::Spm { vector, flash, .. } => {
-                assert_eq!(*vector, 37);
-                let (pages, rww) = (flash.words / flash.page_words, flash.rww_words);
+            Model::Spm { flash, .. } => {
+                let Sections::Two { rww_words, vector, .. } = flash.sections else {
+                    panic!("{:?}", flash.sections);
+                };
+                assert_eq!(vector, 37);
+                let (pages, rww) = (flash.words / flash.page_words, rww_words);
                 assert_eq!((flash.page_words, pages, rww), (64, 256, 224 * 64));
             }
         }

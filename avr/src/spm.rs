@@ -93,6 +93,28 @@
 //! loads loses the words loaded, but on the ATmega2560, where they are "still
 //! buffered" (section 29.6.2, and DS40002061B section 27.8.2).
 //!
+//! # Without a boot loader section
+//!
+//! The ATtiny84A's flash is one section, [`Sections::One`]: DS40002269A
+//! chapter 18. What differs:
+//!
+//! - An SPM acts from anywhere, if the SELFPRGEN fuse is programmed.
+//! - "The CPU is halted" during every page erase and page write (sections 18.1
+//!   and 18.3).
+//! - There is no RWWSB, SPMIE and interrupt: bits 7 and 6 read as zero (section
+//!   18.9.1).
+//! - The bit of RWWSRE is CTPB. "If the CTPB bit is written while filling the
+//!   temporary page buffer, the temporary page buffer will be cleared", so it
+//!   takes the write alone, with SPMEN or without. An SPM that follows does
+//!   nothing more.
+//! - The bits of BLBSET and SIGRD are RFLB and RSIG, which read as before. An
+//!   SPM after them faults, as the datasheet gives it no meaning. Table 18-1
+//!   has a time for "write Lock bits by SPM", but nothing says how.
+//! - SPMEN with a combination of the other bits faults, as the datasheet does
+//!   not say what it does.
+//! - An LPM reads the row "within three CPU cycles" (section 18.6.1). One in
+//!   the next cycles faults, as no measurement says where the window ends.
+//!
 //! # Not modelled
 //!
 //! These fault:
@@ -172,18 +194,28 @@ const UNMEASURED: u64 = 4;
 pub const UNMEASURED_READ: &str = "an LPM more than four cycles after a write of SPMCSR asked it to read the fuses, lock bits \
      or signature (BLBSET, SIGRD)";
 
+/// The same on a chip whose flash is one section.
+pub const LATE_READ: &str = "an LPM more than three cycles after a write of SPMCSR asked it to read the fuses, lock bits \
+     or imprint table (RFLB, RSIG)";
+
 /// The cycles that SPM takes beyond its four when it acts. See the TODO
 /// above.
 const ACTING: u64 = 2;
+
+/// The cycles after the edge of the write of SPMCSR in which an LPM reads the
+/// fuses, lock bits or imprint table of a chip whose flash is one section:
+/// "within three CPU cycles" (DS40002269A section 18.6.1).
+const ONE_READ_WINDOW: u64 = 2;
 
 /// The register the model implements.
 pub const REGISTERS: [ModelledRegister; 1] =
     [ModelledRegister { name: "SPMCSR", bytes: &[SPMCSR], reset: Some(0) }];
 
 /// What the core tells the model of an SPM: the byte address in RAMPZ:Z, the
-/// word in R1:R0, and whether it came from the boot loader section.
-pub fn store(z: u32, data: u16, from_boot: bool) -> Signal {
-    Signal { number: 0, data: [z, u32::from(data) | u32::from(from_boot) << 16] }
+/// word in R1:R0, and whether it acts: it came from the boot loader section, or
+/// the SELFPRGEN fuse enables it.
+pub fn store(z: u32, data: u16, enabled: bool) -> Signal {
+    Signal { number: 0, data: [z, u32::from(data) | u32::from(enabled) << 16] }
 }
 
 /// What the core tells the model of an LPM that read the fuses, lock bits or
@@ -201,6 +233,32 @@ pub enum Row {
     Signature,
 }
 
+/// The sections of the flash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sections {
+    /// A Read-While-Write section of `rww_words` from 0, and a No
+    /// Read-While-Write section with the boot loader after it.
+    Two {
+        rww_words: u32,
+        /// The bits of the lock byte that SPM can program.
+        lock_bits: u8,
+        /// The vector of the SPM Ready interrupt.
+        vector: u32,
+    },
+    /// One, which halts the CPU while it is erased or written.
+    One,
+}
+
+impl Sections {
+    /// The words of the Read-While-Write section, from 0.
+    pub fn rww_words(self) -> u32 {
+        match self {
+            Sections::Two { rww_words, .. } => rww_words,
+            Sections::One => 0,
+        }
+    }
+}
+
 /// The flash, as self-programming sees it.
 #[derive(Clone, Copy, Debug)]
 pub struct Flash {
@@ -208,10 +266,7 @@ pub struct Flash {
     pub page_words: u32,
     /// The words of the whole flash.
     pub words: u32,
-    /// The words of the Read-While-Write section, from 0.
-    pub rww_words: u32,
-    /// The bits of the lock byte that SPM can program.
-    pub lock_bits: u8,
+    pub sections: Sections,
     /// Whether the temporary page buffer keeps its words through a write of
     /// the EEPROM.
     pub buffer_survives_eeprom_write: bool,
@@ -267,7 +322,6 @@ struct Armed {
 #[derive(Clone, Debug)]
 pub struct Regs {
     layout: Layout,
-    vector: u32,
     flash: Flash,
     /// tSPM, how long a page erase or write takes.
     duration: Time,
@@ -302,13 +356,12 @@ pub struct Regs {
 
 pub type Spm = Async<Regs>;
 
-/// SPMCSR where a device has it, with the SPM Ready interrupt at `vector`,
-/// for `flash`, whose pages take `duration` to erase or write.
-pub fn placed(layout: Layout, vector: u32, flash: Flash, duration: Time) -> Spm {
+/// SPMCSR where a device has it, for `flash`, whose pages take `duration` to
+/// erase or write.
+pub fn placed(layout: Layout, flash: Flash, duration: Time) -> Spm {
     assert!(flash.page_words.is_power_of_two(), "pages of {} words", flash.page_words);
     let regs = Regs {
         layout,
-        vector,
         flash,
         duration,
         spmie: false,
@@ -384,16 +437,23 @@ impl Regs {
         let Some((from, row)) = self.reading else {
             return Ok(None);
         };
-        if cycle <= from + READ_WINDOW {
+        let window = match self.flash.sections {
+            Sections::Two { .. } => READ_WINDOW,
+            Sections::One => ONE_READ_WINDOW,
+        };
+        if cycle <= from + window {
             Ok(Some(row))
-        } else if cycle <= from + READ_WINDOW + UNMEASURED {
-            Err(UNMEASURED_READ)
+        } else if cycle <= from + window + UNMEASURED {
+            Err(match self.flash.sections {
+                Sections::Two { .. } => UNMEASURED_READ,
+                Sections::One => LATE_READ,
+            })
         } else {
             Ok(None)
         }
     }
 
-    /// Whether an SPM at `cycle` from the boot loader section would erase or
+    /// Whether an SPM at `cycle` that is enabled would erase or
     /// write a page, for the chip to check the boot lock bits first.
     pub fn writes_at(&self, cycle: u64) -> bool {
         self.armed_at(cycle).is_some_and(|armed| matches!(armed.bits, ERASE | WRITE))
@@ -428,9 +488,20 @@ impl Regs {
         self.expire(cx.cycle);
         self.spmie_before = self.spmie(cx.cycle);
         self.written_at = cx.cycle;
-        self.spmie = value & SPMIE != 0;
+        let one = self.flash.sections == Sections::One;
+        self.spmie = value & SPMIE != 0 && !one;
         let bits = value & !(SPMIE | RWWSB);
         self.reading = None;
+        if one && !cx.shared::<Shared>().eeprom_busy {
+            if bits & SPMEN != 0 && !COMMANDS.contains(&bits) {
+                return Err(PeripheralFault::Undefined {
+                    what: "a write of SPMCSR with SPMEN and more than one command",
+                });
+            }
+            if bits & RWWSRE != 0 {
+                self.buffer.fill(None);
+            }
+        }
         if COMMANDS.contains(&bits) && !cx.shared::<Shared>().eeprom_busy {
             self.armed = Some(Armed { bits, from: cx.cycle, until: cx.cycle + WINDOW });
             self.reading = match bits {
@@ -447,10 +518,10 @@ impl Regs {
         &mut self,
         z: u32,
         data: u16,
-        from_boot: bool,
+        enabled: bool,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let Some(armed) = self.armed_at(cx.cycle).filter(|_| from_boot) else {
+        let Some(armed) = self.armed_at(cx.cycle).filter(|_| enabled) else {
             return Ok(());
         };
         (self.armed, self.reading) = (None, None);
@@ -465,6 +536,16 @@ impl Regs {
         let busy = self.busy.is_some();
         let word = z / 2 % self.flash.words;
         let page = word / self.flash.page_words;
+        match (armed.bits, self.flash.sections) {
+            (LOCK | SIGNATURE, Sections::One) => {
+                return Err(PeripheralFault::Undefined {
+                    what: "an SPM after a write of SPMCSR with RFLB or RSIG",
+                });
+            }
+            // The write of CTPB has cleared the buffer.
+            (ENABLE_RWW, Sections::One) => return Ok(()),
+            _ => {}
+        }
         match armed.bits {
             SIGNATURE => return Ok(()),
             ENABLE_RWW if busy => return Ok(()),
@@ -509,7 +590,10 @@ impl Regs {
                 });
             }
             LOCK => {
-                let bits = data as u8 | !self.flash.lock_bits;
+                let Sections::Two { lock_bits, .. } = self.flash.sections else {
+                    unreachable!("such an SPM faults above");
+                };
+                let bits = data as u8 | !lock_bits;
                 self.start(Operation::Lock { bits }, cx)?;
             }
             bits => unreachable!("not a command: {bits:#04x}"),
@@ -520,7 +604,7 @@ impl Regs {
 
     /// Whether the page `page` is in the No Read-While-Write section.
     fn in_nrww(&self, page: u32) -> bool {
-        page * self.flash.page_words >= self.flash.rww_words
+        page * self.flash.page_words >= self.flash.sections.rww_words()
     }
 
     /// Start an erase or a write of a page. One in the No Read-While-Write
@@ -588,9 +672,12 @@ impl Registers for Regs {
     /// SPM Ready, while SPMIE is set and SPMEN clear, from the cycle after
     /// SPMEN cleared.
     fn interrupts(&self, cycle: u64) -> u64 {
+        let Sections::Two { vector, .. } = self.flash.sections else {
+            return 0;
+        };
         let spmen = self.armed_at(cycle).is_some() || self.busy.is_some();
         let ready = self.spmie(cycle) && !spmen && cycle > self.cleared_at;
-        u64::from(ready) << self.vector
+        u64::from(ready) << vector
     }
 
     /// An SPM, or an LPM that read the fuses, lock bits or signature. That

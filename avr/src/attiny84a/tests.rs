@@ -9,6 +9,7 @@ use microsim_core::{ComponentFault, Fault, PeripheralFault};
 use super::*;
 use crate::asm::Asm;
 use crate::device::{Model, Pin, SignalPin};
+use crate::spm::Sections;
 use crate::testing::{Board, build_for, in_peripheral, in_u1, step_to};
 use crate::{atmega328p, exint, wdt};
 
@@ -172,10 +173,14 @@ fn the_models_have_the_attiny84as_vectors_and_pins() {
                 assert_eq!((*vector, *kind), (4, wdt::Kind::Single));
             }
             Model::System { .. } | Model::Gpior { .. } | Model::Gtccr { .. } => {}
+            Model::Spm { flash, .. } => {
+                assert_eq!((flash.page_words, flash.words), (32, 0x1000));
+                assert_eq!(flash.sections, Sections::One);
+            }
             other => panic!("{other:?}"),
         }
     }
-    let expected = ["EXINT", "EEPROM", "TC0", "TC1", "WDT", "SYSTEM", "GPIOR", "GTCCR"];
+    let expected = ["EXINT", "EEPROM", "TC0", "TC1", "WDT", "SYSTEM", "GPIOR", "SPM", "GTCCR"];
     assert_eq!(names, expected);
 }
 
@@ -600,7 +605,7 @@ fn prtim0_stops_timer_0() {
 }
 
 /// What has no model faults, naming the register: the ADC, the analog
-/// comparator, the USI, self-programming and debugWIRE.
+/// comparator, the USI and debugWIRE.
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = board().build().unwrap();
@@ -617,7 +622,6 @@ fn registers_without_a_model_fault() {
         (0x2F, "USIDR"),
         (0x30, "USIBR"),
         (0x47, "DWDR"),
-        (0x57, "SPMCSR"),
         // Chapter 22 has these reserved.
         (0x22, "a reserved I/O register"),
         (0x29, "a reserved I/O register"),
@@ -626,13 +630,6 @@ fn registers_without_a_model_fault() {
         let fault = in_attiny84a(ComponentFault::Unmodelled { what });
         assert_eq!(mcu.read(address, Size::Byte), Err(fault), "{address:#x}");
     }
-}
-
-/// Table 19-3: SELFPRGEN enables SPM, which has no model.
-#[test]
-fn selfprgen_is_refused() {
-    let why = board().program("SELFPRGEN").starts_at().unwrap_err();
-    assert!(why.contains("SELFPRGEN"), "{why}");
 }
 
 /// Section 8.2.2: a low level on RESET, PB3, resets the chip, longer than tRST

@@ -736,6 +736,7 @@ fn tiny() -> &'static Device {
     for (from, to) in [
         ("full_swing_crystal_hz = [400_000, 20_000_000]\nlow_frequency_crystal_ck = 4\n", ""),
         ("boot_words = [2048, 1024, 512, 256]\n", ""),
+        ("nrww_words = 2048\nspm_lock_bits = 0x3F\n", ""),
         (r#", BOOTSZ = "2:1", BOOTRST = 0"#, ""),
     ] {
         assert_eq!(text.matches(from).count(), 1, "{from}");
