@@ -67,7 +67,7 @@ fn pull(b: &mut Bench, pin: &str, up: bool) {
 }
 
 /// Set one of the interfaces up with `cfgr`, and with I2SE.
-fn enable(b: &mut Bench, spi: u32, cfgr: u32) {
+pub(super) fn enable(b: &mut Bench, spi: u32, cfgr: u32) {
     b.mcu.write(spi + reg::I2SCFGR, Size::Word, I2SMOD | cfgr).unwrap();
     b.mcu.write(spi + reg::I2SCFGR, Size::Word, I2SMOD | I2SE | cfgr).unwrap();
 }
@@ -96,7 +96,7 @@ fn wait(b: &mut Bench, cycles: u64) {
 
 /// Send `words` from SPI1, each once TXE is set, and wait for BSY to clear.
 #[track_caller]
-fn send(b: &mut Bench, words: &[u16]) {
+pub(super) fn send(b: &mut Bench, words: &[u16]) {
     for &word in words {
         until(b, SPI1, TXE);
         b.set(reg::DR, u32::from(word));
@@ -108,7 +108,7 @@ fn send(b: &mut Bench, words: &[u16]) {
 
 /// The levels of `pin` at each rise of CK on PA5 after `from`, as a string of
 /// digits.
-fn at_rises(b: &Bench, pin: &str, from: u64) -> String {
+pub(super) fn at_rises(b: &Bench, pin: &str, from: u64) -> String {
     let from = b.mcu.time_of_cycle(from);
     let [ck, pin] = ["PA5", pin].map(|pin| b.mcu.pad(pin).unwrap());
     let nets = b.mcu.nets();
@@ -122,7 +122,7 @@ fn at_rises(b: &Bench, pin: &str, from: u64) -> String {
 }
 
 /// What `words` look like as digits.
-fn digits(words: &[u16]) -> String {
+pub(super) fn digits(words: &[u16]) -> String {
     words.iter().map(|word| format!("{word:016b}")).collect()
 }
 

@@ -31,6 +31,21 @@ pub const F040_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "I2SPR", offset: reg::I2SPR, reset: Some(2) },
 ];
 
+/// Those of the PY32F031: its reference manual V0.6 section 29.5.
+pub const F031_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(F031_CR2_RESET) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(TXE) },
+    ModelledRegister { name: "DR", offset: reg::DR, reset: Some(0) },
+    ModelledRegister { name: "CRCPR", offset: reg::CRCPR, reset: Some(7) },
+    ModelledRegister { name: "RXCRC", offset: reg::RXCRCR, reset: Some(0) },
+    ModelledRegister { name: "TXCRC", offset: reg::TXCRCR, reset: Some(0) },
+    ModelledRegister { name: "I2SCFGR", offset: reg::I2SCFGR, reset: Some(0) },
+    ModelledRegister { name: "I2SPR", offset: reg::I2SPR, reset: Some(0) },
+];
+/// Bits 10:8 are reserved, and set after reset.
+const F031_CR2_RESET: u32 = 0b111 << 8;
+
 /// Add an SPI interface, with its SCK, MOSI, MISO and NSS signals.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(&F030, Apb::One, description, cx);
@@ -46,6 +61,12 @@ pub(crate) fn f002b_add(description: &PeripheralDescription, cx: &mut Context) {
 /// [`crate::f002b_c`] takes away.
 pub(crate) fn f002b_c_add(description: &PeripheralDescription, cx: &mut Context) {
     add_with(&F002B_C, Apb::One, description, cx);
+}
+
+/// Add one of the PY32F031's SPI interfaces.
+pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    let traits = if description.name == "SPI1" { &F031_SPI1 } else { &F031_SPI2 };
+    add_with(traits, Apb::One, description, cx);
 }
 
 /// Add the PY32F040's SPI interface.
@@ -118,6 +139,29 @@ const F040: Traits = Traits {
 // TODO: check on hardware whether the warnings of AN1034E V1.7 section 12 hold
 // for the PY32F040-E too. Puya's HAL has the same driver for both.
 const F040_E: Traits = Traits { has_an1034: false, ..F040 };
+
+/// The PY32F031's SPI1. PY32F031 Datasheet V1.1 table 5-41 has the limits of
+/// SCK, 36 MHz to send or to receive only and 24 MHz to do both. Table 5-42 has
+/// a CK of 64 times fS, which is 192 kHz at most.
+///
+/// Puya's SVD resets SPI_CR2 to 0, so its reserved bits 10:8 may be written
+/// either way.
+// TODO: check on hardware what SPI_CR2 is after reset, and what AN1038 V1.6
+// says of SCK at PCLK / 2: that the DMA only keeps up with frames of 16 bits.
+const F031_SPI1: Traits = Traits {
+    cr2_reserved: 0xF8 << 8 | 1 << 3,
+    cr2: F031_CR2_RESET,
+    i2spr: 0,
+    fastest: |on| if on.sends && on.receives { 24_000_000 } else { 36_000_000 },
+    i2s_target_fastest: 12_288_000,
+    request: Some(dma::f031_request_number),
+    ..F040_E
+};
+/// The PY32F031's SPI2. PY32F031 Reference Manual V0.6 chapter 29: "the SPI2
+/// module does not include I2S and SPI CRC functions." Puya's HAL clears I2SMOD
+/// on it all the same.
+const F031_SPI2: Traits =
+    Traits { has_crc: false, has_i2s: false, null_registers: true, ..F031_SPI1 };
 
 #[cfg(test)]
 mod tests;

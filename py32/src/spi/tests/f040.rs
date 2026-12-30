@@ -37,14 +37,20 @@ pub(super) fn drive(b: &mut Bench, pin: &str, level: Drive) -> DriverId {
 
 /// The chip as a controller, whose MISO is high.
 fn controller() -> Bench {
-    let mut b = chip();
+    controller_on(chip())
+}
+
+pub(super) fn controller_on(mut b: Bench) -> Bench {
     drive(&mut b, PINS[1], Drive::High);
     b
 }
 
 /// MOSI looped back to MISO, by a board at the pins.
 fn looped() -> Bench {
-    let mut b = chip();
+    looped_on(chip())
+}
+
+pub(super) fn looped_on(mut b: Bench) -> Bench {
     let [miso, mosi] = [PINS[1], PINS[2]].map(|pin| b.mcu.pad(pin).unwrap());
     let component = b.mcu.sim.component_add("loop", None);
     b.mcu.sim.rails_set(component, b.mcu.rails);
@@ -61,7 +67,7 @@ pub(super) fn send(b: &mut Bench, size: Size, value: u32) {
 }
 
 /// Run for the time of `frames` frames of `bits` bits, and a bit more.
-fn wait(b: &mut Bench, frames: u64, bits: u64) {
+pub(super) fn wait(b: &mut Bench, frames: u64, bits: u64) {
     let until = b.mcu.cycles() + frames * bits * 2 * HALF + 10;
     b.at(until);
 }

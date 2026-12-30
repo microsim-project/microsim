@@ -854,6 +854,7 @@ fn the_registers_need_the_clock() {
     assert!(text.contains("an I2C interface with its clock disabled in RCC"), "{text}");
 }
 
+mod f031;
 mod f040;
 mod gate;
 mod shared_bus;

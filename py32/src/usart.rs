@@ -7,6 +7,9 @@
 //! The PY32F040's USARTs work the same: PY32F040 Reference Manual V0.2 chapter
 //! 30, which says the same of these modes. Its USART1 and USART2 have LIN,
 //! IrDA and smartcard mode as well.
+//!
+//! So do the PY32F031's: PY32F031 Reference Manual V0.6 chapter 28. Its USART1
+//! has LIN mode as well.
 
 use microsim_stm32::usart::f4;
 pub use microsim_stm32::usart::f4::*;
@@ -63,9 +66,33 @@ const F040: Traits = Traits {
     ..F030
 };
 
+/// The PY32F031's USART1. PY32F031 Reference Manual V0.6 chapter 28: "USART1
+/// supports LIN, USART2 and USART3 have exactly the same functions, and do not
+/// support IrDA, LIN and SmartCard", and all three "only support 1-bit and
+/// 2-bit" stop bits.
+const F031_USART1: Traits = Traits {
+    cr2: &[(!0x7FFF | 1 << 12 | 1 << 7 | 1 << 4, "a reserved bit of USART_CR2")],
+    modes: true,
+    ..F030
+};
+/// The PY32F031's USART2 and USART3.
+const F031: Traits = Traits {
+    cr2: &[
+        (LINEN | LBDIE | LBDL, "LIN mode (LINEN, LBDIE, LBDL), which only USART1 has"),
+        F030.cr2[0],
+    ],
+    ..F030
+};
+
 /// Add a USART, with its signals.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(&F030, description, cx);
+}
+
+/// Add one of the PY32F031's USARTs.
+pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    let traits = if description.name == "USART1" { &F031_USART1 } else { &F031 };
+    add_with(traits, description, cx);
 }
 
 /// Add the PY32F040's USART1 or USART2.

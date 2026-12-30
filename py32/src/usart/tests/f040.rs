@@ -10,17 +10,17 @@ const GPIOA: u32 = 0x5000_0000;
 
 /// A USART and two pads of port A that it has: PY32F040 Datasheet V1.1 table
 /// 3-3.
-struct Usart {
-    name: &'static str,
-    base: u32,
+pub(super) struct Usart {
+    pub(super) name: &'static str,
+    pub(super) base: u32,
     /// Its bit in an enable register of RCC.
-    enable: (u32, u32),
-    irq: u32,
+    pub(super) enable: (u32, u32),
+    pub(super) irq: u32,
     /// The numbers of the pads for TX and RX, and their alternate function.
-    pads: [u32; 2],
-    af: u32,
+    pub(super) pads: [u32; 2],
+    pub(super) af: u32,
     /// The numbers of its requests to read and to write in SYSCFG_CFGR3.
-    requests: [u32; 2],
+    pub(super) requests: [u32; 2],
 }
 
 const USART1: Usart = Usart {
@@ -51,13 +51,13 @@ const USART4: Usart = Usart {
     requests: [13, 14],
 };
 
-/// A PY32F040 that sleeps, with a USART on two pads and a sender on RX, which
-/// it holds high.
-struct Wired {
-    bench: testing::Bench,
-    tx: NetId,
+/// A chip that sleeps, with a USART on two pads and a sender on RX, which it
+/// holds high.
+pub(super) struct Wired {
+    pub(super) bench: testing::Bench,
+    pub(super) tx: NetId,
     sender: DriverId,
-    irq: u32,
+    pub(super) irq: u32,
 }
 
 /// Give pad `pad` of port A alternate function `af`.
@@ -71,8 +71,13 @@ fn route(bench: &mut testing::Bench, pad: u32, af: u32) {
 }
 
 fn wired(usart: &Usart) -> Wired {
+    wired_on(crate::py32f040::device(), usart)
+}
+
+/// The same with `device`, whose RCC and ports are where the PY32F040's are.
+pub(super) fn wired_on(device: &'static Description, usart: &Usart) -> Wired {
     let (register, bit) = usart.enable;
-    let config = Config::new(crate::py32f040::device());
+    let config = Config::new(device);
     let mut bench = testing::Bench::with(config, usart.base)
         .enable(0x4002_1034, 1) // RCC_IOPENR: GPIOA
         .enable(register, 1 << bit);
@@ -91,7 +96,7 @@ fn wired(usart: &Usart) -> Wired {
 impl Wired {
     /// The sender drives RX with each of `levels` for a bit, from cycle
     /// `start`.
-    fn send(&mut self, start: u64, levels: impl IntoIterator<Item = bool>) {
+    pub(super) fn send(&mut self, start: u64, levels: impl IntoIterator<Item = bool>) {
         for (cycle, high) in (start..).step_by(BIT as usize).zip(levels) {
             let time = self.bench.mcu.time_of_cycle(cycle);
             let drive = if high { Drive::High } else { Drive::Low };
@@ -100,7 +105,7 @@ impl Wired {
     }
 
     /// The changes on the net `net` from cycle `from`, in cycles.
-    fn changes(&self, net: NetId, from: u64) -> Vec<(u64, Level)> {
+    pub(super) fn changes(&self, net: NetId, from: u64) -> Vec<(u64, Level)> {
         let clock = self.bench.mcu.chip.clock();
         let history = self.bench.mcu.nets().history(net).iter();
         history
@@ -111,7 +116,7 @@ impl Wired {
 }
 
 /// The levels of a frame of 8 bits, with a stop bit.
-fn levels(data: u8) -> Vec<bool> {
+pub(super) fn levels(data: u8) -> Vec<bool> {
     let bits = (0..8).map(|index| data >> index & 1 != 0);
     [false].into_iter().chain(bits).chain([true]).collect()
 }
@@ -161,33 +166,36 @@ fn usart3_sends_and_has_usart4s_interrupt() {
 #[test]
 fn the_dma_serves_each_usart() {
     for usart in [USART1, USART2, USART4] {
-        let mut w = wired(&usart);
-        let [rx, tx] = usart.requests;
-        w.bench.or(0x4002_1038, 1); // RCC_AHBENR: DMA
-        w.bench.or(APBENR2, 1); // SYSCFG
-        let dr = usart.base + reg::DR;
-        for (address, value) in [
-            (0x4001_0008, rx | tx << 8), // SYSCFG_CFGR3: channels 1 and 2
-            (0x2000_0100, 0x55),
-            (0x4002_000C, 1), // DMA channel 1: one byte from USART_DR
-            (0x4002_0010, dr),
-            (0x4002_0014, 0x2000_0104),
-            (0x4002_0008, 1),
-            (0x4002_0020, 1), // channel 2: one byte to it
-            (0x4002_0024, dr),
-            (0x4002_0028, 0x2000_0100),
-            (0x4002_001C, 1 << 4 | 1),
-        ] {
-            w.bench.mcu.write(address, Size::Word, value).unwrap();
-        }
-        w.bench.at(100).set(reg::BRR, 16).set(reg::CR3, DMAR | DMAT);
-        w.bench.set(reg::CR1, UE | TE | RE);
-        w.send(300, levels(0xA6));
-        w.bench.at(500);
-        assert_eq!(w.bench.mcu.read(0x2000_0104, Size::Byte), Ok(0xA6), "{}", usart.name);
-        let sent: Vec<_> = w.changes(w.tx, 101);
-        assert_eq!(sent, frame(sent[0].0, 0x55, 8), "{}", usart.name);
+        dma_check(wired(&usart), &usart);
     }
+}
+
+pub(super) fn dma_check(mut w: Wired, usart: &Usart) {
+    let [rx, tx] = usart.requests;
+    w.bench.or(0x4002_1038, 1); // RCC_AHBENR: DMA
+    w.bench.or(APBENR2, 1); // SYSCFG
+    let dr = usart.base + reg::DR;
+    for (address, value) in [
+        (0x4001_0008, rx | tx << 8), // SYSCFG_CFGR3: channels 1 and 2
+        (0x2000_0100, 0x55),
+        (0x4002_000C, 1), // DMA channel 1: one byte from USART_DR
+        (0x4002_0010, dr),
+        (0x4002_0014, 0x2000_0104),
+        (0x4002_0008, 1),
+        (0x4002_0020, 1), // channel 2: one byte to it
+        (0x4002_0024, dr),
+        (0x4002_0028, 0x2000_0100),
+        (0x4002_001C, 1 << 4 | 1),
+    ] {
+        w.bench.mcu.write(address, Size::Word, value).unwrap();
+    }
+    w.bench.at(100).set(reg::BRR, 16).set(reg::CR3, DMAR | DMAT);
+    w.bench.set(reg::CR1, UE | TE | RE);
+    w.send(300, levels(0xA6));
+    w.bench.at(500);
+    assert_eq!(w.bench.mcu.read(0x2000_0104, Size::Byte), Ok(0xA6), "{}", usart.name);
+    let sent: Vec<_> = w.changes(w.tx, 101);
+    assert_eq!(sent, frame(sent[0].0, 0x55, 8), "{}", usart.name);
 }
 
 // ---- LIN mode ----

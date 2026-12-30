@@ -5,6 +5,14 @@
 //!
 //! The PY32F040's has 10-bit addresses and a second one of its own as well:
 //! PY32F040 Reference Manual V0.2 chapter 28, cited as "F040 RM".
+//!
+//! The PY32F031's has fast mode plus and a hold time for SDA: PY32F031
+//! Reference Manual V0.6 chapter 27, cited as "F031 RM". That chapter also has
+//! SMBus mode, packet error checking and 10-bit addresses, of which some of its
+//! registers say that they are not there, and Puya's header has none of them.
+//! They are faults.
+// TODO: check on hardware: those, and I2C_TRISE after reset, for which the
+// manual has 0x82 and Puya's SVD 2.
 
 pub use microsim_stm32::i2c::f4::*;
 use microsim_stm32::{Context, Description, ModelledRegister, PeripheralDescription};
@@ -42,6 +50,21 @@ pub const F040_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "TRISE", offset: reg::TRISE, reset: Some(0) },
 ];
 
+/// The registers of the PY32F031's I2C, with the reset values of F031 RM
+/// section 27.5. I2C_OAR2 is "fixed to 0", and Puya's header does not have it.
+pub const F031_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "OAR1", offset: reg::OAR1, reset: Some(0) },
+    ModelledRegister { name: "DR", offset: reg::DR, reset: Some(0) },
+    ModelledRegister { name: "SR1", offset: reg::SR1, reset: Some(0) },
+    ModelledRegister { name: "SR2", offset: reg::SR2, reset: Some(0) },
+    ModelledRegister { name: "CCR", offset: reg::CCR, reset: Some(0) },
+    ModelledRegister { name: "TRISE", offset: reg::TRISE, reset: Some(F031_TRISE_RESET) },
+];
+/// THLDDATA is 1 and TRISE 2.
+const F031_TRISE_RESET: u32 = 0x82;
+
 /// The PY32F030's.
 const F030: Traits = Traits {
     refused: &[
@@ -63,6 +86,21 @@ const F030: Traits = Traits {
     without_clock: true,
     request: |peripheral, request| Some(dma::request(peripheral, request)),
     misplaced_stop: None,
+};
+
+/// The PY32F031's.
+const F031: Traits = Traits {
+    refused: &[
+        PACKET_ERROR_CHECKING,
+        (reg::CR1, SMBUS | SMBTYPE | ENARP, "the I2C's SMBus mode (SMBUS, SMBTYPE, ENARP)"),
+        (reg::CR1, !CR1, "a reserved bit of I2C_CR1"),
+        (reg::OAR1, ADDMODE | ADD & !0xFE, "the I2C's 10-bit addresses (ADDMODE, ADD[9:8], ADD0)"),
+        (reg::OAR1, !(ADDMODE | ADD), "a reserved bit of I2C_OAR1"),
+    ],
+    trise: F031_TRISE_RESET,
+    fast_plus: true,
+    request: |peripheral, request| Some(dma::f031_request_number(peripheral, request)),
+    ..F030
 };
 
 /// The PY32F040's I2C1.
@@ -109,6 +147,11 @@ fn f040_oar1_check(value: u32) -> Option<&'static str> {
 /// Add an I2C interface, with its SCL and SDA signals.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(&F030, description, cx);
+}
+
+/// Add one of the PY32F031's I2C interfaces.
+pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(&F031, description, cx);
 }
 
 /// Add one of the PY32F040's I2C interfaces.
