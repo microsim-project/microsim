@@ -14,10 +14,10 @@
 //! by the supply voltage (table 5): see [`crate::clocks::FlashLimits::F4`] and
 //! [`crate::supply`]. The check works both ways: RCC refuses to raise HCLK
 //! beyond what LATENCY allows, and FLASH refuses to lower LATENCY below what
-//! HCLK needs. What wait states cost in time is not modelled, nor what the
-//! prefetch and the caches save.
+//! HCLK needs. What the wait states cost the core, and what the prefetch and
+//! the caches save of it, is in [`art`]. A bus master does not wait.
 //!
-//! PRFTEN, ICEN and DCEN are kept. "The prefetch buffer must be disabled when
+//! "The prefetch buffer must be disabled when
 //! the supply voltage is below 2.1 V" (section 3.4.1), so setting PRFTEN there
 //! is a fault. ICRST and DCRST "can be written only when" their cache "is
 //! disabled" (section 3.8.1), and setting one with its cache enabled is a
@@ -95,9 +95,9 @@
 //! - programming an option at level 2 of the read protection, and taking back
 //!   level 1 with a sector under write protection, or before a reset loaded it
 //!
-//! The caches do not hold anything, so firmware that reads a sector it has
-//! erased without a reset of the caches (section 3.5.4) reads what is in the
-//! flash. The factory's words, such as the unique ID, can be read during an
+//! The caches save time but hold no data, so firmware that reads a sector it
+//! has erased without a reset of the caches (section 3.5.4) reads what is in
+//! the flash. The factory's words, such as the unique ID, can be read during an
 //! operation.
 
 use microsim_core::PeripheralFault;
@@ -111,6 +111,8 @@ use crate::{
     BootMemory, Context, Description, LoadedOptions, ModelledRegister, Names,
     PeripheralDescription, Shared, supply,
 };
+
+mod art;
 
 pub mod reg {
     pub const ACR: u32 = 0x00;
@@ -243,6 +245,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let peripheral = Async::new(regs, behaviour);
     let id = cx.builder.peripheral(&description.name, description.base, last, peripheral);
     cx.builder.programs(id, "flash");
+    cx.builder.wait_states("flash", art::Accelerator::default());
     cx.builder.claim(id, OTP, OTP + (OTP_SIZE as u32 - 1));
     cx.builder.claim(id, OPTION_BYTES, OPTION_BYTES + 15);
 }
@@ -652,7 +655,11 @@ impl Regs {
         }
         supply::follow(cx)?;
         cx.shared_mut::<Shared>().clocks.flash_latency_set(value & LATENCY)?;
-        self.acr = value & !ICRST;
+        let control = value & !ICRST;
+        if control != self.acr || value & ICRST != 0 {
+            cx.memory(MemoryRequest::WaitStates { addr: self.flash.0, control: value });
+        }
+        self.acr = control;
         Ok(())
     }
 
@@ -868,6 +875,7 @@ impl Registers for Regs {
         let options = self.options;
         let kept = Regs { otp: self.otp, options, loaded: options, ..initial.clone() };
         *self = Regs { optcr: options & OPTIONS | OPTLOCK, interrupted: self.busy, ..kept };
+        cx.memory(MemoryRequest::WaitStates { addr: self.flash.0, control: self.acr });
         let shared = cx.shared_mut::<Shared>();
         // The chip has put back those it was built with.
         shared.options_load(self.options_for_others(shared.loaded));

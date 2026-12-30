@@ -145,9 +145,11 @@ and the ATmega328P's instruction set summary. An instruction that reaches a
 peripheral waits for the simulation to catch up to its cycle (see
 [Time](time.md)).
 
-Memory wait states are not modelled. The STM32's flash latency is
-checked, so that firmware running the clock too fast for it faults, but code
-from flash runs as if it had none.
+Flash wait states cost time on the STM32F411 only, with its prefetch and
+caches. There the core models its fetch unit, in
+`arm/src/v7m/cpu/fetch_unit.rs`, and the chip says when its flash answers. The
+other STM32s' flash latency is checked, so that firmware running the clock too
+fast for it faults, but code from flash runs as if it had none.
 
 A Cortex-M's own registers, the NVIC, SysTick and the System Control Block, are
 part of the core in `arm`, as they are part of the core on the chip.

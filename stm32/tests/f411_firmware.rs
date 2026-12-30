@@ -35,8 +35,12 @@ fn blinks(firmware: &str, hz: u64) {
     assert_eq!(changes.len(), 5, "{changes:?}");
     let (start, level) = changes[0];
     assert!(start < SET_UP && level == Level::Low, "an output, low");
-    for pair in changes[1..].windows(2) {
-        assert_eq!(pair[1].0.as_ps() - pair[0].0.as_ps(), Time::from_ms(100).as_ps());
+    for (i, pair) in changes[1..].windows(2).enumerate() {
+        // The first one can come a few cycles late: the instruction cache does
+        // not have the code yet that writes GPIOA_ODR.
+        let early = Time::from_ms(100).as_ps() - (pair[1].0.as_ps() - pair[0].0.as_ps());
+        let cycle = Time::from_secs(1).as_ps() / hz;
+        assert!(early <= if i == 0 { 10 * cycle } else { 0 }, "{early} ps");
         assert_ne!(pair[0].1, pair[1].1);
     }
 }

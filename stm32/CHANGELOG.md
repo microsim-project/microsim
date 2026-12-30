@@ -398,6 +398,10 @@ What changes for users of `microsim-stm32`.
   write to the flash while BSY is set waits, and one write can select an erase
   or change an option and start it, all of which were faults. Erases go by nWRP
   in FLASH_OPTCR, and programming by the option bytes.
+- STM32F411: the flash's wait states cost the core time, and the prefetch and the
+  two caches of FLASH_ACR save it, close to what a chip takes. Code from flash
+  ran as if it had no wait states, so firmware with a LATENCY of 1 or more now
+  takes more cycles.
 - STM32F411: the DMAs behave as measured on a chip. A stream that is enabled
   with its flags set does not start, which is still a finding. In circular and
   double-buffer mode each port goes on to the next block by itself: CT changes
