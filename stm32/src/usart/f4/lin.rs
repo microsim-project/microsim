@@ -21,8 +21,8 @@ pub(super) const BREAK: u64 = 13;
 
 /// Set LBD at the end of each break.
 pub(super) async fn breaks_detect(cx: &Cx<Regs>) {
-    let rx = cx.regs(|regs| regs.pins.rx);
     loop {
+        let rx = cx.regs(|regs| regs.pins.rx);
         let now = cx.now();
         let start = cx.nets(|nets, clock| {
             cx.regs(|regs| {
