@@ -13,7 +13,9 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Clock, Signal, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
-use microsim_proto::can::{self, BitTiming, Counters, Event, Frame, Host, Id, Mode, Node};
+use microsim_proto::can::{
+    self, BitTiming, Counters, CrcField, Event, Flexible, Frame, Host, Id, Mode, Node,
+};
 
 use super::*;
 use crate::octospi::tests::what;
@@ -24,6 +26,7 @@ use crate::rcc::u5::{HSEBYP, HSEON, reg as rcc};
 use crate::stm32u545::Standalone;
 
 mod errors;
+mod flexible;
 mod modes;
 mod program;
 mod receive;
@@ -100,7 +103,10 @@ struct Bench {
 /// as ST's HAL does. INIT and CCE are set, and the bit timing is that of the
 /// bus.
 fn bench() -> Bench {
-    let mut b = unclocked();
+    ready(unclocked())
+}
+
+fn ready(mut b: Bench) -> Bench {
     b.poke(RCC + APB1ENR2, FDCAN1EN);
     b.set(reg::CCCR, INIT | CCE).set(reg::NBTP, NBTP);
     (RAM..RAM + memory::SIZE).step_by(4).for_each(|addr| _ = b.poke(addr, 0));
@@ -109,6 +115,11 @@ fn bench() -> Bench {
 
 /// The same, with the clock of FDCAN1 off.
 fn unclocked() -> Bench {
+    connected(Time::from_ns(200), None)
+}
+
+/// The same, with a transceiver of `delay` and another node with `flexible`.
+fn connected(delay: Time, flexible: Option<Flexible>) -> Bench {
     let (mut mcu, _) = with_clock(4_000_000);
     let pins = Pins { tx: mcu.pad("PA12").unwrap(), rx: mcu.pad("PA11").unwrap() };
     let rails = mcu.rails;
@@ -117,7 +128,7 @@ fn unclocked() -> Bench {
     let pull = builder.driver_add(bus, Electrical::PLACEHOLDER);
     builder.drive(pull, Drive::PullUp);
     let driver = builder.driver_add(bus, Electrical::PLACEHOLDER);
-    can::transceiver(&mut builder, pins, bus, Time::from_ns(200));
+    can::transceiver(&mut builder, pins, bus, delay);
     let mut builder = mcu.sim.component_build("U4", None).on(rails);
     let connection = Connection::on_bus(&mut builder, bus, "the other node");
     let station = Arc::new(Mutex::new(Station::default()));
@@ -127,7 +138,11 @@ fn unclocked() -> Bench {
         let host = Other { cx, station: host, queued };
         let clock = Clock::starting(10_000_000, cx.now());
         let timing = BitTiming { prescaler: 1, before_sample: 15, after_sample: 4, jump_width: 4 };
-        Node::new(cx, connection, clock, timing, Counters::default(), host).run().await;
+        let node = Node::new(cx, connection, clock, timing, Counters::default(), host);
+        match flexible {
+            Some(flexible) => node.with_flexible(flexible).run().await,
+            None => node.run().await,
+        }
     });
     let mut b = Bench { mcu, bus, driver, station, queued };
     b.or(RCC + rcc::CR, HSEBYP).or(RCC + rcc::CR, HSEON).pass(10);
@@ -200,16 +215,18 @@ impl Bench {
         self.set(reg::CCCR, INIT).set(reg::CCCR, INIT | CCE | cccr)
     }
 
-    /// Write a frame to the Tx buffer `buffer`, with `flags` in its second
-    /// word.
+    /// Write a frame to the Tx buffer `buffer`, with `flags` in its second word
+    /// besides FDF and BRS.
     fn fill(&mut self, buffer: u32, frame: &Frame, flags: u32) -> &mut Self {
         let at = BUFFERS_AT + SIZE_OF_ELEMENT * buffer;
         let id = match frame.id() {
             Id::Standard(id) => u32::from(id) << 18,
             Id::Extended(id) => 1 << 30 | id,
         };
-        self.poke(at, id | u32::from(frame.is_remote()) << 29);
-        self.poke(at + 4, u32::from(frame.code()) << 16 | flags);
+        let esi = u32::from(frame.is_sender_passive()) << 31;
+        self.poke(at, esi | id | u32::from(frame.is_remote()) << 29);
+        let format = u32::from(frame.is_flexible()) << 21 | u32::from(frame.switches_rate()) << 20;
+        self.poke(at + 4, u32::from(frame.code()) << 16 | format | flags);
         for (addr, bytes) in (at + 8..).step_by(4).zip(frame.bytes().chunks(4)) {
             let mut data = [0; 4];
             data[..bytes.len()].copy_from_slice(bytes);
@@ -324,7 +341,7 @@ fn the_protected_registers_take_init_and_cce() {
         assert_eq!(b.get(offset), if protected { old } else { value }, "{offset:#x}");
         b.set(reg::CCCR, INIT | CCE).set(offset, value);
         assert_eq!(b.get(offset), expected, "{offset:#x}");
-        if bits != u32::MAX && offset != reg::RWD {
+        if bits != u32::MAX && ![reg::RWD, reg::TXBTIE].contains(&offset) {
             assert_eq!(b.refused(offset, u32::MAX), RESERVED, "{offset:#x}");
         }
     }
@@ -388,11 +405,24 @@ fn the_message_ram_has_212_words() {
     assert_eq!((b.peek(RAM), b.peek(RAM + 0x34C)), (0x1234_5678, 0x9ABC_DEF0));
     assert_eq!(b.mcu.read(RAM + 1, Size::Byte), Ok(0x56));
     assert_eq!(b.mcu.read(RAM + 2, Size::Half), Ok(0x1234));
-    assert!(what(b.mcu.write(RAM, Size::Byte, 0).unwrap_err()).contains("not of a word"));
     let beyond = b.mcu.read(RAM + 0x350, Size::Word).unwrap_err();
     assert!(what(beyond).contains("beyond the message RAM"));
     let narrow = b.mcu.read(FDCAN1, Size::Half).unwrap_err();
     assert!(what(narrow).contains("not of a word"));
+}
+
+/// Section 2.1.12: a narrow access to an APB register "is transformed into a
+/// 32-bit access: the bridge duplicates the 8- or 16-bit data to feed the
+/// 32-bit vector." GCC makes a memset by bytes of the loop with which ST's HAL
+/// clears the message RAM.
+#[test]
+fn a_narrow_write_to_the_message_ram_fills_its_word() {
+    let mut b = bench();
+    b.poke(RAM + 4, 0x1234_5678).poke(RAM + 8, 0x1234_5678);
+    b.mcu.write(RAM + 5, Size::Byte, 0xB0).unwrap();
+    assert_eq!((b.peek(RAM + 4), b.peek(RAM + 8)), (0xB0B0_B0B0, 0x1234_5678));
+    b.mcu.write(RAM + 6, Size::Half, 0xB1B0).unwrap();
+    assert_eq!(b.peek(RAM + 4), 0xB1B0_B1B0);
 }
 
 /// It powers up with nothing known in it, for the core and for the controller.

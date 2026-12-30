@@ -7,8 +7,10 @@ use microsim_core::peripheral::BusCx;
 use microsim_proto::can::{Frame, Id};
 
 use super::memory::{self, ELEMENT};
-use super::receive::{RTR, XTD};
-use super::{ASM, DAR, Regs, TC, TCF, TEFF, TEFL, TEFN, TFE, TFQM, refused, reg, undefined};
+use super::receive::{BRS, ESI, FDF, RTR, XTD, format_bits};
+use super::{
+    ASM, BRSE, DAR, FDOE, Regs, TC, TCF, TEFF, TEFL, TEFN, TFE, TFQM, refused, reg, undefined,
+};
 
 /// The Tx buffers.
 const COUNT: u32 = 3;
@@ -187,12 +189,24 @@ impl Regs {
             id => Id::Standard((id >> 18) as u16),
         };
         let dlc = (header[1] >> 16 & 0xF) as u8;
+        // Table 720.
+        let is_flexible = self.cccr & FDOE != 0 && header[1] & FDF != 0;
         let frame = if header[0] & RTR != 0 {
             Frame::remote(id, dlc)
         } else {
-            let words = u32::from(dlc.min(8)).div_ceil(4);
+            let with_code = if is_flexible { Frame::flexible_with_code } else { Frame::with_code };
+            let words = with_code(id, dlc, &[]).bytes().len().div_ceil(4) as u32;
             let data = (0..words).flat_map(|word| read(buffer, 2 + word).to_le_bytes());
-            Frame::with_code(id, dlc, &data.collect::<Vec<_>>())
+            let mut frame = with_code(id, dlc, &data.collect::<Vec<_>>());
+            if is_flexible && self.cccr & BRSE != 0 && header[1] & BRS != 0 {
+                frame = frame.with_rate_switch();
+            }
+            // "The ESI bit of the transmit buffer is OR-ed with the error
+            // passive flag" (table 724), which the node does.
+            if is_flexible && header[0] & ESI != 0 {
+                frame = frame.with_passive_sender();
+            }
+            frame
         };
         let is_passive = self.counters.is_passive();
         self.transmit.current = Some(Current { buffer, header, frame, is_passive });
@@ -224,13 +238,16 @@ impl Regs {
             // ET is "always set for transmissions in DAR mode".
             let is_cancelled = is_cancelled || self.cccr & DAR != 0;
             let kind = if is_cancelled { ET_CANCELLED } else { ET_SENT };
-            self.event_store(header, u32::from(is_passive) << 31, kind);
+            let format = format_bits(frame.is_flexible(), frame.switches_rate());
+            self.event_store(header, u32::from(is_passive) << 31, kind | format);
         }
-        Some(frame)
+        // As the node has sent it.
+        Some(if is_passive && frame.is_flexible() { frame.with_passive_sender() } else { frame })
     }
 
-    /// Store a Tx event (section 70.3.10).
-    fn event_store(&mut self, header: [u32; 2], esi: u32, kind: u32) {
+    /// Store a Tx event (section 70.3.10), with `esi` in its first word and
+    /// `bits` in the second.
+    fn event_store(&mut self, header: [u32; 2], esi: u32, bits: u32) {
         if self.events.is_full() {
             self.ir |= TEFL;
             return;
@@ -238,7 +255,7 @@ impl Regs {
         let at = memory::EVENTS + 2 * self.events.put();
         self.memory.write(at, esi | header[0] & !(1 << 31));
         let stamp = u32::from(self.time.captured);
-        self.memory.write(at + 1, header[1] & MM_DLC | kind | stamp);
+        self.memory.write(at + 1, header[1] & MM_DLC | bits | stamp);
         self.events.add();
         self.ir |= TEFN;
         if self.events.is_full() {

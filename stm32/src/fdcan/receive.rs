@@ -3,12 +3,12 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
-use microsim_proto::can::{Fragment, Id};
+use microsim_proto::can::{Fragment, Frame, Id};
 
 use super::memory::{self, ELEMENT, EXTENDED_FILTERS, STANDARD_FILTERS};
 use super::{
-    ANFE, ANFS, F0OM, F1OM, HPM, LSE, LSS, RF0F, RF0L, RF0N, RRFE, RRFS, Regs, field, reg,
-    undefined,
+    ANFE, ANFS, F0OM, F1OM, HPM, LSE, LSS, PXE, RBRS, REDL, RESI, RF0F, RF0L, RF0N, RRFE, RRFS,
+    Regs, field, reg, undefined,
 };
 
 /// The elements of an Rx FIFO, and of the Tx event FIFO.
@@ -17,6 +17,11 @@ pub const ELEMENTS: u32 = 3;
 /// XTD and RTR in the first word of an element.
 pub const XTD: u32 = 1 << 30;
 pub const RTR: u32 = 1 << 29;
+
+/// ESI in the first word, and FDF and BRS in the second.
+pub const ESI: u32 = 1 << 31;
+pub const FDF: u32 = 1 << 21;
+pub const BRS: u32 = 1 << 20;
 
 /// The indices of an Rx FIFO or of the Tx event FIFO.
 #[derive(Clone, Copy, Debug, Default)]
@@ -81,6 +86,12 @@ fn first_word(id: Id, remote: bool) -> u32 {
         Id::Extended(id) => XTD | id,
     };
     id | if remote { RTR } else { 0 }
+}
+
+/// FDF and BRS of the second word.
+pub fn format_bits(is_flexible: bool, switches_rate: bool) -> u32 {
+    let fdf = if is_flexible { FDF } else { 0 };
+    fdf | if switches_rate { BRS } else { 0 }
 }
 
 /// Whether `id` matches a filter of the type `kind`, an EFT or an SFT but 11.
@@ -161,9 +172,19 @@ impl Regs {
         self.memory.read(word, "an FDCAN's acceptance filter", cx)
     }
 
-    /// Store a frame that was received without an error, or that the controller
-    /// has sent to itself.
-    pub(super) fn receive(&mut self, frame: &Fragment, cx: &mut BusCx) {
+    /// A frame was received without an error, or the controller has sent it to
+    /// itself.
+    pub(super) fn received(&mut self, frame: &Frame, cx: &mut BusCx) {
+        if frame.is_flexible() {
+            let brs = if frame.switches_rate() { RBRS } else { 0 };
+            let esi = if frame.is_sender_passive() { RESI } else { 0 };
+            // PXE stays until it is read.
+            self.last_flexible = self.last_flexible & PXE | REDL | brs | esi;
+        }
+        self.store(&(*frame).into(), cx);
+    }
+
+    fn store(&mut self, frame: &Fragment, cx: &mut BusCx) {
         let (Some(id), Some((remote, _))) = (frame.id(), frame.control()) else { return };
         let verdict = self.verdict(id, remote, cx);
         // MSI and BIDX of FDCAN_HPMS (section 70.4.21).
@@ -219,8 +240,10 @@ impl Regs {
         let at = memory::RECEIVED[fifo] + ELEMENT * self.received[fifo].put();
         let filter = verdict.index.map_or(1 << 31, |index| index << 24);
         let stamp = u32::from(self.time.captured);
-        self.memory.write(at, first_word(id, remote));
-        self.memory.write(at + 1, filter | u32::from(dlc) << 16 | stamp);
+        let esi = if frame.is_sender_passive() { ESI } else { 0 };
+        let format = format_bits(frame.is_flexible(), frame.switches_rate());
+        self.memory.write(at, esi | first_word(id, remote));
+        self.memory.write(at + 1, filter | format | u32::from(dlc) << 16 | stamp);
         for (word, bytes) in (at + 2..).zip(frame.bytes().chunks(4)) {
             let mut data = [0; 4];
             data[..bytes.len()].copy_from_slice(bytes);

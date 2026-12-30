@@ -11,7 +11,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::Level;
 use microsim_proto::can::{Counters, Event, Fragment, Frame, Host, Mode, Node};
 
-use super::{ASM, IDLE, MON, RECEIVER, Regs, TRANSMITTER, TXP};
+use super::{ASM, IDLE, MON, PXE, RECEIVER, Regs, SYNCHRONIZING, TRANSMITTER, TXP};
 
 /// Take part in the traffic whenever INIT in FDCAN_CCCR is clear.
 pub(super) async fn behaviour(cx: Cx<Regs>) {
@@ -72,9 +72,13 @@ async fn timers(cx: Cx<Regs>) {
 /// The node on the bus, as the registers have it.
 fn node(cx: Cx<Regs>) -> Node<Cx<Regs>, Controller> {
     let clock = cx.nets(|_, clock| clock.clone());
-    let (connection, timing, counters) =
-        cx.regs(|regs| (regs.connection, regs.timing(), regs.counters));
-    Node::new(cx, connection, clock, timing, counters, Controller(cx))
+    let (connection, timing, counters, flexible) =
+        cx.regs(|regs| (regs.connection, regs.timing(), regs.counters, regs.flexible()));
+    let node = Node::new(cx, connection, clock, timing, counters, Controller(cx));
+    match flexible {
+        Some(flexible) => node.with_flexible(flexible),
+        None => node,
+    }
 }
 
 /// The registers, as the node's host.
@@ -152,18 +156,18 @@ impl Host for Controller {
                 regs.transmission_end(false);
             }
             Event::Received(frame) => {
-                regs.last_error = 0;
-                regs.receive(&frame.into(), bus);
+                regs.frame_end();
+                regs.received(&frame, bus);
             }
             Event::Transmitted => {
-                regs.last_error = 0;
+                regs.frame_end();
                 let sent = regs.transmission_end(true);
                 // "In loop-back mode, the FDCAN treats its own transmitted
                 // messages as received messages" (section 70.3.4).
                 if let Some(frame) = sent
                     && regs.loops_back()
                 {
-                    regs.receive(&frame.into(), bus);
+                    regs.received(&frame, bus);
                 }
             }
             Event::Error { kind, .. } => {
@@ -177,6 +181,25 @@ impl Host for Controller {
 
     fn damaged(&mut self, fragment: Fragment) {
         self.act(|regs, bus| regs.damaged(&fragment, bus));
+    }
+
+    fn data_phase(&mut self) {
+        if let Err(fault) = self.act(|regs, _| regs.data_phase()) {
+            self.0.fault(fault);
+        }
+    }
+
+    /// Section 70.3.4: "the operation state to change from receiver
+    /// (ACT[1:0] = 10 in FDCAN_PSR) to integrating".
+    fn exception(&mut self) {
+        self.act(|regs, _| {
+            regs.last_flexible |= PXE;
+            regs.activity = SYNCHRONIZING;
+        });
+    }
+
+    fn compensated(&mut self, position: u32) {
+        self.act(|regs, _| regs.compensation = position);
     }
 
     fn counted(&mut self, counters: Counters) {

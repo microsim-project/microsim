@@ -160,9 +160,7 @@ fn a_clock_stop_request_waits_for_the_bus() {
 
 /// What the model leaves out.
 #[test]
-fn can_fd_and_edge_filtering_are_refused() {
-    let mut b = bench();
-    assert_eq!(b.refused(reg::CCCR, INIT | CCE | FDOE), "CAN FD (FDCAN_CCCR FDOE)");
+fn edge_filtering_and_reserved_bits_are_refused() {
     let mut b = bench();
     assert!(b.refused(reg::CCCR, INIT | CCE | EFBI).contains("edge filtering"));
     let mut b = bench();
@@ -175,6 +173,10 @@ fn can_fd_and_edge_filtering_are_refused() {
         let mut b = bench();
         assert_eq!(b.refused(offset, 1 << 3), RESERVED);
     }
+    let mut b = bench();
+    // Embassy's driver sets those of FDCAN_TXBTIE. Its example for the CAN of
+    // the STM32U5 says that it was tested on a NUCLEO-U545RE-Q.
+    assert_eq!(b.set(reg::TXBTIE, u32::MAX).get(reg::TXBTIE), 0b111);
 }
 
 /// INIT "stops" the transfers at once, and what has not been sent goes out once

@@ -1,11 +1,11 @@
 //! FDCAN1, the CAN controller of the STM32U5: RM0456 rev 7 chapter 70.
 //!
-//! It takes part in the traffic of a CAN bus with classic frames, those of CAN
-//! 2.0. The bits on the bus are [`microsim_proto::can`]'s, on the kernel clock
-//! that FDCAN1SEL in RCC_CCIPR1 selects, divided by FDCAN_CKDIV. The firmware
-//! programs the bit timing, the filters and the modes with INIT and CCE set in
-//! FDCAN_CCCR. Once it clears INIT, the controller waits for 11 recessive bits
-//! and takes part.
+//! It takes part in the traffic of a CAN bus with the classic frames of CAN 2.0
+//! and, with FDOE, those of CAN FD. The bits on the bus are
+//! [`microsim_proto::can`]'s, on the kernel clock that FDCAN1SEL in RCC_CCIPR1
+//! selects, divided by FDCAN_CKDIV. The firmware programs the bit timing, the
+//! filters and the modes with INIT and CCE set in FDCAN_CCCR. Once it clears
+//! INIT, the controller waits for 11 recessive bits and takes part.
 //!
 //! The message RAM at 0x4000_AC00 has the filters, the two Rx FIFOs, the Tx
 //! event FIFO and the three Tx buffers, a FIFO or a queue. It powers up with
@@ -31,14 +31,27 @@
 //! - A frame that ended in an error leaves what arrived of it in the element at
 //!   the put index, but does not set HPM.
 //! - The bytes that a frame lacks in the last word of its data are 0.
+//! - A frame of CAN FD has up to 64 bytes, as its element in the message RAM
+//!   has, where section 70.3.4 has those after the eighth sent as 0xCC and
+//!   discarded as they arrive.
+//! - A Tx buffer with RTR sends a classic remote frame, by note 2 of table 724.
+//!   Section 70.3.4 speaks of remote frames of CAN FD, which there are none of.
+//! - A frame without a bit rate switch has no data phase: no transceiver delay
+//!   compensation, and its errors in LEC.
+//! - The protocol exception and the errors of a frame that has switched its
+//!   rate are PXE and DLEC with PED, wherever in the frame the latter are.
+//! - A write of a byte or a half-word to the message RAM fills its word with
+//!   copies, as section 2.1.12 has it for the registers on an APB.
 //! - In a queue, a standard identifier goes before an extended one that starts
 //!   with the same 11 bits, as it would on the bus.
 // TODO: measure these on hardware, and what else no document says: what TEC,
 // REC and EP read during bus off, whether its recovery sets PEA, whether a
 // queue that gets empty sets TFE, what ESI has in the Tx event of a classic
-// frame, and what a write of a byte to the message RAM does.
+// frame, or with ESI set in the Tx buffer, how the delay that TDCV has is
+// rounded, and what a write of a byte to the message RAM does.
 //!
-//! Not modelled, and a fault: CAN FD (FDOE), edge filtering (EFBI),
+//! Not modelled, and a fault: the timestamp and timeout counters over a frame
+//! that switches its bit rate, with bits of two lengths, edge filtering (EFBI),
 //! which has the erratum of ES0587 rev 6 section 2.19.1, timestamps from TIM3,
 //! control of the pin by TX in FDCAN_TEST, a transmission in restricted
 //! operation mode, on which sections 70.3.4 and 70.4.6 disagree, a change of
@@ -50,8 +63,11 @@ use microsim_core::peripheral::task::{Async, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
-use microsim_proto::can::{BitTiming, Connection, Counters, ErrorKind, Pins};
+use microsim_proto::can::{
+    BitTiming, Compensation, Connection, Counters, CrcField, ErrorKind, Flexible, Pins,
+};
 
+use crate::apb::Word;
 use crate::clocks::{Apb, apb_of};
 use crate::gate::{Gate, Hold};
 use crate::{
@@ -140,6 +156,19 @@ const NTSEG1: u32 = 0xFF << 8;
 const NBRP: u32 = 0x1FF << 16;
 const NSJW: u32 = 0x7F << 25;
 
+// FDCAN_DBTP, section 70.4.3.
+const DSJW: u32 = 0xF;
+const DTSEG2: u32 = 0xF << 4;
+const DTSEG1: u32 = 0x1F << 8;
+const DBRP: u32 = 0x1F << 16;
+pub const TDC: u32 = 1 << 23;
+
+// FDCAN_TDCR, section 70.4.14.
+const TDCF: u32 = 0x7F;
+const TDCO: u32 = 0x7F << 8;
+/// "the maximum value (127 × mtq)" of their sum (section 70.3.4).
+const MOST: u32 = 127;
+
 // FDCAN_TSCC and FDCAN_TOCC, sections 70.4.8 and 70.4.10.
 pub const TSS: u32 = 0b11;
 const TSS_INTERNAL: u32 = 0b01;
@@ -168,6 +197,7 @@ pub const EP: u32 = 1 << 17;
 pub const EW: u32 = 1 << 18;
 pub const BO: u32 = 1 << 19;
 pub const PEA: u32 = 1 << 21;
+pub const PED: u32 = 1 << 22;
 const FLAGS: u32 = 0xFF_FFFF;
 
 /// The flags of each group of FDCAN_ILS, from RXFIFO0 to PERR (section
@@ -197,7 +227,13 @@ const IDLE: u32 = 1;
 const RECEIVER: u32 = 2;
 const TRANSMITTER: u32 = 3;
 
-// The values of LEC.
+// The bits of FDCAN_PSR on the last frame of CAN FD (section 70.4.13).
+pub const RESI: u32 = 1 << 11;
+pub const RBRS: u32 = 1 << 12;
+pub const REDL: u32 = 1 << 13;
+pub const PXE: u32 = 1 << 14;
+
+// The values of LEC and DLEC.
 const BIT0: u32 = 5;
 const NO_CHANGE: u32 = 7;
 
@@ -228,12 +264,12 @@ const fn stored(offset: u32, bits: u32, reset: u32, protected: bool) -> Stored {
 }
 
 const STORED: &[Stored] = &[
-    stored(reg::DBTP, 0x009F_1FFF, 0x0A33, true),
+    stored(reg::DBTP, TDC | DBRP | DTSEG1 | DTSEG2 | DSJW, 0x0A33, true),
     stored(reg::RWD, 0xFF, 0, true),
     stored(reg::NBTP, NSJW | NBRP | NTSEG1 | NTSEG2, 0x0600_0A03, true),
     stored(reg::TSCC, TCP | TSS, 0, true),
     stored(reg::TOCC, TOP | TOS | ETOC, 0xFFFF_0000, true),
-    stored(reg::TDCR, 0x7F7F, 0, true),
+    stored(reg::TDCR, TDCO | TDCF, 0, true),
     stored(reg::IE, FLAGS, 0, false),
     stored(reg::ILS, 0x7F, 0, false),
     stored(reg::ILE, 0b11, 0, false),
@@ -327,6 +363,14 @@ pub struct Regs {
     logged: u8,
     /// LEC in FDCAN_PSR.
     last_error: u32,
+    /// DLEC in FDCAN_PSR.
+    last_data_error: u32,
+    /// RESI, RBRS, REDL and PXE in FDCAN_PSR.
+    last_flexible: u32,
+    /// TDCV in FDCAN_PSR.
+    compensation: u32,
+    /// The frame under way has switched its bit rate, and nothing has ended it.
+    is_fast: bool,
     /// ACT in FDCAN_PSR.
     activity: u32,
     hpms: u32,
@@ -361,6 +405,10 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         counters: Counters::default(),
         logged: 0,
         last_error: NO_CHANGE,
+        last_data_error: NO_CHANGE,
+        last_flexible: 0,
+        compensation: 0,
+        is_fast: false,
         activity: SYNCHRONIZING,
         hpms: 0,
         received: [Fifo::default(); 2],
@@ -426,6 +474,69 @@ impl Regs {
         }
     }
 
+    /// The timing of the data phase (section 70.4.3).
+    fn data_timing(&self) -> BitTiming {
+        let dbtp = self.get(reg::DBTP);
+        BitTiming {
+            prescaler: self.divider() * (field(dbtp, DBRP) + 1),
+            before_sample: field(dbtp, DTSEG1) + 1,
+            after_sample: field(dbtp, DTSEG2) + 1,
+            jump_width: field(dbtp, DSJW) + 1,
+        }
+    }
+
+    fn data_check(&self) -> Result<(), PeripheralFault> {
+        let (data, nominal) = (self.data_timing(), self.timing());
+        if data.quanta() < 4 {
+            return undefined("an FDCAN with a data bit time of less than 4 time quanta");
+        }
+        if data.prescaler * data.quanta() > nominal.prescaler * nominal.quanta() {
+            // "The data phase bit rate must be higher than or equal to the
+            // nominal bit rate."
+            return undefined("an FDCAN with a data phase slower than the nominal bit rate");
+        }
+        Ok(())
+    }
+
+    /// What the node has for CAN FD, with FDOE (sections 70.3.4 and 70.4.6).
+    fn flexible(&self) -> Option<Flexible> {
+        let compensation = Compensation {
+            quantum: self.divider(),
+            offset: field(self.get(reg::TDCR), TDCO),
+            least: field(self.get(reg::TDCR), TDCF),
+            most: MOST,
+        };
+        let is_compensated = self.get(reg::DBTP) & TDC != 0;
+        (self.cccr & FDOE != 0).then(|| Flexible {
+            data: self.data_timing(),
+            crc: if self.cccr & NISO != 0 { CrcField::Bosch } else { CrcField::Iso },
+            has_exceptions: self.cccr & PXHD == 0,
+            compensation: is_compensated.then_some(compensation),
+        })
+    }
+
+    /// The frame under way switches its bit rate.
+    fn data_phase(&mut self) -> Result<(), PeripheralFault> {
+        self.is_fast = true;
+        self.data_check()?;
+        if self.get(reg::TSCC) & TSS == TSS_INTERNAL || self.get(reg::TOCC) & ETOC != 0 {
+            // "In CAN FD mode, the internal timestamp counter TCP does not
+            // provide a constant time base" (section 70.4.8).
+            return refused(
+                "the timestamp or timeout counter of an FDCAN over a frame with a bit rate switch",
+            );
+        }
+        let is_compensated = self.activity == TRANSMITTER && self.get(reg::DBTP) & TDC != 0;
+        let data = self.data_timing();
+        let limit = 6 * data.prescaler * data.quanta();
+        if is_compensated && self.compensation * self.divider() >= limit {
+            // Section 70.3.4: the sum "has to be lower than 6-bit times in the
+            // data phase".
+            return undefined("an FDCAN's delay compensation of 6 data bit times or more");
+        }
+        Ok(())
+    }
+
     // ---- FDCAN_CCCR ----
 
     fn cccr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -443,9 +554,6 @@ impl Regs {
         let modes = if is_configurable { value } else { value & old } & MODES;
         let csa = if value & CSR != 0 { old & CSA } else { 0 };
         let new = init | cce | settings | modes | value & CSR | csa;
-        if new & FDOE != 0 {
-            return refused("CAN FD (FDCAN_CCCR FDOE)");
-        }
         if new & EFBI != 0 {
             return refused("edge filtering (FDCAN_CCCR EFBI, ES0587 rev 6 section 2.19.1)");
         }
@@ -482,6 +590,9 @@ impl Regs {
         if timing.quanta() < 4 {
             return undefined("an FDCAN with a bit time of less than 4 time quanta (FDCAN_NBTP)");
         }
+        if self.cccr & (FDOE | BRSE) == FDOE | BRSE {
+            self.data_check()?;
+        }
         let clocks = &cx.shared::<Shared>().clocks;
         let pclk = clocks.hclk() / clocks.divider(self.apb);
         if cx.clock.hz() > pclk * u64::from(self.divider()) {
@@ -510,6 +621,9 @@ impl Regs {
     fn stop(&mut self) {
         self.time.stop();
         self.activity = SYNCHRONIZING;
+        self.is_fast = false;
+        // "TDCV[6:0] is cleared when the INIT is set" (section 70.3.4).
+        self.compensation = 0;
         _ = self.transmission_end(false);
         self.turns += 1;
     }
@@ -567,7 +681,9 @@ impl Regs {
 
     fn psr(&self) -> u32 {
         let [warning, passive, off] = self.states().map(u32::from);
-        NO_CHANGE << 8
+        self.compensation << 16
+            | self.last_flexible
+            | self.last_data_error << 8
             | off << 7
             | warning << 6
             | passive << 5
@@ -619,20 +735,38 @@ impl Regs {
         }
     }
 
+    /// A frame is through without an error.
+    fn frame_end(&mut self) {
+        if std::mem::take(&mut self.is_fast) {
+            self.last_data_error = 0;
+        } else {
+            self.last_error = 0;
+        }
+    }
+
     fn error_code_set(&mut self, code: u32) {
         self.last_error = code;
         self.ir |= PEA;
     }
 
     fn error(&mut self, kind: ErrorKind) {
-        self.error_code_set(match kind {
+        let code = match kind {
             ErrorKind::Stuff => 1,
             ErrorKind::Form => 2,
             ErrorKind::Acknowledgement => 3,
             ErrorKind::Bit { recessive: true } => 4,
             ErrorKind::Bit { recessive: false } => BIT0,
             ErrorKind::Crc => 6,
-        });
+        };
+        // "When a frame in FDCAN format has reached the data phase with the BRS
+        // flag set, the next CAN event (error or valid frame) is shown in
+        // DLEC[2:0] instead of LEC[2:0]" (section 70.4.13).
+        if std::mem::take(&mut self.is_fast) {
+            self.last_data_error = code;
+            self.ir |= PED;
+        } else {
+            self.error_code_set(code);
+        }
         if self.cccr & ASM != 0 {
             // The counters stand still, but not CEL, and the controller waits
             // for the bus to be idle.
@@ -675,7 +809,8 @@ impl Regs {
             reg::ECR => self.ecr() | u32::from(std::mem::take(&mut self.logged)) << 16,
             reg::PSR => {
                 let psr = self.psr();
-                self.last_error = NO_CHANGE;
+                (self.last_error, self.last_data_error) = (NO_CHANGE, NO_CHANGE);
+                self.last_flexible = 0;
                 psr
             }
             reg::IR => self.ir,
@@ -764,6 +899,11 @@ impl Regs {
             // WDV is read-only.
             value &= !0xFF00;
         }
+        if offset == reg::TXBTIE {
+            // Embassy writes ones to all of it, and tested that on an
+            // STM32U545.
+            value &= BUFFERS;
+        }
         if value & !bits != 0 {
             return refused(RESERVED);
         }
@@ -814,16 +954,11 @@ impl MemoryMapped for Regs {
         let target = self.target(addr, size, cx)?;
         self.noting(cx, |regs, cx| match target {
             Target::Register(offset) => regs.register_write(offset, value, cx),
-            Target::Memory(_) if size != Size::Word => {
-                // Section 70.3.6: "it addresses 32-bit words (aligned), not a
-                // single byte".
-                refused("a write to the message RAM of the FDCAN1 that is not of a word")
-            }
             Target::Memory(offset) => {
                 if regs.transmit.is_pending_at(offset / 4) {
                     return undefined("a write to a Tx buffer of an FDCAN with a pending request");
                 }
-                regs.memory.write(offset / 4, value);
+                regs.memory.write(offset / 4, Word::of(addr, size).written(value));
                 Ok(())
             }
         })
