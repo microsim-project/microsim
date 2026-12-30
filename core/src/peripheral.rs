@@ -1584,6 +1584,8 @@ impl Peripherals {
 pub struct AddressMap {
     /// Sorted, not overlapping: first address, last address, owner.
     ranges: Vec<(u32, u32, PeripheralId)>,
+    /// The addresses with several owners, each with those after its first.
+    shared: Vec<(u32, Vec<PeripheralId>)>,
 }
 
 impl AddressMap {
@@ -1602,6 +1604,26 @@ impl AddressMap {
         self.ranges.insert(at, (first, last, owner));
     }
 
+    /// Give the address `addr` to several peripherals: a register of which each
+    /// has some bits. Panics if it is taken, or without `owners`.
+    ///
+    /// Each of them gets every access to it, in the order of `owners`. A read
+    /// gives what they answer, ORed, so each has to answer 0 in the bits that
+    /// are not its own. None of them can answer later, as
+    /// [`BusCx::defer`] has it.
+    pub fn claim_shared(&mut self, addr: u32, owners: &[PeripheralId]) {
+        let (&first, others) = owners.split_first().expect("a shared address has owners");
+        self.claim(addr, addr, first);
+        self.shared.push((addr, others.to_vec()));
+    }
+
+    /// The owners of an address after its first, where it has several.
+    pub(crate) fn others(&self, addr: u32) -> &[PeripheralId] {
+        let shared = self.shared.iter().find(|&&(shared, _)| shared == addr);
+        shared.map_or(&[], |(_, others)| others)
+    }
+
+    /// The owner of an address, or the first of several.
     pub fn find(&self, addr: u32) -> Option<PeripheralId> {
         let after = self.ranges.partition_point(|&(start, _, _)| start <= addr);
         let &(_, last, owner) = self.ranges[..after].last()?;
@@ -1654,6 +1676,24 @@ mod tests {
         // A write to B goes to the wrapper, which ignores it.
         assert_eq!(peripherals.get_mut(ids[1]).write(0, Size::Byte, 0, cx), Ok(()));
         assert_eq!(peripherals.get_mut(ids[1]).read(0, Size::Byte, cx), Ok(66));
+    }
+
+    #[test]
+    fn a_shared_address_belongs_to_all_its_owners() {
+        let mut map = AddressMap::new();
+        let (a, b, c) = (PeripheralId(0), PeripheralId(1), PeripheralId(2));
+        map.claim(0x57, 0x57, a);
+        map.claim_shared(0x58, &[a, b, c]);
+        assert_eq!((map.find(0x58), map.others(0x58)), (Some(a), &[b, c][..]));
+        assert_eq!((map.find(0x57), map.others(0x57)), (Some(a), &[][..]));
+    }
+
+    #[test]
+    #[should_panic(expected = "0x58..=0x58 are already taken")]
+    fn an_address_is_shared_only_if_it_is_free() {
+        let mut map = AddressMap::new();
+        map.claim(0x50, 0x5F, PeripheralId(0));
+        map.claim_shared(0x58, &[PeripheralId(0), PeripheralId(1)]);
     }
 
     #[test]

@@ -1170,9 +1170,43 @@ impl Io {
         cx: &mut BusCx,
     ) -> (Result<Option<u32>, ComponentFault>, Also) {
         let Some(id) = self.map.find(access.addr()) else { return (Ok(None), Also::Nothing) };
+        if self.map.others(access.addr()).is_empty() {
+            return (self.access_part(id, access, cx), Also::One(id));
+        }
+        (self.access_shared(id, access, cx), Also::All)
+    }
+
+    /// Make an access to a register that several peripherals have bits of, of
+    /// which `first` is the first: to each in turn.
+    fn access_shared(
+        &mut self,
+        first: PeripheralId,
+        access: IoAccess,
+        cx: &mut BusCx,
+    ) -> Result<Option<u32>, ComponentFault> {
+        let others = self.map.others(access.addr()).to_vec();
+        let mut value = 0;
+        for id in std::iter::once(first).chain(others) {
+            value |= self.access_part(id, access, cx)?.expect("it has the register");
+            if cx.deferred_take() {
+                let what = "a later answer to an access to a register that it shares";
+                return Err(self.named(id, PeripheralFault::Unmodelled { what }));
+            }
+        }
+        Ok(Some(value))
+    }
+
+    /// Make an access to the register that the peripheral `id` has at its
+    /// address.
+    fn access_part(
+        &mut self,
+        id: PeripheralId,
+        access: IoAccess,
+        cx: &mut BusCx,
+    ) -> Result<Option<u32>, ComponentFault> {
         if self.held.contains(&id) {
             let what = "an access to it while it is held in reset";
-            return (Err(self.named(id, PeripheralFault::Unmodelled { what })), Also::Nothing);
+            return Err(self.named(id, PeripheralFault::Unmodelled { what }));
         }
         if !self.settling.is_empty() {
             self.check_settled(id, cx);
@@ -1192,7 +1226,7 @@ impl Io {
         };
         cx.enter(DomainId::CHIP);
         cx.interrupt_sources_set(None);
-        (result.map_err(|fault| self.named(id, fault)), Also::One(id))
+        result.map_err(|fault| self.named(id, fault))
     }
 
     /// Which sources of each peripheral but `reader` request each line at

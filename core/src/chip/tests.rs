@@ -366,8 +366,8 @@ impl Memory for Unsaid {
     }
 }
 
-/// Two probes, at addresses 0x10 and 0x20, with a net to watch, and
-/// [`Ram`].
+/// Two probes, at addresses 0x10 and 0x20, which share 0x50, with a net to
+/// watch, and [`Ram`].
 struct Bench {
     io: Io,
     mem: Box<dyn Memory>,
@@ -406,6 +406,7 @@ impl Bench {
         let mut map = AddressMap::new();
         map.claim(0x10, 0x13, ids[0]);
         map.claim(0x20, 0x23, ids[1]);
+        map.claim_shared(0x50, &ids);
         let io = Io::new(peripherals, map);
         let clock = Clock::new(1_000_000);
         let mem = Box::new(Ram::default());
@@ -2644,4 +2645,57 @@ impl Peripheral for Restless {
 #[should_panic(expected = "a peripheral keeps waking itself at cycle 0")]
 fn a_peripheral_that_keeps_waking_itself_is_caught() {
     Bench::of(|_| (Restless::default(), Probe::default()));
+}
+
+/// Some bits of a register.
+struct Part {
+    mask: u32,
+    value: u32,
+}
+
+impl MemoryMapped for Part {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(self.value)
+    }
+
+    fn write(&mut self, _: u32, _: Size, value: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.value = value & self.mask;
+        Ok(())
+    }
+}
+
+impl Peripheral for Part {
+    fn poll(&mut self, _: &mut BusCx) {}
+}
+
+#[test]
+fn an_access_to_a_shared_register_goes_to_each_that_has_bits_of_it() {
+    let part = |mask| Part { mask, value: 0 };
+    let mut bench = Bench::of(|_| (part(0x0F), part(0xF0)));
+    bench.write(1, 0x50, 0x125);
+    let mut read = |addr| {
+        let read = IoAccess::Read(addr, Size::Word);
+        bench.at(2, |io, cx| io.access(read, cx))
+    };
+    assert_eq!([0x10, 0x20, 0x50].map(&mut read), [0x05, 0x20, 0x25].map(|value| Ok(Some(value))));
+}
+
+#[test]
+fn an_access_to_a_shared_register_polls_the_peripherals_that_have_it() {
+    let mut bench = Bench::new(Probe::default(), Probe::default());
+    bench.write(5, 0x50, 0);
+    assert_eq!(bench.polls(), [[0, 5], [0, 5]]);
+}
+
+#[test]
+fn a_shared_register_whose_answer_would_come_later_faults() {
+    let mut bench = Bench::new(Probe::default(), Probe::default());
+    let write = IoAccess::Write(0x50, Size::Word, DEFER);
+    let fault = ComponentFault::Peripheral {
+        peripheral: "FIRST".into(),
+        fault: PeripheralFault::Unmodelled {
+            what: "a later answer to an access to a register that it shares",
+        },
+    };
+    assert_eq!(bench.at(5, |io, cx| io.access(write, cx)), Err(fault));
 }

@@ -12,6 +12,8 @@ What changes for users of `microsim-core`.
 - Breaking: `MemoryRequest` has the new variants `ForbidCode`, with which a
   peripheral has the core's fetches from a memory fault, and `PowerOffPart`,
   with which a part of a memory loses its supply.
+- `AddressMap::claim_shared` gives an address to several peripherals, for a
+  register of which each has some bits.
 
 ## 0.2.0
 
