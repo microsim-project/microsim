@@ -9,12 +9,14 @@
 //! RAM, which the chip has at two addresses (section 4.2). The RAM reads as
 //! zero after power-on.
 //!
-//! Of the peripherals, the CLOCK, the POWER, the PPI, the EGUs and the FPU's
-//! interrupt have a model, whose modules list what they leave out. The others
-//! are on the bus without one: touching a register stops the run with a
-//! fault that names it. That includes the UICR and the FICR, so that firmware
-//! that brings contents for the UICR does not load. The external flash that the
-//! QSPI maps at 0x1200_0000 is not there at all.
+//! Of the peripherals, the CLOCK, the POWER, the NVMC with the UICR, the FICR,
+//! the PPI, the EGUs and the FPU's interrupt have a model, whose modules list
+//! what they leave out. The others are on the bus without one: touching a
+//! register stops the run with a fault that names it. The external flash that
+//! the QSPI maps at 0x1200_0000 is not there at all.
+//!
+//! Firmware can bring contents for the UICR. The FICR has what production
+//! writes, some of which a test can choose with [`Config::ficr`].
 //!
 //! The pins of the ports P0 and P1 are inputs with the input buffer
 //! disconnected and no pull, as they are after reset (section 6.9.2), so
@@ -48,8 +50,10 @@ use microsim_desc::{Chip, Core, Error, Package, Part};
 
 use crate::clock_power::{self, ClockPower};
 use crate::egu::Egu;
+use crate::ficr::{self, Ficr};
 use crate::fpu::Fpu;
 use crate::interface::Block;
+use crate::nvmc::{self, Area, Nvmc};
 use crate::ppi::{self, Ppi};
 use crate::unmodelled::{Group, Unmodelled, groups};
 use crate::{Shared, reset};
@@ -144,12 +148,14 @@ pub struct Config {
     pub device: &'static Chip,
     /// The part, which decides the package.
     part: Option<String>,
+    /// Registers of the FICR and what they hold.
+    ficr: Vec<(String, u32)>,
 }
 
 impl Config {
     /// The chip `device`. Building it fails until it is given its part.
     pub fn new(device: &'static Chip) -> Config {
-        Config { device, part: None }
+        Config { device, part: None, ficr: Vec::new() }
     }
 
     /// The part, such as `nRF52840-QIAA-F`, whose package decides which of the
@@ -157,6 +163,14 @@ impl Config {
     /// such part.
     pub fn part(mut self, part: &str) -> Config {
         self.part = Some(part.to_owned());
+        self
+    }
+
+    /// Have the register `register` of the FICR, such as `DEVICEID0`, hold
+    /// `value`: what production writes there, which differs from chip to chip.
+    /// Building the chip fails if the FICR has no such register.
+    pub fn ficr(mut self, register: &str, value: u32) -> Config {
+        self.ficr.push((register.to_owned(), value));
         self
     }
 
@@ -219,6 +233,16 @@ impl Config {
             .memory("flash", flash, flash_size, false, 0xFF)
             .memory("ram", ram, ram_size, true, 0)
             .alias(code_ram, "ram");
+        let mut contents = ficr::contents(chip, part, flash_size, ram_size)
+            .ok_or_else(|| refused(format!("its FICR has no code for {}", part.name)))?;
+        let registers = chip.peripherals.iter().filter(|peripheral| peripheral.kind == "ficr");
+        let registers: Vec<_> = registers.flat_map(|ficr| &ficr.registers).collect();
+        for (name, value) in &self.ficr {
+            if !registers.iter().any(|register| register.name == *name) {
+                return Err(refused(format!("its FICR has no register {name}")));
+            }
+            contents.insert(name.clone(), *value);
+        }
         let ppi = chip.peripherals.iter().find(|peripheral| peripheral.kind == "ppi");
         let ppi = ppi.and_then(|ppi| ppi.base).ok_or_else(|| refused("it has no PPI".into()))?;
         // The nets of the pads that the package has, on the board or not.
@@ -241,7 +265,15 @@ impl Config {
             builder.pad(pad, net);
         }
         let ground = sim.rails(sim.component()).expect("a chip is built on its rails").gnd;
-        let mut parts = Parts { chip, ppi, pads, ground, shared: Shared::default() };
+        let mut parts = Parts {
+            chip,
+            ppi,
+            pads,
+            ground,
+            flash: (flash, flash_size),
+            ficr: contents,
+            shared: Shared::default(),
+        };
         builder.unmapped("RESET", reset::new());
         for group in groups(&chip.peripherals) {
             parts.peripheral_add(&mut builder, &group).map_err(refused)?;
@@ -259,6 +291,9 @@ struct Parts<'a> {
     /// The nets of the pads.
     pads: BTreeMap<&'a str, NetId>,
     ground: NetId,
+    flash: Area,
+    /// What the FICR holds.
+    ficr: ficr::Contents,
     shared: Shared,
 }
 
@@ -269,6 +304,15 @@ impl Parts<'_> {
 
     fn crystal(&self, input: &str, output: &str) -> Result<Pins, String> {
         Ok(Pins { input: self.net(input)?, output: self.net(output)?, ground: self.ground })
+    }
+
+    /// Where the UICR is, and its size: up to its last register.
+    fn uicr(&self) -> Result<Area, String> {
+        let uicr = self.chip.peripherals.iter().find(|peripheral| peripheral.kind == "uicr");
+        let uicr = uicr.ok_or("it has no UICR")?;
+        let base = uicr.base.ok_or("its UICR has no base")?;
+        let last = uicr.registers.iter().map(|register| register.address).max();
+        Ok((base, last.unwrap_or(base) + 4 - base))
     }
 
     /// Put the peripherals of `group` on the bus, with their model if they have
@@ -298,6 +342,22 @@ impl Parts<'_> {
                 let block = Block::new(group, self.ppi, model);
                 self.shared.events.silent.extend(block.silent());
                 builder.peripheral(&name, first, last, Async::new(block, clock_power::run));
+            }
+            ["acl", "nvmc"] => {
+                let uicr = self.uicr()?;
+                builder.memory("uicr", uicr.0, uicr.1, false, 0xFF);
+                let nvmc = Async::new(Nvmc::new(registers, self.flash, uicr), nvmc::run);
+                let id = builder.peripheral(&name, first, last, nvmc);
+                builder.programs(id, "flash").programs(id, "uicr");
+            }
+            ["ficr"] => {
+                let ficr = Ficr::new(registers, std::mem::take(&mut self.ficr));
+                builder.peripheral(&name, first, last, ficr);
+            }
+            // Its registers are the NVMC's memory.
+            ["uicr"] => {
+                let (first, size) = self.uicr()?;
+                builder.peripheral(&name, first + size, last, Unmodelled(registers));
             }
             ["ppi"] => {
                 let model = Ppi::new(group.base, &self.chip.peripherals);

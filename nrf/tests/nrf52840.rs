@@ -211,12 +211,3 @@ fn a_chip_without_a_part_is_not_built() {
     let BuildError::Config { why, .. } = error else { panic!("{error}") };
     assert_eq!(why, "it has no part nRF52840");
 }
-
-/// Section 4.5: the UICR is flash that a programmer writes. It has no model, so
-/// firmware that brings its contents is refused rather than left without them.
-#[test]
-fn firmware_with_a_segment_for_the_uicr_does_not_load() {
-    let mut mcu = chip();
-    let segment = microsim_loader::Segment { addr: 0x1000_1200, data: vec![18, 0, 0, 0] };
-    assert!(mcu.load(&[segment]).is_err());
-}
