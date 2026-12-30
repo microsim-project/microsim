@@ -13,6 +13,7 @@ use microsim_loader::{LoadError, Segment};
 use crate::v7m;
 #[cfg(feature = "armv8m")]
 use crate::v8m;
+use crate::wait_states::WaitStates;
 use crate::{Answer, Bus, Cycles, Rights, Size};
 #[cfg(feature = "armv6m")]
 use crate::{Config, Cpu};
@@ -25,12 +26,22 @@ pub const RAM_SIZE: u32 = 12 * 1024;
 pub struct Memory {
     flash: Vec<u8>,
     ram: Vec<u8>,
+    waits: Option<Box<dyn WaitStates>>,
 }
 
 impl Memory {
     fn new() -> Self {
         // Erased flash reads as all ones.
-        Memory { flash: vec![0xFF; FLASH_SIZE as usize], ram: vec![0; RAM_SIZE as usize] }
+        Memory {
+            flash: vec![0xFF; FLASH_SIZE as usize],
+            ram: vec![0; RAM_SIZE as usize],
+            waits: None,
+        }
+    }
+
+    /// Have the flash answer an ARMv7-M core as `waits` says.
+    pub fn wait_states(&mut self, waits: impl WaitStates + 'static) {
+        self.waits = Some(Box::new(waits));
     }
 
     /// Where an access of `size` at `addr` lands: flash or RAM, and the
@@ -98,6 +109,17 @@ impl Bus for Memory {
         _: Cycles,
     ) -> Result<Answer<(), Infallible>, ComponentFault> {
         self.store(addr, size, value).map(Answer::Now)
+    }
+
+    fn wait_states(&mut self) -> Option<&mut dyn WaitStates> {
+        match &mut self.waits {
+            Some(waits) => Some(&mut **waits),
+            None => None,
+        }
+    }
+
+    fn has_wait_states(&self, addr: u32) -> bool {
+        self.waits.is_some() && matches!(self.locate(addr, Size::Byte), Some((true, _)))
     }
 }
 

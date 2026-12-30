@@ -17,6 +17,7 @@
 use std::ops::RangeInclusive;
 
 use microsim_core::ComponentFault;
+pub use microsim_core::chip::wait_states;
 pub use microsim_core::peripheral::{Rights, Size};
 
 mod alu;
@@ -55,6 +56,7 @@ mod two_core_tests;
 
 #[cfg(feature = "armv6m")]
 pub use cpu::{Config, Cpu};
+use wait_states::WaitStates;
 
 /// CPU cycles taken by an instruction.
 pub type Cycles = u32;
@@ -121,6 +123,20 @@ pub trait Bus {
     fn has_reservation(&self) -> bool {
         true
     }
+
+    /// The memory with wait states, if the bus has one: see [`wait_states`].
+    fn wait_states(&mut self) -> Option<&mut dyn WaitStates> {
+        None
+    }
+
+    /// Whether `addr` is in that memory.
+    fn has_wait_states(&self, _addr: u32) -> bool {
+        false
+    }
+
+    /// The instruction that was just fetched starts `cycles` later, as it had
+    /// to wait for its words.
+    fn delay(&mut self, _cycles: Cycles) {}
 }
 
 /// The rights of an access by a core that does not tell its own.

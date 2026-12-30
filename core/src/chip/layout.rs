@@ -15,6 +15,7 @@ use std::ops::{Deref, DerefMut, RangeInclusive};
 
 use microsim_loader::{LoadError, Segment};
 
+use super::wait_states::WaitStates;
 use super::{CORES, Chip, Core, Io, IoAccess, Machine, SecondCore, SharedState};
 use crate::fault::ComponentFault;
 use crate::peripheral::{
@@ -138,6 +139,7 @@ impl Region {
             | MemoryRequest::Guard { .. }
             | MemoryRequest::Partition { .. }
             | MemoryRequest::ForbidCode { .. }
+            | MemoryRequest::WaitStates { .. }
             | MemoryRequest::Restrict { .. } => {
                 unreachable!("they are served above")
             }
@@ -250,6 +252,8 @@ pub struct Memory {
     /// exclusive monitor, and whether any has.
     reservations: [Option<(u32, u32)>; CORES],
     is_reserved: bool,
+    /// The region with wait states, if one has them.
+    waits: Option<(usize, Box<dyn WaitStates>)>,
 }
 
 impl Memory {
@@ -528,6 +532,22 @@ impl Memory {
         Ok(())
     }
 
+    /// The model of the region with wait states, if one has them: see
+    /// [`Layout::wait_states`].
+    pub fn wait_states(&mut self) -> Option<&mut dyn WaitStates> {
+        match &mut self.waits {
+            Some((_, waits)) => Some(&mut **waits),
+            None => None,
+        }
+    }
+
+    /// Whether `addr` is in that region.
+    pub fn has_wait_states(&self, addr: u32) -> bool {
+        self.waits.as_ref().is_some_and(|&(waiting, _)| {
+            self.locate(addr, Size::Byte).is_some_and(|(region, _)| region == waiting)
+        })
+    }
+
     /// The contents of a region, by name.
     pub fn region(&self, name: &str) -> Option<&[u8]> {
         self.regions.iter().find(|region| region.name == name).map(|region| &region.data[..])
@@ -616,8 +636,8 @@ impl super::Memory for Memory {
 
     /// Only a region that [`Layout::programs`] gave a peripheral takes
     /// requests, but that a writable one can lose its supply, any can have a
-    /// guard, be in blocks or be forbidden to run code, and any can be shown
-    /// where [`Layout::alias`] shows one.
+    /// guard, be in blocks or be forbidden to run code, any can be shown where
+    /// [`Layout::alias`] shows one, and the one with wait states has them set.
     fn request(&mut self, request: MemoryRequest) -> Result<(), ComponentFault> {
         let request = match request {
             MemoryRequest::Guard { addr, guard } => {
@@ -633,6 +653,13 @@ impl super::Memory for Memory {
             MemoryRequest::ForbidCode { addr, what } => {
                 let region = self.region_at(addr)?;
                 rule_set(&mut self.codeless, region, what);
+                return Ok(());
+            }
+            MemoryRequest::WaitStates { addr, control } => {
+                let region = self.region_at(addr)?;
+                let waits = self.waits.as_mut().filter(|&&mut (waiting, _)| waiting == region);
+                let (_, waits) = waits.ok_or(ComponentFault::BadDataAddress { addr })?;
+                waits.control(control);
                 return Ok(());
             }
             MemoryRequest::Restrict { addr, areas } => {
@@ -843,6 +870,15 @@ impl Layout {
     pub fn contents(&mut self, base: u32, data: Vec<u8>) -> &mut Self {
         let loaded = self.mem.load(&[Segment { addr: base, data }]);
         loaded.expect("the region has room for its contents");
+        self
+    }
+
+    /// Have the region called `name` answer the core as `waits` says, and not
+    /// in the cycle after it asks. [`MemoryRequest::WaitStates`] sets how many
+    /// wait states it has. Only an ARMv7-M core waits for it, and no bus master
+    /// does. Only one region has wait states.
+    pub fn wait_states(&mut self, name: &str, waits: impl WaitStates + 'static) -> &mut Self {
+        self.mem.waits = Some((self.region(name), Box::new(waits)));
         self
     }
 

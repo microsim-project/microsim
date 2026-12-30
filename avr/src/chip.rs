@@ -1300,6 +1300,7 @@ impl chip::Memory for Memory {
             | MemoryRequest::ForbidCode { .. }
             | MemoryRequest::Restrict { .. }
             | MemoryRequest::Show { .. }
+            | MemoryRequest::WaitStates { .. }
             | MemoryRequest::PowerOff(_)
             | MemoryRequest::PowerOffPart { .. } => {
                 return Err(refused());

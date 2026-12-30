@@ -195,6 +195,27 @@ impl Access {
         (addr, addr.wrapping_add(bytes - 1))
     }
 
+    /// The addresses of the parts that the access is done in: the aligned parts
+    /// of a single one, or the words.
+    pub(crate) fn parts(self) -> impl Iterator<Item = u32> {
+        let (first, last) = self.range();
+        let single = self.single();
+        let mut split = Some(Split::default());
+        let mut at = Some(first);
+        std::iter::from_fn(move || match single {
+            Some((addr, size)) => {
+                let now = split?;
+                split = now.advance(addr, size, 0).err();
+                Some(now.next(addr, size).0)
+            }
+            None => {
+                let now = at?;
+                at = Some(now.wrapping_add(4)).filter(|&next| next <= last);
+                Some(now)
+            }
+        })
+    }
+
     /// Whether the access is a load.
     pub(crate) fn is_load(&self) -> bool {
         match *self {

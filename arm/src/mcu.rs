@@ -32,6 +32,7 @@ use crate::step::Slowly;
 use crate::v7m;
 #[cfg(feature = "armv8m")]
 use crate::v8m;
+use crate::wait_states::WaitStates;
 use crate::{Answer, Bus, Cycles, Size};
 #[cfg(feature = "armv6m")]
 use crate::{Config, Cpu};
@@ -230,6 +231,18 @@ impl Bus for InstructionBus<'_> {
     fn has_reservation(&self) -> bool {
         self.mem.has_reservation(self.chip.core_number())
     }
+
+    fn wait_states(&mut self) -> Option<&mut dyn WaitStates> {
+        self.mem.wait_states()
+    }
+
+    fn has_wait_states(&self, addr: u32) -> bool {
+        self.mem.has_wait_states(addr)
+    }
+
+    fn delay(&mut self, cycles: Cycles) {
+        self.start += u64::from(cycles);
+    }
 }
 
 /// Only memory, for reset, when nothing runs yet.
@@ -388,6 +401,10 @@ pub(crate) trait Cortex: Sized + Send + 'static {
     }
     /// Whether something wakes the core, with its lines as they were set.
     fn wakes(&mut self) -> bool;
+    /// Whether an instruction that branches to itself takes as long each time.
+    fn is_steady(&self) -> bool {
+        true
+    }
     /// Stop SysTick's clocks at the current cycle.
     fn systick_stop(&mut self);
     /// Start SysTick's clocks again at the current cycle.
@@ -515,6 +532,10 @@ impl Cortex for v7m::Cpu {
 
     fn wakes(&mut self) -> bool {
         v7m::Cpu::has_work(self)
+    }
+
+    fn is_steady(&self) -> bool {
+        v7m::Cpu::is_steady(self)
     }
 
     fn systick_stop(&mut self) {
@@ -717,7 +738,7 @@ fn advance<C: Cortex>(
     // An instruction that branches to itself changes nothing, so its
     // repetitions can be skipped, as long as the skipping stops where
     // an iteration would have ended anyway.
-    if core.place() == place && !core.sleeping() {
+    if core.place() == place && !core.sleeping() && core.is_steady() {
         return Ok(Step::Idle(core.now() - start));
     }
     Ok(Step::Running)

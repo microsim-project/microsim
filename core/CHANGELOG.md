@@ -13,8 +13,12 @@ What changes for users of `microsim-core`.
 - Needs Rust 1.95 or later. It was 1.91.
 - Breaking: `MemoryRequest` has the new variants `ForbidCode`, with which a
   peripheral has the core's fetches from a memory fault, `PowerOffPart`, with
-  which a part of a memory loses its supply, and `Hide`, with which pages of a
-  flash cannot be read for a while.
+  which a part of a memory loses its supply, `Hide`, with which pages of a
+  flash cannot be read for a while, and `WaitStates`, with which it sets the wait
+  states of one.
+- `chip::layout::Layout::wait_states` has a memory answer the core after wait
+  states, as a `chip::wait_states::WaitStates` says. Only the ARMv7-M cores of
+  `microsim-arm` wait for it.
 - `AddressMap::claim_shared` gives an address to several peripherals, for a
   register of which each has some bits.
 - `Machine::with_second_core` gives a chip a second core, which

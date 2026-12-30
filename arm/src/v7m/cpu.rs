@@ -37,12 +37,14 @@
 use std::convert::Infallible;
 
 mod bit_band;
+mod fetch_unit;
 mod fp;
 mod load_store;
 pub(super) mod pipeline;
 
 use microsim_core::PeripheralFault;
 
+use self::fetch_unit::{Asked, Executed, FetchUnit};
 use self::pipeline::{Pipeline, Port};
 use super::scs::{self, Fault, Masks, Scs, exception};
 use crate::deep_sleep::{self, DeepSleep};
@@ -339,6 +341,14 @@ pub struct Cpu {
     /// The instruction being executed is a NOP that overlaps with the load or
     /// store before it.
     overlapped: bool,
+    /// The cycles by which the instruction being executed overlapped with the
+    /// one before, negative, or waited for it.
+    shift: i64,
+    /// What the instruction being executed loads from a memory with wait
+    /// states.
+    loads: Option<Access>,
+    /// The fetch unit, for code in a memory with wait states.
+    fetch_unit: FetchUnit,
     /// A branch emptied the pipeline, so that the instruction it lands on
     /// is fetched anew.
     refilled: bool,
@@ -737,6 +747,9 @@ impl Cpu {
             port: None,
             unbuffered: false,
             overlapped: false,
+            shift: 0,
+            loads: None,
+            fetch_unit: FetchUnit::default(),
             refilled: false,
             landed: false,
             folds: false,
@@ -1306,10 +1319,19 @@ impl Cpu {
     /// while the core sleeps, or goes round a loop that changes nothing
     /// and `cycle` is where an iteration would have ended.
     pub fn skip_until(&mut self, cycle: u64) {
+        let skipped = cycle.saturating_sub(self.now);
+        self.now += skipped;
         if self.sleeping() {
-            self.scs.dwt.sleep(cycle.saturating_sub(self.now));
+            self.scs.dwt.sleep(skipped);
+        } else {
+            self.fetch_unit.skip(skipped as i64);
         }
-        self.now = self.now.max(cycle);
+    }
+
+    /// Whether an instruction that branches to itself takes as long each time.
+    /// With wait states, the first few may not.
+    pub(crate) fn is_steady(&self) -> bool {
+        self.fetch_unit.is_steady().unwrap_or(true)
     }
 
     /// Whether the core would do anything at the current cycle: take an
@@ -1358,10 +1380,11 @@ impl Cpu {
     /// is asleep and nothing wakes it, as [`Cpu::sleeping`] tells: then let
     /// time pass with [`Cpu::skip_until`].
     pub fn step(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<Cycles, ComponentFault> {
-        match self.begin(bus) {
-            Some(cycles) => Ok(cycles),
-            None => self.finish_at_once(bus),
+        let start = self.now;
+        if self.begin(bus).is_none() {
+            self.finish_at_once(bus)?;
         }
+        Ok((self.now - start) as Cycles)
     }
 
     /// The slow part of a step, on a bus that never leaves an access to
@@ -1456,12 +1479,107 @@ impl Cpu {
     /// come in two fetches.
     fn execute(&mut self, bus: &mut (impl Bus + ?Sized), op: u16, op2: Option<u16>) -> Exec {
         self.landed = std::mem::take(&mut self.refilled);
+        if bus.wait_states().is_some() {
+            return self.execute_waiting(bus, op, op2);
+        }
         let split = self.landed && op2.is_some() && self.at & 2 != 0;
+        self.run(bus, op, op2).map(|cycles| cycles + Cycles::from(split))
+    }
+
+    /// Run the instruction `op` as [`Cpu::execute`] does, on a bus that has a
+    /// memory with wait states. The instruction may be in it, or read it.
+    ///
+    /// Apart from that, so that a chip without one does not pay for it.
+    #[inline(never)]
+    fn execute_waiting(
+        &mut self,
+        bus: &mut (impl Bus + ?Sized),
+        op: u16,
+        op2: Option<u16>,
+    ) -> Exec {
+        let len = if op2.is_some() { 4 } else { 2 };
+        let fetched = self.fetch_unit.follows(self.at) || bus.has_wait_states(self.at);
+        let mut split = false;
+        let after_store = matches!(self.pipeline, Pipeline::Store(_));
+        let start = self.now as i64;
+        if fetched {
+            let waits = bus.wait_states().expect("the bus has wait states");
+            let wait = self.fetch_unit.get(self.at, len, start, self.landed, waits);
+            // What comes late finds the pipeline empty.
+            if wait > 0 {
+                self.pipeline = Pipeline::Empty;
+                self.written = 0;
+                self.now += u64::from(wait);
+                bus.delay(wait);
+            }
+            self.folds &= self.fetch_unit.can_fold();
+            if !self.fetch_unit.is_in_time()
+                && matches!(self.pipeline, Pipeline::Load(_) | Pipeline::Stored)
+            {
+                self.pipeline = Pipeline::Empty;
+            }
+        } else {
+            self.fetch_unit.stop();
+            split = self.landed && op2.is_some() && self.at & 2 != 0;
+        }
+        self.shift = 0;
+        self.loads = None;
+        let now = self.now as i64;
+        let result = self.run(bus, op, op2);
+        let overlapped = self.shift < 0 && pipeline::is_nop(op, op2);
+        let Ok(cycles) = result else {
+            self.fetch_unit.stop();
+            return result;
+        };
+        let end = self.at.wrapping_add(len);
+        let at = now + self.shift;
+        if fetched {
+            let nop_after_store = after_store && pipeline::is_nop(op, op2);
+            self.fetch_unit.execute(&Executed { at, end, overlapped, nop_after_store });
+        }
+        let mut cycles = cycles + Cycles::from(split);
+        if let Some(access) = self.loads.take() {
+            let waits = bus.wait_states().expect("the bus has wait states");
+            let mut asked = at;
+            for addr in access.parts() {
+                let came = self.fetch_unit.read(addr, asked, waits);
+                cycles += (came - asked - 1) as Cycles;
+                asked = came;
+            }
+        }
+        if !fetched {
+            return Ok(cycles);
+        }
+        let target = pipeline::conditional_target(self.at, op, op2);
+        let refill = now + i64::from(cycles) - fetch_unit::REFILL;
+        if self.refilled && !bus.has_wait_states(self.pc) {
+            self.fetch_unit.stop();
+            return Ok(cycles);
+        }
+        let waits = bus.wait_states().expect("the bus has wait states");
+        if self.refilled {
+            let asked = match target {
+                Some(_) => Asked::DecodeConditional,
+                None if pipeline::is_immediate_branch(op, op2) => Asked::Decode,
+                None => Asked::At(refill),
+            };
+            self.fetch_unit.branch(self.pc, asked, waits);
+        } else if let Some(target) = target {
+            self.fetch_unit.branch_not_taken(target, waits);
+        }
+        self.fetch_unit.took(self.at, now + i64::from(cycles) - start);
+        Ok(cycles)
+    }
+
+    /// Run the instruction `op`, with its second halfword if it has one, once
+    /// it is there.
+    #[inline(always)]
+    fn run(&mut self, bus: &mut (impl Bus + ?Sized), op: u16, op2: Option<u16>) -> Exec {
         let in_block = self.itstate.in_block();
         let result = self.conditional(bus, op, op2);
         let overlapped = std::mem::take(&mut self.overlapped);
         self.folds = !in_block && op2.is_none() && folds_onto(op) && !overlapped;
-        result.map(|cycles| cycles + Cycles::from(split))
+        result
     }
 
     /// Run the instruction `op`, with its second halfword if it has one,
@@ -1526,6 +1644,7 @@ impl Cpu {
             self.pipeline = leaves.on(port);
         }
         let mut cycles = result?;
+        let alone = cycles;
         match address {
             Some(address) => {
                 cycles = pipeline::pipelined(before.0, before.1, address, port, cycles);
@@ -1544,6 +1663,9 @@ impl Cpu {
                 self.overlapped = true;
             }
             None => {}
+        }
+        if cycles != alone {
+            self.shift = i64::from(cycles) - i64::from(alone);
         }
         Ok(cycles)
     }
@@ -1576,6 +1698,9 @@ impl Cpu {
             }
             None => 0,
         };
+        if access.is_load() && bus.wait_states().is_some() {
+            self.loads = Some(access).filter(|access| bus.has_wait_states(access.range().0));
+        }
         let access = if self.config.bit_band { self.bit_banded(access)? } else { access };
         self.access = memory::proceed(self, bus, access)?;
         Ok(cycles + extra)
@@ -1675,7 +1800,11 @@ impl Cpu {
             return Err(self.unpredictable("IT with an invalid condition"));
         };
         self.itstate = state;
-        Ok(if self.folds { 0 } else { 1 })
+        if self.folds {
+            self.shift = -1;
+            return Ok(0);
+        }
+        Ok(1)
     }
 
     /// The hint numbered `number`, of the 16-bit hints (DDI 0403E.e table

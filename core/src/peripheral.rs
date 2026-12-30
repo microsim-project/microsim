@@ -256,6 +256,11 @@ pub enum MemoryRequest {
     /// that memory's own range, show the memory from `addr` to its end from now
     /// on.
     Show { at: u32, addr: u32 },
+    /// Have the memory at this address answer the core as `control` says, the
+    /// value of the register that sets its wait states. What the value means is
+    /// the memory's to say. Any peripheral may ask it, of any memory that has
+    /// wait states.
+    WaitStates { addr: u32, control: u32 },
 }
 
 impl MemoryRequest {
@@ -273,6 +278,7 @@ impl MemoryRequest {
             | MemoryRequest::ForbidCode { addr, .. }
             | MemoryRequest::Restrict { addr, .. }
             | MemoryRequest::Show { addr, .. }
+            | MemoryRequest::WaitStates { addr, .. }
             | MemoryRequest::PowerOffPart { addr, .. }
             | MemoryRequest::PowerOff(addr) => addr,
         }

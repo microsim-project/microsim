@@ -58,6 +58,7 @@ mod outage;
 mod power;
 mod speed;
 mod standalone;
+pub mod wait_states;
 
 pub use die::Die;
 use domain::Oscillate;

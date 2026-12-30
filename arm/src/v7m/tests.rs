@@ -36,6 +36,7 @@ type M4 = Machine<Cpu>;
 mod bit_band;
 mod dsp;
 mod faults;
+mod fetch_unit;
 mod fp;
 mod fp_data_processing;
 mod mpu;

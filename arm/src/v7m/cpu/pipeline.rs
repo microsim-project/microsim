@@ -209,6 +209,34 @@ pub(in crate::v7m) fn is_nop(op: u16, op2: Option<u16>) -> bool {
     matches!((op, op2), (0xBF00 | 0xBF10, None) | (0xF3AF, Some(0x8000)))
 }
 
+/// Whether `op`, with its second halfword if it has one, is B or BL with an
+/// immediate offset and no condition.
+pub(in crate::v7m) fn is_immediate_branch(op: u16, op2: Option<u16>) -> bool {
+    match op2 {
+        Some(op2) => op >> 11 == 0b11110 && op2 & 0x9000 == 0x9000,
+        None => op >> 11 == 0b11100,
+    }
+}
+
+/// Where `op` at `at`, with its second halfword if it has one, branches to if
+/// its condition passes. `None` if it is not B<cond>, CBZ or CBNZ.
+pub(in crate::v7m) fn conditional_target(at: u32, op: u16, op2: Option<u16>) -> Option<u32> {
+    let op = u32::from(op);
+    let offset = match op2.map(u32::from) {
+        None if op >> 12 == 0b1101 && op >> 9 & 7 != 0b111 => i32::from(op as i8) * 2,
+        // CBZ and CBNZ: i:imm5:'0' (DDI 0403E.e A7.7.21).
+        None if op & 0xF500 == 0xB100 => ((op >> 9 & 1) << 6 | (op >> 3 & 0x1F) << 1) as i32,
+        // S:J2:J1:imm6:imm11:'0' (A7.7.12, encoding T3).
+        Some(op2) if op >> 11 == 0b11110 && op2 & 0xD000 == 0x8000 && op >> 7 & 7 != 0b111 => {
+            let (sign, j2, j1) = (op >> 10 & 1, op2 >> 11 & 1, op2 >> 13 & 1);
+            let bits = sign << 20 | j2 << 19 | j1 << 18 | (op & 0x3F) << 12 | (op2 & 0x7FF) << 1;
+            (bits << 11) as i32 >> 11
+        }
+        _ => return None,
+    };
+    Some(at.wrapping_add(4).wrapping_add_signed(offset))
+}
+
 /// The cycles of a load or store that takes `cycles` alone and went out on
 /// `port`, if it did, after an instruction that left `before` and wrote the
 /// registers `written`.
