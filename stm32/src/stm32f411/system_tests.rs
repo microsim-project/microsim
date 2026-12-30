@@ -142,21 +142,51 @@ fn a_reload_of_the_iwdg_prevents_its_reset() {
 }
 
 /// RM0383 rev 4 section 15.4.4: PVU and RVU are reset as the update "is
-/// completed in the VDD voltage domain (takes up to 5 RC 40 kHz cycles)", here
-/// of a 32 kHz LSI.
+/// completed in the VDD voltage domain (takes up to 5 RC 40 kHz cycles)". On an
+/// STM32F411RET6 it takes 147 to 171 µs, which is up to 6 periods of its LSI,
+/// here of 32 kHz.
 #[test]
-fn an_update_of_the_iwdg_takes_up_to_5_lsi_periods() {
+fn an_update_of_the_iwdg_takes_up_to_6_lsi_periods() {
     let period = Time::from_ns(31_250);
     for (offset, value, flag) in [(0x04, 2, 1), (0x08, 0x10, 2)] {
         let mut mcu = iwdg_started();
         write(&mut mcu, IWDG, 0x5555);
         write(&mut mcu, IWDG + offset, value);
-        wait(&mut mcu, period * 4);
+        wait(&mut mcu, period * 5);
         assert_eq!(read(&mut mcu, IWDG + 0x0C), flag);
         wait(&mut mcu, period);
         assert_eq!(read(&mut mcu, IWDG + 0x0C), 0);
         assert_eq!(read(&mut mcu, IWDG + offset), value);
     }
+}
+
+/// RM0383 rev 4 section 15.4.4 has PVU and RVU set while an update is under
+/// way. On an STM32F411RET6, a write before 0xCCCC in IWDG_KR leaves the flag
+/// set for at least 3 ms with the LSI running, and the update completes after
+/// the start.
+#[test]
+fn an_update_of_the_iwdg_before_its_start_waits_for_it() {
+    let mut mcu = sleeping(Config::new(device()));
+    // LSION.
+    write(&mut mcu, RCC_CSR, 1);
+    write(&mut mcu, IWDG, 0x5555);
+    write(&mut mcu, IWDG + 0x04, 3);
+    write(&mut mcu, IWDG + 0x08, 9);
+    wait(&mut mcu, Time::from_ms(3));
+    assert_eq!(read(&mut mcu, IWDG + 0x0C), 0b11);
+    assert_eq!(read(&mut mcu, IWDG + 0x04), 0);
+    write(&mut mcu, IWDG, 0xCCCC);
+    wait(&mut mcu, Time::from_us(150));
+    assert_eq!(read(&mut mcu, IWDG + 0x0C), 0b11);
+    wait(&mut mcu, Time::from_us(50));
+    assert_eq!(read(&mut mcu, IWDG + 0x0C), 0);
+    assert_eq!((read(&mut mcu, IWDG + 0x04), read(&mut mcu, IWDG + 0x08)), (3, 9));
+    // Table 61: a divider of 32 and RL at 9 make 10 steps of 1 ms.
+    write(&mut mcu, IWDG, 0xAAAA);
+    wait(&mut mcu, Time::from_us(9_900));
+    assert_eq!(reset_flags(&mut mcu), 0);
+    wait(&mut mcu, Time::from_us(300));
+    assert_eq!(reset_flags(&mut mcu), IWDGRSTF | PINRSTF);
 }
 
 /// RM0383 rev 4 table 62: the IWDG ends at IWDG_SR. IWDG_WINR, at 0x10 on other

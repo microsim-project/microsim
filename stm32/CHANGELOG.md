@@ -117,6 +117,9 @@ What changes for users of `microsim-stm32`.
   double-buffer mode each port goes on to the next block by itself: CT changes
   as the last item is read from memory, and a block that is not a multiple of
   the FIFO's threshold is not flushed at its end.
+- STM32F411: the IWDG behaves as measured on a chip. Firmware may write IWDG_PR
+  and IWDG_RLR before it starts the watchdog, which was a fault. PVU and RVU
+  stay set until the start then. An update takes 6 periods of the LSI, not 5.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

@@ -24,8 +24,8 @@
 //! nothing (section 22.3.4). A write starts an update, which IWDG_SR shows
 //! until it completes at the fifth LSI edge after the write for the
 //! prescaler, and at the edge five counter steps on for the others (section
-//! 22.4.4). On the STM32F3 each takes 6 LSI edges: see [`Updates`]. Until
-//! then the watchdog works with the old value, and the registers read it.
+//! 22.4.4). On the STM32F3 and F4 each takes 6 LSI edges: see [`Updates`].
+//! Until then the watchdog works with the old value, and the registers read it.
 //!
 //! A system reset stops a watchdog that software started. On a revision Y
 //! STM32F303RET6 neither a software reset nor the IWDG's own reset leaves it
@@ -38,14 +38,16 @@
 //!
 //! The STM32F4's has no window (RM0383 rev 4 chapter 15). An update there while
 //! PCLK1 is below twice the LSI's frequency is a finding (ES0287 rev 6 sections
-//! 2.7.3 and 2.7.4).
+//! 2.7.3 and 2.7.4). It takes writes of IWDG_PR and IWDG_RLR before 0xCCCC in
+//! IWDG_KR too. Their updates wait for the watchdog to start, with PVU and RVU
+//! set, as on an STM32F411RET6.
 //!
 //! The STM32U5's has a model of its own: see [`u5`].
 //!
 //! Not modelled, and a fault: writing IWDG_PR, IWDG_RLR or IWDG_WINR before
-//! the watchdog is started, when the LSI need not run, or while the update
-//! of a value before is under way, which section 22.4.4 rules out, and byte
-//! accesses, which section 22.4 rules out.
+//! the watchdog is started, when the LSI need not run, but on the STM32F4, or
+//! while the update of a value before is under way, which section 22.4.4 rules
+//! out, and byte accesses, which section 22.4 rules out.
 //!
 //! The options IWDG_STOP and IWDG_STDBY have to be as shipped, with which the
 //! watchdog runs on in Stop and Standby mode, and resets the chip there too
@@ -110,7 +112,9 @@ pub enum Updates {
     ///
     /// RM0316 rev 10 section 25.4.4 gives "up to five RC 40 kHz cycles" for
     /// each. A revision Y STM32F303RET6 takes 6 periods of its LSI, at PR /4
-    /// and /16 alike.
+    /// and /16 alike. RM0383 rev 4 section 15.4.4 has the same words, and an
+    /// STM32F411RET6 takes 147 to 171 µs, 5 to 6 periods, by where in a period
+    /// the write is.
     Lsi(u64),
 }
 
@@ -146,15 +150,12 @@ pub const F4_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
 ];
 
-/// Add the IWDG of the STM32F4, without a window.
-///
-/// RM0383 rev 4 section 15.4.4: an update "takes up to 5 RC 40 kHz cycles",
-/// whatever the prescaler.
-// TODO: measure on hardware: how long an update takes on the F411. The manual
-// of the F303 gives 5 cycles too, and the chip takes 6.
+/// Add the IWDG of the STM32F4, without a window, whose updates take 6 LSI
+/// edges: see [`Updates::Lsi`].
 pub fn f4_add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    let mut regs = Regs::new(description, false, Updates::Lsi(5));
+    let mut regs = Regs::new(description, false, Updates::Lsi(6));
     regs.needs_fast_apb = true;
+    regs.waits_for_start = true;
     regs_add(description, cx, regs);
 }
 
@@ -236,6 +237,9 @@ pub struct Regs {
     /// Whether an update needs PCLK at twice the LSI's frequency: see
     /// [`SLOW_APB`].
     needs_fast_apb: bool,
+    /// Whether IWDG_PR and IWDG_RLR take writes before the watchdog is started,
+    /// whose updates then wait for that.
+    waits_for_start: bool,
     started: bool,
     /// 0x5555 was the last key: IWDG_PR, IWDG_RLR and IWDG_WINR take writes.
     unlocked: bool,
@@ -244,8 +248,9 @@ pub struct Regs {
     rlr: u32,
     winr: u32,
     /// The updates under way: the value, the new value, and the LSI edge at
-    /// which the update completes.
-    updates: Vec<(Value, u32, u64)>,
+    /// which the update completes, or `None` while it waits for the watchdog to
+    /// start.
+    updates: Vec<(Value, u32, Option<u64>)>,
     /// The values that Standby may have reset: see the module's documentation.
     doubtful: Vec<Value>,
     /// The counter's value at LSI edge `from.0`, from which it steps down
@@ -267,6 +272,7 @@ impl Regs {
             window,
             timing,
             needs_fast_apb: false,
+            waits_for_start: false,
             started: false,
             unlocked: false,
             pr: 0,
@@ -364,7 +370,7 @@ impl Regs {
         self.place(cx);
         let Some(now) = Regs::lsi(cx).edge_at_or_before(Regs::now(cx)) else { return };
         self.updates.sort_by_key(|&(_, _, edge)| edge);
-        while let Some(&(value, new, edge)) = self.updates.first()
+        while let Some(&(value, new, Some(edge))) = self.updates.first()
             && edge <= now
         {
             self.updates.remove(0);
@@ -398,7 +404,7 @@ impl Regs {
 
     /// Report updates under way while PCLK is too slow for them.
     fn apb_check(&self, cx: &mut BusCx) {
-        if !self.needs_fast_apb || self.updates.is_empty() {
+        if !self.needs_fast_apb || self.updates.iter().all(|&(.., edge)| edge.is_none()) {
             return;
         }
         let shared = cx.shared::<Shared>();
@@ -415,7 +421,7 @@ impl Regs {
             return None;
         }
         let lsi = Regs::lsi(cx);
-        let updates = self.updates.iter().map(|&(_, _, edge)| edge);
+        let updates = self.updates.iter().filter_map(|&(.., edge)| edge);
         let edge = updates.chain(self.timeout()).min()?;
         Some(cx.clock.edge_at_or_after(lsi.edge(edge)?))
     }
@@ -474,6 +480,9 @@ impl Regs {
                 lsi.request(Requester::Iwdg, true, now);
                 self.lsi_since = lsi.started();
                 self.from = Some((Regs::next_edge(cx), FULL));
+                for i in 0..self.updates.len() {
+                    self.updates[i].2 = Some(self.update_end(self.updates[i].0, cx));
+                }
             }
             RELOAD if self.started => {
                 self.settled(Value::Window)?;
@@ -494,13 +503,25 @@ impl Regs {
         Ok(())
     }
 
+    /// The LSI edge at which an update of `value` that starts now completes.
+    fn update_end(&self, value: Value, cx: &BusCx) -> u64 {
+        let edges = match (self.timing, value) {
+            (Updates::Lsi(edges), _) => edges,
+            (Updates::CounterSteps, Value::Prescaler) => UPDATE_CYCLES,
+            (Updates::CounterSteps, Value::Reload | Value::Window) => {
+                UPDATE_CYCLES * self.divider()
+            }
+        };
+        Regs::next_edge(cx) + edges - 1
+    }
+
     /// Start the update of `value` to `new`.
     fn update(&mut self, value: Value, new: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         if !self.unlocked {
             // Section 22.3.4: the register is write-protected.
             return Ok(());
         }
-        if !self.started {
+        if !self.started && !self.waits_for_start {
             return Err(PeripheralFault::Unmodelled {
                 what: "configuring the IWDG before starting it with 0xCCCC in IWDG_KR",
             });
@@ -514,15 +535,7 @@ impl Regs {
                 },
             });
         }
-        let cycles = match (self.timing, value) {
-            (Updates::Lsi(edges), _) => edges,
-            (Updates::CounterSteps, Value::Prescaler) => UPDATE_CYCLES,
-            (Updates::CounterSteps, Value::Reload | Value::Window) => {
-                UPDATE_CYCLES * self.divider()
-            }
-        };
-        // The update completes at the last of those edges.
-        let edge = Regs::next_edge(cx) + cycles - 1;
+        let edge = self.started.then(|| self.update_end(value, cx));
         let reloads = |&(under_way, _, by): &_| under_way == Value::Reload && by <= edge;
         if value == Value::Window && !self.updates.iter().any(reloads) {
             // The new window reloads the counter from IWDG_RLR.
