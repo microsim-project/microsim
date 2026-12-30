@@ -6119,6 +6119,9 @@ impl Regs {
         } else {
             self.burst = 0;
             self.burst_by_dma = false;
+            // The PY32F032's DMA may acknowledge a whole burst only with its
+            // last item, and that before is not for the next burst.
+            self.acknowledged = None;
         }
     }
 
