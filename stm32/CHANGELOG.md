@@ -207,6 +207,7 @@ What changes for users of `microsim-stm32`.
 - STM32U545: what Embassy's drivers write and the manual gives no effect is no
   fault: the reserved bits of SPI_IFCR and those of WUS in USART_CR3, SUSP of a
   DMA channel that is off, and 0 to CxTR3 of a channel without 2D addressing.
+- STM32U545: FLASH_ECCR reads as without an ECC error, and keeps ECCIE.
 - STM32U545: the system memory has TS_CAL1, TS_CAL2 and VREFINT_CAL.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises

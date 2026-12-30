@@ -595,3 +595,19 @@ fn what_the_model_does_not_have_is_a_fault() {
     b.store(TARGET, 0).set(reg::NSCR, PG | BWR).go(IN_RAM, STORE, TARGET + 4, 0);
     assert!(b.try_for_us(3).unwrap_err().contains("a change of FLASH_NSCR's BWR"));
 }
+
+/// The flash has no ECC errors: FLASH_ECCR keeps ECCIE and reads 0 besides, and
+/// firmware may clear its flags.
+///
+/// RM0456 rev 7 section 7.9.11: ECCD and ECCC are cleared "by writing 1".
+#[test]
+fn eccr_has_no_errors() {
+    let mut b = bench(0);
+    b.set(reg::ECCR, 0b11 << 30 | ECCIE);
+    assert_eq!(b.get(reg::ECCR), ECCIE);
+    b.set(reg::ECCR, 0b11 << 30);
+    assert_eq!(b.get(reg::ECCR), 0);
+    for bit in [23, 25, 29] {
+        assert!(bench(0).refusal(reg::ECCR, 1 << bit).contains("a reserved bit"));
+    }
+}

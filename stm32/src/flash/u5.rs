@@ -104,13 +104,16 @@
 //! - programming another option than those above, and taking RDP back from
 //!   level 1 to level 0, which erases the flash, the SRAMs and more
 //! - the keys of RDP (FLASH_OEM1KEYR1 to FLASH_OEM2KEYR2)
-//! - the power-down in Sleep mode (SLEEP_PD), the ECC, the protection of the
-//!   flash by privilege, and reserved bits
+//! - the power-down in Sleep mode (SLEEP_PD), the protection of the flash by
+//!   privilege, and reserved bits
 //! - a write to the flash by a debugger or a DMA, or with the flash interface's
 //!   clock off in RCC
 //! - a reset during an operation, after which the contents "are not guaranteed"
 //!   (section 7.3.12)
 //! - a low-power mode while BSY is set
+//!
+//! The flash has no errors that its ECC would find, so FLASH_ECCR has no flags,
+//! only ECCIE.
 //!
 //! HSI16, which the chip turns on while PG or STRT is set (sections 7.3.6 and
 //! 7.3.7), is not modelled: RCC does not show it running. The ICACHE does not
@@ -142,6 +145,7 @@ pub mod reg {
     pub const PDKEY2R: u32 = 0x1C;
     pub const NSSR: u32 = 0x20;
     pub const NSCR: u32 = 0x28;
+    pub const ECCR: u32 = 0x30;
     pub const OPSR: u32 = 0x34;
     /// The first of the option registers.
     pub const OPTR: u32 = 0x40;
@@ -202,6 +206,12 @@ const CR_BITS: u32 =
 const SET_ONLY: u32 = LOCK | OPTLOCK;
 const CR_RESET: u32 = LOCK | OPTLOCK;
 
+// FLASH_ECCR, section 7.9.11.
+pub const ECCIE: u32 = 1 << 24;
+/// The bits that nothing sets, as no quad-word has an ECC error: ECCD and ECCC,
+/// which writing 1 clears, and the read-only SYSF_ECC, BK_ECC and ADDR_ECC.
+const ECC_ERROR: u32 = 0b11 << 30 | 0x7F_FFFF;
+
 /// A page of the flash, section 7.3.1.
 const PAGE: u32 = 0x2000;
 /// The bytes of a quad-word.
@@ -218,6 +228,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "PDKEY2R", offset: reg::PDKEY2R, reset: Some(0) },
     ModelledRegister { name: "NSSR", offset: reg::NSSR, reset: None },
     ModelledRegister { name: "NSCR", offset: reg::NSCR, reset: Some(CR_RESET) },
+    ModelledRegister { name: "ECCR", offset: reg::ECCR, reset: Some(0) },
     ModelledRegister { name: "OPSR", offset: reg::OPSR, reset: None },
     ModelledRegister { name: "OPTR", offset: 0x40, reset: None },
     ModelledRegister { name: "NSBOOTADD0R", offset: 0x44, reset: None },
@@ -259,6 +270,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         areas: Areas::new(chip.flash),
         options: Options::new(&cx.options, &chip.options),
         acr: 0,
+        eccr: 0,
         cr: CR_RESET,
         sr: 0,
         raised_at: 0,
@@ -416,6 +428,7 @@ pub struct Regs {
     areas: Areas,
     options: Options,
     acr: u32,
+    eccr: u32,
     cr: u32,
     /// FLASH_NSSR without BSY and WDW.
     sr: u32,
@@ -952,6 +965,7 @@ impl MemoryMapped for Regs {
             reg::NSKEYR | reg::OPTKEYR | reg::PDKEY1R | reg::PDKEY2R | reg::OPSR => 0,
             reg::NSSR => self.sr(),
             reg::NSCR => self.cr,
+            reg::ECCR => self.eccr,
             register => match option_index(register) {
                 Some(index) => self.options.read(index),
                 None => return Err(self.names.no_model(offset)),
@@ -989,6 +1003,13 @@ impl MemoryMapped for Regs {
                 Ok(())
             }
             reg::NSCR => self.cr_write(self.cr & !mask | written, cx),
+            reg::ECCR if written & !(ECCIE | ECC_ERROR) != 0 => {
+                unmodelled("a reserved bit of FLASH_ECCR")
+            }
+            reg::ECCR => {
+                self.eccr = (self.eccr & !mask | written) & ECCIE;
+                Ok(())
+            }
             reg::OPTKEYR => self.option_key_write(size, value),
             reg::PDKEY1R => self.power_down_key_write(0, size, value),
             reg::PDKEY2R => self.power_down_key_write(1, size, value),
