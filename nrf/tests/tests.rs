@@ -4,9 +4,11 @@
 mod chip;
 mod clock;
 mod ficr;
+mod gpio;
 mod interface;
 mod nrf52840;
 mod nrf52840_description;
 mod nvmc;
 mod power;
 mod ppi;
+mod reset;

@@ -1,0 +1,189 @@
+//! The pins of the ports P0 and P1, which the GPIO shares with the other
+//! peripherals.
+//!
+//! 4413_417 v1.11 section 6.9. PIN_CNF configures a pin's direction, its input
+//! buffer, its pull, the strength of its output and its sense mechanism. The
+//! pins are in the chip's shared state.
+//!
+//! A pin has two drivers, one for the standard drive and the pulls, and one for
+//! the high drive.
+
+use std::collections::BTreeMap;
+
+use microsim_core::peripheral::BusCx;
+use microsim_core::sim;
+use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Rails, Thresholds};
+use microsim_desc::PadDrivers;
+
+use crate::Shared;
+
+/// The pins of a port have the numbers from this times the port's on.
+pub(crate) const PORT: usize = 32;
+/// P0 has 32 pins and P1 16 (section 6.9.2).
+const PINS: usize = 48;
+
+/// DIR of PIN_CNF: output.
+pub(crate) const DIR: u32 = 1;
+/// INPUT: the input buffer is disconnected.
+const DISCONNECT: u32 = 1 << 1;
+/// Where PULL, DRIVE and SENSE start.
+const PULL: u32 = 2;
+const DRIVE: u32 = 8;
+const SENSE: u32 = 16;
+/// PIN_CNF after reset.
+pub(crate) const RESET: u32 = DISCONNECT;
+/// The bits that PIN_CNF has.
+pub(crate) const BITS: u32 = DIR | DISCONNECT | 3 << PULL | 7 << DRIVE | 3 << SENSE;
+
+/// The name of a pin, such as `P0.18`.
+pub(crate) fn name(pin: usize) -> String {
+    format!("P{}.{:02}", pin / PORT, pin % PORT)
+}
+
+/// The names of the pins, whether or not the package has them.
+pub(crate) fn names() -> Vec<String> {
+    (0..PINS).map(name).collect()
+}
+
+/// The pin that can be the reset pin, nRESET (section 4.5.1.62).
+pub(crate) const NRESET: &str = "P0.18";
+
+/// How strongly a pin drives a level.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Strength {
+    Standard,
+    High,
+    Disconnect,
+}
+
+/// What the pin of the package is connected to.
+#[derive(Clone, Copy)]
+struct Pad {
+    net: NetId,
+    /// It reads the pin also while the input buffer is disconnected.
+    input: InputId,
+    standard: DriverId,
+    high: DriverId,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Pin {
+    /// The package may not have the pin.
+    pad: Option<Pad>,
+    /// PIN_CNF.
+    pub cnf: u32,
+    /// The pin's bit in OUT.
+    pub out: bool,
+    /// What has the pin in place of the GPIO since the last reset.
+    pub reserved: Option<&'static str>,
+}
+
+impl Pin {
+    /// The reserved values of PULL and SENSE.
+    pub fn is_reserved_cnf(cnf: u32) -> bool {
+        cnf & !BITS != 0 || cnf >> PULL & 3 == 2 || cnf >> SENSE & 3 == 1
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.cnf & DISCONNECT == 0
+    }
+
+    /// The level that the sense mechanism waits for. "Input buffers must be
+    /// connected [...] for the sense mechanism to get access to the pin."
+    pub fn sensed(&self) -> Option<Level> {
+        match self.cnf >> SENSE & 3 {
+            2 if self.is_connected() => Some(Level::High),
+            3 if self.is_connected() => Some(Level::Low),
+            _ => None,
+        }
+    }
+
+    /// The net and the input that reads it, if the package has the pin.
+    pub fn input(&self) -> Option<(NetId, InputId)> {
+        self.pad.map(|pad| (pad.net, pad.input))
+    }
+
+    /// What the driver for the standard drive and the pulls does, and the one
+    /// for the high drive.
+    fn drives(&self) -> [Drive; 2] {
+        let pull = match self.cnf >> PULL & 3 {
+            1 => Drive::PullDown,
+            3 => Drive::PullUp,
+            _ => Drive::HighZ,
+        };
+        if self.cnf & DIR == 0 {
+            return [pull, Drive::HighZ];
+        }
+        let drive = self.cnf >> DRIVE & 7;
+        // S0S1, H0S1, S0H1, H0H1, D0S1, D0H1, S0D1 and H0D1.
+        let (level, strength) = if self.out {
+            let strength = match drive {
+                0 | 1 | 4 => Strength::Standard,
+                2 | 3 | 5 => Strength::High,
+                _ => Strength::Disconnect,
+            };
+            (Drive::High, strength)
+        } else {
+            let strength = match drive {
+                0 | 2 | 6 => Strength::Standard,
+                1 | 3 | 7 => Strength::High,
+                _ => Strength::Disconnect,
+            };
+            (Drive::Low, strength)
+        };
+        match strength {
+            Strength::Standard => [level, Drive::HighZ],
+            Strength::High => [pull, level],
+            Strength::Disconnect => [pull, Drive::HighZ],
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Pads(Vec<Pin>);
+
+impl Pads {
+    /// The pins of a chip whose package has the pads with `nets`, which reads
+    /// by `thresholds` and drives as `drivers` say.
+    pub fn new(
+        sim: &mut sim::Builder,
+        rails: Rails,
+        nets: &BTreeMap<&str, NetId>,
+        thresholds: &[(f64, Thresholds)],
+        drivers: &PadDrivers,
+    ) -> Pads {
+        let pin = |pin| {
+            let name = name(pin);
+            let pad = nets.get(&name[..]).map(|&net| {
+                let now = sim.now();
+                let input = sim.nets_mut().input_add(net, rails, thresholds.to_vec(), now);
+                let standard = sim.driver_add(net, drivers.of(&name));
+                let high = sim.driver_add(net, drivers.of_kind(&name, "high_drive"));
+                Pad { net, input, standard, high }
+            });
+            Pin { pad, cnf: RESET, out: false, reserved: None }
+        };
+        Pads((0..PINS).map(pin).collect())
+    }
+
+    /// The pins of `port`.
+    pub fn port(&self, port: usize) -> &[Pin] {
+        &self.0[port * PORT..PINS.min((port + 1) * PORT)]
+    }
+}
+
+/// Change `pin`, and have the chip drive it as it says from the time being
+/// processed.
+pub(crate) fn pin_change(bus: &mut BusCx, pin: usize, change: impl FnOnce(&mut Pin)) {
+    let pin = &mut bus.shared_mut::<Shared>().pads.0[pin];
+    let before = *pin;
+    change(pin);
+    let after = *pin;
+    let Some(pad) = after.pad else { return };
+    let drives = before.drives().into_iter().zip(after.drives());
+    for (driver, (before, after)) in [pad.standard, pad.high].into_iter().zip(drives) {
+        if before != after {
+            bus.drive(driver, after);
+        }
+    }
+}

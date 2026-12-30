@@ -4,7 +4,7 @@ use microsim_core::Fault;
 use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::Crystal;
+use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Level};
 use microsim_core::units::{Capacitance, Frequency};
 use microsim_loader::{EM_ARM, Segment, elf_parse};
 use microsim_nrf::nrf52840::{Config, Standalone, Stop, device};
@@ -92,4 +92,23 @@ pub fn crystal_place(mcu: &mut Standalone, pads: [&str; 2], hz: u64, start_up: O
 pub fn wait(mcu: &mut Standalone, time: Time) {
     let end = mcu.now() + time;
     mcu.run_until(end).unwrap();
+}
+
+/// A test bench's driver on `pad`, which leaves it alone at first.
+pub fn bench(mcu: &mut Standalone, pad: &str) -> DriverId {
+    let (net, rails) = (mcu.pad(pad).unwrap(), mcu.rails);
+    let driver =
+        mcu.sim.component_build("bench", None).on(rails).driver_add(net, Electrical::PLACEHOLDER);
+    mcu.sim.drive(driver, Drive::HighZ);
+    driver
+}
+
+/// The level of `pad`.
+pub fn level(mcu: &Standalone, pad: &str) -> Level {
+    mcu.sim.nets().level(mcu.pad(pad).unwrap())
+}
+
+/// Load the word `value` into the memory at `addr`, as a programmer does.
+pub fn program(mcu: &mut Standalone, addr: u32, value: u32) {
+    mcu.load(&[Segment { addr, data: value.to_le_bytes().to_vec() }]).unwrap();
 }

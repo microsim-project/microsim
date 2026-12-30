@@ -423,7 +423,7 @@ fn an_msp430_takes_msp430_firmware_and_its_memories_but_no_fuses() {
 /// have in fuses is in its UICR (4413_417 v1.11 section 4.5), which has no
 /// model.
 #[test]
-fn an_nrf52840_takes_its_flash_but_no_fuses_or_parameters() {
+fn an_nrf52840_takes_its_memories_and_parameters_but_no_fuses() {
     let nrf = || part("nRF52840-QIAA-F").unwrap();
     // The stack pointer, the reset vector and "b .".
     let flash = [0, 0, 4, 0x20, 9, 0, 0, 0, 0xFE, 0xE7];
@@ -439,12 +439,14 @@ fn an_nrf52840_takes_its_flash_but_no_fuses_or_parameters() {
     let error = refused(nrf().fuse("APPROTECT", 0));
     let PartError::Fuse { error: why, .. } = error else { panic!("{error}") };
     assert_eq!(why.to_string(), "the nRF52840 has no fuse APPROTECT");
-    let error = refused(nrf().param("RPU", Param::Typical));
+    assert!(nrf().param("RPU", Param::Typical).is_ok());
+    let error = refused(nrf().param("RUP", Param::Typical));
     let PartError::Param { error: why, .. } = error else { panic!("{error}") };
-    assert_eq!(why.to_string(), "the nRF52840 has no parameter RPU");
-    let error = refused(nrf().memory("uicr", &[0]));
+    assert!(why.to_string().starts_with("the nRF52840 has no parameter RUP"), "{why}");
+    assert!(nrf().memory("uicr", &[0]).is_ok());
+    let error = refused(nrf().memory("ram", &[0]));
     let PartError::Memory { error: why, .. } = error else { panic!("{error}") };
-    assert_eq!(why.to_string(), "uicr is not a memory to program: that is flash");
+    assert_eq!(why.to_string(), "ram is not a memory to program: those are flash, uicr");
 }
 
 /// An RP2040's boot ROM of 16 kB: a vector table with the stack at the top

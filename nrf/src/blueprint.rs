@@ -48,19 +48,33 @@ impl Blueprint for Nrf {
         Err(SetupError::unknown(&self.0.device.name, Item::Fuse, name, [""; 0]))
     }
 
-    /// The model has no parameters of the datasheet yet.
-    fn param(&mut self, symbol: &str, _: &dyn Parameter, _: bool) -> Result<(), SetupError> {
-        Err(SetupError::unknown(&self.0.device.name, Item::Parameter, symbol, [""; 0]))
+    fn param(
+        &mut self,
+        symbol: &str,
+        value: &dyn Parameter,
+        force: bool,
+    ) -> Result<(), SetupError> {
+        self.0 = match force {
+            false => self.0.clone().param(symbol, value)?,
+            true => self.0.clone().param_force(symbol, value)?,
+        };
+        Ok(())
     }
 
-    fn params(&mut self, _: Param) {}
+    fn params(&mut self, param: Param) {
+        self.0 = self.0.clone().params(param);
+    }
 
     fn memory(&self, name: &str) -> Result<u32, SetupError> {
         let device = self.0.device;
-        let flash = device.memories.iter().find(|memory| name == "flash" && memory.name == name);
-        flash
-            .map(|flash| flash.start)
-            .ok_or_else(|| SetupError::unknown(&device.name, Item::Memory, name, ["flash"]))
+        let memories = device.memories.iter().map(|memory| (&memory.name[..], memory.start));
+        let uicr = device.peripherals.iter().filter(|peripheral| peripheral.kind == "uicr");
+        let uicr = uicr.filter_map(|uicr| Some(("uicr", uicr.base?)));
+        let flash = memories.filter(|&(name, _)| name == "flash");
+        let found = flash.chain(uicr).find(|&(found, _)| found == name);
+        found
+            .map(|(_, start)| start)
+            .ok_or_else(|| SetupError::unknown(&device.name, Item::Memory, name, ["flash", "uicr"]))
     }
 
     fn build(

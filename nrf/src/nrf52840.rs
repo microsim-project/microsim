@@ -9,24 +9,21 @@
 //! RAM, which the chip has at two addresses (section 4.2). The RAM reads as
 //! zero after power-on.
 //!
-//! Of the peripherals, the CLOCK, the POWER, the NVMC with the UICR, the FICR,
-//! the PPI, the EGUs and the FPU's interrupt have a model, whose modules list
-//! what they leave out. The others are on the bus without one: touching a
+//! Of the peripherals, the CLOCK, the POWER, the NVMC, the UICR, the FICR, the
+//! GPIO, the PPI, the EGUs and the FPU's interrupt have a model, whose modules
+//! list what they leave out. The others are on the bus without one: touching a
 //! register stops the run with a fault that names it. The external flash that
 //! the QSPI maps at 0x1200_0000 is not there at all.
 //!
 //! Firmware can bring contents for the UICR. The FICR has what production
 //! writes, some of which a test can choose with [`Config::ficr`].
 //!
-//! The pins of the ports P0 and P1 are inputs with the input buffer
-//! disconnected and no pull, as they are after reset (section 6.9.2), so
-//! that nothing drives or reads them. A board can also wire the pins of the
-//! 32 MHz crystal, XC1 and XC2. The others, such as those of the debug port and
-//! USB, cannot be wired yet.
+//! A board can wire the pins of the ports P0 and P1, and those of the 32 MHz
+//! crystal, XC1 and XC2. The others, such as those of the debug port and USB,
+//! cannot be wired yet.
 //!
-//! The chip resets on power-on, on a brownout and when firmware sets
-//! SYSRESETREQ. The document gives no time for the last (section 5.3.6), which
-//! takes one cycle here.
+//! The chip resets on power-on, on a brownout, by the reset pin, if the UICR
+//! says that it has one, and when firmware sets SYSRESETREQ.
 //!
 //! # Timing
 //!
@@ -42,18 +39,23 @@ use microsim_arm::mcu::{Builder, Describe};
 use microsim_arm::v7m;
 use microsim_core::chip::oscillator::Pins;
 use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
+pub use microsim_core::param::Param;
+use microsim_core::param::{Parameter, Params};
+use microsim_core::part::SetupError;
 use microsim_core::peripheral::task::Async;
 use microsim_core::sim;
 pub use microsim_core::sim::Stop;
-use microsim_core::sim::net::NetId;
-use microsim_desc::{Chip, Core, Error, Package, Part};
+use microsim_core::sim::net::{self, NetId};
+use microsim_desc::{Chip, Core, Error, Package, PadDrivers, Part, Thresholds, param_set};
 
 use crate::clock_power::{self, ClockPower};
 use crate::egu::Egu;
 use crate::ficr::{self, Ficr};
 use crate::fpu::Fpu;
+use crate::gpio::{self, Gpio};
 use crate::interface::Block;
 use crate::nvmc::{self, Area, Nvmc};
+use crate::pads::{self, Pads};
 use crate::ppi::{self, Ppi};
 use crate::unmodelled::{Group, Unmodelled, groups};
 use crate::{Shared, reset};
@@ -150,12 +152,13 @@ pub struct Config {
     part: Option<String>,
     /// Registers of the FICR and what they hold.
     ficr: Vec<(String, u32)>,
+    params: Params,
 }
 
 impl Config {
     /// The chip `device`. Building it fails until it is given its part.
     pub fn new(device: &'static Chip) -> Config {
-        Config { device, part: None, ficr: Vec::new() }
+        Config { device, part: None, ficr: Vec::new(), params: Params::default() }
     }
 
     /// The part, such as `nRF52840-QIAA-F`, whose package decides which of the
@@ -172,6 +175,79 @@ impl Config {
     pub fn ficr(mut self, register: &str, value: u32) -> Config {
         self.ficr.push((register.to_owned(), value));
         self
+    }
+
+    /// Set the parameter `symbol` of the chip's description, such as `"RPU"`,
+    /// or `"RPU(P0.04)"` for one pin's, to one of the datasheet's values or to
+    /// a value of its own within the datasheet's limits. See
+    /// [`microsim_core::param`].
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
+        self.param_set(symbol, &value, false)
+    }
+
+    /// Set the parameter `symbol` as [`Config::param`] does, but to a value
+    /// outside the datasheet's limits too, as of a chip out of its
+    /// specification.
+    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
+        self.param_set(symbol, &value, true)
+    }
+
+    /// Choose which of its datasheet's values each parameter takes that is
+    /// not set by itself, in place of the simulation's choice.
+    pub fn params(mut self, param: Param) -> Config {
+        self.params.all(param);
+        self
+    }
+
+    fn param_set(
+        mut self,
+        symbol: &str,
+        value: &dyn Parameter,
+        force: bool,
+    ) -> Result<Config, SetupError> {
+        let chip = self.device;
+        let params = &mut self.params;
+        param_set(&chip.name, &chip.parameters, &pads::names(), params, symbol, value, force)?;
+        Ok(self)
+    }
+
+    /// How the pins read a voltage, by the supply, and what they drive and pull
+    /// through.
+    fn characteristics(
+        &self,
+        sim: &sim::Builder,
+    ) -> Result<(Vec<(f64, net::Thresholds)>, PadDrivers), String> {
+        let chip = self.device;
+        if chip.thresholds.is_empty() || chip.thresholds.iter().any(|given| !given.checked) {
+            return Err("its description needs checked input thresholds".into());
+        }
+        let drivers = PadDrivers::new(
+            ["RPU", "RPD"],
+            &pads::names(),
+            &chip.checked_outputs()?,
+            &chip.parameters,
+            &self.params,
+            sim,
+            sim.component(),
+        )?;
+        Ok((chip.thresholds.iter().map(Thresholds::by_supply).collect(), drivers))
+    }
+
+    /// What the FICR holds.
+    fn contents(&self, part: &Part, flash: u32, ram: u32) -> Result<ficr::Contents, String> {
+        let chip = self.device;
+        let contents = ficr::contents(chip, part, flash, ram);
+        let mut contents =
+            contents.ok_or_else(|| format!("its FICR has no code for {}", part.name))?;
+        let registers = chip.peripherals.iter().filter(|peripheral| peripheral.kind == "ficr");
+        let registers: Vec<_> = registers.flat_map(|ficr| &ficr.registers).collect();
+        for (name, value) in &self.ficr {
+            if !registers.iter().any(|register| register.name == *name) {
+                return Err(format!("its FICR has no register {name}"));
+            }
+            contents.insert(name.clone(), *value);
+        }
+        Ok(contents)
     }
 
     /// The part and its package.
@@ -233,16 +309,7 @@ impl Config {
             .memory("flash", flash, flash_size, false, 0xFF)
             .memory("ram", ram, ram_size, true, 0)
             .alias(code_ram, "ram");
-        let mut contents = ficr::contents(chip, part, flash_size, ram_size)
-            .ok_or_else(|| refused(format!("its FICR has no code for {}", part.name)))?;
-        let registers = chip.peripherals.iter().filter(|peripheral| peripheral.kind == "ficr");
-        let registers: Vec<_> = registers.flat_map(|ficr| &ficr.registers).collect();
-        for (name, value) in &self.ficr {
-            if !registers.iter().any(|register| register.name == *name) {
-                return Err(refused(format!("its FICR has no register {name}")));
-            }
-            contents.insert(name.clone(), *value);
-        }
+        let ficr = self.contents(part, flash_size, ram_size).map_err(refused)?;
         let ppi = chip.peripherals.iter().find(|peripheral| peripheral.kind == "ppi");
         let ppi = ppi.and_then(|ppi| ppi.base).ok_or_else(|| refused("it has no PPI".into()))?;
         // The nets of the pads that the package has, on the board or not.
@@ -264,17 +331,16 @@ impl Config {
         for (&pad, &net) in &pads {
             builder.pad(pad, net);
         }
-        let ground = sim.rails(sim.component()).expect("a chip is built on its rails").gnd;
-        let mut parts = Parts {
-            chip,
-            ppi,
-            pads,
-            ground,
-            flash: (flash, flash_size),
-            ficr: contents,
-            shared: Shared::default(),
+        let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
+        let (thresholds, drivers) = self.characteristics(sim).map_err(refused)?;
+        let reset = reset::new(sim, rails, pads.get(pads::NRESET).copied(), &thresholds, &drivers);
+        builder.unmapped("RESET", reset);
+        let shared = Shared {
+            events: ppi::Events::default(),
+            pads: Pads::new(sim, rails, &pads, &thresholds, &drivers),
         };
-        builder.unmapped("RESET", reset::new());
+        let flash = (flash, flash_size);
+        let mut parts = Parts { chip, ppi, pads, ground: rails.gnd, flash, ficr, shared };
         for group in groups(&chip.peripherals) {
             parts.peripheral_add(&mut builder, &group).map_err(refused)?;
         }
@@ -349,6 +415,12 @@ impl Parts<'_> {
                 let nvmc = Async::new(Nvmc::new(registers, self.flash, uicr), nvmc::run);
                 let id = builder.peripheral(&name, first, last, nvmc);
                 builder.programs(id, "flash").programs(id, "uicr");
+            }
+            ["gpio"] => {
+                // P1's registers follow P0's.
+                let port = usize::from(!name.starts_with("P0"));
+                let gpio = Block::new(group, self.ppi, Gpio::new(port));
+                builder.peripheral(&name, first, last, Async::new(gpio, gpio::run));
             }
             ["ficr"] => {
                 let ficr = Ficr::new(registers, std::mem::take(&mut self.ficr));

@@ -8,9 +8,11 @@ mod clock_power;
 mod egu;
 mod ficr;
 mod fpu;
+mod gpio;
 mod interface;
 pub mod nrf52840;
 mod nvmc;
+mod pads;
 mod power;
 mod ppi;
 mod reset;
@@ -23,7 +25,8 @@ use microsim_desc::{Chip, Error};
 pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[nrf52840::description];
 
 /// What the peripherals of a chip share.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Shared {
     events: ppi::Events,
+    pads: pads::Pads,
 }

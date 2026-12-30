@@ -82,40 +82,6 @@ fn touching_a_peripheral_names_it_and_the_register() {
     assert!(text.contains("UART0/UARTE0: PSEL_TXD is not modelled yet"), "{text}");
 }
 
-/// Section 6.9.2: P1's registers are in P0's block of 4 kB, with OUT, its
-/// first, at 0x5000_0804. P0's last, PIN_CNF[31], is at 0x5000_077C.
-#[test]
-fn the_registers_of_both_ports_are_told_apart() {
-    let (_, stop) = run(thumb_asm!(
-        cpu = "cortex-m4",
-        base = "0x0",
-        "
-            .word 0x20040000, main
-            .thumb_func
-        main:
-            ldr r0, =0x50000804
-            ldr r1, [r0]
-            b .
-        "
-    ));
-    let text = stop.unwrap_err().to_string();
-    assert!(text.contains("P1: OUT is not modelled yet"), "{text}");
-    let (_, stop) = run(thumb_asm!(
-        cpu = "cortex-m4",
-        base = "0x0",
-        "
-            .word 0x20040000, main
-            .thumb_func
-        main:
-            ldr r0, =0x5000077C
-            ldr r1, [r0]
-            b .
-        "
-    ));
-    let text = stop.unwrap_err().to_string();
-    assert!(text.contains("P0: PIN_CNF31 is not modelled yet"), "{text}");
-}
-
 /// Section 4.1.1: "The floating point unit (FPU) may generate exceptions when
 /// used due to e.g. overflow or underflow, which in turn will trigger the FPU
 /// interrupt", number 38 (section 4.2.4). "To clear the IRQ (interrupt request)
