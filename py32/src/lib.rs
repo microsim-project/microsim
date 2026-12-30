@@ -29,7 +29,7 @@
 //! [`py32f031`] has the PY32F031's, of the PY32F030's size but with the clocks
 //! of the PY32F040, and a unit for sines, arctangents and square roots. RCC,
 //! PWR, SYSCFG, DBG, the flash, the ports, EXTI, the DMA, the CRC, the
-//! watchdogs, the RTC and the divider have models.
+//! watchdogs, the RTC, the divider and the CORDIC have models.
 //!
 //! [`py32f040`] has the PY32F040's, a larger chip. Of its peripherals, RCC,
 //! PWR, SYSCFG, DBG, the flash, the ports, EXTI, the DMA, the CRC, the
@@ -68,6 +68,7 @@ mod adc;
 pub mod blueprint;
 mod can;
 mod comp;
+mod cordic;
 mod crc;
 mod ctc;
 mod dac;

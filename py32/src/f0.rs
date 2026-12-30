@@ -22,8 +22,8 @@ use microsim_stm32::{Constructor, Direction, Error, Family, Model, ModelledRegis
 
 use crate::timer::f040;
 use crate::{
-    adc, can, comp, crc, ctc, dac, dbg, div, dma, exti, f002a, f002b, f002b_c, flash, gpio, i2c,
-    iwdg, lcd, led, lptim, opa, pwr, rcc, rtc, spi, syscfg, timer, usart, usb, wwdg,
+    adc, can, comp, cordic, crc, ctc, dac, dbg, div, dma, exti, f002a, f002b, f002b_c, flash, gpio,
+    i2c, iwdg, lcd, led, lptim, opa, pwr, rcc, rtc, spi, syscfg, timer, usart, usb, wwdg,
 };
 
 /// The PY32F030's family.
@@ -403,6 +403,7 @@ fn f040_model(kind: &str) -> Option<Parts> {
 /// The same for the kinds that only the PY32F031 has.
 fn f031_model(kind: &str) -> Option<Parts> {
     Some(match kind {
+        "cordic" => (cordic::add, cordic::REGISTERS, &[]),
         "dbg_f031" => (dbg::f031_add, microsim_stm32::dbg::REGISTERS, &[]),
         "dma_f031" => (dma::f031_add, dma::REGISTERS, &[]),
         "exti_f031" => (exti::f031_add, exti::F040_REGISTERS, &[]),
