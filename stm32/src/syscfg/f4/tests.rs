@@ -1,7 +1,6 @@
 //! Tests of SYSCFG on the STM32F411xE, on a whole chip whose registers the test
 //! reads and writes, as a debugger would: RM0383 rev 4 chapter 7.
 
-use microsim_core::sim::Time;
 use microsim_core::{ComponentFault, Fault};
 use microsim_loader::Segment;
 
@@ -74,11 +73,58 @@ fn syscfg_without_its_clock_is_refused() {
     assert_eq!(write(&mut without_clock(), 0x08, 0), refused(what));
 }
 
-/// The manual does not say which accesses SYSCFG takes.
+/// The manual does not say which accesses SYSCFG takes. On an STM32F411RET6, a
+/// byte or a half-word written to SYSCFG_EXTICR1 changes nothing else.
 #[test]
-fn an_access_narrower_than_a_word_is_refused() {
-    let result = chip().read(SYSCFG + 0x08, Size::Half).map_err(of_syscfg);
-    assert_eq!(result, refused("an access to SYSCFG narrower than a word"));
+fn a_narrow_write_changes_only_its_own_bytes() {
+    let mut mcu = chip();
+    for (at, size, value, word) in [
+        (0x08, Size::Half, 0x0012, 0x0012),
+        (0x08, Size::Byte, 0x21, 0x0021),
+        (0x09, Size::Byte, 0x43, 0x4321),
+        (0x08, Size::Byte, 0x00, 0x4300),
+        (0x0A, Size::Half, 0x0000, 0x4300),
+    ] {
+        mcu.write(SYSCFG + at, size, value).unwrap();
+        assert_eq!(read(&mut mcu, 0x08), word, "{at:#x}, {size:?}");
+    }
+    assert_eq!(mcu.read(SYSCFG + 0x09, Size::Byte), Ok(0x43));
+    assert_eq!(mcu.read(SYSCFG + 0x08, Size::Half), Ok(0x4300));
+}
+
+/// Section 7.2.7: CMP_PD enables the compensation cell, and READY says that it
+/// is ready. No document says when. An STM32F411RET6 takes 8.4 to 9.1 µs.
+#[test]
+fn the_compensation_cell_is_ready_9_us_after_cmp_pd() {
+    let mut mcu = chip();
+    // The initial SP and PC, and a loop.
+    let words = [0x2000_1000, 0x0800_0009, 0xE7FE_E7FE_u32];
+    let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    mcu.load(&[Segment { addr: 0x0800_0000, data }]).unwrap();
+    for _ in 0..2 {
+        write(&mut mcu, 0x20, 1).unwrap();
+        let start = mcu.now();
+        mcu.advance_to(start + Time::from_ns(8_400)).unwrap();
+        assert_eq!(read(&mut mcu, 0x20), 1);
+        write(&mut mcu, 0x20, 1).unwrap();
+        mcu.advance_to(start + Time::from_ns(9_100)).unwrap();
+        assert_eq!(read(&mut mcu, 0x20), 0x101);
+        write(&mut mcu, 0x20, 0x100).unwrap();
+        assert_eq!(read(&mut mcu, 0x20), 0, "READY is read-only");
+    }
+    assert_eq!(write(&mut mcu, 0x20, 2), refused("setting a reserved bit of SYSCFG"));
+}
+
+/// Section 7.1: the cell "can be used only when the supply voltage ranges from
+/// 2.4 to 3.6 V".
+#[test]
+fn the_compensation_cell_below_2_4_v_is_a_fault() {
+    for (volts, works) in [(2.3, false), (2.4, true)] {
+        let mut mcu = without_clock();
+        mcu.volts_set(volts);
+        mcu.write(RCC_APB2ENR, Size::Word, SYSCFG_BIT).unwrap();
+        assert_eq!(write(&mut mcu, 0x20, 1).is_ok(), works, "{volts} V");
+    }
 }
 
 /// Sections 7.2.3 to 7.2.6: 0000 to 0100 select PA to PE and 0111 selects PH.
@@ -183,7 +229,7 @@ fn a_reset_shows_the_flash_at_address_0() {
 }
 
 /// Section 7.2.1: 01 is the system flash memory. 10 is not in the list.
-/// Section 7.2.2: ADC1DC2. Section 7.2.7: CMP_PD.
+/// Section 7.2.2: ADC1DC2.
 #[test]
 fn what_has_no_model_is_refused() {
     let mut mcu = chip();
@@ -193,8 +239,6 @@ fn what_has_no_model_is_refused() {
     assert_eq!(write(&mut mcu, 0x00, 0b10), refused(what));
     let what = "the ADC's accuracy option (SYSCFG_PMC ADC1DC2)";
     assert_eq!(write(&mut mcu, 0x04, 1 << 16), refused(what));
-    let what = "the I/O compensation cell (SYSCFG_CMPCR CMP_PD)";
-    assert_eq!(write(&mut mcu, 0x20, 1), refused(what));
     let reserved = refused("setting a reserved bit of SYSCFG");
     assert_eq!(write(&mut mcu, 0x00, 0b100), reserved);
     assert_eq!(write(&mut mcu, 0x04, 1), reserved);

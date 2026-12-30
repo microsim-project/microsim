@@ -57,6 +57,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use super::{BY, Seen, Source, each};
+use crate::rcc::lanes;
 use crate::syscfg::f3::{port, port_value};
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Pin, PortInputs, Shared,
@@ -171,6 +172,9 @@ pub struct Traits {
     /// The port that a value of SYSCFG_EXTICRx selects for a line, if it is one
     /// of the line's.
     pub port: fn(u32, usize) -> Option<char>,
+    /// Whether the registers take bytes and half-words, of which a write
+    /// changes only the bytes written.
+    pub narrow: bool,
 }
 
 const TRAITS: Traits = Traits {
@@ -213,6 +217,7 @@ const TRAITS: Traits = Traits {
     ],
     signals: RTC_LINES,
     port,
+    narrow: false,
 };
 
 /// Add EXTI.
@@ -495,6 +500,13 @@ impl Regs {
         })
     }
 
+    fn size_check(&self, offset: u32, size: Size) -> Result<(), PeripheralFault> {
+        if size != Size::Word && !self.traits.narrow && self.lines_of(offset & !3).is_some() {
+            return refused("an access to EXTI narrower than a word");
+        }
+        Ok(())
+    }
+
     fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         let bits = self.lines_of(offset).ok_or_else(|| self.names.no_model(offset))?;
         Ok((bits >> shift(offset)) as u32)
@@ -622,10 +634,9 @@ impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.catch_up(cx);
         let offset = addr - self.base;
-        if size != Size::Word && self.lines_of(offset & !3).is_some() {
-            return refused("an access to EXTI narrower than a word");
-        }
-        self.register(offset)
+        self.size_check(offset, size)?;
+        let (mask, shift) = lanes(offset, size);
+        Ok((self.register(offset & !3)? & mask) >> shift)
     }
 
     fn write(
@@ -637,10 +648,15 @@ impl MemoryMapped for Regs {
     ) -> Result<(), PeripheralFault> {
         self.catch_up(cx);
         let offset = addr - self.base;
-        if size != Size::Word && self.lines_of(offset & !3).is_some() {
-            return refused("an access to EXTI narrower than a word");
-        }
-        self.register_write(offset, value, cx)?;
+        self.size_check(offset, size)?;
+        let (mask, shift) = lanes(offset, size);
+        let (register, value) = (offset & !3, value << shift & mask);
+        let value = match register {
+            // Writing 0 to a bit of these leaves it as it is.
+            reg::PR1 | reg::PR2 => value,
+            _ => self.register(register)? & !mask | value,
+        };
+        self.register_write(register, value, cx)?;
         // A line that this enables sees its pin from now on.
         self.catch_up(cx);
         Ok(())

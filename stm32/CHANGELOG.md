@@ -220,6 +220,9 @@ What changes for users of `microsim-stm32`.
   watchdog compares results of any resolution and injected ones with an offset,
   all of which were faults. A start during a regular conversion is ignored, as
   measured on a chip, and was a fault too.
+- STM32F411: SYSCFG's registers and EXTI's take bytes and half-words, and
+  SYSCFG_CMPCR switches the I/O compensation cell on, whose READY follows after
+  9 µs, all of which were faults. They do as measured on a chip.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

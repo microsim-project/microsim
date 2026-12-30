@@ -141,11 +141,51 @@ fn a_reserved_bit_is_refused() {
     }
 }
 
-/// The manual does not say which accesses EXTI takes.
+/// The manual does not say which accesses EXTI takes. On an STM32F411RET6, a
+/// byte or a half-word written to EXTI_RTSR changes nothing else.
 #[test]
-fn an_access_narrower_than_a_word_is_refused() {
-    let result = bench().mcu.read(EXTI + PR, Size::Half).map_err(of_exti);
-    assert_eq!(result, refused("an access to EXTI narrower than a word"));
+fn a_narrow_write_changes_only_its_own_bytes() {
+    let mut b = bench();
+    for (at, size, value, word) in [
+        (0, Size::Half, 0x2001, 0x2001),
+        (1, Size::Byte, 0x20, 0x2001),
+        (0, Size::Byte, 0x05, 0x2005),
+        (2, Size::Half, 0x0002, 0x2_2005),
+        (0, Size::Half, 0x0000, 0x2_0000),
+    ] {
+        b.mcu.write(EXTI + RTSR + at, size, value).unwrap();
+        assert_eq!(b.read(RTSR), word, "{at}, {size:?}");
+    }
+    assert_eq!(b.mcu.read(EXTI + RTSR + 2, Size::Byte), Ok(0x02));
+}
+
+/// Section 10.3.6: writing 1 clears a bit of EXTI_PR, and writing 0 does
+/// nothing, so a byte clears none of the others.
+#[test]
+fn a_byte_written_to_pr_clears_its_own_bits_alone() {
+    let mut b = bench();
+    b.set(IMR, 0x0101).set(SWIER, 0x0101);
+    b.mcu.write(EXTI + PR + 1, Size::Byte, 0x01).unwrap();
+    assert_eq!((b.read(PR), b.read(SWIER)), (0x0001, 0x0001));
+    // A second trigger of line 8, and none of line 0.
+    b.mcu.write(EXTI + SWIER + 1, Size::Byte, 0x01).unwrap();
+    assert_eq!(b.read(PR), 0x0101);
+}
+
+/// Section 10.2.5: a software trigger acts on an unmasked line alone. On an
+/// STM32F411RET6 it still sets the bit of EXTI_SWIER, and unmasking the line
+/// later or a second trigger brings nothing.
+#[test]
+fn a_software_trigger_of_a_masked_line_is_lost() {
+    let mut b = bench();
+    b.set(SWIER, 1 << 13);
+    assert_eq!((b.read(SWIER), b.read(PR)), (1 << 13, 0));
+    b.set(IMR, 1 << 13).set(SWIER, 1 << 13);
+    assert_eq!(b.read(PR), 0);
+    b.set(PR, 1 << 13);
+    assert_eq!(b.read(SWIER), 0);
+    b.set(SWIER, 1 << 13);
+    assert_eq!(b.read(PR), 1 << 13);
 }
 
 /// Section 10.3.4: FTSR selects the falling edge, which sets the line's bit in

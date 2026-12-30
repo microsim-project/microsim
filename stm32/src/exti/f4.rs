@@ -9,14 +9,16 @@
 //! 15 EXTI15_10, and line 16 is the PVD's (table 37). Lines 17, 21 and 22 see
 //! the RTC's interrupt requests: of its alarms, of its tamper and timestamp,
 //! and of its wake-up timer (section 17.5). See `rtc`.
-// TODO: check on hardware what an STM32F303 was measured for: that an edge or a
-// software trigger of a masked line sets no pending bit, and that a software
-// trigger while the line's bit of EXTI_SWIER is still 1 does nothing.
+// TODO: check on hardware what an STM32F303 was measured for: that an edge of a
+// masked line sets no pending bit.
 //!
-//! Not modelled, and a fault: accesses narrower than a word, of which section
-//! 10.3 says nothing; the edges of lines 16 and 18, whose sources have no
-//! model; a software trigger of line 18, whose vector USB has; and lines on a
-//! port the chip does not have, or on a pin that a crystal oscillator has.
+//! Section 10.3 does not say which accesses EXTI takes. An STM32F411RET6 takes
+//! bytes and half-words in EXTI_RTSR, and a write changes only the bytes
+//! written. The model has the other registers do the same.
+//!
+//! Not modelled, and a fault: the edges of lines 16 and 18, whose sources have
+//! no model; a software trigger of line 18, whose vector USB has; and lines on
+//! a port the chip does not have, or on a pin that a crystal oscillator has.
 
 use super::f3::{Traits, WithoutModel, add_with, reg};
 use crate::syscfg::f4::port;
@@ -89,6 +91,7 @@ const TRAITS: Traits = Traits {
     ],
     signals: RTC_LINES,
     port,
+    narrow: true,
 };
 
 /// Add EXTI.

@@ -9,20 +9,30 @@
 //! table 3). A reset puts the main flash back there, which the chip boots from.
 // TODO: the boot modes that BOOT0 and BOOT1 select.
 //!
+//! CMP_PD in SYSCFG_CMPCR switches the I/O compensation cell on, and READY
+//! follows. The cell slows the edges of fast outputs, which the model does not
+//! show.
+//!
+//! Section 7.2 does not say which accesses SYSCFG takes. An STM32F411RET6 takes
+//! bytes and half-words, and a write changes only the bytes written.
+//!
 //! Not modelled, and a fault: the system memory at address 0, SYSCFG_PMC's
-//! ADC1DC2, which trades noise of the ADC for speed, the I/O compensation cell
-//! (SYSCFG_CMPCR), accesses narrower than a word, of which section 7.2 says
-//! nothing, reserved values and setting reserved bits.
-// TODO: measure on hardware how long the compensation cell takes until READY.
-// Neither RM0383 nor DS10314 says.
+//! ADC1DC2, which trades noise of the ADC for speed, reserved values and
+//! setting reserved bits.
+//!
+//! What the manual rules out is a fault too: the compensation cell at a supply
+//! below 2.4 V (section 7.1).
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Peripheral, Reset, Size};
+use microsim_core::sim::Time;
 
 use super::f3::{exticr_set, port_value};
 use crate::gate::Gate;
+use crate::rcc::lanes;
 use crate::{
     BootMemory, Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
+    supply,
 };
 
 const MEMRMP: u32 = 0x00;
@@ -35,6 +45,16 @@ const CMPCR: u32 = 0x20;
 const ADC1DC2: u32 = 1 << 16;
 /// Section 7.2.7.
 const CMP_PD: u32 = 1 << 0;
+const READY: u32 = 1 << 8;
+
+/// How long the compensation cell takes from CMP_PD to READY.
+///
+/// No document says. An STM32F411RET6 takes 8.4 to 9.1 µs.
+const CELL_START: Time = Time::from_us(9);
+
+/// The least supply of the compensation cell, in millionths of a volt. Section
+/// 7.1.
+const CELL_SUPPLY: i64 = 2_400_000;
 
 /// The registers of SYSCFG, with the reset values of section 7.2. MEM_MODE's is
 /// the boot mode's, and the model boots from main flash.
@@ -51,7 +71,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
 /// The system configuration controller of the STM32F4.
 ///
 /// SYSCFG_EXTICRx and SYSCFG_MEMRMP are in [`Shared`], for EXTI and the flash.
-/// The other registers can only be 0.
+/// Of the others, only SYSCFG_CMPCR can be other than 0.
 pub struct Syscfg {
     base: u32,
     names: Names,
@@ -59,13 +79,18 @@ pub struct Syscfg {
     /// Where the main flash and the SRAM are.
     flash: u32,
     sram: u32,
+    /// When the compensation cell is ready, while CMP_PD is set.
+    ready_at: Option<Time>,
 }
 
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let gate = cx.gate(&description.name);
     let names = Names::new(description);
     let (flash, sram) = (chip.flash.0, chip.ram.0);
-    cx.add(description, Syscfg { base: description.base, names, gate, flash, sram });
+    cx.add(
+        description,
+        Syscfg { base: description.base, names, gate, flash, sram, ready_at: None },
+    );
 }
 
 /// SYSCFG refusing something it does not model.
@@ -84,18 +109,47 @@ pub fn port(value: u32, _line: usize) -> Option<char> {
 }
 
 impl Syscfg {
-    fn check(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    /// The register that `addr` is in, by its offset.
+    fn check(&self, addr: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
             return refused("SYSCFG with its clock disabled in RCC_APB2ENR");
         }
-        let offset = addr - self.base;
-        if !REGISTERS.iter().any(|register| register.offset == offset & !3) {
+        let offset = (addr - self.base) & !3;
+        if !REGISTERS.iter().any(|register| register.offset == offset) {
             return Err(self.names.no_model(offset));
         }
-        if size != Size::Word {
-            return refused("an access to SYSCFG narrower than a word");
-        }
         Ok(offset)
+    }
+
+    fn register(&self, offset: u32, cx: &BusCx) -> u32 {
+        match offset {
+            EXTICR1..=EXTICR4 => cx.shared::<Shared>().exticr[((offset - EXTICR1) / 4) as usize],
+            MEMRMP if cx.shared::<Shared>().at_zero == BootMemory::Sram => 0b11,
+            CMPCR => match self.ready_at {
+                Some(at) if cx.time() >= at => CMP_PD | READY,
+                Some(_) => CMP_PD,
+                None => 0,
+            },
+            _ => 0,
+        }
+    }
+
+    /// Write SYSCFG_CMPCR, section 7.2.7. READY is read-only.
+    fn cmpcr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & !(CMP_PD | READY) != 0 {
+            return refused("setting a reserved bit of SYSCFG");
+        }
+        if value & CMP_PD == 0 {
+            self.ready_at = None;
+        } else if self.ready_at.is_none() {
+            if supply::vdd(cx).is_some_and(|volts| volts < CELL_SUPPLY) {
+                return Err(PeripheralFault::Undefined {
+                    what: "the I/O compensation cell at a supply below 2.4 V (SYSCFG_CMPCR CMP_PD)",
+                });
+            }
+            self.ready_at = Some(cx.time() + CELL_START);
+        }
+        Ok(())
     }
 
     /// Have address 0 show `memory`.
@@ -134,13 +188,9 @@ fn exticr_write(index: usize, value: u32, cx: &mut BusCx) -> Result<(), Peripher
 
 impl MemoryMapped for Syscfg {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        Ok(match self.check(addr, size, cx)? {
-            offset @ EXTICR1..=EXTICR4 => {
-                cx.shared::<Shared>().exticr[((offset - EXTICR1) / 4) as usize]
-            }
-            MEMRMP if cx.shared::<Shared>().at_zero == BootMemory::Sram => 0b11,
-            _ => 0,
-        })
+        let offset = self.check(addr, cx)?;
+        let (mask, shift) = lanes(addr, size);
+        Ok((self.register(offset, cx) & mask) >> shift)
     }
 
     fn write(
@@ -150,13 +200,16 @@ impl MemoryMapped for Syscfg {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        match self.check(addr, size, cx)? {
+        let offset = self.check(addr, cx)?;
+        let (mask, shift) = lanes(addr, size);
+        let value = self.register(offset, cx) & !mask | value << shift & mask;
+        match offset {
             offset @ EXTICR1..=EXTICR4 => {
                 exticr_write(((offset - EXTICR1) / 4) as usize, value, cx)
             }
             MEMRMP => self.memrmp_write(value, cx),
             PMC if value == ADC1DC2 => refused("the ADC's accuracy option (SYSCFG_PMC ADC1DC2)"),
-            CMPCR if value == CMP_PD => refused("the I/O compensation cell (SYSCFG_CMPCR CMP_PD)"),
+            CMPCR => self.cmpcr_write(value, cx),
             _ if value != 0 => refused("setting a reserved bit of SYSCFG"),
             _ => Ok(()),
         }
@@ -170,6 +223,7 @@ impl Peripheral for Syscfg {
     /// The chip puts back what else is shared.
     fn reset(&mut self, _cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.show(BootMemory::Flash, cx);
+        self.ready_at = None;
         Ok(())
     }
 
@@ -177,6 +231,7 @@ impl Peripheral for Syscfg {
     /// EXTI lines, unless that moves one that EXTI watches.
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.show(BootMemory::Flash, cx);
+        self.ready_at = None;
         exticr_set(cx.shared::<Shared>().exticr, [0; 4], cx)
     }
 }
