@@ -1,10 +1,12 @@
-//! AVR (8-bit megaAVR) support for Microsim: the CPU core, and chips built
-//! from their descriptions. The ATmega328P and the ATmega168P come with the
-//! crate, described in `chips/atmega48` from their datasheets, the
+//! AVR (8-bit megaAVR and tinyAVR) support for Microsim: the CPU core, and
+//! chips built from their descriptions. The ATmega328P and the ATmega168P come
+//! with the crate, described in `chips/atmega48` from their datasheets, the
 //! ATmega32U4, described in `chips/atmega16u4`, the ATmega2560, described in
 //! `chips/atmega640`, and the ATmega16U2, described in `chips/atmega8u2`.
-//! Each has its ports, external interrupts, EEPROM, Timer/Counter0 and 1,
-//! USARTs, SPI, watchdog and self-programming of the flash modelled. The
+//! The ATtiny84A is described in `chips/attiny24a`.
+//!
+//! Each ATmega has its ports, external interrupts, EEPROM, Timer/Counter0 and
+//! 1, USARTs, SPI, watchdog and self-programming of the flash modelled. The
 //! ATmega328P and ATmega168P have Timer/Counter2 too, in synchronous operation,
 //! the TWI but for arbitration and bus errors, and the ADC and the analog
 //! comparator. The ATmega32U4 has Timer/Counter3 and 4, the TWI likewise, its
@@ -12,7 +14,9 @@
 //! and JTAG pins too, the ATmega2560 Timer/Counter2, 3, 4 and 5, the TWI
 //! likewise, its ADC, analog comparator, external memory interface and JTAG
 //! pins, and the ATmega16U2 its analog comparator, PLL and USB controller.
-//! Their other peripherals fault when the firmware touches them.
+//! The ATtiny84A has its ports, external interrupts, EEPROM, Timer/Counter0 and
+//! 1 and watchdog. Their other peripherals fault when the firmware touches
+//! them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
@@ -34,6 +38,8 @@ pub mod atmega32u4;
 mod atmega48;
 mod atmega640;
 mod atmega8u2;
+mod attiny24a;
+pub mod attiny84a;
 pub mod blueprint;
 pub mod chip;
 mod clock_switch;
@@ -89,6 +95,7 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = 
     atmega640::atmega2560,
     atmega16u4::atmega32u4,
     atmega8u2::atmega16u2,
+    attiny24a::attiny84a,
 ];
 
 pub use cpu::{Cpu, Cycles};

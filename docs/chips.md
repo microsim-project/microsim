@@ -18,6 +18,7 @@ A description is a set of TOML files in our own format, which
 The descriptions are with the crates that model the families: `stm32/chips/c0`,
 `py32/chips/f0`, `stm8/chips/stm8s`, `avr/chips/atmega48`,
 `avr/chips/atmega16u4`, `avr/chips/atmega640`, `avr/chips/atmega8u2`,
+`avr/chips/attiny24a`,
 `rp/chips/rp2040`, `nrf/chips/nrf52`, `msp430/chips/x2xx` and
 `msp430/chips/fr2xx`. A board is described the same way, with its memories and
 peripherals where it decodes them: `wdc/boards/sbc`.

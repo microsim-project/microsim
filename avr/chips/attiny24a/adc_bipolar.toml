@@ -1,0 +1,18 @@
+# The analog-to-digital converter with differential channels, a gain stage and
+# a bipolar input mode. DS40002269A chapter 16.
+
+# Table 9-1.
+interrupts = ["ADC"]
+
+# Table 10-3: ADC0 to ADC7 are the input channels, and AREF an external
+# reference.
+signals = { "ADC{i}" = "in", AREF = "in" }
+
+[register]
+ADC = { size = 16, reset = 0x0000, checked = true } # 16.13.3
+ADCSRA = { reset = 0x00, checked = true }           # 16.13.2
+# 16.13.4, and 15.2.2, as its ACME bit is the comparator's.
+ADCSRB = { reset = 0x00, checked = true }
+ADMUX = { reset = 0x00, checked = true }  # 16.13.1
+# 16.13.5, and 15.2.3, as ADC1D and ADC2D are the comparator's inputs too.
+DIDR0 = { reset = 0x00, checked = true }

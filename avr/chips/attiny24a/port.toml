@@ -1,0 +1,8 @@
+# The I/O ports. DS40002269A chapter 10.
+
+[register]
+# 10.3.4 and 10.3.7: the pins' levels, N/A after reset. A bit without a pin
+# reads as 0, which each chip gives.
+"PIN{n}" = { reset = "0xXX", checked = true }
+"DDR{n}" = { reset = 0x00, checked = true }   # 10.3.3 and 10.3.6
+"PORT{n}" = { reset = 0x00, checked = true }  # 10.3.2 and 10.3.5

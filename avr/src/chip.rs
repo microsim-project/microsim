@@ -614,6 +614,7 @@ fn core_config(device: &Device, reset_vector: u32) -> cpu::Config {
         eind_mask: device.eind_mask,
         rampz_mask: device.rampz_mask,
         multiply: device.multiply,
+        long_jumps: device.long_jumps(),
     }
 }
 
@@ -2620,12 +2621,12 @@ fn model_add(
         Model::Usart { layout, vectors, .. } => {
             peripherals.push(name, usart::placed(wiring.usarts[name], layout.clone(), *vectors))
         }
-        Model::System { layout, clock_switch, pll, bod_sleep } => {
+        Model::System { layout, clock_switch, pll, control, exint } => {
             let modes = device.sleep_modes.iter().map(|&(mode, _)| mode).collect();
             let start_up = fuses::start_up(&fused.clocks, fused.cksel, fused.sut);
             let system = System::placed(clock, layout.clone())
                 .with_sleep(modes, start_up)
-                .with_bod_sleep(*bod_sleep)
+                .with_control(*control, *exint)
                 .with_bod_off(wiring.bod_off)
                 .with_pud(wiring.pud)
                 .with_calibration(wiring.calibration);
@@ -2676,7 +2677,7 @@ fn model_add(
             let adc = adc::placed(*kind, layout.clone(), *vector, *comparator, wires, references);
             peripherals.push(name, adc)
         }
-        Model::Exint { layout, vectors, int, pcint, synchronous } => {
+        Model::Exint { layout, vectors, int, pcint, synchronous, .. } => {
             let int = int.map(|pin| pin.as_ref().map(|pin| wiring.input(pin)));
             let mut pins =
                 exint::Pins { int, pcint: [[None; 8]; exint::GROUPS], clock: wiring.clock };

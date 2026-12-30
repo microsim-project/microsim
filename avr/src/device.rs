@@ -27,7 +27,7 @@ use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
 use crate::sleep::Mode;
-use crate::system::System;
+use crate::system::{self, Control, System};
 use crate::{
     adc, comparator, cpu, exint, gtccr, power, spi, spm, timer8, timer10, timer16, twi, usart, usb,
     wdt, xmem,
@@ -357,8 +357,11 @@ pub(crate) enum Model {
         clock_switch: bool,
         /// Whether the chip has a PLL, whose registers the layout has too.
         pll: Option<pll::Kind>,
-        /// Whether MCUCR has BODS and BODSE.
-        bod_sleep: bool,
+        /// Which bits MCUCR has.
+        control: Control,
+        /// A register of the external interrupts, where MCUCR has the sense
+        /// control of INT0.
+        exint: Option<u16>,
     },
     Gpior {
         layout: Layout,
@@ -380,6 +383,8 @@ pub(crate) enum Model {
         pcint: Vec<(u32, Pin)>,
         /// The INTn, a bit each, whose edges only a running clkI/O detects.
         synchronous: u8,
+        /// Whether it has GIMSK, and MCUCR the sense control of INT0.
+        general: bool,
     },
     Eeprom {
         layout: Layout,
@@ -491,6 +496,13 @@ impl Device {
         self.flash_words > PC16_WORDS
     }
 
+    /// Whether the core has JMP and CALL: a chip that has them has room for a
+    /// JMP in each vector. DS40002269A chapter 23 and table 9-1 have neither
+    /// JMP nor CALL, and vectors of one word, as RJMP reaches the whole flash.
+    pub(crate) fn long_jumps(&self) -> bool {
+        self.vector_words == 2
+    }
+
     /// Whether the chip has the fuse `name`, such as `"JTAGEN"`.
     pub fn has_fuse(&self, name: &str) -> bool {
         fuses::find(self, name).is_some()
@@ -600,7 +612,12 @@ fn exint_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
             *vector = Some(planner.vector(peripheral, &format!("PCINT{group}"))?);
         }
     }
-    let (layout, addresses) = planner.layout(peripheral, name, &exint::registers(&vectors))?;
+    let general = peripheral.registers.iter().any(|register| register.name == "GIMSK");
+    if general && (vectors.int[1..].iter().any(Option::is_some) || vectors.pcint[2].is_some()) {
+        return unsupported(format!("{name} has GIMSK for more than INT0, PCINT0 and PCINT1"));
+    }
+    let registers = exint::registers(&vectors, general);
+    let (layout, addresses) = planner.layout(peripheral, name, &registers)?;
     let mut int = [None; exint::INTS];
     for (n, pin) in planner.signals(peripheral, "INT")? {
         if vectors.int.get(n as usize).copied().flatten().is_none() {
@@ -621,12 +638,17 @@ fn exint_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
     // What wakes the chip while clkI/O is stopped: "For INT7:4, only level
     // interrupt" in note 3 of DS40002211A table 11-1, with the same for the
     // ATmega32U4's INT6 in Atmel-7766J table 7-1 and for INT7:4 in
-    // Atmel-7799E table 9-1.
+    // Atmel-7799E table 9-1. Note 1 of DS40002269A table 7-1 has it of the
+    // ATtiny84A's INT0.
     let synchronous = match peripheral.variant.as_deref() {
         Some("synchronous_edges") => 0b1111_0011,
         _ => 0b1111_0000,
     };
-    planner.add(name, addresses, Model::Exint { layout, vectors, int, pcint, synchronous });
+    planner.add(
+        name,
+        addresses,
+        Model::Exint { layout, vectors, int, pcint, synchronous, general },
+    );
     Ok(())
 }
 
@@ -666,7 +688,7 @@ fn eeprom_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(
         return unsupported(format!("EEPROM of {size:#x} bytes from {start:#x}"));
     }
     let (layout, addresses) = planner.layout(peripheral, name, &Eeprom::REGISTERS)?;
-    let vector = planner.vector(peripheral, "EE_READY")?;
+    let vector = planner.vector_of(peripheral, &["EE_READY", "EE_RDY"])?;
     // The bits of EEAR that reset undefined are those that can be written.
     let eear_bits = !planner.register(peripheral, "EEAR")?.reset.defined as u16;
     let mask = (size - 1) as u16;
@@ -979,6 +1001,9 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     }
     let clock_switch = has("CLKSEL0");
     let mut registers = System::REGISTERS.to_vec();
+    if has("SMCR") {
+        registers.push(system::SMCR_REGISTER);
+    }
     if has("PRR") {
         registers.push(power::PRR_REGISTER);
     } else {
@@ -1006,7 +1031,12 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let (layout, addresses) = planner.layout_of("SYSTEM", &parts)?;
     let pll = pll.map(|(_, kind)| kind);
     let bod_sleep = peripheral.variant.as_deref() == Some("bod_sleep");
-    let model = Model::System { layout, clock_switch, pll, bod_sleep };
+    let (control, exint) = if has("SMCR") {
+        (Control::atmega(bod_sleep), None)
+    } else {
+        (Control::attiny(bod_sleep), Some(general_exint(planner)?))
+    };
+    let model = Model::System { layout, clock_switch, pll, control, exint };
     planner.add("SYSTEM", addresses, model);
     let (layout, addresses) = planner.layout(peripheral, "GPIOR", &Gpior::REGISTERS)?;
     planner.add("GPIOR", addresses, Model::Gpior { layout });
@@ -1014,6 +1044,19 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         spm_plan(planner, peripheral)?;
     }
     Ok(())
+}
+
+/// A register of the external interrupts of a chip whose MCUCR has the sense
+/// control of INT0.
+fn general_exint(planner: &Planner) -> Result<u16, Error> {
+    let general = planner.models.iter().find_map(|planned| match &planned.model {
+        Model::Exint { general: true, .. } => Some(planned.addresses[0]),
+        _ => None,
+    });
+    match general {
+        Some(address) => Ok(address),
+        None => unsupported("the CPU has no SMCR, and the external interrupts have no GIMSK"),
+    }
 }
 
 /// GTCCR, which the timers share whose prescalers it resets.
@@ -1083,9 +1126,7 @@ fn spm_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         return unsupported(format!("a boot section of {boot} words, past the NRWW section"));
     }
     let (layout, addresses) = planner.layout(peripheral, "SPM", &spm::REGISTERS)?;
-    let named = |name: &str| peripheral.interrupts.iter().any(|i| i.name == name);
-    let ready = if named("SPM_Ready") { "SPM_Ready" } else { "SPM_READY" };
-    let vector = planner.vector(peripheral, ready)?;
+    let vector = planner.vector_of(peripheral, &["SPM_Ready", "SPM_READY"])?;
     let flash = spm::Flash {
         page_words,
         words,
@@ -1662,6 +1703,13 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// The vector of a peripheral's interrupt that the chips' datasheets name
+    /// differently: one of `names`.
+    fn vector_of(&self, peripheral: &desc::Peripheral, names: &[&str]) -> Result<u32, Error> {
+        let named = |name: &&&str| peripheral.interrupts.iter().any(|i| i.name == **name);
+        self.vector(peripheral, names.iter().find(named).unwrap_or(&names[0]))
+    }
+
     /// The pin of a peripheral's `signal`, if the part has one.
     fn optional_pin(
         &self,
@@ -1782,7 +1830,7 @@ impl<'a> Planner<'a> {
 
     fn finish(self) -> Result<Device, Error> {
         if !self.models.iter().any(|planned| matches!(planned.model, Model::System { .. })) {
-            return unsupported("there are no system registers: SMCR, MCUCR and CLKPR");
+            return unsupported("there are no system registers: MCUSR, MCUCR and CLKPR");
         }
         let reset_pin = self.pin_signal(None, "RESET")?;
         let cpu = |signal| self.pin_signal(Some("CPU"), signal);

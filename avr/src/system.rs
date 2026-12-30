@@ -1,6 +1,11 @@
 //! The ATmega328P's system registers: sleep mode (SMCR), the MCU's status
 //! (MCUSR) and control (MCUCR), and the clock prescaler (CLKPR).
 //!
+//! The ATtiny24A, 44A and 84A have no SMCR and no EICRA. Their MCUCR has the
+//! sleep mode, in other places than SMCR, and the sense control of INT0, of
+//! which the model tells the external interrupts (`exint.rs`). [`Control`] says
+//! where MCUCR has its bits.
+//!
 //! On a chip with a JTAG interface, MCUCR has JTD, which disables it. The
 //! model drives a net of the chip's own high while the interface is enabled
 //! (`jtag.rs`).
@@ -21,6 +26,7 @@ use microsim_core::{Finding, PeripheralFault};
 
 use super::{Shared, Vectors};
 use crate::clock_switch::{self, ClockSwitch, Fused};
+use crate::exint;
 use crate::fuses::{StartUp, SystemClock};
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
@@ -32,6 +38,67 @@ use crate::usb::bus;
 pub const SMCR: u16 = 0x53;
 const SMCR_SE: u8 = 1 << 0;
 const SMCR_MODE: u8 = 0b1110;
+
+/// SMCR, on a chip that has it.
+pub(crate) const SMCR_REGISTER: ModelledRegister =
+    ModelledRegister { name: "SMCR", bytes: &[SMCR], reset: Some(0) };
+
+/// Which bits a chip's MCUCR has besides JTD, and where. A bit that it does not
+/// have is 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Control {
+    /// PUD.
+    pud: u8,
+    /// BODS and BODSE.
+    bods: u8,
+    bodse: u8,
+    /// Whether it has IVSEL and IVCE.
+    has_ivsel: bool,
+    /// SE, where MCUCR has the sleep mode and not SMCR.
+    se: u8,
+    /// SM1:0, along with `se`: the lower bit's number.
+    sm: u32,
+    /// ISC01 and ISC00, the sense control of INT0.
+    isc: u8,
+}
+
+impl Control {
+    /// The ATmegas' MCUCR, with BODS and BODSE if `bod_sleep`: DS40002061B
+    /// sections 10.11.2, 12.5.1 and 14.4.1.
+    pub const fn atmega(bod_sleep: bool) -> Control {
+        let (bods, bodse) = if bod_sleep { (MCUCR_BODS, MCUCR_BODSE) } else { (0, 0) };
+        Control { pud: MCUCR_PUD, bods, bodse, has_ivsel: true, se: 0, sm: 0, isc: 0 }
+    }
+
+    /// The MCUCR of a chip without SMCR, with BODS and BODSE if `bod_sleep`:
+    /// DS40002269A sections 7.5.1, 9.3.1 and 10.3.1.
+    pub const fn attiny(bod_sleep: bool) -> Control {
+        let (bods, bodse) = if bod_sleep { (1 << 7, 1 << 2) } else { (0, 0) };
+        Control { pud: 1 << 6, bods, bodse, has_ivsel: false, se: 1 << 5, sm: 3, isc: 0b11 }
+    }
+
+    /// Whether MCUCR has the sleep mode.
+    const fn has_sleep(self) -> bool {
+        self.se != 0
+    }
+
+    /// The bits that keep what is written to them, and that no function sets
+    /// besides.
+    const fn plain(self) -> u8 {
+        let sleep = if self.has_sleep() { self.se | 0b11 << self.sm } else { 0 };
+        sleep | self.isc
+    }
+
+    /// The sleep mode of SM1:0 in `mcucr`: DS40002269A table 7-2.
+    fn mode(self, mcucr: u8) -> Mode {
+        match mcucr >> self.sm & 0b11 {
+            0b00 => Mode::Idle,
+            0b01 => Mode::AdcNoiseReduction,
+            0b10 => Mode::PowerDown,
+            _ => Mode::Standby,
+        }
+    }
+}
 
 /// MCU status register, DS40002061B section 11.9.1: which resets have
 /// happened since its flags were last cleared. Bits 7:4 read as zero, but for
@@ -102,8 +169,8 @@ const IVCE_CYCLES: u64 = 4;
 /// one, the pull-ups in the I/O ports are disabled even if the DDxn and PORTxn
 /// Registers are configured to enable the pull-ups".
 const MCUCR_PUD: u8 = 1 << 4;
-/// JTD, which disables the JTAG interface, Atmel-7766J section 26.5.1.
-/// On the ATmega328P bit 7 is reserved and reads 0 (DS40002061B section
+/// JTD, which disables the JTAG interface, on an ATmega: Atmel-7766J section
+/// 26.5.1. On the ATmega328P bit 7 is reserved and reads 0 (DS40002061B section
 /// 10.11.2).
 ///
 /// Section 26.5.1: "The application software must write this bit to the
@@ -181,8 +248,11 @@ pub struct System {
     pll: Option<Pll>,
     /// The sleep modes the chip has besides idle.
     modes: Vec<Mode>,
-    /// Whether MCUCR has BODS and BODSE.
-    bod_sleep: bool,
+    /// Which bits MCUCR has.
+    control: Control,
+    /// A register of the external interrupts, where MCUCR has the sense control
+    /// of INT0.
+    exint: Option<u16>,
     /// While BODSE is set: the first cycle in which it is clear again.
     bodse_until: Option<u64>,
     /// While BODS is set: the first cycle in which it is clear again.
@@ -239,7 +309,8 @@ impl System {
             switch: None,
             pll: None,
             modes: Mode::ALL.to_vec(),
-            bod_sleep: true,
+            control: Control::atmega(true),
+            exint: None,
             bodse_until: None,
             bods_until: None,
             bod_off: None,
@@ -258,10 +329,12 @@ impl System {
         self
     }
 
-    /// The model of a chip whose MCUCR has BODS and BODSE only if
-    /// `bod_sleep`.
-    pub(crate) fn with_bod_sleep(mut self, bod_sleep: bool) -> Self {
-        self.bod_sleep = bod_sleep;
+    /// The model of a chip whose MCUCR has the bits of `control`. `exint` is
+    /// the address of a register of the external interrupts, where MCUCR has
+    /// the sense control of INT0.
+    pub(crate) fn with_control(mut self, control: Control, exint: Option<u16>) -> Self {
+        assert_eq!(control.isc != 0, exint.is_some(), "the sense control is that of INT0");
+        (self.control, self.exint) = (control, exint);
         self
     }
 
@@ -337,11 +410,10 @@ impl System {
         self.power.stops(bit)
     }
 
-    /// The registers the model implements, besides the power reduction
-    /// registers, of which a chip has one or two. MCUSR's flags say which
-    /// resets there were, and CLKPR starts as the CKDIV8 fuse says.
-    pub const REGISTERS: [ModelledRegister; 5] = [
-        ModelledRegister { name: "SMCR", bytes: &[SMCR], reset: Some(0) },
+    /// The registers the model implements, besides [`SMCR_REGISTER`] and the
+    /// power reduction registers, of which a chip has one or two. MCUSR's flags
+    /// say which resets there were, and CLKPR starts as the CKDIV8 fuse says.
+    pub const REGISTERS: [ModelledRegister; 4] = [
         ModelledRegister { name: "MCUSR", bytes: &[MCUSR], reset: None },
         ModelledRegister { name: "MCUCR", bytes: &[MCUCR], reset: Some(0) },
         ModelledRegister { name: "CLKPR", bytes: &[CLKPR], reset: None },
@@ -350,16 +422,24 @@ impl System {
 
     /// What SLEEP does.
     pub(crate) fn slept(&self) -> Result<Slept, PeripheralFault> {
-        let code = u32::from(self.smcr & SMCR_MODE) >> 1;
-        if self.smcr & SMCR_SE == 0 {
+        let control = self.control;
+        let (enabled, mode, reserved) = if control.has_sleep() {
+            let what = "SLEEP with a reserved sleep mode (MCUCR SM1:0)";
+            (self.mcucr & control.se != 0, Some(control.mode(self.mcucr)), what)
+        } else {
+            let what = "SLEEP with a reserved sleep mode (SMCR SM2:0)";
+            let mode = Mode::of(u32::from(self.smcr & SMCR_MODE) >> 1);
+            (self.smcr & SMCR_SE != 0, mode, what)
+        };
+        if !enabled {
             return Ok(Slept::Not);
         }
-        if code == 0 {
+        if mode == Some(Mode::Idle) {
             return Ok(Slept::In(Mode::Idle));
         }
-        let mode = Mode::of(code).filter(|mode| self.modes.contains(mode)).ok_or(
-            PeripheralFault::Undefined { what: "SLEEP with a reserved sleep mode (SMCR SM2:0)" },
-        )?;
+        let mode = mode
+            .filter(|mode| self.modes.contains(mode))
+            .ok_or(PeripheralFault::Undefined { what: reserved })?;
         // DS40002061B section 10.7: "When the SM2...0 bits are 110 and an
         // external crystal/resonator clock option is selected, the SLEEP
         // instruction makes the MCU enter Standby mode."
@@ -439,10 +519,10 @@ impl System {
 
     /// Set or clear MCUCR's PUD bit, and tell the ports.
     fn pud_set(&mut self, pud: bool, cx: &mut BusCx) {
-        if pud == (self.mcucr & MCUCR_PUD != 0) {
+        if pud == (self.mcucr & self.control.pud != 0) {
             return;
         }
-        self.mcucr ^= MCUCR_PUD;
+        self.mcucr ^= self.control.pud;
         if let Some(driver) = self.pud {
             cx.drive(driver, if pud { Drive::High } else { Drive::Low });
         }
@@ -454,7 +534,8 @@ impl System {
     /// core takes BODSE alone for both bits, and ignores the end of the
     /// sequence or a zero while BODS is set.
     fn bods_write(&mut self, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
-        if !self.bod_sleep {
+        let Control { bods, bodse, .. } = self.control;
+        if bods == 0 {
             return Ok(());
         }
         let undefined = |what| Err(PeripheralFault::Undefined { what });
@@ -462,7 +543,7 @@ impl System {
         if self.bods_until.is_some_and(|until| cycle <= until) {
             return undefined("a write of MCUCR while BODS is set");
         }
-        match (value & MCUCR_BODS != 0, value & MCUCR_BODSE != 0) {
+        match (value & bods != 0, value & bodse != 0) {
             (_, true) if armed => return undefined("a write of BODSE while it is set (MCUCR)"),
             (false, true) => return undefined("a write of BODSE without BODS (MCUCR)"),
             (true, true) => self.bodse_until = Some(cycle + BODSE_CYCLES),
@@ -487,9 +568,25 @@ impl System {
         }
     }
 
+    /// Write the sleep mode and the sense control of INT0, where MCUCR has
+    /// them: `value` is what is written to MCUCR. The external interrupts hear
+    /// of a change of the sense control.
+    fn plain_write(&mut self, value: u8, cx: &mut BusCx) {
+        let plain = self.control.plain();
+        let before = self.mcucr;
+        self.mcucr = before & !plain | value & plain;
+        let sense = self.mcucr & self.control.isc;
+        if let Some(exint) = self.exint.filter(|_| before & self.control.isc != sense) {
+            cx.peripheral_signal(exint.into(), exint::sense(sense));
+        }
+    }
+
     /// Write MCUCR's IVSEL and IVCE bits: `value` is what is written to MCUCR.
     /// The CPU hears of them through what the peripherals share.
     fn vector_select_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if !self.control.has_ivsel {
+            return Ok(());
+        }
         let cycle = cx.cycle;
         let armed = self.ivce_until.is_some_and(|until| cycle <= until);
         // The first cycle in which IVCE is clear again.
@@ -617,8 +714,8 @@ impl MemoryMapped for System {
             MCUCR => {
                 let timed = [
                     (self.ivce_until, MCUCR_IVCE),
-                    (self.bodse_until, MCUCR_BODSE),
-                    (self.bods_until, MCUCR_BODS),
+                    (self.bodse_until, self.control.bodse),
+                    (self.bods_until, self.control.bods),
                 ];
                 let set = |until: Option<u64>| until.is_some_and(|until| cx.cycle < until);
                 let timed = timed.iter().filter(|&&(until, _)| set(until));
@@ -668,7 +765,8 @@ impl MemoryMapped for System {
                 self.bods_write(value, cx.cycle)?;
                 self.vector_select_write(value, cx)?;
                 self.jtd_write(value & MCUCR_JTD != 0, cx);
-                self.pud_set(value & MCUCR_PUD != 0, cx);
+                self.pud_set(value & self.control.pud != 0, cx);
+                self.plain_write(value, cx);
             }
             CLKPR => self.clkpr_write(value, cx)?,
             OSCCAL if self.osccal == Some(value) => {}
@@ -795,7 +893,7 @@ impl Peripheral for System {
         }
         *self = System::placed(self.clock, self.layout.clone())
             .with_sleep(std::mem::take(&mut self.modes), self.start_up)
-            .with_bod_sleep(self.bod_sleep)
+            .with_control(self.control, self.exint)
             .with_bod_off(bod_off)
             .with_calibration(self.calibration);
         (self.jtd, self.pud, self.power) = (jtd, pud, power);

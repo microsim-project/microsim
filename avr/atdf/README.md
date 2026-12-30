@@ -1,17 +1,19 @@
 # ATDF files
 
 Microchip's descriptions of the ATmega328P, 168P, 32U4, 2560 and 16U2, copied
-unchanged from the Microchip ATmega_DFP pack, version 3.6.299, under the
-licence in `LICENSE.txt` (Apache-2.0).
+unchanged from the Microchip ATmega_DFP pack, version 3.6.299, and that of the
+ATtiny84A from the ATtiny_DFP pack, version 3.4.278. Both are under the licence
+in `LICENSE.txt` (Apache-2.0).
 
 The crate builds its chips from its own descriptions in `chips`. These files
 are witnesses: `tests/atmega48_description.rs`,
-`tests/atmega16u4_description.rs`, `tests/atmega640_description.rs` and
-`tests/atmega8u2_description.rs` check the descriptions against them, and list
-every difference with the section of the datasheet that decides it.
+`tests/atmega16u4_description.rs`, `tests/atmega640_description.rs`,
+`tests/atmega8u2_description.rs` and `tests/attiny24a_description.rs` check the
+descriptions against them, and list every difference with the section of the
+datasheet that decides it.
 
 They are copies so that the tests run without the `resources` submodule. A
-test checks that they still match the pack there. To update them, update the
-pack in `resources` and copy them again.
+test checks that they still match the packs there. To update them, update the
+packs in `resources` and copy them again.
 
 Do not correct these files. A difference belongs in the test's list.

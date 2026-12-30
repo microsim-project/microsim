@@ -11,6 +11,10 @@ What changes for users of `microsim-avr`.
   its part's, such as `ATmega328P-PU`, not `ATmega328P`.
 - Breaking: the module `mega` is `chip`, and its trait `Mega` is `Avr`.
 - Needs Rust 1.95 or later. It was 1.91.
+- Adds the ATtiny84A, in `attiny84a`, with its ports, external interrupts, EEPROM,
+  Timer/Counter0 and 1 and watchdog. Its ADC, analog comparator, USI and
+  self-programming fault.
+- Breaking: `cpu::Config` has `long_jumps`, whether the core has JMP and CALL.
 - `Device::new` takes chips without a boot loader section, and two more clock
   sources in `cksel`: `crystal` and `low_frequency_crystal_by_sut`.
 - `Config::fuse` and `fuse_set` also set a whole fuse byte, by the names `LOW`,

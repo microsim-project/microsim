@@ -74,7 +74,7 @@ pub(crate) enum Effect {
 }
 
 /// The fuses the models know, with their widths in bits.
-pub(crate) const KNOWN: [(&str, u8, Effect); 15] = [
+pub(crate) const KNOWN: [(&str, u8, Effect); 16] = [
     ("CKSEL", 4, Effect::Needed),
     ("SUT", 2, Effect::Needed),
     ("CKDIV8", 1, Effect::Needed),
@@ -84,6 +84,7 @@ pub(crate) const KNOWN: [(&str, u8, Effect); 15] = [
     ("CKOUT", 1, Effect::Unmodelled("the clock output on CLKO")),
     ("WDTON", 1, Effect::Optional),
     ("DWEN", 1, Effect::Unmodelled("debugWIRE")),
+    ("SELFPRGEN", 1, Effect::Unmodelled("self-programming")),
     ("JTAGEN", 1, Effect::Optional),
     ("OCDEN", 1, Effect::Unmodelled("on-chip debugging")),
     ("HWBE", 1, Effect::Optional),

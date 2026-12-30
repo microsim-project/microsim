@@ -164,14 +164,15 @@ fn packages(chip: &Chip, atdf: &microsim_atdf::Device, differences: &mut Vec<Str
                 continue;
             };
             let pins = |supplies: bool| -> Vec<(String, Vec<String>)> {
-                let mut pins: Vec<(u32, Vec<String>)> = pinout
+                // By number, or for a grid array by row and column.
+                let mut pins: Vec<(Option<u32>, String, Vec<String>)> = pinout
                     .pins
                     .iter()
                     .filter(|(_, pad)| SUPPLIES.contains(&&pad[..]) == supplies)
-                    .map(|(pin, pad)| (pin.parse().unwrap(), vec![pad.clone()]))
+                    .map(|(pin, pad)| (pin.parse().ok(), pin.clone(), vec![pad.clone()]))
                     .collect();
                 pins.sort();
-                pins.into_iter().map(|(pin, pads)| (pin.to_string(), pads)).collect()
+                pins.into_iter().map(|(_, pin, pads)| (pin, pads)).collect()
             };
             if package.pins != pins(false) {
                 differences.push(format!("package {name}: pins differ from the ATDF's"));
@@ -283,6 +284,11 @@ fn package_name(atdf: &str) -> &str {
         "TQFP44" => "44ML",
         "QFN44" => "44PW",
         "TQFP100" => "100A",
+        "SOIC14" => "14S1",
+        "PDIP14" => "14P3",
+        "UFBGA16" => "15CC1",
+        "QFN20" => "20M1",
+        "VQFN20" => "20M2",
         other => other,
     }
 }

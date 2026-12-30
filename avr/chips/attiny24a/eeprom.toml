@@ -1,0 +1,11 @@
+# The EEPROM's registers. DS40002269A section 5.5.
+
+# Table 9-1.
+interrupts = ["EE_RDY"]
+
+[register]
+EECR = { reset = "0b00XX_00X0", checked = true } # 5.5.4
+EEDR = { reset = 0x00, checked = true }          # 5.5.3
+# 5.5.1 and 5.5.2: "The initial value of the EEPROM Address Register (EEAR) is
+# undefined", and bits 15 to 9 read as zero.
+EEAR = { size = 16, reset = "0b0000_000X_XXXX_XXXX", checked = true }

@@ -7,6 +7,11 @@
 //! of INT4 to INT7 in EICRB, two bits each, as INTn's bit in EIMSK and EIFR is
 //! bit n.
 //!
+//! The ATtiny24A, 44A and 84A have the masks of both kinds of interrupt in
+//! GIMSK and their flags in GIFR, and no EICRA: MCUCR has the sense control of
+//! INT0, of which the system registers tell the model with [`sense`]
+//! (DS40002269A section 9.3).
+//!
 //! Each pin is read through the same synchroniser as PINx: what a PINx read
 //! in cycle k sees, the interrupt logic sees at edge k. From there:
 //! - A change on a pin enabled in PCMSKx raises PCIFx two edges later, as in
@@ -70,7 +75,7 @@ use std::iter;
 use std::ops::Bound;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, InputId, Level};
 use microsim_core::{Finding, PeripheralFault};
@@ -95,6 +100,23 @@ pub const PCMSK2: u16 = 0x6D;
 /// this address.
 pub const EICRB: u16 = 0x6A;
 
+// Where DS40002269A chapter 22 has the ATtiny84A's. The ATmega328P has nothing
+// at these addresses.
+pub const GIFR: u16 = 0x5A;
+pub const GIMSK: u16 = 0x5B;
+
+/// INT0's bit in GIMSK and GIFR, DS40002269A sections 9.3.2 and 9.3.3.
+const GENERAL_INT0: u8 = 6;
+/// PCIE0's bit in GIMSK and PCIF0's in GIFR, on a chip with two groups of pin
+/// change interrupts. The bits of the other group are above them.
+const GENERAL_PCINT0: u8 = 4;
+
+/// What the system registers tell the model as the program writes the sense
+/// control of INT0, ISC01 and ISC00, to MCUCR.
+pub fn sense(isc: u8) -> Signal {
+    Signal { number: 0, data: [isc.into(), 0] }
+}
+
 /// INT0 to INT7.
 pub const INTS: usize = 8;
 /// The groups of pin change interrupts, eight pins each.
@@ -102,15 +124,19 @@ pub const GROUPS: usize = 3;
 
 /// The registers the model implements for a device with the interrupts
 /// `vectors` gives: EICRB only for INT4 to INT7, and PCICR, PCIFR and a
-/// PCMSKx for each group only where there are groups.
-pub fn registers(vectors: &Vectors) -> Vec<ModelledRegister> {
+/// PCMSKx for each group only where there are groups. With `general`, GIMSK and
+/// GIFR in place of all but the PCMSKx.
+pub fn registers(vectors: &Vectors, general: bool) -> Vec<ModelledRegister> {
     let register = |name, address| ModelledRegister { name, bytes: address, reset: Some(0) };
-    let mut registers =
-        vec![register("EICRA", &[EICRA]), register("EIMSK", &[EIMSK]), register("EIFR", &[EIFR])];
-    if vectors.int[4..].iter().any(Option::is_some) {
+    let mut registers = if general {
+        vec![register("GIMSK", &[GIMSK]), register("GIFR", &[GIFR])]
+    } else {
+        vec![register("EICRA", &[EICRA]), register("EIMSK", &[EIMSK]), register("EIFR", &[EIFR])]
+    };
+    if !general && vectors.int[4..].iter().any(Option::is_some) {
         registers.push(register("EICRB", &[EICRB]));
     }
-    if vectors.pcint.iter().any(Option::is_some) {
+    if !general && vectors.pcint.iter().any(Option::is_some) {
         registers.push(register("PCICR", &[PCICR]));
         registers.push(register("PCIFR", &[PCIFR]));
     }
@@ -493,6 +519,8 @@ impl Exint {
             EIFR => self.eifr(cx.cycle),
             PCICR => self.pcicr,
             PCIFR => self.pcifr,
+            GIMSK => self.eimsk << GENERAL_INT0 | self.pcicr << GENERAL_PCINT0,
+            GIFR => self.eifr(cx.cycle) << GENERAL_INT0 | self.pcifr << GENERAL_PCINT0,
             PCMSK0 => self.pcmsk[0],
             PCMSK1 => self.pcmsk[1],
             PCMSK2 => self.pcmsk[2],
@@ -509,12 +537,14 @@ impl Exint {
             EICRA => self.eicr_write(self.eicr & 0xFF00 | u16::from(value), cx.cycle),
             EICRB => self.eicr_write(self.eicr & 0x00FF | u16::from(value) << 8, cx.cycle),
             EIMSK => self.eimsk = value & self.eimsk_mask,
-            // Flags are cleared by writing 1 to them, and with INTFn its
-            // records, whether it shows them or not.
-            EIFR => {
-                for int in (0..INTS).filter(|&int| value & self.eimsk_mask & 1 << int != 0) {
-                    self.records[int] = 0;
-                }
+            EIFR => self.eifr_clear(value),
+            GIMSK => {
+                self.eimsk = value >> GENERAL_INT0 & self.eimsk_mask;
+                self.pcicr = value >> GENERAL_PCINT0 & self.pcicr_mask;
+            }
+            GIFR => {
+                self.eifr_clear(value >> GENERAL_INT0);
+                self.pcifr &= !(value >> GENERAL_PCINT0);
             }
             PCICR => self.pcicr = value & self.pcicr_mask,
             PCIFR => self.pcifr &= !value,
@@ -540,6 +570,15 @@ impl Exint {
         }
     }
 
+    /// Clear the flags INTFn whose bits `value` has set, as EIFR has them.
+    /// Flags are cleared by writing 1 to them, and with INTFn its records,
+    /// whether it shows them or not.
+    fn eifr_clear(&mut self, value: u8) {
+        for int in (0..INTS).filter(|&int| value & self.eimsk_mask & 1 << int != 0) {
+            self.records[int] = 0;
+        }
+    }
+
     /// Write EICRA and EICRB, as `eicr` holds them, at `cycle`.
     fn eicr_write(&mut self, eicr: u16, cycle: u64) {
         self.eicr_before = self.eicr;
@@ -547,11 +586,11 @@ impl Exint {
         self.eicr_from = cycle;
     }
 
-    /// SBI or CBI on a register. On EIFR and PCIFR only setting a bit does
-    /// anything: it clears that flag alone.
+    /// SBI or CBI on a register. On EIFR, PCIFR and GIFR only setting a bit
+    /// does anything: it clears that flag alone.
     pub fn bit_write(&mut self, addr: u16, bit: u8, value: bool, cx: &mut BusCx) {
         match self.layout.model(addr) {
-            EIFR | PCIFR => self.write(addr, if value { 1 << bit } else { 0 }, cx),
+            EIFR | PCIFR | GIFR => self.write(addr, if value { 1 << bit } else { 0 }, cx),
             _ => {
                 let old = self.read(addr, cx);
                 self.write(addr, if value { old | 1 << bit } else { old & !(1 << bit) }, cx);
@@ -774,6 +813,14 @@ impl Registers for Exint {
         let before = (self.records, self.pcifr);
         Exint::acknowledge(self, vector, cx);
         (self.records, self.pcifr) != before
+    }
+
+    /// A write of MCUCR that changes the sense control of INT0. See [`sense`].
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.catch_up(cx.cycle.max(self.done), cx);
+        self.eicr_write(signal.data[0] as u16, cx.cycle);
+        self.trigger_drive(cx.cycle, cx);
+        Ok(())
     }
 
     /// Every sleep mode but idle stops clkI/O.

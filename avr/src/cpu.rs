@@ -1,8 +1,8 @@
 //! The AVR CPU core: the classic megaAVR instruction set, AVRe or AVRe+.
 //!
-//! It has JMP/CALL and MOVW, and a 16-bit or 22-bit program counter. AVRe+
-//! is AVRe with the multiply instructions, as DS40002198B table 5-1 names
-//! them.
+//! It has MOVW, JMP and CALL where the chip has them, and a 16-bit or 22-bit
+//! program counter. AVRe+ is AVRe with the multiply instructions, as
+//! DS40002198B table 5-1 names them.
 //!
 //! Cycle counts follow the instruction set summary in the ATmega328P
 //! datasheet, and the 22-bit PC columns of DS40002198B where the program
@@ -79,6 +79,9 @@ pub struct Config {
     /// Whether the core has the multiply instructions, as AVRe+ does and AVRe
     /// does not. Without them their encodings are not instructions.
     pub multiply: bool,
+    /// Whether the core has JMP and CALL. Without them their encodings are not
+    /// instructions.
+    pub long_jumps: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -697,6 +700,7 @@ impl Cpu {
                     }
                     _ => Err(invalid.into()),
                 },
+                0xC..=0xF if !self.config.long_jumps => Err(invalid.into()),
                 0xC..=0xF => {
                     // JMP / CALL
                     let high = u32::from(((op >> 3) & 0x3E) | (op & 1));
