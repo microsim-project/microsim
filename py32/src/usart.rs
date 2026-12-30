@@ -33,6 +33,8 @@ pub const F040_REGISTERS: &[ModelledRegister] = f4::REGISTERS;
 const F030: Traits = Traits {
     over8: [0, OVER8],
     one_bit: 0,
+    whole_stop_bit: false,
+    over8_noise: false,
     gtpr: false,
     cr1: &[(!0x3FFF, "a reserved bit of USART_CR1")],
     cr2: &[(!0x3FFF | 1 << 12 | 0xF << 4, "a reserved bit of USART_CR2")],

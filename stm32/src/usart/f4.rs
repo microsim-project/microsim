@@ -12,8 +12,18 @@
 //!   starts" (section 19.6.4), which goes before the idle frame.
 //! - OVER8 is in USART_CR1. With it, USARTDIV has its fraction in the low three
 //!   bits of USART_BRR (section 19.3.4).
-//! - With ONEBIT, a bit is "a single sample in the center" (section 19.3.3),
-//!   the ninth of 16 or the fifth of 8 in the model, and NE is never set.
+//! - With ONEBIT, NE is never set. Section 19.3.3 also has a bit be "a single
+//!   sample in the center" then, but on an STM32F411RET6 it is the majority of
+//!   its three samples all the same.
+//! - RXNE and the errors rise at the end of the stop bit, and not at its 10th
+//!   sample: 10.0 to 10.07 bits after the edge of the start bit on that chip,
+//!   with OVER8 too. RTS rises before that, and so does ORE, both as the last
+//!   data bit ends in the model: 8.1 to 9.1 and 8.3 to 9.2 bits after that edge
+//!   on the chip. RTS falls again after an overrun as the stop bit ends, 9.2 to
+//!   10.2 bits after it there.
+//! - With OVER8, a start bit takes one of its samples 2 to 6 high, which sets
+//!   NE, and with samples 5 and 6 high it is none. Others with noise stay a
+//!   fault.
 //! - A break does not wait for CTS (section 19.3.14 and ES0287 rev 6 section
 //!   2.10.4). If one is due as a data frame ends with CTS high, the frame sets
 //!   no TC (ES0287 section 2.10.7).
@@ -28,8 +38,6 @@
 //!   which only they use, keeps what is written.
 //! - It takes half-words and words only (section 19.6), and nothing without its
 //!   clock.
-// TODO: measure on an STM32F411: the delay after TE is set, which sample ONEBIT
-// takes, when RXNE rises with it, and the start bit's samples with OVER8.
 //!
 //! The registers are laid out as the STM32F1's, with one status register whose
 //! flags are cleared by reading it and then using the data register.
@@ -360,8 +368,14 @@ pub type Refused = &'static [(u32, &'static str)];
 pub struct Traits {
     /// OVER8 in USART_CR1 and in USART_CR3, 0 in the one without it.
     pub over8: [u32; 2],
-    /// ONEBIT in USART_CR3, or 0 without it.
+    /// ONEBIT in USART_CR3, or 0 without it. It keeps NE clear.
     pub one_bit: u32,
+    /// Whether RXNE rises at the end of the stop bit, and not at its last
+    /// sample, with RTS and ORE before it as the last data bit ends.
+    pub whole_stop_bit: bool,
+    /// Whether the model has the start bits with noise that were measured with
+    /// OVER8. Without it each is a fault.
+    pub over8_noise: bool,
     /// Whether it has USART_GTPR.
     pub gtpr: bool,
     /// The bits of USART_CR1 that are refused.
@@ -397,6 +411,8 @@ pub struct Traits {
 const TRAITS: Traits = Traits {
     over8: [OVER8, 0],
     one_bit: ONEBIT,
+    whole_stop_bit: true,
+    over8_noise: true,
     gtpr: true,
     cr1: CR1_REFUSED,
     cr2: CR2_REFUSED,
@@ -710,6 +726,8 @@ async fn start_bit(cx: &Cx<Regs>, rx: NetId, first: u64, frame: Frame) -> Option
         match highs(&[2, 3, 4, 5, 6]) {
             0 => Some(false),
             5 => None,
+            1 if frame.over8_noise => Some(true),
+            2 if frame.over8_noise && highs(&[5, 6]) == 2 => None,
             _ => {
                 let what = "a start bit with noise in it, with USART oversampling by 8 (OVER8)";
                 cx.fault(unmodelled(what));
@@ -739,6 +757,15 @@ async fn frame_receive(
     let mut received = Received { data: 0, noise: noise && !frame.one_bit, framing_error: false };
     let sampled = if frame.is_card() { frame.data_bits } else { frame.stop_bit() };
     for bit in 1..=sampled {
+        if bit == frame.stop_bit() && frame.whole_stop_bit {
+            cx.until(first + bit * frame.bit()).await;
+            if !still_on() {
+                return None;
+            }
+            let now = cx.now();
+            cx.regs(|regs| regs.arrive(received.data, now));
+            outputs_drive(cx);
+        }
         cx.until(first + frame.last_sample(bit)).await;
         if !still_on() {
             return None;
@@ -746,7 +773,7 @@ async fn frame_receive(
         let samples = frame.middle();
         let highs = highs(cx, rx, first, frame, bit, samples);
         let high = 2 * highs > samples.len();
-        received.noise |= (1..samples.len()).contains(&highs);
+        received.noise |= !frame.one_bit && (1..samples.len()).contains(&highs);
         if bit == frame.stop_bit() {
             received.framing_error = !high;
         } else {
@@ -756,7 +783,7 @@ async fn frame_receive(
     if frame.is_card() {
         received.framing_error =
             smartcard::stop_receive(cx, rx, first, epoch, frame, received.data).await?;
-    } else if frame.stop_halves == 4 {
+    } else if frame.stop_halves == 4 || frame.whole_stop_bit {
         // The end of the first stop bit.
         cx.until(first + (frame.stop_bit() + 1) * frame.bit()).await;
         if !still_on() {
@@ -789,7 +816,10 @@ struct Frame {
     /// The length of a bit in PCLK cycles.
     period: u64,
     over8: bool,
+    /// NE stays clear.
     one_bit: bool,
+    whole_stop_bit: bool,
+    over8_noise: bool,
     /// HCLK cycles per PCLK cycle.
     pclk: u64,
     /// The bits between the start and the stop bit, 8 or 9.
@@ -820,12 +850,7 @@ impl Frame {
 
     /// The samples that give a bit's value.
     fn middle(self) -> &'static [u64] {
-        match (self.over8, self.one_bit) {
-            (false, false) => &[8, 9, 10],
-            (false, true) => &[9],
-            (true, false) => &[4, 5, 6],
-            (true, true) => &[5],
-        }
+        if self.over8 { &[4, 5, 6] } else { &[8, 9, 10] }
     }
 
     /// The HCLK cycles from sample 1 of the start bit to the last sample that
@@ -875,6 +900,15 @@ struct Pins {
     ck: DriverId,
 }
 
+/// What becomes of a frame, as its last data bit ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arrival {
+    /// It goes to USART_DR.
+    Taken,
+    /// It is lost, as USART_DR was full.
+    Lost,
+}
+
 /// The registers and flags.
 #[derive(Clone)]
 pub struct Regs {
@@ -906,6 +940,9 @@ pub struct Regs {
     rdr: u16,
     /// A frame was lost since RXNE was set.
     lost: bool,
+    /// What becomes of the frame whose stop bit is coming in: see
+    /// [`Traits::whole_stop_bit`].
+    arrival: Option<Arrival>,
     /// The transmitter is sending an idle frame or a data frame.
     sending: bool,
     /// An idle frame is due: the transmitter was just enabled.
@@ -1017,6 +1054,7 @@ impl Regs {
             // clear flags, so reading it is no fault.
             rdr: 0,
             lost: false,
+            arrival: None,
             sending: false,
             idle_frame: false,
             idling: false,
@@ -1065,6 +1103,8 @@ impl Regs {
             period: if over8 { (brr >> 4) * 8 + (brr & 0x7) } else { brr },
             over8,
             one_bit: self.cr3 & self.traits.one_bit != 0,
+            whole_stop_bit: self.traits.whole_stop_bit,
+            over8_noise: self.traits.over8_noise,
             pclk: self.apb_divider,
             data_bits: if self.cr1 & M != 0 { 9 } else { 8 },
             stop_halves: match (self.cr2 & STOP != 0, self.cr2 & STOP_HALF != 0) {
@@ -1134,7 +1174,7 @@ impl Regs {
         let requested = |flag: u32, enable: u32| self.sr & flag != 0 && self.cr3 & enable != 0;
         let levels = [requested(TXE, DMAT), requested(RXNE, DMAR)];
         let mut changes = self.requests.changes(levels);
-        let full = self.sr & RXNE != 0;
+        let full = self.sr & RXNE != 0 || self.arrival == Some(Arrival::Taken);
         let (driven, ready) = if self.traits.rts_checks_receiver {
             (self.cr1 & UE != 0, self.receiver_on() && !full)
         } else {
@@ -1286,12 +1326,29 @@ impl Regs {
         marked.then_some(u32::from(data) & ADD)
     }
 
+    /// Take the end of the last data bit of a frame with `data`: RTS rises if
+    /// the frame goes to USART_DR, and ORE if that is full.
+    fn arrive(&mut self, data: u16, cycle: u64) {
+        let muted = match self.address(data) {
+            Some(address) => address != self.cr2 & ADD,
+            None => self.cr1 & RWU != 0,
+        };
+        if muted {
+            return;
+        }
+        self.arrival = Some(if self.sr & RXNE == 0 { Arrival::Taken } else { Arrival::Lost });
+        if self.arrival == Some(Arrival::Lost) {
+            self.raise(ORE, cycle);
+        }
+    }
+
     /// Take a received frame into USART_DR, or lose it to an overrun.
     ///
     /// Section 26.5.1, FE: with an overrun as well, the hardware "will ... only
     /// set the ORE flag".
     fn receive(&mut self, received: &Received, cycle: u64) {
         self.heard = true;
+        let arrival = self.arrival.take();
         let muted = self.cr1 & RWU != 0;
         if let Some(address) = self.address(received.data) {
             if address == self.cr2 & ADD {
@@ -1303,6 +1360,10 @@ impl Regs {
         // Section 26.3.7: in mute mode, "None of the reception status bits can
         // be set".
         if self.cr1 & RWU != 0 {
+            return;
+        }
+        if arrival == Some(Arrival::Lost) {
+            self.lost = true;
             return;
         }
         if self.sr & RXNE != 0 {
@@ -1457,6 +1518,7 @@ impl Regs {
         }
         if was_receiving && !receiving {
             self.rx_epoch += 1;
+            self.arrival = None;
             self.heard = false;
             self.character_end = None;
             self.receiving = false;

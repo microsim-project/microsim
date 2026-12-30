@@ -153,6 +153,13 @@ impl Bench {
         }
     }
 
+    /// PA3 high within a bit that is low.
+    fn high(&mut self, from: u64, to: u64) {
+        let [from, to] = [from, to].map(|cycle| self.mcu.time_of_cycle(cycle));
+        self.mcu.driver_schedule(self.sender, Drive::High, from);
+        self.mcu.driver_schedule(self.sender, Drive::Low, to);
+    }
+
     /// A pulse on PA3, low and then high again.
     fn low(&mut self, from: u64, to: u64) {
         let [from, to] = [from, to].map(|cycle| self.mcu.time_of_cycle(cycle));
@@ -272,18 +279,19 @@ fn usart1_requests_its_own_vector() {
     assert!(b.requested(IRQ_USART1, 110) && !b.requested(IRQ_USART2, 110));
 }
 
-/// Section 19.3.3: a character is in USART_DR with RXNE set after its stop
-/// bit's 10th sample, and reading USART_DR clears it. RXNEIE makes it an
-/// interrupt.
+/// Section 19.3.3: a character is in USART_DR with RXNE set, and reading
+/// USART_DR clears it. RXNEIE makes it an interrupt. On an STM32F411RET6, RXNE
+/// rises 10.0 to 10.07 bits after the edge of the start bit, at the end of the
+/// stop bit.
 #[test]
-fn a_character_is_received_at_its_stop_bit() {
+fn a_character_is_received_at_the_end_of_its_stop_bit() {
     let mut b = bench();
     b.enable(100, RE | RXNEIE);
     b.send(1000, 0xA6, 8, true);
-    // Sample 10 of bit 9.
-    assert_eq!(b.at(1153).sr() & RXNE, 0);
-    assert_eq!(b.at(1154).sr() & (RXNE | ERRORS), RXNE);
-    assert!(b.requested(IRQ_USART2, 1155));
+    // 10 bits after sample 1 of the start bit, 1001.
+    assert_eq!(b.at(1160).sr() & RXNE, 0);
+    assert_eq!(b.at(1161).sr() & (RXNE | ERRORS), RXNE);
+    assert!(b.requested(IRQ_USART2, 1162));
     assert_eq!(b.read(reg::DR), 0xA6);
     assert_eq!(b.sr() & RXNE, 0);
 }
@@ -323,11 +331,13 @@ fn idle_is_set_once_after_a_frame_of_high() {
 }
 
 /// Table 72: a bit whose samples 8, 9 and 10 differ sets NF, and has the value
-/// of the majority. Section 19.3.3: with ONEBIT it is "a single sample in the
-/// center", and "the NF bit is never set". Sample 1 of the first data bit is
+/// of the majority. With ONEBIT, "the NF bit is never set" (section 19.3.3).
+///
+/// That section also has "a single sample in the center" with ONEBIT, but an
+/// STM32F411RET6 takes the majority then too. Sample 1 of the first data bit is
 /// 1017.
 #[test]
-fn onebit_takes_the_middle_sample_and_sets_no_noise_flag() {
+fn onebit_sets_no_noise_flag_and_leaves_a_bit_the_majority_of_its_samples() {
     let received = |cr3: u32, from: u64, to: u64| {
         let mut b = bench();
         b.set(reg::CR3, cr3).enable(100, RE);
@@ -335,11 +345,38 @@ fn onebit_takes_the_middle_sample_and_sets_no_noise_flag() {
         b.low(from, to);
         (b.at(1200).sr() & (RXNE | ERRORS), b.read(reg::DR))
     };
-    // Low for sample 9, 1025, alone, and then for the two beside it.
-    assert_eq!(received(0, 1024, 1025), (RXNE | NE, 0xFF));
-    assert_eq!(received(ONEBIT, 1024, 1025), (RXNE, 0xFE));
-    assert_eq!(received(0, 1025, 1030), (RXNE | NE, 0xFF));
-    assert_eq!(received(ONEBIT, 1025, 1030), (RXNE, 0xFF));
+    for (cr3, noise) in [(0, NE), (ONEBIT, 0)] {
+        // Low for sample 9, 1025, alone, and then for samples 8 and 9.
+        assert_eq!(received(cr3, 1024, 1025), (RXNE | noise, 0xFF));
+        assert_eq!(received(cr3, 1023, 1025), (RXNE | noise, 0xFE));
+    }
+}
+
+/// With OVER8, a start bit with one of its samples 2 to 6 high is received with
+/// NF set, and one whose samples 5 and 6 are high is none. Any other with noise
+/// is a fault.
+///
+/// Section 19.3.3 describes the start bit for 16 samples only. An STM32F411RET6
+/// showed the first two with 8.
+#[test]
+fn with_over8_a_start_bit_may_have_one_high_sample() {
+    // BRR 0x20 is a USARTDIV of 2, so 16 cycles a bit and 2 a sample.
+    let received = |from: u64, to: u64| {
+        let mut b = bench();
+        b.at(100).set(reg::BRR, 0x20).set(reg::CR1, UE | OVER8 | RE);
+        b.send(1000, 0xFF, 8, true);
+        b.high(from, to);
+        let time = b.mcu.time_of_cycle(1400);
+        b.mcu.advance_to(time).map(|_| b.sr() & (RXNE | ERRORS))
+    };
+    // Sample k is at 1001 + 2 (k - 1).
+    for k in 2..=6 {
+        let at = 1001 + 2 * (k - 1);
+        assert_eq!(received(at - 1, at + 1), Ok(RXNE | NE), "sample {k}");
+    }
+    // High for samples 5 and 6.
+    assert_eq!(received(1008, 1014), Ok(0));
+    assert!(received(1002, 1006).unwrap_err().to_string().contains("OVER8"));
 }
 
 /// Section 19.6.6: "The ONEBIT feature applies only to data bits. It does not
@@ -402,18 +439,39 @@ fn rts_is_low_from_rtse_on_and_high_while_rxne_is_set() {
 
 /// ES0287 section 2.10.5: if new data is sent while the last was not read, "the
 /// RTS signal goes back to low level at the end of this new data".
+///
+/// ORE and RTS rise as the last data bit ends, a bit before RXNE. On an
+/// STM32F411RET6, RTS rose 8.1 to 9.1 bits after the edge of the start bit, ORE
+/// 8.3 to 9.2, and RTS fell 9.2 to 10.2 after that of the lost character.
 #[test]
-fn rts_goes_low_after_an_overrun() {
+fn rts_and_ore_rise_before_the_stop_bit_and_rts_falls_after_an_overrun() {
     let mut b = bench();
     b.set(reg::CR3, RTSE).enable(100, RE);
     b.send(1000, 0x41, 8, true);
+    assert_eq!(b.at(1144).level("PA1"), Level::Low);
+    assert_eq!(b.at(1146).level("PA1"), Level::High);
+    assert_eq!(b.sr() & RXNE, 0);
     b.send(1200, 0x42, 8, true);
-    assert_eq!(b.at(1350).level("PA1"), Level::High);
-    assert_eq!(b.at(1360).level("PA1"), Level::Low);
-    assert_eq!(b.sr() & (RXNE | ORE), RXNE | ORE);
+    assert_eq!(b.at(1344).sr() & (RXNE | ORE), RXNE);
+    assert_eq!(b.at(1346).sr() & (RXNE | ORE), RXNE | ORE);
+    assert_eq!(b.at(1360).level("PA1"), Level::High);
+    assert_eq!(b.at(1362).level("PA1"), Level::Low);
     b.read(reg::DR);
     b.send(1500, 0x43, 8, true);
     assert_eq!(b.at(1700).level("PA1"), Level::High, "the next character fills it again");
+}
+
+/// The character that finds USART_DR full as its last data bit ends is lost,
+/// also if USART_DR is read before its stop bit ends.
+#[test]
+fn reading_dr_in_the_stop_bit_does_not_save_the_lost_character() {
+    let mut b = bench();
+    b.enable(100, RE);
+    b.send(1000, 0x41, 8, true);
+    b.send(1200, 0x42, 8, true);
+    assert_eq!(b.at(1350).sr() & (RXNE | ORE), RXNE | ORE);
+    assert_eq!(b.read(reg::DR), 0x41);
+    assert_eq!(b.at(1400).sr() & (RXNE | ORE), 0);
 }
 
 /// Section 19.3.14: with CTSE, data waits until CTS is low, and "the
