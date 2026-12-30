@@ -29,7 +29,7 @@ use microsim_core::part::{Item, SetupError};
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, MemoryRequest, PeripheralId, Peripherals, Size};
 pub use microsim_core::sim::Stop;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId, Square};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, NetId, Rails, Square};
 use microsim_core::sim::{Builder, Measured, Rate, Sim, Time};
 use microsim_core::{ComponentId, FindingKind, Lines, PeripheralFault};
 use microsim_desc::{PadDrivers, param_set};
@@ -46,10 +46,11 @@ use super::gtccr::Gtccr;
 use super::sleep::{Asleep, Mode, Slept};
 use super::system::{Jtd, NO_CALIBRATION, System};
 use super::{
-    Bus, ComponentFault, Cycles, adc, comparator, eeprom, exint, jtag, reset, spi, spm, timer,
-    timer8, timer10, timer16, twi, usart, usb, usi, wdt, xmem, xtal1,
+    Bus, ComponentFault, Cycles, adc, comparator, eeprom, exint, fast_timer, jtag, reset, spi, spm,
+    timer, timer8, timer10, timer16, twi, usart, usb, usi, wdt, xmem, xtal1,
 };
 use crate::clock_switch::Fused;
+use crate::fast_pll::{CpuSource, FastPll};
 use crate::power::{self, Gate, Reduction};
 use crate::{Shared, Vectors, didr};
 
@@ -2148,6 +2149,7 @@ fn timer_outputs<'a>(
             Model::Timer8 { outputs, .. } => &outputs[..],
             Model::Timer16 { outputs, .. } => &outputs[..],
             Model::Timer10 { outputs, .. } => &outputs[..],
+            Model::FastTimer { outputs, .. } => &outputs[..],
             _ => continue,
         };
         let drivers: Vec<_> = outputs
@@ -2344,6 +2346,8 @@ struct Wiring<'a> {
     wdton: bool,
     /// The frequency of the watchdog oscillator.
     watchdog_hz: u64,
+    /// The chip's supply.
+    rails: Rails,
     /// tSPM, how long a page erase or write by SPM takes, where the chip
     /// has a model of self-programming.
     spm_time: Option<Time>,
@@ -2480,6 +2484,7 @@ fn on_io_clock(model: &Model) -> bool {
         Model::Timer8 { .. }
         | Model::Timer16 { .. }
         | Model::Timer10 { .. }
+        | Model::FastTimer { .. }
         | Model::Usart { .. }
         | Model::Spi { .. } => true,
         Model::Usb { .. }
@@ -2688,6 +2693,11 @@ fn model_add(
             let triggers = Triggers::of_timer(wiring.triggers, name);
             peripherals.push(name, timer10::placed(layout.clone(), *vectors, outputs, triggers))
         }
+        Model::FastTimer { layout, vectors, .. } => {
+            let outputs =
+                <[_; 4]>::try_from(&wiring.timer_outputs[name][..]).expect("four outputs");
+            peripherals.push(name, fast_timer::placed(layout.clone(), *vectors, outputs))
+        }
         Model::Usb { kind, layout, vectors, .. } => {
             let (pads, _) = wiring.usb.expect("the USB controller is wired");
             let usb = usb::placed(*kind, layout.clone(), *vectors, pads);
@@ -2712,11 +2722,11 @@ fn model_add(
         Model::Usart { layout, vectors, .. } => {
             peripherals.push(name, usart::placed(wiring.usarts[name], layout.clone(), *vectors))
         }
-        Model::System { layout, clock_switch, pll, control, exint } => {
+        Model::System { layout, clock_switch, pll, fast_pll, control, exint } => {
             let modes = device.sleep_modes.iter().map(|&(mode, _)| mode).collect();
             let start_up = fuses::start_up(&fused.clocks, fused.cksel, fused.sut);
             let system = System::placed(clock, layout.clone())
-                .with_sleep(modes, start_up)
+                .with_sleep(modes, start_up, wiring.watchdog_hz)
                 .with_control(*control, *exint)
                 .with_bod_off(wiring.bod_off)
                 .with_pud(wiring.pud)
@@ -2725,6 +2735,16 @@ fn model_add(
             let system = match pll {
                 Some(kind) => system.with_pll(*kind),
                 None => system,
+            };
+            let system = if *fast_pll {
+                let source = match fused.clocks.sources[usize::from(fused.cksel)] {
+                    fuses::Source::Pll => CpuSource::Pll,
+                    fuses::Source::Rc => CpuSource::Rc,
+                    _ => CpuSource::Other,
+                };
+                system.with_fast_pll(FastPll::new(fused.rc, source, clock.clkps), wiring.rails)
+            } else {
+                system
             };
             let enabled = wiring.jtag_enabled;
             let system = match device.jtag {
@@ -2887,7 +2907,9 @@ impl Core for Cpu {
             ((wires, references), triggers)
         });
         let (adc, triggers) = adc.unzip();
+        let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
         let wiring = Wiring {
+            rails,
             pin_inputs,
             clock: clock_input,
             usarts,

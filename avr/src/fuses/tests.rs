@@ -719,8 +719,9 @@ fn a_reset_sets_the_prescaler_as_ckdiv8_says() {
     assert_eq!(mcu.read(u32::from(CLKPR), Size::Byte), Ok(0b0011));
 }
 
-/// An ATmega328P with the clock sources of the ATtiny84A, DS40002269A table
-/// 6-1, and without a boot loader section.
+/// An ATmega328P with the clock sources of the ATtiny85, doc2586Q table 6-1,
+/// and without a boot loader section. The ATtiny84A has the same but for the
+/// PLL and the ATtiny15 compatibility mode, DS40002269A table 6-1.
 fn tiny() -> &'static Device {
     let mut text = atmega48::ATMEGA328P.to_owned();
     let start = text.find("cksel = [").unwrap();
@@ -729,7 +730,7 @@ fn tiny() -> &'static Device {
     text.replace_range(
         start..end,
         &format!(
-            r#"cksel = ["external", {reserved}, "rc", {reserved}, "rc_128k", {reserved},
+            r#"cksel = ["external", "pll", "rc", "attiny15", "rc_128k", {reserved},
                 "low_frequency_crystal_by_sut", {reserved}, {crystal}"#
         ),
     );
@@ -819,4 +820,39 @@ fn a_chip_without_a_boot_section_starts_at_0() {
     assert!(!device.has_fuse("BOOTRST") && !device.has_fuse("BOOTSZ"));
     let config = Config::new(device);
     assert_eq!((config.reset_vector(), boot_reset(device, config.fuse_bytes())), (0, 0));
+}
+
+/// Doc2586Q table 6-4: the PLL gives a system clock of 16 MHz. Section 6.1.5:
+/// it "is locked on the RC oscillator", so it is as far off as that is.
+#[test]
+fn the_pll_runs_the_chip_at_twice_the_rc_oscillator() {
+    let device = tiny();
+    let board = || Board::new(device).fuse("CKSEL", 0b0001).unprogram("CKDIV8");
+    assert_eq!(board().skip_start_up().starts_at(), Ok(16_000_000));
+    let bytes = [0b1110_0001, 0xFF, 0xFF];
+    let rc = Rate { hz: 8_080_000, nominal_hz: RC_HZ };
+    let selected = clock_source(device, &bytes, rc, 128_000);
+    let pll = Rate { hz: 16_160_000, nominal_hz: 16_000_000 };
+    assert_eq!(selected, Ok(Selected::Internal(pll)));
+}
+
+/// Doc2586Q table 6-5: 4 ms from reset, whatever SUT is. From power-down 14 CK
+/// and 1K, 16K, 1K and 16K CK, and 4 ms, 4 ms, 64 ms and 64 ms.
+#[test]
+fn sut_selects_the_start_up_time_of_the_pll_from_power_down() {
+    let device = tiny();
+    let config = || Board::new(device).fuse("CKSEL", 0b0001);
+    assert_eq!(start_ups(config), [0, 1, 2, 3].map(|_| Ok((0, SHORT))));
+    let wakes = [0, 1, 2, 3].map(|sut| {
+        let start_up = super::start_up(&device.clocks, 0b0001, sut);
+        (start_up.ck, start_up.time_out)
+    });
+    assert_eq!(wakes, [(1038, SHORT), (16_398, SHORT), (1038, LONG), (16_398, LONG)]);
+}
+
+/// Doc2586Q section 6.1.6.
+#[test]
+fn the_attiny15_compatibility_mode_is_refused() {
+    let error = Board::new(tiny()).fuse("CKSEL", 0b0011).starts_at().unwrap_err();
+    assert!(error.contains("ATtiny15"), "{error}");
 }

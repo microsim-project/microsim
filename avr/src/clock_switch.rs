@@ -193,7 +193,7 @@ impl ClockSwitch {
     /// switch selects.
     pub fn start_up(&self) -> StartUp {
         if self.selects_rc() {
-            return StartUp { ck: START_CK, crystal: false };
+            return StartUp { ck: START_CK, time_out: 0, crystal: false };
         }
         let exsut = (self.clksel0 & CLKSEL0_EXSUT) >> 4;
         fuses::start_up(&self.fused.clocks, self.clksel1 & 0x0F, exsut)
@@ -251,10 +251,15 @@ impl ClockSwitch {
             Source::Crystal => Err(PeripheralFault::Undefined {
                 what: "the clock switch with the crystal oscillator (CLKSEL0)",
             }),
+            Source::Pll => {
+                Err(PeripheralFault::Undefined { what: "the clock switch with the PLL (CLKSEL0)" })
+            }
             Source::Rc128k => Err(PeripheralFault::Undefined {
                 what: "the clock switch with the 128 kHz oscillator (CLKSEL0)",
             }),
-            Source::Reserved => unreachable!("the fuses select no reserved clock source"),
+            Source::Attiny15 | Source::Reserved => {
+                unreachable!("the fuses select no reserved clock source")
+            }
         }
     }
 

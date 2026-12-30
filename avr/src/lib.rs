@@ -52,6 +52,8 @@ mod device;
 mod didr;
 mod eeprom;
 mod exint;
+mod fast_pll;
+mod fast_timer;
 mod fuses;
 mod gpio;
 mod gpior;

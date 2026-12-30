@@ -22,6 +22,7 @@ use microsim_desc::Chip;
 
 use crate::clock_switch::ClockSwitch;
 use crate::eeprom::Eeprom;
+use crate::fast_pll::FastPll;
 use crate::fuses::{self, FuseByte, FuseField};
 use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
@@ -29,8 +30,8 @@ use crate::pll::{self, Pll};
 use crate::sleep::Mode;
 use crate::system::{self, Control, System};
 use crate::{
-    adc, comparator, cpu, exint, gtccr, power, spi, spm, timer8, timer10, timer16, twi, usart, usb,
-    usi, wdt, xmem,
+    adc, comparator, cpu, exint, fast_timer, gtccr, power, spi, spm, timer8, timer10, timer16, twi,
+    usart, usb, usi, wdt, xmem,
 };
 
 /// The first data-space address after the CPU's registers r0 to r31.
@@ -310,6 +311,12 @@ pub(crate) enum Model {
         /// they have one.
         outputs: [Option<Pin>; 3],
     },
+    FastTimer {
+        layout: Layout,
+        vectors: fast_timer::Vectors,
+        /// The pin of each output, in the order of [`fast_timer::PINS`].
+        outputs: [Option<Pin>; 4],
+    },
     Timer10 {
         layout: Layout,
         vectors: timer10::Vectors,
@@ -365,6 +372,9 @@ pub(crate) enum Model {
         clock_switch: bool,
         /// Whether the chip has a PLL, whose registers the layout has too.
         pll: Option<pll::Kind>,
+        /// Whether the chip has the ATtiny85's PLL, whose register the layout
+        /// has too.
+        fast_pll: bool,
         /// Which bits MCUCR has.
         control: Control,
         /// A register of the external interrupts, where MCUCR has the sense
@@ -544,7 +554,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 22] = [
+const MODELS: [(&str, Plan); 24] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
@@ -557,6 +567,7 @@ const MODELS: [(&str, Plan); 22] = [
     ("tc8_async", timer8_async_plan),
     ("tc16", timer16_plan),
     ("tc10", timer10_plan),
+    ("tc8_fast", fast_timer_plan),
     ("usart", usart_plan),
     ("spi", spi_plan),
     ("twi", twi_plan),
@@ -566,6 +577,7 @@ const MODELS: [(&str, Plan); 22] = [
     ("usb_controller", usb_controller_plan),
     ("pll", pll_plan),
     ("usb_pll", usb_pll_plan),
+    ("fast_pll", fast_pll_plan),
     ("cpu", cpu_plan),
 ];
 
@@ -885,6 +897,29 @@ fn timer10_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<
     Ok(())
 }
 
+/// The ATtiny85's 8-bit high speed timer, which has some of GTCCR's bits.
+fn fast_timer_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let flags = [
+        (fast_timer::TOV, "TOV{n}", "TOIE{n}"),
+        (fast_timer::OCFA, "OCF{n}A", "OCIE{n}A"),
+        (fast_timer::OCFB, "OCF{n}B", "OCIE{n}B"),
+    ];
+    let (layout, addresses) = planner.timer_layout(peripheral, &fast_timer::REGISTERS, &flags)?;
+    let vector = |vector| planner.vector(peripheral, vector);
+    let vectors = fast_timer::Vectors {
+        compa: vector("COMPA")?,
+        compb: vector("COMPB")?,
+        ovf: vector("OVF")?,
+    };
+    let mut outputs = [None; 4];
+    for (output, signal) in outputs.iter_mut().zip(["OCA", "_OCA", "OCB", "_OCB"]) {
+        *output = planner.optional_pin(peripheral, signal)?;
+    }
+    planner.add(name, addresses, Model::FastTimer { layout, vectors, outputs });
+    Ok(())
+}
+
 /// A USART. UCSRnD tells one with hardware flow control.
 fn usart_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
@@ -998,6 +1033,18 @@ fn usb_pll_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<
     pll_plan_of(planner, peripheral, pll::Kind::Prescaled)
 }
 
+/// The ATtiny85's PLL, whose register the system model has, as it follows the
+/// system clock (doc2586Q section 6.1.5).
+fn fast_pll_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    if !peripheral.checked {
+        return unsupported(format!("peripheral {} is not checked", peripheral.name));
+    }
+    if planner.fast_pll.replace(peripheral.name.clone()).is_some() {
+        return unsupported("there are two PLLs");
+    }
+    Ok(())
+}
+
 fn pll_plan_of(
     planner: &mut Planner,
     peripheral: &desc::Peripheral,
@@ -1082,6 +1129,14 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         Some((pll, kind)) => parts.push((pll, Pll::registers(kind))),
         None => {}
     }
+    let fast_pll = planner.fast_pll.as_ref().map(|name| {
+        chip.peripherals.iter().find(|p| &p.name == name).expect("the PLL was planned")
+    });
+    if fast_pll.is_some() && (clock_switch || pll.is_some()) {
+        return unsupported("the ATtiny85's PLL with the clock switch or another PLL");
+    }
+    parts.extend(fast_pll.map(|pll| (pll, FastPll::REGISTERS.as_slice())));
+    let fast_pll = fast_pll.is_some();
     let (layout, addresses) = planner.layout_of("SYSTEM", &parts)?;
     let pll = pll.map(|(_, kind)| kind);
     let bod_sleep =
@@ -1091,7 +1146,7 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     } else {
         (Control::attiny(bod_sleep), Some(general_exint(planner)?))
     };
-    let model = Model::System { layout, clock_switch, pll, control, exint };
+    let model = Model::System { layout, clock_switch, pll, fast_pll, control, exint };
     planner.add("SYSTEM", addresses, model);
     let (layout, addresses) = planner.layout(peripheral, "GPIOR", &Gpior::REGISTERS)?;
     planner.add("GPIOR", addresses, Model::Gpior { layout });
@@ -1131,7 +1186,10 @@ fn gtccr_plan(planner: &mut Planner) -> Result<(), Error> {
     if register.size != 8 || register.reset != (desc::Reset { value: 0, defined: 0xFF }) {
         return unsupported("GTCCR is not a byte that resets to 0");
     }
+    let address = register.address as u16;
+    let mut bits = bits as u8;
     let mut timers = gtccr::Timers::default();
+    let mut sharing = Vec::new();
     for user in by {
         let planned = planner.models.iter().find(|planned| planned.name == *user);
         match planned.map(|planned| (&planned.model, planned.addresses[0])) {
@@ -1141,15 +1199,26 @@ fn gtccr_plan(planner: &mut Planner) -> Result<(), Error> {
             Some((Model::Timer8 { .. } | Model::Timer16 { .. }, address)) => {
                 timers.synchronous.push(address);
             }
+            // It has claimed its bits, which it handles itself.
+            Some((Model::FastTimer { .. }, _)) => {
+                bits &= !fast_timer::GTCCR_BITS;
+                continue;
+            }
             _ => return unsupported(format!("GTCCR resets the prescaler of {user}")),
         }
+        sharing.push(user);
     }
-    if !timers.asynchronous.is_empty() && bits as u8 & gtccr::PSRASY == 0 {
+    if !timers.asynchronous.is_empty() && bits & gtccr::PSRASY == 0 {
         return unsupported("GTCCR has no PSRASY for the timer with a prescaler of its own");
     }
-    let address = register.address as u16;
-    planner.take(address, name)?;
-    planner.add(name, vec![address], Model::Gtccr { bits: bits as u8, timers });
+    if sharing.len() == by.len() {
+        planner.take(address, name)?;
+    } else {
+        for user in sharing {
+            planner.share(address, user)?;
+        }
+    }
+    planner.add(name, vec![address], Model::Gtccr { bits, timers });
     Ok(())
 }
 
@@ -1573,6 +1642,8 @@ struct Planner<'a> {
     /// The name of the PLL, which the system model takes with the CPU's
     /// registers.
     pll: Option<(String, pll::Kind)>,
+    /// The name of the ATtiny85's PLL.
+    fast_pll: Option<String>,
 }
 
 impl<'a> Planner<'a> {
@@ -1619,6 +1690,7 @@ impl<'a> Planner<'a> {
             models: Vec::new(),
             jtag: None,
             pll: None,
+            fast_pll: None,
         };
         let (start, size) = planner.memory("flash", "prog")?;
         if start != 0 || !(size / 2).is_power_of_two() {
@@ -1713,7 +1785,8 @@ impl<'a> Planner<'a> {
     }
 
     /// Claim the registers of a timer, as [`Planner::layout`] does, where TIFRn
-    /// and TIMSKn may be ones that it shares with others, TIFR and TIMSK.
+    /// and TIMSKn may be ones that it shares with others, TIFR and TIMSK, and
+    /// GTCCR is one.
     ///
     /// `flags` has each of its flags, as the model knows it, with its name and
     /// that of its enable bit. They are where the description's fields of the
@@ -1728,8 +1801,8 @@ impl<'a> Planner<'a> {
         let name = &peripheral.name[..];
         let n = peripheral.n.as_deref().unwrap_or_default();
         let is_shared = |register: &ModelledRegister| {
-            let pattern = register.name.strip_suffix("{n}");
-            pattern.and_then(|name| self.shared_register(name, peripheral))
+            let name = register.name.strip_suffix("{n}").unwrap_or(register.name);
+            self.shared_register(name, peripheral)
         };
         let (mut own, mut shared) = (Vec::new(), Vec::new());
         for &register in registers {

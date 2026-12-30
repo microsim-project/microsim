@@ -3,11 +3,11 @@
 use microsim_core::chip::DomainId;
 use microsim_core::sim::net::Square;
 
-use crate::{didr, pll, usb};
+use crate::{didr, fast_pll, pll, usb};
 
 /// What an AVR chip's peripherals share, through
 /// [`BusCx::shared`](microsim_core::peripheral::BusCx::shared).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shared {
     /// The clock domain of clkI/O, which sleep modes other than idle stop.
     pub io_clock: Option<DomainId>,
@@ -19,6 +19,9 @@ pub struct Shared {
     pub twi_clock: Option<DomainId>,
     /// The clock Timer/Counter4 counts on, which the PLL's PLLTM selects.
     pub timer_clock: pll::TimerClock,
+    /// The clock the ATtiny85's Timer/Counter1 counts on, which its PLL's PCKE
+    /// selects.
+    pub fast_clock: fast_pll::FastClock,
     /// What the USB controller's registers and its side of the bus tell each
     /// other, with its clock from the PLL.
     pub usb: usb::bus::Link,

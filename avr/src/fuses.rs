@@ -30,6 +30,7 @@ use microsim_loader::LoadError;
 
 use crate::device::{Device, Model};
 use crate::eeprom::ELF_ADDRESS;
+use crate::fast_pll;
 
 /// A fuse byte as a description gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +129,12 @@ pub(crate) enum Source {
     External,
     /// The calibrated internal RC oscillator.
     Rc,
+    /// The PLL on the calibrated internal RC oscillator, divided by 4:
+    /// doc2586Q section 6.2.2.
+    Pll,
+    /// The ATtiny15 compatibility mode, with the RC oscillator at 6.4 MHz:
+    /// doc2586Q section 6.1.6.
+    Attiny15,
     /// The 128 kHz internal oscillator.
     Rc128k,
     /// The low-frequency crystal oscillator, for a watch crystal.
@@ -169,6 +176,8 @@ impl Source {
         Some(match name {
             "external" => Source::External,
             "rc" => Source::Rc,
+            "pll" => Source::Pll,
+            "attiny15" => Source::Attiny15,
             "rc_128k" => Source::Rc128k,
             "low_frequency_crystal" => Source::LowFrequencyCrystal,
             "low_frequency_crystal_by_sut" => Source::LowFrequencyCrystalBySut,
@@ -300,6 +309,12 @@ pub(crate) fn clock_source(
         Source::External => Selected::External { max_hz: device.clocks.external_max_hz },
         Source::Reserved => return Err(format!("CKSEL = {cksel:04b} is reserved")),
         Source::Rc => Selected::Internal(rc),
+        Source::Pll => Selected::Internal(rc.derived(fast_pll::SYSTEM_HZ)),
+        Source::Attiny15 => {
+            return Err(format!(
+                "CKSEL = {cksel:04b} selects the ATtiny15 compatibility mode, which is not modelled"
+            ));
+        }
         Source::Rc128k => Selected::Internal(watchdog_hz.into()),
         Source::LowFrequencyCrystal => Selected::Crystal(low_frequency_crystal(INTERNAL_LOAD)),
         Source::LowFrequencyCrystalBySut => {
@@ -343,7 +358,9 @@ pub(crate) fn clock_pins(device: &Device, bytes: &[u8]) -> [bool; 2] {
         | Source::LowPowerCrystal
         | Source::Crystal => [true, true],
         Source::External => [true, false],
-        Source::Rc | Source::Rc128k | Source::Reserved => [false, false],
+        Source::Rc | Source::Pll | Source::Attiny15 | Source::Rc128k | Source::Reserved => {
+            [false, false]
+        }
     }
 }
 
@@ -465,6 +482,8 @@ pub(crate) fn delay(
         // 6-8, and DS40002211A tables 10-14, 10-10 and 10-12: the external
         // clock and the internal oscillators.
         Source::External | Source::Rc | Source::Rc128k => by_sut(14)?,
+        // Doc2586Q table 6-5, by SUT only from power-down.
+        Source::Pll => (0, SHORT_TIME_OUT),
         // DS40002061B table 9-9, Atmel-7766J table 6-6 and DS40002211A table
         // 10-8: the low-frequency crystal oscillator.
         Source::LowFrequencyCrystal => {
@@ -486,7 +505,9 @@ pub(crate) fn delay(
                 _ => (14, LONG_TIME_OUT),
             }
         }
-        Source::Reserved => return Err(format!("CKSEL = {cksel:04b} is reserved")),
+        Source::Attiny15 | Source::Reserved => {
+            return Err(format!("CKSEL = {cksel:04b} runs no chip"));
+        }
     };
     // DS40002061B tables 9-12 and 9-14, note 1, and DS40002269A tables 6-5 and
     // 6-6: "If the RSTDISBL fuse is
@@ -508,6 +529,8 @@ pub(crate) fn delay(
 pub(crate) struct StartUp {
     /// Cycles of the clock source.
     pub ck: u64,
+    /// Cycles of the watchdog oscillator after them.
+    pub time_out: u64,
     /// Whether the source is an external crystal or resonator, with which
     /// the standby modes may be used.
     pub crystal: bool,
@@ -519,15 +542,25 @@ pub(crate) fn start_up(clocks: &Clocks, cksel: u8, sut: u8) -> StartUp {
         // DS40002061B tables 9-16, 9-12 and 9-14, Atmel-7766J tables 6-9 and
         // 6-8, DS40002211A tables 10-14, 10-10 and 10-12, and Atmel-7799E
         // tables 8-8 and 8-7.
-        Source::External | Source::Rc | Source::Rc128k => StartUp { ck: 6, crystal: false },
+        Source::External | Source::Rc | Source::Rc128k => {
+            StartUp { ck: 6, time_out: 0, crystal: false }
+        }
+        // Doc2586Q table 6-5.
+        Source::Pll => StartUp {
+            ck: 14 + if sut & 1 == 0 { 1024 } else { 16 * 1024 },
+            time_out: if sut & 2 == 0 { SHORT_TIME_OUT } else { LONG_TIME_OUT },
+            crystal: false,
+        },
         // DS40002061B table 9-10, Atmel-7766J table 6-6 and DS40002211A table
         // 10-8.
-        Source::LowFrequencyCrystal => {
-            StartUp { ck: if cksel & 1 == 0 { 1024 } else { 32 * 1024 }, crystal: true }
-        }
+        Source::LowFrequencyCrystal => StartUp {
+            ck: if cksel & 1 == 0 { 1024 } else { 32 * 1024 },
+            time_out: 0,
+            crystal: true,
+        },
         // DS40002269A table 6-7.
         Source::LowFrequencyCrystalBySut => {
-            StartUp { ck: if sut == 0b10 { 32 * 1024 } else { 1024 }, crystal: true }
+            StartUp { ck: if sut == 0b10 { 32 * 1024 } else { 1024 }, time_out: 0, crystal: true }
         }
         // DS40002061B tables 9-4 and 9-6, Atmel-7766J table 6-4, DS40002211A
         // tables 10-4 and 10-6, Atmel-7799E table 8-4 and DS40002269A table
@@ -538,9 +571,9 @@ pub(crate) fn start_up(clocks: &Clocks, cksel: u8, sut: u8) -> StartUp {
                 (0, _) | (1, 0b00) => 1024,
                 _ => 16 * 1024,
             };
-            StartUp { ck, crystal: true }
+            StartUp { ck, time_out: 0, crystal: true }
         }
-        Source::Reserved => unreachable!("a reserved clock source runs no chip"),
+        Source::Attiny15 | Source::Reserved => unreachable!("a reserved clock source runs no chip"),
     }
 }
 

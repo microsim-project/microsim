@@ -63,6 +63,7 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             // ADC2, ADC3 or AIN1.
             Model::Ac { .. } => panic!("the ATmega32U4's comparator is the ADC's"),
             Model::Usi { .. } => panic!("the ATmega32U4 has no USI"),
+            Model::FastTimer { .. } => panic!("the ATmega32U4 has no such timer"),
             Model::Adc { vector, kind, inputs, comparator, ain0, ain1, .. } => {
                 assert_eq!((*vector, *kind, *comparator), (29, adc::Kind::Atmega16u4, 28));
                 let pins = [

@@ -20,13 +20,14 @@
 //! from which edge, and asks for the change through [`BusCx`].
 
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Square};
+use microsim_core::sim::net::{Drive, DriverId, Rails, Square};
 use microsim_core::sim::{Rate, Time};
 use microsim_core::{Finding, PeripheralFault};
 
 use super::{Shared, Vectors};
 use crate::clock_switch::{self, ClockSwitch, Fused};
 use crate::exint;
+use crate::fast_pll::{self, FastPll};
 use crate::fuses::{StartUp, SystemClock};
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
@@ -246,6 +247,8 @@ pub struct System {
     switch: Option<ClockSwitch>,
     /// The PLL, on a chip that has one, which has a clock switch too.
     pll: Option<Pll>,
+    /// The ATtiny85's PLL, on a chip that has one, and the supply's nets.
+    fast_pll: Option<(FastPll, Rails)>,
     /// The sleep modes the chip has besides idle.
     modes: Vec<Mode>,
     /// Which bits MCUCR has.
@@ -266,6 +269,8 @@ pub struct System {
     stopped_by: Option<Mode>,
     /// The start-up time from power-down that the fuses select.
     start_up: StartUp,
+    /// The frequency of the watchdog oscillator, which times a part of it.
+    watchdog_hz: u64,
     /// The power reduction registers.
     power: Reduction,
 }
@@ -308,6 +313,7 @@ impl System {
             external: None,
             switch: None,
             pll: None,
+            fast_pll: None,
             modes: Mode::ALL.to_vec(),
             control: Control::atmega(true),
             exint: None,
@@ -316,16 +322,22 @@ impl System {
             bod_off: None,
             is_bod_off: false,
             stopped_by: None,
-            start_up: StartUp { ck: 6, crystal: false },
+            start_up: StartUp { ck: 6, time_out: 0, crystal: false },
+            watchdog_hz: 128_000,
             power: Reduction::default(),
         }
     }
 
     /// The model of a chip with the sleep modes `modes` besides idle, which
     /// takes `start_up` to wake from power-down with the clock the fuses
-    /// select.
-    pub(crate) fn with_sleep(mut self, modes: Vec<Mode>, start_up: StartUp) -> Self {
-        (self.modes, self.start_up) = (modes, start_up);
+    /// select and its watchdog oscillator at `watchdog_hz`.
+    pub(crate) fn with_sleep(
+        mut self,
+        modes: Vec<Mode>,
+        start_up: StartUp,
+        watchdog_hz: u64,
+    ) -> Self {
+        (self.modes, self.start_up, self.watchdog_hz) = (modes, start_up, watchdog_hz);
         self
     }
 
@@ -377,6 +389,12 @@ impl System {
     pub(crate) fn with_pll(mut self, kind: pll::Kind) -> Self {
         assert!(self.switch.is_some(), "the PLL runs from the clock switch");
         self.pll = Some(Pll::new(kind));
+        self
+    }
+
+    /// The model of a chip with the ATtiny85's PLL, whose supply is `rails`.
+    pub(crate) fn with_fast_pll(mut self, pll: FastPll, rails: Rails) -> Self {
+        self.fast_pll = Some((pll, rails));
         self
     }
 
@@ -478,7 +496,10 @@ impl System {
             Mode::PowerDown | Mode::PowerSave => (start_up.ck, Time::ZERO),
             Mode::Standby | Mode::ExtendedStandby => (STANDBY_CK, Time::ZERO),
         };
-        let clock = oscillating + Time::from_ps(ck * 1_000_000_000_000 / self.source.hz);
+        let time = |cycles, hz| Time::from_ps(cycles * 1_000_000_000_000 / hz);
+        // The time-out is the PLL's, whose chips have no standby mode.
+        let time_out = if ck == 0 { 0 } else { start_up.time_out };
+        let clock = oscillating + time(ck, self.source.hz) + time(time_out, self.watchdog_hz);
         if self.is_bod_off { clock.max(BOD_WAKE_UP) } else { clock }
     }
 
@@ -635,6 +656,10 @@ impl System {
             self.clkps = clkps;
             self.clkpce_until = None;
             self.retime(cx)?;
+            if let Some((pll, _)) = &mut self.fast_pll {
+                pll.prescale(clkps, cx.cycle + 1, cx.clock);
+                share_fast_pll(pll, cx);
+            }
         }
         Ok(())
     }
@@ -731,6 +756,13 @@ impl MemoryMapped for System {
             | clock_switch::CLKSEL1
             | clock_switch::CLKSTA) => self.switch().read(addr, cx.time())?,
             addr @ (power::PRR0 | power::PRR1) => self.power.read(addr),
+            pll::PLLCSR if let Some((pll, _)) = &mut self.fast_pll => {
+                let (value, early) = pll.read(cx.time());
+                if early {
+                    cx.report(Finding::undefined_register(cx.time(), fast_pll::LOCKING));
+                }
+                value
+            }
             addr @ (pll::PLLCSR | pll::PLLFRQ) => {
                 let pll = self.pll.as_ref().expect("only a chip with a PLL has its registers");
                 pll.read(addr, cx.time())
@@ -780,6 +812,11 @@ impl MemoryMapped for System {
             | clock_switch::CLKSEL1
             | clock_switch::CLKSTA) => self.switch_write(addr, value, cx)?,
             addr @ (power::PRR0 | power::PRR1) => self.power.write(addr, value, cx),
+            pll::PLLCSR if let Some((pll, rails)) = &mut self.fast_pll => {
+                let vcc = cx.nets.voltage(rails.vcc, rails.gnd);
+                pll.write(value, cx.cycle, cx.clock, vcc)?;
+                share_fast_pll(pll, cx);
+            }
             addr @ (pll::PLLCSR | pll::PLLFRQ) => {
                 let switch =
                     self.switch.as_mut().expect("only a chip with a PLL has a clock switch");
@@ -816,6 +853,14 @@ impl Peripheral for System {
                 }
                 share_pll(pll, cx);
             }
+        }
+        if let Some((pll, _)) = &mut self.fast_pll {
+            if stops.is_some() {
+                pll.halt();
+            } else {
+                pll.resume(cx.cycle, cx.clock);
+            }
+            share_fast_pll(pll, cx);
         }
         if let Some(mode) = std::mem::replace(&mut self.stopped_by, stops) {
             // The chip runs again the start-up time after the request.
@@ -885,6 +930,7 @@ impl Peripheral for System {
         let (jtd, switch, pll) = (self.jtd, self.switch.take(), self.pll.as_ref().map(Pll::kind));
         let (external, crystal_start) = (self.external, self.crystal_start);
         let power = std::mem::take(&mut self.power).reset();
+        let fast_pll = self.fast_pll.take();
         let was_rc = switch.as_ref().is_some_and(ClockSwitch::selects_rc);
         if let Some(Jtd { enabled: Some(driver) }) = jtd
             && self.mcucr & MCUCR_JTD != 0
@@ -892,13 +938,18 @@ impl Peripheral for System {
             cx.drive(driver, Drive::High);
         }
         *self = System::placed(self.clock, self.layout.clone())
-            .with_sleep(std::mem::take(&mut self.modes), self.start_up)
+            .with_sleep(std::mem::take(&mut self.modes), self.start_up, self.watchdog_hz)
             .with_control(self.control, self.exint)
             .with_bod_off(bod_off)
             .with_calibration(self.calibration);
         (self.jtd, self.pud, self.power) = (jtd, pud, power);
         self.switch = switch.map(|switch| ClockSwitch::new(switch.fused()));
         self.pll = pll.map(Pll::new);
+        if let Some((pll, rails)) = fast_pll {
+            let pll = pll.reset(self.clkps);
+            share_fast_pll(&pll, cx);
+            self.fast_pll = Some((pll, rails));
+        }
         self.mcusr = mcusr;
         (self.external, self.crystal_start) = (external, crystal_start);
         if let Some(external) = external.filter(|_| was_rc) {
@@ -918,6 +969,15 @@ fn share_pll(pll: &Pll, cx: &mut BusCx) {
         cx.shared_mut::<Shared>().timer_clock = timer_clock;
     }
     bus::clock_from_pll(cx, pll.usb_clock());
+}
+
+/// Tell the ATtiny85's Timer/Counter1, through what the peripherals share, of
+/// the clock that `pll` gives it.
+fn share_fast_pll(pll: &FastPll, cx: &mut BusCx) {
+    let fast_clock = pll.timer_clock();
+    if cx.shared::<Shared>().fast_clock != fast_clock {
+        cx.shared_mut::<Shared>().fast_clock = fast_clock;
+    }
 }
 
 /// The flags that MCUSR has on the chip.
