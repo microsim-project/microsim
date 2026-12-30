@@ -247,8 +247,9 @@ use crate::rcc::HSI;
 
 /// The electrical characteristics of the model's driver on a net inside the
 /// chip, which nothing outside it loads.
-const INTERNAL: Electrical = Electrical::PLACEHOLDER;
+pub(crate) const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
+pub mod f032;
 pub mod f040;
 
 pub mod reg {
@@ -1106,7 +1107,7 @@ fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
     Err(PeripheralFault::Unmodelled { what })
 }
 
-fn drive(high: bool) -> Drive {
+pub(crate) fn drive(high: bool) -> Drive {
     if high { Drive::High } else { Drive::Low }
 }
 

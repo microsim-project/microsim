@@ -1665,6 +1665,7 @@ impl Rcc {
         let rate = self.hclk(tree)?;
         let now = cx.clock.time_of_edge(cx.cycle);
         let shared = cx.shared_mut::<Shared>();
+        shared.clocks.ahb_divider_check(shared.hpre, hpre(tree.cfgr))?;
         let changed = rate != shared.clocks.rate();
         let old_divider = shared.clocks.apb_divider();
         shared.clocks.apb_divider_set(ppre(tree.cfgr))?;
@@ -1672,6 +1673,7 @@ impl Rcc {
             shared.clocks.apb_divider_set(old_divider).expect("it was allowed a moment ago");
             return Err(fault);
         }
+        shared.hpre = hpre(tree.cfgr);
         if ppre(tree.cfgr) != old_divider {
             shared.gates.pclk_changed();
         }

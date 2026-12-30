@@ -120,6 +120,7 @@ mod testing;
 mod timer;
 mod usart;
 mod usb;
+mod vrefbuf;
 mod wwdg;
 
 pub use microsim_stm32::{Config, Description, Error, Mcu, Param, Standalone, Stop};

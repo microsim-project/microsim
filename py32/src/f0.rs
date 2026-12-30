@@ -25,7 +25,7 @@ use microsim_stm32::{Constructor, Direction, Error, Family, Model, ModelledRegis
 use crate::timer::{f032, f040};
 use crate::{
     adc, can, comp, cordic, crc, ctc, dac, dbg, div, dma, exti, f002a, f002b, f002b_c, flash, gpio,
-    i2c, iwdg, lcd, led, lptim, opa, pwr, rcc, rtc, spi, syscfg, timer, usart, usb, wwdg,
+    i2c, iwdg, lcd, led, lptim, opa, pwr, rcc, rtc, spi, syscfg, timer, usart, usb, vrefbuf, wwdg,
 };
 
 /// The PY32F030's family.
@@ -196,10 +196,8 @@ pub const F032_FAMILY: Family = Family {
     // Sections 4.7.6 and 9.3.1 of the same.
     modelled_options: &["IWDG_STOP", "SWD_MODE", "BOR_EN", "BOR_LEV", "BOOT_LOCK", "NBOOT1", "RDP"],
     strengths: syscfg::f040::F032_STRENGTHS,
-    factory: &rcc::F032_FACTORY,
-    // Table 4-4 of the same has words for the ADC, its temperature sensor and
-    // VREFBUF, which have no model.
-    calibration: |_, _| vec![],
+    factory: &F032_FACTORY,
+    calibration: adc::f032::calibration,
     // Section 4.2.1 has it in the 128 bytes from 0x1FFF_0F00, and gives no
     // layout. The model takes the PY32F030's.
     // TODO: check on hardware.
@@ -217,6 +215,21 @@ const F031_FACTORY: [(u32, u32); 34] = {
             0..6 => rcc::F031_FACTORY[index],
             6..31 => flash::F031_FACTORY[index - 6],
             _ => adc::FACTORY[index - 31],
+        };
+        index += 1;
+    }
+    words
+};
+
+/// The factory configuration bytes of the PY32F032 that have a model:
+/// [`rcc::F032_FACTORY`] and [`adc::f032::FACTORY`].
+const F032_FACTORY: [(u32, u32); 13] = {
+    let mut words = [(0, 0); 13];
+    let mut index = 0;
+    while index < words.len() {
+        words[index] = match index {
+            0..7 => rcc::F032_FACTORY[index],
+            _ => adc::f032::FACTORY[index - 7],
         };
         index += 1;
     }
@@ -478,6 +491,7 @@ fn f031_model(kind: &str) -> Option<Parts> {
 /// The same for the kinds that only the PY32F032 has.
 fn f032_model(kind: &str) -> Option<Parts> {
     Some(match kind {
+        "adc_f032" => (adc::f032::add, adc::f032::REGISTERS, &[]),
         "dbg_f032" => (dbg::f032_add, microsim_stm32::dbg::REGISTERS, &[]),
         "dma_f032" => (dma::f032_add, dma::F032_REGISTERS, &[]),
         "exti_f032" => (exti::f032_add, exti::F032_REGISTERS, &[]),
@@ -494,6 +508,7 @@ fn f032_model(kind: &str) -> Option<Parts> {
         "tim1_f032" => (f032::tim1_add, f032::TIM1_REGISTERS, timer::TIM1_SIGNALS),
         "usart_f032" => (usart::f032_add, usart::F032_REGISTERS, usart::SWAP_SIGNALS),
         "tim3_f032" => (f032::tim3_add, f032::TIM3_REGISTERS, f040::TIM2_SIGNALS),
+        "vrefbuf_f032" => (vrefbuf::add, vrefbuf::REGISTERS, &[]),
         _ => return None,
     })
 }
