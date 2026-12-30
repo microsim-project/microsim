@@ -43,6 +43,22 @@
 //! - Two writes of the same LCD_RAMx need 2 LSC between them (section 16.10.6),
 //!   and AN1034E is not about it, so Stop mode has no limit.
 //!
+//! The PY32F031's has 18 SEGs, by the PY32F031 Reference Manual V0.6 chapter 17
+//! and the PY32F031 Datasheet V1.1. AN1038 V1.6 section 4 has AN1034E's limits
+//! for it.
+//!
+//! - A pin has to be in analog mode, with its bit in PA_ANA2EN to PF_ANA2EN of
+//!   SYSCFG set (section 17.3.1). An enabled one that is not is a fault.
+//! - The display RAM has a bit for each dot, in 144 bits. In mode 1 the 18 SEGs
+//!   of COM1 follow those of COM0, and so on. In mode 0 a byte has the COMs of
+//!   a SEG. The manual describes both (section 17.3.4), but the figures that it
+//!   names are missing. It has no waveforms either, for which the model has the
+//!   PY32F040's.
+//! - It goes on in Stop mode, as section 17.2 and AN1038 have it. Table 6-2 has
+//!   it off there.
+// TODO: check on the PY32F031: the waveforms, mode 1 at more than 1/2 duty, and
+// Stop mode.
+//!
 //! Not modelled, and a fault:
 //!
 //! - the external divider, BSEL 000, with the pins VLCDH and VLCD1 to VLCD3
@@ -57,14 +73,14 @@
 //!   chip
 //! - reserved bits and values, and accesses narrower than a word
 //!
-//! The reserved bits of LCD_POEN1 are ignored, as Puya's example LCD_Display
-//! sets them.
+//! The reserved bits of LCD_POEN0 and LCD_POEN1 are ignored, as Puya's example
+//! LCD_Display sets them. They read as after reset.
 
 use std::sync::Arc;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{Finding, PeripheralFault};
@@ -74,6 +90,7 @@ use microsim_stm32::{
 };
 
 use crate::kernel::Kernel;
+use crate::syscfg::f040::analog2_of;
 
 pub mod reg {
     pub const CR0: u32 = 0x00;
@@ -84,6 +101,7 @@ pub mod reg {
     pub const RAM0: u32 = 0x14;
     #[cfg(test)]
     pub const RAM8: u32 = 0x34;
+    #[cfg(test)]
     pub const RAM15: u32 = 0x50;
 }
 
@@ -136,6 +154,21 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ram("RAM13", 13),
     ram("RAM14", 14),
     ram("RAM15", 15),
+];
+
+/// Those of the PY32F031: its reference manual V0.6 section 17.4. It gives
+/// 0xFFFFFFF for LCD_POEN0.
+pub const F031_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR0", offset: reg::CR0, reset: Some(CR0_RESET) },
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "INTCLR", offset: reg::INTCLR, reset: Some(INTF_CLR) },
+    ModelledRegister { name: "POEN0", offset: reg::POEN0, reset: Some(0x0FFF_FFFF) },
+    ModelledRegister { name: "POEN1", offset: reg::POEN1, reset: Some(POEN1_BITS) },
+    ram("RAM0", 0),
+    ram("RAM1", 1),
+    ram("RAM2", 2),
+    ram("RAM3", 3),
+    ram("RAM4", 4),
 ];
 
 const fn ram(name: &'static str, index: u32) -> ModelledRegister {
@@ -204,13 +237,42 @@ const E_PINS: [(char, usize); 44] = {
 };
 const SEGS: usize = 40;
 
+/// The pins of the PY32F031's SEG0 to SEG17 and then of COM0 to COM3: PY32F031
+/// Datasheet V1.1 table 3-2. SEG14 to SEG17 are COM7 to COM4 as well.
+const F031_PINS: [(char, usize); 22] = [
+    ('A', 8),
+    ('B', 2),
+    ('A', 5),
+    ('A', 4),
+    ('A', 3),
+    ('A', 2),
+    ('A', 1),
+    ('A', 0),
+    ('F', 3),
+    ('F', 1),
+    ('F', 0),
+    ('F', 9),
+    ('B', 7),
+    ('B', 6),
+    ('B', 5),
+    ('B', 4),
+    ('B', 3),
+    ('A', 15),
+    ('A', 9),
+    ('A', 10),
+    ('A', 11),
+    ('A', 12),
+];
+const F031_SEGS: usize = 18;
+
 /// BSEL of the divider in the chip and its resistance in ohms: section 15.10.1,
-/// and RH, RM and RL in table 5-31 of the PY32F040 Datasheet V1.1.
+/// and RH, RM and RL in table 5-31 of the PY32F040 Datasheet V1.1. Table 5-33
+/// of the PY32F031 Datasheet V1.1 has the same.
 const DIVIDERS: [(u32, f64); 3] =
     [(0b100 << 9, 1_080_000.0), (0b010 << 9, 540_000.0), (0b110 << 9, 360_000.0)];
 
 /// VLCD in hundredths of VCC for each Contrast, with 1/3 and with 1/2 bias.
-/// Table 15-2.
+/// Table 15-2, and table 17-1 of the PY32F031 Reference Manual V0.6.
 const VLCD: [[i64; 16]; 2] = [
     [100, 94, 90, 85, 81, 78, 75, 72, 70, 67, 65, 63, 61, 59, 57, 55],
     [100, 92, 85, 80, 75, 70, 66, 63, 61, 58, 55, 53, 51, 48, 47, 45],
@@ -224,7 +286,22 @@ const E_VLCD: [[i64; 16]; 2] = [
 
 /// What the LCD controllers of the chips differ in.
 struct Traits {
-    pins: [(char, usize); 44],
+    /// The pins of the SEGs, and then of COM0 to COM3. The last four SEGs are
+    /// COM7 to COM4 as well.
+    pins: &'static [(char, usize)],
+    segs: usize,
+    /// A pin needs its bit in SYSCFG's Px_ANA2EN, and analog mode.
+    analog2: bool,
+    /// The place of the bit for each of `pins` in LCD_POEN0 and LCD_POEN1.
+    poen_of: fn(usize) -> (usize, usize),
+    /// The bits of LCD_POEN0 and LCD_POEN1 that can change.
+    poen_bits: [u32; 2],
+    poen: [u32; 2],
+    /// The place in the display RAM of the bit for a COM and a SEG, in mode 1
+    /// if so.
+    dot_of: fn(bool, usize, usize) -> (usize, usize),
+    /// The bits that each LCD_RAMx has.
+    ram: &'static [u32],
     vlcd: [[i64; 16]; 2],
     /// The periods of the LSC and of PCLK between two writes of an LCD_RAMx,
     /// and what a write before that is reported as.
@@ -234,18 +311,64 @@ struct Traits {
 }
 
 const F040: Traits = Traits {
-    pins: PINS,
+    pins: &PINS,
+    segs: SEGS,
+    analog2: false,
+    poen_of: |index| (index / 32, index % 32),
+    poen_bits: [u32::MAX, POEN1_BITS],
+    poen: [u32::MAX, POEN1_BITS],
+    dot_of,
+    ram: &{
+        let mut ram = [0xFF; 16];
+        let mut index = 0;
+        while index < 8 {
+            ram[index] = u32::MAX;
+            index += 1;
+        }
+        ram
+    },
     vlcd: VLCD,
     rewrite: (1, 2, "a write of an LCD_RAMx less than 2 PCLK and 1 LSC after the last"),
     settle: 2,
 };
 
 const F040_E: Traits = Traits {
-    pins: E_PINS,
+    pins: &E_PINS,
     vlcd: E_VLCD,
     rewrite: (2, 0, "a write of an LCD_RAMx less than 2 LSC after the last"),
     settle: 0,
+    ..F040
 };
+
+const F031: Traits = Traits {
+    pins: &F031_PINS,
+    segs: F031_SEGS,
+    analog2: true,
+    // SEG14 to SEG17 have bits 7 to 4 of LCD_POEN1.
+    poen_of: |index| match index {
+        0..14 => (0, index),
+        14..F031_SEGS => (1, 21 - index),
+        _ => (1, 8 + index - F031_SEGS),
+    },
+    poen_bits: [0x3FFF, 0xFF0],
+    poen: [0x0FFF_FFFF, POEN1_BITS],
+    dot_of: |mode_1, com, seg| {
+        let bit = com * F031_SEGS + seg;
+        if mode_1 { (bit / 32, bit % 32) } else { (seg / 4, seg % 4 * 8 + com) }
+    },
+    ram: &[u32::MAX, u32::MAX, u32::MAX, u32::MAX, 0xFFFF],
+    ..F040
+};
+
+/// Figures 15-12 to 15-19.
+fn dot_of(mode_1: bool, com: usize, seg: usize) -> (usize, usize) {
+    match (mode_1, seg < 32) {
+        (true, true) => (com, seg),
+        (true, false) => (8 + com, seg - 32),
+        (false, true) => (seg / 4, seg % 4 * 8 + com),
+        (false, false) => (8 + seg - 32, com),
+    }
+}
 
 /// Add the LCD controller.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
@@ -257,11 +380,18 @@ pub fn f040_e_add(description: &PeripheralDescription, _: &Description, cx: &mut
     add_with(&F040_E, description, cx);
 }
 
+/// Add the PY32F031's LCD controller.
+pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(&F031, description, cx);
+}
+
 fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else {
         panic!("the LCD controller has one interrupt")
     };
-    let pins = traits.pins.map(|(port, pin)| {
+    let analog2 = traits.pins.iter().filter(|_| traits.analog2);
+    let analog2 = analog2.map(|&(port, pin)| cx.signal(&analog2_of(port, pin))).collect();
+    let pins = traits.pins.iter().map(|&(port, pin)| {
         let net = cx.shared.inputs[&port].pads[pin].net;
         DIVIDERS.map(|(_, ohms)| {
             let through = ohms / 4.0;
@@ -269,6 +399,7 @@ fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx: &m
             cx.sim.driver_add(net, electrical)
         })
     });
+    let pins = pins.collect();
     let regs = Regs {
         traits,
         base: description.base,
@@ -276,10 +407,11 @@ fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx: &m
         gate: cx.gate(&description.name),
         irq,
         rails: cx.sim.rails(cx.sim.component()).expect("the chip has rails"),
-        pins: Arc::new(pins),
+        pins,
+        analog2,
         cr0: CR0_RESET,
         cr1: 0,
-        poen: [u32::MAX, POEN1_BITS],
+        poen: traits.poen,
         ram: [0; 16],
         written: [None; 16],
         intf: false,
@@ -327,8 +459,10 @@ pub struct Regs {
     gate: Gate,
     irq: u32,
     rails: Rails,
-    /// For each of [`PINS`], a driver for each of [`DIVIDERS`].
-    pins: Arc<[[DriverId; 3]; 44]>,
+    /// For each of [`Traits::pins`], a driver for each of [`DIVIDERS`].
+    pins: Arc<[[DriverId; 3]]>,
+    /// For each of them, the signal of its bit in Px_ANA2EN.
+    analog2: Arc<[NetId]>,
     cr0: u32,
     /// Without INTF.
     cr1: u32,
@@ -357,20 +491,20 @@ fn divider(cr0: u32) -> Option<usize> {
     DIVIDERS.iter().position(|&(bsel, _)| cr0 & BSEL == bsel)
 }
 
-/// The COM that pin `index` of [`PINS`] is with `coms` of them, if it is not a
-/// SEG.
+/// The COM that pin `index` of [`Traits::pins`] is with `coms` of them, if it
+/// is not a SEG. There are `segs` SEGs.
 ///
 /// Section 15.10.5: "SEG COM pin function selection is determined by CR0.DUTY".
 /// The glossary of section 15.1 has 4 COMs with 40 SEGs, and 8 with 36.
 ///
 /// The pins of COM6 and COM7 are SEG37 and SEG36 at 1/6 duty (figures 15-13 and
 /// 15-17).
-fn com_of(index: usize, coms: usize) -> Option<usize> {
-    match index {
-        SEGS.. => Some(index - SEGS),
-        36.. if coms > 4 && 43 - index < coms => Some(43 - index),
-        _ => None,
+fn com_of(index: usize, segs: usize, coms: usize) -> Option<usize> {
+    if index >= segs {
+        return Some(index - segs);
     }
+    let com = segs + 3 - index;
+    (coms > 4 && com < coms).then_some(com)
 }
 
 impl Regs {
@@ -378,19 +512,16 @@ impl Regs {
         self.cr0 & EN != 0
     }
 
-    /// Whether LCD_POEN0 or LCD_POEN1 enable pin `index` of [`PINS`].
-    fn is_enabled(&self, index: usize) -> bool {
-        self.poen[index / 32] >> (index % 32) & 1 == 0
+    /// Whether `poen`, LCD_POEN0 and LCD_POEN1, enable pin `index` of
+    /// [`Traits::pins`].
+    fn is_enabled(&self, index: usize, poen: [u32; 2]) -> bool {
+        let (word, bit) = (self.traits.poen_of)(index);
+        poen[word] >> bit & 1 == 0
     }
 
-    /// The bit of the display RAM for a dot. Figures 15-12 to 15-19.
+    /// The bit of the display RAM for a dot.
     fn is_lit(&self, com: usize, seg: usize) -> bool {
-        let (word, bit) = match (self.cr1 & MODE != 0, seg < 32) {
-            (true, true) => (com, seg),
-            (true, false) => (8 + com, seg - 32),
-            (false, true) => (seg / 4, seg % 4 * 8 + com),
-            (false, false) => (8 + seg - 32, com),
-        };
+        let (word, bit) = (self.traits.dot_of)(self.cr1 & MODE != 0, com, seg);
         self.ram[word] >> bit & 1 != 0
     }
 
@@ -400,7 +531,7 @@ impl Regs {
         let coms = coms(self.cr0).expect("checked with EN");
         let turn = (half / 2) as usize % coms;
         let halves = self.cr0 & BIAS != 0;
-        let first = match com_of(index, coms) {
+        let first = match com_of(index, self.traits.segs, coms) {
             Some(com) if com == turn => 6,
             Some(_) if halves => 3,
             Some(_) => 2,
@@ -428,7 +559,8 @@ impl Regs {
         let selected = divider(self.cr0);
         for (index, drivers) in self.pins.iter().enumerate() {
             let drive = match shown {
-                Some(half) if self.is_enabled(index) => {
+                Some(half) if self.is_enabled(index, self.poen) => {
+                    self.connected_check(index, cx)?;
                     Drive::Voltage(Voltage::from_uv(vlcd * self.sixths(index, half) / 6))
                 }
                 _ => Drive::HighZ,
@@ -436,6 +568,19 @@ impl Regs {
             for (which, &driver) in drivers.iter().enumerate() {
                 cx.drive(driver, if selected == Some(which) { drive } else { Drive::HighZ });
             }
+        }
+        Ok(())
+    }
+
+    /// Refuse a pin that SYSCFG or its port does not connect.
+    fn connected_check(&self, index: usize, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let Some(&connected) = self.analog2.get(index) else { return Ok(()) };
+        if cx.nets.level(connected) != Level::High {
+            return refused("an LCD pin enabled whose bit in SYSCFG's Px_ANA2EN is clear");
+        }
+        let (port, pin) = self.traits.pins[index];
+        if cx.shared::<Shared>().inputs[&port].analog >> pin & 1 == 0 {
+            return refused("an LCD pin enabled that is not in analog mode");
         }
         Ok(())
     }
@@ -498,11 +643,13 @@ impl Regs {
         }
         // SEG32 to SEG35 are the low bits. RM table 15-3 has MUX at 1 only with
         // them off, and Puya's example clears it for the internal divider.
-        if poen[1] & MUX != 0 && poen[1] & 0xF != 0xF {
+        let has_mux = self.traits.poen_bits[1] & MUX != 0;
+        if has_mux && poen[1] & MUX != 0 && poen[1] & 0xF != 0xF {
             return refused("SEG32 to SEG35 with MUX set in LCD_POEN1");
         }
-        let enabled = (0..PINS.len()).filter(|index| poen[index / 32] >> (index % 32) & 1 == 0);
-        if enabled.filter_map(|index| com_of(index, coms)).any(|com| com >= coms) {
+        let Traits { pins, segs, .. } = *self.traits;
+        let enabled = (0..pins.len()).filter(|&index| self.is_enabled(index, poen));
+        if enabled.filter_map(|index| com_of(index, segs, coms)).any(|com| com >= coms) {
             return refused("a COM enabled in LCD_POEN1 that LCD_CR0's DUTY does not have");
         }
         Ok(())
@@ -572,7 +719,8 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let mut poen = self.poen;
-        poen[which] = value;
+        let bits = self.traits.poen_bits[which];
+        poen[which] = value & bits | self.traits.poen[which] & !bits;
         if self.is_on() {
             self.setup_check(self.cr0, poen)?;
         }
@@ -586,8 +734,8 @@ impl Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        if index >= 8 && value > 0xFF {
-            return refused("a reserved bit of LCD_RAM8 to LCD_RAM15");
+        if value & !self.traits.ram[index] != 0 {
+            return refused("a reserved bit of an LCD_RAMx");
         }
         let (lsc, pclk, by) = self.traits.rewrite;
         if self.is_recent(self.written[index], lsc, pclk, cx) {
@@ -598,6 +746,12 @@ impl Regs {
         }
         self.ram[index] = value;
         Ok(())
+    }
+
+    /// The LCD_RAMx at `offset`, if there is one.
+    fn ram_at(&self, offset: u32) -> Option<usize> {
+        let index = (offset.checked_sub(reg::RAM0)? / 4) as usize;
+        (offset.is_multiple_of(4) && index < self.traits.ram.len()).then_some(index)
     }
 
     /// The offset of the register that an access is to.
@@ -620,10 +774,10 @@ impl MemoryMapped for Regs {
             reg::INTCLR => INTF_CLR,
             reg::POEN0 => self.poen[0],
             reg::POEN1 => self.poen[1],
-            offset @ reg::RAM0..=reg::RAM15 if offset % 4 == 0 => {
-                self.ram[((offset - reg::RAM0) / 4) as usize]
-            }
-            offset => return Err(self.names.no_model(offset)),
+            offset => match self.ram_at(offset) {
+                Some(index) => self.ram[index],
+                None => return Err(self.names.no_model(offset)),
+            },
         })
     }
 
@@ -643,11 +797,11 @@ impl MemoryMapped for Regs {
                 Ok(())
             }
             reg::POEN0 => self.poen_write(0, value, cx),
-            reg::POEN1 => self.poen_write(1, value & POEN1_BITS, cx),
-            offset @ reg::RAM0..=reg::RAM15 if offset % 4 == 0 => {
-                self.ram_write(((offset - reg::RAM0) / 4) as usize, value, cx)
-            }
-            offset => Err(self.names.no_model(offset)),
+            reg::POEN1 => self.poen_write(1, value, cx),
+            offset => match self.ram_at(offset) {
+                Some(index) => self.ram_write(index, value, cx),
+                None => Err(self.names.no_model(offset)),
+            },
         }
     }
 }

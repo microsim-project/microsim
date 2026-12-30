@@ -87,15 +87,6 @@ fn the_lsi_is_as_table_5_18_has_it() {
     assert_eq!(device().lsi_start_up, Limits { minimum: None, typical, maximum: None });
 }
 
-/// A peripheral without a model faults, by its name and its register's.
-#[test]
-fn a_peripheral_without_a_model_faults() {
-    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-    // Reference manual section 2.2.1: the LCD's registers.
-    let fault = mcu.read(0x4000_2400, Size::Word).unwrap_err();
-    assert!(fault.to_string().contains("LCD"), "{fault}");
-}
-
 /// Reference manual section 13.2: CRC-32 of the polynomial 0x04C1_1DB7, from
 /// 0xFFFF_FFFF. Section 8.6.14: CRCEN is bit 12 of RCC_AHBENR.
 #[test]

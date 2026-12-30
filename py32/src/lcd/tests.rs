@@ -14,6 +14,8 @@ use super::*;
 use crate::py32f040::{Config, device};
 use crate::testing::{Bench, RCC_APBENR1, RCC_CFGR, RCC_CSR, lsi_edge};
 
+mod f031;
+
 const LCD: u32 = 0x4000_2400;
 /// RM table 12-1.
 const IRQ: u32 = 8;
@@ -401,7 +403,7 @@ fn what_is_not_modelled_is_refused() {
         (reg::CR1, BLINKEN, "blinking"),
         (reg::CR1, DMAEN, "DMA request"),
         (reg::INTCLR, 1, "a reserved bit of LCD_INTCLR"),
-        (reg::RAM8, 0x100, "a reserved bit of LCD_RAM8"),
+        (reg::RAM8, 0x100, "a reserved bit of an LCD_RAMx"),
         (0x54, 0, "0x54"),
     ] {
         let fault = bench().refused(offset, value);
@@ -480,16 +482,21 @@ fn stopping(cr1: u32) -> Bench {
 /// The same with `chip`.
 fn stopping_of(chip: &'static Description, cr1: u32) -> Bench {
     let mut b = bench_of(chip);
+    stop_load(&mut b);
+    b.or(RCC_APBENR2, LCDEN).or(RCC_APBENR1, 1 << 28).or(PWR_CR1, 1 << 8);
+    b.or(RCC_CSR, 1).or(RCC_BDCR, LSCOEN);
+    b.set(reg::POEN1, 0xEFF).set(reg::CR1, cr1).set(reg::CR0, HIGH | STATIC | FAST | EN);
+    b
+}
+
+/// Load a program that goes into Stop mode, which resets the chip.
+fn stop_load(b: &mut Bench) {
     // Sets SLEEPDEEP in the SCR and sleeps: `ldr r0, =0xE000ED10`,
     // `movs r1, #4`, `str r1, [r0]`, `wfi`, `b .`.
     let words = [0x2000_1000_u32, 0x0800_0009, 0x2104_4802, 0xBF30_6001, 0xBF00_E7FE, 0xE000_ED10];
     let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     b.mcu.load(&[Segment { addr: 0x0800_0000, data }]).unwrap();
     b.mcu.sim.allow(FindingKind::Erratum);
-    b.or(RCC_APBENR2, LCDEN).or(RCC_APBENR1, 1 << 28).or(PWR_CR1, 1 << 8);
-    b.or(RCC_CSR, 1).or(RCC_BDCR, LSCOEN);
-    b.set(reg::POEN1, 0xEFF).set(reg::CR1, cr1).set(reg::CR0, HIGH | STATIC | FAST | EN);
-    b
 }
 
 /// RM table 6-2: the LCD controller works in Stop mode.
