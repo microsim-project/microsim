@@ -25,7 +25,8 @@
 //! Puya's handler has it. The manual gives it the end of a calculation alone.
 //! A set mask bit masks its flag.
 //!
-//! A write of an operand while BSY is set, which sets CCEF, is a finding.
+//! A write of an operand while BSY is set, which sets CCEF, is a finding, and
+//! so is a read of CORDIC_MOD after an overflow, which gives 0.
 // TODO: measure on hardware: the lowest bits of the results, what starts a
 // calculation of an arctangent, whether an operand written while BSY is set
 // arrives, the arctangent for an x that is not positive, CORDIC_MOD after an
@@ -38,9 +39,9 @@
 //!   calculation alone, or on an operand that was written while BSY was set
 //! - an x that is not positive, as the arctangent's range has none (section
 //!   31.3.2.1)
-//! - reading CORDIC_MOD after an overflow, a result before its calculation
-//!   ends, one of the other function than the last calculation's, and one in
-//!   another width than it was calculated for
+//! - reading a result before its calculation ends, one of the other function
+//!   than the last calculation's, and one in another width than it was
+//!   calculated for
 //! - ITERATION outside 1 to 24
 //! - changing the settings while a calculation runs, a square root while
 //!   another runs, and Stop mode while either does
@@ -395,7 +396,12 @@ impl Regs {
     }
 
     /// A result of `function`, the first or the second.
-    fn result(&self, function: Function, index: usize) -> Result<u32, PeripheralFault> {
+    fn result(
+        &self,
+        function: Function,
+        index: usize,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
         self.starts_check()?;
         if self.ends.is_some() {
             return refused("reading a result of the CORDIC while BSY is set");
@@ -409,7 +415,11 @@ impl Regs {
         }
         match results.values[index] {
             Some(value) => Ok(results.width.result(value)),
-            None => refused("reading CORDIC_MOD after an overflow"),
+            None => {
+                let what = "CORDIC_MOD after an overflow";
+                cx.report(Finding::undefined_register(cx.time(), what));
+                Ok(0)
+            }
         }
     }
 }
@@ -429,10 +439,10 @@ impl MemoryMapped for Regs {
             reg::THETA => operand(0),
             reg::X => operand(X),
             reg::Y => operand(Y),
-            reg::SIN => self.result(Function::Rotate, 0),
-            reg::COS => self.result(Function::Rotate, 1),
-            reg::ARCTAN => self.result(Function::Vector, 0),
-            reg::MOD => self.result(Function::Vector, 1),
+            reg::SIN => self.result(Function::Rotate, 0, cx),
+            reg::COS => self.result(Function::Rotate, 1, cx),
+            reg::ARCTAN => self.result(Function::Vector, 0, cx),
+            reg::MOD => self.result(Function::Vector, 1, cx),
             reg::RAD => Ok(self.radicand),
             reg::SQRT if self.root_ends.is_some() => {
                 refused("reading DSP_SQRT before the square root is there")

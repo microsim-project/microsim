@@ -1,9 +1,25 @@
-// TIM1's channel 1 and its complement on PA8 and PA7: PWM at 48 kHz, high for a
-// quarter, with 1 µs of dead time. TIM3's channel 1 on PB4: PWM at 1 kHz. TIM14
-// captures PA4, and TIM16 counts milliseconds by interrupt.
+// TIM1's channel 1 and its complement on PA8 and PA7: PWM of 1000 cycles, high for
+// a quarter, with 1 µs of dead time. TIM3's channel 1 on PB4: PWM at 1 kHz. TIM14
+// captures PA4, and TIM16 counts milliseconds by interrupt. The PY32F031 has TIM2
+// for TIM3, whose 32 bits count the cycles without a prescaler.
 #include "bench.h"
 
-static TIM_HandleTypeDef tim1, tim3, tim14, tim16;
+#ifdef PY32F031x8
+#define MHZ 72
+#define SLOW TIM2
+#define SLOW_AF GPIO_AF1_TIM2
+#define SLOW_PRESCALER 1
+#define __HAL_RCC_SLOW_CLK_ENABLE __HAL_RCC_TIM2_CLK_ENABLE
+#else
+#define MHZ 48
+#define SLOW TIM3
+#define SLOW_AF GPIO_AF1_TIM3
+#define SLOW_PRESCALER MHZ
+#define __HAL_RCC_SLOW_CLK_ENABLE __HAL_RCC_TIM3_CLK_ENABLE
+#endif
+#define SLOW_PERIOD (1000 * MHZ / SLOW_PRESCALER)
+
+static TIM_HandleTypeDef tim1, slow, tim14, tim16;
 static volatile uint32_t updates, captures, captured[2];
 
 void TIM14_IRQHandler(void) {
@@ -25,7 +41,7 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *of) {
     captures++;
 }
 
-// `prescaler` cycles of 48 MHz for a count, and `period` counts.
+// `prescaler` cycles of the clock for a count, and `period` counts.
 static void base(TIM_HandleTypeDef *timer, TIM_TypeDef *instance, uint32_t prescaler,
                  uint32_t period) {
     timer->Instance = instance;
@@ -46,7 +62,7 @@ int main(void) {
         .OCNIdleState = TIM_OCNIDLESTATE_RESET,
     };
     TIM_BreakDeadTimeConfigTypeDef dead_time = {
-        .DeadTime = 48,
+        .DeadTime = MHZ,
         .BreakState = TIM_BREAK_DISABLE,
         .BreakPolarity = TIM_BREAKPOLARITY_HIGH,
         .LockLevel = TIM_LOCKLEVEL_OFF,
@@ -59,10 +75,10 @@ int main(void) {
     };
     start();
     setup(GPIOA, GPIO_PIN_7 | GPIO_PIN_8, GPIO_MODE_AF_PP, GPIO_NOPULL, GPIO_AF2_TIM1);
-    setup(GPIOB, GPIO_PIN_4, GPIO_MODE_AF_PP, GPIO_NOPULL, GPIO_AF1_TIM3);
+    setup(GPIOB, GPIO_PIN_4, GPIO_MODE_AF_PP, GPIO_NOPULL, SLOW_AF);
     setup(GPIOA, GPIO_PIN_4, GPIO_MODE_AF_PP, GPIO_PULLDOWN, GPIO_AF4_TIM14);
     __HAL_RCC_TIM1_CLK_ENABLE();
-    __HAL_RCC_TIM3_CLK_ENABLE();
+    __HAL_RCC_SLOW_CLK_ENABLE();
     __HAL_RCC_TIM14_CLK_ENABLE();
     __HAL_RCC_TIM16_CLK_ENABLE();
 
@@ -73,18 +89,19 @@ int main(void) {
     TRY(HAL_TIM_PWM_Start(&tim1, TIM_CHANNEL_1));
     TRY(HAL_TIMEx_PWMN_Start(&tim1, TIM_CHANNEL_1));
 
-    base(&tim3, TIM3, 48, 1000);
-    TRY(HAL_TIM_PWM_Init(&tim3));
-    TRY(HAL_TIM_PWM_ConfigChannel(&tim3, &quarter, TIM_CHANNEL_1));
-    TRY(HAL_TIM_PWM_Start(&tim3, TIM_CHANNEL_1));
+    base(&slow, SLOW, SLOW_PRESCALER, SLOW_PERIOD);
+    quarter.Pulse = SLOW_PERIOD / 4;
+    TRY(HAL_TIM_PWM_Init(&slow));
+    TRY(HAL_TIM_PWM_ConfigChannel(&slow, &quarter, TIM_CHANNEL_1));
+    TRY(HAL_TIM_PWM_Start(&slow, TIM_CHANNEL_1));
 
-    base(&tim14, TIM14, 48, 0x10000);
+    base(&tim14, TIM14, MHZ, 0x10000);
     TRY(HAL_TIM_IC_Init(&tim14));
     TRY(HAL_TIM_IC_ConfigChannel(&tim14, &rising, TIM_CHANNEL_1));
     HAL_NVIC_EnableIRQ(TIM14_IRQn);
     TRY(HAL_TIM_IC_Start_IT(&tim14, TIM_CHANNEL_1));
 
-    base(&tim16, TIM16, 48, 1000);
+    base(&tim16, TIM16, MHZ, 1000);
     TRY(HAL_TIM_Base_Init(&tim16));
     HAL_NVIC_EnableIRQ(TIM16_IRQn);
     TRY(HAL_TIM_Base_Start_IT(&tim16));

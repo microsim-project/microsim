@@ -134,7 +134,9 @@ fn a_vector_that_is_too_long_overflows() {
             assert_eq!(flags, if overflows { CCFF | ACEF } else { CCFF }, "{radius}, {angle}");
             if overflows {
                 assert_eq!(b.read(reg::ARCTAN), 0);
-                assert!(b.unreadable(reg::MOD).contains("after an overflow"));
+                b.mcu.sim.allow(FindingKind::UndefinedRegister);
+                assert_eq!(b.read(reg::MOD), 0);
+                assert_eq!(b.mcu.sim.findings()[0].kind, FindingKind::UndefinedRegister);
             }
         }
     }

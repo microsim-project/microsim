@@ -28,6 +28,7 @@
 #define LPTIM1_IRQHandler TIM6_LPTIM1_IRQHandler
 #define CONSOLE_PINS (GPIO_PIN_9 | GPIO_PIN_10)
 #define PLL_MULTIPLIER RCC_PLL_MUL3
+#define PCLK_DIVIDER RCC_HCLK_DIV2
 #ifdef PY32F040ExB
 // The E's reference has 2.5 V in place of 2.66 V, its RTC has no clock gate, and
 // TIM3 is its TIM15's internal trigger 1.
@@ -41,6 +42,14 @@
 #elif defined(PY32F072xB) || defined(PY32F072ExB)
 #define CONSOLE_PINS (GPIO_PIN_9 | GPIO_PIN_10)
 #define PLL_MULTIPLIER RCC_PLL_MUL2
+#elif defined(PY32F031x8)
+#define DMA_CHANNEL_MAP_I2C_TX DMA_CHANNEL_MAP_I2C1_TX
+#define DMA_CHANNEL_MAP_I2C_RX DMA_CHANNEL_MAP_I2C1_RX
+#define GPIO_AF6_I2C GPIO_AF6_I2C1
+#define __HAL_RCC_I2C_CLK_ENABLE __HAL_RCC_I2C1_CLK_ENABLE
+#define CONSOLE_PINS (GPIO_PIN_2 | GPIO_PIN_3)
+#define PLL_MULTIPLIER RCC_PLL_MUL3
+#define PCLK_DIVIDER RCC_HCLK_DIV1
 #else
 #define CONSOLE_PINS (GPIO_PIN_2 | GPIO_PIN_3)
 #endif

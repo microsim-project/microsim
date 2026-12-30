@@ -17,8 +17,8 @@ use microsim_parts::memory::{eeprom_24xx, w25q16jv};
 use microsim_proto::can::{Frame, Id};
 use microsim_proto::{can, i2c, spi, usb};
 use microsim_py32::{
-    Config, Description, Param, Standalone, py32f002a, py32f002b, py32f003, py32f030, py32f040,
-    py32f040_e, py32f072, py32f072_e,
+    Config, Description, Param, Standalone, py32f002a, py32f002b, py32f003, py32f030, py32f031,
+    py32f040, py32f040_e, py32f072, py32f072_e,
 };
 
 /// The other end of the console.
@@ -87,6 +87,14 @@ impl Board {
 
     fn f030(program: &str) -> Board {
         Board::new(py32f030::device(), &format!("py32f030-{program}"))
+    }
+
+    fn f031(program: &str) -> Board {
+        Board::f031_wired(program, &[])
+    }
+
+    fn f031_wired(program: &str, wires: &[[&str; 2]]) -> Board {
+        Board::wired(py32f031::device(), &format!("py32f031-{program}"), wires)
     }
 
     fn f040(program: &str) -> Board {
@@ -225,6 +233,11 @@ fn gpio_delays_and_external_interrupts() {
 }
 
 #[test]
+fn gpio_delays_and_external_interrupts_on_the_py32f031() {
+    edges_and_delays(Board::f031("gpio"));
+}
+
+#[test]
 fn gpio_delays_and_external_interrupts_on_the_py32f040() {
     edges_and_delays(Board::f040("gpio"));
 }
@@ -266,6 +279,11 @@ fn the_usart_echoes_polled_by_interrupt_and_by_dma() {
 }
 
 #[test]
+fn the_py32f031s_usart_echoes_polled_by_interrupt_and_by_dma() {
+    echo(Board::f031("uart"));
+}
+
+#[test]
 fn the_py32f040s_usart_echoes_polled_by_interrupt_and_by_dma() {
     echo(Board::f040("uart"));
 }
@@ -295,6 +313,11 @@ fn the_spi_works_a_flash_polled_by_interrupt_and_by_dma() {
 }
 
 #[test]
+fn the_py32f031s_spi_works_a_flash() {
+    work_a_flash(Board::f031("spi"));
+}
+
+#[test]
 fn the_py32f040s_spi_works_a_flash() {
     work_a_flash(Board::f040("spi"));
 }
@@ -319,6 +342,11 @@ fn work_a_flash(mut b: Board) {
 #[test]
 fn the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma() {
     work_an_eeprom(Board::f030("i2c"));
+}
+
+#[test]
+fn the_py32f031s_i2c_works_an_eeprom() {
+    work_an_eeprom(Board::f031("i2c"));
 }
 
 #[test]
@@ -353,6 +381,11 @@ fn a_target_answers_on_both_buses() {
     // SPE toggled, which the HAL does not do.
     b.mcu.sim.allow(FindingKind::Erratum);
     ask_a_target(b);
+}
+
+#[test]
+fn the_py32f031_answers_on_both_buses() {
+    ask_a_target(Board::f031("target"));
 }
 
 #[test]
@@ -414,12 +447,21 @@ fn ask_a_target(mut b: Board) {
     });
 }
 
-/// TIM1 at 48 MHz counts 1000 cycles, 250 of them high, and the complement
-/// follows each edge after a dead time of 48 cycles, 1 µs. TIM3 makes 1 kHz,
+/// TIM1 counts 1000 cycles, 250 of them high, and the complement follows each
+/// edge after a dead time of 1 µs. TIM3, or TIM2 on the PY32F031, makes 1 kHz,
 /// and TIM14 captures a wave of the bench's with a period of 700 µs.
 #[test]
 fn the_timers_make_and_measure_waves() {
-    let mut b = Board::f030("timers");
+    make_and_measure_waves(Board::f030("timers"), 48.0);
+}
+
+#[test]
+fn the_py32f031s_timers_make_and_measure_waves() {
+    make_and_measure_waves(Board::f031("timers"), 72.0);
+}
+
+#[track_caller]
+fn make_and_measure_waves(mut b: Board, mhz: f64) {
     let net = b.pin("PA4");
     let pa4 = b.drive(net, Drive::Low);
     let wave = move |cx: TaskCx| async move {
@@ -439,12 +481,12 @@ fn the_timers_make_and_measure_waves() {
     let start = Time::from_ms(15);
     let main = b.changes("PA8", start);
     let (period, width) = period_and_width(&main);
-    assert_near(period, 1_000.0 / 48.0, 0.001);
+    assert_near(period, 1_000.0 / mhz, 0.001);
     // The dead time shortens it.
-    assert_near(width, 250.0 / 48.0 - 1.0, 0.001);
+    assert_near(width, 250.0 / mhz - 1.0, 0.001);
     let (period, width) = period_and_width(&b.changes("PA7", start));
-    assert_near(period, 1_000.0 / 48.0, 0.001);
-    assert_near(width, 750.0 / 48.0 - 1.0, 0.001);
+    assert_near(period, 1_000.0 / mhz, 0.001);
+    assert_near(width, 750.0 / mhz - 1.0, 0.001);
     let (period, width) = period_and_width(&b.changes("PB4", start));
     assert_near(period, 1_000.0, 0.1);
     assert_near(width, 250.0, 0.1);
@@ -478,6 +520,11 @@ fn the_adc_and_a_comparator_measure_voltages() {
 #[test]
 fn stop_mode_ends_by_a_pin_the_lptim_and_the_rtc() {
     stop_and_wake(Board::f030("stop"));
+}
+
+#[test]
+fn the_py32f031s_stop_mode_ends_by_a_pin_the_lptim_and_the_rtc() {
+    stop_and_wake(Board::f031("stop"));
 }
 
 #[test]
@@ -518,6 +565,11 @@ fn stop_and_wake(mut b: Board) {
 #[test]
 fn the_flash_is_programmed_and_then_protected() {
     program_and_protect(Board::f030("storage"), 32);
+}
+
+#[test]
+fn the_py32f031s_flash_is_programmed_and_then_protected() {
+    program_and_protect(Board::f031("storage"), 32);
 }
 
 #[test]
@@ -687,9 +739,91 @@ fn measure_and_amplify(mut b: Board, vrefbuf: f64) {
     });
 }
 
+/// COMP1 compares with half of VCC, and VREFBUF is 2.5 V: PY32F031 Reference
+/// Manual V0.6 chapters 14 and 15.
+#[test]
+fn the_py32f031s_analogue_parts_measure_and_amplify() {
+    let mut b = Board::f031("measure");
+    b.supply("PA0", 0.825);
+    b.supply("PA4", 1.25);
+    b.supply("PB3", 2.0);
+    let ends = [b.pin("PB4"), b.pin("PA15")];
+    let mut wire = b.mcu.sim.build(b.bench);
+    wire.element_add(Element::Resistor { ends, resistance: Resistance::from_ohms(100) });
+    let net = b.pin("PA1");
+    let pa1 = b.drive(net, Drive::Low);
+    b.run(Time::from_ms(60), move |cx, mut console| async move {
+        for reference in [3.3, 2.5] {
+            for volts in [0.825, 1.25, 2.0, 0.825, 1.25, 2.0] {
+                let result = f64::from(console.number("adc").await);
+                assert_near(result, 4096.0 * volts / reference, 4.0);
+            }
+        }
+        console.expect("low").await;
+        cx.drive(pa1, Drive::High);
+        console.expect("high").await;
+    });
+}
+
+/// What one of the chip's peripherals sends another receives, the I2C at 1 MHz.
+#[test]
+fn the_py32f031s_spi_and_i2c_work_with_each_other() {
+    let wires = [
+        ["PA4", "PB12"],
+        ["PA5", "PB13"],
+        ["PA6", "PB14"],
+        ["PA7", "PB15"],
+        ["PB6", "PB10"],
+        ["PB7", "PB11"],
+    ];
+    let mut b = Board::f031_wired("pairs", &wires);
+    for name in ["PB6", "PB7"] {
+        let net = b.pin(name);
+        b.drive(net, Drive::PullUp);
+    }
+    b.run(Time::from_ms(40), |_, mut console| async move {
+        for line in ["spi", "written", "read", "done"] {
+            console.expect(line).await;
+        }
+    });
+    let rises: Vec<_> = b.changes("PB6", Time::ZERO).into_iter().step_by(2).collect();
+    let periods = rises.windows(2).map(|pair| us(pair[1].0 - pair[0].0));
+    assert_near(periods.fold(f64::MAX, f64::min), 1.0, 0.05);
+}
+
+/// The sine and the cosine of 30 degrees, and the arctangent by π and the
+/// modulus of (0.25, 0.25), which has the CORDIC's gain of 1 / 0.6072:
+/// PY32F031 Reference Manual V0.6 section 31.3.2.
+#[test]
+fn the_py32f031s_coprocessors_calculate() {
+    let mut b = Board::f031("maths");
+    // The HAL reads CORDIC_MOD after an overflow too, and nothing uses it.
+    b.mcu.sim.allow(FindingKind::UndefinedRegister);
+    b.run(Time::from_ms(30), |_, mut console| async move {
+        let modulus = 0.125_f64.sqrt() / 0.607_253;
+        for (name, value) in
+            [("sin", 0.5), ("cos", 0.75_f64.sqrt()), ("arctan", 0.25), ("mod", modulus)]
+        {
+            assert_near(f64::from(console.number(name).await), value * 1e6, 2.0);
+        }
+        console.expect("overflow").await;
+        assert_eq!(console.number("root").await, 1_000);
+        assert_eq!(console.number("root").await, 65_535);
+        for dividend in [1_000_000, 4_000_000_000] {
+            assert_eq!(console.number("quotient").await, dividend / 997);
+            assert_eq!(console.number("remainder").await, dividend % 997);
+        }
+    });
+}
+
 /// A dot of the display is lit while its COM and SEG are the whole voltage
 /// apart, both ways, and dark while a third of it: PY32F040 Reference Manual
 /// V0.2 figure 15-8.
+#[test]
+fn the_py32f031s_lcd_controller_lights_dots() {
+    light_dots(Board::f031("lcd"), ["PA9", "PA10", "PA11", "PA12"], ["PA8", "PB2"]);
+}
+
 #[test]
 fn the_py32f040s_lcd_controller_lights_dots() {
     light_dots(Board::f040("lcd"), ["PA9", "PA10", "PA11", "PA12"], ["PA8", "PC9"]);

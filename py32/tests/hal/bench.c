@@ -74,8 +74,8 @@ void setup_dma(DMA_HandleTypeDef *dma, DMA_Channel_TypeDef *channel, uint32_t di
 }
 #endif
 
-// 72 MHz from the PLL on the PY32F040, 48 MHz on others, or the HSI at 24 MHz
-// without a PLL.
+// 72 MHz from the PLL on the PY32F031 and the PY32F040, 48 MHz on others, or the
+// HSI at 24 MHz without a PLL.
 static void fastest(void) {
     RCC_OscInitTypeDef oscillator = {
         .OscillatorType = RCC_OSCILLATORTYPE_HSI,
@@ -100,9 +100,9 @@ static void fastest(void) {
         .AHBCLKDivider = RCC_SYSCLK_DIV1,
         .APB1CLKDivider = RCC_HCLK_DIV1,
     };
-#if defined(PY32F040xB) || defined(PY32F040ExB)
-    // PCLK at 36 MHz is the fastest that the I2C works at.
-    clock.APB1CLKDivider = RCC_HCLK_DIV2;
+#if defined(PY32F040xB) || defined(PY32F040ExB) || defined(PY32F031x8)
+    // PCLK at 36 MHz is the fastest that the PY32F040's I2C works at.
+    clock.APB1CLKDivider = PCLK_DIVIDER;
     clock.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
     TRY(HAL_RCC_ClockConfig(&clock, FLASH_LATENCY_2));
     EXPECT(HAL_RCC_GetSysClockFreq() == 72000000);
