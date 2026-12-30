@@ -1,0 +1,17 @@
+# The analog-to-digital converter, whose channels are all single ended, and
+# whose reference is VCC or an internal one. DS40002307A chapter 14.
+
+# Table 9-1.
+interrupts = ["ADC"]
+
+# Table 10-3: ADC0 to ADC3 are the input channels.
+signals = { "ADC{i}" = "in" }
+
+[register]
+ADC = { size = 16, reset = 0x0000, checked = true } # 14.12.3
+ADCSRA = { reset = 0x00, checked = true }           # 14.12.2
+# 14.12.4, and 13.2.1, as its ACME bit is the comparator's.
+ADCSRB = { reset = 0x00, checked = true }
+ADMUX = { reset = 0x00, checked = true }  # 14.12.1
+# 14.12.5, and 13.2.3, as AIN0D and AIN1D are the comparator's.
+DIDR0 = { reset = 0x00, checked = true }

@@ -74,24 +74,26 @@ pub(crate) enum Effect {
     Inert,
 }
 
-/// The fuses the models know, with their widths in bits.
-pub(crate) const KNOWN: [(&str, u8, Effect); 16] = [
-    ("CKSEL", 4, Effect::Needed),
-    ("SUT", 2, Effect::Needed),
-    ("CKDIV8", 1, Effect::Needed),
-    ("BOOTRST", 1, Effect::Optional),
-    ("BOOTSZ", 2, Effect::Optional),
-    ("RSTDISBL", 1, Effect::Optional),
-    ("CKOUT", 1, Effect::Unmodelled("the clock output on CLKO")),
-    ("WDTON", 1, Effect::Optional),
-    ("DWEN", 1, Effect::Unmodelled("debugWIRE")),
-    ("SELFPRGEN", 1, Effect::Optional),
-    ("JTAGEN", 1, Effect::Optional),
-    ("OCDEN", 1, Effect::Unmodelled("on-chip debugging")),
-    ("HWBE", 1, Effect::Optional),
-    ("SPIEN", 1, Effect::Inert),
-    ("EESAVE", 1, Effect::Inert),
-    ("BODLEVEL", 3, Effect::Optional),
+/// The fuses the models know, with the widths in bits that chips have them in.
+/// CKSEL and BODLEVEL have two bits on the ATtiny13A (DS40002307A tables 17-3
+/// and 17-4).
+pub(crate) const KNOWN: [(&str, &[u8], Effect); 16] = [
+    ("CKSEL", &[2, 4], Effect::Needed),
+    ("SUT", &[2], Effect::Needed),
+    ("CKDIV8", &[1], Effect::Needed),
+    ("BOOTRST", &[1], Effect::Optional),
+    ("BOOTSZ", &[2], Effect::Optional),
+    ("RSTDISBL", &[1], Effect::Optional),
+    ("CKOUT", &[1], Effect::Unmodelled("the clock output on CLKO")),
+    ("WDTON", &[1], Effect::Optional),
+    ("DWEN", &[1], Effect::Unmodelled("debugWIRE")),
+    ("SELFPRGEN", &[1], Effect::Optional),
+    ("JTAGEN", &[1], Effect::Optional),
+    ("OCDEN", &[1], Effect::Unmodelled("on-chip debugging")),
+    ("HWBE", &[1], Effect::Optional),
+    ("SPIEN", &[1], Effect::Inert),
+    ("EESAVE", &[1], Effect::Inert),
+    ("BODLEVEL", &[2, 3], Effect::Optional),
 ];
 
 /// Where a fuse is: the index of its byte, and its field.
@@ -116,6 +118,13 @@ pub(crate) fn value(device: &Device, bytes: &[u8], name: &str) -> u8 {
     (bytes[index] & field.mask()) >> field.bit
 }
 
+/// The fuse `name` with `value`, as the datasheets write them, such as `"CKSEL
+/// = 0010"`.
+pub(crate) fn setting(device: &Device, name: &str, value: u8) -> String {
+    let width = find(device, name).map_or(0, |(_, field)| usize::from(field.width));
+    format!("{name} = {value:0width$b}")
+}
+
 /// Whether the fuse bit `name` is programmed in the fuse bytes `bytes`. A
 /// fuse the device does not have is not.
 pub(crate) fn programmed(device: &Device, bytes: &[u8], name: &str) -> bool {
@@ -129,6 +138,12 @@ pub(crate) enum Source {
     External,
     /// The calibrated internal RC oscillator.
     Rc,
+    /// The calibrated internal RC oscillator of a chip where it runs at 9.6
+    /// MHz: DS40002307A section 6.2.2.
+    Rc9600k,
+    /// The same, divided by 2: "the only difference between 4.8 MHz and 9.6 MHz
+    /// mode is an internal clock divider".
+    Rc4800k,
     /// The PLL on the calibrated internal RC oscillator, divided by 4:
     /// doc2586Q section 6.2.2.
     Pll,
@@ -171,6 +186,25 @@ pub(crate) struct Clocks {
 }
 
 impl Clocks {
+    /// The nominal frequency of the RC oscillator, in hertz.
+    pub fn rc_hz(&self) -> u64 {
+        if self.sources.contains(&Source::Rc9600k) { FAST_RC_HZ } else { RC_HZ }
+    }
+
+    /// Whether a value of CKSEL selects a crystal oscillator.
+    pub fn has_crystal(&self) -> bool {
+        self.sources.iter().any(|source| {
+            matches!(
+                source,
+                Source::LowFrequencyCrystal
+                    | Source::LowFrequencyCrystalBySut
+                    | Source::FullSwingCrystal
+                    | Source::LowPowerCrystal
+                    | Source::Crystal
+            )
+        })
+    }
+
     /// Whether a value of CKSEL selects the RC oscillator at 6.4 MHz.
     pub fn has_attiny15(&self) -> bool {
         self.sources.contains(&Source::Attiny15)
@@ -183,6 +217,8 @@ impl Source {
         Some(match name {
             "external" => Source::External,
             "rc" => Source::Rc,
+            "rc_9600k" => Source::Rc9600k,
+            "rc_4800k" => Source::Rc4800k,
             "pll" => Source::Pll,
             "attiny15" => Source::Attiny15,
             "rc_128k" => Source::Rc128k,
@@ -292,6 +328,9 @@ impl SystemClock {
 /// parameter fRC of its description.
 pub const RC_HZ: u64 = 8_000_000;
 
+/// That of a chip that has it at 9.6 MHz, DS40002307A section 6.2.2.
+pub const FAST_RC_HZ: u64 = 9_600_000;
+
 /// The frequency the low-frequency crystal oscillator is made for,
 /// DS40002061B section 9.5.
 pub const WATCH_CRYSTAL_HZ: u64 = 32_768;
@@ -314,8 +353,11 @@ pub(crate) fn clock_source(
     let cksel = value(device, bytes, "CKSEL");
     Ok(match device.clocks.sources[usize::from(cksel)] {
         Source::External => Selected::External { max_hz: device.clocks.external_max_hz },
-        Source::Reserved => return Err(format!("CKSEL = {cksel:04b} is reserved")),
-        Source::Rc => Selected::Internal(rc),
+        Source::Reserved => {
+            return Err(format!("{} is reserved", setting(device, "CKSEL", cksel)));
+        }
+        Source::Rc | Source::Rc9600k => Selected::Internal(rc),
+        Source::Rc4800k => Selected::Internal(rc.derived(FAST_RC_HZ / 2)),
         Source::Pll => Selected::Internal(rc.derived(fast_pll::SYSTEM_HZ)),
         Source::Attiny15 => {
             return Err(format!(
@@ -365,9 +407,13 @@ pub(crate) fn clock_pins(device: &Device, bytes: &[u8]) -> [bool; 2] {
         | Source::LowPowerCrystal
         | Source::Crystal => [true, true],
         Source::External => [true, false],
-        Source::Rc | Source::Pll | Source::Attiny15 | Source::Rc128k | Source::Reserved => {
-            [false, false]
-        }
+        Source::Rc
+        | Source::Rc9600k
+        | Source::Rc4800k
+        | Source::Pll
+        | Source::Attiny15
+        | Source::Rc128k
+        | Source::Reserved => [false, false],
     }
 }
 
@@ -476,7 +522,8 @@ pub(crate) fn delay(
     watchdog_hz: u64,
 ) -> Result<Delay, String> {
     let (cksel, sut) = (value(device, bytes, "CKSEL"), value(device, bytes, "SUT"));
-    let reserved = || Err(format!("SUT = {sut:02b} is reserved for CKSEL = {cksel:04b}"));
+    let selected = setting(device, "CKSEL", cksel);
+    let reserved = || Err(format!("SUT = {sut:02b} is reserved for {selected}"));
     let by_sut = |ck| match sut {
         0b00 => Ok((ck, NO_TIME_OUT)),
         0b01 => Ok((ck, SHORT_TIME_OUT)),
@@ -487,8 +534,11 @@ pub(crate) fn delay(
     let (ck, time_out) = match source {
         // DS40002061B tables 9-16, 9-12 and 9-14, Atmel-7766J tables 6-9 and
         // 6-8, and DS40002211A tables 10-14, 10-10 and 10-12: the external
-        // clock and the internal oscillators.
-        Source::External | Source::Rc | Source::Rc128k => by_sut(14)?,
+        // clock and the internal oscillators. DS40002307A tables 6-3, 6-5 and
+        // 6-6 have the same.
+        Source::External | Source::Rc | Source::Rc9600k | Source::Rc4800k | Source::Rc128k => {
+            by_sut(14)?
+        }
         // Doc2586Q table 6-5, by SUT only from power-down.
         Source::Pll => (0, SHORT_TIME_OUT),
         // DS40002061B table 9-9, Atmel-7766J table 6-6 and DS40002211A table
@@ -513,14 +563,15 @@ pub(crate) fn delay(
             }
         }
         Source::Attiny15 | Source::Reserved => {
-            return Err(format!("CKSEL = {cksel:04b} runs no chip"));
+            return Err(format!("{selected} runs no chip"));
         }
     };
     // DS40002061B tables 9-12 and 9-14, note 1, and DS40002269A tables 6-5 and
     // 6-6: "If the RSTDISBL fuse is
     // programmed, this start-up time will be increased to 14CK + 4.1ms". A
     // longer one stays: it is not increased by shortening it.
-    let internal = matches!(source, Source::Rc | Source::Rc128k);
+    let internal =
+        matches!(source, Source::Rc | Source::Rc9600k | Source::Rc4800k | Source::Rc128k);
     let time_out = if internal && programmed(device, bytes, "RSTDISBL") {
         time_out.max(SHORT_TIME_OUT)
     } else {
@@ -548,8 +599,8 @@ pub(crate) fn start_up(clocks: &Clocks, cksel: u8, sut: u8) -> StartUp {
     match clocks.sources[usize::from(cksel)] {
         // DS40002061B tables 9-16, 9-12 and 9-14, Atmel-7766J tables 6-9 and
         // 6-8, DS40002211A tables 10-14, 10-10 and 10-12, and Atmel-7799E
-        // tables 8-8 and 8-7.
-        Source::External | Source::Rc | Source::Rc128k => {
+        // tables 8-8 and 8-7. DS40002307A tables 6-3, 6-5 and 6-6.
+        Source::External | Source::Rc | Source::Rc9600k | Source::Rc4800k | Source::Rc128k => {
             StartUp { ck: 6, time_out: 0, crystal: false }
         }
         // Doc2586Q table 6-5.

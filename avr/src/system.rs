@@ -4,7 +4,8 @@
 //! The ATtiny24A, 44A and 84A have no SMCR and no EICRA. Their MCUCR has the
 //! sleep mode, in other places than SMCR, and the sense control of INT0, of
 //! which the model tells the external interrupts (`exint.rs`). [`Control`] says
-//! where MCUCR has its bits.
+//! where MCUCR has its bits. The ATtiny13A is like them, but has the bits of
+//! the brown-out detector in a register of its own, BODCR.
 //!
 //! On a chip with a JTAG interface, MCUCR has JTD, which disables it. The
 //! model drives a net of the chip's own high while the interface is enabled
@@ -44,7 +45,15 @@ const SMCR_MODE: u8 = 0b1110;
 pub(crate) const SMCR_REGISTER: ModelledRegister =
     ModelledRegister { name: "SMCR", bytes: &[SMCR], reset: Some(0) };
 
-/// How long a chip whose MCUCR has BODS takes to wake with the brown-out
+/// BODCR, DS40002307A section 7.5.1, which has BODS and BODSE on a chip whose
+/// MCUCR does not. The ATmega328P has none, and another register that the model
+/// does not have at this address.
+const BODCR: u16 = 0x50;
+/// BODCR, on a chip that has it.
+pub(crate) const BODCR_REGISTER: ModelledRegister =
+    ModelledRegister { name: "BODCR", bytes: &[BODCR], reset: Some(0) };
+
+/// How long a chip with BODS takes to wake with the brown-out
 /// detector off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BodWakeUp {
@@ -65,6 +74,8 @@ pub(crate) struct Control {
     /// BODS and BODSE.
     bods: u8,
     bodse: u8,
+    /// Whether BODCR has those two, and not MCUCR.
+    has_bodcr: bool,
     bod_wake_up: BodWakeUp,
     /// Whether it has IVSEL and IVCE.
     has_ivsel: bool,
@@ -82,7 +93,17 @@ impl Control {
     pub fn atmega(bod_sleep: Option<BodWakeUp>) -> Control {
         let (bods, bodse) = if bod_sleep.is_some() { (MCUCR_BODS, MCUCR_BODSE) } else { (0, 0) };
         let bod_wake_up = bod_sleep.unwrap_or(BodWakeUp::Fixed);
-        Control { pud: MCUCR_PUD, bods, bodse, bod_wake_up, has_ivsel: true, se: 0, sm: 0, isc: 0 }
+        Control {
+            pud: MCUCR_PUD,
+            bods,
+            bodse,
+            has_bodcr: false,
+            bod_wake_up,
+            has_ivsel: true,
+            se: 0,
+            sm: 0,
+            isc: 0,
+        }
     }
 
     /// The MCUCR of a chip without SMCR, with BODS and BODSE if it has a
@@ -95,12 +116,20 @@ impl Control {
             pud: 1 << 6,
             bods,
             bodse,
+            has_bodcr: false,
             bod_wake_up,
             has_ivsel: false,
             se: 1 << 5,
             sm: 3,
             isc: 0b11,
         }
+    }
+
+    /// The MCUCR of the ATtiny13A, whose BODS and BODSE are in BODCR:
+    /// DS40002307A sections 7.5.1, 7.5.2, 9.3.1 and 10.4.1.
+    pub fn attiny_with_bodcr() -> Control {
+        let (bods, bodse) = (1 << 1, 1 << 0);
+        Control { bods, bodse, has_bodcr: true, ..Control::attiny(None) }
     }
 
     /// Whether MCUCR has the sleep mode.
@@ -592,7 +621,16 @@ impl System {
         }
     }
 
-    /// Write MCUCR's BODS and BODSE bits: `value` is what is written to MCUCR.
+    /// BODS and BODSE as MCUCR or BODCR reads them in the cycle `cycle`.
+    fn bods_read(&self, cycle: u64) -> u8 {
+        let bit = |until: Option<u64>, bit| {
+            if until.is_some_and(|until| cycle < until) { bit } else { 0 }
+        };
+        bit(self.bodse_until, self.control.bodse) | bit(self.bods_until, self.control.bods)
+    }
+
+    /// Write BODS and BODSE: `value` is what is written to MCUCR, or to BODCR
+    /// on a chip that has it.
     ///
     /// The datasheet does not say what the writes do that fault. Microchip's
     /// core takes BODSE alone for both bits, and ignores the end of the
@@ -602,14 +640,30 @@ impl System {
         if bods == 0 {
             return Ok(());
         }
-        let undefined = |what| Err(PeripheralFault::Undefined { what });
+        let undefined = |[mcucr, bodcr]: [&'static str; 2]| {
+            let what = if self.control.has_bodcr { bodcr } else { mcucr };
+            Err(PeripheralFault::Undefined { what })
+        };
         let armed = self.bodse_until.is_some_and(|until| cycle <= until);
         if self.bods_until.is_some_and(|until| cycle <= until) {
-            return undefined("a write of MCUCR while BODS is set");
+            return undefined([
+                "a write of MCUCR while BODS is set",
+                "a write of BODCR while BODS is set",
+            ]);
         }
         match (value & bods != 0, value & bodse != 0) {
-            (_, true) if armed => return undefined("a write of BODSE while it is set (MCUCR)"),
-            (false, true) => return undefined("a write of BODSE without BODS (MCUCR)"),
+            (_, true) if armed => {
+                return undefined([
+                    "a write of BODSE while it is set (MCUCR)",
+                    "a write of BODSE while it is set (BODCR)",
+                ]);
+            }
+            (false, true) => {
+                return undefined([
+                    "a write of BODSE without BODS (MCUCR)",
+                    "a write of BODSE without BODS (BODCR)",
+                ]);
+            }
             (true, true) => self.bodse_until = Some(cycle + BODSE_CYCLES),
             (bods, false) => {
                 self.bodse_until = None;
@@ -780,15 +834,11 @@ impl MemoryMapped for System {
             SMCR => self.smcr,
             MCUSR => self.mcusr,
             MCUCR => {
-                let timed = [
-                    (self.ivce_until, MCUCR_IVCE),
-                    (self.bodse_until, self.control.bodse),
-                    (self.bods_until, self.control.bods),
-                ];
-                let set = |until: Option<u64>| until.is_some_and(|until| cx.cycle < until);
-                let timed = timed.iter().filter(|&&(until, _)| set(until));
-                timed.fold(self.mcucr, |mcucr, (_, bit)| mcucr | bit)
+                let bods = if self.control.has_bodcr { 0 } else { self.bods_read(cx.cycle) };
+                let ivce = self.ivce_until.is_some_and(|until| cx.cycle < until);
+                self.mcucr | bods | if ivce { MCUCR_IVCE } else { 0 }
             }
+            BODCR => self.bods_read(cx.cycle),
             CLKPR => {
                 let armed = self.clkpce_until.is_some_and(|until| cx.cycle < until);
                 self.clkps | if armed { CLKPR_CLKPCE } else { 0 }
@@ -837,12 +887,15 @@ impl MemoryMapped for System {
                 self.share_wdrf(cx);
             }
             MCUCR => {
-                self.bods_write(value, cx.cycle)?;
+                if !self.control.has_bodcr {
+                    self.bods_write(value, cx.cycle)?;
+                }
                 self.vector_select_write(value, cx)?;
                 self.jtd_write(value & MCUCR_JTD != 0, cx);
                 self.pud_set(value & self.control.pud != 0, cx);
                 self.plain_write(value, cx);
             }
+            BODCR => self.bods_write(value, cx.cycle)?,
             CLKPR => self.clkpr_write(value, cx)?,
             OSCCAL if self.osccal == Some(value) => {}
             OSCCAL => {

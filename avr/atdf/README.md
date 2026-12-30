@@ -2,14 +2,14 @@
 
 Microchip's descriptions of the ATmega328P, 168P, 32U4, 2560 and 16U2, copied
 unchanged from the Microchip ATmega_DFP pack, version 3.6.299, and those of the
-ATtiny24A, 44A, 84A, 25, 45 and 85 from the ATtiny_DFP pack, version 3.4.278. All
-are under the licence in `LICENSE.txt` (Apache-2.0).
+ATtiny13A, 24A, 44A, 84A, 25, 45 and 85 from the ATtiny_DFP pack, version
+3.4.278. All are under the licence in `LICENSE.txt` (Apache-2.0).
 
 The crate builds its chips from its own descriptions in `chips`. These files
 are witnesses: `tests/atmega48_description.rs`,
 `tests/atmega16u4_description.rs`, `tests/atmega640_description.rs`,
-`tests/atmega8u2_description.rs`, `tests/attiny24a_description.rs` and
-`tests/attiny25_description.rs` check the descriptions against them, and list
+`tests/atmega8u2_description.rs`, `tests/attiny13a_description.rs`,
+`tests/attiny24a_description.rs` and `tests/attiny25_description.rs` check the descriptions against them, and list
 every difference with the section of the datasheet that decides it.
 
 They are copies so that the tests run without the `resources` submodule. A

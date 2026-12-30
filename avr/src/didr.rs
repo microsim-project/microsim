@@ -31,6 +31,8 @@
 //! section 17.13.5 has it "always read as zero", and tables 10-4 and 10-5 have
 //! DIEOV be ADCnD, which would disable the input of every pin with a pin change
 //! interrupt alone, and so has likely lost a bar. It is a fault on them.
+//! DS40002307A section 14.12.5 and tables 10-4 and 10-5 have the ATtiny13A so
+//! too.
 // TODO: measure on an ATmega16U2, and on an ATtiny85, what the input reads with
 // both.
 

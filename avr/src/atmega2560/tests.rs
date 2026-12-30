@@ -199,7 +199,10 @@ fn reset_is_a_pin_of_its_own() {
 /// Sections 2.3.15 and 2.3.16: XTAL1 and XTAL2 are pins of their own.
 #[test]
 fn xtal1_and_xtal2_are_pins_of_their_own() {
-    assert_eq!(device().xtal, [SignalPin::Dedicated; 2]);
+    assert_eq!(
+        (device().xtal1, device().xtal2),
+        (SignalPin::Dedicated, Some(SignalPin::Dedicated))
+    );
     let mcu = board().build().unwrap();
     let names = ["XTAL1", "XTAL2"].map(|pin| mcu.nets().name(mcu.pad(pin).unwrap()));
     assert_eq!(names, ["XTAL1", "XTAL2"]);

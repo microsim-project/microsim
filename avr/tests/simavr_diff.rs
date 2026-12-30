@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use microsim_asm::avr_asm;
 use microsim_avr::atmega328p::{Config, Standalone, device};
 use microsim_avr::{
-    Device, atmega2560, attiny24a, attiny25, attiny44a, attiny45, attiny84a, attiny85,
+    Device, atmega2560, attiny13a, attiny24a, attiny25, attiny44a, attiny45, attiny84a, attiny85,
 };
 use microsim_loader::{EM_AVR, elf_parse};
 
@@ -116,7 +116,8 @@ fn compare_on(chip: &str, mut mcu: Standalone, firmware: &Path, max_steps: u64) 
     let start = u16::from_le_bytes([header[0], header[1]]);
     let mut ram = vec![0u8; usize::from(u16::from_le_bytes([header[2], header[3]]))];
     trace.read_exact(&mut ram).unwrap();
-    for (addr, &want) in (start..).zip(&ram) {
+    // simavr's ATtiny13 has its RAM start at 1, with the registers in it.
+    for (addr, &want) in (start..).zip(&ram).skip_while(|&(addr, _)| addr < 0x60) {
         assert_eq!(
             mcu.mem.peek(addr),
             Some(want),
@@ -404,6 +405,15 @@ impl Safe {
         Safe { data: 0x0100..0x0160, stack: 0x00C0, ..Safe::attiny85() }
     }
 
+    /// On the ATtiny13A, which has no GPIOR0 to GPIOR2, without LDS and STS as
+    /// on the ATtiny24A.
+    fn attiny13a() -> Safe {
+        // IN of SREG. An OUT of it does not reach the flags of simavr's
+        // ATtiny13, which takes all of its registers for RAM.
+        let forms = [SAFE_FORMS, &io_forms(0x3F)[..1]];
+        Safe { forms: forms.concat(), stack: 0x0090, sph: false, ..Safe::attiny24a() }
+    }
+
     /// On the ATtiny25, without LDS and STS as on the ATtiny24A.
     fn attiny25() -> Safe {
         let forms = [
@@ -573,6 +583,14 @@ fn random_instruction_streams_run_on_the_attiny45_as_on_simavr() {
 fn random_instruction_streams_run_on_the_attiny25_as_on_simavr() {
     let board = || attiny_board(attiny25::device());
     random_programs_compare("attiny25", board, &Safe::attiny25(), 480, 850);
+}
+
+/// The programs fit the 512 words of the ATtiny13A.
+#[test]
+#[ignore = "needs the simavr tracer"]
+fn random_instruction_streams_run_on_the_attiny13a_as_on_simavr() {
+    let board = || attiny_board(attiny13a::device());
+    random_programs_compare("attiny13", board, &Safe::attiny13a(), 960, 380);
 }
 
 /// An ATmega328P on a 16 MHz crystal, undivided: the full swing crystal

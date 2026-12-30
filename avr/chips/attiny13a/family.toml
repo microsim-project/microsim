@@ -1,0 +1,24 @@
+# The ATtiny13A. DS40002307A.
+
+# Chapter 5: program memory, data memory and EEPROM are separate spaces.
+spaces = ["prog", "data", "eeprom"]
+registers_in = "data"
+
+# Section 5.2 and figure 5-2: data memory is 8 bits wide. A 16-bit register is
+# two bytes, each accessed on its own.
+register_size = 8
+widths = [8]
+
+# Table 9-1 counts vectors from 1, for RESET.
+interrupt_base = 1
+
+# The sleep modes that only some interrupts wake the chip from, by the rows of
+# table 7-1. Every interrupt wakes it from idle mode. "adc" is ADC noise
+# reduction and "down" power-down.
+sleep_modes = ["adc", "down"]
+
+# Sections 10.4.2 to 10.4.4: PORTB, DDRB and PINB.
+port = "PORT{port}"
+
+# Section 14.12.3 names a 16-bit register's bytes ADCL and ADCH.
+byte_names = ["L", "H"]

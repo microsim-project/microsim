@@ -57,6 +57,10 @@
 //! - a loss of the supply during a write
 //! - a sleep mode that stops the main clock during a write
 //!
+//! On the ATtiny13A "writing the EEPROM at VCC below 1.9V might fail"
+//! (DS80000857A section 2.2.1), so a write that starts there is a finding, and
+//! goes on.
+//!
 //! # The interrupt
 //!
 //! The EEPROM Ready interrupt "generates a constant interrupt when EEPE is
@@ -67,10 +71,11 @@
 //! [`Eeprom::contents_mut`].
 // TODO: confirm the read's timing on hardware, and when EEMPE clears.
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::sim::net::Rails;
 use microsim_core::sim::{Time, first};
+use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use crate::Shared;
 use crate::layout::{Layout, ModelledRegister};
@@ -151,6 +156,9 @@ pub struct Eeprom {
     cleared_at: u64,
     /// The supply was lost during a write.
     cut_short: bool,
+    /// The supply, and the lowest voltage of it at which a write is sure to
+    /// work, where that is above the chip's own.
+    least: Option<(Rails, f64)>,
     times: Times,
     layout: Layout,
     vector: u32,
@@ -193,11 +201,15 @@ pub(crate) async fn until_time<R: Registers>(cx: &Cx<R>, end: Time) {
 impl Eeprom {
     /// The registers the model implements. EEAR has no value until it is
     /// written: reading it before is a fault.
-    pub(crate) const REGISTERS: [ModelledRegister; 3] = [
-        ModelledRegister { name: "EEAR", bytes: &[EEARL, EEARH], reset: None },
-        ModelledRegister { name: "EEDR", bytes: &[EEDR], reset: Some(0) },
-        ModelledRegister { name: "EECR", bytes: &[EECR], reset: Some(0) },
-    ];
+    pub(crate) const EEAR: ModelledRegister =
+        ModelledRegister { name: "EEAR", bytes: &[EEARL, EEARH], reset: None };
+    /// In place of [`Eeprom::EEAR`] on a chip without EEARH.
+    pub(crate) const EEARL: ModelledRegister =
+        ModelledRegister { name: "EEARL", bytes: &[EEARL], reset: None };
+    pub(crate) const EEDR: ModelledRegister =
+        ModelledRegister { name: "EEDR", bytes: &[EEDR], reset: Some(0) };
+    pub(crate) const EECR: ModelledRegister =
+        ModelledRegister { name: "EECR", bytes: &[EECR], reset: Some(0) };
 
     /// An erased EEPROM of `size` bytes, a power of two that EEAR's 16 bits
     /// address, with its registers where a device has them, the EEPROM Ready
@@ -217,6 +229,7 @@ impl Eeprom {
             writing: None,
             cleared_at: 0,
             cut_short: false,
+            least: None,
             times,
             layout,
             vector,
@@ -232,6 +245,13 @@ impl Eeprom {
         let size = self.contents.len();
         assert_eq!(bits & self.mask(), self.mask(), "EEAR bits {bits:#x} for {size} bytes");
         self.eear_bits = bits;
+        self
+    }
+
+    /// The same, with a write that starts below `volts` between `rails` a
+    /// finding.
+    pub(crate) fn with_least_voltage(mut self, rails: Rails, volts: f64) -> Self {
+        self.least = Some((rails, volts));
         self
     }
 
@@ -342,6 +362,14 @@ impl Eeprom {
             0b10 => (self.eedr & old, self.times.write),
             _ => return undefined("an EEPROM write with the reserved mode of EEPM"),
         };
+        if let Some((rails, least)) = self.least {
+            let volts = cx.nets.voltage(rails.vcc, rails.gnd);
+            if volts.is_some_and(|volts| volts < least) {
+                let by = "an EEPROM write at a voltage at which it might fail";
+                let (kind, time) = (FindingKind::SupplyRange, cx.time());
+                cx.report(Finding { kind, net: Some(rails.vcc), time, by, component: () });
+            }
+        }
         self.writing = Some(Write { address, byte, end: cx.time() + time });
         let shared = cx.shared_mut::<Shared>();
         shared.eeprom_busy = true;

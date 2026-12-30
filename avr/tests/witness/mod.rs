@@ -288,6 +288,7 @@ fn package_name(atdf: &str) -> &str {
         "PDIP14" => "14P3",
         "PDIP8" => "8P3",
         "SOIC8" => "8S2",
+        "MLF10" => "10M1",
         "TSSOP8" => "8X",
         "UFBGA16" => "15CC1",
         "QFN20" | "MLF20" => "20M1",

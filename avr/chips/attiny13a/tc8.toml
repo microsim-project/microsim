@@ -1,0 +1,21 @@
+# The 8-bit Timer/Counter0 with PWM. DS40002307A chapter 11.
+
+# Table 9-1: TIM0_COMPA, TIM0_COMPB and TIM0_OVF.
+interrupts = ["COMPA", "COMPB", "OVF"]
+
+# Table 10-3: OCA and OCB are the datasheet's OC0A and OC0B, the compare match
+# outputs, and T its T0, the external counter input.
+signals = { OCA = "out", OCB = "out", T = "in" }
+
+[register]
+"TCCR{n}A" = { reset = 0x00, checked = true } # 11.9.1
+"TCCR{n}B" = { reset = 0x00, checked = true } # 11.9.2
+"TCNT{n}" = { reset = 0x00, checked = true }  # 11.9.3
+"OCR{n}A" = { reset = 0x00, checked = true }  # 11.9.4
+"OCR{n}B" = { reset = 0x00, checked = true }  # 11.9.5
+# 11.9.6 and 11.9.7: the flags and their masks are a bit higher than on other
+# chips.
+"TIMSK{n}" = { reset = 0x00, fields = { OCIE0B = 3, OCIE0A = 2, TOIE0 = 1 }, checked = true }
+"TIFR{n}" = { reset = 0x00, fields = { OCF0B = 3, OCF0A = 2, TOV0 = 1 }, checked = true }
+# 12.4.1: the resets of the prescaler, which no other timer uses.
+GTCCR = { reset = 0x00, fields = { TSM = 7, PSR10 = 0 }, checked = true }

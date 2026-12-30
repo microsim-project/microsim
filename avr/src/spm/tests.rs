@@ -11,6 +11,7 @@ use crate::atmega2560::device;
 use crate::chip::{Avr, Image, Standalone, Stop};
 use crate::testing::{Board, elf_flash, elf_load_for, in_peripheral, in_u1, run_to_halt};
 
+mod attiny13;
 mod one_section;
 mod pages_of_64_words;
 

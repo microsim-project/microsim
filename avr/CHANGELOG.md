@@ -11,6 +11,9 @@ What changes for users of `microsim-avr`.
   its part's, such as `ATmega328P-PU`, not `ATmega328P`.
 - Breaking: the module `mega` is `chip`, and its trait `Mega` is `Avr`.
 - Needs Rust 1.95 or later. It was 1.91.
+- Adds the ATtiny13A, in `attiny13a`, with its port, external interrupts, EEPROM,
+  Timer/Counter0, watchdog, ADC, analog comparator and self-programming. A write
+  of its EEPROM below 1.9 V, which its errata say might fail, is a finding.
 - Adds the ATtiny24A, ATtiny44A and ATtiny84A, in `attiny24a`, `attiny44a` and
   `attiny84a`, with their ports, external interrupts, EEPROM, Timer/Counter0 and
   1, watchdog, ADC, analog comparator, USI and self-programming.
@@ -22,9 +25,9 @@ What changes for users of `microsim-avr`.
   none.
 - Breaking: `cpu::Config` has `long_jumps`, whether the core has JMP and CALL, and
   `sph`, whether the stack pointer has a high byte.
-- `Device::new` takes chips without a boot loader section, and four more
-  clock sources in `cksel`: `crystal`, `low_frequency_crystal_by_sut`, `pll`, and
-  `attiny15`, which is refused as not modelled.
+- `Device::new` takes chips without a boot loader section, and six more clock
+  sources in `cksel`: `crystal`, `low_frequency_crystal_by_sut`, `pll`,
+  `rc_4800k`, `rc_9600k`, and `attiny15`, which is refused as not modelled.
 - `Config::fuse` and `fuse_set` also set a whole fuse byte, by the names `LOW`,
   `HIGH` and `EXTENDED`, and `fuse_value` reads one.
 - The USART sends and receives all its asynchronous frame formats: 5 to 9 data

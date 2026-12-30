@@ -257,6 +257,10 @@ impl ClockSwitch {
             Source::Rc128k => Err(PeripheralFault::Undefined {
                 what: "the clock switch with the 128 kHz oscillator (CLKSEL0)",
             }),
+            // Only the ATtiny13A has these, and it has no clock switch.
+            Source::Rc9600k | Source::Rc4800k => Err(PeripheralFault::Undefined {
+                what: "the clock switch with the 9.6 MHz or 4.8 MHz oscillator (CLKSEL0)",
+            }),
             Source::Attiny15 | Source::Reserved => {
                 unreachable!("the fuses select no reserved clock source")
             }

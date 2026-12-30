@@ -112,6 +112,9 @@
 //!   has a time for "write Lock bits by SPM", but nothing says how.
 //! - SPMEN with a combination of the other bits faults, as the datasheet does
 //!   not say what it does.
+//! - On the ATtiny13A such a combination "will have no effect" (DS40002307A
+//!   section 16.9.1). One with CTPB faults, as the bit's description has it
+//!   clear the buffer. There is no RSIG, and a one written to its bit faults.
 //! - An LPM reads the row "within three CPU cycles" (section 18.6.1). One in
 //!   the next cycles faults, as no measurement says where the window ends.
 //!
@@ -246,7 +249,10 @@ pub enum Sections {
         vector: u32,
     },
     /// One, which halts the CPU while it is erased or written.
-    One,
+    One {
+        /// Whether SPMCSR has RSIG.
+        has_rsig: bool,
+    },
 }
 
 impl Sections {
@@ -254,7 +260,7 @@ impl Sections {
     pub fn rww_words(self) -> u32 {
         match self {
             Sections::Two { rww_words, .. } => rww_words,
-            Sections::One => 0,
+            Sections::One { .. } => 0,
         }
     }
 }
@@ -439,14 +445,14 @@ impl Regs {
         };
         let window = match self.flash.sections {
             Sections::Two { .. } => READ_WINDOW,
-            Sections::One => ONE_READ_WINDOW,
+            Sections::One { .. } => ONE_READ_WINDOW,
         };
         if cycle <= from + window {
             Ok(Some(row))
         } else if cycle <= from + window + UNMEASURED {
             Err(match self.flash.sections {
                 Sections::Two { .. } => UNMEASURED_READ,
-                Sections::One => LATE_READ,
+                Sections::One { .. } => LATE_READ,
             })
         } else {
             Ok(None)
@@ -488,12 +494,27 @@ impl Regs {
         self.expire(cx.cycle);
         self.spmie_before = self.spmie(cx.cycle);
         self.written_at = cx.cycle;
-        let one = self.flash.sections == Sections::One;
+        let one = matches!(self.flash.sections, Sections::One { .. });
+        let has_rsig = !matches!(self.flash.sections, Sections::One { has_rsig: false });
         self.spmie = value & SPMIE != 0 && !one;
         let bits = value & !(SPMIE | RWWSB);
         self.reading = None;
         if one && !cx.shared::<Shared>().eeprom_busy {
-            if bits & SPMEN != 0 && !COMMANDS.contains(&bits) {
+            if !has_rsig && bits & SIGRD != 0 {
+                return Err(PeripheralFault::Undefined {
+                    what: "a write of a reserved bit of SPMCSR",
+                });
+            }
+            // DS40002307A section 16.9.1: "Writing any other combination than
+            // "10001", "01001", "00101", "00011" or "00001" in the lower five
+            // bits will have no effect." But it also has a write of CTPB clear
+            // the buffer, without a condition.
+            if !has_rsig && bits & RWWSRE != 0 && bits != ENABLE_RWW {
+                return Err(PeripheralFault::Undefined {
+                    what: "a write of SPMCSR with CTPB and not SELFPRGEN alone",
+                });
+            }
+            if has_rsig && bits & SPMEN != 0 && !COMMANDS.contains(&bits) {
                 return Err(PeripheralFault::Undefined {
                     what: "a write of SPMCSR with SPMEN and more than one command",
                 });
@@ -537,13 +558,13 @@ impl Regs {
         let word = z / 2 % self.flash.words;
         let page = word / self.flash.page_words;
         match (armed.bits, self.flash.sections) {
-            (LOCK | SIGNATURE, Sections::One) => {
+            (LOCK | SIGNATURE, Sections::One { .. }) => {
                 return Err(PeripheralFault::Undefined {
                     what: "an SPM after a write of SPMCSR with RFLB or RSIG",
                 });
             }
             // The write of CTPB has cleared the buffer.
-            (ENABLE_RWW, Sections::One) => return Ok(()),
+            (ENABLE_RWW, Sections::One { .. }) => return Ok(()),
             _ => {}
         }
         match armed.bits {

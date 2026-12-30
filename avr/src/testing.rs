@@ -158,7 +158,7 @@ impl Board {
             }
         }
         if let Some(hz) = self.external {
-            let xtal1 = crystal_pins(&mcu.sim, mcu.id, device).input;
+            let xtal1 = pin_net(&mcu.sim, mcu.id, device.xtal1, "XTAL1");
             let mut x1 = mcu.sim.component_build("X1", None).on(mcu.rails);
             oscillator::add(&mut x1, xtal1, Frequency::from_hz(hz));
         }
@@ -201,13 +201,17 @@ pub fn crystal_board(hz: u64) -> (Sim, Pins) {
 /// 12 to 22 pF.
 const LOAD: Capacitance = Capacitance::from_pf(22);
 
+/// The net of `pin` of the chip `id`, which carries `signal`.
+fn pin_net(sim: &Sim, id: Id<Mcu>, pin: SignalPin, signal: &str) -> NetId {
+    let on_port = pin.on_port().map(|Pin { port, bit }| format!("P{port}{bit}"));
+    sim.get(id).pad(on_port.as_deref().unwrap_or(signal)).unwrap()
+}
+
 /// XTAL1 and XTAL2 of the chip `id`.
 fn crystal_pins(sim: &Sim, id: Id<Mcu>, device: &Device) -> Pins {
-    let net = |pin: SignalPin, signal: &str| {
-        let on_port = pin.on_port().map(|Pin { port, bit }| format!("P{port}{bit}"));
-        sim.get(id).pad(on_port.as_deref().unwrap_or(signal)).unwrap()
-    };
-    let (input, output) = (net(device.xtal[0], "XTAL1"), net(device.xtal[1], "XTAL2"));
+    let xtal2 = device.xtal2.expect("the chip has a crystal oscillator");
+    let input = pin_net(sim, id, device.xtal1, "XTAL1");
+    let output = pin_net(sim, id, xtal2, "XTAL2");
     let ground = sim.rails(sim.component_of(id.device())).unwrap().gnd;
     Pins { input, output, ground }
 }

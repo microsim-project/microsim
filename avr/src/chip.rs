@@ -190,6 +190,9 @@ impl Config {
     /// which the factory programs into each chip's signature row and OSCCAL
     /// resets to (DS40002211A section 10.13.1). Without it, a read of either
     /// faults, as the byte differs from chip to chip.
+    ///
+    /// The ATtiny13A's OSCCAL has seven bits, and a chip with a byte above 0x7F
+    /// is refused.
     pub fn calibration(mut self, byte: u8) -> Self {
         self.calibration = Some(byte);
         self
@@ -430,6 +433,15 @@ impl Config {
         }))
     }
 
+    /// VEEPROM, the lowest voltage at which the EEPROM can be written, if the
+    /// description has it.
+    fn eeprom_least_voltage(&self, sim: &Builder) -> Result<Option<f64>, String> {
+        if self.parameter("VEEPROM").is_err() {
+            return Ok(None);
+        }
+        self.reference("VEEPROM", sim).map(Some)
+    }
+
     /// The parameter `symbol`, a time, for the chip that `sim` builds: its
     /// description's checked parameter of that name.
     fn time(&self, symbol: &str, sim: &Builder) -> Result<Time, String> {
@@ -457,7 +469,7 @@ impl Config {
                 [reference("VINT1")?, reference("VINT2")?]
             }
             adc::Kind::Atmega48 | adc::Kind::Atmega16u4 => [None, reference("VINT")?],
-            adc::Kind::Attiny24 => [reference("VINT")?, None],
+            adc::Kind::Attiny13 | adc::Kind::Attiny24 => [reference("VINT")?, None],
         };
         Ok(Some(adc::References {
             internal,
@@ -507,10 +519,11 @@ impl Config {
     /// reserved.
     fn brown_out(&self, sim: &Builder) -> Result<Option<reset::Levels>, String> {
         let Some(bodlevel) = self.bodlevel() else { return Ok(None) };
-        let vbot = format!("VBOT({bodlevel:03b})");
+        let setting = fuses::setting(self.device, "BODLEVEL", bodlevel);
+        let vbot = format!("VBOT({})", setting.trim_start_matches("BODLEVEL = "));
         let has = |symbol: &str| self.parameter(symbol).is_ok();
         if !has(&vbot) {
-            return Err(format!("BODLEVEL = {bodlevel:03b} is reserved"));
+            return Err(format!("{setting} is reserved"));
         }
         let shortest_drop = if has("tBOD") { self.time("tBOD", sim)? } else { Time::ZERO };
         Ok(Some(reset::Levels {
@@ -549,9 +562,13 @@ impl Config {
     /// What the fuses and settings give the chip to run from, for the one that
     /// `sim` builds, or why it would not run as they ask.
     fn clocking(&self, sim: &Builder) -> Result<Clocking, String> {
+        let calibration = self.calibration.unwrap_or_default();
+        if calibration & !self.device.osccal_bits != 0 {
+            return Err(format!("OSCCAL has too few bits for the calibration {calibration:#04x}"));
+        }
         let watchdog_hz = self.oscillator_hz("fWDT", sim, sim.component())?;
-        let rc =
-            Rate { hz: self.oscillator_hz("fRC", sim, sim.component())?, nominal_hz: fuses::RC_HZ };
+        let nominal_hz = self.device.clocks.rc_hz();
+        let rc = Rate { hz: self.oscillator_hz("fRC", sim, sim.component())?, nominal_hz };
         let selected = self.clock_source(rc, watchdog_hz)?;
         let source = match selected {
             Selected::Internal(rate) => Some(rate),
@@ -1657,7 +1674,8 @@ struct ChipPins {
     /// The RESET pin's net and the input that reads it, if the chip has the
     /// pin.
     reset: Option<(NetId, InputId)>,
-    /// The nets of XTAL1 and XTAL2.
+    /// The nets of XTAL1 and XTAL2, or of GND in place of an XTAL2 that the
+    /// chip does not have, which only a crystal is looked for on.
     xtal: oscillator::Pins,
     /// What reads XTAL1 as the input of a clock, unless a port has the pin.
     xtal1: Option<InputId>,
@@ -1707,8 +1725,8 @@ fn chip_pins(
         }
     };
     let xtal = oscillator::Pins {
-        input: net_of(device.xtal[0], "XTAL1"),
-        output: net_of(device.xtal[1], "XTAL2"),
+        input: net_of(device.xtal1, "XTAL1"),
+        output: device.xtal2.map_or(rails.gnd, |pin| net_of(pin, "XTAL2")),
         ground: rails.gnd,
     };
     let models = device.models.iter();
@@ -1738,7 +1756,7 @@ fn chip_pins(
         let thresholds = device.reset_thresholds.clone();
         (net, sim.nets_mut().input_add(net, rails, thresholds, now))
     });
-    let free = device.xtal[0].on_port().is_none_or(|pin| taken.contains(&pin));
+    let free = device.xtal1.on_port().is_none_or(|pin| taken.contains(&pin));
     let xtal1 = free.then(|| {
         let (now, thresholds) = (sim.now(), device.xtal1_thresholds.clone());
         sim.nets_mut().input_add(xtal.input, rails, thresholds, now)
@@ -1795,14 +1813,14 @@ fn usb_wires(
 /// The channels that are pins of their own, ADC6 and ADC7 of the ATmega328P,
 /// have no digital input (DS40002061B section 24.9.5). The ATtiny84A has DIDR0
 /// alone, whose ADC1D and ADC2D are for AIN0 and AIN1 too (DS40002269A section
-/// 15.2.3). So has the ATtiny85, in an order of its own (doc2586Q section
-/// 17.13.5).
+/// 15.2.3). So have the ATtiny85 and the ATtiny13A, in an order of their own
+/// (doc2586Q section 17.13.5, DS40002307A section 14.12.5).
 fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 3] {
     let mut pins = [[None; 8]; 3];
     for planned in &device.models {
         match &planned.model {
             Model::Adc { kind, inputs, ain0, ain1, .. } => {
-                if *kind == adc::Kind::Attiny25 {
+                if matches!(kind, adc::Kind::Attiny13 | adc::Kind::Attiny25) {
                     let adc = |channel: usize| inputs[channel].and_then(SignalPin::on_port);
                     let bits = [Some(*ain0), *ain1, adc(1), adc(3), adc(2), adc(0)];
                     pins[0][..6].copy_from_slice(&bits);
@@ -2393,6 +2411,8 @@ struct Wiring<'a> {
     /// How long the EEPROM takes in each programming mode, where the chip has
     /// one.
     eeprom_times: Option<eeprom::Times>,
+    /// See [`Config::eeprom_least_voltage`].
+    eeprom_least_voltage: Option<f64>,
     /// The nets the ADC converts and its references, where the chip has a
     /// model of the ADC.
     adc: Option<(adc::Wires, adc::References)>,
@@ -2806,7 +2826,12 @@ fn model_add(
         Model::Eeprom { layout, vector, size, eear_bits } => {
             let times = wiring.eeprom_times.expect("the chip has the EEPROM's times");
             let eeprom = Eeprom::new(*size, layout.clone(), *vector, times);
-            peripherals.push(name, eeprom::placed(eeprom.with_eear_bits(*eear_bits)))
+            let eeprom = eeprom.with_eear_bits(*eear_bits);
+            let eeprom = match wiring.eeprom_least_voltage {
+                Some(volts) => eeprom.with_least_voltage(wiring.rails, volts),
+                None => eeprom,
+            };
+            peripherals.push(name, eeprom::placed(eeprom))
         }
         Model::Ac { layout, vector, .. } => {
             let ((wires, negatives), parameters) =
@@ -2881,6 +2906,7 @@ impl Core for Cpu {
         let reset_vector = config.reset_vector();
         let spm_time = config.spm_time(sim).map_err(refused)?;
         let eeprom_times = config.eeprom_times(sim).map_err(refused)?;
+        let eeprom_least_voltage = config.eeprom_least_voltage(sim).map_err(refused)?;
         let shortest_reset = config.time("tRST", sim).map_err(refused)?;
         let brown_out = config.brown_out(sim).map_err(refused)?;
         let vpot = ["VPOT(falling)", "VPOT(rising)"].map(|symbol| config.reference(symbol, sim));
@@ -2894,8 +2920,9 @@ impl Core for Cpu {
         let mut map = AddressMap::new();
 
         // The port pins that carry a clock, and RESET.
-        let xtal = device.xtal.into_iter().zip(fuses::clock_pins(device, &fuses));
-        let clock_pins = xtal.filter(|&(_, used)| used).filter_map(|(pin, _)| pin.on_port());
+        let xtal = [Some(device.xtal1), device.xtal2].into_iter();
+        let clock_pins = xtal.zip(fuses::clock_pins(device, &fuses)).filter(|&(_, used)| used);
+        let clock_pins = clock_pins.filter_map(|(pin, _)| pin?.on_port());
         let clock_pins: Vec<Pin> = clock_pins.collect();
         let taken = [clock_pins.clone(), Vec::from_iter(reset_pin.and_then(SignalPin::on_port))];
         let ChipPins { ports: mut pins, names, reset: reset_net, xtal, xtal1, usb: usb_pads } =
@@ -2970,6 +2997,7 @@ impl Core for Cpu {
             reset_delay: (delay.ck, delay.time_out),
             spm_time,
             eeprom_times,
+            eeprom_least_voltage,
             adc,
             didr,
             triggers,

@@ -190,7 +190,7 @@ fn the_models_have_the_attiny84as_vectors_and_pins() {
             }
             Model::Spm { flash, .. } => {
                 assert_eq!((flash.page_words, flash.words), (32, 0x1000));
-                assert_eq!(flash.sections, Sections::One);
+                assert_eq!(flash.sections, Sections::One { has_rsig: true });
             }
             other => panic!("{other:?}"),
         }
@@ -205,7 +205,8 @@ fn the_models_have_the_attiny84as_vectors_and_pins() {
 #[test]
 fn reset_and_the_crystal_are_on_port_b() {
     assert_eq!(device().reset_pin, Some(SignalPin::Port(pin('B', 3))));
-    assert_eq!(device().xtal, [SignalPin::Port(pin('B', 0)), SignalPin::Port(pin('B', 1))]);
+    let pb = |bit| SignalPin::Port(pin('B', bit));
+    assert_eq!((device().xtal1, device().xtal2), (pb(0), Some(pb(1))));
 }
 
 /// Section 6.2.6: "The device is shipped with CKSEL = '0010', SUT = '10', and

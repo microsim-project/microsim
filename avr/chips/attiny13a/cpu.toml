@@ -1,0 +1,27 @@
+# The registers the ATDF groups as the CPU's: the core's, the clock's, power
+# management's, the reset's, self-programming's and debugWIRE's. DS40002307A.
+
+# Table 9-1 has no vector for self-programming.
+interrupts = []
+
+# Table 10-3: XTAL1 is the input of an external clock, which the datasheet calls
+# CLKI, section 6.2.1. There is no crystal oscillator, and so no XTAL2.
+signals = { XTAL1 = "in" }
+
+[register]
+PRR = { reset = 0x00, checked = true } # 7.5.3
+# 6.4.2: CLKPS is 0000 or 0011 as the CKDIV8 fuse is unprogrammed or
+# programmed.
+CLKPR = { reset = "0b0000_XXXX", checked = true }
+DWDR = { reset = 0x00, checked = true }           # 15.6.1
+BODCR = { reset = 0x00, checked = true }          # 7.5.1
+# 6.4.1: a calibration value of 7 bits for each device. Bit 7 reads as zero.
+OSCCAL = { reset = "0b0XXX_XXXX", checked = true }
+# 8.5.1: the flags say which reset it was.
+MCUSR = { reset = "0b0000_XXXX", checked = true }
+MCUCR = { reset = 0x00, checked = true }          # 7.5.2, 9.3.1 and 10.4.1
+# 16.9.1. Bit 5, which is RSIG on other chips, is reserved.
+SPMCSR = { reset = 0x00, fields = { CTPB = 4, RFLB = 3, PGWRT = 2, PGERS = 1, SELFPRGEN = 0 }, checked = true }
+# 4.6.1: RAMEND, which the chip gives. Its 64 bytes of SRAM need no SPH.
+SPL = { reset = "0xXX", checked = true }
+SREG = { reset = 0x00, checked = true }  # 4.4.1

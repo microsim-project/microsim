@@ -136,8 +136,10 @@ pub struct Device {
     pub(crate) models: Vec<Planned>,
     /// The pin that carries the chip's RESET signal, if a pin does.
     pub(crate) reset_pin: Option<SignalPin>,
-    /// The pins of its crystal oscillator: XTAL1, its input, and XTAL2.
-    pub(crate) xtal: [SignalPin; 2],
+    /// XTAL1, the input of its crystal oscillator and of an external clock.
+    pub(crate) xtal1: SignalPin,
+    /// XTAL2, the output of its crystal oscillator, if it has one.
+    pub(crate) xtal2: Option<SignalPin>,
     /// The port pin that carries HWB, which selects the boot loader as a
     /// reset ends while the HWBE fuse is programmed, if a pin does.
     pub(crate) hwb: Option<Pin>,
@@ -145,6 +147,8 @@ pub struct Device {
     pub(crate) jtag: Option<JtagPins>,
     /// The clock sources its CKSEL fuses select from.
     pub(crate) clocks: fuses::Clocks,
+    /// The bits that OSCCAL has.
+    pub(crate) osccal_bits: u8,
     /// The sleep modes besides idle, each with the vectors that wake the
     /// chip from it, a bit each.
     pub(crate) sleep_modes: Vec<(Mode, u64)>,
@@ -577,13 +581,14 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 25] = [
+const MODELS: [(&str, Plan); 26] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
     ("exint", exint_plan),
     ("eeprom", eeprom_plan),
     ("adc", adc_plan),
+    ("adc_single_ended", adc_plan),
     ("adc_bipolar", adc_plan),
     ("adc_polarity", adc_plan),
     ("ac", ac_plan),
@@ -742,10 +747,13 @@ fn eeprom_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(
     if start != 0 || !size.is_power_of_two() || size > 0x1_0000 {
         return unsupported(format!("EEPROM of {size:#x} bytes from {start:#x}"));
     }
-    let (layout, addresses) = planner.layout(peripheral, name, &Eeprom::REGISTERS)?;
+    // EEARL alone where one byte addresses it all, DS40002307A section 5.5.1.
+    let eear = if has_register(peripheral, "EEARL") { Eeprom::EEARL } else { Eeprom::EEAR };
+    let registers = [eear, Eeprom::EEDR, Eeprom::EECR];
+    let (layout, addresses) = planner.layout(peripheral, name, &registers)?;
     let vector = planner.vector_of(peripheral, &["EE_READY", "EE_RDY"])?;
     // The bits of EEAR that reset undefined are those that can be written.
-    let eear_bits = !planner.register(peripheral, "EEAR")?.reset.defined as u16;
+    let eear_bits = undefined_bits(planner.register(peripheral, eear.name)?);
     let mask = (size - 1) as u16;
     if eear_bits & mask != mask {
         return unsupported(format!("EEAR has the bits {eear_bits:#x}, too few for {size} bytes"));
@@ -759,10 +767,10 @@ fn eeprom_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(
 /// ATmega48 family (DS40002061B chapter 24), which has no DIDR2, or that of the
 /// ATmega16U4/32U4 (Atmel-7766J chapter 24), whose comparator has no AIN1, or
 /// that of the ATtiny24A (DS40002269A chapter 16) or ATtiny25 (doc2586Q chapter
-/// 17) family. With it comes the analog comparator, the peripheral of kind
-/// `ac`, which shares its multiplexer (DS40002211A section 25.1, DS40002061B
-/// section 23.2,
-/// Atmel-7766J section 23.2).
+/// 17) family or of the ATtiny13A (DS40002307A chapter 14). With it comes the
+/// analog comparator, the peripheral of kind `ac`, which shares its multiplexer
+/// (DS40002211A section 25.1, DS40002061B section 23.2, Atmel-7766J section
+/// 23.2).
 fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let chip = planner.chip;
@@ -772,6 +780,7 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let ain1 = planner.optional_pin(ac, "AIN1")?;
     let has_didr2 = peripheral.registers.iter().any(|register| register.name == "DIDR2");
     let kind = match (&peripheral.kind[..], has_didr2, ain1) {
+        ("adc_single_ended", ..) => adc::Kind::Attiny13,
         ("adc_bipolar", ..) => adc::Kind::Attiny24,
         ("adc_polarity", ..) => adc::Kind::Attiny25,
         (_, true, Some(_)) => adc::Kind::Atmega640,
@@ -793,7 +802,9 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         inputs.push(planner.pin_signal(Some(name), &signal)?);
     }
     let compares = match kind {
-        kind if kind.is_attiny() => &comparator::WITHOUT_DIDR1[..],
+        adc::Kind::Attiny13 | adc::Kind::Attiny24 | adc::Kind::Attiny25 => {
+            &comparator::WITHOUT_DIDR1[..]
+        }
         _ => &comparator::WITH_ADC[..],
     };
     let parts = [(peripheral, kind.registers()), (ac, compares)];
@@ -803,7 +814,7 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let ain0 = planner.signal(ac, "AIN0")?;
     // AREF shares a pin where the peripheral has it as a signal.
     let aref = match kind {
-        kind if kind.is_attiny() => Some(planner.signal(peripheral, "AREF")?),
+        kind if kind.is_bipolar() => Some(planner.signal(peripheral, "AREF")?),
         _ => None,
     };
     let model = Model::Adc { layout, vector, kind, inputs, comparator, ain0, ain1, aref };
@@ -1104,11 +1115,10 @@ fn wdt_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     Ok(())
 }
 
-/// The CPU's registers are the core's own, and some that our [`System`] and
-/// [`Gpior`] models have. The system model has the PLL's too.
-fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
-    let has = |name| peripheral.registers.iter().any(|register| register.name == name);
-    planner.sph = !has("SPL");
+/// SP and SREG, which the CPU core has. A chip without SPH has SPL in place of
+/// SP.
+fn core_registers_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    planner.sph = !has_register(peripheral, "SPL");
     let (sp, core, defined) = if planner.sph {
         ("SP", CORE_REGISTERS, 0xFFFF)
     } else {
@@ -1126,6 +1136,14 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
             planner.ram_end
         ));
     }
+    Ok(())
+}
+
+/// The CPU's registers are the core's own, and some that our [`System`] and
+/// [`Gpior`] models have. The system model has the PLL's too.
+fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    let has = |name| has_register(peripheral, name);
+    core_registers_plan(planner, peripheral)?;
     if has("EIND") {
         eind_plan(planner, peripheral)?;
     }
@@ -1134,8 +1152,10 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     }
     let clock_switch = has("CLKSEL0");
     let mut registers = System::REGISTERS.to_vec();
-    if has("SMCR") {
-        registers.push(system::SMCR_REGISTER);
+    for register in [system::SMCR_REGISTER, system::BODCR_REGISTER] {
+        if has(register.name) {
+            registers.push(register);
+        }
     }
     if has("PRR") {
         registers.push(power::PRR_REGISTER);
@@ -1174,17 +1194,33 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let bod_sleep = bod_wake_up(peripheral);
     let (control, exint) = if has("SMCR") {
         (Control::atmega(bod_sleep), None)
+    } else if has("BODCR") {
+        (Control::attiny_with_bodcr(), Some(general_exint(planner)?))
     } else {
         (Control::attiny(bod_sleep), Some(general_exint(planner)?))
     };
     let model = Model::System { layout, clock_switch, pll, fast_pll, control, exint };
     planner.add("SYSTEM", addresses, model);
-    let (layout, addresses) = planner.layout(peripheral, "GPIOR", &Gpior::REGISTERS)?;
-    planner.add("GPIOR", addresses, Model::Gpior { layout });
+    // The calibration value, which the description leaves undefined.
+    planner.osccal_bits = undefined_bits(planner.register(peripheral, "OSCCAL")?) as u8;
+    if has("GPIOR0") {
+        let (layout, addresses) = planner.layout(peripheral, "GPIOR", &Gpior::REGISTERS)?;
+        planner.add("GPIOR", addresses, Model::Gpior { layout });
+    }
     if has("SPMCSR") {
         spm_plan(planner, peripheral)?;
     }
     Ok(())
+}
+
+/// The bits of a register of up to 16 bits that reset undefined.
+fn undefined_bits(register: &desc::Register) -> u16 {
+    (!register.reset.defined & ((1 << register.size) - 1)) as u16
+}
+
+/// Whether `peripheral` has the register `name`.
+fn has_register(peripheral: &desc::Peripheral, name: &str) -> bool {
+    peripheral.registers.iter().any(|register| register.name == name)
 }
 
 /// How a chip wakes whose firmware can turn the brown-out detector off in
@@ -1210,18 +1246,26 @@ fn general_exint(planner: &Planner) -> Result<u16, Error> {
     }
 }
 
-/// GTCCR, which the timers share whose prescalers it resets.
+/// GTCCR, which the timers share whose prescalers it resets, or which the only
+/// timer of a chip has to itself.
 fn gtccr_plan(planner: &mut Planner) -> Result<(), Error> {
     let name = "GTCCR";
-    let Some(desc::Shared { register, by }) =
-        planner.chip.shared.iter().find(|shared| shared.register.name == name)
-    else {
+    let shared = planner.chip.shared.iter().find(|shared| shared.register.name == name);
+    let own = || {
+        planner.chip.peripherals.iter().find_map(|peripheral| {
+            let register = peripheral.registers.iter().find(|register| register.name == name)?;
+            Some((register, vec![peripheral.name.clone()]))
+        })
+    };
+    let shared = shared.map(|desc::Shared { register, by }| (register, by.clone()));
+    let Some((register, by)) = shared.or_else(own) else {
         return Ok(());
     };
     if !register.checked {
         return unsupported("GTCCR is not checked");
     }
-    let Some(bits) = register.bits else {
+    let named = register.fields.iter().map(desc::Field::mask).reduce(|bits, mask| bits | mask);
+    let Some(bits) = register.bits.or(named) else {
         return unsupported("the description does not say which bits GTCCR has");
     };
     if register.size != 8 || register.reset != (desc::Reset { value: 0, defined: 0xFF }) {
@@ -1231,7 +1275,7 @@ fn gtccr_plan(planner: &mut Planner) -> Result<(), Error> {
     let mut bits = bits as u8;
     let mut timers = gtccr::Timers::default();
     let mut sharing = Vec::new();
-    for user in by {
+    for user in &by {
         let planned = planner.models.iter().find(|planned| planned.name == *user);
         match planned.map(|planned| (&planned.model, planned.addresses[0])) {
             Some((Model::Timer8 { asynchronous: true, .. }, address)) => {
@@ -1284,7 +1328,7 @@ fn spm_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     }
     let one = planner.boot_words.is_empty();
     let sections = match (core.nrww_words, core.spm_lock_bits) {
-        (None, None) if one => spm::Sections::One,
+        (None, None) if one => spm::Sections::One { has_rsig: true },
         (Some(_), _) | (_, Some(_)) if one => {
             return unsupported("an NRWW section or boot lock bits without a boot section");
         }
@@ -1297,6 +1341,15 @@ fn spm_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         }
     };
     let (layout, addresses) = planner.layout(peripheral, "SPM", &spm::REGISTERS)?;
+    // A description that names the bits of SPMCSR says whether it has RSIG.
+    let fields = &planner.register(peripheral, "SPMCSR")?.fields;
+    let sections = match sections {
+        spm::Sections::One { .. } => {
+            let has_rsig = fields.is_empty() || fields.iter().any(|field| field.name == "RSIG");
+            spm::Sections::One { has_rsig }
+        }
+        two => two,
+    };
     let flash = spm::Flash {
         page_words,
         words,
@@ -1439,10 +1492,10 @@ fn io_names(chip: &Chip, ram_start: u16) -> Result<Vec<Option<String>>, Error> {
 /// know.
 fn fuses(chip: &Chip, part: &desc::Part) -> Result<Vec<FuseByte>, Error> {
     let bytes = fuse_bytes("fuse", &chip.fuses_of(part))?;
-    let of_bits = |width| if width == 1 { "1 bit".to_owned() } else { format!("{width} bits") };
+    let of_bits = |width: u8| if width == 1 { "1 bit".into() } else { format!("{width} bits") };
     for field in bytes.iter().flat_map(|byte| &byte.fields) {
         let known = fuses::KNOWN.iter().find(|(name, ..)| *name == field.name);
-        if known.is_none_or(|&(_, width, _)| width != field.width) {
+        if known.is_none_or(|(_, widths, _)| !widths.contains(&field.width)) {
             return unsupported(format!(
                 "{} has a fuse {} of {}, which no model knows",
                 chip.name,
@@ -1451,10 +1504,11 @@ fn fuses(chip: &Chip, part: &desc::Part) -> Result<Vec<FuseByte>, Error> {
             ));
         }
     }
-    for (name, width, effect) in fuses::KNOWN {
+    for (name, widths, effect) in fuses::KNOWN {
         let has = bytes.iter().flat_map(|byte| &byte.fields).any(|field| field.name == name);
         if effect == fuses::Effect::Needed && !has {
-            return unsupported(format!("{} has no fuse {name} of {}", chip.name, of_bits(width)));
+            let width = of_bits(*widths.last().expect("a fuse has a width"));
+            return unsupported(format!("{} has no fuse {name} of {width}", chip.name));
         }
     }
     Ok(bytes)
@@ -1560,12 +1614,13 @@ fn avr_core(chip: &Chip) -> Result<(&desc::AvrCore, bool), Error> {
 
 /// The clock sources that the CKSEL fuses of the chip `name` select from, as
 /// its description gives them.
-fn clocks(name: &str, core: &desc::AvrCore) -> Result<fuses::Clocks, Error> {
+fn clocks(name: &str, core: &desc::AvrCore, fuses: &[FuseByte]) -> Result<fuses::Clocks, Error> {
     let Some(clocks) = &core.clocks else {
         return unsupported(format!("{name}'s core does not describe its clock sources"));
     };
     let mut sources = [fuses::Source::Reserved; 16];
-    if clocks.cksel.len() != sources.len() {
+    let cksel = fuses.iter().flat_map(|byte| &byte.fields).find(|field| field.name == "CKSEL");
+    if cksel.is_none_or(|field| clocks.cksel.len() != 1 << field.width) {
         return unsupported(format!("CKSEL selects from {} clock sources", clocks.cksel.len()));
     }
     for (source, named) in sources.iter_mut().zip(&clocks.cksel) {
@@ -1620,7 +1675,6 @@ fn boot_words(
     fuses: &[FuseByte],
     flash_words: u32,
 ) -> Result<Vec<u32>, Error> {
-    let (_, bootsz, _) = fuses::KNOWN.into_iter().find(|(fuse, ..)| *fuse == "BOOTSZ").unwrap();
     let sizes = &core.boot_words;
     let has = |fuse| fuses.iter().flat_map(|byte| &byte.fields).any(|field| field.name == fuse);
     match (has("BOOTRST"), has("BOOTSZ")) {
@@ -1631,7 +1685,8 @@ fn boot_words(
         }
         _ => return unsupported(format!("{name} has one of BOOTRST and BOOTSZ without the other")),
     }
-    if sizes.len() != 1 << bootsz {
+    let bootsz = fuses.iter().flat_map(|byte| &byte.fields).find(|field| field.name == "BOOTSZ");
+    if bootsz.is_some_and(|bootsz| sizes.len() != 1 << bootsz.width) {
         return unsupported(format!(
             "{name} has {} boot sizes, not one for each BOOTSZ",
             sizes.len()
@@ -1677,6 +1732,7 @@ struct Planner<'a> {
     eind_mask: u8,
     rampz_mask: u8,
     clocks: fuses::Clocks,
+    osccal_bits: u8,
     ports: Vec<PlannedPort>,
     models: Vec<Planned>,
     jtag: Option<JtagPins>,
@@ -1692,7 +1748,6 @@ impl<'a> Planner<'a> {
     fn new(chip: &'a Chip, part: &str) -> Result<Self, Error> {
         let name = &chip.name;
         let (core, multiply) = avr_core(chip)?;
-        let clocks = clocks(name, core)?;
         let Some(part) = chip.parts.iter().find(|p| p.name == part) else {
             return unsupported(format!("{name} has no part {part}"));
         };
@@ -1704,6 +1759,8 @@ impl<'a> Planner<'a> {
         if !package.checked {
             return unsupported(format!("package {} is not checked", package.name));
         }
+        let fuses = fuses(chip, part)?;
+        let clocks = clocks(name, core, &fuses)?;
         let packaged = package.pins.iter().flat_map(|(_, pads)| pads.iter().cloned()).collect();
 
         let mut planner = Planner {
@@ -1717,7 +1774,7 @@ impl<'a> Planner<'a> {
             ram_start: 0,
             ram_end: 0,
             io_names: Vec::new(),
-            fuses: Vec::new(),
+            fuses,
             locks: Vec::new(),
             signature: core.signature.clone(),
             serial_number: core.serial_number,
@@ -1727,6 +1784,7 @@ impl<'a> Planner<'a> {
             eind_mask: 0,
             rampz_mask: 0,
             clocks,
+            osccal_bits: 0,
             ports: Vec::new(),
             models: Vec::new(),
             jtag: None,
@@ -1746,7 +1804,6 @@ impl<'a> Planner<'a> {
         (planner.ram_start, planner.ram_end) = (start as u16, end as u16);
 
         planner.io_names = io_names(chip, planner.ram_start)?;
-        planner.fuses = fuses(chip, part)?;
         planner.locks = fuse_bytes("lock", &chip.locks_of(part))?;
         planner.boot_words = boot_words(name, core, &planner.fuses, planner.flash_words)?;
         Ok(planner)
@@ -2138,7 +2195,9 @@ impl<'a> Planner<'a> {
         self.shared_check()?;
         let reset_pin = self.pin_signal(None, "RESET")?;
         let cpu = |signal| self.pin_signal(Some("CPU"), signal);
-        let Some(xtal) = cpu("XTAL1")?.zip(cpu("XTAL2")?) else {
+        let xtal2 = cpu("XTAL2")?;
+        let Some(xtal1) = cpu("XTAL1")?.filter(|_| xtal2.is_some() || !self.clocks.has_crystal())
+        else {
             return unsupported("no pins carry XTAL1 and XTAL2");
         };
         let rstdisbl =
@@ -2201,10 +2260,12 @@ impl<'a> Planner<'a> {
             xtal1_thresholds,
             models: self.models,
             reset_pin,
-            xtal: xtal.into(),
+            xtal1,
+            xtal2,
             hwb,
             jtag: self.jtag,
             clocks: self.clocks,
+            osccal_bits: self.osccal_bits,
             sleep_modes: sleep_modes(self.chip)?,
             power: PowerReduction::new(self.chip, self.ram_start)?,
         })
