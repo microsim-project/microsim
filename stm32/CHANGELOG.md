@@ -135,6 +135,11 @@ What changes for users of `microsim-stm32`.
 - STM32U545: a transition on PC13 while the LSE runs from a crystal is a finding,
   on the parts in LQFP and UFQFPN packages, as the errata sheet has it disturb
   the LSE.
+- STM32U545: has its pin NRST. A low level resets the chip and ends every
+  low-power mode. The chip holds the pin low until it is let go after power-on
+  and for the 20 µs of a reset of its own, which now takes that long.
+- STM32U545: a reset of revision Z in Stop 2 on the LDO with a RAM switched off,
+  which may lock the chip, is a finding.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
   20.8 µs after PLLON, no longer with PLLRDY. PWR takes half-words and bytes,

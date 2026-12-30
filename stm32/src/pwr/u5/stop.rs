@@ -53,6 +53,10 @@
 // have others, and from Stop 0 to Stop 2 with FSTEN clear, for which they have none (the model:
 // the same time).
 //!
+//! On revision Z, a reset by NRST or the IWDG in Stop 2 with a RAM switched
+//! off, on the LDO, may lock the chip (ES0587 rev 6 section 2.2.12). It is a
+//! finding.
+//!
 //! Not modelled, and a fault:
 //!
 //! - Stop 0 and Stop 1 in voltage range 1 to 3. Section 10.7.6 has the
@@ -71,11 +75,12 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::chip::DomainId;
+use microsim_core::finding::Finding;
 use microsim_core::peripheral::{BusCx, MemoryRequest, WaitFor, WaitRequest};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
-use super::{FLASHFWU, LPMS, PRAMPDS, Pwr, SRAM4FWU, SRDRUN, refused};
+use super::{FLASHFWU, LPMS, PRAMPDS, Pwr, SRAM_PDS, SRAM4FWU, SRDRUN, refused};
 use crate::gate::{self, Gate, InStop};
 use crate::{Context, Description, Shared, ramcfg};
 
@@ -275,6 +280,18 @@ impl Pwr {
         self.starts = Some(cx.cycle + cycles - 1);
         self.is_stopped = false;
         Ok(())
+    }
+
+    /// Report a reset out of Stop 2 mode on the LDO with a RAM switched off,
+    /// which may lock the chip until its supply is taken away.
+    ///
+    /// ES0587 rev 6 section 2.2.12, on revision Z only (table 3).
+    pub(super) fn stop_2_reset_check(&self, cx: &mut BusCx) {
+        let has_ram_off = self.cr2 & (SRAM_PDS | PRAMPDS) != 0;
+        if self.is_revision_z && self.cr1 & LPMS == STOP_2 && !self.smps && has_ram_off {
+            let by = "a reset in Stop 2 mode with a RAM off (ES0587 rev 6 section 2.2.12)";
+            cx.report(Finding::erratum(cx.clock.time_of_edge(cx.cycle), by));
+        }
     }
 
     /// Start HCLK again once the chip has woken, or have the chip poll PWR when

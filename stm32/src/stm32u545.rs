@@ -9,7 +9,8 @@
 //! OTP area, the bootloader and the addresses for secure code.
 //!
 //! It has all the low-power modes: Sleep, Stop 0 to Stop 3, Standby and
-//! Shutdown.
+//! Shutdown. Its pin NRST resets it, and is low during a reset of its own (see
+//! [`crate::reset`]).
 //!
 //! Its core is a Cortex-M33, so it is built as a [`Mcu`], the ARMv8-M one.
 //! It has the MPU. TrustZone is off, as TZEN is 0 in the option bytes as
@@ -39,5 +40,7 @@ pub fn device() -> &'static Description {
 
 #[cfg(test)]
 mod gpio_tests;
+#[cfg(test)]
+pub(crate) mod nrst_tests;
 #[cfg(test)]
 mod tests;

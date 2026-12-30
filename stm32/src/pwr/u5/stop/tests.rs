@@ -133,8 +133,16 @@ fn bench() -> Bench {
 }
 
 fn running(elf: &[u8], param: Param) -> Bench {
-    let config = Config::new(device()).params(param).skip_start_up();
-    let mut mcu = Standalone::new(config).unwrap();
+    of_config(elf, Config::new(device()).params(param))
+}
+
+/// The chip of `config`, set up as that of [`bench`].
+fn running_on(config: Config) -> Bench {
+    of_config(FIRMWARE, config.params(Param::Typical))
+}
+
+fn of_config(elf: &[u8], config: Config) -> Bench {
+    let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let part = mcu.sim.component_add("bench", None);
     mcu.sim.rails_set(part, mcu.rails);
@@ -1502,5 +1510,6 @@ fn stop_mode_stops_the_clocks_to_capture() {
 mod dma;
 mod i2c;
 mod iwdg;
+mod nrst;
 mod serial;
 mod spi;

@@ -15,6 +15,7 @@ name = "STM32U545"
 # BOOT0 selects the boot address, DS14216 table 6. Table 28 gives the pins of
 # the debug port and the trace, the IRTIM's IR_OUT, and CSLEEP, CDSTOP and
 # SRDSTOP, which tell of the low-power modes. Table 29 gives the core's EVENTOUT.
+# NRST is the reset pin, RM0456 section 11.3.2.
 # LSCO is the low-speed clock output of RCC, on the pin of table 27.
 # WKUP1_0 is what WUSEL1 of PWR_WUCR3 selects as WKUP1 at 0, and so on: RM0456
 # table 97. DS14216 table 27 has WKUP1 to WKUP8 on the same pads.
@@ -24,6 +25,7 @@ signals = [
   "OSC32_IN",
   "OSC32_OUT",
   "BOOT0",
+  "NRST",
   "EVENTOUT",
   "SWDIO",
   "SWCLK",
@@ -68,7 +70,7 @@ signals = [
 # ES0587 rev 6 table 2, the REV_ID of DBGMCU_IDCODE. RM0456 section 75.12.4
 # lists Z only.
 #
-# Table 3: 2.2.12 and 2.5.4 are on Z only, and need Stop 2 mode and the ADC1.
+# Table 3: 2.2.12, a reset in Stop 2 mode, and 2.5.4, of the ADC1, are on Z only.
 [revisions]
 Z = 0x1001
 Y = 0x1003
@@ -116,7 +118,7 @@ STM32U545RETQ = { package = "LQFP64_SMPS", memory = { flash = 0x8_0000 }, checke
 # oscillators' pins, BOOT0, the wake-up pins, and NRST, a pin of its own and no
 # port's.
 [pad]
-NRST = { functions = ["RCC.NRST"], port = false, checked = true }
+NRST = { functions = ["NRST"], port = false, checked = true }
 
 # DS14216 tables 28 and 29: the alternate functions. A function that the tables
 # give two names, such as DCMI_D0/PSSI_D0, has both.
@@ -2736,6 +2738,12 @@ checked = true
 # DS14216 rev 5 tables 95 and 102: VIL and VIH of the I/Os and NRST, for VDDIOx
 # from 1.08 V to 3.6 V.
 [[thresholds]]
+vcc = 1.08
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
+[[signal_thresholds.NRST]]
 vcc = 1.08
 low = { of_vcc = 0.3 }
 high = { of_vcc = 0.7 }

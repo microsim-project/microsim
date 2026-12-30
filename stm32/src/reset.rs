@@ -1,4 +1,5 @@
-//! The reset logic of an STM32C0: the power-on reset and the reset pin NRST.
+//! The reset logic of an STM32, first of the C0: the power-on reset and the
+//! reset pin NRST.
 //!
 //! RM0490 rev 6 section 5.2.1: the chip stays in reset for the POR
 //! temporization tRSTTEMPO after VDD crosses VPOR, "indifferently from the
@@ -39,6 +40,11 @@
 //! from then. A VCC below the falling one resets the chip as at power-on. RAM
 //! keeps what it holds. The STM32's is not modelled, and its option is refused.
 //!
+//! The pad NRST of the STM32U5 is nothing but the reset pin, in the
+//! bidirectional mode (RM0456 rev 7 section 11.3.2).
+// TODO: measure on hardware whether the STM32U5 drives NRST low as it wakes from
+// Standby, a "power reset" (section 11.3.1), which figure 37 does not show.
+//!
 //! Another vendor's family may differ in what [`Traits`] has. Its flash may
 //! load another NRST_MODE at a reset, which holds from then on (see
 //! [`Shared::options_load`]).
@@ -77,10 +83,10 @@ pub const LOAD_CYCLES: u64 = 4;
 /// bidirectional mode.
 ///
 /// RM0490 rev 6 section 6.1.2: "The pulse generator guarantees a minimum reset
-/// pulse duration of 20 µs". RM0444 rev 6 section 5.1.2 and RM0316 rev 10
-/// section 9.1.2 have the same. Not settled: no document gives how much
-/// longer the pulse may be. The model takes the minimum. It is no parameter
-/// of a chip, as no datasheet has it.
+/// pulse duration of 20 µs". RM0444 rev 6 section 5.1.2, RM0316 rev 10 section
+/// 9.1.2 and RM0456 rev 7 section 11.3.2 have the same. Not settled: no
+/// document gives how much longer the pulse may be. The model takes the
+/// minimum. It is no parameter of a chip, as no datasheet has it.
 pub const PULSE: Time = Time::from_us(20);
 
 /// What differs between families in the reset logic.

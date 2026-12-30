@@ -717,8 +717,9 @@ pub struct Description {
     /// The pads of a group are on one net.
     #[doc(hidden)]
     pub bonds: Vec<Vec<String>>,
-    /// The pad that can be the reset pin NRST, such as `"PF2"`, if a pin of
-    /// the part's package carries it.
+    /// The pad that can be the reset pin NRST, such as `"PF2"`, or that is
+    /// nothing else, if a pin of the part's package carries it and the models
+    /// have it.
     #[doc(hidden)]
     pub nrst: Option<String>,
     /// The thresholds of the pins' inputs.
@@ -1694,7 +1695,8 @@ fn pins(chip: &Chip, name: &str) -> Result<(Vec<String>, Vec<Vec<String>>), Erro
 
 /// The pad among `pins` that carries NRST, if any.
 ///
-/// The option bytes have to say what the pad is, with NRST_MODE.
+/// The option bytes have to say what the pad of a port is, with NRST_MODE. A
+/// pad of its own is always the reset pin.
 fn nrst(chip: &Chip, pins: &[String]) -> Result<Option<String>, Error> {
     let carries = |pad: &&microsim_desc::Pad| {
         let nrst = |function: &microsim_desc::Function| {
@@ -1706,7 +1708,7 @@ fn nrst(chip: &Chip, pins: &[String]) -> Result<Option<String>, Error> {
     match pads[..] {
         [] => Ok(None),
         [pad] if !pad.checked => error(format!("pad {} is not checked", pad.name)),
-        [pad] if pad.port.is_none() => error(format!("NRST is on {}, not a port pin", pad.name)),
+        [pad] if pad.port.is_none() => Ok(Some(pad.name.clone())),
         [pad] => {
             let checked = chip.fuses.iter().filter(|fuse| fuse.checked);
             if !checked.flat_map(|fuse| &fuse.fields).any(|field| field.name == "NRST_MODE") {
@@ -2061,7 +2063,11 @@ impl<'a, 'b> Context<'a, 'b> {
 
     /// The reset pin, on `pad`, on whose net the pad's port may be already.
     fn nrst(&mut self, pad: &str, thresholds: &InputThresholds) -> Pin {
-        let net = self.pins.get(pad).copied().unwrap_or_else(|| self.pin(pad));
+        let net = self.pins.get(pad).copied().unwrap_or_else(|| {
+            let net = self.pin(pad);
+            self.builder.pad(pad, net);
+            net
+        });
         self.input(net, thresholds)
     }
 
@@ -2388,9 +2394,11 @@ impl Config {
             }
         }
         match device.nrst {
-            Some(_) => (device.family.nrst_mode)(self.option_value("NRST_MODE")),
-            // No pin, so nothing to choose.
-            None => Ok(reset::NrstMode::Bidirectional),
+            Some(_) if device.has_option("NRST_MODE") => {
+                (device.family.nrst_mode)(self.option_value("NRST_MODE"))
+            }
+            // No pin, or one that is always the reset pin.
+            _ => Ok(reset::NrstMode::Bidirectional),
         }
     }
 

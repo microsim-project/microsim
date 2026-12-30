@@ -17,6 +17,7 @@ use super::*;
 use crate::crystal::LSE_HZ;
 use crate::rcc::u5::tests::{assert_khz, refusal_of};
 use crate::rcc::u5::{HSEBYP, MSIRGSEL, RMVF, reg as rcc};
+use crate::stm32u545::nrst_tests::nrst_button;
 use crate::stm32u545::{Standalone, device};
 use crate::testing::crystal_place;
 use crate::{Config, Param};
@@ -545,8 +546,10 @@ fn nrst_ends_both_modes() {
     for (lpms, sr, cr3) in [(4, SBF, FSTEN), (6, 0, 0)] {
         let mut b = bench();
         b.set(PWR + pwr::PUCRA, 1 << 1).set(PWR + pwr::APCR, APC).enter(lpms);
-        // The package's NRST has no pad in the model.
-        b.mcu.reset(Reset::External).unwrap();
+        let button = nrst_button(&mut b.mcu);
+        b.mcu.drive(button, Drive::Low);
+        b.after(Time::from_us(5));
+        b.mcu.drive(button, Drive::HighZ);
         b.after(Time::from_us(30)).clocked();
         assert!(!b.off());
         assert_eq!(b.read(PWR + pwr::SR), sr);

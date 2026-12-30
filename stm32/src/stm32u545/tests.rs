@@ -444,6 +444,7 @@ fn the_icache_invalidates_itself_after_a_reset() {
         pass(&mut mcu, icache::INVALIDATION + 10);
         assert_eq!(mcu.read(ICACHE + icache::reg::SR, Size::Word), Ok(icache::BSYENDF));
         mcu.reset(Reset::Software).unwrap();
+        mcu.advance_to(mcu.sim.now() + crate::reset::PULSE).unwrap();
     }
 }
 

@@ -329,6 +329,7 @@ pub struct Pwr {
     shutdown: bool,
     /// PWR requests the interrupt PWR_S3WU.
     requests: bool,
+    is_revision_z: bool,
     /// The driver of [`gpio::PINS_OFF`].
     pins_off: DriverId,
     /// The driver of [`reset::WOKEN`], and whether it is high.
@@ -372,6 +373,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         standby: Standby::No,
         shutdown: false,
         requests: false,
+        is_revision_z: cx.revision.as_ref().is_some_and(|revision| revision.name == "Z"),
         pins_off,
         woken: (woken, false),
         autonomous: stop::autonomous(chip, cx),
@@ -724,6 +726,9 @@ impl Peripheral for Pwr {
     // TODO: measure on hardware how long the regulator takes to change to the
     // LDO in a reset. The model changes it at once.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.is_stopped && matches!(cause, Reset::External | Reset::Watchdog) {
+            self.stop_2_reset_check(cx);
+        }
         (self.stopf, self.starts, self.requests) = (false, None, false);
         self.is_stopped = false;
         cx.drive(self.pins_off, Drive::Low);

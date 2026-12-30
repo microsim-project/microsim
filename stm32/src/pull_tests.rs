@@ -99,7 +99,8 @@ fn nrst_has_a_pull_up_of_its_own() {
 }
 
 /// The pulls of each chip: DS13867 rev 4 tables 50 and 53, DS12232 rev 5 tables
-/// 51 and 55, and DocID026415 rev 5 tables 66 and 69.
+/// 51 and 55, DocID026415 rev 5 tables 66 and 69, and DS14216 rev 5 tables 95
+/// and 102.
 #[test]
 fn every_chip_has_the_pulls_of_its_datasheet() {
     let kohm = |kohm: u64| Some(Resistance::from_ohms(1_000 * kohm));
@@ -113,4 +114,6 @@ fn every_chip_has_the_pulls_of_its_datasheet() {
     for device in [stm32c031::device(), stm32g071::device(), stm32f303::device()] {
         assert_eq!(pulls(device), [Some(limits); 3], "{}", device.name);
     }
+    let limits = Limits { minimum: kohm(30), typical: kohm(40), maximum: kohm(50) };
+    assert_eq!(pulls(crate::stm32u545::device()), [Some(limits); 3]);
 }
