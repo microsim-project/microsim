@@ -55,6 +55,8 @@ pub struct Register {
     pub size: Option<u32>,
     pub reset: Reset,
     pub bits: Option<u64>,
+    #[serde(default)]
+    pub fields: BTreeMap<String, Bits>,
     pub widths: Option<Vec<u32>>,
     pub variants: Option<Vec<String>>,
     #[serde(default)]
@@ -467,6 +469,8 @@ pub struct Shared {
     pub size: Option<u32>,
     pub reset: Reset,
     pub bits: Option<u64>,
+    #[serde(default)]
+    pub fields: BTreeMap<String, Bits>,
     pub widths: Option<Vec<u32>>,
     pub by: Vec<String>,
     #[serde(default)]
@@ -554,7 +558,7 @@ pub struct Fuse {
 }
 
 /// One bit by its number, or several as `"5:4"`, the highest first.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(untagged)]
 pub enum Bits {
     One(u32),

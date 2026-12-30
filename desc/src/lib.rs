@@ -574,6 +574,9 @@ pub struct Register {
     ///
     /// The others are reserved. They may still read as 1 after reset.
     pub bits: Option<u32>,
+    /// Bits by their names, the lowest first, where the description gives them:
+    /// those that a peripheral has at other places on other chips.
+    pub fields: Vec<Field>,
     /// The widths of the accesses it takes, in bits.
     pub widths: Vec<u32>,
     /// The names of its bytes, from the lowest, where the family names a
@@ -815,7 +818,7 @@ pub struct Fuse {
     pub checked: bool,
 }
 
-/// A fuse: one bit of a fuse byte, or several.
+/// A fuse, or a named part of a register: one bit, or several.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Field {
     /// Such as `"CKSEL"`.
@@ -827,7 +830,7 @@ pub struct Field {
 }
 
 impl Field {
-    /// The bits of its fuse byte that it takes.
+    /// The bits of its fuse byte or register that it takes.
     pub fn mask(&self) -> u32 {
         (((1u64 << self.width) - 1) << self.bit) as u32
     }
@@ -1270,15 +1273,45 @@ fn reset(file: &str, register: &str, reset: &file::Reset, size: u32) -> Result<R
 }
 
 /// Whether `name` is `pattern` with a number in the place of `{i}`.
-/// A fuse's field from its bits: one bit's number, or `"high:low"`. `what`
-/// says whether it is a fuse or a lock.
-fn bits_of(
+/// The fields of `what`, a fuse byte, a lock byte or a register of `size` bits,
+/// in the order of their bits, which none of them shares with another.
+fn fields(
     what: &str,
-    fuse: &str,
-    name: &str,
-    bits: &file::Bits,
+    written: &BTreeMap<String, file::Bits>,
     size: u32,
-) -> Result<Field, Error> {
+) -> Result<Vec<Field>, Error> {
+    let mut fields: Vec<Field> = Vec::new();
+    let mut taken = 0;
+    for (name, bits) in written {
+        let field = field(what, name, bits, size)?;
+        if taken & field.mask() != 0 {
+            return invalid(CHIP, format!("{what}'s {name} overlaps another"));
+        }
+        taken |= field.mask();
+        fields.push(field);
+    }
+    fields.sort_by_key(|field| field.bit);
+    Ok(fields)
+}
+
+/// The fields of a register of `size` bits, which are among its `bits` where
+/// the description gives those.
+fn register_fields(
+    register: &str,
+    written: &BTreeMap<String, file::Bits>,
+    bits: Option<u32>,
+    size: u32,
+) -> Result<Vec<Field>, Error> {
+    let fields = fields(register, written, size)?;
+    let outside = |field: &&Field| bits.is_some_and(|bits| field.mask() & !bits != 0);
+    match fields.iter().find(outside) {
+        Some(field) => invalid(CHIP, format!("{register}'s {} is not in its bits", field.name)),
+        None => Ok(fields),
+    }
+}
+
+/// A field of `what` from its bits: one bit's number, or `"high:low"`.
+fn field(what: &str, name: &str, bits: &file::Bits, size: u32) -> Result<Field, Error> {
     let (high, low) = match bits {
         file::Bits::One(bit) => (*bit, *bit),
         file::Bits::Range(range) => {
@@ -1290,14 +1323,14 @@ fn bits_of(
                 _ => {
                     return invalid(
                         CHIP,
-                        format!("{what} {fuse}'s {name} is {range:?}, not \"high:low\""),
+                        format!("{what}'s {name} is {range:?}, not \"high:low\""),
                     );
                 }
             }
         }
     };
     if high >= size {
-        return invalid(CHIP, format!("{what} {fuse}'s {name} has bit {high}, past its {size}"));
+        return invalid(CHIP, format!("{what}'s {name} has bit {high}, past its {size}"));
     }
     Ok(Field { name: name.to_owned(), bit: low, width: high - low + 1 })
 }
@@ -1722,6 +1755,9 @@ impl Loader<'_> {
             let reset = reset(CHIP, &full_name, written, size)?;
             let written = peripheral.bits.get(&register).copied().or(entry.bits);
             let bits = bits(CHIP, &full_name, written, size)?;
+            let numbered = |name: &String| name.replace("{n}", n.unwrap_or("{n}"));
+            let written = entry.fields.iter().map(|(name, bits)| (numbered(name), bits.clone()));
+            let fields = register_fields(&full_name, &written.collect(), bits, size)?;
             let end = u64::from(address) + u64::from(size / 8);
             if let (Some(base), Some(block)) = (peripheral.base, peripheral.size)
                 && (address < base || end > u64::from(base) + u64::from(block))
@@ -1735,6 +1771,7 @@ impl Loader<'_> {
                 size,
                 reset,
                 bits,
+                fields,
                 widths: entry.widths.clone().unwrap_or_else(|| kind.widths.clone()),
                 checked: entry.checked && peripheral.checked,
             });
@@ -1850,13 +1887,15 @@ impl Loader<'_> {
             size_check(CHIP, name, size)?;
             let widths = entry.widths.clone().unwrap_or_else(|| self.family.file.widths.clone());
             widths_check(CHIP, name, &widths, size)?;
+            let bits = bits(CHIP, name, entry.bits, size)?;
             shared.push(Shared {
                 register: Register {
                     name: name.clone(),
                     address: entry.at,
                     size,
                     reset: reset(CHIP, name, &entry.reset, size)?,
-                    bits: bits(CHIP, name, entry.bits, size)?,
+                    bits,
+                    fields: register_fields(name, &entry.fields, bits, size)?,
                     widths,
                     byte_names: self.family.byte_names(CHIP, name, size)?,
                     checked: entry.checked,
@@ -1884,23 +1923,12 @@ impl Loader<'_> {
             if fuses.iter().any(|other: &Fuse| other.address == fuse.at) {
                 return invalid(CHIP, format!("two {what}s are at {:#x}", fuse.at));
             }
-            let mut fields: Vec<Field> = Vec::new();
-            let mut taken = 0;
-            for (field, bits) in &fuse.fields {
-                let field = bits_of(what, name, field, bits, size)?;
-                if taken & field.mask() != 0 {
-                    return invalid(
-                        CHIP,
-                        format!("{what} {name}'s {} overlaps another", field.name),
-                    );
-                }
+            let fields = fields(&format!("{what} {name}"), &fuse.fields, size)?;
+            for field in &fields {
                 if !names.insert(field.name.clone()) {
                     return invalid(CHIP, format!("there are two {what}s {}", field.name));
                 }
-                taken |= field.mask();
-                fields.push(field);
             }
-            fields.sort_by_key(|field| field.bit);
             for set in &fuse.forbidden {
                 if let Some(unknown) =
                     set.iter().find(|field| !fields.iter().any(|known| known.name == **field))

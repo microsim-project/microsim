@@ -150,7 +150,7 @@ signals = { OCA = "out", T = "in" }
 
 [register]
 "TCCR{n}A" = { reset = 0x00, checked = true }
-"TIFR{n}" = { reset = 0x00, checked = true }
+"TIFR{n}" = { reset = 0x00, fields = { "TOV{n}" = 1, "OCF{n}A" = 4 }, checked = true }
 "#;
 
 const CPU: &str = r#"
@@ -234,7 +234,7 @@ base = 0x68
 checked = true
 
 [shared]
-GTCCR = { at = 0x43, reset = 0x00, bits = 0x83, by = ["TC0", "TC2"], checked = true }
+GTCCR = { at = 0x43, reset = 0x00, bits = 0x83, fields = { TSM = 7, PSR = "1:0" }, by = ["TC0", "TC2"], checked = true }
 
 [pad]
 PD0 = { functions = ["USART0.RXD", "EXINT.PCINT16"], checked = true }
@@ -757,8 +757,33 @@ fn a_shared_register_names_the_peripherals_that_use_it() {
 fn a_shared_register_has_the_bits_the_chip_file_gives() {
     let chip = avr();
     assert_eq!(chip.shared[0].register.bits, Some(0x83));
-    let message = avr_error("bits = 0x83, by", "bits = 0x183, by");
+    let message = avr_error("bits = 0x83, fields", "bits = 0x183, fields");
     assert!(message.contains("GTCCR's bits 0x183 are over 8 bits"), "{message}");
+}
+
+#[test]
+fn a_register_names_some_of_its_bits() {
+    let chip = avr();
+    let named = |register: &Register| -> Vec<(String, u32)> {
+        register.fields.iter().map(|field| (field.name.clone(), field.mask())).collect()
+    };
+    let field = |name: &str, mask| (name.to_owned(), mask);
+    assert_eq!(
+        named(register(&chip, "TC0", "TIFR0")),
+        [field("TOV0", 1 << 1), field("OCF0A", 1 << 4)]
+    );
+    assert_eq!(named(register(&chip, "TC0", "TCCR0A")), []);
+    assert_eq!(named(&chip.shared[0].register), [field("PSR", 0b11), field("TSM", 1 << 7)]);
+}
+
+#[test]
+fn the_fields_of_a_register_are_apart_and_among_its_bits() {
+    let message = avr_error("TSM = 7", "TSM = 8");
+    assert!(message.contains("GTCCR's TSM has bit 8, past its 8"), "{message}");
+    let message = avr_error("TSM = 7", "TSM = 1");
+    assert!(message.contains("GTCCR's TSM overlaps another"), "{message}");
+    let message = avr_error("TSM = 7", "TSM = 6");
+    assert!(message.contains("GTCCR's TSM is not in its bits"), "{message}");
 }
 
 #[test]

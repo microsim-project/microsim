@@ -116,6 +116,10 @@ signals = { TX = "out", RX = "in" }
 # register whose model asks, such as the lines of an STM32's EXTI. It says
 # nothing of what they do. The other bits are reserved, and the reset value may
 # still set them.
+#
+# fields, optional too, names bits, for a register whose model has them at other
+# places on other chips. Each is a bit's number, or several as "high:low", and a
+# {n} in its name is the peripheral's number.
 [register]
 CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }
 ISR = { offset = 0x1C, reset = "0x0X80_00C0" }
@@ -124,6 +128,7 @@ PRESC = { offset = 0x2C, reset = 0x0000_0000, variants = ["full"] }
 IMR1 = { offset = 0x80, reset = 0xFFF8_0000, bits = 0x8288_FFFF }
 LCKR = { offset = 0x1C, reset = 0x0000_0000, widths = [32], checked = true }
 "UBRR{n}" = { offset = 4, size = 16, reset = 0x0000, checked = true }
+"TIMSK{n}" = { offset = 5, reset = 0x00, fields = { "OCIE{n}A" = 2, "TOIE{n}" = 1 } }
 ```
 
 # A chip file
@@ -289,8 +294,8 @@ gate = { register = "RCC.IOPENR", bit = 0 }
 reset = { MODER = 0xEBFF_FFFF }
 checked = true
 
-# Registers that several peripherals use, such as the AVR's GTCCR. size, widths
-# and bits are optional, as for a kind's registers.
+# Registers that several peripherals use, such as the AVR's GTCCR. size, widths,
+# bits and fields are optional, as for a kind's registers.
 [shared]
 GTCCR = { at = 0x43, reset = 0x00, bits = 0x83, by = ["TC0", "TC1", "TC2"], checked = true }
 
