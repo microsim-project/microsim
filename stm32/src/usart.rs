@@ -6,7 +6,7 @@
 //! The USART is RM0490 rev 6 section 26, RM0444 rev 6 chapter 33 and RM0316 rev
 //! 10 chapter 29, the LPUART RM0444 rev 6 chapter 34, and both RM0456 rev 7
 //! chapters 66 and 67. Asynchronous mode, 8 data bits, no parity, one or two
-//! stop bits, with the FIFOs disabled.
+//! stop bits, with or without the FIFOs.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Regs`], and what happens over time is a transmitter and
@@ -97,6 +97,35 @@
 //! a framing error or a parity error sets its flag but not RXNE, so the DMA
 //! does not take it (USART_CR3 DDRE = 0).
 //!
+//! # The FIFOs
+//!
+//! With FIFOEN, eight written words wait for the shift register, and eight
+//! received ones for USART_RDR, which holds a ninth (section 26.5.4). TXFNF
+//! and RXFNE are in the places of TXE and RXNE, and request the interrupt and
+//! the DMA as these do. A word has its errors with it, and PE, FE and NE rise
+//! as it reaches RDR, "associated with the character in the USART_RDR"
+//! (section 26.8.10). The tenth word is lost and sets ORE. RTS rises with
+//! RXFF, "only when RXFIFO is full" (section 26.5.20).
+//!
+//! TXFT is set while at least as many places of the TXFIFO are empty as
+//! TXFTCFG selects, 1, 2, 4, 6, 7 or 8, and RXFT while as many words as
+//! RXFTCFG selects wait, RDR's among them. The STM32C0's and STM32G0's basic
+//! instances have no FIFOs (tables 124 and 195), and the U5's have them (RM0456
+//! rev 7 table 674).
+//!
+//! In the U5's Stop mode RDR has no clock, so RXFFIE's interrupt comes with the
+//! eighth word, without RXFF (RM0456 rev 7 table 683, note 3).
+// Sources disagree on TXFT with exactly the threshold's number of empty places:
+// RM0456 rev 7 section 66.8.10 sets it when the number "is greater than the
+// threshold", while its table 683 has a write clear it "only if the number of
+// empty locations is less". RM0444 rev 6 section 33.8.10 sets it when "the
+// TXFIFO contains TXFTCFG empty locations". The model sets it, as with 101,
+// "TXFIFO becomes empty", it could not rise otherwise.
+// TODO: measure on hardware: what TXFT reads as before UE is set (the model: 0,
+// as ISR's reset value has it) and with TE clear, what TXFECF does to TC, and
+// how long the interrupt of a full RXFIFO in Stop mode stays (the model: until
+// the next access).
+//!
 //! The registers take words (section 26.8), and a byte or half-word access is
 //! the word that the APB bridge makes of it (see [`crate::apb`]).
 //!
@@ -172,8 +201,8 @@
 //! or the LSE, it receives in Stop mode, where only RXNE wakes the chip,
 //! through a direct line of EXTI (table 29-5).
 //!
-//! Not modelled, and a fault when selected: the FIFOs, oversampling by 8,
-//! one-bit sampling, the receiver timeout, character match, mute mode, break
+//! Not modelled, and a fault when selected: oversampling by 8, one-bit
+//! sampling, the receiver timeout, character match, mute mode, break
 //! characters, auto baud rate, LIN, IrDA, smartcard, synchronous, half-duplex
 //! and RS-485 modes, disabling DMA on a reception error (DDRE), inverted or
 //! swapped pins, MSB first, wake-up from Stop but on the U5 and on
@@ -205,6 +234,7 @@
 //! fault, as the kernel clock need not have an edge where the USART goes on,
 //! and so it is with CTSE set, which watches CTS.
 
+use std::collections::VecDeque;
 use std::ops::Bound;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -227,6 +257,9 @@ use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 pub mod f4;
+mod fifo;
+
+use fifo::Received;
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -244,7 +277,7 @@ pub mod reg {
     pub const AUTOCR: u32 = 0x30;
 }
 
-// USART_CR1, FIFOs disabled.
+// USART_CR1. With FIFOEN, RXNEIE is RXFNEIE and TXEIE is TXFNFIE.
 pub const UE: u32 = 1 << 0;
 pub const UESM: u32 = 1 << 1;
 pub const RE: u32 = 1 << 2;
@@ -258,14 +291,19 @@ pub const PS: u32 = 1 << 9;
 pub const PCE: u32 = 1 << 10;
 pub const M0: u32 = 1 << 12;
 pub const M1: u32 = 1 << 28;
+pub const FIFOEN: u32 = 1 << 29;
+pub const TXFEIE: u32 = 1 << 30;
+pub const RXFFIE: u32 = 1 << 31;
 /// The bits of CR1 that set the frame's format, which "can only be written
 /// when the USART is disabled (UE = 0)" (RM0444 rev 6 section 33.8.1).
 const FORMAT: u32 = M1 | M0 | PCE | PS;
+/// The bits of CR1 that are for the FIFOs.
+const CR1_FIFO: u32 = FIFOEN | TXFEIE | RXFFIE;
 /// What the model supports in CR1: the enables and interrupt enables
 /// above, the frame's format, and WAKE, which does nothing without mute mode.
 /// UESM only on the STM32U5.
 const CR1_MODELLED: u32 =
-    UE | UESM | RE | TE | IDLEIE | RXNEIE | TCIE | TXEIE | PEIE | FORMAT | 1 << 11;
+    UE | UESM | RE | TE | IDLEIE | RXNEIE | TCIE | TXEIE | PEIE | FORMAT | 1 << 11 | CR1_FIFO;
 /// What the rest of CR1 is, for the fault.
 const CR1_UNMODELLED: &[(u32, &str)] = &[
     (1 << 13, "USART mute mode (MME)"),
@@ -274,7 +312,6 @@ const CR1_UNMODELLED: &[(u32, &str)] = &[
     (0x3FF << 16, "USART driver enable timing (DEAT, DEDT)"),
     (1 << 26, "USART receiver timeout (RTOIE)"),
     (1 << 27, "USART end of block (EOBIE)"),
-    (0x7 << 29, "USART FIFOs (FIFOEN, TXFEIE, RXFFIE)"),
 ];
 
 // USART_CR2: STOP.
@@ -289,8 +326,14 @@ pub const DMAT: u32 = 1 << 7;
 pub const RTSE: u32 = 1 << 8;
 pub const CTSE: u32 = 1 << 9;
 pub const CTSIE: u32 = 1 << 10;
+pub const TXFTIE: u32 = 1 << 23;
+pub const RXFTCFG: u32 = 0b111 << 25;
+pub const RXFTIE: u32 = 1 << 28;
+pub const TXFTCFG: u32 = 0b111 << 29;
+/// The bits of CR3 that are for the FIFOs.
+const CR3_FIFO: u32 = TXFTIE | RXFTCFG | RXFTIE | TXFTCFG;
 /// What the model supports in CR3.
-const CR3_MODELLED: u32 = EIE | DMAR | DMAT | RTSE | CTSE | CTSIE;
+const CR3_MODELLED: u32 = EIE | DMAR | DMAT | RTSE | CTSE | CTSIE | CR3_FIFO;
 
 /// The place of WUS in CR3, bits that are reserved on the U5 (RM0456 rev 7
 /// section 66.8.4). Embassy sets them there too, as it does on the chips that
@@ -298,7 +341,7 @@ const CR3_MODELLED: u32 = EIE | DMAR | DMAT | RTSE | CTSE | CTSIE;
 // TODO: measure on hardware what they read as.
 const U5_WUS: u32 = 0b11 << 20;
 
-// USART_ISR, FIFOs disabled.
+// USART_ISR. With FIFOEN, RXNE is RXFNE and TXE is TXFNF.
 pub const PE: u32 = 1 << 0;
 pub const FE: u32 = 1 << 1;
 pub const NE: u32 = 1 << 2;
@@ -312,9 +355,19 @@ pub const CTS: u32 = 1 << 10;
 pub const BUSY: u32 = 1 << 16;
 pub const TEACK: u32 = 1 << 21;
 pub const REACK: u32 = 1 << 22;
+pub const TXFE: u32 = 1 << 23;
+pub const RXFF: u32 = 1 << 24;
+pub const RXFT: u32 = 1 << 26;
+pub const TXFT: u32 = 1 << 27;
+/// The flags that no bit of USART_ICR clears. Embassy clears flags by writing
+/// there what it read from USART_ISR, so these are no fault.
+const NOT_CLEARED: u32 = CTS | BUSY | TEACK | REACK | LEVELS;
+/// The flags that follow what waits in USART_TDR, USART_RDR and the FIFOs.
+const LEVELS: u32 = RXNE | TXE | TXFE | RXFF | RXFT | TXFT;
 
 // USART_RQR.
 const RXFRQ: u32 = 1 << 3;
+const TXFRQ: u32 = 1 << 4;
 
 // USART_ICR: the clear bits that exist on some instance. Those of
 // features the model lacks have nothing to clear.
@@ -325,14 +378,13 @@ const F3_ICR_BITS: u32 = 0x0012_1B5F;
 /// USART_ICR's on its UART4 and UART5, without CTSCF and EOBCF, as they
 /// lack flow control and smartcard mode (table 160).
 const F3_UART_ICR_BITS: u32 = 0x0012_095F;
-/// USART_CR1's reserved bits on the STM32F3, which are the FIFO's on the
-/// STM32C0 and STM32G0 (RM0316 rev 10 section 29.8.1).
-const F3_CR1_RESERVED: u32 = 0x7 << 29;
 /// LPUART_ICR's (RM0444 rev 6 section 34.7.9).
 const LPUART_ICR_BITS: u32 = 0x0012_025F;
 /// WUCF, which USART_ICR and LPUART_ICR lack on the STM32U5 (RM0456 rev 7
 /// sections 66.8.12 and 67.7.10).
 const WUCF: u32 = 1 << 20;
+/// TXFECF in USART_ICR, which LPUART_ICR lacks.
+const TXFECF: u32 = 1 << 5;
 
 /// USART_AUTOCR after reset, bit 31 of which is reserved (RM0456 rev 7 section
 /// 66.8.16).
@@ -342,10 +394,8 @@ const AUTOCR_RESET: u32 = 0x8000_0000;
 /// (RM0444 rev 6 sections 34.7.1 and 34.7.2).
 const LPUART_CR1_RESERVED: u32 = 1 << 15 | 1 << 26 | 1 << 27;
 
-/// LPUART_CR1's bits 31 to 29, which are reserved on Puya's as well, and bit 23
-/// of its LPUART_ISR, which reads 1 (PY32F032 Reference Manual (Chinese) V0.3
-/// sections 29.4.1 and 29.4.6).
-const PUYA_CR1_RESERVED: u32 = 0b111 << 29;
+/// Bit 23 of Puya's LPUART_ISR, which is reserved and reads 1 (PY32F032
+/// Reference Manual (Chinese) V0.3 section 29.4.6).
 const PUYA_ISR_RESERVED: u32 = 1 << 23;
 
 /// The fault of stopping the clock of a USART at work on a divided PCLK.
@@ -397,6 +447,10 @@ enum Flag {
     Pe,
     Idle,
     Cts,
+    Txfe,
+    Rxff,
+    Rxft,
+    Txft,
 }
 
 /// The registers of a USART. ISR resets to TXE and TC, as with the FIFO off.
@@ -545,7 +599,7 @@ async fn behaviour(cx: Cx<Regs>) {
 /// low.
 async fn clear_to_send(cx: &Cx<Regs>) {
     let cts = cx.regs(|regs| regs.pins.cts);
-    while cx.regs(|regs| regs.cr3 & CTSE != 0 && regs.tdr.is_some()) {
+    while cx.regs(|regs| regs.cr3 & CTSE != 0 && !regs.tx.is_empty()) {
         let (time, level) = cx.nets(|nets, clock| {
             let now = clock.time_of_edge(cx.now());
             (now, nets.level_before(cts, now))
@@ -604,8 +658,7 @@ async fn frames_send(cx: &Cx<Regs>, epoch: u64) -> Option<bool> {
     loop {
         clear_to_send(cx).await;
         still_sending(cx, epoch)?;
-        let now = cx.now();
-        let Some((byte, timing)) = cx.regs(|regs| regs.load_shifter(now)) else {
+        let Some((byte, timing)) = cx.regs(Regs::load_shifter) else {
             return Some(sent);
         };
         cx.access(Regs::drive_requests);
@@ -623,7 +676,7 @@ async fn frames_send(cx: &Cx<Regs>, epoch: u64) -> Option<bool> {
 
 async fn transmit(cx: &Cx<Regs>) {
     loop {
-        while cx.regs(|regs| !regs.idle_frame && regs.tdr.is_none()) {
+        while cx.regs(|regs| !regs.idle_frame && regs.tx.is_empty()) {
             cx.written().await;
         }
         let epoch = cx.regs(|regs| regs.tx_epoch);
@@ -719,8 +772,9 @@ async fn receive(cx: &Cx<Regs>) {
             continue;
         }
         let now = cx.now();
-        let delivered = cx.regs(|regs| {
+        let delivered = cx.access(|regs, bus| {
             regs.search_from = decided;
+            regs.in_stop_mode = bus.shared::<Shared>().oscillators_stopped;
             regs.receive(byte, noise, !stop, now)
         });
         if delivered {
@@ -941,9 +995,7 @@ pub struct Regs {
     cr3: u32,
     brr: u32,
     presc: u32,
-    txe: bool,
     tc: bool,
-    rxne: bool,
     ore: bool,
     ne: bool,
     fe: bool,
@@ -951,10 +1003,21 @@ pub struct Regs {
     idle: bool,
     ctsif: bool,
     busy: bool,
-    /// The word waiting in TDR while TXE is clear.
-    tdr: Option<u16>,
+    /// The words that wait to be sent, in TDR or the TXFIFO.
+    tx: VecDeque<u16>,
+    /// The words that wait to be read, the first of them in RDR.
+    rx: VecDeque<Received>,
+    /// The [`LEVELS`] when they were last looked at.
+    levels: u32,
+    /// TXFECF has cleared TXFE since the TXFIFO was emptied.
+    txfe_cleared: bool,
+    /// The chip was in Stop mode as the last frame came.
+    in_stop_mode: bool,
+    /// The RXFIFO was filled in Stop mode, and no register accessed since.
+    full_in_stop: bool,
     /// What was last written to TDR, for reading back.
     tdr_value: u32,
+    /// What RDR holds, or held last.
     rdr: u32,
     /// The transmitter is sending an idle frame or a data frame.
     tx_busy: bool,
@@ -968,7 +1031,7 @@ pub struct Regs {
     /// The receiver looks for a falling edge from this cycle on.
     search_from: u64,
     /// The cycle at which each flag was last set.
-    raised_at: [u64; 8],
+    raised_at: [u64; 12],
 }
 
 impl Regs {
@@ -1005,9 +1068,8 @@ impl Regs {
             brr: 0,
             presc: 0,
             // ISR reset value 0x0000_00C0: TXE and TC.
-            txe: true,
+            levels: TXE,
             tc: true,
-            rxne: false,
             ore: false,
             ne: false,
             fe: false,
@@ -1015,7 +1077,11 @@ impl Regs {
             idle: false,
             ctsif: false,
             busy: false,
-            tdr: None,
+            tx: VecDeque::new(),
+            rx: VecDeque::new(),
+            txfe_cleared: false,
+            in_stop_mode: false,
+            full_in_stop: false,
             tdr_value: 0,
             rdr: 0,
             tx_busy: false,
@@ -1023,7 +1089,7 @@ impl Regs {
             rx_epoch: 0,
             tx_epoch: 0,
             search_from: 0,
-            raised_at: [0; 8],
+            raised_at: [0; 12],
         }
     }
 
@@ -1109,13 +1175,11 @@ impl Regs {
 
     // ---- what the transmitter and receiver do ----
 
-    /// Move the byte in TDR to the shift register, which sets TXE. Returns
-    /// it with the frame's timing.
-    fn load_shifter(&mut self, cycle: u64) -> Option<(u16, BitTiming)> {
-        let value = self.tdr.take()?;
+    /// Move the next word in TDR or the TXFIFO to the shift register, which
+    /// sets TXE. Returns it with the frame's timing.
+    fn load_shifter(&mut self) -> Option<(u16, BitTiming)> {
+        let value = self.tx.pop_front()?;
         let byte = self.frame_word(value);
-        self.txe = true;
-        self.raise(Flag::Txe, cycle);
         self.tx_busy = true;
         Some((byte, self.bit_timing()))
     }
@@ -1149,33 +1213,48 @@ impl Regs {
     /// is set after it, as it stays with an overrun.
     fn receive(&mut self, word: u16, noise: bool, frame_error: bool, cycle: u64) -> bool {
         self.busy = false;
-        if self.rxne {
+        if self.rx.len() == self.rx_capacity() {
             self.ore = true;
             self.raise(Flag::Ore, cycle);
             return true;
         }
-        self.ne |= noise;
-        if frame_error {
-            self.fe = true;
-            self.raise(Flag::Fe, cycle);
-        }
         let parity_error = self.parity_error(word);
-        if parity_error {
-            self.pe = true;
-            self.raise(Flag::Pe, cycle);
+        self.rx.push_back(Received { word, noise, frame_error, parity_error });
+        if self.rx.len() == 1 {
+            self.rdr_load(cycle);
         }
-        // Section 26.8.3, DDRE = 0: "The corresponding error flag is set but
-        // RXNE is kept 0 preventing from overrun. As a consequence, the DMA
-        // request is not asserted, so the erroneous data is not transferred".
-        if self.cr3 & DMAR != 0 && (noise || frame_error || parity_error) {
-            return false;
+        if self.in_stop_mode && self.fills_in_stop() {
+            self.full_in_stop = true;
+            self.raise(Flag::Rxff, cycle);
         }
-        // RM0444 rev 6 section 33.8.12: "When receiving with the parity
-        // enabled, the value read in the MSB bit is the received parity bit."
-        self.rdr = u32::from(word);
-        self.rxne = true;
-        self.raise(Flag::Rxne, cycle);
-        true
+        !self.rx.is_empty()
+    }
+
+    /// The first word that waits reaches RDR at `cycle`, with its errors.
+    fn rdr_load(&mut self, cycle: u64) {
+        while let Some(&received) = self.rx.front() {
+            self.ne |= received.noise;
+            if received.frame_error {
+                self.fe = true;
+                self.raise(Flag::Fe, cycle);
+            }
+            if received.parity_error {
+                self.pe = true;
+                self.raise(Flag::Pe, cycle);
+            }
+            // Section 26.8.3, DDRE = 0: "The corresponding error flag is set
+            // but RXNE is kept 0 preventing from overrun. As a consequence, the
+            // DMA request is not asserted, so the erroneous data is not
+            // transferred".
+            if self.cr3 & DMAR == 0 || !received.is_erroneous() {
+                // RM0444 rev 6 section 33.8.12: "When receiving with the parity
+                // enabled, the value read in the MSB bit is the received parity
+                // bit."
+                self.rdr = u32::from(received.word);
+                return;
+            }
+            self.rx.pop_front();
+        }
     }
 
     /// An idle frame was received at `cycle`.
@@ -1187,8 +1266,8 @@ impl Regs {
     /// The DMA requests whose level changed since they were last driven,
     /// with their new drives: TXE with DMAT, and RXNE with DMAR.
     fn request_changes(&mut self) -> Vec<(DriverId, Drive)> {
-        let levels = [self.txe && self.cr3 & DMAT != 0, self.rxne && self.cr3 & DMAR != 0];
-        self.requests.changes(levels)
+        let (txe, rxne) = (self.levels & TXE != 0, self.levels & RXNE != 0);
+        self.requests.changes([txe && self.cr3 & DMAT != 0, rxne && self.cr3 & DMAR != 0])
     }
 
     // ---- registers ----
@@ -1207,9 +1286,8 @@ impl Regs {
             | bit(self.fe, FE)
             | bit(self.ne, NE)
             | bit(self.ore, ORE)
-            | bit(self.rxne, RXNE)
             | bit(self.tc, TC)
-            | bit(self.txe, TXE)
+            | self.levels_now()
             | bit(self.ctsif, CTSIF)
             | bit(self.busy, BUSY)
             | bit(self.transmitter_on(), TEACK)
@@ -1220,21 +1298,22 @@ impl Regs {
     /// The flags after UE is cleared: "all the USART_ISR status flags are
     /// reset" (RM0490 rev 6 section 26.8.1), to their reset values.
     fn flags_reset(&mut self) {
-        (self.txe, self.tc, self.rxne, self.ore, self.ne, self.fe, self.busy) =
-            (true, true, false, false, false, false, false);
+        (self.tc, self.ore, self.ne, self.fe, self.busy) = (true, false, false, false, false);
         (self.pe, self.idle, self.ctsif) = (false, false, false);
-        self.tdr = None;
+        (self.txfe_cleared, self.full_in_stop) = (false, false);
+        self.tx.clear();
+        self.rx.clear();
     }
 
-    fn cr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    /// Check that CR1 may be set to `value`.
+    fn cr1_check(&self, value: u32) -> Result<(), PeripheralFault> {
         if self.variant == Variant::LowPower && value & LPUART_CR1_RESERVED != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of LPUART_CR1" });
         }
-        if self.variant.f3() && value & F3_CR1_RESERVED != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of USART_CR1" });
-        }
-        if self.puya.is_some() && value & PUYA_CR1_RESERVED != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of LPUART_CR1" });
+        if !self.has_fifos() && value & CR1_FIFO != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a reserved bit of USART_CR1 (this instance has no FIFOs)",
+            });
         }
         if value & UESM != 0 && !self.is_u5 && self.puya.is_none() {
             return Err(PeripheralFault::Unmodelled {
@@ -1251,11 +1330,20 @@ impl Regs {
                 what: "a reserved USART word length (M1 and M0 set)",
             });
         }
-        if self.cr1 & UE != 0 && (self.cr1 ^ value) & FORMAT != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "changing USART_CR1's M, PCE or PS while UE is set",
-            });
-        }
+        self.while_disabled(
+            self.cr1 & FORMAT,
+            value & FORMAT,
+            "changing USART_CR1's M, PCE or PS while UE is set",
+        )?;
+        self.while_disabled(
+            self.cr1 & FIFOEN,
+            value & FIFOEN,
+            "changing USART_CR1's FIFOEN while UE is set",
+        )
+    }
+
+    fn cr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.cr1_check(value)?;
         let (was_sending, was_receiving) = (self.transmitter_on(), self.receiver_on());
         let old = std::mem::replace(&mut self.cr1, value);
         let (sending, receiving) = (self.transmitter_on(), self.receiver_on());
@@ -1268,7 +1356,7 @@ impl Regs {
             // prescalers and outputs are stopped immediately, and all current
             // operations are discarded".
             let is_discarded = value & UE == 0;
-            if !is_discarded && (self.tx_busy || self.tdr.is_some()) {
+            if !is_discarded && (self.tx_busy || !self.tx.is_empty()) {
                 self.cr1 = old;
                 return Err(PeripheralFault::Unmodelled {
                     what: "disabling the USART transmitter while it is sending",
@@ -1357,6 +1445,17 @@ impl Regs {
         if self.is_u5 { bits & !WUCF } else { bits }
     }
 
+    /// Whether the instance has the FIFOs. Puya's LPUART has their bits
+    /// reserved (PY32F032 Reference Manual (Chinese) V0.3 section 29.4.1).
+    fn has_fifos(&self) -> bool {
+        match self.variant {
+            Variant::Full => true,
+            Variant::LowPower => self.puya.is_none(),
+            Variant::Basic => self.is_u5,
+            Variant::F3Usart | Variant::F3Uart4 | Variant::F3Uart5 => false,
+        }
+    }
+
     /// Whether the instance has USART_PRESC, which the STM32F3's lack.
     fn has_presc(&self) -> bool {
         !self.variant.f3()
@@ -1392,7 +1491,7 @@ impl Regs {
     /// Tell the gate what closing it would do to the USART now, if that
     /// changed.
     fn tell_gate(&mut self, cx: &mut BusCx) {
-        let sending = self.tx_busy || self.tdr.is_some();
+        let sending = self.tx_busy || !self.tx.is_empty();
         let hold = if self.cr1 & UE != 0 && self.cr3 & CTSE != 0 {
             Hold::Unstoppable("stopping the clock of a USART with CTSE set")
         } else if !sending && !self.receiver_on() {
@@ -1415,7 +1514,7 @@ impl Regs {
 
     /// Whether the transmitter or the receiver is at work on a frame.
     fn is_busy(&self) -> bool {
-        self.tx_busy || self.tdr.is_some() || self.lingers || self.receives_since.is_some()
+        self.tx_busy || !self.tx.is_empty() || self.lingers || self.receives_since.is_some()
     }
 
     /// RX fell, so the receiver needs its clock until it knows what follows.
@@ -1447,18 +1546,24 @@ impl Regs {
         };
         let cr1 = |bits: u32| self.cr1 & bits != 0;
         if self.is_asleep {
-            let wakes = on(self.rxne, cr1(RXNEIE), Flag::Rxne);
+            let wakes = on(self.levels & RXNE != 0, cr1(RXNEIE), Flag::Rxne);
             return if wakes { 1 << self.irq } else { 0 };
         }
         let eie = self.cr3 & EIE != 0;
-        let requested = on(self.txe, cr1(TXEIE), Flag::Txe)
+        let cr3 = |bits: u32| self.cr3 & bits != 0;
+        let level = |bit: u32| self.levels & bit != 0;
+        let requested = on(level(TXE), cr1(TXEIE), Flag::Txe)
+            || on(level(TXFE), cr1(TXFEIE), Flag::Txfe)
+            || on(level(TXFT), cr3(TXFTIE), Flag::Txft)
+            || on(level(RXFT), cr3(RXFTIE), Flag::Rxft)
+            || on(level(RXFF) || self.full_in_stop, cr1(RXFFIE), Flag::Rxff)
             || on(self.tc, cr1(TCIE), Flag::Tc)
-            || on(self.rxne, cr1(RXNEIE), Flag::Rxne)
+            || on(level(RXNE), cr1(RXNEIE), Flag::Rxne)
             || on(self.ore, cr1(RXNEIE) || eie, Flag::Ore)
             || on(self.fe, eie, Flag::Fe)
             || on(self.pe, cr1(PEIE), Flag::Pe)
             || on(self.idle, cr1(IDLEIE), Flag::Idle)
-            || on(self.ctsif, self.cr3 & CTSIE != 0, Flag::Cts);
+            || on(self.ctsif, cr3(CTSIE), Flag::Cts);
         if requested { 1 << self.irq } else { 0 }
     }
 }
@@ -1466,6 +1571,7 @@ impl Regs {
 impl Regs {
     fn register_read(&mut self, addr: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.access_check(cx)?;
+        self.full_in_stop = false;
         Ok(match addr - self.base {
             reg::CR1 => self.cr1,
             reg::CR2 => self.cr2,
@@ -1480,8 +1586,11 @@ impl Regs {
                 self.isr() | if self.cr3 & CTSE != 0 && low { CTS } else { 0 }
             }
             reg::RDR => {
-                self.rxne = false;
-                self.rdr
+                let word = self.rdr;
+                if self.rx.pop_front().is_some() {
+                    self.rdr_load(cx.cycle);
+                }
+                word
             }
             reg::TDR => self.tdr_value,
             reg::PRESC if self.has_presc() => self.presc,
@@ -1498,6 +1607,7 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         self.access_check(cx)?;
+        self.full_in_stop = false;
         match addr - self.base {
             reg::CR1 => self.cr1_write(value, cx)?,
             reg::CR2 => {
@@ -1518,10 +1628,11 @@ impl Regs {
                 let value = if self.is_u5 { value & !U5_WUS } else { value };
                 if value & !CR3_MODELLED != 0 {
                     return Err(PeripheralFault::Unmodelled {
-                        what: "this USART_CR3 setting (only EIE, DMAR, DMAT, RTSE, CTSE and CTSIE \
-                               are modelled)",
+                        what: "this USART_CR3 setting (only EIE, DMAR, DMAT, RTSE, CTSE, CTSIE \
+                               and the FIFOs' are modelled)",
                     });
                 }
+                self.cr3_fifo_check(value)?;
                 let flow = RTSE | CTSE | CTSIE;
                 if matches!(self.variant, Variant::F3Uart4 | Variant::F3Uart5) && value & flow != 0
                 {
@@ -1561,9 +1672,11 @@ impl Regs {
                 }
             }
             reg::RQR => {
-                if value & !RXFRQ != 0 {
+                let modelled = if self.cr1 & FIFOEN != 0 { RXFRQ | TXFRQ } else { RXFRQ };
+                if value & !modelled != 0 {
                     return Err(PeripheralFault::Unmodelled {
-                        what: "this USART_RQR request (only RXFRQ is modelled)",
+                        what: "this USART_RQR request (only RXFRQ, and TXFRQ with the FIFOs, are \
+                               modelled)",
                     });
                 }
                 if value & RXFRQ != 0 {
@@ -1572,17 +1685,24 @@ impl Regs {
                             what: "a reserved bit of LPUART_RQR",
                         });
                     }
-                    self.rxne = false;
+                    self.rx.clear();
+                }
+                if value & TXFRQ != 0 {
+                    self.tx.clear();
+                    self.txfe_cleared = false;
                 }
             }
             // Read-only.
             reg::ISR | reg::RDR => {}
             reg::ICR => {
-                if value & !self.icr_bits() != 0 {
+                let ignored = if self.puya.is_some() { 0 } else { NOT_CLEARED };
+                if value & !(self.icr_bits() | ignored) != 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "a reserved bit of USART_ICR",
                     });
                 }
+                let value = value & self.icr_bits();
+                self.txfe_cleared |= value & TXFECF != 0 && self.tx.is_empty();
                 self.pe &= value & PE == 0;
                 self.idle &= value & IDLE == 0;
                 self.ctsif &= value & CTSIF == 0;
@@ -1597,15 +1717,15 @@ impl Regs {
                         what: "writing USART_TDR while the transmitter is disabled",
                     });
                 }
-                if !self.txe {
+                if self.levels_now() & TXE == 0 {
                     // "This register must be written only when TXE/TXFNF = 1."
                     return Err(PeripheralFault::Unmodelled {
                         what: "writing USART_TDR while TXE is clear",
                     });
                 }
                 self.tdr_value = value & 0x1FF;
-                self.tdr = Some(value as u16 & 0x1FF);
-                self.txe = false;
+                self.tx.push_back(value as u16 & 0x1FF);
+                self.txfe_cleared = false;
                 self.tc = false;
             }
             reg::PRESC if self.has_presc() => {
@@ -1632,8 +1752,10 @@ impl Regs {
 }
 
 impl Regs {
-    /// Drive the DMA requests and RTS that changed, and tell the gate.
+    /// Raise the flags that follow what waits, drive the DMA requests and RTS
+    /// that changed, and tell the gate.
     fn drive_requests(&mut self, cx: &mut BusCx) {
+        self.levels_raise(cx.cycle);
         for (driver, drive) in self.request_changes() {
             cx.drive(driver, drive);
         }
@@ -1657,7 +1779,7 @@ impl Regs {
             return Ok(());
         } else if !matches!(kernel, Some(Kernel::Own(_))) {
             "Stop mode with an LPUART's UESM set and PCLK or SYSCLK as its clock"
-        } else if self.tx_busy || self.tdr.is_some() || self.busy {
+        } else if self.tx_busy || !self.tx.is_empty() || self.busy {
             "Stop mode with an LPUART's UESM set during a frame"
         } else if self.cr3 & DMAR != 0 {
             "Stop mode with an LPUART's UESM and DMAR set"
@@ -1670,11 +1792,11 @@ impl Regs {
         Err(PeripheralFault::Unmodelled { what })
     }
 
-    /// What RTS is: with RTSE and UE, low while the receiver is on and RDR
-    /// empty, ready for a frame, and high otherwise. Without, the port has
-    /// the pin.
+    /// What RTS is: with RTSE and UE, low while the receiver is on and has
+    /// room for a word, and high otherwise. Without, the port has the pin.
     fn rts(&self) -> Drive {
-        match (self.cr1 & UE != 0 && self.cr3 & RTSE != 0, self.receiver_on() && !self.rxne) {
+        let is_ready = self.receiver_on() && self.rx.len() < self.rx_capacity();
+        match (self.cr1 & UE != 0 && self.cr3 & RTSE != 0, is_ready) {
             (false, _) => Drive::HighZ,
             (true, true) => Drive::Low,
             (true, false) => Drive::High,
@@ -1765,6 +1887,8 @@ impl Registers for Regs {
     }
 }
 
+#[cfg(test)]
+mod fifo_tests;
 #[cfg(test)]
 mod g0_tests;
 #[cfg(test)]

@@ -1,10 +1,10 @@
 //! Tests of the U(S)ARTs and LPUART1 at work in Stop mode: RM0456 rev 7
 //! sections 11.4.24, 66.5.22 and 67.4.15.
 
-use microsim_core::ComponentId;
+use microsim_core::{ComponentId, Lines};
 
 use super::*;
-use crate::usart::{IDLEIE, RE, RXNEIE, TCIE, TE, UE, UESM};
+use crate::usart::{FIFOEN, IDLEIE, RE, RXFF, RXFFIE, RXFTIE, RXNE, RXNEIE, TCIE, TE, UE, UESM};
 
 const BRR: u32 = 0x0C;
 const ISR: u32 = 0x1C;
@@ -432,4 +432,38 @@ fn a_reset_of_the_usart_ends_its_work_in_stop_mode() {
     s.b.modify(RCC + 0x7C, 0, USART1EN).modify(RCC + 0x7C, USART1EN, 0);
     // Stop 2 refuses a USART that is to work there.
     s.b.stop(2).press();
+}
+
+/// With the FIFOs on, a full RXFIFO wakes the chip with its eighth word and
+/// without RXFF, and RXFT's threshold with its own.
+///
+/// RM0456 rev 7 table 683, note 3: "In Stop mode, USART_RDR is not clocked. As
+/// a result, this register is not written and once n data are received and
+/// written in the RXFIFO, the RXFF interrupt is asserted (RXFF flag is not
+/// set)."
+#[test]
+fn a_full_rxfifo_wakes_the_chip() {
+    for (cr1, cr3, words) in [(RXFFIE, 0, 8), (0, RXFTIE | 1 << 25, 2)] {
+        for (low_power, lpms) in [(false, 1), (true, 2)] {
+            let mut s = serial(low_power, Clock::Hsi16, 9600, 0);
+            let base = s.base;
+            s.b.set(base, 0).set(base + 0x08, cr3).set(base, UE | UESM | RE | FIFOEN | cr1);
+            s.b.stop(lpms);
+            for n in 0..words - 1 {
+                s.send(n);
+                s.b.after(s.bit);
+                assert!(s.b.stopped(), "word {n}");
+            }
+            s.send(words - 1);
+            s.b.after(s.bit);
+            assert!(!s.b.stopped());
+            assert_eq!(s.b.read(base + ISR) & (RXNE | RXFF), RXNE);
+            // RXFF's request ends with the first access.
+            let requests = s.b.mcu.chip.io.interrupts(s.b.mcu.cycles());
+            let requested = *requests != Lines::default();
+            assert_eq!(requested, cr1 == 0, "RXFT is still set");
+            let received: Vec<_> = (0..words).map(|_| s.b.read(base + RDR)).collect();
+            assert_eq!(received, (0..u32::from(words)).collect::<Vec<_>>());
+        }
+    }
 }

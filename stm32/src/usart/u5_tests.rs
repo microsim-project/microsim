@@ -380,3 +380,22 @@ fn the_lpuart_refuses_to_send_at_a_fractional_ratio_below_four() {
     let error = b.write(reg::CR1, UE | TE).unwrap_err().to_string();
     assert!(error.contains("ES0587 rev 6 2.17.1"), "{error}");
 }
+
+/// RM0456 rev 7 table 674: each instance has the FIFOs, of 8.
+#[test]
+fn each_instance_has_the_fifos() {
+    for instance in ALL {
+        let name = instance.name;
+        let mut b = bench(instance);
+        let bit = b.enable(0);
+        b.set(reg::CR1, 0);
+        b.set(reg::CR1, UE | TE | FIFOEN);
+        pass(&mut b.mcu, bit * 12);
+        for word in 1..=9 {
+            assert_eq!(b.read(reg::ISR) & TXE, TXE, "{name}: {word}");
+            b.set(reg::TDR, word);
+            pass(&mut b.mcu, Time::from_us(1));
+        }
+        assert_eq!(b.read(reg::ISR) & TXE, 0, "{name}");
+    }
+}

@@ -23,6 +23,7 @@ use crate::testing::in_u1;
 const USART1: u32 = 0x4001_3800;
 const USART2: u32 = 0x4000_4400;
 const BIT: u64 = 16;
+const IRQ_USART1: u32 = 27;
 const IRQ_USART2: u32 = 28;
 
 /// `peripheral` refusing something it does not model.
@@ -39,7 +40,10 @@ pub(super) struct Bench {
     tx: NetId,
     /// A sender outside the chip, on PA3 (USART2_RX).
     sender: DriverId,
+    /// One on PA10 (USART1_RX).
+    other: DriverId,
     usart: u32,
+    irq: u32,
 }
 
 /// A C031 sleeping in a WFI loop, with GPIOA, USART1 and USART2 clocked,
@@ -77,7 +81,15 @@ pub(super) fn bench() -> Bench {
     let pa10 = mcu.pad("PA10").unwrap();
     let other = mcu.nets_mut().driver_add(pa10, bench, Electrical::PLACEHOLDER);
     mcu.drive(other, Drive::High);
-    Bench { mcu, tx, sender, usart: USART2 }
+    Bench { mcu, tx, sender, other, usart: USART2, irq: IRQ_USART2 }
+}
+
+/// [`bench`] for USART1, which has the full feature set, on PA9 and PA10.
+pub(super) fn usart1_bench() -> Bench {
+    let mut b = bench();
+    (b.usart, b.irq) = (USART1, IRQ_USART1);
+    (b.tx, b.sender) = (b.mcu.pad("PA9").unwrap(), b.other);
+    b
 }
 
 impl Bench {
@@ -89,7 +101,7 @@ impl Bench {
         self
     }
 
-    fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
+    pub(super) fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
         self.mcu.write(self.usart + offset, Size::Word, value)
     }
 
@@ -106,9 +118,9 @@ impl Bench {
         self.read(reg::ISR)
     }
 
-    /// Whether USART2's interrupt is requested at `cycle`.
-    fn requested(&self, cycle: u64) -> bool {
-        self.mcu.chip.io.interrupts(cycle).low() >> IRQ_USART2 & 1 != 0
+    /// Whether the USART's interrupt is requested at `cycle`.
+    pub(super) fn requested(&self, cycle: u64) -> bool {
+        self.mcu.chip.io.interrupts(cycle).low() >> self.irq & 1 != 0
     }
 
     /// The changes on a net after reset, in cycles.
@@ -897,7 +909,7 @@ fn unmodelled_settings_and_misuse_are_faults() {
     let mut refuses = |offset: u32, value: u32, what: &'static str| {
         assert_eq!(b.write(offset, value), refused("USART2", what), "{value:#x} at {offset:#x}");
     };
-    refuses(reg::CR1, 1 << 29, "USART FIFOs (FIFOEN, TXFEIE, RXFFIE)");
+    refuses(reg::CR1, FIFOEN, "a reserved bit of USART_CR1 (this instance has no FIFOs)");
     refuses(reg::CR1, 1 << 15, "USART oversampling by 8 (OVER8)");
     refuses(reg::CR1, 1 << 1, "USART wake-up from Stop mode (UESM)");
     refuses(reg::CR1, M1 | M0, "a reserved USART word length (M1 and M0 set)");
@@ -907,12 +919,16 @@ fn unmodelled_settings_and_misuse_are_faults() {
     refuses(
         reg::CR3,
         1 << 13,
-        "this USART_CR3 setting (only EIE, DMAR, DMAT, RTSE, CTSE and CTSIE \
-                are modelled)",
+        "this USART_CR3 setting (only EIE, DMAR, DMAT, RTSE, CTSE, CTSIE and the FIFOs' are \
+         modelled)",
     );
     refuses(reg::CR2, 0b01 << 12, "USART 0.5 or 1.5 stop bits (smartcard mode)");
     // Break.
-    refuses(reg::RQR, 1 << 1, "this USART_RQR request (only RXFRQ is modelled)");
+    refuses(
+        reg::RQR,
+        1 << 1,
+        "this USART_RQR request (only RXFRQ, and TXFRQ with the FIFOs, are modelled)",
+    );
     // USART2 has no prescaler.
     refuses(reg::PRESC, 1, "the prescaler of a USART with the basic feature set");
     refuses(reg::TDR, 1, "writing USART_TDR while the transmitter is disabled");
@@ -1225,8 +1241,8 @@ fn onebit_is_a_fault() {
         b.write(reg::CR3, 1 << 11),
         refused(
             "USART2",
-            "this USART_CR3 setting (only EIE, DMAR, DMAT, RTSE, CTSE and CTSIE \
-                are modelled)"
+            "this USART_CR3 setting (only EIE, DMAR, DMAT, RTSE, CTSE, CTSIE and the FIFOs' are \
+         modelled)"
         )
     );
 }

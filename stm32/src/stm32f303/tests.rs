@@ -628,7 +628,8 @@ fn the_usart_has_no_prescaler() {
 fn usart_cr1_has_no_fifo_bits() {
     let mut mcu = usarts_clocked();
     for bit in 29..32 {
-        let fault = unmodelled("USART2", "a reserved bit of USART_CR1");
+        let fault =
+            unmodelled("USART2", "a reserved bit of USART_CR1 (this instance has no FIFOs)");
         assert_eq!(mcu.write(USART2, Size::Word, 1 << bit), Err(fault), "bit {bit}");
     }
 }
