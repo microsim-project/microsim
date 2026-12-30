@@ -11,11 +11,11 @@
 //!
 //! Of the peripherals, the CLOCK, the POWER, the NVMC, the UICR, the FICR, the
 //! GPIO, the GPIOTE, the TIMERs, the RTCs, the UART, the UARTEs, the SPIs, the
-//! SPIMs, the TWIs, the TWIMs, the TEMP, the PPI, the EGUs and the FPU's
-//! interrupt have a model, whose modules list what they leave out. The others
-//! are on the bus without one: touching a register stops the run with a fault
-//! that names it. The external flash that the QSPI maps at 0x1200_0000 is not
-//! there at all.
+//! SPIMs, the SPISs, the TWIs, the TWIMs, the TWISs, the TEMP, the PPI, the
+//! EGUs and the FPU's interrupt have a model, whose modules list what they
+//! leave out. The others are on the bus without one: touching a register stops
+//! the run with a fault that names it. The external flash that the QSPI maps
+//! at 0x1200_0000 is not there at all.
 //!
 //! Firmware can bring contents for the UICR. The FICR has what production
 //! writes, some of which a test can choose with [`Config::ficr`].
@@ -481,7 +481,6 @@ impl Parts<'_> {
             // Erratum 174 of SPIM3.
             block = block.with_swapped([spim::ENDRX, spim::ENDTX]);
         }
-        self.shared.events.silent.extend(block.silent());
         let serial = Async::new(block, serial::run);
         builder.peripheral(&group.name(), group.first, group.last, serial);
     }

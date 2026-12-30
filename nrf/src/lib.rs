@@ -23,10 +23,12 @@ mod rtc;
 mod serial;
 mod spi;
 mod spim;
+mod spis;
 mod temp;
 mod timer;
 mod twi;
 mod twi_bus;
+mod twis;
 mod uarte;
 mod unmodelled;
 

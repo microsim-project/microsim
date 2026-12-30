@@ -29,9 +29,9 @@ pub(crate) const SCL: usize = 0;
 pub(crate) const SDA: usize = 1;
 
 /// tTWI,HD_DAT, 500 ns, in cycles.
-const HOLD: u64 = 32;
+pub(crate) const HOLD: u64 = 32;
 /// tTWI,SU_DAT, 300 ns, rounded up to a period of the 16 MHz clock.
-const SETUP: u64 = 20;
+pub(crate) const SETUP: u64 = 20;
 
 /// FREQUENCY: 100, 250 and 400 kbps. The TWI and the TWIM have different values
 /// for the last. The TWIM has 390 kbps too, by the workaround for erratum 219.

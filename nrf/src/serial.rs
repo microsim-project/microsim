@@ -27,9 +27,11 @@ use crate::nvmc::Area;
 use crate::pads::{Pin, Use, pin_release, pin_take};
 use crate::spi::Spi;
 use crate::spim::Spim;
+use crate::spis::Spis;
 use crate::twi::Twi;
 use crate::twi_bus::{SCL, SDA};
-use crate::{Shared, spi, spim, twi};
+use crate::twis::Twis;
+use crate::{Shared, spi, spim, spis, twi, twis};
 
 const ERRORSRC: u32 = 0x4C4;
 const ENABLE: u32 = 0x500;
@@ -50,21 +52,18 @@ const DISCONNECTED: u32 = 1 << 31;
 pub(crate) enum Mode {
     Off = 0,
     Spi = 1,
+    Spis = 2,
     Twi = 5,
     Twim = 6,
     Spim = 7,
+    Twis = 9,
 }
 
-/// The values of ENABLE for those without a model, by their kinds.
-const UNMODELLED: [(&str, u32, &str); 2] = [("spis", 2, "the SPIS"), ("twis", 9, "the TWIS")];
-
-/// The events that only those without a model have.
-const SILENT: [u32; 3] = [0x128, 0x164, 0x168];
-
 /// The shortcuts of all of them, which have bits of their own.
-const SHORTS: [Short; 9] = {
+const SHORTS: [Short; 12] = {
     let [a, b, c, d, e, f, g, h] = twi::SHORTS;
-    [a, b, c, d, e, f, g, h, spim::END_START]
+    let [i, j] = twis::SHORTS;
+    [a, b, c, d, e, f, g, h, i, j, spim::END_START, spis::END_ACQUIRE]
 };
 
 #[derive(Clone)]
@@ -84,6 +83,8 @@ pub(crate) struct Serial {
     pub spi: Spi,
     pub spim: Spim,
     pub twi: Twi,
+    pub spis: Spis,
+    pub twis: Twis,
 }
 
 impl Serial {
@@ -105,6 +106,8 @@ impl Serial {
             spi: Spi::default(),
             spim: Spim::new(alone),
             twi: Twi::default(),
+            spis: Spis::new(),
+            twis: Twis::new(),
         }
     }
 
@@ -139,7 +142,8 @@ impl Serial {
         match self.mode {
             Mode::Off => Vec::new(),
             Mode::Spi | Mode::Spim => self.spi_pins(),
-            Mode::Twi | Mode::Twim => {
+            Mode::Spis => self.spis_pins(),
+            Mode::Twi | Mode::Twim | Mode::Twis => {
                 let pins = [SCL, SDA].into_iter().filter_map(|signal| self.pin(signal));
                 pins.map(|pin| (pin, Use::Output(true))).collect()
             }
@@ -153,23 +157,21 @@ impl Serial {
             Mode::Spi => self.spi.is_busy(),
             Mode::Spim => self.spim.is_busy(),
             Mode::Twi | Mode::Twim => self.twi.is_busy(),
+            Mode::Spis => self.spis.is_busy(),
+            Mode::Twis => self.twis.is_busy(),
         }
     }
 
     fn enable(&mut self, value: u32, bus: &mut BusCx) -> Result<(), Refused> {
-        let unmodelled = UNMODELLED.iter().find(|(kind, id, _)| *id == value && self.has(kind));
         let mode = match value {
             0 => Mode::Off,
             1 if self.has("spi") => Mode::Spi,
+            2 if self.has("spis") => Mode::Spis,
             5 if self.has("twi") => Mode::Twi,
             6 if self.has("twim") => Mode::Twim,
             7 if self.has("spim") => Mode::Spim,
-            _ => {
-                return Err(unmodelled
-                    .map_or(Refused::Undefined("a reserved value of ENABLE"), |(.., what)| {
-                        Refused::Unmodelled(what)
-                    }));
-            }
+            9 if self.has("twis") => Mode::Twis,
+            _ => return Err(Refused::Undefined("a reserved value of ENABLE")),
         };
         if mode == self.mode {
             return Ok(());
@@ -187,8 +189,12 @@ impl Serial {
         self.pins().into_iter().for_each(|(pin, uses)| pin_release(bus, pin, uses));
         self.spi = Spi::default();
         self.twi.idle();
-        if [Mode::Twi, Mode::Twim].contains(&mode) {
-            self.twi_check(bus)?;
+        self.spis.idle();
+        self.twis.idle();
+        match mode {
+            Mode::Twi | Mode::Twim | Mode::Twis => self.twi_check(bus)?,
+            Mode::Spis => self.spis_check(bus)?,
+            Mode::Off | Mode::Spi | Mode::Spim => {}
         }
         self.mode = mode;
         for (pin, uses) in self.pins() {
@@ -209,10 +215,6 @@ impl Serial {
 impl Model for Serial {
     const SHORTS: &'static [Short] = &SHORTS;
 
-    fn silent() -> Vec<u32> {
-        SILENT.to_vec()
-    }
-
     fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused> {
         match self.mode {
             Mode::Off => {
@@ -221,6 +223,8 @@ impl Model for Serial {
             Mode::Spi => Err(Refused::Undefined("a task of another interface than the SPI")),
             Mode::Spim => self.spim_task(task, io),
             Mode::Twi | Mode::Twim => self.twi_task(task, io),
+            Mode::Spis => self.spis.task(task, io),
+            Mode::Twis => self.twis.task(task, io),
         }
     }
 
@@ -238,7 +242,16 @@ impl Model for Serial {
             CONFIG => self.config,
             ADDRESS if self.has("twim") => self.address,
             ORC => self.orc.into(),
-            _ => self.spim.read(offset)?,
+            _ => {
+                let mut read = self.spim.read(offset);
+                if self.has("spis") {
+                    read = read.or_else(|_| self.spis.read(offset));
+                }
+                if self.has("twis") {
+                    read = read.or_else(|_| self.twis.read(offset));
+                }
+                read?
+            }
         })
     }
 
@@ -266,12 +279,19 @@ impl Model for Serial {
                 self.config = value;
                 self.spi_idle(io.bus);
             }
+            // "PSEL.SCL, PSEL.SDA, CONFIG, and the ADDRESS[n] registers must be
+            // configured prior to enabling the TWI slave".
+            ADDRESS..ORC if self.mode == Mode::Twis => {
+                return Err(Refused::Undefined("a change of how an enabled TWIS answers"));
+            }
             ADDRESS if self.has("twim") => {
                 self.idle_check()?;
                 self.address = value;
             }
             ORC => self.orc = value as u8,
-            _ => self.spim_write(offset, value, io.bus)?,
+            _ if self.spim.is_full => self.spim_write(offset, value, io.bus)?,
+            _ if self.has("twis") && Twis::has(offset) => self.twis.write(offset, value)?,
+            _ => self.spis.write(offset, value, self.mode == Mode::Off)?,
         }
         Ok(())
     }
@@ -294,6 +314,8 @@ async fn transfer(cx: &Cx<Block<Serial>>) {
             Mode::Spi => spi::step(cx).await,
             Mode::Spim => spim::step(cx).await,
             Mode::Twi | Mode::Twim => twi::step(cx).await,
+            Mode::Spis => spis::step(cx).await,
+            Mode::Twis => twis::step(cx).await,
         }
     }
 }

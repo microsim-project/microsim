@@ -257,6 +257,11 @@ pub(crate) fn pin_output(bus: &mut BusCx, pin: usize, high: bool) {
     pin_change(bus, pin, |pin| pin.output = Some(high));
 }
 
+/// Stop driving `pin`, which a peripheral took as an input and drives at times.
+pub(crate) fn pin_float(bus: &mut BusCx, pin: usize) {
+    pin_change(bus, pin, |pin| pin.output = None);
+}
+
 /// What `input` of a pin reads at the time being processed. `what` names it if
 /// that is not clear, which is a finding.
 pub(crate) fn input_read(

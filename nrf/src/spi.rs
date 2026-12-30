@@ -37,9 +37,9 @@ pub(crate) const MOSI: usize = 1;
 pub(crate) const MISO: usize = 2;
 
 /// CONFIG.
-const LSB_FIRST: u32 = 1;
-const CPHA: u32 = 1 << 1;
-const CPOL: u32 = 1 << 2;
+pub(crate) const LSB_FIRST: u32 = 1;
+pub(crate) const CPHA: u32 = 1 << 1;
+pub(crate) const CPOL: u32 = 1 << 2;
 
 /// FREQUENCY: its values, and the cycles of half a period. SPI and SPIM0 to
 /// SPIM2 have the first seven.
