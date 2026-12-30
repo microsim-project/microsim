@@ -20,7 +20,8 @@
 //! configuration" is refused. RCC_PLLCFGR may change only while PLLON is clear.
 //! PLLRDY rises this chip's tLOCK after PLLON, or after the input is ready if
 //! that is later, whatever the VCO's frequency is, and drops a few HSI cycles
-//! after PLLON clears.
+//! after PLLON clears. An STM32F411RET6 locks in 71 to 140 µs: later with an
+//! input of 1 MHz than of 2 MHz, and later the faster the VCO is.
 //!
 //! HSION, HSEON and PLLON may not be cleared while their clock is the system
 //! clock or is asked for as one, directly or through the PLL (sections 6.2.6
@@ -29,7 +30,8 @@
 //! HSEBYP from a clock on OSC_IN (see [`crate::crystal`] and
 //! [`crate::bypass`]). OSC_OUT is no GPIO pin then either (ES0287 rev 6
 //! section 2.2.15), so a port may not drive or pull it. HSERDY drops six of its
-//! cycles after HSEON is cleared.
+//! cycles after HSEON is cleared. Of the resets, only a power-on reset clears
+//! HSEBYP.
 //!
 //! RCC_CIR enables the clock ready interrupts, has their flags and clears
 //! them. A flag rises when its clock becomes ready while its enable is set, and
@@ -41,15 +43,15 @@
 //! (see [`crate::peripheral_reset`]). The registers for the clocks in Sleep
 //! mode, such as RCC_AHB1LPENR, keep their reset values, as the model does not
 //! stop a clock there: changing one is a fault.
-// TODO: ES0287 rev 6 section 2.2.7 has a delay of 2 AHB cycles, or 1 + the APB
-// prescaler, before a newly clocked peripheral can be accessed. The model
-// allows it at once. Measure on hardware what an access sooner does.
+//!
+//! A peripheral can be accessed as soon as its clock is enabled. ES0287 rev 6
+//! section 2.2.7 asks for a delay of 2 AHB cycles, or 1 + the APB prescaler,
+//! but an STM32F411RET6 took a write right after its clock was enabled.
 //!
 //! RCC_CSR has the reset flags, which only a power reset clears, and switches
 //! the LSI (section 6.3.18): see [`crate::lsi`]. Section 6.1.2 has the reset
 //! sources "act on the NRST pin", so each sets PINRSTF too. RMVF clears the
 //! flags.
-// TODO: measure on hardware which flags each reset sets.
 //!
 //! RCC_BDCR is in the backup domain, which only a power-on reset or BDRST
 //! resets (section 6.1.3). It runs the LSE from the crystal on OSC32_IN and
@@ -151,10 +153,9 @@ const PLLN: u32 = 0b1_1111_1111 << 6;
 const PLLP: u32 = 0b11 << 16;
 const PLLSRC: u32 = 1 << 22;
 const PLLQ: u32 = 0b1111 << 24;
-/// PLLQ 4, PLLN 192 and PLLM 16. Bit 29, which is reserved, reads 1.
+/// PLLQ 4, PLLN 192 and PLLM 16. Bit 29, which is reserved, is 1.
 const PLLCFGR_RESET: u32 = 0x2400_3010;
-/// The reserved bit 29, which the model takes as either and reads as 1.
-// TODO: measure on hardware what it reads as once it is written as 0.
+/// The reserved bit 29, which keeps what is written, as on an STM32F411RET6.
 const PLLCFGR_BIT_29: u32 = 1 << 29;
 
 // RCC_CFGR, section 6.3.3.
@@ -193,12 +194,12 @@ const CSSC: u32 = 1 << 23;
 const CIR_BITS: u32 = READY_FLAGS | CSSF | READY_FLAGS << 8 | READY_FLAGS << 16 | CSSC;
 
 /// The registers of the clocks in Sleep mode, sections 6.3.13 to 6.3.16, with
-/// their reset values.
+/// their reset values, two of which are an STM32F411RET6's: see `rcc.toml`.
 const LOW_POWER_ENABLES: [(u32, u32); 4] = [
-    (AHB1LPENR, 0x0061_900F),
+    (AHB1LPENR, 0x0061_909F),
     (AHB2LPENR, 0x0000_0080),
     (APB1LPENR, 0x10E2_C80F),
-    (APB2LPENR, 0x0007_7930),
+    (APB2LPENR, 0x0017_7931),
 ];
 
 // RCC_BDCR, section 6.3.17.
@@ -230,8 +231,8 @@ const RESET_FLAGS: u32 = BORRSTF | PINRSTF | PORRSTF | SFTRSTF | IWDGRSTF | WWDG
 const TIMPRE: u32 = 1 << 24;
 
 /// The HSI cycles from clearing PLLON to PLLRDY going low, as on the STM32F3.
-/// RM0383 rev 4 does not say.
-// TODO: measure on hardware.
+/// RM0383 rev 4 does not say. On an STM32F411RET6, the first read after the
+/// write still has PLLRDY set, and sometimes the second.
 const PLL_STOP: u64 = 3;
 
 /// fPLL_IN, fVCO_OUT and fPLL_OUT, DS10314 rev 8 table 41.
@@ -268,10 +269,10 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "AHB2RSTR", offset: AHB2RSTR, reset: Some(0) },
     ModelledRegister { name: "APB1RSTR", offset: APB1RSTR, reset: Some(0) },
     ModelledRegister { name: "APB2RSTR", offset: APB2RSTR, reset: Some(0) },
-    ModelledRegister { name: "AHB1LPENR", offset: AHB1LPENR, reset: Some(0x0061_900F) },
+    ModelledRegister { name: "AHB1LPENR", offset: AHB1LPENR, reset: Some(0x0061_909F) },
     ModelledRegister { name: "AHB2LPENR", offset: AHB2LPENR, reset: Some(0x0000_0080) },
     ModelledRegister { name: "APB1LPENR", offset: APB1LPENR, reset: Some(0x10E2_C80F) },
-    ModelledRegister { name: "APB2LPENR", offset: APB2LPENR, reset: Some(0x0007_7930) },
+    ModelledRegister { name: "APB2LPENR", offset: APB2LPENR, reset: Some(0x0017_7931) },
     ModelledRegister { name: "BDCR", offset: BDCR, reset: Some(0) },
     ModelledRegister { name: "CSR", offset: CSR, reset: Some(POWER_ON_FLAGS) },
     ModelledRegister { name: "DCKCFGR", offset: DCKCFGR, reset: Some(0) },
@@ -821,7 +822,7 @@ impl Rcc {
             }
             self.pll_since = None;
         }
-        cx.shared_mut::<Shared>().pll_ready_at = self.pll_ready_at();
+        cx.shared_mut::<Shared>().pll_since = self.pll_since;
         self.sw_follow(cx)
     }
 
@@ -920,7 +921,6 @@ impl Rcc {
         if value & !(PLLM | PLLN | PLLP | PLLSRC | PLLQ | PLLCFGR_BIT_29) != 0 {
             return refused(RESERVED);
         }
-        let value = value | PLLCFGR_RESET & PLLCFGR_BIT_29;
         if value != self.tree.pllcfgr && self.tree.cr & PLLON != 0 {
             return refused("a change of RCC_PLLCFGR while PLLON is set");
         }
@@ -1234,7 +1234,9 @@ impl Peripheral for Rcc {
     /// Section 6.3.18: RCC_CSR is "reset by system reset, except reset flags by
     /// power reset only". Section 6.3.17: RCC_BDCR is "reset by Backup domain
     /// reset", which a power-on reset is too (section 6.1.3). Other resets keep
-    /// it, and the LSI while the RTC asks for it.
+    /// it, and the LSI while the RTC asks for it. They keep RCC_CR's HSEBYP
+    /// too, which section 6.3.1 does not say: an STM32F411RET6 does after NRST
+    /// and after a software reset.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if matches!(cause, Reset::Standby | Reset::Shutdown) {
             return refused("a reset out of Standby mode, which RCC of the STM32F4 does not model");
@@ -1256,7 +1258,9 @@ impl Peripheral for Rcc {
         cx.shared_mut::<Shared>().rtc = self.rtc_domain();
         self.csr = self.csr & RESET_FLAGS | flags(cause);
         (self.hse, self.bypass) = (None, None);
-        (self.tree, self.sw, self.dckcfgr) = (Tree::RESET, HSI, 0);
+        let kept = if cause == Reset::PowerOn { 0 } else { self.tree.cr & HSEBYP };
+        let tree = Tree { cr: Tree::RESET.cr | kept, ..Tree::RESET };
+        (self.tree, self.sw, self.dckcfgr) = (tree, HSI, 0);
         (self.pll_since, self.hsi_ready_at, self.hsi_ready_until) =
             (None, Some(Time::ZERO), Time::ZERO);
         self.pll_ready_until = Time::ZERO;

@@ -22,19 +22,22 @@ AHB1ENR = { offset = 0x30, reset = 0x0000_0000, checked = true }  # 6.3.9
 AHB2ENR = { offset = 0x34, reset = 0x0000_0000, checked = true }  # 6.3.10
 APB1ENR = { offset = 0x40, reset = 0x0000_0000, checked = true }  # 6.3.11
 APB2ENR = { offset = 0x44, reset = 0x0000_0000, checked = true }  # 6.3.12
-# 6.3.13. The value leaves out GPIOHLPEN and GPIOELPEN, bits 7 and 4.
-AHB1LPENR = { offset = 0x50, reset = 0x0061_900F, checked = true }
+# 6.3.13 gives 0x0061_900F, without GPIOHLPEN and GPIOELPEN, bits 7 and 4. An
+# STM32F411RET6 has them set.
+AHB1LPENR = { offset = 0x50, reset = 0x0061_909F, checked = true }
 AHB2LPENR = { offset = 0x54, reset = 0x0000_0080, checked = true } # 6.3.14
 APB1LPENR = { offset = 0x60, reset = 0x10E2_C80F, checked = true } # 6.3.15
-# 6.3.16. The value leaves out SPI5LPEN and TIM1LPEN, bits 20 and 0.
-APB2LPENR = { offset = 0x64, reset = 0x0007_7930, checked = true }
+# 6.3.16 gives 0x0007_7930, without SPI5LPEN and TIM1LPEN, bits 20 and 0. An
+# STM32F411RET6 has them set.
+APB2LPENR = { offset = 0x64, reset = 0x0017_7931, checked = true }
 # 6.3.17. Reset only by a backup domain reset.
 BDCR = { offset = 0x70, reset = 0x0000_0000, checked = true }
 # 6.3.18. Its reset flags are reset only by a power reset.
 CSR = { offset = 0x74, reset = 0x0E00_0000, checked = true }
 SSCGR = { offset = 0x80, reset = 0x0000_0000, checked = true } # 6.3.19
-# 6.3.20 gives 0x2400_3000, whose bit 26 is reserved. ST's SVD has 0x2000_3000.
-PLLI2SCFGR = { offset = 0x84, reset = 0x2400_3000, checked = true }
+# 6.3.20 gives 0x2400_3000 and ST's SVD 0x2000_3000. An STM32F411RET6 reads
+# 0x2400_3010, with PLLI2SM at 16.
+PLLI2SCFGR = { offset = 0x84, reset = 0x2400_3010, checked = true }
 DCKCFGR = { offset = 0x8C, reset = 0x0000_0000, checked = true }    # 6.3.21
 
 # Section 6.1.2: the reset sources "act on the NRST pin", and the reset "is

@@ -185,15 +185,16 @@ const DIFFERENCES: &[&str] = &[
     // Section 6.3.1: "0x0000 XX81 where X is undefined".
     "RCC.CR: reset 0x00000083/0xFFFF00FF, SVD 0x00000083/0xFFFFFFFF",
     // Sections 6.3.9 and 6.3.13 to 6.3.16. The SVD's values have bits that the
-    // chip lacks, such as AHB1ENR's bit 20.
+    // chip lacks, such as AHB1ENR's bit 20. The manual's values of AHB1LPENR
+    // and APB2LPENR lack bits that the chip has: `rcc.toml` has what an
+    // STM32F411RET6 reads.
     "RCC.AHB1ENR: reset 0x00000000/0xFFFFFFFF, SVD 0x00100000/0xFFFFFFFF",
-    "RCC.AHB1LPENR: reset 0x0061900F/0xFFFFFFFF, SVD 0x7E6791FF/0xFFFFFFFF",
+    "RCC.AHB1LPENR: reset 0x0061909F/0xFFFFFFFF, SVD 0x7E6791FF/0xFFFFFFFF",
     "RCC.AHB2LPENR: reset 0x00000080/0xFFFFFFFF, SVD 0x000000F1/0xFFFFFFFF",
     "RCC.APB1LPENR: reset 0x10E2C80F/0xFFFFFFFF, SVD 0x36FEC9FF/0xFFFFFFFF",
-    "RCC.APB2LPENR: reset 0x00077930/0xFFFFFFFF, SVD 0x00075F33/0xFFFFFFFF",
-    // Section 6.3.20: "0x2400 3000". Its bit 26 is reserved, so hardware is to
-    // settle it (ENG-1536).
-    "RCC.PLLI2SCFGR: reset 0x24003000/0xFFFFFFFF, SVD 0x20003000/0xFFFFFFFF",
+    "RCC.APB2LPENR: reset 0x00177931/0xFFFFFFFF, SVD 0x00075F33/0xFFFFFFFF",
+    // Section 6.3.20: "0x2400 3000". An STM32F411RET6 reads 0x2400_3010.
+    "RCC.PLLI2SCFGR: reset 0x24003010/0xFFFFFFFF, SVD 0x20003000/0xFFFFFFFF",
     // Section 6.3.21.
     "RCC.DCKCFGR: not in the SVD",
     // Table 37, as for EXTI.

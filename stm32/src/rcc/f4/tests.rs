@@ -152,6 +152,10 @@ impl Bench {
 
 /// RM0383 rev 4 section 6.3: the reset values. RCC_CR has HSIRDY set by the
 /// time that firmware reads it, which section 6.3.1 leaves out.
+///
+/// Sections 6.3.13 and 6.3.16 have RCC_AHB1LPENR 0x0061_900F and RCC_APB2LPENR
+/// 0x0007_7930, without the bits of GPIOE, GPIOH, SPI5 and TIM1. The values
+/// here are an STM32F411RET6's.
 #[test]
 fn registers_start_with_their_reset_values() {
     let mut b = bench();
@@ -168,10 +172,10 @@ fn registers_start_with_their_reset_values() {
         (0x34, 0),
         (APB1ENR, 0),
         (APB2ENR, 0),
-        (AHB1LPENR, 0x0061_900F),
+        (AHB1LPENR, 0x0061_909F),
         (AHB2LPENR, 0x0000_0080),
         (APB1LPENR, 0x10E2_C80F),
-        (APB2LPENR, 0x0007_7930),
+        (APB2LPENR, 0x0017_7931),
         (BDCR, 0),
         (CSR, 0x0E00_0000),
         (DCKCFGR, 0),
@@ -234,7 +238,7 @@ fn the_clocks_in_sleep_mode_stay_as_after_reset() {
     let what = "a change of a peripheral's clock in Sleep mode (RCC_AHB1LPENR, RCC_AHB2LPENR, \
                 RCC_APB1LPENR or RCC_APB2LPENR)";
     assert_eq!(b.write(AHB1LPENR, 0), refusal(what));
-    assert_eq!(b.write(AHB1LPENR, 0x0061_900F), Ok(()));
+    assert_eq!(b.write(AHB1LPENR, 0x0061_909F), Ok(()));
 }
 
 /// A reset puts the registers back, but RCC_BDCR, which only a backup domain
@@ -259,12 +263,40 @@ fn a_system_reset_keeps_rcc_bdcr_and_the_reset_flags() {
     assert_eq!((b.read(BDCR), b.read(CSR)), (Ok(0), Ok(0x0E00_0000)));
 }
 
+/// RM0383 rev 4 section 6.3.1 has RCC_CR reset to 0x0000_XX83, HSEBYP clear.
+/// On an STM32F411RET6, HSEBYP keeps its value over a reset by NRST and over a
+/// software reset.
+#[test]
+fn only_a_power_on_reset_clears_hsebyp() {
+    let mut b = bench();
+    for (cause, kept) in [(Reset::External, HSEBYP), (Reset::Software, HSEBYP), (Reset::PowerOn, 0)]
+    {
+        b.write(CR, CR_RESET | HSEBYP).unwrap();
+        b.reset(cause);
+        assert_eq!(b.read(CR), Ok(CR_RESET | kept), "{cause:?}");
+    }
+    b.write(CR, CR_RESET).unwrap();
+    b.reset(Reset::Software);
+    assert_eq!(b.read(CR), Ok(CR_RESET));
+}
+
+/// RM0383 rev 4 section 6.3.2: bit 29 of RCC_PLLCFGR is reserved, and 1 after
+/// reset. An STM32F411RET6 keeps a 0 that is written there.
+#[test]
+fn bit_29_of_pllcfgr_keeps_what_is_written() {
+    let mut b = bench();
+    b.write(PLLCFGR, 0x0400_3010).unwrap();
+    assert_eq!(b.read(PLLCFGR), Ok(0x0400_3010));
+    b.write(PLLCFGR, 0x2400_3010).unwrap();
+    assert_eq!(b.read(PLLCFGR), Ok(0x2400_3010));
+}
+
 /// Each reset sets its flag, and PINRSTF, as every reset source acts "on the
 /// NRST pin". RMVF clears them.
 ///
 /// RM0383 rev 4 sections 6.1.2 and 6.3.18: SFTRSTF is bit 28, IWDGRSTF bit 29,
-/// WWDGRSTF bit 30 and RMVF bit 24.
-// TODO: measure on hardware which flags each reset sets.
+/// WWDGRSTF bit 30 and RMVF bit 24. An STM32F411RET6 sets the same flags, and
+/// reads RMVF as 0.
 #[test]
 fn each_reset_sets_its_flag_and_rmvf_clears_them() {
     let mut b = bench();
@@ -317,7 +349,8 @@ fn hsirdy_drops_six_cycles_after_hsion_is_cleared() {
 }
 
 /// PLLRDY drops after PLLON is cleared. RM0383 rev 4 does not say when, and
-/// the model takes the 3 HSI cycles of an STM32F303.
+/// the model takes the 3 HSI cycles of an STM32F303. On an STM32F411RET6, one
+/// or two reads right after the write still have it set.
 #[test]
 fn pllrdy_drops_after_pllon_is_cleared() {
     let mut b = bench();

@@ -4,10 +4,9 @@
 //! 84 or 100 MHz (section 5.4.1). It "can be modified only when the PLL is
 //! OFF", and is "active only when the PLL is ON": RCC checks HCLK against it
 //! (see [`crate::rcc::f4`]). PWR_CSR's VOSRDY says that the scale is ready.
-//! When it rises, the manual does not say. The model has it set while the PLL
-//! is on and locked.
-// TODO: measure on hardware when VOSRDY rises, and what it reads with the PLL
-// off.
+//! When it rises, the manual does not say. On an STM32F411RET6 it does 20.8 µs
+//! after RCC_CR's PLLON is set, whatever the VCO's frequency is and even if the
+//! PLL cannot lock, and it reads 0 while the PLL is off.
 //!
 //! DBP lifts the write protection of the backup domain: see [`Shared::dbp`].
 //! PDDS, LPDS, FPDS, LPLVDS and MRLVDS select what deep sleep does, and are
@@ -19,14 +18,15 @@
 //! Every reset and RCC's PWRRST put the registers back.
 //!
 //! Not modelled, and a fault: the PVD (PVDE), ADCDC1, stopping the flash
-//! (FMSSR, FISSR), the wake-up pin (EWUP), the backup regulator (BRE), byte and
-//! half-word accesses, of which section 5.4 says nothing, and accesses with the
-//! clock disabled in RCC.
+//! (FMSSR, FISSR), the wake-up pin (EWUP), the backup regulator (BRE) and
+//! accesses with the clock disabled in RCC.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::sim::Time;
 
 use crate::gate::Gate;
+use crate::rcc::lanes;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 const CR: u32 = 0x00;
@@ -51,6 +51,8 @@ const FISSR: u32 = 1 << 21;
 const CR_KEPT: u32 = LPDS | PDDS | PLS | DBP | FPDS | LPLVDS | MRLVDS | VOS;
 /// PWR_CR after reset: scale 2.
 const CR_RESET: u32 = 0b10 << 14;
+/// VOS for scale 3.
+const VOS_SCALE_3: u32 = 0b01 << 14;
 
 // PWR_CSR, section 5.4.2.
 const WUF: u32 = 1 << 0;
@@ -69,6 +71,10 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR", offset: CR, reset: Some(CR_RESET) },
     ModelledRegister { name: "CSR", offset: CSR, reset: Some(0) },
 ];
+
+/// The time from PLLON to VOSRDY, as measured on an STM32F411RET6: 333 cycles
+/// of the 16 MHz HSI.
+const VOS_READY: Time = Time::from_ns(20_800);
 
 /// The fault of a new voltage scale while the PLL is on.
 const PLL_ON: &str = "a change of PWR_CR's VOS while the PLL is on (RM0383 rev 4 section 5.4.1)";
@@ -92,12 +98,9 @@ fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
     Err(PeripheralFault::Unmodelled { what })
 }
 
-/// The voltage scale that `cr` selects, from 1, or `None` for the reserved 00.
-fn scale(cr: u32) -> Option<u32> {
-    match cr & VOS {
-        0 => None,
-        vos => Some(4 - (vos >> 14)),
-    }
+/// The voltage scale that `cr` selects, from 1. Its VOS is not 00.
+fn scale(cr: u32) -> u32 {
+    4 - ((cr & VOS) >> 14)
 }
 
 impl Pwr {
@@ -107,7 +110,7 @@ impl Pwr {
 
     /// The offset of the register an access at `addr` reaches, if PWR takes
     /// it.
-    fn check(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn check(&self, addr: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
             return refused("PWR with its clock disabled in RCC_APB1ENR");
         }
@@ -115,14 +118,14 @@ impl Pwr {
         if offset & !3 != CR && offset & !3 != CSR {
             return Err(self.names.no_model(offset));
         }
-        if size != Size::Word {
-            return refused("a byte or half-word access to PWR, of which RM0383 says nothing");
-        }
-        Ok(offset)
+        Ok(offset & !3)
     }
 
     /// Take a new PWR_CR. CSBF and CWUF read 0, and have no flag to clear.
-    fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    ///
+    /// Section 5.4.1 has VOS 00 as "Reserved (Scale 3 mode selected)". An
+    /// STM32F411RET6 reads 01 after it.
+    fn cr_write(&mut self, mut value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(CR_KEPT | CSBF | CWUF | PVDE | ADCDC1 | FMSSR | FISSR) != 0 {
             return refused("setting a reserved bit of PWR_CR");
         }
@@ -135,11 +138,12 @@ impl Pwr {
         if value & (FMSSR | FISSR) != 0 {
             return refused("stopping the flash while the system runs (PWR_CR FMSSR or FISSR)");
         }
-        let Some(scale) = scale(value) else {
-            return refused("the reserved value 00 of PWR_CR's VOS");
-        };
+        if value & VOS == 0 {
+            value |= VOS_SCALE_3;
+        }
+        let scale = scale(value);
         let shared = cx.shared_mut::<Shared>();
-        if scale != shared.voltage_scale && shared.pll_ready_at.is_some() {
+        if scale != shared.voltage_scale && shared.pll_since.is_some() {
             return refused(PLL_ON);
         }
         (shared.voltage_scale, shared.dbp) = (scale, value & DBP != 0);
@@ -165,17 +169,20 @@ impl Pwr {
 
     fn csr(cx: &BusCx) -> u32 {
         let now = cx.clock.time_of_edge(cx.cycle);
-        let locked = cx.shared::<Shared>().pll_ready_at.is_some_and(|at| now >= at);
-        if locked { VOSRDY } else { 0 }
+        let ready = cx.shared::<Shared>().pll_since.is_some_and(|since| now >= since + VOS_READY);
+        if ready { VOSRDY } else { 0 }
     }
 }
 
-/// PWR_CR and PWR_CSR take word accesses.
-// TODO: measure on hardware whether they take others, and the "additional APB
-// cycles" of a read of PWR_CSR (section 5.4.2). The model has none.
+/// PWR takes words, half-words and bytes, of which section 5.4 says nothing: on
+/// an STM32F411RET6, a narrow write to PWR_CR changes only its own bytes.
+// TODO: measure on hardware the "additional APB cycles" of a read of PWR_CSR
+// (section 5.4.2). The model has none.
 impl MemoryMapped for Pwr {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        Ok(if self.check(addr, size, cx)? == CR { self.cr } else { Pwr::csr(cx) })
+        let value = if self.check(addr, cx)? == CR { self.cr } else { Pwr::csr(cx) };
+        let (mask, shift) = lanes(addr - self.base, size);
+        Ok((value & mask) >> shift)
     }
 
     fn write(
@@ -185,8 +192,12 @@ impl MemoryMapped for Pwr {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        match self.check(addr, size, cx)? {
-            CR => self.cr_write(value, cx),
+        let offset = self.check(addr, cx)?;
+        let (mask, shift) = lanes(addr - self.base, size);
+        let value = value << shift & mask;
+        match offset {
+            // A narrow write keeps the other bytes.
+            CR => self.cr_write(self.cr & !mask | value, cx),
             _ => Pwr::csr_write(value, cx),
         }
     }
@@ -220,19 +231,20 @@ mod tests {
         clock: Clock,
         pwr: Pwr,
         shared: Shared,
+        cycle: u64,
     }
 
     fn bench() -> Bench {
         let pwr = Pwr::new(device().peripheral("PWR").unwrap(), Gate::ALWAYS_ON);
         let shared = Shared::new(16_000_000, crate::Family::F4, crate::lsi::TEST);
-        Bench { sim: Sim::new(), clock: Clock::new(16_000_000), pwr, shared }
+        Bench { sim: Sim::new(), clock: Clock::new(16_000_000), pwr, shared, cycle: 16 }
     }
 
     impl Bench {
-        /// Have PWR do `what` at cycle 16, 1 µs.
+        /// Have PWR do `what` at the bench's cycle.
         fn with<T>(&mut self, what: impl FnOnce(&mut Pwr, &mut BusCx) -> T) -> T {
             let mut effects = vec![];
-            let mut cx = BusCx::new(16, self.sim.nets(), &self.clock, &mut effects)
+            let mut cx = BusCx::new(self.cycle, self.sim.nets(), &self.clock, &mut effects)
                 .with_shared(&mut self.shared);
             what(&mut self.pwr, &mut cx)
         }
@@ -256,7 +268,7 @@ mod tests {
     }
 
     /// RM0383 rev 4 section 5.4.1: VOS 01 is scale 3, 10 scale 2 and 11 scale
-    /// 1. 00 is reserved.
+    /// 1. 00 is reserved, and reads as 01 on an STM32F411RET6.
     #[test]
     fn vos_selects_the_voltage_scale() {
         let mut b = bench();
@@ -264,7 +276,8 @@ mod tests {
             b.write(CR, vos << 14).unwrap();
             assert_eq!((b.read(CR), b.shared.voltage_scale), (Ok(vos << 14), scale));
         }
-        assert_eq!(b.write(CR, 0), refused("the reserved value 00 of PWR_CR's VOS"));
+        b.write(CR, 0).unwrap();
+        assert_eq!((b.read(CR), b.shared.voltage_scale), (Ok(0b01 << 14), 3));
     }
 
     /// RM0383 rev 4 section 5.4.1: VOS "can be modified only when the PLL is
@@ -272,7 +285,7 @@ mod tests {
     #[test]
     fn vos_stays_while_the_pll_is_on() {
         let mut b = bench();
-        b.shared.pll_ready_at = Some(Time::from_us(1));
+        b.shared.pll_since = Some(Time::from_us(1));
         assert_eq!(b.write(CR, 0b11 << 14), refused(PLL_ON));
         assert_eq!(b.write(CR, 0b10 << 14 | DBP), Ok(()));
         assert_eq!(b.read(CR), Ok(0x8100));
@@ -280,14 +293,20 @@ mod tests {
 
     /// RM0383 rev 4 section 5.4.1: a new scale "is active only when the PLL is
     /// ON". Section 5.4.2 has VOSRDY as "Regulator voltage scaling output
-    /// selection ready bit", and does not say when it rises.
+    /// selection ready bit", and does not say when it rises. On an
+    /// STM32F411RET6 it does 333 cycles of 16 MHz after PLLON, with the VCO at
+    /// 192 or 432 MHz.
     #[test]
-    fn vosrdy_is_set_once_the_pll_has_locked() {
+    fn vosrdy_rises_20_8_us_after_pllon() {
         let mut b = bench();
-        b.shared.pll_ready_at = Some(Time::from_ns(1_001));
         assert_eq!(b.read(CSR), Ok(0));
-        b.shared.pll_ready_at = Some(Time::from_us(1));
+        b.shared.pll_since = Some(Time::ZERO);
+        b.cycle = 332;
+        assert_eq!(b.read(CSR), Ok(0));
+        b.cycle = 333;
         assert_eq!(b.read(CSR), Ok(VOSRDY));
+        b.shared.pll_since = None;
+        assert_eq!(b.read(CSR), Ok(0));
     }
 
     /// RM0383 rev 4 section 5.4.1: DBP "must be set to enable write access" to
@@ -344,14 +363,18 @@ mod tests {
     }
 
     /// RM0383 rev 4 section 5.4 does not say which accesses PWR takes besides
-    /// words.
+    /// words. On an STM32F411RET6 a half-word and a byte written to PWR_CR
+    /// change only their own bits.
     #[test]
-    fn pwr_takes_words_only() {
+    fn pwr_takes_half_words_and_bytes() {
         let mut b = bench();
-        let what = "a byte or half-word access to PWR, of which RM0383 says nothing";
-        for size in [Size::Byte, Size::Half] {
-            assert_eq!(b.with(|pwr, cx| pwr.read(0x4000_7000, size, cx)), refused(what));
-        }
+        b.with(|pwr, cx| pwr.write(0x4000_7000, Size::Half, 0xC001, cx)).unwrap();
+        assert_eq!(b.read(CR), Ok(0xC001));
+        b.with(|pwr, cx| pwr.write(0x4000_7001, Size::Byte, 0x41, cx)).unwrap();
+        assert_eq!(b.read(CR), Ok(0x4101));
+        assert_eq!((b.shared.voltage_scale, b.shared.dbp), (3, true));
+        assert_eq!(b.with(|pwr, cx| pwr.read(0x4000_7001, Size::Byte, cx)), Ok(0x41));
+        assert_eq!(b.with(|pwr, cx| pwr.read(0x4000_7000, Size::Half, cx)), Ok(0x4101));
     }
 
     /// RM0383 rev 4 section 6.3.7: PWRRST resets the power interface, and with
@@ -363,7 +386,7 @@ mod tests {
         b.with(Pwr::reset_alone).unwrap();
         assert_eq!((b.read(CR), b.shared.voltage_scale, b.shared.dbp), (Ok(0x8000), 2, false));
         b.write(CR, 0b11 << 14).unwrap();
-        b.shared.pll_ready_at = Some(Time::ZERO);
+        b.shared.pll_since = Some(Time::ZERO);
         assert_eq!(b.with(Pwr::reset_alone), refused(PLL_ON));
     }
 }

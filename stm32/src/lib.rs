@@ -302,9 +302,9 @@ pub struct Shared {
     pub booster: pwr::u5::Booster,
     /// Whether SRAM1 and SRAM2 both have a wait state, on a chip with RAMCFG.
     pub srams_wait: bool,
-    /// When the PLL locks, or did, while it is on, on a chip whose regulator
+    /// When the PLL was switched on, while it is, on a chip whose regulator
     /// changes its scale with it.
-    pub pll_ready_at: Option<Time>,
+    pub pll_since: Option<Time>,
     /// The chip's supply and ground, if it has them: see [`supply`].
     pub rails: Option<Rails>,
     /// When the chip is let go, once something has woken it from Standby or
@@ -421,7 +421,7 @@ impl Shared {
             voltage_scale: 2,
             booster: pwr::u5::Booster::default(),
             srams_wait: false,
-            pll_ready_at: None,
+            pll_since: None,
             rails: None,
             woken_until: None,
             exti_lines: 0,

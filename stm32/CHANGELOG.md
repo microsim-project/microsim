@@ -102,6 +102,11 @@ What changes for users of `microsim-stm32`.
   its pins in Fast-mode Plus, and ADDRACLR and STOPFACLR keep ADDR and STOPF
   clear.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
+- STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
+  20.8 µs after PLLON, no longer with PLLRDY. PWR takes half-words and bytes,
+  and VOS written as 00 reads 01, where both were faults. HSEBYP in RCC_CR
+  survives all resets but a power-on reset. Bit 29 of RCC_PLLCFGR can be
+  cleared, and RCC_AHB1LPENR and RCC_APB2LPENR have other reset values.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.
