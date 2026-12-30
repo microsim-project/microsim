@@ -105,16 +105,18 @@ pub(crate) fn f4(device: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
 }
 
 /// The size of the flash and the package, from RM0456 rev 7 sections 76.2 and
-/// 76.3. Both have 16 bits.
-// TODO: check on hardware what the upper half of each word reads. No document
-// says. It is 0 here.
-pub(crate) fn u5(device: &Description, _: &Voltages) -> Vec<(u32, u32)> {
+/// 76.3, and the calibration of the temperature sensor and VREFINT. All have 16
+/// bits.
+// TODO: check on hardware what the rest of each word reads. No document says.
+// It is 0 here.
+pub(crate) fn u5(device: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
     let package = match device.package.as_str() {
         "LQFP64_SMPS" => Some(0b01000),
         _ => None,
     };
     let package = package.map(|code| (0x0BFA_0500, code));
-    package.into_iter().chain([(0x0BFA_07A0, device.flash.1 / 1024)]).collect()
+    let size = (0x0BFA_07A0, device.flash.1 / 1024);
+    package.into_iter().chain([size]).chain(adc::adc4::calibration(voltages)).collect()
 }
 
 /// The size of the flash in Kbytes at `size`, and the code of the package if
@@ -255,8 +257,20 @@ mod tests {
         assert_eq!(words, [0x0403_0201, 0x0807_0605, 0x0C0B_0A09]);
         assert_eq!(mcu.read(0x0BFA_07A0, Size::Half), Ok(512));
         assert_eq!(mcu.read(0x0BFA_0500, Size::Half), Ok(0b01000));
-        // The calibration of the temperature sensor (DS14216 rev 5 table 16)
-        // is for a model of the ADC to add.
-        assert!(mcu.read(0x0BFA_0710, Size::Half).is_err());
+    }
+
+    /// DS14216 rev 5 tables 16, 17, 37 and 111: results of 14 bits at 3.0 V, of
+    /// 752 mV at 30 °C, 2.5 mV more for each degree up to 130 °C, and 1.215 V.
+    #[test]
+    fn the_stm32u545_has_its_calibration_words() {
+        let config = Config::new(stm32u545::device()).params(crate::Param::Typical);
+        let mut mcu = stm32u545::Standalone::new(config).unwrap();
+        for (address, volts) in [(0x0BFA_0710, 0.752), (0x0BFA_0742, 1.002)] {
+            let expected = (volts / 3.0 * 16384.0_f64).round() as u32;
+            assert_eq!(mcu.read(address, Size::Half), Ok(expected));
+        }
+        // VREFINT_CAL is at an odd address.
+        let bytes = [0x0BFA_07A5, 0x0BFA_07A6].map(|at| mcu.read(at, Size::Byte).unwrap());
+        assert_eq!(bytes[0] | bytes[1] << 8, (1.215 / 3.0 * 16384.0_f64).round() as u32);
     }
 }

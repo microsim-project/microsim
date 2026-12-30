@@ -214,6 +214,7 @@ pub fn autonomous(peripheral: &str) -> Option<u32> {
         "LPTIM3" => Some(1 << 12),
         "LPTIM4" => Some(1 << 13),
         "RTC" => Some(1 << 21),
+        "ADC4" => Some(1 << 25),
         "DAC1" => Some(1 << 27),
         "LPDMA1" => Some(1 << 28),
         _ => None,
@@ -225,6 +226,9 @@ pub struct Kernels {
     /// Those with an oscillator each.
     clocked: Vec<(Gate, &'static Selection)>,
     lptims: Vec<(Gate, &'static Selection)>,
+    /// The ADC and the DAC, which count the edges of [`ADC_DAC`] and
+    /// [`DAC_HOLD`].
+    adc: Gate,
     dac: Gate,
 }
 
@@ -239,7 +243,7 @@ impl Kernels {
         };
         let (clocked, lptims) = (gates_of(SELECTIONS), gates_of(LPTIMS));
         cx.shared.selected.extend(clocked.iter().map(|&(gate, _)| gate));
-        Kernels { clocked, lptims, dac: cx.gate("DAC1") }
+        Kernels { clocked, lptims, adc: cx.gate("ADC4"), dac: cx.gate("DAC1") }
     }
 
     /// Whether a peripheral that `ccipr` puts on `source` is clocked in RCC, or
@@ -264,11 +268,15 @@ impl Kernels {
             }
         }
         for selection in [ADC_DAC, DAC_HOLD] {
-            let used = |source| counted.users.contains(&(self.dac, source));
+            let used = |source| {
+                [self.adc, self.dac].iter().any(|&gate| counted.users.contains(&(gate, source)))
+            };
             if selection.source(old).is_some_and(used)
                 && selection.source(new) != selection.source(old)
             {
-                return refused("a change of a clock of the DAC in RCC_CCIPR3 while it is in use");
+                return refused(
+                    "a change of a clock of the ADC or DAC in RCC_CCIPR3 while it is in use",
+                );
             }
         }
         for (gate, selection) in &self.clocked {
@@ -401,7 +409,10 @@ impl Kernels {
     /// for its clock, if one does.
     pub fn asked(&self, source: Source, ccipr: &Ccipr, cx: &BusCx) -> Option<Time> {
         let on = self.working(ccipr, cx).filter(|working| working.1 == source);
-        on.filter_map(|(.., asks)| asks).min()
+        let shared = cx.shared::<Shared>();
+        let adc = shared.gates.in_stop(self.adc);
+        let for_adc = adc.asks.filter(|_| adc.works && ADC_DAC.source(ccipr) == Some(source));
+        on.filter_map(|(.., asks)| asks).chain(for_adc).min()
     }
 
     /// Whether a peripheral is to work in Stop mode on `source`.

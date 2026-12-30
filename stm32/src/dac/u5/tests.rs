@@ -389,7 +389,7 @@ fn the_kernel_clock_of_a_trigger_is_kept() {
     let mut b = bench();
     hsi16_start(&mut b.mcu);
     b.or(CCIPR3, 0b100 << 12).set(reg::CR, BY_TIM6);
-    let changed = "a change of a clock of the DAC in RCC_CCIPR3 while it is in use";
+    let changed = "a change of a clock of the ADC or DAC in RCC_CCIPR3 while it is in use";
     assert_eq!(what_of(&mut b, CCIPR3, 0), changed);
     let mut b = bench();
     hsi16_start(&mut b.mcu);
@@ -765,7 +765,7 @@ fn the_sample_and_hold_mode_needs_its_clock() {
     assert!(b.mcu.write(0x4602_0CF0, Size::Word, 0).is_err());
     let mut b = holding();
     b.set(reg::MCR, INSIDE_HELD).set(reg::CR, EN).us(100);
-    let changed = "a change of a clock of the DAC in RCC_CCIPR3 while it is in use";
+    let changed = "a change of a clock of the ADC or DAC in RCC_CCIPR3 while it is in use";
     assert_eq!(what(b.mcu.write(CCIPR3, Size::Word, 0).unwrap_err()), changed);
     b.set(reg::CR, 0).put(CCIPR3, 0);
 }

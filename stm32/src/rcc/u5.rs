@@ -1291,6 +1291,12 @@ impl Rcc {
             }
         }
         self.kernels.stop_follow(&self.ccipr, &self.clocks(), &kept, cx);
+        // A change of what the peripherals share polls them, and RCC, again.
+        let counted = &cx.shared::<Shared>().counted;
+        let published = [&counted.hsi16, &counted.msik].map(|it| it.as_ref()?.started());
+        if published != [&self.hsi16, &self.msik].map(Oscillator::started) {
+            self.counted_publish(cx.shared_mut::<Shared>());
+        }
         let sysclk = if on_hsi16 { &self.hsi16 } else { &self.msis }.ready_at();
         if cx.shared::<Shared>().sysclk_in_stop != sysclk {
             cx.shared_mut::<Shared>().sysclk_in_stop = sysclk;

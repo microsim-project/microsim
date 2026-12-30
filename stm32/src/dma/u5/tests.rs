@@ -633,7 +633,8 @@ fn requests_are_four_cycles_apart() {
 #[test]
 fn the_requests_have_the_numbers_of_the_manual() {
     let gpdma = [
-        (2, "dac1_cc1 dac1_cc2 tim6_upd tim7_upd spi1_rx spi1_tx spi2_rx spi2_tx spi3_rx spi3_tx"),
+        (1, "adc4 dac1_cc1 dac1_cc2 tim6_upd tim7_upd spi1_rx spi1_tx spi2_rx spi2_tx"),
+        (10, "spi3_rx spi3_tx"),
         (12, "i2c1_rx i2c1_tx i2c1_evc i2c2_rx i2c2_tx i2c2_evc"),
         (18, "i2c3_rx i2c3_tx i2c3_evc i2c4_rx i2c4_tx i2c4_evc"),
         (24, "usart1_rx usart1_tx"),
@@ -653,7 +654,7 @@ fn the_requests_have_the_numbers_of_the_manual() {
     ];
     let lpdma = [
         (0, "lpuart1_rx lpuart1_tx spi3_rx spi3_tx i2c3_rx i2c3_tx i2c3_evc"),
-        (8, "dac1_cc1 dac1_cc2"),
+        (7, "adc4 dac1_cc1 dac1_cc2"),
         (11, "lptim1_ic1 lptim1_ic2 lptim1_ue lptim3_ic1 lptim3_ic2 lptim3_ue"),
     ];
     for (table, manual) in [(GPDMA_REQUESTS, &gpdma[..]), (LPDMA_REQUESTS, &lpdma)] {
@@ -663,7 +664,7 @@ fn the_requests_have_the_numbers_of_the_manual() {
         };
         let named = |&(id, name, request): &(u32, &str, &str)| {
             let request = request.replace("CH", "cc").replace("UP", "upd").replace("TRGI", "trg");
-            (id, format!("{name}_{request}").to_lowercase())
+            (id, format!("{name}_{request}").trim_end_matches('_').to_lowercase())
         };
         let manual: Vec<_> = manual.iter().flat_map(numbered).collect();
         assert_eq!(table.iter().map(named).collect::<Vec<_>>(), manual);

@@ -42,6 +42,21 @@ signals = [
   "CDSTOP",
   "SRDSTOP",
   "LSCO",
+  "ADC4_IN1",
+  "ADC4_IN2",
+  "ADC4_IN3",
+  "ADC4_IN4",
+  "ADC4_IN9",
+  "ADC4_IN10",
+  "ADC4_IN11",
+  "ADC4_IN15",
+  "ADC4_IN16",
+  "ADC4_IN17",
+  "ADC4_IN18",
+  "ADC4_IN19",
+  "ADC4_IN20",
+  "ADC4_IN22",
+  "ADC4_IN23",
   "DAC1_OUT1",
   "DAC1_OUT2",
   "COMP1_INP1",
@@ -191,7 +206,7 @@ af.10 = ["DCMI.HSYNC", "PSSI.DE"]
 af.13 = "SAI1.FS_B"
 af.14 = "LPTIM2.CH1"
 af.15 = "EVENTOUT"
-functions = ["DAC1_OUT1", "WKUP2_0"]
+functions = ["ADC4_IN9", "DAC1_OUT1", "WKUP2_0"]
 checked = true
 
 [pad.PA5]
@@ -204,7 +219,7 @@ af.5 = "SPI1.SCK"
 af.7 = "USART3.RX"
 af.14 = "LPTIM2.ETR"
 af.15 = "EVENTOUT"
-functions = ["DAC1_OUT2", "WKUP6_1"]
+functions = ["ADC4_IN10", "DAC1_OUT2", "WKUP6_1"]
 checked = true
 
 [pad.PA6]
@@ -220,7 +235,7 @@ af.10 = "OCTOSPI1.IO3"
 af.11 = "LPGPIO1.P2"
 af.14 = "TIM16.CH1"
 af.15 = "EVENTOUT"
-functions = ["WKUP7_1"]
+functions = ["ADC4_IN11", "WKUP7_1"]
 checked = true
 
 [pad.PA7]
@@ -235,7 +250,7 @@ af.10 = "OCTOSPI1.IO2"
 af.13 = "LPTIM2.CH2"
 af.14 = "TIM17.CH1"
 af.15 = "EVENTOUT"
-functions = ["WKUP8_1"]
+functions = ["ADC4_IN20", "WKUP8_1"]
 checked = true
 
 [pad.PA8]
@@ -334,6 +349,7 @@ af.11 = "LPGPIO1.P9"
 af.12 = "COMP.COMP1_OUT"
 af.13 = "RCC.AUDIOCLK"
 af.15 = "EVENTOUT"
+functions = ["ADC4_IN18"]
 checked = true
 
 [pad.PB1]
@@ -348,7 +364,7 @@ af.10 = "OCTOSPI1.IO0"
 af.11 = "LPGPIO1.P3"
 af.14 = "LPTIM2.IN1"
 af.15 = "EVENTOUT"
-functions = ["COMP1_INM1", "WKUP4_1"]
+functions = ["ADC4_IN19", "COMP1_INM1", "WKUP4_1"]
 checked = true
 
 [pad.PB2]
@@ -561,6 +577,7 @@ af.8 = "LPUART1.RX"
 af.12 = "SDMMC1.D5"
 af.14 = "LPTIM2.IN1"
 af.15 = "EVENTOUT"
+functions = ["ADC4_IN1"]
 checked = true
 
 [pad.PC1]
@@ -572,6 +589,7 @@ af.8 = "LPUART1.TX"
 af.10 = "OCTOSPI1.IO4"
 af.13 = "SAI1.SD_A"
 af.15 = "EVENTOUT"
+functions = ["ADC4_IN2"]
 checked = true
 
 [pad.PC2]
@@ -581,6 +599,7 @@ af.6 = "MDF1.CCK1"
 af.10 = "OCTOSPI1.IO5"
 af.11 = "LPGPIO1.P5"
 af.15 = "EVENTOUT"
+functions = ["ADC4_IN3"]
 checked = true
 
 [pad.PC3]
@@ -592,13 +611,14 @@ af.10 = "OCTOSPI1.IO6"
 af.13 = "SAI1.SD_A"
 af.14 = "LPTIM2.ETR"
 af.15 = "EVENTOUT"
+functions = ["ADC4_IN4"]
 checked = true
 
 [pad.PC4]
 af.7 = "USART3.TX"
 af.10 = "OCTOSPI1.IO7"
 af.15 = "EVENTOUT"
-functions = ["COMP1_INM2"]
+functions = ["ADC4_IN22", "COMP1_INM2"]
 checked = true
 
 [pad.PC5]
@@ -607,7 +627,7 @@ af.3 = "SAI1.D3"
 af.4 = "PSSI.D15"
 af.7 = "USART3.RX"
 af.15 = "EVENTOUT"
-functions = ["COMP1_INP1", "WKUP5_0"]
+functions = ["ADC4_IN23", "COMP1_INP1", "WKUP5_0"]
 checked = true
 
 [pad.PC6]
@@ -808,6 +828,7 @@ af.7 = "USART3.CTS"
 af.9 = "TSC.G6_IO2"
 af.14 = "LPTIM2.ETR"
 af.15 = "EVENTOUT"
+functions = ["ADC4_IN15"]
 checked = true
 
 [pad.PD12]
@@ -817,6 +838,7 @@ af.7 = "USART3.RTS_DE"
 af.9 = "TSC.G6_IO3"
 af.14 = "LPTIM2.IN1"
 af.15 = "EVENTOUT"
+functions = ["ADC4_IN16"]
 checked = true
 
 [pad.PD13]
@@ -827,6 +849,7 @@ af.11 = "LPGPIO1.P6"
 af.13 = "LPTIM4.IN1"
 af.14 = "LPTIM2.CH1"
 af.15 = "EVENTOUT"
+functions = ["ADC4_IN17"]
 checked = true
 
 [pad.PD14]
@@ -2578,6 +2601,66 @@ type = "voltage"
 minimum = "1.175 V"
 typical = "1.215 V"
 maximum = "1.255 V"
+checked = true
+
+# DS14216 rev 5 table 37: the least sampling time for VREFINT.
+[parameter.tS_vrefint]
+type = "time"
+minimum = "12.65 us"
+checked = true
+
+# DS14216 rev 5 table 37: the start-up time of VREFINT's buffer.
+[parameter.tstart_vrefint]
+type = "time"
+typical = "4 us"
+maximum = "6 us"
+checked = true
+
+# DS14216 rev 5 table 108: the start-up time of ADC4's regulator.
+[parameter."tADCVREG_STUP(ADC4)"]
+type = "time"
+maximum = "25 us"
+checked = true
+
+# DS14216 rev 5 table 111: the temperature sensor's voltage at 30 °C.
+[parameter.V30]
+type = "voltage"
+minimum = "700 mV"
+typical = "752 mV"
+maximum = "800 mV"
+checked = true
+
+# DS14216 rev 5 table 111: the temperature sensor's slope, for each degree.
+[parameter.Avg_Slope]
+type = "voltage"
+minimum = "2 mV"
+typical = "2.5 mV"
+maximum = "3 mV"
+checked = true
+
+# DS14216 rev 5 table 111: the start-up time of the sensor's buffer.
+[parameter."tSTART(TS_BUF)"]
+type = "time"
+typical = "1 us"
+maximum = "10 us"
+checked = true
+
+# DS14216 rev 5 table 111: the least sampling time for the sensor.
+[parameter.tS_temp]
+type = "time"
+minimum = "13 us"
+checked = true
+
+# DS14216 rev 5 table 112: the least sampling time for VCORE.
+[parameter.tS_VCORE]
+type = "time"
+minimum = "1 us"
+checked = true
+
+# DS14216 rev 5 table 113: the least sampling time for VBAT.
+[parameter.tS_VBAT]
+type = "time"
+minimum = "5 us"
 checked = true
 
 # DS14216 rev 5 table 118: the start-up time of the comparator's scaler.

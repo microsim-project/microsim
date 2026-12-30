@@ -204,7 +204,7 @@ fn the_protection_zones_let_all_through_without_trustzone() {
 fn the_setup_of_the_tampers_is_kept() {
     let mut mcu = chip();
     for (offset, value) in [
-        (reg::CR1, 0x1DE7_0000),
+        (reg::CR1, 0x05A7_0000),
         (reg::CR2, 0xFF07_00FF),
         (reg::CR3, 0x1DF7),
         (reg::FLTCR, 0xFF),
@@ -238,11 +238,16 @@ fn what_is_not_modelled_is_refused() {
     let inputs = "the tamper inputs (TAMP_CR1 TAMPxE)";
     let erase = "erasing or blocking the backup registers and SRAM2 (TAMP_CR2 BKERASE, BKBLOCK)";
     let calendar = "internal tamper 5, the calendar's overflow (TAMP_CR1 ITAMP5E)";
+    let watchdogs =
+        "internal tampers 7, 12 and 13, ADC4's watchdogs (TAMP_CR1 ITAMP7E, 12E and 13E)";
     let mut mcu = chip();
     for (offset, value, what) in [
         (reg::CR1, 1 << 0, inputs),
         (reg::CR1, 1 << 7, inputs),
         (reg::CR1, 1 << 20, calendar),
+        (reg::CR1, 1 << 22, watchdogs),
+        (reg::CR1, 1 << 27, watchdogs),
+        (reg::CR1, 1 << 28, watchdogs),
         (reg::CR1, 1 << 19, RESERVED),
         (reg::CR2, 1 << 23, erase),
         (reg::CR2, 1 << 22, erase),

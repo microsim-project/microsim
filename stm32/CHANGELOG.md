@@ -153,6 +153,13 @@ What changes for users of `microsim-stm32`.
   triggers, noise and triangle waves, DMA requests with one or two data, the
   output buffer and its calibration, and the sample and hold mode. It goes on in
   Stop 0 to Stop 2. An update before the cycles that HFSEL asks for is a fault.
+- STM32U545: ADC4, the 12-bit ADC, with its regulator and calibration, both
+  forms of the sequence, its triggers, DMA requests, watchdogs and oversampler,
+  and VREFINT, VCORE, the temperature sensor, VBAT and the DAC as inputs. In its
+  autonomous mode it converts in Stop 0 to Stop 2. Its watchdogs are ETR of TIM1
+  and TIM8 and triggers of the DMAs. As internal tampers 7, 12 and 13, which
+  erase SRAM2, they are a fault when enabled.
+- STM32U545: the system memory has TS_CAL1, TS_CAL2 and VREFINT_CAL.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
   20.8 µs after PLLON, no longer with PLLRDY. PWR takes half-words and bytes,

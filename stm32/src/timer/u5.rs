@@ -6,6 +6,7 @@
 //! ES0587 rev 6 has no erratum of the timers.
 
 use super::*;
+use crate::adc::adc4::AWD;
 use crate::comp::COMP1;
 use crate::mco::{HSI_256, HSI16, MSI_4, MSI_1024, MSIK, MSIS};
 use crate::rtc::WAKE_UP;
@@ -356,9 +357,9 @@ pub const TIM1: Capabilities = Capabilities {
         (0b1000, ADC_AWD),
         (0b1001, ADC_AWD),
         (0b1010, ADC_AWD),
-        (0b1011, ADC_AWD),
-        (0b1100, ADC_AWD),
-        (0b1101, ADC_AWD),
+        (0b1011, TiSource::Signal(AWD[0])),
+        (0b1100, TiSource::Signal(AWD[1])),
+        (0b1101, TiSource::Signal(AWD[2])),
     ],
     // Table 543: the clock security system.
     internal_break: true,

@@ -15,7 +15,8 @@
 //!
 //! Nothing in the model sets off an internal tamper, but the overflow of the
 //! calendar and the LSE's clock security system, on whose failure RCC faults
-//! with internal tamper 3 enabled. The supply, the temperature and ADC4 have no
+//! with internal tamper 3 enabled, and ADC4's watchdogs, internal tampers 7, 12
+//! and 13, which cannot be enabled. The supply and the temperature have no
 //! monitors, the readout protection is off, and an IWDG reset is a tamper only
 //! with another flag set. So the enables of these are kept, and TAMP_SR reads
 //! as 0.
@@ -71,6 +72,8 @@ pub const ITAMP: u32 = ITAMP_NOER << 16;
 pub const ITAMP3: u32 = 1 << 18;
 /// The bit of internal tamper 5, the calendar's overflow, there.
 pub const ITAMP5: u32 = 1 << 20;
+/// Those of internal tampers 7, 12 and 13, ADC4's watchdogs, there.
+pub const ITAMP_ADC4: u32 = 1 << 22 | 0b11 << 27;
 // TAMP_CR2, section 64.7.2.
 /// TAMP1MSK to TAMP3MSK.
 pub const TAMPMSK: u32 = 0b111 << 16;
@@ -200,6 +203,11 @@ impl Regs {
         }
         if value & ITAMP5 != 0 {
             return refused("internal tamper 5, the calendar's overflow (TAMP_CR1 ITAMP5E)");
+        }
+        if value & ITAMP_ADC4 != 0 {
+            return refused(
+                "internal tampers 7, 12 and 13, ADC4's watchdogs (TAMP_CR1 ITAMP7E, 12E and 13E)",
+            );
         }
         self.cr1 = value;
         Ok(())

@@ -128,6 +128,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Measured, Time, first};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
+use super::{code, defined, hasty, volts};
 use crate::clocks::Apb;
 use crate::gate::{Gate, Hold};
 use crate::limits::{least, longest};
@@ -261,11 +262,6 @@ pub fn calibration(voltages: &Voltages) -> [(u32, u32); 2] {
     let sensor = Sensor::new(voltages);
     let [cold, hot] = [30.0, 110.0].map(|celsius| result(sensor.volts(celsius)));
     [(VREFIN_CAL, result(volts(voltages, "VREFINT")) << 16), (TS_CAL, hot << 16 | cold)]
-}
-
-/// The parameter `symbol`, in volts.
-fn volts(voltages: &Voltages, symbol: &str) -> f64 {
-    voltages.get(symbol).expect("the description has the ADC's voltages").as_volts()
 }
 
 /// The temperature sensor. DS table 71.
@@ -547,19 +543,6 @@ fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
 
 fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
     Err(PeripheralFault::Undefined { what })
-}
-
-/// Report a conversion that is over too soon to be accurate.
-fn hasty(by: &'static str, cx: &mut BusCx) {
-    let (kind, time) = (FindingKind::SetupTime, cx.time());
-    cx.report(Finding { kind, net: None, time, by, component: () });
-}
-
-/// The ADC's result of `bits` bits for `volts` on the reference `full`: the
-/// nearest code. DS figure 40, whose ideal step is VREF+ / 4096.
-fn code(volts: f64, full: f64, bits: u32) -> u16 {
-    let steps = f64::from(1u32 << bits);
-    (steps * volts / full).round().clamp(0.0, steps - 1.0) as u16
 }
 
 impl Regs {
@@ -1260,15 +1243,6 @@ fn injected_trigger(cr2: u32) -> Result<Option<usize>, PeripheralFault> {
 /// `value`, for a register of 12 bits.
 fn twelve_bits(value: u32) -> Result<u32, PeripheralFault> {
     if value & !0xFFF != 0 { refused(RESERVED) } else { Ok(value) }
-}
-
-/// What a data register with `data` reads as.
-fn defined(data: Option<u16>, cx: &mut BusCx) -> u32 {
-    if data.is_none() {
-        let by = "the ADC's result of a conversion of an unknown voltage";
-        cx.report(Finding::undefined_register(cx.time(), by));
-    }
-    data.unwrap_or(0).into()
 }
 
 /// Refuse a channel that the chip does not have, or that has no model.
