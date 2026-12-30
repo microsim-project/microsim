@@ -43,6 +43,13 @@
 //! - DHR changed while WAVEx makes a wave, where AN1033E V1.7 section 7 says
 //!   that "DHR will maintain the value from the previous cycle"
 //!
+//! The PY32F071-E's and PY32F072-E's ([`f07x_e_add`]) is that but for this, by
+//! the PY32F07X-E Reference Manual V0.2 chapter 15. Table 5-28 of either
+//! datasheet has the same values.
+//!
+//! - The output is VCCA × DOR / 4095 (section 15.3.5).
+//! - AN1033E is not about it, so a change of DHR during a wave is no finding.
+//!
 //! Not modelled, and a fault:
 //!
 //! - EXTI line 9 as a trigger. RM does not say whether it needs the line's
@@ -58,7 +65,11 @@
 // TODO: check on hardware: the output with ENx set after DOR was loaded, what
 // the registers for DHR read after a write of another of them (the model: DHR,
 // in the form of each), whether VREFBUF as the ADC's reference is the DAC's too
-// (the model: no), and what AN1033E means by DHR keeping its value.
+// (the model: no), and what AN1033E means by DHR keeping its value. On the
+// PY32F071-E and the PY32F072-E whether DACCENx is there: section 15.4.1 of
+// their manual reserves the bits, and Puya's header and SVD have them, as
+// sections 16.3.5 and 18.4.5 need (the model: yes). And whether the full scale
+// is 4095 there and 4096 here.
 
 use std::iter;
 use std::sync::Arc;
@@ -169,9 +180,31 @@ const BUFFER: Electrical = Electrical {
 /// The same without: RO.
 const LADDER: Electrical = Electrical { low: 15_000.0, high: 15_000.0, ..Electrical::PLACEHOLDER };
 
+/// What the DACs of the chips differ in.
+struct Traits {
+    /// The DOR whose output would be VCC.
+    full_scale: f64,
+    /// AN1033E is about the chip.
+    has_an1033: bool,
+}
+
 /// Add the DAC, with its outputs inside the chip, the signals of
 /// [`output_of`], and its DMA requests.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&Traits { full_scale: 4096.0, has_an1033: true }, description, chip, cx);
+}
+
+/// Add that of the PY32F071-E or the PY32F072-E.
+pub fn f07x_e_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&Traits { full_scale: 4095.0, has_an1033: false }, description, chip, cx);
+}
+
+fn add_with(
+    traits: &'static Traits,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
     let name = &description.name;
     let &[irq] = description.interrupts.as_slice() else { panic!("the DAC has one interrupt") };
     let rails = cx.sim.rails(cx.sim.component()).expect("the chip has rails");
@@ -202,6 +235,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         wake_up: limits::longest(chip, "tWAKEUP"),
     };
     let regs = Regs {
+        traits,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(name),
@@ -374,10 +408,11 @@ impl Channel {
         }
     }
 
-    /// The output of a converter with `cr` at `vcc` volts, in microvolts.
-    fn target(&self, cr: u32, vcc: f64) -> i64 {
+    /// The output of a converter with `cr` at `vcc` volts, in microvolts, if
+    /// that would be VCC at `full_scale`.
+    fn target(&self, cr: u32, vcc: f64, full_scale: f64) -> i64 {
         let [low, high] = if cr & BOFF == 0 { BUFFERED } else { UNBUFFERED };
-        let volts = microvolts(vcc * f64::from(self.converted) / 4096.0);
+        let volts = microvolts(vcc * f64::from(self.converted) / full_scale);
         volts.clamp(low, microvolts(vcc) - high)
     }
 }
@@ -385,6 +420,7 @@ impl Channel {
 /// The registers, and the channels behind them.
 #[derive(Clone)]
 pub struct Regs {
+    traits: &'static Traits,
     base: u32,
     names: Names,
     gate: Gate,
@@ -592,7 +628,7 @@ impl Regs {
             self.drive(which, Drive::Unknown, cx);
             return Ok(None);
         }
-        let to = channel.target(cr, vcc);
+        let to = channel.target(cr, vcc, self.traits.full_scale);
         let motion = channel.motion.get_or_insert(Motion::resting(to, now));
         if motion.to != to {
             let from = motion.position(now);
@@ -718,7 +754,7 @@ impl Regs {
         if channel.dhr != dhr {
             channel.dhr = dhr;
             channel.restart();
-            if cr & TEN != 0 && cr & WAVE != 0 {
+            if self.traits.has_an1033 && cr & TEN != 0 && cr & WAVE != 0 {
                 let by = "a change of DAC_DHRx while WAVEx makes a wave";
                 cx.report(Finding::erratum(cx.time(), by));
             }

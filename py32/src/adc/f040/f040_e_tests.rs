@@ -6,7 +6,7 @@ use microsim_core::param::Param;
 use super::tests::*;
 use super::*;
 use crate::py32f040_e::{Config, device};
-use crate::testing::Bench;
+use crate::testing::{Bench, RCC_APBENR1};
 
 fn bench() -> Bench {
     bench_with(Config::new(device()))
@@ -123,4 +123,51 @@ fn what_an1034e_warns_of_is_no_finding() {
 fn injected_conversions_are_refused() {
     let text = bench().refused(reg::CR2, JEXTTRIG);
     assert!(text.contains("injected") && !text.contains("AN1034E"), "{text}");
+}
+
+/// PY32F07X-E Reference Manual V0.2 section 16.3.5: OPA3_VIN is channel 16. An
+/// amplifier with its inputs at fixed voltages is at 0.1 V or VCC - 0.2 V
+/// (PY32F072-E Datasheet V1.2 table 5-30).
+fn on_opa3(smp0: u32) -> Bench {
+    let mut b = bench_with(Config::new(crate::py32f072_e::device()));
+    for (pin, volts) in [("PB13", 1.1), ("PB12", 1.0)] {
+        let (net, gnd) = (b.mcu.pad(pin).unwrap(), b.mcu.rails.gnd);
+        b.mcu.sim.source_add(net, gnd, volts);
+    }
+    b.or(RCC_APBENR1, 1 << 30);
+    b.mcu.write(0x4001_0334, Size::Word, 1 << 7).unwrap(); // OPA_CR1: EN3
+    b.or(RCC_CR, 1 << 21).list(&[16]);
+    b.set(reg::SMPR[1], 7 << 18).set(reg::SMPR[2], smp0);
+    b.power_up(0).pass(400);
+    b
+}
+
+#[test]
+fn the_third_amplifier_is_channel_16_of_the_py32f07x_e() {
+    let mut b = on_opa3(7);
+    b.set(reg::CR2, START);
+    assert_eq!(b.data(), scaled(VCC - 0.2, VCC));
+    assert_eq!(b.found(), []);
+}
+
+/// PY32F07X-E Reference Manual V0.2 section 16.3.5: "Use channel 16 to ensure
+/// that SMP16 and SMP0 are set to the same value".
+#[test]
+fn channel_16_of_the_py32f07x_e_needs_the_sampling_time_of_channel_0() {
+    let mut b = on_opa3(6);
+    b.mcu.sim.allow(FindingKind::Erratum);
+    b.set(reg::CR2, START);
+    assert_eq!(b.data(), scaled(VCC - 0.2, VCC));
+    assert_eq!(b.found(), [FindingKind::Erratum]);
+}
+
+/// PY32F07X-E Reference Manual V0.2 section 16.3.5: ADC_IN23 is the temperature
+/// sensor, which needs nothing of channel 0.
+#[test]
+fn the_temperature_sensor_of_the_py32f07x_e_is_channel_23() {
+    let mut b = bench_with(Config::new(crate::py32f071_e::device()).temperature(85.0));
+    b.or(RCC_CR, 1 << 21).list(&[23]).set(reg::SMPR[0], 7 << 9);
+    b.power_up(TSVREFE).pass(1000).set(reg::CR2, START | TSVREFE);
+    assert_eq!(b.data(), scaled(0.8975, VCC));
+    assert_eq!(b.found(), []);
 }

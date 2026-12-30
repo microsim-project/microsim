@@ -11,8 +11,8 @@ use microsim_loader::Segment;
 
 use super::*;
 use crate::py32f040::{Config, device};
-use crate::py32f072;
 use crate::testing::{Bench, RCC_APBENR1, RCC_CFGR};
+use crate::{py32f071_e, py32f072, py32f072_e};
 
 const OPA: u32 = 0x4001_0300;
 const RCC_APBRSTR1: u32 = 0x4002_102C;
@@ -394,23 +394,28 @@ fn stop_mode_with_an_amplifier_on_is_refused() {
 }
 
 /// PY32F07X Reference Manual V0.2 chapter 19: OPA3 has bit 11 of OPA_CR0 and
-/// bit 7 of OPA_CR1.
+/// bit 7 of OPA_CR1. The PY32F07X-E's V0.2 has the same.
 #[test]
 fn the_py32f07x_has_a_third_amplifier() {
-    let (mut b, source) = follower_on(bench_of(Config::new(py32f072::device())), 2, 1.0);
-    assert_eq!((b.read(reg::CR0), b.read(reg::CR1)), (1 << 11, 1 << 7));
-    b.later(START + SETTLED).assert_volts("PB14", 1.0);
-    b.turn(source, 2.5).later(SETTLED).assert_volts("PB14", 2.5);
-    assert!(b.refused(reg::CR0, 1 << 12).contains("reserved"));
-    assert!(b.refused(reg::CR1, 1 << 8).contains("reserved"));
-    assert_eq!(b.seen(), []);
+    for device in [py32f072::device(), py32f071_e::device(), py32f072_e::device()] {
+        let (mut b, source) = follower_on(bench_of(Config::new(device)), 2, 1.0);
+        assert_eq!((b.read(reg::CR0), b.read(reg::CR1)), (1 << 11, 1 << 7));
+        b.later(START + SETTLED).assert_volts("PB14", 1.0);
+        b.turn(source, 2.5).later(SETTLED).assert_volts("PB14", 2.5);
+        assert!(b.refused(reg::CR0, 1 << 12).contains("reserved"));
+        assert!(b.refused(reg::CR1, 1 << 8).contains("reserved"));
+        assert_eq!(b.seen(), []);
+    }
 }
 
 /// PY32F072 Datasheet V1.3 table 5-28, SR: 8 V/µs. A step of 2 V takes 0.25 µs,
-/// two cycles, where the PY32F040's needs three.
+/// two cycles, where the PY32F040's needs three, and so does the PY32F072-E's,
+/// whose Datasheet V1.2 has 7 V/µs in table 5-30.
 #[test]
 fn an_output_of_the_py32f07x_moves_at_8_volts_a_microsecond() {
-    for (device, there) in [(device(), false), (py32f072::device(), true)] {
+    for (device, there) in
+        [(device(), false), (py32f072::device(), true), (py32f072_e::device(), false)]
+    {
         let (mut b, source) = follower_on(bench_of(Config::new(device)), 1, 0.5);
         b.later(START + SETTLED).turn(source, 2.5).later(2);
         let out = b.net("PA5");

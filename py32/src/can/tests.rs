@@ -74,7 +74,12 @@ impl Bus {
 
     /// The same, with another node on the bus if it has a bit rate.
     fn with(other: Option<u64>) -> Bus {
-        let mut b = Bench::with(Config::new(device()), CAN).enable(RCC_APBENR1, CANEN);
+        Bus::on(device(), other)
+    }
+
+    /// The same on `device`.
+    fn on(device: &'static Description, other: Option<u64>) -> Bus {
+        let mut b = Bench::with(Config::new(device), CAN).enable(RCC_APBENR1, CANEN);
         b.or(FLASH_ACR, 1);
         for (address, value) in [(RCC_ICSCR, ICSCR), (RCC_PLLCFGR, 0b10), (RCC_CR, HSION | PLLON)] {
             b.mcu.write(address, Size::Word, value).unwrap();

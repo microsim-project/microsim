@@ -40,7 +40,9 @@
 //! CAN communication clock needs to be set" (section 33.3.3). An access without
 //! it is a fault, as is a change of the clock while the controller takes part,
 //! by Stop mode too. An HCLK below 0.75 times that clock is an erratum finding,
-//! by section 4 of Puya's application note AN1033E V1.7.
+//! by section 4 of Puya's application note AN1033E V1.7. That is not about the
+//! PY32F072-E ([`f072_e_add`]), whose controller is the same otherwise by the
+//! PY32F07X-E Reference Manual V0.2 chapter 33.
 //!
 //! Not modelled, and a fault:
 //!
@@ -276,6 +278,8 @@ fn unmodelled<T>(what: &'static str) -> Result<T, PeripheralFault> {
 /// The registers, and what is behind them.
 #[derive(Clone)]
 pub struct Regs {
+    /// AN1033E is about the chip.
+    has_an1033: bool,
     base: u32,
     names: Names,
     gate: Gate,
@@ -325,10 +329,20 @@ pub struct Regs {
 
 /// Add the CAN controller.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(true, description, cx);
+}
+
+/// Add that of the PY32F072-E.
+pub fn f072_e_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(false, description, cx);
+}
+
+fn add_with(has_an1033: bool, description: &PeripheralDescription, cx: &mut Context) {
     let name = &description.name;
     let &[irq] = description.interrupts.as_slice() else { panic!("CAN has one interrupt") };
     let [tx, rx] = ["TX", "RX"].map(|signal| cx.signal(&format!("{name}_{signal}")));
     let regs = Regs {
+        has_an1033,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(name),
@@ -432,7 +446,7 @@ impl Regs {
             return undefined("CAN with AC_SEG_1 of CAN_ACBTR below AC_SEG_2 + 1");
         }
         let hz = self.runs.and_then(Square::hz).unwrap_or(0);
-        if 4 * cx.chip_clock().hz() < 3 * hz {
+        if self.has_an1033 && 4 * cx.chip_clock().hz() < 3 * hz {
             let by = "AN1033E section 4, HCLK below 0.75 times the CAN clock";
             cx.report(Finding::erratum(cx.time(), by));
         }

@@ -4,7 +4,7 @@
 #
 # The HAL comes from OpenPuya, an unofficial mirror of Puya's releases. Its
 # drivers have the BSD 3-Clause licence, which LICENSE.txt has. CherryUSB, in the
-# repository of the PY32F072, has the Apache License 2.0.
+# repositories of the PY32F072 and the PY32F072-E, has the Apache License 2.0.
 set -eu
 cd "$(dirname "$0")"
 
@@ -27,6 +27,8 @@ fetch PY32F002B_Firmware 394627d99085c5eae72142503b0405b84428bb20 Drivers
 fetch PY32F040_Firmware 3a3e586720fcca21d59ecb04bc9cf3c95261cd6e Drivers
 fetch PY32F040E_Firmware dadb69bf9b2e00257dbbbba56e434c2c38bca182 Drivers
 fetch PY32F072_Firmware 0b646fb7705f3c1f29de27e613c047ddd0cdf770 Drivers \
+    Middlewares/Third_Party/CherryUSB
+fetch PY32F072E_Firmware ee645ef6e2f10342f8c49ebd1e7576c61149204f Drivers \
     Middlewares/Third_Party/CherryUSB
 
 # build CHIP DEFINE FLASH RAM REPOSITORY DRIVER PROGRAM...: each program as
@@ -66,6 +68,12 @@ build py32f040e PY32F040ExB 128K 16K PY32F040E_Firmware PY32F040E_HAL_Driver \
 build py32f003 PY32F003x8 64K 8K $F0 tour
 build py32f002a PY32F002Ax5 20K 3K $F0 tour
 build py32f002b PY32F002Bx5 24K 3K PY32F002B_Firmware PY32F002B_HAL_Driver tour
-CHERRY=$SOURCE/PY32F072_Firmware/Middlewares/Third_Party/CherryUSB
-MIDDLEWARE="$CHERRY/common $CHERRY/core $CHERRY/port $CHERRY/class/cdc"
+# cherry REPOSITORY: MIDDLEWARE for its CherryUSB.
+cherry() {
+    folder=$SOURCE/$1/Middlewares/Third_Party/CherryUSB
+    MIDDLEWARE="$folder/common $folder/core $folder/port $folder/class/cdc"
+}
+cherry PY32F072_Firmware
 build py32f072 PY32F072xB 128K 16K PY32F072_Firmware PY32F072_HAL_Driver usb can ttcan
+cherry PY32F072E_Firmware
+build py32f072e PY32F072ExB 128K 16K PY32F072E_Firmware PY32F072E_HAL_Driver usb can ttcan

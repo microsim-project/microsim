@@ -205,6 +205,16 @@ fn an_hclk_that_is_too_slow_is_an_erratum() {
     }
 }
 
+/// AN1033E V1.7 is about the PY32F072 alone, and the PY32F07X-E Reference
+/// Manual V0.2 has no such limit. No hardware test has settled it.
+#[test]
+fn a_slow_hclk_is_no_erratum_of_the_py32f072_e() {
+    let mut bus = Bus::on(crate::py32f072_e::device(), Some(500_000)).set_up();
+    bus.b.or(RCC_CFGR, 0b1000 << 8);
+    bus.set(reg::MCR, 0);
+    assert!(bus.b.mcu.sim.findings().iter().all(|f| f.kind != FindingKind::Erratum));
+}
+
 /// RM section 8.5.17 has CANSEL, but the PY32F071 has no CAN controller.
 #[test]
 fn only_the_py32f072_has_cansel() {

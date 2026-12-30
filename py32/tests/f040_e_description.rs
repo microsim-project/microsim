@@ -9,7 +9,7 @@ use crate::{f040_description, svd};
 /// and why the description is right. The manual has the registers of
 /// [`f040_description::DIFFERENCES`] as the PY32F040's has them, apart from
 /// those in `OTHERS`.
-const DIFFERENCES: &[&str] = &[
+pub const DIFFERENCES: &[&str] = &[
     // Manual section 32.9.1.
     "DBG.IDCODE: reset 0x06188061/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     // Manual section 4.7.7: loaded from the option bytes.
@@ -22,7 +22,7 @@ const DIFFERENCES: &[&str] = &[
 
 /// The registers that the PY32F040-E has otherwise, or, as FLASH_SDKR, not at
 /// all.
-const OTHERS: &[&str] =
+pub const OTHERS: &[&str] =
     &["DBG.IDCODE:", "FLASH.SDKR:", "FLASH.PERTPE:", "FLASH.SMERTPE:", "FLASH.PRGTPE:"];
 
 #[test]

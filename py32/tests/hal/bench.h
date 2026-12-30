@@ -38,7 +38,7 @@
 #define VREFBUF ADC_VREFBUF_2P66V
 #define TIM15_TRIGGER TIM_TS_ITR2
 #endif
-#elif defined(PY32F072xB)
+#elif defined(PY32F072xB) || defined(PY32F072ExB)
 #define CONSOLE_PINS (GPIO_PIN_9 | GPIO_PIN_10)
 #define PLL_MULTIPLIER RCC_PLL_MUL2
 #else

@@ -242,12 +242,15 @@ pub fn stops(kind: &str) -> bool {
 pub fn freezes(kind: &str) -> bool {
     let kind = common_kind(kind);
     kind.starts_with("tim")
-        || matches!(kind, "usart" | "spi" | "i2c" | "adc" | "comp" | "lptim" | "led" | "dma")
+        || matches!(
+            kind,
+            "usart" | "spi" | "i2c" | "adc" | "comp" | "comp3" | "lptim" | "led" | "dma"
+        )
 }
 
 /// `kind` without the name of the chip whose variant it is.
 fn common_kind(kind: &str) -> &str {
-    let suffixes = ["_f002a", "_f002b", "_f002b_c", "_f040", "_f040_e"];
+    let suffixes = ["_f002a", "_f002b", "_f002b_c", "_f040", "_f040_e", "_f07x_e"];
     suffixes.iter().find_map(|suffix| kind.strip_suffix(suffix)).unwrap_or(kind)
 }
 

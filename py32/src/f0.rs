@@ -8,7 +8,8 @@
 //! V1.1, the PY32F040 Reference Manual V0.2 and the PY32F040 Datasheet V1.1,
 //! the PY32F040-E Reference Manual V0.2 and the PY32F040-E Datasheet V1.2, the
 //! PY32F07X Reference Manual V0.2, the PY32F071 Datasheet V0.8 and the
-//! PY32F072 Datasheet V1.3.
+//! PY32F072 Datasheet V1.3, the PY32F07X-E Reference Manual V0.2, the
+//! PY32F071-E Datasheet V1.4 and the PY32F072-E Datasheet V1.2.
 
 use microsim_desc::Chip;
 use microsim_stm32::clocks::FlashLimits;
@@ -157,9 +158,10 @@ pub const F040_FAMILY: Family = Family {
     ..FAMILY
 };
 
-/// The PY32F040-E's family. PY32F040-E Reference Manual V0.2 has the same wait
-/// states in its section 4.7.1, and the same bits for the options in its
-/// sections 4.7.6 and 4.7.7.
+/// The PY32F040-E's family, and that of the PY32F071-E and PY32F072-E.
+/// PY32F040-E Reference Manual V0.2 has the same wait states in its section
+/// 4.7.1, and the same bits for the options in its sections 4.7.6 and 4.7.7,
+/// and so has the PY32F07X-E's V0.2.
 pub const F040_E_FAMILY: Family =
     Family { calibration: adc::f040::f040_e_calibration, ..F040_FAMILY };
 
@@ -318,11 +320,14 @@ fn f040_model(kind: &str) -> Option<Parts> {
     Some(match kind {
         "adc_f040" => (adc::f040::add, adc::f040::REGISTERS, &[]),
         "adc_f040_e" => (adc::f040::f040_e_add, adc::f040::REGISTERS, &[]),
+        "can_f07x_e" => (can::f072_e_add, can::REGISTERS, can::SIGNALS),
         "comp3" => (comp::comp3_add, comp::REGISTERS, comp::SIGNALS),
+        "comp3_f07x_e" => (comp::comp3_f07x_e_add, comp::REGISTERS, comp::SIGNALS),
         "comp_f040" => (comp::f040_add, comp::REGISTERS, comp::SIGNALS),
         "comp_f040_e" => (comp::f040_e_add, comp::REGISTERS, comp::SIGNALS),
         "ctc_f07x" => (ctc::add, ctc::REGISTERS, ctc::SIGNALS),
         "dac" => (dac::add, dac::REGISTERS, &[]),
+        "dac_f07x_e" => (dac::f07x_e_add, dac::REGISTERS, &[]),
         "dbg_f040" => (dbg::f040_add, microsim_stm32::dbg::REGISTERS, &[]),
         "dbg_f040_e" => (dbg::f040_e_add, microsim_stm32::dbg::REGISTERS, &[]),
         "dma_f040" => (dma::f040_add, dma::F040_REGISTERS, &[]),
@@ -338,6 +343,7 @@ fn f040_model(kind: &str) -> Option<Parts> {
         "lptim_f040_e" => (lptim::f040_e_add, lptim::REGISTERS, &[]),
         "opa" => (opa::add, opa::REGISTERS, &[]),
         "opa_f07x" => (opa::f07x_add, opa::REGISTERS, &[]),
+        "opa_f07x_e" => (opa::f07x_e_add, opa::REGISTERS, &[]),
         "pwr_f040" => (pwr::f040_add, pwr::F040_REGISTERS, &[]),
         "rcc_f040" => (rcc::f040_add, rcc::F040_REGISTERS, rcc::SIGNALS),
         "rcc_f040_e" => (rcc::f040_e_add, rcc::F040_REGISTERS, rcc::SIGNALS),
@@ -386,16 +392,19 @@ const KINDS: &[(&str, &str)] = &[
     ("adc_f040", include_str!("../chips/f0/adc_f040.toml")),
     ("adc_f040_e", include_str!("../chips/f0/adc_f040.toml")),
     ("can", include_str!("../chips/f0/can.toml")),
+    ("can_f07x_e", include_str!("../chips/f0/can.toml")),
     ("comp", include_str!("../chips/f0/comp.toml")),
     ("comp_f002b", include_str!("../chips/f0/comp.toml")),
     ("comp_f002b_c", include_str!("../chips/f0/comp.toml")),
     ("comp_f040", include_str!("../chips/f0/comp.toml")),
     ("comp_f040_e", include_str!("../chips/f0/comp.toml")),
     ("comp3", include_str!("../chips/f0/comp.toml")),
+    ("comp3_f07x_e", include_str!("../chips/f0/comp.toml")),
     ("crc", include_str!("../chips/f0/crc.toml")),
     ("ctc", include_str!("../chips/f0/ctc.toml")),
     ("ctc_f07x", include_str!("../chips/f0/ctc_f07x.toml")),
     ("dac", include_str!("../chips/f0/dac.toml")),
+    ("dac_f07x_e", include_str!("../chips/f0/dac.toml")),
     ("dbg", include_str!("../chips/f0/dbg.toml")),
     ("dbg_f002a", include_str!("../chips/f0/dbg.toml")),
     ("dbg_f002b", include_str!("../chips/f0/dbg.toml")),
@@ -432,6 +441,7 @@ const KINDS: &[(&str, &str)] = &[
     ("lptim_f040_e", include_str!("../chips/f0/lptim.toml")),
     ("opa", include_str!("../chips/f0/opa.toml")),
     ("opa_f07x", include_str!("../chips/f0/opa.toml")),
+    ("opa_f07x_e", include_str!("../chips/f0/opa.toml")),
     ("pwr", include_str!("../chips/f0/pwr.toml")),
     ("pwr_f002a", include_str!("../chips/f0/pwr_f002a.toml")),
     ("pwr_f002b", include_str!("../chips/f0/pwr_f002b.toml")),
@@ -531,4 +541,14 @@ pub fn py32f071() -> Result<Chip, Error> {
 /// The PY32F072, as its description files give it.
 pub fn py32f072() -> Result<Chip, Error> {
     Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32f072.toml"))?)
+}
+
+/// The PY32F071-E, as its description files give it.
+pub fn py32f071_e() -> Result<Chip, Error> {
+    Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32f071_e.toml"))?)
+}
+
+/// The PY32F072-E, as its description files give it.
+pub fn py32f072_e() -> Result<Chip, Error> {
+    Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32f072_e.toml"))?)
 }

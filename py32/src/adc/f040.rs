@@ -99,6 +99,11 @@
 //! - AN1034E is not about it, so nothing that only that rules out is a finding
 //!   or a fault. Its injected conversions are not modelled either.
 //!
+//! The PY32F071-E's and PY32F072-E's is that, with the outputs of the DAC as
+//! channels 19 and 20, and OPA3's as channel 16. By the PY32F07X-E Reference
+//! Manual V0.2 section 16.3.5, SMP16 and SMP0 have to be the same for that, and
+//! a conversion with others is a finding.
+//!
 //! Not modelled, and a fault:
 //!
 //! - injected conversions, as AN1034E section 3.1 says that they "cannot be
@@ -269,12 +274,19 @@ const SUPPLY: usize = 18;
 const OUTPUTS: [(usize, &str, usize); 5] =
     [(19, "DAC", 0), (20, "DAC", 1), (21, "OPA", 0), (22, "OPA", 1), (23, "OPA", 2)];
 const F040_OUTPUTS: [usize; 2] = [21, 22];
+/// The same on the PY32F071-E and the PY32F072-E: PY32F07X-E Reference Manual
+/// V0.2 section 16.3.5.
+const E_OUTPUTS: [(usize, &str, usize); 5] =
+    [OUTPUTS[0], OUTPUTS[1], OUTPUTS[2], OUTPUTS[3], (E_AMPLIFIER, "OPA", 2)];
+const E_AMPLIFIER: usize = 16;
 
 /// What the ADCs of the chips differ in.
 #[derive(Debug)]
 struct Traits {
     /// The channel of the temperature sensor.
     temperature: usize,
+    /// The channels of the outputs, on a chip with a DAC and OPA3.
+    outputs: [(usize, &'static str, usize); 5],
     /// The parameters with the voltages of VREFBUF, by VREFBUFF_SEL.
     vrefbuf: [Option<&'static str>; 3],
     /// tSTAB, and what a start within it is reported as.
@@ -291,6 +303,7 @@ struct Traits {
 
 const F040: Traits = Traits {
     temperature: TEMPERATURE,
+    outputs: OUTPUTS,
     vrefbuf: [None, Some("VREFBUF21"), Some("VREFBUF26")],
     // Section 14.3.3: "not less than 20 us".
     start_up: (Time::from_us(20), "the ADC, within tSTAB (20 us) of ADON"),
@@ -304,6 +317,7 @@ const F040: Traits = Traits {
 // TODO: check on hardware whether the errata of AN1034E are fixed.
 const F040_E: Traits = Traits {
     temperature: E_TEMPERATURE,
+    outputs: E_OUTPUTS,
     vrefbuf: [Some("VREFBUF15"), Some("VREFBUF20"), Some("VREFBUF25")],
     start_up: (Time::from_us(1), "the ADC, within tSTAB (1 us) of ADON"),
     least_vcc: (1.8, "an ADC conversion with VCC below 1.8 V"),
@@ -416,7 +430,8 @@ fn add_with(
             cx.sim.driver_add(net, INTERNAL)
         }),
         // The PY32F07x has all: PY32F07X Reference Manual V0.2 section 16.3.5.
-        outputs: OUTPUTS
+        outputs: traits
+            .outputs
             .iter()
             .filter(|(channel, ..)| {
                 chip.peripheral("DAC").is_some() || F040_OUTPUTS.contains(channel)
@@ -479,7 +494,7 @@ struct Wiring {
     references: [DriverId; 4],
     /// RCC_CR's ADC_DIV.
     divider: [NetId; 2],
-    /// The channels of [`OUTPUTS`] that the chip has.
+    /// The channels of [`Traits::outputs`] that the chip has.
     outputs: Vec<(usize, NetId)>,
     /// TRGO of TIM3 and of TIM15.
     triggers: [NetId; 2],
@@ -914,13 +929,20 @@ impl Regs {
         if cx.time() < self.internal_since + self.wiring.sensor_start {
             hasty("an ADC conversion of the temperature sensor within tSTART(TS) of TSVREFE", cx);
         }
-        if self.traits.has_an1034 && self.sampling(0) != self.sampling(TEMPERATURE) {
+        if self.traits.has_an1034 {
             // AN1034E section 3.1, which calls channel 16 "OPA3_IN". The chip
             // has no OPA3, and Puya's examples convert the sensor without it.
+            self.sampling_compare(cx);
+        }
+        Ok(self.wiring.sensor.volts(celsius))
+    }
+
+    /// Report another sampling time of channel 16 than of channel 0.
+    fn sampling_compare(&self, cx: &mut BusCx) {
+        if self.sampling(0) != self.sampling(TEMPERATURE) {
             let by = "the ADC's channel 16 with another sampling time than channel 0";
             cx.report(Finding::erratum(cx.time(), by));
         }
-        Ok(self.wiring.sensor.volts(celsius))
     }
 
     /// Sample `channel` as its sampling ends, which took `sampling` half cycles
@@ -938,6 +960,9 @@ impl Regs {
         let lasting = Time::from_ps(sampling * 500_000_000_000 / self.hz(cx));
         if channel >= TEMPERATURE && lasting < self.wiring.internal_sampling {
             hasty("an ADC sample of an internal channel shorter than tsamp_int", cx);
+        }
+        if channel == E_AMPLIFIER && self.traits.temperature != channel {
+            self.sampling_compare(cx);
         }
         let volts = match channel {
             _ if channel == self.traits.temperature => Some(self.sensor(cx)?),

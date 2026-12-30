@@ -138,6 +138,7 @@
 //!
 //! The outputs of the DAC (see [`crate::dac`]) are inputs of the three: the
 //! first of COMP1, the second of COMP2 and either of COMP3.
+//!
 //! The PY32F040-E's ([`f040_e_add`]) are the PY32F040's but for this, by the
 //! PY32F040-E Reference Manual V0.2 chapter 17:
 //!
@@ -145,6 +146,14 @@
 //!   VREFBUF or on VREF1P2. There is no COMP_VCDIV_EN.
 //! - INPSEL 0000 of COMP1 and 1001 of COMP2 are the output of the operational
 //!   amplifier, and INNSEL 1111 is the pin that this was.
+//!
+//! The PY32F071-E's and PY32F072-E's COMP1 and COMP2 are the PY32F040-E's, with
+//! the DAC as the PY32F07x's have it, and COMP3 ([`comp3_f07x_e_add`]) is the
+//! PY32F07x's but for this, by the PY32F07X-E Reference Manual V0.2 section
+//! 18.4.5:
+//!
+//! - INPSEL 0100 is the output of OPA3, and PC7 is a negative input alone.
+//! - INNSEL 1010 is the divider of COMP1_CSR.
 // Section 16.4.1 does not say that VREF1P2 needs TSVREFE. HAL_COMP_Init of
 // Puya's HAL sets it for that input. It does so for VREFBUF too, which works
 // without it in Puya's example ADC_Vrefbuf.
@@ -323,7 +332,8 @@ const F040_MINUS: [[(char, usize); 10]; 2] = [
 ];
 
 /// The pins of COMP3 of the PY32F07x, by its INPSEL and its INNSEL: PY32F07X
-/// Reference Manual V0.2 section 18.4.5.
+/// Reference Manual V0.2 section 18.4.5. The last is no input of INPSEL on the
+/// PY32F071-E and the PY32F072-E.
 const COMP3_PINS: [(char, usize); 5] = [('A', 5), ('B', 1), ('B', 11), ('B', 14), ('C', 7)];
 
 /// Half of Vhys of DS table 5-26, in volts.
@@ -334,7 +344,8 @@ struct Traits {
     /// The bits of COMP1_CSR to COMP3_CSR.
     bits: [u32; 3],
     /// The bits that the other comparator looks at: what selects the positive
-    /// input, for the window mode, and for COMP2, what only COMP1 has.
+    /// input, for the window mode, and for COMP2 and COMP3, what only COMP1
+    /// has.
     wired: &'static [u32],
     /// Those of these that switch a reference on, or select it.
     reference: u32,
@@ -449,12 +460,20 @@ const F040_E: Traits = Traits {
     ..F040
 };
 
-/// COMP3 looks at no other comparator, and none looks at it.
+/// COMP3 looks at no other comparator here, and none looks at it.
 const COMP3: Traits = Traits {
     bits: [0, 0, F040_BOTH_HAVE & !WINMODE | F040_COMP2_HYST],
     wired: &[],
     inputs: Regs::comp3_inputs,
     ..F040
+};
+
+/// That of the PY32F071-E and the PY32F072-E looks at the divider of COMP1_CSR.
+const COMP3_E: Traits = Traits {
+    bits: COMP3.bits,
+    wired: &[1 << 20, 1 << 21, 1 << 22, 1 << 23, 1 << 24, 1 << 25, 1 << 26, 1 << 27],
+    inputs: Regs::comp3_e_inputs,
+    ..F040_E
 };
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -494,6 +513,11 @@ pub fn f040_e_add(description: &PeripheralDescription, chip: &Description, cx: &
 /// Add COMP3 of the PY32F07x, with its output `<name>_OUT`.
 pub fn comp3_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(&COMP3, description, chip, cx);
+}
+
+/// Add COMP3 of the PY32F071-E or the PY32F072-E, with its output `<name>_OUT`.
+pub fn comp3_f07x_e_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&COMP3_E, description, chip, cx);
 }
 
 fn add_with(
@@ -599,9 +623,9 @@ impl Vrefbuf {
 /// What a comparator is connected to.
 struct Wiring {
     out: DriverId,
-    /// This comparator's bits [`Traits::wired`].
+    /// This comparator's bits [`Traits::wired`]. COMP3 has none.
     own: Vec<DriverId>,
-    /// The other's.
+    /// The other's, which for COMP3 is COMP1.
     others: Vec<NetId>,
     /// The comparator proper, which registers aim at its inputs.
     crossing: InputId,
@@ -635,8 +659,8 @@ impl Wiring {
             let name = |bit: &u32| format!("COMP{}_CSR{}", which + 1, bit.trailing_zeros());
             traits.wired.iter().map(|bit| cx.signal(&name(bit))).collect()
         };
-        // COMP3 has none, and no other either.
-        let (own, others) = (wires(which), wires(which ^ 1));
+        let own = if which < 2 { wires(which) } else { Vec::new() };
+        let others = wires(usize::from(which == 0));
         let out = cx.signal(&format!("COMP{}_OUT", which + 1));
         let rails = cx.sim.rails(cx.sim.component()).expect("the chip has rails");
         let vrefbuf = Vrefbuf::new(traits, chip, cx);
@@ -887,7 +911,7 @@ impl Regs {
             .filter(|&(bit, _)| bit & self.traits.reference != 0)
             .map(|(_, &net)| cx.nets.stretch_at(net, cx.time()).0)
             .max()
-            .expect("COMP2 needs the bits")
+            .expect("the comparator needs the bits")
     }
 
     /// The PY32F002B's inputs: PY32F002B Reference Manual V1.0 sections 14.4.1
@@ -993,27 +1017,36 @@ impl Regs {
     }
 
     /// The PY32F040-E's inputs: PY32F040-E Reference Manual V0.2 sections
-    /// 17.4.1 and 17.4.3.
+    /// 17.4.1 and 17.4.3. Those of the PY32F071-E and PY32F072-E have the DAC
+    /// too: PY32F07X-E Reference Manual V0.2 sections 18.4.1 and 18.4.3.
     fn f040_e_inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
         if self.csr & PWRMODE > MEDIUM_SPEED {
             return refused("a reserved value of COMPx_CSR's PWRMODE");
         }
         let (which, select) = self.window(cx)?;
         let pads = |(port, pin): (char, usize)| cx.shared::<Shared>().inputs[&port].pads[pin].net;
+        // The DAC's channel with the comparator's number.
+        let dac = |which: usize| self.wiring.dac.map(|outputs| outputs[which]);
         let plus = match ((select & F040_INPSEL) >> 6) as usize {
             inpsel if inpsel == F040_E_AMPLIFIED[which] => {
                 self.wiring.amplifiers.expect("the chip has them as inputs")[which]
             }
-            inpsel => match F040_PLUS[which].get(inpsel) {
-                Some(&pad) => pads(pad),
-                None => return refused("the reserved input 1111 of COMPx_CSR's INPSEL"),
+            inpsel => match (F040_PLUS[which].get(inpsel), dac(which)) {
+                (Some(&pad), _) => pads(pad),
+                (None, Some(output)) => output,
+                (None, None) => {
+                    return refused("the reserved input 1111 of COMPx_CSR's INPSEL");
+                }
             },
         };
         let innsel = (self.csr & F040_INNSEL) >> 2;
         let minus = match F040_MINUS[self.which].get(innsel as usize) {
             Some(&pad) => Minus::Pin(pad),
             None => match innsel {
-                0b1010 => return refused("the reserved input 1010 of COMPx_CSR's INNSEL"),
+                0b1010 => match dac(self.which) {
+                    Some(output) => Minus::Net(output),
+                    None => return refused("the reserved input 1010 of COMPx_CSR's INNSEL"),
+                },
                 0b1011 => Minus::Divider,
                 0b1100 => Minus::Sensor,
                 0b1101 => Minus::Vrefint,
@@ -1027,13 +1060,32 @@ impl Regs {
     /// The inputs of the PY32F07x's COMP3: PY32F07X Reference Manual V0.2
     /// section 18.4.5.
     fn comp3_inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
+        let pin = cx.shared::<Shared>().inputs[&'C'].pads[7].net;
+        self.comp3_inputs_with(pin, Minus::Amplifier, cx)
+    }
+
+    /// Those of the PY32F071-E's and PY32F072-E's: PY32F07X-E Reference Manual
+    /// V0.2 section 18.4.5.
+    fn comp3_e_inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
+        let amplifiers = self.wiring.amplifiers.expect("the chip has them as inputs");
+        self.comp3_inputs_with(amplifiers[2], Minus::Divider, cx)
+    }
+
+    /// Those with `fourth` as INPSEL 0100 and `last` as INNSEL 1010.
+    fn comp3_inputs_with(
+        &self,
+        fourth: NetId,
+        last: Minus,
+        cx: &BusCx,
+    ) -> Result<Inputs, PeripheralFault> {
         if self.csr & PWRMODE > MEDIUM_SPEED {
             return refused("a reserved value of COMPx_CSR's PWRMODE");
         }
         let pads = |(port, pin): (char, usize)| cx.shared::<Shared>().inputs[&port].pads[pin].net;
         let dac = |select: u32| self.wiring.dac.expect("the chip has a DAC")[select as usize - 5];
         let plus = match (self.csr & F040_INPSEL) >> 6 {
-            pin @ 0..5 => pads(COMP3_PINS[pin as usize]),
+            pin @ 0..4 => pads(COMP3_PINS[pin as usize]),
+            4 => fourth,
             output @ 5..7 => dac(output),
             _ => return refused("a reserved input of COMP3_CSR's INPSEL"),
         };
@@ -1043,7 +1095,7 @@ impl Regs {
             7 => Minus::Sensor,
             8 => Minus::Vrefint,
             9 => Minus::Vrefbuf,
-            10 => Minus::Amplifier,
+            10 => last,
             _ => return refused("a reserved input of COMP3_CSR's INNSEL"),
         };
         self.against(plus, minus, cx)

@@ -20,7 +20,7 @@
     .word 0, 0
     handler PendSV_Handler
     handler SysTick_Handler
-#if defined(PY32F040xB) || defined(PY32F040ExB) || defined(PY32F072xB)
+#if defined(PY32F040xB) || defined(PY32F040ExB) || defined(PY32F072xB) || defined(PY32F072ExB)
     handler WWDG_IRQHandler                 @ 0
     handler PVD_IRQHandler
     handler RTC_IRQHandler
@@ -51,7 +51,7 @@
     handler USART1_IRQHandler
     handler USART2_IRQHandler
     handler USART3_4_IRQHandler
-#ifdef PY32F072xB
+#if defined(PY32F072xB) || defined(PY32F072ExB)
     handler CAN_IRQHandler
     handler USB_IRQHandler
 #else

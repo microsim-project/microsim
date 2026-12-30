@@ -20,6 +20,7 @@ mod f002b_c;
 mod f040;
 mod f040_e;
 mod f07x;
+mod f07x_e;
 mod gate;
 mod sensor;
 

@@ -56,20 +56,25 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 /// stop when CPU core is in halt state".
 const DBG_CAN_STOP: u32 = 1 << 19;
 
-/// Add the PY32F040's DBG, or the PY32F072's, which has a bit for its CAN
+/// The bits of the PY32F040, or of the PY32F072, which has one for its CAN
 /// controller.
-pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+fn f040_bits(chip: &Description) -> Bits {
     let mut bits = F040_BITS;
     if chip.peripheral("CAN").is_some() {
         bits.fz[0] |= DBG_CAN_STOP;
     }
-    add_with(description, cx, bits, None);
+    bits
+}
+
+/// Add the PY32F040's DBG, or the PY32F072's.
+pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(description, cx, f040_bits(chip), None);
 }
 
 /// Add the PY32F040-E's DBG, with the DBG_IDCODE of its description.
-pub fn f040_e_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn f040_e_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let idcode = description.register("IDCODE").expect("DBG has DBG_IDCODE").reset.value;
-    add_with(description, cx, F040_BITS, Some(idcode));
+    add_with(description, cx, f040_bits(chip), Some(idcode));
 }
 
 /// Add the PY32F002B-C's DBG, with the DBG_IDCODE of its description:

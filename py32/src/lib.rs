@@ -41,6 +41,9 @@
 //! USB device, and the PY32F072 a CAN controller. The PY32F040's CTC, which its
 //! manual does not describe, has no model.
 //!
+//! [`py32f071_e`] and [`py32f072_e`] are to these what the PY32F040-E is to the
+//! PY32F040.
+//!
 //! Sources: the PY32F030 Reference Manual V1.6, the PY32F030 Datasheet V1.8,
 //! the PY32F003 Reference Manual V1.5, the PY32F003 Datasheet V1.9, the
 //! PY32F002A Reference Manual V1.4, the PY32F002A Datasheet V0.2, the PY32F002B
@@ -48,7 +51,9 @@
 //! Reference Manual V1.0, the PY32F002B-C Datasheet V1.1, the PY32F040
 //! Reference Manual V0.2, the PY32F040 Datasheet V1.1, the PY32F040-E Reference
 //! Manual V0.2, the PY32F040-E Datasheet V1.2, the PY32F07X Reference Manual
-//! V0.2, the PY32F071 Datasheet V0.8 and the PY32F072 Datasheet V1.3.
+//! V0.2, the PY32F071 Datasheet V0.8, the PY32F072 Datasheet V1.3, the
+//! PY32F07X-E Reference Manual V0.2, the PY32F071-E Datasheet V1.4 and the
+//! PY32F072-E Datasheet V1.2.
 //! The models cite the PY32F030's where they do not name another.
 
 use microsim_desc::Chip;
@@ -87,7 +92,9 @@ pub mod py32f030;
 pub mod py32f040;
 pub mod py32f040_e;
 pub mod py32f071;
+pub mod py32f071_e;
 pub mod py32f072;
+pub mod py32f072_e;
 mod rcc;
 mod rtc;
 mod spi;
@@ -112,5 +119,7 @@ pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[
     f0::py32f040,
     f0::py32f040_e,
     f0::py32f071,
+    f0::py32f071_e,
     f0::py32f072,
+    f0::py32f072_e,
 ];

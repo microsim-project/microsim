@@ -1,7 +1,8 @@
 # microsim-py32
 
 Puya's PY32 microcontrollers for Microsim: the PY32F030, PY32F003, PY32F002A,
-PY32F002B, PY32F002B-C, PY32F040, PY32F040-E, PY32F071 and PY32F072.
+PY32F002B, PY32F002B-C, PY32F040, PY32F040-E, PY32F071, PY32F071-E,
+PY32F072 and PY32F072-E.
 
 A peripheral that is not modelled stops the run with a fault that names it when
 the firmware touches it.

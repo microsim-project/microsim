@@ -33,6 +33,13 @@ What changes for users of `microsim-py32`.
   models says what differs, such as the division of the timers' clock, the
   comparators' reference, the pins of the LCD's COMs and the trigger inputs of
   TIM15. Its CTC has no model.
+- Adds the PY32F071-E and the PY32F072-E, in `py32f071_e` and `py32f072_e`, with
+  the models of the PY32F07x and what the PY32F040-E's have of their own. OPA3
+  is on another channel of the ADC and is a positive input of COMP3, whose
+  negative input can be the comparators' divider, and the DAC's full scale is
+  4095. AN1033E's errata are not about them.
+- PY32F07x: COMP3 holds its output while RCC has its clock off, with a finding.
+  It was a fault.
 - `blueprint` takes the parts of the PY32F071 and the PY32F072, so that
   `microsim-registry` builds them by name.
 - PY32F040, PY32F07x: At 1/6 duty the LCD controller drives SEG36 and SEG37, on

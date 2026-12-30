@@ -29,6 +29,11 @@
 //! 5-42, and no register has a bit for it. The model attaches the device with
 //! the first access after USBEN is set, and detaches it with USBRST.
 //!
+//! The PY32F071-E's and PY32F072-E's is the same. The PY32F07X-E Reference
+//! Manual V0.2 numbers the endpoints as the PY32F07X's V0.2 does, and Puya's
+//! SVD and driver for them as those for the PY32F072. Its section 34.4.2 asks
+//! for the clock first.
+//!
 //! USB_CR's Update is set while ADD waits for the control transfer in progress
 //! to end. Without one, ADD acts at once: Puya's driver writes it once the
 //! status stage of SET_ADDRESS is over.

@@ -141,3 +141,15 @@ fn the_f071s_tables_have_the_bits_of_the_svd() {
 fn the_f072s_tables_have_the_bits_of_the_svd() {
     assert_eq!(missing("PY32F072_SVD", &F040), RESERVED);
 }
+
+#[test]
+#[ignore = "needs Puya's SVD in PY32F071E_SVD"]
+fn the_f071_es_tables_have_the_bits_of_the_svd() {
+    assert_eq!(missing("PY32F071E_SVD", &F040_E), RESERVED);
+}
+
+#[test]
+#[ignore = "needs Puya's SVD in PY32F072E_SVD"]
+fn the_f072_es_tables_have_the_bits_of_the_svd() {
+    assert_eq!(missing("PY32F072E_SVD", &F040_E), RESERVED);
+}

@@ -9,7 +9,7 @@ use crate::{f040_description, svd};
 /// Where the descriptions and the SVDs differ beyond what the PY32F040's do,
 /// and why the descriptions are right. The PY32F07x's manual has the registers
 /// of [`f040_description::DIFFERENCES`] as the PY32F040's has them.
-const DIFFERENCES: &[&str] = &[
+pub const DIFFERENCES: &[&str] = &[
     // Manual section 13.1.3: interrupt 12 is the ADC's and the comparators',
     // which come through EXTI lines 17, 18 and 20.
     "COMP3: interrupts [], SVD [12]",
@@ -21,7 +21,7 @@ const DIFFERENCES: &[&str] = &[
 ];
 
 /// The same for CAN, which only the PY32F072 has.
-const CAN_DIFFERENCES: &[&str] = &[
+pub const CAN_DIFFERENCES: &[&str] = &[
     // Manual section 33.4.11.
     "CAN.TTTR: reset 0x02020003/0xFFFFFFFF, SVD 0xFFFF0000/0xFFFFFFFF",
     // Manual sections 33.4.14 and 33.4.15.

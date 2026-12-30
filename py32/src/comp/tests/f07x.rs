@@ -7,7 +7,7 @@
 use super::*;
 use crate::{Param, py32f072};
 
-const COMP3: u32 = 0x4001_0220;
+pub(super) const COMP3: u32 = 0x4001_0220;
 /// The pins that INPSEL and INNSEL select from 0 on: RM section 18.4.5, and DS
 /// table 3-2.
 const PINS: [&str; 5] = ["PA5", "PB1", "PB11", "PB14", "PC7"];
@@ -23,7 +23,7 @@ fn chip() -> Bench {
 }
 
 /// The same with `config`.
-fn chip_with(config: Config) -> Bench {
+pub(super) fn chip_with(config: Config) -> Bench {
     let mut chip = Chip::with(config, COMP3).enable(RCC_APBENR2, 0b111 << 20);
     chip.mcu.volts_set(3.2);
     chip.at(100);

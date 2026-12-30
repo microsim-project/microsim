@@ -4,6 +4,8 @@
 //!
 //! The PY32F07x's have OPA3 as well: PY32F07X Reference Manual V0.2 chapter 19,
 //! and table 5-28 of its chips' datasheets, which has a slew rate of 8 V/µs.
+//! The PY32F071-E's and PY32F072-E's are those with the slew rate of the
+//! PY32F040's, by table 5-30 of their datasheets.
 //!
 //! OPA_CR1 switches each on. Its inputs are pins, whatever the mode of their
 //! GPIO. Its output is an input of the ADC (channels 21 to 23) and of the
@@ -87,10 +89,13 @@ const PINS: [[(char, usize); 3]; 3] = [
 const START_UP: Time = Time::from_us(20);
 /// The least VCCA, in volts.
 const LEAST_VCC: f64 = 2.2;
-/// How near the output gets to GND and to VCC, in microvolts.
+/// How near the output gets to GND and to VCC, in microvolts. PY32F071-E
+/// Datasheet V1.4 table 5-30 has 0.2 V from GND, where the PY32F072-E's and
+/// section 19.2 of their manual have 0.1 V as the others do.
+// TODO: check on hardware.
 const HEADROOM: [i64; 2] = [100_000, 200_000];
-/// SR, typical: 7 V/µs, and 8 V/µs on the PY32F07x, in picoseconds for a
-/// microvolt.
+/// SR, typical: 7 V/µs, and 8 V/µs on the PY32F071 and PY32F072, in picoseconds
+/// for a microvolt.
 const SLEW: f64 = 1.0 / 7.0;
 const F07X_SLEW: f64 = 1.0 / 8.0;
 
@@ -127,6 +132,11 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 /// Add those of the PY32F07x, which has three.
 pub fn f07x_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(3, F07X_SLEW, description, cx);
+}
+
+/// Add those of the PY32F071-E or the PY32F072-E.
+pub fn f07x_e_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(3, SLEW, description, cx);
 }
 
 fn add_with(count: usize, slew: f64, description: &PeripheralDescription, cx: &mut Context) {

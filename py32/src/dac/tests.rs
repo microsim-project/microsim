@@ -34,6 +34,11 @@ fn bench() -> Bench {
     bench_of(Config::new(device()))
 }
 
+/// The bench of a PY32F072-E.
+fn e_bench() -> Bench {
+    bench_of(Config::new(crate::py32f072_e::device()))
+}
+
 fn bench_of(config: Config) -> Bench {
     let mut b = Bench::with(config, DAC).enable(RCC_APBENR1, DACEN);
     b.mcu.volts_set(VCC);
@@ -355,11 +360,15 @@ fn an_output_is_unknown_until_the_converter_takes_in_what_was_loaded_before() {
 
 /// RM section 15.4.1, DACCENx: "0: output via IO, 1: internal interconnect to
 /// COMP/ADC". Section 16.3.5 has DAC1_VIN and DAC2_VIN as the ADC's channels 19
-/// and 20.
+/// and 20, and so has the PY32F07X-E's V0.2.
 #[test]
 fn the_adc_converts_an_output_inside_the_chip() {
+    adc_converts(bench());
+    adc_converts(e_bench());
+}
+
+fn adc_converts(mut b: Bench) {
     const ADC: u32 = 0x4001_2400;
-    let mut b = bench();
     b.or(RCC_APBENR2, 1 << 9);
     b.set(reg::CR, both([EN | DACCEN; 2])).set(reg::DHRD[0], 0x0400_0800);
     wait(&mut b, AWAKE + SETTLED);
@@ -379,9 +388,14 @@ fn the_adc_converts_an_output_inside_the_chip() {
 }
 
 /// RM sections 18.4.1, 18.4.3 and 18.4.5: the inputs of the comparators from
-/// DAC1_VIN and DAC2_VIN.
+/// DAC1_VIN and DAC2_VIN. The PY32F07X-E's V0.2 has the same.
 #[test]
 fn the_comparators_compare_the_outputs() {
+    comparators_compare(bench);
+    comparators_compare(e_bench);
+}
+
+fn comparators_compare(bench: fn() -> Bench) {
     const OUT: u32 = 1 << 30;
     // The other input is PA0, or PB1 of COMP3.
     let cases = [
@@ -492,6 +506,32 @@ fn a_wave_starts_again() {
     assert_eq!(change(|b, on| _ = b.set(reg::CR, on & !TEN).set(reg::CR, on)), (0x100, 0));
     assert_eq!(change(|b, _| _ = b.set(DHR12R1, 0x200)), (0x200, 1));
     assert_eq!(change(|b, _| _ = b.set(DHR12R1, 0x100)), (0x103, 0));
+}
+
+/// AN1033E V1.7 is about the PY32F071 and the PY32F072 alone. The PY32F07X-E
+/// Reference Manual V0.2 section 15.3.9 has a change of DHR during a wave as
+/// the PY32F07x's has it. No hardware test has settled it.
+#[test]
+fn a_change_of_the_data_during_a_wave_is_no_finding_on_the_py32f07x_e() {
+    let mut b = e_bench();
+    b.set(DHR12R1, 0x100).set(reg::CR, TEN | SOFTWARE | 0b10 << 6 | 2 << 8);
+    assert_eq!([(); 3].map(|()| trigger(&mut b)), [0x100, 0x101, 0x102]);
+    b.set(DHR12R1, 0x200);
+    wait(&mut b, 8);
+    assert_eq!(trigger(&mut b), 0x200);
+    assert_eq!(found(&b), []);
+}
+
+/// PY32F07X-E Reference Manual V0.2 section 15.3.5: "DAC output = VCCAx (DOR /
+/// 4095)", where the PY32F07x's has 4096.
+#[test]
+fn the_output_of_the_py32f07x_e_is_a_part_in_4095() {
+    let mut b = e_bench();
+    b.set(DHR12R1, 0x800).set(reg::CR, EN);
+    wait(&mut b, AWAKE + SETTLED);
+    b.set(DHR12R1, 0xC00);
+    wait(&mut b, SETTLED + 3);
+    assert_volts(&b, "PA4", VCC * 3072.0 / 4095.0);
 }
 
 /// RM section 15.3.11: "When TEN is lowered from 1 to 0 for 1 APB cycle, the

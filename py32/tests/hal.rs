@@ -18,7 +18,7 @@ use microsim_proto::can::{Frame, Id};
 use microsim_proto::{can, i2c, spi, usb};
 use microsim_py32::{
     Config, Description, Param, Standalone, py32f002a, py32f002b, py32f003, py32f030, py32f040,
-    py32f040_e, py32f072,
+    py32f040_e, py32f072, py32f072_e,
 };
 
 /// The other end of the console.
@@ -813,7 +813,15 @@ fn the_py32f002b_makes_its_tour() {
 /// and once as the chip wakes the host.
 #[test]
 fn the_py32f072s_usb_echoes_and_wakes_from_stop_mode() {
-    let mut b = Board::new(py32f072::device(), "py32f072-usb");
+    usb_echoes(Board::new(py32f072::device(), "py32f072-usb"));
+}
+
+#[test]
+fn the_py32f072_es_usb_echoes_and_wakes_from_stop_mode() {
+    usb_echoes(Board::new(py32f072_e::device(), "py32f072e-usb"));
+}
+
+fn usb_echoes(mut b: Board) {
     b.console = ["PA9", "PA10"];
     let pins = usb::Pins { dp: b.pin("PA12"), dm: b.pin("PA11") };
     // Of the host's pull-downs only that on D-, as the levels take no side
@@ -862,7 +870,15 @@ fn the_py32f072s_usb_echoes_and_wakes_from_stop_mode() {
 /// bit times of 2 µs from the SOF of the reference message.
 #[test]
 fn the_py32f072s_can_controller_sends_when_the_time_master_has_it() {
-    let mut b = Board::new(py32f072::device(), "py32f072-ttcan");
+    can_sends_in_time(Board::new(py32f072::device(), "py32f072-ttcan"));
+}
+
+#[test]
+fn the_py32f072_es_can_controller_sends_when_the_time_master_has_it() {
+    can_sends_in_time(Board::new(py32f072_e::device(), "py32f072e-ttcan"));
+}
+
+fn can_sends_in_time(mut b: Board) {
     b.console = ["PA9", "PA10"];
     let pins = can::Pins { tx: b.pin("PB9"), rx: b.pin("PB8") };
     let bus = b.mcu.sim.net_add("CAN");
@@ -895,7 +911,15 @@ fn the_py32f072s_can_controller_sends_when_the_time_master_has_it() {
 /// 500 kbit/s. The node takes part in the bus with a transceiver between.
 #[test]
 fn the_py32f072s_can_controller_exchanges_messages_and_recovers_from_bus_off() {
-    let mut b = Board::new(py32f072::device(), "py32f072-can");
+    can_exchanges_messages(Board::new(py32f072::device(), "py32f072-can"));
+}
+
+#[test]
+fn the_py32f072_es_can_controller_exchanges_messages_and_recovers_from_bus_off() {
+    can_exchanges_messages(Board::new(py32f072_e::device(), "py32f072e-can"));
+}
+
+fn can_exchanges_messages(mut b: Board) {
     b.console = ["PA9", "PA10"];
     let pins = can::Pins { tx: b.pin("PB9"), rx: b.pin("PB8") };
     let bus = b.mcu.sim.net_add("CAN");

@@ -6,7 +6,7 @@ use microsim_stm32::dbg::reg;
 
 use super::*;
 use crate::testing::{Bench, RCC_APBENR1};
-use crate::{Config, py32f071, py32f072};
+use crate::{Config, py32f071, py32f071_e, py32f072, py32f072_e};
 
 const DBG: u32 = 0x4001_5800;
 /// RCC_APBENR1's DBGEN: RM section 8.6.15.
@@ -43,10 +43,15 @@ fn the_registers_keep_the_bits_of_the_chips_peripherals_and_no_others() {
 }
 
 /// PY32F07X Reference Manual V0.2 section 35.9.3: DBG_CAN_STOP, besides the
-/// bits of the PY32F040.
+/// bits of the PY32F040. The PY32F07X-E's V0.2 has the same.
 #[test]
 fn the_py32f072_has_the_bit_of_its_can_controller() {
-    for (device, takes) in [(py32f071::device(), false), (py32f072::device(), true)] {
+    for (device, takes) in [
+        (py32f071::device(), false),
+        (py32f072::device(), true),
+        (py32f071_e::device(), false),
+        (py32f072_e::device(), true),
+    ] {
         let mut b = Bench::with(Config::new(device), DBG).enable(RCC_APBENR1 + 4, 1 << 10);
         assert_eq!(b.mcu.write(DBG + reg::APB_FZ1, Size::Word, 1 << 19).is_ok(), takes);
     }
