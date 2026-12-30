@@ -30,6 +30,8 @@
 //! - CLKDIV and CED with RNGEN set before and after the write, which "can be
 //!   written only when the core is disabled"
 //! - RNG_NSCR without an oscillator
+//! - Stop mode while it samples or conditions. Section 48.3.8 has firmware
+//!   clear RNGEN before
 //! - accesses narrower than a word, for which "an AHB bus error is generated"
 //!   (section 48.2).
 
@@ -473,6 +475,17 @@ impl Registers for Regs {
         let is_requested =
             self.cr & (IE | RNGEN) == IE | RNGEN && self.status() & (DRDY | CEIS | SEIS) != 0;
         if is_requested { 1 << self.irq } else { 0 }
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let is_running = self.step.is_some_and(|step| {
+            let is_conditioning = |part: &Part| part.ends.is_some_and(|ends| cx.cycle < ends);
+            self.is_sampling(&step) || step.parts.iter().any(is_conditioning)
+        });
+        if mode.is_some() && is_running {
+            return refused("Stop mode while the RNG generates numbers");
+        }
+        Ok(false)
     }
 
     fn reset(&mut self, initial: &Self, _: Reset, cx: &mut BusCx) {

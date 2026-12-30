@@ -506,3 +506,109 @@ fn settings_without_a_model_are_refused() {
     assert_eq!(b.mcu.read(RNG + reg::DR, Size::Half), refusal_of("RNG", what));
     assert_eq!(b.mcu.write(RNG + reg::CR, Size::Byte, 0), refusal_of("RNG", what));
 }
+
+/// The core sleeps, with the second word of the SRAM in SCR, each time the test
+/// sets the first word.
+const STOP: &[u8] = thumb_asm!(
+    cpu = "cortex-m33",
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        cpsid i
+        movs r0, #1
+        lsls r0, r0, #29
+        ldr r1, =0xE000E100   @ NVIC_ISER0
+        ldr r2, =1 << 11      @ EXTI0
+        str r2, [r1]
+        ldr r1, =0xE000ED10   @ SCR
+        movs r2, #0
+    wait:
+        ldr r3, [r0]
+        cmp r3, #0
+        beq wait
+        str r2, [r0]
+        ldr r3, [r0, #4]
+        str r3, [r1]
+        dsb
+        wfi
+        b wait
+    "
+);
+
+/// SCR's bit for deep sleep.
+const SLEEPDEEP: u32 = 1 << 2;
+
+/// Set up the chip to enter Stop 0 as the test asks for it.
+fn stop_bench() -> Bench {
+    const PWR_VOSR: u32 = 0x4602_080C;
+    let config = Config::new(device()).params(Param::Typical).skip_start_up();
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&elf_parse(STOP, EM_ARM).unwrap()).unwrap();
+    mcu.write(0x2000_0000, Size::Word, 0).unwrap();
+    mcu.write(0x2000_0004, Size::Word, SLEEPDEEP).unwrap();
+    let mut b = bench_of(mcu);
+    // PWR's clock, and range 4, from which the chip can enter Stop 0.
+    let pwren = b.rcc(0x94) | 1 << 2;
+    b.rcc_set(0x94, pwren).pass(10);
+    b.mcu.write(PWR_VOSR, Size::Word, 0).unwrap();
+    b.pass(1_000);
+    b
+}
+
+/// Ask for Stop 0 and pass a millisecond.
+fn stop(b: &mut Bench) -> Result<Stop, Fault> {
+    b.mcu.write(0x2000_0000, Size::Word, 1).unwrap();
+    let later = b.mcu.now() + Time::from_ms(1);
+    b.mcu.advance_to(later)
+}
+
+/// RM0456 rev 7 table 100: the RNG does not run in Stop mode. Section 48.3.8
+/// recommends to clear RNGEN before it, and says nothing of a generation that
+/// it interrupts.
+#[test]
+fn stop_mode_during_a_generation_is_refused() {
+    let what = "Stop mode while the RNG generates numbers";
+    // With the clock divided by 64, the samples take longer than the 2639
+    // cycles of the conditioning beside them.
+    let mut b = stop_bench();
+    b.configure(C | CED | 6 << 16).pass(4_000);
+    assert_eq!(stop(&mut b), refusal_of("RNG", what), "sampling");
+    // The noise is sampled in 156 cycles, and conditioned in 2639.
+    let mut b = stop_bench();
+    b.configure(C | CED).pass(1_000);
+    b.set(reg::CR, C | CED);
+    assert_eq!(stop(&mut b), refusal_of("RNG", what), "conditioning without RNGEN");
+}
+
+/// Section 48.3.8: "the initialization sequence resumes from where it was
+/// stopped when RNGEN bit is set to 1".
+#[test]
+fn a_generation_that_was_stopped_waits_through_stop_mode() {
+    let mut b = stop_bench();
+    b.configure(C | CED | 6 << 16).pass(4_000);
+    b.set(reg::CR, C | CED | 6 << 16);
+    assert_eq!(stop(&mut b), Ok(Stop::Deadline));
+}
+
+#[test]
+fn a_generation_goes_on_in_sleep_mode() {
+    let mut b = stop_bench();
+    b.mcu.write(0x2000_0004, Size::Word, 0).unwrap();
+    b.configure(C | CED).pass(10);
+    assert_eq!(stop(&mut b), Ok(Stop::Deadline));
+    assert_eq!(b.rcc(rcc::CR) & HSI48ON, HSI48ON);
+    b.pass(4_000);
+    assert_eq!(b.read(reg::SR), DRDY);
+}
+
+#[test]
+fn stop_mode_after_a_generation_keeps_the_numbers() {
+    let mut b = stop_bench();
+    b.configure(C | CED);
+    b.wait();
+    b.pass(10_000);
+    assert_eq!(stop(&mut b), Ok(Stop::Deadline));
+    assert_eq!(b.rcc(rcc::CR) & HSI48ON, 0, "it stopped");
+    assert_eq!(b.read(reg::SR), DRDY);
+}
