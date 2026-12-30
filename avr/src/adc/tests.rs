@@ -17,6 +17,7 @@ use crate::testing::{Board, elf_load_for, in_peripheral, in_u1, label};
 
 mod atmega16u4;
 mod atmega48;
+mod attiny24;
 mod capture;
 mod differential;
 mod triggers;

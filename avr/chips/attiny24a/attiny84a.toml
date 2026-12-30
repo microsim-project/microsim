@@ -474,7 +474,7 @@ typical = "1.8 ms"
 checked = true
 
 # How long a page erase or a page write by SPM takes, for which the datasheet
-# has no symbol. Section 18.8 and table 18-2.
+# has no symbol. Section 18.8 and table 18-1.
 [parameter.tSPM]
 type = "time"
 minimum = "3.7 ms"

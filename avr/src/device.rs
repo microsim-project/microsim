@@ -412,6 +412,8 @@ pub(crate) enum Model {
         comparator: u32,
         ain0: Pin,
         ain1: Option<Pin>,
+        /// The port pin that AREF shares, if it does.
+        aref: Option<Pin>,
     },
     Xmem {
         layout: Layout,
@@ -526,13 +528,14 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 20] = [
+const MODELS: [(&str, Plan); 21] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
     ("exint", exint_plan),
     ("eeprom", eeprom_plan),
     ("adc", adc_plan),
+    ("adc_bipolar", adc_plan),
     ("ac", ac_plan),
     ("tc8", timer8_plan),
     ("tc8_async", timer8_async_plan),
@@ -713,10 +716,11 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     };
     let ain1 = planner.optional_pin(ac, "AIN1")?;
     let has_didr2 = peripheral.registers.iter().any(|register| register.name == "DIDR2");
-    let kind = match (has_didr2, ain1) {
-        (true, Some(_)) => adc::Kind::Atmega640,
-        (true, None) => adc::Kind::Atmega16u4,
-        (false, _) => adc::Kind::Atmega48,
+    let kind = match (&peripheral.kind[..], has_didr2, ain1) {
+        ("adc_bipolar", ..) => adc::Kind::Attiny24,
+        (_, true, Some(_)) => adc::Kind::Atmega640,
+        (_, true, None) => adc::Kind::Atmega16u4,
+        (_, false, _) => adc::Kind::Atmega48,
     };
     let mut inputs = Vec::new();
     for channel in 0..kind.pins() {
@@ -732,12 +736,21 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         }
         inputs.push(planner.pin_signal(Some(name), &signal)?);
     }
-    let parts = [(peripheral, kind.registers()), (ac, &comparator::WITH_ADC[..])];
+    let compares = match kind {
+        adc::Kind::Attiny24 => &comparator::WITHOUT_DIDR1[..],
+        _ => &comparator::WITH_ADC[..],
+    };
+    let parts = [(peripheral, kind.registers()), (ac, compares)];
     let (layout, addresses) = planner.layout_of(name, &parts)?;
     let vector = planner.vector(peripheral, "ADC")?;
-    let comparator = planner.vector(ac, "ANALOG_COMP")?;
+    let comparator = planner.vector_of(ac, &["ANALOG_COMP", "ANA_COMP"])?;
     let ain0 = planner.signal(ac, "AIN0")?;
-    let model = Model::Adc { layout, vector, kind, inputs, comparator, ain0, ain1 };
+    // AREF shares a pin where the peripheral has it as a signal.
+    let aref = match kind {
+        adc::Kind::Attiny24 => Some(planner.signal(peripheral, "AREF")?),
+        _ => None,
+    };
+    let model = Model::Adc { layout, vector, kind, inputs, comparator, ain0, ain1, aref };
     planner.add(name, addresses, model);
     Ok(())
 }

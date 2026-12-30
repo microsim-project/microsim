@@ -11,7 +11,7 @@ use crate::asm::Asm;
 use crate::device::{Model, Pin, SignalPin};
 use crate::spm::Sections;
 use crate::testing::{Board, build_for, in_peripheral, in_u1, step_to};
-use crate::{atmega328p, exint, wdt};
+use crate::{adc, atmega328p, exint, wdt};
 
 // The registers' addresses in data memory, chapter 22.
 const PORTA: u16 = 0x3B;
@@ -173,6 +173,16 @@ fn the_models_have_the_attiny84as_vectors_and_pins() {
                 assert_eq!((*vector, *kind), (4, wdt::Kind::Single));
             }
             Model::System { .. } | Model::Gpior { .. } | Model::Gtccr { .. } => {}
+            // Table 10-3: ADC0 to ADC7 are PA0 to PA7, AIN0 is PA1, AIN1 PA2
+            // and AREF PA0.
+            Model::Adc { vector, kind, inputs, comparator, ain0, ain1, aref, .. } => {
+                assert_eq!((*vector, *comparator), (13, 12));
+                assert_eq!(*kind, adc::Kind::Attiny24);
+                let pa = |bit| Some(SignalPin::Port(pin('A', bit)));
+                assert_eq!(*inputs, (0..8).map(pa).collect::<Vec<_>>());
+                assert_eq!((*ain0, *ain1), (pin('A', 1), Some(pin('A', 2))));
+                assert_eq!(*aref, Some(pin('A', 0)));
+            }
             Model::Spm { flash, .. } => {
                 assert_eq!((flash.page_words, flash.words), (32, 0x1000));
                 assert_eq!(flash.sections, Sections::One);
@@ -180,7 +190,8 @@ fn the_models_have_the_attiny84as_vectors_and_pins() {
             other => panic!("{other:?}"),
         }
     }
-    let expected = ["EXINT", "EEPROM", "TC0", "TC1", "WDT", "SYSTEM", "GPIOR", "SPM", "GTCCR"];
+    let expected =
+        ["EXINT", "EEPROM", "ADC", "TC0", "TC1", "WDT", "SYSTEM", "GPIOR", "SPM", "GTCCR"];
     assert_eq!(names, expected);
 }
 
@@ -604,19 +615,11 @@ fn prtim0_stops_timer_0() {
     assert!(mcu.cpu.r[20] < 10, "{}", mcu.cpu.r[20]);
 }
 
-/// What has no model faults, naming the register: the ADC, the analog
-/// comparator, the USI and debugWIRE.
+/// What has no model faults, naming the register: the USI and debugWIRE.
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = board().build().unwrap();
     for (address, what) in [
-        (0x21, "DIDR0"),
-        (0x23, "ADCSRB"),
-        (0x24, "ADCL"),
-        (0x25, "ADCH"),
-        (0x26, "ADCSRA"),
-        (0x27, "ADMUX"),
-        (0x28, "ACSR"),
         (0x2D, "USICR"),
         (0x2E, "USISR"),
         (0x2F, "USIDR"),

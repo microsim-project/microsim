@@ -104,6 +104,9 @@ const DIDR1_REGISTER: ModelledRegister =
 /// value after reset, so ACSR's reset is not checked.
 pub const WITH_ADC: [ModelledRegister; 2] = [ACSR_REGISTER, DIDR1_REGISTER];
 
+/// That of one whose inputs DIDR0 of the ADC disables too.
+pub const WITHOUT_DIDR1: [ModelledRegister; 1] = [ACSR_REGISTER];
+
 /// The registers of a comparator with a multiplexer of its own.
 pub const REGISTERS: [ModelledRegister; 3] = [
     ACSR_REGISTER,

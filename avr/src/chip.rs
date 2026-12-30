@@ -428,6 +428,7 @@ impl Config {
         let internal = match kind {
             adc::Kind::Atmega640 => [reference("VINT1")?, reference("VINT2")?],
             adc::Kind::Atmega48 | adc::Kind::Atmega16u4 => [None, reference("VINT")?],
+            adc::Kind::Attiny24 => [reference("VINT")?, None],
         };
         Ok(Some(adc::References {
             internal,
@@ -1756,17 +1757,21 @@ fn usb_wires(
 ///
 /// ADC0 to ADC7 are DIDR0's, AIN0 on are DIDR1's and ADC8 to ADC15 are DIDR2's.
 /// The channels that are pins of their own, ADC6 and ADC7 of the ATmega328P,
-/// have no digital input (DS40002061B section 24.9.5).
+/// have no digital input (DS40002061B section 24.9.5). The ATtiny84A has DIDR0
+/// alone, whose ADC1D and ADC2D are for AIN0 and AIN1 too (DS40002269A section
+/// 15.2.3).
 fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 3] {
     let mut pins = [[None; 8]; 3];
     for planned in &device.models {
         match &planned.model {
-            Model::Adc { inputs, ain0, ain1, .. } => {
+            Model::Adc { kind, inputs, ain0, ain1, .. } => {
                 for (channel, pin) in inputs.iter().enumerate() {
                     let register = if channel < 8 { 0 } else { 2 };
                     pins[register][channel % 8] = pin.and_then(SignalPin::on_port);
                 }
-                pins[1][..2].copy_from_slice(&[Some(*ain0), *ain1]);
+                if *kind != adc::Kind::Attiny24 {
+                    pins[1][..2].copy_from_slice(&[Some(*ain0), *ain1]);
+                }
             }
             Model::Ac { ain0, negatives, .. } => {
                 pins[1][0] = Some(*ain0);
@@ -1791,10 +1796,12 @@ fn adc_wires(
     didr: [didr::Bits; 3],
     capture: Option<(comparator::Capture, timer16::Comparator)>,
     aref: Option<NetId>,
+    aref_taken: Option<DriverId>,
     sim: &mut Builder,
 ) -> (adc::Wires, Triggers) {
     let planned = device.models.iter().find(|planned| matches!(planned.model, Model::Adc { .. }));
-    let Some(Model::Adc { kind, inputs, ain0, ain1, .. }) = planned.map(|planned| &planned.model)
+    let Some(Model::Adc { kind, inputs, ain0, ain1, aref: aref_pin, .. }) =
+        planned.map(|planned| &planned.model)
     else {
         unreachable!("the chip has a model of the ADC");
     };
@@ -1823,6 +1830,7 @@ fn adc_wires(
     selects[0] = None;
     let wired =
         |source: usize| adc::Trigger { driver: drivers[source], selected: selected[source] };
+    let aref = aref.or_else(|| aref_pin.as_ref().map(net));
     let (aci, ain0, ain1) = (drivers[0], net(ain0), ain1.as_ref().map(net));
     let four = [timer10::TOV, timer10::OCFA, timer10::OCFB, timer10::OCFD];
     let tc4 = |i: usize| (four[i], wired(7 + i));
@@ -1838,6 +1846,7 @@ fn adc_wires(
         ain0,
         ain1,
         aref: aref.unwrap_or_else(|| sim.net_add("AREF")),
+        aref_taken,
         crossing,
         rails,
         triggers,
@@ -2169,6 +2178,24 @@ fn tosc_pins(
     port.take_over(tosc2.bit, detach(crystal, false));
     let [crystal, external] = [crystal, external].map(|net| sim.driver_add(net, INTERNAL));
     Some(Tosc::Free { pins: tosc, nets, crystal, external })
+}
+
+/// The driver with which the ADC takes the pin of AREF from its port, if they
+/// share it. The pin has no pull-up then and is no output, but PINx reads it
+/// (DS40002269A table 10-6).
+fn aref_pin(
+    device: &Device,
+    sim: &mut Builder,
+    pins: &mut BTreeMap<char, Pins>,
+) -> Option<DriverId> {
+    let pin = device.models.iter().find_map(|planned| match planned.model {
+        Model::Adc { aref, .. } => aref,
+        _ => None,
+    })?;
+    let enabled = sim.net_add("AREF TAKEN");
+    let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+    port.take_over(pin.bit, Takeover::Detached { enabled, pull_up: false, reads: true });
+    Some(sim.driver_add(enabled, INTERNAL))
 }
 
 /// The external memory interface's wires, if the chip has one, and the
@@ -2775,6 +2802,7 @@ impl Core for Cpu {
         let spi = spi_pins(device, sim, &mut pins);
         let twi = twi_pins(device, sim, &mut pins);
         let capture = comparator_capture(device, sim);
+        let aref_taken = aref_pin(device, sim, &mut pins);
 
         let reset_input = reset_net.map(|(_, input)| input);
         let reset_on_port = reset_pin.and_then(SignalPin::on_port).zip(reset_input);
@@ -2794,7 +2822,7 @@ impl Core for Cpu {
         let adc = adc_references.map(|references| {
             let aref = device.supplies.iter().find(|supply| supply.name == "AREF");
             let aref = aref.and_then(|supply| wiring.supplies.get(&supply.pin).copied());
-            let (wires, triggers) = adc_wires(device, &names, didr, capture, aref, sim);
+            let (wires, triggers) = adc_wires(device, &names, didr, capture, aref, aref_taken, sim);
             ((wires, references), triggers)
         });
         let (adc, triggers) = adc.unzip();

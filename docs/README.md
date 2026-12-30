@@ -164,7 +164,7 @@ The chips that are currently implemented are:
   TWI's arbitration and bus errors. The [ATmega16U2][atmega16u2] without its comparator's digital
   input disable, its watchdog's clock dividers above 7, its unique serial
   number, or direct drive and reading of D+ and D-. The [ATtiny84A][attiny84a]
-  without its ADC, analog comparator and USI.
+  without its USI.
 - The [STM32C031][stm32c031], STM32G071 and STM32F303, in the `microsim-stm32`
   crate, and the STM32F411 and the STM32U545 with models of some of their
   peripherals, which the documentation of `stm32f411` and `stm32u545` lists.
