@@ -24,6 +24,10 @@ What changes for users of `microsim-arm`.
 - A segment of an image may go on from one memory into the next.
 - `Layout::programs_in_banks` has a peripheral program a memory whose banks
   close one by one, so that the core runs on from the others.
+- The bit-band aliases take bytes, half-words, unaligned words and LDM, STM, LDRD
+  and STRD, as on an STM32F411RET6. They were faults, as an unaligned half-word,
+  an unaligned store whose parts write different bits, VLDR and VSTR and their
+  kin, and a load of the PC there still are.
 
 ## 0.2.0
 

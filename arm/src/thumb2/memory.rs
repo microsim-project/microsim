@@ -45,14 +45,28 @@ pub(crate) enum Access {
         then: Then,
     },
     /// A load, into `reg`, or a store of the bit that a word of a bit-band
-    /// alias stands for: `bit` of what is at `addr`. A store reads that
-    /// first, into `read`. Only an ARMv7-M core has these.
+    /// alias stands for: `bit` of what is at `addr`. A load has it at bit
+    /// `lane` of `reg`, or nowhere, and 0 in the others. A store reads what is
+    /// there first, into `read`. Only an ARMv7-M core has these.
     Bit {
         reg: Option<usize>,
         addr: u32,
         size: Size,
         bit: u32,
+        lane: Option<u32>,
         set: bool,
+        read: Option<u32>,
+        then: Then,
+    },
+    /// The loads and stores of several registers from a bit-band alias: the
+    /// register `regs` has next is the word at `alias`, which stands for a bit.
+    /// The first is in cycle `cycle`, and a store reads what holds the bit
+    /// first, into `read`.
+    Bits {
+        load: bool,
+        regs: Regs,
+        alias: u32,
+        cycle: Cycles,
         read: Option<u32>,
         then: Then,
     },
@@ -93,6 +107,48 @@ pub(crate) enum Access {
     },
 }
 
+/// The registers that an [`Access::Bits`] still has to move.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Regs {
+    /// Those of LDRD and STRD, in their order.
+    Pair([usize; 2]),
+    /// Those in a list, the lowest first.
+    List(u32),
+}
+
+impl Regs {
+    /// The one to move next.
+    fn next(self) -> usize {
+        match self {
+            Regs::Pair([reg, _]) => reg,
+            Regs::List(list) => list.trailing_zeros() as usize,
+        }
+    }
+
+    /// Those after it, if there are any.
+    fn rest(self) -> Option<Regs> {
+        let list = match self {
+            Regs::Pair([_, reg]) => 1 << reg,
+            Regs::List(list) => list & (list - 1),
+        };
+        (list != 0).then_some(Regs::List(list))
+    }
+
+    fn count(self) -> u32 {
+        match self {
+            Regs::Pair(_) => 2,
+            Regs::List(list) => list.count_ones(),
+        }
+    }
+}
+
+/// The word that holds the bit that the word at `alias` in a bit-band alias
+/// stands for, and the bit's number in it (100166 0001-04 section 3.7).
+fn bit_of(alias: u32) -> (u32, u32) {
+    let byte = (alias & 0x01FF_FFFF) >> 5;
+    ((alias & 0xF000_0000) + (byte & !3), 8 * (byte & 3) + (alias >> 2 & 7))
+}
+
 impl Access {
     /// A plain load, without writeback.
     pub(crate) fn load(reg: usize, addr: u32, size: Size, sign: Option<u32>) -> Access {
@@ -130,6 +186,7 @@ impl Access {
             Access::Multiple { addr, list, .. } | Access::Float { addr, list, .. } => {
                 (addr, 4 * list.count_ones())
             }
+            Access::Bits { alias, regs, .. } => (alias, 4 * regs.count()),
             Access::Preserve { addr, .. } => (addr, 4 * 17),
         };
         (addr, addr.wrapping_add(bytes - 1))
@@ -142,6 +199,7 @@ impl Access {
             Access::Bit { reg, .. } => reg.is_some(),
             Access::Double { load, .. }
             | Access::Multiple { load, .. }
+            | Access::Bits { load, .. }
             | Access::Float { load, .. } => load,
             Access::Store { .. } | Access::Preserve { .. } => false,
         }
@@ -265,6 +323,17 @@ pub(crate) fn attempt<C: Thumb2, B: Bus + ?Sized>(
                 core.store(bus, addr, size, value, 1, false).map(written)
             }
         },
+        Access::Bits { load, regs, alias, cycle, read, .. } => {
+            let (addr, bit) = bit_of(alias);
+            match read {
+                Some(value) if !load => {
+                    let set = core.reg(regs.next()) & 1;
+                    let value = value & !(1 << bit) | set << bit;
+                    core.store(bus, addr, Size::Word, value, cycle, false).map(written)
+                }
+                _ => core.load(bus, addr, Size::Word, cycle, false),
+            }
+        }
         Access::Table { addr, size, split } => {
             let (at, part) = split.next(addr, size);
             core.load(bus, at, part, 1 + split.parts, false)
@@ -326,6 +395,7 @@ fn completed<C: Thumb2>(core: &mut C, access: Access, value: u32) -> Option<Acce
             Some(Access::Double { load, regs, addr, second: true, then })
         }
         Access::Bit { .. } => completed_bit(core, access, value),
+        Access::Bits { .. } => completed_bits(core, access, value),
         Access::Table { addr, size, split } => match split.advance(addr, size, value) {
             Ok(value) => {
                 core.branch_to(core.pc().wrapping_add(2 * value));
@@ -376,14 +446,39 @@ fn completed<C: Thumb2>(core: &mut C, access: Access, value: u32) -> Option<Acce
     }
 }
 
+/// Finish a word of `access`, an [`Access::Bits`], as [`completed`] does.
+fn completed_bits<C: Thumb2>(core: &mut C, access: Access, value: u32) -> Option<Access> {
+    let Access::Bits { load, regs, alias, cycle, read, then } = access else {
+        unreachable!("only accesses to several bits come here")
+    };
+    if !load && read.is_none() {
+        return Some(Access::Bits { load, regs, alias, cycle, read: Some(value), then });
+    }
+    if load {
+        core.reg_set(regs.next(), value >> bit_of(alias).1 & 1);
+    }
+    let Some(regs) = regs.rest() else {
+        finish(core, then, None);
+        return None;
+    };
+    Some(Access::Bits {
+        load,
+        regs,
+        alias: alias.wrapping_add(4),
+        cycle: cycle + 1,
+        read: None,
+        then,
+    })
+}
+
 /// [`completed`] for an [`Access::Bit`]: a store has its write left after the
 /// read.
 fn completed_bit<C: Thumb2>(core: &mut C, mut access: Access, value: u32) -> Option<Access> {
-    let Access::Bit { reg, bit, ref mut read, then, .. } = access else {
+    let Access::Bit { reg, bit, lane, ref mut read, then, .. } = access else {
         unreachable!("only an access to a bit")
     };
     match reg {
-        Some(reg) => core.reg_set(reg, value >> bit & 1),
+        Some(reg) => core.reg_set(reg, lane.map_or(0, |lane| (value >> bit & 1) << lane)),
         None if read.is_none() => {
             *read = Some(value);
             return Some(access);

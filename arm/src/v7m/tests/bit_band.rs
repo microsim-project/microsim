@@ -105,22 +105,119 @@ fn an_access_to_the_alias_takes_the_cycles_of_any_other() {
     assert_eq!(at(alias(RAM_BASE, 5)), at(RAM_BASE));
 }
 
-/// 100166 0001-04 section 3.7.1: the bits are "directly accessible from a
-/// word-aligned address using a single LDR instruction". It says nothing of
-/// the others, so they stop the run.
+/// No document says what the other bytes of a word of the alias read as. On an
+/// STM32F411RET6 it reads as the bytes of 1 or 0.
+#[test]
+fn the_upper_bytes_of_a_word_of_the_alias_read_as_0() {
+    let load = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "
+        str r2, [r3]
+        ldrb r4, [r1, #1]
+        ldrb r5, [r1, #2]
+        ldrh r6, [r1, #2]
+        ldrb r7, [r1]
+        "
+    ));
+    let m = run(&load, |m| {
+        (m.cpu.r[1], m.cpu.r[2], m.cpu.r[3]) = (alias(RAM_BASE, 3), !0, RAM_BASE);
+        (m.cpu.r[4], m.cpu.r[5], m.cpu.r[6]) = (9, 9, 9);
+    });
+    assert_eq!(m.cpu.r[4..8], [0, 0, 0, 1]);
+}
+
+/// On an STM32F411RET6, a byte or a halfword written anywhere in a word of the
+/// alias writes its bit.
+#[test]
+fn a_store_to_the_upper_bytes_of_the_alias_writes_the_bit() {
+    for elf in [
+        thumb_asm!(cpu = "cortex-m4", "str r2, [r3]\n strb r0, [r1, #1]"),
+        thumb_asm!(cpu = "cortex-m4", "str r2, [r3]\n strh r0, [r1, #2]"),
+    ] {
+        for (value, word, expected) in [(1, 0, 1 << 3), (0, !0, !(1 << 3))] {
+            let m = run(&code(elf), |m| {
+                (m.cpu.r[0], m.cpu.r[1]) = (value, alias(RAM_BASE, 3));
+                (m.cpu.r[2], m.cpu.r[3]) = (word, RAM_BASE);
+            });
+            assert_eq!(m.mem.peek(RAM_BASE, Size::Word), Some(expected));
+        }
+    }
+}
+
+/// On an STM32F411RET6, bit 3 of the word 0xFFFF_FF08 read from 1, 2 and 3
+/// bytes into its word of the alias gives 0x0100_0000, 0x0001_0000 and
+/// 0x0000_0100: the parts in the next word are bit 3 as well, though bit 4 is
+/// 0. A store so writes bit 3 alone.
+#[test]
+fn an_unaligned_word_of_the_alias_is_its_first_bit_alone() {
+    for (offset, read) in [(1, 0x0100_0000), (2, 0x0001_0000), (3, 0x0000_0100)] {
+        let addr = alias(RAM_BASE, 3) + offset;
+        assert_eq!(load_with(0xFFFF_FF08, RAM_BASE, addr), read, "+{offset}");
+        assert_eq!(load_with(0xFFFF_FFF7, RAM_BASE, addr), 0, "+{offset}");
+        assert_eq!(store_over(0, RAM_BASE, addr, !0), 1 << 3, "+{offset}");
+        assert_eq!(store_over(!0, RAM_BASE, addr, 0), !(1 << 3), "+{offset}");
+    }
+    let addr = alias(RAM_BASE, 3) + 2;
+    assert_eq!(store_over(0, RAM_BASE, addr, 0x0001_0001), 1 << 3);
+}
+
+/// On an STM32F411RET6, LDRD and STM move a bit for each of their words, across
+/// the bytes and words of the target. LDM and STRD are taken to do the same.
+#[test]
+fn the_multiple_accesses_move_a_bit_for_each_word() {
+    let store = code(thumb_asm!(cpu = "cortex-m4", "stm r1!, {r2, r3, r4}\n strd r4, r3, [r1]"));
+    let m = run(&store, |m| {
+        m.cpu.r[1] = alias(RAM_BASE, 30);
+        (m.cpu.r[2], m.cpu.r[3], m.cpu.r[4]) = (1, 0, 3);
+    });
+    assert_eq!(m.cpu.r[1], alias(RAM_BASE + 4, 1));
+    assert_eq!(m.mem.peek(RAM_BASE, Size::Word), Some(1 << 30));
+    assert_eq!(m.mem.peek(RAM_BASE + 4, Size::Word), Some(1 << 0 | 1 << 1));
+
+    let load = code(thumb_asm!(
+        cpu = "cortex-m4",
+        "str r2, [r3]\n ldrd r6, r5, [r1]\n ldm r1, {r7, r8, r9}"
+    ));
+    let m = run(&load, |m| {
+        (m.cpu.r[1], m.cpu.r[2], m.cpu.r[3]) = (alias(RAM_BASE, 7), 0b1_0100_0000 << 1, RAM_BASE);
+    });
+    assert_eq!((m.cpu.r[6], m.cpu.r[5]), (1, 0));
+    assert_eq!(m.cpu.r[7..10], [1, 0, 1]);
+}
+
+/// The registers of a multiple access take the cycles they take elsewhere: no
+/// measurement has them apart.
+#[test]
+fn a_multiple_access_to_the_alias_takes_the_cycles_of_any_other() {
+    for elf in [
+        thumb_asm!(cpu = "cortex-m4", "ldm r1, {r2, r3, r4}"),
+        thumb_asm!(cpu = "cortex-m4", "strd r2, r3, [r1]"),
+    ] {
+        let at = |addr| cycles(&code(elf), |m| m.cpu.r[1] = addr);
+        assert_eq!(at(alias(RAM_BASE, 5)), at(RAM_BASE));
+    }
+}
+
+/// What was not measured stops the run.
 #[test]
 fn other_accesses_to_the_alias_are_not_modelled() {
-    let other = "an access to a bit-band alias other than a load or store of one register";
-    let unaligned = "an access to a bit-band alias that is not at a word";
+    let other = "an access to a bit-band alias by an instruction other than the loads and stores \
+                 of core registers";
     let addr = alias(RAM_BASE, 0);
     for (elf, what) in [
-        (thumb_asm!(cpu = "cortex-m4", "ldm r1, {r2, r3}"), other),
-        (thumb_asm!(cpu = "cortex-m4", "strd r2, r3, [r1]"), other),
-        (thumb_asm!(cpu = "cortex-m4", "ldrb r2, [r1, #1]"), unaligned),
-        (thumb_asm!(cpu = "cortex-m4", "strh r2, [r1, #2]"), unaligned),
-        (thumb_asm!(cpu = "cortex-m4", "ldr r2, [r1, #2]"), unaligned),
+        (thumb_asm!(cpu = "cortex-m4", "ldm r1, {r2, pc}"), other),
+        (thumb_asm!(cpu = "cortex-m4", "ldr pc, [r1]"), other),
+        (
+            thumb_asm!(cpu = "cortex-m4", "ldrh r2, [r1, #1]"),
+            "an unaligned halfword in a bit-band alias",
+        ),
+        (
+            thumb_asm!(cpu = "cortex-m4", "str r1, [r1, #2]"),
+            "an unaligned store to a bit-band alias whose parts write different bits",
+        ),
     ] {
-        let fault = fault(&code(elf), |m| m.cpu.r[1] = addr);
+        // Bit 16 of what is stored is set, and bit 0 is not.
+        let fault = fault(&code(elf), |m| m.cpu.r[1] = addr + (1 << 16));
         assert_eq!(fault, ComponentFault::Unsupported { pc: CODE, what });
     }
 }

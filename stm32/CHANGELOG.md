@@ -229,6 +229,8 @@ What changes for users of `microsim-stm32`.
 - STM32F411: NSS that rises in the middle of an SPI target's frame ends the
   frame without RXNE, as on a chip. It was a fault, and still is with the CRC or
   with SSM.
+- STM32F411: bytes, half-words and unaligned words of the bit-band aliases, and
+  LDM, STM, LDRD and STRD there, which were faults.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

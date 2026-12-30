@@ -446,8 +446,8 @@ fn access_cycles(access: &Access, immediate: bool) -> Cycles {
     match *access {
         Access::Load { reg, .. } => 2 + refill(reg == PC),
         Access::Store { .. } => 2 - Cycles::from(immediate),
-        // It is counted as the load or store it was decoded as.
-        Access::Bit { .. } => 2,
+        // They are counted as what they were decoded as.
+        Access::Bit { .. } | Access::Bits { .. } => 2,
         Access::Double { .. } => 3,
         Access::Table { .. } => 3 + LOAD_REFILL,
         Access::Multiple { load, list, .. } => {

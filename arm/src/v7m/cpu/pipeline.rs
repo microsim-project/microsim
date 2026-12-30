@@ -28,7 +28,11 @@
 //   holds them up. The model lets it not.
 // - A store to a bit-band alias holds up the next access to the system bus
 //   "while the bit-band operation is being carried out" (100166 0001-04 section
-//   3.7.1). For how long is not given. The model lets it not.
+//   3.7.1). For how long is not given. The model lets it not. An STM32F411RET6
+//   without wait states takes 3 cycles for a store to the alias alone, 6 for
+//   two, 5 with a load from SRAM after it, also with one or two NOPs between, 4
+//   with a store to SRAM, and 6 with a load from flash. Which cycle each access
+//   waits in is not settled by that.
 // - The cycle in which a pipelined or stalled access reaches the bus. The model
 //   keeps it where it would be alone.
 
