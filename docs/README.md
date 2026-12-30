@@ -191,7 +191,8 @@ The chips that are currently implemented are:
 - The Nordic [nRF52840][nrf52840], in the `microsim-nrf` crate, with its core
   and memories, and of the peripherals the CLOCK, the POWER, the NVMC, the UICR,
   the FICR, the GPIO, the GPIOTE, the TIMERs, the RTCs, the UART, the UARTEs,
-  the SPIs, the SPIMs, the TEMP, the PPI, the EGUs and the FPU's interrupt.
+  the SPIs, the SPIMs, the TWIs, the TWIMs, the TEMP, the PPI, the EGUs and the
+  FPU's interrupt.
 - A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
   [W65C51Ns][w65c51n], in the `microsim-wdc` crate.
 

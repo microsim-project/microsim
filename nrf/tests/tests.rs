@@ -19,4 +19,7 @@ mod spi;
 mod spim;
 mod temp;
 mod timer;
+mod twi;
+mod twim;
+mod two_wire;
 mod uarte;

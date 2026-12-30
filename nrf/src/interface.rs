@@ -277,6 +277,13 @@ impl Io<'_, '_> {
         }
     }
 
+    /// Have the peripheral's function look at its registers once more, as it
+    /// does after they were written.
+    pub fn wake(&mut self) {
+        let base = self.interface.registers.base;
+        self.bus.peripheral_signal(base, Signal { number: WAKE, data: [base, 0] });
+    }
+
     /// The bits of the events whose interrupts are enabled.
     pub fn enabled(&self) -> u32 {
         self.interface.enabled
@@ -342,9 +349,7 @@ impl<M: Model> Block<M> {
         let result = act(&mut self.model, &mut io)?;
         while let Some(task) = io.interface.triggered.pop_front() {
             self.model.task(task, &mut io)?;
-            // The peripheral's function sees to what the task began.
-            let base = io.interface.registers.base;
-            io.bus.peripheral_signal(base, Signal { number: WAKE, data: [base, 0] });
+            io.wake();
         }
         self.request(bus);
         Ok(result)

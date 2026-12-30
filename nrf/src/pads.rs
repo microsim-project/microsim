@@ -105,6 +105,12 @@ impl Pin {
         self.cnf & DISCONNECT == 0
     }
 
+    /// Whether the drive strength is S0D1 or H0D1, which disconnect the pin for
+    /// a high level.
+    pub fn is_open_drain(&self) -> bool {
+        self.cnf >> DRIVE & 7 >= 6
+    }
+
     /// The level that the sense mechanism waits for. "Input buffers must be
     /// connected [...] for the sense mechanism to get access to the pin."
     pub fn sensed(&self) -> Option<Level> {

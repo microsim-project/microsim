@@ -27,8 +27,11 @@ use crate::nvmc::Area;
 use crate::pads::{Pin, Use, pin_release, pin_take};
 use crate::spi::Spi;
 use crate::spim::Spim;
-use crate::{Shared, spi, spim};
+use crate::twi::Twi;
+use crate::twi_bus::{SCL, SDA};
+use crate::{Shared, spi, spim, twi};
 
+const ERRORSRC: u32 = 0x4C4;
 const ENABLE: u32 = 0x500;
 const PSEL: u32 = 0x508;
 const PSEL_END: u32 = PSEL + 4 * 4;
@@ -36,6 +39,7 @@ const RXD: u32 = 0x518;
 const TXD: u32 = 0x51C;
 const FREQUENCY: u32 = 0x524;
 const CONFIG: u32 = 0x554;
+const ADDRESS: u32 = 0x588;
 const ORC: u32 = 0x5C0;
 
 /// CONNECT of the PSEL registers: disconnected.
@@ -46,19 +50,22 @@ const DISCONNECTED: u32 = 1 << 31;
 pub(crate) enum Mode {
     Off = 0,
     Spi = 1,
+    Twi = 5,
+    Twim = 6,
     Spim = 7,
 }
 
 /// The values of ENABLE for those without a model, by their kinds.
-const UNMODELLED: [(&str, u32, &str); 4] = [
-    ("spis", 2, "the SPIS"),
-    ("twi", 5, "the TWI"),
-    ("twim", 6, "the TWIM"),
-    ("twis", 9, "the TWIS"),
-];
+const UNMODELLED: [(&str, u32, &str); 2] = [("spis", 2, "the SPIS"), ("twis", 9, "the TWIS")];
 
 /// The events that only those without a model have.
-const SILENT: [u32; 8] = [0x11C, 0x124, 0x128, 0x138, 0x148, 0x150, 0x15C, 0x160];
+const SILENT: [u32; 3] = [0x128, 0x164, 0x168];
+
+/// The shortcuts of all of them, which have bits of their own.
+const SHORTS: [Short; 9] = {
+    let [a, b, c, d, e, f, g, h] = twi::SHORTS;
+    [a, b, c, d, e, f, g, h, spim::END_START]
+};
 
 #[derive(Clone)]
 pub(crate) struct Serial {
@@ -70,11 +77,13 @@ pub(crate) struct Serial {
     pub psel: [u32; 4],
     pub frequency: u32,
     pub config: u32,
+    pub address: u32,
     pub orc: u8,
     pub rxd: Channel,
     pub txd: Channel,
     pub spi: Spi,
     pub spim: Spim,
+    pub twi: Twi,
 }
 
 impl Serial {
@@ -89,11 +98,13 @@ impl Serial {
             psel: [u32::MAX; 4],
             frequency: 0x0400_0000,
             config: 0,
+            address: 0,
             orc: 0,
             rxd: Channel::with_list(),
             txd: Channel::with_list(),
             spi: Spi::default(),
             spim: Spim::new(alone),
+            twi: Twi::default(),
         }
     }
 
@@ -128,6 +139,10 @@ impl Serial {
         match self.mode {
             Mode::Off => Vec::new(),
             Mode::Spi | Mode::Spim => self.spi_pins(),
+            Mode::Twi | Mode::Twim => {
+                let pins = [SCL, SDA].into_iter().filter_map(|signal| self.pin(signal));
+                pins.map(|pin| (pin, Use::Output(true))).collect()
+            }
         }
     }
 
@@ -137,6 +152,7 @@ impl Serial {
             Mode::Off => false,
             Mode::Spi => self.spi.is_busy(),
             Mode::Spim => self.spim.is_busy(),
+            Mode::Twi | Mode::Twim => self.twi.is_busy(),
         }
     }
 
@@ -145,6 +161,8 @@ impl Serial {
         let mode = match value {
             0 => Mode::Off,
             1 if self.has("spi") => Mode::Spi,
+            5 if self.has("twi") => Mode::Twi,
+            6 if self.has("twim") => Mode::Twim,
             7 if self.has("spim") => Mode::Spim,
             _ => {
                 return Err(unmodelled
@@ -168,6 +186,10 @@ impl Serial {
         }
         self.pins().into_iter().for_each(|(pin, uses)| pin_release(bus, pin, uses));
         self.spi = Spi::default();
+        self.twi.idle();
+        if [Mode::Twi, Mode::Twim].contains(&mode) {
+            self.twi_check(bus)?;
+        }
         self.mode = mode;
         for (pin, uses) in self.pins() {
             pin_take(bus, pin, uses)?;
@@ -185,7 +207,7 @@ impl Serial {
 }
 
 impl Model for Serial {
-    const SHORTS: &'static [Short] = &[spim::END_START];
+    const SHORTS: &'static [Short] = &SHORTS;
 
     fn silent() -> Vec<u32> {
         SILENT.to_vec()
@@ -198,6 +220,7 @@ impl Model for Serial {
             }
             Mode::Spi => Err(Refused::Undefined("a task of another interface than the SPI")),
             Mode::Spim => self.spim_task(task, io),
+            Mode::Twi | Mode::Twim => self.twi_task(task, io),
         }
     }
 
@@ -205,12 +228,15 @@ impl Model for Serial {
         Ok(match offset {
             ENABLE => self.mode as u32,
             PSEL..PSEL_END => self.psel[(offset - PSEL) as usize / 4],
+            ERRORSRC if self.has("twim") => self.twi.errorsrc,
             RXD if self.mode == Mode::Spi => self.spi.read(io)?,
+            RXD if self.mode == Mode::Twi => self.twi.read(io)?,
             TXD if self.has("spi") => self.spi.txd.into(),
             FREQUENCY => self.frequency,
             RXD_DMA..TXD_DMA => self.rxd.read(offset - RXD_DMA)?,
             TXD_DMA..CONFIG => self.txd.read(offset - TXD_DMA)?,
             CONFIG => self.config,
+            ADDRESS if self.has("twim") => self.address,
             ORC => self.orc.into(),
             _ => self.spim.read(offset)?,
         })
@@ -226,7 +252,9 @@ impl Model for Serial {
                 ));
             }
             PSEL..PSEL_END => self.psel[(offset - PSEL) as usize / 4] = value,
+            ERRORSRC if self.has("twim") => self.twi.errorsrc &= !value,
             TXD if self.mode == Mode::Spi => self.spi_write(value as u8, io)?,
+            TXD if self.mode == Mode::Twi => self.twi.write(value as u8)?,
             FREQUENCY => {
                 self.idle_check()?;
                 self.frequency = value;
@@ -237,6 +265,10 @@ impl Model for Serial {
                 self.idle_check()?;
                 self.config = value;
                 self.spi_idle(io.bus);
+            }
+            ADDRESS if self.has("twim") => {
+                self.idle_check()?;
+                self.address = value;
             }
             ORC => self.orc = value as u8,
             _ => self.spim_write(offset, value, io.bus)?,
@@ -261,6 +293,7 @@ async fn transfer(cx: &Cx<Block<Serial>>) {
             Mode::Off => cx.written().await,
             Mode::Spi => spi::step(cx).await,
             Mode::Spim => spim::step(cx).await,
+            Mode::Twi | Mode::Twim => twi::step(cx).await,
         }
     }
 }

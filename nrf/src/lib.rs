@@ -25,6 +25,8 @@ mod spi;
 mod spim;
 mod temp;
 mod timer;
+mod twi;
+mod twi_bus;
 mod uarte;
 mod unmodelled;
 
