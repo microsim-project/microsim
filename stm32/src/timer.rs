@@ -620,7 +620,8 @@ pub const fn ccof(n: usize) -> u32 {
 }
 
 /// The flag of a rising edge that channel n, 1 to 4, captured at, on a timer
-/// with [`Capabilities::shows_edges`].
+/// with [`Capabilities::shows_edges`] and not of
+/// [`Generation::Rearranged`].
 pub const fn icir(n: usize) -> u32 {
     1 << (15 + n)
 }
@@ -841,6 +842,10 @@ pub enum Generation {
     /// The STM32U5's, which moves some of the registers and adds dithering,
     /// encoder modes, an index input, a pulse on compare and more triggers.
     Second,
+    /// Puya's in the PY32F032: the first with its registers in the places of
+    /// the second, and the flags of [`Capabilities::shows_edges`] in places of
+    /// their own.
+    Rearranged,
 }
 
 impl Generation {
@@ -860,7 +865,7 @@ impl Generation {
 
     /// The offset in [`reg`] of the register at `offset` of a timer, if there
     /// is one there.
-    fn register(self, offset: u32) -> Option<u32> {
+    pub fn register(self, offset: u32) -> Option<u32> {
         if self == Generation::First {
             return Some(offset);
         }
@@ -1004,6 +1009,9 @@ pub struct Capabilities {
     /// Whether TIMx_SR shows for each channel which edges it captured at:
     /// ICnIR, a rising one, at bits 16 to 19 and ICnIF, a falling one, at bits
     /// 20 to 23. It has at most four channels then.
+    ///
+    /// On [`Generation::Rearranged`], which can have six, ICnIR are bits 18,
+    /// 19, 24 and 25 and ICnIF bits 26 to 29.
     pub shows_edges: bool,
     /// TIMx_TISEL, if it has one.
     pub tisel: Tisel,
@@ -1986,6 +1994,28 @@ impl Capabilities {
         self.triggers.iter().chain(self.further_triggers).copied()
     }
 
+    /// The flags in TIMx_SR of a rising and of a falling edge that channel `n`
+    /// captured at: see [`Capabilities::shows_edges`].
+    const fn edge_flags(&self, n: usize) -> [u32; 2] {
+        match self.generation {
+            Generation::First | Generation::Second => [icir(n), icif(n)],
+            // PY32F032 Reference Manual V0.3 sections 17.4.5 and 18.4.5.
+            Generation::Rearranged => [1 << if n < 3 { 17 + n } else { 21 + n }, 1 << (25 + n)],
+        }
+    }
+
+    /// The bits of all of these flags.
+    fn edges(&self) -> u32 {
+        let channels = match (self.shows_edges, self.generation) {
+            (false, _) => 0,
+            (true, Generation::Rearranged) => self.pins,
+            // The PY32F040's and the PY32F002B's SVDs have those of four
+            // channels on every timer.
+            (true, _) => 4,
+        };
+        (1..=channels).flat_map(|n| self.edge_flags(n)).fold(0, |bits, flag| bits | flag)
+    }
+
     /// Whether channel `index`, from 0, has a complementary output.
     fn complementary(&self, index: usize) -> bool {
         index < self.complementary
@@ -2011,9 +2041,9 @@ impl Capabilities {
             }
             reg::SR if self.pulse_on_compare() => 0xFFFF | ENCODER_FLAGS,
             // Bits 16 and 17 are CC5IF and CC6IF.
-            reg::SR if self.channels > 4 => 0xFFFF | ccif(5) | ccif(6),
-            reg::SR if self.shows_edges => 0xFFFF | 0xFF << 16,
-            reg::SR | reg::PSC => 0xFFFF,
+            reg::SR if self.channels > 4 => 0xFFFF | ccif(5) | ccif(6) | self.edges(),
+            reg::SR => 0xFFFF | self.edges(),
+            reg::PSC => 0xFFFF,
             reg::EGR => self.egr,
             reg::CCMR1 => self.ccmr_bits(0, 0) | self.ccmr_bits(0, u32::MAX),
             reg::CCMR2 => self.ccmr_bits(1, 0) | self.ccmr_bits(1, u32::MAX),
@@ -2023,7 +2053,9 @@ impl Capabilities {
             reg::ARR | reg::CCR1 | reg::CCR2 | reg::CCR3 | reg::CCR4 | reg::CCR6 => {
                 self.counter | dithered
             }
-            reg::CCR5 => self.counter | dithered | GC5C,
+            // Only with the combined modes can channel 5 be grouped.
+            reg::CCR5 if self.combined => self.counter | dithered | GC5C,
+            reg::CCR5 => self.counter | dithered,
             reg::RCR => self.rcr,
             reg::BDTR => self.bdtr,
             reg::DCR if second => DBL | DBA | DBSS,
@@ -4559,7 +4591,8 @@ impl Regs {
             && self.caps.shows_edges
         {
             // They request nothing.
-            self.sr |= if rises { icir(index + 1) } else { icif(index + 1) };
+            let [rising, falling] = self.caps.edge_flags(index + 1);
+            self.sr |= if rises { rising } else { falling };
         }
     }
 
@@ -5110,7 +5143,7 @@ impl Regs {
 
     /// Take a write of channel `index`'s TIMx_CCRx.
     fn ccr_write(&mut self, index: usize, value: u32, cycle: u64) -> Result<(), PeripheralFault> {
-        let grouped = if index == 4 { value & GC5C } else { 0 };
+        let grouped = if index == 4 && self.caps.combined { value & GC5C } else { 0 };
         let value = value & !grouped;
         self.dither_range_check(value, self.cr1, DITHERED_CCR)?;
         reserved(value, self.value_bits(), "a reserved bit of TIMx_CCRx")?;
@@ -5330,7 +5363,7 @@ impl Regs {
             // description does not, but has firmware set it after a break. For
             // TIM16, the note above the bits alone names it.
             // RM0456 rev 7 section 54.6.20 has it locked nowhere.
-            if self.caps.generation == Generation::First
+            if self.caps.generation != Generation::Second
                 && (value ^ self.bdtr) & (BKDSRM | BK2DSRM) != 0
             {
                 return Err(PeripheralFault::Unmodelled {
@@ -5342,7 +5375,7 @@ impl Regs {
             // bits. RM0456 rev 7 section 54.6.20 has them at level 2 alone.
             let disputed = self.caps.break_inputs > 1
                 && level == 1
-                && self.caps.generation == Generation::First;
+                && self.caps.generation != Generation::Second;
             if disputed && (value ^ self.bdtr) & (OSSI | OSSR) != 0 {
                 return Err(PeripheralFault::Unmodelled {
                     what: "changing the off-state bits (OSSI, OSSR) under timer LOCK level 1",
@@ -5920,7 +5953,8 @@ impl Regs {
             self.sr &= !ccif(index + 1);
             if self.caps.shows_edges {
                 // They are cleared as CCxIF is.
-                self.sr &= !(icir(index + 1) | icif(index + 1));
+                let [rising, falling] = self.caps.edge_flags(index + 1);
+                self.sr &= !(rising | falling);
             }
         }
         Ok(value)
@@ -6056,7 +6090,7 @@ impl Regs {
             self.burst += 1;
             self.burst_by_dma = dma;
             let request = match self.caps.generation {
-                Generation::First => self.acknowledged,
+                Generation::First | Generation::Rearranged => self.acknowledged,
                 Generation::Second => self.burst_source(self.dcr),
             };
             if let Some(index) = request.filter(|_| dma) {

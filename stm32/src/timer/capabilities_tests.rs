@@ -82,3 +82,40 @@ fn a_timers_outputs_and_breaks_agree() {
         assert_eq!(caps.af2 != 0, caps.break_inputs > 1, "{name} AF2");
     }
 }
+
+/// PY32F032 Reference Manual (Chinese) V0.3 chapters 17 to 19 have the
+/// registers from TIMx_CCR5 on in the places that RM0456 rev 7 table 555 gives
+/// those of the STM32U5, but none of what the STM32U5 adds.
+#[test]
+fn a_rearranged_timer_has_its_registers_in_the_places_of_the_second_generation() {
+    let place = |offset| Generation::Rearranged.register(offset);
+    for (offset, register) in [
+        (0x24, reg::CNT),
+        (0x48, reg::CCR5),
+        (0x4C, reg::CCR6),
+        (0x50, reg::CCMR3),
+        (0x5C, reg::TISEL),
+        (0x60, reg::AF1),
+        (0x64, reg::AF2),
+        (0x3DC, reg::DCR),
+        (0x3E0, reg::DMAR),
+    ] {
+        assert_eq!(place(offset), Some(register), "{offset:#x}");
+        assert_eq!(Generation::Second.register(offset), Some(register), "{offset:#x}");
+    }
+    let caps = Capabilities { generation: Generation::Rearranged, ..g0::TIM1 };
+    assert_eq!(caps.bits(reg::CR1) & DITHEN, 0);
+    assert_eq!(caps.bits(reg::DCR), DBL | DBA);
+}
+
+/// The same sections 17.4.5, 18.4.5 and 19.4.3: ICxIR are bits 18, 19, 24 and
+/// 25 of TIMx_SR, and ICxIF bits 26 to 29.
+#[test]
+fn a_rearranged_timer_has_its_edge_flags_around_cc5if_and_cc6if() {
+    let shown = Capabilities { shows_edges: true, ..g0::TIM1 };
+    let caps = Capabilities { generation: Generation::Rearranged, ..shown };
+    let flags = [1, 2, 3, 4].map(|n| caps.edge_flags(n).map(u32::trailing_zeros));
+    assert_eq!(flags, [[18, 26], [19, 27], [24, 28], [25, 29]]);
+    assert_eq!(caps.bits(reg::SR), 0x3F0F_FFFF);
+    assert_eq!(Capabilities { pins: 1, channels: 1, ..caps }.bits(reg::SR), 0x0404_FFFF);
+}
