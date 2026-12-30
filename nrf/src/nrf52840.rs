@@ -142,6 +142,9 @@ const CHIP: &str = include_str!("../chips/nrf52/nrf52840.toml");
 /// B3.3.6). No document of Nordic's gives the register.
 const SYST_CALIB: u32 = 0xC000_0000;
 
+/// The size of the FICR, a peripheral's block of addresses.
+const FICR_SIZE: u32 = 0x1000;
+
 /// The nRF52840, as its description files give it.
 pub(crate) fn description() -> Result<Chip, Error> {
     microsim_desc::load(FAMILY, KINDS, CHIP)
@@ -161,6 +164,8 @@ pub struct Config {
     part: Option<String>,
     /// Registers of the FICR and what they hold.
     ficr: Vec<(String, u32)>,
+    /// Words of the FICR that no document has.
+    ficr_words: ficr::Words,
     temperature: Option<Measured<f64>>,
     params: Params,
 }
@@ -172,6 +177,7 @@ impl Config {
             device,
             part: None,
             ficr: Vec::new(),
+            ficr_words: ficr::Words::new(),
             temperature: None,
             params: Params::default(),
         }
@@ -190,6 +196,18 @@ impl Config {
     /// Building the chip fails if the FICR has no such register.
     pub fn ficr(mut self, register: &str, value: u32) -> Config {
         self.ficr.push((register.to_owned(), value));
+        self
+    }
+
+    /// Have the word at `offset` in the FICR, which the documents leave out,
+    /// hold `value`. Without it, reading the word is a fault. Building the chip
+    /// fails if the FICR has a register there, or no such word.
+    ///
+    /// Nordic's start-up code and drivers read the words at 0x130 and 0x134 to
+    /// tell which errata apply. By the tables in `nrf52_erratas.h` of nrfx they
+    /// are 8 on an nRF52840 and 3 on its revision 3, which this chip is.
+    pub fn ficr_word(mut self, offset: u32, value: u32) -> Config {
+        self.ficr_words.insert(offset, value);
         self
     }
 
@@ -272,6 +290,16 @@ impl Config {
                 return Err(format!("its FICR has no register {name}"));
             }
             contents.insert(name.clone(), *value);
+        }
+        for offset in self.ficr_words.keys() {
+            if offset % 4 != 0 || *offset >= FICR_SIZE {
+                return Err(format!("its FICR has no word at {offset:#x}"));
+            }
+            if let Some(register) =
+                registers.iter().find(|register| register.address % FICR_SIZE == *offset)
+            {
+                return Err(format!("its FICR has {} at {offset:#x}", register.name));
+            }
         }
         Ok(contents)
     }
@@ -369,7 +397,18 @@ impl Config {
         let (flash, ram) = ((flash, flash_size), (ram, ram_size));
         let temperature = self.temperature.clone();
         let ground = rails.gnd;
-        let mut parts = Parts { chip, ppi, pads, ground, flash, ram, ficr, temperature, shared };
+        let mut parts = Parts {
+            chip,
+            ppi,
+            pads,
+            ground,
+            flash,
+            ram,
+            ficr,
+            ficr_words: self.ficr_words.clone(),
+            temperature,
+            shared,
+        };
         for group in groups(&chip.peripherals) {
             parts.peripheral_add(&mut builder, &group).map_err(refused)?;
         }
@@ -390,6 +429,7 @@ struct Parts<'a> {
     ram: Area,
     /// What the FICR holds.
     ficr: ficr::Contents,
+    ficr_words: ficr::Words,
     /// The temperature of the die, if anybody gives one.
     temperature: Option<Measured<f64>>,
     shared: Shared,
@@ -491,7 +531,7 @@ impl Parts<'_> {
                 builder.peripheral(&name, first, last, Async::new(rtc, interface::run));
             }
             ["ficr"] => {
-                let ficr = Ficr::new(registers, self.ficr.clone());
+                let ficr = Ficr::new(registers, self.ficr.clone(), self.ficr_words.clone());
                 builder.peripheral(&name, first, last, ficr);
             }
             ["temp"] => {

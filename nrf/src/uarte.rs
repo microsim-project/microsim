@@ -14,6 +14,10 @@
 //! of its first stop bit. It is in the RAM at that cycle too, if there is a
 //! buffer.
 //!
+//! TXSTARTED and RXSTARTED come with the tasks, as PTR and MAXCNT are taken
+//! over then. The document gives no time for them, and nrfx's driver counts on
+//! RXSTARTED within a few cycles.
+//!
 //! STOPRX has the receiver go on for the time of four frames. Bytes that come
 //! until then go to the buffer, if it has room, or stay in the FIFO.
 //!
@@ -397,12 +401,14 @@ impl Uarte {
         Ok(())
     }
 
-    fn receive_start(&mut self, now: u64) -> Result<(), Refused> {
+    fn receive_start(&mut self, io: &mut Io) -> Result<(), Refused> {
+        let now = io.bus.cycle;
         if self.mode == Mode::Uarte {
             if self.rx.starting.is_some() || self.rx.buffer.is_some() {
                 return Err(Refused::Undefined("STARTRX before the last buffer's ENDRX"));
             }
             self.rx.starting = Some((self.rxd.buffer(self.ram)?, now + START));
+            io.event(RXSTARTED);
         }
         self.rx.from.get_or_insert(now + START);
         self.rx.stops = None;
@@ -416,9 +422,10 @@ impl Uarte {
     }
 
     /// The tasks of the UART.
-    fn uart_task(&mut self, task: u32, now: u64) -> Result<(), Refused> {
+    fn uart_task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused> {
+        let now = io.bus.cycle;
         match task {
-            STARTRX => self.receive_start(now)?,
+            STARTRX => self.receive_start(io)?,
             STOPRX => self.receive_stop(now),
             STARTTX => self.tx.started = true,
             // "A UART transmission sequence is stopped immediately".
@@ -438,14 +445,18 @@ impl Uarte {
     }
 
     /// The tasks of the UARTE.
-    fn uarte_task(&mut self, task: u32, now: u64) -> Result<(), Refused> {
+    fn uarte_task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused> {
+        let now = io.bus.cycle;
         match task {
-            STARTRX => self.receive_start(now)?,
+            STARTRX => self.receive_start(io)?,
             STOPRX => self.receive_stop(now),
             STARTTX if self.tx.buffer.is_some() => {
                 return Err(Refused::Undefined("STARTTX before the last buffer's ENDTX"));
             }
-            STARTTX => self.tx.buffer = Some((self.txd.buffer(self.ram)?, now + START)),
+            STARTTX => {
+                self.tx.buffer = Some((self.txd.buffer(self.ram)?, now + START));
+                io.event(TXSTARTED);
+            }
             STOPTX => self.tx.stopping = true,
             FLUSHRX if self.rx.from.is_some() || self.rx.flushing.is_some() => {
                 return Err(Refused::Undefined("FLUSHRX before RXTO"));
@@ -519,11 +530,10 @@ impl Model for Uarte {
     }
 
     fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused> {
-        let now = io.bus.cycle;
         match self.mode {
             Mode::Off => return Err(Refused::Undefined("a task of a UART that is not enabled")),
-            Mode::Uart => self.uart_task(task, now)?,
-            Mode::Uarte => self.uarte_task(task, now)?,
+            Mode::Uart => self.uart_task(task, io)?,
+            Mode::Uarte => self.uarte_task(task, io)?,
         }
         self.rts_drive(io.bus);
         Ok(())
@@ -671,7 +681,6 @@ async fn transmit(cx: &Uart) {
         });
         if let Some((buffer, start)) = buffer {
             cx.until(start).await;
-            event(cx, TXSTARTED);
             buffer_send(cx, buffer).await;
         } else if let Some(byte) = byte {
             byte_send(cx, byte).await;
@@ -776,10 +785,9 @@ async fn receiver_step(cx: &Uart) {
     if let Some((buffer, start)) = rx.starting
         && start <= now
     {
-        act(cx, |uarte, io| {
-            (uarte.rx.starting, uarte.rx.buffer) = (None, Some(buffer));
-            io.event(RXSTARTED);
-            Ok(())
+        cx.regs(|block| {
+            let rx = &mut block.model.rx;
+            (rx.starting, rx.buffer) = (None, Some(buffer));
         });
         store(cx).await;
     } else if let Some(buffer) = rx.flushing {

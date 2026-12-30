@@ -188,7 +188,9 @@ fn a_buffer_is_sent_from_the_ram() {
     }
 }
 
-/// Section 6.34.10.1: tUARTE,START is 1 µs. TXDRDY comes "After each byte has
+/// Section 6.34.10.1: tUARTE,START, "to transmission started", is 1 µs. The
+/// document has no time for TXSTARTED, by which TXD.PTR is free for the next
+/// buffer (section 6.34.1). TXDRDY comes "After each byte has
 /// been sent", and ENDTX "When all bytes in the TXD buffer [...] have been
 /// transmitted".
 #[test]
@@ -198,8 +200,7 @@ fn the_events_of_a_transmission_come_with_its_bytes() {
     let all = [TXSTARTED, TXDRDY, ENDTX, TXSTOPPED];
     let start = 1000 + START;
     for (cycle, came) in [
-        (start - 1, [0, 0, 0, 0]),
-        (start, [1, 0, 0, 0]),
+        (1001, [1, 0, 0, 0]),
         (start + FRAME - 1, [0, 0, 0, 0]),
         (start + FRAME, [0, 1, 0, 0]),
         (start + 2 * FRAME - 1, [0, 0, 0, 0]),
@@ -324,15 +325,24 @@ fn bytes_are_received_to_the_ram() {
     assert_eq!(mcu.get(UARTE0 + RXD_AMOUNT), 3);
 }
 
-/// The receiver starts 1 µs after STARTRX (section 6.34.10.1).
+/// The receiver starts 1 µs after STARTRX (section 6.34.10.1): it does not see
+/// a start bit before that. RXD.PTR is free for the next buffer "immediately
+/// after the RXSTARTED event" (section 6.34.3), for which there is no time.
 #[test]
 fn a_receiver_starts_after_a_microsecond() {
-    let mut mcu = uarte(0);
-    receive(&mut mcu, RAM, 1);
-    until(&mut mcu, 1000 + START - 1);
-    assert_eq!(events(&mut mcu, [RXSTARTED]), [0]);
-    until(&mut mcu, 1000 + START);
-    assert_eq!(events(&mut mcu, [RXSTARTED]), [1]);
+    for (early, received) in [(BIT, 0), (0, 1)] {
+        let mut mcu = uarte(0);
+        let line = bench(&mut mcu, "P0.08");
+        mcu.sim.drive(line, Drive::High);
+        skip(&mut mcu, 10);
+        let now = mcu.cycles();
+        receive(&mut mcu, RAM, 1);
+        assert_eq!(events(&mut mcu, [RXSTARTED]), [1]);
+        let start = now + START + 2 - early;
+        bytes_send(&mut mcu, line, start, &[0xFF]);
+        until(&mut mcu, start + FRAME);
+        assert_eq!(events(&mut mcu, [ENDRX, ERROR]), [received, 0]);
+    }
 }
 
 /// A sender whose clock is 2 % off is still understood.

@@ -20,6 +20,7 @@ microsim-loader.workspace = true
 
 [dev-dependencies]
 microsim-asm.workspace = true
+microsim-devices.workspace = true
 microsim-svd.workspace = true
 
 [[test]]

@@ -13,6 +13,11 @@
 //!
 //! The calibration of the random number generator for NIST 800-90B, TRNG90B,
 //! has no contents, as no document gives any, so that reading it is a fault.
+//!
+//! So is reading a word that no document has. Nordic's start-up code and nrfx
+//! read two of them, at 0x130 and 0x134, to tell the chip and its revision. A
+//! test that runs such firmware gives them itself, with
+//! [`Config::ficr_word`](crate::nrf52840::Config::ficr_word).
 
 use std::collections::BTreeMap;
 
@@ -26,6 +31,9 @@ use crate::unmodelled::Registers;
 
 /// The registers' contents, by name.
 pub(crate) type Contents = BTreeMap<String, u32>;
+
+/// Words that no document has, which a test gives, by offset.
+pub(crate) type Words = BTreeMap<u32, u32>;
 
 /// "Production tests done".
 const DONE: u32 = 0xBB42_319F;
@@ -87,18 +95,22 @@ pub(crate) fn contents(chip: &Chip, part: &Part, flash: u32, ram: u32) -> Option
 pub(crate) struct Ficr {
     registers: Registers,
     contents: Contents,
+    words: Words,
 }
 
 impl Ficr {
-    pub fn new(registers: Registers, contents: Contents) -> Ficr {
-        Ficr { registers, contents }
+    pub fn new(registers: Registers, contents: Contents, words: Words) -> Ficr {
+        Ficr { registers, contents, words }
     }
 }
 
 impl MemoryMapped for Ficr {
     fn read(&mut self, address: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let name = self.registers.name((address - self.registers.base) & !3);
-        let word = name.and_then(|name| self.contents.get(name));
+        let offset = (address - self.registers.base) & !3;
+        let word = match self.registers.name(offset) {
+            Some(name) => self.contents.get(name),
+            None => self.words.get(&offset),
+        };
         let word = *word.ok_or_else(|| self.registers.no_model(address))?;
         // Section 4.4.1: the device address and the header of the NFC tag are
         // made of bytes, which firmware may copy.

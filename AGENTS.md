@@ -58,7 +58,8 @@ Only what the names do not say:
   loader, the Uno's USB to serial firmware and two of LUFA's demos, and the
   Pico SDK, with which `rp/tests/firmware/build.sh` builds three programs, one
   of them with TinyUSB, a submodule of the SDK. With that
-  `stm32/tests/firmware/u545/build.sh` builds a serial port over USB:
+  `stm32/tests/firmware/u545/build.sh` builds a serial port over USB. From
+  Nordic's nrfx, `nrf/tests/firmware/build.sh` builds the nRF52840's programs:
 
   ```sh
   git submodule update --init vendor

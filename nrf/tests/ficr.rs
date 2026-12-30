@@ -63,3 +63,23 @@ fn a_word_of_the_ficr_without_contents_is_a_fault() {
     let text = idle().try_set(FICR + 0x060, 0).unwrap_err().to_string();
     assert!(text.contains("a write to the FICR"), "{text}");
 }
+
+/// Nordic's code reads the words at 0x130 and 0x134, which neither 4413_417 nor
+/// 4413_679 has.
+#[test]
+fn a_word_that_no_document_has_is_a_fault_until_a_test_gives_it() {
+    assert!(idle().try_get(FICR + 0x130).is_err());
+    let config = || Config::new(device()).part("nRF52840-QIAA-F");
+    let mut mcu = Standalone::new(config().ficr_word(0x130, 8)).unwrap();
+    assert_eq!(mcu.get(FICR + 0x130), 8);
+    assert!(mcu.try_get(FICR + 0x134).is_err());
+
+    for (offset, why) in [
+        (0x100, "its FICR has INFO_PART at 0x100"),
+        (0x131, "its FICR has no word at 0x131"),
+        (0x1000, "its FICR has no word at 0x1000"),
+    ] {
+        let Err(error) = Standalone::new(config().ficr_word(offset, 0)) else { panic!("built") };
+        assert!(error.to_string().contains(why), "{error}");
+    }
+}

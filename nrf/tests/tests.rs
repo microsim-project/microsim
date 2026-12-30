@@ -4,6 +4,7 @@
 mod chip;
 mod clock;
 mod ficr;
+mod firmware;
 mod gpio;
 mod gpiote;
 mod interface;
