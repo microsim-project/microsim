@@ -25,8 +25,9 @@
 //!
 //! Not modelled, and a fault:
 //!
-//! - a configuration that is neither the reset value nor B or C of table 464.
-//!   Configuration A is in AN4230, and may be the same as C but for RNG_HTCR
+//! - a configuration that is neither the reset value nor A, B or C of table
+//!   464. The table leaves A to AN4230, so it is as ST's device header
+//!   stm32u545xx.h has it, in RNG_CR_NIST_VALUE
 //! - CLKDIV and CED with RNGEN set before and after the write, which "can be
 //!   written only when the core is disabled"
 //! - RNG_NSCR without an oscillator
@@ -227,12 +228,18 @@ fn is_configuration_b(cr: u32) -> bool {
     config1(cr) == 0x18 && cr & (NISTC | RNG_CONFIG3) == NISTC
 }
 
-/// Whether the manual has the timing of the configuration in `cr`: B, and the
-/// reset value and C, which differ in RNG_CONFIG1. RNG_CONFIG3 counts with
+/// Whether `cr` has configuration A of table 464, from ST's device header.
+fn is_configuration_a(cr: u32) -> bool {
+    config1(cr) == 0x0F && cr & (NISTC | RNG_CONFIG3) == NISTC | RNG_CONFIG3
+}
+
+/// Whether the manual has the timing of the configuration in `cr`: A, B, and
+/// the reset value and C, which differ in RNG_CONFIG1. RNG_CONFIG3 counts with
 /// NISTC only. RNG_CONFIG2 may be 1, "when RNG power consumption is critical".
 fn is_configuration_known(cr: u32) -> bool {
-    let is_nist = cr & NISTC == 0 && matches!(config1(cr), 0x08 | 0x0F);
-    cr & RNG_CONFIG2 <= 1 << RNG_CONFIG2.trailing_zeros() && (is_nist || is_configuration_b(cr))
+    let is_default = cr & NISTC == 0 && matches!(config1(cr), 0x08 | 0x0F);
+    cr & RNG_CONFIG2 <= 1 << RNG_CONFIG2.trailing_zeros()
+        && (is_default || is_configuration_a(cr) || is_configuration_b(cr))
 }
 
 impl Step {
@@ -245,8 +252,10 @@ impl Step {
     /// The step `kind` with the configuration in `cr`.
     fn of(kind: Kind, cr: u32) -> Step {
         let divider = 1 << ((cr & CLKDIV) >> CLKDIV.trailing_zeros());
-        // With NISTC clear "two conditioning loops are performed".
-        let loops = 2;
+        // With NISTC clear "two conditioning loops are performed". Otherwise
+        // "RNG_CONFIG3[1:0] defines the loop number N".
+        let config3 = (cr & RNG_CONFIG3) >> RNG_CONFIG3.trailing_zeros();
+        let loops = if cr & NISTC == 0 { 2 } else { u64::from(config3 & 0b11) + 1 };
         let is_b = is_configuration_b(cr);
         let parts = match kind {
             // Section 48.7.1: "about 2 AHB clock cycles + 2 RNG clock cycles".

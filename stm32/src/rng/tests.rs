@@ -27,6 +27,8 @@ const RNG_BIT: u32 = 1 << 18;
 /// RCC_CR as the bench finds it: the MSIS and the MSIK, on and ready.
 const RCC_CR_RESET: u32 = 0x35;
 
+/// The configuration A, which is RNG_CR_NIST_VALUE of ST's stm32u545xx.h.
+const A: u32 = 0x00F1_1F00;
 /// The configurations B and C of table 464.
 const B: u32 = 0x18 << 20 | NISTC;
 const C: u32 = 0x0F << 20 | 0xD << 8;
@@ -235,6 +237,7 @@ fn the_initialization_takes_the_time_of_the_table() {
         (CR_RESET, (16.0 + 11.0 + 1024.0 + 640.0) * ratio + 203.0),
         (C, (192.0 + 11.0 + 1024.0 + 640.0) * ratio + 203.0),
         (C | 2 << 16, (192.0 + 11.0 + 4096.0 + 2560.0) * ratio + 203.0),
+        (A, (192.0 + 11.0 + 2048.0 + 2304.0) * ratio + 203.0),
         (B, (16.0 + 1035.0 + 32.0) * ratio + 812.0),
         (B | 3 << 16, (16.0 + 8280.0 + 768.0) * ratio + 203.0),
     ] {
@@ -245,6 +248,7 @@ fn the_initialization_takes_the_time_of_the_table() {
     for (cr, expected) in [
         (CR_RESET, 2639.0 + 128.0 / 12.0 + 1218.0),
         (C, 2639.0 + 128.0 / 12.0 + 1218.0),
+        (A, 2639.0 + 256.0 / 12.0 + 2030.0),
         (B, 2639.0 + 32.0 / 12.0 + 812.0),
     ] {
         let mut b = bench();
@@ -254,14 +258,17 @@ fn the_initialization_takes_the_time_of_the_table() {
 }
 
 /// RM0456 rev 7 section 48.5: 203 x N AHB cycles or 128 x N RNG cycles, and 203
-/// or 32 with configuration B.
+/// or 32 with configuration B. N is 2 with configuration C, and 4 with A by
+/// note 2 of table 464. A divides the clock by 2.
 #[test]
 fn four_words_take_the_time_of_the_slower_stage() {
     let ratio = 160.0 / 48.0;
-    for (cr, expected) in [(C, 256.0 * ratio), (B, 203.0), (B | 2 << 16, 128.0 * ratio)] {
+    for (cr, expected) in
+        [(C, 256.0 * ratio), (A, 1024.0 * ratio), (B, 203.0), (B | 2 << 16, 128.0 * ratio)]
+    {
         assert_cycles(fast_bench().configure(cr).round(), expected);
     }
-    for (cr, expected) in [(C, 406.0), (CR_RESET, 406.0), (B, 203.0)] {
+    for (cr, expected) in [(C, 406.0), (CR_RESET, 406.0), (A, 812.0), (B, 203.0)] {
         assert_cycles(bench().configure(cr).round(), expected);
     }
 }
@@ -485,12 +492,22 @@ fn settings_without_a_model_are_refused() {
         b.refuses(reg::CR, CR_RESET | 1 << bit, "a reserved bit of RNG_CR");
     }
     let what = "a configuration in RNG_CR that RM0456 table 464 does not have";
-    let others = [C & !RNG_CONFIG1, C | NISTC, B & !NISTC, B | 1 << 8, B | 2 << 13, C | 4 << 13];
+    let others = [
+        C & !RNG_CONFIG1,
+        C | NISTC,
+        A & !(1 << 10),
+        A & !(1 << 8),
+        A ^ 1 << 23,
+        B & !NISTC,
+        B | 1 << 8,
+        B | 2 << 13,
+        C | 4 << 13,
+    ];
     for cr in others {
         b.refuses(reg::CR, cr | CONDRST, what);
     }
     // RNG_CONFIG2 may be 1, and RNG_CONFIG3 does not count without NISTC.
-    for cr in [C | 1 << 13, B | 1 << 13, C & !RNG_CONFIG3] {
+    for cr in [A, A | 1 << 13, C | 1 << 13, B | 1 << 13, C & !RNG_CONFIG3] {
         b.set(reg::CR, cr | CONDRST);
         assert_eq!(b.read(reg::CR), cr | CONDRST);
     }
