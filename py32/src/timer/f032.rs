@@ -18,6 +18,8 @@
 //! and so has Puya's header. The model takes 16.
 // TODO: check on hardware.
 //!
+//! TIM1 and TIM17 can count the PLL's 144 MHz (see [`crate::rcc`]).
+//!
 //! The voltage detector breaks TIM1, TIM16 and TIM17 through SYSCFG (see
 //! [`crate::syscfg::f040`]). On TIM1 that sets SBIF, whatever BKE says, by
 //! figure 17-41.

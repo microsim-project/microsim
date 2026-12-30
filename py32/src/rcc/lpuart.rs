@@ -73,14 +73,17 @@ impl Rcc {
         Ok(())
     }
 
-    /// The gates are closed, as in a reset, and the LPUART is on PCLK again.
-    pub(super) fn lpuart_reset(&self, cx: &mut BusCx) {
+    /// The gates are closed, as in a reset, and the LPUART, TIM1 and TIM17 are
+    /// on PCLK again.
+    pub(super) fn kernels_reset(&self, cx: &mut BusCx) {
         for (domain, _) in cx.shared::<Shared>().gates.oscillators() {
             cx.oscillator_stop(domain);
         }
         let gates = &mut cx.shared_mut::<Shared>().gates;
-        if let Some(gate) = self.lpuart.filter(|&gate| gates.kernel(gate).is_some()) {
-            gates.kernel_set(gate, Kernel::Pclk);
+        for gate in self.timers.into_iter().chain([self.lpuart]).flatten() {
+            if gates.kernel(gate).is_some() {
+                gates.kernel_set(gate, Kernel::Pclk);
+            }
         }
     }
 }

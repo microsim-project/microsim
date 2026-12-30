@@ -212,8 +212,8 @@ fn what_is_not_modelled_is_refused() {
     for hsediv in [0b00, 0b10] {
         assert!(b.refuses(BDCR, hsediv << 10 | RTCSEL_HSE));
     }
-    for shift in [30, 22] {
-        assert!(b.refuses(CCIPR, 0b01 << shift), "bit {shift}");
+    for shift in [30, 31] {
+        assert!(b.refuses(CCIPR, 1 << shift), "bit {shift}");
     }
 }
 

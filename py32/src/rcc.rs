@@ -160,10 +160,11 @@
 //!   off, and MCO divides by up to 256.
 //! - Stop mode may start from any system clock (table 6-3).
 //! - LSECSSON switches the LSI on too (section 8.7.19).
+//! - TIM1 and TIM17 can run on the PLL (see [`pll_timers`]).
 //!
 //! What the PY32F032 has besides, and the model refuses: HSIKERON, which keeps
 //! the HSI on in Stop mode, the RTC's clock as the HSE divided by 8 or 32,
-//! IWDGSEL, and the clocks of TIM1, TIM17 and the ADC in RCC_CCIPR.
+//! IWDGSEL, and another clock of the ADC than SYSCLK in RCC_CCIPR.
 //! Its BORRSTF reads 0. Section 8.7.19 has it set after power-on in its table
 //! of bits, and not in the register's reset value.
 // TODO: check BORRSTF on hardware.
@@ -348,9 +349,9 @@ const TIMDIV_EN: u32 = 1 << 10;
 const SLEEP_ENABLES: u32 = 0b11 << 8;
 
 // RCC_CCIPR, section 8.6.17.
-/// The PY32F032's ADCSEL, TIM17SEL and TIM1SEL: PY32F032 Reference Manual
-/// (Chinese) V0.3 section 8.7.17.
-const F032_CLOCKS: u32 = 0b11 << 30 | 0b11 << 22;
+/// The PY32F032's ADCSEL: PY32F032 Reference Manual (Chinese) V0.3 section
+/// 8.7.17.
+const F032_CLOCKS: u32 = 0b11 << 30;
 /// The LPTIM's clock.
 pub(crate) const LPTIMSEL: u32 = 0b11 << 18;
 /// LPTIMSEL for the LSI and for the LSE. 0 is PCLK.
@@ -1175,6 +1176,8 @@ pub struct Rcc {
     lcd: Gate,
     /// The LPUART's gate, on a chip with one.
     lpuart: Option<Gate>,
+    /// Those of TIM1 and TIM17, if they can run on the PLL.
+    timers: [Option<Gate>; 2],
     /// RCC_BDCR but LSERDY.
     bdcr: u32,
     /// The RTC's gate, which it holds while it runs.
@@ -1285,6 +1288,19 @@ fn enables(chip: &Description, cx: &mut Context) -> Vec<Enable> {
     enables
 }
 
+/// The gates of the LPUART, and of TIM1 and TIM17 if they can run on the PLL.
+/// Each gets a clock domain of its own.
+fn selected(
+    traits: &Traits,
+    chip: &Description,
+    cx: &mut Context,
+) -> (Option<Gate>, [Option<Gate>; 2]) {
+    let lpuart = chip.peripheral("LPUART1").map(|lpuart| cx.gate(&lpuart.name));
+    let timers = pll_timers::TIMERS.map(|name| traits.f032.then(|| cx.gate(name)));
+    cx.shared.selected.extend(timers.into_iter().flatten().chain(lpuart));
+    (lpuart, timers)
+}
+
 /// The peripheral reset registers.
 fn peripheral_resets(traits: &Traits, chip: &Description) -> PeripheralResets {
     let mut resets = PeripheralResets::new(chip);
@@ -1334,8 +1350,7 @@ impl Rcc {
         let trims = traits.hsi_words.map(|address| Some(word(address?)? & traits.icscr.hsi_trim));
         let lsi_trim = traits.icscr.lsi_trim_of(traits.lsi_word.and_then(word));
         let timer_clocks = outputs::timer_clocks(&traits, cx);
-        let lpuart = chip.peripheral("LPUART1").map(|lpuart| cx.gate(&lpuart.name));
-        cx.shared.selected.extend(lpuart);
+        let (lpuart, timers) = selected(&traits, chip, cx);
         let lptim = if traits.f032 { "LPTIM1" } else { "LPTIM" };
         // AN1065 V1.6 sections 16 and 7.
         let is_e = chip.name.ends_with("-E");
@@ -1392,6 +1407,7 @@ impl Rcc {
             can: chip.peripheral("CAN").map(|can| cx.gate(&can.name)),
             lcd: cx.gate("LCD"),
             lpuart,
+            timers,
             bdcr: 0,
             rtc: cx.gate("RTC"),
             rtc_reset_at: Time::ZERO,
@@ -1667,6 +1683,7 @@ impl Rcc {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let rate = self.hclk(tree)?;
+        self.timers_check(tree, cx)?;
         let now = cx.clock.time_of_edge(cx.cycle);
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.ahb_divider_check(shared.hpre, hpre(tree.cfgr))?;
@@ -2344,6 +2361,7 @@ impl Rcc {
             cx.shared_mut::<Shared>().clocks.timer_multiple_set(multiple, what)?;
         }
         self.lpuart_open(&gates, cx)?;
+        self.timers_open(&gates, cx)?;
         gate::switch(&gates, cx)?;
         self.enables[index].value = value;
         Ok(())
@@ -2383,7 +2401,7 @@ impl Rcc {
         let new = if new & compsels == copy { new & !compsels | copy << shift } else { new };
         let new = if self.traits.f032 {
             if new & F032_CLOCKS != 0 {
-                return refused("the clock of TIM1, TIM17 or the ADC in RCC_CCIPR");
+                return refused("the PLL or the HSI as the ADC's clock (RCC_CCIPR ADCSEL)");
             }
             if new & LPTIMSEL != 0 || new & LPTIMSEL >> 2 == 0b10 << 16 {
                 return refused(RESERVED);
@@ -2394,12 +2412,14 @@ impl Rcc {
         };
         let timers = if self.traits.f031 { TIMCLKCTRL } else { 0 };
         let lpuart = if self.lpuart.is_some() { lpuart::LPUART1SEL } else { 0 };
-        let others = lpuart | LPTIMSEL | PVDSEL | timers | self.can.map_or(0, |_| CANSEL);
+        let timsels = if self.traits.f032 { pll_timers::TIMSELS } else { 0 };
+        let others = lpuart | timsels | LPTIMSEL | PVDSEL | timers | self.can.map_or(0, |_| CANSEL);
         if new & !(others | compsels << shift) != 0 {
             return refused(RESERVED);
         }
         let new = new & others | new >> shift & compsels;
         self.lpuart_check(new, cx)?;
+        self.timsel_check(new, cx)?;
         if (new ^ self.ccipr) & LPTIMSEL != 0 && cx.shared::<Shared>().gates.is_held(self.lptim) {
             return refused("a change of RCC_CCIPR's LPTIMSEL while the LPTIM is enabled");
         }
@@ -2613,7 +2633,7 @@ impl Peripheral for Rcc {
         // The chip has forgotten RCC's waits.
         (self.flagged, self.flag_wait) = ([None; 6], None);
         self.reset_enables();
-        self.lpuart_reset(cx);
+        self.kernels_reset(cx);
         self.resets.reset();
         // The chip's clock is back at that of power-on, and the HSI is where
         // RCC_ICSCR still has it.
@@ -2625,6 +2645,7 @@ pub(crate) mod calibration;
 pub(crate) mod css;
 mod lpuart;
 pub mod outputs;
+mod pll_timers;
 
 #[cfg(test)]
 mod bypass_tests;
