@@ -652,7 +652,13 @@ impl Registers for Regs {
                 what: "Stop, Standby or Shutdown mode while IWDG_SR shows an update under way",
             });
         }
-        Ok(self.freeze(mode.is_some(), cx))
+        let frozen = self.freeze(mode.is_some(), cx);
+        if mode.is_some() && self.started && !frozen && cx.shared::<Shared>().deep_stop {
+            return Err(PeripheralFault::Unmodelled {
+                what: "Deep_stop mode while the watchdog counts the LSI",
+            });
+        }
+        Ok(frozen)
     }
 
     /// The registers go back to their reset values. The LSI runs on for a

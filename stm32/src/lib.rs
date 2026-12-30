@@ -295,6 +295,10 @@ pub struct Shared {
     /// PWR_CR1's LPR: the low-power regulator supplies the chip in Stop mode,
     /// on a chip with peripherals that it matters to.
     pub low_power_regulator: bool,
+    /// PWR_CR1's LPR selects a deeper Stop mode, in which the peripherals that
+    /// run from the LSI or watch the supply are not known to work, on a chip
+    /// with one.
+    pub deep_stop: bool,
     /// TRIM of CRS_CR, by which RCC trims the HSI48, on a chip with a CRS: see
     /// [`crs`].
     pub hsi48_trim: u32,
@@ -454,6 +458,7 @@ impl Shared {
             lsc_is_on: false,
             lse_without_hse: false,
             low_power_regulator: false,
+            deep_stop: false,
             detector_filters: false,
             detector_locked: false,
             stopped: None,
