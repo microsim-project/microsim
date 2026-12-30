@@ -180,7 +180,7 @@ pub(super) enum Source {
 /// An input of the slave mode controller, and how far its changes are seen.
 #[derive(Clone)]
 pub(super) struct Input {
-    source: Source,
+    pub(super) source: Source,
     pub(super) line: Line,
     /// Whether the settings use it, so that the timer follows its changes.
     pub(super) used: bool,
@@ -513,7 +513,8 @@ impl Regs {
         let now = cx.time();
         let (trigger, encoding) = (self.trigger_source(), self.encoding());
         let (capture, clear) = (self.capture_source(), self.clear_source());
-        let ti1 = (!self.inputs.is_empty()).then(|| self.line_of(0));
+        let lines: Vec<_> =
+            (0..self.inputs.len().min(2)).map(|index| self.line_of(index)).collect();
         for input in &mut self.slave.inputs {
             let encoder = encoding && matches!(input.source, Source::Channel(_));
             let external = self.smcr & ECE != 0 && input.source == Source::External;
@@ -523,8 +524,8 @@ impl Regs {
                 || trigger == Some(input.source)
                 || capture == Some(input.source);
             if used && !input.used {
-                if let Some(ti1) = ti1.as_ref().filter(|_| input.source == Source::Channel(0)) {
-                    input.line = ti1.clone();
+                if let Source::Channel(index) = input.source {
+                    input.line = lines[index].clone();
                 }
                 input.line.follow_from(now, cx);
                 let level = input.line.level();
@@ -911,9 +912,10 @@ impl Regs {
         let what = if !self.cleared_by_etr(smcr) {
             match self.caps.clear_input {
                 ClearInput::Unmodelled(what) => what,
-                ClearInput::Unconnected | ClearInput::Signal | ClearInput::ExternalTrigger => {
-                    return Ok(());
-                }
+                ClearInput::Unconnected
+                | ClearInput::Signal
+                | ClearInput::Named(_)
+                | ClearInput::ExternalTrigger => return Ok(()),
             }
         } else if self.caps.smcr & ECE == 0 {
             "OCREF clear by ETR, which the timer does not have (TIMx_SMCR OCCS)"

@@ -10,9 +10,9 @@ use microsim_desc::Chip;
 
 use crate::clocks::apb_of;
 use crate::{
-    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, aes, cordic,
-    crc, dbg, dma, exti, flash, fmac, gpio, hash, i2c, icache, iwdg, lptim, pwr, ramcfg, rcc, rng,
-    rtc, spi, syscfg, tamp, timer, usart, wwdg,
+    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, aes, comp,
+    cordic, crc, dbg, dma, exti, flash, fmac, gpio, hash, i2c, icache, iwdg, lptim, pwr, ramcfg,
+    rcc, rng, rtc, spi, syscfg, tamp, timer, usart, vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -110,6 +110,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         _ => &[],
     };
     let (add, registers): (Constructor, _) = match kind {
+        "comp" => (comp::add, comp::REGISTERS),
         "cordic" => (cordic::add, cordic::REGISTERS),
         "crc" => (crc::add, crc::REGISTERS),
         "dbgmcu" => (dbg::u5::add, dbg::u5::REGISTERS),
@@ -140,10 +141,12 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "tim16" => (TIM16, timer::u5::TIM16_REGISTERS),
         "tim2" => (TIM2, timer::u5::TIM2_REGISTERS),
         "tim6" => (TIM6, timer::G0_TIM6_REGISTERS),
+        "vrefbuf" => (vrefbuf::add, vrefbuf::REGISTERS),
         "wwdg" => (wwdg::add, wwdg::REGISTERS),
         _ => return None,
     };
     let (optional, signals): (&[_], &[_]) = match kind {
+        "comp" => (&[], comp::SIGNALS),
         "gpio" => (gpio::U5_REGISTERS, &[]),
         // SMBA is SMBus's, which the model refuses.
         "i2c" => (i2c::U5_REGISTERS, &[("SCL", Direction::Both), ("SDA", Direction::Both)]),

@@ -4,6 +4,7 @@
 use microsim_arm::fp_flags::{DZC, IDC, IOC, IXC, OFC, UFC};
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Time;
+use microsim_core::sim::net::Level;
 use microsim_core::{Fault, Lines};
 use microsim_loader::{EM_ARM, elf_parse};
 
@@ -96,15 +97,27 @@ fn the_locks_of_cfgr2_are_set_only_until_a_reset() {
     assert_eq!(read(&mut mcu, CFGR2), 0);
 }
 
+/// Section 15.3.2: BOOSTEN and ANASWVDD select the supply of the analog
+/// switches, for the models of the analog peripherals.
+#[test]
+fn the_supply_of_the_analog_switches_is_a_signal() {
+    let mut mcu = with_syscfg();
+    let level = |mcu: &Standalone, name: &str| mcu.nets().level(mcu.nets().find(name).unwrap());
+    for value in [0, 1 << 8, 1 << 9, 0b11 << 8, 0] {
+        write(&mut mcu, CFGR1, value).unwrap();
+        assert_eq!(read(&mut mcu, CFGR1), value);
+        let high = [BOOSTEN, ANASWVDD].map(|name| level(&mcu, name) == Level::High);
+        assert_eq!(high, [value & 1 << 8 != 0, value & 1 << 9 != 0]);
+    }
+}
+
 #[test]
 fn what_syscfg_does_not_model_is_refused() {
-    let switches = "the supply of the analog switches (SYSCFG_CFGR1 BOOSTEN, ANASWVDD)";
     let cells = "an I/O compensation cell (SYSCFG_CCCSR EN1, EN2)";
     let core = "locking the MPU or VTOR (SYSCFG_CNSLCKR)";
     let mut mcu = with_syscfg();
     for (offset, value, what) in [
-        (CFGR1, 1 << 8, switches),
-        (CFGR1, 1 << 9, switches),
+        (CFGR1, 1 << 10, "setting a reserved bit of SYSCFG_CFGR1"),
         // SRAMCACHED, for the larger chips' DCACHE2.
         (CFGR1, 1 << 28, "setting a reserved bit of SYSCFG_CFGR1"),
         (FPUIMR, 1 << 6, "setting a reserved bit of SYSCFG_FPUIMR"),

@@ -106,11 +106,11 @@
 //! PCLK below HCLK by an even factor.
 //!
 //! Not modelled, and a fault: BPASS on another kernel clock, a trigger for a
-//! target and those of the comparators, RCC closing the gate while a trigger is
-//! awaited, the CRC with LSBFRST, a packet of more than half a
-//! FIFO, access to the FIFOs by less than a frame, a write to SPI_TXDR with SPE
-//! clear, with TxFIFO full or in a receive-only mode, and changes of TSIZE,
-//! HDDIR and the CRC's bits in SPI_CR1 while SPE is set.
+//! target, RCC closing the gate while a trigger is awaited, the CRC with
+//! LSBFRST, a packet of more than half a FIFO, access to the FIFOs by less than
+//! a frame, a write to SPI_TXDR with SPE clear, with TxFIFO full or in a
+//! receive-only mode, and changes of TSIZE, HDDIR and the CRC's bits in SPI_CR1
+//! while SPE is set.
 
 mod controller;
 mod crc;
@@ -129,6 +129,7 @@ use microsim_core::{Finding, PeripheralFault};
 use target::Target;
 
 use crate::clocks::{Apb, apb_of};
+use crate::comp::COMP1;
 use crate::dmamux::Requests;
 use crate::gate::{self, Gate, Hold, InStop, is_unclocked};
 use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
@@ -245,6 +246,7 @@ const TRIGGERS: &[(u32, Input)] = &[
     (5, Input::Exti(9)),
     (6, Input::Signal("LPTIM1_CH1")),
     (7, Input::Signal("LPTIM2_CH1")),
+    (8, Input::Signal(COMP1)),
     (10, Input::Signal(ALARM_TRIGGERS[0])),
     (11, Input::Signal(WAKE_UP)),
 ];
@@ -259,6 +261,7 @@ const SPI3_TRIGGERS: &[(u32, Input)] = &[
     (5, Input::Exti(8)),
     (6, Input::Signal("LPTIM1_CH1")),
     (7, Input::Signal("LPTIM3_CH1")),
+    (8, Input::Signal(COMP1)),
     (10, Input::Signal(ALARM_TRIGGERS[0])),
     (11, Input::Signal(WAKE_UP)),
 ];

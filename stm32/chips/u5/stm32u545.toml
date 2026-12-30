@@ -42,6 +42,14 @@ signals = [
   "CDSTOP",
   "SRDSTOP",
   "LSCO",
+  "COMP1_INP1",
+  "COMP1_INP2",
+  "COMP1_INP3",
+  "COMP1_INP4",
+  "COMP1_INP5",
+  "COMP1_INP6",
+  "COMP1_INM1",
+  "COMP1_INM2",
   "WKUP1_0",
   "WKUP1_1",
   "WKUP1_2",
@@ -157,7 +165,7 @@ af.8 = "LPUART1.TX"
 af.10 = "OCTOSPI1.NCS"
 af.14 = "TIM15.CH1"
 af.15 = "EVENTOUT"
-functions = ["WKUP4_0", "LSCO"]
+functions = ["COMP1_INP3", "WKUP4_0", "LSCO"]
 checked = true
 
 [pad.PA3]
@@ -338,7 +346,7 @@ af.10 = "OCTOSPI1.IO0"
 af.11 = "LPGPIO1.P3"
 af.14 = "LPTIM2.IN1"
 af.15 = "EVENTOUT"
-functions = ["WKUP4_1"]
+functions = ["COMP1_INM1", "WKUP4_1"]
 checked = true
 
 [pad.PB2]
@@ -349,7 +357,7 @@ af.5 = "SPI1.RDY"
 af.6 = "MDF1.CKI0"
 af.10 = "OCTOSPI1.DQS"
 af.15 = "EVENTOUT"
-functions = ["WKUP1_1"]
+functions = ["COMP1_INP2", "WKUP1_1"]
 checked = true
 
 [pad.PB3]
@@ -365,6 +373,7 @@ af.10 = "CRS.SYNC"
 af.11 = "LPGPIO1.P11"
 af.13 = "SAI1.SCK_B"
 af.15 = "EVENTOUT"
+functions = ["COMP1_INP4"]
 checked = true
 
 [pad.PB4]
@@ -383,6 +392,7 @@ af.11 = "LPGPIO1.P12"
 af.13 = "SAI1.MCLK_B"
 af.14 = "TIM17.BKIN"
 af.15 = "EVENTOUT"
+functions = ["COMP1_INP5"]
 checked = true
 
 [pad.PB5]
@@ -414,7 +424,7 @@ af.10 = ["DCMI.D5", "PSSI.D5"]
 af.13 = "SAI1.FS_B"
 af.14 = "TIM16.CH1N"
 af.15 = "EVENTOUT"
-functions = ["WKUP3_2"]
+functions = ["COMP1_INP6", "WKUP3_2"]
 checked = true
 
 [pad.PB7]
@@ -586,6 +596,7 @@ checked = true
 af.7 = "USART3.TX"
 af.10 = "OCTOSPI1.IO7"
 af.15 = "EVENTOUT"
+functions = ["COMP1_INM2"]
 checked = true
 
 [pad.PC5]
@@ -594,7 +605,7 @@ af.3 = "SAI1.D3"
 af.4 = "PSSI.D15"
 af.7 = "USART3.RX"
 af.15 = "EVENTOUT"
-functions = ["WKUP5_0"]
+functions = ["COMP1_INP1", "WKUP5_0"]
 checked = true
 
 [pad.PC6]
@@ -2556,6 +2567,67 @@ minimum = "15.92 MHz"
 typical = "16 MHz"
 maximum = "16.08 MHz"
 conditions = "VDD = 3.0 V, TJ = 30 C"
+checked = true
+
+# DS14216 rev 5 table 37: the internal reference, in voltage ranges 1 to 3. In
+# range 4 and the low-power modes it is 1.170 V to 1.260 V.
+[parameter.VREFINT]
+type = "voltage"
+minimum = "1.175 V"
+typical = "1.215 V"
+maximum = "1.255 V"
+checked = true
+
+# DS14216 rev 5 table 118: the start-up time of the comparator's scaler.
+[parameter.tSTART_SCALER]
+type = "time"
+typical = "130 us"
+maximum = "220 us"
+checked = true
+
+# DS14216 rev 5 table 118: the comparator's start-up time.
+[parameter."tSTART(HS)"]
+type = "time"
+maximum = "5 us"
+conditions = "high-speed mode"
+checked = true
+
+# DS14216 rev 5 table 118: the comparator's start-up time.
+[parameter."tSTART(MS)"]
+type = "time"
+maximum = "25 us"
+conditions = "medium mode"
+checked = true
+
+# DS14216 rev 5 table 118: the comparator's start-up time.
+[parameter."tSTART(ULP)"]
+type = "time"
+maximum = "80 us"
+conditions = "ultra-low-power mode"
+checked = true
+
+# DS14216 rev 5 table 118: the comparator's propagation delay.
+[parameter."tD(HS)"]
+type = "time"
+typical = "40 ns"
+maximum = "100 ns"
+conditions = "high-speed mode, 200 mV step with 100 mV overdrive"
+checked = true
+
+# DS14216 rev 5 table 118: the comparator's propagation delay.
+[parameter."tD(MS)"]
+type = "time"
+typical = "500 ns"
+maximum = "1 us"
+conditions = "medium mode, 200 mV step with 100 mV overdrive"
+checked = true
+
+# DS14216 rev 5 table 118: the comparator's propagation delay.
+[parameter."tD(ULP)"]
+type = "time"
+typical = "2 us"
+maximum = "7 us"
+conditions = "ultra-low-power mode, 200 mV step with 100 mV overdrive"
 checked = true
 
 # DS14216 rev 5 table 82: the HSI16's start-up time.

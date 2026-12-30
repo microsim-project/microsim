@@ -13,6 +13,7 @@ use microsim_core::{ComponentFault, Fault, FindingKind, Lines};
 use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
+use crate::comp::tests::output_set;
 use crate::rcc::u5::tests::pass;
 use crate::stm32u545::{Config, Param, Standalone, device};
 
@@ -1394,11 +1395,32 @@ fn a_floating_trigger_is_a_finding() {
     assert!(fault.contains("a DMA trigger"), "{fault}");
 }
 
-/// A trigger without a model is refused: TAMP's, a comparator's and a reserved
-/// one.
+/// RM0456 rev 7 tables 139 and 150: COMP1's output is trigger 16 of the GPDMA
+/// and 12 of the LPDMA.
+#[test]
+fn comp1_triggers_a_channel() {
+    for (id, is_gpdma) in [(16, true), (12, false)] {
+        let mut b = Bench::new();
+        let from = b.mcu.cycles();
+        let tr2 = SWREQ | id << 16 | 0b01 << 24;
+        let mut dma = if is_gpdma { b.gpdma() } else { b.lpdma() };
+        let [source, destination] =
+            if is_gpdma { [SOURCE, DESTINATION] } else { [0x2800_0000, 0x2800_0100] };
+        dma.as_(0, WORDS, tr2).point(0, source, destination, 4).enable(0);
+        for (cycle, high, waits) in [(100, false, true), (200, true, false)] {
+            b.at(from + cycle);
+            output_set(&mut b.mcu, high);
+            b.at(from + cycle + 50);
+            let mut dma = if is_gpdma { b.gpdma() } else { b.lpdma() };
+            assert_eq!(dma.enabled(0), waits, "{id}");
+        }
+    }
+}
+
+/// A trigger without a model is refused: TAMP's, COMP2's and a reserved one.
 #[test]
 fn a_trigger_without_a_model_is_refused() {
-    for id in [8, 16, 63] {
+    for id in [8, 17, 63] {
         let mut b = Bench::new();
         let tr2 = SWREQ | id << 16 | 0b01 << 24;
         b.gpdma().as_(0, WORDS, tr2).point(0, SOURCE, DESTINATION, 4);

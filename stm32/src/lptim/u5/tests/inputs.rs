@@ -8,6 +8,7 @@
 use microsim_core::sim::net::Electrical;
 
 use super::*;
+use crate::comp::tests::output_set;
 use crate::dma::u5 as dma;
 use crate::rcc::u5::outputs::tests::with_all_clocks;
 
@@ -386,21 +387,72 @@ fn the_end_of_a_dma_transfer_is_a_trigger() {
     }
 }
 
+/// RM0456 rev 7 tables 604, 605 and 607: COMP1 is trigger 6 and source 1 of
+/// Input1 of each LPTIM, and of input capture 1 of LPTIM1 to LPTIM3.
+#[test]
+fn comp1_triggers_clocks_and_is_captured() {
+    for lptim in ALL {
+        let name = lptim.name;
+        let edges = |mcu: &mut Standalone| {
+            for high in [true, false, true, false, true, false] {
+                output_set(mcu, high);
+                step(mcu, 5);
+            }
+        };
+        let mut mcu = asleep();
+        lptim.prepare(&mut mcu, RISING | 6 << 13, &[(reg::ARR, 99)]);
+        lptim.set(&mut mcu, reg::CR, ENABLE | CNTSTRT);
+        step(&mut mcu, 10);
+        assert_eq!(lptim.read(&mut mcu, reg::CNT), 0, "{name}");
+        edges(&mut mcu);
+        assert_eq!(lptim.read(&mut mcu, reg::CNT), 27, "{name}");
+
+        let mut mcu = asleep();
+        lptim.prepare(&mut mcu, 0, &[(reg::ARR, 99)]);
+        step(&mut mcu, 3);
+        lptim.set(&mut mcu, reg::CR, 0);
+        step(&mut mcu, 10);
+        lptim.set(&mut mcu, reg::CFGR2, 1);
+        lptim.set(&mut mcu, reg::CFGR, COUNTMODE);
+        lptim.set(&mut mcu, reg::CR, ENABLE);
+        step(&mut mcu, 5);
+        lptim.set(&mut mcu, reg::CR, ENABLE | CNTSTRT);
+        step(&mut mcu, 10);
+        let before = lptim.read(&mut mcu, reg::CNT);
+        edges(&mut mcu);
+        assert_eq!(lptim.read(&mut mcu, reg::CNT) - before, 3, "{name}");
+        if name == "LPTIM4" {
+            continue;
+        }
+
+        let mut mcu = asleep();
+        lptim.prepare(&mut mcu, 0, &[]);
+        step(&mut mcu, 3);
+        lptim.set(&mut mcu, reg::CCMR1, 0);
+        lptim.set(&mut mcu, reg::CFGR2, 1 << 16);
+        step(&mut mcu, 10);
+        lptim.set(&mut mcu, reg::CCMR1, CC1SEL | CC1E);
+        step(&mut mcu, 10);
+        assert_eq!(lptim.read(&mut mcu, reg::ISR) & CC1IF, 0, "{name}");
+        edges(&mut mcu);
+        assert_eq!(lptim.read(&mut mcu, reg::ISR) & CC1IF, CC1IF, "{name}");
+    }
+}
+
 /// RM0456 rev 7 tables 604 to 610: the sources without a model.
 #[test]
 fn a_source_without_a_model_is_refused_as_it_comes_to_use() {
-    let trigger = "a trigger of an LPTIM from TAMP or a comparator (LPTIM_CFGR TRIGSEL)";
-    let input = "an input of an LPTIM from something else than its pin (LPTIM_CFGR2 IN1SEL, \
-                 IN2SEL, IC1SEL and IC2SEL)";
+    let trigger = "a trigger of an LPTIM that is reserved or from TAMP (LPTIM_CFGR TRIGSEL)";
+    let input = "a reserved input of an LPTIM (LPTIM_CFGR2 IN1SEL, IN2SEL, IC1SEL and IC2SEL)";
     for lptim in ALL {
         let mut mcu = asleep();
         lptim.clock(&mut mcu, true).unwrap();
-        for select in [6, 7] {
+        for select in [3, 7].into_iter().skip(usize::from(lptim.name == "LPTIM4")) {
             lptim.set(&mut mcu, reg::CFGR, RISING | select << 13);
             lptim.refuses(&mut mcu, reg::CR, ENABLE, trigger);
         }
         lptim.set(&mut mcu, reg::CFGR, COUNTMODE);
-        lptim.set(&mut mcu, reg::CFGR2, 1);
+        lptim.set(&mut mcu, reg::CFGR2, 2);
         lptim.refuses(&mut mcu, reg::CR, ENABLE, input);
     }
     for (lptim, select) in [(LPTIM1, 3), (LPTIM3, 1), (LPTIM3, 2), (LPTIM3, 3)] {

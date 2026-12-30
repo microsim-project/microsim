@@ -38,8 +38,8 @@
 //! power-on reset clears it (section 10.10.3), and with it Shutdown.
 //!
 //! PWR_SVMCR's ASV and USV lift the isolation of the parts on VDDA and VDDUSB
-//! (sections 10.4.4 and 10.4.6). They are kept, for the peripherals there, none
-//! of which has a model.
+//! (sections 10.4.4 and 10.4.6). The signal [`ASV_SET`] tells the analog
+//! peripherals. USV is kept, for the USB, which has no model.
 //!
 //! PWR_WUCR1 to PWR_WUCR3 select and enable the wake-up events, whose flags
 //! PWR_WUSR has: see [`wake_up`]. While LPMS selects Stop 3 mode, a flag there
@@ -150,6 +150,8 @@ const MONITORS: u32 = 0b1111 << 24;
 const USV: u32 = 1 << 28;
 const IO2SV: u32 = 1 << 29;
 const ASV: u32 = 1 << 30;
+/// The signal that is high while ASV is set.
+pub const ASV_SET: &str = "PWR_ASV";
 
 // PWR_DBPR, section 10.10.11.
 const DBP: u32 = 1 << 0;
@@ -332,6 +334,8 @@ pub struct Pwr {
     is_revision_z: bool,
     /// The driver of [`gpio::PINS_OFF`].
     pins_off: DriverId,
+    /// The driver of [`ASV_SET`].
+    asv: DriverId,
     /// The driver of [`reset::WOKEN`], and whether it is high.
     woken: (DriverId, bool),
     /// The gates of the peripherals that may ask for their clocks in Stop mode.
@@ -348,6 +352,8 @@ pub struct Pwr {
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let pins_off = cx.signal(gpio::PINS_OFF);
     let pins_off = cx.sim.driver_add(pins_off, Electrical::PLACEHOLDER);
+    let asv = cx.signal(ASV_SET);
+    let asv = cx.sim.driver_add(asv, Electrical::PLACEHOLDER);
     let woken = cx.signal(reset::WOKEN);
     let woken = cx.sim.driver_add(woken, Electrical::PLACEHOLDER);
     let pwr = Pwr {
@@ -375,6 +381,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         requests: false,
         is_revision_z: cx.revision.as_ref().is_some_and(|revision| revision.name == "Z"),
         pins_off,
+        asv,
         woken: (woken, false),
         autonomous: stop::autonomous(chip, cx),
         bus_clocks: stop::BusClock::all(chip, cx),
@@ -507,7 +514,7 @@ impl Pwr {
     }
 
     /// Take a new PWR_SVMCR, section 10.10.5.
-    fn svmcr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    fn svmcr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & PVD != 0 {
             return refused("the PVD (PWR_SVMCR PVDE and PVDLS)");
         }
@@ -523,6 +530,7 @@ impl Pwr {
             return refused("setting a reserved bit of PWR_SVMCR");
         }
         self.svmcr = value;
+        cx.drive(self.asv, if value & ASV != 0 { Drive::High } else { Drive::Low });
         Ok(())
     }
 
@@ -635,7 +643,7 @@ impl MemoryMapped for Pwr {
             reg::CR1 => self.cr1_write(value, cx),
             reg::CR2 => self.cr2_write(value),
             reg::CR3 => self.cr3_write(value, cx),
-            reg::SVMCR => self.svmcr_write(value),
+            reg::SVMCR => self.svmcr_write(value, cx),
             reg::VOSR => self.vosr_write(value, cx),
             reg::DBPR if value & !DBP != 0 => refused("setting a reserved bit of PWR_DBPR"),
             reg::DBPR => {
@@ -734,6 +742,7 @@ impl Peripheral for Pwr {
         cx.drive(self.pins_off, Drive::Low);
         self.bus_clocks.iter_mut().for_each(|clock| clock.switch(true, cx));
         (self.cr2, self.svmcr, self.vos) = (0, 0, 0);
+        cx.drive(self.asv, Drive::Low);
         self.regulator_at = Time::ZERO;
         if matches!(cause, Reset::PowerOn | Reset::Shutdown) {
             (self.fsten, self.sbf) = (false, false);

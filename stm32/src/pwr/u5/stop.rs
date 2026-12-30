@@ -85,7 +85,7 @@ use crate::gate::{self, Gate, InStop};
 use crate::{Context, Description, Shared, ramcfg};
 
 /// LPMS of Stop 2 and Stop 3.
-const STOP_2: u32 = 0b010;
+pub const STOP_2: u32 = 0b010;
 const STOP_3: u32 = 0b011;
 
 /// The size of a page of SRAM1 (section 10.10.2).

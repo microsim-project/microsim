@@ -3,7 +3,7 @@
 
 use microsim_core::sim::Time;
 
-use crate::Description;
+use crate::{Context, Description};
 
 /// The maximum of `chip`'s checked parameter `symbol`, a time.
 ///
@@ -30,4 +30,39 @@ fn checked(chip: &Description, symbol: &str) -> microsim_core::param::Limits<Tim
     let parameter = parameter.filter(|parameter| parameter.checked);
     let limits = parameter.and_then(microsim_desc::Parameter::time);
     limits.unwrap_or_else(|| panic!("the description needs a checked parameter {symbol}, a time"))
+}
+
+/// A start-up time: this chip's, and the longest that the datasheet gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartUp {
+    pub chip: Time,
+    pub longest: Time,
+}
+
+impl StartUp {
+    /// `chip`'s checked parameter `symbol`, a time with a maximum, with this
+    /// chip's value from `cx`.
+    pub fn of(chip: &Description, symbol: &str, cx: &Context) -> StartUp {
+        StartUp { chip: cx.time(symbol), longest: longest(chip, symbol) }
+    }
+}
+
+/// When something has started: on this chip, and at the latest that the
+/// datasheet allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Started {
+    pub chip: Time,
+    pub latest: Time,
+}
+
+impl Started {
+    /// Started `start_up` after `since`.
+    pub fn after(since: Time, start_up: StartUp) -> Started {
+        Started { chip: since + start_up.chip, latest: since + start_up.longest }
+    }
+
+    /// Started once both have.
+    pub fn max(self, other: Started) -> Started {
+        Started { chip: self.chip.max(other.chip), latest: self.latest.max(other.latest) }
+    }
 }

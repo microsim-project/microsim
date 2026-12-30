@@ -344,6 +344,13 @@
 //! it. With TI1S and the reset mode, that is the interface to Hall sensors
 //! (section 17.3.25).
 //!
+//! On the second generation COMP1's output can be TIx, ETR, the source of OCREF
+//! clear and, with BKCMP1E and BK2CMP1E, a break (RM0456 rev 7 tables 534 to
+//! 544). BKCMP1P inverts it before BKP selects, as on the G071. A break with
+//! both its pin and COMP1 as sources is a fault while it is active low or
+//! filtered, as the manual leaves open how they go together. OC5 is the signal
+//! `<TIMx>_OC5`, which blanks a comparator.
+//!
 //! The second generation has dithering, which lengthens some of 16 periods of
 //! ARR and CCRx by a cycle (RM0456 rev 7 section 54.3.13).
 // TODO: measure on hardware where the pattern starts (the model: at the first
@@ -352,8 +359,9 @@
 //!
 //! Not modelled, and a fault when selected: encoder modes 1 and 2 but on the
 //! second generation, the second generation's index input, dithering where the
-//! counter does not count whole periods, ETR's sources on the chip, OCREF clear
-//! by a comparator, retriggerable one-pulse mode 2 counting down, a combined
+//! counter does not count whole periods, the comparators as sources of ETR, of
+//! TIx, of a break and of OCREF clear but on the second generation,
+//! retriggerable one-pulse mode 2 counting down, a combined
 //! PWM mode whose neighbour is not in the opposite PWM mode, the core's
 //! accesses to TIMx_DMAR, which the manual describes only for the DMA, but for
 //! the G071's TIM1, TIM2 and TIM3, and on those in the middle of a DMA burst, a
@@ -732,6 +740,8 @@ pub const BK2INP: u32 = 1 << 9;
 /// The G0's BKCMP1E and BKCMP2E, and BK2CMP1E and BK2CMP2E at the same bits
 /// of TIM1_AF2 (RM0444 rev 6 sections 21.4.27, 21.4.28 and 25.6.17).
 pub const BKCMPE: u32 = 0b11 << 1;
+pub const BKCMP1E: u32 = 1 << 1;
+pub const BKCMP1P: u32 = 1 << 10;
 /// The G0's BKCMP1P and BKCMP2P, and BK2CMP1P and BK2CMP2P.
 pub const BKCMPP: u32 = 0b11 << 10;
 
@@ -799,8 +809,7 @@ pub mod mode {
 /// What a timer can read as a TIx, or as ETR, in place of its pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TiSource {
-    /// A signal inside the chip, by its name. Of TI1 to TI4 only TI1 can have
-    /// one.
+    /// A signal inside the chip, by its name.
     Signal(&'static str),
     /// The pin, which more values than 0 select.
     Pin,
@@ -816,6 +825,9 @@ pub enum ClearInput {
     /// The signal `<TIMx>_OCREF_CLR` while it is high, which the chip's own
     /// model drives (see [`clear_input_of`]).
     Signal,
+    /// The signal with this name while it is high, such as a comparator's
+    /// output.
+    Named(&'static str),
     /// ETRF, on a timer without OCCS.
     ExternalTrigger,
     /// An input without a model, as the fault of using it calls it.
@@ -976,6 +988,10 @@ pub struct Capabilities {
     /// The bits of TIMx_AF1 and TIM1_AF2 that enable a comparator as a
     /// break input, which the model refuses.
     pub break_comparators: u32,
+    /// The signal that BKCMP1E in TIMx_AF1 makes a source of the break, and
+    /// BK2CMP1E in TIMx_AF2 one of break 2, if the model has it: a
+    /// comparator's output.
+    pub break_signal: Option<&'static str>,
     /// Whether it has TIMx_OR1, with OCREF_CLR on the first generation and
     /// HSE32EN on the second.
     pub or1: bool,
@@ -1125,6 +1141,7 @@ pub mod c0 {
         // Section 17.4.26.
         etr_sources: &[(0b0011, ADC_AWD), (0b0100, ADC_AWD), (0b0101, ADC_AWD)],
         break_comparators: 0,
+        break_signal: None,
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1202,6 +1219,7 @@ pub mod c0 {
         af2: 0,
         etr_sources: &[],
         break_comparators: 0,
+        break_signal: None,
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1261,6 +1279,7 @@ pub mod c0 {
         af2: 0,
         etr_sources: &[],
         break_comparators: 0,
+        break_signal: None,
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1330,6 +1349,7 @@ pub mod c0 {
         af2: 0,
         etr_sources: &[],
         break_comparators: 0,
+        break_signal: None,
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1410,6 +1430,7 @@ pub mod g0 {
             (0b0101, ADC_AWD),
         ],
         break_comparators: BKCMPE,
+        break_signal: None,
         or1: true,
         clear_input: COMPARATOR_CLEAR,
         selected_input: None,
@@ -1497,6 +1518,7 @@ pub mod g0 {
         af2: 0,
         etr_sources: &[],
         break_comparators: 0,
+        break_signal: None,
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1568,6 +1590,7 @@ pub mod g0 {
         af2: 0,
         etr_sources: &[],
         break_comparators: BKCMPE,
+        break_signal: None,
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1604,6 +1627,7 @@ pub mod g0 {
     pub const TIM16: Capabilities = Capabilities {
         af1: Some(BKINE | BKCMPE | BKINP | BKCMPP),
         break_comparators: BKCMPE,
+        break_signal: None,
         tisel: Tisel::Sources(&[&[
             (0b0001, TiSource::Signal(LSI)),
             (0b0010, TiSource::Signal(LSE)),
@@ -1728,6 +1752,7 @@ pub mod f3 {
         bdtr: BDTR,
         af1: None,
         break_comparators: 0,
+        break_signal: None,
         tisel: Tisel::Absent,
         misses_matches: false,
         misses_breaks: false,
@@ -2608,36 +2633,8 @@ pub fn add(caps: &'static Capabilities, description: &PeripheralDescription, cx:
     add_on(caps, description, Apb::One, cx);
 }
 
-/// Add a timer as [`add`] does, on `apb`, whose PCLK clocks it.
-pub fn add_on(
-    caps: &'static Capabilities,
-    description: &PeripheralDescription,
-    apb: Apb,
-    cx: &mut Context,
-) {
-    let name = &description.name;
-    if caps.on_sysclk {
-        cx.shared.on_sysclk.push(cx.gate(name));
-    }
-    let outputs = (1..=caps.pins)
-        .map(|n| {
-            let signal = cx.signal(&format!("{name}_CH{n}"));
-            cx.sim.driver_add(signal, INTERNAL)
-        })
-        .collect();
-    let complements = (1..=caps.pins)
-        .map(|n| {
-            caps.complementary(n - 1).then(|| {
-                let signal = cx.signal(&format!("{name}_CH{n}N"));
-                cx.sim.driver_add(signal, INTERNAL)
-            })
-        })
-        .collect();
-    let input = |n| match caps.selected_input {
-        Some(channel) if channel == n => selected_input_of(name, n),
-        _ => input_signal(&format!("{name}_CH{n}")),
-    };
-    let inputs: Vec<_> = (1..=caps.pins).map(|n| cx.signal(&input(n))).collect();
+/// The sources of the breaks of the timer `name`.
+fn breaks(caps: &Capabilities, name: &str, cx: &mut Context) -> Vec<Break> {
     let breaks = iter::zip([BreakSource::Bkin, BreakSource::Bkin2], ["BKIN", "BKIN2"])
         .take(caps.break_inputs)
         .map(|(source, signal)| {
@@ -2654,6 +2651,51 @@ pub fn add_on(
         let net = cx.signal(&internal_break_of(name));
         breaks.push(Break::new(BreakSource::Internal, net, None));
     }
+    if let Some(signal) = caps.break_signal {
+        let net = cx.signal(signal);
+        let sources = [BreakSource::Comparator, BreakSource::Comparator2];
+        let sources = sources.into_iter().take(caps.break_inputs);
+        breaks.extend(sources.map(|source| Break::new(source, net, None)));
+    }
+    breaks
+}
+
+/// Add a timer as [`add`] does, on `apb`, whose PCLK clocks it.
+pub fn add_on(
+    caps: &'static Capabilities,
+    description: &PeripheralDescription,
+    apb: Apb,
+    cx: &mut Context,
+) {
+    let name = &description.name;
+    if caps.on_sysclk {
+        cx.shared.on_sysclk.push(cx.gate(name));
+    }
+    // OC5 goes to no pin, but blanks a comparator (RM0456 rev 7 table 358).
+    let internal =
+        (caps.generation == Generation::Second && caps.channels > 4).then(|| output_5_of(name));
+    let outputs = (1..=caps.pins)
+        .map(|n| format!("{name}_CH{n}"))
+        .chain(internal)
+        .map(|signal| {
+            let signal = cx.signal(&signal);
+            cx.sim.driver_add(signal, INTERNAL)
+        })
+        .collect();
+    let complements = (1..=caps.pins)
+        .map(|n| {
+            caps.complementary(n - 1).then(|| {
+                let signal = cx.signal(&format!("{name}_CH{n}N"));
+                cx.sim.driver_add(signal, INTERNAL)
+            })
+        })
+        .collect();
+    let input = |n| match caps.selected_input {
+        Some(channel) if channel == n => selected_input_of(name, n),
+        _ => input_signal(&format!("{name}_CH{n}")),
+    };
+    let inputs: Vec<_> = (1..=caps.pins).map(|n| cx.signal(&input(n))).collect();
+    let breaks = breaks(caps, name, cx);
     assert_eq!(description.interrupts.len(), caps.interrupts, "{name}'s interrupts");
     let irqs = description.interrupts.clone();
     let requests = requests(caps, name, cx);
@@ -2667,7 +2709,7 @@ pub fn add_on(
             TriggerOutput { field, driver, driven: None, pulsed_at: None }
         })
         .collect();
-    let ti1_sources = source_nets(ti1_sources(caps), cx);
+    let ti_sources = [0, 1, 2, 3].map(|index| source_nets(ti_sources(caps, index), cx));
     let etr = slave_inputs.iter().find_map(slave::Input::external_net);
     let mut etr_sources = source_nets(caps.etr_sources, cx);
     etr_sources.extend(etr.map(|pin| (0, pin)));
@@ -2675,7 +2717,7 @@ pub fn add_on(
         outputs,
         complements,
         inputs,
-        ti1_sources,
+        ti_sources,
         etr_sources,
         breaks,
         slave_inputs,
@@ -2719,12 +2761,13 @@ fn requests(caps: &Capabilities, name: &str, cx: &mut Context) -> Vec<Request> {
         .collect()
 }
 
-/// The sources of TI1 of a timer with `caps` other than the pin, by the value
-/// of TIMx_TISEL or TIMx_OR that selects each.
-fn ti1_sources(caps: &Capabilities) -> &'static [(u32, TiSource)] {
+/// The sources of TIx, by `index` from 0, of a timer with `caps` other than the
+/// pin, by the value of TIMx_TISEL or TIMx_OR that selects each.
+fn ti_sources(caps: &Capabilities, index: usize) -> &'static [(u32, TiSource)] {
     match caps.tisel {
-        Tisel::Sources(inputs) => inputs.first().copied().unwrap_or_default(),
-        Tisel::Absent | Tisel::Reserved => caps.ti1_rmp,
+        Tisel::Sources(inputs) => inputs.get(index).copied().unwrap_or_default(),
+        Tisel::Absent | Tisel::Reserved if index == 0 => caps.ti1_rmp,
+        Tisel::Absent | Tisel::Reserved => &[],
     }
 }
 
@@ -2760,9 +2803,13 @@ fn slave_inputs(
             if caps.external_trigger { external_trigger_of(name) } else { format!("{name}_ETR") };
         found.push(slave::Input::new(slave::Source::External, cx.signal(&signal)));
     }
-    if caps.clear_input == ClearInput::Signal {
-        let signal = cx.signal(&clear_input_of(name));
-        found.push(slave::Input::new(slave::Source::Clear, signal));
+    let clear = match caps.clear_input {
+        ClearInput::Signal => Some(clear_input_of(name)),
+        ClearInput::Named(signal) => Some(signal.to_owned()),
+        _ => None,
+    };
+    if let Some(signal) = clear {
+        found.push(slave::Input::new(slave::Source::Clear, cx.signal(&signal)));
     }
     found
 }
@@ -2789,6 +2836,12 @@ pub fn clear_input_of(name: &str) -> String {
 /// [`Capabilities::internal_break`].
 pub fn internal_break_of(name: &str) -> String {
     format!("{name}_BRK_ACTH")
+}
+
+/// The signal of OC5 of the timer `name`, one of the second [`Generation`] with
+/// that channel, which has no pin.
+pub fn output_5_of(name: &str) -> String {
+    format!("{name}_OC5")
 }
 
 /// The signal of the trigger output TRGO of the timer `name`, which one with
@@ -2842,15 +2895,16 @@ async fn behaviour(cx: Cx<Regs>) {
     }
 }
 
-/// The signals of the channels on pins, by channel.
+/// The signals of the channels, by channel.
 struct Pins {
+    /// Those on pins, and OC5 (see [`output_5_of`]).
     outputs: Vec<DriverId>,
     /// The complementary outputs, for the channels that have one.
     complements: Vec<Option<DriverId>>,
     /// The inputs, for a timer that captures.
     inputs: Vec<NetId>,
-    /// What TI1 can be instead: see [`Regs::ti1_sources`].
-    ti1_sources: Vec<(u32, NetId)>,
+    /// What each TIx can be instead: see [`Regs::ti_sources`].
+    ti_sources: [Vec<(u32, NetId)>; 4],
     etr_sources: Vec<(u32, NetId)>,
     breaks: Vec<Break>,
     slave_inputs: Vec<slave::Input>,
@@ -2887,17 +2941,26 @@ enum BreakSource {
     Bkin2,
     /// The chip's internal sources.
     Internal,
+    /// [`Capabilities::break_signal`], as a source of the break.
+    Comparator,
+    /// The same as a source of break 2.
+    Comparator2,
 }
 
 impl BreakSource {
+    /// Whether it requests break 2.
+    fn is_second(self) -> bool {
+        matches!(self, BreakSource::Bkin2 | BreakSource::Comparator2)
+    }
+
     /// The flag of the break that it requests.
     fn flag(self) -> u32 {
-        if self == BreakSource::Bkin2 { B2IF } else { BIF }
+        if self.is_second() { B2IF } else { BIF }
     }
 
     /// The bits of TIMx_BDTR that make its input bidirectional and disarm it.
     fn direction_bits(self) -> (u32, u32) {
-        if self == BreakSource::Bkin2 { (BK2BID, BK2DSRM) } else { (BKBID, BKDSRM) }
+        if self.is_second() { (BK2BID, BK2DSRM) } else { (BKBID, BKDSRM) }
     }
 
     /// How its filter samples, with TIMx_BDTR and TIMx_CR1 at `bdtr` and `cr1`,
@@ -2906,8 +2969,8 @@ impl BreakSource {
     /// internal sources join after the filter (figure 100).
     fn sampling(self, bdtr: u32, cr1: u32, ck_int: u64) -> Sampling {
         let bits = match self {
-            BreakSource::Bkin => (bdtr & BKF) >> BKF.trailing_zeros(),
-            BreakSource::Bkin2 => (bdtr & BK2F) >> BK2F.trailing_zeros(),
+            BreakSource::Bkin | BreakSource::Comparator => (bdtr & BKF) >> BKF.trailing_zeros(),
+            BreakSource::Bkin2 | BreakSource::Comparator2 => (bdtr & BK2F) >> BK2F.trailing_zeros(),
             BreakSource::Internal => 0,
         };
         if bits == 0 { Sampling::DIRECT } else { Sampling::new(bits, cr1, ck_int) }
@@ -3107,9 +3170,9 @@ pub struct Regs {
     /// The signals TI1 to TI4 that the channels capture from, for a timer
     /// that captures.
     inputs: Vec<NetId>,
-    /// The signals inside the chip that TI1 can be in place of its pin, by the
-    /// value of TIMx_TISEL or TIMx_OR that selects each.
-    ti1_sources: Vec<(u32, NetId)>,
+    /// The signals inside the chip that each TIx can be in place of its pin, by
+    /// the value of TIMx_TISEL or TIMx_OR that selects each.
+    ti_sources: [Vec<(u32, NetId)>; 4],
     /// The signals that ETR can be, by the value of ETRSEL in TIMx_AF1 that
     /// selects each: 0 is the pin.
     etr_sources: Vec<(u32, NetId)>,
@@ -3270,7 +3333,7 @@ impl Regs {
             outputs,
             complements,
             inputs,
-            ti1_sources,
+            ti_sources,
             etr_sources,
             breaks,
             slave_inputs,
@@ -3291,7 +3354,7 @@ impl Regs {
             irqs,
             channels,
             inputs,
-            ti1_sources,
+            ti_sources,
             etr_sources,
             requests,
             acknowledged: None,
@@ -4013,15 +4076,22 @@ impl Regs {
     /// TIx, by `index` from 0, as TI1S has it.
     fn line_of(&self, index: usize) -> Line {
         if index == 0 && self.cr2 & TI1S != 0 {
-            return Line::new(&self.inputs[..self.inputs.len().min(3)]);
+            let inputs = (0..self.inputs.len().min(3)).map(|index| self.input_of(index));
+            return Line::new(&inputs.collect::<Vec<_>>());
         }
-        let selected = match self.tisel {
+        Line::new(&[self.input_of(index)])
+    }
+
+    /// The net of TIx, by `index` from 0: its pin, or the source that is
+    /// selected instead.
+    fn input_of(&self, index: usize) -> NetId {
+        let selected = match self.tisel >> (8 * index) & 0xFF {
             _ if !self.caps.ti1_rmp.is_empty() => self.or1,
             HSE_32_TISEL if self.caps.or1 && self.or1 & HSE32EN == 0 => HSE_32_OFF,
             selected => selected,
         };
-        let source = self.ti1_sources.iter().find(|&&(value, _)| index == 0 && value == selected);
-        Line::new(&[source.map_or(self.inputs[index], |&(_, net)| net)])
+        let source = self.ti_sources[index].iter().find(|&&(value, _)| value == selected);
+        source.map_or(self.inputs[index], |&(_, net)| net)
     }
 
     /// How the filter of TIx, by `index` from 0, samples, with `unit` HCLK
@@ -4183,14 +4253,16 @@ impl Regs {
     /// 207). The internal sources are active high.
     fn break_setting(&self, source: BreakSource, cycle: u64) -> (bool, bool) {
         let bits = self.break_bits(cycle);
-        let (af, enable, polarity) = match source {
-            BreakSource::Bkin => (self.af1, BKE, BKP),
-            BreakSource::Bkin2 => (self.af2, BK2E, BK2P),
-            BreakSource::Internal => return (bits & BKE != 0, true),
-        };
-        // BKINE and BK2INE, and BKINP and BK2INP, share their bits.
-        let enabled = bits & enable != 0 && af & BKINE != 0;
-        (enabled, (af & BKINP != 0) != (bits & polarity != 0))
+        if source == BreakSource::Internal {
+            return (bits & BKE != 0, true);
+        }
+        let (af, enable, polarity) =
+            if source.is_second() { (self.af2, BK2E, BK2P) } else { (self.af1, BKE, BKP) };
+        let is_comparator = matches!(source, BreakSource::Comparator | BreakSource::Comparator2);
+        // The bits of the second break are where those of the first are.
+        let (input, inverted) = if is_comparator { (BKCMP1E, BKCMP1P) } else { (BKINE, BKINP) };
+        let enabled = bits & enable != 0 && af & input != 0;
+        (enabled, (af & inverted != 0) != (bits & polarity != 0))
     }
 
     /// Look at break `which` at `cycle`, for what happened at `time`. A break
@@ -4217,7 +4289,7 @@ impl Regs {
         if active && !was {
             self.moe_clear(source, cycle);
             self.raise(source.flag(), cycle);
-            self.break_signal(which, cycle, false, cx);
+            self.break_signal(self.break_pin(which), cycle, false, cx);
         }
         if self.is_system_break(&self.breaks[which]) {
             self.raise(SBIF, cycle);
@@ -4231,11 +4303,13 @@ impl Regs {
         if self.break_bits(set) & disarm != 0 {
             // Table 79: only with MOE clear.
             if self.bdtr & MOE == 0 {
-                self.breaks[which].signalled_at = None;
+                let pin = self.break_pin(which);
+                self.breaks[pin].signalled_at = None;
             }
             // Section 17.4.20: "This bit is cleared by hardware when no break
             // source is active."
-            if !active {
+            let mut others = self.breaks.iter().filter(|brk| brk.source.flag() == source.flag());
+            if !others.any(|brk| brk.active) {
                 self.bdtr &= !disarm;
                 self.breaks_before &= !disarm;
             }
@@ -4247,8 +4321,8 @@ impl Regs {
     fn moe_clear(&mut self, source: BreakSource, cycle: u64) {
         let was_set = self.bdtr & MOE != 0;
         self.bdtr &= !MOE;
-        if source == BreakSource::Bkin2 {
-            let first = |brk: &Break| brk.active && brk.source != BreakSource::Bkin2;
+        if source.is_second() {
+            let first = |brk: &Break| brk.active && !brk.source.is_second();
             if !self.breaks.iter().any(first) {
                 self.off = Off::Inactive;
             }
@@ -4269,13 +4343,54 @@ impl Regs {
         }
     }
 
+    /// The break input that is on a pin and requests the same break as `which`.
+    /// Section 54.3.19 of RM0456 rev 7: "Any break request coming either from
+    /// system (for example CSS), from on-chip peripherals, or from break inputs
+    /// forces a low level on the break input".
+    fn break_pin(&self, which: usize) -> usize {
+        usize::from(self.breaks[which].source.is_second())
+    }
+
+    /// Refuse two sources of one break, its pin and the comparator, in what the
+    /// manual leaves open, with TIMx_AF1, TIMx_AF2 and TIMx_BDTR at `af1`,
+    /// `af2` and `bdtr`.
+    ///
+    /// Figure 556 of RM0456 rev 7 ORs the sources before BKP and the filter,
+    /// which would have a break that is active low wait for both to be low.
+    /// The texts of BKINP and BKCMP1P have each active low by itself.
+    // TODO: measure on hardware which it is.
+    fn break_sources_check(&self, af1: u32, af2: u32, bdtr: u32) -> Result<(), PeripheralFault> {
+        if self.caps.break_signal.is_none() {
+            return Ok(());
+        }
+        let both = |af: u32| af & (BKINE | BKCMP1E) == BKINE | BKCMP1E;
+        for (af, enable, polarity, filter) in [(af1, BKE, BKP, BKF), (af2, BK2E, BK2P, BK2F)] {
+            if !both(af) || bdtr & enable == 0 {
+                continue;
+            }
+            if bdtr & polarity == 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a timer break that is active low (BKP, BK2P) with both its pin and a \
+                           comparator as sources (BKINE and BKCMP1E, BK2INE and BK2CMP1E)",
+                });
+            }
+            if bdtr & filter != 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "the filter of a timer break (BKF, BK2F) with both its pin and a \
+                           comparator as sources (BKINE and BKCMP1E, BK2INE and BK2CMP1E)",
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the input of break `which` is bidirectional at `cycle`: with
     /// BKBID or BK2BID, the break enabled, and its input active low (section
     /// 17.3.17).
     fn is_bidirectional(&self, which: usize, cycle: u64) -> bool {
         let source = self.breaks[which].source;
         let bits = self.break_bits(cycle);
-        let enable = if source == BreakSource::Bkin2 { BK2E } else { BKE };
+        let enable = if source.is_second() { BK2E } else { BKE };
         let (_, active_high) = self.break_setting(source, cycle);
         self.breaks[which].output.is_some()
             && bits & source.direction_bits().0 != 0
@@ -4648,7 +4763,7 @@ impl Regs {
                        (TIMx_DTR2 DTAE)",
             });
         }
-        for index in 0..self.caps.pins {
+        for index in 0..self.channels.len() {
             let reference = self.combined_reference(index);
             let channel = &mut self.channels[index];
             if reference != channel.ref_seen {
@@ -4658,20 +4773,21 @@ impl Regs {
         self.levels_drive(now, cx);
     }
 
-    /// Drive the pins with their [`Regs::output_levels`] at the cycle `now`,
-    /// where those changed.
+    /// Drive the pins, and OC5 where it has a signal, with their
+    /// [`Regs::output_levels`] at the cycle `now`, where those changed.
     fn levels_drive(&mut self, now: u64, cx: &mut BusCx) {
         let drive = |level: Option<bool>| match level {
             None => Drive::HighZ,
             Some(true) => Drive::High,
             Some(false) => Drive::Low,
         };
-        for index in 0..self.caps.pins {
+        for index in 0..self.channels.len() {
+            let Some(output) = self.channels[index].output else { continue };
             let (main, complement) = self.output_levels(index, now);
             let channel = &mut self.channels[index];
             if drive(main) != channel.driven {
                 channel.driven = drive(main);
-                cx.pass_on(channel.output.expect("a channel on a pin"), channel.driven);
+                cx.pass_on(output, channel.driven);
             }
             if let Some(output) = channel.complement
                 && drive(complement) != channel.driven_n
@@ -4794,7 +4910,7 @@ impl Regs {
                 }
                 reserved(value, caps.bits(reg::OR), "a reserved bit of TIMx_OR")?;
                 source_check(value, caps.ti1_rmp, "a reserved TI1_RMP value in TIMx_OR")?;
-                self.ti1_free_check(value != self.or1)?;
+                self.ti_free_check(0, value != self.or1)?;
                 self.or1 = value;
             }
             reg::TISEL if caps.tisel != Tisel::Absent => self.tisel_write(value)?,
@@ -4823,6 +4939,7 @@ impl Regs {
         if value & caps.break_comparators != 0 {
             return Err(PeripheralFault::Unmodelled { what: BREAK_COMPARATORS });
         }
+        self.break_sources_check(value, self.af2, self.bdtr)?;
         if (value ^ self.af1) & ETRSEL != 0 {
             self.etr_select(etrsel)?;
         }
@@ -4841,6 +4958,7 @@ impl Regs {
         if value & self.caps.break_comparators != 0 {
             return Err(PeripheralFault::Unmodelled { what: BREAK_COMPARATORS });
         }
+        self.break_sources_check(self.af1, value, self.bdtr)?;
         self.af2 = value;
         self.look_at_breaks(cx);
         Ok(())
@@ -4851,7 +4969,7 @@ impl Regs {
     fn hse32en_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         reserved(value, HSE32EN, "a reserved bit of TIMx_OR1")?;
         if self.tisel == HSE_32_TISEL {
-            self.ti1_free_check(value != self.or1)?;
+            self.ti_free_check(0, value != self.or1)?;
         }
         self.or1 = value;
         Ok(())
@@ -5045,7 +5163,9 @@ impl Regs {
                 }
             }
         }
-        self.ti1_free_check(value != self.tisel)?;
+        for index in 0..4 {
+            self.ti_free_check(index, (value ^ self.tisel) >> (8 * index) & 0xFF != 0)?;
+        }
         self.tisel = value;
         Ok(())
     }
@@ -5124,6 +5244,7 @@ impl Regs {
                 what: "the timer break 2 input (BK2E) without OSSI and OSSR set",
             });
         }
+        self.break_sources_check(self.af1, self.af2, value)?;
         // Section 17.3.16: "the MOE cannot be set while the break input is
         // active (neither automatically nor by software)."
         let held = self.breaking() || self.holds_restart();

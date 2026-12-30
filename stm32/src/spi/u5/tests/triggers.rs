@@ -5,6 +5,7 @@
 
 use super::dma::{DESTINATION, GPDMA1, Item, LP_DESTINATION, LP_SOURCE, LPDMA1, SOURCE};
 use super::*;
+use crate::comp::tests::output_set;
 use crate::dma::u5 as dma;
 use crate::trigger::tests::rtc_start;
 
@@ -108,6 +109,14 @@ fn trigsel_selects_the_trigger() {
             b.wait(3);
             assert_eq!(b.get(reg::CR1), SSI | SPE | CSTART, "{spi:#x} {id}");
         }
+        let mut b = bench();
+        b.spi = spi;
+        b.or(APB3ENR, 1 << 5);
+        output_set(&mut b.mcu, false);
+        b.wait(2).configure(BYTES, CONTROLLER, 1).set(reg::AUTOCR, trigger(8)).enable(0);
+        output_set(&mut b.mcu, true);
+        b.wait(3);
+        assert_eq!(b.get(reg::CR1), SSI | SPE | CSTART, "{spi:#x} COMP1");
         for (id, before, after) in [(10, 100, 1_100), (11, 1, 3)] {
             let mut b = bench();
             b.spi = spi;
@@ -262,13 +271,13 @@ fn a_line_keeps_its_pin_while_the_spi_waits_for_it() {
     assert_eq!(what(b.stops(until)), analog);
 }
 
-/// The comparators and the reserved triggers have no model, and a target has no
+/// COMP2 and the reserved triggers have no model, and a target has no
 /// CSTART: section 68.8.1 calls it the "master transfer start".
 #[test]
 fn what_no_trigger_can_do_is_refused() {
     let mut b = bench();
     b.configure(BYTES, CONTROLLER, 1);
-    for id in [8, 9, 12, 13, 14, 15] {
+    for id in [9, 12, 13, 14, 15] {
         b.disable().set(reg::AUTOCR, trigger(id));
         let what = b.refused(reg::CR1, SSI | SPE);
         assert_eq!(what, "a trigger that is reserved or has no model (TRIGSEL)", "{id}");

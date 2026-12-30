@@ -3,10 +3,11 @@
 //! RCC, PWR, the flash interface, the ICACHE, RAMCFG, the GPIO ports, SYSCFG,
 //! EXTI, DBGMCU, the U(S)ARTs, LPUART1, SPI1 to SPI3, I2C1 to I2C4, TIM1 to
 //! TIM8, TIM15 to TIM17, LPTIM1 to LPTIM4, GPDMA1, LPDMA1, the RTC, TAMP, the
-//! IWDG, the WWDG, the CRC, the CORDIC, the FMAC, the HASH, the AES and the RNG
-//! have models. The other peripherals have none, and stop the run when touched,
-//! naming the register. So do the option bytes' registers, the backup SRAM, the
-//! OTP area, the bootloader and the addresses for secure code.
+//! IWDG, the WWDG, the CRC, the CORDIC, the FMAC, the HASH, the AES, the RNG,
+//! COMP1 and VREFBUF have models. The other peripherals have none, and stop the
+//! run when touched, naming the register. So do the option bytes' registers,
+//! the backup SRAM, the OTP area, the bootloader and the addresses for secure
+//! code.
 //!
 //! It has all the low-power modes: Sleep, Stop 0 to Stop 3, Standby and
 //! Shutdown. Its pin NRST resets it, and is low during a reset of its own (see

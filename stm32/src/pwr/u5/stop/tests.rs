@@ -1507,6 +1507,7 @@ fn stop_mode_stops_the_clocks_to_capture() {
     assert!(clock(&b, "RCC_MSIS") && clock(&b, "RCC_MSI_1024") && clock(&b, "RCC_LSI"));
 }
 
+mod comp;
 mod dma;
 mod i2c;
 mod iwdg;

@@ -8,6 +8,7 @@ use microsim_core::sim::net::{Drive, Electrical, Element};
 use microsim_core::units::Resistance;
 
 use super::*;
+use crate::comp::tests::output_set;
 use crate::trigger::tests::rtc_start;
 
 /// EXTI_EXTICR1 and up: section 23.6.8.
@@ -117,6 +118,12 @@ fn trigsel_selects_the_trigger() {
             b.wait(3);
             assert!(b.started(), "{:#x} {id}", i2c.base);
         }
+        let mut b = bench(&i2c);
+        output_set(&mut b.mcu, false);
+        armed(&mut b, trigger(8));
+        output_set(&mut b.mcu, true);
+        b.wait(3);
+        assert!(b.started(), "{:#x} COMP1", i2c.base);
         for (id, before, after) in [(10, 100, 1_100), (11, 1, 3)] {
             let mut b = bench(&i2c);
             rtc_start(&mut b.mcu);
@@ -210,7 +217,7 @@ fn what_no_trigger_can_do_is_refused() {
     b.wait(10).set(reg::TXDR, 0);
     let busy = "a trigger of an I2C while a transfer is under way (I2C_AUTOCR TRIGEN)";
     assert_eq!(b.stops(1000), busy);
-    for id in [8, 9, 12, 13, 14, 15] {
+    for id in [9, 12, 13, 14, 15] {
         let mut b = bench(&I2C1);
         b.set(reg::AUTOCR, trigger(id));
         let what = "a trigger that is reserved or has no model (TRIGSEL)";

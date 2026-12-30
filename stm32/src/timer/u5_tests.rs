@@ -6,6 +6,7 @@ use microsim_core::{ComponentFault, Fault, Lines};
 use super::*;
 
 mod clocks;
+mod comparator;
 mod dead_time;
 mod dithering;
 mod encoder;
@@ -328,9 +329,7 @@ fn what_the_timers_of_the_u545_add_is_refused_by_name() {
         (0x18, 1 << 24 | 0b011 << 12, "a reserved TIMx_CCMRx OCxM value"),
         (0x58, 1 << 8, "a reserved bit of TIMx_ECR"),
         (0x58, 1, "a timer's index input (TIMx_ECR)"),
-        (0x5C, 1, "COMP1 as an input of the timer (TIMx_TISEL TIxSEL)"),
         (0x5C, 6, "a reserved TIMx_TISEL value"),
-        (0x60, 0b0001 << 14, "COMP1 as the timer's ETR source (TIMx_AF1 ETRSEL)"),
         (0x60, 0b0110 << 14, "a reserved TIMx_AF1 ETRSEL value"),
         (0x64, 1 << 16, "a source of the timer's OCREF clear other than COMP1 (TIMx_AF2 OCRSEL)"),
         (0x3DC, 0b0110 << 16, "a reserved DBSS value in TIMx_DCR"),
@@ -340,8 +339,6 @@ fn what_the_timers_of_the_u545_add_is_refused_by_name() {
         TIM2.set(&mut mcu, &[(offset, 0)]);
         assert_eq!(TIM2.read(&mut mcu, offset), 0, "{offset:#x}");
     }
-    let clear = "COMP1 as the source of the timer's OCREF clear (TIMx_AF2 OCRSEL)";
-    TIM2.refuses(&mut mcu, reg::CCMR1, OC1CE, clear);
 }
 
 /// RM0456 rev 7 table 575: 0x048 and 0x04C, where other series have the
@@ -436,7 +433,8 @@ fn tim15_of_the_u545_counts_the_periods_of_tim16() {
 /// RM0456 rev 7 sections 56.7 and 56.8, by the offsets of tables 590 and 592.
 #[test]
 fn what_tim15_and_tim16_of_the_u545_add_is_refused_by_name() {
-    let breaks = "a comparator or MDF1 as a timer break input (BKCMPxE, BK2CMPxE)";
+    let breaks = "a timer break input other than its pin and COMP1 (BKCMP2E to BKCMP8E, \
+                  BK2CMP2E to BK2CMP8E)";
     for (timer, offset, value, what) in [
         (TIM15, 0x08, 0b0011, "a reserved TIMx_SMCR SMS value"),
         (TIM15, 0x08, 1 << 25, "a reserved bit of TIMx_SMCR"),
@@ -444,8 +442,8 @@ fn what_tim15_and_tim16_of_the_u545_add_is_refused_by_name() {
         (TIM15, 0x0C, 1 << 10, "a reserved bit of TIMx_DIER"),
         (TIM15, 0x38, 1 << 16, "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone"),
         (TIM15, 0x54, 1 << 18, "a reserved bit of TIMx_DTR2"),
-        (TIM15, 0x5C, 2, "COMP1 as an input of the timer (TIMx_TISEL TIxSEL)"),
-        (TIM15, 0x60, 1 << 1, breaks),
+        (TIM15, 0x5C, 3, "a reserved TIMx_TISEL value"),
+        (TIM15, 0x60, 1 << 2, breaks),
         (TIM16, 0x5C, 10, "a reserved TIMx_TISEL value"),
         (TIM16, 0x5C, 1, "a reserved TIMx_TISEL value"),
         (TIM16, 0x60, 1 << 8, breaks),
@@ -564,14 +562,15 @@ fn lock_of_the_u545_protects_the_off_states_from_level_2() {
 #[test]
 fn what_tim1_of_the_u545_adds_is_refused_by_name() {
     let dithered = "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone";
-    let breaks = "a comparator or MDF1 as a timer break input (BKCMPxE, BK2CMPxE)";
+    let breaks = "a timer break input other than its pin and COMP1 (BKCMP2E to BKCMP8E, \
+                  BK2CMP2E to BK2CMP8E)";
     for (offset, value, what) in [
         (0x34, 1 << 16, dithered),
         (0x4C, 1 << 19, dithered),
         (0x54, 1 << 8, "a reserved bit of TIMx_DTR2"),
         (0x58, 1, "a timer's index input (TIMx_ECR)"),
         (0x60, 1 << 7, breaks),
-        (0x64, 1 << 1, breaks),
+        (0x64, 1 << 2, breaks),
         (0x64, 1 << 16, "a source of the timer's OCREF clear other than COMP1 (TIMx_AF2 OCRSEL)"),
         (0x3DC, 0b1000 << 16, "a reserved DBSS value in TIMx_DCR"),
     ] {

@@ -116,21 +116,40 @@ impl Regs {
         captures.min().map(|time| cx.clock.edge_at_or_after(time))
     }
 
-    /// Refuse a write that `changes` TI1's source while a channel captures from
-    /// it. The manuals do not say what the change does to the capture.
+    /// Refuse a write that `changes` the source of TIx, by `index` from 0,
+    /// while a channel captures from it or the slave mode controller uses it.
+    /// The manuals do not say what the change does to the capture.
     ///
     /// A revision B STM32G071 takes a change of TIMx_TISEL as a change of the
     /// input: from COMP1's output, low, to PA6, high, TIM3 captures at a rising
     /// edge, and back at a falling one. The model refuses the change still, as
-    /// it has no comparator as a TI1 source, and the other sources are clocks,
-    /// with which it was not measured.
-    pub(super) fn ti1_free_check(&self, changes: bool) -> Result<(), PeripheralFault> {
-        if changes && self.capturing().any(|index| self.ti_of(index) == Some(0)) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a change of a timer's TI1 source (TIMx_TISEL or TIMx_OR) while a channel \
-                       captures from it",
-            });
+    /// most of the other sources are clocks, with which it was not measured.
+    pub(super) fn ti_free_check(&self, index: usize, changes: bool) -> Result<(), PeripheralFault> {
+        if !changes {
+            return Ok(());
         }
-        Ok(())
+        let what = if self.capturing().any(|channel| self.ti_of(channel) == Some(index)) {
+            match index {
+                0 => {
+                    "a change of a timer's TI1 source (TIMx_TISEL or TIMx_OR) while a channel \
+                     captures from it"
+                }
+                _ => {
+                    "a change of a timer's TI2 to TI4 source (TIMx_TISEL) while a channel captures \
+                     from it"
+                }
+            }
+        } else if self
+            .slave
+            .inputs
+            .iter()
+            .any(|input| input.used && input.source == slave::Source::Channel(index))
+        {
+            "a change of a timer's TIx source (TIMx_TISEL or TIMx_OR) while the slave mode \
+             controller uses it"
+        } else {
+            return Ok(());
+        };
+        Err(PeripheralFault::Unmodelled { what })
     }
 }

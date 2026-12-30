@@ -5,6 +5,10 @@
 //! SYSCFG drives a net for each, which has the GPIO port drive the pin through
 //! a stronger output (see [`crate::strength`]).
 //!
+//! BOOSTEN and ANASWVDD select the supply of the I/O analog switches, which are
+//! those of the analog peripherals' inputs. The signals [`BOOSTEN`] and
+//! [`ANASWVDD`] tell their models.
+//!
 //! SYSCFG requests the FPU interrupt while one of FPSCR's flags that
 //! SYSCFG_FPUIMR enables is set (section 15.3.3), as a level, as the STM32F3's
 //! does on a revision Y STM32F303RET6.
@@ -21,11 +25,10 @@
 //! and ignore writes (sections 15.3.1, 15.3.5 and 15.3.11).
 //!
 //! Not modelled, and a fault: accesses narrower than a word, of which chapter
-//! 15 says nothing, and accesses with the clock disabled in RCC; the supply of
-//! the analog switches (BOOSTEN and ANASWVDD), as the analog peripherals have
-//! no model; enabling a compensation cell; the locks of the MPU and VTOR
-//! (SYSCFG_CNSLCKR); PVDL, as the PVD has no model; SYSCFG_MESR, as the erase
-//! of the memories after a power-on is not modelled; and reserved bits.
+//! 15 says nothing, and accesses with the clock disabled in RCC; enabling a
+//! compensation cell; the locks of the MPU and VTOR (SYSCFG_CNSLCKR); PVDL, as
+//! the PVD has no model; SYSCFG_MESR, as the erase of the memories after a
+//! power-on is not modelled; and reserved bits.
 // TODO: measure on hardware how long a compensation cell takes until RDYx, and
 // what SYSCFG_MESR reads after a power-on. RM0456 and DS14216 do not say.
 
@@ -55,8 +58,12 @@ const CCVR: u32 = 0x20;
 const CCCR: u32 = 0x24;
 const RSSCMDR: u32 = 0x2C;
 
-/// BOOSTEN and ANASWVDD, section 15.3.2.
-const ANALOG_SWITCHES: u32 = 0b11 << 8;
+/// The signals that are high while BOOSTEN and ANASWVDD are set, bits 8 and 9
+/// of SYSCFG_CFGR1: section 15.3.2.
+pub const BOOSTEN: &str = "SYSCFG_BOOSTEN";
+pub const ANASWVDD: &str = "SYSCFG_ANASWVDD";
+const ANALOG_SWITCHES: u32 = 0b11 << FIRST_SWITCH;
+const FIRST_SWITCH: u32 = 8;
 /// PB6_FMP to PB9_FMP, section 15.3.2.
 const FMP: u32 = 0b1111 << FIRST_FMP;
 const FIRST_FMP: u32 = 16;
@@ -149,24 +156,28 @@ pub struct Syscfg {
     gate: Gate,
     /// The drivers of the nets of [`FAST_MODE_PLUS`].
     fast: Vec<DriverId>,
+    /// The drivers of [`BOOSTEN`] and [`ANASWVDD`].
+    switches: Vec<DriverId>,
     setup: Setup,
     /// FPSCR's flags, as the core told them last.
     fp_flags: u32,
 }
 
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    let mut fast = Vec::new();
-    for strength in FAST_MODE_PLUS {
-        let net = cx.signal(strength.signal);
+    let mut low = |signal: &str| {
+        let net = cx.signal(signal);
         let driver = cx.sim.driver_add(net, INTERNAL);
         let now = cx.sim.now();
         cx.sim.nets_mut().drive(driver, Drive::Low, now);
-        fast.push(driver);
-    }
+        driver
+    };
+    let fast = FAST_MODE_PLUS.iter().map(|strength| low(strength.signal)).collect();
+    let switches = [BOOSTEN, ANASWVDD].map(low).to_vec();
     let gate = cx.gate(&description.name);
     let names = Names::new(description);
     let base = description.base;
-    let id = cx.add(description, Syscfg { base, names, gate, fast, setup: RESET, fp_flags: 0 });
+    let id = cx
+        .add(description, Syscfg { base, names, gate, fast, switches, setup: RESET, fp_flags: 0 });
     cx.builder.hears_fp_flags(id);
 }
 
@@ -193,22 +204,20 @@ impl Syscfg {
     }
 
     fn cfgr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & ANALOG_SWITCHES != 0 {
-            return refused("the supply of the analog switches (SYSCFG_CFGR1 BOOSTEN, ANASWVDD)");
-        }
-        if value & !FMP != 0 {
+        if value & !(FMP | ANALOG_SWITCHES) != 0 {
             return refused("setting a reserved bit of SYSCFG_CFGR1");
         }
         self.setup.cfgr1 = value;
-        self.fmp_drive(cx);
+        self.cfgr1_drive(cx);
         Ok(())
     }
 
-    /// Drive the nets of Fm+ as SYSCFG_CFGR1 says.
-    fn fmp_drive(&self, cx: &mut BusCx) {
-        for (&driver, bit) in self.fast.iter().zip(FIRST_FMP..) {
-            let fast = self.setup.cfgr1 >> bit & 1 != 0;
-            cx.drive(driver, if fast { Drive::High } else { Drive::Low });
+    /// Drive the nets of Fm+ and of the analog switches as SYSCFG_CFGR1 says.
+    fn cfgr1_drive(&self, cx: &mut BusCx) {
+        let switches = self.switches.iter().zip(FIRST_SWITCH..);
+        for (&driver, bit) in self.fast.iter().zip(FIRST_FMP..).chain(switches) {
+            let is_set = self.setup.cfgr1 >> bit & 1 != 0;
+            cx.drive(driver, if is_set { Drive::High } else { Drive::Low });
         }
     }
 
@@ -303,7 +312,7 @@ impl Peripheral for Syscfg {
     fn reset(&mut self, _cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.setup = RESET;
         self.fp_flags = 0;
-        self.fmp_drive(cx);
+        self.cfgr1_drive(cx);
         Ok(())
     }
 }

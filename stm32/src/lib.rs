@@ -82,6 +82,8 @@ pub mod c0;
 #[doc(hidden)]
 pub mod clocks;
 #[doc(hidden)]
+pub mod comp;
+#[doc(hidden)]
 pub mod cordic;
 #[doc(hidden)]
 pub mod crc;
@@ -149,6 +151,8 @@ pub mod timer;
 pub mod u5;
 #[doc(hidden)]
 pub mod usart;
+#[doc(hidden)]
+pub mod vrefbuf;
 #[doc(hidden)]
 pub mod wwdg;
 
@@ -814,9 +818,27 @@ pub struct Description {
     /// that the part's package lacks is `None`.
     #[doc(hidden)]
     pub wake_up_sources: BTreeMap<(u32, u32), Option<String>>,
+    /// The additional functions of the pads on the part's package, such as
+    /// `"COMP1_INP1"`, each with its pad.
+    #[doc(hidden)]
+    pub additional_functions: Vec<(String, String)>,
 }
 
 impl Description {
+    /// The pad with the additional function `signal`, if the part's package has
+    /// it.
+    ///
+    /// # Panics
+    ///
+    /// If several pads have it.
+    #[doc(hidden)]
+    pub fn pad_of(&self, signal: &str) -> Option<&str> {
+        let mut pads = self.additional_functions.iter().filter(|(name, _)| name == signal);
+        let pad = pads.next().map(|(_, pad)| pad.as_str());
+        assert!(pads.next().is_none(), "several pads carry {signal}");
+        pad
+    }
+
     /// The pads on the pin that carries `pad`, `pad` among them.
     #[doc(hidden)]
     pub fn bonded<'a>(&'a self, pad: &'a str) -> impl Iterator<Item = &'a str> {
@@ -1415,6 +1437,16 @@ fn wake_up_sources(
     Ok(sources)
 }
 
+/// The additional functions of the checked pads of `chip` among `pins`: see
+/// [`Description::additional_functions`].
+fn additional_functions(chip: &Chip, pins: &[String]) -> Vec<(String, String)> {
+    let pads = chip.pads.iter().filter(|pad| pad.checked && pins.contains(&pad.name));
+    let functions = pads.flat_map(|pad| pad.functions.iter().map(move |function| (function, pad)));
+    let additional =
+        functions.filter(|(function, _)| function.af.is_none() && function.peripheral.is_none());
+    additional.map(|(function, pad)| (function.signal.clone(), pad.name.clone())).collect()
+}
+
 /// The blocks of registers of `peripheral` at `base`, each with its first and
 /// last address.
 ///
@@ -1494,6 +1526,7 @@ impl Description {
             ports: ports(chip),
             wake_up_pins: wake_up_pins(chip, &pins)?,
             wake_up_sources: wake_up_sources(chip, &pins)?,
+            additional_functions: additional_functions(chip, &pins),
             package: part.package.clone(),
             pins,
             bonds,
@@ -1921,6 +1954,9 @@ pub struct Context<'a, 'b> {
     pub temperature: Option<Measured<f64>>,
     /// The net of VBAT, on a chip with a pin for it.
     pub vbat: Option<NetId>,
+    /// The net of VDDA, on a chip whose description has a pin for it, if the
+    /// board has rails.
+    pub vdda: Option<NetId>,
     /// Each word of the option bytes, in the order of
     /// [`Description::options`].
     pub options: Vec<u32>,
@@ -1966,6 +2002,7 @@ impl<'a, 'b> Context<'a, 'b> {
             pad_drivers: PadDrivers::default(),
             temperature: None,
             vbat: None,
+            vdda: None,
             options: Vec::new(),
             revision: None,
             own_clocks: Vec::new(),
@@ -2583,6 +2620,11 @@ impl Config {
             let net = wiring.supplies.get(&supply.pin).copied();
             net.or(wiring.rails.map(|rails| rails.vcc))
         });
+        // So is VDDA.
+        let vdda = device.supplies.iter().find(|pin| pin.name == "VDDA").and_then(|supply| {
+            let net = wiring.supplies.get(&supply.pin).copied();
+            net.or(wiring.rails.map(|rails| rails.vcc))
+        });
         let options = Options {
             nrst_mode,
             irhen,
@@ -2596,6 +2638,7 @@ impl Config {
             pad_drivers,
             temperature,
             vbat,
+            vdda,
             words,
             revision,
         };
@@ -2727,6 +2770,8 @@ struct Options {
     temperature: Option<Measured<f64>>,
     /// See [`Context::vbat`].
     vbat: Option<NetId>,
+    /// See [`Context::vdda`].
+    vdda: Option<NetId>,
     /// See [`Context::options`].
     words: Vec<u32>,
     /// See [`Context::revision`].
@@ -2792,6 +2837,7 @@ fn describe<K>(
         pad_drivers: (pad_drivers, nrst_electricals),
         temperature,
         vbat,
+        vdda,
         words,
         revision,
     } = options;
@@ -2808,7 +2854,7 @@ fn describe<K>(
     (cx.voltages, cx.times) = (values.voltages, values.times);
     (cx.frequencies, cx.ratios) = (values.frequencies, values.ratios);
     cx.pad_drivers = pad_drivers;
-    (cx.temperature, cx.vbat) = (temperature, vbat);
+    (cx.temperature, cx.vbat, cx.vdda) = (temperature, vbat, vdda);
     cx.options = words;
     cx.revision = revision;
     for peripheral in &chip.peripherals {

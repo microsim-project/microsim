@@ -140,6 +140,15 @@ What changes for users of `microsim-stm32`.
   and for the 20 µs of a reset of its own, which now takes that long.
 - STM32U545: a reset of revision Z in Stop 2 on the LDO with a RAM switched off,
   which may lock the chip, is a finding.
+- STM32U545: the comparator COMP1, with its pins and the parts of VREFINT as
+  inputs, its speeds, hysteresis, polarity, blanking and lock. Its output goes to
+  the pins, to EXTI's line 17, to the timers as TIx, ETR, OCREF clear and break,
+  and to the LPTIMs, SPIs, I2Cs and DMAs as a trigger. It works on in Stop 0 to
+  Stop 2. It needs voltages on the supply and on its inputs.
+- STM32U545: a comparator that is on without ANASWVDD set and BOOSTEN clear in
+  SYSCFG_CFGR1, which may be written now, is a finding, by the errata sheet.
+- STM32U545: VREFBUF's control register can be read, and written with its reset
+  value. The package does not have the buffer.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
   20.8 µs after PLLON, no longer with PLLRDY. PWR takes half-words and bytes,

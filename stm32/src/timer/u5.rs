@@ -6,6 +6,7 @@
 //! ES0587 rev 6 has no erratum of the timers.
 
 use super::*;
+use crate::comp::COMP1;
 use crate::mco::{HSI_256, HSI16, MSI_4, MSI_1024, MSIK, MSIS};
 use crate::rtc::WAKE_UP;
 
@@ -30,11 +31,6 @@ const INDEX_PRELOAD: &str =
 const CLEAR_SELECTION: &str =
     "a source of the timer's OCREF clear other than COMP1 (TIMx_AF2 OCRSEL)";
 
-/// The input of OCREF clear with OCCS clear, or without OCCS: the comparator
-/// that OCRSEL in TIMx_AF2 selects, which has no model.
-const COMPARATOR: ClearInput =
-    ClearInput::Unmodelled("COMP1 as the source of the timer's OCREF clear (TIMx_AF2 OCRSEL)");
-
 /// OCRSEL in TIMx_AF2, the source of OCREF clear.
 const OCRSEL: u32 = 0b111 << 16;
 
@@ -42,8 +38,6 @@ const MSIK_ETR: (u32, TiSource) = (0b0011, TiSource::Signal(MSIK));
 const HSI_ETR: (u32, TiSource) = (0b0100, TiSource::Signal(HSI16));
 const MSIS_ETR: (u32, TiSource) = (0b0101, TiSource::Signal(MSIS));
 
-const COMP1_ANY: TiSource =
-    TiSource::Unmodelled("COMP1 as an input of the timer (TIMx_TISEL TIxSEL)");
 /// TIM2 (chapter 55): the G0's, with the additions of the generation.
 ///
 /// Its TS also selects ITR11, the SOF of a USB that the STM32U545 does not have
@@ -58,14 +52,14 @@ pub const TIM2: Capabilities = Capabilities {
         Some("TIM16_CH1"),
         Some("TIM17_CH1"),
     ],
-    clear_input: COMPARATOR,
+    clear_input: ClearInput::Named(COMP1),
     // Sections 55.5.2 to 55.5.4.
     cr2: g0::TIM2.cr2 | MMS_3,
     smcr: g0::TIM2.smcr | SMSPE,
     dier: g0::TIM2.dier | DIRF | TERRF,
     // Table 564.
     etr_sources: &[
-        (0b0001, COMP1_ETR),
+        (0b0001, TiSource::Signal(COMP1)),
         MSIK_ETR,
         HSI_ETR,
         MSIS_ETR,
@@ -78,10 +72,10 @@ pub const TIM2: Capabilities = Capabilities {
     burst: true,
     // Tables 559 to 562.
     tisel: Tisel::Sources(&[
-        &[(0b0001, COMP1_ANY)],
-        &[(0b0001, COMP1_ANY)],
+        &[(0b0001, TiSource::Signal(COMP1))],
+        &[(0b0001, TiSource::Signal(COMP1))],
         &[],
-        &[(0b0001, COMP1_ANY)],
+        &[(0b0001, TiSource::Signal(COMP1))],
     ]),
     misses_matches: false,
     core_dmar: false,
@@ -101,7 +95,7 @@ pub const TIM2: Capabilities = Capabilities {
 pub const TIM3: Capabilities = Capabilities {
     triggers: [Some("TIM1_TRGO"), Some("TIM2_TRGO"), None, Some("TIM4_TRGO")],
     etr_sources: &[
-        (0b0001, COMP1_ETR),
+        (0b0001, TiSource::Signal(COMP1)),
         MSIK_ETR,
         HSI_ETR,
         MSIS_ETR,
@@ -111,7 +105,12 @@ pub const TIM3: Capabilities = Capabilities {
         (0b1100, ADC_AWD),
         (0b1101, ADC_AWD),
     ],
-    tisel: Tisel::Sources(&[&[(0b0001, COMP1_ANY)], &[(0b0001, COMP1_ANY)], &[], &[]]),
+    tisel: Tisel::Sources(&[
+        &[(0b0001, TiSource::Signal(COMP1))],
+        &[(0b0001, TiSource::Signal(COMP1))],
+        &[],
+        &[],
+    ]),
     ..TIM2
 };
 
@@ -119,7 +118,7 @@ pub const TIM3: Capabilities = Capabilities {
 pub const TIM4: Capabilities = Capabilities {
     triggers: [Some("TIM1_TRGO"), Some("TIM2_TRGO"), Some("TIM3_TRGO"), None],
     etr_sources: &[
-        (0b0001, COMP1_ETR),
+        (0b0001, TiSource::Signal(COMP1)),
         MSIK_ETR,
         HSI_ETR,
         MSIS_ETR,
@@ -141,7 +140,7 @@ pub const TIM5: Capabilities = Capabilities {
     ],
     // Table 564.
     etr_sources: &[
-        (0b0001, COMP1_ETR),
+        (0b0001, TiSource::Signal(COMP1)),
         MSIK_ETR,
         HSI_ETR,
         MSIS_ETR,
@@ -154,9 +153,9 @@ pub const TIM5: Capabilities = Capabilities {
             (0b0001, TiSource::Signal(LSI)),
             (0b0010, TiSource::Signal(LSE)),
             (0b0011, TiSource::Signal(WAKE_UP)),
-            (0b0100, COMP1_ANY),
+            (0b0100, TiSource::Signal(COMP1)),
         ],
-        &[(0b0001, COMP1_ANY)],
+        &[(0b0001, TiSource::Signal(COMP1))],
         &[],
         &[],
     ]),
@@ -189,9 +188,12 @@ pub const TIM2_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "DMAR", offset: 0x3E0, reset: Some(0) },
 ];
 
-/// The bits of TIMx_AF1 that enable a break by a comparator or MDF1.
+/// The bits of TIMx_AF1 and TIMx_AF2 that enable a break by a comparator or
+/// MDF1, and those of them but COMP1's.
 const BREAK_SOURCES: u32 = 0xFF << 1;
-const BREAK_SOURCE: &str = "a comparator or MDF1 as a timer break input (BKCMPxE, BK2CMPxE)";
+const OTHER_BREAKS: u32 = BREAK_SOURCES & !BKCMP1E;
+const BREAK_SOURCE: &str =
+    "a timer break input other than its pin and COMP1 (BKCMP2E to BKCMP8E, BK2CMP2E to BK2CMP8E)";
 /// The bits of TIMx_AF1 that set the polarity of the comparators.
 const BREAK_POLARITIES: u32 = 0xF << 10;
 
@@ -208,7 +210,7 @@ pub const TIM15: Capabilities = Capabilities {
     ],
     // Section 56.7.8.
     ocref_clear: true,
-    clear_input: COMPARATOR,
+    clear_input: ClearInput::Named(COMP1),
     // Section 56.7.3.
     smcr: g0::TIM15.smcr | SMSPE,
     // Section 56.7.4: there is no CC2DE.
@@ -221,13 +223,17 @@ pub const TIM15: Capabilities = Capabilities {
     // Table 582: the clock security system.
     internal_break: true,
     break_comparators: 0,
+    break_signal: Some(COMP1),
     // Tables 578 and 579.
-    tisel: Tisel::Sources(&[&[(0b0001, TiSource::Signal(LSE)), (0b0010, COMP1_ANY)], &[]]),
+    tisel: Tisel::Sources(&[
+        &[(0b0001, TiSource::Signal(LSE)), (0b0010, TiSource::Signal(COMP1))],
+        &[],
+    ]),
     misses_matches: false,
     misses_breaks: false,
     generation: Generation::Second,
     // Sections 56.7.1, 56.7.3, 56.7.11 and 56.7.13 to 56.7.21.
-    unmodelled: &[(reg::AF1, BREAK_SOURCES, BREAK_SOURCE), (reg::AF2, u32::MAX, CLEAR_SELECTION)],
+    unmodelled: &[(reg::AF1, OTHER_BREAKS, BREAK_SOURCE), (reg::AF2, u32::MAX, CLEAR_SELECTION)],
     ..g0::TIM15
 };
 
@@ -236,13 +242,14 @@ pub const TIM15: Capabilities = Capabilities {
 pub const TIM16: Capabilities = Capabilities {
     // Section 56.8.7.
     ocref_clear: true,
-    clear_input: COMPARATOR,
+    clear_input: ClearInput::Named(COMP1),
     burst: true,
     // Section 56.8.17.
     af1: Some(BKINE | BKINP | BREAK_SOURCES | BREAK_POLARITIES),
     // Table 582: the clock security system.
     internal_break: true,
     break_comparators: 0,
+    break_signal: Some(COMP1),
     or1: true,
     // Table 578.
     tisel: Tisel::Sources(&[&[
@@ -260,7 +267,7 @@ pub const TIM16: Capabilities = Capabilities {
     misses_breaks: false,
     generation: Generation::Second,
     // Sections 56.8.1, 56.8.11, 56.8.13 and 56.8.15 to 56.8.20.
-    unmodelled: &[(reg::AF1, BREAK_SOURCES, BREAK_SOURCE), (reg::AF2, u32::MAX, CLEAR_SELECTION)],
+    unmodelled: &[(reg::AF1, OTHER_BREAKS, BREAK_SOURCE), (reg::AF2, u32::MAX, CLEAR_SELECTION)],
     ..g0::TIM16
 };
 
@@ -328,7 +335,7 @@ pub const TIM1: Capabilities = Capabilities {
         Some("TIM16_CH1"),
         Some("TIM17_CH1"),
     ],
-    clear_input: COMPARATOR,
+    clear_input: ClearInput::Named(COMP1),
     // Section 54.6.2.
     cr2: c0::TIM1.cr2 | oisn(4) | MMS_3,
     // Sections 54.6.3 and 54.6.4.
@@ -342,7 +349,7 @@ pub const TIM1: Capabilities = Capabilities {
     af2: BK2INE | BK2INP | BREAK_SOURCES | BREAK_POLARITIES | OCRSEL,
     // Table 539.
     etr_sources: &[
-        (0b0001, COMP1_ETR),
+        (0b0001, TiSource::Signal(COMP1)),
         MSIK_ETR,
         HSI_ETR,
         MSIS_ETR,
@@ -357,9 +364,10 @@ pub const TIM1: Capabilities = Capabilities {
     internal_break: true,
     system_flag: true,
     break_comparators: 0,
+    break_signal: Some(COMP1),
     or1: false,
     // Tables 534 to 537.
-    tisel: Tisel::Sources(&[&[(0b0001, COMP1_ANY)], &[], &[], &[]]),
+    tisel: Tisel::Sources(&[&[(0b0001, TiSource::Signal(COMP1))], &[], &[], &[]]),
     misses_matches: false,
     misses_breaks: false,
     core_dmar: false,
@@ -371,8 +379,8 @@ pub const TIM1: Capabilities = Capabilities {
         (reg::SMCR, SMSPS, INDEX_PRELOAD),
         (reg::DIER, 0b101 << 20, INDEX_INTERRUPTS),
         INDEX_INPUT,
-        (reg::AF1, BREAK_SOURCES, BREAK_SOURCE),
-        (reg::AF2, BREAK_SOURCES, BREAK_SOURCE),
+        (reg::AF1, OTHER_BREAKS, BREAK_SOURCE),
+        (reg::AF2, OTHER_BREAKS, BREAK_SOURCE),
         (reg::AF2, OCRSEL, CLEAR_SELECTION),
     ],
     ..g0::TIM1

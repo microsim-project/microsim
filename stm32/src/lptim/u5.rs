@@ -87,7 +87,7 @@
 //!
 //! # Not modelled, and a fault
 //!
-//! - the inputs from TAMP and the comparators
+//! - the triggers from TAMP
 //! - the filters of the inputs of an LPTIM clocked by Input1
 //! - an update event of an encoder that counts down from 0, which the manual
 //!   does not describe, and Input1 and Input2 changing at once
@@ -120,6 +120,7 @@ use super::{
     PRELOAD, PRESC, RSTARE, SNGSTRT, TIMOUT, TRIGEN, WAVE, WAVPOL,
 };
 use crate::clocks::Apb;
+use crate::comp::COMP1;
 use crate::gate::{Gate, Hold};
 use crate::oscillator::Oscillator;
 use crate::rcc::u5::kernels::{self, Selection, Source};
@@ -266,6 +267,12 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let pins = pins.into_iter();
     let pins = pins.map(|(role, signal)| ((role, 0), cx.signal(&format!("{name}_{signal}"))));
     let mut sources: BTreeMap<_, _> = pins.collect();
+    // Tables 604, 605 and 607. LPTIM4 has no captures.
+    sources.insert((Role::Trigger, 6), cx.signal(COMP1));
+    sources.insert((Role::Input1, 1), cx.signal(COMP1));
+    if name != "LPTIM4" {
+        sources.insert((Role::Capture(0), 1), cx.signal(COMP1));
+    }
     for (select, signal) in (1..).zip(ALARM_TRIGGERS) {
         sources.insert((Role::Trigger, select), cx.signal(signal));
     }
@@ -694,11 +701,11 @@ impl Regs {
             let Some(&net) = self.sources.get(&(role, select)) else {
                 return refused(match role {
                     Role::Trigger => {
-                        "a trigger of an LPTIM from TAMP or a comparator (LPTIM_CFGR TRIGSEL)"
+                        "a trigger of an LPTIM that is reserved or from TAMP (LPTIM_CFGR TRIGSEL)"
                     }
                     _ => {
-                        "an input of an LPTIM from something else than its pin (LPTIM_CFGR2 \
-                         IN1SEL, IN2SEL, IC1SEL and IC2SEL)"
+                        "a reserved input of an LPTIM (LPTIM_CFGR2 IN1SEL, IN2SEL, IC1SEL and \
+                         IC2SEL)"
                     }
                 });
             };

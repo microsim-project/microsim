@@ -89,6 +89,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 
 use super::{INTERNAL, Line, Target};
 use crate::clocks::Apb;
+use crate::comp::COMP1;
 use crate::dmamux::Progress;
 use crate::exti::Source;
 use crate::gate::{Gate, Hold, InStop};
@@ -421,6 +422,7 @@ const GPDMA_TRIGGERS: &[(u32, &str)] = &[
     (13, "LPTIM2_CH1"),
     (14, "LPTIM2_CH2"),
     (15, "LPTIM4_OUT"),
+    (16, COMP1),
     (18, ALARM_TRIGGERS[0]),
     (19, ALARM_TRIGGERS[1]),
     (20, WAKE_UP),
@@ -434,6 +436,7 @@ const LPDMA_TRIGGERS: &[(u32, &str)] = &[
     (9, "LPTIM1_CH2"),
     (10, "LPTIM3_CH1"),
     (11, "LPTIM4_OUT"),
+    (12, COMP1),
     (14, ALARM_TRIGGERS[0]),
     (15, ALARM_TRIGGERS[1]),
     (16, WAKE_UP),

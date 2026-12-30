@@ -102,6 +102,7 @@ use microsim_core::{Finding, PeripheralFault};
 
 use crate::apb::Word;
 use crate::clocks::{Apb, apb_of};
+use crate::comp::COMP1;
 use crate::dmamux::{Requests, request_of};
 use crate::gate::{self, Gate, Hold, InStop, is_unclocked};
 use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
@@ -292,8 +293,8 @@ pub fn f3_add(description: &PeripheralDescription, _chip: &Description, cx: &mut
 ///
 /// I2C_AUTOCR is new. With TRIGEN an edge of the trigger that TRIGSEL selects
 /// sets START (section 65.4.16). One during a transfer is a fault, as no
-/// document says what it does, and so are the comparators as triggers and RCC
-/// closing the gate while a trigger is awaited. TC with TCDMAEN and TCR with
+/// document says what it does, and so is RCC closing the gate while a trigger
+/// is awaited. TC with TCDMAEN and TCR with
 /// TCRDMAEN request a write of I2C_CR2 on the signal `<name>_EVC_DMA` (section
 /// 65.7.3). START and STOP together, once TC is set, send a STOP and then a
 /// START.
@@ -344,6 +345,7 @@ const TRIGGERS: &[(u32, Input)] = &[
     (5, Input::Exti(9)),
     (6, Input::Signal("LPTIM1_CH1")),
     (7, Input::Signal("LPTIM2_CH1")),
+    (8, Input::Signal(COMP1)),
     (10, Input::Signal(ALARM_TRIGGERS[0])),
     (11, Input::Signal(WAKE_UP)),
 ];
@@ -358,6 +360,7 @@ const I2C3_TRIGGERS: &[(u32, Input)] = &[
     (5, Input::Exti(8)),
     (6, Input::Signal("LPTIM1_CH1")),
     (7, Input::Signal("LPTIM3_CH1")),
+    (8, Input::Signal(COMP1)),
     (10, Input::Signal(ALARM_TRIGGERS[0])),
     (11, Input::Signal(WAKE_UP)),
 ];
