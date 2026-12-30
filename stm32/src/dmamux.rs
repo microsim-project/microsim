@@ -158,13 +158,13 @@ pub fn ready_of(signal: &str) -> String {
     format!("{signal}_READY")
 }
 
-/// A peripheral's DMA requests for TX and RX, on the signals
-/// `<name>_TX_DMA` and `<name>_RX_DMA`, as it drives them.
+/// A peripheral's DMA requests, as it drives them: for TX and RX, on the
+/// signals `<name>_TX_DMA` and `<name>_RX_DMA`, or others.
 #[derive(Clone, Debug)]
-pub struct Requests {
+pub struct Requests<const N: usize = 2> {
     /// The drivers, TX first, and what each last drove: None before the
     /// first time.
-    drivers: [(DriverId, Option<bool>); 2],
+    drivers: [(DriverId, Option<bool>); N],
 }
 
 impl Requests {
@@ -172,10 +172,12 @@ impl Requests {
     pub fn add(name: &str, cx: &mut Context) -> Self {
         Requests::named(name, ["TX", "RX"], cx)
     }
+}
 
-    /// The same for a peripheral whose requests have the names `requests`, that
-    /// for what it takes first.
-    pub fn named(name: &str, requests: [&str; 2], cx: &mut Context) -> Self {
+impl<const N: usize> Requests<N> {
+    /// Add the drivers of the requests of the peripheral `name` that have the
+    /// names `requests`.
+    pub fn named(name: &str, requests: [&str; N], cx: &mut Context) -> Self {
         let mut driver = |request: &str| {
             let net = cx.signal(&request_of(name, request));
             (cx.sim.driver_add(net, INTERNAL), None)
@@ -184,7 +186,7 @@ impl Requests {
     }
 
     /// The drives of the requests whose level is not `[tx, rx]` already.
-    pub fn changes(&mut self, levels: [bool; 2]) -> Vec<(DriverId, Drive)> {
+    pub fn changes(&mut self, levels: [bool; N]) -> Vec<(DriverId, Drive)> {
         let mut changes = Vec::new();
         for ((driver, driven), level) in self.drivers.iter_mut().zip(levels) {
             if *driven != Some(level) {
@@ -228,6 +230,9 @@ pub struct Progress {
     pub left: u32,
     /// The channel's item that is under way, if one is.
     pub serving: Option<Serving>,
+    /// Whether the channel goes on with another block after those items, as far
+    /// as the U5's DMAs have more than one.
+    pub is_followed: bool,
 }
 
 /// An item that a DMA channel is moving.
@@ -258,7 +263,8 @@ impl Routes {
         }
         let channel = self.channel(line?)?;
         let left = self.left.get(channel).copied()?;
-        Some(Progress { left, serving: self.serving.filter(|serving| serving.channel == channel) })
+        let serving = self.serving.filter(|serving| serving.channel == channel);
+        Some(Progress { left, serving, is_followed: false })
     }
 }
 

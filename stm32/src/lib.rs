@@ -106,6 +106,8 @@ pub mod gate;
 #[doc(hidden)]
 pub mod gpio;
 #[doc(hidden)]
+pub mod hash;
+#[doc(hidden)]
 pub mod hsi;
 #[doc(hidden)]
 pub mod i2c;

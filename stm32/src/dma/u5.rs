@@ -377,6 +377,7 @@ const GPDMA_REQUESTS: Requests = &[
     (83, "TIM16", "UP"),
     (84, "TIM17", "CH1"),
     (85, "TIM17", "UP"),
+    (89, "HASH", "IN"),
     (99, "FMAC", "READ"),
     (100, "FMAC", "WRITE"),
     (101, "CORDIC", "READ"),
@@ -1154,7 +1155,8 @@ impl Regs {
             if let Some((_, channel)) = serving {
                 // No peripheral with a request here asks for the item that is
                 // under way.
-                let progress = Progress { left: channel.left(), serving: None };
+                let is_followed = channel.brc > 0 || !channel.is_last();
+                let progress = Progress { left: channel.left(), serving: None, is_followed };
                 fixed.insert(request.signal.clone(), progress);
             } else if request.published {
                 fixed.remove(&request.signal);

@@ -1084,7 +1084,7 @@ impl Regs {
                 continue;
             };
             let under_way = self.under_way.filter(|serving| serving.channel == x);
-            let progress = Progress { left: stream.ndtr(), serving: under_way };
+            let progress = Progress { left: stream.ndtr(), serving: under_way, is_followed: false };
             match fixed.get_mut(&line.signal) {
                 Some(known) => *known = progress,
                 None => {

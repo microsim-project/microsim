@@ -1161,7 +1161,7 @@ impl Regs {
     /// Whether the DMA channel that reads SPI_DR has one item left, besides
     /// one that it is moving.
     fn last_to_receive(&self, cx: &BusCx) -> bool {
-        let left = |Progress { left, serving }| serving.map_or(left, |serving| serving.left);
+        let left = |Progress { left, serving, .. }| serving.map_or(left, |serving| serving.left);
         self.progress(RX, cx).map(left) == Some(1)
     }
 

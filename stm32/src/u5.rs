@@ -11,7 +11,7 @@ use microsim_desc::Chip;
 use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, cordic, crc,
-    dbg, dma, exti, flash, fmac, gpio, i2c, icache, iwdg, lptim, pwr, ramcfg, rcc, rtc, spi,
+    dbg, dma, exti, flash, fmac, gpio, hash, i2c, icache, iwdg, lptim, pwr, ramcfg, rcc, rtc, spi,
     syscfg, tamp, timer, usart, wwdg,
 };
 
@@ -122,6 +122,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "lptim" => (lptim::u5::add, lptim::u5::REGISTERS),
         "lpuart" => (usart::u5_add, usart::LPUART_REGISTERS),
         "usart" => (usart::u5_add, usart::REGISTERS),
+        "hash" => (hash::add, hash::REGISTERS),
         "i2c" => (i2c::u5_add, i2c::REGISTERS),
         "icache" => (icache::add, icache::REGISTERS),
         "iwdg" => (iwdg::u5::add, iwdg::REGISTERS),
