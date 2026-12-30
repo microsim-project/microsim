@@ -404,7 +404,7 @@ pub fn freezes(kind: &str) -> bool {
     kind.starts_with("tim")
         || matches!(
             kind,
-            "usart" | "spi" | "i2c" | "adc" | "comp" | "comp3" | "lptim" | "led" | "dma"
+            "usart" | "uart" | "spi" | "i2c" | "adc" | "comp" | "comp3" | "lptim" | "led" | "dma"
         )
 }
 

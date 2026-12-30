@@ -118,6 +118,7 @@ mod syscfg;
 #[cfg(test)]
 mod testing;
 mod timer;
+mod uart;
 mod usart;
 mod usb;
 mod vrefbuf;
