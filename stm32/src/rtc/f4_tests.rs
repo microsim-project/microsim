@@ -159,6 +159,13 @@ impl Bench {
         ps.div_ceil(CYCLE)
     }
 
+    /// The first cycle at or after the falling edge of the LSE before its edge
+    /// `k`, at which the calendar's tick for `k` comes.
+    pub fn tick(&self, k: u64) -> u64 {
+        let ps = LSE_READY + (2 * k - 1) * 1_000_000_000_000 / (2 * LSE_HZ);
+        ps.div_ceil(CYCLE)
+    }
+
     /// Run to the LSE's edge `k`.
     pub fn at_edge(&mut self, k: u64) -> &mut Self {
         self.at(self.edge(k))
@@ -177,11 +184,11 @@ impl Bench {
     }
 
     /// Set the calendar with RTC_PRER `prer` in initialisation mode, and leave
-    /// it. The edge from which the calendar counts: the fourth after INIT is
-    /// cleared (RM0383 rev 4 section 17.3.5).
+    /// it. The edge from which the calendar counts: the second after INIT is
+    /// cleared. Its ticks come half a period before their edges.
     pub fn start(&mut self, prer: u32, time: u32, date: u32) -> u64 {
         self.init_enter().set(reg::PRER, prer).set(reg::TR, time).set(reg::DR, date);
-        let from = self.next_edge() + 3;
+        let from = self.next_edge() + 1;
         self.set(reg::ISR, 0);
         from
     }
@@ -259,20 +266,22 @@ fn the_keys_unlock_all_but_the_backup_registers() {
     assert_eq!(b.read(reg::WUTR), Ok(5));
 }
 
-/// The calendar counts from the fourth RTCCLK edge after INIT is cleared, a
-/// second every 32 768 edges with the prescalers at their reset values, over
-/// the end of a leap February.
+/// The calendar counts from the falling edge of RTCCLK after the first rising
+/// one after INIT is cleared, a second every 32 768 edges with the prescalers
+/// at their reset values, over the end of a leap February.
 ///
-/// RM0383 rev 4 sections 17.3.1 and 17.3.5: "the counting restarts after 4
-/// RTCCLK clock cycles", and section 17.1: "Compensations for 28-, 29- (leap
+/// RM0383 rev 4 section 17.3.5 has "the counting restarts after 4 RTCCLK clock
+/// cycles". On an STM32F411RET6 the first tick of ck_apre came 129.4 RTCCLK
+/// cycles after the write with PREDIV_A at 127, and the first second of 256
+/// cycles 257.3 after it. Section 17.1: "Compensations for 28-, 29- (leap
 /// year), 30-, and 31-day months are performed automatically."
 #[test]
 fn the_calendar_counts_seconds_from_the_lse() {
     let mut b = bench();
     let from = b.start(ONE_HZ, tr(0x23, 0x59, 0x59), dr(0x24, 4, 0x02, 0x29));
-    b.at(b.edge(from + 32_768) - 2);
+    b.at(b.tick(from + 32_768) - 2);
     assert_eq!(b.time(), (tr(0x23, 0x59, 0x59), dr(0x24, 4, 0x02, 0x29)));
-    b.at_edge(from + 32_768);
+    b.at(b.tick(from + 32_768));
     assert_eq!(b.time(), (0, dr(0x24, 5, 0x03, 0x01)));
 }
 
@@ -325,10 +334,10 @@ fn an_alarm_while_the_others_flag_is_set_requests_nothing() {
 /// ck_wut, and through EXTI line 22 requests RTC_WKUP.
 ///
 /// RM0383 rev 4 section 17.6.6: "The first assertion of WUTF occurs (WUT+1)
-/// ck_wut cycles after WUTE is set." With the change of RTC_CR "taken into
-/// account after 1 to 2 RTCCLK clock cycles" (section 17.3.5), the model sets
-/// it at the edge s + 16 (WUT + 1) + 2, with s the first edge after the write.
-// TODO: measure on hardware: the edge of the first WUTF after WUTE is set.
+/// ck_wut cycles after WUTE is set." On an STM32F411RET6 it came 1.5 to 2.3
+/// RTCCLK cycles later than that, and the next ones WUT + 1 cycles of ck_wut
+/// apart. That is the falling edge s + 16 (WUT + 1) + 1.5, with s the first
+/// edge after the write.
 #[test]
 fn the_wakeup_timer_requests_rtc_wkup_through_exti_line_22() {
     let mut b = bench();
@@ -336,14 +345,14 @@ fn the_wakeup_timer_requests_rtc_wkup_through_exti_line_22() {
     b.at(b.edge(10) + 5).unlock().set(reg::WUTR, 63);
     let first = b.next_edge() + 16 * 64 + 2;
     b.set(reg::CR, WUTE | WUTIE);
-    b.at(b.edge(first) - 1);
+    b.at(b.tick(first) - 1);
     assert_eq!((b.isr(ISR_WUTF), b.requests(RTC_WKUP)), (0, false));
-    b.at(b.edge(first) + 2);
+    b.at(b.tick(first) + 2);
     assert_eq!((b.isr(ISR_WUTF), b.requests(RTC_WKUP)), (ISR_WUTF, true));
     b.set(reg::ISR, !(ISR_WUTF | INIT));
-    b.at(b.edge(first + 16 * 64) - 1);
+    b.at(b.tick(first + 16 * 64) - 1);
     assert_eq!(b.isr(ISR_WUTF), 0);
-    b.at_edge(first + 16 * 64);
+    b.at(b.tick(first + 16 * 64));
     assert_eq!(b.isr(ISR_WUTF), ISR_WUTF);
 }
 
@@ -407,9 +416,9 @@ fn reading_rtc_ssr_an_apb_cycle_before_a_copy_does_not_keep_the_time() {
         let mut b = bench();
         b.mcu.sim.allow(FindingKind::Erratum);
         let from = b.start(FAST, 0, DR_RESET);
-        b.at(b.edge(from + 4) - before);
+        b.at(b.tick(from + 4) - before);
         assert_eq!(b.read(reg::SSR), Ok(0));
-        b.at(b.edge(from + 4) + 1);
+        b.at(b.tick(from + 4) + 1);
         assert_eq!(b.time(), (tr(0, 0, second), DR_RESET), "{before} cycles before");
         assert_eq!(b.errata(), errata);
     }
@@ -426,12 +435,12 @@ fn reading_rtc_tr_an_apb_cycle_before_a_copy_does_not_keep_the_date() {
     b.mcu.sim.allow(FindingKind::Erratum);
     b.mcu.write(RCC_CFGR, Size::Word, 0b100 << 10).unwrap();
     let from = b.start(FAST, tr(0x23, 0x59, 0x58), DR_RESET);
-    b.at(b.edge(from + 4) - 2);
+    b.at(b.tick(from + 4) - 2);
     assert_eq!(b.read(reg::TR), Ok(tr(0x23, 0x59, 0x58)));
     assert_eq!((b.errata(), b.read(reg::DR)), (vec![], Ok(DR_RESET)));
-    b.at(b.edge(from + 8) - 2);
+    b.at(b.tick(from + 8) - 2);
     assert_eq!(b.read(reg::TR), Ok(tr(0x23, 0x59, 0x59)));
-    b.at(b.edge(from + 8) + 1);
+    b.at(b.tick(from + 8) + 1);
     assert_eq!(b.read(reg::DR), Ok(dr(0, 2, 1, 2)));
     assert_eq!(b.errata(), [F4.lock_erratum.unwrap()]);
 }
@@ -472,6 +481,27 @@ fn only_a_backup_domain_reset_clears_the_backup_registers() {
     b.mcu.write(RCC_BDCR, Size::Word, BDRST).unwrap();
     b.mcu.write(RCC_BDCR, Size::Word, 0).unwrap();
     assert_eq!(b.read(reg::BKP0R), Ok(0));
+}
+
+/// The backup registers take bytes and half-words. A write is repeated over the
+/// word, and a read gives the bits at its address. The other registers take
+/// words only.
+///
+/// RM0383 rev 4 section 2.1.7 has a narrow write made a word that repeats it.
+/// An STM32F411RET6 does so with the backup registers.
+#[test]
+fn a_narrow_write_of_a_backup_register_is_repeated_over_the_word() {
+    let mut b = bench();
+    b.set(reg::BKP0R, 0x1122_3344);
+    let bkp0r = RTC + reg::BKP0R;
+    b.mcu.write(bkp0r + 1, Size::Byte, 0xAA).unwrap();
+    assert_eq!(b.read(reg::BKP0R), Ok(0xAAAA_AAAA));
+    b.mcu.write(bkp0r + 2, Size::Half, 0xBEEF).unwrap();
+    assert_eq!(b.read(reg::BKP0R), Ok(0xBEEF_BEEF));
+    assert_eq!(b.mcu.read(bkp0r + 3, Size::Byte), Ok(0xBE));
+    assert_eq!(b.mcu.read(bkp0r, Size::Half), Ok(0xBEEF));
+    let narrow = refused("an access to the RTC narrower than a word");
+    assert_eq!(b.mcu.write(RTC + reg::WPR, Size::Byte, KEY1), narrow);
 }
 
 /// The two calibrations, the shift and RTC_CR's reserved bits are refused.

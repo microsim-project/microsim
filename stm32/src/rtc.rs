@@ -271,25 +271,32 @@
 //!
 //! The F4's RTC is the F3's, with 20 backup registers and RTC_CALIBR at 0x18
 //! (RM0383 rev 4 section 17.6.21). Its requests are on EXTI's lines 17, 21 and
-//! 22 (section 17.5). Its timing is the manual's too, as the F3's: INITF comes
-//! after "1 to 2 RTCCLK clock cycles", the calendar counts "after 4 RTCCLK
-//! clock cycles", and a change of RTC_CR acts "after 1 to 2 RTCCLK clock
-//! cycles" (section 17.3.5).
-// TODO: measure on hardware: the F4's RTC timing, as the F3's, and how often
-// the shadow registers are copied. Sections 17.3.2 and 17.6.3 say every two
-// RTCCLK cycles, and section 17.3.6 every one (the model: every one).
+//! 22 (section 17.5). INITF comes after "1 to 2 RTCCLK clock cycles" (section
+//! 17.3.5). The calendar and the wakeup timer count as the G0's, on RTCCLK's
+//! falling edges. On an STM32F411RET6, the first tick of ck_apre came 1.4
+//! RTCCLK cycles and a period of it after INIT was cleared, where section
+//! 17.3.5 has it count "after 4 RTCCLK clock cycles". The first WUTF came WUT +
+//! 1 ck_wut and 1.5 to 2.3 RTCCLK cycles after WUTE. The shadow registers are
+//! copied at every RTCCLK cycle there, as section 17.3.6 has it, and not at
+//! every other, as sections 17.3.2 and 17.6.3 have it.
+//!
+//! The backup registers take bytes and half-words. A write of one is repeated
+//! over the word, as on that chip: 0xAA becomes 0xAAAA_AAAA.
 //!
 //! The timestamp is the G0's, on PC13. "TSF is set 2 ck_apre cycles after the
 //! timestamp event occurs", and "There is no delay in the setting of TSOVF"
 //! (section 17.3.12). Its pin is in the backup domain, and so, as on the G0,
-//! TSE set at the pin's active level takes no timestamp.
-// TODO: measure on hardware: whether it does on the F4.
+//! TSE set at the pin's active level takes no timestamp, which an
+//! STM32F411RET6 showed for a rising edge.
 //!
 //! The tamper input and the output are the F3's, with RTC_TAMP1 and RTC_OUT on
-//! PC13 and no others (section 8.3.15). The manual gives no latency for TAMP1F,
-//! and the model has the F3's.
-// TODO: measure on hardware: the F4's latency of TAMP1F, with filtering and
-// with TAMPTS.
+//! PC13 and no others (section 8.3.15). But enabling the input at its active
+//! level is no event in edge detection. Section 17.3.13 has it that "a tamper
+//! event is detected as soon as TAMPERx is enabled", but an STM32F411RET6 sets
+//! no flag, for either edge. The manual gives no latency for TAMP1F, and the
+//! model has the F3's. On that chip the flag came 9.2 ms after the second of
+//! two samples with filtering, which is three ticks of a ck_apre of 256 Hz.
+// TODO: measure on hardware: the F4's latency of TAMP1F with TAMPTS.
 //!
 //! Three errata of ES0287 rev 6 are findings. By section 2.8.1, disabling a
 //! tamper input in edge detection of a falling edge while its pin is high is a
@@ -339,6 +346,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
+use crate::apb::Word;
 use crate::clocks::{Apb, apb_of};
 use crate::exti::DirectLine;
 use crate::gate::Gate;
@@ -571,6 +579,8 @@ pub struct Layout {
     /// after the one that takes the clearing of INIT, where otherwise it
     /// counts from the fourth edge after the write.
     falling_ticks: bool,
+    /// Its backup registers take accesses narrower than a word.
+    narrow_backup: bool,
 }
 
 /// What differs between RTC_TAFCR of the families that have it.
@@ -583,6 +593,8 @@ struct Tafcr {
     disable_erratum: Option<&'static str>,
     /// Its RTC_ALARM output in open-drain mode needs the GPIO in input mode.
     alarm_needs_input: bool,
+    /// An input enabled at its active level is an event in edge detection.
+    event_at_enable: bool,
 }
 
 // RTC_TAFCR, RM0316 rev 10 section 27.6.16 and RM0383 rev 4 section 17.6.17.
@@ -648,6 +660,7 @@ pub const C0: Layout = Layout {
     alarm_ssr_bits: ALRMASSR_BITS,
     write_cutoff: None,
     falling_ticks: false,
+    narrow_backup: false,
 };
 
 pub const G0: Layout = Layout {
@@ -677,6 +690,7 @@ pub const G0: Layout = Layout {
     alarm_ssr_bits: ALRMASSR_BITS,
     write_cutoff: Some(15),
     falling_ticks: true,
+    narrow_backup: false,
 };
 
 /// The bits of the STM32F3's RTC_CR. RM0316 rev 10 section 27.6.3.
@@ -720,7 +734,12 @@ pub const F3: Layout = Layout {
     lock_erratum: None,
     timestamp: true,
     outputs: true,
-    tafcr: Some(Tafcr { bits: F3_TAFCR_BITS, disable_erratum: None, alarm_needs_input: true }),
+    tafcr: Some(Tafcr {
+        bits: F3_TAFCR_BITS,
+        disable_erratum: None,
+        alarm_needs_input: true,
+        event_at_enable: true,
+    }),
     alarm_write_flags: true,
     writes_ignored: false,
     timers_protected: true,
@@ -728,6 +747,7 @@ pub const F3: Layout = Layout {
     alarm_ssr_bits: ALRMASSR_BITS,
     write_cutoff: None,
     falling_ticks: false,
+    narrow_backup: false,
 };
 
 /// The STM32F4's, RM0383 rev 4 chapter 17.
@@ -751,7 +771,10 @@ pub const F4: Layout = Layout {
              gives a false tamper event (ES0287 rev 6 section 2.8.1)",
         ),
         alarm_needs_input: false,
+        event_at_enable: false,
     }),
+    narrow_backup: true,
+    falling_ticks: true,
     ..F3
 };
 
@@ -2154,9 +2177,9 @@ impl Regs {
             masked: 0,
             fltcr: self.tafcr >> 8 & 0xFF,
             tampts: self.tafcr & TAFCR_TAMPTS != 0,
-            // RM0316 rev 10 section 27.3.14 and RM0383 rev 4 section 17.3.13:
-            // "a tamper event is detected as soon as TAMPERx is enabled".
-            at_enable: true,
+            // RM0316 rev 10 section 27.3.14: "a tamper event is detected as
+            // soon as TAMPERx is enabled".
+            at_enable: self.layout.tafcr.as_ref().is_some_and(|tafcr| tafcr.event_at_enable),
             prescaler: self.prescaler(),
             by: "a tamper input of the RTC",
         }
@@ -2564,7 +2587,8 @@ impl Regs {
 
     // ---- registers ----
 
-    fn check(&self, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
+    /// The word that an access of `size` at `addr` reaches.
+    fn check(&self, addr: u32, size: Size, cx: &BusCx) -> Result<Word, PeripheralFault> {
         if !cx.shared::<Shared>().gates.is_on(self.gate) {
             return Err(PeripheralFault::Unmodelled {
                 what: "the RTC with its clock disabled in RCC (RTCAPBEN)",
@@ -2576,12 +2600,14 @@ impl Regs {
                        in reset",
             });
         }
-        if size != Size::Word {
+        let word = Word::of(addr, size);
+        let backup = matches!(self.register(word.addr - self.base), Some(Register::Bkp(_)));
+        if size != Size::Word && !(backup && self.layout.narrow_backup) {
             return Err(PeripheralFault::Unmodelled {
                 what: "an access to the RTC narrower than a word",
             });
         }
-        Ok(())
+        Ok(word)
     }
 
     /// Refuse to read the calendar of an RTC whose start is unknown.
@@ -2602,11 +2628,13 @@ impl Regs {
         if register == Register::Tr && self.locked.is_some() {
             return false;
         }
-        let edge = Regs::next_edge(cx);
+        // The copy comes with the calendar's tick.
+        let edge = self.calendar_edge(cx).map_or(0, |edge| edge + 1);
         let apb = cx.shared::<Shared>().clocks.divider(self.apb);
         let soon = cx.clock.time_of_edge(cx.cycle + apb);
         let copied = self.copies_from().is_some_and(|from| edge >= from);
-        let near = Regs::rtcclk(cx).and_then(|clock| clock.edge(edge)).is_some_and(|at| at <= soon);
+        let at = Regs::rtcclk(cx).and_then(|clock| clock.edge(edge));
+        let near = at.is_some_and(|at| at - self.half_period(cx) <= soon);
         if !copied || !near {
             return false;
         }
@@ -2678,10 +2706,10 @@ impl Regs {
         size: Size,
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
-        self.check(size, cx)?;
+        let word = self.check(addr, size, cx)?;
         self.sync(cx)?;
         self.pins_follow(cx)?;
-        let offset = addr - self.base;
+        let offset = word.addr - self.base;
         let both = self.layout.events == 3;
         use Register::*;
         Ok(match self.register(offset) {
@@ -2707,7 +2735,7 @@ impl Regs {
             Some(Alrabinr) => self.alarms[0].binr(),
             Some(Alrbbinr) => self.alarms[1].binr(),
             Some(Tafcr) => self.tafcr,
-            Some(Bkp(i)) => self.backup[i],
+            Some(Bkp(i)) => word.read(self.backup[i]),
             _ => return Err(self.names.no_model(offset)),
         })
     }
@@ -3193,10 +3221,10 @@ impl Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.check(size, cx)?;
+        let word = self.check(addr, size, cx)?;
         self.sync(cx)?;
         self.pins_follow(cx)?;
-        let offset = addr - self.base;
+        let offset = word.addr - self.base;
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
         if let Some(what) = self.layout.dbp
             && !cx.shared::<Shared>().dbp
@@ -3246,7 +3274,7 @@ impl Regs {
             // "This register is reset on a tamper detection event, as long as
             // TAMPxF=1".
             Some(Bkp(_)) if self.tamped != 0 => {}
-            Some(Bkp(i)) => self.backup[i] = value,
+            Some(Bkp(i)) => self.backup[i] = word.written(value),
             _ => return Err(self.names.no_model(offset)),
         }
         self.pins_follow(cx)

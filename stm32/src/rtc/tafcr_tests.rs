@@ -68,23 +68,25 @@ fn tamp1trg_selects_the_falling_edge() {
     assert_eq!(b.isr(ISR_TAMP1F), 0);
 }
 
-/// Enabling the input at its active level is an event, of either level.
+/// Enabling the input at its active level is no event, of either level. The
+/// next edge to that level is.
 ///
-/// RM0383 rev 4 section 17.3.13: "a tamper event is detected as soon as TAMPERx
-/// is enabled, even if there was no rising edge on TAMPERx after TAMPxE was
-/// set."
+/// RM0383 rev 4 section 17.3.13 has it otherwise: "a tamper event is detected
+/// as soon as TAMPERx is enabled, even if there was no rising edge on TAMPERx
+/// after TAMPxE was set." An STM32F411RET6 sets no TAMP1F.
 #[test]
-fn enabling_rtc_tamp1_at_its_active_level_is_an_event() {
-    for (drive, tafcr, flag) in [
-        (Drive::High, TAMP1E, ISR_TAMP1F),
-        (Drive::Low, TAMP1E, 0),
-        (Drive::Low, TAMP1TRG | TAMP1E, ISR_TAMP1F),
-        (Drive::High, TAMP1TRG | TAMP1E, 0),
-    ] {
+fn enabling_rtc_tamp1_at_its_active_level_is_no_event() {
+    for (active, idle, trg) in [(Drive::High, Drive::Low, 0), (Drive::Low, Drive::High, TAMP1TRG)] {
         let mut b = unclocked();
-        b.pc13(drive);
-        settle(&mut b).set(reg::TAFCR, tafcr & !TAMP1E).set(reg::TAFCR, tafcr);
-        assert_eq!(b.isr(ISR_TAMP1F), flag, "{drive:?} {tafcr:#x}");
+        let pc13 = b.pc13(active);
+        settle(&mut b).set(reg::TAFCR, trg).set(reg::TAFCR, trg | TAMP1E);
+        settle(&mut b);
+        assert_eq!(b.isr(ISR_TAMP1F), 0, "{active:?}");
+        b.mcu.drive(pc13, idle);
+        settle(&mut b);
+        b.mcu.drive(pc13, active);
+        settle(&mut b);
+        assert_eq!(b.isr(ISR_TAMP1F), ISR_TAMP1F, "{active:?}");
     }
 }
 
@@ -119,8 +121,10 @@ fn disabling_a_falling_edge_input_while_high_is_a_false_event() {
 /// RM0383 rev 4 section 17.3.13: "A tamper detection event is generated when
 /// either 2, 4, or 8 (depending on TAMPFLT) consecutive samples are observed at
 /// the level designated by the TAMPxTRG bits". The manual gives no latency.
-/// The model has that of RM0316 rev 10 section 27.3.14, and the first sample 30
-/// edges after the write, as on a revision B STM32G071.
+/// The model has that of RM0316 rev 10 section 27.3.14, which an STM32F411RET6
+/// agrees with: with ck_apre at 256 Hz the flag came 9.2 ms after the second
+/// sample. The first sample is 30 edges after the write, as on a revision B
+/// STM32G071.
 #[test]
 fn filtering_takes_two_samples_at_the_active_level() {
     let mut b = bench();
