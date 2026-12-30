@@ -377,6 +377,8 @@ const GPDMA_REQUESTS: Requests = &[
     (83, "TIM16", "UP"),
     (84, "TIM17", "CH1"),
     (85, "TIM17", "UP"),
+    (101, "CORDIC", "READ"),
+    (102, "CORDIC", "WRITE"),
     (105, "LPTIM1", "IC1"),
     (106, "LPTIM1", "IC2"),
     (107, "LPTIM1", "UE"),

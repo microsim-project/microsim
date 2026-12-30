@@ -80,6 +80,8 @@ pub mod c0;
 #[doc(hidden)]
 pub mod clocks;
 #[doc(hidden)]
+pub mod cordic;
+#[doc(hidden)]
 pub mod crc;
 #[doc(hidden)]
 pub mod crystal;

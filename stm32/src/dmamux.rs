@@ -170,11 +170,17 @@ pub struct Requests {
 impl Requests {
     /// Add the drivers of the requests of the peripheral `name`.
     pub fn add(name: &str, cx: &mut Context) -> Self {
+        Requests::named(name, ["TX", "RX"], cx)
+    }
+
+    /// The same for a peripheral whose requests have the names `requests`, that
+    /// for what it takes first.
+    pub fn named(name: &str, requests: [&str; 2], cx: &mut Context) -> Self {
         let mut driver = |request: &str| {
             let net = cx.signal(&request_of(name, request));
             (cx.sim.driver_add(net, INTERNAL), None)
         };
-        Requests { drivers: [driver("TX"), driver("RX")] }
+        Requests { drivers: requests.map(&mut driver) }
     }
 
     /// The drives of the requests whose level is not `[tx, rx]` already.

@@ -10,9 +10,9 @@ use microsim_desc::Chip;
 
 use crate::clocks::apb_of;
 use crate::{
-    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dbg,
-    dma, exti, flash, gpio, i2c, icache, iwdg, lptim, pwr, ramcfg, rcc, rtc, spi, syscfg, tamp,
-    timer, usart, wwdg,
+    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, cordic, crc,
+    dbg, dma, exti, flash, gpio, i2c, icache, iwdg, lptim, pwr, ramcfg, rcc, rtc, spi, syscfg,
+    tamp, timer, usart, wwdg,
 };
 
 /// The family file.
@@ -110,6 +110,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         _ => &[],
     };
     let (add, registers): (Constructor, _) = match kind {
+        "cordic" => (cordic::add, cordic::REGISTERS),
         "crc" => (crc::add, crc::REGISTERS),
         "dbgmcu" => (dbg::u5::add, dbg::u5::REGISTERS),
         "exti" => (exti::u5::add, exti::u5::REGISTERS),
