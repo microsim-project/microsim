@@ -295,6 +295,12 @@ pub struct Shared {
     /// PWR_CR1's LPR: the low-power regulator supplies the chip in Stop mode,
     /// on a chip with peripherals that it matters to.
     pub low_power_regulator: bool,
+    /// SYSCLK is one that low-power run mode takes, on a chip whose model has
+    /// that mode: RCC tells PWR.
+    pub low_power_sysclk: bool,
+    /// The chip is in low-power run mode, or on its way out of it, on a chip
+    /// whose model has that mode: PWR tells RCC and the flash.
+    pub low_power_run: bool,
     /// PWR_CR1's LPR selects a deeper Stop mode, in which the peripherals that
     /// run from the LSI or watch the supply are not known to work, on a chip
     /// with one.
@@ -460,6 +466,8 @@ impl Shared {
             lsc_is_on: false,
             lse_without_hse: false,
             low_power_regulator: false,
+            low_power_sysclk: false,
+            low_power_run: false,
             deep_stop: false,
             detector_filters: false,
             detector_locked: false,
