@@ -40,8 +40,9 @@
 
 use super::bus::{Bus, Event, LOW, Stopped};
 use super::{
-    ACK, ADD, ADDMODE, ADDR, AF, ALERT, BERR, BTF, DUALF, ENARP, ENDUAL, ENGC, GENCALL, NOSTRETCH,
-    OVR, SMBALERT, SMBDEFAULT, SMBHOST, SMBTYPE, SMBUS, STOPF, State, TRA,
+    ACK, ADD, ADDMODE, ADDR, AF, ALERT, BERR, BTF, DUALF, ENARP, ENDUAL, ENGC, ENTRIPLE, GENCALL,
+    NOSTRETCH, OA2MSK, OVR, SBUSY, SMBALERT, SMBDEFAULT, SMBHOST, SMBTYPE, SMBUS, STOPF, State,
+    TRA, TRIPLEF,
 };
 
 /// Why a target stopped following a byte.
@@ -83,7 +84,16 @@ impl<'a, 'b> Target<'a, 'b> {
 
     /// Follow the bus from a START on.
     pub(super) async fn run(&mut self) -> Result<(), Stopped> {
-        self.bus.cx.regs(|regs| regs.state.pec = 0);
+        self.bus.cx.regs(|regs| {
+            regs.state.pec = 0;
+            regs.state.sr2 |= if regs.traits.extended { SBUSY } else { 0 };
+        });
+        let result = self.follow().await;
+        self.bus.cx.regs(|regs| regs.state.sr2 &= !SBUSY);
+        result
+    }
+
+    async fn follow(&mut self) -> Result<(), Stopped> {
         loop {
             self.clocks = 0;
             self.addressing = true;
@@ -378,6 +388,16 @@ impl State {
     /// ADDMODE: "1: 10-bit slave address (not responding to a 7-bit address)".
     fn answers(&self, address: u8) -> Option<u32> {
         let own = |register: u32| u32::from(address & !1) == register & 0xFE;
+        let second = || {
+            // PY32F032 Reference Manual (Chinese) V0.3 section 26.4.4.
+            let masked = self.oar2 & OA2MSK;
+            let ignored = (2 << (masked >> OA2MSK.trailing_zeros())) - 1;
+            let reserved = matches!(address >> 4, 0 | 0xF);
+            self.oar2 & ENDUAL != 0
+                && (u32::from(address) ^ self.oar2) & 0xFF & !ignored == 0
+                && !(masked != 0 && reserved)
+        };
+        let third = || self.oar3 & ENTRIPLE != 0 && own(self.oar3);
         let smbus = |bits: u32| self.cr1 & (bits | SMBUS | SMBTYPE) == bits | SMBUS;
         let matched = match address {
             // The addresses of the SMBus specification 2.0 table 4: the default
@@ -389,8 +409,13 @@ impl State {
             0 | 1 => return None,
             _ if self.oar1 & ADDMODE != 0 => return None,
             _ if own(self.oar1) => 0,
-            _ if self.oar2 & ENDUAL != 0 && own(self.oar2) => DUALF,
-            _ => return None,
+            // Where both match, the flags' descriptions have both set.
+            _ => match (second(), third()) {
+                (false, false) => return None,
+                (true, false) => DUALF,
+                (false, true) => TRIPLEF,
+                (true, true) => DUALF | TRIPLEF,
+            },
         };
         (self.cr1 & ACK != 0).then_some(matched)
     }

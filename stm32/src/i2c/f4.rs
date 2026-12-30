@@ -146,8 +146,8 @@
 //! and sets ADDR after the second byte and after the second header (figure
 //! 28-3). It does not answer 7-bit addresses then, I2C_OAR2's included.
 //!
-//! Not modelled, and a fault: OA2MSK in I2C_OAR2, which the manual names
-//! without saying what it does.
+//! Not modelled there, and a fault: OA2MSK in I2C_OAR2, which that manual
+//! names without saying what it does.
 // TODO: check on hardware why Puya's application note AN1034E V1.7 section 8 has
 // a target clear PE after each STOP, and set it and ACK again. It does not say
 // what fails otherwise. The model works either way.
@@ -160,6 +160,19 @@
 //! (PY32F031 Reference Manual V0.6 section 27.5.8). SDA changes there 120 ns
 //! after SCL falls, unless THOLDDATA_SEL in I2C_TRISE has it change THLDDATA
 //! periods of PCLK after it (section 27.5.9).
+//!
+//! # The PY32F032's
+//!
+//! The PY32F032's I2C is the PY32F031's with 10-bit addresses, and with more
+//! of its own (PY32F032 Reference Manual (Chinese) V0.3 chapter 26). Each flag
+//! that requests the event interrupt has an enable in I2C_CR2 (table 26-1). A
+//! target also answers the address in I2C_OAR3 with ENTRIPLE, and sets TRIPLEF
+//! for it. OA2MSK leaves as many of the low bits of I2C_OAR2's address out of
+//! the comparison, which then does not match the reserved addresses 0000xxx and
+//! 1111xxx (section 26.3.4).
+//!
+//! SBUSY in I2C_SR2 is set from a START of another controller to an address
+//! that does not match, or to the STOP (section 26.4.7).
 // TODO: measure on hardware what the "default hardware calculation data
 // retention time" of section 27.5.9 is. The model takes the longest fall time of
 // SCL in the I²C specification, as Puya's HAL does for THLDDATA.
@@ -277,6 +290,8 @@ pub mod reg {
     pub const TRISE: u32 = 0x20;
     /// Only on the STM32F4.
     pub const FLTR: u32 = 0x24;
+    /// Only on a series with [`Traits::extended`](super::Traits::extended).
+    pub const OAR3: u32 = 0x28;
 }
 
 // I2C_CR1, section 25.5.1.
@@ -303,12 +318,21 @@ pub const ITEVTEN: u32 = 1 << 9;
 pub const ITBUFEN: u32 = 1 << 10;
 pub const DMAEN: u32 = 1 << 11;
 pub const LAST: u32 = 1 << 12;
+/// The enables of the flags on a series with [`Traits::extended`], which are in
+/// the places of the flags in I2C_SR1 and this far above them.
+const FLAG_ENABLES: u32 = 16;
+/// The flags that request the event interrupt.
+const EVENTS: u32 = SB | ADDR | BTF | ADD10 | STOPF | RXNE | TXE;
 
 // I2C_OAR1 and I2C_OAR2, F040 RM sections 28.5.3 and 28.5.4.
 pub const ADDMODE: u32 = 1 << 15;
 /// The address in I2C_OAR1 with ADDMODE.
 pub const ADD: u32 = 0x3FF;
 pub const ENDUAL: u32 = 1 << 0;
+/// The address mask in I2C_OAR2.
+pub const OA2MSK: u32 = 0b111 << 8;
+/// In I2C_OAR3, PY32F032 Reference Manual (Chinese) V0.3 section 26.4.10.
+pub const ENTRIPLE: u32 = 1 << 0;
 
 // I2C_SR1, section 25.5.5.
 pub const SB: u32 = 1 << 0;
@@ -332,6 +356,9 @@ pub const SMBALERT: u32 = 1 << 15;
 pub const MSL: u32 = 1 << 0;
 pub const BUSY: u32 = 1 << 1;
 pub const TRA: u32 = 1 << 2;
+/// Only on a series with [`Traits::extended`].
+pub const TRIPLEF: u32 = 1 << 3;
+pub const SBUSY: u32 = 1 << 16;
 pub const GENCALL: u32 = 1 << 4;
 pub const SMBDEFAULT: u32 = 1 << 5;
 pub const SMBHOST: u32 = 1 << 6;
@@ -427,6 +454,10 @@ pub struct Traits {
     pub trise: u32,
     /// The least FREQ, and the least in fast mode, if the model checks it.
     pub least_freq: Option<(u32, u32)>,
+    /// An enable in I2C_CR2 for each flag that requests the event interrupt, in
+    /// place of ITEVTEN and ITBUFEN, a third address in I2C_OAR3, and SBUSY in
+    /// I2C_SR2: PY32F032 Reference Manual (Chinese) V0.3 chapter 26.
+    pub extended: bool,
     /// It has fast mode plus, FREQ and TRISE with 7 bits, and SDA's hold time
     /// in I2C_TRISE.
     pub fast_plus: bool,
@@ -458,6 +489,7 @@ const TRAITS: Traits = Traits {
     oar1: 0,
     trise: 2,
     least_freq: Some((2, 4)),
+    extended: false,
     fast_plus: false,
     without_clock: false,
     // The DMA's streams each serve fixed requests.
@@ -589,6 +621,7 @@ struct State {
     cr2: u32,
     oar1: u32,
     oar2: u32,
+    oar3: u32,
     ccr: u32,
     trise: u32,
     fltr: u32,
@@ -718,7 +751,7 @@ impl State {
     /// What a START or a STOP clears.
     fn transfer_end(&mut self) {
         self.sr1 &= !BTF;
-        self.sr2 &= !(TRA | GENCALL | DUALF | SMBHOST | SMBDEFAULT);
+        self.sr2 &= !(TRA | GENCALL | DUALF | TRIPLEF | SMBHOST | SMBDEFAULT);
         self.cr1 &= !PEC;
         self.sending = false;
         self.addressed = false;
@@ -910,8 +943,16 @@ impl Regs {
     /// The lines of the interrupts requested. Table 25-1.
     fn request(&self) -> u64 {
         let (sr1, cr2) = (self.state.sr1(), self.state.cr2);
-        let buffer = if cr2 & ITBUFEN != 0 { TXE | RXNE } else { 0 };
-        let event = cr2 & ITEVTEN != 0 && sr1 & (SB | ADDR | ADD10 | STOPF | BTF | buffer) != 0;
+        let enabled = if self.traits.extended {
+            cr2 >> FLAG_ENABLES
+        } else if cr2 & ITEVTEN == 0 {
+            0
+        } else if cr2 & ITBUFEN == 0 {
+            !(TXE | RXNE)
+        } else {
+            !0
+        };
+        let event = sr1 & EVENTS & enabled != 0;
         let error = cr2 & ITERREN != 0 && sr1 & ERRORS != 0;
         u64::from(event) << self.irqs[0] | u64::from(error) << self.irqs[1]
     }
@@ -938,6 +979,7 @@ impl Regs {
             reg::CR2 => state.cr2,
             reg::OAR1 => state.oar1,
             reg::OAR2 if self.traits.addresses => state.oar2,
+            reg::OAR3 if self.traits.extended => state.oar3,
             reg::DR => {
                 let byte = state.rx;
                 // Section 25.5.5, RxNE: "When BTF is set, reading data does not
@@ -1028,10 +1070,11 @@ impl Regs {
         if value & PE == 0 {
             // Section 25.5.1 and the flags of section 25.5.5: "cleared by
             // hardware when PE = 0".
-            let State { cr1, cr2, oar1, oar2, ccr, trise, fltr, sr2, .. } = self.state;
+            let State { cr1, cr2, oar1, oar2, oar3, ccr, trise, fltr, sr2, .. } = self.state;
             let cr1 = cr1 & !(START | STOP | ACK | POS | PEC | ALERT);
             let sr2 = sr2 & BUSY;
-            self.state = State { cr1, cr2, oar1, oar2, ccr, trise, fltr, sr2, ..State::default() };
+            self.state =
+                State { cr1, cr2, oar1, oar2, oar3, ccr, trise, fltr, sr2, ..State::default() };
         }
         Ok(())
     }
@@ -1080,6 +1123,12 @@ impl Regs {
     fn refused(&self, offset: u32, value: u32) -> Option<&'static str> {
         let known = FAST_PLUS.iter().filter(|&&(at, _)| self.traits.fast_plus && at == offset);
         let known = known.fold(0, |known, &(_, bits)| known | bits);
+        // The two that the enables take the place of are among the reserved.
+        let known = if self.traits.extended && offset == reg::CR2 {
+            known | EVENTS << FLAG_ENABLES
+        } else {
+            known
+        };
         let mut refused = REFUSED.iter().chain(self.traits.refused);
         let bits = refused.find(|&&(at, bits, _)| at == offset && value & bits & !known != 0);
         let oar1 = || (offset == reg::OAR1).then(|| (self.traits.check_oar1)(value)).flatten();
@@ -1116,6 +1165,7 @@ impl Regs {
             }
             reg::OAR1 => state.oar1 = value,
             reg::OAR2 if self.traits.addresses => state.oar2 = value,
+            reg::OAR3 if self.traits.extended => state.oar3 = value,
             reg::DR => self.dr_write(value as u8, cx)?,
             // Section 25.5.5: the errors are cleared by writing 0, and the rest
             // is read-only.
