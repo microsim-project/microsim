@@ -731,20 +731,30 @@ impl Timer8 {
     }
 }
 
+/// What an 8-bit timer is wired to, besides the pins of its oscillator.
+pub struct Wires {
+    /// The input of Tn, where the chip has it.
+    pub tn: Option<InputId>,
+    /// The drivers of the compare outputs.
+    pub outputs: [Option<DriverId>; 2],
+    /// The flags that trigger the ADC, with their nets.
+    pub triggers: Vec<(u8, Trigger)>,
+    /// What the compare matches A clock, which is the USI.
+    pub matches: Option<Trigger>,
+}
+
 /// An 8-bit timer placed where a device has it, as [`Timer8::placed`] says,
-/// whose flags in `triggers` trigger the ADC through their drivers, and which
-/// has `oscillator` for its asynchronous operation.
+/// on `wires`, with `oscillator` for its asynchronous operation.
 pub fn placed(
     layout: Layout,
     vectors: Vectors,
     asynchronous: bool,
-    tn: Option<InputId>,
-    outputs: [Option<DriverId>; 2],
-    triggers: Vec<(u8, Trigger)>,
+    wires: Wires,
     oscillator: OscillatorPins,
 ) -> Async<Timer8> {
+    let Wires { tn, outputs, triggers, matches } = wires;
     let mut timer = Timer8::placed(layout, vectors, asynchronous, tn, outputs);
-    timer.base = timer.base.with_triggers(triggers);
+    timer.base = timer.base.with_triggers(triggers).with_matches(matches);
     Async::new(timer.with_oscillator(oscillator), behaviour)
 }
 
@@ -765,7 +775,9 @@ async fn behaviour(cx: Cx<Timer8>) {
             if let Err(fault) = timer.catch_up(cycle, bus) {
                 bus.fault(fault);
             }
-            let selects: Vec<NetId> = timer.base.trigger_selects().collect();
+            timer.base.matches_drive(bus);
+            let selects: Vec<NetId> =
+                timer.base.trigger_selects().chain(timer.base.matches_selected()).collect();
             let tn = timer.base.tn_net(bus).or_else(|| timer.external_net());
             (timer.next_wake(cycle, bus), tn, selects)
         });

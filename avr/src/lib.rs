@@ -15,7 +15,7 @@
 //! likewise, its ADC, analog comparator, external memory interface and JTAG
 //! pins, and the ATmega16U2 its analog comparator, PLL and USB controller.
 //! The ATtiny84A has its ports, external interrupts, EEPROM, Timer/Counter0 and
-//! 1, watchdog, ADC, analog comparator and self-programming. Their other
+//! 1, watchdog, ADC, analog comparator, USI and self-programming. Their other
 //! peripherals fault when the firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
@@ -70,6 +70,7 @@ mod timer8;
 mod twi;
 mod usart;
 mod usb;
+mod usi;
 mod wdt;
 mod xmem;
 mod xtal1;

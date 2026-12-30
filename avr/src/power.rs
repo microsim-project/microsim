@@ -25,8 +25,9 @@
 //! before its clock stops, and one that is enabled then answers so:
 //! - A USART or the SPI as a master reports a
 //!   [`ClockStopped`](microsim_core::FindingKind::ClockStopped), and freezes.
-//! - The SPI as a slave, a timer that counts Tn, the TWI and the USB controller
-//!   fault, as they follow what others do.
+//! - The SPI as a slave, a timer that counts Tn, the TWI, the USB controller
+//!   and the USI, unless only the software clocks it, fault, as they follow
+//!   what others do.
 //! - The ADC faults, as it "must be disabled before shut down", and so does the
 //!   analog comparator with ACME set, as it "cannot use the ADC input MUX when
 //!   the ADC is shut down".

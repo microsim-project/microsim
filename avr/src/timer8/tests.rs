@@ -299,9 +299,7 @@ fn the_function_waits_for_the_cycle_a_request_starts() {
         Layout::as_on_the_atmega328p(),
         vectors,
         false,
-        None,
-        [None; 2],
-        Vec::new(),
+        Wires { tn: None, outputs: [None; 2], triggers: Vec::new(), matches: None },
         OscillatorPins::Absent,
     );
     let (nets, clock, mut effects) = (Nets::new(), Clock::new(16_000_000), Vec::new());

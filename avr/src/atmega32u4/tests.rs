@@ -62,6 +62,7 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             // Tables 10-3, 10-8, 10-11 and 10-13 have the pins. There is no
             // ADC2, ADC3 or AIN1.
             Model::Ac { .. } => panic!("the ATmega32U4's comparator is the ADC's"),
+            Model::Usi { .. } => panic!("the ATmega32U4 has no USI"),
             Model::Adc { vector, kind, inputs, comparator, ain0, ain1, .. } => {
                 assert_eq!((*vector, *kind, *comparator), (29, adc::Kind::Atmega16u4, 28));
                 let pins = [

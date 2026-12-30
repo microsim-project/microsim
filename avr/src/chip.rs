@@ -47,7 +47,7 @@ use super::sleep::{Asleep, Mode, Slept};
 use super::system::{Jtd, NO_CALIBRATION, System};
 use super::{
     Bus, ComponentFault, Cycles, adc, comparator, eeprom, exint, jtag, reset, spi, spm, timer,
-    timer8, timer10, timer16, twi, usart, usb, wdt, xmem, xtal1,
+    timer8, timer10, timer16, twi, usart, usb, usi, wdt, xmem, xtal1,
 };
 use crate::clock_switch::Fused;
 use crate::power::{self, Gate, Reduction};
@@ -2059,6 +2059,56 @@ fn twi_pins(
     Some(twi::Wires { enabled, scl, sda, scl_in, sda_in })
 }
 
+/// The USI's wires, if the chip has one, and those of Timer/Counter0, whose
+/// compare matches A can clock it.
+///
+/// DS40002269A tables 10-4 and 10-5: DO overrides the port value of its pin in
+/// three-wire mode, before the timer's compare output, whose net the port has
+/// already. The two-wire modes take over the pins of SDA and SCL.
+fn usi_pins(
+    device: &Device,
+    sim: &mut Builder,
+    pins: &mut BTreeMap<char, Pins>,
+) -> Option<(usi::Wires, adc::Trigger)> {
+    let Model::Usi { data_in, data_out, usck, .. } =
+        &device.models.iter().find(|planned| matches!(planned.model, Model::Usi { .. }))?.model
+    else {
+        unreachable!("found above");
+    };
+    let net = |sim: &mut Builder, name: &str| {
+        let net = sim.net_add(format!("USI_{name}"));
+        (net, sim.driver_add(net, INTERNAL))
+    };
+    let (two_wire_net, two_wire) = net(sim, "TWO_WIRE");
+    let mut wire = |sim: &mut Builder, pin: &Pin, name: &str| {
+        let (value, driver) = net(sim, name);
+        let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+        port.take_over(pin.bit, Takeover::OpenDrain { enabled: two_wire_net, value });
+        (driver, port.input(pin.bit))
+    };
+    let (sda, data_in) = wire(sim, data_in, "SDA");
+    let (scl, usck_in) = wire(sim, usck, "SCL");
+    let (data_out_net, data_out_driver) = net(sim, "DO");
+    let port = pins.get_mut(&data_out.port).expect("a pin is on a port");
+    port.take_over(data_out.bit, Takeover::PortValue(data_out_net));
+    let (matches, matches_driver) = net(sim, "TC0_MATCHES");
+    let (selected, counts_matches) = net(sim, "COUNTS_TC0");
+    let port = device.ports.iter().find(|port| port.letter == usck.port);
+    let wires = usi::Wires {
+        data_out: data_out_driver,
+        two_wire,
+        sda,
+        scl,
+        data_in,
+        usck: usck_in,
+        matches,
+        counts_matches,
+        port: port.expect("a pin is on a port").pinx,
+        bit: usck.bit,
+    };
+    Some((wires, adc::Trigger { driver: matches_driver, selected }))
+}
+
 /// The nets that override pins' PORTx bits, by port and bit.
 type OutputNets = BTreeMap<(char, u8), NetId>;
 
@@ -2287,6 +2337,8 @@ struct Wiring<'a> {
     spi: Option<spi::Wires>,
     /// See [`twi_pins`].
     twi: Option<twi::Wires>,
+    /// See [`usi_pins`].
+    usi: Option<(usi::Wires, adc::Trigger)>,
     /// Whether the WDTON fuse is programmed.
     wdton: bool,
     /// The frequency of the watchdog oscillator.
@@ -2428,6 +2480,7 @@ fn on_io_clock(model: &Model) -> bool {
         | Model::Spi { .. } => true,
         Model::Usb { .. }
         | Model::Twi { .. }
+        | Model::Usi { .. }
         | Model::Wdt { .. }
         | Model::Spm { .. }
         | Model::System { .. }
@@ -2589,6 +2642,7 @@ fn model_add(
             let tn = t.as_ref().map(|pin| wiring.input(pin));
             let outputs = <[_; 2]>::try_from(&wiring.timer_outputs[name][..]).expect("two outputs");
             let triggers = Triggers::of_timer(wiring.triggers, name);
+            let matches = wiring.usi.filter(|_| name == "TC0").map(|(_, matches)| matches);
             let oscillator = match wiring.tosc {
                 _ if !*asynchronous => timer8::OscillatorPins::Absent,
                 None => timer8::OscillatorPins::Absent,
@@ -2607,9 +2661,7 @@ fn model_add(
                 layout.clone(),
                 *vectors,
                 *asynchronous,
-                tn,
-                outputs,
-                triggers,
+                timer8::Wires { tn, outputs, triggers, matches },
                 oscillator,
             );
             peripherals.push(name, timer)
@@ -2644,6 +2696,10 @@ fn model_add(
         Model::Twi { layout, vector, wake_aborts, .. } => {
             let wires = wiring.twi.expect("the TWI is wired");
             peripherals.push(name, twi::placed(wires, layout.clone(), *vector, *wake_aborts))
+        }
+        Model::Usi { layout, vectors, .. } => {
+            let (wires, _) = wiring.usi.expect("the USI is wired");
+            peripherals.push(name, usi::placed(wires, layout.clone(), *vectors))
         }
         Model::Wdt { layout, kind, vector } => {
             let (hz, always_on) = (wiring.watchdog_hz, wiring.wdton);
@@ -2801,6 +2857,7 @@ impl Core for Cpu {
         let tosc = tosc_pins(device, &clock_pins, sim, &mut pins);
         let spi = spi_pins(device, sim, &mut pins);
         let twi = twi_pins(device, sim, &mut pins);
+        let usi = usi_pins(device, sim, &mut pins);
         let capture = comparator_capture(device, sim);
         let aref_taken = aref_pin(device, sim, &mut pins);
 
@@ -2839,6 +2896,7 @@ impl Core for Cpu {
             xmem,
             spi,
             twi,
+            usi,
             wdton: fuses::programmed(device, &fuses, "WDTON"),
             watchdog_hz,
             spm_time,

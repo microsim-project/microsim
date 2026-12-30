@@ -47,6 +47,7 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
     for planned in &device.models {
         match &planned.model {
             Model::Ac { .. } => panic!("the ATmega328P's comparator is the ADC's"),
+            Model::Usi { .. } => panic!("the ATmega328P has no USI"),
             // Table 12-6: ADC is vector 22 and ANALOG COMP 24, counted from 1.
             // Table 14-6: ADC0 to ADC5 are PC0 to PC5. Section 1.1.9: ADC6 and
             // ADC7 have pins of their own. Table 14-9: AIN0 on PD6 and AIN1

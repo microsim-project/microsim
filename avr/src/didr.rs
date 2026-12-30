@@ -47,12 +47,16 @@ pub struct Inputs {
     external: Vec<InputId>,
     /// Those of the enabled pin change interrupts, which keep their inputs on.
     pin_changes: Vec<InputId>,
+    /// Those that the USI keeps on.
+    usi: Vec<InputId>,
 }
 
 impl Inputs {
     /// Whether `input` is on as the registers have it.
     fn on(&self, input: InputId) -> bool {
-        !self.disabled.contains(&input) || self.pin_changes.contains(&input)
+        !self.disabled.contains(&input)
+            || self.pin_changes.contains(&input)
+            || self.usi.contains(&input)
     }
 
     /// Fault if an external interrupt is enabled on a disabled input.
@@ -76,12 +80,12 @@ fn update(cx: &mut BusCx, change: impl FnOnce(&mut Inputs)) -> Result<(), Periph
     if after == before {
         return Ok(());
     }
-    let mut touched: Vec<InputId> =
-        [&before.disabled, &before.pin_changes, &after.disabled, &after.pin_changes]
-            .into_iter()
-            .flatten()
-            .copied()
-            .collect();
+    let mut touched: Vec<InputId> = [&before, &after]
+        .into_iter()
+        .flat_map(|inputs| [&inputs.disabled, &inputs.pin_changes, &inputs.usi])
+        .flatten()
+        .copied()
+        .collect();
     touched.sort_unstable();
     touched.dedup();
     for input in touched.into_iter().filter(|&input| before.on(input) != after.on(input)) {
@@ -104,6 +108,12 @@ pub(crate) fn interrupts_enabled(
         inputs.external = external;
         inputs.pin_changes = pin_changes;
     })
+}
+
+/// Note that the USI keeps the inputs `usi` on. DS40002269A tables 10-4 and
+/// 10-5 have USISIE in DIEOE and DIEOV of the pins of SDA and SCL.
+pub(crate) fn usi_enabled(usi: Vec<InputId>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    update(cx, |inputs| inputs.usi = usi)
 }
 
 /// One DIDRn.

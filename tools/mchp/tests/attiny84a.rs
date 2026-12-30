@@ -264,3 +264,286 @@ fn known_disagreement_spmen_reads_as_set_for_five_cycles() {
     let why = compare(program, &[]).unwrap_err();
     assert!(why.starts_with("step 7 disagrees"), "{why}");
 }
+
+/// Toggle USCK with PINA, 1 to 4 cycles apart, with PORTA6 on DI, and read
+/// USISR and USIDR in the cycles after. Writes of both come at the cycle of a
+/// clock too, and around it.
+const EDGES: &[u8] = avr_asm!(
+    mcu = "attiny84a",
+    "
+        ldi r16, 1 << 4 | 1 << 5 | 1 << 6
+        out DDRA, r16
+        out USICR, r17
+        ldi r16, 0xA5
+        out USIDR, r16
+        ldi r16, 0x7D
+        out USISR, r16
+        ldi r16, 1 << 4
+        ldi r18, 1 << 4 | 1 << 6
+        out PINA, r18
+        in r0, USISR
+        in r1, USISR
+        in r2, USISR
+        in r3, USISR
+        out PINA, r16
+        in r4, USIDR
+        in r5, USIDR
+        in r6, USIDR
+        in r7, USIDR
+        out PINA, r16
+        out PINA, r18
+        in r8, USISR
+        in r9, USIDR
+        in r10, USISR
+        in r11, USIDR
+        out PINA, r16
+        out USIDR, r16
+        in r12, USIDR
+        in r13, USISR
+        out PINA, r16
+        nop
+        out USIDR, r16
+        in r14, USIDR
+        in r15, USISR
+        out PINA, r16
+        out USISR, r16
+        in r19, USIDR
+        in r20, USISR
+        out PINA, r16
+        nop
+        out USISR, r16
+        in r21, USISR
+        in r22, USISR
+    halt:
+        rjmp halt
+    "
+);
+
+/// An edge of USCK shifts, counts and sets its flags in the same cycle, also
+/// where a write comes in that cycle.
+#[test]
+fn the_usi_follows_an_edge_of_usck_in_the_same_cycle_as_in_microchips_core() {
+    for usicr in [0x18, 0x1C, 0x08, 0x0C] {
+        let result = compare(EDGES, &[(17, usicr)]);
+        result.unwrap_or_else(|why| panic!("USICR {usicr:#04x}: {why}"));
+    }
+}
+
+/// Section 14.3.2's master as fast as it goes, with PORTA6 on DI.
+const MASTER: &[u8] = avr_asm!(
+    mcu = "attiny84a",
+    "
+        ldi r16, 1 << 4 | 1 << 5 | 1 << 6
+        out DDRA, r16
+        ldi r16, 0xA5
+        out USIDR, r16
+        ldi r16, 0xF0
+        out USISR, r16
+        out USICR, r17
+        out USICR, r17
+        out USICR, r17
+        out USICR, r17
+        sbi PORTA, 6
+        out USICR, r17
+        out USICR, r17
+        out USICR, r17
+        out USICR, r17
+        out USICR, r17
+        out USICR, r17
+        out USICR, r17
+        out USICR, r17
+        cbi PORTA, 6
+        out USICR, r17
+        out USICR, r17
+        out USICR, r17
+        out USICR, r17
+        in r1, USIDR
+        in r2, USIDR
+        in r3, USIDR
+        in r4, USIDR
+        in r5, PORTA
+    halt:
+        rjmp halt
+    "
+);
+
+/// USITC toggles PORTA4 and counts at once, and the shift comes through the
+/// pin.
+#[test]
+fn a_master_with_usitc_takes_as_long_as_in_microchips_core() {
+    for usicr in [0b0001_1011, 0b0001_1111, 0b0001_1001] {
+        let result = compare(MASTER, &[(17, usicr)]);
+        result.unwrap_or_else(|why| panic!("USICR {usicr:#010b}: {why}"));
+    }
+}
+
+/// Strobe with USICLK, with PORTA6 on DI, and read USIDR after each. r20 counts
+/// the bits set of USISR but for USISIF.
+const STROBES: &[u8] = avr_asm!(
+    mcu = "attiny84a",
+    "
+        ldi r16, 1 << 6
+        out DDRA, r16
+        ldi r16, 0x7D
+        out USISR, r16
+        ldi r16, 1 << 4 | 1 << 1
+        ldi r17, 1 << 6
+        out USICR, r16
+        in r0, USIDR
+        out PINA, r17
+        out USICR, r16
+        in r1, USIDR
+        out PINA, r17
+        nop
+        out USICR, r16
+        in r2, USIDR
+        sbic USISR, 0
+        inc r20
+        out PINA, r17
+        nop
+        nop
+        out USICR, r16
+        out USICR, r16
+        in r3, USIDR
+        sbic USISR, 0
+        inc r20
+        sbic USISR, 6
+        inc r20
+        sbi USICR, 1
+        in r4, USIDR
+        sbic USISR, 0
+        inc r20
+        in r5, USIBR
+    halt:
+        rjmp halt
+    "
+);
+
+/// Section 14.5.1: the strobe shifts "during the same instruction cycle", with
+/// DI "sampled the previous instruction cycle".
+#[test]
+fn usiclk_strobes_shift_as_in_microchips_core() {
+    compare(STROBES, &[]).unwrap_or_else(|why| panic!("{why}"));
+}
+
+/// Shift by the compare matches A of Timer/Counter0 in CTC mode, with OCR0A
+/// from r18 and CS02:0 from r19, reading USIDR and USISR without USISIF, and
+/// take the overflow's interrupt.
+const MATCHES: &[u8] = avr_asm!(
+    mcu = "attiny84a",
+    "
+        rjmp start
+        .org 16 * 2
+        rjmp overflow
+    start:
+        ldi r16, lo8(0x025F)
+        out SPL, r16
+        ldi r16, hi8(0x025F)
+        out SPH, r16
+        ldi r20, 1 << 6
+        out DDRA, r20
+        ldi r16, 0x71
+        out USIDR, r16
+        out OCR0A, r18
+        ldi r16, 1 << WGM01
+        out TCCR0A, r16
+        ldi r16, 0x78
+        out USISR, r16
+        ldi r16, 1 << 6 | 1 << 4 | 1 << 2
+        out USICR, r16
+        ldi r16, 1 << CS00
+        out TCCR0B, r16
+        sei
+        in r0, USIDR
+        in r1, USIDR
+        in r2, USIDR
+        in r3, USIDR
+        in r4, USIDR
+        in r5, USIDR
+        out PINA, r20
+        in r6, USIDR
+        in r7, USIDR
+        in r8, USIDR
+        out PINA, r20
+        in r9, USIDR
+        in r10, USIDR
+        sbic USISR, 0
+        inc r23
+        sbic USISR, 0
+        inc r23
+        sbic USISR, 1
+        inc r23
+    wait:
+        sbrs r21, 0
+        rjmp wait
+        out TCCR0B, r24
+        in r11, USIDR
+        sbic USISR, 0
+        inc r23
+        in r13, USIDR
+        in r14, USIBR
+        cli
+    halt:
+        rjmp halt
+    overflow:
+        ldi r21, 1
+        in r15, TCNT0
+        in r22, USIDR
+        out USISR, r20
+        reti
+    "
+);
+
+/// The matches clock the USI at the cycle OCF0A rises, whether it was set or
+/// not.
+#[test]
+fn compare_matches_clock_the_usi_as_in_microchips_core() {
+    for ocr0a in [1, 2, 3, 4, 7, 12] {
+        let result = compare(MATCHES, &[(18, ocr0a)]);
+        result.unwrap_or_else(|why| panic!("OCR0A {ocr0a}: {why}"));
+    }
+}
+
+/// Read USIDR in a program that sets USICS1 and USICLK, and look at USICR.
+const USICLK_READ: &[u8] = avr_asm!(
+    mcu = "attiny84a",
+    "
+        ldi r16, 0x1A
+        out USICR, r16
+        in r0, USICR
+    halt:
+        rjmp halt
+    "
+);
+
+/// Section 14.5.1 has USICLK "read as zero". In Microchip's core it reads as 1
+/// once it selects the counter's clock.
+#[test]
+fn known_disagreement_usiclk_reads_as_zero() {
+    let why = compare(USICLK_READ, &[]).unwrap_err();
+    assert!(why.contains("r: [18,") && why.contains("r: [1a,"), "{why}");
+}
+
+/// Overflow the counter, read USIBR, and read USISR without USISIF.
+const BUFFER_READ: &[u8] = avr_asm!(
+    mcu = "attiny84a",
+    "
+        ldi r16, 0x0F
+        out USISR, r16
+        ldi r16, 1 << 1
+        out USICR, r16
+        in r0, USIBR
+        in r16, USISR
+        andi r16, 0x7F
+    halt:
+        rjmp halt
+    "
+);
+
+/// Section 14.5.2: USIOIF "will only be cleared if a one is written to the
+/// USIOIF bit". In Microchip's core a read of USIBR clears it too.
+#[test]
+fn known_disagreement_a_read_of_usibr_leaves_usioif_set() {
+    let why = compare(BUFFER_READ, &[]).unwrap_err();
+    assert!(why.contains("step 6 disagrees"), "{why}");
+}

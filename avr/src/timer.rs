@@ -489,6 +489,18 @@ impl Counts {
     }
 }
 
+/// What a timer's compare matches A clock, such as the USI.
+#[derive(Clone, Copy, Debug)]
+struct Matches {
+    /// The net that changes at each match, and the one that is high while
+    /// something counts them.
+    wired: Trigger,
+    /// Whether the first net is high.
+    high: bool,
+    /// The edge of the next match, as of when the timer last looked.
+    next: Option<u64>,
+}
+
 /// The counting part of a Timer/Counter of either width: the counter, its
 /// clock, its interrupt flags, its compare outputs and its external clock.
 #[derive(Clone, Debug)]
@@ -550,6 +562,8 @@ pub struct Timer {
     triggers: Vec<(u8, Trigger)>,
     /// The flags whose trigger is driven high.
     triggering: u8,
+    /// What counts the compare matches A, if anything can.
+    matches: Option<Matches>,
     /// The clock of an asynchronous timer, Timer/Counter2 with AS2 set, while
     /// it has one.
     pub tosc: Option<Tosc>,
@@ -617,6 +631,7 @@ impl Timer {
             tn_counts: VecDeque::new(),
             triggers: Vec::new(),
             triggering: 0,
+            matches: None,
             tosc: None,
             shown: None,
             frozen: None,
@@ -629,6 +644,32 @@ impl Timer {
     pub fn with_triggers(mut self, triggers: Vec<(u8, Trigger)>) -> Self {
         self.triggers = triggers;
         self
+    }
+
+    /// The timer with `matches`, what its compare matches A clock.
+    pub fn with_matches(mut self, matches: Option<Trigger>) -> Self {
+        self.matches = matches.map(|wired| Matches { wired, high: false, next: None });
+        self
+    }
+
+    /// The net that says whether something counts the compare matches A.
+    pub fn matches_selected(&self) -> Option<NetId> {
+        self.matches.map(|matches| matches.wired.selected)
+    }
+
+    /// Change the net of the compare matches A if one has come, and look for
+    /// the next while something counts them. The timer wakes at each.
+    ///
+    /// The timer must have caught up to `cx.cycle`.
+    pub fn matches_drive(&mut self, cx: &mut BusCx) {
+        let Some(Matches { wired, high, next }) = self.matches else { return };
+        let came = next.is_some_and(|at| at <= self.synced);
+        if came {
+            cx.drive(wired.driver, if high { Drive::Low } else { Drive::High });
+        }
+        let counted = cx.nets.level(wired.selected) == Level::High;
+        let next = counted.then(|| self.next_raise(u16::from(OCFA), cx)).flatten();
+        self.matches = Some(Matches { wired, high: high != came, next });
     }
 
     /// Whether the ADC follows `flag` and it is clear, so that its rise
@@ -1287,7 +1328,9 @@ impl Timer {
         let awaited =
             triggers.filter(|&flag| self.awaits_trigger(flag, cx)).fold(0, |all, f| all | f);
         let trigger = self.next_raise(u16::from(awaited), cx);
-        let mut wakes: Vec<u64> = pending.chain(upcoming).chain(output).chain(trigger).collect();
+        let matched = self.matches.and_then(|matches| matches.next);
+        let mut wakes: Vec<u64> =
+            pending.chain(upcoming).chain(output).chain(trigger).chain(matched).collect();
         // The edge detector has to see each change of Tn, unless it is one of a
         // clock whose edges it can count.
         if self.tn_clock(cx).is_none() {

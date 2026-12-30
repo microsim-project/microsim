@@ -28,7 +28,7 @@ use std::iter;
 use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::net::{
     Drive, DriverId, Electricals, InputId, Level, NetId, Nets, Thresholds,
 };
@@ -61,6 +61,11 @@ pub enum Takeover {
     /// override of AD7:0 by the external memory interface, DDOE, PVOE and
     /// PUOE all set, in DS40002211A table 13-4.
     Bus { enabled: NetId, value: NetId },
+    /// While `enabled` is high, an output pin only pulls low, while PORTx's bit
+    /// is clear or `value` is low, and the pin has no pull-up. DDRx still
+    /// decides whether it is an output. This is the two-wire mode of the USI,
+    /// in DS40002269A table 14-1. It comes before a [`Takeover::PortValue`].
+    OpenDrain { enabled: NetId, value: NetId },
 }
 
 impl Takeover {
@@ -71,7 +76,9 @@ impl Takeover {
             | Takeover::Input(net)
             | Takeover::PortValue(net)
             | Takeover::Detached { enabled: net, .. } => (net, None),
-            Takeover::Bus { enabled, value } => (enabled, Some(value)),
+            Takeover::Bus { enabled, value } | Takeover::OpenDrain { enabled, value } => {
+                (enabled, Some(value))
+            }
         };
         iter::once(first).chain(second)
     }
@@ -136,6 +143,12 @@ pub fn port(pins: Pins, base: u16) -> Port {
         unread,
     };
     Async::new(regs, move |cx| behaviour(cx, pins.clone()))
+}
+
+/// What a peripheral tells the port to toggle the bits `mask` of PORTx, as the
+/// USI does with USITC (DS40002269A section 14.5.1).
+pub(crate) fn toggle(mask: u8) -> Signal {
+    Signal { number: 0, data: [mask.into(), 0] }
 }
 
 /// When the input synchroniser captured the pins for a read in `cycle`:
@@ -262,6 +275,7 @@ impl Pins {
                 let mut output = ddr & (1 << bit) != 0;
                 let mut high = port & (1 << bit) != 0;
                 let mut taken = None;
+                let mut drain = None;
                 let mut unknown = false;
                 let mut pull_up = high && !disabled;
                 for &takeover in &self.takeovers[bit] {
@@ -278,6 +292,12 @@ impl Pins {
                                 _ => output = false,
                             }
                         }
+                        Takeover::OpenDrain { enabled, value }
+                            if nets.level(enabled) == Level::High =>
+                        {
+                            drain = Some(!high || nets.level(value) == Level::Low);
+                            pull_up = false;
+                        }
                         _ => {}
                     }
                 }
@@ -292,6 +312,9 @@ impl Pins {
                         },
                         _ => {}
                     }
+                }
+                if let Some(low) = drain {
+                    (output, high, unknown) = (output && low, false, false);
                 }
                 let drive = match (taken, output, if output { high } else { pull_up }) {
                     (Some(Level::High), ..) => Drive::High,
@@ -419,7 +442,13 @@ impl MemoryMapped for Regs {
 
 /// A write only changes the registers: the `async` function sees to the
 /// pins.
-impl Registers for Regs {}
+impl Registers for Regs {
+    /// See [`toggle`].
+    fn signal(&mut self, signal: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.port ^= signal.data[0] as u8 & self.mask;
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod tests {

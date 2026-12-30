@@ -183,6 +183,11 @@ fn the_models_have_the_attiny84as_vectors_and_pins() {
                 assert_eq!((*ain0, *ain1), (pin('A', 1), Some(pin('A', 2))));
                 assert_eq!(*aref, Some(pin('A', 0)));
             }
+            Model::Usi { vectors, data_in, data_out, usck, .. } => {
+                assert_eq!((vectors.start, vectors.overflow), (15, 16));
+                let pins = [data_in, data_out, usck].map(|pin| *pin);
+                assert_eq!(pins, [6, 5, 4].map(|bit| pin('A', bit)));
+            }
             Model::Spm { flash, .. } => {
                 assert_eq!((flash.page_words, flash.words), (32, 0x1000));
                 assert_eq!(flash.sections, Sections::One);
@@ -191,7 +196,7 @@ fn the_models_have_the_attiny84as_vectors_and_pins() {
         }
     }
     let expected =
-        ["EXINT", "EEPROM", "ADC", "TC0", "TC1", "WDT", "SYSTEM", "GPIOR", "SPM", "GTCCR"];
+        ["EXINT", "EEPROM", "ADC", "TC0", "TC1", "USI", "WDT", "SYSTEM", "GPIOR", "SPM", "GTCCR"];
     assert_eq!(names, expected);
 }
 
@@ -615,15 +620,11 @@ fn prtim0_stops_timer_0() {
     assert!(mcu.cpu.r[20] < 10, "{}", mcu.cpu.r[20]);
 }
 
-/// What has no model faults, naming the register: the USI and debugWIRE.
+/// What has no model faults, naming the register: debugWIRE.
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = board().build().unwrap();
     for (address, what) in [
-        (0x2D, "USICR"),
-        (0x2E, "USISR"),
-        (0x2F, "USIDR"),
-        (0x30, "USIBR"),
         (0x47, "DWDR"),
         // Chapter 22 has these reserved.
         (0x22, "a reserved I/O register"),

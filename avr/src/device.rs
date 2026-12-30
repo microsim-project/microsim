@@ -30,7 +30,7 @@ use crate::sleep::Mode;
 use crate::system::{self, Control, System};
 use crate::{
     adc, comparator, cpu, exint, gtccr, power, spi, spm, timer8, timer10, timer16, twi, usart, usb,
-    wdt, xmem,
+    usi, wdt, xmem,
 };
 
 /// The first data-space address after the CPU's registers r0 to r31.
@@ -385,6 +385,14 @@ pub(crate) enum Model {
         /// Whether it has GIMSK, and MCUCR the sense control of INT0.
         general: bool,
     },
+    Usi {
+        layout: Layout,
+        vectors: usi::Vectors,
+        /// The pins of DI, which is SDA too, of DO, and of USCK, which is SCL.
+        data_in: Pin,
+        data_out: Pin,
+        usck: Pin,
+    },
     Eeprom {
         layout: Layout,
         vector: u32,
@@ -528,7 +536,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 21] = [
+const MODELS: [(&str, Plan); 22] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
@@ -544,6 +552,7 @@ const MODELS: [(&str, Plan); 21] = [
     ("usart", usart_plan),
     ("spi", spi_plan),
     ("twi", twi_plan),
+    ("usi", usi_plan),
     ("wdt", wdt_plan),
     ("usb_device", usb_plan),
     ("usb_controller", usb_controller_plan),
@@ -897,6 +906,20 @@ fn spi_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let [ss, sck, mosi, miso] =
         ["SS", "SCK", "MOSI", "MISO"].map(|signal| planner.signal(peripheral, signal));
     let model = Model::Spi { layout, vector, ss: ss?, sck: sck?, mosi: mosi?, miso: miso? };
+    planner.add(name, addresses, model);
+    Ok(())
+}
+
+/// The USI, with its pins under the names of the three-wire mode.
+fn usi_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let (layout, addresses) = planner.layout(peripheral, name, &usi::REGISTERS)?;
+    let start = planner.vector(peripheral, "USI_STR")?;
+    let overflow = planner.vector(peripheral, "USI_OVF")?;
+    let [data_in, data_out, usck] =
+        ["DI", "DO", "USCK"].map(|signal| planner.signal(peripheral, signal));
+    let vectors = usi::Vectors { start, overflow };
+    let model = Model::Usi { layout, vectors, data_in: data_in?, data_out: data_out?, usck: usck? };
     planner.add(name, addresses, model);
     Ok(())
 }
