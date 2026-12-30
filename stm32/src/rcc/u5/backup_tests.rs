@@ -358,10 +358,9 @@ fn what_rcc_bdcr_does_not_model_is_refused() {
 fn rtcsel_stays_until_a_backup_domain_reset() {
     let mut mcu = unlocked(chip());
     bdcr_write(&mut mcu, RTCSEL_LSI).unwrap();
-    let what = "a change of RCC_BDCR's RTCSEL once set, which only a backup domain reset or a \
-                failure of the LSE allows";
     for value in [0, RTCSEL_LSE, RTCSEL] {
-        assert_eq!(bdcr_write(&mut mcu, value), refusal(what), "{value:#X}");
+        bdcr_write(&mut mcu, value).unwrap();
+        assert_eq!(read(&mut mcu, reg::BDCR), RTCSEL_LSI, "{value:#X}");
     }
     bdcr_write(&mut mcu, BDRST).unwrap();
     assert_eq!(read(&mut mcu, reg::BDCR), BDRST);

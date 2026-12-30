@@ -8,6 +8,10 @@
 //! regulator's voltage range and the flash's wait states limit HCLK: see
 //! [`crate::clocks::FlashLimits::U5`].
 //!
+//! The enable bit of the clock that is SYSCLK, and that of PLL1's source while
+//! PLL1 is, stay set as RCC_CR is written without them (sections 11.4.9 and
+//! 11.8.1).
+//!
 //! The MSI has four RC oscillators, each divided by 1 to 4, which makes sixteen
 //! ranges (section 11.4.3). MSIS and MSIK each take one: range 4, 4 MHz, until
 //! RCC_ICSCR1's MSIRGSEL is set, and then the one that register has. A range
@@ -1380,18 +1384,39 @@ impl Rcc {
         Ready { hsi16: Some(&self.hsi16), lse: None, msik: Some(&self.msik) }
     }
 
+    /// The enable bits in RCC_CR of SYSCLK's clock, and of PLL1's source while
+    /// it is PLL1's.
+    ///
+    /// "When a clock source is used directly or through the PLL as a system
+    /// clock, it is not possible to stop it" (section 11.4.9).
+    fn system_on(&self) -> u32 {
+        match self.tree.sws {
+            MSIS => MSISON,
+            HSI16 => HSION,
+            HSE => HSEON,
+            _ => {
+                PLL1ON
+                    | match self.tree.plls[0].cfgr & pll::SRC {
+                        FROM_MSIS => MSISON,
+                        FROM_HSI16 => HSION,
+                        FROM_HSE => HSEON,
+                        _ => 0,
+                    }
+            }
+        }
+    }
+
     /// Refuse a write of RCC_CR that clears `stops` if one of the clocks is in
     /// use.
     fn stops_check(&self, stops: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         if stops & HSEON != 0 {
             self.rtc_hse_check(cx)?;
         }
-        let clocks_system = |sw| self.sw == sw || self.tree.sws == sw;
         if [(MSISON, MSIS), (HSION, HSI16), (HSEON, HSE), (PLL1ON, PLL1)]
             .iter()
-            .any(|&(on, sw)| stops & on != 0 && clocks_system(sw))
+            .any(|&(on, sw)| stops & on != 0 && self.sw == sw)
         {
-            return refused("switching a clock off that is SYSCLK or is asked to be");
+            return refused("switching a clock off that is asked to be SYSCLK");
         }
         if stops & MSISON != 0 && self.feeds(FROM_MSIS, cx)
             || stops & HSION != 0 && self.feeds(FROM_HSI16, cx)
@@ -1471,7 +1496,8 @@ impl Rcc {
             return refused("a change of RCC_CR's HSEBYP or HSEEXT while HSEON is set");
         }
         // CSSON "is set only and is cleared by reset".
-        let value = self.msi_pll_check(value, cx)? | self.tree.cr & CSSON;
+        let kept = self.tree.cr & (CSSON | self.system_on());
+        let value = self.msi_pll_check(value | kept, cx)?;
         let now = cx.clock.time_of_edge(cx.cycle);
         let old = self.tree;
         let mut tree = Tree { cr: value & CR_KEPT, ..old };

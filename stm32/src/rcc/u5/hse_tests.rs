@@ -97,8 +97,8 @@ fn sysclk_runs_from_the_hse_once_it_is_ready() {
     pass(&mut mcu, Time::from_us(200));
     assert_eq!(read(&mut mcu, reg::CFGR1), HSE << 2 | HSE);
     assert_khz(&mut mcu, 12_000);
-    let what = "switching a clock off that is SYSCLK or is asked to be";
-    assert_eq!(write(&mut mcu, reg::CR, CR), refusal(what));
+    write(&mut mcu, reg::CR, CR).unwrap();
+    assert_eq!(read(&mut mcu, reg::CR) & (HSEON | HSERDY), HSEON | HSERDY);
 }
 
 /// RM0456 rev 7 section 11.8.9: PLL1SRC 11 selects the HSE. 16 MHz / 2 × 27 / 4
@@ -120,8 +120,9 @@ fn pll1_runs_from_the_hse() {
     assert_khz(&mut mcu, 54_000);
     // Section 11.8.1: HSEON "cannot be reset if the HSE oscillator is used
     // directly or indirectly as the system clock".
-    let what = "switching off the source of a PLL or the booster while it runs";
-    assert_eq!(write(&mut mcu, reg::CR, CR | PLL1ON), refusal(what));
+    write(&mut mcu, reg::CR, CR).unwrap();
+    assert_eq!(read(&mut mcu, reg::CR) & (HSEON | PLL1ON), HSEON | PLL1ON);
+    assert_khz(&mut mcu, 54_000);
 }
 
 #[test]

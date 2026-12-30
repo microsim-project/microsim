@@ -116,6 +116,21 @@ fn a_timer_of_the_u545_runs_at_twice_a_divided_pclk1() {
     }
 }
 
+/// RM0456 rev 7 section 11.4.24: without its clock, "read or write accesses to
+/// the peripheral registers are not supported". Embassy reads the counter of
+/// its time driver so, for a timestamp before it starts, and takes the 0.
+#[test]
+fn a_register_of_a_timer_of_the_u545_that_holds_0_reads_so_without_its_clock() {
+    let mut mcu = chip();
+    let what = "a timer with its clock disabled in RCC";
+    for (timer, name) in [(TIM5, "TIM5"), (TIM1, "TIM1"), (TIM6, "TIM6"), (TIM16, "TIM16")] {
+        assert_eq!(mcu.read(timer.base + reg::CNT, Size::Word), Ok(0));
+        let arr = mcu.read(timer.base + reg::ARR, Size::Word);
+        assert_eq!(arr, refusal_of(name, what), "it holds its reset value");
+        assert_eq!(mcu.write(timer.base + reg::CNT, Size::Word, 0), refusal_of(name, what));
+    }
+}
+
 /// RM0456 rev 7 section 57.4: "The peripheral registers can be accessed by
 /// half-words (16-bit) or words (32-bit)." The bridge copies a half word into
 /// bits 31:16 (section 2.1.12), of which ARR has none without dithering: "The

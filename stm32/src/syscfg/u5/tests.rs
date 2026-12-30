@@ -15,6 +15,7 @@ use crate::stm32u545::Standalone;
 const SYSCFG: u32 = 0x4600_0400;
 /// Section 11.8.36: SYSCFGEN is bit 1.
 const APB3ENR: u32 = 0x4602_0CA8;
+const APB3RSTR: u32 = 0x4602_0C80;
 
 /// The chip with SYSCFG clocked.
 fn with_syscfg() -> Standalone {
@@ -237,4 +238,29 @@ fn a_reset_withdraws_the_fpu_interrupt() {
     mcu.write(APB3ENR, Size::Word, 1 << 1).unwrap();
     assert_eq!(read(&mut mcu, FPUIMR), FPUIMR_RESET);
     assert_eq!(*mcu.chip.io.interrupts(mcu.cycles()), Lines::default());
+}
+
+/// RM0456 rev 7 section 11.8.28: SYSCFGRST in RCC_APB3RSTR. Embassy resets
+/// SYSCFG so as it starts. FPSCR's flags, and with them the request, are the
+/// core's.
+#[test]
+fn a_reset_of_syscfg_alone_puts_back_its_registers() {
+    let mut mcu = dividing_by_zero(FPUIMR_RESET & !(1 << 1));
+    for (offset, value) in [(CFGR1, 0b11 << 8), (CCCSR, 0), (CCCR, 0)] {
+        write(&mut mcu, offset, value).unwrap();
+    }
+    let nets = mcu.nets();
+    let boosten = nets.find(BOOSTEN).unwrap();
+    assert_eq!(nets.level(boosten), Level::High);
+    for value in [1 << 1, 0] {
+        mcu.write(APB3RSTR, Size::Word, value).unwrap();
+    }
+    assert_eq!([CFGR1, FPUIMR, CCCSR, CCCR].map(|at| read(&mut mcu, at)), [0, 0x1F, 0xA, 0x7878]);
+    assert_eq!(mcu.nets().level(boosten), Level::Low);
+    assert_eq!(*mcu.chip.io.interrupts(mcu.cycles()), Lines::line(95));
+    write(&mut mcu, CFGR2, 1).unwrap();
+    let what = "a reset of SYSCFG alone with a lock of SYSCFG_CFGR2 set";
+    mcu.write(APB3RSTR, Size::Word, 1 << 1).unwrap();
+    let soon = mcu.sim.now() + Time::from_us(1);
+    assert_eq!(mcu.advance_to(soon), refusal(what));
 }

@@ -315,6 +315,18 @@ impl Peripheral for Syscfg {
         self.cfgr1_drive(cx);
         Ok(())
     }
+
+    /// RCC's SYSCFGRST puts back the registers. FPSCR keeps its flags.
+    // TODO: measure on hardware whether it clears the locks of SYSCFG_CFGR2.
+    // Section 15.3.6 has them "cleared only by a system reset".
+    fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.setup.cfgr2 != 0 {
+            return refused("a reset of SYSCFG alone with a lock of SYSCFG_CFGR2 set");
+        }
+        self.setup = RESET;
+        self.cfgr1_drive(cx);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -319,6 +319,65 @@ fn asv_and_usv_are_kept_until_a_reset() {
     assert_eq!(read(&mut mcu, reg::SVMCR), 0);
 }
 
+/// RM0456 rev 7 section 10.10.16: a ready flag is set while its supply is
+/// "equal or above the threshold", for which DS14216 rev 5 table 35 has 1.15 to
+/// 1.28 V (VUVM), 1.58 to 1.75 V (VAVM1) and 1.73 to 1.95 V (VAVM2). Embassy
+/// waits for VDDA1RDY as it starts.
+#[test]
+fn a_monitor_says_whether_its_supply_is_there() {
+    let mut mcu = chip();
+    let monitors = UVMEN | AVM1EN | AVM2EN;
+    let ready = |mcu: &mut Standalone| read(mcu, reg::SVMSR) & (monitors | IO2VMEN);
+    mcu.volts_set(3.3);
+    pass(&mut mcu, 1);
+    assert_eq!(ready(&mut mcu), 0);
+    for enabled in [UVMEN, AVM1EN, AVM2EN, monitors] {
+        write(&mut mcu, reg::SVMCR, enabled).unwrap();
+        assert_eq!(read(&mut mcu, reg::SVMCR), enabled);
+        assert_eq!(ready(&mut mcu), enabled);
+    }
+    write(&mut mcu, reg::SVMCR, 0).unwrap();
+    assert_eq!(ready(&mut mcu), 0);
+}
+
+/// The limits of the thresholds, on a board that gives VDDA apart from VDD.
+#[test]
+fn a_monitor_of_vdda_follows_its_threshold() {
+    let limits = |least, most| {
+        format!("VDDA within the limits of {least}, {most} V, as its monitor is read")
+    };
+    for (enabled, mv, expected) in [
+        (AVM1EN, 1_570, Ok(0)),
+        (AVM1EN, 1_590, Err(limits("VAVM1", "1.58 to 1.75"))),
+        (AVM1EN, 1_740, Err(limits("VAVM1", "1.58 to 1.75"))),
+        (AVM1EN, 1_760, Ok(AVM1EN)),
+        (AVM2EN, 1_720, Ok(0)),
+        (AVM2EN, 1_740, Err(limits("VAVM2", "1.73 to 1.95"))),
+        (AVM2EN, 1_940, Err(limits("VAVM2", "1.73 to 1.95"))),
+        (AVM2EN, 1_960, Ok(AVM2EN)),
+    ] {
+        // Pin 13 of the LQFP64 is VDDA.
+        let config = Config::new(device()).params(Param::Typical).skip_start_up();
+        let mut mcu = Standalone::wired(config, |sim, rails, chip| {
+            let vdda = sim.net_add("VDDA");
+            sim.source_add(vdda, rails.gnd, f64::from(mv) / 1000.0);
+            chip.supply("13", vdda)
+        })
+        .unwrap();
+        mcu.load(&elf_parse(SPIN, EM_ARM).unwrap()).unwrap();
+        mcu.write(RCC_AHB3ENR, Size::Word, PWREN).unwrap();
+        write(&mut mcu, reg::SVMCR, enabled).unwrap();
+        let status = mcu.read(PWR + reg::SVMSR, Size::Word);
+        match expected {
+            Ok(ready) => assert_eq!(status.unwrap() & (0b1111 << 24), ready, "{mv} mV"),
+            Err(what) => {
+                let fault = status.unwrap_err().to_string();
+                assert!(fault.contains(&what), "{mv} mV: {fault}");
+            }
+        }
+    }
+}
+
 #[test]
 fn what_pwr_does_not_model_is_refused() {
     for (offset, value, what) in [
@@ -334,9 +393,14 @@ fn what_pwr_does_not_model_is_refused() {
         (reg::VOSR, BOOSTEN, "the booster in voltage range 3 or 4 (PWR_VOSR BOOSTEN)"),
         (reg::VOSR, 1 << 19, "setting a reserved bit of PWR_VOSR"),
         (reg::SVMCR, 1 << 4, "the PVD (PWR_SVMCR PVDE and PVDLS)"),
-        (reg::SVMCR, 1 << 24, "a monitor of VDDUSB, VDDIO2 or VDDA (PWR_SVMCR)"),
-        (reg::SVMCR, 1 << 27, "a monitor of VDDUSB, VDDIO2 or VDDA (PWR_SVMCR)"),
+        (reg::SVMCR, IO2VMEN, "the monitor of VDDIO2, which the LQFP64 does not have (IO2VMEN)"),
         (reg::SVMCR, 1 << 31, "setting a reserved bit of PWR_SVMCR"),
+        (reg::BDCR1, 1, "the backup SRAM, kept in Standby mode (PWR_BDCR1 BREN)"),
+        (reg::BDCR1, 1 << 4, "the monitoring of the backup domain (PWR_BDCR1 MONEN)"),
+        (reg::BDCR1, 1 << 1, "setting a reserved bit of PWR_BDCR1"),
+        (reg::BDCR2, 1 << 0, "charging the battery on VBAT (PWR_BDCR2 VBE and VBRS)"),
+        (reg::BDCR2, 1 << 1, "charging the battery on VBAT (PWR_BDCR2 VBE and VBRS)"),
+        (reg::BDCR2, 1 << 2, "setting a reserved bit of PWR_BDCR2"),
         (reg::DBPR, 2, "setting a reserved bit of PWR_DBPR"),
         (reg::PRIVCFGR, NSPRIV, "privileged access only to PWR (PWR_PRIVCFGR NSPRIV)"),
         (reg::PRIVCFGR, 4, "setting a reserved bit of PWR_PRIVCFGR"),

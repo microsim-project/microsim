@@ -42,6 +42,14 @@
 //! peripherals, and [`USV_SET`] the USB. IO2SV does the same for PG2 to PG15,
 //! on VDDIO2, which the LQFP64 does not have. It is kept.
 //!
+//! UVMEN, AVM1EN and AVM2EN switch on the monitors of VDDUSB, which is on VDD's
+//! net, and of VDDA (section 10.6.3). VDDUSBRDY, VDDA1RDY and VDDA2RDY then say
+//! whether the supply is there, and read 0 without their monitor. A voltage
+//! within the limits of a threshold, or an unknown one, is a fault as
+//! PWR_SVMSR is read.
+// TODO: measure on hardware the "wake-up time" of a monitor (section 10.6.3),
+// which DS14216 rev 5 table 35 does not have. The model's is ready at once.
+//!
 //! PWR_WUCR1 to PWR_WUCR3 select and enable the wake-up events, whose flags
 //! PWR_WUSR has: see [`wake_up`]. While LPMS selects Stop 3 mode, a flag there
 //! requests the interrupt PWR_S3WU (table 110).
@@ -57,14 +65,16 @@
 //!
 //! Not modelled, and a fault: the booster in ranges 3 and 4, a new range or
 //! regulator while the last change goes on, switching off the power of an SRAM,
-//! privileged access only (NSPRIV), the PVD and the monitors of
-//! the other supplies, the ICACHE's SRAM switched off in Stop mode (ICRAMPDS),
-//! reserved bits, accesses with the clock disabled in RCC, byte and half-word
-//! accesses, of which section 10.10 says nothing, and the other registers, for
-//! the backup domain's supply and the UCPD.
-// TODO: accesses to PWR_CR1, PWR_CR3, PWR_WUCR1 to PWR_WUCR3, PWR_WUSR,
-// PWR_WUSCR, PWR_APCR and the pull registers take 14 AHB cycles more (sections
-// 10.10.1, 10.10.3, 10.10.6 to 10.10.8 and 10.10.18 to 10.10.40). The model has
+//! privileged access only (NSPRIV), the PVD, the monitor of
+//! VDDIO2, the ICACHE's SRAM switched off in Stop mode (ICRAMPDS),
+//! the backup SRAM (BREN), the monitoring of the backup domain (MONEN) and
+//! charging VBAT (PWR_BDCR2), reserved bits, accesses with the clock disabled
+//! in RCC, byte and half-word accesses, of which section 10.10 says nothing,
+//! and the other registers.
+// TODO: accesses to PWR_CR1, PWR_CR3, PWR_WUCR1 to PWR_WUCR3, PWR_BDCR1,
+// PWR_BDCR2, PWR_WUSR, PWR_WUSCR, PWR_APCR and the pull registers take 14 AHB
+// cycles more (sections 10.10.1, 10.10.3, 10.10.6 to 10.10.10 and 10.10.18 to
+// 10.10.40). The model has
 // none of them.
 
 use std::cmp::Ordering;
@@ -72,7 +82,7 @@ use std::task::Waker;
 
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Electrical};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use self::wake_up::WakeUp;
@@ -98,6 +108,8 @@ mod reg {
     pub const WUCR1: u32 = 0x14;
     pub const WUCR2: u32 = 0x18;
     pub const WUCR3: u32 = 0x1C;
+    pub const BDCR1: u32 = 0x20;
+    pub const BDCR2: u32 = 0x24;
     pub const DBPR: u32 = 0x28;
     pub const SECCFGR: u32 = 0x30;
     pub const PRIVCFGR: u32 = 0x34;
@@ -145,8 +157,12 @@ const BOOSTEN: u32 = 1 << 18;
 // PWR_SVMCR, section 10.10.5.
 /// PVDE and PVDLS.
 const PVD: u32 = 0b1111 << 4;
-/// UVMEN, IO2VMEN, AVM1EN and AVM2EN.
-const MONITORS: u32 = 0b1111 << 24;
+/// The enable bits of the monitors. PWR_SVMSR has the ready flag of each at the
+/// same place.
+const UVMEN: u32 = 1 << 24;
+const IO2VMEN: u32 = 1 << 25;
+const AVM1EN: u32 = 1 << 26;
+const AVM2EN: u32 = 1 << 27;
 const USV: u32 = 1 << 28;
 const IO2SV: u32 = 1 << 29;
 const ASV: u32 = 1 << 30;
@@ -154,6 +170,14 @@ const ASV: u32 = 1 << 30;
 pub const ASV_SET: &str = "PWR_ASV";
 /// The signal that is high while USV is set.
 pub const USV_SET: &str = "PWR_USV";
+
+// PWR_BDCR1, section 10.10.9.
+const BREN: u32 = 1 << 0;
+const MONEN: u32 = 1 << 4;
+
+// PWR_BDCR2, section 10.10.10.
+const VBE: u32 = 1 << 0;
+const VBRS: u32 = 1 << 1;
 
 // PWR_DBPR, section 10.10.11.
 const DBP: u32 = 1 << 0;
@@ -193,6 +217,8 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR3", offset: reg::CR3, reset: Some(0) },
     ModelledRegister { name: "VOSR", offset: reg::VOSR, reset: Some(VOSRDY) },
     ModelledRegister { name: "SVMCR", offset: reg::SVMCR, reset: Some(0) },
+    ModelledRegister { name: "BDCR1", offset: reg::BDCR1, reset: Some(0) },
+    ModelledRegister { name: "BDCR2", offset: reg::BDCR2, reset: Some(0) },
     ModelledRegister { name: "DBPR", offset: reg::DBPR, reset: Some(0) },
     ModelledRegister { name: "SECCFGR", offset: reg::SECCFGR, reset: Some(0) },
     ModelledRegister { name: "PRIVCFGR", offset: reg::PRIVCFGR, reset: Some(0) },
@@ -319,6 +345,7 @@ pub struct Pwr {
     cr1: u32,
     cr2: u32,
     svmcr: u32,
+    monitors: [Monitor; 3],
     vos: u32,
     /// REGSEL: the SMPS is selected.
     smps: bool,
@@ -378,6 +405,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         cr1: 0,
         cr2: 0,
         svmcr: 0,
+        monitors: Monitor::all(cx),
         vos: 0,
         smps: false,
         regulator_at: Time::ZERO,
@@ -436,6 +464,65 @@ fn boosten_check(booster: &Booster, range: usize) -> Result<(), PeripheralFault>
             "a booster clock outside 4 to 16 MHz (RCC_PLL1CFGR PLL1MBOOST, RM0456 rev 7 section \
              10.5.4)",
         ),
+    }
+}
+
+/// A monitor of a supply, section 10.6.3.
+struct Monitor {
+    /// Its bit in PWR_SVMCR and PWR_SVMSR.
+    bit: u32,
+    /// Its supply and the ground, if the board has rails.
+    supply: Option<(NetId, NetId)>,
+    /// The lowest and the highest limit of its threshold, falling or rising, in
+    /// volts: DS14216 rev 5 table 35.
+    threshold: [f64; 2],
+    /// What it refuses without a known voltage, and with one at the threshold.
+    unknown: &'static str,
+    unsure: &'static str,
+}
+
+impl Monitor {
+    fn all(cx: &Context) -> [Monitor; 3] {
+        let rails = cx.sim.rails(cx.sim.component());
+        let vddusb = rails.map(|rails| (rails.vcc, rails.gnd));
+        let vdda = rails.map(|rails| (cx.vdda.unwrap_or(rails.vcc), rails.gnd));
+        [
+            Monitor {
+                bit: UVMEN,
+                supply: vddusb,
+                threshold: [1.15, 1.28],
+                unknown: "the monitor of VDDUSB with no voltage known for it",
+                unsure: "VDDUSB within the limits of VUVM, 1.15 to 1.28 V, as its monitor is read",
+            },
+            Monitor {
+                bit: AVM1EN,
+                supply: vdda,
+                threshold: [1.58, 1.75],
+                unknown: "monitor 1 of VDDA with no voltage known for it",
+                unsure: "VDDA within the limits of VAVM1, 1.58 to 1.75 V, as its monitor is read",
+            },
+            Monitor {
+                bit: AVM2EN,
+                supply: vdda,
+                threshold: [1.73, 1.95],
+                unknown: "monitor 2 of VDDA with no voltage known for it",
+                unsure: "VDDA within the limits of VAVM2, 1.73 to 1.95 V, as its monitor is read",
+            },
+        ]
+    }
+
+    /// The ready flag, with PWR_SVMCR at `svmcr`.
+    fn ready(&self, svmcr: u32, cx: &BusCx) -> Result<u32, PeripheralFault> {
+        if svmcr & self.bit == 0 {
+            return Ok(0);
+        }
+        let [low, high] = self.threshold;
+        match self.supply.and_then(|(supply, gnd)| cx.nets.voltage(supply, gnd)) {
+            None => refused(self.unknown),
+            Some(volts) if volts < low => Ok(0),
+            Some(volts) if volts > high => Ok(self.bit),
+            Some(_) => Err(PeripheralFault::Undefined { what: self.unsure }),
+        }
     }
 }
 
@@ -530,10 +617,10 @@ impl Pwr {
         if value & PVD != 0 {
             return refused("the PVD (PWR_SVMCR PVDE and PVDLS)");
         }
-        if value & MONITORS != 0 {
-            return refused("a monitor of VDDUSB, VDDIO2 or VDDA (PWR_SVMCR)");
+        if value & IO2VMEN != 0 {
+            return refused("the monitor of VDDIO2, which the LQFP64 does not have (IO2VMEN)");
         }
-        if value & !(ASV | IO2SV | USV) != 0 {
+        if value & !(UVMEN | AVM1EN | AVM2EN | ASV | IO2SV | USV) != 0 {
             return refused("setting a reserved bit of PWR_SVMCR");
         }
         self.svmcr = value;
@@ -627,7 +714,10 @@ impl MemoryMapped for Pwr {
             reg::DBPR => flag(DBP, shared.dbp),
             reg::SVMSR => {
                 let smps = self.smps != self.changes_regulator(now);
-                self.vos | flag(ACTVOSRDY, ready) | flag(REGS, smps)
+                let status = self.vos | flag(ACTVOSRDY, ready) | flag(REGS, smps);
+                self.monitors.iter().try_fold(status, |status, monitor| {
+                    Ok::<_, PeripheralFault>(status | monitor.ready(self.svmcr, cx)?)
+                })?
             }
             reg::SR => flag(STOPF, self.stopf) | flag(SBF, self.sbf),
             reg::WUCR1 => self.wake_up.enabled,
@@ -636,7 +726,8 @@ impl MemoryMapped for Pwr {
             reg::WUSR => self.wake_up.status(cx),
             reg::APCR => flag(APC, self.apc),
             reg::PUCRA..=reg::PDCRJ => self.pulls.value(offset - reg::PUCRA),
-            // PWR_SECCFGR and PWR_PRIVCFGR, and PWR_WUSCR.
+            // PWR_BDCR1 and PWR_BDCR2, PWR_SECCFGR and PWR_PRIVCFGR, and
+            // PWR_WUSCR.
             _ => 0,
         })
     }
@@ -658,6 +749,17 @@ impl MemoryMapped for Pwr {
             reg::CR3 => self.cr3_write(value, cx),
             reg::SVMCR => self.svmcr_write(value, cx),
             reg::VOSR => self.vosr_write(value, cx),
+            reg::BDCR1 if value & BREN != 0 => {
+                refused("the backup SRAM, kept in Standby mode (PWR_BDCR1 BREN)")
+            }
+            reg::BDCR1 if value & MONEN != 0 => {
+                refused("the monitoring of the backup domain (PWR_BDCR1 MONEN)")
+            }
+            reg::BDCR1 if value != 0 => refused("setting a reserved bit of PWR_BDCR1"),
+            reg::BDCR2 if value & (VBE | VBRS) != 0 => {
+                refused("charging the battery on VBAT (PWR_BDCR2 VBE and VBRS)")
+            }
+            reg::BDCR2 if value != 0 => refused("setting a reserved bit of PWR_BDCR2"),
             reg::DBPR if value & !DBP != 0 => refused("setting a reserved bit of PWR_DBPR"),
             reg::DBPR => {
                 cx.shared_mut::<Shared>().dbp = value & DBP != 0;

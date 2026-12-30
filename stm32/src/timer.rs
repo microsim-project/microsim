@@ -1040,7 +1040,8 @@ pub struct Capabilities {
     /// TIM3 let it.
     pub core_dmar: bool,
     /// Whether a register that holds 0 can be read with the clock off in RCC,
-    /// as firmware for the PY32 does.
+    /// as firmware for the PY32 does, and Embassy's for the STM32U5: a
+    /// timestamp before `init` reads the counter of its time driver.
     pub without_clock: bool,
     /// How many interrupt lines it has.
     pub interrupts: usize,

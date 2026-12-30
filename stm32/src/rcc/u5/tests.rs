@@ -224,18 +224,20 @@ fn a_clock_faster_than_the_flash_allows_is_refused() {
 /// RM0456 rev 7 section 11.4.9: "When a clock source is used directly or
 /// through the PLL as a system clock, it is not possible to stop it."
 #[test]
-fn the_system_clock_may_not_be_switched_off() {
+fn the_system_clock_stays_on_as_its_bit_is_written_0() {
     let mut mcu = chip();
-    let what = "switching a clock off that is SYSCLK or is asked to be";
-    assert_eq!(write(&mut mcu, reg::CR, MSIKON), refusal(what));
+    write(&mut mcu, reg::CR, MSIKON).unwrap();
+    assert_eq!(read(&mut mcu, reg::CR), 0x35);
+    let what = "switching a clock off that is asked to be SYSCLK";
     one_wait_state(&mut mcu);
     write(&mut mcu, reg::CR, 0x35 | HSION).unwrap();
     write(&mut mcu, reg::CFGR1, HSI16).unwrap();
-    assert_eq!(write(&mut mcu, reg::CR, 0x35), refusal(what), "it is asked for");
+    assert_eq!(write(&mut mcu, reg::CR, 0x35), refusal(what));
     pass(&mut mcu, Time::from_us(4));
-    write(&mut mcu, reg::CR, HSION).unwrap();
+    write(&mut mcu, reg::CR, 0).unwrap();
     pass(&mut mcu, Time::from_us(4));
     assert_eq!(read(&mut mcu, reg::CR), HSION | HSIRDY);
+    assert_khz(&mut mcu, 16_000);
 }
 
 /// RM0456 rev 7 section 11.8.1: "Once the HSION bit is cleared, HSIRDY goes low

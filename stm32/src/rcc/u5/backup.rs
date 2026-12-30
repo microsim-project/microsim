@@ -241,7 +241,7 @@ impl Backup {
             // Whatever the write has for the bits that the reset clears.
             value = value & (LSESYSEN | LSCOEN | LSCOSEL) | BDRST;
         } else {
-            value = self.security_check(value, now)?;
+            value = self.security_check(self.rtcsel_keep(value), now)?;
             self.rtc_check(value, cx.shared::<Shared>())?;
             self.settings_check(value, now, cx.shared::<Shared>())?;
         }
@@ -386,16 +386,22 @@ impl Backup {
         }
     }
 
-    /// Refuse a `value` whose RTCCLK the model does not have, or that changes
-    /// RTCCLK where the manual or the RTC's model rules it out.
-    fn rtc_check(&self, value: u32, shared: &Shared) -> Result<(), PeripheralFault> {
-        let selected = self.bdcr & RTCSEL;
-        if selected != 0 && value & RTCSEL != selected && !self.failed {
-            return refused(
-                "a change of RCC_BDCR's RTCSEL once set, which only a backup domain reset or a \
-                 failure of the LSE allows",
-            );
+    /// `value` with RTCSEL as it is, if it is set.
+    ///
+    /// "Once the RTC and TAMP clock source has been selected, it cannot be
+    /// changed anymore" (section 11.8.49), but after a failure of the LSE.
+    /// Embassy writes 0 over it as it starts.
+    fn rtcsel_keep(&self, value: u32) -> u32 {
+        match self.bdcr & RTCSEL {
+            0 => value,
+            _ if self.failed => value,
+            selected => value & !RTCSEL | selected,
         }
+    }
+
+    /// Refuse a `value` that changes RTCCLK while the RTC or the TAMP counts
+    /// it.
+    fn rtc_check(&self, value: u32, shared: &Shared) -> Result<(), PeripheralFault> {
         let clock = rtc_clock(value);
         let changes = clock != rtc_clock(self.bdcr)
             || clock == Some(RtcClock::Lse) && (value ^ self.bdcr) & LSEON != 0;

@@ -22,6 +22,7 @@ pub const TIM6: Capabilities = Capabilities {
     misses_matches: false,
     generation: Generation::Second,
     // Sections 57.4.1 and 57.4.8.
+    without_clock: true,
     ..g0::TIM6
 };
 
@@ -86,6 +87,7 @@ pub const TIM2: Capabilities = Capabilities {
         INDEX_INPUT,
         (reg::AF2, u32::MAX, CLEAR_SELECTION),
     ],
+    without_clock: true,
     ..g0::TIM2
 };
 
@@ -233,6 +235,7 @@ pub const TIM15: Capabilities = Capabilities {
     generation: Generation::Second,
     // Sections 56.7.1, 56.7.3, 56.7.11 and 56.7.13 to 56.7.21.
     unmodelled: &[(reg::AF1, OTHER_BREAKS, BREAK_SOURCE), (reg::AF2, u32::MAX, CLEAR_SELECTION)],
+    without_clock: true,
     ..g0::TIM15
 };
 
@@ -267,6 +270,7 @@ pub const TIM16: Capabilities = Capabilities {
     generation: Generation::Second,
     // Sections 56.8.1, 56.8.11, 56.8.13 and 56.8.15 to 56.8.20.
     unmodelled: &[(reg::AF1, OTHER_BREAKS, BREAK_SOURCE), (reg::AF2, u32::MAX, CLEAR_SELECTION)],
+    without_clock: true,
     ..g0::TIM16
 };
 
@@ -382,6 +386,7 @@ pub const TIM1: Capabilities = Capabilities {
         (reg::AF2, OTHER_BREAKS, BREAK_SOURCE),
         (reg::AF2, OCRSEL, CLEAR_SELECTION),
     ],
+    without_clock: true,
     ..g0::TIM1
 };
 

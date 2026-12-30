@@ -199,12 +199,6 @@ fn pll1_and_its_source_stay_as_they_are_while_it_runs() {
     let settings = "a change of PLL1's settings while it is on (RM0456 rev 7 section 11.4.6)";
     let mut mcu = at_160_mhz();
     for (offset, value, what) in [
-        (reg::CR, CR, "switching a clock off that is SYSCLK or is asked to be"),
-        (
-            reg::CR,
-            MSIKON | PLL1ON,
-            "switching off the source of a PLL or the booster while it runs",
-        ),
         (
             reg::ICSCR1,
             0x5400_0000 | MSIRGSEL,
@@ -221,6 +215,9 @@ fn pll1_and_its_source_stay_as_they_are_while_it_runs() {
     ] {
         assert_eq!(write(&mut mcu, offset, value), refusal(what), "{offset:#x} {value:#x}");
     }
+    let cr = read(&mut mcu, reg::CR);
+    write(&mut mcu, reg::CR, MSIKON).unwrap();
+    assert_eq!(read(&mut mcu, reg::CR), cr, "MSISON and PLL1ON stay set");
     // The other outputs may change, and the fraction of 0 may be latched.
     write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | REN | PEN | FRACEN).unwrap();
     assert_khz(&mut mcu, 160_000);
