@@ -1526,5 +1526,6 @@ mod dma;
 mod i2c;
 mod iwdg;
 mod nrst;
+mod opamp;
 mod serial;
 mod spi;

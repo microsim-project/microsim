@@ -84,6 +84,9 @@ signals = [
   "COMP1_INP6",
   "COMP1_INM1",
   "COMP1_INM2",
+  "OPAMP1_VINP",
+  "OPAMP1_VINM",
+  "OPAMP1_VOUT",
   "WKUP1_0",
   "WKUP1_1",
   "WKUP1_2",
@@ -174,7 +177,7 @@ af.10 = "OCTOSPI1.NCS"
 af.13 = "RCC.AUDIOCLK"
 af.14 = "TIM2.ETR"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN5", "WKUP1_0"]
+functions = ["ADC1_IN5", "OPAMP1_VINP", "WKUP1_0"]
 checked = true
 
 [pad.PA1]
@@ -188,7 +191,7 @@ af.10 = "OCTOSPI1.DQS"
 af.11 = "LPGPIO1.P0"
 af.14 = "TIM15.CH1N"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN6", "WKUP3_1"]
+functions = ["ADC1_IN6", "OPAMP1_VINM", "WKUP3_1"]
 checked = true
 
 [pad.PA2]
@@ -212,7 +215,7 @@ af.11 = "LPGPIO1.P1"
 af.13 = "SAI1.MCLK_A"
 af.14 = "TIM15.CH2"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN8", "WKUP5_1"]
+functions = ["ADC1_IN8", "OPAMP1_VOUT", "WKUP5_1"]
 checked = true
 
 [pad.PA4]
@@ -2736,6 +2739,76 @@ type = "time"
 typical = "2 us"
 maximum = "7 us"
 conditions = "ultra-low-power mode, 200 mV step with 100 mV overdrive"
+checked = true
+
+# DS14216 rev 5 table 119: the op-amp's wake-up time from its off state.
+[parameter."tWAKEUP(N)"]
+type = "time"
+typical = "4 us"
+maximum = "10 us"
+conditions = "normal mode, CLOAD <= 50 pF, RLOAD >= 3.9 kOhm, follower"
+checked = true
+
+# DS14216 rev 5 table 119: the op-amp's wake-up time from its off state.
+[parameter."tWAKEUP(LP)"]
+type = "time"
+typical = "20 us"
+maximum = "40 us"
+conditions = "low-power mode, CLOAD <= 50 pF, RLOAD >= 20 kOhm, follower"
+checked = true
+
+# DS14216 rev 5 table 119: the op-amp's gain bandwidth product, GBW.
+[parameter."GBW(N)"]
+type = "frequency"
+minimum = "0.4 MHz"
+typical = "2 MHz"
+maximum = "3.1 MHz"
+conditions = "normal mode"
+checked = true
+
+# DS14216 rev 5 table 119: the op-amp's gain bandwidth product, GBW.
+[parameter."GBW(LP)"]
+type = "frequency"
+minimum = "0.23 MHz"
+typical = "0.5 MHz"
+maximum = "0.76 MHz"
+conditions = "low-power mode"
+checked = true
+
+# DS14216 rev 5 table 119: the op-amp's slew rate, SR, as the time for 1 V.
+[parameter."1/SR(N)"]
+type = "time"
+minimum = "312 ns"
+typical = "1000 ns"
+maximum = "2000 ns"
+conditions = "normal mode, standard speed"
+checked = true
+
+# DS14216 rev 5 table 119: the op-amp's slew rate, SR, as the time for 1 V.
+[parameter."1/SR(LP)"]
+type = "time"
+minimum = "1333 ns"
+typical = "4000 ns"
+maximum = "7143 ns"
+conditions = "low-power mode, standard speed"
+checked = true
+
+# DS14216 rev 5 table 119: the op-amp's slew rate, SR, as the time for 1 V.
+[parameter."1/SR(N,HS)"]
+type = "time"
+minimum = "179 ns"
+typical = "312 ns"
+maximum = "714 ns"
+conditions = "normal mode, high speed"
+checked = true
+
+# DS14216 rev 5 table 119: the op-amp's slew rate, SR, as the time for 1 V.
+[parameter."1/SR(LP,HS)"]
+type = "time"
+minimum = "667 ns"
+typical = "1220 ns"
+maximum = "2632 ns"
+conditions = "low-power mode, high speed"
 checked = true
 
 # DS14216 rev 5 table 115: the DAC's settling time, for a step of the whole

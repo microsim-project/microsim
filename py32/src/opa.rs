@@ -55,6 +55,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId
 use microsim_core::sim::{Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{Finding, PeripheralFault};
+use microsim_stm32::amplifier::Feedback;
 use microsim_stm32::gate::{Gate, Hold};
 use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
@@ -98,11 +99,6 @@ const HEADROOM: [i64; 2] = [100_000, 200_000];
 /// for a microvolt.
 const SLEW: f64 = 1.0 / 7.0;
 const F07X_SLEW: f64 = 1.0 / 8.0;
-
-/// The first step of an output, in microvolts, and the least that tells what a
-/// step does to the inputs.
-const PROBE: i64 = 10_000;
-const LEAST_STEP: i64 = 1_000;
 
 /// The output on its pin. The most current is ILOAD. DS does not give its
 /// resistance. Feedback makes up for that of a real one.
@@ -232,11 +228,8 @@ struct Amplifier {
     moving: Option<(Time, i64)>,
     /// The first cycle at which the inputs show what the output did.
     seen_at: u64,
-    /// The output when last looked at, and the voltage of the positive input
-    /// above the negative one with that, in volts.
-    seen: Option<(i64, f64)>,
-    /// How much that voltage moves with the output.
-    gain: Option<f64>,
+    /// What the output does to the inputs.
+    feedback: Feedback,
     /// What the output's nets were last driven to: inside, and on the pin.
     driven: [Option<Drive>; 2],
     /// What the crossings of [`Wiring::watch`] and of [`Wiring::supply`] watch
@@ -247,32 +240,8 @@ struct Amplifier {
 impl Amplifier {
     /// Forget what is known of the circuit, which changes at `cycle`.
     fn forget(&mut self, cycle: u64) {
-        (self.seen, self.gain) = (None, None);
+        self.feedback = Feedback::default();
         self.seen_at = cycle + 1;
-    }
-
-    /// Where the output goes from `volts`, with the positive input `above` the
-    /// negative one, within `lowest` and `highest`.
-    fn target(&mut self, volts: i64, above: f64, [lowest, highest]: [i64; 2]) -> i64 {
-        if let Some((before, was_above)) = self.seen
-            && (volts - before).abs() >= LEAST_STEP
-        {
-            self.gain = Some((above - was_above) / ((volts - before) as f64 * 1e-6));
-        }
-        self.seen = Some((volts, above));
-        let target = match self.gain {
-            Some(gain) if gain < -1e-6 => volts - (above / gain * 1e6).round() as i64,
-            _ if above.abs() < 1e-9 => volts,
-            Some(_) => {
-                if above > 0.0 {
-                    highest
-                } else {
-                    lowest
-                }
-            }
-            None => volts + if above > 0.0 { PROBE } else { -PROBE },
-        };
-        target.clamp(lowest, highest)
     }
 }
 
@@ -350,7 +319,7 @@ impl Regs {
             amplifier.forget(now);
             return Ok(None);
         };
-        let target = amplifier.target(volts, above, range);
+        let target = amplifier.feedback.target(volts, above, range);
         // What is left of a microvolt cannot be driven.
         if (target - volts).abs() <= 1 {
             return Ok(None);

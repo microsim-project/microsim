@@ -11,8 +11,8 @@ use microsim_desc::Chip;
 use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, adc, aes,
-    comp, cordic, crc, dac, dbg, dma, exti, flash, fmac, gpio, hash, i2c, icache, iwdg, lptim, pwr,
-    ramcfg, rcc, rng, rtc, spi, syscfg, tamp, timer, usart, vrefbuf, wwdg,
+    comp, cordic, crc, dac, dbg, dma, exti, flash, fmac, gpio, hash, i2c, icache, iwdg, lptim,
+    opamp, pwr, ramcfg, rcc, rng, rtc, spi, syscfg, tamp, timer, usart, vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -132,6 +132,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "i2c" => (i2c::u5_add, i2c::REGISTERS),
         "icache" => (icache::add, icache::REGISTERS),
         "iwdg" => (iwdg::u5::add, iwdg::REGISTERS),
+        "opamp" => (opamp::add, opamp::REGISTERS),
         "pwr" => (pwr::u5::add, pwr::u5::REGISTERS),
         "ramcfg" => (ramcfg::add, ramcfg::REGISTERS),
         "rcc" => (rcc::u5::add, rcc::u5::REGISTERS),

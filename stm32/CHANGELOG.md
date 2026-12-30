@@ -165,6 +165,10 @@ What changes for users of `microsim-stm32`.
   which are ETR of TIM1, TIM3 and TIM8 and a trigger of the GPDMA. A sampling of
   ADC1 holds ADC4 with VREFPROT, and without 0 in the prescalers of both is a
   finding, by the errata sheet.
+- STM32U545: OPAMP1, the operational amplifier, as a follower, with its
+  programmable gain or with a circuit outside, with its slew rate, bandwidth and
+  calibration. Its positive input can be the DAC. On the supply of the analog
+  switches that ES0587 rules out it is a finding.
 - STM32U545: the system memory has TS_CAL1, TS_CAL2 and VREFINT_CAL.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises

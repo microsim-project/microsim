@@ -74,6 +74,8 @@ pub mod adc;
 #[doc(hidden)]
 pub mod aes;
 #[doc(hidden)]
+pub mod amplifier;
+#[doc(hidden)]
 pub mod apb;
 #[doc(hidden)]
 pub mod bypass;
@@ -129,6 +131,8 @@ pub mod lsi;
 pub mod mco;
 #[doc(hidden)]
 pub mod memory_map;
+#[doc(hidden)]
+pub mod opamp;
 #[doc(hidden)]
 pub mod oscillator;
 #[doc(hidden)]
