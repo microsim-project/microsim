@@ -10,11 +10,11 @@
 //! zero after power-on.
 //!
 //! Of the peripherals, the CLOCK, the POWER, the NVMC, the UICR, the FICR, the
-//! GPIO, the GPIOTE, the TIMERs, the RTCs, the UART, the UARTEs, the TEMP, the
-//! PPI, the EGUs and the FPU's interrupt have a model, whose modules list what
-//! they leave out. The others are on the bus without one: touching a register
-//! stops the run with a fault that names it. The external flash that the QSPI
-//! maps at 0x1200_0000 is not there at all.
+//! GPIO, the GPIOTE, the TIMERs, the RTCs, the UART, the UARTEs, the SPIs, the
+//! SPIMs, the TEMP, the PPI, the EGUs and the FPU's interrupt have a model,
+//! whose modules list what they leave out. The others are on the bus without
+//! one: touching a register stops the run with a fault that names it. The
+//! external flash that the QSPI maps at 0x1200_0000 is not there at all.
 //!
 //! Firmware can bring contents for the UICR. The FICR has what production
 //! writes, some of which a test can choose with [`Config::ficr`].
@@ -63,11 +63,12 @@ use crate::nvmc::{self, Area, Nvmc};
 use crate::pads::{self, Pads};
 use crate::ppi::{self, Ppi};
 use crate::rtc::Rtc;
+use crate::serial::{self, Serial};
 use crate::temp::{COEFFICIENTS, Coefficients, Temp};
 use crate::timer::Timer;
 use crate::uarte::{self, Uarte};
 use crate::unmodelled::{Group, Unmodelled, groups};
-use crate::{Shared, reset};
+use crate::{Shared, reset, spim};
 
 /// An nRF52840 in a simulation.
 pub type Mcu = microsim_core::chip::Machine<v7m::Cpu>;
@@ -471,6 +472,19 @@ impl Parts<'_> {
         Ok(Temp::new(self.temperature.clone(), production, reset))
     }
 
+    /// Put the serial interfaces of `group` on the bus.
+    fn serial_add(&mut self, builder: &mut Builder<v7m::Config>, group: &Group) {
+        let kinds = group.kinds();
+        let mut block = Block::new(group, self.ppi, Serial::new(self.ram, &kinds));
+        if kinds.len() == 1 {
+            // Erratum 174 of SPIM3.
+            block = block.with_swapped([spim::ENDRX, spim::ENDTX]);
+        }
+        self.shared.events.silent.extend(block.silent());
+        let serial = Async::new(block, serial::run);
+        builder.peripheral(&group.name(), group.first, group.last, serial);
+    }
+
     /// Put the peripherals of `group` on the bus, with their model if they have
     /// one.
     fn peripheral_add(
@@ -520,6 +534,9 @@ impl Parts<'_> {
                 let uarte = Uarte::new(self.ram, group.kinds().len() == 2);
                 let uarte = Block::new(group, self.ppi, uarte);
                 builder.peripheral(&name, first, last, Async::new(uarte, uarte::run));
+            }
+            [.., "spim"] | [.., "spim", "spis"] | [.., "spim", "spis", "twi", "twim", "twis"] => {
+                self.serial_add(builder, group);
             }
             ["timer"] => {
                 let timer = Block::new(group, self.ppi, Timer::new(group.compares()));

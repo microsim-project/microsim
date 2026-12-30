@@ -5,6 +5,7 @@
 pub mod blueprint;
 mod clock;
 mod clock_power;
+mod easydma;
 mod egu;
 mod ficr;
 mod fpu;
@@ -19,6 +20,9 @@ mod power;
 mod ppi;
 mod reset;
 mod rtc;
+mod serial;
+mod spi;
+mod spim;
 mod temp;
 mod timer;
 mod uarte;

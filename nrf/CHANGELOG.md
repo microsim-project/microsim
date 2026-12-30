@@ -6,6 +6,6 @@ What changes for users of `microsim-nrf`.
 
 - nRF52840: runs firmware from the flash and the RAM on its Cortex-M4F, with the
   CLOCK, the POWER, the NVMC, the UICR, the FICR, the GPIO, the GPIOTE, the
-  TIMERs, the RTCs, the UART, the UARTEs, the TEMP, the PPI, the EGUs and the
-  FPU's interrupt. Touching any other peripheral is a fault that names it and
-  the register.
+  TIMERs, the RTCs, the UART, the UARTEs, the SPIs, the SPIMs, the TEMP, the
+  PPI, the EGUs and the FPU's interrupt. Touching any other peripheral is a
+  fault that names it and the register.

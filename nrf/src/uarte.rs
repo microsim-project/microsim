@@ -41,16 +41,16 @@
 
 use std::collections::VecDeque;
 
-use microsim_core::Finding;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, Reset, Size};
 use microsim_core::sim::net::{InputId, Level, NetId};
 use microsim_core::sim::{first, join};
 
 use crate::Shared;
+use crate::easydma::{Buffer, Channel, RXD as RXD_DMA, TXD as TXD_DMA};
 use crate::interface::{self, Block, Io, Model, Refused, Short};
 use crate::nvmc::Area;
-use crate::pads::{Use, pin_output, pin_release, pin_take};
+use crate::pads::{Use, input_read, pin_output, pin_release, pin_take};
 use crate::ppi::PERIOD;
 
 const STARTRX: u32 = 0x000;
@@ -77,12 +77,6 @@ const PSEL_END: u32 = PSEL + 4 * 4;
 const RXD: u32 = 0x518;
 const TXD: u32 = 0x51C;
 const BAUDRATE: u32 = 0x524;
-const RXD_PTR: u32 = 0x534;
-const RXD_MAXCNT: u32 = 0x538;
-const RXD_AMOUNT: u32 = 0x53C;
-const TXD_PTR: u32 = 0x544;
-const TXD_MAXCNT: u32 = 0x548;
-const TXD_AMOUNT: u32 = 0x54C;
 const CONFIG: u32 = 0x56C;
 
 /// ERRORSRC.
@@ -145,41 +139,6 @@ enum Mode {
     Off = 0,
     Uart = 4,
     Uarte = 8,
-}
-
-/// The buffer of an EasyDMA channel. The first `taken` bytes have been, or are
-/// being, transferred, and the first `done` have been.
-#[derive(Clone, Copy)]
-struct Buffer {
-    address: u32,
-    size: u32,
-    taken: u32,
-    done: u32,
-}
-
-/// The registers of an EasyDMA channel.
-#[derive(Clone, Copy, Default)]
-struct Channel {
-    ptr: u32,
-    maxcnt: u32,
-    amount: u32,
-}
-
-impl Channel {
-    /// The buffer of a transfer that starts, which must be in `ram`.
-    ///
-    /// "If the TXD.PTR and the RXD.PTR are not pointing to the Data RAM region,
-    /// an EasyDMA transfer may result in a HardFault or RAM corruption."
-    fn buffer(&self, (start, size): Area) -> Result<Buffer, Refused> {
-        let first = u64::from(self.ptr);
-        let ram = u64::from(start)..=u64::from(start) + u64::from(size);
-        if self.maxcnt != 0
-            && !(ram.contains(&first) && ram.contains(&(first + u64::from(self.maxcnt))))
-        {
-            return Err(Refused::Undefined("an EasyDMA buffer outside the RAM"));
-        }
-        Ok(Buffer { address: self.ptr, size: self.maxcnt, taken: 0, done: 0 })
-    }
 }
 
 #[derive(Clone, Default)]
@@ -330,14 +289,10 @@ impl Uarte {
             return Ok(true);
         }
         self.input_check(CTS_IN, bus)?;
-        let Some((net, input)) = self.input(CTS_IN, bus) else {
+        let Some(input) = self.input(CTS_IN, bus) else {
             return Err(Refused::Undefined("flow control without a pin for CTS"));
         };
-        let (since, reads) = bus.nets.reading_stretch_at(input, bus.time());
-        if let Some(finding) = Finding::unclear_input(reads, net, since, "a UART's CTS") {
-            bus.report(finding);
-        }
-        Ok(reads == Level::Low)
+        Ok(input_read(bus, input, "a UART's CTS") == Level::Low)
     }
 
     /// Drive RTS, which is active low.
@@ -583,12 +538,8 @@ impl Model for Uarte {
                 return Err(Refused::Undefined("a read of TXD, which can only be written"));
             }
             BAUDRATE => self.baudrate,
-            RXD_PTR => self.rxd.ptr,
-            RXD_MAXCNT => self.rxd.maxcnt,
-            RXD_AMOUNT => self.rxd.amount,
-            TXD_PTR => self.txd.ptr,
-            TXD_MAXCNT => self.txd.maxcnt,
-            TXD_AMOUNT => self.txd.amount,
+            RXD_DMA..TXD_DMA => self.rxd.read(offset - RXD_DMA)?,
+            TXD_DMA..CONFIG => self.txd.read(offset - TXD_DMA)?,
             CONFIG => self.config,
             _ => return Err(Refused::NoModel),
         })
@@ -619,16 +570,8 @@ impl Model for Uarte {
                 self.idle_check()?;
                 self.baudrate = value;
             }
-            RXD_PTR => self.rxd.ptr = value,
-            TXD_PTR => self.txd.ptr = value,
-            RXD_MAXCNT | TXD_MAXCNT if value > 0xFFFF => {
-                return Err(Refused::Undefined("a MAXCNT above 0xFFFF"));
-            }
-            RXD_MAXCNT => self.rxd.maxcnt = value,
-            TXD_MAXCNT => self.txd.maxcnt = value,
-            RXD_AMOUNT | TXD_AMOUNT => {
-                return Err(Refused::Undefined("a write of AMOUNT, which can only be read"));
-            }
+            RXD_DMA..TXD_DMA => self.rxd.write(offset - RXD_DMA, value)?,
+            TXD_DMA..CONFIG => self.txd.write(offset - TXD_DMA, value)?,
             CONFIG
                 if value & !(HWFC | PARITY | STOP) != 0
                     || ![0, PARITY].contains(&(value & PARITY)) =>
@@ -852,14 +795,8 @@ async fn listen(cx: &Uart) {
 }
 
 /// What RXD reads at the cycle being processed. Not clear is a finding.
-fn line_read(cx: &Uart, (net, input): (NetId, InputId)) -> Level {
-    cx.access(|_, bus| {
-        let (since, reads) = bus.nets.reading_stretch_at(input, bus.time());
-        if let Some(finding) = Finding::unclear_input(reads, net, since, "a UART's RXD") {
-            bus.report(finding);
-        }
-        reads
-    })
+fn line_read(cx: &Uart, line: (NetId, InputId)) -> Level {
+    cx.access(|_, bus| input_read(bus, line, "a UART's RXD"))
 }
 
 /// Receive frames until the receiver stops.

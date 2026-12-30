@@ -3,11 +3,13 @@
 use microsim_core::Fault;
 use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::peripheral::Size;
+use microsim_core::pin::{In, Out};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Level};
 use microsim_core::units::{Capacitance, Frequency};
 use microsim_loader::{EM_ARM, Segment, elf_parse};
 use microsim_nrf::nrf52840::{Config, Standalone, Stop, device};
+use microsim_parts::buffer::{Timing, buffer};
 
 pub fn chip() -> Standalone {
     Standalone::new(Config::new(device()).part("nRF52840-QIAA-F")).unwrap()
@@ -123,6 +125,35 @@ pub fn bench(mcu: &mut Standalone, pad: &str) -> DriverId {
 /// The level of `pad`.
 pub fn level(mcu: &Standalone, pad: &str) -> Level {
     mcu.sim.nets().level(mcu.pad(pad).unwrap())
+}
+
+/// The levels of `pads` in each of the next `cycles`, a character for each:
+/// `1`, `0`, or `?` for one that is not clear.
+pub fn trace<const N: usize>(mcu: &mut Standalone, pads: [&str; N], cycles: u64) -> [String; N] {
+    let start = mcu.cycles();
+    let mut levels = [(); N].map(|()| String::new());
+    for cycle in start..start + cycles {
+        until(mcu, cycle);
+        for (pad, levels) in pads.iter().zip(&mut levels) {
+            levels.push(match level(mcu, pad) {
+                Level::High => '1',
+                Level::Low => '0',
+                _ => '?',
+            });
+        }
+    }
+    levels
+}
+
+/// Put a buffer on the board that drives `to` with the level of `from`.
+pub fn wire(mcu: &mut Standalone, from: &str, to: &str) {
+    let [from, to] = [from, to].map(|pad| mcu.pad(pad).unwrap());
+    let rails = mcu.rails;
+    let mut board = mcu.sim.component_build("wire", None).on(rails);
+    let from = In::new(&board, from);
+    let output = Out::delayed(&mut board, to, Time::ZERO, Electrical::PLACEHOLDER);
+    let timing = Timing::same(Time::ZERO, Time::ZERO, Time::ZERO);
+    buffer(&mut board, from, [], |_| Some(true), output, timing);
 }
 
 /// Load the word `value` into the memory at `addr`, as a programmer does.

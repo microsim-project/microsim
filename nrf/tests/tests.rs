@@ -15,6 +15,8 @@ mod power;
 mod ppi;
 mod reset;
 mod rtc;
+mod spi;
+mod spim;
 mod temp;
 mod timer;
 mod uarte;

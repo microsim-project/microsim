@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim;
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Rails, Thresholds};
+use microsim_core::{Finding, sim};
 use microsim_desc::PadDrivers;
 
 use crate::Shared;
@@ -249,4 +249,18 @@ pub(crate) fn pin_release(bus: &mut BusCx, pin: usize, uses: Use) {
 /// Drive `pin`, which a peripheral took as an output, to a high level or not.
 pub(crate) fn pin_output(bus: &mut BusCx, pin: usize, high: bool) {
     pin_change(bus, pin, |pin| pin.output = Some(high));
+}
+
+/// What `input` of a pin reads at the time being processed. `what` names it if
+/// that is not clear, which is a finding.
+pub(crate) fn input_read(
+    bus: &mut BusCx,
+    (net, input): (NetId, InputId),
+    what: &'static str,
+) -> Level {
+    let (since, reads) = bus.nets.reading_stretch_at(input, bus.time());
+    if let Some(finding) = Finding::unclear_input(reads, net, since, what) {
+        bus.report(finding);
+    }
+    reads
 }

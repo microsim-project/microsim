@@ -192,6 +192,8 @@ struct Interface {
     events: u32,
     /// Those of them that the model never generates.
     silent: u32,
+    /// Two events whose connections to the PPI are swapped, if any are.
+    swapped: Option<[u32; 2]>,
     /// The bits that SHORTS has.
     shortcuts: u32,
     /// The events that were generated and not cleared since.
@@ -252,7 +254,12 @@ impl Io<'_, '_> {
                 self.interface.triggered.push_back(task);
             }
         }
-        event_tell(self.interface.ppi, self.interface.registers.base + event, self.bus);
+        let routed = match self.interface.swapped {
+            Some([one, other]) if one == event => other,
+            Some([one, other]) if other == event => one,
+            _ => event,
+        };
+        event_tell(self.interface.ppi, self.interface.registers.base + routed, self.bus);
     }
 
     /// Generate the event whose register is at `event` in a peripheral that has
@@ -297,6 +304,7 @@ impl<M: Model> Block<M> {
         let silent = M::silent().iter().fold(0, |bits, event| bits | event_bit(*event));
         let interface = Interface {
             silent,
+            swapped: None,
             ppi,
             irq: group.irq(),
             events,
@@ -309,6 +317,12 @@ impl<M: Model> Block<M> {
             requests: Requests::default(),
         };
         Block { interface, model }
+    }
+
+    /// It with the connections of `events` to the PPI swapped.
+    pub fn with_swapped(mut self, events: [u32; 2]) -> Block<M> {
+        self.interface.swapped = Some(events);
+        self
     }
 
     /// The addresses of the events that the model never generates.
