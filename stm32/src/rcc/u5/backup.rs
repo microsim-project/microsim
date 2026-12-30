@@ -34,8 +34,9 @@
 // TODO: measure on hardware when LSERDY rises with LSEBYP set, and whether
 // LSIRDY drops after three cycles of the LSI before or after LSIPREDIV's
 // divider. The model has LSERDY rise with the first rising edge.
-// TODO: ES0587 rev 6 section 2.2.1: on LQFP and UFQFPN packages, transitions on
-// PC13 may disturb the LSE from a crystal. The model does not report them.
+//!
+//! Transitions on PC13 may disturb the LSE from a crystal, which is a finding:
+//! see `pc13`.
 
 use std::ops::RangeInclusive;
 

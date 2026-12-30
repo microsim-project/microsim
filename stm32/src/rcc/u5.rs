@@ -147,6 +147,7 @@ use self::backup::{Backup, LSCOEN, LSEON, LSESYSEN};
 use self::css::Failures;
 use self::hse::Hse;
 use self::kernels::{Ccipr, Kernels, Ready, Source};
+use self::pc13::Pc13;
 use self::pll::{FRACEN, FROM_HSE, FROM_HSI16, FROM_MSIS, PLLS, Pll, of_pll};
 use super::lanes;
 use super::lsco::lsco_pin_give;
@@ -164,6 +165,7 @@ pub mod css;
 mod hse;
 pub mod kernels;
 pub mod outputs;
+mod pc13;
 pub mod pll;
 
 pub mod reg {
@@ -736,6 +738,7 @@ pub struct Rcc {
     /// When each PLL's PLLxFRACEN was last cleared.
     fracen_cleared: [Time; 3],
     backup: Backup,
+    pc13: Pc13,
     cier: u32,
     cifr: u32,
     /// When each enable of RCC_CIER was last set, in the order of [`FLAGS`].
@@ -813,6 +816,7 @@ impl Rcc {
             locks: ["tLOCK", "tLOCK(fractional)"].map(|symbol| cx.time(symbol)),
             fracen_cleared: [Time::ZERO; 3],
             backup: Backup::new(cx),
+            pc13: Pc13::new(chip, cx),
             cier: 0,
             cifr: 0,
             enabled_at: [Time::ZERO; FLAGS.len()],
@@ -2009,6 +2013,7 @@ impl Peripheral for Rcc {
         self.peripheral_clocks_follow(cx);
         self.hse.watch(self.tree.cr, self.waker.as_ref(), cx);
         self.backup.lse_watch(self.waker.as_ref(), cx);
+        self.pc13.check(self.backup.has_crystal(), self.waker.as_ref(), cx);
         self.flags_update(cx);
         self.failures_signal(cx);
         if self.is_stopped {
@@ -2115,6 +2120,8 @@ mod hse_tests;
 mod lse_css_tests;
 #[cfg(test)]
 pub mod msi_tests;
+#[cfg(test)]
+mod pc13_tests;
 #[cfg(test)]
 pub mod pll_tests;
 #[cfg(test)]

@@ -102,6 +102,11 @@ impl Backup {
         self.bdcr & LSEON != 0 && self.lse.is_some()
     }
 
+    /// Whether the LSE is on and runs from a crystal.
+    pub fn has_crystal(&self) -> bool {
+        self.is_running() && self.bypass.is_none()
+    }
+
     /// Have the chip poll RCC when what the LSE runs from changes.
     pub fn lse_watch(&self, waker: Option<&Waker>, cx: &mut BusCx) {
         let (true, Some(waker)) = (self.is_running(), waker) else { return };
