@@ -1,7 +1,7 @@
 #!/bin/sh
 # Rebuild the checked-in STM32U545 test firmware.
-# Needs arm-none-eabi-gcc with newlib, and TinyUSB, a submodule of the Pico SDK,
-# or in the folder that TINYUSB names.
+# Needs arm-none-eabi-gcc with newlib, rustup, and TinyUSB, a submodule of the
+# Pico SDK, or in the folder that TINYUSB names.
 set -eu
 cd "$(dirname "$0")"
 
@@ -13,6 +13,23 @@ LINK="-nostartfiles -nostdlib -T u545.ld"
 for name in blink echo; do
     $CC $LINK -o $name.elf $name.c
     $CC $LINK -DFAST -o $name-160mhz.elf $name.c
+done
+
+# Two programs with embassy-rs: one that uses the SPI, the I2C and a USART by
+# DMA, and a serial port over the USB. They hold no paths of this machine. The
+# crates that they link are under the Apache License 2.0, which LICENSE-APACHE of
+# this crate has, or the MIT licence, at your choice, but for cordyceps and void,
+# which have the licence in embassy/LICENSE-MIT.txt.
+target=../../../../target/u545-firmware
+flags="target.'thumbv8m.main-none-eabihf'.rustflags = [
+    '--remap-path-prefix=$(pwd)=/source',
+    '--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo',
+]"
+(cd embassy && cargo --config "$flags" build --release --locked \
+    --target thumbv8m.main-none-eabihf --target-dir "../$target")
+for name in buses usb_serial; do
+    arm-none-eabi-strip -o "embassy-$name.elf" \
+        "$target/thumbv8m.main-none-eabihf/release/$name"
 done
 
 # A serial port over the USB, with TinyUSB.

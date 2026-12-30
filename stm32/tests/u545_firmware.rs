@@ -1,16 +1,19 @@
 //! STM32U545 firmware blinking PA5 from SysTick, and echoing USART1 in upper
 //! case from interrupts, at the MSIS's 4 MHz and at 160 MHz from PLL1. And a
-//! serial port over USB. Rebuild the firmware with
+//! serial port over USB, with TinyUSB and with Embassy, whose drivers also use
+//! the SPI, the I2C and a USART by DMA. Rebuild the firmware with
 //! `tests/firmware/u545/build.sh`.
 
 use std::collections::BTreeMap;
 
+use microsim_core::FindingKind;
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
-use microsim_devices::usb::Host;
 use microsim_devices::usb::cdc::{AcmPort, LineCoding};
+use microsim_devices::usb::{Enumerated, Host};
 use microsim_loader::{EM_ARM, elf_parse};
+use microsim_parts::memory::{eeprom_24xx, w25q16jv};
 use microsim_proto::usb::Pins;
 use microsim_stm32::Param;
 use microsim_stm32::stm32u545::{Config, Standalone, device};
@@ -108,16 +111,9 @@ fn the_firmware_echoes_in_upper_case_at_160_mhz() {
     echoes("echo-160mhz.elf", 160_000_000, 1389);
 }
 
-/// Enumerate the serial port over USB of `firmware/u545/serial.c` and shout at
-/// it. The chip's HSI48 is at `hsi48`.
-///
-/// The firmware uses TinyUSB's driver for this USB, which others have written
-/// for the chip.
-fn shouts_over_usb(hsi48: Param) {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/u545/serial.elf");
-    let config = Config::new(device()).skip_start_up().params(Param::Typical);
-    let mut mcu = Standalone::new(config.param("fHSI48", hsi48).unwrap()).unwrap();
-    mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
+/// Enumerate the chip as a serial port over USB at `start`, and send it "Hello
+/// over USB! " ten times: what it is, and what comes back.
+fn serial_echo(mcu: &mut Standalone, start: Time) -> (Enumerated, Vec<u8>) {
     let pins = Pins { dp: mcu.pad("PA12").unwrap(), dm: mcu.pad("PA11").unwrap() };
     let mut socket = mcu.sim.component_build("J1", None).on(mcu.rails);
     // The model's levels take no side between two pulls, so the host has only
@@ -127,7 +123,7 @@ fn shouts_over_usb(hsi48: Param) {
     let mut host = Host::new(&mut socket, pins, "a USB host");
     let mut port = AcmPort::new(&mut socket, &host);
     let task = socket.spawn(move |cx| async move {
-        cx.until(Time::from_ms(5)).await;
+        cx.until(start).await;
         let device = host.enumerate(5).await.unwrap();
         port.open(&device, LineCoding::new(115_200)).await.unwrap();
         // Longer than a packet and TinyUSB's buffers.
@@ -138,13 +134,107 @@ fn shouts_over_usb(hsi48: Param) {
         (device, back)
     });
     assert_eq!(mcu.run_until(Time::from_ms(500)), Ok(Stop::Requested));
-    let (found, back) = mcu.sim.result_take(&task).expect("the script has ended");
+    mcu.sim.result_take(&task).expect("the script has ended")
+}
+
+/// Shout at the serial port of `firmware/u545/serial.c`. The chip's HSI48 is at
+/// `hsi48`.
+///
+/// The firmware uses TinyUSB's driver for this USB, which others have written
+/// for the chip.
+fn shouts_over_usb(hsi48: Param) {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/u545/serial.elf");
+    let config = Config::new(device()).skip_start_up().params(Param::Typical);
+    let mut mcu = Standalone::new(config.param("fHSI48", hsi48).unwrap()).unwrap();
+    mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
+    let (found, back) = serial_echo(&mut mcu, Time::from_ms(5));
     assert_eq!((found.device.vendor, found.device.product), (0xCAFE, 0x0545));
     let strings = [(1, "microsim"), (2, "STM32U545 serial port"), (3, "545")];
     let strings: BTreeMap<_, _> = strings.map(|(n, text)| (n, text.to_owned())).into();
     assert_eq!(found.strings, strings);
     assert_eq!(back, b"HELLO OVER USB! ".repeat(10));
     assert_eq!(mcu.sim.findings(), []);
+}
+
+/// The serial port of `firmware/u545/embassy`, whose driver others have written
+/// too.
+#[test]
+fn embassy_shouts_over_usb() {
+    let mut mcu = chip("embassy-usb_serial.elf");
+    let (found, back) = serial_echo(&mut mcu, Time::from_ms(100));
+    assert_eq!((found.device.vendor, found.device.product), (0xC0DE, 0xCAFE));
+    assert_eq!(found.strings[&2], "USB-serial example");
+    assert_eq!(back, b"HELLO OVER USB! ".repeat(10));
+    assert_eq!(mcu.sim.findings(), []);
+}
+
+/// Embassy's drivers of the SPI, the I2C and the USART by DMA, and of EXTI.
+///
+/// That of the I2C begins a transfer with ERRIE set, of which ES0587 rev 6
+/// section 2.15.2 warns.
+#[test]
+fn embassy_copies_a_flash_to_an_eeprom_and_echoes() {
+    let mut mcu = chip("embassy-buses.elf");
+    mcu.sim.allow(FindingKind::Erratum);
+    let pin = |mcu: &Standalone, name: &str| mcu.pad(name).unwrap();
+
+    let u2 = mcu.sim.component_add("U2", Some("W25Q16JV"));
+    mcu.sim.rails_set(u2, mcu.rails);
+    let [cs, clk, di, r#do] = ["PA4", "PA5", "PA7", "PA6"].map(|name| pin(&mcu, name));
+    let mut build = mcu.sim.build(u2);
+    let [wp, hold] = ["WP", "HOLD"].map(|name| {
+        let net = build.net_add(name);
+        let driver = build.driver_add(net, Electrical::PLACEHOLDER);
+        build.drive(driver, Drive::High);
+        net
+    });
+    let pins = w25q16jv::Pins { cs, clk, di, r#do, wp, hold };
+    let (part, timing) = (w25q16jv::Part::Iq, w25q16jv::Timing::MAX_3V0);
+    w25q16jv::add(&mut build, pins, part, timing, b"Microsim");
+
+    let u3 = mcu.sim.component_add("U3", Some("24LC256"));
+    mcu.sim.rails_set(u3, mcu.rails);
+    let [scl, sda] = ["PB6", "PB7"].map(|name| pin(&mcu, name));
+    let mut build = mcu.sim.build(u3);
+    let [a0, a1, a2, wp] = ["A0", "A1", "A2", "EEPROM_WP"].map(|name| {
+        let net = build.net_add(name);
+        let driver = build.driver_add(net, Electrical::PLACEHOLDER);
+        build.drive(driver, Drive::Low);
+        net
+    });
+    for net in [scl, sda] {
+        let driver = build.driver_add(net, Electrical::PLACEHOLDER);
+        build.drive(driver, Drive::PullUp);
+    }
+    let size = eeprom_24xx::Size::Kbit256;
+    let pins = eeprom_24xx::Pins { a0, a1, a2, scl, sda, wp };
+    let memory = vec![0xFF; size.bytes()];
+    eeprom_24xx::add(&mut build, pins, size, eeprom_24xx::Timing::VCC_2V5, memory);
+
+    let [tx, rx, pb3, pa8] = ["PA9", "PA10", "PB3", "PA8"].map(|name| pin(&mcu, name));
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
+    let mut port = SerialPort::new(&mut bench, rx, tx, 1_000_000);
+    let button = bench.driver_add(pb3, Electrical::PLACEHOLDER);
+    bench.drive(button, Drive::High);
+    let task = bench.spawn(async move |cx| {
+        assert_eq!(port.bytes_receive(9).await, b"Microsim\n");
+        for line in ["hello\n", "over dma\n"] {
+            cx.delay(Time::from_us(100)).await;
+            port.send(line.as_bytes()).await;
+            assert_eq!(port.bytes_receive(line.len()).await, line.to_uppercase().as_bytes());
+        }
+        for (drive, level) in [(Drive::Low, Level::High), (Drive::High, Level::Low)] {
+            cx.drive(button, drive);
+            cx.delay(Time::from_us(50)).await;
+            assert_eq!(cx.level(pa8), level);
+        }
+        cx.stop();
+    });
+    assert_eq!(mcu.run_until(Time::from_ms(100)), Ok(Stop::Requested));
+    assert!(mcu.sim.result_take(&task).is_some());
+    for finding in mcu.sim.findings() {
+        assert!(finding.by.contains("ES0587 rev 6 section 2.15.2"), "{finding:?}");
+    }
 }
 
 #[test]
