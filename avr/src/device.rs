@@ -103,7 +103,7 @@ pub struct Device {
     /// How many words an interrupt vector takes: one or two.
     pub(crate) vector_words: u32,
     /// The size of the boot loader section in words, by the value of the BOOTSZ
-    /// fuses.
+    /// fuses. Empty on a chip without one.
     pub(crate) boot_words: Vec<u32>,
     /// The bits of EIND that exist, or 0 where the chip has no EIND.
     pub(crate) eind_mask: u8,
@@ -1382,10 +1382,25 @@ fn vector_words(name: &str, core: &desc::AvrCore) -> Result<u32, Error> {
 }
 
 /// The boot loader section's sizes, one for each value of the BOOTSZ fuses,
-/// each in the flash.
-fn boot_words(name: &str, core: &desc::AvrCore, flash_words: u32) -> Result<Vec<u32>, Error> {
+/// each in the flash. A chip without such a section has none, nor the fuses
+/// BOOTRST and BOOTSZ.
+fn boot_words(
+    name: &str,
+    core: &desc::AvrCore,
+    fuses: &[FuseByte],
+    flash_words: u32,
+) -> Result<Vec<u32>, Error> {
     let (_, bootsz, _) = fuses::KNOWN.into_iter().find(|(fuse, ..)| *fuse == "BOOTSZ").unwrap();
     let sizes = &core.boot_words;
+    let has = |fuse| fuses.iter().flat_map(|byte| &byte.fields).any(|field| field.name == fuse);
+    match (has("BOOTRST"), has("BOOTSZ")) {
+        (true, true) => {}
+        (false, false) if sizes.is_empty() => return Ok(Vec::new()),
+        (false, false) => {
+            return unsupported(format!("{name} has boot sizes, but no fuses BOOTRST and BOOTSZ"));
+        }
+        _ => return unsupported(format!("{name} has one of BOOTRST and BOOTSZ without the other")),
+    }
     if sizes.len() != 1 << bootsz {
         return unsupported(format!(
             "{name} has {} boot sizes, not one for each BOOTSZ",
@@ -1495,7 +1510,7 @@ impl<'a> Planner<'a> {
         planner.io_names = io_names(chip, planner.ram_start)?;
         planner.fuses = fuses(chip, part)?;
         planner.locks = fuse_bytes("lock", &chip.locks_of(part))?;
-        planner.boot_words = boot_words(name, core, planner.flash_words)?;
+        planner.boot_words = boot_words(name, core, &planner.fuses, planner.flash_words)?;
         Ok(planner)
     }
 

@@ -239,11 +239,17 @@ impl ClockSwitch {
     fn usable(&self) -> Result<(), PeripheralFault> {
         match self.fused.clocks.sources[usize::from(self.fused.cksel)] {
             Source::Rc | Source::External | Source::LowPowerCrystal => Ok(()),
-            Source::LowFrequencyCrystal => Err(PeripheralFault::Undefined {
-                what: "the clock switch with the low-frequency crystal oscillator (CLKSEL0)",
-            }),
+            Source::LowFrequencyCrystal | Source::LowFrequencyCrystalBySut => {
+                Err(PeripheralFault::Undefined {
+                    what: "the clock switch with the low-frequency crystal oscillator (CLKSEL0)",
+                })
+            }
             Source::FullSwingCrystal => Err(PeripheralFault::Undefined {
                 what: "the clock switch with the full swing crystal oscillator (CLKSEL0)",
+            }),
+            // No chip has both.
+            Source::Crystal => Err(PeripheralFault::Undefined {
+                what: "the clock switch with the crystal oscillator (CLKSEL0)",
             }),
             Source::Rc128k => Err(PeripheralFault::Undefined {
                 what: "the clock switch with the 128 kHz oscillator (CLKSEL0)",

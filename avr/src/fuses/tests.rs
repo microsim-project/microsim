@@ -718,3 +718,104 @@ fn a_reset_sets_the_prescaler_as_ckdiv8_says() {
     assert_eq!(mcu.chip.clock().hz(), 1_000_000);
     assert_eq!(mcu.read(u32::from(CLKPR), Size::Byte), Ok(0b0011));
 }
+
+/// An ATmega328P with the clock sources of the ATtiny84A, DS40002269A table
+/// 6-1, and without a boot loader section.
+fn tiny() -> &'static Device {
+    let mut text = atmega48::ATMEGA328P.to_owned();
+    let start = text.find("cksel = [").unwrap();
+    let end = start + text[start..].find("]\n").unwrap();
+    let (crystal, reserved) = (r#""crystal", "#.repeat(8), r#""reserved""#);
+    text.replace_range(
+        start..end,
+        &format!(
+            r#"cksel = ["external", {reserved}, "rc", {reserved}, "rc_128k", {reserved},
+                "low_frequency_crystal_by_sut", {reserved}, {crystal}"#
+        ),
+    );
+    for (from, to) in [
+        ("full_swing_crystal_hz = [400_000, 20_000_000]\nlow_frequency_crystal_ck = 4\n", ""),
+        ("boot_words = [2048, 1024, 512, 256]\n", ""),
+        (r#", BOOTSZ = "2:1", BOOTRST = 0"#, ""),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text = text.replace(from, to);
+    }
+    let chip = atmega48::chip(&text).unwrap_or_else(|error| panic!("{error}"));
+    Box::leak(Box::new(Device::new(&chip, PART).unwrap()))
+}
+
+/// DS40002269A table 6-9: CKSEL3..1 select the crystal's range, whose highest
+/// has no end. It ends here at the fastest clock of the chip, 20 MHz (figure
+/// 20-1).
+#[test]
+fn the_only_crystal_oscillator_takes_a_crystal_in_its_range() {
+    let device = tiny();
+    let runs = |cksel, hz| {
+        let board = Board::new(device).fuse("CKSEL", cksel).unprogram("CKDIV8");
+        board.crystal(hz).skip_start_up().starts_at()
+    };
+    for (cksel, low, high) in [
+        (0b1000, 400_000, 900_000),
+        (0b1011, 900_000, 3_000_000),
+        (0b1100, 3_000_000, 8_000_000),
+        (0b1111, 8_000_000, 20_000_000),
+    ] {
+        assert_eq!((runs(cksel, low), runs(cksel, high)), (Ok(low), Ok(high)));
+        assert!(runs(cksel, low - 1).is_err() && runs(cksel, high + 1).is_err(), "{cksel:04b}");
+    }
+}
+
+/// DS40002269A table 6-10: 14 CK, and by CKSEL0 and SUT 4 ms, 64 ms, none, 4 ms
+/// and 64 ms, none, 4 ms, 64 ms. From power-down 258, 1K or 16K CK.
+#[test]
+fn cksel0_and_sut_select_the_start_up_time_of_the_only_crystal_oscillator() {
+    let device = tiny();
+    let config = |cksel| move || Board::new(device).fuse("CKSEL", cksel);
+    let with_0 = [Ok((14, SHORT)), Ok((14, LONG)), Ok((14, 0)), Ok((14, SHORT))];
+    let with_1 = [Ok((14, LONG)), Ok((14, 0)), Ok((14, SHORT)), Ok((14, LONG))];
+    assert_eq!(start_ups(config(0b1110)), with_0);
+    assert_eq!(start_ups(config(0b1111)), with_1);
+    let wakes = |cksel| [0, 1, 2, 3].map(|sut| super::start_up(&device.clocks, cksel, sut).ck);
+    assert_eq!(wakes(0b1110), [258, 258, 1024, 1024]);
+    assert_eq!(wakes(0b1111), [1024, 16_384, 16_384, 16_384]);
+}
+
+/// DS40002269A table 6-7: 4 ms, 64 ms and 64 ms from reset, and 1K, 1K and 32K
+/// CK from power-down. SUT = 11 is reserved.
+#[test]
+fn sut_alone_selects_the_start_up_times_of_the_tinys_low_frequency_crystal_oscillator() {
+    let device = tiny();
+    let config = || Board::new(device).fuse("CKSEL", 0b0110);
+    let expected = [Ok((0, SHORT)), Ok((0, LONG)), Ok((0, LONG)), reserved("0110")];
+    assert_eq!(start_ups(config), expected);
+    let wakes = [0, 1, 2].map(|sut| super::start_up(&device.clocks, 0b0110, sut).ck);
+    assert_eq!(wakes, [1024, 1024, 32_768]);
+}
+
+/// DS40002269A table 6-8: 16 pF at XTAL1 and 6 pF at XTAL2, which are 4.36 pF
+/// in series.
+#[test]
+fn a_watch_crystal_on_the_tiny_needs_load_capacitors_above_its_pins_in_series() {
+    let device = tiny();
+    let findings = |load| {
+        let watch = Crystal::new(Frequency::from_hz(WATCH_CRYSTAL_HZ));
+        let board = Board::new(device).fuse("CKSEL", 0b0110).fuse("SUT", 0b00);
+        let crystal = Crystal { load: Some(Capacitance::from_af(load)), ..watch };
+        let mut mcu = board.crystal_alone(crystal).build().unwrap();
+        mcu.sim.allow(FindingKind::LoadCapacitor);
+        mcu.start().unwrap();
+        mcu.sim.findings().len()
+    };
+    assert_eq!((findings(4_300_000), findings(4_400_000)), (0, 2));
+}
+
+/// DS40002269A table 9-1: without a boot loader section the chip starts at 0,
+/// and self-programming has all of the flash (chapter 18).
+#[test]
+fn a_chip_without_a_boot_section_starts_at_0() {
+    let device = tiny();
+    assert!(!device.has_fuse("BOOTRST") && !device.has_fuse("BOOTSZ"));
+    let config = Config::new(device);
+    assert_eq!((config.reset_vector(), boot_reset(device, config.fuse_bytes())), (0, 0));
+}

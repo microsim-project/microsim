@@ -11,6 +11,8 @@ What changes for users of `microsim-avr`.
   its part's, such as `ATmega328P-PU`, not `ATmega328P`.
 - Breaking: the module `mega` is `chip`, and its trait `Mega` is `Avr`.
 - Needs Rust 1.95 or later. It was 1.91.
+- `Device::new` takes chips without a boot loader section, and two more clock
+  sources in `cksel`: `crystal` and `low_frequency_crystal_by_sut`.
 - `Config::fuse` and `fuse_set` also set a whole fuse byte, by the names `LOW`,
   `HIGH` and `EXTENDED`, and `fuse_value` reads one.
 - The USART sends and receives all its asynchronous frame formats: 5 to 9 data

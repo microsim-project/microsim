@@ -5,13 +5,13 @@
 //! the board gives: a crystal on XTAL1 and XTAL2, or a clock on XTAL1, and
 //! with SUT how long the chip stays in reset after power-on and after an
 //! external reset. They also choose where the chip starts, BOOTRST and
-//! BOOTSZ, and on a chip whose RESET is a port pin, whether it is the RESET
-//! pin, RSTDISBL. On a chip with an HWB pin, HWBE lets that pin choose the
-//! boot loader as an external reset ends. WDTON keeps the watchdog on, and
-//! BODLEVEL selects the level of the brown-out detector. A fuse whose effect is
-//! not modelled is refused unless it is unprogrammed. Fuses that matter only to
-//! a programmer are taken as they are: SPIEN and EESAVE. A chip with a fuse
-//! that is none of these is not built.
+//! BOOTSZ, on a chip with a boot loader section, and on a chip whose RESET is a
+//! port pin, whether it is the RESET pin, RSTDISBL. On a chip with an HWB pin,
+//! HWBE lets that pin choose the boot loader as an external reset ends. WDTON
+//! keeps the watchdog on, and BODLEVEL selects the level of the brown-out
+//! detector. A fuse whose effect is not modelled is refused unless it is
+//! unprogrammed. Fuses that matter only to a programmer are taken as they are:
+//! SPIEN and EESAVE. A chip with a fuse that is none of these is not built.
 //!
 //! An ELF file may carry fuses, lock bits and the signature of the chip it
 //! was built for, in sections that a programmer writes or checks. The chip
@@ -78,8 +78,8 @@ pub(crate) const KNOWN: [(&str, u8, Effect); 15] = [
     ("CKSEL", 4, Effect::Needed),
     ("SUT", 2, Effect::Needed),
     ("CKDIV8", 1, Effect::Needed),
-    ("BOOTRST", 1, Effect::Needed),
-    ("BOOTSZ", 2, Effect::Needed),
+    ("BOOTRST", 1, Effect::Optional),
+    ("BOOTSZ", 2, Effect::Optional),
     ("RSTDISBL", 1, Effect::Optional),
     ("CKOUT", 1, Effect::Unmodelled("the clock output on CLKO")),
     ("WDTON", 1, Effect::Optional),
@@ -131,11 +131,17 @@ pub(crate) enum Source {
     Rc128k,
     /// The low-frequency crystal oscillator, for a watch crystal.
     LowFrequencyCrystal,
+    /// The low-frequency crystal oscillator of a chip whose SUT, and not
+    /// CKSEL, selects the start-up time from power-down.
+    LowFrequencyCrystalBySut,
     /// The full swing crystal oscillator.
     FullSwingCrystal,
     /// The low power crystal oscillator, for a range of frequencies by
     /// CKSEL3..1.
     LowPowerCrystal,
+    /// The only crystal oscillator of a chip for more than a watch crystal,
+    /// for a range of frequencies by CKSEL3..1.
+    Crystal,
     Reserved,
 }
 
@@ -145,7 +151,8 @@ pub(crate) enum Source {
 pub(crate) struct Clocks {
     /// What each value of CKSEL selects.
     pub sources: [Source; 16],
-    /// The fastest clock that may be driven into XTAL1.
+    /// The fastest clock that may be driven into XTAL1, and the fastest crystal
+    /// for [`Source::Crystal`].
     pub external_max_hz: u64,
     /// The lowest and highest frequency of a crystal for the full swing
     /// crystal oscillator, if a value of CKSEL selects it.
@@ -163,8 +170,10 @@ impl Source {
             "rc" => Source::Rc,
             "rc_128k" => Source::Rc128k,
             "low_frequency_crystal" => Source::LowFrequencyCrystal,
+            "low_frequency_crystal_by_sut" => Source::LowFrequencyCrystalBySut,
             "full_swing_crystal" => Source::FullSwingCrystal,
             "low_power_crystal" => Source::LowPowerCrystal,
+            "crystal" => Source::Crystal,
             "reserved" => Source::Reserved,
             _ => return None,
         })
@@ -240,6 +249,11 @@ impl CrystalOscillator {
 // crystal.
 const INTERNAL_LOAD: Capacitance = Capacitance::from_pf(6);
 
+/// CL above which a crystal of [`Source::LowFrequencyCrystalBySut`] needs
+/// capacitors on the board: the pins' own, in series. DS40002269A table 6-8:
+/// 16 pF at XTAL1 and 6 pF at XTAL2.
+const INTERNAL_LOAD_BY_SUT: Capacitance = Capacitance::from_af(16_000_000 * 6 / (16 + 6));
+
 /// The system clock that the chip runs from as it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SystemClock {
@@ -286,15 +300,10 @@ pub(crate) fn clock_source(
         Source::Reserved => return Err(format!("CKSEL = {cksel:04b} is reserved")),
         Source::Rc => Selected::Internal(rc),
         Source::Rc128k => Selected::Internal(watchdog_hz.into()),
-        Source::LowFrequencyCrystal => Selected::Crystal(CrystalOscillator {
-            name: "the low-frequency crystal oscillator",
-            range: (WATCH_CRYSTAL_HZ, WATCH_CRYSTAL_HZ),
-            internal_load: Some(INTERNAL_LOAD),
-            missing: "running from the low-frequency crystal oscillator (CKSEL) without a crystal on \
-                      XTAL1 and XTAL2",
-            refused: "a crystal other than the 32.768 kHz one of the low-frequency crystal \
-                      oscillator (CKSEL)",
-        }),
+        Source::LowFrequencyCrystal => Selected::Crystal(low_frequency_crystal(INTERNAL_LOAD)),
+        Source::LowFrequencyCrystalBySut => {
+            Selected::Crystal(low_frequency_crystal(INTERNAL_LOAD_BY_SUT))
+        }
         Source::FullSwingCrystal => Selected::Crystal(CrystalOscillator {
             name: "the full swing crystal oscillator",
             range: device.clocks.full_swing_crystal_hz.expect("the planner checks it"),
@@ -304,6 +313,14 @@ pub(crate) fn clock_source(
             refused: "a crystal outside the range of the full swing crystal oscillator (CKSEL)",
         }),
         Source::LowPowerCrystal => Selected::Crystal(low_power_crystal(cksel)),
+        Source::Crystal => Selected::Crystal(CrystalOscillator {
+            name: "the crystal oscillator",
+            range: crystal_range(cksel, device.clocks.external_max_hz),
+            internal_load: None,
+            missing: "running from the crystal oscillator (CKSEL) without a crystal on XTAL1 and \
+                      XTAL2",
+            refused: "a crystal outside the range of the crystal oscillator (CKSEL)",
+        }),
     })
 }
 
@@ -319,11 +336,27 @@ pub(crate) fn initial_clkps(device: &Device, bytes: &[u8]) -> u8 {
 /// external clock XTAL1.
 pub(crate) fn clock_pins(device: &Device, bytes: &[u8]) -> [bool; 2] {
     match device.clocks.sources[usize::from(value(device, bytes, "CKSEL"))] {
-        Source::LowFrequencyCrystal | Source::FullSwingCrystal | Source::LowPowerCrystal => {
-            [true, true]
-        }
+        Source::LowFrequencyCrystal
+        | Source::LowFrequencyCrystalBySut
+        | Source::FullSwingCrystal
+        | Source::LowPowerCrystal
+        | Source::Crystal => [true, true],
         Source::External => [true, false],
         Source::Rc | Source::Rc128k | Source::Reserved => [false, false],
+    }
+}
+
+/// The low-frequency crystal oscillator, whose pins have the capacitance for a
+/// crystal of up to `internal_load`.
+fn low_frequency_crystal(internal_load: Capacitance) -> CrystalOscillator {
+    CrystalOscillator {
+        name: "the low-frequency crystal oscillator",
+        range: (WATCH_CRYSTAL_HZ, WATCH_CRYSTAL_HZ),
+        internal_load: Some(internal_load),
+        missing: "running from the low-frequency crystal oscillator (CKSEL) without a crystal on \
+                  XTAL1 and XTAL2",
+        refused: "a crystal other than the 32.768 kHz one of the low-frequency crystal oscillator \
+                  (CKSEL)",
     }
 }
 
@@ -351,6 +384,17 @@ pub(crate) fn low_power_crystal_range(cksel: u8) -> (u64, u64) {
         0b101 => (900_000, 3_000_000),
         0b110 => (3_000_000, 8_000_000),
         _ => (8_000_000, 16_000_000),
+    }
+}
+
+/// The lowest and highest frequency in hertz of a crystal for
+/// [`Source::Crystal`], as CKSEL3..1 select them: DS40002269A table 6-9. It
+/// gives the highest range, 111, no end, which is the fastest clock of the
+/// chip, `max_hz`.
+fn crystal_range(cksel: u8, max_hz: u64) -> (u64, u64) {
+    match cksel >> 1 {
+        0b111 => (8_000_000, max_hz),
+        _ => low_power_crystal_range(cksel),
     }
 }
 
@@ -425,17 +469,26 @@ pub(crate) fn delay(
         Source::LowFrequencyCrystal => {
             by_sut(device.clocks.low_frequency_ck.expect("the planner checks it"))?
         }
-        // DS40002061B tables 9-4 and 9-6, Atmel-7766J table 6-4 and
-        // DS40002211A tables 10-4 and 10-6, by CKSEL0 and SUT: the full swing
-        // and the low power crystal oscillators.
-        Source::FullSwingCrystal | Source::LowPowerCrystal => match (cksel & 1, sut) {
-            (0, 0b10) | (1, 0b01) => (14, NO_TIME_OUT),
-            (0, 0b00 | 0b11) | (1, 0b10) => (14, SHORT_TIME_OUT),
-            _ => (14, LONG_TIME_OUT),
+        // DS40002269A table 6-7, whose delays have no cycles of the clock.
+        Source::LowFrequencyCrystalBySut => match sut {
+            0b00 => (0, SHORT_TIME_OUT),
+            0b01 | 0b10 => (0, LONG_TIME_OUT),
+            _ => reserved()?,
         },
+        // DS40002061B tables 9-4 and 9-6, Atmel-7766J table 6-4, DS40002211A
+        // tables 10-4 and 10-6 and DS40002269A table 6-10, by CKSEL0 and SUT:
+        // the crystal oscillators.
+        Source::FullSwingCrystal | Source::LowPowerCrystal | Source::Crystal => {
+            match (cksel & 1, sut) {
+                (0, 0b10) | (1, 0b01) => (14, NO_TIME_OUT),
+                (0, 0b00 | 0b11) | (1, 0b10) => (14, SHORT_TIME_OUT),
+                _ => (14, LONG_TIME_OUT),
+            }
+        }
         Source::Reserved => return Err(format!("CKSEL = {cksel:04b} is reserved")),
     };
-    // DS40002061B tables 9-12 and 9-14, note 1: "If the RSTDISBL fuse is
+    // DS40002061B tables 9-12 and 9-14, note 1, and DS40002269A tables 6-5 and
+    // 6-6: "If the RSTDISBL fuse is
     // programmed, this start-up time will be increased to 14CK + 4.1ms". A
     // longer one stays: it is not increased by shortening it.
     let internal = matches!(source, Source::Rc | Source::Rc128k);
@@ -471,9 +524,14 @@ pub(crate) fn start_up(clocks: &Clocks, cksel: u8, sut: u8) -> StartUp {
         Source::LowFrequencyCrystal => {
             StartUp { ck: if cksel & 1 == 0 { 1024 } else { 32 * 1024 }, crystal: true }
         }
+        // DS40002269A table 6-7.
+        Source::LowFrequencyCrystalBySut => {
+            StartUp { ck: if sut == 0b10 { 32 * 1024 } else { 1024 }, crystal: true }
+        }
         // DS40002061B tables 9-4 and 9-6, Atmel-7766J table 6-4, DS40002211A
-        // tables 10-4 and 10-6, and Atmel-7799E table 8-4.
-        Source::FullSwingCrystal | Source::LowPowerCrystal => {
+        // tables 10-4 and 10-6, Atmel-7799E table 8-4 and DS40002269A table
+        // 6-10.
+        Source::FullSwingCrystal | Source::LowPowerCrystal | Source::Crystal => {
             let ck = match (cksel & 1, sut) {
                 (0, 0b00 | 0b01) => 258,
                 (0, _) | (1, 0b00) => 1024,
@@ -505,17 +563,19 @@ mod tests;
 /// The word address the CPU starts from after reset. DS40002061B table 27-4:
 /// with BOOTRST programmed, the reset vector is the boot loader reset, the
 /// start of the boot section, whose size BOOTSZ selects (table 27-13).
-/// Unprogrammed, it is address 0.
+/// Unprogrammed, it is address 0, as on a chip without a boot section.
 pub(crate) fn reset_vector(device: &Device, bytes: &[u8]) -> u32 {
-    if value(device, bytes, "BOOTRST") == 1 {
-        return 0;
-    }
-    boot_reset(device, bytes)
+    if programmed(device, bytes, "BOOTRST") { boot_reset(device, bytes) } else { 0 }
 }
 
 /// The word address of the boot loader reset: the start of the boot section,
 /// whose size BOOTSZ selects (DS40002061B table 27-13, Atmel-7766J table 27-8).
+/// On a chip without a boot section it is 0: self-programming works from all of
+/// its flash (DS40002269A chapter 18).
 pub(crate) fn boot_reset(device: &Device, bytes: &[u8]) -> u32 {
+    if device.boot_words.is_empty() {
+        return 0;
+    }
     let bootsz = value(device, bytes, "BOOTSZ");
     device.flash_words - device.boot_words[usize::from(bootsz)]
 }

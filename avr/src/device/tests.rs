@@ -618,6 +618,21 @@ fn a_chip_needs_a_boot_size_in_flash_for_each_bootsz() {
     assert_eq!(unsupported(&text, PART), "a boot section of 32768 words, in flash of 16384");
 }
 
+/// The boot sizes and the fuses BOOTRST and BOOTSZ come together or not at all.
+#[test]
+fn a_boot_section_has_both_its_fuses_and_its_sizes() {
+    let text = altered(r#", BOOTSZ = "2:1", BOOTRST = 0"#, "");
+    assert_eq!(
+        unsupported(&text, PART),
+        "ATmega328P has boot sizes, but no fuses BOOTRST and BOOTSZ"
+    );
+    let text = altered(", BOOTRST = 0", "");
+    let one = "ATmega328P has one of BOOTRST and BOOTSZ without the other";
+    assert_eq!(unsupported(&text, PART), one);
+    let text = altered("boot_words = [2048, 1024, 512, 256]\n", "");
+    assert_eq!(unsupported(&text, PART), "ATmega328P has 0 boot sizes, not one for each BOOTSZ");
+}
+
 #[test]
 fn a_chip_takes_only_checked_lock_bits() {
     let lock = "LB = \"1:0\" }\nchecked = true";
