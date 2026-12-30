@@ -48,7 +48,6 @@ const F030: Traits = Traits {
     write_clears_pe: false,
     address_parity: true,
     rts_checks_receiver: true,
-    bytes: true,
     without_clock: true,
     modes: false,
 };

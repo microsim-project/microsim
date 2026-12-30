@@ -165,8 +165,11 @@
 //!   finding. A read "returns the value held in the Rx buffer" (section
 //!   20.5.4), read before or not. With frames of 8 bits, only the low byte of a
 //!   larger access counts.
-//! - Section 20.5 has accesses by half-words and words. SPI_DR takes bytes too,
-//!   with frames of 8 bits, as ST's HAL does them.
+//! - Section 20.5 has accesses by half-words and words. SPI_DR takes bytes too.
+//!   With frames of 16 bits, a byte written is sent twice, and a byte read is
+//!   the low one of the frame that the read takes, as on an STM32F411RET6.
+//! - NSS that rises in the middle of a target's frame ends the frame, as on an
+//!   STM32F411RET6: see the module `target`.
 //! - BSY rises two periods of PCLK after the write that starts a controller
 //!   (section 20.3.5).
 //! - RXNE rises "on the last sampling clock edge" of a controller's frame, and
@@ -401,6 +404,8 @@ pub struct Traits {
     pub request: Option<fn(&str, &str) -> u32>,
     /// The errata of ES0287 rev 6 section 2.11 hold.
     pub has_es0287: bool,
+    /// An NSS that rises in the middle of a target's frame ends the frame.
+    pub nss_ends_frame: bool,
     /// Whether the write to SPI_CR1 that clears MODF does not set SPE and MSTR.
     pub modf_blocks_its_clear: bool,
     /// The warnings of Puya's application note AN1034E V1.7 section 12 hold.
@@ -460,6 +465,7 @@ const TRAITS: Traits = Traits {
     models_i2s: false,
     request: None,
     has_es0287: true,
+    nss_ends_frame: true,
     modf_blocks_its_clear: true,
     has_an1034: false,
     has_an1065: false,
@@ -1056,7 +1062,7 @@ impl Regs {
     /// (section 27.3.10.3).
     fn bsy(&self, cycle: u64) -> bool {
         if self.is_target() {
-            return self.target_busy();
+            return self.target_busy() || self.target.cut;
         }
         if cycle < self.busy_from {
             return false;
@@ -1180,13 +1186,15 @@ impl Regs {
 
     /// The bytes of an access to SPI_DR: one for a half-word that is the last
     /// of the DMA channel that serves the request `of`, if `bits` say that it
-    /// moves an odd number of frames (section 27.3.9.6). The STM32F4 uses "only
-    /// the LSB of the register" with frames of 8 bits (RM0383 rev 4 section
-    /// 20.5.4).
+    /// moves an odd number of frames (section 27.3.9.6). On the STM32F4 any
+    /// access is of a frame, with "only the LSB of the register" used for one
+    /// of 8 bits (RM0383 rev 4 section 20.5.4).
     fn access_bytes(&self, size: Size, of: usize, bits: u32, cx: &BusCx) -> usize {
-        let low = self.is_buffered() && self.frame_bytes() == 1;
+        if self.is_buffered() {
+            return self.frame_bytes();
+        }
         let odd = self.packs_odd(bits) && self.is_last_item(of, cx);
-        if size == Size::Byte || odd || low { 1 } else { 2 }
+        if size == Size::Byte || odd { 1 } else { 2 }
     }
 
     /// A fault if an access to SPI_DR of `bytes` bytes does not go with the
@@ -1314,7 +1322,8 @@ impl Regs {
             }
             // RM0383 rev 4 section 20.5.4: a read "returns the value held in
             // the Rx buffer".
-            return Ok(u32::from(self.held));
+            let mask = if size == Size::Byte { 0xFF } else { 0xFFFF };
+            return Ok(u32::from(self.held) & mask);
         }
         if self.rx.len() < bytes {
             cx.report(Finding::undefined_register(cx.time(), "SPI_DR with too little in RXFIFO"));
@@ -1371,7 +1380,10 @@ impl Regs {
             // between the write operation to SPI_DR and the BSY bit setting."
             self.busy_from = cx.cycle + self.traits.busy_delay * self.pclk;
         }
-        self.tx.extend(&(value as u16).to_le_bytes()[..bytes]);
+        // The bridge has a byte on every lane (RM0383 rev 4 section 2.1.7), so
+        // a frame of 16 bits has it twice, as on an STM32F411RET6.
+        let value = if size == Size::Byte { value as u8 as u16 * 0x101 } else { value as u16 };
+        self.tx.extend(&value.to_le_bytes()[..bytes]);
         self.crc.after_dma |= self.cr1 & CRCEN != 0 && self.is_last_item(TX, cx);
         Ok(())
     }

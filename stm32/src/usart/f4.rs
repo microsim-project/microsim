@@ -396,9 +396,6 @@ pub struct Traits {
     pub address_parity: bool,
     /// Whether RTS is high while the receiver is off or has lost a frame.
     pub rts_checks_receiver: bool,
-    /// Whether it takes byte accesses to every register, and not to USART_DR
-    /// only.
-    pub bytes: bool,
     /// Whether the control registers read as 0 without the clock while they are
     /// 0, and take 0.
     pub without_clock: bool,
@@ -423,7 +420,6 @@ const TRAITS: Traits = Traits {
     write_clears_pe: true,
     address_parity: false,
     rts_checks_receiver: false,
-    bytes: false,
     without_clock: false,
     modes: false,
 };
@@ -1706,26 +1702,16 @@ impl Regs {
     }
 }
 
-impl Regs {
-    /// The word that an access is, or a fault if it is narrower than the USART
-    /// takes.
-    ///
-    /// RM0383 rev 4 section 19.6 has the registers "accessed by half-words (16
-    /// bits) or words (32 bits)", and section 2.1.7 the bridge make a narrower
-    /// access a word. ST's HAL has the DMA move bytes to and from USART_DR.
-    fn word(&self, addr: u32, size: Size) -> Result<Word, PeripheralFault> {
-        let word = Word::of(addr, size);
-        if size == Size::Byte && !self.traits.bytes && word.addr - self.base != reg::DR {
-            return Err(unmodelled("a byte access to a USART register other than USART_DR"));
-        }
-        Ok(word)
-    }
-}
-
 /// Each access drives RTS and the DMA requests if it changes them.
+///
+/// The bridge makes a narrower access one of a word (RM0383 rev 4 section
+/// 2.1.7), so a byte is written to all of a register. The manual has the
+/// USART's registers "accessed by half-words (16 bits) or words (32 bits)"
+/// (section 19.6), but an STM32F411RET6 takes a byte so. The registers have 16
+/// bits, and the copies above them have no effect.
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let word = self.word(addr, size)?;
+        let word = Word::of(addr, size);
         if self.is_idle(word.addr, 0, cx) {
             return Ok(0);
         }
@@ -1742,12 +1728,12 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let word = self.word(addr, size)?;
+        let word = Word::of(addr, size);
         if self.is_idle(word.addr, value, cx) {
             return Ok(());
         }
         self.clock_check(cx)?;
-        self.register_write(word.addr - self.base, word.written(value), cx)?;
+        self.register_write(word.addr - self.base, word.written_but(value, 0xFFFF_0000), cx)?;
         self.outputs_drive(cx);
         Ok(())
     }

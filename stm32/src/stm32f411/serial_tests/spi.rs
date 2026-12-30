@@ -241,10 +241,11 @@ fn a_frame_of_8_bits_uses_the_low_byte_of_spi_dr() {
 }
 
 /// ST's HAL accesses SPI_DR by bytes for frames of 8 bits. RM0383 rev 4 section
-/// 2.1.7: the bridge has a byte on every lane, so SPI_DR takes it. A frame of
-/// 16 bits would have the byte twice, which the model refuses.
+/// 2.1.7: the bridge has a byte on every lane, so SPI_DR takes it. On an
+/// STM32F411RET6 a frame of 16 bits has the byte twice, and reading a byte
+/// gives the low one and clears RXNE.
 #[test]
-fn a_byte_access_to_spi_dr_is_for_frames_of_8_bits() {
+fn spi_dr_takes_bytes() {
     let mut b = Bench::looped();
     b.set(reg::CR1, CONTROLLER | SPE);
     b.mcu.write(SPI1 + reg::DR, Size::Byte, 0xA5).unwrap();
@@ -253,8 +254,12 @@ fn a_byte_access_to_spi_dr_is_for_frames_of_8_bits() {
 
     let mut b = Bench::looped();
     b.set(reg::CR1, CONTROLLER | DFF | SPE);
-    let text = b.mcu.write(SPI1 + reg::DR, Size::Byte, 0xA5).unwrap_err().to_string();
-    assert!(text.contains("a byte access to SPI_DR with frames of 16 bits"), "{text}");
+    b.mcu.write(SPI1 + reg::DR, Size::Byte, 0x3C).unwrap();
+    b.until(RXNE, true);
+    assert_eq!(b.get(reg::DR), 0x3C3C);
+    b.wait(2 * FRAME).set(reg::DR, 0xABCD).until(RXNE, true);
+    assert_eq!(b.mcu.read(SPI1 + reg::DR, Size::Byte), Ok(0xCD));
+    assert_eq!(b.get(reg::SR) & RXNE, 0);
 }
 
 /// RM0383 rev 4 section 20.5.4: "a read from the data register returns the
@@ -551,6 +556,69 @@ fn a_target_releases_miso_as_nss_rises() {
     t.drive(t.nss, true, rises);
     t.b.at(rises + 2);
     assert_eq!(t.b.mcu.nets().level(t.b.miso), Level::Floating);
+}
+
+/// No document says what an NSS that rises in the middle of a frame does. On an
+/// STM32F411RET6 it has MISO released at once, the bits so far are lost without
+/// RXNE, and BSY stays set. The next frame is whole, in both directions.
+#[test]
+fn an_nss_that_rises_in_a_frame_ends_it() {
+    for (new, sent) in [(None, 0xC3), (Some(0x3C), 0x3C)] {
+        let mut t = Target::new(0);
+        t.b.set(reg::DR, 0xC3);
+        t.select();
+        // Four bits, and NSS half a period after the last edge.
+        let start = t.clock(0xFF)[0] - HALF;
+        let rises = start + 8 * HALF + HALF / 2;
+        t.drive(t.nss, true, rises);
+        t.b.at(rises + 2);
+        assert_eq!(t.b.mcu.nets().level(t.b.miso), Level::Floating);
+        t.b.wait(2 * FRAME);
+        assert_eq!(t.b.get(reg::SR), TXE | BSY);
+        if let Some(new) = new {
+            t.b.set(reg::DR, new);
+        }
+        t.select();
+        let captures = t.clock(0x96);
+        t.b.wait(FRAME + HALF);
+        assert_eq!(t.b.get(reg::SR), TXE | RXNE);
+        assert_eq!((t.miso(captures), t.b.get(reg::DR)), (sent, 0x96));
+        assert_eq!(t.b.findings(), []);
+    }
+}
+
+/// RM0383 rev 4 section 20.3.7: BSY "is cleared ... when the SPI is disabled".
+#[test]
+fn clearing_spe_ends_the_bsy_of_a_frame_that_was_cut_short() {
+    let mut t = Target::new(0);
+    t.b.set(reg::DR, 0xC3);
+    t.select();
+    let rises = t.clock(0xFF)[3] + HALF + HALF / 2;
+    t.drive(t.nss, true, rises);
+    t.b.wait(2 * FRAME).set(reg::CR1, 0);
+    assert_eq!(t.b.get(reg::SR), TXE);
+}
+
+/// What the CRC has after such a frame was not measured, nor what SSI does.
+#[test]
+fn a_frame_cut_short_with_a_crc_or_by_ssi_is_a_fault() {
+    let mut t = Target::new(CRCEN);
+    t.b.set(reg::DR, 0xC3);
+    t.select();
+    let rises = t.clock(0xFF)[3] + HALF + HALF / 2;
+    t.drive(t.nss, true, rises);
+    let time = t.b.mcu.time_of_cycle(rises + 4);
+    let text = t.b.mcu.advance_to(time).unwrap_err().to_string();
+    assert!(text.contains("in the middle of a frame with CRCEN set"), "{text}");
+
+    let mut t = Target::new(SSM);
+    t.b.set(reg::DR, 0xC3);
+    t.clock(0xFF);
+    t.b.wait(FRAME / 2 + 2);
+    t.b.mcu.write(SPI1 + reg::CR1, Size::Word, SSM | SSI | SPE).unwrap();
+    let time = t.b.mcu.time_of_cycle(t.b.now() + 4);
+    let text = t.b.mcu.advance_to(time).unwrap_err().to_string();
+    assert!(text.contains("in the middle of a frame"), "{text}");
 }
 
 /// DS10314 rev 8 table 60: tsu(NSS) is 3 TPCLK, and th(NSS) 2 TPCLK. PCLK2 is

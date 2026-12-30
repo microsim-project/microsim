@@ -579,11 +579,11 @@ fn over8_refuses_bit_3_of_brr_and_changes_only_while_ue_is_clear() {
     assert!(b.refused(reg::CR1, UE | OVER8).contains("OVER8"));
 }
 
-/// Section 19.6: "accessed by half-words (16 bits) or words (32 bits)". A byte
-/// of USART_DR is taken too, as the DMA moves one with ST's HAL: section 2.1.7
-/// has the bridge make it a word.
+/// Section 19.6 has the registers "accessed by half-words (16 bits) or words
+/// (32 bits)", and section 2.1.7 the bridge make a narrower access one of a
+/// word. An STM32F411RET6 sends a byte written to USART_DR.
 #[test]
-fn only_usart_dr_takes_a_byte() {
+fn usart_dr_takes_a_byte() {
     for size in [Size::Byte, Size::Half] {
         let mut b = bench();
         b.enable(100, TE).at(300);
@@ -591,9 +591,20 @@ fn only_usart_dr_takes_a_byte() {
         b.at(600);
         assert_eq!(b.sent(), frame(300, 0x41, 8, BIT));
     }
-    let mut b = bench();
-    let text = b.mcu.write(USART2 + reg::BRR, Size::Byte, 0x41).unwrap_err().to_string();
-    assert!(text.contains("a byte access to a USART register other than USART_DR"), "{text}");
+}
+
+/// On an STM32F411RET6, a byte written to USART_CR1 lands in both of its bytes:
+/// 0x20 written to the upper one gives 0x2020.
+#[test]
+fn a_byte_written_to_a_control_register_is_repeated() {
+    for at in [0, 1] {
+        let mut b = bench();
+        b.mcu.write(USART2 + reg::CR1 + at, Size::Byte, 0x20).unwrap();
+        assert_eq!(b.read(reg::CR1), 0x2020, "byte {at}");
+        assert_eq!(b.mcu.read(USART2 + reg::CR1 + 1, Size::Byte), Ok(0x20));
+        b.mcu.write(USART2 + reg::CR1 + at, Size::Byte, 0).unwrap();
+        assert_eq!(b.read(reg::CR1), 0);
+    }
 }
 
 /// Section 6.3.11: USART2EN gates its clock.

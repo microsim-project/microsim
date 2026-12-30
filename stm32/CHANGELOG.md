@@ -223,6 +223,12 @@ What changes for users of `microsim-stm32`.
 - STM32F411: SYSCFG's registers and EXTI's take bytes and half-words, and
   SYSCFG_CMPCR switches the I/O compensation cell on, whose READY follows after
   9 µs, all of which were faults. They do as measured on a chip.
+- STM32F411: the USART's registers and SPI_DR take bytes. A byte written to a
+  USART register lands in both of its bytes, and one written to SPI_DR with
+  frames of 16 bits is sent twice, as on a chip. They were faults.
+- STM32F411: NSS that rises in the middle of an SPI target's frame ends the
+  frame without RXNE, as on a chip. It was a fault, and still is with the CRC or
+  with SSM.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

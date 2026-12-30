@@ -17,6 +17,14 @@
 //! period of PCLK, as note 2 of table 5-35 has it. It is released two periods
 //! of PCLK after NSS rises, the least tdis(SO).
 //!
+//! On an STM32F411RET6, an NSS that rises in the middle of a frame has MISO
+//! released at once. What has come in of the frame is lost, without RXNE. BSY
+//! stays set, and the next frame that NSS selects the target for starts at its
+//! first bit. It has the data of the one that was cut short, unless firmware
+//! has written new data to the Tx buffer since.
+// TODO: measure on hardware what the CRC has after such a frame, and whether SSI
+// does the same. Both are faults.
+//!
 //! With RXONLY, and with BIDIMODE and without BIDIOE, a target does not drive
 //! MISO, and with BIDIMODE it receives on MISO (section 27.4.1, BIDIOE).
 //!
@@ -71,6 +79,10 @@ pub(super) struct Target {
     ran_dry: bool,
     /// What MISO has during a frame, and with CPHA after it.
     miso: Drive,
+    /// NSS rose in the middle of a frame, and none has started since, and what
+    /// was going out then.
+    pub(super) cut: bool,
+    again: Option<u16>,
     /// What the target drives MISO with.
     driven: Drive,
     /// The cycle at which MISO is released, after NSS rose.
@@ -92,6 +104,8 @@ impl Target {
         has_sent: false,
         ran_dry: false,
         miso: Drive::Unknown,
+        cut: false,
+        again: None,
         driven: Drive::HighZ,
         release: None,
     };
@@ -170,7 +184,7 @@ impl Regs {
         let selected = self.selected(cx);
         if selected && !self.target.selected {
             let nss_fell = (self.cr1 & SSM == 0).then_some(now);
-            let Target { seen, sck, driven, has_sent, .. } = self.target;
+            let Target { seen, sck, driven, has_sent, cut, again, .. } = self.target;
             self.target = Target {
                 selected,
                 nss_fell,
@@ -178,6 +192,8 @@ impl Regs {
                 sck,
                 driven,
                 has_sent,
+                cut,
+                again,
                 nss: self.target.nss,
                 ..Target::IDLE
             };
@@ -246,9 +262,17 @@ impl Regs {
     /// NSS rose, or SSI.
     fn deselect(&mut self, now: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.target_busy() {
-            return Err(PeripheralFault::Unmodelled {
-                what: "an SPI target deselected in the middle of a frame",
-            });
+            if !self.traits.nss_ends_frame || self.cr1 & SSM != 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "an SPI target deselected in the middle of a frame",
+                });
+            }
+            if self.cr1 & CRCEN != 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "an SPI target deselected in the middle of a frame with CRCEN set",
+                });
+            }
+            (self.target.cut, self.target.again) = (true, self.target.out);
         }
         if let (Some(_), Some(last)) = (self.target.nss_fell, self.target.last_edge)
             && cycles(last, now, cx) < 2 * self.pclk
@@ -289,7 +313,7 @@ impl Regs {
         let high = if self.frame_bytes() == 2 { bytes.next() } else { Some(0) };
         match (low, high) {
             (Some(low), Some(high)) => self.bit(Some(u16::from_le_bytes([low, high])), 0),
-            _ => Drive::Unknown,
+            _ => self.bit(self.target.again, 0),
         }
     }
 
@@ -379,7 +403,9 @@ impl Regs {
         }
         self.target.has_sent |= sends;
         self.crc.in_frame = false;
-        self.target.out = if sends || !self.sends() { self.next_frame() } else { None };
+        let again = self.target.again.take();
+        self.target.cut = false;
+        self.target.out = if sends || !self.sends() { self.next_frame() } else { again };
         if !cpha {
             // It has been there since before the edge.
             self.target.miso = self.bit(self.target.out, 0);
