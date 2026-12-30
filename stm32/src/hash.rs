@@ -326,9 +326,9 @@ fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
 }
 
 /// Section 51.4.4 and figure 502: the word with its first bit of the message at
-/// the top.
-fn swapped(word: u32, datatype: u32) -> u32 {
-    match datatype >> 4 {
+/// the top. The AES has the same DATATYPE, and swaps back with it too.
+pub(crate) fn swapped(word: u32, datatype: u32) -> u32 {
+    match datatype {
         0b00 => word,
         0b01 => word.rotate_left(16),
         0b10 => word.swap_bytes(),
@@ -491,7 +491,7 @@ impl Regs {
         if core.is_short_key() && core.count == WORDS {
             return refused("a key of more than 64 bytes without LKEY in HASH_CR");
         }
-        core.words[core.count] = swapped(data.word, datatype);
+        core.words[core.count] = swapped(data.word, datatype >> DATATYPE.trailing_zeros());
         (core.datatype, core.count) = (datatype, core.count + 1);
         (core.nbwe, core.is_din_filled) = (core.nbwe.saturating_sub(1), true);
         self.status &= !DINIS;

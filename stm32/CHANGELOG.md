@@ -124,6 +124,10 @@ What changes for users of `microsim-stm32`.
 - STM32U545: the HASH, with MD5, SHA-1, SHA-224 and SHA-256, HMAC, the saving
   and restoring of its context, its interrupt and its DMA request. The context
   has a layout of the model's own.
+- STM32U545: the AES, with keys of 128 and 256 bits, ECB, CBC, CTR, GCM, GMAC
+  and CCM, the saving and restoring of a message, its interrupt and its DMA
+  requests. AES_SUSPxR have a layout of the model's own. A key shared by the
+  SAES is a fault.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
   20.8 µs after PLLON, no longer with PLLRDY. PWR takes half-words and bytes,

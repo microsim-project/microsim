@@ -17,6 +17,9 @@ microsim-desc.workspace = true
 microsim-core.workspace = true
 microsim-loader.workspace = true
 microsim-arm.workspace = true
+# The block cipher and the multiplication of GCM for the AES.
+aes = { version = "0.9", default-features = false }
+ghash = { version = "0.6", default-features = false }
 # The compression functions for the HASH.
 md-5 = { version = "0.11", default-features = false }
 sha1 = { version = "0.11", default-features = false }

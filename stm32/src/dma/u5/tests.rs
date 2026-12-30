@@ -644,7 +644,7 @@ fn the_requests_have_the_numbers_of_the_manual() {
         (72, "tim5_cc1 tim5_cc2 tim5_cc3 tim5_cc4 tim5_upd tim5_trg"),
         (78, "tim15_cc1 tim15_upd tim15_trg tim15_com"),
         (82, "tim16_cc1 tim16_upd tim17_cc1 tim17_upd"),
-        (89, "hash_in"),
+        (87, "aes_in aes_out hash_in"),
         (99, "fmac_read fmac_write cordic_read cordic_write"),
         (105, "lptim1_ic1 lptim1_ic2 lptim1_ue lptim2_ic1 lptim2_ic2 lptim2_ue"),
         (111, "lptim3_ic1 lptim3_ic2"),

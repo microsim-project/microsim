@@ -72,6 +72,8 @@ mod trigger;
 #[doc(hidden)]
 pub mod adc;
 #[doc(hidden)]
+pub mod aes;
+#[doc(hidden)]
 pub mod apb;
 #[doc(hidden)]
 pub mod bypass;
