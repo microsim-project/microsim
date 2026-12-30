@@ -10,19 +10,21 @@ for opt in O0 Os O2; do
     avr-gcc -mmcu=atmega328p -"$opt" -Wall -Wextra -o "arith-$opt.elf" ../../../firmware/arith.c
 done
 
-# The unoptimised program and the one optimised for speed do not fit the
-# ATtiny84A's flash.
-for opt in O1 Os; do
-    avr-gcc -mmcu=attiny84a -"$opt" -Wall -Wextra -o "arith-attiny84a-$opt.elf" ../../../firmware/arith.c
+# The unoptimised program and the one optimised for speed do not fit the flash of
+# the ATtiny84A and the ATtiny85.
+for chip in attiny84a attiny85; do
+    for opt in O1 Os; do
+        avr-gcc -mmcu="$chip" -"$opt" -Wall -Wextra -o "arith-$chip-$opt.elf" ../../../firmware/arith.c
+    done
 done
 
 # A voltage sampled and sent over SPI, and registers behind a two-wire slave,
-# both with the USI of the ATtiny24A, 44A and 84A.
+# both with the USI of the ATtiny24A, 44A, 84A, 25, 45 and 85.
 #
 # avr-gcc does not find the start-up code of chips without SPH in the avr-libc of
 # nixpkgs, so this names its directory.
 tiny_stack="$(dirname "$(avr-gcc -mmcu=attiny84a -print-file-name=crtattiny84a.o)")/tiny-stack/"
-for chip in attiny24a attiny44a attiny84a; do
+for chip in attiny24a attiny44a attiny84a attiny25 attiny45 attiny85; do
     avr-gcc -mmcu="$chip" -B"$tiny_stack" -Os -Wall -Wextra -o "$chip-spi.elf" attiny-spi.c
     avr-gcc -mmcu="$chip" -B"$tiny_stack" -Os -Wall -Wextra -o "$chip-two-wire.elf" attiny-two-wire.c
 done

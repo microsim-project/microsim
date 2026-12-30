@@ -25,7 +25,14 @@
 //! an enabled INT6 keep the input of PD6 on, as the pin change interrupts do,
 //! but table 12-11 has an AIN0 ENABLE in both signals of PD1, beside INT1
 //! ENABLE in DIEOE, and does not say what it is.
-// TODO: measure on an ATmega16U2 what the input reads with both.
+//!
+//! The ATtiny25, 45 and 85 are at odds over a disabled input whose pin change
+//! interrupt, or the USI's start condition interrupt, is enabled. doc2586Q
+//! section 17.13.5 has it "always read as zero", and tables 10-4 and 10-5 have
+//! DIEOV be ADCnD, which would disable the input of every pin with a pin change
+//! interrupt alone, and so has likely lost a bar. It is a fault on them.
+// TODO: measure on an ATmega16U2, and on an ATtiny85, what the input reads with
+// both.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
@@ -49,6 +56,8 @@ pub struct Inputs {
     pin_changes: Vec<InputId>,
     /// Those that the USI keeps on.
     usi: Vec<InputId>,
+    /// Whether it is not known that those interrupts keep a disabled input on.
+    undecided: bool,
 }
 
 impl Inputs {
@@ -64,6 +73,13 @@ impl Inputs {
         if self.disabled.iter().any(|input| self.external.contains(input)) {
             return Err(PeripheralFault::Undefined {
                 what: "an external interrupt on a pin whose digital input is disabled (DIDRn)",
+            });
+        }
+        let kept = |input| self.pin_changes.contains(input) || self.usi.contains(input);
+        if self.undecided && self.disabled.iter().any(kept) {
+            return Err(PeripheralFault::Undefined {
+                what: "a pin change or start condition interrupt on a pin whose digital input is \
+                       disabled (DIDR0)",
             });
         }
         Ok(())
@@ -114,6 +130,12 @@ pub(crate) fn interrupts_enabled(
 /// 10-5 have USISIE in DIEOE and DIEOV of the pins of SDA and SCL.
 pub(crate) fn usi_enabled(usi: Vec<InputId>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
     update(cx, |inputs| inputs.usi = usi)
+}
+
+/// Have an enabled pin change or start condition interrupt on a disabled input
+/// be a fault.
+pub(crate) fn interrupts_undecided(cx: &mut BusCx) {
+    cx.shared_mut::<Shared>().inputs.undecided = true;
 }
 
 /// One DIDRn.

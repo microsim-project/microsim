@@ -10,7 +10,8 @@
 //! The ATtiny24A, 44A and 84A have the masks of both kinds of interrupt in
 //! GIMSK and their flags in GIFR, and no EICRA: MCUCR has the sense control of
 //! INT0, of which the system registers tell the model with [`sense`]
-//! (DS40002269A section 9.3).
+//! (DS40002269A section 9.3). The ATtiny25, 45 and 85 have them too, with one
+//! group of pin change interrupts, whose mask is PCMSK (doc2586Q section 9.3).
 //!
 //! Each pin is read through the same synchroniser as PINx: what a PINx read
 //! in cycle k sees, the interrupt logic sees at edge k. From there:
@@ -68,6 +69,9 @@
 //! An enabled pin change interrupt keeps the digital input of its pin on, which
 //! DIDRn disables otherwise, and an external interrupt enabled on a disabled
 //! input is a fault: see [`crate::didr`].
+//!
+//! INTF0 triggers the ADC, and on the ATtiny25, 45 and 85 PCIF does too
+//! (doc2586Q table 17-6).
 // TODO: confirm the timing and the records of INTn on hardware, and measure
 // whether a pin that changes while clamped sets PCIFx.
 
@@ -110,6 +114,9 @@ const GENERAL_INT0: u8 = 6;
 /// PCIE0's bit in GIMSK and PCIF0's in GIFR, on a chip with two groups of pin
 /// change interrupts. The bits of the other group are above them.
 const GENERAL_PCINT0: u8 = 4;
+/// PCIE's bit in GIMSK and PCIF's in GIFR, on a chip with one group (doc2586Q
+/// sections 9.3.2 and 9.3.3).
+const GENERAL_PCINT: u8 = 5;
 
 /// What the system registers tell the model as the program writes the sense
 /// control of INT0, ISC01 and ISC00, to MCUCR.
@@ -125,7 +132,7 @@ pub const GROUPS: usize = 3;
 /// The registers the model implements for a device with the interrupts
 /// `vectors` gives: EICRB only for INT4 to INT7, and PCICR, PCIFR and a
 /// PCMSKx for each group only where there are groups. With `general`, GIMSK and
-/// GIFR in place of all but the PCMSKx.
+/// GIFR in place of all but the PCMSKx, and PCMSK where there is one group.
 pub fn registers(vectors: &Vectors, general: bool) -> Vec<ModelledRegister> {
     let register = |name, address| ModelledRegister { name, bytes: address, reset: Some(0) };
     let mut registers = if general {
@@ -140,7 +147,8 @@ pub fn registers(vectors: &Vectors, general: bool) -> Vec<ModelledRegister> {
         registers.push(register("PCICR", &[PCICR]));
         registers.push(register("PCIFR", &[PCIFR]));
     }
-    let pcmsk = [("PCMSK0", &[PCMSK0]), ("PCMSK1", &[PCMSK1]), ("PCMSK2", &[PCMSK2])];
+    let first = if general && vectors.pcint[1].is_none() { "PCMSK" } else { "PCMSK0" };
+    let pcmsk = [(first, &[PCMSK0]), ("PCMSK1", &[PCMSK1]), ("PCMSK2", &[PCMSK2])];
     for (group, (name, address)) in pcmsk.into_iter().enumerate() {
         if vectors.pcint[group].is_some() {
             registers.push(register(name, address));
@@ -189,6 +197,21 @@ enum Flag {
     Pcint(usize),
 }
 
+/// A flag that triggers the ADC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    Intf0,
+    /// The flag of the first group of pin change interrupts.
+    Pcif0,
+}
+
+/// What INTF0 and PCIF are wired to as triggers of the ADC, where they are.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Triggers {
+    pub intf0: Option<Trigger>,
+    pub pcif0: Option<Trigger>,
+}
+
 /// When a flag or record that is set was raised.
 #[derive(Clone, Copy, Debug, Default)]
 struct Raised {
@@ -215,6 +238,8 @@ pub struct Exint {
     eimsk_mask: u8,
     eicr_mask: u16,
     pcicr_mask: u8,
+    /// The bit of the first group in GIMSK and GIFR.
+    general_pcint: u8,
     /// The bits of each PCMSKx that are pins of the device. The others are
     /// reserved.
     pcmsk_mask: [u8; GROUPS],
@@ -251,10 +276,9 @@ pub struct Exint {
     io_stopped: bool,
     /// Whether a sleep mode clamps the inputs that no interrupt needs.
     clamping: bool,
-    /// What INTF0 is wired to as a trigger of the ADC, and whether it drives
-    /// its net high.
-    trigger: Option<Trigger>,
-    triggering: bool,
+    /// The flags that trigger the ADC, with what each is wired to and whether
+    /// it drives its net high.
+    triggers: Vec<(Source, Trigger, bool)>,
 }
 
 /// The records a sense mode selects: none for low level (0), both for any
@@ -294,6 +318,7 @@ impl Exint {
             eimsk_mask,
             eicr_mask,
             pcicr_mask,
+            general_pcint: if vectors.pcint[1].is_some() { GENERAL_PCINT0 } else { GENERAL_PCINT },
             pcmsk_mask,
             edges: Vec::new(),
             eicr: 0,
@@ -316,8 +341,7 @@ impl Exint {
             synchronous: 0,
             io_stopped: false,
             clamping: false,
-            trigger: None,
-            triggering: false,
+            triggers: Vec::new(),
         };
         exint.pins_follow();
         exint
@@ -406,24 +430,47 @@ impl Exint {
             self.done = to;
         }
         self.raise(to);
-        self.trigger_drive(to, cx);
+        self.triggers_drive(to, cx);
     }
 
-    /// Drive the ADC's trigger as INTF0 is at `cycle`.
-    fn trigger_drive(&mut self, cycle: u64, cx: &mut BusCx) {
-        let Some(trigger) = self.trigger else { return };
-        let set = self.intf(0, cycle);
-        if set != self.triggering {
-            cx.drive(trigger.driver, if set { Drive::High } else { Drive::Low });
-            self.triggering = set;
+    /// Whether `source` is set at `cycle`.
+    fn is_set(&self, source: Source, cycle: u64) -> bool {
+        match source {
+            Source::Intf0 => self.intf(0, cycle),
+            Source::Pcif0 => self.pcifr & 1 != 0,
         }
     }
 
-    /// Whether the ADC follows INTF0 and it can rise at INT0's next change: it
-    /// is clear, and INT0 senses an edge.
-    fn awaits_trigger(&self, cycle: u64, cx: &BusCx) -> bool {
-        let followed = self.trigger.is_some_and(|t| cx.nets.level(t.selected) == Level::High);
-        followed && self.mode(0, cycle, 2) != 0 && !self.intf(0, cycle)
+    /// Drive the ADC's triggers as their flags are at `cycle`.
+    fn triggers_drive(&mut self, cycle: u64, cx: &mut BusCx) {
+        for index in 0..self.triggers.len() {
+            let (source, trigger, driven) = self.triggers[index];
+            let set = self.is_set(source, cycle);
+            if set != driven {
+                cx.drive(trigger.driver, if set { Drive::High } else { Drive::Low });
+                self.triggers[index].2 = set;
+            }
+        }
+    }
+
+    /// The pins at whose next change a flag that the ADC follows can rise: it
+    /// is clear, and INT0 senses an edge or PCMSK has the pin set.
+    fn awaited(&self, cycle: u64, cx: &BusCx) -> Vec<InputId> {
+        let followed = self.triggers.iter().find(|&&(source, trigger, _)| {
+            cx.nets.level(trigger.selected) == Level::High && !self.is_set(source, cycle)
+        });
+        match followed {
+            Some((Source::Intf0, ..)) if self.mode(0, cycle, 2) != 0 => {
+                self.pins.int[0].into_iter().collect()
+            }
+            Some((Source::Pcif0, ..)) => {
+                let pins = self.pins.pcint[0].into_iter().enumerate();
+                pins.filter(|(bit, _)| self.pcmsk[0] & 1 << bit != 0)
+                    .filter_map(|(_, pin)| pin)
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// The logic at one edge.
@@ -519,8 +566,8 @@ impl Exint {
             EIFR => self.eifr(cx.cycle),
             PCICR => self.pcicr,
             PCIFR => self.pcifr,
-            GIMSK => self.eimsk << GENERAL_INT0 | self.pcicr << GENERAL_PCINT0,
-            GIFR => self.eifr(cx.cycle) << GENERAL_INT0 | self.pcifr << GENERAL_PCINT0,
+            GIMSK => self.eimsk << GENERAL_INT0 | self.pcicr << self.general_pcint,
+            GIFR => self.eifr(cx.cycle) << GENERAL_INT0 | self.pcifr << self.general_pcint,
             PCMSK0 => self.pcmsk[0],
             PCMSK1 => self.pcmsk[1],
             PCMSK2 => self.pcmsk[2],
@@ -540,11 +587,11 @@ impl Exint {
             EIFR => self.eifr_clear(value),
             GIMSK => {
                 self.eimsk = value >> GENERAL_INT0 & self.eimsk_mask;
-                self.pcicr = value >> GENERAL_PCINT0 & self.pcicr_mask;
+                self.pcicr = value >> self.general_pcint & self.pcicr_mask;
             }
             GIFR => {
                 self.eifr_clear(value >> GENERAL_INT0);
-                self.pcifr &= !(value >> GENERAL_PCINT0);
+                self.pcifr &= !(value >> self.general_pcint);
             }
             PCICR => self.pcicr = value & self.pcicr_mask,
             PCIFR => self.pcifr &= !value,
@@ -553,7 +600,7 @@ impl Exint {
             PCMSK2 => self.pcmsk_write(2, value, cx),
             _ => unreachable!("not an external interrupt register: {addr:#x}"),
         }
-        self.trigger_drive(cx.cycle, cx);
+        self.triggers_drive(cx.cycle, cx);
         // The logic looks at a pin as it changes, and one whose level is not
         // known, such as a pin of a crystal, may never do so.
         for input in self.enabled().filter(|input| !before.contains(input)) {
@@ -650,7 +697,7 @@ impl Exint {
         for group in (0..GROUPS).filter(|&group| self.vectors.pcint[group] == Some(vector)) {
             clear(&mut self.pcifr, group, &mut self.pcint_raised[group]);
         }
-        self.trigger_drive(cycle, cx);
+        self.triggers_drive(cycle, cx);
     }
 
     /// The pins that can change an interrupt request as the registers are:
@@ -700,23 +747,26 @@ impl Exint {
 /// has them, those of the INTn in `synchronous`, a bit each, detecting edges
 /// only while clkI/O runs.
 ///
-/// INTF0 triggers the ADC through `trigger`, where the chip has one.
+/// INTF0 and PCIF trigger the ADC through `triggers`, where the chip has one.
 pub fn placed(
     pins: Pins,
     layout: Layout,
     vectors: Vectors,
     synchronous: u8,
-    trigger: Option<Trigger>,
+    triggers: Triggers,
 ) -> Async<Exint> {
-    let exint = Exint { synchronous, trigger, ..Exint::placed(pins, layout, vectors) };
+    let intf0 = triggers.intf0.map(|trigger| (Source::Intf0, trigger, false));
+    let pcif0 = triggers.pcif0.map(|trigger| (Source::Pcif0, trigger, false));
+    let triggers = intf0.into_iter().chain(pcif0).collect();
+    let exint = Exint { synchronous, triggers, ..Exint::placed(pins, layout, vectors) };
     Async::new(exint, behaviour)
 }
 
 /// Catch up, and again whenever an interrupt request can change: when a
 /// flag on its way is raised, when the synchroniser has a change still to
 /// take in, after a write, and when a pin whose interrupt is enabled
-/// changes. While the ADC follows INTF0 and it can rise, a change of INT0 too,
-/// and a change of whether it follows it.
+/// changes. While the ADC follows INTF0 or PCIF and it can rise, a change of
+/// its pins too, and a change of whether it follows it.
 ///
 /// The logic itself is in [`Exint::catch_up`], which the registers also run
 /// before each access, as an access comes before this runs. So the other
@@ -735,39 +785,42 @@ async fn behaviour(cx: Cx<Exint>) {
             cx.nets(|nets, _| enabled.iter().map(|&input| nets.input_net(input)).collect());
         let mut written = cx.written();
         let mut pins: Vec<_> = enabled.iter().map(|&net| cx.changed(net)).collect();
-        let (int0, selected) = cx.regs(|exint| {
-            let trigger = exint.trigger;
-            (exint.pins.int[0].filter(|_| trigger.is_some()), trigger.map(|t| t.selected))
-        });
-        let int0 = int0.map(|input| cx.nets(|nets, _| nets.input_net(input)));
-        let mut select = selected.map(|net| cx.changed(net));
-        let mut trigger = None;
+        let selected: Vec<_> = cx
+            .regs(|exint| exint.triggers.iter().map(|(_, trigger, _)| trigger.selected).collect());
+        let mut selects: Vec<_> = selected.iter().map(|&net| cx.changed(net)).collect();
+        let mut awaited = Vec::new();
+        let mut triggers = Vec::new();
         loop {
             let (wake, awaits) = cx.access(|exint, bus| {
                 let cycle = bus.cycle.max(exint.done);
                 exint.catch_up(cycle, bus);
-                (exint.next_wake(cycle, bus), exint.awaits_trigger(cycle, bus))
+                let awaits = exint.awaited(cycle, bus).into_iter();
+                let awaits: Vec<_> = awaits.map(|input| bus.nets.input_net(input)).collect();
+                (exint.next_wake(cycle, bus), awaits)
             });
-            if !awaits {
-                trigger = None;
-            } else if trigger.is_none() {
-                trigger = int0.map(|net| cx.changed(net));
+            if awaits != awaited {
+                triggers = awaits.iter().map(|&net| cx.changed(net)).collect();
+                awaited = awaits;
             }
-            let reselected = enabled.len() + usize::from(select.is_some());
-            let triggered = reselected + usize::from(trigger.is_some());
+            let reselected = enabled.len() + selected.len();
+            let triggered = reselected + awaited.len();
             let mut edge = wake.map(|cycle| cx.until(cycle));
             let waits = iter::once(&mut written)
                 .chain(&mut pins)
-                .chain(&mut select)
-                .chain(&mut trigger)
+                .chain(&mut selects)
+                .chain(&mut triggers)
                 .chain(&mut edge);
             match first(waits).await.0 {
                 0 => break,
                 pin if pin <= enabled.len() => pins[pin - 1] = cx.changed(enabled[pin - 1]),
-                pin if pin == reselected && select.is_some() => {
-                    select = selected.map(|net| cx.changed(net));
+                pin if pin <= reselected => {
+                    let index = pin - 1 - enabled.len();
+                    selects[index] = cx.changed(selected[index]);
                 }
-                pin if pin == triggered && trigger.is_some() => trigger = None,
+                pin if pin <= triggered => {
+                    let index = pin - 1 - reselected;
+                    triggers[index] = cx.changed(awaited[index]);
+                }
                 _ => {}
             }
         }
@@ -819,7 +872,7 @@ impl Registers for Exint {
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.catch_up(cx.cycle.max(self.done), cx);
         self.eicr_write(signal.data[0] as u16, cx.cycle);
-        self.trigger_drive(cx.cycle, cx);
+        self.triggers_drive(cx.cycle, cx);
         Ok(())
     }
 

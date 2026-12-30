@@ -170,6 +170,13 @@ pub(crate) struct Clocks {
     pub low_frequency_ck: Option<u64>,
 }
 
+impl Clocks {
+    /// Whether a value of CKSEL selects the RC oscillator at 6.4 MHz.
+    pub fn has_attiny15(&self) -> bool {
+        self.sources.contains(&Source::Attiny15)
+    }
+}
+
 impl Source {
     /// The source a description names, such as `"low_power_crystal"`.
     pub(crate) fn named(name: &str) -> Option<Source> {

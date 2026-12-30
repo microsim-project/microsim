@@ -1,0 +1,14 @@
+# The universal serial interface. Doc2586Q chapter 15.
+
+# Table 9-1.
+interrupts = ["USI_START", "USI_OVF"]
+
+# Table 10-3: DI, DO and USCK are the three-wire mode's data input, data output
+# and clock, and SDA and SCL the two-wire mode's data and clock.
+signals = { DI = "in", DO = "out", USCK = "inout", SDA = "inout", SCL = "inout" }
+
+[register]
+USICR = { reset = 0x00, checked = true } # 15.5.4
+USISR = { reset = 0x00, checked = true } # 15.5.3
+USIDR = { reset = 0x00, checked = true } # 15.5.1
+USIBR = { reset = 0x00, checked = true } # 15.5.2

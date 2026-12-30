@@ -6,13 +6,13 @@
 //! `firmware/build.sh` in the repository root.
 
 use microsim_avr::atmega328p::{Config, Standalone, Stop, device};
-use microsim_avr::attiny84a;
+use microsim_avr::{Device, attiny84a, attiny85};
 use microsim_loader::{EM_AVR, elf_parse};
 
 /// Address of the result buffer in `arith.c` on the ATmega328P.
 const RESULTS: u16 = 0x0600;
-/// Its address on the ATtiny84A, which has 512 bytes of SRAM.
-const RESULTS_ATTINY84A: u16 = 0x0100;
+/// Its address on the ATtiny84A and the ATtiny85, which have 512 bytes of SRAM.
+const RESULTS_ATTINY: u16 = 0x0100;
 
 const GROUPS: [&str; 12] = [
     "int8",
@@ -72,22 +72,32 @@ fn the_arithmetic_program_optimised_for_speed_computes_what_the_host_does() {
     run_arith("arith-O2.elf");
 }
 
-/// The ATtiny84A has no multiplications (DS40002269A section 23), so avr-gcc
-/// calls its own routines for them. The unoptimised program does not fit its
-/// flash.
-fn run_arith_on_the_attiny84a(name: &str) {
-    let config = Config::new(attiny84a::device()).unprogram("CKDIV8").skip_start_up();
-    run_arith_on(Standalone::new(config).unwrap(), name, RESULTS_ATTINY84A);
+/// The ATtiny have no multiplications (DS40002269A section 23 and doc2586Q
+/// section 24), so avr-gcc calls its own routines for them. The unoptimised
+/// program does not fit the flash of either.
+fn run_arith_on_an_attiny(device: &'static Device, name: &str) {
+    let config = Config::new(device).unprogram("CKDIV8").skip_start_up();
+    run_arith_on(Standalone::new(config).unwrap(), name, RESULTS_ATTINY);
 }
 
 #[test]
 fn the_arithmetic_program_computes_on_the_attiny84a_what_the_host_does() {
-    run_arith_on_the_attiny84a("arith-attiny84a-O1.elf");
+    run_arith_on_an_attiny(attiny84a::device(), "arith-attiny84a-O1.elf");
 }
 
 #[test]
 fn the_arithmetic_program_optimised_for_size_computes_on_the_attiny84a_what_the_host_does() {
-    run_arith_on_the_attiny84a("arith-attiny84a-Os.elf");
+    run_arith_on_an_attiny(attiny84a::device(), "arith-attiny84a-Os.elf");
+}
+
+#[test]
+fn the_arithmetic_program_computes_on_the_attiny85_what_the_host_does() {
+    run_arith_on_an_attiny(attiny85::device(), "arith-attiny85-O1.elf");
+}
+
+#[test]
+fn the_arithmetic_program_optimised_for_size_computes_on_the_attiny85_what_the_host_does() {
+    run_arith_on_an_attiny(attiny85::device(), "arith-attiny85-Os.elf");
 }
 
 // ---- timer interrupts and pins ----

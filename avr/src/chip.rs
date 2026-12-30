@@ -427,7 +427,9 @@ impl Config {
         let Some(kind) = kind else { return Ok(None) };
         let reference = |symbol| self.reference(symbol, sim).map(Some);
         let internal = match kind {
-            adc::Kind::Atmega640 => [reference("VINT1")?, reference("VINT2")?],
+            adc::Kind::Atmega640 | adc::Kind::Attiny25 => {
+                [reference("VINT1")?, reference("VINT2")?]
+            }
             adc::Kind::Atmega48 | adc::Kind::Atmega16u4 => [None, reference("VINT")?],
             adc::Kind::Attiny24 => [reference("VINT")?, None],
         };
@@ -931,6 +933,12 @@ impl Memory {
                 Some(byte) => Some(byte),
                 None => return Err(ComponentFault::Unmodelled { what: NO_CALIBRATION }),
             },
+            // Doc2586Q table 20-6.
+            (spm::Row::Signature, 3) if self.device.clocks.has_attiny15() => {
+                return Err(ComponentFault::Unmodelled {
+                    what: "a read of the RC oscillator's calibration byte at 6.4 MHz",
+                });
+            }
             (spm::Row::Signature, z) => match self.device.serial_number {
                 Some((first, last)) if (first..=last).contains(&z) => {
                     let byte = self.unique_id.get((z - first) as usize);
@@ -1761,12 +1769,19 @@ fn usb_wires(
 /// The channels that are pins of their own, ADC6 and ADC7 of the ATmega328P,
 /// have no digital input (DS40002061B section 24.9.5). The ATtiny84A has DIDR0
 /// alone, whose ADC1D and ADC2D are for AIN0 and AIN1 too (DS40002269A section
-/// 15.2.3).
+/// 15.2.3). So has the ATtiny85, in an order of its own (doc2586Q section
+/// 17.13.5).
 fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 3] {
     let mut pins = [[None; 8]; 3];
     for planned in &device.models {
         match &planned.model {
             Model::Adc { kind, inputs, ain0, ain1, .. } => {
+                if *kind == adc::Kind::Attiny25 {
+                    let adc = |channel: usize| inputs[channel].and_then(SignalPin::on_port);
+                    let bits = [Some(*ain0), *ain1, adc(1), adc(3), adc(2), adc(0)];
+                    pins[0][..6].copy_from_slice(&bits);
+                    continue;
+                }
                 for (channel, pin) in inputs.iter().enumerate() {
                     let register = if channel < 8 { 0 } else { 2 };
                     pins[register][channel % 8] = pin.and_then(SignalPin::on_port);
@@ -1827,21 +1842,14 @@ fn adc_wires(
     };
     let (triggers, drivers): (Vec<_>, Vec<_>) = nets("TRIGGER").into_iter().unzip();
     let (selected, selects): (Vec<_>, Vec<_>) = nets("FOLLOWS").into_iter().unzip();
+    let wired = drivers.iter().zip(&selected);
+    let wired = wired.map(|(&driver, &selected)| adc::Trigger { driver, selected });
+    let flags = Triggers(sources.iter().copied().zip(wired).collect());
     let mut selects: Vec<_> = selects.into_iter().map(Some).collect();
     // The comparator is part of the ADC, and needs not be told.
     selects[0] = None;
-    let wired =
-        |source: usize| adc::Trigger { driver: drivers[source], selected: selected[source] };
     let aref = aref.or_else(|| aref_pin.as_ref().map(net));
     let (aci, ain0, ain1) = (drivers[0], net(ain0), ain1.as_ref().map(net));
-    let four = [timer10::TOV, timer10::OCFA, timer10::OCFB, timer10::OCFD];
-    let tc4 = |i: usize| (four[i], wired(7 + i));
-    let timers = Triggers {
-        int0: wired(1),
-        tc0: [(timer::OCFA, wired(2)), (timer::TOV, wired(3))],
-        tc1: [(timer::OCFB, wired(4)), (timer::TOV, wired(5)), (timer::ICF, wired(6))],
-        tc4: (sources.len() > 7).then(|| std::array::from_fn(tc4)),
-    };
     let wires = adc::Wires {
         capture: capture.map(|(capture, _)| capture),
         inputs,
@@ -1856,7 +1864,7 @@ fn adc_wires(
         selects,
         didr,
     };
-    (wires, timers)
+    (wires, flags)
 }
 
 /// The nets through which Timer/Counter1 captures the analog comparator, high
@@ -1879,31 +1887,33 @@ fn comparator_capture(
     })
 }
 
-/// What the ADC's auto trigger sources are wired to, which are Timer/Counter0,
-/// Timer/Counter1 and INT0 but for the comparator (DS40002211A table 26-6,
-/// DS40002061B table 24-6), and Timer/Counter4 on the ATmega32U4 (Atmel-7766J
-/// table 24-6).
-#[derive(Clone, Copy, Debug)]
-struct Triggers {
-    int0: adc::Trigger,
-    /// OCF0A and TOV0.
-    tc0: [(u8, adc::Trigger); 2],
-    /// OCF1B, TOV1 and ICF1.
-    tc1: [(u8, adc::Trigger); 3],
-    /// TOV4, OCF4A, OCF4B and OCF4D.
-    tc4: Option<[(u8, adc::Trigger); 4]>,
-}
+/// The ADC's auto trigger sources, by the names of [`adc::Kind::sources`], with
+/// what each is wired to. Without an ADC there are none.
+#[derive(Clone, Debug, Default)]
+struct Triggers(Vec<(&'static str, adc::Trigger)>);
 
 impl Triggers {
-    /// The flags of the timer named `name` that trigger the ADC, with the
-    /// drivers of their nets.
-    fn of_timer(triggers: Option<Self>, name: &str) -> Vec<(u8, adc::Trigger)> {
-        match (triggers, name) {
-            (Some(triggers), "TC0") => triggers.tc0.to_vec(),
-            (Some(triggers), "TC1") => triggers.tc1.to_vec(),
-            (Some(triggers), "TC4") => triggers.tc4.into_iter().flatten().collect(),
-            _ => Vec::new(),
-        }
+    /// What the flag `name` is wired to, if it triggers the ADC.
+    fn of_flag(&self, name: &str) -> Option<adc::Trigger> {
+        self.0.iter().find(|&&(flag, _)| flag == name).map(|&(_, trigger)| trigger)
+    }
+
+    /// The flags of the timer named `name` that trigger the ADC, with what they
+    /// are wired to.
+    fn of_timer(&self, name: &str) -> Vec<(u8, adc::Trigger)> {
+        let flags: &[(u8, &str)] = match name {
+            "TC0" => &[(timer::OCFA, "OCF0A"), (timer::OCFB, "OCF0B"), (timer::TOV, "TOV0")],
+            "TC1" => &[(timer::OCFB, "OCF1B"), (timer::TOV, "TOV1"), (timer::ICF, "ICF1")],
+            "TC4" => &[
+                (timer10::TOV, "TOV4"),
+                (timer10::OCFA, "OCF4A"),
+                (timer10::OCFB, "OCF4B"),
+                (timer10::OCFD, "OCF4D"),
+            ],
+            _ => &[],
+        };
+        let wired = |&(flag, name): &(u8, &str)| Some((flag, self.of_flag(name)?));
+        flags.iter().filter_map(wired).collect()
     }
 }
 
@@ -2346,6 +2356,9 @@ struct Wiring<'a> {
     wdton: bool,
     /// The frequency of the watchdog oscillator.
     watchdog_hz: u64,
+    /// The delay of a reset, in cycles of the clock source and then of the
+    /// watchdog oscillator.
+    reset_delay: (u64, u64),
     /// The chip's supply.
     rails: Rails,
     /// tSPM, how long a page erase or write by SPM takes, where the chip
@@ -2360,7 +2373,7 @@ struct Wiring<'a> {
     /// What DIDR0, DIDR1 and DIDR2 disable.
     didr: [didr::Bits; 3],
     /// See [`Triggers`], where the chip has a model of the ADC.
-    triggers: Option<Triggers>,
+    triggers: Triggers,
     /// The comparator's nets and its negative inputs, if it is not part of
     /// the ADC, and its bandgap reference and propagation delay.
     comparator: Option<((comparator::Wires, [NetId; 6]), comparator::Parameters)>,
@@ -2650,7 +2663,7 @@ fn model_add(
         Model::Timer8 { layout, vectors, asynchronous, t, .. } => {
             let tn = t.as_ref().map(|pin| wiring.input(pin));
             let outputs = <[_; 2]>::try_from(&wiring.timer_outputs[name][..]).expect("two outputs");
-            let triggers = Triggers::of_timer(wiring.triggers, name);
+            let triggers = wiring.triggers.of_timer(name);
             let matches = wiring.usi.filter(|_| name == "TC0").map(|(_, matches)| matches);
             let oscillator = match wiring.tosc {
                 _ if !*asynchronous => timer8::OscillatorPins::Absent,
@@ -2680,7 +2693,7 @@ fn model_add(
             let tn = t.as_ref().map(|pin| wiring.input(pin));
             let outputs =
                 <[_; 3]>::try_from(&wiring.timer_outputs[name][..]).expect("three outputs");
-            let triggers = Triggers::of_timer(wiring.triggers, name);
+            let triggers = wiring.triggers.of_timer(name);
             let comparator = wiring.capture.filter(|_| name == "TC1").map(|(_, nets)| nets);
             let timer =
                 timer16::Timer16::placed(layout.clone(), *vectors, *channels, icp, tn, outputs)
@@ -2690,7 +2703,7 @@ fn model_add(
         }
         Model::Timer10 { layout, vectors, .. } => {
             let outputs = <[_; 6]>::try_from(&wiring.timer_outputs[name][..]).expect("six outputs");
-            let triggers = Triggers::of_timer(wiring.triggers, name);
+            let triggers = wiring.triggers.of_timer(name);
             peripherals.push(name, timer10::placed(layout.clone(), *vectors, outputs, triggers))
         }
         Model::FastTimer { layout, vectors, .. } => {
@@ -2727,6 +2740,7 @@ fn model_add(
             let start_up = fuses::start_up(&fused.clocks, fused.cksel, fused.sut);
             let system = System::placed(clock, layout.clone())
                 .with_sleep(modes, start_up, wiring.watchdog_hz)
+                .with_reset_delay(wiring.reset_delay)
                 .with_control(*control, *exint)
                 .with_bod_off(wiring.bod_off)
                 .with_pud(wiring.pud)
@@ -2795,8 +2809,9 @@ fn model_add(
             for (index, pin) in pcint {
                 pins.pcint[*index as usize / 8][*index as usize % 8] = Some(wiring.input(pin));
             }
-            let trigger = wiring.triggers.map(|triggers| triggers.int0);
-            let exint = exint::placed(pins, layout.clone(), *vectors, *synchronous, trigger);
+            let [intf0, pcif0] = ["INTF0", "PCIF"].map(|flag| wiring.triggers.of_flag(flag));
+            let triggers = exint::Triggers { intf0, pcif0 };
+            let exint = exint::placed(pins, layout.clone(), *vectors, *synchronous, triggers);
             peripherals.push(name, exint)
         }
     }
@@ -2907,6 +2922,7 @@ impl Core for Cpu {
             ((wires, references), triggers)
         });
         let (adc, triggers) = adc.unzip();
+        let triggers = triggers.unwrap_or_default();
         let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
         let wiring = Wiring {
             rails,
@@ -2925,6 +2941,7 @@ impl Core for Cpu {
             usi,
             wdton: fuses::programmed(device, &fuses, "WDTON"),
             watchdog_hz,
+            reset_delay: (delay.ck, delay.time_out),
             spm_time,
             eeprom_times,
             adc,

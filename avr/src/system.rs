@@ -44,6 +44,18 @@ const SMCR_MODE: u8 = 0b1110;
 pub(crate) const SMCR_REGISTER: ModelledRegister =
     ModelledRegister { name: "SMCR", bytes: &[SMCR], reset: Some(0) };
 
+/// How long a chip whose MCUCR has BODS takes to wake with the brown-out
+/// detector off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BodWakeUp {
+    /// [`BOD_WAKE_UP`].
+    Fixed,
+    /// "The wake-up time from sleep mode will be the same as that for wakeing
+    /// up from RESET" (doc2586Q section 7.2): the start-up time from power-down
+    /// and the additional delay from a reset.
+    AsReset,
+}
+
 /// Which bits a chip's MCUCR has besides JTD, and where. A bit that it does not
 /// have is 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +65,7 @@ pub(crate) struct Control {
     /// BODS and BODSE.
     bods: u8,
     bodse: u8,
+    bod_wake_up: BodWakeUp,
     /// Whether it has IVSEL and IVCE.
     has_ivsel: bool,
     /// SE, where MCUCR has the sleep mode and not SMCR.
@@ -64,18 +77,30 @@ pub(crate) struct Control {
 }
 
 impl Control {
-    /// The ATmegas' MCUCR, with BODS and BODSE if `bod_sleep`: DS40002061B
-    /// sections 10.11.2, 12.5.1 and 14.4.1.
-    pub const fn atmega(bod_sleep: bool) -> Control {
-        let (bods, bodse) = if bod_sleep { (MCUCR_BODS, MCUCR_BODSE) } else { (0, 0) };
-        Control { pud: MCUCR_PUD, bods, bodse, has_ivsel: true, se: 0, sm: 0, isc: 0 }
+    /// The ATmegas' MCUCR, with BODS and BODSE if the chip has a `bod_sleep`:
+    /// DS40002061B sections 10.11.2, 12.5.1 and 14.4.1.
+    pub fn atmega(bod_sleep: Option<BodWakeUp>) -> Control {
+        let (bods, bodse) = if bod_sleep.is_some() { (MCUCR_BODS, MCUCR_BODSE) } else { (0, 0) };
+        let bod_wake_up = bod_sleep.unwrap_or(BodWakeUp::Fixed);
+        Control { pud: MCUCR_PUD, bods, bodse, bod_wake_up, has_ivsel: true, se: 0, sm: 0, isc: 0 }
     }
 
-    /// The MCUCR of a chip without SMCR, with BODS and BODSE if `bod_sleep`:
-    /// DS40002269A sections 7.5.1, 9.3.1 and 10.3.1.
-    pub const fn attiny(bod_sleep: bool) -> Control {
-        let (bods, bodse) = if bod_sleep { (1 << 7, 1 << 2) } else { (0, 0) };
-        Control { pud: 1 << 6, bods, bodse, has_ivsel: false, se: 1 << 5, sm: 3, isc: 0b11 }
+    /// The MCUCR of a chip without SMCR, with BODS and BODSE if it has a
+    /// `bod_sleep`: DS40002269A sections 7.5.1, 9.3.1 and 10.3.1, and doc2586Q
+    /// sections 7.5.1, 9.3.1 and 10.4.1.
+    pub fn attiny(bod_sleep: Option<BodWakeUp>) -> Control {
+        let (bods, bodse) = if bod_sleep.is_some() { (1 << 7, 1 << 2) } else { (0, 0) };
+        let bod_wake_up = bod_sleep.unwrap_or(BodWakeUp::Fixed);
+        Control {
+            pud: 1 << 6,
+            bods,
+            bodse,
+            bod_wake_up,
+            has_ivsel: false,
+            se: 1 << 5,
+            sm: 3,
+            isc: 0b11,
+        }
     }
 
     /// Whether MCUCR has the sleep mode.
@@ -271,6 +296,9 @@ pub struct System {
     start_up: StartUp,
     /// The frequency of the watchdog oscillator, which times a part of it.
     watchdog_hz: u64,
+    /// The delay of a reset, in cycles of the clock source and then of the
+    /// watchdog oscillator.
+    reset_delay: (u64, u64),
     /// The power reduction registers.
     power: Reduction,
 }
@@ -315,7 +343,7 @@ impl System {
             pll: None,
             fast_pll: None,
             modes: Mode::ALL.to_vec(),
-            control: Control::atmega(true),
+            control: Control::atmega(Some(BodWakeUp::Fixed)),
             exint: None,
             bodse_until: None,
             bods_until: None,
@@ -324,6 +352,7 @@ impl System {
             stopped_by: None,
             start_up: StartUp { ck: 6, time_out: 0, crystal: false },
             watchdog_hz: 128_000,
+            reset_delay: (0, 0),
             power: Reduction::default(),
         }
     }
@@ -338,6 +367,13 @@ impl System {
         watchdog_hz: u64,
     ) -> Self {
         (self.modes, self.start_up, self.watchdog_hz) = (modes, start_up, watchdog_hz);
+        self
+    }
+
+    /// The model of a chip that a reset delays by `cycles`, of the clock source
+    /// and then of the watchdog oscillator.
+    pub(crate) fn with_reset_delay(mut self, cycles: (u64, u64)) -> Self {
+        self.reset_delay = cycles;
         self
     }
 
@@ -500,7 +536,14 @@ impl System {
         // The time-out is the PLL's, whose chips have no standby mode.
         let time_out = if ck == 0 { 0 } else { start_up.time_out };
         let clock = oscillating + time(ck, self.source.hz) + time(time_out, self.watchdog_hz);
-        if self.is_bod_off { clock.max(BOD_WAKE_UP) } else { clock }
+        match self.control.bod_wake_up {
+            _ if !self.is_bod_off => clock,
+            BodWakeUp::Fixed => clock.max(BOD_WAKE_UP),
+            BodWakeUp::AsReset => {
+                let (ck, time_out) = self.reset_delay;
+                clock + time(ck, self.source.hz) + time(time_out, self.watchdog_hz)
+            }
+        }
     }
 
     /// The watchdog hears of WDRF through what the peripherals share.
@@ -939,6 +982,7 @@ impl Peripheral for System {
         }
         *self = System::placed(self.clock, self.layout.clone())
             .with_sleep(std::mem::take(&mut self.modes), self.start_up, self.watchdog_hz)
+            .with_reset_delay(self.reset_delay)
             .with_control(self.control, self.exint)
             .with_bod_off(bod_off)
             .with_calibration(self.calibration);

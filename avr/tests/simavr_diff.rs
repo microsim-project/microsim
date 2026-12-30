@@ -12,7 +12,9 @@ use std::process::{Command, Stdio};
 
 use microsim_asm::avr_asm;
 use microsim_avr::atmega328p::{Config, Standalone, device};
-use microsim_avr::{Device, atmega2560, attiny24a, attiny44a, attiny84a};
+use microsim_avr::{
+    Device, atmega2560, attiny24a, attiny25, attiny44a, attiny45, attiny84a, attiny85,
+};
 use microsim_loader::{EM_AVR, elf_parse};
 
 use crate::crystal;
@@ -156,25 +158,41 @@ fn the_arithmetic_program_optimised_for_speed_runs_as_on_simavr() {
     assert!(compare_elf("arith-O2.elf") > 1_000_000);
 }
 
-/// DS40002269A section 23 has the ATtiny84A's instructions: none that
-/// multiplies, RCALL of 3 cycles and RET of 4.
-fn compare_on_the_attiny84a(name: &str) -> u64 {
+/// DS40002269A section 23 and doc2586Q section 24 have the ATtiny's
+/// instructions: none that multiplies, RCALL of 3 cycles and RET of 4.
+fn compare_on_an_attiny(device: &'static Device, core: &str, name: &str) -> u64 {
     let path = Path::new(ROOT).join("tests/firmware").join(name);
-    let mut mcu = attiny84a_board();
+    let mut mcu = attiny_board(device);
     mcu.load(&elf_parse(&std::fs::read(&path).unwrap(), EM_AVR).unwrap()).unwrap();
-    compare_on("attiny84", mcu, &path, u64::MAX)
+    compare_on(core, mcu, &path, u64::MAX)
 }
 
 #[test]
 #[ignore = "needs the simavr tracer"]
 fn the_arithmetic_program_runs_on_the_attiny84a_as_on_simavr() {
-    assert!(compare_on_the_attiny84a("arith-attiny84a-O1.elf") > 1_000_000);
+    let device = attiny84a::device();
+    assert!(compare_on_an_attiny(device, "attiny84", "arith-attiny84a-O1.elf") > 1_000_000);
 }
 
 #[test]
 #[ignore = "needs the simavr tracer"]
 fn the_arithmetic_program_optimised_for_size_runs_on_the_attiny84a_as_on_simavr() {
-    assert!(compare_on_the_attiny84a("arith-attiny84a-Os.elf") > 1_000_000);
+    let device = attiny84a::device();
+    assert!(compare_on_an_attiny(device, "attiny84", "arith-attiny84a-Os.elf") > 1_000_000);
+}
+
+#[test]
+#[ignore = "needs the simavr tracer"]
+fn the_arithmetic_program_runs_on_the_attiny85_as_on_simavr() {
+    let device = attiny85::device();
+    assert!(compare_on_an_attiny(device, "attiny85", "arith-attiny85-O1.elf") > 1_000_000);
+}
+
+#[test]
+#[ignore = "needs the simavr tracer"]
+fn the_arithmetic_program_optimised_for_size_runs_on_the_attiny85_as_on_simavr() {
+    let device = attiny85::device();
+    assert!(compare_on_an_attiny(device, "attiny85", "arith-attiny85-Os.elf") > 1_000_000);
 }
 
 /// DS40002211A sections 7.6 to 7.6.2: on the ATmega2560, calls, returns and
@@ -271,10 +289,6 @@ fn atmega2560_board() -> Standalone {
 fn attiny_board(device: &'static Device) -> Standalone {
     let config = Config::new(device).unprogram("CKDIV8").skip_start_up();
     Standalone::new(config).unwrap()
-}
-
-fn attiny84a_board() -> Standalone {
-    attiny_board(attiny84a::device())
 }
 
 // ---- random instruction streams ----
@@ -378,6 +392,30 @@ impl Safe {
             &io_forms(0x3F), // SREG
         ];
         Safe { forms: forms.concat(), data: 0x0100..0x0900, stack: 0x0500, sph: true }
+    }
+
+    /// On the ATtiny85.
+    fn attiny85() -> Safe {
+        Safe { data: 0x0100..0x0200, stack: 0x0180, sph: true, ..Safe::attiny25() }
+    }
+
+    /// On the ATtiny45.
+    fn attiny45() -> Safe {
+        Safe { data: 0x0100..0x0160, stack: 0x00C0, ..Safe::attiny85() }
+    }
+
+    /// On the ATtiny25, without LDS and STS as on the ATtiny24A.
+    fn attiny25() -> Safe {
+        let forms = [
+            SAFE_FORMS,
+            &bit_forms(0x11), // GPIOR0
+            &bit_forms(0x13), // GPIOR2
+            &io_forms(0x11),
+            &io_forms(0x12), // GPIOR1
+            &io_forms(0x13),
+            &io_forms(0x3F), // SREG
+        ];
+        Safe { forms: forms.concat(), ..Safe::attiny24a() }
     }
 
     /// On the ATtiny84A.
@@ -493,7 +531,8 @@ fn random_instruction_streams_run_as_on_simavr() {
 #[test]
 #[ignore = "needs the simavr tracer"]
 fn random_instruction_streams_run_on_the_attiny84a_as_on_simavr() {
-    random_programs_compare("attiny84", attiny84a_board, &Safe::attiny84a(), 120, 3_500);
+    let board = || attiny_board(attiny84a::device());
+    random_programs_compare("attiny84", board, &Safe::attiny84a(), 120, 3_500);
 }
 
 /// The programs fit the 2048 words of the ATtiny44A.
@@ -510,6 +549,30 @@ fn random_instruction_streams_run_on_the_attiny44a_as_on_simavr() {
 fn random_instruction_streams_run_on_the_attiny24a_as_on_simavr() {
     let board = || attiny_board(attiny24a::device());
     random_programs_compare("attiny24", board, &Safe::attiny24a(), 480, 850);
+}
+
+/// The programs fit the ATtiny85's 4096 words of flash.
+#[test]
+#[ignore = "needs the simavr tracer"]
+fn random_instruction_streams_run_on_the_attiny85_as_on_simavr() {
+    let board = || attiny_board(attiny85::device());
+    random_programs_compare("attiny85", board, &Safe::attiny85(), 120, 3_500);
+}
+
+/// The programs fit the 2048 words of the ATtiny45.
+#[test]
+#[ignore = "needs the simavr tracer"]
+fn random_instruction_streams_run_on_the_attiny45_as_on_simavr() {
+    let board = || attiny_board(attiny45::device());
+    random_programs_compare("attiny45", board, &Safe::attiny45(), 240, 1_700);
+}
+
+/// The programs fit the 1024 words of the ATtiny25.
+#[test]
+#[ignore = "needs the simavr tracer"]
+fn random_instruction_streams_run_on_the_attiny25_as_on_simavr() {
+    let board = || attiny_board(attiny25::device());
+    random_programs_compare("attiny25", board, &Safe::attiny25(), 480, 850);
 }
 
 /// An ATmega328P on a 16 MHz crystal, undivided: the full swing crystal

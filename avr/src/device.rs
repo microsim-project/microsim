@@ -28,7 +28,7 @@ use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
 use crate::sleep::Mode;
-use crate::system::{self, Control, System};
+use crate::system::{self, BodWakeUp, Control, System};
 use crate::{
     adc, comparator, cpu, exint, fast_timer, gtccr, power, spi, spm, timer8, timer10, timer16, twi,
     usart, usb, usi, wdt, xmem,
@@ -554,7 +554,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 24] = [
+const MODELS: [(&str, Plan); 25] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
@@ -562,6 +562,7 @@ const MODELS: [(&str, Plan); 24] = [
     ("eeprom", eeprom_plan),
     ("adc", adc_plan),
     ("adc_bipolar", adc_plan),
+    ("adc_polarity", adc_plan),
     ("ac", ac_plan),
     ("tc8", timer8_plan),
     ("tc8_async", timer8_async_plan),
@@ -733,9 +734,11 @@ fn eeprom_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(
 
 /// The ADC of the ATmega640 family (DS40002211A chapter 26), that of the
 /// ATmega48 family (DS40002061B chapter 24), which has no DIDR2, or that of the
-/// ATmega16U4/32U4 (Atmel-7766J chapter 24), whose comparator has no AIN1. With
-/// it comes the analog comparator, the peripheral of kind `ac`, which shares
-/// its multiplexer (DS40002211A section 25.1, DS40002061B section 23.2,
+/// ATmega16U4/32U4 (Atmel-7766J chapter 24), whose comparator has no AIN1, or
+/// that of the ATtiny24A (DS40002269A chapter 16) or ATtiny25 (doc2586Q chapter
+/// 17) family. With it comes the analog comparator, the peripheral of kind
+/// `ac`, which shares its multiplexer (DS40002211A section 25.1, DS40002061B
+/// section 23.2,
 /// Atmel-7766J section 23.2).
 fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
@@ -747,6 +750,7 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let has_didr2 = peripheral.registers.iter().any(|register| register.name == "DIDR2");
     let kind = match (&peripheral.kind[..], has_didr2, ain1) {
         ("adc_bipolar", ..) => adc::Kind::Attiny24,
+        ("adc_polarity", ..) => adc::Kind::Attiny25,
         (_, true, Some(_)) => adc::Kind::Atmega640,
         (_, true, None) => adc::Kind::Atmega16u4,
         (_, false, _) => adc::Kind::Atmega48,
@@ -766,7 +770,7 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         inputs.push(planner.pin_signal(Some(name), &signal)?);
     }
     let compares = match kind {
-        adc::Kind::Attiny24 => &comparator::WITHOUT_DIDR1[..],
+        kind if kind.is_attiny() => &comparator::WITHOUT_DIDR1[..],
         _ => &comparator::WITH_ADC[..],
     };
     let parts = [(peripheral, kind.registers()), (ac, compares)];
@@ -776,7 +780,7 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let ain0 = planner.signal(ac, "AIN0")?;
     // AREF shares a pin where the peripheral has it as a signal.
     let aref = match kind {
-        adc::Kind::Attiny24 => Some(planner.signal(peripheral, "AREF")?),
+        kind if kind.is_attiny() => Some(planner.signal(peripheral, "AREF")?),
         _ => None,
     };
     let model = Model::Adc { layout, vector, kind, inputs, comparator, ain0, ain1, aref };
@@ -962,7 +966,7 @@ fn spi_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
 fn usi_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let (layout, addresses) = planner.layout(peripheral, name, &usi::REGISTERS)?;
-    let start = planner.vector(peripheral, "USI_STR")?;
+    let start = planner.vector_of(peripheral, &["USI_STR", "USI_START"])?;
     let overflow = planner.vector(peripheral, "USI_OVF")?;
     let [data_in, data_out, usck] =
         ["DI", "DO", "USCK"].map(|signal| planner.signal(peripheral, signal));
@@ -1066,7 +1070,12 @@ fn wdt_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let has_divider = peripheral.registers.iter().any(|register| register.name == "WDTCKD");
     let kind = if has_divider { wdt::Kind::EarlyWarning } else { wdt::Kind::Single };
     let name = &peripheral.name;
-    let (layout, addresses) = planner.layout(peripheral, name, kind.registers())?;
+    let mut registers = kind.registers().to_vec();
+    // The ATtiny25 family's name for it (doc2586Q section 8.5.2).
+    if peripheral.registers.iter().any(|register| register.name == "WDTCR") {
+        registers[0].name = "WDTCR";
+    }
+    let (layout, addresses) = planner.layout(peripheral, name, &registers)?;
     let vector = planner.vector(peripheral, "WDT")?;
     planner.add(name, addresses, Model::Wdt { layout, kind, vector });
     Ok(())
@@ -1139,8 +1148,7 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let fast_pll = fast_pll.is_some();
     let (layout, addresses) = planner.layout_of("SYSTEM", &parts)?;
     let pll = pll.map(|(_, kind)| kind);
-    let bod_sleep =
-        matches!(peripheral.variant.as_deref(), Some("bod_sleep" | "bod_sleep_short_sp"));
+    let bod_sleep = bod_wake_up(peripheral);
     let (control, exint) = if has("SMCR") {
         (Control::atmega(bod_sleep), None)
     } else {
@@ -1154,6 +1162,16 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         spm_plan(planner, peripheral)?;
     }
     Ok(())
+}
+
+/// How a chip wakes whose firmware can turn the brown-out detector off in
+/// sleep, as the variant of its CPU's registers says.
+fn bod_wake_up(cpu: &desc::Peripheral) -> Option<BodWakeUp> {
+    match cpu.variant.as_deref()? {
+        "bod_sleep" | "bod_sleep_short_sp" => Some(BodWakeUp::Fixed),
+        "bod_sleep_as_reset" | "bod_sleep_as_reset_short_sp" => Some(BodWakeUp::AsReset),
+        _ => None,
+    }
 }
 
 /// A register of the external interrupts of a chip whose MCUCR has the sense

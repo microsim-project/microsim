@@ -14,10 +14,14 @@ What changes for users of `microsim-avr`.
 - Adds the ATtiny24A, ATtiny44A and ATtiny84A, in `attiny24a`, `attiny44a` and
   `attiny84a`, with their ports, external interrupts, EEPROM, Timer/Counter0 and
   1, watchdog, ADC, analog comparator, USI and self-programming.
+- Adds the ATtiny25, ATtiny45 and ATtiny85, in `attiny25`, `attiny45` and
+  `attiny85`, with the same peripherals and the PLL that clocks their
+  Timer/Counter1 with up to 64 MHz.
 - Breaking: `cpu::Config` has `long_jumps`, whether the core has JMP and CALL, and
   `sph`, whether the stack pointer has a high byte.
-- `Device::new` takes chips without a boot loader section, and two more clock
-  sources in `cksel`: `crystal` and `low_frequency_crystal_by_sut`.
+- `Device::new` takes chips without a boot loader section, and four more
+  clock sources in `cksel`: `crystal`, `low_frequency_crystal_by_sut`, `pll`, and
+  `attiny15`, which is refused as not modelled.
 - `Config::fuse` and `fuse_set` also set a whole fuse byte, by the names `LOW`,
   `HIGH` and `EXTENDED`, and `fuse_value` reads one.
 - The USART sends and receives all its asynchronous frame formats: 5 to 9 data

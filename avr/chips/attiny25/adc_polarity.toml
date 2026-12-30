@@ -1,0 +1,18 @@
+# The analog-to-digital converter with differential channels, a gain stage, a
+# bipolar input mode and an input polarity reversal. Doc2586Q chapter 17.
+
+# Table 9-1.
+interrupts = ["ADC"]
+
+# Table 10-3: ADC0 to ADC3 are the input channels, and AREF an external
+# reference.
+signals = { "ADC{i}" = "in", AREF = "in" }
+
+[register]
+ADC = { size = 16, reset = 0x0000, checked = true } # 17.13.3
+ADCSRA = { reset = 0x00, checked = true }           # 17.13.2
+# 17.13.4, and 16.2.1, as its ACME bit is the comparator's.
+ADCSRB = { reset = 0x00, checked = true }
+ADMUX = { reset = 0x00, checked = true }  # 17.13.1
+# 17.13.5, and 16.2.3, as AIN0D and AIN1D are the comparator's.
+DIDR0 = { reset = 0x00, checked = true }

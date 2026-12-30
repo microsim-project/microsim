@@ -1,21 +1,37 @@
 // Four registers behind a two-wire slave at address 0x2A, made with the USI of
-// an ATtiny84A, with a clock of 8 MHz.
+// an ATtiny84A or ATtiny85, with a clock of 8 MHz.
 //
 // The first byte written sets the register's number, and each byte after it,
-// written or read, moves on to the next. PA0 to PA3 show the low bits of
-// register 0. The CPU is in power-down mode between transfers, from which the
+// written or read, moves on to the next. PA0 to PA3 of the ATtiny84A, or PB1,
+// PB3 and PB4 of the ATtiny85, show the low bits of register 0. The CPU is in power-down mode between transfers, from which the
 // start condition wakes it.
 //
-// Follows the steps of DS40002269A section 14.3.4.
+// Follows the steps of DS40002269A section 14.3.4 and doc2586Q section 15.3.4.
 #include <avr/cpufunc.h>
 #include <avr/interrupt.h>
 #include <avr/io.h>
 #include <avr/sleep.h>
 
 #define ADDRESS 0x2A
+
+#if defined __AVR_ATtiny25__ || defined __AVR_ATtiny45__ || defined __AVR_ATtiny85__
+#define PORT PORTB
+#define DDR DDRB
+#define PIN PINB
+#define SDA (1 << PB0)
+#define SCL (1 << PB2)
+#define LEDS ((1 << PB4) | (1 << PB3) | (1 << PB1))
+#define LEDS_OF(byte) (((byte) << 1 & (1 << PB1)) | ((byte) << 2 & ((1 << PB4) | (1 << PB3))))
+#define USI_STR_vect USI_START_vect
+#else
+#define PORT PORTA
+#define DDR DDRA
+#define PIN PINA
 #define SDA (1 << PA6)
 #define SCL (1 << PA4)
 #define LEDS 0x0F
+#define LEDS_OF(byte) ((byte) & LEDS)
+#endif
 
 // USICR: two-wire mode clocked by SCL, which the USI holds low after a start
 // condition, and with USIWM0 after an overflow of the counter too.
@@ -42,19 +58,19 @@ static volatile uint8_t selected;
 static volatile uint8_t has_number;
 
 static void wait_for_start(void) {
-    DDRA &= ~SDA;
+    DDR &= ~SDA;
     USICR = WAITING;
     USISR = BYTE;
 }
 
 ISR(USI_STR_vect) {
-    DDRA &= ~SDA;
+    DDR &= ~SDA;
     state = ADDRESSED;
     // The start condition ends when SCL falls, unless SDA rises first, which
     // is a stop condition.
-    while ((PINA & (SCL | SDA)) == SCL) {
+    while ((PIN & (SCL | SDA)) == SCL) {
     }
-    if (PINA & SCL) {
+    if (PIN & SCL) {
         USICR = WAITING;
     } else {
         USICR = TRANSFER;
@@ -77,7 +93,7 @@ ISR(USI_OVF_vect) {
         if (has_number) {
             registers[selected] = byte;
             if (selected == 0) {
-                PORTA = (PORTA & ~LEDS) | (byte & LEDS);
+                PORT = (PORT & ~LEDS) | LEDS_OF(byte);
             }
             selected = (selected + 1) % 4;
         } else {
@@ -87,7 +103,7 @@ ISR(USI_OVF_vect) {
         state = RECEIVE;
         break;
     case RECEIVE:
-        DDRA &= ~SDA;
+        DDR &= ~SDA;
         state = RECEIVED;
         USISR = BYTE;
         return;
@@ -100,26 +116,26 @@ ISR(USI_OVF_vect) {
     case SEND:
         USIDR = registers[selected];
         selected = (selected + 1) % 4;
-        DDRA |= SDA;
+        DDR |= SDA;
         state = SENT;
         USISR = BYTE;
         return;
     case SENT:
-        DDRA &= ~SDA;
+        DDR &= ~SDA;
         state = ANSWERED;
         USISR = ACKNOWLEDGEMENT;
         return;
     }
     // Acknowledge the address or the byte.
     USIDR = 0;
-    DDRA |= SDA;
+    DDR |= SDA;
     USISR = ACKNOWLEDGEMENT;
 }
 
 int main(void) {
     USIDR = 0xFF;
-    PORTA = SDA | SCL;
-    DDRA = SCL | LEDS;
+    PORT = SDA | SCL;
+    DDR = SCL | LEDS;
     USICR = WAITING;
     USISR = (1 << USISIF) | BYTE;
     // The ADC and the comparator take current in power-down mode.

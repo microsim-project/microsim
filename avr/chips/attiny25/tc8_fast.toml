@@ -1,0 +1,21 @@
+# The 8-bit Timer/Counter1, which the PLL can clock, with dead time generators.
+# Doc2586Q chapters 12 and 14. Its flags and their masks are in TIFR and TIMSK,
+# which it shares, and GTCCR has the control of its unit B.
+
+# Table 9-1: TIMER1_COMPA, TIMER1_COMPB and TIMER1_OVF.
+interrupts = ["COMPA", "COMPB", "OVF"]
+
+# Table 10-3: OCA and OCB are the datasheet's OC1A and OC1B, the compare match
+# outputs, and _OCA and _OCB their complements, which it names the same with a
+# bar.
+signals = { OCA = "out", _OCA = "out", OCB = "out", _OCB = "out" }
+
+[register]
+"TCCR{n}" = { reset = 0x00, checked = true } # 12.3.1
+"TCNT{n}" = { reset = 0x00, checked = true } # 12.3.3
+"OCR{n}A" = { reset = 0x00, checked = true } # 12.3.4
+"OCR{n}B" = { reset = 0x00, checked = true } # 12.3.5
+"OCR{n}C" = { reset = 0xFF, checked = true } # 12.3.6
+"DTPS{n}" = { reset = 0x00, checked = true } # 14.1.1
+"DT{n}A" = { reset = 0x00, checked = true }  # 14.1.2
+"DT{n}B" = { reset = 0x00, checked = true }  # 14.1.3

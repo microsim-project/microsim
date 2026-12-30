@@ -31,6 +31,7 @@ The files are with the crates that model each family:
 | `avr/chips/atmega640`  | ATmega2560                        |
 | `avr/chips/atmega8u2`  | ATmega16U2                        |
 | `avr/chips/attiny24a`  | ATtiny24A, ATtiny44A, ATtiny84A   |
+| `avr/chips/attiny25`   | ATtiny25, ATtiny45, ATtiny85      |
 | `rp/chips/rp2040`      | RP2040                            |
 | `nrf/chips/nrf52`      | nRF52840                          |
 | `msp430/chips/x2xx`    | MSP430G2553                       |

@@ -717,7 +717,8 @@ fn only_the_pins_with_an_enabled_interrupt_are_watched() {
     (int[0], int[1]) = (Some(pd2.1), Some(pd3.1));
     let (pd3, pb0, pb1) = (pd3.0, pb0.0, pb1.0);
     let pins = Pins { int, pcint, clock: None };
-    let mut exint = placed(pins, Layout::as_on_the_atmega328p(), Vectors::default(), 0, None);
+    let mut exint =
+        placed(pins, Layout::as_on_the_atmega328p(), Vectors::default(), 0, Triggers::default());
     let clock = Clock::new(16_000_000);
     let mut effects = Vec::new();
     let mut shared = Shared::default();

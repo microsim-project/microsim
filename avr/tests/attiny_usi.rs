@@ -1,11 +1,12 @@
-//! Firmware for the ATtiny24A, 44A and 84A from outside: C compiled by avr-gcc
-//! that uses the USI for SPI and as a two-wire slave, tested at the pins.
+//! Firmware for the ATtiny24A, 44A, 84A, 25, 45 and 85 from outside: C
+//! compiled by avr-gcc that uses the USI for SPI and as a two-wire slave,
+//! tested at the pins.
 //!
 //! The programs are `tests/firmware/attiny-spi.c` and `attiny-two-wire.c`,
 //! which say what each does.
 
 use microsim_avr::chip::{Config, Standalone, Stop};
-use microsim_avr::{Device, attiny24a, attiny44a, attiny84a};
+use microsim_avr::{Device, attiny24a, attiny25, attiny44a, attiny45, attiny84a, attiny85};
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{TaskCx, Time};
 use microsim_core::units::Voltage;
@@ -13,12 +14,58 @@ use microsim_loader::{EM_AVR, elf_parse};
 use microsim_proto::i2c;
 use microsim_proto::i2c::testing::Controller;
 
-const DEVICES: [fn() -> &'static Device; 3] =
-    [attiny24a::device, attiny44a::device, attiny84a::device];
+/// A chip and the pins that the programs use on it.
+#[derive(Clone, Copy)]
+struct Chip {
+    device: fn() -> &'static Device,
+    clock: &'static str,
+    /// The data in of SPI's three-wire mode is not used.
+    data_out: &'static str,
+    sda: &'static str,
+    select: &'static str,
+    oc0a: &'static str,
+    voltage: &'static str,
+    /// From bit 3, or the highest that the chip shows, to bit 0.
+    leds: &'static [&'static str],
+}
+
+/// DS40002269A tables 10-3 and 10-7.
+const ATTINY84A: Chip = Chip {
+    device: attiny84a::device,
+    clock: "PA4",
+    data_out: "PA5",
+    sda: "PA6",
+    select: "PA7",
+    oc0a: "PB2",
+    voltage: "PA0",
+    leds: &["PA3", "PA2", "PA1", "PA0"],
+};
+
+/// Doc2586Q table 10-3.
+const ATTINY85: Chip = Chip {
+    device: attiny85::device,
+    clock: "PB2",
+    data_out: "PB1",
+    sda: "PB0",
+    select: "PB3",
+    oc0a: "PB0",
+    voltage: "PB4",
+    leds: &["PB4", "PB3", "PB1"],
+};
+
+const CHIPS: [Chip; 6] = [
+    Chip { device: attiny24a::device, ..ATTINY84A },
+    Chip { device: attiny44a::device, ..ATTINY84A },
+    ATTINY84A,
+    Chip { device: attiny25::device, ..ATTINY85 },
+    Chip { device: attiny45::device, ..ATTINY85 },
+    ATTINY85,
+];
 
 /// The chip on its 8 MHz oscillator, undivided, with its build of the program
 /// `name`.
-fn load(device: &'static Device, name: &str) -> Standalone {
+fn load(chip: Chip, name: &str) -> Standalone {
+    let device = (chip.device)();
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware");
     let chip = device.name.to_lowercase();
     let elf = std::fs::read(format!("{dir}/{chip}-{name}.elf")).unwrap();
@@ -41,46 +88,47 @@ fn level_at(mcu: &Standalone, pin: &str, time: Time) -> Level {
     history.iter().rev().find(|&&(at, _)| at <= time).unwrap().1
 }
 
-/// The words sent while PA7 is low, from PA5 at PA4's rising edges, with the
-/// time at which each begins.
-fn words(mcu: &Standalone) -> Vec<(Time, u16)> {
-    let clocks = edges(mcu, "PA4", Level::High);
-    let starts = edges(mcu, "PA7", Level::Low);
-    let ends = edges(mcu, "PA7", Level::High);
+/// The words sent while the select is low, from the data at the clock's rising
+/// edges, with the time at which each begins.
+fn words(mcu: &Standalone, chip: Chip) -> Vec<(Time, u16)> {
+    let clocks = edges(mcu, chip.clock, Level::High);
+    let starts = edges(mcu, chip.select, Level::Low);
+    let ends = edges(mcu, chip.select, Level::High);
     let word = |(&start, &end): (&Time, &Time)| {
         let within: Vec<_> = clocks.iter().filter(|&&at| start < at && at < end).collect();
         assert_eq!(within.len(), 16, "{start}");
-        let bits = within.iter().map(|&&at| level_at(mcu, "PA5", at).bit().unwrap());
+        let bits = within.iter().map(|&&at| level_at(mcu, chip.data_out, at).bit().unwrap());
         (start, bits.fold(0, |word, bit| word << 1 | u16::from(bit)))
     };
     starts.iter().zip(&ends).map(word).collect()
 }
 
-/// DS40002269A section 16.8.1: "ADC = VIN * 1024 / VREF", here of VCC.
-/// Section 11.7.2: Timer/Counter0 in CTC mode with OCR0A = 124 and a clock of
-/// 125 kHz matches every millisecond, toggles OC0A and, with table 16-7's
-/// ADTS = 011, starts a conversion.
+/// DS40002269A section 16.8.1 and doc2586Q section 17.11.1: "ADC = VIN * 1024 /
+/// VREF", here of VCC. Section 11.7.2: Timer/Counter0 in CTC mode with OCR0A =
+/// 124 and a clock of 125 kHz matches every millisecond, toggles OC0A and, with
+/// table 16-7's ADTS = 011, starts a conversion.
 #[test]
 fn a_voltage_is_sampled_every_millisecond_and_sent_over_spi() {
-    for device in DEVICES {
-        voltage_sample(load(device(), "spi"));
+    for chip in CHIPS {
+        voltage_sample(chip);
     }
 }
 
-fn voltage_sample(mut mcu: Standalone) {
+fn voltage_sample(chip: Chip) {
+    let mut mcu = load(chip, "spi");
     mcu.volts_set(Voltage::from_volts(5));
-    let pa0 = mcu.pad("PA0").unwrap();
+    let voltage = mcu.pad(chip.voltage).unwrap();
     let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
-    let source = bench.driver_add(pa0, Electrical::PLACEHOLDER);
+    let source = bench.driver_add(voltage, Electrical::PLACEHOLDER);
     mcu.drive(source, Drive::Voltage(Voltage::from_mv(1_250)));
     assert_eq!(mcu.run_until(Time::from_us(75_500)), Ok(Stop::Deadline));
     mcu.drive(source, Drive::Voltage(Voltage::from_mv(3_750)));
     assert_eq!(mcu.run_until(Time::from_us(85_500)), Ok(Stop::Deadline));
 
-    let mut toggles = edges(&mcu, "PB2", Level::High);
-    toggles.extend(edges(&mcu, "PB2", Level::Low));
+    let mut toggles = edges(&mcu, chip.oc0a, Level::High);
+    toggles.extend(edges(&mcu, chip.oc0a, Level::Low));
     toggles.sort();
-    let words = words(&mcu);
+    let words = words(&mcu, chip);
     assert_eq!(words.len(), 20);
     assert_eq!(toggles.len(), 20);
     // From the start-up time of 64 ms and 8000 cycles of the oscillator, whose
@@ -105,14 +153,14 @@ fn voltage_sample(mut mcu: Standalone) {
 /// Run `session` as the master of a bus with a `device` on it until it ends,
 /// and return the chip.
 fn two_wire<F>(
-    device: &'static Device,
+    chip: Chip,
     session: impl FnOnce(TaskCx, Controller) -> F + Send + 'static,
 ) -> Standalone
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    let mut mcu = load(device, "two-wire");
-    let pins = i2c::Pins { scl: mcu.pad("PA4").unwrap(), sda: mcu.pad("PA6").unwrap() };
+    let mut mcu = load(chip, "two-wire");
+    let pins = i2c::Pins { scl: mcu.pad(chip.clock).unwrap(), sda: mcu.pad(chip.sda).unwrap() };
     let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
     let master = Controller::on(&mut bench, pins);
     let task = bench.spawn(|cx| async move {
@@ -132,13 +180,13 @@ const READ: u8 = WRITE | 1;
 
 #[test]
 fn registers_are_written_and_read_back_over_two_wires() {
-    for device in DEVICES {
-        registers_exchange(device());
+    for chip in CHIPS {
+        registers_exchange(chip);
     }
 }
 
-fn registers_exchange(device: &'static Device) {
-    let mcu = two_wire(device, |_, master| async move {
+fn registers_exchange(chip: Chip) {
+    let mcu = two_wire(chip, |_, master| async move {
         master.start().await;
         for byte in [WRITE, 0, 0x5A, 0xC3, 0x18] {
             assert!(master.send(byte).await, "{byte:#04x}");
@@ -154,45 +202,51 @@ fn registers_exchange(device: &'static Device) {
         // Register 3 is 0, and register 0 follows it.
         assert_eq!(master.receive_all(4).await, [0xC3, 0x18, 0x00, 0x5A]);
     });
-    let leds = ["PA3", "PA2", "PA1", "PA0"].map(|pin| mcu.nets().level(mcu.pad(pin).unwrap()));
-    assert_eq!(leds, [Level::High, Level::Low, Level::High, Level::Low]);
+    let leds: Vec<_> =
+        chip.leds.iter().map(|pin| mcu.nets().level(mcu.pad(pin).unwrap())).collect();
+    let expected = [Level::High, Level::Low, Level::High, Level::Low];
+    assert_eq!(leds, expected[4 - leds.len()..]);
 }
 
-/// DS40002269A section 14.3.4, step 4: "If the slave is not the one the master
-/// has addressed, it releases the SCL line and waits for a new start
-/// condition."
+/// DS40002269A section 14.3.4 and doc2586Q section 15.3.4, step 4: "If the
+/// slave is not the one the master has addressed, it releases the SCL line and
+/// waits for a new start condition."
 #[test]
 fn another_address_is_not_acknowledged_and_the_next_start_is_seen() {
-    two_wire(attiny84a::device(), |_, master| async move {
-        master.start().await;
-        assert!(!master.send(0x50 << 1).await);
-        assert!(!master.send(WRITE).await, "a byte after it is no address");
-        master.stop().await;
-        master.start().await;
-        assert!(master.send(WRITE).await);
-        master.stop().await;
-    });
+    for chip in [ATTINY84A, ATTINY85] {
+        two_wire(chip, |_, master| async move {
+            master.start().await;
+            assert!(!master.send(0x50 << 1).await);
+            assert!(!master.send(WRITE).await, "a byte after it is no address");
+            master.stop().await;
+            master.start().await;
+            assert!(master.send(WRITE).await);
+            master.stop().await;
+        });
+    }
 }
 
-/// DS40002269A section 14.3.4, step 2: after a start condition the detector
-/// holds SCL low once the master has pulled it low, which "allows the slave to
-/// wake up from sleep". The master lets SCL go before the slave is ready, and
-/// waits for it.
+/// DS40002269A section 14.3.4 and doc2586Q section 15.3.4, step 2: after a
+/// start condition the detector holds SCL low once the master has pulled it
+/// low, which "allows the slave to wake up from sleep". The master lets SCL go
+/// before the slave is ready, and waits for it.
 #[test]
 fn a_start_condition_wakes_the_slave_and_the_clock_waits_for_it() {
-    let mcu = two_wire(attiny84a::device(), |cx, master| async move {
-        cx.drive(master.sda, Drive::Low);
-        cx.delay(Time::from_ns(500)).await;
-        master.scl(false);
-        cx.delay(Time::from_ns(500)).await;
-        assert!(master.send(WRITE).await);
-        master.stop().await;
-    });
-    let scl = mcu.nets().history(mcu.pad("PA4").unwrap());
-    let [_, (fall, Level::Low), (rise, Level::High), ..] = scl[..] else {
-        panic!("{scl:?}");
-    };
-    // The master lets go half a microsecond and a quarter of its period after
-    // it has pulled SCL low.
-    assert!(rise - fall > Time::from_us(3), "{}", rise - fall);
+    for chip in [ATTINY84A, ATTINY85] {
+        let mcu = two_wire(chip, |cx, master| async move {
+            cx.drive(master.sda, Drive::Low);
+            cx.delay(Time::from_ns(500)).await;
+            master.scl(false);
+            cx.delay(Time::from_ns(500)).await;
+            assert!(master.send(WRITE).await);
+            master.stop().await;
+        });
+        let scl = mcu.nets().history(mcu.pad(chip.clock).unwrap());
+        let [_, (fall, Level::Low), (rise, Level::High), ..] = scl[..] else {
+            panic!("{scl:?}");
+        };
+        // The master lets go half a microsecond and a quarter of its period
+        // after it has pulled SCL low.
+        assert!(rise - fall > Time::from_us(3), "{}", rise - fall);
+    }
 }

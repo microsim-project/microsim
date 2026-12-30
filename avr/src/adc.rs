@@ -41,7 +41,22 @@
 //! - Its temperature sensor is on straight lines through the codes of table
 //!   16-2.
 //!
-//! What its datasheet does not say is as on the ATmega2560: when differential
+//! The ATtiny25, 45 and 85 have that converter by chapter 17 of doc2586Q, with
+//! these differences:
+//!
+//! - ADC0 to ADC3, VBG, GND and the temperature sensor, and the pairs
+//!   ADC2-ADC2, ADC2-ADC3, ADC0-ADC0 and ADC0-ADC1 (table 17-4). IPR swaps the
+//!   inputs of a pair (section 17.13.4).
+//! - A second internal reference, of 2.56 V, which "requires a supply voltage
+//!   of 3V" (table 17-3, note 1). Below that a conversion with it is a fault.
+//!   REFS 111 puts it on PB0 for a bypass capacitor. The model does not, and
+//!   faults if something else holds a voltage there.
+//! - AREF or that capacitor takes PB0 from its port (section 10.3.1).
+//! - Timer/Counter0's compare match B and the pin change interrupt trigger
+//!   conversions, and nothing of Timer/Counter1's (table 17-6).
+//! - DIDR0's bits are in another order.
+//!
+//! What their datasheets do not say is as on the ATmega2560: when differential
 //! conversions start, which Microchip's simulator core for the ATtiny84A has as
 //! the ATmega2560 does, and the cycles of the chip's clock around a conversion.
 // TODO: measure on an ATtiny84A how long the conversion after a change of REFS
@@ -245,7 +260,7 @@ const TEMPERATURE_16U4: u8 = 0b10_0111;
 // ADCSRB of the ATtiny24A family, DS40002269A section 16.13.4, but for ACME and
 // ADTS. Bits 5 and 3 are reserved, but R/W, and bit 3 "will always read as what
 // was wrote there". Both do in Microchip's simulator core for the ATtiny84A.
-const BIN_24: u8 = 1 << 7;
+const BIN: u8 = 1 << 7;
 const ADLAR_24: u8 = 1 << 4;
 
 /// ADMUX's MUX5:0 of the ATtiny24A family, and its channels that are neither
@@ -258,6 +273,22 @@ const TEMPERATURE_24: u8 = 0b10_0010;
 /// How long the internal reference of the ATtiny24A family takes to settle,
 /// with the ADC enabled (DS40002269A table 16-4, note 2).
 const SETTLING: Time = Time::from_ms(1);
+
+// ADCSRB of the ATtiny25 family, but for BIN, ACME and ADTS (doc2586Q section
+// 17.13.4).
+const IPR_25: u8 = 1 << 5;
+
+/// ADMUX's REFS2 and the channels of its MUX3:0 that are neither pins nor
+/// differential on the ATtiny25 family (doc2586Q tables 17-3 and 17-4).
+const REFS2_25: u8 = 1 << 4;
+const BANDGAP_25: u8 = 0b1100;
+const GROUND_25: u8 = 0b1101;
+const RESERVED_25: u8 = 0b1110;
+const TEMPERATURE_25: u8 = 0b1111;
+
+/// The supply that the 2.56 V reference of the ATtiny25 family needs (doc2586Q
+/// table 17-3, note 1).
+const MIN_VCC_256: f64 = 3.0;
 
 /// The cycles of the chip's clock after a rise of CKADC2 by which a write of
 /// ADSC is too late for it on the ATtiny24A family, as in Microchip's simulator
@@ -300,8 +331,10 @@ const ADSC_SET_AFTER: u64 = 3;
 /// later than its cycles of the ADC's have it (section 26.4).
 const SYNCHRONISING: u64 = 3;
 
-/// ADTS for INT0 (table 26-6).
+/// ADTS for INT0 (table 26-6), and for the pin change interrupt (doc2586Q table
+/// 17-6).
 const BY_INT0: u8 = 2;
+const BY_PCINT_25: u8 = 6;
 
 /// The fastest clock of the ADC, table 31-9. Atmel-7766J gives none for the
 /// ATmega32U4: section 24.4 has a clock "higher than 200kHz" lower the
@@ -336,12 +369,17 @@ pub enum Kind {
     /// bipolar mode, and a reference of 1.1 V (DS40002269A tables 16-3 to
     /// 16-5).
     Attiny24,
+    /// ADC0 to ADC3 and a temperature sensor, differential channels with a
+    /// bipolar mode and an input polarity reversal, and references of 1.1 V and
+    /// 2.56 V (doc2586Q tables 17-3 and 17-4).
+    Attiny25,
 }
 
 impl Kind {
     /// How many channels there are up to the last that is a pin.
     pub fn pins(self) -> usize {
         match self {
+            Kind::Attiny25 => 4,
             Kind::Atmega640 => 16,
             Kind::Atmega48 | Kind::Attiny24 => 8,
             Kind::Atmega16u4 => 14,
@@ -359,6 +397,7 @@ impl Kind {
         match self {
             Kind::Atmega640 | Kind::Atmega48 | Kind::Attiny24 => &SOURCES[..7],
             Kind::Atmega16u4 => &SOURCES,
+            Kind::Attiny25 => &SOURCES_25,
         }
     }
 
@@ -367,14 +406,14 @@ impl Kind {
         match self {
             Kind::Atmega640 | Kind::Atmega16u4 => &REGISTERS,
             // Without DIDR2, the last.
-            Kind::Atmega48 | Kind::Attiny24 => &REGISTERS[..5],
+            Kind::Atmega48 | Kind::Attiny24 | Kind::Attiny25 => &REGISTERS[..5],
         }
     }
 
     /// The bits of ADMUX that can be written.
     fn admux(self) -> u8 {
         match self {
-            Kind::Atmega640 | Kind::Atmega16u4 | Kind::Attiny24 => 0xFF,
+            Kind::Atmega640 | Kind::Atmega16u4 | Kind::Attiny24 | Kind::Attiny25 => 0xFF,
             Kind::Atmega48 => 0b1110_1111,
         }
     }
@@ -386,6 +425,7 @@ impl Kind {
             Kind::Atmega48 => ACME | ADTS,
             Kind::Atmega16u4 => ADHSM_16U4 | ACME | MUX5_16U4 | ADTS_16U4,
             Kind::Attiny24 => 0xFF,
+            Kind::Attiny25 => BIN | ACME | IPR_25 | ADTS,
         }
     }
 
@@ -393,7 +433,7 @@ impl Kind {
     fn mux5(self) -> u8 {
         match self {
             Kind::Atmega640 => MUX5,
-            Kind::Atmega48 | Kind::Attiny24 => 0,
+            Kind::Atmega48 | Kind::Attiny24 | Kind::Attiny25 => 0,
             Kind::Atmega16u4 => MUX5_16U4,
         }
     }
@@ -401,8 +441,22 @@ impl Kind {
     /// The bits ADTS of ADCSRB.
     fn adts(self) -> u8 {
         match self {
-            Kind::Atmega640 | Kind::Atmega48 | Kind::Attiny24 => ADTS,
+            Kind::Atmega640 | Kind::Atmega48 | Kind::Attiny24 | Kind::Attiny25 => ADTS,
             Kind::Atmega16u4 => ADTS_16U4,
+        }
+    }
+
+    /// Whether it is one of the ATtinys', with a bipolar mode, a reference that
+    /// settles and a long conversion after a change of REFS.
+    pub fn is_attiny(self) -> bool {
+        matches!(self, Kind::Attiny24 | Kind::Attiny25)
+    }
+
+    /// The bits of ADMUX that select the reference.
+    fn refs(self) -> u8 {
+        match self {
+            Kind::Attiny25 => REFS1 | REFS0 | REFS2_25,
+            _ => REFS1 | REFS0,
         }
     }
 }
@@ -411,6 +465,9 @@ impl Kind {
 /// ATmega32U4's alone.
 const SOURCES: [&str; 11] =
     ["ACI", "INTF0", "OCF0A", "TOV0", "OCF1B", "TOV1", "ICF1", "TOV4", "OCF4A", "OCF4B", "OCF4D"];
+
+/// The auto trigger sources of the ATtiny25 family (doc2586Q table 17-6).
+const SOURCES_25: [&str; 6] = ["ACI", "INTF0", "OCF0A", "TOV0", "OCF0B", "PCIF"];
 
 const REGISTERS: [ModelledRegister; 6] = [
     ModelledRegister { name: "ADC", bytes: &[ADCL, ADCH], reset: Some(0) },
@@ -467,7 +524,7 @@ pub struct Trigger {
 #[derive(Clone, Debug)]
 pub struct References {
     /// The internal references that REFS 10 and 11 select, in volts, if they
-    /// are not reserved.
+    /// are not reserved, or REFS 010 and 110 on the ATtiny25 family.
     pub internal: [Option<f64>; 2],
     pub bandgap: Bandgap,
     /// The temperature that the temperature sensor reads, in °C, if given.
@@ -646,6 +703,9 @@ pub fn placed(
 async fn behaviour(cx: Cx<Regs>) {
     cx.access(|regs, bus| {
         regs.didr.iter().for_each(|didr| didr.start(bus));
+        if regs.kind == Kind::Attiny25 {
+            didr::interrupts_undecided(bus);
+        }
         regs.aref_take(bus);
     });
     join(converter(&cx), comparator::behaviour(&cx)).await;
@@ -758,8 +818,8 @@ fn differential_code(volts: f64, reference: f64) -> u16 {
 }
 
 /// The code of a differential input of `volts`, after the gain, against
-/// `reference`, in the unipolar mode of the ATtiny24A family (DS40002269A
-/// section 16.11.2).
+/// `reference`, in the unipolar mode of the ATtiny24A and ATtiny25 families
+/// (DS40002269A section 16.11.2, doc2586Q section 17.11.2).
 fn unipolar_code(volts: f64, reference: f64) -> Result<u16, PeripheralFault> {
     if volts < 0.0 {
         return undefined(
@@ -795,9 +855,24 @@ fn differential_24(mux: u8) -> Input {
     Input::Differential { positive, negative, gain: if mux & 1 == 0 { 1.0 } else { 20.0 } }
 }
 
-/// The ATtiny24A family's typical result for its temperature sensor at
-/// `celsius`: 230 at -40 °C, 300 at 25 °C and 370 at 85 °C (DS40002269A table
-/// 16-2). The voltage is in the middle of the code, against 1.1 V.
+/// The differential input of the ATtiny25 family's channel `mux`, MUX3:0
+/// (doc2586Q table 17-4), or that of the inputs swapped if `reversed`. MUX0
+/// selects the gain.
+fn differential_25(mux: u8, reversed: bool) -> Input {
+    let pair = match mux & 0b1110 {
+        0b0100 => (2, 2),
+        0b0110 => (2, 3),
+        0b1000 => (0, 0),
+        _ => (0, 1),
+    };
+    let (positive, negative) = if reversed { (pair.1, pair.0) } else { pair };
+    Input::Differential { positive, negative, gain: if mux & 1 == 0 { 1.0 } else { 20.0 } }
+}
+
+/// The ATtiny24A and ATtiny25 families' typical result for their temperature
+/// sensor at `celsius`: 230 at -40 °C, 300 at 25 °C and 370 at 85 °C
+/// (DS40002269A table 16-2, doc2586Q table 17-2). The voltage is in the middle
+/// of the code, against 1.1 V.
 fn sensor_volts_24(celsius: f64) -> f64 {
     let above = celsius - 25.0;
     let code = 300.0 + above * 70.0 / if above < 0.0 { 65.0 } else { 60.0 };
@@ -860,9 +935,15 @@ impl Regs {
             Some(volts) => Ok(Reference::Internal(volts)),
             None => undefined("a reserved reference of the ADC (REFS)"),
         };
+        if self.kind == Kind::Attiny25 && self.admux & REFS1 != 0 {
+            return match (self.admux & REFS2_25 != 0, self.admux & REFS0 != 0) {
+                (false, true) => undefined("a reserved reference of the ADC (REFS)"),
+                (refs2, _) => internal(usize::from(refs2)),
+            };
+        }
         match (self.kind, self.admux >> REFS_SHIFT) {
-            (Kind::Attiny24, 0) => Ok(Reference::Avcc),
-            (Kind::Attiny24, 1) | (_, 0) => Ok(Reference::Aref),
+            (Kind::Attiny24 | Kind::Attiny25, 0) => Ok(Reference::Avcc),
+            (Kind::Attiny24 | Kind::Attiny25, 1) | (_, 0) => Ok(Reference::Aref),
             (_, 1) => Ok(Reference::Avcc),
             (_, refs) => internal(usize::from(refs & 1)),
         }
@@ -871,9 +952,17 @@ impl Regs {
     /// Whether the internal reference is in use and has to settle.
     fn internal_settles(&self) -> bool {
         let refs = self.admux & (REFS1 | REFS0);
-        self.kind == Kind::Attiny24
-            && self.aden
-            && (refs == REFS1 || self.admux & MUX5_0 == INTERNAL_24)
+        self.aden
+            && match self.kind {
+                Kind::Attiny24 => refs == REFS1 || self.admux & MUX5_0 == INTERNAL_24,
+                Kind::Attiny25 => refs & REFS1 != 0 || self.admux & MUX3_0 == BANDGAP_25,
+                _ => false,
+            }
+    }
+
+    /// Whether the 2.56 V reference of the ATtiny25 family is on PB0.
+    fn is_bypassed(&self) -> bool {
+        self.kind == Kind::Attiny25 && self.admux & self.kind.refs() == self.kind.refs()
     }
 
     /// Note since when the internal reference settles, after a write.
@@ -883,7 +972,10 @@ impl Regs {
     }
 
     /// Take AREF's pin from its port while REFS0 is set, or leave it: PUOE,
-    /// DDOE and PVOE of DS40002269A table 10-6.
+    /// DDOE and PVOE of DS40002269A table 10-6. "Pullup and output driver are
+    /// disabled on PB0 when the pin is used as an external reference or
+    /// Internal Voltage Reference with external capacitor" (doc2586Q section
+    /// 10.3.1).
     fn aref_take(&self, cx: &mut BusCx) {
         if let Some(driver) = self.wires.aref_taken {
             let taken = self.admux & REFS0 != 0;
@@ -893,8 +985,12 @@ impl Regs {
 
     fn admux_write(&mut self, value: u8, cx: &mut BusCx) {
         let before = std::mem::replace(&mut self.admux, value & self.kind.admux());
-        self.refs_changed |=
-            self.kind == Kind::Attiny24 && (before ^ self.admux) & (REFS1 | REFS0) != 0;
+        let changed = (before ^ self.admux) & self.kind.refs();
+        self.refs_changed |= self.kind.is_attiny() && changed != 0;
+        if self.admux & REFS1 != 0 && changed & REFS2_25 != 0 {
+            // The other internal reference settles anew.
+            self.internal_since = None;
+        }
         self.internal_follow(cx);
         self.aref_take(cx);
     }
@@ -967,7 +1063,7 @@ impl Regs {
         }
         // CKADC2 is high after the kth fall since `from` if it is from then
         // and k is even, or it is not and k is odd.
-        let caught = if self.kind == Kind::Attiny24 && !triggered { CAUGHT_AFTER_24 } else { 0 };
+        let caught = if self.kind.is_attiny() && !triggered { CAUGHT_AFTER_24 } else { 0 };
         let mut falls = cycle.saturating_sub(from + caught) / division + 1;
         if self.ckadc2_high == (falls % 2 == 1) {
             falls += 1;
@@ -1020,6 +1116,14 @@ impl Regs {
                 TEMPERATURE_24 => Input::Temperature,
                 channel => differential_24(channel),
             }),
+            Kind::Attiny25 => match self.admux & MUX3_0 {
+                channel @ 0..=3 => Ok(Input::Pin(channel.into())),
+                BANDGAP_25 => Ok(Input::Bandgap),
+                GROUND_25 => Ok(Input::Ground),
+                TEMPERATURE_25 => Ok(Input::Temperature),
+                RESERVED_25 => undefined("an ADC conversion of a reserved channel (MUX3:0)"),
+                channel => Ok(differential_25(channel, self.adcsrb & IPR_25 != 0)),
+            },
         }
     }
 
@@ -1074,13 +1178,27 @@ impl Regs {
         let input = self.input()?;
         let reference = self.reference()?;
         if input == Input::Temperature {
-            if !matches!(reference, Reference::Internal(_)) {
+            let other = self.kind == Kind::Attiny25 && self.admux & REFS2_25 != 0;
+            if !matches!(reference, Reference::Internal(_)) || other {
                 return undefined(
                     "the ADC's temperature sensor without the 1.1 V reference (REFS)",
                 );
             }
             if self.adate {
                 return undefined("the ADC's temperature sensor with auto triggering (ADATE)");
+            }
+        }
+        if self.kind == Kind::Attiny25 && self.admux & (REFS1 | REFS2_25) == REFS1 | REFS2_25 {
+            if self.vcc(cx)? < MIN_VCC_256 {
+                return undefined("the ADC's 2.56 V reference with VCC below 3 V (REFS)");
+            }
+            if self.is_bypassed()
+                && cx.nets.voltage(self.wires.aref, self.wires.rails.gnd).is_some()
+            {
+                return undefined(
+                    "the ADC's 2.56 V reference on a pin that something else holds at a voltage \
+                     (REFS)",
+                );
             }
         }
         let first = !self.initialised;
@@ -1090,7 +1208,7 @@ impl Regs {
             cx.report(Finding { kind, net: None, time, by, component: () });
         }
         let differential = matches!(input, Input::Differential { .. });
-        if differential && !first && triggered && self.kind != Kind::Attiny24 {
+        if differential && !first && triggered && !self.kind.is_attiny() {
             // Section 26.4.1: "When Auto Triggering is used, the ADC prescaler
             // is reset before the conversion is started. Since the stage is
             // dependent of a stable ADC clock prior to the conversion, this
@@ -1118,7 +1236,7 @@ impl Regs {
         self.converting = true;
         self.initialised = true;
         let long = first || std::mem::take(&mut self.refs_changed);
-        let bipolar = self.kind != Kind::Attiny24 || self.adcsrb & BIN_24 != 0;
+        let bipolar = !self.kind.is_attiny() || self.adcsrb & BIN != 0;
         Ok(Latched { input, reference, division, long, differential, bipolar })
     }
 
@@ -1135,8 +1253,8 @@ impl Regs {
             Reference::Internal(volts) => volts,
         };
         let internal = matches!(latched.reference, Reference::Internal(_));
-        // The ATtiny24A family's has to settle for longer than tBG.
-        let settles = self.kind == Kind::Attiny24;
+        // The ATtinys' has to settle for longer than tBG.
+        let settles = self.kind.is_attiny();
         if (internal || latched.input == Input::Bandgap) && !settles {
             self.bandgap_check("an ADC conversion with the bandgap reference within tBG", cx);
         }
@@ -1161,7 +1279,7 @@ impl Regs {
                     );
                 };
                 Some(match self.kind {
-                    Kind::Attiny24 => sensor_volts_24(celsius),
+                    Kind::Attiny24 | Kind::Attiny25 => sensor_volts_24(celsius),
                     _ => sensor_volts(celsius),
                 })
             }
@@ -1373,7 +1491,8 @@ impl Compares for Regs {
     /// ATmega32U4, but its table and the text after it have MUX2:0 alone select
     /// one, of ADC0 to ADC7. So with MUX5 set nobody knows which it is. Nor
     /// with MUX5:3 of the ATtiny84A not 0: DS40002269A table 15-1 has only
-    /// MUX2:0 select one, and the text before it MUX1:0.
+    /// MUX2:0 select one, and the text before it MUX1:0. On the ATtiny85 MUX1:0
+    /// select one, whatever the others are (doc2586Q table 16-1).
     fn negative(&self) -> Negative {
         if !self.acme() || self.aden {
             return self.wires.ain1.map_or(Negative::Bandgap, Negative::Net);
@@ -1383,6 +1502,7 @@ impl Compares for Regs {
         let pin = match self.kind {
             Kind::Atmega16u4 if mux5 => return Negative::Unknown,
             Kind::Attiny24 if self.admux & MUX5_0 > 0b111 => return Negative::Unknown,
+            Kind::Attiny25 => pin & 0b11,
             _ => usize::from(mux5) << 3 | pin,
         };
         if self.kind.has_pin(pin) {
@@ -1477,10 +1597,17 @@ impl Registers for Regs {
             if self.busy() {
                 return unmodelled("a sleep mode that stops the ADC's clock during a conversion");
             }
-            // INT0 is detected in those modes too.
+            // INT0 and pin changes are detected in those modes too.
             if self.aden && self.selection() == Some(BY_INT0) {
                 return undefined(
                     "a sleep mode that stops the ADC's clock with INT0 triggering it (ADTS)",
+                );
+            }
+            let by_pcint = self.kind == Kind::Attiny25 && self.selection() == Some(BY_PCINT_25);
+            if self.aden && by_pcint {
+                return undefined(
+                    "a sleep mode that stops the ADC's clock with a pin change interrupt \
+                     triggering it (ADTS)",
                 );
             }
             return Ok(false);
