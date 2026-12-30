@@ -330,7 +330,7 @@ fn disabling_the_transmitter_releases_the_pin() {
     assert_eq!(b.tx_history().last(), Some(&(500, Level::Floating)));
 }
 
-/// Clearing TE while a frame or the idle frame is being sent is refused.
+/// Clearing TE alone while a frame or the idle frame is being sent is refused.
 ///
 /// RM0490 rev 6 section 26.5.5: "The TE bit should not be reset during data
 /// transmission", as it corrupts the data on the TX pin.
@@ -341,8 +341,42 @@ fn the_transmitter_cannot_be_disabled_while_it_sends() {
     let refusal = refused("USART2", "disabling the USART transmitter while it is sending");
     assert_eq!(b.at(200).write(reg::CR1, UE), refusal, "during the idle frame");
     b.at(300).set(reg::TDR, 7);
-    assert_eq!(b.at(310).write(reg::CR1, 0), refusal, "during a frame");
-    assert_eq!(b.at(460).write(reg::CR1, 0), Ok(()));
+    assert_eq!(b.at(310).write(reg::CR1, UE), refusal, "during a frame");
+    assert_eq!(b.at(460).write(reg::CR1, UE), Ok(()));
+}
+
+/// RM0490 rev 6 section 26.8.1: with UE cleared, "the USART prescalers and
+/// outputs are stopped immediately, and all current operations are discarded".
+/// ST's HAL clears it during the idle frame, in
+/// `HAL_UARTEx_SetTxFifoThreshold`.
+#[test]
+fn clearing_ue_discards_what_is_being_sent() {
+    // The idle frame starts over, from 220 to 380, and holds the frame back.
+    let mut b = bench();
+    b.enable(100, TE).at(200).set(reg::CR1, TE);
+    assert_eq!(b.isr(), TXE | TC);
+    b.at(220).set(reg::CR1, UE | TE);
+    b.at(230).set(reg::TDR, 0xFF);
+    b.at(600);
+    let idle_again = [
+        (100, Level::High),
+        (200, Level::Floating),
+        (220, Level::High),
+        (380, Level::Low),
+        (396, Level::High),
+    ];
+    assert_eq!(b.tx_history(), idle_again);
+    // The start bit is from 700 on. Neither the rest of that frame nor the one
+    // in USART_TDR is sent, also with UE set again in the same cycle.
+    b.at(700).set(reg::TDR, 0xFF).at(705).set(reg::TDR, 0xFF);
+    b.at(710).set(reg::CR1, 0);
+    assert_eq!(b.isr(), TXE | TC);
+    b.set(reg::CR1, UE | TE);
+    b.at(1500);
+    let history = b.tx_history();
+    assert_eq!(history[5], (700, Level::Low));
+    assert_eq!(history.last(), Some(&(710, Level::High)));
+    assert_eq!(b.isr() & (TXE | TC), TXE | TC);
 }
 
 // ---- receiver ----

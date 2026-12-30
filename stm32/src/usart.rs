@@ -566,39 +566,66 @@ async fn cts_watch(cx: &Cx<Regs>) {
     }
 }
 
-async fn transmit(cx: &Cx<Regs>) {
+/// Wait for `cycles`. Returns `None` if UE is cleared before they are over,
+/// which stops the transmitter that began in `epoch`.
+async fn sending(cx: &Cx<Regs>, epoch: u64, cycles: u64) -> Option<()> {
+    let end = cx.now() + cycles;
+    while cx.now() < end {
+        sim::first([cx.until(end), cx.written()]).await;
+        still_sending(cx, epoch)?;
+    }
+    Some(())
+}
+
+/// `None` if UE was cleared since the transmitter began in `epoch`.
+fn still_sending(cx: &Cx<Regs>, epoch: u64) -> Option<()> {
+    cx.regs(|regs| regs.tx_epoch == epoch).then_some(())
+}
+
+/// Send the idle frame, if one is due, and the frames that are written.
+/// Returns whether any was sent, or `None` if UE was cleared meanwhile.
+async fn frames_send(cx: &Cx<Regs>, epoch: u64) -> Option<bool> {
     let tx = cx.regs(|regs| regs.pins.tx);
+    // The bits sent so far in a run of frames, which an LPUART's bit
+    // lengths follow.
+    let mut sent_bits = 0;
+    if cx.regs(|regs| std::mem::take(&mut regs.idle_frame)) {
+        let timing = cx.regs(|regs| regs.bit_timing());
+        let bits = 1 + timing.data_bits + timing.stop_bits;
+        sending(cx, epoch, timing.advance(&mut sent_bits, bits)).await?;
+    }
+    let mut sent = false;
+    loop {
+        clear_to_send(cx).await;
+        still_sending(cx, epoch)?;
+        let now = cx.now();
+        let Some((byte, timing)) = cx.regs(|regs| regs.load_shifter(now)) else {
+            return Some(sent);
+        };
+        cx.access(Regs::drive_requests);
+        sent = true;
+        cx.drive(tx, Drive::Low);
+        sending(cx, epoch, timing.advance(&mut sent_bits, 1)).await?;
+        for index in 0..timing.data_bits {
+            cx.drive(tx, if byte >> index & 1 != 0 { Drive::High } else { Drive::Low });
+            sending(cx, epoch, timing.advance(&mut sent_bits, 1)).await?;
+        }
+        cx.drive(tx, Drive::High);
+        sending(cx, epoch, timing.advance(&mut sent_bits, timing.stop_bits)).await?;
+    }
+}
+
+async fn transmit(cx: &Cx<Regs>) {
     loop {
         while cx.regs(|regs| !regs.idle_frame && regs.tdr.is_none()) {
             cx.written().await;
         }
+        let epoch = cx.regs(|regs| regs.tx_epoch);
         clock_await(cx).await;
-        // The bits sent so far in a run of frames, which an LPUART's bit
-        // lengths follow.
-        let mut sent_bits = 0;
-        if cx.regs(|regs| std::mem::take(&mut regs.idle_frame)) {
-            let timing = cx.regs(|regs| regs.bit_timing());
-            let bits = 1 + timing.data_bits + timing.stop_bits;
-            cx.clocks(timing.advance(&mut sent_bits, bits)).await;
+        if still_sending(cx, epoch).is_none() {
+            continue;
         }
-        let mut sent = false;
-        loop {
-            clear_to_send(cx).await;
-            let now = cx.now();
-            let Some((byte, timing)) = cx.regs(|regs| regs.load_shifter(now)) else {
-                break;
-            };
-            cx.access(Regs::drive_requests);
-            sent = true;
-            cx.drive(tx, Drive::Low);
-            cx.clocks(timing.advance(&mut sent_bits, 1)).await;
-            for index in 0..timing.data_bits {
-                cx.drive(tx, if byte >> index & 1 != 0 { Drive::High } else { Drive::Low });
-                cx.clocks(timing.advance(&mut sent_bits, 1)).await;
-            }
-            cx.drive(tx, Drive::High);
-            cx.clocks(timing.advance(&mut sent_bits, timing.stop_bits)).await;
-        }
+        let Some(sent) = frames_send(cx, epoch).await else { continue };
         let now = cx.now();
         let lingers = cx.access(|regs, bus| {
             regs.transmitter_idle(sent, now);
@@ -930,6 +957,8 @@ pub struct Regs {
     /// Counts the times the receiver was disabled, so that a frame being
     /// received then is dropped.
     rx_epoch: u64,
+    /// Counts the times that clearing UE stopped the transmitter.
+    tx_epoch: u64,
     /// The receiver looks for a falling edge from this cycle on.
     search_from: u64,
     /// The cycle at which each flag was last set.
@@ -986,6 +1015,7 @@ impl Regs {
             tx_busy: false,
             idle_frame: false,
             rx_epoch: 0,
+            tx_epoch: 0,
             search_from: 0,
             raised_at: [0; 8],
         }
@@ -1228,11 +1258,19 @@ impl Regs {
             return Err(fault);
         }
         if was_sending && !sending {
-            if self.tx_busy || self.tdr.is_some() {
+            // RM0456 rev 7 section 66.8.1: with UE cleared, "the USART
+            // prescalers and outputs are stopped immediately, and all current
+            // operations are discarded".
+            let is_discarded = value & UE == 0;
+            if !is_discarded && (self.tx_busy || self.tdr.is_some()) {
                 self.cr1 = old;
                 return Err(PeripheralFault::Unmodelled {
                     what: "disabling the USART transmitter while it is sending",
                 });
+            }
+            if is_discarded {
+                self.tx_epoch += 1;
+                (self.tx_busy, self.idle_frame, self.lingers) = (false, false, false);
             }
             // The pin goes back to the port's configuration, and "if TE
             // bit is reset and no transmission is on going, the TC bit is

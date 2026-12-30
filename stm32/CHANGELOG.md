@@ -9,6 +9,9 @@ What changes for users of `microsim-stm32`.
   0.3.0 and `microsim-loader` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.
 - Has what `microsim-py32` 0.3.0 needs.
+- A USART or LPUART whose UE is cleared while it sends, but for those of the
+  STM32F411, discards what it was sending, which was a fault. ST's HAL does so
+  during the idle frame.
 - STM32U545: the core runs the FPU's arithmetic, which stopped the run before,
   and SYSCFG requests the FPU interrupt, IRQ 95, while one of FPSCR's flags
   that SYSCFG_FPUIMR enables is set.
