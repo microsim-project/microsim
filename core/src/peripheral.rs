@@ -166,6 +166,11 @@ pub enum MemoryRequest {
     /// the one it has. `None` lets every access through. Any peripheral may
     /// ask it, of any memory.
     Guard { addr: u32, guard: Option<Guard> },
+    /// Have the core's fetches from the memory at this address fault with
+    /// `what`, for a memory that must not run code for now. `None` lets the
+    /// core fetch again. Any peripheral may ask it, of any memory. Reads and
+    /// writes of data are left alone.
+    ForbidCode { addr: u32, what: Option<&'static str> },
     /// Have the address range that starts at `at`, and shows a memory besides
     /// that memory's own range, show the memory from `addr` to its end from now
     /// on.

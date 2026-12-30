@@ -98,6 +98,8 @@ pub struct Memory {
     remapped: bool,
     /// The guards of the regions that have one, by the region.
     guards: Vec<(usize, Guard)>,
+    /// The regions that must not run code, and what a fetch faults with.
+    codeless: Vec<(usize, &'static str)>,
     /// Where the core last fetched an instruction from.
     code: u32,
 }
@@ -137,6 +139,18 @@ impl Memory {
             return Err(ComponentFault::Unmodelled { what: guard.what });
         }
         Ok(())
+    }
+
+    /// Whether the memory at `addr` runs code, if there is any.
+    fn check_code(&self, addr: u32) -> Result<(), ComponentFault> {
+        if self.codeless.is_empty() {
+            return Ok(());
+        }
+        let region = self.locate(addr, Size::Half).map(|(region, _)| region);
+        match self.codeless.iter().find(|&&(codeless, _)| Some(codeless) == region) {
+            Some(&(_, what)) => Err(ComponentFault::Undefined { what }),
+            None => Ok(()),
+        }
     }
 
     /// Whether an access of a bus master at `addr` reaches memory, if there is
@@ -288,13 +302,21 @@ impl chip::Memory for Memory {
 
     /// Only a region that [`Layout::programs`] gave a peripheral takes
     /// requests, but that a writable one can lose its supply, any can have a
-    /// guard, and any can be shown where [`Layout::alias`] shows one.
+    /// guard or be forbidden to run code, and any can be shown where
+    /// [`Layout::alias`] shows one.
     fn request(&mut self, request: MemoryRequest) -> Result<(), ComponentFault> {
         if let MemoryRequest::Guard { addr, guard } = request {
             let (index, _) =
                 self.locate(addr, Size::Byte).ok_or(ComponentFault::BadDataAddress { addr })?;
             self.guards.retain(|&(guarded, _)| guarded != index);
             self.guards.extend(guard.map(|guard| (index, guard)));
+            return Ok(());
+        }
+        if let MemoryRequest::ForbidCode { addr, what } = request {
+            let (index, _) =
+                self.locate(addr, Size::Byte).ok_or(ComponentFault::BadDataAddress { addr })?;
+            self.codeless.retain(|&(codeless, _)| codeless != index);
+            self.codeless.extend(what.map(|what| (index, what)));
             return Ok(());
         }
         if let MemoryRequest::PowerOff(addr) = request {
@@ -319,6 +341,7 @@ impl chip::Memory for Memory {
         | MemoryRequest::Program { addr, .. }
         | MemoryRequest::Erase { addr, .. }
         | MemoryRequest::Guard { addr, .. }
+        | MemoryRequest::ForbidCode { addr, .. }
         | MemoryRequest::Show { addr, .. }
         | MemoryRequest::PowerOff(addr)) = request;
         let (index, offset) = self
@@ -342,7 +365,8 @@ impl chip::Memory for Memory {
                 .fill(0xFF),
             MemoryRequest::PowerOff(_)
             | MemoryRequest::Show { .. }
-            | MemoryRequest::Guard { .. } => {
+            | MemoryRequest::Guard { .. }
+            | MemoryRequest::ForbidCode { .. } => {
                 unreachable!("they are served above")
             }
         }
@@ -373,6 +397,7 @@ impl Bus for InstructionBus<'_> {
     type Io = IoRequest;
 
     fn fetch(&mut self, addr: u32) -> Result<Answer<u16, IoRequest>, ComponentFault> {
+        self.mem.check_code(addr)?;
         self.mem.code = addr;
         if let Some(half) = self.mem.fetch(addr, Size::Half) {
             return Ok(Answer::Now(half as u16));

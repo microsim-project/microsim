@@ -946,6 +946,64 @@ fn nothing_writes_to_a_read_only_area() {
     assert!(reaches(None, FLASH + 0x800, false));
 }
 
+/// Forbids the RAM to run code when 1 is written to it, and allows it again
+/// when 0 is.
+#[derive(Clone)]
+struct CodeRegs;
+
+impl MemoryMapped for CodeRegs {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(
+        &mut self,
+        _: u32,
+        _: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let what = (value != 0).then_some(FORBIDDEN);
+        cx.memory(MemoryRequest::ForbidCode { addr: RAM, what });
+        Ok(())
+    }
+}
+
+impl Registers for CodeRegs {}
+
+const FORBIDDEN: &str = "code in the RAM";
+
+#[test]
+fn a_memory_that_is_forbidden_to_run_code_has_only_data() {
+    // LDR R2, [R0] and STR R1, [R3], and B . after them.
+    const PROGRAM: [u16; 3] = [0x6802, 0x6019, 0xE7FE];
+    let run = |forbidden: &[u32], start: u32| {
+        let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
+        builder
+            .memory("flash", FLASH, 0x1000, false, 0xFF)
+            .alias(0, "flash")
+            .memory("ram", RAM, 0x1000, true, 0);
+        builder.peripheral("CODE", LED, LED + 3, Async::new(CodeRegs, async |_| ()));
+        let mut mcu = Standalone::new(builder).unwrap();
+        mcu.load(&elf_parse(BX_R4, EM_ARM).unwrap()).unwrap();
+        let data: Vec<u8> = PROGRAM.iter().flat_map(|half| half.to_le_bytes()).collect();
+        mcu.load(&[Segment { addr: start, data }]).unwrap();
+        mcu.write(RAM + 0x100, Size::Word, 5).unwrap();
+        for &value in forbidden {
+            mcu.write(LED, Size::Word, value).unwrap();
+        }
+        (mcu.cpu.r[0], mcu.cpu.r[1]) = (RAM + 0x100, 7);
+        (mcu.cpu.r[3], mcu.cpu.r[4]) = (RAM + 0x104, start | 1);
+        let result = mcu.run(1_000).map(|_| ());
+        result.map(|()| (mcu.cpu.r[2], mcu.read(RAM + 0x104, Size::Word).unwrap()))
+    };
+    let fault = Err(in_u1(ComponentFault::Undefined { what: FORBIDDEN }));
+    assert_eq!(run(&[1], RAM), fault);
+    assert_eq!(run(&[1], FLASH + 0x400), Ok((5, 7)));
+    assert_eq!(run(&[], RAM), Ok((5, 7)));
+    assert_eq!(run(&[1, 0], RAM), Ok((5, 7)));
+}
+
 /// RAM that only the core reaches holds what the core writes, and a bus
 /// master that reads it finds nothing there, an access that faults.
 #[test]
