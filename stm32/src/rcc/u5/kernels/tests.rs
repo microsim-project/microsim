@@ -7,10 +7,10 @@ use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::{Clock, Sim, Time};
 
 use super::super::backup::{LSEON, LSESYSEN, LSION};
-use super::super::hse_tests::range_set;
-use super::super::pll::{FROM_MSIS, REN};
+use super::super::hse_tests::{range_set, with_crystal};
+use super::super::pll::{FROM_MSIS, PEN, QEN, REN};
 use super::super::tests::{chip, pass, read, refusal, write};
-use super::super::{HSEON, HSION, MSIKON, MSIRGSEL, PLL2ON, reg};
+use super::super::{HSEON, HSION, MSIKON, MSIRGSEL, PLL1ON, PLL2ON, reg};
 use super::*;
 use crate::stm32u545::Standalone;
 use crate::testing::crystal_place;
@@ -20,6 +20,9 @@ const NOT_READY: &str =
 const CLOCKED: &str = "a change of a kernel clock in RCC_CCIPR while the peripheral's clock is \
                        enabled in RCC";
 
+/// RCC_APB1ENR2 with FDCAN1's enable (section 11.8.34).
+pub const APB1ENR2: u32 = 0xA0;
+pub const FDCAN1EN: u32 = 1 << 9;
 /// RCC_APB2ENR, with USART1's enable, and SPI3's in RCC_APB3ENR (sections
 /// 11.8.35 and 11.8.36).
 const APB2ENR: u32 = 0xA4;
@@ -88,8 +91,8 @@ pub fn select(mcu: &mut Standalone, enable: (u32, u32), offset: u32, field: u32,
     write(mcu, enable.0, enables | enable.1).unwrap();
 }
 
-/// Every value of every field reads back, but for LPUART1SEL's 101 to 111,
-/// which are reserved.
+/// Every value of every field reads back, but for LPUART1SEL's 101 to 111
+/// and FDCAN1SEL's 11, which are reserved.
 #[test]
 fn the_selections_read_back() {
     let mut mcu = chip();
@@ -102,7 +105,7 @@ fn the_selections_read_back() {
                 write(&mut mcu, offset, bits).unwrap();
                 assert_eq!(read(&mut mcu, offset), bits, "{}", selection.peripheral);
             } else {
-                assert_eq!(selection.peripheral, "LPUART1");
+                assert!(matches!(selection.peripheral, "FDCAN1" | "LPUART1"));
                 assert_eq!(write(&mut mcu, offset, bits), refusal(RESERVED));
             }
         }
@@ -168,6 +171,49 @@ fn a_peripheral_on_the_lse_needs_lsesysen() {
     }
     write(&mut mcu, APB2ENR, 0).unwrap();
     write(&mut mcu, reg::BDCR, 0).unwrap();
+}
+
+/// RM0456 rev 7 section 11.8.46: FDCAN1SEL selects the "HSE clock", the
+/// output Q of PLL1 or the output P of PLL2, each of which has to run while
+/// FDCAN1 has it.
+#[test]
+fn the_fdcan_runs_from_the_hse_or_a_pll() {
+    let mut mcu = with_crystal(16_000_000);
+    let enable = |mcu: &mut Standalone| write(mcu, APB1ENR2, FDCAN1EN);
+    let cr = read(&mut mcu, reg::CR);
+    assert_eq!(enable(&mut mcu), refusal(NOT_READY));
+    hse_start(&mut mcu);
+    enable(&mut mcu).unwrap();
+    let what = "switching off the HSE while the FDCAN with it as kernel clock is clocked in RCC";
+    assert_eq!(write(&mut mcu, reg::CR, cr), refusal(what));
+    write(&mut mcu, APB1ENR2, 0).unwrap();
+    write(&mut mcu, reg::CR, cr).unwrap();
+
+    range_set(&mut mcu, 3);
+    let what = "an output of a PLL stopping or changing its frequency while a peripheral with it \
+                as kernel clock is clocked in RCC";
+    let plls = [
+        (0b01, reg::PLL1CFGR, reg::PLL1DIVR, PLL1ON, [QEN, PEN]),
+        (0b10, reg::PLL2CFGR, reg::PLL2DIVR, PLL2ON, [PEN, QEN]),
+    ];
+    for (source, cfgr, divr, on, [output, other]) in plls {
+        write(&mut mcu, reg::CCIPR1, source << 24).unwrap();
+        write(&mut mcu, divr, 3 << 24 | 3 << 16 | 3 << 9 | 39).unwrap();
+        // The other output does not do.
+        for (outputs, runs) in [(other, false), (output, true)] {
+            write(&mut mcu, cfgr, FROM_MSIS | outputs).unwrap();
+            write(&mut mcu, reg::CR, cr | on).unwrap();
+            pass(&mut mcu, Time::from_us(100));
+            let result = enable(&mut mcu);
+            assert_eq!(result, if runs { Ok(()) } else { refusal(NOT_READY) });
+            if runs {
+                assert_eq!(write(&mut mcu, reg::CR, cr), refusal(what));
+                write(&mut mcu, APB1ENR2, 0).unwrap();
+            }
+            write(&mut mcu, reg::CR, cr).unwrap();
+            pass(&mut mcu, Time::from_us(10));
+        }
+    }
 }
 
 /// Section 11.8.46: "Reset value: 0x0000 0000", which selects PCLK.

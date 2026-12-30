@@ -496,7 +496,7 @@ fn the_reset_of_every_peripheral_by_the_hal_is_taken() {
 fn the_kernel_clock_registers_keep_the_fields_of_the_chip() {
     let mut mcu = chip();
     for (offset, bits) in
-        [(reg::CCIPR1, 0xEF00_0000), (reg::CCIPR2, 0x0030_58E7), (reg::CCIPR3, 0x0007_D000)]
+        [(reg::CCIPR1, 0xEE00_0000), (reg::CCIPR2, 0x0030_58E7), (reg::CCIPR3, 0x0007_D000)]
     {
         write(&mut mcu, offset, bits).unwrap();
         assert_eq!(read(&mut mcu, offset), bits);

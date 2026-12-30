@@ -245,6 +245,9 @@ impl Rcc {
             );
         }
         self.rtc_hse_check(cx)?;
+        if self.kernels.is_used(Source::Hse, &self.ccipr, cx) {
+            return refused("a failure of the HSE while it is the kernel clock of the FDCAN");
+        }
         let (starts, sws) = self.backup();
         tree.cr |= starts;
         let starts = tree.cr & !self.tree.cr;

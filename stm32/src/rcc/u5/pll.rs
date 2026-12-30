@@ -150,6 +150,11 @@ impl Pll {
         self.m() * self.r_divider() * FRACTIONS
     }
 
+    /// What the output P divides the source by, as [`Pll::r`].
+    pub fn p(self) -> u64 {
+        self.m() * self.dividers()[0] * FRACTIONS
+    }
+
     /// What the output Q divides the source by, as [`Pll::r`].
     pub fn q(self) -> u64 {
         self.m() * self.dividers()[1] * FRACTIONS

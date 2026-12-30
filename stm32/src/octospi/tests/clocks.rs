@@ -91,7 +91,7 @@ fn the_output_q_stays_while_it_clocks_the_octospi() {
     assert_eq!(enable(&mut b), refusal(not_ready), "not locked yet");
     b.pass(Time::from_us(100));
     enable(&mut b).unwrap();
-    let used = "the output Q of a PLL stopping or changing its frequency while a peripheral with \
+    let used = "an output of a PLL stopping or changing its frequency while a peripheral with \
                 it as kernel clock is clocked in RCC";
     assert_eq!(b.mcu.write(RCC + rcc::CR, Size::Word, cr & !PLL2ON), refusal(used));
     b.poke(AHB2ENR2, 0).poke(RCC + rcc::CR, cr & !PLL2ON);

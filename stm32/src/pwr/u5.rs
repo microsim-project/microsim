@@ -135,8 +135,7 @@ const SRAM_PD: u32 = 0b1011 << 8;
 /// SRAM1PDS1 to SRAM1PDS3, SRAM2PDS1, SRAM2PDS2 and SRAM4PDS.
 const SRAM_PDS: u32 = 0b111_0111;
 const ICRAMPDS: u32 = 1 << 8;
-/// For the SRAMs of the FMAC and the USB, and of the FDCAN, which has no
-/// model.
+/// For the SRAMs of the FMAC, the USB and the FDCAN.
 const PRAMPDS: u32 = 1 << 11;
 /// DC1RAMPDS and PKARAMPDS, for the SRAMs of peripherals without a model.
 const OTHER_PDS: u32 = 1 << 9 | 1 << 12;

@@ -109,6 +109,7 @@ pub mod exti;
 pub mod f3;
 #[doc(hidden)]
 pub mod f4;
+pub mod fdcan;
 #[doc(hidden)]
 pub mod fmac;
 #[doc(hidden)]

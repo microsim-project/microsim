@@ -10,10 +10,10 @@ use microsim_desc::Chip;
 
 use crate::clocks::apb_of;
 use crate::{
-    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, adc, aes,
-    comp, cordic, crc, crs, dac, dbg, dcache, dma, exti, flash, fmac, gpio, hash, i2c, icache,
-    iwdg, lptim, octospi, opamp, otfdec, pwr, ramcfg, rcc, rng, rtc, spi, syscfg, tamp, timer,
-    usart, usb, vrefbuf, wwdg,
+    Constructor, Context, Description, Direction, Error, Model, ModelledRegister,
+    PeripheralDescription, adc, aes, comp, cordic, crc, crs, dac, dbg, dcache, dma, exti, fdcan,
+    flash, fmac, gpio, hash, i2c, icache, iwdg, lptim, octospi, opamp, otfdec, pwr, ramcfg, rcc,
+    rng, rtc, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -97,6 +97,9 @@ pub fn stm32u545() -> Result<Chip, Error> {
     load(STM32U545_FILE)
 }
 
+/// What [`extras`] gives.
+type Extras = (&'static [ModelledRegister], &'static [(&'static str, Direction)]);
+
 /// The model for a kind of peripheral of the series, if there is one.
 pub(crate) fn model(kind: &str) -> Option<Model> {
     // The interrupts of secure code, which TrustZone, off, never requests
@@ -124,6 +127,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "exti" => (exti::u5::add, exti::u5::REGISTERS),
         "flash" => (flash::u5::add, flash::u5::REGISTERS),
         "gpdma" => (dma::u5::add, dma::u5::REGISTERS),
+        "fdcan" => (fdcan::add, fdcan::REGISTERS),
         "fmac" => (fmac::add, fmac::REGISTERS),
         "gpio" => (gpio::add, gpio::REGISTERS),
         "lpdma" => (dma::u5::add, dma::u5::LPDMA_REGISTERS),
@@ -156,9 +160,17 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "wwdg" => (wwdg::add, wwdg::REGISTERS),
         _ => return None,
     };
-    let (optional, signals): (&[_], &[_]) = match kind {
+    let (optional, signals) = extras(kind);
+    Some(Model { add, registers, optional, signals, unraised })
+}
+
+/// The registers that only some of a kind of peripheral have, and the signals
+/// of its model.
+fn extras(kind: &str) -> Extras {
+    match kind {
         "comp" => (&[], comp::SIGNALS),
         "crs" => (&[], &[("SYNC", Direction::In)]),
+        "fdcan" => (&[], fdcan::SIGNALS),
         "gpio" => (gpio::U5_REGISTERS, &[]),
         // SMBA is SMBus's, which the model refuses.
         "i2c" => (i2c::U5_REGISTERS, &[("SCL", Direction::Both), ("SDA", Direction::Both)]),
@@ -182,8 +194,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         }
         "usb" => (&[], usb::SIGNALS),
         _ => (&[], &[]),
-    };
-    Some(Model { add, registers, optional, signals, unraised })
+    }
 }
 
 /// Add a timer with `caps`, on the APB whose enable register gates it.

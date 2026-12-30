@@ -10,6 +10,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Wave};
 use microsim_loader::{EM_ARM, elf_parse};
 
 use super::hse_tests::{CR, MHZ, clock, range_set, with_clock, with_crystal};
+use super::kernels::tests::{APB1ENR2, FDCAN1EN};
 use super::pll::{PEN, REN};
 use super::tests::{one_wait_state, pass, read, refusal, write};
 use super::*;
@@ -238,6 +239,14 @@ fn a_failure_of_an_hse_that_clocks_another_pll_is_a_fault() {
     write(&mut s.mcu, reg::PLL2DIVR, 3 << 24 | 1 << 16 | 3 << 9 | 19).unwrap();
     write(&mut s.mcu, reg::CR, CR | HSEON | PLL2ON).unwrap();
     assert!(s.fault().contains("the HSE while it clocks a PLL that is not SYSCLK"));
+}
+
+/// Nor does it say what the FDCAN does that loses its kernel clock.
+#[test]
+fn a_failure_of_an_hse_that_clocks_the_fdcan_is_a_fault() {
+    let mut s = Failing::crystal(16 * MHZ, CSSON);
+    write(&mut s.mcu, APB1ENR2, FDCAN1EN).unwrap();
+    assert!(s.fault().contains("the HSE while it is the kernel clock of the FDCAN"));
 }
 
 /// RM0456 rev 7 does not say what MCO does as the HSE that it carries fails, so

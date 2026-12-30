@@ -48,11 +48,6 @@ impl MemoryMap {
                 what: "the bootloader in the system memory",
             },
             Unmodelled {
-                name: "FDCAN1 RAM",
-                ranges: &[(0x4000_AC00, 0x4000_AFFF)],
-                what: "the message RAM of the FDCAN1",
-            },
-            Unmodelled {
                 name: "BKPSRAM",
                 ranges: &[(0x4003_6400, 0x4003_6BFF)],
                 what: "the backup SRAM",

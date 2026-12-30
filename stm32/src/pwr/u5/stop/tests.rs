@@ -18,7 +18,7 @@ use super::super::{APC, BOOSTEN, CSSF, FSTEN, REGSEL, RRSB, STOPF, VOS, reg as p
 use super::*;
 use crate::crystal::LSE_HZ;
 use crate::fmac::reg as fmac;
-use crate::rcc::u5::kernels::tests::lse_start;
+use crate::rcc::u5::kernels::tests::{FDCAN1EN, lse_start};
 use crate::rcc::u5::pll::{FRACEN, FROM_MSIS, PEN};
 use crate::rcc::u5::pll_tests::to_160_mhz;
 use crate::rcc::u5::tests::{assert_khz, one_wait_state, refusal, refusal_of};
@@ -42,6 +42,8 @@ const EXTI_EMR1: u32 = EXTI + 0x84;
 const FLASH_ACR: u32 = 0x4002_2000;
 const GPIOA: u32 = 0x4202_0000;
 const FMAC: u32 = 0x4002_1400;
+const FDCAN1: u32 = 0x4000_A400;
+const FDCAN1_RAM: u32 = 0x4000_AC00;
 const TIM2: u32 = 0x4000_0000;
 const TIM2_CNT: u32 = TIM2 + 0x24;
 const IWDG: u32 = 0x4000_3000;
@@ -1391,6 +1393,39 @@ fn prampds_has_the_fmac_lose_its_memory_in_stop_mode() {
             .unwrap();
         assert_eq!(b.read(FMAC + fmac::RDATA), expected);
     }
+}
+
+/// The same for the message RAM of the FDCAN, which it keeps otherwise. The
+/// HSE, its kernel clock, is off after Stop mode, until the firmware starts it.
+#[test]
+fn prampds_has_the_fdcan_lose_its_message_ram_in_stop_mode() {
+    for (cr2, expected) in [(0, 0x1234_5678), (1 << 11, 0)] {
+        let mut b = stop_3_bench(Param::Typical);
+        b.mcu.sim.allow(FindingKind::UnwrittenMemory);
+        fdcan_clock(&mut b);
+        b.set(ISER, EXTI0_IRQ).set(FDCAN1_RAM, 0x1234_5678);
+        b.set(PWR + pwr::CR2, cr2).stop(1).press();
+        assert_eq!(b.read(FDCAN1_RAM), expected);
+        let what = "a write to a peripheral whose kernel clock is off since Stop mode";
+        let write = b.mcu.write(FDCAN1_RAM, Size::Word, 1);
+        assert_eq!(write, refusal_of("FDCAN1", what));
+        b.modify(RCC + rcc::CR, 0, HSEON).after(Time::from_ms(2)).set(FDCAN1_RAM, 1);
+        assert_eq!(b.read(FDCAN1_RAM), 1);
+    }
+    let mut b = stop_3_bench(Param::Typical);
+    // No pin has its RX.
+    b.mcu.sim.allow(FindingKind::FloatingInput);
+    fdcan_clock(&mut b);
+    // FDCAN_CCCR, whose INIT takes it off the bus.
+    b.set(FDCAN1 + 0x18, 0);
+    assert_eq!(b.sleep(1), refusal_of("FDCAN1", "Stop mode with INIT in FDCAN_CCCR clear"));
+}
+
+/// Clock FDCAN1 from a crystal of 4 MHz on the HSE.
+fn fdcan_clock(b: &mut Bench) {
+    crystal_place(&mut b.mcu, ["PH0", "PH1"], 4_000_000, Time::from_ms(1));
+    b.modify(RCC + AHB2ENR1, 0, 1 << 7).modify(RCC + rcc::CR, 0, HSEON);
+    b.after(Time::from_ms(2)).set(RCC + APB1ENR2, FDCAN1EN);
 }
 
 #[test]

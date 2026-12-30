@@ -139,7 +139,6 @@ fn a_memory_without_a_model_and_a_secure_alias_fault_by_name() {
     let mut mcu = running(LOAD);
     for (addr, (peripheral, what)) in [
         (0x0BF9_0000, ("system memory", "the bootloader in the system memory")),
-        (0x4000_AC00, ("FDCAN1 RAM", "the message RAM of the FDCAN1")),
         (0x4003_6400, ("BKPSRAM", "the backup SRAM")),
         (0x0C00_0000, secure),
         (0x0E00_0000, secure),

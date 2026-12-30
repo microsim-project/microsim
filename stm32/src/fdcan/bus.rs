@@ -1,0 +1,185 @@
+//! The controller's side of the bus.
+
+use std::future::poll_fn;
+use std::pin::{Pin, pin};
+use std::task::{Poll, ready};
+
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::BusCx;
+use microsim_core::peripheral::task::Cx;
+use microsim_core::sim::first;
+use microsim_core::sim::net::Level;
+use microsim_proto::can::{Counters, Event, Fragment, Frame, Host, Mode, Node};
+
+use super::{ASM, IDLE, MON, RECEIVER, Regs, TRANSMITTER, TXP};
+
+/// Take part in the traffic whenever INIT in FDCAN_CCCR is clear.
+pub(super) async fn behaviour(cx: Cx<Regs>) {
+    loop {
+        let (turn, takes_part) = cx.regs(|regs| (regs.turns, regs.takes_part()));
+        let mut events: Vec<Pin<Box<dyn Future<Output = ()> + Send>>> = Vec::new();
+        if takes_part {
+            events.push(Box::pin(node(cx).run()));
+        }
+        // After the node, which goes bus off, and fills the FIFOs.
+        events.push(Box::pin(turns(cx, turn)));
+        events.push(Box::pin(timers(cx)));
+        first(events).await;
+        let connection = cx.regs(|regs| regs.connection);
+        connection.release(&cx);
+    }
+}
+
+/// Wait for the controller to leave the bus, or to go back to it: by a write,
+/// or by the node, with which this is polled.
+async fn turns(cx: Cx<Regs>, turn: u64) {
+    let mut written = pin!(cx.written());
+    poll_fn(|context| {
+        while cx.regs(|regs| regs.turns) == turn {
+            ready!(written.as_mut().poll(context));
+            written.set(cx.written());
+        }
+        Poll::Ready(())
+    })
+    .await;
+}
+
+/// Have the timestamp and the timeout counter set their flags in time. What
+/// they do next can change with a write, or by the node.
+async fn timers(cx: Cx<Regs>) {
+    let mut written = pin!(cx.written());
+    let mut wait = None;
+    poll_fn(|context| {
+        loop {
+            while written.as_mut().poll(context).is_ready() {
+                written.set(cx.written());
+            }
+            cx.access(|regs, bus| regs.noting(bus, |_, _| ()));
+            let Some(at) = cx.regs(|regs| regs.time_next()) else { return Poll::<()>::Pending };
+            if wait.as_ref().is_none_or(|&(until, _)| until != at) {
+                wait = Some((at, cx.until(at)));
+            }
+            if let Some((_, wait)) = &mut wait
+                && Pin::new(wait).poll(context).is_pending()
+            {
+                return Poll::Pending;
+            }
+        }
+    })
+    .await;
+}
+
+/// The node on the bus, as the registers have it.
+fn node(cx: Cx<Regs>) -> Node<Cx<Regs>, Controller> {
+    let clock = cx.nets(|_, clock| clock.clone());
+    let (connection, timing, counters) =
+        cx.regs(|regs| (regs.connection, regs.timing(), regs.counters));
+    Node::new(cx, connection, clock, timing, counters, Controller(cx))
+}
+
+/// The registers, as the node's host.
+struct Controller(Cx<Regs>);
+
+impl Controller {
+    fn act<T>(&self, change: impl FnOnce(&mut Regs, &mut BusCx) -> T) -> T {
+        self.0.access(|regs, bus| regs.noting(bus, change))
+    }
+}
+
+impl Host for Controller {
+    fn frame(&mut self) -> Option<Frame> {
+        let result: Result<_, PeripheralFault> = self.act(|regs, bus| {
+            regs.activity = IDLE;
+            // The node also asks as another starts a frame.
+            if regs.loops_back() || bus.nets.level(regs.rx) == Level::High {
+                regs.clock_stop();
+            }
+            regs.transmission_start(bus)
+        });
+        result.unwrap_or_else(|fault| {
+            self.0.fault(fault);
+            None
+        })
+    }
+
+    async fn changed(&mut self) {
+        self.0.written().await;
+    }
+
+    fn mode(&self) -> Mode {
+        self.0.regs(|regs| {
+            let (loops_back, is_silent) = (regs.loops_back(), regs.cccr & MON != 0);
+            Mode {
+                internal: loops_back && is_silent,
+                deaf: loops_back,
+                silent: is_silent,
+                ..Mode::default()
+            }
+        })
+    }
+
+    /// Section 70.3.4: in restricted operation mode, "In case of an error
+    /// condition or overload condition, it does not send dominant bits.
+    /// Instead, it waits for the occurrence of a bus-idle condition".
+    fn signals_errors(&self) -> bool {
+        self.0.regs(|regs| regs.cccr & ASM == 0)
+    }
+
+    fn signals_overload(&self) -> bool {
+        self.signals_errors()
+    }
+
+    /// Section 70.4.13: "129 occurrences of bus-idle (129 × 11 consecutive
+    /// recessive bits)". The CAN specification has 128.
+    fn recoveries(&self) -> u8 {
+        129
+    }
+
+    /// Section 70.4.6: with TXP set, it "pauses for two CAN bit times before
+    /// starting the next transmission after successfully transmitting a frame".
+    fn pause(&self) -> u32 {
+        if self.0.regs(|regs| regs.cccr & TXP != 0) { 2 } else { 0 }
+    }
+
+    fn event(&mut self, event: Event) {
+        self.act(|regs, bus| match event {
+            Event::Started { transmits } => {
+                regs.time.captured = regs.time.stamp;
+                regs.activity = if transmits { TRANSMITTER } else { RECEIVER };
+            }
+            Event::ArbitrationLost { .. } => {
+                regs.activity = RECEIVER;
+                regs.transmission_end(false);
+            }
+            Event::Received(frame) => {
+                regs.last_error = 0;
+                regs.receive(&frame.into(), bus);
+            }
+            Event::Transmitted => {
+                regs.last_error = 0;
+                let sent = regs.transmission_end(true);
+                // "In loop-back mode, the FDCAN treats its own transmitted
+                // messages as received messages" (section 70.3.4).
+                if let Some(frame) = sent
+                    && regs.loops_back()
+                {
+                    regs.receive(&frame.into(), bus);
+                }
+            }
+            Event::Error { kind, .. } => {
+                regs.error(kind);
+                // Only a transmitter has a frame that this can end.
+                regs.transmission_end(false);
+            }
+            Event::Recovered => {}
+        });
+    }
+
+    fn damaged(&mut self, fragment: Fragment) {
+        self.act(|regs, bus| regs.damaged(&fragment, bus));
+    }
+
+    fn counted(&mut self, counters: Counters) {
+        self.act(|regs, _| regs.counted(counters));
+    }
+}
