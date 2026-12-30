@@ -965,7 +965,8 @@ const FOLLOWS: &[u8] = thumb_asm!(
     "
 );
 
-/// The same with another instruction between the loads.
+/// The same with an instruction between the loads that takes a cycle, which a
+/// NOP there does not.
 const FOLLOWS_LATER: &[u8] = thumb_asm!(
     cpu = "cortex-m4",
     base = "0x0",
@@ -979,7 +980,7 @@ const FOLLOWS_LATER: &[u8] = thumb_asm!(
         beq 1b
         ldr r0, [r4, #4]
         ldr r1, [r0]
-        nop
+        mov r3, r0
         ldr r2, [r1, #8]
         str r2, [r4, #8]
         b .

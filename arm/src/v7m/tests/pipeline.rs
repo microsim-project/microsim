@@ -379,3 +379,74 @@ fn a_load_through_the_result_of_a_shift_by_a_register_stalls() {
         assert_eq!(cycles(&shift, pointers), [1, 3]);
     }
 }
+
+/// A NOP or YIELD right after a single load or store of 2 cycles or more takes
+/// no cycle, and a second NOP takes its own.
+///
+/// 100166 0001-04 does not say. The cycles are those of an STM32F411RET6
+/// without wait states.
+#[test]
+fn a_nop_after_a_load_takes_no_cycle() {
+    let load = code(thumb_asm!(cpu = "cortex-m4", "ldr r2, [r1]\n nop\n nop"));
+    let flash = code(thumb_asm!(cpu = "cortex-m4", "ldr r2, [r3]\n nop.w"));
+    let yields = code(thumb_asm!(cpu = "cortex-m4", "ldrb r2, [r1, r0]\n yield\n yield"));
+    let unaligned = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1, #2]\n nop"));
+    let ppb = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r4]\n nop"));
+    let offset = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1, r0]\n nop"));
+    assert_eq!(cycles(&load, buses), [2, 0, 1]);
+    assert_eq!(cycles(&flash, buses), [2, 0]);
+    assert_eq!(cycles(&yields, buses), [2, 0, 1]);
+    assert_eq!(cycles(&unaligned, buses), [3, 0]);
+    assert_eq!(cycles(&ppb, buses), [2, 0]);
+    assert_eq!(cycles(&offset, buses), [2, 0]);
+}
+
+/// A NOP takes its cycle after a store of 1 cycle, after LDM, LDRD and POP, and
+/// after an instruction that is not a load or store. So does SEV after a load.
+///
+/// 100166 0001-04 does not say. The cycles are those of an STM32F411RET6
+/// without wait states.
+#[test]
+fn a_nop_takes_its_cycle_after_other_instructions() {
+    let store = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n nop"));
+    let several = code(thumb_asm!(cpu = "cortex-m4", "ldm r1, {r2, r6, r7}\n nop"));
+    let dual = code(thumb_asm!(cpu = "cortex-m4", "ldrd r2, r6, [r1]\n nop"));
+    let multiply = code(thumb_asm!(cpu = "cortex-m4", "mul r2, r0, r0\n nop"));
+    let sev = code(thumb_asm!(cpu = "cortex-m4", "ldr r2, [r1]\n sev"));
+    assert_eq!(cycles(&store, buses), [1, 1]);
+    assert_eq!(cycles(&several, buses), [4, 1]);
+    assert_eq!(cycles(&dual, buses), [3, 1]);
+    assert_eq!(cycles(&multiply, buses), [1, 1]);
+    assert_eq!(cycles(&sev, buses), [2, 1]);
+}
+
+/// Behind a NOP that takes no cycle, a load takes its 2 and a store its 1, and
+/// IT does not fold.
+///
+/// 100166 0001-04 does not say. The cycles are those of an STM32F411RET6
+/// without wait states.
+#[test]
+fn nothing_pipelines_or_folds_behind_an_overlapped_nop() {
+    let load = code(thumb_asm!(cpu = "cortex-m4", "ldr r2, [r1]\n nop\n ldr r2, [r5]"));
+    let through =
+        code(thumb_asm!(cpu = "cortex-m4", "str r1, [r1]\n ldr r5, [r1]\n nop\n ldr r2, [r5]"));
+    let store = code(thumb_asm!(cpu = "cortex-m4", "ldr r2, [r1]\n nop\n str r0, [r5]"));
+    let it = code(thumb_asm!(cpu = "cortex-m4", "ldr r2, [r1]\n nop\n it eq\n moveq r2, r0"));
+    assert_eq!(cycles(&load, buses), [2, 0, 2]);
+    assert_eq!(cycles(&through, buses), [1, 2, 0, 2]);
+    assert_eq!(cycles(&store, buses), [2, 0, 1]);
+    assert_eq!(cycles(&it, buses), [2, 0, 1, 1]);
+}
+
+/// A store with a register offset does not hold up the next access, on
+/// whichever bus.
+///
+/// 100166 0001-04 does not say. The cycles are those of an STM32F411RET6
+/// without wait states.
+#[test]
+fn an_access_after_a_store_with_a_register_offset_does_not_wait() {
+    let flash = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1, r0]\n ldr r2, [r3]"));
+    let ppb = code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1, r0]\n ldr r2, [r4]"));
+    assert_eq!(cycles(&flash, buses), [2, 2]);
+    assert_eq!(cycles(&ppb, buses), [2, 2]);
+}

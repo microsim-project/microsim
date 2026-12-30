@@ -16,6 +16,12 @@
 //! takes no cycle of its own. VLDR and VSTR of a single register pipeline as
 //! LDR and STR do. And an access right after a store to another bus waits a
 //! cycle.
+//!
+//! An STM32F411RET6 shows that a NOP or YIELD right after a single load or
+//! store of 2 cycles or more takes no cycle, as it overlaps with the last of
+//! those. After LDM, STM, LDRD, STRD and their kin it takes its own, and so
+//! does a second NOP. It also shows that a store with a register offset, which
+//! takes 2 cycles, does not hold up the next access.
 //
 // TODO: measure on hardware:
 // - The model takes "data processing" as any instruction other than a load or
@@ -33,6 +39,10 @@
 //   two, 5 with a load from SRAM after it, also with one or two NOPs between, 4
 //   with a store to SRAM, and 6 with a load from flash. Which cycle each access
 //   waits in is not settled by that.
+// - A NOP or YIELD in an IT block after a load. The model lets it take its
+//   cycle.
+// - A store with a register offset that pipelines with a load before it. The
+//   model lets it leave what a store with an immediate offset does.
 // - The cycle in which a pipelined or stalled access reaches the bus. The model
 //   keeps it where it would be alone.
 
@@ -73,6 +83,9 @@ pub(in crate::v7m) enum Pipeline {
     Load(Port),
     /// A store on a bus, that holds up the next access to another.
     Store(Port),
+    /// A store that took the cycle in which its data goes out, so that it
+    /// holds up nothing.
+    Stored,
     /// An instruction other than a load or store, whose results the next
     /// address waits for.
     Wrote,
@@ -87,6 +100,8 @@ pub(in crate::v7m) enum Leaves {
     Load,
     /// A store that may hold up the next access.
     Store,
+    /// A store with a register offset, which holds up nothing.
+    OffsetStore,
 }
 
 impl Leaves {
@@ -95,6 +110,7 @@ impl Leaves {
         match (self, port) {
             (Leaves::Load, Some(port)) => Pipeline::Load(port),
             (Leaves::Store, Some(port)) => Pipeline::Store(port),
+            (Leaves::OffsetStore, Some(_)) => Pipeline::Stored,
             _ => Pipeline::Empty,
         }
     }
@@ -119,6 +135,11 @@ pub(in crate::v7m) struct Use {
 /// memory hints.
 pub(in crate::v7m) fn address_use(op: u16, op2: Option<u16>) -> Option<Use> {
     let reg = |n: u16| 1u16 << n;
+    let offset = |regs: u16, load: bool| Use {
+        regs,
+        pipelines: true,
+        leaves: if load { Leaves::Load } else { Leaves::OffsetStore },
+    };
     let single = |regs: u16, load: bool| Use {
         regs,
         pipelines: true,
@@ -131,7 +152,7 @@ pub(in crate::v7m) fn address_use(op: u16, op2: Option<u16>) -> Option<Use> {
             // LDR (literal).
             0b01001 => single(reg(PC as u16), true),
             // Register offset: STR, STRH and STRB, then the loads.
-            0b01010 | 0b01011 => single(reg(n) | reg(m), op >> 9 & 7 >= 3),
+            0b01010 | 0b01011 => offset(reg(n) | reg(m), op >> 9 & 7 >= 3),
             // Immediate offset: word, byte and halfword.
             0b01100..=0b10001 => single(reg(n), op & 0x0800 != 0),
             // SP-relative.
@@ -152,8 +173,11 @@ pub(in crate::v7m) fn address_use(op: u16, op2: Option<u16>) -> Option<Use> {
         if load && t == 15 && !word {
             return None;
         }
-        let offset = op & 0x80 == 0 && n != 15 && op2 & 0x0FC0 == 0;
-        let regs = reg(n) | if offset { reg(op2 & 0xF) } else { 0 };
+        if op & 0x80 == 0 && n != 15 && op2 & 0x0FC0 == 0 {
+            let regs = reg(n) | reg(op2 & 0xF);
+            return Some(if load && t == 15 { blocking(regs) } else { offset(regs, load) });
+        }
+        let regs = reg(n);
         // LDR PC "is always a blocking operation".
         return Some(if load && t == 15 { blocking(regs) } else { single(regs, load) });
     }
@@ -177,6 +201,12 @@ pub(in crate::v7m) fn address_use(op: u16, op2: Option<u16>) -> Option<Use> {
         return Some(single(reg(n), op & 0x10 != 0));
     }
     None
+}
+
+/// Whether `op`, with its second halfword if it has one, is NOP or the 16-bit
+/// YIELD.
+pub(in crate::v7m) fn is_nop(op: u16, op2: Option<u16>) -> bool {
+    matches!((op, op2), (0xBF00 | 0xBF10, None) | (0xF3AF, Some(0x8000)))
 }
 
 /// The cycles of a load or store that takes `cycles` alone and went out on

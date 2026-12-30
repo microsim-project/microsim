@@ -336,6 +336,9 @@ pub struct Cpu {
     /// The single store being executed did not go through the write
     /// buffer, and leaves what a load does.
     unbuffered: bool,
+    /// The instruction being executed is a NOP that overlaps with the load or
+    /// store before it.
+    overlapped: bool,
     /// A branch emptied the pipeline, so that the instruction it lands on
     /// is fetched anew.
     refilled: bool,
@@ -368,7 +371,8 @@ impl Stepping for Cpu {
 /// the data processing other than MULS, ADD, CMP and MOV of high registers
 /// other than into SP or PC, ADD Rd, SP, the extends, the reverses, NOP and
 /// YIELD, outside an IT block. Not onto loads, stores, MULS, ADD SP, CPS or
-/// branches. The others are not measured, and the model folds onto none.
+/// branches. The others are not measured, and the model folds onto none. On an
+/// STM32F411RET6, it does not fold onto a NOP that overlaps with a load.
 fn folds_onto(op: u16) -> bool {
     let rd = (op >> 4 & 8) | (op & 7);
     match op >> 10 {
@@ -732,6 +736,7 @@ impl Cpu {
             wrote_before: 0,
             port: None,
             unbuffered: false,
+            overlapped: false,
             refilled: false,
             landed: false,
             folds: false,
@@ -1454,7 +1459,8 @@ impl Cpu {
         let split = self.landed && op2.is_some() && self.at & 2 != 0;
         let in_block = self.itstate.in_block();
         let result = self.conditional(bus, op, op2);
-        self.folds = !in_block && op2.is_none() && folds_onto(op);
+        let overlapped = std::mem::take(&mut self.overlapped);
+        self.folds = !in_block && op2.is_none() && folds_onto(op) && !overlapped;
         result.map(|cycles| cycles + Cycles::from(split))
     }
 
@@ -1519,11 +1525,27 @@ impl Cpu {
             let leaves = if unbuffered { pipeline::Leaves::Load } else { address.leaves };
             self.pipeline = leaves.on(port);
         }
-        let cycles = result?;
-        Ok(match address {
-            Some(address) => pipeline::pipelined(before.0, before.1, address, port, cycles),
-            None => cycles,
-        })
+        let mut cycles = result?;
+        match address {
+            Some(address) => {
+                cycles = pipeline::pipelined(before.0, before.1, address, port, cycles);
+                if self.pipeline == Pipeline::Stored
+                    && cycles == 1
+                    && let Some(port) = port
+                {
+                    self.pipeline = Pipeline::Store(port);
+                }
+            }
+            None if matches!(before.0, Pipeline::Load(_) | Pipeline::Stored)
+                && pipeline::is_nop(op, op2)
+                && !self.itstate.in_block() =>
+            {
+                cycles = 0;
+                self.overlapped = true;
+            }
+            None => {}
+        }
+        Ok(cycles)
     }
 
     /// Do an instruction's memory access as far as the bus can at once,
@@ -1657,7 +1679,8 @@ impl Cpu {
     }
 
     /// The hint numbered `number`, of the 16-bit hints (DDI 0403E.e table
-    /// A5-7) or the 32-bit ones (table A5-14). Each takes 1 cycle.
+    /// A5-7) or the 32-bit ones (table A5-14). Each takes 1 cycle, but for a
+    /// NOP after a load: see [`pipeline`].
     fn hint(&mut self, number: u32) -> Exec {
         match number {
             // NOP, YIELD, CSDB, which has no speculation to stop here, and
@@ -1800,8 +1823,13 @@ impl Cpu {
             // 3-1).
             0b0100 | 0b0101 => Ok(1),
             // ISB: "the minimum number of cycles is equivalent to the number
-            // required for a pipeline refill".
-            0b0110 => Ok(1 + REFILL),
+            // required for a pipeline refill" (table 3-1). On an
+            // STM32F411RET6 it takes 3, as it goes to the next instruction
+            // like a branch that the core does not speculate.
+            0b0110 => {
+                self.branch_to(self.pc);
+                Ok(1 + LATE_REFILL)
+            }
             // CLREX.
             0b0010 => {
                 self.exclusive = None;

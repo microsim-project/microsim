@@ -225,7 +225,8 @@ const POWER_DOWN: u8 = 0xB9;
 const POWER_DOWN_EXIT: u8 = 0xAB;
 
 /// How many cycles after a load the next instruction loads, if it is one too,
-/// and how far its address can be from what is in its register.
+/// and how far its address can be from what is in its register. A NOP between
+/// the two takes no cycle, so they count as consecutive.
 const CONSECUTIVE: u64 = 2;
 const LOAD_OFFSETS: u32 = 4096;
 

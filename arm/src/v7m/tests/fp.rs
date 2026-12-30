@@ -686,3 +686,20 @@ fn vldr_and_vstr_of_a_word_pipeline_as_ldr_and_str() {
         assert_eq!(cycles(&program, setup), expected, "{program:x?}");
     }
 }
+
+/// A NOP right after VLDR of a single register takes no cycle, and after VLDR
+/// of a double one it takes its own.
+///
+/// 100166 0001-04 does not say. The cycles are those of an STM32F411RET6
+/// without wait states.
+#[test]
+fn a_nop_after_vldr_of_a_word_takes_no_cycle() {
+    let setup = |m: &mut M4| {
+        enable_fpu(m);
+        m.cpu.r[1] = RAM_BASE;
+    };
+    let word = code(thumb_asm!(cpu = "cortex-m4", ".fpu fpv4-sp-d16\n vldr s0, [r1]\n nop"));
+    let double = code(thumb_asm!(cpu = "cortex-m4", ".fpu fpv4-sp-d16\n vldr d0, [r1]\n nop"));
+    assert_eq!(cycles(&word, setup), [2, 0]);
+    assert_eq!(cycles(&double, setup), [3, 1]);
+}

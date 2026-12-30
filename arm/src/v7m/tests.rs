@@ -224,8 +224,9 @@ fn loads_take_two_cycles_and_stores_with_an_immediate_offset_one() {
         m.cpu.r[2] = 8;
         m.cpu.set_sp(STACK_TOP - 8);
     };
-    // The NOPs keep the loads from pipelining with what follows them.
-    assert_eq!(cycles(&code, setup), [2, 1, 2, 1, 1, 1, 2, 1, 2]);
+    // The NOPs keep the loads from pipelining with what follows them, and
+    // overlap with them: see `pipeline`.
+    assert_eq!(cycles(&code, setup), [2, 0, 2, 0, 1, 1, 2, 1, 2]);
 }
 
 /// PUSH and POP take one cycle plus one per register, and three more for
@@ -295,7 +296,7 @@ fn bl_branches_and_links() {
 }
 
 /// DSB and DMB take one cycle, with nothing to wait for. ISB takes one
-/// plus a pipeline refill. MRS and MSR take one.
+/// plus a pipeline refill, 3 on an STM32F411RET6. MRS and MSR take one.
 ///
 /// 100166 0001-04 table 3-1: barriers take 1+B, where "for DSB and DMB, the
 /// minimum number of cycles is zero. For ISB, the minimum number of cycles
@@ -313,7 +314,7 @@ fn barriers_and_special_registers_take_their_cycles() {
         msr primask, r0
         "
     ));
-    assert_eq!(cycles(&code, |_| {}), [1, 1, 2, 1, 1]);
+    assert_eq!(cycles(&code, |_| {}), [1, 1, 3, 1, 1]);
 }
 
 /// MRS of the PSR views gives the flags with APSR, the 9-bit exception
@@ -427,8 +428,9 @@ fn strex_stores_only_after_a_load_exclusive() {
     assert_eq!((m.cpu.r[2], m.cpu.r[7], m.cpu.r[9]), (0, 0x44, 0x3344));
     assert_eq!([m.cpu.r[3], m.cpu.r[5], m.cpu.r[8], m.cpu.r[10]], [0, 1, 1, 0]);
     assert_eq!(m.mem.peek(RAM_BASE, Size::Word), Some(0x1122_5566));
-    // The NOPs keep each from pipelining with the one before.
-    assert_eq!(cycles(&code, setup), [2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2]);
+    // The NOPs keep each from pipelining with the one before. One after LDREX,
+    // or after STREX that stores, overlaps with it.
+    assert_eq!(cycles(&code, setup), [2, 0, 2, 0, 2, 1, 2, 1, 2, 1, 2, 0, 2]);
 }
 
 /// The Cortex-M4's monitor holds no address: STREX to any address matches
@@ -734,8 +736,8 @@ fn unaligned_loads_and_stores_take_a_cycle_per_extra_part() {
     assert_eq!(m.cpu.r[0], 0x4433);
     // An unaligned store takes 1 cycle and 1 a part, as a load does, and
     // the store after it pipelines with it, a cycle less. The NOPs keep the
-    // loads from pipelining.
-    assert_eq!(cycles(&code, setup), [4, 2, 2, 3, 1, 3, 1, 3, 1, 3]);
+    // loads from pipelining, and overlap with them.
+    assert_eq!(cycles(&code, setup), [4, 2, 2, 3, 0, 3, 0, 3, 0, 3]);
 }
 
 /// TBH may read an unaligned table entry.
@@ -1822,8 +1824,8 @@ fn wide_loads_take_every_addressing_mode_in_two_cycles() {
     assert_eq!(m.cpu.r[4..8], [0x1234_5678, 0xFF80, 0x1234_5678, 0x1234_5678]);
     assert_eq!(m.cpu.r[9], 0x1234_5678);
     // The NOPs keep the loads from pipelining, and from waiting for the
-    // register bank.
-    let alone = [1, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 2];
+    // register bank. They overlap with them.
+    let alone = [1, 1, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 2];
     assert_eq!(cycles(&code, |m| m.cpu.r[8] = 1), alone);
 }
 

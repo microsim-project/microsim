@@ -105,6 +105,10 @@ What changes for users of `microsim-arm`.
   DWT_CTRL says that the chip's DWT has. With it a core has the cycle counter,
   CYCCNT, and DEMCR.TRCENA, which stopped the run. The rest of the DWT still
   does. The counter stands still while the core sleeps.
+- An ARMv7-M core takes no cycle for a NOP or YIELD right after a single load, or
+  a single store of 2 cycles or more, and a store with a register offset holds up
+  no access to another bus, as on an STM32F411RET6.
+- ISB takes 3 cycles on an ARMv7-M core, as on an STM32F411RET6. It took 2.
 
 ## 0.2.0
 
