@@ -201,12 +201,21 @@ impl BitTiming {
 /// What a node does besides taking part.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mode {
-    /// Hear itself alone, and send nothing.
+    /// Hear itself alone, and send nothing. No frame of its own lacks an
+    /// acknowledgement then.
     pub internal: bool,
+    /// The same, but it sends its frames, without regard for the bus.
+    pub deaf: bool,
     /// Acknowledge what it sends.
     pub acknowledges_itself: bool,
     /// Neither acknowledge frames nor signal errors or overload.
     pub silent: bool,
+}
+
+impl Mode {
+    fn hears_itself(self) -> bool {
+        self.internal || self.deaf
+    }
 }
 
 /// TRANSMIT ERROR COUNT and RECEIVE ERROR COUNT (section 8).
@@ -236,7 +245,10 @@ impl Counters {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
     /// The bus was not as the node drove it.
-    Bit,
+    Bit {
+        /// The node drove a recessive bit.
+        recessive: bool,
+    },
     /// A sixth equal bit where a stuff bit has to be.
     Stuff,
     /// The CRC sequence is not that of the frame.
@@ -285,6 +297,24 @@ pub trait Host: Send {
     /// the bus was recessive for 11 bits. The node asks at each error.
     fn signals_errors(&self) -> bool {
         true
+    }
+
+    /// Whether the node sends an overload frame where the protocol has one. One
+    /// that does not waits as after an error that it does not signal.
+    fn signals_overload(&self) -> bool {
+        true
+    }
+
+    /// How many times a node that is bus off waits for 11 recessive bits before
+    /// it takes part again. The specification has 128.
+    fn recoveries(&self) -> u8 {
+        RECOVERY
+    }
+
+    /// How many bits longer the node leaves the bus idle after a frame that it
+    /// has transmitted, before it sends another.
+    fn pause(&self) -> u32 {
+        0
     }
 
     /// Hear of what has happened, as it does.
@@ -347,6 +377,8 @@ pub struct Node<C, H> {
     counters: Counters,
     /// The node transmits the frame, or did the last.
     transmits: bool,
+    /// The last frame was one that the node has transmitted without an error.
+    transmitted: bool,
     driven: bool,
 }
 
@@ -383,6 +415,7 @@ impl<C: Context, H: Host> Node<C, H> {
             last: RECESSIVE,
             counters,
             transmits: false,
+            transmitted: false,
             driven: RECESSIVE,
         }
     }
@@ -441,7 +474,7 @@ impl<C: Context, H: Host> Node<C, H> {
                 return None;
             }
             self.cx.within(end - now, self.cx.changed(self.connection.rx)).await?;
-            if !self.host.mode().internal && self.cx.level(self.connection.rx) == Level::Low {
+            if !self.host.mode().hears_itself() && self.cx.level(self.connection.rx) == Level::Low {
                 return Some(self.quantum());
             }
         }
@@ -472,7 +505,7 @@ impl<C: Context, H: Host> Node<C, H> {
         }
         self.cx.until(self.time_of(self.next + to_sample)).await;
         self.next += u64::from(self.timing.quanta());
-        self.last = if mode.internal { bit } else { self.sample() };
+        self.last = if mode.hears_itself() { bit } else { self.sample() };
         self.last
     }
 
@@ -493,9 +526,10 @@ impl<C: Context, H: Host> Node<C, H> {
     async fn integrate(&mut self) {
         self.drive(RECESSIVE);
         let recovers = self.counters.is_bus_off();
-        let mut times = if recovers { self.counters.receive } else { RECOVERY - 1 };
+        let most = self.host.recoveries();
+        let mut times = if recovers { self.counters.receive } else { most - 1 };
         let mut recessive = 0;
-        while times < RECOVERY {
+        while times < most {
             recessive =
                 if self.bit(RECESSIVE, true).await == RECESSIVE { recessive + 1 } else { 0 };
             if recessive == IDLE_BITS {
@@ -531,7 +565,7 @@ impl<C: Context, H: Host> Node<C, H> {
                     continue;
                 }
             }
-            if self.host.mode().internal || self.cx.level(self.connection.rx) == Level::High {
+            if self.host.mode().hears_itself() || self.cx.level(self.connection.rx) == Level::High {
                 continue;
             }
             self.next = self.quantum();
@@ -545,7 +579,8 @@ impl<C: Context, H: Host> Node<C, H> {
     async fn after(&mut self, mut next: Next) -> Bus {
         loop {
             while next != Next::Interframe {
-                if next == Next::Exception {
+                let is_unsaid = next == Next::Overload && !self.host.signals_overload();
+                if next == Next::Exception || is_unsaid {
                     return Bus::Off;
                 }
                 next = self.flag(next).await;
@@ -569,11 +604,12 @@ impl<C: Context, H: Host> Node<C, H> {
                 break;
             }
         }
-        if self.transmits && self.counters.is_passive() {
-            for _ in 0..SUSPEND_TRANSMISSION {
-                if self.bit(RECESSIVE, true).await == DOMINANT {
-                    return Bus::Started(None);
-                }
+        let is_suspended = self.transmits && self.counters.is_passive();
+        let suspended = if is_suspended { SUSPEND_TRANSMISSION } else { 0 };
+        let paused = if self.transmitted { self.host.pause() } else { 0 };
+        for _ in 0..suspended.max(paused) {
+            if self.bit(RECESSIVE, true).await == DOMINANT {
+                return Bus::Started(None);
             }
         }
         Bus::Idle
@@ -648,7 +684,7 @@ impl<C: Context, H: Host> Node<C, H> {
             for _ in 0..FLAG {
                 if self.bit(DOMINANT, false).await == RECESSIVE {
                     // Section 8, rules 4 and 5.
-                    return self.fail(ErrorKind::Bit, 8, 8);
+                    return self.fail(ErrorKind::Bit { recessive: false }, 8, 8);
                 }
             }
         }
@@ -698,9 +734,10 @@ impl<C: Context, H: Host> Node<C, H> {
         start: bool,
     ) -> Next {
         self.transmits = sending.is_some();
+        self.transmitted = false;
         self.host.event(Event::Started { transmits: self.transmits });
         if start == RECESSIVE {
-            return self.error(ErrorKind::Bit);
+            return self.error(ErrorKind::Bit { recessive: false });
         }
         let mut outgoing = sending.map(|frame| frame.bits()).unwrap_or_default();
         let (mut last, mut equal) = (DOMINANT, 1);
@@ -719,7 +756,7 @@ impl<C: Context, H: Host> Node<C, H> {
             let sample = self.bit(bit, false).await;
             if self.transmits && sample != bit {
                 if !(arbitrates && bit == RECESSIVE) {
-                    return self.error(ErrorKind::Bit);
+                    return self.error(ErrorKind::Bit { recessive: bit });
                 }
                 if is_stuffed {
                     // Section 8, exception 2 of rule 3.
@@ -746,16 +783,18 @@ impl<C: Context, H: Host> Node<C, H> {
     /// Take part in a frame from the CRC delimiter on. `frame` is what was sent
     /// so far, or `None` in a receiver that found the CRC sequence wrong.
     async fn end_of_message(&mut self, frame: Option<Frame>) -> Next {
-        let form = if self.transmits { ErrorKind::Bit } else { ErrorKind::Form };
+        let sent = ErrorKind::Bit { recessive: true };
+        let form = if self.transmits { sent } else { ErrorKind::Form };
         if self.bit(RECESSIVE, false).await == DOMINANT {
             return self.error(form);
         }
         let mode = self.host.mode();
         let acknowledges = match self.transmits {
-            true => mode.acknowledges_itself || mode.internal,
+            true => mode.acknowledges_itself,
             false => frame.is_some() && !mode.silent,
         };
-        let acknowledged = self.bit(!acknowledges, false).await == DOMINANT;
+        let is_dominant = self.bit(!acknowledges, false).await == DOMINANT;
+        let acknowledged = is_dominant || self.transmits && mode.hears_itself();
         if !acknowledged && self.transmits {
             // Section 8, exception 1 of rule 3.
             if self.counters.is_passive() {
@@ -767,7 +806,7 @@ impl<C: Context, H: Host> Node<C, H> {
             return self.error(ErrorKind::Acknowledgement);
         }
         if !acknowledged && acknowledges {
-            return self.error(ErrorKind::Bit);
+            return self.error(ErrorKind::Bit { recessive: false });
         }
         if !self.transmits && frame.is_some() {
             // Section 8, rule 8, which allows 119 to 127 after a count above
@@ -797,6 +836,7 @@ impl<C: Context, H: Host> Node<C, H> {
         }
         if self.transmits {
             self.count(|counters| counters.transmit = counters.transmit.saturating_sub(1));
+            self.transmitted = true;
             self.host.event(Event::Transmitted);
         }
         Next::Interframe

@@ -481,6 +481,7 @@ impl Regs {
             internal: self.mcr & LBMI != 0,
             acknowledges_itself: self.mcr & (LBME | SACK) == LBME | SACK,
             silent: self.mcr & LOM != 0,
+            ..Mode::default()
         }
     }
 
@@ -524,7 +525,7 @@ impl Regs {
 
     fn error(&mut self, kind: ErrorKind) {
         self.koer = match kind {
-            ErrorKind::Bit => 1,
+            ErrorKind::Bit { .. } => 1,
             ErrorKind::Form => 2,
             ErrorKind::Stuff => 3,
             ErrorKind::Acknowledgement => 4,

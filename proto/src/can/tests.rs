@@ -29,6 +29,11 @@ struct Station {
     counters: Counters,
     /// It does not signal errors.
     quiet: bool,
+    /// It sends no overload frames.
+    no_overload: bool,
+    /// Its answer to [`Host::recoveries`], if not the default.
+    recoveries: Option<u8>,
+    pause: u32,
     fragments: Vec<Fragment>,
 }
 
@@ -64,6 +69,18 @@ impl Host for Recorder {
 
     fn signals_errors(&self) -> bool {
         !self.station.lock().unwrap().quiet
+    }
+
+    fn signals_overload(&self) -> bool {
+        !self.station.lock().unwrap().no_overload
+    }
+
+    fn recoveries(&self) -> u8 {
+        self.station.lock().unwrap().recoveries.unwrap_or(128)
+    }
+
+    fn pause(&self) -> u32 {
+        self.station.lock().unwrap().pause
     }
 
     fn damaged(&mut self, fragment: Fragment) {
@@ -473,7 +490,7 @@ fn a_disturbed_frame_is_sent_again() {
     b.run(at(0));
     a.queue(&mut b, frame);
     b.run(at(300));
-    assert_eq!(a.errors(), [ErrorKind::Bit]);
+    assert_eq!(a.errors(), [ErrorKind::Bit { recessive: true }]);
     assert_eq!(a.counters(), Counters { transmit: 7, receive: 0 });
     assert_eq!(c.received(), [frame]);
     assert_eq!(c.counters(), Counters::default());
@@ -650,6 +667,121 @@ fn a_node_that_hears_itself_alone_sends_nothing() {
     b.run(at(100));
     assert_eq!(a.events(), [Event::Started { transmits: true }, Event::Transmitted]);
     assert_eq!(b.bits(at(13), 80), "1".repeat(80));
+}
+
+/// Section 7.1: a bit error, with the bit that the node sent.
+#[test]
+fn a_bit_error_tells_which_bit_was_sent() {
+    let mut b = Bench::new();
+    let (mut a, _c) = (b.node("U1"), b.node("U2"));
+    b.run(START);
+    let frame = std(0x2AA, &[0xA5]);
+    a.queue(&mut b, frame);
+    // The third bit of END OF FRAME.
+    b.drive(at(1 + coded(frame).len() as u64 + 3 + 2), "0");
+    b.run(at(100));
+    assert_eq!(a.errors()[0], ErrorKind::Bit { recessive: true });
+
+    // The bus stays recessive as the node sends SOF.
+    let mut b = Bench::new();
+    let (rx, tx) = (b.bus, b.sim.net_add("TX"));
+    let connect = |sim: &mut Builder| Connection::new(sim, Pins { tx, rx }, "a node");
+    let mut a = b.node_on("U1", CLOCK_HZ, Mode::default(), Counters::default(), connect);
+    b.run(START);
+    a.queue(&mut b, frame);
+    b.run(at(5));
+    assert_eq!(a.errors()[0], ErrorKind::Bit { recessive: false });
+}
+
+/// It ignores the bus, and a recessive ACK slot.
+#[test]
+fn a_deaf_node_sends_whatever_the_bus_does() {
+    let mut b = Bench::new();
+    let deaf = Mode { deaf: true, ..Mode::default() };
+    let mut a = b.node_with("U1", CLOCK_HZ, deaf, Counters::default());
+    b.drive(at(3), "0000000000");
+    b.drive(at(40), "00000");
+    b.run(START);
+    let frame = std(0x2AA, &[0xA5]);
+    a.queue(&mut b, frame);
+    b.run(at(200));
+    assert_eq!(a.events(), [Event::Started { transmits: true }, Event::Transmitted]);
+    let mut expected = format!("1{}{}", coded(frame), "1".repeat(20));
+    expected.replace_range(3..13, "0000000000");
+    expected.replace_range(40..45, "00000");
+    assert_eq!(b.bits(START, expected.len() as u64), expected);
+}
+
+/// The host decides how often a node that is bus off waits, and how long one
+/// leaves the bus idle after its own frame.
+#[test]
+fn a_host_may_have_its_node_wait_for_longer() {
+    let mut b = Bench::new();
+    let off = Counters { transmit: 256, receive: 0 };
+    let a = b.node_with("U1", CLOCK_HZ, Mode::default(), off);
+    a.station.lock().unwrap().recoveries = Some(129);
+    b.run(Time::from_us(2 * 128 * 11));
+    assert_eq!(a.counters(), Counters { transmit: 256, receive: 128 });
+    b.run(Time::from_us(2 * 129 * 11));
+    assert_eq!(a.events(), [Event::Recovered]);
+
+    // Another node takes its turn meanwhile, whatever its priority.
+    let mut b = Bench::new();
+    let (mut a, mut c) = (b.node("U1"), b.node("U2"));
+    a.station.lock().unwrap().pause = 2;
+    b.run(START);
+    let frames = [std(1, &[]), std(2, &[]), std(3, &[])];
+    a.queue(&mut b, frames[0]);
+    a.queue(&mut b, frames[1]);
+    b.run(at(10));
+    c.queue(&mut b, frames[2]);
+    b.run(at(400));
+    let started = |node: &Handle| {
+        let starts = node.timed().into_iter();
+        let starts = starts.filter(|(_, event)| *event == Event::Started { transmits: true });
+        starts.map(|(at, _)| at).collect::<Vec<_>>()
+    };
+    let (a_starts, c_starts) = (started(&a), started(&c));
+    assert!(a_starts[0] < c_starts[0] && c_starts[0] < a_starts[1]);
+    // It does not pause after that: the last bit of END OF FRAME, the
+    // intermission and SOF follow.
+    let received = a.timed().into_iter().find(|(_, event)| *event == Event::Received(frames[2]));
+    assert_eq!(a_starts[1] - received.unwrap().0, Time::from_us(2 * 5));
+
+    // Two bits more than without, or none for an error passive node, which
+    // waits for longer anyway.
+    let gap = |pause, transmit| {
+        let mut b = Bench::new();
+        let counters = Counters { transmit, receive: 0 };
+        let mut a = b.node_with("U1", CLOCK_HZ, Mode::default(), counters);
+        let _receiver = b.node("U2");
+        a.station.lock().unwrap().pause = pause;
+        b.run(START);
+        a.queue(&mut b, frames[0]);
+        a.queue(&mut b, frames[1]);
+        b.run(at(400));
+        let starts = started(&a);
+        starts[1] - starts[0]
+    };
+    assert_eq!(gap(2, 0) - gap(0, 0), Time::from_us(4));
+    assert_eq!(gap(2, 200), gap(0, 200));
+}
+
+/// A node that sends no overload frame waits for the bus to be idle instead.
+#[test]
+fn a_node_may_leave_out_overload_frames() {
+    for (no_overload, expected) in [(false, "100000001"), (true, "101111111")] {
+        let mut b = Bench::new();
+        let a = b.node("U1");
+        a.station.lock().unwrap().no_overload = no_overload;
+        let bits = coded(std(0x2AA, &[0xA5]));
+        // A dominant bit is the second of the intermission.
+        b.drive(START, &format!("{bits}1011111111 10"));
+        b.run(at(300));
+        assert_eq!(a.received().len(), 1);
+        let after = bits.len() as u64 + 10;
+        assert_eq!(b.bits(at(after), 9), expected);
+    }
 }
 
 #[test]
