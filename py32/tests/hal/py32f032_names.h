@@ -1,0 +1,42 @@
+// What the PY32F032's HAL has other names for than those of its relatives.
+#pragma once
+
+// HAL_UART drives UART1 alone, and HAL_SCI its USART1.
+#define CONSOLE UART1
+#define CONSOLE_AF GPIO_AF4_UART1
+#define CONSOLE_PINS (GPIO_PIN_2 | GPIO_PIN_3)
+#define CONSOLE_CLK_ENABLE __HAL_RCC_UART1_CLK_ENABLE
+#define CONSOLE_IRQn UART1_IRQn
+#define CONSOLE_IRQHandler UART1_IRQHandler
+#define CONSOLE_DMA_TX DMA_CHANNEL_MAP_UART1_TX
+#define CONSOLE_DMA_RX DMA_CHANNEL_MAP_UART1_RX
+
+#define PLL_MULTIPLIER RCC_PLL_MUL9
+#define PCLK_DIVIDER RCC_HCLK_DIV1
+#define RCC_CLOCKTYPE_PCLK1 RCC_CLOCKTYPE_PCLK
+#define APB1CLKDivider APBCLKDivider
+
+#define __HAL_RCC_DMA_CLK_ENABLE __HAL_RCC_DMA1_CLK_ENABLE
+#define DMA_PINC_DISABLE DMA_PADDR_FIX
+#define DMA_MINC_ENABLE DMA_MADDR_INC
+#define DMA_PRIORITY_HIGH DMA_PRIORITY_2
+#define DMA1_Channel2_3_IRQn DMA1_Channel2_IRQn
+#define DMA1_Channel2_3_IRQHandler DMA1_Channel2_IRQHandler
+
+#define GPIO_AF6_I2C GPIO_AF6_I2C1
+#define __HAL_RCC_I2C_CLK_ENABLE __HAL_RCC_I2C1_CLK_ENABLE
+#define I2C1_IRQn I2C1_EV_IRQn
+#define I2C1_IRQHandler I2C1_EV_IRQHandler
+#define DMA_CHANNEL_MAP_I2C_TX DMA_CHANNEL_MAP_I2C1_TX
+#define DMA_CHANNEL_MAP_I2C_RX DMA_CHANNEL_MAP_I2C1_RX
+
+// The HAL declares the first and defines the second.
+#define HAL_FLASH_OBGetConfig HAL_FLASHEx_OBGetConfig
+
+// Its Stop mode is for the deep low-power regulator.
+#define STOP_REGULATOR PWR_DEEPLOWPOWERREGULATOR_ON
+#define __HAL_RCC_LPTIM_CLK_ENABLE __HAL_RCC_LPTIM1_CLK_ENABLE
+#define RCC_PERIPHCLK_LPTIM RCC_PERIPHCLK_LPTIM1
+#define LptimClockSelection Lptim1ClockSelection
+#define RCC_LPTIMCLKSOURCE_LSI RCC_LPTIM1CLKSOURCE_LSI
+#define RTCClockSelection RtcClockSelection

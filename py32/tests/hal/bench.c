@@ -74,7 +74,7 @@ void setup_dma(DMA_HandleTypeDef *dma, DMA_Channel_TypeDef *channel, uint32_t di
 }
 #endif
 
-// 72 MHz from the PLL on the PY32F031 and the PY32F040, 48 MHz on others,
+// 72 MHz from the PLL on the PY32F031, the PY32F032 and the PY32F040, 48 MHz on others,
 // from the HSI on the PY32L020, or the HSI at 24 MHz without a PLL.
 static void fastest(void) {
     RCC_OscInitTypeDef oscillator = {
@@ -83,8 +83,10 @@ static void fastest(void) {
 #ifdef RCC_HSI_DIV1
         .HSIDiv = RCC_HSI_DIV1,
 #endif
-#ifdef PY32L020x5
+#if defined(PY32L020x5)
         .HSICalibrationValue = RCC_HSICALIBRATION_48MHz,
+#elif defined(PY32F032x8)
+        .HSICalibrationValue = RCC_HSICALIBRATION_8MHz,
 #else
         .HSICalibrationValue = RCC_HSICALIBRATION_24MHz,
 #endif
@@ -104,7 +106,8 @@ static void fastest(void) {
         .AHBCLKDivider = RCC_SYSCLK_DIV1,
         .APB1CLKDivider = RCC_HCLK_DIV1,
     };
-#if defined(PY32F040xB) || defined(PY32F040ExB) || defined(PY32F031x8)
+#if defined(PY32F040xB) || defined(PY32F040ExB) || defined(PY32F031x8) \
+    || defined(PY32F032x8)
     // PCLK at 36 MHz is the fastest that the PY32F040's I2C works at.
     clock.APB1CLKDivider = PCLK_DIVIDER;
     clock.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
@@ -128,15 +131,17 @@ static void fastest(void) {
 void start(void) {
     TRY(HAL_Init());
     fastest();
-    setup(GPIOA, CONSOLE_PINS, GPIO_MODE_AF_PP, GPIO_PULLUP, GPIO_AF1_USART1);
-    __HAL_RCC_USART1_CLK_ENABLE();
-    console.Instance = USART1;
+    setup(GPIOA, CONSOLE_PINS, GPIO_MODE_AF_PP, GPIO_PULLUP, CONSOLE_AF);
+    CONSOLE_CLK_ENABLE();
+    console.Instance = CONSOLE;
     console.Init.BaudRate = 115200;
     console.Init.WordLength = UART_WORDLENGTH_8B;
     console.Init.StopBits = UART_STOPBITS_1;
     console.Init.Parity = UART_PARITY_NONE;
+#ifndef PY32F032x8
     console.Init.HwFlowCtl = UART_HWCONTROL_NONE;
     console.Init.Mode = UART_MODE_TX_RX;
+#endif
 #ifdef UART_OVERSAMPLING_16
     console.Init.OverSampling = UART_OVERSAMPLING_16;
 #endif

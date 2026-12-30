@@ -15,6 +15,12 @@ void I2C1_IRQHandler(void) {
     HAL_I2C_ER_IRQHandler(&i2c);
 }
 
+#ifdef PY32F032x8
+void I2C1_ER_IRQHandler(void) {
+    HAL_I2C_ER_IRQHandler(&i2c);
+}
+#endif
+
 void DMA1_Channel1_IRQHandler(void) {
     HAL_DMA_IRQHandler(&sending);
 }
@@ -68,6 +74,9 @@ int main(void) {
     say("polled\n");
 
     HAL_NVIC_EnableIRQ(I2C1_IRQn);
+#ifdef PY32F032x8
+    HAL_NVIC_EnableIRQ(I2C1_ER_IRQn);
+#endif
     TRY(HAL_I2C_Mem_Write_IT(&i2c, EEPROM, 0x200, I2C_MEMADD_SIZE_16BIT, (uint8_t *)"by call", 8));
     AWAIT(written);
     until_written();

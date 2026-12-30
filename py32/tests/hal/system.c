@@ -24,6 +24,11 @@
 #define HSI_BITS 0x1FFF
 #define HSI_FS (1 << RCC_ICSCR_HSI_FS_Pos)
 #define LSI_WORD 0x1FFF0FB0
+#elif defined(PY32F032x8)
+#define HSI_WORD 0x1FFF1100
+#define HSI_BITS 0xFFFF
+#define HSI_FS 0
+#define LSI_WORD 0x1FFF109C
 #else
 #define HSI_WORD 0x1FFF0F04
 #define HSI_BITS 0x1FFF
@@ -38,6 +43,9 @@ const uint32_t APBPrescTable[8] = {[4] = 1, 2, 3, 4};
 #if defined(PY32F002Bx5) || defined(PY32L020x5)
 uint32_t SystemCoreClock = 24000000;
 const uint32_t HSIFreqTable[8] = {4000000, 8000000, 0, 0, 24000000, 48000000};
+#elif defined(PY32F032x8)
+uint32_t SystemCoreClock = 8000000;
+const uint32_t HSIFreqTable[8] = {8000000, 0, 24000000, 32000000, 48000000, 0, 64000000, 72000000};
 #else
 uint32_t SystemCoreClock = 8000000;
 const uint32_t HSIFreqTable[8] = {4000000, 8000000, 16000000, 22120000, 24000000};
@@ -49,6 +57,6 @@ static uint32_t word(uint32_t address) {
 
 void SystemInit(void) {
     RCC->ICSCR = (RCC->ICSCR & 0xFFFF0000) | HSI_FS | (word(HSI_WORD) & HSI_BITS);
-    RCC->ICSCR = (RCC->ICSCR & 0xFE00FFFF) | (word(LSI_WORD) & 0x1FF) << RCC_ICSCR_LSI_TRIM_Pos;
+    RCC->ICSCR = (RCC->ICSCR & ~RCC_ICSCR_LSI_TRIM_Msk) | (word(LSI_WORD) & 0x1FF) << RCC_ICSCR_LSI_TRIM_Pos;
     SCB->VTOR = FLASH_BASE;
 }

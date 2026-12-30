@@ -1,10 +1,10 @@
-// Echoes 8 bytes from USART1 three times: polled, by interrupt and by DMA.
+// Echoes 8 bytes from the console three times: polled, by interrupt and by DMA.
 #include "bench.h"
 
 static DMA_HandleTypeDef sending, receiving;
 static volatile uint32_t sent, received;
 
-void USART1_IRQHandler(void) {
+void CONSOLE_IRQHandler(void) {
     HAL_UART_IRQHandler(&console);
 }
 
@@ -29,7 +29,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *uart) {
 int main(void) {
     uint8_t bytes[8];
     start();
-    HAL_NVIC_EnableIRQ(USART1_IRQn);
+    HAL_NVIC_EnableIRQ(CONSOLE_IRQn);
 
     say("polled\n");
     TRY(HAL_UART_Receive(&console, bytes, sizeof bytes, 100));
@@ -41,8 +41,8 @@ int main(void) {
     TRY(HAL_UART_Transmit_IT(&console, bytes, sizeof bytes));
     AWAIT(sent);
 
-    setup_dma(&sending, DMA1_Channel1, DMA_MEMORY_TO_PERIPH, DMA_CHANNEL_MAP_USART1_TX);
-    setup_dma(&receiving, DMA1_Channel2, DMA_PERIPH_TO_MEMORY, DMA_CHANNEL_MAP_USART1_RX);
+    setup_dma(&sending, DMA1_Channel1, DMA_MEMORY_TO_PERIPH, CONSOLE_DMA_TX);
+    setup_dma(&receiving, DMA1_Channel2, DMA_PERIPH_TO_MEMORY, CONSOLE_DMA_RX);
     __HAL_LINKDMA(&console, hdmatx, sending);
     __HAL_LINKDMA(&console, hdmarx, receiving);
     HAL_NVIC_EnableIRQ(DMA1_Channel1_IRQn);

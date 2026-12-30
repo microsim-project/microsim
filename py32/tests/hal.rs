@@ -1,8 +1,8 @@
 //! Programs that drive the peripherals through Puya's HAL.
 //!
-//! Each checks what the HAL returns and reports on USART1. The tests work at
-//! the pins, with that console among them. Rebuild the programs with
-//! `tests/hal/build.sh`.
+//! Each checks what the HAL returns and reports on USART1, or UART1 on the
+//! PY32F032. The tests work at the pins, with that console among them. Rebuild
+//! the programs with `tests/hal/build.sh`.
 
 use microsim_core::chip::oscillator;
 use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Element, Level, NetId};
@@ -19,7 +19,7 @@ use microsim_proto::can::{Frame, Id};
 use microsim_proto::{can, i2c, spi, usb};
 use microsim_py32::{
     Config, Description, Param, Standalone, py32f002a, py32f002b, py32f003, py32f030, py32f031,
-    py32f040, py32f040_e, py32f072, py32f072_e, py32l020,
+    py32f032, py32f040, py32f040_e, py32f072, py32f072_e, py32l020,
 };
 
 /// The other end of the console.
@@ -96,6 +96,18 @@ impl Board {
 
     fn f031_wired(program: &str, wires: &[[&str; 2]]) -> Board {
         Board::wired(py32f031::device(), &format!("py32f031-{program}"), wires)
+    }
+
+    fn f032(program: &str) -> Board {
+        Board::f032_wired(program, &[])
+    }
+
+    /// Its BOOT0 is on PF4, which a board pulls down.
+    fn f032_wired(program: &str, wires: &[[&str; 2]]) -> Board {
+        let mut b = Board::wired(py32f032::device(), &format!("py32f032-{program}"), wires);
+        let boot0 = b.pin("PF4");
+        b.drive(boot0, Drive::PullDown);
+        b
     }
 
     fn f040(program: &str) -> Board {
@@ -239,6 +251,11 @@ fn gpio_delays_and_external_interrupts_on_the_py32f031() {
 }
 
 #[test]
+fn gpio_delays_and_external_interrupts_on_the_py32f032() {
+    edges_and_delays(Board::f032("gpio"));
+}
+
+#[test]
 fn gpio_delays_and_external_interrupts_on_the_py32f040() {
     edges_and_delays(Board::f040("gpio"));
 }
@@ -285,6 +302,11 @@ fn the_py32f031s_usart_echoes_polled_by_interrupt_and_by_dma() {
 }
 
 #[test]
+fn the_py32f032s_uart_echoes_polled_by_interrupt_and_by_dma() {
+    echo(Board::f032("uart"));
+}
+
+#[test]
 fn the_py32f040s_usart_echoes_polled_by_interrupt_and_by_dma() {
     echo(Board::f040("uart"));
 }
@@ -319,6 +341,11 @@ fn the_py32f031s_spi_works_a_flash() {
 }
 
 #[test]
+fn the_py32f032s_spi_works_a_flash() {
+    work_a_flash(Board::f032("spi"));
+}
+
+#[test]
 fn the_py32f040s_spi_works_a_flash() {
     work_a_flash(Board::f040("spi"));
 }
@@ -348,6 +375,11 @@ fn the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma() {
 #[test]
 fn the_py32f031s_i2c_works_an_eeprom() {
     work_an_eeprom(Board::f031("i2c"));
+}
+
+#[test]
+fn the_py32f032s_i2c_works_an_eeprom() {
+    work_an_eeprom(Board::f032("i2c"));
 }
 
 #[test]
@@ -387,6 +419,11 @@ fn a_target_answers_on_both_buses() {
 #[test]
 fn the_py32f031_answers_on_both_buses() {
     ask_a_target(Board::f031("target"));
+}
+
+#[test]
+fn the_py32f032_answers_on_both_buses() {
+    ask_a_target(Board::f032("target"));
 }
 
 #[test]
@@ -461,6 +498,11 @@ fn the_py32f031s_timers_make_and_measure_waves() {
     make_and_measure_waves(Board::f031("timers"), 72.0);
 }
 
+#[test]
+fn the_py32f032s_timers_make_and_measure_waves() {
+    make_and_measure_waves(Board::f032("timers"), 72.0);
+}
+
 #[track_caller]
 fn make_and_measure_waves(mut b: Board, mhz: f64) {
     let net = b.pin("PA4");
@@ -529,6 +571,11 @@ fn the_py32f031s_stop_mode_ends_by_a_pin_the_lptim_and_the_rtc() {
 }
 
 #[test]
+fn the_py32f032s_stop_mode_ends_by_a_pin_the_lptim_and_the_rtc() {
+    stop_and_wake(Board::f032("stop"));
+}
+
+#[test]
 fn the_py32f040s_stop_mode_ends_by_a_pin_the_lptim_and_the_rtc() {
     stop_and_wake(Board::f040("stop"));
 }
@@ -571,6 +618,11 @@ fn the_flash_is_programmed_and_then_protected() {
 #[test]
 fn the_py32f031s_flash_is_programmed_and_then_protected() {
     program_and_protect(Board::f031("storage"), 32);
+}
+
+#[test]
+fn the_py32f032s_flash_is_programmed_and_then_protected() {
+    program_and_protect(Board::f032("storage"), 32);
 }
 
 #[test]
@@ -1144,4 +1196,76 @@ fn can_exchanges_messages(mut b: Board) {
         let nothing = cx.within(Time::from_ms(1), node.receive()).await;
         assert_eq!(nothing, None);
     });
+}
+
+/// What USART1 sends LPUART1 receives, and the other way round, the LPUART on
+/// the LSI's 32.768 kHz.
+#[test]
+fn the_py32f032s_usart_and_lpuart_work_with_each_other() {
+    let mut b = Board::f032_wired("ports", &[["PB6", "PA15"], ["PA4", "PB7"]]);
+    b.run(Time::from_ms(120), |_, mut console| async move {
+        console.expect("dma").await;
+        console.expect("interrupt").await;
+    });
+}
+
+/// VREFBUF is 2.048 V: PY32F032 Reference Manual V0.3 chapter 33.
+#[test]
+fn the_py32f032s_analogue_parts_measure_and_amplify() {
+    let mut b = Board::f032("levels");
+    b.supply("PA0", 0.825);
+    b.supply("PA4", 1.25);
+    b.supply("PA9", 0.5);
+    b.supply("PB3", 1.75);
+    let ends = [b.pin("PB4"), b.pin("PA15")];
+    let mut wire = b.mcu.sim.build(b.bench);
+    wire.element_add(Element::Resistor { ends, resistance: Resistance::from_ohms(100) });
+    b.run(Time::from_ms(60), |_, mut console| async move {
+        for reference in [3.3, 2.048] {
+            for volts in [0.825, 1.25, 1.0, 1.75, 0.825, 1.25, 1.0, 1.75] {
+                let result = f64::from(console.number("adc").await);
+                assert_near(result, 4096.0 * volts / reference, 4.0);
+            }
+        }
+    });
+}
+
+/// The comparator ends Stop mode, by EXTI's line 17, and SysTick keeps its pace
+/// in low-power run mode.
+#[test]
+fn the_py32f032_runs_with_little_power() {
+    let mut b = Board::f032("ebb");
+    let net = b.pin("PA1");
+    let pa1 = b.drive(net, Drive::Low);
+    let pa5 = b.pin("PA5");
+    b.run(Time::from_ms(60), move |cx, mut console| async move {
+        console.expect("stop").await;
+        cx.delay(Time::from_ms(5)).await;
+        assert_eq!(cx.level(pa5), Level::Low, "in Stop mode");
+        cx.drive(pa1, Drive::High);
+        console.expect("awake").await;
+        assert_eq!(cx.level(pa5), Level::High);
+        console.expect("run").await;
+    });
+    let blinks = b.changes("PA5", Time::ZERO);
+    let blinks = &blinks[blinks.len() - 6..];
+    for pair in blinks.windows(2) {
+        assert_near(us(pair[1].0 - pair[0].0), 3_000.0, 30.0);
+    }
+}
+
+/// TIM1 counts 1440 cycles of 144 MHz, 360 of them high, with a dead time of
+/// 144, and TIM17 288, 36 of them high.
+#[test]
+fn the_py32f032s_timers_run_at_144_mhz() {
+    let mut b = Board::f032("fast");
+    b.run(Time::from_ms(10), |_, mut console| async move {
+        console.expect("ready").await;
+    });
+    let start = Time::from_ms(9);
+    for (pin, period, width) in [("PA8", 10.0, 1.5), ("PA7", 10.0, 6.5), ("PB8", 2.0, 0.25)] {
+        let got = period_and_width(&b.changes(pin, start));
+        assert_near(got.0, period, 0.001);
+        assert_near(got.1, width, 0.001);
+    }
 }

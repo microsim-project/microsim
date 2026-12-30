@@ -17,6 +17,12 @@ void I2C1_IRQHandler(void) {
     HAL_I2C_ER_IRQHandler(&i2c);
 }
 
+#ifdef PY32F032x8
+void I2C1_ER_IRQHandler(void) {
+    HAL_I2C_ER_IRQHandler(&i2c);
+}
+#endif
+
 void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *of) {
     (void)of;
     finished = 1;
@@ -75,6 +81,9 @@ int main(void) {
 #endif
     TRY(HAL_I2C_Init(&i2c));
     HAL_NVIC_EnableIRQ(I2C1_IRQn);
+#ifdef PY32F032x8
+    HAL_NVIC_EnableIRQ(I2C1_ER_IRQn);
+#endif
     TRY(HAL_I2C_Slave_Receive_IT(&i2c, bytes, sizeof bytes));
     say("i2c\n");
     AWAIT(finished);

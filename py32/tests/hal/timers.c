@@ -11,7 +11,11 @@
 #define SLOW_PRESCALER 1
 #define __HAL_RCC_SLOW_CLK_ENABLE __HAL_RCC_TIM2_CLK_ENABLE
 #else
+#ifdef PY32F032x8
+#define MHZ 72
+#else
 #define MHZ 48
+#endif
 #define SLOW TIM3
 #define SLOW_AF GPIO_AF1_TIM3
 #define SLOW_PRESCALER MHZ

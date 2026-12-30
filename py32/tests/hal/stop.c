@@ -21,7 +21,7 @@ void RTC_IRQHandler(void) {
 static void stop(const char *reason) {
     HAL_SuspendTick();
     HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
-    HAL_PWR_EnterSTOPMode(PWR_LOWPOWERREGULATOR_ON, PWR_STOPENTRY_WFI);
+    HAL_PWR_EnterSTOPMode(STOP_REGULATOR, PWR_STOPENTRY_WFI);
     HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_SET);
     HAL_ResumeTick();
     say(reason);
@@ -30,11 +30,14 @@ static void stop(const char *reason) {
 int main(void) {
     // Not start(), as the PLL is off after Stop mode.
     TRY(HAL_Init());
-    setup(GPIOA, CONSOLE_PINS, GPIO_MODE_AF_PP, GPIO_PULLUP, GPIO_AF1_USART1);
-    __HAL_RCC_USART1_CLK_ENABLE();
-    console.Instance = USART1;
+    setup(GPIOA, CONSOLE_PINS, GPIO_MODE_AF_PP, GPIO_PULLUP, CONSOLE_AF);
+    CONSOLE_CLK_ENABLE();
+    console.Instance = CONSOLE;
     console.Init.BaudRate = 115200;
+    console.Init.WordLength = UART_WORDLENGTH_8B;
+#ifndef PY32F032x8
     console.Init.Mode = UART_MODE_TX_RX;
+#endif
     TRY(HAL_UART_Init(&console));
     if (__HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST)) {
         __HAL_RCC_CLEAR_RESET_FLAGS();

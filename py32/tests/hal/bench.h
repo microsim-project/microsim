@@ -1,4 +1,4 @@
-// What the programs share: the HAL, a console on USART1 and checks.
+// What the programs share: the HAL, a console and checks.
 #pragma once
 
 #ifdef PY32L020x5
@@ -54,11 +54,29 @@
 #define CONSOLE_PINS (GPIO_PIN_2 | GPIO_PIN_3)
 #define PLL_MULTIPLIER RCC_PLL_MUL3
 #define PCLK_DIVIDER RCC_HCLK_DIV1
+#elif defined(PY32F032x8)
+#include "py32f032_names.h"
 #else
 #define CONSOLE_PINS (GPIO_PIN_2 | GPIO_PIN_3)
 #endif
 
-// The console: USART1 at 115200 Bd, on PA2 and PA3 (PA3 and PA2 on the
+// The PY32F032's console is its UART1.
+#ifndef CONSOLE
+#define CONSOLE USART1
+#define CONSOLE_AF GPIO_AF1_USART1
+#define CONSOLE_CLK_ENABLE __HAL_RCC_USART1_CLK_ENABLE
+#define CONSOLE_IRQn USART1_IRQn
+#define CONSOLE_IRQHandler USART1_IRQHandler
+#define CONSOLE_DMA_TX DMA_CHANNEL_MAP_USART1_TX
+#define CONSOLE_DMA_RX DMA_CHANNEL_MAP_USART1_RX
+#endif
+
+// The regulator in Stop mode, for HAL_PWR_EnterSTOPMode.
+#ifndef STOP_REGULATOR
+#define STOP_REGULATOR PWR_LOWPOWERREGULATOR_ON
+#endif
+
+// The console: at 115200 Bd, on PA2 and PA3 (PA3 and PA2 on the
 // PY32F002B and the PY32L020, PA9 and PA10 on the PY32F040 and the PY32F072).
 extern UART_HandleTypeDef console;
 

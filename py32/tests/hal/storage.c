@@ -16,9 +16,15 @@ int main(void) {
     TRY(HAL_FLASH_Unlock());
     if (options.WRPSector & OB_WRP_SECTOR_15) {
         say("protected\n");
+#ifdef PY32F032x8
+        EXPECT(HAL_FLASH_Program(FLASH_TYPEPROGRAM_PAGE, SECTOR + FLASH_PAGE_SIZE, page)
+               == HAL_ERROR);
+        EXPECT(HAL_FLASH_GetError() == HAL_FLASH_ERROR_WRP);
+#else
         // The HAL clears WRPERR and returns HAL_OK whether the page is programmed
         // or not.
         TRY(HAL_FLASH_Program(FLASH_TYPEPROGRAM_PAGE, SECTOR + FLASH_PAGE_SIZE, page));
+#endif
         EXPECT(((volatile uint32_t *)SECTOR)[FLASH_PAGE_SIZE / 4 + 1] == 0xFFFFFFFF);
         say("refused\n");
         for (;;)

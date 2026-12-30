@@ -26,6 +26,8 @@ fetch PY32F002B_Firmware 394627d99085c5eae72142503b0405b84428bb20 Drivers
 fetch PY32L020_Firmware dc5935d4960b730671c867e3edd9b70762a133a6 Drivers
 # Release 0.6.0.
 fetch PY32F031_Firmware 96600bee4f613e2971e260aa7f5e2a55a724b04e Drivers
+# Release 0.5.6.
+fetch PY32F032_Firmware 36cb236dc170000e7d4fa8b5605710e40c76bde7 Drivers
 # Releases 1.1.1.
 fetch PY32F040_Firmware 3a3e586720fcca21d59ecb04bc9cf3c95261cd6e Drivers
 fetch PY32F040E_Firmware dadb69bf9b2e00257dbbbba56e434c2c38bca182 Drivers
@@ -66,6 +68,8 @@ build py32f030 PY32F030x8 64K 8K $F0 \
     gpio uart spi i2c target timers analog stop storage led
 build py32f031 PY32F031x8 64K 8K PY32F031_Firmware PY32F031_HAL_Driver \
     gpio uart spi i2c target timers pairs measure maths stop storage lcd
+build py32f032 PY32F032x8 64K 8K PY32F032_Firmware PY32F032_HAL_Driver \
+    gpio uart ports spi i2c target timers fast levels stop ebb storage
 build py32f040 PY32F040xB 128K 16K PY32F040_Firmware PY32F040_HAL_Driver \
     gpio uart spi i2c target waves links sense stop storage lcd
 build py32f040e PY32F040ExB 128K 16K PY32F040E_Firmware PY32F040E_HAL_Driver \
