@@ -1,0 +1,935 @@
+//! The OCTOSPI interface of the STM32U5 to an external serial memory: RM0456
+//! rev 7 chapter 28.
+//!
+//! An async peripheral (see [`microsim_core::peripheral::task`]) in the clock
+//! domain of its kernel clock: the registers are [`Regs`], and the function
+//! carries out the commands on the pins. A command has an instruction, an
+//! address, alternate bytes, dummy cycles and data, each on one line, two or
+//! four, or without some of them. In indirect mode firmware starts one by
+//! writing the last register that it needs, and moves the data through the
+//! FIFO. In automatic status-polling mode the interface repeats a read until
+//! the status matches. In memory-mapped mode a read of the 256 Mbytes from
+//! 0x9000_0000 is a read of the memory, which goes on into the FIFO for the
+//! next ones. The bus waits for what is not there yet.
+//!
+//! The time that the interface needs between a register write and NCS, the pins
+//! outside a command, and how it takes a read that skips bytes, are in no
+//! document. In the model NCS falls at the next cycle of the kernel clock, IO0
+//! to IO7 are at high impedance while NCS is high, and a read of the word that
+//! follows what the FIFO has goes on with the command, while one of any other
+//! address starts another. The FIFO keeps the word that was read last. TCF is
+//! set as NCS rises. An abort takes effect at the end of a cycle of CLK.
+// TODO: measure these on hardware, and that several alternate bytes go out with
+// the highest first, as an instruction's do.
+//!
+//! Not modelled, and a fault:
+//!
+//! - HyperBus, the Macronix RAM mode, and phases on eight lines or at double
+//!   transfer rate, with DQS and the hold of a quarter cycle
+//! - two memories (DMM), and one on IO4 to IO7 (MSEL)
+//! - writes to the memory-mapped memory
+//! - wrapped reads (WRAPSIZE), REFRESH and a free-running clock (FRCK)
+//! - PRESCALER at 0, as the model does not follow the high time of a kernel
+//!   clock
+//! - an undefined length (DLR at its most) without an address
+//! - accesses narrower than a word but for OCTOSPI_DR, and those not at its
+//!   lowest byte.
+//!
+//! What the manual rules out is a fault too: a command of a single phase that
+//! is no instruction, a read without a data phase, and one on two or four lines
+//! without a dummy cycle.
+//!
+//! MAXTRAN has no effect, as it is for the arbitration between two interfaces
+//! (section 28.4.7). The extra cycles of CLK after a read, of which section
+//! 28.4.5 has "up to six", are left out.
+//!
+//! The model does not check for the erratum of section 2.3.4 of ES0587 rev 6,
+//! in which a read that follows a narrow one gets the wrong bytes.
+
+use std::collections::VecDeque;
+
+use microsim_core::peripheral::task::{Async, Registers};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
+use microsim_core::{Finding, PeripheralFault};
+
+use crate::dmamux::Requests;
+use crate::gate::{Gate, Hold};
+use crate::{
+    Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
+    input_signal,
+};
+
+mod command;
+mod run;
+
+use command::Format;
+use run::behaviour;
+
+/// The electrical characteristics of the drivers on nets inside the chip.
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
+
+pub mod reg {
+    pub const CR: u32 = 0x000;
+    pub const DCR1: u32 = 0x008;
+    pub const DCR2: u32 = 0x00C;
+    pub const DCR3: u32 = 0x010;
+    pub const DCR4: u32 = 0x014;
+    pub const SR: u32 = 0x020;
+    pub const FCR: u32 = 0x024;
+    pub const DLR: u32 = 0x040;
+    pub const AR: u32 = 0x048;
+    pub const DR: u32 = 0x050;
+    pub const PSMKR: u32 = 0x080;
+    pub const PSMAR: u32 = 0x088;
+    pub const PIR: u32 = 0x090;
+    pub const CCR: u32 = 0x100;
+    pub const TCR: u32 = 0x108;
+    pub const IR: u32 = 0x110;
+    pub const ABR: u32 = 0x120;
+    pub const LPTR: u32 = 0x130;
+    pub const WPCCR: u32 = 0x140;
+    pub const WPTCR: u32 = 0x148;
+    pub const WPIR: u32 = 0x150;
+    pub const WPABR: u32 = 0x160;
+    pub const WCCR: u32 = 0x180;
+    pub const WTCR: u32 = 0x188;
+    pub const WIR: u32 = 0x190;
+    pub const WABR: u32 = 0x1A0;
+    pub const HLCR: u32 = 0x200;
+}
+
+// OCTOSPI_CR, section 28.7.1. The STM32U5 has neither BERRIE nor ADOFFEN (table
+// 250).
+pub const EN: u32 = 1 << 0;
+pub const ABORT: u32 = 1 << 1;
+pub const DMAEN: u32 = 1 << 2;
+pub const TCEN: u32 = 1 << 3;
+pub const DMM: u32 = 1 << 6;
+pub const MSEL: u32 = 1 << 7;
+pub const FTHRES: u32 = 0x1F << 8;
+pub const TEIE: u32 = 1 << 16;
+pub const TCIE: u32 = 1 << 17;
+pub const FTIE: u32 = 1 << 18;
+pub const SMIE: u32 = 1 << 19;
+pub const TOIE: u32 = 1 << 20;
+pub const APMS: u32 = 1 << 22;
+pub const PMM: u32 = 1 << 23;
+pub const FMODE: u32 = 0b11 << 28;
+/// The bits that "can be modified only when BUSY = 0".
+const CR_IDLE: u32 = FMODE | PMM | APMS | DMM | TCEN;
+const CR_BITS: u32 =
+    CR_IDLE | MSEL | FTHRES | TEIE | TCIE | FTIE | SMIE | TOIE | DMAEN | ABORT | EN;
+
+// OCTOSPI_DCR1, section 28.7.2, without ADOFF (table 250).
+pub const CKMODE: u32 = 1 << 0;
+pub const FRCK: u32 = 1 << 1;
+pub const DLYBYP: u32 = 1 << 3;
+pub const CSHT: u32 = 0x3F << 8;
+pub const DEVSIZE: u32 = 0x1F << 16;
+pub const MTYP: u32 = 0b111 << 24;
+
+// OCTOSPI_DCR2 and OCTOSPI_DCR3, sections 28.7.3 and 28.7.4.
+pub const PRESCALER: u32 = 0xFF;
+pub const WRAPSIZE: u32 = 0b111 << 16;
+pub const MAXTRAN: u32 = 0xFF;
+pub const CSBOUND: u32 = 0x1F << 16;
+
+// OCTOSPI_SR, section 28.7.6. OCTOSPI_FCR has the bits of TEF, TCF, SMF and TOF
+// at the same places (section 28.7.7).
+pub const TEF: u32 = 1 << 0;
+pub const TCF: u32 = 1 << 1;
+pub const FTF: u32 = 1 << 2;
+pub const SMF: u32 = 1 << 3;
+pub const TOF: u32 = 1 << 4;
+pub const BUSY: u32 = 1 << 5;
+const CLEARED: u32 = TEF | TCF | SMF | TOF;
+
+// OCTOSPI_CCR, section 28.7.14.
+pub const IMODE: u32 = 0b111;
+pub const IDTR: u32 = 1 << 3;
+pub const ISIZE: u32 = 0b11 << 4;
+pub const ADMODE: u32 = 0b111 << 8;
+pub const ADDTR: u32 = 1 << 11;
+pub const ADSIZE: u32 = 0b11 << 12;
+pub const ABMODE: u32 = 0b111 << 16;
+pub const ABDTR: u32 = 1 << 19;
+pub const ABSIZE: u32 = 0b11 << 20;
+pub const DMODE: u32 = 0b111 << 24;
+pub const DDTR: u32 = 1 << 27;
+pub const DQSE: u32 = 1 << 29;
+pub const SIOO: u32 = 1 << 31;
+/// The bits of OCTOSPI_WPCCR and OCTOSPI_WCCR too, which have no SIOO.
+const FORMAT: u32 =
+    IMODE | IDTR | ISIZE | ADMODE | ADDTR | ADSIZE | ABMODE | ABDTR | ABSIZE | DMODE | DDTR | DQSE;
+
+// OCTOSPI_TCR, section 28.7.15.
+pub const DCYC: u32 = 0x1F;
+pub const DHQC: u32 = 1 << 28;
+pub const SSHIFT: u32 = 1 << 30;
+
+// The values of FMODE.
+const INDIRECT_WRITE: u32 = 0;
+const INDIRECT_READ: u32 = 1;
+const POLLING: u32 = 2;
+const MEMORY_MAPPED: u32 = 3;
+
+/// The size of the FIFO in bytes, section 28.4.9.
+const FIFO: usize = 32;
+
+/// Where the memory is in memory-mapped mode, and how much of it: section
+/// 28.4.11 and table 6.
+pub const WINDOW: u32 = 0x9000_0000;
+pub const WINDOW_SIZE: u32 = 0x1000_0000;
+
+/// What the findings name.
+const BY: &str = "an OCTOSPI";
+
+/// The signals that the model has. NCLK is for HyperBus, and DQS for reads that
+/// use it.
+pub const SIGNALS: &[(&str, Direction)] = &[
+    ("CLK", Direction::Out),
+    ("NCS", Direction::Out),
+    ("IO0", Direction::Both),
+    ("IO1", Direction::Both),
+    ("IO2", Direction::Both),
+    ("IO3", Direction::Both),
+    ("IO4", Direction::Both),
+    ("IO5", Direction::Both),
+    ("IO6", Direction::Both),
+    ("IO7", Direction::Both),
+];
+
+/// One of the registers, whose reset values are all 0.
+const fn register(name: &'static str, offset: u32) -> ModelledRegister {
+    ModelledRegister { name, offset, reset: Some(0) }
+}
+
+/// The registers, with the reset values of section 28.7.
+pub const REGISTERS: &[ModelledRegister] = &[
+    register("CR", reg::CR),
+    register("DCR1", reg::DCR1),
+    register("DCR2", reg::DCR2),
+    register("DCR3", reg::DCR3),
+    register("DCR4", reg::DCR4),
+    register("SR", reg::SR),
+    register("FCR", reg::FCR),
+    register("DLR", reg::DLR),
+    register("AR", reg::AR),
+    register("DR", reg::DR),
+    register("PSMKR", reg::PSMKR),
+    register("PSMAR", reg::PSMAR),
+    register("PIR", reg::PIR),
+    register("CCR", reg::CCR),
+    register("TCR", reg::TCR),
+    register("IR", reg::IR),
+    register("ABR", reg::ABR),
+    register("LPTR", reg::LPTR),
+    register("WPCCR", reg::WPCCR),
+    register("WPTCR", reg::WPTCR),
+    register("WPIR", reg::WPIR),
+    register("WPABR", reg::WPABR),
+    register("WCCR", reg::WCCR),
+    register("WTCR", reg::WTCR),
+    register("WIR", reg::WIR),
+    register("WABR", reg::WABR),
+    register("HLCR", reg::HLCR),
+];
+
+/// The registers that hold what is written, with the bits that they have, in
+/// the order of [`Regs::stored`].
+const STORED: [(u32, u32); 23] = [
+    (reg::DCR1, MTYP | DEVSIZE | CSHT | DLYBYP | FRCK | CKMODE),
+    (reg::DCR2, WRAPSIZE | PRESCALER),
+    (reg::DCR3, CSBOUND | MAXTRAN),
+    (reg::DCR4, u32::MAX),
+    (reg::DLR, u32::MAX),
+    (reg::AR, u32::MAX),
+    (reg::PSMKR, u32::MAX),
+    (reg::PSMAR, u32::MAX),
+    (reg::PIR, 0xFFFF),
+    (reg::CCR, SIOO | FORMAT),
+    (reg::TCR, SSHIFT | DHQC | DCYC),
+    (reg::IR, u32::MAX),
+    (reg::ABR, u32::MAX),
+    (reg::LPTR, 0xFFFF),
+    // Those of wrapped reads, and of writes in memory-mapped mode, which the
+    // model refuses, and OCTOSPI_HLCR, for HyperBus.
+    (reg::WPCCR, FORMAT),
+    (reg::WPTCR, SSHIFT | DHQC | DCYC),
+    (reg::WPIR, u32::MAX),
+    (reg::WPABR, u32::MAX),
+    (reg::WCCR, FORMAT),
+    (reg::WTCR, DCYC),
+    (reg::WIR, u32::MAX),
+    (reg::WABR, u32::MAX),
+    (reg::HLCR, 0x00FF_FF03),
+];
+
+/// Add an OCTOSPI, with its signals and the window of memory-mapped mode.
+pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+    let name = &description.name;
+    let &[irq] = description.interrupts.as_slice() else { panic!("an OCTOSPI has one interrupt") };
+    let ncs = cx.signal(&format!("{name}_NCS"));
+    let clk = cx.signal(&format!("{name}_CLK"));
+    let io = [0, 1, 2, 3, 4, 5, 6, 7].map(|line| {
+        let net = cx.signal(&format!("{name}_IO{line}"));
+        cx.sim.driver_add(net, INTERNAL)
+    });
+    let inputs = [0, 1, 2, 3]
+        .map(|line| cx.signal(&format!("{name}_{}", input_signal(&format!("IO{line}")))));
+    let pins = Pins {
+        ncs: cx.sim.driver_add(ncs, INTERNAL),
+        clk: cx.sim.driver_add(clk, INTERNAL),
+        clk_out: clk,
+        io,
+        inputs,
+    };
+    let regs = Regs {
+        base: description.base,
+        names: Names::new(description),
+        gate: cx.gate(name),
+        told: Hold::Idle,
+        irq,
+        pins,
+        request: Requests::named(name, ["DR"], cx),
+        cr: 0,
+        flags: 0,
+        stored: [0; STORED.len()],
+        is_ar_new: false,
+        fifo: VecDeque::new(),
+        head: 0,
+        status: None,
+        is_instruction_sent: false,
+        job: None,
+        running: false,
+        stopping: None,
+        waiting: None,
+        free_at: 0,
+    };
+    let last = description.base + description.size - 1;
+    let id = cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
+    cx.builder.claim(id, WINDOW, WINDOW + (WINDOW_SIZE - 1));
+}
+
+#[derive(Clone, Copy)]
+struct Pins {
+    ncs: DriverId,
+    clk: DriverId,
+    /// What CLK's driver drives.
+    clk_out: NetId,
+    io: [DriverId; 8],
+    /// The signals that read IO0 to IO3.
+    inputs: [NetId; 4],
+}
+
+/// What the interface does while it is busy.
+#[derive(Clone, Debug)]
+enum Job {
+    /// A command of indirect mode, with the bytes of its data, or None if they
+    /// have no end.
+    Indirect {
+        format: Format,
+        address: Option<u32>,
+        bytes: Option<u64>,
+    },
+    /// The reads of `bytes` bytes in automatic status-polling mode.
+    Polling {
+        format: Format,
+        address: Option<u32>,
+        bytes: u32,
+    },
+    MemoryMapped {
+        format: Format,
+    },
+}
+
+/// An access that the bus waits for.
+#[derive(Clone, Copy, Debug)]
+enum Waiting {
+    /// Of OCTOSPI_DR, of so many bytes.
+    Read(usize),
+    Write(u32, usize),
+    /// Of the memory, at an address in it.
+    Memory(u32, usize),
+}
+
+/// What ends a command or a job early.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    /// ABORT was set.
+    Abort,
+    /// EN was cleared.
+    Disable,
+}
+
+/// What firmware writes last to start a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trigger {
+    Instruction,
+    Address,
+    Data,
+}
+
+#[derive(Clone)]
+pub struct Regs {
+    base: u32,
+    names: Names,
+    gate: Gate,
+    /// What the gate was last told.
+    told: Hold,
+    irq: u32,
+    pins: Pins,
+    request: Requests<1>,
+    cr: u32,
+    /// TEF, TCF, SMF and TOF.
+    flags: u32,
+    stored: [u32; STORED.len()],
+    /// OCTOSPI_AR was written since the last command took it.
+    is_ar_new: bool,
+    fifo: VecDeque<u8>,
+    /// In memory-mapped mode, the address of the first byte in the FIFO.
+    head: u32,
+    /// The status that was read last in automatic status-polling mode, and
+    /// whether that sets FTF.
+    status: Option<(u32, bool)>,
+    /// With SIOO, a command since the last write of OCTOSPI_CCR sent the
+    /// instruction.
+    is_instruction_sent: bool,
+    /// What the function has to do next.
+    job: Option<Job>,
+    /// It has a job, or does one.
+    running: bool,
+    stopping: Option<Stop>,
+    waiting: Option<Waiting>,
+    /// The first cycle at which NCS may fall again.
+    free_at: u64,
+}
+
+fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
+    Err(PeripheralFault::Unmodelled { what })
+}
+
+fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
+    Err(PeripheralFault::Undefined { what })
+}
+
+/// The fault of a reserved bit.
+const RESERVED: &str = "a reserved bit of an OCTOSPI register";
+
+const NARROW: &str = "a byte or halfword access to an OCTOSPI register other than OCTOSPI_DR";
+
+/// The value of the bits `field` of a register at `value`.
+fn field(value: u32, field: u32) -> u32 {
+    (value & field) >> field.trailing_zeros()
+}
+
+impl Regs {
+    /// The value of the register at `offset`, one of [`STORED`].
+    fn get(&self, offset: u32) -> u32 {
+        let index = STORED.iter().position(|stored| stored.0 == offset);
+        self.stored[index.expect("one of the registers that hold what is written")]
+    }
+
+    fn is_on(&self) -> bool {
+        self.cr & EN != 0
+    }
+
+    fn mode(&self) -> u32 {
+        field(self.cr, FMODE)
+    }
+
+    /// The bytes that the memory has, as DEVSIZE says.
+    fn memory_bytes(&self) -> u64 {
+        2 << field(self.get(reg::DCR1), DEVSIZE)
+    }
+
+    /// The bytes of the memory that the window reaches.
+    fn window_bytes(&self) -> u64 {
+        self.memory_bytes().min(u64::from(WINDOW_SIZE))
+    }
+
+    // ---- the flags ----
+
+    /// Section 28.4.18: "BUSY is reset once the OCTOSPI has completed the
+    /// requested command sequence and the FIFO is empty."
+    fn is_busy(&self) -> bool {
+        self.running || self.mode() == INDIRECT_READ && !self.fifo.is_empty()
+    }
+
+    /// FTF, section 28.4.9, which is 0 after a reset although the FIFO is empty
+    /// (section 28.7.6), so it needs EN.
+    fn ftf(&self) -> bool {
+        let threshold = field(self.cr, FTHRES) as usize;
+        match self.mode() {
+            _ if !self.is_on() => false,
+            INDIRECT_WRITE => FIFO - self.fifo.len() > threshold,
+            INDIRECT_READ => self.fifo.len() > threshold || !self.running && !self.fifo.is_empty(),
+            POLLING => self.status.is_some_and(|(_, is_new)| is_new),
+            _ => false,
+        }
+    }
+
+    fn sr(&self) -> u32 {
+        let level = if self.mode() == POLLING { 0 } else { self.fifo.len() as u32 };
+        let ftf = if self.ftf() { FTF } else { 0 };
+        let busy = if self.is_busy() { BUSY } else { 0 };
+        self.flags | ftf | busy | level << 8
+    }
+
+    /// Whether a flag requests the interrupt: table 257. The enables are 16
+    /// bits above the flags.
+    fn is_requesting(&self) -> bool {
+        const {
+            assert!(TEIE == TEF << 16 && TCIE == TCF << 16 && FTIE == FTF << 16);
+            assert!(SMIE == SMF << 16 && TOIE == TOF << 16);
+        }
+        self.sr() & self.cr >> 16 & (CLEARED | FTF) != 0
+    }
+
+    /// Change something, and drive the DMA's request and tell the gate as that
+    /// has them.
+    fn noting<T>(&mut self, cx: &mut BusCx, change: impl FnOnce(&mut Self, &mut BusCx) -> T) -> T {
+        let result = change(self, cx);
+        // Section 28.4.9: "If DMAEN = 1, a DMA transfer is initiated when the
+        // FTF is set", in indirect mode.
+        let is_indirect = matches!(self.mode(), INDIRECT_WRITE | INDIRECT_READ);
+        let requests = self.cr & DMAEN != 0 && is_indirect && self.ftf();
+        for (driver, drive) in self.request.changes([requests]) {
+            cx.drive(driver, drive);
+        }
+        let hold = if self.running { Hold::Working(BY) } else { Hold::Idle };
+        if std::mem::replace(&mut self.told, hold) != hold {
+            cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
+        }
+        result
+    }
+
+    // ---- the pins ----
+
+    /// Drive NCS and CLK as they are between commands: sections 28.4.20 and
+    /// 28.7.2.
+    fn rest(&mut self, cx: &mut BusCx) {
+        cx.drive(self.pins.ncs, Drive::High);
+        let is_high = self.get(reg::DCR1) & CKMODE != 0;
+        cx.drive(self.pins.clk, if is_high { Drive::High } else { Drive::Low });
+    }
+
+    // ---- the commands ----
+
+    /// Start a command if a write of `by` is the last that it needs: sections
+    /// 28.4.9 and 28.4.15. Returns whether it is refused with TEF.
+    ///
+    /// Section 28.4.15 has a command of automatic status-polling mode without
+    /// an address start "as soon as OCTOSPI_CCR is written". Section 28.4.10
+    /// has it "begin in the same manner as in indirect-read mode", which is
+    /// with OCTOSPI_IR. ST's HAL_OSPI_AutoPolling writes that last, after
+    /// OCTOSPI_CCR in indirect-write mode, so the model goes by it.
+    fn trigger(&mut self, by: Trigger) -> Result<(), PeripheralFault> {
+        let mode = self.mode();
+        if !self.is_on() || self.running || mode == MEMORY_MAPPED {
+            return Ok(());
+        }
+        let ccr = self.get(reg::CCR);
+        let has_address = ccr & ADMODE != 0;
+        let last = if mode == INDIRECT_WRITE && ccr & DMODE != 0 {
+            Trigger::Data
+        } else if has_address {
+            Trigger::Address
+        } else {
+            Trigger::Instruction
+        };
+        if by != last {
+            return Ok(());
+        }
+        let format = self.format()?;
+        if mode != INDIRECT_WRITE && ccr & DMODE == 0 {
+            // Section 28.4.4: "This configuration must be used only in
+            // indirect-write mode."
+            return undefined("an OCTOSPI's read without a data phase (OCTOSPI_CCR DMODE)");
+        }
+        if has_address && !std::mem::take(&mut self.is_ar_new) {
+            // Section 28.4.9: "The OCTOSPI_AR register must be updated even if
+            // the start address is the same".
+            return undefined("an OCTOSPI's write without a write of OCTOSPI_AR before it");
+        }
+        let address = has_address.then(|| self.get(reg::AR));
+        let size = self.memory_bytes();
+        let left = address.map(|address| size.saturating_sub(u64::from(address)));
+        let length = u64::from(self.get(reg::DLR)) + 1;
+        if mode == POLLING {
+            if left == Some(0) {
+                return self.error();
+            }
+            // Section 28.4.15: "If more data is requested in OCTOSPI_DLR, it is
+            // ignored, and only 4 bytes are read."
+            self.start(Job::Polling { format, address, bytes: length.min(4) as u32 });
+            return Ok(());
+        }
+        let bytes = match left {
+            _ if ccr & DMODE == 0 => Some(0),
+            None if length == 1 << 32 => {
+                return refused("an OCTOSPI's undefined length (OCTOSPI_DLR) without an address");
+            }
+            // Section 28.7.8: "Continue reading indefinitely if DEVSIZE =
+            // 0x1F."
+            Some(_) if length == 1 << 32 && size == 1 << 32 => None,
+            Some(left) if length == 1 << 32 => Some(left),
+            _ => Some(length),
+        };
+        if left.is_some_and(|left| left == 0 || bytes.is_some_and(|bytes| bytes > left)) {
+            return self.error();
+        }
+        self.start(Job::Indirect { format, address, bytes });
+        Ok(())
+    }
+
+    /// Section 28.4.17: "TEF is set as soon as the access is triggered". The
+    /// memory sees no command.
+    fn error(&mut self) -> Result<(), PeripheralFault> {
+        self.flags |= TEF;
+        self.fifo.clear();
+        Ok(())
+    }
+
+    fn start(&mut self, job: Job) {
+        self.job = Some(job);
+        self.running = true;
+        self.status = None;
+    }
+
+    /// The job is over, as it has come to its end or was stopped.
+    fn finish(&mut self) {
+        let is_write = self.mode() == INDIRECT_WRITE;
+        let stopped = self.stopping.take();
+        if stopped == Some(Stop::Abort) || stopped.is_none() && self.mode() != POLLING {
+            self.flags |= TCF;
+        }
+        // Section 28.4.9: "the extra bytes are flushed from the FIFO at the end
+        // of the write operation".
+        if stopped.is_some() || is_write {
+            self.fifo.clear();
+        }
+    }
+
+    // ---- the FIFO ----
+
+    /// Take `bytes` bytes from the FIFO, the first of them the lowest, or as
+    /// many as there are.
+    fn fifo_take(&mut self, bytes: usize) -> u32 {
+        let taken = self.fifo.drain(..bytes.min(self.fifo.len()));
+        taken.enumerate().fold(0, |value, (index, byte)| value | u32::from(byte) << (8 * index))
+    }
+
+    fn fifo_put(&mut self, value: u32, bytes: usize) {
+        self.fifo.extend(&value.to_le_bytes()[..bytes]);
+    }
+
+    /// The bytes of the memory at `address`, if the FIFO has them. It keeps the
+    /// word that they end in.
+    ///
+    /// Section 28.4.9: "when the application reads several times in a row at
+    /// the same location, the data is provided from the RX FIFO".
+    fn memory_take(&mut self, address: u32, bytes: usize) -> Option<u32> {
+        if !self.has_next(address) {
+            return None;
+        }
+        self.memory_drop(address);
+        let from = (address - self.head) as usize;
+        let taken = self.fifo.iter().skip(from).take(bytes);
+        if taken.len() < bytes {
+            return None;
+        }
+        Some(
+            taken
+                .enumerate()
+                .fold(0, |value, (index, &byte)| value | u32::from(byte) << (8 * index)),
+        )
+    }
+
+    /// Whether the FIFO has the word around `address`, or gets it next.
+    fn has_next(&self, address: u32) -> bool {
+        address >= self.head && address & !3 <= self.head + self.fifo.len() as u32
+    }
+
+    /// Drop what is before the word around `address`.
+    fn memory_drop(&mut self, address: u32) {
+        let before = (address & !3).saturating_sub(self.head);
+        self.fifo.drain(..before as usize);
+        self.head += before;
+    }
+
+    /// The answer to the access that the bus waits for, if there is one now.
+    fn answer(&mut self) -> Option<Result<u32, PeripheralFault>> {
+        let answer = match self.waiting? {
+            Waiting::Read(bytes) if self.fifo.len() >= bytes || !self.running => {
+                Ok(self.fifo_take(bytes))
+            }
+            Waiting::Write(value, bytes) if self.fifo.len() + bytes <= FIFO => {
+                // What comes after the end is flushed with the rest.
+                if self.running {
+                    self.fifo_put(value, bytes);
+                }
+                Ok(0)
+            }
+            Waiting::Memory(address, bytes) => match self.memory_take(address, bytes) {
+                Some(value) => Ok(value),
+                // Section 28.4.17: "An abort is received while a read or write
+                // burst is ongoing."
+                None if !self.running => {
+                    Err(PeripheralFault::BadDataAddress { addr: WINDOW + address })
+                }
+                None => return None,
+            },
+            _ => return None,
+        };
+        self.waiting = None;
+        Some(answer)
+    }
+
+    // ---- registers ----
+
+    fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & !CR_BITS != 0 {
+            return refused(RESERVED);
+        }
+        let kept = if self.is_busy() { CR_IDLE } else { 0 };
+        self.cr = (self.cr & kept | value & !kept) & !ABORT;
+        let stop = if value & EN == 0 {
+            Stop::Disable
+        } else if value & ABORT != 0 {
+            Stop::Abort
+        } else {
+            return Ok(());
+        };
+        if self.running {
+            self.stopping.get_or_insert(stop);
+        } else if self.is_busy() {
+            // The command is over, and the FIFO has data of it.
+            self.stopping = Some(stop);
+            self.finish();
+        } else {
+            self.fifo.clear();
+        }
+        cx.wake();
+        Ok(())
+    }
+
+    /// Take a write of one of [`STORED`], while BUSY is clear.
+    fn stored_write(
+        &mut self,
+        index: usize,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let (offset, bits) = STORED[index];
+        if value & !bits != 0 {
+            return refused(RESERVED);
+        }
+        if offset == reg::AR && self.mode() == MEMORY_MAPPED {
+            // Section 28.7.9: "This register can be modified only when BUSY = 0
+            // and FMODE ≠ 11."
+            return Ok(());
+        }
+        if offset == reg::DCR1 && value & FRCK != 0 {
+            return refused("an OCTOSPI's free-running clock (OCTOSPI_DCR1 FRCK)");
+        }
+        self.stored[index] = value;
+        match offset {
+            reg::DCR1 => self.rest(cx),
+            reg::CCR => self.is_instruction_sent = false,
+            reg::IR => return self.trigger(Trigger::Instruction),
+            reg::AR => {
+                self.is_ar_new = true;
+                return self.trigger(Trigger::Address);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn dr_read(&mut self, bytes: usize, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        match self.mode() {
+            INDIRECT_READ if self.fifo.len() < bytes && self.running => {
+                cx.defer()?;
+                self.waiting = Some(Waiting::Read(bytes));
+                Ok(0)
+            }
+            INDIRECT_READ => {
+                if self.fifo.len() < bytes {
+                    let by = "a read of OCTOSPI_DR beyond the data of the command";
+                    cx.report(Finding::undefined_register(cx.time(), by));
+                }
+                // The FIFO has room again.
+                cx.wake();
+                Ok(self.fifo_take(bytes))
+            }
+            POLLING => {
+                let Some((status, is_new)) = &mut self.status else {
+                    return undefined("OCTOSPI_DR before the first status was read");
+                };
+                *is_new = false;
+                Ok(*status)
+            }
+            // Section 28.4.15: "Any access to OCTOSPI_DR in this mode returns
+            // zero."
+            MEMORY_MAPPED => Ok(0),
+            _ => undefined("a read of OCTOSPI_DR in indirect-write mode"),
+        }
+    }
+
+    fn dr_write(
+        &mut self,
+        value: u32,
+        bytes: usize,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        match self.mode() {
+            MEMORY_MAPPED => return Ok(()),
+            INDIRECT_WRITE if !self.is_on() => {
+                return refused("a write of OCTOSPI_DR while EN is clear");
+            }
+            INDIRECT_WRITE if self.get(reg::CCR) & DMODE == 0 => {
+                return undefined("a write of OCTOSPI_DR for a command without data");
+            }
+            INDIRECT_WRITE => {}
+            _ => return undefined("a write of OCTOSPI_DR in a mode that reads"),
+        }
+        if self.fifo.len() + bytes > FIFO {
+            // Only a command that runs has it full.
+            cx.defer()?;
+            self.waiting = Some(Waiting::Write(value, bytes));
+            return Ok(());
+        }
+        self.fifo_put(value, bytes);
+        self.trigger(Trigger::Data)
+    }
+
+    /// Read the memory in memory-mapped mode.
+    fn memory_read(
+        &mut self,
+        address: u32,
+        bytes: usize,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
+        // Section 28.4.17 has "an AHB slave error" for these.
+        let is_beyond = u64::from(address) + bytes as u64 > self.window_bytes();
+        let has_data = self.get(reg::CCR) & DMODE != 0;
+        let is_mapped = self.is_on() && self.mode() == MEMORY_MAPPED;
+        if !is_mapped || is_beyond || !has_data || self.stopping.is_some() {
+            return Err(PeripheralFault::BadDataAddress { addr: WINDOW + address });
+        }
+        if !self.running {
+            let format = self.format()?;
+            if self.get(reg::CCR) & ADMODE == 0 {
+                return undefined("an OCTOSPI in memory-mapped mode without an address phase");
+            }
+            (self.head, self.fifo) = (address, VecDeque::new());
+            self.start(Job::MemoryMapped { format });
+        }
+        if let Some(value) = self.memory_take(address, bytes) {
+            // The FIFO may have room again.
+            cx.wake();
+            return Ok(value);
+        }
+        cx.defer()?;
+        self.waiting = Some(Waiting::Memory(address, bytes));
+        Ok(0)
+    }
+
+    /// The register that an access is to, or the address in the memory.
+    fn target(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<Target, PeripheralFault> {
+        if !self.gate.is_on(cx) {
+            return refused("an OCTOSPI with its clock disabled in RCC");
+        }
+        if (WINDOW..WINDOW + WINDOW_SIZE).contains(&addr) {
+            return Ok(Target::Memory(addr - WINDOW));
+        }
+        let offset = addr - self.base;
+        match size {
+            _ if offset == reg::DR => Ok(Target::Data),
+            Size::Word => Ok(Target::Register(offset)),
+            _ if offset & !3 == reg::DR => {
+                // Section 28.7.10.
+                refused("an access to OCTOSPI_DR that is not \"aligned to the bottom\"")
+            }
+            _ => refused(NARROW),
+        }
+    }
+}
+
+/// What an access is to.
+enum Target {
+    Register(u32),
+    /// OCTOSPI_DR.
+    Data,
+    Memory(u32),
+}
+
+impl MemoryMapped for Regs {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        let target = self.target(addr, size, cx)?;
+        let bytes = size.bytes() as usize;
+        self.noting(cx, |regs, cx| match target {
+            Target::Memory(address) => regs.memory_read(address, bytes, cx),
+            Target::Data => regs.dr_read(bytes, cx),
+            Target::Register(reg::CR) => Ok(regs.cr),
+            Target::Register(reg::SR) => Ok(regs.sr()),
+            // Write-only.
+            Target::Register(reg::FCR) => Ok(0),
+            Target::Register(offset) => match STORED.iter().position(|stored| stored.0 == offset) {
+                Some(index) => Ok(regs.stored[index]),
+                None => Err(regs.names.no_model(offset)),
+            },
+        })
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.gate.kernel_check(cx)?;
+        let target = self.target(addr, size, cx)?;
+        let bytes = size.bytes() as usize;
+        self.noting(cx, |regs, cx| match target {
+            Target::Memory(_) => refused("a write to the memory of an OCTOSPI in its window"),
+            Target::Data => regs.dr_write(value, bytes, cx),
+            Target::Register(reg::CR) => regs.cr_write(value, cx),
+            Target::Register(reg::FCR) if value & !CLEARED != 0 => refused(RESERVED),
+            Target::Register(reg::FCR) => {
+                regs.flags &= !value;
+                Ok(())
+            }
+            // Read-only.
+            Target::Register(reg::SR) => Ok(()),
+            Target::Register(offset) => {
+                match STORED.iter().position(|stored| stored.0 == offset) {
+                    // Section 28.4.15: "any register write operation when BUSY
+                    // = 1 has no effect and is not signaled with an error
+                    // response."
+                    Some(_) if regs.is_busy() => Ok(()),
+                    Some(index) => regs.stored_write(index, value, cx),
+                    None => Err(regs.names.no_model(offset)),
+                }
+            }
+        })
+    }
+}
+
+impl Registers for Regs {
+    fn interrupts(&self, _: u64) -> u64 {
+        if self.is_requesting() { 1 << self.irq } else { 0 }
+    }
+
+    fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
+        self.clone_from(initial);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

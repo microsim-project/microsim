@@ -346,6 +346,7 @@ const GPDMA_REQUESTS: Requests = &[
     (33, "UART5", "TX"),
     (34, "LPUART1", "RX"),
     (35, "LPUART1", "TX"),
+    (40, "OCTOSPI1", "DR"),
     (42, "TIM1", "CH1"),
     (43, "TIM1", "CH2"),
     (44, "TIM1", "CH3"),

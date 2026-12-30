@@ -639,6 +639,7 @@ fn the_requests_have_the_numbers_of_the_manual() {
         (18, "i2c3_rx i2c3_tx i2c3_evc i2c4_rx i2c4_tx i2c4_evc"),
         (24, "usart1_rx usart1_tx"),
         (28, "usart3_rx usart3_tx uart4_rx uart4_tx uart5_rx uart5_tx lpuart1_rx lpuart1_tx"),
+        (40, "octospi1_dma"),
         (42, "tim1_cc1 tim1_cc2 tim1_cc3 tim1_cc4 tim1_upd tim1_trg tim1_com"),
         (49, "tim8_cc1 tim8_cc2 tim8_cc3 tim8_cc4 tim8_upd tim8_trg tim8_com"),
         (56, "tim2_cc1 tim2_cc2 tim2_cc3 tim2_cc4 tim2_upd"),
@@ -664,6 +665,7 @@ fn the_requests_have_the_numbers_of_the_manual() {
         };
         let named = |&(id, name, request): &(u32, &str, &str)| {
             let request = request.replace("CH", "cc").replace("UP", "upd").replace("TRGI", "trg");
+            let request = if name == "OCTOSPI1" { "dma" } else { &request };
             (id, format!("{name}_{request}").trim_end_matches('_').to_lowercase())
         };
         let manual: Vec<_> = manual.iter().flat_map(numbered).collect();

@@ -1,0 +1,471 @@
+//! Tests of OCTOSPI1 on a whole STM32U545 with a W25Q16JV on its pins.
+//!
+//! OCTOSPI1 is on PA2 (NCS), PA3 (CLK), PB1 (IO0), PB0 (IO1), PA7 (IO2) and PA6
+//! (IO3), with AF10 (DS14216 rev 5 table 28). SYSCLK is its kernel clock, and
+//! runs at 4 MHz, as after a reset. The core executes [`READER`], and the test
+//! reads and writes registers as a debugger would.
+
+use microsim_asm::thumb_asm;
+use microsim_core::sim::Time;
+use microsim_core::sim::net::Level;
+use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
+use microsim_loader::{EM_ARM, elf_parse};
+use microsim_parts::memory::w25q16jv::{self, Flash, Part, SIZE};
+
+use super::*;
+use crate::rcc::u5::tests::pass;
+use crate::stm32u545::{Config, Param, Standalone, device};
+
+mod clocks;
+mod indirect;
+mod memory_mapped;
+mod polling;
+mod program;
+mod signals;
+
+/// RM0456 rev 7 table 6.
+const OCTOSPI1: u32 = 0x420D_1400;
+const GPIOA: u32 = 0x4202_0000;
+const GPIOB: u32 = 0x4202_0400;
+/// RCC_AHB2ENR1 and RCC_AHB2ENR2 (sections 11.8.31 and 11.8.32).
+const AHB2ENR1: u32 = 0x4602_0C8C;
+const AHB2ENR2: u32 = 0x4602_0C90;
+const OCTOSPI1EN: u32 = 1 << 4;
+/// OCTOSPI1's interrupt: section 22 table 186.
+const IRQ: u32 = 76;
+
+/// The mailbox of [`READER`] in SRAM1: a count of reads, their size, the
+/// addresses and what they gave.
+const MAILBOX: u32 = 0x2000_0800;
+const ADDRESSES: u32 = MAILBOX + 0x10;
+const RESULTS: u32 = MAILBOX + 0x100;
+
+/// Read bytes, halfwords or words, with a size of 0 to 2, from a list of
+/// addresses whenever the count is set, and clear it.
+const READER: &[u8] = thumb_asm!(
+    cpu = "cortex-m33",
+    "
+        .word 0x20001000, main
+        .thumb_func
+    main:
+        ldr r7, =0x20000800
+    1:
+        ldr r0, [r7]
+        cmp r0, #0
+        beq 1b
+        ldr r3, [r7, #4]
+        add r1, r7, #0x10
+        add r2, r7, #0x100
+    2:
+        ldr r4, [r1], #4
+        cmp r3, #1
+        blt 3f
+        beq 4f
+        ldr r5, [r4]
+        b 5f
+    3:
+        ldrb r5, [r4]
+        b 5f
+    4:
+        ldrh r5, [r4]
+    5:
+        str r5, [r2], #4
+        subs r0, #1
+        bne 2b
+        str r0, [r7]
+        b 1b
+    "
+);
+
+/// The format of a command: the lines of its phases, 0 without one.
+const fn ccr(instruction: u32, address: u32, data: u32) -> u32 {
+    instruction | address << 8 | data << 24 | 2 << 12
+}
+
+/// The memory's size, 2 Mbytes, in OCTOSPI_DCR1.
+const SIZED: u32 = 20 << 16;
+
+struct Bench {
+    mcu: Standalone,
+    flash: Flash,
+    /// The test bench, which drives the board from outside the chip.
+    bench: ComponentId,
+    ncs: NetId,
+    clk: NetId,
+    io: [NetId; 4],
+}
+
+/// The bytes of the memory: each tells its address.
+fn image() -> Vec<u8> {
+    (0..SIZE as u32).map(|address| (address ^ address >> 8 ^ 0x5A) as u8).collect()
+}
+
+/// The word at `address` of [`image`].
+fn word(address: u32) -> u32 {
+    let address = address as usize;
+    u32::from_le_bytes(image()[address..address + 4].try_into().unwrap())
+}
+
+/// The board, with OCTOSPI1 clocked, on its pins and enabled for a memory of 2
+/// Mbytes, with CLK at 2 MHz.
+fn bench() -> Bench {
+    let mut b = board(chip(READER));
+    b.set(reg::DCR1, SIZED).set(reg::DCR2, 1).set(reg::CR, EN);
+    b
+}
+
+/// The chip with `elf` in its flash.
+fn chip(elf: &[u8]) -> Standalone {
+    let config = Config::new(device()).params(Param::Typical).skip_start_up();
+    let mut mcu = Standalone::new(config).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
+    mcu
+}
+
+/// The board with `mcu` and the memory, with OCTOSPI1 clocked and on its pins.
+fn board(mcu: Standalone) -> Bench {
+    let mut b = wired(mcu);
+    // Past tVSL and tPUW of the memory.
+    b.pass(Time::from_ms(6));
+    b.or(AHB2ENR1, 0b11).or(AHB2ENR2, OCTOSPI1EN);
+    b.poke(GPIOA + 0x20, 0xAA00_AA00).poke(GPIOB + 0x20, 0xAA);
+    let moder = [GPIOA, GPIOB].map(|port| b.peek(port));
+    b.poke(GPIOA, moder[0] & !0xF0F0 | 0xA0A0).poke(GPIOB, moder[1] & !0xF | 0xA);
+    b
+}
+
+/// The board with `mcu` and the memory, as after a reset.
+fn wired(mut mcu: Standalone) -> Bench {
+    let [ncs, clk, io0, io1, io2, io3] =
+        ["PA2", "PA3", "PB1", "PB0", "PA7", "PA6"].map(|pin| mcu.pad(pin).unwrap());
+    let rails = mcu.rails;
+    let sim = &mut mcu.sim;
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
+    let u2 = sim.component_add("U2", Some("W25Q16JV"));
+    sim.rails_set(u2, rails);
+    let pins = w25q16jv::Pins { cs: ncs, clk, di: io0, r#do: io1, wp: io2, hold: io3 };
+    let timing = w25q16jv::Timing::MAX_3V0;
+    let flash = w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, timing, &image());
+    let pull = sim.build(bench).driver_add(ncs, INTERNAL);
+    sim.drive(pull, Drive::PullUp);
+    Bench { mcu, flash, bench, ncs, clk, io: [io0, io1, io2, io3] }
+}
+
+/// What a model refused, or left undefined, with `fault`.
+fn what(fault: Fault) -> String {
+    match fault {
+        Fault::Component {
+            fault:
+                ComponentFault::Peripheral {
+                    fault:
+                        PeripheralFault::Unmodelled { what } | PeripheralFault::Undefined { what },
+                    ..
+                },
+            ..
+        } => what.into(),
+        fault => panic!("{fault:?}"),
+    }
+}
+
+/// The kind of the finding that stopped the run, and what it says.
+fn finding(fault: Fault) -> (FindingKind, String) {
+    match fault {
+        Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. } => {
+            (kind, by.to_string())
+        }
+        fault => panic!("{fault:?}"),
+    }
+}
+
+impl Bench {
+    fn poke(&mut self, addr: u32, value: u32) -> &mut Self {
+        self.mcu.write(addr, Size::Word, value).unwrap();
+        self
+    }
+
+    fn peek(&mut self, addr: u32) -> u32 {
+        self.mcu.read(addr, Size::Word).unwrap()
+    }
+
+    fn or(&mut self, addr: u32, bits: u32) -> &mut Self {
+        let value = self.peek(addr);
+        self.poke(addr, value | bits)
+    }
+
+    fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
+        self.mcu.write(OCTOSPI1 + offset, Size::Word, value)
+    }
+
+    fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+        self.write(offset, value).unwrap();
+        self
+    }
+
+    fn get(&mut self, offset: u32) -> u32 {
+        self.peek(OCTOSPI1 + offset)
+    }
+
+    /// What the model refuses in writing `value` to a register.
+    fn refused(&mut self, offset: u32, value: u32) -> String {
+        what(self.write(offset, value).unwrap_err())
+    }
+
+    fn data_send(&mut self, bytes: &[u8]) -> &mut Self {
+        for &byte in bytes {
+            self.mcu.write(OCTOSPI1 + reg::DR, Size::Byte, byte.into()).unwrap();
+        }
+        self
+    }
+
+    /// Take `count` bytes from the FIFO, as they come.
+    fn data_take(&mut self, count: usize) -> Vec<u8> {
+        let take = |_| {
+            self.until(FTF);
+            self.mcu.read(OCTOSPI1 + reg::DR, Size::Byte).unwrap() as u8
+        };
+        (0..count).map(take).collect()
+    }
+
+    fn mode(&mut self, mode: u32) -> &mut Self {
+        let cr = self.get(reg::CR) & !FMODE;
+        self.set(reg::CR, cr | mode << 28)
+    }
+
+    /// Set the format, and OCTOSPI_TCR.
+    fn format(&mut self, ccr: u32, tcr: u32) -> &mut Self {
+        self.set(reg::CCR, ccr).set(reg::TCR, tcr)
+    }
+
+    /// Send an instruction alone, and wait until it is through.
+    fn instruct(&mut self, instruction: u32) -> &mut Self {
+        self.mode(INDIRECT_WRITE).format(ccr(1, 0, 0), 0).set(reg::IR, instruction);
+        self.complete()
+    }
+
+    /// Wait for TCF, and clear it.
+    #[track_caller]
+    fn complete(&mut self) -> &mut Self {
+        self.until(TCF);
+        self.set(reg::FCR, TCF)
+    }
+
+    fn pass(&mut self, time: Time) -> &mut Self {
+        pass(&mut self.mcu, time);
+        self
+    }
+
+    /// Let `time` pass, and return the fault that stops the run.
+    #[track_caller]
+    fn stops(&mut self, time: Time) -> Fault {
+        let until = self.mcu.sim.now() + time;
+        self.mcu.advance_to(until).unwrap_err()
+    }
+
+    /// Wait until OCTOSPI_SR has one of `flags`.
+    #[track_caller]
+    fn until(&mut self, flags: u32) -> &mut Self {
+        for _ in 0..10_000 {
+            if self.get(reg::SR) & flags != 0 {
+                return self;
+            }
+            self.pass(Time::from_ns(250));
+        }
+        panic!("OCTOSPI_SR is {:#x}", self.get(reg::SR));
+    }
+
+    /// Have the core read the memory at `addresses` in accesses of `size`, and
+    /// return what it got.
+    #[track_caller]
+    fn reads(&mut self, size: Size, addresses: &[u32]) -> Vec<u32> {
+        self.reads_start(size, addresses);
+        for _ in 0..2_000 {
+            if self.peek(MAILBOX) == 0 {
+                return self.results(addresses.len());
+            }
+            self.pass(Time::from_us(1));
+        }
+        panic!("the core still waits, with OCTOSPI_SR at {:#x}", self.get(reg::SR));
+    }
+
+    fn reads_start(&mut self, size: Size, addresses: &[u32]) {
+        for (index, address) in (0..).zip(addresses) {
+            self.poke(ADDRESSES + 4 * index, WINDOW.wrapping_add(*address));
+        }
+        self.poke(MAILBOX + 4, size.bytes().ilog2()).poke(MAILBOX, addresses.len() as u32);
+    }
+
+    fn results(&mut self, count: usize) -> Vec<u32> {
+        (0..count as u32).map(|index| self.peek(RESULTS + 4 * index)).collect()
+    }
+
+    fn now(&self) -> Time {
+        self.mcu.sim.now()
+    }
+
+    /// When `net` changed after `from`, in cycles of the kernel clock after it,
+    /// with its new levels.
+    fn edges(&self, net: NetId, from: Time) -> Vec<(u64, Level)> {
+        let history = self.mcu.nets().history(net).iter();
+        let after = history.filter(|&&(time, _)| time > from);
+        after.map(|&(time, level)| ((time - from).as_ps() / 250_000, level)).collect()
+    }
+
+    /// The level of each of IO0 to IO3 at the rising edges of CLK after `from`.
+    fn sampled(&self, from: Time) -> Vec<[Level; 4]> {
+        let nets = self.mcu.nets();
+        let rises = nets.history(self.clk).iter().filter(|&&(_, level)| level == Level::High);
+        let rises = rises.filter(|&&(time, _)| time > from);
+        rises.map(|&(time, _)| self.io.map(|line| nets.level_at(line, time))).collect()
+    }
+
+    /// How often NCS fell after `from`.
+    fn commands(&self, from: Time) -> usize {
+        self.edges(self.ncs, from).iter().filter(|edge| edge.1 == Level::Low).count()
+    }
+
+    fn interrupt(&mut self) -> bool {
+        self.pass(Time::from_us(1));
+        self.mcu.chip.io.interrupts(self.mcu.cycles()).contains(IRQ)
+    }
+
+    fn clean(&self) {
+        assert!(self.mcu.sim.findings().is_empty(), "{:?}", self.mcu.sim.findings());
+    }
+}
+
+/// The highest `count` bits of `values`, as the levels of a line would have
+/// them.
+fn bits(levels: impl IntoIterator<Item = Level>) -> u64 {
+    levels.into_iter().fold(0, |bits, level| match level {
+        Level::High => bits << 1 | 1,
+        Level::Low => bits << 1,
+        level => panic!("{level:?}"),
+    })
+}
+
+/// RM0456 rev 7 section 28.7: the registers and the bits that they have.
+#[test]
+fn the_registers_hold_what_is_written_and_refuse_reserved_bits() {
+    let mut b = bench();
+    b.set(reg::CR, 0);
+    for (offset, bits) in STORED {
+        let bits = if offset == reg::DCR1 { bits & !FRCK } else { bits };
+        b.set(offset, bits);
+        assert_eq!(b.get(offset), bits, "{offset:#x}");
+        b.set(offset, 0);
+        if bits != u32::MAX && offset != reg::DCR1 {
+            assert_eq!(b.refused(offset, !bits), RESERVED, "{offset:#x}");
+        }
+    }
+    // MAXTRAN has a reserved bit above it in OCTOSPI_DCR3, and so on.
+    for (offset, bit) in [(reg::CR, 1 << 4), (reg::CR, 1 << 21), (reg::DCR1, 1 << 27)] {
+        assert_eq!(b.refused(offset, bit), RESERVED, "{offset:#x}");
+    }
+    assert_eq!(b.refused(reg::FCR, 1 << 2), RESERVED);
+    b.set(reg::SR, u32::MAX);
+    assert_eq!(b.get(reg::FCR), 0);
+}
+
+/// RM0456 rev 7 section 28.7.10: "A byte read must read DATA[7:0] and a
+/// half-word read must read DATA[15:0]." The other registers take words, as no
+/// document has them take less.
+#[test]
+fn a_narrow_access_is_for_the_lowest_byte_of_the_data_register() {
+    let mut b = bench();
+    let write = |b: &mut Bench, offset, size| b.mcu.write(OCTOSPI1 + offset, size, 0);
+    assert_eq!(what(write(&mut b, reg::CR, Size::Half).unwrap_err()), NARROW);
+    let what = what(write(&mut b, reg::DR + 1, Size::Byte).unwrap_err());
+    assert!(what.contains("aligned to the bottom"), "{what}");
+}
+
+/// Without its clock enabled in RCC, it has no registers.
+#[test]
+fn the_registers_need_the_clock() {
+    let mut b = bench();
+    b.poke(AHB2ENR2, 0);
+    let fault = b.mcu.read(OCTOSPI1, Size::Word).unwrap_err();
+    assert_eq!(what(fault), "an OCTOSPI with its clock disabled in RCC");
+}
+
+/// What the model does not have is refused as a command starts, by name.
+#[test]
+fn a_command_refuses_what_has_no_model() {
+    let read = ccr(1, 0, 1);
+    for (offset, value, expected) in [
+        (reg::DCR1, SIZED | 3 << 24, "Macronix RAM"),
+        (reg::DCR1, SIZED | 4 << 24, "HyperBus"),
+        (reg::DCR1, SIZED | 5 << 24, "HyperBus"),
+        (reg::DCR1, SIZED | 6 << 24, "reserved memory type"),
+        (reg::CR, EN | 1 << 28 | DMM, "DMM"),
+        (reg::CR, EN | 1 << 28 | MSEL, "MSEL"),
+        (reg::CCR, read | IDTR, "double transfer rate"),
+        (reg::CCR, read | ADDTR, "double transfer rate"),
+        (reg::CCR, read | ABDTR, "double transfer rate"),
+        (reg::CCR, read | DDTR, "double transfer rate"),
+        (reg::CCR, read | DQSE, "DQSE"),
+        (reg::TCR, DHQC, "DHQC"),
+        (reg::DCR2, 0, "PRESCALER"),
+        (reg::DCR2, 2 << 16 | 1, "WRAPSIZE"),
+        (reg::DCR4, 1, "REFRESH"),
+        (reg::CCR, ccr(4, 0, 1), "eight lines"),
+        (reg::CCR, ccr(1, 0, 4), "eight lines"),
+        (reg::CCR, ccr(1, 0, 5), "reserved mode"),
+        (reg::DLR, u32::MAX, "undefined length"),
+        // Section 28.4.4: "there must be at least one dummy cycle when using
+        // the dual-SPI, the quad-SPI, or the octal-SPI mode, to receive data".
+        (reg::CCR, ccr(1, 0, 2), "without a dummy cycle"),
+        // "This configuration must be used only in indirect-write mode."
+        (reg::CCR, ccr(1, 0, 0), "without a data phase"),
+        // "in case of single-phase command, the only use case supported is
+        // instruction-phase-only".
+        (reg::CCR, ccr(0, 0, 1), "single phase"),
+    ] {
+        let mut b = bench();
+        b.mode(INDIRECT_READ).format(read, 0).set(offset, value);
+        let what = b.refused(reg::IR, 0x9F);
+        assert!(what.contains(expected), "{offset:#x} {value:#x}: {what}");
+    }
+    let mut b = bench();
+    assert!(b.refused(reg::DCR1, FRCK).contains("FRCK"));
+}
+
+/// RM0456 rev 7 table 257: each flag has an enable for the interrupt.
+#[test]
+fn the_flags_request_the_interrupt_that_is_enabled() {
+    let mut b = bench();
+    // FTF is set, as the FIFO is empty in indirect-write mode.
+    assert!(!b.interrupt());
+    b.set(reg::CR, EN | FTIE);
+    assert!(b.interrupt());
+    b.set(reg::CR, EN | TCIE | TEIE | SMIE | TOIE);
+    assert!(!b.interrupt());
+    b.format(ccr(1, 0, 0), 0).set(reg::IR, 0x06).until(TCF);
+    assert!(b.interrupt());
+    b.set(reg::FCR, TCF);
+    assert!(!b.interrupt());
+    // An address beyond the memory.
+    b.format(ccr(1, 1, 0), 0).set(reg::IR, 0x20).set(reg::AR, SIZE as u32);
+    assert!(b.interrupt());
+    b.set(reg::CR, EN | TCIE);
+    assert!(!b.interrupt());
+}
+
+/// RCC_AHB2RSTR2's OCTOSPI1RST puts the registers back, and NCS high. Without
+/// its clock a command stands still, which is a finding.
+#[test]
+fn a_reset_in_rcc_ends_a_command() {
+    let mut b = bench();
+    b.mode(INDIRECT_READ).format(ccr(1, 0, 1), 0).set(reg::DLR, 99).set(reg::IR, 0x9F);
+    b.pass(Time::from_us(10));
+    let (kind, by) = finding(b.mcu.write(AHB2ENR2, Size::Word, 0).unwrap_err());
+    assert_eq!((kind, by.as_str()), (FindingKind::ClockStopped, BY));
+    let mut b = bench();
+    b.mode(INDIRECT_READ).format(ccr(1, 0, 1), 0).set(reg::DLR, 99).set(reg::IR, 0x9F);
+    b.pass(Time::from_us(10));
+    assert_eq!(b.mcu.nets().level(b.ncs), Level::Low);
+    // RCC_AHB2RSTR2 (section 11.8.24).
+    b.poke(0x4602_0C68, OCTOSPI1EN).poke(0x4602_0C68, 0).pass(Time::from_us(1));
+    assert_eq!(b.mcu.nets().level(b.ncs), Level::High);
+    assert_eq!((b.get(reg::CR), b.get(reg::SR), b.get(reg::CCR)), (0, 0, 0));
+}

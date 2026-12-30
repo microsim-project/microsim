@@ -215,6 +215,10 @@ What changes for users of `microsim-stm32`.
 - STM32U545: ST's `HAL_DeInit` runs, which sets the bits of the peripheral reset
   registers that other chips of the series have, and resets RAMCFG.
 - STM32U545: FLASH_ECCR reads as without an ECC error, and keeps ECCIE.
+- STM32U545: OCTOSPI1 has a model, for commands on one, two and four lines in
+  single transfer rate: indirect mode, automatic status-polling mode and
+  memory-mapped reads, from which the core also runs code. It runs from SYSCLK,
+  MSIK or the output Q of PLL1 or PLL2.
 - STM32U545: the system memory has TS_CAL1, TS_CAL2 and VREFINT_CAL.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises

@@ -1020,13 +1020,44 @@ impl Rcc {
         Ok(())
     }
 
+    /// The frequency of an output in `tree` of the PLL with the index `index`,
+    /// if `enable` has it on. `divides` is what it divides the source by.
+    fn pll_output_hz(
+        &self,
+        tree: Tree,
+        index: usize,
+        enable: u32,
+        divides: impl Fn(Pll) -> u64,
+    ) -> Option<u64> {
+        let pll = tree.plls[index];
+        let is_on = tree.cr & PLLS[index].on != 0 && pll.cfgr & enable != 0;
+        let (rate, divider) = self.pll_source(tree, pll).filter(|_| is_on)?;
+        let divider = divider * divides(pll);
+        Some((rate.hz * pll.factor() + divider / 2) / divider)
+    }
+
     /// The frequency of PLL2's output R in `tree`, if it is on.
     fn pll2_r_hz(&self, tree: Tree) -> Option<u64> {
-        let pll = tree.plls[1];
-        let is_on = tree.cr & PLL2ON != 0 && pll.cfgr & pll::REN != 0;
-        let (rate, divider) = self.pll_source(tree, pll).filter(|_| is_on)?;
-        let divider = divider * pll.r();
-        Some((rate.hz * pll.factor() + divider / 2) / divider)
+        self.pll_output_hz(tree, 1, pll::REN, Pll::r)
+    }
+
+    /// Those of the outputs Q of PLL1 and PLL2.
+    fn pll_q_hz(&self, tree: Tree) -> [Option<u64>; 2] {
+        [0, 1].map(|index| self.pll_output_hz(tree, index, pll::QEN, Pll::q))
+    }
+
+    /// The output of `hz` of the PLL with the index `index`, while that runs.
+    fn pll_clock(&self, index: usize, hz: Option<u64>) -> Option<Oscillator> {
+        let (hz, ready) = hz.zip(self.plls[index].ready_at())?;
+        let mut clock = Oscillator::new(hz, Time::ZERO, 0);
+        clock.request(Requester::Rcc, true, ready);
+        Some(clock)
+    }
+
+    /// The outputs Q of PLL1 and PLL2, as the peripherals run from them.
+    fn pll_q_clocks(&self) -> [Option<Oscillator>; 2] {
+        let [pll1, pll2] = self.pll_q_hz(self.tree);
+        [self.pll_clock(0, pll1), self.pll_clock(1, pll2)]
     }
 
     /// Tell the LPTIMs, the ADCs and the DAC of the clocks that they count, and
@@ -1035,12 +1066,8 @@ impl Rcc {
         let counted = &mut shared.counted;
         (counted.hsi16, counted.msik) = (Some(self.hsi16.clone()), Some(self.msik.clone()));
         counted.hse = self.hse.oscillator().cloned();
-        let pll2_r = self.pll2_r_hz(self.tree).zip(self.plls[1].ready_at()).map(|(hz, at)| {
-            let mut pll = Oscillator::new(hz, Time::ZERO, 0);
-            pll.request(Requester::Rcc, true, at);
-            (pll, self.tree.plls[1].r_divider())
-        });
-        counted.pll2_r = pll2_r;
+        let pll2_r = self.pll_clock(1, self.pll2_r_hz(self.tree));
+        counted.pll2_r = pll2_r.map(|pll| (pll, self.tree.plls[1].r_divider()));
         counted.ccipr = self.ccipr;
     }
 
@@ -1391,14 +1418,21 @@ impl Rcc {
         self.publish(cx);
     }
 
-    /// Have the peripherals follow the HSI16 and MSIK as they start again.
+    /// Have the peripherals follow the HSI16, MSIK and the PLLs as they start
+    /// again.
     fn kernels_follow(&self, cx: &mut BusCx) {
         self.kernels.follow(&self.ccipr, &self.clocks(), cx);
     }
 
-    /// The HSI16 and MSIK, for the peripherals that run from them.
+    /// The HSI16, MSIK and the outputs Q of the PLLs, for the peripherals that
+    /// run from them.
     fn clocks(&self) -> Ready<'_> {
-        Ready { hsi16: Some(&self.hsi16), lse: None, msik: Some(&self.msik) }
+        Ready {
+            hsi16: Some(&self.hsi16),
+            lse: None,
+            msik: Some(&self.msik),
+            pll_q: self.pll_q_clocks(),
+        }
     }
 
     /// The enable bits in RCC_CR of SYSCLK's clock, and of PLL1's source while
@@ -1612,7 +1646,7 @@ impl Rcc {
     }
 
     /// Refuse `tree` if it changes the frequency of MSIK or of PLL2's output R
-    /// while a peripheral counts it.
+    /// while a peripheral counts it, or of an output Q that clocks one.
     fn counted_check(&self, tree: Tree, cx: &BusCx) -> Result<(), PeripheralFault> {
         let changes = self.msi.rates(tree)[1] != self.msi.rates(self.tree)[1];
         if changes && cx.shared::<Shared>().counted.has_user(Source::Msik) {
@@ -1625,6 +1659,18 @@ impl Rcc {
                 "PLL2's output R stopping or changing its frequency while an ADC or the DAC runs \
                  from it",
             );
+        }
+        let sources = [Source::Pll1Q, Source::Pll2Q];
+        for ((old, new), source) in
+            self.pll_q_hz(self.tree).into_iter().zip(self.pll_q_hz(tree)).zip(sources)
+        {
+            // One that is off since Stop mode may start again.
+            if old.is_some() && new != old && self.kernels.is_used(source, &self.ccipr, cx) {
+                return refused(
+                    "the output Q of a PLL stopping or changing its frequency while a peripheral \
+                     with it as kernel clock is clocked in RCC",
+                );
+            }
         }
         Ok(())
     }
@@ -1958,6 +2004,8 @@ impl Rcc {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let pll_q = self.pll_q_clocks().map(|clock| clock.filter(|clock| clock.ready(now)));
         let Some(enable) = self.enables.iter_mut().find(|enable| enable.offset == offset) else {
             return Err(self.names.no_model(offset));
         };
@@ -1978,11 +2026,11 @@ impl Rcc {
         }
         let gates = enable.gates.iter().map(|&(bit, gate)| (gate, value & bit != 0));
         let gates: Vec<_> = gates.collect();
-        let now = cx.clock.time_of_edge(cx.cycle);
         let ready = Ready {
             hsi16: kernels::ready(Some(&self.hsi16), now),
             lse: self.backup.lse_sys(now),
             msik: kernels::ready(Some(&self.msik), now),
+            pll_q,
         };
         self.kernels.open(&gates, &self.ccipr, &ready, cx)?;
         gate::switch(&gates, cx)?;

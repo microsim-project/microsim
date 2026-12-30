@@ -134,6 +134,8 @@ pub mod mco;
 #[doc(hidden)]
 pub mod memory_map;
 #[doc(hidden)]
+pub mod octospi;
+#[doc(hidden)]
 pub mod opamp;
 #[doc(hidden)]
 pub mod oscillator;

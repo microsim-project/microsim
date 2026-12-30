@@ -175,8 +175,8 @@ impl Pll {
     ///
     /// The output limits are the datasheet's. RM0456 rev 7 table 115 has
     /// 208 MHz in range 1, but DS14216 rev 5 table 87 has 160 MHz, and 200 MHz
-    /// for the output Q of PLL1 and PLL2 as the clock of the OCTOSPI, which has
-    /// no model.
+    /// for the output Q of PLL1 and PLL2 "only when selected as OCTOSPI clock".
+    /// The model lets the output Q run at that whatever it clocks.
     pub fn check(self, index: usize, source_hz: u64, range: usize) -> Result<(), PeripheralFault> {
         let refused = |what| Err(PeripheralFault::Unmodelled { what });
         let (most_vco, most_output) = match range {
@@ -218,6 +218,8 @@ impl Pll {
             ));
         }
         for (enable, divider) in [PEN, QEN, REN].into_iter().zip(self.dividers()) {
+            let for_octospi = enable == QEN && index < 2 && range == 1;
+            let most_output = if for_octospi { 200 } else { most_output };
             if self.cfgr & enable != 0 && vco > most_output * mhz * divider {
                 return refused(of_pll!(
                     index,
@@ -304,6 +306,7 @@ mod tests {
                 let mut dividers = [1, 8, 8, 8];
                 dividers[output + 1] = 2;
                 let pll = pll(2 * n, dividers, false);
+                let ok = ok || range == 1 && enable == QEN;
                 // The VCO in ranges 1 and 2, and with an N of 26, is too slow.
                 let too_slow = 8 * n < 128;
                 assert_eq!(allowed(pll, 4, range), ok && !too_slow, "{n} {range} {output}");
@@ -313,6 +316,19 @@ mod tests {
         }
         assert!(allowed(pll(55, [1, 4, 4, 4], false), 4, 3));
         assert!(!allowed(pll(56, [1, 4, 4, 4], false), 4, 3));
+    }
+
+    /// DS14216 rev 5 table 87's note 2: "PLL1 output Q and PLL2 output Q can be
+    /// up to 200 MHz only when selected as OCTOSPI clock."
+    #[test]
+    fn the_output_q_of_pll1_and_pll2_runs_at_up_to_200_mhz_in_range_1() {
+        for (n, index, ok) in
+            [(100, 0, true), (102, 0, false), (100, 1, true), (82, 2, false), (80, 2, true)]
+        {
+            let mut pll = pll(n, [1, 8, 2, 8], false);
+            pll.cfgr &= !(PEN | REN);
+            assert_eq!(pll.check(index, 4_000_000, 1).is_ok(), ok, "{n} {index}");
+        }
     }
 
     /// RM0456 rev 7 section 11.8.12: N is 4 to 512, and R divides by 1 or an

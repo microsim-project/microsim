@@ -12,7 +12,8 @@ use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, adc, aes,
     comp, cordic, crc, crs, dac, dbg, dma, exti, flash, fmac, gpio, hash, i2c, icache, iwdg, lptim,
-    opamp, pwr, ramcfg, rcc, rng, rtc, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
+    octospi, opamp, pwr, ramcfg, rcc, rng, rtc, spi, syscfg, tamp, timer, usart, usb, vrefbuf,
+    wwdg,
 };
 
 /// The family file.
@@ -133,6 +134,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "i2c" => (i2c::u5_add, i2c::REGISTERS),
         "icache" => (icache::add, icache::REGISTERS),
         "iwdg" => (iwdg::u5::add, iwdg::REGISTERS),
+        "octospi" => (octospi::add, octospi::REGISTERS),
         "opamp" => (opamp::add, opamp::REGISTERS),
         "pwr" => (pwr::u5::add, pwr::u5::REGISTERS),
         "ramcfg" => (ramcfg::add, ramcfg::REGISTERS),
@@ -160,6 +162,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "i2c" => (i2c::U5_REGISTERS, &[("SCL", Direction::Both), ("SDA", Direction::Both)]),
         "iwdg" => (iwdg::u5::EXTRA_REGISTERS, &[]),
         "lptim" => (&[], lptim::u5::SIGNALS),
+        "octospi" => (&[], octospi::SIGNALS),
         "rcc" => (&[], &[("MCO", Direction::Out)]),
         "spi" => (&[], spi::u5::SIGNALS),
         "tim1" => (&[], timer::u5::TIM1_SIGNALS),
