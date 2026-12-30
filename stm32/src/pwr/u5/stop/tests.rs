@@ -17,6 +17,7 @@ use microsim_loader::{EM_ARM, elf_parse};
 use super::super::{APC, BOOSTEN, CSSF, FSTEN, REGSEL, RRSB, STOPF, VOS, reg as pwr};
 use super::*;
 use crate::crystal::LSE_HZ;
+use crate::fmac::reg as fmac;
 use crate::rcc::u5::kernels::tests::lse_start;
 use crate::rcc::u5::pll::{FRACEN, FROM_MSIS, PEN};
 use crate::rcc::u5::pll_tests::to_160_mhz;
@@ -40,6 +41,7 @@ const EXTI_IMR1: u32 = EXTI + 0x80;
 const EXTI_EMR1: u32 = EXTI + 0x84;
 const FLASH_ACR: u32 = 0x4002_2000;
 const GPIOA: u32 = 0x4202_0000;
+const FMAC: u32 = 0x4002_1400;
 const TIM2: u32 = 0x4000_0000;
 const TIM2_CNT: u32 = TIM2 + 0x24;
 const IWDG: u32 = 0x4000_3000;
@@ -49,12 +51,14 @@ const RTC: u32 = 0x4600_7800;
 const DBGMCU_CR: u32 = 0xE004_4004;
 
 // The enable registers, sections 11.8.30 to 11.8.36.
+const AHB1ENR: u32 = 0x88;
 const AHB2ENR1: u32 = 0x8C;
 const AHB3ENR: u32 = 0x94;
 const APB1ENR1: u32 = 0x9C;
 const APB1ENR2: u32 = 0xA0;
 const APB2ENR: u32 = 0xA4;
 const APB3ENR: u32 = 0xA8;
+const FMACEN: u32 = 1 << 2;
 const TIM2EN: u32 = 1 << 0;
 const USART1EN: u32 = 1 << 14;
 const RTCAPBEN: u32 = 1 << 21;
@@ -1357,6 +1361,40 @@ fn pwr_cr2_switches_the_srams_off_in_stop_mode() {
             }
         }
     }
+}
+
+/// RM0456 rev 7 section 10.10.2: with PRAMPDS the "FMAC, FDCAN, and
+/// USB/OTG_FS/OTG_HS SRAM content" is "lost in Stop modes".
+#[test]
+fn prampds_has_the_fmac_lose_its_memory_in_stop_mode() {
+    for (cr2, expected) in [(0, 0x0300), (1 << 11, 0)] {
+        let mut b = stop_3_bench(Param::Typical);
+        b.mcu.sim.allow(FindingKind::UnwrittenMemory);
+        b.modify(RCC + AHB1ENR, 0, FMACEN).set(ISER, EXTI0_IRQ);
+        // Two coefficients of a half.
+        b.set(FMAC + fmac::X1BUFCFG, 2 << 8 | 2).set(FMAC + fmac::X2BUFCFG, 2 << 8);
+        b.set(FMAC + fmac::YBUFCFG, 1 << 8 | 4).set(FMAC + fmac::PARAM, 0x8200_0002);
+        b.set(FMAC + fmac::WDATA, 0x4000).set(FMAC + fmac::WDATA, 0x4000);
+        b.set(PWR + pwr::CR2, cr2).stop(1).press();
+        b.set(FMAC + fmac::PARAM, 0x8800_0002);
+        b.set(FMAC + fmac::WDATA, 0x0200)
+            .set(FMAC + fmac::WDATA, 0x0400)
+            .run(Time::from_us(10))
+            .unwrap();
+        assert_eq!(b.read(FMAC + fmac::RDATA), expected);
+    }
+}
+
+#[test]
+fn stop_mode_while_the_fmac_calculates_is_refused() {
+    let mut b = stop_3_bench(Param::Typical);
+    b.mcu.sim.allow(FindingKind::UnwrittenMemory);
+    b.modify(RCC + AHB1ENR, 0, FMACEN).set(FMAC + fmac::X1BUFCFG, 64 << 8 | 64);
+    b.set(FMAC + fmac::X2BUFCFG, 127 << 8 | 128).set(FMAC + fmac::YBUFCFG, 64 << 8);
+    b.set(FMAC + fmac::PARAM, 0x8900_3F40);
+    (0..64).for_each(|_| _ = b.set(FMAC + fmac::WDATA, 0));
+    let what = "Stop mode while the FMAC calculates";
+    assert_eq!(b.sleep(1), refusal_of("FMAC", what));
 }
 
 /// The chip is in voltage range 4 after Stop 3, with STOPF set and the

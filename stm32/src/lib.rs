@@ -98,6 +98,8 @@ pub mod f3;
 #[doc(hidden)]
 pub mod f4;
 #[doc(hidden)]
+pub mod fmac;
+#[doc(hidden)]
 pub mod g0;
 #[doc(hidden)]
 pub mod gate;
@@ -223,6 +225,9 @@ pub struct Shared {
     /// each, by the peripheral's base address.
     pub exti_triggers: BTreeMap<u32, u16>,
     pub rtc: rcc::RtcDomain,
+    /// How often a Stop mode switched off the SRAMs of the peripherals of the
+    /// U5, by PWR_CR2's PRAMPDS.
+    pub pram_losses: u32,
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
     /// RCC refuses to change RTCCLK then (see [`rtc`]).
     pub rtc_needs_clock: bool,
@@ -404,6 +409,7 @@ impl Shared {
             exti_ports: [Some('A'); 16],
             exti_triggers: BTreeMap::new(),
             rtc: rcc::RtcDomain::default(),
+            pram_losses: 0,
             rtc_needs_clock: false,
             tamp_needs_clock: false,
             lse_tamper: false,

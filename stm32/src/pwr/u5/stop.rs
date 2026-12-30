@@ -40,7 +40,7 @@
 //! shorter time from Stop 0 and Stop 1 with FLASHFWU and SRAM4FWU set, and from
 //! Stop 2 with SRAM4FWU, for MSIS at 24 MHz. The model takes the difference off
 //! at every clock. With only one of the two set, Stop 0 and Stop 1 have the
-//! time of neither.
+//! time of neither. PRAMPDS has the FMAC lose its memory.
 //!
 //! The datasheet has a longer time from Stop 3 with FSTEN clear, for MSIS at 24
 //! MHz. The model adds the difference at every clock.
@@ -75,7 +75,7 @@ use microsim_core::peripheral::{BusCx, MemoryRequest, WaitFor, WaitRequest};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
-use super::{FLASHFWU, LPMS, Pwr, SRAM4FWU, SRDRUN, refused};
+use super::{FLASHFWU, LPMS, PRAMPDS, Pwr, SRAM4FWU, SRDRUN, refused};
 use crate::gate::{self, Gate, InStop};
 use crate::{Context, Description, Shared, ramcfg};
 
@@ -238,6 +238,9 @@ impl Pwr {
             if is_off {
                 cx.memory(MemoryRequest::PowerOff(sram.base));
             }
+        }
+        if self.cr2 & PRAMPDS != 0 {
+            cx.shared_mut::<Shared>().pram_losses += 1;
         }
         cx.gate(Pwr::stopped(cx), false);
         self.bus_clocks.iter_mut().for_each(|clock| clock.switch(false, cx));

@@ -118,6 +118,9 @@ What changes for users of `microsim-stm32`.
 - STM32U545: the CORDIC, with its ten functions, its interrupt and its DMA
   requests. Its results are within the error that the manual gives for the
   number of iterations, but their lowest bits are not those of the chip.
+- STM32U545: the FMAC, with its FIR and IIR filters, its interrupt and its DMA
+  requests. No document has the time that an output sample takes. The model has
+  a cycle for each coefficient.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
   20.8 µs after PLLON, no longer with PLLRDY. PWR takes half-words and bytes,
