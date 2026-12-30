@@ -18,6 +18,9 @@
 //! The PY32F031's DBG_IDCODE has no value in its manual, and it has a freeze
 //! bit for TIM2 where the PY32F030 has one for TIM3 (PY32F031 Reference Manual
 //! V0.6 section 32.9).
+//!
+//! Nor has the PY32F032's. Its bit for TIM1 is in DBG_APB_FZ1 (PY32F032
+//! Reference Manual (Chinese) V0.3 section 32.9).
 
 use microsim_stm32::dbg::{
     Bits, DBG_I2C1_SMBUS_TIMEOUT, DBG_IWDG_STOP, DBG_LPTIM1_STOP, DBG_RTC_STOP, DBG_STOP,
@@ -57,6 +60,16 @@ const F031_BITS: Bits = Bits {
     fz: [BITS.fz[0] & !DBG_TIM3_STOP | DBG_TIM2_STOP, BITS.fz[1]],
 };
 
+/// PY32F032 Reference Manual (Chinese) V0.3 sections 32.9.2 to 32.9.4.
+const F032_BITS: Bits = Bits {
+    cr: DBG_STOP | DBG_SLEEP,
+    fz: [
+        BITS.fz[0] | DBG_I2C1_SMBUS_TIMEOUT | F032_TIM1_STOP,
+        DBG_TIM17_STOP | DBG_TIM16_STOP | DBG_TIM14_STOP,
+    ],
+};
+const F032_TIM1_STOP: u32 = 1 << 0;
+
 /// Add DBG.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(description, cx, BITS, None);
@@ -84,6 +97,11 @@ pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mu
 /// Add the PY32F031's DBG.
 pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(description, cx, F031_BITS, None);
+}
+
+/// Add the PY32F032's DBG.
+pub fn f032_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(description, cx, F032_BITS, None);
 }
 
 /// Add the PY32F040-E's DBG, with the DBG_IDCODE of its description.

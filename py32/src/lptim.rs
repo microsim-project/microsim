@@ -119,6 +119,10 @@
 // The note's four cycles, times the prescaler in continuous mode, for a change
 // of LPTIM_ARR are as vague as AN1065's.
 //!
+//! The PY32F032's has the registers and the delay of the PY32F040-E's
+//! (PY32F032 Reference Manual (Chinese) V0.3 sections 22.3.3.4 and 22.4), and
+//! line 27 of EXTI (section 12.2.7). No application note warns of it.
+//!
 //! With the LSI or the LSE, LPTIM_CNT "may return unreliable values", and
 //! firmware is to read it until two reads agree (section 21.6.7). The model
 //! always reads the count.
@@ -168,9 +172,6 @@ pub const CNTSTRT: u32 = 1 << 2;
 pub const COUNTRST: u32 = 1 << 3;
 pub const RSTARE: u32 = 1 << 4;
 
-/// The LPTIM's line in EXTI (section 12.2.6).
-const EXTI_LINE: u32 = 29;
-
 /// The kernel cycles that a write of LPTIM_ARR and a start take to arrive.
 const DELAY: u64 = 3;
 
@@ -215,6 +216,8 @@ struct Traits {
     least_on_pclk: u64,
     /// The counter clocks from ENABLE until the LPTIM is enabled.
     enabled_after: u64,
+    /// The LPTIM's line in EXTI.
+    line: u32,
 }
 
 const F030: Traits = Traits {
@@ -223,6 +226,8 @@ const F030: Traits = Traits {
     note: Note::An1065,
     least_on_pclk: 1,
     enabled_after: 2,
+    // Section 12.2.6.
+    line: 29,
 };
 
 ///
@@ -242,6 +247,9 @@ const F031: Traits = Traits { note: Note::An1038, ..F040 };
 
 /// PY32F040-E Reference Manual V0.2 sections 25.3.7 and 25.6.
 const F040_E: Traits = Traits { note: Note::None, enabled_after: 3, ..F040 };
+
+/// PY32F032 Reference Manual (Chinese) V0.3 sections 12.2.7, 22.3.3.4 and 22.4.
+const F032: Traits = Traits { line: 27, ..F040_E };
 
 /// Add the LPTIM.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
@@ -263,6 +271,11 @@ pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut C
     add_with(description, F031, cx);
 }
 
+/// Add the PY32F032's LPTIM.
+pub fn f032_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(description, F032, cx);
+}
+
 /// Add the PY32F040's LPTIM.
 pub fn f040_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(description, if cx.is_revision(&["C"]) { F040_C } else { F040 }, cx);
@@ -280,7 +293,7 @@ fn add_with(description: &PeripheralDescription, traits: Traits, cx: &mut Contex
         names: Names::new(description),
         gate: cx.gate(&description.name),
         irq,
-        line: DirectLine::new(EXTI_LINE),
+        line: DirectLine::new(traits.line),
         traits,
         arrm: Flag::default(),
         arrok: Flag::default(),
@@ -582,7 +595,7 @@ impl Regs {
         let to_come = self.arrm.enabled || self.arrok.enabled && self.pending.is_some();
         if to_come && !self.line.wakes(cx) {
             return refused(
-                "Stop mode with the LPTIM's interrupt on and its line 29 masked in EXTI_IMR and EXTI_EMR, so \
+                "Stop mode with the LPTIM's interrupt on and its line of EXTI masked in EXTI_IMR and EXTI_EMR, so \
                  that it does not wake the chip",
             );
         }

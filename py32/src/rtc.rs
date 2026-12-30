@@ -82,10 +82,12 @@
 //!
 //! # Stop mode
 //!
-//! The RTC counts on, and its interrupt wakes the chip through EXTI's line 19.
+//! The RTC counts on, and its interrupt wakes the chip through EXTI's line 19,
+//! or line 20 on the PY32F032 (PY32F032 Reference Manual (Chinese) V0.3 section
+//! 12.2.7).
 //! It refuses Stop mode with ALRF set, or a flag whose interrupt is enabled,
 //! which keep the chip out of it (table 6-5), and with an interrupt enabled
-//! that line 19 masks.
+//! that EXTI masks.
 // TODO: check on hardware two things of Puya's application note AN1065 V1.6: that
 // a flag that wakes the chip can still read 0 in its handler (the model: it
 // reads 1), and what goes wrong if the chip goes back into Stop mode within a
@@ -113,7 +115,7 @@ use microsim_stm32::{
     Context, Direction, ModelledRegister, Names, PeripheralDescription, Shared, mco,
 };
 
-use crate::Description;
+use crate::{Description, exti};
 
 pub mod reg {
     pub const CRH: u32 = 0x00;
@@ -138,9 +140,6 @@ pub const RSF: u32 = 1 << 3;
 pub const CNF: u32 = 1 << 4;
 pub const RTOFF: u32 = 1 << 5;
 const FLAGS: u32 = SECF | ALRF | OWF;
-
-/// The RTC's line in EXTI (section 12.2.6).
-const EXTI_LINE: u32 = 19;
 
 // BKP_RTCCR, section 24.4.11.
 pub const CAL: u32 = 0x7F;
@@ -181,7 +180,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
 pub const SIGNALS: &[(&str, Direction)] = &[("OUT", Direction::Out)];
 
 /// Add the RTC, with its output `<name>_OUT`.
-pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else { panic!("the RTC has one interrupt") };
     let out = cx.signal(&format!("{}_OUT", description.name));
     let regs = Regs {
@@ -192,7 +191,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         names: Names::new(description),
         gate: cx.gate(&description.name),
         irq,
-        line: DirectLine::new(EXTI_LINE),
+        line: DirectLine::new(exti::rtc_line(chip)),
         state: State::default(),
         reset_at: Time::ZERO,
         openings: 0,
@@ -806,7 +805,7 @@ impl Registers for Regs {
         let masked = !self.line.wakes(cx);
         if *enables != 0 && counter.is_some() && masked {
             return refused(
-                "Stop mode with an interrupt of the RTC on and its line 19 masked in EXTI_IMR and EXTI_EMR, so \
+                "Stop mode with an interrupt of the RTC on and its line of EXTI masked in EXTI_IMR and EXTI_EMR, so \
                  that it does not wake the chip",
             );
         }

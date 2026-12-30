@@ -675,3 +675,27 @@ fn the_py32f031_has_the_errata_of_its_application_note() {
     b.at(2_000).read(reg::CNT);
     assert_eq!(found(&b), ["reads of LPTIM_CNT with RSTARE less than 4 LSI cycles apart"]);
 }
+
+// ---- the PY32F032 ----
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 22.3.3.4: hardware enables
+/// the LPTIM "3 counter clocks" after ENABLE. No application note warns of a
+/// prescaler of 1. Sections 22.4.1 and 22.4.5: ARROK follows a write of
+/// LPTIM_ARR, CNTSTRT has the counter go on after LPTIM_ARR, and COUNTRST sets
+/// it to 0.
+#[test]
+fn the_py32f032_counts_as_the_py32f040_e_does() {
+    let mut firsts = [crate::py32f032::device(), crate::py32f040_e::device()].map(|chip| {
+        let mut b = Bench::with(Config::new(chip), LPTIM).enable(RCC_APBENR1, LPTIMEN);
+        b.at(100).set(reg::CR, ENABLE).set(reg::ARR, 3).set(reg::CR, ENABLE | CNTSTRT);
+        let first = (100..200).find(|&cycle| b.at(cycle).read(reg::CNT) == 1).unwrap();
+        assert_eq!(counts(&mut b, [first + 1, first + 2, first + 3, first + 4]), [2, 3, 0, 1]);
+        assert_eq!(b.read(reg::ISR), ARROK | ARRM);
+        b.set(reg::CR, ENABLE | COUNTRST);
+        assert_eq!((b.at(first + 7).read(reg::CR), b.read(reg::CNT)), (ENABLE, 0));
+        assert_eq!(found(&b), Vec::<&str>::new());
+        first
+    });
+    firsts.sort_unstable();
+    assert_eq!(firsts[0], firsts[1]);
+}

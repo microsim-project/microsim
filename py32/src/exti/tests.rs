@@ -476,3 +476,109 @@ fn a_line_of_the_py32f031_selects_among_the_ports_with_its_pin() {
         }
     }
 }
+
+// ---- the PY32F032 ----
+
+/// A PY32F032 with its ports clocked, PA5, PB5 and PF4 inputs, and those that
+/// are not `pin` held low from outside.
+fn f032(pin: &str) -> (Standalone, DriverId) {
+    let mut mcu = sleeping(crate::py32f032::device());
+    for (addr, value) in [
+        (0x4002_1034, 0x23),        // RCC_IOPENR: GPIOA, GPIOB and GPIOF
+        (0x5000_0000, 0xEBFF_F3FF), // GPIOA_MODER: PA5 an input
+        (0x5000_0400, 0x0003_F0FF), // GPIOB_MODER: PB4 and PB5 inputs
+        (0x5000_1400, 0x0000_00FC), // GPIOF_MODER: PF0 and PF4 inputs
+    ] {
+        mcu.write(addr, Size::Word, value).unwrap();
+    }
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let net = mcu.pad(pin).unwrap();
+    let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
+    mcu.drive(driver, Drive::Low);
+    (mcu, driver)
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 sections 12.3.1 to 12.3.8: the
+/// registers after reset. EXTI_IMR and EXTI_EMR have the direct lines 20, 22,
+/// 24 and 27 of section 12.2.7 unmasked.
+#[test]
+fn the_py32f032s_registers_reset_to_the_manuals_values() {
+    let mut mcu = sleeping(crate::py32f032::device());
+    let values: Vec<_> =
+        (0..0x20).step_by(4).map(|at| mcu.read(EXTI + at, Size::Word).unwrap()).collect();
+    assert_eq!(values, [0, 0, 0, 0, 0, 0, 0x0950_0000, 0x0950_0000]);
+    // The others' EXTI_EXTICR1 and EXTI_IMR are not there.
+    for offset in [reg::EXTICR1, reg::IMR, reg::EMR] {
+        assert!(mcu.read(EXTI + offset, Size::Word).is_err(), "{offset:#x}");
+    }
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 sections 12.3.1 to 12.3.4: lines 0
+/// to 18 are configurable, and bits 31 to 19 reserved. Sections 12.3.7 and
+/// 12.3.8 have the direct lines besides.
+#[test]
+fn the_py32f032_has_19_configurable_lines_and_four_direct_ones() {
+    let direct = 1 << 20 | 1 << 22 | 1 << 24 | 1 << 27;
+    for (offset, lines) in [
+        (reg::RTSR, 0x7_FFFF),
+        (reg::FTSR, 0x7_FFFF),
+        (reg::SWIER, 0x7_FFFF),
+        (reg::PR, 0x7_FFFF),
+        (reg::F032_IMR, 0x7_FFFF | direct),
+        (reg::F032_EMR, 0x7_FFFF | direct),
+    ] {
+        for bit in 0..32 {
+            let mut mcu = sleeping(crate::py32f032::device());
+            // The ports' lines are on pins that the debugger and the reset
+            // have, which matters to an unmasked line with an edge alone.
+            let written = mcu.write(EXTI + offset, Size::Word, 1 << bit);
+            assert_eq!(written.is_ok(), lines >> bit & 1 != 0, "{offset:#x} bit {bit}");
+        }
+    }
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 sections 12.3.5 and 12.3.6:
+/// EXTI_IOSEL1 has the ports of lines 0 to 7 in fields of four bits, and
+/// EXTI_IOSEL2 those of lines 8 to 15. 00 is port A, 01 port B, for lines 0 to
+/// 8, and 10 port F, for lines 0 to 4.
+#[test]
+fn the_py32f032_selects_the_ports_of_eight_lines_in_a_register() {
+    let mut mcu = sleeping(crate::py32f032::device());
+    for line in 0..16 {
+        let (at, shift) = (EXTI + reg::IOSEL1 + line / 8 * 4, line % 8 * 4);
+        for value in 1..16 {
+            let exists = value == 1 && line <= 8 || value == 2 && line <= 4;
+            let written = mcu.write(at, Size::Word, value << shift);
+            assert_eq!(written.is_ok(), exists, "line {line} at {value}");
+            if exists {
+                assert_eq!(mcu.read(at, Size::Word), Ok(value << shift));
+            }
+        }
+        mcu.write(at, Size::Word, 0).unwrap();
+    }
+    mcu.write(EXTI + reg::IOSEL1, Size::Word, 0x1112_2210).unwrap();
+    assert_eq!(mcu.read(EXTI + reg::IOSEL1, Size::Word), Ok(0x1112_2210));
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 12.2.6, figure 12-2, and
+/// section 12.1.3: a line sees the pin of the port that EXTI_IOSEL1 selects,
+/// and requests the interrupt that it shares.
+#[test]
+fn a_line_of_the_py32f032_sees_the_pin_of_its_port() {
+    for (pin, line, port, irq) in
+        [("PA5", 5, 0, 7), ("PB5", 5, 1, 7), ("PB4", 4, 1, 7), ("PF4", 4, 2, 7), ("PF0", 0, 2, 5)]
+    {
+        let (mut mcu, driver) = f032(pin);
+        mcu.write(EXTI + reg::IOSEL1, Size::Word, port << (4 * line)).unwrap();
+        mcu.write(EXTI + reg::RTSR, Size::Word, 1 << line).unwrap();
+        mcu.write(EXTI + reg::F032_IMR, Size::Word, 1 << line).unwrap();
+        mcu.driver_schedule(driver, Drive::High, mcu.time_of_cycle(200));
+        for (cycle, pending) in [(200, 0), (201, 1 << line)] {
+            mcu.advance_to(mcu.time_of_cycle(cycle)).unwrap();
+            assert_eq!(mcu.read(EXTI + reg::PR, Size::Word), Ok(pending), "{pin} at {cycle}");
+        }
+        mcu.advance_to(mcu.time_of_cycle(202)).unwrap();
+        assert_eq!(mcu.chip.io.interrupts(202).low() & (1 << irq | 1 << 1), 1 << irq, "{pin}");
+    }
+}

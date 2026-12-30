@@ -170,6 +170,11 @@ fn with_cr1(config: Config, cr1: u32) -> Bench {
 
 /// The same with `apb1` in RCC_APBENR1.
 fn with_clocks(config: Config, apb1: u32, cr1: u32) -> Bench {
+    with_exti(config, apb1, cr1, EXTI_IMR)
+}
+
+/// The same with EXTI_IMR at `imr`.
+fn with_exti(config: Config, apb1: u32, cr1: u32, imr: u32) -> Bench {
     let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&elf_parse(FIRMWARE, EM_ARM).unwrap()).unwrap();
     let part = mcu.sim.component_add("bench", None);
@@ -186,7 +191,7 @@ fn with_clocks(config: Config, apb1: u32, cr1: u32) -> Bench {
     // PA0 an input, PA5 an output, and PA2 and PA3 USART1's (AF1).
     b.modify(GPIOA, 0b11 | 0b11 << 10 | 0xF << 4, 0b01 << 10 | 0b1010 << 4);
     b.set(GPIOA + 0x20, 0x1100);
-    b.modify(EXTI_IMR, 0, 1).set(EXTI, 1).set(PWR_CR1, cr1 | DBP);
+    b.modify(imr, 0, 1).set(EXTI, 1).set(PWR_CR1, cr1 | DBP);
     // The firmware copies its loop meanwhile.
     b.after(Time::from_us(50));
     b
@@ -431,6 +436,70 @@ fn stop_of_the_py32f031_without_the_flash_after_it_is_refused() {
         let mut b = f031();
         let text = b.set(PWR_CR1, F031_CR1_RESET | value << 12).refused(Time::from_us(20));
         assert!(text.contains("FLS_SLPTIME"), "{text}");
+    }
+}
+
+/// The PY32F032's EXTI_IMR and EXTI_EMR: PY32F032 Reference Manual (Chinese)
+/// V0.3 sections 12.3.7 and 12.3.8.
+const F032_EXTI_IMR: u32 = EXTI + 0x18;
+const F032_EXTI_EMR: u32 = EXTI + 0x1C;
+
+/// A PY32F032 with VR_MODE at DLPR, as Stop mode needs.
+fn f032() -> Bench {
+    let config = Config::new(crate::py32f032::device());
+    with_exti(config, APB1, F032_CR1_RESET | VR_MODE_DLPR, F032_EXTI_IMR)
+}
+
+/// PY32F032 Datasheet V0.11 table 5-13: with the HSI at 8 MHz the chip wakes in
+/// 15 us, and with HSION_CTRL at 1 and FLS_SLPTIME at 10 in 10 us. The first
+/// has neither setting, which the model takes as those after reset but
+/// HSION_CTRL at 0.
+#[test]
+fn the_py32f032_wakes_from_stop_in_the_datasheets_time() {
+    let cr1 = F032_CR1_RESET | VR_MODE_DLPR;
+    for (cr1, us) in [(cr1 & !F032_HSION_CTRL, 15), (cr1 | F032_HSION_CTRL | 2 << 12, 10)] {
+        let mut b = f032();
+        b.set(PWR_CR1, cr1).stop().after(Time::from_ms(5));
+        assert!(b.stopped());
+        let pressed = b.press();
+        b.after(Time::from_us(30));
+        let took = b.went("PA5", Level::Low) - pressed;
+        let expected = Time::from_us(us);
+        assert!((expected..=expected + REACTION).contains(&took), "{took}, {cr1:#x}");
+    }
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 table 6-1's note: "Stop mode is
+/// limited to DLPR", not the main or the low-power regulator.
+#[test]
+fn stop_of_the_py32f032_without_dlpr_is_refused() {
+    let text = f032().set(PWR_CR1, F032_CR1_RESET).refused(Time::from_us(20));
+    assert!(text.contains("VR_MODE"), "{text}");
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 12.2.7: the RTC's wake-up
+/// is on EXTI's line 20 and the LPTIM's on 27. Section 12.3.8: their events are
+/// unmasked after reset too, so masking one of the two still has them wake the
+/// chip.
+#[test]
+fn the_rtc_and_the_lptim_wake_the_py32f032_through_lines_20_and_27() {
+    // LPTIM1SEL is RCC_CCIPR's bits 17:16: section 8.7.17.
+    const LPTIM1_ON_LSI: u32 = 0b01 << 16;
+    let mut b = f032();
+    b.rtc(RTC_ON_LSI, SECIE).set(RTC + 0x04, 0).stop().after(periods(8));
+    assert!(!b.stopped(), "the RTC");
+    let mut b = f032();
+    b.lptim(LPTIM1_ON_LSI).stop().after(periods(60));
+    assert!(!b.stopped(), "the LPTIM");
+    for (line, name) in [(20, "RTC"), (27, "LPTIM")] {
+        let mut b = f032();
+        b.rtc(RTC_ON_LSI, if line == 20 { SECIE } else { 0 }).set(RTC + 0x04, 0);
+        if line == 27 {
+            b.lptim(LPTIM1_ON_LSI);
+        }
+        b.modify(F032_EXTI_IMR, 1 << line, 0).modify(F032_EXTI_EMR, 1 << line, 0);
+        let text = b.refused(Time::from_us(20));
+        assert!(text.contains(name) && text.contains("line of EXTI masked"), "{text}");
     }
 }
 
@@ -903,12 +972,12 @@ fn stop_with_a_direct_line_masked_is_refused() {
     let mut b = bench();
     b.rtc(RTC_ON_LSI, 1 << 1).modify(EXTI_IMR, lines, 0);
     let text = b.refused(short);
-    assert!(text.contains("RTC") && text.contains("line 19 masked"), "{text}");
+    assert!(text.contains("RTC") && text.contains("line of EXTI masked"), "{text}");
 
     let mut b = with_lse();
     b.lptim(LPTIM_ON_LSI).modify(EXTI_IMR, lines, 0);
     let text = b.refused(short);
-    assert!(text.contains("LPTIM") && text.contains("line 29 masked"), "{text}");
+    assert!(text.contains("LPTIM") && text.contains("line of EXTI masked"), "{text}");
 
     let mut b = bench();
     b.rtc(RTC_ON_LSI, 0).modify(EXTI_IMR, lines, 0).stop();

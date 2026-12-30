@@ -369,3 +369,316 @@ fn the_py32f031s_requests_are_those_of_its_syscfg_cfgr3() {
     assert!((0b10_0001..0b11_1111).all(|number| f031_request(number).is_err()));
     assert_eq!(f031_request(0b11_1111), Ok(None));
 }
+
+// ---- the PY32F032 ----
+
+const CCCFGR: u32 = 0x18;
+// The PY32F032's DMA_CCRx: PY32F032 Reference Manual (Chinese) V0.3 section
+// 11.4.3.
+mod f032_ccr {
+    pub const TCIE: u32 = 1 << 1;
+    pub const BTCIE: u32 = 1 << 2;
+    pub const HBTIE: u32 = 1 << 3;
+    pub const TEIE: u32 = 1 << 4;
+    pub const DIR: u32 = 1 << 5;
+    pub const CIRC: u32 = 1 << 6;
+    pub const PINC: u32 = 1 << 8;
+    pub const PDEC: u32 = 2 << 8;
+    pub const MINC: u32 = 1 << 10;
+    pub const MDEC: u32 = 2 << 10;
+    pub const PL: u32 = 1 << 16;
+    pub const MEM2MEM: u32 = 1 << 19;
+    pub const PNORLD: u32 = 1 << 20;
+    pub const MNORLD: u32 = 1 << 21;
+    pub const BTCSUSP: u32 = 1 << 22;
+    pub const M2MARB: u32 = 1 << 23;
+}
+use f032_ccr as ccr;
+
+// Its flags for channel 1, section 11.4.1.
+const ALL_DONE: u32 = 1 << 0;
+const BLOCK_DONE: u32 = 1 << 1;
+const HALF_DONE: u32 = 1 << 2;
+const FAILED: u32 = 1 << 3;
+
+/// A PY32F032 with its DMA and SYSCFG clocked, whose core sleeps, and with the
+/// bytes 1 to 16 at [`SOURCE`].
+fn f032() -> Standalone {
+    let mut mcu = Standalone::new(Config::new(crate::py32f032::device()).skip_start_up()).unwrap();
+    let program = vec![0, 0x10, 0, 0x20, 9, 0, 0, 8, 0x30, 0xBF, 0xFD, 0xE7];
+    mcu.load(&[microsim_loader::Segment { addr: 0x0800_0000, data: program }]).unwrap();
+    let ahbenr = mcu.read(0x4002_1038, Size::Word).unwrap();
+    mcu.write(0x4002_1038, Size::Word, ahbenr | 1).unwrap();
+    mcu.write(0x4002_1040, Size::Word, 1).unwrap();
+    for n in 0..16 {
+        mcu.write(SOURCE + n, Size::Byte, n + 1).unwrap();
+        mcu.write(DESTINATION + n, Size::Byte, 0).unwrap();
+    }
+    mcu
+}
+
+/// Set channel `x` up for blocks of `ndt` bytes from `from` to `to`, as
+/// DMA_CCCFGRx has `cccfgr`, and enable it with `ccr`.
+fn blocks(mcu: &mut Standalone, x: u32, [from, to]: [u32; 2], [ndt, cccfgr]: [u32; 2], ccr: u32) {
+    let at = DMA + reg::STRIDE * (x - 1);
+    for (register, value) in [
+        (reg::CPAR, from),
+        (reg::CMAR, to),
+        (reg::CNDTR, ndt),
+        (CCCFGR, cccfgr),
+        (reg::CCR, ccr),
+        (reg::CCR, ccr | EN),
+    ] {
+        mcu.write(at + register, Size::Word, value).unwrap();
+    }
+}
+
+/// The same for channel 1 from memory to memory, until it has long ended.
+/// Returns the 16 bytes at [`DESTINATION`].
+fn copied(mcu: &mut Standalone, ends: [u32; 2], counts: [u32; 2], bits: u32) -> [u8; 16] {
+    blocks(mcu, 1, ends, counts, ccr::MEM2MEM | bits);
+    mcu.advance_to(mcu.now() + Time::from_us(50)).unwrap();
+    std::array::from_fn(|n| mcu.read(DESTINATION + n as u32, Size::Byte).unwrap() as u8)
+}
+
+fn channel_1(mcu: &mut Standalone, offset: u32) -> u32 {
+    mcu.read(DMA + offset, Size::Word).unwrap()
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 sections 11.4.1 and 11.4.3: after
+/// the last block HBTIF, BTCIF and TCIF are set, and hardware clears EN.
+/// Section 11.4.4: DMA_CNDTRx is 0 then.
+#[test]
+fn a_single_block_sets_the_three_flags_and_clears_en() {
+    let mut mcu = f032();
+    let bytes = copied(&mut mcu, [SOURCE, DESTINATION], [4, 0], ccr::PINC | ccr::MINC);
+    assert_eq!(bytes[..5], [1, 2, 3, 4, 0]);
+    assert_eq!(channel_1(&mut mcu, reg::ISR), ALL_DONE | BLOCK_DONE | HALF_DONE);
+    assert_eq!(channel_1(&mut mcu, reg::CCR), ccr::MEM2MEM | ccr::PINC | ccr::MINC);
+    assert_eq!(channel_1(&mut mcu, reg::CNDTR), 0);
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 11.4.2: each bit of
+/// DMA_IFCR clears one flag, where the PY32F030's lowest clears them all.
+#[test]
+fn each_bit_of_the_py32f032s_dma_ifcr_clears_one_flag() {
+    let mut mcu = f032();
+    copied(&mut mcu, [SOURCE, DESTINATION], [4, 0], ccr::PINC | ccr::MINC);
+    for (clear, left) in
+        [(ALL_DONE, BLOCK_DONE | HALF_DONE), (HALF_DONE, BLOCK_DONE), (BLOCK_DONE, 0)]
+    {
+        mcu.write(DMA + reg::IFCR, Size::Word, clear).unwrap();
+        assert_eq!(channel_1(&mut mcu, reg::ISR), left);
+    }
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 table 11-2: the interrupts of the
+/// flags have an enable each. The note below it: HBTIF is not set with
+/// DMA_CNDTRx at 1. Section 12.1.3: channels 1 to 3 have positions 9 to 11.
+#[test]
+fn each_flag_of_the_py32f032s_channels_has_its_enable() {
+    for x in 1..=3 {
+        for (enable, count, from, requests) in [
+            (0, 4, SOURCE, false),
+            (ccr::TCIE, 4, SOURCE, true),
+            (ccr::BTCIE, 4, SOURCE, true),
+            (ccr::HBTIE, 4, SOURCE, true),
+            (ccr::HBTIE, 1, SOURCE, false),
+            (ccr::TEIE, 4, SOURCE, false),
+            (ccr::TEIE, 4, 0x3000_0000, true),
+            (ccr::TCIE | ccr::BTCIE | ccr::HBTIE, 4, 0x3000_0000, false),
+        ] {
+            let mut mcu = f032();
+            let bits = ccr::MEM2MEM | ccr::PINC | ccr::MINC | enable;
+            blocks(&mut mcu, x, [from, DESTINATION], [count, 0], bits);
+            mcu.advance_to(Time::from_us(50)).unwrap();
+            let expected = if requests { 1 << (x - 1) } else { 0 };
+            let requested = mcu.chip.io.interrupts(mcu.cycles()).low() >> 9 & 0b111;
+            assert_eq!(requested, expected, "channel {x}, {enable:#x}, {count}, {from:#x}");
+        }
+    }
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 11.3.5.3: with NBT blocks
+/// of NDT items and then NDTL, "NDT * NBT + NDTL" items move (section 11.4.7).
+/// TCIF is set after the last alone, and DMA_CCCFGRx counts down.
+#[test]
+fn a_finite_circular_transfer_moves_nbt_blocks_and_the_ndtl_items() {
+    let bits = ccr::CIRC | ccr::M2MARB | ccr::PINC | ccr::MINC | ccr::PNORLD | ccr::MNORLD;
+    for (ndt, nbt, ndtl) in [(4, 2, 3), (3, 4, 0), (2, 1, 1), (5, 1, 0)] {
+        let mut mcu = f032();
+        let counts = [ndt, ndtl << 16 | nbt];
+        let bytes = copied(&mut mcu, [SOURCE, DESTINATION], counts, bits);
+        let all = (ndt * nbt + ndtl) as u8;
+        let expected = std::array::from_fn(|n| if n < all.into() { n as u8 + 1 } else { 0 });
+        assert_eq!(bytes, expected, "{ndt}, {nbt}, {ndtl}");
+        assert_eq!(channel_1(&mut mcu, reg::ISR) & (ALL_DONE | BLOCK_DONE), 0b11);
+        assert_eq!(channel_1(&mut mcu, reg::CCR) & EN, 0);
+        assert_eq!(channel_1(&mut mcu, CCCFGR), 0);
+    }
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 11.4.3: with PNORLD and
+/// MNORLD at 0, the addresses start again with each block, and at 1 they go on.
+#[test]
+fn each_address_starts_again_or_goes_on_with_a_block() {
+    let bits = ccr::CIRC | ccr::M2MARB | ccr::PINC | ccr::MINC;
+    for (keeps, expected) in [
+        (0, [1, 2, 0, 0, 0, 0]),
+        (ccr::PNORLD, [5, 6, 0, 0, 0, 0]),
+        (ccr::MNORLD, [1, 2, 1, 2, 1, 2]),
+        (ccr::PNORLD | ccr::MNORLD, [1, 2, 3, 4, 5, 6]),
+    ] {
+        let mut mcu = f032();
+        let bytes = copied(&mut mcu, [SOURCE, DESTINATION], [2, 3], bits | keeps);
+        assert_eq!(bytes[..6], expected, "{keeps:#x}");
+    }
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 11.4.3: PINC and MINC at 10
+/// have the address go down.
+#[test]
+fn an_address_can_go_down() {
+    let ends = [SOURCE + 3, DESTINATION];
+    let bytes = copied(&mut f032(), ends, [4, 0], ccr::PDEC | ccr::MINC);
+    assert_eq!(bytes[..5], [4, 3, 2, 1, 0]);
+    let ends = [SOURCE, DESTINATION + 3];
+    let bytes = copied(&mut f032(), ends, [4, 0], ccr::PINC | ccr::MDEC);
+    assert_eq!(bytes[..5], [4, 3, 2, 1, 0]);
+    // Words go down by four, from the memory to the peripheral's address.
+    let words = 2 << 12 | 2 << 14;
+    let ends = [DESTINATION + 4, SOURCE];
+    let bytes = copied(&mut f032(), ends, [2, 0], words | ccr::DIR | ccr::PDEC | ccr::MINC);
+    assert_eq!(bytes[..9], [5, 6, 7, 8, 1, 2, 3, 4, 0]);
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 11.3.5.3: with NBT at 0 a
+/// circular transfer has no end, and EN stays. BTCIF is set after each block.
+#[test]
+fn a_circular_transfer_without_nbt_goes_on() {
+    let mut mcu = f032();
+    let bits = ccr::CIRC | ccr::M2MARB | ccr::PINC | ccr::MINC;
+    copied(&mut mcu, [SOURCE, DESTINATION], [4, 0], bits);
+    for _ in 0..3 {
+        assert_eq!(channel_1(&mut mcu, reg::ISR), BLOCK_DONE | HALF_DONE);
+        assert_eq!(channel_1(&mut mcu, reg::CCR) & EN, EN);
+        mcu.write(DMA + reg::IFCR, Size::Word, 0xF).unwrap();
+        mcu.advance_to(mcu.now() + Time::from_us(20)).unwrap();
+    }
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 11.3.5.6: with BTCSUSP the
+/// channel stops after a block, and goes on once software clears BTCIF.
+#[test]
+fn btcsusp_has_a_channel_wait_until_btcif_is_cleared() {
+    let mut mcu = f032();
+    let bits = ccr::CIRC | ccr::M2MARB | ccr::PINC | ccr::MINC | ccr::PNORLD | ccr::MNORLD;
+    let bits = bits | ccr::BTCSUSP | ccr::BTCIE;
+    let mut bytes = copied(&mut mcu, [SOURCE, DESTINATION], [2, 3], bits);
+    for done in [2, 4, 6] {
+        let moved = bytes.iter().filter(|&&byte| byte != 0).count();
+        assert_eq!(moved, done);
+        let ended = channel_1(&mut mcu, reg::ISR) & ALL_DONE != 0;
+        assert_eq!(ended, done == 6);
+        mcu.write(DMA + reg::IFCR, Size::Word, BLOCK_DONE).unwrap();
+        mcu.advance_to(mcu.now() + Time::from_us(50)).unwrap();
+        bytes =
+            std::array::from_fn(|n| mcu.read(DESTINATION + n as u32, Size::Byte).unwrap() as u8);
+    }
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 11.3.5.4: a
+/// memory-to-memory transfer keeps the bus until its end, or with M2MARB has
+/// the arbiter choose after each item. Section 11.3.4: by priority, here
+/// channel 1's.
+#[test]
+fn m2marb_lets_a_channel_of_higher_priority_in() {
+    for (arbitrates, comes_first) in [(0, false), (ccr::M2MARB, true)] {
+        let mut mcu = f032();
+        let bits = ccr::MEM2MEM | ccr::PINC | ccr::MINC;
+        blocks(&mut mcu, 2, [SOURCE, DESTINATION], [16, 0], bits | arbitrates);
+        mcu.advance_to(mcu.now() + Time::from_us(2)).unwrap();
+        assert_ne!(mcu.read(DMA + reg::STRIDE + reg::CNDTR, Size::Word), Ok(0));
+        blocks(&mut mcu, 1, [SOURCE, DESTINATION + 16], [1, 0], bits | ccr::PL);
+        let mut order = Vec::new();
+        for _ in 0..400 {
+            mcu.advance_to(mcu.time_of_cycle(mcu.cycles() + 1)).unwrap();
+            let isr = channel_1(&mut mcu, reg::ISR);
+            for (channel, flag) in [(1, ALL_DONE), (2, ALL_DONE << 4)] {
+                if isr & flag != 0 && !order.contains(&channel) {
+                    order.push(channel);
+                }
+            }
+        }
+        assert_eq!(order, if comes_first { [1, 2] } else { [2, 1] });
+    }
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 11.4.3: "in an invalid
+/// configuration, such as NDT at 0 with EN at 1, hardware clears EN".
+#[test]
+fn hardware_clears_en_with_nothing_to_transfer() {
+    let mut mcu = f032();
+    copied(&mut mcu, [SOURCE, DESTINATION], [0, 0], 0);
+    assert_eq!(channel_1(&mut mcu, reg::CCR), ccr::MEM2MEM);
+    assert_eq!(channel_1(&mut mcu, reg::ISR), 0);
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 11.3.6: an access to a
+/// reserved address clears EN and sets TEIF.
+#[test]
+fn a_transfer_error_disables_the_py32f032s_channel() {
+    let mut mcu = f032();
+    copied(&mut mcu, [0x3000_0000, DESTINATION], [4, 0], 0);
+    assert_eq!(channel_1(&mut mcu, reg::ISR), FAILED);
+    assert_eq!(channel_1(&mut mcu, reg::CCR) & EN, 0);
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 11.4: what is reserved,
+/// what only changes with EN at 0, and section 11.3.5.4: a memory-to-memory
+/// transfer without M2MARB cannot be circular.
+#[test]
+fn reserved_settings_of_the_py32f032s_dma_are_refused() {
+    let refused = |mcu: &mut Standalone, offset, value| {
+        mcu.write(DMA + offset, Size::Word, value).unwrap_err().to_string()
+    };
+    for (offset, value) in [
+        (reg::CCR, 1 << 24),
+        (reg::CCR, 0b011 << 16),
+        (reg::CCR, 0b11 << 8),
+        (reg::CCR, 0b11 << 10),
+        (reg::CCR, 0b11 << 12),
+        (reg::CCR, 0b11 << 14),
+        (CCCFGR, 1 << 8),
+        (reg::CNDTR, 1 << 16),
+    ] {
+        let text = refused(&mut f032(), offset, value);
+        assert!(text.contains("reserved"), "{offset:#x} {value:#x}: {text}");
+    }
+    let mut mcu = f032();
+    blocks(&mut mcu, 1, [SOURCE, DESTINATION], [2, 0], ccr::CIRC | ccr::MEM2MEM | ccr::M2MARB);
+    for (offset, value) in [(reg::CNDTR, 9), (CCCFGR, 2), (reg::CPAR, 0), (reg::CMAR, 0)] {
+        assert!(refused(&mut mcu, offset, value).contains("while EN is set"), "{offset:#x}");
+    }
+    let mut mcu = f032();
+    mcu.write(DMA + reg::CNDTR, Size::Word, 2).unwrap();
+    let text = refused(&mut mcu, reg::CCR, ccr::CIRC | ccr::MEM2MEM | EN);
+    assert!(text.contains("both MEM2MEM and CIRC"), "{text}");
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 10.1.3: the requests by
+/// their numbers, 0x3F for none, and the others reserved.
+#[test]
+fn the_py32f032s_requests_are_those_of_its_syscfg_cfgr3() {
+    let reserved = [0x01, 0x02, 0x09, 0x0A, 0x11, 0x12]
+        .into_iter()
+        .chain(0x1A..=0x1F)
+        .chain(0x26..=0x2C)
+        .chain(0x31..=0x3E);
+    let reserved: Vec<u32> = reserved.collect();
+    for number in 0..0x3F {
+        let expected = if reserved.contains(&number) { Err(()) } else { Ok(Some(number)) };
+        assert_eq!(f032_request(number), expected, "{number:#x}");
+    }
+    assert_eq!(f032_request(0x3F), Ok(None));
+}

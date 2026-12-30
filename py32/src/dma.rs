@@ -21,12 +21,29 @@
 //!
 //! The PY32F031's (PY32F031 Reference Manual V0.6 chapter 11) is the
 //! PY32F030's, with none of the requests after reset.
+//!
+//! The PY32F032's (PY32F032 Reference Manual (Chinese) V0.3 chapter 11) has
+//! three channels as well, none with a request after reset. They transfer in
+//! blocks: DMA_CCCFGRx has the number of blocks in circular mode and the items
+//! of a last one, TCIF rises after the last block and BTCIF after each, and EN
+//! clears itself then. An address can go down, and can go on from block to
+//! block. With TRANST a request is for a whole block, and with BTCSUSP the
+//! channel waits after each block until BTCIF is cleared. A memory-to-memory
+//! transfer holds back the other channels until its end without M2MARB, and
+//! with it goes by priority after each item.
+// TODO: check on hardware: whether BTCSUSP waits without BTCIE, as the model
+// has it, though section 11.3.5.6 has the channel stop "after entering the
+// block transfer complete interrupt", what DMA_CNDTRx reads in the last block
+// of NDTL items (the model: its value from before), what DMA_CCCFGRx reads
+// after the end (the model: 0), and the reset value of PL.
 // TODO: measure on hardware: the cycles of a transfer, for which the manual has
 // no numbers and the model takes the STM32's, whether a memory-to-memory
 // transfer really holds back other channels, and whether a stopped channel can
 // resume without a new DMA_CNDTRx, which the model refuses.
 
-pub use microsim_stm32::dma::{REGISTERS, SEVEN_CHANNELS as F040_REGISTERS};
+pub use microsim_stm32::dma::{
+    BLOCK_REGISTERS as F032_REGISTERS, REGISTERS, SEVEN_CHANNELS as F040_REGISTERS,
+};
 use microsim_stm32::dma::{Traits, add_with};
 use microsim_stm32::dmamux::request_of;
 use microsim_stm32::{Context, Description, PeripheralDescription};
@@ -48,6 +65,9 @@ const TRAITS: Traits = Traits {
 /// left, 6 of 10 and 4 of 5, and TCIF at 1. That is while the last item of each
 /// half moves, so HTIF is up after the fifth of ten and the second of five.
 const F040_TRAITS: Traits = Traits { half: |items| items / 2, error_locks: true, ..TRAITS };
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 11.3.
+const F032_TRAITS: Traits = Traits { blocks: true, ..TRAITS };
 
 /// The requests by their numbers in SYSCFG_CFGR3 (section 10.1.3): the
 /// peripheral, and which of its requests. None is reserved.
@@ -128,6 +148,51 @@ pub(crate) fn f031_request(number: u32) -> Result<Option<u32>, ()> {
     match number {
         0x3F => Ok(None),
         number if (number as usize) < F031_REQUESTS.len() => Ok(Some(number)),
+        _ => Err(()),
+    }
+}
+
+/// The PY32F032's by number: PY32F032 Reference Manual (Chinese) V0.3 section
+/// 10.1.3. The others are reserved.
+const F032_REQUESTS: [(u32, &str, &str); 30] = [
+    (0x00, "ADC", ""),
+    (0x03, "SPI1", "RX"),
+    (0x04, "SPI1", "TX"),
+    (0x05, "SPI2", "RX"),
+    (0x06, "SPI2", "TX"),
+    (0x07, "USART1", "RX"),
+    (0x08, "USART1", "TX"),
+    (0x0B, "UART1", "RX"),
+    (0x0C, "UART1", "TX"),
+    (0x0D, "LPUART1", "RX"),
+    (0x0E, "LPUART1", "TX"),
+    (0x0F, "I2C1", "RX"),
+    (0x10, "I2C1", "TX"),
+    (0x13, "TIM1", "CH1"),
+    (0x14, "TIM1", "CH2"),
+    (0x15, "TIM1", "CH3"),
+    (0x16, "TIM1", "CH4"),
+    (0x17, "TIM1", "COM"),
+    (0x18, "TIM1", "TRGI"),
+    (0x19, "TIM1", "UP"),
+    (0x20, "TIM3", "CH1"),
+    (0x21, "TIM3", "CH2"),
+    (0x22, "TIM3", "CH3"),
+    (0x23, "TIM3", "CH4"),
+    (0x24, "TIM3", "UP"),
+    (0x25, "TIM3", "TRGI"),
+    (0x2D, "TIM16", "CH1"),
+    (0x2E, "TIM16", "UP"),
+    (0x2F, "TIM17", "CH1"),
+    (0x30, "TIM17", "UP"),
+];
+
+/// The request that the number `number` in the PY32F032's SYSCFG_CFGR3 selects:
+/// None for the 0x3F after reset. The others are reserved, and an error.
+pub(crate) fn f032_request(number: u32) -> Result<Option<u32>, ()> {
+    match number {
+        0x3F => Ok(None),
+        number if F032_REQUESTS.iter().any(|&(known, ..)| known == number) => Ok(Some(number)),
         _ => Err(()),
     }
 }
@@ -247,6 +312,16 @@ pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mu
 pub fn f031_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     cx.shared.dma.lines = vec![None; 3];
     add_with(description, chip, cx, lines(&F031_REQUESTS), TRAITS);
+}
+
+/// Add the PY32F032's DMA.
+pub fn f032_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let mut requests = [None; 64];
+    for (number, peripheral, request) in F032_REQUESTS {
+        requests[number as usize] = Some((peripheral, request));
+    }
+    cx.shared.dma.lines = vec![None; 3];
+    add_with(description, chip, cx, lines(&requests), F032_TRAITS);
 }
 
 /// The requests with their numbers and signals.

@@ -26,8 +26,14 @@
 //! kept. PA_ANA2EN to PF_ANA2EN connect a pad to the comparators and the LCD
 //! controller, on the signals of [`analog2_of`].
 //!
+//! The PY32F032's (PY32F032 Reference Manual (Chinese) V0.3 section 10.1) has
+//! no source of a timer to select, and the voltage detector as the only break
+//! in SYSCFG_CFGR2. SYSCFG_IOCFG has EHS for the four pads of
+//! [`F032_STRENGTHS`], and PA_ANA2EN is for PA9 and PA10. TEST_DUMMY is kept.
+//!
 //! Not modelled, and a fault: the ADC as an ETR of the PY32F040, a change of an
-//! enabled channel's request, the PY32F031's PF_PU_IIC, and GPIO_AHB_SEL, which
+//! enabled channel's request, the pull-ups for I2C in SYSCFG_IOCFG, PF_PU_IIC
+//! and the PY32F032's PB_PU_EIIC, and GPIO_AHB_SEL, which
 //! moves the core's accesses to the ports from its I/O port to the AHB.
 
 use std::iter;
@@ -140,8 +146,12 @@ const F031_FILTERS: &[u32] = &[0xFFFF, 0xFFFF, 0xFFF, 0x0F3F_7FFF, 0xFFFF, 0xFFF
 /// 4.7 kΩ on PF5 and PF6.
 const PF_PU_IIC: u32 = 0b11 << 28;
 
+/// The same on PB7 and PB8: PY32F032 Reference Manual (Chinese) V0.3 section
+/// 10.1.7.
+const PB_PU_EIIC: u32 = 0b11 << 25;
+
 /// The outputs that PA_EHS and PB_EHS of SYSCFG_IOCFG select, "Used as 80mA LED
-/// IO". The signals are in the order of [`EHS`].
+/// IO". The signals are in the order of [`F031_EHS`].
 ///
 /// PY32F031 Datasheet V1.1 table 5-25 has their VOL for GPIOx_OSPEEDR at 11, as
 /// it has that of the other pads. The model does not tell the speeds apart.
@@ -163,7 +173,17 @@ const fn ehs(signal: &'static str, pad: &'static str) -> Strength {
 }
 
 /// PA_EHS and PB_EHS by bit of SYSCFG_IOCFG.
-const EHS: [u32; 8] = [13, 14, 16, 17, 18, 19, 20, 21];
+const F031_EHS: &[u32] = &[13, 14, 16, 17, 18, 19, 20, 21];
+
+/// The same of the PY32F032, whose pads are the COM_L of PY32F032 Datasheet
+/// V0.11 table 5-25: PY32F032 Reference Manual (Chinese) V0.3 section 10.1.7.
+pub const F032_STRENGTHS: &[Strength] = &[
+    ehs("SYSCFG_PB3_EHS", "PB3"),
+    ehs("SYSCFG_PB4_EHS", "PB4"),
+    ehs("SYSCFG_PB5_EHS", "PB5"),
+    ehs("SYSCFG_PA15_EHS", "PA15"),
+];
+const F032_EHS: &[u32] = &[13, 14, 15, 24];
 
 /// The place of PA_ANA2EN, which PB_ANA2EN and PF_ANA2EN follow, in the
 /// registers from PA_ENS on, and their ports.
@@ -190,6 +210,35 @@ pub const F031_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "PF_ANA2EN", offset: 0x28, reset: Some(0) },
 ];
 
+/// PY32F032 Reference Manual (Chinese) V0.3 section 10.1.2.
+const F032_BREAKS: Connections = &[
+    ("TIM1", [PVD_LOCK, 0, 0, 0]),
+    ("TIM16", [PVD_LOCK, 0, 0, 0]),
+    ("TIM17", [PVD_LOCK, 0, 0, 0]),
+];
+
+/// The bits of the registers from PA_ENS to TEST_DUMMY: PY32F032 Reference
+/// Manual (Chinese) V0.3 sections 10.1.4 to 10.1.9. PB_ENS and PF_ENS have a
+/// bit for each of 16 pins, though the ports have fewer. The two registers
+/// without bits do not exist. Those of SYSCFG_IOCFG are without PB_PU_EIIC.
+const F032_FILTERS: &[u32] = &[0xFFFF, 0xFFFF, 0xFFFF, 0x4100_E000, 0x600, 0, 0, 0xFF];
+
+/// Their values after reset.
+const F032_RESETS: &[u32] = &[0, 0, 0, 0, 0, 0, 0, 2];
+
+/// The registers of the PY32F032 that have a model.
+pub const F032_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CFGR1", offset: reg::CFGR1, reset: None },
+    ModelledRegister { name: "CFGR2", offset: reg::CFGR2, reset: Some(0) },
+    ModelledRegister { name: "CFGR3", offset: reg::CFGR3, reset: Some(F031_REQUESTS[0]) },
+    ModelledRegister { name: "PA_ENS", offset: reg::ENS, reset: Some(0) },
+    ModelledRegister { name: "PB_ENS", offset: reg::ENS + 0x4, reset: Some(0) },
+    ModelledRegister { name: "PF_ENS", offset: reg::ENS + 0x8, reset: Some(0) },
+    ModelledRegister { name: "IOCFG", offset: reg::IOCFG, reset: Some(0) },
+    ModelledRegister { name: "PA_ANA2EN", offset: 0x20, reset: Some(0) },
+    ModelledRegister { name: "TEST_DUMMY", offset: 0x2C, reset: Some(F032_RESETS[7]) },
+];
+
 /// Where the chips differ.
 #[derive(Clone, Copy)]
 struct Traits {
@@ -206,10 +255,16 @@ struct Traits {
     requests: &'static [u32],
     /// The request of a number, where the chip may have a DAC and a USB device.
     request: fn(u32, bool, bool) -> Result<Option<u32>, ()>,
-    /// The bits of the registers from PA_ENS on that are kept.
+    /// The bits of the registers from PA_ENS on that are kept. One without any
+    /// does not exist.
     filters: &'static [u32],
-    /// The PY32F031's SYSCFG_IOCFG is among them.
-    has_iocfg: bool,
+    /// Their values after reset, where any is not 0.
+    resets: &'static [u32],
+    /// The bits of SYSCFG_IOCFG that have a pad sink more, and the signals for
+    /// them. A chip without the register has none.
+    ehs: (&'static [u32], &'static [Strength]),
+    /// The pull-ups of SYSCFG_IOCFG, and what a fault calls them.
+    pull_ups: (u32, &'static str),
 }
 
 const F040: Traits = Traits {
@@ -222,7 +277,9 @@ const F040: Traits = Traits {
     requests: REQUESTS,
     request: dma::f040_request,
     filters: FILTERS,
-    has_iocfg: false,
+    resets: &[],
+    ehs: (&[], &[]),
+    pull_ups: (0, ""),
 };
 
 /// PY32F031 Reference Manual V0.6 section 10.1.
@@ -236,7 +293,23 @@ const F031: Traits = Traits {
     requests: F031_REQUESTS,
     request: |number, _, _| dma::f031_request(number),
     filters: F031_FILTERS,
-    has_iocfg: true,
+    resets: &[],
+    ehs: (F031_EHS, F031_STRENGTHS),
+    pull_ups: (PF_PU_IIC, "the pull-ups for I2C on PF5 and PF6 (SYSCFG_IOCFG PF_PU_IIC)"),
+};
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 10.1.
+const F032: Traits = Traits {
+    breaks: F032_BREAKS,
+    clears: &[],
+    captures: &[],
+    triggers: &[],
+    request: |number, _, _| dma::f032_request(number),
+    filters: F032_FILTERS,
+    resets: F032_RESETS,
+    ehs: (F032_EHS, F032_STRENGTHS),
+    pull_ups: (PB_PU_EIIC, "the pull-ups for I2C on PB7 and PB8 (SYSCFG_IOCFG PB_PU_EIIC)"),
+    ..F031
 };
 
 #[derive(Clone)]
@@ -260,7 +333,7 @@ struct Syscfg {
     /// The internal breaks and the OCREF clears of the traits.
     breaks: Vec<Output>,
     clears: Vec<Output>,
-    /// The signals of [`F031_STRENGTHS`].
+    /// The signals of [`F031_STRENGTHS`] or [`F032_STRENGTHS`].
     ehs: Vec<Output>,
     /// Those of [`analog2_of`], by the port's place and the pin.
     analog2: Vec<(usize, usize, Output)>,
@@ -343,6 +416,11 @@ pub fn f031_add(description: &PeripheralDescription, chip: &Description, cx: &mu
     add_with(F031, true, description, chip, cx);
 }
 
+/// Add the PY32F032's SYSCFG.
+pub fn f032_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F032, true, description, chip, cx);
+}
+
 fn add_with(
     traits: Traits,
     has_tim3_etr: bool,
@@ -357,9 +435,11 @@ fn add_with(
     for &(shift, timer) in traits.triggers {
         inputs.push(Selected::trigger(&traits, shift, timer, cx));
     }
-    let ehs = if traits.has_iocfg { F031_STRENGTHS } else { &[] };
+    let ehs = traits.ehs.1;
     let mut analog2 = Vec::new();
-    for (index, port) in ANALOG2_PORTS.into_iter().enumerate().filter(|_| traits.has_iocfg) {
+    // Without SYSCFG_IOCFG, none of the registers is one of PA_ANA2EN to
+    // PF_ANA2EN.
+    for (index, port) in ANALOG2_PORTS.into_iter().enumerate().filter(|_| !ehs.is_empty()) {
         for pin in (0..16).filter(|pin| traits.filters[ANALOG2 + index] >> pin & 1 != 0) {
             analog2.push((index, pin, Output::new(&analog2_of(port, pin), cx)));
         }
@@ -375,7 +455,9 @@ fn add_with(
         cfgr1: 0,
         cfgr2: 0,
         requests: traits.requests.to_vec(),
-        filters: vec![0; traits.filters.len()],
+        filters: (0..traits.filters.len())
+            .map(|index| traits.resets.get(index).copied().unwrap_or(0))
+            .collect(),
         sources: ["PVD_OUT", "COMP1_OUT", "COMP2_OUT", "COMP3_OUT"].map(|signal| cx.signal(signal)),
         failure: cx.signal(FAILURE),
         breaks: breaks.map(|(timer, _)| Output::new(&internal_break_of(timer), cx)).collect(),
@@ -430,7 +512,7 @@ impl Syscfg {
 
     /// Have the pads with PA_EHS or PB_EHS set sink more.
     fn drive_strengths(&mut self, cx: &mut BusCx) {
-        for (bit, output) in iter::zip(EHS, &mut self.ehs) {
+        for (bit, output) in iter::zip(self.traits.ehs.0, &mut self.ehs) {
             let iocfg = self.filters[((reg::IOCFG - reg::ENS) / 4) as usize];
             output.set(if iocfg >> bit & 1 != 0 { Drive::High } else { Drive::Low }, cx);
         }
@@ -475,7 +557,8 @@ impl Syscfg {
     /// The place of the register at `offset`, from PA_ENS on, in `filters`.
     fn filter(&self, offset: u32) -> Result<usize, PeripheralFault> {
         let index = offset.checked_sub(reg::ENS).map(|offset| (offset / 4) as usize);
-        index.filter(|&index| index < self.filters.len()).ok_or(self.names.no_model(offset))
+        let exists = |&index: &usize| self.traits.filters.get(index).is_some_and(|&bits| bits != 0);
+        index.filter(exists).ok_or(self.names.no_model(offset))
     }
 
     fn register_write(
@@ -522,9 +605,8 @@ impl Syscfg {
             reg::CFGR4 if self.requests.len() > 1 => self.requests_write(1, value, cx)?,
             _ => {
                 let index = self.filter(offset)?;
-                let pulls_up = self.traits.has_iocfg && offset == reg::IOCFG;
-                let what = "the pull-ups for I2C on PF5 and PF6 (SYSCFG_IOCFG PF_PU_IIC)";
-                refuse(pulls_up && value & PF_PU_IIC != 0, what)?;
+                let (pull_ups, what) = self.traits.pull_ups;
+                refuse(offset == reg::IOCFG && value & pull_ups != 0, what)?;
                 let what = "a reserved bit of SYSCFG's registers for the pins, from PA_ENS on";
                 refuse(value & !self.traits.filters[index] != 0, what)?;
                 self.filters[index] = value;
@@ -829,6 +911,88 @@ mod tests {
         assert_eq!(lines(&mcu), [Some(5), None, Some(32)]);
         for value in [0x003F_3F21, 0x003F_3F3E, 0x3F3F_3F3F] {
             assert!(mcu.write(SYSCFG + reg::CFGR3, Size::Word, value).is_err(), "{value:#x}");
+        }
+    }
+
+    /// A PY32F032 with SYSCFG clocked: PY32F032 Reference Manual (Chinese) V0.3
+    /// section 8.7.16.
+    fn f032() -> Standalone {
+        let config = Config::new(crate::py32f032::device()).skip_start_up();
+        let mut mcu = Standalone::new(config).unwrap();
+        clock(&mut mcu);
+        mcu
+    }
+
+    /// PY32F032 Reference Manual (Chinese) V0.3 sections 10.1.1 to 10.1.9: the
+    /// registers after reset, and the bits that they have. PVDL and CLL stay.
+    #[test]
+    fn the_py32f032s_registers_have_the_manuals_bits() {
+        for (offset, reset, bits) in [
+            (0x04, 0, 0b101),
+            (0x10, 0, 0xFFFF),
+            (0x14, 0, 0xFFFF),
+            (0x18, 0, 0xFFFF),
+            (0x1C, 0, 0x4100_E000),
+            (0x20, 0, 0x600),
+            (0x2C, 2, 0xFF),
+        ] {
+            let mut mcu = f032();
+            assert_eq!(mcu.read(SYSCFG + offset, Size::Word), Ok(reset), "{offset:#x}");
+            mcu.write(SYSCFG + offset, Size::Word, bits).unwrap();
+            assert_eq!(mcu.read(SYSCFG + offset, Size::Word), Ok(bits), "{offset:#x}");
+            for bit in (0..32).filter(|bit| bits >> bit & 1 == 0) {
+                let written = mcu.write(SYSCFG + offset, Size::Word, 1 << bit);
+                assert!(written.is_err(), "{offset:#x} bit {bit}");
+            }
+        }
+        for offset in [0x0C, 0x24, 0x28, 0x30] {
+            assert!(f032().read(SYSCFG + offset, Size::Word).is_err(), "{offset:#x}");
+        }
+    }
+
+    /// PY32F032 Reference Manual (Chinese) V0.3 section 10.1.3: a field of 6
+    /// bits for each of the three channels, 0x3F after reset.
+    #[test]
+    fn the_py32f032s_dma_channels_have_no_request_after_reset() {
+        let lines = |mcu: &Standalone| mcu.chip.shared::<Shared>().dma.lines.clone();
+        let mut mcu = f032();
+        assert_eq!(mcu.read(SYSCFG + reg::CFGR3, Size::Word), Ok(0x003F_3F3F));
+        assert_eq!(lines(&mcu), [None; 3]);
+        mcu.write(SYSCFG + reg::CFGR3, Size::Word, 0x0030_3F07).unwrap();
+        assert_eq!(lines(&mcu), [Some(7), None, Some(0x30)]);
+        for value in [0x003F_3F01, 0x003F_3F3E, 0x3F3F_3F3F] {
+            assert!(mcu.write(SYSCFG + reg::CFGR3, Size::Word, value).is_err(), "{value:#x}");
+        }
+    }
+
+    /// PY32F032 Reference Manual (Chinese) V0.3 section 10.1.2: with PVDL set,
+    /// "PVDE is read only", and only a system reset clears it. The model takes
+    /// PVDT as locked too, as on the PY32F030.
+    // TODO: check on hardware whether PVDT is locked.
+    #[test]
+    fn pvdl_keeps_the_py32f032s_pvde() {
+        let mut mcu = f032();
+        mcu.write(PWR_CR2, Size::Word, 0b011 << 4 | 1).unwrap();
+        for value in [PVD_LOCK, 0] {
+            mcu.write(SYSCFG + reg::CFGR2, Size::Word, value).unwrap();
+            assert_eq!(mcu.read(SYSCFG + reg::CFGR2, Size::Word), Ok(PVD_LOCK));
+        }
+        mcu.write(PWR_CR2, Size::Word, 0).unwrap();
+        assert_eq!(mcu.read(PWR_CR2, Size::Word), Ok(0b011 << 4 | 1));
+    }
+
+    /// PY32F032 Reference Manual (Chinese) V0.3 sections 10.1.1 and 10.1.7:
+    /// what has no model is refused by name.
+    #[test]
+    fn what_of_the_py32f032_is_not_modelled_is_refused() {
+        for (offset, value, what) in [
+            (reg::CFGR1, GPIO_AHB_SEL, "GPIO_AHB_SEL"),
+            (reg::CFGR1, 1 << 2, "a reserved bit of SYSCFG_CFGR1"),
+            (reg::IOCFG, 1 << 25, "PB_PU_EIIC"),
+            (reg::IOCFG, 1 << 26, "PB_PU_EIIC"),
+        ] {
+            let fault = f032().write(SYSCFG + offset, Size::Word, value).unwrap_err().to_string();
+            assert!(fault.contains(what), "{fault}");
         }
     }
 

@@ -195,7 +195,7 @@ pub const F032_FAMILY: Family = Family {
     flash_limits: FlashLimits::new(&[&[24_000_000, 48_000_000, 72_000_000, 72_000_000]]),
     // Sections 4.7.6 and 9.3.1 of the same.
     modelled_options: &["IWDG_STOP", "SWD_MODE", "BOR_EN", "BOR_LEV", "BOOT_LOCK", "NBOOT1", "RDP"],
-    strengths: &[],
+    strengths: syscfg::f040::F032_STRENGTHS,
     factory: &rcc::F032_FACTORY,
     // Table 4-4 of the same has words for the ADC, its temperature sensor and
     // VREFBUF, which have no model.
@@ -478,10 +478,15 @@ fn f031_model(kind: &str) -> Option<Parts> {
 /// The same for the kinds that only the PY32F032 has.
 fn f032_model(kind: &str) -> Option<Parts> {
     Some(match kind {
+        "dbg_f032" => (dbg::f032_add, microsim_stm32::dbg::REGISTERS, &[]),
+        "dma_f032" => (dma::f032_add, dma::F032_REGISTERS, &[]),
+        "exti_f032" => (exti::f032_add, exti::F032_REGISTERS, &[]),
         "flash_f032" => (flash::f032::add, flash::f032::REGISTERS, &[]),
         "gpio_f032" => (gpio::f032_add, microsim_stm32::gpio::REGISTERS, &[]),
+        "lptim_f032" => (lptim::f032_add, lptim::REGISTERS, &[]),
         "pwr_f032" => (pwr::f032_add, pwr::F032_REGISTERS, &[]),
         "rcc_f032" => (rcc::f032_add, rcc::F032_REGISTERS, rcc::SIGNALS),
+        "syscfg_f032" => (syscfg::f040::f032_add, syscfg::f040::F032_REGISTERS, &[]),
         _ => return None,
     })
 }
