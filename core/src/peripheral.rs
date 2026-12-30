@@ -766,9 +766,13 @@ impl<'a> BusCx<'a> {
     /// Tell the peripheral with the register at `addr` something, as a power
     /// reduction register does that is about to stop its clock.
     ///
-    /// The chip does it once the access is over, with [`Peripheral::signal`],
-    /// and polls every peripheral. A gate that the same access closes with
-    /// [`BusCx::gate`] is still open then.
+    /// A peripheral may ask for it in an access, as it is polled, or as it is
+    /// itself told something. The chip does it once that is over, at the same
+    /// cycle, with [`Peripheral::signal`], and polls the peripheral after.
+    ///
+    /// After an access of the core's it polls every peripheral, and a gate that
+    /// the access closes with [`BusCx::gate`] is still open. From a poll, the
+    /// signalled peripheral may not defer an answer or halt the core.
     pub fn peripheral_signal(&mut self, addr: u32, signal: Signal) {
         self.signals.push((addr, signal));
     }

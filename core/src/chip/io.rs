@@ -504,6 +504,8 @@ impl Io {
                     }
                     cx.set_woken(woken[word] >> bit & 1 != 0);
                     self.poll_one(id, cx, watch);
+                    // Those that it signals are polled in the next round.
+                    self.signals_give(cx, |id| mark(&mut due, id));
                     // A poll can change what the peripherals share, as an
                     // access can.
                     if cx.shared_changed_take() {
@@ -874,6 +876,7 @@ impl Io {
                 if let Also::One(id) = also {
                     mark(due, id);
                 }
+                self.signals_give(cx, |id| mark(due, id));
                 if cx.shared_changed_take() {
                     mark_all(due, &self.polled_for_shared);
                 }
@@ -1001,14 +1004,31 @@ impl Io {
         for &reset in &resets {
             self.reset_one(reset, cx);
         }
-        let signals = cx.signals_take();
-        for &(addr, signal) in &signals {
-            let id = self.map.find(addr).expect("a peripheral that gets a signal has registers");
-            if let (Err(fault), _) = self.signal(id, signal, cx) {
-                self.fault.get_or_insert(fault);
+        let signalled = self.signals_give(cx, |_| ());
+        !resets.is_empty() || signalled
+    }
+
+    /// Give the signals that peripherals asked for, and those that the
+    /// signalled ask for in turn, in order. `each` is called with the
+    /// peripheral that gets one. Returns whether there were any.
+    fn signals_give(&mut self, cx: &mut BusCx, mut each: impl FnMut(PeripheralId)) -> bool {
+        let mut given = 0;
+        loop {
+            let signals = cx.signals_take();
+            if signals.is_empty() {
+                return given > 0;
+            }
+            given += signals.len();
+            assert!(given < MAX_SIGNALS, "peripherals keep signalling at cycle {}", cx.cycle);
+            for (addr, signal) in signals {
+                let id = self.map.find(addr);
+                let id = id.expect("a peripheral that gets a signal has registers");
+                if let (Err(fault), _) = self.signal(id, signal, cx) {
+                    self.fault.get_or_insert(fault);
+                }
+                each(id);
             }
         }
-        !resets.is_empty() || !signals.is_empty()
     }
 
     /// Forget the waits for an access that `gone` says are gone. The accesses
@@ -1087,7 +1107,6 @@ impl Io {
         assert_eq!(cx.halt_take(), 0, "only a register access or a signal halts the core");
         let resets = cx.peripheral_resets_take();
         assert!(resets.is_empty(), "only a register access resets a peripheral");
-        assert!(cx.signals_take().is_empty(), "only a register access signals a peripheral");
         assert!(!cx.deferred_take(), "only a register access is deferred");
         assert!(cx.answer_take().is_none(), "only a poll answers a deferred access");
         let answer = self.answer.take();
@@ -1392,3 +1411,7 @@ pub(super) struct Performed<R> {
 /// The most bus accesses that bus masters may ask for at one cycle. A real
 /// one spends cycles on each, so more is a mistake in a model.
 const MAX_ACCESSES: usize = 1000;
+
+/// The most signals that peripherals may give for one poll or access. More is
+/// a circle of peripherals that answer each other.
+const MAX_SIGNALS: usize = 1000;

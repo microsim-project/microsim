@@ -6,6 +6,8 @@ What changes for users of `microsim-core`.
 
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-loader` 0.3.0.
+- `BusCx::peripheral_signal` may be called from a poll and from
+  `Peripheral::signal`, not only from a register access.
 - Needs Rust 1.95 or later. It was 1.91.
 - Breaking: `MemoryRequest` has the new variant `ForbidCode`, with which a
   peripheral has the core's fetches from a memory fault.

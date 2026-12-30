@@ -41,6 +41,10 @@ struct Probe {
     asked: Mutex<Vec<(u32, u64)>>,
     /// Is not polled for a change of what the peripherals share.
     ignores_shared: bool,
+    /// Gives the peripheral with the register at this address signal 1 when it
+    /// is polled at `wake`, or when it is told `tells_on`.
+    tells: Option<u32>,
+    tells_on: Option<u32>,
 }
 
 const SHARE: u32 = 1;
@@ -83,7 +87,14 @@ impl Peripheral for Probe {
     /// Leaves its waits anew at each poll, as wait 0 for the cycle and
     /// wait 1 for the net.
     fn poll(&mut self, cx: &mut BusCx) {
+        let first = self.polls.last() != Some(&cx.cycle);
         self.polls.push(cx.cycle);
+        if let Some(addr) = self.tells
+            && self.wake == Some(cx.cycle)
+            && first
+        {
+            cx.peripheral_signal(addr, SIGNAL);
+        }
         let waker = || self.waker.clone().unwrap();
         if let Some(wake) = self.wake {
             cx.wait(WaitRequest::Cancel(0, WaitFor::Cycle(wake)));
@@ -126,8 +137,13 @@ impl Peripheral for Probe {
         }
     }
 
-    fn signal(&mut self, signal: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.signals.push(signal);
+        if let Some(addr) = self.tells
+            && self.tells_on == Some(signal.number)
+        {
+            cx.peripheral_signal(addr, Signal { number: 2, data: [0; 2] });
+        }
         match signal.number {
             0 => Err(PeripheralFault::Unmodelled { what: "signal 0" }),
             _ => Ok(()),
@@ -838,6 +854,73 @@ fn a_signal_from_another_peripheral_faults_by_the_name_of_the_one_that_refuses_i
     let fault = PeripheralFault::Unmodelled { what: "signal 0" };
     let fault = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault };
     assert_eq!(performed.fault, Some(fault));
+}
+
+/// Whichever of the two the chip polls first.
+#[test]
+fn a_poll_can_signal_another_peripheral() {
+    let teller = |tells| Probe { wake: Some(5), tells: Some(tells), ..Probe::default() };
+    let mut bench = Bench::new(teller(0x20), Probe::default());
+    bench.poll(5);
+    assert_eq!(bench.polls(), [[0, 5], [0, 5]]);
+    assert_eq!(bench.io.peripherals.typed::<Probe>(bench.ids[1]).signals, [SIGNAL]);
+
+    let mut bench = Bench::new(Probe::default(), teller(0x10));
+    bench.poll(5);
+    assert_eq!(bench.polls(), [[0, 5], [0, 5]]);
+    assert_eq!(bench.io.peripherals.typed::<Probe>(bench.ids[0]).signals, [SIGNAL]);
+}
+
+/// The answer comes at the same cycle.
+#[test]
+fn a_peripheral_that_is_signalled_can_signal_another() {
+    let first = Probe { wake: Some(5), tells: Some(0x20), ..Probe::default() };
+    let second = Probe { tells: Some(0x10), tells_on: Some(1), ..Probe::default() };
+    let mut bench = Bench::new(first, second);
+    bench.poll(5);
+    let answer = Signal { number: 2, data: [0; 2] };
+    assert_eq!(bench.io.peripherals.typed::<Probe>(bench.ids[0]).signals, [answer]);
+    assert_eq!(bench.polls(), [&[0, 5, 5][..], &[0, 5]]);
+}
+
+#[test]
+#[should_panic = "peripherals keep signalling at cycle 5"]
+fn peripherals_that_signal_each_other_for_ever_are_a_bug() {
+    let first = Probe { wake: Some(5), tells: Some(0x20), tells_on: Some(2), ..Probe::default() };
+    let second = Echo;
+    Bench::of(|_| (first, second)).poll(5);
+}
+
+/// A peripheral that answers any signal with signal 2 to 0x10.
+struct Echo;
+
+impl MemoryMapped for Echo {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+impl Peripheral for Echo {
+    fn poll(&mut self, _: &mut BusCx) {}
+
+    fn signal(&mut self, _: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        cx.peripheral_signal(0x10, Signal { number: 2, data: [0; 2] });
+        Ok(())
+    }
+}
+
+#[test]
+fn a_signal_from_a_poll_that_is_refused_faults_by_the_name_of_the_one_that_refuses_it() {
+    let first = Probe { wake: Some(5), tells: Some(0x20), ..Probe::default() };
+    let mut bench = Bench::of(|_| (first, Unmodelled));
+    let fault = bench.performing(5, |_, _| ((), Also::Nothing)).fault;
+    let refused = PeripheralFault::Unmodelled { what: "a signal from the core" };
+    let refused = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault: refused };
+    assert_eq!(fault, Some(refused));
 }
 
 /// A flag raised at one edge requests its interrupt from the next, and
