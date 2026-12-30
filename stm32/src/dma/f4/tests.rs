@@ -490,7 +490,8 @@ fn each_stream_has_its_flags_and_its_interrupt() {
 /// HTIF rises once half the data are at the destination: after the second of
 /// four words, and after the third of five.
 ///
-/// RM0383 rev 4 section 9.3.17. An odd number is the model's choice.
+/// RM0383 rev 4 section 9.3.17. It does not say when for an odd number: an
+/// STM32F411RET6 set HTIF after 2 of 3 items, 3 of 5 and 4 of 7.
 #[test]
 fn htif_rises_with_half_the_data_at_the_destination() {
     for (count, half) in [(1, 1), (4, 2), (5, 3)] {
@@ -712,19 +713,14 @@ fn a_request_moves_a_whole_peripheral_burst() {
 /// requests continue to be served".
 #[test]
 fn circular_mode_starts_the_block_again() {
-    for fifo in [0, DMDIS | 0b11] {
-        let mut b = Bench::new();
-        b.at(E).dma1().set(1, reg::FCR, fifo).point(1, TIM3 + CCR1, DESTINATION, 2);
-        b.dma1().enable(1, FROM_TIM3 | CIRC);
-        for (i, value) in (0..3).zip([1, 2, 3]) {
-            b.set(TIM3 + CCR1, value).request(E + 50 * (i + 1)).at(E + 50 * (i + 1) + 30);
-        }
-        // With the FIFO, the third word waits for its threshold.
-        let first = if fifo == 0 { 3 } else { 1 };
-        assert_eq!((b.get(DESTINATION), b.get(DESTINATION + 4)), (first, 2));
-        let mut dma = b.dma1();
-        assert_eq!((dma.ndt(1), dma.enabled(1), dma.flags(1)), (1, true, HTIF | TCIF));
+    let mut b = Bench::new();
+    b.at(E).dma1().point(1, TIM3 + CCR1, DESTINATION, 2).enable(1, FROM_TIM3 | CIRC);
+    for (i, value) in (0..3).zip([1, 2, 3]) {
+        b.set(TIM3 + CCR1, value).request(E + 50 * (i + 1)).at(E + 50 * (i + 1) + 30);
     }
+    assert_eq!((b.get(DESTINATION), b.get(DESTINATION + 4)), (3, 2));
+    let mut dma = b.dma1();
+    assert_eq!((dma.ndt(1), dma.enabled(1), dma.flags(1)), (1, true, HTIF | TCIF));
     let mut b = Bench::new();
     b.set(SOURCE, 1).set(SOURCE + 4, 2);
     b.at(E).dma1().point(1, TIM3 + CCR1, SOURCE, 2).enable(1, TO_TIM3 | CIRC);
@@ -751,6 +747,77 @@ fn double_buffer_mode_swaps_the_memory_addresses() {
     });
     assert_eq!(targets, [CT, 0, CT]);
     assert_eq!((b.get(DESTINATION), b.get(DESTINATION + 0x40)), (3, 2));
+}
+
+/// Towards a peripheral, CT changes as the last item of a block is read from
+/// memory, before it is sent, and TCIF rises once it is.
+///
+/// RM0383 rev 4 section 9.3.9 has the pointers swapped "at each end of
+/// transaction". These are the flags, DMA_SxNDTR and CT of an STM32F411RET6
+/// after each request, in direct mode and with blocks of two items, the flags
+/// cleared after each.
+#[test]
+fn ct_changes_as_the_last_item_is_read_from_memory() {
+    let mut b = Bench::new();
+    for (address, value) in [(0, 1), (4, 2), (0x40, 3), (0x44, 4)] {
+        b.set(SOURCE + address, value);
+    }
+    b.at(E).dma1().set(1, reg::M1AR, SOURCE + 0x40).point(1, TIM3 + CCR1, SOURCE, 2);
+    b.dma1().enable(1, TO_TIM3 | DBM);
+    for (i, expected) in (1..).zip([
+        (HTIF, 1, CT, 1),
+        (TCIF, 2, CT, 2),
+        (HTIF, 1, 0, 3),
+        (TCIF, 2, 0, 4),
+        (HTIF, 1, CT, 1),
+    ]) {
+        b.request(E + 50 * i).at(E + 50 * i + 30);
+        let sent = b.get(TIM3 + CCR1);
+        let mut dma = b.dma1();
+        let state = (dma.flags(1), dma.ndt(1), dma.get(1, reg::CR) & CT, sent);
+        assert_eq!(state, expected, "request {i}");
+        b.set(DMA1 + reg::LIFCR, FLAGS << 6);
+    }
+}
+
+/// In circular mode, a block that is not a multiple of the threshold is not
+/// flushed at its end. DMA_SxNDTR starts again, and TCIF rises once the FIFO
+/// has filled up with items of the next block and gone to memory.
+///
+/// RM0383 rev 4 sections 9.3.8 and 9.3.12 do not say. These are the flags,
+/// DMA_SxNDTR and FS of an STM32F411RET6 after each request, with blocks of six
+/// words and the full FIFO as the threshold.
+#[test]
+fn a_circular_block_goes_on_in_the_fifo_with_the_next() {
+    let mut b = Bench::new();
+    b.at(E).dma1().set(1, reg::FCR, DMDIS | 0b11).point(1, TIM3 + CCR1, DESTINATION, 6);
+    b.dma1().enable(1, FROM_TIM3 | CIRC);
+    let both = HTIF | TCIF;
+    for (i, expected) in (1..).zip([
+        (0, 5, 1),
+        (0, 4, 2),
+        (0, 3, 3),
+        (HTIF, 2, 4),
+        (HTIF, 1, 1),
+        (HTIF, 6, 2),
+        (HTIF, 5, 3),
+        (both, 4, 4),
+        (both, 3, 1),
+        (both, 2, 2),
+        (both, 1, 3),
+        (both, 6, 4),
+        (both, 5, 1),
+    ]) {
+        b.set(TIM3 + CCR1, i).request(E + 50 * u64::from(i)).at(E + 50 * u64::from(i) + 40);
+        let mut dma = b.dma1();
+        let status = (dma.get(1, reg::FCR) & FS) >> FS.trailing_zeros();
+        assert_eq!((dma.flags(1), dma.ndt(1), status), expected, "request {i}");
+    }
+    assert_eq!([0, 20].map(|at| b.get(DESTINATION + at)), [7, 12]);
+    // Clearing EN flushes what the FIFO holds.
+    b.dma1().set(1, reg::CR, 0);
+    b.at(E + 750);
+    assert_eq!([0, 4].map(|at| b.get(DESTINATION + at)), [13, 8]);
 }
 
 /// CT, written while EN is clear, picks the first of the two addresses.
@@ -844,21 +911,28 @@ fn a_stream_enabled_again_reloads_ndtr() {
     assert_eq!(b.dma2().ndt(0), 3);
 }
 
-/// Enabling a stream with a flag of its last transfer still set is a finding.
+/// Enabling a stream with a flag of its last transfer still set is a finding,
+/// and does not start it.
 ///
 /// RM0383 rev 4 section 9.5.5, EN: "Before setting EN bit to '1' to start a new
 /// transfer, the event flags corresponding to the stream in DMA_LISR or
-/// DMA_HISR register must be cleared."
+/// DMA_HISR register must be cleared." On an STM32F411RET6, EN reads 0 after
+/// that, and nothing moves.
 #[test]
-fn enabling_a_stream_with_its_flags_set_is_a_finding() {
+fn a_stream_with_its_flags_set_does_not_start_which_is_a_finding() {
     let mut b = Bench::new();
     b.mcu.sim.allow(FindingKind::Busy);
     b.at(E).dma2().point(0, SOURCE, DESTINATION, 1).enable(0, WORDS);
     b.at(E + 50);
     assert_eq!(b.findings(), []);
-    b.dma2().enable(0, WORDS);
+    b.dma2().set(0, reg::NDTR, 1).enable(0, WORDS);
+    let mut dma = b.dma2();
+    assert_eq!((dma.enabled(0), dma.ndt(0), dma.flags(0)), (false, 1, HTIF | TCIF));
     b.at(E + 100);
-    assert_eq!(b.findings(), [FindingKind::Busy]);
+    assert_eq!((b.findings(), b.dma2().ndt(0)), (vec![FindingKind::Busy], 1));
+    b.set(DMA2 + reg::LIFCR, FLAGS).dma2().enable(0, WORDS);
+    b.at(E + 150);
+    assert_eq!((b.findings().len(), b.dma2().ndt(0)), (1, 0));
 }
 
 /// DMA2 writing to GPIO while another stream serves a peripheral on APB2 is a

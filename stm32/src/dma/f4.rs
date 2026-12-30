@@ -24,10 +24,16 @@
 //!
 //! DMA_SxNDTR counts the items at the peripheral port. HTIF rises once half
 //! the data are at their destination, and TCIF when all are, which clears EN
-//! unless CIRC or DBM is set. DBM swaps DMA_SxM0AR and DMA_SxM1AR then, and
-//! CT tells which is in use. Clearing EN lets the access under way end and what
-//! came from a peripheral go to memory. EN reads 1 until then, and TCIF
-//! rises (section 9.3.14).
+//! unless CIRC or DBM is set. Then each port goes on to the next block as it is
+//! done with its own accesses of the last, as on an STM32F411RET6: DMA_SxNDTR
+//! starts again with the peripheral port, and a block that is not a multiple of
+//! the threshold is not flushed at its end, but goes to memory with what
+//! follows it. DBM swaps DMA_SxM0AR and DMA_SxM1AR as the memory port goes on,
+//! and CT tells which is in use. Towards a peripheral, that is before the last
+//! item is sent.
+//!
+//! Clearing EN lets the access under way end and what came from a peripheral go
+//! to memory. EN reads 1 until then, and TCIF rises (section 9.3.14).
 //!
 //! FEIF rises when a peripheral requests and the FIFO has nothing for it, or no
 //! room, and the request then waits. A peripheral that requests before the
@@ -43,17 +49,12 @@
 //! may be arbitrated in the last cycle of an access (figure 16).
 // TODO: measure on hardware, as neither manual settles it: at which of an
 // access's cycles it takes effect (the model: the third, after the address),
-// at which item HTIF rises when the number of items is odd (the model: once
-// half or more are done), how a block in circular mode ends that is not a
-// multiple of the threshold (the model: as one in normal mode, with what the
-// FIFO has), whether either port goes on to the next block before the other is
-// done with the last (the model: no), and how many bytes a FIFO holds in direct
-// mode (the model: all 16).
+// and how many bytes a FIFO holds in direct mode (the model: all 16).
 //!
-//! Enabling a stream with its flags still set is a finding, as section 9.3.17
-//! has them cleared first. So is DMA2 writing to GPIO while another of its
-//! streams serves a peripheral on APB2, which may repeat the write (ES0287 rev
-//! 6 section 2.2.11).
+//! A stream does not start while its flags are set, which section 9.3.17 has
+//! cleared first: EN stays 0, as on an STM32F411RET6, and it is a finding. So
+//! is DMA2 writing to GPIO while another of its streams serves a peripheral on
+//! APB2, which may repeat the write (ES0287 rev 6 section 2.2.11).
 //!
 //! RCC may stop the DMA's clock. With a stream at work that is a finding, and
 //! the DMA goes on where it was when the clock is back.
@@ -627,11 +628,15 @@ impl Stream {
         })
     }
 
-    /// Start a block, from the addresses in the registers.
-    fn block_start(&mut self) {
+    /// Start a block at the peripheral port.
+    fn peripheral_start(&mut self) {
         self.left = self.programmed;
-        self.memory_left = self.block();
         self.pa = self.par;
+    }
+
+    /// Start a block at the memory port, from the address that CT picks.
+    fn memory_start(&mut self) {
+        self.memory_left = self.block();
         self.ma = self.mar[usize::from(self.cr & (DBM | CT) == DBM | CT)];
     }
 
@@ -862,21 +867,28 @@ impl Regs {
             }
             // Section 9.3.13: towards a peripheral, a transfer is complete as
             // DMA_SxNDTR reaches zero, and otherwise once the memory has all.
-            let over = stream.left == 0 && (stream.to_peripheral() || stream.memory_left == 0);
+            let [sent, stored] = [stream.left == 0, stream.memory_left == 0];
+            let over = if stream.to_peripheral() { sent } else { stored };
             if over && stream.programmed != 0 {
                 stream.raise(TCIF, cycle);
-                stream.moving = false;
-                if stream.circular() && !stream.stopping {
+            }
+            if stream.circular() && stream.programmed != 0 {
+                // Each port goes on by itself.
+                if stored {
                     // Section 9.3.9: "at each end of transaction, the memory
                     // pointers are swapped".
                     if stream.cr & DBM != 0 {
                         stream.cr ^= CT;
                     }
-                    stream.block_start();
-                } else {
-                    stream.cr &= !EN;
-                    stream.stopping = false;
+                    stream.memory_start();
                 }
+                if sent && !stream.stopping {
+                    stream.peripheral_start();
+                }
+            } else if over && stream.programmed != 0 {
+                stream.moving = false;
+                stream.cr &= !EN;
+                stream.stopping = false;
                 continue;
             }
             let at_work = self.ports.iter().any(|port| port.serves(x, cycle));
@@ -1295,6 +1307,7 @@ impl Regs {
             // cleared before the stream can be re-enabled."
             let by = "a DMA stream enabled with its flags in DMA_LISR or DMA_HISR set";
             cx.report(Finding::busy(cx.time(), by));
+            return Ok(());
         }
         stream.lines = lines;
         stream.cr |= EN;
@@ -1302,7 +1315,8 @@ impl Regs {
         stream.moving = false;
         stream.starved = false;
         stream.clashed = false;
-        stream.block_start();
+        stream.peripheral_start();
+        stream.memory_start();
         Ok(())
     }
 

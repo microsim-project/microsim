@@ -112,6 +112,11 @@ What changes for users of `microsim-stm32`.
   write to the flash while BSY is set waits, and one write can select an erase
   or change an option and start it, all of which were faults. Erases go by nWRP
   in FLASH_OPTCR, and programming by the option bytes.
+- STM32F411: the DMAs behave as measured on a chip. A stream that is enabled
+  with its flags set does not start, which is still a finding. In circular and
+  double-buffer mode each port goes on to the next block by itself: CT changes
+  as the last item is read from memory, and a block that is not a multiple of
+  the FIFO's threshold is not flushed at its end.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.
