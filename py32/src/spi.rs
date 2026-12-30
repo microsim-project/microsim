@@ -46,6 +46,20 @@ pub const F031_REGISTERS: &[ModelledRegister] = &[
 /// Bits 10:8 are reserved, and set after reset.
 const F031_CR2_RESET: u32 = 0b111 << 8;
 
+/// Those of the PY32F032: its reference manual (Chinese) V0.3 section 30.5.
+/// SPI2 has no I2S mode, so SPI_I2SPR of that one reads as 0.
+pub const F032_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(TXE) },
+    ModelledRegister { name: "DR", offset: reg::DR, reset: Some(0) },
+    ModelledRegister { name: "CRCPR", offset: reg::CRCPR, reset: Some(7) },
+    ModelledRegister { name: "RXCRC", offset: reg::RXCRCR, reset: Some(0) },
+    ModelledRegister { name: "TXCRC", offset: reg::TXCRCR, reset: Some(0) },
+    ModelledRegister { name: "I2SCFGR", offset: reg::I2SCFGR, reset: Some(0) },
+    ModelledRegister { name: "I2SPR", offset: reg::I2SPR, reset: Some(2) },
+];
+
 /// Add an SPI interface, with its SCK, MOSI, MISO and NSS signals.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(&F030, Apb::One, description, cx);
@@ -66,6 +80,12 @@ pub(crate) fn f002b_c_add(description: &PeripheralDescription, cx: &mut Context)
 /// Add one of the PY32F031's SPI interfaces.
 pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let traits = if description.name == "SPI1" { &F031_SPI1 } else { &F031_SPI2 };
+    add_with(traits, Apb::One, description, cx);
+}
+
+/// Add one of the PY32F032's SPI interfaces.
+pub fn f032_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    let traits = if description.name == "SPI1" { &F032_SPI1 } else { &F032_SPI2 };
     add_with(traits, Apb::One, description, cx);
 }
 
@@ -162,6 +182,28 @@ const F031_SPI1: Traits = Traits {
 /// on it all the same.
 const F031_SPI2: Traits =
     Traits { has_crc: false, has_i2s: false, null_registers: true, ..F031_SPI1 };
+
+/// The PY32F032's SPI1. PY32F032 Datasheet V0.11 table 5-41 has the limits: 36
+/// MHz for a controller, and 24 MHz for a target with PCLK at 48 MHz or more,
+/// so half of PCLK. It releases MISO after "2.5*Tpclk", which the model rounds
+/// up. A target's CK of 64 times fS is as fast as the PY32F031's.
+const F032_SPI1: Traits = Traits {
+    // FRF, bit 15, is refused by name.
+    cr2_reserved: 0x7F << 8 | 1 << 3,
+    fastest: |_| 36_000_000,
+    target_fastest: Some(|_| 24_000_000),
+    target_limit: (2, true),
+    miso_release: 3,
+    i2s_target_fastest: 12_288_000,
+    request: Some(dma::f032_request_number),
+    ..F040_E
+};
+/// The PY32F032's SPI2. PY32F032 Reference Manual (Chinese) V0.3 chapter 30 has
+/// both I2S mode and the CRC on SPI1, and says of SPI2 only that it does not
+/// support I2S mode, where the PY32F031's manual denies it the CRC too. So the
+/// model has the CRC on it.
+// TODO: check on hardware.
+const F032_SPI2: Traits = Traits { has_i2s: false, null_registers: true, ..F032_SPI1 };
 
 #[cfg(test)]
 mod tests;

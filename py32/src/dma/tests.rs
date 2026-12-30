@@ -682,6 +682,11 @@ fn the_py32f032s_requests_are_those_of_its_syscfg_cfgr3() {
         assert_eq!(f032_request(number), expected, "{number:#x}");
     }
     assert_eq!(f032_request(0x3F), Ok(None));
+    for (number, (peripheral, request)) in
+        [(4, ("SPI1", "TX")), (0x10, ("I2C1", "TX")), (0x18, ("TIM1", "TRGI"))]
+    {
+        assert_eq!(f032_request_number(peripheral, request), number);
+    }
 }
 
 /// PY32F032 Reference Manual (Chinese) V0.3 section 11.4.3, TRANST, bit 7: with

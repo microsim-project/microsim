@@ -486,6 +486,7 @@ fn f032_model(kind: &str) -> Option<Parts> {
         "lptim_f032" => (lptim::f032_add, lptim::REGISTERS, &[]),
         "pwr_f032" => (pwr::f032_add, pwr::F032_REGISTERS, &[]),
         "rcc_f032" => (rcc::f032_add, rcc::F032_REGISTERS, rcc::SIGNALS),
+        "spi_f032" => (spi::f032_add, spi::F032_REGISTERS, spi::SIGNALS),
         "syscfg_f032" => (syscfg::f040::f032_add, syscfg::f040::F032_REGISTERS, &[]),
         "tim14_f032" => (f032::tim14_add, f032::TIM14_REGISTERS, timer::TIM14_SIGNALS),
         "tim16_f032" => (f032::tim16_add, f032::TIM16_REGISTERS, timer::TIM16_SIGNALS),
