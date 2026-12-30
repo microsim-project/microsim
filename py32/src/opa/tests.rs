@@ -487,3 +487,5 @@ fn an_output_of_the_py32f07x_moves_at_8_volts_a_microsecond() {
         assert_eq!(b.volts_of(out).is_some_and(|volts| volts > 2.4), there);
     }
 }
+
+mod f032;

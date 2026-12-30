@@ -502,6 +502,8 @@ fn f032_model(kind: &str) -> Option<Parts> {
         "i2c_f032" => (i2c::f032_add, i2c::F032_REGISTERS, i2c::SIGNALS),
         "lptim_f032" => (lptim::f032_add, lptim::REGISTERS, &[]),
         "pwr_f032" => (pwr::f032_add, pwr::F032_REGISTERS, &[]),
+        "opa_f032" => (opa::f032_add, opa::F032_REGISTERS[0], &[]),
+        "opa2_f032" => (opa::f032_add, opa::F032_REGISTERS[1], &[]),
         "rcc_f032" => (rcc::f032_add, rcc::F032_REGISTERS, rcc::SIGNALS),
         "spi_f032" => (spi::f032_add, spi::F032_REGISTERS, spi::SIGNALS),
         "syscfg_f032" => (syscfg::f040::f032_add, syscfg::f040::F032_REGISTERS, &[]),
