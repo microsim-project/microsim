@@ -5,8 +5,10 @@ use microsim_core::{Finding, FindingKind};
 
 use crate::Voltages;
 
+pub mod adc1;
 pub mod adc4;
 pub mod f4;
+pub(crate) mod u5;
 
 /// The parameter `symbol`, in volts.
 fn volts(voltages: &Voltages, symbol: &str) -> f64 {

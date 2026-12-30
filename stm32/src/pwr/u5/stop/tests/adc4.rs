@@ -62,17 +62,6 @@ fn armed(kernel: u32, cfgr1: u32) -> Bench {
     b
 }
 
-fn undefined(what: &'static str) -> Fault {
-    let Err(Fault::Component { component, .. }) = refusal_of::<()>("ADC4", what) else {
-        unreachable!("it is one of a component")
-    };
-    let fault = PeripheralFault::Undefined { what };
-    Fault::Component {
-        component,
-        fault: ComponentFault::Peripheral { peripheral: "ADC4".into(), fault },
-    }
-}
-
 /// Section 34.4.24: "the ADC wakes up on trigger event", and the LPDMA takes
 /// its results without waking the chip before the last.
 #[test]
@@ -175,9 +164,9 @@ fn a_conversion_in_stop_mode_needs_the_autonomous_mode() {
     let mut b = converting(HSI16, BY_LPTIM1, AUTOFF);
     b.set(ADC + reg::CR, ADVREGEN | ADEN | ADSTART);
     let what = "Stop mode with ADSTART set in ADC4_CR, not in the autonomous mode";
-    assert_eq!(b.sleep(1), Err(undefined(what)));
+    assert_eq!(b.sleep(1), Err(undefined("ADC4", what)));
     let what = "Stop mode with ADC4 to convert there, not on the HSI16 or MSIK";
-    assert_eq!(armed(0, 0).sleep(1), Err(undefined(what)));
+    assert_eq!(armed(0, 0).sleep(1), Err(undefined("ADC4", what)));
     let mut b = armed(HSI16, 0);
     b.modify(RCC + rcc::SRDAMR, ADC4AMEN, 0);
     let what = "Stop mode with ADC4 to convert there and its ADC4AMEN bit clear";
@@ -185,7 +174,7 @@ fn a_conversion_in_stop_mode_needs_the_autonomous_mode() {
     let what = "a start of ADC4 by software in the autonomous mode (AUTOFF, DPD)";
     let mut b = converting(HSI16, 0, AUTOFF | DPD);
     let write = b.mcu.write(ADC + reg::CR, Size::Word, ADVREGEN | ADEN | ADSTART);
-    assert_eq!(write, Err(undefined(what)));
+    assert_eq!(write, Err(undefined("ADC4", what)));
 }
 
 /// An ADC that is enabled but converts nothing keeps its registers, and Stop 3
@@ -203,7 +192,7 @@ fn an_idle_adc_lets_the_chip_stop() {
     let mut b = converting(0, 0, 0);
     b.set(LPTIM1 + 0x10, 0);
     let what = "Stop 3 mode with ADC4 enabled, in which it has no function";
-    assert_eq!(b.sleep(3), Err(undefined(what)));
+    assert_eq!(b.sleep(3), Err(undefined("ADC4", what)));
     let mut b = converting(0, BY_LPTIM1, 0);
     b.set(LPTIM1 + 0x10, 0).set(ADC + reg::CR, ADVREGEN | 1 << 1);
     b.set(ADC + reg::CR, ADVREGEN | ADCAL);

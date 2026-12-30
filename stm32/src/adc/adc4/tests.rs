@@ -4,45 +4,29 @@
 //! The chip is on 3.3 V, and typical. HCLK is 4 MHz and clocks the ADC, so a
 //! cycle of either is 250 ns, unless a test says otherwise.
 
-use std::collections::BTreeMap;
-
-use microsim_core::sim::net::SourceId;
-use microsim_core::{ComponentFault, Fault};
+use microsim_core::FindingKind;
+use microsim_core::sim::net::Level;
 use microsim_loader::{EM_ARM, elf_parse};
 
+use super::super::u5::NO_CLOCK;
+use super::super::u5::tests::*;
 use super::*;
 use crate::rcc::u5::kernels::tests::hsi16_start;
-use crate::rcc::u5::tests::{SPIN, chip, of, pass};
-use crate::stm32u545::{Standalone, device};
-use crate::{Config, Param};
+use crate::rcc::u5::tests::{SPIN, chip, of, one_wait_state};
+use crate::stm32u545::Standalone;
 
+mod concurrent;
 mod dma;
 mod inside;
 mod watchdog;
 
 const ADC: u32 = 0x4602_1000;
-const PWR_SVMCR: u32 = 0x4602_0810;
-const ASV: u32 = 1 << 30;
-const SYSCFG_CFGR1: u32 = 0x4600_0404;
-/// ANASWVDD and BOOSTEN in SYSCFG_CFGR1.
-const ON_VDD: u32 = 1 << 9;
-const BOOSTER: u32 = 1 << 8;
-const RCC_CR: u32 = 0x4602_0C00;
 const AHB3RSTR: u32 = 0x4602_0C6C;
-const AHB1ENR: u32 = 0x4602_0C88;
-const AHB2ENR1: u32 = 0x4602_0C8C;
-const AHB3ENR: u32 = 0x4602_0C94;
-const APB1ENR1: u32 = 0x4602_0C9C;
-const APB2ENR: u32 = 0x4602_0CA4;
-const APB3ENR: u32 = 0x4602_0CA8;
-const CCIPR3: u32 = 0x4602_0CE8;
 /// ADC4EN in RCC_AHB3ENR, and ADC4RST in RCC_AHB3RSTR.
 const ADC4EN: u32 = 1 << 5;
-const TIM6: u32 = 0x4000_1000;
 /// ADC4 in table 186.
 const IRQ: u32 = 113;
 
-const VDDA: f64 = 3.3;
 /// EXTEN for rising edges, and EXTSEL for TRGO of TIM6: tables 329 and 331.
 const RISING: u32 = 0b01 << 10;
 const FALLING: u32 = 0b10 << 10;
@@ -50,27 +34,16 @@ const BY_TIM6: u32 = RISING | 4 << 6;
 /// A period of the clock.
 const CYCLE: Time = Time::from_ns(250);
 
-struct Bench {
-    mcu: Standalone,
-    sources: BTreeMap<String, SourceId>,
-}
-
-/// A typical chip.
-fn config() -> Config {
-    Config::new(device()).params(Param::Typical).skip_start_up()
-}
+type Bench = super::super::u5::tests::Bench<ADC>;
 
 fn bench() -> Bench {
     bench_of(chip())
 }
 
-/// The chip with what the ADC needs: its clock, VDDA in use, and its analog
-/// switches on VDD.
-fn bench_of(mut mcu: Standalone) -> Bench {
-    mcu.volts_set(VDDA);
-    let mut b = Bench { mcu, sources: BTreeMap::new() };
-    b.or(AHB3ENR, ADC4EN | 1 << 2).or(APB3ENR, 1 << 1).us(1);
-    b.put(PWR_SVMCR, ASV).put(SYSCFG_CFGR1, ON_VDD).us(1);
+/// The chip with what the ADC needs.
+fn bench_of(mcu: Standalone) -> Bench {
+    let mut b = Bench::of(mcu);
+    b.or(AHB3ENR, ADC4EN).us(1);
     b
 }
 
@@ -82,52 +55,10 @@ fn ready() -> Bench {
 }
 
 impl Bench {
-    #[track_caller]
-    fn put(&mut self, address: u32, value: u32) -> &mut Self {
-        self.mcu.write(address, Size::Word, value).unwrap();
-        self
-    }
-
-    #[track_caller]
-    fn or(&mut self, address: u32, bits: u32) -> &mut Self {
-        let value = self.mcu.read(address, Size::Word).unwrap();
-        self.put(address, value | bits)
-    }
-
-    /// Write a register of the ADC, and read one.
-    #[track_caller]
-    fn set(&mut self, register: u32, value: u32) -> &mut Self {
-        self.put(ADC + register, value)
-    }
-
-    #[track_caller]
-    fn get(&mut self, register: u32) -> u32 {
-        self.mcu.read(ADC + register, Size::Word).unwrap()
-    }
-
     /// Give a command in ADC_CR.
     #[track_caller]
     fn command(&mut self, bit: u32) -> &mut Self {
         self.set(reg::CR, ADVREGEN | bit)
-    }
-
-    #[track_caller]
-    fn after(&mut self, time: Time) -> &mut Self {
-        pass(&mut self.mcu, time);
-        self
-    }
-
-    #[track_caller]
-    fn us(&mut self, time: u64) -> &mut Self {
-        self.after(Time::from_us(time))
-    }
-
-    /// Go on by cycles of HCLK.
-    #[track_caller]
-    fn cycles(&mut self, cycles: u64) -> &mut Self {
-        let end = self.mcu.time_of_cycle(self.mcu.cycles() + cycles);
-        self.mcu.advance_to(end).unwrap();
-        self
     }
 
     /// The steps of sections 34.4.3 to 34.4.5.
@@ -140,19 +71,6 @@ impl Bench {
     #[track_caller]
     fn on(&mut self) -> &mut Self {
         self.calibrated().command(ADEN).us(10).set(reg::ISR, FLAGS)
-    }
-
-    /// Put `pin` at `volts` now.
-    fn volts(&mut self, pin: &str, volts: f64) -> &mut Self {
-        if let Some(&source) = self.sources.get(pin) {
-            let now = self.mcu.sim.now();
-            self.mcu.nets_mut().source_set(source, volts, now);
-        } else {
-            let (net, gnd) = (self.mcu.pad(pin).unwrap(), self.mcu.rails.gnd);
-            let source = self.mcu.sim.source_add(net, gnd, volts);
-            self.sources.insert(pin.into(), source);
-        }
-        self
     }
 
     /// PC0 to PC3, channels 1 to 4, at 1/16 to 4/16 of VDDA: 0x100 to 0x400.
@@ -188,63 +106,9 @@ impl Bench {
         self.mcu.chip.io.interrupts(cycle).contains(IRQ)
     }
 
-    /// What a write of a register is refused with.
-    #[track_caller]
-    fn refused(&mut self, register: u32, value: u32) -> &'static str {
-        what(self.mcu.write(ADC + register, Size::Word, value).unwrap_err())
-    }
-
-    /// What the run stops at within the next `time`.
-    #[track_caller]
-    fn fault(&mut self, time: Time) -> &'static str {
-        let until = self.mcu.sim.now() + time;
-        what(self.mcu.advance_to(until).unwrap_err())
-    }
-
-    /// Have an update of TIM6 every `period` cycles as its TRGO.
-    fn tim6(&mut self, period: u32) -> &mut Self {
-        // TIM6_CR2's MMS, and TIM6_ARR.
-        self.or(APB1ENR1, 1 << 4).us(1).put(TIM6 + 4, 0b010 << 4).put(TIM6 + 0x2C, period - 1)
-    }
-
-    /// Start TIM6.
-    fn run(&mut self) -> &mut Self {
-        self.put(TIM6, 1)
-    }
-
-    /// The times at which `signal` went to `level`.
-    fn went(&self, signal: &str, level: Level) -> Vec<Time> {
-        let net = self.mcu.nets().find(signal).unwrap();
-        let history = self.mcu.nets().history(net).iter();
-        history.filter(|(_, now)| *now == level).map(|&(time, _)| time).collect()
-    }
-
-    fn rises(&self, signal: &str) -> Vec<Time> {
-        self.went(signal, Level::High)
-    }
-
-    fn kinds(&self) -> Vec<FindingKind> {
-        self.mcu.sim.findings().iter().map(|finding| finding.kind).collect()
-    }
-
-    fn allow(&mut self, kind: FindingKind) -> &mut Self {
-        self.mcu.sim.allow(kind);
-        self
-    }
-
     /// The time from TRGO of TIM6 to the DMA request for the result.
     fn latency(&self) -> Time {
         self.rises("ADC4_DMA")[0] - self.rises("TIM6_TRGO")[0]
-    }
-}
-
-fn what(fault: Fault) -> &'static str {
-    match fault {
-        Fault::Component { fault: ComponentFault::Peripheral { fault, .. }, .. } => match fault {
-            PeripheralFault::Undefined { what } | PeripheralFault::Unmodelled { what } => what,
-            fault => panic!("{fault:?}"),
-        },
-        fault => panic!("{fault:?}"),
     }
 }
 
@@ -921,7 +785,7 @@ fn a_pin_has_to_be_analog_and_have_a_voltage() {
     let mut b = ready();
     // PC0 as an input.
     b.or(AHB2ENR1, 1 << 2).put(0x4202_0800, 0xFFFF_FFFC).four().set(reg::CHSELR, 0b10);
-    let what = "an ADC4 channel on a pin that is not in analog mode";
+    let what = "an ADC channel on a pin that is not in analog mode";
     assert_eq!(b.command(ADSTART).fault(Time::from_us(5)), what);
     let mut b = ready();
     b.allow(FindingKind::FloatingInput).allow(FindingKind::UndefinedRegister);
@@ -935,20 +799,16 @@ fn a_pin_has_to_be_analog_and_have_a_voltage() {
 fn the_adc_needs_vdda() {
     let mut b = bench();
     b.command(0).us(30).put(PWR_SVMCR, 0);
-    let what = "ADC4 on with VDDA isolated (ASV in PWR_SVMCR clear)";
+    let what = "an ADC on with VDDA isolated (ASV in PWR_SVMCR clear)";
     assert_eq!(b.refused(reg::CR, ADVREGEN | ADCAL), what);
     for (volts, is_refused) in [(1.6, true), (1.63, false)] {
         let mut b = bench_with_vdda(volts);
         let write = b.mcu.write(ADC + reg::CR, Size::Word, ADVREGEN | ADCAL);
-        assert_eq!(write.map_err(what_of).err(), is_refused.then_some(LOW));
+        assert_eq!(write.map_err(self::what).err(), is_refused.then_some(LOW));
     }
 }
 
-const LOW: &str = "ADC4 on with VDDA below 1.62 V";
-
-fn what_of(fault: Fault) -> &'static str {
-    what(fault)
-}
+const LOW: &str = "an ADC on with VDDA below 1.62 V";
 
 /// The bench with the regulator on, and VDDA at `volts` on its own.
 fn bench_with_vdda(volts: f64) -> Bench {
@@ -1019,14 +879,14 @@ fn a_kernel_clock_of_its_own_clocks_the_adc() {
         let latency = b.latency();
         assert!(latency >= period * 36, "{latency:?}");
         assert!(latency <= period * 37 + CYCLE, "{latency:?}");
-        let changed = "a change of a clock of the ADC or DAC in RCC_CCIPR3 while it is in use";
+        let changed = "a change of a clock of the ADCs or the DAC in RCC_CCIPR3 while it is in use";
         assert_eq!(what(b.mcu.write(CCIPR3, Size::Word, 0).unwrap_err()), changed);
     }
 }
 
 #[test]
 fn a_kernel_clock_that_is_off_or_has_no_model_is_refused() {
-    let others = "SYSCLK, PLL2 or the HSE as ADC4's kernel clock (ADCDACSEL)";
+    let others = "SYSCLK, PLL2 or the HSE as the ADCs' kernel clock (ADCDACSEL)";
     for (adcdacsel, expected) in [(0b100, NO_CLOCK), (0b001, others), (0b010, others)] {
         let mut b = bench();
         b.or(CCIPR3, adcdacsel << 12).command(0).us(30);

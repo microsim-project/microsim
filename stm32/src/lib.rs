@@ -230,6 +230,8 @@ pub struct Shared {
     /// The pin of the clock output LSCO, if the part's package has it.
     pub lsco: Option<LscoPin>,
     pub dma: dmamux::Routes,
+    /// ADC1's sampling phases on the U5: it tells ADC4.
+    pub adc1_samplings: adc::u5::Samplings,
     /// The port of each of EXTI's lines on a pin, if there is one for the value
     /// in EXTI_EXTICRx.
     pub exti_ports: [Option<char>; 16],
@@ -418,6 +420,7 @@ impl Shared {
             hse_input: None,
             lsco: None,
             dma: dmamux::Routes::default(),
+            adc1_samplings: adc::u5::Samplings::default(),
             exti_ports: [Some('A'); 16],
             exti_triggers: BTreeMap::new(),
             rtc: rcc::RtcDomain::default(),

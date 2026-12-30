@@ -159,6 +159,12 @@ What changes for users of `microsim-stm32`.
   autonomous mode it converts in Stop 0 to Stop 2. Its watchdogs are ETR of TIM1
   and TIM8 and triggers of the DMAs. As internal tampers 7, 12 and 13, which
   erase SRAM2, they are a fault when enabled.
+- STM32U545: ADC1, the 14-bit ADC, with its regulator, calibration and its
+  factors, the regular and the injected group with their triggers, differential
+  channels, the FIFO, offsets, gain, oversampler, DMA requests and watchdogs,
+  which are ETR of TIM1, TIM3 and TIM8 and a trigger of the GPDMA. A sampling of
+  ADC1 holds ADC4 with VREFPROT, and without 0 in the prescalers of both is a
+  finding, by the errata sheet.
 - STM32U545: the system memory has TS_CAL1, TS_CAL2 and VREFINT_CAL.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises

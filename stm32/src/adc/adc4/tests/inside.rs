@@ -33,11 +33,11 @@ fn channel_13_is_the_temperature_sensor() {
         assert_eq!(b.converted(1), [code_of(volts)], "{celsius}");
     }
     let mut b = sampling(VSENSE, VSENSESEL, 131.0);
-    let what = "ADC4's temperature sensor outside -40 to 130 degrees C";
+    let what = "the ADCs' temperature sensor outside -40 to 130 degrees C";
     assert_eq!(b.command(ADSTART).fault(Time::from_us(30)), what);
     let mut b = ready();
     b.set(reg::CCR, VSENSESEL).set(reg::SMPR, 6).set(reg::CHSELR, 1 << 13).us(11);
-    let what = "ADC4's temperature sensor without a temperature for it to measure \
+    let what = "the ADCs' temperature sensor without a temperature for it to measure \
                 (Config::temperature, or the Die of a part built by name)";
     assert_eq!(b.command(ADSTART).fault(Time::from_us(30)), what);
 }
@@ -77,9 +77,9 @@ fn channel_21_is_an_output_of_the_dac() {
 #[test]
 fn a_channel_inside_has_to_be_switched_on() {
     for (channel, ccr, what) in [
-        (0, VSENSESEL | VBATEN, "a conversion of VREFINT with VREFEN in ADC4_CCR clear"),
-        (13, VREFEN | VBATEN, "a conversion of VSENSE with VSENSESEL in ADC4_CCR clear"),
-        (14, VREFEN | VSENSESEL, "a conversion of VBAT with VBATEN in ADC4_CCR clear"),
+        (0, VSENSESEL | VBATEN, "a conversion of VREFINT with VREFEN in the ADC's CCR clear"),
+        (13, VREFEN | VBATEN, "a conversion of VSENSE with VSENSESEL in the ADC's CCR clear"),
+        (14, VREFEN | VSENSESEL, "a conversion of VBAT with VBATEN in the ADC's CCR clear"),
     ] {
         let mut b = sampling(channel, ccr, 30.0);
         assert_eq!(b.refused(reg::CR, ADVREGEN | ADSTART), what);

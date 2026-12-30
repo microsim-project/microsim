@@ -2,10 +2,11 @@
 # 33.7.
 #
 # The registers, their offsets and their reset values are taken by script from
-# the manual, and unchecked until a model uses them.
+# the manual. CSR, CDR and CDR2 are of dual mode, and unchecked until a model uses
+# them.
 
 [register]
 CSR = { offset = 0x00, reset = 0x0000_0000 }
-CCR = { offset = 0x08, reset = 0x0000_0000 }
+CCR = { offset = 0x08, reset = 0x0000_0000, checked = true }
 CDR = { offset = 0x0C, reset = 0x0000_0000 }
 CDR2 = { offset = 0x10, reset = 0x0000_0000 }

@@ -1507,6 +1507,18 @@ fn stop_mode_stops_the_clocks_to_capture() {
     assert!(clock(&b, "RCC_MSIS") && clock(&b, "RCC_MSI_1024") && clock(&b, "RCC_LSI"));
 }
 
+fn undefined(peripheral: &str, what: &'static str) -> Fault {
+    let Err(Fault::Component { component, .. }) = refusal_of::<()>(peripheral, what) else {
+        unreachable!("it is one of a component")
+    };
+    let fault = PeripheralFault::Undefined { what };
+    Fault::Component {
+        component,
+        fault: ComponentFault::Peripheral { peripheral: peripheral.into(), fault },
+    }
+}
+
+mod adc1;
 mod adc4;
 mod comp;
 mod dac;

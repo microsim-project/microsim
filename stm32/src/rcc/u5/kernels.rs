@@ -226,9 +226,9 @@ pub struct Kernels {
     /// Those with an oscillator each.
     clocked: Vec<(Gate, &'static Selection)>,
     lptims: Vec<(Gate, &'static Selection)>,
-    /// The ADC and the DAC, which count the edges of [`ADC_DAC`] and
-    /// [`DAC_HOLD`].
-    adc: Gate,
+    /// The ADCs, ADC4 first, and the DAC, which count the edges of [`ADC_DAC`]
+    /// and [`DAC_HOLD`].
+    adcs: [Gate; 2],
     dac: Gate,
 }
 
@@ -243,7 +243,12 @@ impl Kernels {
         };
         let (clocked, lptims) = (gates_of(SELECTIONS), gates_of(LPTIMS));
         cx.shared.selected.extend(clocked.iter().map(|&(gate, _)| gate));
-        Kernels { clocked, lptims, adc: cx.gate("ADC4"), dac: cx.gate("DAC1") }
+        Kernels {
+            clocked,
+            lptims,
+            adcs: ["ADC4", "ADC1"].map(|name| cx.gate(name)),
+            dac: cx.gate("DAC1"),
+        }
     }
 
     /// Whether a peripheral that `ccipr` puts on `source` is clocked in RCC, or
@@ -269,13 +274,14 @@ impl Kernels {
         }
         for selection in [ADC_DAC, DAC_HOLD] {
             let used = |source| {
-                [self.adc, self.dac].iter().any(|&gate| counted.users.contains(&(gate, source)))
+                let mut gates = self.adcs.iter().chain([&self.dac]);
+                gates.any(|&gate| counted.users.contains(&(gate, source)))
             };
             if selection.source(old).is_some_and(used)
                 && selection.source(new) != selection.source(old)
             {
                 return refused(
-                    "a change of a clock of the ADC or DAC in RCC_CCIPR3 while it is in use",
+                    "a change of a clock of the ADCs or the DAC in RCC_CCIPR3 while it is in use",
                 );
             }
         }
@@ -410,7 +416,7 @@ impl Kernels {
     pub fn asked(&self, source: Source, ccipr: &Ccipr, cx: &BusCx) -> Option<Time> {
         let on = self.working(ccipr, cx).filter(|working| working.1 == source);
         let shared = cx.shared::<Shared>();
-        let adc = shared.gates.in_stop(self.adc);
+        let adc = shared.gates.in_stop(self.adcs[0]);
         let for_adc = adc.asks.filter(|_| adc.works && ADC_DAC.source(ccipr) == Some(source));
         on.filter_map(|(.., asks)| asks).chain(for_adc).min()
     }

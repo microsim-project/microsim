@@ -110,6 +110,8 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         _ => &[],
     };
     let (add, registers): (Constructor, _) = match kind {
+        "adc" => (adc::adc1::add, adc::adc1::REGISTERS),
+        "adc_common" => (adc::adc1::common_add, adc::adc1::COMMON_REGISTERS),
         "adc4" => (adc::adc4::add, adc::adc4::REGISTERS),
         "comp" => (comp::add, comp::REGISTERS),
         "cordic" => (cordic::add, cordic::REGISTERS),

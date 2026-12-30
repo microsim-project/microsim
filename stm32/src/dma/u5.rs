@@ -88,6 +88,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 
 use super::{INTERNAL, Line, Target};
+use crate::adc::adc1;
 use crate::adc::adc4::AWD;
 use crate::clocks::Apb;
 use crate::comp::COMP1;
@@ -311,6 +312,7 @@ type Requests = &'static [(u32, &'static str, &'static str)];
 
 /// Table 137, for the peripherals whose models make requests.
 const GPDMA_REQUESTS: Requests = &[
+    (0, "ADC1", ""),
     (1, "ADC4", ""),
     (2, "DAC1", "CH1"),
     (3, "DAC1", "CH2"),
@@ -442,6 +444,7 @@ const GPDMA_TRIGGERS: &[(u32, &str)] = &[
     (42, "TIM2_TRGO"),
     (43, "TIM15_TRGO"),
     (57, AWD[0]),
+    (58, adc1::AWD[0]),
 ];
 
 /// Those of table 150.

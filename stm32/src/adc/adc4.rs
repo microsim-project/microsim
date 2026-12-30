@@ -71,6 +71,12 @@
 //! conversion is inside again or ADDIS. New thresholds count from the next
 //! conversion.
 //!
+//! # Next to ADC1
+//!
+//! With VREFPROT, a sampling phase of ADC1 that starts in the conversion phase
+//! of ADC4 holds it for a cycle, and with VREFSECSMP a second one too (section
+//! 34.4.29).
+//!
 //! # Channels inside the chip
 //!
 //! They are VREFINT, VCORE at the voltage of PWR's range, the temperature
@@ -97,6 +103,8 @@
 //! - on revision Z, a pin converted while SYSCFG_CFGR1 does not have ANASWVDD
 //!   set and BOOSTEN clear (ES0587 rev 6 section 2.5.4), and on others one with
 //!   VDDA below 2.4 V and both clear (table 132)
+//! - a conversion during which ADC1 samples, unless neither ADC's PRESC divides
+//!   (ES0587 section 2.6.1)
 //!
 //! # Not modelled, and a fault
 //!
@@ -120,24 +128,26 @@ use std::sync::Arc;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
-use microsim_core::sim::{Measured, Time, first};
-use microsim_core::{Finding, FindingKind, PeripheralFault};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
+use microsim_core::sim::{Time, first};
+use microsim_core::{Finding, PeripheralFault};
 
+use super::u5::{
+    Analog, CCR_BITS, Clock, Common, Input, Inside, Outs, User, input, off_speed, refused,
+    sample_check, undefined,
+};
 use super::{code, defined, hasty, volts};
 use crate::dac::u5::OUTPUTS;
 use crate::dmamux::request_of;
 use crate::gate::{self, Gate, Hold, InStop};
-use crate::limits::{StartUp, Started, least, longest};
+use crate::limits::{StartUp, Started, least};
 use crate::oscillator::Oscillator;
-use crate::pwr::u5::ASV_SET;
 use crate::pwr::u5::stop::STOP_2;
 use crate::rcc::lanes;
-use crate::rcc::u5::kernels::{self, Source, autonomous};
-use crate::syscfg::u5::{ANASWVDD, BOOSTEN};
-use crate::trigger::{Input, Triggers};
+use crate::rcc::u5::kernels::{Source, autonomous};
+use crate::trigger::{self, Triggers};
 use crate::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, Voltages, gpio,
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, Voltages,
 };
 
 /// Offsets of the registers: section 34.7.
@@ -221,11 +231,7 @@ pub const VREFPROT: u32 = 1 << 2;
 pub const VREFSECSMP: u32 = 1 << 3;
 
 // ADC_CCR, section 34.7.18.
-pub const PRESC: u32 = 0xF << 18;
-pub const VREFEN: u32 = 1 << 22;
-pub const VSENSESEL: u32 = 1 << 23;
-pub const VBATEN: u32 = 1 << 24;
-const CCR_BITS: u32 = PRESC | VREFEN | VSENSESEL | VBATEN;
+pub use super::u5::{PRESC, VBATEN, VREFEN, VSENSESEL};
 
 /// The registers, with the reset values of section 34.7.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -252,15 +258,15 @@ pub const REGISTERS: &[ModelledRegister] = &[
 pub const AWD: [&str; 3] = ["ADC4_AWD1", "ADC4_AWD2", "ADC4_AWD3"];
 
 /// The triggers by EXTSEL: table 329.
-const TRIGGERS: &[(u32, Input)] = &[
-    (0, Input::Signal("TIM1_TRGO2")),
-    (1, Input::Signal("TIM1_CH4")),
-    (2, Input::Signal("TIM2_TRGO")),
-    (3, Input::Signal("TIM15_TRGO")),
-    (4, Input::Signal("TIM6_TRGO")),
-    (5, Input::Signal("LPTIM1_CH1")),
-    (6, Input::Signal("LPTIM3_CH2")),
-    (7, Input::Exti(15)),
+const TRIGGERS: &[(u32, trigger::Input)] = &[
+    (0, trigger::Input::Signal("TIM1_TRGO2")),
+    (1, trigger::Input::Signal("TIM1_CH4")),
+    (2, trigger::Input::Signal("TIM2_TRGO")),
+    (3, trigger::Input::Signal("TIM15_TRGO")),
+    (4, trigger::Input::Signal("TIM6_TRGO")),
+    (5, trigger::Input::Signal("LPTIM1_CH1")),
+    (6, trigger::Input::Signal("LPTIM3_CH2")),
+    (7, trigger::Input::Exti(15)),
 ];
 
 /// The channels, up to 23.
@@ -292,12 +298,8 @@ const STABILISING: u64 = 6;
 /// Those from a comparison to the watchdog's signal: section 34.4.25.
 const OUT_DELAY: u64 = 4;
 
-/// What PRESC divides by.
-const DIVIDERS: [u64; 12] = [1, 2, 4, 6, 8, 10, 12, 16, 32, 64, 128, 256];
-
-/// fADC, in Hz, and the least VDDA: DS14216 table 108.
+/// fADC, in Hz: DS14216 table 108.
 const CLOCK: std::ops::RangeInclusive<u64> = 140_000..=55_000_000;
-const LEAST_VDDA: f64 = 1.62;
 /// One period of the lowest sampling rate, by RES.
 const IDLE: [Time; 4] =
     [Time::from_ns(100_000), Time::from_ns(83_333), Time::from_ns(71_428), Time::from_ns(57_142)];
@@ -309,16 +311,9 @@ const FACTOR: u32 = 0x40;
 /// VCORE in ranges 1 to 4, in volts: DS14216 section 3.9.2.
 const CORE_VOLTS: [f64; 4] = [1.2, 1.1, 1.0, 0.9];
 
-/// The temperatures that the sensor measures, in °C: TJ of DS14216 table 33.
-const SENSED: std::ops::RangeInclusive<f64> = -40.0..=130.0;
-
-/// What reads the pins, for the findings.
-const BY: &str = "an ADC4 input";
-
 const RESERVED: &str = "a reserved bit or value of an ADC4 register";
 const STARTED: &str = "a change of ADC4's settings while ADSTART is set";
 const ENABLED: &str = "a change of RES, PRESC or ADC4_PWRR while ADEN is set";
-const NO_CLOCK: &str = "ADC4 with its kernel clock (ADCDACSEL) off";
 
 /// What production measures of a chip with the parameters `voltages`.
 ///
@@ -365,7 +360,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         awdcr: [0; 2],
         calfact: 0,
         or: 0,
-        ccr: 0,
+        common: Common::RESET,
         pwrr: 0,
         dr: Some(0),
         regulator: None,
@@ -386,8 +381,6 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         job: None,
         is_delayed: false,
         idle_since: Time::ZERO,
-        reference_since: Time::ZERO,
-        sensor_since: Time::ZERO,
         masked: [false; 3],
         outs: Vec::new(),
         requesting: false,
@@ -397,7 +390,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         interrupted_before: false,
         changed_at: 0,
         in_stop: InStop::default(),
-        user: None,
+        user: User::default(),
     };
     let last = base + description.size - 1;
     cx.builder.peripheral(name, base, last, Async::new(regs, behaviour));
@@ -406,71 +399,30 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 /// What the ADC is connected to, on a chip with rails.
 struct Wiring {
     /// The nets and pads of the channels that are pins.
-    pins: [Option<(NetId, (char, usize))>; CHANNELS],
+    pins: [Option<Input>; CHANNELS],
     dac: [NetId; 2],
-    gnd: NetId,
-    vdda: NetId,
-    vbat: Option<NetId>,
-    /// ASV of PWR, and ANASWVDD and BOOSTEN of SYSCFG.
-    asv: NetId,
-    switches: [NetId; 2],
-    /// This chip's VREFINT, and the sensor's V30 and Avg_Slope, in volts.
-    vrefint: f64,
-    v30: f64,
-    slope: f64,
-    /// The temperature of the die in °C, if the test gives it.
-    temperature: Option<Measured<f64>>,
-    is_revision_z: bool,
+    analog: Analog,
     regulator: StartUp,
-    /// The longest start-up times and the least sampling times of the channels
-    /// inside the chip.
-    vrefint_start: Time,
-    sensor_start: Time,
-    vrefint_sampling: Time,
     vcore_sampling: Time,
-    sensor_sampling: Time,
-    vbat_sampling: Time,
     request: DriverId,
     request_signal: String,
-    outs: [DriverId; 3],
+    outs: Outs,
 }
 
 impl Wiring {
     fn new(name: &str, chip: &Description, cx: &mut Context) -> Option<Wiring> {
-        let rails = cx.sim.rails(cx.sim.component())?;
-        let pins = std::array::from_fn(|channel| {
-            let pad = chip.pad_of(&format!("{name}_IN{channel}"))?;
-            Some((cx.pin(pad), gpio(pad).expect("a GPIO")))
-        });
+        let analog = Analog::new(chip, cx)?;
         let request_signal = request_of(name, "");
-        let mut driver = |signal: &str| {
-            let net = cx.signal(signal);
-            cx.sim.driver_add(net, Electrical::PLACEHOLDER)
-        };
-        let (request, outs) = (driver(&request_signal), AWD.map(&mut driver));
+        let net = cx.signal(&request_signal);
         Some(Wiring {
-            pins,
+            pins: std::array::from_fn(|channel| input(name, channel, chip, cx)),
             dac: OUTPUTS.map(|name| cx.signal(name)),
-            gnd: rails.gnd,
-            vdda: cx.vdda.unwrap_or(rails.vcc),
-            vbat: cx.vbat,
-            asv: cx.signal(ASV_SET),
-            switches: [ANASWVDD, BOOSTEN].map(|name| cx.signal(name)),
-            vrefint: volts(&cx.voltages, "VREFINT"),
-            v30: volts(&cx.voltages, "V30"),
-            slope: volts(&cx.voltages, "Avg_Slope"),
-            temperature: cx.temperature.clone(),
-            is_revision_z: cx.revision.as_ref().is_some_and(|revision| revision.name == "Z"),
+            analog,
             regulator: StartUp::of(chip, "tADCVREG_STUP(ADC4)", cx),
-            vrefint_start: longest(chip, "tstart_vrefint"),
-            sensor_start: longest(chip, "tSTART(TS_BUF)"),
-            vrefint_sampling: least(chip, "tS_vrefint"),
             vcore_sampling: least(chip, "tS_VCORE"),
-            sensor_sampling: least(chip, "tS_temp"),
-            vbat_sampling: least(chip, "tS_VBAT"),
-            request,
+            request: cx.sim.driver_add(net, Electrical::PLACEHOLDER),
             request_signal,
-            outs,
+            outs: Outs::new(AWD, cx),
         })
     }
 }
@@ -480,7 +432,7 @@ async fn behaviour(cx: Cx<Regs>) {
     if cx.regs(|regs| regs.wiring.is_none()) {
         return;
     }
-    cx.access(|regs, bus| regs.outs_reset(bus));
+    cx.access(|regs, bus| regs.wiring().outs.reset(bus));
     loop {
         let wake = cx.access(|regs, bus| {
             regs.catch_up(bus).unwrap_or_else(|fault| {
@@ -499,66 +451,13 @@ async fn behaviour(cx: Cx<Regs>) {
     }
 }
 
-/// The kernel clock. A tick is half a cycle of it, counted from cycle 0 of HCLK
-/// or from when the oscillator was ready.
-struct Clock {
-    /// The oscillator, or HCLK.
-    own: Option<Oscillator>,
-    divider: u64,
-}
-
-impl Clock {
-    /// The tick of the first edge at or after `time`.
-    fn tick(&self, time: Time, cx: &BusCx) -> u64 {
-        2 * match &self.own {
-            Some(clock) => clock.edge_at_or_after(time).expect("it runs"),
-            None => cx.clock.edge_at_or_after(time),
-        }
-    }
-
-    fn time(&self, tick: u64, cx: &BusCx) -> Time {
-        let edge = |edge: u64| match &self.own {
-            Some(clock) => clock.edge(edge).expect("it runs"),
-            None => cx.clock.time_of_edge(edge),
-        };
-        let before = edge(tick / 2);
-        if tick.is_multiple_of(2) {
-            return before;
-        }
-        before + Time::from_ps((edge(tick / 2 + 1) - before).as_ps() / 2)
-    }
-
-    /// The first cycle of HCLK at or after `tick`.
-    fn cycle(&self, tick: u64, cx: &BusCx) -> u64 {
-        match self.own {
-            Some(_) => cx.clock.edge_at_or_after(self.time(tick, cx)),
-            None => tick.div_ceil(2),
-        }
-    }
-
-    /// The ticks of `halves` half cycles of the ADC's clock.
-    fn ticks(&self, halves: u64) -> u64 {
-        halves * self.divider
-    }
-
-    /// Those from a start to the sampling: table 330.
-    fn latency(&self) -> u64 {
-        match (&self.own, self.divider) {
-            (None, 4) => 30,
-            _ => self.ticks(LATENCY),
-        }
-    }
-
-    /// The frequency of the ADC's clock.
-    fn hz(&self, cx: &BusCx) -> u64 {
-        self.own.as_ref().map_or(cx.clock.hz(), Oscillator::hz) / self.divider
-    }
-}
-
 /// A conversion under way, by ticks.
 #[derive(Clone, Copy, Debug)]
 struct Job {
     channel: usize,
+    started_at: u64,
+    /// How many of its cycles VREFPROT held it for.
+    held: u64,
     sampled_at: u64,
     done_at: u64,
     /// The code, once it is sampled: None if the voltage is not known.
@@ -583,7 +482,7 @@ pub struct Regs {
     awdcr: [u32; 2],
     calfact: u32,
     or: u32,
-    ccr: u32,
+    common: Common,
     pwrr: u32,
     /// ADC_DR, if it holds a defined value.
     dr: Option<u16>,
@@ -620,9 +519,6 @@ pub struct Regs {
     is_delayed: bool,
     /// When the last conversion ended, or the ADC was ready.
     idle_since: Time,
-    /// When VREFEN and VSENSESEL were set.
-    reference_since: Time,
-    sensor_since: Time,
     /// The watchdogs whose thresholds were written during the conversion.
     masked: [bool; 3],
     /// The changes of ADC_AWDx_OUT to come: the time, the watchdog, the level.
@@ -639,21 +535,7 @@ pub struct Regs {
     changed_at: u64,
     in_stop: InStop,
     /// The clock that RCC has to keep for it.
-    user: Option<Source>,
-}
-
-fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
-    Err(PeripheralFault::Undefined { what })
-}
-
-fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
-    Err(PeripheralFault::Unmodelled { what })
-}
-
-/// Report an ADC that is started too seldom or clocked outside its range.
-fn off_speed(by: &'static str, cx: &mut BusCx) {
-    let (kind, time) = (FindingKind::ClockFrequency, cx.time());
-    cx.report(Finding { kind, net: None, time, by, component: () });
+    user: User,
 }
 
 impl Regs {
@@ -717,51 +599,27 @@ impl Regs {
 
     // ---- the clock ----
 
-    /// The kernel clock that RCC selects.
-    fn source(shared: &Shared) -> Option<Source> {
-        kernels::ADC_DAC.source(&shared.counted.ccipr)
-    }
-
     /// The kernel clock, or None if it does not run at `time`.
     fn clock_at(&self, time: Time, cx: &BusCx) -> Result<Option<Clock>, PeripheralFault> {
-        let shared = cx.shared::<Shared>();
-        let divider = DIVIDERS[((self.ccr & PRESC) >> 18) as usize];
-        match Self::source(shared) {
-            Some(Source::Pclk) => Ok(Some(Clock { own: None, divider })),
-            Some(source @ (Source::Hsi16 | Source::Msik)) => {
-                let own = kernels::counted(source, time, shared);
-                Ok(own.map(|own| Clock { own: Some(own.clone()), divider }))
-            }
-            _ => refused("SYSCLK, PLL2 or the HSE as ADC4's kernel clock (ADCDACSEL)"),
-        }
+        Clock::at(time, self.common.divider(), cx)
     }
 
     fn clock(&self, cx: &BusCx) -> Result<Clock, PeripheralFault> {
-        match self.clock_at(cx.time(), cx)? {
-            Some(clock) => Ok(clock),
-            None => refused(NO_CLOCK),
-        }
+        Clock::now(self.common.divider(), cx)
     }
 
     /// Have RCC keep the kernel clock while the regulator is on, and refuse to
     /// close the gate of an ADC at work.
     fn user_follow(&mut self, cx: &mut BusCx) {
-        let shared = cx.shared_mut::<Shared>();
-        let source = Self::source(shared).filter(|it| matches!(it, Source::Hsi16 | Source::Msik));
-        let user = source.filter(|_| self.regulator.is_some() || self.enabled);
-        if user != self.user {
-            shared.counted.user_remove(self.gate);
-            if let Some(source) = user {
-                shared.counted.user_add(self.gate, source);
-            }
-            self.user = user;
-        }
+        self.user.follow(self.regulator.is_some() || self.enabled, self.gate, cx);
         let hold = if self.enabled || self.calibrated_at.is_some() {
             Hold::Unstoppable("stopping the clock of ADC4 while it is enabled or calibrates")
         } else {
             Hold::Idle
         };
+        let shared = cx.shared_mut::<Shared>();
         shared.gates.hold_set(self.gate, hold);
+        shared.adc1_samplings.is_heard = self.enabled;
     }
 
     /// Ask for the clocks in Stop mode while there is something to do.
@@ -810,7 +668,7 @@ impl Regs {
         if self.waking.is_some() {
             let shared = cx.shared::<Shared>();
             let clocks = &shared.counted;
-            let on_hsi16 = Self::source(shared) == Some(Source::Hsi16);
+            let on_hsi16 = Clock::source(shared) == Some(Source::Hsi16);
             let clock = if on_hsi16 { &clocks.hsi16 } else { &clocks.msik };
             let ready = clock.as_ref().and_then(Oscillator::ready_at);
             due.push(ready.map_or(now, |at| cx.clock.edge_at_or_after(at)));
@@ -861,6 +719,14 @@ impl Regs {
             // One that faults is over, or its step stays due for ever.
             self.job = None;
             if let Some(code) = job.code {
+                let hold = self.hold(&job, cx)?;
+                if hold > 0 {
+                    job.held += hold;
+                    job.done_at += self.clock(cx)?.ticks(2 * hold);
+                    self.job = Some(job);
+                    continue;
+                }
+                self.disturbed_check(&job, cx)?;
                 self.converted(job, code, cx)?;
             } else {
                 job.code = Some(self.sample(job.channel, cx)?);
@@ -879,13 +745,7 @@ impl Regs {
                 break;
             }
             self.outs.remove(0);
-            cx.drive(self.wiring().outs[which], if level { Drive::High } else { Drive::Low });
-        }
-    }
-
-    fn outs_reset(&self, cx: &mut BusCx) {
-        for out in self.wiring().outs {
-            cx.drive(out, Drive::Low);
+            self.wiring().outs.drive(which, level, cx);
         }
     }
 
@@ -910,8 +770,12 @@ impl Regs {
 
     /// The ticks from a start to the sampling.
     fn latency(&self, clock: &Clock) -> u64 {
-        let rearming = if self.cfgr2 & LFTRIG != 0 { clock.ticks(REARMING) } else { 0 };
-        clock.latency() + rearming
+        // Table 330: 3.75 cycles on HCLK divided by 4.
+        let begins = match (&clock.own, clock.divider) {
+            (None, 4) => 30,
+            _ => clock.ticks(LATENCY),
+        };
+        begins + if self.cfgr2 & LFTRIG != 0 { clock.ticks(REARMING) } else { 0 }
     }
 
     /// Start converting for a trigger at `time`, or for ADSTART.
@@ -936,7 +800,7 @@ impl Regs {
         for &channel in &sequence {
             self.channel_check(channel, &wiring)?;
         }
-        self.supply(cx)?;
+        wiring.analog.supply(cx)?;
         match self.factor {
             None => {
                 hasty("an ADC4 conversion without a calibration (ADCAL, ADC4_CALFACT)", cx);
@@ -955,13 +819,10 @@ impl Regs {
 
     /// Refuse a channel that the chip lacks or that is off.
     fn channel_check(&self, channel: usize, wiring: &Wiring) -> Result<(), PeripheralFault> {
-        let switched = |bit, what| if self.ccr & bit == 0 { undefined(what) } else { Ok(()) };
         match channel {
-            VREFINT => switched(VREFEN, "a conversion of VREFINT with VREFEN in ADC4_CCR clear"),
-            VSENSE => {
-                switched(VSENSESEL, "a conversion of VSENSE with VSENSESEL in ADC4_CCR clear")
-            }
-            VBAT => switched(VBATEN, "a conversion of VBAT with VBATEN in ADC4_CCR clear"),
+            VREFINT => self.common.channel_check(Inside::Vrefint),
+            VSENSE => self.common.channel_check(Inside::Vsense),
+            VBAT => self.common.channel_check(Inside::Vbat),
             VCORE | DAC => Ok(()),
             channel if RESERVED_CHANNELS.contains(&channel) => {
                 refused("a reserved channel of ADC4 (5 to 8)")
@@ -970,19 +831,6 @@ impl Regs {
                 refused("a channel of ADC4 that the package has no pin for")
             }
             _ => Ok(()),
-        }
-    }
-
-    /// VDDA, which has to be there, in volts.
-    fn supply(&self, cx: &BusCx) -> Result<f64, PeripheralFault> {
-        let wiring = self.wiring();
-        if cx.nets.level(wiring.asv) != Level::High {
-            return undefined("ADC4 on with VDDA isolated (ASV in PWR_SVMCR clear)");
-        }
-        match cx.nets.voltage(wiring.vdda, wiring.gnd) {
-            Some(volts) if volts < LEAST_VDDA => undefined("ADC4 on with VDDA below 1.62 V"),
-            Some(volts) => Ok(volts),
-            None => refused("ADC4 with no voltage known for VDDA"),
         }
     }
 
@@ -1011,106 +859,68 @@ impl Regs {
         self.masked = [false; 3];
         let sampled_at = tick + clock.ticks(self.sampling(channel));
         let done_at = sampled_at + clock.ticks(CONVERTING[self.res()]);
-        self.job = Some(Job { channel, sampled_at, done_at, code: None });
+        self.job =
+            Some(Job { channel, started_at: tick, held: 0, sampled_at, done_at, code: None });
         Ok(())
     }
 
     /// Sample `channel`. The code, if the voltage is known.
     fn sample(&self, channel: usize, cx: &mut BusCx) -> Result<Option<u16>, PeripheralFault> {
         let wiring = self.wiring();
-        let vdda = self.supply(cx)?;
-        let least = match channel {
-            VREFINT => wiring.vrefint_sampling,
-            VCORE => wiring.vcore_sampling,
-            VSENSE => wiring.sensor_sampling,
-            VBAT => wiring.vbat_sampling,
-            _ => Time::ZERO,
-        };
-        let ps = self.sampling(channel) * 1_000_000_000_000 / (2 * self.clock(cx)?.hz(cx));
-        if Time::from_ps(ps) < least {
-            hasty("an ADC4 sample of a channel inside the chip, shorter than its tS", cx);
-        }
+        let vdda = wiring.analog.supply(cx)?;
+        let sampled = self.clock(cx)?.duration(self.sampling(channel), cx);
+        let mut inside =
+            |channel| wiring.analog.inside(channel, &self.common, sampled, cx).map(Some);
         let volts = match channel {
-            VREFINT => {
-                Self::started_check(self.reference_since + wiring.vrefint_start, cx);
-                Some(wiring.vrefint)
-            }
+            VREFINT => inside(Inside::Vrefint)?,
+            VSENSE => inside(Inside::Vsense)?,
+            VBAT => inside(Inside::Vbat)?,
             VCORE => {
+                sample_check(sampled, wiring.vcore_sampling, cx);
                 let now = cx.time();
                 let clocks = &mut cx.shared_mut::<Shared>().clocks;
                 clocks.settle(now)?;
                 Some(CORE_VOLTS[clocks.range() - 1])
             }
-            VSENSE => {
-                Self::started_check(self.sensor_since + wiring.sensor_start, cx);
-                Some(Self::sensor(&wiring, cx)?)
-            }
-            VBAT => {
-                let volts = wiring.vbat.and_then(|vbat| cx.nets.voltage(vbat, wiring.gnd));
-                match volts {
-                    Some(volts) => Some(volts / 4.0),
-                    None => return refused("ADC4 with no voltage known for VBAT"),
-                }
-            }
-            DAC => Self::voltage(wiring.dac[self.or as usize], &wiring, cx),
+            DAC => wiring.analog.voltage(wiring.dac[self.or as usize], cx),
             _ => {
-                let (net, (port, pin)) = wiring.pins[channel].expect("checked at the start");
-                if cx.shared::<Shared>().inputs[&port].analog >> pin & 1 == 0 {
-                    return undefined("an ADC4 channel on a pin that is not in analog mode");
-                }
-                Self::switches_check(&wiring, vdda, cx);
-                Self::voltage(net, &wiring, cx)
+                let pin = wiring.pins[channel].expect("checked at the start");
+                wiring.analog.pin(pin, vdda, cx)?
             }
         };
         Ok(volts.map(|volts| code(volts, vdda, self.bits())))
     }
 
-    /// Report a buffer that may not be ready before `latest`.
-    fn started_check(latest: Time, cx: &mut BusCx) {
-        if cx.time() < latest {
-            hasty("an ADC4 conversion within the start-up time of VREFINT or VSENSE", cx);
-        }
-    }
-
-    /// The voltage of `net`. One that nobody knows is a finding.
-    fn voltage(net: NetId, wiring: &Wiring, cx: &mut BusCx) -> Option<f64> {
-        let volts = cx.nets.voltage(net, wiring.gnd);
-        if volts.is_none() {
-            cx.report(match cx.nets.level(net) {
-                Level::Floating => Finding::floating_input(net, cx.time(), BY),
-                _ => Finding::unknown_input(net, cx.time(), BY),
-            });
-        }
-        volts
-    }
-
-    /// The voltage of the temperature sensor.
-    fn sensor(wiring: &Wiring, cx: &BusCx) -> Result<f64, PeripheralFault> {
-        let temperature = wiring.temperature.as_ref();
-        let Some(celsius) = temperature.and_then(|given| cx.measure(given, cx.time())) else {
-            return refused(
-                "ADC4's temperature sensor without a temperature for it to measure \
-                 (Config::temperature, or the Die of a part built by name)",
-            );
+    /// The cycles for which a sampling of ADC1 still holds `job` in its
+    /// conversion phase: section 34.4.29.
+    fn hold(&self, job: &Job, cx: &BusCx) -> Result<u64, PeripheralFault> {
+        let most = match self.pwrr & (VREFPROT | VREFSECSMP) {
+            0 => return Ok(0),
+            VREFPROT => 1,
+            _ => 2,
         };
-        if !SENSED.contains(&celsius) {
-            return undefined("ADC4's temperature sensor outside -40 to 130 degrees C");
-        }
-        Ok(wiring.v30 + wiring.slope * (celsius - 30.0))
+        let clock = self.clock(cx)?;
+        let converting = clock.time(job.sampled_at, cx)..clock.time(job.done_at, cx);
+        let samplings = &cx.shared::<Shared>().adc1_samplings.recent;
+        let starts = samplings.iter().filter(|(start, _)| converting.contains(start)).count();
+        Ok(most.min(starts as u64) - job.held)
     }
 
-    /// Report I/O analog switches on a supply on which they do not work.
-    fn switches_check(wiring: &Wiring, vdda: f64, cx: &mut BusCx) {
-        let [on_vdd, booster] = wiring.switches.map(|net| cx.nets.level(net) == Level::High);
-        if wiring.is_revision_z {
-            if !on_vdd || booster {
-                let by = "ADC4, whose I/O analog switches do not work without ANASWVDD set and \
-                          BOOSTEN clear in SYSCFG_CFGR1 (ES0587 rev 6 section 2.5.4)";
-                cx.report(Finding::erratum(cx.time(), by));
-            }
-        } else if vdda < 2.4 && !on_vdd && !booster {
-            hasty("an ADC4 sample with VDDA below 2.4 V and ANASWVDD and BOOSTEN clear", cx);
+    /// Report a conversion that a sampling of ADC1 disturbs: ES0587 rev 6
+    /// section 2.6.1.
+    fn disturbed_check(&self, job: &Job, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let samplings = &cx.shared::<Shared>().adc1_samplings;
+        if self.common.divider() == 1 && !samplings.is_divided {
+            return Ok(());
         }
+        let clock = self.clock(cx)?;
+        let (from, to) = (clock.time(job.started_at, cx), clock.time(job.done_at, cx));
+        if samplings.recent.iter().any(|&(start, end)| start < to && end > from) {
+            let by = "ADC4, whose conversion a sampling of ADC1 disturbs without 0 in both PRESC \
+                      (ES0587 rev 6 section 2.6.1)";
+            cx.report(Finding::erratum(cx.time(), by));
+        }
+        Ok(())
     }
 
     /// The conversion of `job` ends, with `code` if it is known.
@@ -1344,7 +1154,7 @@ impl Regs {
             );
         }
         self.ready_check(cx);
-        self.supply(cx)?;
+        self.wiring().analog.supply(cx)?;
         let clock = self.clock(cx)?;
         Self::speed_check(&clock, cx);
         self.calibrated_at = Some(clock.tick(cx.time(), cx) + clock.ticks(CALIBRATION));
@@ -1357,7 +1167,7 @@ impl Regs {
             return undefined("ADEN in ADC4_CR with ADVREGEN clear");
         }
         self.ready_check(cx);
-        self.supply(cx)?;
+        self.wiring().analog.supply(cx)?;
         let clock = self.clock(cx)?;
         let tick = clock.tick(cx.time(), cx);
         if self.calibrated_at.is_some() || tick < self.enable_from {
@@ -1378,7 +1188,7 @@ impl Regs {
         self.stop();
         (self.enabled, self.ready_at) = (false, None);
         self.outs.clear();
-        self.outs_reset(cx);
+        self.wiring().outs.reset(cx);
         Ok(())
     }
 
@@ -1489,21 +1299,15 @@ impl Regs {
     }
 
     fn ccr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.change_check([self.ccr, value], CCR_BITS, cx)?;
-        if (value & PRESC) >> 18 >= DIVIDERS.len() as u32 {
+        self.change_check([self.common.ccr, value], CCR_BITS, cx)?;
+        if Common::is_reserved(value) {
             return refused(RESERVED);
         }
-        let set = value & !self.ccr;
-        if (value ^ self.ccr) & PRESC != 0 && (self.enabled || self.calibrated_at.is_some()) {
+        if (value ^ self.common.ccr) & PRESC != 0 && (self.enabled || self.calibrated_at.is_some())
+        {
             return undefined(ENABLED);
         }
-        if set & VREFEN != 0 {
-            self.reference_since = cx.time();
-        }
-        if set & VSENSESEL != 0 {
-            self.sensor_since = cx.time();
-        }
-        self.ccr = value;
+        self.common.set(value, cx.time());
         Ok(())
     }
 
@@ -1614,7 +1418,7 @@ impl Regs {
             reg::PWRR => self.pwrr,
             reg::CALFACT => self.calfact,
             reg::OR => self.or,
-            reg::CCR => self.ccr,
+            reg::CCR => self.common.ccr,
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -1690,7 +1494,7 @@ impl Registers for Regs {
         if !self.is_autonomous() {
             return undefined("Stop mode with ADSTART set in ADC4_CR, not in the autonomous mode");
         }
-        if !matches!(Self::source(shared), Some(Source::Hsi16 | Source::Msik)) {
+        if !matches!(Clock::source(shared), Some(Source::Hsi16 | Source::Msik)) {
             return undefined("Stop mode with ADC4 to convert there, not on the HSI16 or MSIK");
         }
         if shared.srdamr & autonomous("ADC4").expect("it is in the SmartRun domain") == 0 {
@@ -1709,7 +1513,7 @@ impl Registers for Regs {
         self.requested = requested;
         self.triggers_select(cx)?;
         if self.wiring.is_some() {
-            self.outs_reset(cx);
+            self.wiring().outs.reset(cx);
             self.request_drive(cx);
         }
         Ok(())

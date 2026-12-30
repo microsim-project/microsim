@@ -42,6 +42,23 @@ signals = [
   "CDSTOP",
   "SRDSTOP",
   "LSCO",
+  "ADC1_IN1",
+  "ADC1_IN2",
+  "ADC1_IN3",
+  "ADC1_IN4",
+  "ADC1_IN5",
+  "ADC1_IN6",
+  "ADC1_IN7",
+  "ADC1_IN8",
+  "ADC1_IN9",
+  "ADC1_IN10",
+  "ADC1_IN11",
+  "ADC1_IN12",
+  "ADC1_IN13",
+  "ADC1_IN14",
+  "ADC1_IN15",
+  "ADC1_IN16",
+  "ADC1_IN17",
   "ADC4_IN1",
   "ADC4_IN2",
   "ADC4_IN3",
@@ -157,7 +174,7 @@ af.10 = "OCTOSPI1.NCS"
 af.13 = "RCC.AUDIOCLK"
 af.14 = "TIM2.ETR"
 af.15 = "EVENTOUT"
-functions = ["WKUP1_0"]
+functions = ["ADC1_IN5", "WKUP1_0"]
 checked = true
 
 [pad.PA1]
@@ -171,7 +188,7 @@ af.10 = "OCTOSPI1.DQS"
 af.11 = "LPGPIO1.P0"
 af.14 = "TIM15.CH1N"
 af.15 = "EVENTOUT"
-functions = ["WKUP3_1"]
+functions = ["ADC1_IN6", "WKUP3_1"]
 checked = true
 
 [pad.PA2]
@@ -182,7 +199,7 @@ af.8 = "LPUART1.TX"
 af.10 = "OCTOSPI1.NCS"
 af.14 = "TIM15.CH1"
 af.15 = "EVENTOUT"
-functions = ["COMP1_INP3", "WKUP4_0", "LSCO"]
+functions = ["ADC1_IN7", "COMP1_INP3", "WKUP4_0", "LSCO"]
 checked = true
 
 [pad.PA3]
@@ -195,7 +212,7 @@ af.11 = "LPGPIO1.P1"
 af.13 = "SAI1.MCLK_A"
 af.14 = "TIM15.CH2"
 af.15 = "EVENTOUT"
-functions = ["WKUP5_1"]
+functions = ["ADC1_IN8", "WKUP5_1"]
 checked = true
 
 [pad.PA4]
@@ -206,7 +223,7 @@ af.10 = ["DCMI.HSYNC", "PSSI.DE"]
 af.13 = "SAI1.FS_B"
 af.14 = "LPTIM2.CH1"
 af.15 = "EVENTOUT"
-functions = ["ADC4_IN9", "DAC1_OUT1", "WKUP2_0"]
+functions = ["ADC1_IN9", "ADC4_IN9", "DAC1_OUT1", "WKUP2_0"]
 checked = true
 
 [pad.PA5]
@@ -219,7 +236,7 @@ af.5 = "SPI1.SCK"
 af.7 = "USART3.RX"
 af.14 = "LPTIM2.ETR"
 af.15 = "EVENTOUT"
-functions = ["ADC4_IN10", "DAC1_OUT2", "WKUP6_1"]
+functions = ["ADC1_IN10", "ADC4_IN10", "DAC1_OUT2", "WKUP6_1"]
 checked = true
 
 [pad.PA6]
@@ -235,7 +252,7 @@ af.10 = "OCTOSPI1.IO3"
 af.11 = "LPGPIO1.P2"
 af.14 = "TIM16.CH1"
 af.15 = "EVENTOUT"
-functions = ["ADC4_IN11", "WKUP7_1"]
+functions = ["ADC1_IN11", "ADC4_IN11", "WKUP7_1"]
 checked = true
 
 [pad.PA7]
@@ -250,7 +267,7 @@ af.10 = "OCTOSPI1.IO2"
 af.13 = "LPTIM2.CH2"
 af.14 = "TIM17.CH1"
 af.15 = "EVENTOUT"
-functions = ["ADC4_IN20", "WKUP8_1"]
+functions = ["ADC1_IN12", "ADC4_IN20", "WKUP8_1"]
 checked = true
 
 [pad.PA8]
@@ -349,7 +366,7 @@ af.11 = "LPGPIO1.P9"
 af.12 = "COMP.COMP1_OUT"
 af.13 = "RCC.AUDIOCLK"
 af.15 = "EVENTOUT"
-functions = ["ADC4_IN18"]
+functions = ["ADC1_IN15", "ADC4_IN18"]
 checked = true
 
 [pad.PB1]
@@ -364,7 +381,7 @@ af.10 = "OCTOSPI1.IO0"
 af.11 = "LPGPIO1.P3"
 af.14 = "LPTIM2.IN1"
 af.15 = "EVENTOUT"
-functions = ["ADC4_IN19", "COMP1_INM1", "WKUP4_1"]
+functions = ["ADC1_IN16", "ADC4_IN19", "COMP1_INM1", "WKUP4_1"]
 checked = true
 
 [pad.PB2]
@@ -375,7 +392,7 @@ af.5 = "SPI1.RDY"
 af.6 = "MDF1.CKI0"
 af.10 = "OCTOSPI1.DQS"
 af.15 = "EVENTOUT"
-functions = ["COMP1_INP2", "WKUP1_1"]
+functions = ["ADC1_IN17", "COMP1_INP2", "WKUP1_1"]
 checked = true
 
 [pad.PB3]
@@ -577,7 +594,7 @@ af.8 = "LPUART1.RX"
 af.12 = "SDMMC1.D5"
 af.14 = "LPTIM2.IN1"
 af.15 = "EVENTOUT"
-functions = ["ADC4_IN1"]
+functions = ["ADC1_IN1", "ADC4_IN1"]
 checked = true
 
 [pad.PC1]
@@ -589,7 +606,7 @@ af.8 = "LPUART1.TX"
 af.10 = "OCTOSPI1.IO4"
 af.13 = "SAI1.SD_A"
 af.15 = "EVENTOUT"
-functions = ["ADC4_IN2"]
+functions = ["ADC1_IN2", "ADC4_IN2"]
 checked = true
 
 [pad.PC2]
@@ -599,7 +616,7 @@ af.6 = "MDF1.CCK1"
 af.10 = "OCTOSPI1.IO5"
 af.11 = "LPGPIO1.P5"
 af.15 = "EVENTOUT"
-functions = ["ADC4_IN3"]
+functions = ["ADC1_IN3", "ADC4_IN3"]
 checked = true
 
 [pad.PC3]
@@ -611,14 +628,14 @@ af.10 = "OCTOSPI1.IO6"
 af.13 = "SAI1.SD_A"
 af.14 = "LPTIM2.ETR"
 af.15 = "EVENTOUT"
-functions = ["ADC4_IN4"]
+functions = ["ADC1_IN4", "ADC4_IN4"]
 checked = true
 
 [pad.PC4]
 af.7 = "USART3.TX"
 af.10 = "OCTOSPI1.IO7"
 af.15 = "EVENTOUT"
-functions = ["ADC4_IN22", "COMP1_INM2"]
+functions = ["ADC1_IN13", "ADC4_IN22", "COMP1_INM2"]
 checked = true
 
 [pad.PC5]
@@ -627,7 +644,7 @@ af.3 = "SAI1.D3"
 af.4 = "PSSI.D15"
 af.7 = "USART3.RX"
 af.15 = "EVENTOUT"
-functions = ["ADC4_IN23", "COMP1_INP1", "WKUP5_0"]
+functions = ["ADC1_IN14", "ADC4_IN23", "COMP1_INP1", "WKUP5_0"]
 checked = true
 
 [pad.PC6]
@@ -2614,6 +2631,12 @@ checked = true
 type = "time"
 typical = "4 us"
 maximum = "6 us"
+checked = true
+
+# DS14216 rev 5 table 105: the start-up time of ADC1's regulator.
+[parameter."tADCVREG_STUP(ADC1)"]
+type = "time"
+maximum = "17 us"
 checked = true
 
 # DS14216 rev 5 table 108: the start-up time of ADC4's regulator.

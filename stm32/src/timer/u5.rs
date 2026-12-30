@@ -6,6 +6,7 @@
 //! ES0587 rev 6 has no erratum of the timers.
 
 use super::*;
+use crate::adc::adc1;
 use crate::adc::adc4::AWD;
 use crate::comp::COMP1;
 use crate::mco::{HSI_256, HSI16, MSI_4, MSI_1024, MSIK, MSIS};
@@ -102,9 +103,9 @@ pub const TIM3: Capabilities = Capabilities {
         MSIS_ETR,
         (0b1000, TiSource::Signal("TIM2_ETR")),
         (0b1001, TiSource::Signal("TIM4_ETR")),
-        (0b1011, ADC_AWD),
-        (0b1100, ADC_AWD),
-        (0b1101, ADC_AWD),
+        (0b1011, TiSource::Signal(adc1::AWD[0])),
+        (0b1100, TiSource::Signal(adc1::AWD[1])),
+        (0b1101, TiSource::Signal(adc1::AWD[2])),
     ],
     tisel: Tisel::Sources(&[
         &[(0b0001, TiSource::Signal(COMP1))],
@@ -354,9 +355,9 @@ pub const TIM1: Capabilities = Capabilities {
         MSIK_ETR,
         HSI_ETR,
         MSIS_ETR,
-        (0b1000, ADC_AWD),
-        (0b1001, ADC_AWD),
-        (0b1010, ADC_AWD),
+        (0b1000, TiSource::Signal(adc1::AWD[0])),
+        (0b1001, TiSource::Signal(adc1::AWD[1])),
+        (0b1010, TiSource::Signal(adc1::AWD[2])),
         (0b1011, TiSource::Signal(AWD[0])),
         (0b1100, TiSource::Signal(AWD[1])),
         (0b1101, TiSource::Signal(AWD[2])),

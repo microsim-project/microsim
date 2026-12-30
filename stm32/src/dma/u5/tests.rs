@@ -633,7 +633,7 @@ fn requests_are_four_cycles_apart() {
 #[test]
 fn the_requests_have_the_numbers_of_the_manual() {
     let gpdma = [
-        (1, "adc4 dac1_cc1 dac1_cc2 tim6_upd tim7_upd spi1_rx spi1_tx spi2_rx spi2_tx"),
+        (0, "adc1 adc4 dac1_cc1 dac1_cc2 tim6_upd tim7_upd spi1_rx spi1_tx spi2_rx spi2_tx"),
         (10, "spi3_rx spi3_tx"),
         (12, "i2c1_rx i2c1_tx i2c1_evc i2c2_rx i2c2_tx i2c2_evc"),
         (18, "i2c3_rx i2c3_tx i2c3_evc i2c4_rx i2c4_tx i2c4_evc"),
