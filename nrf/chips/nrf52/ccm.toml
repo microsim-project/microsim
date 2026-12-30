@@ -1,0 +1,24 @@
+# The AES CCM mode encryption. 4413_417 v1.11 section 6.4.9.
+
+interrupts = ["global"]
+
+[register]
+TASKS_KSGEN = { offset = 0x000, reset = 0x0000_0000, checked = true }
+TASKS_CRYPT = { offset = 0x004, reset = 0x0000_0000, checked = true }
+TASKS_STOP = { offset = 0x008, reset = 0x0000_0000, checked = true }
+TASKS_RATEOVERRIDE = { offset = 0x00C, reset = 0x0000_0000, checked = true }
+EVENTS_ENDKSGEN = { offset = 0x100, reset = 0x0000_0000, checked = true }
+EVENTS_ENDCRYPT = { offset = 0x104, reset = 0x0000_0000, checked = true }
+EVENTS_ERROR = { offset = 0x108, reset = 0x0000_0000, checked = true }
+SHORTS = { offset = 0x200, reset = 0x0000_0000, checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }
+MICSTATUS = { offset = 0x400, reset = 0x0000_0000, checked = true }
+ENABLE = { offset = 0x500, reset = 0x0000_0000, checked = true }
+MODE = { offset = 0x504, reset = 0x0000_0001, checked = true }
+CNFPTR = { offset = 0x508, reset = 0x0000_0000, checked = true }
+INPTR = { offset = 0x50C, reset = 0x0000_0000, checked = true }
+OUTPTR = { offset = 0x510, reset = 0x0000_0000, checked = true }
+SCRATCHPTR = { offset = 0x514, reset = 0x0000_0000, checked = true }
+MAXPACKETSIZE = { offset = 0x518, reset = 0x0000_00FB, checked = true }
+RATEOVERRIDE = { offset = 0x51C, reset = 0x0000_0000, checked = true }

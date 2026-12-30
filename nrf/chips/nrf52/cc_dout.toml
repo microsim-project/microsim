@@ -1,0 +1,14 @@
+# The CryptoCell's DMA engine for output. 4413_417 v1.11 section 6.6.13.3.1.
+
+[register]
+DOUT_BUFFER = { offset = 0xC00, reset = 0x0000_0000, checked = true }
+DOUT_DMA_MEM_BUSY = { offset = 0xD20, reset = 0x0000_0000, checked = true }
+DST_MEM_ADDR = { offset = 0xD28, reset = 0x0000_0000, checked = true }
+DST_MEM_SIZE = { offset = 0xD2C, reset = 0x0000_0000, checked = true }
+DST_SRAM_ADDR = { offset = 0xD30, reset = 0x0000_0000, checked = true }
+DST_SRAM_SIZE = { offset = 0xD34, reset = 0x0000_0000, checked = true }
+DOUT_DMA_SRAM_BUSY = { offset = 0xD38, reset = 0x0000_0000, checked = true }
+DOUT_DMA_SRAM_ENDIANNESS = { offset = 0xD3C, reset = 0x0000_0000, checked = true }
+DOUT_READ_ALIGN = { offset = 0xD44, reset = 0x0000_0000, checked = true }
+DOUT_FIFO_EMPTY = { offset = 0xD50, reset = 0x0000_0001, checked = true }
+DOUT_SW_RESET = { offset = 0xD58, reset = 0x0000_0000, checked = true }

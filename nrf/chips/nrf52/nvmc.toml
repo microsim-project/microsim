@@ -1,0 +1,14 @@
+# The non-volatile memory controller. 4413_417 v1.11 section 4.3.9.
+
+[register]
+READY = { offset = 0x400, reset = 0x0000_0001, checked = true }
+READYNEXT = { offset = 0x408, reset = 0x0000_0001, checked = true }
+CONFIG = { offset = 0x504, reset = 0x0000_0000, checked = true }
+ERASEPAGE = { offset = 0x508, reset = 0x0000_0000, checked = true }
+ERASEALL = { offset = 0x50C, reset = 0x0000_0000, checked = true }
+ERASEUICR = { offset = 0x514, reset = 0x0000_0000, checked = true }
+ERASEPAGEPARTIAL = { offset = 0x518, reset = 0x0000_0000, checked = true }
+ERASEPAGEPARTIALCFG = { offset = 0x51C, reset = 0x0000_000A, checked = true }
+ICACHECNF = { offset = 0x540, reset = 0x0000_0000, checked = true }
+IHIT = { offset = 0x548, reset = 0x0000_0000, checked = true }
+IMISS = { offset = 0x54C, reset = 0x0000_0000, checked = true }

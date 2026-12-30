@@ -1,0 +1,38 @@
+# The pulse width modulators. 4413_417 v1.11 section 6.17.5.
+
+interrupts = ["global"]
+
+[register]
+TASKS_STOP = { offset = 0x004, reset = 0x0000_0000, checked = true }
+TASKS_SEQSTART0 = { offset = 0x008, reset = 0x0000_0000, checked = true }
+TASKS_SEQSTART1 = { offset = 0x00C, reset = 0x0000_0000, checked = true }
+TASKS_NEXTSTEP = { offset = 0x010, reset = 0x0000_0000, checked = true }
+EVENTS_STOPPED = { offset = 0x104, reset = 0x0000_0000, checked = true }
+EVENTS_SEQSTARTED0 = { offset = 0x108, reset = 0x0000_0000, checked = true }
+EVENTS_SEQSTARTED1 = { offset = 0x10C, reset = 0x0000_0000, checked = true }
+EVENTS_SEQEND0 = { offset = 0x110, reset = 0x0000_0000, checked = true }
+EVENTS_SEQEND1 = { offset = 0x114, reset = 0x0000_0000, checked = true }
+EVENTS_PWMPERIODEND = { offset = 0x118, reset = 0x0000_0000, checked = true }
+EVENTS_LOOPSDONE = { offset = 0x11C, reset = 0x0000_0000, checked = true }
+SHORTS = { offset = 0x200, reset = 0x0000_0000, checked = true }
+INTEN = { offset = 0x300, reset = 0x0000_0000, checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }
+ENABLE = { offset = 0x500, reset = 0x0000_0000, checked = true }
+MODE = { offset = 0x504, reset = 0x0000_0000, checked = true }
+COUNTERTOP = { offset = 0x508, reset = 0x0000_03FF, checked = true }
+PRESCALER = { offset = 0x50C, reset = 0x0000_0000, checked = true }
+DECODER = { offset = 0x510, reset = 0x0000_0000, checked = true }
+LOOP = { offset = 0x514, reset = 0x0000_0000, checked = true }
+SEQ0_PTR = { offset = 0x520, reset = 0x0000_0000, checked = true }
+SEQ0_CNT = { offset = 0x524, reset = 0x0000_0000, checked = true }
+SEQ0_REFRESH = { offset = 0x528, reset = 0x0000_0001, checked = true }
+SEQ0_ENDDELAY = { offset = 0x52C, reset = 0x0000_0000, checked = true }
+SEQ1_PTR = { offset = 0x540, reset = 0x0000_0000, checked = true }
+SEQ1_CNT = { offset = 0x544, reset = 0x0000_0000, checked = true }
+SEQ1_REFRESH = { offset = 0x548, reset = 0x0000_0001, checked = true }
+SEQ1_ENDDELAY = { offset = 0x54C, reset = 0x0000_0000, checked = true }
+PSEL_OUT0 = { offset = 0x560, reset = 0xFFFF_FFFF, checked = true }
+PSEL_OUT1 = { offset = 0x564, reset = 0xFFFF_FFFF, checked = true }
+PSEL_OUT2 = { offset = 0x568, reset = 0xFFFF_FFFF, checked = true }
+PSEL_OUT3 = { offset = 0x56C, reset = 0xFFFF_FFFF, checked = true }

@@ -1,0 +1,6 @@
+# The Arm CryptoCell 310's enable. 4413_417 v1.11 section 6.6.11.
+
+interrupts = ["global"]
+
+[register]
+ENABLE = { offset = 0x500, reset = 0x0000_0000, checked = true }

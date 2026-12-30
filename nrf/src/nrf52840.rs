@@ -1,0 +1,256 @@
+//! The nRF52840, built from its description files in `chips/nrf52`.
+//!
+//! The files cite their source, the product specification, 4413_417 v1.11. The
+//! chip is revision 3, whose errata are in 4413_679 v1.4.
+//!
+//! # What is modelled
+//!
+//! The core, a Cortex-M4F at the 64 MHz that it starts with, the flash, and the
+//! RAM, which the chip has at two addresses (section 4.2). The RAM reads as
+//! zero after power-on.
+//!
+//! Of the peripherals, only the FPU's interrupt has a model. The others are on
+//! the bus without one: touching a register stops the run with a fault that
+//! names it. That includes the UICR and the FICR, so that firmware that brings
+//! contents for the UICR does not load. The external flash that the QSPI maps
+//! at 0x1200_0000 is not there at all.
+//!
+//! The pins of the ports P0 and P1 are inputs with the input buffer
+//! disconnected and no pull, as they are after reset (section 6.9.2), so
+//! that nothing drives or reads them. The other pins, such as those of the
+//! 32 MHz crystal, the debug port and USB, cannot be wired yet.
+//!
+//! # Timing
+//!
+//! The flash has no wait states here. On the chip it has 2 with the instruction
+//! cache off, as it is after reset, and 3 with it on, for what the cache does
+//! not have (section 4.1.3.1). So code in flash runs faster than on the chip.
+//! The RAM has none on either.
+
+use std::sync::OnceLock;
+
+use microsim_arm::mcu::{Builder, Describe};
+use microsim_arm::v7m;
+use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
+use microsim_core::sim;
+pub use microsim_core::sim::Stop;
+use microsim_desc::{Chip, Core, Error, Package, Part};
+
+use crate::fpu::Fpu;
+use crate::unmodelled::{Unmodelled, groups};
+
+/// An nRF52840 in a simulation.
+pub type Mcu = microsim_core::chip::Machine<v7m::Cpu>;
+
+/// An nRF52840 in a simulation of its own.
+pub type Standalone = microsim_core::chip::Standalone<v7m::Cpu>;
+
+/// The family file.
+const FAMILY: &str = include_str!("../chips/nrf52/family.toml");
+
+/// Every kind of peripheral on the chip, by name.
+const KINDS: &[(&str, &str)] = &[
+    ("aar", include_str!("../chips/nrf52/aar.toml")),
+    ("acl", include_str!("../chips/nrf52/acl.toml")),
+    ("approtect", include_str!("../chips/nrf52/approtect.toml")),
+    ("cc_aes", include_str!("../chips/nrf52/cc_aes.toml")),
+    ("cc_chacha", include_str!("../chips/nrf52/cc_chacha.toml")),
+    ("cc_ctl", include_str!("../chips/nrf52/cc_ctl.toml")),
+    ("cc_din", include_str!("../chips/nrf52/cc_din.toml")),
+    ("cc_dout", include_str!("../chips/nrf52/cc_dout.toml")),
+    ("cc_hash", include_str!("../chips/nrf52/cc_hash.toml")),
+    ("cc_host_rgf", include_str!("../chips/nrf52/cc_host_rgf.toml")),
+    ("cc_misc", include_str!("../chips/nrf52/cc_misc.toml")),
+    ("cc_pka", include_str!("../chips/nrf52/cc_pka.toml")),
+    ("cc_rng", include_str!("../chips/nrf52/cc_rng.toml")),
+    ("cc_rng_sram", include_str!("../chips/nrf52/cc_rng_sram.toml")),
+    ("ccm", include_str!("../chips/nrf52/ccm.toml")),
+    ("clock", include_str!("../chips/nrf52/clock.toml")),
+    ("comp", include_str!("../chips/nrf52/comp.toml")),
+    ("cryptocell", include_str!("../chips/nrf52/cryptocell.toml")),
+    ("ecb", include_str!("../chips/nrf52/ecb.toml")),
+    ("egu", include_str!("../chips/nrf52/egu.toml")),
+    ("ficr", include_str!("../chips/nrf52/ficr.toml")),
+    ("fpu", include_str!("../chips/nrf52/fpu.toml")),
+    ("gpio", include_str!("../chips/nrf52/gpio.toml")),
+    ("gpiote", include_str!("../chips/nrf52/gpiote.toml")),
+    ("i2s", include_str!("../chips/nrf52/i2s.toml")),
+    ("lpcomp", include_str!("../chips/nrf52/lpcomp.toml")),
+    ("mwu", include_str!("../chips/nrf52/mwu.toml")),
+    ("nfct", include_str!("../chips/nrf52/nfct.toml")),
+    ("nvmc", include_str!("../chips/nrf52/nvmc.toml")),
+    ("pdm", include_str!("../chips/nrf52/pdm.toml")),
+    ("power", include_str!("../chips/nrf52/power.toml")),
+    ("ppi", include_str!("../chips/nrf52/ppi.toml")),
+    ("pwm", include_str!("../chips/nrf52/pwm.toml")),
+    ("qdec", include_str!("../chips/nrf52/qdec.toml")),
+    ("qspi", include_str!("../chips/nrf52/qspi.toml")),
+    ("radio", include_str!("../chips/nrf52/radio.toml")),
+    ("rng", include_str!("../chips/nrf52/rng.toml")),
+    ("rtc", include_str!("../chips/nrf52/rtc.toml")),
+    ("saadc", include_str!("../chips/nrf52/saadc.toml")),
+    ("spi", include_str!("../chips/nrf52/spi.toml")),
+    ("spim", include_str!("../chips/nrf52/spim.toml")),
+    ("spis", include_str!("../chips/nrf52/spis.toml")),
+    ("swi", include_str!("../chips/nrf52/swi.toml")),
+    ("temp", include_str!("../chips/nrf52/temp.toml")),
+    ("timer", include_str!("../chips/nrf52/timer.toml")),
+    ("twi", include_str!("../chips/nrf52/twi.toml")),
+    ("twim", include_str!("../chips/nrf52/twim.toml")),
+    ("twis", include_str!("../chips/nrf52/twis.toml")),
+    ("uart", include_str!("../chips/nrf52/uart.toml")),
+    ("uarte", include_str!("../chips/nrf52/uarte.toml")),
+    ("uicr", include_str!("../chips/nrf52/uicr.toml")),
+    ("usbd", include_str!("../chips/nrf52/usbd.toml")),
+    ("wdt", include_str!("../chips/nrf52/wdt.toml")),
+];
+
+const CHIP: &str = include_str!("../chips/nrf52/nrf52840.toml");
+
+/// SYST_CALIB, as a core without a reference clock for SysTick has it: NOREF,
+/// and SKEW with a TENMS of 0, as no 10 ms value is known (DDI 0403E.e
+/// B3.3.6). No document of Nordic's gives the register.
+const SYST_CALIB: u32 = 0xC000_0000;
+
+/// The nRF52840, as its description files give it.
+pub(crate) fn description() -> Result<Chip, Error> {
+    microsim_desc::load(FAMILY, KINDS, CHIP)
+}
+
+/// The chip, as its description gives it.
+pub fn device() -> &'static Chip {
+    static DEVICE: OnceLock<Chip> = OnceLock::new();
+    DEVICE.get_or_init(|| description().unwrap_or_else(|error| panic!("{error}")))
+}
+
+/// What an nRF52840 is built from: its description and its part.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub device: &'static Chip,
+    /// The part, which decides the package.
+    part: Option<String>,
+}
+
+impl Config {
+    /// The chip `device`. Building it fails until it is given its part.
+    pub fn new(device: &'static Chip) -> Config {
+        Config { device, part: None }
+    }
+
+    /// The part, such as `nRF52840-QIAA-F`, whose package decides which of the
+    /// ports' pads have pins. Building the chip fails if the description has no
+    /// such part.
+    pub fn part(mut self, part: &str) -> Config {
+        self.part = Some(part.to_owned());
+        self
+    }
+
+    /// The part and its package.
+    fn package(&self) -> Result<(&'static Part, &'static Package), String> {
+        let device = self.device;
+        let Some(name) = &self.part else {
+            let parts: Vec<_> = device.parts.iter().map(|part| &part.name[..]).collect();
+            return Err(format!(
+                "its part decides its pins: give it with Config::part, one of {}",
+                parts.join(", ")
+            ));
+        };
+        let Some(part) = device.part(name) else { return Err(format!("it has no part {name}")) };
+        let package = device.packages.iter().find(|package| package.name == part.package);
+        let package = package.ok_or_else(|| format!("it has no package {}", part.package))?;
+        Ok((part, package))
+    }
+}
+
+/// The start and the size of the memory `name` of `chip`.
+fn memory(chip: &Chip, name: &str) -> Result<(u32, u32), String> {
+    let memory = chip.memories.iter().find(|memory| memory.name == name);
+    let memory = memory.ok_or_else(|| format!("its description has no memory {name}"))?;
+    let size = memory.size.ok_or_else(|| format!("its description gives no size of {name}"))?;
+    Ok((memory.start, size))
+}
+
+impl Config {
+    /// The chip, with the pads that `wiring` names on the board's nets.
+    fn layout(
+        &self,
+        sim: &mut sim::Builder,
+        wiring: Wiring,
+    ) -> Result<Builder<v7m::Config>, BuildError> {
+        let chip = self.device;
+        let refused = |why| BuildError::Config { chip: chip.name.clone(), why };
+        let (part, package) = self.package().map_err(refused)?;
+        let Core::Armv7m(core) = &chip.core else {
+            return Err(refused("its description does not have an ARMv7-M core".into()));
+        };
+        let config = v7m::Config {
+            irq_count: core.interrupts,
+            priority_bits: core.priority_bits,
+            cpuid: core.cpuid,
+            systick_divider: core.systick.map(|systick| systick.divider),
+            systick_calib: core.systick.map_or(SYST_CALIB, |systick| systick.calibration),
+            dsp: core.dsp,
+            fpu: core.fpu,
+            mpu: core.mpu,
+            bit_band: core.bit_band,
+            stop_on_hard_fault: false,
+            deep_sleep: false,
+        };
+        let mut builder = Builder::new(&part.name, config, core.reset_hz);
+        let (flash, flash_size) = memory(chip, "flash").map_err(refused)?;
+        let (ram, ram_size) = memory(chip, "ram").map_err(refused)?;
+        let (code_ram, _) = memory(chip, "code_ram").map_err(refused)?;
+        builder
+            .memory("flash", flash, flash_size, false, 0xFF)
+            .memory("ram", ram, ram_size, true, 0)
+            .alias(code_ram, "ram");
+        for group in groups(&chip.peripherals) {
+            let (name, registers) = (group.name(), group.registers());
+            let (first, last) = (group.first, group.last);
+            if let [peripheral] = group.peripherals[..]
+                && peripheral.kind == "fpu"
+            {
+                let irq = peripheral.interrupts.first().map(|interrupt| interrupt.number);
+                let irq = irq.ok_or_else(|| refused("its FPU has no interrupt".into()))?;
+                let id = builder.peripheral(&name, first, last, Fpu::new(registers, irq));
+                builder.hears_fp_flags(id);
+                continue;
+            }
+            builder.peripheral(&name, first, last, Unmodelled(registers));
+        }
+        // The pads of the ports that the package has, on the board's nets.
+        let mut board = wiring.pads;
+        let of_port = |pad: &&String| pad.starts_with("P0.") || pad.starts_with("P1.");
+        let mut pads: Vec<&String> =
+            package.pins.iter().flat_map(|(_, pads)| pads).filter(of_port).collect();
+        pads.sort_unstable();
+        for &pad in &pads {
+            let net = board.remove(pad).unwrap_or_else(|| sim.net_add(&pad[..]));
+            builder.pad(&pad[..], net);
+        }
+        if let Some(pad) = board.into_keys().next() {
+            return Err(BuildError::NoSuchPad(NoSuchPad {
+                chip: part.name.clone(),
+                pad,
+                pads: pads.into_iter().cloned().collect(),
+            }));
+        }
+        Ok(builder)
+    }
+}
+
+impl Describe<v7m::Config> for Config {
+    /// The supply pins of the part's package.
+    fn supplies(&self) -> Vec<SupplyPin> {
+        let part = self.package();
+        part.map_or_else(|_| Vec::new(), |(part, _)| self.device.supply_pins_of(part))
+    }
+
+    fn describe(
+        self: Box<Self>,
+        sim: &mut sim::Builder,
+        wiring: Wiring,
+    ) -> Result<Builder<v7m::Config>, BuildError> {
+        self.layout(sim, wiring)
+    }
+}

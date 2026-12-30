@@ -1,0 +1,28 @@
+# The temperature sensor. 4413_417 v1.11 section 6.28.1.
+
+interrupts = ["global"]
+
+[register]
+TASKS_START = { offset = 0x000, reset = 0x0000_0000, checked = true }
+TASKS_STOP = { offset = 0x004, reset = 0x0000_0000, checked = true }
+EVENTS_DATARDY = { offset = 0x100, reset = 0x0000_0000, checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }
+TEMP = { offset = 0x508, reset = 0x0000_0000, checked = true }
+A0 = { offset = 0x520, reset = 0x0000_0326, checked = true }
+A1 = { offset = 0x524, reset = 0x0000_0348, checked = true }
+A2 = { offset = 0x528, reset = 0x0000_03AA, checked = true }
+A3 = { offset = 0x52C, reset = 0x0000_040E, checked = true }
+A4 = { offset = 0x530, reset = 0x0000_04BD, checked = true }
+A5 = { offset = 0x534, reset = 0x0000_05A3, checked = true }
+B0 = { offset = 0x540, reset = 0x0000_3FEF, checked = true }
+B1 = { offset = 0x544, reset = 0x0000_3FBE, checked = true }
+B2 = { offset = 0x548, reset = 0x0000_3FBE, checked = true }
+B3 = { offset = 0x54C, reset = 0x0000_0012, checked = true }
+B4 = { offset = 0x550, reset = 0x0000_0124, checked = true }
+B5 = { offset = 0x554, reset = 0x0000_027C, checked = true }
+T0 = { offset = 0x560, reset = 0x0000_00E2, checked = true }
+T1 = { offset = 0x564, reset = 0x0000_0000, checked = true }
+T2 = { offset = 0x568, reset = 0x0000_0019, checked = true }
+T3 = { offset = 0x56C, reset = 0x0000_003C, checked = true }
+T4 = { offset = 0x570, reset = 0x0000_0050, checked = true }

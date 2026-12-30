@@ -1,0 +1,5 @@
+# The software interrupts. 4413_417 v1.11 section 6.27.1.
+#
+# It has no registers, only an interrupt.
+
+interrupts = ["global"]

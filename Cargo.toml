@@ -12,6 +12,7 @@ members = [
   "loader",
   "microsim",
   "netlist",
+  "nrf",
   "parts",
   "proto",
   "py32",
@@ -62,6 +63,7 @@ microsim-loader = { path = "loader", version = "0.3.0" }
 microsim-msp430 = { path = "msp430", version = "0.3.0" }
 microsim-msp430-gcc = { path = "tools/msp430-gcc" }
 microsim-netlist = { path = "netlist", version = "0.2.0" }
+microsim-nrf = { path = "nrf", version = "0.1.0" }
 microsim-parts = { path = "parts", version = "0.3.0" }
 microsim-proto = { path = "proto", version = "0.3.0" }
 microsim-py32 = { path = "py32", version = "0.3.0" }

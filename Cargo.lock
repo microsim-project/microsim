@@ -363,6 +363,7 @@ dependencies = [
  "microsim-devices",
  "microsim-loader",
  "microsim-msp430",
+ "microsim-nrf",
  "microsim-parts",
  "microsim-proto",
  "microsim-py32",
@@ -509,6 +510,18 @@ name = "microsim-netlist"
 version = "0.2.0"
 
 [[package]]
+name = "microsim-nrf"
+version = "0.1.0"
+dependencies = [
+ "microsim-arm",
+ "microsim-asm",
+ "microsim-core",
+ "microsim-desc",
+ "microsim-loader",
+ "microsim-svd",
+]
+
+[[package]]
 name = "microsim-parts"
 version = "0.3.0"
 dependencies = [
@@ -552,6 +565,7 @@ dependencies = [
  "microsim-desc",
  "microsim-loader",
  "microsim-msp430",
+ "microsim-nrf",
  "microsim-parts",
  "microsim-py32",
  "microsim-rp",

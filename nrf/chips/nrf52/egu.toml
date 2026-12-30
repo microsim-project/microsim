@@ -1,0 +1,40 @@
+# The event generator units. 4413_417 v1.11 section 6.8.1.
+
+interrupts = ["global"]
+
+[register]
+TASKS_TRIGGER0 = { offset = 0x000, reset = 0x0000_0000, checked = true }
+TASKS_TRIGGER1 = { offset = 0x004, reset = 0x0000_0000, checked = true }
+TASKS_TRIGGER2 = { offset = 0x008, reset = 0x0000_0000, checked = true }
+TASKS_TRIGGER3 = { offset = 0x00C, reset = 0x0000_0000, checked = true }
+TASKS_TRIGGER4 = { offset = 0x010, reset = 0x0000_0000, checked = true }
+TASKS_TRIGGER5 = { offset = 0x014, reset = 0x0000_0000, checked = true }
+TASKS_TRIGGER6 = { offset = 0x018, reset = 0x0000_0000, checked = true }
+TASKS_TRIGGER7 = { offset = 0x01C, reset = 0x0000_0000, checked = true }
+TASKS_TRIGGER8 = { offset = 0x020, reset = 0x0000_0000, checked = true }
+TASKS_TRIGGER9 = { offset = 0x024, reset = 0x0000_0000, checked = true }
+TASKS_TRIGGER10 = { offset = 0x028, reset = 0x0000_0000, checked = true }
+TASKS_TRIGGER11 = { offset = 0x02C, reset = 0x0000_0000, checked = true }
+TASKS_TRIGGER12 = { offset = 0x030, reset = 0x0000_0000, checked = true }
+TASKS_TRIGGER13 = { offset = 0x034, reset = 0x0000_0000, checked = true }
+TASKS_TRIGGER14 = { offset = 0x038, reset = 0x0000_0000, checked = true }
+TASKS_TRIGGER15 = { offset = 0x03C, reset = 0x0000_0000, checked = true }
+EVENTS_TRIGGERED0 = { offset = 0x100, reset = 0x0000_0000, checked = true }
+EVENTS_TRIGGERED1 = { offset = 0x104, reset = 0x0000_0000, checked = true }
+EVENTS_TRIGGERED2 = { offset = 0x108, reset = 0x0000_0000, checked = true }
+EVENTS_TRIGGERED3 = { offset = 0x10C, reset = 0x0000_0000, checked = true }
+EVENTS_TRIGGERED4 = { offset = 0x110, reset = 0x0000_0000, checked = true }
+EVENTS_TRIGGERED5 = { offset = 0x114, reset = 0x0000_0000, checked = true }
+EVENTS_TRIGGERED6 = { offset = 0x118, reset = 0x0000_0000, checked = true }
+EVENTS_TRIGGERED7 = { offset = 0x11C, reset = 0x0000_0000, checked = true }
+EVENTS_TRIGGERED8 = { offset = 0x120, reset = 0x0000_0000, checked = true }
+EVENTS_TRIGGERED9 = { offset = 0x124, reset = 0x0000_0000, checked = true }
+EVENTS_TRIGGERED10 = { offset = 0x128, reset = 0x0000_0000, checked = true }
+EVENTS_TRIGGERED11 = { offset = 0x12C, reset = 0x0000_0000, checked = true }
+EVENTS_TRIGGERED12 = { offset = 0x130, reset = 0x0000_0000, checked = true }
+EVENTS_TRIGGERED13 = { offset = 0x134, reset = 0x0000_0000, checked = true }
+EVENTS_TRIGGERED14 = { offset = 0x138, reset = 0x0000_0000, checked = true }
+EVENTS_TRIGGERED15 = { offset = 0x13C, reset = 0x0000_0000, checked = true }
+INTEN = { offset = 0x300, reset = 0x0000_0000, checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }

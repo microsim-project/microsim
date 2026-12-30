@@ -1,0 +1,52 @@
+# The power supply control. 4413_417 v1.11 section 5.3.7.
+
+interrupts = ["global"]
+
+[register]
+TASKS_CONSTLAT = { offset = 0x078, reset = 0x0000_0000, checked = true }
+TASKS_LOWPWR = { offset = 0x07C, reset = 0x0000_0000, checked = true }
+EVENTS_POFWARN = { offset = 0x108, reset = 0x0000_0000, checked = true }
+EVENTS_SLEEPENTER = { offset = 0x114, reset = 0x0000_0000, checked = true }
+EVENTS_SLEEPEXIT = { offset = 0x118, reset = 0x0000_0000, checked = true }
+EVENTS_USBDETECTED = { offset = 0x11C, reset = 0x0000_0000, checked = true }
+EVENTS_USBREMOVED = { offset = 0x120, reset = 0x0000_0000, checked = true }
+EVENTS_USBPWRRDY = { offset = 0x124, reset = 0x0000_0000, checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }
+RESETREAS = { offset = 0x400, reset = 0x0000_0000, checked = true }
+RAMSTATUS = { offset = 0x428, reset = 0x0000_0000, checked = true }
+USBREGSTATUS = { offset = 0x438, reset = 0x0000_0000, checked = true }
+SYSTEMOFF = { offset = 0x500, reset = 0x0000_0000, checked = true }
+POFCON = { offset = 0x510, reset = 0x0000_0000, checked = true }
+GPREGRET = { offset = 0x51C, reset = 0x0000_0000, checked = true }
+GPREGRET2 = { offset = 0x520, reset = 0x0000_0000, checked = true }
+DCDCEN = { offset = 0x578, reset = 0x0000_0000, checked = true }
+DCDCEN0 = { offset = 0x580, reset = 0x0000_0000, checked = true }
+MAINREGSTATUS = { offset = 0x640, reset = 0x0000_0000, checked = true }
+RAM0_POWER = { offset = 0x900, reset = 0x0000_FFFF, checked = true }
+RAM0_POWERSET = { offset = 0x904, reset = 0x0000_FFFF, checked = true }
+RAM0_POWERCLR = { offset = 0x908, reset = 0x0000_FFFF, checked = true }
+RAM1_POWER = { offset = 0x910, reset = 0x0000_FFFF, checked = true }
+RAM1_POWERSET = { offset = 0x914, reset = 0x0000_FFFF, checked = true }
+RAM1_POWERCLR = { offset = 0x918, reset = 0x0000_FFFF, checked = true }
+RAM2_POWER = { offset = 0x920, reset = 0x0000_FFFF, checked = true }
+RAM2_POWERSET = { offset = 0x924, reset = 0x0000_FFFF, checked = true }
+RAM2_POWERCLR = { offset = 0x928, reset = 0x0000_FFFF, checked = true }
+RAM3_POWER = { offset = 0x930, reset = 0x0000_FFFF, checked = true }
+RAM3_POWERSET = { offset = 0x934, reset = 0x0000_FFFF, checked = true }
+RAM3_POWERCLR = { offset = 0x938, reset = 0x0000_FFFF, checked = true }
+RAM4_POWER = { offset = 0x940, reset = 0x0000_FFFF, checked = true }
+RAM4_POWERSET = { offset = 0x944, reset = 0x0000_FFFF, checked = true }
+RAM4_POWERCLR = { offset = 0x948, reset = 0x0000_FFFF, checked = true }
+RAM5_POWER = { offset = 0x950, reset = 0x0000_FFFF, checked = true }
+RAM5_POWERSET = { offset = 0x954, reset = 0x0000_FFFF, checked = true }
+RAM5_POWERCLR = { offset = 0x958, reset = 0x0000_FFFF, checked = true }
+RAM6_POWER = { offset = 0x960, reset = 0x0000_FFFF, checked = true }
+RAM6_POWERSET = { offset = 0x964, reset = 0x0000_FFFF, checked = true }
+RAM6_POWERCLR = { offset = 0x968, reset = 0x0000_FFFF, checked = true }
+RAM7_POWER = { offset = 0x970, reset = 0x0000_FFFF, checked = true }
+RAM7_POWERSET = { offset = 0x974, reset = 0x0000_FFFF, checked = true }
+RAM7_POWERCLR = { offset = 0x978, reset = 0x0000_FFFF, checked = true }
+RAM8_POWER = { offset = 0x980, reset = 0x0000_FFFF, checked = true }
+RAM8_POWERSET = { offset = 0x984, reset = 0x0000_FFFF, checked = true }
+RAM8_POWERCLR = { offset = 0x988, reset = 0x0000_FFFF, checked = true }

@@ -1,0 +1,965 @@
+# The nRF52840. 4413_417 v1.11, the product specification, which the sections
+# and tables below are of, and 4413_679 v1.4, the errata of its revision 3.
+
+name = "nRF52840"
+
+# What a pin has besides its port's bit, which peripherals do not choose by
+# their PSEL registers. Tables 61 to 63.
+signals = [
+  "AIN0",
+  "AIN1",
+  "AIN2",
+  "AIN3",
+  "AIN4",
+  "AIN5",
+  "AIN6",
+  "AIN7",
+  "NFC1",
+  "NFC2",
+  "TRACECLK",
+  "TRACEDATA0",
+  "TRACEDATA1",
+  "TRACEDATA2",
+  "TRACEDATA3",
+  "XL1",
+  "XL2",
+  "nRESET",
+]
+
+# Section 4.1.2: 48 vectors, 3 priority bits, no bit-banding, an MPU and an FPU.
+# Section 4.1: DSP instructions, and an FPU of single precision. Section 5.4.1:
+# the clock is 64 MHz from the internal oscillator, HFINT, until the crystal
+# oscillator is started.
+#
+# This is unchecked as no document gives the CPUID. Nordic's SVD says that the
+# core is r0p1, which has 0x410F_C241 (100166 0001-04 table 4-1). SysTick has no
+# reference clock here: section 4.1 says that it ticks only while the CPU runs.
+[core.armv7m]
+cpuid = 0x410F_C241
+priority_bits = 3
+interrupts = 48
+dsp = true
+fpu = true
+mpu = true
+bit_band = false
+reset_hz = 64_000_000
+
+# Section 4.2: 1024 kB of flash and 256 kB of RAM, which is also at code_ram
+# for the ICODE and DCODE buses.
+[memory]
+flash = { start = 0x0000_0000, size = 0x10_0000, checked = true }
+ram = { start = 0x2000_0000, size = 0x4_0000, checked = true }
+code_ram = { start = 0x0080_0000, size = 0x4_0000, checked = true }
+
+# Table 112, without the container code at the end of an order code. F is the
+# build code of revision 3 and later, whose access port protection firmware
+# controls too. The parts without it are earlier revisions, which are not here.
+[part]
+nRF52840-QIAA-F = { package = "aQFN73", checked = true }
+nRF52840-QFAA-F = { package = "QFN48", checked = true }
+nRF52840-CKAA-F = { package = "WLCSP", checked = true }
+
+# Section 4.2.4, table 3. A peripheral's interrupt has the number of its ID,
+# and its block 4 kB (section 6.1.1). Those with one ID are one block, of which
+# a program uses one at a time (section 6.1.2). P0 and P1 are two halves of
+# one block, and so have no size.
+
+[peripheral.APPROTECT]
+kind = "approtect"
+base = 0x4000_0000
+size = 0x1000
+checked = true
+
+[peripheral.CLOCK]
+kind = "clock"
+base = 0x4000_0000
+size = 0x1000
+shares = "APPROTECT"
+interrupts = { global = 0 }
+checked = true
+
+[peripheral.POWER]
+kind = "power"
+base = 0x4000_0000
+size = 0x1000
+shares = "APPROTECT"
+interrupts = { global = 0 }
+checked = true
+
+[peripheral.P0]
+kind = "gpio"
+variant = "p0"
+base = 0x5000_0000
+checked = true
+
+[peripheral.P1]
+kind = "gpio"
+variant = "p1"
+base = 0x5000_0300
+checked = true
+
+[peripheral.RADIO]
+kind = "radio"
+base = 0x4000_1000
+size = 0x1000
+interrupts = { global = 1 }
+checked = true
+
+[peripheral.UART0]
+kind = "uart"
+base = 0x4000_2000
+size = 0x1000
+interrupts = { global = 2 }
+checked = true
+
+[peripheral.UARTE0]
+kind = "uarte"
+base = 0x4000_2000
+size = 0x1000
+shares = "UART0"
+interrupts = { global = 2 }
+checked = true
+
+[peripheral.SPI0]
+kind = "spi"
+base = 0x4000_3000
+size = 0x1000
+interrupts = { global = 3 }
+checked = true
+
+[peripheral.SPIM0]
+kind = "spim"
+variant = "basic"
+base = 0x4000_3000
+size = 0x1000
+shares = "SPI0"
+interrupts = { global = 3 }
+checked = true
+
+[peripheral.SPIS0]
+kind = "spis"
+base = 0x4000_3000
+size = 0x1000
+shares = "SPI0"
+interrupts = { global = 3 }
+checked = true
+
+[peripheral.TWI0]
+kind = "twi"
+base = 0x4000_3000
+size = 0x1000
+shares = "SPI0"
+interrupts = { global = 3 }
+checked = true
+
+[peripheral.TWIM0]
+kind = "twim"
+base = 0x4000_3000
+size = 0x1000
+shares = "SPI0"
+interrupts = { global = 3 }
+checked = true
+
+[peripheral.TWIS0]
+kind = "twis"
+base = 0x4000_3000
+size = 0x1000
+shares = "SPI0"
+interrupts = { global = 3 }
+checked = true
+
+[peripheral.SPI1]
+kind = "spi"
+base = 0x4000_4000
+size = 0x1000
+interrupts = { global = 4 }
+checked = true
+
+[peripheral.SPIM1]
+kind = "spim"
+variant = "basic"
+base = 0x4000_4000
+size = 0x1000
+shares = "SPI1"
+interrupts = { global = 4 }
+checked = true
+
+[peripheral.SPIS1]
+kind = "spis"
+base = 0x4000_4000
+size = 0x1000
+shares = "SPI1"
+interrupts = { global = 4 }
+checked = true
+
+[peripheral.TWI1]
+kind = "twi"
+base = 0x4000_4000
+size = 0x1000
+shares = "SPI1"
+interrupts = { global = 4 }
+checked = true
+
+[peripheral.TWIM1]
+kind = "twim"
+base = 0x4000_4000
+size = 0x1000
+shares = "SPI1"
+interrupts = { global = 4 }
+checked = true
+
+[peripheral.TWIS1]
+kind = "twis"
+base = 0x4000_4000
+size = 0x1000
+shares = "SPI1"
+interrupts = { global = 4 }
+checked = true
+
+[peripheral.NFCT]
+kind = "nfct"
+base = 0x4000_5000
+size = 0x1000
+interrupts = { global = 5 }
+checked = true
+
+[peripheral.GPIOTE]
+kind = "gpiote"
+base = 0x4000_6000
+size = 0x1000
+interrupts = { global = 6 }
+checked = true
+
+[peripheral.SAADC]
+kind = "saadc"
+base = 0x4000_7000
+size = 0x1000
+interrupts = { global = 7 }
+checked = true
+
+[peripheral.TIMER0]
+kind = "timer"
+variant = "cc4"
+base = 0x4000_8000
+size = 0x1000
+interrupts = { global = 8 }
+checked = true
+
+[peripheral.TIMER1]
+kind = "timer"
+variant = "cc4"
+base = 0x4000_9000
+size = 0x1000
+interrupts = { global = 9 }
+checked = true
+
+[peripheral.TIMER2]
+kind = "timer"
+variant = "cc4"
+base = 0x4000_A000
+size = 0x1000
+interrupts = { global = 10 }
+checked = true
+
+[peripheral.RTC0]
+kind = "rtc"
+variant = "cc3"
+base = 0x4000_B000
+size = 0x1000
+interrupts = { global = 11 }
+checked = true
+
+[peripheral.TEMP]
+kind = "temp"
+base = 0x4000_C000
+size = 0x1000
+interrupts = { global = 12 }
+checked = true
+
+[peripheral.RNG]
+kind = "rng"
+base = 0x4000_D000
+size = 0x1000
+interrupts = { global = 13 }
+checked = true
+
+[peripheral.ECB]
+kind = "ecb"
+base = 0x4000_E000
+size = 0x1000
+interrupts = { global = 14 }
+checked = true
+
+[peripheral.AAR]
+kind = "aar"
+base = 0x4000_F000
+size = 0x1000
+interrupts = { global = 15 }
+checked = true
+
+[peripheral.CCM]
+kind = "ccm"
+base = 0x4000_F000
+size = 0x1000
+shares = "AAR"
+interrupts = { global = 15 }
+checked = true
+
+[peripheral.WDT]
+kind = "wdt"
+base = 0x4001_0000
+size = 0x1000
+interrupts = { global = 16 }
+checked = true
+
+[peripheral.RTC1]
+kind = "rtc"
+variant = "cc4"
+base = 0x4001_1000
+size = 0x1000
+interrupts = { global = 17 }
+checked = true
+
+[peripheral.QDEC]
+kind = "qdec"
+base = 0x4001_2000
+size = 0x1000
+interrupts = { global = 18 }
+checked = true
+
+[peripheral.COMP]
+kind = "comp"
+base = 0x4001_3000
+size = 0x1000
+interrupts = { global = 19 }
+checked = true
+
+[peripheral.LPCOMP]
+kind = "lpcomp"
+base = 0x4001_3000
+size = 0x1000
+shares = "COMP"
+interrupts = { global = 19 }
+checked = true
+
+[peripheral.EGU0]
+kind = "egu"
+base = 0x4001_4000
+size = 0x1000
+interrupts = { global = 20 }
+checked = true
+
+[peripheral.SWI0]
+kind = "swi"
+base = 0x4001_4000
+size = 0x1000
+shares = "EGU0"
+interrupts = { global = 20 }
+checked = true
+
+[peripheral.EGU1]
+kind = "egu"
+base = 0x4001_5000
+size = 0x1000
+interrupts = { global = 21 }
+checked = true
+
+[peripheral.SWI1]
+kind = "swi"
+base = 0x4001_5000
+size = 0x1000
+shares = "EGU1"
+interrupts = { global = 21 }
+checked = true
+
+[peripheral.EGU2]
+kind = "egu"
+base = 0x4001_6000
+size = 0x1000
+interrupts = { global = 22 }
+checked = true
+
+[peripheral.SWI2]
+kind = "swi"
+base = 0x4001_6000
+size = 0x1000
+shares = "EGU2"
+interrupts = { global = 22 }
+checked = true
+
+[peripheral.EGU3]
+kind = "egu"
+base = 0x4001_7000
+size = 0x1000
+interrupts = { global = 23 }
+checked = true
+
+[peripheral.SWI3]
+kind = "swi"
+base = 0x4001_7000
+size = 0x1000
+shares = "EGU3"
+interrupts = { global = 23 }
+checked = true
+
+[peripheral.EGU4]
+kind = "egu"
+base = 0x4001_8000
+size = 0x1000
+interrupts = { global = 24 }
+checked = true
+
+[peripheral.SWI4]
+kind = "swi"
+base = 0x4001_8000
+size = 0x1000
+shares = "EGU4"
+interrupts = { global = 24 }
+checked = true
+
+[peripheral.EGU5]
+kind = "egu"
+base = 0x4001_9000
+size = 0x1000
+interrupts = { global = 25 }
+checked = true
+
+[peripheral.SWI5]
+kind = "swi"
+base = 0x4001_9000
+size = 0x1000
+shares = "EGU5"
+interrupts = { global = 25 }
+checked = true
+
+[peripheral.TIMER3]
+kind = "timer"
+variant = "cc6"
+base = 0x4001_A000
+size = 0x1000
+interrupts = { global = 26 }
+checked = true
+
+[peripheral.TIMER4]
+kind = "timer"
+variant = "cc6"
+base = 0x4001_B000
+size = 0x1000
+interrupts = { global = 27 }
+checked = true
+
+[peripheral.PWM0]
+kind = "pwm"
+base = 0x4001_C000
+size = 0x1000
+interrupts = { global = 28 }
+checked = true
+
+[peripheral.PDM]
+kind = "pdm"
+base = 0x4001_D000
+size = 0x1000
+interrupts = { global = 29 }
+checked = true
+
+[peripheral.ACL]
+kind = "acl"
+base = 0x4001_E000
+size = 0x1000
+checked = true
+
+[peripheral.NVMC]
+kind = "nvmc"
+base = 0x4001_E000
+size = 0x1000
+shares = "ACL"
+checked = true
+
+[peripheral.PPI]
+kind = "ppi"
+base = 0x4001_F000
+size = 0x1000
+checked = true
+
+[peripheral.MWU]
+kind = "mwu"
+base = 0x4002_0000
+size = 0x1000
+interrupts = { global = 32 }
+checked = true
+
+[peripheral.PWM1]
+kind = "pwm"
+base = 0x4002_1000
+size = 0x1000
+interrupts = { global = 33 }
+checked = true
+
+[peripheral.PWM2]
+kind = "pwm"
+base = 0x4002_2000
+size = 0x1000
+interrupts = { global = 34 }
+checked = true
+
+[peripheral.SPI2]
+kind = "spi"
+base = 0x4002_3000
+size = 0x1000
+interrupts = { global = 35 }
+checked = true
+
+[peripheral.SPIM2]
+kind = "spim"
+variant = "basic"
+base = 0x4002_3000
+size = 0x1000
+shares = "SPI2"
+interrupts = { global = 35 }
+checked = true
+
+[peripheral.SPIS2]
+kind = "spis"
+base = 0x4002_3000
+size = 0x1000
+shares = "SPI2"
+interrupts = { global = 35 }
+checked = true
+
+[peripheral.RTC2]
+kind = "rtc"
+variant = "cc4"
+base = 0x4002_4000
+size = 0x1000
+interrupts = { global = 36 }
+checked = true
+
+[peripheral.I2S]
+kind = "i2s"
+base = 0x4002_5000
+size = 0x1000
+interrupts = { global = 37 }
+checked = true
+
+[peripheral.FPU]
+kind = "fpu"
+base = 0x4002_6000
+size = 0x1000
+interrupts = { global = 38 }
+checked = true
+
+[peripheral.USBD]
+kind = "usbd"
+base = 0x4002_7000
+size = 0x1000
+interrupts = { global = 39 }
+checked = true
+
+[peripheral.UARTE1]
+kind = "uarte"
+base = 0x4002_8000
+size = 0x1000
+interrupts = { global = 40 }
+checked = true
+
+[peripheral.QSPI]
+kind = "qspi"
+base = 0x4002_9000
+size = 0x1000
+interrupts = { global = 41 }
+checked = true
+
+[peripheral.CRYPTOCELL]
+kind = "cryptocell"
+base = 0x5002_A000
+size = 0x1000
+interrupts = { global = 42 }
+checked = true
+
+[peripheral.CC_AES]
+kind = "cc_aes"
+base = 0x5002_B000
+size = 0x1000
+checked = true
+
+[peripheral.CC_CHACHA]
+kind = "cc_chacha"
+base = 0x5002_B000
+size = 0x1000
+shares = "CC_AES"
+checked = true
+
+[peripheral.CC_CTL]
+kind = "cc_ctl"
+base = 0x5002_B000
+size = 0x1000
+shares = "CC_AES"
+checked = true
+
+[peripheral.CC_DIN]
+kind = "cc_din"
+base = 0x5002_B000
+size = 0x1000
+shares = "CC_AES"
+checked = true
+
+[peripheral.CC_DOUT]
+kind = "cc_dout"
+base = 0x5002_B000
+size = 0x1000
+shares = "CC_AES"
+checked = true
+
+[peripheral.CC_HASH]
+kind = "cc_hash"
+base = 0x5002_B000
+size = 0x1000
+shares = "CC_AES"
+checked = true
+
+[peripheral.CC_HOST_RGF]
+kind = "cc_host_rgf"
+base = 0x5002_B000
+size = 0x1000
+shares = "CC_AES"
+checked = true
+
+[peripheral.CC_MISC]
+kind = "cc_misc"
+base = 0x5002_B000
+size = 0x1000
+shares = "CC_AES"
+checked = true
+
+[peripheral.CC_PKA]
+kind = "cc_pka"
+base = 0x5002_B000
+size = 0x1000
+shares = "CC_AES"
+checked = true
+
+[peripheral.CC_RNG]
+kind = "cc_rng"
+base = 0x5002_B000
+size = 0x1000
+shares = "CC_AES"
+checked = true
+
+[peripheral.CC_RNG_SRAM]
+kind = "cc_rng_sram"
+base = 0x5002_B000
+size = 0x1000
+shares = "CC_AES"
+checked = true
+
+[peripheral.PWM3]
+kind = "pwm"
+base = 0x4002_D000
+size = 0x1000
+interrupts = { global = 45 }
+checked = true
+
+[peripheral.SPIM3]
+kind = "spim"
+variant = "full"
+base = 0x4002_F000
+size = 0x1000
+interrupts = { global = 47 }
+checked = true
+
+[peripheral.FICR]
+kind = "ficr"
+base = 0x1000_0000
+size = 0x1000
+checked = true
+
+[peripheral.UICR]
+kind = "uicr"
+base = 0x1000_1000
+size = 0x1000
+checked = true
+
+# Tables 61 to 63.
+[pad]
+"P0.00" = { functions = ["XL1"], checked = true }
+"P0.01" = { functions = ["XL2"], checked = true }
+"P0.02" = { functions = ["AIN0"], checked = true }
+"P0.03" = { functions = ["AIN1"], checked = true }
+"P0.04" = { functions = ["AIN2"], checked = true }
+"P0.05" = { functions = ["AIN3"], checked = true }
+"P0.07" = { functions = ["TRACECLK"], checked = true }
+"P0.09" = { functions = ["NFC1"], checked = true }
+"P0.10" = { functions = ["NFC2"], checked = true }
+"P0.11" = { functions = ["TRACEDATA2"], checked = true }
+"P0.12" = { functions = ["TRACEDATA1"], checked = true }
+"P0.18" = { functions = ["nRESET"], checked = true }
+"P0.28" = { functions = ["AIN4"], checked = true }
+"P0.29" = { functions = ["AIN5"], checked = true }
+"P0.30" = { functions = ["AIN6"], checked = true }
+"P0.31" = { functions = ["AIN7"], checked = true }
+"P1.00" = { functions = ["TRACEDATA0"], checked = true }
+"P1.09" = { functions = ["TRACEDATA3"], checked = true }
+XC1 = { functions = [], port = false, checked = true }
+XC2 = { functions = [], port = false, checked = true }
+ANT = { functions = [], port = false, checked = true }
+SWDCLK = { functions = [], port = false, checked = true }
+SWDIO = { functions = [], port = false, checked = true }
+D- = { functions = [], port = false, checked = true }
+"D+" = { functions = [], port = false, checked = true }
+VBUS = { functions = [], port = false, checked = true }
+
+# Section 5.3.8.1, in normal voltage mode, where VDD and VDDH are on one net
+# (section 5.3.1). High voltage mode, with VDDH on a supply of its own, has no
+# model. The regulators' pins, which the board gives capacitors and coils, are
+# not modelled. Tables 61 to 63 have the pins.
+[supply]
+VDD = { role = "positive", minimum = "1.7 V", typical = "3.0 V", maximum = "3.6 V", checked = true }
+VDDH = { role = "positive", checked = true }
+VSS = { role = "ground", checked = true }
+VSS_PA = { role = "ground", checked = true }
+DCC = { role = "capacitor", checked = true }
+DCCH = { role = "capacitor", checked = true }
+DEC1 = { role = "capacitor", checked = true }
+DEC2 = { role = "capacitor", checked = true }
+DEC3 = { role = "capacitor", checked = true }
+DEC4 = { role = "capacitor", checked = true }
+DEC6 = { role = "capacitor", checked = true }
+DECUSB = { role = "capacitor", checked = true }
+
+# Table 61. The die pad, which has no number, is VSS. DEC5 is not connected in build
+# codes F and later.
+[package.aQFN73]
+count = 73
+unconnected = ["N24"]
+checked = true
+
+[package.aQFN73.pins]
+A8 = "P0.31"
+A10 = "P0.29"
+A12 = "P0.02"
+A14 = "P1.15"
+A16 = "P1.13"
+A18 = "DEC2"
+A20 = "P1.10"
+A22 = "VDD"
+A23 = "XC2"
+B1 = "VDD"
+B3 = "DCC"
+B5 = "DEC4"
+B7 = "VSS"
+B9 = "P0.30"
+B11 = "P0.28"
+B13 = "P0.03"
+B15 = "P1.14"
+B17 = "P1.12"
+B19 = "P1.11"
+B24 = "XC1"
+C1 = "DEC1"
+D2 = "P0.00"
+D23 = "DEC3"
+E24 = "DEC6"
+F2 = "P0.01"
+F23 = "VSS_PA"
+G1 = "P0.26"
+H2 = "P0.27"
+H23 = "ANT"
+J1 = "P0.04"
+J24 = "P0.10"
+K2 = "P0.05"
+L1 = "P0.06"
+L24 = "P0.09"
+M2 = "P0.07"
+N1 = "P0.08"
+P2 = "P1.08"
+P23 = "P1.07"
+R1 = "P1.09"
+R24 = "P1.06"
+T2 = "P0.11"
+T23 = "P1.05"
+U1 = "P0.12"
+U24 = "P1.04"
+V23 = "P1.03"
+W1 = "VDD"
+W24 = "P1.02"
+Y2 = "VDDH"
+Y23 = "P1.01"
+AA24 = "SWDCLK"
+AB2 = "DCCH"
+AC5 = "DECUSB"
+AC9 = "P0.14"
+AC11 = "P0.16"
+AC13 = "P0.18"
+AC15 = "P0.19"
+AC17 = "P0.21"
+AC19 = "P0.23"
+AC21 = "P0.25"
+AC24 = "SWDIO"
+AD2 = "VBUS"
+AD4 = "D-"
+AD6 = "D+"
+AD8 = "P0.13"
+AD10 = "P0.15"
+AD12 = "P0.17"
+AD14 = "VDD"
+AD16 = "P0.20"
+AD18 = "P0.22"
+AD20 = "P0.24"
+AD22 = "P1.00"
+AD23 = "VDD"
+
+# Table 62. The die pad, which has no number, is VSS. VDD and VDDH are connected inside
+# the package.
+[package.QFN48]
+count = 48
+unconnected = ["28"]
+checked = true
+
+[package.QFN48.pins]
+1 = "DEC1"
+2 = "P0.00"
+3 = "P0.01"
+4 = "P0.04"
+5 = "P0.05"
+6 = "P0.07"
+7 = "P0.08"
+8 = "P1.08"
+9 = "P1.09"
+10 = "P0.11"
+11 = "P0.12"
+12 = ["VDD", "VDDH"]
+13 = "P0.13"
+14 = "P0.14"
+15 = "P0.17"
+16 = "P0.18"
+17 = ["VDD", "VDDH"]
+18 = "P0.19"
+19 = "P0.20"
+20 = "P0.21"
+21 = "P0.22"
+22 = "P0.23"
+23 = "P0.24"
+24 = "P1.00"
+25 = ["VDD", "VDDH"]
+26 = "SWDIO"
+27 = "SWDCLK"
+29 = "P0.09"
+30 = "P0.10"
+31 = "ANT"
+32 = "VSS_PA"
+33 = "DEC6"
+34 = "DEC3"
+35 = "XC1"
+36 = "XC2"
+37 = ["VDD", "VDDH"]
+38 = "P1.15"
+39 = "P0.03"
+40 = "P0.02"
+41 = "P0.28"
+42 = "P0.29"
+43 = "P0.30"
+44 = "P0.31"
+45 = "VSS"
+46 = "DEC4"
+47 = "DCC"
+48 = ["VDD", "VDDH"]
+
+# Table 63. DEC5 is not connected in build codes F and later.
+[package.WLCSP]
+count = 94
+unconnected = ["F2"]
+checked = true
+
+[package.WLCSP.pins]
+A1 = "XC1"
+A2 = "XC2"
+A3 = "P1.11"
+A4 = "P1.13"
+A5 = "P0.03"
+A6 = "P0.28"
+A7 = "P0.30"
+A8 = "DEC4"
+A9 = "DCC"
+A10 = "DEC1"
+B3 = "VDD"
+B4 = "P1.10"
+B5 = "P1.14"
+B6 = "P0.02"
+B7 = "VSS"
+B8 = "VDD"
+B9 = "P0.00"
+B10 = "P0.01"
+C1 = "VSS_PA"
+C2 = "DEC6"
+C4 = "VSS"
+C5 = "P1.12"
+C6 = "P1.15"
+C7 = "P0.29"
+C8 = "P0.31"
+C9 = "P0.26"
+C10 = "P0.04"
+D3 = "VSS"
+D4 = "VSS"
+D5 = "VSS"
+D6 = "VSS"
+D7 = "VSS"
+D8 = "VSS"
+D9 = "P0.27"
+D10 = "P0.05"
+E1 = "ANT"
+E2 = "P0.10"
+E3 = "P1.06"
+E4 = "VSS"
+E5 = "VSS"
+E6 = "VSS"
+E7 = "VSS"
+E8 = "VSS"
+E9 = "P0.06"
+E10 = "P0.08"
+F1 = "P0.09"
+F3 = "P1.03"
+F4 = "VSS"
+F5 = "VSS"
+F6 = "VSS"
+F7 = "VSS"
+F8 = "VSS"
+F9 = "P0.07"
+F10 = "P1.09"
+G1 = "P1.07"
+G2 = "P1.05"
+G3 = "P1.02"
+G4 = "VSS"
+G5 = "VSS"
+G6 = "VSS"
+G7 = "VSS"
+G8 = "VSS"
+G9 = "P1.08"
+G10 = "P0.12"
+H1 = "P1.04"
+H2 = "SWDCLK"
+H4 = "P0.24"
+H5 = "P0.23"
+H6 = "P0.16"
+H7 = "P0.13"
+H8 = "P0.11"
+H9 = "DCCH"
+H10 = "VDD"
+J1 = "P1.01"
+J2 = "SWDIO"
+J3 = "P1.00"
+J4 = "P0.21"
+J5 = "P0.20"
+J6 = "P0.17"
+J7 = "P0.14"
+J8 = "D-"
+J9 = "VBUS"
+J10 = "VDDH"
+K1 = "VDD"
+K2 = "P0.25"
+K3 = "P0.22"
+K4 = "P0.19"
+K5 = "VDD"
+K6 = "P0.18"
+K7 = "P0.15"
+K8 = "D+"
+K9 = "DECUSB"
+K10 = "VSS"

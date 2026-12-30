@@ -1,0 +1,24 @@
+# The comparator. 4413_417 v1.11 section 6.5.3.
+
+interrupts = ["global"]
+
+[register]
+TASKS_START = { offset = 0x000, reset = 0x0000_0000, checked = true }
+TASKS_STOP = { offset = 0x004, reset = 0x0000_0000, checked = true }
+TASKS_SAMPLE = { offset = 0x008, reset = 0x0000_0000, checked = true }
+EVENTS_READY = { offset = 0x100, reset = 0x0000_0000, checked = true }
+EVENTS_DOWN = { offset = 0x104, reset = 0x0000_0000, checked = true }
+EVENTS_UP = { offset = 0x108, reset = 0x0000_0000, checked = true }
+EVENTS_CROSS = { offset = 0x10C, reset = 0x0000_0000, checked = true }
+SHORTS = { offset = 0x200, reset = 0x0000_0000, checked = true }
+INTEN = { offset = 0x300, reset = 0x0000_0000, checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }
+RESULT = { offset = 0x400, reset = 0x0000_0000, checked = true }
+ENABLE = { offset = 0x500, reset = 0x0000_0000, checked = true }
+PSEL = { offset = 0x504, reset = 0x0000_0000, checked = true }
+REFSEL = { offset = 0x508, reset = 0x0000_0004, checked = true }
+EXTREFSEL = { offset = 0x50C, reset = 0x0000_0000, checked = true }
+TH = { offset = 0x530, reset = 0x0000_0000, checked = true }
+MODE = { offset = 0x534, reset = 0x0000_0000, checked = true }
+HYST = { offset = 0x538, reset = 0x0000_0000, checked = true }

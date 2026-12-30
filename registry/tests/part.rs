@@ -419,6 +419,34 @@ fn an_msp430_takes_msp430_firmware_and_its_memories_but_no_fuses() {
     assert!(matches!(error, PartError::Firmware { error: LoadError::Elf(_), .. }), "{error}");
 }
 
+/// The nRF52840 takes ELF files and the contents of its flash. What other chips
+/// have in fuses is in its UICR (4413_417 v1.11 section 4.5), which has no
+/// model.
+#[test]
+fn an_nrf52840_takes_its_flash_but_no_fuses_or_parameters() {
+    let nrf = || part("nRF52840-QIAA-F").unwrap();
+    // The stack pointer, the reset vector and "b .".
+    let flash = [0, 0, 4, 0x20, 9, 0, 0, 0, 0xFE, 0xE7];
+    let (mut sim, rails, _) = board();
+    let u1 = nrf()
+        .memory("flash", &flash)
+        .and_then(|part| part.rails(rails).build("U1", &mut sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+    // The branch to itself is reached, and nothing can end it.
+    assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted));
+    assert!(sim.cpu(u1.cpu().expect("a chip runs code")).cycles() > 0);
+
+    let error = refused(nrf().fuse("APPROTECT", 0));
+    let PartError::Fuse { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "the nRF52840 has no fuse APPROTECT");
+    let error = refused(nrf().param("RPU", Param::Typical));
+    let PartError::Param { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "the nRF52840 has no parameter RPU");
+    let error = refused(nrf().memory("uicr", &[0]));
+    let PartError::Memory { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "uicr is not a memory to program: that is flash");
+}
+
 /// An RP2040's boot ROM of 16 kB: a vector table with the stack at the top
 /// of the SRAM and the reset vector at 0x100, and there a program that
 /// takes the user bank out of reset, gives GPIO25 to the SIO and drives it

@@ -52,6 +52,7 @@ flowchart TD
         stm32["stm32<br>STM32C031, STM32G071,<br>STM32F303, STM32F411,<br>STM32U545"]
         py32["py32<br>PY32F030, PY32F003,<br>PY32F002A, PY32F002B,<br>PY32F002B-C, PY32F040,<br>PY32F040-E, PY32F071,<br>PY32F071-E, PY32F072,<br>PY32F072-E"]
         rp["rp<br>RP2040"]
+        nrf["nrf<br>nRF52840"]
         avr["avr<br>ATmega328P, ATmega168P,<br>ATmega32U4, ATmega2560,<br>ATmega16U2 and the AVR core"]
         stm8["stm8<br>STM8S003, STM8S103,<br>STM8S105, STM8S207<br>and the STM8 core"]
         msp430["msp430<br>MSP430G2553, MSP430FR2433<br>and the MSP430 core"]
@@ -71,7 +72,7 @@ flowchart TD
     end
 
     py32 --> stm32
-    stm32 & rp --> arm
+    stm32 & rp & nrf --> arm
     chips --> desc["desc<br>chip descriptions"]
     chips & cores & board --> core["core<br>time, nets, pins, tasks, chips,<br>faults, findings, VCD"]
     core --> loader["loader<br>ELF and Intel HEX"]
@@ -180,6 +181,8 @@ The chips that are currently implemented are:
   [PY32F072-E][py32f0], in the same crate, as descriptions with models of some
   of their peripherals, which the crate's documentation lists.
 - The Raspberry Pi [RP2040][rp2040], in the `microsim-rp` crate.
+- The Nordic [nRF52840][nrf52840], in the `microsim-nrf` crate, with its core and
+  memories, and of the peripherals only the FPU's interrupt.
 - A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
   [W65C51Ns][w65c51n], in the `microsim-wdc` crate.
 
@@ -191,8 +194,8 @@ are in the crate of their family.
 - `microsim-arm` (`arm`) has the [Cortex-M0+][cortex-m0plus], and a
   machine for it with a vendor's peripherals around it, which `microsim-stm32`
   and `microsim-rp` fill in. It also has the ARMv7-M core of the
-  [Cortex-M4][cortex-m4], a type of its own, which the STM32F303 and STM32F411
-  are built on, and the ARMv8-M core of the [Cortex-M33][cortex-m33], another,
+  [Cortex-M4][cortex-m4], a type of its own, which the STM32F303, the STM32F411
+  and the nRF52840 are built on, and the ARMv8-M core of the [Cortex-M33][cortex-m33], another,
   for the STM32U545. What the two run alike is shared as functions.
 - `microsim-riscv` (`riscv`) has the [Hazard3][hazard3] core of the
   [RP2350][rp2350], a [RISC-V][riscv] core, and a bare machine with only flash
@@ -281,6 +284,7 @@ not depend on them.
 [py32f0]: https://www.puyasemi.com/en/py32_series.html
 [stm8]: https://www.st.com/en/microcontrollers-microprocessors/stm8-8-bit-mcus.html
 [msp430]: https://www.ti.com/microcontrollers-mcus-processors/msp430-microcontrollers/overview.html
+[nrf52840]: https://www.nordicsemi.com/Products/nRF52840
 [rp2040]: https://www.raspberrypi.com/products/rp2040/
 [rp2350]: https://www.raspberrypi.com/products/rp2350/
 [cortex-m0plus]: https://developer.arm.com/Processors/Cortex-M0-Plus

@@ -1,0 +1,12 @@
+# The AES ECB mode encryption. 4413_417 v1.11 section 6.7.4.
+
+interrupts = ["global"]
+
+[register]
+TASKS_STARTECB = { offset = 0x000, reset = 0x0000_0000, checked = true }
+TASKS_STOPECB = { offset = 0x004, reset = 0x0000_0000, checked = true }
+EVENTS_ENDECB = { offset = 0x100, reset = 0x0000_0000, checked = true }
+EVENTS_ERRORECB = { offset = 0x104, reset = 0x0000_0000, checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }
+ECBDATAPTR = { offset = 0x504, reset = 0x0000_0000, checked = true }

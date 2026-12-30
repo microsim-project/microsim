@@ -1,0 +1,51 @@
+# The near field communication tag. 4413_417 v1.11 section 6.14.13.
+
+interrupts = ["global"]
+
+[register]
+TASKS_ACTIVATE = { offset = 0x000, reset = 0x0000_0000, checked = true }
+TASKS_DISABLE = { offset = 0x004, reset = 0x0000_0000, checked = true }
+TASKS_SENSE = { offset = 0x008, reset = 0x0000_0000, checked = true }
+TASKS_STARTTX = { offset = 0x00C, reset = 0x0000_0000, checked = true }
+TASKS_ENABLERXDATA = { offset = 0x01C, reset = 0x0000_0000, checked = true }
+TASKS_GOIDLE = { offset = 0x024, reset = 0x0000_0000, checked = true }
+TASKS_GOSLEEP = { offset = 0x028, reset = 0x0000_0000, checked = true }
+EVENTS_READY = { offset = 0x100, reset = 0x0000_0000, checked = true }
+EVENTS_FIELDDETECTED = { offset = 0x104, reset = 0x0000_0000, checked = true }
+EVENTS_FIELDLOST = { offset = 0x108, reset = 0x0000_0000, checked = true }
+EVENTS_TXFRAMESTART = { offset = 0x10C, reset = 0x0000_0000, checked = true }
+EVENTS_TXFRAMEEND = { offset = 0x110, reset = 0x0000_0000, checked = true }
+EVENTS_RXFRAMESTART = { offset = 0x114, reset = 0x0000_0000, checked = true }
+EVENTS_RXFRAMEEND = { offset = 0x118, reset = 0x0000_0000, checked = true }
+EVENTS_ERROR = { offset = 0x11C, reset = 0x0000_0000, checked = true }
+EVENTS_RXERROR = { offset = 0x128, reset = 0x0000_0000, checked = true }
+EVENTS_ENDRX = { offset = 0x12C, reset = 0x0000_0000, checked = true }
+EVENTS_ENDTX = { offset = 0x130, reset = 0x0000_0000, checked = true }
+EVENTS_AUTOCOLRESSTARTED = { offset = 0x138, reset = 0x0000_0000, checked = true }
+EVENTS_COLLISION = { offset = 0x148, reset = 0x0000_0000, checked = true }
+EVENTS_SELECTED = { offset = 0x14C, reset = 0x0000_0000, checked = true }
+EVENTS_STARTED = { offset = 0x150, reset = 0x0000_0000, checked = true }
+SHORTS = { offset = 0x200, reset = 0x0000_0000, checked = true }
+INTEN = { offset = 0x300, reset = 0x0000_0000, checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }
+ERRORSTATUS = { offset = 0x404, reset = 0x0000_0000, checked = true }
+FRAMESTATUS_RX = { offset = 0x40C, reset = 0x0000_0000, checked = true }
+NFCTAGSTATE = { offset = 0x410, reset = 0x0000_0000, checked = true }
+SLEEPSTATE = { offset = 0x420, reset = 0x0000_0000, checked = true }
+FIELDPRESENT = { offset = 0x43C, reset = 0x0000_0000, checked = true }
+FRAMEDELAYMIN = { offset = 0x504, reset = 0x0000_0480, checked = true }
+FRAMEDELAYMAX = { offset = 0x508, reset = 0x0000_1000, checked = true }
+FRAMEDELAYMODE = { offset = 0x50C, reset = 0x0000_0001, checked = true }
+PACKETPTR = { offset = 0x510, reset = 0x0000_0000, checked = true }
+MAXLEN = { offset = 0x514, reset = 0x0000_0000, checked = true }
+TXD_FRAMECONFIG = { offset = 0x518, reset = 0x0000_0017, checked = true }
+TXD_AMOUNT = { offset = 0x51C, reset = 0x0000_0000, checked = true }
+RXD_FRAMECONFIG = { offset = 0x520, reset = 0x0000_0015, checked = true }
+RXD_AMOUNT = { offset = 0x524, reset = 0x0000_0000, checked = true }
+NFCID1_LAST = { offset = 0x590, reset = 0x0000_6363, checked = true }
+NFCID1_2ND_LAST = { offset = 0x594, reset = 0x0000_0000, checked = true }
+NFCID1_3RD_LAST = { offset = 0x598, reset = 0x0000_0000, checked = true }
+AUTOCOLRESCONFIG = { offset = 0x59C, reset = 0x0000_0002, checked = true }
+SENSRES = { offset = 0x5A0, reset = 0x0000_0001, checked = true }
+SELRES = { offset = 0x5A4, reset = 0x0000_0000, checked = true }

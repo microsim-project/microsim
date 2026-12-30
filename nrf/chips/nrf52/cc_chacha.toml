@@ -1,0 +1,30 @@
+# The CryptoCell's ChaCha engine. 4413_417 v1.11 section 6.6.12.2.2.
+
+[register]
+CHACHA_CONTROL = { offset = 0x380, reset = 0x0000_0000, checked = true }
+CHACHA_VERSION = { offset = 0x384, reset = 0x0000_0001, checked = true }
+CHACHA_KEY0 = { offset = 0x388, reset = 0x0000_0000, checked = true }
+CHACHA_KEY1 = { offset = 0x38C, reset = 0x0000_0000, checked = true }
+CHACHA_KEY2 = { offset = 0x390, reset = 0x0000_0000, checked = true }
+CHACHA_KEY3 = { offset = 0x394, reset = 0x0000_0000, checked = true }
+CHACHA_KEY4 = { offset = 0x398, reset = 0x0000_0000, checked = true }
+CHACHA_KEY5 = { offset = 0x39C, reset = 0x0000_0000, checked = true }
+CHACHA_KEY6 = { offset = 0x3A0, reset = 0x0000_0000, checked = true }
+CHACHA_KEY7 = { offset = 0x3A4, reset = 0x0000_0000, checked = true }
+CHACHA_IV0 = { offset = 0x3A8, reset = 0x0000_0000, checked = true }
+CHACHA_IV1 = { offset = 0x3AC, reset = 0x0000_0000, checked = true }
+CHACHA_BUSY = { offset = 0x3B0, reset = 0x0000_0000, checked = true }
+CHACHA_HW_FLAGS = { offset = 0x3B4, reset = 0x0000_0001, checked = true }
+CHACHA_BLOCK_CNT_LSB = { offset = 0x3B8, reset = 0x0000_0000, checked = true }
+CHACHA_BLOCK_CNT_MSB = { offset = 0x3BC, reset = 0x0000_0000, checked = true }
+CHACHA_SW_RESET = { offset = 0x3C0, reset = 0x0000_0000, checked = true }
+CHACHA_POLY1305_KEY0 = { offset = 0x3C4, reset = 0x0000_0000, checked = true }
+CHACHA_POLY1305_KEY1 = { offset = 0x3C8, reset = 0x0000_0000, checked = true }
+CHACHA_POLY1305_KEY2 = { offset = 0x3CC, reset = 0x0000_0000, checked = true }
+CHACHA_POLY1305_KEY3 = { offset = 0x3D0, reset = 0x0000_0000, checked = true }
+CHACHA_POLY1305_KEY4 = { offset = 0x3D4, reset = 0x0000_0000, checked = true }
+CHACHA_POLY1305_KEY5 = { offset = 0x3D8, reset = 0x0000_0000, checked = true }
+CHACHA_POLY1305_KEY6 = { offset = 0x3DC, reset = 0x0000_0000, checked = true }
+CHACHA_POLY1305_KEY7 = { offset = 0x3E0, reset = 0x0000_0000, checked = true }
+CHACHA_ENDIANNESS = { offset = 0x3E4, reset = 0x0000_0000, checked = true }
+CHACHA_DEBUG = { offset = 0x3E8, reset = 0x0000_0000, checked = true }

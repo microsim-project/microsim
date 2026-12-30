@@ -1,0 +1,56 @@
+# The factory information configuration registers. 4413_417 v1.11 section
+# 4.4.1.
+
+[register]
+CODEPAGESIZE = { offset = 0x010, reset = 0xFFFF_FFFF, checked = true }
+CODESIZE = { offset = 0x014, reset = 0xFFFF_FFFF, checked = true }
+DEVICEID0 = { offset = 0x060, reset = 0xFFFF_FFFF, checked = true }
+DEVICEID1 = { offset = 0x064, reset = 0xFFFF_FFFF, checked = true }
+ER0 = { offset = 0x080, reset = 0xFFFF_FFFF, checked = true }
+ER1 = { offset = 0x084, reset = 0xFFFF_FFFF, checked = true }
+ER2 = { offset = 0x088, reset = 0xFFFF_FFFF, checked = true }
+ER3 = { offset = 0x08C, reset = 0xFFFF_FFFF, checked = true }
+IR0 = { offset = 0x090, reset = 0xFFFF_FFFF, checked = true }
+IR1 = { offset = 0x094, reset = 0xFFFF_FFFF, checked = true }
+IR2 = { offset = 0x098, reset = 0xFFFF_FFFF, checked = true }
+IR3 = { offset = 0x09C, reset = 0xFFFF_FFFF, checked = true }
+DEVICEADDRTYPE = { offset = 0x0A0, reset = 0xFFFF_FFFF, checked = true }
+DEVICEADDR0 = { offset = 0x0A4, reset = 0xFFFF_FFFF, checked = true }
+DEVICEADDR1 = { offset = 0x0A8, reset = 0xFFFF_FFFF, checked = true }
+INFO_PART = { offset = 0x100, reset = 0x0005_2840, checked = true }
+INFO_VARIANT = { offset = 0x104, reset = 0xFFFF_FFFF, checked = true }
+INFO_PACKAGE = { offset = 0x108, reset = 0xFFFF_FFFF, checked = true }
+INFO_RAM = { offset = 0x10C, reset = 0xFFFF_FFFF, checked = true }
+INFO_FLASH = { offset = 0x110, reset = 0xFFFF_FFFF, checked = true }
+PRODTEST0 = { offset = 0x350, reset = 0xFFFF_FFFF, checked = true }
+PRODTEST1 = { offset = 0x354, reset = 0xFFFF_FFFF, checked = true }
+PRODTEST2 = { offset = 0x358, reset = 0xFFFF_FFFF, checked = true }
+TEMP_A0 = { offset = 0x404, reset = 0xFFFF_FFFF, checked = true }
+TEMP_A1 = { offset = 0x408, reset = 0xFFFF_FFFF, checked = true }
+TEMP_A2 = { offset = 0x40C, reset = 0xFFFF_FFFF, checked = true }
+TEMP_A3 = { offset = 0x410, reset = 0xFFFF_FFFF, checked = true }
+TEMP_A4 = { offset = 0x414, reset = 0xFFFF_FFFF, checked = true }
+TEMP_A5 = { offset = 0x418, reset = 0xFFFF_FFFF, checked = true }
+TEMP_B0 = { offset = 0x41C, reset = 0xFFFF_FFFF, checked = true }
+TEMP_B1 = { offset = 0x420, reset = 0xFFFF_FFFF, checked = true }
+TEMP_B2 = { offset = 0x424, reset = 0xFFFF_FFFF, checked = true }
+TEMP_B3 = { offset = 0x428, reset = 0xFFFF_FFFF, checked = true }
+TEMP_B4 = { offset = 0x42C, reset = 0xFFFF_FFFF, checked = true }
+TEMP_B5 = { offset = 0x430, reset = 0xFFFF_FFFF, checked = true }
+TEMP_T0 = { offset = 0x434, reset = 0xFFFF_FFFF, checked = true }
+TEMP_T1 = { offset = 0x438, reset = 0xFFFF_FFFF, checked = true }
+TEMP_T2 = { offset = 0x43C, reset = 0xFFFF_FFFF, checked = true }
+TEMP_T3 = { offset = 0x440, reset = 0xFFFF_FFFF, checked = true }
+TEMP_T4 = { offset = 0x444, reset = 0xFFFF_FFFF, checked = true }
+NFC_TAGHEADER0 = { offset = 0x450, reset = 0xFFFF_FF5F, checked = true }
+NFC_TAGHEADER1 = { offset = 0x454, reset = 0xFFFF_FFFF, checked = true }
+NFC_TAGHEADER2 = { offset = 0x458, reset = 0xFFFF_FFFF, checked = true }
+NFC_TAGHEADER3 = { offset = 0x45C, reset = 0xFFFF_FFFF, checked = true }
+TRNG90B_BYTES = { offset = 0xC00, reset = 0xFFFF_FFFF, checked = true }
+TRNG90B_RCCUTOFF = { offset = 0xC04, reset = 0xFFFF_FFFF, checked = true }
+TRNG90B_APCUTOFF = { offset = 0xC08, reset = 0xFFFF_FFFF, checked = true }
+TRNG90B_STARTUP = { offset = 0xC0C, reset = 0xFFFF_FFFF, checked = true }
+TRNG90B_ROSC1 = { offset = 0xC10, reset = 0xFFFF_FFFF, checked = true }
+TRNG90B_ROSC2 = { offset = 0xC14, reset = 0xFFFF_FFFF, checked = true }
+TRNG90B_ROSC3 = { offset = 0xC18, reset = 0xFFFF_FFFF, checked = true }
+TRNG90B_ROSC4 = { offset = 0xC1C, reset = 0xFFFF_FFFF, checked = true }

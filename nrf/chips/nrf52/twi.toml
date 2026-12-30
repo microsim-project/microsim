@@ -1,0 +1,28 @@
+# The two-wire masters without DMA, which are deprecated. 4413_417 v1.11
+# section 6.29.8.
+
+interrupts = ["global"]
+
+[register]
+TASKS_STARTRX = { offset = 0x000, reset = 0x0000_0000, checked = true }
+TASKS_STARTTX = { offset = 0x008, reset = 0x0000_0000, checked = true }
+TASKS_STOP = { offset = 0x014, reset = 0x0000_0000, checked = true }
+TASKS_SUSPEND = { offset = 0x01C, reset = 0x0000_0000, checked = true }
+TASKS_RESUME = { offset = 0x020, reset = 0x0000_0000, checked = true }
+EVENTS_STOPPED = { offset = 0x104, reset = 0x0000_0000, checked = true }
+EVENTS_RXDREADY = { offset = 0x108, reset = 0x0000_0000, checked = true }
+EVENTS_TXDSENT = { offset = 0x11C, reset = 0x0000_0000, checked = true }
+EVENTS_ERROR = { offset = 0x124, reset = 0x0000_0000, checked = true }
+EVENTS_BB = { offset = 0x138, reset = 0x0000_0000, checked = true }
+EVENTS_SUSPENDED = { offset = 0x148, reset = 0x0000_0000, checked = true }
+SHORTS = { offset = 0x200, reset = 0x0000_0000, checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }
+ERRORSRC = { offset = 0x4C4, reset = 0x0000_0000, checked = true }
+ENABLE = { offset = 0x500, reset = 0x0000_0000, checked = true }
+PSEL_SCL = { offset = 0x508, reset = 0xFFFF_FFFF, checked = true }
+PSEL_SDA = { offset = 0x50C, reset = 0xFFFF_FFFF, checked = true }
+RXD = { offset = 0x518, reset = 0x0000_0000, checked = true }
+TXD = { offset = 0x51C, reset = 0x0000_0000, checked = true }
+FREQUENCY = { offset = 0x524, reset = 0x0400_0000, checked = true }
+ADDRESS = { offset = 0x588, reset = 0x0000_0000, checked = true }

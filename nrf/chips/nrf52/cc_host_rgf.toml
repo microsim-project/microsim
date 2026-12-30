@@ -1,0 +1,16 @@
+# The CryptoCell's host register interface. 4413_417 v1.11 section 6.6.13.4.1.
+
+[register]
+IRR = { offset = 0xA00, reset = 0x0000_0000, checked = true }
+IMR = { offset = 0xA04, reset = 0x01FF_FFFF, checked = true }
+ICR = { offset = 0xA08, reset = 0x0000_0000, checked = true }
+ENDIANNESS = { offset = 0xA0C, reset = 0x0000_0000, checked = true }
+HOST_SIGNATURE = { offset = 0xA24, reset = 0x20E0_0000, checked = true }
+HOST_BOOT = { offset = 0xA28, reset = 0x4622_982C, checked = true }
+HOST_CRYPTOKEY_SEL = { offset = 0xA38, reset = 0x0000_0000, checked = true }
+HOST_IOT_KPRTL_LOCK = { offset = 0xA4C, reset = 0x0000_0000, checked = true }
+HOST_IOT_KDR0 = { offset = 0xA50, reset = 0x0000_0000, checked = true }
+HOST_IOT_KDR1 = { offset = 0xA54, reset = 0x0000_0000, checked = true }
+HOST_IOT_KDR2 = { offset = 0xA58, reset = 0x0000_0000, checked = true }
+HOST_IOT_KDR3 = { offset = 0xA5C, reset = 0x0000_0000, checked = true }
+HOST_IOT_LCS = { offset = 0xA60, reset = 0x0000_0002, checked = true }

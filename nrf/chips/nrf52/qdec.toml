@@ -1,0 +1,32 @@
+# The quadrature decoder. 4413_417 v1.11 section 6.18.7.
+
+interrupts = ["global"]
+
+[register]
+TASKS_START = { offset = 0x000, reset = 0x0000_0000, checked = true }
+TASKS_STOP = { offset = 0x004, reset = 0x0000_0000, checked = true }
+TASKS_READCLRACC = { offset = 0x008, reset = 0x0000_0000, checked = true }
+TASKS_RDCLRACC = { offset = 0x00C, reset = 0x0000_0000, checked = true }
+TASKS_RDCLRDBL = { offset = 0x010, reset = 0x0000_0000, checked = true }
+EVENTS_SAMPLERDY = { offset = 0x100, reset = 0x0000_0000, checked = true }
+EVENTS_REPORTRDY = { offset = 0x104, reset = 0x0000_0000, checked = true }
+EVENTS_ACCOF = { offset = 0x108, reset = 0x0000_0000, checked = true }
+EVENTS_DBLRDY = { offset = 0x10C, reset = 0x0000_0000, checked = true }
+EVENTS_STOPPED = { offset = 0x110, reset = 0x0000_0000, checked = true }
+SHORTS = { offset = 0x200, reset = 0x0000_0000, checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }
+ENABLE = { offset = 0x500, reset = 0x0000_0000, checked = true }
+LEDPOL = { offset = 0x504, reset = 0x0000_0000, checked = true }
+SAMPLEPER = { offset = 0x508, reset = 0x0000_0000, checked = true }
+SAMPLE = { offset = 0x50C, reset = 0x0000_0000, checked = true }
+REPORTPER = { offset = 0x510, reset = 0x0000_0000, checked = true }
+ACC = { offset = 0x514, reset = 0x0000_0000, checked = true }
+ACCREAD = { offset = 0x518, reset = 0x0000_0000, checked = true }
+PSEL_LED = { offset = 0x51C, reset = 0xFFFF_FFFF, checked = true }
+PSEL_A = { offset = 0x520, reset = 0xFFFF_FFFF, checked = true }
+PSEL_B = { offset = 0x524, reset = 0xFFFF_FFFF, checked = true }
+DBFEN = { offset = 0x528, reset = 0x0000_0000, checked = true }
+LEDPRE = { offset = 0x540, reset = 0x0000_0010, checked = true }
+ACCDBL = { offset = 0x544, reset = 0x0000_0000, checked = true }
+ACCDBLREAD = { offset = 0x548, reset = 0x0000_0000, checked = true }

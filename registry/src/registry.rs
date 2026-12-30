@@ -32,6 +32,8 @@ pub enum Family {
     Msp430,
     /// Raspberry Pi's RP2040, in [`microsim_rp`].
     Rp,
+    /// Nordic's nRF, in [`microsim_nrf`].
+    Nrf,
     /// The parts around the chips, such as logic, in [`microsim_parts`].
     Parts,
 }
@@ -88,7 +90,8 @@ impl Listing {
     feature = "py32",
     feature = "stm8",
     feature = "msp430",
-    feature = "rp"
+    feature = "rp",
+    feature = "nrf"
 ))]
 fn list<E: fmt::Display>(
     parts: &mut Vec<Listing>,
@@ -163,6 +166,7 @@ pub fn parts() -> &'static [Listing] {
                 feature = "stm8",
                 feature = "msp430",
                 feature = "rp",
+                feature = "nrf",
                 feature = "parts"
             )),
             expect(unused_mut, reason = "nothing is listed with no family enabled")
@@ -180,6 +184,8 @@ pub fn parts() -> &'static [Listing] {
         list(&mut parts, Family::Msp430, microsim_msp430::CHIPS);
         #[cfg(feature = "rp")]
         list(&mut parts, Family::Rp, microsim_rp::CHIPS);
+        #[cfg(feature = "nrf")]
+        list(&mut parts, Family::Nrf, microsim_nrf::CHIPS);
         #[cfg(feature = "parts")]
         list_parts(&mut parts);
         parts

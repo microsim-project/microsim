@@ -24,6 +24,7 @@
 //! | `py32`    | `py32`      | Puya PY32 chips (turns on `stm32` as well)    |
 //! | `msp430`  | `msp430`    | the MSP430 core, a bare machine and two chips |
 //! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
+//! | `nrf`     | `nrf`       | Nordic chips: the nRF52840 (turns on `arm`)   |
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
 //! | `parts`   | `parts`     | parts, such as the 74HC595 and the W25Q16JV flash |
@@ -67,6 +68,9 @@ pub use microsim_loader as loader;
 /// MSP430G2553 and MSP430FR2433. See [`microsim_msp430`].
 #[cfg(feature = "msp430")]
 pub use microsim_msp430 as msp430;
+/// Nordic microcontrollers. See [`microsim_nrf`].
+#[cfg(feature = "nrf")]
+pub use microsim_nrf as nrf;
 /// Models of real parts, written from their datasheets. See
 /// [`microsim_parts`].
 #[cfg(feature = "parts")]

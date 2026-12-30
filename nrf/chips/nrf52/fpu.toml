@@ -1,0 +1,6 @@
+# The interrupt of the core's floating-point unit. 4413_417 v1.11 section
+# 4.1.1.
+#
+# It has no registers, only an interrupt.
+
+interrupts = ["global"]

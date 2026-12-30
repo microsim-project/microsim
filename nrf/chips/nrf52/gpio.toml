@@ -1,0 +1,79 @@
+# The GPIO ports. 4413_417 v1.11 section 6.9.2.
+
+# P0 has 32 pins, and P1 16. Section 6.9.2.
+variants = ["p0", "p1"]
+
+[register]
+OUT = { offset = 0x504, reset = 0x0000_0000, checked = true }
+OUTSET = { offset = 0x508, reset = 0x0000_0000, checked = true }
+OUTCLR = { offset = 0x50C, reset = 0x0000_0000, checked = true }
+IN = { offset = 0x510, reset = 0x0000_0000, checked = true }
+DIR = { offset = 0x514, reset = 0x0000_0000, checked = true }
+DIRSET = { offset = 0x518, reset = 0x0000_0000, checked = true }
+DIRCLR = { offset = 0x51C, reset = 0x0000_0000, checked = true }
+LATCH = { offset = 0x520, reset = 0x0000_0000, checked = true }
+DETECTMODE = { offset = 0x524, reset = 0x0000_0000, checked = true }
+PIN_CNF0 = { offset = 0x700, reset = 0x0000_0002, checked = true }
+PIN_CNF1 = { offset = 0x704, reset = 0x0000_0002, checked = true }
+PIN_CNF2 = { offset = 0x708, reset = 0x0000_0002, checked = true }
+PIN_CNF3 = { offset = 0x70C, reset = 0x0000_0002, checked = true }
+PIN_CNF4 = { offset = 0x710, reset = 0x0000_0002, checked = true }
+PIN_CNF5 = { offset = 0x714, reset = 0x0000_0002, checked = true }
+PIN_CNF6 = { offset = 0x718, reset = 0x0000_0002, checked = true }
+PIN_CNF7 = { offset = 0x71C, reset = 0x0000_0002, checked = true }
+PIN_CNF8 = { offset = 0x720, reset = 0x0000_0002, checked = true }
+PIN_CNF9 = { offset = 0x724, reset = 0x0000_0002, checked = true }
+PIN_CNF10 = { offset = 0x728, reset = 0x0000_0002, checked = true }
+PIN_CNF11 = { offset = 0x72C, reset = 0x0000_0002, checked = true }
+PIN_CNF12 = { offset = 0x730, reset = 0x0000_0002, checked = true }
+PIN_CNF13 = { offset = 0x734, reset = 0x0000_0002, checked = true }
+PIN_CNF14 = { offset = 0x738, reset = 0x0000_0002, checked = true }
+PIN_CNF15 = { offset = 0x73C, reset = 0x0000_0002, checked = true }
+PIN_CNF16 = { offset = 0x740, reset = 0x0000_0002, variants = [
+  "p0",
+], checked = true }
+PIN_CNF17 = { offset = 0x744, reset = 0x0000_0002, variants = [
+  "p0",
+], checked = true }
+PIN_CNF18 = { offset = 0x748, reset = 0x0000_0002, variants = [
+  "p0",
+], checked = true }
+PIN_CNF19 = { offset = 0x74C, reset = 0x0000_0002, variants = [
+  "p0",
+], checked = true }
+PIN_CNF20 = { offset = 0x750, reset = 0x0000_0002, variants = [
+  "p0",
+], checked = true }
+PIN_CNF21 = { offset = 0x754, reset = 0x0000_0002, variants = [
+  "p0",
+], checked = true }
+PIN_CNF22 = { offset = 0x758, reset = 0x0000_0002, variants = [
+  "p0",
+], checked = true }
+PIN_CNF23 = { offset = 0x75C, reset = 0x0000_0002, variants = [
+  "p0",
+], checked = true }
+PIN_CNF24 = { offset = 0x760, reset = 0x0000_0002, variants = [
+  "p0",
+], checked = true }
+PIN_CNF25 = { offset = 0x764, reset = 0x0000_0002, variants = [
+  "p0",
+], checked = true }
+PIN_CNF26 = { offset = 0x768, reset = 0x0000_0002, variants = [
+  "p0",
+], checked = true }
+PIN_CNF27 = { offset = 0x76C, reset = 0x0000_0002, variants = [
+  "p0",
+], checked = true }
+PIN_CNF28 = { offset = 0x770, reset = 0x0000_0002, variants = [
+  "p0",
+], checked = true }
+PIN_CNF29 = { offset = 0x774, reset = 0x0000_0002, variants = [
+  "p0",
+], checked = true }
+PIN_CNF30 = { offset = 0x778, reset = 0x0000_0002, variants = [
+  "p0",
+], checked = true }
+PIN_CNF31 = { offset = 0x77C, reset = 0x0000_0002, variants = [
+  "p0",
+], checked = true }

@@ -1,0 +1,7 @@
+# The CryptoCell's interface to the SRAM of its random number generator.
+# 4413_417 v1.11 section 6.6.13.5.1.
+
+[register]
+SRAM_DATA = { offset = 0xF00, reset = 0x0000_0000, checked = true }
+SRAM_ADDR = { offset = 0xF04, reset = 0x0000_0000, checked = true }
+SRAM_DATA_READY = { offset = 0xF08, reset = 0x0000_0001, checked = true }

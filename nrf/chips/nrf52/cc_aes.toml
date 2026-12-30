@@ -1,0 +1,28 @@
+# The CryptoCell's AES engine. 4413_417 v1.11 section 6.6.12.1.2.
+
+[register]
+AES_KEY_00 = { offset = 0x400, reset = 0x0000_0000, checked = true }
+AES_KEY_01 = { offset = 0x404, reset = 0x0000_0000, checked = true }
+AES_KEY_02 = { offset = 0x408, reset = 0x0000_0000, checked = true }
+AES_KEY_03 = { offset = 0x40C, reset = 0x0000_0000, checked = true }
+AES_KEY_04 = { offset = 0x410, reset = 0x0000_0000, checked = true }
+AES_KEY_05 = { offset = 0x414, reset = 0x0000_0000, checked = true }
+AES_KEY_06 = { offset = 0x418, reset = 0x0000_0000, checked = true }
+AES_KEY_07 = { offset = 0x41C, reset = 0x0000_0000, checked = true }
+AES_IV_00 = { offset = 0x440, reset = 0x0000_0000, checked = true }
+AES_IV_01 = { offset = 0x444, reset = 0x0000_0000, checked = true }
+AES_IV_02 = { offset = 0x448, reset = 0x0000_0000, checked = true }
+AES_IV_03 = { offset = 0x44C, reset = 0x0000_0000, checked = true }
+AES_CTR0 = { offset = 0x460, reset = 0x0000_0000, checked = true }
+AES_CTR1 = { offset = 0x464, reset = 0x0000_0000, checked = true }
+AES_CTR2 = { offset = 0x468, reset = 0x0000_0000, checked = true }
+AES_CTR3 = { offset = 0x46C, reset = 0x0000_0000, checked = true }
+AES_BUSY = { offset = 0x470, reset = 0x0000_0000, checked = true }
+AES_SK = { offset = 0x478, reset = 0x0000_0000, checked = true }
+AES_CMAC_INIT = { offset = 0x47C, reset = 0x0000_0000, checked = true }
+AES_REMAINING_BYTES = { offset = 0x4BC, reset = 0x0000_0000, checked = true }
+AES_CONTROL = { offset = 0x4C0, reset = 0x0000_0000, checked = true }
+AES_HW_FLAGS = { offset = 0x4C8, reset = 0x0000_0108, checked = true }
+AES_CTR_NO_INCREMENT = { offset = 0x4D8, reset = 0x0000_0000, checked = true }
+AES_SW_RESET = { offset = 0x4F4, reset = 0x0000_0000, checked = true }
+AES_CMAC_SIZE0_KICK = { offset = 0x524, reset = 0x0000_0000, checked = true }

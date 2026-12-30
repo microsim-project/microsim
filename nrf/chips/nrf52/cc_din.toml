@@ -1,0 +1,16 @@
+# The CryptoCell's DMA engine for input. 4413_417 v1.11 section 6.6.13.2.1.
+
+[register]
+DIN_BUFFER = { offset = 0xC00, reset = 0x0000_0000, checked = true }
+DIN_DMA_MEM_BUSY = { offset = 0xC20, reset = 0x0000_0000, checked = true }
+SRC_MEM_ADDR = { offset = 0xC28, reset = 0x0000_0000, checked = true }
+SRC_MEM_SIZE = { offset = 0xC2C, reset = 0x0000_0000, checked = true }
+SRC_SRAM_ADDR = { offset = 0xC30, reset = 0x0000_0000, checked = true }
+SRC_SRAM_SIZE = { offset = 0xC34, reset = 0x0000_0000, checked = true }
+DIN_DMA_SRAM_BUSY = { offset = 0xC38, reset = 0x0000_0000, checked = true }
+DIN_DMA_SRAM_ENDIANNESS = { offset = 0xC3C, reset = 0x0000_0000, checked = true }
+DIN_SW_RESET = { offset = 0xC44, reset = 0x0000_0000, checked = true }
+DIN_CPU_DATA = { offset = 0xC48, reset = 0x0000_0000, checked = true }
+DIN_WRITE_ALIGN = { offset = 0xC4C, reset = 0x0000_0000, checked = true }
+DIN_FIFO_EMPTY = { offset = 0xC50, reset = 0x0000_0001, checked = true }
+DIN_FIFO_RESET = { offset = 0xC58, reset = 0x0000_0000, checked = true }

@@ -1,0 +1,29 @@
+# The CryptoCell's random number generator. 4413_417 v1.11 section 6.6.12.5.5.
+
+[register]
+RNG_IMR = { offset = 0x100, reset = 0x0000_003F, checked = true }
+RNG_ISR = { offset = 0x104, reset = 0x0000_0000, checked = true }
+RNG_ICR = { offset = 0x108, reset = 0x0000_0000, checked = true }
+TRNG_CONFIG = { offset = 0x10C, reset = 0x0000_0000, checked = true }
+TRNG_VALID = { offset = 0x110, reset = 0x0000_0000, checked = true }
+EHR_DATA0 = { offset = 0x114, reset = 0x0000_0000, checked = true }
+EHR_DATA1 = { offset = 0x118, reset = 0x0000_0000, checked = true }
+EHR_DATA2 = { offset = 0x11C, reset = 0x0000_0000, checked = true }
+EHR_DATA3 = { offset = 0x120, reset = 0x0000_0000, checked = true }
+EHR_DATA4 = { offset = 0x124, reset = 0x0000_0000, checked = true }
+EHR_DATA5 = { offset = 0x128, reset = 0x0000_0000, checked = true }
+NOISE_SOURCE = { offset = 0x12C, reset = 0x0000_0000, checked = true }
+SAMPLE_CNT = { offset = 0x130, reset = 0x0000_FFFF, checked = true }
+AUTOCORR_STATISTIC = { offset = 0x134, reset = 0x0000_0000, checked = true }
+TRNG_DEBUG = { offset = 0x138, reset = 0x0000_0000, checked = true }
+RNG_SW_RESET = { offset = 0x140, reset = 0x0000_0000, checked = true }
+RNG_BUSY = { offset = 0x1B8, reset = 0x0000_0000, checked = true }
+TRNG_RESET = { offset = 0x1BC, reset = 0x0000_0000, checked = true }
+RNG_HW_FLAGS = { offset = 0x1C0, reset = 0x0000_000F, checked = true }
+RNG_CLK = { offset = 0x1C4, reset = 0x0000_0000, checked = true }
+RNG_DMA = { offset = 0x1C8, reset = 0x0000_0000, checked = true }
+RNG_DMA_ROSC_LEN = { offset = 0x1CC, reset = 0x0000_0000, checked = true }
+RNG_DMA_SRAM_ADDR = { offset = 0x1D0, reset = 0x0000_0000, checked = true }
+RNG_DMA_SAMPLES_NUM = { offset = 0x1D4, reset = 0x0000_0000, checked = true }
+RNG_WATCHDOG_VAL = { offset = 0x1D8, reset = 0x0000_0000, checked = true }
+RNG_DMA_BUSY = { offset = 0x1DC, reset = 0x0000_0000, checked = true }

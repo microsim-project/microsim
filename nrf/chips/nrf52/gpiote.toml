@@ -1,0 +1,48 @@
+# The GPIO tasks and events. 4413_417 v1.11 section 6.10.4.
+
+interrupts = ["global"]
+
+[register]
+TASKS_OUT0 = { offset = 0x000, reset = 0x0000_0000, checked = true }
+TASKS_OUT1 = { offset = 0x004, reset = 0x0000_0000, checked = true }
+TASKS_OUT2 = { offset = 0x008, reset = 0x0000_0000, checked = true }
+TASKS_OUT3 = { offset = 0x00C, reset = 0x0000_0000, checked = true }
+TASKS_OUT4 = { offset = 0x010, reset = 0x0000_0000, checked = true }
+TASKS_OUT5 = { offset = 0x014, reset = 0x0000_0000, checked = true }
+TASKS_OUT6 = { offset = 0x018, reset = 0x0000_0000, checked = true }
+TASKS_OUT7 = { offset = 0x01C, reset = 0x0000_0000, checked = true }
+TASKS_SET0 = { offset = 0x030, reset = 0x0000_0000, checked = true }
+TASKS_SET1 = { offset = 0x034, reset = 0x0000_0000, checked = true }
+TASKS_SET2 = { offset = 0x038, reset = 0x0000_0000, checked = true }
+TASKS_SET3 = { offset = 0x03C, reset = 0x0000_0000, checked = true }
+TASKS_SET4 = { offset = 0x040, reset = 0x0000_0000, checked = true }
+TASKS_SET5 = { offset = 0x044, reset = 0x0000_0000, checked = true }
+TASKS_SET6 = { offset = 0x048, reset = 0x0000_0000, checked = true }
+TASKS_SET7 = { offset = 0x04C, reset = 0x0000_0000, checked = true }
+TASKS_CLR0 = { offset = 0x060, reset = 0x0000_0000, checked = true }
+TASKS_CLR1 = { offset = 0x064, reset = 0x0000_0000, checked = true }
+TASKS_CLR2 = { offset = 0x068, reset = 0x0000_0000, checked = true }
+TASKS_CLR3 = { offset = 0x06C, reset = 0x0000_0000, checked = true }
+TASKS_CLR4 = { offset = 0x070, reset = 0x0000_0000, checked = true }
+TASKS_CLR5 = { offset = 0x074, reset = 0x0000_0000, checked = true }
+TASKS_CLR6 = { offset = 0x078, reset = 0x0000_0000, checked = true }
+TASKS_CLR7 = { offset = 0x07C, reset = 0x0000_0000, checked = true }
+EVENTS_IN0 = { offset = 0x100, reset = 0x0000_0000, checked = true }
+EVENTS_IN1 = { offset = 0x104, reset = 0x0000_0000, checked = true }
+EVENTS_IN2 = { offset = 0x108, reset = 0x0000_0000, checked = true }
+EVENTS_IN3 = { offset = 0x10C, reset = 0x0000_0000, checked = true }
+EVENTS_IN4 = { offset = 0x110, reset = 0x0000_0000, checked = true }
+EVENTS_IN5 = { offset = 0x114, reset = 0x0000_0000, checked = true }
+EVENTS_IN6 = { offset = 0x118, reset = 0x0000_0000, checked = true }
+EVENTS_IN7 = { offset = 0x11C, reset = 0x0000_0000, checked = true }
+EVENTS_PORT = { offset = 0x17C, reset = 0x0000_0000, checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }
+CONFIG0 = { offset = 0x510, reset = 0x0000_0000, checked = true }
+CONFIG1 = { offset = 0x514, reset = 0x0000_0000, checked = true }
+CONFIG2 = { offset = 0x518, reset = 0x0000_0000, checked = true }
+CONFIG3 = { offset = 0x51C, reset = 0x0000_0000, checked = true }
+CONFIG4 = { offset = 0x520, reset = 0x0000_0000, checked = true }
+CONFIG5 = { offset = 0x524, reset = 0x0000_0000, checked = true }
+CONFIG6 = { offset = 0x528, reset = 0x0000_0000, checked = true }
+CONFIG7 = { offset = 0x52C, reset = 0x0000_0000, checked = true }

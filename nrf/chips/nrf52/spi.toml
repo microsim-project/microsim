@@ -1,0 +1,17 @@
+# The SPI masters without DMA, which are deprecated. 4413_417 v1.11 section
+# 6.24.2.
+
+interrupts = ["global"]
+
+[register]
+EVENTS_READY = { offset = 0x108, reset = 0x0000_0000, checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }
+ENABLE = { offset = 0x500, reset = 0x0000_0000, checked = true }
+PSEL_SCK = { offset = 0x508, reset = 0xFFFF_FFFF, checked = true }
+PSEL_MOSI = { offset = 0x50C, reset = 0xFFFF_FFFF, checked = true }
+PSEL_MISO = { offset = 0x510, reset = 0xFFFF_FFFF, checked = true }
+RXD = { offset = 0x518, reset = 0x0000_0000, checked = true }
+TXD = { offset = 0x51C, reset = 0x0000_0000, checked = true }
+FREQUENCY = { offset = 0x524, reset = 0x0400_0000, checked = true }
+CONFIG = { offset = 0x554, reset = 0x0000_0000, checked = true }

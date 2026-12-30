@@ -1,0 +1,33 @@
+# The real-time counters. 4413_417 v1.11 section 6.22.10.
+
+# RTC0 has three compare registers, and RTC1 and RTC2 four. Section 6.22.10.
+variants = ["cc3", "cc4"]
+
+interrupts = ["global"]
+
+[register]
+TASKS_START = { offset = 0x000, reset = 0x0000_0000, checked = true }
+TASKS_STOP = { offset = 0x004, reset = 0x0000_0000, checked = true }
+TASKS_CLEAR = { offset = 0x008, reset = 0x0000_0000, checked = true }
+TASKS_TRIGOVRFLW = { offset = 0x00C, reset = 0x0000_0000, checked = true }
+EVENTS_TICK = { offset = 0x100, reset = 0x0000_0000, checked = true }
+EVENTS_OVRFLW = { offset = 0x104, reset = 0x0000_0000, checked = true }
+EVENTS_COMPARE0 = { offset = 0x140, reset = 0x0000_0000, checked = true }
+EVENTS_COMPARE1 = { offset = 0x144, reset = 0x0000_0000, checked = true }
+EVENTS_COMPARE2 = { offset = 0x148, reset = 0x0000_0000, checked = true }
+EVENTS_COMPARE3 = { offset = 0x14C, reset = 0x0000_0000, variants = [
+  "cc4",
+], checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }
+EVTEN = { offset = 0x340, reset = 0x0000_0000, checked = true }
+EVTENSET = { offset = 0x344, reset = 0x0000_0000, checked = true }
+EVTENCLR = { offset = 0x348, reset = 0x0000_0000, checked = true }
+COUNTER = { offset = 0x504, reset = 0x0000_0000, checked = true }
+PRESCALER = { offset = 0x508, reset = 0x0000_0000, checked = true }
+CC0 = { offset = 0x540, reset = 0x0000_0000, checked = true }
+CC1 = { offset = 0x544, reset = 0x0000_0000, checked = true }
+CC2 = { offset = 0x548, reset = 0x0000_0000, checked = true }
+CC3 = { offset = 0x54C, reset = 0x0000_0000, variants = [
+  "cc4",
+], checked = true }

@@ -1,0 +1,30 @@
+# The clock control. 4413_417 v1.11 section 5.4.3.
+
+interrupts = ["global"]
+
+[register]
+TASKS_HFCLKSTART = { offset = 0x000, reset = 0x0000_0000, checked = true }
+TASKS_HFCLKSTOP = { offset = 0x004, reset = 0x0000_0000, checked = true }
+TASKS_LFCLKSTART = { offset = 0x008, reset = 0x0000_0000, checked = true }
+TASKS_LFCLKSTOP = { offset = 0x00C, reset = 0x0000_0000, checked = true }
+TASKS_CAL = { offset = 0x010, reset = 0x0000_0000, checked = true }
+TASKS_CTSTART = { offset = 0x014, reset = 0x0000_0000, checked = true }
+TASKS_CTSTOP = { offset = 0x018, reset = 0x0000_0000, checked = true }
+EVENTS_HFCLKSTARTED = { offset = 0x100, reset = 0x0000_0000, checked = true }
+EVENTS_LFCLKSTARTED = { offset = 0x104, reset = 0x0000_0000, checked = true }
+EVENTS_DONE = { offset = 0x10C, reset = 0x0000_0000, checked = true }
+EVENTS_CTTO = { offset = 0x110, reset = 0x0000_0000, checked = true }
+EVENTS_CTSTARTED = { offset = 0x128, reset = 0x0000_0000, checked = true }
+EVENTS_CTSTOPPED = { offset = 0x12C, reset = 0x0000_0000, checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }
+HFCLKRUN = { offset = 0x408, reset = 0x0000_0000, checked = true }
+HFCLKSTAT = { offset = 0x40C, reset = 0x0000_0000, checked = true }
+LFCLKRUN = { offset = 0x414, reset = 0x0000_0000, checked = true }
+LFCLKSTAT = { offset = 0x418, reset = 0x0000_0000, checked = true }
+LFCLKSRCCOPY = { offset = 0x41C, reset = 0x0000_0000, checked = true }
+LFCLKSRC = { offset = 0x518, reset = 0x0000_0000, checked = true }
+HFXODEBOUNCE = { offset = 0x528, reset = 0x0000_0010, checked = true }
+CTIV = { offset = 0x538, reset = 0x0000_0000, checked = true }
+TRACECONFIG = { offset = 0x55C, reset = 0x0000_0000, checked = true }
+LFRCMODE = { offset = 0x5B4, reset = 0x0000_0000, checked = true }

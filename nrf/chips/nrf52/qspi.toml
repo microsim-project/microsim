@@ -1,0 +1,39 @@
+# The quad SPI for an external flash. 4413_417 v1.11 section 6.19.10.
+
+interrupts = ["global"]
+
+[register]
+TASKS_ACTIVATE = { offset = 0x000, reset = 0x0000_0000, checked = true }
+TASKS_READSTART = { offset = 0x004, reset = 0x0000_0000, checked = true }
+TASKS_WRITESTART = { offset = 0x008, reset = 0x0000_0000, checked = true }
+TASKS_ERASESTART = { offset = 0x00C, reset = 0x0000_0000, checked = true }
+TASKS_DEACTIVATE = { offset = 0x010, reset = 0x0000_0000, checked = true }
+EVENTS_READY = { offset = 0x100, reset = 0x0000_0000, checked = true }
+INTEN = { offset = 0x300, reset = 0x0000_0000, checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }
+ENABLE = { offset = 0x500, reset = 0x0000_0000, checked = true }
+READ_SRC = { offset = 0x504, reset = 0x0000_0000, checked = true }
+READ_DST = { offset = 0x508, reset = 0x0000_0000, checked = true }
+READ_CNT = { offset = 0x50C, reset = 0x0000_0000, checked = true }
+WRITE_DST = { offset = 0x510, reset = 0x0000_0000, checked = true }
+WRITE_SRC = { offset = 0x514, reset = 0x0000_0000, checked = true }
+WRITE_CNT = { offset = 0x518, reset = 0x0000_0000, checked = true }
+ERASE_PTR = { offset = 0x51C, reset = 0x0000_0000, checked = true }
+ERASE_LEN = { offset = 0x520, reset = 0x0000_0000, checked = true }
+PSEL_SCK = { offset = 0x524, reset = 0xFFFF_FFFF, checked = true }
+PSEL_CSN = { offset = 0x528, reset = 0xFFFF_FFFF, checked = true }
+PSEL_IO0 = { offset = 0x530, reset = 0xFFFF_FFFF, checked = true }
+PSEL_IO1 = { offset = 0x534, reset = 0xFFFF_FFFF, checked = true }
+PSEL_IO2 = { offset = 0x538, reset = 0xFFFF_FFFF, checked = true }
+PSEL_IO3 = { offset = 0x53C, reset = 0xFFFF_FFFF, checked = true }
+XIPOFFSET = { offset = 0x540, reset = 0x0000_0000, checked = true }
+IFCONFIG0 = { offset = 0x544, reset = 0x0000_0000, checked = true }
+IFCONFIG1 = { offset = 0x600, reset = 0x0004_0480, checked = true }
+STATUS = { offset = 0x604, reset = 0x0000_0000, checked = true }
+DPMDUR = { offset = 0x614, reset = 0xFFFF_FFFF, checked = true }
+ADDRCONF = { offset = 0x624, reset = 0x0000_00B7, checked = true }
+CINSTRCONF = { offset = 0x634, reset = 0x0000_2000, checked = true }
+CINSTRDAT0 = { offset = 0x638, reset = 0x0000_0000, checked = true }
+CINSTRDAT1 = { offset = 0x63C, reset = 0x0000_0000, checked = true }
+IFTIMING = { offset = 0x640, reset = 0x0000_0200, checked = true }

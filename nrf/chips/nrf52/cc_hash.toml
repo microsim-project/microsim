@@ -1,0 +1,22 @@
+# The CryptoCell's hash engine. 4413_417 v1.11 section 6.6.12.3.2.
+
+[register]
+HASH_H0 = { offset = 0x640, reset = 0x0000_0000, checked = true }
+HASH_H1 = { offset = 0x644, reset = 0x0000_0000, checked = true }
+HASH_H2 = { offset = 0x648, reset = 0x0000_0000, checked = true }
+HASH_H3 = { offset = 0x64C, reset = 0x0000_0000, checked = true }
+HASH_H4 = { offset = 0x650, reset = 0x0000_0000, checked = true }
+HASH_H5 = { offset = 0x654, reset = 0x0000_0000, checked = true }
+HASH_H6 = { offset = 0x658, reset = 0x0000_0000, checked = true }
+HASH_H7 = { offset = 0x65C, reset = 0x0000_0000, checked = true }
+HASH_PAD_AUTO = { offset = 0x684, reset = 0x0000_0000, checked = true }
+HASH_INIT_STATE = { offset = 0x694, reset = 0x0000_0000, checked = true }
+HASH_VERSION = { offset = 0x7B0, reset = 0x0000_0000, checked = true }
+HASH_CONTROL = { offset = 0x7C0, reset = 0x0000_0000, checked = true }
+HASH_PAD = { offset = 0x7C4, reset = 0x0000_0001, checked = true }
+HASH_PAD_FORCE = { offset = 0x7C8, reset = 0x0000_0000, checked = true }
+HASH_CUR_LEN_0 = { offset = 0x7CC, reset = 0x0000_0000, checked = true }
+HASH_CUR_LEN_1 = { offset = 0x7D0, reset = 0x0000_0000, checked = true }
+HASH_HW_FLAGS = { offset = 0x7DC, reset = 0x0001_2001, checked = true }
+HASH_SW_RESET = { offset = 0x7E4, reset = 0x0000_0000, checked = true }
+HASH_ENDIANNESS = { offset = 0x7E8, reset = 0x0000_0001, checked = true }

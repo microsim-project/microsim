@@ -1,0 +1,15 @@
+# The nRF52 series. 4413_417 v1.11.
+
+spaces = ["main"]
+registers_in = "main"
+
+# The registers are drawn with 32 bits, and the document says nothing of
+# narrower accesses, so words only: the narrowest choice.
+register_size = 32
+widths = [32]
+
+# An interrupt has the number of its peripheral's ID. Section 6.1.
+interrupt_base = 0
+
+# P0.13 is bit 13 of P0. Section 6.9.
+port = "P{port}"

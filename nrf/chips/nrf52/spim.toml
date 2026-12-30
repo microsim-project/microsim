@@ -1,0 +1,57 @@
+# The SPI masters. 4413_417 v1.11 section 6.25.6.
+
+# SPIM0 to SPIM2 have no CSNPOL, DCX functionality, IFTIMING.x, hardware CSN
+# control or stalling mechanism, which SPIM3 has. Section 6.25.6.
+variants = ["basic", "full"]
+
+interrupts = ["global"]
+
+[register]
+TASKS_START = { offset = 0x010, reset = 0x0000_0000, checked = true }
+TASKS_STOP = { offset = 0x014, reset = 0x0000_0000, checked = true }
+TASKS_SUSPEND = { offset = 0x01C, reset = 0x0000_0000, checked = true }
+TASKS_RESUME = { offset = 0x020, reset = 0x0000_0000, checked = true }
+EVENTS_STOPPED = { offset = 0x104, reset = 0x0000_0000, checked = true }
+EVENTS_ENDRX = { offset = 0x110, reset = 0x0000_0000, checked = true }
+EVENTS_END = { offset = 0x118, reset = 0x0000_0000, checked = true }
+EVENTS_ENDTX = { offset = 0x120, reset = 0x0000_0000, checked = true }
+EVENTS_STARTED = { offset = 0x14C, reset = 0x0000_0000, checked = true }
+SHORTS = { offset = 0x200, reset = 0x0000_0000, checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }
+STALLSTAT = { offset = 0x400, reset = 0x0000_0000, variants = [
+  "full",
+], checked = true }
+ENABLE = { offset = 0x500, reset = 0x0000_0000, checked = true }
+PSEL_SCK = { offset = 0x508, reset = 0xFFFF_FFFF, checked = true }
+PSEL_MOSI = { offset = 0x50C, reset = 0xFFFF_FFFF, checked = true }
+PSEL_MISO = { offset = 0x510, reset = 0xFFFF_FFFF, checked = true }
+PSEL_CSN = { offset = 0x514, reset = 0xFFFF_FFFF, variants = [
+  "full",
+], checked = true }
+FREQUENCY = { offset = 0x524, reset = 0x0400_0000, checked = true }
+RXD_PTR = { offset = 0x534, reset = 0x0000_0000, checked = true }
+RXD_MAXCNT = { offset = 0x538, reset = 0x0000_0000, checked = true }
+RXD_AMOUNT = { offset = 0x53C, reset = 0x0000_0000, checked = true }
+RXD_LIST = { offset = 0x540, reset = 0x0000_0000, checked = true }
+TXD_PTR = { offset = 0x544, reset = 0x0000_0000, checked = true }
+TXD_MAXCNT = { offset = 0x548, reset = 0x0000_0000, checked = true }
+TXD_AMOUNT = { offset = 0x54C, reset = 0x0000_0000, checked = true }
+TXD_LIST = { offset = 0x550, reset = 0x0000_0000, checked = true }
+CONFIG = { offset = 0x554, reset = 0x0000_0000, checked = true }
+IFTIMING_RXDELAY = { offset = 0x560, reset = 0x0000_0002, variants = [
+  "full",
+], checked = true }
+IFTIMING_CSNDUR = { offset = 0x564, reset = 0x0000_0002, variants = [
+  "full",
+], checked = true }
+CSNPOL = { offset = 0x568, reset = 0x0000_0000, variants = [
+  "full",
+], checked = true }
+PSELDCX = { offset = 0x56C, reset = 0xFFFF_FFFF, variants = [
+  "full",
+], checked = true }
+DCXCNT = { offset = 0x570, reset = 0x0000_0000, variants = [
+  "full",
+], checked = true }
+ORC = { offset = 0x5C0, reset = 0x0000_0000, checked = true }

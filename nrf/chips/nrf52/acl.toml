@@ -1,0 +1,27 @@
+# The access control lists. 4413_417 v1.11 section 6.3.1.
+
+[register]
+ACL0_ADDR = { offset = 0x800, reset = 0x0000_0000, checked = true }
+ACL0_SIZE = { offset = 0x804, reset = 0x0000_0000, checked = true }
+ACL0_PERM = { offset = 0x808, reset = 0x0000_0000, checked = true }
+ACL1_ADDR = { offset = 0x810, reset = 0x0000_0000, checked = true }
+ACL1_SIZE = { offset = 0x814, reset = 0x0000_0000, checked = true }
+ACL1_PERM = { offset = 0x818, reset = 0x0000_0000, checked = true }
+ACL2_ADDR = { offset = 0x820, reset = 0x0000_0000, checked = true }
+ACL2_SIZE = { offset = 0x824, reset = 0x0000_0000, checked = true }
+ACL2_PERM = { offset = 0x828, reset = 0x0000_0000, checked = true }
+ACL3_ADDR = { offset = 0x830, reset = 0x0000_0000, checked = true }
+ACL3_SIZE = { offset = 0x834, reset = 0x0000_0000, checked = true }
+ACL3_PERM = { offset = 0x838, reset = 0x0000_0000, checked = true }
+ACL4_ADDR = { offset = 0x840, reset = 0x0000_0000, checked = true }
+ACL4_SIZE = { offset = 0x844, reset = 0x0000_0000, checked = true }
+ACL4_PERM = { offset = 0x848, reset = 0x0000_0000, checked = true }
+ACL5_ADDR = { offset = 0x850, reset = 0x0000_0000, checked = true }
+ACL5_SIZE = { offset = 0x854, reset = 0x0000_0000, checked = true }
+ACL5_PERM = { offset = 0x858, reset = 0x0000_0000, checked = true }
+ACL6_ADDR = { offset = 0x860, reset = 0x0000_0000, checked = true }
+ACL6_SIZE = { offset = 0x864, reset = 0x0000_0000, checked = true }
+ACL6_PERM = { offset = 0x868, reset = 0x0000_0000, checked = true }
+ACL7_ADDR = { offset = 0x870, reset = 0x0000_0000, checked = true }
+ACL7_SIZE = { offset = 0x874, reset = 0x0000_0000, checked = true }
+ACL7_PERM = { offset = 0x878, reset = 0x0000_0000, checked = true }

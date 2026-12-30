@@ -1,0 +1,22 @@
+# The watchdog. 4413_417 v1.11 section 6.36.4.
+
+interrupts = ["global"]
+
+[register]
+TASKS_START = { offset = 0x000, reset = 0x0000_0000, checked = true }
+EVENTS_TIMEOUT = { offset = 0x100, reset = 0x0000_0000, checked = true }
+INTENSET = { offset = 0x304, reset = 0x0000_0000, checked = true }
+INTENCLR = { offset = 0x308, reset = 0x0000_0000, checked = true }
+RUNSTATUS = { offset = 0x400, reset = 0x0000_0000, checked = true }
+REQSTATUS = { offset = 0x404, reset = 0x0000_0001, checked = true }
+CRV = { offset = 0x504, reset = 0xFFFF_FFFF, checked = true }
+RREN = { offset = 0x508, reset = 0x0000_0001, checked = true }
+CONFIG = { offset = 0x50C, reset = 0x0000_0001, checked = true }
+RR0 = { offset = 0x600, reset = 0x0000_0000, checked = true }
+RR1 = { offset = 0x604, reset = 0x0000_0000, checked = true }
+RR2 = { offset = 0x608, reset = 0x0000_0000, checked = true }
+RR3 = { offset = 0x60C, reset = 0x0000_0000, checked = true }
+RR4 = { offset = 0x610, reset = 0x0000_0000, checked = true }
+RR5 = { offset = 0x614, reset = 0x0000_0000, checked = true }
+RR6 = { offset = 0x618, reset = 0x0000_0000, checked = true }
+RR7 = { offset = 0x61C, reset = 0x0000_0000, checked = true }
