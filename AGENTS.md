@@ -57,7 +57,8 @@ Only what the names do not say:
   from which `avr/tests/firmware/build.sh` builds a sketch, the Leonardo's boot
   loader, the Uno's USB to serial firmware and two of LUFA's demos, and the
   Pico SDK, with which `rp/tests/firmware/build.sh` builds three programs, one
-  of them with TinyUSB, a submodule of the SDK:
+  of them with TinyUSB, a submodule of the SDK. With that
+  `stm32/tests/firmware/u545/build.sh` builds a serial port over USB:
 
   ```sh
   git submodule update --init vendor

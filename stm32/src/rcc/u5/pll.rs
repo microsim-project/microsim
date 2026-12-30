@@ -145,6 +145,11 @@ impl Pll {
         self.m() * self.dividers()[2] * FRACTIONS
     }
 
+    /// What the output Q divides the source by, as [`Pll::r`].
+    pub fn q(self) -> u64 {
+        self.m() * self.dividers()[1] * FRACTIONS
+    }
+
     /// Three periods of the PLL's input from a source of `source_hz`.
     pub fn three_inputs(self, source_hz: u64) -> Time {
         Time::from_ps(3 * self.m() * 1_000_000_000_000 / source_hz)

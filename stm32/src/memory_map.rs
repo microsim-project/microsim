@@ -58,11 +58,6 @@ impl MemoryMap {
                 what: "the message RAM of the FDCAN1",
             },
             Unmodelled {
-                name: "USB RAM",
-                ranges: &[(0x4001_6400, 0x4001_6BFF)],
-                what: "the packet memory of the USB",
-            },
-            Unmodelled {
                 name: "BKPSRAM",
                 ranges: &[(0x4003_6400, 0x4003_6BFF)],
                 what: "the backup SRAM",

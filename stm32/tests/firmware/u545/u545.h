@@ -5,6 +5,8 @@
 #define REG(addr) (*(volatile uint32_t *)(addr))
 
 #define RCC_CR REG(0x46020C00)
+#define RCC_CR_HSI48ON (1u << 12)
+#define RCC_CR_HSI48RDY (1u << 13)
 #define RCC_CR_PLL1ON (1u << 24)
 #define RCC_CR_PLL1RDY (1u << 25)
 #define RCC_CFGR1 REG(0x46020C1C)
@@ -19,8 +21,11 @@
 #define RCC_AHB2ENR1_GPIOAEN (1u << 0)
 #define RCC_AHB3ENR REG(0x46020C94)
 #define RCC_AHB3ENR_PWREN (1u << 2)
+#define RCC_APB1ENR1 REG(0x46020C9C)
+#define RCC_APB1ENR1_CRSEN (1u << 24)
 #define RCC_APB2ENR REG(0x46020CA4)
 #define RCC_APB2ENR_USART1EN (1u << 14)
+#define RCC_APB2ENR_USBEN (1u << 24)
 
 #define FLASH_ACR REG(0x40022000)
 #define FLASH_ACR_LATENCY (15u << 0)
@@ -36,6 +41,12 @@
 #define PWR_VOSR_VOSRDY (1u << 15)
 #define PWR_VOSR_VOS_RANGE1 (3u << 16)
 #define PWR_VOSR_BOOSTEN (1u << 18)
+#define PWR_SVMCR REG(0x46020810)
+#define PWR_SVMCR_USV (1u << 28)
+
+#define CRS_CR REG(0x40006000)
+#define CRS_CR_CEN (1u << 5)
+#define CRS_CR_AUTOTRIMEN (1u << 6)
 
 #define GPIOA_MODER REG(0x42020000)
 #define GPIOA_ODR REG(0x42020014)
@@ -54,6 +65,7 @@
 #define USART_CR1_RXNEIE (1u << 5)
 #define USART_CR1_TXEIE (1u << 7)
 #define USART1_IRQn 61
+#define LAST_IRQn 73
 
 #define NVIC_ISER1 REG(0xE000E104)
 
@@ -75,22 +87,26 @@
 int main(void);
 void SysTick_Handler(void) __attribute__((weak));
 void USART1_IRQHandler(void) __attribute__((weak));
+void USB_IRQHandler(void) __attribute__((weak));
 
-extern uint32_t _stack_top, _bss_start, _bss_end;
+extern uint32_t _stack_top, _data_start, _data_end, _data_load, _bss_start, _bss_end;
 
 __attribute__((noreturn)) void reset(void) {
+    const uint32_t *load = &_data_load;
+    for (uint32_t *word = &_data_start; word < &_data_end; word++) *word = *load++;
     for (uint32_t *word = &_bss_start; word < &_bss_end; word++) *word = 0;
     main();
     for (;;) {
     }
 }
 
-// The vectors up to USART1's: RM0456 rev 7 table 186.
-__attribute__((section(".vectors"), used)) static const void *const vectors[16 + USART1_IRQn + 1] = {
+// The vectors up to the USB's: RM0456 rev 7 table 186.
+__attribute__((section(".vectors"), used)) static const void *const vectors[16 + LAST_IRQn + 1] = {
     [0] = &_stack_top,
     [1] = reset,
     [15] = SysTick_Handler,
     [16 + USART1_IRQn] = USART1_IRQHandler,
+    [16 + LAST_IRQn] = USB_IRQHandler,
 };
 
 #ifdef FAST

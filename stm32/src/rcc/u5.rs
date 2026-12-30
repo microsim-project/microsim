@@ -726,8 +726,9 @@ pub struct Rcc {
     /// RCC_CFGR1's MCOSEL and MCOPRE.
     mco: u32,
     mco_output: Output,
-    /// The clock gate of the RNG.
+    /// The clock gates of the RNG and of the USB.
     rng_gate: Gate,
+    usb_gate: Gate,
     /// The output LSCO, from when RCC is first polled.
     lsco_output: Option<Output>,
     /// The clocks of [`outputs::PERIPHERAL_CLOCKS`].
@@ -815,6 +816,7 @@ impl Rcc {
             stop_wake_up: 0,
             mco: 0,
             rng_gate: cx.gate("RNG"),
+            usb_gate: cx.gate("USB"),
             mco_output: Output::new(mco::MCO, outputs::MCO_WAIT, Traits::UNMEASURED, cx),
             lsco_output: None,
             peripheral_clocks: outputs::PERIPHERAL_CLOCKS

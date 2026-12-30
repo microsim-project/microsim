@@ -5,8 +5,8 @@
 # 11.8.36. As shipped, TZEN is 0 and TrustZone is off. The secure aliases, each
 # 0x1000_0000 above, are left to ENG-1558.
 #
-# Not described: the RAMs of the FDCAN1 at 0x4000_AC00 and of the USB at
-# 0x4001_6400, which are for models of those to add.
+# Not described: the RAMs of the FDCAN1 at 0x4000_AC00, which is for a model of
+# it to add, and of the USB at 0x4001_6400, which its model adds.
 
 name = "STM32U545"
 

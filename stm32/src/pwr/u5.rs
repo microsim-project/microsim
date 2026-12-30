@@ -39,7 +39,7 @@
 //!
 //! PWR_SVMCR's ASV and USV lift the isolation of the parts on VDDA and VDDUSB
 //! (sections 10.4.4 and 10.4.6). The signal [`ASV_SET`] tells the analog
-//! peripherals. USV is kept, for the USB, which has no model.
+//! peripherals, and [`USV_SET`] the USB.
 //!
 //! PWR_WUCR1 to PWR_WUCR3 select and enable the wake-up events, whose flags
 //! PWR_WUSR has: see [`wake_up`]. While LPMS selects Stop 3 mode, a flag there
@@ -123,7 +123,7 @@ const SRAM_PD: u32 = 0b1011 << 8;
 /// SRAM1PDS1 to SRAM1PDS3, SRAM2PDS1, SRAM2PDS2 and SRAM4PDS.
 const SRAM_PDS: u32 = 0b111_0111;
 const ICRAMPDS: u32 = 1 << 8;
-/// For the SRAMs of the FMAC, and of the FDCAN and the USB, which have no
+/// For the SRAMs of the FMAC and the USB, and of the FDCAN, which has no
 /// model.
 const PRAMPDS: u32 = 1 << 11;
 /// DC1RAMPDS and PKARAMPDS, for the SRAMs of peripherals without a model.
@@ -152,6 +152,8 @@ const IO2SV: u32 = 1 << 29;
 const ASV: u32 = 1 << 30;
 /// The signal that is high while ASV is set.
 pub const ASV_SET: &str = "PWR_ASV";
+/// The signal that is high while USV is set.
+pub const USV_SET: &str = "PWR_USV";
 
 // PWR_DBPR, section 10.10.11.
 const DBP: u32 = 1 << 0;
@@ -334,8 +336,9 @@ pub struct Pwr {
     is_revision_z: bool,
     /// The driver of [`gpio::PINS_OFF`].
     pins_off: DriverId,
-    /// The driver of [`ASV_SET`].
+    /// The drivers of [`ASV_SET`] and [`USV_SET`].
     asv: DriverId,
+    usv: DriverId,
     /// The driver of [`reset::WOKEN`], and whether it is high.
     woken: (DriverId, bool),
     /// The gates of the peripherals that may ask for their clocks in Stop mode.
@@ -352,8 +355,10 @@ pub struct Pwr {
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let pins_off = cx.signal(gpio::PINS_OFF);
     let pins_off = cx.sim.driver_add(pins_off, Electrical::PLACEHOLDER);
-    let asv = cx.signal(ASV_SET);
-    let asv = cx.sim.driver_add(asv, Electrical::PLACEHOLDER);
+    let [asv, usv] = [ASV_SET, USV_SET].map(|signal| {
+        let net = cx.signal(signal);
+        cx.sim.driver_add(net, Electrical::PLACEHOLDER)
+    });
     let woken = cx.signal(reset::WOKEN);
     let woken = cx.sim.driver_add(woken, Electrical::PLACEHOLDER);
     let pwr = Pwr {
@@ -382,6 +387,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         is_revision_z: cx.revision.as_ref().is_some_and(|revision| revision.name == "Z"),
         pins_off,
         asv,
+        usv,
         woken: (woken, false),
         autonomous: stop::autonomous(chip, cx),
         bus_clocks: stop::BusClock::all(chip, cx),
@@ -530,7 +536,9 @@ impl Pwr {
             return refused("setting a reserved bit of PWR_SVMCR");
         }
         self.svmcr = value;
-        cx.drive(self.asv, if value & ASV != 0 { Drive::High } else { Drive::Low });
+        for (driver, bit) in [(self.asv, ASV), (self.usv, USV)] {
+            cx.drive(driver, if value & bit != 0 { Drive::High } else { Drive::Low });
+        }
         Ok(())
     }
 
@@ -743,6 +751,7 @@ impl Peripheral for Pwr {
         self.bus_clocks.iter_mut().for_each(|clock| clock.switch(true, cx));
         (self.cr2, self.svmcr, self.vos) = (0, 0, 0);
         cx.drive(self.asv, Drive::Low);
+        cx.drive(self.usv, Drive::Low);
         self.regulator_at = Time::ZERO;
         if matches!(cause, Reset::PowerOn | Reset::Shutdown) {
             (self.fsten, self.sbf) = (false, false);

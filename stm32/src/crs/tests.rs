@@ -427,10 +427,10 @@ fn the_lse_is_a_synchronisation_signal() {
     assert_eq!(b.read(reg::ISR) & (SYNCOKF | ERRF), SYNCOKF);
 }
 
-/// Table 122: the USB's SOF is the signal after reset, and without a USB there
-/// is none.
+/// Table 122: the USB's SOF is the signal after reset, and without a host there
+/// is none. The tests of the USB and its firmware have it.
 #[test]
-fn without_the_usb_its_sof_is_missed() {
+fn without_a_usb_host_its_sof_is_missed() {
     let mut b = bench();
     b.set(reg::CR, CR_RESET | AUTOTRIMEN | CEN).pass(Time::from_ms(2));
     assert_eq!(b.read(reg::ISR), SYNCMISS | ERRF | ESYNCF);

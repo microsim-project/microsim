@@ -1,11 +1,17 @@
 //! STM32U545 firmware blinking PA5 from SysTick, and echoing USART1 in upper
-//! case from interrupts, at the MSIS's 4 MHz and at 160 MHz from PLL1.
-//! Rebuild the firmware with `tests/firmware/u545/build.sh`.
+//! case from interrupts, at the MSIS's 4 MHz and at 160 MHz from PLL1. And a
+//! serial port over USB. Rebuild the firmware with
+//! `tests/firmware/u545/build.sh`.
 
-use microsim_core::sim::net::Level;
+use std::collections::BTreeMap;
+
+use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
+use microsim_devices::usb::Host;
+use microsim_devices::usb::cdc::{AcmPort, LineCoding};
 use microsim_loader::{EM_ARM, elf_parse};
+use microsim_proto::usb::Pins;
 use microsim_stm32::Param;
 use microsim_stm32::stm32u545::{Config, Standalone, device};
 
@@ -100,4 +106,57 @@ fn the_firmware_echoes_in_upper_case() {
 #[test]
 fn the_firmware_echoes_in_upper_case_at_160_mhz() {
     echoes("echo-160mhz.elf", 160_000_000, 1389);
+}
+
+/// Enumerate the serial port over USB of `firmware/u545/serial.c` and shout at
+/// it. The chip's HSI48 is at `hsi48`.
+///
+/// The firmware uses TinyUSB's driver for this USB, which others have written
+/// for the chip.
+fn shouts_over_usb(hsi48: Param) {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware/u545/serial.elf");
+    let config = Config::new(device()).skip_start_up().params(Param::Typical);
+    let mut mcu = Standalone::new(config.param("fHSI48", hsi48).unwrap()).unwrap();
+    mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
+    let pins = Pins { dp: mcu.pad("PA12").unwrap(), dm: mcu.pad("PA11").unwrap() };
+    let mut socket = mcu.sim.component_build("J1", None).on(mcu.rails);
+    // The model's levels take no side between two pulls, so the host has only
+    // the pull-down of D-.
+    let pull_down = socket.driver_add(pins.dm, Electrical::PLACEHOLDER);
+    socket.drive(pull_down, Drive::PullDown);
+    let mut host = Host::new(&mut socket, pins, "a USB host");
+    let mut port = AcmPort::new(&mut socket, &host);
+    let task = socket.spawn(move |cx| async move {
+        cx.until(Time::from_ms(5)).await;
+        let device = host.enumerate(5).await.unwrap();
+        port.open(&device, LineCoding::new(115_200)).await.unwrap();
+        // Longer than a packet and TinyUSB's buffers.
+        let text = b"Hello over USB! ".repeat(10);
+        port.send(&text).await;
+        let back = port.bytes_receive(text.len()).await;
+        cx.stop();
+        (device, back)
+    });
+    assert_eq!(mcu.run_until(Time::from_ms(500)), Ok(Stop::Requested));
+    let (found, back) = mcu.sim.result_take(&task).expect("the script has ended");
+    assert_eq!((found.device.vendor, found.device.product), (0xCAFE, 0x0545));
+    let strings = [(1, "microsim"), (2, "STM32U545 serial port"), (3, "545")];
+    let strings: BTreeMap<_, _> = strings.map(|(n, text)| (n, text.to_owned())).into();
+    assert_eq!(found.strings, strings);
+    assert_eq!(back, b"HELLO OVER USB! ".repeat(10));
+    assert_eq!(mcu.sim.findings(), []);
+}
+
+#[test]
+fn the_firmware_is_a_serial_port_over_usb() {
+    shouts_over_usb(Param::Typical);
+}
+
+/// RM0456 rev 7 section 12.4: the CRS trims the HSI48 by the starts of the
+/// frames, so that the USB answers with an HSI48 as far off as DS14216 rev 5
+/// table 84 allows.
+#[test]
+fn the_crs_trims_the_hsi48_for_the_usb() {
+    shouts_over_usb(Param::Minimum);
+    shouts_over_usb(Param::Maximum);
 }

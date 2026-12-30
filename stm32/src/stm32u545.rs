@@ -4,7 +4,8 @@
 //! EXTI, DBGMCU, the U(S)ARTs, LPUART1, SPI1 to SPI3, I2C1 to I2C4, TIM1 to
 //! TIM8, TIM15 to TIM17, LPTIM1 to LPTIM4, GPDMA1, LPDMA1, the RTC, TAMP, the
 //! IWDG, the WWDG, the CRC, the CRS, the CORDIC, the FMAC, the HASH, the AES,
-//! the RNG, ADC1, ADC4, COMP1, DAC1, OPAMP1 and VREFBUF have models. The other
+//! the RNG, ADC1, ADC4, COMP1, DAC1, OPAMP1, the USB as a device and VREFBUF
+//! have models. The other
 //! peripherals have none, and stop the run when touched, naming the register.
 //! So do the option bytes' registers, the backup SRAM, the OTP area, the
 //! bootloader and the addresses for secure code.

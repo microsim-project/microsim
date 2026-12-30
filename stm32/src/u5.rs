@@ -12,7 +12,7 @@ use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, adc, aes,
     comp, cordic, crc, crs, dac, dbg, dma, exti, flash, fmac, gpio, hash, i2c, icache, iwdg, lptim,
-    opamp, pwr, ramcfg, rcc, rng, rtc, spi, syscfg, tamp, timer, usart, vrefbuf, wwdg,
+    opamp, pwr, ramcfg, rcc, rng, rtc, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -147,6 +147,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "tim16" => (TIM16, timer::u5::TIM16_REGISTERS),
         "tim2" => (TIM2, timer::u5::TIM2_REGISTERS),
         "tim6" => (TIM6, timer::G0_TIM6_REGISTERS),
+        "usb" => (usb::add, usb::REGISTERS),
         "vrefbuf" => (vrefbuf::add, vrefbuf::REGISTERS),
         "wwdg" => (wwdg::add, wwdg::REGISTERS),
         _ => return None,
@@ -174,6 +175,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
             ];
             (usart::U5_REGISTERS, signals)
         }
+        "usb" => (&[], usb::SIGNALS),
         _ => (&[], &[]),
     };
     Some(Model { add, registers, optional, signals, unraised })

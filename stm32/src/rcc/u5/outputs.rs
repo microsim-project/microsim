@@ -14,9 +14,9 @@
 //!
 //! The clocks that the timers and the LPTIMs capture are on nets of their own
 //! while they run (section 11.4.23), and TIMICSEL in RCC_CCIPR1 has the
-//! dividers of the HSI16 and the MSI run. So is the clock of the RNG, while the
-//! RNG is clocked in RCC. It may be off, which the RNG checks itself. The HSI48
-//! is on one for the CRS.
+//! dividers of the HSI16 and the MSI run. So are the clocks of the RNG and
+//! of the USB, while those are clocked in RCC. They may be off, which the RNG
+//! and the USB check themselves. The HSI48 is on one for the CRS.
 //!
 //! In Stop mode, MCO goes on with the LSI or the LSE. "In Stop modes, selection
 //! of available clock signals may be limited", so with another clock Stop mode
@@ -57,9 +57,13 @@ pub const TIMICSEL: u32 = 0b111 << 29;
 /// HSI16.
 pub const RNGSEL: u32 = 0b11 << 12;
 
-/// The signals of the clocks that RCC gives the timers, the LPTIMs, the RNG
-/// and the CRS.
-pub const PERIPHERAL_CLOCKS: [&str; 11] = [
+/// ICLKSEL in RCC_CCIPR1 (section 11.8.46), the clock of the USB: the HSI48,
+/// the output Q of PLL2 or of PLL1, or MSIK.
+pub const ICLKSEL: u32 = 0b11 << 26;
+
+/// The signals of the clocks that RCC gives the timers, the LPTIMs, the RNG,
+/// the CRS and the USB.
+pub const PERIPHERAL_CLOCKS: [&str; 12] = [
     mco::LSI,
     mco::LSE,
     mco::HSE_32,
@@ -71,6 +75,7 @@ pub const PERIPHERAL_CLOCKS: [&str; 11] = [
     mco::HSI_256,
     mco::RNG,
     mco::HSI48,
+    mco::USB,
 ];
 
 /// What these do as they change, which nothing outside the chip sees.
@@ -182,6 +187,13 @@ impl Rcc {
             0b01 => clock(Some(&self.hsi48)).map(|hsi48| hsi48.divided_by(2)),
             _ => clock(Some(&self.hsi16)),
         };
+        let usb = match (self.ccipr[0] & ICLKSEL) >> ICLKSEL.trailing_zeros() {
+            0b00 => clock(Some(&self.hsi48)),
+            0b01 => self.pll_q(1),
+            0b10 => self.pll_q(0),
+            _ => clock(Some(&self.msik)),
+        };
+        let is_clocked = |gate| cx.shared::<Shared>().gates.is_on(gate);
         let sources = [
             clock(Some(&cx.shared::<Shared>().lsi)),
             self.backup.lse_sys_clock(),
@@ -192,12 +204,23 @@ impl Rcc {
             divided(msi(0b010), 1024),
             divided(msi(0b001), 4),
             divided(&self.hsi16, 256),
-            rng.filter(|_| cx.shared::<Shared>().gates.is_on(self.rng_gate)),
+            rng.filter(|_| is_clocked(self.rng_gate)),
             clock(Some(&self.hsi48)),
+            usb.filter(|_| is_clocked(self.usb_gate)),
         ];
         for (output, source) in self.peripheral_clocks.iter_mut().zip(sources) {
             output.follow(source, None, cx);
         }
+    }
+
+    /// The output Q of the PLL with the index `index`, while it is on.
+    fn pll_q(&self, index: usize) -> Option<Source> {
+        let pll = self.tree.plls[index];
+        let ready = self.plls[index].ready_at().filter(|_| pll.cfgr & pll::QEN != 0)?;
+        let (rate, divider) = self.pll_source(self.tree, pll)?;
+        let divider = divider * pll.q();
+        let nominal_hz = (rate.nominal_hz * pll.factor() + divider / 2) / divider;
+        Some(Source::from_ready((rate.derived(nominal_hz), 1), ready))
     }
 
     /// Refuse Stop mode with MCO of a clock that it stops.

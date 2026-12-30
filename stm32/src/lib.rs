@@ -89,6 +89,7 @@ pub mod comp;
 pub mod cordic;
 #[doc(hidden)]
 pub mod crc;
+#[doc(hidden)]
 pub mod crs;
 #[doc(hidden)]
 pub mod crystal;
@@ -158,6 +159,8 @@ pub mod timer;
 pub mod u5;
 #[doc(hidden)]
 pub mod usart;
+#[doc(hidden)]
+pub mod usb;
 #[doc(hidden)]
 pub mod vrefbuf;
 #[doc(hidden)]
