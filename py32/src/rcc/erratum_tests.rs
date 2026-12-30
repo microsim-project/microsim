@@ -6,7 +6,7 @@ use microsim_core::FindingKind;
 use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
-use crate::py32f030::{Config, Standalone, device};
+use crate::py32f030::{Config, Standalone, device, part};
 use crate::testing::{Bench, RCC_APBENR1};
 
 const RCC: u32 = 0x4002_1000;
@@ -31,6 +31,26 @@ fn a_pll_input_other_than_24_mhz_is_a_finding() {
         b.set(ICSCR, LSI_TRIM_RESET | FACTORY[fs].1).set(CR, HSION | PLLON);
         assert_eq!(errata(&b.mcu).len(), found, "HSI_FS {fs}");
         assert!(errata(&b.mcu).iter().all(|by| by.contains("24 MHz")));
+    }
+}
+
+/// AN1065: "Division through RCC_CR->HSIDIV is not supported. (Only the E
+/// version has this problem)", in translation. It does not say what the chip
+/// does, so the model divides, with a finding.
+#[test]
+fn a_division_of_the_hsi_is_a_finding_on_the_e_parts() {
+    for (name, found) in [("PY32F030K28T6", 0), ("PY32F030K28T6-E", 1), ("PY32F030E16U6-E", 1)] {
+        let config = Config::new(Box::leak(Box::new(part(name).unwrap()))).skip_start_up();
+        let mut mcu = Standalone::new(config).unwrap();
+        mcu.sim.allow(FindingKind::Erratum);
+        mcu.write(RCC + CR, Size::Word, HSION).unwrap();
+        assert_eq!(errata(&mcu).len(), 0, "{name} without a division");
+        let undivided = mcu.chip.clock().hz();
+        mcu.write(RCC + CR, Size::Word, HSION | 1 << 11).unwrap();
+        assert_eq!(errata(&mcu).len(), found, "{name}");
+        assert!(errata(&mcu).iter().all(|by| by.contains("HSIDIV")));
+        let hz = mcu.chip.clock().hz();
+        assert!(hz.abs_diff(undivided / 2) <= 1, "{name}: {hz} Hz of {undivided} Hz");
     }
 }
 

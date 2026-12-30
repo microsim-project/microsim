@@ -15,6 +15,8 @@ What changes for users of `microsim-py32`.
 - PY32F072: The CAN controller has its time-triggered mode, with the time stamps
   of messages, and RBALL, which stores messages with errors. ROP and CES in
   CAN_TSNCR work.
+- PY32F030: A division of the HSI by HSIDIV is a finding on the parts marked
+  "-E", such as the PY32F030K28T6-E, as AN1065 does not support it there.
 - PY32F040, PY32F07x: RSTCAL in ADC_CR2 is no longer a fault, and reads as 0.
 - PY32F002B, PY32F002B-C: FLASHRST in RCC_AHBRSTR resets the flash's interface.
 - FLASH_ACR takes its reserved bits as Puya's SVD has them too.

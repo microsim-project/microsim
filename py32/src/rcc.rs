@@ -78,6 +78,7 @@
 //! - Stop mode with PLLON set, though section 8.6.1 has the hardware clear it
 //! - with an APB prescaler of n above 1, an access to a peripheral's registers
 //!   less than n + 2 cycles after its reset
+//! - on the parts marked "-E", a division of the HSI by HSIDIV
 //!
 //! The note is not about the PY32F002B and the PY32F002B-C, which have none of
 //! these. AN1034E V1.7 section 11 warns of the last on the PY32F040, and does
@@ -949,6 +950,8 @@ pub struct Rcc {
     pll_min: [u64; 2],
     /// The LPTIM needs the HSE switched on before the LSE that clocks it.
     lse_needs_hse: bool,
+    /// The chip does not support a division of the HSI by HSIDIV.
+    hsidiv_fails: bool,
     /// The LSE was switched on while the HSE was off, on a part that
     /// `lse_needs_hse` says it of.
     lse_without_hse: bool,
@@ -1115,8 +1118,10 @@ impl Rcc {
         };
         let trims = traits.hsi_words.map(|address| Some(word(address?)? & HSI_TRIM));
         let lsi_trim = traits.lsi_word.and_then(word).map_or(LSI_TRIM_RESET, |trim| trim << 16);
-        // AN1065 V1.6 section 16.
-        let lse_needs_hse = traits.an1065 && !chip.name.ends_with("-E");
+        // AN1065 V1.6 sections 16 and 7.
+        let is_e = chip.name.ends_with("-E");
+        let lse_needs_hse = traits.an1065 && !is_e;
+        let hsidiv_fails = traits.f040 && !traits.f031 || traits.an1065 && is_e;
         let pll_lock = traits.pll.then(|| cx.time("tLOCK"));
         let ecscr = traits.ecscr.1;
         let adc_divider = (traits.f040 && !traits.f031).then(|| {
@@ -1158,6 +1163,7 @@ impl Rcc {
             lsi_trim: lsi_trim & LSI_TRIM,
             pll_min,
             lse_needs_hse,
+            hsidiv_fails,
             lse_without_hse: false,
             cier: 0,
             cifr: 0,
@@ -1609,8 +1615,8 @@ impl Rcc {
             self.pll_input_check(cx)?;
         }
         // AN1034E V1.7 section 11: "Division through RCC_CR->HSIDIV is not
-        // supported."
-        if self.traits.f040 && !self.traits.f031 && value & !old & HSIDIV != 0 {
+        // supported." AN1065 V1.6 section 7 says it of the "-E" parts alone.
+        if self.hsidiv_fails && value & !old & HSIDIV != 0 {
             cx.report(Finding::erratum(cx.time(), "a division of the HSI (RCC_CR HSIDIV)"));
         }
         self.switch(Tree { cr, ..self.tree }, cx)?;
