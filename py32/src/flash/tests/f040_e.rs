@@ -2,7 +2,7 @@
 //! Manual V0.2 ("RM"), for what differs from the PY32F040's.
 
 use super::*;
-use crate::py32f040_e;
+use crate::{py32f040_e, py32f071_e, py32f072_e};
 
 fn config() -> Config {
     Config::new(py32f040_e::device()).params(Param::Typical)
@@ -47,4 +47,24 @@ fn flash_borcr_has_the_options_of_the_brown_out_reset_alone() {
 fn the_first_4_kb_are_no_sdk_area() {
     let mut rig = with(config());
     assert!(rig.read_from(INSIDE, FLASH).is_ok());
+}
+
+/// PY32F071-E Datasheet V1.4 table 5-19, note 2: "During Flash erase/write
+/// operations, code cannot be executed from SRAM, otherwise the CPU will stop
+/// functioning." The PY32F040-E's and the PY32F072-E's, both V1.2, do not say
+/// so.
+#[test]
+fn code_in_the_sram_cannot_run_during_an_operation_on_the_py32f071_e() {
+    let erase = |device: &'static Description| {
+        let mut rig = with(Config::new(device).params(Param::Typical));
+        rig.unlock();
+        rig.copy_factorys_of_8_mhz();
+        rig.stay_in_ram();
+        rig.set(reg::CR, PER);
+        rig.write_from(IN_RAM, OUTSIDE)
+    };
+    let fault = erase(py32f071_e::device()).unwrap_err();
+    assert!(fault.contains("code in the SRAM while the flash"), "{fault}");
+    erase(py32f040_e::device()).unwrap();
+    erase(py32f072_e::device()).unwrap();
 }

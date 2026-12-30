@@ -259,3 +259,24 @@ fn a_power_reset_locks_the_user_data() {
     assert_eq!(rig.user_program(0), USRLOCK | WRPERR);
     assert_eq!(rig.word(USER_DATA), 0x5678_AA55);
 }
+
+/// DS table 5-20, note 2: "During Flash erase/write operations, code cannot be
+/// executed from SRAM, otherwise the CPU will stop functioning." It can before
+/// and after one, and an operation can be started from the flash.
+#[test]
+fn code_in_the_sram_cannot_run_during_an_operation() {
+    let mut rig = unlocked();
+    rig.stay_in_ram();
+    rig.set(reg::CR, PER);
+    let fault = rig.write_from(IN_RAM, TARGET).unwrap_err();
+    assert!(fault.contains("code in the SRAM while the flash"), "{fault}");
+
+    let mut rig = unlocked();
+    rig.stay_in_ram();
+    rig.set(reg::CR, PER);
+    rig.write_from(OUTSIDE, TARGET).unwrap();
+    assert_eq!(rig.get(reg::SR), BSY);
+    rig.wait_us(3_500).unwrap();
+    assert_eq!(rig.get(reg::SR), 0);
+    assert_eq!(rig.read_from(IN_RAM, TARGET), Ok(u32::MAX));
+}

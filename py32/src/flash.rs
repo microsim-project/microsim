@@ -155,9 +155,15 @@
 //!
 //! Section 4.5.7 has PG and PGSTRT program the user data, and sections 4.8.4
 //! and 4.8.5 UPG and UPGSTRT, as Puya's HAL does. The model takes those alone.
-// TODO: PY32F031 Datasheet V1.1 table 5-20 says that the CPU "will stop
-// functioning" if it executes code from the SRAM while the flash is programmed
-// or erased. The model lets it run.
+//!
+//! # Code in the SRAM
+//!
+//! During an operation the core waits for the flash, and code in the SRAM runs
+//! on. On the PY32F031 and the PY32F071-E the CPU "will stop functioning" then
+//! (PY32F031 Datasheet V1.1 table 5-20 note 2, PY32F071-E Datasheet V1.4 table
+//! 5-19 note 2), and the model faults. The other chips' documents do not say
+//! so.
+// TODO: check on hardware which chips stop.
 //!
 //! # Not modelled
 //!
@@ -348,6 +354,9 @@ const F002B_USER: UserPage =
 /// PY32F031 Reference Manual V0.6 sections 4.2.1, 4.8.4 and 4.8.5.
 const F031_USER: UserPage =
     UserPage { address: 0x1FFF_0D00, program: UPG, erase: UPER, start: UPGSTRT, locked: USRLOCK };
+
+/// The chips whose CPU stops if it runs code from the SRAM during an operation.
+const STOPS_IN_SRAM: [&str; 2] = ["PY32F031", "PY32F071-E"];
 
 /// The registers of the controller's timing, FLASH_TS0 to FLASH_PRETPE.
 const TIMING: [u32; 9] = [
@@ -901,6 +910,7 @@ fn add_with(
         names: Names::new(description),
         irq,
         flash: chip.flash,
+        codeless: STOPS_IN_SRAM.contains(&&chip.chip[..]).then_some(chip.ram.0),
         program_time: cx.time("tprog"),
         erase_time: cx.time("tERASE"),
         factory,
@@ -1022,6 +1032,7 @@ async fn run(cx: &Cx<Regs>, operation: Operation) {
     }
     let (start, hsi) = cx.access(|regs, bus| {
         bus.memory(MemoryRequest::Close(regs.flash.0));
+        regs.code_forbid(true, bus);
         (bus.clock.time_of_edge(bus.cycle), bus.shared::<Shared>().hsi)
     });
     let end = start + cx.regs(|regs| regs.duration(&operation));
@@ -1078,6 +1089,9 @@ pub struct Regs {
     irq: u32,
     /// Where the main flash is, and its size.
     flash: (u32, u32),
+    /// Where the SRAM is, on a chip that cannot run code from it during an
+    /// operation.
+    codeless: Option<u32>,
     /// The chip's tprog and tERASE.
     program_time: Time,
     erase_time: Time,
@@ -1286,10 +1300,23 @@ impl Regs {
             }
         }
         cx.memory(MemoryRequest::Open(self.flash.0));
+        self.code_forbid(false, cx);
         self.busy = false;
         self.cr &= !(PGSTRT | UPGSTRT | OPTSTRT);
         if self.cr & EOPIE != 0 {
             self.raise(EOP, cx);
+        }
+    }
+
+    /// Have the SRAM run no code while an operation is `on`, on a chip whose
+    /// CPU stops then.
+    fn code_forbid(&self, on: bool, cx: &mut BusCx) {
+        let what = on.then_some(
+            "code in the SRAM while the flash is programmed or erased, which stops the CPU \
+             (datasheet, \"Memory characteristics\")",
+        );
+        if let Some(addr) = self.codeless {
+            cx.memory(MemoryRequest::ForbidCode { addr, what });
         }
     }
 
