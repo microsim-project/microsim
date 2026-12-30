@@ -10,11 +10,11 @@
 //! zero after power-on.
 //!
 //! Of the peripherals, the CLOCK, the POWER, the NVMC, the UICR, the FICR, the
-//! GPIO, the GPIOTE, the TIMERs, the RTCs, the UART, the UARTEs, the PPI, the
-//! EGUs and the FPU's interrupt have a model, whose modules list what they
-//! leave out. The others are on the bus without one: touching a register stops
-//! the run with a fault that names it. The external flash that the QSPI maps at
-//! 0x1200_0000 is not there at all.
+//! GPIO, the GPIOTE, the TIMERs, the RTCs, the UART, the UARTEs, the TEMP, the
+//! PPI, the EGUs and the FPU's interrupt have a model, whose modules list what
+//! they leave out. The others are on the bus without one: touching a register
+//! stops the run with a fault that names it. The external flash that the QSPI
+//! maps at 0x1200_0000 is not there at all.
 //!
 //! Firmware can bring contents for the UICR. The FICR has what production
 //! writes, some of which a test can choose with [`Config::ficr`].
@@ -44,10 +44,12 @@ pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
 use microsim_core::part::SetupError;
 use microsim_core::peripheral::task::Async;
-use microsim_core::sim;
 pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{self, NetId};
-use microsim_desc::{Chip, Core, Error, Package, PadDrivers, Part, Thresholds, param_set};
+use microsim_core::sim::{self, Measured};
+use microsim_desc::{
+    Chip, Core, Error, Package, PadDrivers, Part, Peripheral, Thresholds, param_set,
+};
 
 use crate::clock_power::ClockPower;
 use crate::egu::Egu;
@@ -61,6 +63,7 @@ use crate::nvmc::{self, Area, Nvmc};
 use crate::pads::{self, Pads};
 use crate::ppi::{self, Ppi};
 use crate::rtc::Rtc;
+use crate::temp::{COEFFICIENTS, Coefficients, Temp};
 use crate::timer::Timer;
 use crate::uarte::{self, Uarte};
 use crate::unmodelled::{Group, Unmodelled, groups};
@@ -158,13 +161,20 @@ pub struct Config {
     part: Option<String>,
     /// Registers of the FICR and what they hold.
     ficr: Vec<(String, u32)>,
+    temperature: Option<Measured<f64>>,
     params: Params,
 }
 
 impl Config {
     /// The chip `device`. Building it fails until it is given its part.
     pub fn new(device: &'static Chip) -> Config {
-        Config { device, part: None, ficr: Vec::new(), params: Params::default() }
+        Config {
+            device,
+            part: None,
+            ficr: Vec::new(),
+            temperature: None,
+            params: Params::default(),
+        }
     }
 
     /// The part, such as `nRF52840-QIAA-F`, whose package decides which of the
@@ -180,6 +190,16 @@ impl Config {
     /// Building the chip fails if the FICR has no such register.
     pub fn ficr(mut self, register: &str, value: u32) -> Config {
         self.ficr.push((register.to_owned(), value));
+        self
+    }
+
+    /// The temperature of the chip's die in °C, which its temperature sensor
+    /// measures.
+    ///
+    /// It is one value for the whole run, or a [`Quantity`](sim::Quantity) that
+    /// changes. Without it, measuring it is a fault.
+    pub fn temperature(mut self, celsius: impl Into<Measured<f64>>) -> Config {
+        self.temperature = Some(celsius.into());
         self
     }
 
@@ -347,7 +367,9 @@ impl Config {
             pads: Pads::new(sim, rails, &pads, &thresholds, &drivers),
         };
         let (flash, ram) = ((flash, flash_size), (ram, ram_size));
-        let mut parts = Parts { chip, ppi, pads, ground: rails.gnd, flash, ram, ficr, shared };
+        let temperature = self.temperature.clone();
+        let ground = rails.gnd;
+        let mut parts = Parts { chip, ppi, pads, ground, flash, ram, ficr, temperature, shared };
         for group in groups(&chip.peripherals) {
             parts.peripheral_add(&mut builder, &group).map_err(refused)?;
         }
@@ -368,6 +390,8 @@ struct Parts<'a> {
     ram: Area,
     /// What the FICR holds.
     ficr: ficr::Contents,
+    /// The temperature of the die, if anybody gives one.
+    temperature: Option<Measured<f64>>,
     shared: Shared,
 }
 
@@ -393,6 +417,18 @@ impl Parts<'_> {
         let base = uicr.base.ok_or("its UICR has no base")?;
         let last = uicr.registers.iter().map(|register| register.address).max();
         Ok((base, last.unwrap_or(base) + 4 - base))
+    }
+
+    /// The temperature sensor, whose description is `temp`.
+    fn temp(&self, temp: &Peripheral) -> Result<Temp, String> {
+        let (mut production, mut reset) = (Coefficients::default(), Coefficients::default());
+        for (n, (_, name, _)) in COEFFICIENTS.into_iter().enumerate() {
+            let register = temp.registers.iter().find(|register| register.name == name);
+            reset[n] = register.ok_or_else(|| format!("its TEMP has no {name}"))?.reset.value;
+            let value = self.ficr.get(&format!("TEMP_{name}"));
+            production[n] = *value.ok_or_else(|| format!("its FICR has no TEMP_{name}"))?;
+        }
+        Ok(Temp::new(self.temperature.clone(), production, reset))
     }
 
     /// Put the peripherals of `group` on the bus, with their model if they have
@@ -455,8 +491,14 @@ impl Parts<'_> {
                 builder.peripheral(&name, first, last, Async::new(rtc, interface::run));
             }
             ["ficr"] => {
-                let ficr = Ficr::new(registers, std::mem::take(&mut self.ficr));
+                let ficr = Ficr::new(registers, self.ficr.clone());
                 builder.peripheral(&name, first, last, ficr);
+            }
+            ["temp"] => {
+                let temp = self.chip.peripherals.iter().find(|temp| temp.kind == "temp");
+                let temp = self.temp(temp.ok_or("it has no TEMP")?)?;
+                let temp = Block::new(group, self.ppi, temp);
+                builder.peripheral(&name, first, last, Async::new(temp, interface::run));
             }
             // Its registers are the NVMC's memory.
             ["uicr"] => {

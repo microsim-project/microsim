@@ -16,7 +16,12 @@ pub fn chip() -> Standalone {
 /// A chip whose firmware only sleeps, so that a test uses the registers through
 /// the debug port, at the cycle it wants.
 pub fn idle() -> Standalone {
-    let mut mcu = chip();
+    idle_of(Config::new(device()).part("nRF52840-QIAA-F"))
+}
+
+/// A chip of `config` whose firmware only sleeps.
+pub fn idle_of(config: Config) -> Standalone {
+    let mut mcu = Standalone::new(config).unwrap();
     // WFI, and a branch back to it.
     let words = [0x2004_0000_u32, 9, 0xE7FD_BF30];
     let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();

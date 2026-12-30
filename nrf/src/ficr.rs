@@ -21,6 +21,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_desc::{Chip, Part};
 
 use crate::nvmc::PAGE;
+use crate::temp::COEFFICIENTS;
 use crate::unmodelled::Registers;
 
 /// The registers' contents, by name.
@@ -28,13 +29,6 @@ pub(crate) type Contents = BTreeMap<String, u32>;
 
 /// "Production tests done".
 const DONE: u32 = 0xBB42_319F;
-
-/// The registers of the temperature sensor's coefficients, which the FICR has
-/// as TEMP_A0 and so on.
-const COEFFICIENTS: [&str; 17] = [
-    "A0", "A1", "A2", "A3", "A4", "A5", "B0", "B1", "B2", "B3", "B4", "B5", "T0", "T1", "T2", "T3",
-    "T4",
-];
 
 /// What the FICR of a `part` of `chip` holds, which has `flash` and `ram`
 /// bytes. `None` if the package of the part has no code.
@@ -82,7 +76,8 @@ pub(crate) fn contents(chip: &Chip, part: &Part, flash: u32, ram: u32) -> Option
     .map(|(name, value)| (name.to_owned(), value))
     .into();
     let temp = chip.peripherals.iter().find(|peripheral| peripheral.kind == "temp")?;
-    for name in COEFFICIENTS {
+    // The FICR has them as TEMP_A0 and so on.
+    for (_, name, _) in COEFFICIENTS {
         let register = temp.registers.iter().find(|register| register.name == name)?;
         contents.insert(format!("TEMP_{name}"), register.reset.value);
     }
