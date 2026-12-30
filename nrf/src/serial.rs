@@ -296,6 +296,10 @@ impl Model for Serial {
         Ok(())
     }
 
+    fn is_transferring(&self) -> bool {
+        !matches!(self.mode, Mode::Spi | Mode::Twi) && self.is_busy()
+    }
+
     /// The GPIO takes its pins back by itself.
     fn reset(&mut self, initial: &Self, _: Reset, _: &mut BusCx) {
         self.clone_from(initial);

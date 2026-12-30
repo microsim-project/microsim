@@ -48,19 +48,32 @@ const PIN_CNF_END: u32 = PIN_CNF + 4 * PORT as u32;
 pub(crate) struct Gpio {
     /// 0 for P0, 1 for P1.
     port: usize,
-    /// The address of the GPIOTE, which hears of DETECT.
+    /// The addresses of the GPIOTE and of POWER, which hear of DETECT.
     gpiote: u32,
+    power: u32,
     latch: u32,
     detectmode: u32,
     /// The pins whose DETECT signal is high.
     detect: u32,
+    /// The cycle from which the pins have settled, after a change of what the
+    /// chip does with them.
+    settled: u64,
     /// Up to when the levels of the pins have been looked at.
     seen: Time,
 }
 
 impl Gpio {
-    pub fn new(port: usize, gpiote: u32) -> Gpio {
-        Gpio { port, gpiote, latch: 0, detectmode: 0, detect: 0, seen: Time::ZERO }
+    pub fn new(port: usize, gpiote: u32, power: u32) -> Gpio {
+        Gpio {
+            port,
+            gpiote,
+            power,
+            latch: 0,
+            detectmode: 0,
+            detect: 0,
+            settled: 0,
+            seen: Time::ZERO,
+        }
     }
 
     fn pins<'a>(&self, bus: &'a BusCx) -> &'a [Pin] {
@@ -132,13 +145,18 @@ impl Gpio {
         value
     }
 
-    /// Tell the GPIOTE of a rising edge of the DETECT signal.
+    /// Tell the GPIOTE of a rising edge of the DETECT signal, or POWER in
+    /// System OFF, where the GPIOTE has no supply.
     fn detect_tell(&self, bus: &mut BusCx) {
-        bus.peripheral_signal(self.gpiote, Signal { number: DETECT, data: [self.gpiote, 0] });
+        let to = if is_off(bus) { self.power } else { self.gpiote };
+        bus.peripheral_signal(to, Signal { number: DETECT, data: [to, 0] });
     }
 
     /// Look at the levels of the pins that are sensed since the last time.
     fn sense(&mut self, bus: &mut BusCx) {
+        if bus.cycle < self.settled {
+            return;
+        }
         let now = bus.time();
         let mut findings = Vec::new();
         let mut met = 0;
@@ -164,10 +182,18 @@ impl Gpio {
         // The DETECT signal, or LDETECT in its place, has risen.
         let after = [met | self.detect, self.latch];
         let signal = self.detectmode as usize;
-        if before[signal] == 0 && after[signal] != 0 {
+        // "Setting the system to System OFF while DETECT is high will cause a
+        // wakeup from System OFF reset" (section 6.10.2).
+        if (before[signal] == 0 || is_off(bus)) && after[signal] != 0 {
             self.detect_tell(bus);
         }
     }
+}
+
+/// Whether the chip is in System OFF.
+fn is_off(bus: &BusCx) -> bool {
+    let is_off = bus.last_reset().is_some_and(|(cause, _)| cause == Reset::Standby);
+    is_off && bus.running_since().is_none()
 }
 
 impl Model for Gpio {
@@ -234,10 +260,18 @@ impl Model for Gpio {
                 // What it sensed until now.
                 self.sense(bus);
                 self.cnf_write(n, value, bus)?;
+                if self.pins(bus)[n].sensed().is_none() {
+                    self.detect &= !(1 << n);
+                }
+                self.settled = bus.cycle + 1;
             }
             _ => return Err(Refused::NoModel),
         }
         Ok(())
+    }
+
+    fn next(&self, io: &Io) -> Option<u64> {
+        (io.bus.cycle < self.settled).then_some(self.settled)
     }
 
     fn nets(&self, bus: &BusCx) -> Vec<NetId> {
@@ -251,8 +285,16 @@ impl Model for Gpio {
     }
 
     /// Table of section 5.3.6.8: every reset resets the GPIO, but a wake-up
-    /// from System OFF.
-    fn reset(&mut self, initial: &Self, _: Reset, bus: &mut BusCx) {
+    /// from System OFF. What the peripherals share is reset with the chip, so
+    /// that the pins go back to how they were.
+    fn reset(&mut self, initial: &Self, cause: Reset, bus: &mut BusCx) {
+        if cause == Reset::Standby {
+            let kept = bus.shared::<Shared>().kept.clone();
+            for (n, kept) in kept.iter().flat_map(|kept| kept.port(self.port)).enumerate() {
+                pin_change(bus, self.port * PORT + n, |pin| pin.restore(kept));
+            }
+            return;
+        }
         self.clone_from(initial);
         for n in 0..self.pins(bus).len() {
             pin_change(bus, self.port * PORT + n, Pin::reset);

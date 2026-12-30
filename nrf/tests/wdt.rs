@@ -1,10 +1,12 @@
 //! The WDT. 4413_417 v1.11 section 6.36.
 
+use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_nrf::nrf52840::Standalone;
 
-use crate::chip::{Bus, idle, wait};
+use crate::chip::{Bus, chip, idle, wait};
 
 const WDT: u32 = 0x4001_0000;
 const START: u32 = WDT;
@@ -39,11 +41,17 @@ const PERIOD: Time = Time::from_ns(30_518);
 /// A chip whose watchdog has a CRV of `crv` and is started, with the LFCLK
 /// running from the high frequency clock.
 fn started(crv: u32) -> Standalone {
+    started_with(crv, 1)
+}
+
+/// The same with `config` in CONFIG.
+fn started_with(crv: u32, config: u32) -> Standalone {
     let mut mcu = idle();
     mcu.set(LFCLKSRC, 2);
     mcu.set(LFCLKSTART, 1);
     mcu.set(RESETREAS, u32::MAX);
     mcu.set(CRV, crv);
+    mcu.set(CONFIG, config);
     mcu.set(START, 1);
     mcu
 }
@@ -131,6 +139,112 @@ fn a_running_watchdog_cannot_be_changed() {
     }
 }
 
+/// Starts TIMER4, which wakes the core with its interrupt after 1 ms, and then
+/// every 2 ms. Each time the core stays awake for 1 ms, which it tells by
+/// COMPARE[1].
+const SLEEPS_HALF_THE_TIME: &[u8] = thumb_asm!(
+    cpu = "cortex-m4",
+    base = "0x0",
+    "
+        .word 0x20040000, main
+        .org 4 * (16 + 27)
+        .word handler
+        .org 0x100
+        .thumb_func
+    main:
+        ldr r0, =0x4001B000
+        movs r1, #1
+        ldr r2, =2000
+        str r2, [r0, #0x540] @ CC[0]
+        lsrs r2, #1
+        str r2, [r0, #0x544] @ CC[1]
+        str r1, [r0, #0x200] @ SHORTS: COMPARE0_CLEAR
+        movs r2, #3
+        str r2, [r0, #0x508] @ BITMODE
+        movs r2, #1 << 17
+        str r2, [r0, #0x304] @ INTENSET: COMPARE[1]
+        ldr r2, =0xE000E100
+        movs r3, #1 << 27
+        str r3, [r2]
+        str r1, [r0] @ START
+    sleep:
+        wfi
+        b sleep
+        .thumb_func
+    handler:
+        movs r2, #0
+        str r2, [r0, #0x140] @ EVENTS_COMPARE[0]
+    awake:
+        ldr r2, [r0, #0x140]
+        cmp r2, #0
+        beq awake
+        movs r2, #0
+        str r2, [r0, #0x144]
+        ldr r2, [r0, #0x144]
+        bx lr
+    "
+);
+
+/// Section 6.36.2: "By default, the watchdog will be active counting down the
+/// down-counter while the CPU is sleeping and when it is halted by the
+/// debugger. It is possible to configure the watchdog to automatically pause
+/// while the CPU is sleeping". SLEEP is bit 0 of CONFIG.
+#[test]
+fn the_watchdog_can_pause_while_the_core_sleeps() {
+    for (sleep, after) in [(1, 32), (0, 64)] {
+        let mut mcu = chip();
+        mcu.load(&elf_parse(SLEEPS_HALF_THE_TIME, EM_ARM).unwrap()).unwrap();
+        mcu.advance_to(Time::from_us(10)).unwrap();
+        for (register, value) in
+            [(LFCLKSRC, 2), (LFCLKSTART, 1), (CONFIG, sleep), (CRV, 1048), (START, 1)]
+        {
+            mcu.set(register, value);
+        }
+        // 1049 periods are 32.01 ms.
+        wait(&mut mcu, Time::from_us(after * 1000 - 300));
+        assert_eq!([mcu.get(RUNSTATUS), mcu.get(RESETREAS)], [1, 0], "SLEEP {sleep}");
+        wait(&mut mcu, Time::from_us(1600));
+        assert_eq!(mcu.get(RESETREAS), DOG, "SLEEP {sleep}");
+    }
+}
+
+/// Sleeps after power-on, and stays awake after a soft reset.
+const SLEEPS_ONCE: &[u8] = thumb_asm!(
+    cpu = "cortex-m4",
+    base = "0x0",
+    "
+        .word 0x20040000, main
+        .thumb_func
+    main:
+        ldr r0, =0x40000400 @ RESETREAS
+        ldr r1, [r0]
+        cmp r1, #0
+        bne .
+    sleep:
+        wfi
+        b sleep
+    "
+);
+
+/// A soft reset wakes the core, and the counter goes on from where it paused.
+#[test]
+fn a_paused_watchdog_goes_on_after_a_soft_reset() {
+    let mut mcu = chip();
+    mcu.load(&elf_parse(SLEEPS_ONCE, EM_ARM).unwrap()).unwrap();
+    mcu.advance_to(Time::from_us(10)).unwrap();
+    for (register, value) in [(LFCLKSRC, 2), (LFCLKSTART, 1), (CONFIG, 0), (CRV, 99), (START, 1)] {
+        mcu.set(register, value);
+    }
+    wait(&mut mcu, Time::from_ms(100));
+    assert_eq!([mcu.get(RUNSTATUS), mcu.get(RESETREAS)], [1, 0]);
+    mcu.reset(Reset::Software).unwrap();
+    // The LFRC may have to start again, which takes 1 ms, 33 periods.
+    periods(&mut mcu, 95);
+    assert_eq!([mcu.get(RUNSTATUS), mcu.get(RESETREAS)], [1, SREQ]);
+    periods(&mut mcu, 45);
+    assert_eq!([mcu.get(RUNSTATUS), mcu.get(RESETREAS)], [0, SREQ | DOG]);
+}
+
 /// Section 5.3.6.8: a soft reset resets the peripherals but not the WDT, which
 /// the pin and the supply do.
 #[test]
@@ -176,7 +290,7 @@ fn the_watchdog_starts_the_low_frequency_clock() {
     assert_eq!([mcu.get(RUNSTATUS), mcu.get(LFCLKSTAT)], [0, 0]);
 }
 
-/// What the document does not define, and what has no model.
+/// What the document does not define.
 #[test]
 fn what_the_document_leaves_open_is_a_fault() {
     for (register, value) in
@@ -186,8 +300,4 @@ fn what_the_document_leaves_open_is_a_fault() {
     }
     assert!(idle().try_get(rr(0)).is_err());
     assert!(started(100).try_set(START, 1).is_err());
-    let mut mcu = idle();
-    mcu.set(CONFIG, 0);
-    let fault = mcu.try_set(START, 1).unwrap_err().to_string();
-    assert!(fault.contains("sleeps"), "{fault}");
 }

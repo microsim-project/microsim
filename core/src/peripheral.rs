@@ -162,6 +162,10 @@ pub enum MemoryRequest {
     /// The supply of the memory at this address goes off, and it loses what it
     /// holds. What it holds then is what it held at power-on.
     PowerOff(u32),
+    /// The supply of `len` bytes of a memory goes off, from the address `addr`,
+    /// for a memory whose sections have supplies of their own. They lose what
+    /// they hold, as with [`MemoryRequest::PowerOff`].
+    PowerOffPart { addr: u32, len: u32 },
     /// Have the guard of the memory at this address be `guard`, in place of
     /// the one it has. `None` lets every access through. Any peripheral may
     /// ask it, of any memory.

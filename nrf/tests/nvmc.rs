@@ -4,6 +4,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::Fault;
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
+use microsim_core::units::Voltage;
 use microsim_loader::{EM_ARM, Segment, elf_parse};
 use microsim_nrf::nrf52840::Standalone;
 
@@ -307,4 +308,26 @@ fn firmware_brings_contents_for_the_uicr() {
     let text = mcu.run_until(Time::from_us(20)).unwrap_err().to_string();
     assert_eq!([0, 4, 8].map(|at| word(&mcu, RAM + at)), [18, 18, !0]);
     assert!(text.contains("UICR"), "{text}");
+}
+
+/// 4413_679 v1.4 section 3.47, erratum 242: the CPU hangs if the NVMC is told
+/// to write or erase "when POFWARN is asserted".
+#[test]
+fn a_write_or_an_erase_below_the_threshold_of_pofcon_is_a_fault() {
+    // POF, with a THRESHOLD of 2.8 V.
+    const POFCON: (u32, u32) = (0x4000_0510, 0x1F);
+    for writes in [[POFCON, (CONFIG, 1), (PAGE, 0)], [POFCON, (CONFIG, 2), (ERASEPAGE, PAGE)]] {
+        for mv in [2700, 2900] {
+            let mut mcu = load(FROM_FLASH, &writes);
+            mcu.volts_set(Voltage::from_mv(mv));
+            let stop = mcu.run_until(Time::from_ms(500));
+            match stop {
+                Ok(_) => assert!(mv == 2900 && word(&mcu, RAM) == 0x600D),
+                Err(fault) => {
+                    let text = fault.to_string();
+                    assert!(mv == 2700 && text.contains("erratum 242"), "{text}");
+                }
+            }
+        }
+    }
 }

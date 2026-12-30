@@ -427,6 +427,10 @@ impl Model for Pwm {
         Ok(())
     }
 
+    fn is_transferring(&self) -> bool {
+        self.starting.is_some() || self.playback.is_some()
+    }
+
     /// The GPIO takes its pins back by itself.
     fn reset(&mut self, initial: &Self, _: Reset, _: &mut BusCx) {
         let changes = self.changes + 1;

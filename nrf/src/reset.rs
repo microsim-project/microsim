@@ -11,6 +11,9 @@
 //! tells: 32.5 ms for 500 nF. That is 5 times RPU for the capacitor. A pin that
 //! is low since power-on extends the power-on reset.
 //!
+//! In System OFF it leaves the chip in reset, until a low level on the pin
+//! resets it after that cause. [`crate::power`] has the rest of that mode.
+//!
 //! The logic also tells the GPIO which pins the UICR takes from it, the reset
 //! pin and those of the NFC antenna.
 //!
@@ -166,9 +169,10 @@ async fn uicr_load(cx: &Cx<Logic>) -> bool {
 }
 
 /// Let the chip out of a reset that holds it, a cycle after it began at the
-/// earliest.
+/// earliest. System OFF is POWER's to end.
 async fn released(cx: &Cx<Logic>) {
-    if cx.running_since().is_none() {
+    let is_off = cx.last_reset().is_some_and(|(cause, _)| cause == Reset::Standby);
+    if cx.running_since().is_none() && !is_off {
         cx.clocks(1).await;
         cx.access(|_, bus| bus.reset_release());
     }

@@ -517,6 +517,10 @@ impl Model for Saadc {
         }
         Ok(())
     }
+
+    fn is_transferring(&self) -> bool {
+        self.buffer.is_some()
+    }
 }
 
 /// Convert, and put the results into the buffer.

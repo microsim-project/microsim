@@ -4,8 +4,8 @@
 //! 4413_417 v1.11 section 6.1.2 excepts them from the rule that only one of the
 //! peripherals with the same ID can be used at a time.
 
-use microsim_core::chip::oscillator::Pins;
 use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::sim::net::NetId;
 
 use crate::clock::{self, Clock};
 use crate::interface::{Io, Model, Refused};
@@ -18,18 +18,24 @@ pub(crate) struct ClockPower {
 }
 
 impl ClockPower {
-    /// With XC1 and XC2 on `hfxo`, and XL1 and XL2 on `lfxo`.
-    pub fn new(hfxo: Pins, lfxo: Pins) -> ClockPower {
-        ClockPower { clock: Clock::new(hfxo, lfxo), power: Power::new() }
+    pub fn new(clock: Clock, power: Power) -> ClockPower {
+        ClockPower { clock, power }
+    }
+
+    /// Have the power-fail comparator look at the supply.
+    fn supply_compare(&mut self, io: &mut Io) -> Result<(), Refused> {
+        self.power.supply_compare(self.clock.is_hfxo_started(), io)
     }
 }
 
 /// Whether a reset by `cause` is one of the supply.
 fn is_supply(cause: Reset) -> bool {
-    !matches!(cause, Reset::External | Reset::Watchdog | Reset::Software)
+    !matches!(cause, Reset::External | Reset::Watchdog | Reset::Software | Reset::Standby)
 }
 
 impl Model for ClockPower {
+    const HEARS_SLEEP: bool = true;
+
     fn silent() -> Vec<u32> {
         power::SILENT.to_vec()
     }
@@ -41,11 +47,29 @@ impl Model for ClockPower {
         }
     }
 
+    fn detected(&mut self, io: &mut Io) {
+        self.power.detected(io.bus);
+    }
+
+    fn sleep(&mut self, is_asleep: bool, io: &mut Io) -> Result<(), Refused> {
+        self.power.sleep(is_asleep, io);
+        self.supply_compare(io)
+    }
+
+    fn nets(&self, _: &BusCx) -> Vec<NetId> {
+        self.power.net().into_iter().collect()
+    }
+
+    fn wake(&mut self, io: &mut Io) -> Result<(), Refused> {
+        self.supply_compare(io)
+    }
+
     fn next(&self, _: &Io) -> Option<u64> {
-        self.clock.next()
+        self.clock.next().into_iter().chain(self.power.next()).min()
     }
 
     fn step(&mut self, io: &mut Io) -> Result<(), Refused> {
+        self.power.step(io.bus);
         self.clock.catch_up(io);
         Ok(())
     }
@@ -57,10 +81,10 @@ impl Model for ClockPower {
         }
     }
 
-    fn write(&mut self, offset: u32, value: u32, _: &mut Io) -> Result<(), Refused> {
-        match self.power.write(offset, value) {
+    fn write(&mut self, offset: u32, value: u32, io: &mut Io) -> Result<(), Refused> {
+        match self.power.write(offset, value, io.bus) {
             Err(Refused::NoModel) => self.clock.write(offset, value),
-            written => written,
+            written => written.and_then(|()| self.supply_compare(io)),
         }
     }
 
@@ -70,6 +94,6 @@ impl Model for ClockPower {
 
     fn reset(&mut self, initial: &Self, cause: Reset, bus: &mut BusCx) {
         self.clock.reset(&initial.clock, is_supply(cause), bus);
-        self.power.reset(cause);
+        self.power.reset(&initial.power, cause, bus);
     }
 }

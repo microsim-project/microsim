@@ -244,9 +244,28 @@ fn a_disconnected_pin_is_not_sensed() {
     assert_eq!(mcu.get(P0 + LATCH), 0);
 }
 
+/// PULL and SENSE are fields of the same register, so that a pin is pulled up
+/// as its sense mechanism starts.
+#[test]
+fn a_pin_can_be_pulled_and_sensed_with_one_write() {
+    for (cnf13, driven) in [(PULLUP | SENSE_LOW, Drive::Low), (PULLDOWN | SENSE_HIGH, Drive::High)]
+    {
+        let mut mcu = idle();
+        let pin = bench(&mut mcu, "P0.13");
+        mcu.set(P0 + cnf(13), cnf13);
+        wait(&mut mcu, Time::from_us(1));
+        assert_eq!(mcu.get(P0 + LATCH), 0);
+        mcu.sim.drive(pin, driven);
+        wait(&mut mcu, Time::from_us(1));
+        assert_eq!(mcu.get(P0 + LATCH), 1 << 13);
+    }
+}
+
 #[test]
 fn sensing_a_pin_that_floats_is_a_finding() {
-    let text = idle().try_set(P0 + cnf(13), SENSE_LOW).unwrap_err().to_string();
+    let mut mcu = idle();
+    mcu.set(P0 + cnf(13), SENSE_LOW);
+    let text = mcu.run(2).unwrap_err().to_string();
     assert!(text.contains("P0.13") && text.contains("sense"), "{text}");
 }
 

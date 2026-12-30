@@ -590,6 +590,12 @@ impl Model for Uarte {
         Ok(())
     }
 
+    fn is_transferring(&self) -> bool {
+        let rx = &self.rx;
+        let receives = rx.starting.is_some() || rx.buffer.is_some() || rx.flushing.is_some();
+        self.mode == Mode::Uarte && (receives || self.tx.buffer.is_some())
+    }
+
     /// The GPIO takes its pins back by itself.
     fn reset(&mut self, initial: &Self, _: Reset, _: &mut BusCx) {
         self.clone_from(initial);

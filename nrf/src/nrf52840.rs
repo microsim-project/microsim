@@ -25,7 +25,8 @@
 //! cannot be wired yet.
 //!
 //! The chip resets on power-on, on a brownout, by the reset pin, if the UICR
-//! says that it has one, and when firmware sets SYSRESETREQ.
+//! says that it has one, when firmware sets SYSRESETREQ, and as it wakes from
+//! System OFF.
 //!
 //! # Timing
 //!
@@ -49,9 +50,10 @@ pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{self, NetId, Rails};
 use microsim_core::sim::{self, Measured, Sim};
 use microsim_desc::{
-    Chip, Core, Error, Package, PadDrivers, Part, Peripheral, Thresholds, param_set,
+    Armv7mCore, Chip, Core, Error, Package, PadDrivers, Part, Peripheral, Thresholds, param_set,
 };
 
+use crate::clock::Clock;
 use crate::clock_power::ClockPower;
 use crate::egu::Egu;
 use crate::ficr::{self, Ficr};
@@ -62,6 +64,7 @@ use crate::interface::{self, Block, Model};
 use crate::lfclk::Lfclk;
 use crate::nvmc::{self, Area, Nvmc};
 use crate::pads::{self, Pads};
+use crate::power::{Comparator, Power};
 use crate::ppi::{self, Ppi};
 use crate::pwm::{self, Pwm};
 use crate::rng::Rng;
@@ -335,6 +338,24 @@ fn memory(chip: &Chip, name: &str) -> Result<(u32, u32), String> {
     Ok((memory.start, size))
 }
 
+/// How the CPU is configured.
+fn core_config(core: &Armv7mCore) -> v7m::Config {
+    v7m::Config {
+        irq_count: core.interrupts,
+        priority_bits: core.priority_bits,
+        cpuid: core.cpuid,
+        systick_divider: core.systick.map(|systick| systick.divider),
+        systick_calib: core.systick.map_or(SYST_CALIB, |systick| systick.calibration),
+        dsp: core.dsp,
+        fpu: core.fpu,
+        mpu: core.mpu,
+        bit_band: core.bit_band,
+        stop_on_hard_fault: false,
+        deep_sleep: false,
+        hears_sleep: true,
+    }
+}
+
 impl Config {
     /// The chip, with the pads that `wiring` names on the board's nets.
     fn layout(
@@ -348,20 +369,7 @@ impl Config {
         let Core::Armv7m(core) = &chip.core else {
             return Err(refused("its description does not have an ARMv7-M core".into()));
         };
-        let config = v7m::Config {
-            irq_count: core.interrupts,
-            priority_bits: core.priority_bits,
-            cpuid: core.cpuid,
-            systick_divider: core.systick.map(|systick| systick.divider),
-            systick_calib: core.systick.map_or(SYST_CALIB, |systick| systick.calibration),
-            dsp: core.dsp,
-            fpu: core.fpu,
-            mpu: core.mpu,
-            bit_band: core.bit_band,
-            stop_on_hard_fault: false,
-            deep_sleep: false,
-        };
-        let mut builder = Builder::new(&part.name, config, core.reset_hz);
+        let mut builder = Builder::new(&part.name, core_config(core), core.reset_hz);
         let (flash, flash_size) = memory(chip, "flash").map_err(refused)?;
         let (ram, ram_size) = memory(chip, "ram").map_err(refused)?;
         let (code_ram, _) = memory(chip, "code_ram").map_err(refused)?;
@@ -399,12 +407,16 @@ impl Config {
             events: ppi::Events::default(),
             lfclk: Lfclk::default(),
             pads: Pads::new(sim, rails, &pads, &thresholds, &drivers),
+            kept: None,
+            pofwarn: false,
         };
         let (flash, ram) = ((flash, flash_size), (ram, ram_size));
         let temperature = self.temperature.clone();
         let reference = &Sim::component(sim, sim.component()).reference;
         let seed = draw(sim.seed(), reference, "RNG");
+        let comparator = Comparator::new(sim, rails);
         let mut parts = Parts {
+            comparator,
             chip,
             ppi,
             pads,
@@ -433,6 +445,7 @@ struct Parts<'a> {
     /// The nets of the pads.
     pads: BTreeMap<&'a str, NetId>,
     rails: Rails,
+    comparator: Comparator,
     flash: Area,
     ram: Area,
     /// What the FICR holds.
@@ -454,10 +467,11 @@ impl Parts<'_> {
         Ok(Pins { input: self.net(input)?, output: self.net(output)?, ground: self.rails.gnd })
     }
 
-    /// The address of the GPIOTE.
-    fn gpiote(&self) -> Result<u32, String> {
-        let gpiote = self.chip.peripherals.iter().find(|peripheral| peripheral.kind == "gpiote");
-        gpiote.and_then(|gpiote| gpiote.base).ok_or_else(|| "it has no GPIOTE".into())
+    /// The address of the peripheral of `kind`, of which there is one.
+    fn base(&self, kind: &str) -> Result<u32, String> {
+        let found = self.chip.peripherals.iter().find(|peripheral| peripheral.kind == kind);
+        let base = found.and_then(|peripheral| peripheral.base);
+        base.ok_or_else(|| format!("it has no {}", kind.to_uppercase()))
     }
 
     /// Where the UICR is, and its size: up to its last register.
@@ -500,6 +514,29 @@ impl Parts<'_> {
         builder.peripheral(&group.name(), group.first, group.last, block);
     }
 
+    /// Put the CLOCK, the POWER and the access port protection on the bus. XL1
+    /// and XL2 are on P0.00 and P0.01 (section 7.1).
+    fn clock_power_add(
+        &mut self,
+        builder: &mut Builder<v7m::Config>,
+        group: &Group,
+    ) -> Result<(), String> {
+        let hfxo = self.crystal("XC1", "XC2")?;
+        let model = ClockPower::new(
+            Clock::new(hfxo, self.crystal("P0.00", "P0.01")?),
+            Power::new(self.ram.0, self.comparator.clone()),
+        );
+        let block = Block::new(group, self.ppi, model);
+        self.shared.events.silent.extend(block.silent());
+        builder.peripheral(
+            &group.name(),
+            group.first,
+            group.last,
+            Async::new(block, interface::run),
+        );
+        Ok(())
+    }
+
     /// Put the peripherals of `group` on the bus, with their model if they have
     /// one.
     fn peripheral_add(
@@ -520,14 +557,7 @@ impl Parts<'_> {
                 let egu = Async::new(Block::new(group, self.ppi, Egu), |_| async {});
                 builder.peripheral(&name, first, last, egu);
             }
-            // XL1 and XL2 are on P0.00 and P0.01 (section 7.1).
-            ["approtect", "clock", "power"] => {
-                let hfxo = self.crystal("XC1", "XC2")?;
-                let model = ClockPower::new(hfxo, self.crystal("P0.00", "P0.01")?);
-                let block = Block::new(group, self.ppi, model);
-                self.shared.events.silent.extend(block.silent());
-                builder.peripheral(&name, first, last, Async::new(block, interface::run));
-            }
+            ["approtect", "clock", "power"] => self.clock_power_add(builder, group)?,
             ["acl", "nvmc"] => {
                 let uicr = self.uicr()?;
                 builder.memory("uicr", uicr.0, uicr.1, false, 0xFF);
@@ -538,7 +568,11 @@ impl Parts<'_> {
             ["gpio"] => {
                 // P1's registers follow P0's.
                 let port = usize::from(!name.starts_with("P0"));
-                self.model_add(builder, group, Gpio::new(port, self.gpiote()?));
+                self.model_add(
+                    builder,
+                    group,
+                    Gpio::new(port, self.base("gpiote")?, self.base("power")?),
+                );
             }
             ["gpiote"] => self.model_add(builder, group, Gpiote::new()),
             ["uarte"] | ["uart", "uarte"] => {

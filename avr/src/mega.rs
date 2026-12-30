@@ -1032,7 +1032,8 @@ impl chip::Memory for Memory {
             | MemoryRequest::Guard { .. }
             | MemoryRequest::ForbidCode { .. }
             | MemoryRequest::Show { .. }
-            | MemoryRequest::PowerOff(_) => {
+            | MemoryRequest::PowerOff(_)
+            | MemoryRequest::PowerOffPart { .. } => {
                 return Err(refused());
             }
             MemoryRequest::Erase { addr, len } => self.page(addr, len as usize)?.fill(0xFFFF),

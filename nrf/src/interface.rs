@@ -51,7 +51,8 @@ pub(crate) const TASK: u32 = 1;
 /// what the peripherals share, once more.
 pub(crate) const WAKE: u32 = 3;
 
-/// The signal that tells the GPIOTE of a rising edge of a port's DETECT signal.
+/// The signal that tells the GPIOTE of a rising edge of a port's DETECT signal,
+/// and POWER that one is high in System OFF.
 pub(crate) const DETECT: u32 = 4;
 
 const EVENTS: u32 = 0x100;
@@ -120,10 +121,25 @@ pub(crate) trait Model: Clone + Send + 'static {
         unreachable!("only the PPI is told of events");
     }
 
-    /// The DETECT signal of a port has risen. Only the GPIOTE hears of it.
+    /// The DETECT signal of a port has risen, which the GPIOTE hears of, or is
+    /// high in System OFF, which POWER hears of.
     fn detected(&mut self, io: &mut Io) {
         let _ = io;
-        unreachable!("only the GPIOTE is told of the DETECT signal");
+        unreachable!("only the GPIOTE and POWER are told of the DETECT signal");
+    }
+
+    /// Whether the model hears of the core's sleep.
+    const HEARS_SLEEP: bool = false;
+
+    /// The core has gone to sleep, or it wakes.
+    fn sleep(&mut self, is_asleep: bool, io: &mut Io) -> Result<(), Refused> {
+        let _ = (is_asleep, io);
+        Ok(())
+    }
+
+    /// Whether a transfer by EasyDMA has yet to end.
+    fn is_transferring(&self) -> bool {
+        false
     }
 
     /// The nets that the model waits for.
@@ -310,6 +326,8 @@ impl Io<'_, '_> {
 pub(crate) struct Block<M> {
     interface: Interface,
     pub model: M,
+    /// The chip went into System OFF during a transfer by EasyDMA.
+    is_interrupted: bool,
 }
 
 impl<M: Model> Block<M> {
@@ -337,7 +355,7 @@ impl<M: Model> Block<M> {
             triggered: VecDeque::new(),
             requests: Requests::default(),
         };
-        Block { interface, model }
+        Block { interface, model, is_interrupted: false }
     }
 
     /// It with the connections of `events` to the PPI swapped.
@@ -549,6 +567,14 @@ impl<M: Model> Behaviour for Block<M> {
         done.map_err(|refused| self.fault(address, refused))
     }
 
+    fn sleep(&mut self, mode: Option<u32>, bus: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if M::HEARS_SLEEP {
+            let slept = self.run(bus, |model, io| model.sleep(mode.is_some(), io));
+            slept.map_err(|refused| self.fault(self.interface.registers.base, refused))?;
+        }
+        Ok(M::HEARS_SLEEP)
+    }
+
     fn reset(&mut self, initial: &Self, cause: Reset, bus: &mut BusCx) {
         if !M::survives(cause) {
             let retained = M::retained(cause).iter();
@@ -557,6 +583,7 @@ impl<M: Model> Behaviour for Block<M> {
             self.interface.clone_from(&initial.interface);
             self.interface.generated |= generated;
         }
+        self.is_interrupted = cause == Reset::Standby && self.model.is_transferring();
         self.model.reset(&initial.model, cause, bus);
     }
 }
@@ -564,6 +591,11 @@ impl<M: Model> Behaviour for Block<M> {
 /// Have the model of a peripheral do what is due, when it is, and see its nets
 /// change.
 pub(crate) async fn run<M: Model>(cx: Cx<Block<M>>) {
+    // Section 5.3.3: "Before entering System OFF mode, all on-going EasyDMA
+    // transactions need to have completed."
+    if cx.regs(|block| block.is_interrupted) {
+        cx.fault(PeripheralFault::Undefined { what: "System OFF during a transfer by EasyDMA" });
+    }
     loop {
         let (next, nets) = cx.access(|block, bus| {
             block.drive(bus, M::wake);

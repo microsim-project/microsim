@@ -10,10 +10,11 @@
 //! By table 5.3.6.8 a soft reset does not reset the watchdog. It goes on, and
 //! its registers stay blocked.
 //!
-//! # What is a fault
+//! With SLEEP of CONFIG at 0 the counter stands still while the core sleeps.
+//! The two periods between TIMEOUT and the reset go on. HALT does nothing, as
+//! there is no debugger that halts the core.
 //!
-//! What has no model: pausing the watchdog while the core sleeps, SLEEP of
-//! CONFIG. HALT does nothing, as there is no debugger that halts the core.
+//! # What is a fault
 //!
 //! What the document does not define: a CRV below 15, a START while the
 //! watchdog runs, and a reload request while it does not.
@@ -57,6 +58,10 @@ pub(crate) struct Wdt {
     timeout: Option<u64>,
     /// The edge at which the chip is reset, after a timeout.
     reset: Option<u64>,
+    is_asleep: bool,
+    /// The LFCLK's edge from which the counter stands still, as the core
+    /// sleeps.
+    paused: Option<u64>,
     /// The LFCLK as it was last, for after a soft reset.
     lfclk: Lfclk,
 }
@@ -70,6 +75,8 @@ impl Wdt {
             requested: 0,
             timeout: None,
             reset: None,
+            is_asleep: false,
+            paused: None,
             lfclk: Lfclk::default(),
         }
     }
@@ -78,7 +85,16 @@ impl Wdt {
     fn load(&mut self, bus: &BusCx) {
         let now = bus.shared::<Shared>().lfclk.edge_at(bus.cycle);
         self.timeout = Some(now + u64::from(self.crv) + 1);
+        self.paused = (self.is_asleep && self.config & SLEEP == 0).then_some(now);
         self.requested = 0;
+    }
+
+    /// The core is awake from the LFCLK's edge `now` on.
+    fn resume(&mut self, now: u64) {
+        self.is_asleep = false;
+        if let Some(paused) = self.paused.take() {
+            self.timeout = self.timeout.map(|timeout| timeout + now - paused);
+        }
     }
 
     fn is_running(&self) -> bool {
@@ -87,13 +103,23 @@ impl Wdt {
 }
 
 impl Model for Wdt {
+    const HEARS_SLEEP: bool = true;
+
+    fn sleep(&mut self, is_asleep: bool, io: &mut Io) -> Result<(), Refused> {
+        let now = io.bus.shared::<Shared>().lfclk.edge_at(io.bus.cycle);
+        if !is_asleep {
+            self.resume(now);
+        } else {
+            self.is_asleep = true;
+            self.paused = (self.config & SLEEP == 0 && self.timeout.is_some()).then_some(now);
+        }
+        Ok(())
+    }
+
     fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused> {
         match task {
             START if self.is_running() => {
                 return Err(Refused::Undefined("a START of the WDT while it runs"));
-            }
-            START if self.config & SLEEP == 0 => {
-                return Err(Refused::Unmodelled("the WDT pausing while the core sleeps"));
             }
             START => {
                 self.load(io.bus);
@@ -111,7 +137,8 @@ impl Model for Wdt {
     }
 
     fn next(&self, io: &Io) -> Option<u64> {
-        io.bus.shared::<Shared>().lfclk.cycle_of(self.reset.or(self.timeout)?)
+        let timeout = self.timeout.filter(|_| self.paused.is_none());
+        io.bus.shared::<Shared>().lfclk.cycle_of(self.reset.or(timeout)?)
     }
 
     fn step(&mut self, io: &mut Io) -> Result<(), Refused> {
@@ -175,6 +202,8 @@ impl Model for Wdt {
 
     fn reset(&mut self, initial: &Self, cause: Reset, bus: &mut BusCx) {
         if cause == Reset::Software {
+            // A soft reset wakes the core.
+            self.resume(self.lfclk.edge_at(bus.cycle));
             // What the peripherals share is as it was built.
             if self.is_running() {
                 bus.shared_mut::<Shared>().lfclk = self.lfclk.clone().after_reset();

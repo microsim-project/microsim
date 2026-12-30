@@ -121,6 +121,11 @@ impl Pin {
         }
     }
 
+    /// Configure it and drive it as `kept` was by the GPIO.
+    pub fn restore(&mut self, kept: &Pin) {
+        (self.cnf, self.out) = (kept.cnf, kept.out);
+    }
+
     /// Put it back to how it is after reset.
     pub fn reset(&mut self) {
         *self = Pin { pad: self.pad, ..Pin::RESET };

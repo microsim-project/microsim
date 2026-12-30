@@ -227,6 +227,12 @@ impl Clock {
         [hfxo, lfclk, self.calibrated, self.timeout].into_iter().flatten().min()
     }
 
+    /// Whether HFXO is started, which has the high frequency clock run while
+    /// the core sleeps.
+    pub fn is_hfxo_started(&self) -> bool {
+        self.hfxo != Hfxo::Off
+    }
+
     fn hfxo_start(&mut self, io: &mut Io) -> Result<(), Refused> {
         if self.hfxo != Hfxo::Off {
             return Err(Refused::Undefined("HFCLKSTART while the HFXO is started"));

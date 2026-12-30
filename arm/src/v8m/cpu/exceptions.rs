@@ -6,12 +6,13 @@
 //! does.
 
 use super::{BELOW_LIMIT, Cpu, Exec, NZCVQ, Sleep, Slow, Trap, cycles};
+use crate::deep_sleep::{DEEP_SLEEP, DeepSleep, UNMODELLED};
 use crate::faults::Fault;
 use crate::nvic::{Masks, exception};
 use crate::step::{Cx, Finished};
 use crate::thumb2::it::ItState;
 use crate::thumb2::{Thumb2, dsp, fetch, memory};
-use crate::{ComponentFault, Cycles, Size, deep_sleep};
+use crate::{ComponentFault, Cycles, Size};
 
 /// The bits of an EXC_RETURN value, of those that change without the
 /// Security Extension (DDI 0553B.z section D1.2.96).
@@ -613,9 +614,9 @@ impl Cpu {
     pub(super) fn go_to_sleep(&mut self, sleep: Sleep) -> Result<(), ComponentFault> {
         if self.scs.sleep_deep {
             if !self.config.deep_sleep {
-                return Err(deep_sleep::UNMODELLED);
+                return Err(UNMODELLED);
             }
-            self.deep_sleep = Some(deep_sleep::DeepSleep::Entering);
+            self.deep_sleep = Some(DeepSleep::Entering(DEEP_SLEEP));
         }
         self.sleep = Some(sleep);
         Ok(())

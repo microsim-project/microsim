@@ -48,4 +48,8 @@ struct Shared {
     events: ppi::Events,
     lfclk: lfclk::Lfclk,
     pads: pads::Pads,
+    /// The pins as they were when the chip went into System OFF, for the GPIO.
+    kept: Option<pads::Pads>,
+    /// The power-fail comparator warns.
+    pofwarn: bool,
 }

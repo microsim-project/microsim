@@ -28,6 +28,11 @@ What changes for users of `microsim-arm`.
   and STRD, as on an STM32F411RET6. They were faults, as an unaligned half-word,
   an unaligned store whose parts write different bits, VLDR and VSTR and their
   kin, and a load of the PC there still are.
+- Breaking: `v7m::Config` has the new field `hears_sleep`, with which the
+  peripherals hear of each sleep of the core, not only of deep sleep, and
+  SysTick stops for it. The mode they hear is the new `deep_sleep::SLEEP`.
+- A peripheral can have a part of a memory lose its supply, with the new
+  `MemoryRequest::PowerOffPart`.
 
 ## 0.2.0
 

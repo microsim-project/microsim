@@ -25,7 +25,9 @@
 //! CONFIG.WEN, writing a word more than nWRITE times, an erase without it or of
 //! an address that is not that of a page, changing CONFIG or starting an erase
 //! during an operation, a write when READYNEXT is 0, and a reset during an
-//! operation.
+//! operation. So is a write or an erase while the supply is below the threshold
+//! of the power-fail comparator, which hangs the core (4413_679 v1.4 section
+//! 3.47, erratum 242).
 //!
 //! Code in flash that waits for READYNEXT hangs on the chip, but not here
 //! (4413_679 v1.4 section 3.43, erratum 233).
@@ -37,6 +39,7 @@ use microsim_core::peripheral::task::{Cx, Registers as Behaviour};
 use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Size};
 use microsim_core::sim::Time;
 
+use crate::Shared;
 use crate::unmodelled::Registers;
 
 const READY: u32 = 0x400;
@@ -113,6 +116,15 @@ fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
     Err(PeripheralFault::Undefined { what })
 }
 
+/// 4413_679 v1.4 section 3.47, erratum 242: a write or an erase "when POFWARN
+/// is asserted" hangs the core.
+fn pofwarn_check(bus: &BusCx) -> Result<(), PeripheralFault> {
+    if bus.shared::<Shared>().pofwarn {
+        return undefined("a write or an erase by the NVMC during POFWARN (erratum 242)");
+    }
+    Ok(())
+}
+
 fn is_in(address: u32, (first, size): Area) -> bool {
     (first..first + size).contains(&address)
 }
@@ -156,6 +168,7 @@ impl Nvmc {
             let what = "a write to the flash by a debugger";
             return Err(PeripheralFault::Unmodelled { what });
         }
+        pofwarn_check(bus)?;
         if self.config != WEN {
             return undefined("a write to the flash or the UICR without CONFIG.WEN");
         }
@@ -168,7 +181,8 @@ impl Nvmc {
         Ok(())
     }
 
-    fn erase(&mut self, operation: Operation) -> Result<(), PeripheralFault> {
+    fn erase(&mut self, operation: Operation, bus: &BusCx) -> Result<(), PeripheralFault> {
+        pofwarn_check(bus)?;
         if self.config != EEN {
             return undefined("an erase without CONFIG.WEN set to Een");
         }
@@ -272,11 +286,11 @@ impl MemoryMapped for Nvmc {
             ERASEPAGE if !is_in(value, self.flash) || !value.is_multiple_of(PAGE) => {
                 undefined("an ERASEPAGE that is not the address of a page of the flash")
             }
-            ERASEPAGE => self.erase(Operation::ErasePage { address: value }),
+            ERASEPAGE => self.erase(Operation::ErasePage { address: value }, bus),
             // "No operation", and of the counters "Register is writable, but
             // only to '0'."
             ERASEALL | ERASEUICR | IHIT | IMISS if value == 0 => Ok(()),
-            ERASEALL if value == 1 => self.erase(Operation::EraseAll),
+            ERASEALL if value == 1 => self.erase(Operation::EraseAll, bus),
             ERASEALL => undefined("a reserved value of ERASEALL"),
             ICACHECNF if value & CACHEPROFEN != 0 => {
                 Err(PeripheralFault::Unmodelled { what: "the profiling of the cache" })

@@ -327,6 +327,15 @@ impl chip::Memory for Memory {
             region.data.fill(region.fill);
             return Ok(());
         }
+        if let MemoryRequest::PowerOffPart { addr, len } = request {
+            let found = self.locate(addr, Size::Byte);
+            let found = found.map(|(region, offset)| (&mut self.regions[region], offset));
+            let found = found.filter(|(region, _)| region.writes == Writes::Stored);
+            let (region, offset) = found.ok_or(ComponentFault::BadDataAddress { addr })?;
+            let part = region.data.get_mut(offset..offset + len as usize);
+            part.ok_or(ComponentFault::BadDataAddress { addr })?.fill(region.fill);
+            return Ok(());
+        }
         if let MemoryRequest::Show { at, addr } = request {
             let found = self.locate(addr, Size::Byte);
             let to = found.ok_or(ComponentFault::BadDataAddress { addr })?;
@@ -343,6 +352,7 @@ impl chip::Memory for Memory {
         | MemoryRequest::Guard { addr, .. }
         | MemoryRequest::ForbidCode { addr, .. }
         | MemoryRequest::Show { addr, .. }
+        | MemoryRequest::PowerOffPart { addr, .. }
         | MemoryRequest::PowerOff(addr)) = request;
         let (index, offset) = self
             .locate(addr, Size::Byte)
@@ -364,6 +374,7 @@ impl chip::Memory for Memory {
                 .ok_or(ComponentFault::BadDataAddress { addr })?
                 .fill(0xFF),
             MemoryRequest::PowerOff(_)
+            | MemoryRequest::PowerOffPart { .. }
             | MemoryRequest::Show { .. }
             | MemoryRequest::Guard { .. }
             | MemoryRequest::ForbidCode { .. } => {

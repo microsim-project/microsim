@@ -18,6 +18,11 @@
 //! core for that time, with [`BusCx::core_halt`]. SysTick counts on when the
 //! core runs again.
 //!
+//! An ARMv7-M core whose config has `hears_sleep` leaves sleep to them in the
+//! same way, with [`SLEEP`]: its clock and SysTick's stop in sleep too, as on
+//! Nordic's nRF52840, where the "SysTick's clock will only tick when the CPU is
+//! running" (4413_417 v1.11 section 4.1).
+//!
 //! [`BusCx::core_halt`]: microsim_core::peripheral::BusCx::core_halt
 
 use microsim_core::ComponentFault;
@@ -29,16 +34,21 @@ use crate::mcu::Cortex;
 /// is, is for the peripherals to know.
 pub const DEEP_SLEEP: u32 = 0;
 
+/// Sleep that is not deep, as a chip whose core has `hears_sleep` tells the
+/// peripherals.
+pub const SLEEP: u32 = 1;
+
 /// The fault of a core that goes into deep sleep in a chip that does not
 /// model it.
 pub(crate) const UNMODELLED: ComponentFault =
     ComponentFault::Unmodelled { what: "deep sleep (SCR SLEEPDEEP)" };
 
-/// Where a core stands in deep sleep.
+/// Where a core stands in deep sleep, or in sleep that the peripherals hear of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeepSleep {
-    /// It has gone to sleep, and the peripherals have not heard of it.
-    Entering,
+    /// It has gone to sleep in this mode, and the peripherals have not heard of
+    /// it.
+    Entering(u32),
     /// The peripherals were told that it sleeps.
     Asleep,
     /// The peripherals were told that it wakes. It runs from its next step.
@@ -51,13 +61,13 @@ pub(crate) fn advance<C: Cortex>(core: &mut C) -> Option<Step> {
     let state = (*core.deep_sleep())?;
     let wakes = core.wakes();
     let (state, mode) = match state {
-        DeepSleep::Entering if !wakes => {
+        DeepSleep::Entering(mode) if !wakes => {
             core.systick_stop();
-            (DeepSleep::Asleep, Some(DEEP_SLEEP))
+            (DeepSleep::Asleep, Some(mode))
         }
         DeepSleep::Asleep if !wakes => return Some(Step::Idle(1)),
         DeepSleep::Asleep => (DeepSleep::Waking, None),
-        DeepSleep::Entering => {
+        DeepSleep::Entering(_) => {
             *core.deep_sleep() = None;
             return None;
         }
@@ -75,7 +85,7 @@ pub(crate) fn advance<C: Cortex>(core: &mut C) -> Option<Step> {
 /// them told, or `None` if it waits for something else.
 pub(crate) fn heard<C: Cortex>(core: &mut C) -> Option<Step> {
     match (*core.deep_sleep())? {
-        DeepSleep::Entering => None,
+        DeepSleep::Entering(_) => None,
         DeepSleep::Asleep => Some(Step::Idle(1)),
         DeepSleep::Waking => Some(Step::Running),
     }

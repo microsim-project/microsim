@@ -1648,6 +1648,8 @@ const RAM_OFF: u32 = 2;
 const FLASH_OFF: u32 = 3;
 const REFUSED: u32 = 4;
 const SHUTDOWN: u32 = 5;
+const PART_OFF: u32 = 6;
+const PART_OUTSIDE: u32 = 7;
 
 impl MemoryMapped for Regulator {
     fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
@@ -1670,6 +1672,10 @@ impl MemoryMapped for Regulator {
                 return Err(PeripheralFault::Unmodelled { what: "this Standby" });
             }
             RAM_OFF => cx.memory(MemoryRequest::PowerOff(RAM)),
+            PART_OFF => cx.memory(MemoryRequest::PowerOffPart { addr: RAM + 0x100, len: 0x80 }),
+            PART_OUTSIDE => {
+                cx.memory(MemoryRequest::PowerOffPart { addr: RAM + 0xF00, len: 0x200 });
+            }
             _ => cx.memory(MemoryRequest::PowerOff(FLASH)),
         }
         Ok(())
@@ -1706,6 +1712,22 @@ fn chip_with_regulator() -> (Standalone, Arc<Mutex<Vec<Reset>>>) {
     mcu.load(&elf_parse(LED_ON, EM_ARM).unwrap()).unwrap();
     resets.lock().unwrap().clear();
     (mcu, resets)
+}
+
+/// A part of a memory whose supply goes off loses what it holds, and the rest
+/// does not. A part that reaches beyond the memory is a fault.
+#[test]
+fn a_part_of_a_memory_can_lose_its_supply() {
+    let (mut mcu, _) = chip_with_regulator();
+    let words = [RAM + 0xFC, RAM + 0x100, RAM + 0x17C, RAM + 0x180];
+    for addr in words {
+        mcu.write(addr, Size::Word, 0x600D).unwrap();
+    }
+    mcu.write(CLOCK, Size::Word, PART_OFF).unwrap();
+    let left = words.map(|addr| mcu.mem.peek(addr, Size::Word).unwrap());
+    assert_eq!(left, [0x600D, 0, 0, 0x600D]);
+    let outside = mcu.write(CLOCK, Size::Word, PART_OUTSIDE).and_then(|()| mcu.run(1).map(drop));
+    assert!(outside.is_err());
 }
 
 /// A chip in Standby or Shutdown is reset again by another cause, and stays

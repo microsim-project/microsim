@@ -11,7 +11,7 @@ use microsim_core::sim::{self, Sim, Stop, Time};
 use microsim_core::{Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, elf_parse};
 
-use super::{DEEP_SLEEP, UNMODELLED};
+use super::{DEEP_SLEEP, SLEEP, UNMODELLED};
 use crate::mcu::{Builder, Describe, Memory};
 use crate::mcu_tests::{Described, TimerRegs, count, in_peripheral, in_u1};
 use crate::{Config, Cpu, v7m};
@@ -29,6 +29,8 @@ struct Power {
     led: DriverId,
     /// The cycles the chip takes to wake, or `None` to refuse deep sleep.
     wake_up: Option<u64>,
+    /// The mode it expects.
+    mode: u32,
 }
 
 impl MemoryMapped for Power {
@@ -55,7 +57,7 @@ impl Registers for Power {
         };
         match mode {
             Some(mode) => {
-                assert_eq!(mode, DEEP_SLEEP);
+                assert_eq!(mode, self.mode);
                 cx.drive(self.asleep, Drive::High);
             }
             None => {
@@ -81,7 +83,7 @@ struct Bench<C: Core> {
 }
 
 /// A chip around a core with the config `config`, running `elf`.
-fn bench<C, K>(config: K, elf: &[u8], wake_up: Option<u64>) -> Bench<C>
+fn bench<C, K>(config: K, elf: &[u8], wake_up: Option<u64>, mode: u32) -> Bench<C>
 where
     C: Core<Memory = Memory, Config = Box<dyn Describe<K>>>,
     K: Send + 'static,
@@ -97,7 +99,7 @@ where
     let [asleep, led] = ["ASLEEP", "LED"].map(|name| sim.net_add(name));
     let described = Described(move |sim: &mut sim::Builder| {
         let [asleep, led] = [asleep, led].map(|net| sim.driver_add(net, Electrical::PLACEHOLDER));
-        let power = Power { asleep, led, wake_up };
+        let power = Power { asleep, led, wake_up, mode };
         builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), count));
         builder.peripheral("POWER", POWER, POWER + 3, Async::new(power, idle));
         builder
@@ -111,12 +113,12 @@ where
 
 /// A chip that models deep sleep around an ARMv6-M core.
 fn v6m(elf: &[u8], wake_up: Option<u64>) -> Bench<Cpu> {
-    bench(Config { deep_sleep: true, ..Config::cortex_m0plus() }, elf, wake_up)
+    bench(Config { deep_sleep: true, ..Config::cortex_m0plus() }, elf, wake_up, DEEP_SLEEP)
 }
 
 /// A chip that models deep sleep around an ARMv7-M core.
 fn v7m(elf: &[u8], wake_up: Option<u64>) -> Bench<v7m::Cpu> {
-    bench(v7m::Config { deep_sleep: true, ..v7m::Config::cortex_m4f() }, elf, wake_up)
+    bench(v7m::Config { deep_sleep: true, ..v7m::Config::cortex_m4f() }, elf, wake_up, DEEP_SLEEP)
 }
 
 impl<C: Core<Memory = Memory>> Bench<C> {
@@ -367,9 +369,11 @@ fn a_peripheral_can_refuse_deep_sleep() {
 #[test]
 fn a_chip_that_does_not_model_deep_sleep_faults() {
     for way in WAYS {
-        let mut v6m: Bench<Cpu> = bench(Config::cortex_m0plus(), SLEEPS, Some(0)).going(way);
+        let mut v6m: Bench<Cpu> =
+            bench(Config::cortex_m0plus(), SLEEPS, Some(0), DEEP_SLEEP).going(way);
         assert_eq!(v6m.run(), Err(in_u1(UNMODELLED)), "{way:?}");
-        let mut v7m: Bench<v7m::Cpu> = bench(v7m::Config::cortex_m4f(), SLEEPS, Some(0)).going(way);
+        let mut v7m: Bench<v7m::Cpu> =
+            bench(v7m::Config::cortex_m4f(), SLEEPS, Some(0), DEEP_SLEEP).going(way);
         assert_eq!(v7m.run(), Err(in_u1(UNMODELLED)), "{way:?}");
     }
 }
@@ -388,4 +392,60 @@ fn a_reset_ends_deep_sleep() {
     }
     check(v6m(SLEEPS, Some(0)));
     check(v7m(SLEEPS, Some(0)));
+}
+
+/// [`KEEPS_SYSTICK`] with SLEEPDEEP clear.
+const SLEEPS_LIGHTLY: &[u8] = thumb_asm!(
+    "
+        .word 0x20001000, main
+        .org 0x100
+        .thumb_func
+    main:
+        cpsid i
+        ldr r4, =0x40000000 // the timer
+        ldr r2, =0xE000E100 // NVIC_ISER
+        ldr r3, =0xE000E010 // SYST_CSR
+        ldr r5, =0x20000000
+        movs r1, #50
+        str r1, [r3, #4] // SYST_RVR
+        str r1, [r3, #8] // SYST_CVR
+        movs r1, #7
+        str r1, [r3]
+        movs r1, #1
+        str r1, [r2]
+        nop
+        ldr r6, [r3, #8]
+        str r1, [r4]
+        wfi
+        ldr r7, [r3, #8]
+        str r6, [r5]
+        str r7, [r5, #4]
+        ldr r0, =0xE000ED04 // ICSR
+        ldr r0, [r0]
+        str r0, [r5, #8]
+        movs r1, #0
+        str r1, [r3]
+        b .
+    "
+);
+
+/// A chip can hear of the core's other sleep too, which then stops SysTick, as
+/// for one whose core has no clock while it sleeps.
+#[test]
+fn the_peripherals_of_a_chip_that_wants_it_hear_of_sleep() {
+    for hears_sleep in [true, false] {
+        let config = v7m::Config { hears_sleep, ..v7m::Config::cortex_m4f() };
+        let mut bench: Bench<v7m::Cpu> = bench(config, SLEEPS_LIGHTLY, Some(0), SLEEP);
+        assert_eq!(bench.run(), Ok(Stop::Halted));
+        let slept = bench.went(bench.asleep, Level::High);
+        assert_eq!(slept.len(), usize::from(hears_sleep));
+        let pendstset = bench.word(2) >> 26 & 1;
+        assert_eq!(pendstset, u32::from(!hears_sleep));
+        if hears_sleep {
+            let woke = bench.went(bench.asleep, Level::Low)[0];
+            assert!(woke - slept[0] > Time::from_us(51));
+            // The cycles of the STR and the WFI between the two reads.
+            assert_eq!(bench.word(0) - bench.word(1), 2 + 1 + 1);
+        }
+    }
 }

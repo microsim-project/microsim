@@ -130,6 +130,10 @@ pub struct Config {
     /// core's clock: see [`crate::deep_sleep`]. Without it, going into deep
     /// sleep is a fault, as it has to be on a core with no chip around it.
     pub deep_sleep: bool,
+    /// Whether the chip stops the core's clock in sleep that is not deep too,
+    /// with SysTick on it, and tells the peripherals of it: see
+    /// [`crate::deep_sleep`]. Without it, SysTick counts on in sleep.
+    pub hears_sleep: bool,
 }
 
 impl Config {
@@ -155,6 +159,7 @@ impl Config {
             bit_band: true,
             stop_on_hard_fault: false,
             deep_sleep: false,
+            hears_sleep: false,
         }
     }
 }
@@ -1129,7 +1134,9 @@ impl Cpu {
             if !self.config.deep_sleep {
                 return Err(deep_sleep::UNMODELLED);
             }
-            self.deep_sleep = Some(DeepSleep::Entering);
+            self.deep_sleep = Some(DeepSleep::Entering(deep_sleep::DEEP_SLEEP));
+        } else if self.config.hears_sleep {
+            self.deep_sleep = Some(DeepSleep::Entering(deep_sleep::SLEEP));
         }
         self.sleep = Some(sleep);
         Ok(())

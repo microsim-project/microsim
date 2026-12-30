@@ -9,8 +9,9 @@ What changes for users of `microsim-core`.
 - `BusCx::peripheral_signal` may be called from a poll and from
   `Peripheral::signal`, not only from a register access.
 - Needs Rust 1.95 or later. It was 1.91.
-- Breaking: `MemoryRequest` has the new variant `ForbidCode`, with which a
-  peripheral has the core's fetches from a memory fault.
+- Breaking: `MemoryRequest` has the new variants `ForbidCode`, with which a
+  peripheral has the core's fetches from a memory fault, and `PowerOffPart`,
+  with which a part of a memory loses its supply.
 
 ## 0.2.0
 

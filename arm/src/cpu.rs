@@ -771,7 +771,7 @@ impl Cpu {
             if !self.config.deep_sleep {
                 return Err(deep_sleep::UNMODELLED);
             }
-            self.deep_sleep = Some(DeepSleep::Entering);
+            self.deep_sleep = Some(DeepSleep::Entering(deep_sleep::DEEP_SLEEP));
         }
         self.sleep = Some(sleep);
         Ok(())
