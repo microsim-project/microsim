@@ -61,7 +61,7 @@ fn lserdy_follows_the_crystal_and_drops_six_cycles_after_lseon() {
     bdcr_write(&mut mcu, 0).unwrap();
     pass(&mut mcu, Time::from_us(180));
     assert_eq!(read(&mut mcu, reg::BDCR), LSERDY);
-    let what = "switching the LSE or the LSI on again before its ready flag drops";
+    let what = "switching the LSE on again before its ready flag drops";
     assert_eq!(bdcr_write(&mut mcu, LSEON), refusal(what));
     pass(&mut mcu, Time::from_us(10));
     assert_eq!(read(&mut mcu, reg::BDCR), 0);
@@ -388,8 +388,26 @@ fn rtcen_runs_the_lsi_if_rtcsel_selects_it() {
     pass(&mut mcu, Time::from_us(200));
     assert_eq!(read(&mut mcu, reg::BDCR), RTCSEL_LSI | RTCEN | LSIRDY);
     bdcr_write(&mut mcu, RTCSEL_LSI).unwrap();
-    let what = "switching the LSE or the LSI on again before its ready flag drops";
-    assert_eq!(bdcr_write(&mut mcu, RTCSEL_LSI | RTCEN), refusal(what));
     pass(&mut mcu, Time::from_us(100));
     assert_eq!(read(&mut mcu, reg::BDCR), RTCSEL_LSI);
+}
+
+/// RM0456 rev 7 section 11.8.49: "After LSION is cleared, LSIRDY goes low after
+/// three internal low-speed oscillator clock cycles", which are 94 µs. An LSI
+/// that is asked for before starts then, as the model has it.
+#[test]
+fn an_lsi_that_is_asked_for_again_starts_as_lsirdy_drops() {
+    for again in [LSION, RTCSEL_LSI | RTCEN] {
+        let mut mcu = unlocked(chip());
+        bdcr_write(&mut mcu, LSION).unwrap();
+        pass(&mut mcu, Time::from_us(300));
+        // A backup domain reset clears LSION.
+        bdcr_write(&mut mcu, BDRST).unwrap();
+        bdcr_write(&mut mcu, 0).unwrap();
+        bdcr_write(&mut mcu, again).unwrap();
+        for (us, ready) in [(90, LSIRDY), (10, 0), (220, 0), (10, LSIRDY)] {
+            pass(&mut mcu, Time::from_us(us));
+            assert_eq!(read(&mut mcu, reg::BDCR), again | ready);
+        }
+    }
 }

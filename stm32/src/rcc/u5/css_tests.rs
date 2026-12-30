@@ -6,7 +6,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::Lines;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Electrical};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Wave};
 use microsim_loader::{EM_ARM, elf_parse};
 
 use super::hse_tests::{CR, MHZ, clock, range_set, with_clock, with_crystal};
@@ -19,6 +19,7 @@ use crate::timer::{BIE, BIF, BKE, MOE, SBIF, reg as tim};
 const RCC: u32 = 0x4602_0C00;
 const FLASH_ACR: u32 = 0x4002_2000;
 const PWR_VOSR: u32 = 0x4602_080C;
+const GPIOA: u32 = 0x4202_0000;
 /// PWR_VOSR's BOOSTRDY and BOOSTEN.
 const BOOSTRDY: u32 = 1 << 14;
 const BOOSTEN: u32 = 1 << 18;
@@ -228,18 +229,33 @@ fn hserdy_drops_with_the_failure() {
 }
 
 /// RM0456 rev 7 does not say what a PLL does that loses its input and is not
-/// SYSCLK, nor what MCO does.
+/// SYSCLK.
 #[test]
-fn a_failure_of_an_hse_that_something_else_uses_is_a_fault() {
+fn a_failure_of_an_hse_that_clocks_another_pll_is_a_fault() {
     let mut s = Failing::crystal(16 * MHZ, CSSON);
     range_set(&mut s.mcu, 3);
     write(&mut s.mcu, reg::PLL2CFGR, FROM_HSE | 1 << 8 | PEN).unwrap();
     write(&mut s.mcu, reg::PLL2DIVR, 3 << 24 | 1 << 16 | 3 << 9 | 19).unwrap();
     write(&mut s.mcu, reg::CR, CR | HSEON | PLL2ON).unwrap();
     assert!(s.fault().contains("the HSE while it clocks a PLL that is not SYSCLK"));
+}
+
+/// RM0456 rev 7 does not say what MCO does as the HSE that it carries fails, so
+/// nobody knows its level then.
+#[test]
+fn mco_loses_an_hse_that_fails() {
     let mut s = Failing::crystal(16 * MHZ, CSSON);
     write(&mut s.mcu, reg::CFGR1, outputs::HSE_OUT << 24).unwrap();
-    assert!(s.fault().contains("(RCC_CFGR1 MCOSEL) of a clock that is off"));
+    // PA8 on AF0.
+    let clocks = s.read(reg::AHB2ENR1);
+    write(&mut s.mcu, reg::AHB2ENR1, clocks | 1).unwrap();
+    let moder = s.mcu.read(GPIOA, Size::Word).unwrap();
+    s.mcu.write(GPIOA, Size::Word, moder & !(0b11 << 16) | 0b10 << 16).unwrap();
+    s.pass(1);
+    let wave = |s: &Failing| s.mcu.nets().wave(s.mcu.pad("PA8").unwrap());
+    assert!(wave(&s).clock().is_some());
+    s.fail();
+    assert_eq!(wave(&s), Wave::Steady(Level::Unknown));
 }
 
 /// RM0456 rev 7 section 11.4.11: the CSSI "is linked to the Cortex-M33 NMI",

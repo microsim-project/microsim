@@ -35,6 +35,11 @@
 // LSIRDY drops after three cycles of the LSI before or after LSIPREDIV's
 // divider. The model has LSERDY rise with the first rising edge.
 //!
+//! An LSI that is asked for again before LSIRDY drops starts as it does. ST's
+//! examples ask again within its three cycles, after a backup domain reset.
+// TODO: measure on hardware: whether that LSI goes on without a gap. The
+// STM32G071's LSE is measured to start again.
+//!
 //! Transitions on PC13 may disturb the LSE from a crystal, which is a finding:
 //! see `pc13`.
 
@@ -95,6 +100,11 @@ const CRYSTAL: Accepts = crystal::LSE;
 
 /// fLSE_ext: DS14216 rev 5 table 79.
 const BYPASS_HZ: RangeInclusive<u64> = 5_000..=40_000;
+
+/// `by` asks for the LSI at `now`, or no longer asks.
+fn lsi_request(lsi: &mut Oscillator, by: Requester, on: bool, now: Time) {
+    if on { lsi.request_after_drop(by, now) } else { lsi.request(by, false, now) }
+}
 
 /// RCC_BDCR and its clocks.
 #[derive(Default)]
@@ -239,7 +249,8 @@ impl Backup {
         let on_lsi = rtc_clock(value) == Some(RtcClock::Lsi);
         // The RTC and the watchdog keep the LSI on.
         let lsi_runs = value & LSION != 0 || on_lsi || cx.shared::<Shared>().lsi.runs_watchdog();
-        if used.1 && !lsi_runs {
+        let stops_lsi = cx.shared::<Shared>().lsi.started().is_some() && !lsi_runs;
+        if used.1 && stops_lsi {
             return refused("switching off the LSI while an LPTIM runs from it or MCO carries it");
         }
         if used.0 && stops & (LSEON | LSESYSEN) != 0 {
@@ -263,14 +274,11 @@ impl Backup {
         if starts & LSESYSEN != 0 && (value & LSEON == 0 || !self.lse_ready(now)) {
             return refused("setting RCC_BDCR's LSESYSEN before LSERDY is set");
         }
-        let lsi = &cx.shared::<Shared>().lsi;
-        if starts & LSEON != 0 && self.lse_ready(now)
-            || lsi_runs && lsi.started().is_none() && lsi.ready(now)
-        {
+        if starts & LSEON != 0 && self.lse_ready(now) {
             // TODO: measure on hardware: whether an oscillator starts again
             // from the beginning when it is switched on before its ready flag
             // drops.
-            return refused("switching the LSE or the LSI on again before its ready flag drops");
+            return refused("switching the LSE on again before its ready flag drops");
         }
         if starts & LSEON != 0 {
             self.lse_find(value, now, cx)?;
@@ -284,7 +292,7 @@ impl Backup {
             self.lse_pins_give(value & LSEON != 0, shared);
         }
         if (starts | stops) & LSION != 0 {
-            shared.lsi.request(Requester::Rcc, value & LSION != 0, now);
+            lsi_request(&mut shared.lsi, Requester::Rcc, value & LSION != 0, now);
             self.lsi_since = shared.lsi.started().filter(|_| value & LSION != 0);
         }
         if starts & LSESYSEN != 0 {
@@ -368,7 +376,7 @@ impl Backup {
             shared.lse_tamper = false;
         }
         let on_lsi = rtc_clock(self.bdcr) == Some(RtcClock::Lsi);
-        shared.lsi.request(Requester::Rtc, on_lsi, now);
+        lsi_request(&mut shared.lsi, Requester::Rtc, on_lsi, now);
         self.rtc_lsi_since = shared.lsi.started().filter(|_| on_lsi);
         shared.rtc = self.rtc_domain();
         // The signal wakes them to see the reset.

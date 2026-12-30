@@ -384,7 +384,7 @@ impl Regs {
                 // Section 11.4.16: "the LSI oscillator is forced on".
                 let now = super::Regs::now(cx);
                 let lsi = &mut cx.shared_mut::<Shared>().lsi;
-                lsi.request(Requester::Iwdg, true, now);
+                lsi.request_after_drop(Requester::Iwdg, now);
                 self.lsi_since = lsi.started();
                 self.start(cx);
             }

@@ -159,15 +159,38 @@ fn a_bypassed_hse_passes_through_with_its_edges() {
     }
 }
 
-/// The manual does not say what MCO carries while its clock is off. Section
-/// 11.4.7 of RM0456 rev 7 has LSESYSEN set for MCO on the LSE.
+/// The manual does not say what MCO carries while its clock is off, so nobody
+/// knows its level. Section 11.4.7 of RM0456 rev 7 has LSESYSEN set for MCO on
+/// the LSE.
 #[test]
-fn mco_of_a_clock_that_is_off_is_refused() {
-    let off = "the clock output MCO (RCC_CFGR1 MCOSEL) of a clock that is off";
+fn mco_waits_for_its_clock() {
     let mut mcu = set_up(chip());
-    for select in [HSI16, HSE_OUT, PLL1_R, LSI, LSE, HSI48] {
-        assert_eq!(write(&mut mcu, reg::CFGR1, mco(select, 0)), refusal(off), "{select:#06b}");
+    crystal_place(&mut mcu, ["PC14", "PC15"], 32_768, Time::from_us(100));
+    let steps = [
+        (LSI, reg::BDCR, LSION, 32_000),
+        (HSI16, reg::CR, CR | HSION, 16 * MHZ),
+        (HSI48, reg::CR, CR | HSION | HSI48ON, 48 * MHZ),
+    ];
+    for (select, offset, value, hz) in steps {
+        write(&mut mcu, reg::CFGR1, mco(select, 1)).unwrap();
+        pass(&mut mcu, Time::from_us(100));
+        assert_eq!(wave(&mcu, "PA8"), Wave::Steady(Level::Unknown), "{select:#06b}");
+        write(&mut mcu, offset, value).unwrap();
+        pass(&mut mcu, Time::from_us(400));
+        assert_eq!(clock_on(&mcu, "PA8"), Some((hz, 2)), "{select:#06b}");
     }
+    write(&mut mcu, reg::CFGR1, mco(LSE, 0)).unwrap();
+    write(&mut mcu, reg::BDCR, LSION | LSEON).unwrap();
+    pass(&mut mcu, Time::from_us(1_000));
+    assert_eq!(wave(&mcu, "PA8"), Wave::Steady(Level::Unknown), "LSESYSEN is clear");
+    write(&mut mcu, reg::BDCR, LSION | LSEON | LSESYSEN).unwrap();
+    pass(&mut mcu, Time::from_us(100));
+    assert_eq!(clock_on(&mcu, "PA8"), Some((32_768, 1)));
+}
+
+/// The manual does not say what MCO carries as its clock stops.
+#[test]
+fn switching_off_a_clock_that_mco_carries_is_refused() {
     let carried = "switching off a clock that MCO carries (RCC_CFGR1 MCOSEL)";
     let mut mcu = with_all_clocks();
     let on = CR | HSION | HSI48ON | HSEON | PLL1ON;
@@ -182,7 +205,9 @@ fn mco_of_a_clock_that_is_off_is_refused() {
     assert_eq!(write(&mut mcu, reg::PLL1CFGR, FROM_MSIS), refusal(what));
     write(&mut mcu, reg::CFGR1, 0).unwrap();
     write(&mut mcu, reg::PLL1CFGR, FROM_MSIS).unwrap();
-    assert_eq!(write(&mut mcu, reg::CFGR1, mco(PLL1_R, 0)), refusal(off), "PLL1REN is clear");
+    write(&mut mcu, reg::CFGR1, mco(PLL1_R, 0)).unwrap();
+    pass(&mut mcu, Time::from_us(1));
+    assert_eq!(wave(&mcu, "PA8"), Wave::Steady(Level::Unknown), "PLL1REN is clear");
     write(&mut mcu, reg::CFGR1, mco(LSI, 0)).unwrap();
     let what = "switching off the LSI while an LPTIM runs from it or MCO carries it";
     assert_eq!(write(&mut mcu, reg::BDCR, LSEON | LSESYSEN), refusal(what));

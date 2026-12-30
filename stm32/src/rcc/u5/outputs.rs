@@ -9,8 +9,9 @@
 //! configuration in the standard GPIO registers" (section 13.3.2). The LSE
 //! reaches both outputs once LSESYSRDY is set (section 11.4.7).
 //!
-//! The manual does not say what an output carries while its clock is off. An
-//! output of such a clock is a fault, as is switching the clock off.
+//! The manual does not say what an output carries while its clock is off. MCO
+//! is at a level that nobody knows until the clock is ready. LSCO of a clock
+//! that is off is a fault, as is switching off the clock of either.
 //!
 //! The clocks that the timers and the LPTIMs capture are on nets of their own
 //! while they run (section 11.4.23), and TIMICSEL in RCC_CCIPR1 has the
@@ -109,9 +110,8 @@ impl Rcc {
         self.mco >> 24 & 0xF
     }
 
-    /// The clock that MCO carries, if one.
+    /// The clock that MCO carries, if it has one that runs.
     fn mco_source(&self, cx: &BusCx) -> Result<Option<Source>, PeripheralFault> {
-        let now = cx.clock.time_of_edge(cx.cycle);
         let divider = match self.mco >> 28 {
             pre @ 0..=4 => 1 << pre,
             _ => return refused("a reserved value of RCC_CFGR1's MCOPRE"),
@@ -137,15 +137,12 @@ impl Rcc {
                 ready.map(|ready| Source::from_ready(rate, ready))
             }
             LSI => clock(Some(&cx.shared::<Shared>().lsi)),
-            LSE => clock(self.backup.lse_sys(now)),
+            LSE => self.backup.lse_sys_clock(),
             HSI48 => clock(Some(&self.hsi48)),
             MSIK => clock(Some(&self.msik)),
             _ => return refused("a reserved value of RCC_CFGR1's MCOSEL"),
         };
-        match source {
-            Some(source) => Ok(Some(source.divided_by(divider))),
-            None => refused("the clock output MCO (RCC_CFGR1 MCOSEL) of a clock that is off"),
-        }
+        Ok(source.map(|source| source.divided_by(divider)))
     }
 
     /// Take MCOSEL and MCOPRE of a new RCC_CFGR1.
