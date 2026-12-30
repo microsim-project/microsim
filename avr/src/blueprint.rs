@@ -69,6 +69,11 @@ impl Blueprint for Avr {
         Ok(())
     }
 
+    fn revision(&mut self, name: &str) -> Result<(), SetupError> {
+        self.config = self.config.clone().revision(name)?;
+        Ok(())
+    }
+
     fn param(
         &mut self,
         symbol: &str,

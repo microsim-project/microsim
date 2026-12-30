@@ -677,6 +677,7 @@ fn an_stm32s_options_are_its_fuses() {
 #[test]
 fn a_part_is_of_a_revision_that_its_description_lists() {
     assert!(part("STM32G071RBT").unwrap().revision("Y").is_ok());
+    assert!(part("ATtiny85-20PU").unwrap().revision("B").is_ok());
     let error = |name: &str| refused(part(name).unwrap().revision("Q")).to_string();
     assert_eq!(
         error("STM32G071RBT"),

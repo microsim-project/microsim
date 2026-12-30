@@ -27,6 +27,7 @@ use crate::fuses::{self, FuseByte, FuseField};
 use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
+use crate::revision::chip_as;
 use crate::sleep::Mode;
 use crate::system::{self, BodWakeUp, Control, System};
 use crate::{
@@ -81,6 +82,10 @@ pub struct Device {
     pub name: String,
     /// The part's name, such as `"ATmega328P-AU"`.
     pub part: String,
+    /// The silicon revision, such as `"C"`, if the description lists any.
+    pub(crate) revision: Option<String>,
+    /// The part as each older revision that the description lists.
+    pub(crate) older: Vec<Device>,
     /// The supply pins of the part's package.
     pub(crate) supplies: Vec<SupplyPin>,
     /// Flash size in 16-bit words.
@@ -504,7 +509,25 @@ impl Device {
     /// A chip keeps a `&'static Device`, for the names in its faults. To
     /// build chips from a device made at run time, leak it once with
     /// `Box::leak`.
+    ///
+    /// It is of the newest silicon revision that the description lists.
     pub fn new(chip: &Chip, part: &str) -> Result<Device, Error> {
+        let Some((newest, older)) = chip.revisions.split_last() else {
+            return Device::plan(chip, part);
+        };
+        let as_revision = |name: &str| Device::plan(&chip_as(chip, name), part);
+        let mut device = as_revision(&newest.name)?;
+        device.revision = Some(newest.name.clone());
+        for revision in older {
+            let revision = &revision.name;
+            device
+                .older
+                .push(Device { revision: Some(revision.clone()), ..as_revision(revision)? });
+        }
+        Ok(device)
+    }
+
+    fn plan(chip: &Chip, part: &str) -> Result<Device, Error> {
         let mut planner = Planner::new(chip, part)?;
         for (kind, plan) in MODELS {
             for peripheral in chip.peripherals.iter().filter(|p| p.kind == kind) {
@@ -2153,6 +2176,8 @@ impl<'a> Planner<'a> {
         Ok(Device {
             name: self.chip.name.clone(),
             part: self.part.name.clone(),
+            revision: None,
+            older: Vec::new(),
             supplies: self.chip.supply_pins_of(self.part),
             flash_words: self.flash_words,
             multiply: self.multiply,

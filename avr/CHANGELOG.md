@@ -17,6 +17,9 @@ What changes for users of `microsim-avr`.
 - Adds the ATtiny25, ATtiny45 and ATtiny85, in `attiny25`, `attiny45` and
   `attiny85`, with the same peripherals and the PLL that clocks their
   Timer/Counter1 with up to 64 MHz.
+- `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
+  revision, with its power-on reset and without BODS where that revision has
+  none.
 - Breaking: `cpu::Config` has `long_jumps`, whether the core has JMP and CALL, and
   `sph`, whether the stack pointer has a high byte.
 - `Device::new` takes chips without a boot loader section, and four more

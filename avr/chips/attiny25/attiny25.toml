@@ -2,13 +2,21 @@
 # Addresses are in data memory, 0x20 above those that the register summary gives,
 # chapter 23.
 #
-# Revision E, which has the software BOD disable (section 7.2.1) and the enhanced
-# power-on reset (section 21.5.2), as newer ones do.
+# Revision F, the newest of the errata, chapter 27.
 
 name = "ATtiny25"
 
 # Table 10-3: PB5 is the RESET pin unless the RSTDISBL fuse is programmed.
 signals = ["RESET"]
+
+# The silicon revisions, by their letters' places in the alphabet, as firmware
+# cannot read them. Revision D has neither the software BOD disable (section
+# 7.2.1) nor the enhanced power-on reset (section 21.5.2). The EEPROM of revisions
+# B and C may read wrong at a low voltage, section 27.1.2, which is not modelled.
+[revisions]
+D = 4
+E = 5
+F = 6
 
 # DS40002198B table 5-1: AVRe has no multiply instructions, and chapter 24 lists
 # none. Table 20-7: the signature bytes, and table 20-6 their addresses. Table
@@ -485,7 +493,8 @@ conditions = "VCC = 3 V"
 checked = true
 
 # Table 21-6: below which VCC the chip is in its power-on reset, as VCC rises,
-# VPOR, and as it falls, VPOA. Table 21-5 has other values for older revisions.
+# VPOR, and as it falls, VPOA. Table 21-5: those of the standard power-on reset of
+# older revisions.
 [parameter."VPOT(rising)"]
 type = "voltage"
 minimum = "1.1 V"
@@ -498,6 +507,20 @@ type = "voltage"
 minimum = "0.6 V"
 typical = "1.3 V"
 maximum = "1.6 V"
+checked = true
+
+[parameter."VPOT(rising),standard"]
+type = "voltage"
+minimum = "0.7 V"
+typical = "1.0 V"
+maximum = "1.4 V"
+checked = true
+
+[parameter."VPOT(falling),standard"]
+type = "voltage"
+minimum = "0.05 V"
+typical = "0.9 V"
+maximum = "1.3 V"
 checked = true
 
 # Table 21-4: the brown-out detector's hysteresis, and for how long VCC has to

@@ -126,6 +126,8 @@ pub type Standalone = chip::Standalone<Cpu>;
 #[derive(Clone, Debug)]
 pub struct Config {
     pub device: &'static Device,
+    /// The device as its newest silicon revision.
+    newest: &'static Device,
     /// The fuse bytes, by their addresses.
     fuses: Vec<u8>,
     params: Params,
@@ -151,6 +153,7 @@ impl Config {
     pub fn new(device: &'static Device) -> Self {
         Config {
             device,
+            newest: device,
             fuses: device.fuses.iter().map(|byte| byte.shipped).collect(),
             params: Params::default(),
             skip_start_up: false,
@@ -158,6 +161,29 @@ impl Config {
             unique_id: UNIQUE_ID,
             temperature: None,
         }
+    }
+
+    /// Build the chip as its silicon revision `name`, as the chip is marked,
+    /// such as `"B"`. Refused if the description does not list it.
+    ///
+    /// Without it, the chip is of the newest revision that the description
+    /// lists. Choose it before the parameters, as their limits may differ.
+    pub fn revision(mut self, name: &str) -> Result<Self, SetupError> {
+        let newest = self.newest;
+        if newest.revision.is_none() {
+            let why = "its description lists no silicon revisions";
+            return Err(SetupError::unsupported(Item::Revision, why));
+        }
+        let revisions = || newest.older.iter().chain([newest]);
+        let known = |device: &'static Device| device.revision.as_deref().unwrap_or_default();
+        match revisions().find(|device| known(device) == name) {
+            Some(device) => self.device = device,
+            None => {
+                let known = revisions().map(known);
+                return Err(SetupError::unknown(&newest.name, Item::Revision, name, known));
+            }
+        }
+        Ok(self)
     }
 
     /// Give the chip `byte` as the calibration byte of its RC oscillator,

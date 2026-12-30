@@ -69,6 +69,7 @@ mod layout;
 mod pll;
 mod power;
 mod reset;
+mod revision;
 mod shared;
 mod sleep;
 mod spi;
