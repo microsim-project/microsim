@@ -37,7 +37,7 @@ pub(super) async fn behaviour(cx: Cx<Regs>) {
 
 /// Answer the access that the bus waits for, if it can be.
 async fn answer(cx: &Cx<Regs>) {
-    let answer = cx.access(|regs, bus| regs.noting(bus, |regs, _| regs.answer()));
+    let answer = cx.access(|regs, bus| regs.noting(bus, Regs::answer));
     if let Some(answer) = answer {
         let access = cx.deferred().await;
         cx.answer(access, answer);
@@ -279,7 +279,7 @@ impl Regs {
     /// Whether the access that the bus waits for is one for which the read that
     /// goes on is of no use.
     fn has_missed(&self) -> bool {
-        matches!(self.waiting, Some(Waiting::Memory(address, _)) if !self.has_next(address))
+        matches!(self.waiting, Some(Waiting::Memory(address, ..)) if !self.has_next(address))
     }
 
     /// Whether a read of memory-mapped mode goes on with the byte at `address`.
@@ -290,7 +290,7 @@ impl Regs {
     /// Where the next read of memory-mapped mode starts, if one does: at the
     /// address that the bus waits for, or after what the FIFO has.
     fn read_start(&mut self) -> Option<u32> {
-        if let (true, Some(Waiting::Memory(address, _))) = (self.has_missed(), self.waiting) {
+        if let (true, Some(Waiting::Memory(address, ..))) = (self.has_missed(), self.waiting) {
             self.fifo.clear();
             self.head = address;
         }

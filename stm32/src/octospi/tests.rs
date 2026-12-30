@@ -42,7 +42,7 @@ const RESULTS: u32 = MAILBOX + 0x100;
 
 /// Read bytes, halfwords or words, with a size of 0 to 2, from a list of
 /// addresses whenever the count is set, and clear it.
-const READER: &[u8] = thumb_asm!(
+pub const READER: &[u8] = thumb_asm!(
     cpu = "cortex-m33",
     "
         .word 0x20001000, main
@@ -78,16 +78,16 @@ const READER: &[u8] = thumb_asm!(
 );
 
 /// The format of a command: the lines of its phases, 0 without one.
-const fn ccr(instruction: u32, address: u32, data: u32) -> u32 {
+pub const fn ccr(instruction: u32, address: u32, data: u32) -> u32 {
     instruction | address << 8 | data << 24 | 2 << 12
 }
 
 /// The memory's size, 2 Mbytes, in OCTOSPI_DCR1.
-const SIZED: u32 = 20 << 16;
+pub const SIZED: u32 = 20 << 16;
 
-struct Bench {
-    mcu: Standalone,
-    flash: Flash,
+pub struct Bench {
+    pub mcu: Standalone,
+    pub flash: Flash,
     /// The test bench, which drives the board from outside the chip.
     bench: ComponentId,
     ncs: NetId,
@@ -96,26 +96,26 @@ struct Bench {
 }
 
 /// The bytes of the memory: each tells its address.
-fn image() -> Vec<u8> {
+pub fn image() -> Vec<u8> {
     (0..SIZE as u32).map(|address| (address ^ address >> 8 ^ 0x5A) as u8).collect()
 }
 
 /// The word at `address` of [`image`].
-fn word(address: u32) -> u32 {
+pub fn word(address: u32) -> u32 {
     let address = address as usize;
     u32::from_le_bytes(image()[address..address + 4].try_into().unwrap())
 }
 
 /// The board, with OCTOSPI1 clocked, on its pins and enabled for a memory of 2
 /// Mbytes, with CLK at 2 MHz.
-fn bench() -> Bench {
+pub fn bench() -> Bench {
     let mut b = board(chip(READER));
     b.set(reg::DCR1, SIZED).set(reg::DCR2, 1).set(reg::CR, EN);
     b
 }
 
 /// The chip with `elf` in its flash.
-fn chip(elf: &[u8]) -> Standalone {
+pub fn chip(elf: &[u8]) -> Standalone {
     let config = Config::new(device()).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
@@ -123,8 +123,13 @@ fn chip(elf: &[u8]) -> Standalone {
 }
 
 /// The board with `mcu` and the memory, with OCTOSPI1 clocked and on its pins.
-fn board(mcu: Standalone) -> Bench {
-    let mut b = wired(mcu);
+pub fn board(mcu: Standalone) -> Bench {
+    board_of(mcu, &image())
+}
+
+/// The same with `image` in the memory.
+pub fn board_of(mcu: Standalone, image: &[u8]) -> Bench {
+    let mut b = wired_of(mcu, image);
     // Past tVSL and tPUW of the memory.
     b.pass(Time::from_ms(6));
     b.or(AHB2ENR1, 0b11).or(AHB2ENR2, OCTOSPI1EN);
@@ -135,7 +140,11 @@ fn board(mcu: Standalone) -> Bench {
 }
 
 /// The board with `mcu` and the memory, as after a reset.
-fn wired(mut mcu: Standalone) -> Bench {
+fn wired(mcu: Standalone) -> Bench {
+    wired_of(mcu, &image())
+}
+
+fn wired_of(mut mcu: Standalone, image: &[u8]) -> Bench {
     let [ncs, clk, io0, io1, io2, io3] =
         ["PA2", "PA3", "PB1", "PB0", "PA7", "PA6"].map(|pin| mcu.pad(pin).unwrap());
     let rails = mcu.rails;
@@ -146,14 +155,14 @@ fn wired(mut mcu: Standalone) -> Bench {
     sim.rails_set(u2, rails);
     let pins = w25q16jv::Pins { cs: ncs, clk, di: io0, r#do: io1, wp: io2, hold: io3 };
     let timing = w25q16jv::Timing::MAX_3V0;
-    let flash = w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, timing, &image());
+    let flash = w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, timing, image);
     let pull = sim.build(bench).driver_add(ncs, INTERNAL);
     sim.drive(pull, Drive::PullUp);
     Bench { mcu, flash, bench, ncs, clk, io: [io0, io1, io2, io3] }
 }
 
 /// What a model refused, or left undefined, with `fault`.
-fn what(fault: Fault) -> String {
+pub fn what(fault: Fault) -> String {
     match fault {
         Fault::Component {
             fault:
@@ -179,39 +188,39 @@ fn finding(fault: Fault) -> (FindingKind, String) {
 }
 
 impl Bench {
-    fn poke(&mut self, addr: u32, value: u32) -> &mut Self {
+    pub fn poke(&mut self, addr: u32, value: u32) -> &mut Self {
         self.mcu.write(addr, Size::Word, value).unwrap();
         self
     }
 
-    fn peek(&mut self, addr: u32) -> u32 {
+    pub fn peek(&mut self, addr: u32) -> u32 {
         self.mcu.read(addr, Size::Word).unwrap()
     }
 
-    fn or(&mut self, addr: u32, bits: u32) -> &mut Self {
+    pub fn or(&mut self, addr: u32, bits: u32) -> &mut Self {
         let value = self.peek(addr);
         self.poke(addr, value | bits)
     }
 
-    fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
+    pub fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
         self.mcu.write(OCTOSPI1 + offset, Size::Word, value)
     }
 
-    fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+    pub fn set(&mut self, offset: u32, value: u32) -> &mut Self {
         self.write(offset, value).unwrap();
         self
     }
 
-    fn get(&mut self, offset: u32) -> u32 {
+    pub fn get(&mut self, offset: u32) -> u32 {
         self.peek(OCTOSPI1 + offset)
     }
 
     /// What the model refuses in writing `value` to a register.
-    fn refused(&mut self, offset: u32, value: u32) -> String {
+    pub fn refused(&mut self, offset: u32, value: u32) -> String {
         what(self.write(offset, value).unwrap_err())
     }
 
-    fn data_send(&mut self, bytes: &[u8]) -> &mut Self {
+    pub fn data_send(&mut self, bytes: &[u8]) -> &mut Self {
         for &byte in bytes {
             self.mcu.write(OCTOSPI1 + reg::DR, Size::Byte, byte.into()).unwrap();
         }
@@ -219,7 +228,7 @@ impl Bench {
     }
 
     /// Take `count` bytes from the FIFO, as they come.
-    fn data_take(&mut self, count: usize) -> Vec<u8> {
+    pub fn data_take(&mut self, count: usize) -> Vec<u8> {
         let take = |_| {
             self.until(FTF);
             self.mcu.read(OCTOSPI1 + reg::DR, Size::Byte).unwrap() as u8
@@ -227,44 +236,44 @@ impl Bench {
         (0..count).map(take).collect()
     }
 
-    fn mode(&mut self, mode: u32) -> &mut Self {
+    pub fn mode(&mut self, mode: u32) -> &mut Self {
         let cr = self.get(reg::CR) & !FMODE;
         self.set(reg::CR, cr | mode << 28)
     }
 
     /// Set the format, and OCTOSPI_TCR.
-    fn format(&mut self, ccr: u32, tcr: u32) -> &mut Self {
+    pub fn format(&mut self, ccr: u32, tcr: u32) -> &mut Self {
         self.set(reg::CCR, ccr).set(reg::TCR, tcr)
     }
 
     /// Send an instruction alone, and wait until it is through.
-    fn instruct(&mut self, instruction: u32) -> &mut Self {
+    pub fn instruct(&mut self, instruction: u32) -> &mut Self {
         self.mode(INDIRECT_WRITE).format(ccr(1, 0, 0), 0).set(reg::IR, instruction);
         self.complete()
     }
 
     /// Wait for TCF, and clear it.
     #[track_caller]
-    fn complete(&mut self) -> &mut Self {
+    pub fn complete(&mut self) -> &mut Self {
         self.until(TCF);
         self.set(reg::FCR, TCF)
     }
 
-    fn pass(&mut self, time: Time) -> &mut Self {
+    pub fn pass(&mut self, time: Time) -> &mut Self {
         pass(&mut self.mcu, time);
         self
     }
 
     /// Let `time` pass, and return the fault that stops the run.
     #[track_caller]
-    fn stops(&mut self, time: Time) -> Fault {
+    pub fn stops(&mut self, time: Time) -> Fault {
         let until = self.mcu.sim.now() + time;
         self.mcu.advance_to(until).unwrap_err()
     }
 
     /// Wait until OCTOSPI_SR has one of `flags`.
     #[track_caller]
-    fn until(&mut self, flags: u32) -> &mut Self {
+    pub fn until(&mut self, flags: u32) -> &mut Self {
         for _ in 0..10_000 {
             if self.get(reg::SR) & flags != 0 {
                 return self;
@@ -277,7 +286,7 @@ impl Bench {
     /// Have the core read the memory at `addresses` in accesses of `size`, and
     /// return what it got.
     #[track_caller]
-    fn reads(&mut self, size: Size, addresses: &[u32]) -> Vec<u32> {
+    pub fn reads(&mut self, size: Size, addresses: &[u32]) -> Vec<u32> {
         self.reads_start(size, addresses);
         for _ in 0..2_000 {
             if self.peek(MAILBOX) == 0 {
@@ -288,31 +297,31 @@ impl Bench {
         panic!("the core still waits, with OCTOSPI_SR at {:#x}", self.get(reg::SR));
     }
 
-    fn reads_start(&mut self, size: Size, addresses: &[u32]) {
+    pub fn reads_start(&mut self, size: Size, addresses: &[u32]) {
         for (index, address) in (0..).zip(addresses) {
             self.poke(ADDRESSES + 4 * index, WINDOW.wrapping_add(*address));
         }
         self.poke(MAILBOX + 4, size.bytes().ilog2()).poke(MAILBOX, addresses.len() as u32);
     }
 
-    fn results(&mut self, count: usize) -> Vec<u32> {
+    pub fn results(&mut self, count: usize) -> Vec<u32> {
         (0..count as u32).map(|index| self.peek(RESULTS + 4 * index)).collect()
     }
 
-    fn now(&self) -> Time {
+    pub fn now(&self) -> Time {
         self.mcu.sim.now()
     }
 
     /// When `net` changed after `from`, in cycles of the kernel clock after it,
     /// with its new levels.
-    fn edges(&self, net: NetId, from: Time) -> Vec<(u64, Level)> {
+    pub fn edges(&self, net: NetId, from: Time) -> Vec<(u64, Level)> {
         let history = self.mcu.nets().history(net).iter();
         let after = history.filter(|&&(time, _)| time > from);
         after.map(|&(time, level)| ((time - from).as_ps() / 250_000, level)).collect()
     }
 
     /// The level of each of IO0 to IO3 at the rising edges of CLK after `from`.
-    fn sampled(&self, from: Time) -> Vec<[Level; 4]> {
+    pub fn sampled(&self, from: Time) -> Vec<[Level; 4]> {
         let nets = self.mcu.nets();
         let rises = nets.history(self.clk).iter().filter(|&&(_, level)| level == Level::High);
         let rises = rises.filter(|&&(time, _)| time > from);
@@ -320,16 +329,16 @@ impl Bench {
     }
 
     /// How often NCS fell after `from`.
-    fn commands(&self, from: Time) -> usize {
+    pub fn commands(&self, from: Time) -> usize {
         self.edges(self.ncs, from).iter().filter(|edge| edge.1 == Level::Low).count()
     }
 
-    fn interrupt(&mut self) -> bool {
+    pub fn interrupt(&mut self) -> bool {
         self.pass(Time::from_us(1));
         self.mcu.chip.io.interrupts(self.mcu.cycles()).contains(IRQ)
     }
 
-    fn clean(&self) {
+    pub fn clean(&self) {
         assert!(self.mcu.sim.findings().is_empty(), "{:?}", self.mcu.sim.findings());
     }
 }

@@ -98,6 +98,8 @@ pub mod dac;
 #[doc(hidden)]
 pub mod dbg;
 #[doc(hidden)]
+pub mod dcache;
+#[doc(hidden)]
 pub mod dma;
 #[doc(hidden)]
 pub mod dmamux;
@@ -139,6 +141,8 @@ pub mod octospi;
 pub mod opamp;
 #[doc(hidden)]
 pub mod oscillator;
+#[doc(hidden)]
+pub mod otfdec;
 #[doc(hidden)]
 pub mod peripheral_reset;
 #[doc(hidden)]
@@ -348,6 +352,10 @@ pub struct Shared {
     /// scales, which it is in while the PLL is on. 2 after reset: see
     /// [`pwr::f4`].
     pub voltage_scale: u32,
+    /// What DCACHE1 holds of the memory behind the OCTOSPI: see [`dcache`].
+    pub dcache: dcache::Lines,
+    /// What OTFDEC1 decrypts of that memory: see [`otfdec`].
+    pub otfdec: otfdec::Regions,
     /// What PWR and RCC tell each other of the booster, on a chip that has one.
     pub booster: pwr::u5::Booster,
     /// Whether SRAM1 and SRAM2 both have a wait state, on a chip with RAMCFG.
@@ -478,6 +486,8 @@ impl Shared {
             stop_3_with_rtc: None,
             standby: None,
             voltage_scale: 2,
+            dcache: dcache::Lines::default(),
+            otfdec: otfdec::Regions::default(),
             booster: pwr::u5::Booster::default(),
             srams_wait: false,
             pll_since: None,

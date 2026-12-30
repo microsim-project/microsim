@@ -11,7 +11,8 @@ fn mapped(bits: u32) -> Bench {
 }
 
 impl Bench {
-    fn map(&mut self, bits: u32) -> &mut Self {
+    /// Map the memory, read with Fast Read (0Bh).
+    pub fn map(&mut self, bits: u32) -> &mut Self {
         self.format(ccr(1, 1, 1), 8).set(reg::IR, 0x0B);
         self.set(reg::CR, EN | MEMORY_MAPPED << 28 | bits)
     }

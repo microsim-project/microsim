@@ -1,0 +1,346 @@
+//! DCACHE1, the data cache of the STM32U5: RM0456 rev 7 chapter 9.
+//!
+//! It is between the core and the external memory at 0x6000_0000 to
+//! 0xAFFF_FFFF, for the core's fetches from there too (section 9.4).
+//!
+//! Firmware can enable it, invalidate it, and clean and invalidate a range, and
+//! its flags and interrupt follow. It has the 2 ways of 128 lines of 16 bytes
+//! of table 89, and notes what the core has read into them, as [`Lines`].
+//!
+//! Whether an access is cacheable depends on the attributes that the MPU gives
+//! the memory (section 9.4.5), which the model does not hear. So it never
+//! answers from the cache: a read always reaches the memory, and takes as long.
+//! It would only read something else from the cache if the memory has changed
+//! since, as after a program of the external flash without an invalidation.
+//! Such a read is a fault. The model notes the bytes that were read, and not
+//! the others of their lines, which the cache fills too.
+//!
+//! It invalidates its lines after a reset, when CACHEINV is set and when EN is
+//! cleared, with BUSYF set until it is done, which sets BSYENDF. That EN sets
+//! BUSYF is the ICACHE's behaviour (section 8.4.5) and what ST's
+//! `HAL_DCACHE_Disable` waits for. Chapter 9 only has the lines invalid then.
+//!
+//! No line is ever dirty, as the one memory behind the cache, OCTOSPI1's, takes
+//! no writes in its window. So a clean writes nothing, and ERRF is never set.
+// TODO: measure on hardware how long an invalidation and a command take, which
+// no document says.
+//!
+//! Not modelled, and a fault: the hit and miss monitors, CACHEINV and STARTCMD
+//! where the manual does not have them set, reserved bits, and accesses
+//! narrower than a word, of which the manual says nothing.
+
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+
+use crate::{Context, Description, Gate, ModelledRegister, Names, PeripheralDescription, Shared};
+
+pub mod reg {
+    pub const CR: u32 = 0x00;
+    pub const SR: u32 = 0x04;
+    pub const IER: u32 = 0x08;
+    pub const FCR: u32 = 0x0C;
+    pub const RHMONR: u32 = 0x10;
+    pub const RMMONR: u32 = 0x14;
+    pub const WHMONR: u32 = 0x20;
+    pub const WMMONR: u32 = 0x24;
+    pub const CMDRSADDRR: u32 = 0x28;
+    pub const CMDREADDRR: u32 = 0x2C;
+}
+
+// DCACHE_CR, section 9.7.1.
+pub const EN: u32 = 1 << 0;
+pub const CACHEINV: u32 = 1 << 1;
+pub const CACHECMD: u32 = 0b111 << 8;
+pub const STARTCMD: u32 = 1 << 11;
+/// RHITMEN, RMISSMEN, WHITMEN and WMISSMEN.
+pub const MONITORS: u32 = 0b11 << 16 | 0b11 << 20;
+/// RHITMRST, RMISSMRST, WHITMRST and WMISSMRST.
+pub const MONITOR_RESETS: u32 = 0b11 << 18 | 0b11 << 22;
+pub const HBURST: u32 = 1 << 31;
+
+/// The values of CACHECMD, of which the third does what the others do.
+pub const CLEAN: u32 = 0b001 << 8;
+pub const INVALIDATE: u32 = 0b010 << 8;
+
+// DCACHE_SR, section 9.7.2. DCACHE_IER and DCACHE_FCR have the bits of
+// BSYENDF, ERRF and CMDENDF at the same places (sections 9.7.3 and 9.7.4).
+pub const BUSYF: u32 = 1 << 0;
+pub const BSYENDF: u32 = 1 << 1;
+pub const ERRF: u32 = 1 << 2;
+pub const BUSYCMDF: u32 = 1 << 3;
+pub const CMDENDF: u32 = 1 << 4;
+const FLAGS: u32 = BSYENDF | ERRF | CMDENDF;
+
+/// The lines of a way: table 91.
+const SETS: usize = 128;
+/// The bytes of a line.
+const LINE: usize = 16;
+
+/// The cycles that an invalidation or a command takes: a stand-in, one for each
+/// of the lines of a way.
+pub const DURATION: u64 = SETS as u64;
+
+/// One of the registers, with its reset value.
+const fn register(name: &'static str, offset: u32, reset: u32) -> ModelledRegister {
+    ModelledRegister { name, offset, reset: Some(reset) }
+}
+
+/// The registers of DCACHE1, with the reset values of section 9.7.
+pub const REGISTERS: &[ModelledRegister] = &[
+    register("CR", reg::CR, 0),
+    register("SR", reg::SR, BUSYF),
+    register("IER", reg::IER, 0),
+    register("FCR", reg::FCR, 0),
+    register("RHMONR", reg::RHMONR, 0),
+    register("RMMONR", reg::RMMONR, 0),
+    register("WHMONR", reg::WHMONR, 0),
+    register("WMMONR", reg::WMMONR, 0),
+    register("CMDRSADDRR", reg::CMDRSADDRR, 0),
+    register("CMDREADDRR", reg::CMDREADDRR, 0),
+];
+
+/// A read of the external memory that the cache would answer with other data.
+pub const STALE: &str = "a read of external memory that has changed since DCACHE1 cached it, \
+                         without an invalidation. The model does not know whether the MPU has it \
+                         cacheable";
+
+/// A line of the cache.
+#[derive(Clone, Copy, Debug, Default)]
+struct Line {
+    /// The address over the size of a way, if the line is valid.
+    tag: Option<u32>,
+    /// The bytes that the core has read.
+    bytes: [Option<u8>; LINE],
+}
+
+/// The two lines that an address may be in.
+#[derive(Clone, Copy, Debug, Default)]
+struct Set {
+    ways: [Line; 2],
+    /// The way that the next refill takes. With two ways, the pLRU-t of section
+    /// 9.4.6 points at the one that was used longest ago.
+    next: usize,
+}
+
+/// What the cache holds of what the core has read, while it is enabled.
+#[derive(Clone, Debug, Default)]
+pub struct Lines {
+    is_enabled: bool,
+    /// None while no line is valid.
+    sets: Vec<Set>,
+}
+
+impl Lines {
+    /// Whether the cache takes reads.
+    pub fn is_enabled(&self) -> bool {
+        self.is_enabled
+    }
+
+    /// Take note of a read by the core of `size` bytes at `addr`, up to a word,
+    /// for which the memory has `value`. Fails if the cache has other data.
+    pub fn read(&mut self, addr: u32, size: usize, value: u32) -> Result<(), PeripheralFault> {
+        if !self.is_enabled {
+            return Ok(());
+        }
+        if self.sets.is_empty() {
+            self.sets = vec![Set::default(); SETS];
+        }
+        let index = addr as usize / LINE % SETS;
+        let tag = addr / (SETS * LINE) as u32;
+        let set = &mut self.sets[index];
+        let way = set.ways.iter().position(|line| line.tag == Some(tag)).unwrap_or_else(|| {
+            set.ways[set.next] = Line { tag: Some(tag), bytes: [None; LINE] };
+            set.next
+        });
+        set.next = 1 - way;
+        let first = addr as usize % LINE;
+        let bytes = set.ways[way].bytes[first..first + size].iter_mut();
+        for (cached, new) in bytes.zip(value.to_le_bytes()) {
+            if *cached.get_or_insert(new) != new {
+                return unmodelled(STALE);
+            }
+        }
+        Ok(())
+    }
+
+    /// Invalidate the lines whose address is in `first` to `last`.
+    fn invalidate(&mut self, first: u32, last: u32) {
+        for (index, set) in (0..).zip(&mut self.sets) {
+            for line in &mut set.ways {
+                let is_in = |tag: u32| {
+                    let address = tag * (SETS * LINE) as u32 + index * LINE as u32;
+                    (first..=last).contains(&address)
+                };
+                line.tag = line.tag.filter(|&tag| !is_in(tag));
+            }
+        }
+    }
+}
+
+/// Add DCACHE1.
+pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    let &[irq] = description.interrupts.as_slice() else { panic!("DCACHE1 has one interrupt") };
+    let regs = Regs {
+        base: description.base,
+        names: Names::new(description),
+        gate: cx.gate(&description.name),
+        irq,
+        cr: 0,
+        sr: BUSYF,
+        ier: 0,
+        range: [0; 2],
+    };
+    let last = description.base + description.size - 1;
+    cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
+}
+
+/// Do what the registers ask for, after an invalidation as at each reset.
+async fn behaviour(cx: Cx<Regs>) {
+    cx.access(|_, bus| bus.shared_mut::<Shared>().dcache = Lines::default());
+    cx.running().await;
+    loop {
+        while cx.regs(|regs| regs.sr & (BUSYF | BUSYCMDF) == 0) {
+            cx.written().await;
+        }
+        cx.clocks(DURATION).await;
+        cx.regs(|regs| {
+            for (busy, ended) in [(BUSYF, BSYENDF), (BUSYCMDF, CMDENDF)] {
+                if regs.sr & busy != 0 {
+                    regs.sr = regs.sr & !busy | ended;
+                }
+            }
+        });
+    }
+}
+
+/// DCACHE1's registers.
+#[derive(Clone)]
+pub struct Regs {
+    base: u32,
+    names: Names,
+    gate: Gate,
+    irq: u32,
+    cr: u32,
+    sr: u32,
+    ier: u32,
+    /// DCACHE_CMDRSADDRR and DCACHE_CMDREADDRR.
+    range: [u32; 2],
+}
+
+fn unmodelled<T>(what: &'static str) -> Result<T, PeripheralFault> {
+    Err(PeripheralFault::Unmodelled { what })
+}
+
+impl Regs {
+    /// The offset of an access of `size` at `addr`.
+    fn offset(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        if !self.gate.is_on(cx) {
+            return unmodelled("DCACHE1 with its clock disabled in RCC");
+        }
+        match size {
+            Size::Word => Ok(addr - self.base),
+            _ => unmodelled("an access to DCACHE1 narrower than a word"),
+        }
+    }
+
+    fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & MONITORS != 0 {
+            return unmodelled("the hit and miss monitors of DCACHE1");
+        }
+        let bits = EN | CACHEINV | CACHECMD | STARTCMD | MONITOR_RESETS | HBURST;
+        if value & !bits != 0 || value & CACHECMD > CLEAN | INVALIDATE {
+            return unmodelled("a reserved bit or command of DCACHE_CR");
+        }
+        let (changes, was_on) = (self.cr ^ value, self.cr & EN != 0);
+        let is_busy = self.sr & (BUSYF | BUSYCMDF) != 0;
+        if changes & HBURST != 0 && was_on {
+            return unmodelled("changing DCACHE_CR's HBURST while the cache is enabled");
+        }
+        if changes & CACHECMD != 0 && self.sr & BUSYCMDF != 0 {
+            return unmodelled("changing DCACHE_CR's CACHECMD while a command runs");
+        }
+        let lines = &mut cx.shared_mut::<Shared>().dcache;
+        let is_disabled = was_on && value & EN == 0;
+        if value & STARTCMD != 0 {
+            // Section 9.7.1: "Can be set by software, only when EN = 1,
+            // BUSYCMDF = 0, BUSYF = 0 and CACHECMD = 0b001, 0b010 or 0b011."
+            let is_allowed = was_on && !is_disabled && !is_busy && value & CACHEINV == 0;
+            if !is_allowed || value & CACHECMD == 0 {
+                return unmodelled("STARTCMD where section 9.7.1 of RM0456 does not have it set");
+            }
+            self.sr |= BUSYCMDF;
+            if value & INVALIDATE != 0 {
+                lines.invalidate(self.range[0], self.range[1]);
+            }
+        }
+        if value & CACHEINV != 0 && !was_on {
+            // Section 9.7.1: "Can be set by software, only when EN = 1."
+            return unmodelled("CACHEINV of DCACHE_CR while the cache is disabled");
+        }
+        if value & CACHEINV != 0 || is_disabled {
+            if is_busy {
+                return unmodelled("invalidating DCACHE1 while it is busy");
+            }
+            self.sr |= BUSYF;
+            lines.sets.clear();
+        }
+        lines.is_enabled = value & EN != 0;
+        // Section 9.7.1 has both "cleared by hardware".
+        self.cr = value & !(CACHEINV | STARTCMD);
+        Ok(())
+    }
+}
+
+impl MemoryMapped for Regs {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        match self.offset(addr, size, cx)? {
+            reg::CR => Ok(self.cr),
+            reg::SR => Ok(self.sr),
+            reg::IER => Ok(self.ier),
+            reg::CMDRSADDRR => Ok(self.range[0]),
+            reg::CMDREADDRR => Ok(self.range[1]),
+            // Write-only, and the monitors, which are off.
+            reg::FCR | reg::RHMONR | reg::RMMONR | reg::WHMONR | reg::WMMONR => Ok(0),
+            offset => Err(self.names.no_model(offset)),
+        }
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        match self.offset(addr, size, cx)? {
+            reg::CR => self.cr_write(value, cx)?,
+            // Read-only.
+            reg::SR | reg::RHMONR | reg::RMMONR | reg::WHMONR | reg::WMMONR => {}
+            reg::IER | reg::FCR if value & !FLAGS != 0 => {
+                return unmodelled("a reserved bit of DCACHE_IER or DCACHE_FCR");
+            }
+            reg::IER => self.ier = value,
+            reg::FCR => self.sr &= !value,
+            reg::CMDRSADDRR | reg::CMDREADDRR if self.sr & BUSYCMDF != 0 => {
+                return unmodelled("changing the range of a command of DCACHE1 that runs");
+            }
+            // Bits 3 to 0 are reserved. ST's HAL writes the address of the last
+            // byte, which has them set.
+            reg::CMDRSADDRR => self.range[0] = value & !0xF,
+            reg::CMDREADDRR => self.range[1] = value & !0xF,
+            offset => return Err(self.names.no_model(offset)),
+        }
+        Ok(())
+    }
+}
+
+impl Registers for Regs {
+    /// Table 93: each flag with its enable bit requests the one interrupt.
+    fn interrupts(&self, _: u64) -> u64 {
+        if self.sr & self.ier != 0 { 1 << self.irq } else { 0 }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -55,6 +55,7 @@ use microsim_core::{Finding, PeripheralFault};
 
 use crate::dmamux::Requests;
 use crate::gate::{Gate, Hold};
+use crate::otfdec::Event;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
     input_signal,
@@ -297,6 +298,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         flags: 0,
         stored: [0; STORED.len()],
         is_ar_new: false,
+        otfdec_event: Event::new(cx),
         fifo: VecDeque::new(),
         head: 0,
         status: None,
@@ -350,8 +352,8 @@ enum Waiting {
     /// Of OCTOSPI_DR, of so many bytes.
     Read(usize),
     Write(u32, usize),
-    /// Of the memory, at an address in it.
-    Memory(u32, usize),
+    /// The address in the memory, how many bytes, and whether the core reads.
+    Memory(u32, usize, bool),
 }
 
 /// What ends a command or a job early.
@@ -387,6 +389,8 @@ pub struct Regs {
     stored: [u32; STORED.len()],
     /// OCTOSPI_AR was written since the last command took it.
     is_ar_new: bool,
+    /// Tells OTFDEC1 of its flags.
+    otfdec_event: Event,
     fifo: VecDeque<u8>,
     /// In memory-mapped mode, the address of the first byte in the FIFO.
     head: u32,
@@ -660,7 +664,7 @@ impl Regs {
     }
 
     /// The answer to the access that the bus waits for, if there is one now.
-    fn answer(&mut self) -> Option<Result<u32, PeripheralFault>> {
+    fn answer(&mut self, cx: &mut BusCx) -> Option<Result<u32, PeripheralFault>> {
         let answer = match self.waiting? {
             Waiting::Read(bytes) if self.fifo.len() >= bytes || !self.running => {
                 Ok(self.fifo_take(bytes))
@@ -672,8 +676,8 @@ impl Regs {
                 }
                 Ok(0)
             }
-            Waiting::Memory(address, bytes) => match self.memory_take(address, bytes) {
-                Some(value) => Ok(value),
+            Waiting::Memory(address, bytes, by_core) => match self.memory_take(address, bytes) {
+                Some(value) => self.memory_pass(address, bytes, by_core, value, cx),
                 // Section 28.4.17: "An abort is received while a read or write
                 // burst is ongoing."
                 None if !self.running => {
@@ -830,11 +834,55 @@ impl Regs {
         if let Some(value) = self.memory_take(address, bytes) {
             // The FIFO may have room again.
             cx.wake();
-            return Ok(value);
+            return self.memory_pass(address, bytes, !cx.outside(), value, cx);
         }
         cx.defer()?;
-        self.waiting = Some(Waiting::Memory(address, bytes));
+        self.waiting = Some(Waiting::Memory(address, bytes, !cx.outside()));
         Ok(0)
+    }
+
+    /// Pass what the memory has at `address` on to the bus: OTFDEC1 decrypts
+    /// it, and DCACHE1 has what the core reads.
+    fn memory_pass(
+        &mut self,
+        address: u32,
+        bytes: usize,
+        by_core: bool,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
+        let addr = WINDOW + address;
+        self.otfdec_event.clock_check(addr, cx)?;
+        let shared = cx.shared_mut::<Shared>();
+        let value = shared.otfdec.decrypt(addr, bytes as u32, value)?;
+        if by_core {
+            shared.dcache.read(addr, bytes, value)?;
+        }
+        self.otfdec_event.pass_on(cx);
+        Ok(value)
+    }
+
+    /// Take an access to the window while OTFDEC1 encrypts, which cuts the bus
+    /// off from the OCTOSPI (RM0456 rev 7 section 52.5.3).
+    fn encrypt(
+        &mut self,
+        address: u32,
+        size: Size,
+        plain: Option<u32>,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
+        let addr = WINDOW + address;
+        self.otfdec_event.clock_check(addr, cx)?;
+        let shared = cx.shared_mut::<Shared>();
+        if shared.dcache.is_enabled() {
+            return undefined("an access to a region that OTFDEC1 encrypts with DCACHE1 enabled");
+        }
+        let value = match plain {
+            Some(value) => shared.otfdec.plain_write(addr, size, value).map(|()| 0),
+            None => shared.otfdec.cipher_read(addr, size),
+        }?;
+        self.otfdec_event.pass_on(cx);
+        Ok(value)
     }
 
     /// The register that an access is to, or the address in the memory.
@@ -843,7 +891,15 @@ impl Regs {
             return refused("an OCTOSPI with its clock disabled in RCC");
         }
         if (WINDOW..WINDOW + WINDOW_SIZE).contains(&addr) {
-            return Ok(Target::Memory(addr - WINDOW));
+            return Ok(match cx.shared::<Shared>().otfdec.encrypts() {
+                true => Target::Encrypted(addr - WINDOW),
+                false => Target::Memory(addr - WINDOW),
+            });
+        }
+        if cx.shared::<Shared>().otfdec.encrypts() {
+            // Section 52.6.1: "When ENC bit is set, no access to OCTOSPI must
+            // be done".
+            return undefined("an access to an OCTOSPI's registers with OTFDEC_CR's ENC set");
         }
         let offset = addr - self.base;
         match size {
@@ -864,6 +920,8 @@ enum Target {
     /// OCTOSPI_DR.
     Data,
     Memory(u32),
+    /// The same, while OTFDEC1 encrypts.
+    Encrypted(u32),
 }
 
 impl MemoryMapped for Regs {
@@ -872,6 +930,7 @@ impl MemoryMapped for Regs {
         let bytes = size.bytes() as usize;
         self.noting(cx, |regs, cx| match target {
             Target::Memory(address) => regs.memory_read(address, bytes, cx),
+            Target::Encrypted(address) => regs.encrypt(address, size, None, cx),
             Target::Data => regs.dr_read(bytes, cx),
             Target::Register(reg::CR) => Ok(regs.cr),
             Target::Register(reg::SR) => Ok(regs.sr()),
@@ -896,6 +955,7 @@ impl MemoryMapped for Regs {
         let bytes = size.bytes() as usize;
         self.noting(cx, |regs, cx| match target {
             Target::Memory(_) => refused("a write to the memory of an OCTOSPI in its window"),
+            Target::Encrypted(address) => regs.encrypt(address, size, Some(value), cx).map(|_| ()),
             Target::Data => regs.dr_write(value, bytes, cx),
             Target::Register(reg::CR) => regs.cr_write(value, cx),
             Target::Register(reg::FCR) if value & !CLEARED != 0 => refused(RESERVED),
@@ -932,4 +992,4 @@ impl Registers for Regs {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

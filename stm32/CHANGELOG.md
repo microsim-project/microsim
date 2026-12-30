@@ -219,6 +219,11 @@ What changes for users of `microsim-stm32`.
   single transfer rate: indirect mode, automatic status-polling mode and
   memory-mapped reads, from which the core also runs code. It runs from SYSCLK,
   MSIK or the output Q of PLL1 or PLL2.
+- STM32U545: OTFDEC1 has a model, with standard encryption: it decrypts what is
+  read through OCTOSPI1's window, and encrypts images for the external flash.
+- STM32U545: DCACHE1 has a model of its registers, flags and commands. It speeds
+  nothing up, and a read of external memory that has changed since the core read
+  it, without an invalidation, is a fault.
 - STM32U545: the system memory has TS_CAL1, TS_CAL2 and VREFINT_CAL.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
