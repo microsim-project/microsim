@@ -29,8 +29,8 @@
 //! [`py32f031`] has the PY32F031's, of the PY32F030's size but with the clocks
 //! of the PY32F040, and a unit for sines, arctangents and square roots. RCC,
 //! PWR, SYSCFG, DBG, the flash, the ports, EXTI, the DMA, the CRC, the
-//! watchdogs, the RTC, the divider, the CORDIC, the ADC, the comparators and
-//! the operational amplifiers have models.
+//! watchdogs, the RTC, the timers, the LPTIM, the divider, the CORDIC, the ADC,
+//! the comparators and the operational amplifiers have models.
 //!
 //! [`py32f040`] has the PY32F040's, a larger chip. Of its peripherals, RCC,
 //! PWR, SYSCFG, DBG, the flash, the ports, EXTI, the DMA, the CRC, the

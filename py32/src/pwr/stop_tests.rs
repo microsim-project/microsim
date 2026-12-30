@@ -696,6 +696,36 @@ fn stop_too_soon_after_a_single_count_is_a_finding_on_the_py32f040() {
     }
 }
 
+/// PY32F031 Reference Manual V0.6 table 23-3: on the LSI the LPTIM counts on in
+/// Stop mode, and its interrupt wakes the chip.
+///
+/// AN1038 V1.6 section 13: before each entry into Stop mode ARRMCF must be
+/// cleared, and then an LSI cycle waited in continuous mode, whatever the
+/// prescaler, and four in single mode.
+#[test]
+fn the_py32f031s_lptim_wakes_it_in_both_modes() {
+    const SINGLE: u32 = 0b011;
+    const CONTINUOUS: u32 = 0b101;
+    for (mode, wait, expected) in
+        [(CONTINUOUS, 0, 1), (CONTINUOUS, 2, 0), (SINGLE, 3, 1), (SINGLE, 5, 0)]
+    {
+        let mut b = f031();
+        b.mcu.sim.allow(FindingKind::Erratum);
+        b.set(LPTIM + 0x0C, 1 << 9).lptim(LPTIM_ON_LSI);
+        b.set(LPTIM + 0x10, mode).stop().after(periods(130));
+        assert!(!b.stopped(), "{mode:#b}");
+        assert_eq!(b.read(LPTIM) & 1 << 1, 1 << 1, "ARRM");
+        assert!(b.mcu.sim.findings().is_empty(), "{:?}", b.mcu.sim.findings());
+        b.set(LPTIM + 0x04, 1 << 1).after(periods(wait));
+        b.set(LPTIM + 0x10, mode).stop();
+        let found = b.mcu.sim.findings().to_vec();
+        assert_eq!(found.len(), expected, "{mode:#b}, {wait}: {found:?}");
+        assert!(found.iter().all(|finding| finding.by.contains("ARRMCF")));
+        b.after(periods(130));
+        assert!(!b.stopped(), "again");
+    }
+}
+
 /// A timer holds its count in Stop mode, and counts on from there as the chip
 /// runs again.
 ///

@@ -300,6 +300,31 @@ fn the_hardware_triggers_are_those_of_the_manual() {
     }
 }
 
+/// RM section 14.11.4, EXTSEL 000 and 010: the update events of TIM1 and TIM2,
+/// which MMS 010 makes their TRGO, each start a conversion.
+#[test]
+fn the_timers_start_conversions_with_their_trgo() {
+    let timers = [
+        (RCC_APBENR2, 1 << 11, 0x4001_2C00, EXTSEL_TIM1_TRGO),
+        (RCC_APBENR1, 1, 0x4000_0000, EXTSEL_TIM2_TRGO),
+    ];
+    for (clock, bit, base, extsel) in timers {
+        let mut b = with_channel_1(1.0);
+        b.or(clock, bit).or(base + 0x04, 0b010 << 4);
+        b.mcu.write(base + 0x2C, Size::Word, 999).unwrap();
+        b.set(reg::CFGR1, EXTEN_RISING | extsel).start();
+        assert_eq!(b.wait(500).read(reg::ISR) & EOC, 0, "{base:#x}");
+        let now = b.mcu.cycles();
+        b.or(base, 1);
+        for period in 1..=3 {
+            let cycle = b.until(EOC);
+            let expected = now + 1000 * period;
+            assert!((expected..expected + 60).contains(&cycle), "{base:#x}: {cycle}");
+            assert_eq!(b.read(reg::DR), code(1.0));
+        }
+    }
+}
+
 /// DS table 5-26: a calibration takes up to 119 cycles. RM section 14.11.13:
 /// OFFSUC says that it succeeded, and CAPSUC with CALSEL set.
 #[test]

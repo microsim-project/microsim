@@ -22,6 +22,7 @@ use crate::testing::{Bench as Chip, HSE_PADS, LSE_PADS, crystal_add};
 
 mod f002b;
 mod f002b_c;
+mod f031;
 mod f040;
 mod f040_e;
 mod f07x;

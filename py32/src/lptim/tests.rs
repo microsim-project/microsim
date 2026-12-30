@@ -630,3 +630,48 @@ fn the_py32f040_has_the_errata_of_its_application_note() {
     b.set(reg::CFGR, 0).set(reg::CR, ENABLE);
     assert_eq!(found(&b), ["enabling the LPTIM on PCLK with a prescaler of 1"]);
 }
+
+// ---- the PY32F031 ----
+
+/// The PY32F031, whose PCLK has 8 MHz.
+fn f031() -> Bench {
+    let config = Config::new(crate::py32f031::device());
+    let mut b = Bench::with(config, LPTIM).enable(RCC_APBENR1, LPTIMEN);
+    b.mcu.sim.allow(FindingKind::Erratum);
+    b
+}
+
+/// PY32F031 Reference Manual V0.6 sections 23.3.5, 23.3.7 and 23.6: enabled two
+/// counter clocks after ENABLE, the LPTIM counts on in continuous mode until
+/// SNGSTRT, ARROK follows a write of LPTIM_ARR, and COUNTRST sets the counter
+/// to 0 three kernel cycles later.
+#[test]
+fn the_py32f031_counts_as_the_py32f040_does() {
+    let mut b = f031();
+    b.at(100).set(reg::CFGR, 1 << 9).set(reg::CR, ENABLE).set(reg::ARR, 3);
+    b.set(reg::CR, ENABLE | CNTSTRT);
+    assert_eq!(counts(&mut b, [107, 109, 111, 113, 115, 117]), [0, 1, 2, 3, 0, 1]);
+    assert_eq!(b.read(reg::ISR), ARROK | ARRM);
+    b.set(reg::CR, ENABLE | COUNTRST);
+    assert_eq!((b.at(120).read(reg::CR), b.read(reg::CNT)), (ENABLE, 0));
+    b.set(reg::CR, ENABLE | SNGSTRT);
+    assert_eq!(counts(&mut b, [122, 124, 126, 200]), [1, 2, 3, 3]);
+    assert_eq!(found(&b), Vec::<&str>::new());
+}
+
+/// AN1038 V1.6 section 13: with PCLK the prescaler must not be 1, and two reads
+/// of LPTIM_CNT with RSTARE need 4 LSI clocks between them.
+#[test]
+fn the_py32f031_has_the_errata_of_its_application_note() {
+    let mut b = f031();
+    b.at(100).set(reg::CR, ENABLE);
+    assert_eq!(found(&b), ["enabling the LPTIM on PCLK with a prescaler of 1"]);
+    let mut b = f031();
+    b.at(100).set(reg::CFGR, 1 << 9).set(reg::CR, ENABLE | RSTARE);
+    b.read(reg::CNT);
+    // Four cycles at 32.768 kHz are 977 of the HSI's.
+    b.at(1_100).read(reg::CNT);
+    assert_eq!(found(&b), Vec::<&str>::new());
+    b.at(2_000).read(reg::CNT);
+    assert_eq!(found(&b), ["reads of LPTIM_CNT with RSTARE less than 4 LSI cycles apart"]);
+}

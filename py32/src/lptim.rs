@@ -111,6 +111,14 @@
 //! after ENABLE is set (PY32F040-E Reference Manual V0.2 section 25.3.7).
 //! AN1034E is not about it.
 //!
+//! The PY32F031's has the registers of the PY32F040's (PY32F031 Reference
+//! Manual V0.6 section 23.6). Its findings are those of application note AN1038
+//! V1.6 section 13, which are the first and the third of AN1065's, and Stop
+//! mode while the LPTIM counts with ARRM set, or less than an LSI cycle after
+//! ARRMCF cleared it in continuous mode, or four in single mode.
+// The note's four cycles, times the prescaler in continuous mode, for a change
+// of LPTIM_ARR are as vague as AN1065's.
+//!
 //! With the LSI or the LSE, LPTIM_CNT "may return unreliable values", and
 //! firmware is to read it until two reads agree (section 21.6.7). The model
 //! always reads the count.
@@ -190,6 +198,8 @@ enum Note {
     An1034,
     /// The same, from version C on.
     An1034C,
+    /// AN1038 V1.6 section 13.
+    An1038,
 }
 
 /// What sets one chip's LPTIM apart.
@@ -227,6 +237,9 @@ const F002B_C: Traits = Traits { least_on_pclk: 2, ..F002B };
 const F040: Traits = Traits { note: Note::An1034, ..F002B };
 const F040_C: Traits = Traits { note: Note::An1034C, ..F040 };
 
+/// PY32F031 Reference Manual V0.6 sections 23.3.7 and 23.6.
+const F031: Traits = Traits { note: Note::An1038, ..F040 };
+
 /// PY32F040-E Reference Manual V0.2 sections 25.3.7 and 25.6.
 const F040_E: Traits = Traits { note: Note::None, enabled_after: 3, ..F040 };
 
@@ -243,6 +256,11 @@ pub fn f002b_add(description: &PeripheralDescription, _: &Description, cx: &mut 
 /// Add the PY32F002B-C's LPTIM, which has a rule for its prescaler.
 pub fn f002b_c_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(description, F002B_C, cx);
+}
+
+/// Add the PY32F031's LPTIM.
+pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(description, F031, cx);
 }
 
 /// Add the PY32F040's LPTIM.
@@ -577,14 +595,14 @@ impl Regs {
         let uncleared = |cycles| self.arrm.set || Regs::is_recent(self.cleared_at, cycles, cx);
         let continuous = self.continuous || self.continue_at.is_some();
         match self.traits.note {
-            Note::An1065 if uncleared(SETTLE) => {
+            Note::An1065 | Note::An1038 if !continuous && uncleared(SETTLE) => {
                 Some("Stop mode without ARRM cleared for 4 LSI cycles (LPTIM_ICR ARRMCF)")
             }
             Note::An1034 if continuous && uncleared(self.prescaler()) => Some(
                 "Stop mode with the LPTIM in continuous mode, without ARRM cleared for as many \
                  LSI cycles as its prescaler divides by (LPTIM_ICR ARRMCF)",
             ),
-            Note::An1034C if continuous && uncleared(1) => Some(
+            Note::An1034C | Note::An1038 if continuous && uncleared(1) => Some(
                 "Stop mode with the LPTIM in continuous mode, without ARRM cleared for an LSI \
                  cycle (LPTIM_ICR ARRMCF)",
             ),

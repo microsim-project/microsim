@@ -415,6 +415,11 @@ fn f031_model(kind: &str) -> Option<Parts> {
         "pwr_f031" => (pwr::f031_add, pwr::F031_REGISTERS, &[]),
         "rcc_f031" => (rcc::f031_add, rcc::F040_REGISTERS, rcc::SIGNALS),
         "syscfg_f031" => (syscfg::f040::f031_add, syscfg::f040::F031_REGISTERS, &[]),
+        "lptim_f031" => (lptim::f031_add, lptim::REGISTERS, &[]),
+        "tim1_f031" => (timer::f031::tim1_add, timer::TIM1_REGISTERS, timer::TIM1_SIGNALS),
+        "tim2_f031" => (timer::f031::tim2_add, timer::TIM3_REGISTERS, timer::TIM3_SIGNALS),
+        "tim14_f031" => (timer::f031::tim14_add, timer::TIM14_REGISTERS, timer::TIM14_SIGNALS),
+        "tim16_f031" => (timer::f031::tim16_add, timer::TIM16_REGISTERS, timer::TIM16_SIGNALS),
         _ => return None,
     })
 }
