@@ -19,6 +19,7 @@ use crate::testing::{Bench, RCC_AHBENR, RCC_APBENR1};
 
 mod f002b;
 mod f002b_c;
+mod f031;
 mod gate;
 
 const ADC: u32 = 0x4001_2400;
@@ -946,8 +947,8 @@ fn a_hasty_conversion_of_the_temperature_sensor_is_a_finding() {
 fn an_internal_channel_that_is_off_or_has_nothing_to_measure_is_a_fault() {
     let config = || Config::new(device());
     let cases = [
-        (config(), 12, 0, "VREFEN clear"),
-        (config().temperature(25.0), 11, 0, "TSEN clear"),
+        (config(), 12, 0, "VREFINT, which ADC_CCR has off"),
+        (config().temperature(25.0), 11, 0, "sensor, which ADC_CCR has off"),
         (config(), 11, TSEN, "without a temperature"),
         (config().temperature(111.0), 11, TSEN, "outside -40 to 110"),
         (config().temperature(f64::NAN), 11, TSEN, "outside -40 to 110"),

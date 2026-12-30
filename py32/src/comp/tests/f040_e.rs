@@ -123,7 +123,7 @@ fn inputs_that_are_reserved_or_off_are_refused() {
         (0b1010 << 2, "the reserved input 1010"),
         (0b1111 << 6, "the reserved input 1111"),
         (DIVIDER, "COMP_VCSEL at 00"),
-        (F040_E_VCSEL_VREFBUF | DIVIDER, "VREFBUFFERE has off"),
+        (F040_E_VCSEL_VREFBUF | DIVIDER, "which the ADC has off"),
         (VREF1P2, "TSVREFE in ADC_CR2 clear"),
         (0b10 << 18, "a reserved value of COMPx_CSR's PWRMODE"),
     ];

@@ -102,7 +102,7 @@ fn inputs_of_comp3_that_are_reserved_or_off_are_refused() {
         (DIVIDER, "COMP_VCSEL at 00"),
         (7 << 2, "the temperature sensor, which the ADC has off"),
         (8 << 2, "TSVREFE in ADC_CR2 clear"),
-        (9 << 2, "VREFBUFFERE has off"),
+        (9 << 2, "which the ADC has off"),
     ];
     cases.extend((7..16).map(|inpsel| (inpsel << 6, "a reserved input of COMP3_CSR's INPSEL")));
     cases.extend((11..16).map(|innsel| (innsel << 2, "a reserved input of COMP3_CSR's INNSEL")));

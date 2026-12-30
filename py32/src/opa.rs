@@ -7,6 +7,11 @@
 //! The PY32F071-E's and PY32F072-E's are those with the slew rate of the
 //! PY32F040's, by table 5-30 of their datasheets.
 //!
+//! The PY32F031 has two, on other pins and with 8 V/µs: PY32F031 Reference
+//! Manual V0.6 chapter 16 and PY32F031 Datasheet V1.1 table 5-31. Its registers
+//! have the same bits, but the names OPA_OENR and OPA_CR. Its output goes down
+//! to 0.2 V, and carries at most 1 mA.
+//!
 //! OPA_CR1 switches each on. Its inputs are pins, whatever the mode of their
 //! GPIO. Its output is an input of the ADC (channels 21 to 23) and of the
 //! comparator with its number, as the signal `<name>1_VIN` to `<name>3_VIN`,
@@ -77,14 +82,27 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
 ];
 
-/// The pins of the positive input, the negative input and the output. Figure
-/// 17-1 and DS table 3-1, and for OPA3 PY32F07X Reference Manual V0.2 figure
-/// 19-1.
-const PINS: [[(char, usize); 3]; 3] = [
+/// Those of the PY32F031.
+pub const F031_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "OENR", offset: reg::CR0, reset: Some(0) },
+    ModelledRegister { name: "CR", offset: reg::CR1, reset: Some(0) },
+];
+
+/// The pins of an amplifier: the positive input, the negative input and the
+/// output.
+type Pins = [(char, usize); 3];
+
+/// Figure 17-1 and DS table 3-1, and for OPA3 PY32F07X Reference Manual V0.2
+/// figure 19-1.
+const PINS: &[Pins] = &[
     [('A', 9), ('A', 10), ('A', 8)],
     [('A', 7), ('A', 6), ('A', 5)],
     [('B', 13), ('B', 12), ('B', 14)],
 ];
+
+/// PY32F031 Reference Manual V0.6 figure 16-1 and PY32F031 Datasheet V1.1 table
+/// 3-2.
+const F031_PINS: &[Pins] = &[[('A', 9), ('A', 10), ('A', 8)], [('B', 3), ('A', 15), ('B', 4)]];
 
 /// tstart, at most.
 const START_UP: Time = Time::from_us(20);
@@ -95,8 +113,12 @@ const LEAST_VCC: f64 = 2.2;
 /// section 19.2 of their manual have 0.1 V as the others do.
 // TODO: check on hardware.
 const HEADROOM: [i64; 2] = [100_000, 200_000];
-/// SR, typical: 7 V/µs, and 8 V/µs on the PY32F071 and PY32F072, in picoseconds
-/// for a microvolt.
+/// PY32F031 Datasheet V1.1 table 5-31. PY32F031 Reference Manual V0.6 section
+/// 16.2 has 0.1 V from GND.
+// TODO: check on hardware.
+const F031_HEADROOM: [i64; 2] = [200_000, 200_000];
+/// SR, typical: 7 V/µs, and 8 V/µs on the PY32F071, the PY32F072 and the
+/// PY32F031, in picoseconds for a microvolt.
 const SLEW: f64 = 1.0 / 7.0;
 const F07X_SLEW: f64 = 1.0 / 8.0;
 
@@ -109,6 +131,27 @@ const OUTPUT: Electrical = Electrical {
     max_source: 0.0022,
     ..Electrical::PLACEHOLDER
 };
+/// The same with IO, the "Maximum output current", of PY32F031 Datasheet V1.1
+/// table 5-31.
+const F031_OUTPUT: Electrical = Electrical { max_sink: 0.001, max_source: 0.001, ..OUTPUT };
+
+/// Where the chips differ.
+#[derive(Clone, Copy)]
+struct Traits {
+    /// The pins of each amplifier.
+    pins: &'static [Pins],
+    /// The time that an output takes for a microvolt, in picoseconds.
+    slew: f64,
+    /// How near an output gets to GND and to VCC, in microvolts.
+    headroom: [i64; 2],
+    output: Electrical,
+}
+
+const F07X_E: Traits = Traits { pins: PINS, slew: SLEW, headroom: HEADROOM, output: OUTPUT };
+const F07X: Traits = Traits { slew: F07X_SLEW, ..F07X_E };
+const F040: Traits = Traits { pins: PINS.split_at(2).0, ..F07X_E };
+const F031: Traits =
+    Traits { pins: F031_PINS, slew: F07X_SLEW, headroom: F031_HEADROOM, output: F031_OUTPUT };
 
 /// What reads of the inputs are reported as.
 const BY: &str = "an operational amplifier's input";
@@ -122,24 +165,28 @@ pub fn output_of(name: &str, which: usize) -> String {
 /// Add the operational amplifiers, with their outputs, the signals of
 /// [`output_of`].
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(2, SLEW, description, cx);
+    add_with(F040, description, cx);
 }
 
 /// Add those of the PY32F07x, which has three.
 pub fn f07x_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(3, F07X_SLEW, description, cx);
+    add_with(F07X, description, cx);
 }
 
 /// Add those of the PY32F071-E or the PY32F072-E.
 pub fn f07x_e_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(3, SLEW, description, cx);
+    add_with(F07X_E, description, cx);
 }
 
-fn add_with(count: usize, slew: f64, description: &PeripheralDescription, cx: &mut Context) {
+/// Add those of the PY32F031.
+pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(F031, description, cx);
+}
+
+fn add_with(traits: Traits, description: &PeripheralDescription, cx: &mut Context) {
     let rails = cx.sim.rails(cx.sim.component()).expect("the chip has rails");
-    let wiring = (0..count).map(|which| {
-        let [plus, minus, pin] =
-            PINS[which].map(|(port, pin)| cx.shared.inputs[&port].pads[pin].net);
+    let wiring = traits.pins.iter().enumerate().map(|(which, pins)| {
+        let [plus, minus, pin] = pins.map(|(port, pin)| cx.shared.inputs[&port].pads[pin].net);
         let inside = cx.signal(&output_of(&description.name, which));
         let mut crossing =
             || cx.sim.nets_mut().crossing_add_movable(rails.gnd, rails.gnd, 1.0, Time::ZERO);
@@ -149,7 +196,7 @@ fn add_with(count: usize, slew: f64, description: &PeripheralDescription, cx: &m
             watch: [crossing(), crossing()],
             supply: [crossing(), crossing()],
             inside: cx.sim.driver_add(inside, Electrical::PLACEHOLDER),
-            pin: cx.sim.driver_add(pin, OUTPUT),
+            pin: cx.sim.driver_add(pin, traits.output),
         }
     });
     let wiring: Vec<Wiring> = wiring.collect();
@@ -159,8 +206,8 @@ fn add_with(count: usize, slew: f64, description: &PeripheralDescription, cx: &m
         gate: cx.gate(&description.name),
         rails,
         wiring: wiring.into(),
-        slew,
-        amplifiers: vec![Amplifier::default(); count],
+        traits,
+        amplifiers: vec![Amplifier::default(); traits.pins.len()],
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
@@ -253,8 +300,7 @@ pub struct Regs {
     gate: Gate,
     rails: Rails,
     wiring: Arc<[Wiring]>,
-    /// The time that the output takes for a microvolt, in picoseconds.
-    slew: f64,
+    traits: Traits,
     amplifiers: Vec<Amplifier>,
 }
 
@@ -279,7 +325,8 @@ impl Regs {
         if vcc < LEAST_VCC {
             return undefined("an operational amplifier with VCC below 2.2 V");
         }
-        Ok(([HEADROOM[0], microvolts(vcc) - HEADROOM[1]], vcc))
+        let [low, high] = self.traits.headroom;
+        Ok(([low, microvolts(vcc) - high], vcc))
     }
 
     /// Move the output of amplifier `which`, up to the cycle being processed.
@@ -324,7 +371,8 @@ impl Regs {
         if (target - volts).abs() <= 1 {
             return Ok(None);
         }
-        let lasting = Time::from_ps(((target - volts).abs() as f64 * self.slew).ceil() as u64);
+        let lasting =
+            Time::from_ps(((target - volts).abs() as f64 * self.traits.slew).ceil() as u64);
         let at = cx.time() + lasting;
         self.amplifiers[which].moving = Some((at, target));
         Ok(Some(cx.clock.edge_at_or_after(at)))

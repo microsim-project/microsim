@@ -12,7 +12,7 @@ use microsim_loader::Segment;
 use super::*;
 use crate::py32f040::{Config, device};
 use crate::testing::{Bench, RCC_APBENR1, RCC_CFGR};
-use crate::{py32f071_e, py32f072, py32f072_e};
+use crate::{py32f031, py32f071_e, py32f072, py32f072_e};
 
 const OPA: u32 = 0x4001_0300;
 const RCC_APBRSTR1: u32 = 0x4002_102C;
@@ -405,6 +405,71 @@ fn the_py32f07x_has_a_third_amplifier() {
         assert!(b.refused(reg::CR0, 1 << 12).contains("reserved"));
         assert!(b.refused(reg::CR1, 1 << 8).contains("reserved"));
         assert_eq!(b.seen(), []);
+    }
+}
+
+// ---- the PY32F031 ----
+
+fn f031() -> Bench {
+    let mut b = bench_of(Config::new(py32f031::device()));
+    b.mcu.volts_set(VCC);
+    b
+}
+
+/// PY32F031 Reference Manual V0.6 figure 16-1 and Datasheet V1.1 table 3-2: the
+/// pins of the PY32F031's amplifiers. Its registers have the same bits by
+/// sections 16.4.1 and 16.4.2, OPA_OENR and OPA_CR.
+#[test]
+fn the_py32f031_has_two_amplifiers_on_its_own_pins() {
+    for (which, [plus, minus, out]) in
+        [["PA9", "PA10", "PA8"], ["PB3", "PA15", "PB4"]].into_iter().enumerate()
+    {
+        let mut b = f031();
+        let ends = [b.net(minus), b.net(out)];
+        let source = b.source(plus, 1.0);
+        b.resistor("R1", ends, 1_000).amplifier_enable(which);
+        assert_eq!((b.read(reg::CR0), b.read(reg::CR1)), (OEN[which], EN[which]));
+        b.later(START + SETTLED).assert_volts(out, 1.0);
+        b.turn(source, 2.5).later(SETTLED).assert_volts(out, 2.5);
+        assert!(b.refused(reg::CR0, 1 << 11).contains("OPA3"));
+        assert_eq!(b.seen(), []);
+    }
+}
+
+/// PY32F031 Datasheet V1.1 table 5-31: VOUT is 0.2 V to VCCA - 0.2 V, where the
+/// PY32F031 Reference Manual V0.6 section 16.2 has 0.1 V.
+#[test]
+fn an_output_of_the_py32f031_goes_down_to_0_2_v() {
+    let mut b = f031();
+    b.source("PA10", 1.0);
+    let source = b.source("PA9", 0.9);
+    b.amplifier_enable(0).later(START + SETTLED).assert_volts("PA8", 0.2);
+    b.turn(source, 1.1).later(SETTLED).assert_volts("PA8", 3.1);
+}
+
+/// PY32F031 Datasheet V1.1 table 5-31, SR: 8 V/µs. A step of 2 V takes two
+/// cycles.
+#[test]
+fn an_output_of_the_py32f031_moves_at_8_volts_a_microsecond() {
+    let mut b = f031();
+    let ends = [b.net("PA10"), b.net("PA8")];
+    let source = b.source("PA9", 0.5);
+    b.resistor("R1", ends, 1_000).amplifier_enable(0);
+    b.later(START + SETTLED).turn(source, 2.5).later(1).assert_volts("PA8", 0.5);
+    b.later(1).assert_volts("PA8", 2.5);
+}
+
+/// PY32F031 Datasheet V1.1 table 5-31, IO: at most 1 mA.
+#[test]
+fn an_output_of_the_py32f031_carries_1_ma() {
+    for (ohms, expected) in [(2_100, &[][..]), (1_900, &[FindingKind::Overcurrent][..])] {
+        let mut b = f031();
+        b.mcu.sim.allow(FindingKind::Overcurrent);
+        let (follow, load) = ([b.net("PA10"), b.net("PA8")], [b.net("PA8"), b.mcu.rails.gnd]);
+        b.source("PA9", 2.0);
+        b.resistor("R1", follow, 1_000).resistor("R2", load, ohms);
+        b.amplifier_enable(0).later(START + SETTLED).assert_volts("PA8", 2.0);
+        assert_eq!(b.seen(), expected, "{ohms} ohms");
     }
 }
 

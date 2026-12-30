@@ -39,8 +39,9 @@ What changes for users of `microsim-py32`.
   negative input can be the comparators' divider, and the DAC's full scale is
   4095. AN1033E's errata are not about them.
 - Adds the PY32F031, in `py32f031`, with models of its RCC, PWR, SYSCFG, DBG,
-  flash, ports, EXTI, DMA, CRC, watchdogs, RTC, divider and CORDIC. The
-  documentation of the models says what differs from the other chips.
+  flash, ports, EXTI, DMA, CRC, watchdogs, RTC, divider, CORDIC, ADC,
+  comparators and operational amplifiers. The documentation of the models says
+  what differs from the other chips.
 - PY32F07x: COMP3 holds its output while RCC has its clock off, with a finding.
   It was a fault.
 - `blueprint` takes the parts of the PY32F071 and the PY32F072, so that

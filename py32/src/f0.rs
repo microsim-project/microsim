@@ -403,12 +403,15 @@ fn f040_model(kind: &str) -> Option<Parts> {
 /// The same for the kinds that only the PY32F031 has.
 fn f031_model(kind: &str) -> Option<Parts> {
     Some(match kind {
+        "adc_f031" => (adc::f031_add, adc::F031_REGISTERS, &[]),
+        "comp_f031" => (comp::f031_add, comp::REGISTERS, comp::SIGNALS),
         "cordic" => (cordic::add, cordic::REGISTERS, &[]),
         "dbg_f031" => (dbg::f031_add, microsim_stm32::dbg::REGISTERS, &[]),
         "dma_f031" => (dma::f031_add, dma::REGISTERS, &[]),
         "exti_f031" => (exti::f031_add, exti::F040_REGISTERS, &[]),
         "flash_f031" => (flash::f031_add, flash::F031_REGISTERS, &[]),
         "gpio_f031" => (gpio::f031_add, microsim_stm32::gpio::REGISTERS, &[]),
+        "opa_f031" => (opa::f031_add, opa::F031_REGISTERS, &[]),
         "pwr_f031" => (pwr::f031_add, pwr::F031_REGISTERS, &[]),
         "rcc_f031" => (rcc::f031_add, rcc::F040_REGISTERS, rcc::SIGNALS),
         "syscfg_f031" => (syscfg::f040::f031_add, syscfg::f040::F031_REGISTERS, &[]),

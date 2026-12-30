@@ -268,8 +268,8 @@ fn the_references_of_the_adc_are_inputs_of_both_comparators() {
 fn a_reference_that_the_adc_has_off_is_refused() {
     let cases = [
         (0, 0, VREF1P2, "TSVREFE in ADC_CR2 clear"),
-        (0, 0, VREFBUF, "VREFBUFFERE has off"),
-        (0, VCDIV_EN | VCSEL, DIVIDER, "VREFBUFFERE has off"),
+        (0, 0, VREFBUF, "which the ADC has off"),
+        (0, VCDIV_EN | VCSEL, DIVIDER, "which the ADC has off"),
     ];
     for (cr2, common, innsel, what) in cases {
         let mut b = chip_with_adc();

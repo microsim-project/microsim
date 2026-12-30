@@ -23,8 +23,8 @@
 //! other bits of SYSCFG_CFGR2, and the ADC's analog watchdog can be an ETR.
 //! SYSCFG_IOCFG has PA_EHS and PB_EHS, which have eight pads sink more (see
 //! [`F031_STRENGTHS`]), and the bits that make a pin one for I2C, which are
-//! kept. So are PA_ANA2EN to PF_ANA2EN, for the pads of the comparators and the
-//! LCD controller.
+//! kept. PA_ANA2EN to PF_ANA2EN connect a pad to the comparators and the LCD
+//! controller, on the signals of [`analog2_of`].
 //!
 //! Not modelled, and a fault: the ADC as an ETR of the PY32F040, a change of an
 //! enabled channel's request, the PY32F031's PF_PU_IIC, and GPIO_AHB_SEL, which
@@ -165,6 +165,17 @@ const fn ehs(signal: &'static str, pad: &'static str) -> Strength {
 /// PA_EHS and PB_EHS by bit of SYSCFG_IOCFG.
 const EHS: [u32; 8] = [13, 14, 16, 17, 18, 19, 20, 21];
 
+/// The place of PA_ANA2EN, which PB_ANA2EN and PF_ANA2EN follow, in the
+/// registers from PA_ENS on, and their ports.
+const ANALOG2: usize = 4;
+const ANALOG2_PORTS: [char; 3] = ['A', 'B', 'F'];
+
+/// The signal that is high while the bit of a pad in PA_ANA2EN to PF_ANA2EN is
+/// set.
+pub fn analog2_of(port: char, pin: usize) -> String {
+    format!("SYSCFG_P{port}{pin}_ANA2EN")
+}
+
 /// The registers of the PY32F031 that have a model.
 pub const F031_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CFGR1", offset: reg::CFGR1, reset: None },
@@ -251,6 +262,8 @@ struct Syscfg {
     clears: Vec<Output>,
     /// The signals of [`F031_STRENGTHS`].
     ehs: Vec<Output>,
+    /// Those of [`analog2_of`], by the port's place and the pin.
+    analog2: Vec<(usize, usize, Output)>,
     /// The timers' inputs that SYSCFG_CFGR1 selects a source for.
     inputs: Vec<Selected>,
     /// TIM3 has its ETR, or is not there.
@@ -345,6 +358,12 @@ fn add_with(
         inputs.push(Selected::trigger(&traits, shift, timer, cx));
     }
     let ehs = if traits.has_iocfg { F031_STRENGTHS } else { &[] };
+    let mut analog2 = Vec::new();
+    for (index, port) in ANALOG2_PORTS.into_iter().enumerate().filter(|_| traits.has_iocfg) {
+        for pin in (0..16).filter(|pin| traits.filters[ANALOG2 + index] >> pin & 1 != 0) {
+            analog2.push((index, pin, Output::new(&analog2_of(port, pin), cx)));
+        }
+    }
     let breaks = traits.breaks.iter();
     let clears = traits.clears.iter();
     let syscfg = Syscfg {
@@ -362,6 +381,7 @@ fn add_with(
         breaks: breaks.map(|(timer, _)| Output::new(&internal_break_of(timer), cx)).collect(),
         clears: clears.map(|(timer, _)| Output::new(&clear_input_of(timer), cx)).collect(),
         ehs: ehs.iter().map(|strength| Output::new(strength.signal, cx)).collect(),
+        analog2,
         inputs,
         has_tim3_etr,
         has_comp3: chip.peripheral("COMP3").is_some(),
@@ -379,6 +399,7 @@ async fn behaviour(cx: Cx<Syscfg>) {
         let nets = cx.access(|syscfg, bus| {
             syscfg.drive_breaks(bus);
             syscfg.drive_strengths(bus);
+            syscfg.drive_analog2(bus);
             let cfgr1 = syscfg.cfgr1;
             let mut nets = syscfg.sources.to_vec();
             nets.push(syscfg.failure);
@@ -412,6 +433,13 @@ impl Syscfg {
         for (bit, output) in iter::zip(EHS, &mut self.ehs) {
             let iocfg = self.filters[((reg::IOCFG - reg::ENS) / 4) as usize];
             output.set(if iocfg >> bit & 1 != 0 { Drive::High } else { Drive::Low }, cx);
+        }
+    }
+
+    fn drive_analog2(&mut self, cx: &mut BusCx) {
+        for (index, pin, output) in &mut self.analog2 {
+            let enabled = self.filters[ANALOG2 + *index] >> *pin & 1 != 0;
+            output.set(if enabled { Drive::High } else { Drive::Low }, cx);
         }
     }
 

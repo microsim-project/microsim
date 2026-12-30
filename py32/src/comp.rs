@@ -154,6 +154,25 @@
 //!
 //! - INPSEL 0100 is the output of OPA3, and PC7 is a negative input alone.
 //! - INNSEL 1010 is the divider of COMP1_CSR.
+//!
+//! The PY32F031's ([`f031_add`]) are the PY32F030's but for this, by the
+//! PY32F031 Reference Manual V0.6 chapter 15 and the PY32F031 Datasheet V1.1
+//! table 5-30:
+//!
+//! - INPSEL and INMSEL select other pins, and the outputs of the operational
+//!   amplifiers.
+//! - A pin has to be in analog mode, with its bit in PA_ANA2EN to PF_ANA2EN of
+//!   SYSCFG, without which it is a fault (section 15.3.2).
+//! - The negative input can be VREFCMP, the divider of the PY32F040, which
+//!   COMP_VCSEL has on VCC, and without it on VREFBUF. No document says how
+//!   long it or VREFBUF takes to start, and the model has both start at once.
+//! - PWRMODE 10 and 11 are high speed mode too. Stop mode on the low-power
+//!   regulator needs VREFCMP on VCC (section 15.3.7).
+//! - COMP_OUT is the output before POLARITY (section 15.4.1).
+//! - HYST is each comparator's own, and is a fault, as no document gives the
+//!   voltage of the hysteresis.
+// TODO: measure on hardware: the hysteresis of the PY32F031, and how long its
+// VREFCMP and VREFBUF take to start.
 // Section 16.4.1 does not say that VREF1P2 needs TSVREFE. HAL_COMP_Init of
 // Puya's HAL sets it for that input. It does so for VREFBUF too, which works
 // without it in Puya's example ADC_Vrefbuf.
@@ -189,9 +208,10 @@ use microsim_stm32::{
 
 use crate::adc::{JUNCTION, Sensor};
 use crate::kernel::Kernel;
-use crate::limits::{StartUp, Started};
+use crate::limits::{START_UP_UNKNOWN, StartUp, Started};
 use crate::opa::output_of;
 use crate::rcc::COMPSEL;
+use crate::syscfg::f040::analog2_of;
 
 pub mod reg {
     pub const CSR: u32 = 0x00;
@@ -241,6 +261,14 @@ pub const F040_E_VCSEL_VREFBUF: u32 = 0b10 << 26;
 pub const F040_E_VCSEL_VREF1P2: u32 = 0b11 << 26;
 const F040_BOTH_HAVE: u32 =
     EN | F040_INNSEL | F040_INPSEL | WINMODE | POLARITY | PWRMODE | COMP_OUT;
+
+// The PY32F031's: PY32F031 Reference Manual V0.6 sections 15.4.1 and 15.4.3.
+// The other bits are where another chip has them.
+pub const F031_INMSEL: u32 = 0b111 << 5;
+/// COMP1_CSR lacks the upper bit.
+pub const F031_INPSEL: u32 = 0b111 << 8;
+const F031_BOTH_HAVE: u32 =
+    EN | F031_INMSEL | INPSEL | WINMODE | POLARITY | HYST | PWRMODE | COMP_OUT | LOCK;
 
 // COMPx_FR, sections 15.4.2 and 15.4.4.
 pub const FLTEN: u32 = 1 << 0;
@@ -336,6 +364,37 @@ const F040_MINUS: [[(char, usize); 10]; 2] = [
 /// PY32F071-E and the PY32F072-E.
 const COMP3_PINS: [(char, usize); 5] = [('A', 5), ('B', 1), ('B', 11), ('B', 14), ('C', 7)];
 
+/// The pins of the PY32F031's positive inputs, by INPSEL. The next is the
+/// output of the operational amplifier.
+const F031_PLUS: [&[(char, usize)]; 2] = [
+    &[('B', 8), ('B', 2), ('A', 1)],
+    &[('B', 6), ('B', 4), ('A', 5), ('A', 4), ('A', 3), ('F', 3)],
+];
+
+/// Its negative inputs, by INMSEL.
+const F031_MINUS: [[Option<Minus>; 8]; 2] = [
+    [
+        Some(Minus::Pin(('B', 1))),
+        None,
+        Some(Minus::Pin(('A', 0))),
+        None,
+        Some(Minus::Sensor),
+        None,
+        Some(Minus::Divider),
+        None,
+    ],
+    [
+        Some(Minus::Pin(('B', 7))),
+        Some(Minus::Pin(('B', 3))),
+        Some(Minus::Pin(('A', 2))),
+        Some(Minus::Sensor),
+        Some(Minus::Divider),
+        None,
+        None,
+        None,
+    ],
+];
+
 /// Half of Vhys of DS table 5-26, in volts.
 const HALF_HYSTERESIS: f64 = 0.010;
 
@@ -360,10 +419,16 @@ struct Traits {
     /// mode.
     start: [&'static str; 2],
     /// The parameter with the start-up time of the reference, the scaler or
-    /// VREFCMP, that COMP1_CSR's bit [`Traits::reference`] switches on.
-    reference_start: &'static str,
+    /// VREFCMP, that COMP1_CSR's bit [`Traits::reference`] switches on, and of
+    /// VREFBUF, if a document gives them.
+    reference_start: Option<&'static str>,
+    vrefbuf_start: Option<&'static str>,
     /// High speed mode does not work on the low-power regulator.
     needs_main_regulator: bool,
+    /// Nor does the divider on VREFBUF.
+    vrefbuf_needs_main_regulator: bool,
+    /// The inputs that need a bit in PA_ANA2EN to PF_ANA2EN of SYSCFG.
+    analog2: &'static [&'static [(char, usize)]],
     /// The parameters with the voltages of VREFBUF, each after its
     /// `Vrefbuff_sel`.
     vrefbuf: &'static [(usize, &'static str)],
@@ -389,8 +454,11 @@ const F030: Traits = Traits {
     divided: Regs::f040_divided,
     delay: [["tD(HS)"; 2], ["tD(MS)"; 2]],
     start: ["tSTART(HS)", "tSTART(MS)"],
-    reference_start: "tSTART_SCALER",
+    reference_start: Some("tSTART_SCALER"),
+    vrefbuf_start: Some("tstart_VREFBUF"),
     needs_main_regulator: true,
+    vrefbuf_needs_main_regulator: false,
+    analog2: &[],
     vrefbuf: &[],
     takes_internal: false,
     sensor: Some("ADC_TSEN"),
@@ -408,8 +476,11 @@ const F002B: Traits = Traits {
     divided: Regs::f040_divided,
     delay: [["tD(rise)", "tD(fall)"]; 2],
     start: ["tSTART(COMP)"; 2],
-    reference_start: "tstart_VREFCMP",
+    reference_start: Some("tstart_VREFCMP"),
+    vrefbuf_start: Some("tstart_VREFBUF"),
     needs_main_regulator: false,
+    vrefbuf_needs_main_regulator: false,
+    analog2: &[],
     takes_internal: false,
     sensor: None,
     vrefbuf: &[(0, "VREF15"), (1, "VREF20"), (2, "VREF25")],
@@ -476,6 +547,36 @@ const COMP3_E: Traits = Traits {
     ..F040_E
 };
 
+const F031: Traits = Traits {
+    bits: [F031_BOTH_HAVE | F040_VCDIV | VCDIV_EN | VCSEL, F031_BOTH_HAVE | F031_INPSEL, 0],
+    wired: &[
+        1 << 8,
+        1 << 9,
+        1 << 10,
+        WINMODE,
+        1 << 20,
+        1 << 21,
+        1 << 22,
+        1 << 23,
+        1 << 24,
+        1 << 25,
+        VCDIV_EN,
+        VCSEL,
+    ],
+    reference: VCDIV_EN,
+    inputs: Regs::f031_inputs,
+    divided: Regs::f031_divided,
+    reference_start: None,
+    vrefbuf_start: None,
+    vrefbuf_needs_main_regulator: true,
+    analog2: &[F031_PLUS[0], F031_PLUS[1], &[('B', 1), ('A', 0)], &[('B', 7), ('B', 3), ('A', 2)]],
+    vrefbuf: &[(0, "VREF10"), (1, "VREF15"), (2, "VREF20"), (3, "VREF25")],
+    takes_internal: true,
+    sensor: Some("ADC_TSEN"),
+    reads_before_polarity: true,
+    ..F030
+};
+
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip, which nothing outside it loads.
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
@@ -508,6 +609,11 @@ pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mu
 /// Add a comparator of the PY32F040-E, with its output `<name>_OUT`.
 pub fn f040_e_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(&F040_E, description, chip, cx);
+}
+
+/// Add a comparator of the PY32F031, with its output `<name>_OUT`.
+pub fn f031_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&F031, description, chip, cx);
 }
 
 /// Add COMP3 of the PY32F07x, with its output `<name>_OUT`.
@@ -559,6 +665,11 @@ fn add_with(
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
 
+/// The start-up time of the parameter `symbol`.
+fn start_of(symbol: Option<&str>, chip: &Description, cx: &Context) -> StartUp {
+    symbol.map_or(START_UP_UNKNOWN, |symbol| StartUp::of(chip, symbol, cx))
+}
+
 /// The ADC's reference VREFBUF, as a comparator sees it.
 struct Vrefbuf {
     /// The signals that are high while it is on, the bits of `Vrefbuff_sel`,
@@ -578,7 +689,7 @@ impl Vrefbuf {
         if traits.vrefbuf.is_empty() {
             return None;
         }
-        let start = StartUp::of(chip, "tstart_VREFBUF", cx);
+        let start = start_of(traits.vrefbuf_start, chip, cx);
         let volts = |&(select, symbol): &(usize, &str)| {
             (select, cx.voltages.get(symbol).expect("the chip has it").as_volts())
         };
@@ -604,9 +715,7 @@ impl Vrefbuf {
     /// Its voltage, and since when it is on with that.
     fn get(&self, cx: &BusCx) -> Result<(f64, Time), PeripheralFault> {
         if !self.is_on(cx) {
-            return undefined(
-                "a comparator on VREFBUF or a part of it, which the ADC's VREFBUFFERE has off",
-            );
+            return undefined("a comparator on VREFBUF or a part of it, which the ADC has off");
         }
         if self.vrefen.is_some_and(|net| cx.nets.level(net) != Level::High) {
             return undefined("a comparator on a part of VREFBUF with ADC_CCR's VREFEN clear");
@@ -645,6 +754,8 @@ struct Wiring {
     amplifiers: Option<[NetId; 3]>,
     /// The outputs of the DAC inside the chip, if it has one.
     dac: Option<[NetId; 2]>,
+    /// The signals of the bits that connect the inputs in [`Traits::analog2`].
+    analog2: Vec<((char, usize), NetId)>,
     /// This chip's propagation delays, by [`Traits::delay`].
     delay: [[Time; 2]; 2],
     /// The start-up times, by [`Traits::start`].
@@ -675,7 +786,10 @@ impl Wiring {
         let sensor = traits.sensor.map(|on| SensorInput::new(on, which, chip, cx));
         let delay = traits.delay.map(|delays| delays.map(|symbol| cx.time(symbol)));
         let start = traits.start.map(|symbol| StartUp::of(chip, symbol, cx));
-        let reference_start = StartUp::of(chip, traits.reference_start, cx);
+        let reference_start = start_of(traits.reference_start, chip, cx);
+        let analog2 = traits.analog2.iter().copied().flatten();
+        let analog2 =
+            analog2.map(|&(port, pin)| ((port, pin), cx.signal(&analog2_of(port, pin)))).collect();
         let mut crossing = || {
             let (net, against, volts) = resting(rails);
             cx.sim.nets_mut().crossing_add_movable(net, against, volts, Time::ZERO)
@@ -691,6 +805,7 @@ impl Wiring {
             sensor,
             amplifiers,
             dac,
+            analog2,
             delay,
             start,
             reference_start,
@@ -768,7 +883,9 @@ async fn behaviour(cx: Cx<Regs>) {
         let wiring = &regs.wiring;
         let buffer = wiring.vrefbuf.iter().flat_map(Vrefbuf::nets);
         let sensor = wiring.sensor.iter().flat_map(|sensor| [sensor.on, sensor.output]);
-        let buffer = buffer.chain(wiring.vrefint_on.map(|(net, _)| net)).chain(sensor).collect();
+        let analog2 = wiring.analog2.iter().map(|&(_, net)| net);
+        let vrefint = wiring.vrefint_on.map(|(net, _)| net);
+        let buffer = buffer.chain(vrefint).chain(sensor).chain(analog2).collect();
         (wiring.others.clone(), buffer, wiring.rails.vcc)
     });
     loop {
@@ -1057,6 +1174,47 @@ impl Regs {
         self.against(plus, minus, cx)
     }
 
+    /// The PY32F031's inputs: PY32F031 Reference Manual V0.6 sections 15.4.1
+    /// and 15.4.3.
+    fn f031_inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
+        if self.csr & HYST != 0 {
+            return refused("COMPx_CSR's HYST, whose voltage no document gives");
+        }
+        let (which, select) = self.window(cx)?;
+        let pins = F031_PLUS[which];
+        let plus = match ((select & F031_INPSEL) >> 8) as usize {
+            inpsel if inpsel < pins.len() => self.analog2_pad(pins[inpsel], cx)?,
+            inpsel if inpsel == pins.len() => {
+                self.wiring.amplifiers.expect("the chip has them as inputs")[which]
+            }
+            _ => return refused("the reserved input 111 of COMP2's INPSEL"),
+        };
+        match self.f031_minus() {
+            None => refused("a reserved input of COMPx_CSR's INMSEL"),
+            Some(Minus::Pin(pad)) => self.against(plus, Minus::Net(self.analog2_pad(pad, cx)?), cx),
+            Some(minus) => self.against(plus, minus, cx),
+        }
+    }
+
+    fn f031_minus(&self) -> Option<Minus> {
+        F031_MINUS[self.which][((self.csr & F031_INMSEL) >> 5) as usize]
+    }
+
+    /// The net of a pad that SYSCFG has to connect: PY32F031 Reference Manual
+    /// V0.6 section 15.3.2.
+    fn analog2_pad(&self, pad: (char, usize), cx: &BusCx) -> Result<NetId, PeripheralFault> {
+        let mut pads = self.wiring.analog2.iter();
+        let &(_, connected) = pads.find(|&&(other, _)| other == pad).expect("the pad has a bit");
+        if cx.nets.level(connected) != Level::High {
+            return undefined("a comparator on a pin whose bit in SYSCFG's Px_ANA2EN is clear");
+        }
+        let port = &cx.shared::<Shared>().inputs[&pad.0];
+        if port.analog >> pad.1 & 1 == 0 {
+            return undefined("a comparator on a pin that is not in analog mode");
+        }
+        Ok(port.pads[pad.1].net)
+    }
+
     /// The inputs of the PY32F07x's COMP3: PY32F07X Reference Manual V0.2
     /// section 18.4.5.
     fn comp3_inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
@@ -1160,6 +1318,16 @@ impl Regs {
             F040_E_VCSEL_VREFBUF => self.divided_vrefbuf(cx),
             F040_E_VCSEL_VREF1P2 => Ok((self.wiring.vrefint, None, None)),
             _ => undefined("a comparator on the divider with COMP1_CSR's COMP_VCSEL at 00"),
+        }
+    }
+
+    /// What the PY32F031's divider is on: PY32F031 Reference Manual V0.6
+    /// section 15.4.1.
+    fn f031_divided(&self, cx: &BusCx) -> Result<Divided, PeripheralFault> {
+        match self.common(cx) & (VCDIV_EN | VCSEL) {
+            VCDIV_EN => self.divided_vrefbuf(cx),
+            bits if bits & VCDIV_EN != 0 => self.divided_vcc(cx),
+            _ => undefined("a comparator on VREFCMP without COMP1_CSR's VCDIV_EN"),
         }
     }
 
@@ -1509,10 +1677,19 @@ impl Registers for Regs {
         if matches!(enabled.kernel, Kernel::Pclk { .. }) {
             return refused("Stop mode while a comparator that is on has PCLK, which stops");
         }
-        let needs_main = self.traits.needs_main_regulator && self.speed() == 0;
-        if needs_main && cx.shared::<Shared>().low_power_regulator {
+        if !cx.shared::<Shared>().low_power_regulator {
+            return Ok(false);
+        }
+        if self.traits.needs_main_regulator && self.speed() == 0 {
             return undefined(
                 "Stop mode on the low-power regulator with a comparator in high speed mode",
+            );
+        }
+        let on_divider = self.traits.vrefbuf_needs_main_regulator
+            && matches!(self.f031_minus(), Some(Minus::Divider));
+        if on_divider && self.common(cx) & VCSEL == 0 {
+            return undefined(
+                "Stop mode on the low-power regulator with a comparator on a part of VREFBUF",
             );
         }
         Ok(false)
