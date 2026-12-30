@@ -16,6 +16,7 @@ use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Rails, Thr
 use microsim_desc::PadDrivers;
 
 use crate::Shared;
+use crate::interface::Refused;
 
 /// The pins of a port have the numbers from this times the port's on.
 pub(crate) const PORT: usize = 32;
@@ -76,9 +77,25 @@ pub(crate) struct Pin {
     pub out: bool,
     /// What has the pin in place of the GPIO since the last reset.
     pub reserved: Option<&'static str>,
+    /// The level that a peripheral drives the pin to, in place of the GPIO.
+    output: Option<bool>,
+    /// How many peripherals have the pin as an input.
+    inputs: u8,
+}
+
+/// What a peripheral does with a pin that it takes from the GPIO. PIN_CNF still
+/// gives the pulls and the strength of the output.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Use {
+    Input,
+    /// Drive the pin, to a high level at first or not.
+    Output(bool),
 }
 
 impl Pin {
+    const RESET: Pin =
+        Pin { pad: None, cnf: RESET, out: false, reserved: None, output: None, inputs: 0 };
+
     /// The reserved values of PULL and SENSE.
     pub fn is_reserved_cnf(cnf: u32) -> bool {
         cnf & !BITS != 0 || cnf >> PULL & 3 == 2 || cnf >> SENSE & 3 == 1
@@ -98,6 +115,11 @@ impl Pin {
         }
     }
 
+    /// Put it back to how it is after reset.
+    pub fn reset(&mut self) {
+        *self = Pin { pad: self.pad, ..Pin::RESET };
+    }
+
     /// The net and the input that reads it, if the package has the pin.
     pub fn input(&self) -> Option<(NetId, InputId)> {
         self.pad.map(|pad| (pad.net, pad.input))
@@ -111,12 +133,14 @@ impl Pin {
             3 => Drive::PullUp,
             _ => Drive::HighZ,
         };
-        if self.cnf & DIR == 0 {
-            return [pull, Drive::HighZ];
-        }
+        let out = match self.output {
+            None if self.cnf & DIR == 0 || self.inputs != 0 => return [pull, Drive::HighZ],
+            None => self.out,
+            Some(level) => level,
+        };
         let drive = self.cnf >> DRIVE & 7;
         // S0S1, H0S1, S0H1, H0H1, D0S1, D0H1, S0D1 and H0D1.
-        let (level, strength) = if self.out {
+        let (level, strength) = if out {
             let strength = match drive {
                 0 | 1 | 4 => Strength::Standard,
                 2 | 3 | 5 => Strength::High,
@@ -161,9 +185,14 @@ impl Pads {
                 let high = sim.driver_add(net, drivers.of_kind(&name, "high_drive"));
                 Pad { net, input, standard, high }
             });
-            Pin { pad, cnf: RESET, out: false, reserved: None }
+            Pin { pad, ..Pin::RESET }
         };
         Pads((0..PINS).map(pin).collect())
+    }
+
+    /// The pin with the number `pin`, if the ports have it.
+    pub fn pin(&self, pin: usize) -> Option<&Pin> {
+        self.0.get(pin)
     }
 
     /// The pins of `port`.
@@ -186,4 +215,38 @@ pub(crate) fn pin_change(bus: &mut BusCx, pin: usize, change: impl FnOnce(&mut P
             bus.drive(driver, after);
         }
     }
+}
+
+/// Give `pin` to a peripheral that uses it as `uses` says.
+///
+/// "Only one peripheral can be assigned to drive a particular GPIO pin at a
+/// time. Failing to do so may result in unpredictable behavior" (section
+/// 6.34.8, and others). So a pin that is driven has no other user here.
+pub(crate) fn pin_take(bus: &mut BusCx, pin: usize, uses: Use) -> Result<(), Refused> {
+    let taken = bus.shared::<Shared>().pads.pin(pin);
+    let taken = taken.ok_or(Refused::Undefined("a pin that the ports do not have"))?;
+    if let Some(by) = taken.reserved {
+        return Err(Refused::Unmodelled(by));
+    }
+    if taken.output.is_some() || uses != Use::Input && taken.inputs != 0 {
+        return Err(Refused::Undefined("a pin that another peripheral uses"));
+    }
+    pin_change(bus, pin, |pin| match uses {
+        Use::Input => pin.inputs += 1,
+        Use::Output(level) => pin.output = Some(level),
+    });
+    Ok(())
+}
+
+/// Give `pin` back, which a peripheral took to use as `uses` says.
+pub(crate) fn pin_release(bus: &mut BusCx, pin: usize, uses: Use) {
+    pin_change(bus, pin, |pin| match uses {
+        Use::Input => pin.inputs -= 1,
+        Use::Output(_) => pin.output = None,
+    });
+}
+
+/// Drive `pin`, which a peripheral took as an output, to a high level or not.
+pub(crate) fn pin_output(bus: &mut BusCx, pin: usize, high: bool) {
+    pin_change(bus, pin, |pin| pin.output = Some(high));
 }

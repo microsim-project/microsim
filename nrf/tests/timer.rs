@@ -3,7 +3,7 @@
 use microsim_core::peripheral::Reset;
 use microsim_nrf::nrf52840::Standalone;
 
-use crate::chip::{Bus, idle, until};
+use crate::chip::{Bus, idle, skip, until};
 
 const TIMER0: u32 = 0x4000_8000;
 const TIMER3: u32 = 0x4001_A000;
@@ -98,7 +98,7 @@ fn each_capture_task_has_its_register() {
         until(&mut mcu, 1000);
         mcu.set(base + START, 1);
         for n in 0..channels as u32 {
-            mcu.run(64).unwrap();
+            skip(&mut mcu, 64);
             mcu.set(base + CAPTURE + 4 * n, 1);
         }
         let captured: Vec<_> = (0..channels as u32).map(|n| mcu.get(base + CC + 4 * n)).collect();
@@ -125,7 +125,7 @@ fn a_compare_event_requests_the_interrupt() {
         mcu.set(base + INTENSET, 1 << (16 + last));
         mcu.set(base + START, 1);
         assert!(!mcu.requested(irq));
-        mcu.run(128).unwrap();
+        skip(&mut mcu, 128);
         assert!(mcu.requested(irq));
     }
 }
@@ -251,7 +251,7 @@ fn a_counter_counts_the_count_tasks() {
         let mut mcu = started(&[(MODE, mode), (BITMODE, 1), (CC, 2)]);
         for n in 1..=2 {
             assert_eq!(mcu.get(TIMER0 + COMPARE), 0);
-            mcu.run(1000).unwrap();
+            skip(&mut mcu, 1000);
             mcu.set(TIMER0 + COUNT, 1);
             assert_eq!(counter(&mut mcu), n);
         }
@@ -353,9 +353,9 @@ fn a_reserved_value_of_a_timers_register_is_a_fault() {
 #[test]
 fn a_reset_stops_and_clears_the_timer() {
     let mut mcu = started(&[(PRESCALER, 0), (CC, 5)]);
-    mcu.run(100).unwrap();
+    skip(&mut mcu, 100);
     mcu.reset(Reset::Software).unwrap();
-    mcu.run(100).unwrap();
+    skip(&mut mcu, 100);
     assert_eq!(counter(&mut mcu), 0);
     assert_eq!([PRESCALER, CC, COMPARE].map(|register| mcu.get(TIMER0 + register)), [4, 0, 0]);
 }

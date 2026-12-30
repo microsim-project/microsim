@@ -37,6 +37,7 @@ use microsim_core::chip::oscillator::Unrecognised;
 use microsim_core::peripheral::task::{Cx, Registers as Behaviour};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::first;
+use microsim_core::sim::net::NetId;
 use microsim_core::{ComponentId, PeripheralFault};
 
 use crate::lfclk::LFCLK;
@@ -46,6 +47,9 @@ use crate::unmodelled::{Group, Registers};
 /// The signal that triggers a task, the one whose register is at the address in
 /// the first word of its data.
 pub(crate) const TASK: u32 = 1;
+
+/// The signal that tells the GPIOTE of a rising edge of a port's DETECT signal.
+pub(crate) const DETECT: u32 = 4;
 
 const EVENTS: u32 = 0x100;
 const SHORTS: u32 = 0x200;
@@ -105,6 +109,24 @@ pub(crate) trait Model: Clone + Send + 'static {
     fn event(&mut self, event: u32, io: &mut Io) {
         let _ = (event, io);
         unreachable!("only the PPI is told of events");
+    }
+
+    /// The DETECT signal of a port has risen. Only the GPIOTE hears of it.
+    fn detected(&mut self, io: &mut Io) {
+        let _ = io;
+        unreachable!("only the GPIOTE is told of the DETECT signal");
+    }
+
+    /// The nets that the model waits for.
+    fn nets(&self, bus: &BusCx) -> Vec<NetId> {
+        let _ = bus;
+        Vec::new()
+    }
+
+    /// One of the nets may have changed, or a register was written.
+    fn wake(&mut self, io: &mut Io) -> Result<(), Refused> {
+        let _ = io;
+        Ok(())
     }
 
     /// The cycle at which the model does something by itself next.
@@ -465,6 +487,10 @@ impl<M: Model> Behaviour for Block<M> {
                 model.event(address, io);
                 Ok(())
             }),
+            DETECT => self.run(bus, |model, io| {
+                model.detected(io);
+                Ok(())
+            }),
             // Its function runs again and sees it.
             LFCLK => Ok(()),
             number => unreachable!("no peripheral is told of {number}"),
@@ -478,16 +504,15 @@ impl<M: Model> Behaviour for Block<M> {
     }
 }
 
-/// Have the model of a peripheral do what is due, when it is.
+/// Have the model of a peripheral do what is due, when it is, and see its nets
+/// change.
 pub(crate) async fn run<M: Model>(cx: Cx<Block<M>>) {
     loop {
-        let next = cx.access(|block, bus| {
-            block.drive(bus, |_, _| Ok(()));
-            block.next(bus)
+        let (next, nets) = cx.access(|block, bus| {
+            block.drive(bus, M::wake);
+            (block.next(bus), block.model.nets(bus))
         });
-        match next {
-            Some(cycle) => drop(first([cx.until(cycle), cx.written()]).await),
-            None => cx.written().await,
-        }
+        let waits = nets.into_iter().map(|net| cx.changed(net));
+        first(waits.chain(next.map(|cycle| cx.until(cycle))).chain([cx.written()])).await;
     }
 }

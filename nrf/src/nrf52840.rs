@@ -10,10 +10,11 @@
 //! zero after power-on.
 //!
 //! Of the peripherals, the CLOCK, the POWER, the NVMC, the UICR, the FICR, the
-//! GPIO, the TIMERs, the RTCs, the PPI, the EGUs and the FPU's interrupt have a
-//! model, whose modules list what they leave out. The others are on the bus
-//! without one: touching a register stops the run with a fault that names it.
-//! The external flash that the QSPI maps at 0x1200_0000 is not there at all.
+//! GPIO, the GPIOTE, the TIMERs, the RTCs, the PPI, the EGUs and the FPU's
+//! interrupt have a model, whose modules list what they leave out. The others
+//! are on the bus without one: touching a register stops the run with a fault
+//! that names it. The external flash that the QSPI maps at 0x1200_0000 is not
+//! there at all.
 //!
 //! Firmware can bring contents for the UICR. The FICR has what production
 //! writes, some of which a test can choose with [`Config::ficr`].
@@ -52,7 +53,8 @@ use crate::clock_power::ClockPower;
 use crate::egu::Egu;
 use crate::ficr::{self, Ficr};
 use crate::fpu::Fpu;
-use crate::gpio::{self, Gpio};
+use crate::gpio::Gpio;
+use crate::gpiote::Gpiote;
 use crate::interface::{self, Block};
 use crate::lfclk::Lfclk;
 use crate::nvmc::{self, Area, Nvmc};
@@ -376,6 +378,12 @@ impl Parts<'_> {
         Ok(Pins { input: self.net(input)?, output: self.net(output)?, ground: self.ground })
     }
 
+    /// The address of the GPIOTE.
+    fn gpiote(&self) -> Result<u32, String> {
+        let gpiote = self.chip.peripherals.iter().find(|peripheral| peripheral.kind == "gpiote");
+        gpiote.and_then(|gpiote| gpiote.base).ok_or_else(|| "it has no GPIOTE".into())
+    }
+
     /// Where the UICR is, and its size: up to its last register.
     fn uicr(&self) -> Result<Area, String> {
         let uicr = self.chip.peripherals.iter().find(|peripheral| peripheral.kind == "uicr");
@@ -423,8 +431,12 @@ impl Parts<'_> {
             ["gpio"] => {
                 // P1's registers follow P0's.
                 let port = usize::from(!name.starts_with("P0"));
-                let gpio = Block::new(group, self.ppi, Gpio::new(port));
-                builder.peripheral(&name, first, last, Async::new(gpio, gpio::run));
+                let gpio = Block::new(group, self.ppi, Gpio::new(port, self.gpiote()?));
+                builder.peripheral(&name, first, last, Async::new(gpio, interface::run));
+            }
+            ["gpiote"] => {
+                let gpiote = Block::new(group, self.ppi, Gpiote::new());
+                builder.peripheral(&name, first, last, Async::new(gpiote, interface::run));
             }
             ["timer"] => {
                 let timer = Block::new(group, self.ppi, Timer::new(group.compares()));

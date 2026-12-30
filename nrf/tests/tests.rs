@@ -5,6 +5,7 @@ mod chip;
 mod clock;
 mod ficr;
 mod gpio;
+mod gpiote;
 mod interface;
 mod nrf52840;
 mod nrf52840_description;

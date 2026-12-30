@@ -22,13 +22,12 @@
 use std::ops::Bound;
 
 use microsim_core::Finding;
-use microsim_core::peripheral::task::Cx;
-use microsim_core::peripheral::{BusCx, Reset};
-use microsim_core::sim::net::Level;
-use microsim_core::sim::{Time, first};
+use microsim_core::peripheral::{BusCx, Reset, Signal};
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{Level, NetId};
 
 use crate::Shared;
-use crate::interface::{Block, Io, Model, Refused};
+use crate::interface::{DETECT, Io, Model, Refused};
 use crate::pads::{self, PORT, Pin, pin_change};
 
 const OUT: u32 = 0x504;
@@ -40,6 +39,8 @@ const DIRSET: u32 = 0x518;
 const DIRCLR: u32 = 0x51C;
 const LATCH: u32 = 0x520;
 const DETECTMODE: u32 = 0x524;
+/// DETECTMODE: the DETECT signal is LDETECT.
+const LDETECT: u32 = 1;
 const PIN_CNF: u32 = 0x700;
 const PIN_CNF_END: u32 = PIN_CNF + 4 * PORT as u32;
 
@@ -47,6 +48,8 @@ const PIN_CNF_END: u32 = PIN_CNF + 4 * PORT as u32;
 pub(crate) struct Gpio {
     /// 0 for P0, 1 for P1.
     port: usize,
+    /// The address of the GPIOTE, which hears of DETECT.
+    gpiote: u32,
     latch: u32,
     detectmode: u32,
     /// The pins whose DETECT signal is high.
@@ -56,8 +59,8 @@ pub(crate) struct Gpio {
 }
 
 impl Gpio {
-    pub fn new(port: usize) -> Gpio {
-        Gpio { port, latch: 0, detectmode: 0, detect: 0, seen: Time::ZERO }
+    pub fn new(port: usize, gpiote: u32) -> Gpio {
+        Gpio { port, gpiote, latch: 0, detectmode: 0, detect: 0, seen: Time::ZERO }
     }
 
     fn pins<'a>(&self, bus: &'a BusCx) -> &'a [Pin] {
@@ -129,11 +132,17 @@ impl Gpio {
         value
     }
 
+    /// Tell the GPIOTE of a rising edge of the DETECT signal.
+    fn detect_tell(&self, bus: &mut BusCx) {
+        bus.peripheral_signal(self.gpiote, Signal { number: DETECT, data: [self.gpiote, 0] });
+    }
+
     /// Look at the levels of the pins that are sensed since the last time.
     fn sense(&mut self, bus: &mut BusCx) {
         let now = bus.time();
         let mut findings = Vec::new();
         let mut met = 0;
+        let before = [self.detect, self.latch];
         self.detect = 0;
         for (n, pin) in self.pins(bus).iter().enumerate() {
             let (Some(level), Some((net, input))) = (pin.sensed(), pin.input()) else { continue };
@@ -152,6 +161,12 @@ impl Gpio {
         findings.into_iter().for_each(|finding| bus.report(finding));
         self.latch |= met | self.detect;
         self.seen = now;
+        // The DETECT signal, or LDETECT in its place, has risen.
+        let after = [met | self.detect, self.latch];
+        let signal = self.detectmode as usize;
+        if before[signal] == 0 && after[signal] != 0 {
+            self.detect_tell(bus);
+        }
     }
 }
 
@@ -193,11 +208,24 @@ impl Model for Gpio {
             LATCH => {
                 self.sense(bus);
                 self.latch = self.latch & !value | self.detect;
+                // "If one or more bits in the LATCH register are 1 after the
+                // CPU has performed a clear operation on the LATCH register, a
+                // rising edge will be generated on the LDETECT signal."
+                if self.detectmode == LDETECT && value != 0 && self.latch != 0 {
+                    self.detect_tell(bus);
+                }
             }
             DETECTMODE if value > 1 => {
                 return Err(Refused::Undefined("a reserved value of DETECTMODE"));
             }
-            DETECTMODE => self.detectmode = value,
+            DETECTMODE => {
+                self.sense(bus);
+                let was_low = [self.detect, self.latch][self.detectmode as usize] == 0;
+                self.detectmode = value;
+                if was_low && [self.detect, self.latch][value as usize] != 0 {
+                    self.detect_tell(bus);
+                }
+            }
             PIN_CNF..PIN_CNF_END => {
                 let n = (offset - PIN_CNF) as usize / 4;
                 if n >= self.pins(bus).len() {
@@ -212,29 +240,22 @@ impl Model for Gpio {
         Ok(())
     }
 
+    fn nets(&self, bus: &BusCx) -> Vec<NetId> {
+        let sensed = self.pins(bus).iter().filter(|pin| pin.sensed().is_some());
+        sensed.filter_map(|pin| Some(pin.input()?.0)).collect()
+    }
+
+    fn wake(&mut self, io: &mut Io) -> Result<(), Refused> {
+        self.sense(io.bus);
+        Ok(())
+    }
+
     /// Table of section 5.3.6.8: every reset resets the GPIO, but a wake-up
     /// from System OFF.
     fn reset(&mut self, initial: &Self, _: Reset, bus: &mut BusCx) {
         self.clone_from(initial);
         for n in 0..self.pins(bus).len() {
-            pin_change(bus, self.port * PORT + n, |pin| {
-                (pin.cnf, pin.out, pin.reserved) = (pads::RESET, false, None);
-            });
+            pin_change(bus, self.port * PORT + n, Pin::reset);
         }
-    }
-}
-
-/// Sense the pins as their levels change.
-pub(crate) async fn run(cx: Cx<Block<Gpio>>) {
-    loop {
-        let nets: Vec<_> = cx.access(|block, bus| {
-            block.drive(bus, |port, io| {
-                port.sense(io.bus);
-                Ok(())
-            });
-            let sensed = block.model.pins(bus).iter().filter(|pin| pin.sensed().is_some());
-            sensed.filter_map(|pin| Some(pin.input()?.0)).collect()
-        });
-        first(nets.into_iter().map(|net| cx.changed(net)).chain([cx.written()])).await;
     }
 }

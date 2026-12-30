@@ -94,10 +94,16 @@ pub fn until(mcu: &mut Standalone, cycle: u64) {
     assert_eq!(mcu.cycles(), cycle);
 }
 
-/// Run until `time` from now.
+/// Let `cycles` pass, also if the chip has nothing to do.
+pub fn skip(mcu: &mut Standalone, cycles: u64) {
+    let end = mcu.time_of_cycle(mcu.cycles() + cycles);
+    mcu.advance_to(end).unwrap();
+}
+
+/// Let `time` pass, also if the chip has nothing to do.
 pub fn wait(mcu: &mut Standalone, time: Time) {
     let end = mcu.now() + time;
-    mcu.run_until(end).unwrap();
+    mcu.advance_to(end).unwrap();
 }
 
 /// A test bench's driver on `pad`, which leaves it alone at first.

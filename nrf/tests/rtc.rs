@@ -5,7 +5,7 @@ use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
 use microsim_nrf::nrf52840::Standalone;
 
-use crate::chip::{Bus, crystal_place, idle, run, until, word};
+use crate::chip::{Bus, crystal_place, idle, run, skip, until, word};
 
 const RTC0: u32 = 0x4000_B000;
 const RTCS: [(u32, u32, u32); 3] = [(RTC0, 11, 3), (0x4001_1000, 17, 4), (0x4002_4000, 36, 4)];
@@ -342,11 +342,11 @@ fn the_counter_stops_with_the_lfclk() {
     until(&mut mcu, rising(3) + 1);
     mcu.set(LFCLKSTOP, 1);
     mcu.set(RTC0 + TICK, 0);
-    mcu.run(10_000).unwrap();
+    skip(&mut mcu, 10_000);
     assert_eq!(mcu.get(RTC0 + TICK), 0);
     mcu.set(LFCLKSTART, 1);
     assert_eq!(mcu.get(RTC0 + COUNTER), 3);
-    mcu.run(1954).unwrap();
+    skip(&mut mcu, 1954);
     assert_eq!(mcu.get(RTC0 + COUNTER), 4);
 }
 
@@ -443,10 +443,10 @@ fn a_reset_stops_and_clears_the_rtc() {
     let mut mcu = started(&[(PRESCALER, 1), (CC, 7), (EVTENSET, TICK_BIT)]);
     until(&mut mcu, rising(8));
     mcu.reset(Reset::Software).unwrap();
-    mcu.run(16).unwrap();
+    skip(&mut mcu, 16);
     mcu.set(LFCLKSRC, 2);
     mcu.set(LFCLKSTART, 1);
-    mcu.run(10_000).unwrap();
+    skip(&mut mcu, 10_000);
     for register in [COUNTER, PRESCALER, CC, EVTEN, TICK] {
         assert_eq!(mcu.get(RTC0 + register), 0, "{register:#x}");
     }

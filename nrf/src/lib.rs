@@ -9,6 +9,7 @@ mod egu;
 mod ficr;
 mod fpu;
 mod gpio;
+mod gpiote;
 mod interface;
 mod lfclk;
 pub mod nrf52840;
