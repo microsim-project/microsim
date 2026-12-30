@@ -11,9 +11,7 @@
 use microsim_core::peripheral::{BusCx, Signal};
 
 use crate::Shared;
-
-/// The signal that tells a peripheral that the clock was started or stopped.
-pub(crate) const LFCLK: u32 = 3;
+use crate::interface::WAKE;
 
 /// A period has 15625/8 cycles of the 64 MHz clock.
 const PERIOD: u64 = 15625;
@@ -69,7 +67,7 @@ pub(crate) fn lfclk_set(bus: &mut BusCx, from: Option<u64>) {
     let lfclk = &mut bus.shared_mut::<Shared>().lfclk;
     lfclk.set(from, now);
     for user in lfclk.users.clone() {
-        bus.peripheral_signal(user, Signal { number: LFCLK, data: [user, 0] });
+        bus.peripheral_signal(user, Signal { number: WAKE, data: [user, 0] });
     }
 }
 

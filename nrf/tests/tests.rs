@@ -15,3 +15,4 @@ mod ppi;
 mod reset;
 mod rtc;
 mod timer;
+mod uarte;

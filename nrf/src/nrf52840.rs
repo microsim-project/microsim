@@ -10,11 +10,11 @@
 //! zero after power-on.
 //!
 //! Of the peripherals, the CLOCK, the POWER, the NVMC, the UICR, the FICR, the
-//! GPIO, the GPIOTE, the TIMERs, the RTCs, the PPI, the EGUs and the FPU's
-//! interrupt have a model, whose modules list what they leave out. The others
-//! are on the bus without one: touching a register stops the run with a fault
-//! that names it. The external flash that the QSPI maps at 0x1200_0000 is not
-//! there at all.
+//! GPIO, the GPIOTE, the TIMERs, the RTCs, the UART, the UARTEs, the PPI, the
+//! EGUs and the FPU's interrupt have a model, whose modules list what they
+//! leave out. The others are on the bus without one: touching a register stops
+//! the run with a fault that names it. The external flash that the QSPI maps at
+//! 0x1200_0000 is not there at all.
 //!
 //! Firmware can bring contents for the UICR. The FICR has what production
 //! writes, some of which a test can choose with [`Config::ficr`].
@@ -62,6 +62,7 @@ use crate::pads::{self, Pads};
 use crate::ppi::{self, Ppi};
 use crate::rtc::Rtc;
 use crate::timer::Timer;
+use crate::uarte::{self, Uarte};
 use crate::unmodelled::{Group, Unmodelled, groups};
 use crate::{Shared, reset};
 
@@ -345,8 +346,8 @@ impl Config {
             lfclk: Lfclk::default(),
             pads: Pads::new(sim, rails, &pads, &thresholds, &drivers),
         };
-        let flash = (flash, flash_size);
-        let mut parts = Parts { chip, ppi, pads, ground: rails.gnd, flash, ficr, shared };
+        let (flash, ram) = ((flash, flash_size), (ram, ram_size));
+        let mut parts = Parts { chip, ppi, pads, ground: rails.gnd, flash, ram, ficr, shared };
         for group in groups(&chip.peripherals) {
             parts.peripheral_add(&mut builder, &group).map_err(refused)?;
         }
@@ -364,6 +365,7 @@ struct Parts<'a> {
     pads: BTreeMap<&'a str, NetId>,
     ground: NetId,
     flash: Area,
+    ram: Area,
     /// What the FICR holds.
     ficr: ficr::Contents,
     shared: Shared,
@@ -437,6 +439,11 @@ impl Parts<'_> {
             ["gpiote"] => {
                 let gpiote = Block::new(group, self.ppi, Gpiote::new());
                 builder.peripheral(&name, first, last, Async::new(gpiote, interface::run));
+            }
+            ["uarte"] | ["uart", "uarte"] => {
+                let uarte = Uarte::new(self.ram, group.kinds().len() == 2);
+                let uarte = Block::new(group, self.ppi, uarte);
+                builder.peripheral(&name, first, last, Async::new(uarte, uarte::run));
             }
             ["timer"] => {
                 let timer = Block::new(group, self.ppi, Timer::new(group.compares()));

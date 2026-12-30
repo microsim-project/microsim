@@ -40,13 +40,16 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::NetId;
 use microsim_core::{ComponentId, PeripheralFault};
 
-use crate::lfclk::LFCLK;
 use crate::ppi::{EVENT, event_tell};
 use crate::unmodelled::{Group, Registers};
 
 /// The signal that triggers a task, the one whose register is at the address in
 /// the first word of its data.
 pub(crate) const TASK: u32 = 1;
+
+/// The signal that has a peripheral's function look at its registers, and at
+/// what the peripherals share, once more.
+pub(crate) const WAKE: u32 = 3;
 
 /// The signal that tells the GPIOTE of a rising edge of a port's DETECT signal.
 pub(crate) const DETECT: u32 = 4;
@@ -92,6 +95,12 @@ pub(crate) type Short = (u32, u32, u32);
 /// events too. It only sees the registers that are not the interface's.
 pub(crate) trait Model: Clone + Send + 'static {
     const SHORTS: &'static [Short] = &[];
+
+    /// The bits of the shortcuts that this one of its kind has, of those whose
+    /// events it has.
+    fn shortcuts(&self) -> u32 {
+        u32::MAX
+    }
 
     /// The events that the model never generates. Whoever waits for one gets a
     /// fault: reading its register, enabling its interrupt, and connecting it
@@ -278,6 +287,7 @@ impl<M: Model> Block<M> {
         let events = events.fold(0, |bits, n| bits | 1 << n);
         let shortcuts = M::SHORTS.iter().filter(|(_, event, _)| registers.name(*event).is_some());
         let shortcuts = shortcuts.fold(0, |bits, &(short, ..)| bits | 1 << short);
+        let shortcuts = shortcuts & model.shortcuts();
         let silent = M::silent().iter().fold(0, |bits, event| bits | event_bit(*event));
         let interface = Interface {
             silent,
@@ -312,6 +322,9 @@ impl<M: Model> Block<M> {
         let result = act(&mut self.model, &mut io)?;
         while let Some(task) = io.interface.triggered.pop_front() {
             self.model.task(task, &mut io)?;
+            // The peripheral's function sees to what the task began.
+            let base = io.interface.registers.base;
+            io.bus.peripheral_signal(base, Signal { number: WAKE, data: [base, 0] });
         }
         self.request(bus);
         Ok(result)
@@ -491,8 +504,7 @@ impl<M: Model> Behaviour for Block<M> {
                 model.detected(io);
                 Ok(())
             }),
-            // Its function runs again and sees it.
-            LFCLK => Ok(()),
+            WAKE => Ok(()),
             number => unreachable!("no peripheral is told of {number}"),
         };
         done.map_err(|refused| self.fault(address, refused))

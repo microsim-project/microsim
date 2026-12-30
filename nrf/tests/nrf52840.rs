@@ -61,8 +61,8 @@ fn the_core_runs_at_64_mhz() {
     assert_eq!(mcu.chip.clock().hz(), 64_000_000);
 }
 
-/// Section 4.2.4: UART0 and UARTE0 share ID 2 and its addresses. Their register
-/// PSEL.TXD is at 0x50C (sections 6.33.10 and 6.34.9).
+/// Section 4.2.4: SPI0, SPIM0, SPIS0, TWI0, TWIM0 and TWIS0 share ID 3 and its
+/// addresses. Their register ENABLE is at 0x500.
 #[test]
 fn touching_a_peripheral_names_it_and_the_register() {
     let (_, stop) = run(thumb_asm!(
@@ -72,14 +72,17 @@ fn touching_a_peripheral_names_it_and_the_register() {
             .word 0x20040000, main
             .thumb_func
         main:
-            ldr r0, =0x4000250C
-            movs r1, #6
+            ldr r0, =0x40003500
+            movs r1, #7
             str r1, [r0]
             b .
         "
     ));
     let text = stop.unwrap_err().to_string();
-    assert!(text.contains("UART0/UARTE0: PSEL_TXD is not modelled yet"), "{text}");
+    assert!(
+        text.contains("SPI0/SPIM0/SPIS0/TWI0/TWIM0/TWIS0: ENABLE is not modelled yet"),
+        "{text}"
+    );
 }
 
 /// Section 4.1.1: "The floating point unit (FPU) may generate exceptions when

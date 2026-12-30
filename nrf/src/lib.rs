@@ -20,6 +20,7 @@ mod ppi;
 mod reset;
 mod rtc;
 mod timer;
+mod uarte;
 mod unmodelled;
 
 use microsim_desc::{Chip, Error};
