@@ -431,6 +431,36 @@ fn a_dma_burst_reaches_the_registers_from_dba_on() {
     assert_eq!((b.read(0x48), b.read(0x4C)), (11, 22));
 }
 
+/// RM section 11.3.5.5: a bulk transfer moves a block and acknowledges it once.
+/// Puya's example TIM1_DMABurst_twice has a timer burst for each update that
+/// way: "each burst updates three registers".
+#[test]
+fn each_update_moves_a_burst_as_a_bulk_transfer() {
+    let mut b = chip(TIM1_BASE);
+    b.set(0x3DC, 1 << 8 | 18);
+    for (index, value) in (0..).zip([11, 22, 33, 44, 55, 66]) {
+        b.mcu.write(0x2000_0100 + 4 * index, Size::Word, value).unwrap();
+    }
+    // Words, MNORLD, MINC, TRANST, CIRC and DIR.
+    let ccr = 1 << 21 | 0b10 << 14 | 0b10 << 12 | 1 << 10 | 0b111 << 5;
+    for (at, value) in [
+        (SYSCFG + 8, 0x3F_3F19),
+        (0x4002_0010, TIM1_BASE + 0x3E0),
+        (0x4002_0014, 0x2000_0100),
+        (0x4002_000C, 2),
+        (0x4002_0018, 3), // DMA_CNBTR1
+        (0x4002_0008, ccr),
+        (0x4002_0008, ccr | 1),
+    ] {
+        b.mcu.write(at, Size::Word, value).unwrap();
+    }
+    b.set(reg::DIER, UDE);
+    for (at, values) in [(1_000, (11, 22)), (2_000, (33, 44)), (3_000, (55, 66))] {
+        b.at(at).set(reg::EGR, UG).at(at + 200);
+        assert_eq!((b.read(0x48), b.read(0x4C)), values);
+    }
+}
+
 /// RM sections 17.4.1 and 18.4.1, OPM: the counter stops at the next update
 /// event. Sections 19.4.1 and 20.3.1 have none.
 #[test]
