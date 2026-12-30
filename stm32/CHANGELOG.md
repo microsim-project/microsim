@@ -112,6 +112,9 @@ What changes for users of `microsim-stm32`.
   HSI16 or MSIK, as controllers and as targets, and so do the I2Cs with WUPEN,
   with I2C3 in Stop 2. Triggers start their transfers there, and the DMAs serve
   them.
+- STM32U545: the IWDG's early interrupt has EXTI's line 25, which wakes the
+  chip from Stop 0 to Stop 2, and Stop mode takes an LSI or LSE that is still to
+  get ready with its interrupt enabled.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
   20.8 µs after PLLON, no longer with PLLRDY. PWR takes half-words and bytes,

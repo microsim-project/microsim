@@ -177,7 +177,7 @@ fn an_lptim_requests_a_dma_in_stop_mode() {
 }
 
 /// Have GPDMA1's channel 0 copy `word` from the SRAM to `to` as PA0 rises.
-fn gpdma_on_pa0(b: &mut Bench, word: u32, to: u32) {
+pub(super) fn gpdma_on_pa0(b: &mut Bench, word: u32, to: u32) {
     b.dmas().set(EXTI_IMR1, 0).set(SRAM1, word);
     b.channel(GPDMA1, [SRAM1, to, 4], 0b10 | 0b10 << 16, ON_PA0);
 }

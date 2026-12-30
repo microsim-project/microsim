@@ -8,13 +8,13 @@
 //! they are, but in Stop 3. RCC stops the other oscillators: see
 //! [`crate::rcc::u5`]. PWR_SR's STOPF is set, and the booster is off.
 //!
-//! From Stop 0 to Stop 2, an interrupt from a line of EXTI, the RTC, an LPTIM,
-//! or a U(S)ART, an SPI or an I2C that works there wakes the chip, and so does
-//! an event of a line if WFE entered the mode. HCLK runs again, and the core
-//! with it, the wake-up time after that. The datasheet has the time for MSIS at
-//! 24 MHz and at 1 MHz, and for the HSI16. The model takes a part of it for
-//! cycles of MSIS, which a line through both gives, and so has the time for its
-//! other ranges.
+//! From Stop 0 to Stop 2, an interrupt from a line of EXTI, which the IWDG's
+//! early interrupt has too, from the RTC, an LPTIM, or a U(S)ART, an SPI or an
+//! I2C that works there wakes the chip, and so does an event of a line if WFE
+//! entered the mode. HCLK runs again, and the core with it, the wake-up time
+//! after that. The datasheet has the time for MSIS at 24 MHz and at 1 MHz, and
+//! for the HSI16. The model takes a part of it for cycles of MSIS, which a line
+//! through both gives, and so has the time for its other ranges.
 //!
 //! From Stop 2 and Stop 3, the chip wakes in voltage range 4 (sections 10.7.8
 //! and 10.7.9), whatever range it was in.

@@ -1099,13 +1099,17 @@ impl Rcc {
 
     /// Set the flags of the clocks that have become ready since their enable
     /// was set, and have the chip poll RCC when the next will.
+    ///
+    /// RM0456 rev 7 table 118: none of the interrupts has the chip leave Stop
+    /// mode. The flag of an LSI or LSE that gets ready there rises as RCC
+    /// wakes.
     fn flags_update(&mut self, cx: &mut BusCx) {
         let now = cx.clock.time_of_edge(cx.cycle);
         let mut next: Option<Time> = None;
         for (index, flag) in FLAGS.into_iter().enumerate() {
             let Some(at) = self.ready_at(flag, cx.shared::<Shared>()) else { continue };
             let enabled = self.cier & flag != 0 && at > self.enabled_at[index];
-            if !enabled || self.flagged[index] == Some(at) {
+            if !enabled || self.is_stopped || self.flagged[index] == Some(at) {
                 continue;
             }
             if at <= now {
@@ -1159,16 +1163,6 @@ impl Rcc {
         }
         self.mco_stop_check()?;
         let now = cx.clock.time_of_edge(cx.cycle);
-        let shared = cx.shared::<Shared>();
-        let is_awaited = |flag: u32| {
-            self.cier & flag != 0 && self.ready_at(flag, shared).is_some_and(|at| at > now)
-        };
-        if is_awaited(LSIRDYF) || is_awaited(LSERDYF) {
-            return refused(
-                "Stop mode before the LSI or the LSE is ready with its interrupt enabled in \
-                 RCC_CIER",
-            );
-        }
         let off = MSISON | MSIKON | HSION | HSI48ON | SHSION | HSEON | PLLS_ON;
         let (starts, sws) = self.backup();
         let cr = self.tree.cr & !off | starts;

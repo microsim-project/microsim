@@ -59,9 +59,10 @@ const TIM2EN: u32 = 1 << 0;
 const USART1EN: u32 = 1 << 14;
 const RTCAPBEN: u32 = 1 << 21;
 
-/// The vectors EXTI0 and RTC, table 186.
+/// The vectors EXTI0, RTC and RCC, table 186.
 const EXTI0_IRQ: u32 = 1 << 11;
 const RTC_IRQ: u32 = 1 << 2;
+const RCC_IRQ: u32 = 1 << 9;
 
 /// What the firmware reads from the SRAM: whether to go into deep sleep, and
 /// the interrupts to enable before.
@@ -844,7 +845,7 @@ fn a_mode_that_pwr_does_not_model_is_refused() {
 /// RM0456 rev 7 sections 10.7.2 and 75.12.2, and tables 102 and 625.
 #[test]
 fn a_peripheral_at_work_refuses_stop_mode() {
-    let cases: [(u32, Prepare, &str, &'static str); 5] = [
+    let cases: [(u32, Prepare, &str, &'static str); 4] = [
         (
             0,
             |b| {
@@ -873,15 +874,6 @@ fn a_peripheral_at_work_refuses_stop_mode() {
             },
             "IWDG",
             "Stop, Standby or Shutdown mode while IWDG_SR shows an update under way",
-        ),
-        (
-            0,
-            |b| {
-                b.set(IWDG, 0xCCCC).set(IWDG, 0x5555).set(IWDG + 0x14, 1 << 15 | 0x100);
-                b.after(Time::from_ms(1));
-            },
-            "IWDG",
-            "Stop mode with the IWDG's early interrupt on (IWDG_EWCR EWIE)",
         ),
         (
             0,
@@ -1007,26 +999,23 @@ fn an_spi_or_an_i2c_without_its_kernel_clock_refuses_writes() {
     }
 }
 
-/// Stop mode before the LSI or the LSE is ready, with its interrupt enabled, is
-/// refused: it does not wake the chip, and the flag has to rise there.
+/// The interrupt of the LSI or the LSE getting ready does not wake the chip.
+/// It is there once the chip has woken.
 ///
-/// RM0456 rev 7 table 118.
+/// RM0456 rev 7 table 118. The LSI's start-up takes 230 µs (DS14216 rev 5 table
+/// 86).
 #[test]
-fn a_clock_ready_interrupt_to_come_in_stop_mode_is_refused() {
-    let mut b = bench();
-    b.set(PWR + pwr::DBPR, 1).set(RCC + rcc::CIER, 1).set(RCC + rcc::BDCR, 1 << 26);
-    let what =
-        "Stop mode before the LSI or the LSE is ready with its interrupt enabled in RCC_CIER";
-    assert_eq!(b.sleep(0), refusal(what));
-    // The LSE, by LSERDYIE.
-    let mut b = bench();
-    crystal_place(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
-    b.set(PWR + pwr::DBPR, 1).set(RCC + rcc::CIER, 2).set(RCC + rcc::BDCR, 1);
-    assert_eq!(b.sleep(0), refusal(what));
-    // The LSI's start-up takes 230 µs (DS14216 rev 5 table 86).
-    let mut b = bench();
-    b.set(PWR + pwr::DBPR, 1).set(RCC + rcc::CIER, 1).set(RCC + rcc::BDCR, 1 << 26);
-    b.after(Time::from_us(300)).stop(0);
+fn a_clock_getting_ready_in_stop_mode_leaves_the_chip_asleep() {
+    for (flag, on) in [(1, 1 << 26), (2, 1)] {
+        let mut b = bench();
+        crystal_place(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
+        b.set(PWR + pwr::DBPR, 1).set(RCC + rcc::CIER, flag).modify(ISER, 0, RCC_IRQ);
+        b.set(RCC + rcc::BDCR, on).stop(0).after(Time::from_ms(5));
+        assert!(b.stopped(), "flag {flag}");
+        b.press();
+        assert_eq!(b.read(RCC + rcc::CIFR), flag);
+        assert!(b.mcu.chip.io.interrupts(b.mcu.cycles()).low() & u64::from(RCC_IRQ) != 0);
+    }
 }
 
 /// An LPTIM, by its base, its number, its interrupt from 64 on, and the enable
@@ -1474,5 +1463,6 @@ fn stop_mode_stops_the_clocks_to_capture() {
 
 mod dma;
 mod i2c;
+mod iwdg;
 mod serial;
 mod spi;

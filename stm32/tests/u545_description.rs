@@ -148,7 +148,7 @@ const DIFFERENCES: &[&str] = &[
     // Table 189: the comparator is EXTI line 17. Table 186: vector 95 is the
     // FPU's, which SYSCFG masks, and 132 and 133 the GPU2D's, which the chip
     // does not have (table 6).
-    "EXTI: interrupts [1, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 72, 125], SVD [1, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 95, 125, 132, 133]",
+    "EXTI: interrupts [1, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 72, 125], SVD [1, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 95, 125, 132, 133]",
     // Table 186. The SVD gives FDCAN1's vectors to its RAM.
     "FDCAN1: interrupts [39, 40], SVD []",
     // Table 186: vector 7 is FLASH_S.

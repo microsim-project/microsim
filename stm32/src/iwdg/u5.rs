@@ -25,7 +25,9 @@
 //! (section 61.4.4).
 //!
 //! With EWIE set, the step to EWIT - 1 sets EWIF, which requests the interrupt
-//! until EWIC clears it (section 61.6).
+//! until EWIC clears it (section 61.6). It is an edge on EXTI's line 25 too,
+//! which is what wakes the chip from Stop mode: without that line, the request
+//! waits there, as it comes "When the APB clock is available".
 // TODO: measure on hardware: whether EWIF is set without EWIE, and whether it is
 // set again after EWIC while the counter is still below EWIT. The model does
 // neither.
@@ -42,8 +44,8 @@
 //! - what [`super`] refuses too: writing a value before the watchdog runs or
 //!   while its update is under way, and byte accesses.
 //!
-//! - Stop mode with EWIE set, whose interrupt wakes the chip through EXTI's
-//!   line 25
+//! - Stop 3 mode with EWIE set, which EXTI cannot wake the chip from (section
+//!   10.7.9), and the early interrupt can by WKUP5 only
 //! - Stop, Standby and Shutdown mode while an update is under way
 //!
 //! In Stop and Standby mode, the counter goes on. The options IWDG_STOP and
@@ -56,11 +58,16 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Time, first};
 
 use super::{FULL, PVU, RELOAD, RVU, START, UNLOCK, WVU, reg};
 use crate::oscillator::Requester;
+use crate::pwr::u5::stop::hclk_of;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+
+/// The signal of the early interrupt, `iwdg_wkup` in RM0456 rev 7 section 61.6.
+pub const EARLY: &str = "IWDG_WKUP";
 
 /// IWDG_EWCR's offset.
 pub const EWCR: u32 = 0x14;
@@ -84,9 +91,15 @@ pub const EXTRA_REGISTERS: &[ModelledRegister] =
     &[ModelledRegister { name: "EWCR", offset: EWCR, reset: Some(0) }];
 
 /// Add the IWDG of the STM32U5.
-pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else { panic!("the IWDG has one interrupt") };
-    let regs = Regs::new(description, irq);
+    let early = cx.signal(EARLY);
+    let early = cx.sim.driver_add(early, Electrical::PLACEHOLDER);
+    // It is on APB1, whose clock the GPDMA has running in Stop mode.
+    let gpdma = chip.peripherals.iter().find(|it| it.kind == "gpdma");
+    let gpdma = gpdma.expect("a chip of the U5 series has a GPDMA");
+    let pclk = cx.signal(&hclk_of(&gpdma.name));
+    let regs = Regs::new(description, irq, early, pclk);
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -102,13 +115,15 @@ async fn behaviour(cx: Cx<Regs>) {
     loop {
         let wake = cx.access(|regs, bus| {
             regs.sync(bus);
+            regs.request(bus);
             if regs.expired {
                 bus.hold_in_reset(Reset::Watchdog);
                 return None;
             }
             regs.next_wake(bus)
         });
-        let waits = [cx.written(), cx.clock_changed()].into_iter();
+        let pclk = cx.regs(|regs| regs.pclk);
+        let waits = [cx.written(), cx.clock_changed(), cx.changed(pclk)].into_iter();
         first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
     }
 }
@@ -175,6 +190,13 @@ pub struct Regs {
     winr: u32,
     ewcr: u32,
     ewif: bool,
+    /// The interrupt is requested, from when the APB has its clock.
+    requested: bool,
+    /// The driver of [`EARLY`], and whether it is high.
+    early: DriverId,
+    is_early: bool,
+    /// The signal that is low while the APB has no clock in Stop mode.
+    pclk: NetId,
     /// In the order in which they complete.
     updates: Vec<Update>,
     refresh: Option<Refresh>,
@@ -209,7 +231,7 @@ fn size_check(size: Size) -> Result<(), PeripheralFault> {
 }
 
 impl Regs {
-    fn new(description: &PeripheralDescription, irq: u32) -> Self {
+    fn new(description: &PeripheralDescription, irq: u32, early: DriverId, pclk: NetId) -> Self {
         Regs {
             base: description.base,
             names: Names::new(description),
@@ -220,6 +242,10 @@ impl Regs {
             winr: FULL,
             ewcr: 0,
             ewif: false,
+            requested: false,
+            early,
+            is_early: false,
+            pclk,
             updates: Vec::new(),
             refresh: None,
             counter: None,
@@ -306,6 +332,23 @@ impl Regs {
             self.ewif = true;
         }
         self.counter = Some(Counter { count, divider: divider(self.pr), ..counter });
+    }
+
+    /// Whether the early interrupt is there.
+    fn is_early(&self) -> bool {
+        self.ewif && self.ewcr & EWIE != 0
+    }
+
+    /// Give EXTI the early interrupt, and request it once the APB has its
+    /// clock.
+    fn request(&mut self, cx: &mut BusCx) {
+        let is_early = self.is_early();
+        if self.is_early != is_early {
+            self.is_early = is_early;
+            cx.drive(self.early, if is_early { Drive::High } else { Drive::Low });
+        }
+        let has_clock = cx.nets.level(self.pclk) != Level::Low;
+        self.requested = is_early && (self.requested || has_clock);
     }
 
     /// The cycle at which the counter next does something that shows.
@@ -468,14 +511,14 @@ impl MemoryMapped for Regs {
 impl Registers for Regs {
     /// The early interrupt: section 61.6.
     fn interrupts(&self, _cycle: u64) -> u64 {
-        if self.ewif && self.ewcr & EWIE != 0 { 1 << self.irq } else { 0 }
+        if self.requested { 1 << self.irq } else { 0 }
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         let refusal = match mode {
             // Section 61.3: its interrupts do not wake the chip from Standby.
-            Some(_) if self.ewcr & EWIE != 0 && cx.shared::<Shared>().standby.is_none() => {
-                "Stop mode with the IWDG's early interrupt on (IWDG_EWCR EWIE)"
+            Some(_) if self.ewcr & EWIE != 0 && cx.shared::<Shared>().lpms == 3 => {
+                "Stop 3 mode with the IWDG's early interrupt on (IWDG_EWCR EWIE)"
             }
             Some(_) if !self.updates.is_empty() => {
                 "Stop, Standby or Shutdown mode while IWDG_SR shows an update under way"

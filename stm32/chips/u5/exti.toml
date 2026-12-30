@@ -25,6 +25,7 @@ interrupts = [
   "EXTI15",
   "COMP",
   "LSECSS",
+  "IWDG",
 ]
 
 # bits gives the lines of the STM32U535 and U545, 0 to 17 and 19 to 25 (table
