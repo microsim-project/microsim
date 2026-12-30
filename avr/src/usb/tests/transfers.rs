@@ -11,7 +11,7 @@ use microsim_proto::usb::transaction::{Endpoint, Failure, Host};
 
 use super::host::{KINDS, attached, awake, fault, get, set, to};
 use super::*;
-use crate::mega::Standalone;
+use crate::chip::Standalone;
 use crate::usb::endpoints::*;
 
 mod control;

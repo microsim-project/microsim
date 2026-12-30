@@ -6,7 +6,7 @@ use microsim_core::{Fault, FindingKind, PeripheralFault};
 use super::*;
 use crate::atmega48::{self, ATMEGA328P};
 use crate::atmega328p::{self, FLASH_WORDS, PART, RAM_END, RAM_START, Standalone};
-use crate::mega::Stop;
+use crate::chip::Stop;
 use crate::testing::{
     Board, build_for, crystal, crystal_for, elf_load_for, in_atmega328p, in_u1, label, step_to,
     without_self_programming,
@@ -648,7 +648,7 @@ fn a_part_is_shipped_with_its_own_fuses_and_lock_bits() {
         |device: &Device| device.fuses.iter().map(|byte| byte.shipped).collect::<Vec<_>>();
     assert_eq!(shipped(own), [0xFF, 0xD9, 0xFF]);
     assert_eq!(own.locks[0].shipped, 0xEC);
-    assert_eq!(crate::mega::Config::new(own).fuse_value("CKSEL"), 0b1111);
+    assert_eq!(crate::chip::Config::new(own).fuse_value("CKSEL"), 0b1111);
     let other = Device::new(&chip, PART).unwrap();
     assert_eq!(shipped(&other), [0x62, 0xD9, 0xFF]);
     assert_eq!(other.locks[0].shipped, 0xFF);
@@ -927,7 +927,7 @@ fn an_interrupt_that_wakes_a_chip_with_a_three_byte_pc_takes_five_cycles_more() 
     );
     let mut mcu = elf_load_for(crystal_for(device, 16_000_000), elf);
     // The timer overflows at 256 * 1024, visible a cycle later. Of the
-    // response's five cycles, the CPU sees four after that (`mega::UNSEEN`),
+    // response's five cycles, the CPU sees four after that (`chip::UNSEEN`),
     // and waking takes the five again and a cycle more (`Cpu::perform`).
     step_to(&mut mcu, label(elf, "ovf_vector"));
     assert_eq!(mcu.cycles(), 256 * 1024 + 1 + 4 + 6);

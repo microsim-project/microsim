@@ -1,6 +1,6 @@
 //! Chips on boards with a 16 MHz crystal.
 
-use microsim_avr::mega::{Config, Standalone};
+use microsim_avr::chip::{Config, Standalone};
 use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Crystal, NetId};

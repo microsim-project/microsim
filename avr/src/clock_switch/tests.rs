@@ -7,8 +7,8 @@ use microsim_core::units::Frequency;
 
 use super::*;
 use crate::atmega32u4;
+use crate::chip::{Standalone, Stop};
 use crate::fuses::RC_HZ;
-use crate::mega::{Standalone, Stop};
 use crate::testing::{Board, build_for, crystal_board};
 
 const CRYSTAL_HZ: u64 = 16_000_000;

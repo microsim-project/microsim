@@ -6,7 +6,7 @@ use microsim_core::sim::net::{Drive, Electrical, Level};
 
 use super::*;
 use crate::asm::Asm;
-use crate::mega::{Standalone, Stop};
+use crate::chip::{Standalone, Stop};
 use crate::power::PRR0;
 use crate::testing::{Board, build_for, crystal, crystal_for, in_peripheral};
 use crate::{atmega16u2, atmega32u4, atmega168p, atmega2560, timer8, timer16};

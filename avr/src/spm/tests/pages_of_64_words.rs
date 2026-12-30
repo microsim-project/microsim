@@ -11,8 +11,8 @@ use microsim_core::{ComponentFault, Fault};
 use microsim_loader::Segment;
 
 use super::{EEPROM_WRITE_WHILE_LOADING, PeripheralFault, T_SPM, T_SPM_CYCLES, step_to};
+use crate::chip::{Config, Standalone, Stop, UNIQUE_ID};
 use crate::device::Device;
-use crate::mega::{Config, Standalone, Stop, UNIQUE_ID};
 use crate::testing::{Board, elf_flash, in_peripheral, in_u1, run_to_halt};
 use crate::{atmega16u2, atmega32u4, atmega168p, atmega328p};
 

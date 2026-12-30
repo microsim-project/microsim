@@ -9,7 +9,7 @@ use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 
 use super::*;
 use crate::asm::Asm;
-use crate::mega::{Standalone, Stop};
+use crate::chip::{Standalone, Stop};
 use crate::testing::{Board, build_for, crystal, crystal_for, in_peripheral, in_u1, step_to};
 use crate::{
     atmega16u2, atmega32u4, atmega168p, atmega2560, clock_switch, exint, pll, spi, system, timer8,
@@ -237,7 +237,7 @@ fn a_timer_holds_its_count_while_clkio_is_stopped() {
         assert_eq!(count(smcr(mode), 1100), held, "{mode:?}");
         // The count starts with the STS of TCCR0B. LDI, STS, SEI and SLEEP
         // take 5 cycles after it. Once awake, waking takes 5, of which clkI/O
-        // misses the first 2 (`mega::CLOCKS_LATER`), the response 3 besides
+        // misses the first 2 (`chip::CLOCKS_LATER`), the response 3 besides
         // the one before the CPU sees the request, the JMP in the vector 3,
         // and LDS reads in its second cycle.
         assert_eq!(held, 5 + 3 + 3 + 3 + 1, "{mode:?}");

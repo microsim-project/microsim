@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use microsim_avr::atmega16u2;
-use microsim_avr::mega::{Config, Standalone};
+use microsim_avr::chip::{Config, Standalone};
 use microsim_core::Fault;
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Stop, TaskCx, Time};

@@ -10,8 +10,8 @@ use microsim_core::units::Voltage;
 
 use super::*;
 use crate::atmega328p::{self, Standalone, Stop};
+use crate::chip::{Config, Mcu};
 use crate::device::Device;
-use crate::mega::{Config, Mcu};
 use crate::sleep::Mode;
 use crate::system::{MCUSR, MCUSR_BORF, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{

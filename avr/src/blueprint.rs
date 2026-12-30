@@ -11,9 +11,9 @@ use microsim_core::sim::Sim;
 use microsim_desc::Chip;
 use microsim_loader::{EM_AVR, Segment};
 
+use crate::chip::Config;
 use crate::device::{Device, Error};
 use crate::eeprom::ELF_ADDRESS;
-use crate::mega::Config;
 use crate::{Cpu, fuses};
 
 /// The part `part` of `chip`, such as `"ATmega328P-PU"`, as it is shipped.

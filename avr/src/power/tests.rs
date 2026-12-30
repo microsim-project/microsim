@@ -6,8 +6,8 @@ use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 
 use super::*;
 use crate::asm::Asm;
+use crate::chip::{Standalone, Stop};
 use crate::device::Device;
-use crate::mega::{Standalone, Stop};
 use crate::testing::{Board, build, build_for, crystal, crystal_for, in_peripheral, in_u1};
 use crate::{
     adc, atmega16u2, atmega32u4, atmega168p, atmega2560, comparator, exint, pll, spi, system,

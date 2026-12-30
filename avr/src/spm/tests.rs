@@ -8,7 +8,7 @@ use microsim_loader::{EM_AVR, Segment, elf_parse};
 
 use super::*;
 use crate::atmega2560::device;
-use crate::mega::{Image, Mega, Standalone, Stop};
+use crate::chip::{Avr, Image, Standalone, Stop};
 use crate::testing::{Board, elf_flash, elf_load_for, in_peripheral, in_u1, run_to_halt};
 
 mod pages_of_64_words;

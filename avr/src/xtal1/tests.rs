@@ -7,8 +7,8 @@ use microsim_core::{Fault, FindingKind};
 
 use super::*;
 use crate::asm::Asm;
+use crate::chip::{Standalone, Stop};
 use crate::clock_switch::{CLKSEL0, CLKSEL1, CLKSTA};
-use crate::mega::{Standalone, Stop};
 use crate::testing::{Board, build_for, in_atmega328p, in_peripheral, in_u1};
 use crate::{atmega32u4, atmega328p};
 

@@ -6,7 +6,7 @@ use microsim_proto::usb::transaction::{Endpoint, Failure, Host};
 
 use super::host::{attached_at, fault, get, ms, set, take_udint, to, woken};
 use super::*;
-use crate::mega::Standalone;
+use crate::chip::Standalone;
 use crate::pll::{PLLCSR, PLLFRQ};
 use crate::usb::endpoints::*;
 

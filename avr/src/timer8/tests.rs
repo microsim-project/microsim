@@ -246,7 +246,7 @@ fn flags_clear_by_writing_one_and_by_their_vector() {
 /// A flag requests its interrupt from the cycle after the one that raises
 /// it. That cycle is the first of the response's "four clock cycles
 /// minimum" (section 7.7.1). Microchip's simulator core agrees, see
-/// `UNSEEN` in `mega.rs`.
+/// `UNSEEN` in `chip.rs`.
 #[test]
 fn an_interrupt_is_requested_from_the_cycle_after_its_flag() {
     let ovf = 1 << Vectors::as_on_the_atmega328p().ovf;
@@ -610,7 +610,7 @@ mod at_the_pins {
     use microsim_asm::avr_asm;
 
     use super::*;
-    use crate::mega::Stop;
+    use crate::chip::Stop;
     use crate::testing::{crystal, elf_load_for};
 
     /// The cycles at which a pin changed, with its level, from `from` on.

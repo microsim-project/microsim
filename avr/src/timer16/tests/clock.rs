@@ -5,7 +5,7 @@ use microsim_core::sim::net::Square;
 use microsim_core::units::Frequency;
 
 use super::*;
-use crate::mega::{Standalone, Stop};
+use crate::chip::{Standalone, Stop};
 use crate::testing::{build_for, crystal};
 
 const MHZ: u64 = 1_000_000;

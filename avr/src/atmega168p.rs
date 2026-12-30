@@ -3,8 +3,8 @@
 
 use std::sync::OnceLock;
 
+pub use super::chip::{Avr, Config, Image, Mcu, Memory, Standalone, Stop};
 use super::device::{Device, Error};
-pub use super::mega::{Config, Image, Mcu, Mega, Memory, Standalone, Stop};
 
 /// The part that [`device`] is: the ATmega168P in a 32-lead TQFP, whose
 /// pins carry every pad.

@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use microsim_avr::atmega32u4;
-use microsim_avr::mega::{Config, Standalone};
+use microsim_avr::chip::{Config, Standalone};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, Fault, Finding, FindingKind};

@@ -23,7 +23,7 @@
 //! sensor's voltage, so that a conversion of it is a fault.
 //!
 //! The temperature sensor of the ATmega48 family reads the temperature that
-//! [`Config::temperature`](crate::mega::Config::temperature) gives, its errors
+//! [`Config::temperature`](crate::chip::Config::temperature) gives, its errors
 //! included, on straight lines through the typical voltages of DS40002061B
 //! table 24-2: "The voltage sensitivity is approximately 1 mV/°C and the
 //! accuracy of the temperature measurement is +/- 10°C". It is read as the

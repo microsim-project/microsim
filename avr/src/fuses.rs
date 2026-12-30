@@ -15,7 +15,7 @@
 //!
 //! An ELF file may carry fuses, lock bits and the signature of the chip it
 //! was built for, in sections that a programmer writes or checks. The chip
-//! takes its fuses from its [`Config`](crate::mega::Config), so the ELF
+//! takes its fuses from its [`Config`](crate::chip::Config), so the ELF
 //! file's have to be the same. Its signature has to be the chip's. Its lock
 //! bits are taken where they concern only a programmer, or where
 //! self-programming, which the boot lock bits restrict, is modelled. The chip

@@ -4,9 +4,9 @@ use microsim_core::peripheral::{Reset, Size};
 
 use super::*;
 use crate::atmega32u4;
+use crate::chip::{Standalone, Stop};
 use crate::clock_switch::{CLKSEL0, CLKSTA, Fused, RCCTRL};
 use crate::fuses::RC_HZ;
-use crate::mega::{Standalone, Stop};
 use crate::testing::{Board, build_for, crystal_board, in_peripheral, in_u1};
 
 /// CLKSTA's RCON, section 6.11.3.

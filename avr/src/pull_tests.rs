@@ -8,7 +8,7 @@ use microsim_core::units::Resistance;
 use microsim_desc::Parameter;
 
 use crate::atmega328p::Standalone;
-use crate::mega::Stop;
+use crate::chip::Stop;
 use crate::testing::{Board, build_for, crystal, crystal_for, elf_load, elf_load_for, run_to_halt};
 use crate::{atmega16u2, atmega32u4, atmega168p, atmega328p, atmega2560};
 

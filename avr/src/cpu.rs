@@ -10,7 +10,7 @@
 
 use microsim_core::FindingKind;
 
-use super::mega::Replay;
+use super::chip::Replay;
 use super::{Bus, ComponentFault};
 use crate::sleep::Asleep;
 

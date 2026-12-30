@@ -9,8 +9,8 @@ use microsim_desc::{Limits, Parameter};
 
 use super::*;
 use crate::atmega328p::{self, Standalone, Stop};
+use crate::chip::Avr;
 use crate::device::Device;
-use crate::mega::Mega;
 use crate::system::{MCUSR, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{Board, crystal, elf_load_for, in_atmega328p, part_between};
 use crate::{atmega16u2, atmega32u4, atmega168p, atmega2560};

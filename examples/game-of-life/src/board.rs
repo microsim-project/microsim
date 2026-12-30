@@ -10,7 +10,7 @@
 use std::fmt;
 
 use microsim::avr::atmega328p::{Config, Mcu, Stop, device};
-use microsim::avr::mega::{Image, Mega};
+use microsim::avr::chip::{Avr, Image};
 use microsim::chip::oscillator::{Pins, crystal_add};
 use microsim::loader::{EM_AVR, elf_parse};
 use microsim::sim::net::{Crystal, Drive, DriverId, Electrical, Level, NetId};

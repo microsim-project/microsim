@@ -905,7 +905,7 @@ mod at_the_pins {
     use microsim_core::{ComponentFault, Fault, FindingKind};
 
     use super::*;
-    use crate::mega::Stop;
+    use crate::chip::Stop;
     use crate::testing::{crystal, elf_load_for, part_on};
 
     /// Counts capture interrupts in r20, with ICR1 in r22:r21, and Timer/

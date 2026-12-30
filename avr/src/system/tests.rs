@@ -3,7 +3,7 @@
 use microsim_core::Fault;
 
 use super::*;
-use crate::mega::{Config, Standalone};
+use crate::chip::{Config, Standalone};
 use crate::testing::{Board, in_atmega328p, in_peripheral};
 use crate::{atmega16u2, atmega32u4, atmega328p};
 

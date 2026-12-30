@@ -10,8 +10,8 @@ use microsim_loader::Segment;
 
 use super::*;
 use crate::atmega328p::{self, Standalone, Stop};
+use crate::chip::{Config, Mcu};
 use crate::device::Device;
-use crate::mega::{Config, Mcu};
 use crate::system::{MCUSR, MCUSR_BORF, MCUSR_EXTRF, MCUSR_PORF};
 use crate::testing::{Board, elf_load_for};
 use crate::{atmega16u2, atmega32u4, atmega168p, atmega2560};

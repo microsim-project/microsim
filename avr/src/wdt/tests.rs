@@ -5,7 +5,7 @@ use microsim_core::sim::net::{Drive, Electrical};
 
 use super::*;
 use crate::asm::Asm;
-use crate::mega::{Standalone, Stop};
+use crate::chip::{Standalone, Stop};
 use crate::system::{CLKPR, MCUSR, MCUSR_EXTRF, MCUSR_PORF, MCUSR_WDRF, SMCR};
 use crate::testing::{
     Board, build_for, crystal, crystal_for, in_atmega328p, in_peripheral, without_watchdog,

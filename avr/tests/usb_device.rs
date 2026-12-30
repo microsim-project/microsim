@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use microsim_avr::mega::{Config, Standalone};
+use microsim_avr::chip::{Config, Standalone};
 use microsim_avr::{Device, atmega16u2, atmega32u4};
 use microsim_core::Fault;
 use microsim_core::sim::net::{Drive, Electrical};

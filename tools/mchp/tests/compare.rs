@@ -10,7 +10,7 @@ use std::path::Path;
 
 use microsim_asm::avr_asm;
 use microsim_avr::atmega168p;
-use microsim_avr::mega::{Config, Mega, Standalone};
+use microsim_avr::chip::{Avr, Config, Standalone};
 use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical};
@@ -991,7 +991,7 @@ fn known_disagreement_the_prescaler_restarts_with_the_timer() {
 /// mode". Idle mode has none. Awake, both sides reach the vector four
 /// cycles after the edge that raises the flag, at the soonest. Asleep in
 /// idle mode, Microsim takes five cycles more, as an Elegoo Mega 2560 does
-/// with its ATmega2560 (`Cpu::perform` in `avr/src/mega.rs`), and
+/// with its ATmega2560 (`Cpu::perform` in `avr/src/chip.rs`), and
 /// Microchip's core six.
 ///
 /// Firmware compared step by step does not sleep with interrupts enabled.

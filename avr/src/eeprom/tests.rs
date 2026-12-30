@@ -10,8 +10,8 @@ use microsim_core::peripheral::{Reset, Size};
 use microsim_loader::{EM_AVR, LoadError, Segment, elf_parse};
 
 use super::*;
+use crate::chip::{Avr, Standalone, Stop};
 use crate::device::Device;
-use crate::mega::{Mega, Standalone, Stop};
 use crate::testing::{
     crystal, crystal_for, elf_load, elf_load_for, in_atmega328p, in_peripheral, run_to_halt,
 };

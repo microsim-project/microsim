@@ -2,7 +2,7 @@
 //! what an ATmega32U4 on a Pro Micro board printed with `usb-measure.py`.
 
 use microsim_avr::atmega32u4;
-use microsim_avr::mega::{Config, Standalone};
+use microsim_avr::chip::{Config, Standalone};
 use microsim_core::FindingKind;
 use microsim_core::sim::net::{Drive, Electrical};
 use microsim_core::sim::{Stop, Time};

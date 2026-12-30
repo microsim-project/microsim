@@ -14,7 +14,7 @@ use microsim_core::{ComponentFault, ComponentId, Fault, FindingKind};
 
 use super::*;
 use crate::Shared;
-use crate::mega::{Standalone, Stop};
+use crate::chip::{Standalone, Stop};
 use crate::testing::{build, elf_load, label, part_on, step_to};
 
 // The programs start with a jump over the vector table, as firmware does,

@@ -8,7 +8,7 @@ use microsim_loader::{EM_AVR, LoadError, Segment, elf_parse};
 use super::*;
 use crate::asm::Asm;
 use crate::atmega328p::{self, PART};
-use crate::mega::{Config, Standalone, Stop};
+use crate::chip::{Config, Standalone, Stop};
 use crate::system::CLKPR;
 use crate::testing::{Board, WATCHDOG_HZ, crystal, without_self_programming, without_watchdog};
 use crate::{atmega16u2, atmega32u4, atmega48, atmega168p, atmega2560};
@@ -686,7 +686,7 @@ fn a_segment_past_the_signature_is_out_of_range() {
 /// each chip loaded from it checks the fuses against its own.
 #[test]
 fn an_image_checks_its_sections_as_loading_does() {
-    use crate::mega::{Image, Mega};
+    use crate::chip::{Avr, Image};
     let device = atmega328p::device();
     let image = |extra: Segment| Image::new(device, &[segment(0, &[0x01, 0xE0]), extra]);
     assert!(matches!(image(segment(0x84_0000, &[0x1E, 0x94, 0x0B])), Err(LoadError::Refused(_))));

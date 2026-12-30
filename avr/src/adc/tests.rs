@@ -12,7 +12,7 @@ use microsim_core::units::Voltage;
 
 use super::*;
 use crate::atmega2560::{Standalone, device};
-use crate::mega::Stop;
+use crate::chip::Stop;
 use crate::testing::{Board, elf_load_for, in_peripheral, in_u1, label};
 
 mod atmega16u4;

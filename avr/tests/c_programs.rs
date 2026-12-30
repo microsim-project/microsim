@@ -125,7 +125,7 @@ fn run_blink(name: &str) -> Vec<u64> {
 #[test]
 fn blink_in_sleep_mode_toggles_at_exact_intervals() {
     // 4 cycles from the overflow to the vector (DS40002061B section 7.7.1),
-    // 5 to wake (`Cpu::perform` in `mega.rs`), 3 for the vector's jump, 22
+    // 5 to wake (`Cpu::perform` in `chip.rs`), 3 for the vector's jump, 22
     // cycles of handler, and the write itself: the pin changes at the end of
     // that cycle.
     assert_eq!(run_blink("blink-sleep.elf"), [4 + 5 + 3 + 22 + 1; 5]);

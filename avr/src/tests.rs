@@ -2207,7 +2207,7 @@ fn a_board_cannot_wire_a_pad_the_chip_lacks() {
 #[test]
 fn chips_loaded_from_one_image_share_its_flash() {
     use super::atmega328p::device;
-    use super::mega::{Image, Mega};
+    use super::chip::{Avr, Image};
 
     let program = elf_parse(
         avr_asm!(
@@ -2235,7 +2235,7 @@ fn chips_loaded_from_one_image_share_its_flash() {
 #[test]
 fn a_chip_that_writes_its_flash_stops_sharing_it() {
     use super::atmega328p::device;
-    use super::mega::{Image, Mega};
+    use super::chip::{Avr, Image};
 
     let program = elf_parse(
         avr_asm!(
@@ -2268,8 +2268,8 @@ fn a_chip_that_writes_its_flash_stops_sharing_it() {
 #[test]
 fn an_image_replaces_flash_and_fills_in_the_eeprom() {
     use super::atmega328p::device;
+    use super::chip::{Avr, Image};
     use super::eeprom::ELF_ADDRESS;
-    use super::mega::{Image, Mega};
 
     let mut program = elf_parse(avr_asm!("done: rjmp done"), EM_AVR).unwrap();
     program.push(Segment { addr: ELF_ADDRESS + 2, data: vec![0x12, 0x34] });
@@ -2285,7 +2285,7 @@ fn an_image_replaces_flash_and_fills_in_the_eeprom() {
 #[test]
 #[should_panic(expected = "an image for the ATmega168P cannot be loaded into the ATmega328P")]
 fn an_image_is_for_one_device() {
-    use super::mega::{Image, Mega};
+    use super::chip::{Avr, Image};
 
     let image = Image::new(super::atmega168p::device(), &[]).unwrap();
     crystal(16_000_000).build().unwrap().image_load(&image).unwrap();

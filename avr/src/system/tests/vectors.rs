@@ -9,8 +9,8 @@ use microsim_core::ComponentFault;
 use microsim_loader::Segment;
 
 use super::*;
+use crate::chip::Stop;
 use crate::device::Device;
-use crate::mega::Stop;
 use crate::testing::{Board, crystal_for, elf_flash, in_u1, without_self_programming};
 use crate::{atmega16u2, atmega32u4, atmega168p, atmega2560};
 

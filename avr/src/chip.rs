@@ -1,4 +1,4 @@
-//! A megaAVR chip, built from a [`Device`]: memories, peripherals and the
+//! An AVR chip, built from a [`Device`]: memories, peripherals and the
 //! top-level machine.
 //!
 //! Modelled peripherals: the I/O ports, the external and pin change interrupts,
@@ -79,7 +79,7 @@ pub type Standalone = chip::Standalone<Cpu>;
 ///
 /// ```
 /// # use microsim_avr::atmega328p;
-/// # use microsim_avr::mega::Config;
+/// # use microsim_avr::chip::Config;
 /// // The full swing crystal oscillator, not divided.
 /// let config = Config::new(atmega328p::device()).fuse("CKSEL", 0b0111).unprogram("CKDIV8");
 /// assert_eq!(config.fuse_value("CKSEL"), 0b0111);
@@ -1570,8 +1570,8 @@ impl Cpu {
     }
 }
 
-/// What a megaAVR chip has that other chips do not, reached from the chip.
-pub trait Mega {
+/// What an AVR chip has that other chips do not, reached from the chip.
+pub trait Avr {
     /// The EEPROM. Panics if the chip has none.
     fn eeprom(&self) -> &Eeprom;
 
@@ -1585,7 +1585,7 @@ pub trait Mega {
     fn image_load(&mut self, image: &Image) -> Result<(), LoadError>;
 }
 
-impl Mega for Mcu {
+impl Avr for Mcu {
     fn eeprom(&self) -> &Eeprom {
         let peripherals = &self.chip.io.peripherals;
         let eeprom = peripherals.find("EEPROM").expect("the chip has an EEPROM");

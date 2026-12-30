@@ -13,7 +13,7 @@ use microsim_core::{Fault, FindingKind, PeripheralFault};
 use microsim_parts::clock::oscillator;
 
 use crate::asm::Asm;
-use crate::mega::Standalone;
+use crate::chip::Standalone;
 use crate::testing::{Board, build_for, in_peripheral, in_u1};
 use crate::timer::{SYNCHRONISED_AFTER, edge_seeing};
 use crate::{atmega328p, atmega2560};

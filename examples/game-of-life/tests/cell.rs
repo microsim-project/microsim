@@ -8,7 +8,7 @@
 
 use microsim::ComponentId;
 use microsim::avr::atmega328p::{Standalone, Stop};
-use microsim::avr::mega::Mega;
+use microsim::avr::chip::Avr;
 use microsim::loader::{EM_AVR, elf_parse};
 use microsim::sim::Time;
 use microsim::sim::net::{Drive, DriverId, Electrical, Level, NetId};

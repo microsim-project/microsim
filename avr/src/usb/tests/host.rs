@@ -9,7 +9,7 @@ use microsim_proto::usb::{Connection, Event, Pins, Speed};
 
 use super::*;
 use crate::asm::Asm;
-use crate::mega::Standalone;
+use crate::chip::Standalone;
 use crate::pll::{PLLCSR, PLLFRQ};
 use crate::testing::{Board, build_for, in_peripheral, in_u1};
 use crate::{atmega16u2, atmega32u4, system};

@@ -5,8 +5,8 @@
 
 use super::*;
 use crate::asm::Asm;
+use crate::chip::Stop;
 use crate::device::Device;
-use crate::mega::Stop;
 use crate::testing::{build_for, crystal_for, in_peripheral};
 use crate::{atmega168p, atmega328p, atmega2560};
 

@@ -15,8 +15,8 @@ use microsim_loader::{EM_AVR, elf_parse, elf_symbol};
 use microsim_parts::clock::oscillator;
 
 use crate::asm::Asm;
+use crate::chip::{Config, Mcu, Standalone, Stop};
 use crate::device::{Device, Pin, SignalPin};
-use crate::mega::{Config, Mcu, Standalone, Stop};
 use crate::{atmega48, atmega328p};
 
 /// fWDT, the frequency of the watchdog oscillator, typical in every AVR's
