@@ -20,9 +20,10 @@ fetch() {
     git -C "$SOURCE/$name" sparse-checkout set "$@"
     git -C "$SOURCE/$name" checkout -q "$commit"
 }
-# Releases 1.5.0 and 1.2.1.
+# Release 1.5.0, and releases 1.2.1.
 fetch PY32F0xx_Firmware ae83041d2ed88a0eace4fb4ab522a41c83882a92 Drivers
 fetch PY32F002B_Firmware 394627d99085c5eae72142503b0405b84428bb20 Drivers
+fetch PY32L020_Firmware dc5935d4960b730671c867e3edd9b70762a133a6 Drivers
 # Release 0.6.0.
 fetch PY32F031_Firmware 96600bee4f613e2971e260aa7f5e2a55a724b04e Drivers
 # Releases 1.1.1.
@@ -72,6 +73,7 @@ build py32f040e PY32F040ExB 128K 16K PY32F040E_Firmware PY32F040E_HAL_Driver \
 build py32f003 PY32F003x8 64K 8K $F0 tour
 build py32f002a PY32F002Ax5 20K 3K $F0 tour
 build py32f002b PY32F002Bx5 24K 3K PY32F002B_Firmware PY32F002B_HAL_Driver tour
+build py32l020 PY32L020x5 24K 3K PY32L020_Firmware PY32L020_HAL_Driver tour deep
 # cherry REPOSITORY: MIDDLEWARE for its CherryUSB.
 cherry() {
     folder=$SOURCE/$1/Middlewares/Third_Party/CherryUSB

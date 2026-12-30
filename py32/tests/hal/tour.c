@@ -1,10 +1,10 @@
-// The same tour of the PY32F003, PY32F002A and PY32F002B: a W25Q16JV on SPI1, a
-// 24LC256 on the I2C, PWM from TIM1, the ADC, and an echo by interrupt.
+// The same tour of the PY32F003, PY32F002A, PY32F002B and PY32L020: a W25Q16JV on
+// SPI1, a 24LC256 on the I2C, PWM from TIM1, the ADC, and an echo by interrupt.
 #include "bench.h"
 
 #include <string.h>
 
-#ifdef PY32F002Bx5
+#if defined(PY32F002Bx5) || defined(PY32L020x5)
 #define SPI_PINS(mode) \
     setup(GPIOB, GPIO_PIN_0, mode, GPIO_PULLDOWN, GPIO_AF0_SPI1); \
     setup(GPIOA, GPIO_PIN_0 | GPIO_PIN_1, mode, GPIO_PULLUP, GPIO_AF0_SPI1)

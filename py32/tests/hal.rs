@@ -4,9 +4,10 @@
 //! the pins, with that console among them. Rebuild the programs with
 //! `tests/hal/build.sh`.
 
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Element, Level, NetId};
+use microsim_core::chip::oscillator;
+use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Element, Level, NetId};
 use microsim_core::sim::{Stop, Task, TaskCx, Time, join};
-use microsim_core::units::Resistance;
+use microsim_core::units::{Capacitance, Frequency, Resistance};
 use microsim_core::{ComponentId, FindingKind};
 use microsim_devices::can::CanNode;
 use microsim_devices::serial::SerialPort;
@@ -18,7 +19,7 @@ use microsim_proto::can::{Frame, Id};
 use microsim_proto::{can, i2c, spi, usb};
 use microsim_py32::{
     Config, Description, Param, Standalone, py32f002a, py32f002b, py32f003, py32f030, py32f031,
-    py32f040, py32f040_e, py32f072, py32f072_e,
+    py32f040, py32f040_e, py32f072, py32f072_e, py32l020,
 };
 
 /// The other end of the console.
@@ -940,6 +941,51 @@ fn the_py32f002b_makes_its_tour() {
         width: 250.0,
     };
     tour(Board::new(py32f002b::device(), "py32f002b-tour"), &pins);
+}
+
+#[test]
+fn the_py32l020_makes_its_tour() {
+    let pins = Tour {
+        console: ["PA3", "PA2"],
+        spi: ["PB1", "PB0", "PA0", "PA1"],
+        i2c: ["PB3", "PB4"],
+        analog: "PA4",
+        pwm: "PA5",
+        width: 250.0,
+    };
+    tour(Board::new(py32l020::device(), "py32l020-tour"), &pins);
+}
+
+#[test]
+fn the_py32l020s_deep_stop_mode_ends_by_a_pin_and_by_the_lptim_on_the_lse() {
+    let mut b = Board::new(py32l020::device(), "py32l020-deep");
+    b.console = ["PA3", "PA2"];
+    let pins =
+        oscillator::Pins { input: b.pin("PC1"), output: b.pin("PB7"), ground: b.mcu.rails.gnd };
+    let crystal =
+        Crystal { start_up: Some(Time::from_ms(1)), ..Crystal::new(Frequency::from_hz(32_768)) };
+    let mut y1 = b.mcu.sim.component_build("Y1", None);
+    oscillator::crystal_add(&mut y1, pins, crystal, Capacitance::from_pf(10));
+    let net = b.pin("PA0");
+    let pa0 = b.drive(net, Drive::High);
+    let pa5 = b.pin("PA5");
+    b.run(Time::from_ms(300), move |cx, mut console| async move {
+        cx.until(Time::from_ms(20)).await;
+        assert_eq!(cx.level(pa5), Level::Low, "in Deep_stop mode");
+        cx.drive(pa0, Drive::Low);
+        for line in ["pin", "lptim", "event"] {
+            console.expect(line).await;
+        }
+    });
+    let changes = b.changes("PA5", Time::from_ms(4));
+    let stops: Vec<_> = changes
+        .windows(2)
+        .filter(|pair| pair[0].1 == Level::Low && pair[1].1 == Level::High)
+        .map(|pair| us(pair[1].0 - pair[0].0) / 1_000.0)
+        .collect();
+    let [.., lptim, event] = stops[..] else { panic!("{changes:?}") };
+    assert_near(lptim, 50.0, 2.0);
+    assert_near(event, 50.0, 2.0);
 }
 
 /// A serial port by CherryUSB, with Puya's driver for it. The chip is in Stop

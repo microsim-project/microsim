@@ -2,9 +2,13 @@
 // the first code after reset. This does what Puya's does: it copies the
 // factory's trims of the HSI and the LSI to RCC_ICSCR and sets VTOR.
 
+#ifdef PY32L020x5
+#include "py32l0xx.h"
+#else
 #include "py32f0xx.h"
+#endif
 
-#ifdef PY32F002Bx5
+#if defined(PY32F002Bx5) || defined(PY32L020x5)
 #define HSI_WORD 0x1FFF0100
 #define HSI_BITS 0xFFFF
 #define HSI_FS 0
@@ -31,7 +35,7 @@
 // HSI's frequency for HSI_FS.
 const uint32_t AHBPrescTable[16] = {[8] = 1, 2, 3, 4, 6, 7, 8, 9};
 const uint32_t APBPrescTable[8] = {[4] = 1, 2, 3, 4};
-#ifdef PY32F002Bx5
+#if defined(PY32F002Bx5) || defined(PY32L020x5)
 uint32_t SystemCoreClock = 24000000;
 const uint32_t HSIFreqTable[8] = {4000000, 8000000, 0, 0, 24000000, 48000000};
 #else

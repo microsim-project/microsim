@@ -1,7 +1,11 @@
 // What the programs share: the HAL, a console on USART1 and checks.
 #pragma once
 
+#ifdef PY32L020x5
+#include "py32l0xx_hal.h"
+#else
 #include "py32f0xx_hal.h"
+#endif
 
 // Stop with the line's number on the console unless the HAL returns HAL_OK.
 #define TRY(call) EXPECT((call) == HAL_OK)
@@ -55,7 +59,7 @@
 #endif
 
 // The console: USART1 at 115200 Bd, on PA2 and PA3 (PA3 and PA2 on the
-// PY32F002B, PA9 and PA10 on the PY32F040 and the PY32F072).
+// PY32F002B and the PY32L020, PA9 and PA10 on the PY32F040 and the PY32F072).
 extern UART_HandleTypeDef console;
 
 // HAL_Init, the fastest clock that the chip makes itself, and the console.

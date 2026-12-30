@@ -38,7 +38,7 @@ void setup(GPIO_TypeDef *port, uint32_t pins, uint32_t mode, uint32_t pull, uint
     else if (port == GPIOC)
         __HAL_RCC_GPIOC_CLK_ENABLE();
 #endif
-#ifndef PY32F002Bx5
+#if !defined(PY32F002Bx5) && !defined(PY32L020x5)
     else if (port == GPIOF)
         __HAL_RCC_GPIOF_CLK_ENABLE();
 #endif
@@ -74,8 +74,8 @@ void setup_dma(DMA_HandleTypeDef *dma, DMA_Channel_TypeDef *channel, uint32_t di
 }
 #endif
 
-// 72 MHz from the PLL on the PY32F031 and the PY32F040, 48 MHz on others, or the
-// HSI at 24 MHz without a PLL.
+// 72 MHz from the PLL on the PY32F031 and the PY32F040, 48 MHz on others,
+// from the HSI on the PY32L020, or the HSI at 24 MHz without a PLL.
 static void fastest(void) {
     RCC_OscInitTypeDef oscillator = {
         .OscillatorType = RCC_OSCILLATORTYPE_HSI,
@@ -83,7 +83,11 @@ static void fastest(void) {
 #ifdef RCC_HSI_DIV1
         .HSIDiv = RCC_HSI_DIV1,
 #endif
+#ifdef PY32L020x5
+        .HSICalibrationValue = RCC_HSICALIBRATION_48MHz,
+#else
         .HSICalibrationValue = RCC_HSICALIBRATION_24MHz,
+#endif
 #ifdef RCC_PLL_SUPPORT
         .PLL = {
             .PLLState = RCC_PLL_ON,
@@ -108,6 +112,10 @@ static void fastest(void) {
     EXPECT(HAL_RCC_GetSysClockFreq() == 72000000);
 #elif defined(RCC_PLL_SUPPORT)
     clock.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+    TRY(HAL_RCC_ClockConfig(&clock, FLASH_LATENCY_1));
+    EXPECT(HAL_RCC_GetSysClockFreq() == 48000000);
+#elif defined(PY32L020x5)
+    clock.SYSCLKSource = RCC_SYSCLKSOURCE_HSISYS;
     TRY(HAL_RCC_ClockConfig(&clock, FLASH_LATENCY_1));
     EXPECT(HAL_RCC_GetSysClockFreq() == 48000000);
 #else
