@@ -41,7 +41,7 @@ use microsim_core::sim::net::{
     Drive, DriverId, Electrical, Electricals, InputId, NetId, Rails, Thresholds,
 };
 use microsim_core::sim::{self, Measured, Rate, Time};
-use microsim_core::units::{Frequency, Voltage};
+use microsim_core::units::{Frequency, Ratio, Voltage};
 use microsim_core::{ComponentId, PeripheralFault};
 use microsim_desc::{
     Chip, Core, Field, Fuse, Limits, Outputs, PadDrivers, Parameter, Register, Revision, param_set,
@@ -1048,6 +1048,10 @@ pub type Times = BTreeMap<String, Time>;
 #[doc(hidden)]
 pub type Frequencies = BTreeMap<String, Frequency>;
 
+/// A chip's checked parameters that are ratios, by their symbols.
+#[doc(hidden)]
+pub type Ratios = BTreeMap<String, Ratio>;
+
 /// Gives factory words of a chip, by address, from its parameters.
 #[doc(hidden)]
 pub type Calibration = fn(&Description, &Voltages) -> Vec<(u32, u32)>;
@@ -1905,6 +1909,9 @@ pub struct Context<'a, 'b> {
     /// This chip's value of each checked parameter that is a frequency, by its
     /// symbol: see [`Context::frequency`].
     pub frequencies: Frequencies,
+    /// This chip's value of each checked parameter that is a ratio, by its
+    /// symbol: see [`Context::ratio`].
+    pub ratios: Ratios,
     /// What this chip's pads pull through.
     pub pad_drivers: PadDrivers,
     /// The temperature of the chip's die in °C, if it is given: see
@@ -1953,6 +1960,7 @@ impl<'a, 'b> Context<'a, 'b> {
             voltages: BTreeMap::new(),
             times: BTreeMap::new(),
             frequencies: BTreeMap::new(),
+            ratios: BTreeMap::new(),
             pad_drivers: PadDrivers::default(),
             temperature: None,
             vbat: None,
@@ -1983,6 +1991,18 @@ impl<'a, 'b> Context<'a, 'b> {
         match self.frequencies.get(symbol) {
             Some(&frequency) => frequency,
             None => panic!("the description needs a checked parameter {symbol}, a frequency"),
+        }
+    }
+
+    /// This chip's value of its checked parameter `symbol`, a ratio.
+    ///
+    /// # Panics
+    ///
+    /// If the chip's description lacks it.
+    pub fn ratio(&self, symbol: &str) -> Ratio {
+        match self.ratios.get(symbol) {
+            Some(&ratio) => ratio,
+            None => panic!("the description needs a checked parameter {symbol}, a ratio"),
         }
     }
 
@@ -2706,12 +2726,14 @@ struct Options {
 }
 
 /// A chip's value of each of its checked parameters, by its symbol: see
-/// [`Context::voltages`], [`Context::times`] and [`Context::frequencies`].
+/// [`Context::voltages`], [`Context::times`], [`Context::frequencies`] and
+/// [`Context::ratios`].
 #[derive(Clone)]
 struct Values {
     voltages: Voltages,
     times: Times,
     frequencies: Frequencies,
+    ratios: Ratios,
 }
 
 impl Values {
@@ -2723,8 +2745,8 @@ impl Values {
         sim: &sim::Sim,
         component: ComponentId,
     ) -> Result<Values, String> {
-        let (mut voltages, mut times, mut frequencies) =
-            (Voltages::new(), Times::new(), Frequencies::new());
+        let (mut voltages, mut times) = (Voltages::new(), Times::new());
+        let (mut frequencies, mut ratios) = (Frequencies::new(), Ratios::new());
         for parameter in &device.parameters {
             let symbol = parameter.symbol.clone();
             if parameter.voltage().is_some() {
@@ -2733,9 +2755,11 @@ impl Values {
                 times.insert(symbol, parameter.time_in(params, sim, component)?);
             } else if parameter.frequency().is_some() {
                 frequencies.insert(symbol, parameter.frequency_in(params, sim, component)?);
+            } else if parameter.ratio().is_some() {
+                ratios.insert(symbol, parameter.ratio_in(params, sim, component)?);
             }
         }
-        Ok(Values { voltages, times, frequencies })
+        Ok(Values { voltages, times, frequencies, ratios })
     }
 }
 
@@ -2773,7 +2797,8 @@ fn describe<K>(
     factory::add(&factory, &mut cx);
     memory_map::add(&chip.family.memory_map, &mut cx);
     cx.factory = factory;
-    (cx.voltages, cx.times, cx.frequencies) = (values.voltages, values.times, values.frequencies);
+    (cx.voltages, cx.times) = (values.voltages, values.times);
+    (cx.frequencies, cx.ratios) = (values.frequencies, values.ratios);
     cx.pad_drivers = pad_drivers;
     (cx.temperature, cx.vbat) = (temperature, vbat);
     cx.options = words;

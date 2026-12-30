@@ -31,6 +31,17 @@
 // TODO: ES0587 rev 6 section 2.2.15: some chips unlock the PLL mode without a
 // cause. The model does not.
 //!
+//! RCC_ICSCR2 trims each of the MSI's oscillators, and RCC_ICSCR3 the HSI16. A
+//! step of MSITRIMx or HSITRIM above 0x10, the value after reset, raises the
+//! frequency by the step of DS14216 rev 5 tables 82 and 83, and one below
+//! lowers it. All that runs from the clock follows at once, but an LPTIM that
+//! counts it: that is a fault. So is trimming the MSI in its PLL mode, as that
+//! "must not be used in conjunction with software calibration" (section
+//! 11.8.3).
+// TODO: measure on hardware that a higher trim is a higher frequency, which
+// RM0456 does not say, and that all steps are alike, which the datasheet does
+// not.
+//!
 //! A clock may not be switched off while it is the system clock or is asked for
 //! as one: "When a clock source is used directly or through the PLL as a system
 //! clock, it is not possible to stop it" (section 11.4.9). Ready flags drop six
@@ -110,17 +121,18 @@
 //!
 //! The clock outputs MCO and LSCO put clocks on pins: see `outputs`.
 //!
-//! Not modelled, and a fault: the trimming of the MSI and the HSI16, SysTick on
-//! another clock, setting an enable bit again before its ready flag drops,
-//! privileged access only (RCC_PRIVCFGR's NSPRIV), reserved values, setting
-//! reserved bits, BDRST while the LSE runs, and the HSE stopping while the RTC
-//! counts it.
+//! Not modelled, and a fault: SysTick on another clock, setting an enable bit
+//! again before its ready flag drops, privileged access only (RCC_PRIVCFGR's
+//! NSPRIV), reserved values, setting reserved bits, BDRST while the LSE runs,
+//! and the HSE stopping while the RTC counts it.
 // TODO: measure on hardware the wait states of RCC_CFGR1 to RCC_CFGR3 during a
 // switch, and of successive accesses to RCC_BDCR and RCC_CSR (sections 11.8.6 to
 // 11.8.8, 11.8.49 and 11.8.50). The model inserts none.
 //!
 //! The factory calibration of the oscillators, such as MSICAL and HSICAL,
-//! differs from chip to chip. The model reads it as 0.
+//! differs from chip to chip. The model reads it as 0. A write of RCC_ICSCR2
+//! puts "the sum" of the factory's values and the trimming in MSICAL, which is
+//! the trimming here (section 11.8.2).
 
 use std::task::Waker;
 
@@ -129,6 +141,7 @@ use microsim_core::peripheral::{
     BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
 use microsim_core::sim::{Rate, Time};
+use microsim_core::units::{Frequency, Ratio};
 
 use self::backup::{Backup, LSCOEN, LSEON, LSESYSEN};
 use self::css::Failures;
@@ -261,11 +274,17 @@ const MSICAL: u32 = 0xF_FFFF;
 /// Both in range 4.
 const ICSCR1_RESET: u32 = 0x4400_0000;
 
-/// MSITRIM0 to MSITRIM3 after reset, 0x10 each (section 11.8.3).
+/// MSITRIM0 to MSITRIM3, section 11.8.3, where RCC_ICSCR1 has MSICAL0 to
+/// MSICAL3.
+const MSITRIM: u32 = 0xF_FFFF;
+/// MSITRIM0 to MSITRIM3 after reset, 0x10 each.
 const ICSCR2_RESET: u32 = 0x0008_4210;
 /// HSITRIM after reset, 0x10 (section 11.8.4).
 const ICSCR3_RESET: u32 = 0x0010_0000;
 const HSICAL: u32 = 0xFFF;
+const HSITRIM: u32 = 0b1_1111 << 16;
+/// A trimming of five bits after reset, which leaves the frequency as it is.
+const TRIM_RESET: u32 = 0x10;
 
 // RCC_CFGR1, section 11.8.6.
 pub const SW: u32 = 0b11;
@@ -362,8 +381,7 @@ const FLASHEN: u32 = 1 << 8;
 
 /// The registers that keep their values from reset, with what changing one
 /// asks for.
-const FIXED: [(u32, u32, &str); 11] = [
-    (reg::ICSCR2, ICSCR2_RESET, "trimming the MSI (RCC_ICSCR2)"),
+const FIXED: [(u32, u32, &str); 10] = [
     (reg::AHB1SMENR, u32::MAX, SLEEP_CLOCKS),
     (reg::AHB2SMENR1, u32::MAX, SLEEP_CLOCKS),
     (reg::AHB2SMENR2, u32::MAX, SLEEP_CLOCKS),
@@ -486,33 +504,49 @@ fn flags(cause: Reset) -> u32 {
     }
 }
 
+/// The steps by which `trim`, the value of a field of five bits, is off its
+/// value after reset.
+fn trim_steps(trim: u32) -> i64 {
+    i64::from(trim & 0b1_1111) - i64::from(TRIM_RESET)
+}
+
 /// The MSI's four RC oscillators, MSIRC0 to MSIRC3, on one chip.
 #[derive(Clone, Copy, Debug)]
-struct Msi([Rate; 4]);
+struct Msi {
+    rates: [Rate; 4],
+    /// The step of the trimming.
+    step: Ratio,
+}
 
 impl Msi {
     /// Section 11.4.3 has the third at 3.072 MHz, and DS14216 rev 5 table 83 at
     /// 3.05 to 3.12 MHz. The nominal frequency is the manual's.
     fn of(cx: &Context) -> Msi {
         let rate = |symbol, nominal_hz| Rate { hz: cx.frequency(symbol).as_hz(), nominal_hz };
-        Msi([
+        let rates = [
             rate("fMSI(0)", 48_000_000),
             rate("fMSI", 4_000_000),
             rate("fMSI(8)", 3_072_000),
             rate("fMSI(12)", 400_000),
-        ])
+        ];
+        Msi { rates, step: cx.ratio("TRIM(MSI)") }
     }
 
-    /// The oscillators as RCC_CR in `tree` has them, in PLL mode or not.
+    /// The oscillators as `tree` has them, trimmed or in PLL mode.
     ///
     /// DS14216 rev 5 table 83 has the frequencies in PLL mode, rounded, with
     /// the LSE at 32.768 kHz.
     fn in_mode(mut self, tree: Tree) -> Msi {
         const FACTORS: [u64; 4] = [1465, 122, 94, 12];
+        for (rate, shift) in self.rates.iter_mut().zip([15, 10, 5, 0]) {
+            let ppm = trim_steps(tree.icscr2 >> shift) * self.step.as_ppm().cast_signed();
+            let scaled = rate.hz * 1_000_000u64.saturating_add_signed(ppm);
+            rate.hz = (scaled + 500_000) / 1_000_000;
+        }
         if tree.cr & MSIPLLEN != 0 {
             let output = usize::from(tree.cr & MSIPLLSEL == 0);
             let index = tree.msi_ranges()[output] as usize / 4;
-            self.0[index].hz = FACTORS[index] * crystal::LSE_HZ;
+            self.rates[index].hz = FACTORS[index] * crystal::LSE_HZ;
         }
         self
     }
@@ -525,7 +559,7 @@ impl Msi {
 
     /// The oscillator of `range`, and what it is divided by (section 11.4.3).
     fn range(self, range: u32) -> (Rate, u64) {
-        (self.0[range as usize / 4], u64::from(range % 4) + 1)
+        (self.rates[range as usize / 4], u64::from(range % 4) + 1)
     }
 
     /// MSIS or MSIK in `range`, off.
@@ -566,6 +600,9 @@ fn pll_off(lock: Time) -> Oscillator {
     Oscillator::new(4_000_000, lock, 0)
 }
 
+const TRIMMED_PLL_MODE: &str = "the MSI's PLL mode (RCC_CR MSIPLLEN) with its trimming (RCC_ICSCR2), \
+                                which RM0456 rev 7 section 11.8.3 rules out";
+
 const MSIK_USED: &str = "switching MSIK off or changing its range while a peripheral runs from it";
 
 /// The refusal of a change of the settings of the PLL with the index `index`
@@ -603,6 +640,10 @@ struct Tree {
     /// RCC_CR but its ready flags.
     cr: u32,
     icscr1: u32,
+    icscr2: u32,
+    /// Whether RCC_ICSCR2 was written since the reset.
+    is_msi_trimmed: bool,
+    icscr3: u32,
     cfgr2: u32,
     cfgr3: u32,
     plls: [Pll; 3],
@@ -617,6 +658,9 @@ impl Tree {
     const RESET: Tree = Tree {
         cr: CR_RESET,
         icscr1: ICSCR1_RESET,
+        icscr2: ICSCR2_RESET,
+        is_msi_trimmed: false,
+        icscr3: ICSCR3_RESET,
         cfgr2: 0,
         cfgr3: 0,
         plls: [Pll::RESET; 3],
@@ -664,6 +708,8 @@ pub struct Rcc {
     names: Names,
     msi: Msi,
     hsi: Hsi,
+    /// The step of the HSI16's trimming.
+    hsi_step: Frequency,
     tree: Tree,
     /// RCC_CFGR1's SW: the system clock asked for.
     sw: u32,
@@ -743,6 +789,7 @@ impl Rcc {
             names: Names::new(description),
             msi,
             hsi: cx.hsi,
+            hsi_step: cx.frequency("TRIM(HSI16)"),
             tree: Tree::RESET,
             sw: MSIS,
             stop_wake_up: 0,
@@ -794,12 +841,19 @@ impl Rcc {
         }
     }
 
+    /// The HSI16's rate, trimmed as `tree` has it.
+    fn hsi_rate(&self, tree: Tree) -> Rate {
+        let Rate { hz, nominal_hz } = self.hsi.rate;
+        let off = trim_steps(tree.icscr3 >> 16) * self.hsi_step.as_hz().cast_signed();
+        Rate { hz: hz.saturating_add_signed(off), nominal_hz }
+    }
+
     /// The oscillator that `pll` takes its input from in `tree`, and what it is
     /// divided by, if PLLxSRC selects one that the model runs.
     fn pll_source(&self, tree: Tree, pll: Pll) -> Option<(Rate, u64)> {
         match pll.cfgr & pll::SRC {
             FROM_MSIS => Some(self.msi.rates(tree)[0]),
-            FROM_HSI16 => Some((self.hsi.rate, 1)),
+            FROM_HSI16 => Some((self.hsi_rate(tree), 1)),
             FROM_HSE => self.hse.rate().map(|rate| (rate, 1)),
             _ => None,
         }
@@ -821,7 +875,7 @@ impl Rcc {
         let source = self.pll_source(tree, pll1);
         let (rate, factor, divider) = match (tree.sws, source, self.hse.rate()) {
             (PLL1, Some((rate, divider)), _) => (rate, pll1.factor(), divider * pll1.r()),
-            (HSI16, ..) => (self.hsi.rate, 1, 1),
+            (HSI16, ..) => (self.hsi_rate(tree), 1, 1),
             (HSE, _, Some(rate)) => (rate, 1, 1),
             _ => {
                 let (rate, divider) = self.msi.rates(tree)[0];
@@ -986,8 +1040,10 @@ impl Rcc {
                     clocks.iter().filter(|(clock, _)| clock.is_some_and(|clock| clock.ready(now)));
                 self.tree.cr | ready.fold(0, |flags, (_, flag)| flags | flag)
             }
+            reg::ICSCR1 if self.tree.is_msi_trimmed => self.tree.icscr1 | self.tree.icscr2,
             reg::ICSCR1 => self.tree.icscr1,
-            reg::ICSCR3 => ICSCR3_RESET,
+            reg::ICSCR2 => self.tree.icscr2,
+            reg::ICSCR3 => self.tree.icscr3,
             reg::CFGR1 => self.mco | self.stop_wake_up | self.tree.sws << 2 | self.sw,
             reg::CFGR2 => self.tree.cfgr2,
             reg::CFGR3 => self.tree.cfgr3,
@@ -1443,6 +1499,9 @@ impl Rcc {
         if value & MSIPLLEN == 0 || !self.backup.lse_ready(now) {
             return Ok(value & !MSIPLLEN);
         }
+        if self.tree.icscr2 != ICSCR2_RESET {
+            return refused(TRIMMED_PLL_MODE);
+        }
         match self.backup.lse_sys(now) {
             None => refused(
                 "the MSI's PLL mode (RCC_CR MSIPLLEN) before RCC_BDCR's LSESYSRDY is set (RM0456 \
@@ -1461,6 +1520,29 @@ impl Rcc {
         if changes && cx.shared::<Shared>().counted.has_user(Source::Msik) {
             return refused("a change of MSIK's frequency while an LPTIM counts its edges");
         }
+        Ok(())
+    }
+
+    /// Take the trimming in `tree`, of RCC_ICSCR2 or RCC_ICSCR3, sections
+    /// 11.8.3 and 11.8.4.
+    fn trim(&mut self, tree: Tree, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let old = self.tree;
+        if old.cr & MSIPLLEN != 0 && tree.icscr2 != ICSCR2_RESET {
+            return refused(TRIMMED_PLL_MODE);
+        }
+        self.msik_lptims_check(tree, cx)?;
+        let changes_hsi16 = tree.icscr3 != old.icscr3;
+        if changes_hsi16 && cx.shared::<Shared>().counted.has_user(Source::Hsi16) {
+            return refused("trimming the HSI16 while an LPTIM counts its edges");
+        }
+        self.switch(tree, cx)?;
+        self.msi_follow(old);
+        if let (true, Some(at)) = (changes_hsi16, self.hsi16.ready_at()) {
+            self.hsi16 = Oscillator::new(self.hsi_rate(self.tree).hz, Time::ZERO, STOP_CYCLES);
+            self.hsi16.request(Requester::Rcc, true, at);
+        }
+        self.counted_publish(cx.shared_mut::<Shared>());
+        self.kernels_follow(cx);
         Ok(())
     }
 
@@ -1635,7 +1717,7 @@ impl Rcc {
 
     /// The HSI16, off.
     fn hsi16_off(&self) -> Oscillator {
-        Oscillator::new(self.hsi.rate.hz, self.hsi.start_up, STOP_CYCLES)
+        Oscillator::new(self.hsi_rate(self.tree).hz, self.hsi.start_up, STOP_CYCLES)
     }
 
     /// Take a new RCC_ICSCR1, section 11.8.2. MSICAL is read-only, and writing
@@ -1822,10 +1904,10 @@ impl Rcc {
         match offset {
             reg::CR => self.cr_write(new, cx),
             reg::ICSCR1 => self.icscr1_write(new, cx),
-            reg::ICSCR3 if new & !HSICAL != ICSCR3_RESET => {
-                refused("trimming the HSI16 (RCC_ICSCR3 HSITRIM)")
-            }
-            reg::ICSCR3 => Ok(()),
+            reg::ICSCR2 if new & !MSITRIM != 0 => refused(RESERVED),
+            reg::ICSCR2 => self.trim(Tree { icscr2: new, is_msi_trimmed: true, ..self.tree }, cx),
+            reg::ICSCR3 if new & !(HSITRIM | HSICAL) != 0 => refused(RESERVED),
+            reg::ICSCR3 => self.trim(Tree { icscr3: new & HSITRIM, ..self.tree }, cx),
             reg::CFGR1 => self.cfgr1_write(new, cx),
             reg::CFGR2 => self.prescalers_write(Tree { cfgr2: new, ..self.tree }, cx),
             reg::CFGR3 => self.prescalers_write(Tree { cfgr3: new, ..self.tree }, cx),
@@ -2032,8 +2114,10 @@ mod hse_tests;
 #[cfg(test)]
 mod lse_css_tests;
 #[cfg(test)]
-mod msi_tests;
+pub mod msi_tests;
 #[cfg(test)]
 pub mod pll_tests;
 #[cfg(test)]
 pub mod tests;
+#[cfg(test)]
+mod trim_tests;

@@ -25,7 +25,11 @@ pub fn chip() -> Standalone {
 
 /// The chip with the oscillators that `param` gives it, spinning.
 pub fn with(param: Param) -> Standalone {
-    let config = Config::new(device()).params(param).skip_start_up();
+    of(Config::new(device()).params(param).skip_start_up())
+}
+
+/// The chip of `config`, spinning.
+pub fn of(config: Config) -> Standalone {
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&elf_parse(SPIN, EM_ARM).unwrap()).unwrap();
     mcu
@@ -550,8 +554,9 @@ fn what_rcc_does_not_model_is_refused() {
         (reg::PLL1DIVR, 1 << 31, RESERVED),
         (reg::CR, 0x35 | 1 << 11, RESERVED),
         (reg::ICSCR1, 0x4410_0000, RESERVED),
-        (reg::ICSCR2, 0, "trimming the MSI (RCC_ICSCR2)"),
-        (reg::ICSCR3, 0, "trimming the HSI16 (RCC_ICSCR3 HSITRIM)"),
+        (reg::ICSCR2, 1 << 20, RESERVED),
+        (reg::ICSCR3, 1 << 21, RESERVED),
+        (reg::ICSCR3, 1 << 12, RESERVED),
         (reg::CFGR1, 1 << 8, RESERVED),
         (reg::CFGR2, 1 << 14, RESERVED),
         (reg::CFGR3, 1, RESERVED),

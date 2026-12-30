@@ -2532,6 +2532,21 @@ maximum = "405.71 kHz"
 conditions = "range 12, MSI mode, VDD = 3 V, TJ = 30 C"
 checked = true
 
+# DS14216 rev 5 table 83: the MSI's user trimming step, which has only a typical
+# value.
+[parameter."TRIM(MSI)"]
+type = "ratio"
+typical = "0.4 %"
+checked = true
+
+# DS14216 rev 5 table 82: the HSI16's user trimming step.
+[parameter."TRIM(HSI16)"]
+type = "frequency"
+minimum = "18 kHz"
+typical = "29 kHz"
+maximum = "40 kHz"
+checked = true
+
 # DS14216 rev 5 table 82: the HSI16's frequency.
 [parameter.fHSI16]
 type = "frequency"

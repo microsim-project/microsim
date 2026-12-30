@@ -20,7 +20,7 @@ const FOR_MSIS: u32 = CR | MSIPLLEN | MSIPLLSEL;
 const FOR_MSIK: u32 = CR | MSIPLLEN;
 
 /// The chip in voltage range 3, with the LSE ready and MCO on PA8.
-fn with_lse() -> Standalone {
+pub fn with_lse() -> Standalone {
     let mut mcu = set_up(chip());
     one_wait_state(&mut mcu);
     mcu.write(PWR_VOSR, Size::Word, 1 << 16).unwrap();
@@ -29,7 +29,7 @@ fn with_lse() -> Standalone {
 }
 
 /// The frequencies of MSIS and MSIK in hertz, on MCO.
-fn msi_hz(mcu: &mut Standalone) -> [u64; 2] {
+pub fn msi_hz(mcu: &mut Standalone) -> [u64; 2] {
     [outputs::MSIS, outputs::MSIK].map(|select| {
         write(mcu, reg::CFGR1, mco(select, 0)).unwrap();
         pass(mcu, Time::from_us(50));
@@ -147,17 +147,16 @@ fn msik_starts_in_pll_mode() {
     assert_eq!(msi_hz(&mut mcu), [3_997_696; 2]);
 }
 
-/// SPI3 on MSIK follows it into PLL mode and out of it: a bit of MSIK / 256 is
-/// 64 µs, or 64.037 µs.
-#[test]
-fn a_peripheral_on_msik_follows_it() {
-    const GPIOB: u32 = 0x4202_0400;
-    const SPI3: u32 = 0x4600_2000;
-    let mut mcu = with_lse();
-    write(&mut mcu, reg::CCIPR3, 0b11 << 3).unwrap();
-    write(&mut mcu, 0xA8, 1 << 5).unwrap();
-    let ports = read(&mut mcu, reg::AHB2ENR1);
-    write(&mut mcu, reg::AHB2ENR1, ports | 1 << 1).unwrap();
+const GPIOB: u32 = 0x4202_0400;
+const SPI3: u32 = 0x4600_2000;
+
+/// Set SPI3 up to send on the kernel clock that `spi3sel` selects over 256,
+/// with its clock on PB3.
+pub fn spi3_set_up(mcu: &mut Standalone, spi3sel: u32) {
+    write(mcu, reg::CCIPR3, spi3sel << 3).unwrap();
+    write(mcu, 0xA8, 1 << 5).unwrap();
+    let ports = read(mcu, reg::AHB2ENR1);
+    write(mcu, reg::AHB2ENR1, ports | 1 << 1).unwrap();
     // PB3 as SPI3_SCK, AF6.
     mcu.write(GPIOB + 0x20, Size::Word, 6 << 12).unwrap();
     let moder = mcu.read(GPIOB, Size::Word).unwrap();
@@ -167,6 +166,32 @@ fn a_peripheral_on_msik_follows_it() {
     mcu.write(SPI3, Size::Word, 1 << 12).unwrap();
     mcu.write(SPI3 + 8, Size::Word, 0b111 << 28 | 7).unwrap();
     mcu.write(SPI3 + 12, Size::Word, 1 << 31 | 1 << 26 | 1 << 22 | 1 << 17).unwrap();
+}
+
+/// Have SPI3 send a byte, and return the picoseconds from its first bit to its
+/// last.
+pub fn spi3_bits_7_ps(mcu: &mut Standalone) -> u64 {
+    // SPE and CSTART.
+    for cr1 in [1 << 12 | 1, 1 << 12 | 1 | 1 << 9] {
+        mcu.write(SPI3, Size::Word, cr1).unwrap();
+    }
+    let from = mcu.now();
+    mcu.write(SPI3 + 0x20, Size::Byte, 0x55).unwrap();
+    pass(mcu, Time::from_ms(1));
+    let sck = mcu.pad("PB3").unwrap();
+    let rises: Vec<_> = mcu.nets().changes_in(sck, from..mcu.now()).collect();
+    let rises: Vec<_> = rises.iter().filter(|change| change.to == Level::High).collect();
+    assert_eq!(rises.len(), 8);
+    mcu.write(SPI3, Size::Word, 1 << 12).unwrap();
+    (rises[7].time - rises[0].time).as_ps()
+}
+
+/// SPI3 on MSIK follows it into PLL mode and out of it: a bit of MSIK / 256 is
+/// 64 µs, or 64.037 µs.
+#[test]
+fn a_peripheral_on_msik_follows_it() {
+    let mut mcu = with_lse();
+    spi3_set_up(&mut mcu, 0b11);
     let (free, locked) = (448_000_000_u64, 448_258_197);
     for (register, value, bits_7_ps) in [
         (reg::CR, CR, free),
@@ -177,20 +202,8 @@ fn a_peripheral_on_msik_follows_it() {
         (reg::BDCR, 0, free),
     ] {
         write(&mut mcu, register, value).unwrap();
-        // SPE and CSTART.
-        for cr1 in [1 << 12 | 1, 1 << 12 | 1 | 1 << 9] {
-            mcu.write(SPI3, Size::Word, cr1).unwrap();
-        }
-        let from = mcu.now();
-        mcu.write(SPI3 + 0x20, Size::Byte, 0x55).unwrap();
-        pass(&mut mcu, Time::from_ms(1));
-        let sck = mcu.pad("PB3").unwrap();
-        let rises: Vec<_> = mcu.nets().changes_in(sck, from..mcu.now()).collect();
-        let rises: Vec<_> = rises.iter().filter(|change| change.to == Level::High).collect();
-        assert_eq!(rises.len(), 8);
-        let took = (rises[7].time - rises[0].time).as_ps();
+        let took = spi3_bits_7_ps(&mut mcu);
         assert!(took.abs_diff(bits_7_ps) < 1_000, "{took} ps, not {bits_7_ps}");
-        mcu.write(SPI3, Size::Word, 1 << 12).unwrap();
     }
 }
 

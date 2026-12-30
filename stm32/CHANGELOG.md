@@ -130,6 +130,8 @@ What changes for users of `microsim-stm32`.
   SAES is a fault.
 - STM32U545: the RNG, with its timing, its clock checker and its interrupt. Its
   numbers follow from the simulation's seed.
+- STM32U545: RCC_ICSCR2 and RCC_ICSCR3 trim the MSI and the HSI16, by the steps
+  of the parameters `TRIM(MSI)` and `TRIM(HSI16)`.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
   20.8 µs after PLLON, no longer with PLLRDY. PWR takes half-words and bytes,
