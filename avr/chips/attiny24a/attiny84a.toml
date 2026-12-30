@@ -202,7 +202,12 @@ PA4 = { functions = [
   "TC1.T",
   "EXINT.PCINT4",
 ], checked = true }
-PA5 = { functions = ["ADC.ADC5", "USI.DO", "TC1.OCB", "EXINT.PCINT5"], checked = true }
+PA5 = { functions = [
+  "ADC.ADC5",
+  "USI.DO",
+  "TC1.OCB",
+  "EXINT.PCINT5",
+], checked = true }
 PA6 = { functions = [
   "ADC.ADC6",
   "USI.DI",
@@ -210,7 +215,12 @@ PA6 = { functions = [
   "TC1.OCA",
   "EXINT.PCINT6",
 ], checked = true }
-PA7 = { functions = ["ADC.ADC7", "TC0.OCB", "TC1.ICP", "EXINT.PCINT7"], checked = true }
+PA7 = { functions = [
+  "ADC.ADC7",
+  "TC0.OCB",
+  "TC1.ICP",
+  "EXINT.PCINT7",
+], checked = true }
 PB0 = { functions = ["CPU.XTAL1", "EXINT.PCINT8"], checked = true }
 PB1 = { functions = ["CPU.XTAL2", "EXINT.PCINT9"], checked = true }
 PB2 = { functions = [
@@ -219,7 +229,10 @@ PB2 = { functions = [
   "CPU.CLKO",
   "EXINT.PCINT10",
 ], checked = true }
-PB3 = { functions = ["RESET", "EXINT.PCINT11"], output = "reset", checked = true }
+PB3 = { functions = [
+  "RESET",
+  "EXINT.PCINT11",
+], output = "reset", checked = true }
 
 # The supplies. DS40002269A sections 1.1.1 and 1.1.2. The ADC runs from VCC,
 # section 16.2.
