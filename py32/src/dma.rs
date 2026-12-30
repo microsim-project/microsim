@@ -18,6 +18,9 @@
 //! arbitrates as the PY32F030's, but a channel stays disabled until firmware
 //! clears its TEIF (section 11.3.5), and HTIF rises after half of the items,
 //! rounded down (section 11.3.6).
+//!
+//! The PY32F031's (PY32F031 Reference Manual V0.6 chapter 11) is the
+//! PY32F030's, with none of the requests after reset.
 // TODO: measure on hardware: the cycles of a transfer, for which the manual has
 // no numbers and the model takes the STM32's, whether a memory-to-memory
 // transfer really holds back other channels, and whether a stopped channel can
@@ -80,6 +83,53 @@ const REQUESTS: [Option<(&str, &str)>; 28] = [
     Some(("TIM17", "CH1")),
     Some(("TIM17", "UP")),
 ];
+
+/// The PY32F031's: PY32F031 Reference Manual V0.6 section 10.1.3.
+const F031_REQUESTS: [Option<(&str, &str)>; 33] = [
+    Some(("ADC", "")),
+    Some(("SPI1", "TX")),
+    Some(("SPI1", "RX")),
+    Some(("SPI2", "TX")),
+    Some(("SPI2", "RX")),
+    Some(("USART1", "TX")),
+    Some(("USART1", "RX")),
+    Some(("USART2", "TX")),
+    Some(("USART2", "RX")),
+    Some(("I2C1", "TX")),
+    Some(("I2C1", "RX")),
+    Some(("TIM1", "CH1")),
+    Some(("TIM1", "CH2")),
+    Some(("TIM1", "CH3")),
+    Some(("TIM1", "CH4")),
+    Some(("TIM1", "COM")),
+    Some(("TIM1", "UP")),
+    Some(("TIM1", "TRGI")),
+    Some(("TIM2", "CH1")),
+    Some(("TIM2", "CH3")),
+    Some(("TIM2", "CH4")),
+    Some(("TIM2", "TRGI")),
+    Some(("TIM2", "UP")),
+    Some(("TIM2", "CH2")),
+    Some(("TIM16", "CH1")),
+    Some(("TIM16", "UP")),
+    Some(("TIM17", "CH1")),
+    Some(("TIM17", "UP")),
+    Some(("USART3", "TX")),
+    Some(("USART3", "RX")),
+    Some(("I2C2", "TX")),
+    Some(("I2C2", "RX")),
+    Some(("LCD", "")),
+];
+
+/// The request that the number `number` in the PY32F031's SYSCFG_CFGR3 selects:
+/// None for the 0x3F after reset. The others are reserved, and an error.
+pub(crate) fn f031_request(number: u32) -> Result<Option<u32>, ()> {
+    match number {
+        0x3F => Ok(None),
+        number if (number as usize) < F031_REQUESTS.len() => Ok(Some(number)),
+        _ => Err(()),
+    }
+}
 
 /// The PY32F040's, for SYSCFG_CFGR3 and SYSCFG_CFGR4: PY32F040 Reference Manual
 /// V0.2 section 10.1.3, whose RD and WR are RX and TX here. The DAC's and the
@@ -184,6 +234,12 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     cx.shared.dma.lines = vec![None; 7];
     add_with(description, chip, cx, lines(&F040_REQUESTS), F040_TRAITS);
+}
+
+/// Add the PY32F031's DMA.
+pub fn f031_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    cx.shared.dma.lines = vec![None; 3];
+    add_with(description, chip, cx, lines(&F031_REQUESTS), TRAITS);
 }
 
 /// The requests with their numbers and signals.

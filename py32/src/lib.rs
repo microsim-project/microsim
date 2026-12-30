@@ -26,6 +26,11 @@
 //! [`py32f002b_c`] those of its wafer version C, which has a faster clock and
 //! other bits in some of its peripherals.
 //!
+//! [`py32f031`] has the PY32F031's, of the PY32F030's size but with the clocks
+//! of the PY32F040, and a unit for sines, arctangents and square roots. RCC,
+//! PWR, SYSCFG, DBG, the flash, the ports, EXTI, the DMA, the CRC, the
+//! watchdogs, the RTC and the divider have models.
+//!
 //! [`py32f040`] has the PY32F040's, a larger chip. Of its peripherals, RCC,
 //! PWR, SYSCFG, DBG, the flash, the ports, EXTI, the DMA, the CRC, the
 //! watchdogs, the RTC, the timers, the LPTIM, the USARTs, the SPIs, the I2Cs,
@@ -53,7 +58,8 @@
 //! Manual V0.2, the PY32F040-E Datasheet V1.2, the PY32F07X Reference Manual
 //! V0.2, the PY32F071 Datasheet V0.8, the PY32F072 Datasheet V1.3, the
 //! PY32F07X-E Reference Manual V0.2, the PY32F071-E Datasheet V1.4 and the
-//! PY32F072-E Datasheet V1.2.
+//! PY32F072-E Datasheet V1.2, the PY32F031 Reference Manual V0.6 and the
+//! PY32F031 Datasheet V1.1.
 //! The models cite the PY32F030's where they do not name another.
 
 use microsim_desc::Chip;
@@ -89,6 +95,7 @@ pub mod py32f002b;
 pub mod py32f002b_c;
 pub mod py32f003;
 pub mod py32f030;
+pub mod py32f031;
 pub mod py32f040;
 pub mod py32f040_e;
 pub mod py32f071;
@@ -116,6 +123,7 @@ pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[
     f0::py32f002b_c,
     f0::py32f003,
     f0::py32f030,
+    f0::py32f031,
     f0::py32f040,
     f0::py32f040_e,
     f0::py32f071,

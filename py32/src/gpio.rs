@@ -16,7 +16,8 @@
 //! the main flash (section 4.6.2).
 //!
 //! The PY32F040 has the boot pin on PF8 (PY32F040 Reference Manual V0.2 section
-//! 9.3.1), and port F has ten pins.
+//! 9.3.1), and port F has ten pins. The PY32F031 has it on PF7 (PY32F031
+//! Reference Manual V0.6 section 9.3.1), and port F has twelve.
 // TODO: the boot loader in the system memory, with an image from the user.
 // TODO: check on hardware when the chip samples BOOT0. The model takes its
 // level as the chip leaves reset, after any reset. PY32F040 Reference Manual
@@ -39,6 +40,9 @@ const BOOT0: (char, usize) = ('F', 4);
 /// The PY32F040's: PY32F040 Reference Manual V0.2 section 9.3.1, "PF8-Boot".
 const F040_BOOT0: (char, usize) = ('F', 8);
 
+/// The PY32F031's: PY32F031 Reference Manual V0.6 section 9.3.1, "PF7-Boot".
+const F031_BOOT0: (char, usize) = ('F', 7);
+
 /// Add a port to the chip being built, and with port F the boot pin.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(BOOT0, description, chip, cx);
@@ -54,6 +58,17 @@ pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mu
     if description.name == "GPIOF" {
         const TEN: [(u32, Lack); 9] = lacks_of_port(10, 0xF);
         lacking::add(description, &TEN, cx);
+    }
+}
+
+/// Add a port of the PY32F031.
+///
+/// PY32F031 Reference Manual V0.6 section 9.1: port F has pins 0 to 11.
+pub fn f031_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F031_BOOT0, description, chip, cx);
+    if description.name == "GPIOF" {
+        const TWELVE: [(u32, Lack); 9] = lacks_of_port(12, 0xF);
+        lacking::add(description, &TWELVE, cx);
     }
 }
 

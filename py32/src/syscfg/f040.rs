@@ -18,9 +18,17 @@
 //! The PY32F040-E's is that of version C, with fewer bits in SYSCFG_EIIC
 //! (PY32F040-E Reference Manual V0.2 section 11.1).
 //!
-//! Not modelled, and a fault: the ADC as an ETR, a change of an enabled
-//! channel's request, and GPIO_AHB_SEL, which moves the core's accesses to the
-//! ports from its I/O port to the AHB.
+//! The PY32F031's (PY32F031 Reference Manual V0.6 section 10.1) has one
+//! register for the DMA's three channels. Its breaks and OCREF clears are in
+//! other bits of SYSCFG_CFGR2, and the ADC's analog watchdog can be an ETR.
+//! SYSCFG_IOCFG has PA_EHS and PB_EHS, which have eight pads sink more (see
+//! [`F031_STRENGTHS`]), and the bits that make a pin one for I2C, which are
+//! kept. So are PA_ANA2EN to PF_ANA2EN, for the pads of the comparators and the
+//! LCD controller.
+//!
+//! Not modelled, and a fault: the ADC as an ETR of the PY32F040, a change of an
+//! enabled channel's request, the PY32F031's PF_PU_IIC, and GPIO_AHB_SEL, which
+//! moves the core's accesses to the ports from its I/O port to the AHB.
 
 use std::iter;
 
@@ -31,6 +39,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_stm32::apb::Word;
 use microsim_stm32::gate::Gate;
+use microsim_stm32::strength::{Pads, Strength};
 use microsim_stm32::timer::{
     clear_input_of, external_trigger_of, internal_break_of, selected_input_of,
 };
@@ -50,23 +59,25 @@ pub mod reg {
     /// PA_ENS, PB_ENS, PC_ENS and PF_ENS from here on, and SYSCFG_EIIC.
     pub const ENS: u32 = 0x10;
     pub const EIIC: u32 = 0x20;
+    /// The PY32F031's, after PA_ENS, PB_ENS and PF_ENS, and before PA_ANA2EN,
+    /// PB_ANA2EN and PF_ANA2EN.
+    pub const IOCFG: u32 = 0x1C;
 }
 
 // SYSCFG_CFGR1, section 10.1.1.
 const GPIO_AHB_SEL: u32 = 1 << 24;
-/// TIMx_IC1_SRC and TIM2_IC4_SRC, and ETR_SRC_TIMx.
-const TIMERS: u32 = 0xFC | 0b111 << 8 | 0b111 << 12 | 0b111 << 16;
 
 const ETR_SRC_TIM3: u32 = 0b111 << 16;
 
-/// COMPx_BRK_TIMx and COMPx_Ocref_CLR_TIMx of SYSCFG_CFGR2, section 10.1.2.
-const COMPARATORS: u32 = 0b11 << 3 | 0b11 << 6 | 0b11 << 9 | 0b11 << 12 | 0x3F << 15;
-/// The same for COMP3: PY32F07X Reference Manual V0.2 section 11.1.2.
-const COMP3: u32 = 1 << 5 | 1 << 8 | 1 << 11 | 1 << 14 | 0b111 << 21;
+/// Timers, and the bits of SYSCFG_CFGR2 that connect the voltage detector,
+/// COMP1, COMP2 and COMP3 to them.
+type Connections = &'static [(&'static str, [u32; 4])];
 
 /// The timers with a break, and the bits that connect the voltage detector,
 /// COMP1, COMP2 and COMP3 to it.
-const BREAKS: [(&str, [u32; 4]); 4] = [
+// PY32F040 Reference Manual V0.2 section 10.1.2, and for COMP3 PY32F07X
+// Reference Manual V0.2 section 11.1.2.
+const BREAKS: Connections = &[
     ("TIM1", [PVD_LOCK, 1 << 3, 1 << 4, 1 << 5]),
     ("TIM15", [PVD_LOCK, 1 << 6, 1 << 7, 1 << 8]),
     ("TIM16", [PVD_LOCK, 1 << 9, 1 << 10, 1 << 11]),
@@ -74,7 +85,7 @@ const BREAKS: [(&str, [u32; 4]); 4] = [
 ];
 
 /// The timers with an OCREF clear, and the bits that connect the same to it.
-const CLEARS: [(&str, [u32; 4]); 3] = [
+const CLEARS: Connections = &[
     ("TIM1", [0, 1 << 15, 1 << 18, 1 << 21]),
     ("TIM2", [0, 1 << 16, 1 << 19, 1 << 22]),
     ("TIM3", [0, 1 << 17, 1 << 20, 1 << 23]),
@@ -82,17 +93,17 @@ const CLEARS: [(&str, [u32; 4]); 3] = [
 
 /// SYSCFG_CFGR3 with DMA1_MAP to DMA4_MAP and SYSCFG_CFGR4 with DMA5_MAP to
 /// DMA7_MAP, after reset: sections 10.1.3 and 10.1.4.
-const REQUESTS: [u32; 2] = [0x3F3F_3F3F, 0x003F_3F3F];
+const REQUESTS: &[u32] = &[0x3F3F_3F3F, 0x003F_3F3F];
 
 /// The bits of PA_ENS, PB_ENS, PC_ENS, PF_ENS and SYSCFG_EIIC, sections 10.1.5
 /// to 10.1.9.
-const FILTERS: [u32; 5] = [0xFFFF, 0xFFFF, 0xFFFF, 0x3FF, 0x0307_FF03];
+const FILTERS: &[u32] = &[0xFFFF, 0xFFFF, 0xFFFF, 0x3FF, 0x0307_FF03];
 
 /// The same on the PY32F040-E: PY32F040-E Reference Manual V0.2 sections 11.1.5
 /// to 11.1.9. The table of SYSCFG_EIIC has eight bits for port B, each for a
 /// pin. The register's drawing has eleven, and Puya's header nine.
 // TODO: check on hardware.
-const E_FILTERS: [u32; 5] = [FILTERS[0], FILTERS[1], FILTERS[2], FILTERS[3], 0x0300_FF03];
+const E_FILTERS: &[u32] = &[0xFFFF, 0xFFFF, 0xFFFF, 0x3FF, 0x0300_FF03];
 
 /// The registers that have a model. SYSCFG_CFGR1 resets to the boot mode's
 /// MEM_MODE.
@@ -108,8 +119,118 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "EIIC", offset: reg::EIIC, reset: Some(0) },
 ];
 
+/// PY32F031 Reference Manual V0.6 section 10.1.2.
+const F031_BREAKS: Connections = &[
+    ("TIM1", [PVD_LOCK, 1 << 3, 1 << 4, 0]),
+    ("TIM16", [PVD_LOCK, 1 << 5, 1 << 6, 0]),
+    ("TIM17", [PVD_LOCK, 1 << 7, 1 << 8, 0]),
+];
+const F031_CLEARS: Connections =
+    &[("TIM1", [0, 1 << 9, 1 << 11, 0]), ("TIM2", [0, 1 << 10, 1 << 12, 0])];
+
+/// SYSCFG_CFGR3 after reset: PY32F031 Reference Manual V0.6 section 10.1.3.
+const F031_REQUESTS: &[u32] = &[0x003F_3F3F];
+
+/// The bits of the registers from PA_ENS to PF_ANA2EN: PY32F031 Reference
+/// Manual V0.6 sections 10.1.4 to 10.1.10. Those of SYSCFG_IOCFG are without
+/// PF_PU_IIC.
+const F031_FILTERS: &[u32] = &[0xFFFF, 0xFFFF, 0xFFF, 0x0F3F_7FFF, 0xFFFF, 0xFFFF, 0xFFF];
+
+/// In SYSCFG_IOCFG, PY32F031 Reference Manual V0.6 section 10.1.7: pull-ups of
+/// 4.7 kΩ on PF5 and PF6.
+const PF_PU_IIC: u32 = 0b11 << 28;
+
+/// The outputs that PA_EHS and PB_EHS of SYSCFG_IOCFG select, "Used as 80mA LED
+/// IO". The signals are in the order of [`EHS`].
+///
+/// PY32F031 Datasheet V1.1 table 5-25 has their VOL for GPIOx_OSPEEDR at 11, as
+/// it has that of the other pads. The model does not tell the speeds apart.
+// TODO: measure on hardware whether OSPEEDR limits the current, as it does on
+// the PY32F030. Note 2 of the table has the current "set by software".
+pub const F031_STRENGTHS: &[Strength] = &[
+    ehs("SYSCFG_PA0_EHS", "PA0"),
+    ehs("SYSCFG_PA15_EHS", "PA15"),
+    ehs("SYSCFG_PB2_EHS", "PB2"),
+    ehs("SYSCFG_PB3_EHS", "PB3"),
+    ehs("SYSCFG_PB4_EHS", "PB4"),
+    ehs("SYSCFG_PB5_EHS", "PB5"),
+    ehs("SYSCFG_PB6_EHS", "PB6"),
+    ehs("SYSCFG_PB7_EHS", "PB7"),
+];
+
+const fn ehs(signal: &'static str, pad: &'static str) -> Strength {
+    Strength { signal, pads: Pads::Named(pad), kinds: &["COM_L_EHS"] }
+}
+
+/// PA_EHS and PB_EHS by bit of SYSCFG_IOCFG.
+const EHS: [u32; 8] = [13, 14, 16, 17, 18, 19, 20, 21];
+
+/// The registers of the PY32F031 that have a model.
+pub const F031_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CFGR1", offset: reg::CFGR1, reset: None },
+    ModelledRegister { name: "CFGR2", offset: reg::CFGR2, reset: Some(0) },
+    ModelledRegister { name: "CFGR3", offset: reg::CFGR3, reset: Some(F031_REQUESTS[0]) },
+    ModelledRegister { name: "PA_ENS", offset: reg::ENS, reset: Some(0) },
+    ModelledRegister { name: "PB_ENS", offset: reg::ENS + 0x4, reset: Some(0) },
+    ModelledRegister { name: "PF_ENS", offset: reg::ENS + 0x8, reset: Some(0) },
+    ModelledRegister { name: "IOCFG", offset: reg::IOCFG, reset: Some(0) },
+    ModelledRegister { name: "PA_ANA2EN", offset: 0x20, reset: Some(0) },
+    ModelledRegister { name: "PB_ANA2EN", offset: 0x24, reset: Some(0) },
+    ModelledRegister { name: "PF_ANA2EN", offset: 0x28, reset: Some(0) },
+];
+
+/// Where the chips differ.
+#[derive(Clone, Copy)]
+struct Traits {
+    breaks: Connections,
+    clears: Connections,
+    /// The fields of SYSCFG_CFGR1 for a capture input, by the timer and its
+    /// channel, and for an ETR, by the timer.
+    captures: &'static [(u32, &'static str, usize)],
+    triggers: &'static [(u32, &'static str)],
+    /// The width of a field for an ETR, and the value that selects the ADC.
+    trigger_mask: u32,
+    adc_trigger: Option<u32>,
+    /// The registers for the DMA's requests after reset, from SYSCFG_CFGR3 on.
+    requests: &'static [u32],
+    /// The request of a number, where the chip may have a DAC and a USB device.
+    request: fn(u32, bool, bool) -> Result<Option<u32>, ()>,
+    /// The bits of the registers from PA_ENS on that are kept.
+    filters: &'static [u32],
+    /// The PY32F031's SYSCFG_IOCFG is among them.
+    has_iocfg: bool,
+}
+
+const F040: Traits = Traits {
+    breaks: BREAKS,
+    clears: CLEARS,
+    captures: &[(2, "TIM1", 1), (4, "TIM2", 4), (6, "TIM3", 1)],
+    triggers: &[(8, "TIM1"), (12, "TIM2"), (16, "TIM3")],
+    trigger_mask: 0b111,
+    adc_trigger: None,
+    requests: REQUESTS,
+    request: dma::f040_request,
+    filters: FILTERS,
+    has_iocfg: false,
+};
+
+/// PY32F031 Reference Manual V0.6 section 10.1.
+const F031: Traits = Traits {
+    breaks: F031_BREAKS,
+    clears: F031_CLEARS,
+    captures: &[(2, "TIM1", 1), (4, "TIM2", 4)],
+    triggers: &[(8, "TIM1"), (12, "TIM2")],
+    trigger_mask: 0b11,
+    adc_trigger: Some(0b11),
+    requests: F031_REQUESTS,
+    request: |number, _, _| dma::f031_request(number),
+    filters: F031_FILTERS,
+    has_iocfg: true,
+};
+
 #[derive(Clone)]
 struct Syscfg {
+    traits: Traits,
     base: u32,
     names: Names,
     gate: Gate,
@@ -117,22 +238,22 @@ struct Syscfg {
     /// SYSCFG_CFGR1 but for MEM_MODE.
     cfgr1: u32,
     cfgr2: u32,
-    /// SYSCFG_CFGR3 and SYSCFG_CFGR4.
-    requests: [u32; 2],
-    /// The registers of [`FILTERS`], and the bits that they have.
-    filters: [u32; 5],
-    filter_bits: [u32; 5],
+    /// SYSCFG_CFGR3, and SYSCFG_CFGR4.
+    requests: Vec<u32>,
+    /// The registers from PA_ENS on.
+    filters: Vec<u32>,
     /// The outputs of the voltage detector and of COMP1 to COMP3.
     sources: [NetId; 4],
     /// A clock failure, a break of each timer whatever SYSCFG_CFGR2 has.
     failure: NetId,
-    /// The internal breaks of [`BREAKS`].
-    breaks: [Output; 4],
-    /// The OCREF clears of [`CLEARS`].
-    clears: [Output; 3],
+    /// The internal breaks and the OCREF clears of the traits.
+    breaks: Vec<Output>,
+    clears: Vec<Output>,
+    /// The signals of [`F031_STRENGTHS`].
+    ehs: Vec<Output>,
     /// The timers' inputs that SYSCFG_CFGR1 selects a source for.
-    inputs: [Selected; 6],
-    /// TIM3 has its ETR.
+    inputs: Vec<Selected>,
+    /// TIM3 has its ETR, or is not there.
     has_tim3_etr: bool,
     /// The chip has COMP3, a DAC and a USB device.
     has_comp3: bool,
@@ -144,82 +265,104 @@ struct Syscfg {
 #[derive(Clone)]
 struct Selected {
     shift: u32,
-    /// The bits of the field, from 0 on, and the value that selects COMP3.
+    /// The bits of the field, from 0 on, and the value that selects the last
+    /// source.
     mask: u32,
-    comp3: u32,
-    /// The pin and COMP1 to COMP3.
+    last: u32,
+    /// The pin, COMP1, COMP2 and COMP3, or the ADC's watchdog.
     sources: [NetId; 4],
+    last_is_adc: bool,
     output: Output,
 }
 
 impl Selected {
-    /// The capture input `input`, by the field of two bits at `shift`.
-    fn capture(shift: u32, pin: &str, input: &str, cx: &mut Context) -> Self {
-        Self::new(shift, [0b11, 0b11], pin, input, cx)
+    /// The capture input of `channel` of `timer`, by the field of two bits at
+    /// `shift`.
+    fn capture(shift: u32, timer: &str, channel: usize, cx: &mut Context) -> Self {
+        let pin = input_signal(&format!("{timer}_CH{channel}"));
+        let sources = [&pin, "COMP1_OUT", "COMP2_OUT", "COMP3_OUT"].map(|signal| cx.signal(signal));
+        let output = Output::new(&selected_input_of(timer, channel), cx);
+        Selected { shift, mask: 0b11, last: 0b11, sources, last_is_adc: false, output }
     }
 
-    /// The external trigger `input`, by the field of three bits at `shift`.
-    fn trigger(shift: u32, pin: &str, input: &str, cx: &mut Context) -> Self {
-        Self::new(shift, [0b111, 0b100], pin, input, cx)
+    /// The external trigger of `timer`, by the field at `shift`.
+    fn trigger(traits: &Traits, shift: u32, timer: &str, cx: &mut Context) -> Self {
+        let (last, name) = match traits.adc_trigger {
+            Some(value) => (value, "ADC_AWD_OUT"),
+            None => (0b100, "COMP3_OUT"),
+        };
+        let pin = format!("{timer}_ETR");
+        let sources = [&pin, "COMP1_OUT", "COMP2_OUT", name].map(|signal| cx.signal(signal));
+        let output = Output::new(&external_trigger_of(timer), cx);
+        let last_is_adc = traits.adc_trigger.is_some();
+        Selected { shift, mask: traits.trigger_mask, last, sources, last_is_adc, output }
     }
 
-    fn new(shift: u32, [mask, comp3]: [u32; 2], pin: &str, input: &str, cx: &mut Context) -> Self {
-        let sources = [pin, "COMP1_OUT", "COMP2_OUT", "COMP3_OUT"].map(|signal| cx.signal(signal));
-        Selected { shift, mask, comp3, sources, output: Output::new(input, cx) }
+    fn is_last(&self, cfgr1: u32) -> bool {
+        cfgr1 >> self.shift & self.mask == self.last
     }
 
     /// Whether SYSCFG_CFGR1 at `cfgr1` selects COMP3.
     fn is_comp3(&self, cfgr1: u32) -> bool {
-        cfgr1 >> self.shift & self.mask == self.comp3
+        !self.last_is_adc && self.is_last(cfgr1)
     }
 
     /// The source with SYSCFG_CFGR1 at `cfgr1`, which has no other selected.
     fn source(&self, cfgr1: u32) -> NetId {
         let selected = cfgr1 >> self.shift & self.mask;
-        self.sources[if self.is_comp3(cfgr1) { 3 } else { selected as usize }]
+        self.sources[if self.is_last(cfgr1) { 3 } else { selected as usize }]
     }
 }
 
 /// Add SYSCFG.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     // AN1034E V1.7 section 13.
-    add_with(cx.is_revision(&["C"]), FILTERS, description, chip, cx);
+    add_with(F040, cx.is_revision(&["C"]), description, chip, cx);
 }
 
 /// Add the PY32F040-E's SYSCFG.
 pub fn e_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    add_with(true, E_FILTERS, description, chip, cx);
+    add_with(Traits { filters: E_FILTERS, ..F040 }, true, description, chip, cx);
+}
+
+/// Add the PY32F031's SYSCFG.
+pub fn f031_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F031, true, description, chip, cx);
 }
 
 fn add_with(
+    traits: Traits,
     has_tim3_etr: bool,
-    filter_bits: [u32; 5],
     description: &PeripheralDescription,
     chip: &Description,
     cx: &mut Context,
 ) {
+    let captures = traits.captures.iter();
+    let mut inputs: Vec<_> = captures
+        .map(|&(shift, timer, channel)| Selected::capture(shift, timer, channel, cx))
+        .collect();
+    for &(shift, timer) in traits.triggers {
+        inputs.push(Selected::trigger(&traits, shift, timer, cx));
+    }
+    let ehs = if traits.has_iocfg { F031_STRENGTHS } else { &[] };
+    let breaks = traits.breaks.iter();
+    let clears = traits.clears.iter();
     let syscfg = Syscfg {
+        traits,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
         mapping: Mapping::new(chip),
         cfgr1: 0,
         cfgr2: 0,
-        requests: REQUESTS,
-        filters: [0; 5],
-        filter_bits,
+        requests: traits.requests.to_vec(),
+        filters: vec![0; traits.filters.len()],
         sources: ["PVD_OUT", "COMP1_OUT", "COMP2_OUT", "COMP3_OUT"].map(|signal| cx.signal(signal)),
         failure: cx.signal(FAILURE),
-        breaks: BREAKS.map(|(timer, _)| Output::new(&internal_break_of(timer), cx)),
-        clears: CLEARS.map(|(timer, _)| Output::new(&clear_input_of(timer), cx)),
-        inputs: [
-            Selected::capture(2, &input_signal("TIM1_CH1"), &selected_input_of("TIM1", 1), cx),
-            Selected::capture(4, &input_signal("TIM2_CH4"), &selected_input_of("TIM2", 4), cx),
-            Selected::capture(6, &input_signal("TIM3_CH1"), &selected_input_of("TIM3", 1), cx),
-            Selected::trigger(8, "TIM1_ETR", &external_trigger_of("TIM1"), cx),
-            Selected::trigger(12, "TIM2_ETR", &external_trigger_of("TIM2"), cx),
-            Selected::trigger(16, "TIM3_ETR", &external_trigger_of("TIM3"), cx),
-        ],
+        breaks: breaks.map(|(timer, _)| Output::new(&internal_break_of(timer), cx)).collect(),
+        clears: clears.map(|(timer, _)| Output::new(&clear_input_of(timer), cx)).collect(),
+        ehs: ehs.iter().map(|strength| Output::new(strength.signal, cx)).collect(),
+        inputs,
         has_tim3_etr,
         has_comp3: chip.peripheral("COMP3").is_some(),
         has_dac: chip.peripheral("DAC").is_some(),
@@ -235,15 +378,18 @@ async fn behaviour(cx: Cx<Syscfg>) {
     loop {
         let nets = cx.access(|syscfg, bus| {
             syscfg.drive_breaks(bus);
+            syscfg.drive_strengths(bus);
             let cfgr1 = syscfg.cfgr1;
-            let inputs = syscfg.inputs.each_mut().map(|input| {
+            let mut nets = syscfg.sources.to_vec();
+            nets.push(syscfg.failure);
+            for input in &mut syscfg.inputs {
                 let source = input.source(cfgr1);
                 input.output.follow(source, bus);
-                source
-            });
-            syscfg.sources.into_iter().chain([syscfg.failure]).chain(inputs)
+                nets.push(source);
+            }
+            nets
         });
-        first(iter::once(cx.written()).chain(nets.map(|net| cx.changed(net)))).await;
+        first(iter::once(cx.written()).chain(nets.into_iter().map(|net| cx.changed(net)))).await;
     }
 }
 
@@ -253,12 +399,25 @@ impl Syscfg {
     fn drive_breaks(&mut self, cx: &mut BusCx) {
         let high = self.sources.map(|net| cx.nets.level(net) == Level::High);
         let failed = cx.nets.level(self.failure) == Level::High;
-        let breaks = iter::zip(BREAKS, &mut self.breaks).map(|output| (output, failed));
-        let clears = iter::zip(CLEARS, &mut self.clears).map(|output| (output, false));
+        let breaks = iter::zip(self.traits.breaks, &mut self.breaks).map(|output| (output, failed));
+        let clears = iter::zip(self.traits.clears, &mut self.clears).map(|output| (output, false));
         for (((_, bits), output), failed) in breaks.chain(clears) {
-            let any = iter::zip(bits, high).any(|(bit, high)| high && self.cfgr2 & bit != 0);
+            let any = iter::zip(bits, high).any(|(&bit, high)| high && self.cfgr2 & bit != 0);
             output.set(if any || failed { Drive::High } else { Drive::Low }, cx);
         }
+    }
+
+    /// Have the pads with PA_EHS or PB_EHS set sink more.
+    fn drive_strengths(&mut self, cx: &mut BusCx) {
+        for (bit, output) in iter::zip(EHS, &mut self.ehs) {
+            let iocfg = self.filters[((reg::IOCFG - reg::ENS) / 4) as usize];
+            output.set(if iocfg >> bit & 1 != 0 { Drive::High } else { Drive::Low }, cx);
+        }
+    }
+
+    /// The bits of SYSCFG_CFGR1 that select the timers' sources.
+    fn timer_bits(&self) -> u32 {
+        self.inputs.iter().fold(0, |bits, input| bits | input.mask << input.shift)
     }
 
     /// Write SYSCFG_CFGR3, `index` 0, or SYSCFG_CFGR4, 1.
@@ -270,12 +429,12 @@ impl Syscfg {
     ) -> Result<(), PeripheralFault> {
         // All bits of each field are 1 after reset.
         let what = "a reserved bit of SYSCFG_CFGR3 or SYSCFG_CFGR4";
-        refuse(value & !REQUESTS[index] != 0, what)?;
+        refuse(value & !self.traits.requests[index] != 0, what)?;
         let mut requests = [None; 4];
-        let channels = [4, 3][index];
+        let channels = (self.traits.requests[index].count_ones() / 6) as usize;
         for (request, number) in requests.iter_mut().zip(value.to_le_bytes()).take(channels) {
             let what = "a reserved DMA request in SYSCFG_CFGR3 or SYSCFG_CFGR4";
-            *request = dma::f040_request(number.into(), self.has_dac, self.has_usb)
+            *request = (self.traits.request)(number.into(), self.has_dac, self.has_usb)
                 .map_err(|()| PeripheralFault::Unmodelled { what })?;
         }
         let what = "a change of a DMA channel's request in SYSCFG_CFGR3 or SYSCFG_CFGR4 while it \
@@ -283,6 +442,12 @@ impl Syscfg {
         route(4 * index, &requests[..channels], what, cx)?;
         self.requests[index] = value;
         Ok(())
+    }
+
+    /// The place of the register at `offset`, from PA_ENS on, in `filters`.
+    fn filter(&self, offset: u32) -> Result<usize, PeripheralFault> {
+        let index = offset.checked_sub(reg::ENS).map(|offset| (offset / 4) as usize);
+        index.filter(|&index| index < self.filters.len()).ok_or(self.names.no_model(offset))
     }
 
     fn register_write(
@@ -298,20 +463,25 @@ impl Syscfg {
                 let comp3 = self.inputs.iter().any(|input| input.is_comp3(value));
                 let what = "COMP3, which the chip does not have, in SYSCFG_CFGR1";
                 refuse(comp3 && !self.has_comp3, what)?;
-                for shift in [8, 12, 16] {
-                    let source = value >> shift & 0b111;
-                    refuse(source == 0b011, "the ADC as a timer's ETR in SYSCFG_CFGR1")?;
+                for &(shift, _) in self.traits.triggers {
+                    let source = value >> shift & self.traits.trigger_mask;
+                    let is_adc = self.traits.adc_trigger.is_none() && source == 0b011;
+                    refuse(is_adc, "the ADC as a timer's ETR in SYSCFG_CFGR1")?;
                     refuse(source > 0b100, "a reserved ETR_SRC_TIMx in SYSCFG_CFGR1")?;
                 }
+                let timers = self.timer_bits();
                 let what = "the ports on the AHB (SYSCFG_CFGR1 GPIO_AHB_SEL)";
                 refuse(value & GPIO_AHB_SEL != 0, what)?;
-                refuse(value & !(MEM_MODE | TIMERS) != 0, "a reserved bit of SYSCFG_CFGR1")?;
+                refuse(value & !(MEM_MODE | timers) != 0, "a reserved bit of SYSCFG_CFGR1")?;
                 self.mapping.select(value, cx)?;
-                self.cfgr1 = value & TIMERS;
+                self.cfgr1 = value & timers;
             }
             reg::CFGR2 => {
                 let locks = LOCKUP_LOCK | PVD_LOCK;
-                let comparators = COMPARATORS | if self.has_comp3 { COMP3 } else { 0 };
+                let connections = self.traits.breaks.iter().chain(self.traits.clears);
+                let comparators = connections.fold(0, |bits, (_, [_, comp1, comp2, comp3])| {
+                    bits | comp1 | comp2 | if self.has_comp3 { *comp3 } else { 0 }
+                });
                 refuse(value & !(comparators | locks) != 0, "a reserved bit of SYSCFG_CFGR2")?;
                 // The locks as on the PY32F030, whose manual has software set
                 // them and a system reset clear them. This one says nothing.
@@ -321,14 +491,16 @@ impl Syscfg {
                 }
             }
             reg::CFGR3 => self.requests_write(0, value, cx)?,
-            reg::CFGR4 => self.requests_write(1, value, cx)?,
-            reg::ENS..=reg::EIIC => {
-                let index = ((offset - reg::ENS) / 4) as usize;
-                let what = "a reserved bit of SYSCFG's noise filters (Px_ENS, SYSCFG_EIIC)";
-                refuse(value & !self.filter_bits[index] != 0, what)?;
+            reg::CFGR4 if self.requests.len() > 1 => self.requests_write(1, value, cx)?,
+            _ => {
+                let index = self.filter(offset)?;
+                let pulls_up = self.traits.has_iocfg && offset == reg::IOCFG;
+                let what = "the pull-ups for I2C on PF5 and PF6 (SYSCFG_IOCFG PF_PU_IIC)";
+                refuse(pulls_up && value & PF_PU_IIC != 0, what)?;
+                let what = "a reserved bit of SYSCFG's registers for the pins, from PA_ENS on";
+                refuse(value & !self.traits.filters[index] != 0, what)?;
                 self.filters[index] = value;
             }
-            _ => return Err(self.names.no_model(offset)),
         }
         Ok(())
     }
@@ -342,9 +514,8 @@ impl MemoryMapped for Syscfg {
             reg::CFGR1 => self.mapping.mode(cx) | self.cfgr1,
             reg::CFGR2 => self.cfgr2,
             reg::CFGR3 => self.requests[0],
-            reg::CFGR4 => self.requests[1],
-            offset @ reg::ENS..=reg::EIIC => self.filters[((offset - reg::ENS) / 4) as usize],
-            offset => return Err(self.names.no_model(offset)),
+            reg::CFGR4 if self.requests.len() > 1 => self.requests[1],
+            offset => self.filters[self.filter(offset)?],
         };
         Ok(word.read(value))
     }
@@ -366,7 +537,7 @@ impl Registers for Syscfg {
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let what = "a reset by RCC_APBRSTR2 of SYSCFG with PVD_LOCK set";
         refuse(self.cfgr2 & PVD_LOCK != 0, what)?;
-        for (index, value) in REQUESTS.into_iter().enumerate() {
+        for (index, &value) in self.traits.requests.iter().enumerate() {
             self.requests_write(index, value, cx)?;
         }
         self.mapping.reset(cx);
@@ -464,7 +635,10 @@ mod tests {
         let lines = |mcu: &Standalone| mcu.chip.shared::<Shared>().dma.lines.clone();
         let mut mcu = chip();
         let registers = [reg::CFGR3, reg::CFGR4].map(|offset| SYSCFG + offset);
-        assert_eq!(registers.map(|at| mcu.read(at, Size::Word)), REQUESTS.map(Ok));
+        assert_eq!(
+            registers.map(|at| mcu.read(at, Size::Word)),
+            [REQUESTS[0], REQUESTS[1]].map(Ok)
+        );
         assert_eq!(lines(&mcu), [None; 7]);
         for (at, value) in registers.into_iter().zip([0x0807_0400, 0x0030_3F32]) {
             mcu.write(at, Size::Word, value).unwrap();
@@ -476,7 +650,10 @@ mod tests {
         for value in [1, 0] {
             mcu.write(0x4002_1030, Size::Word, value).unwrap();
         }
-        assert_eq!(registers.map(|at| mcu.read(at, Size::Word)), REQUESTS.map(Ok));
+        assert_eq!(
+            registers.map(|at| mcu.read(at, Size::Word)),
+            [REQUESTS[0], REQUESTS[1]].map(Ok)
+        );
         assert_eq!(lines(&mcu), [None; 7]);
     }
 
@@ -484,7 +661,7 @@ mod tests {
     #[test]
     fn the_noise_filters_have_a_bit_for_each_pin() {
         let mut mcu = chip();
-        for (offset, bits) in (reg::ENS..).step_by(4).zip(FILTERS) {
+        for (offset, bits) in (reg::ENS..).step_by(4).zip(FILTERS.iter().copied()) {
             for value in [bits, 0] {
                 mcu.write(SYSCFG + offset, Size::Word, value).unwrap();
                 assert_eq!(mcu.read(SYSCFG + offset, Size::Word), Ok(value), "{offset:#x}");
@@ -550,6 +727,95 @@ mod tests {
         assert_eq!(mcu.read(SYSCFG + 0x20, Size::Word), Ok(0x0300_FF03));
         for bit in [2, 16, 17, 18, 26] {
             assert!(mcu.write(SYSCFG + 0x20, Size::Word, 1 << bit).is_err(), "bit {bit}");
+        }
+    }
+
+    /// A PY32F031 with SYSCFG clocked: PY32F031 Reference Manual V0.6 section
+    /// 8.6.16.
+    fn f031() -> Standalone {
+        let config = Config::new(crate::py32f031::device()).skip_start_up();
+        let mut mcu = Standalone::new(config).unwrap();
+        clock(&mut mcu);
+        mcu
+    }
+
+    /// PY32F031 Reference Manual V0.6 sections 10.1.1 to 10.1.10: the registers
+    /// after reset, and the bits that they have. PVD_LOCK and LOCKUP_LOCK stay.
+    #[test]
+    fn the_py32f031s_registers_have_the_manuals_bits() {
+        let resets = [0, 0, 0x003F_3F3F, 0, 0, 0, 0, 0, 0, 0];
+        let offsets = [0x00, 0x04, 0x08, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x24, 0x28];
+        for (offset, reset) in iter::zip(offsets, resets) {
+            assert_eq!(f031().read(SYSCFG + offset, Size::Word), Ok(reset), "{offset:#x}");
+        }
+        for (offset, bits) in [
+            (0x04, 0x1FFD),
+            (0x10, 0xFFFF),
+            (0x14, 0xFFFF),
+            (0x18, 0x0FFF),
+            (0x1C, 0x0F3F_7FFF),
+            (0x20, 0xFFFF),
+            (0x24, 0xFFFF),
+            (0x28, 0x0FFF),
+        ] {
+            let mut mcu = f031();
+            mcu.write(SYSCFG + offset, Size::Word, bits).unwrap();
+            assert_eq!(mcu.read(SYSCFG + offset, Size::Word), Ok(bits), "{offset:#x}");
+            for bit in (0..32).filter(|bit| bits >> bit & 1 == 0) {
+                let written = mcu.write(SYSCFG + offset, Size::Word, 1 << bit);
+                assert!(written.is_err(), "{offset:#x} bit {bit}");
+            }
+        }
+        for offset in [0x0C, 0x2C] {
+            assert!(f031().read(SYSCFG + offset, Size::Word).is_err(), "{offset:#x}");
+        }
+    }
+
+    /// PY32F031 Reference Manual V0.6 section 10.1.1: ETR_SRC_TIM2 and
+    /// ETR_SRC_TIM1 have the pin, COMP1, COMP2 and the ADC's analog watchdog,
+    /// and TIM2_IC4_SRC and TIM1_IC1_SRC the first three.
+    #[test]
+    fn the_py32f031s_timers_have_their_sources() {
+        for shift in [2, 4, 8, 12] {
+            for source in 0..4 {
+                let (mut mcu, value) = (f031(), source << shift);
+                let written = mcu.write(SYSCFG, Size::Word, value);
+                assert_eq!(written.is_ok(), source < 3 || shift >= 8, "{value:#x}");
+                assert_eq!(
+                    mcu.read(SYSCFG, Size::Word),
+                    Ok(if written.is_ok() { value } else { 0 })
+                );
+            }
+        }
+    }
+
+    /// PY32F031 Reference Manual V0.6 section 10.1.3: a field of 6 bits for
+    /// each of the three channels, 0x3F after reset, and 0 to 0x20 for the
+    /// requests.
+    #[test]
+    fn the_py32f031s_dma_channels_have_no_request_after_reset() {
+        let lines = |mcu: &Standalone| mcu.chip.shared::<Shared>().dma.lines.clone();
+        let mut mcu = f031();
+        assert_eq!(lines(&mcu), [None; 3]);
+        mcu.write(SYSCFG + reg::CFGR3, Size::Word, 0x0020_3F05).unwrap();
+        assert_eq!(lines(&mcu), [Some(5), None, Some(32)]);
+        for value in [0x003F_3F21, 0x003F_3F3E, 0x3F3F_3F3F] {
+            assert!(mcu.write(SYSCFG + reg::CFGR3, Size::Word, value).is_err(), "{value:#x}");
+        }
+    }
+
+    /// PY32F031 Reference Manual V0.6 sections 10.1.1 and 10.1.7: what has no
+    /// model is refused by name.
+    #[test]
+    fn what_of_the_py32f031_is_not_modelled_is_refused() {
+        for (offset, value, what) in [
+            (reg::CFGR1, GPIO_AHB_SEL, "GPIO_AHB_SEL"),
+            (reg::CFGR1, 1 << 16, "a reserved bit of SYSCFG_CFGR1"),
+            (reg::IOCFG, 1 << 28, "PF_PU_IIC"),
+            (reg::IOCFG, 1 << 29, "PF_PU_IIC"),
+        ] {
+            let fault = f031().write(SYSCFG + offset, Size::Word, value).unwrap_err().to_string();
+            assert!(fault.contains(what), "{fault}");
         }
     }
 }

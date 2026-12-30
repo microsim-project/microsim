@@ -130,6 +130,20 @@
 //!
 //! Section 8.5.16 has SYSCFGEN set after reset, and Puya's SVD not. The model
 //! goes by the latter, with which firmware that does not set it faults.
+//!
+//! The PY32F031's (PY32F031 Reference Manual V0.6 chapter 8) is the PY32F040's
+//! but for this:
+//!
+//! - RCC_PLLCFGR's PLLSRC has one bit, as the PY32F030's, and RCC_CR no divider
+//!   for the ADC.
+//! - TIMCLKCTRL in RCC_CCIPR has the timers run on PCLK where they run on twice
+//!   PCLK without it.
+//! - LSCOEN is in the drawing of RCC_BDCR alone, not in its table or in Puya's
+//!   header, so setting it is a fault. The LSC reaches the LCD controller
+//!   without it.
+//! - Before Stop mode, firmware has to switch to the HSI and switch the PLL off
+//!   (section 6.3.2, and AN1038 V1.6). Not to is a finding.
+//! - SYSCFGEN is as on the PY32F040-E (section 8.6.16).
 // TODO: check on hardware what of HSIDIV and the clock security systems works
 // on the PY32F040-E, and what RCC_APBENR2 is after reset.
 
@@ -272,6 +286,9 @@ pub(crate) const PVDSEL: u32 = 1 << 7;
 /// The clock of the PY32F072's CAN controller is the HSE and not the PLL's:
 /// PY32F07X Reference Manual V0.2 section 8.5.17.
 pub(crate) const CANSEL: u32 = 1 << 6;
+/// The PY32F031's timers run on PCLK, and not on twice PCLK: PY32F031 Reference
+/// Manual V0.6 section 8.6.17.
+const TIMCLKCTRL: u32 = 1 << 0;
 
 // RCC_BDCR, section 8.6.18.
 const LSEON: u32 = 1 << 0;
@@ -380,6 +397,22 @@ pub const F040_FACTORY: [(u32, u32); 6] = [
     (0x1FFF_3348, LSI_TRIM_RESET >> 16),
 ];
 
+/// The factory configuration that RCC uses on the PY32F031.
+///
+/// It is the trims of the HSI at 4, 8, 16, 22.12 and 24 MHz, with their HSI_FS,
+/// and that of the LSI at 32.768 kHz: PY32F031 Reference Manual V0.6 table 4-4
+/// and section 8.6.2. These have the reset values of HSI_TRIM and LSI_TRIM too.
+// Section 4.5.1 draws HSI_FS in bits 16 to 18. Puya's HAL copies the words to
+// RCC_ICSCR, which has it in bits 13 to 15.
+pub const F031_FACTORY: [(u32, u32); 6] = [
+    (FACTORY[0].0, 0x1100),
+    (FACTORY[1].0, 0b001 << 13 | 0x1100),
+    (FACTORY[2].0, 0b010 << 13 | 0x1100),
+    (FACTORY[3].0, 0b011 << 13 | 0x1100),
+    (FACTORY[4].0, 0b100 << 13 | 0x1100),
+    (0x1FFF_0FB0, 0x100),
+];
+
 /// How far HSI_TRIM may be from the factory's trim, in thousandths of the HSI's
 /// frequency: as far as the HSI drifts over temperature (Datasheet V1.8 table
 /// 5-15 and PY32F040 Datasheet V1.1 table 5-16), which is what trimming is for.
@@ -451,6 +484,9 @@ struct Traits {
     /// MCOSEL, PLLMUL and a PLLSRC of two bits, and the HSE's drive and
     /// start-up count in place of HSE_FREQ.
     f040: bool,
+    /// Of those, the chip has the PY32F030's PLLSRC and no ADC_DIV. It has
+    /// TIMCLKCTRL, and always gives the LCD controller its LSC.
+    f031: bool,
     /// The bits of RCC_ECSCR, and its reset value.
     ecscr: (u32, u32),
     /// How much a step of HSI_TRIM changes the HSI, in thousandths.
@@ -492,8 +528,9 @@ struct Traits {
     resets_flash: bool,
     /// RCC_APBENR1 has TIMDIV_EN.
     divides_timers: bool,
-    /// Stop mode needs the HSI as the system clock.
+    /// Stop mode needs the HSI as the system clock, and the PLL off.
     stops_on_hsi: bool,
+    stops_without_pll: bool,
     /// Bits that Puya's sources disagree on, by register, and the fault of
     /// setting one.
     disputed: &'static [(u32, u32, &'static str)],
@@ -512,6 +549,7 @@ enum LseFailure {
 const F030: Traits = Traits {
     pll: true,
     f040: false,
+    f031: false,
     ecscr: (HSE_FREQ | LSE_DRIVER, ECSCR_RESET),
     trim_step: 1,
     keeps_icscr: true,
@@ -544,6 +582,7 @@ const F030: Traits = Traits {
     resets_flash: false,
     divides_timers: false,
     stops_on_hsi: false,
+    stops_without_pll: true,
     disputed: &[],
 };
 
@@ -679,6 +718,7 @@ const F040: Traits = Traits {
     ],
     lsi_word: Some(F040_FACTORY[5].0),
     an1065: false,
+    stops_without_pll: false,
     // Section 8.3.1.2.
     lse_failure: LseFailure::SysClkAndRtc,
     // The start-up time of the LSE is the PY32F030's: table 5-15.
@@ -700,6 +740,42 @@ const F040_E: Traits = Traits {
     ],
     ..F040
 };
+
+/// The PY32F031: PY32F031 Reference Manual V0.6 sections 8.6.1 to 8.6.19. The
+/// words of the factory are where the PY32F030 has them.
+const F031: Traits = Traits {
+    f031: true,
+    // Section 8.6.2: "about 0.1%". It also has the HSI at 8 MHz after a system
+    // reset.
+    trim_step: 1,
+    keeps_icscr: false,
+    reserved: &[(ICSCR, LSI_STARTUP), (BDCR, LSCOEN)],
+    hse_start_up: f031_hse_start_up,
+    hsi_words: F030.hsi_words,
+    lsi_word: Some(F031_FACTORY[5].0),
+    // PY32F031 Datasheet V1.1 table 5-16.
+    lse_start_up: [
+        |_| Time::from_us(218_300),
+        |_| Time::from_us(234_200),
+        |_| Time::from_us(184_700),
+    ],
+    stops_on_hsi: true,
+    stops_without_pll: true,
+    ..F040
+};
+
+/// tSU(HSE), typical, on the PY32F031: PY32F031 Datasheet V1.1 table 5-15, for
+/// crystals of 8, 16, 24 and 32 MHz, each with one drive.
+///
+/// The frequencies between them are on a line, as for the PY32F030, and below 8
+/// MHz it is that of 8 MHz.
+fn f031_hse_start_up(hz: u64) -> Time {
+    const POINTS: [u64; 4] = [1_230, 1_670, 350, 330];
+    let above = hz.clamp(8_000_000, 32_000_000) - 8_000_000;
+    let (index, rest) = ((above / 8_000_000) as usize, above % 8_000_000);
+    let next = POINTS[(index + 1).min(3)];
+    Time::from_ns((POINTS[index] * (8_000_000 - rest) + next * rest) / 8_000)
+}
 
 impl Traits {
     /// The index in [`HSI`] of the frequency that HSI_FS in RCC_ICSCR selects,
@@ -727,6 +803,9 @@ impl Traits {
         }
         if self.reserved_values.iter().any(value) {
             return refused("a clock in an RCC register that the PY32F030 has and this chip not");
+        }
+        if self.f031 && offset == CR && new & ADC_DIV != 0 {
+            return refused(RESERVED);
         }
         if !self.f040
             && (offset == CR && new & ADC_DIV != 0 || offset == CFGR && new & MCOSEL_3 != 0)
@@ -921,6 +1000,11 @@ pub fn f040_e_add(description: &PeripheralDescription, chip: &Description, cx: &
     add_with(F040_E, description, chip, cx);
 }
 
+/// Add the PY32F031's RCC.
+pub fn f031_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F031, description, chip, cx);
+}
+
 /// Add the PY32F002B's RCC.
 pub fn f002b_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(F002B, description, chip, cx);
@@ -941,6 +1025,7 @@ fn add_with(
     let input = chip.lse_pins.as_ref().map(|[input, _]| input);
     cx.shared.lse_input = cx.clock_pin(chip, input);
     cx.shared.hsi = rcc.running_hsi(rcc.tree);
+    cx.shared.lsc_is_on = rcc.traits.f031;
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, rcc);
 }
@@ -982,10 +1067,12 @@ fn peripheral_resets(traits: &Traits, chip: &Description) -> PeripheralResets {
 /// marked "-E", 16 MHz for the other x6. PY32F040 Datasheet V1.1 table
 /// 5-18 has 22.12 MHz to triple. So does PY32F072 Datasheet V1.3 table
 /// 5-17, but section 8.1.5 of the PY32F07X Reference Manual V0.2 has the
-/// HSI at 16 MHz tripled for the USB device.
+/// HSI at 16 MHz tripled for the USB device. PY32F031 Datasheet V1.1 table
+/// 5-19 has 22 MHz to triple.
 fn pll_min(traits: &Traits, chip: &Description) -> [u64; 2] {
     match chip.name.as_str() {
         name if name.starts_with("PY32F07") => [16_000_000; 2],
+        _ if traits.f031 => [16_000_000, 22_000_000],
         _ if traits.f040 => [16_000_000, 22_120_000],
         name if name.ends_with('7') || name.ends_with("-E") => [24_000_000; 2],
         _ => [16_000_000; 2],
@@ -1012,7 +1099,7 @@ impl Rcc {
         let lse_needs_hse = traits.an1065 && !chip.name.ends_with("-E");
         let pll_lock = traits.pll.then(|| cx.time("tLOCK"));
         let ecscr = traits.ecscr.1;
-        let adc_divider = traits.f040.then(|| {
+        let adc_divider = (traits.f040 && !traits.f031).then(|| {
             ADC_DIVIDER.map(|signal| {
                 let net = cx.signal(signal);
                 // Nothing outside the chip loads the net.
@@ -1151,7 +1238,8 @@ impl Rcc {
     }
 
     fn pll_source(&self) -> PllSource {
-        match (self.traits.f040, self.pllcfgr & F040_PLLSRC) {
+        let two_bits = self.traits.f040 && !self.traits.f031;
+        match (two_bits, self.pllcfgr & F040_PLLSRC) {
             (false, 0) | (true, 0b10) => PllSource::Hsi,
             (false, _) | (true, 0b11) => PllSource::Hse,
             _ => PllSource::None,
@@ -1422,7 +1510,7 @@ impl Rcc {
         if self.hse_clocks_rtc() {
             return refused("Stop mode, which stops the HSE, while the HSE clocks the RTC");
         }
-        if self.traits.an1065 && self.tree.cr & PLLON != 0 {
+        if self.traits.stops_without_pll && self.tree.cr & PLLON != 0 {
             cx.report(Finding::erratum(cx.time(), "Stop mode with the PLL on (RCC_CR PLLON)"));
         }
         if self.traits.stops_on_hsi && self.tree.sws != HSISYS {
@@ -1499,7 +1587,7 @@ impl Rcc {
         }
         // AN1034E V1.7 section 11: "Division through RCC_CR->HSIDIV is not
         // supported."
-        if self.traits.f040 && value & !old & HSIDIV != 0 {
+        if self.traits.f040 && !self.traits.f031 && value & !old & HSIDIV != 0 {
             cx.report(Finding::erratum(cx.time(), "a division of the HSI (RCC_CR HSIDIV)"));
         }
         self.switch(Tree { cr, ..self.tree }, cx)?;
@@ -1679,7 +1767,8 @@ impl Rcc {
             return refused(RESERVED);
         }
         // AN1034E V1.7 section 11: HPRE "cannot be switched from 8 to 1-7,
-        // otherwise the clock will hang".
+        // otherwise the clock will hang". AN1038 V1.6 has the same of the
+        // PY32F031.
         let hpre = |cfgr: u32| (cfgr & HPRE) >> 8;
         if self.traits.f040 && hpre(self.tree.cfgr) == 8 && (1..8).contains(&hpre(value)) {
             return refused("a change of RCC_CFGR's HPRE from 8 to 1 to 7, which hangs the clock");
@@ -1798,7 +1887,7 @@ impl Rcc {
         self.bdcr = value & !LSERDY;
         let shared = cx.shared_mut::<Shared>();
         shared.lsc_is_lse = value & LSCOSEL != 0;
-        shared.lsc_is_on = value & LSCOEN != 0;
+        shared.lsc_is_on = value & LSCOEN != 0 || self.traits.f031;
         self.rtc_publish(cx);
         self.sw_follow(cx)
     }
@@ -1968,7 +2057,8 @@ impl Rcc {
         // TODO: check on hardware whether the manual's alone work.
         let copy = new >> shift & compsels;
         let new = if new & compsels == copy { new & !compsels | copy << shift } else { new };
-        let others = LPTIMSEL | PVDSEL | self.can.map_or(0, |_| CANSEL);
+        let timers = if self.traits.f031 { TIMCLKCTRL } else { 0 };
+        let others = LPTIMSEL | PVDSEL | timers | self.can.map_or(0, |_| CANSEL);
         if new & !(others | compsels << shift) != 0 {
             return refused(RESERVED);
         }
@@ -1990,6 +2080,11 @@ impl Rcc {
             && gates.is_held(can)
         {
             return refused("a change of RCC_CCIPR's CANSEL while CAN_MCR's RESET is clear");
+        }
+        if self.traits.f031 {
+            let multiple = if new & TIMCLKCTRL != 0 { 1 } else { 2 };
+            let what = "changing RCC_CCIPR TIMCLKCTRL while a peripheral counts PCLK cycles";
+            cx.shared_mut::<Shared>().clocks.timer_multiple_set(multiple, what)?;
         }
         self.ccipr = new;
         cx.shared_mut::<Shared>().ccipr = new;
@@ -2013,10 +2108,13 @@ impl Rcc {
             CFGR => self.cfgr_write(new, cx),
             PLLCFGR if !self.traits.f040 && new & !PLLSRC != 0 => refused(RESERVED),
             PLLCFGR
-                if self.traits.f040
-                    && (new & !(PLLMUL | F040_PLLSRC) != 0
-                        || new & F040_PLLSRC == 0b01
-                        || (new & PLLMUL) >> 2 > 0b01) =>
+                if self.traits.f031
+                    && (new & !(PLLMUL | PLLSRC) != 0 || new & PLLMUL > 0b01 << 2)
+                    || self.traits.f040
+                        && !self.traits.f031
+                        && (new & !(PLLMUL | F040_PLLSRC) != 0
+                            || new & F040_PLLSRC == 0b01
+                            || (new & PLLMUL) >> 2 > 0b01) =>
             {
                 refused("a reserved bit or value in RCC_PLLCFGR")
             }
@@ -2153,7 +2251,7 @@ impl Peripheral for Rcc {
         let shared = cx.shared_mut::<Shared>();
         shared.rtc = self.rtc_domain();
         shared.lsc_is_lse = self.bdcr & LSCOSEL != 0;
-        shared.lsc_is_on = self.bdcr & LSCOEN != 0;
+        shared.lsc_is_on = self.bdcr & LSCOEN != 0 || self.traits.f031;
         shared.lse_without_hse = self.lse_without_hse;
         self.csr = self.csr & RESET_FLAGS | flag(cause);
         self.mco.reset(cx);

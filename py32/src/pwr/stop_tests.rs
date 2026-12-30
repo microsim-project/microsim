@@ -165,6 +165,11 @@ fn f040_of(version: &str, options: &[(&str, u32)]) -> Bench {
 
 /// The same for a chip whose PWR_CR1 has `cr1` after reset.
 fn with_cr1(config: Config, cr1: u32) -> Bench {
+    with_clocks(config, APB1, cr1)
+}
+
+/// The same with `apb1` in RCC_APBENR1.
+fn with_clocks(config: Config, apb1: u32, cr1: u32) -> Bench {
     let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&elf_parse(FIRMWARE, EM_ARM).unwrap()).unwrap();
     let part = mcu.sim.component_add("bench", None);
@@ -177,7 +182,7 @@ fn with_cr1(config: Config, cr1: u32) -> Bench {
     mcu.drive(pa3, Drive::High);
     let mut b = Bench { mcu, pa0, pa3 };
     b.set(GO, 0).set(CLEAR, 0).set(ISER, IRQS);
-    b.set(RCC_IOPENR, 1).set(RCC_APBENR1, APB1).set(RCC_APBENR2, USART1EN);
+    b.set(RCC_IOPENR, 1).set(RCC_APBENR1, apb1).set(RCC_APBENR2, USART1EN);
     // PA0 an input, PA5 an output, and PA2 and PA3 USART1's (AF1).
     b.modify(GPIOA, 0b11 | 0b11 << 10 | 0xF << 4, 0b01 << 10 | 0b1010 << 4);
     b.set(GPIOA + 0x20, 0x1100);
@@ -371,6 +376,61 @@ fn the_py32f040_wakes_from_stop_in_the_datasheets_time() {
         let took = b.went("PA5", Level::Low) - pressed;
         let expected = Time::from_ns(ns);
         assert!((expected..=expected + REACTION).contains(&took), "{took}, {cr1:#x}, {mhz} MHz");
+    }
+}
+
+/// PWR_CR1's SRAM_RETV_CTRL on the PY32F031, 1 after reset: PY32F031 Reference
+/// Manual V0.6 section 6.6.1.
+const F031_CR1_RESET: u32 = 1 << 18;
+
+fn f031() -> Bench {
+    // RCC_APBENR1 has TIM2 in place of TIM3: section 8.6.15.
+    let apb1 = APB1 & !(1 << 1) | 1;
+    with_clocks(Config::new(crate::py32f031::device()), apb1, F031_CR1_RESET)
+}
+
+/// PY32F031 Datasheet V1.1 table 5-12: with the main regulator, the chip wakes
+/// in 6.5 us with the HSI at 24 MHz and in 9.4 us at 8 MHz, and with the
+/// low-power one in 10.2 us and 13.1 us.
+#[test]
+fn the_py32f031_wakes_from_stop_in_the_datasheets_time() {
+    // RCC_ICSCR's HSI_FS and HSI_TRIM, from the factory's words.
+    for (word, cr1, ns) in [
+        (0x1FFF_0F10, 0, 6_500),
+        (0x1FFF_0F04, 0, 9_400),
+        (0x1FFF_0F10, LPR, 10_200),
+        (0x1FFF_0F04, LPR, 13_100),
+    ] {
+        let mut b = f031();
+        let trim = b.read(word);
+        b.modify(RCC_ICSCR, 0xFFFF, trim).set(PWR_CR1, F031_CR1_RESET | cr1);
+        b.stop().after(Time::from_ms(5));
+        let pressed = b.press();
+        b.after(Time::from_us(20));
+        let took = b.went("PA5", Level::Low) - pressed;
+        let expected = Time::from_ns(ns);
+        assert!((expected..=expected + REACTION).contains(&took), "{took}, {cr1:#x}, {word:#x}");
+    }
+}
+
+/// PY32F031 Reference Manual V0.6 section 6.6.1: the hardware clears LPR and
+/// sets SRAM_RETV_CTRL as the chip wakes from Stop mode.
+#[test]
+fn waking_from_stop_clears_the_py32f031s_lpr_and_sets_sram_retv_ctrl() {
+    let mut b = f031();
+    b.set(PWR_CR1, LPR | DBP).stop().press();
+    b.after(Time::from_us(20));
+    assert_eq!(b.read(PWR_CR1), F031_CR1_RESET | DBP);
+}
+
+/// PY32F031 Reference Manual V0.6 section 6.6.1: FLS_SLPTIME at 01 and at 11 is
+/// for a program that runs from the SRAM after the wake-up.
+#[test]
+fn stop_of_the_py32f031_without_the_flash_after_it_is_refused() {
+    for value in [0b01, 0b11] {
+        let mut b = f031();
+        let text = b.set(PWR_CR1, F031_CR1_RESET | value << 12).refused(Time::from_us(20));
+        assert!(text.contains("FLS_SLPTIME"), "{text}");
     }
 }
 

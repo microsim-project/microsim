@@ -452,3 +452,27 @@ fn a_line_sees_an_edge_as_the_voltage_of_its_pin_passes_vih() {
     b.mcu.sim.source_set(source, 2.1);
     assert_eq!(b.at(102).read(reg::PR), 0b10);
 }
+
+/// PY32F031 Reference Manual V0.6 sections 12.3.5 to 12.3.8: lines 0 to 11 have
+/// 00 for port A, 01 for port B and 10 for port F, and lines 12 to 15 a bit for
+/// port A or B.
+#[test]
+fn a_line_of_the_py32f031_selects_among_the_ports_with_its_pin() {
+    let config = Config::new(crate::py32f031::device()).skip_start_up();
+    let mut mcu = Standalone::new(config).unwrap();
+    for (offset, most) in [
+        (reg::EXTICR1, 0x0202_0202),
+        (reg::EXTICR2, 0x0202_0202),
+        (reg::EXTICR3, 0x0202_0202),
+        (reg::EXTICR4, 0x0101_0101),
+    ] {
+        for value in [0x0101_0101, most] {
+            mcu.write(EXTI + offset, Size::Word, value).unwrap();
+            assert_eq!(mcu.read(EXTI + offset, Size::Word), Ok(value));
+        }
+        for field in [0, 8, 16, 24] {
+            let value = ((most >> field & 0xFF) + 1) << field;
+            assert!(mcu.write(EXTI + offset, Size::Word, value).is_err(), "{offset:#x} {field}");
+        }
+    }
+}

@@ -508,7 +508,9 @@ impl Sensor {
 /// TS_CAL1 and TS_CAL2 are the ADC's results for the temperature sensor at 30
 /// °C and 85 °C (section 4.5.2). Puya's LL driver has them measured with VCC at
 /// 3.3 V. On the x7 parts of the PY32F003, for up to 105 °C, TS_CAL2 is at 105
-/// °C, by section 14.8 of its Reference Manual V1.5.
+/// °C, by section 14.8 of its Reference Manual V1.5. PY32F031 Reference Manual
+/// V0.6 table 4-4 has the word for "85 °C, 105 °C", so the same is taken for
+/// its x7 parts.
 ///
 /// The upper half of the word at 0x1FFF_0E20 has VREFINT in millivolts as four
 /// BCD digits, and the lower half its complement (AN1065 V1.6 section 4.3 and
@@ -517,7 +519,8 @@ impl Sensor {
 // °C too. The PY32F030 Reference Manual V1.6 and the LL driver know only 85 °C.
 pub fn calibration(chip: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
     let sensor = Sensor::new(voltages);
-    let high = if chip.chip == "PY32F003" && is_x7(&chip.name) { 105.0 } else { 85.0 };
+    let is_105 = matches!(&chip.chip[..], "PY32F003" | "PY32F031") && is_x7(&chip.name);
+    let high = if is_105 { 105.0 } else { 85.0 };
     let result = |celsius| u32::from(code(sensor.volts(celsius), 3.3));
     let bcd = millivolts_in_bcd(voltages, "VREFINT");
     vec![

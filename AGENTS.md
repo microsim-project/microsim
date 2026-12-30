@@ -130,11 +130,12 @@ model. Read what it says from the extract, never from memory.
   downloads the archive.
 - So are the tests of the PY32's descriptions against Puya's SVDs, which come
   without a licence. They need `PY32F030_SVD`, `PY32F003_SVD`,
-  `PY32F002A_SVD`, `PY32F002B_SVD`, `PY32F040_SVD`, `PY32F040E_SVD`,
-  `PY32F071_SVD`, `PY32F071E_SVD`, `PY32F072_SVD` and `PY32F072E_SVD` to name
-  `PY32F030xx.svd`, `PY32F003xx.svd`, `PY32F002Axx.svd`, `PY32F002Bxx.svd`,
-  `PY32F040xx.svd`, `PY32F040Exx.svd`, `PY32F071xx.svd`, `PY32F071Exx.svd`,
-  `PY32F072xx.svd` and `PY32F072Exx.svd` in `CMSIS/SVD` of Puya's pack
+  `PY32F002A_SVD`, `PY32F002B_SVD`, `PY32F031_SVD`, `PY32F040_SVD`,
+  `PY32F040E_SVD`, `PY32F071_SVD`, `PY32F071E_SVD`, `PY32F072_SVD` and
+  `PY32F072E_SVD` to name `PY32F030xx.svd`, `PY32F003xx.svd`,
+  `PY32F002Axx.svd`, `PY32F002Bxx.svd`, `PY32F031xx.svd`, `PY32F040xx.svd`,
+  `PY32F040Exx.svd`, `PY32F071xx.svd`, `PY32F071Exx.svd`, `PY32F072xx.svd` and
+  `PY32F072Exx.svd` in `CMSIS/SVD` of Puya's pack
   `Puya.PY32F0xx_DFP.1.2.8.pack`.
 
 ## Checks

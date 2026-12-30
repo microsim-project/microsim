@@ -595,5 +595,6 @@ fn an_lsi_outside_the_datasheet_is_refused() {
     assert!(set(25_427).is_err() && set(40_502).is_err());
 }
 
+mod f031;
 mod f040;
 mod f040_e;

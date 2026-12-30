@@ -138,6 +138,27 @@
 //! Manual V0.2 sections 4.5 and 4.7.7). The registers of the timing have other
 //! values after reset.
 //!
+//! # The PY32F031
+//!
+//! It is laid out as the PY32F030's, with up to three wait states, for 72 MHz
+//! (PY32F031 Reference Manual V0.6 chapter 4). LATENCY takes 0 to 2, and a 3 is
+//! "configured as 2" (section 4.8.1). The brown-out reset's options have an
+//! option word of their own, and FLASH_OPTR shows them in its upper half
+//! (sections 4.4.1 and 4.8.6). A write to 0x1FFF_0E80 programs the option bytes
+//! (section 4.4.2). A FLASH_SDKR with another SDK area than the one in force is
+//! ignored (section 4.6.1).
+//!
+//! The user data is a page of the information block like the PY32F002B's user
+//! OTP memory, with bits of its own in FLASH_CR for programming and erasing it.
+//! USRLOCK in FLASH_SR says that it is locked, and a write to it then sets
+//! WRPERR (sections 4.5.7, 4.8.4 and 4.8.5).
+//!
+//! Section 4.5.7 has PG and PGSTRT program the user data, and sections 4.8.4
+//! and 4.8.5 UPG and UPGSTRT, as Puya's HAL does. The model takes those alone.
+// TODO: PY32F031 Datasheet V1.1 table 5-20 says that the CPU "will stop
+// functioning" if it executes code from the SRAM while the flash is programmed
+// or erased. The model lets it run.
+//!
 //! # Not modelled
 //!
 //! A fault: what the manual has raise a HardFault, which is a wrong key and a
@@ -206,6 +227,8 @@ pub const OPTION_KEYS: [u32; 2] = [0x0819_2A3B, 0x4C5D_6E7F];
 // FLASH_SR, section 4.8.4.
 pub const EOP: u32 = 1 << 0;
 pub const WRPERR: u32 = 1 << 4;
+/// The PY32F031's: PY32F031 Reference Manual V0.6 section 4.8.4.
+pub const USRLOCK: u32 = 1 << 13;
 pub const OPTVERR: u32 = 1 << 15;
 pub const BSY: u32 = 1 << 16;
 
@@ -213,6 +236,11 @@ pub const BSY: u32 = 1 << 16;
 pub const PG: u32 = 1 << 0;
 pub const PER: u32 = 1 << 1;
 pub const MER: u32 = 1 << 2;
+/// The PY32F031's for the user data: PY32F031 Reference Manual V0.6 section
+/// 4.8.5.
+pub const UPG: u32 = 1 << 3;
+pub const UPER: u32 = 1 << 4;
+pub const UPGSTRT: u32 = 1 << 18;
 pub const SER: u32 = 1 << 11;
 pub const OPTSTRT: u32 = 1 << 17;
 pub const PGSTRT: u32 = 1 << 19;
@@ -221,31 +249,45 @@ pub const ERRIE: u32 = 1 << 25;
 pub const OBL_LAUNCH: u32 = 1 << 27;
 pub const OPTLOCK: u32 = 1 << 30;
 pub const LOCK: u32 = 1 << 31;
-/// The bits that select an operation.
+/// The bits that select an operation on the main flash.
 const MODES: u32 = PG | PER | MER | SER;
-/// The bits that may change while a page is written.
-const FREE: u32 = PGSTRT | EOPIE | ERRIE;
-const CR_BITS: u32 = MODES | OPTSTRT | FREE | OBL_LAUNCH | OPTLOCK | LOCK;
+/// The bits that may change while a page is written, but for those that start
+/// its operation.
+const FREE: u32 = EOPIE | ERRIE;
+const CR_BITS: u32 = MODES | OPTSTRT | PGSTRT | FREE | OBL_LAUNCH | OPTLOCK | LOCK;
 
 /// FLASH_STCR after reset, section 4.8.9: SLEEP_TIME, which matters only with
 /// SLEEP_EN, bit 0.
 const STCR_RESET: u32 = 0x6400;
+/// The same on the PY32F031: PY32F031 Reference Manual V0.6 section 4.8.9.
+const F031_STCR_RESET: u32 = 0x5000;
 const SLEEP_TIME: u32 = 0xFF00;
 
 /// A page of the information block.
-const OTP_PAGE: u32 = 128;
+const USER_PAGE: u32 = 128;
 
 /// The RDP without read protection, section 4.6.2.
 const UNPROTECTED: u32 = 0xAA;
 
-/// The option bytes: the words that FLASH_OPTR, FLASH_SDKR, FLASH_BTCR and
-/// FLASH_WRPR load, which are the first of their page in this order (section
-/// 4.4.1).
+/// The options: what the registers FLASH_OPTR, FLASH_SDKR, FLASH_BTCR and
+/// FLASH_WRPR load. The words of the option bytes are the first of their page
+/// in this order (section 4.4.1), or in that of [`Order::F031`].
 type Options = [u32; 4];
 const USER: usize = 0;
 const SDK: usize = 1;
 const BOOT: usize = 2;
 const WRP: usize = 3;
+
+/// The order of the words of the option bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Order {
+    /// That of [`Options`].
+    Registers,
+    /// FLASH_OPTR's lower half, its upper one, FLASH_SDKR and FLASH_WRPR:
+    /// PY32F031 Reference Manual V0.6 table 4-3.
+    // Section 4.4.1 has the address of the second for the third too.
+    F031,
+}
 
 /// Where the loaded options have those that the chips have in different places.
 #[derive(Clone, Copy)]
@@ -283,7 +325,29 @@ const NBOOT1: u32 = 1 << 15;
 /// The page of the PY32F002B's user OTP memory, and what locks it: PY32F002B
 /// Reference Manual V1.0 section 4.5.10.
 pub const OTP: u32 = 0x1FFF_0280;
-const OTP_LOCK: u32 = 0xAA55;
+const USER_LOCK: u32 = 0xAA55;
+
+/// A page of the information block that is for the user, and how firmware
+/// programs and erases it.
+#[derive(Clone, Copy)]
+struct UserPage {
+    address: u32,
+    /// The bits of FLASH_CR that select the two, and the one that starts the
+    /// first.
+    program: u32,
+    erase: u32,
+    start: u32,
+    /// The bit of FLASH_SR that says that it is locked, if there is one. A
+    /// write sets WRPERR then.
+    locked: u32,
+}
+
+const F002B_USER: UserPage =
+    UserPage { address: OTP, program: PG, erase: PER, start: PGSTRT, locked: 0 };
+
+/// PY32F031 Reference Manual V0.6 sections 4.2.1, 4.8.4 and 4.8.5.
+const F031_USER: UserPage =
+    UserPage { address: 0x1FFF_0D00, program: UPG, erase: UPER, start: UPGSTRT, locked: USRLOCK };
 
 /// The registers of the controller's timing, FLASH_TS0 to FLASH_PRETPE.
 const TIMING: [u32; 9] = [
@@ -306,6 +370,14 @@ struct Traits {
     sector: u32,
     /// A step of FLASH_SDKR, section 4.8.7, or 0 without an SDK area.
     sdk_step: u32,
+    /// The words of the option bytes, and the address in their page, or among
+    /// the registers, where a write programs them.
+    order: Order,
+    option_start: u32,
+    /// What the user can program besides the main flash.
+    user: Option<UserPage>,
+    /// FLASH_STCR after reset.
+    sleep_time: u32,
     /// The highest LATENCY of FLASH_ACR, what its reserved bits read, and what
     /// Puya's SVD has them at instead.
     latency: (u32, u32, u32),
@@ -342,6 +414,11 @@ const F030: Traits = Traits {
     sdk_step: 2048,
     // Section 4.8.1.
     latency: (1, 0, SVD_ACR),
+    order: Order::Registers,
+    // Section 4.4.2: 0x4002_2080.
+    option_start: 0x4002_2000 + reg::OPTION_START,
+    user: None,
+    sleep_time: STCR_RESET,
     stride: 4,
     places: F030_PLACES,
     options: 0x1FFF_0E80,
@@ -414,8 +491,35 @@ const F040_E: Traits = Traits {
     ..F040
 };
 
+/// PY32F031 Reference Manual V0.6. The timing registers and the factory's words
+/// are the PY32F030's (sections 4.5.2 to 4.5.6 and 4.8.10 to 4.8.18).
+const F031: Traits = Traits {
+    // Section 4.8.1.
+    latency: (2, F031_ACR, SVD_ACR),
+    order: Order::F031,
+    // Section 4.4.2.
+    option_start: 0x1FFF_0E80,
+    user: Some(F031_USER),
+    sleep_time: F031_STCR_RESET,
+    // Section 4.8.6.
+    places: Places { iwdg_stop: 1 << 11, brown_out: (USER, 1 << 16, 17), ..F030_PLACES },
+    // Section 4.4.1.
+    shipped: [0, 0xFFE0_001F, 0, 0x0000_FFFF],
+    // Sections 4.8.6 to 4.8.8.
+    loads: [0x000F_FFFF, 0x1F1F, 0, 0xFFFF],
+    bits: [0x000F_F8FF, 0x1F1F, 0, 0xFFFF],
+    timing_reset: F002B_TIMING,
+    ..F030
+};
+
+/// FLASH_ACR's reserved bits that read as 1 on the PY32F031, by the reset value
+/// of PY32F031 Reference Manual V0.6 section 4.8.1.
+// TODO: measure on hardware. Puya's SVD has 0x600.
+const F031_ACR: u32 = 0x700;
+
 /// PY32F002B Reference Manual V1.0.
 const F002B: Traits = Traits {
+    user: Some(F002B_USER),
     options: 0x1FFF_0080,
     // Section 4.4.1, but for the SDK area. The manual has 0xF4FF_0B00 there,
     // which would have it cover all of the flash, and keep every loader in the
@@ -468,7 +572,9 @@ const F002B_C: Traits = Traits {
 const TIMING_24_MHZ: [u32; 9] = [180, 432, 180, 1728, 180, 72_000, 72_000, 24_000, 4_800];
 
 /// The same for the PY32F002B, whose typical tERASE is 3.5 ms (PY32F002B
-/// Datasheet V1.8 table 5-18). Its manual gives FLASH_PRETPE.
+/// Datasheet V1.8 table 5-18). Its manual gives FLASH_PRETPE. PY32F031
+/// Reference Manual V0.6 sections 4.8.10 to 4.8.16 give all but the last two
+/// for the PY32F031.
 const F002B_TIMING: [u32; 9] = [180, 432, 180, 1728, 180, 84_000, 84_000, 24_000, 4_800];
 
 /// What the registers of [`TIMING`] hold on the PY32F040-E after reset:
@@ -494,6 +600,20 @@ pub const FACTORY: [(u32, u32); 25] = {
     let mut index = 0;
     while index < words.len() {
         let timing = timing_at(HSI[index / 5], TIMING_24_MHZ);
+        words[index] = (EPPARA + 4 * index as u32, factory_word(timing, 8, index % 5));
+        index += 1;
+    }
+    words
+};
+
+/// The PY32F031's: PY32F031 Reference Manual V0.6 table 4-4. They are the reset
+/// values of the registers, for 24 MHz, and in proportion for the other
+/// frequencies.
+pub const F031_FACTORY: [(u32, u32); 25] = {
+    let mut words = [(0, 0); 25];
+    let mut index = 0;
+    while index < words.len() {
+        let timing = timing_at(HSI[index / 5], F002B_TIMING);
         words[index] = (EPPARA + 4 * index as u32, factory_word(timing, 8, index % 5));
         index += 1;
     }
@@ -625,6 +745,25 @@ pub const F040_REGISTERS: &[ModelledRegister] = &{
     registers
 };
 
+/// The registers of the PY32F031's.
+pub const F031_REGISTERS: &[ModelledRegister] = &{
+    let mut registers = [REGISTERS[0]; REGISTERS.len()];
+    let mut index = 0;
+    while index < registers.len() {
+        let register = REGISTERS[index];
+        let reset = match register.offset {
+            reg::ACR => Some(F031_ACR),
+            reg::STCR => Some(F031_STCR_RESET),
+            reg::PERTPE => Some(F002B_TIMING[5]),
+            reg::SMERTPE => Some(F002B_TIMING[6]),
+            _ => register.reset,
+        };
+        registers[index] = ModelledRegister { reset, ..register };
+        index += 1;
+    }
+    registers
+};
+
 /// The registers of the PY32F040-E's.
 pub const F040_E_REGISTERS: &[ModelledRegister] = &{
     let mut registers = [REGISTERS[0]; REGISTERS.len()];
@@ -685,6 +824,14 @@ pub fn f040_e_add(description: &PeripheralDescription, chip: &Description, cx: &
     add_with_sdk(F040_E, description, chip, cx);
 }
 
+/// Add the PY32F031's.
+pub fn f031_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let &[user, brown_out] = cx.options.as_slice() else { panic!("the options are two words") };
+    let [sdk, wrp] = [F031.shipped[SDK], F031.shipped[WRP]];
+    let page = [with_complement(user), with_complement(brown_out), sdk, wrp];
+    add_with(F031, page, description, chip, cx);
+}
+
 /// Add one whose second option is the word [`SDK`].
 fn add_with_sdk(
     traits: Traits,
@@ -727,7 +874,7 @@ fn add_with_boot(
 
 fn add_with(
     traits: Traits,
-    page: Options,
+    page: [u32; 4],
     description: &PeripheralDescription,
     chip: &Description,
     cx: &mut Context,
@@ -761,14 +908,14 @@ fn add_with(
         page,
         loaded,
         options: loaded,
-        otp: [u32::MAX; 32],
-        otp_is_locked: false,
+        user: [u32::MAX; 32],
+        user_is_locked: false,
         cr: LOCK | OPTLOCK,
         sr: 0,
         raised_at: 0,
         first_key: false,
         first_option_key: false,
-        sleep_time: STCR_RESET,
+        sleep_time: traits.sleep_time,
         timing: traits.timing_reset,
         written: None,
         operation: None,
@@ -783,8 +930,8 @@ fn add_with(
     let id = cx.builder.peripheral(&description.name, description.base, last, peripheral);
     cx.builder.programs(id, "flash");
     cx.builder.claim(id, traits.options, traits.options + (traits.page - 1));
-    if !traits.is_f030 {
-        cx.builder.claim(id, OTP, OTP + (OTP_PAGE - 1));
+    if let Some(user) = traits.user {
+        cx.builder.claim(id, user.address, user.address + (USER_PAGE - 1));
     }
 }
 
@@ -796,8 +943,23 @@ fn with_complement(value: u32) -> u32 {
 
 /// What the option registers load from the words `page`. The model's always
 /// have their complements.
-fn options(traits: &Traits, page: Options) -> Options {
-    [0, 1, 2, 3].map(|word| page[word] & traits.loads[word])
+fn options(traits: &Traits, page: [u32; 4]) -> Options {
+    let words = match (traits.order, page) {
+        (Order::Registers, words) => words,
+        (Order::F031, [user, brown_out, sdk, wrp]) => {
+            [user & 0xFFFF | brown_out << 16, sdk, 0, wrp]
+        }
+    };
+    [0, 1, 2, 3].map(|word| words[word] & traits.loads[word])
+}
+
+/// The words of the option bytes that hold `options`, with their complements.
+fn option_page(traits: &Traits, options: Options) -> [u32; 4] {
+    let words = match (traits.order, options) {
+        (Order::Registers, words) => words,
+        (Order::F031, [user, sdk, _, wrp]) => [user & 0xFFFF, user >> 16, sdk, wrp],
+    };
+    words.map(with_complement)
 }
 
 /// The first and the last step of the SDK area that these options have, if
@@ -846,9 +1008,10 @@ async fn run(cx: &Cx<Regs>, operation: Operation) {
         for (index, addr) in (*page..page + 4 * words.len() as u32).step_by(4).enumerate() {
             // AN1065 V1.6 section 14: a page has to be erased before it is
             // written.
-            let word = match *page {
-                OTP => cx.regs(|regs| regs.otp[index]),
-                _ => read(cx, addr, Size::Word).await,
+            let user = cx.regs(|regs| regs.is_user(addr).then(|| regs.user[index]));
+            let word = match user {
+                Some(word) => word,
+                None => read(cx, addr, Size::Word).await,
             };
             if word != u32::MAX {
                 return cx.fault(PeripheralFault::Undefined {
@@ -923,14 +1086,14 @@ pub struct Regs {
     /// The options that the chip was built with.
     built: Options,
     /// The option bytes in the flash, with their complements.
-    page: Options,
+    page: [u32; 4],
     /// The options that were loaded from them last.
     loaded: Options,
     /// The option registers.
     options: Options,
-    /// The user OTP memory, and whether the last power reset locked it.
-    otp: [u32; 32],
-    otp_is_locked: bool,
+    /// The [`UserPage`], and whether the last power reset locked it.
+    user: [u32; 32],
+    user_is_locked: bool,
     cr: u32,
     /// FLASH_SR without BSY.
     sr: u32,
@@ -1101,10 +1264,10 @@ impl Regs {
     /// An operation is over: change the memory, and open the flash again.
     fn finish(&mut self, operation: Operation, cx: &mut BusCx) {
         match operation {
-            Operation::Program { page: OTP, words } => {
-                self.otp.copy_from_slice(&words);
+            Operation::Program { page, words } if self.is_user(page) => {
+                self.user.copy_from_slice(&words);
             }
-            Operation::Erase { first: OTP, .. } => self.otp.fill(u32::MAX),
+            Operation::Erase { first, .. } if self.is_user(first) => self.user.fill(u32::MAX),
             Operation::Program { page, words } => {
                 let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
                 cx.memory(MemoryRequest::Program { addr: page, data });
@@ -1118,13 +1281,13 @@ impl Regs {
                     let (addr, size) = self.flash;
                     cx.memory(MemoryRequest::Program { addr, data: vec![0xFF; size as usize] });
                 }
-                self.page = words.map(with_complement);
+                self.page = option_page(&self.traits, words);
                 self.options = self.loaded;
             }
         }
         cx.memory(MemoryRequest::Open(self.flash.0));
         self.busy = false;
-        self.cr &= !(PGSTRT | OPTSTRT);
+        self.cr &= !(PGSTRT | UPGSTRT | OPTSTRT);
         if self.cr & EOPIE != 0 {
             self.raise(EOP, cx);
         }
@@ -1145,16 +1308,29 @@ impl Regs {
         protected
     }
 
-    /// The core writes a word to the user OTP memory: PY32F002B Reference
-    /// Manual V1.0 section 4.5.10.
-    fn otp_write(&mut self, addr: u32, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if self.otp_is_locked {
+    /// The core writes a word to the user's page: PY32F002B Reference Manual
+    /// V1.0 section 4.5.10, and PY32F031 Reference Manual V0.6 section 4.5.7.
+    fn user_write(
+        &mut self,
+        page: UserPage,
+        addr: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        if self.user_is_locked && page.locked == 0 {
             return refused("a write to the user OTP memory, which is locked");
         }
-        match self.cr & (MODES | OPTSTRT) {
-            PG => self.page_write(addr, value, 0, cx),
-            PER => self.start(Operation::Erase { first: OTP, size: OTP_PAGE }, cx),
-            _ => refused("a write to the user OTP memory with neither PG nor PER alone set"),
+        match self.cr & (MODES | UPG | UPER | OPTSTRT) {
+            mode if mode == page.program => self.page_write(addr, value, 0, cx),
+            mode if mode != page.erase => refused(
+                "a write to the user OTP memory or the user data with neither its program nor its \
+                 erase operation alone selected in FLASH_CR",
+            ),
+            _ if self.user_is_locked => {
+                self.raise(WRPERR, cx);
+                Ok(())
+            }
+            _ => self.start(Operation::Erase { first: page.address, size: USER_PAGE }, cx),
         }
     }
 
@@ -1175,8 +1351,8 @@ impl Regs {
         if size != Size::Word {
             return refused("a write to the flash narrower than a word, which is a HardFault");
         }
-        if self.is_otp(addr) {
-            return self.otp_write(addr, value, cx);
+        if let Some(page) = self.user_page(addr) {
+            return self.user_write(page, addr, value, cx);
         }
         let (start, flash_size) = self.flash;
         let Some(offset) = addr.checked_sub(start) else {
@@ -1187,7 +1363,7 @@ impl Regs {
         }
         let Traits { page, sector: sector_size, .. } = self.traits;
         let sector = 1 << (offset / sector_size);
-        let (first, size, sectors) = match self.cr & MODES {
+        let (first, size, sectors) = match self.cr & (MODES | UPG | UPER) {
             0 => return refused("a write to the flash with no operation selected in FLASH_CR"),
             PG => return self.page_write(addr, value, sector, cx),
             PER => (addr & !(page - 1), page, sector),
@@ -1226,8 +1402,14 @@ impl Regs {
         self.traits.load_flash_is_protected
     }
 
-    fn is_otp(&self, addr: u32) -> bool {
-        !self.traits.is_f030 && (OTP..OTP + OTP_PAGE).contains(&addr)
+    /// The user's page, if `addr` is in it.
+    fn user_page(&self, addr: u32) -> Option<UserPage> {
+        let page = self.traits.user?;
+        (page.address..page.address + USER_PAGE).contains(&addr).then_some(page)
+    }
+
+    fn is_user(&self, addr: u32) -> bool {
+        self.user_page(addr).is_some()
     }
 
     /// The core writes a word of a page that is to be programmed. The last one
@@ -1239,7 +1421,8 @@ impl Regs {
         sector: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let size = if self.is_otp(addr) { OTP_PAGE } else { self.traits.page };
+        let user = self.user_page(addr);
+        let size = if user.is_some() { USER_PAGE } else { self.traits.page };
         let page = addr & !(size - 1);
         let (first, words) = self.written.get_or_insert((page, vec![]));
         if addr != *first + 4 * words.len() as u32 {
@@ -1251,11 +1434,19 @@ impl Regs {
         if words.len() < (size / 4) as usize {
             return Ok(());
         }
-        if self.cr & PGSTRT == 0 {
-            return refused("the last word of a page of the flash without FLASH_CR's PGSTRT");
+        if self.cr & user.map_or(PGSTRT, |user| user.start) == 0 {
+            return refused(
+                "the last word of a page of the flash without FLASH_CR's PGSTRT, or UPGSTRT for \
+                 the user data",
+            );
         }
         let (page, words) = self.written.take().expect("a word was written");
-        let loads = self.load_flash().is_some_and(|load| page >= load && page != OTP);
+        if user.is_some() && self.user_is_locked {
+            self.raise(WRPERR, cx);
+            self.cr &= !UPGSTRT;
+            return Ok(());
+        }
+        let loads = user.is_none() && self.load_flash().is_some_and(|load| page >= load);
         if self.protected(sector, cx) || loads && self.refuses_load_flash(cx) {
             return Ok(());
         }
@@ -1269,7 +1460,11 @@ impl Regs {
             reg::ACR => cx.shared::<Shared>().clocks.flash_latency() | self.traits.latency.1,
             // "All register bits are write-only and read as 0."
             reg::KEYR | reg::OPTKEYR => 0,
-            reg::SR => self.sr | if self.busy { BSY } else { 0 },
+            reg::SR => {
+                let locked = self.traits.user.map_or(0, |user| user.locked);
+                let locked = if self.user_is_locked { locked } else { 0 };
+                self.sr | locked | if self.busy { BSY } else { 0 }
+            }
             reg::CR => self.cr,
             reg::OPTR => self.options[USER],
             reg::SDKR => self.options[SDK],
@@ -1290,6 +1485,9 @@ impl Regs {
         // bits, so firmware writes either.
         // TODO: measure on hardware what the bits read after both.
         let latency = value ^ if value & 0x700 == in_svd { in_svd } else { reserved };
+        // PY32F031 Reference Manual V0.6 section 4.8.1: "If 3 is configured for
+        // latency, it will be configured as 2".
+        let latency = if self.traits.order == Order::F031 && latency == 3 { 2 } else { latency };
         if latency > highest {
             return refused("changing a reserved bit of FLASH_ACR, or a reserved LATENCY");
         }
@@ -1325,11 +1523,15 @@ impl Regs {
         if self.cr & LOCK != 0 {
             return Ok(());
         }
-        if value & !CR_BITS != 0 {
+        // What programs and erases the user's page, and what starts either
+        // program operation.
+        let user = self.traits.user.unwrap_or(F002B_USER);
+        let (modes, starts) = (MODES | user.program | user.erase, PGSTRT | user.start);
+        if value & !(CR_BITS | modes | starts) != 0 {
             return refused("setting a reserved bit of FLASH_CR");
         }
         let options_locked = self.cr & OPTLOCK != 0;
-        let mut cr = value & (MODES | FREE | LOCK) | (self.cr | value) & OPTLOCK;
+        let mut cr = value & (modes | starts | FREE | LOCK) | (self.cr | value) & OPTLOCK;
         if value & LOCK != 0 {
             cr |= OPTLOCK;
         }
@@ -1337,14 +1539,18 @@ impl Regs {
             cr |= value & OPTSTRT;
         }
         let words = self.written.as_ref().map_or(0, |(_, words)| words.len());
-        if words != 0 && (cr ^ self.cr) & !FREE != 0 {
+        if words != 0 && (cr ^ self.cr) & !(FREE | starts) != 0 {
             return refused("a change of FLASH_CR's operation or lock with part of a page written");
         }
-        // A page of the user OTP memory is one of the main flash in size, on
-        // the chips that have it.
+        // The user's page is as large as one of the main flash, on the chips
+        // that have it.
         let before_last = words + 1 == (self.traits.page / 4) as usize;
-        if cr & !self.cr & PGSTRT != 0 && !(before_last && cr & PG != 0) {
-            return refused("setting FLASH_CR's PGSTRT other than before the last word of a page");
+        let rises =
+            |start, program| cr & !self.cr & start != 0 && !(before_last && cr & program != 0);
+        if rises(PGSTRT, PG) || rises(user.start, user.program) {
+            return refused(
+                "setting FLASH_CR's PGSTRT or UPGSTRT other than before the last word of a page",
+            );
         }
         self.cr = cr;
         if value & OBL_LAUNCH != 0 {
@@ -1356,9 +1562,11 @@ impl Regs {
     /// Program the option bytes with what their registers hold, section 4.4.2.
     fn option_start_write(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.cr & OPTSTRT == 0 {
-            return refused("a write to 0x4002_2080 with FLASH_CR's OPTSTRT clear");
+            return refused(
+                "a write to 0x4002_2080, or to the option bytes, with FLASH_CR's OPTSTRT clear",
+            );
         }
-        if self.cr & MODES != 0 {
+        if self.cr & (MODES | UPG | UPER) != 0 {
             return refused("programming the option bytes with another operation in FLASH_CR");
         }
         let words = self.options;
@@ -1450,13 +1658,25 @@ impl Regs {
                          FLASH_BTCR or FLASH_WRPR",
                     );
                 }
+                // PY32F031 Reference Manual V0.6 section 4.6.1: "The
+                // configuration operation is ignored when the FLASH_SDKR
+                // register is configured while the protection is active and the
+                // protection is not released".
+                let mut options = self.options;
+                options[word] = value;
+                let areas = [self.loaded, options].map(|options| sdk_area(&self.traits, options));
+                let ignored = word == SDK
+                    && self.traits.order == Order::F031
+                    && areas.iter().all(Option::is_some);
                 // Section 4.6.4: the option bytes are write-protected while
                 // OPTLOCK is set.
-                if self.cr & OPTLOCK == 0 {
-                    self.options[word] = value;
+                if self.cr & OPTLOCK == 0 && !ignored {
+                    self.options = options;
                 }
             }
-            reg::OPTION_START => return self.option_start_write(cx),
+            _ if self.base + offset == self.traits.option_start => {
+                return self.option_start_write(cx);
+            }
             reg::STCR if value & !SLEEP_TIME != 0 => {
                 return refused("the flash's sleep (FLASH_STCR SLEEP_EN)");
             }
@@ -1507,16 +1727,18 @@ impl MemoryMapped for Regs {
             let (word, offset) =
                 ((addr - options) / self.traits.stride, (addr - options) % self.traits.stride);
             let word = word as usize;
-            if offset >= 4 || word >= self.page.len() || self.traits.loads[word] == 0 {
+            let is_reserved = word >= self.page.len()
+                || self.traits.order == Order::Registers && self.traits.loads[word] == 0;
+            if offset >= 4 || is_reserved {
                 return refused("reading a reserved word of the option bytes");
             }
             return Ok((self.page[word] & mask) >> shift);
         }
-        if self.is_otp(addr) {
+        if let Some(page) = self.user_page(addr) {
             if self.busy {
                 return self.defer(cx);
             }
-            return Ok((self.otp[((addr - OTP) / 4) as usize] & mask) >> shift);
+            return Ok((self.user[((addr - page.address) / 4) as usize] & mask) >> shift);
         }
         Ok((self.register_read((addr - self.base) & !3, cx)? & mask) >> shift)
     }
@@ -1528,12 +1750,18 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        if self.is_flash(addr, cx) || self.is_otp(addr) {
+        if self.is_flash(addr, cx) || self.is_user(addr) {
             return self.flash_write(addr, size, value, cx);
         }
         self.address_check(addr)?;
         let options = self.traits.options;
         if (options..options + self.traits.page).contains(&addr) {
+            if addr == self.traits.option_start && size == Size::Word {
+                if self.busy {
+                    return refused("a write to the option bytes while FLASH_SR's BSY is set");
+                }
+                return self.option_start_write(cx);
+            }
             return refused("a write to the option bytes other than through FLASH_OPTR");
         }
         let offset = addr - self.base;
@@ -1571,16 +1799,16 @@ impl Registers for Regs {
 
     /// A power reset and OBL_LAUNCH load the option bytes, section 4.4.2.
     fn reset(&mut self, initial: &Self, cause: Reset, cx: &mut BusCx) {
-        let (page, otp, interrupted) = (self.page, self.otp, self.busy);
+        let (page, user, interrupted) = (self.page, self.user, self.busy);
         let loaded = match cause {
             Reset::PowerOn | Reset::OptionBytes => options(&self.traits, page),
             _ => self.loaded,
         };
-        let otp_is_locked = match cause {
-            Reset::PowerOn => otp[0] & 0xFFFF == OTP_LOCK,
-            _ => self.otp_is_locked,
+        let user_is_locked = match cause {
+            Reset::PowerOn => user[0] & 0xFFFF == USER_LOCK,
+            _ => self.user_is_locked,
         };
-        let kept = Regs { page, loaded, options: loaded, otp, otp_is_locked, ..initial.clone() };
+        let kept = Regs { page, loaded, options: loaded, user, user_is_locked, ..initial.clone() };
         *self = Regs { interrupted, ..kept };
         // The chip has put back those it was built with.
         cx.shared_mut::<Shared>().options_load(self.options_for_others());

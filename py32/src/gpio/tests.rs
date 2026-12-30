@@ -412,3 +412,54 @@ fn port_f_of_the_py32f040_has_ten_pins() {
         assert!(mcu.write(GPIOF + offset, Size::Word, lacked).is_err(), "{offset:#x}");
     }
 }
+
+/// PY32F031 Reference Manual V0.6 section 9.3.1: "PA14-SWCLK: in pull-down
+/// mode", "PA13-SWDIO: in pull-up mode" and "PF7-Boot: in pull-down mode".
+/// Section 7.1.2 has NRST, PF2, with a pull-up. The other pins are in analog
+/// mode.
+#[test]
+fn only_the_debug_boot_and_reset_pins_of_the_py32f031_have_pulls_after_reset() {
+    let device = crate::py32f031::device();
+    let mcu = chip(Config::new(device).skip_start_up(), IDLE);
+    for pin in &device.pins {
+        let expected = match pin.as_str() {
+            "PA13" | "PF2" => Level::High,
+            "PA14" | "PF7" => Level::Low,
+            _ => Level::Floating,
+        };
+        assert_eq!(level(&mcu, pin), expected, "{pin}");
+    }
+}
+
+/// PY32F031 Reference Manual V0.6 table 3-3: with BOOT0, PF7, at 1 and nBOOT1
+/// at 0, the boot area is the SRAM.
+#[test]
+fn the_py32f031_boots_by_pf7() {
+    let config = Config::new(crate::py32f031::device()).skip_start_up();
+    let mut mcu = chip(config.option("NBOOT1", 0), IDLE);
+    load_into_sram(&mut mcu);
+    let boot0 = bench(&mut mcu, "PF7");
+    mcu.nets_mut().drive(boot0, Drive::High, Time::ZERO);
+    mcu.advance_to(Time::from_ms(10)).unwrap();
+    assert_eq!((mcu.cpu.pc, mcu.cpu.sp()), (SRAM + 8, 0x2000_0C00));
+}
+
+/// PY32F031 Reference Manual V0.6 section 9.1: port F has PF0 to PF11. Section
+/// 9.4.1 gives GPIOF_MODER 0x00FF_3FFF after reset, with PF7 as an input.
+#[test]
+fn port_f_of_the_py32f031_has_twelve_pins() {
+    const GPIOF: u32 = 0x5000_1400;
+    let mut mcu = chip(Config::new(crate::py32f031::device()).skip_start_up(), IDLE);
+    mcu.write(0x4002_1034, Size::Word, 1 << 5).unwrap(); // RCC_IOPENR
+    for (offset, reset, kept, lacked) in [
+        (0x00, 0x00FF_3FFF, 0x00FF_FFFF, 1 << 24),
+        // PF2 is NRST, whose bits stay.
+        (0x04, 0, 0xFFB, 1 << 12),
+        (0x24, 0, 0xFFFF, 1 << 16),
+    ] {
+        assert_eq!(mcu.read(GPIOF + offset, Size::Word), Ok(reset));
+        mcu.write(GPIOF + offset, Size::Word, kept).unwrap();
+        assert_eq!(mcu.read(GPIOF + offset, Size::Word), Ok(kept));
+        assert!(mcu.write(GPIOF + offset, Size::Word, lacked).is_err(), "{offset:#x}");
+    }
+}

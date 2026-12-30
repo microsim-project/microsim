@@ -1,0 +1,6 @@
+# OPA, the operational amplifiers of the PY32F031. PY32F031 Reference Manual
+# V0.6 section 16.4.
+
+[register]
+OENR = { offset = 0x30, reset = 0x0000_0000, checked = true } # 16.4.1
+CR = { offset = 0x34, reset = 0x0000_0000, checked = true }   # 16.4.2

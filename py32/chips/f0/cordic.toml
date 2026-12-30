@@ -1,0 +1,18 @@
+# CORDIC, the unit for sines, cosines, arctangents, moduli and square roots of
+# the PY32F031. PY32F031 Reference Manual V0.6, cited as RM, chapter 31.
+
+# RM section 12.1.3.
+interrupts = ["SQRT", "CORDIC"]
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0018, checked = true }       # 31.4.1
+THETA = { offset = 0x04, reset = 0x0000_0000, checked = true }    # 31.4.2
+SIN = { offset = 0x08, reset = 0x0000_0000, checked = true }      # 31.4.3
+COS = { offset = 0x0C, reset = 0x0000_0000, checked = true }      # 31.4.4
+X = { offset = 0x10, reset = 0x0000_0000, checked = true }        # 31.4.5
+Y = { offset = 0x14, reset = 0x0000_0000, checked = true }        # 31.4.6
+MOD = { offset = 0x18, reset = 0x0000_0000, checked = true }      # 31.4.7
+ARCTAN = { offset = 0x1C, reset = 0x0000_0000, checked = true }   # 31.4.8
+DSP_RAD = { offset = 0x20, reset = 0x0000_0000, checked = true }  # 31.4.9
+DSP_SQRT = { offset = 0x24, reset = 0x0000_0000, checked = true } # 31.4.10
+SR = { offset = 0x28, reset = 0x0000_0000, checked = true }       # 31.4.11

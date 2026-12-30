@@ -40,6 +40,10 @@
 //! 12.2.6 reserves. The model refuses it. On the PY32F07x the line is on COMP3
 //! (PY32F07X Reference Manual V0.2 section 13.2.6).
 //!
+//! On the PY32F031 the lines 0 to 11 select among the ports A, B and F and the
+//! others between A and B, in four registers (PY32F031 Reference Manual V0.6
+//! sections 12.3.5 to 12.3.8).
+//!
 //! Not modelled, and a fault when selected: reserved ports, and a line on a pin
 //! that the option bytes or a crystal take.
 // TODO: measure on hardware: how many HCLK cycles the edge detection and
@@ -138,6 +142,11 @@ const F040: Traits = Traits {
     ..F030
 };
 
+/// PY32F031 Reference Manual V0.6 sections 12.2.6 and 12.3. Port F has pins 0
+/// to 11.
+const F031: Traits =
+    Traits { exticr_bits: [0x0303_0303, 0x0303_0303, 0x0303_0303, 0x0101_0101], ..F030 };
+
 /// PY32F002B Reference Manual V1.0 sections 11.2.6 and 11.3: lines 0 to 7 are
 /// on pins, of which port C has two, and 17 and 18 on the comparators. The
 /// LPTIM's line 29 is direct.
@@ -202,6 +211,11 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let third = u32::from(chip.peripheral("COMP3").is_some()) << COMP3_LINE;
     add_with(Traits { lines: F040.lines | third, ..F040 }, description, cx);
+}
+
+/// Add the PY32F031's EXTI.
+pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(F031, description, cx);
 }
 
 /// Add the PY32F002B's EXTI, with the registers that [`crate::f002b`] takes

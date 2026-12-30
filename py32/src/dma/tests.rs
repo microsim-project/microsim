@@ -360,3 +360,12 @@ fn the_py32f040s_requests_are_those_of_syscfg_cfgr3() {
         assert_eq!(F040_REQUESTS[number], Some(request), "{number}");
     }
 }
+
+/// PY32F031 Reference Manual V0.6 section 10.1.3: 0 to 100000 are requests, and
+/// 111111 is what the fields have after reset. The others are reserved.
+#[test]
+fn the_py32f031s_requests_are_those_of_its_syscfg_cfgr3() {
+    assert!((0..=0b10_0000).all(|number| f031_request(number) == Ok(Some(number))));
+    assert!((0b10_0001..0b11_1111).all(|number| f031_request(number).is_err()));
+    assert_eq!(f031_request(0b11_1111), Ok(None));
+}

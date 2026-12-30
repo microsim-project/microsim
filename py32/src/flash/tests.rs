@@ -17,6 +17,7 @@ use crate::testing::{RCC_AHBENR, RCC_CFGR, RCC_CSR};
 
 mod f002b;
 mod f002b_c;
+mod f031;
 mod f040;
 mod f040_e;
 

@@ -9,7 +9,8 @@
 //! the PY32F040-E Reference Manual V0.2 and the PY32F040-E Datasheet V1.2, the
 //! PY32F07X Reference Manual V0.2, the PY32F071 Datasheet V0.8 and the
 //! PY32F072 Datasheet V1.3, the PY32F07X-E Reference Manual V0.2, the
-//! PY32F071-E Datasheet V1.4 and the PY32F072-E Datasheet V1.2.
+//! PY32F071-E Datasheet V1.4 and the PY32F072-E Datasheet V1.2, the PY32F031
+//! Reference Manual V0.6 and the PY32F031 Datasheet V1.1.
 
 use microsim_desc::Chip;
 use microsim_stm32::clocks::FlashLimits;
@@ -165,6 +166,35 @@ pub const F040_FAMILY: Family = Family {
 pub const F040_E_FAMILY: Family =
     Family { calibration: adc::f040::f040_e_calibration, ..F040_FAMILY };
 
+/// The PY32F031's family.
+pub const F031_FAMILY: Family = Family {
+    // PY32F031 Reference Manual V0.6 section 4.8.1: LATENCY 0 is for a system
+    // clock of up to 24 MHz, 1 for up to 48 MHz and 2 for up to 72 MHz.
+    flash_limits: FlashLimits::new(&[&[24_000_000, 48_000_000, 72_000_000]]),
+    // Sections 4.8.6 and 7.1.2 of the same.
+    modelled_options: &["IWDG_STOP", "BOR_EN", "BOR_LEV", "RDP"],
+    strengths: syscfg::f040::F031_STRENGTHS,
+    factory: &F031_FACTORY,
+    // Section 4.3 of the same has the PY32F030's layout of the unique ID.
+    ..FAMILY
+};
+
+/// The factory configuration bytes of the PY32F031 that have a model:
+/// [`rcc::F031_FACTORY`], [`flash::F031_FACTORY`] and [`adc::FACTORY`].
+const F031_FACTORY: [(u32, u32); 34] = {
+    let mut words = [(0, 0); 34];
+    let mut index = 0;
+    while index < words.len() {
+        words[index] = match index {
+            0..6 => rcc::F031_FACTORY[index],
+            6..31 => flash::F031_FACTORY[index - 6],
+            _ => adc::FACTORY[index - 31],
+        };
+        index += 1;
+    }
+    words
+};
+
 /// The factory configuration bytes of the PY32F040 that have a model:
 /// [`rcc::F040_FACTORY`], [`flash::F040_FACTORY`] and [`adc::f040::FACTORY`].
 const F040_FACTORY: [(u32, u32); 34] = {
@@ -310,7 +340,7 @@ fn model(kind: &str) -> Option<Model> {
         "usart_f002a" => (f002a::usart_add, usart::REGISTERS, usart::SIGNALS),
         "usart_f002b" => (f002b::usart_add, usart::REGISTERS, usart::SIGNALS),
         "wwdg" => (wwdg::add, microsim_stm32::wwdg::REGISTERS, &[]),
-        _ => f040_model(kind)?,
+        _ => f040_model(kind).or_else(|| f031_model(kind))?,
     };
     Some(Model { add, registers, signals, optional: &[], unraised: &[] })
 }
@@ -370,6 +400,21 @@ fn f040_model(kind: &str) -> Option<Parts> {
     })
 }
 
+/// The same for the kinds that only the PY32F031 has.
+fn f031_model(kind: &str) -> Option<Parts> {
+    Some(match kind {
+        "dbg_f031" => (dbg::f031_add, microsim_stm32::dbg::REGISTERS, &[]),
+        "dma_f031" => (dma::f031_add, dma::REGISTERS, &[]),
+        "exti_f031" => (exti::f031_add, exti::F040_REGISTERS, &[]),
+        "flash_f031" => (flash::f031_add, flash::F031_REGISTERS, &[]),
+        "gpio_f031" => (gpio::f031_add, microsim_stm32::gpio::REGISTERS, &[]),
+        "pwr_f031" => (pwr::f031_add, pwr::F031_REGISTERS, &[]),
+        "rcc_f031" => (rcc::f031_add, rcc::F040_REGISTERS, rcc::SIGNALS),
+        "syscfg_f031" => (syscfg::f040::f031_add, syscfg::f040::F031_REGISTERS, &[]),
+        _ => return None,
+    })
+}
+
 /// What NRST_MODE makes of PF2, or of the PY32F002B's PC0. Reference manual
 /// V1.6 section 4.8.6: "0: Reset input only, 1: GPIO function".
 pub(crate) fn nrst_mode(value: u32) -> Result<NrstMode, String> {
@@ -389,17 +434,20 @@ const KINDS: &[(&str, &str)] = &[
     ("adc_f002a", include_str!("../chips/f0/adc.toml")),
     ("adc_f002b", include_str!("../chips/f0/adc.toml")),
     ("adc_f002b_c", include_str!("../chips/f0/adc.toml")),
+    ("adc_f031", include_str!("../chips/f0/adc_f031.toml")),
     ("adc_f040", include_str!("../chips/f0/adc_f040.toml")),
     ("adc_f040_e", include_str!("../chips/f0/adc_f040.toml")),
     ("can", include_str!("../chips/f0/can.toml")),
     ("can_f07x_e", include_str!("../chips/f0/can.toml")),
     ("comp", include_str!("../chips/f0/comp.toml")),
-    ("comp_f002b", include_str!("../chips/f0/comp.toml")),
-    ("comp_f002b_c", include_str!("../chips/f0/comp.toml")),
-    ("comp_f040", include_str!("../chips/f0/comp.toml")),
-    ("comp_f040_e", include_str!("../chips/f0/comp.toml")),
     ("comp3", include_str!("../chips/f0/comp.toml")),
     ("comp3_f07x_e", include_str!("../chips/f0/comp.toml")),
+    ("comp_f002b", include_str!("../chips/f0/comp.toml")),
+    ("comp_f002b_c", include_str!("../chips/f0/comp.toml")),
+    ("comp_f031", include_str!("../chips/f0/comp.toml")),
+    ("comp_f040", include_str!("../chips/f0/comp.toml")),
+    ("comp_f040_e", include_str!("../chips/f0/comp.toml")),
+    ("cordic", include_str!("../chips/f0/cordic.toml")),
     ("crc", include_str!("../chips/f0/crc.toml")),
     ("ctc", include_str!("../chips/f0/ctc.toml")),
     ("ctc_f07x", include_str!("../chips/f0/ctc_f07x.toml")),
@@ -409,49 +457,60 @@ const KINDS: &[(&str, &str)] = &[
     ("dbg_f002a", include_str!("../chips/f0/dbg.toml")),
     ("dbg_f002b", include_str!("../chips/f0/dbg.toml")),
     ("dbg_f002b_c", include_str!("../chips/f0/dbg_f002b_c.toml")),
+    ("dbg_f031", include_str!("../chips/f0/dbg_f031.toml")),
     ("dbg_f040", include_str!("../chips/f0/dbg.toml")),
     ("dbg_f040_e", include_str!("../chips/f0/dbg_f040_e.toml")),
     ("div", include_str!("../chips/f0/div.toml")),
     ("dma", include_str!("../chips/f0/dma.toml")),
+    ("dma_f031", include_str!("../chips/f0/dma.toml")),
     ("dma_f040", include_str!("../chips/f0/dma_f040.toml")),
     ("exti", include_str!("../chips/f0/exti.toml")),
     ("exti_f002a", include_str!("../chips/f0/exti_f002a.toml")),
     ("exti_f002b", include_str!("../chips/f0/exti_f002b.toml")),
+    ("exti_f031", include_str!("../chips/f0/exti_f040.toml")),
     ("exti_f040", include_str!("../chips/f0/exti_f040.toml")),
     ("flash", include_str!("../chips/f0/flash.toml")),
     ("flash_f002b", include_str!("../chips/f0/flash_f002b.toml")),
     ("flash_f002b_c", include_str!("../chips/f0/flash_f002b.toml")),
+    ("flash_f031", include_str!("../chips/f0/flash_f031.toml")),
     ("flash_f040", include_str!("../chips/f0/flash_f040.toml")),
     ("flash_f040_e", include_str!("../chips/f0/flash_f040_e.toml")),
     ("gpio", include_str!("../chips/f0/gpio.toml")),
     ("gpio_f002b", include_str!("../chips/f0/gpio.toml")),
+    ("gpio_f031", include_str!("../chips/f0/gpio.toml")),
     ("gpio_f040", include_str!("../chips/f0/gpio.toml")),
     ("i2c", include_str!("../chips/f0/i2c.toml")),
     ("i2c_f002a", include_str!("../chips/f0/i2c.toml")),
     ("i2c_f002b", include_str!("../chips/f0/i2c.toml")),
+    ("i2c_f031", include_str!("../chips/f0/i2c_f031.toml")),
     ("i2c_f040", include_str!("../chips/f0/i2c_f040.toml")),
     ("iwdg", include_str!("../chips/f0/iwdg.toml")),
     ("lcd", include_str!("../chips/f0/lcd.toml")),
+    ("lcd_f031", include_str!("../chips/f0/lcd_f031.toml")),
     ("lcd_f040_e", include_str!("../chips/f0/lcd.toml")),
     ("led", include_str!("../chips/f0/led.toml")),
     ("lptim", include_str!("../chips/f0/lptim.toml")),
     ("lptim_f002b", include_str!("../chips/f0/lptim.toml")),
     ("lptim_f002b_c", include_str!("../chips/f0/lptim.toml")),
+    ("lptim_f031", include_str!("../chips/f0/lptim.toml")),
     ("lptim_f040", include_str!("../chips/f0/lptim.toml")),
     ("lptim_f040_e", include_str!("../chips/f0/lptim.toml")),
     ("opa", include_str!("../chips/f0/opa.toml")),
+    ("opa_f031", include_str!("../chips/f0/opa_f031.toml")),
     ("opa_f07x", include_str!("../chips/f0/opa.toml")),
     ("opa_f07x_e", include_str!("../chips/f0/opa.toml")),
     ("pwr", include_str!("../chips/f0/pwr.toml")),
     ("pwr_f002a", include_str!("../chips/f0/pwr_f002a.toml")),
     ("pwr_f002b", include_str!("../chips/f0/pwr_f002b.toml")),
     ("pwr_f002b_c", include_str!("../chips/f0/pwr_f002b_c.toml")),
+    ("pwr_f031", include_str!("../chips/f0/pwr_f031.toml")),
     ("pwr_f040", include_str!("../chips/f0/pwr_f040.toml")),
     ("rcc", include_str!("../chips/f0/rcc.toml")),
     ("rcc_f002a", include_str!("../chips/f0/rcc_f002a.toml")),
     ("rcc_f002b", include_str!("../chips/f0/rcc_f002b.toml")),
     ("rcc_f002b_c", include_str!("../chips/f0/rcc_f002b_c.toml")),
     ("rcc_f003", include_str!("../chips/f0/rcc_f003.toml")),
+    ("rcc_f031", include_str!("../chips/f0/rcc_f031.toml")),
     ("rcc_f040", include_str!("../chips/f0/rcc_f040.toml")),
     ("rcc_f040_e", include_str!("../chips/f0/rcc_f040.toml")),
     ("rtc", include_str!("../chips/f0/rtc.toml")),
@@ -459,31 +518,37 @@ const KINDS: &[(&str, &str)] = &[
     ("spi_f002a", include_str!("../chips/f0/spi.toml")),
     ("spi_f002b", include_str!("../chips/f0/spi.toml")),
     ("spi_f002b_c", include_str!("../chips/f0/spi.toml")),
+    ("spi_f031", include_str!("../chips/f0/spi_f031.toml")),
     ("spi_f040", include_str!("../chips/f0/spi_f040.toml")),
     ("spi_f040_e", include_str!("../chips/f0/spi_f040.toml")),
     ("syscfg", include_str!("../chips/f0/syscfg.toml")),
     ("syscfg_f002a", include_str!("../chips/f0/syscfg_f002a.toml")),
     ("syscfg_f002b", include_str!("../chips/f0/syscfg_f002b.toml")),
     ("syscfg_f002b_c", include_str!("../chips/f0/syscfg_f002b.toml")),
+    ("syscfg_f031", include_str!("../chips/f0/syscfg_f031.toml")),
     ("syscfg_f040", include_str!("../chips/f0/syscfg_f040.toml")),
     ("syscfg_f040_e", include_str!("../chips/f0/syscfg_f040.toml")),
     ("tim1", include_str!("../chips/f0/tim1.toml")),
     ("tim14", include_str!("../chips/f0/tim14.toml")),
     ("tim14_f002b", include_str!("../chips/f0/tim14.toml")),
     ("tim14_f002b_c", include_str!("../chips/f0/tim14.toml")),
+    ("tim14_f031", include_str!("../chips/f0/tim14.toml")),
     ("tim14_f040", include_str!("../chips/f0/tim14.toml")),
     ("tim15", include_str!("../chips/f0/tim15.toml")),
     ("tim15_f040_e", include_str!("../chips/f0/tim15.toml")),
     ("tim16", include_str!("../chips/f0/tim16.toml")),
     ("tim16_f002a", include_str!("../chips/f0/tim16_f002a.toml")),
+    ("tim16_f031", include_str!("../chips/f0/tim16.toml")),
     ("tim16_f040", include_str!("../chips/f0/tim16.toml")),
     ("tim16_f040_e", include_str!("../chips/f0/tim16.toml")),
     ("tim1_f002a", include_str!("../chips/f0/tim1_f002a.toml")),
     ("tim1_f002b", include_str!("../chips/f0/tim1_f002a.toml")),
     ("tim1_f002b_c", include_str!("../chips/f0/tim1_f002a.toml")),
+    ("tim1_f031", include_str!("../chips/f0/tim1_f031.toml")),
     ("tim1_f040", include_str!("../chips/f0/tim1_f040.toml")),
     ("tim1_f040_e", include_str!("../chips/f0/tim1_f040.toml")),
     ("tim2", include_str!("../chips/f0/tim2.toml")),
+    ("tim2_f031", include_str!("../chips/f0/tim2_f031.toml")),
     ("tim2_f040_e", include_str!("../chips/f0/tim2_f040_e.toml")),
     ("tim3", include_str!("../chips/f0/tim3.toml")),
     ("tim3_f040", include_str!("../chips/f0/tim2.toml")),
@@ -493,6 +558,7 @@ const KINDS: &[(&str, &str)] = &[
     ("usart3_f040", include_str!("../chips/f0/usart_f040.toml")),
     ("usart_f002a", include_str!("../chips/f0/usart.toml")),
     ("usart_f002b", include_str!("../chips/f0/usart.toml")),
+    ("usart_f031", include_str!("../chips/f0/usart_f031.toml")),
     ("usart_f040", include_str!("../chips/f0/usart_f040.toml")),
     ("usb", include_str!("../chips/f0/usb.toml")),
     ("wwdg", include_str!("../chips/f0/wwdg.toml")),
@@ -521,6 +587,11 @@ pub fn py32f002b() -> Result<Chip, Error> {
 /// The PY32F002B-C, as its description files give it.
 pub fn py32f002b_c() -> Result<Chip, Error> {
     Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32f002b_c.toml"))?)
+}
+
+/// The PY32F031, as its description files give it.
+pub fn py32f031() -> Result<Chip, Error> {
+    Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32f031.toml"))?)
 }
 
 /// The PY32F040, as its description files give it.

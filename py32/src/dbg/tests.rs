@@ -88,3 +88,23 @@ fn only_a_power_on_reset_clears_dbg_stop() {
     b.mcu.reset(Reset::PowerOn).unwrap();
     assert_eq!(b.or(RCC_APBENR1, DBGEN).read(reg::CR), 0);
 }
+
+/// PY32F031 Reference Manual V0.6 sections 32.9.1 to 32.9.4: no value for
+/// DBG_IDCODE, DBG_STOP and DBG_SLEEP, the freeze bits of the LPTIM, the IWDG,
+/// the WWDG, the RTC and TIM2, and those of TIM17, TIM16, TIM14 and TIM1.
+/// Section 8.6.15 has DBG's clock in RCC_APBENR1.
+#[test]
+fn the_py32f031_has_the_bits_of_its_peripherals() {
+    let config = Config::new(crate::py32f031::device());
+    let mut b = Bench::with(config, DBG).enable(RCC_APBENR1, DBGEN);
+    assert!(b.unreadable(reg::IDCODE).contains("DBG_IDCODE"));
+    for (offset, bits) in
+        [(reg::CR, 0b11), (reg::APB_FZ1, 0x8000_1C01), (reg::APB_FZ2, 0x0006_8800)]
+    {
+        assert_eq!(b.read(offset), 0, "{offset:#x}");
+        assert_eq!(b.set(offset, bits).read(offset), bits, "{offset:#x}");
+        for bit in (0..32).filter(|bit| bits >> bit & 1 == 0) {
+            assert!(b.refused(offset, 1 << bit).contains("reserved"), "{offset:#x} bit {bit}");
+        }
+    }
+}
