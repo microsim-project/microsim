@@ -25,17 +25,21 @@
 //!
 //! # What is a fault
 //!
-//! What the document does not define: writing anything but 1 to a task or but 0
-//! to an event, reading a task, setting a reserved bit of SHORTS or INTEN, and
-//! an access of fewer than 32 bits.
+//! What the document does not define: writing anything but 1 or 0 to a task, or
+//! but 0 to an event, reading a task, setting a reserved bit of SHORTS or
+//! INTEN, and an access of fewer than 32 bits. A 0 written to a task does
+//! nothing. The workaround for erratum 20 does that (4413_679 v1.4 section
+//! 3.1).
 
 use std::collections::VecDeque;
 
 use microsim_core::chip::oscillator::Unrecognised;
-use microsim_core::peripheral::task::Registers as Behaviour;
+use microsim_core::peripheral::task::{Cx, Registers as Behaviour};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
+use microsim_core::sim::first;
 use microsim_core::{ComponentId, PeripheralFault};
 
+use crate::lfclk::LFCLK;
 use crate::ppi::{EVENT, event_tell};
 use crate::unmodelled::{Group, Registers};
 
@@ -70,7 +74,7 @@ impl From<Unrecognised> for Refused {
 }
 
 /// The bit of the event whose register is at `offset`.
-fn event_bit(offset: u32) -> u32 {
+pub(crate) fn event_bit(offset: u32) -> u32 {
     1 << ((offset - EVENTS) / 4)
 }
 
@@ -101,6 +105,23 @@ pub(crate) trait Model: Clone + Send + 'static {
     fn event(&mut self, event: u32, io: &mut Io) {
         let _ = (event, io);
         unreachable!("only the PPI is told of events");
+    }
+
+    /// The cycle at which the model does something by itself next.
+    fn next(&self, io: &Io) -> Option<u64> {
+        let _ = io;
+        None
+    }
+
+    /// Do what is due first, once [`Model::next`] has come.
+    fn step(&mut self, io: &mut Io) -> Result<(), Refused> {
+        let _ = io;
+        Ok(())
+    }
+
+    /// Nothing is due up to the cycle being processed.
+    fn settle(&mut self, io: &Io) {
+        let _ = io;
     }
 
     fn read(&mut self, offset: u32, io: &mut Io) -> Result<u32, Refused> {
@@ -196,6 +217,26 @@ impl Io<'_, '_> {
         }
         event_tell(self.interface.ppi, self.interface.registers.base + event, self.bus);
     }
+
+    /// Generate the event whose register is at `event` in a peripheral that has
+    /// a register EVTEN, in which the event is enabled if `routed`. It has no
+    /// shortcuts.
+    ///
+    /// By figure 140 (4413_417 v1.11 section 6.22.6) the event reaches its
+    /// register if it is enabled in EVTEN or INTEN, and the PPI only if it is
+    /// in EVTEN.
+    pub fn event_routed(&mut self, event: u32, routed: bool) {
+        if routed {
+            self.event(event);
+        } else {
+            self.interface.generated |= self.interface.enabled & event_bit(event);
+        }
+    }
+
+    /// The bits of the events whose interrupts are enabled.
+    pub fn enabled(&self) -> u32 {
+        self.interface.enabled
+    }
 }
 
 /// A peripheral on the bus, or the peripherals that share a base address: the
@@ -213,7 +254,8 @@ impl<M: Model> Block<M> {
         let registers = group.registers();
         let events = (0..32).filter(|n| registers.name(EVENTS + 4 * n).is_some());
         let events = events.fold(0, |bits, n| bits | 1 << n);
-        let shortcuts = M::SHORTS.iter().fold(0, |bits, &(short, ..)| bits | 1 << short);
+        let shortcuts = M::SHORTS.iter().filter(|(_, event, _)| registers.name(*event).is_some());
+        let shortcuts = shortcuts.fold(0, |bits, &(short, ..)| bits | 1 << short);
         let silent = M::silent().iter().fold(0, |bits, event| bits | event_bit(*event));
         let interface = Interface {
             silent,
@@ -239,7 +281,7 @@ impl<M: Model> Block<M> {
 
     /// Have the model do something, then the tasks that shortcuts triggered
     /// with it.
-    fn run<T>(
+    fn act<T>(
         &mut self,
         bus: &mut BusCx,
         act: impl FnOnce(&mut M, &mut Io) -> Result<T, Refused>,
@@ -250,6 +292,34 @@ impl<M: Model> Block<M> {
             self.model.task(task, &mut io)?;
         }
         self.request(bus);
+        Ok(result)
+    }
+
+    /// Have the model do what is due by now.
+    fn catch_up(&mut self, bus: &mut BusCx) -> Result<(), Refused> {
+        while self.next(bus).is_some_and(|cycle| cycle <= bus.cycle) {
+            self.act(bus, M::step)?;
+        }
+        let io = Io { interface: &mut self.interface, shorts: M::SHORTS, bus };
+        self.model.settle(&io);
+        Ok(())
+    }
+
+    /// The cycle at which the model does something by itself next.
+    fn next(&mut self, bus: &mut BusCx) -> Option<u64> {
+        self.model.next(&Io { interface: &mut self.interface, shorts: M::SHORTS, bus })
+    }
+
+    /// Have the model do something, after what was due before.
+    fn run<T>(
+        &mut self,
+        bus: &mut BusCx,
+        act: impl FnOnce(&mut M, &mut Io) -> Result<T, Refused>,
+    ) -> Result<T, Refused> {
+        self.catch_up(bus)?;
+        let result = self.act(bus, act)?;
+        // What it did may be due at once.
+        self.catch_up(bus)?;
         Ok(result)
     }
 
@@ -311,8 +381,11 @@ impl<M: Model> Block<M> {
         interface.registers.name(offset)?;
         let reserved = value & !interface.events != 0;
         match offset {
+            0..EVENTS if value == 0 => return Some(Ok(())),
             0..EVENTS if value == 1 => return Some(self.task(offset, bus)),
-            0..EVENTS => return Some(Err(Refused::Undefined("a write of other than 1 to a task"))),
+            0..EVENTS => {
+                return Some(Err(Refused::Undefined("a write of other than 0 or 1 to a task")));
+            }
             // "An event register is only cleared when firmware writes 0 to it."
             EVENTS..SHORTS if value == 0 => {
                 interface.generated &= !event_bit(offset);
@@ -352,6 +425,7 @@ impl<M: Model> MemoryMapped for Block<M> {
     fn read(&mut self, address: u32, size: Size, bus: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.check(size)?;
         let offset = address - self.interface.registers.base;
+        self.catch_up(bus).map_err(|refused| self.fault(address, refused))?;
         let read = self
             .interface_read(offset)
             .unwrap_or_else(|| self.run(bus, |model, io| model.read(offset, io)));
@@ -367,6 +441,7 @@ impl<M: Model> MemoryMapped for Block<M> {
     ) -> Result<(), PeripheralFault> {
         self.check(size)?;
         let offset = address - self.interface.registers.base;
+        self.catch_up(bus).map_err(|refused| self.fault(address, refused))?;
         let written = self
             .interface_write(offset, value, bus)
             .unwrap_or_else(|| self.run(bus, |model, io| model.write(offset, value, io)));
@@ -390,7 +465,9 @@ impl<M: Model> Behaviour for Block<M> {
                 model.event(address, io);
                 Ok(())
             }),
-            number => unreachable!("a peripheral is told of tasks and events, not of {number}"),
+            // Its function runs again and sees it.
+            LFCLK => Ok(()),
+            number => unreachable!("no peripheral is told of {number}"),
         };
         done.map_err(|refused| self.fault(address, refused))
     }
@@ -398,5 +475,19 @@ impl<M: Model> Behaviour for Block<M> {
     fn reset(&mut self, initial: &Self, cause: Reset, bus: &mut BusCx) {
         self.interface.clone_from(&initial.interface);
         self.model.reset(&initial.model, cause, bus);
+    }
+}
+
+/// Have the model of a peripheral do what is due, when it is.
+pub(crate) async fn run<M: Model>(cx: Cx<Block<M>>) {
+    loop {
+        let next = cx.access(|block, bus| {
+            block.drive(bus, |_, _| Ok(()));
+            block.next(bus)
+        });
+        match next {
+            Some(cycle) => drop(first([cx.until(cycle), cx.written()]).await),
+            None => cx.written().await,
+        }
     }
 }

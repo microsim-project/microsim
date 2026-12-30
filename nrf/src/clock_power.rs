@@ -5,12 +5,10 @@
 //! peripherals with the same ID can be used at a time.
 
 use microsim_core::chip::oscillator::Pins;
-use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, Reset};
-use microsim_core::sim::first;
 
 use crate::clock::{self, Clock};
-use crate::interface::{Block, Io, Model, Refused};
+use crate::interface::{Io, Model, Refused};
 use crate::power::{self, Power};
 
 #[derive(Clone)]
@@ -38,6 +36,15 @@ impl Model for ClockPower {
         }
     }
 
+    fn next(&self, _: &Io) -> Option<u64> {
+        self.clock.next()
+    }
+
+    fn step(&mut self, io: &mut Io) -> Result<(), Refused> {
+        self.clock.catch_up(io);
+        Ok(())
+    }
+
     fn read(&mut self, offset: u32, io: &mut Io) -> Result<u32, Refused> {
         match self.power.read(offset) {
             Err(Refused::NoModel) => self.clock.read(offset, io),
@@ -45,32 +52,16 @@ impl Model for ClockPower {
         }
     }
 
-    fn write(&mut self, offset: u32, value: u32, io: &mut Io) -> Result<(), Refused> {
+    fn write(&mut self, offset: u32, value: u32, _: &mut Io) -> Result<(), Refused> {
         match self.power.write(offset, value) {
-            Err(Refused::NoModel) => self.clock.write(offset, value, io),
+            Err(Refused::NoModel) => self.clock.write(offset, value),
             written => written,
         }
     }
 
-    fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
+    fn reset(&mut self, initial: &Self, cause: Reset, bus: &mut BusCx) {
         let supply = !matches!(cause, Reset::External | Reset::Watchdog | Reset::Software);
-        self.clock.reset(&initial.clock, supply);
+        self.clock.reset(&initial.clock, supply, bus);
         self.power.reset(cause);
-    }
-}
-
-/// Generate the events of the oscillators as they start.
-pub(crate) async fn run(cx: Cx<Block<ClockPower>>) {
-    loop {
-        cx.access(|block, bus| {
-            block.drive(bus, |model, io| {
-                model.clock.catch_up(io);
-                Ok(())
-            });
-        });
-        match cx.regs(|block| block.model.clock.next()) {
-            Some(cycle) => drop(first([cx.until(cycle), cx.written()]).await),
-            None => cx.written().await,
-        }
     }
 }

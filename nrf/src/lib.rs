@@ -10,12 +10,15 @@ mod ficr;
 mod fpu;
 mod gpio;
 mod interface;
+mod lfclk;
 pub mod nrf52840;
 mod nvmc;
 mod pads;
 mod power;
 mod ppi;
 mod reset;
+mod rtc;
+mod timer;
 mod unmodelled;
 
 use microsim_desc::{Chip, Error};
@@ -28,5 +31,6 @@ pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[nrf52840::description];
 #[derive(Clone)]
 struct Shared {
     events: ppi::Events,
+    lfclk: lfclk::Lfclk,
     pads: pads::Pads,
 }

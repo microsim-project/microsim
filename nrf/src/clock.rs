@@ -40,6 +40,7 @@ use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
 
 use crate::interface::{Io, Refused};
+use crate::lfclk::lfclk_set;
 
 const HFCLKSTART: u32 = 0x000;
 const HFCLKSTOP: u32 = 0x004;
@@ -241,7 +242,7 @@ impl Clock {
         };
         self.copy = self.lfclksrc;
         self.lfclk = Some(Lfclk { source, runs, started, told: false });
-        self.catch_up(io);
+        lfclk_set(io.bus, Some(runs));
         Ok(())
     }
 
@@ -257,7 +258,6 @@ impl Clock {
     }
 
     pub fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused> {
-        self.catch_up(io);
         match task {
             HFCLKSTART => return self.hfxo_start(io),
             HFCLKSTOP => self.hfxo = Hfxo::Off,
@@ -267,14 +267,16 @@ impl Clock {
             LFCLKSTOP if self.lfclk_state(io.bus.cycle) == 0 => {
                 return Err(Refused::Undefined("LFCLKSTOP before the LFCLK runs"));
             }
-            LFCLKSTOP => self.lfclk = None,
+            LFCLKSTOP => {
+                self.lfclk = None;
+                lfclk_set(io.bus, None);
+            }
             _ => return Err(Refused::NoModel),
         }
         Ok(())
     }
 
     pub fn read(&mut self, offset: u32, io: &mut Io) -> Result<u32, Refused> {
-        self.catch_up(io);
         Ok(match offset {
             HFCLKRUN => u32::from(self.hfxo != Hfxo::Off),
             HFCLKSTAT => RUNNING | if self.hfxo == Hfxo::On { XTAL } else { 0 },
@@ -289,8 +291,7 @@ impl Clock {
         })
     }
 
-    pub fn write(&mut self, offset: u32, value: u32, io: &mut Io) -> Result<(), Refused> {
-        self.catch_up(io);
+    pub fn write(&mut self, offset: u32, value: u32) -> Result<(), Refused> {
         match offset {
             LFCLKSRC if self.lfclk.is_some() => {
                 Err(Refused::Undefined("a write of LFCLKSRC while the LFCLK is started"))
@@ -329,7 +330,10 @@ impl Clock {
 
     /// 4413_679 v1.4 section 3.2, erratum 36: only a power-on or brownout reset
     /// resets CTIV.
-    pub fn reset(&mut self, initial: &Clock, supply: bool) {
+    pub fn reset(&mut self, initial: &Clock, supply: bool, bus: &mut BusCx) {
+        if self.lfclk.is_some() {
+            lfclk_set(bus, None);
+        }
         let ctiv = if supply { 0 } else { self.ctiv };
         self.clone_from(initial);
         self.ctiv = ctiv;

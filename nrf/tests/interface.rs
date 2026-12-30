@@ -140,12 +140,24 @@ fn a_handler_runs_once_for_each_event_that_it_clears() {
     assert_eq!(word(&mcu, 0x2000_0000), 2);
 }
 
+/// 4413_679 v1.4 section 3.1 has firmware write 0 to a task before it uses the
+/// RTC.
+#[test]
+fn a_0_written_to_a_task_does_not_trigger_it() {
+    let mut mcu = idle();
+    mcu.set(TRIGGER, 0);
+    assert_eq!(mcu.get(TRIGGERED), 0);
+}
+
 /// Section 6.1.5: "A task is triggered when firmware writes 1 to the task
-/// register". Nothing is said of other values, or of reading it.
+/// register". Nothing is said of values above 1, or of reading it.
 #[test]
 fn what_the_document_does_not_define_of_the_interface_is_a_fault() {
     let undefined = |what| format!("EGU0/SWI0: {what}, which the datasheet leaves undefined");
-    assert_eq!(why(idle().try_set(TRIGGER, 2)), undefined("a write of other than 1 to a task"));
+    assert_eq!(
+        why(idle().try_set(TRIGGER, 2)),
+        undefined("a write of other than 0 or 1 to a task")
+    );
     assert_eq!(why(idle().try_get(TRIGGER)), undefined("a read of a task"));
     let write = idle().try_set(TRIGGERED, 1);
     assert_eq!(why(write), undefined("a write of other than 0 to an event"));

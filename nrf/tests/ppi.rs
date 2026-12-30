@@ -3,7 +3,7 @@
 use microsim_core::peripheral::Reset;
 use microsim_nrf::nrf52840::Standalone;
 
-use crate::chip::{Bus, idle};
+use crate::chip::{Bus, idle, until};
 
 const PPI: u32 = 0x4001_F000;
 const CHEN: u32 = PPI + 0x500;
@@ -48,12 +48,6 @@ fn connect(mcu: &mut Standalone, channel: u32, event: u32, task: u32) {
     mcu.set(eep(channel), event);
     mcu.set(tep(channel), task);
     mcu.set(CHENSET, 1 << channel);
-}
-
-/// Run until `cycle`.
-fn until(mcu: &mut Standalone, cycle: u64) {
-    mcu.advance_to(mcu.time_of_cycle(cycle)).unwrap();
-    assert_eq!(mcu.cycles(), cycle);
 }
 
 /// "The PPI provides a mechanism to automatically trigger a task in one

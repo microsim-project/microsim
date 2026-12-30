@@ -70,6 +70,12 @@ impl Group<'_> {
         interrupts.map(|interrupt| interrupt.number).next()
     }
 
+    /// The number of its compare registers.
+    pub fn compares(&self) -> usize {
+        let registers = self.peripherals.iter().flat_map(|peripheral| &peripheral.registers);
+        registers.filter(|register| register.name.starts_with("EVENTS_COMPARE")).count()
+    }
+
     /// Its registers. One that the peripherals call by different names has
     /// them all, with slashes between.
     pub fn registers(&self) -> Registers {

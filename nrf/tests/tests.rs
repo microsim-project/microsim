@@ -12,3 +12,5 @@ mod nvmc;
 mod power;
 mod ppi;
 mod reset;
+mod rtc;
+mod timer;

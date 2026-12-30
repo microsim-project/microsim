@@ -22,20 +22,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, Signal};
-use microsim_core::sim::first;
 use microsim_desc::Peripheral as Description;
 
 use crate::Shared;
-use crate::interface::{Block, Io, Model, Refused, TASK};
+use crate::interface::{Io, Model, Refused, TASK};
 
 /// The signal that tells the PPI of an event, the one whose register is at the
 /// address in the first word of its data.
 pub(crate) const EVENT: u32 = 2;
 
 /// The cycles of the 64 MHz clock in a period of the 16 MHz one.
-const PERIOD: u64 = 4;
+pub(crate) const PERIOD: u64 = 4;
 
 const CHANNELS: usize = 32;
 /// The channels whose EEP and TEP firmware sets.
@@ -170,33 +168,6 @@ impl Ppi {
         }
         Ok(())
     }
-
-    /// Trigger the tasks that are due by now.
-    ///
-    /// A task that several channels trigger at once is triggered once. Of the
-    /// PPI's own tasks at the same time, "the CHG[m].EN on that channel has
-    /// priority" over a CHG[n].DIS, so those that disable come first.
-    fn trigger(&mut self, io: &mut Io) -> Result<(), Refused> {
-        let mut tasks = BTreeSet::new();
-        while let Some(entry) = self.due.first_entry()
-            && *entry.key() <= io.bus.cycle
-        {
-            let set = entry.remove();
-            tasks.extend(self.channels_of(set).flat_map(|channel| [channel.task, channel.fork]));
-        }
-        tasks.remove(&0);
-        let own = |task: &u32| (self.base..self.base + CHEN).contains(task);
-        let (mut own, others): (Vec<u32>, Vec<u32>) = tasks.into_iter().partition(own);
-        own.iter_mut().for_each(|task| *task -= self.base);
-        own.sort_by_key(|task| is_enable(*task));
-        for task in own {
-            self.task(task, io)?;
-        }
-        for task in others {
-            io.bus.peripheral_signal(task, Signal { number: TASK, data: [task, 0] });
-        }
-        Ok(())
-    }
 }
 
 /// Whether the task at `task` is a CHG[n].EN, and not a CHG[n].DIS.
@@ -224,6 +195,33 @@ impl Model for Ppi {
         }
         let edge = (io.bus.cycle / PERIOD + 1) * PERIOD;
         *self.due.entry(edge).or_default() |= set;
+    }
+
+    fn next(&self, _: &Io) -> Option<u64> {
+        self.due.keys().next().copied()
+    }
+
+    /// Trigger the tasks that are due first.
+    ///
+    /// A task that several channels trigger at once is triggered once. Of the
+    /// PPI's own tasks at the same time, "the CHG[m].EN on that channel has
+    /// priority" over a CHG[n].DIS, so those that disable come first.
+    fn step(&mut self, io: &mut Io) -> Result<(), Refused> {
+        let (_, set) = self.due.pop_first().unwrap_or_default();
+        let tasks = self.channels_of(set).flat_map(|channel| [channel.task, channel.fork]);
+        let mut tasks: BTreeSet<u32> = tasks.collect();
+        tasks.remove(&0);
+        let own = |task: &u32| (self.base..self.base + CHEN).contains(task);
+        let (mut own, others): (Vec<u32>, Vec<u32>) = tasks.into_iter().partition(own);
+        own.iter_mut().for_each(|task| *task -= self.base);
+        own.sort_by_key(|task| is_enable(*task));
+        for task in own {
+            self.task(task, io)?;
+        }
+        for task in others {
+            io.bus.peripheral_signal(task, Signal { number: TASK, data: [task, 0] });
+        }
+        Ok(())
     }
 
     fn read(&mut self, offset: u32, _: &mut Io) -> Result<u32, Refused> {
@@ -254,16 +252,5 @@ impl Model for Ppi {
             _ => return Err(Refused::NoModel),
         }
         self.connect(io)
-    }
-}
-
-/// Trigger the tasks of the channels as they are due.
-pub(crate) async fn run(cx: Cx<Block<Ppi>>) {
-    loop {
-        cx.access(|ppi, bus| ppi.drive(bus, Ppi::trigger));
-        match cx.regs(|ppi| ppi.model.due.keys().next().copied()) {
-            Some(cycle) => drop(first([cx.until(cycle), cx.written()]).await),
-            None => cx.written().await,
-        }
     }
 }

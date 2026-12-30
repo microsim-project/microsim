@@ -88,6 +88,12 @@ pub fn crystal_place(mcu: &mut Standalone, pads: [&str; 2], hz: u64, start_up: O
     crystal_add(&mut board, pins, crystal, Capacitance::from_pf(12));
 }
 
+/// Run until `cycle`.
+pub fn until(mcu: &mut Standalone, cycle: u64) {
+    mcu.advance_to(mcu.time_of_cycle(cycle)).unwrap();
+    assert_eq!(mcu.cycles(), cycle);
+}
+
 /// Run until `time` from now.
 pub fn wait(mcu: &mut Standalone, time: Time) {
     let end = mcu.now() + time;

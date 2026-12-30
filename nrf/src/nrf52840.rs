@@ -10,10 +10,10 @@
 //! zero after power-on.
 //!
 //! Of the peripherals, the CLOCK, the POWER, the NVMC, the UICR, the FICR, the
-//! GPIO, the PPI, the EGUs and the FPU's interrupt have a model, whose modules
-//! list what they leave out. The others are on the bus without one: touching a
-//! register stops the run with a fault that names it. The external flash that
-//! the QSPI maps at 0x1200_0000 is not there at all.
+//! GPIO, the TIMERs, the RTCs, the PPI, the EGUs and the FPU's interrupt have a
+//! model, whose modules list what they leave out. The others are on the bus
+//! without one: touching a register stops the run with a fault that names it.
+//! The external flash that the QSPI maps at 0x1200_0000 is not there at all.
 //!
 //! Firmware can bring contents for the UICR. The FICR has what production
 //! writes, some of which a test can choose with [`Config::ficr`].
@@ -48,15 +48,18 @@ pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{self, NetId};
 use microsim_desc::{Chip, Core, Error, Package, PadDrivers, Part, Thresholds, param_set};
 
-use crate::clock_power::{self, ClockPower};
+use crate::clock_power::ClockPower;
 use crate::egu::Egu;
 use crate::ficr::{self, Ficr};
 use crate::fpu::Fpu;
 use crate::gpio::{self, Gpio};
-use crate::interface::Block;
+use crate::interface::{self, Block};
+use crate::lfclk::Lfclk;
 use crate::nvmc::{self, Area, Nvmc};
 use crate::pads::{self, Pads};
 use crate::ppi::{self, Ppi};
+use crate::rtc::Rtc;
+use crate::timer::Timer;
 use crate::unmodelled::{Group, Unmodelled, groups};
 use crate::{Shared, reset};
 
@@ -337,6 +340,7 @@ impl Config {
         builder.unmapped("RESET", reset);
         let shared = Shared {
             events: ppi::Events::default(),
+            lfclk: Lfclk::default(),
             pads: Pads::new(sim, rails, &pads, &thresholds, &drivers),
         };
         let flash = (flash, flash_size);
@@ -407,7 +411,7 @@ impl Parts<'_> {
                 let model = ClockPower::new(hfxo, self.crystal("P0.00", "P0.01")?);
                 let block = Block::new(group, self.ppi, model);
                 self.shared.events.silent.extend(block.silent());
-                builder.peripheral(&name, first, last, Async::new(block, clock_power::run));
+                builder.peripheral(&name, first, last, Async::new(block, interface::run));
             }
             ["acl", "nvmc"] => {
                 let uicr = self.uicr()?;
@@ -422,6 +426,15 @@ impl Parts<'_> {
                 let gpio = Block::new(group, self.ppi, Gpio::new(port));
                 builder.peripheral(&name, first, last, Async::new(gpio, gpio::run));
             }
+            ["timer"] => {
+                let timer = Block::new(group, self.ppi, Timer::new(group.compares()));
+                builder.peripheral(&name, first, last, Async::new(timer, interface::run));
+            }
+            ["rtc"] => {
+                self.shared.lfclk.users.push(group.base);
+                let rtc = Block::new(group, self.ppi, Rtc::new(group.compares()));
+                builder.peripheral(&name, first, last, Async::new(rtc, interface::run));
+            }
             ["ficr"] => {
                 let ficr = Ficr::new(registers, std::mem::take(&mut self.ficr));
                 builder.peripheral(&name, first, last, ficr);
@@ -435,7 +448,7 @@ impl Parts<'_> {
                 let model = Ppi::new(group.base, &self.chip.peripherals);
                 let model = model.map_err(|register| format!("it has no {register}"))?;
                 let block = Block::new(group, self.ppi, model);
-                builder.peripheral(&name, first, last, Async::new(block, ppi::run));
+                builder.peripheral(&name, first, last, Async::new(block, interface::run));
             }
             _ => {
                 builder.peripheral(&name, first, last, Unmodelled(registers));
