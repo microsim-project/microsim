@@ -83,7 +83,6 @@
 //!
 //! # Not modelled, and a fault
 //!
-//! - SYSCLK, PLL2 and the HSE as the kernel clock of a channel with a trigger
 //! - SWTRIGx or data without a trigger with DMADOUBLEx, and the dual registers,
 //!   of whose use with it section 35.4.9 says nothing
 //! - a wave with SINFORMATx or DMADOUBLEx
@@ -113,10 +112,9 @@ use crate::dma::u5::lpdma_line;
 use crate::dmamux::{acknowledge_of, request_of};
 use crate::gate::{self, Gate, Hold, InStop};
 use crate::limits::{StartUp, Started, least, longest};
-use crate::oscillator::Oscillator;
 use crate::pwr::u5::ASV_SET;
 use crate::pwr::u5::stop::{STOP_2, hclk_of};
-use crate::rcc::u5::kernels::{self, Source, autonomous};
+use crate::rcc::u5::kernels::{self, AdcDac, Source, autonomous};
 use crate::trigger::{Input, Triggers};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, gpio};
 
@@ -720,36 +718,19 @@ impl Regs {
         let shared = cx.shared::<Shared>();
         let hfsel = ((self.mcr & HFSEL) >> 14) as usize;
         let is_stopped = shared.oscillators_stopped;
-        let own = match self.kernel(shared) {
-            _ if is_stopped => None,
-            Some(Source::Pclk) => None,
-            Some(source @ (Source::Hsi16 | Source::Msik)) => {
-                match kernels::counted(source, time, shared) {
-                    Some(clock) => Some(clock),
-                    None => return refused("the DAC with its kernel clock (ADCDACSEL) off"),
-                }
-            }
-            _ => return refused("SYSCLK, PLL2 or the HSE as the DAC's kernel clock (ADCDACSEL)"),
+        let clock = if is_stopped { Some(AdcDac::Hclk) } else { AdcDac::at(time, shared) };
+        let Some(clock) = clock else {
+            return refused("the DAC with its kernel clock (ADCDACSEL) off");
         };
-        let cycles = LATENCY[usize::from(own.is_some())][hfsel];
-        let hz = own.map_or(cx.clock.hz(), Oscillator::hz);
-        let free_at = match own {
-            Some(clock) => {
-                let edge = clock.edge_at_or_after(time).expect("it runs") + cycles;
-                cx.clock.edge_at_or_after(clock.edge(edge).expect("it runs"))
-            }
-            None => cx.clock.edge_at_or_after(time) + cycles,
-        };
+        let cycles = LATENCY[usize::from(!matches!(clock, AdcDac::Hclk))][hfsel];
+        let hz = clock.hz(cx);
+        let updated = clock.edge(clock.edge_at_or_after(time, cx) + cycles, cx);
+        let free_at = cx.clock.edge_at_or_after(updated);
         if FASTEST.get(hfsel).is_some_and(|&fastest| hz > fastest) {
             let (kind, by) = (FindingKind::ClockFrequency, "the DAC, whose HFSEL is too low");
             cx.report(Finding { kind, net: None, time, by, component: () });
         }
         Ok(free_at)
-    }
-
-    /// The kernel clock that RCC selects, or `None` for a reserved one.
-    fn kernel(&self, shared: &Shared) -> Option<Source> {
-        kernels::ADC_DAC.source(&shared.counted.ccipr)
     }
 
     /// Report data or a trigger for channel `which` while it may not be ready.
@@ -998,8 +979,7 @@ impl Regs {
             users.extend(kernels::DAC_HOLD.source(&shared.counted.ccipr));
         }
         if [0, 1].into_iter().any(is_triggered) {
-            let kernel = self.kernel(shared);
-            users.extend(kernel.filter(|it| matches!(it, Source::Hsi16 | Source::Msik)));
+            users.push(AdcDac::source(shared));
         }
         if users != self.users {
             let counted = &mut cx.shared_mut::<Shared>().counted;
@@ -1411,7 +1391,7 @@ impl Registers for Regs {
         if ![0, 1].iter().filter(|&it| is_triggered(it)).all(|&it| self.mcr(it) & HOLDS != 0) {
             return undefined("Stop mode with AUTOMODE and a DAC channel not in sample and hold");
         }
-        if !matches!(self.kernel(shared), Some(Source::Hsi16 | Source::Msik)) {
+        if !matches!(AdcDac::source(shared), Source::Hsi16 | Source::Msik) {
             return undefined("Stop mode with AUTOMODE and a DAC not on the HSI16 or MSIK");
         }
         if shared.srdamr & autonomous("DAC1").expect("it is in the SmartRun domain") == 0 {

@@ -8,7 +8,8 @@ use microsim_core::units::{Capacitance, Resistance};
 use microsim_core::{ComponentFault, Fault};
 
 use super::*;
-use crate::rcc::u5::kernels::tests::{hsi16_start, lse_start, lsi_start};
+use crate::rcc::u5::hse_tests::with_crystal;
+use crate::rcc::u5::kernels::tests::{hse_start, hsi16_start, lse_start, lsi_start, pll2_start};
 use crate::rcc::u5::pll_tests::{at_160_mhz, to_160_mhz};
 use crate::rcc::u5::tests::{chip, of, pass};
 use crate::stm32u545::{Standalone, device};
@@ -27,6 +28,7 @@ const APB2ENR: u32 = 0x4602_0CA4;
 const APB3ENR: u32 = 0x4602_0CA8;
 const AHB3RSTR: u32 = 0x4602_0C6C;
 const CCIPR3: u32 = 0x4602_0CE8;
+const CFGR2: u32 = 0x4602_0C20;
 /// DAC1EN in RCC_AHB3ENR, and DAC1RST in RCC_AHB3RSTR.
 const DACEN: u32 = 1 << 6;
 const LSI: u32 = 1 << 15;
@@ -394,11 +396,25 @@ fn the_kernel_clock_of_a_trigger_is_kept() {
     let mut b = bench();
     hsi16_start(&mut b.mcu);
     b.or(CCIPR3, 0b100 << 12).set(reg::CR, BY_TIM6).set(reg::CR, TEN).put(CCIPR3, 0);
-    for select in [1, 2, 3, 6] {
-        let mut b = bench();
-        b.or(CCIPR3, select << 12).tim6(100);
-        let what = "SYSCLK, PLL2 or the HSE as the DAC's kernel clock (ADCDACSEL)";
-        assert_eq!(b.set(reg::CR, BY_TIM6).run().fault(Time::from_us(30)), what);
+}
+
+/// ADCDACSEL's 001 is SYSCLK, 010 the output R of PLL2 and 011 the HSE. HCLK is
+/// a quarter of SYSCLK, by HPRE.
+#[test]
+fn sysclk_pll2_and_the_hse_count_the_latency() {
+    for (adcdacsel, hz) in [(0b001, 4_000_000), (0b010, 16_000_000), (0b011, 8_000_000)] {
+        let mut mcu = with_crystal(8_000_000);
+        pll2_start(&mut mcu, 10);
+        hse_start(&mut mcu);
+        let mut b = bench_of(mcu);
+        b.put(CFGR2, 0b1001).or(CCIPR3, adcdacsel << 12);
+        b.tim6(100).set(reg::CR, BY_TIM6 | DMAEN).run().us(105);
+        let (period, hclk) = (Time::from_ps(1_000_000_000_000 / hz), Time::from_us(1));
+        let latency = b.rises("DAC1_CH1_DMA")[0] - b.rises("TIM6_TRGO")[0];
+        // The next edge of HCLK after the four cycles, and one of the kernel
+        // clock at most to begin with.
+        let least = period * 4;
+        assert!(latency >= least && latency < least + period + hclk, "{adcdacsel}: {latency:?}");
     }
 }
 

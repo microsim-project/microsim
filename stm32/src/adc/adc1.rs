@@ -92,7 +92,6 @@
 //!
 //! # Not modelled, and a fault
 //!
-//! - SYSCLK, PLL2 and the HSE as the kernel clock
 //! - calibration factors other than the chip's or the default ones
 //! - BULB and SMPTRIG, whose sampling times the manual leaves open, and the MDF
 //!   as the reader of the results

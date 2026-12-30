@@ -1020,10 +1020,27 @@ impl Rcc {
         Ok(())
     }
 
-    /// Tell the LPTIMs of the HSI16 and MSIK, and of the clocks selected.
+    /// The frequency of PLL2's output R in `tree`, if it is on.
+    fn pll2_r_hz(&self, tree: Tree) -> Option<u64> {
+        let pll = tree.plls[1];
+        let is_on = tree.cr & PLL2ON != 0 && pll.cfgr & pll::REN != 0;
+        let (rate, divider) = self.pll_source(tree, pll).filter(|_| is_on)?;
+        let divider = divider * pll.r();
+        Some((rate.hz * pll.factor() + divider / 2) / divider)
+    }
+
+    /// Tell the LPTIMs, the ADCs and the DAC of the clocks that they count, and
+    /// of those selected.
     fn counted_publish(&self, shared: &mut Shared) {
         let counted = &mut shared.counted;
         (counted.hsi16, counted.msik) = (Some(self.hsi16.clone()), Some(self.msik.clone()));
+        counted.hse = self.hse.oscillator().cloned();
+        let pll2_r = self.pll2_r_hz(self.tree).zip(self.plls[1].ready_at()).map(|(hz, at)| {
+            let mut pll = Oscillator::new(hz, Time::ZERO, 0);
+            pll.request(Requester::Rcc, true, at);
+            (pll, self.tree.plls[1].r_divider())
+        });
+        counted.pll2_r = pll2_r;
         counted.ccipr = self.ccipr;
     }
 
@@ -1444,6 +1461,9 @@ impl Rcc {
                  RCC",
             );
         }
+        if stops & HSEON != 0 && cx.shared::<Shared>().counted.has_user(Source::Hse) {
+            return refused("switching off the HSE while an ADC or the DAC runs from it");
+        }
         Ok(())
     }
 
@@ -1522,7 +1542,7 @@ impl Rcc {
         if starts & HSEON != 0 {
             self.hse = Hse::find(value, cx)?;
         }
-        self.msik_lptims_check(tree, cx)?;
+        self.counted_check(tree, cx)?;
         self.switch(tree, cx)?;
         self.msi_follow(old);
         if (starts | stops) & HSEON != 0 {
@@ -1591,11 +1611,20 @@ impl Rcc {
         }
     }
 
-    /// Refuse `tree` if it changes MSIK's frequency while an LPTIM counts it.
-    fn msik_lptims_check(&self, tree: Tree, cx: &BusCx) -> Result<(), PeripheralFault> {
+    /// Refuse `tree` if it changes the frequency of MSIK or of PLL2's output R
+    /// while a peripheral counts it.
+    fn counted_check(&self, tree: Tree, cx: &BusCx) -> Result<(), PeripheralFault> {
         let changes = self.msi.rates(tree)[1] != self.msi.rates(self.tree)[1];
         if changes && cx.shared::<Shared>().counted.has_user(Source::Msik) {
             return refused("a change of MSIK's frequency while an LPTIM counts its edges");
+        }
+        if self.pll2_r_hz(tree) != self.pll2_r_hz(self.tree)
+            && cx.shared::<Shared>().counted.has_user(Source::Pll2R)
+        {
+            return refused(
+                "PLL2's output R stopping or changing its frequency while an ADC or the DAC runs \
+                 from it",
+            );
         }
         Ok(())
     }
@@ -1607,7 +1636,7 @@ impl Rcc {
         if old.cr & MSIPLLEN != 0 && tree.icscr2 != ICSCR2_RESET {
             return refused(TRIMMED_PLL_MODE);
         }
-        self.msik_lptims_check(tree, cx)?;
+        self.counted_check(tree, cx)?;
         let changes_hsi16 = tree.icscr3 != old.icscr3;
         if changes_hsi16 && cx.shared::<Shared>().counted.has_user(Source::Hsi16) {
             return refused("trimming the HSI16 while an LPTIM counts its edges");
@@ -1660,7 +1689,7 @@ impl Rcc {
             return refused("clearing RCC_BDCR's LSESYSEN while RCC_CR's MSIPLLEN is set");
         }
         if ends {
-            self.msik_lptims_check(Tree { cr: self.tree.cr & !MSIPLLEN, ..self.tree }, cx)?;
+            self.counted_check(Tree { cr: self.tree.cr & !MSIPLLEN, ..self.tree }, cx)?;
         }
         self.backup.write(value, used, cx)?;
         self.rtc_hse_publish(cx);
@@ -1730,7 +1759,10 @@ impl Rcc {
     ) -> Result<(), PeripheralFault> {
         let mut tree = self.tree;
         tree.plls[index] = pll;
-        self.switch(tree, cx)
+        self.counted_check(tree, cx)?;
+        self.switch(tree, cx)?;
+        self.counted_publish(cx.shared_mut::<Shared>());
+        Ok(())
     }
 
     /// Take a new RCC_PLLxDIVR, sections 11.8.12, 11.8.14 and 11.8.16.
@@ -1824,7 +1856,7 @@ impl Rcc {
         if old[1] != new[1] && self.is_msik_used(cx) {
             return refused(MSIK_USED);
         }
-        self.msik_lptims_check(tree, cx)?;
+        self.counted_check(tree, cx)?;
         self.switch(tree, cx)?;
         self.msi_follow(was);
         self.counted_publish(cx.shared_mut::<Shared>());
@@ -1862,6 +1894,11 @@ impl Rcc {
             || tree.cfgr3 & !(PPRE3 | APB3DIS) != 0
         {
             return refused(RESERVED);
+        }
+        if hpre(tree.cfgr2) != hpre(self.tree.cfgr2)
+            && cx.shared::<Shared>().counted.has_user(Source::Sysclk)
+        {
+            return refused("a change of HPRE while an ADC or the DAC runs from SYSCLK");
         }
         for enable in &self.enables {
             if enable.value & tree.stopped_enables(enable.offset) != 0 {
@@ -2189,7 +2226,7 @@ mod backup_tests;
 #[cfg(test)]
 mod css_tests;
 #[cfg(test)]
-mod hse_tests;
+pub mod hse_tests;
 #[cfg(test)]
 mod lse_css_tests;
 #[cfg(test)]

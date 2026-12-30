@@ -4,11 +4,13 @@
 //! What the peripherals make of their clocks is in their own tests.
 
 use microsim_core::peripheral::{Reset, Size};
-use microsim_core::sim::Time;
+use microsim_core::sim::{Clock, Sim, Time};
 
 use super::super::backup::{LSEON, LSESYSEN, LSION};
+use super::super::hse_tests::range_set;
+use super::super::pll::{FROM_MSIS, REN};
 use super::super::tests::{chip, pass, read, refusal, write};
-use super::super::{HSION, MSIKON, MSIRGSEL, reg};
+use super::super::{HSEON, HSION, MSIKON, MSIRGSEL, PLL2ON, reg};
 use super::*;
 use crate::stm32u545::Standalone;
 use crate::testing::crystal_place;
@@ -30,6 +32,26 @@ pub fn hsi16_start(mcu: &mut Standalone) {
     let cr = read(mcu, reg::CR);
     write(mcu, reg::CR, cr | HSION).unwrap();
     pass(mcu, Time::from_us(10));
+}
+
+/// Start PLL2 on MSIS at 4 MHz, with an output R of 160 MHz divided by `r`, and
+/// wait until it is ready.
+pub fn pll2_start(mcu: &mut Standalone, r: u32) {
+    let ahb3enr = read(mcu, reg::AHB3ENR);
+    write(mcu, reg::AHB3ENR, ahb3enr | 1 << 2).unwrap();
+    range_set(mcu, 3);
+    write(mcu, reg::PLL2CFGR, FROM_MSIS | REN).unwrap();
+    write(mcu, reg::PLL2DIVR, (r - 1) << 24 | 1 << 16 | 1 << 9 | 39).unwrap();
+    let cr = read(mcu, reg::CR);
+    write(mcu, reg::CR, cr | PLL2ON).unwrap();
+    pass(mcu, Time::from_us(100));
+}
+
+/// Start the HSE, and wait until it is ready.
+pub fn hse_start(mcu: &mut Standalone) {
+    let cr = read(mcu, reg::CR);
+    write(mcu, reg::CR, cr | HSEON).unwrap();
+    pass(mcu, Time::from_ms(2));
 }
 
 /// Start the LSE, from a crystal, for the peripherals, and wait until it is
@@ -159,4 +181,20 @@ fn a_reset_puts_the_selections_back() {
     pass(&mut mcu, Time::from_us(1));
     assert_eq!(read(&mut mcu, reg::CCIPR1), 0);
     write(&mut mcu, APB2ENR, USART1EN).unwrap();
+}
+
+/// With HPRE at 4, SYSCLK has four edges for each of HCLK, whose are the same
+/// as every fourth of them.
+#[test]
+fn sysclk_has_edges_between_those_of_hclk() {
+    let (sim, clock, mut effects) = (Sim::new(), Clock::new(1_000_000), vec![]);
+    let cx = BusCx::new(1, sim.nets(), &clock, &mut effects);
+    let sysclk = AdcDac::Sysclk(4);
+    assert_eq!(sysclk.hz(&cx), 4_000_000);
+    for edge in [0, 1, 4, 7, 9] {
+        assert_eq!(sysclk.edge(edge, &cx), Time::from_ns(250 * edge));
+    }
+    for (ns, edge) in [(0, 0), (1, 1), (250, 1), (251, 2), (999, 4), (1000, 4), (1751, 8)] {
+        assert_eq!(sysclk.edge_at_or_after(Time::from_ns(ns), &cx), edge, "{ns}");
+    }
 }

@@ -364,15 +364,12 @@ fn a_kernel_clock_of_its_own_clocks_the_adc() {
 }
 
 #[test]
-fn a_kernel_clock_that_is_off_or_has_no_model_is_refused() {
-    let others = "SYSCLK, PLL2 or the HSE as the ADCs' kernel clock (ADCDACSEL)";
-    for (adcdacsel, expected) in [(0b101, NO_CLOCK), (0b001, others), (0b010, others)] {
-        let mut b = bench();
-        // MSIKON off.
-        let cr = b.mcu.read(RCC_CR, Size::Word).unwrap();
-        b.put(RCC_CR, cr & !(1 << 4)).or(CCIPR3, adcdacsel << 12).power();
-        assert_eq!(b.refused(reg::CR, ADVREGEN | ADCAL), expected);
-    }
+fn a_kernel_clock_that_is_off_is_refused() {
+    let mut b = bench();
+    // MSIKON off.
+    let cr = b.mcu.read(RCC_CR, Size::Word).unwrap();
+    b.put(RCC_CR, cr & !(1 << 4)).or(CCIPR3, 0b101 << 12).power();
+    assert_eq!(b.refused(reg::CR, ADVREGEN | ADCAL), NO_CLOCK);
 }
 
 #[test]

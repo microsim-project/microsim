@@ -212,7 +212,7 @@ impl Rcc {
         }
         let locks = self.tree.cr & MSIPLLEN != 0;
         if locks {
-            self.msik_lptims_check(Tree { cr: self.tree.cr & !MSIPLLEN, ..self.tree }, cx)?;
+            self.counted_check(Tree { cr: self.tree.cr & !MSIPLLEN, ..self.tree }, cx)?;
         }
         (self.backup.lse, self.backup.failed) = (None, true);
         let shared = cx.shared_mut::<Shared>();

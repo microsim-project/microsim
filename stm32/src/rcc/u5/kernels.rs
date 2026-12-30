@@ -18,6 +18,9 @@
 //! what holds for the others while they are clocked holds for it while it is
 //! enabled.
 //!
+//! The ADCs and the DAC share one selection, with the output R of PLL2 and the
+//! HSE besides (section 11.4.13). They count its edges as [`AdcDac`] has them.
+//!
 //! In Stop 0 to Stop 2, a U(S)ART or LPUART1 with UESM set works on the LSE,
 //! which runs on, or on the HSI16 or MSIK, which runs while a peripheral asks
 //! for it or RCC_CR's HSIKERON or MSIKERON keeps it on (section 11.4.24). Those
@@ -123,8 +126,8 @@ pub fn lptim(name: &str) -> &'static Selection {
     LPTIMS.iter().find(|selection| selection.peripheral == name).expect("RCC knows the LPTIMs")
 }
 
-/// The clocks whose edges the LPTIMs count, as RCC publishes them, and the
-/// LPTIMs that do. The LSI is in [`Shared::lsi`].
+/// The clocks whose edges the LPTIMs, the ADCs and the DAC count, as RCC
+/// publishes them, and those that do. The LSI is in [`Shared::lsi`].
 #[derive(Clone, Debug, Default)]
 pub struct Counted {
     pub ccipr: Ccipr,
@@ -132,16 +135,19 @@ pub struct Counted {
     pub msik: Option<Oscillator>,
     /// The LSE, and when LSESYSRDY is set.
     pub lse: Option<(Oscillator, Time)>,
+    /// The output R of PLL2, and what it divides the VCO by.
+    pub pll2_r: Option<(Oscillator, u64)>,
+    pub hse: Option<Oscillator>,
     users: Vec<(Gate, Source)>,
 }
 
 impl Counted {
-    /// The LPTIM behind `gate` counts the edges of `source` from now on.
+    /// The peripheral behind `gate` counts the edges of `source` from now on.
     pub fn user_add(&mut self, gate: Gate, source: Source) {
         self.users.push((gate, source));
     }
 
-    /// Whether an LPTIM counts the edges of `source`.
+    /// Whether a peripheral counts the edges of `source`.
     pub fn has_user(&self, source: Source) -> bool {
         self.users.iter().any(|user| user.1 == source)
     }
@@ -152,7 +158,7 @@ impl Counted {
     }
 }
 
-/// The oscillator `source`, if it is ready at `now` for an LPTIM to count.
+/// The oscillator `source`, if it is ready at `now` for a peripheral to count.
 pub fn counted(source: Source, now: Time, shared: &Shared) -> Option<&Oscillator> {
     let clocks = &shared.counted;
     match source {
@@ -160,7 +166,70 @@ pub fn counted(source: Source, now: Time, shared: &Shared) -> Option<&Oscillator
         Source::Msik => ready(clocks.msik.as_ref(), now),
         Source::Lsi => ready(Some(&shared.lsi), now),
         Source::Lse => clocks.lse.as_ref().filter(|(_, at)| now >= *at).map(|(lse, _)| lse),
-        Source::Pclk | Source::Sysclk | Source::Pll2R | Source::Hse => None,
+        Source::Pll2R => ready(clocks.pll2_r.as_ref().map(|(pll, _)| pll), now),
+        Source::Hse => ready(clocks.hse.as_ref(), now),
+        Source::Pclk | Source::Sysclk => None,
+    }
+}
+
+/// The kernel clock of the ADCs and the DAC, whose edges they count.
+#[derive(Clone, Debug)]
+pub enum AdcDac {
+    Hclk,
+    /// SYSCLK, with this many edges for each of HCLK. Edge 0 of both is the
+    /// same.
+    Sysclk(u64),
+    /// Another, counted from when it was ready.
+    Own(Oscillator),
+}
+
+impl AdcDac {
+    /// The clock that ADCDACSEL selects, if it is.
+    pub fn source(shared: &Shared) -> Source {
+        ADC_DAC.source(&shared.counted.ccipr).expect("RCC refuses a reserved selection")
+    }
+
+    /// That clock, or `None` if it does not run at `time`.
+    pub fn at(time: Time, shared: &Shared) -> Option<AdcDac> {
+        match AdcDac::source(shared) {
+            Source::Pclk => Some(AdcDac::Hclk),
+            Source::Sysclk => Some(AdcDac::Sysclk(shared.hpre)),
+            source => counted(source, time, shared).cloned().map(AdcDac::Own),
+        }
+    }
+
+    /// The time of edge `edge`.
+    pub fn edge(&self, edge: u64, cx: &BusCx) -> Time {
+        match self {
+            AdcDac::Hclk => cx.clock.time_of_edge(edge),
+            AdcDac::Sysclk(many) => {
+                let before = cx.clock.time_of_edge(edge / many);
+                let period = cx.clock.time_of_edge(edge / many + 1) - before;
+                before + Time::from_ps(period.as_ps() * (edge % many) / many)
+            }
+            AdcDac::Own(clock) => clock.edge(edge).expect("it runs"),
+        }
+    }
+
+    /// The first edge at or after `time`.
+    pub fn edge_at_or_after(&self, time: Time, cx: &BusCx) -> u64 {
+        match self {
+            AdcDac::Hclk => cx.clock.edge_at_or_after(time),
+            AdcDac::Sysclk(many) => {
+                let last = cx.clock.edge_at_or_after(time) * many;
+                let edges = last.saturating_sub(many - 1)..last;
+                edges.into_iter().find(|&edge| self.edge(edge, cx) >= time).unwrap_or(last)
+            }
+            AdcDac::Own(clock) => clock.edge_at_or_after(time).expect("it runs"),
+        }
+    }
+
+    pub fn hz(&self, cx: &BusCx) -> u64 {
+        match self {
+            AdcDac::Hclk => cx.clock.hz(),
+            AdcDac::Sysclk(many) => cx.clock.hz() * many,
+            AdcDac::Own(clock) => clock.hz(),
+        }
     }
 }
 
@@ -271,6 +340,9 @@ impl Kernels {
                     "a change of an LPTIM's kernel clock in RCC_CCIPR while it is enabled",
                 );
             }
+        }
+        if ADC_DAC.source(new).is_none() {
+            return refused(RESERVED);
         }
         for selection in [ADC_DAC, DAC_HOLD] {
             let used = |source| {

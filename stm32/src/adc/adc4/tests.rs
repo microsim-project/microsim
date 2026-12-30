@@ -11,7 +11,8 @@ use microsim_loader::{EM_ARM, elf_parse};
 use super::super::u5::NO_CLOCK;
 use super::super::u5::tests::*;
 use super::*;
-use crate::rcc::u5::kernels::tests::hsi16_start;
+use crate::rcc::u5::hse_tests::with_crystal;
+use crate::rcc::u5::kernels::tests::{hse_start, hsi16_start, pll2_start};
 use crate::rcc::u5::tests::{SPIN, chip, of, one_wait_state};
 use crate::stm32u545::Standalone;
 
@@ -22,6 +23,8 @@ mod watchdog;
 
 const ADC: u32 = 0x4602_1000;
 const AHB3RSTR: u32 = 0x4602_0C6C;
+const CFGR2: u32 = 0x4602_0C20;
+const PLL2CFGR: u32 = 0x4602_0C2C;
 /// ADC4EN in RCC_AHB3ENR, and ADC4RST in RCC_AHB3RSTR.
 const ADC4EN: u32 = 1 << 5;
 /// ADC4 in table 186.
@@ -38,6 +41,15 @@ type Bench = super::super::u5::tests::Bench<ADC>;
 
 fn bench() -> Bench {
     bench_of(chip())
+}
+
+/// The chip with PLL2's output R at 160 MHz divided by `r`, and the HSE at 8
+/// MHz.
+fn clocked(r: u32) -> Standalone {
+    let mut mcu = with_crystal(8_000_000);
+    pll2_start(&mut mcu, r);
+    hse_start(&mut mcu);
+    mcu
 }
 
 /// The chip with what the ADC needs.
@@ -884,13 +896,100 @@ fn a_kernel_clock_of_its_own_clocks_the_adc() {
     }
 }
 
+/// ADCDACSEL's 001 is SYSCLK, 010 the output R of PLL2 and 011 the HSE. HCLK is
+/// half of SYSCLK, by HPRE.
 #[test]
-fn a_kernel_clock_that_is_off_or_has_no_model_is_refused() {
-    let others = "SYSCLK, PLL2 or the HSE as the ADCs' kernel clock (ADCDACSEL)";
-    for (adcdacsel, expected) in [(0b100, NO_CLOCK), (0b001, others), (0b010, others)] {
+fn sysclk_pll2_and_the_hse_clock_the_adc() {
+    for (adcdacsel, hz) in [(0b001, 4_000_000), (0b010, 16_000_000), (0b011, 8_000_000)] {
+        let mut b = bench_of(clocked(10));
+        b.put(CFGR2, 0b1000).or(CCIPR3, adcdacsel << 12);
+        b.on().tim6(100).four().set(reg::SMPR, 4).set(reg::CHSELR, 0b10);
+        b.set(reg::CFGR1, BY_TIM6 | DMAEN).command(ADSTART).run().us(80);
+        let period = Time::from_ps(1_000_000_000_000 / hz);
+        // 4 + 19.5 + 12.5.
+        let latency = b.latency();
+        assert!(latency >= period * 36, "{adcdacsel}: {latency:?}");
+        assert!(latency <= period * 37 + CYCLE * 2, "{adcdacsel}: {latency:?}");
+        let changed = "a change of a clock of the ADCs or the DAC in RCC_CCIPR3 while it is in use";
+        assert_eq!(what(b.mcu.write(CCIPR3, Size::Word, 0).unwrap_err()), changed);
+    }
+}
+
+/// With HPRE at 16, an edge of HCLK has 16 of SYSCLK. DS14216 table 108 has
+/// fADC from 0.14 MHz, so HCLK at 250 kHz divided by 2 would be too slow.
+#[test]
+fn an_adc_on_sysclk_counts_the_edges_between_those_of_hclk() {
+    let mut b = bench();
+    b.put(CFGR2, 0b1011).or(CCIPR3, 0b001 << 12).set(reg::CCR, 1 << 18);
+    b.command(0).us(30).command(ADCAL).us(200).set(reg::ISR, FLAGS).command(ADEN).us(20);
+    b.set(reg::ISR, FLAGS).tim6(8).four().set(reg::SMPR, 4).set(reg::CHSELR, 0b10);
+    b.set(reg::CFGR1, BY_TIM6 | DMAEN).command(ADSTART).run().us(80);
+    // 36 cycles of 500 ns are 4.5 of HCLK.
+    assert_eq!(b.latency(), Time::from_us(5 * 4));
+}
+
+/// The clock of an ADC that is on neither stops nor changes its frequency.
+#[test]
+fn rcc_keeps_the_clock_that_an_adc_runs_from() {
+    let cr = |on: u32| (RCC_CR, on, 0);
+    let pll2 = "PLL2's output R stopping or changing its frequency while an ADC or the DAC runs \
+                from it";
+    let hse = "switching off the HSE while an ADC or the DAC runs from it";
+    let changed = "a change of a clock of the ADCs or the DAC in RCC_CCIPR3 while it is in use";
+    let hpre = "a change of HPRE while an ADC or the DAC runs from SYSCLK";
+    for (adcdacsel, (address, clear, set), expected) in [
+        (0b001, (CFGR2, 0, 0b1000), hpre),
+        // PLL2ON, and PLL2REN of RCC_PLL2CFGR.
+        (0b010, cr(1 << 26), pll2),
+        (0b010, (PLL2CFGR, 1 << 18, 0), pll2),
+        (0b011, cr(1 << 16), hse),
+        // Another selection.
+        (0b000, (CCIPR3, 0, 0b001 << 12), changed),
+    ] {
+        for is_on in [true, false] {
+            let mut b = bench_of(clocked(10));
+            b.or(CCIPR3, adcdacsel << 12);
+            if is_on {
+                b.on();
+            }
+            let value = b.mcu.read(address, Size::Word).unwrap() & !clear | set;
+            let result = b.mcu.write(address, Size::Word, value).map_err(what);
+            assert_eq!(result, if is_on { Err(expected) } else { Ok(()) }, "{adcdacsel}");
+        }
+    }
+}
+
+/// Section 11.4.13: "the AHB clock, when selected as ADC clock, must not be
+/// divided with HPRE prescaler. If pll2_r_ck is selected as ADC clock, the
+/// PLL2R division factor must be even".
+#[test]
+fn a_kernel_clock_with_no_even_duty_cycle_is_refused() {
+    let mut b = bench();
+    b.command(0).us(30).put(CFGR2, 0b1000);
+    let expected = "an ADC on HCLK (ADCDACSEL) with HCLK divided by HPRE";
+    assert_eq!(b.refused(reg::CR, ADVREGEN | ADCAL), expected);
+    b.put(CFGR2, 0).command(ADCAL);
+    let mut b = bench_of(clocked(5));
+    b.or(CCIPR3, 0b010 << 12).command(0).us(30);
+    let expected = "an ADC on PLL2's output R (ADCDACSEL) with an odd PLL2R";
+    assert_eq!(b.refused(reg::CR, ADVREGEN | ADCAL), expected);
+}
+
+#[test]
+fn a_kernel_clock_that_is_off_is_refused() {
+    for adcdacsel in [0b010, 0b011, 0b100] {
         let mut b = bench();
         b.or(CCIPR3, adcdacsel << 12).command(0).us(30);
-        assert_eq!(b.refused(reg::CR, ADVREGEN | ADCAL), expected);
+        assert_eq!(b.refused(reg::CR, ADVREGEN | ADCAL), NO_CLOCK);
+    }
+}
+
+/// ADCDACSEL's 110 and 111 are reserved.
+#[test]
+fn a_reserved_kernel_clock_is_refused() {
+    for adcdacsel in [0b110, 0b111] {
+        let write = bench().mcu.write(CCIPR3, Size::Word, adcdacsel << 12);
+        assert_eq!(what(write.unwrap_err()), "setting a reserved bit in an RCC register");
     }
 }
 

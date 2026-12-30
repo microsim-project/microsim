@@ -108,7 +108,6 @@
 //!
 //! # Not modelled, and a fault
 //!
-//! - SYSCLK, PLL2 and the HSE as the kernel clock
 //! - a calibration factor other than the chip's
 //! - TOVS without OVSE, or without a trigger
 //! - a start by software in the autonomous mode, whose sequence begins with a
@@ -144,7 +143,7 @@ use crate::limits::{StartUp, Started, least};
 use crate::oscillator::Oscillator;
 use crate::pwr::u5::stop::STOP_2;
 use crate::rcc::lanes;
-use crate::rcc::u5::kernels::{Source, autonomous};
+use crate::rcc::u5::kernels::{AdcDac, Source, autonomous};
 use crate::trigger::{self, Triggers};
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, Voltages,
@@ -668,7 +667,7 @@ impl Regs {
         if self.waking.is_some() {
             let shared = cx.shared::<Shared>();
             let clocks = &shared.counted;
-            let on_hsi16 = Clock::source(shared) == Some(Source::Hsi16);
+            let on_hsi16 = AdcDac::source(shared) == Source::Hsi16;
             let clock = if on_hsi16 { &clocks.hsi16 } else { &clocks.msik };
             let ready = clock.as_ref().and_then(Oscillator::ready_at);
             due.push(ready.map_or(now, |at| cx.clock.edge_at_or_after(at)));
@@ -771,8 +770,8 @@ impl Regs {
     /// The ticks from a start to the sampling.
     fn latency(&self, clock: &Clock) -> u64 {
         // Table 330: 3.75 cycles on HCLK divided by 4.
-        let begins = match (&clock.own, clock.divider) {
-            (None, 4) => 30,
+        let begins = match (&clock.kernel, clock.divider) {
+            (AdcDac::Hclk, 4) => 30,
             _ => clock.ticks(LATENCY),
         };
         begins + if self.cfgr2 & LFTRIG != 0 { clock.ticks(REARMING) } else { 0 }
@@ -1494,7 +1493,7 @@ impl Registers for Regs {
         if !self.is_autonomous() {
             return undefined("Stop mode with ADSTART set in ADC4_CR, not in the autonomous mode");
         }
-        if !matches!(Clock::source(shared), Some(Source::Hsi16 | Source::Msik)) {
+        if !matches!(AdcDac::source(shared), Source::Hsi16 | Source::Msik) {
             return undefined("Stop mode with ADC4 to convert there, not on the HSI16 or MSIK");
         }
         if shared.srdamr & autonomous("ADC4").expect("it is in the SmartRun domain") == 0 {

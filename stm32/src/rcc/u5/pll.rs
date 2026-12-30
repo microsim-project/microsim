@@ -139,10 +139,15 @@ impl Pll {
         [9, 16, 24].map(|shift| u64::from(self.divr >> shift & 0x7F) + 1)
     }
 
+    /// What the output R divides the VCO by.
+    pub fn r_divider(self) -> u64 {
+        self.dividers()[2]
+    }
+
     /// What the output R divides the source by, before [`Pll::factor`]
     /// multiplies it.
     pub fn r(self) -> u64 {
-        self.m() * self.dividers()[2] * FRACTIONS
+        self.m() * self.r_divider() * FRACTIONS
     }
 
     /// What the output Q divides the source by, as [`Pll::r`].

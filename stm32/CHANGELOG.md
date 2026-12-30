@@ -176,6 +176,9 @@ What changes for users of `microsim-stm32`.
   which are ETR of TIM1, TIM3 and TIM8 and a trigger of the GPDMA. A sampling of
   ADC1 holds ADC4 with VREFPROT, and without 0 in the prescalers of both is a
   finding, by the errata sheet.
+- STM32U545: the ADCs and the DAC run from HCLK, SYSCLK, PLL2's output R, the
+  HSE, the HSI16 or MSIK. An ADC on HCLK with HPRE, or on PLL2 with an odd
+  PLL2R, is a fault, as the manual rules both out.
 - STM32U545: OPAMP1, the operational amplifier, as a follower, with its
   programmable gain or with a circuit outside, with its slew rate, bandwidth and
   calibration. Its positive input can be the DAC. On the supply of the analog

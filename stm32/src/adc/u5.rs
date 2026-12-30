@@ -14,9 +14,8 @@ use microsim_core::{Finding, FindingKind, PeripheralFault};
 use super::{hasty, volts};
 use crate::gate::Gate;
 use crate::limits::{least, longest};
-use crate::oscillator::Oscillator;
 use crate::pwr::u5::ASV_SET;
-use crate::rcc::u5::kernels::{self, Source};
+use crate::rcc::u5::kernels::{AdcDac, Source};
 use crate::syscfg::u5::{ANASWVDD, BOOSTEN};
 use crate::{Context, Description, Shared, gpio};
 
@@ -55,37 +54,33 @@ pub fn off_speed(by: &'static str, cx: &mut BusCx) {
     cx.report(Finding { kind, net: None, time, by, component: () });
 }
 
-/// The clock of an ADC. A tick is half a cycle of the kernel clock, counted
-/// from cycle 0 of HCLK or from when the oscillator was ready.
+/// The clock of an ADC. A tick is half a cycle of the kernel clock, counted as
+/// [`AdcDac`] counts its edges.
 pub struct Clock {
-    /// The oscillator, or HCLK.
-    pub own: Option<Oscillator>,
+    pub kernel: AdcDac,
     pub divider: u64,
 }
 
 impl Clock {
-    /// The kernel clock that RCC selects.
-    pub fn source(shared: &Shared) -> Option<Source> {
-        kernels::ADC_DAC.source(&shared.counted.ccipr)
-    }
-
-    /// The oscillator that RCC selects, if it is one.
-    fn oscillator(shared: &Shared) -> Option<Source> {
-        Self::source(shared).filter(|source| matches!(source, Source::Hsi16 | Source::Msik))
-    }
-
-    /// The kernel clock divided by `divider`, or None if it does not run at
-    /// `time`.
+    /// The kernel clock that RCC selects, divided by `divider`, or None if it
+    /// does not run at `time`.
+    ///
+    /// Section 11.4.13: "The ADC clock ratio must be around 50 %. For this
+    /// reason, the AHB clock, when selected as ADC clock, must not be divided
+    /// with HPRE prescaler. If pll2_r_ck is selected as ADC clock, the PLL2R
+    /// division factor must be even".
     pub fn at(time: Time, divider: u64, cx: &BusCx) -> Result<Option<Clock>, PeripheralFault> {
         let shared = cx.shared::<Shared>();
-        if Self::source(shared) == Some(Source::Pclk) {
-            return Ok(Some(Clock { own: None, divider }));
+        match (AdcDac::source(shared), &shared.counted.pll2_r) {
+            (Source::Pclk, _) if shared.hpre != 1 => {
+                return undefined("an ADC on HCLK (ADCDACSEL) with HCLK divided by HPRE");
+            }
+            (Source::Pll2R, Some((_, by))) if !by.is_multiple_of(2) => {
+                return undefined("an ADC on PLL2's output R (ADCDACSEL) with an odd PLL2R");
+            }
+            _ => {}
         }
-        let Some(source) = Self::oscillator(shared) else {
-            return refused("SYSCLK, PLL2 or the HSE as the ADCs' kernel clock (ADCDACSEL)");
-        };
-        let own = kernels::counted(source, time, shared);
-        Ok(own.map(|own| Clock { own: Some(own.clone()), divider }))
+        Ok(AdcDac::at(time, shared).map(|kernel| Clock { kernel, divider }))
     }
 
     /// The same now, when it has to run.
@@ -98,29 +93,22 @@ impl Clock {
 
     /// The tick of the first edge at or after `time`.
     pub fn tick(&self, time: Time, cx: &BusCx) -> u64 {
-        2 * match &self.own {
-            Some(clock) => clock.edge_at_or_after(time).expect("it runs"),
-            None => cx.clock.edge_at_or_after(time),
-        }
+        2 * self.kernel.edge_at_or_after(time, cx)
     }
 
     pub fn time(&self, tick: u64, cx: &BusCx) -> Time {
-        let edge = |edge: u64| match &self.own {
-            Some(clock) => clock.edge(edge).expect("it runs"),
-            None => cx.clock.time_of_edge(edge),
-        };
-        let before = edge(tick / 2);
+        let before = self.kernel.edge(tick / 2, cx);
         if tick.is_multiple_of(2) {
             return before;
         }
-        before + Time::from_ps((edge(tick / 2 + 1) - before).as_ps() / 2)
+        before + Time::from_ps((self.kernel.edge(tick / 2 + 1, cx) - before).as_ps() / 2)
     }
 
     /// The first cycle of HCLK at or after `tick`.
     pub fn cycle(&self, tick: u64, cx: &BusCx) -> u64 {
-        match self.own {
-            Some(_) => cx.clock.edge_at_or_after(self.time(tick, cx)),
-            None => tick.div_ceil(2),
+        match self.kernel {
+            AdcDac::Hclk => tick.div_ceil(2),
+            _ => cx.clock.edge_at_or_after(self.time(tick, cx)),
         }
     }
 
@@ -136,7 +124,7 @@ impl Clock {
 
     /// The frequency of the ADC's clock.
     pub fn hz(&self, cx: &BusCx) -> u64 {
-        self.own.as_ref().map_or(cx.clock.hz(), Oscillator::hz) / self.divider
+        self.kernel.hz(cx) / self.divider
     }
 }
 
@@ -148,7 +136,7 @@ impl User {
     /// Have RCC keep the kernel clock of the ADC at `gate` while it `is_on`.
     pub fn follow(&mut self, is_on: bool, gate: Gate, cx: &mut BusCx) {
         let shared = cx.shared_mut::<Shared>();
-        let user = Clock::oscillator(shared).filter(|_| is_on);
+        let user = is_on.then(|| AdcDac::source(shared));
         if user != self.0 {
             shared.counted.user_remove(gate);
             if let Some(source) = user {
