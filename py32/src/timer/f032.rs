@@ -24,7 +24,8 @@
 //!
 //! Not modelled, and a fault:
 //!
-//! - The comparators and the ADC's watchdog as sources.
+//! - A break that is active low, or that has a filter, with more than one of
+//!   its pin and the comparators as sources.
 //! - TIM1's and TIM3's TRGO as the encoder's clock, MMS 1000.
 //! - The phase shift of TIM1's centre-aligned PWM, PWM_PHS_EN in TIM1_AF1 with
 //!   CCRx_H, and the choice of the crest or the trough for its update
@@ -34,26 +35,22 @@
 
 use microsim_stm32::timer::{
     self, ARPE, BKCMPE, BKCMPP, BKINE, BKINP, CEN, CKD, Capabilities, ClearInput, ETRSEL,
-    Generation, MMS_3, OCCS, SMS, SMS_3, TDE, TS, TiSource, Tisel, UDIS, URS, ois, reg,
+    Generation, MMS_3, OCCS, OCRSEL, SMS, SMS_3, TDE, TS, TiSource, Tisel, UDIS, URS, ois, reg,
 };
 use microsim_stm32::{Context, Description, ModelledRegister, PeripheralDescription, mco};
 
 use super::register;
+use crate::comp;
 
-const COMPARATOR_TI: TiSource =
-    TiSource::Unmodelled("a comparator as a timer's input (TIMx_TISEL TIxSEL)");
-const COMPARATOR_ETR: TiSource =
-    TiSource::Unmodelled("a comparator as the timer's ETR source (TIMx_AF1 ETRSEL)");
-const WATCHDOG_ETR: TiSource =
-    TiSource::Unmodelled("the ADC's analog watchdog as the timer's ETR source (TIMx_AF1 ETRSEL)");
-const COMPARATOR_CLEAR: ClearInput = ClearInput::Unmodelled(
-    "a comparator as the source of the timer's OCREF clear (TIMx_AF2 OCRSEL)",
-);
-/// OCRSEL in TIMx_AF2, the source of OCREF clear with OCCS clear.
-const OCRSEL: u32 = 0b111 << 16;
-/// The values of OCRSEL but COMP1 and COMP2.
-const RESERVED_OCRSEL: (u32, u32, &str) =
-    (reg::AF2, 0b110 << 16, "a reserved TIMx_AF2 OCRSEL value");
+/// The comparators' outputs for the timers, after their blanking.
+const COMP1: &str = comp::timer_input_of(0);
+const COMP2: &str = comp::timer_input_of(1);
+/// OCRSEL in TIMx_AF2: sections 17.4.24 and 18.4.19.
+const COMPARATOR_CLEAR: ClearInput = ClearInput::Selected(&[COMP1, COMP2]);
+/// ETRSEL in TIMx_AF1: sections 17.4.23 and 18.4.18.
+const COMP1_ETR: (u32, TiSource) = (0b0001, TiSource::Signal(COMP1));
+const COMP2_ETR: (u32, TiSource) = (0b0010, TiSource::Signal(COMP2));
+const WATCHDOG: TiSource = TiSource::Signal("ADC_AWD_OUT");
 const ENCODER_CLOCK: (u32, u32, &str) =
     (reg::CR2, MMS_3, "a timer's encoder clock as its trigger output (TIMx_CR2 MMS)");
 const CREST_OR_TROUGH: &str =
@@ -65,7 +62,8 @@ const CCR_H: u32 = 0xFFFF << 16;
 
 /// COMP1 and COMP2, which every TIxSEL of TIM1 and TIM3 selects: sections
 /// 17.4.22 and 18.4.17.
-const COMPARATORS: &[(u32, TiSource)] = &[(0b0001, COMPARATOR_TI), (0b0010, COMPARATOR_TI)];
+const COMPARATORS: &[(u32, TiSource)] =
+    &[(0b0001, TiSource::Signal(COMP1)), (0b0010, TiSource::Signal(COMP2))];
 
 /// TIM1 (chapter 17).
 pub const TIM1: Capabilities = Capabilities {
@@ -89,13 +87,13 @@ pub const TIM1: Capabilities = Capabilities {
     // Section 17.4.23.
     af1: Some(BKINE | BKCMPE | BKINP | BKCMPP | ETRSEL),
     af2: OCRSEL,
-    etr_sources: &[(0b0001, COMPARATOR_ETR), (0b0010, COMPARATOR_ETR), (0b0101, WATCHDOG_ETR)],
-    break_comparators: BKCMPE,
+    etr_sources: &[COMP1_ETR, COMP2_ETR, (0b0101, WATCHDOG)],
+    break_signals: &[COMP1, COMP2],
+    break_comparators: 0,
     tisel: Tisel::Sources(&[COMPARATORS; 4]),
     generation: Generation::Rearranged,
     unmodelled: &[
         ENCODER_CLOCK,
-        RESERVED_OCRSEL,
         (reg::AF1, 0b11 << 18, CREST_OR_TROUGH),
         (reg::AF1, 1 << 20, PHASE_SHIFT),
         (reg::CCR1, CCR_H, PHASE_SHIFT),
@@ -121,10 +119,10 @@ pub const TIM3: Capabilities = Capabilities {
     // Section 18.4.18.
     af1: Some(ETRSEL),
     af2: OCRSEL,
-    etr_sources: &[(0b0001, COMPARATOR_ETR), (0b0010, COMPARATOR_ETR), (0b0110, WATCHDOG_ETR)],
+    etr_sources: &[COMP1_ETR, COMP2_ETR, (0b0110, WATCHDOG)],
     tisel: Tisel::Sources(&[COMPARATORS; 4]),
     generation: Generation::Rearranged,
-    unmodelled: &[ENCODER_CLOCK, RESERVED_OCRSEL],
+    unmodelled: &[ENCODER_CLOCK],
     ..super::TIM3
 };
 
@@ -153,7 +151,8 @@ pub const TIM16: Capabilities = Capabilities {
     shows_edges: true,
     // Section 20.3.15.
     af1: Some(BKINE | BKCMPE | BKINP | BKCMPP),
-    break_comparators: BKCMPE,
+    break_signals: &[COMP1, COMP2],
+    break_comparators: 0,
     // Section 20.3.14.
     tisel: Tisel::Sources(&[&[
         (0b0010, TiSource::Signal(mco::MCO)),

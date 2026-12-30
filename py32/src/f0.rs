@@ -492,6 +492,8 @@ fn f031_model(kind: &str) -> Option<Parts> {
 fn f032_model(kind: &str) -> Option<Parts> {
     Some(match kind {
         "adc_f032" => (adc::f032::add, adc::f032::REGISTERS, &[]),
+        "comp_f032" => (comp::f032_add, comp::F032_COMP1_REGISTERS, comp::SIGNALS),
+        "comp2_f032" => (comp::f032_add, comp::REGISTERS, comp::SIGNALS),
         "dbg_f032" => (dbg::f032_add, microsim_stm32::dbg::REGISTERS, &[]),
         "dma_f032" => (dma::f032_add, dma::F032_REGISTERS, &[]),
         "exti_f032" => (exti::f032_add, exti::F032_REGISTERS, &[]),

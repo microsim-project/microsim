@@ -171,6 +171,31 @@
 //! - COMP_OUT is the output before POLARITY (section 15.4.1).
 //! - HYST is each comparator's own, and is a fault, as no document gives the
 //!   voltage of the hysteresis.
+//!
+//! The PY32F032's ([`f032_add`]) are the PY32F031's but for this, by the
+//! PY32F032 Reference Manual (Chinese) V0.3 chapter 15 and the PY32F032
+//! Datasheet V0.11 table 5-30:
+//!
+//! - INPSEL and INMSEL are elsewhere, and both amplifiers are inputs of either
+//!   comparator on either side. VREFINT needs VREFINT_EN in ADC_CCR and
+//!   VREFBUF, on its own or in the divider, VREFBUF_EN in VREFBUF_CR.
+//! - The divider is that of COMP_CCSR, a register of COMP1 for both.
+//! - The inputs have to be in analog mode. SYSCFG has no bits for them.
+//! - PWRMODE has one bit. HYST is 20 mV, each comparator's own.
+//! - COMP_OUT is the output after POLARITY, and LOCK leaves nothing writable.
+//! - EXTI and the timers have an output of their own, the signals
+//!   [`interrupt_of`] and [`timer_input_of`]. With INT_OUT_SEL it is that of
+//!   the pin. Without it, it skips the latch and the filter, and follows the
+//!   comparison after tD alone. POLARITY reverses both.
+//! - The output of the timer that BLANKSEL selects holds the timers' one low
+//!   while it is high.
+// Section 15.3.2 asks for the bits of the inputs in SYSCFG's P*_ANA2EN, but
+// section 10.1.8 has them for PA9 and PA10 alone.
+// Section 15.5.1 has INT_OUT_SEL for the output inside the chip alone, and so
+// does Puya's HAL. Figure 15-1 has it before the pin and COMP_OUT too. By the
+// same figure the blanking is on the way to the timers alone, where the text
+// has both choices of INT_OUT_SEL "can be blanked".
+// TODO: check both on hardware.
 // TODO: measure on hardware: the hysteresis of the PY32F031, and how long its
 // VREFCMP and VREFBUF take to start.
 // Section 16.4.1 does not say that VREF1P2 needs TSVREFE. HAL_COMP_Init of
@@ -216,6 +241,8 @@ use crate::syscfg::f040::analog2_of;
 pub mod reg {
     pub const CSR: u32 = 0x00;
     pub const FR: u32 = 0x04;
+    /// COMP_CCSR of the PY32F032, in COMP1.
+    pub const CCSR: u32 = 0x08;
 }
 
 // COMPx_CSR, sections 15.4.1 and 15.4.3.
@@ -270,6 +297,34 @@ pub const F031_INPSEL: u32 = 0b111 << 8;
 const F031_BOTH_HAVE: u32 =
     EN | F031_INMSEL | INPSEL | WINMODE | POLARITY | HYST | PWRMODE | COMP_OUT | LOCK;
 
+// The PY32F032's: PY32F032 Reference Manual V0.3 sections 15.5.1, 15.5.3 and
+// 15.5.4. The other bits are where the PY32F030 has them.
+/// Those of COMP1_CSR and COMP2_CSR.
+pub const F032_INMSEL: [u32; 2] = [0b111 << 2, 0xF << 1];
+pub const F032_INPSEL: u32 = 0b111 << 5;
+pub const BLANKSEL: u32 = 0b111 << 12;
+pub const INT_OUT_SEL: u32 = 1 << 29;
+const F032_BOTH_HAVE: u32 = EN
+    | F032_INPSEL
+    | WINMODE
+    | BLANKSEL
+    | POLARITY
+    | HYST
+    | MEDIUM_SPEED
+    | INT_OUT_SEL
+    | COMP_OUT
+    | LOCK;
+pub const VREFCMP_EN: u32 = 1 << 0;
+pub const SSEL: u32 = 1 << 7;
+const CCSR_BITS: u32 = 0xFF;
+/// Where [`Regs::settings`] has COMP_CCSR, whose COMP_VCDIV is then
+/// [`F040_VCDIV`]. COMP1_CSR has nothing there.
+const CCSR_SHIFT: u32 = 19;
+
+/// The outputs that BLANKSEL selects, from 001 on: TIM1_OC4, TIM1_OC5 and
+/// TIM3_OC3.
+const BLANKS: [&str; 3] = ["TIM1_CH4", "TIM1_OC5", "TIM3_CH3"];
+
 // COMPx_FR, sections 15.4.2 and 15.4.4.
 pub const FLTEN: u32 = 1 << 0;
 const FLTCNT: u32 = 0xFFFF << 16;
@@ -278,6 +333,13 @@ const FLTCNT: u32 = 0xFFFF << 16;
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CSR", offset: reg::CSR, reset: Some(0) },
     ModelledRegister { name: "FR", offset: reg::FR, reset: Some(0) },
+];
+
+/// Those of the PY32F032's COMP1.
+pub const F032_COMP1_REGISTERS: &[ModelledRegister] = &[
+    REGISTERS[0],
+    REGISTERS[1],
+    ModelledRegister { name: "CCSR", offset: reg::CCSR, reset: Some(0) },
 ];
 
 /// The signals of a comparator on the pins.
@@ -395,6 +457,36 @@ const F031_MINUS: [[Option<Minus>; 8]; 2] = [
     ],
 ];
 
+/// The pins of the PY32F032's positive inputs, by INPSEL. The next two are the
+/// outputs of the operational amplifiers.
+const F032_PLUS: [&[(char, usize)]; 2] =
+    [&[('B', 8), ('B', 2), ('A', 1)], &[('B', 4), ('B', 6), ('A', 3), ('F', 3)]];
+
+/// Its negative inputs, by INMSEL.
+const F032_MINUS: [&[Minus]; 2] = [
+    &[
+        Minus::Pin(('B', 1)),
+        Minus::Pin(('A', 0)),
+        Minus::AmplifierOf(0),
+        Minus::Divider,
+        Minus::Sensor,
+        Minus::Vrefint,
+        Minus::Vrefbuf,
+        Minus::AmplifierOf(1),
+    ],
+    &[
+        Minus::Pin(('A', 2)),
+        Minus::Pin(('B', 7)),
+        Minus::Pin(('B', 3)),
+        Minus::Divider,
+        Minus::Sensor,
+        Minus::Vrefint,
+        Minus::Vrefbuf,
+        Minus::AmplifierOf(0),
+        Minus::AmplifierOf(1),
+    ],
+];
+
 /// Half of Vhys of DS table 5-26, in volts.
 const HALF_HYSTERESIS: f64 = 0.010;
 
@@ -444,6 +536,10 @@ struct Traits {
     /// The bit of each comparator that switches its hysteresis on, unless
     /// COMP1_CSR's HYST does for both.
     own_hysteresis: Option<[u32; 3]>,
+    /// What LOCK leaves writable.
+    unlocked: u32,
+    /// EXTI and the timers have outputs of their own, and COMP1 has COMP_CCSR.
+    has_internal_output: bool,
 }
 
 const F030: Traits = Traits {
@@ -465,6 +561,8 @@ const F030: Traits = Traits {
     needs_vrefen: false,
     reads_before_polarity: false,
     own_hysteresis: None,
+    unlocked: PWRMODE,
+    has_internal_output: false,
 };
 
 /// The PY32F002B has no medium speed mode.
@@ -487,6 +585,8 @@ const F002B: Traits = Traits {
     needs_vrefen: false,
     reads_before_polarity: false,
     own_hysteresis: None,
+    unlocked: 0,
+    has_internal_output: false,
 };
 
 const F002B_C: Traits = Traits { needs_vrefen: true, reads_before_polarity: true, ..F002B };
@@ -577,6 +677,37 @@ const F031: Traits = Traits {
     ..F030
 };
 
+const F032: Traits = Traits {
+    bits: [F032_BOTH_HAVE | F032_INMSEL[0], F032_BOTH_HAVE | F032_INMSEL[1], 0],
+    wired: &[
+        1 << 5,
+        1 << 6,
+        1 << 7,
+        WINMODE,
+        VREFCMP_EN << CCSR_SHIFT,
+        1 << 20,
+        1 << 21,
+        1 << 22,
+        1 << 23,
+        1 << 24,
+        1 << 25,
+        SSEL << CCSR_SHIFT,
+    ],
+    reference: VREFCMP_EN << CCSR_SHIFT,
+    inputs: Regs::f032_inputs,
+    divided: Regs::f032_divided,
+    vrefbuf_start: Some("tstart_VREFBUF"),
+    needs_main_regulator: false,
+    vrefbuf_needs_main_regulator: false,
+    analog2: &[],
+    vrefbuf: &[(0, "VREF1024"), (1, "VREF15"), (2, "VREF20")],
+    reads_before_polarity: false,
+    own_hysteresis: Some([HYST; 3]),
+    unlocked: 0,
+    has_internal_output: true,
+    ..F031
+};
+
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip, which nothing outside it loads.
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
@@ -616,6 +747,22 @@ pub fn f031_add(description: &PeripheralDescription, chip: &Description, cx: &mu
     add_with(&F031, description, chip, cx);
 }
 
+/// Add a comparator of the PY32F032, with its outputs `<name>_OUT`,
+/// [`interrupt_of`] and [`timer_input_of`].
+pub fn f032_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&F032, description, chip, cx);
+}
+
+/// The signal of the output that EXTI has of the PY32F032's COMP1, 0, or COMP2.
+pub const fn interrupt_of(which: usize) -> &'static str {
+    ["COMP1_INT", "COMP2_INT"][which]
+}
+
+/// The signal of the output that the timers have of it.
+pub const fn timer_input_of(which: usize) -> &'static str {
+    ["COMP1_TIM", "COMP2_TIM"][which]
+}
+
 /// Add COMP3 of the PY32F07x, with its output `<name>_OUT`.
 pub fn comp3_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(&COMP3, description, chip, cx);
@@ -648,6 +795,7 @@ fn add_with(
         wiring: Arc::new(wiring),
         csr: 0,
         fr: 0,
+        ccsr: 0,
         reference_since: Time::ZERO,
         enabled: None,
         above: false,
@@ -656,7 +804,10 @@ fn add_with(
         latched: false,
         filtering: None,
         out: false,
+        unlatched: false,
+        unlatched_at: None,
         driven: None,
+        driven_inside: [None; 2],
         aimed: None,
         aimed_at: Time::ZERO,
         supply: None,
@@ -732,6 +883,7 @@ impl Vrefbuf {
 /// What a comparator is connected to.
 struct Wiring {
     out: DriverId,
+    inside: Option<Inside>,
     /// This comparator's bits [`Traits::wired`]. COMP3 has none.
     own: Vec<DriverId>,
     /// The other's, which for COMP3 is COMP1.
@@ -764,6 +916,14 @@ struct Wiring {
     reference_start: StartUp,
 }
 
+/// The outputs of the PY32F032's comparators inside the chip.
+struct Inside {
+    /// [`interrupt_of`] and [`timer_input_of`].
+    outputs: [DriverId; 2],
+    /// [`BLANKS`].
+    blanks: [NetId; 3],
+}
+
 impl Wiring {
     fn new(traits: &Traits, which: usize, chip: &Description, cx: &mut Context) -> Self {
         let mut wires = |which: usize| -> Vec<NetId> {
@@ -773,6 +933,13 @@ impl Wiring {
         let own = if which < 2 { wires(which) } else { Vec::new() };
         let others = wires(usize::from(which == 0));
         let out = cx.signal(&format!("COMP{}_OUT", which + 1));
+        let inside = traits.has_internal_output.then(|| {
+            let outputs = [interrupt_of(which), timer_input_of(which)].map(|name| cx.signal(name));
+            Inside {
+                outputs: outputs.map(|net| cx.sim.driver_add(net, INTERNAL)),
+                blanks: BLANKS.map(|name| cx.signal(name)),
+            }
+        });
         let rails = cx.sim.rails(cx.sim.component()).expect("the chip has rails");
         let vrefbuf = Vrefbuf::new(traits, chip, cx);
         let amplifiers = traits
@@ -798,6 +965,7 @@ impl Wiring {
             crossing: crossing(),
             supply: [crossing(), crossing()],
             out: cx.sim.driver_add(out, INTERNAL),
+            inside,
             own: own.into_iter().map(|net| cx.sim.driver_add(net, INTERNAL)).collect(),
             others,
             vrefbuf,
@@ -879,14 +1047,15 @@ fn resting(rails: Rails) -> Aim {
 
 /// Catch up, and again when something that matters changes.
 async fn behaviour(cx: Cx<Regs>) {
-    let (others, buffer, vcc): (_, Vec<_>, _) = cx.regs(|regs| {
+    let (others, buffer, vcc, blanks): (_, Vec<_>, _, Vec<_>) = cx.regs(|regs| {
         let wiring = &regs.wiring;
         let buffer = wiring.vrefbuf.iter().flat_map(Vrefbuf::nets);
         let sensor = wiring.sensor.iter().flat_map(|sensor| [sensor.on, sensor.output]);
         let analog2 = wiring.analog2.iter().map(|&(_, net)| net);
         let vrefint = wiring.vrefint_on.map(|(net, _)| net);
         let buffer = buffer.chain(vrefint).chain(sensor).chain(analog2).collect();
-        (wiring.others.clone(), buffer, wiring.rails.vcc)
+        let blanks = wiring.inside.iter().flat_map(|inside| inside.blanks).collect();
+        (wiring.others.clone(), buffer, wiring.rails.vcc, blanks)
     });
     loop {
         let wake = cx.access(|regs, bus| {
@@ -898,15 +1067,18 @@ async fn behaviour(cx: Cx<Regs>) {
             })
         });
         let input = cx.regs(|regs| regs.enabled.and(regs.aimed)).map(|(net, ..)| net);
+        // The timers blank a comparator that is off too.
+        let blanks = blanks.iter().map(|&net| cx.changed(net));
         if let Some(input) = input {
             let vcc = cx.regs(|regs| regs.supply).map(|_| vcc);
             let nets =
                 others.iter().copied().chain([input]).chain(buffer.iter().copied()).chain(vcc);
             let nets = nets.map(|net| cx.changed(net));
             let cycles = wake.map(|cycle| cx.until(cycle));
-            first([cx.written(), cx.clock_changed()].into_iter().chain(cycles).chain(nets)).await;
+            let others = blanks.chain(cycles).chain(nets);
+            first([cx.written(), cx.clock_changed()].into_iter().chain(others)).await;
         } else {
-            cx.written().await;
+            first([cx.written()].into_iter().chain(blanks)).await;
         }
     }
 }
@@ -933,6 +1105,8 @@ enum Minus {
     Vrefbuf,
     /// The operational amplifier with the comparator's number.
     Amplifier,
+    /// OPA1, 0, or OPA2, 1.
+    AmplifierOf(usize),
 }
 
 /// What the divider of the PY32F040 is on: its voltage, when it has started, if
@@ -964,6 +1138,8 @@ pub struct Regs {
     /// COMPx_CSR, but for COMP_OUT.
     csr: u32,
     fr: u32,
+    /// COMP_CCSR of the PY32F032's COMP1.
+    ccsr: u32,
     /// When [`Traits::reference`] was last set.
     reference_since: Time,
     enabled: Option<Enabled>,
@@ -979,8 +1155,14 @@ pub struct Regs {
     filtering: Option<u64>,
     /// The output, before POLARITY.
     out: bool,
+    /// The output without the latch and the filter, before POLARITY, and the
+    /// cycle at which it takes the comparison, if that differs.
+    unlatched: bool,
+    unlatched_at: Option<u64>,
     /// What the output's net was last driven to.
     driven: Option<bool>,
+    /// The same of those in [`Inside::outputs`].
+    driven_inside: [Option<bool>; 2],
     /// What the crossing compares, and since when.
     aimed: Option<Aim>,
     aimed_at: Time,
@@ -1014,9 +1196,14 @@ impl Regs {
             .fold(0, |bits, (bit, _)| bits | bit)
     }
 
+    /// COMPx_CSR, with COMP_CCSR in bits that it lacks.
+    fn settings(&self) -> u32 {
+        self.csr | self.ccsr << CCSR_SHIFT
+    }
+
     /// The bits of COMP1_CSR that are for both comparators.
     fn common(&self, cx: &BusCx) -> u32 {
-        if self.which == 0 { self.csr } else { self.others(cx) }
+        if self.which == 0 { self.settings() } else { self.others(cx) }
     }
 
     /// When the bits of COMP1_CSR that switch a reference on last changed.
@@ -1200,12 +1387,71 @@ impl Regs {
         F031_MINUS[self.which][((self.csr & F031_INMSEL) >> 5) as usize]
     }
 
-    /// The net of a pad that SYSCFG has to connect: PY32F031 Reference Manual
-    /// V0.6 section 15.3.2.
+    /// The PY32F032's inputs: PY32F032 Reference Manual V0.3 sections 15.5.1
+    /// and 15.5.4.
+    fn f032_inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
+        let (which, select) = self.window(cx)?;
+        let (pins, inpsel) = (F032_PLUS[which], ((select & F032_INPSEL) >> 5) as usize);
+        let amplifiers = self.wiring.amplifiers.expect("the chip has them as inputs");
+        let plus = match pins.get(inpsel) {
+            Some(&pad) => self.analog2_pad(pad, cx)?,
+            None => match amplifiers[..2].get(inpsel - pins.len()) {
+                Some(&output) => output,
+                None => return refused("a reserved input of COMPx_CSR's INPSEL"),
+            },
+        };
+        let field = F032_INMSEL[self.which];
+        let inmsel = (self.csr & field) >> field.trailing_zeros();
+        let Some(&minus) = F032_MINUS[self.which].get(inmsel as usize) else {
+            return refused("a reserved input of COMPx_CSR's INMSEL");
+        };
+        match minus {
+            Minus::Pin(pad) => self.against(plus, Minus::Net(self.analog2_pad(pad, cx)?), cx),
+            Minus::Vrefint
+                if self
+                    .wiring
+                    .vrefint_on
+                    .is_some_and(|(on, _)| cx.nets.level(on) != Level::High) =>
+            {
+                undefined("a comparator on VREFINT with VREFINT_EN in ADC_CCR clear")
+            }
+            Minus::Vrefbuf => {
+                self.f032_vrefbuf_check(cx)?;
+                self.against(plus, minus, cx)
+            }
+            _ => self.against(plus, minus, cx),
+        }
+    }
+
+    /// What the PY32F032's divider is on: section 15.5.3 of the same.
+    fn f032_divided(&self, cx: &BusCx) -> Result<Divided, PeripheralFault> {
+        let ccsr = self.common(cx) >> CCSR_SHIFT;
+        if ccsr & VREFCMP_EN == 0 {
+            return undefined("a comparator on VREFCMP without COMP_CCSR's VREFCMP_EN");
+        }
+        if ccsr & SSEL != 0 {
+            return self.divided_vcc(cx);
+        }
+        self.f032_vrefbuf_check(cx)?;
+        self.divided_vrefbuf(cx)
+    }
+
+    fn f032_vrefbuf_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if !self.wiring.vrefbuf.as_ref().is_some_and(|vrefbuf| vrefbuf.is_on(cx)) {
+            return undefined(
+                "a comparator on VREFBUF or a part of it with VREFBUF_EN in VREFBUF_CR clear",
+            );
+        }
+        Ok(())
+    }
+
+    /// The net of a pad that SYSCFG has to connect, if it has a bit for it:
+    /// PY32F031 Reference Manual V0.6 section 15.3.2 and PY32F032 Reference
+    /// Manual V0.3 section 15.3.2.
     fn analog2_pad(&self, pad: (char, usize), cx: &BusCx) -> Result<NetId, PeripheralFault> {
         let mut pads = self.wiring.analog2.iter();
-        let &(_, connected) = pads.find(|&&(other, _)| other == pad).expect("the pad has a bit");
-        if cx.nets.level(connected) != Level::High {
+        let bit = pads.find(|&&(other, _)| other == pad);
+        if bit.is_some_and(|&(_, connected)| cx.nets.level(connected) != Level::High) {
             return undefined("a comparator on a pin whose bit in SYSCFG's Px_ANA2EN is clear");
         }
         let port = &cx.shared::<Shared>().inputs[&pad.0];
@@ -1298,6 +1544,10 @@ impl Regs {
             Minus::Amplifier => {
                 let amplifiers = self.wiring.amplifiers.expect("the chip has them as inputs");
                 Ok(net(amplifiers[2]))
+            }
+            Minus::AmplifierOf(which) => {
+                let amplifiers = self.wiring.amplifiers.expect("the chip has them as inputs");
+                Ok(net(amplifiers[which]))
             }
         }
     }
@@ -1481,6 +1731,7 @@ impl Regs {
         };
         let kernel = enabled.kernel;
         self.pass_on(kernel, cx);
+        self.unlatched_pass(cx);
         let inputs = (self.traits.inputs)(self, cx)?;
         self.supply_watch(inputs.vcc, cx);
         let (now, ready) = (cx.time(), self.ready(enabled, inputs.started).chip);
@@ -1490,19 +1741,31 @@ impl Regs {
             // The crossing knows when, between two cycles.
             let crossed = cx.nets.reading_stretch_at(self.wiring.crossing, cx.time()).0;
             let since = crossed.max(self.aimed_at).max(ready).min(now);
+            let at = since + self.wiring.delay[self.speed()][usize::from(!above)];
             self.latching = match self.latching {
                 Some(_) => None,
-                None => {
-                    let delay = self.wiring.delay[self.speed()][usize::from(!above)];
-                    Some(kernel.at_or_after(since + delay, cx))
-                }
+                None => Some(kernel.at_or_after(at, cx)),
+            };
+            self.unlatched_at = match self.unlatched_at {
+                Some(_) => None,
+                None => Some(cx.clock.edge_at_or_after(at)),
             };
             self.pass_on(kernel, cx);
+            self.unlatched_pass(cx);
         }
         self.aim(self.aim_at(&inputs, cx), cx);
         let starts = (now < ready).then(|| cx.clock.edge_at_or_after(ready));
         let edges = [self.latching, self.filtering].into_iter().flatten();
-        Ok(edges.map(|edge| kernel.cycle_of(edge, cx)).chain(starts).min())
+        let unlatched = self.unlatched_at.filter(|_| self.traits.has_internal_output);
+        Ok(edges.map(|edge| kernel.cycle_of(edge, cx)).chain(starts).chain(unlatched).min())
+    }
+
+    /// Have the output without the latch take the comparison, if it is due by
+    /// the cycle being processed.
+    fn unlatched_pass(&mut self, cx: &BusCx) {
+        if self.unlatched_at.is_some_and(|at| at <= cx.cycle) {
+            (self.unlatched, self.unlatched_at) = (self.above, None);
+        }
     }
 
     /// Pass the comparison on through the latch and the filter, up to the cycle
@@ -1534,6 +1797,21 @@ impl Regs {
         if self.driven != Some(high) {
             self.driven = Some(high);
             cx.drive(self.wiring.out, drive(high));
+        }
+        let Some(Inside { outputs, blanks }) = &self.wiring.inside else { return };
+        let inside = if self.csr & INT_OUT_SEL != 0 { self.out } else { self.unlatched };
+        let inside = inside != (self.csr & POLARITY != 0);
+        let blank =
+            ((self.csr & BLANKSEL) >> 12).checked_sub(1).map(|blank| blanks[blank as usize]);
+        let is_blank = blank.is_some_and(|net| cx.nets.level(net) == Level::High);
+        let levels = [inside, inside && !is_blank];
+        for (driven, (&output, high)) in
+            iter::zip(&mut self.driven_inside, iter::zip(outputs, levels))
+        {
+            if *driven != Some(high) {
+                *driven = Some(high);
+                cx.drive(output, drive(high));
+            }
         }
     }
 
@@ -1572,7 +1850,10 @@ impl Regs {
         if value & !self.traits.bits[self.which] != 0 {
             return refused("a reserved bit of COMPx_CSR");
         }
-        let writable = if self.csr & LOCK != 0 { PWRMODE } else { !COMP_OUT };
+        if self.traits.has_internal_output && (value & BLANKSEL) >> 12 > BLANKS.len() as u32 {
+            return refused("a reserved value of COMPx_CSR's BLANKSEL");
+        }
+        let writable = if self.csr & LOCK != 0 { self.traits.unlocked } else { !COMP_OUT };
         let value = self.csr & !writable | value & writable;
         let changed = self.csr ^ value;
         if changed & EN != 0 {
@@ -1586,17 +1867,39 @@ impl Regs {
             self.tell_gate(cx);
             (self.above, self.latched, self.out) = (false, false, false);
             (self.clear, self.latching, self.filtering) = (true, None, None);
+            (self.unlatched, self.unlatched_at) = (false, None);
         }
+        self.settings_set(value, self.ccsr, cx);
+        Ok(())
+    }
+
+    fn ccsr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & !CCSR_BITS != 0 {
+            return refused("a reserved bit of COMP_CCSR");
+        }
+        self.settings_set(self.csr, value, cx);
+        Ok(())
+    }
+
+    /// Set COMPx_CSR and COMP_CCSR, and tell the other comparator.
+    fn settings_set(&mut self, csr: u32, ccsr: u32, cx: &mut BusCx) {
+        let before = self.settings();
+        (self.csr, self.ccsr) = (csr, ccsr);
+        let value = self.settings();
+        let changed = before ^ value;
         if changed & self.traits.reference != 0 && value & self.traits.reference != 0 {
             self.reference_since = cx.time();
         }
-        self.csr = value;
         for (&bit, &driver) in iter::zip(self.traits.wired, &self.wiring.own) {
             if changed & bit != 0 {
                 cx.drive(driver, drive(value & bit != 0));
             }
         }
-        Ok(())
+    }
+
+    /// Whether it has COMP_CCSR.
+    fn has_ccsr(&self) -> bool {
+        self.traits.has_internal_output && self.which == 0
     }
 
     fn check(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -1612,8 +1915,11 @@ impl Regs {
     /// Whether an access with the clock off has no effect in any case, as the
     /// registers are 0 and `value`, which is written, is too.
     fn is_idle(&self, addr: u32, size: Size, value: u32, cx: &mut BusCx) -> bool {
-        let zero = (self.csr, self.fr, value) == (0, 0, 0);
-        let register = matches!(addr - self.base, reg::CSR | reg::FR);
+        let zero = (self.csr, self.fr, self.ccsr, value) == (0, 0, 0, 0);
+        let register = match addr - self.base {
+            reg::CCSR => self.has_ccsr(),
+            offset => matches!(offset, reg::CSR | reg::FR),
+        };
         !self.gate.is_on(cx) && size == Size::Word && register && zero
     }
 
@@ -1639,6 +1945,7 @@ impl MemoryMapped for Regs {
         Ok(match addr - self.base {
             reg::CSR => self.csr | self.read_out(cx)?,
             reg::FR => self.fr,
+            reg::CCSR if self.has_ccsr() => self.ccsr,
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -1665,6 +1972,7 @@ impl MemoryMapped for Regs {
                 }
                 self.fr = value;
             }
+            reg::CCSR if self.has_ccsr() => self.ccsr_write(value, cx)?,
             offset => return Err(self.names.no_model(offset)),
         }
         Ok(())

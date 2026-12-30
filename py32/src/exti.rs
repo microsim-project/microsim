@@ -74,6 +74,8 @@ use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, PortInputs, Shared,
 };
 
+use crate::comp;
+
 pub mod reg {
     pub const RTSR: u32 = 0x00;
     pub const FTSR: u32 = 0x04;
@@ -271,7 +273,9 @@ pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut C
 
 /// Add the PY32F032's EXTI.
 pub fn f032_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add_with(F032, description, cx);
+    // The comparators have an output of its own for it.
+    let comparators = [comp::interrupt_of(0), comp::interrupt_of(1), "COMP3_OUT"];
+    add_on(F032, comparators, description, cx);
 }
 
 /// Add the PY32F002B's EXTI, with the registers that [`crate::f002b`] takes
@@ -281,12 +285,21 @@ pub(crate) fn f002b_add(description: &PeripheralDescription, cx: &mut Context) {
 }
 
 fn add_with(traits: Traits, description: &PeripheralDescription, cx: &mut Context) {
+    add_on(traits, ["COMP1_OUT", "COMP2_OUT", "COMP3_OUT"], description, cx);
+}
+
+/// Add an EXTI with the outputs `comparators`.
+fn add_on(
+    traits: Traits,
+    [first, second, third]: [&str; 3],
+    description: &PeripheralDescription,
+    cx: &mut Context,
+) {
     let irqs = description.interrupts.as_slice();
     let groups = &GROUPS[GROUPS.len() - irqs.len()..];
     let irqs = iter::zip(groups, irqs).map(|(&group, &irq)| (group, irq)).collect();
     let last = description.base + description.size - 1;
-    let outputs =
-        ["PVD_OUT", "COMP1_OUT", "COMP2_OUT", "COMP3_OUT"].map(|signal| cx.signal(signal));
+    let outputs = ["PVD_OUT", first, second, third].map(|signal| cx.signal(signal));
     let regs = Regs::new(traits, description, irqs, outputs);
     (cx.shared.exti_lines, cx.shared.exti_events) = (traits.direct, traits.emr);
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
