@@ -27,3 +27,7 @@
 	path = vendor/pico-sdk
 	url = https://github.com/raspberrypi/pico-sdk
 	shallow = true
+[submodule "vendor/nrfx"]
+	path = vendor/nrfx
+	url = https://github.com/NordicSemiconductor/nrfx
+	shallow = true
