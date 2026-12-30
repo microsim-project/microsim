@@ -16,7 +16,8 @@
 //! # What is a fault
 //!
 //! An enabled channel with an EEP or a TEP that is neither 0 nor the address of
-//! an event or a task, as nothing says what it does. So is a channel that
+//! an event or a task, as nothing says what it does. So is one from an event
+//! that the peripheral's model never generates, and a channel that
 //! triggers a task without a model: the peripheral that has the task names it.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +27,7 @@ use microsim_core::peripheral::{BusCx, Signal};
 use microsim_core::sim::first;
 use microsim_desc::Peripheral as Description;
 
+use crate::Shared;
 use crate::interface::{Block, Io, Model, Refused, TASK};
 
 /// The signal that tells the PPI of an event, the one whose register is at the
@@ -68,14 +70,19 @@ const FIXED: [[(&str, &str); 2]; CHANNELS - PROGRAMMABLE] = [
     [("RTC0", "EVENTS_COMPARE0"), ("TIMER0", "TASKS_START")],
 ];
 
-/// The events that an enabled channel waits for, by the addresses of their
-/// registers. The peripherals share it, and tell the PPI of these alone.
+/// Events, by the addresses of their registers.
 #[derive(Clone, Default)]
-pub(crate) struct Connected(BTreeSet<u32>);
+pub(crate) struct Events {
+    /// Those that an enabled channel waits for. The peripherals tell the PPI of
+    /// these alone.
+    connected: BTreeSet<u32>,
+    /// Those that their peripherals' models never generate.
+    pub silent: BTreeSet<u32>,
+}
 
 /// Tell the PPI at `ppi` of the event at `address`, if a channel waits for it.
 pub(crate) fn event_tell(ppi: u32, address: u32, bus: &mut BusCx) {
-    if bus.shared::<Connected>().0.contains(&address) {
+    if bus.shared::<Shared>().events.connected.contains(&address) {
         bus.peripheral_signal(ppi, Signal { number: EVENT, data: [address, 0] });
     }
 }
@@ -154,8 +161,12 @@ impl Ppi {
                 connected.insert(event);
             }
         }
-        if io.bus.shared::<Connected>().0 != connected {
-            io.bus.shared_mut::<Connected>().0 = connected;
+        let events = &io.bus.shared::<Shared>().events;
+        if !connected.is_disjoint(&events.silent) {
+            return Err(Refused::Unmodelled("a channel from an event without a model"));
+        }
+        if events.connected != connected {
+            io.bus.shared_mut::<Shared>().events.connected = connected;
         }
         Ok(())
     }

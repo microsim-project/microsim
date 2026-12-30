@@ -1,8 +1,11 @@
 //! What the tests of the peripherals have in common.
 
 use microsim_core::Fault;
+use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
+use microsim_core::sim::net::Crystal;
+use microsim_core::units::{Capacitance, Frequency};
 use microsim_loader::{EM_ARM, Segment, elf_parse};
 use microsim_nrf::nrf52840::{Config, Standalone, Stop, device};
 
@@ -73,4 +76,20 @@ impl Bus for Standalone {
         self.run(3).unwrap();
         self.cpu.scs.nvic.is_pending(exception)
     }
+}
+
+/// Put a crystal of `hz` that starts in `start_up` between `pads`, with load
+/// capacitors of 12 pF.
+pub fn crystal_place(mcu: &mut Standalone, pads: [&str; 2], hz: u64, start_up: Option<Time>) {
+    let [input, output] = pads.map(|pad| mcu.pad(pad).unwrap());
+    let pins = Pins { input, output, ground: mcu.rails.gnd };
+    let crystal = Crystal { start_up, ..Crystal::new(Frequency::from_hz(hz)) };
+    let mut board = mcu.sim.component_build("Y1", None);
+    crystal_add(&mut board, pins, crystal, Capacitance::from_pf(12));
+}
+
+/// Run until `time` from now.
+pub fn wait(mcu: &mut Standalone, time: Time) {
+    let end = mcu.now() + time;
+    mcu.run_until(end).unwrap();
 }

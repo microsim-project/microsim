@@ -31,9 +31,10 @@
 
 use std::collections::VecDeque;
 
-use microsim_core::PeripheralFault;
+use microsim_core::chip::oscillator::Unrecognised;
 use microsim_core::peripheral::task::Registers as Behaviour;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
+use microsim_core::{ComponentId, PeripheralFault};
 
 use crate::ppi::{EVENT, event_tell};
 use crate::unmodelled::{Group, Registers};
@@ -53,8 +54,24 @@ const INTENCLR: u32 = 0x308;
 pub(crate) enum Refused {
     /// The register has no model, or there is none at the offset.
     NoModel,
+    /// What is asked of the peripheral has no model.
+    Unmodelled(&'static str),
+    /// The component `part` of the board is `what`, which the peripheral cannot
+    /// work with.
+    Circuit { part: ComponentId, what: &'static str },
     /// The document leaves what is asked of the peripheral undefined.
     Undefined(&'static str),
+}
+
+impl From<Unrecognised> for Refused {
+    fn from(Unrecognised { component, why }: Unrecognised) -> Refused {
+        Refused::Circuit { part: component, what: why.what() }
+    }
+}
+
+/// The bit of the event whose register is at `offset`.
+fn event_bit(offset: u32) -> u32 {
+    1 << ((offset - EVENTS) / 4)
 }
 
 /// A shortcut: its bit in SHORTS, and the offsets of the registers of its event
@@ -67,6 +84,13 @@ pub(crate) type Short = (u32, u32, u32);
 /// events too. It only sees the registers that are not the interface's.
 pub(crate) trait Model: Clone + Send + 'static {
     const SHORTS: &'static [Short] = &[];
+
+    /// The events that the model never generates. Whoever waits for one gets a
+    /// fault: reading its register, enabling its interrupt, and connecting it
+    /// to a channel of the PPI.
+    fn silent() -> Vec<u32> {
+        Vec::new()
+    }
 
     /// Do the task whose register is at `task`, one that the description has.
     fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused>;
@@ -108,6 +132,8 @@ struct Interface {
     irq: Option<u32>,
     /// The events that there are: bit n is the one with the nth register.
     events: u32,
+    /// Those of them that the model never generates.
+    silent: u32,
     /// The bits that SHORTS has.
     shortcuts: u32,
     /// The events that were generated and not cleared since.
@@ -160,7 +186,7 @@ impl Io<'_, '_> {
     /// processed. The tasks that shortcuts connect it with are done once the
     /// model returns, and the PPI hears of it.
     pub fn event(&mut self, event: u32) {
-        let bit = 1 << ((event - EVENTS) / 4);
+        let bit = event_bit(event);
         assert!(self.interface.events & bit != 0, "the description has the event at {event:#x}");
         self.interface.generated |= bit;
         for &(short, from, task) in self.shorts {
@@ -181,15 +207,16 @@ pub(crate) struct Block<M> {
 }
 
 impl<M: Model> Block<M> {
-    /// The peripherals of `group`, with `model`. The tasks and events are those
-    /// that the description has.
-    /// The PPI is at `ppi`.
+    /// The peripherals of `group`, with `model`, on a chip whose PPI is at
+    /// `ppi`. The tasks and events are those that the description has.
     pub fn new(group: &Group, ppi: u32, model: M) -> Block<M> {
         let registers = group.registers();
         let events = (0..32).filter(|n| registers.name(EVENTS + 4 * n).is_some());
         let events = events.fold(0, |bits, n| bits | 1 << n);
         let shortcuts = M::SHORTS.iter().fold(0, |bits, &(short, ..)| bits | 1 << short);
+        let silent = M::silent().iter().fold(0, |bits, event| bits | event_bit(*event));
         let interface = Interface {
+            silent,
             ppi,
             irq: group.irq(),
             events,
@@ -202,6 +229,12 @@ impl<M: Model> Block<M> {
             requests: Requests::default(),
         };
         Block { interface, model }
+    }
+
+    /// The addresses of the events that the model never generates.
+    pub fn silent(&self) -> impl Iterator<Item = u32> + use<M> {
+        let base = self.interface.registers.base;
+        M::silent().into_iter().map(move |event| base + event)
     }
 
     /// Have the model do something, then the tasks that shortcuts triggered
@@ -245,6 +278,8 @@ impl<M: Model> Block<M> {
     fn fault(&self, address: u32, refused: Refused) -> PeripheralFault {
         match refused {
             Refused::NoModel => self.interface.registers.no_model(address),
+            Refused::Unmodelled(what) => PeripheralFault::Unmodelled { what },
+            Refused::Circuit { part, what } => PeripheralFault::Circuit { part, what },
             Refused::Undefined(what) => PeripheralFault::Undefined { what },
         }
     }
@@ -255,7 +290,8 @@ impl<M: Model> Block<M> {
         interface.registers.name(offset)?;
         Some(Ok(match offset {
             0..EVENTS => return Some(Err(Refused::Undefined("a read of a task"))),
-            EVENTS..SHORTS => interface.generated >> ((offset - EVENTS) / 4) & 1,
+            EVENTS..SHORTS if interface.silent & event_bit(offset) != 0 => return None,
+            EVENTS..SHORTS => u32::from(interface.generated & event_bit(offset) != 0),
             SHORTS => interface.shorts,
             // "reading back the INTENSET or INTENCLR register returns the same
             // information as in INTEN."
@@ -279,7 +315,7 @@ impl<M: Model> Block<M> {
             0..EVENTS => return Some(Err(Refused::Undefined("a write of other than 1 to a task"))),
             // "An event register is only cleared when firmware writes 0 to it."
             EVENTS..SHORTS if value == 0 => {
-                interface.generated &= !(1 << ((offset - EVENTS) / 4));
+                interface.generated &= !event_bit(offset);
             }
             EVENTS..SHORTS => {
                 return Some(Err(Refused::Undefined("a write of other than 0 to an event")));
@@ -290,6 +326,9 @@ impl<M: Model> Block<M> {
             SHORTS => interface.shorts = value,
             INTEN | INTENSET if reserved => {
                 return Some(Err(Refused::Undefined("a write of 1 to a reserved bit of INTEN")));
+            }
+            INTEN | INTENSET if value & interface.silent != 0 => {
+                return Some(Err(Refused::Unmodelled("the interrupt of an event without a model")));
             }
             INTEN => interface.enabled = value,
             INTENSET => interface.enabled |= value,

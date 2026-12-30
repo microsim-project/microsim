@@ -9,17 +9,22 @@
 //! RAM, which the chip has at two addresses (section 4.2). The RAM reads as
 //! zero after power-on.
 //!
-//! Of the peripherals, the PPI, the EGUs and the FPU's interrupt have a
-//! model. The
-//! others are on the bus without one: touching a register stops the run with a
+//! Of the peripherals, the CLOCK, the POWER, the PPI, the EGUs and the FPU's
+//! interrupt have a model, whose modules list what they leave out. The others
+//! are on the bus without one: touching a register stops the run with a
 //! fault that names it. That includes the UICR and the FICR, so that firmware
 //! that brings contents for the UICR does not load. The external flash that the
 //! QSPI maps at 0x1200_0000 is not there at all.
 //!
 //! The pins of the ports P0 and P1 are inputs with the input buffer
 //! disconnected and no pull, as they are after reset (section 6.9.2), so
-//! that nothing drives or reads them. The other pins, such as those of the
-//! 32 MHz crystal, the debug port and USB, cannot be wired yet.
+//! that nothing drives or reads them. A board can also wire the pins of the
+//! 32 MHz crystal, XC1 and XC2. The others, such as those of the debug port and
+//! USB, cannot be wired yet.
+//!
+//! The chip resets on power-on, on a brownout and when firmware sets
+//! SYSRESETREQ. The document gives no time for the last (section 5.3.6), which
+//! takes one cycle here.
 //!
 //! # Timing
 //!
@@ -28,21 +33,26 @@
 //! not have (section 4.1.3.1). So code in flash runs faster than on the chip.
 //! The RAM has none on either.
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use microsim_arm::mcu::{Builder, Describe};
 use microsim_arm::v7m;
+use microsim_core::chip::oscillator::Pins;
 use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
 use microsim_core::peripheral::task::Async;
 use microsim_core::sim;
 pub use microsim_core::sim::Stop;
+use microsim_core::sim::net::NetId;
 use microsim_desc::{Chip, Core, Error, Package, Part};
 
+use crate::clock_power::{self, ClockPower};
 use crate::egu::Egu;
 use crate::fpu::Fpu;
 use crate::interface::Block;
-use crate::ppi::{self, Connected, Ppi};
-use crate::unmodelled::{Unmodelled, groups};
+use crate::ppi::{self, Ppi};
+use crate::unmodelled::{Group, Unmodelled, groups};
+use crate::{Shared, reset};
 
 /// An nRF52840 in a simulation.
 pub type Mcu = microsim_core::chip::Machine<v7m::Cpu>;
@@ -209,53 +219,97 @@ impl Config {
             .memory("flash", flash, flash_size, false, 0xFF)
             .memory("ram", ram, ram_size, true, 0)
             .alias(code_ram, "ram");
-        builder.shared(Connected::default());
         let ppi = chip.peripherals.iter().find(|peripheral| peripheral.kind == "ppi");
         let ppi = ppi.and_then(|ppi| ppi.base).ok_or_else(|| refused("it has no PPI".into()))?;
-        for group in groups(&chip.peripherals) {
-            let (name, registers) = (group.name(), group.registers());
-            let (first, last) = (group.first, group.last);
-            match group.kinds()[..] {
-                ["fpu"] => {
-                    let irq =
-                        group.irq().ok_or_else(|| refused("its FPU has no interrupt".into()))?;
-                    let id = builder.peripheral(&name, first, last, Fpu::new(registers, irq));
-                    builder.hears_fp_flags(id);
-                }
-                // The SWI that shares its ID is only the interrupt.
-                ["egu"] | ["egu", "swi"] => {
-                    let egu = Async::new(Block::new(&group, ppi, Egu), |_| async {});
-                    builder.peripheral(&name, first, last, egu);
-                }
-                ["ppi"] => {
-                    let model = Ppi::new(group.base, &chip.peripherals);
-                    let model = model.map_err(|register| refused(format!("it has no {register}")));
-                    let block = Block::new(&group, ppi, model?);
-                    builder.peripheral(&name, first, last, Async::new(block, ppi::run));
-                }
-                _ => {
-                    builder.peripheral(&name, first, last, Unmodelled(registers));
-                }
-            }
-        }
-        // The pads of the ports that the package has, on the board's nets.
+        // The nets of the pads that the package has, on the board or not.
         let mut board = wiring.pads;
-        let of_port = |pad: &&String| pad.starts_with("P0.") || pad.starts_with("P1.");
-        let mut pads: Vec<&String> =
-            package.pins.iter().flat_map(|(_, pads)| pads).filter(of_port).collect();
-        pads.sort_unstable();
-        for &pad in &pads {
-            let net = board.remove(pad).unwrap_or_else(|| sim.net_add(&pad[..]));
-            builder.pad(&pad[..], net);
-        }
+        let has_net = |pad: &&String| {
+            pad.starts_with("P0.") || pad.starts_with("P1.") || ["XC1", "XC2"].contains(&&pad[..])
+        };
+        let pads = package.pins.iter().flat_map(|(_, pads)| pads).filter(has_net);
+        let pads: BTreeMap<&str, NetId> = pads
+            .map(|pad| (&pad[..], board.remove(pad).unwrap_or_else(|| sim.net_add(&pad[..]))))
+            .collect();
         if let Some(pad) = board.into_keys().next() {
             return Err(BuildError::NoSuchPad(NoSuchPad {
                 chip: part.name.clone(),
                 pad,
-                pads: pads.into_iter().cloned().collect(),
+                pads: pads.into_keys().map(str::to_owned).collect(),
             }));
         }
+        for (&pad, &net) in &pads {
+            builder.pad(pad, net);
+        }
+        let ground = sim.rails(sim.component()).expect("a chip is built on its rails").gnd;
+        let mut parts = Parts { chip, ppi, pads, ground, shared: Shared::default() };
+        builder.unmapped("RESET", reset::new());
+        for group in groups(&chip.peripherals) {
+            parts.peripheral_add(&mut builder, &group).map_err(refused)?;
+        }
+        builder.shared(parts.shared);
         Ok(builder)
+    }
+}
+
+/// What the peripherals are built with.
+struct Parts<'a> {
+    chip: &'a Chip,
+    /// The address of the PPI.
+    ppi: u32,
+    /// The nets of the pads.
+    pads: BTreeMap<&'a str, NetId>,
+    ground: NetId,
+    shared: Shared,
+}
+
+impl Parts<'_> {
+    fn net(&self, pad: &str) -> Result<NetId, String> {
+        self.pads.get(pad).copied().ok_or_else(|| format!("its package has no pad {pad}"))
+    }
+
+    fn crystal(&self, input: &str, output: &str) -> Result<Pins, String> {
+        Ok(Pins { input: self.net(input)?, output: self.net(output)?, ground: self.ground })
+    }
+
+    /// Put the peripherals of `group` on the bus, with their model if they have
+    /// one.
+    fn peripheral_add(
+        &mut self,
+        builder: &mut Builder<v7m::Config>,
+        group: &Group,
+    ) -> Result<(), String> {
+        let (name, registers) = (group.name(), group.registers());
+        let (first, last) = (group.first, group.last);
+        match group.kinds()[..] {
+            ["fpu"] => {
+                let irq = group.irq().ok_or("its FPU has no interrupt")?;
+                let id = builder.peripheral(&name, first, last, Fpu::new(registers, irq));
+                builder.hears_fp_flags(id);
+            }
+            // The SWI that shares its ID is only the interrupt.
+            ["egu"] | ["egu", "swi"] => {
+                let egu = Async::new(Block::new(group, self.ppi, Egu), |_| async {});
+                builder.peripheral(&name, first, last, egu);
+            }
+            // XL1 and XL2 are on P0.00 and P0.01 (section 7.1).
+            ["approtect", "clock", "power"] => {
+                let hfxo = self.crystal("XC1", "XC2")?;
+                let model = ClockPower::new(hfxo, self.crystal("P0.00", "P0.01")?);
+                let block = Block::new(group, self.ppi, model);
+                self.shared.events.silent.extend(block.silent());
+                builder.peripheral(&name, first, last, Async::new(block, clock_power::run));
+            }
+            ["ppi"] => {
+                let model = Ppi::new(group.base, &self.chip.peripherals);
+                let model = model.map_err(|register| format!("it has no {register}"))?;
+                let block = Block::new(group, self.ppi, model);
+                builder.peripheral(&name, first, last, Async::new(block, ppi::run));
+            }
+            _ => {
+                builder.peripheral(&name, first, last, Unmodelled(registers));
+            }
+        }
+        Ok(())
     }
 }
 

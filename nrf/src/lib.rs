@@ -3,11 +3,15 @@
 //! So far this is the nRF52840, in [`nrf52840`].
 
 pub mod blueprint;
+mod clock;
+mod clock_power;
 mod egu;
 mod fpu;
 mod interface;
 pub mod nrf52840;
+mod power;
 mod ppi;
+mod reset;
 mod unmodelled;
 
 use microsim_desc::{Chip, Error};
@@ -15,3 +19,9 @@ use microsim_desc::{Chip, Error};
 /// The descriptions of the chips this crate models, as the registry of
 /// parts by name lists them.
 pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[nrf52840::description];
+
+/// What the peripherals of a chip share.
+#[derive(Clone, Default)]
+struct Shared {
+    events: ppi::Events,
+}

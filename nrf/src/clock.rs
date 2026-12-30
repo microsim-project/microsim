@@ -1,0 +1,337 @@
+//! CLOCK, the clock control.
+//!
+//! 4413_417 v1.11 section 5.4.
+//!
+//! # The high frequency clock
+//!
+//! The chip runs from the internal oscillator, HFINT, until firmware starts the
+//! crystal oscillator, HFXO, for which the board needs a crystal of 32 MHz with
+//! its load capacitors between XC1 and XC2. HFXO is started after the power-up
+//! time and HFXODEBOUNCE. The power-up time is the crystal's start-up time, or
+//! else [`HFXO_POWER_UP`].
+//!
+//! Both sources are 64 MHz here. On the chip HFINT may be 8 % off (section
+//! 5.4.4.1). HFCLKSTAT says that the clock runs, as it has to for the core to
+//! read it.
+//!
+//! # The low frequency clock
+//!
+//! It comes from the RC oscillator, LFRC, from a crystal of 32.768 kHz between
+//! XL1 and XL2, LFXO, or from the high frequency clock, LFSYNT. LFRC takes
+//! [`LFRC_START`]. LFXO takes the crystal's start-up time, or else
+//! [`LFXO_START`], and LFRC runs in its place until then. The document gives no
+//! time for LFSYNT, which starts at once here. All of them have their nominal
+//! frequency.
+//!
+//! # What has no model, and faults
+//!
+//! The calibration of LFRC, for whose time there is no number, and the
+//! calibration timer, LFRC's ultra-low power mode, an external clock on XL1,
+//! and the trace port.
+//!
+//! What the document does not allow or define is a fault too: starting an
+//! oscillator that is started, stopping the low frequency clock before it runs,
+//! and changing LFCLKSRC while it does.
+// TODO: check on hardware what a second HFCLKSTART or LFCLKSTART does, such as
+// whether it generates the event again.
+
+use microsim_core::chip::oscillator::{Pins, crystal_circuit};
+use microsim_core::peripheral::BusCx;
+use microsim_core::sim::Time;
+
+use crate::interface::{Io, Refused};
+
+const HFCLKSTART: u32 = 0x000;
+const HFCLKSTOP: u32 = 0x004;
+const LFCLKSTART: u32 = 0x008;
+const LFCLKSTOP: u32 = 0x00C;
+const HFCLKSTARTED: u32 = 0x100;
+const LFCLKSTARTED: u32 = 0x104;
+const HFCLKRUN: u32 = 0x408;
+const HFCLKSTAT: u32 = 0x40C;
+const LFCLKRUN: u32 = 0x414;
+const LFCLKSTAT: u32 = 0x418;
+const LFCLKSRCCOPY: u32 = 0x41C;
+const LFCLKSRC: u32 = 0x518;
+const HFXODEBOUNCE: u32 = 0x528;
+const CTIV: u32 = 0x538;
+const TRACECONFIG: u32 = 0x55C;
+const LFRCMODE: u32 = 0x5B4;
+
+/// EVENTS_DONE, EVENTS_CTTO, EVENTS_CTSTARTED and EVENTS_CTSTOPPED, of the
+/// calibration and its timer.
+pub(crate) const SILENT: [u32; 4] = [0x10C, 0x110, 0x128, 0x12C];
+
+/// STATE of HFCLKSTAT and LFCLKSTAT.
+const RUNNING: u32 = 1 << 16;
+/// SRC of HFCLKSTAT.
+const XTAL: u32 = 1;
+
+/// SRC, BYPASS and EXTERNAL of LFCLKSRC.
+const SRC: u32 = 3;
+const BYPASS: u32 = 1 << 16;
+const EXTERNAL: u32 = 1 << 17;
+
+/// The power-up time of the HFXO, tPOWER_X32M, with a crystal that gives none
+/// of its own: that of an Epson TSX-3225, for which HFXODEBOUNCE is right after
+/// reset (sections 5.4.4.2 and 5.4.3.22).
+const HFXO_POWER_UP: Time = Time::from_us(50);
+/// The unit of HFXODEBOUNCE: "Debounce time = HFXODEBOUNCE * 16 µs."
+const DEBOUNCE: u64 = 16;
+/// tSTART_LFXO, with a crystal that gives no time of its own.
+const LFXO_START: Time = Time::from_ms(250);
+/// tSTART_LFRC.
+const LFRC_START: Time = Time::from_us(1000);
+
+const HFXO_HZ: u64 = 32_000_000;
+const LFXO_HZ: u64 = 32_768;
+
+/// The crystal oscillator of the high frequency clock.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hfxo {
+    Off,
+    /// It is started at this cycle.
+    Starting(u64),
+    On,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Rc,
+    Xtal,
+    Synth,
+}
+
+/// The low frequency clock, once LFCLKSTART was triggered.
+#[derive(Clone, Copy)]
+struct Lfclk {
+    source: Source,
+    /// The cycle from which it runs, and the one from which it runs from its
+    /// source. They differ for the crystal, before which the LFRC runs.
+    runs: u64,
+    started: u64,
+    /// LFCLKSTARTED was generated.
+    told: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct Clock {
+    /// XC1 and XC2, and XL1 and XL2.
+    hfxo_pins: Pins,
+    lfxo_pins: Pins,
+    hfxo: Hfxo,
+    lfclk: Option<Lfclk>,
+    lfclksrc: u32,
+    /// LFCLKSRCCOPY.
+    copy: u32,
+    debounce: u32,
+    ctiv: u32,
+}
+
+/// The time that the crystal of `hz` between `pins` takes to start, or `none`
+/// where it does not say. `by` is the oscillator, `without` what a board
+/// without the crystal is, and `other` what one with a crystal of another
+/// frequency has.
+fn start_up(
+    pins: Pins,
+    hz: u64,
+    none: Time,
+    [by, without, other]: [&'static str; 3],
+    bus: &mut BusCx,
+) -> Result<Time, Refused> {
+    let circuit = crystal_circuit(bus.nets, pins)?.ok_or(Refused::Unmodelled(without))?;
+    if circuit.crystal.frequency.as_hz() != hz {
+        return Err(Refused::Circuit { part: circuit.component, what: other });
+    }
+    for finding in circuit.missing_capacitors(pins, bus.time(), by) {
+        bus.report(finding);
+    }
+    Ok(circuit.crystal.start_up.unwrap_or(none))
+}
+
+/// The cycle at which `time` from now is over.
+fn after(time: Time, bus: &BusCx) -> u64 {
+    bus.clock.edge_at_or_after(bus.time() + time)
+}
+
+impl Clock {
+    pub fn new(hfxo_pins: Pins, lfxo_pins: Pins) -> Clock {
+        Clock {
+            hfxo_pins,
+            lfxo_pins,
+            hfxo: Hfxo::Off,
+            lfclk: None,
+            lfclksrc: 0,
+            copy: 0,
+            debounce: 0x10,
+            ctiv: 0,
+        }
+    }
+
+    /// Generate the events of the oscillators that have started by now.
+    pub fn catch_up(&mut self, io: &mut Io) {
+        let now = io.bus.cycle;
+        if matches!(self.hfxo, Hfxo::Starting(at) if at <= now) {
+            self.hfxo = Hfxo::On;
+            io.event(HFCLKSTARTED);
+        }
+        if let Some(lfclk) = &mut self.lfclk
+            && !lfclk.told
+            && lfclk.started <= now
+        {
+            lfclk.told = true;
+            io.event(LFCLKSTARTED);
+        }
+    }
+
+    /// The cycle at which an oscillator has started next.
+    pub fn next(&self) -> Option<u64> {
+        let hfxo = match self.hfxo {
+            Hfxo::Starting(at) => Some(at),
+            _ => None,
+        };
+        let lfclk = self.lfclk.filter(|lfclk| !lfclk.told).map(|lfclk| lfclk.started);
+        hfxo.into_iter().chain(lfclk).min()
+    }
+
+    fn hfxo_start(&mut self, io: &mut Io) -> Result<(), Refused> {
+        if self.hfxo != Hfxo::Off {
+            return Err(Refused::Undefined("HFCLKSTART while the HFXO is started"));
+        }
+        let texts = [
+            "the HFXO",
+            "the HFXO on a board without a crystal between XC1 and XC2",
+            "a crystal for the HFXO of other than 32 MHz",
+        ];
+        let power_up = start_up(self.hfxo_pins, HFXO_HZ, HFXO_POWER_UP, texts, io.bus)?;
+        let debounce = Time::from_us(u64::from(self.debounce) * DEBOUNCE);
+        self.hfxo = Hfxo::Starting(after(power_up + debounce, io.bus));
+        Ok(())
+    }
+
+    /// Start the low frequency clock from what LFCLKSRC says, by table 8.
+    fn lfclk_start(&mut self, io: &mut Io) -> Result<(), Refused> {
+        if self.lfclk.is_some() {
+            return Err(Refused::Undefined("LFCLKSTART while the LFCLK is started"));
+        }
+        let source = match (self.lfclksrc & SRC, self.lfclksrc & (EXTERNAL | BYPASS)) {
+            (0, 0) => Source::Rc,
+            (1, 0) => Source::Xtal,
+            (2, 0) => Source::Synth,
+            (1, bits) if bits & EXTERNAL != 0 => {
+                return Err(Refused::Unmodelled("the LFCLK from an external clock"));
+            }
+            _ => return Err(Refused::Undefined("an LFCLKSRC that table 8 says not to use")),
+        };
+        let now = io.bus.cycle;
+        let rc = after(LFRC_START, io.bus);
+        let (runs, started) = match source {
+            Source::Rc => (rc, rc),
+            Source::Xtal => {
+                let texts = [
+                    "the LFXO",
+                    "the LFXO on a board without a crystal between XL1 and XL2",
+                    "a crystal for the LFXO of other than 32.768 kHz",
+                ];
+                let time = start_up(self.lfxo_pins, LFXO_HZ, LFXO_START, texts, io.bus)?;
+                let started = after(time, io.bus);
+                (rc.min(started), started)
+            }
+            Source::Synth => (now, now),
+        };
+        self.copy = self.lfclksrc;
+        self.lfclk = Some(Lfclk { source, runs, started, told: false });
+        self.catch_up(io);
+        Ok(())
+    }
+
+    /// LFCLKSTAT.
+    fn lfclk_state(&self, now: u64) -> u32 {
+        match self.lfclk {
+            Some(lfclk) if now >= lfclk.runs => {
+                let source = if now >= lfclk.started { lfclk.source } else { Source::Rc };
+                RUNNING | source as u32
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused> {
+        self.catch_up(io);
+        match task {
+            HFCLKSTART => return self.hfxo_start(io),
+            HFCLKSTOP => self.hfxo = Hfxo::Off,
+            LFCLKSTART => return self.lfclk_start(io),
+            // "the LFCLKSTOP task can only be triggered after the STATE field
+            // in register LFCLKSTAT indicates LFCLK running state."
+            LFCLKSTOP if self.lfclk_state(io.bus.cycle) == 0 => {
+                return Err(Refused::Undefined("LFCLKSTOP before the LFCLK runs"));
+            }
+            LFCLKSTOP => self.lfclk = None,
+            _ => return Err(Refused::NoModel),
+        }
+        Ok(())
+    }
+
+    pub fn read(&mut self, offset: u32, io: &mut Io) -> Result<u32, Refused> {
+        self.catch_up(io);
+        Ok(match offset {
+            HFCLKRUN => u32::from(self.hfxo != Hfxo::Off),
+            HFCLKSTAT => RUNNING | if self.hfxo == Hfxo::On { XTAL } else { 0 },
+            LFCLKRUN => u32::from(self.lfclk.is_some()),
+            LFCLKSTAT => self.lfclk_state(io.bus.cycle),
+            LFCLKSRCCOPY => self.copy & SRC,
+            LFCLKSRC => self.lfclksrc,
+            HFXODEBOUNCE => self.debounce,
+            CTIV => self.ctiv,
+            TRACECONFIG | LFRCMODE => 0,
+            _ => return Err(Refused::NoModel),
+        })
+    }
+
+    pub fn write(&mut self, offset: u32, value: u32, io: &mut Io) -> Result<(), Refused> {
+        self.catch_up(io);
+        match offset {
+            LFCLKSRC if self.lfclk.is_some() => {
+                Err(Refused::Undefined("a write of LFCLKSRC while the LFCLK is started"))
+            }
+            LFCLKSRC if value & !(SRC | BYPASS | EXTERNAL) != 0 || value & SRC == SRC => {
+                Err(Refused::Undefined("a reserved value of LFCLKSRC"))
+            }
+            LFCLKSRC => {
+                self.lfclksrc = value;
+                Ok(())
+            }
+            HFXODEBOUNCE if matches!(self.hfxo, Hfxo::Starting(_)) => {
+                Err(Refused::Undefined("a write of HFXODEBOUNCE while the HFXO is starting"))
+            }
+            HFXODEBOUNCE if !(1..=0xFF).contains(&value) => {
+                Err(Refused::Undefined("an HFXODEBOUNCE outside 1 to 255"))
+            }
+            HFXODEBOUNCE => {
+                self.debounce = value;
+                Ok(())
+            }
+            // 0 is out of its range, but firmware writes it to undo erratum 36.
+            CTIV if value > 0x7F => Err(Refused::Undefined("a CTIV above 127")),
+            CTIV => {
+                self.ctiv = value;
+                Ok(())
+            }
+            TRACECONFIG if value != 0 => Err(Refused::Unmodelled("the trace port")),
+            LFRCMODE if value != 0 => {
+                Err(Refused::Unmodelled("the ultra-low power mode of the LFRC"))
+            }
+            TRACECONFIG | LFRCMODE => Ok(()),
+            _ => Err(Refused::NoModel),
+        }
+    }
+
+    /// 4413_679 v1.4 section 3.2, erratum 36: only a power-on or brownout reset
+    /// resets CTIV.
+    pub fn reset(&mut self, initial: &Clock, supply: bool) {
+        let ctiv = if supply { 0 } else { self.ctiv };
+        self.clone_from(initial);
+        self.ctiv = ctiv;
+    }
+}
