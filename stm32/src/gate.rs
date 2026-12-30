@@ -96,6 +96,8 @@ pub struct InStop {
     pub counts: bool,
     /// Since when it has asked for its clock, while it does.
     pub asks: Option<Time>,
+    /// Since when it has asked for the bus clocks, while it does.
+    pub asks_bus: Option<Time>,
 }
 
 /// The clock domain behind a gate.
@@ -172,6 +174,12 @@ impl Gates {
     /// What the peripheral behind `gate` does in Stop mode.
     pub fn in_stop(&self, gate: Gate) -> InStop {
         gate.0.map_or_else(InStop::default, |index| self.0[index].in_stop)
+    }
+
+    /// Since when a peripheral has asked for the bus clocks in Stop mode, if
+    /// one does.
+    pub fn bus_asked(&self) -> Option<Time> {
+        self.0.iter().filter_map(|state| state.in_stop.asks_bus).min()
     }
 
     /// The oscillators behind gates, and whether those are open.

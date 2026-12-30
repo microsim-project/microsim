@@ -48,6 +48,12 @@
 //! back-to-back half data transfers", and "at least four AHB clock cycles …
 //! between two occurrences of a same peripheral request".
 //!
+//! In Stop 0 and Stop 1, and for the LPDMA in Stop 2, a DMA asks for the bus
+//! clocks while a channel has something to do (section 17.4.17), and does it
+//! once they run: see `crate::pwr::u5::stop`. It reaches what has its clocks
+//! in that domain then (table 116). For the LPDMA that takes the AMEN bits of
+//! RCC_SRDAMR.
+//!
 //! TrustZone is off, so CxSECCFGR, CxSMISR and CxRCFGLOCKR read 0 and ignore
 //! writes, and a write of SSEC or DSEC is a fault.
 //!
@@ -85,7 +91,9 @@ use super::{INTERNAL, Line, Target};
 use crate::clocks::Apb;
 use crate::dmamux::Progress;
 use crate::exti::Source;
-use crate::gate::{Gate, Hold};
+use crate::gate::{Gate, Hold, InStop};
+use crate::pwr::u5::stop::hclk_of;
+use crate::rcc::u5::kernels::autonomous;
 use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
 use crate::trigger::exti_pin;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux};
@@ -205,6 +213,14 @@ const BETWEEN_REQUESTS: u64 = 4;
 /// APB3, which table 6 has at these addresses.
 const SRAM4: std::ops::Range<u32> = 0x2800_0000..0x2800_4000;
 const SMART_RUN: std::ops::Range<u32> = 0x4600_0000..0x4800_0000;
+/// The SRAMs of the CPU domain and the peripherals, by section 2.3.2's memory
+/// map: from the SRAMs' first address on the system bus.
+const STOP_MODE: std::ops::Range<u32> = 0x2000_0000..0x4600_0000;
+/// RCC_SRDAMR's SRAM4AMEN, section 11.8.45.
+const SRAM4AMEN: u32 = 1 << 31;
+
+/// PWR_CR1's LPMS for Stop 2 mode.
+const STOP_2: u32 = 2;
 
 /// The registers of channel `$x`, with the reset values of section 17.8.
 macro_rules! channel {
@@ -493,9 +509,22 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         requests,
         triggers,
         events,
+        hclk: cx.signal(&hclk_of(&description.name)),
+        amen: autonomous(&description.name),
+        smart_run: smart_run(chip),
+        is_stopped: false,
+        is_clocked: true,
+        in_stop: InStop::default(),
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
+}
+
+/// Where the peripherals of the SmartRun domain are, and their bits in
+/// RCC_SRDAMR.
+fn smart_run(chip: &Description) -> Vec<(std::ops::Range<u32>, Option<u32>)> {
+    let peripherals = chip.peripherals.iter().filter(|it| SMART_RUN.contains(&it.base));
+    peripherals.map(|it| (it.base..it.base + it.size, autonomous(&it.name))).collect()
 }
 
 /// Run the ports.
@@ -636,6 +665,17 @@ pub struct Regs {
     /// The triggers by TRIGSEL.
     triggers: Vec<(u32, NetId)>,
     events: Vec<Event>,
+    /// Low while it has no HCLK in Stop mode.
+    hclk: NetId,
+    /// Its bit in RCC_SRDAMR, if it has one.
+    amen: Option<u32>,
+    smart_run: Vec<(std::ops::Range<u32>, Option<u32>)>,
+    /// The chip is in Stop mode.
+    is_stopped: bool,
+    /// It had HCLK when it last looked.
+    is_clocked: bool,
+    /// What it does in Stop mode, as the gate was last told.
+    in_stop: InStop,
 }
 
 impl Regs {
@@ -655,10 +695,34 @@ impl Regs {
         }
     }
 
+    /// Whether the domain that has `addr` has its clocks in Stop mode, on the
+    /// request of this DMA: section 11.4.24 and table 116.
+    fn stop_check(&self, addr: u32, cx: &BusCx) -> Result<(), &'static str> {
+        if !self.lpdma {
+            return if STOP_MODE.contains(&addr) {
+                Ok(())
+            } else {
+                Err("an access of the GPDMA in Stop mode to other than the SRAMs and the \
+                     peripherals of the CPU domain")
+            };
+        }
+        let peripheral = self.smart_run.iter().find(|(range, _)| range.contains(&addr));
+        let bit =
+            if SRAM4.contains(&addr) { Some(SRAM4AMEN) } else { peripheral.and_then(|p| p.1) };
+        if bit.is_some_and(|bit| cx.shared::<Shared>().srdamr & bit != 0) {
+            Ok(())
+        } else {
+            Err("an access of the LPDMA in Stop mode to what has no AMEN bit set in RCC_SRDAMR")
+        }
+    }
+
     /// The APB that `addr` is on, or None on the AHB.
-    fn path(&self, addr: u32) -> Result<Option<Apb>, &'static str> {
+    fn path(&self, addr: u32, cx: &BusCx) -> Result<Option<Apb>, &'static str> {
         if self.lpdma && !SRAM4.contains(&addr) && !SMART_RUN.contains(&addr) {
             return Err("an access of the LPDMA to other than SRAM4 and the SmartRun domain");
+        }
+        if self.is_stopped {
+            self.stop_check(addr, cx)?;
         }
         Ok(Target::at(&self.peripherals, addr).and_then(|target| target.apb))
     }
@@ -676,7 +740,7 @@ impl Regs {
             (Side::Link, _) => return Ok(None),
         };
         let value = (work.side == Side::Destination).then(|| channel.beat_give());
-        let (cycles, sync) = match self.path(addr)? {
+        let (cycles, sync) = match self.path(addr, cx)? {
             None => (1, 0),
             Some(apb) => (2 * cx.shared::<Shared>().clocks.divider(apb), 1),
         };
@@ -946,6 +1010,11 @@ impl Regs {
     /// End what is over at this cycle, and grant the ports that are free.
     fn arbitrate(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
         self.arrive(cx);
+        self.is_clocked = cx.nets.level(self.hclk) != Level::Low;
+        if !self.is_clocked {
+            self.publish(cx);
+            return Ok(());
+        }
         if self.events.iter().any(|event| event.until.is_some_and(|until| until <= cx.cycle)) {
             self.drive_events(cx);
         }
@@ -1060,6 +1129,9 @@ impl Regs {
             let last = port.last.map(|(_, until)| until);
             cycles.extend(last.into_iter().flat_map(|until| [until, until + 1]));
         }
+        if !self.is_clocked {
+            nets.push(self.hclk);
+        }
         cycles.extend(self.events.iter().filter_map(|event| event.until));
         cycles.retain(|&at| at > cycle);
         (nets, cycles)
@@ -1092,6 +1164,63 @@ impl Regs {
         let working = self.channels.iter().any(|channel| channel.enabled() && !channel.suspended);
         let hold = if working { Hold::Working("a DMA") } else { Hold::Idle };
         cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
+        self.clock_ask(working, cx);
+    }
+
+    // ---- Stop mode ----
+
+    /// Tell the gate whether it is to work in Stop mode, and there, whether it
+    /// asks for the bus clocks.
+    fn clock_ask(&mut self, works: bool, cx: &mut BusCx) {
+        let asks = self.is_stopped && self.is_at_work(cx);
+        let since = self.in_stop.asks_bus.unwrap_or(cx.time());
+        let told = InStop { works, asks_bus: asks.then_some(since), ..InStop::default() };
+        if std::mem::replace(&mut self.in_stop, told) != told {
+            cx.shared_mut::<Shared>().gates.in_stop_set(self.gate, told);
+        }
+    }
+
+    /// Whether a channel has something to do, or requests its interrupt:
+    /// section 17.4.17.
+    // TODO: measure on hardware whether a hit of a trigger alone keeps the
+    // clock on while the request is still to come. The model has it on for the
+    // two.
+    fn is_at_work(&self, cx: &BusCx) -> bool {
+        let interrupts = self.channels.iter().any(|channel| channel.interrupt(cx.cycle));
+        let sides = [Side::Source, Side::Destination, Side::Link];
+        let wants = |port: usize, x: usize| {
+            sides.iter().any(|&side| self.wants(port, x, side, cx).is_some())
+        };
+        interrupts
+            || !self.waits(cx.cycle).1.is_empty()
+            || (0..self.ports.len()).any(|port| (0..self.channels.len()).any(|x| wants(port, x)))
+    }
+
+    /// Refuse a Stop mode in which an enabled channel would not work.
+    fn stop_enter(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
+        if !self.in_stop.works {
+            return Ok(());
+        }
+        let shared = cx.shared::<Shared>();
+        let last = if self.lpdma { STOP_2 } else { STOP_2 - 1 };
+        if shared.lpms > last {
+            return Err(
+                "a Stop mode in which a DMA with a channel enabled has no function: Stop 3, \
+                        and for the GPDMA Stop 2",
+            );
+        }
+        if self.amen.is_some_and(|bit| shared.srdamr & bit == 0) {
+            return Err(
+                "Stop mode with a channel of the LPDMA enabled and LPDMA1AMEN in RCC_SRDAMR \
+                        clear",
+            );
+        }
+        if self.is_at_work(cx) {
+            // Section 10.7.4: "the low-power mode entry is delayed until the
+            // clock request is released".
+            return Err("Stop mode entered while a DMA asks for its clock, which delays it");
+        }
+        Ok(())
     }
 
     // ---- registers ----
@@ -1314,6 +1443,16 @@ impl MemoryMapped for Regs {
 }
 
 impl Registers for Regs {
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        // Standby and Shutdown reset it.
+        self.is_stopped = mode.is_some() && cx.shared::<Shared>().standby.is_none();
+        if self.is_stopped {
+            self.stop_enter(cx).map_err(|what| PeripheralFault::Unmodelled { what })?;
+        }
+        self.publish(cx);
+        Ok(true)
+    }
+
     fn interrupts(&self, cycle: u64) -> u64 {
         let requested = self.channels.iter().zip(&self.irqs).filter(|(c, _)| c.interrupt(cycle));
         requested.fold(0, |lines, (_, irq)| lines | 1 << irq)

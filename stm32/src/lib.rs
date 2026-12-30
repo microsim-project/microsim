@@ -278,6 +278,9 @@ pub struct Shared {
     /// The HSI16 is SYSCLK as the chip wakes from Stop mode, and not MSIS, on a
     /// chip that has both: RCC tells PWR.
     pub wakes_on_hsi16: bool,
+    /// From when the clock that the chip wakes on runs in Stop mode, as while a
+    /// peripheral asks for the bus clocks: RCC tells PWR.
+    pub sysclk_in_stop: Option<Time>,
     /// RCC_SRDAMR, on a chip that has it: which peripherals of the SmartRun
     /// domain wake the chip from Stop mode.
     pub srdamr: u32,
@@ -382,6 +385,7 @@ impl Shared {
             sysclk: microsim_core::chip::OscillatorSource::Chip,
             oscillators_stopped: false,
             wakes_on_hsi16: false,
+            sysclk_in_stop: None,
             srdamr: 0,
             lpms: 0,
             inputs: BTreeMap::new(),

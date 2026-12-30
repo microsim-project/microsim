@@ -533,6 +533,7 @@ async fn transmit(cx: &Cx<Regs>) {
         while cx.regs(|regs| !regs.idle_frame && regs.tdr.is_none()) {
             cx.written().await;
         }
+        clock_await(cx).await;
         // The bits sent so far in a run of frames, which an LPUART's bit
         // lengths follow.
         let mut sent_bits = 0;
@@ -675,15 +676,21 @@ async fn frame_await(cx: &Cx<Regs>, rx: NetId, end: Option<u64>) {
         }
         return;
     }
-    // Without an edge at the change or after it, the clock is off or starts.
-    let has_edge = cx.access(|regs, bus| {
-        let has_edge = bus.clock.time_of_edge(bus.cycle) >= bus.time();
-        if !has_edge {
-            regs.frame_begin(bus);
-        }
-        has_edge
-    });
-    if !has_edge {
+    if cx.access(|_, bus| is_unclocked(bus)) {
+        cx.access(Regs::frame_begin);
+        cx.clocks(1).await;
+    }
+}
+
+/// Whether the clock is off or starts: it has no edge at this time or after it.
+fn is_unclocked(cx: &BusCx) -> bool {
+    cx.clock.time_of_edge(cx.cycle) < cx.time()
+}
+
+/// Wait for the clock's next edge if it is off, or starts, as a DMA writes
+/// USART_TDR in Stop mode.
+async fn clock_await(cx: &Cx<Regs>) {
+    if cx.access(|_, bus| is_unclocked(bus)) {
         cx.clocks(1).await;
     }
 }
@@ -1336,6 +1343,7 @@ impl Regs {
             works,
             counts: works && self.receiver_on() && self.cr1 & IDLEIE != 0,
             asks: (works && self.is_busy()).then_some(since),
+            asks_bus: None,
         };
         if std::mem::replace(&mut self.in_stop, told) != told {
             cx.shared_mut::<Shared>().gates.in_stop_set(self.gate, told);

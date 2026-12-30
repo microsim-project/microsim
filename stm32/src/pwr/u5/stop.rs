@@ -18,6 +18,17 @@
 //! From Stop 2 and Stop 3, the chip wakes in voltage range 4 (sections 10.7.8
 //! and 10.7.9), whatever range it was in.
 //!
+//! In Stop 0 to Stop 2, a DMA asks for the bus clocks when a request or a
+//! trigger gives a channel something to do (sections 10.7.2 and 11.4.24). RCC
+//! starts the clock that the chip wakes on, and then HCLK runs for its domain
+//! until no channel asks: the CPU domain for the GPDMA, with its timers, and
+//! the SmartRun domain for the LPDMA, for which PWR_CR2's SRDRUN keeps it on.
+//! The core sleeps on, unless there is an interrupt.
+// TODO: measure on hardware: the time from a DMA's request in Stop mode to its
+// transfer. The model takes the oscillator's start-up time alone, while the
+// regulator and the SRAMs may add to it in Stop 1 and Stop 2. Nor does a
+// document have the wake-up time from an interrupt while SYSCLK runs already.
+//!
 //! In Stop 3, the pins are in analog mode, with the pulls of PWR while APC is
 //! set, so EXTI sees none of them. Only the interrupt PWR_S3WU wakes the chip,
 //! by a flag of PWR_WUSR. The pages of SRAM2 lose what they hold unless RRSB1
@@ -51,18 +62,20 @@
 //!   once (table 105)
 //! - a peripheral at work that Stop 0 to 2 may clock on its request (section
 //!   10.7.2), and that has to be off in Stop 3 (section 10.7.9): a U(S)ART
-//!   without UESM, an SPI, an I2C, an LPTIM on another clock than the LSI and
-//!   the LSE, the GPDMA or the LPDMA
+//!   without UESM, an SPI, an I2C, and an LPTIM on another clock than the LSI
+//!   and the LSE
+//! - a mode entered while a DMA asks for its clock, which delays it (section
+//!   10.7.4)
 //! - a mode entered while the voltage or the regulator changes
 
 use microsim_core::PeripheralFault;
 use microsim_core::chip::DomainId;
 use microsim_core::peripheral::{BusCx, MemoryRequest, WaitFor, WaitRequest};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::Drive;
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
-use super::{FLASHFWU, LPMS, Pwr, SRAM4FWU, refused};
-use crate::gate::{self, Gate};
+use super::{FLASHFWU, LPMS, Pwr, SRAM4FWU, SRDRUN, refused};
+use crate::gate::{self, Gate, InStop};
 use crate::{Context, Description, Shared, ramcfg};
 
 /// LPMS of Stop 2 and Stop 3.
@@ -76,10 +89,50 @@ pub const SRAM1_PAGE: u32 = 0x1_0000;
 const RANGE_4: usize = 4;
 
 /// Whether a peripheral of `kind` runs on HCLK or a PCLK, so that Stop mode
-/// freezes it: those of [`crate::pwr::stops`] but the LPTIMs, and the GPDMA and
-/// the LPDMA. An LPTIM runs on in Stop mode on the LSI or the LSE.
+/// freezes it: those of [`crate::pwr::stops`] but the LPTIMs. An LPTIM runs on
+/// in Stop mode on the LSI or the LSE. The DMAs wait for their [`BusClock`].
 pub fn stops(kind: &str) -> bool {
-    kind != "lptim" && crate::pwr::stops(kind) || matches!(kind, "gpdma" | "lpdma")
+    kind != "lptim" && crate::pwr::stops(kind)
+}
+
+/// The signal that is low while the DMA `name` has no HCLK in Stop mode.
+pub fn hclk_of(name: &str) -> String {
+    format!("{name}_HCLK")
+}
+
+/// The clocks of the domain of a DMA in Stop mode, which it asks for: the CPU
+/// domain's for the GPDMA, and the SmartRun domain's for the LPDMA.
+pub struct BusClock {
+    gate: Gate,
+    /// The driver of [`hclk_of`].
+    hclk: DriverId,
+    /// Whether it is the CPU domain, which has the peripherals of [`stops`].
+    is_cpu: bool,
+    on: bool,
+}
+
+impl BusClock {
+    pub fn all(chip: &Description, cx: &mut Context) -> Vec<BusClock> {
+        let dmas = chip.peripherals.iter().filter(|it| matches!(&*it.kind, "gpdma" | "lpdma"));
+        let clocks = dmas.map(|dma| {
+            let net = cx.signal(&hclk_of(&dma.name));
+            BusClock {
+                gate: cx.gate(&dma.name),
+                hclk: cx.sim.driver_add(net, Electrical::PLACEHOLDER),
+                is_cpu: dma.kind == "gpdma",
+                on: true,
+            }
+        });
+        clocks.collect()
+    }
+
+    /// Switch the clocks of the domain on or off, from the chip's next edge.
+    pub fn switch(&mut self, on: bool, cx: &mut BusCx) {
+        if self.on != on {
+            self.on = on;
+            cx.drive(self.hclk, if on { Drive::High } else { Drive::Low });
+        }
+    }
 }
 
 /// Whether a peripheral of `kind` may ask for its clocks in Stop mode. RM0456
@@ -186,6 +239,11 @@ impl Pwr {
             }
         }
         cx.gate(Pwr::stopped(cx), false);
+        self.bus_clocks.iter_mut().for_each(|clock| clock.switch(false, cx));
+        self.is_stopped = true;
+        let asks_bus = (self.cr2 & SRDRUN != 0 && mode != STOP_3).then_some(cx.time());
+        let in_stop = InStop { asks_bus, ..InStop::default() };
+        cx.shared_mut::<Shared>().gates.in_stop_set(self.gate, in_stop);
         gate::oscillators_stop(true, cx);
         Ok(())
     }
@@ -211,6 +269,7 @@ impl Pwr {
         cx.core_halt(cycles);
         // A domain runs from the edge after the one that opens it.
         self.starts = Some(cx.cycle + cycles - 1);
+        self.is_stopped = false;
         Ok(())
     }
 
@@ -222,10 +281,42 @@ impl Pwr {
             self.starts = None;
             cx.drive(self.pins_off, Drive::Low);
             cx.gate(Pwr::stopped(cx), true);
+            self.bus_clocks.iter_mut().for_each(|clock| clock.switch(true, cx));
             gate::oscillators_stop(false, cx);
         } else if let Some(waker) = &self.waker {
             cx.wait(WaitRequest::Cancel(0, WaitFor::Cycle(cycle)));
             cx.wait(WaitRequest::Wait(0, WaitFor::Cycle(cycle), waker.clone()));
+        }
+    }
+
+    /// In Stop mode, switch the clocks of a domain on once SYSCLK runs for its
+    /// DMA, which asks for them, and off as that no longer does. SRDRUN asks
+    /// for the SmartRun domain's all the time (section 11.4.24).
+    ///
+    /// Section 10.7.2: the system clock is "distributed to all peripherals
+    /// enabled in the RCC". While the chip wakes, those that are on stay on.
+    pub(super) fn bus_clocks_follow(&mut self, cx: &mut BusCx) {
+        if !self.is_stopped {
+            return;
+        }
+        let ready_at = cx.shared::<Shared>().sysclk_in_stop;
+        for index in 0..self.bus_clocks.len() {
+            let clock = &mut self.bus_clocks[index];
+            let gates = &cx.shared::<Shared>().gates;
+            let is_kept = !clock.is_cpu && gates.in_stop(self.gate).asks_bus.is_some();
+            let asks = is_kept || gates.in_stop(clock.gate).asks_bus.is_some();
+            let edge = ready_at.filter(|_| asks).map(|at| cx.clock.edge_at_or_after(at));
+            let is_on = edge.is_some_and(|edge| cx.cycle >= edge);
+            if is_on != clock.on {
+                clock.switch(is_on, cx);
+                if clock.is_cpu {
+                    cx.gate(Pwr::stopped(cx), is_on);
+                }
+            }
+            if let (false, Some(edge), Some(waker)) = (is_on, edge, &self.waker) {
+                cx.wait(WaitRequest::Cancel(0, WaitFor::Cycle(edge)));
+                cx.wait(WaitRequest::Wait(0, WaitFor::Cycle(edge), waker.clone()));
+            }
         }
     }
 

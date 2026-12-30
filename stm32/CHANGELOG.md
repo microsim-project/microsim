@@ -104,6 +104,10 @@ What changes for users of `microsim-stm32`.
 - STM32U545: a U(S)ART or LPUART1 with UESM works in Stop 0 and Stop 1, and
   LPUART1 in Stop 2 too, on the LSE, or on the HSI16 or MSIK, which start as a
   frame does or stay on with HSIKERON or MSIKERON. Its interrupt wakes the chip.
+- STM32U545: the GPDMA works in Stop 0 and Stop 1, and the LPDMA in Stop 2 too,
+  on the requests of the U(S)ARTs, LPUART1 and the LPTIMs and on triggers. The
+  bus clocks run while a channel has something to do, or for the LPDMA all the
+  time with PWR_CR2's SRDRUN.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
   20.8 µs after PLLON, no longer with PLLRDY. PWR takes half-words and bytes,

@@ -17,22 +17,22 @@ const LPUART1_IRQ: u32 = 1 << (66 - 64);
 const HSIKERON: u32 = 1 << 9;
 const MSIKERON: u32 = 1 << 1;
 /// DS14216 rev 5 table 82: tsu(HSI16), typical.
-const HSI16_START_UP: Time = Time::from_ns(2500);
+pub(super) const HSI16_START_UP: Time = Time::from_ns(2500);
 
 /// The kernel clocks a serial peripheral may have in Stop mode.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Clock {
+pub(super) enum Clock {
     Lse,
     Hsi16,
     Msik,
 }
 
-struct Serial {
-    b: Bench,
-    base: u32,
+pub(super) struct Serial {
+    pub b: Bench,
+    pub base: u32,
     part: ComponentId,
     sender: DriverId,
-    bit: Time,
+    pub bit: Time,
 }
 
 /// USART1, or LPUART1 with `low_power`, on `clock`, with RX held high from
@@ -40,7 +40,7 @@ struct Serial {
 ///
 /// PA9 and PA10 are USART1's (AF7), and PA2 and PA3 LPUART1's (AF8).
 /// LPUART1AMEN is set.
-fn serial(low_power: bool, clock: Clock, baud: u64, cr1: u32) -> Serial {
+pub(super) fn serial(low_power: bool, clock: Clock, baud: u64, cr1: u32) -> Serial {
     let mut b = bench();
     let hz = match clock {
         Clock::Lse => {
@@ -107,7 +107,7 @@ impl Serial {
     /// Have the sender send `bytes` without a pause between them, from now on.
     /// Its edges come on time while the core waits for the end of the wake-up,
     /// which those of the bench do not.
-    fn frames(&mut self, bytes: [u8; 2]) {
+    pub fn frames<const N: usize>(&mut self, bytes: [u8; N]) {
         let (sender, bit) = (self.sender, self.bit);
         self.b.mcu.sim.build(self.part).spawn(move |cx| async move {
             for byte in bytes {

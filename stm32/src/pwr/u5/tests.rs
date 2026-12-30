@@ -325,7 +325,6 @@ fn what_pwr_does_not_model_is_refused() {
         (reg::CR1, 1 << 8, "switching off the power of an SRAM (PWR_CR1 SRAM1PD to SRAM4PD)"),
         (reg::CR1, 1 << 11, "switching off the power of an SRAM (PWR_CR1 SRAM1PD to SRAM4PD)"),
         (reg::CR1, 1 << 10, "setting a reserved bit of PWR_CR1"),
-        (reg::CR2, 1 << 31, "the SmartRun domain's clocks kept on in Stop mode (PWR_CR2 SRDRUN)"),
         (reg::CR2, 1 << 8, "the ICACHE's SRAM switched off in Stop mode (PWR_CR2 ICRAMPDS)"),
         (reg::CR2, 1 << 3, "setting a reserved bit of PWR_CR2"),
         (reg::CR2, 1 << 7, "setting a reserved bit of PWR_CR2"),

@@ -58,11 +58,10 @@
 //! regulator while the last change goes on, switching off the power of an SRAM,
 //! privileged access only (NSPRIV), the PVD and the monitors of
 //! the other supplies, IO2SV, as the STM32U545's package has no VDDIO2, the
-//! clocks of the SmartRun domain kept on in Stop mode (SRDRUN), the ICACHE's
-//! SRAM switched off there (ICRAMPDS),
-//! reserved bits, accesses with the clock disabled in RCC, byte and half-word
-//! accesses, of which section 10.10 says nothing, and the other registers, for
-//! the backup domain's supply and the UCPD.
+//! ICACHE's SRAM switched off in Stop mode (ICRAMPDS), reserved bits, accesses
+//! with the clock disabled in RCC, byte and half-word accesses, of which
+//! section 10.10 says nothing, and the other registers, for the backup domain's
+//! supply and the UCPD.
 // TODO: accesses to PWR_CR1, PWR_CR3, PWR_WUCR1 to PWR_WUCR3, PWR_WUSR,
 // PWR_WUSCR, PWR_APCR and the pull registers take 14 AHB cycles more (sections
 // 10.10.1, 10.10.3, 10.10.6 to 10.10.8 and 10.10.18 to 10.10.40). The model has
@@ -334,6 +333,10 @@ pub struct Pwr {
     woken: (DriverId, bool),
     /// The gates of the peripherals that may ask for their clocks in Stop mode.
     autonomous: Vec<Gate>,
+    /// The bus clocks of the DMAs.
+    bus_clocks: Vec<stop::BusClock>,
+    /// The chip is in Stop mode, and does not wake from it yet.
+    is_stopped: bool,
     /// The last cycle without HCLK, while the chip wakes from Stop mode.
     starts: Option<u64>,
     waker: Option<Waker>,
@@ -370,6 +373,8 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         pins_off,
         woken: (woken, false),
         autonomous: stop::autonomous(chip, cx),
+        bus_clocks: stop::BusClock::all(chip, cx),
+        is_stopped: false,
         starts: None,
         waker: None,
     };
@@ -487,13 +492,10 @@ impl Pwr {
 
     /// Take a new PWR_CR2, section 10.10.2.
     fn cr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        if value & SRDRUN != 0 {
-            return refused("the SmartRun domain's clocks kept on in Stop mode (PWR_CR2 SRDRUN)");
-        }
         if value & ICRAMPDS != 0 {
             return refused("the ICACHE's SRAM switched off in Stop mode (PWR_CR2 ICRAMPDS)");
         }
-        if value & !(SRAM_PDS | OTHER_PDS | SRAM4FWU | FLASHFWU) != 0 {
+        if value & !(SRAM_PDS | OTHER_PDS | SRAM4FWU | FLASHFWU | SRDRUN) != 0 {
             return refused("setting a reserved bit of PWR_CR2");
         }
         self.cr2 = value;
@@ -689,6 +691,7 @@ impl Peripheral for Pwr {
         self.wake_up_watch(cx);
         self.standby_follow(cx);
         self.stop_follow(cx);
+        self.bus_clocks_follow(cx);
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -720,7 +723,9 @@ impl Peripheral for Pwr {
     // LDO in a reset. The model changes it at once.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         (self.stopf, self.starts, self.requests) = (false, None, false);
+        self.is_stopped = false;
         cx.drive(self.pins_off, Drive::Low);
+        self.bus_clocks.iter_mut().for_each(|clock| clock.switch(true, cx));
         (self.cr2, self.svmcr, self.vos) = (0, 0, 0);
         self.regulator_at = Time::ZERO;
         if matches!(cause, Reset::PowerOn | Reset::Shutdown) {

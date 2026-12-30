@@ -188,13 +188,18 @@ pub fn ready(clock: Option<&Oscillator>, now: Time) -> Option<&Oscillator> {
     clock.filter(|clock| clock.ready_at().is_some_and(|at| now >= at))
 }
 
-/// The bit in RCC_SRDAMR of a peripheral of the SmartRun domain whose kernel
-/// clock RCC selects (section 11.8.45), but for the LPTIMs.
-fn autonomous(peripheral: &str) -> Option<u32> {
+/// The bit in RCC_SRDAMR of a peripheral of the SmartRun domain (section
+/// 11.8.45).
+pub fn autonomous(peripheral: &str) -> Option<u32> {
     match peripheral {
         "SPI3" => Some(1 << 5),
         "LPUART1" => Some(1 << 6),
         "I2C3" => Some(1 << 7),
+        "LPTIM1" => Some(1 << 11),
+        "LPTIM3" => Some(1 << 12),
+        "LPTIM4" => Some(1 << 13),
+        "RTC" => Some(1 << 21),
+        "LPDMA1" => Some(1 << 28),
         _ => None,
     }
 }

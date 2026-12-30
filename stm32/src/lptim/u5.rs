@@ -89,12 +89,11 @@
 //!
 //! - the inputs from TAMP and the comparators
 //! - the filters of the inputs of an LPTIM clocked by Input1
-//! - Stop mode with a DMA request enabled
 //! - an update event of an encoder that counts down from 0, which the manual
 //!   does not describe, and Input1 and Input2 changing at once
 //! - Stop mode while it is enabled on another clock than the LSI, the LSE and
 //!   Input1
-//! - Stop mode with an interrupt enabled in LPTIM_DIER and LPTIMxAMEN clear
+//! - Stop mode with a bit of LPTIM_DIER set and LPTIMxAMEN clear
 //! - RSTARE, which "must be triggered within a timeframe in which no LPTIM core
 //!   clock is provided" (section 58.4.14)
 //! - LPTIM_RCR written without PRELOAD while the counter runs, of which the
@@ -1595,14 +1594,10 @@ impl Registers for Regs {
                  Input1, for which it may ask there",
             );
         }
-        let requests = CC1DE | CC2DE | UEDE;
-        if self.dier_written & requests != 0 {
-            return refused("Stop mode with a DMA request of an LPTIM on (LPTIM_DIER)");
-        }
         if self.dier_written != 0 && self.autonomous.is_some_and(|bit| shared.srdamr & bit == 0) {
             return refused(
-                "Stop mode with an interrupt of an LPTIM on and its LPTIMxAMEN in RCC_SRDAMR \
-                 clear, so that it does not wake the chip",
+                "Stop mode with an interrupt or a DMA request of an LPTIM on and its LPTIMxAMEN \
+                 in RCC_SRDAMR clear, so that it does nothing there",
             );
         }
         Ok(false)

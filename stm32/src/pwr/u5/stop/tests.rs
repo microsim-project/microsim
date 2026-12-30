@@ -73,6 +73,8 @@ const ISER2: u32 = 0x2000_0008;
 const ISPR2: u32 = 0x2000_000C;
 /// The interrupts to enable from 32 on.
 const ISER1: u32 = 0x2000_0010;
+/// Those from 96 on.
+const ISER3: u32 = 0x2000_0014;
 
 /// Deep sleep with WFI each time the test sets [`GO`].
 const FIRMWARE: &[u8] = thumb_asm!(
@@ -102,6 +104,8 @@ const FIRMWARE: &[u8] = thumb_asm!(
         str r6, [r1, #8]
         ldr r6, [r0, #16]
         str r6, [r1, #4]
+        ldr r6, [r0, #20]
+        str r6, [r1, #12]
         ldr r6, [r1, #0x108]
         str r6, [r0, #12]
         str r4, [r3]
@@ -1057,13 +1061,9 @@ fn lptim_bench(index: usize) -> Bench {
 #[test]
 fn an_lptim_on_the_lsi_wakes_the_chip() {
     for (index, (base, number, line, ..)) in LPTIMS.into_iter().enumerate() {
-        // The firmware enables the interrupts of 64 to 95 only.
-        if line >= 32 {
-            continue;
-        }
         for lpms in 0..=if number == 2 { 1 } else { 2 } {
             let mut b = lptim_bench(index);
-            b.set(ISER2, 1 << line);
+            b.set(ISER2 + line / 32 * (ISER3 - ISER2), 1 << (line % 32));
             // CNTSTRT.
             b.set(base + 0x10, 1 << 2 | 1);
             let start = b.mcu.sim.now();
@@ -1158,19 +1158,13 @@ fn an_lptim_refuses_a_stop_mode_it_does_not_run_in() {
         let name = ["LPTIM1", "LPTIM2", "LPTIM3", "LPTIM4"][index];
         assert_eq!(lptim_bench(index).sleep(lpms), refusal_of(name, deep));
     }
-    let asleep = "Stop mode with an interrupt of an LPTIM on and its LPTIMxAMEN in RCC_SRDAMR \
-                  clear, so that it does not wake the chip";
+    let asleep = "Stop mode with an interrupt or a DMA request of an LPTIM on and its LPTIMxAMEN in \
+                  RCC_SRDAMR clear, so that it does nothing there";
     for (index, name) in [(0, "LPTIM1"), (2, "LPTIM3"), (3, "LPTIM4")] {
         let mut b = lptim_bench(index);
         b.set(RCC + rcc::SRDAMR, 0b111 << 11 & !LPTIMS[index].4);
         assert_eq!(b.sleep(0), refusal_of(name, asleep));
     }
-    // UEDE.
-    let mut b = lptim_bench(0);
-    b.set(LPTIMS[0].0 + 0x08, 1 << 23).after(Time::from_ms(1));
-    let request = "Stop mode with a DMA request of an LPTIM on (LPTIM_DIER)";
-    assert_eq!(b.sleep(0), refusal_of("LPTIM1", request));
-
     // Without an interrupt, it need not wake the chip.
     let mut b = lptim_bench(0);
     b.set(RCC + rcc::SRDAMR, 0).set(LPTIMS[0].0 + 0x08, 0).after(Time::from_ms(1)).stop(2);
@@ -1478,4 +1472,5 @@ fn stop_mode_stops_the_clocks_to_capture() {
     assert!(clock(&b, "RCC_MSIS") && clock(&b, "RCC_MSI_1024") && clock(&b, "RCC_LSI"));
 }
 
+mod dma;
 mod serial;

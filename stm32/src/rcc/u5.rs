@@ -1205,18 +1205,26 @@ impl Rcc {
 
     /// In Stop mode, run the HSI16 and MSIK while a peripheral asks for them or
     /// HSIKERON and MSIKERON keep them on, and clock the peripherals that work
-    /// there.
+    /// there. Run the clock that the chip wakes on while a DMA asks for the bus
+    /// clocks, "depending on the oscillator selected by STOPWUCK" (section
+    /// 11.4.24).
     fn stop_follow(&mut self, cx: &mut BusCx) {
         let now = cx.time();
-        let msik = self.msi.in_mode(self.tree).oscillator(self.tree.msi_ranges()[1]);
+        let msi = self.msi.in_mode(self.tree);
+        let [msis, msik] = self.tree.msi_ranges().map(|range| msi.oscillator(range));
         let hsi16 = self.hsi16_off();
         let kept = self.kept();
-        for (source, clock, off) in
-            [(Source::Hsi16, &mut self.hsi16, hsi16), (Source::Msik, &mut self.msik, msik)]
-        {
-            let is_kept = kept.contains(&source);
-            let asked = self.kernels.asked(source, &self.ccipr, cx);
-            match asked.or(is_kept.then_some(now)) {
+        let shared = cx.shared::<Shared>();
+        let (bus, on_hsi16) = (shared.gates.bus_asked(), shared.wakes_on_hsi16);
+        let is_kept = |source| kept.contains(&source).then_some(now);
+        let asked = |source| self.kernels.asked(source, &self.ccipr, cx).or(is_kept(source));
+        let for_hsi16 = asked(Source::Hsi16).or(bus.filter(|_| on_hsi16));
+        for (clock, off, asked) in [
+            (&mut self.hsi16, hsi16, for_hsi16),
+            (&mut self.msik, msik, asked(Source::Msik)),
+            (&mut self.msis, msis, bus.filter(|_| !on_hsi16)),
+        ] {
+            match asked {
                 Some(since) if clock.started().is_none() => {
                     *clock = off;
                     clock.request(Requester::Rcc, true, since);
@@ -1226,6 +1234,10 @@ impl Rcc {
             }
         }
         self.kernels.stop_follow(&self.ccipr, &self.clocks(), &kept, cx);
+        let sysclk = if on_hsi16 { &self.hsi16 } else { &self.msis }.ready_at();
+        if cx.shared::<Shared>().sysclk_in_stop != sysclk {
+            cx.shared_mut::<Shared>().sysclk_in_stop = sysclk;
+        }
     }
 
     /// Wake from Stop mode: the oscillators that are to run start, but those
@@ -1235,7 +1247,9 @@ impl Rcc {
         let now = cx.clock.time_of_edge(cx.cycle);
         let msi = self.msi.in_mode(self.tree);
         let [msis, msik] = self.tree.msi_ranges().map(|range| msi.oscillator(range));
-        self.msis = msis;
+        if self.msis.started().is_none() {
+            self.msis = msis;
+        }
         if self.msik.started().is_none() {
             self.msik = msik;
         }
