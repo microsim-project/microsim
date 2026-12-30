@@ -406,16 +406,36 @@ fn an_alarms_registers_take_no_write_while_it_is_enabled() {
 /// RM0456 rev 7 sections 63.6.6 and 63.6.16 do not call RTC_WUTR and the
 /// alarms' registers write protected, as sections 63.6.1 to 63.6.7 do the
 /// others. RM0444 rev 6 has all of the STM32G0's behind the keys.
+///
+/// Those sections call all of RTC_ICSR and RTC_CR write protected, but section
+/// 63.3.11 only "the bits INIT, BIN and BCDU in RTC_ICSR, and the bit FMT in
+/// RTC_CR", and "the bits SUB1H, ADD1H, REFCKON in RTC_CR". ST's HAL agrees
+/// with it: `HAL_RTC_SetAlarm_IT` sets ALRAE without the keys.
 #[test]
 fn only_the_registers_of_the_calendar_need_the_keys() {
     let mut b = bench();
     for register in [reg::WUTR, reg::ALRMAR, reg::ALRMASSR, reg::ALRMBR, reg::ALRMBSSR] {
         assert_eq!(b.set(register, 0x21).read(register), Ok(0x21), "{register:#X}");
     }
-    b.set(reg::CR, BYPSHAD).set(reg::ICSR, INIT);
-    assert_eq!((b.read(reg::CR), b.icsr() & INIT), (Ok(0), 0));
-    b.unlock().set(reg::CR, BYPSHAD).set(reg::ICSR, INIT);
-    assert_eq!((b.read(reg::CR), b.icsr() & INIT), (Ok(BYPSHAD), INIT));
+    b.set(reg::ICSR, INIT | BIN | BCDU);
+    assert_eq!(b.icsr() & (INIT | BIN | BCDU), 0);
+    b.set(reg::CR, BYPSHAD | ALRAIE | FMT | SUB1H | ADD1H | REFCKON);
+    assert_eq!(b.read(reg::CR), Ok(BYPSHAD | ALRAIE));
+    b.init_enter().set(reg::CR, FMT).set(reg::WPR, 0);
+    b.set(reg::ICSR, 0).set(reg::CR, 0);
+    assert_eq!((b.read(reg::CR), b.icsr() & INIT), (Ok(FMT), INIT), "kept");
+}
+
+/// RSF is not among the bits that RM0456 rev 7 section 63.3.11 has behind the
+/// keys.
+#[test]
+fn rsf_clears_without_the_keys() {
+    let mut b = bench();
+    b.start(PRER_RESET, 0, DR_RESET);
+    b.at(b.mcu.cycles() + 1000);
+    assert_eq!(b.icsr() & RSF, RSF);
+    b.set(reg::WPR, 0).set(reg::ICSR, 0);
+    assert_eq!(b.icsr() & RSF, 0);
 }
 
 /// RM0456 rev 7 section 63.6.6: "the WUTF flag is set every (WUT\[15:0\] + 1)

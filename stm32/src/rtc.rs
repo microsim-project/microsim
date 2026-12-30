@@ -326,9 +326,11 @@
 //!
 //! RTC_WUTR and the alarms' registers take writes without the keys in RTC_WPR,
 //! as their sections do not call them write protected, where those of the G0
-//! do. Its RTC_ICSR has no ALRAWF and ALRBWF. The alarms' registers "can be
-//! written only when ALRAE is reset", and RTC_WUTR only while WUTWF is set
-//! (sections 63.6.6 and 63.6.16 to 63.6.19). Other writes are faults.
+//! do. Of RTC_ICSR only INIT, BIN and BCDU need the keys, and of RTC_CR only
+//! FMT, SUB1H, ADD1H and REFCKON (section 63.3.11). Its RTC_ICSR has no ALRAWF
+//! and ALRBWF. The alarms' registers "can be written only when ALRAE is reset",
+//! and RTC_WUTR only while WUTWF is set (sections 63.6.6 and 63.6.16 to
+//! 63.6.19). Other writes are faults.
 //!
 //! Its timing is the manual's, as the F3's. INITF is set "around 2 RTCCLK
 //! cycles after INIT bit is set", the calendar counts "after 4 RTCCLK clock
@@ -568,8 +570,9 @@ pub struct Layout {
     /// RTC_ALRMxR while its alarm is enabled, as on a revision B STM32G071.
     /// Otherwise such a write is a fault.
     writes_ignored: bool,
-    /// RTC_WUTR, RTC_ALRMxR and RTC_ALRMxSSR take writes only with the keys in
-    /// RTC_WPR.
+    /// RTC_WUTR, RTC_ALRMxR, RTC_ALRMxSSR and all of RTC_ICSR and RTC_CR take
+    /// writes only with the keys in RTC_WPR. Otherwise only the bits of the
+    /// latter two that set up or calibrate the calendar need them.
     timers_protected: bool,
     /// WUTWF follows WUTE a period of ck_wut later than otherwise, or one of
     /// ck_apre while the wakeup timer counts ck_spre.
@@ -3381,9 +3384,19 @@ impl Regs {
             matches!(register, Some(Tr | Dr | Icsr | Prer | Cr | Calr | Calibr | Shiftr));
         let of_timers = matches!(register, Some(Wutr | Alrmar | Alrmassr | Alrmbr | Alrmbssr));
         let protected = protected || of_timers && self.layout.timers_protected;
+        let mut value = value;
         if protected && self.protection != Protection::Unlocked {
             // Section 24.3.7: the register is write-protected.
-            return Ok(());
+            let (kept, bits) = match register {
+                Some(Icsr) if !self.layout.timers_protected => {
+                    (if self.init.is_some() { INIT } else { 0 }, INIT | BIN | BCDU)
+                }
+                Some(Cr) if !self.layout.timers_protected => {
+                    (self.cr, FMT | SUB1H | ADD1H | REFCKON)
+                }
+                _ => return Ok(()),
+            };
+            value = value & !bits | kept & bits;
         }
         let both = self.layout.events == 3;
         match register {
