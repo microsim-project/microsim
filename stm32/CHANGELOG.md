@@ -229,6 +229,10 @@ What changes for users of `microsim-stm32`.
 - STM32F411: NSS that rises in the middle of an SPI target's frame ends the
   frame without RXNE, as on a chip. It was a fault, and still is with the CRC or
   with SSM.
+- STM32F411: the RTC's smooth calibration, RTC_CALR, with RECALPF. The cycles
+  that it masks and adds are those of a chip, whose wakeup timer counts RTCCLK
+  uncalibrated. It was a fault, and still is with CALIB, and with CALP and
+  CALW8 or CALW16 together.
 - STM32F411: bytes, half-words and unaligned words of the bit-band aliases, and
   LDM, STM, LDRD and STRD there, which were faults.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0

@@ -504,9 +504,149 @@ fn a_narrow_write_of_a_backup_register_is_repeated_over_the_word() {
     assert_eq!(b.mcu.write(RTC + reg::WPR, Size::Byte, KEY1), narrow);
 }
 
-/// The two calibrations, the shift and RTC_CR's reserved bits are refused.
+/// CALM masks cycles of RTCCLK for the calendar and its alarms, and a cycle
+/// masked delays each tick after it.
 ///
-/// RM0383 rev 4 sections 17.6.3, 17.6.7, 17.6.12 and 17.6.16.
+/// RM0383 rev 4 section 17.3.11. On an STM32F411RET6 with CALM at 0x100, the
+/// tick after the 2048th cycle is the first that is a cycle longer.
+#[test]
+fn calm_delays_the_calendar_and_its_alarms() {
+    let mut b = bench();
+    let from = b.start(ONE_HZ, 0, DR_RESET);
+    b.set(reg::ALRMAR, EACH_SECOND).set(reg::CR, BYPSHAD | ALRAE).set(reg::CALR, 0x100);
+    assert_eq!(b.read(reg::CALR), Ok(0x100));
+    for (tick, late) in [(16, 0), (17, 1), (47, 1), (48, 2)] {
+        let at = b.tick(from + 128 * tick + late);
+        b.at(at - 1);
+        assert_eq!(b.read(reg::SSR), Ok(256 - tick as u32), "tick {tick}");
+        b.at(at);
+        assert_eq!(b.read(reg::SSR), Ok(255 - tick as u32), "tick {tick}");
+    }
+    // Eight cycles are masked in the first second.
+    b.at_edge(from + 32_768 + 7);
+    assert_eq!((b.read(reg::TR), b.isr(ISR_ALRAF)), (Ok(0), 0));
+    b.at_edge(from + 32_768 + 8);
+    assert_eq!((b.read(reg::TR), b.isr(ISR_ALRAF)), (Ok(1), ISR_ALRAF));
+}
+
+/// Section 17.3.11: CALP adds a cycle for every 2048. The calendar gains 16
+/// cycles a second.
+#[test]
+fn calp_hastens_the_calendar() {
+    let mut b = bench();
+    let from = b.start(ONE_HZ, 0, DR_RESET);
+    b.set(reg::CR, BYPSHAD).set(reg::CALR, CALP);
+    b.at(b.tick(from + 32_768 - 16) - 1);
+    assert_eq!(b.read(reg::TR), Ok(0));
+    b.at(b.tick(from + 32_768 - 16));
+    assert_eq!(b.read(reg::TR), Ok(1));
+}
+
+/// The value of RTC_CALR stays through initialisation mode, and its cycle
+/// starts again with the calendar.
+///
+/// On an STM32F411RET6, the masked cycle came as long after INIT was cleared
+/// whenever RTC_CALR had been written.
+#[test]
+fn the_calibration_cycle_starts_as_init_is_cleared() {
+    let mut b = bench();
+    let from = b.start(ONE_HZ, 0, DR_RESET);
+    b.set(reg::CR, BYPSHAD).set(reg::CALR, 0x100).at_edge(from + 3000);
+    let from = b.start(ONE_HZ, 0, DR_RESET);
+    b.at(b.tick(from + 128 * 17));
+    assert_eq!(b.read(reg::SSR), Ok(255 - 16));
+    b.at(b.tick(from + 128 * 17 + 1));
+    assert_eq!(b.read(reg::SSR), Ok(255 - 17));
+}
+
+/// Section 17.3.11: "Within three ck_apre cycles after the write operation to
+/// RTC_CALR, the new calibration settings take effect." On an STM32F411RET6
+/// with PREDIV_A at 95, whose ticks are at 1920 and 2016 cycles, a write 1900
+/// cycles after the start masked the cycle at 2048, and one after 1935 did not.
+/// RECALPF fell at the fourth tick after a write.
+#[test]
+fn a_write_of_calr_counts_from_the_second_tick_and_clears_recalpf_at_the_fourth() {
+    for (written, late) in [(1900, 1), (1935, 0)] {
+        let mut b = bench();
+        let from = b.start(95 << 16 | 0xFF, 0, DR_RESET);
+        b.set(reg::CR, BYPSHAD).at_edge(from + written).set(reg::CALR, 0x100);
+        assert_eq!(b.isr(RECALPF), RECALPF);
+        b.at(b.tick(from + 96 * 22 + late) - 1);
+        assert_eq!(b.read(reg::SSR), Ok(255 - 21));
+        b.at(b.tick(from + 96 * 22 + late));
+        assert_eq!(b.read(reg::SSR), Ok(255 - 22));
+        let fourth = written / 96 + 4;
+        b.at(b.tick(from + 96 * fourth + late) - 1);
+        assert_eq!(b.isr(RECALPF), RECALPF);
+        b.at(b.tick(from + 96 * fourth + late));
+        assert_eq!(b.isr(RECALPF), 0);
+    }
+}
+
+/// The wakeup timer counts RTCCLK uncalibrated, and ck_spre with the calendar.
+///
+/// On an STM32F411RET6 with CALM at 0x1FF, the calendar counted 8188 cycles
+/// from one WUTF to the next 8192 cycles of RTCCLK later, where RM0383 rev 4
+/// figure 159 has the calibration before the wakeup timer's prescaler.
+#[test]
+fn the_smooth_calibration_leaves_the_wakeup_timer_of_rtcclk_alone() {
+    for (cr, count, from_start, late) in [(0, 511, false, 0), (0b100, 0, true, 16)] {
+        let mut b = bench();
+        let from = b.start(ONE_HZ, 0, DR_RESET);
+        b.set(reg::CALR, 0x1FF).at_edge(from + 1000).set(reg::WUTR, count);
+        let first = match from_start {
+            true => from + 32_768 + late,
+            false => b.next_edge() + 8192 + 2,
+        };
+        b.set(reg::CR, cr | WUTE);
+        b.at(b.tick(first) - 1);
+        assert_eq!(b.isr(ISR_WUTF), 0);
+        b.at_edge(first);
+        assert_eq!(b.isr(ISR_WUTF), ISR_WUTF);
+    }
+}
+
+/// What was not measured of the smooth calibration, and what sections 17.3.11
+/// and 17.6.16 rule out, is refused.
+#[test]
+fn what_is_not_modelled_of_the_smooth_calibration_is_refused() {
+    let mut b = bench();
+    let stopped = refused("a write to RTC_CALR while the calendar does not count");
+    b.unlock();
+    assert_eq!(b.write(reg::CALR, 1), stopped);
+    let from = b.start(ONE_HZ, 0, DR_RESET);
+    for (value, what) in [
+        (1 << 9, "a reserved bit of RTC_CALR"),
+        (CALW8 | CALW16, "RTC_CALR with both CALW8 and CALW16, which the manual rules out"),
+        (CALP | CALW8, "smooth calibration with CALP and CALW8 or CALW16 (RTC_CALR)"),
+        (CALP | CALW16, "smooth calibration with CALP and CALW8 or CALW16 (RTC_CALR)"),
+    ] {
+        assert_eq!(b.write(reg::CALR, value), refused(what));
+    }
+    b.set(reg::CALR, 1);
+    assert_eq!(
+        b.write(reg::CALR, 2),
+        refused("a write to RTC_CALR while RTC_ISR's RECALPF is set")
+    );
+    assert_eq!(
+        b.write(reg::ISR, INIT),
+        refused("the RTC's initialisation mode while RTC_ISR's RECALPF is set")
+    );
+    assert_eq!(
+        b.write(reg::CR, COE),
+        refused("CALIB with the smooth calibration (RTC_CR COE, RTC_CALR)")
+    );
+    b.at_edge(from + 1000).set(reg::CALR, 0);
+    b.at_edge(from + 2000).set(reg::CR, COE);
+    assert_eq!(
+        b.write(reg::CALR, 1),
+        refused("smooth calibration while CALIB is on (RTC_CALR, RTC_CR COE)")
+    );
+}
+
+/// The coarse calibration, the shift and RTC_CR's reserved bits are refused.
+///
+/// RM0383 rev 4 sections 17.6.3, 17.6.7 and 17.6.12.
 #[test]
 fn what_is_not_modelled_is_refused() {
     let mut b = bench();
@@ -516,7 +656,6 @@ fn what_is_not_modelled_is_refused() {
         (reg::CR, DCE, "coarse calibration (RTC_CR DCE)"),
         (reg::CR, 1 << 24, "a reserved bit of RTC_CR"),
         (reg::CALIBR, 1, "coarse calibration (RTC_CALIBR)"),
-        (reg::CALR, 1, "smooth calibration (RTC_CALR)"),
         (reg::SHIFTR, 1, "a shift of the RTC's calendar (RTC_SHIFTR)"),
     ] {
         assert_eq!(b.write(offset, value), refused(what));

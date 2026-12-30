@@ -307,7 +307,12 @@
 //! changes them. An interrupt masked by another on the same line (section
 //! 2.8.3) comes of EXTI's line seeing one edge.
 //!
-//! Not modelled, and a fault: the coarse calibration of RTC_CALIBR and DCE, and
+//! The smooth calibration of RTC_CALR is in [`calibration`].
+//!
+//! Not modelled, and a fault: the coarse calibration of RTC_CALIBR and DCE,
+//! CALP with CALW8 or CALW16, the smooth calibration with CALIB, a write of
+//! RTC_CALR while the calendar does not count, RECALPF is set, the tamper input
+//! filters or a timestamp is due, initialisation mode while RECALPF is set, and
 //! what the F3's does not have.
 //!
 //! # The STM32U5
@@ -346,6 +351,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
+use self::calibration::{CALP, CALR_BITS, CALW8, CALW16, Calibration, calr_stuck};
 use crate::apb::Word;
 use crate::clocks::{Apb, apb_of};
 use crate::exti::DirectLine;
@@ -581,6 +587,8 @@ pub struct Layout {
     falling_ticks: bool,
     /// Its backup registers take accesses narrower than a word.
     narrow_backup: bool,
+    /// It has a model of the smooth calibration, RTC_CALR.
+    smooth_calibration: bool,
 }
 
 /// What differs between RTC_TAFCR of the families that have it.
@@ -661,6 +669,7 @@ pub const C0: Layout = Layout {
     write_cutoff: None,
     falling_ticks: false,
     narrow_backup: false,
+    smooth_calibration: false,
 };
 
 pub const G0: Layout = Layout {
@@ -691,6 +700,7 @@ pub const G0: Layout = Layout {
     write_cutoff: Some(15),
     falling_ticks: true,
     narrow_backup: false,
+    smooth_calibration: false,
 };
 
 /// The bits of the STM32F3's RTC_CR. RM0316 rev 10 section 27.6.3.
@@ -748,6 +758,7 @@ pub const F3: Layout = Layout {
     write_cutoff: None,
     falling_ticks: false,
     narrow_backup: false,
+    smooth_calibration: false,
 };
 
 /// The STM32F4's, RM0383 rev 4 chapter 17.
@@ -774,6 +785,7 @@ pub const F4: Layout = Layout {
         event_at_enable: false,
     }),
     narrow_backup: true,
+    smooth_calibration: true,
     falling_ticks: true,
     ..F3
 };
@@ -847,6 +859,8 @@ pub mod f3_reg {
 /// The flags of RTC_SR, where the STM32F3's RTC_ISR has them. RM0316 rev 10
 /// section 27.6.4.
 const ISR_FLAGS: u32 = 8;
+/// RTC_ISR's RECALPF. RM0383 rev 4 section 17.6.4.
+pub const RECALPF: u32 = 1 << 16;
 
 /// The registers of the STM32C0's RTC, with their power-on values.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -1337,15 +1351,26 @@ pub struct Prescaler {
     pub from: Option<u64>,
     /// PREDIV_A + 1.
     pub divider: u64,
+    /// The smooth calibration of the RTCCLK that it counts.
+    pub calibration: Calibration,
 }
 
 impl Prescaler {
     /// The RTCCLK edge of the `n`th tick of ck_apre after edge `edge`, while
     /// the prescaler ticks: the first is `divider` edges after `from`.
     pub fn tick_after(&self, edge: u64, n: u64) -> Option<u64> {
-        let from = self.from?;
-        let done = edge.checked_sub(from).map_or(0, |edges| edges / self.divider);
-        Some(from + (done + n) * self.divider)
+        self.edge(self.ticks(edge).unwrap_or(0) + n)
+    }
+
+    /// The ticks up to edge `edge`, from `from` on.
+    fn ticks(&self, edge: u64) -> Option<u64> {
+        let cycles = edge.checked_sub(self.from?)?;
+        Some(self.calibration.pulses(cycles, self.divider) / self.divider)
+    }
+
+    /// The edge of tick `tick`, counted from `from`.
+    fn edge(&self, tick: u64) -> Option<u64> {
+        Some(self.from? + self.calibration.cycles(tick * self.divider, self.divider))
     }
 }
 
@@ -1585,6 +1610,12 @@ pub struct Regs {
     /// The RTCCLK edge at which CALIB takes its pin, its first rising edge
     /// after COE was set, while COE is set.
     calib: Option<u64>,
+    /// RTC_CALR.
+    calr: u32,
+    /// What RTC_CALR makes of RTCCLK for the calendar.
+    calibration: Calibration,
+    /// The RTCCLK edge at which RECALPF falls.
+    recalpf_until: u64,
     /// RTC_TAFCR.
     tafcr: u32,
     /// The flags TAMPxF, bit 0 for input 1.
@@ -1651,6 +1682,9 @@ impl Regs {
             outputs: [None; 2],
             tamper_flags: None,
             calib: None,
+            calr: 0,
+            calibration: Calibration::default(),
+            recalpf_until: 0,
             tafcr: 0,
             tamped: 0,
             tampers: Inputs::default(),
@@ -1739,7 +1773,13 @@ impl Regs {
 
     /// The counter's ticks of ck_apre up to edge `edge`.
     fn ticks(&self, counter: &Counter, edge: u64) -> Option<u64> {
-        Some(edge.checked_sub(counter.from?)? / self.prediv_a())
+        self.ticking(counter).ticks(edge)
+    }
+
+    /// The asynchronous prescaler, as `counter` counts its ticks.
+    fn ticking(&self, counter: &Counter) -> Prescaler {
+        let (divider, calibration) = (self.prediv_a(), self.calibration);
+        Prescaler { from: counter.from, divider, calibration }
     }
 
     /// The counter's seconds, week day and SS at RTCCLK edge `edge`.
@@ -1784,7 +1824,7 @@ impl Regs {
             left => {
                 let second = u64::from(self.prediv_s()) + 1;
                 let ticks = u64::from(counter.ss) + 1 + (left - 1) * second;
-                from + ticks * self.prediv_a()
+                self.ticking(counter).edge(ticks)?
             }
         };
         Some(Regs::rtcclk(cx)?.edge(edge)? - self.half_period(cx))
@@ -1925,11 +1965,12 @@ impl Regs {
             return;
         }
         let Some(counter) = self.counter else { return };
-        let Some(from) = counter.from else { return };
-        let a = self.prediv_a();
-        let after_tick = after.map_or(0, |edge| edge.saturating_sub(from) / a);
+        if counter.from.is_none() {
+            return;
+        }
+        let after_tick = after.and_then(|edge| self.ticks(&counter, edge)).unwrap_or(0);
         let tick = self.next_alarm_tick(&self.alarms[i], &counter, after_tick);
-        self.events[i].next = tick.map(|tick| from + tick * a);
+        self.events[i].next = tick.and_then(|tick| self.ticking(&counter).edge(tick));
     }
 
     // ---- the wakeup timer ----
@@ -1939,7 +1980,7 @@ impl Regs {
         self.cr & WUCKSEL >= 0b100
     }
 
-    /// The RTCCLK edges from one of ck_wut to the next.
+    /// The RTCCLK edges from one of ck_wut to the next, uncalibrated.
     ///
     /// RM0444 rev 6 section 30.6.7: WUCKSEL is "000: RTC/16", "001: RTC/8",
     /// "010: RTC/4", "011: RTC/2" and "1xx: ck_spre".
@@ -1989,25 +2030,36 @@ impl Regs {
         if self.wutr == 0 && self.cr & WUCKSEL == 0b011 {
             return refuse("the RTC's wakeup timer with WUT 0 and WUCKSEL 011, which is forbidden");
         }
-        let (s, divider) = (self.taking_edge(cx), self.wakeup_divider());
-        let first = if self.wakeup_counts_seconds() {
-            let from = self.counter.and_then(|c| Some((c, c.from?)));
-            let Some((counter, from)) = from else {
+        let s = self.taking_edge(cx);
+        self.events[WAKEUP].next = if self.wakeup_counts_seconds() {
+            let Some(counter) = self.counter.filter(|counter| counter.from.is_some()) else {
                 return refuse(
                     "the RTC's wakeup timer counting ck_spre while the calendar does not count",
                 );
             };
-            // The edge that begins the calendar's first second, and those that
+            // The tick that begins the calendar's first second, and those that
             // begin the others. Each rolls over half a period before its edge.
-            let first = from + (u64::from(counter.ss) + 1) * self.prediv_a();
-            first + (s + 2).saturating_sub(first).next_multiple_of(divider)
+            let first = u64::from(counter.ss) + 1;
+            let second = u64::from(self.prediv_s()) + 1;
+            let next = self.ticks(&counter, s + 1).map_or(0, |ticks| ticks + 1);
+            let first = first + next.saturating_sub(first).next_multiple_of(second);
+            self.ticking(&counter).edge(first + (self.wakeup_count() - 1) * second)
         } else {
             // The flag comes half a period before this edge: see
             // `Regs::wakeup_lead`.
-            s + divider + 2
+            Some(s + self.wakeup_count() * self.wakeup_divider() + 2)
         };
-        self.events[WAKEUP].next = Some(first + (self.wakeup_count() - 1) * divider);
         Ok(())
+    }
+
+    /// The edge of the WUTF that follows the one at `edge`.
+    fn wakeup_after(&self, edge: u64) -> Option<u64> {
+        if !self.wakeup_counts_seconds() {
+            return Some(edge + self.wakeup_count() * self.wakeup_divider());
+        }
+        let ticking = self.ticking(&self.counter?);
+        let seconds = self.wakeup_count();
+        ticking.edge(ticking.ticks(edge)? + seconds * (u64::from(self.prediv_s()) + 1))
     }
 
     /// How long before its edge WUTF rises: half a period while the wakeup
@@ -2344,8 +2396,7 @@ impl Regs {
             {
                 self.events[i].flag = Some(cx.clock.edge_at_or_after(time));
                 if i == WAKEUP {
-                    let period = self.wakeup_count() * self.wakeup_divider();
-                    self.events[i].next = Some(edge + period);
+                    self.events[i].next = self.wakeup_after(edge);
                 } else {
                     self.alarm_schedule(i, Some(edge));
                 }
@@ -2499,12 +2550,13 @@ impl Regs {
     /// initialisation mode. It stands from INIT until the calendar counts
     /// again.
     fn prescaler(&self) -> Option<Prescaler> {
-        let divider = self.prediv_a();
         if self.init.is_some() {
-            return Some(Prescaler { from: None, divider });
+            let (divider, calibration) = (self.prediv_a(), self.calibration);
+            return Some(Prescaler { from: None, divider, calibration });
         }
         let counter = self.counter?;
-        Some(Prescaler { from: counter.from.filter(|_| counter.stop.is_none()), divider })
+        let ticking = self.ticking(&counter);
+        Some(Prescaler { from: counter.from.filter(|_| counter.stop.is_none()), ..ticking })
     }
 
     /// These registers as after power-on.
@@ -2531,6 +2583,8 @@ impl Regs {
         regs.due.clear();
         regs.tsovf = false;
         regs.calib = None;
+        (regs.calr, regs.recalpf_until) = (0, 0);
+        regs.calibration = Calibration::default();
         (regs.tafcr, regs.tamped) = (0, 0);
         regs.tampers.domain_reset();
         regs.backup.fill(0);
@@ -2715,7 +2769,10 @@ impl Regs {
         Ok(match self.register(offset) {
             Some(register @ (Tr | Dr | Ssr)) => self.calendar_read(register, cx)?,
             Some(Icsr) => self.icsr(cx),
-            Some(Isr) => self.icsr(cx) | self.sr() << ISR_FLAGS,
+            Some(Isr) => {
+                let recalpf = if self.recalibrates(cx) { RECALPF } else { 0 };
+                self.icsr(cx) | self.sr() << ISR_FLAGS | recalpf
+            }
             Some(Prer) => self.prer,
             Some(Cr) => self.cr,
             Some(Alrmar) => self.alarms[0].fields,
@@ -2731,7 +2788,8 @@ impl Regs {
             Some(Tsssr) => self.stamp.map_or(0, |stamp| stamp.ss),
             // Write-only, or taking only 0, or those of secure code, of which
             // there is none with TrustZone off.
-            Some(Wpr | Calr | Shiftr | Scr | Calibr | Privcfgr | Seccfgr | Smisr) => 0,
+            Some(Calr) => self.calr,
+            Some(Wpr | Shiftr | Scr | Calibr | Privcfgr | Seccfgr | Smisr) => 0,
             Some(Alrabinr) => self.alarms[0].binr(),
             Some(Alrbbinr) => self.alarms[1].binr(),
             Some(Tafcr) => self.tafcr,
@@ -2840,6 +2898,11 @@ impl Regs {
                 what: "the RTC's initialisation mode while CALIB is on (RTC_CR COE)",
             });
         }
+        if self.recalibrates(cx) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the RTC's initialisation mode while RTC_ISR's RECALPF is set",
+            });
+        }
         let erratum = self.layout.init_erratum.filter(|_| self.too_soon(clock.hz(), cx));
         let too_soon = erratum.is_some();
         if let Some(erratum) = erratum {
@@ -2892,6 +2955,7 @@ impl Regs {
         self.counter =
             Some(Counter { seconds, weekday, ss: self.prediv_s(), from: Some(from), stop: None });
         self.init = None;
+        self.calibration = Calibration::new(self.calr);
         self.overflowed = None;
         self.left_init = Some(Regs::now(cx));
         self.shadow = (tr, dr, self.prediv_s());
@@ -3186,6 +3250,66 @@ impl Regs {
         Ok(())
     }
 
+    // ---- the smooth calibration ----
+
+    /// RECALPF: whether the last write of RTC_CALR is still to be taken into
+    /// account. It falls with a tick of ck_apre.
+    fn recalibrates(&self, cx: &BusCx) -> bool {
+        self.recalpf_until != 0
+            && self.calendar_edge(cx).is_none_or(|edge| edge < self.recalpf_until)
+    }
+
+    /// Write RTC_CALR, which counts from the second tick of ck_apre on. See
+    /// [`calibration`].
+    fn calr_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        if value & !CALR_BITS != 0 {
+            return refuse("a reserved bit of RTC_CALR");
+        }
+        let window = value & (CALW8 | CALW16);
+        if window == CALW8 | CALW16 {
+            return refuse("RTC_CALR with both CALW8 and CALW16, which the manual rules out");
+        }
+        if value & CALP != 0 && window != 0 {
+            return refuse("smooth calibration with CALP and CALW8 or CALW16 (RTC_CALR)");
+        }
+        let counter = self.counter.filter(|_| self.init.is_none());
+        let Some((counter, from)) = counter.and_then(|counter| Some((counter, counter.from?)))
+        else {
+            return match value == 0 && self.calr == 0 {
+                true => Ok(()),
+                false => refuse("a write to RTC_CALR while the calendar does not count"),
+            };
+        };
+        if self.recalibrates(cx) {
+            return refuse("a write to RTC_CALR while RTC_ISR's RECALPF is set");
+        }
+        if value != 0 && self.cr & COE != 0 {
+            return refuse("smooth calibration while CALIB is on (RTC_CALR, RTC_CR COE)");
+        }
+        if self.tampers.needs_clock() || !self.due.is_empty() {
+            return refuse(
+                "a write to RTC_CALR while a tamper input filters or a timestamp is due",
+            );
+        }
+        self.calr = calr_stuck(value);
+        let old = self.ticking(&counter);
+        let edge = self.calendar_edge(cx).unwrap_or(0);
+        let since = old.tick_after(edge, 2).expect("the calendar counts") - from;
+        self.calibration.change(self.calr, since, old.divider);
+        let new = self.ticking(&counter);
+        self.recalpf_until = new.tick_after(edge, 4).expect("the calendar counts");
+        // What waits for a tick waits for the same one.
+        let seconds = self.wakeup_counts_seconds();
+        for (i, event) in self.events.iter_mut().enumerate() {
+            if i != WAKEUP || seconds {
+                let tick = event.next.and_then(|edge| old.ticks(edge));
+                event.next = tick.and_then(|tick| new.edge(tick));
+            }
+        }
+        Ok(())
+    }
+
     /// Write RTC_SCR, which clears the flags of its set bits.
     fn scr_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         if value & !self.layout.scr_bits != 0 {
@@ -3248,6 +3372,7 @@ impl Regs {
             Some(Isr) => self.isr_write(value, cx)?,
             Some(Cr) => self.cr_write(value, cx)?,
             Some(Wpr) => self.wpr_write(value)?,
+            Some(Calr) if self.layout.smooth_calibration => self.calr_write(value, cx)?,
             Some(Calr) if value != 0 => return refuse("smooth calibration (RTC_CALR)"),
             Some(Calibr) if value != 0 => return refuse("coarse calibration (RTC_CALIBR)"),
             Some(Shiftr) => return refuse("a shift of the RTC's calendar (RTC_SHIFTR)"),
@@ -3264,8 +3389,9 @@ impl Regs {
             Some(Privcfgr) if value != 0 => {
                 return refuse("privileged access only to the RTC (RTC_PRIVCFGR)");
             }
-            // RTC_CALR, RTC_CALIBR and RTC_PRIVCFGR at 0 change nothing,
-            // RTC_SECCFGR is secure code's, and the rest are read-only.
+            // The others' RTC_CALR, RTC_CALIBR and RTC_PRIVCFGR at 0 change
+            // nothing, RTC_SECCFGR is secure code's, and the rest are
+            // read-only.
             Some(
                 Calr | Calibr | Ssr | Tstr | Tsdr | Tsssr | Sr | Misr | Smisr | Privcfgr | Seccfgr,
             ) => {}
@@ -3358,6 +3484,7 @@ impl Registers for Regs {
     }
 }
 
+pub mod calibration;
 pub mod output;
 
 #[cfg(test)]

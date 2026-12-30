@@ -9,6 +9,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::oscillator::Oscillator;
+use crate::rtc::calibration::Calibration;
 use crate::rtc::{self, Prescaler};
 use crate::{Context, Description, Pin, Shared};
 
@@ -90,7 +91,8 @@ impl Setup {
             let clock = rtc::rtcclk(cx).expect("tamper inputs are sampled on RTCCLK");
             let enabled_at = cx.shared::<Shared>().rtc.enabled_at;
             let from = clock.edge_at_or_after(enabled_at).unwrap_or(0);
-            Prescaler { from: Some(from), divider: PREDIV_A_RESET }
+            let calibration = Calibration::default();
+            Prescaler { from: Some(from), divider: PREDIV_A_RESET, calibration }
         });
         prescaler.tick_after(edge, n).ok_or(PeripheralFault::Unmodelled {
             what: "level detection with filtering of a tamper input while the RTC's prescaler \

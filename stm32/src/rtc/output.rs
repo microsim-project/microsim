@@ -360,6 +360,9 @@ impl Regs {
         if !counts || self.init.is_some() || Regs::rtcclk(cx).is_none() {
             return refuse("the RTC's calibration output CALIB while the calendar does not count");
         }
+        if self.calr != 0 {
+            return refuse("CALIB with the smooth calibration (RTC_CR COE, RTC_CALR)");
+        }
         // Section 30.3.15 gives the frequencies for PREDIV_A at 0x7F, and with
         // COSEL for PREDIV_S + 1 a multiple of 256. A revision B STM32G071 on
         // a NUCLEO-G071RB has the same square wave with PREDIV_A at 0x3F, an
