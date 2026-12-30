@@ -50,10 +50,7 @@ pub fn enabled(base: u32, enable: u32, frequency: u32) -> Standalone {
     let mut mcu = idle();
     for (pin, pad) in [(26, SDA), (27, SCL)] {
         mcu.set(0x5000_0700 + 4 * pin, 6 << 8);
-        let (net, rails) = (mcu.pad(pad).unwrap(), mcu.rails);
-        let mut board = mcu.sim.component_build("R1", None).on(rails);
-        let driver = board.driver_add(net, Electrical::PLACEHOLDER);
-        mcu.sim.drive(driver, Drive::PullUp);
+        pull_up_place(&mut mcu, pad);
     }
     for (register, value) in
         [(PSEL_SCL, 27), (PSEL_SDA, 26), (FREQUENCY, frequency), (ENABLE, enable)]
@@ -64,10 +61,18 @@ pub fn enabled(base: u32, enable: u32, frequency: u32) -> Standalone {
     mcu
 }
 
-/// Put a 24LC256 on the bus, whose bytes are the sums of the two halves of
-/// their addresses.
-pub fn eeprom_place(mcu: &mut Standalone) -> Eeprom {
-    let [scl, sda] = [SCL, SDA].map(|pad| mcu.pad(pad).unwrap());
+/// Put a pull-up on the net of `pad`.
+pub fn pull_up_place(mcu: &mut Standalone, pad: &str) {
+    let (net, rails) = (mcu.pad(pad).unwrap(), mcu.rails);
+    let mut board = mcu.sim.component_build("R1", None).on(rails);
+    let driver = board.driver_add(net, Electrical::PLACEHOLDER);
+    mcu.sim.drive(driver, Drive::PullUp);
+}
+
+/// Put a 24LC256 on the bus of `scl` and `sda`, whose bytes are the sums of the
+/// two halves of their addresses.
+pub fn eeprom_place(mcu: &mut Standalone, [scl, sda]: [&str; 2]) -> Eeprom {
+    let [scl, sda] = [scl, sda].map(|pad| mcu.pad(pad).unwrap());
     let rails = mcu.rails;
     let sim: &mut Sim = &mut mcu.sim;
     let [a0, a1, a2, wp] = ["A0", "A1", "A2", "WP"].map(|name| sim.net_add(name));

@@ -4,10 +4,18 @@
 
 #define NRFX_CLOCK_ENABLED 1
 #define NRFX_GPIOTE_ENABLED 1
+#define NRFX_PWM_ENABLED 1
+#define NRFX_RNG_ENABLED 1
 #define NRFX_RTC_ENABLED 1
+#define NRFX_SAADC_ENABLED 1
+#define NRFX_SPI_ENABLED 1
+#define NRFX_SPIS_ENABLED 1
 #define NRFX_TEMP_ENABLED 1
 #define NRFX_TIMER_ENABLED 1
+#define NRFX_TWIM_ENABLED 1
+#define NRFX_TWIS_ENABLED 1
 #define NRFX_UARTE_ENABLED 1
+#define NRFX_WDT_ENABLED 1
 
 #include <nrfx_config_common.h>
 #include <nrfx_templates_config.h>

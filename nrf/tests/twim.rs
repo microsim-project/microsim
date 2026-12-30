@@ -44,7 +44,7 @@ const RX: u32 = 0x2000_0200;
 /// A chip whose TWIM0 is enabled at 390 kbps, with an EEPROM.
 fn with_eeprom(shorts: u32) -> Standalone {
     let mut mcu = enabled(TWIM0, TWIM, K390);
-    eeprom_place(&mut mcu);
+    eeprom_place(&mut mcu, [SCL, SDA]);
     mcu.set(TWIM0 + ADDRESS, EEPROM);
     mcu.set(TWIM0 + SHORTS, shorts);
     mcu
@@ -119,7 +119,7 @@ fn a_write_without_a_slave_has_the_timing_of_the_bus() {
 fn an_eeprom_finds_scl_too_short_at_400_kbps() {
     for (frequency, works) in [(K400, false), (K390, true)] {
         let mut mcu = enabled(TWIM0, TWIM, frequency);
-        eeprom_place(&mut mcu);
+        eeprom_place(&mut mcu, [SCL, SDA]);
         mcu.set(TWIM0 + ADDRESS, EEPROM);
         mcu.set(TWIM0 + STARTTX, 1);
         let end = mcu.time_of_cycle(mcu.cycles() + 3000);

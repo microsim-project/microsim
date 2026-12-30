@@ -49,12 +49,17 @@ for source in "$chip"/gcc_startup_nrf52840.S "$chip"/system_nrf52840.c \
     "$nrfx"/helpers/nrfx_flag32_allocator.c "$nrfx"/lib/nrfx_atomic.c \
     "$nrfx"/drivers/src/nrfx_clock.c "$nrfx"/drivers/src/nrfx_clock_hfclk.c \
     "$nrfx"/drivers/src/nrfx_clock_lfclk.c "$nrfx"/drivers/src/nrfx_gpiote.c \
-    "$nrfx"/drivers/src/nrfx_rtc.c "$nrfx"/drivers/src/nrfx_temp.c \
-    "$nrfx"/drivers/src/nrfx_timer.c "$nrfx"/drivers/src/nrfx_uarte.c; do
+    "$nrfx"/drivers/src/nrfx_pwm.c "$nrfx"/drivers/src/nrfx_rng.c \
+    "$nrfx"/drivers/src/nrfx_rtc.c "$nrfx"/drivers/src/nrfx_saadc.c \
+    "$nrfx"/drivers/src/nrfx_spi.c "$nrfx"/drivers/src/nrfx_spis.c \
+    "$nrfx"/drivers/src/nrfx_temp.c "$nrfx"/drivers/src/nrfx_timer.c \
+    "$nrfx"/drivers/src/nrfx_twi_twim.c "$nrfx"/drivers/src/nrfx_twim.c \
+    "$nrfx"/drivers/src/nrfx_twis.c "$nrfx"/drivers/src/nrfx_uarte.c \
+    "$nrfx"/drivers/src/nrfx_wdt.c; do
     $cc -w -c -o "$build/objects/$(basename "${source%.*}").o" "$source"
 done
 
-for program in blink echo; do
+for program in analog blink echo guard spi twi; do
     # Without --nmagic the ELF headers would be in the first segment, before the
     # vectors.
     $cc -Wall -Wextra -nostartfiles -nostdlib -s -L "$bsp/mdk" -L "$bsp/mdk/common" \

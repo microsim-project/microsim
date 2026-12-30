@@ -5,9 +5,9 @@ use microsim_nrf::nrf52840::Standalone;
 
 use crate::chip::{Bus, level, skip, trace};
 use crate::two_wire::{
-    ADDRESS, ANACK, EEPROM, ERROR, ERRORSRC, K100, K250, RESUME, SCL, SHORTS, STARTRX, STARTTX,
-    STOP, STOPPED, SUSPEND, SUSPENDED, TWIM0 as TWI0, TWIM1 as TWI1, eeprom_place, enabled,
-    event_cycle,
+    ADDRESS, ANACK, EEPROM, ERROR, ERRORSRC, K100, K250, RESUME, SCL, SDA, SHORTS, STARTRX,
+    STARTTX, STOP, STOPPED, SUSPEND, SUSPENDED, TWIM0 as TWI0, TWIM1 as TWI1, eeprom_place,
+    enabled, event_cycle,
 };
 
 const RXDREADY: u32 = 0x108;
@@ -26,7 +26,7 @@ const BB_STOP: u32 = 2;
 /// A chip whose TWI at `base` is enabled at 250 kbps, with an EEPROM.
 fn with_eeprom(base: u32) -> Standalone {
     let mut mcu = enabled(base, TWI, K250);
-    eeprom_place(&mut mcu);
+    eeprom_place(&mut mcu, [SCL, SDA]);
     mcu.set(base + ADDRESS, EEPROM);
     mcu
 }

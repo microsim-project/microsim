@@ -1,13 +1,16 @@
 //! Firmware written with Nordic's nrfx, whose start-up code and drivers run
 //! unchanged. `firmware/build.sh` builds it.
 
-use microsim_core::sim::net::Level;
-use microsim_core::sim::{State, Time};
+use microsim_core::chip::MachineBuilder;
+use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::{Sim, State, Time};
+use microsim_core::units::Voltage;
 use microsim_devices::serial::{Frame, SerialPort};
 use microsim_loader::{EM_ARM, elf_parse};
 use microsim_nrf::nrf52840::{Config, Standalone, Stop, device};
 
-use crate::chip::{crystal_place, level};
+use crate::chip::{bench, crystal_place, level};
+use crate::two_wire::{eeprom_place, pull_up_place};
 
 /// The chip on a XIAO nRF52840, as far as the firmware needs it: with both
 /// crystals.
@@ -15,9 +18,20 @@ use crate::chip::{crystal_place, level};
 /// The words of the FICR that no document has are those from which nrfx tells
 /// an nRF52840 of revision 3.
 fn xiao(elf: &[u8], celsius: f64) -> Standalone {
+    xiao_wired(elf, celsius, [])
+}
+
+/// Such a chip, with a wire between the pads of each pair.
+fn xiao_wired<const N: usize>(elf: &[u8], celsius: f64, wires: [[&str; 2]; N]) -> Standalone {
     let config = Config::new(device()).part("nRF52840-QIAA-F").temperature(celsius);
     let config = config.ficr_word(0x130, 8).ficr_word(0x134, 3);
-    let mut mcu = Standalone::new(config).unwrap();
+    let wire = |sim: &mut Sim, _, chip| {
+        wires.iter().fold(chip, |chip: MachineBuilder<_>, &[from, to]| {
+            let net = sim.net_add(from);
+            chip.pad(from, net).pad(to, net)
+        })
+    };
+    let mut mcu = Standalone::wired(config, wire).unwrap();
     crystal_place(&mut mcu, ["XC1", "XC2"], 32_000_000, None);
     crystal_place(&mut mcu, ["P0.00", "P0.01"], 32_768, None);
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
@@ -99,5 +113,84 @@ fn firmware_with_nrfx_echoes_in_upper_case() {
     runs(&mut mcu, Time::from_us(2200));
     assert_eq!(level(&mcu, LED), Level::High);
     assert_eq!(text(&mut mcu, &received), "HELLO, XIAO NRF52840!");
+    assert_eq!(mcu.sim.findings(), []);
+}
+
+/// `firmware/spi.c`: the drivers of the SPI and of the SPIS, with 5 bytes to
+/// send on either side the first time, and 8 on that of the SPIS after that.
+/// Each side fills the rest with its own byte.
+#[test]
+fn firmware_with_nrfx_talks_over_spi() {
+    let wires = [["P1.13", "P0.28"], ["P1.15", "P0.29"], ["P1.14", "P0.04"], ["P0.02", "P0.03"]];
+    let mut mcu = xiao_wired(include_bytes!("firmware/spi.elf"), 25.0, wires);
+    let received = adapter(&mut mcu, 1_000_000, b"");
+    runs(&mut mcu, Time::from_ms(2));
+    assert_eq!(text(&mut mcu, &received), "ready...\r\nHELLO---\r\nAGAIN---\r\n");
+    assert_eq!(mcu.sim.findings(), []);
+}
+
+/// `firmware/twi.c`: the TWIM's driver, which has the frequency that the
+/// workaround for erratum 219 gives, with an EEPROM and with the TWIS's driver.
+#[test]
+fn firmware_with_nrfx_talks_over_two_wires() {
+    let wires = [["P0.04", "P0.28"], ["P0.05", "P0.29"]];
+    let mut mcu = xiao_wired(include_bytes!("firmware/twi.elf"), 25.0, wires);
+    let received = adapter(&mut mcu, 1_000_000, b"");
+    for pad in ["P0.04", "P0.05"] {
+        pull_up_place(&mut mcu, pad);
+    }
+    eeprom_place(&mut mcu, ["P0.05", "P0.04"]);
+    runs(&mut mcu, Time::from_ms(10));
+    assert_eq!(text(&mut mcu, &received), "21222324\r\ncafef00d\r\nHELLO\r\nnobody at 23\r\n");
+    assert_eq!(mcu.sim.findings(), []);
+}
+
+/// `firmware/analog.c`: the SAADC's driver calibrates, converts two inputs once
+/// and one of them with the SAADC's timer, and the PWM's driver plays a
+/// sequence in a loop.
+#[test]
+fn firmware_with_nrfx_measures_and_dims_the_led() {
+    let mut mcu = xiao(include_bytes!("firmware/analog.elf"), 25.0);
+    let received = adapter(&mut mcu, 1_000_000, b"");
+    let (input, gnd) = (mcu.pad("P0.02").unwrap(), mcu.rails.gnd);
+    mcu.sim.source_add(input, gnd, Voltage::from_mv(750));
+    runs(&mut mcu, Time::from_ms(5));
+    assert_eq!(text(&mut mcu, &received), "750\r\n3000\r\n750\r\n");
+    // The LED is on for a quarter of each millisecond.
+    let mut on = 0;
+    for n in 0..400 {
+        runs(&mut mcu, Time::from_ms(5) + Time::from_us(10 * n));
+        on += u32::from(level(&mcu, LED) == Level::Low);
+    }
+    assert_eq!(on, 100);
+    assert_eq!(mcu.sim.findings(), []);
+}
+
+/// `firmware/guard.c`: the WDT's driver has the chip reset 5 ms after the last
+/// reload, and the firmware reads why. The RNG's driver gets other bytes each
+/// time.
+#[test]
+fn firmware_with_nrfx_is_reset_by_the_watchdog() {
+    let mut mcu = xiao(include_bytes!("firmware/guard.elf"), 25.0);
+    let received = adapter(&mut mcu, 1_000_000, b"");
+    let alive = bench(&mut mcu, "P1.15");
+    mcu.sim.drive(alive, Drive::High);
+    runs(&mut mcu, Time::from_ms(20));
+    let first = text(&mut mcu, &received);
+    assert_eq!((&first[..2], first.len()), ("P ", 12));
+
+    mcu.sim.drive(alive, Drive::Low);
+    runs(&mut mcu, Time::from_ms(24));
+    assert_eq!(text(&mut mcu, &received), first);
+    mcu.sim.drive(alive, Drive::High);
+    runs(&mut mcu, Time::from_ms(27));
+    assert_eq!(text(&mut mcu, &received), first);
+
+    mcu.sim.drive(alive, Drive::Low);
+    runs(&mut mcu, Time::from_ms(36));
+    let both = text(&mut mcu, &received);
+    let second = &both[12..];
+    assert_eq!((&second[..2], second.len()), ("W ", 12));
+    assert_ne!(first[2..], second[2..]);
     assert_eq!(mcu.sim.findings(), []);
 }

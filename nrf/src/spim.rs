@@ -30,6 +30,12 @@
 //! What the document does not define: a START before END or STOPPED, a SUSPEND
 //! without a transaction, a RESUME without a SUSPEND, a buffer outside the RAM,
 //! and receiving without a pin for MISO. STALLSTAT has no model.
+//!
+//! So are the registers of SPIM3 on the others, which section 6.25.6 has as
+//! "Not supported" there. nrfx's driver for the SPIM writes them on each, and
+//! on SPIM3 it goes around erratum 198 with a register at 0x4000_0E00 that no
+//! document has. It runs on neither.
+// TODO: check on hardware what the other SPIMs do when those are written.
 
 use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, Size};
