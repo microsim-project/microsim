@@ -163,11 +163,21 @@
 // may corrupt the data (ES0587 rev 6 section 2.16.1, ES0418 rev 6 section
 // 2.12.2). It is no finding yet.
 //!
+//! # Puya's LPUART
+//!
+//! The LPUART of the PY32F032 is that of the STM32G0 without the FIFOs
+//! (PY32F032 Reference Manual (Chinese) V0.3 chapter 29). LPUART_BRR is 0x300
+//! after a reset, and there is no RXFRQ. Its transmitter takes values below
+//! 0x400. RCC gives it PCLK, SYSCLK, the LSI or the LSE. With UESM, on the LSI
+//! or the LSE, it receives in Stop mode, where only RXNE wakes the chip,
+//! through a direct line of EXTI (table 29-5).
+//!
 //! Not modelled, and a fault when selected: the FIFOs, oversampling by 8,
 //! one-bit sampling, the receiver timeout, character match, mute mode, break
 //! characters, auto baud rate, LIN, IrDA, smartcard, synchronous, half-duplex
 //! and RS-485 modes, disabling DMA on a reception error (DDRE), inverted or
-//! swapped pins, MSB first, wake-up from Stop but on the U5, the triggers of
+//! swapped pins, MSB first, wake-up from Stop but on the U5 and on
+//! Puya's by RXNE, the triggers of
 //! USART_AUTOCR, the kernel clocks that RCC refuses, and disabling the
 //! transmitter or the USART while it is sending.
 //!
@@ -206,7 +216,8 @@ use microsim_core::{Finding, PeripheralFault};
 use crate::apb::Word;
 use crate::clocks::{Apb, apb_of};
 use crate::dmamux::Requests;
-use crate::gate::{self, Gate, Hold, InStop, is_unclocked};
+use crate::exti::DirectLine;
+use crate::gate::{self, Gate, Hold, InStop, Kernel, is_unclocked};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -325,6 +336,12 @@ const AUTOCR_RESET: u32 = 0x8000_0000;
 /// (RM0444 rev 6 sections 34.7.1 and 34.7.2).
 const LPUART_CR1_RESERVED: u32 = 1 << 15 | 1 << 26 | 1 << 27;
 
+/// LPUART_CR1's bits 31 to 29, which are reserved on Puya's as well, and bit 23
+/// of its LPUART_ISR, which reads 1 (PY32F032 Reference Manual (Chinese) V0.3
+/// sections 29.4.1 and 29.4.6).
+const PUYA_CR1_RESERVED: u32 = 0b111 << 29;
+const PUYA_ISR_RESERVED: u32 = 1 << 23;
+
 /// The fault of stopping the clock of a USART at work on a divided PCLK.
 const USART_ON_DIVIDED_PCLK: &str =
     "stopping the clock of a USART at work with an APB prescaler above 1";
@@ -352,6 +369,15 @@ impl Variant {
     fn f3(self) -> bool {
         matches!(self, Variant::F3Usart | Variant::F3Uart4 | Variant::F3Uart5)
     }
+}
+
+/// What the instances of a series have of their own, besides [`Variant`].
+#[derive(Clone, Copy)]
+enum Series {
+    Plain,
+    U5,
+    /// Puya's LPUART, and the line of EXTI that it wakes the chip through.
+    Puya(DirectLine),
 }
 
 /// Index into `Regs::raised_at`.
@@ -426,12 +452,20 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         Some("basic") => Variant::Basic,
         other => panic!("{name} is neither a full nor a basic USART: {other:?}"),
     };
-    variant_add(description, variant, Apb::One, false, cx);
+    variant_add(description, variant, Apb::One, Series::Plain, cx);
 }
 
 /// Add an LPUART, with its TX and RX signals.
 pub fn lpuart_add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    variant_add(description, Variant::LowPower, Apb::One, false, cx);
+    variant_add(description, Variant::LowPower, Apb::One, Series::Plain, cx);
+}
+
+/// Add an LPUART of Puya's, which wakes the chip through line `line` of EXTI:
+/// see the section "Puya's LPUART" above.
+#[doc(hidden)]
+pub fn puya_lpuart_add(line: u32, description: &PeripheralDescription, cx: &mut Context) {
+    let series = Series::Puya(DirectLine::new(line));
+    variant_add(description, Variant::LowPower, Apb::One, series, cx);
 }
 
 /// Add a USART or an LPUART of the STM32U5, with its TX and RX signals. Its
@@ -444,7 +478,7 @@ pub fn u5_add(description: &PeripheralDescription, chip: &Description, cx: &mut 
         _ => Variant::LowPower,
     };
     let apb = apb_of(chip, name).expect("a USART is on an APB");
-    variant_add(description, variant, apb, true, cx);
+    variant_add(description, variant, apb, Series::U5, cx);
 }
 
 /// Add a USART of the STM32F3, with its TX and RX signals. Its kernel clock is
@@ -459,14 +493,14 @@ pub fn f3_add(description: &PeripheralDescription, chip: &Description, cx: &mut 
         other => panic!("{name} is no USART of the STM32F3: {other:?}"),
     };
     let apb = apb_of(chip, name).expect("a USART is on an APB");
-    variant_add(description, variant, apb, false, cx);
+    variant_add(description, variant, apb, Series::Plain, cx);
 }
 
 fn variant_add(
     description: &PeripheralDescription,
     variant: Variant,
     apb: Apb,
-    is_u5: bool,
+    series: Series,
     cx: &mut Context,
 ) {
     let name = &description.name;
@@ -475,7 +509,9 @@ fn variant_add(
     let rx = cx.signal(&format!("{name}_RX"));
     let cts = cx.signal(&format!("{name}_CTS"));
     // The descriptions name the pin that RTS shares with DE, and CK.
+    let is_u5 = matches!(series, Series::U5);
     let rts = match variant {
+        _ if matches!(series, Series::Puya(_)) => "RTS",
         Variant::LowPower => "RTS_DE",
         _ if variant.f3() => "RTS",
         _ if is_u5 => "RTS_DE",
@@ -488,6 +524,9 @@ fn variant_add(
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
     let mut regs = Regs::new(description, variant, cx.gate(name), irq, pins, requests);
     (regs.apb, regs.is_u5) = (apb, is_u5);
+    if let Series::Puya(line) = series {
+        (regs.puya, regs.brr) = (Some(line), LPUART_BRR_MIN);
+    }
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
@@ -838,6 +877,10 @@ pub struct Regs {
     variant: Variant,
     /// The STM32U5's, with USART_AUTOCR.
     is_u5: bool,
+    /// Puya's LPUART: the line of EXTI that it wakes the chip through.
+    puya: Option<DirectLine>,
+    /// Stop mode has stopped the chip, on Puya's.
+    is_asleep: bool,
     apb: Apb,
     gate: Gate,
     /// What the gate was last told: see [`Regs::tell_gate`].
@@ -907,6 +950,8 @@ impl Regs {
             names: Names::new(description),
             variant,
             is_u5: false,
+            puya: None,
+            is_asleep: false,
             apb: Apb::One,
             gate,
             told: Hold::Idle,
@@ -1133,6 +1178,7 @@ impl Regs {
             | bit(self.busy, BUSY)
             | bit(self.transmitter_on(), TEACK)
             | bit(self.receiver_on(), REACK)
+            | bit(self.puya.is_some(), PUYA_ISR_RESERVED)
     }
 
     /// The flags after UE is cleared: "all the USART_ISR status flags are
@@ -1151,7 +1197,10 @@ impl Regs {
         if self.variant.f3() && value & F3_CR1_RESERVED != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of USART_CR1" });
         }
-        if value & UESM != 0 && !self.is_u5 {
+        if self.puya.is_some() && value & PUYA_CR1_RESERVED != 0 {
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of LPUART_CR1" });
+        }
+        if value & UESM != 0 && !self.is_u5 && self.puya.is_none() {
             return Err(PeripheralFault::Unmodelled {
                 what: "USART wake-up from Stop mode (UESM)",
             });
@@ -1240,7 +1289,10 @@ impl Regs {
                 what: "an LPUART with LPUART_BRR below 0x300 (RM0444 rev 6 section 34.7.5)",
             });
         }
-        if starting && (0x300..0x400).contains(&self.brr) && self.brr & 0xFF != 0 {
+        // Puya names no such erratum, and has 9600 baud from the LSE at 0x369
+        // (PY32F032 Reference Manual (Chinese) V0.3 table 29-1).
+        let has_erratum = self.puya.is_none();
+        if has_erratum && starting && (0x300..0x400).contains(&self.brr) && self.brr & 0xFF != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "an LPUART transmitter with LPUART_BRR between 0x300 and 0x400 and not a \
                        multiple of 0x100 (errata ES0418 rev 6 2.13.1 and ES0587 rev 6 2.17.1)",
@@ -1350,6 +1402,10 @@ impl Regs {
             set && enabled && self.raised_at[flag as usize] < cycle
         };
         let cr1 = |bits: u32| self.cr1 & bits != 0;
+        if self.is_asleep {
+            let wakes = on(self.rxne, cr1(RXNEIE), Flag::Rxne);
+            return if wakes { 1 << self.irq } else { 0 };
+        }
         let eie = self.cr3 & EIE != 0;
         let requested = on(self.txe, cr1(TXEIE), Flag::Txe)
             || on(self.tc, cr1(TCIE), Flag::Tc)
@@ -1466,6 +1522,11 @@ impl Regs {
                     });
                 }
                 if value & RXFRQ != 0 {
+                    if self.puya.is_some() {
+                        return Err(PeripheralFault::Unmodelled {
+                            what: "a reserved bit of LPUART_RQR",
+                        });
+                    }
                     self.rxne = false;
                 }
             }
@@ -1536,7 +1597,32 @@ impl Regs {
             self.rts_driven = rts;
             cx.drive(self.pins.rts, rts);
         }
+        if let Some(mut line) = self.puya {
+            line.follow(self.interrupts(u64::MAX) != 0, cx);
+            self.puya = Some(line);
+        }
         self.tell_gate(cx);
+    }
+
+    /// What Stop mode does to Puya's LPUART: PY32F032 Reference Manual
+    /// (Chinese) V0.3 section 29.2.13.
+    fn puya_stop_check(&self, line: DirectLine, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let kernel = cx.shared::<Shared>().gates.kernel(self.gate);
+        let what = if !self.works_in_stop() {
+            return Ok(());
+        } else if !matches!(kernel, Some(Kernel::Own(_))) {
+            "Stop mode with an LPUART's UESM set and PCLK or SYSCLK as its clock"
+        } else if self.tx_busy || self.tdr.is_some() || self.busy {
+            "Stop mode with an LPUART's UESM set during a frame"
+        } else if self.cr3 & DMAR != 0 {
+            "Stop mode with an LPUART's UESM and DMAR set"
+        } else if self.receiver_on() && self.cr1 & RXNEIE != 0 && !line.wakes(cx) {
+            "Stop mode with an LPUART's interrupt on and its line of EXTI masked in EXTI_IMR and \
+             EXTI_EMR, so that it does not wake the chip"
+        } else {
+            return Ok(());
+        };
+        Err(PeripheralFault::Unmodelled { what })
     }
 
     /// What RTS is: with RTSE and UE, low while the receiver is on and RDR
@@ -1599,6 +1685,12 @@ impl Registers for Regs {
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         let works = self.works_in_stop();
+        if let Some(line) = self.puya {
+            self.is_asleep = mode.is_some();
+            if self.is_asleep {
+                self.puya_stop_check(line, cx)?;
+            }
+        }
         if mode.is_some() && cx.shared::<Shared>().standby.is_none() && self.receiver_on() && !works
         {
             return Err(PeripheralFault::Unmodelled {
