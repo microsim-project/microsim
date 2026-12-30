@@ -1926,7 +1926,8 @@ checked = true
 #
 # Fields have names of their own, so the manual's UNLOCK of each WRP register
 # has the area's before it. The chip has no SRAM3, and DUALBANK is for smaller
-# devices only.
+# devices only. The pages of a WRP area have "5 bits for STM32U535/545" (section
+# 7.9.19), and the bits above them are reserved.
 [fuse.OPTR]
 at = 0x00
 shipped = 0x1FEF_F8AA
@@ -2012,8 +2013,8 @@ checked = true
 
 [fuse.WRP1AR.fields]
 WRP1A_UNLOCK = 31
-WRP1A_PEND = "23:16"
-WRP1A_PSTRT = "7:0"
+WRP1A_PEND = "20:16"
+WRP1A_PSTRT = "4:0"
 
 # Section 7.9.20.
 [fuse.WRP1BR]
@@ -2023,8 +2024,8 @@ checked = true
 
 [fuse.WRP1BR.fields]
 WRP1B_UNLOCK = 31
-WRP1B_PEND = "23:16"
-WRP1B_PSTRT = "7:0"
+WRP1B_PEND = "20:16"
+WRP1B_PSTRT = "4:0"
 
 # Section 7.9.21.
 [fuse.SECWM2R1]
@@ -2054,8 +2055,8 @@ checked = true
 
 [fuse.WRP2AR.fields]
 WRP2A_UNLOCK = 31
-WRP2A_PEND = "23:16"
-WRP2A_PSTRT = "7:0"
+WRP2A_PEND = "20:16"
+WRP2A_PSTRT = "4:0"
 
 # Section 7.9.24.
 [fuse.WRP2BR]
@@ -2065,8 +2066,8 @@ checked = true
 
 [fuse.WRP2BR.fields]
 WRP2B_UNLOCK = 31
-WRP2B_PEND = "23:16"
-WRP2B_PSTRT = "7:0"
+WRP2B_PEND = "20:16"
+WRP2B_PSTRT = "4:0"
 
 # DS14216 rev 5 table 35: the reset temporization, "specified by design".
 [parameter.tRSTTEMPO]

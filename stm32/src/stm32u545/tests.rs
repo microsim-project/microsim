@@ -139,7 +139,6 @@ fn a_memory_without_a_model_and_a_secure_alias_fault_by_name() {
     let mut mcu = running(LOAD);
     for (addr, (peripheral, what)) in [
         (0x0BF9_0000, ("system memory", "the bootloader in the system memory")),
-        (0x0BFA_01FC, ("OTP", "the one-time programmable area")),
         (0x4000_AC00, ("FDCAN1 RAM", "the message RAM of the FDCAN1")),
         (0x4003_6400, ("BKPSRAM", "the backup SRAM")),
         (0x0C00_0000, secure),
@@ -387,8 +386,8 @@ fn a_reset_puts_flash_acr_back() {
     assert_eq!(mcu.read(FLASH_ACR, Size::Word), Ok(0));
 }
 
-/// RM0456 rev 7 section 7.9.1: bits 31:15, 10, 9 and 7:4 are reserved, and bits
-/// 14 to 12 are for the power-down modes. Section 7.9.3 has FLASH_SECKEYR at
+/// RM0456 rev 7 section 7.9.1: bits 31:15, 10, 9 and 7:4 are reserved, and bit
+/// 14 is for the power-down in Sleep mode. Section 7.9.3 has FLASH_SECKEYR at
 /// 0x0C.
 #[test]
 fn what_flash_does_not_model_is_refused() {
@@ -397,10 +396,8 @@ fn what_flash_does_not_model_is_refused() {
         let refusal = refuses("FLASH", "a reserved bit of FLASH_ACR");
         assert_eq!(mcu.write(FLASH_ACR, Size::Word, 1 << bit), refusal, "{bit}");
     }
-    for bit in [12, 13, 14] {
-        let what = "a power-down mode of the flash (FLASH_ACR PDREQ or SLEEP_PD)";
-        assert_eq!(mcu.write(FLASH_ACR, Size::Word, 1 << bit), refuses("FLASH", what), "{bit}");
-    }
+    let what = "the power-down of the flash in Sleep mode (FLASH_ACR SLEEP_PD)";
+    assert_eq!(mcu.write(FLASH_ACR, Size::Word, 1 << 14), refuses("FLASH", what));
     let fault = PeripheralFault::NoModel { register: Some("SECKEYR".into()), offset: 0xC };
     let no_model = ComponentFault::Peripheral { peripheral: "FLASH".into(), fault };
     assert_eq!(mcu.write(FLASH_ACR + 0xC, Size::Word, 0x4567_0123), Err(in_u1(no_model)));

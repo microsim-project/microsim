@@ -48,11 +48,6 @@ impl MemoryMap {
                 what: "the bootloader in the system memory",
             },
             Unmodelled {
-                name: "OTP",
-                ranges: &[(0x0BFA_0000, 0x0BFA_01FF)],
-                what: "the one-time programmable area",
-            },
-            Unmodelled {
                 name: "FDCAN1 RAM",
                 ranges: &[(0x4000_AC00, 0x4000_AFFF)],
                 what: "the message RAM of the FDCAN1",

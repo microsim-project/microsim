@@ -11,6 +11,10 @@ use microsim_loader::{EM_ARM, Segment, elf_parse};
 use super::*;
 use crate::stm32u545::{Config, Param, Standalone, device};
 
+mod options;
+mod otp;
+mod power_down;
+
 const FLASH: u32 = 0x0800_0000;
 const BANK_2: u32 = 0x0804_0000;
 const BASE: u32 = 0x4002_2000;
@@ -52,6 +56,11 @@ fn bench(cr: u32) -> Bench {
 impl Bench {
     /// A chip out of reset.
     fn locked() -> Self {
+        Bench::of(Config::new(device()))
+    }
+
+    /// The same of the chip `config`.
+    fn of(config: Config) -> Self {
         let elf = thumb_asm!(
             "
                 .word 0x20001000, main
@@ -60,7 +69,7 @@ impl Bench {
                 b .
             "
         );
-        let config = Config::new(device()).params(Param::Typical).skip_start_up();
+        let config = config.params(Param::Typical).skip_start_up();
         let mut mcu = Standalone::new(config).unwrap();
         mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
         let (mut halves, mut starts) = (Vec::new(), Vec::new());
@@ -568,11 +577,9 @@ fn a_programmed_quad_word_survives_a_reset() {
 fn what_the_model_does_not_have_is_a_fault() {
     for (register, value, what) in [
         (reg::NSCR, PER | 32 << 3 | STRT, "a page beyond the bank"),
-        (reg::NSCR, OPTSTRT, "the option bytes"),
-        (reg::NSCR, OBL_LAUNCH, "the option bytes"),
         (reg::NSCR, 1 << 12, "a reserved bit of FLASH_NSCR"),
         (reg::NSCR, 1 << 26, "a reserved bit of FLASH_NSCR"),
-        (reg::OPTKEYR, 0x0819_2A3B, "the option bytes (FLASH_OPTKEYR)"),
+        (reg::ACR, SLEEP_PD, "in Sleep mode (FLASH_ACR SLEEP_PD)"),
         (reg::NSSR, 1 << 2, "a reserved bit of FLASH_NSSR"),
         (reg::OPSR, 0, "read-only"),
     ] {

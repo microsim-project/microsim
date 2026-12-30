@@ -1242,7 +1242,21 @@ impl Family {
         hse_signals: &[["OSC_IN", "OSC_OUT"]],
         // RM0456 rev 7 section 7.9.13.
         watchdog_option: "IWDG_SW",
-        modelled_options: &[],
+        modelled_options: &[
+            "RDP",
+            "WRP1A_UNLOCK",
+            "WRP1A_PSTRT",
+            "WRP1A_PEND",
+            "WRP1B_UNLOCK",
+            "WRP1B_PSTRT",
+            "WRP1B_PEND",
+            "WRP2A_UNLOCK",
+            "WRP2A_PSTRT",
+            "WRP2A_PEND",
+            "WRP2B_UNLOCK",
+            "WRP2B_PSTRT",
+            "WRP2B_PEND",
+        ],
         // DS14216 rev 5 table 82.
         hsi: hsi::Symbols { hz: 16_000_000, frequency: "fHSI16", start_up: "tsu(HSI16)" },
         // RM0456 rev 7 section 11.4: "The MSIS is used as system clock source

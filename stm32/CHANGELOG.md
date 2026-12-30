@@ -178,6 +178,11 @@ What changes for users of `microsim-stm32`.
   a serial port on it, with the HSI48 trimmed by the CRS. A packet read within
   the 800 ns that ES0587 asks for is a finding. Host mode, link power management
   and battery charging detection are a fault.
+- STM32U545: firmware programs the option bytes, which OBL_LAUNCH loads with a
+  reset. Pages can be under write protection, the readout protection can be
+  raised, and IWDG_SW selects the hardware watchdog. Another option is a fault
+  as it is programmed. The OTP area takes each quad-word once, and a bank can
+  power down, from which an access wakes it.
 - STM32U545: the system memory has TS_CAL1, TS_CAL2 and VREFINT_CAL.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
