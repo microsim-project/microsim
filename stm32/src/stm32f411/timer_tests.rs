@@ -413,6 +413,32 @@ fn a_compare_event_right_after_another_is_missed() {
     }
 }
 
+/// RM0383 rev 4 section 13.4.5 has CC1IF "set by hardware when the counter
+/// matches the compare value". On an STM32F411RET6, a write of TIM3_CNT that
+/// makes it equal TIM3_CCR1 is such a match, with the counter stopped or
+/// running.
+#[test]
+fn a_write_of_cnt_that_makes_it_equal_ccr1_is_a_compare_match() {
+    for cr1 in [0, CEN] {
+        let mut mcu = sleeping();
+        write(&mut mcu, TIM3 + PSC, 999);
+        write(&mut mcu, TIM3 + EGR, 1);
+        write(&mut mcu, TIM3 + CCR1, 100);
+        write(&mut mcu, TIM3 + CNT, 50);
+        write(&mut mcu, TIM3 + SR, 0);
+        write(&mut mcu, TIM3 + CR1, cr1);
+        wait(&mut mcu, 50);
+        assert_eq!(read(&mut mcu, TIM3 + SR), 0);
+        write(&mut mcu, TIM3 + CNT, 100);
+        wait(&mut mcu, 50);
+        assert_eq!((read(&mut mcu, TIM3 + CNT), read(&mut mcu, TIM3 + SR)), (100, 1 << 1));
+        // It is one event: the flag stays clear.
+        write(&mut mcu, TIM3 + SR, 0);
+        wait(&mut mcu, 50);
+        assert_eq!(read(&mut mcu, TIM3 + SR), 0);
+    }
+}
+
 /// RM0383 rev 4 sections 13.4, 14.4 and 14.5: "The peripheral registers have to
 /// be written by half-words (16 bits) or words (32 bits). Read accesses can be
 /// done by bytes (8 bits), half-words (16 bits) or words (32 bits)."

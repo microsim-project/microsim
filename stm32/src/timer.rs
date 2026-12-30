@@ -3774,7 +3774,11 @@ impl Regs {
     /// Measured on the G071's revision B: writing CCRx or CNT equal to the
     /// other, or UG bringing CNT to CCRx, sets CCxIF and toggles OCxREF in
     /// toggle mode, with the counter running or not. Writing the value that
-    /// already matches does nothing.
+    /// already matches does nothing. An STM32F411RET6 does so for a write of
+    /// CNT, and for one of CCRx with the counter stopped.
+    // TODO: measure on hardware: an STM32F411RET6 took no compare event from
+    // CCR1 written equal to CNT with the counter running at PSC 999, where the
+    // model has one, as the G071 does.
     fn rematch(&mut self, cycle: u64) {
         for index in 0..self.channels.len() {
             let matched = self.cnt == self.channels[index].ccr_now;
