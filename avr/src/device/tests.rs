@@ -8,7 +8,7 @@ use crate::atmega48::{self, ATMEGA328P};
 use crate::atmega328p::{self, FLASH_WORDS, PART, RAM_END, RAM_START, Standalone};
 use crate::mega::Stop;
 use crate::testing::{
-    Board, crystal, crystal_for, elf_load_for, in_atmega328p, in_u1, label, step_to,
+    Board, build_for, crystal, crystal_for, elf_load_for, in_atmega328p, in_u1, label, step_to,
     without_self_programming,
 };
 use crate::{ComponentFault, adc, atmega168p, cpu, timer16};
@@ -1085,6 +1085,51 @@ fn the_atmega32u4_wakes_by_the_interrupts_of_its_sleep_table() {
     for mode in ["down", "save", "standby", "extended"] {
         assert_eq!(waking(&chip, mode), down, "{mode}");
     }
+}
+
+/// The ATmega328P with interrupt vectors of `words` words.
+fn with_vector_words(words: u32) -> String {
+    let pages = "page_words = 64\n";
+    altered(pages, &format!("vector_words = {words}\n{pages}"))
+}
+
+/// DS40002269A table 9-1 has the vectors of the ATtiny84A at each word from 0,
+/// and the example after it an RJMP in each. EEPROM Ready is vector 22 here,
+/// from 0, as DS40002061B table 12-6 has it.
+#[test]
+fn vectors_of_one_word_are_one_word_apart() {
+    let device = Device::new(&chip(&with_vector_words(1)), PART).unwrap();
+    let device: &'static Device = Box::leak(Box::new(device));
+    let mut mcu = build_for(crystal_for(device, 16_000_000), |asm| {
+        let (main, handler) = (24, 32);
+        asm.rjmp(main);
+        while asm.here() < 22 {
+            asm.nop();
+        }
+        asm.rjmp(handler);
+        while asm.here() < main {
+            asm.nop();
+        }
+        asm.ldi(16, 1 << 3); // EERIE
+        asm.word(0xBB0F); // out EECR, r16
+        asm.word(0x9478); // sei
+        while asm.here() < handler {
+            asm.nop();
+        }
+        asm.ldi(21, 1);
+        let end = asm.here();
+        asm.rjmp(end);
+    });
+    step_to(&mut mcu, 22);
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[21], 1);
+}
+
+#[test]
+fn vectors_take_one_word_or_two() {
+    assert_eq!(atmega328p::device().vector_words, 2);
+    let why = unsupported(&with_vector_words(3), PART);
+    assert_eq!(why, "ATmega328P has interrupt vectors of 3 words");
 }
 
 /// Atmel-7799E table 9-1. Its asynchronous USB interrupt is WAKEUPI, of the

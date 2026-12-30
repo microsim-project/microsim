@@ -188,6 +188,7 @@ reset_hz = 12_000_000
 # [core.avr]
 # instruction_set = "AVRe+"
 # signature = [0x1E, 0x95, 0x0F]
+# vector_words = 2
 # boot_words = [2048, 1024, 512, 256]
 # page_words = 64
 # nrww_words = 2048
@@ -203,13 +204,15 @@ reset_hz = 12_000_000
 # external_max_hz = 16_000_000
 # full_swing_crystal_hz = [400_000, 16_000_000]
 #
-# signature is the chip's signature bytes. boot_words is the boot loader
-# section's size in words for each value of the BOOTSZ fuse, from 0. page_words
-# is the size of a flash page in words, which self-programming erases and writes
-# at once, and nrww_words the size in words of the No Read-While-Write section
-# at the end of the flash. spm_lock_bits is the mask of the lock bits that
-# self-programming can program, and serial_number the first and the last address
-# of the unique serial number in the signature row. All six are optional.
+# signature is the chip's signature bytes. vector_words is how many words an
+# interrupt vector takes: 1 for an RJMP, or 2 for a JMP, which is the default.
+# boot_words is the boot loader section's size in words for each value of the
+# BOOTSZ fuse, from 0. page_words is the size of a flash page in words, which
+# self-programming erases and writes at once, and nrww_words the size in words
+# of the No Read-While-Write section at the end of the flash. spm_lock_bits is
+# the mask of the lock bits that self-programming can program, and serial_number
+# the first and the last address of the unique serial number in the signature
+# row. All seven are optional.
 # clocks, also optional, gives the clock source each value of the CKSEL fuses
 # selects, from 0, and the fastest clock that may be driven into XTAL1.
 # full_swing_crystal_hz gives the range of a crystal for the full swing crystal

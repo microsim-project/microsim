@@ -1725,6 +1725,19 @@ fn an_avr_core_has_its_signature_and_boot_sizes() {
 }
 
 #[test]
+fn an_avr_cores_vectors_take_two_words_unless_described() {
+    let vector_words = |text: &str| {
+        let chip = with(AVR_CHIP, "spm_lock_bits = 0x3C", text);
+        let Core::Avr(core) = load(AVR_FAMILY, &avr_kinds(), &chip).unwrap().core else {
+            panic!("not an AVR")
+        };
+        core.vector_words
+    };
+    assert_eq!(vector_words("spm_lock_bits = 0x3C"), 2);
+    assert_eq!(vector_words("spm_lock_bits = 0x3C\nvector_words = 1"), 1);
+}
+
+#[test]
 fn an_avr_core_has_its_flash_pages_and_no_read_while_write_section() {
     let Core::Avr(core) = avr().core else { panic!("not an AVR") };
     assert_eq!((core.page_words, core.nrww_words), (Some(64), Some(2048)));

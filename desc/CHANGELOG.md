@@ -9,6 +9,8 @@ What changes for users of `microsim-desc`.
 - Breaking: `Peripheral` has a new field, `shares`, which a peripheral in a chip
   file may give: the peripheral at the same base address whose addresses it
   shares, so that their registers may overlap.
+- Breaking: `AvrCore` has a new field, `vector_words`, and `[core.avr]` a key of
+  the same name: how many words an interrupt vector takes.
 - Needs Rust 1.95 or later. It was 1.91.
 
 ## 0.2.0

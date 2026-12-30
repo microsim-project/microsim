@@ -401,6 +401,9 @@ pub struct AvrCore {
     /// The signature bytes, which name the chip to a programmer and to
     /// avr-gcc's `.signature` section.
     pub signature: Vec<u8>,
+    /// How many words an interrupt vector takes, and so how far it is from the
+    /// next. Two unless described.
+    pub vector_words: u32,
     /// The boot loader section's size in words, for each value of the
     /// BOOTSZ fuse from 0. Empty for a chip without one.
     pub boot_words: Vec<u32>,
@@ -1319,6 +1322,7 @@ fn avr(core: &file::AvrCore) -> Core {
     Core::Avr(AvrCore {
         instruction_set: core.instruction_set.clone(),
         signature: core.signature.clone(),
+        vector_words: core.vector_words.unwrap_or(2),
         boot_words: core.boot_words.clone(),
         page_words: core.page_words,
         nrww_words: core.nrww_words,

@@ -289,6 +289,7 @@ pub struct AvrCore {
     pub instruction_set: String,
     #[serde(default)]
     pub signature: Vec<u8>,
+    pub vector_words: Option<u32>,
     #[serde(default)]
     pub boot_words: Vec<u32>,
     pub page_words: Option<u32>,

@@ -880,9 +880,10 @@ impl Memory {
         self.in_boot(pc) != vectors_in_boot && self.boot_lock_of(pc).1
     }
 
-    /// The word address of `vector`, two words from the next. DS40002061B
-    /// tables 12-6 and 12-7: with IVSEL set, the vectors are at the same
-    /// addresses from the start of the boot loader section.
+    /// The word address of `vector`. The vectors are two words apart in
+    /// DS40002061B table 12-6, and one in DS40002269A table 9-1. DS40002061B
+    /// tables 12-6 and 12-7: with IVSEL set, they are at the same addresses
+    /// from the start of the boot loader section.
     fn vector_address(&self, vector: u32, in_boot: bool) -> Result<u32, ComponentFault> {
         let start = match self.spm {
             _ if !in_boot => 0,
@@ -894,7 +895,7 @@ impl Memory {
                 });
             }
         };
-        Ok(start + vector * 2)
+        Ok(start + vector * self.device.vector_words)
     }
 
     /// The byte at the byte address `z` of `row`, which an LPM reads after a

@@ -100,6 +100,8 @@ pub struct Device {
     pub(crate) parameters: Vec<desc::Parameter>,
     /// What the pads drive through.
     pub(crate) outputs: desc::Outputs,
+    /// How many words an interrupt vector takes: one or two.
+    pub(crate) vector_words: u32,
     /// The size of the boot loader section in words, by the value of the BOOTSZ
     /// fuses.
     pub(crate) boot_words: Vec<u32>,
@@ -1370,6 +1372,15 @@ fn clocks(name: &str, core: &desc::AvrCore) -> Result<fuses::Clocks, Error> {
     })
 }
 
+/// How many words an interrupt vector takes: one, for an RJMP, or two, for a
+/// JMP.
+fn vector_words(name: &str, core: &desc::AvrCore) -> Result<u32, Error> {
+    match core.vector_words {
+        words @ (1 | 2) => Ok(words),
+        words => unsupported(format!("{name} has interrupt vectors of {words} words")),
+    }
+}
+
 /// The boot loader section's sizes, one for each value of the BOOTSZ fuses,
 /// each in the flash.
 fn boot_words(name: &str, core: &desc::AvrCore, flash_words: u32) -> Result<Vec<u32>, Error> {
@@ -1413,6 +1424,7 @@ struct Planner<'a> {
     locks: Vec<FuseByte>,
     signature: Vec<u8>,
     serial_number: Option<(u32, u32)>,
+    vector_words: u32,
     boot_words: Vec<u32>,
     eind_mask: u8,
     rampz_mask: u8,
@@ -1458,6 +1470,7 @@ impl<'a> Planner<'a> {
             locks: Vec::new(),
             signature: core.signature.clone(),
             serial_number: core.serial_number,
+            vector_words: vector_words(name, core)?,
             boot_words: Vec::new(),
             eind_mask: 0,
             rampz_mask: 0,
@@ -1810,6 +1823,7 @@ impl<'a> Planner<'a> {
             outputs: self.chip.checked_outputs().or_else(unsupported)?,
             eind_mask: self.eind_mask,
             rampz_mask: self.rampz_mask,
+            vector_words: self.vector_words,
             boot_words: self.boot_words,
             ports: self.ports,
             thresholds,
