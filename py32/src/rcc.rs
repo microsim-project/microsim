@@ -15,7 +15,9 @@
 // TODO: check that on hardware.
 //!
 //! The PY32F002B-C's (PY32F002B-C Reference Manual V1.0 chapter 8) differs from
-//! that in its HSI, which also runs at 4, 8 and 48 MHz.
+//! that in its HSI, which also runs at 4, 8 and 48 MHz. The PY32L020's
+//! (PY32L020 Reference Manual V1.3 chapter 8) is the same with an HSI of 24 and
+//! 48 MHz.
 //!
 //! The PY32F040's (PY32F040 Reference Manual V0.2 chapter 8) has a PLL that
 //! also triples its input, start-up counts for the HSE and the drive of its
@@ -379,6 +381,12 @@ pub const F002B_C_FACTORY: [(u32, u32); 5] = [
     (0x1FFF_0144, LSI_TRIM_RESET >> 16),
 ];
 
+/// The same on the PY32L020: the trims of the HSI at 24 and 48 MHz and that of
+/// the LSI. PY32L020 Reference Manual V1.3 table 4-5 and section 8.6.2.
+// Table 4-5 has the word at 0x1FFF_0144 as reserved here too.
+pub const L020_FACTORY: [(u32, u32); 3] =
+    [F002B_C_FACTORY[2], F002B_C_FACTORY[3], F002B_C_FACTORY[4]];
+
 /// The factory configuration that RCC uses on the PY32F040.
 ///
 /// It is the trims of the HSI at 4, 8, 16, 22.12 and 24 MHz, with their HSI_FS,
@@ -689,6 +697,13 @@ const F002B_C: Traits = Traits {
     ],
     lsi_word: Some(F002B_C_FACTORY[4].0),
     ..F002B
+};
+
+/// The PY32L020: PY32L020 Reference Manual V1.3 section 8.6.2 reserves HSI_FS
+/// at 000 and 001.
+const L020: Traits = Traits {
+    hsi_words: [None, None, None, None, Some(L020_FACTORY[0].0), Some(L020_FACTORY[1].0)],
+    ..F002B_C
 };
 
 /// The PY32F040: PY32F040 Reference Manual V0.2 sections 8.5.1 to 8.5.19.
@@ -1013,6 +1028,11 @@ pub fn f002b_add(description: &PeripheralDescription, chip: &Description, cx: &m
 /// Add the PY32F002B-C's RCC.
 pub fn f002b_c_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(F002B_C, description, chip, cx);
+}
+
+/// Add the PY32L020's RCC.
+pub fn l020_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(L020, description, chip, cx);
 }
 
 fn add_with(

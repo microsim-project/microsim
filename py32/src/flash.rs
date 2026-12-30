@@ -123,6 +123,11 @@
 // TODO: check on hardware how firmware fills a Load Flash then: another
 // BOOT_SIZE erases all of the flash.
 //!
+//! # The PY32L020
+//!
+//! It is as the PY32F002B-C, but has the factory's timing for 24 and 48 MHz
+//! alone (PY32L020 Reference Manual V1.3 section 4.2.3.6).
+//!
 //! # The PY32F040
 //!
 //! It has pages of 256 bytes, sectors of 8 KB, steps of 4 KB of the SDK area
@@ -572,6 +577,12 @@ const F002B_C: Traits = Traits {
     ..F002B
 };
 
+/// PY32L020 Reference Manual V1.3 table 4-5.
+const L020: Traits = Traits {
+    factory: [None, None, None, None, Some(L020_FACTORY[0].0), Some(L020_FACTORY[5].0)],
+    ..F002B_C
+};
+
 /// What the registers of [`TIMING`] hold for an HSI of 24 MHz.
 ///
 /// No document gives typical values. Puya's SVD resets FLASH_TS0 to FLASH_TS3
@@ -654,6 +665,18 @@ pub const F002B_C_FACTORY: [(u32, u32); 20] = {
         let (first, hsi) = F002B_C_EPPARA[index / 5];
         let timing = timing_at(HSI[hsi], F002B_TIMING);
         words[index] = (first + 4 * (index % 5) as u32, factory_word(timing, 9, index % 5));
+        index += 1;
+    }
+    words
+};
+
+/// The PY32L020's, which are the last ten of those: PY32L020 Reference Manual
+/// V1.3 sections 4.5.2 to 4.5.6.
+pub const L020_FACTORY: [(u32, u32); 10] = {
+    let mut words = [(0, 0); 10];
+    let mut index = 0;
+    while index < words.len() {
+        words[index] = F002B_C_FACTORY[index + 10];
         index += 1;
     }
     words
@@ -866,6 +889,11 @@ pub(crate) fn f002b_c_add(
     cx: &mut Context,
 ) {
     add_with_boot(F002B_C, description, chip, cx);
+}
+
+/// Add the PY32L020's, the same way.
+pub(crate) fn l020_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with_boot(L020, description, chip, cx);
 }
 
 /// Add one that has FLASH_BTCR.

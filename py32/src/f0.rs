@@ -10,7 +10,8 @@
 //! PY32F07X Reference Manual V0.2, the PY32F071 Datasheet V0.8 and the
 //! PY32F072 Datasheet V1.3, the PY32F07X-E Reference Manual V0.2, the
 //! PY32F071-E Datasheet V1.4 and the PY32F072-E Datasheet V1.2, the PY32F031
-//! Reference Manual V0.6 and the PY32F031 Datasheet V1.1.
+//! Reference Manual V0.6 and the PY32F031 Datasheet V1.1, the PY32L020
+//! Reference Manual V1.3 and the PY32L020 Datasheet V2.0.
 
 use microsim_desc::Chip;
 use microsim_stm32::clocks::FlashLimits;
@@ -143,6 +144,12 @@ pub const F002B_C_FAMILY: Family = Family {
     ..F002B_FAMILY
 };
 
+/// The PY32L020's family. PY32L020 Reference Manual V1.3 has the PY32F002B-C's
+/// option bytes in its sections 4.8.6 and 4.8.8, and gives the limit of 24 MHz
+/// for LATENCY 0 in its section 4.8.1. fHCLK is 48 MHz at most: PY32L020
+/// Datasheet V2.0 table 5-4.
+pub const L020_FAMILY: Family = Family { factory: &L020_FACTORY, ..F002B_C_FAMILY };
+
 /// The PY32F040's family, and that of the PY32F071 and PY32F072. PY32F07X
 /// Reference Manual V0.2 has the same in its sections 4.2.1, 4.7.1 and 4.7.6.
 pub const F040_FAMILY: Family = Family {
@@ -222,6 +229,22 @@ const F002B_C_FACTORY: [(u32, u32); 31] = {
             0..5 => rcc::F002B_C_FACTORY[index],
             5..25 => flash::F002B_C_FACTORY[index - 5],
             _ => adc::F002B_C_FACTORY[index - 25],
+        };
+        index += 1;
+    }
+    words
+};
+
+/// The same of the PY32L020: [`rcc::L020_FACTORY`], [`flash::L020_FACTORY`] and
+/// [`adc::F002B_C_FACTORY`].
+const L020_FACTORY: [(u32, u32); 19] = {
+    let mut words = [(0, 0); 19];
+    let mut index = 0;
+    while index < words.len() {
+        words[index] = match index {
+            0..3 => rcc::L020_FACTORY[index],
+            3..13 => flash::L020_FACTORY[index - 3],
+            _ => adc::F002B_C_FACTORY[index - 13],
         };
         index += 1;
     }
@@ -340,7 +363,7 @@ fn model(kind: &str) -> Option<Model> {
         "usart_f002a" => (f002a::usart_add, usart::REGISTERS, usart::SIGNALS),
         "usart_f002b" => (f002b::usart_add, usart::REGISTERS, usart::SIGNALS),
         "wwdg" => (wwdg::add, microsim_stm32::wwdg::REGISTERS, &[]),
-        _ => f040_model(kind).or_else(|| f031_model(kind))?,
+        _ => f040_model(kind).or_else(|| f031_model(kind)).or_else(|| l020_model(kind))?,
     };
     Some(Model { add, registers, signals, optional: &[], unraised: &[] })
 }
@@ -428,6 +451,17 @@ fn f031_model(kind: &str) -> Option<Parts> {
     })
 }
 
+/// The same for the kinds that only the PY32L020 has.
+fn l020_model(kind: &str) -> Option<Parts> {
+    Some(match kind {
+        "adc_l020" => (f002b_c::l020_adc_add, adc::REGISTERS, &[]),
+        "flash_l020" => (f002b_c::l020_flash_add, flash::F002B_REGISTERS, &[]),
+        "pwr_l020" => (f002b_c::l020_pwr_add, pwr::F002B_C_REGISTERS, &[]),
+        "rcc_l020" => (rcc::l020_add, rcc::F003_REGISTERS, rcc::SIGNALS),
+        _ => return None,
+    })
+}
+
 /// What NRST_MODE makes of PF2, or of the PY32F002B's PC0. Reference manual
 /// V1.6 section 4.8.6: "0: Reset input only, 1: GPIO function".
 pub(crate) fn nrst_mode(value: u32) -> Result<NrstMode, String> {
@@ -441,7 +475,8 @@ const FILE: &str = include_str!("../chips/f0/family.toml");
 ///
 /// Those of the other chips that differ from the PY32F030's in bits alone have
 /// the same files, and so have those of the PY32F002B-C that differ from the
-/// PY32F002B's in them.
+/// PY32F002B's in them, and those of the PY32L020 that differ from the
+/// PY32F002B-C's.
 const KINDS: &[(&str, &str)] = &[
     ("adc", include_str!("../chips/f0/adc.toml")),
     ("adc_f002a", include_str!("../chips/f0/adc.toml")),
@@ -450,6 +485,7 @@ const KINDS: &[(&str, &str)] = &[
     ("adc_f031", include_str!("../chips/f0/adc_f031.toml")),
     ("adc_f040", include_str!("../chips/f0/adc_f040.toml")),
     ("adc_f040_e", include_str!("../chips/f0/adc_f040.toml")),
+    ("adc_l020", include_str!("../chips/f0/adc.toml")),
     ("can", include_str!("../chips/f0/can.toml")),
     ("can_f07x_e", include_str!("../chips/f0/can.toml")),
     ("comp", include_str!("../chips/f0/comp.toml")),
@@ -488,6 +524,7 @@ const KINDS: &[(&str, &str)] = &[
     ("flash_f031", include_str!("../chips/f0/flash_f031.toml")),
     ("flash_f040", include_str!("../chips/f0/flash_f040.toml")),
     ("flash_f040_e", include_str!("../chips/f0/flash_f040_e.toml")),
+    ("flash_l020", include_str!("../chips/f0/flash_f002b.toml")),
     ("gpio", include_str!("../chips/f0/gpio.toml")),
     ("gpio_f002b", include_str!("../chips/f0/gpio.toml")),
     ("gpio_f031", include_str!("../chips/f0/gpio.toml")),
@@ -518,6 +555,7 @@ const KINDS: &[(&str, &str)] = &[
     ("pwr_f002b_c", include_str!("../chips/f0/pwr_f002b_c.toml")),
     ("pwr_f031", include_str!("../chips/f0/pwr_f031.toml")),
     ("pwr_f040", include_str!("../chips/f0/pwr_f040.toml")),
+    ("pwr_l020", include_str!("../chips/f0/pwr_f002b_c.toml")),
     ("rcc", include_str!("../chips/f0/rcc.toml")),
     ("rcc_f002a", include_str!("../chips/f0/rcc_f002a.toml")),
     ("rcc_f002b", include_str!("../chips/f0/rcc_f002b.toml")),
@@ -526,6 +564,7 @@ const KINDS: &[(&str, &str)] = &[
     ("rcc_f031", include_str!("../chips/f0/rcc_f031.toml")),
     ("rcc_f040", include_str!("../chips/f0/rcc_f040.toml")),
     ("rcc_f040_e", include_str!("../chips/f0/rcc_f040.toml")),
+    ("rcc_l020", include_str!("../chips/f0/rcc_f002b_c.toml")),
     ("rtc", include_str!("../chips/f0/rtc.toml")),
     ("spi", include_str!("../chips/f0/spi.toml")),
     ("spi_f002a", include_str!("../chips/f0/spi.toml")),
@@ -635,4 +674,9 @@ pub fn py32f071_e() -> Result<Chip, Error> {
 /// The PY32F072-E, as its description files give it.
 pub fn py32f072_e() -> Result<Chip, Error> {
     Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32f072_e.toml"))?)
+}
+
+/// The PY32L020, as its description files give it.
+pub fn py32l020() -> Result<Chip, Error> {
+    Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32l020.toml"))?)
 }

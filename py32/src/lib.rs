@@ -24,7 +24,8 @@
 //!
 //! [`py32f002b`] has the PY32F002B's, which is another die, and
 //! [`py32f002b_c`] those of its wafer version C, which has a faster clock and
-//! other bits in some of its peripherals.
+//! other bits in some of its peripherals. [`py32l020`] has the PY32L020's,
+//! which differs from that one in its clocks, its ADC and its packages.
 //!
 //! [`py32f031`] has the PY32F031's, of the PY32F030's size but with the clocks
 //! of the PY32F040, and a unit for sines, arctangents and square roots. Every
@@ -58,7 +59,8 @@
 //! V0.2, the PY32F071 Datasheet V0.8, the PY32F072 Datasheet V1.3, the
 //! PY32F07X-E Reference Manual V0.2, the PY32F071-E Datasheet V1.4 and the
 //! PY32F072-E Datasheet V1.2, the PY32F031 Reference Manual V0.6 and the
-//! PY32F031 Datasheet V1.1.
+//! PY32F031 Datasheet V1.1, the PY32L020 Reference Manual V1.3 and the PY32L020
+//! Datasheet V2.0.
 //! The models cite the PY32F030's where they do not name another.
 
 use microsim_desc::Chip;
@@ -102,6 +104,7 @@ pub mod py32f071;
 pub mod py32f071_e;
 pub mod py32f072;
 pub mod py32f072_e;
+pub mod py32l020;
 mod rcc;
 mod rtc;
 mod spi;
@@ -130,4 +133,5 @@ pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[
     f0::py32f071_e,
     f0::py32f072,
     f0::py32f072_e,
+    f0::py32l020,
 ];

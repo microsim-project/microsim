@@ -178,6 +178,11 @@
 //! - The words of the factory have the temperature sensor's too: see
 //!   [`calibration_f002b_c`].
 //!
+//! The PY32L020's ADC ([`l020_add`]) is the PY32F002B-C's without the third of
+//! VCC (PY32L020 Reference Manual V1.3 section 13.4.8). Its datasheet gives no
+//! range of its own for the clock on VREFBUF (PY32L020 Datasheet V2.0 table
+//! 5-23).
+//!
 //! Signals named `<name>_VREFEN` and `<name>_VREFBUF_SEL0` and `1` have those
 //! bits for the comparators, as `<name>_TSEN` has TSEN on every chip.
 //!
@@ -542,6 +547,10 @@ const F002B_C: Traits = Traits {
     ..F002B
 };
 
+/// PY32L020 Reference Manual V1.3 section 13.4.8 and PY32L020 Datasheet V2.0
+/// table 5-23.
+const L020: Traits = Traits { supply: None, on_vrefbuf: None, ..F002B_C };
+
 /// PY32F031 Reference Manual V0.6 sections 14.3.6 and 14.11, and PY32F031
 /// Datasheet V1.1 table 5-26. The latter gives a calibration 70 to 119 cycles.
 const F031: Traits = Traits {
@@ -660,6 +669,10 @@ fn references(voltages: &Voltages) -> [(u32, u32); 4] {
 ///
 /// Sections 4.3 and 13.3.22 of the PY32F002B-C Reference Manual V1.0 have
 /// TS_CAL1, at 30 °C, and TS_CAL2, at 85 °C or on the x7 parts at 105 °C.
+///
+/// The PY32L020's are the same. PY32L020 Reference Manual V1.3 table 4-5 has
+/// the two words of VREFBUF at 2.048 V and 2.5 V as reserved, but its section
+/// 13.4.3 and the notes under table 5-29 of its Datasheet V2.0 have them.
 // TODO: check on hardware at which VCC they are measured. No document says. The
 // model takes 3.3 V, as on the PY32F030.
 pub fn calibration_f002b_c(chip: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
@@ -736,6 +749,11 @@ pub fn f002b_add(description: &PeripheralDescription, chip: &Description, cx: &m
 /// `<name>_VREFBUF_SEL0`, `<name>_VREFBUF_SEL1` and `<name>_VREFEN`.
 pub fn f002b_c_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(&F002B_C, description, chip, cx);
+}
+
+/// Add the PY32L020's ADC, with the same signals.
+pub fn l020_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&L020, description, chip, cx);
 }
 
 /// Add the PY32F031's ADC, with the signals of [`f002b_c_add`].

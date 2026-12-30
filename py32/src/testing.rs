@@ -45,8 +45,8 @@ pub(crate) fn crystal_add(
     oscillator::crystal_add(&mut y1, pins, crystal, Capacitance::from_pf(10));
 }
 
-/// Goes into Stop mode, and drives PA5 high once it is awake: for the PY32F002B
-/// and the PY32F002B-C.
+/// Goes into Stop mode, and drives PA5 high once it is awake: for the
+/// PY32F002B, the PY32F002B-C and the PY32L020.
 pub(crate) const STOP: &[u8] = thumb_asm!(
     "
         .word 0x20000400, main

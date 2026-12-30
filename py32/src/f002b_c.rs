@@ -4,6 +4,9 @@
 //! It is the wafer version C of that chip, with manuals of its own. A kind of
 //! peripheral that does not differ is the PY32F002B's (see [`crate::f002b`]).
 //! Where one has something else, the peripheral's own module has that.
+//!
+//! The PY32L020 has these peripherals too, but for the four whose functions
+//! start with `l020` here and for its RCC: PY32L020 Reference Manual V1.3.
 
 use microsim_stm32::lacking::{self, Lack};
 use microsim_stm32::{Context, PeripheralDescription};
@@ -18,6 +21,12 @@ pub fn adc_add(description: &PeripheralDescription, chip: &Description, cx: &mut
     lacking::add(description, ADC_LACKS, cx);
 }
 
+/// Add the PY32L020's ADC, without the same bits of ADC_CFGR1.
+pub fn l020_adc_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    adc::l020_add(description, chip, cx);
+    lacking::add(description, ADC_LACKS, cx);
+}
+
 /// Add DBG, whose DBG_IDCODE is known.
 pub fn dbg_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     dbg::f002b_c_add(description, cx);
@@ -29,9 +38,21 @@ pub fn flash_add(description: &PeripheralDescription, chip: &Description, cx: &m
     boot_add(chip, cx);
 }
 
+/// Add the PY32L020's flash memory interface, the same way.
+pub fn l020_flash_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    flash::l020_add(description, chip, cx);
+    boot_add(chip, cx);
+}
+
 /// Add PWR. Section 6.6 has no PWR_CR2 and PWR_SR either.
 pub fn pwr_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     pwr::f002b_c_add(description, cx);
+    lacking::add(description, PWR_LACKS, cx);
+}
+
+/// Add the PY32L020's PWR, without the same registers.
+pub fn l020_pwr_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    pwr::l020_add(description, cx);
     lacking::add(description, PWR_LACKS, cx);
 }
 

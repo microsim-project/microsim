@@ -42,6 +42,9 @@ What changes for users of `microsim-py32`.
   them is a CORDIC unit for sines, arctangents and square roots, which the other
   chips lack. The documentation of the models says what differs from the other
   chips.
+- Adds the PY32L020, in `py32l020`, with the models of the PY32F002B-C. Its HSI
+  runs at 24 and 48 MHz alone, and its ADC has no channel for VCC. Deep_stop
+  mode is a fault.
 - PY32F07x: COMP3 holds its output while RCC has its clock off, with a finding.
   It was a fault.
 - `blueprint` takes the parts of the PY32F071 and the PY32F072, so that

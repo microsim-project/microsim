@@ -31,6 +31,8 @@
 //! The PY32F002B's PWR has no MRRDY_TIME, VOS and DBP, and no voltage detector
 //! (PY32F002B Reference Manual V1.0 section 6.6). The PY32F002B-C's lacks
 //! BIAS_CR and BIAS_CR_SEL too (PY32F002B-C Reference Manual V1.0 section 6.6).
+//! The PY32L020's is that one with SRAM_RETV_DLP and a regulator for Deep_stop
+//! mode, which has no model (PY32L020 Reference Manual V1.3 section 6.6.1).
 //! The PY32F040's lacks BIAS_CR, MRRDY_TIME and SRAM_RETV, and has two bits of
 //! VOS (PY32F040 Reference Manual V0.2 section 6.6). The PY32F031's has none of
 //! these and no HSION_CTRL, and the chip sets SRAM_RETV_CTRL and clears LPR as
@@ -229,6 +231,18 @@ const F002B_C: Traits = Traits {
 };
 const F002B_C_CR1_RESET: u32 = 0x0002_0000;
 
+/// PY32L020 Reference Manual V1.3 section 6.6.1: SRAM_RETV_DLP is there too,
+/// and FLS_SLPTIME is for code in the SRAM at 01 too. PY32L020 Datasheet V2.0
+/// table 5-11 has the PY32F002B-C's times.
+// The table of the register has SRAM_RETV_DLP at 1 after reset, and the
+// register's reset value at 0. TODO: check on hardware.
+const L020: Traits = Traits {
+    bits: FLS_SLPTIME | LPR | HSION_CTRL | SRAM_RETV_DLP | 1 << 17,
+    without_flash: 0b01,
+    ..F002B_C
+};
+const SRAM_RETV_DLP: u32 = 1 << 18;
+
 /// Section 6.6.2.
 const CR2_RESET: u32 = 0x0000_0500;
 
@@ -288,7 +302,8 @@ pub fn freezes(kind: &str) -> bool {
 
 /// `kind` without the name of the chip whose variant it is.
 fn common_kind(kind: &str) -> &str {
-    let suffixes = ["_f002a", "_f002b", "_f002b_c", "_f031", "_f040", "_f040_e", "_f07x_e"];
+    let suffixes =
+        ["_f002a", "_f002b", "_f002b_c", "_f031", "_f040", "_f040_e", "_f07x_e", "_l020"];
     suffixes.iter().find_map(|suffix| kind.strip_suffix(suffix)).unwrap_or(kind)
 }
 
@@ -331,6 +346,11 @@ pub(crate) fn f002b_add(description: &PeripheralDescription, cx: &mut Context) {
 /// away.
 pub(crate) fn f002b_c_add(description: &PeripheralDescription, cx: &mut Context) {
     add_with(F002B_C, description, cx);
+}
+
+/// Add the PY32L020's PWR, with the registers that [`crate::f002b`] takes away.
+pub(crate) fn l020_add(description: &PeripheralDescription, cx: &mut Context) {
+    add_with(L020, description, cx);
 }
 
 fn add_with(traits: Traits, description: &PeripheralDescription, cx: &mut Context) {
