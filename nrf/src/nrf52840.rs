@@ -9,11 +9,11 @@
 //! RAM, which the chip has at two addresses (section 4.2). The RAM reads as
 //! zero after power-on.
 //!
-//! Of the peripherals, only the FPU's interrupt has a model. The others are on
-//! the bus without one: touching a register stops the run with a fault that
-//! names it. That includes the UICR and the FICR, so that firmware that brings
-//! contents for the UICR does not load. The external flash that the QSPI maps
-//! at 0x1200_0000 is not there at all.
+//! Of the peripherals, the EGUs and the FPU's interrupt have a model. The
+//! others are on the bus without one: touching a register stops the run with a
+//! fault that names it. That includes the UICR and the FICR, so that firmware
+//! that brings contents for the UICR does not load. The external flash that the
+//! QSPI maps at 0x1200_0000 is not there at all.
 //!
 //! The pins of the ports P0 and P1 are inputs with the input buffer
 //! disconnected and no pull, as they are after reset (section 6.9.2), so
@@ -32,11 +32,14 @@ use std::sync::OnceLock;
 use microsim_arm::mcu::{Builder, Describe};
 use microsim_arm::v7m;
 use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
+use microsim_core::peripheral::task::Async;
 use microsim_core::sim;
 pub use microsim_core::sim::Stop;
 use microsim_desc::{Chip, Core, Error, Package, Part};
 
+use crate::egu::Egu;
 use crate::fpu::Fpu;
+use crate::interface::Block;
 use crate::unmodelled::{Unmodelled, groups};
 
 /// An nRF52840 in a simulation.
@@ -207,16 +210,22 @@ impl Config {
         for group in groups(&chip.peripherals) {
             let (name, registers) = (group.name(), group.registers());
             let (first, last) = (group.first, group.last);
-            if let [peripheral] = group.peripherals[..]
-                && peripheral.kind == "fpu"
-            {
-                let irq = peripheral.interrupts.first().map(|interrupt| interrupt.number);
-                let irq = irq.ok_or_else(|| refused("its FPU has no interrupt".into()))?;
-                let id = builder.peripheral(&name, first, last, Fpu::new(registers, irq));
-                builder.hears_fp_flags(id);
-                continue;
+            match group.kinds()[..] {
+                ["fpu"] => {
+                    let irq =
+                        group.irq().ok_or_else(|| refused("its FPU has no interrupt".into()))?;
+                    let id = builder.peripheral(&name, first, last, Fpu::new(registers, irq));
+                    builder.hears_fp_flags(id);
+                }
+                // The SWI that shares its ID is only the interrupt.
+                ["egu"] | ["egu", "swi"] => {
+                    let egu = Async::new(Block::new(&group, Egu), |_| async {});
+                    builder.peripheral(&name, first, last, egu);
+                }
+                _ => {
+                    builder.peripheral(&name, first, last, Unmodelled(registers));
+                }
             }
-            builder.peripheral(&name, first, last, Unmodelled(registers));
         }
         // The pads of the ports that the package has, on the board's nets.
         let mut board = wiring.pads;

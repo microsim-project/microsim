@@ -3,7 +3,9 @@
 //! So far this is the nRF52840, in [`nrf52840`].
 
 pub mod blueprint;
+mod egu;
 mod fpu;
+mod interface;
 pub mod nrf52840;
 mod unmodelled;
 

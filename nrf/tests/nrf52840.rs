@@ -2,30 +2,12 @@
 //! 4413_417 v1.11.
 
 use microsim_asm::thumb_asm;
-use microsim_core::Fault;
 use microsim_core::chip::BuildError;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::Time;
 use microsim_core::sim::net::Level;
-use microsim_loader::{EM_ARM, elf_parse};
 use microsim_nrf::nrf52840::{Config, Standalone, Stop, device};
 
-fn chip() -> Standalone {
-    Standalone::new(Config::new(device()).part("nRF52840-QIAA-F")).unwrap()
-}
-
-/// The chip after it ran `program` for 20 µs.
-fn run(program: &[u8]) -> (Standalone, Result<Stop, Fault>) {
-    let mut mcu = chip();
-    mcu.load(&elf_parse(program, EM_ARM).unwrap()).unwrap();
-    let stop = mcu.advance_to(Time::from_us(20));
-    (mcu, stop)
-}
-
-/// The word at `addr` in the RAM.
-fn word(mcu: &Standalone, addr: u32) -> u32 {
-    mcu.mem.peek(addr, Size::Word).unwrap()
-}
+use crate::chip::{chip, run, word};
 
 /// Section 4.2: "The same physical RAM is mapped to both the Data RAM region
 /// and the Code RAM region." Figures 2 and 3 have them at 0x2000_0000 and

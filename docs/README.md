@@ -187,7 +187,7 @@ The chips that are currently implemented are:
   of their peripherals, which the crate's documentation lists.
 - The Raspberry Pi [RP2040][rp2040], in the `microsim-rp` crate.
 - The Nordic [nRF52840][nrf52840], in the `microsim-nrf` crate, with its core and
-  memories, and of the peripherals only the FPU's interrupt.
+  memories, and of the peripherals the EGUs and the FPU's interrupt.
 - A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
   [W65C51Ns][w65c51n], in the `microsim-wdc` crate.
 

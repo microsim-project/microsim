@@ -1,0 +1,329 @@
+//! What every peripheral of an nRF52 has in common: tasks, events, shortcuts
+//! and interrupts.
+//!
+//! 4413_417 v1.11 section 6.1. A task starts something in a peripheral, and an
+//! event says that something has happened. Each has a register: writing 1 to a
+//! task's triggers it, and an event's reads as 1 from when it was generated
+//! until firmware writes 0 to it. Shortcuts connect events with tasks of the
+//! same peripheral. An event whose bit in INTEN is set requests the
+//! peripheral's interrupt for as long as its register reads as 1.
+//!
+//! [`Block`] has all that, and a [`Model`] is what the peripheral does of its
+//! own.
+//!
+//! # Timing
+//!
+//! A shortcut triggers its task at the cycle of the event. An event requests
+//! its interrupt from the next cycle.
+//!
+//! An event that is cleared, or an interrupt that is disabled, stops requesting
+//! from the next cycle too. On the chip that "can take up to four CPU clock
+//! cycles to take effect" (section 6.1.8), so that a handler that clears its
+//! event last may run twice. That does not happen here.
+// TODO: measure on hardware how many cycles it takes.
+//!
+//! # What is a fault
+//!
+//! What the document does not define: writing anything but 1 to a task or but 0
+//! to an event, reading a task, setting a reserved bit of SHORTS or INTEN, and
+//! an access of fewer than 32 bits.
+
+use std::collections::VecDeque;
+
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::task::Registers as Behaviour;
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
+
+use crate::unmodelled::{Group, Registers};
+
+/// The signal that triggers a task, the one whose register is at the address in
+/// the first word of its data.
+pub(crate) const TASK: u32 = 1;
+
+const EVENTS: u32 = 0x100;
+const SHORTS: u32 = 0x200;
+const INTEN: u32 = 0x300;
+const INTENSET: u32 = 0x304;
+const INTENCLR: u32 = 0x308;
+
+/// Why a model refuses an access or a task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// The register has no model, or there is none at the offset.
+    NoModel,
+    /// The document leaves what is asked of the peripheral undefined.
+    Undefined(&'static str),
+}
+
+/// A shortcut: its bit in SHORTS, and the offsets of the registers of its event
+/// and its task.
+pub(crate) type Short = (u32, u32, u32);
+
+/// What a peripheral does of its own.
+///
+/// It names registers by their offsets from the peripheral's base, tasks and
+/// events too. It only sees the registers that are not the interface's.
+pub(crate) trait Model: Clone + Send + 'static {
+    const SHORTS: &'static [Short] = &[];
+
+    /// Do the task whose register is at `task`, one that the description has.
+    fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused>;
+
+    fn read(&mut self, offset: u32, io: &mut Io) -> Result<u32, Refused> {
+        let _ = (offset, io);
+        Err(Refused::NoModel)
+    }
+
+    fn write(&mut self, offset: u32, value: u32, io: &mut Io) -> Result<(), Refused> {
+        let _ = (offset, value, io);
+        Err(Refused::NoModel)
+    }
+
+    /// Return to the state after a reset by `cause`. `initial` is the model as
+    /// it was built.
+    fn reset(&mut self, initial: &Self, cause: Reset, bus: &mut BusCx) {
+        let _ = (cause, bus);
+        self.clone_from(initial);
+    }
+}
+
+/// The registers of the interface.
+#[derive(Clone)]
+struct Interface {
+    /// The registers of the block, for their names and for which there are.
+    registers: Registers,
+    /// The number of the interrupt, if it has one.
+    irq: Option<u32>,
+    /// The events that there are: bit n is the one with the nth register.
+    events: u32,
+    /// The bits that SHORTS has.
+    shortcuts: u32,
+    /// The events that were generated and not cleared since.
+    generated: u32,
+    /// INTEN: "Each event implemented in the peripheral is associated with a
+    /// specific bit position", which is that of the event in `events`.
+    enabled: u32,
+    shorts: u32,
+    /// The tasks that shortcuts triggered and that are still to be done.
+    triggered: VecDeque<u32>,
+    requests: Requests,
+}
+
+/// Whether the interrupt is requested, which changes from the edge after the
+/// one of its cause.
+#[derive(Clone, Copy, Default)]
+struct Requests {
+    /// The edge of the latest change.
+    since: u64,
+    /// Whether it is requested up to that edge, and after it.
+    before: bool,
+    after: bool,
+}
+
+impl Requests {
+    fn at(self, cycle: u64) -> bool {
+        if cycle <= self.since { self.before } else { self.after }
+    }
+
+    fn set(&mut self, cycle: u64, requested: bool) {
+        if requested == self.after {
+            return;
+        }
+        if cycle != self.since {
+            (self.before, self.since) = (self.after, cycle);
+        }
+        self.after = requested;
+    }
+}
+
+/// What a model reaches besides its own registers: the interface.
+pub(crate) struct Io<'a> {
+    interface: &'a mut Interface,
+    shorts: &'static [Short],
+}
+
+impl Io<'_> {
+    /// Generate the event whose register is at `event`, at the cycle being
+    /// processed. The tasks that shortcuts connect it with are done once the
+    /// model returns.
+    pub fn event(&mut self, event: u32) {
+        let bit = 1 << ((event - EVENTS) / 4);
+        assert!(self.interface.events & bit != 0, "the description has the event at {event:#x}");
+        self.interface.generated |= bit;
+        for &(short, from, task) in self.shorts {
+            if from == event && self.interface.shorts & 1 << short != 0 {
+                self.interface.triggered.push_back(task);
+            }
+        }
+    }
+}
+
+/// A peripheral on the bus, or the peripherals that share a base address: the
+/// common interface, and its model.
+#[derive(Clone)]
+pub(crate) struct Block<M> {
+    interface: Interface,
+    pub model: M,
+}
+
+impl<M: Model> Block<M> {
+    /// The peripherals of `group`, with `model`. The tasks and events are those
+    /// that the description has.
+    pub fn new(group: &Group, model: M) -> Block<M> {
+        let registers = group.registers();
+        let events = (0..32).filter(|n| registers.name(EVENTS + 4 * n).is_some());
+        let events = events.fold(0, |bits, n| bits | 1 << n);
+        let shortcuts = M::SHORTS.iter().fold(0, |bits, &(short, ..)| bits | 1 << short);
+        let interface = Interface {
+            irq: group.irq(),
+            events,
+            registers,
+            shortcuts,
+            generated: 0,
+            enabled: 0,
+            shorts: 0,
+            triggered: VecDeque::new(),
+            requests: Requests::default(),
+        };
+        Block { interface, model }
+    }
+
+    /// Have the model do something, then the tasks that shortcuts triggered
+    /// with it.
+    fn run<T>(
+        &mut self,
+        bus: &mut BusCx,
+        act: impl FnOnce(&mut M, &mut Io) -> Result<T, Refused>,
+    ) -> Result<T, Refused> {
+        let mut io = Io { interface: &mut self.interface, shorts: M::SHORTS };
+        let result = act(&mut self.model, &mut io)?;
+        while let Some(task) = io.interface.triggered.pop_front() {
+            self.model.task(task, &mut io)?;
+        }
+        self.request(bus);
+        Ok(result)
+    }
+
+    /// Request the interrupt, or stop to.
+    fn request(&mut self, bus: &BusCx) {
+        let interface = &mut self.interface;
+        interface.requests.set(bus.cycle, interface.generated & interface.enabled != 0);
+    }
+
+    fn task(&mut self, task: u32, bus: &mut BusCx) -> Result<(), Refused> {
+        self.run(bus, |model, io| model.task(task, io))
+    }
+
+    fn fault(&self, address: u32, refused: Refused) -> PeripheralFault {
+        match refused {
+            Refused::NoModel => self.interface.registers.no_model(address),
+            Refused::Undefined(what) => PeripheralFault::Undefined { what },
+        }
+    }
+
+    /// Read a register of the interface, if the one at `offset` is one.
+    fn interface_read(&self, offset: u32) -> Option<Result<u32, Refused>> {
+        let interface = &self.interface;
+        interface.registers.name(offset)?;
+        Some(Ok(match offset {
+            0..EVENTS => return Some(Err(Refused::Undefined("a read of a task"))),
+            EVENTS..SHORTS => interface.generated >> ((offset - EVENTS) / 4) & 1,
+            SHORTS => interface.shorts,
+            // "reading back the INTENSET or INTENCLR register returns the same
+            // information as in INTEN."
+            INTEN | INTENSET | INTENCLR => interface.enabled,
+            _ => return None,
+        }))
+    }
+
+    /// Write a register of the interface, if the one at `offset` is one.
+    fn interface_write(
+        &mut self,
+        offset: u32,
+        value: u32,
+        bus: &mut BusCx,
+    ) -> Option<Result<(), Refused>> {
+        let interface = &mut self.interface;
+        interface.registers.name(offset)?;
+        let reserved = value & !interface.events != 0;
+        match offset {
+            0..EVENTS if value == 1 => return Some(self.task(offset, bus)),
+            0..EVENTS => return Some(Err(Refused::Undefined("a write of other than 1 to a task"))),
+            // "An event register is only cleared when firmware writes 0 to it."
+            EVENTS..SHORTS if value == 0 => {
+                interface.generated &= !(1 << ((offset - EVENTS) / 4));
+            }
+            EVENTS..SHORTS => {
+                return Some(Err(Refused::Undefined("a write of other than 0 to an event")));
+            }
+            SHORTS if value & !interface.shortcuts != 0 => {
+                return Some(Err(Refused::Undefined("a write of 1 to a reserved bit of SHORTS")));
+            }
+            SHORTS => interface.shorts = value,
+            INTEN | INTENSET if reserved => {
+                return Some(Err(Refused::Undefined("a write of 1 to a reserved bit of INTEN")));
+            }
+            INTEN => interface.enabled = value,
+            INTENSET => interface.enabled |= value,
+            // Section 6.1.2 has firmware write 0xFFFF_FFFF.
+            INTENCLR => interface.enabled &= !value,
+            _ => return None,
+        }
+        self.request(bus);
+        Some(Ok(()))
+    }
+
+    fn check(&self, size: Size) -> Result<(), PeripheralFault> {
+        match size {
+            Size::Word => Ok(()),
+            _ => Err(PeripheralFault::Undefined { what: "an access of fewer than 32 bits" }),
+        }
+    }
+}
+
+impl<M: Model> MemoryMapped for Block<M> {
+    fn read(&mut self, address: u32, size: Size, bus: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.check(size)?;
+        let offset = address - self.interface.registers.base;
+        let read = self
+            .interface_read(offset)
+            .unwrap_or_else(|| self.run(bus, |model, io| model.read(offset, io)));
+        read.map_err(|refused| self.fault(address, refused))
+    }
+
+    fn write(
+        &mut self,
+        address: u32,
+        size: Size,
+        value: u32,
+        bus: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.check(size)?;
+        let offset = address - self.interface.registers.base;
+        let written = self
+            .interface_write(offset, value, bus)
+            .unwrap_or_else(|| self.run(bus, |model, io| model.write(offset, value, io)));
+        written.map_err(|refused| self.fault(address, refused))
+    }
+}
+
+impl<M: Model> Behaviour for Block<M> {
+    fn interrupts(&self, cycle: u64) -> u64 {
+        match self.interface.irq {
+            Some(irq) if self.interface.requests.at(cycle) => 1 << irq,
+            _ => 0,
+        }
+    }
+
+    fn signal(&mut self, signal: Signal, bus: &mut BusCx) -> Result<(), PeripheralFault> {
+        assert_eq!(signal.number, TASK, "a peripheral is told only of tasks");
+        let address = signal.data[0];
+        let task = address - self.interface.registers.base;
+        self.task(task, bus).map_err(|refused| self.fault(address, refused))
+    }
+
+    fn reset(&mut self, initial: &Self, cause: Reset, bus: &mut BusCx) {
+        self.interface.clone_from(&initial.interface);
+        self.model.reset(&initial.model, cause, bus);
+    }
+}
