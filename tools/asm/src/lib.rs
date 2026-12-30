@@ -90,16 +90,16 @@ pub fn avr_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     result.unwrap_or_else(Error::into_compile_error).into()
 }
 
-/// Where [`thumb_asm!`] links a program: the start of flash on the STM32
-/// and on the bare Cortex-M machine.
-const THUMB_BASE: u32 = 0x0800_0000;
+/// Where [`thumb_asm!`] links a program unless it is told: the start of flash
+/// on the STM32 and on the bare Cortex-M machine.
+const THUMB_BASE: &str = "0x8000000";
 
 /// Thumb assembly, assembled by arm-none-eabi-gcc into an ELF file.
 ///
 /// Takes the assembly as a string, after an optional `cpu = "..."` that
-/// names the core, `cortex-m0plus` by default. Gives the ELF file as
-/// `&'static [u8]`, linked at 0x0800_0000 without start files or
-/// libraries.
+/// names the core, `cortex-m0plus` by default, and an optional `base = "..."`,
+/// the address to link it at, `0x8000000` by default. Gives the ELF file as
+/// `&'static [u8]`, linked without start files or libraries.
 ///
 /// The assembly is in the unified syntax and goes through the C
 /// preprocessor. In an operand, `.` is the address of the instruction:
@@ -119,27 +119,30 @@ const THUMB_BASE: u32 = 0x0800_0000;
 #[proc_macro]
 pub fn thumb_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = syn::parse_macro_input!(input as Input);
-    let result = input.options("thumb_asm", &[("cpu", "cortex-m0plus")]).and_then(|options| {
-        let [cpu] = options;
-        let toolchain = Toolchain {
-            name: "thumb_asm",
-            gcc: "arm-none-eabi-gcc",
-            also: &[],
-            flags: vec![
-                format!("-mcpu={cpu}"),
-                "-mthumb".into(),
-                // For the link only. gcc ignores them when it assembles.
-                "-Wl,--fatal-warnings".into(),
-                // Without page alignment, which would pad the file to 4 KiB.
-                "-Wl,--nmagic".into(),
-                format!("-Wl,-Ttext={THUMB_BASE:#x}"),
-                format!("-Wl,-e,{THUMB_BASE:#x}"),
-            ],
-            prelude: ".syntax unified\n.thumb\n",
-            link: Link::Gcc,
-        };
-        expand(&toolchain, &input.source)
-    });
+    let result = input
+        .options("thumb_asm", &[("cpu", "cortex-m0plus"), ("base", THUMB_BASE)])
+        .and_then(|options| {
+            let [cpu, base] = options;
+            let toolchain = Toolchain {
+                name: "thumb_asm",
+                gcc: "arm-none-eabi-gcc",
+                also: &[],
+                flags: vec![
+                    format!("-mcpu={cpu}"),
+                    "-mthumb".into(),
+                    // For the link only. gcc ignores them when it assembles.
+                    "-Wl,--fatal-warnings".into(),
+                    // Without page alignment, which would pad the file to 4
+                    // KiB.
+                    "-Wl,--nmagic".into(),
+                    format!("-Wl,-Ttext={base}"),
+                    format!("-Wl,-e,{base}"),
+                ],
+                prelude: ".syntax unified\n.thumb\n",
+                link: Link::Gcc,
+            };
+            expand(&toolchain, &input.source)
+        });
     result.unwrap_or_else(Error::into_compile_error).into()
 }
 

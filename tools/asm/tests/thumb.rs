@@ -83,3 +83,13 @@ fn the_cpu_option_chooses_the_core() {
     let elf = thumb_asm!(cpu = "cortex-m3", "movw r0, #0x1234");
     assert_eq!(halfwords(elf).len(), 2);
 }
+
+/// The literal is the address of the label, which is that of the program.
+#[test]
+fn the_base_option_chooses_the_address() {
+    let elf = thumb_asm!(base = "0x1000", "start: .word start");
+    let segments = elf_parse(elf, EM_ARM).unwrap();
+    let flash: Vec<&Segment> = segments.iter().filter(|s| !s.data.is_empty()).collect();
+    assert_eq!((flash.len(), flash[0].addr), (1, 0x1000));
+    assert_eq!(flash[0].data, 0x1000u32.to_le_bytes());
+}
