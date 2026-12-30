@@ -386,7 +386,14 @@ fn what_comp1_does_not_have_is_refused() {
     // COMP2_CSR.
     assert!(b.mcu.read(COMP + 4, Size::Word).is_err());
     b.put(APB3ENR, SYSCFGEN);
+    // A register that holds 0 reads as one without the clock too, as ST's HAL
+    // has it.
     let clock = "COMP with its clock disabled in RCC_APB3ENR";
+    assert_eq!(b.mcu.read(COMP, Size::Word), Ok(0));
+    assert_eq!(b.mcu.write(COMP, Size::Word, 0), refusal_of("COMP", clock));
+    b.put(APB3ENR, SYSCFGEN | COMPEN);
+    b.mcu.write(COMP, Size::Word, PB1 | PB2).unwrap();
+    b.put(APB3ENR, SYSCFGEN);
     assert_eq!(b.mcu.read(COMP, Size::Word), refusal_of("COMP", clock));
 }
 

@@ -734,14 +734,16 @@ fn ccmr1_waits_for_the_edges_of_input1() {
     LPTIM1.set(&mut mcu, reg::CR, ENABLE);
     LPTIM1.set(&mut mcu, reg::CCMR1, CC1E);
     pulses(&mut mcu, in1, 2, 100);
-    let what = "writing LPTIM_CCMR1 again within PRESC × 3 kernel clock cycles";
-    LPTIM1.refuses(&mut mcu, reg::CCMR1, 0, what);
-    pulses(&mut mcu, in1, 1, 100);
+    mcu.sim.allow(FindingKind::Busy);
+    LPTIM1.set(&mut mcu, reg::CCMR1, CC1E);
+    assert_eq!(busy(&mcu), 1);
+    pulses(&mut mcu, in1, 3, 100);
     LPTIM1.set(&mut mcu, reg::CCMR1, 0);
     // Enabled again, there is no write to wait for.
     LPTIM1.set(&mut mcu, reg::CR, 0);
     LPTIM1.set(&mut mcu, reg::CR, ENABLE);
     LPTIM1.set(&mut mcu, reg::CCMR1, CC1E);
+    assert_eq!(busy(&mcu), 1);
 }
 
 /// RM0456 rev 7 sections 58.4.4, 58.4.5, 58.4.12 and 58.4.15: the modes that do

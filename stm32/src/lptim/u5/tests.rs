@@ -574,6 +574,11 @@ fn the_registers_take_writes_only_when_they_may() {
     }
 }
 
+/// The findings of new work too soon.
+fn busy(mcu: &Standalone) -> usize {
+    mcu.sim.findings().iter().filter(|finding| finding.kind == FindingKind::Busy).count()
+}
+
 /// RM0456 rev 7 section 58.7.17: another write of LPTIM_CCMR1 only after
 /// "(PRESC × 3) kernel clock cycles", and a channel's polarity only while CCxE
 /// is clear.
@@ -585,10 +590,16 @@ fn ccmr1_takes_a_write_every_three_counter_clocks() {
     LPTIM1.set(&mut mcu, reg::CFGR, 2 << 9);
     LPTIM1.set(&mut mcu, reg::CCMR1, CC1P);
     step(&mut mcu, 11);
-    let what = "writing LPTIM_CCMR1 again within PRESC × 3 kernel clock cycles";
-    LPTIM1.refuses(&mut mcu, reg::CCMR1, CC1E, what);
+    mcu.sim.allow(FindingKind::Busy);
+    // Too soon, which starts the wait over.
+    LPTIM1.set(&mut mcu, reg::CCMR1, CC1E);
+    assert_eq!((LPTIM1.read(&mut mcu, reg::CCMR1), busy(&mcu)), (CC1E, 1));
     step(&mut mcu, 1);
+    LPTIM1.set(&mut mcu, reg::CCMR1, 0);
+    assert_eq!(busy(&mcu), 2);
+    step(&mut mcu, 12);
     LPTIM1.set(&mut mcu, reg::CCMR1, CC1E | CC1P);
+    assert_eq!(busy(&mcu), 2);
     step(&mut mcu, 12);
     let what = "changing a channel in LPTIM_CCMR1 while its CCxE is set";
     LPTIM1.refuses(&mut mcu, reg::CCMR1, CC1E, what);

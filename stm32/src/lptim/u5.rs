@@ -109,11 +109,11 @@ mod inputs;
 use std::collections::BTreeMap;
 
 use inputs::{Input, Passed, Role, Wanted};
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, NetId};
 use microsim_core::sim::{Time, first};
+use microsim_core::{Finding, PeripheralFault};
 
 use super::{
     ARRM, ARROK, CKPOL, CKSEL, CNTSTRT, COUNTMODE, COUNTRST, ENABLE, ENC, EXTTRIG, INTERNAL,
@@ -1424,7 +1424,9 @@ impl Regs {
             _ => u64::MAX,
         };
         if cx.cycle < self.ccmr1_from || edges < self.ccmr1_from_edge {
-            return refused("writing LPTIM_CCMR1 again within PRESC × 3 kernel clock cycles");
+            // ST's `HAL_LPTIM_PWM_Start` sets CC1E right after
+            // `HAL_LPTIM_OC_ConfigChannel` wrote the register.
+            cx.report(Finding::busy(cx.time(), CCMR1_TOO_SOON));
         }
         for shift in [0, 16] {
             let changes = (value ^ self.ccmr1) >> shift & channel & !CC1E;
@@ -1509,6 +1511,8 @@ impl Regs {
 }
 
 /// LPTIM4 has no LPTIM_CCMR1 and no LPTIM_CCR2 (sections 58.7.17 and 58.7.18).
+const CCMR1_TOO_SOON: &str = "LPTIM_CCMR1, written again within PRESC × 3 kernel clock cycles (RM0456 rev 7 section 58.7.17)";
+
 const NO_CHANNELS: &str = "a register of the channels, which LPTIM4 does not have";
 
 impl MemoryMapped for Regs {

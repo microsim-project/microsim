@@ -557,6 +557,11 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        // ST's `HAL_COMP_Init` reads COMP1_CSR before it enables the clock. A 0
+        // comes in any case, as the register holds one.
+        if !self.gate.is_on(cx) && self.csr == 0 && addr == self.base && size == Size::Word {
+            return Ok(0);
+        }
         self.offset(addr, size, cx)?;
         Ok(self.csr | self.value(cx))
     }

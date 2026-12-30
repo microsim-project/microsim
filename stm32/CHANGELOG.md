@@ -190,6 +190,8 @@ What changes for users of `microsim-stm32`.
   power down, from which an access wakes it.
 - STM32U545: an LSI that is asked for again before LSIRDY drops starts as it
   does, which was a fault. ST's examples do so after a backup domain reset.
+- STM32U545: a write to LPTIM_CCMR1 too soon after another is a finding of the
+  kind `Busy`, and was a fault. ST's HAL does that.
 - STM32U545: the system memory has TS_CAL1, TS_CAL2 and VREFINT_CAL.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
