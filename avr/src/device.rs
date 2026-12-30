@@ -810,7 +810,12 @@ fn plan_8_bits(
 ) -> Result<(), Error> {
     let name = &peripheral.name;
     let registers = timer8::registers(asynchronous);
-    let (layout, addresses) = planner.layout(peripheral, name, registers)?;
+    let flags = [
+        (timer8::TOV, "TOV{n}", "TOIE{n}"),
+        (timer8::OCFA, "OCF{n}A", "OCIE{n}A"),
+        (timer8::OCFB, "OCF{n}B", "OCIE{n}B"),
+    ];
+    let (layout, addresses) = planner.timer_layout(peripheral, registers, &flags)?;
     let [compa, compb, ovf] =
         timer8::Vectors::NAMES.map(|vector| planner.vector(peripheral, vector));
     let vectors = timer8::Vectors { compa: compa?, compb: compb?, ovf: ovf? };
@@ -1545,6 +1550,8 @@ struct Planner<'a> {
     packaged: BTreeSet<String>,
     /// Who has claimed each address.
     claimed: BTreeMap<u16, String>,
+    /// Who shares each address that several models have bits of.
+    shared: BTreeMap<u16, Vec<String>>,
     multiply: bool,
     flash_words: u32,
     ram_start: u16,
@@ -1592,6 +1599,7 @@ impl<'a> Planner<'a> {
             part,
             packaged,
             claimed: BTreeMap::new(),
+            shared: BTreeMap::new(),
             multiply,
             flash_words: 0,
             ram_start: 0,
@@ -1704,6 +1712,91 @@ impl<'a> Planner<'a> {
         Ok((Layout::new(pairs), addresses))
     }
 
+    /// Claim the registers of a timer, as [`Planner::layout`] does, where TIFRn
+    /// and TIMSKn may be ones that it shares with others, TIFR and TIMSK.
+    ///
+    /// `flags` has each of its flags, as the model knows it, with its name and
+    /// that of its enable bit. They are where the description's fields of the
+    /// two say. Without fields, which a register of its own can do without,
+    /// they are where the model has them.
+    fn timer_layout(
+        &mut self,
+        peripheral: &desc::Peripheral,
+        registers: &[ModelledRegister],
+        flags: &[(u8, &str, &str)],
+    ) -> Result<(Layout, Vec<u16>), Error> {
+        let name = &peripheral.name[..];
+        let n = peripheral.n.as_deref().unwrap_or_default();
+        let is_shared = |register: &ModelledRegister| {
+            let pattern = register.name.strip_suffix("{n}");
+            pattern.and_then(|name| self.shared_register(name, peripheral))
+        };
+        let (mut own, mut shared) = (Vec::new(), Vec::new());
+        for &register in registers {
+            match is_shared(&register) {
+                Some(found) => shared.push((register, found)),
+                None => own.push(register),
+            }
+        }
+        let mut pairs = self.pairs(peripheral, &own)?;
+        for &(address, _) in &pairs {
+            self.take(address, name)?;
+        }
+        for (register, found) in &shared {
+            reset_check(peripheral, found, register.reset.expect("a timer's registers reset"))?;
+            if !found.checked || found.size != 8 {
+                return unsupported(format!("{} is not checked, or not a byte", found.name));
+            }
+            self.share(found.address as u16, name)?;
+            pairs.push((found.address as u16, register.bytes[0]));
+        }
+        let addresses = pairs.iter().map(|&(address, _)| address).collect();
+        let register = |pattern: &str| -> Result<&desc::Register, Error> {
+            let shared = shared.iter().find(|(register, _)| register.name == pattern);
+            match shared {
+                Some((_, found)) => Ok(found),
+                None => self.register(peripheral, &pattern.replace("{n}", n)),
+            }
+        };
+        let places = |pattern: &str, names: Vec<String>| -> Result<Vec<Option<u8>>, Error> {
+            let fields = &register(pattern)?.fields;
+            let place = |name: &String| {
+                let field = fields.iter().find(|field| field.name == *name);
+                field.map(|field| field.mask() as u8)
+            };
+            Ok(names.iter().map(place).collect())
+        };
+        let numbered = |pattern: &&str| pattern.replace("{n}", n);
+        let raised = places("TIFR{n}", flags.iter().map(|(_, flag, _)| numbered(flag)).collect())?;
+        let enabled =
+            places("TIMSK{n}", flags.iter().map(|(.., enable)| numbered(enable)).collect())?;
+        if raised != enabled {
+            return unsupported(format!("{name}'s flags and their enable bits differ in place"));
+        }
+        let layout = Layout::new(pairs);
+        let placed: Option<Vec<u8>> = raised.iter().copied().collect();
+        match placed {
+            Some(placed) => {
+                let model = flags.iter().map(|&(flag, ..)| flag);
+                Ok((layout.with_flags(placed.into_iter().zip(model)), addresses))
+            }
+            None if raised.iter().all(Option::is_none) && shared.is_empty() => {
+                Ok((layout, addresses))
+            }
+            None => unsupported(format!("the description does not place all of {name}'s flags")),
+        }
+    }
+
+    /// The register `name` that `peripheral` shares with others, if it does.
+    fn shared_register(
+        &self,
+        name: &str,
+        peripheral: &desc::Peripheral,
+    ) -> Option<&'a desc::Register> {
+        let shared = self.chip.shared.iter().find(|shared| shared.register.name == name)?;
+        shared.by.contains(&peripheral.name).then_some(&shared.register)
+    }
+
     /// The pairs of the address on the device and the address the model
     /// knows it by, for every byte of a peripheral's registers that a model
     /// has.
@@ -1751,6 +1844,13 @@ impl<'a> Planner<'a> {
             Some(_) => unsupported(format!("{peripheral_name}.{name} is not checked")),
             None => unsupported(format!("{peripheral_name} has no register {name}")),
         }
+    }
+
+    /// Claim the register at `address`, which others claim too, for `by`.
+    fn share(&mut self, address: u16, by: &str) -> Result<(), Error> {
+        let sharers = self.shared.entry(address).or_default();
+        sharers.push(by.to_owned());
+        if sharers.len() == 1 { self.take(address, by) } else { Ok(()) }
     }
 
     fn take(&mut self, address: u16, by: &str) -> Result<(), Error> {
@@ -1904,10 +2004,24 @@ impl<'a> Planner<'a> {
         self.models.push(Planned { name: name.to_owned(), addresses, model });
     }
 
+    /// Refuse a chip with a register of which some models have their bits, and
+    /// other bits belong to a peripheral without one: nothing would fault an
+    /// access to those.
+    fn shared_check(&self) -> Result<(), Error> {
+        for desc::Shared { register, by } in &self.chip.shared {
+            let Some(sharers) = self.shared.get(&(register.address as u16)) else { continue };
+            if let Some(user) = by.iter().find(|user| !sharers.contains(user)) {
+                return unsupported(format!("no model has {user}'s bits of {}", register.name));
+            }
+        }
+        Ok(())
+    }
+
     fn finish(self) -> Result<Device, Error> {
         if !self.models.iter().any(|planned| matches!(planned.model, Model::System { .. })) {
             return unsupported("there are no system registers: MCUSR, MCUCR and CLKPR");
         }
+        self.shared_check()?;
         let reset_pin = self.pin_signal(None, "RESET")?;
         let cpu = |signal| self.pin_signal(Some("CPU"), signal);
         let Some(xtal) = cpu("XTAL1")?.zip(cpu("XTAL2")?) else {

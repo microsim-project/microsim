@@ -2417,12 +2417,6 @@ fn pin_inputs(
 }
 
 /// Give `id` the data-space addresses `addresses`.
-fn claim(map: &mut AddressMap, addresses: impl IntoIterator<Item = u16>, id: PeripheralId) {
-    for address in addresses {
-        map.claim(u32::from(address), u32::from(address), id);
-    }
-}
-
 /// The models that some instructions reach other than through their registers,
 /// of those the device has.
 #[derive(Default)]
@@ -2444,18 +2438,27 @@ fn models_add(
     fused: Fused,
 ) -> Reached {
     let mut reached = Reached::default();
+    let mut owners: BTreeMap<u16, Vec<PeripheralId>> = BTreeMap::new();
     for planned in &device.models {
         let id = model_add(peripherals, planned, device, wiring, clock, fused);
-        claim(map, planned.addresses.iter().copied(), id);
+        for &address in &planned.addresses {
+            owners.entry(address).or_default().push(id);
+        }
         if let Model::Wdt { .. } = planned.model {
             reached.watchdog = Some(id);
         }
         if let Model::Xmem { external, .. } = planned.model {
-            claim(map, external..=0xFFFF, id);
+            map.claim(external.into(), 0xFFFF, id);
             reached.xmem = Some(id);
         }
         if let Model::Spm { flash, .. } = planned.model {
             reached.spm = Some((id, flash.sections.rww_words()));
+        }
+    }
+    for (address, owners) in owners {
+        match owners[..] {
+            [owner] => map.claim(address.into(), address.into(), owner),
+            _ => map.claim_shared(address.into(), &owners),
         }
     }
     reached
@@ -2868,7 +2871,7 @@ impl Core for Cpu {
         for planned in &device.ports {
             let port = pins.remove(&planned.letter).expect("made above");
             let id = peripherals.push(&planned.name[..], gpio::port(port, planned.pinx));
-            claim(&mut map, planned.pinx..planned.pinx + 3, id);
+            map.claim(planned.pinx.into(), u32::from(planned.pinx) + 2, id);
         }
 
         let from_xtal1 = matches!(selected, Selected::External { .. });

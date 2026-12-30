@@ -468,7 +468,10 @@ impl Timer8 {
         let waiting = Self::busy_bit(reg).and_then(|bit| self.pending[bit]);
         Ok(match reg {
             _ if reg != TCNT0 && waiting.is_some() => waiting.expect("it waits").value,
-            TIFR0 => self.base.tifr_read(cx.cycle),
+            TIFR0 => {
+                self.base.stopped_check(self.base.tifr == 0, cx)?;
+                self.layout.flags_read(self.base.tifr_read(cx.cycle))
+            }
             TCCR0A => self.base.tccra,
             // FOCnA and FOCnB always read as 0 (section 15.9.2).
             TCCR0B => self.tccrb,
@@ -476,7 +479,10 @@ impl Timer8 {
             // In a PWM mode the CPU reads OCRnx's buffer (section 15.5.2).
             OCR0A => self.base.ocr(0) as u8,
             OCR0B => self.base.ocr(1) as u8,
-            TIMSK0 => self.base.timsk,
+            TIMSK0 => {
+                self.base.stopped_check(self.base.timsk == 0, cx)?;
+                self.layout.flags_read(self.base.timsk)
+            }
             ASSR => self.assr | self.busy(),
             _ => unreachable!("not an 8-bit timer register: {addr:#x}"),
         })
@@ -533,10 +539,14 @@ impl Timer8 {
         match reg {
             // Flags are cleared by writing 1 to them (section 15.9.7).
             TIFR0 => {
+                let value = self.layout.flags_written(value);
+                self.base.stopped_check(value & self.base.tifr == 0, cx)?;
                 self.base.tifr &= !(value & self.base.flags);
                 self.unsure &= !value;
             }
             TIMSK0 => {
+                let value = self.layout.flags_written(value);
+                self.base.stopped_check(value & self.base.flags == self.base.timsk, cx)?;
                 if value & self.unsure != 0 {
                     return Err(PeripheralFault::Undefined {
                         what: "enabling an interrupt of Timer/Counter2 after a switch of AS2, \

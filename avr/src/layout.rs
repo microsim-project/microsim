@@ -30,6 +30,9 @@ pub struct Layout {
     /// the register by, for every register. Empty if each register is
     /// where the model has it, as on the ATmega328P.
     pairs: Vec<(u16, u16)>,
+    /// Pairs of the mask of a flag on the device and the one the model knows it
+    /// by, for every flag of a timer. Empty if each is where the model has it.
+    flags: Vec<(u8, u8)>,
 }
 
 impl Layout {
@@ -45,7 +48,41 @@ impl Layout {
         if pairs.iter().all(|(device, model)| device == model) {
             return Layout::default();
         }
-        Layout { pairs }
+        Layout { pairs, flags: Vec::new() }
+    }
+
+    /// The registers of a timer whose flags are at the given pairs of the mask
+    /// on the device and the mask the model knows the flag by, in TIFRn, with
+    /// its enable bit at the same place in TIMSKn.
+    ///
+    /// The device's other bits of the two are of another timer or reserved: the
+    /// model reads them as 0 and ignores what is written to them.
+    #[must_use]
+    pub fn with_flags(mut self, flags: impl IntoIterator<Item = (u8, u8)>) -> Layout {
+        self.flags = flags.into_iter().collect();
+        if self.flags.iter().all(|(device, model)| device == model) {
+            self.flags.clear();
+        }
+        self
+    }
+
+    /// The model's flags `flags` as the device's TIFRn and TIMSKn have them.
+    pub fn flags_read(&self, flags: u8) -> u8 {
+        if self.flags.is_empty() {
+            return flags;
+        }
+        let set = self.flags.iter().filter(|&&(_, model)| flags & model != 0);
+        set.fold(0, |value, (device, _)| value | device)
+    }
+
+    /// The flags that `value`, written to the device's TIFRn or TIMSKn, sets,
+    /// as the model has them.
+    pub fn flags_written(&self, value: u8) -> u8 {
+        if self.flags.is_empty() {
+            return value;
+        }
+        let set = self.flags.iter().filter(|&&(device, _)| value & device != 0);
+        set.fold(0, |flags, (_, model)| flags | model)
     }
 
     /// The address the model knows the register at `addr` by.
@@ -79,5 +116,19 @@ mod tests {
         let layout = Layout::new([(0x84, 0x44), (0x85, 0x45), (0x46, 0x46)]);
         assert_eq!((layout.model(0x84), layout.model(0x85)), (0x44, 0x45));
         assert_eq!(layout.model(0x46), 0x46, "a register that stayed where it was");
+    }
+
+    #[test]
+    fn flags_where_the_model_has_them_need_no_translation() {
+        let layout = Layout::default().with_flags([(1, 1), (2, 2)]);
+        assert_eq!(layout, Layout::default());
+        assert_eq!((layout.flags_read(3), layout.flags_written(0xFF)), (3, 0xFF));
+    }
+
+    #[test]
+    fn moved_flags_are_translated_and_the_bits_of_others_left_out() {
+        let layout = Layout::default().with_flags([(1 << 1, 1 << 0), (1 << 4, 1 << 1)]);
+        assert_eq!([0b00, 0b01, 0b10, 0b11].map(|flags| layout.flags_read(flags)), [0, 2, 16, 18]);
+        assert_eq!([0x02, 0x10, 0xFF, 0xED].map(|value| layout.flags_written(value)), [1, 2, 3, 0]);
     }
 }

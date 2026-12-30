@@ -15,6 +15,7 @@ struct Bench {
     sim: Sim,
     clock: Clock,
     timer: Timer8,
+    shared: Shared,
     t0: DriverId,
     outputs: Vec<NetId>,
     /// What the timer reported.
@@ -52,14 +53,15 @@ fn bench(asynchronous: bool) -> Bench {
     let tn = (!asynchronous).then_some(t0_input);
     let timer = Timer8::placed(layout, vectors, asynchronous, tn, drivers);
     let clock = Clock::new(16_000_000);
-    Bench { sim, clock, timer, t0, outputs, findings: Vec::new() }
+    Bench { sim, clock, timer, shared: Shared::default(), t0, outputs, findings: Vec::new() }
 }
 
 impl Bench {
     /// Act on the timer at `cycle`, and drive the nets as it asks.
     fn at<T>(&mut self, cycle: u64, act: impl FnOnce(&mut Timer8, &mut BusCx) -> T) -> T {
         let mut effects = Vec::new();
-        let mut cx = BusCx::new(cycle, self.sim.nets(), &self.clock, &mut effects);
+        let mut cx = BusCx::new(cycle, self.sim.nets(), &self.clock, &mut effects)
+            .with_shared(&mut self.shared);
         let result = act(&mut self.timer, &mut cx);
         for effect in effects {
             match effect {
@@ -136,6 +138,56 @@ const COM_SET: u8 = 0b11;
 /// TCCR0A with COM0x of unit `x` set to `com`.
 fn com(x: usize, com: u8) -> u8 {
     com << (6 - 2 * x)
+}
+
+/// Timer/Counter0 with its flags where the ATtiny85's TIMSK and TIFR have them,
+/// doc2586q sections 11.9.7 and 11.9.8, which it shares with Timer/Counter1.
+fn tc0_of_the_attiny85() -> Bench {
+    let mut bench = tc0();
+    bench.timer.layout =
+        Layout::default().with_flags([(1 << 1, TOV), (1 << 4, OCFA), (1 << 3, OCFB)]);
+    bench
+}
+
+/// Doc2586q sections 11.9.7 and 11.9.8: TOIE0 is bit 1, OCIE0B 3 and OCIE0A 4,
+/// and the flags are at the same bits. The others are Timer/Counter1's.
+#[test]
+fn flags_are_where_a_shared_register_has_them() {
+    let mut bench = tc0_of_the_attiny85();
+    bench.write(TIMSK0, 0xFF, 0).unwrap();
+    assert_eq!(bench.read(TIMSK0, 1), 0b0001_1010);
+    bench.write(TIMSK0, 0b0110_1100, 2).unwrap();
+    assert_eq!(bench.read(TIMSK0, 3), 1 << 3);
+    bench.write(OCR0A, 5, 4).unwrap();
+    bench.write(OCR0B, 9, 4).unwrap();
+    bench.write(TCCR0B, 1, 10).unwrap();
+    assert_eq!(bench.read(TIFR0, 18), 1 << 4);
+    assert_eq!(bench.read(TIFR0, 30), 1 << 4 | 1 << 3);
+    let compb = Vectors::as_on_the_atmega328p().compb;
+    assert_eq!(bench.timer.interrupts(30), 1 << compb);
+    bench.write(TIFR0, 0b0110_1100, 31).unwrap();
+    assert_eq!(bench.read(TIFR0, 32), 1 << 4);
+    bench.write(TIFR0, 1 << 4, 33).unwrap();
+    assert_eq!(bench.read(TIFR0, 34), 0);
+}
+
+/// Doc2586q section 7.5.2: PRTIM0 "shuts down the Timer/Counter0 module". The
+/// CPU still gets to TIMSK and TIFR for Timer/Counter1. Whether it reads or
+/// changes the bits of a stopped timer the datasheet does not say.
+#[test]
+fn a_stopped_timer_faults_only_where_its_shared_bits_matter() {
+    let fault = Err(PeripheralFault::Undefined { what: power::STOPPED_ACCESS });
+    let mut bench = tc0_of_the_attiny85();
+    bench.at(1, |timer, cx| Registers::signal(timer, power::STOP, cx)).unwrap();
+    assert_eq!([TIMSK0, TIFR0].map(|addr| bench.read(addr, 2)), [0, 0]);
+    assert_eq!(bench.write(TIMSK0, 1 << 6, 3), Ok(()));
+    assert_eq!(bench.write(TIFR0, 0xFF, 3), Ok(()));
+    assert_eq!(bench.write(TIMSK0, 1 << 1, 4), fault);
+    bench.at(5, |timer, cx| Registers::signal(timer, power::START, cx)).unwrap();
+    bench.write(TIMSK0, 1 << 1, 6).unwrap();
+    bench.at(7, |timer, cx| Registers::signal(timer, power::STOP, cx)).unwrap();
+    assert_eq!(bench.at(8, |timer, cx| timer.read(TIMSK0, cx)), fault.map(|()| 0));
+    assert_eq!(bench.write(TIMSK0, 1 << 6 | 1 << 1, 9), Ok(()), "it leaves the bit as it is");
 }
 
 /// Table 15-9: CS0 = 1 is clkI/O with no prescaling. Section 15.7.1: TOV0

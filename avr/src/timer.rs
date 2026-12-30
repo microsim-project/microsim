@@ -523,6 +523,8 @@ pub struct Timer {
     /// How many cycles the prescaler has counted that the timer has not, whose
     /// clock a power reduction register stopped.
     prescaler_lead: u64,
+    /// Whether a power reduction register has stopped the timer's clock.
+    stopped: bool,
     pub timsk: u8,
     pub tifr: u8,
     /// The flags there are, which are TIMSKn's bits too.
@@ -613,6 +615,7 @@ impl Timer {
             prescaler_from: 0,
             held: false,
             prescaler_lead: 0,
+            stopped: false,
             timsk: 0,
             tifr: 0,
             flags: TOV | if capture { ICF } else { 0 } | compare_flags,
@@ -1079,10 +1082,29 @@ impl Timer {
         if signal == HOLD_PRESCALER && self.external() {
             return Err(HALTED_TN);
         }
+        if [power::STOP, power::START].contains(&signal) {
+            self.stopped = signal == power::STOP;
+        }
         self.prescaler_follow(cx);
         if [HOLD_PRESCALER, RESET_PRESCALER].contains(&signal) {
             self.held = signal == HOLD_PRESCALER;
             self.prescaler_from = cx.cycle + self.prescaler_lead;
+        }
+        Ok(())
+    }
+
+    /// Fault an access of the CPU to TIFRn or TIMSKn while a power reduction
+    /// register stops the timer's clock, unless it is `harmless`.
+    ///
+    /// The chip lets the CPU access no register of a stopped peripheral, but
+    /// one that timers share is still the other's. "The I/O registers can not
+    /// be read or written" (DS40002061B section 10.9) leaves open what this
+    /// timer's bits then read as and whether a write changes them. An access is
+    /// harmless where that makes no difference: a read while its bits are 0,
+    /// and a write that leaves them as they are.
+    pub fn stopped_check(&self, harmless: bool, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if self.stopped && !harmless && !cx.outside() {
+            return Err(PeripheralFault::Undefined { what: power::STOPPED_ACCESS });
         }
         Ok(())
     }
