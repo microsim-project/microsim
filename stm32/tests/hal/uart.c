@@ -1,5 +1,5 @@
-// Echoes 8 bytes from USART1 (PA9 and PA10) three times: polled, by interrupt
-// and by DMA.
+// Echoes 8 bytes from USART1 (PA9 and PA10) four times: polled, by interrupt,
+// by DMA and by interrupt with the FIFOs.
 #include "bench.h"
 
 static UART_HandleTypeDef uart;
@@ -60,6 +60,15 @@ int main(void) {
     say("dma\n");
     AWAIT(received);
     TRY(HAL_UART_Transmit_DMA(&uart, bytes, sizeof bytes));
+    AWAIT(sent);
+
+    TRY(HAL_UARTEx_SetTxFifoThreshold(&uart, UART_TXFIFO_THRESHOLD_1_2));
+    TRY(HAL_UARTEx_SetRxFifoThreshold(&uart, UART_RXFIFO_THRESHOLD_1_2));
+    TRY(HAL_UARTEx_EnableFifoMode(&uart));
+    TRY(HAL_UART_Receive_IT(&uart, bytes, sizeof bytes));
+    say("fifo\n");
+    AWAIT(received);
+    TRY(HAL_UART_Transmit_IT(&uart, bytes, sizeof bytes));
     AWAIT(sent);
     TRY(HAL_UART_DeInit(&uart));
     say("done\n");

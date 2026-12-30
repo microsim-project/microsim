@@ -36,8 +36,10 @@ void setup(GPIO_TypeDef *port, uint32_t pins, uint32_t mode, uint32_t pull, uint
         __HAL_RCC_GPIOB_CLK_ENABLE();
     else if (port == GPIOC)
         __HAL_RCC_GPIOC_CLK_ENABLE();
+#if defined(GPIOF)
     else if (port == GPIOF)
         __HAL_RCC_GPIOF_CLK_ENABLE();
+#endif
     GPIO_InitTypeDef init = {
         .Pin = pins,
         .Mode = mode,
@@ -50,6 +52,28 @@ void setup(GPIO_TypeDef *port, uint32_t pins, uint32_t mode, uint32_t pull, uint
 
 void setup_dma(DMA_HandleTypeDef *dma, DMA_Channel_TypeDef *channel, uint32_t direction,
                uint32_t request) {
+#if defined(STM32U545xx)
+    __HAL_RCC_GPDMA1_CLK_ENABLE();
+    int sends = direction == DMA_MEMORY_TO_PERIPH;
+    *dma = (DMA_HandleTypeDef){
+        .Instance = channel,
+        .Init = {
+            .Request = request,
+            .BlkHWRequest = DMA_BREQ_SINGLE_BURST,
+            .Direction = direction,
+            .SrcInc = sends ? DMA_SINC_INCREMENTED : DMA_SINC_FIXED,
+            .DestInc = sends ? DMA_DINC_FIXED : DMA_DINC_INCREMENTED,
+            .SrcDataWidth = DMA_SRC_DATAWIDTH_BYTE,
+            .DestDataWidth = DMA_DEST_DATAWIDTH_BYTE,
+            .Priority = DMA_HIGH_PRIORITY,
+            .SrcBurstLength = 1,
+            .DestBurstLength = 1,
+            .TransferAllocatedPort = DMA_SRC_ALLOCATED_PORT0 | DMA_DEST_ALLOCATED_PORT0,
+            .TransferEventMode = DMA_TCEM_BLOCK_TRANSFER,
+            .Mode = DMA_NORMAL,
+        },
+    };
+#else
     __HAL_RCC_DMA1_CLK_ENABLE();
     *dma = (DMA_HandleTypeDef){
         .Instance = channel,
@@ -64,6 +88,7 @@ void setup_dma(DMA_HandleTypeDef *dma, DMA_Channel_TypeDef *channel, uint32_t di
             .Priority = DMA_PRIORITY_HIGH,
         },
     };
+#endif
     TRY(HAL_DMA_Init(dma));
 }
 
@@ -107,17 +132,56 @@ static void fastest(void) {
         .APB1CLKDivider = RCC_HCLK_DIV1,
     };
     const uint32_t latency = FLASH_LATENCY_2;
+#elif defined(STM32U545xx)
+    // A VCO of 320 MHz, which needs the booster, and 160 MHz from output R.
+    RCC_OscInitTypeDef oscillator = {
+        .OscillatorType = RCC_OSCILLATORTYPE_MSI,
+        .MSIState = RCC_MSI_ON,
+        .MSICalibrationValue = RCC_MSICALIBRATION_DEFAULT,
+        .MSIClockRange = RCC_MSIRANGE_4,
+        .PLL = {
+            .PLLState = RCC_PLL_ON,
+            .PLLSource = RCC_PLLSOURCE_MSI,
+            .PLLMBOOST = RCC_PLLMBOOST_DIV1,
+            .PLLM = 1,
+            .PLLN = 80,
+            .PLLP = 2,
+            .PLLQ = 2,
+            .PLLR = 2,
+            .PLLRGE = RCC_PLLVCIRANGE_0,
+        },
+    };
+    RCC_ClkInitTypeDef clock = {
+        .ClockType = RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_PCLK1 |
+                     RCC_CLOCKTYPE_PCLK2 | RCC_CLOCKTYPE_PCLK3,
+        .SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK,
+        .AHBCLKDivider = RCC_SYSCLK_DIV1,
+        .APB1CLKDivider = RCC_HCLK_DIV1,
+        .APB2CLKDivider = RCC_HCLK_DIV1,
+        .APB3CLKDivider = RCC_HCLK_DIV1,
+    };
+    const uint32_t latency = FLASH_LATENCY_4;
+    __HAL_RCC_PWR_CLK_ENABLE();
+    TRY(HAL_PWREx_ControlVoltageScaling(PWR_REGULATOR_VOLTAGE_SCALE1));
 #endif
+#if !defined(STM32U545xx)
     __HAL_FLASH_SET_LATENCY(latency);
+#endif
     TRY(HAL_RCC_OscConfig(&oscillator));
     TRY(HAL_RCC_ClockConfig(&clock, latency));
     EXPECT(HAL_RCC_GetSysClockFreq() == MHZ * 1000000);
 }
 
 void start_console(void) {
+#if defined(STM32U545xx)
+    setup(GPIOA, GPIO_PIN_2 | GPIO_PIN_3, GPIO_MODE_AF_PP, GPIO_PULLUP, GPIO_AF8_LPUART1);
+    __HAL_RCC_LPUART1_CLK_ENABLE();
+    console.Instance = LPUART1;
+#else
     setup(GPIOA, GPIO_PIN_2 | GPIO_PIN_3, GPIO_MODE_AF_PP, GPIO_PULLUP, GPIO_AF1_USART2);
     __HAL_RCC_USART2_CLK_ENABLE();
     console.Instance = USART2;
+#endif
     console.Init.BaudRate = 115200;
     console.Init.WordLength = UART_WORDLENGTH_8B;
     console.Init.StopBits = UART_STOPBITS_1;

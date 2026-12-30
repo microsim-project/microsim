@@ -15,8 +15,9 @@
 //! "can only be set when the flash memory is in power down mode", so it stays
 //! 0. On the F3, the DMAs and CRC have none.
 //!
-//! Setting a reserved bit is a fault, but for a write that sets all 32, as the
-//! `HAL_DeInit` of the vendors' HALs does to reset every peripheral.
+//! Setting a reserved bit is a fault, but for what the `HAL_DeInit` of the
+//! vendors' HALs writes to reset every peripheral: all 32 bits, or on the U5
+//! the bits of every chip of the series.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
@@ -43,52 +44,86 @@ pub struct ResetRegister {
     /// Of those, the bits that can be written, and stay 0, if they clock a
     /// peripheral.
     pub ignored: u32,
+    /// What the `HAL_DeInit` of the vendor's HAL writes to reset every
+    /// peripheral, with reserved bits set, which stay 0.
+    pub all: u32,
 }
 
 /// The C0's and the G0's: each 0x10 before its enable register. RCC_AHBRSTR
 /// has no FLASHRST to speak of, and RCC_APBRSTR1 nothing for RTCAPBEN and
 /// WWDGEN.
 pub const C0: [ResetRegister; 4] = [
-    ResetRegister { offset: IOPRSTR, enables: IOPRSTR + 0x10, without: 0, ignored: 0 },
+    ResetRegister {
+        offset: IOPRSTR,
+        enables: IOPRSTR + 0x10,
+        without: 0,
+        ignored: 0,
+        all: u32::MAX,
+    },
     ResetRegister {
         offset: AHBRSTR,
         enables: AHBRSTR + 0x10,
         without: FLASHRST,
         ignored: FLASHRST,
+        all: u32::MAX,
     },
-    ResetRegister { offset: APBRSTR1, enables: APBRSTR1 + 0x10, without: 0b11 << 10, ignored: 0 },
-    ResetRegister { offset: APBRSTR2, enables: APBRSTR2 + 0x10, without: 0, ignored: 0 },
+    ResetRegister {
+        offset: APBRSTR1,
+        enables: APBRSTR1 + 0x10,
+        without: 0b11 << 10,
+        ignored: 0,
+        all: u32::MAX,
+    },
+    ResetRegister {
+        offset: APBRSTR2,
+        enables: APBRSTR2 + 0x10,
+        without: 0,
+        ignored: 0,
+        all: u32::MAX,
+    },
 ];
 
 /// The F3's, RM0316 rev 10 sections 9.4.4 to 9.4.8 and 9.4.11. RCC_AHBRSTR has
 /// nothing for DMA1EN, DMA2EN and CRCEN of RCC_AHBENR, and is reserved there.
 pub const F3: [ResetRegister; 3] = [
-    ResetRegister { offset: 0x0C, enables: 0x18, without: 0, ignored: 0 },
-    ResetRegister { offset: 0x10, enables: 0x1C, without: 0, ignored: 0 },
-    ResetRegister { offset: 0x28, enables: 0x14, without: 0b100_0011, ignored: 0 },
+    ResetRegister { offset: 0x0C, enables: 0x18, without: 0, ignored: 0, all: u32::MAX },
+    ResetRegister { offset: 0x10, enables: 0x1C, without: 0, ignored: 0, all: u32::MAX },
+    ResetRegister { offset: 0x28, enables: 0x14, without: 0b100_0011, ignored: 0, all: u32::MAX },
 ];
 
 /// The F4's, RM0383 rev 4 sections 6.3.5 to 6.3.12: each 0x20 before its enable
 /// register.
 pub const F4: [ResetRegister; 4] = [
-    ResetRegister { offset: 0x10, enables: 0x30, without: 0, ignored: 0 },
-    ResetRegister { offset: 0x14, enables: 0x34, without: 0, ignored: 0 },
-    ResetRegister { offset: 0x20, enables: 0x40, without: 0, ignored: 0 },
-    ResetRegister { offset: 0x24, enables: 0x44, without: 0, ignored: 0 },
+    ResetRegister { offset: 0x10, enables: 0x30, without: 0, ignored: 0, all: u32::MAX },
+    ResetRegister { offset: 0x14, enables: 0x34, without: 0, ignored: 0, all: u32::MAX },
+    ResetRegister { offset: 0x20, enables: 0x40, without: 0, ignored: 0, all: u32::MAX },
+    ResetRegister { offset: 0x24, enables: 0x44, without: 0, ignored: 0, all: u32::MAX },
 ];
 
 /// The U5's, RM0456 rev 7 sections 11.8.21 to 11.8.36: each 0x28 before its
 /// enable register. FLASH, GTZC1 and DCACHE1 have no reset, nor do PWR, GTZC2,
 /// the WWDG and the RTC.
 pub const U5: [ResetRegister; 8] = [
-    ResetRegister { offset: 0x60, enables: 0x88, without: 1 << 8 | 1 << 24 | 1 << 30, ignored: 0 },
-    ResetRegister { offset: 0x64, enables: 0x8C, without: 0, ignored: 0 },
-    ResetRegister { offset: 0x68, enables: 0x90, without: 0, ignored: 0 },
-    ResetRegister { offset: 0x6C, enables: 0x94, without: 1 << 2 | 1 << 12, ignored: 0 },
-    ResetRegister { offset: 0x74, enables: 0x9C, without: 1 << 11, ignored: 0 },
-    ResetRegister { offset: 0x78, enables: 0xA0, without: 0, ignored: 0 },
-    ResetRegister { offset: 0x7C, enables: 0xA4, without: 0, ignored: 0 },
-    ResetRegister { offset: 0x80, enables: 0xA8, without: 1 << 21, ignored: 0 },
+    ResetRegister {
+        offset: 0x60,
+        enables: 0x88,
+        without: 1 << 8 | 1 << 24 | 1 << 30,
+        ignored: 0,
+        all: 0x0007_100F,
+    },
+    ResetRegister { offset: 0x64, enables: 0x8C, without: 0, ignored: 0, all: 0x19BF_55FF },
+    ResetRegister { offset: 0x68, enables: 0x90, without: 0, ignored: 0, all: 0x0000_0111 },
+    ResetRegister {
+        offset: 0x6C,
+        enables: 0x94,
+        without: 1 << 2 | 1 << 12,
+        ignored: 0,
+        all: 0x0000_0661,
+    },
+    ResetRegister { offset: 0x74, enables: 0x9C, without: 1 << 11, ignored: 0, all: 0x027E_403F },
+    ResetRegister { offset: 0x78, enables: 0xA0, without: 0, ignored: 0, all: 0x0080_0222 },
+    ResetRegister { offset: 0x7C, enables: 0xA4, without: 0, ignored: 0, all: 0x0067_7800 },
+    ResetRegister { offset: 0x80, enables: 0xA8, without: 1 << 21, ignored: 0, all: 0x0010_F8E2 },
 ];
 
 /// The peripheral reset registers of a chip.
@@ -101,6 +136,8 @@ struct Register {
     peripherals: Vec<(u32, u32)>,
     /// Bits that can be written and stay 0.
     ignored: u32,
+    /// See [`ResetRegister::all`].
+    all: u32,
 }
 
 impl Register {
@@ -115,7 +152,13 @@ impl Register {
             (bit, peripheral.base)
         });
         let (offset, peripherals) = (register.offset, peripherals.collect());
-        Register { offset, value: 0, peripherals, ignored: register.ignored & gated }
+        Register {
+            offset,
+            value: 0,
+            peripherals,
+            ignored: register.ignored & gated,
+            all: register.all,
+        }
     }
 }
 
@@ -153,7 +196,7 @@ impl PeripheralResets {
         let register = self.0.iter_mut().find(|register| register.offset == offset);
         let register = register.expect("the caller knows the register");
         let mask = register.peripherals.iter().fold(0, |mask, (bit, _)| mask | bit);
-        if value & !(mask | register.ignored) != 0 && value != u32::MAX {
+        if value & !(mask | register.ignored) != 0 && value != register.all {
             return Err(PeripheralFault::Unmodelled {
                 what: "setting a reserved bit in a peripheral reset register of RCC",
             });

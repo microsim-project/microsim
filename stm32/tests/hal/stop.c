@@ -57,6 +57,11 @@ int main(void) {
 
     __HAL_RCC_RTCAPB_CLK_ENABLE();
     __HAL_RCC_RTC_ENABLE();
+#if defined(STM32U545xx)
+    // Its interrupt wakes the chip only in autonomous mode: RM0456 rev 7
+    // section 11.8.45.
+    __HAL_RCC_RTCAPB_CLKAM_ENABLE();
+#endif
     // A "second" is 128 * 25 cycles of the LSI, a tenth of one.
     rtc.Instance = RTC;
     rtc.Init.HourFormat = RTC_HOURFORMAT_24;

@@ -469,6 +469,26 @@ fn the_reset_registers_have_the_peripherals_bits() {
     }
 }
 
+/// ST's `HAL_DeInit` sets the bits of every STM32U5, though RM0456 rev 7
+/// section 11.8.21 has of those that the chip lacks: "consider this bit as
+/// reserved and keep it at reset value."
+#[test]
+fn the_reset_of_every_peripheral_by_the_hal_is_taken() {
+    let mut mcu = chip();
+    for (offset, all, bits) in [
+        (0x60, 0x0007_100F, 0x0003_100F),
+        (0x64, 0x19BF_55FF, 0x089F_14DF),
+        (0x68, 0x0000_0111, 0x0000_0010),
+        (0x74, 0x027E_403F, 0x017C_403F & 0x027E_403F),
+        (0x78, 0x0080_0222, 0x0000_0222),
+        (0x7C, 0x0067_7800, 0x0027_7800),
+    ] {
+        write(&mut mcu, offset, all).unwrap();
+        assert_eq!(read(&mut mcu, offset), bits, "{offset:#x}");
+        write(&mut mcu, offset, 0).unwrap();
+    }
+}
+
 /// RM0456 rev 7 sections 11.8.46 to 11.8.48: the fields of the peripherals that
 /// the STM32U545 has. RNGSEL is 1, as 3 is reserved.
 #[test]

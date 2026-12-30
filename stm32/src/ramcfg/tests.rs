@@ -121,6 +121,24 @@ fn clearing_flags_and_writing_keys_is_allowed() {
     }
 }
 
+/// Sections 11.8.21 and 6.6.1: RCC_AHB1RSTR's RAMCFGRST, bit 17, puts WSC back
+/// to 0.
+#[test]
+fn a_reset_of_ramcfg_alone_takes_the_wait_states_away() {
+    let mut mcu = with_ramcfg();
+    write(&mut mcu, M1 + CR, ONE).unwrap();
+    write(&mut mcu, M2 + CR, ONE).unwrap();
+    assert_eq!(mcu.read(RAMCFG + M1 + CR, Size::Word), Ok(ONE));
+    for reset in [1 << 17, 0] {
+        mcu.write(RCC + 0x60, Size::Word, reset).unwrap();
+    }
+    assert_eq!(mcu.read(RAMCFG + M1 + CR, Size::Word), Ok(0));
+    // Range 4 above 16 MHz needs them.
+    mcu.sim.allow(FindingKind::SpeedGrade);
+    msis_set(&mut mcu, 1);
+    assert_eq!(findings(&mcu), [FindingKind::SpeedGrade]);
+}
+
 #[test]
 fn what_ramcfg_does_not_model_is_refused() {
     let off = "RAMCFG with its clock disabled in RCC_AHB1ENR";

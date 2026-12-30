@@ -1,6 +1,5 @@
 @ Startup for C programs with ST's HAL: the vector table, .data and .bss.
     .syntax unified
-    .cpu cortex-m0plus
     .thumb
 
     @ A handler that a program does not define stops it.
@@ -8,6 +7,13 @@
     .weak \name
     .thumb_set \name, unexpected
     .word \name
+    .endm
+
+    @ The vectors of `count` interrupts that no program uses.
+    .macro others count
+    .rept \count
+    .word unexpected
+    .endr
     .endm
 
     .section .vectors, "a"
@@ -82,6 +88,29 @@
     handler USART2_IRQHandler
     handler USART3_4_LPUART1_IRQHandler
     handler CEC_IRQHandler
+#elif defined(STM32U545xx)
+    others 2
+    handler RTC_IRQHandler                  @ 2
+    others 8
+    handler EXTI0_IRQHandler                @ 11
+    others 2
+    handler EXTI3_IRQHandler                @ 14
+    others 8
+    handler EXTI12_IRQHandler               @ 23
+    others 6
+    handler GPDMA1_Channel1_IRQHandler      @ 30
+    handler GPDMA1_Channel2_IRQHandler
+    others 23
+    handler I2C1_EV_IRQHandler              @ 55
+    handler I2C1_ER_IRQHandler
+    others 2
+    handler SPI1_IRQHandler                 @ 59
+    others 1
+    handler USART1_IRQHandler               @ 61
+    others 8
+    handler TIM16_IRQHandler                @ 70
+    handler TIM17_IRQHandler
+    others 54
 #endif
 
     .text

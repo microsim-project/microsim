@@ -1,21 +1,42 @@
 // TIM1's channel 1 and its complement on PA8 and PA7: PWM of 1000 cycles, high
 // for a quarter, with 1 µs of dead time. TIM3's channel 1 on PB4: PWM at 1 kHz. TIM14
-// captures PA4, and TIM16 counts milliseconds by interrupt.
+// captures PA4, and TIM16 counts milliseconds by interrupt. On the U545, which
+// has no TIM14, TIM16 captures PA6 and TIM17 counts.
 #include "bench.h"
 
-static TIM_HandleTypeDef tim1, tim3, tim14, tim16;
+#if defined(STM32U545xx)
+#define CAPTURES TIM16
+#define CAPTURES_IRQn TIM16_IRQn
+#define CAPTURES_IRQHandler TIM16_IRQHandler
+#define CAPTURED GPIO_PIN_6
+#define CAPTURED_AF GPIO_AF14_TIM16
+#define COUNTS TIM17
+#define COUNTS_IRQn TIM17_IRQn
+#define COUNTS_IRQHandler TIM17_IRQHandler
+#else
+#define CAPTURES TIM14
+#define CAPTURES_IRQn TIM14_IRQn
+#define CAPTURES_IRQHandler TIM14_IRQHandler
+#define CAPTURED GPIO_PIN_4
+#define CAPTURED_AF GPIO_AF4_TIM14
+#define COUNTS TIM16
+#define COUNTS_IRQn TIM16_IRQn
+#define COUNTS_IRQHandler TIM16_IRQHandler
+#endif
+
+static TIM_HandleTypeDef tim1, tim3, capturing, counting;
 static volatile uint32_t updates, captures, captured[2];
 
-void TIM14_IRQHandler(void) {
-    HAL_TIM_IRQHandler(&tim14);
+void CAPTURES_IRQHandler(void) {
+    HAL_TIM_IRQHandler(&capturing);
 }
 
-void TIM16_IRQHandler(void) {
-    HAL_TIM_IRQHandler(&tim16);
+void COUNTS_IRQHandler(void) {
+    HAL_TIM_IRQHandler(&counting);
 }
 
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *of) {
-    if (of == &tim16)
+    if (of == &counting)
         updates++;
 }
 
@@ -46,7 +67,12 @@ int main(void) {
         .OCNIdleState = TIM_OCNIDLESTATE_RESET,
     };
     TIM_BreakDeadTimeConfigTypeDef dead_time = {
+#if MHZ < 128
         .DeadTime = MHZ,
+#else
+        // In steps of two cycles, from 64 of them.
+        .DeadTime = 0x80 | (MHZ / 2 - 64),
+#endif
         .BreakState = TIM_BREAK_DISABLE,
         .BreakPolarity = TIM_BREAKPOLARITY_HIGH,
         .LockLevel = TIM_LOCKLEVEL_OFF,
@@ -60,11 +86,15 @@ int main(void) {
     start();
     setup(GPIOA, GPIO_PIN_7 | GPIO_PIN_8, GPIO_MODE_AF_PP, GPIO_NOPULL, GPIO_AF2_TIM1);
     setup(GPIOB, GPIO_PIN_4, GPIO_MODE_AF_PP, GPIO_NOPULL, GPIO_AF1_TIM3);
-    setup(GPIOA, GPIO_PIN_4, GPIO_MODE_AF_PP, GPIO_PULLDOWN, GPIO_AF4_TIM14);
+    setup(GPIOA, CAPTURED, GPIO_MODE_AF_PP, GPIO_PULLDOWN, CAPTURED_AF);
     __HAL_RCC_TIM1_CLK_ENABLE();
     __HAL_RCC_TIM3_CLK_ENABLE();
-    __HAL_RCC_TIM14_CLK_ENABLE();
     __HAL_RCC_TIM16_CLK_ENABLE();
+#if defined(STM32U545xx)
+    __HAL_RCC_TIM17_CLK_ENABLE();
+#else
+    __HAL_RCC_TIM14_CLK_ENABLE();
+#endif
 
     base(&tim1, TIM1, 1, 1000);
     TRY(HAL_TIM_PWM_Init(&tim1));
@@ -78,16 +108,16 @@ int main(void) {
     TRY(HAL_TIM_PWM_ConfigChannel(&tim3, &quarter, TIM_CHANNEL_1));
     TRY(HAL_TIM_PWM_Start(&tim3, TIM_CHANNEL_1));
 
-    base(&tim14, TIM14, MHZ, 0x10000);
-    TRY(HAL_TIM_IC_Init(&tim14));
-    TRY(HAL_TIM_IC_ConfigChannel(&tim14, &rising, TIM_CHANNEL_1));
-    HAL_NVIC_EnableIRQ(TIM14_IRQn);
-    TRY(HAL_TIM_IC_Start_IT(&tim14, TIM_CHANNEL_1));
+    base(&capturing, CAPTURES, MHZ, 0x10000);
+    TRY(HAL_TIM_IC_Init(&capturing));
+    TRY(HAL_TIM_IC_ConfigChannel(&capturing, &rising, TIM_CHANNEL_1));
+    HAL_NVIC_EnableIRQ(CAPTURES_IRQn);
+    TRY(HAL_TIM_IC_Start_IT(&capturing, TIM_CHANNEL_1));
 
-    base(&tim16, TIM16, MHZ, 1000);
-    TRY(HAL_TIM_Base_Init(&tim16));
-    HAL_NVIC_EnableIRQ(TIM16_IRQn);
-    TRY(HAL_TIM_Base_Start_IT(&tim16));
+    base(&counting, COUNTS, MHZ, 1000);
+    TRY(HAL_TIM_Base_Init(&counting));
+    HAL_NVIC_EnableIRQ(COUNTS_IRQn);
+    TRY(HAL_TIM_Base_Start_IT(&counting));
 
     say("ready\n");
     updates = captures = 0;

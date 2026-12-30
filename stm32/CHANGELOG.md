@@ -18,6 +18,8 @@ What changes for users of `microsim-stm32`.
   writes to them what it read from USART_ISR.
 - The RTC starts in the 12-hour format with the hour 0 that a reset leaves, which
   was a fault. ST's `HAL_RTC_Init` does so.
+- A write that clears UE in USART_CR1 may change M, PCE, PS and FIFOEN with it,
+  which was a fault. ST's `HAL_UART_DeInit` does so. The STM32F411 is as before.
 - STM32U545: the core runs the FPU's arithmetic, which stopped the run before,
   and SYSCFG requests the FPU interrupt, IRQ 95, while one of FPSCR's flags
   that SYSCFG_FPUIMR enables is set.
@@ -207,6 +209,8 @@ What changes for users of `microsim-stm32`.
 - STM32U545: what Embassy's drivers write and the manual gives no effect is no
   fault: the reserved bits of SPI_IFCR and those of WUS in USART_CR3, SUSP of a
   DMA channel that is off, and 0 to CxTR3 of a channel without 2D addressing.
+- STM32U545: ST's `HAL_DeInit` runs, which sets the bits of the peripheral reset
+  registers that other chips of the series have, and resets RAMCFG.
 - STM32U545: FLASH_ECCR reads as without an ECC error, and keeps ECCIE.
 - STM32U545: the system memory has TS_CAL1, TS_CAL2 and VREFINT_CAL.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.

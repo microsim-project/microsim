@@ -61,7 +61,7 @@
 //! transmitter puts it in place of TDR's, so that the word's ones are even,
 //! or odd with PS, and the receiver checks it and sets PE with RXNE. RDR
 //! holds the word with its parity bit. M, PCE and PS may change only while UE
-//! is clear.
+//! is clear, or with the write that clears it, as `HAL_UART_DeInit` does.
 // TODO: measure on hardware: whether PE rises with RXNE or at the parity
 // bit's sample (the model: with RXNE, as the manuals tie PE to RDR's word).
 //!
@@ -1329,6 +1329,12 @@ impl Regs {
             return Err(PeripheralFault::Unmodelled {
                 what: "a reserved USART word length (M1 and M0 set)",
             });
+        }
+        // TODO: measure on hardware: whether a write that clears UE and these
+        // together changes them (the model: yes. The manuals: they "can only be
+        // written when the USART is disabled"). The next write settles it.
+        if value & UE == 0 {
+            return Ok(());
         }
         self.while_disabled(
             self.cr1 & FORMAT,

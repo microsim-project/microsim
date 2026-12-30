@@ -26,16 +26,20 @@ fetch stm32c0xx_hal_driver 50844c44176373363c1a40196a1f03f80522e613 Inc Src
 fetch STM32CubeG0 878a6fd8ad440c70ee32bc6d7ad526babb6e04f4 Drivers/CMSIS/Include
 fetch cmsis_device_g0 f576c24e123edf3332988ecd49512c0f35f85186 Include
 fetch stm32g0xx_hal_driver a0cf8a8b96183fdcc2e3b1cf0bcf0825f27bd0c9 Inc Src
+# STM32CubeU5, and its submodules.
+fetch STM32CubeU5 91d576d48e92e7b02c9c30bf98f4788301b31e71 Drivers/CMSIS/Include
+fetch cmsis_device_u5 624374fa1e21ca195d6f2102ac0caaa50d0ea4c8 Include
+fetch stm32u5xx_hal_driver e2007e33cad187ed599a483d63c9b0299e944b73 Inc Src
 
-# build CHIP SERIES FLASH RAM PROGRAM...: the programs for a chip, such as
-# stm32c031 of the series c0, with its sizes of flash and RAM.
+# build CHIP SERIES CPU FLASH RAM PROGRAM...: the programs for a chip, such as
+# stm32c031 of the series c0, with its core and its sizes of flash and RAM.
 build() {
-    chip=$1 series=$2 flash=$3 ram=$4
-    shift 4
+    chip=$1 series=$2 cpu=$3 flash=$4 ram=$5
+    shift 5
     hal=$SOURCE/stm32${series}xx_hal_driver
     objects=$SOURCE/$chip
     define=$(echo "$chip" | tr a-z A-Z)xx
-    cc="arm-none-eabi-gcc -mcpu=cortex-m0plus -mthumb -Os -ffunction-sections -fdata-sections
+    cc="arm-none-eabi-gcc -mcpu=$cpu -mfloat-abi=soft -mthumb -Os -ffunction-sections -fdata-sections
         -D$define -DUSE_HAL_DRIVER -I. -isystem $hal/Inc
         -isystem $SOURCE/STM32Cube$(echo "$series" | tr a-z A-Z)/Drivers/CMSIS/Include
         -isystem $SOURCE/cmsis_device_$series/Include"
@@ -57,5 +61,6 @@ build() {
     done
 }
 
-build stm32c031 c0 32K 12K gpio uart spi wires target i2c timers stop calendar
-build stm32g071 g0 128K 36K gpio wires target timers stop second lpuart lptim rtc
+build stm32c031 c0 cortex-m0plus 32K 12K gpio uart spi wires target i2c timers stop calendar
+build stm32g071 g0 cortex-m0plus 128K 36K gpio wires target timers stop second lpuart lptim rtc
+build stm32u545 u5 cortex-m33 512K 192K gpio uart spi target i2c timers stop

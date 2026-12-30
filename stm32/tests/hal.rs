@@ -1,10 +1,13 @@
-//! Programs that drive the peripherals of the STM32C031 and the STM32G071
-//! through ST's HAL.
+//! Programs that drive the peripherals of the STM32C031, the STM32G071 and the
+//! STM32U545 through ST's HAL.
 //!
-//! Each checks what the HAL returns and reports on USART2. The tests work at
-//! the pins, with that console among them. They are in `c031` and `g071`, by
-//! the chip they run on. Rebuild the programs with `tests/hal/build.sh`.
+//! Each checks what the HAL returns and reports on USART2, or on LPUART1 with
+//! the U545. The tests work at the pins, with that console among them. They
+//! are in `c031`, `g071` and `u545`, by the chip they run on. Rebuild the
+//! programs with `tests/hal/build.sh`.
 
+use microsim_arm::{Cpu, v8m};
+use microsim_core::chip::{Core, Standalone};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, TaskCx, Time};
 use microsim_core::{ComponentId, FindingKind};
@@ -12,19 +15,32 @@ use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, elf_parse};
 use microsim_parts::memory::{eeprom_24xx, w25q16jv};
 use microsim_proto::spi;
-use microsim_stm32::{Config, Description, Param, Standalone, stm32c031, stm32g071};
+use microsim_stm32::{Config, Description, Param, stm32c031, stm32g071, stm32u545};
 
 /// A chip that the programs are built for.
-#[derive(Clone, Copy)]
-struct Chip {
+struct Chip<C: Core> {
     name: &'static str,
-    device: fn() -> &'static Description,
+    new: fn() -> Standalone<C>,
     /// The clock that `start` sets, in MHz.
     mhz: f64,
+    /// The pin whose wave `timers` captures.
+    captured: &'static str,
 }
 
-const C031: Chip = Chip { name: "stm32c031", device: stm32c031::device, mhz: 48.0 };
-const G071: Chip = Chip { name: "stm32g071", device: stm32g071::device, mhz: 64.0 };
+const C031: Chip<Cpu> =
+    Chip { name: "stm32c031", new: || chip(stm32c031::device()), mhz: 48.0, captured: "PA4" };
+const G071: Chip<Cpu> =
+    Chip { name: "stm32g071", new: || chip(stm32g071::device()), mhz: 64.0, captured: "PA4" };
+const U545: Chip<v8m::Cpu> =
+    Chip { name: "stm32u545", new: || chip(stm32u545::device()), mhz: 160.0, captured: "PA6" };
+
+/// A chip with typical parameters, with the core type that suits it.
+fn chip<C: Core>(device: &'static Description) -> Standalone<C>
+where
+    Config: Into<C::Config>,
+{
+    Standalone::new(Config::new(device).params(Param::Typical)).unwrap()
+}
 
 /// Tests in `module`, each a function of the chip that runs it on `chip`.
 macro_rules! tests_on {
@@ -32,7 +48,7 @@ macro_rules! tests_on {
         mod $module {
             $(#[test]
             fn $test() {
-                super::$test(super::$chip)
+                super::$test(&super::$chip)
             })*
         }
     };
@@ -69,6 +85,18 @@ tests_on!(
     the_rtc_wakes_rings_alarm_b_and_a_tamper_erases_the_backup_registers,
 );
 
+tests_on!(
+    u545,
+    U545,
+    gpio_delays_and_external_interrupts,
+    a_usart_echoes_polled_by_interrupt_and_by_dma,
+    the_spi_reads_a_flash_polled_by_interrupt_by_dma_and_as_a_receiver,
+    an_spi_target_answers_by_interrupt,
+    the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma,
+    the_timers_make_and_measure_waves,
+    stop_mode_ends_by_a_pin_and_the_rtc,
+);
+
 /// The other end of the console.
 struct Console(SerialPort);
 
@@ -102,17 +130,16 @@ impl Console {
 }
 
 /// A chip with a program, and what is around it.
-struct Board {
-    mcu: Standalone,
+struct Board<C: Core> {
+    mcu: Standalone<C>,
     bench: ComponentId,
 }
 
-impl Board {
-    fn new(chip: Chip, program: &str) -> Board {
+impl<C: Core> Board<C> {
+    fn new(chip: &Chip<C>, program: &str) -> Board<C> {
         let directory = env!("CARGO_MANIFEST_DIR");
         let path = format!("{directory}/tests/hal/{}-{program}.elf", chip.name);
-        let config = Config::new((chip.device)()).params(Param::Typical);
-        let mut mcu = Standalone::new(config).unwrap();
+        let mut mcu = (chip.new)();
         mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
         let bench = mcu.sim.component_add("bench", None);
         mcu.sim.rails_set(bench, mcu.rails);
@@ -213,7 +240,7 @@ fn assert_near(value: f64, expected: f64, tolerance: f64) {
 
 /// `HAL_Delay` waits for a tick more than it is asked to. EXTI's interrupts
 /// call the callback at each edge of a pin.
-fn gpio_delays_and_external_interrupts(chip: Chip) {
+fn gpio_delays_and_external_interrupts<C: Core>(chip: &Chip<C>) {
     let mut b = Board::new(chip, "gpio");
     let pins = [b.pin("PB3"), b.pin("PA12")];
     let [pb3, pa12] = pins.map(|net| b.drive(net, Drive::High));
@@ -239,13 +266,16 @@ fn gpio_delays_and_external_interrupts(chip: Chip) {
     }
 }
 
-fn a_usart_echoes_polled_by_interrupt_and_by_dma(chip: Chip) {
+fn a_usart_echoes_polled_by_interrupt_and_by_dma<C: Core>(chip: &Chip<C>) {
     let mut b = Board::new(chip, "uart");
     let mut port = b.port("PA9", "PA10", 1_000_000);
     b.run(Time::from_ms(30), |cx, mut console| async move {
-        for (way, text) in
-            [("polled", b"by hand!"), ("interrupt", b"by call!"), ("dma", b"by wire!")]
-        {
+        for (way, text) in [
+            ("polled", b"by hand!"),
+            ("interrupt", b"by call!"),
+            ("dma", b"by wire!"),
+            ("fifo", b"by queue"),
+        ] {
             console.expect(way).await;
             cx.delay(Time::from_us(100)).await;
             port.send(text).await;
@@ -255,7 +285,7 @@ fn a_usart_echoes_polled_by_interrupt_and_by_dma(chip: Chip) {
     });
 }
 
-fn the_spi_reads_a_flash_polled_by_interrupt_by_dma_and_as_a_receiver(chip: Chip) {
+fn the_spi_reads_a_flash_polled_by_interrupt_by_dma_and_as_a_receiver<C: Core>(chip: &Chip<C>) {
     let mut b = Board::new(chip, "spi");
     b.flash_add(["PA4", "PA5", "PA7", "PA6"]);
     b.run(Time::from_ms(20), |_, mut console| async move {
@@ -270,7 +300,7 @@ fn the_spi_reads_a_flash_polled_by_interrupt_by_dma_and_as_a_receiver(chip: Chip
 /// NSS goes high between the bytes with NSSP, and before each byte in TI mode.
 ///
 /// RM0490 rev 6 sections 27.5.12 and 27.5.13.
-fn the_spi_works_on_one_wire_with_nss_pulses_and_in_ti_mode(chip: Chip) {
+fn the_spi_works_on_one_wire_with_nss_pulses_and_in_ti_mode<C: Core>(chip: &Chip<C>) {
     let mut b = Board::new(chip, "wires");
     b.flash_add(["PB0", "PB3", "PB5", "PB5"]);
     let [nss, miso, mosi] = ["PA4", "PA6", "PA7"].map(|name| b.pin(name));
@@ -292,7 +322,7 @@ fn the_spi_works_on_one_wire_with_nss_pulses_and_in_ti_mode(chip: Chip) {
     assert_eq!(highs.count(), 9);
 }
 
-fn an_spi_target_answers_by_interrupt(chip: Chip) {
+fn an_spi_target_answers_by_interrupt<C: Core>(chip: &Chip<C>) {
     let mut b = Board::new(chip, "target");
     let [cs, clk, di, r#do] = ["PA4", "PA5", "PA7", "PA6"].map(|name| b.pin(name));
     let mut bench = b.mcu.sim.build(b.bench);
@@ -320,7 +350,7 @@ fn an_spi_target_answers_by_interrupt(chip: Chip) {
     });
 }
 
-fn the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma(chip: Chip) {
+fn the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma<C: Core>(chip: &Chip<C>) {
     let mut b = Board::new(chip, "i2c");
     let eeprom = b.add_eeprom("PB6", "PB7");
     b.run(Time::from_ms(60), |_, mut console| async move {
@@ -336,15 +366,16 @@ fn the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma(chip: Chip) {
 
 /// TIM1 counts 1000 cycles, 250 of them high, and the complement follows each
 /// edge after a dead time of 1 µs. TIM3 makes 1 kHz,
-/// and TIM14 captures a wave of the bench's with a period of 700 µs.
-fn the_timers_make_and_measure_waves(chip: Chip) {
+/// and TIM14, or TIM16 on the U545, captures a wave of the bench's with a
+/// period of 700 µs.
+fn the_timers_make_and_measure_waves<C: Core>(chip: &Chip<C>) {
     let mut b = Board::new(chip, "timers");
-    let net = b.pin("PA4");
-    let pa4 = b.drive(net, Drive::Low);
+    let net = b.pin(chip.captured);
+    let captured = b.drive(net, Drive::Low);
     let wave = move |cx: TaskCx| async move {
         loop {
             for drive in [Drive::Low, Drive::High] {
-                cx.drive(pa4, drive);
+                cx.drive(captured, drive);
                 cx.delay(Time::from_us(350)).await;
             }
         }
@@ -370,7 +401,7 @@ fn the_timers_make_and_measure_waves(chip: Chip) {
 }
 
 /// The alarm comes at each "second", a tenth of one.
-fn stop_mode_ends_by_a_pin_and_the_rtc(chip: Chip) {
+fn stop_mode_ends_by_a_pin_and_the_rtc<C: Core>(chip: &Chip<C>) {
     let mut b = Board::new(chip, "stop");
     let net = b.pin("PA0");
     let pa0 = b.drive(net, Drive::High);
@@ -393,7 +424,7 @@ fn stop_mode_ends_by_a_pin_and_the_rtc(chip: Chip) {
     assert_near(second - first, 100.0, 0.1);
 }
 
-fn the_rtc_passes_midnight_the_crc_sums_and_the_window_watchdog_resets(chip: Chip) {
+fn the_rtc_passes_midnight_the_crc_sums_and_the_window_watchdog_resets<C: Core>(chip: &Chip<C>) {
     let mut b = Board::new(chip, "calendar");
     b.run(Time::from_ms(120), |_, mut console| async move {
         console.expect("before 2282359").await;
@@ -405,7 +436,7 @@ fn the_rtc_passes_midnight_the_crc_sums_and_the_window_watchdog_resets(chip: Chi
     });
 }
 
-fn the_second_spi_and_i2c_work_polled_and_by_interrupt(chip: Chip) {
+fn the_second_spi_and_i2c_work_polled_and_by_interrupt<C: Core>(chip: &Chip<C>) {
     let mut b = Board::new(chip, "second");
     b.flash_add(["PB12", "PB13", "PB15", "PB14"]);
     let eeprom = b.add_eeprom("PB10", "PB11");
@@ -420,7 +451,7 @@ fn the_second_spi_and_i2c_work_polled_and_by_interrupt(chip: Chip) {
     }
 }
 
-fn the_lpuart_echoes_polled_and_by_interrupt(chip: Chip) {
+fn the_lpuart_echoes_polled_and_by_interrupt<C: Core>(chip: &Chip<C>) {
     let mut b = Board::new(chip, "lpuart");
     let mut port = b.port("PC1", "PC0", 115_200);
     b.run(Time::from_ms(30), |cx, mut console| async move {
@@ -436,7 +467,7 @@ fn the_lpuart_echoes_polled_and_by_interrupt(chip: Chip) {
 
 /// LPTIM1's output is set while the counter is above LPTIM_CMP, 249, up to
 /// LPTIM_ARR, 999: RM0444 rev 6 section 26.4.10.
-fn the_lptims_make_a_wave_and_count_milliseconds(chip: Chip) {
+fn the_lptims_make_a_wave_and_count_milliseconds<C: Core>(chip: &Chip<C>) {
     let mut b = Board::new(chip, "lptim");
     b.run(Time::from_ms(25), |_, mut console| async move {
         console.expect("ready").await;
@@ -450,7 +481,7 @@ fn the_lptims_make_a_wave_and_count_milliseconds(chip: Chip) {
 /// The wakeup timer counts 20 cycles of the LSI divided by 16, 10 ms, and
 /// alarm B comes at each "second", a tenth of one, both for 250 ms. A tamper
 /// event erases the backup registers: RM0444 rev 6 section 31.3.2.
-fn the_rtc_wakes_rings_alarm_b_and_a_tamper_erases_the_backup_registers(chip: Chip) {
+fn the_rtc_wakes_rings_alarm_b_and_a_tamper_erases_the_backup_registers<C: Core>(chip: &Chip<C>) {
     let mut b = Board::new(chip, "rtc");
     let net = b.pin("PA0");
     let pa0 = b.drive(net, Drive::High);

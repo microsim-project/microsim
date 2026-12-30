@@ -652,7 +652,8 @@ fn with_rtse_rts_rises_while_rdr_is_full() {
 /// M, PCE and PS may change only while UE is clear, and M = 11 is reserved.
 ///
 /// RM0490 rev 6 section 26.8.1: M0, M1, PCE and PS each "can only be written
-/// when the USART is disabled (UE = 0)".
+/// when the USART is disabled (UE = 0)". A write that clears UE with them, as
+/// `HAL_UART_DeInit`'s of 0, leaves the USART disabled either way.
 #[test]
 fn the_frame_format_changes_only_while_the_usart_is_disabled() {
     let mut b = bench();
@@ -661,11 +662,10 @@ fn the_frame_format_changes_only_while_the_usart_is_disabled() {
     for bits in [M0, M1, PCE, PS] {
         assert_eq!(b.write(reg::CR1, UE | RE | bits), refused("USART2", what), "{bits:#x}");
     }
-    // Clearing UE in the same write is refused too.
-    assert_eq!(b.write(reg::CR1, RE | M0), refused("USART2", what));
-    assert_eq!(b.write(reg::CR1, RE), Ok(()));
     assert_eq!(b.write(reg::CR1, RE | M0 | PCE), Ok(()));
     assert_eq!(b.write(reg::CR1, UE | RE | M0 | PCE), Ok(()));
+    assert_eq!(b.write(reg::CR1, 0), Ok(()));
+    assert_eq!(b.read(reg::CR1), 0);
 }
 
 /// A sender that lets go of the line in the middle of a frame leaves it

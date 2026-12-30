@@ -207,6 +207,12 @@ impl Peripheral for Ramcfg {
         self.publish(cx);
         Ok(())
     }
+
+    fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.waits = [0; 5];
+        self.publish(cx);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
