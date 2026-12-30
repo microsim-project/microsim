@@ -288,17 +288,17 @@ impl Kernels {
     pub fn follow(&self, ccipr: &Ccipr, clocks: &Ready, cx: &mut BusCx) {
         for &(gate, selection) in &self.clocked {
             let source = selection.source(ccipr);
-            let gates = &cx.shared::<Shared>().gates;
             let Some(source @ (Source::Hsi16 | Source::Msik)) = source else { continue };
             let kernel = clocks.kernel(source).unwrap_or(gate::Kernel::Off);
-            if gates.is_on(gate) && gates.kernel(gate) != Some(kernel) {
-                gate::select(gate, kernel, cx);
-            }
             // One that works in Stop mode does while the chip wakes too.
             if cx.shared::<Shared>().oscillators_stopped {
                 let works = cx.shared::<Shared>().gates.in_stop(gate).works;
                 let clock = Some(kernel).filter(|&kernel| works && kernel != gate::Kernel::Off);
                 gate::clock_in_stop(gate, clock, cx);
+            }
+            let gates = &cx.shared::<Shared>().gates;
+            if gates.is_on(gate) && gates.kernel(gate) != Some(kernel) {
+                gate::select(gate, kernel, cx);
             }
         }
     }
@@ -398,13 +398,17 @@ impl Kernels {
         }
     }
 
-    /// Whether a peripheral asks for a kernel clock that is off outside Stop
-    /// mode.
-    pub fn lacks(&self, ccipr: &Ccipr, cx: &BusCx) -> bool {
-        let gates = &cx.shared::<Shared>().gates;
-        let mut working = self.working(ccipr, cx);
-        working
-            .any(|(gate, _, asks)| asks.is_some() && gates.kernel(gate) == Some(gate::Kernel::Off))
+    /// Whether a peripheral asks for the HSI16 or MSIK outside Stop mode and
+    /// that is off. One that starts has the peripheral wait.
+    pub fn lacks(&self, ccipr: &Ccipr, clocks: &Ready, cx: &BusCx) -> bool {
+        self.working(ccipr, cx).filter(|(.., asks)| asks.is_some()).any(|(_, source, _)| {
+            let clock = match source {
+                Source::Hsi16 => clocks.hsi16,
+                Source::Msik => clocks.msik,
+                _ => return false,
+            };
+            clock.is_some_and(|clock| clock.started().is_none())
+        })
     }
 
     /// Have the oscillators stop, as the gates close in a reset.

@@ -1,6 +1,8 @@
 //! Tests of the U(S)ARTs and LPUART1 at work in Stop mode: RM0456 rev 7
 //! sections 11.4.24, 66.5.22 and 67.4.15.
 
+use microsim_core::ComponentId;
+
 use super::*;
 use crate::usart::{IDLEIE, RE, RXNEIE, TCIE, TE, UE, UESM};
 
@@ -28,6 +30,7 @@ enum Clock {
 struct Serial {
     b: Bench,
     base: u32,
+    part: ComponentId,
     sender: DriverId,
     bit: Time,
 }
@@ -81,7 +84,7 @@ fn serial(low_power: bool, clock: Clock, baud: u64, cr1: u32) -> Serial {
     // The idle frame of TE.
     let bit = Time::from_ps(1_000_000_000_000 / baud);
     b.after(bit * 12);
-    Serial { b, base, sender, bit }
+    Serial { b, base, part, sender, bit }
 }
 
 impl Serial {
@@ -99,6 +102,22 @@ impl Serial {
         self.b.mcu.drive(self.sender, Drive::High);
         self.b.after(Time::from_ps(self.bit.as_ps() / 4));
         began
+    }
+
+    /// Have the sender send `bytes` without a pause between them, from now on.
+    /// Its edges come on time while the core waits for the end of the wake-up,
+    /// which those of the bench do not.
+    fn frames(&mut self, bytes: [u8; 2]) {
+        let (sender, bit) = (self.sender, self.bit);
+        self.b.mcu.sim.build(self.part).spawn(move |cx| async move {
+            for byte in bytes {
+                for index in 0..10 {
+                    let high = (u32::from(byte) << 1 | 1 << 9) >> index & 1 != 0;
+                    cx.drive(sender, if high { Drive::High } else { Drive::Low });
+                    cx.delay(bit).await;
+                }
+            }
+        });
     }
 }
 
@@ -134,20 +153,28 @@ fn a_byte_received_in_stop_mode_wakes_the_chip() {
 /// time, and RXNE rises as much later. HSIKERON keeps it on.
 ///
 /// RM0456 rev 7 section 11.4.24: "there is no need to wait for the oscillator
-/// wake-up time when the peripheral requests its kernel clock".
+/// wake-up time when the peripheral requests its kernel clock". It stops again
+/// after a glitch.
 #[test]
 fn the_kernel_clock_starts_with_the_start_bit() {
-    let woken = |keron| {
+    let woken = |keron, has_glitch: bool| {
         let mut s = serial(false, Clock::Hsi16, 9600, RE | RXNEIE);
         s.b.modify(RCC + rcc::CR, 0, keron).stop(0);
+        if has_glitch {
+            s.b.mcu.drive(s.sender, Drive::Low);
+            s.b.after(Time::from_us(10)).mcu.drive(s.sender, Drive::High);
+            s.b.after(Time::from_ms(3));
+        }
         let began = s.send(0xA5);
         s.b.after(s.bit + Time::from_us(50));
         s.b.went(Level::Low) - began
     };
-    let late = woken(0) - woken(HSIKERON);
-    // Within a cycle of the HSI16 and two of MSIS.
-    assert!(late > HSI16_START_UP - Time::from_ns(600), "{late:?}");
-    assert!(late < HSI16_START_UP + Time::from_ns(600), "{late:?}");
+    for has_glitch in [false, true] {
+        let late = woken(0, has_glitch) - woken(HSIKERON, has_glitch);
+        // Within a cycle of the HSI16 and two of MSIS.
+        assert!(late > HSI16_START_UP - Time::from_ns(600), "{late:?}");
+        assert!(late < HSI16_START_UP + Time::from_ns(600), "{late:?}");
+    }
 }
 
 /// At a baud rate whose bits are shorter than about four times the start-up of
@@ -219,6 +246,90 @@ fn a_frame_goes_out_in_stop_mode_and_tc_wakes_the_chip() {
             assert!(bit.as_ps().abs_diff(s.bit.as_ps()) <= 62_500, "{clock:?}: {bit:?}");
         }
     }
+}
+
+/// TC wakes the chip on a kernel clock far slower than the chip's too: the
+/// clock runs until the interrupt is requested.
+///
+/// RM0456 rev 7 section 11.4.24: the clock is on until the peripheral no longer
+/// requests it.
+#[test]
+fn tc_wakes_the_chip_from_a_slow_kernel_clock() {
+    let mut s = serial(true, Clock::Msik, 9600, TE);
+    // MSIK at 400 kHz, and MSIS at 24 MHz, on which the chip wakes.
+    let clock = 1 << 6;
+    s.b.set(LPUART1, 0).modify(RCC + APB3ENR, clock, 0).ranges(1, 12);
+    s.b.after(Time::from_us(50)).modify(RCC + APB3ENR, 0, clock);
+    s.b.set(LPUART1 + BRR, 256 * 400_000 / 9600).set(LPUART1, UE | UESM | TE);
+    s.b.after(s.bit * 12);
+    s.b.set(LPUART1 + TDR, 0x55).modify(LPUART1, 0, TCIE).stop(2);
+    s.b.after(s.bit * 12);
+    assert!(!s.b.stopped());
+}
+
+/// A frame that arrives while the chip wakes is received whole, as is one that
+/// began before the chip went into Stop mode.
+///
+/// RM0456 rev 7 section 66.5.22: the USART "is able to transfer data" in the
+/// mode, and section 11.4.24 has its clock on until it no longer asks for it.
+#[test]
+fn a_frame_across_an_end_of_stop_mode_is_received_whole() {
+    for (low_power, clock) in [(false, Clock::Hsi16), (true, Clock::Msik)] {
+        let mut s = serial(low_power, clock, 500_000, RE | RXNEIE);
+        s.b.modify(RCC + rcc::CR, 0, HSIKERON | MSIKERON);
+        s.b.modify(RCC + rcc::CFGR1, 0, STOPKERWUCK).stop(0);
+        // Two frames of 20 µs. The first wakes the chip, which takes 17 µs.
+        s.frames([0x55, 0xA6]);
+        s.b.after(Time::from_us(18));
+        assert!(s.b.stopped());
+        s.b.after(Time::from_us(19));
+        assert!(!s.b.stopped());
+        assert_eq!(s.b.read(s.base + RDR), 0x55, "{clock:?}");
+        s.b.after(Time::from_us(5));
+        assert_eq!(s.b.read(s.base + RDR), 0xA6, "{clock:?}");
+        assert_eq!(s.b.read(s.base + ISR) & 0b1111, 0, "{clock:?}");
+    }
+
+    // The HSI16 starts again with the wake-up, in 2.5 µs. The second frame
+    // begins before that is over, and after it.
+    for baud in [125_000, 100_000] {
+        let mut s = serial(false, Clock::Hsi16, baud, RE | RXNEIE);
+        s.b.modify(RCC + rcc::CFGR1, 0, STOPKERWUCK).stop(0);
+        s.frames([0x55, 0xA6]);
+        s.b.after(s.bit * 10 + Time::from_us(17));
+        assert_eq!(s.b.read(USART1 + RDR), 0x55, "{baud}");
+        s.b.after(s.bit * 11 - Time::from_us(17));
+        assert_eq!(s.b.read(USART1 + RDR), 0xA6, "{baud}");
+        assert_eq!(s.b.read(USART1 + ISR) & 0b1111, 0, "{baud}");
+    }
+
+    let mut s = serial(false, Clock::Hsi16, 9600, RE | RXNEIE);
+    s.b.mcu.drive(s.sender, Drive::Low);
+    s.b.stop(0);
+    // Into the first data bit, and 0xFF.
+    s.b.after(s.bit - Time::from_us(100)).mcu.drive(s.sender, Drive::High);
+    s.b.after(s.bit * 10);
+    assert!(!s.b.stopped());
+    assert_eq!(s.b.read(USART1 + RDR), 0xFF);
+}
+
+/// UESM changes nothing about when a frame is received in Run mode.
+///
+/// RM0456 rev 7 section 66.8.1 has UESM for Stop mode only.
+#[test]
+fn uesm_does_not_change_reception_in_run_mode() {
+    let took = |uesm| {
+        let mut s = serial(false, Clock::Lse, 1200, RE);
+        s.b.set(USART1, 0).set(USART1, UE | RE | uesm).after(s.bit * 2);
+        s.send(0x5A);
+        let mut steps = 0;
+        while s.b.read(USART1 + ISR) & 1 << 5 == 0 {
+            s.b.after(Time::from_us(1));
+            steps += 1;
+        }
+        steps
+    };
+    assert_eq!(took(UESM), took(0));
 }
 
 /// An idle frame wakes the chip, on a clock that stays on.

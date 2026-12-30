@@ -658,8 +658,8 @@ async fn receive(cx: &Cx<Regs>) {
 }
 
 /// Wait for RX to change, or until the cycle `end`. If the receiver works in
-/// Stop mode, let go of its clock until RX falls, and wait for the clock then
-/// if it had stopped.
+/// Stop mode, let go of its clock until RX falls, and wait for the clock's next
+/// edge then if it had stopped.
 async fn frame_await(cx: &Cx<Regs>, rx: NetId, end: Option<u64>) {
     let releases = cx.regs(|regs| regs.receives_since.is_some());
     // What the last frame raised is requested from the next edge on.
@@ -675,14 +675,15 @@ async fn frame_await(cx: &Cx<Regs>, rx: NetId, end: Option<u64>) {
         }
         return;
     }
-    let has_stopped = cx.access(|regs, bus| {
-        let has_stopped = regs.works_in_stop() && !bus.running(bus.domain());
-        if has_stopped {
+    // Without an edge at the change or after it, the clock is off or starts.
+    let has_edge = cx.access(|regs, bus| {
+        let has_edge = bus.clock.time_of_edge(bus.cycle) >= bus.time();
+        if !has_edge {
             regs.frame_begin(bus);
         }
-        has_stopped
+        has_edge
     });
-    if has_stopped {
+    if !has_edge {
         cx.clocks(1).await;
     }
 }
@@ -1322,8 +1323,7 @@ impl Regs {
     /// RX fell, so the receiver needs its clock until it knows what follows.
     fn frame_begin(&mut self, cx: &mut BusCx) {
         if self.receives_since.is_none() && self.works_in_stop() {
-            let fell = cx.nets.changes_in(self.pins.rx, ..).next_back();
-            self.receives_since = Some(fell.map_or_else(|| cx.time(), |change| change.time));
+            self.receives_since = Some(cx.time());
             self.tell_gate(cx);
         }
     }

@@ -1225,8 +1225,7 @@ impl Rcc {
                 None => clock.request(Requester::Rcc, false, now),
             }
         }
-        let clocks = Ready { hsi16: Some(&self.hsi16), lse: None, msik: Some(&self.msik) };
-        self.kernels.stop_follow(&self.ccipr, &clocks, &kept, cx);
+        self.kernels.stop_follow(&self.ccipr, &self.clocks(), &kept, cx);
     }
 
     /// Wake from Stop mode: the oscillators that are to run start, but those
@@ -1255,8 +1254,12 @@ impl Rcc {
 
     /// Have the peripherals follow the HSI16 and MSIK as they start again.
     fn kernels_follow(&self, cx: &mut BusCx) {
-        let clocks = Ready { hsi16: Some(&self.hsi16), lse: None, msik: Some(&self.msik) };
-        self.kernels.follow(&self.ccipr, &clocks, cx);
+        self.kernels.follow(&self.ccipr, &self.clocks(), cx);
+    }
+
+    /// The HSI16 and MSIK, for the peripherals that run from them.
+    fn clocks(&self) -> Ready<'_> {
+        Ready { hsi16: Some(&self.hsi16), lse: None, msik: Some(&self.msik) }
     }
 
     /// Refuse a write of RCC_CR that clears `stops` if one of the clocks is in
@@ -1914,7 +1917,7 @@ impl Peripheral for Rcc {
         self.failures_signal(cx);
         if self.is_stopped {
             self.stop_follow(cx);
-        } else if self.kernels.lacks(&self.ccipr, cx) {
+        } else if self.kernels.lacks(&self.ccipr, &self.clocks(), cx) {
             cx.fault(PeripheralFault::Unmodelled {
                 what: "a peripheral that works in Stop mode asking for its kernel clock after it \
                        while that is off (RCC_CR)",

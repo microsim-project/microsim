@@ -865,6 +865,7 @@ fn unmodelled_settings_and_misuse_are_faults() {
     };
     refuses(reg::CR1, 1 << 29, "USART FIFOs (FIFOEN, TXFEIE, RXFFIE)");
     refuses(reg::CR1, 1 << 15, "USART oversampling by 8 (OVER8)");
+    refuses(reg::CR1, 1 << 1, "USART wake-up from Stop mode (UESM)");
     refuses(reg::CR1, M1 | M0, "a reserved USART word length (M1 and M0 set)");
     // BRR is 0, below 16.
     refuses(reg::CR1, UE | TE, "a USART with USARTDIV below 16 (RM0490 rev 6 section 26.5.7)");
