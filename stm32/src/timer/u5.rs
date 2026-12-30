@@ -33,9 +33,6 @@ const INDEX_PRELOAD: &str =
 const CLEAR_SELECTION: &str =
     "a source of the timer's OCREF clear other than COMP1 (TIMx_AF2 OCRSEL)";
 
-/// OCRSEL in TIMx_AF2, the source of OCREF clear.
-const OCRSEL: u32 = 0b111 << 16;
-
 const MSIK_ETR: (u32, TiSource) = (0b0011, TiSource::Signal(MSIK));
 const HSI_ETR: (u32, TiSource) = (0b0100, TiSource::Signal(HSI16));
 const MSIS_ETR: (u32, TiSource) = (0b0101, TiSource::Signal(MSIS));
@@ -225,7 +222,7 @@ pub const TIM15: Capabilities = Capabilities {
     // Table 582: the clock security system.
     internal_break: true,
     break_comparators: 0,
-    break_signal: Some(COMP1),
+    break_signals: &[COMP1],
     // Tables 578 and 579.
     tisel: Tisel::Sources(&[
         &[(0b0001, TiSource::Signal(LSE)), (0b0010, TiSource::Signal(COMP1))],
@@ -251,7 +248,7 @@ pub const TIM16: Capabilities = Capabilities {
     // Table 582: the clock security system.
     internal_break: true,
     break_comparators: 0,
-    break_signal: Some(COMP1),
+    break_signals: &[COMP1],
     or1: true,
     // Table 578.
     tisel: Tisel::Sources(&[&[
@@ -366,7 +363,7 @@ pub const TIM1: Capabilities = Capabilities {
     internal_break: true,
     system_flag: true,
     break_comparators: 0,
-    break_signal: Some(COMP1),
+    break_signals: &[COMP1],
     or1: false,
     // Tables 534 to 537.
     tisel: Tisel::Sources(&[&[(0b0001, TiSource::Signal(COMP1))], &[], &[], &[]]),

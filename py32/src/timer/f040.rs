@@ -185,7 +185,7 @@ pub const TIM15: Capabilities = Capabilities {
     internal_break: true,
     af1: None,
     break_comparators: 0,
-    break_signal: None,
+    break_signals: &[],
     tisel: timer::Tisel::Absent,
     // The register map in section 23.7.18. Section 23.7.5 reserves them.
     shows_edges: true,

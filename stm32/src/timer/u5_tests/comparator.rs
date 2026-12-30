@@ -212,10 +212,10 @@ fn comp1_breaks_nothing_that_does_not_ask_for_it() {
 /// clear, or with the filter.
 #[test]
 fn two_sources_of_one_break_need_an_active_high_break_without_a_filter() {
-    let low = "a timer break that is active low (BKP, BK2P) with both its pin and a comparator as \
-               sources (BKINE and BKCMP1E, BK2INE and BK2CMP1E)";
-    let filtered = "the filter of a timer break (BKF, BK2F) with both its pin and a comparator as \
-                    sources (BKINE and BKCMP1E, BK2INE and BK2CMP1E)";
+    let low = "a timer break that is active low (BKP, BK2P) with more than one of its pin and \
+               the comparators as sources (BKINE, BKCMPxE, BK2INE, BK2CMPxE)";
+    let filtered = "the filter of a timer break (BKF, BK2F) with more than one of its pin and the \
+                    comparators as sources (BKINE, BKCMPxE, BK2INE, BK2CMPxE)";
     let mut mcu = chip();
     TIM1.enable(&mut mcu);
     let both = BKINE | BREAK_BY_COMP1;

@@ -746,6 +746,9 @@ pub const BKCMP1P: u32 = 1 << 10;
 /// The G0's BKCMP1P and BKCMP2P, and BK2CMP1P and BK2CMP2P.
 pub const BKCMPP: u32 = 0b11 << 10;
 
+/// TIMx_AF2's OCRSEL, the source of OCREF clear of a later [`Generation`].
+pub const OCRSEL: u32 = 0b111 << 16;
+
 /// TIMx_OR1's OCREF_CLR, on the G0.
 pub const OCREF_CLR: u32 = 0b11;
 
@@ -829,6 +832,9 @@ pub enum ClearInput {
     /// The signal with this name while it is high, such as a comparator's
     /// output.
     Named(&'static str),
+    /// The one of the signals with these names, by OCRSEL in TIMx_AF2 from 0,
+    /// that the field selects, while it is high.
+    Selected(&'static [&'static str]),
     /// ETRF, on a timer without OCCS.
     ExternalTrigger,
     /// An input without a model, as the fault of using it calls it.
@@ -993,10 +999,10 @@ pub struct Capabilities {
     /// The bits of TIMx_AF1 and TIM1_AF2 that enable a comparator as a
     /// break input, which the model refuses.
     pub break_comparators: u32,
-    /// The signal that BKCMP1E in TIMx_AF1 makes a source of the break, and
-    /// BK2CMP1E in TIMx_AF2 one of break 2, if the model has it: a
-    /// comparator's output.
-    pub break_signal: Option<&'static str>,
+    /// The signals that BKCMP1E and BKCMP2E in TIMx_AF1 make sources of the
+    /// break, and BK2CMP1E and BK2CMP2E in TIMx_AF2 ones of break 2, as far as
+    /// the model has them: the comparators' outputs.
+    pub break_signals: &'static [&'static str],
     /// Whether it has TIMx_OR1, with OCREF_CLR on the first generation and
     /// HSE32EN on the second.
     pub or1: bool,
@@ -1149,7 +1155,7 @@ pub mod c0 {
         // Section 17.4.26.
         etr_sources: &[(0b0011, ADC_AWD), (0b0100, ADC_AWD), (0b0101, ADC_AWD)],
         break_comparators: 0,
-        break_signal: None,
+        break_signals: &[],
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1227,7 +1233,7 @@ pub mod c0 {
         af2: 0,
         etr_sources: &[],
         break_comparators: 0,
-        break_signal: None,
+        break_signals: &[],
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1287,7 +1293,7 @@ pub mod c0 {
         af2: 0,
         etr_sources: &[],
         break_comparators: 0,
-        break_signal: None,
+        break_signals: &[],
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1357,7 +1363,7 @@ pub mod c0 {
         af2: 0,
         etr_sources: &[],
         break_comparators: 0,
-        break_signal: None,
+        break_signals: &[],
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1438,7 +1444,7 @@ pub mod g0 {
             (0b0101, ADC_AWD),
         ],
         break_comparators: BKCMPE,
-        break_signal: None,
+        break_signals: &[],
         or1: true,
         clear_input: COMPARATOR_CLEAR,
         selected_input: None,
@@ -1526,7 +1532,7 @@ pub mod g0 {
         af2: 0,
         etr_sources: &[],
         break_comparators: 0,
-        break_signal: None,
+        break_signals: &[],
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1598,7 +1604,7 @@ pub mod g0 {
         af2: 0,
         etr_sources: &[],
         break_comparators: BKCMPE,
-        break_signal: None,
+        break_signals: &[],
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1635,7 +1641,7 @@ pub mod g0 {
     pub const TIM16: Capabilities = Capabilities {
         af1: Some(BKINE | BKCMPE | BKINP | BKCMPP),
         break_comparators: BKCMPE,
-        break_signal: None,
+        break_signals: &[],
         tisel: Tisel::Sources(&[&[
             (0b0001, TiSource::Signal(LSI)),
             (0b0010, TiSource::Signal(LSE)),
@@ -1760,7 +1766,7 @@ pub mod f3 {
         bdtr: BDTR,
         af1: None,
         break_comparators: 0,
-        break_signal: None,
+        break_signals: &[],
         tisel: Tisel::Absent,
         misses_matches: false,
         misses_breaks: false,
@@ -2683,9 +2689,9 @@ fn breaks(caps: &Capabilities, name: &str, cx: &mut Context) -> Vec<Break> {
         let net = cx.signal(&internal_break_of(name));
         breaks.push(Break::new(BreakSource::Internal, net, None));
     }
-    if let Some(signal) = caps.break_signal {
+    for (index, signal) in caps.break_signals.iter().enumerate() {
         let net = cx.signal(signal);
-        let sources = [BreakSource::Comparator, BreakSource::Comparator2];
+        let sources = [BreakSource::Comparator(index), BreakSource::Comparator2(index)];
         let sources = sources.into_iter().take(caps.break_inputs);
         breaks.extend(sources.map(|source| Break::new(source, net, None)));
     }
@@ -2703,9 +2709,10 @@ pub fn add_on(
     if caps.on_sysclk {
         cx.shared.on_sysclk.push(cx.gate(name));
     }
-    // OC5 goes to no pin, but blanks a comparator (RM0456 rev 7 table 358).
+    // OC5 goes to no pin, but blanks a comparator (RM0456 rev 7 table 358, and
+    // PY32F032 Reference Manual V0.3 section 15.5.1).
     let internal =
-        (caps.generation == Generation::Second && caps.channels > 4).then(|| output_5_of(name));
+        (caps.generation != Generation::First && caps.channels > 4).then(|| output_5_of(name));
     let outputs = (1..=caps.pins)
         .map(|n| format!("{name}_CH{n}"))
         .chain(internal)
@@ -2745,6 +2752,10 @@ pub fn add_on(
     let etr = slave_inputs.iter().find_map(slave::Input::external_net);
     let mut etr_sources = source_nets(caps.etr_sources, cx);
     etr_sources.extend(etr.map(|pin| (0, pin)));
+    let clear_sources = match caps.clear_input {
+        ClearInput::Selected(signals) => signals.iter().map(|signal| cx.signal(signal)).collect(),
+        _ => Vec::new(),
+    };
     let pins = Pins {
         outputs,
         complements,
@@ -2752,7 +2763,7 @@ pub fn add_on(
         ti_sources,
         etr_sources,
         breaks,
-        slave_inputs,
+        slave: slave::Controller::new(slave_inputs, clear_sources),
         triggers,
     };
     let mut regs = Regs::new(caps, description, cx.gate(name), irqs, pins, requests);
@@ -2838,6 +2849,7 @@ fn slave_inputs(
     let clear = match caps.clear_input {
         ClearInput::Signal => Some(clear_input_of(name)),
         ClearInput::Named(signal) => Some(signal.to_owned()),
+        ClearInput::Selected(signals) => Some(signals[0].to_owned()),
         _ => None,
     };
     if let Some(signal) = clear {
@@ -2870,8 +2882,8 @@ pub fn internal_break_of(name: &str) -> String {
     format!("{name}_BRK_ACTH")
 }
 
-/// The signal of OC5 of the timer `name`, one of the second [`Generation`] with
-/// that channel, which has no pin.
+/// The signal of OC5 of the timer `name`, one of a [`Generation`] after the
+/// first with that channel, which has no pin.
 pub fn output_5_of(name: &str) -> String {
     format!("{name}_OC5")
 }
@@ -2939,7 +2951,7 @@ struct Pins {
     ti_sources: [Vec<(u32, NetId)>; 4],
     etr_sources: Vec<(u32, NetId)>,
     breaks: Vec<Break>,
-    slave_inputs: Vec<slave::Input>,
+    slave: slave::Controller,
     triggers: Vec<TriggerOutput>,
 }
 
@@ -2973,16 +2985,17 @@ enum BreakSource {
     Bkin2,
     /// The chip's internal sources.
     Internal,
-    /// [`Capabilities::break_signal`], as a source of the break.
-    Comparator,
+    /// The one of [`Capabilities::break_signals`] with this index, as a source
+    /// of the break.
+    Comparator(usize),
     /// The same as a source of break 2.
-    Comparator2,
+    Comparator2(usize),
 }
 
 impl BreakSource {
     /// Whether it requests break 2.
     fn is_second(self) -> bool {
-        matches!(self, BreakSource::Bkin2 | BreakSource::Comparator2)
+        matches!(self, BreakSource::Bkin2 | BreakSource::Comparator2(_))
     }
 
     /// The flag of the break that it requests.
@@ -3001,8 +3014,10 @@ impl BreakSource {
     /// internal sources join after the filter (figure 100).
     fn sampling(self, bdtr: u32, cr1: u32, ck_int: u64) -> Sampling {
         let bits = match self {
-            BreakSource::Bkin | BreakSource::Comparator => (bdtr & BKF) >> BKF.trailing_zeros(),
-            BreakSource::Bkin2 | BreakSource::Comparator2 => (bdtr & BK2F) >> BK2F.trailing_zeros(),
+            BreakSource::Bkin | BreakSource::Comparator(_) => (bdtr & BKF) >> BKF.trailing_zeros(),
+            BreakSource::Bkin2 | BreakSource::Comparator2(_) => {
+                (bdtr & BK2F) >> BK2F.trailing_zeros()
+            }
             BreakSource::Internal => 0,
         };
         if bits == 0 { Sampling::DIRECT } else { Sampling::new(bits, cr1, ck_int) }
@@ -3364,16 +3379,8 @@ impl Regs {
         pins: Pins,
         requests: Vec<Request>,
     ) -> Self {
-        let Pins {
-            outputs,
-            complements,
-            inputs,
-            ti_sources,
-            etr_sources,
-            breaks,
-            slave_inputs,
-            triggers,
-        } = pins;
+        let Pins { outputs, complements, inputs, ti_sources, etr_sources, breaks, slave, triggers } =
+            pins;
         let channels = (0..caps.channels)
             .map(|index| {
                 let complement = complements.get(index).copied().flatten();
@@ -3399,7 +3406,7 @@ impl Regs {
             cr1: 0,
             cr2: 0,
             smcr: 0,
-            slave: slave::Controller::new(slave_inputs),
+            slave,
             dier: 0,
             sr: 0,
             ccmr: [0; 3],
@@ -4310,9 +4317,13 @@ impl Regs {
         }
         let (af, enable, polarity) =
             if source.is_second() { (self.af2, BK2E, BK2P) } else { (self.af1, BKE, BKP) };
-        let is_comparator = matches!(source, BreakSource::Comparator | BreakSource::Comparator2);
         // The bits of the second break are where those of the first are.
-        let (input, inverted) = if is_comparator { (BKCMP1E, BKCMP1P) } else { (BKINE, BKINP) };
+        let (input, inverted) = match source {
+            BreakSource::Comparator(index) | BreakSource::Comparator2(index) => {
+                (BKCMP1E << index, BKCMP1P << index)
+            }
+            _ => (BKINE, BKINP),
+        };
         let enabled = bits & enable != 0 && af & input != 0;
         (enabled, (af & inverted != 0) != (bits & polarity != 0))
     }
@@ -4403,33 +4414,33 @@ impl Regs {
         usize::from(self.breaks[which].source.is_second())
     }
 
-    /// Refuse two sources of one break, its pin and the comparator, in what the
-    /// manual leaves open, with TIMx_AF1, TIMx_AF2 and TIMx_BDTR at `af1`,
-    /// `af2` and `bdtr`.
+    /// Refuse several sources of one break, its pin and the comparators, in
+    /// what the manual leaves open, with TIMx_AF1, TIMx_AF2 and TIMx_BDTR at
+    /// `af1`, `af2` and `bdtr`.
     ///
     /// Figure 556 of RM0456 rev 7 ORs the sources before BKP and the filter,
-    /// which would have a break that is active low wait for both to be low.
-    /// The texts of BKINP and BKCMP1P have each active low by itself.
+    /// which would have a break that is active low wait for all to be low. The
+    /// texts of BKINP and BKCMP1P have each active low by itself.
     // TODO: measure on hardware which it is.
     fn break_sources_check(&self, af1: u32, af2: u32, bdtr: u32) -> Result<(), PeripheralFault> {
-        if self.caps.break_signal.is_none() {
+        if self.caps.break_signals.is_empty() {
             return Ok(());
         }
-        let both = |af: u32| af & (BKINE | BKCMP1E) == BKINE | BKCMP1E;
+        let several = |af: u32| (af & (BKINE | BKCMPE)).count_ones() > 1;
         for (af, enable, polarity, filter) in [(af1, BKE, BKP, BKF), (af2, BK2E, BK2P, BK2F)] {
-            if !both(af) || bdtr & enable == 0 {
+            if !several(af) || bdtr & enable == 0 {
                 continue;
             }
             if bdtr & polarity == 0 {
                 return Err(PeripheralFault::Unmodelled {
-                    what: "a timer break that is active low (BKP, BK2P) with both its pin and a \
-                           comparator as sources (BKINE and BKCMP1E, BK2INE and BK2CMP1E)",
+                    what: "a timer break that is active low (BKP, BK2P) with more than one of its \
+                           pin and the comparators as sources (BKINE, BKCMPxE, BK2INE, BK2CMPxE)",
                 });
             }
             if bdtr & filter != 0 {
                 return Err(PeripheralFault::Unmodelled {
-                    what: "the filter of a timer break (BKF, BK2F) with both its pin and a \
-                           comparator as sources (BKINE and BKCMP1E, BK2INE and BK2CMP1E)",
+                    what: "the filter of a timer break (BKF, BK2F) with more than one of its pin \
+                           and the comparators as sources (BKINE, BKCMPxE, BK2INE, BK2CMPxE)",
                 });
             }
         }
@@ -5013,6 +5024,9 @@ impl Regs {
             return Err(PeripheralFault::Unmodelled { what: BREAK_COMPARATORS });
         }
         self.break_sources_check(self.af1, value, self.bdtr)?;
+        if (value ^ self.af2) & OCRSEL != 0 {
+            self.clear_select((value & OCRSEL) >> OCRSEL.trailing_zeros())?;
+        }
         self.af2 = value;
         self.look_at_breaks(cx);
         Ok(())

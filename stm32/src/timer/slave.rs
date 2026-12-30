@@ -234,6 +234,8 @@ impl Input {
 #[derive(Clone)]
 pub(super) struct Controller {
     pub(super) inputs: Vec<Input>,
+    /// The signals of [`ClearInput::Selected`], by OCRSEL in TIMx_AF2.
+    clear_sources: Vec<NetId>,
     /// The input of the last edge in encoder mode, TI1 or TI2 by index from 0,
     /// and its cycle.
     encoder_edge: Option<(usize, u64)>,
@@ -246,9 +248,10 @@ pub(super) struct Controller {
 }
 
 impl Controller {
-    pub(super) fn new(inputs: Vec<Input>) -> Self {
+    pub(super) fn new(inputs: Vec<Input>, clear_sources: Vec<NetId>) -> Self {
         Controller {
             inputs,
+            clear_sources,
             encoder_edge: None,
             divider: Divider::default(),
             smcr_preload: 0,
@@ -552,6 +555,24 @@ impl Regs {
             });
         }
         etr.line = Line::new(&[net]);
+        Ok(())
+    }
+
+    /// Have OCREF clear read the source that `ocrsel`, OCRSEL in TIMx_AF2,
+    /// selects.
+    pub(super) fn clear_select(&mut self, ocrsel: u32) -> Result<(), PeripheralFault> {
+        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        let net = self.slave.clear_sources.get(ocrsel as usize).copied();
+        let clear = self.slave.inputs.iter_mut().find(|input| input.source == Source::Clear);
+        let (Some(net), Some(clear)) = (net, clear) else {
+            return refuse("a reserved TIMx_AF2 OCRSEL value");
+        };
+        if clear.used {
+            return refuse(
+                "a change of the source of a timer's OCREF clear (TIMx_AF2 OCRSEL) in use",
+            );
+        }
+        clear.line = Line::new(&[net]);
         Ok(())
     }
 
@@ -890,7 +911,8 @@ impl Regs {
                 "timer retriggerable one-pulse mode with centre-aligned counting (TIMx_CR1 CMS)"
             } else if down && mode_of(ccmr, index) == mode::RETRIGGERABLE_2 {
                 "timer retriggerable one-pulse mode 2 counting down"
-            } else if (self.cleared_by_etr(smcr) || self.caps.clear_input == ClearInput::Signal)
+            } else if (self.cleared_by_etr(smcr)
+                || matches!(self.caps.clear_input, ClearInput::Signal | ClearInput::Selected(_)))
                 && clearable(ccmr, index + 1)
             {
                 "OCREF clear of a timer channel in retriggerable one-pulse mode (OCxCE)"
@@ -915,6 +937,7 @@ impl Regs {
                 ClearInput::Unconnected
                 | ClearInput::Signal
                 | ClearInput::Named(_)
+                | ClearInput::Selected(_)
                 | ClearInput::ExternalTrigger => return Ok(()),
             }
         } else if self.caps.smcr & ECE == 0 {
