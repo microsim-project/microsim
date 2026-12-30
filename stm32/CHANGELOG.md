@@ -149,6 +149,10 @@ What changes for users of `microsim-stm32`.
   SYSCFG_CFGR1, which may be written now, is a finding, by the errata sheet.
 - STM32U545: VREFBUF's control register can be read, and written with its reset
   value. The package does not have the buffer.
+- STM32U545: DAC1, with both channels on their pins and as inputs of COMP1, its
+  triggers, noise and triangle waves, DMA requests with one or two data, the
+  output buffer and its calibration, and the sample and hold mode. It goes on in
+  Stop 0 to Stop 2. An update before the cycles that HFSEL asks for is a fault.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
   20.8 µs after PLLON, no longer with PLLRDY. PWR takes half-words and bytes,

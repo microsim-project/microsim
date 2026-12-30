@@ -60,6 +60,12 @@ impl Edges {
     /// Take the changes up to now, and say whether there was one, and how many
     /// were the edges.
     pub fn take(&mut self, cx: &mut BusCx) -> (bool, usize) {
+        let (changed, edges) = self.take_times(cx);
+        (changed, edges.len())
+    }
+
+    /// The same, with the times of the edges.
+    fn take_times(&mut self, cx: &mut BusCx) -> (bool, Vec<Time>) {
         let now = cx.time();
         let (changes, seen) = Seen::changes(Some(self.seen), cx.nets, self.source, self.until, now);
         (self.seen, self.until) = (seen, now);
@@ -68,7 +74,7 @@ impl Edges {
         }
         let edges = changes.iter();
         let edges = edges.filter(|change| change.to == self.to && change.from.bit().is_some());
-        (!changes.is_empty(), edges.count())
+        (!changes.is_empty(), edges.map(|change| change.time).collect())
     }
 }
 
@@ -157,14 +163,19 @@ impl Triggers {
 
     /// Take the edges up to now, and say whether there was one.
     pub fn take(&mut self, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
-        let Some((edges, line)) = &mut self.watched else { return Ok(false) };
-        let (changed, edges) = edges.take(cx);
+        Ok(!self.take_times(cx)?.is_empty())
+    }
+
+    /// Take the edges up to now, and give the times of them.
+    pub fn take_times(&mut self, cx: &mut BusCx) -> Result<Vec<Time>, PeripheralFault> {
+        let Some((edges, line)) = &mut self.watched else { return Ok(Vec::new()) };
+        let (changed, times) = edges.take_times(cx);
         if let Some(line) = *line
             && changed
         {
             exti_pin(line, cx.shared()).map_err(|what| PeripheralFault::Unmodelled { what })?;
         }
-        Ok(edges > 0)
+        Ok(times)
     }
 }
 

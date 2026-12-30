@@ -55,6 +55,9 @@ pub enum Source {
     Lse,
     Lsi,
     Msik,
+    /// The output R of PLL2.
+    Pll2R,
+    Hse,
 }
 
 /// The clocks of a peripheral, by the values of its field.
@@ -105,6 +108,16 @@ const LPTIMS: &[Selection] = &[
     selection("LPTIM4", 2, 0b11 << 8, LPTIM),
 ];
 
+/// ADCDACSEL, the kernel clock of the ADCs and the DAC, where `Pclk` is HCLK.
+pub const ADC_DAC: Selection = selection(
+    "DAC1",
+    2,
+    0b111 << 12,
+    &[Source::Pclk, Source::Sysclk, Source::Pll2R, Source::Hse, Source::Hsi16, Source::Msik],
+);
+/// DAC1SEL, the clock of the DAC's sample and hold mode.
+pub const DAC_HOLD: Selection = selection("DAC1", 2, 1 << 15, &[Source::Lse, Source::Lsi]);
+
 /// The selection of the LPTIM `name`.
 pub fn lptim(name: &str) -> &'static Selection {
     LPTIMS.iter().find(|selection| selection.peripheral == name).expect("RCC knows the LPTIMs")
@@ -147,7 +160,7 @@ pub fn counted(source: Source, now: Time, shared: &Shared) -> Option<&Oscillator
         Source::Msik => ready(clocks.msik.as_ref(), now),
         Source::Lsi => ready(Some(&shared.lsi), now),
         Source::Lse => clocks.lse.as_ref().filter(|(_, at)| now >= *at).map(|(lse, _)| lse),
-        Source::Pclk | Source::Sysclk => None,
+        Source::Pclk | Source::Sysclk | Source::Pll2R | Source::Hse => None,
     }
 }
 
@@ -176,7 +189,9 @@ impl Ready<'_> {
             Source::Hsi16 => self.hsi16?,
             Source::Lse => self.lse?,
             Source::Msik => self.msik?,
-            Source::Lsi => unreachable!("only LPTIMs run from the LSI"),
+            Source::Lsi | Source::Pll2R | Source::Hse => {
+                unreachable!("only LPTIMs, the ADCs and the DAC run from it")
+            }
         };
         let (hz, phase) = (clock.hz(), clock.ready_at()?);
         Some(gate::Kernel::Own(OscillatorSource::Phased { hz, phase, lead: None }))
@@ -199,6 +214,7 @@ pub fn autonomous(peripheral: &str) -> Option<u32> {
         "LPTIM3" => Some(1 << 12),
         "LPTIM4" => Some(1 << 13),
         "RTC" => Some(1 << 21),
+        "DAC1" => Some(1 << 27),
         "LPDMA1" => Some(1 << 28),
         _ => None,
     }
@@ -209,6 +225,7 @@ pub struct Kernels {
     /// Those with an oscillator each.
     clocked: Vec<(Gate, &'static Selection)>,
     lptims: Vec<(Gate, &'static Selection)>,
+    dac: Gate,
 }
 
 impl Kernels {
@@ -222,7 +239,7 @@ impl Kernels {
         };
         let (clocked, lptims) = (gates_of(SELECTIONS), gates_of(LPTIMS));
         cx.shared.selected.extend(clocked.iter().map(|&(gate, _)| gate));
-        Kernels { clocked, lptims }
+        Kernels { clocked, lptims, dac: cx.gate("DAC1") }
     }
 
     /// Whether a peripheral that `ccipr` puts on `source` is clocked in RCC, or
@@ -244,6 +261,14 @@ impl Kernels {
                 return refused(
                     "a change of an LPTIM's kernel clock in RCC_CCIPR while it is enabled",
                 );
+            }
+        }
+        for selection in [ADC_DAC, DAC_HOLD] {
+            let used = |source| counted.users.contains(&(self.dac, source));
+            if selection.source(old).is_some_and(used)
+                && selection.source(new) != selection.source(old)
+            {
+                return refused("a change of a clock of the DAC in RCC_CCIPR3 while it is in use");
             }
         }
         for (gate, selection) in &self.clocked {

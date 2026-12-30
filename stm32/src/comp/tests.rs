@@ -363,7 +363,6 @@ fn what_comp1_does_not_have_is_refused() {
     let window = "the window mode of COMP1, on a chip with one comparator";
     let reserved = "setting a reserved bit of COMP1_CSR";
     let blank = "a reserved blanking source of COMP1_CSR's BLANKSEL";
-    let dac = "a channel of the DAC as COMP1's input (COMP1_CSR INMSEL)";
     let mut b = bench();
     for (value, what) in [
         // PC5 and PC4, which the LQFP64_SMPS lacks.
@@ -371,8 +370,6 @@ fn what_comp1_does_not_have_is_refused() {
         (PB2 | 0b0111 << 4 | EN, input),
         (PB1 | 6 << 8 | EN, "a reserved input of COMP1_CSR's INPSEL"),
         (PB2 | 8 << 4 | EN, "a reserved input of COMP1_CSR's INMSEL"),
-        (PB2 | 4 << 4 | EN, dac),
-        (PB2 | 5 << 4 | EN, dac),
         (1 << 11, window),
         (1 << 14, window),
         (1 << 1, reserved),

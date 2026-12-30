@@ -90,6 +90,8 @@ pub mod crc;
 #[doc(hidden)]
 pub mod crystal;
 #[doc(hidden)]
+pub mod dac;
+#[doc(hidden)]
 pub mod dbg;
 #[doc(hidden)]
 pub mod dma;

@@ -119,7 +119,8 @@ pub struct BusClock {
 
 impl BusClock {
     pub fn all(chip: &Description, cx: &mut Context) -> Vec<BusClock> {
-        let dmas = chip.peripherals.iter().filter(|it| matches!(&*it.kind, "gpdma" | "lpdma"));
+        let users = ["gpdma", "lpdma", "dac"];
+        let dmas = chip.peripherals.iter().filter(|it| users.contains(&&*it.kind));
         let clocks = dmas.map(|dma| {
             let net = cx.signal(&hclk_of(&dma.name));
             BusClock {

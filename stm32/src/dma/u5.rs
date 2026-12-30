@@ -25,8 +25,8 @@
 //!
 //! A burst at the peripheral waits for the request that REQSEL selects, or for
 //! none with SWREQ. The U(S)ARTs, LPUART1, the SPIs, the I2Cs, the timers and
-//! LPTIM1 to LPTIM3 make requests. An update event of an LPTIM requests a whole
-//! block, with BREQ (sections 17.3.4 and 18.3.4).
+//! LPTIM1 to LPTIM3 and the DAC make requests. An update event of an LPTIM
+//! requests a whole block, with BREQ (sections 17.3.4 and 18.3.4).
 //!
 //! TRIGSEL selects a trigger that a block, an item, a link transfer or a burst
 //! waits for. It is the pin that EXTI has on one of its first lines, an alarm
@@ -223,6 +223,12 @@ const SRAM4AMEN: u32 = 1 << 31;
 /// PWR_CR1's LPMS for Stop 2 mode.
 const STOP_2: u32 = 2;
 
+/// The request `signal` as the LPDMA has it, whose acknowledge is not the
+/// GPDMA's.
+pub fn lpdma_line(signal: &str) -> String {
+    format!("{signal}_LPDMA")
+}
+
 /// The registers of channel `$x`, with the reset values of section 17.8.
 macro_rules! channel {
     ($x:literal: $($name:literal $offset:ident $reset:literal),+) => {
@@ -304,6 +310,8 @@ type Requests = &'static [(u32, &'static str, &'static str)];
 
 /// Table 137, for the peripherals whose models make requests.
 const GPDMA_REQUESTS: Requests = &[
+    (2, "DAC1", "CH1"),
+    (3, "DAC1", "CH2"),
     (4, "TIM6", "UP"),
     (5, "TIM7", "UP"),
     (6, "SPI1", "RX"),
@@ -406,6 +414,8 @@ const LPDMA_REQUESTS: Requests = &[
     (4, "I2C3", "RX"),
     (5, "I2C3", "TX"),
     (6, "I2C3", "EVC"),
+    (8, "DAC1", "CH1"),
+    (9, "DAC1", "CH2"),
     (11, "LPTIM1", "IC1"),
     (12, "LPTIM1", "IC2"),
     (13, "LPTIM1", "UE"),
@@ -482,11 +492,12 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         Request {
             id,
             net: cx.signal(&signal),
-            // The LPDMA serves none that is acknowledged, and shares the
-            // others with the GPDMA.
             // Tables 138 and 149.
             block: request == "UE",
-            handshake: name.starts_with("TIM").then(|| Line::new(id, signal.clone(), cx)),
+            handshake: (name.starts_with("TIM") || name == "DAC1").then(|| {
+                let signal = if lpdma { lpdma_line(&signal) } else { signal.clone() };
+                Line::new(id, signal, cx)
+            }),
             signal,
             published: false,
         }
@@ -644,7 +655,8 @@ struct Request {
     net: NetId,
     /// Whether it is for a block, not for a burst.
     block: bool,
-    /// The acknowledge, for a timer, which holds its request until then.
+    /// The acknowledge, for a timer or the DAC, which hold their requests until
+    /// then.
     handshake: Option<Line>,
     /// Whether this DMA tells the peripherals that it serves it.
     published: bool,

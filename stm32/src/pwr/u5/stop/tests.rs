@@ -1508,6 +1508,7 @@ fn stop_mode_stops_the_clocks_to_capture() {
 }
 
 mod comp;
+mod dac;
 mod dma;
 mod i2c;
 mod iwdg;

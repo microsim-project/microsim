@@ -80,6 +80,7 @@ use microsim_core::sim::net::{Cursor, Drive, DriverId, Electrical, InputId, Leve
 use microsim_core::sim::{Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{Finding, FindingKind, PeripheralFault};
+use microsim_stm32::dac::{MOST, Motion, Wave};
 use microsim_stm32::dmamux::acknowledge_of;
 use microsim_stm32::gate::{Gate, Hold};
 use microsim_stm32::timer::trigger_output_of;
@@ -155,10 +156,6 @@ const PINS: [&str; 2] = ["PA4", "PA5"];
 const AFTER_WRITE: [u64; 2] = [1, 1];
 const AFTER_SWTRIG: [u64; 2] = [1, 2];
 const AFTER_TRGO: [u64; 2] = [3, 2];
-
-/// The LFSR as it starts: section 15.3.8.
-const LFSR: u16 = 0xAAA;
-const MOST: u16 = 0xFFF;
 
 const LEAST_VCC: f64 = 2.2;
 /// How near the output gets to GND and to VCC, in microvolts, with its buffer
@@ -317,30 +314,6 @@ enum Source {
     Timer,
 }
 
-/// The output of a channel, in microvolts: on its way since `start`.
-#[derive(Clone, Copy)]
-struct Motion {
-    from: i64,
-    start: Time,
-    to: i64,
-    end: Time,
-}
-
-impl Motion {
-    fn resting(volts: i64, at: Time) -> Self {
-        Motion { from: volts, start: at, to: volts, end: at }
-    }
-
-    /// How far it is at `time`.
-    fn position(&self, time: Time) -> i64 {
-        if time >= self.end {
-            return self.to;
-        }
-        let part = (time - self.start).as_ps() as f64 / (self.end - self.start).as_ps() as f64;
-        self.from + ((self.to - self.from) as f64 * part) as i64
-    }
-}
-
 /// A channel, but for its bits in DAC_CR and DAC_SR.
 #[derive(Clone, Default)]
 struct Channel {
@@ -350,10 +323,7 @@ struct Channel {
     software: bool,
     /// What is to come, by cycle.
     steps: Vec<(u64, Step)>,
-    /// The noise's register, once it moved on.
-    lfsr: Option<u16>,
-    /// The triangle wave's counter, and whether it counts down.
-    triangle: (u16, bool),
+    wave: Wave,
     /// How far TRGO was followed.
     seen: Option<Cursor>,
     triggered: Option<Time>,
@@ -376,35 +346,19 @@ struct Channel {
 }
 
 impl Channel {
-    /// Start the waves again.
-    fn restart(&mut self) {
-        (self.lfsr, self.triangle) = (None, (0, false));
-    }
-
     /// The value for DOR after a trigger with `cr`, the bits of DAC_CR as
     /// channel 1 has them, and the wave's next step.
     fn next(&mut self, cr: u32) -> Result<u16, PeripheralFault> {
-        let amplitude = MOST >> (11 - ((cr & MAMP) >> 8).min(11));
+        let amplitude = Wave::amplitude((cr & MAMP) >> 8);
         match cr & WAVE {
             0 => Ok(self.dhr),
-            NOISE => {
-                let lfsr = self.lfsr.unwrap_or(LFSR);
-                // Figure 15-5.
-                let taps = (lfsr ^ lfsr >> 1 ^ lfsr >> 4 ^ lfsr >> 6) & 1;
-                let input = taps ^ u16::from(lfsr == 0);
-                self.lfsr = Some(lfsr >> 1 | input << 11);
-                Ok((self.dhr + (lfsr & amplitude)).min(MOST))
-            }
-            _ => {
-                let (count, falls) = self.triangle;
-                let next = if falls { count - 1 } else { count + 1 };
-                self.triangle = (next, if falls { next != 0 } else { next == amplitude });
-                match self.dhr + count {
-                    sum @ ..=MOST => Ok(sum),
-                    _ if self.dhr == MOST => Ok(MOST),
-                    _ => undefined("a triangle wave of the DAC above 4095"),
-                }
-            }
+            // Figure 15-5.
+            NOISE => Ok((self.dhr + self.wave.noise(amplitude)).min(MOST)),
+            _ => match self.dhr + self.wave.triangle(amplitude) {
+                sum @ ..=MOST => Ok(sum),
+                _ if self.dhr == MOST => Ok(MOST),
+                _ => undefined("a triangle wave of the DAC above 4095"),
+            },
         }
     }
 
@@ -621,7 +575,6 @@ impl Regs {
         if vcc < LEAST_VCC {
             return undefined("the DAC with VCC below 2.2 V");
         }
-        let settling = self.wiring.settling.as_ps() as f64;
         let channel = &mut self.channels[which];
         if channel.stale {
             channel.motion = None;
@@ -631,15 +584,11 @@ impl Regs {
         let to = channel.target(cr, vcc, self.traits.full_scale);
         let motion = channel.motion.get_or_insert(Motion::resting(to, now));
         if motion.to != to {
-            let from = motion.position(now);
-            let part = (to - from).unsigned_abs() as f64 / (vcc * 1e6);
-            let end = now + Time::from_ps((settling * part).ceil() as u64);
-            *motion = Motion { from, start: now, to, end };
+            *motion = motion.onwards(to, vcc * 1e6, self.wiring.settling, now);
         }
-        let motion = *motion;
-        let volts = if now < motion.end { motion.from } else { motion.to };
+        let (volts, end) = (motion.output(now), motion.end);
         self.drive(which, Drive::Voltage(Voltage::from_uv(volts)), cx);
-        Ok((now < motion.end).then(|| cx.clock.edge_at_or_after(motion.end)))
+        Ok((now < end).then(|| cx.clock.edge_at_or_after(end)))
     }
 
     /// Drive the output of channel `which` where DAC_CR has it.
@@ -732,10 +681,10 @@ impl Regs {
                 channel.requesting = false;
             }
             if changed & WAVE != 0 {
-                channel.restart();
+                channel.wave = Wave::default();
             }
             if before & !after & TEN != 0 {
-                channel.restart();
+                channel.wave = Wave::default();
                 self.start(which, cx.time(), AFTER_WRITE, Source::Write, cx);
             }
         }
@@ -753,7 +702,7 @@ impl Regs {
         let channel = &mut self.channels[which];
         if channel.dhr != dhr {
             channel.dhr = dhr;
-            channel.restart();
+            channel.wave = Wave::default();
             if self.traits.has_an1033 && cr & TEN != 0 && cr & WAVE != 0 {
                 let by = "a change of DAC_DHRx while WAVEx makes a wave";
                 cx.report(Finding::erratum(cx.time(), by));

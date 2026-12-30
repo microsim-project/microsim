@@ -42,6 +42,8 @@ signals = [
   "CDSTOP",
   "SRDSTOP",
   "LSCO",
+  "DAC1_OUT1",
+  "DAC1_OUT2",
   "COMP1_INP1",
   "COMP1_INP2",
   "COMP1_INP3",
@@ -189,7 +191,7 @@ af.10 = ["DCMI.HSYNC", "PSSI.DE"]
 af.13 = "SAI1.FS_B"
 af.14 = "LPTIM2.CH1"
 af.15 = "EVENTOUT"
-functions = ["WKUP2_0"]
+functions = ["DAC1_OUT1", "WKUP2_0"]
 checked = true
 
 [pad.PA5]
@@ -202,7 +204,7 @@ af.5 = "SPI1.SCK"
 af.7 = "USART3.RX"
 af.14 = "LPTIM2.ETR"
 af.15 = "EVENTOUT"
-functions = ["WKUP6_1"]
+functions = ["DAC1_OUT2", "WKUP6_1"]
 checked = true
 
 [pad.PA6]
@@ -2628,6 +2630,55 @@ type = "time"
 typical = "2 us"
 maximum = "7 us"
 conditions = "ultra-low-power mode, 200 mV step with 100 mV overdrive"
+checked = true
+
+# DS14216 rev 5 table 115: the DAC's settling time, for a step of the whole
+# range to within 1 LSB.
+[parameter."tSETTLING(ON)"]
+type = "time"
+typical = "1.9 us"
+maximum = "3 us"
+conditions = "normal mode, buffer on, CL <= 50 pF, RL >= 5 kOhm"
+checked = true
+
+# DS14216 rev 5 table 115: the DAC's settling time, for a step of the whole
+# range to within 1 LSB.
+[parameter."tSETTLING(OFF)"]
+type = "time"
+typical = "1.7 us"
+maximum = "3 us"
+conditions = "normal mode, buffer off, CL = 10 pF"
+checked = true
+
+# DS14216 rev 5 table 115: the DAC's wake-up time, to within 1 LSB.
+[parameter."tWAKEUP(ON)"]
+type = "time"
+typical = "4.2 us"
+maximum = "7.5 us"
+conditions = "normal mode, buffer on, CL <= 50 pF, RL = 5 kOhm"
+checked = true
+
+# DS14216 rev 5 table 115: the DAC's wake-up time, to within 1 LSB.
+[parameter."tWAKEUP(OFF)"]
+type = "time"
+typical = "2 us"
+maximum = "5 us"
+conditions = "normal mode, buffer off, CL <= 10 pF"
+checked = true
+
+# DS14216 rev 5 table 115: the DAC's sampling time for the capacitor inside.
+[parameter.tSAMP]
+type = "time"
+typical = "2 us"
+maximum = "8 us"
+conditions = "sample and hold mode, buffer off, pin not connected"
+checked = true
+
+# DS14216 rev 5 table 115: how long the DAC takes to trim its offset.
+[parameter.tTRIM]
+type = "time"
+minimum = "50 us"
+conditions = "buffer on"
 checked = true
 
 # DS14216 rev 5 table 82: the HSI16's start-up time.

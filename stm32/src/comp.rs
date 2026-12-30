@@ -7,12 +7,13 @@
 //!
 //! The comparator is high while the voltage of its positive input is at or
 //! above that of its negative input. INPSEL selects one of six pins for the
-//! first, and INMSEL one of two pins, or a quarter, a half, three quarters or
-//! all of VREFINT for the second (tables 354 and 355). The pins have to be in
-//! analog mode (section 37.4.2), and an input whose voltage nobody knows is a
-//! finding, with which the comparator is low. HYST gives a hysteresis of 15, 30
-//! or 45 mV: the output falls that much below the negative input (figure 320).
-//! The offsets of the comparator and of the scaler are 0, their middle.
+//! first, and INMSEL one of two pins, a channel of the DAC, or a quarter, a
+//! half, three quarters or all of VREFINT for the second (tables 354 and 355).
+//! The pins have to be in analog mode (section 37.4.2), and an input whose
+//! voltage nobody knows is a finding, with which the comparator is low. HYST
+//! gives a hysteresis of 15, 30 or 45 mV: the output falls that much below the
+//! negative input (figure 320). The offsets of the comparator and of the scaler
+//! are 0, their middle.
 // TODO: an input above VDDA, the end of its range in table 118, as a finding.
 //!
 //! The output follows a change of the comparison after the propagation delay,
@@ -48,8 +49,7 @@
 //!
 //! Not modelled, and a fault:
 //!
-//! - an input that the package has no pin for, a reserved one, and the DAC's
-//!   channels
+//! - an input that the package has no pin for, and a reserved one
 //! - WINMODE and WINOUT, which "must be kept at zero" on a chip with one
 //!   comparator, and other reserved bits and values
 //! - a comparator that is on with VDDA isolated (PWR_SVMCR's ASV clear), or
@@ -69,6 +69,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{Finding, PeripheralFault};
 
+use crate::dac::u5::OUTPUTS;
 use crate::gate::Gate;
 use crate::limits::{StartUp, Started};
 use crate::syscfg::u5::{ANASWVDD, BOOSTEN};
@@ -169,6 +170,7 @@ struct Wiring {
     /// The pads of the inputs, if the package has them.
     plus: [Option<Pad>; 6],
     minus: [Option<Pad>; 2],
+    dac: [NetId; 2],
     blanks: [NetId; 3],
     /// ASV of PWR, and ANASWVDD and BOOSTEN of SYSCFG.
     asv: NetId,
@@ -212,6 +214,7 @@ impl Wiring {
             out: cx.sim.driver_add(out, INTERNAL),
             plus: PLUS.map(pad),
             minus: MINUS.map(pad),
+            dac: OUTPUTS.map(|name| cx.signal(name)),
             blanks: BLANKS.map(|name| cx.signal(name)),
             asv: cx.signal(pwr::u5::ASV_SET),
             switches: [ANASWVDD, BOOSTEN].map(|name| cx.signal(name)),
@@ -267,6 +270,8 @@ struct Inputs {
 
 enum Minus {
     Pin(Pad),
+    /// The signal of a channel of the DAC.
+    Dac(NetId),
     /// A voltage above ground, from the scaler.
     Scaler(f64),
 }
@@ -344,7 +349,7 @@ impl Regs {
         };
         let minus = match (csr & INMSEL) >> 4 {
             quarters @ 0..4 => Minus::Scaler(self.wiring.vrefint * f64::from(quarters + 1) / 4.0),
-            4 | 5 => return refused("a channel of the DAC as COMP1's input (COMP1_CSR INMSEL)"),
+            channel @ (4 | 5) => Minus::Dac(self.wiring.dac[channel as usize - 4]),
             pin @ 6..8 => Minus::Pin(on_package(self.wiring.minus[pin as usize - 6])?),
             _ => return refused("a reserved input of COMP1_CSR's INMSEL"),
         };
@@ -367,6 +372,7 @@ impl Regs {
         let net = |(port, pin): Pad| cx.shared::<Shared>().inputs[&port].pads[pin].net;
         let (against, volts) = match inputs.minus {
             Minus::Pin(pad) => (net(pad), 0.0),
+            Minus::Dac(net) => (net, 0.0),
             Minus::Scaler(volts) => (self.analog().gnd, volts),
         };
         let hysteresis = HYSTERESIS[((self.csr & HYST) >> 16) as usize];
@@ -397,7 +403,7 @@ impl Regs {
         }
         let minus = match inputs.minus {
             Minus::Pin(pad) => Some(pad),
-            Minus::Scaler(_) => None,
+            Minus::Dac(_) | Minus::Scaler(_) => None,
         };
         let shared = cx.shared::<Shared>();
         let is_analog = |(port, pin): Pad| shared.inputs[&port].analog >> pin & 1 != 0;
