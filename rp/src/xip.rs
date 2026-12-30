@@ -284,8 +284,8 @@ mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_asm::thumb_asm;
     use microsim_core::peripheral::Size;
-    use microsim_core::sim::Stop;
     use microsim_core::sim::net::Level;
+    use microsim_core::sim::{Stop, Time};
     use microsim_core::{ComponentFault, Fault};
 
     use crate::tests::{chip_with_flash_running, code, in_u1, release};
@@ -850,5 +850,102 @@ mod tests {
         // The FIFO has 32 characters, and one is on its way out.
         assert_eq!(chip.read(DMA + 0x08, Size::Word), Ok(40 - 33));
         assert_eq!(transfers(&chip), 33);
+    }
+
+    /// A program that runs from the ROM erases a sector of the flash, programs
+    /// a page of it and reads that back through the window.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f, table 167 in section 2.8.3.1.3: the
+    /// boot ROM's functions for this "set up the SSI for serial-mode
+    /// operations" and use "the IO forcing logic to drive the CS pin, which
+    /// must be cleared before returning the SSI to XIP mode". This program does
+    /// as much, and flushes the cache. W25Q16JV datasheet revision H pages 22,
+    /// 23, 33 and 35: Write Enable (06h), Read Status Register-1 (05h) until
+    /// BUSY is 0, Page Program (02h) and Sector Erase (20h).
+    #[test]
+    fn a_program_erases_programs_and_reads_back_the_flash() {
+        let program = thumb_asm!(
+            "
+                @ r0: the SSI, r1: GPIO_QSPI_SS_CTRL, r2: the window, r3: FLUSH.
+                ldr r4, [r2]
+                movs r5, #0
+                str r5, [r0, #8]        @ SSIENR
+                ldr r5, =0x00070000     @ frames of 8 bits, transmit and receive
+                str r5, [r0]            @ CTRLR0
+                movs r5, #1
+                str r5, [r0, #8]
+                adr r7, commands
+            command:
+                ldrb r6, [r7]
+                adds r7, #1
+                cmp r6, #0
+                beq read_back
+                bl transfer
+                mov r8, r7
+            busy:
+                movs r5, #255           @ about 5 ms
+                lsls r5, r5, #5
+            3:  subs r5, #1
+                bne 3b
+                adr r7, status
+                movs r6, #2
+                bl transfer
+                lsrs r5, r5, #1         @ BUSY
+                bcs busy
+                mov r7, r8
+                b command
+
+            read_back:
+                movs r5, #0
+                str r5, [r0, #8]
+                ldr r5, =0x005F0300     @ as the test had it
+                str r5, [r0]
+                movs r5, #0
+                str r5, [r1]
+                movs r5, #1
+                str r5, [r0, #8]
+                str r5, [r3]
+                ldr r5, [r2]
+                ldr r6, [r2, #4]
+                b .
+
+            transfer:                   @ r6 bytes at r7, and the last answer in r5
+                movs r5, #2             @ OUTOVER: low
+                lsls r5, r5, #8
+                str r5, [r1]
+            1:  ldrb r5, [r7]
+                adds r7, #1
+                str r5, [r0, #0x60]     @ DR0
+            2:  ldr r5, [r0, #0x28]     @ SR
+                lsrs r5, r5, #4         @ RFNE
+                bcc 2b
+                ldr r5, [r0, #0x60]
+                subs r6, #1
+                bne 1b
+                mov r9, r5
+                movs r5, #3             @ OUTOVER: high
+                lsls r5, r5, #8
+                str r5, [r1]
+                mov r5, r9
+                bx lr
+
+                .align 2
+            status:
+                .byte 0x05, 0
+                .align 2
+            commands:
+                .byte 1, 0x06
+                .byte 4, 0x20, 0x00, 0x10, 0x00
+                .byte 1, 0x06
+                .byte 8, 0x02, 0x00, 0x10, 0x00, 0x78, 0x56, 0x34, 0x12
+                .byte 0
+                .align 2
+            "
+        );
+        let mut chip = chip(program, [SSI, IO_QSPI + 0x0C, 0x1000_1000, FLUSH]);
+        assert_eq!(chip.run(20_000_000), Ok(Stop::Halted));
+        assert_eq!(chip.cpu.r[4..7], [word(0x1000), 0x1234_5678, 0xFFFF_FFFF]);
+        // tSE is at most 400 ms and tPP 3 ms, and the model takes them.
+        assert!(chip.now() > Time::from_ms(403) && chip.now() < Time::from_ms(440));
     }
 }
