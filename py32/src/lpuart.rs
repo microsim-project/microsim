@@ -1,0 +1,52 @@
+//! The low-power UART of the PY32F032: PY32F032 Reference Manual (Chinese) V0.3
+//! ("RM") chapter 29.
+//!
+//! The registers and the timing are those of the STM32G0's LPUART. The model is
+//! [`microsim_stm32::usart`]'s, whose documentation has what differs. RCC
+//! selects its clock: see [`crate::rcc`].
+//!
+//! Not modelled, and a fault when selected, besides what that model lacks:
+//! WUFIE and WUS, with which the start bit or an address wakes the chip,
+//! TXOE_ALWAYS_ON, and Stop mode with UESM set and
+//!
+//! - PCLK or SYSCLK as its clock, as UESM asks for the LSI or the LSE (section
+//!   29.4.1)
+//! - a frame on either line, or DMAR set, which have to be over before it
+//!   (section 29.2.13.1).
+
+use microsim_stm32::usart::{self, TC, TXE, reg};
+use microsim_stm32::{Context, Description, Direction, ModelledRegister, PeripheralDescription};
+
+/// Its line of EXTI: section 12.2.7.
+const LINE: u32 = 24;
+
+/// The registers of the LPUART. Bit 23 of LPUART_ISR is reserved, and set after
+/// a reset (section 29.4.6).
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "CR3", offset: reg::CR3, reset: Some(0) },
+    ModelledRegister { name: "BRR", offset: reg::BRR, reset: Some(0x300) },
+    ModelledRegister { name: "RQR", offset: reg::RQR, reset: Some(0) },
+    ModelledRegister { name: "ISR", offset: reg::ISR, reset: Some(1 << 23 | TXE | TC) },
+    ModelledRegister { name: "ICR", offset: reg::ICR, reset: Some(0) },
+    ModelledRegister { name: "RDR", offset: reg::RDR, reset: Some(0) },
+    ModelledRegister { name: "TDR", offset: reg::TDR, reset: Some(0) },
+    ModelledRegister { name: "PRESC", offset: reg::PRESC, reset: Some(0) },
+];
+
+/// Its signals.
+pub const SIGNALS: &[(&str, Direction)] = &[
+    ("TX", Direction::Out),
+    ("RX", Direction::In),
+    ("CTS", Direction::In),
+    ("RTS", Direction::Out),
+];
+
+/// Add the LPUART, with its signals.
+pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    usart::puya_lpuart_add(LINE, description, cx);
+}
+
+#[cfg(test)]
+mod tests;

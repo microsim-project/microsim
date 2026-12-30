@@ -95,6 +95,7 @@ mod lcd;
 mod led;
 mod limits;
 mod lptim;
+mod lpuart;
 mod opa;
 mod pwr;
 pub mod py32f002a;

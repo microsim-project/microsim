@@ -163,7 +163,7 @@
 //!
 //! What the PY32F032 has besides, and the model refuses: HSIKERON, which keeps
 //! the HSI on in Stop mode, the RTC's clock as the HSE divided by 8 or 32,
-//! IWDGSEL, and the clocks of LPUART1, TIM1, TIM17 and the ADC in RCC_CCIPR.
+//! IWDGSEL, and the clocks of TIM1, TIM17 and the ADC in RCC_CCIPR.
 //! Its BORRSTF reads 0. Section 8.7.19 has it set after power-on in its table
 //! of bits, and not in the register's reset value.
 // TODO: check BORRSTF on hardware.
@@ -348,9 +348,9 @@ const TIMDIV_EN: u32 = 1 << 10;
 const SLEEP_ENABLES: u32 = 0b11 << 8;
 
 // RCC_CCIPR, section 8.6.17.
-/// The PY32F032's ADCSEL, TIM17SEL, TIM1SEL and LPUART1SEL: PY32F032 Reference
-/// Manual (Chinese) V0.3 section 8.7.17.
-const F032_CLOCKS: u32 = 0b11 << 30 | 0b11 << 22 | 0b11 << 11;
+/// The PY32F032's ADCSEL, TIM17SEL and TIM1SEL: PY32F032 Reference Manual
+/// (Chinese) V0.3 section 8.7.17.
+const F032_CLOCKS: u32 = 0b11 << 30 | 0b11 << 22;
 /// The LPTIM's clock.
 pub(crate) const LPTIMSEL: u32 = 0b11 << 18;
 /// LPTIMSEL for the LSI and for the LSE. 0 is PCLK.
@@ -1173,6 +1173,8 @@ pub struct Rcc {
     /// with one.
     can: Option<Gate>,
     lcd: Gate,
+    /// The LPUART's gate, on a chip with one.
+    lpuart: Option<Gate>,
     /// RCC_BDCR but LSERDY.
     bdcr: u32,
     /// The RTC's gate, which it holds while it runs.
@@ -1332,13 +1334,14 @@ impl Rcc {
         let trims = traits.hsi_words.map(|address| Some(word(address?)? & traits.icscr.hsi_trim));
         let lsi_trim = traits.icscr.lsi_trim_of(traits.lsi_word.and_then(word));
         let timer_clocks = outputs::timer_clocks(&traits, cx);
+        let lpuart = chip.peripheral("LPUART1").map(|lpuart| cx.gate(&lpuart.name));
+        cx.shared.selected.extend(lpuart);
         let lptim = if traits.f032 { "LPTIM1" } else { "LPTIM" };
         // AN1065 V1.6 sections 16 and 7.
         let is_e = chip.name.ends_with("-E");
         let lse_needs_hse = traits.an1065 && !is_e;
         let hsidiv_fails = traits.f040 && !traits.f031 || traits.an1065 && is_e;
-        let pll_lock = traits.pll.then(|| cx.time("tLOCK"));
-        let ecscr = traits.ecscr.1;
+        let (ecscr, pll_lock) = (traits.ecscr.1, traits.pll.then(|| cx.time("tLOCK")));
         let adc_divider = (traits.f040 && !traits.f031).then(|| {
             ADC_DIVIDER.map(|signal| {
                 let net = cx.signal(signal);
@@ -1388,6 +1391,7 @@ impl Rcc {
             compsels: compsels(chip),
             can: chip.peripheral("CAN").map(|can| cx.gate(&can.name)),
             lcd: cx.gate("LCD"),
+            lpuart,
             bdcr: 0,
             rtc: cx.gate("RTC"),
             rtc_reset_at: Time::ZERO,
@@ -1667,6 +1671,7 @@ impl Rcc {
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.ahb_divider_check(shared.hpre, hpre(tree.cfgr))?;
         let changed = rate != shared.clocks.rate();
+        let new_edges = changed || tree.sws != self.tree.sws || hpre(tree.cfgr) != shared.hpre;
         let old_divider = shared.clocks.apb_divider();
         shared.clocks.apb_divider_set(ppre(tree.cfgr))?;
         if changed && let Err(fault) = shared.clocks.hclk_set(rate) {
@@ -1687,6 +1692,10 @@ impl Rcc {
             }
             None if changed => cx.frequency_set(cx.cycle, rate),
             _ => {}
+        }
+        if new_edges {
+            let edge = phase.unwrap_or_else(|| cx.time());
+            gate::sysclk_follow(gate::sysclk(hpre(tree.cfgr), rate.hz, edge), cx);
         }
         cx.shared_mut::<Shared>().hsi = self.running_hsi(tree);
         if self.sysclk(tree) != self.sysclk(self.tree) {
@@ -2107,17 +2116,9 @@ impl Rcc {
         Ok(hsediv)
     }
 
-    /// Take a new RCC_BDCR, section 8.6.18, which ignores writes unless
-    /// PWR_CR1's DBP is set, if there is one.
-    fn bdcr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if self.traits.bdcr_needs_dbp && !cx.shared::<Shared>().dbp {
-            return Ok(());
-        }
-        let hsediv = self.bdcr_check(value)?;
-        let value = self.lse_security(value, cx)?;
-        if (value ^ self.bdcr) & LSEBYP != 0 && self.bdcr & LSEON != 0 {
-            return refused("a change of RCC_BDCR's LSEBYP while LSEON is set");
-        }
+    /// Refuse a change of the low-speed clock LSC to that of the RCC_BDCR
+    /// `value` that the model does not have.
+    fn lsc_check(&self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & LSCOEN != 0 && !self.traits.f040 {
             return refused("the output of the low-speed clock LSC (RCC_BDCR LSCOEN)");
         }
@@ -2130,6 +2131,21 @@ impl Rcc {
         if self.bdcr & !value & LSCOEN != 0 && cx.shared::<Shared>().gates.is_held(self.lcd) {
             return refused("clearing RCC_BDCR's LSCOEN while the LSC clocks the LCD controller");
         }
+        Ok(())
+    }
+
+    /// Take a new RCC_BDCR, section 8.6.18, which ignores writes unless
+    /// PWR_CR1's DBP is set, if there is one.
+    fn bdcr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.traits.bdcr_needs_dbp && !cx.shared::<Shared>().dbp {
+            return Ok(());
+        }
+        let hsediv = self.bdcr_check(value)?;
+        let value = self.lse_security(value, cx)?;
+        if (value ^ self.bdcr) & LSEBYP != 0 && self.bdcr & LSEON != 0 {
+            return refused("a change of RCC_BDCR's LSEBYP while LSEON is set");
+        }
+        self.lsc_check(value, cx)?;
         if value & BDRST != 0 && (value | self.bdcr) & LSEON != 0 {
             return refused("a reset of the RTC domain while the LSE runs (RCC_BDCR BDRST)");
         }
@@ -2145,6 +2161,9 @@ impl Rcc {
             }
             if self.clocks_lptim(LPTIM_LSE, cx) {
                 return refused("clearing LSEON while the LSE clocks the LPTIM");
+            }
+            if self.clocks_lpuart(lpuart::LSE, cx) {
+                return refused("clearing LSEON while the LSE clocks the LPUART");
             }
             if self.bdcr & LSCOSEL != 0 && self.lsc_clocks(cx) {
                 return refused(
@@ -2269,6 +2288,9 @@ impl Rcc {
             if self.csr & !value & LSION != 0 && self.clocks_lptim(LPTIM_LSI, cx) {
                 return refused("clearing LSION while the LSI clocks the LPTIM");
             }
+            if self.csr & !value & LSION != 0 && self.clocks_lpuart(lpuart::LSI, cx) {
+                return refused("clearing LSION while the LSI clocks the LPUART");
+            }
             if self.csr & !value & LSION != 0 && self.bdcr & LSCOSEL == 0 && self.lsc_clocks(cx) {
                 return refused(
                     "clearing LSION while the LSI clocks a comparator, the voltage detector or \
@@ -2300,9 +2322,10 @@ impl Rcc {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let Some(enable) = self.enables.iter_mut().find(|enable| enable.offset == offset) else {
+        let Some(index) = self.enables.iter().position(|enable| enable.offset == offset) else {
             return Err(self.names.no_model(offset));
         };
+        let enable = &self.enables[index];
         let fixed = if offset == AHBENR { SLEEP_ENABLES } else { 0 };
         if value & fixed != fixed {
             return refused("stopping the flash or the SRAM in sleep mode (RCC_AHBENR)");
@@ -2320,8 +2343,9 @@ impl Rcc {
             let what = "changing RCC_APBENR1 TIMDIV_EN while a peripheral counts PCLK cycles";
             cx.shared_mut::<Shared>().clocks.timer_multiple_set(multiple, what)?;
         }
+        self.lpuart_open(&gates, cx)?;
         gate::switch(&gates, cx)?;
-        enable.value = value;
+        self.enables[index].value = value;
         Ok(())
     }
 
@@ -2359,7 +2383,7 @@ impl Rcc {
         let new = if new & compsels == copy { new & !compsels | copy << shift } else { new };
         let new = if self.traits.f032 {
             if new & F032_CLOCKS != 0 {
-                return refused("the clock of LPUART1, TIM1, TIM17 or the ADC in RCC_CCIPR");
+                return refused("the clock of TIM1, TIM17 or the ADC in RCC_CCIPR");
             }
             if new & LPTIMSEL != 0 || new & LPTIMSEL >> 2 == 0b10 << 16 {
                 return refused(RESERVED);
@@ -2369,11 +2393,13 @@ impl Rcc {
             new
         };
         let timers = if self.traits.f031 { TIMCLKCTRL } else { 0 };
-        let others = LPTIMSEL | PVDSEL | timers | self.can.map_or(0, |_| CANSEL);
+        let lpuart = if self.lpuart.is_some() { lpuart::LPUART1SEL } else { 0 };
+        let others = lpuart | LPTIMSEL | PVDSEL | timers | self.can.map_or(0, |_| CANSEL);
         if new & !(others | compsels << shift) != 0 {
             return refused(RESERVED);
         }
         let new = new & others | new >> shift & compsels;
+        self.lpuart_check(new, cx)?;
         if (new ^ self.ccipr) & LPTIMSEL != 0 && cx.shared::<Shared>().gates.is_held(self.lptim) {
             return refused("a change of RCC_CCIPR's LPTIMSEL while the LPTIM is enabled");
         }
@@ -2587,6 +2613,7 @@ impl Peripheral for Rcc {
         // The chip has forgotten RCC's waits.
         (self.flagged, self.flag_wait) = ([None; 6], None);
         self.reset_enables();
+        self.lpuart_reset(cx);
         self.resets.reset();
         // The chip's clock is back at that of power-on, and the HSI is where
         // RCC_ICSCR still has it.
@@ -2596,6 +2623,7 @@ impl Peripheral for Rcc {
 
 pub(crate) mod calibration;
 pub(crate) mod css;
+mod lpuart;
 pub mod outputs;
 
 #[cfg(test)]

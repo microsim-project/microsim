@@ -25,8 +25,8 @@ use microsim_stm32::{Constructor, Direction, Error, Family, Model, ModelledRegis
 use crate::timer::{f032, f040};
 use crate::{
     adc, can, comp, cordic, crc, ctc, dac, dbg, div, dma, exti, f002a, f002b, f002b_c, flash, gpio,
-    i2c, iwdg, lcd, led, lptim, opa, pwr, rcc, rtc, spi, syscfg, timer, uart, usart, usb, vrefbuf,
-    wwdg,
+    i2c, iwdg, lcd, led, lptim, lpuart, opa, pwr, rcc, rtc, spi, syscfg, timer, uart, usart, usb,
+    vrefbuf, wwdg,
 };
 
 /// The PY32F030's family.
@@ -502,6 +502,7 @@ fn f032_model(kind: &str) -> Option<Parts> {
         "gpio_f032" => (gpio::f032_add, microsim_stm32::gpio::REGISTERS, &[]),
         "i2c_f032" => (i2c::f032_add, i2c::F032_REGISTERS, i2c::SIGNALS),
         "lptim_f032" => (lptim::f032_add, lptim::REGISTERS, &[]),
+        "lpuart_f032" => (lpuart::add, lpuart::REGISTERS, lpuart::SIGNALS),
         "pwr_f032" => (pwr::f032_add, pwr::F032_REGISTERS, &[]),
         "opa_f032" => (opa::f032_add, opa::F032_REGISTERS[0], &[]),
         "opa2_f032" => (opa::f032_add, opa::F032_REGISTERS[1], &[]),

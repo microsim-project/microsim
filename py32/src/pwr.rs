@@ -113,7 +113,7 @@ use microsim_core::chip::DomainId;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::{Time, first};
-use microsim_stm32::gate::Gate;
+use microsim_stm32::gate::{self, Gate};
 use microsim_stm32::rcc::lanes;
 use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
 
@@ -404,7 +404,17 @@ pub fn freezes(kind: &str) -> bool {
     kind.starts_with("tim")
         || matches!(
             kind,
-            "usart" | "uart" | "spi" | "i2c" | "adc" | "comp" | "comp3" | "lptim" | "led" | "dma"
+            "usart"
+                | "uart"
+                | "lpuart"
+                | "spi"
+                | "i2c"
+                | "adc"
+                | "comp"
+                | "comp3"
+                | "lptim"
+                | "led"
+                | "dma"
         )
 }
 
@@ -617,6 +627,14 @@ impl Pwr {
             return refused("Stop mode while the voltage detector's filter has PCLK, which stops");
         }
         cx.gate(Pwr::stopped(cx), false);
+        for gate in cx.shared::<Shared>().selected.clone() {
+            // One that works there is on the LSI or the LSE, which run on.
+            let gates = &cx.shared::<Shared>().gates;
+            let kernel = gates.kernel(gate).filter(|_| gates.is_on(gate));
+            let kernel = kernel.filter(|_| gates.in_stop(gate).works);
+            gate::clock_in_stop(gate, kernel, cx);
+        }
+        gate::oscillators_stop(true, cx);
         Ok(())
     }
 
@@ -642,6 +660,7 @@ impl Pwr {
         }
         self.starts = None;
         cx.gate(Pwr::stopped(cx), true);
+        gate::oscillators_stop(false, cx);
         None
     }
 

@@ -49,7 +49,7 @@ use microsim_stm32::rcc::RtcClock;
 use super::{
     CSSC, CSSON, HSE, HSEON, HSERDYF, HSION, HSISYS, LPTIM_LSE, LSCOSEL, LSE, LSECSSC, LSECSSD,
     LSECSSON, LSEON, LSERDY, LSERDYF, LSI, LSION, LseFailure, PLL, PLLON, PllSource, RTCSEL,
-    RTCSEL_LSI, Rcc, Tree, refused,
+    RTCSEL_LSI, Rcc, Tree, lpuart, refused,
 };
 
 /// The signal of a clock failure, to the breaks of the timers.
@@ -193,6 +193,9 @@ impl Rcc {
         }
         if self.clocks_lptim(LPTIM_LSE, cx) {
             return refused("a failure of the LSE while it clocks the LPTIM");
+        }
+        if self.clocks_lpuart(lpuart::LSE, cx) {
+            return refused("a failure of the LSE while it clocks the LPUART");
         }
         if self.bdcr & LSCOSEL != 0 && self.lsc_clocks(cx) {
             return refused(
