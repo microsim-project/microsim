@@ -284,6 +284,13 @@ impl Io<'_, '_> {
         self.bus.peripheral_signal(base, Signal { number: WAKE, data: [base, 0] });
     }
 
+    /// Reset the registers of the interface, as a peripheral that firmware
+    /// turned off does.
+    pub fn reset(&mut self) {
+        let interface = &mut *self.interface;
+        (interface.generated, interface.enabled, interface.shorts) = (0, 0, 0);
+    }
+
     /// The bits of the events whose interrupts are enabled.
     pub fn enabled(&self) -> u32 {
         self.interface.enabled

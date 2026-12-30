@@ -10,12 +10,12 @@
 //! zero after power-on.
 //!
 //! Of the peripherals, the CLOCK, the POWER, the NVMC, the UICR, the FICR, the
-//! GPIO, the GPIOTE, the TIMERs, the RTCs, the UART, the UARTEs, the SPIs, the
-//! SPIMs, the SPISs, the TWIs, the TWIMs, the TWISs, the TEMP, the PPI, the
-//! EGUs and the FPU's interrupt have a model, whose modules list what they
-//! leave out. The others are on the bus without one: touching a register stops
-//! the run with a fault that names it. The external flash that the QSPI maps
-//! at 0x1200_0000 is not there at all.
+//! GPIO, the GPIOTE, the SAADC, the TIMERs, the RTCs, the UART, the UARTEs,
+//! the SPIs, the SPIMs, the SPISs, the TWIs, the TWIMs, the TWISs, the TEMP,
+//! the PPI, the EGUs and the FPU's interrupt have a model, whose modules list
+//! what they leave out. The others are on the bus without one: touching a
+//! register stops the run with a fault that names it. The external flash that
+//! the QSPI maps at 0x1200_0000 is not there at all.
 //!
 //! Firmware can bring contents for the UICR. The FICR has what production
 //! writes, some of which a test can choose with [`Config::ficr`].
@@ -46,7 +46,7 @@ use microsim_core::param::{Parameter, Params};
 use microsim_core::part::SetupError;
 use microsim_core::peripheral::task::Async;
 pub use microsim_core::sim::Stop;
-use microsim_core::sim::net::{self, NetId};
+use microsim_core::sim::net::{self, NetId, Rails};
 use microsim_core::sim::{self, Measured};
 use microsim_desc::{
     Chip, Core, Error, Package, PadDrivers, Part, Peripheral, Thresholds, param_set,
@@ -58,12 +58,13 @@ use crate::ficr::{self, Ficr};
 use crate::fpu::Fpu;
 use crate::gpio::Gpio;
 use crate::gpiote::Gpiote;
-use crate::interface::{self, Block};
+use crate::interface::{self, Block, Model};
 use crate::lfclk::Lfclk;
 use crate::nvmc::{self, Area, Nvmc};
 use crate::pads::{self, Pads};
 use crate::ppi::{self, Ppi};
 use crate::rtc::Rtc;
+use crate::saadc::{self, Saadc};
 use crate::serial::{self, Serial};
 use crate::temp::{COEFFICIENTS, Coefficients, Temp};
 use crate::timer::Timer;
@@ -398,12 +399,11 @@ impl Config {
         };
         let (flash, ram) = ((flash, flash_size), (ram, ram_size));
         let temperature = self.temperature.clone();
-        let ground = rails.gnd;
         let mut parts = Parts {
             chip,
             ppi,
             pads,
-            ground,
+            rails,
             flash,
             ram,
             ficr,
@@ -426,7 +426,7 @@ struct Parts<'a> {
     ppi: u32,
     /// The nets of the pads.
     pads: BTreeMap<&'a str, NetId>,
-    ground: NetId,
+    rails: Rails,
     flash: Area,
     ram: Area,
     /// What the FICR holds.
@@ -443,7 +443,7 @@ impl Parts<'_> {
     }
 
     fn crystal(&self, input: &str, output: &str) -> Result<Pins, String> {
-        Ok(Pins { input: self.net(input)?, output: self.net(output)?, ground: self.ground })
+        Ok(Pins { input: self.net(input)?, output: self.net(output)?, ground: self.rails.gnd })
     }
 
     /// The address of the GPIOTE.
@@ -485,6 +485,13 @@ impl Parts<'_> {
         builder.peripheral(&group.name(), group.first, group.last, serial);
     }
 
+    /// Put the peripheral of `group` on the bus, which only does what `model`
+    /// says.
+    fn model_add(&self, builder: &mut Builder<v7m::Config>, group: &Group, model: impl Model) {
+        let block = Async::new(Block::new(group, self.ppi, model), interface::run);
+        builder.peripheral(&group.name(), group.first, group.last, block);
+    }
+
     /// Put the peripherals of `group` on the bus, with their model if they have
     /// one.
     fn peripheral_add(
@@ -523,13 +530,9 @@ impl Parts<'_> {
             ["gpio"] => {
                 // P1's registers follow P0's.
                 let port = usize::from(!name.starts_with("P0"));
-                let gpio = Block::new(group, self.ppi, Gpio::new(port, self.gpiote()?));
-                builder.peripheral(&name, first, last, Async::new(gpio, interface::run));
+                self.model_add(builder, group, Gpio::new(port, self.gpiote()?));
             }
-            ["gpiote"] => {
-                let gpiote = Block::new(group, self.ppi, Gpiote::new());
-                builder.peripheral(&name, first, last, Async::new(gpiote, interface::run));
-            }
+            ["gpiote"] => self.model_add(builder, group, Gpiote::new()),
             ["uarte"] | ["uart", "uarte"] => {
                 let uarte = Uarte::new(self.ram, group.kinds().len() == 2);
                 let uarte = Block::new(group, self.ppi, uarte);
@@ -538,14 +541,10 @@ impl Parts<'_> {
             [.., "spim"] | [.., "spim", "spis"] | [.., "spim", "spis", "twi", "twim", "twis"] => {
                 self.serial_add(builder, group);
             }
-            ["timer"] => {
-                let timer = Block::new(group, self.ppi, Timer::new(group.compares()));
-                builder.peripheral(&name, first, last, Async::new(timer, interface::run));
-            }
+            ["timer"] => self.model_add(builder, group, Timer::new(group.compares())),
             ["rtc"] => {
                 self.shared.lfclk.users.push(group.base);
-                let rtc = Block::new(group, self.ppi, Rtc::new(group.compares()));
-                builder.peripheral(&name, first, last, Async::new(rtc, interface::run));
+                self.model_add(builder, group, Rtc::new(group.compares()));
             }
             ["ficr"] => {
                 let ficr = Ficr::new(registers, self.ficr.clone(), self.ficr_words.clone());
@@ -553,9 +552,12 @@ impl Parts<'_> {
             }
             ["temp"] => {
                 let temp = self.chip.peripherals.iter().find(|temp| temp.kind == "temp");
-                let temp = self.temp(temp.ok_or("it has no TEMP")?)?;
-                let temp = Block::new(group, self.ppi, temp);
-                builder.peripheral(&name, first, last, Async::new(temp, interface::run));
+                self.model_add(builder, group, self.temp(temp.ok_or("it has no TEMP")?)?);
+            }
+            ["saadc"] => {
+                let inputs = saadc::INPUTS.map(|pad| self.net(pad).ok());
+                let saadc = Block::new(group, self.ppi, Saadc::new(self.ram, self.rails, inputs));
+                builder.peripheral(&name, first, last, Async::new(saadc, saadc::run));
             }
             // Its registers are the NVMC's memory.
             ["uicr"] => {
@@ -565,8 +567,7 @@ impl Parts<'_> {
             ["ppi"] => {
                 let model = Ppi::new(group.base, &self.chip.peripherals);
                 let model = model.map_err(|register| format!("it has no {register}"))?;
-                let block = Block::new(group, self.ppi, model);
-                builder.peripheral(&name, first, last, Async::new(block, interface::run));
+                self.model_add(builder, group, model);
             }
             _ => {
                 builder.peripheral(&name, first, last, Unmodelled(registers));

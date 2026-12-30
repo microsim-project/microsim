@@ -40,12 +40,20 @@ pub(crate) struct Channel {
     pub amount: u32,
     /// LIST: use the array list. Not every channel has the register.
     list: Option<bool>,
+    /// MAXCNT and AMOUNT count samples of 16 bits, not bytes.
+    has_samples: bool,
 }
 
 impl Channel {
     /// A channel with the register LIST.
     pub fn with_list() -> Channel {
         Channel { list: Some(false), ..Channel::default() }
+    }
+
+    /// A channel that transfers samples of 16 bits, of which MAXCNT has the
+    /// number.
+    pub fn of_samples() -> Channel {
+        Channel { has_samples: true, ..Channel::default() }
     }
 
     /// The buffer of a transfer that starts, which must be in `ram`.
@@ -58,14 +66,16 @@ impl Channel {
     /// a buffer.
     // TODO: check on hardware that PTR reads as the next buffer's address.
     pub fn buffer(&mut self, (start, size): Area) -> Result<Buffer, Refused> {
+        let bytes = if self.has_samples { 2 * self.maxcnt } else { self.maxcnt };
+        if self.has_samples && !self.ptr.is_multiple_of(2) {
+            return Err(Refused::Undefined("an EasyDMA buffer of samples at an odd address"));
+        }
         let first = u64::from(self.ptr);
         let ram = u64::from(start)..=u64::from(start) + u64::from(size);
-        if self.maxcnt != 0
-            && !(ram.contains(&first) && ram.contains(&(first + u64::from(self.maxcnt))))
-        {
+        if bytes != 0 && !(ram.contains(&first) && ram.contains(&(first + u64::from(bytes)))) {
             return Err(Refused::Undefined("an EasyDMA buffer outside the RAM"));
         }
-        let buffer = Buffer { address: self.ptr, size: self.maxcnt, taken: 0, done: 0 };
+        let buffer = Buffer { address: self.ptr, size: bytes, taken: 0, done: 0 };
         if self.list == Some(true) {
             self.ptr += self.maxcnt;
         }
@@ -89,6 +99,9 @@ impl Channel {
             PTR => self.ptr = value,
             MAXCNT if value > 0xFFFF => {
                 return Err(Refused::Undefined("a MAXCNT above 0xFFFF"));
+            }
+            MAXCNT if self.has_samples && value > 0x7FFF => {
+                return Err(Refused::Undefined("a MAXCNT above 0x7FFF"));
             }
             MAXCNT => self.maxcnt = value,
             AMOUNT => {

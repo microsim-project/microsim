@@ -20,6 +20,7 @@ mod power;
 mod ppi;
 mod reset;
 mod rtc;
+mod saadc;
 mod serial;
 mod spi;
 mod spim;
