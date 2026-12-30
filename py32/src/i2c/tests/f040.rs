@@ -230,7 +230,7 @@ fn a_7_bit_target_ignores_a_10_bit_address() {
 
 /// Take a byte of the I2C's from SCL's falls on, as a target that answers with
 /// an ACK.
-async fn take(c: Controller) -> u8 {
+pub(super) async fn take(c: Controller) -> u8 {
     let mut byte = 0;
     for _ in 0..8 {
         edge(c, Level::High).await;
@@ -257,7 +257,7 @@ async fn give(c: Controller, byte: u8) {
 }
 
 /// Wait for SCL to change to `level`.
-async fn edge(c: Controller, level: Level) {
+pub(super) async fn edge(c: Controller, level: Level) {
     while c.cx.level(c.scl_net) == level {
         c.cx.changed(c.scl_net).await;
     }

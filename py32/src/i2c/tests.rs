@@ -855,6 +855,7 @@ fn the_registers_need_the_clock() {
 }
 
 mod f031;
+mod f032;
 mod f040;
 mod gate;
 mod shared_bus;

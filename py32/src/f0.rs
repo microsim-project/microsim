@@ -483,6 +483,7 @@ fn f032_model(kind: &str) -> Option<Parts> {
         "exti_f032" => (exti::f032_add, exti::F032_REGISTERS, &[]),
         "flash_f032" => (flash::f032::add, flash::f032::REGISTERS, &[]),
         "gpio_f032" => (gpio::f032_add, microsim_stm32::gpio::REGISTERS, &[]),
+        "i2c_f032" => (i2c::f032_add, i2c::F032_REGISTERS, i2c::SIGNALS),
         "lptim_f032" => (lptim::f032_add, lptim::REGISTERS, &[]),
         "pwr_f032" => (pwr::f032_add, pwr::F032_REGISTERS, &[]),
         "rcc_f032" => (rcc::f032_add, rcc::F032_REGISTERS, rcc::SIGNALS),
