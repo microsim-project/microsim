@@ -1,13 +1,14 @@
-//! Microchip's simulator cores for the ATmega168P and the ATmega2560, as
-//! references to compare Microsim against.
+//! Microchip's simulator cores for the ATmega168P, the ATmega2560 and the
+//! ATtiny84A, as references to compare Microsim against.
 //!
 //! The cores are `libatmega168p.so` and `libatmega256.so` from Microchip's
-//! ATmega_DFP pack, in the `resources` submodule. The second models the
-//! ATmega1280, 2560 and 2561, by the name it is given. Each is a Verilator
-//! model, compiled from Microchip's hardware description of the chip, with a
-//! debugger's interface around it. They ship without a header. What this
-//! crate calls was worked out from the 168P's library's exported symbols and
-//! its machine code, and checked by running programs on it.
+//! ATmega_DFP pack and `libattiny84a.so` from its ATtiny_DFP pack, in the
+//! `resources` submodule. The second models the ATmega1280, 2560 and 2561, by
+//! the name it is given. Each is a Verilator or Carbon model, compiled from
+//! Microchip's hardware description of the chip, with a debugger's interface
+//! around it. They ship without a header. What this crate calls was worked out
+//! from the 168P's library's exported symbols and its machine code, and checked
+//! by running programs on it.
 //!
 //! The core's pins are not connected in this build: its pin map is empty.
 //! Inputs have to be written into the PINx registers, and outputs read from
@@ -31,13 +32,15 @@ unsafe extern "C" {
 
 const RTLD_NOW: c_int = 2;
 
-/// Where the pack keeps the cores, from this crate's directory.
-const DIR: &str = "../../resources/microchip/ATmega_DFP/simulator/linux64";
+/// Where the packs are, from this crate's directory.
+const DIR: &str = "../../resources/microchip";
 
-/// A core of the pack.
+/// A core of a pack.
 struct Core {
     /// The library, in [`DIR`].
     library: &'static str,
+    /// A library to load first, in [`DIR`].
+    after: Option<&'static str>,
     /// The devices it models.
     devices: &'static [&'static str],
     /// The mangled names of its model's methods: reset, step, getPC,
@@ -45,15 +48,30 @@ struct Core {
     methods: [&'static str; 6],
 }
 
-/// The cores. The ATmega168P's is a Verilator model and the ATmega2560's a
-/// Carbon model, with the same methods on classes of their own.
+/// The methods of a Carbon model.
+const CARBON: [&str; 6] = [
+    "_ZN12Model_carbon5resetE9ResetType",
+    "_ZN12Model_carbon4stepEm",
+    "_ZN12Model_carbon5getPCEv",
+    "_ZN12Model_carbon15getCycleCounterEv",
+    "_ZN12Model_carbon14peekMemoryByteEj7Segment",
+    "_ZN12Model_carbon14pokeMemoryByteEjj7Segment",
+];
+
+const ATMEGA256: &str = "ATmega_DFP/simulator/linux64/libatmega256.so";
+
+/// The cores. The ATmega168P's is a Verilator model and the others are Carbon
+/// models, with the same methods on classes of their own.
 ///
-/// The Carbon model needs `libcarbon5.so`, which has no SONAME, from beside
+/// A Carbon model needs `libcarbon5.so`, which has no SONAME, from beside
 /// it. As shipped, its RPATH names a directory on Microchip's build machine.
-/// The copy in `resources` has it patched to `$ORIGIN`.
-const CORES: [Core; 2] = [
+/// The copy of the ATmega2560's in `resources` has it patched to `$ORIGIN`. The
+/// ATtiny84A's has not: it takes the `libcarbon5.so` that the ATmega2560's has
+/// loaded, which is the same file.
+const CORES: [Core; 3] = [
     Core {
-        library: "libatmega168p.so",
+        library: "ATmega_DFP/simulator/linux64/libatmega168p.so",
+        after: None,
         devices: &["ATmega168P"],
         methods: [
             "_ZN15Model_verilator5resetE9ResetType",
@@ -64,17 +82,12 @@ const CORES: [Core; 2] = [
             "_ZN15Model_verilator14pokeMemoryByteEjj7Segment",
         ],
     },
+    Core { library: ATMEGA256, after: None, devices: &["ATmega2560"], methods: CARBON },
     Core {
-        library: "libatmega256.so",
-        devices: &["ATmega2560"],
-        methods: [
-            "_ZN12Model_carbon5resetE9ResetType",
-            "_ZN12Model_carbon4stepEm",
-            "_ZN12Model_carbon5getPCEv",
-            "_ZN12Model_carbon15getCycleCounterEv",
-            "_ZN12Model_carbon14peekMemoryByteEj7Segment",
-            "_ZN12Model_carbon14pokeMemoryByteEjj7Segment",
-        ],
+        library: "ATtiny_DFP/simulator/linux64/libattiny84a.so",
+        after: Some(ATMEGA256),
+        devices: &["ATtiny84A"],
+        methods: CARBON,
     },
 ];
 
@@ -153,6 +166,9 @@ fn open(name: &str) -> Result<*mut c_void, Error> {
 }
 
 fn load(core: &Core) -> Result<Functions, Error> {
+    if let Some(library) = core.after {
+        open(library)?;
+    }
     let handle = open(core.library)?;
     let symbol = |name: &'static str| {
         let c_name = CString::new(name).expect("no NUL in a symbol");
@@ -218,6 +234,11 @@ impl Model {
     /// A model of an ATmega2560, held in reset until [`Model::reset`].
     pub fn atmega2560() -> Result<Model, Error> {
         Model::new("ATmega2560")
+    }
+
+    /// A model of an ATtiny84A, held in reset until [`Model::reset`].
+    pub fn attiny84a() -> Result<Model, Error> {
+        Model::new("ATtiny84A")
     }
 
     /// A model of one of the devices the cores cover.

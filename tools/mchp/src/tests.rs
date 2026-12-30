@@ -114,3 +114,18 @@ fn the_atmega2560s_core_runs_with_a_three_byte_return_address() {
 fn a_device_no_core_models_is_refused() {
     assert_eq!(Model::new("ATmega328P").err(), Some(Error::Device("ATmega328P".into())));
 }
+
+/// The ATtiny84A's core is in another pack, and has 512 bytes of SRAM.
+#[test]
+fn the_attiny84as_core_runs_a_program() {
+    let mut model = Model::attiny84a().unwrap();
+    // ldi r16, 0x5A; sts 0x0060, r16; rjmp .
+    let words = [0xE50Au16, 0x9300, 0x0060, 0xCFFF];
+    let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    model.flash_load(0, &bytes);
+    model.reset();
+    assert_eq!((model.pc(), model.sp()), (0, 0x025F));
+    model.step();
+    model.step();
+    assert_eq!((model.pc(), model.peek(Space::Data, 0x0060)), (3, 0x5A));
+}
