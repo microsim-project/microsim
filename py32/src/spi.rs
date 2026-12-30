@@ -67,6 +67,8 @@ const F030: Traits = Traits {
     full: 3,
     packs: true,
     cr2_reserved: 0b11 << 3,
+    cr2: 0,
+    i2spr: 2,
     fastest: |_| 12_000_000,
     target_fastest: None,
     target_limit: (4, false),
@@ -80,6 +82,9 @@ const F030: Traits = Traits {
     has_f4_crc: false,
     has_i2s: false,
     models_i2s: true,
+    // PY32F040 Datasheet V1.1 section 5.3.22.3.
+    i2s_target_fastest: 7_000_000,
+    null_registers: false,
     request: Some(dma::request),
     has_es0287: false,
     nss_ends_frame: false,

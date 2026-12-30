@@ -49,7 +49,7 @@ impl<'a, 'b> Controller<'a, 'b> {
             Controller {
                 low: low * regs.pclk,
                 high: high * regs.pclk,
-                rise: u64::from(regs.state.trise) * regs.pclk,
+                rise: u64::from(regs.rise()) * regs.pclk,
                 hold: regs.hold().min(low.saturating_sub(1)) * regs.pclk,
                 low_at: 0,
                 waited: 0,

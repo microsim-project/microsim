@@ -154,6 +154,16 @@
 // TODO: check on hardware whether ADDMODE has a say in a controller's ADD10. The
 // manual has it for the "slave mode" only.
 //!
+//! # The PY32F031's
+//!
+//! The PY32F031's I2Cs have fast mode plus as well, with F+ in I2C_CCR
+//! (PY32F031 Reference Manual V0.6 section 27.5.8). SDA changes there 120 ns
+//! after SCL falls, unless THOLDDATA_SEL in I2C_TRISE has it change THLDDATA
+//! periods of PCLK after it (section 27.5.9).
+// TODO: measure on hardware what the "default hardware calculation data
+// retention time" of section 27.5.9 is. The model takes the longest fall time of
+// SCL in the I²C specification, as Puya's HAL does for THLDDATA.
+//!
 //! # Packet error checking
 //!
 //! The PY32F040's has it. With ENPEC the I2C computes a CRC-8 of all the bytes
@@ -331,8 +341,14 @@ const PEC_CODE: u32 = 8;
 
 // I2C_CCR, section 25.5.7.
 pub const CCR: u32 = 0xFFF;
+/// F+ on the PY32F031, whose I2C_TRISE has the two after it.
+pub const FP: u32 = 1 << 13;
 pub const DUTY: u32 = 1 << 14;
 pub const FS: u32 = 1 << 15;
+
+// I2C_TRISE, PY32F031 Reference Manual V0.6 section 27.5.9.
+pub const THLDDATA: u32 = 0x1F << 7;
+pub const THOLDDATA_SEL: u32 = 1 << 12;
 
 // I2C_FLTR, RM0383 section 18.6.10.
 pub const DNF: u32 = 0xF;
@@ -375,6 +391,10 @@ const REFUSED: Refused = &[
     (reg::TRISE, !0x3F, "a reserved bit of I2C_TRISE"),
 ];
 
+/// What I2C_CR2, I2C_CCR and I2C_TRISE have besides on a series with
+/// [`Traits::fast_plus`].
+const FAST_PLUS: &[(u32, u32)] = &[(reg::CR2, 1 << 6), (reg::CCR, FP), (reg::TRISE, 0x1FC0)];
+
 /// The bits of packet error checking in I2C_CR1.
 pub const PACKET_ERROR_CHECKING: (u32, u32, &str) =
     (reg::CR1, ENPEC | PEC, "the I2C's packet error checking (ENPEC, PEC)");
@@ -407,6 +427,9 @@ pub struct Traits {
     pub trise: u32,
     /// The least FREQ, and the least in fast mode, if the model checks it.
     pub least_freq: Option<(u32, u32)>,
+    /// It has fast mode plus, FREQ and TRISE with 7 bits, and SDA's hold time
+    /// in I2C_TRISE.
+    pub fast_plus: bool,
     /// Whether I2C_CR1 works as 0 without the clock.
     pub without_clock: bool,
     /// The number of a request of a peripheral at the DMA's router, if the chip
@@ -435,6 +458,7 @@ const TRAITS: Traits = Traits {
     oar1: 0,
     trise: 2,
     least_freq: Some((2, 4)),
+    fast_plus: false,
     without_clock: false,
     // The DMA's streams each serve fixed requests.
     request: |_, _| None,
@@ -739,15 +763,43 @@ impl Regs {
     fn clock(&self) -> (u64, u64) {
         let ccr = u64::from(self.state.ccr & CCR);
         match (self.state.ccr & FS != 0, self.state.ccr & DUTY != 0) {
+            // PY32F031 Reference Manual V0.6 section 27.5.8, where FS does not
+            // matter.
+            (_, duty) if self.state.ccr & FP != 0 => {
+                if duty {
+                    (3 * ccr, 2 * ccr)
+                } else {
+                    (5 * ccr, 3 * ccr)
+                }
+            }
             (false, _) => (ccr, ccr),
             (true, false) => (2 * ccr, ccr),
             (true, true) => (16 * ccr, 9 * ccr),
         }
     }
 
-    /// 300 ns in periods of PCLK, by FREQ: from SCL's fall to a change of SDA.
+    /// FREQ in I2C_CR2.
+    fn freq(&self) -> u32 {
+        self.state.cr2 & self.freq_mask()
+    }
+
+    fn freq_mask(&self) -> u32 {
+        if self.traits.fast_plus { FREQ | 1 << 6 } else { FREQ }
+    }
+
+    /// The periods of PCLK from SCL's fall to a change of SDA: 300 ns by FREQ,
+    /// or 120 ns in fast mode plus, unless THLDDATA has them.
     fn hold(&self) -> u64 {
-        (u64::from(self.state.cr2 & FREQ) * 300).div_ceil(1000)
+        if self.state.trise & THOLDDATA_SEL != 0 {
+            return u64::from((self.state.trise & THLDDATA) / (THLDDATA & THLDDATA.wrapping_neg()));
+        }
+        let ns = if self.state.ccr & FP != 0 { 120 } else { 300 };
+        (u64::from(self.freq()) * ns).div_ceil(1000)
+    }
+
+    /// TRISE in I2C_TRISE, in periods of PCLK.
+    fn rise(&self) -> u32 {
+        self.state.trise & if self.traits.fast_plus { 0x7F } else { 0x3F }
     }
 
     /// If START is set and the bus is idle, the cycle at which the START can
@@ -765,13 +817,18 @@ impl Regs {
     // and 2 or 9 MHz in table 5-33 of the Datasheet V1.8.
     fn wrong_frequency(&self, cx: &BusCx) -> Option<&'static str> {
         let pclk = cx.shared::<Shared>().clocks.hclk() / self.pclk;
-        let freq = self.state.cr2 & FREQ;
+        let freq = self.freq();
         // RM0383 section 18.3.3: "at least: 2 MHz in Sm mode, 4 MHz in Fm
         // mode". That PCLK does not exceed 50 MHz is RCC's to check.
         if let Some((standard, fast)) = self.traits.least_freq
             && freq < if self.state.ccr & FS != 0 { fast } else { standard }
         {
             return Some("an I2C_CR2 FREQ below the least that the manual allows");
+        }
+        // PY32F031 Reference Manual V0.6 section 27.3.4: 16 MHz "in Fast mode
+        // plus".
+        if self.state.ccr & FP != 0 && freq < 16 {
+            return Some("an I2C_CR2 FREQ below the 16 MHz of fast mode plus");
         }
         let freq = u64::from(freq) * 1_000_000;
         (pclk.abs_diff(freq) >= 1_000_000)
@@ -781,22 +838,23 @@ impl Regs {
     /// What keeps the controller from sending a START with these settings, if
     /// anything does.
     fn unusable(&self, cx: &BusCx) -> Option<&'static str> {
-        let State { ccr, trise, .. } = self.state;
+        let ccr = self.state.ccr;
         let wrong = self.wrong_frequency(cx);
         if wrong.is_some() {
             return wrong;
         }
         // Section 25.5.7, note 1.
-        let (least, high) = match ccr & (FS | DUTY) {
-            fast if fast == FS | DUTY => (1, 9 * (ccr & CCR)),
-            _ => (4, ccr & CCR),
-        };
+        let least = if ccr & (FS | FP) != 0 && ccr & DUTY != 0 { 1 } else { 4 };
         if ccr & CCR < least {
             return Some("an I2C_CCR below the least that the manual allows");
         }
         // The high time could end before the controller looks at SCL.
-        if trise >= high {
+        let (low, high) = self.clock();
+        if u64::from(self.rise()) >= high {
             return Some("an I2C_TRISE that is not below SCL's high time");
+        }
+        if self.state.trise & THOLDDATA_SEL != 0 && self.hold() >= low {
+            return Some("an I2C_TRISE THLDDATA that is not below SCL's low time");
         }
         None
     }
@@ -1020,8 +1078,10 @@ impl Regs {
 
     /// What the series refuses about a write, if anything.
     fn refused(&self, offset: u32, value: u32) -> Option<&'static str> {
+        let known = FAST_PLUS.iter().filter(|&&(at, _)| self.traits.fast_plus && at == offset);
+        let known = known.fold(0, |known, &(_, bits)| known | bits);
         let mut refused = REFUSED.iter().chain(self.traits.refused);
-        let bits = refused.find(|&&(at, bits, _)| at == offset && value & bits != 0);
+        let bits = refused.find(|&&(at, bits, _)| at == offset && value & bits & !known != 0);
         let oar1 = || (offset == reg::OAR1).then(|| (self.traits.check_oar1)(value)).flatten();
         bits.map(|&(.., what)| what).or_else(oar1)
     }
@@ -1040,12 +1100,13 @@ impl Regs {
             return refuse("writing an I2C register while SWRST is set");
         }
         let enabled = self.state.cr1 & PE != 0;
+        let freq = self.freq_mask();
         let state = &mut self.state;
         state.after_sr1 = false;
         match offset {
             reg::CR1 => self.cr1_write(value, cx)?,
             reg::CR2 => {
-                if enabled && (state.cr2 ^ value) & FREQ != 0 {
+                if enabled && (state.cr2 ^ value) & freq != 0 {
                     return refuse("changing I2C_CR2's FREQ while PE is set");
                 }
                 if let Some(what) = wrong_mode(state.cr1, value) {
@@ -1066,6 +1127,9 @@ impl Regs {
             }
             reg::TRISE if enabled && state.trise != value => {
                 return refuse("changing I2C_TRISE while PE is set");
+            }
+            reg::TRISE if value & THOLDDATA_SEL != 0 && value & THLDDATA == 0 => {
+                return refuse("an I2C_TRISE with THOLDDATA_SEL set and THLDDATA at 0");
             }
             reg::CCR => state.ccr = value,
             reg::TRISE => state.trise = value,

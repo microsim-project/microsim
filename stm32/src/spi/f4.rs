@@ -369,6 +369,9 @@ pub struct Traits {
     pub packs: bool,
     /// The bits of SPI_CR2 that are refused.
     pub cr2_reserved: u32,
+    /// SPI_CR2 and SPI_I2SPR after reset.
+    pub cr2: u32,
+    pub i2spr: u32,
     /// The fastest SCK of a controller, in hertz.
     pub fastest: fn(Conditions) -> u64,
     /// The fastest SCK of a target, in hertz, besides `target_limit`.
@@ -400,6 +403,11 @@ pub struct Traits {
     pub has_i2s: bool,
     /// I2S mode is modelled.
     pub models_i2s: bool,
+    /// The fastest CK of an I2S target, in hertz.
+    pub i2s_target_fastest: u64,
+    /// The registers of the CRC and of I2S mode, which the interface does not
+    /// have, read as 0 and take 0.
+    pub null_registers: bool,
     /// The number of a request in SYSCFG_CFGR3, on a chip that has it.
     pub request: Option<fn(&str, &str) -> u32>,
     /// The errata of ES0287 rev 6 section 2.11 hold.
@@ -450,6 +458,8 @@ const TRAITS: Traits = Traits {
     full: 0,
     packs: false,
     cr2_reserved: 0xFF << 8 | 1 << 3,
+    cr2: 0,
+    i2spr: 2,
     fastest,
     target_fastest: Some(target_fastest),
     target_limit: (2, true),
@@ -463,6 +473,8 @@ const TRAITS: Traits = Traits {
     has_f4_crc: true,
     has_i2s: true,
     models_i2s: false,
+    i2s_target_fastest: 0,
+    null_registers: false,
     request: None,
     has_es0287: true,
     nss_ends_frame: true,
@@ -869,7 +881,7 @@ impl Regs {
             traits,
             apb: Apb::One,
             cr1: 0,
-            cr2: 0,
+            cr2: traits.cr2,
             tx: VecDeque::new(),
             rx: VecDeque::new(),
             shifting: false,
@@ -887,7 +899,7 @@ impl Regs {
             modf: false,
             modf_seen: false,
             crc: Crc::RESET,
-            i2s: I2s::RESET,
+            i2s: I2s::with_pr(traits.i2spr),
             pclk: 1,
             enabled: 0,
             requested_before: false,
@@ -1295,6 +1307,7 @@ impl Regs {
             }
             reg::I2SCFGR if self.traits.has_i2s => self.i2s.cfgr,
             reg::I2SPR if self.traits.has_i2s => self.i2s.pr,
+            reg::CRCPR..=reg::I2SPR if self.traits.null_registers => 0,
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -1600,7 +1613,7 @@ impl Regs {
         if value & self.traits.cr2_reserved != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SPI_CR2" });
         }
-        let value = value & !CR2_READ_ONLY;
+        let value = value & !CR2_READ_ONLY | self.traits.cr2 & CR2_READ_ONLY;
         let changed = self.cr2 ^ value;
         self.while_disabled(changed & SSOE, "changing SSOE while SPE is set")?;
         let odd = changed & (LDMA_TX | LDMA_RX);
@@ -1646,6 +1659,12 @@ impl Regs {
             }
             reg::I2SCFGR if self.traits.has_i2s => i2s::cfgr_write(self, value, cx)?,
             reg::I2SPR if self.traits.has_i2s => i2s::pr_write(self, value)?,
+            reg::CRCPR..=reg::I2SPR if self.traits.null_registers => {
+                if value != 0 {
+                    let what = "the CRC or I2S mode of an SPI interface without them";
+                    return Err(PeripheralFault::Unmodelled { what });
+                }
+            }
             offset => return Err(self.names.no_model(offset)),
         }
         Ok(())
@@ -1658,6 +1677,7 @@ impl Regs {
             reg::CR1 => self.cr1,
             reg::CR2 => self.cr2,
             reg::I2SCFGR if self.traits.has_i2s => self.i2s.cfgr,
+            reg::I2SCFGR if self.traits.null_registers => 0,
             _ => return false,
         };
         self.traits.without_clock
@@ -1769,9 +1789,8 @@ impl i2s::Host for Regs {
         Ok(())
     }
 
-    /// PY32F040 Datasheet V1.1 section 5.3.22.3.
     fn fastest_target_ck(&self, _sends: bool) -> u64 {
-        7_000_000
+        self.traits.i2s_target_fastest
     }
 
     fn i2s_change<T>(&mut self, cx: &mut BusCx, change: impl FnOnce(&mut I2s) -> T) -> T {

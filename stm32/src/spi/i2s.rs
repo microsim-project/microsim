@@ -44,7 +44,7 @@
 //! without a half-word in SPI_DR as its first bit is due sets UDR. SD is at a
 //! level nobody knows then until I2SE is cleared and set again, as section
 //! 29.4.6.4 wants. BSY is clear from the last bit of a half-word to the first
-//! of the next. A CK above the 7 MHz of the datasheet is a finding.
+//! of the next. A CK above the fastest of the datasheet is a finding.
 //!
 //! # Flags
 //!
@@ -292,6 +292,11 @@ impl I2s {
         ran_out: false,
         stopping: false,
     };
+
+    /// After reset, with SPI_I2SPR at `pr`.
+    pub(super) fn with_pr(pr: u32) -> I2s {
+        I2s { pr, ..I2s::RESET }
+    }
 
     /// Whether the interface is in I2S mode, not SPI mode.
     pub(super) fn is_selected(&self) -> bool {
