@@ -396,6 +396,8 @@ pub struct LoadedOptions {
     pub nboot1: bool,
     /// The memory that the chip boots from, if only the option bytes say so.
     pub boot: BootMemory,
+    /// The chip boots from main flash, whatever its boot pin and nBOOT1 say.
+    pub boot_is_locked: bool,
     /// The flash is under read protection.
     pub read_protected: bool,
 }
@@ -487,6 +489,7 @@ impl Shared {
                 brown_out: None,
                 nboot1: true,
                 boot: BootMemory::Flash,
+                boot_is_locked: false,
                 read_protected: false,
             },
         }
