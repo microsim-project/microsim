@@ -1677,6 +1677,9 @@ impl Registers for Regs {
         if matches!(enabled.kernel, Kernel::Pclk { .. }) {
             return refused("Stop mode while a comparator that is on has PCLK, which stops");
         }
+        if cx.shared::<Shared>().deep_stop {
+            return refused("Deep_stop mode with a comparator on");
+        }
         if !cx.shared::<Shared>().low_power_regulator {
             return Ok(false);
         }

@@ -31,12 +31,30 @@
 //! The PY32F002B's PWR has no MRRDY_TIME, VOS and DBP, and no voltage detector
 //! (PY32F002B Reference Manual V1.0 section 6.6). The PY32F002B-C's lacks
 //! BIAS_CR and BIAS_CR_SEL too (PY32F002B-C Reference Manual V1.0 section 6.6).
-//! The PY32L020's is that one with SRAM_RETV_DLP and a regulator for Deep_stop
-//! mode, which has no model (PY32L020 Reference Manual V1.3 section 6.6.1).
+//! The PY32L020's is that one with SRAM_RETV_DLP and a deep low-power regulator
+//! (PY32L020 Reference Manual V1.3 section 6.6.1).
 //! The PY32F040's lacks BIAS_CR, MRRDY_TIME and SRAM_RETV, and has two bits of
 //! VOS (PY32F040 Reference Manual V0.2 section 6.6). The PY32F031's has none of
 //! these and no HSION_CTRL, and the chip sets SRAM_RETV_CTRL and clears LPR as
 //! it wakes (PY32F031 Reference Manual V0.6 section 6.6.1).
+//!
+//! # Deep_stop mode
+//!
+//! With LPR at 10, the PY32L020's deep sleep is Deep_stop mode, which is "the
+//! same as the Stop mode, but requires a longer wake-up time" (PY32L020
+//! Reference Manual V1.3 section 6.1.1). SRAM_RETV_DLP changes nothing in the
+//! model, as SRAM_RETV does not. A pin, NRST and the LPTIM on the LSE wake the
+//! chip.
+//!
+//! The manual lists the watchdog too, "clock source is LSE", but nothing in it
+//! selects that clock: figure 18-1 and the clock tree in section 8.2 have the
+//! LSI alone. Table 6-2 has the peripherals in Stop mode with the main and the
+//! low-power regulator, and not with this one. So the watchdog, the LPTIM on
+//! the LSI, a comparator and the LSE's clock security system refuse Deep_stop
+//! mode while they are on, but for a watchdog that IWDG_STOP freezes.
+// TODO: check on hardware whether those work in Deep_stop mode.
+//!
+//! # What Stop mode refuses
 //!
 //! A peripheral that Stop mode would leave in a state the model does not have
 //! refuses it, by its own name. Table 6-5 has the chip ignore Stop mode
@@ -99,6 +117,8 @@ const VOS: u32 = 1 << 9;
 const MRRDY_TIME: u32 = 0b11 << 10;
 const FLS_SLPTIME: u32 = 0b11 << 12;
 const LPR: u32 = 1 << 14;
+/// The upper bit of LPR on the PY32L020: Deep_stop mode.
+const DEEP: u32 = 1 << 15;
 const HSION_CTRL: u32 = 1 << 19;
 const STOP_BITS: u32 = VOS | MRRDY_TIME | FLS_SLPTIME | LPR | HSION_CTRL;
 const SRAM_RETV: u32 = 0b111 << 16;
@@ -113,6 +133,9 @@ struct Traits {
     /// How long the main regulator takes to be ready after the low-power one,
     /// with PWR_CR1 at a value.
     regulator: fn(u32) -> Time,
+    /// The same after the deep low-power regulator, with the HSI at a
+    /// frequency, on a chip that has it.
+    deep_regulator: Option<fn(u64) -> Time>,
     /// What the datasheet's wake-up time has beyond the times of the regulator,
     /// the HSI and the flash, with the HSI at a frequency.
     wake_up: fn(u64) -> Time,
@@ -134,6 +157,7 @@ const F030: Traits = Traits {
     bits: BIAS_CR | BIAS_CR_SEL | DBP | STOP_BITS | SRAM_RETV,
     reset: CR1_RESET,
     regulator: |cr1| Time::from_us(2 + u64::from((cr1 & MRRDY_TIME) >> 10)),
+    deep_regulator: None,
     wake_up: |_| Time::ZERO,
     overlap: Time::ZERO,
     least_retention: 0b011,
@@ -232,12 +256,21 @@ const F002B_C: Traits = Traits {
 const F002B_C_CR1_RESET: u32 = 0x0002_0000;
 
 /// PY32L020 Reference Manual V1.3 section 6.6.1: SRAM_RETV_DLP is there too,
-/// and FLS_SLPTIME is for code in the SRAM at 01 too. PY32L020 Datasheet V2.0
-/// table 5-11 has the PY32F002B-C's times.
+/// and FLS_SLPTIME is for code in the SRAM at 01 too.
+///
+/// PY32L020 Datasheet V2.0 table 5-11 has the PY32F002B-C's times, and has the
+/// chip wake from Deep_stop mode in 337.3 us with the HSI at 24 MHz and in
+/// 320.3 us at 48 MHz. That is 329.9 us and 313.7 us more than with the main
+/// regulator. The model takes the difference of 16.2 us between the two for a
+/// number of the HSI's cycles too, which is 777.6.
+// Section 6.6.1 prints LPR at 01 for both low-power regulators. The datasheet
+// and Puya's drivers have 10 for the deep one.
+//
 // The table of the register has SRAM_RETV_DLP at 1 after reset, and the
 // register's reset value at 0. TODO: check on hardware.
 const L020: Traits = Traits {
-    bits: FLS_SLPTIME | LPR | HSION_CTRL | SRAM_RETV_DLP | 1 << 17,
+    bits: FLS_SLPTIME | LPR | DEEP | HSION_CTRL | SRAM_RETV_DLP | 1 << 17,
+    deep_regulator: Some(|hsi| Time::from_ns(297_500) + Time::from_ps(777_600_000_000_000 / hsi)),
     without_flash: 0b01,
     ..F002B_C
 };
@@ -429,6 +462,9 @@ impl Pwr {
         if (value & SRAM_RETV) >> 16 < self.traits.least_retention {
             return refused("a reserved value of PWR_CR1's SRAM_RETV");
         }
+        if value & LPR != 0 && value & DEEP != 0 {
+            return refused("a reserved value of PWR_CR1's LPR");
+        }
         self.cr1 = value;
         self.publish(cx);
         Ok(())
@@ -440,8 +476,9 @@ impl Pwr {
     /// The register sets how long the chip waits, so these are no parameters of
     /// the chip.
     fn wake_up_time(&self, hsi_hz: u64) -> Time {
-        let regulator = match self.cr1 & LPR {
-            0 => Time::ZERO,
+        let regulator = match (self.cr1 & LPR, self.traits.deep_regulator) {
+            (_, Some(deep)) if self.cr1 & DEEP != 0 => deep(hsi_hz),
+            (0, _) => Time::ZERO,
             _ => (self.traits.regulator)(self.cr1),
         };
         let flash = self.traits.flash[((self.cr1 & FLS_SLPTIME) >> 12) as usize];
@@ -499,11 +536,13 @@ impl Pwr {
     }
 
     /// Tell RCC and the RTC whether DBP lets them be written, and the
-    /// comparators whether LPR is set.
+    /// comparators whether LPR is set. Those that Deep_stop mode matters to
+    /// learn whether it is selected.
     fn publish(&self, cx: &mut BusCx) {
         let shared = cx.shared_mut::<Shared>();
         shared.dbp = self.cr1 & DBP != 0;
         shared.low_power_regulator = self.cr1 & LPR != 0;
+        shared.deep_stop = self.cr1 & DEEP != 0;
     }
 }
 

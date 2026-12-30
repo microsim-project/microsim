@@ -177,7 +177,8 @@ The chips that are currently implemented are:
   [PY32F002B-C][py32f0], in the same crate, without TIM1's channel 4 as the
   ADC's hardware trigger.
 - The Puya [PY32L020][py32f0], in the same crate, without TIM1's channel 4 as
-  the ADC's hardware trigger and without Deep_stop mode.
+  the ADC's hardware trigger, and with Deep_stop mode only while the LSI clocks
+  nothing and the comparators are off.
 - The Puya [PY32F031][py32f0], in the same crate, as a description with models
   of some of its peripherals, which the crate's documentation lists.
 - The Puya [PY32F040][py32f0], [PY32F071][py32f0] and [PY32F072][py32f0], and

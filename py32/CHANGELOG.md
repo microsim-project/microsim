@@ -44,7 +44,8 @@ What changes for users of `microsim-py32`.
   chips.
 - Adds the PY32L020, in `py32l020`, with the models of the PY32F002B-C. Its HSI
   runs at 24 and 48 MHz alone, and its ADC has no channel for VCC. Deep_stop
-  mode is a fault.
+  mode is a fault while the watchdog, the LPTIM on the LSI, a comparator or the
+  LSE's clock security system is on, as the manual does not say what they do.
 - PY32F07x: COMP3 holds its output while RCC has its clock off, with a finding.
   It was a fault.
 - `blueprint` takes the parts of the PY32F071 and the PY32F072, so that

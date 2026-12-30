@@ -576,6 +576,9 @@ impl Regs {
         if matches!(enabled.kernel, Kernel::Pclk { .. }) {
             return refused("Stop mode while the LPTIM counts PCLK, which it stops");
         }
+        if matches!(enabled.kernel, Kernel::Lsi) && cx.shared::<Shared>().deep_stop {
+            return refused("Deep_stop mode while the LPTIM counts the LSI");
+        }
         let to_come = self.arrm.enabled || self.arrok.enabled && self.pending.is_some();
         if to_come && !self.line.wakes(cx) {
             return refused(

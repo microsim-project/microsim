@@ -1527,6 +1527,9 @@ impl Rcc {
         if self.tree.cfgr & MCOSEL != 0 {
             return Err(mco::IN_STOP);
         }
+        if cx.shared::<Shared>().deep_stop && self.bdcr & LSECSSON != 0 {
+            return refused("Deep_stop mode with the LSE's clock security system on");
+        }
         if self.hse_clocks_rtc() {
             return refused("Stop mode, which stops the HSE, while the HSE clocks the RTC");
         }
