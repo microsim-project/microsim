@@ -11,7 +11,7 @@ use microsim_desc::Chip;
 use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, adc, aes,
-    comp, cordic, crc, dac, dbg, dma, exti, flash, fmac, gpio, hash, i2c, icache, iwdg, lptim,
+    comp, cordic, crc, crs, dac, dbg, dma, exti, flash, fmac, gpio, hash, i2c, icache, iwdg, lptim,
     opamp, pwr, ramcfg, rcc, rng, rtc, spi, syscfg, tamp, timer, usart, vrefbuf, wwdg,
 };
 
@@ -116,6 +116,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "comp" => (comp::add, comp::REGISTERS),
         "cordic" => (cordic::add, cordic::REGISTERS),
         "crc" => (crc::add, crc::REGISTERS),
+        "crs" => (crs::add, crs::REGISTERS),
         "dac" => (dac::u5::add, dac::u5::REGISTERS),
         "dbgmcu" => (dbg::u5::add, dbg::u5::REGISTERS),
         "exti" => (exti::u5::add, exti::u5::REGISTERS),
@@ -152,6 +153,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
     };
     let (optional, signals): (&[_], &[_]) = match kind {
         "comp" => (&[], comp::SIGNALS),
+        "crs" => (&[], &[("SYNC", Direction::In)]),
         "gpio" => (gpio::U5_REGISTERS, &[]),
         // SMBA is SMBus's, which the model refuses.
         "i2c" => (i2c::U5_REGISTERS, &[("SCL", Direction::Both), ("SDA", Direction::Both)]),

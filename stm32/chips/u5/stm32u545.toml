@@ -2884,6 +2884,13 @@ maximum = "48.5 MHz"
 conditions = "VDD = 3.0 V, TJ = 30 C"
 checked = true
 
+# DS14216 rev 5 table 84: the HSI48's user trimming step.
+[parameter."TRIM(HSI48)"]
+type = "ratio"
+typical = "0.12 %"
+maximum = "0.18 %"
+checked = true
+
 # DS14216 rev 5 table 84: the HSI48's start-up time.
 [parameter."tsu(HSI48)"]
 type = "time"

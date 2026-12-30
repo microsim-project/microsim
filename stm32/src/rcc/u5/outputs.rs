@@ -15,7 +15,8 @@
 //! The clocks that the timers and the LPTIMs capture are on nets of their own
 //! while they run (section 11.4.23), and TIMICSEL in RCC_CCIPR1 has the
 //! dividers of the HSI16 and the MSI run. So is the clock of the RNG, while the
-//! RNG is clocked in RCC. It may be off, which the RNG checks itself.
+//! RNG is clocked in RCC. It may be off, which the RNG checks itself. The HSI48
+//! is on one for the CRS.
 //!
 //! In Stop mode, MCO goes on with the LSI or the LSE. "In Stop modes, selection
 //! of available clock signals may be limited", so with another clock Stop mode
@@ -56,8 +57,9 @@ pub const TIMICSEL: u32 = 0b111 << 29;
 /// HSI16.
 pub const RNGSEL: u32 = 0b11 << 12;
 
-/// The signals of the clocks that RCC gives the timers, the LPTIMs and the RNG.
-pub const PERIPHERAL_CLOCKS: [&str; 10] = [
+/// The signals of the clocks that RCC gives the timers, the LPTIMs, the RNG
+/// and the CRS.
+pub const PERIPHERAL_CLOCKS: [&str; 11] = [
     mco::LSI,
     mco::LSE,
     mco::HSE_32,
@@ -68,6 +70,7 @@ pub const PERIPHERAL_CLOCKS: [&str; 10] = [
     mco::MSI_4,
     mco::HSI_256,
     mco::RNG,
+    mco::HSI48,
 ];
 
 /// What these do as they change, which nothing outside the chip sees.
@@ -190,6 +193,7 @@ impl Rcc {
             divided(msi(0b001), 4),
             divided(&self.hsi16, 256),
             rng.filter(|_| cx.shared::<Shared>().gates.is_on(self.rng_gate)),
+            clock(Some(&self.hsi48)),
         ];
         for (output, source) in self.peripheral_clocks.iter_mut().zip(sources) {
             output.follow(source, None, cx);

@@ -20,8 +20,8 @@
 //!
 //! RCC puts other clocks on nets of their own in the same way, for the timers
 //! to capture: RTCCLK, the HSE over 32, the LSI and the LSE, and on the U5 its
-//! other oscillators and the RNG's clock. A net whose clock is off is at a
-//! level nobody knows.
+//! other oscillators and the RNG's clock, and for the CRS. A net whose clock is
+//! off is at a level nobody knows.
 //!
 //! With no clock, the output drives its idle level. On the C0 that is a level
 //! nobody knows, as RM0490 does not say what a pin with the output's alternate
@@ -56,11 +56,13 @@ pub const HSE_32: &str = "RCC_HSE_32";
 pub const LSI: &str = "RCC_LSI";
 pub const LSE: &str = "RCC_LSE";
 
-/// More of them on the U5: RM0456 rev 7 tables 564, 578 and 609. RCC_CCIPR1's
+/// More of them on the U5: RM0456 rev 7 tables 564, 578 and 609, and the HSI48
+/// for the CRS. RCC_CCIPR1's
 /// TIMICSEL selects the MSI that is divided.
 pub const MSIS: &str = "RCC_MSIS";
 pub const MSIK: &str = "RCC_MSIK";
 pub const HSI16: &str = "RCC_HSI16";
+pub const HSI48: &str = "RCC_HSI48";
 pub const MSI_1024: &str = "RCC_MSI_1024";
 pub const MSI_4: &str = "RCC_MSI_4";
 pub const HSI_256: &str = "RCC_HSI_256";

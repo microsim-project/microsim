@@ -1,7 +1,4 @@
 # The clock recovery system of the STM32U5 series. RM0456 rev 7 section 12.7.
-#
-# The registers, their offsets and their reset values are taken by script from
-# the manual, and unchecked until a model uses them.
 
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
@@ -10,7 +7,7 @@ interrupts = ["global"]
 signals = { SYNC = "in" }
 
 [register]
-CR = { offset = 0x00, reset = 0x0000_4000 }
-CFGR = { offset = 0x04, reset = 0x2022_BB7F }
-ISR = { offset = 0x08, reset = 0x0000_0000 }
-ICR = { offset = 0x0C, reset = 0x0000_0000 }
+CR = { offset = 0x00, reset = 0x0000_4000, checked = true }
+CFGR = { offset = 0x04, reset = 0x2022_BB7F, checked = true }
+ISR = { offset = 0x08, reset = 0x0000_0000, checked = true }
+ICR = { offset = 0x0C, reset = 0x0000_0000, checked = true }

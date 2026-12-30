@@ -89,6 +89,7 @@ pub mod comp;
 pub mod cordic;
 #[doc(hidden)]
 pub mod crc;
+pub mod crs;
 #[doc(hidden)]
 pub mod crystal;
 #[doc(hidden)]
@@ -288,6 +289,9 @@ pub struct Shared {
     /// PWR_CR1's LPR: the low-power regulator supplies the chip in Stop mode,
     /// on a chip with peripherals that it matters to.
     pub low_power_regulator: bool,
+    /// TRIM of CRS_CR, by which RCC trims the HSI48, on a chip with a CRS: see
+    /// [`crs`].
+    pub hsi48_trim: u32,
     /// The filter of the voltage detector is at work, on the clock that
     /// RCC_CCIPR selects for it, on a chip whose detector has a filter.
     pub detector_filters: bool,
@@ -460,6 +464,7 @@ impl Shared {
             exticr: [0; 4],
             exti_watched: 0,
             hsi: None,
+            hsi48_trim: crs::HSI48_TRIM_RESET,
             nrst: None,
             booted_from: BootMemory::Flash,
             at_zero: BootMemory::Flash,

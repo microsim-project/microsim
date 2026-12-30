@@ -54,7 +54,7 @@
 //! clock security system, CSSON, watches it: see `css`.
 //!
 //! The HSI48 and the SHSI run at 48 MHz from HSI48ON and SHSION on (sections
-//! 11.4.4 and 11.4.5). None of the peripherals that they clock has a model.
+//! 11.4.4 and 11.4.5). The CRS trims the HSI48: see [`crate::crs`].
 //!
 //! RCC_BDCR switches the LSE, from its crystal or a clock on OSC32_IN, and the
 //! LSI, once PWR_DBPR's DBP lets a write through. While DBP is clear, it
@@ -157,7 +157,8 @@ use crate::mco::{self, Output, Traits};
 use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{self, PeripheralResets};
 use crate::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, crystal, ramcfg,
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, crs, crystal,
+    ramcfg,
 };
 
 pub mod backup;
@@ -512,6 +513,13 @@ fn trim_steps(trim: u32) -> i64 {
     i64::from(trim & 0b1_1111) - i64::from(TRIM_RESET)
 }
 
+/// `hz` after `steps` of the trimming, each `step` of it.
+fn trimmed(hz: u64, steps: i64, step: Ratio) -> u64 {
+    let ppm = steps * step.as_ppm().cast_signed();
+    let scaled = hz * 1_000_000u64.saturating_add_signed(ppm);
+    (scaled + 500_000) / 1_000_000
+}
+
 /// The MSI's four RC oscillators, MSIRC0 to MSIRC3, on one chip.
 #[derive(Clone, Copy, Debug)]
 struct Msi {
@@ -541,9 +549,7 @@ impl Msi {
     fn in_mode(mut self, tree: Tree) -> Msi {
         const FACTORS: [u64; 4] = [1465, 122, 94, 12];
         for (rate, shift) in self.rates.iter_mut().zip([15, 10, 5, 0]) {
-            let ppm = trim_steps(tree.icscr2 >> shift) * self.step.as_ppm().cast_signed();
-            let scaled = rate.hz * 1_000_000u64.saturating_add_signed(ppm);
-            rate.hz = (scaled + 500_000) / 1_000_000;
+            rate.hz = trimmed(rate.hz, trim_steps(tree.icscr2 >> shift), self.step);
         }
         if tree.cr & MSIPLLEN != 0 {
             let output = usize::from(tree.cr & MSIPLLSEL == 0);
@@ -730,6 +736,11 @@ pub struct Rcc {
     msik: Oscillator,
     hsi16: Oscillator,
     hsi48: Oscillator,
+    /// The HSI48's frequency without trimming, its start-up time and the step
+    /// of its trimming.
+    hsi48_built: (u64, Time, Ratio),
+    /// TRIM of CRS_CR as the HSI48 has it.
+    hsi48_trim: u32,
     shsi: Oscillator,
     hse: Hse,
     plls: [Oscillator; 3],
@@ -787,6 +798,12 @@ impl Rcc {
             }
         }
         let msi = Msi::of(cx);
+        // DS14216 rev 5 tables 84 and 85.
+        // TODO: measure on hardware when HSI48RDY drops after HSI48ON is
+        // cleared. Section 11.8.1 has six cycles for the others. The model
+        // drops it at once.
+        let hsi48 = (cx.frequency("fHSI48").as_hz(), cx.time("tsu(HSI48)"));
+        let hsi48_built = (hsi48.0, hsi48.1, cx.ratio("TRIM(HSI48)"));
         let mut rcc = Rcc {
             base: description.base,
             names: Names::new(description),
@@ -805,11 +822,9 @@ impl Rcc {
             msis: msi.running(4, Time::ZERO),
             msik: msi.running(4, Time::ZERO),
             hsi16: Oscillator::new(cx.hsi.rate.hz, cx.hsi.start_up, STOP_CYCLES),
-            // DS14216 rev 5 tables 84 and 85.
-            // TODO: measure on hardware when HSI48RDY drops after HSI48ON is
-            // cleared. Section 11.8.1 has six cycles for the others. The model
-            // drops it at once.
-            hsi48: fixed_oscillator(cx, ["fHSI48", "tsu(HSI48)"], 0),
+            hsi48: Oscillator::new(hsi48.0, hsi48.1, 0),
+            hsi48_built,
+            hsi48_trim: crs::HSI48_TRIM_RESET,
             shsi: fixed_oscillator(cx, ["fSHSI", "tSU(SHSI)"], STOP_CYCLES),
             hse: Hse::default(),
             plls: [(); 3].map(|()| pll_off(Time::ZERO)),
@@ -850,6 +865,28 @@ impl Rcc {
         let Rate { hz, nominal_hz } = self.hsi.rate;
         let off = trim_steps(tree.icscr3 >> 16) * self.hsi_step.as_hz().cast_signed();
         Rate { hz: hz.saturating_add_signed(off), nominal_hz }
+    }
+
+    /// The HSI48, off, trimmed as the CRS has it.
+    fn hsi48_off(&self) -> Oscillator {
+        let (hz, start_up, step) = self.hsi48_built;
+        let steps = i64::from(self.hsi48_trim) - i64::from(crs::HSI48_TRIM_RESET);
+        Oscillator::new(trimmed(hz, steps, step), start_up, 0)
+    }
+
+    /// Have the HSI48 run as the CRS trims it.
+    fn hsi48_follow(&mut self, cx: &BusCx) {
+        let trim = cx.shared::<Shared>().hsi48_trim;
+        if trim == self.hsi48_trim {
+            return;
+        }
+        self.hsi48_trim = trim;
+        let ready = self.hsi48.ready_at();
+        self.hsi48 = self.hsi48_off();
+        if let Some(at) = ready {
+            self.hsi48 = Oscillator::new(self.hsi48.hz(), Time::ZERO, 0);
+            self.hsi48.request(Requester::Rcc, true, at);
+        }
     }
 
     /// The oscillator that `pll` takes its input from in `tree`, and what it is
@@ -1466,7 +1503,7 @@ impl Rcc {
         let hsi16 = self.hsi16_off();
         let [pll1, pll2, pll3] =
             tree.plls.map(|pll| pll_off(self.locks[usize::from(pll.latched != 0)]));
-        let (hsi48, shsi) = (self.hsi48.clone(), self.shsi.clone());
+        let (hsi48, shsi) = (self.hsi48_off(), self.shsi.clone());
         let [on_1, on_2, on_3] = &mut self.plls;
         for (on, clock, off) in [
             (MSISON, &mut self.msis, msis),
@@ -2016,6 +2053,7 @@ impl Peripheral for Rcc {
         if let Err(fault) = self.lse_check(cx).and_then(|()| self.outputs_follow(cx)) {
             cx.fault(fault);
         }
+        self.hsi48_follow(cx);
         self.peripheral_clocks_follow(cx);
         self.hse.watch(self.tree.cr, self.waker.as_ref(), cx);
         self.backup.lse_watch(self.waker.as_ref(), cx);

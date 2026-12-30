@@ -1521,6 +1521,7 @@ fn undefined(peripheral: &str, what: &'static str) -> Fault {
 mod adc1;
 mod adc4;
 mod comp;
+mod crs;
 mod dac;
 mod dma;
 mod i2c;
