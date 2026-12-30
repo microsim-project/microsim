@@ -50,7 +50,7 @@ flowchart TD
 
     subgraph chips [Chips]
         stm32["stm32<br>STM32C031, STM32G071,<br>STM32F303, STM32F411,<br>STM32U545"]
-        py32["py32<br>PY32F030, PY32F003,<br>PY32F002A, PY32F002B,<br>PY32F002B-C, PY32F031,<br>PY32F040, PY32F040-E,<br>PY32F071, PY32F071-E,<br>PY32F072, PY32F072-E,<br>PY32L020"]
+        py32["py32<br>PY32F030, PY32F003,<br>PY32F002A, PY32F002B,<br>PY32F002B-C, PY32F031,<br>PY32F032, PY32F040,<br>PY32F040-E, PY32F071,<br>PY32F071-E, PY32F072,<br>PY32F072-E, PY32L020"]
         rp["rp<br>RP2040"]
         nrf["nrf<br>nRF52840"]
         avr["avr<br>ATmega328P, ATmega168P,<br>ATmega32U4, ATmega2560,<br>ATmega16U2 and the AVR core"]
@@ -180,6 +180,8 @@ The chips that are currently implemented are:
   the ADC's hardware trigger, and with Deep_stop mode only while the LSI clocks
   nothing and the comparators are off.
 - The Puya [PY32F031][py32f0], in the same crate, as a description with models
+  of some of its peripherals, which the crate's documentation lists.
+- The Puya [PY32F032][py32f0], in the same crate, as a description with models
   of some of its peripherals, which the crate's documentation lists.
 - The Puya [PY32F040][py32f0], [PY32F071][py32f0] and [PY32F072][py32f0], and
   their later versions, the [PY32F040-E][py32f0], [PY32F071-E][py32f0] and

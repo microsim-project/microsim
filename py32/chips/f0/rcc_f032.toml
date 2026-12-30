@@ -1,0 +1,38 @@
+# The reset and clock control of the PY32F032. PY32F032 Reference Manual
+# (Chinese) V0.3, cited as RM, section 8.7.
+
+# Section 8.7: the registers take word, half-word and byte accesses.
+widths = [8, 16, 32]
+
+# RM section 12.1.3.
+interrupts = ["global"]
+
+# DS V0.11 tables 3-3 to 3-5.
+[signals]
+MCO = "out"
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0100, checked = true } # 8.7.1
+# The factory's trimming values are for software to write, from section 4.4 on.
+# Puya's SVD gives 0.
+ICSCR = { offset = 0x04, reset = 0x0800_8200, checked = true }    # 8.7.2
+CFGR = { offset = 0x08, reset = 0x0000_0000, checked = true }     # 8.7.3
+PLLCFGR = { offset = 0x0C, reset = 0x0000_0000, checked = true }  # 8.7.4
+ECSCR = { offset = 0x10, reset = 0x0000_0000, checked = true }    # 8.7.5
+CIER = { offset = 0x18, reset = 0x0000_0000, checked = true }     # 8.7.6
+CIFR = { offset = 0x1C, reset = 0x0000_0000, checked = true }     # 8.7.7
+CICR = { offset = 0x20, reset = 0x0000_0000, checked = true }     # 8.7.8
+IOPRSTR = { offset = 0x24, reset = 0x0000_0000, checked = true }  # 8.7.9
+AHBRSTR = { offset = 0x28, reset = 0x0000_0000, checked = true }  # 8.7.10
+APBRSTR1 = { offset = 0x2C, reset = 0x0000_0000, checked = true } # 8.7.11
+APBRSTR2 = { offset = 0x30, reset = 0x0000_0000, checked = true } # 8.7.12
+IOPENR = { offset = 0x34, reset = 0x0000_0000, checked = true }   # 8.7.13
+AHBENR = { offset = 0x38, reset = 0x0000_0300, checked = true }   # 8.7.14
+APBENR1 = { offset = 0x3C, reset = 0x0000_0000, checked = true }  # 8.7.15
+# The model has 0, without SYSCFGEN, as the PY32F031's: firmware that relies on
+# the clock then faults.
+APBENR2 = { offset = 0x40, reset = 0x0000_0000 }               # 8.7.16
+CCIPR = { offset = 0x54, reset = 0x0000_0000, checked = true } # 8.7.17
+BDCR = { offset = 0x5C, reset = 0x0000_0000, checked = true }  # 8.7.18
+# The flag of the reset that a program starts from is set in bits 30:25.
+CSR = { offset = 0x60, reset = 0x0800_0000 } # 8.7.19

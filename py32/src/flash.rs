@@ -195,6 +195,8 @@ use crate::f0::nrst_mode;
 use crate::pwr::HYSTERESIS;
 use crate::rcc::HSI;
 
+pub mod f032;
+
 pub mod reg {
     pub const ACR: u32 = 0x00;
     pub const KEYR: u32 = 0x08;
@@ -927,10 +929,7 @@ fn add_with(
             [0, 1, 2, 3, 4].map(|index| word(first + traits.stride * index));
         Some(timing(&traits, [one?, two?, three?, four?, five?]))
     });
-    let brown_out = [1, 2, 3, 4, 5, 6, 7, 8].map(|level| {
-        let rising = cx.voltages.get(&format!("VBOR{level}"));
-        *rising.expect("the description has the brown-out reset's thresholds")
-    });
+    let brown_out = brown_out_levels(cx);
     let loaded = options(&traits, page);
     let regs = Regs {
         traits,
@@ -971,6 +970,14 @@ fn add_with(
     if let Some(user) = traits.user {
         cx.builder.claim(id, user.address, user.address + (USER_PAGE - 1));
     }
+}
+
+/// VBOR1 to VBOR8, the thresholds of a rising VCC by BOR_LEV.
+fn brown_out_levels(cx: &Context) -> [Voltage; 8] {
+    [1, 2, 3, 4, 5, 6, 7, 8].map(|level| {
+        let rising = cx.voltages.get(&format!("VBOR{level}"));
+        *rising.expect("the description has the brown-out reset's thresholds")
+    })
 }
 
 /// A word of the option bytes, with the complement of `value` in its upper
@@ -1164,6 +1171,17 @@ fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
     Err(PeripheralFault::Unmodelled { what })
 }
 
+/// Take a key of `keys`, of which `first` says whether the first came. Returns
+/// whether it was the second.
+fn key(value: u32, keys: [u32; 2], first: &mut bool) -> Result<bool, PeripheralFault> {
+    let second = std::mem::replace(first, true);
+    if value != keys[usize::from(second)] {
+        return refused("a wrong key in FLASH_KEYR or FLASH_OPTKEYR, which is a HardFault");
+    }
+    *first = !second;
+    Ok(second)
+}
+
 impl Regs {
     /// Whether `addr` is in the main flash, or where it shows at 0.
     fn is_flash(&self, addr: u32, cx: &BusCx) -> bool {
@@ -1268,6 +1286,7 @@ impl Regs {
             brown_out,
             nboot1: user & places.nboot1 != 0,
             boot: self.boots_from(),
+            boot_is_locked: false,
             read_protected: self.is_read_protected(self.loaded),
         }
     }
@@ -1549,17 +1568,6 @@ impl Regs {
         cx.shared_mut::<Shared>().clocks.flash_latency_set(latency)
     }
 
-    /// Take a key of `keys`, of which `first` says whether the first came.
-    /// Returns whether it was the second.
-    fn key(value: u32, keys: [u32; 2], first: &mut bool) -> Result<bool, PeripheralFault> {
-        let second = std::mem::replace(first, true);
-        if value != keys[usize::from(second)] {
-            return refused("a wrong key in FLASH_KEYR or FLASH_OPTKEYR, which is a HardFault");
-        }
-        *first = !second;
-        Ok(second)
-    }
-
     /// Write FLASH_CR, section 4.8.5. It ignores writes while it is locked, and
     /// those to OPTSTRT while the option bytes are.
     ///
@@ -1685,7 +1693,7 @@ impl Regs {
                 if self.cr & LOCK == 0 {
                     return refused("a key in FLASH_KEYR while FLASH_CR is not locked");
                 }
-                if Regs::key(value, KEYS, &mut self.first_key)? {
+                if key(value, KEYS, &mut self.first_key)? {
                     self.cr &= !LOCK;
                 }
             }
@@ -1695,7 +1703,7 @@ impl Regs {
                         "a key in FLASH_OPTKEYR with FLASH_CR locked or the option bytes unlocked",
                     );
                 }
-                if Regs::key(value, OPTION_KEYS, &mut self.first_option_key)? {
+                if key(value, OPTION_KEYS, &mut self.first_option_key)? {
                     self.cr &= !OPTLOCK;
                 }
             }

@@ -163,7 +163,7 @@ fn a_failed_hse_takes_the_pll_with_it() {
 fn an_hse_that_clocks_nothing_fails_alone() {
     let mut s = f030().on(CSSON);
     let hsi_24_mhz = s.b.mcu.read(0x1FFF_0F10, Size::Word).unwrap() & 0xFFFF;
-    let lsi_trim = s.b.read(ICSCR) & LSI_TRIM;
+    let lsi_trim = s.b.read(ICSCR) & ICSCR_FIELDS.lsi_trim;
     s.b.set(ICSCR, hsi_24_mhz | lsi_trim);
     s.b.or(BASE + CR, PLLON);
     s.run(1000);

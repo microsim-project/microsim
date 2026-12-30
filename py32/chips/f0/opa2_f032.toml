@@ -1,0 +1,6 @@
+# OPA2, the second operational amplifier of the PY32F032. PY32F032 Reference
+# Manual (Chinese) V0.3, cited as RM, section 16.4.
+
+[register]
+OCR = { offset = 0x00, reset = 0x0000_0000, checked = true } # 16.4.3
+CR = { offset = 0x04, reset = 0x0000_0000, checked = true }  # 16.4.4

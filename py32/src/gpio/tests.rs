@@ -463,3 +463,59 @@ fn port_f_of_the_py32f031_has_twelve_pins() {
         assert!(mcu.write(GPIOF + offset, Size::Word, lacked).is_err(), "{offset:#x}");
     }
 }
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 9.3.1: SWD_MODE at 00 has
+/// SWDIO on PA13 and SWCLK on PA14, at 01 on PF1 and PF0, at 10 on PF1 and PA14
+/// and at 11 on PA13 and PF0. SWDIO has a pull-up, and SWCLK a pull-down.
+#[test]
+fn swd_mode_picks_the_py32f032s_pins_with_pulls() {
+    for (mode, high, low) in
+        [(0, "PA13", "PA14"), (1, "PF1", "PF0"), (2, "PF1", "PA14"), (3, "PA13", "PF0")]
+    {
+        let config = Config::new(crate::py32f032::device()).option("SWD_MODE", mode);
+        let mcu = chip(config.skip_start_up(), IDLE);
+        for pin in ["PA13", "PA14", "PF0", "PF1", "PA0", "PF4"] {
+            let expected = match pin {
+                pin if pin == high => Level::High,
+                pin if pin == low || pin == "PF4" => Level::Low,
+                _ => Level::Floating,
+            };
+            assert_eq!(level(&mcu, pin), expected, "{pin} with SWD_MODE at {mode}");
+        }
+    }
+}
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 3.5: PF4 is the boot pin.
+/// Sections 4.5.1 and 4.5.3.3: with the read protection at level 2, or with
+/// BOOT_LOCK, the chip boots from main flash alone.
+#[test]
+fn the_py32f032s_boot_pin_counts_unless_it_is_locked() {
+    for (option, value, locked) in
+        [("RDP", 0xAA, false), ("RDP", 0xBB, false), ("BOOT_LOCK", 1, true), ("RDP", 0xCC, true)]
+    {
+        let config = Config::new(crate::py32f032::device()).option(option, value);
+        let mut mcu = chip(config.skip_start_up(), IDLE);
+        let boot0 = bench(&mut mcu, "PF4");
+        mcu.nets_mut().drive(boot0, Drive::High, Time::ZERO);
+        let result = mcu.advance_to(us(10)).map_err(|fault| fault.to_string());
+        match result {
+            Ok(_) => assert!(locked, "{option} {value:#x}"),
+            Err(text) => assert!(!locked && text.contains("BOOT0 is high"), "{option}: {text}"),
+        }
+    }
+}
+
+/// PY32F032 Datasheet V0.11 table 3-2: port B ends at PB8 and port F at PF4.
+#[test]
+fn the_py32f032_has_no_pins_above_pb8_and_pf4() {
+    for (offset, pin) in [(0x400, 8), (0x1400, 4)] {
+        let mut mcu = chip(Config::new(crate::py32f032::device()).skip_start_up(), IDLE);
+        mcu.write(0x4002_1034, Size::Word, 1 << 5 | 1 << 1).unwrap(); // RCC_IOPENR
+        let moder = mcu.read(0x5000_0000 + offset, Size::Word).unwrap();
+        let output = |pin: u32| moder & !(0b11 << (2 * pin)) | 0b01 << (2 * pin);
+        assert_eq!(mcu.write(0x5000_0000 + offset, Size::Word, output(pin)), Ok(()));
+        assert!(
+            mcu.write(0x5000_0000 + offset, Size::Word, moder ^ 0b01 << (2 * pin + 2)).is_err()
+        );
+    }
+}

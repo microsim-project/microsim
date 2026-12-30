@@ -38,6 +38,27 @@
 //! these and no HSION_CTRL, and the chip sets SRAM_RETV_CTRL and clears LPR as
 //! it wakes (PY32F031 Reference Manual V0.6 section 6.6.1).
 //!
+//! # The PY32F032
+//!
+//! Its registers have a layout of their own, and a system reset clears the two
+//! control registers (PY32F032 Reference Manual, Chinese V0.3, sections 6.4.1
+//! and 6.4.2). VR_MODE selects the regulator, and Stop mode takes the deep
+//! low-power one alone (the note above table 6-2). The chip wakes with the main
+//! regulator on, and VR_MODE stays as it was. MR_RDY in PWR_SR is 1 while
+//! VR_MODE selects the main regulator (section 6.4.3).
+//!
+//! The voltage detector's output passes the filter with PVD_OUT_SEL at 1 alone,
+//! and it has no input at a pin. PVDL locks PVDT too.
+//!
+//! A fault: the low-power regulator, low-power run mode, FLSSLP_CTRL, which is
+//! for a chip that wakes into that, a PVDT that changes while the detector is
+//! on, which the manual rules out, and an MR_VSEL other than the one after
+//! reset. The manual does not agree with itself on what that selects: section
+//! 6.4.1 has 01, the reset value, as the lower voltage for up to 16 MHz, and
+//! section 5.2.2 has mode 2 as the higher one for up to 72 MHz.
+// TODO: check on hardware what MR_VSEL does, and whether VR_MODE still reads as
+// the deep low-power regulator after Stop mode.
+//!
 //! # Deep_stop mode
 //!
 //! With LPR at 10, the PY32L020's deep sleep is Deep_stop mode, which is "the
@@ -99,7 +120,7 @@ use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Sh
 pub(crate) use self::pvd::HYSTERESIS;
 use self::pvd::Pvd;
 use crate::Description;
-use crate::rcc::HSI;
+use crate::rcc::{F032_HSI, HSI};
 
 mod pvd;
 
@@ -107,6 +128,8 @@ pub mod reg {
     pub const CR1: u32 = 0x00;
     pub const CR2: u32 = 0x04;
     pub const SR: u32 = 0x14;
+    /// The PY32F032's PWR_SR.
+    pub const F032_SR: u32 = 0x10;
 }
 
 // PWR_CR1, section 6.6.1.
@@ -127,9 +150,15 @@ const CR1_RESET: u32 = 0x0003_0000;
 /// What PWR of a chip of the series has in PWR_CR1.
 #[derive(Clone, Copy)]
 struct Traits {
+    /// The registers have the PY32F032's layout.
+    f032: bool,
     /// The bits that are not reserved. The others keep their reset values.
     bits: u32,
     reset: u32,
+    /// HSION_CTRL, or 0 without one.
+    hsion_ctrl: u32,
+    /// The frequencies of the HSI.
+    hsi: [u64; 6],
     /// How long the main regulator takes to be ready after the low-power one,
     /// with PWR_CR1 at a value.
     regulator: fn(u32) -> Time,
@@ -154,6 +183,9 @@ struct Traits {
 
 /// Section 6.6.1.
 const F030: Traits = Traits {
+    f032: false,
+    hsion_ctrl: HSION_CTRL,
+    hsi: HSI,
     bits: BIAS_CR | BIAS_CR_SEL | DBP | STOP_BITS | SRAM_RETV,
     reset: CR1_RESET,
     regulator: |cr1| Time::from_us(2 + u64::from((cr1 & MRRDY_TIME) >> 10)),
@@ -215,6 +247,39 @@ const F031: Traits = Traits {
     ..F030
 };
 const SRAM_RETV_CTRL: u32 = 1 << 18;
+
+/// PY32F032 Reference Manual (Chinese) V0.3 section 6.4.1.
+///
+/// PY32F032 Datasheet V0.11 table 5-13 has the chip wake in 15 us with the HSI
+/// at 8 MHz, whatever DLPR_VSEL is, and in 10 us with HSION_CTRL at 1 and
+/// FLS_SLPTIME at 10, which is 1 us. The model takes the 15 us for those with
+/// HSION_CTRL at 0 and FLS_SLPTIME at 00, which is 3 us. Of the difference,
+/// 2 us are the flash's, and 3 us then the regulator's, which the HSI's 5 us
+/// (table 5-18) do not go on top of with HSION_CTRL. That leaves 4 us.
+// TODO: measure on hardware the times with other settings, and with the HSI at
+// other frequencies.
+const F032: Traits = Traits {
+    f032: true,
+    hsion_ctrl: F032_HSION_CTRL,
+    hsi: F032_HSI,
+    bits: DBP | VR_MODE | FLS_SLPTIME | LPR_VSEL | DLPR_VSEL | F032_HSION_CTRL,
+    reset: F032_CR1_RESET,
+    regulator: |_| Time::from_us(3),
+    wake_up: |_| Time::from_us(4),
+    overlap: Time::ZERO,
+    clears: 0,
+    flash: [3, 5, 1, 0],
+    ..F030
+};
+const F032_CR1_RESET: u32 = 0x0201_0000;
+const LPMS: u32 = 0b111;
+const VR_MODE: u32 = 0b11 << 9;
+const VR_MODE_DLPR: u32 = 0b10 << 9;
+const MR_VSEL: u32 = 0b11 << 16;
+const LPR_VSEL: u32 = 0b11 << 18;
+const DLPR_VSEL: u32 = 0b11 << 20;
+const FLSSLP_CTRL: u32 = 1 << 24;
+const F032_HSION_CTRL: u32 = 1 << 25;
 
 /// PY32F002B Reference Manual V1.0 section 6.6.1: DBP, VOS and MRRDY_TIME are
 /// reserved, and SRAM_RETV is bit 17 alone. LPR has bit 15 too, which is 1 for
@@ -281,6 +346,9 @@ const CR2_RESET: u32 = 0x0000_0500;
 
 // PWR_SR, section 6.6.3.
 const PVDO: u32 = 1 << 11;
+// The PY32F032's, PY32F032 Reference Manual (Chinese) V0.3 section 6.4.3.
+const MR_RDY: u32 = 1 << 9;
+const F032_PVDO: u32 = 1 << 16;
 
 /// The registers of PWR.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -303,6 +371,13 @@ pub const F031_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
 ];
 
+/// The registers of PWR on the PY32F032.
+pub const F032_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(F032_CR1_RESET) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(CR2_RESET) },
+    ModelledRegister { name: "SR", offset: reg::F032_SR, reset: Some(MR_RDY) },
+];
+
 /// The registers of PWR on the PY32F002B.
 pub const F002B_REGISTERS: &[ModelledRegister] =
     &[ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(F002B_CR1_RESET) }];
@@ -319,7 +394,7 @@ pub const F002B_C_REGISTERS: &[ModelledRegister] =
 pub fn stops(kind: &str) -> bool {
     let kind = common_kind(kind);
     kind.starts_with("tim")
-        || matches!(kind, "adc" | "usart" | "spi" | "i2c" | "dma" | "wwdg" | "led")
+        || matches!(kind, "adc" | "usart" | "uart" | "spi" | "i2c" | "dma" | "wwdg" | "led")
 }
 
 /// Whether the model of a `kind` of peripheral stands still without its clock:
@@ -336,7 +411,7 @@ pub fn freezes(kind: &str) -> bool {
 /// `kind` without the name of the chip whose variant it is.
 fn common_kind(kind: &str) -> &str {
     let suffixes =
-        ["_f002a", "_f002b", "_f002b_c", "_f031", "_f040", "_f040_e", "_f07x_e", "_l020"];
+        ["_f002a", "_f002b", "_f002b_c", "_f031", "_f032", "_f040", "_f040_e", "_f07x_e", "_l020"];
     suffixes.iter().find_map(|suffix| kind.strip_suffix(suffix)).unwrap_or(kind)
 }
 
@@ -369,6 +444,11 @@ pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut C
     add_with(F031, description, cx);
 }
 
+/// Add the PY32F032's PWR.
+pub fn f032_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(F032, description, cx);
+}
+
 /// Add the PY32F002B's PWR, with the registers that [`crate::f002b`] takes
 /// away.
 pub(crate) fn f002b_add(description: &PeripheralDescription, cx: &mut Context) {
@@ -393,7 +473,7 @@ fn add_with(traits: Traits, description: &PeripheralDescription, cx: &mut Contex
         names: Names::new(description),
         gate: cx.gate(&description.name),
         cr1: traits.reset,
-        pvd: Pvd::new(CR2_RESET, cx),
+        pvd: Pvd::new(CR2_RESET, traits.f032, cx),
         hsi_start_up: cx.hsi.start_up,
         starts: None,
     };
@@ -441,25 +521,32 @@ impl Pwr {
         Ok(match offset {
             reg::CR1 => self.cr1,
             reg::CR2 => self.pvd.cr2,
-            reg::SR => {
+            reg::SR if !self.traits.f032 => {
                 if self.pvd.out {
                     PVDO
                 } else {
                     0
                 }
             }
+            reg::F032_SR if self.traits.f032 => {
+                (if self.cr1 & VR_MODE == 0 { MR_RDY } else { 0 })
+                    | if self.pvd.out { F032_PVDO } else { 0 }
+            }
             offset => return Err(self.names.no_model(offset)),
         })
     }
 
     fn cr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.traits.f032 {
+            self.f032_cr1_check(value)?;
+        }
         if (value ^ self.traits.reset) & !self.traits.bits != 0 {
             return refused("a reserved bit of PWR_CR1");
         }
-        if value & BIAS_CR_SEL != 0 {
+        if self.traits.bits & BIAS_CR_SEL != 0 && value & BIAS_CR_SEL != 0 {
             return refused("the regulator's bias from PWR_CR1's BIAS_CR (BIAS_CR_SEL)");
         }
-        if (value & SRAM_RETV) >> 16 < self.traits.least_retention {
+        if !self.traits.f032 && (value & SRAM_RETV) >> 16 < self.traits.least_retention {
             return refused("a reserved value of PWR_CR1's SRAM_RETV");
         }
         if value & LPR != 0 && value & DEEP != 0 {
@@ -467,6 +554,31 @@ impl Pwr {
         }
         self.cr1 = value;
         self.publish(cx);
+        Ok(())
+    }
+
+    /// Refuse what the model of the PY32F032 does not have.
+    fn f032_cr1_check(&self, value: u32) -> Result<(), PeripheralFault> {
+        let has = |field: u32| value & field == field;
+        match value & LPMS {
+            0 => {}
+            1 => return refused("low-power run mode (PWR_CR1 LPMS)"),
+            _ => return refused("a reserved value of PWR_CR1's LPMS"),
+        }
+        match value & VR_MODE {
+            0 | VR_MODE_DLPR => {}
+            VR_MODE => return refused("a reserved value of PWR_CR1's VR_MODE"),
+            _ => return refused("the low-power regulator (PWR_CR1 VR_MODE)"),
+        }
+        if has(LPR_VSEL) || has(DLPR_VSEL) {
+            return refused("a reserved value of PWR_CR1's LPR_VSEL or DLPR_VSEL");
+        }
+        if (value ^ self.traits.reset) & MR_VSEL != 0 {
+            return refused("another voltage of the main regulator (PWR_CR1 MR_VSEL)");
+        }
+        if has(FLSSLP_CTRL) {
+            return refused("the flash that wakes together with the HSI (PWR_CR1 FLSSLP_CTRL)");
+        }
         Ok(())
     }
 
@@ -478,11 +590,11 @@ impl Pwr {
     fn wake_up_time(&self, hsi_hz: u64) -> Time {
         let regulator = match (self.cr1 & LPR, self.traits.deep_regulator) {
             (_, Some(deep)) if self.cr1 & DEEP != 0 => deep(hsi_hz),
-            (0, _) => Time::ZERO,
+            (0, _) if !self.traits.f032 => Time::ZERO,
             _ => (self.traits.regulator)(self.cr1),
         };
         let flash = self.traits.flash[((self.cr1 & FLS_SLPTIME) >> 12) as usize];
-        let hsi = match self.cr1 & HSION_CTRL {
+        let hsi = match self.cr1 & self.traits.hsion_ctrl {
             0 => regulator + self.hsi_start_up,
             _ => regulator.max(self.hsi_start_up),
         };
@@ -498,6 +610,9 @@ impl Pwr {
                 "Stop mode with PWR_CR1's FLS_SLPTIME at a value that rules out the flash after it",
             );
         }
+        if self.traits.f032 && self.cr1 & VR_MODE != VR_MODE_DLPR {
+            return refused("Stop mode without the deep low-power regulator (PWR_CR1 VR_MODE)");
+        }
         if self.pvd.stops(cx) {
             return refused("Stop mode while the voltage detector's filter has PCLK, which stops");
         }
@@ -510,7 +625,7 @@ impl Pwr {
         let shared = cx.shared::<Shared>();
         let hsi = shared.hsi.expect("the chip wakes on the HSI");
         let hz = u128::from(shared.clocks.hclk());
-        let time = u128::from(self.wake_up_time(HSI[hsi]).as_ps());
+        let time = u128::from(self.wake_up_time(self.traits.hsi[hsi]).as_ps());
         let cycles = (time * hz).div_ceil(1_000_000_000_000) as u64;
         cx.core_halt(cycles);
         // A domain runs from the edge after the one that opens it.
@@ -584,9 +699,10 @@ impl Registers for Pwr {
         Ok(true)
     }
 
-    /// Section 6.6: "reset by POR".
+    /// Section 6.6: "reset by POR". On the PY32F032 a system reset clears them
+    /// too: PY32F032 Reference Manual (Chinese) V0.3 sections 6.4.1 and 6.4.2.
     fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
-        if cause == Reset::PowerOn {
+        if cause == Reset::PowerOn || self.traits.f032 {
             self.clone_from(initial);
         }
         self.starts = None;
@@ -600,6 +716,8 @@ impl Registers for Pwr {
     }
 }
 
+#[cfg(test)]
+mod f032_tests;
 #[cfg(test)]
 mod stop_tests;
 #[cfg(test)]

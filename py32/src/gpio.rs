@@ -18,6 +18,12 @@
 //! The PY32F040 has the boot pin on PF8 (PY32F040 Reference Manual V0.2 section
 //! 9.3.1), and port F has ten pins. The PY32F031 has it on PF7 (PY32F031
 //! Reference Manual V0.6 section 9.3.1), and port F has twelve.
+//!
+//! The PY32F032 has it on PF4, nine pins on port B and five on port F
+//! (PY32F032 Reference Manual, Chinese V0.3, sections 3.5, 9.3.1 and 9.4). The
+//! option BOOT_LOCK, or the read protection at level 2, has it boot from main
+//! flash whatever the pin is (sections 4.5.1 and 4.5.3.3). SWD_MODE picks the
+//! pins of the debug port, which come out of reset with their pulls.
 // TODO: the boot loader in the system memory, with an image from the user.
 // TODO: check on hardware when the chip samples BOOT0. The model takes its
 // level as the chip leaves reset, after any reset. PY32F040 Reference Manual
@@ -72,6 +78,43 @@ pub fn f031_add(description: &PeripheralDescription, chip: &Description, cx: &mu
     }
 }
 
+/// The PY32F032's registers that reset to something else than with SWD_MODE at
+/// 00, by port and by SWD_MODE at 01, 10 and 11: PY32F032 Reference Manual
+/// (Chinese) V0.3 sections 9.4.1, 9.4.3 and 9.4.4.
+const F032_WITH_SWD: [(char, &str, [u32; 3]); 6] = [
+    ('A', "MODER", [0xC3FF_FFFF, 0xE3FF_FFFF, 0xCBFF_FFFF]),
+    ('A', "OSPEEDR", [0, 0, 0x0C00_0000]),
+    ('A', "PUPDR", [0, 0x2000_0000, 0x0400_0000]),
+    ('F', "MODER", [0xFA, 0xFB, 0xFE]),
+    ('F', "OSPEEDR", [0xC, 0xC, 0]),
+    ('F', "PUPDR", [0x206, 0x204, 0x202]),
+];
+
+/// Add a port of the PY32F032.
+///
+/// PY32F032 Datasheet V0.11 table 3-2: port B has pins 0 to 8, and port F pins
+/// 0 to 4.
+pub fn f032_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let letter = description.name.chars().last().expect("a port's name ends in its letter");
+    let mut port = description.clone();
+    let &[_, boot] = cx.options.as_slice() else { panic!("the options are two words") };
+    if let Some(mode) = (boot >> 9 & 0b11).checked_sub(1) {
+        for (_, name, values) in F032_WITH_SWD.into_iter().filter(|&(of, ..)| of == letter) {
+            let register = port.registers.iter_mut().find(|register| register.name == name);
+            let register = register.expect("a port has the register");
+            register.reset.value = values[mode as usize];
+        }
+    }
+    add_with(BOOT0, &port, chip, cx);
+    const NINE: [(u32, Lack); 9] = lacks_of_port(9, 0xF);
+    const FIVE: [(u32, Lack); 9] = lacks_of_port(5, 0xF);
+    match letter {
+        'B' => lacking::add(description, &NINE, cx),
+        'F' => lacking::add(description, &FIVE, cx),
+        _ => {}
+    }
+}
+
 fn add_with(
     (port, pin): (char, usize),
     description: &PeripheralDescription,
@@ -123,7 +166,8 @@ async fn behaviour(cx: Cx<Boot>) {
     // been let go for good.
     cx.running().await;
     let loaded = cx.access(|_, bus| bus.shared::<Shared>().loaded);
-    let from_ram = |level| level == Level::High && !loaded.nboot1;
+    let is_high = |level| level == Level::High && !loaded.boot_is_locked;
+    let from_ram = |level| is_high(level) && !loaded.nboot1;
     let mapped = from_ram(sampled().0);
     cx.access(|_, bus| {
         let (memory, addr) =
@@ -134,7 +178,7 @@ async fn behaviour(cx: Cx<Boot>) {
     });
     cx.clocks(1).await;
     let (level, at) = sampled();
-    if level == Level::High && loaded.nboot1 {
+    if is_high(level) && loaded.nboot1 {
         cx.fault(PeripheralFault::Unmodelled {
             what: "booting from the system memory, as BOOT0 is high at reset,",
         });
@@ -148,6 +192,8 @@ async fn behaviour(cx: Cx<Boot>) {
         // chip is built, before the board drives the pin.
         let cause = cx.last_reset().map_or(Reset::PowerOn, |(cause, _)| cause);
         cx.access(|_, bus| bus.hold_in_reset(cause));
+    } else if loaded.boot_is_locked {
+        // Nothing reads the pin.
     } else if let Some(finding) = Finding::unclear_input(level, net, at, "the BOOT0 pin") {
         cx.report(finding);
     }

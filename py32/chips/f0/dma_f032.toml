@@ -1,0 +1,27 @@
+# The DMA controller of the PY32F032, with three channels. PY32F032 Reference
+# Manual (Chinese) V0.3, cited as RM, section 11.4.
+
+# RM section 12.1.3.
+interrupts = ["Channel1", "Channel2", "Channel3"]
+
+[register]
+ISR = { offset = 0x00, reset = 0x0000_0000, checked = true }  # 11.4.1
+IFCR = { offset = 0x04, reset = 0x0000_0000, checked = true } # 11.4.2
+# Bits 18:16, PL, have no value in the manual.
+CCR1 = { offset = 0x08, reset = 0x0000_0000 }                    # 11.4.3
+CNDTR1 = { offset = 0x0C, reset = 0x0000_0000, checked = true }  # 11.4.4
+CPAR1 = { offset = 0x10, reset = 0x0000_0000, checked = true }   # 11.4.5
+CMAR1 = { offset = 0x14, reset = 0x0000_0000, checked = true }   # 11.4.6
+CCCFGR1 = { offset = 0x18, reset = 0x0000_0000, checked = true } # 11.4.7
+# Bits 18:16, PL, have no value in the manual.
+CCR2 = { offset = 0x1C, reset = 0x0000_0000 }                    # 11.4.3
+CNDTR2 = { offset = 0x20, reset = 0x0000_0000, checked = true }  # 11.4.4
+CPAR2 = { offset = 0x24, reset = 0x0000_0000, checked = true }   # 11.4.5
+CMAR2 = { offset = 0x28, reset = 0x0000_0000, checked = true }   # 11.4.6
+CCCFGR2 = { offset = 0x2C, reset = 0x0000_0000, checked = true } # 11.4.7
+# Bits 18:16, PL, have no value in the manual.
+CCR3 = { offset = 0x30, reset = 0x0000_0000 }                    # 11.4.3
+CNDTR3 = { offset = 0x34, reset = 0x0000_0000, checked = true }  # 11.4.4
+CPAR3 = { offset = 0x38, reset = 0x0000_0000, checked = true }   # 11.4.5
+CMAR3 = { offset = 0x3C, reset = 0x0000_0000, checked = true }   # 11.4.6
+CCCFGR3 = { offset = 0x40, reset = 0x0000_0000, checked = true } # 11.4.7

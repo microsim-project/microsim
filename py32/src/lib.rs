@@ -31,6 +31,10 @@
 //! of the PY32F040, and a unit for sines, arctangents and square roots. Every
 //! peripheral has a model.
 //!
+//! [`py32f032`] has the PY32F032's, of the same size and speed again, but with
+//! registers of its own. RCC, PWR, the flash, the ports, the CRC, the watchdogs
+//! and the RTC have models.
+//!
 //! [`py32f040`] has the PY32F040's, a larger chip. Of its peripherals, RCC,
 //! PWR, SYSCFG, DBG, the flash, the ports, EXTI, the DMA, the CRC, the
 //! watchdogs, the RTC, the timers, the LPTIM, the USARTs, the SPIs, the I2Cs,
@@ -59,8 +63,9 @@
 //! V0.2, the PY32F071 Datasheet V0.8, the PY32F072 Datasheet V1.3, the
 //! PY32F07X-E Reference Manual V0.2, the PY32F071-E Datasheet V1.4 and the
 //! PY32F072-E Datasheet V1.2, the PY32F031 Reference Manual V0.6 and the
-//! PY32F031 Datasheet V1.1, the PY32L020 Reference Manual V1.3 and the PY32L020
-//! Datasheet V2.0.
+//! PY32F031 Datasheet V1.1, the PY32F032 Reference Manual (Chinese) V0.3 and
+//! the PY32F032 Datasheet V0.11, the PY32L020 Reference Manual V1.3 and the
+//! PY32L020 Datasheet V2.0.
 //! The models cite the PY32F030's where they do not name another.
 
 use microsim_desc::Chip;
@@ -98,6 +103,7 @@ pub mod py32f002b_c;
 pub mod py32f003;
 pub mod py32f030;
 pub mod py32f031;
+pub mod py32f032;
 pub mod py32f040;
 pub mod py32f040_e;
 pub mod py32f071;
@@ -127,6 +133,7 @@ pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[
     f0::py32f003,
     f0::py32f030,
     f0::py32f031,
+    f0::py32f032,
     f0::py32f040,
     f0::py32f040_e,
     f0::py32f071,

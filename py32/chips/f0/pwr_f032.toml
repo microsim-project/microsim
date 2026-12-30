@@ -1,0 +1,12 @@
+# PWR, the power controller of the PY32F032. PY32F032 Reference Manual (Chinese)
+# V0.3, cited as RM, section 6.4.
+
+# The PY32F032 puts it on no pin. EXTI has it.
+[signals]
+PVD_OUT = "out"
+
+[register]
+# With MR_VSEL at 01, though the table under it has 0 for that field.
+CR1 = { offset = 0x00, reset = 0x0201_0000 }                 # 6.4.1
+CR2 = { offset = 0x04, reset = 0x0000_0500, checked = true } # 6.4.2
+SR = { offset = 0x10, reset = 0x0000_0200, checked = true }  # 6.4.3

@@ -134,7 +134,7 @@ fn a_crystal_starts_in_the_datasheets_time() {
         assert_eq!((F031.hse_start_up)(mhz * MHZ), Time::from_us(us), "{mhz} MHz");
     }
     let lse = F031.lse_start_up.map(|start_up| start_up(LSE_HZ));
-    assert_eq!(lse, [218_300, 234_200, 184_700].map(Time::from_us));
+    assert_eq!(lse, [218_300, 218_300, 234_200, 184_700].map(Time::from_us));
 }
 
 /// RM section 8.6.17, TIMCLKCTRL: the timers' clock is PCLK with it, and

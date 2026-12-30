@@ -1,0 +1,5 @@
+# VREFBUF, the ADC's reference voltage buffer of the PY32F032. PY32F032
+# Reference Manual (Chinese) V0.3, cited as RM, section 31.1.
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0000, checked = true } # 31.1.1

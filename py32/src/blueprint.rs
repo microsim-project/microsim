@@ -18,6 +18,7 @@ pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
         "PY32F003" => blueprint_in(f0::F003_FAMILY, chip, part),
         "PY32F030" => blueprint_in(f0::FAMILY, chip, part),
         "PY32F031" => blueprint_in(f0::F031_FAMILY, chip, part),
+        "PY32F032" => blueprint_in(f0::F032_FAMILY, chip, part),
         "PY32F040-E" | "PY32F071-E" | "PY32F072-E" => blueprint_in(f0::F040_E_FAMILY, chip, part),
         "PY32F040" | "PY32F071" | "PY32F072" => blueprint_in(f0::F040_FAMILY, chip, part),
         "PY32L020" => blueprint_in(f0::L020_FAMILY, chip, part),

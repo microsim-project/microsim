@@ -1,0 +1,10 @@
+# COMP2 of the PY32F032. PY32F032 Reference Manual (Chinese) V0.3, cited as RM,
+# section 15.5.
+
+# DS V0.11 tables 3-3 to 3-5.
+[signals]
+OUT = "out"
+
+[register]
+CSR = { offset = 0x00, reset = 0x0000_0000, checked = true } # 15.5.4
+FR = { offset = 0x04, reset = 0x0000_0000, checked = true }  # 15.5.5

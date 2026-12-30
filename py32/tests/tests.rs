@@ -11,6 +11,7 @@ mod f002b_description;
 mod f003_description;
 mod f030_description;
 mod f031_description;
+mod f032_description;
 mod f040_description;
 mod f040_e_description;
 mod f07x_description;

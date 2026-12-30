@@ -52,10 +52,19 @@ impl Rcc {
             // the bit and lists no clock above 0111.
             0b1000 => self.sysclk_output()?.divided_by(hpre(cfgr)),
             0b1001 => self.sysclk_output()?.divided_by(hpre(cfgr) * ppre(cfgr)),
+            // The same section: for a peripheral that has woken in Stop mode.
+            0b1010 | 0b1011 if self.traits.f032 => {
+                return refused(
+                    "the clock output MCO of the ungated HCLK or PCLK (RCC_CFGR MCOSEL)",
+                );
+            }
             // 0000 is no clock too.
             _ => return Ok(None),
         };
-        Ok(Some(source.divided_by(1 << ((cfgr & MCOPRE) >> MCOPRE.trailing_zeros()))))
+        let mcopre = (cfgr & MCOPRE) >> MCOPRE.trailing_zeros();
+        // PY32F032 Reference Manual (Chinese) V0.3 section 8.7.3: 1000 is 2.
+        let shift = if self.traits.f032 { mcopre.saturating_sub(7) } else { mcopre };
+        Ok(Some(source.divided_by(1 << shift)))
     }
 
     /// Have MCO carry what RCC_CFGR asks for, as RCC is polled.

@@ -18,9 +18,13 @@ use crate::rcc::PVDSEL;
 pub const PVDE: u32 = 1 << 0;
 pub const SRCSEL: u32 = 1 << 2;
 pub const PVDT: u32 = 0b111 << 4;
+/// The PY32F032's, with SRCSEL's place reserved: PY32F032 Reference Manual
+/// (Chinese) V0.3 section 6.4.2.
+pub const PVD_OUT_SEL: u32 = 1 << 7;
 pub const FLTEN: u32 = 1 << 8;
 pub const FLT_TIME: u32 = 0b111 << 9;
 pub const BITS: u32 = PVDE | SRCSEL | PVDT | FLTEN | FLT_TIME;
+const F032_BITS: u32 = PVDE | PVDT | PVD_OUT_SEL | FLTEN | FLT_TIME;
 
 /// The clocks that the filter counts, by FLT_TIME.
 ///
@@ -65,6 +69,8 @@ struct Pending {
 #[derive(Clone)]
 pub struct Pvd {
     wiring: Wiring,
+    /// PWR_CR2 has the PY32F032's bits.
+    f032: bool,
     /// PWR_CR2.
     pub cr2: u32,
     /// The input is above its threshold.
@@ -82,8 +88,9 @@ pub struct Pvd {
 }
 
 impl Pvd {
-    /// The detector, off, with PWR_CR2 at `cr2`.
-    pub fn new(cr2: u32, cx: &mut Context) -> Pvd {
+    /// The detector, off, with PWR_CR2 at `cr2`, which has the PY32F032's bits
+    /// with `f032`.
+    pub fn new(cr2: u32, f032: bool, cx: &mut Context) -> Pvd {
         let out = cx.signal("PVD_OUT");
         let rails = cx.sim.rails(cx.sim.component()).expect("a chip with a PWR has rails");
         let volts = resting(rails).1.as_volts();
@@ -99,6 +106,7 @@ impl Pvd {
         };
         Pvd {
             wiring,
+            f032,
             cr2,
             above: false,
             clear: true,
@@ -114,9 +122,15 @@ impl Pvd {
         self.cr2 & PVDE != 0
     }
 
+    /// PVD_OUT_SEL, where there is one.
+    fn output_select(&self) -> u32 {
+        if self.f032 { PVD_OUT_SEL } else { 0 }
+    }
+
     /// The filter is at work.
     fn filters(&self) -> bool {
-        self.cr2 & (PVDE | FLTEN) == PVDE | FLTEN
+        let bits = PVDE | FLTEN | self.output_select();
+        self.cr2 & bits == bits
     }
 
     /// The net whose changes matter while the detector is on.
@@ -125,16 +139,21 @@ impl Pvd {
     }
 
     pub fn cr2_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & !BITS != 0 {
+        if value & !(if self.f032 { F032_BITS } else { BITS }) != 0 {
             return refused("a reserved bit of PWR_CR2");
         }
         if value & FLT_TIME == FLT_TIME {
             return refused("the reserved value 111 of PWR_CR2's FLT_TIME");
         }
-        let writable = if cx.shared::<Shared>().detector_locked { !PVDE } else { !0 };
+        let locked = if self.f032 { PVDE | PVDT } else { PVDE };
+        let writable = if cx.shared::<Shared>().detector_locked { !locked } else { !0 };
         let value = self.cr2 & !writable | value & writable;
         let changed = self.cr2 ^ value;
-        if self.is_on() && value & PVDE != 0 && changed & (FLTEN | FLT_TIME) != 0 {
+        let stays_on = self.is_on() && value & PVDE != 0;
+        if self.f032 && stays_on && changed & PVDT != 0 {
+            return refused("a change of the voltage detector's PVDT while the detector is on");
+        }
+        if stays_on && changed & (FLTEN | FLT_TIME | self.output_select()) != 0 {
             return refused("a change of the voltage detector's filter while the detector is on");
         }
         let old = std::mem::replace(&mut self.cr2, value);

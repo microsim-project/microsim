@@ -44,6 +44,9 @@ What changes for users of `microsim-py32`.
   them is a CORDIC unit for sines, arctangents and square roots, which the other
   chips lack. The documentation of the models says what differs from the other
   chips.
+- Adds the PY32F032, in `py32f032`, in its versions A and B, whose parts are
+  told apart by the `-B` at the end. RCC, PWR, the flash, the ports, the CRC, the
+  watchdogs and the RTC have models.
 - Adds the PY32L020, in `py32l020`, with the models of the PY32F002B-C. Its HSI
   runs at 24 and 48 MHz alone, and its ADC has no channel for VCC. Deep_stop
   mode is a fault while the watchdog, the LPTIM on the LSI, a comparator or the

@@ -147,6 +147,26 @@
 //! - Before Stop mode, firmware has to switch to the HSI and switch the PLL off
 //!   (section 6.3.2, and AN1038 V1.6). Not to is a finding.
 //! - SYSCFGEN is as on the PY32F040-E (section 8.6.16).
+//!
+//! The PY32F032's (PY32F032 Reference Manual (Chinese) V0.3 chapter 8) is the
+//! PY32F031's but for this:
+//!
+//! - RCC_ICSCR has other fields, and the HSI other frequencies: 8, 24, 32, 48,
+//!   64 and 72 MHz, of which version A of the chip has the first alone. It
+//!   keeps the register through a system reset.
+//! - The PLL multiplies by 2 to 18, to 48 to 144 MHz (PY32F032 Datasheet V0.11
+//!   table 5-20), and PLLDIV halves it for the system clock.
+//! - The drives of the HSE's and the LSE's crystals at 00 are the weakest, not
+//!   off, and MCO divides by up to 256.
+//! - Stop mode may start from any system clock (table 6-3).
+//! - LSECSSON switches the LSI on too (section 8.7.19).
+//!
+//! What the PY32F032 has besides, and the model refuses: HSIKERON, which keeps
+//! the HSI on in Stop mode, the RTC's clock as the HSE divided by 8 or 32,
+//! IWDGSEL, and the clocks of LPUART1, TIM1, TIM17 and the ADC in RCC_CCIPR.
+//! Its BORRSTF reads 0. Section 8.7.19 has it set after power-on in its table
+//! of bits, and not in the register's reset value.
+// TODO: check BORRSTF on hardware.
 // TODO: check on hardware what of HSIDIV and the clock security systems works
 // on the PY32F040-E, and what RCC_APBENR2 is after reset.
 
@@ -188,6 +208,8 @@ const CSR: u32 = 0x60;
 // RCC_CR, section 8.6.1.
 const HSION: u32 = 1 << 8;
 const HSIRDY: u32 = 1 << 10;
+/// PY32F032 Reference Manual (Chinese) V0.3 section 8.7.1.
+const HSIKERON: u32 = 1 << 6;
 const HSIDIV: u32 = 0b111 << 11;
 const HSEON: u32 = 1 << 16;
 const HSERDY: u32 = 1 << 17;
@@ -203,12 +225,48 @@ pub(crate) const ADC_DIVIDER: [&str; 2] = ["RCC_ADC_DIV0", "RCC_ADC_DIV1"];
 const CR_BITS: u32 = HSION | HSIRDY | HSIDIV | HSEON | HSERDY | HSEBYP | CSSON | PLLON | PLLRDY;
 
 // RCC_ICSCR, section 8.6.2.
-const HSI_TRIM: u32 = 0x1FFF;
-const HSI_FS: u32 = 0b111 << 13;
-const LSI_TRIM: u32 = 0x1FF << 16;
 const LSI_STARTUP: u32 = 0b11 << 26;
-/// LSI_TRIM after reset.
+/// LSI_TRIM after reset, in bits 16 up.
 const LSI_TRIM_RESET: u32 = 0x0FF << 16;
+
+/// The fields of RCC_ICSCR.
+#[derive(Clone, Copy)]
+struct Icscr {
+    /// The HSI's trim, and the part of it whose steps change the HSI's
+    /// frequency.
+    hsi_trim: u32,
+    hsi_steps: u32,
+    hsi_fs: u32,
+    lsi_trim: u32,
+    lsi_startup: u32,
+}
+
+impl Icscr {
+    /// The factory's word with the LSI's trim, or [`LSI_TRIM_RESET`] without
+    /// one, in LSI_TRIM's place.
+    fn lsi_trim_of(&self, word: Option<u32>) -> u32 {
+        word.unwrap_or(LSI_TRIM_RESET >> 16) << self.lsi_trim.trailing_zeros() & self.lsi_trim
+    }
+}
+
+/// Section 8.6.2: HSI_TRIM, HSI_FS, LSI_TRIM and LSI_STARTUP.
+const ICSCR_FIELDS: Icscr = Icscr {
+    hsi_trim: 0x1FFF,
+    hsi_steps: 0x1FFF,
+    hsi_fs: 0b111 << 13,
+    lsi_trim: 0x1FF << 16,
+    lsi_startup: LSI_STARTUP,
+};
+
+/// The PY32F032's: PY32F032 Reference Manual (Chinese) V0.3 section 8.7.2. The
+/// HSI's trim is HSI_TC_TRIMCR, for the temperature, and HSI_ABS_TRIMCR.
+const F032_ICSCR_FIELDS: Icscr = Icscr {
+    hsi_trim: 0xFFFF,
+    hsi_steps: 0x0FFF,
+    hsi_fs: 0b111 << 16,
+    lsi_trim: 0x1FF << 19,
+    lsi_startup: 0,
+};
 
 // RCC_CFGR, section 8.6.3.
 const SW: u32 = 0b111;
@@ -217,7 +275,10 @@ const HPRE: u32 = 0b1111 << 8;
 const PPRE: u32 = 0b111 << 12;
 /// Bit 27 is the PY32F040's alone.
 const MCOSEL: u32 = 0b1111 << 24;
-const MCOPRE: u32 = 0b111 << 28;
+/// Bit 31 is the PY32F032's alone.
+const MCOPRE: u32 = 0b1111 << 28;
+/// The highest bit of MCOPRE.
+const MCOPRE_3: u32 = 1 << 31;
 const MCO: u32 = MCOPRE | MCOSEL;
 /// The highest bit of MCOSEL.
 const MCOSEL_3: u32 = 1 << 27;
@@ -238,6 +299,13 @@ const PLLSRC: u32 = 1;
 /// for the HSI and 11 for the HSE, and PLLMUL 00 for x2 and 01 for x3.
 const F040_PLLSRC: u32 = 0b11;
 const PLLMUL: u32 = 0b11 << 2;
+/// The PY32F032's: PY32F032 Reference Manual (Chinese) V0.3 section 8.7.4. n is
+/// for x(n + 2), up to x18.
+const F032_PLLMUL: u32 = 0b1_1111 << 2;
+/// RCC_CR's PLLDIV, section 8.7.1 of the same: SYSCLK is half the PLL.
+const PLLDIV: u32 = 1 << 26;
+/// The PLL's output on the PY32F032: PY32F032 Datasheet V0.11 table 5-20.
+const F032_PLL_HZ: RangeInclusive<u64> = 48_000_000..=144_000_000;
 
 // RCC_ECSCR, section 8.6.5.
 const HSE_FREQ: u32 = 0b11 << 2;
@@ -247,6 +315,11 @@ const LSE_STARTUP: u32 = 0b11 << 20;
 /// PY32F040 Reference Manual V0.2 section 8.5.5.
 const HSE_DRV: u32 = 0b11;
 const HSE_STARTUP: u32 = 0b11 << 3;
+/// PY32F032 Reference Manual (Chinese) V0.3 section 8.7.5: the same choice as
+/// HSE_STARTUP, and the switch of a filter against glitches, which the model
+/// has none of.
+const HSE_RDYSEL: u32 = 0b11 << 2;
+const HSE_FILT_ENB: u32 = 1 << 4;
 /// RCC_ECSCR after reset.
 // TODO: measure on hardware. Section 8.6.5 gives this, the weak drive, but its
 // table of bits gives LSE_DRIVER "0x10", and Puya's SVD the register 0.
@@ -275,11 +348,17 @@ const TIMDIV_EN: u32 = 1 << 10;
 const SLEEP_ENABLES: u32 = 0b11 << 8;
 
 // RCC_CCIPR, section 8.6.17.
+/// The PY32F032's ADCSEL, TIM17SEL, TIM1SEL and LPUART1SEL: PY32F032 Reference
+/// Manual (Chinese) V0.3 section 8.7.17.
+const F032_CLOCKS: u32 = 0b11 << 30 | 0b11 << 22 | 0b11 << 11;
 /// The LPTIM's clock.
 pub(crate) const LPTIMSEL: u32 = 0b11 << 18;
 /// LPTIMSEL for the LSI and for the LSE. 0 is PCLK.
 pub(crate) const LPTIM_LSI: u32 = 0b01 << 18;
 pub(crate) const LPTIM_LSE: u32 = 0b11 << 18;
+/// How far below [`LPTIMSEL`] the PY32F032 has LPTIM1SEL: PY32F032 Reference
+/// Manual (Chinese) V0.3 section 8.7.17.
+const F032_LPTIMSEL_SHIFT: u32 = 2;
 /// COMP1SEL and COMP2SEL, and the PY32F07x's COMP3SEL (PY32F07X Reference
 /// Manual V0.2 section 8.5.17): the comparators' clocks are the LSC and not
 /// PCLK.
@@ -313,6 +392,12 @@ const FLASHRST: u32 = 1 << 8;
 const BDRST: u32 = 1 << 16;
 const LSCOEN: u32 = 1 << 24;
 const LSCOSEL: u32 = 1 << 25;
+/// The clock of the PY32F032's IWDG is the LSE: PY32F032 Reference Manual
+/// (Chinese) V0.3 section 8.7.18.
+const IWDGSEL: u32 = 1 << 30;
+/// The PY32F032's divider of the HSE for the RTC, by 128 at 01: the same.
+const RTC_HSEDIV: u32 = 0b11 << 10;
+const RTC_HSEDIV_128: u32 = 0b01 << 10;
 const BDCR_BITS: u32 =
     LSEON | LSERDY | LSEBYP | LSECSSON | LSECSSD | RTCSEL | RTCEN | BDRST | LSCOEN | LSCOSEL;
 
@@ -334,6 +419,12 @@ const RESET_FLAGS: u32 = 0b11_1111 << 25;
 /// PY32F002B-C's alone: PY32F002B-C Reference Manual V1.0 section 8.6.2. See
 /// `Traits::hsi_index` for the values that a chip does not have.
 pub const HSI: [u64; 6] = [4_000_000, 8_000_000, 16_000_000, 22_120_000, 24_000_000, 48_000_000];
+
+/// The PY32F032's, and the HSI_FS of each: PY32F032 Reference Manual (Chinese)
+/// V0.3 section 8.7.2.
+pub const F032_HSI: [u64; 6] =
+    [8_000_000, 24_000_000, 32_000_000, 48_000_000, 64_000_000, 72_000_000];
+const F032_HSI_FS: [u32; 6] = [0b000, 0b010, 0b011, 0b100, 0b110, 0b111];
 
 /// The factory configuration that RCC uses: the trim of the HSI for each of
 /// its frequencies, with the HSI_FS that selects it. Section 4.5, table 4-4.
@@ -422,6 +513,21 @@ pub const F031_FACTORY: [(u32, u32); 6] = [
     (0x1FFF_0FB0, 0x100),
 ];
 
+/// The factory configuration that RCC uses on the PY32F032.
+///
+/// It is the trims of the HSI at 8, 24, 32, 48, 64 and 72 MHz, with their
+/// HSI_FS, and that of the LSI at 32.768 kHz: PY32F032 Reference Manual
+/// (Chinese) V0.3 section 8.7.2. These have the reset values of the trims too.
+pub const F032_FACTORY: [(u32, u32); 7] = [
+    (0x1FFF_1100, 0x8200),
+    (0x1FFF_110C, 0b010 << 16 | 0x8200),
+    (0x1FFF_1108, 0b011 << 16 | 0x8200),
+    (0x1FFF_1110, 0b100 << 16 | 0x8200),
+    (0x1FFF_1114, 0b110 << 16 | 0x8200),
+    (0x1FFF_1118, 0b111 << 16 | 0x8200),
+    (0x1FFF_109C, 0x100),
+];
+
 /// How far HSI_TRIM may be from the factory's trim, in thousandths of the HSI's
 /// frequency: as far as the HSI drifts over temperature (Datasheet V1.8 table
 /// 5-15 and PY32F040 Datasheet V1.1 table 5-16), which is what trimming is for.
@@ -476,6 +582,23 @@ pub const F040_REGISTERS: &[ModelledRegister] = &{
     registers
 };
 
+/// The registers of RCC on the PY32F032.
+pub const F032_REGISTERS: &[ModelledRegister] = &{
+    let mut registers = [REGISTERS[0]; REGISTERS.len()];
+    let mut index = 0;
+    while index < registers.len() {
+        registers[index] = REGISTERS[index];
+        match registers[index].offset {
+            ECSCR => registers[index].reset = Some(0),
+            // PY32F032 Reference Manual (Chinese) V0.3 section 8.7.2.
+            ICSCR => registers[index].reset = Some(0x0800_8200),
+            _ => {}
+        }
+        index += 1;
+    }
+    registers
+};
+
 /// What the PLL runs from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PllSource {
@@ -496,6 +619,12 @@ struct Traits {
     /// Of those, the chip has the PY32F030's PLLSRC and no ADC_DIV. It has
     /// TIMCLKCTRL, and always gives the LCD controller its LSC.
     f031: bool,
+    /// The chip has the PY32F032's fields too: PLLDIV, a PLLMUL of five bits,
+    /// the fourth bit of MCOPRE, HSE_RDYSEL and LPTIM1SEL, and drives that are
+    /// valid at 00.
+    f032: bool,
+    /// The fields of RCC_ICSCR.
+    icscr: Icscr,
     /// The bits of RCC_ECSCR, and its reset value.
     ecscr: (u32, u32),
     /// How much a step of HSI_TRIM changes the HSI, in thousandths.
@@ -512,7 +641,9 @@ struct Traits {
     hse_bypass: RangeInclusive<u64>,
     /// The HSE is a clock on a pin that HSEEN, in HSEBYP's place, switches on.
     hse_is_external: bool,
-    /// The factory's word with the trim of the HSI for each of [`HSI`], and
+    /// The frequencies of the HSI, and the HSI_FS that selects each.
+    hsi: ([u64; 6], [u32; 6]),
+    /// The factory's word with the trim of the HSI for each of those, and
     /// which of them the chip starts at.
     hsi_words: [Option<u32>; 6],
     hsi_at_reset: usize,
@@ -520,8 +651,8 @@ struct Traits {
     hsi_has_4_mhz_above: bool,
     /// The factory's word with LSI_TRIM's value at power-on.
     lsi_word: Option<u32>,
-    /// The typical start-up time of an LSE crystal by LSE_DRIVER, from 01 on.
-    lse_start_up: [fn(u64) -> Time; 3],
+    /// The typical start-up time of an LSE crystal by LSE_DRIVER.
+    lse_start_up: [fn(u64) -> Time; 4],
     /// What goes on with the LSI as the LSE fails.
     lse_failure: LseFailure,
     /// PWR_CR1's DBP has to be set for a write to RCC_BDCR.
@@ -537,6 +668,8 @@ struct Traits {
     resets_flash: bool,
     /// RCC_APBENR1 has TIMDIV_EN.
     divides_timers: bool,
+    /// Stop mode may start with the LSI or the LSE as the system clock.
+    stops_on_low_speed: bool,
     /// Stop mode needs the HSI as the system clock, and the PLL off.
     stops_on_hsi: bool,
     stops_without_pll: bool,
@@ -559,6 +692,8 @@ const F030: Traits = Traits {
     pll: true,
     f040: false,
     f031: false,
+    f032: false,
+    icscr: ICSCR_FIELDS,
     ecscr: (HSE_FREQ | LSE_DRIVER, ECSCR_RESET),
     trim_step: 1,
     keeps_icscr: true,
@@ -570,6 +705,7 @@ const F030: Traits = Traits {
     // Datasheet V1.8 table 5-11.
     hse_bypass: 0..=32_000_000,
     hse_is_external: false,
+    hsi: (HSI, [0, 1, 2, 3, 4, 5]),
     hsi_words: [
         Some(FACTORY[0].0),
         Some(FACTORY[1].0),
@@ -582,7 +718,7 @@ const F030: Traits = Traits {
     hsi_has_4_mhz_above: true,
     lsi_word: Some(LSI_FACTORY.0),
     // Datasheet V1.8 table 5-14, which gives one for any drive.
-    lse_start_up: [|_| Time::from_secs(3); 3],
+    lse_start_up: [|_| Time::from_secs(3); 4],
     lse_failure: LseFailure::Nothing,
     bdcr_needs_dbp: true,
     compsel_shift: 0,
@@ -590,6 +726,7 @@ const F030: Traits = Traits {
     settles_after_reset: true,
     resets_flash: false,
     divides_timers: false,
+    stops_on_low_speed: false,
     stops_on_hsi: false,
     stops_without_pll: true,
     disputed: &[],
@@ -674,7 +811,12 @@ const F002B: Traits = Traits {
     hsi_has_4_mhz_above: false,
     lsi_word: Some(F002B_FACTORY[1].0),
     // The same, table 5-13.
-    lse_start_up: [|_| Time::from_ms(280), |_| Time::from_ms(420), |_| Time::from_ms(300)],
+    lse_start_up: [
+        |_| Time::from_ms(280),
+        |_| Time::from_ms(280),
+        |_| Time::from_ms(420),
+        |_| Time::from_ms(300),
+    ],
     // PY32F002B Reference Manual V1.0 section 8.3.
     lse_failure: LseFailure::SysClk,
     bdcr_needs_dbp: false,
@@ -772,6 +914,7 @@ const F031: Traits = Traits {
     // PY32F031 Datasheet V1.1 table 5-16.
     lse_start_up: [
         |_| Time::from_us(218_300),
+        |_| Time::from_us(218_300),
         |_| Time::from_us(234_200),
         |_| Time::from_us(184_700),
     ],
@@ -779,6 +922,55 @@ const F031: Traits = Traits {
     stops_without_pll: true,
     ..F040
 };
+
+/// The PY32F032: PY32F032 Reference Manual (Chinese) V0.3 sections 8.7.1 to
+/// 8.7.19.
+const F032: Traits = Traits {
+    f032: true,
+    icscr: F032_ICSCR_FIELDS,
+    ecscr: (LSE_STARTUP | LSE_DRIVER | HSE_FILT_ENB | HSE_RDYSEL | HSE_DRV, 0),
+    // Section 8.7.2: "reset by POR/BOR".
+    keeps_icscr: true,
+    reserved: &[(BDCR, LSCOEN)],
+    hse_start_up: f032_hse_start_up,
+    hsi: (F032_HSI, F032_HSI_FS),
+    hsi_words: [
+        Some(F032_FACTORY[0].0),
+        Some(F032_FACTORY[1].0),
+        Some(F032_FACTORY[2].0),
+        Some(F032_FACTORY[3].0),
+        Some(F032_FACTORY[4].0),
+        Some(F032_FACTORY[5].0),
+    ],
+    hsi_at_reset: 0,
+    hsi_has_4_mhz_above: false,
+    lsi_word: Some(F032_FACTORY[6].0),
+    // PY32F032 Datasheet V0.11 table 5-17.
+    lse_start_up: [
+        |_| Time::from_ms(600),
+        |_| Time::from_ms(500),
+        |_| Time::from_ms(700),
+        |_| Time::from_ms(500),
+    ],
+    settles_after_reset: false,
+    stops_on_low_speed: true,
+    stops_on_hsi: false,
+    stops_without_pll: false,
+    ..F031
+};
+
+/// tSU(HSE), typical, on the PY32F032: PY32F032 Datasheet V0.11 table 5-16, for
+/// crystals of 4, 8, 16, 24 and 32 MHz, each with one drive. The frequencies
+/// between them are on a line, as for the PY32F030.
+fn f032_hse_start_up(hz: u64) -> Time {
+    const POINTS: [(u64, u64); 5] = [(4, 1_800), (8, 1_900), (16, 400), (24, 550), (32, 450)];
+    let hz = hz.clamp(4_000_000, 32_000_000);
+    let above = |&&(mhz, _): &&(u64, u64)| hz <= mhz * 1_000_000;
+    let next = POINTS[1..].iter().position(|point| above(&point)).expect("it is within") + 1;
+    let ((low, from), (high, to)) = (POINTS[next - 1], POINTS[next]);
+    let (low, high) = (low * 1_000_000, high * 1_000_000);
+    Time::from_us((from * (high - hz) + to * (hz - low)) / (high - low))
+}
 
 /// tSU(HSE), typical, on the PY32F031: PY32F031 Datasheet V1.1 table 5-15, for
 /// crystals of 8, 16, 24 and 32 MHz, each with one drive.
@@ -797,9 +989,10 @@ impl Traits {
     /// The index in [`HSI`] of the frequency that HSI_FS in RCC_ICSCR selects,
     /// if this chip has it.
     fn hsi_index(&self, icscr: u32) -> Option<usize> {
-        let index = ((icscr & HSI_FS) >> 13) as usize;
-        let index = if self.hsi_has_4_mhz_above && index > 4 { 0 } else { index };
-        self.hsi_words.get(index)?.map(|_| index)
+        let hsi_fs = (icscr & self.icscr.hsi_fs) >> self.icscr.hsi_fs.trailing_zeros();
+        let hsi_fs = if self.hsi_has_4_mhz_above && hsi_fs > 4 { 0 } else { hsi_fs };
+        let index = self.hsi.1.iter().position(|&value| value == hsi_fs)?;
+        self.hsi_words[index].map(|_| index)
     }
 
     /// Refuse a write that changes the register at `offset` from `old` to
@@ -825,6 +1018,11 @@ impl Traits {
         }
         if !self.f040
             && (offset == CR && new & ADC_DIV != 0 || offset == CFGR && new & MCOSEL_3 != 0)
+        {
+            return refused(RESERVED);
+        }
+        if !self.f032
+            && (offset == CR && new & PLLDIV != 0 || offset == CFGR && new & MCOPRE_3 != 0)
         {
             return refused(RESERVED);
         }
@@ -1023,6 +1221,18 @@ pub fn f031_add(description: &PeripheralDescription, chip: &Description, cx: &mu
     add_with(F031, description, chip, cx);
 }
 
+/// Add the PY32F032's RCC.
+///
+/// PY32F032 Reference Manual (Chinese) V0.3 section 8.7.2: version A has the
+/// HSI at 8 MHz alone. The parts of version B end in "-B".
+pub fn f032_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let mut traits = F032;
+    if !chip.name.ends_with("-B") {
+        traits.hsi_words[1..].fill(None);
+    }
+    add_with(traits, description, chip, cx);
+}
+
 /// Add the PY32F002B's RCC.
 pub fn f002b_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(F002B, description, chip, cx);
@@ -1095,6 +1305,8 @@ fn peripheral_resets(traits: &Traits, chip: &Description) -> PeripheralResets {
 fn pll_min(traits: &Traits, chip: &Description) -> [u64; 2] {
     match chip.name.as_str() {
         name if name.starts_with("PY32F07") => [16_000_000; 2],
+        // PY32F032 Datasheet V0.11 table 5-20 has one range for any factor.
+        _ if traits.f032 => [8_000_000; 2],
         _ if traits.f031 => [16_000_000, 22_000_000],
         _ if traits.f040 => [16_000_000, 22_120_000],
         name if name.ends_with('7') || name.ends_with("-E") => [24_000_000; 2],
@@ -1116,8 +1328,9 @@ impl Rcc {
             let word = cx.factory.iter().find(|&&(at, _)| at == address);
             word.map(|&(_, word)| word)
         };
-        let trims = traits.hsi_words.map(|address| Some(word(address?)? & HSI_TRIM));
-        let lsi_trim = traits.lsi_word.and_then(word).map_or(LSI_TRIM_RESET, |trim| trim << 16);
+        let trims = traits.hsi_words.map(|address| Some(word(address?)? & traits.icscr.hsi_trim));
+        let lsi_trim = traits.icscr.lsi_trim_of(traits.lsi_word.and_then(word));
+        let lptim = if traits.f032 { "LPTIM1" } else { "LPTIM" };
         // AN1065 V1.6 sections 16 and 7.
         let is_e = chip.name.ends_with("-E");
         let lse_needs_hse = traits.an1065 && !is_e;
@@ -1160,7 +1373,7 @@ impl Rcc {
             lse_bypass: None,
             lsi_hz: cx.shared.lsi.hz(),
             trims,
-            lsi_trim: lsi_trim & LSI_TRIM,
+            lsi_trim,
             pll_min,
             lse_needs_hse,
             hsidiv_fails,
@@ -1171,7 +1384,7 @@ impl Rcc {
             flagged: [None; 6],
             flag_wait: None,
             ccipr: 0,
-            lptim: cx.gate("LPTIM"),
+            lptim: cx.gate(lptim),
             comparators: ["COMP1", "COMP2", "COMP3"].map(|name| cx.gate(name)),
             compsels: compsels(chip),
             can: chip.peripheral("CAN").map(|can| cx.gate(&can.name)),
@@ -1199,7 +1412,8 @@ impl Rcc {
     fn icscr_reset(&self) -> u32 {
         let index = self.traits.hsi_at_reset;
         let trim = self.trims[index].expect("every chip has a trim for the HSI it starts at");
-        self.lsi_trim | (index as u32) << 13 | trim
+        let hsi_fs = self.traits.hsi.1[index] << self.traits.icscr.hsi_fs.trailing_zeros();
+        self.lsi_trim | hsi_fs | trim
     }
 
     /// Whether the LPTIM is enabled, with its clock selected as `clock`.
@@ -1237,20 +1451,25 @@ impl Rcc {
                 "a frequency of the HSI that this chip does not have (RCC_ICSCR HSI_FS)",
             );
         };
-        let steps = i64::from(icscr & HSI_TRIM) - i64::from(trim);
+        let fields = &self.traits.icscr;
+        if (icscr ^ trim) & fields.hsi_trim & !fields.hsi_steps != 0 {
+            return refused("a trim of the HSI's temperature coefficient but the factory's");
+        }
+        let steps = i64::from(icscr & fields.hsi_steps) - i64::from(trim & fields.hsi_steps);
         let change = steps * self.traits.trim_step;
         if change.abs() > MAX_TRIM {
             return refused("an HSI_TRIM more than 4 % from the factory's for HSI_FS (RCC_ICSCR)");
         }
+        let hz = self.traits.hsi.0[index];
         let trimmed =
-            |change| self.hsi.rate.derived(HSI[index] / 1000 * 1000_u64.strict_add_signed(change));
+            |change| self.hsi.rate.derived(hz / 1000 * 1000_u64.strict_add_signed(change));
         let rate = trimmed(change);
         let Some(calibration) = &self.calibration else { return Ok(rate) };
         Ok(Rate { hz: trimmed(change + calibration.change()).hz, ..rate })
     }
 
-    /// The index in [`HSI`] of the HSI's frequency with the clocks as `tree`,
-    /// if it is on.
+    /// The index in the traits' `hsi` of its frequency with the clocks as
+    /// `tree`, if it is on.
     fn running_hsi(&self, tree: Tree) -> Option<usize> {
         self.traits.hsi_index(tree.icscr).filter(|_| tree.cr & HSION != 0)
     }
@@ -1280,7 +1499,8 @@ impl Rcc {
 
     /// What the PLL multiplies its input by.
     fn pll_factor(&self) -> u64 {
-        if self.traits.f040 && self.pllcfgr & PLLMUL != 0 { 3 } else { 2 }
+        let pllmul = if self.traits.f032 { F032_PLLMUL } else { PLLMUL };
+        if self.traits.f040 { u64::from((self.pllcfgr & pllmul) >> 2) + 2 } else { 2 }
     }
 
     /// The rate of the PLL's input.
@@ -1308,6 +1528,9 @@ impl Rcc {
         if !(least..=24_000_000).contains(&input) {
             return refused("a PLL input that the part does not take by its datasheet");
         }
+        if self.traits.f032 && !F032_PLL_HZ.contains(&(input * self.pll_factor())) {
+            return refused("a PLL output outside the 48 to 144 MHz of the datasheet");
+        }
         if self.traits.an1065 && input != 24_000_000 {
             cx.report(Finding::erratum(cx.time(), "a PLL input other than 24 MHz"));
         }
@@ -1320,7 +1543,8 @@ impl Rcc {
             HSE => (self.hse_hz().into(), 1),
             PLL => {
                 let input = self.pll_input(tree.icscr)?;
-                (input.derived(self.pll_factor() * input.nominal_hz), 1)
+                let divider = if tree.cr & PLLDIV != 0 { 2 } else { 1 };
+                (input.derived(self.pll_factor() * input.nominal_hz), divider)
             }
             LSI => (self.lsi_hz.into(), 1),
             LSE => (self.lse_hz().into(), 1),
@@ -1408,7 +1632,12 @@ impl Rcc {
             CICR => 0,
             CCIPR => {
                 let compsels = self.ccipr & self.compsels;
-                self.ccipr & !self.compsels | compsels << self.traits.compsel_shift
+                let value = self.ccipr & !self.compsels | compsels << self.traits.compsel_shift;
+                if self.traits.f032 {
+                    value & !LPTIMSEL | (value & LPTIMSEL) >> F032_LPTIMSEL_SHIFT
+                } else {
+                    value
+                }
             }
             BDCR => self.bdcr | self.ready(LSERDYF, LSERDY, cx),
             CSR => self.csr | self.ready(LSIRDYF, LSIRDY, cx),
@@ -1527,7 +1756,7 @@ impl Rcc {
 
     /// Go into Stop mode: on HSISYS, with the HSE and the PLL off.
     fn stop(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if matches!(self.tree.sws, LSI | LSE) {
+        if !self.traits.stops_on_low_speed && matches!(self.tree.sws, LSI | LSE) {
             return refused("Stop mode with the LSI or the LSE as the system clock");
         }
         if self.tree.cfgr & MCOSEL != 0 {
@@ -1546,7 +1775,7 @@ impl Rcc {
             let by = "Stop mode with the PLL or the HSE as the system clock (RCC_CFGR SWS)";
             cx.report(Finding::erratum(cx.time(), by));
         }
-        let cr = HSION | self.tree.cr & (ADC_DIV | CSSON);
+        let cr = HSION | self.tree.cr & (ADC_DIV | CSSON | PLLDIV);
         self.switch(Tree { cr, sws: HSISYS, ..self.tree }, cx)?;
         self.sw = HSISYS;
         if let Some(hse) = &mut self.hse {
@@ -1571,7 +1800,10 @@ impl Rcc {
 
     /// Take a new RCC_CR, section 8.6.1.
     fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & !(CR_BITS | ADC_DIV) != 0 {
+        if self.traits.f032 && value & HSIKERON != 0 {
+            return refused("the HSI kept on in Stop mode (RCC_CR HSIKERON)");
+        }
+        if value & !(CR_BITS | ADC_DIV | PLLDIV) != 0 {
             return refused(RESERVED);
         }
         let (old, sws) = (self.tree.cr, self.tree.sws);
@@ -1583,7 +1815,7 @@ impl Rcc {
         if !external && old & HSEON != 0 && (value ^ old) & HSEBYP != 0 {
             return refused("a change of RCC_CR's HSEBYP while HSEON is set");
         }
-        let mut cr = value & (HSION | HSIDIV | HSEON | HSEBYP | ADC_DIV | PLLON);
+        let mut cr = value & (HSION | HSIDIV | HSEON | HSEBYP | ADC_DIV | PLLDIV | PLLON);
         // "This bit can only be set and cleared by reset."
         cr |= (value | old) & CSSON;
         // HSION stays set while the HSI is used "directly or indirectly as
@@ -1660,6 +1892,12 @@ impl Rcc {
         }
     }
 
+    /// RCC_ECSCR's HSE_STARTUP, which is HSE_RDYSEL on the PY32F032.
+    fn hse_startup(&self) -> u32 {
+        let field = if self.traits.f032 { HSE_RDYSEL } else { HSE_STARTUP };
+        (self.ecscr & field) >> field.trailing_zeros()
+    }
+
     /// The HSE, off, with its crystal, which has to be in the range that
     /// RCC_ECSCR's HSE_FREQ is set for (section 8.6.5), or with the clock on
     /// OSC_IN if it is bypassed.
@@ -1676,7 +1914,7 @@ impl Rcc {
         let external = self.traits.hse_is_external;
         let hz = match (self.ecscr & HSE_FREQ) >> 2 {
             _ if self.traits.f040 => {
-                if self.ecscr & HSE_DRV == 0 {
+                if !self.traits.f032 && self.ecscr & HSE_DRV == 0 {
                     return refused("the HSE with RCC_ECSCR's HSE_DRV at 00, which is reserved");
                 }
                 4_000_000..=32_000_000
@@ -1698,7 +1936,7 @@ impl Rcc {
             }
             let hz = &self.traits.hse_bypass;
             // PY32F040 Reference Manual V0.2 section 8.5.5.
-            let pulses = match (self.ecscr & HSE_STARTUP) >> 3 {
+            let pulses = match self.hse_startup() {
                 0b00 if self.traits.f040 => 2048,
                 0b01 if self.traits.f040 => 1024,
                 0b10 if self.traits.f040 => 4096,
@@ -1715,8 +1953,10 @@ impl Rcc {
         if pins.is_some_and(|pins| !pins.are_analog(&shared.inputs)) {
             return refused("the HSE with one of its pins not in analog mode (RCC_CR HSEON)");
         }
-        if self.traits.f040 && self.ecscr & HSE_STARTUP != 0 {
-            return refused("a crystal on the HSE with RCC_ECSCR's HSE_STARTUP not at 00");
+        if self.traits.f040 && self.hse_startup() != 0 {
+            return refused(
+                "a crystal on the HSE with RCC_ECSCR's HSE_STARTUP or HSE_RDYSEL not at 00",
+            );
         }
         let accepts = Accepts {
             hz,
@@ -1767,7 +2007,7 @@ impl Rcc {
         }
         let now = cx.clock.time_of_edge(cx.cycle);
         let driver = (self.ecscr & LSE_DRIVER) >> LSE_DRIVER.trailing_zeros();
-        let start_up = self.traits.lse_start_up[driver as usize - 1];
+        let start_up = self.traits.lse_start_up[driver as usize];
         let (lse, findings) = Accepts { start_up, ..crystal::LSE }.find(pins, cx.nets, now)?;
         findings.into_iter().for_each(|finding| cx.report(finding));
         Ok((lse, None))
@@ -1775,14 +2015,15 @@ impl Rcc {
 
     /// Take a new RCC_ICSCR, section 8.6.2.
     fn icscr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & !(HSI_TRIM | HSI_FS | LSI_TRIM | LSI_STARTUP) != 0 {
+        let Icscr { hsi_trim, hsi_fs, lsi_trim, lsi_startup, .. } = self.traits.icscr;
+        if value & !(hsi_trim | hsi_fs | lsi_trim | lsi_startup) != 0 {
             return refused(RESERVED);
         }
         let changed = value ^ self.tree.icscr;
-        if changed & (LSI_TRIM | LSI_STARTUP) != 0 {
+        if changed & (lsi_trim | lsi_startup) != 0 {
             return refused("a change of the LSI's trim or start-up time (RCC_ICSCR)");
         }
-        if changed & HSI_FS != 0 && self.pll_on(PllSource::Hsi, self.tree.cr) {
+        if changed & hsi_fs != 0 && self.pll_on(PllSource::Hsi, self.tree.cr) {
             return refused("a change of HSI_FS while the PLL runs from the HSI (RCC_ICSCR)");
         }
         // Refused even while the HSI is not the system clock.
@@ -1799,6 +2040,10 @@ impl Rcc {
         // otherwise the clock will hang". AN1038 V1.6 has the same of the
         // PY32F031.
         let hpre = |cfgr: u32| (cfgr & HPRE) >> 8;
+        // PY32F032 Reference Manual (Chinese) V0.3 section 8.7.3.
+        if self.traits.f032 && ((1..8).contains(&hpre(value)) || (1..8).contains(&(value >> 28))) {
+            return refused("a reserved value of RCC_CFGR's HPRE or MCOPRE");
+        }
         if self.traits.f040 && hpre(self.tree.cfgr) == 8 && (1..8).contains(&hpre(value)) {
             return refused("a change of RCC_CFGR's HPRE from 8 to 1 to 7, which hangs the clock");
         }
@@ -1830,7 +2075,12 @@ impl Rcc {
         if (value ^ self.ecscr) & 0x1F != 0 && self.tree.cr & HSEON != 0 {
             return refused("a change of the HSE's setup in RCC_ECSCR while HSEON is set");
         }
-        if value & LSE_DRIVER == 0 && self.bdcr & LSEON != 0 {
+        if self.traits.f032 && value ^ self.ecscr != 0 && self.bdcr & LSEON != 0 {
+            let changed = (value ^ self.ecscr) & LSE_DRIVER;
+            if changed != 0 {
+                return refused("a change of RCC_ECSCR's LSE_DRIVER while LSEON is set");
+            }
+        } else if !self.traits.f032 && value & LSE_DRIVER == 0 && self.bdcr & LSEON != 0 {
             return refused(
                 "RCC_ECSCR's LSE_DRIVER at 00, which is off or reserved, while LSEON is set",
             );
@@ -1839,15 +2089,30 @@ impl Rcc {
         Ok(())
     }
 
+    /// Refuse the reserved bits of RCC_BDCR, and what the model does not have.
+    /// Returns the bits of RTC_HSEDIV_SEL, if there are any.
+    fn bdcr_check(&self, value: u32) -> Result<u32, PeripheralFault> {
+        let hsediv = if self.traits.f032 { RTC_HSEDIV } else { 0 };
+        if self.traits.f032 && value & IWDGSEL != 0 {
+            return refused("the LSE as the clock of the IWDG (RCC_BDCR IWDGSEL)");
+        }
+        if self.traits.f032 && value & RTCSEL == RTCSEL_HSE && value & RTC_HSEDIV != RTC_HSEDIV_128
+        {
+            return refused("the HSE divided by 8 or 32 for the RTC (RCC_BDCR RTC_HSEDIV_SEL)");
+        }
+        if value & !(BDCR_BITS | hsediv) != 0 {
+            return refused(RESERVED);
+        }
+        Ok(hsediv)
+    }
+
     /// Take a new RCC_BDCR, section 8.6.18, which ignores writes unless
     /// PWR_CR1's DBP is set, if there is one.
     fn bdcr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.traits.bdcr_needs_dbp && !cx.shared::<Shared>().dbp {
             return Ok(());
         }
-        if value & !BDCR_BITS != 0 {
-            return refused(RESERVED);
-        }
+        let hsediv = self.bdcr_check(value)?;
         let value = self.lse_security(value, cx)?;
         if (value ^ self.bdcr) & LSEBYP != 0 && self.bdcr & LSEON != 0 {
             return refused("a change of RCC_BDCR's LSEBYP while LSEON is set");
@@ -1868,7 +2133,7 @@ impl Rcc {
             return refused("a reset of the RTC domain while the LSE runs (RCC_BDCR BDRST)");
         }
         // Section 8.6.18, RTCSEL: "BDRST soft reset to 00".
-        let value = if value & BDRST != 0 { value & !(RTCSEL | RTCEN) } else { value };
+        let value = if value & BDRST != 0 { value & !(RTCSEL | RTCEN | hsediv) } else { value };
         let changed = value ^ self.bdcr;
         if value & BDRST == 0 {
             self.rtc_clock_check(value, cx)?;
@@ -1886,7 +2151,7 @@ impl Rcc {
                      the LCD controller",
                 );
             }
-            if self.ecscr & LSE_DRIVER == 0 {
+            if !self.traits.f032 && self.ecscr & LSE_DRIVER == 0 {
                 return refused(
                     "the LSE with RCC_ECSCR's LSE_DRIVER at 00, which is off or reserved",
                 );
@@ -1912,6 +2177,11 @@ impl Rcc {
         }
         if changed & value & RTCEN != 0 {
             self.rtc_enabled_at = now;
+        }
+        if self.traits.f032 && changed & value & LSECSSON != 0 {
+            // PY32F032 Reference Manual (Chinese) V0.3 section 8.7.19.
+            self.csr |= LSION;
+            cx.shared_mut::<Shared>().lsi.request(Requester::Rcc, true, now);
         }
         self.bdcr = value & !LSERDY;
         let shared = cx.shared_mut::<Shared>();
@@ -2086,6 +2356,17 @@ impl Rcc {
         // TODO: check on hardware whether the manual's alone work.
         let copy = new >> shift & compsels;
         let new = if new & compsels == copy { new & !compsels | copy << shift } else { new };
+        let new = if self.traits.f032 {
+            if new & F032_CLOCKS != 0 {
+                return refused("the clock of LPUART1, TIM1, TIM17 or the ADC in RCC_CCIPR");
+            }
+            if new & LPTIMSEL != 0 || new & LPTIMSEL >> 2 == 0b10 << 16 {
+                return refused(RESERVED);
+            }
+            new & !(LPTIMSEL >> F032_LPTIMSEL_SHIFT) | (new << F032_LPTIMSEL_SHIFT) & LPTIMSEL
+        } else {
+            new
+        };
         let timers = if self.traits.f031 { TIMCLKCTRL } else { 0 };
         let others = LPTIMSEL | PVDSEL | timers | self.can.map_or(0, |_| CANSEL);
         if new & !(others | compsels << shift) != 0 {
@@ -2136,8 +2417,17 @@ impl Rcc {
             ICSCR => self.icscr_write(new, cx),
             CFGR => self.cfgr_write(new, cx),
             PLLCFGR if !self.traits.f040 && new & !PLLSRC != 0 => refused(RESERVED),
+            // PY32F032 Reference Manual (Chinese) V0.3 section 8.7.4.
+            PLLCFGR
+                if self.traits.f032
+                    && (new & !(F032_PLLMUL | PLLSRC) != 0
+                        || new & F032_PLLMUL > 0b1_0000 << 2) =>
+            {
+                refused("a reserved bit or value in RCC_PLLCFGR")
+            }
             PLLCFGR
                 if self.traits.f031
+                    && !self.traits.f032
                     && (new & !(PLLMUL | PLLSRC) != 0 || new & PLLMUL > 0b01 << 2)
                     || self.traits.f040
                         && !self.traits.f031
