@@ -11,13 +11,14 @@
 //! - It has interrupts of its own for the events and for the errors (RM0383
 //!   table 70).
 //! - It has I2C_OAR2 and 10-bit addresses, as the PY32F040's below.
-//! - With POS, a controller takes ACK for the first byte as ADDR is set, not as
-//!   it is cleared: to receive two bytes, software clears ACK in between
-//!   (section 18.3.3). Puya's manual has it do so after ADDR is cleared, which
-//!   works too.
+//! - With POS, a controller acknowledges the first byte whatever ACK is, and
+//!   takes ACK for the second at the end of the first. To receive two bytes,
+//!   software may clear ACK before the address, before it clears ADDR (section
+//!   18.3.3) or after, as Puya's manual has it. An STM32F411RET6 refused the
+//!   second byte alone in all three cases, and as late as 6.8 bits into the
+//!   first.
 //! - I2C_OAR1 is 0 after reset, though its bit 14 "should always be kept at 1
-//!   by software" (section 18.6.3). The model takes both, and the bit does
-//!   nothing.
+//!   by software" (section 18.6.3). The bit does nothing, as on that chip.
 //! - FREQ is 2 to 50 MHz (section 18.6.2), and 4 MHz at least in fast mode
 //!   (section 18.3.3).
 //! - I2C_FLTR has the noise filters (section 18.6.10). The analogue one can be
@@ -34,8 +35,7 @@
 //!   that comes to I2C_DR while SCL is low goes out late without a finding
 //!   (section 2.9.5).
 //! - Packet error checking and SMBus mode are not modelled, and a fault.
-// TODO: measure on an STM32F411 what the checks below ask for, and what bit 14
-// of I2C_OAR1 does.
+// TODO: measure on an STM32F411 what the checks below ask for.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the registers
 //! are [`Regs`], and the function drives the signals `<name>_SCL` and
@@ -399,9 +399,9 @@ pub struct Traits {
     /// It has SMBus mode, with the pin SMBA. What [`Traits::refused`] has of it
     /// stays a fault.
     pub smbus: bool,
-    /// With POS, a controller takes ACK for its first byte as ADDR is set, and
-    /// not as it is cleared.
-    pub early_ack: bool,
+    /// With POS, a controller acknowledges its first byte whatever ACK is, and
+    /// does not take ACK for it as ADDR is cleared.
+    pub acks_first: bool,
     /// I2C_OAR1 and I2C_TRISE after reset.
     pub oar1: u32,
     pub trise: u32,
@@ -431,7 +431,7 @@ const TRAITS: Traits = Traits {
     addresses: true,
     filter: true,
     smbus: false,
-    early_ack: true,
+    acks_first: true,
     oar1: 0,
     trise: 2,
     least_freq: Some((2, 4)),

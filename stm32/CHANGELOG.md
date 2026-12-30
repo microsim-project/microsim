@@ -127,6 +127,8 @@ What changes for users of `microsim-stm32`.
 - STM32F411: the USARTs behave as measured on a chip. RXNE rises at the end of
   the stop bit, with RTS and ORE a bit before it, and ONEBIT only keeps NE from
   being set. With OVER8, a start bit may have one high sample, which was a fault.
+- STM32F411: an I2C that receives with POS set acknowledges the first byte
+  whatever ACK is, as measured on a chip.
 - STM32G071: SPI2's SPIx_I2SCFGR and SPIx_I2SPR, which SPI2 lacks, read as 0
   and take a write of 0, as on the chip, so that ST's HAL can set up SPI2. A
   write of anything else is still a fault.

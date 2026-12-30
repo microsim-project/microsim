@@ -55,7 +55,7 @@ const F030: Traits = Traits {
     smbus: false,
     // "In order to NACK the 2nd byte, the ACK bit must be cleared after
     // clearing ADDR" (section 25.5.1, POS).
-    early_ack: false,
+    acks_first: false,
     oar1: 0,
     trise: 0,
     least_freq: None,

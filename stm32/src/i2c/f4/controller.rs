@@ -326,10 +326,8 @@ impl<'a, 'b> Controller<'a, 'b> {
             state.sr1 |= ADDR;
             state.sr2 |= if read { 0 } else { TRA };
         });
-        let ack = || self.bus.cx.regs(|regs| (regs.state.cr1 & ACK != 0, regs.traits.early_ack));
-        let (at_addr, early) = ack();
         self.bus.stretch(|state| state.sr1 & ADDR == 0).await?;
-        let first = if early { at_addr } else { ack().0 };
+        let first = self.bus.cx.regs(|regs| regs.traits.acks_first || regs.state.cr1 & ACK != 0);
         if read { self.bytes_receive(first).await } else { self.bytes_send().await }
     }
 

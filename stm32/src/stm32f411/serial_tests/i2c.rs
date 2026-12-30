@@ -248,6 +248,53 @@ fn each_i2c_works_an_eeprom_with_its_two_interrupts() {
     }
 }
 
+/// With POS, ACK is for the second byte, and is taken at the end of the first.
+/// The first is acknowledged whatever ACK is. Without POS, ACK is for the
+/// first.
+///
+/// Section 18.6.1, POS: "ACK bit controls the (N)ACK of the next byte which is
+/// received in the shift register". An STM32F411RET6 refuses the second byte
+/// with ACK cleared before the address, before ADDR is cleared or up to 6.8
+/// bits after, and acknowledges it with ACK cleared 9 bits after. Without POS
+/// it does the same with the first.
+#[test]
+fn with_pos_ack_is_taken_for_the_second_byte_at_the_end_of_the_first() {
+    /// When ACK is cleared: before the address, or cycles after ADDR is
+    /// cleared. A bit has 160.
+    #[derive(Clone, Copy, Debug)]
+    enum Cleared {
+        BeforeAddress,
+        After(u64),
+    }
+    use Cleared::*;
+    for (pos, taken) in [(0, 1), (POS, 2)] {
+        for (cleared, refused) in
+            [(BeforeAddress, true), (After(0), true), (After(1095), true), (After(1447), false)]
+        {
+            let mut bus = Bus::i2c1();
+            bus.eeprom();
+            bus.address(WRITE).addressed().send(0).send(0).until(BTF);
+            let ack = if matches!(cleared, BeforeAddress) { 0 } else { ACK };
+            bus.set(reg::CR1, PE | pos | ack).address(READ).until(ADDR).get(reg::SR2);
+            if let After(cycles) = cleared {
+                wait(&mut bus.mcu, cycles);
+                bus.set(reg::CR1, PE | pos);
+            }
+            // How many bytes come before the NACK, with I2C_DR read in time.
+            let mut bytes = 0;
+            for _ in 0..5 {
+                wait(&mut bus.mcu, 160 * 9);
+                while bus.get(reg::SR1) & RXNE != 0 {
+                    bus.get(reg::DR);
+                    bytes += 1;
+                }
+            }
+            assert_eq!(bytes, taken + u32::from(!refused), "POS {pos:#x}, {cleared:?}");
+            bus.no_findings();
+        }
+    }
+}
+
 /// SCL is low and high for I2C_CCR periods of PCLK1, whatever PCLK2 is.
 ///
 /// Section 18.6.8: "Thigh = CCR * TPCLK1, Tlow = CCR * TPCLK1".
