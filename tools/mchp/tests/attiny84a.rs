@@ -547,3 +547,34 @@ fn known_disagreement_a_read_of_usibr_leaves_usioif_set() {
     let why = compare(BUFFER_READ, &[]).unwrap_err();
     assert!(why.contains("step 6 disagrees"), "{why}");
 }
+
+/// DS40002269A section 4.5: with a small data space "the SPH Register will not
+/// be present", and section 5.5.2 has EEAR7 "always read zero" on the
+/// ATtiny24A. In the core SPH reads as 0 and EEAR7 as written. Microsim faults
+/// on SPH and has EEAR7 read as 0 (`avr/src/attiny24a_family/tests.rs`).
+///
+/// The core has EEAR8 read as 0 on the ATtiny44A and the bits of SP that its
+/// SRAM does not need, which Microsim keeps as written.
+#[test]
+fn known_disagreement_registers_that_the_smaller_chips_do_not_have() {
+    let chips = [
+        (Model::attiny24a as fn() -> _, 0x00DF, 0x00FF, 0x00FF),
+        (Model::attiny44a, 0x015F, 0x01FF, 0x00FF),
+        (Model::attiny84a, 0x025F, 0x03FF, 0x01FF),
+    ];
+    for (model, ram_end, sp, eear) in chips {
+        let mut model = model().unwrap();
+        // ldi r16, 0xFF; out SPH, r16; out SPL, r16; out EEARH, r16;
+        // out EEARL, r16; in r0, EEARL; in r1, EEARH; rjmp .
+        let words = [0xEF0Fu16, 0xBF0E, 0xBF0D, 0xBB0F, 0xBB0E, 0xB20E, 0xB21F, HALT];
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        model.flash_load(0, &bytes);
+        model.reset();
+        assert_eq!(model.sp(), ram_end);
+        while model.pc() < 7 {
+            model.step();
+        }
+        let r = [0, 1].map(|at| model.peek(Space::Data, at));
+        assert_eq!((model.sp(), u16::from_le_bytes(r)), (sp, eear));
+    }
+}

@@ -3,7 +3,7 @@
 //! with the crate, described in `chips/atmega48` from their datasheets, the
 //! ATmega32U4, described in `chips/atmega16u4`, the ATmega2560, described in
 //! `chips/atmega640`, and the ATmega16U2, described in `chips/atmega8u2`.
-//! The ATtiny84A is described in `chips/attiny24a`.
+//! The ATtiny24A, ATtiny44A and ATtiny84A are described in `chips/attiny24a`.
 //!
 //! Each ATmega has its ports, external interrupts, EEPROM, Timer/Counter0 and
 //! 1, USARTs, SPI, watchdog and self-programming of the flash modelled. The
@@ -14,9 +14,10 @@
 //! and JTAG pins too, the ATmega2560 Timer/Counter2, 3, 4 and 5, the TWI
 //! likewise, its ADC, analog comparator, external memory interface and JTAG
 //! pins, and the ATmega16U2 its analog comparator, PLL and USB controller.
-//! The ATtiny84A has its ports, external interrupts, EEPROM, Timer/Counter0 and
-//! 1, watchdog, ADC, analog comparator, USI and self-programming. Their other
-//! peripherals fault when the firmware touches them.
+//! The ATtiny24A, ATtiny44A and ATtiny84A have their ports, external
+//! interrupts, EEPROM, Timer/Counter0 and 1, watchdog, ADC, analog comparator,
+//! USI and self-programming. The chips' other peripherals fault when the
+//! firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
@@ -38,7 +39,9 @@ pub mod atmega32u4;
 mod atmega48;
 mod atmega640;
 mod atmega8u2;
-mod attiny24a;
+pub mod attiny24a;
+mod attiny24a_family;
+pub mod attiny44a;
 pub mod attiny84a;
 pub mod blueprint;
 pub mod chip;
@@ -96,7 +99,9 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = 
     atmega640::atmega2560,
     atmega16u4::atmega32u4,
     atmega8u2::atmega16u2,
-    attiny24a::attiny84a,
+    attiny24a_family::attiny24a,
+    attiny24a_family::attiny44a,
+    attiny24a_family::attiny84a,
 ];
 
 pub use cpu::{Cpu, Cycles};

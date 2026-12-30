@@ -17,7 +17,7 @@ pub const PART: &str = "ATtiny84A-PU";
 
 /// A part of the ATtiny84A, such as `"ATtiny84A-SSU"`.
 pub fn part(name: &str) -> Result<Device, Error> {
-    Device::new(&super::attiny24a::attiny84a()?, name)
+    Device::new(&super::attiny24a_family::attiny84a()?, name)
 }
 
 /// The ATtiny84A as [`PART`].

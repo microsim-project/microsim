@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 
 use microsim_asm::avr_asm;
 use microsim_avr::atmega328p::{Config, Standalone, device};
-use microsim_avr::{atmega2560, attiny84a};
+use microsim_avr::{Device, atmega2560, attiny24a, attiny44a, attiny84a};
 use microsim_loader::{EM_AVR, elf_parse};
 
 use crate::crystal;
@@ -266,11 +266,15 @@ fn atmega2560_board() -> Standalone {
     crystal::on_16_mhz(config, ["XTAL1", "XTAL2"])
 }
 
-/// An ATtiny84A on its internal 8 MHz oscillator, undivided. Like simavr, it
-/// runs its first instruction at power-on.
-fn attiny84a_board() -> Standalone {
-    let config = Config::new(attiny84a::device()).unprogram("CKDIV8").skip_start_up();
+/// An ATtiny on its internal 8 MHz oscillator, undivided. Like simavr, it runs
+/// its first instruction at power-on.
+fn attiny_board(device: &'static Device) -> Standalone {
+    let config = Config::new(device).unprogram("CKDIV8").skip_start_up();
     Standalone::new(config).unwrap()
+}
+
+fn attiny84a_board() -> Standalone {
+    attiny_board(attiny84a::device())
 }
 
 // ---- random instruction streams ----
@@ -357,6 +361,8 @@ struct Safe {
     data: std::ops::Range<u16>,
     /// Where the stack starts.
     stack: u16,
+    /// Whether SP has a high byte.
+    sph: bool,
 }
 
 impl Safe {
@@ -371,12 +377,23 @@ impl Safe {
             &io_forms(0x2A), // GPIOR1
             &io_forms(0x3F), // SREG
         ];
-        Safe { forms: forms.concat(), data: 0x0100..0x0900, stack: 0x0500 }
+        Safe { forms: forms.concat(), data: 0x0100..0x0900, stack: 0x0500, sph: true }
     }
 
-    /// On the ATtiny84A, where the data addresses decode as MOVW. The rest of
-    /// its SRAM would decode as MULS and as reserved opcodes.
+    /// On the ATtiny84A.
     fn attiny84a() -> Safe {
+        Safe { data: 0x0100..0x0200, stack: 0x0180, sph: true, ..Safe::attiny24a() }
+    }
+
+    /// On the ATtiny44A.
+    fn attiny44a() -> Safe {
+        Safe { data: 0x0100..0x0160, stack: 0x00C0, ..Safe::attiny84a() }
+    }
+
+    /// On the ATtiny24A, without LDS and STS: its SRAM's addresses decode as
+    /// reserved opcodes. So do those of the larger chips' SRAM below 0x0100.
+    /// From there they decode as MOVW, and from 0x0200 as MULS.
+    fn attiny24a() -> Safe {
         let forms = [
             SAFE_FORMS,
             &bit_forms(0x13), // GPIOR0
@@ -386,7 +403,7 @@ impl Safe {
             &io_forms(0x15),
             &io_forms(0x3F), // SREG
         ];
-        Safe { forms: forms.concat(), data: 0x0100..0x0200, stack: 0x0180 }
+        Safe { forms: forms.concat(), data: 0..0, stack: 0x00A0, sph: false }
     }
 }
 
@@ -400,13 +417,17 @@ fn random_program(safe: &Safe, seed: u64, instructions: usize) -> Vec<u16> {
     let mut rng = Rng(seed);
     // ldi r16, high; out SPH, r16; ldi r16, low; out SPL, r16
     let ldi_r16 = |value: u16| 0xE000 | ((value & 0xF0) << 4) | (value & 0x0F);
-    let mut words = vec![ldi_r16(safe.stack >> 8), 0xBF0E, ldi_r16(safe.stack & 0xFF), 0xBF0D];
+    let mut words = Vec::new();
+    if safe.sph {
+        words.extend([ldi_r16(safe.stack >> 8), 0xBF0E]);
+    }
+    words.extend([ldi_r16(safe.stack & 0xFF), 0xBF0D]);
     for _ in 0..instructions {
         let reg = (rng.below(32) as u16) << 4;
         match rng.below(40) {
             0 => words.push(0x920F | reg), // push
             1 => words.push(0x900F | reg), // pop
-            2 | 3 => {
+            2 | 3 if !safe.data.is_empty() => {
                 let base = if rng.below(2) == 0 { 0x9000 } else { 0x9200 }; // lds or sts
                 words.push(base | reg);
                 words.push(safe.data.start + rng.below(safe.data.len() as u32) as u16);
@@ -473,6 +494,22 @@ fn random_instruction_streams_run_as_on_simavr() {
 #[ignore = "needs the simavr tracer"]
 fn random_instruction_streams_run_on_the_attiny84a_as_on_simavr() {
     random_programs_compare("attiny84", attiny84a_board, &Safe::attiny84a(), 120, 3_500);
+}
+
+/// The programs fit the 2048 words of the ATtiny44A.
+#[test]
+#[ignore = "needs the simavr tracer"]
+fn random_instruction_streams_run_on_the_attiny44a_as_on_simavr() {
+    let board = || attiny_board(attiny44a::device());
+    random_programs_compare("attiny44", board, &Safe::attiny44a(), 240, 1_700);
+}
+
+/// The programs fit the 1024 words of the ATtiny24A.
+#[test]
+#[ignore = "needs the simavr tracer"]
+fn random_instruction_streams_run_on_the_attiny24a_as_on_simavr() {
+    let board = || attiny_board(attiny24a::device());
+    random_programs_compare("attiny24", board, &Safe::attiny24a(), 480, 850);
 }
 
 /// An ATmega328P on a 16 MHz crystal, undivided: the full swing crystal

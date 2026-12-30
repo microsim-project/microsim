@@ -108,7 +108,7 @@ fn pin(port: char, bit: u8) -> Pin {
 /// memories.
 #[test]
 fn every_part_of_the_attiny84a_is_built_from_its_description() {
-    let chip = crate::attiny24a::attiny84a().unwrap();
+    let chip = crate::attiny24a_family::attiny84a().unwrap();
     assert_eq!(chip.parts.len(), 7);
     for part in &chip.parts {
         let device = Device::new(&chip, &part.name).unwrap();

@@ -17,9 +17,15 @@ for opt in O1 Os; do
 done
 
 # A voltage sampled and sent over SPI, and registers behind a two-wire slave,
-# both with the USI of the ATtiny84A.
-avr-gcc -mmcu=attiny84a -Os -Wall -Wextra -o attiny84a-spi.elf attiny-spi.c
-avr-gcc -mmcu=attiny84a -Os -Wall -Wextra -o attiny84a-two-wire.elf attiny-two-wire.c
+# both with the USI of the ATtiny24A, 44A and 84A.
+#
+# avr-gcc does not find the start-up code of chips without SPH in the avr-libc of
+# nixpkgs, so this names its directory.
+tiny_stack="$(dirname "$(avr-gcc -mmcu=attiny84a -print-file-name=crtattiny84a.o)")/tiny-stack/"
+for chip in attiny24a attiny44a attiny84a; do
+    avr-gcc -mmcu="$chip" -B"$tiny_stack" -Os -Wall -Wextra -o "$chip-spi.elf" attiny-spi.c
+    avr-gcc -mmcu="$chip" -B"$tiny_stack" -Os -Wall -Wextra -o "$chip-two-wire.elf" attiny-two-wire.c
+done
 
 # Directed instruction test, assembled without the C runtime.
 avr-gcc -mmcu=atmega328p -nostartfiles -nostdlib -o instr.elf instr.S

@@ -391,7 +391,7 @@ impl MemoryMapped for Eeprom {
             // EEPROM, nor to change the EEAR Register".
             EEARL | EEARH if self.writing.is_some() => {}
             EEARL => {
-                self.eear = self.eear & 0xFF00 | u16::from(value);
+                self.eear = (self.eear & 0xFF00 | u16::from(value)) & self.eear_bits;
                 self.eear_written |= 0x00FF;
             }
             EEARH => {

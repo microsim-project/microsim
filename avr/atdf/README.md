@@ -1,9 +1,9 @@
 # ATDF files
 
 Microchip's descriptions of the ATmega328P, 168P, 32U4, 2560 and 16U2, copied
-unchanged from the Microchip ATmega_DFP pack, version 3.6.299, and that of the
-ATtiny84A from the ATtiny_DFP pack, version 3.4.278. Both are under the licence
-in `LICENSE.txt` (Apache-2.0).
+unchanged from the Microchip ATmega_DFP pack, version 3.6.299, and those of the
+ATtiny24A, 44A and 84A from the ATtiny_DFP pack, version 3.4.278. All are under
+the licence in `LICENSE.txt` (Apache-2.0).
 
 The crate builds its chips from its own descriptions in `chips`. These files
 are witnesses: `tests/atmega48_description.rs`,

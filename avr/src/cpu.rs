@@ -63,6 +63,9 @@ pub struct Config {
     pub pc_mask: u32,
     /// Value of the stack pointer after reset.
     pub sp_reset: u16,
+    /// Whether the chip has SPH. Without it the stack pointer is SPL alone, and
+    /// an access to SPH is one to a register that the chip does not have.
+    pub sph: bool,
     /// The first address of SRAM. A stack below it is a finding.
     pub ram_start: u16,
     /// The word address the program starts from after reset.
@@ -881,7 +884,7 @@ impl Cpu {
         match addr {
             0..=31 => Ok(self.r[usize::from(addr)]),
             SPL => Ok(self.sp as u8),
-            SPH => Ok((self.sp >> 8) as u8),
+            SPH if self.config.sph => Ok((self.sp >> 8) as u8),
             SREG => Ok(self.sreg),
             EIND if self.config.eind_mask != 0 => Ok(self.eind),
             RAMPZ if self.config.rampz_mask != 0 => Ok(self.rampz),
@@ -894,7 +897,7 @@ impl Cpu {
         match addr {
             0..=31 => self.r[usize::from(addr)] = value,
             SPL => self.sp = (self.sp & 0xFF00) | u16::from(value),
-            SPH => self.sp = (self.sp & 0x00FF) | (u16::from(value) << 8),
+            SPH if self.config.sph => self.sp = (self.sp & 0x00FF) | (u16::from(value) << 8),
             SREG => self.sreg = value,
             // DS40002211A section 7.6.2: the bits that do not exist read as
             // zero.

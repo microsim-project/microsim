@@ -1,34 +1,27 @@
-//! The descriptions of the ATtiny24A/44A/84A family that come with the crate:
-//! the ATtiny84A from DS40002269A, in the files of `chips/attiny24a`.
+//! The ATtiny24A, built from its description in `chips/attiny24a`.
 
-use microsim_desc::{Chip, Error};
+use std::sync::OnceLock;
 
-const FAMILY: &str = include_str!("../chips/attiny24a/family.toml");
+pub use super::chip::{Avr, Config, Image, Mcu, Memory, Standalone, Stop};
+use super::device::{Device, Error};
 
-/// Each kind of peripheral, by name, and its file.
-const KINDS: [(&str, &str); 10] = [
-    ("ac", include_str!("../chips/attiny24a/ac.toml")),
-    ("adc_bipolar", include_str!("../chips/attiny24a/adc_bipolar.toml")),
-    ("cpu", include_str!("../chips/attiny24a/cpu.toml")),
-    ("eeprom", include_str!("../chips/attiny24a/eeprom.toml")),
-    ("exint", include_str!("../chips/attiny24a/exint.toml")),
-    ("port", include_str!("../chips/attiny24a/port.toml")),
-    ("tc16", include_str!("../chips/attiny24a/tc16.toml")),
-    ("tc8", include_str!("../chips/attiny24a/tc8.toml")),
-    ("usi", include_str!("../chips/attiny24a/usi.toml")),
-    ("wdt", include_str!("../chips/attiny24a/wdt.toml")),
-];
+/// Flash size in 16-bit words (2 KiB).
+pub const FLASH_WORDS: usize = 0x0400;
+/// First address of SRAM. Everything below is registers and I/O.
+pub const RAM_START: u16 = 0x0060;
+/// Last address of SRAM.
+pub const RAM_END: u16 = 0x00DF;
 
-/// The chip file of the ATtiny84A.
-pub const ATTINY84A: &str = include_str!("../chips/attiny24a/attiny84a.toml");
+/// The part that [`device`] is: the ATtiny24A in a 14-lead PDIP.
+pub const PART: &str = "ATtiny24A-PU";
 
-/// A chip of the family from the text of its chip file, such as
-/// [`ATTINY84A`] or an altered copy of it.
-pub fn chip(text: &str) -> Result<Chip, Error> {
-    microsim_desc::load(FAMILY, &KINDS, text)
+/// A part of the ATtiny24A, such as `"ATtiny24A-SSU"`.
+pub fn part(name: &str) -> Result<Device, Error> {
+    Device::new(&super::attiny24a_family::attiny24a()?, name)
 }
 
-/// The ATtiny84A's description.
-pub fn attiny84a() -> Result<Chip, Error> {
-    chip(ATTINY84A)
+/// The ATtiny24A as [`PART`].
+pub fn device() -> &'static Device {
+    static DEVICE: OnceLock<Device> = OnceLock::new();
+    DEVICE.get_or_init(|| part(PART).unwrap_or_else(|error| panic!("{error}")))
 }

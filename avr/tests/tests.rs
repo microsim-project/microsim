@@ -17,7 +17,7 @@ mod atmega48_description;
 mod atmega640_description;
 mod atmega8u2_description;
 mod attiny24a_description;
-mod attiny84a_usi;
+mod attiny24a_usi;
 mod c_programs;
 #[path = "support/crystal.rs"]
 mod crystal;

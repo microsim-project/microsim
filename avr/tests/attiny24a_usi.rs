@@ -1,10 +1,11 @@
-//! Firmware for the ATtiny84A from outside: C compiled by avr-gcc that uses
-//! the USI for SPI and as a two-wire slave, tested at the pins.
+//! Firmware for the ATtiny24A, 44A and 84A from outside: C compiled by avr-gcc
+//! that uses the USI for SPI and as a two-wire slave, tested at the pins.
 //!
 //! The programs are `tests/firmware/attiny-spi.c` and `attiny-two-wire.c`,
 //! which say what each does.
 
-use microsim_avr::attiny84a::{Config, Standalone, Stop, device};
+use microsim_avr::chip::{Config, Standalone, Stop};
+use microsim_avr::{Device, attiny24a, attiny44a, attiny84a};
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{TaskCx, Time};
 use microsim_core::units::Voltage;
@@ -12,11 +13,16 @@ use microsim_loader::{EM_AVR, elf_parse};
 use microsim_proto::i2c;
 use microsim_proto::i2c::testing::Controller;
 
-/// The chip on its 8 MHz oscillator, undivided, with a program.
-fn load(name: &str) -> Standalone {
+const DEVICES: [fn() -> &'static Device; 3] =
+    [attiny24a::device, attiny44a::device, attiny84a::device];
+
+/// The chip on its 8 MHz oscillator, undivided, with its build of the program
+/// `name`.
+fn load(device: &'static Device, name: &str) -> Standalone {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/firmware");
-    let elf = std::fs::read(format!("{dir}/{name}")).unwrap();
-    let mut mcu = Standalone::new(Config::new(device()).unprogram("CKDIV8")).unwrap();
+    let chip = device.name.to_lowercase();
+    let elf = std::fs::read(format!("{dir}/{chip}-{name}.elf")).unwrap();
+    let mut mcu = Standalone::new(Config::new(device).unprogram("CKDIV8")).unwrap();
     mcu.load(&elf_parse(&elf, EM_AVR).unwrap()).unwrap();
     mcu
 }
@@ -56,7 +62,12 @@ fn words(mcu: &Standalone) -> Vec<(Time, u16)> {
 /// ADTS = 011, starts a conversion.
 #[test]
 fn a_voltage_is_sampled_every_millisecond_and_sent_over_spi() {
-    let mut mcu = load("attiny84a-spi.elf");
+    for device in DEVICES {
+        voltage_sample(load(device(), "spi"));
+    }
+}
+
+fn voltage_sample(mut mcu: Standalone) {
     mcu.volts_set(Voltage::from_volts(5));
     let pa0 = mcu.pad("PA0").unwrap();
     let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
@@ -91,12 +102,16 @@ fn a_voltage_is_sampled_every_millisecond_and_sent_over_spi() {
     assert_eq!(mcu.sim.findings(), []);
 }
 
-/// Run `session` as the bus's master until it ends, and return the chip.
-fn two_wire<F>(session: impl FnOnce(TaskCx, Controller) -> F + Send + 'static) -> Standalone
+/// Run `session` as the master of a bus with a `device` on it until it ends,
+/// and return the chip.
+fn two_wire<F>(
+    device: &'static Device,
+    session: impl FnOnce(TaskCx, Controller) -> F + Send + 'static,
+) -> Standalone
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    let mut mcu = load("attiny84a-two-wire.elf");
+    let mut mcu = load(device, "two-wire");
     let pins = i2c::Pins { scl: mcu.pad("PA4").unwrap(), sda: mcu.pad("PA6").unwrap() };
     let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
     let master = Controller::on(&mut bench, pins);
@@ -117,7 +132,13 @@ const READ: u8 = WRITE | 1;
 
 #[test]
 fn registers_are_written_and_read_back_over_two_wires() {
-    let mcu = two_wire(|_, master| async move {
+    for device in DEVICES {
+        registers_exchange(device());
+    }
+}
+
+fn registers_exchange(device: &'static Device) {
+    let mcu = two_wire(device, |_, master| async move {
         master.start().await;
         for byte in [WRITE, 0, 0x5A, 0xC3, 0x18] {
             assert!(master.send(byte).await, "{byte:#04x}");
@@ -142,7 +163,7 @@ fn registers_are_written_and_read_back_over_two_wires() {
 /// condition."
 #[test]
 fn another_address_is_not_acknowledged_and_the_next_start_is_seen() {
-    two_wire(|_, master| async move {
+    two_wire(attiny84a::device(), |_, master| async move {
         master.start().await;
         assert!(!master.send(0x50 << 1).await);
         assert!(!master.send(WRITE).await, "a byte after it is no address");
@@ -159,7 +180,7 @@ fn another_address_is_not_acknowledged_and_the_next_start_is_seen() {
 /// waits for it.
 #[test]
 fn a_start_condition_wakes_the_slave_and_the_clock_waits_for_it() {
-    let mcu = two_wire(|cx, master| async move {
+    let mcu = two_wire(attiny84a::device(), |cx, master| async move {
         cx.drive(master.sda, Drive::Low);
         cx.delay(Time::from_ns(500)).await;
         master.scl(false);

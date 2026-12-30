@@ -609,6 +609,7 @@ fn core_config(device: &Device, reset_vector: u32) -> cpu::Config {
     cpu::Config {
         pc_mask: device.flash_words - 1,
         sp_reset: device.ram_end,
+        sph: device.sph,
         ram_start: device.ram_start,
         reset_vector,
         three_byte_pc: device.three_byte_pc(),

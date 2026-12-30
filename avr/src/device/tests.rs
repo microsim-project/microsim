@@ -1213,7 +1213,7 @@ fn flash_pages_without_the_lock_bits_that_spm_programs_are_unsupported() {
 /// programs, and an NRWW section.
 #[test]
 fn an_nrww_section_without_a_boot_section_is_unsupported() {
-    use crate::attiny24a::{ATTINY84A, chip};
+    use crate::attiny24a_family::{ATTINY84A, chip};
     for with in ["nrww_words = 1024", "spm_lock_bits = 0x3F"] {
         let text = ATTINY84A.replace("page_words = 32", &format!("page_words = 32\n{with}"));
         match Device::new(&chip(&text).unwrap(), crate::attiny84a::PART) {

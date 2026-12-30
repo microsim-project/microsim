@@ -53,7 +53,7 @@ flowchart TD
         py32["py32<br>PY32F030, PY32F003,<br>PY32F002A, PY32F002B,<br>PY32F002B-C, PY32F031,<br>PY32F032, PY32F040,<br>PY32F040-E, PY32F071,<br>PY32F071-E, PY32F072,<br>PY32F072-E, PY32L020"]
         rp["rp<br>RP2040"]
         nrf["nrf<br>nRF52840"]
-        avr["avr<br>ATmega328P, ATmega168P,<br>ATmega32U4, ATmega2560,<br>ATmega16U2, ATtiny84A<br>and the AVR core"]
+        avr["avr<br>ATmega328P, ATmega168P,<br>ATmega32U4, ATmega2560,<br>ATmega16U2, ATtiny24A, ATtiny44A,<br>ATtiny84A and the AVR core"]
         stm8["stm8<br>STM8S003, STM8S103,<br>STM8S105, STM8S207<br>and the STM8 core"]
         msp430["msp430<br>MSP430G2553, MSP430FR2433<br>and the MSP430 core"]
         wdc["wdc<br>a W65C02S board<br>and its core"]
@@ -163,7 +163,8 @@ The chips that are currently implemented are:
   [ATmega2560][atmega2560] without timer 2's asynchronous operation and the
   TWI's arbitration and bus errors. The [ATmega16U2][atmega16u2] without its comparator's digital
   input disable, its watchdog's clock dividers above 7, its unique serial
-  number, or direct drive and reading of D+ and D-. The [ATtiny84A][attiny84a].
+  number, or direct drive and reading of D+ and D-. The ATtiny24A, ATtiny44A and
+  [ATtiny84A][attiny84a].
 - The [STM32C031][stm32c031], STM32G071 and STM32F303, in the `microsim-stm32`
   crate, and the STM32F411 and the STM32U545 with models of some of their
   peripherals, which the documentation of `stm32f411` and `stm32u545` lists.

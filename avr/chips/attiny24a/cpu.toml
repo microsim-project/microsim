@@ -2,8 +2,9 @@
 # management's, the reset's, self-programming's and debugWIRE's. DS40002269A.
 
 # Section 7.5.1: MCUCR has BODS and BODSE, with which firmware turns off the
-# brown-out detector in sleep.
-variants = ["bod_sleep"]
+# brown-out detector in sleep. Section 4.5: a chip whose data space is small
+# enough has SPL alone.
+variants = ["bod_sleep", "bod_sleep_short_sp"]
 
 # Table 9-1 has no vector for self-programming.
 interrupts = []
@@ -29,5 +30,6 @@ MCUSR = { reset = "0b0000_XXXX", checked = true }
 MCUCR = { reset = 0x00, checked = true }          # 7.5.1, 9.3.1 and 10.3.1
 SPMCSR = { reset = 0x00, checked = true }         # 18.9.1
 # 4.8.1: RAMEND, which each chip gives.
-SP = { size = 16, reset = "0xXXXX", checked = true }
-SREG = { reset = 0x00, checked = true }              # 4.8.2
+SP = { size = 16, reset = "0xXXXX", variants = ["bod_sleep"], checked = true }
+SPL = { reset = "0xXX", variants = ["bod_sleep_short_sp"], checked = true }
+SREG = { reset = 0x00, checked = true }                                        # 4.8.2

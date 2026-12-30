@@ -39,10 +39,16 @@ const IO_START: u16 = 0x20;
 /// The registers the CPU core handles itself, before the bus, at the
 /// addresses the core has them (`cpu.rs`). SP starts at the end of SRAM,
 /// which [`cpu_plan`] checks.
-const CORE_REGISTERS: [ModelledRegister; 2] = [
-    ModelledRegister { name: "SP", bytes: &[0x5D, 0x5E], reset: None },
-    ModelledRegister { name: "SREG", bytes: &[0x5F], reset: Some(0) },
-];
+const CORE_REGISTERS: [ModelledRegister; 2] =
+    [ModelledRegister { name: "SP", bytes: &[cpu::SPL, cpu::SPH], reset: None }, SREG_REGISTER];
+
+/// The same on a chip whose stack pointer is SPL alone, DS40002269A section
+/// 4.5.
+const SHORT_CORE_REGISTERS: [ModelledRegister; 2] =
+    [ModelledRegister { name: "SPL", bytes: &[cpu::SPL], reset: None }, SREG_REGISTER];
+
+const SREG_REGISTER: ModelledRegister =
+    ModelledRegister { name: "SREG", bytes: &[0x5F], reset: Some(0) };
 
 /// EIND, which the core has where the description does. DS40002211A section
 /// 7.6.2: it resets to 0.
@@ -105,6 +111,8 @@ pub struct Device {
     /// The size of the boot loader section in words, by the value of the BOOTSZ
     /// fuses. Empty on a chip without one.
     pub(crate) boot_words: Vec<u32>,
+    /// Whether the chip has SPH.
+    pub(crate) sph: bool,
     /// The bits of EIND that exist, or 0 where the chip has no EIND.
     pub(crate) eind_mask: u8,
     /// The bits of RAMPZ that exist, or 0 where the chip has no RAMPZ.
@@ -1015,19 +1023,25 @@ fn wdt_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
 /// The CPU's registers are the core's own, and some that our [`System`] and
 /// [`Gpior`] models have. The system model has the PLL's too.
 fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
-    let (layout, _) = planner.layout(peripheral, "the CPU core", &CORE_REGISTERS)?;
+    let has = |name| peripheral.registers.iter().any(|register| register.name == name);
+    planner.sph = !has("SPL");
+    let (sp, core, defined) = if planner.sph {
+        ("SP", CORE_REGISTERS, 0xFFFF)
+    } else {
+        ("SPL", SHORT_CORE_REGISTERS, 0xFF)
+    };
+    let (layout, _) = planner.layout(peripheral, "the CPU core", &core)?;
     if layout != Layout::as_on_the_atmega328p() {
         return unsupported("SP and SREG are not where the CPU core has them");
     }
     // DS40002061B section 7.5.1: the stack pointer starts at RAMEND.
-    let sp = planner.register(peripheral, "SP")?;
-    if sp.reset != (desc::Reset { value: planner.ram_end.into(), defined: 0xFFFF }) {
+    let reset = planner.register(peripheral, sp)?.reset;
+    if reset != (desc::Reset { value: planner.ram_end.into(), defined }) {
         return unsupported(format!(
-            "SP resets to {:?}, not the end of SRAM, {:#x}",
-            sp.reset, planner.ram_end
+            "{sp} resets to {reset:?}, not the end of SRAM, {:#x}",
+            planner.ram_end
         ));
     }
-    let has = |name| peripheral.registers.iter().any(|register| register.name == name);
     if has("EIND") {
         eind_plan(planner, peripheral)?;
     }
@@ -1065,7 +1079,8 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     }
     let (layout, addresses) = planner.layout_of("SYSTEM", &parts)?;
     let pll = pll.map(|(_, kind)| kind);
-    let bod_sleep = peripheral.variant.as_deref() == Some("bod_sleep");
+    let bod_sleep =
+        matches!(peripheral.variant.as_deref(), Some("bod_sleep" | "bod_sleep_short_sp"));
     let (control, exint) = if has("SMCR") {
         (Control::atmega(bod_sleep), None)
     } else {
@@ -1541,6 +1556,7 @@ struct Planner<'a> {
     serial_number: Option<(u32, u32)>,
     vector_words: u32,
     boot_words: Vec<u32>,
+    sph: bool,
     eind_mask: u8,
     rampz_mask: u8,
     clocks: fuses::Clocks,
@@ -1587,6 +1603,7 @@ impl<'a> Planner<'a> {
             serial_number: core.serial_number,
             vector_words: vector_words(name, core)?,
             boot_words: Vec::new(),
+            sph: true,
             eind_mask: 0,
             rampz_mask: 0,
             clocks,
@@ -1943,6 +1960,7 @@ impl<'a> Planner<'a> {
             serial_number: self.serial_number,
             parameters: self.chip.checked_parameters(),
             outputs: self.chip.checked_outputs().or_else(unsupported)?,
+            sph: self.sph,
             eind_mask: self.eind_mask,
             rampz_mask: self.rampz_mask,
             vector_words: self.vector_words,

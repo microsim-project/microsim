@@ -1,14 +1,14 @@
 //! Microchip's simulator cores for the ATmega168P, the ATmega2560 and the
-//! ATtiny84A, as references to compare Microsim against.
+//! ATtiny24A, 44A and 84A, as references to compare Microsim against.
 //!
 //! The cores are `libatmega168p.so` and `libatmega256.so` from Microchip's
 //! ATmega_DFP pack and `libattiny84a.so` from its ATtiny_DFP pack, in the
 //! `resources` submodule. The second models the ATmega1280, 2560 and 2561, by
-//! the name it is given. Each is a Verilator or Carbon model, compiled from
-//! Microchip's hardware description of the chip, with a debugger's interface
-//! around it. They ship without a header. What this crate calls was worked out
-//! from the 168P's library's exported symbols and its machine code, and checked
-//! by running programs on it.
+//! the name it is given, and the third the three ATtiny. Each is a Verilator or
+//! Carbon model, compiled from Microchip's hardware description of the chip,
+//! with a debugger's interface around it. They ship without a header. What this
+//! crate calls was worked out from the 168P's library's exported symbols and
+//! its machine code, and checked by running programs on it.
 //!
 //! The core's pins are not connected in this build: its pin map is empty.
 //! Inputs have to be written into the PINx registers, and outputs read from
@@ -86,7 +86,7 @@ const CORES: [Core; 3] = [
     Core {
         library: "ATtiny_DFP/simulator/linux64/libattiny84a.so",
         after: Some(ATMEGA256),
-        devices: &["ATtiny84A"],
+        devices: &["ATtiny24A", "ATtiny44A", "ATtiny84A"],
         methods: CARBON,
     },
 ];
@@ -234,6 +234,16 @@ impl Model {
     /// A model of an ATmega2560, held in reset until [`Model::reset`].
     pub fn atmega2560() -> Result<Model, Error> {
         Model::new("ATmega2560")
+    }
+
+    /// A model of an ATtiny24A, held in reset until [`Model::reset`].
+    pub fn attiny24a() -> Result<Model, Error> {
+        Model::new("ATtiny24A")
+    }
+
+    /// A model of an ATtiny44A, held in reset until [`Model::reset`].
+    pub fn attiny44a() -> Result<Model, Error> {
+        Model::new("ATtiny44A")
     }
 
     /// A model of an ATtiny84A, held in reset until [`Model::reset`].
