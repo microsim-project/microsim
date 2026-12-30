@@ -19,11 +19,11 @@
 //! rises.
 //!
 //! BOOSTEN switches the booster on, which has to be ready, as BOOSTRDY says,
-//! before SYSCLK runs above 55 MHz: see [`Booster`]. It works in ranges 1 and
-//! 2, on the source of PLL1 divided by PLL1MBOOST to 4 to 16 MHz.
+//! before SYSCLK runs above 55 MHz, or else that is a finding. It works in
+//! ranges 1 and 2, on the source of PLL1 divided by PLL1MBOOST to 4 to 16 MHz.
 // TODO: measure on hardware how long the booster takes to start, which DS14216
 // rev 5 does not say. The model takes the time from range 2 to range 1, from
-// when the voltage is there.
+// when both the voltage and that clock are there.
 //!
 //! DBP lifts the write protection of the backup domain: see [`Shared::dbp`].
 //! PWR_CR1's LPMS selects what deep sleep is: see [`stop`] and [`standby`].
@@ -39,7 +39,8 @@
 //!
 //! PWR_SVMCR's ASV and USV lift the isolation of the parts on VDDA and VDDUSB
 //! (sections 10.4.4 and 10.4.6). The signal [`ASV_SET`] tells the analog
-//! peripherals, and [`USV_SET`] the USB.
+//! peripherals, and [`USV_SET`] the USB. IO2SV does the same for PG2 to PG15,
+//! on VDDIO2, which the LQFP64 does not have. It is kept.
 //!
 //! PWR_WUCR1 to PWR_WUCR3 select and enable the wake-up events, whose flags
 //! PWR_WUSR has: see [`wake_up`]. While LPMS selects Stop 3 mode, a flag there
@@ -57,11 +58,10 @@
 //! Not modelled, and a fault: the booster in ranges 3 and 4, a new range or
 //! regulator while the last change goes on, switching off the power of an SRAM,
 //! privileged access only (NSPRIV), the PVD and the monitors of
-//! the other supplies, IO2SV, as the STM32U545's package has no VDDIO2, the
-//! ICACHE's SRAM switched off in Stop mode (ICRAMPDS), reserved bits, accesses
-//! with the clock disabled in RCC, byte and half-word accesses, of which
-//! section 10.10 says nothing, and the other registers, for the backup domain's
-//! supply and the UCPD.
+//! the other supplies, the ICACHE's SRAM switched off in Stop mode (ICRAMPDS),
+//! reserved bits, accesses with the clock disabled in RCC, byte and half-word
+//! accesses, of which section 10.10 says nothing, and the other registers, for
+//! the backup domain's supply and the UCPD.
 // TODO: accesses to PWR_CR1, PWR_CR3, PWR_WUCR1 to PWR_WUCR3, PWR_WUSR,
 // PWR_WUSCR, PWR_APCR and the pull registers take 14 AHB cycles more (sections
 // 10.10.1, 10.10.3, 10.10.6 to 10.10.8 and 10.10.18 to 10.10.40). The model has
@@ -70,10 +70,10 @@
 use std::cmp::Ordering;
 use std::task::Waker;
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
+use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use self::wake_up::WakeUp;
 use super::Standby;
@@ -228,35 +228,44 @@ pub struct Booster {
     pub clock: Option<(u64, Time)>,
     /// SYSCLK's nominal frequency, once RCC has changed it.
     pub sysclk_hz: u64,
-    /// When the booster is, or was, ready, while BOOSTEN is set.
-    ready_at: Option<Time>,
+    /// From when the booster may start, while BOOSTEN is set.
+    on_at: Option<Time>,
+    /// How long it takes to start.
+    start_up: Time,
 }
 
 impl Booster {
     /// Whether BOOSTEN is set.
     pub fn is_on(&self) -> bool {
-        self.ready_at.is_some()
+        self.on_at.is_some()
     }
 
     /// Whether BOOSTRDY is set. The booster needs its clock, which it loses
-    /// with an HSE that fails.
+    /// with an HSE that fails. It starts once it has one, as ST's HAL sets
+    /// BOOSTEN before it selects PLL1's source.
     // TODO: measure on hardware whether BOOSTRDY drops as the clock stops.
     fn is_ready(&self, now: Time) -> bool {
-        let has_clock = self.clock.is_some_and(|(_, at)| now >= at);
-        has_clock && self.ready_at.is_some_and(|at| now >= at)
+        let starts = self.on_at.zip(self.clock).map(|(on, (_, clock))| on.max(clock));
+        starts.is_some_and(|at| now >= at + self.start_up)
     }
+}
 
-    /// Whether SYSCLK may run at `sysclk_hz` at `now`.
-    ///
-    /// Section 10.10.4: SYSCLK "can be switched higher than 55 MHz only after"
-    /// BOOSTRDY is set.
-    pub fn check(&self, sysclk_hz: u64, now: Time) -> Result<(), PeripheralFault> {
-        if sysclk_hz > BOOST_FROM_HZ && !self.is_ready(now) {
-            return refused(
-                "SYSCLK above 55 MHz without the booster ready (RM0456 rev 7 section 10.10.4)",
-            );
-        }
-        Ok(())
+/// Report SYSCLK running at `sysclk_hz`, above 55 MHz, without the booster, if
+/// it does.
+///
+/// Section 10.10.4: SYSCLK "can be switched higher than 55 MHz only after"
+/// BOOSTRDY is set. Most of ST's examples for the low-layer drivers leave the
+/// booster off at 160 MHz, so that is a finding and not a fault.
+pub fn booster_check(sysclk_hz: u64, cx: &mut BusCx) {
+    let now = cx.clock.time_of_edge(cx.cycle);
+    if sysclk_hz > BOOST_FROM_HZ && !cx.shared::<Shared>().booster.is_ready(now) {
+        cx.report(Finding {
+            kind: FindingKind::SpeedGrade,
+            net: None,
+            time: now,
+            by: "SYSCLK above 55 MHz without the booster ready (PWR_VOSR BOOSTEN and BOOSTRDY)",
+            component: (),
+        });
     }
 }
 
@@ -414,22 +423,19 @@ fn range(vosr: u32) -> usize {
     4 - ((vosr & VOS) >> 16) as usize
 }
 
-/// Whether BOOSTEN may be set in voltage range `range`, at `now`.
+/// Whether BOOSTEN may be set in voltage range `range`.
 ///
-/// Section 10.5.4: PLL1's source has to be on and selected, and divided to 4 to
-/// 16 MHz.
-fn booster_check(booster: &Booster, range: usize, now: Time) -> Result<(), PeripheralFault> {
+/// Section 10.5.4: PLL1's source is divided to 4 to 16 MHz.
+fn boosten_check(booster: &Booster, range: usize) -> Result<(), PeripheralFault> {
     if range > 2 {
         return refused("the booster in voltage range 3 or 4 (PWR_VOSR BOOSTEN)");
     }
     match booster.clock {
-        Some((_, at)) if now < at => refused("the booster on a source of PLL1 that is not ready"),
-        Some((4_000_000..=16_000_000, _)) => Ok(()),
+        None | Some((4_000_000..=16_000_000, _)) => Ok(()),
         Some(_) => refused(
             "a booster clock outside 4 to 16 MHz (RCC_PLL1CFGR PLL1MBOOST, RM0456 rev 7 section \
              10.5.4)",
         ),
-        None => refused("the booster without a source of PLL1 (RCC_PLL1CFGR PLL1SRC)"),
     }
 }
 
@@ -527,12 +533,7 @@ impl Pwr {
         if value & MONITORS != 0 {
             return refused("a monitor of VDDUSB, VDDIO2 or VDDA (PWR_SVMCR)");
         }
-        if value & IO2SV != 0 {
-            return refused(
-                "the I/Os on VDDIO2, which the package does not have (PWR_SVMCR IO2SV)",
-            );
-        }
-        if value & !(ASV | USV) != 0 {
+        if value & !(ASV | IO2SV | USV) != 0 {
             return refused("setting a reserved bit of PWR_SVMCR");
         }
         self.svmcr = value;
@@ -578,22 +579,26 @@ impl Pwr {
         }
         let boosts = value & BOOSTEN != 0;
         if boosts {
-            booster_check(booster, new, now)?;
-        } else if booster.sysclk_hz > BOOST_FROM_HZ {
-            return refused("clearing PWR_VOSR's BOOSTEN while SYSCLK is above 55 MHz");
+            boosten_check(booster, new)?;
         }
         match new.cmp(&old) {
             Ordering::Greater => clocks.range_set(new)?,
             Ordering::Less => clocks.range_raise(new, now + regulator.rise(old, new)),
             Ordering::Equal => {}
         }
-        booster.ready_at = match booster.ready_at {
-            _ if !boosts => None,
-            Some(at) => Some(at),
-            None => Some(clocks.rises_until().unwrap_or(now) + regulator.step[0]),
-        };
+        let was_on = booster.is_on();
+        if boosts && !was_on {
+            booster.on_at = Some(clocks.rises_until().unwrap_or(now));
+            booster.start_up = regulator.step[0];
+        } else if !boosts {
+            booster.on_at = None;
+        }
+        let sysclk_hz = booster.sysclk_hz;
         self.vos = value & VOS;
         ramcfg::check(cx);
+        if was_on && !boosts {
+            booster_check(sysclk_hz, cx);
+        }
         Ok(())
     }
 }

@@ -228,7 +228,7 @@ impl Pwr {
                  clock there",
             );
         }
-        cx.shared_mut::<Shared>().booster.ready_at = None;
+        cx.shared_mut::<Shared>().booster.on_at = None;
         self.stopf = true;
         if mode == STOP_3 {
             cx.drive(self.pins_off, Drive::High);

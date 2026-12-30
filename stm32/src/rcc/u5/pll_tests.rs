@@ -1,16 +1,16 @@
 //! Tests of PLL1 and the booster on the STM32U545, on the whole chip: RM0456
 //! rev 7 chapters 10 and 11 and DS14216 rev 5.
 
-use microsim_core::Fault;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
+use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 
 use super::pll::{FRACEN, FROM_HSI16, FROM_MSIS, PEN, QEN, REN};
 use super::tests::{assert_khz, chip, pass, read, refusal, refusal_of, with, write};
 use super::*;
 use crate::Param;
 use crate::clocks::TOO_FAST;
-use crate::stm32u545::Standalone;
+use crate::stm32u545::{PART, Standalone};
 
 /// RM0456 rev 7 table 6.
 const FLASH_ACR: u32 = 0x4002_2000;
@@ -38,6 +38,14 @@ fn divr(n: u32, r: u32) -> u32 {
 
 fn vosr_write(mcu: &mut Standalone, value: u32) -> Result<(), Fault> {
     mcu.write(PWR_VOSR, Size::Word, value)
+}
+
+/// SYSCLK above 55 MHz without the booster.
+fn no_booster<T>(mcu: &Standalone) -> Result<T, Fault> {
+    let by = "SYSCLK above 55 MHz without the booster ready (PWR_VOSR BOOSTEN and BOOSTRDY)";
+    let (kind, net, time) = (FindingKind::SpeedGrade, None, mcu.now());
+    let component = Component { reference: "U1".into(), value: Some(PART.into()) };
+    Err(Fault::Component { component, fault: ComponentFault::Finding { kind, net, time, by } })
 }
 
 /// `mcu`, with PWR on.
@@ -147,18 +155,16 @@ fn a_step_left_out_on_the_way_to_160_mhz_is_refused() {
     vosr_write(&mut mcu, vos(1) | BOOSTEN).unwrap();
     assert_eq!(write(&mut mcu, reg::CR, CR | PLL1ON), refusal(range_4));
 
-    // The booster.
-    let mut mcu = prepare(chip(), false);
-    write(&mut mcu, reg::CR, CR | PLL1ON).unwrap();
-    pass(&mut mcu, Time::from_us(60));
-    let booster = "SYSCLK above 55 MHz without the booster ready (RM0456 rev 7 section 10.10.4)";
-    assert_eq!(write(&mut mcu, reg::CFGR1, PLL1), refusal(booster));
-    // The wait until it is ready.
-    vosr_write(&mut mcu, vos(1) | BOOSTEN).unwrap();
-    assert_eq!(write(&mut mcu, reg::CFGR1, PLL1), refusal(booster));
-    // The AHB prescaler does not slow SYSCLK.
-    write(&mut mcu, reg::CFGR2, 0b1011).unwrap();
-    assert_eq!(write(&mut mcu, reg::CFGR1, PLL1), refusal(booster));
+    // The booster, and the wait until it is ready. The AHB prescaler does not
+    // slow SYSCLK.
+    for (vosr, hpre) in [(vos(1), 0), (vos(1) | BOOSTEN, 0), (vos(1), 0b1011)] {
+        let mut mcu = prepare(chip(), false);
+        write(&mut mcu, reg::CR, CR | PLL1ON).unwrap();
+        pass(&mut mcu, Time::from_us(60));
+        write(&mut mcu, reg::CFGR2, hpre).unwrap();
+        vosr_write(&mut mcu, vosr).unwrap();
+        assert_eq!(write(&mut mcu, reg::CFGR1, PLL1), no_booster(&mcu));
+    }
 
     // The flash's wait states.
     let mut mcu = prepare(chip(), true);
@@ -225,8 +231,8 @@ fn pll1_and_its_source_stay_as_they_are_while_it_runs() {
 #[test]
 fn the_booster_and_the_range_stay_while_sysclk_needs_them() {
     let mut mcu = at_160_mhz();
-    let booster = "clearing PWR_VOSR's BOOSTEN while SYSCLK is above 55 MHz";
-    assert_eq!(vosr_write(&mut mcu, vos(1)), refusal_of("PWR", booster));
+    assert_eq!(vosr_write(&mut mcu, vos(1)), no_booster(&mcu));
+    let mut mcu = at_160_mhz();
     let output = "an output of PLL1 too fast for the voltage range (DS14216 rev 5 table 87)";
     assert_eq!(vosr_write(&mut mcu, vos(2) | BOOSTEN), refusal_of("PWR", output));
     write(&mut mcu, reg::CFGR1, MSIS).unwrap();
@@ -237,26 +243,44 @@ fn the_booster_and_the_range_stay_while_sysclk_needs_them() {
     assert_khz(&mut mcu, 4_000);
 }
 
+/// Most of ST's examples for the low-layer drivers run at 160 MHz without the
+/// booster.
+#[test]
+fn a_test_can_allow_160_mhz_without_the_booster() {
+    let mut mcu = prepare(chip(), false);
+    mcu.sim.allow(FindingKind::SpeedGrade);
+    write(&mut mcu, reg::CR, CR | PLL1ON).unwrap();
+    pass(&mut mcu, Time::from_us(60));
+    write(&mut mcu, reg::CFGR1, PLL1).unwrap();
+    assert_khz(&mut mcu, 160_000);
+    write(&mut mcu, reg::CFGR2, 0b1000).unwrap();
+    assert_eq!(mcu.sim.findings().len(), 1, "once for a change of SYSCLK");
+}
+
 /// RM0456 rev 7 section 10.5.4: the booster needs PLL1's source, selected, on
-/// and divided by PLL1MBOOST to 4 to 16 MHz. Section 11.8.9: PLL1MBOOST changes
-/// only while the booster is off.
+/// and divided by PLL1MBOOST to 4 to 16 MHz. Until then it is not ready.
+/// Section 11.8.9: PLL1MBOOST changes only while the booster is off.
 #[test]
 fn the_booster_needs_its_clock() {
     let boost = vos(1) | BOOSTEN;
+    let ready = |mcu: &mut Standalone, us| {
+        pass(mcu, Time::from_us(us));
+        mcu.read(PWR_VOSR, Size::Word).unwrap() & BOOSTRDY != 0
+    };
     let mut mcu = powered(chip());
-    let source = "the booster without a source of PLL1 (RCC_PLL1CFGR PLL1SRC)";
-    assert_eq!(vosr_write(&mut mcu, boost), refusal_of("PWR", source));
+    vosr_write(&mut mcu, boost).unwrap();
+    assert!(!ready(&mut mcu, 1_000), "without a source");
+    vosr_write(&mut mcu, vos(1)).unwrap();
     write(&mut mcu, reg::PLL1CFGR, FROM_MSIS | 1 << 12).unwrap();
     let clock = "a booster clock outside 4 to 16 MHz (RCC_PLL1CFGR PLL1MBOOST, RM0456 rev 7 \
                  section 10.5.4)";
     assert_eq!(vosr_write(&mut mcu, boost), refusal_of("PWR", clock));
     write(&mut mcu, reg::PLL1CFGR, FROM_HSI16).unwrap();
-    assert_eq!(vosr_write(&mut mcu, boost), refusal_of("PWR", source), "the HSI16 is off");
-    write(&mut mcu, reg::CR, CR | HSION).unwrap();
-    let ready = "the booster on a source of PLL1 that is not ready";
-    assert_eq!(vosr_write(&mut mcu, boost), refusal_of("PWR", ready));
-    pass(&mut mcu, Time::from_us(10));
     vosr_write(&mut mcu, boost).unwrap();
+    assert!(!ready(&mut mcu, 1_000), "the HSI16 is off");
+    write(&mut mcu, reg::CR, CR | HSION).unwrap();
+    assert!(!ready(&mut mcu, 10), "it starts once the HSI16 runs");
+    assert!(ready(&mut mcu, 20));
     let change = "a change of the booster's clock while the booster is on";
     assert_eq!(write(&mut mcu, reg::PLL1CFGR, FROM_HSI16 | 1 << 12), refusal(change));
     let stop = "switching off the source of a PLL or the booster while it runs";
@@ -291,8 +315,9 @@ fn a_reset_goes_back_to_the_msis_without_pll1_and_the_booster() {
     assert_eq!(read(&mut mcu, reg::PLL1DIVR), 0x0101_0280);
     let mut mcu = powered(mcu);
     assert_eq!(mcu.read(PWR_VOSR, Size::Word), Ok(VOSRDY));
-    let source = "the booster without a source of PLL1 (RCC_PLL1CFGR PLL1SRC)";
-    assert_eq!(vosr_write(&mut mcu, vos(1) | BOOSTEN), refusal_of("PWR", source));
+    vosr_write(&mut mcu, vos(1) | BOOSTEN).unwrap();
+    pass(&mut mcu, Time::from_us(1_000));
+    assert_eq!(mcu.read(PWR_VOSR, Size::Word), Ok(vos(1) | BOOSTEN | VOSRDY), "no clock");
 }
 
 /// The chip in voltage range 3, with two of the flash's wait states and PLL1's

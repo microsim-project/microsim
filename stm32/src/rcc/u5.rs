@@ -156,6 +156,7 @@ use crate::hsi::Hsi;
 use crate::mco::{self, Output, Traits};
 use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{self, PeripheralResets};
+use crate::pwr::u5::booster_check;
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, crs, crystal,
     ramcfg,
@@ -1136,9 +1137,10 @@ impl Rcc {
         let sysclk_hz = self.sysclk(tree, 1).nominal_hz;
         let ruled_out = self.ruled_out(tree);
         let now = cx.clock.time_of_edge(cx.cycle);
-        let shared = cx.shared_mut::<Shared>();
-        shared.booster.check(sysclk_hz, now)?;
-        let clocks = &mut shared.clocks;
+        if sysclk_hz != cx.shared::<Shared>().booster.sysclk_hz {
+            booster_check(sysclk_hz, cx);
+        }
+        let clocks = &mut cx.shared_mut::<Shared>().clocks;
         clocks.settle(now)?;
         if let Some(fault) = &ruled_out[clocks.range() - 1] {
             return Err(fault.clone());
