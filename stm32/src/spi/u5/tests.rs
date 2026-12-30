@@ -748,6 +748,19 @@ fn txtf_ends_the_writes() {
     assert!(!b.has(TXTF));
 }
 
+/// RM0456 rev 7 section 68.8.7: a 1 clears a flag. Embassy writes 1 to the
+/// reserved bits of SPI_IFCR too.
+#[test]
+fn ifcr_clears_every_flag_at_once() {
+    let mut b = bench();
+    b.configure(BYTES | packet(4), CONTROLLER, 3).enable(0);
+    b.send(Size::Word, 0x4433_2211).start();
+    b.until(EOT);
+    assert!(b.has(TXTF));
+    b.set(reg::IFCR, u32::MAX);
+    assert!(!b.has(TXTF) && !b.has(EOT));
+}
+
 /// RXWNE and RXPLVL count what is in RxFIFO.
 ///
 /// RM0456 rev 7 section 68.8.6: RXWNE is set with "at least four bytes", and
@@ -1408,7 +1421,6 @@ fn what_is_not_modelled_is_refused() {
         (reg::CFG2, 2 << 19, RESERVED),
         (reg::CFG2, AFCNTR, "the pins of an SPI target with SPE clear (SPI_CFG2 AFCNTR)"),
         (reg::IER, 1 << 10, RESERVED),
-        (reg::IFCR, 1 << 0, RESERVED),
         (reg::AUTOCR, 1, RESERVED),
     ] {
         assert_eq!(b.refused(offset, value), refusal);

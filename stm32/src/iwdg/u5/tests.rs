@@ -103,6 +103,32 @@ fn an_update_takes_up_to_six_periods_of_the_lsi() {
     }
 }
 
+/// RM0456 rev 7 section 61.4.3 starts the watchdog first. Embassy writes
+/// IWDG_PR and IWDG_RLR before 0xCCCC. The updates take up to 6 periods of the
+/// LSI from the start on (table 623), and a refresh loads the reload value.
+#[test]
+fn values_written_before_the_start_count_from_it_on() {
+    let mut mcu = chip();
+    pass(&mut mcu, Time::from_ms(1));
+    for (offset, value) in [(reg::KR, UNLOCK), (reg::PR, 1), (reg::RLR, 99)] {
+        mcu.write(IWDG + offset, Size::Word, value).unwrap();
+    }
+    pass(&mut mcu, Time::from_ms(1));
+    assert_eq!(mcu.read(IWDG + reg::SR, Size::Word), Ok(PVU | RVU));
+    let fault = "writing IWDG_PR while PVU is set";
+    assert!(mcu.write(IWDG + reg::PR, Size::Word, 2).unwrap_err().to_string().contains(fault));
+    mcu.write(IWDG + reg::KR, Size::Word, START).unwrap();
+    let start = mcu.sim.now();
+    let mut b = Bench { mcu, start };
+    b.after(4);
+    assert_eq!((b.read(reg::SR), b.read(reg::PR)), (PVU | RVU, 0));
+    b.after(6);
+    assert_eq!([reg::SR, reg::PR, reg::RLR].map(|offset| b.read(offset)), [0, 1, 99]);
+    // A step at 8 has the old divider, and those from then on have 8 edges.
+    b.after(9).set(reg::KR, RELOAD);
+    b.resets_at(16 + 100 * 8);
+}
+
 /// RM0456 rev 7 section 61.4.6: the registers take writes only after 0x5555,
 /// until another key.
 #[test]

@@ -292,6 +292,12 @@ pub const CTSIE: u32 = 1 << 10;
 /// What the model supports in CR3.
 const CR3_MODELLED: u32 = EIE | DMAR | DMAT | RTSE | CTSE | CTSIE;
 
+/// The place of WUS in CR3, bits that are reserved on the U5 (RM0456 rev 7
+/// section 66.8.4). Embassy sets them there too, as it does on the chips that
+/// have WUS. The model takes them to stay 0.
+// TODO: measure on hardware what they read as.
+const U5_WUS: u32 = 0b11 << 20;
+
 // USART_ISR, FIFOs disabled.
 pub const PE: u32 = 1 << 0;
 pub const FE: u32 = 1 << 1;
@@ -1509,6 +1515,7 @@ impl Regs {
                 self.cr2 = value;
             }
             reg::CR3 => {
+                let value = if self.is_u5 { value & !U5_WUS } else { value };
                 if value & !CR3_MODELLED != 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "this USART_CR3 setting (only EIE, DMAR, DMAT, RTSE, CTSE and CTSIE \

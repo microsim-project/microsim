@@ -18,6 +18,12 @@
 //! - A new division starts "when the current division sequence is completed"
 //!   (section 61.4.4), at the first step from the end of its update on.
 //!
+//! The manual starts the watchdog before it writes the values (section 61.4.3).
+//! Embassy writes them first. Their updates then wait for the watchdog, as an
+//! STM32F411RET6 has them do.
+// TODO: measure on hardware that the U5 does so too, also while the LSI runs for
+// something else.
+//!
 //! The watchdog resets the chip one step after the counter is at 0, so that a
 //! reload value RL gives RL + 1 steps, as DS14216 rev 5 table 126 has it. A
 //! refresh above the window resets the chip where it would have loaded the
@@ -41,9 +47,8 @@
 //!   say what a later one does
 //! - an EWIT of 1, or of 0 with EWIE, as it "must be bigger than 1" (section
 //!   61.7.6)
-//! - what [`super`] refuses too: writing a value before the watchdog runs or
-//!   while its update is under way, and byte accesses.
-//!
+//! - what [`super`] refuses too: writing a value while its update is under way,
+//!   and byte accesses.
 //! - Stop 3 mode with EWIE set, which EXTI cannot wake the chip from (section
 //!   10.7.9), and the early interrupt can by WKUP5 only
 //! - Stop, Standby and Shutdown mode while an update is under way
@@ -153,8 +158,8 @@ impl Value {
 struct Update {
     value: Value,
     new: u32,
-    /// The LSI edge at which it completes.
-    edge: u64,
+    /// The LSI edge at which it completes, or `None` until the watchdog runs.
+    edge: Option<u64>,
 }
 
 /// A refresh under way.
@@ -278,6 +283,9 @@ impl Regs {
     /// Start the counter, with the LSI on.
     fn start(&mut self, cx: &BusCx) {
         let edge = super::Regs::next_edge(cx);
+        for update in &mut self.updates {
+            update.edge = Some(edge + UPDATE_EDGES - 1);
+        }
         self.counter = Some(Counter { edge, count: FULL, divider: divider(self.pr) });
     }
 
@@ -289,7 +297,7 @@ impl Regs {
             && !self.expired
         {
             let step = counter.edge + counter.divider;
-            let update = self.updates.first().map(|update| update.edge);
+            let update = self.updates.first().and_then(|update| update.edge);
             if let Some(update) = update.filter(|&update| update <= now.min(step)) {
                 self.complete(update);
             } else if step <= now {
@@ -363,8 +371,8 @@ impl Regs {
         if self.ewcr & EWIE != 0 && count >= early {
             wake = wake.min(after(count + 1 - early));
         }
-        if let Some(update) = self.updates.first() {
-            wake = wake.min(update.edge);
+        if let Some(update) = self.updates.first().and_then(|update| update.edge) {
+            wake = wake.min(update);
         }
         Some(cx.clock.edge_at_or_after(super::Regs::lsi(cx).edge(wake)?))
     }
@@ -414,9 +422,6 @@ impl Regs {
         if !self.unlocked {
             return Ok(());
         }
-        if self.counter.is_none() {
-            return refused("configuring the IWDG before starting it with 0xCCCC in IWDG_KR");
-        }
         if self.updates.iter().any(|update| update.value == value) {
             return refused(match value {
                 Value::Prescaler => "writing IWDG_PR while PVU is set",
@@ -425,7 +430,7 @@ impl Regs {
                 Value::Early => "writing IWDG_EWCR while EWU is set",
             });
         }
-        let edge = super::Regs::next_edge(cx) + UPDATE_EDGES - 1;
+        let edge = self.counter.map(|_| super::Regs::next_edge(cx) + UPDATE_EDGES - 1);
         self.updates.push(Update { value, new, edge });
         Ok(())
     }

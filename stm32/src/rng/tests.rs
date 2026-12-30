@@ -485,6 +485,21 @@ fn condrst_starts_the_initialization_over() {
     assert_cycles(b.wait(), 2639.0 + 128.0 / 12.0 + 1218.0);
 }
 
+/// RM0456 rev 7 table 464 has two loops for configuration C, whose NISTC is
+/// clear. Embassy sets NISTC beside its other values, of which RNG_CONFIG3[1:0]
+/// "defines the loop number N: 0x0 corresponds to N=1, 0x1 to N=2".
+#[test]
+fn configuration_c_is_as_fast_with_nistc() {
+    let time = |cr: u32| {
+        let mut b = bench();
+        b.set(reg::CR, cr | CONDRST).set(reg::CR, cr | RNGEN);
+        b.wait();
+        b.words(20);
+        b.mcu.cycles()
+    };
+    assert_eq!(time(C | NISTC), time(C));
+}
+
 #[test]
 fn settings_without_a_model_are_refused() {
     let mut b = bench();
@@ -494,7 +509,6 @@ fn settings_without_a_model_are_refused() {
     let what = "a configuration in RNG_CR that RM0456 table 464 does not have";
     let others = [
         C & !RNG_CONFIG1,
-        C | NISTC,
         A & !(1 << 10),
         A & !(1 << 8),
         A ^ 1 << 23,
@@ -507,7 +521,7 @@ fn settings_without_a_model_are_refused() {
         b.refuses(reg::CR, cr | CONDRST, what);
     }
     // RNG_CONFIG2 may be 1, and RNG_CONFIG3 does not count without NISTC.
-    for cr in [A, A | 1 << 13, C | 1 << 13, B | 1 << 13, C & !RNG_CONFIG3] {
+    for cr in [A, A | 1 << 13, C | NISTC, C | 1 << 13, B | 1 << 13, C & !RNG_CONFIG3] {
         b.set(reg::CR, cr | CONDRST);
         assert_eq!(b.read(reg::CR), cr | CONDRST);
     }

@@ -66,12 +66,12 @@
 //! the requests and triggers of peripherals without a model, a trigger from a
 //! pin in analog mode, a change of the pin of one in EXTI_EXTICRx, two
 //! enabled channels for one request, reserved bits, a linked-list item across
-//! the end of its 64 Kbytes, SUSP set in a disabled channel, RESET of a channel
-//! at work that is not suspended, and an enable without what section 17.4.16
-//! wants after an error, or section 17.4.4 after an abort. So is an access of
-//! the LPDMA to other than SRAM4 and the peripherals of the SmartRun domain
-//! (section 2.1.13). The CPU and the DMAs do not wait for each other on the
-//! bus, and memory takes no wait states.
+//! the end of its 64 Kbytes, RESET of a channel at work that is not suspended,
+//! an enable of a channel with SUSP set, and an enable without what section
+//! 17.4.16 wants after an error, or section 17.4.4 after an abort. So is an
+//! access of the LPDMA to other than SRAM4 and the peripherals of the SmartRun
+//! domain (section 2.1.13). The CPU and the DMAs do not wait for each other on
+//! the bus, and memory takes no wait states.
 // TODO: measure on hardware, as the documents do not settle it: the timing
 // above, also on the bus matrix and with wait states; whether a block starts to
 // read before the one before is written (the model: no); whether the transfer
@@ -1075,7 +1075,8 @@ impl Regs {
     fn suspend(&mut self, x: usize, cycle: u64) {
         let at_work = self.ports.iter().any(|port| port.serves(x, cycle));
         let channel = &mut self.channels[x];
-        if channel.cr & SUSP != 0 && !channel.suspended && !at_work && channel.arriving.is_empty() {
+        let asked = channel.cr & (EN | SUSP) == EN | SUSP && !channel.suspended;
+        if asked && !at_work && channel.arriving.is_empty() {
             channel.suspended = true;
             channel.raise(SUSPF, cycle);
         }
@@ -1303,6 +1304,15 @@ impl Regs {
         known.then_some((x, register))
     }
 
+    /// Whether `offset` is where CxTR3 would be of a channel of the GPDMA
+    /// without 2D addressing.
+    fn is_linear_tr3(&self, offset: u32) -> bool {
+        let has_two_d = self.channels.iter().any(|channel| channel.two_d);
+        let place = offset.checked_sub(reg::TR3).filter(|from| from % reg::STRIDE == 0);
+        let channel = place.and_then(|from| self.channels.get((from / reg::STRIDE) as usize));
+        has_two_d && channel.is_some_and(|channel| !channel.two_d)
+    }
+
     fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
         if let Some((x, register)) = self.channel_register(offset) {
             let channel = &self.channels[x];
@@ -1348,6 +1358,9 @@ impl Regs {
                 // 0, this register cannot be written."
                 reg::MISR | reg::SMISR | reg::SECCFGR | reg::RCFGLOCKR => Ok(()),
                 reg::PRIVCFGR if value == 0 => Ok(()),
+                // Embassy writes 0, for no 2D addressing, on any channel. The
+                // GPDMA has CxTR3 of channels 12 to 15 only (section 17.8.16).
+                offset if value == 0 && self.is_linear_tr3(offset) => Ok(()),
                 reg::PRIVCFGR => Err(refused("a privileged DMA channel (PRIVCFGR)")),
                 offset => Err(self.names.no_model(offset)),
             };
@@ -1398,13 +1411,10 @@ impl Regs {
             return channel.reset();
         }
         if !enabled {
-            if value & SUSP & !channel.cr != 0 {
-                return Err("SUSP set in a DMA channel that is disabled");
-            }
-            if value & SUSP == 0 {
-                channel.cr &= !SUSP;
-                channel.suspended = false;
-            }
+            // SUSP is for "an active channel" (section 17.8.10). Embassy sets
+            // it in any, waits for SUSPF or IDLEF, and then sets RESET.
+            channel.cr = channel.cr & !SUSP | value & SUSP;
+            channel.suspended &= value & SUSP != 0;
             return if value & EN != 0 { self.enable(x, cx) } else { Ok(()) };
         }
         // A write of 0 to EN is ignored.

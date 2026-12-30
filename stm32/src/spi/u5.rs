@@ -227,8 +227,6 @@ pub const TXC: u32 = 1 << 12;
 pub const RXPLVL: u32 = 0b11 << 13;
 pub const RXWNE: u32 = 1 << 15;
 const IER_BITS: u32 = 0x3FF;
-/// The flags that SPI_IFCR clears.
-const CLEARED: u32 = 0xBF8;
 
 // SPI_AUTOCR, section 68.8.8.
 pub const TRIGSEL: u32 = 0xF << 16;
@@ -1236,7 +1234,8 @@ impl Regs {
             reg::CFG2 => return self.cfg2_write(value, cx),
             reg::IER if value & !IER_BITS != 0 => return refused(RESERVED),
             reg::IER => self.ier = value,
-            reg::IFCR if value & !CLEARED != 0 => return refused(RESERVED),
+            // Embassy writes 1 to every bit, of which the reserved ones have no
+            // flag to clear.
             reg::IFCR => self.flags &= !value,
             reg::AUTOCR if value & !AUTOCR_BITS != 0 => return refused(RESERVED),
             reg::AUTOCR => {

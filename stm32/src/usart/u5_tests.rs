@@ -317,6 +317,18 @@ fn each_instance_receives_and_requests_its_own_interrupt() {
     }
 }
 
+/// RM0456 rev 7 section 66.8.4: bits 22 to 20 are reserved. Embassy sets the
+/// two that are WUS on other chips.
+#[test]
+fn cr3_ignores_the_bits_of_wus() {
+    for instance in ALL {
+        let mut b = bench(instance);
+        b.set(reg::CR3, EIE | 0b11 << 20);
+        assert_eq!(b.read(reg::CR3), EIE);
+        assert!(b.write(reg::CR3, 1 << 22).is_err());
+    }
+}
+
 /// RM0456 rev 7 tables 674 and 686: every instance has the prescaler, those
 /// with the basic feature set too. Section 66.8.15: 0b0010 divides by 4.
 #[test]

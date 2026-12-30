@@ -753,12 +753,17 @@ fn a_repeated_block_takes_its_offsets() {
     assert_eq!(b.bytes(DESTINATION, 4), [4, 3, 2, 1]);
 }
 
-/// Only channels 12 to 15 have CxTR3, CxBR2 and BRC (table 145).
+/// Only channels 12 to 15 have CxTR3, CxBR2 and BRC (table 145). Embassy writes
+/// 0 where the others would have CxTR3.
 #[test]
 fn channels_0_to_11_have_no_2d_addressing() {
     let mut b = Bench::new();
     assert!(b.mcu.read(GPDMA1 + reg::TR3 + 11 * reg::STRIDE, Size::Word).is_err());
     assert!(b.mcu.read(GPDMA1 + reg::BR2 + 11 * reg::STRIDE, Size::Word).is_err());
+    let tr3 = GPDMA1 + reg::TR3 + 11 * reg::STRIDE;
+    b.mcu.write(tr3, Size::Word, 0).unwrap();
+    assert!(b.mcu.write(tr3, Size::Word, 1).is_err());
+    assert!(b.mcu.write(GPDMA1 + reg::BR2 + 11 * reg::STRIDE, Size::Word, 0).is_err());
     let what = b.gpdma().refused(11, reg::BR1, 1 << 16);
     assert_eq!(what, "a reserved bit of a DMA channel's register");
 }
@@ -1187,8 +1192,12 @@ fn a_channel_at_work_is_not_reset() {
     b.at(E).gpdma().as_(0, WORDS, TIM2_UP).point(0, SOURCE, DESTINATION, 4).enable(0);
     let what = b.gpdma().refused(0, reg::CR, EN | RESET);
     assert_eq!(what, "RESET of a DMA channel that is neither suspended nor disabled");
-    let what = b.gpdma().refused(1, reg::CR, SUSP);
-    assert_eq!(what, "SUSP set in a DMA channel that is disabled");
+    b.gpdma().set(1, reg::CR, SUSP);
+    assert_eq!((b.gpdma().get(1, reg::CR), b.gpdma().get(1, reg::SR)), (SUSP, IDLEF));
+    let what = b.gpdma().refused(1, reg::CR, SUSP | EN);
+    assert_eq!(what, "a DMA channel enabled with SUSP set");
+    b.gpdma().set(1, reg::CR, SUSP | RESET);
+    assert_eq!(b.gpdma().get(1, reg::CR), 0);
     // As ST's HAL does.
     b.gpdma().set(2, reg::CR, SUSP | RESET);
     assert_eq!(b.gpdma().get(2, reg::CR), 0);

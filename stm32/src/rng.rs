@@ -233,13 +233,23 @@ fn is_configuration_a(cr: u32) -> bool {
     config1(cr) == 0x0F && cr & (NISTC | RNG_CONFIG3) == NISTC | RNG_CONFIG3
 }
 
+/// Whether `cr` has the values of configuration C of table 464 with NISTC set,
+/// as Embassy has them. RNG_CONFIG3 then gives the two loops that the table has
+/// for C.
+fn is_configuration_c_custom(cr: u32) -> bool {
+    config1(cr) == 0x0F && cr & (NISTC | RNG_CONFIG3) == NISTC | 0xD << 8
+}
+
 /// Whether the manual has the timing of the configuration in `cr`: A, B, and
 /// the reset value and C, which differ in RNG_CONFIG1. RNG_CONFIG3 counts with
 /// NISTC only. RNG_CONFIG2 may be 1, "when RNG power consumption is critical".
 fn is_configuration_known(cr: u32) -> bool {
     let is_default = cr & NISTC == 0 && matches!(config1(cr), 0x08 | 0x0F);
     cr & RNG_CONFIG2 <= 1 << RNG_CONFIG2.trailing_zeros()
-        && (is_default || is_configuration_a(cr) || is_configuration_b(cr))
+        && (is_default
+            || is_configuration_a(cr)
+            || is_configuration_b(cr)
+            || is_configuration_c_custom(cr))
 }
 
 impl Step {
