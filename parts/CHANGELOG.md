@@ -22,6 +22,8 @@ What changes for users of `microsim-parts`.
   advanced sector protection have no model.
 - New: the W956D8MBYA and W956A8MBYA, 64 Mbit HyperRAMs. The differential clock
   and the partial array refresh have no model.
+- New: an SD card, SDHC or SDXC, in SD and in SPI mode, with the default and the
+  high speed. Locking, the security commands and UHS have no model.
 - Needs Rust 1.95 or later. It was 1.91.
 
 ## 0.2.0

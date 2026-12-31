@@ -12,6 +12,7 @@ pub mod m27c322;
 pub mod mx25lm51245g;
 mod octal;
 pub mod p25q16h;
+pub mod sd_card;
 mod serial_nor;
 mod sparse;
 pub mod w25q16jv;

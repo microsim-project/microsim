@@ -25,6 +25,7 @@
 //! |             | [`memory::at27c1024`], [`memory::m27c322`]: EPROMs                      |
 //! |             | [`memory::mx25lm51245g`]: 512 Mbit flash on one or eight lines          |
 //! |             | [`memory::w956x8mbya`]: 64 Mbit HyperRAM                                |
+//! |             | [`memory::sd_card`]: SD cards, on the SD bus or on SPI                  |
 //! | [`io`]      | [`io::mcp23017`], [`io::mcp23s17`], [`io::pcf8574`]: I/O expanders.     |
 //! |             | [`io::pca9685`]: I²C PWM. [`io::um245r`]: USB parallel FIFO             |
 //! | [`passive`] | [`passive::resistor`], [`passive::capacitor`], [`passive::crystal`]     |
