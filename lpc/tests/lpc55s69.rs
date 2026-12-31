@@ -176,15 +176,14 @@ fn a_register_without_a_model_is_a_fault_that_names_it() {
 #[test]
 fn every_peripheral_names_its_registers_at_both_addresses() {
     let mut mcu = Standalone::new(config()).unwrap();
-    for (addr, bits) in [(0x4000_0220, 1 << 13), (0x4000_0224, 1 << 11), (0x4000_0228, 1 << 28)] {
+    for (addr, bits) in [(0x4000_0220, 1 << 18), (0x4000_0224, 1 << 11), (0x4000_0228, 3 << 28)] {
         mcu.write(addr, Size::Word, bits).unwrap();
     }
     let mut fault_at = |addr, size| mcu.read(addr, size).unwrap_err().to_string();
     let flexcomm = "FLEXCOMM0/I2C0/I2S0/SPI0/USART0";
     for (addr, name) in [
-        (0x4000_1014, "IOCON: PIO0_5".to_owned()),
-        (0x4008_C020, "GPIO: B1_0".to_owned()),
-        (0x4008_E104, "GPIO: PIN1".to_owned()),
+        (0x4000_4000, "PINT: ISEL".to_owned()),
+        (0x400A_8000, "SECGPIO: B0_0".to_owned()),
         (0x4008_6FF8, format!("{flexcomm}: PSELID")),
         (0x4008_6E00, format!("{flexcomm}: FIFOCFG")),
         (0x4009_F400, "FLEXCOMM8/SPI8: CFG".to_owned()),
@@ -195,8 +194,8 @@ fn every_peripheral_names_its_registers_at_both_addresses() {
             assert!(fault.contains(&format!("{name} is not modelled yet")), "{addr:#x}: {fault}");
         }
     }
-    let fault = fault_at(0x4008_C021, Size::Byte);
-    assert!(fault.contains("GPIO: B1_1 is not modelled yet"), "{fault}");
+    let fault = fault_at(0x400A_8001, Size::Byte);
+    assert!(fault.contains("SECGPIO: B0_1 is not modelled yet"), "{fault}");
     let fault = fault_at(0x4000_0004, Size::Word);
     assert!(fault.contains("SYSCON: offset 0x4, where it has no register"), "{fault}");
 }

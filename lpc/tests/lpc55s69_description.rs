@@ -125,6 +125,16 @@ fn the_lpc55s69_matches_nxps_svd_but_for_known_differences() {
 const NOT_AS_IN_THE_SVD: [&str; 4] =
     ["SYSCON.FMCCR", "SYSCON.CLOCK_CTRL", "SYSCON.DEVICE_ID0", "SYSCON.DIEID"];
 
+/// Whether the manual decides against the SVD for the register `name`: also for
+/// those of the GPIO that read the pins, table 344, for whose reset value the
+/// manual has "ext".
+fn is_not_as_in_the_svd(name: &str) -> bool {
+    let of_pins = name.strip_prefix("GPIO.").is_some_and(|register| {
+        ["B", "W", "PIN", "MPIN"].iter().any(|name| register.starts_with(name))
+    });
+    of_pins || NOT_AS_IN_THE_SVD.contains(&name)
+}
+
 /// A checked register has a reset value on which the manual and the SVD agree,
 /// but for those.
 #[test]
@@ -139,7 +149,7 @@ fn checked_registers_reset_to_what_the_svd_says() {
                 let reset = (register.reset.value, register.reset.defined);
                 let name = format!("{}.{}", ours.name, register.name);
                 let svd = (their.reset_value & their.reset_mask, their.reset_mask);
-                assert_eq!(reset == svd, !NOT_AS_IN_THE_SVD.contains(&&name[..]), "{name}");
+                assert_eq!(reset == svd, !is_not_as_in_the_svd(&name), "{name}");
             }
         }
     }

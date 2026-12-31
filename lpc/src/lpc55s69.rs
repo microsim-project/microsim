@@ -43,8 +43,9 @@
 //! ROM left there. Erased flash reads as ones, where the chip has a hardware
 //! fault (UM11126 section 5.3).
 //!
-//! A board can only wire the pads of the crystals yet, as nothing drives or
-//! reads the others.
+//! The pins of the ports are configured by IOCON and used by the GPIO, which is
+//! the only function with a model yet. A board can wire them and the pads of
+//! the crystals, as nothing drives or reads the others.
 //!
 //! # Timing
 //!
@@ -65,14 +66,17 @@ use microsim_core::param::{Parameter, Params};
 use microsim_core::part::{Item, SetupError};
 use microsim_core::peripheral::PeripheralId;
 pub use microsim_core::sim::Stop;
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{self, NetId};
 use microsim_core::sim::{self, Rate, Time};
-use microsim_desc::{Armv8mCore, Chip, Core, Error, Part, param_set};
+use microsim_desc::{Armv8mCore, Chip, Core, Error, PadDrivers, Part, Thresholds, param_set};
 
 use crate::anactrl::{self, Anactrl};
 use crate::bus::{self, Block, Bus, Names, Unmodelled};
 use crate::clocks::{self, Fros, Tree};
+use crate::gpio::{self, Gpio};
 use crate::groups::{Area, Group, groups};
+use crate::iocon::{self, Iocon};
+use crate::pads::{self, Pads};
 use crate::pmc::{self, Pmc};
 use crate::syscon::{self, Gates, Silicon, Syscon};
 use crate::{SECURE, Shared, boot};
@@ -251,7 +255,8 @@ impl Config {
         force: bool,
     ) -> Result<Config, SetupError> {
         let (chip, params) = (self.device, &mut self.params);
-        param_set(&chip.name, &chip.parameters, &[], params, symbol, value, force)?;
+        let pads = pads::NAMES.map(str::to_owned);
+        param_set(&chip.name, &chip.parameters, &pads, params, symbol, value, force)?;
         Ok(self)
     }
 
@@ -298,6 +303,28 @@ impl Config {
             stop_on_hard_fault: false,
             deep_sleep: false,
         })
+    }
+
+    /// How the pins read a voltage, by the supply, and what they drive and pull
+    /// through.
+    fn characteristics(
+        &self,
+        sim: &sim::Builder,
+    ) -> Result<(Vec<(f64, net::Thresholds)>, PadDrivers), String> {
+        let chip = self.device;
+        if chip.thresholds.is_empty() || chip.thresholds.iter().any(|given| !given.checked) {
+            return Err("its description needs checked input thresholds".into());
+        }
+        let drivers = PadDrivers::new(
+            ["Rpu", "Rpd"],
+            &pads::NAMES.map(str::to_owned),
+            &chip.checked_outputs()?,
+            &chip.parameters,
+            &self.params,
+            sim,
+            sim.component(),
+        )?;
+        Ok((chip.thresholds.iter().map(Thresholds::by_supply).collect(), drivers))
     }
 
     /// How fast the internal oscillators run.
@@ -358,33 +385,7 @@ impl Config {
                 builder.claim(id, start | SECURE, (start | SECURE) + (size - 1));
             }
         }
-        for group in groups(&chip.peripherals).map_err(refused)? {
-            match &group.name()[..] {
-                "SYSCON" => {
-                    for registers in [syscon::REGISTERS, clocks::SYSCON_REGISTERS] {
-                        bus::check(chip, "SYSCON", registers).map_err(refused)?;
-                    }
-                    let syscon = Syscon::new(chip, silicon).map_err(refused)?;
-                    self.group_add(&mut builder, &group, syscon)
-                }
-                "ANACTRL" => {
-                    bus::check(chip, "ANACTRL", anactrl::REGISTERS).map_err(refused)?;
-                    self.group_add(&mut builder, &group, Anactrl)
-                }
-                "PMC" => {
-                    bus::check(chip, "PMC", pmc::REGISTERS).map_err(refused)?;
-                    let pins = |input, output| {
-                        let (&input, &output) = pads.get(input).zip(pads.get(output))?;
-                        Some(Pins { input, output, ground: rails.gnd })
-                    };
-                    let main = pins("XTAL32M_P", "XTAL32M_N");
-                    let slow = pins("XTAL32K_P", "XTAL32K_N");
-                    self.group_add(&mut builder, &group, Pmc::new(main, slow))
-                }
-                _ => self.group_add(&mut builder, &group, Unmodelled),
-            }
-            .map_err(refused)?;
-        }
+        self.peripherals_add(&mut builder, silicon, &pads, rails.gnd).map_err(refused)?;
         match self.trust_zone {
             true => {
                 builder.alias(flash | SECURE, "flash");
@@ -395,10 +396,65 @@ impl Config {
             }
             false => secure_refuse(&mut builder),
         }
+        let (thresholds, drivers) = self.characteristics(sim).map_err(refused)?;
+        let pads = Pads::new(sim, rails, &pads, &thresholds, &drivers);
         let max_hz = silicon.max_hz;
-        builder.shared(Shared { gates: Gates::RESET, clocks: tree, software_reset: false, max_hz });
+        builder.shared(Shared {
+            gates: Gates::RESET,
+            clocks: tree,
+            pads,
+            software_reset: false,
+            max_hz,
+        });
         builder.unmapped("BOOT", boot::new(flash, self.trust_zone));
         Ok(builder)
+    }
+
+    /// Put the peripherals of the revision `silicon` on the bus, on the nets
+    /// `pads` and on the ground `ground`.
+    fn peripherals_add(
+        &self,
+        builder: &mut Builder<v8m::Config>,
+        silicon: Silicon,
+        pads: &BTreeMap<&str, NetId>,
+        ground: NetId,
+    ) -> Result<(), String> {
+        let chip = self.device;
+        for group in groups(&chip.peripherals)? {
+            match &group.name()[..] {
+                "SYSCON" => {
+                    for registers in [syscon::REGISTERS, clocks::SYSCON_REGISTERS] {
+                        bus::check(chip, "SYSCON", registers)?;
+                    }
+                    let syscon = Syscon::new(chip, silicon)?;
+                    self.group_add(builder, &group, syscon)
+                }
+                "ANACTRL" => {
+                    bus::check(chip, "ANACTRL", anactrl::REGISTERS)?;
+                    self.group_add(builder, &group, Anactrl)
+                }
+                "PMC" => {
+                    bus::check(chip, "PMC", pmc::REGISTERS)?;
+                    let pins = |input, output| {
+                        let (&input, &output) = pads.get(input).zip(pads.get(output))?;
+                        Some(Pins { input, output, ground })
+                    };
+                    let main = pins("XTAL32M_P", "XTAL32M_N");
+                    let slow = pins("XTAL32K_P", "XTAL32K_N");
+                    self.group_add(builder, &group, Pmc::new(main, slow))
+                }
+                "IOCON" => {
+                    bus::check(chip, "IOCON", iocon::REGISTERS)?;
+                    self.group_add(builder, &group, Iocon)
+                }
+                "GPIO" => {
+                    bus::check(chip, "GPIO", gpio::REGISTERS)?;
+                    self.group_add(builder, &group, Gpio)
+                }
+                _ => self.group_add(builder, &group, Unmodelled),
+            }?;
+        }
+        Ok(())
     }
 
     /// Put `block` on the bus, as the registers of `group`.
@@ -436,7 +492,9 @@ fn pads_wire(
     let mut board = wiring.pads;
     let package = chip.packages.iter().find(|package| package.name == part.package);
     let pads = package.into_iter().flat_map(|package| package.pins.iter());
-    let pads = pads.flat_map(|(_, pads)| pads).filter(|pad| pad.starts_with("XTAL"));
+    let pads = pads
+        .flat_map(|(_, pads)| pads)
+        .filter(|pad| pad.starts_with("PIO") || pad.starts_with("XTAL"));
     let pads: BTreeMap<&str, NetId> = pads
         .map(|pad| (&pad[..], board.remove(pad).unwrap_or_else(|| sim.net_add(&pad[..]))))
         .collect();

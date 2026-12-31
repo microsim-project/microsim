@@ -3,6 +3,7 @@
 
 mod bench;
 mod clocks;
+mod gpio;
 mod lpc55s69;
 mod lpc55s69_description;
 mod oscillators;

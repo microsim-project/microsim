@@ -7,8 +7,11 @@ pub mod blueprint;
 mod boot;
 mod bus;
 mod clocks;
+mod gpio;
 mod groups;
+mod iocon;
 pub mod lpc55s69;
+mod pads;
 mod pll;
 mod pmc;
 mod syscon;
@@ -25,10 +28,11 @@ pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[lpc55s69::description];
 const SECURE: u32 = 1 << 28;
 
 /// What the peripherals of a chip share.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Shared {
     gates: syscon::Gates,
     clocks: clocks::Tree,
+    pads: pads::Pads,
     /// SWR_RESET resets the chip, by SWRRESETENABLE of the PMC.
     software_reset: bool,
     /// The highest frequency of the system clock that the chip is made for.

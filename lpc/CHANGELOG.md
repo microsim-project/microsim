@@ -18,3 +18,6 @@ What changes for users of `microsim-lpc`.
 - LPC55S69: SYSCON's software reset and the cause of the last reset, which the
   PMC shows. `Config::revision` builds the chip as silicon revision 0A or 1B, of
   which 0A runs at up to 100 MHz.
+- LPC55S69: the pins of both ports, with IOCON and the GPIO. The other functions
+  of a pin are faults. Reading a single pin whose digital input is off is a
+  finding.

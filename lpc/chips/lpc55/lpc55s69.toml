@@ -768,6 +768,44 @@ XTAL32K_P = { functions = ["XTAL32K_P"], port = false, checked = true }
 XTAL32M_N = { functions = ["XTAL32M_N"], port = false, checked = true }
 XTAL32M_P = { functions = ["XTAL32M_P"], port = false, checked = true }
 
+# Data sheet table 24.
+[[thresholds]]
+vcc = 1.8
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
+# Data sheet table 24: VOL and VOH, of which VOH is given from 1.8 V and from 2.7
+# V on.
+[output.standard]
+checked = true
+
+[[output.standard.levels]]
+vcc = 1.8
+low = { volts = 0.4, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.5, current = "4 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "4 mA" }
+checked = true
+
+[parameter.Rpu]
+type = "resistance"
+minimum = "40 kohm"
+typical = "50 kohm"
+maximum = "62 kohm"
+checked = true
+
+[parameter.Rpd]
+type = "resistance"
+minimum = "40 kohm"
+typical = "50 kohm"
+maximum = "62 kohm"
+checked = true
+
 # Data sheet table 14. VDD is of the pins, and VBAT_DCDC and VBAT_PMU of the
 # regulators. The core's supply, VDD_PMU, comes from the DC-DC converter: its
 # coil and capacitors, on LX, FB and VDD_PMU, are not modelled. USB0_3V3 and

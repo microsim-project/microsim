@@ -2,7 +2,7 @@
 
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Crystal, Element};
+use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Element, Level};
 use microsim_core::units::Frequency;
 use microsim_core::{Fault, FindingKind};
 use microsim_loader::Segment;
@@ -54,6 +54,21 @@ impl Bench {
         let crystal = Crystal { start_up: start, ..Crystal::new(Frequency::from_hz(hz)) };
         let mut part = self.0.sim.component_build("Y1", None);
         part.element_add(Element::Crystal { ends, crystal });
+    }
+
+    /// A driver of the test bench on `pad`, which leaves it alone at first.
+    pub fn driver_add(&mut self, pad: &str) -> DriverId {
+        let (net, rails) = (self.0.pad(pad).unwrap(), self.0.rails);
+        let mut part = self.0.sim.component_build("bench", None).on(rails);
+        part.driver_add(net, Electrical::PLACEHOLDER)
+    }
+
+    pub fn drive(&mut self, driver: DriverId, drive: Drive) {
+        self.0.sim.drive(driver, drive);
+    }
+
+    pub fn level(&self, pad: &str) -> Level {
+        self.0.sim.nets().level(self.0.pad(pad).unwrap())
     }
 
     /// Run on for `time`.

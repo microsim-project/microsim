@@ -24,8 +24,9 @@
 use microsim_core::peripheral::{BusCx, Guard, MemoryRequest, Reset};
 use microsim_desc::{Chip, Peripheral};
 
-use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
+use crate::pads::port_reset;
+use crate::{Shared, gpio};
 
 /// The registers for the clocks and the resets, each in threes.
 const PRESETCTRL: u32 = 0x100;
@@ -128,6 +129,11 @@ impl Gate {
         Some(new.map(|register| Gate::new(register, gate.bit)).ok_or_else(refused))
     }
 
+    /// Whether PRESETCTRL, whose bits are the same, holds it in reset.
+    pub fn is_held(self, gates: &Gates) -> bool {
+        gates.held[self.register] & self.mask != 0
+    }
+
     /// Check that the clock is on, or say what an access without it is.
     pub fn check(self, gates: &Gates) -> Result<(), &'static str> {
         match gates.clocks[self.register] & self.mask {
@@ -224,6 +230,13 @@ impl Syscon {
                 cx.peripheral_reset(base, new.held[register] & mask != 0);
             }
         }
+        // The ports of the GPIO have a bit each, and the description no gate.
+        for port in 0..2 {
+            let mask = 1 << (gpio::GPIO0_BIT + port);
+            if new.held[0] & !old.held[0] & mask != 0 {
+                port_reset(cx, port as usize);
+            }
+        }
         cx.shared_mut::<Shared>().gates = new;
         Ok(())
     }
@@ -268,7 +281,7 @@ impl Block for Syscon {
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        let Shared { mut gates, clocks, software_reset, .. } = *cx.shared::<Shared>();
+        let &Shared { mut gates, clocks, software_reset, .. } = cx.shared::<Shared>();
         match offset {
             DEVICE_ID0 | DIEID => {
                 return Err(Refused::Unmodelled("a write to a register that is only read"));
