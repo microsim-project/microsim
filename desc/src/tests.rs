@@ -1812,6 +1812,19 @@ fn spm_ignores_what_is_no_command_only_if_described() {
 }
 
 #[test]
+fn spm_erases_one_page_at_once_unless_described() {
+    let pages = |text: &str| {
+        let chip = with(AVR_CHIP, "spm_lock_bits = 0x3C", text);
+        let Core::Avr(core) = load(AVR_FAMILY, &avr_kinds(), &chip).unwrap().core else {
+            panic!("not an AVR")
+        };
+        core.spm_erase_pages
+    };
+    assert_eq!(pages("spm_lock_bits = 0x3C"), 1);
+    assert_eq!(pages("spm_lock_bits = 0x3C\nspm_erase_pages = 4"), 4);
+}
+
+#[test]
 fn lock_bits_are_described_as_fuses_are() {
     let chip = avr();
     let lock = &chip.locks[0];

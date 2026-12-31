@@ -76,10 +76,10 @@ pub(crate) enum Effect {
 
 /// The fuses the models know, with the widths in bits that chips have them in.
 /// CKSEL and BODLEVEL have two bits on the ATtiny13A (DS40002307A tables 17-3
-/// and 17-4).
-pub(crate) const KNOWN: [(&str, &[u8], Effect); 16] = [
+/// and 17-4), and SUT has one on the ATtiny441 and 841 (doc8495H table 23-5).
+pub(crate) const KNOWN: [(&str, &[u8], Effect); 19] = [
     ("CKSEL", &[2, 4], Effect::Needed),
-    ("SUT", &[2], Effect::Needed),
+    ("SUT", &[1, 2], Effect::Needed),
     ("CKDIV8", &[1], Effect::Needed),
     ("BOOTRST", &[1], Effect::Optional),
     ("BOOTSZ", &[2], Effect::Optional),
@@ -94,6 +94,9 @@ pub(crate) const KNOWN: [(&str, &[u8], Effect); 16] = [
     ("SPIEN", &[1], Effect::Inert),
     ("EESAVE", &[1], Effect::Inert),
     ("BODLEVEL", &[2, 3], Effect::Optional),
+    ("BODACT", &[2], Effect::Optional),
+    ("BODPD", &[2], Effect::Optional),
+    ("ULPOSCSEL", &[3], Effect::Optional),
 ];
 
 /// Where a fuse is: the index of its byte, and its field.
@@ -157,6 +160,9 @@ pub(crate) enum Source {
     Attiny15,
     /// The 128 kHz internal oscillator.
     Rc128k,
+    /// The ultra low power oscillator, which the watchdog has at 32 kHz, at the
+    /// frequency that ULPOSCSEL selects: doc8495H section 6.2.3.
+    Ulp,
     /// The low-frequency crystal oscillator, for a watch crystal.
     LowFrequencyCrystal,
     /// The low-frequency crystal oscillator of a chip whose SUT, and not
@@ -191,6 +197,9 @@ pub(crate) struct Clocks {
     /// The typical frequency of the RC oscillator in hertz by OSCCAL, by rising
     /// values, or empty.
     pub rc_by_osccal: &'static [(u8, u64)],
+    /// Whether SUT is a single bit, which selects a start-up time from
+    /// power-down alone.
+    pub has_short_sut: bool,
 }
 
 impl Clocks {
@@ -211,6 +220,22 @@ impl Clocks {
                     | Source::Crystal
             )
         })
+    }
+
+    /// Whether SUT, where it is a single bit, is not reserved for the clock
+    /// source that `cksel` selects: doc8495H table 6-5.
+    pub fn is_valid(&self, cksel: u8, sut: u8) -> bool {
+        match self.sources[usize::from(cksel)] {
+            Source::Reserved | Source::Attiny15 => false,
+            Source::LowFrequencyCrystalBySut => true,
+            Source::Crystal if cksel & 1 == 0 => true,
+            _ => sut == 0,
+        }
+    }
+
+    /// Whether a value of CKSEL selects the ULP oscillator.
+    pub fn has_ulp(&self) -> bool {
+        self.sources.contains(&Source::Ulp)
     }
 
     /// Whether a value of CKSEL selects the RC oscillator at 4 MHz.
@@ -236,6 +261,7 @@ impl Source {
             "pll" => Source::Pll,
             "attiny15" => Source::Attiny15,
             "rc_128k" => Source::Rc128k,
+            "ulp" => Source::Ulp,
             "low_frequency_crystal" => Source::LowFrequencyCrystal,
             "low_frequency_crystal_by_sut" => Source::LowFrequencyCrystalBySut,
             "full_swing_crystal" => Source::FullSwingCrystal,
@@ -349,6 +375,28 @@ pub const FAST_RC_HZ: u64 = 9_600_000;
 /// DS40002061B section 9.5.
 pub const WATCH_CRYSTAL_HZ: u64 = 32_768;
 
+/// The frequency of the ultra low power oscillator as ULPOSCSEL in `bytes`
+/// selects it, where the chip has the fuse and its value is not reserved:
+/// doc8495H table 6-2. The watchdog oscillator is the same one at 32 kHz, of
+/// which the chip has `watchdog_hz`, and the model has the other frequencies
+/// off by the same factor.
+pub(crate) fn ulp(device: &Device, bytes: &[u8], watchdog_hz: u64) -> Option<Rate> {
+    find(device, "ULPOSCSEL")?;
+    let doublings = match value(device, bytes, "ULPOSCSEL") {
+        0b111 => 0,
+        0b110 => 1,
+        0b101 => 2,
+        0b100 => 3,
+        0b011 => 4,
+        _ => return None,
+    };
+    Some(Rate { hz: watchdog_hz, nominal_hz: ULP_HZ }.derived(ULP_HZ << doublings))
+}
+
+/// The nominal frequency of the ultra low power oscillator, doc8495H section
+/// 6.2.3. Table 8-5 has 512 of its cycles as 16 ms.
+pub const ULP_HZ: u64 = 32_000;
+
 /// The clock source that `bytes` select, or why the chip would not run as the
 /// fuses ask. Whether the board has the crystal or the external clock shows as
 /// the chip starts.
@@ -380,6 +428,13 @@ pub(crate) fn clock_source(
             ));
         }
         Source::Rc128k => Selected::Internal(watchdog_hz.into()),
+        Source::Ulp => match ulp(device, bytes, watchdog_hz) {
+            Some(rate) => Selected::Internal(rate),
+            None => {
+                let ulposcsel = value(device, bytes, "ULPOSCSEL");
+                return Err(format!("{} is reserved", setting(device, "ULPOSCSEL", ulposcsel)));
+            }
+        },
         Source::LowFrequencyCrystal => Selected::Crystal(low_frequency_crystal(INTERNAL_LOAD)),
         Source::LowFrequencyCrystalBySut => {
             Selected::Crystal(low_frequency_crystal(INTERNAL_LOAD_BY_SUT))
@@ -429,6 +484,7 @@ pub(crate) fn clock_pins(device: &Device, bytes: &[u8]) -> [bool; 2] {
         | Source::Pll
         | Source::Attiny15
         | Source::Rc128k
+        | Source::Ulp
         | Source::Reserved => [false, false],
     }
 }
@@ -539,12 +595,21 @@ pub(crate) fn delay(
 ) -> Result<Delay, String> {
     let (cksel, sut) = (value(device, bytes, "CKSEL"), value(device, bytes, "SUT"));
     let selected = setting(device, "CKSEL", cksel);
-    let reserved = || Err(format!("SUT = {sut:02b} is reserved for {selected}"));
+    let reserved = || format!("{} is reserved for {selected}", setting(device, "SUT", sut));
+    if device.clocks.has_short_sut {
+        // Doc8495H table 6-5 has the same for every source: 14 CK and 16 ms.
+        // Table 25-5 gives tTOUT typically as 64 ms at 3 V instead.
+        // TODO: measure tTOUT on hardware.
+        if !device.clocks.is_valid(cksel, sut) {
+            return Err(reserved());
+        }
+        return Ok(Delay { ck: 14, source_hz, time_out: SHORT_TIME_OUT, watchdog_hz });
+    }
     let by_sut = |ck| match sut {
         0b00 => Ok((ck, NO_TIME_OUT)),
         0b01 => Ok((ck, SHORT_TIME_OUT)),
         0b10 => Ok((ck, LONG_TIME_OUT)),
-        _ => reserved(),
+        _ => Err(reserved()),
     };
     let source = device.clocks.sources[usize::from(cksel)];
     let (ck, time_out) = match source {
@@ -557,6 +622,7 @@ pub(crate) fn delay(
         | Source::Rc9600k
         | Source::Rc4800k
         | Source::Rc4m
+        | Source::Ulp
         | Source::Rc128k => by_sut(14)?,
         // Doc2586Q table 6-5, by SUT only from power-down.
         Source::Pll => (0, SHORT_TIME_OUT),
@@ -569,7 +635,7 @@ pub(crate) fn delay(
         Source::LowFrequencyCrystalBySut => match sut {
             0b00 => (0, SHORT_TIME_OUT),
             0b01 | 0b10 => (0, LONG_TIME_OUT),
-            _ => reserved()?,
+            _ => return Err(reserved()),
         },
         // DS40002061B tables 9-4 and 9-6, Atmel-7766J table 6-4, DS40002211A
         // tables 10-4 and 10-6 and DS40002269A table 6-10, by CKSEL0 and SUT:
@@ -617,6 +683,14 @@ pub(crate) struct StartUp {
 
 /// The start-up time that `cksel` and `sut` select, which are not reserved.
 pub(crate) fn start_up(clocks: &Clocks, cksel: u8, sut: u8) -> StartUp {
+    // The two bits that have the same start-up time from power-down where SUT
+    // has two: doc8495H table 6-5.
+    let sut = match (clocks.has_short_sut, clocks.sources[usize::from(cksel)], sut) {
+        (false, ..) => sut,
+        (true, Source::LowFrequencyCrystalBySut | Source::Crystal, 1) => 0b10,
+        (true, Source::Crystal, _) if cksel & 1 != 0 => 0b10,
+        (true, ..) => 0b00,
+    };
     match clocks.sources[usize::from(cksel)] {
         // DS40002061B tables 9-16, 9-12 and 9-14, Atmel-7766J tables 6-9 and
         // 6-8, DS40002211A tables 10-14, 10-10 and 10-12, and Atmel-7799E
@@ -626,6 +700,7 @@ pub(crate) fn start_up(clocks: &Clocks, cksel: u8, sut: u8) -> StartUp {
         | Source::Rc9600k
         | Source::Rc4800k
         | Source::Rc4m
+        | Source::Ulp
         | Source::Rc128k => StartUp { ck: 6, time_out: 0, crystal: false },
         // Doc2586Q table 6-5.
         Source::Pll => StartUp {

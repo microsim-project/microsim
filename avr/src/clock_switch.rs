@@ -83,6 +83,9 @@ pub(crate) struct Fused {
     pub source: Rate,
     /// The frequency of the RC oscillator with RCFREQ clear.
     pub rc: Rate,
+    /// The frequency of the ultra low power oscillator as the fuses select it,
+    /// on a chip that has it.
+    pub ulp: Option<Rate>,
     pub clocks: Clocks,
     /// The clock on XTAL1, if it is that source.
     pub external: Option<Square>,
@@ -275,6 +278,10 @@ impl ClockSwitch {
             Source::Rc4m => Err(PeripheralFault::Undefined {
                 what: "the clock switch with the 4 MHz oscillator (CLKSEL0)",
             }),
+            // The chips with this have CLKCR (`clkcr.rs`).
+            Source::Ulp => Err(PeripheralFault::Undefined {
+                what: "the clock switch with the ultra low power oscillator (CLKSEL0)",
+            }),
             Source::Attiny15 | Source::Reserved => {
                 unreachable!("the fuses select no reserved clock source")
             }
@@ -462,7 +469,7 @@ impl ClockSwitch {
 
 /// The time `ck` cycles of a clock of `hz` take, rounded down to the
 /// picosecond.
-fn start_time(ck: u64, hz: u64) -> Time {
+pub(crate) fn start_time(ck: u64, hz: u64) -> Time {
     Time::from_ps(ck * 1_000_000_000_000 / hz)
 }
 

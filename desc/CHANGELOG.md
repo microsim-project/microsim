@@ -13,6 +13,8 @@ What changes for users of `microsim-desc`.
   the same name: how many words an interrupt vector takes.
 - Breaking: `AvrCore` has a new field, `spm_ignores_other_commands`, and
   `[core.avr]` a key of the same name: whether SPMCSR ignores what is no command.
+- Breaking: `AvrCore` has a new field, `spm_erase_pages`, and `[core.avr]` a key
+  of the same name: how many pages self-programming erases at once.
 - Breaking: `Register` has a new field, `fields`, and the registers of a kind and
   of `[shared]` a key of the same name: names for some of their bits.
 - Breaking: `AvrClocks` has a new field, `rc_by_osccal`, and `[core.avr.clocks]`

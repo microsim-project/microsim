@@ -11,8 +11,8 @@ use crate::device::Device;
 use crate::testing::{Board, build_for, in_peripheral, in_u1};
 use crate::{
     atmega16u2, atmega32u4, atmega168p, atmega328p, atmega2560, attiny13a, attiny24a, attiny25,
-    attiny44a, attiny45, attiny48, attiny84a, attiny85, attiny88, attiny261a, attiny461a,
-    attiny861a, attiny2313a, attiny4313,
+    attiny44a, attiny45, attiny48, attiny84a, attiny85, attiny88, attiny261a, attiny441,
+    attiny461a, attiny841, attiny861a, attiny2313a, attiny4313,
 };
 
 /// OSCCAL in data memory on the ATmegas and on the ATtinys.
@@ -115,6 +115,18 @@ fn the_attiny48s_and_attiny88s_frequencies_rise_all_the_way() {
 #[test]
 fn the_frequencies_of_the_attiny261a_family_rise_all_the_way() {
     for device in [attiny261a::device(), attiny461a::device(), attiny861a::device()] {
+        for value in 0..0xFF {
+            assert!(factor(device, value, value + 1) > 1.0, "{} at {value:#x}", device.name);
+        }
+    }
+}
+
+/// Doc8495H section 6.6.3: "The lowest oscillator frequency is reached by
+/// programming these bits to zero. Increasing the register value increases the
+/// oscillator frequency", as in figures 26-77 and 26-169.
+#[test]
+fn the_attiny441s_and_attiny841s_frequencies_rise_all_the_way() {
+    for device in [attiny441::device(), attiny841::device()] {
         for value in 0..0xFF {
             assert!(factor(device, value, value + 1) > 1.0, "{} at {value:#x}", device.name);
         }

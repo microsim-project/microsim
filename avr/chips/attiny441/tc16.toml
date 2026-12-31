@@ -1,0 +1,20 @@
+# The 16-bit Timer/Counter1 and Timer/Counter2 with PWM. Doc8495H chapter 12.
+
+# Table 9-1: TIMn_CAPT, TIMn_COMPA, TIMn_COMPB and TIMn_OVF.
+interrupts = ["CAPT", "COMPA", "COMPB", "OVF"]
+
+# Tables 10-3 and 10-5: ICP is the datasheet's ICPn, the input capture input,
+# and T its Tn, the external counter input. OCnA and OCnB have no pins of their
+# own, but those that TOCPMSA0 and TOCPMSA1 give them.
+signals = { ICP = "in", T = "in" }
+
+[register]
+"TIMSK{n}" = { reset = 0x00, checked = true }             # 12.12.10
+"TIFR{n}" = { reset = 0x00, checked = true }              # 12.12.11
+"TCCR{n}A" = { reset = 0x00, checked = true }             # 12.12.1
+"TCCR{n}B" = { reset = 0x00, checked = true }             # 12.12.2
+"TCCR{n}C" = { reset = 0x00, checked = true }             # 12.12.3
+"TCNT{n}" = { size = 16, reset = 0x0000, checked = true } # 12.12.6
+"ICR{n}" = { size = 16, reset = 0x0000, checked = true }  # 12.12.9
+"OCR{n}A" = { size = 16, reset = 0x0000, checked = true } # 12.12.7
+"OCR{n}B" = { size = 16, reset = 0x0000, checked = true } # 12.12.8

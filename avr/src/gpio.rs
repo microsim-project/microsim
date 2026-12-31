@@ -12,13 +12,16 @@
 //! PB2 of the ATmega328P: their overrides combine as the datasheet's
 //! override signals do (DS40002061B figure 14-5). The port can also tell a
 //! peripheral a pin's direction, as the SPI needs SS's: see
-//! [`Pins::direction_report`].
+//! [`Pins::direction`].
 //!
 //! The registers are [`Regs`]. An `async` function drives the pins from
 //! them: it runs after a write, and when a takeover's net changes.
 //!
 //! The external and pin change interrupts watch the same nets, through the
 //! same input synchroniser (see `exint`).
+//!
+//! On a chip with PUEx, as the ATtiny441 and 841, that enables the pull-ups in
+//! place of PORTx (doc8495H section 10.2.1).
 //!
 //! PUD in MCUCR disables the pull-ups of all ports, through another net of the
 //! chip's own: see [`Pins::pull_ups_disable_by`]. On a chip with PORTCR, that
@@ -32,15 +35,15 @@ use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::net::{
-    Drive, DriverId, Electricals, InputId, Level, NetId, Nets, Thresholds,
+    Drive, DriverId, Electrical, Electricals, InputId, Level, NetId, Nets, Thresholds,
 };
 use microsim_core::sim::{Builder, Clock, Time, first};
 
 /// How a peripheral takes over a pin of the port.
 #[derive(Clone, Copy)]
 pub enum Takeover {
-    /// While the peripheral drives this net, the pin follows it. While it
-    /// does not, the pin is the port's again.
+    /// While the peripheral drives this net, the pin is an output that follows
+    /// it. While it does not, the pin is the port's again.
     Output(NetId),
     /// While this net is high, the pin is an input whatever DDRx says: only
     /// the pull-up remains.
@@ -49,6 +52,9 @@ pub enum Takeover {
     /// in place of PORTx's bit. DDRx still decides whether the pin is an
     /// output, and PORTx still whether an input has its pull-up. This is
     /// the port value override, PVOE and PVOV, of DS40002061B table 14-2.
+    ///
+    /// Of several of these and of [`Takeover::Output`] that are driven, the
+    /// one added last has the pin.
     PortValue(NetId),
     /// While `enabled` is high, the pin is detached from the port: the port
     /// does not drive it, and the pin has a pull-up if `pull_up`, whatever
@@ -95,6 +101,8 @@ pub struct Regs {
     mask: u8,
     ddr: u8,
     port: u8,
+    /// PUEx and its address, on a chip that has it.
+    pue: Option<(u16, u8)>,
     nets: [NetId; 8],
     /// Each pin's input, which reads its net against the chip's rails.
     inputs: [Option<InputId>; 8],
@@ -120,10 +128,10 @@ pub struct Pins {
     driven: [Drive; 8],
     /// What peripherals take each pin over with.
     takeovers: [Vec<Takeover>; 8],
-    /// For each pin whose direction a peripheral needs, a driver on a net
-    /// of the chip's own that the port drives high while DDRx makes the pin
-    /// an output, and low while it does not.
-    directions: [Option<DriverId>; 8],
+    /// For each pin whose direction a peripheral needs, a net of the chip's own
+    /// and the driver on it, which the port drives high while DDRx makes the
+    /// pin an output, and low while it does not.
+    directions: [Option<(NetId, DriverId)>; 8],
     /// What each of those drivers was last asked to do.
     directions_driven: [Option<bool>; 8],
     /// The nets that each disable the pull-ups while they are high.
@@ -134,8 +142,9 @@ pub struct Pins {
 
 pub type Port = Async<Regs>;
 
-/// A port with its registers at `base`, driving `pins`.
-pub fn port(pins: Pins, base: u16) -> Port {
+/// A port with its registers at `base`, and PUEx at `pue` where the chip has
+/// it, driving `pins`.
+pub fn port(pins: Pins, base: u16, pue: Option<u16>) -> Port {
     let unread = pins.takeovers.each_ref().map(|takeovers| {
         takeovers.iter().find_map(|&takeover| match takeover {
             Takeover::Detached { enabled, reads: false, .. } => Some(enabled),
@@ -147,6 +156,7 @@ pub fn port(pins: Pins, base: u16) -> Port {
         mask: pins.mask,
         ddr: 0,
         port: 0,
+        pue: pue.map(|address| (address, 0)),
         nets: pins.nets,
         inputs: pins.inputs,
         unread,
@@ -183,8 +193,9 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
     let kept = waits.len();
     loop {
         let (ddr, port, (opening, until)) = cx.regs(|regs| (regs.ddr, regs.port, regs.opening));
+        let pull_ups = cx.regs(|regs| regs.pue.map_or(regs.port, |(_, pue)| pue));
         let opens = opening != 0 && cx.now() < until;
-        pins.drive(ddr, port, if opens { opening } else { 0 }, &cx);
+        pins.drive(ddr, port, pull_ups, if opens { opening } else { 0 }, &cx);
         waits.truncate(kept);
         waits.iter_mut().for_each(Wait::renew);
         waits.extend(opens.then(|| cx.until(until)));
@@ -260,15 +271,15 @@ impl Pins {
         self.takeovers[usize::from(bit)].push(takeover);
     }
 
-    /// Drive `driver` high while DDRx makes the pin of `bit` an output, and
+    /// The net that is high while DDRx makes the pin of `bit` an output, and
     /// low while it does not, whatever a takeover makes of the pin.
-    ///
-    /// # Panics
-    ///
-    /// If another driver already reports the pin's direction.
-    pub fn direction_report(&mut self, bit: u8, driver: DriverId) {
-        let reported = self.directions[usize::from(bit)].replace(driver);
-        assert!(reported.is_none(), "two drivers report the direction of bit {bit} of a port");
+    pub fn direction(&mut self, bit: u8, sim: &mut Builder) -> NetId {
+        let (net, _) = *self.directions[usize::from(bit)].get_or_insert_with(|| {
+            let pin = sim.nets_mut().name(self.nets[usize::from(bit)]).to_owned();
+            let net = sim.net_add(format!("{pin}_OUTPUT"));
+            (net, sim.driver_add(net, Electrical::PLACEHOLDER))
+        });
+        net
     }
 
     /// The net a pin is connected to.
@@ -293,13 +304,14 @@ impl Pins {
 
     /// Ask for every pin whose drive has changed to be driven anew, at the
     /// cycle being processed, and every direction that a peripheral needs. The
-    /// outputs in `opening` do not drive yet.
+    /// inputs in `pull_ups` have their pull-ups, and the outputs in `opening`
+    /// do not drive yet.
     ///
     /// The takeovers that decide a pin's direction come first, then those
     /// that decide what an output drives: a pin forced to be an input
     /// drives no port value, as DDOE and PVOE combine in DS40002061B figure
     /// 14-5. A port value that is at a level nobody knows drives that.
-    fn drive(&mut self, ddr: u8, port: u8, opening: u8, cx: &Cx<Regs>) {
+    fn drive(&mut self, ddr: u8, port: u8, pull_ups: u8, opening: u8, cx: &Cx<Regs>) {
         cx.nets(|nets, _| {
             let disabled = self.pull_ups_disabled.iter().any(|&net| nets.level(net) == Level::High);
             for bit in (0..8).filter(|&bit| self.mask & (1 << bit) != 0) {
@@ -308,7 +320,8 @@ impl Pins {
                 let mut taken = None;
                 let mut drain = None;
                 let mut unknown = false;
-                let mut pull_up = high && !disabled;
+                let mut forced = false;
+                let mut pull_up = pull_ups & (1 << bit) != 0 && !disabled;
                 for &takeover in &self.takeovers[bit] {
                     match takeover {
                         Takeover::Input(net) => output &= nets.level(net) != Level::High,
@@ -333,24 +346,31 @@ impl Pins {
                     }
                 }
                 for &takeover in &self.takeovers[bit] {
-                    match takeover {
-                        Takeover::Output(net) => taken = Some(nets.level(net)),
-                        Takeover::PortValue(net) if output => match nets.level(net) {
-                            Level::High => high = true,
-                            Level::Low => high = false,
-                            Level::Unknown => unknown = true,
-                            Level::Floating | Level::Conflict => {}
-                        },
-                        _ => {}
+                    let net = match takeover {
+                        Takeover::Output(net) => {
+                            forced |= !matches!(nets.level(net), Level::Floating);
+                            net
+                        }
+                        Takeover::PortValue(net) if output || forced => net,
+                        _ => continue,
+                    };
+                    match nets.level(net) {
+                        level @ (Level::High | Level::Low) => {
+                            (high, unknown) = (level == Level::High, false);
+                        }
+                        Level::Unknown => unknown = true,
+                        Level::Floating | Level::Conflict => {}
                     }
                 }
                 if let Some(low) = drain {
                     (output, high, unknown) = (output && low, false, false);
                 }
+                let opens = opening & (1 << bit) != 0 && !forced;
+                output |= forced;
                 let drive = match (taken, output, if output { high } else { pull_up }) {
                     (Some(Level::High), ..) => Drive::High,
                     (Some(Level::Low), ..) => Drive::Low,
-                    (_, true, _) if opening & (1 << bit) != 0 => Drive::HighZ,
+                    (_, true, _) if opens => Drive::HighZ,
                     (_, true, _) if unknown => Drive::Unknown,
                     (_, true, true) => Drive::High,
                     (_, true, false) => Drive::Low,
@@ -364,7 +384,7 @@ impl Pins {
             }
         });
         for bit in 0..8 {
-            let Some(driver) = self.directions[bit] else { continue };
+            let Some((_, driver)) = self.directions[bit] else { continue };
             let output = ddr & (1 << bit) != 0;
             if self.directions_driven[bit] != Some(output) {
                 self.directions_driven[bit] = Some(output);
@@ -391,6 +411,9 @@ impl Regs {
     /// at, although it reads the whole register. A pin driven to a level
     /// nobody knows reads as 0 and is always a finding.
     fn get(&self, addr: u16, cx: &mut BusCx) -> u8 {
+        if let Some((_, pue)) = self.pue.filter(|&(address, _)| address == addr) {
+            return pue;
+        }
         match addr - self.base {
             0 => {
                 let sample = sample_time(cx.clock, cx.cycle);
@@ -424,6 +447,10 @@ impl Regs {
 
     fn set(&mut self, addr: u16, value: u8, cx: &BusCx) {
         let value = value & self.mask;
+        if let Some((_, pue)) = self.pue.as_mut().filter(|&&mut (address, _)| address == addr) {
+            *pue = value;
+            return;
+        }
         match addr - self.base {
             // Writing 1 to a PINx bit toggles the PORTx bit.
             0 => self.port ^= value,
@@ -466,10 +493,14 @@ impl MemoryMapped for Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let (addr, mask) = (addr as u16, 1 << bit);
-        let register = if addr - self.base == 1 { self.ddr } else { self.port };
-        match (addr - self.base, value) {
-            (0, true) => self.set(addr, mask, cx),
-            (0, false) => {}
+        let register = match self.pue {
+            Some((address, pue)) if address == addr => pue,
+            _ if addr == self.base + 1 => self.ddr,
+            _ => self.port,
+        };
+        match (addr == self.base, value) {
+            (true, true) => self.set(addr, mask, cx),
+            (true, false) => {}
             (_, true) => self.set(addr, register | mask, cx),
             (_, false) => self.set(addr, register & !mask, cx),
         }
@@ -511,7 +542,7 @@ mod tests {
             Pins::new(&mut sim.build(u1), on, 0xFF, 0, &CMOS, [Electrical::PLACEHOLDER; 8]);
         pins.take_over(1, Takeover::Output(txd));
         let drivers = pins.drivers;
-        (sim, port(pins, 0x29), drivers, txd)
+        (sim, port(pins, 0x29, None), drivers, txd)
     }
 
     /// The port asks to watch the nets of its takeovers, and no other.
@@ -581,7 +612,7 @@ mod tests {
             Pins::new(&mut sim.build(u1), on, 0xFF, 0, &CMOS, [Electrical::PLACEHOLDER; 8]);
         pins.take_over(6, Takeover::PortValue(value));
         let pd6 = pins.drivers[6];
-        let mut port = port(pins, 0x29);
+        let mut port = port(pins, 0x29, None);
         let clock = Clock::new(16_000_000);
         let mut drives = Vec::new();
         let mut step = |nets: &Nets, ddr: u8, portd: u8| {
@@ -626,7 +657,7 @@ mod tests {
             Pins::new(&mut sim.build(u1), on, 0xFF, 0, &CMOS, [Electrical::PLACEHOLDER; 8]);
         pins.take_over(0, Takeover::Bus { enabled: sre, value: ad0 });
         let pa0 = pins.drivers[0];
-        let mut port = port(pins, 0x20);
+        let mut port = port(pins, 0x20, None);
         let clock = Clock::new(16_000_000);
         let mut drives = Vec::new();
         let mut step = |nets: &Nets, ddr: u8, porta: u8| {

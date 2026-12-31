@@ -1,0 +1,25 @@
+# The ATtiny441/841. Doc8495H.
+
+# Chapter 5: program memory, data memory and EEPROM are separate spaces.
+spaces = ["prog", "data", "eeprom"]
+registers_in = "data"
+
+# Section 5.2 and table 5-2: data memory is 8 bits wide. A 16-bit register is
+# two bytes, each accessed on its own, section 12.11.
+register_size = 8
+widths = [8]
+
+# Table 9-1 counts vectors from 1, for RESET.
+interrupt_base = 1
+
+# The sleep modes that only some interrupts wake the chip from, by the rows of
+# table 7-1. Every interrupt wakes it from idle mode. "adc" is ADC noise
+# reduction and "down" power-down.
+sleep_modes = ["adc", "down", "standby"]
+
+# Sections 10.4.3 to 10.4.10: PUEx, PORTx, DDRx and PINx, x = A, B.
+port = "PORT{port}"
+
+# The register summary, chapter 27, names a 16-bit register's bytes such as
+# TCNT1L and TCNT1H.
+byte_names = ["L", "H"]

@@ -581,7 +581,7 @@ fn the_comparator_works_without_the_adc_but_for_its_multiplexer() {
         set(a, adc::ADCSRB, 1 << 6);
         set(a, PRR0, PRADC);
     });
-    let what = "shutting the ADC down with ACME set, which the comparator needs it for";
+    let what = "shutting the ADC down with its multiplexer on the comparator (ACME, ACNMUX)";
     assert_eq!(fault, undefined("ADC", what));
     let aco = |above: bool| {
         let mut mcu = build(|a| {

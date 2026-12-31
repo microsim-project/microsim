@@ -101,7 +101,7 @@ use microsim_core::sim::{Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
-use crate::{power, sleep};
+use crate::{power, remap, sleep};
 
 #[cfg(test)]
 mod tests;
@@ -191,6 +191,9 @@ enum Mode {
 #[derive(Clone, Debug)]
 pub struct Regs {
     wires: Wires,
+    /// The pins that SPIMAP in REMAP moves it from and to, on a chip that has
+    /// it.
+    sets: Option<[Wires; 2]>,
     layout: Layout,
     vector: u32,
     spcr: u8,
@@ -214,8 +217,9 @@ pub struct Regs {
 pub type Spi = Async<Regs>;
 
 /// The SPI with its registers where `layout` has them, requesting `vector`,
-/// on `wires`.
-pub fn placed(wires: Wires, layout: Layout, vector: u32) -> Spi {
+/// on the first wires, or on the one that REMAP selects where there are two
+/// (`remap.rs`).
+pub fn placed((wires, other): (Wires, Option<Wires>), layout: Layout, vector: u32) -> Spi {
     let slave = Slave {
         edges: 0,
         received: 0,
@@ -228,6 +232,7 @@ pub fn placed(wires: Wires, layout: Layout, vector: u32) -> Spi {
     };
     let regs = Regs {
         wires,
+        sets: other.map(|other| [wires, other]),
         layout,
         vector,
         spcr: 0,
@@ -245,9 +250,10 @@ pub fn placed(wires: Wires, layout: Layout, vector: u32) -> Spi {
 }
 
 async fn behaviour(cx: Cx<Regs>) {
-    let wires = cx.regs(|regs| regs.wires);
-    let (sck, ss) = cx.nets(|nets, _| (nets.input_net(wires.sck_in), nets.input_net(wires.ss_in)));
     loop {
+        let wires = cx.regs(|regs| regs.wires);
+        let (sck, ss) =
+            cx.nets(|nets, _| (nets.input_net(wires.sck_in), nets.input_net(wires.ss_in)));
         match cx.regs(|regs| regs.mode()) {
             Mode::Off => cx.written().await,
             Mode::Master if cx.regs(|regs| regs.started.is_some()) => master_byte(&cx).await,
@@ -738,8 +744,16 @@ impl Registers for Regs {
         Ok(self.spif != raised)
     }
 
-    /// See `power.rs`.
+    /// See `power.rs` and `remap.rs`.
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if let Some((sets, other)) = self.sets.zip(remap::moved(signal)) {
+            if self.mode() != Mode::Off {
+                return Err(PeripheralFault::Undefined {
+                    what: "moving the pins of the enabled SPI (REMAP SPIMAP)",
+                });
+            }
+            self.wires = sets[usize::from(other)];
+        }
         match self.mode() {
             Mode::Master if signal == power::STOP => {
                 cx.report(Finding::clock_stopped(cx.time(), "an enabled SPI"));

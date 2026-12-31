@@ -426,6 +426,9 @@ pub struct AvrCore {
     /// bits that is no command has no effect. Unless described, nothing says
     /// what it does.
     pub spm_ignores_other_commands: bool,
+    /// How many pages self-programming erases at once, from a multiple of as
+    /// many.
+    pub spm_erase_pages: u32,
     /// The first and the last address of the chip's unique serial number in
     /// its signature row, if it has one.
     pub serial_number: Option<(u32, u32)>,
@@ -1373,6 +1376,7 @@ fn avr(core: &file::AvrCore) -> Core {
         spm_lock_bits: core.spm_lock_bits,
         spm_buffer_survives_eeprom_write: core.spm_buffer_survives_eeprom_write,
         spm_ignores_other_commands: core.spm_ignores_other_commands,
+        spm_erase_pages: core.spm_erase_pages.unwrap_or(1),
         serial_number: core.serial_number.map(|[first, last]| (first, last)),
         clocks: core.clocks.as_ref().map(|clocks| AvrClocks {
             cksel: clocks.cksel.clone(),

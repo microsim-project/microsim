@@ -1,0 +1,13 @@
+# The serial peripheral interface. Doc8495H chapter 17.
+
+# Table 9-1: SPI.
+interrupts = ["STC"]
+
+# Table 17-1: each of the bus's pins is an input or an output, as the SPI is
+# master or slave. Those with _ALT are its alternative location, table 17-6.
+signals = { SS = "inout", MOSI = "inout", MISO = "inout", SCK = "inout", SS_ALT = "inout", MOSI_ALT = "inout", MISO_ALT = "inout", SCK_ALT = "inout" }
+
+[register]
+SPCR = { reset = 0x00, checked = true }   # 17.5.1
+SPSR = { reset = 0x00, checked = true }   # 17.5.2
+SPDR = { reset = "0xXX", checked = true } # 17.5.3: undefined

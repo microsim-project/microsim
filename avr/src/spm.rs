@@ -116,6 +116,8 @@
 //!   section 16.9.1). One with CTPB faults, as the bit's description has it
 //!   clear the buffer. The ATtiny2313A is the same (doc8246B section 19.7.1).
 //! - The ATtiny13A has no RSIG, and a one written to its bit faults.
+//! - The ATtiny441 and 841 erase four pages at once, those of which Z is in
+//!   one, as "PCPAGE[1:0] are ignored" (doc8495H section 22.4.2).
 //! - An LPM reads the row "within three CPU cycles" (section 18.6.1). One in
 //!   the next cycles faults, as no measurement says where the window ends.
 //!
@@ -274,6 +276,9 @@ pub struct Flash {
     pub page_words: u32,
     /// The words of the whole flash.
     pub words: u32,
+    /// How many pages an erase takes, from a multiple of as many: more than one
+    /// only on a chip whose flash is one section.
+    pub erase_pages: u32,
     pub sections: Sections,
     /// Whether the temporary page buffer keeps its words through a write of
     /// the EEPROM.
@@ -603,22 +608,11 @@ impl Regs {
                 self.rwwsb = false;
                 self.buffer.fill(None);
             }
-            ERASE => self.start(Operation::Erase { page }, cx)?,
-            WRITE => {
-                if !z.is_multiple_of(self.flash.page_words * 2) {
-                    return Err(PeripheralFault::Undefined {
-                        what: "a page write with Z not zero below the page",
-                    });
-                }
-                if z / 2 >= self.flash.words {
-                    return Err(PeripheralFault::Undefined {
-                        what: "a page write with Z beyond the flash",
-                    });
-                }
-                let words = self.buffer.iter().map(|word| word.unwrap_or(0xFFFF)).collect();
-                self.start(Operation::Write { page, words }, cx)?;
-                self.buffer.fill(None);
+            ERASE => {
+                let page = page - page % self.flash.erase_pages;
+                self.start(Operation::Erase { page }, cx)?;
             }
+            WRITE => self.page_write(z, cx)?,
             LOCK if cx.shared::<Shared>().eeprom_ready_enabled => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a write of the lock bits with the EEPROM Ready interrupt enabled",
@@ -634,6 +628,26 @@ impl Regs {
             bits => unreachable!("not a command: {bits:#04x}"),
         }
         cx.core_halt(ACTING);
+        Ok(())
+    }
+
+    /// Start the write of the temporary page buffer to the page at the byte
+    /// address `z`.
+    fn page_write(&mut self, z: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let Flash { page_words, words, .. } = self.flash;
+        if !z.is_multiple_of(page_words * 2) {
+            return Err(PeripheralFault::Undefined {
+                what: "a page write with Z not zero below the page",
+            });
+        }
+        if z / 2 >= words {
+            return Err(PeripheralFault::Undefined {
+                what: "a page write with Z beyond the flash",
+            });
+        }
+        let words = self.buffer.iter().map(|word| word.unwrap_or(0xFFFF)).collect();
+        self.start(Operation::Write { page: z / 2 / page_words, words }, cx)?;
+        self.buffer.fill(None);
         Ok(())
     }
 
@@ -665,7 +679,10 @@ impl Regs {
     fn finish(&mut self, operation: &Operation, cx: &mut BusCx) {
         let bytes = self.flash.page_words * 2;
         cx.memory(match operation {
-            Operation::Erase { page } => MemoryRequest::Erase { addr: page * bytes, len: bytes },
+            Operation::Erase { page } => {
+                let len = bytes * self.flash.erase_pages;
+                MemoryRequest::Erase { addr: page * bytes, len }
+            }
             Operation::Write { page, words } => {
                 let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
                 MemoryRequest::Program { addr: page * bytes, data }

@@ -302,6 +302,7 @@ pub struct AvrCore {
     pub spm_buffer_survives_eeprom_write: bool,
     #[serde(default)]
     pub spm_ignores_other_commands: bool,
+    pub spm_erase_pages: Option<u32>,
     pub serial_number: Option<[u32; 2]>,
     pub clocks: Option<AvrClocks>,
     #[serde(default)]

@@ -49,6 +49,10 @@ pub struct Shared {
     pub rc: Trim,
     /// Where interrupts find their vectors, and when they are held.
     pub vectors: Vectors,
+    /// The edge at the end of the last cycle in which the registers that CCP
+    /// protects can be written, after its signature. The CPU takes no interrupt
+    /// before it.
+    pub unprotected_until: Option<u64>,
     /// The pins whose digital inputs are disabled, and those of interrupts.
     pub inputs: didr::Inputs,
 }

@@ -31,14 +31,21 @@ What changes for users of `microsim-avr`.
   Timer/Counter0 with its input capture, 10-bit Timer/Counter1 with its dead
   time and fault protection, PLL, watchdog, ADC, analog comparator, USI on
   either set of pins, and self-programming.
+- Adds the ATtiny441 and ATtiny841, in `attiny441` and `attiny841`, with their
+  ports and pull-ups in PUEx, external interrupts, EEPROM, Timer/Counter0, 1 and
+  2 on the output compare pins that TOCPMCOE selects, watchdog, ADC with its
+  differential channels, two analog comparators, SPI and two USARTs on the pins
+  that REMAP selects, clock switching with CLKCR, configuration change
+  protection, and self-programming.
 - `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
   revision, with its power-on reset and without BODS where that revision has
   none.
 - Breaking: `cpu::Config` has `long_jumps`, whether the core has JMP and CALL, and
   `sph`, whether the stack pointer has a high byte.
-- `Device::new` takes chips without a boot loader section, and seven more clock
+- `Device::new` takes chips without a boot loader section, and eight more clock
   sources in `cksel`: `crystal`, `low_frequency_crystal_by_sut`, `pll`, `rc_4m`,
-  `rc_4800k`, `rc_9600k`, and `attiny15`, which is refused as not modelled.
+  `rc_4800k`, `rc_9600k`, `ulp`, and `attiny15`, which is refused as not
+  modelled.
 - `Config::fuse` and `fuse_set` also set a whole fuse byte, by the names `LOW`,
   `HIGH` and `EXTENDED`, and `fuse_value` reads one.
 - The USART sends and receives all its asynchronous frame formats: 5 to 9 data

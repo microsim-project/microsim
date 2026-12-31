@@ -6,8 +6,9 @@
 //! The ATtiny13A is described in `chips/attiny13a`, the ATtiny24A, ATtiny44A
 //! and ATtiny84A in `chips/attiny24a`, the ATtiny25, ATtiny45 and ATtiny85 in
 //! `chips/attiny25`, the ATtiny2313A and ATtiny4313 in `chips/attiny2313a`, the
-//! ATtiny48 and ATtiny88 in `chips/attiny48`, and the ATtiny261A, ATtiny461A
-//! and ATtiny861A in `chips/attiny261a`.
+//! ATtiny48 and ATtiny88 in `chips/attiny48`, the ATtiny261A, ATtiny461A and
+//! ATtiny861A in `chips/attiny261a`, and the ATtiny441 and ATtiny841 in
+//! `chips/attiny441`.
 //!
 //! Each ATmega has its ports, external interrupts, EEPROM, Timer/Counter0 and
 //! 1, USARTs, SPI, watchdog and self-programming of the flash modelled. The
@@ -26,8 +27,11 @@
 //! in place of the ADC. The ATtiny48 and ATtiny88 have the ATmega328P's SPI and
 //! TWI in place of the USI. The ATtiny261A, ATtiny461A and ATtiny861A have what
 //! the ATtiny85 has, with a Timer/Counter0 of 16 bits and a Timer/Counter1 of
-//! 10 bits with three complementary PWM outputs. The chips' other peripherals
-//! fault when the firmware touches them.
+//! 10 bits with three complementary PWM outputs. The ATtiny441 and ATtiny841
+//! have the ATmega328P's SPI, two USARTs, a Timer/Counter2 of 16 bits and a
+//! second analog comparator, but neither their TWI nor the USARTs' start frame
+//! detection. The chips' other peripherals fault when the firmware touches
+//! them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
@@ -59,17 +63,22 @@ mod attiny25_family;
 pub mod attiny261a;
 mod attiny261a_family;
 pub mod attiny4313;
+pub mod attiny441;
+mod attiny441_family;
 pub mod attiny44a;
 pub mod attiny45;
 pub mod attiny461a;
 pub mod attiny48;
 mod attiny48_family;
+pub mod attiny841;
 pub mod attiny84a;
 pub mod attiny85;
 pub mod attiny861a;
 pub mod attiny88;
 pub mod blueprint;
+mod ccp;
 pub mod chip;
+mod clkcr;
 mod clock_switch;
 mod comparator;
 pub mod cpu;
@@ -90,6 +99,7 @@ mod pll;
 mod portcr;
 mod power;
 mod rc;
+mod remap;
 mod reset;
 mod revision;
 mod shared;
@@ -102,6 +112,7 @@ mod timer10;
 mod timer16;
 mod timer8;
 mod timer8_16;
+mod tocpm;
 mod twi;
 mod usart;
 mod usb;
@@ -145,6 +156,8 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = 
     attiny261a_family::attiny261a,
     attiny261a_family::attiny461a,
     attiny261a_family::attiny861a,
+    attiny441_family::attiny441,
+    attiny441_family::attiny841,
 ];
 
 pub use cpu::{Cpu, Cycles};

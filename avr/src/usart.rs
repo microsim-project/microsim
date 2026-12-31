@@ -111,7 +111,7 @@ use microsim_core::sim::{Clock, Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
-use crate::{power, sleep};
+use crate::{power, remap, sleep};
 
 #[cfg(test)]
 mod tests;
@@ -403,14 +403,25 @@ pub struct FlowWires {
     pub cts: InputId,
 }
 
-/// Create a USART, with the registers and vectors where a device has them.
-pub fn placed(wires: Wires, layout: Layout, vectors: Vectors) -> Usart0 {
-    Async::new(Regs::new(wires, layout, vectors), behaviour)
+/// Create a USART, with the registers and vectors where a device has them, on
+/// the first wires, or on those that REMAP selects where there are two
+/// (`remap.rs`).
+pub fn placed((wires, other): (Wires, Option<Wires>), layout: Layout, vectors: Vectors) -> Usart0 {
+    let sets = other.map(|other| [wires, other]);
+    Async::new(Regs { sets, ..Regs::new(wires, layout, vectors) }, behaviour)
 }
 
 /// Everything USART0 does over time.
 async fn behaviour(cx: Cx<Regs>) {
-    join(join(transmit(&cx), receive(&cx)), synchronous(&cx)).await;
+    let (rxd, other) =
+        cx.regs(|regs| (regs.wires.rxd, regs.sets.map(|[_, Wires { rxd, .. }]| rxd)));
+    let elsewhere = async {
+        if let Some(rxd) = other {
+            receive(&cx, rxd).await;
+        }
+    };
+    let receive = join(receive(&cx, rxd), elsewhere);
+    join(join(transmit(&cx), receive), synchronous(&cx)).await;
 }
 
 async fn transmit(cx: &Cx<Regs>) {
@@ -565,8 +576,8 @@ async fn synchronous(cx: &Cx<Regs>) {
     }
 }
 
-async fn receive(cx: &Cx<Regs>) {
-    let rxd = cx.regs(|regs| regs.wires.rxd);
+/// Receive frames on `rxd`, while that is the pin.
+async fn receive(cx: &Cx<Regs>, rxd: InputId) {
     let net = cx.nets(|nets, _| nets.input_net(rxd));
     loop {
         // Wait for a falling edge while enabled.
@@ -575,7 +586,9 @@ async fn receive(cx: &Cx<Regs>) {
         // The transmitter receives in master SPI mode, with each byte it sends,
         // and `synchronous` in that mode.
         let format = cx.regs(|regs| match regs.setup {
-            Setup::Asynchronous(format) if regs.rx_enabled() => Some(format),
+            Setup::Asynchronous(format) if regs.rx_enabled() && regs.wires.rxd == rxd => {
+                Some(format)
+            }
             _ => None,
         });
         let Some(format) = format.filter(|_| low) else { continue };
@@ -659,6 +672,9 @@ struct Shifters {
 #[derive(Clone)]
 pub struct Regs {
     wires: Wires,
+    /// The pins that U0MAP in REMAP moves it from and to, on a chip that has
+    /// it.
+    sets: Option<[Wires; 2]>,
     ucsr0b: u8,
     ucsr0c: u8,
     /// The mode and format as of when the receiver or the transmitter was last
@@ -709,6 +725,7 @@ impl Regs {
     fn new(wires: Wires, layout: Layout, vectors: Vectors) -> Self {
         Regs {
             wires,
+            sets: None,
             ucsr0b: 0,
             ucsr0c: FRAME_8N1,
             setup: Setup::Asynchronous(Format { data: 8, parity: None, stop: 1 }),
@@ -1337,8 +1354,16 @@ impl Registers for Regs {
         Ok(woken.is_some())
     }
 
-    /// See `power.rs`.
+    /// See `power.rs` and `remap.rs`.
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if let Some((sets, other)) = self.sets.zip(remap::moved(signal)) {
+            if self.has_txd || self.rx_enabled() {
+                return Err(PeripheralFault::Undefined {
+                    what: "moving the pins of an enabled USART (REMAP U0MAP)",
+                });
+            }
+            self.wires = sets[usize::from(other)];
+        }
         if signal == power::STOP && self.is_slave(cx) {
             return Err(PeripheralFault::Unmodelled {
                 what: "stopping the clock of the USART as a synchronous slave (PRR PRUSART)",

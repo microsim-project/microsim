@@ -1,12 +1,14 @@
 //! The ATDFs that come with the crate, Microchip's descriptions of the
 //! ATmega328P, 168P, 32U4, 2560 and 16U2 and of the ATtiny13A, 2313A, 4313,
-//! 24A, 44A, 84A, 25, 45, 85, 261A, 461A, 861A, 861, 48 and 88.
+//! 24A, 44A, 84A, 25, 45, 85, 261A, 461A, 861A, 861, 48, 88, 441
+//! and 841.
 //! They are the witnesses that `tests/atmega48_description.rs`,
 //! `tests/atmega16u4_description.rs`, `tests/atmega640_description.rs`,
 //! `tests/atmega8u2_description.rs`, `tests/attiny13a_description.rs`,
 //! `tests/attiny2313a_description.rs`, `tests/attiny24a_description.rs`,
-//! `tests/attiny25_description.rs`, `tests/attiny261a_description.rs` and
-//! `tests/attiny48_description.rs` check our descriptions against.
+//! `tests/attiny25_description.rs`, `tests/attiny261a_description.rs`,
+//! `tests/attiny441_description.rs` and `tests/attiny48_description.rs` check
+//! our descriptions against.
 
 use std::path::Path;
 
@@ -38,6 +40,8 @@ fn the_copies_are_the_packs() {
         ("atdf/ATtiny861.atdf", "ATtiny_DFP/atdf/ATtiny861.atdf"),
         ("atdf/ATtiny48.atdf", "ATtiny_DFP/atdf/ATtiny48.atdf"),
         ("atdf/ATtiny88.atdf", "ATtiny_DFP/atdf/ATtiny88.atdf"),
+        ("atdf/ATtiny441.atdf", "ATtiny_DFP/atdf/ATtiny441.atdf"),
+        ("atdf/ATtiny841.atdf", "ATtiny_DFP/atdf/ATtiny841.atdf"),
         ("atdf/LICENSE.txt", "ATmega_DFP/LICENSE.txt"),
         ("atdf/LICENSE.txt", "ATtiny_DFP/LICENSE.txt"),
     ] {

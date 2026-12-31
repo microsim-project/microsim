@@ -57,6 +57,10 @@
 //!
 //! A reserved time-out faults.
 //!
+//! The ATtiny841's watchdog, doc8495H sections 8.4 and 8.5.2, runs from the
+//! chip's 32 kHz ultra low power oscillator, and has CCP in place of WDCE
+//! ([`Kind::Protected`], `ccp.rs`).
+//!
 //! No simulator core has the ATmega16U2's watchdog. Where its datasheet leaves
 //! something open, the model does this:
 //!
@@ -79,9 +83,9 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::net::Drive;
 use microsim_core::sim::{Clock, Time, first};
 
-use crate::Shared;
 use crate::adc::Trigger;
 use crate::layout::{Layout, ModelledRegister};
+use crate::{Shared, ccp};
 
 /// Watchdog Timer Control Register.
 pub const WDTCSR: u16 = 0x60;
@@ -124,6 +128,9 @@ const CONTROL: ModelledRegister =
 pub enum Kind {
     /// It interrupts or resets at every time-out.
     Single,
+    /// The same with a 32 kHz oscillator, whose shortest time-out is of 512
+    /// cycles, and with CCP in place of WDCE: the ATtiny841's.
+    Protected,
     /// It warns at the first time-out and interrupts or resets at the
     /// second, and has a clock divider: the ATmega16U2's.
     EarlyWarning,
@@ -135,7 +142,7 @@ impl Kind {
         const DIVIDER: ModelledRegister =
             ModelledRegister { name: "WDTCKD", bytes: &[WDTCKD], reset: Some(0) };
         match self {
-            Kind::Single => &[CONTROL],
+            Kind::Single | Kind::Protected => &[CONTROL],
             Kind::EarlyWarning => &[CONTROL, DIVIDER],
         }
     }
@@ -145,10 +152,11 @@ impl Kind {
     /// it causes. An ATmega2560 on an Elegoo Mega 2560 board has them
     /// (`tests/firmware/watchdog.c`), and a write after a WDR that came while
     /// the watchdog was stopped starts it without the delay
-    /// (`tests/firmware/sleep.c`). The ATmega16U2's have not been measured.
+    /// (`tests/firmware/sleep.c`). The model gives them to the ATtiny841's too,
+    /// which has not been measured. Nor have the ATmega16U2's.
     fn delays(self) -> (u64, u64) {
         match self {
-            Kind::Single => (1, 3),
+            Kind::Single | Kind::Protected => (1, 3),
             Kind::EarlyWarning => (0, 0),
         }
     }
@@ -156,8 +164,17 @@ impl Kind {
     /// The time-outs from one interrupt or reset to the next.
     fn time_outs(self) -> u64 {
         match self {
-            Kind::Single => 1,
+            Kind::Single | Kind::Protected => 1,
             Kind::EarlyWarning => 2,
+        }
+    }
+
+    /// The cycles of the shortest time-out, with WDP3:0 = 0: table 11-2, and
+    /// doc8495H table 8-5. Each setting after it doubles them.
+    fn shortest(self) -> u64 {
+        match self {
+            Kind::Single | Kind::EarlyWarning => 2048,
+            Kind::Protected => 512,
         }
     }
 }
@@ -170,10 +187,7 @@ pub const RESTART: Signal = Signal { number: 0, data: [0; 2] };
 /// clear WDCE after four clock cycles."
 const WDCE_CYCLES: u64 = 4;
 
-/// The cycles of the shortest time-out, with WDP3:0 = 0: table 11-2. Each
-/// setting after it doubles them.
-const SHORTEST: u64 = 2048;
-/// The last setting of WDP3:0 that is not reserved, for 1024K cycles.
+/// The last setting of WDP3:0 that is not reserved.
 const LAST_WDP: u8 = 9;
 
 /// What the watchdog has counted: `ticks` by the oscillator's edge `edge`, and
@@ -303,7 +317,7 @@ impl Regs {
 
     /// The count's ticks to a time-out: table 11-2.
     fn ticks(&self) -> u64 {
-        SHORTEST << self.wdp
+        self.kind.shortest() << self.wdp
     }
 
     /// The ticks to an interrupt or a reset.
@@ -408,7 +422,17 @@ impl Regs {
 
     fn wdtcsr_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let wdp = value & WDP2_0 | if value & WDP3 != 0 { 0b1000 } else { 0 };
-        if self.change_enabled(cx.cycle) {
+        if self.kind == Kind::Protected && !ccp::is_open(cx) {
+            // Doc8495H contradicts itself on a chip with WDTON unprogrammed.
+            // Table 8-3 has "No limitations" on how to change the time-out, and
+            // section 8.5.2 the write of CCP first "to avoid unintentional
+            // changes of these bits".
+            if wdp != self.wdp && !self.always_on {
+                return Err(PeripheralFault::Undefined {
+                    what: "a change of the watchdog's time-out without CCP (WDTCSR WDP3:0)",
+                });
+            }
+        } else if self.kind == Kind::Protected || self.change_enabled(cx.cycle) {
             if wdp > LAST_WDP {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a reserved watchdog time-out (WDTCSR WDP3:0)",
@@ -418,7 +442,7 @@ impl Regs {
             self.wde = self.always_on || cx.shared::<Shared>().wdrf;
             self.wdce_until = None;
         }
-        if value & (WDCE | WDE) == WDCE | WDE {
+        if self.kind != Kind::Protected && value & (WDCE | WDE) == WDCE | WDE {
             self.wdce_until = Some(cx.cycle + WDCE_CYCLES);
         }
         self.wde |= value & WDE != 0;

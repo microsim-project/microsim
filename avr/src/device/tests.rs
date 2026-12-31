@@ -47,6 +47,9 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
     for planned in &device.models {
         match &planned.model {
             Model::Ac { .. } => panic!("the ATmega328P's comparator is the ADC's"),
+            Model::Ccp | Model::Remap { .. } | Model::Tocpm { .. } => {
+                panic!("the ATmega328P has no CCP")
+            }
             Model::Portcr { .. } => panic!("the ATmega328P has no PORTCR"),
             Model::Usi { .. } => panic!("the ATmega328P has no USI"),
             Model::FastTimer { .. } | Model::Timer8 { kind: timer8::Kind::CompareOnly, .. } => {
@@ -56,7 +59,8 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             // Table 14-6: ADC0 to ADC5 are PC0 to PC5. Section 1.1.9: ADC6 and
             // ADC7 have pins of their own. Table 14-9: AIN0 on PD6 and AIN1
             // on PD7.
-            Model::Adc { layout, vector, kind, inputs, comparator, ain, aref } => {
+            Model::Adc { layout, vector, kind, inputs, comparator, second, ain, aref } => {
+                assert_eq!(*second, None);
                 assert_eq!(*aref, None);
                 assert_eq!((layout, *kind), (&Layout::default(), adc::Kind::Atmega48));
                 let mut expected: Vec<_> =
@@ -102,7 +106,8 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             Model::Xmem { .. } => panic!("the ATmega328P has no external memory interface"),
             // Table 12-6: SPI, STC is vector 18, counted from 1. Table 14-3:
             // SS, MOSI, MISO and SCK are PB2 to PB5.
-            Model::Spi { layout, vector, ss, sck, mosi, miso } => {
+            Model::Spi { layout, vector, ss, sck, mosi, miso, alternative } => {
+                assert_eq!(*alternative, None);
                 assert_eq!((layout, *vector), (&Layout::default(), 17));
                 let pb = |bit| Pin { port: 'B', bit };
                 assert_eq!([*ss, *mosi, *miso, *sck], [pb(2), pb(3), pb(4), pb(5)]);
@@ -130,7 +135,8 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
                 let sections = Sections::Two { rww_words: 0x3800, lock_bits: 0x3F, vector: 25 };
                 assert_eq!(flash.sections, sections);
             }
-            Model::Usart { layout, vectors, txd, rxd, xck, flow } => {
+            Model::Usart { layout, vectors, txd, rxd, alternative, xck, flow } => {
+                assert_eq!(*alternative, None);
                 assert_eq!(*flow, None);
                 assert_eq!((layout, vectors), (&Layout::default(), &usart::Vectors::default()));
                 assert_eq!((*txd, *rxd), (Pin { port: 'D', bit: 1 }, Pin { port: 'D', bit: 0 }));
@@ -1244,6 +1250,18 @@ fn an_nrww_section_without_a_boot_section_is_unsupported() {
             other => panic!("{other:?}"),
         }
     }
+}
+
+/// The pages that SPM erases at once divide the flash, and there is no chip
+/// with a boot loader section that erases more than one.
+#[test]
+fn a_page_erase_that_does_not_divide_the_flash_is_unsupported() {
+    use crate::attiny441_family::{ATTINY841, chip};
+    let text = ATTINY841.replace("spm_erase_pages = 4", "spm_erase_pages = 3");
+    let error = Device::new(&chip(&text).unwrap(), crate::attiny841::PART).unwrap_err();
+    assert_eq!(error, Error::Unsupported("a page erase of 3 pages".into()));
+    let core = unsupported_core("page_words = 128", "page_words = 128\nspm_erase_pages = 4");
+    assert_eq!(core, "a page erase of 4 pages");
 }
 
 /// A boot loader section larger than the NRWW section would run from the

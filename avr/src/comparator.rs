@@ -88,6 +88,11 @@ pub const ACMUX: u16 = 0x7D;
 /// anything there.
 pub const ACSRB: u16 = 0x29;
 pub const DIDR1: u16 = 0x7F;
+/// Where doc8495H chapter 28 has the second comparator of the ATtiny441 and
+/// 841, whose ACSR0A and ACSR0B are the first's ACSR and ACSRB here. No other
+/// device's comparator or ADC has anything there.
+pub const ACSR1A: u16 = 0x2C;
+pub const ACSR1B: u16 = 0x2D;
 
 // ACSR, section 25.2.2.
 const ACD: u8 = 1 << 7;
@@ -111,6 +116,14 @@ const HSEL: u8 = 1 << 7;
 const HLEV: u8 = 1 << 6;
 const ACM: u8 = 0b111;
 
+// ACSR0B and ACSR1B, doc8495H sections 14.1.2 and 15.1.2, but for HSEL and
+// HLEV.
+const ACOE: u8 = 1 << 4;
+const ACNMUX: u8 = 0b11 << 2;
+const ACNMUX_ADC: u8 = 0b01 << 2;
+const ACPMUX: u8 = 0b11;
+const ACME1: u8 = 1 << 2;
+
 const ACSR_REGISTER: ModelledRegister =
     ModelledRegister { name: "ACSR", bytes: &[ACSR], reset: None };
 const DIDR1_REGISTER: ModelledRegister =
@@ -129,6 +142,14 @@ pub const WITH_ACSRB: [ModelledRegister; 3] = [
     ModelledRegister { name: "ACSRA", bytes: &[ACSR], reset: None },
     ModelledRegister { name: "ACSRB", bytes: &[ACSRB], reset: Some(0) },
     DIDR1_REGISTER,
+];
+
+/// Those of the ATtiny441 and 841's two.
+pub const TWO: [ModelledRegister; 4] = [
+    ModelledRegister { name: "ACSR0A", bytes: &[ACSR], reset: None },
+    ModelledRegister { name: "ACSR0B", bytes: &[ACSRB], reset: Some(0) },
+    ModelledRegister { name: "ACSR1A", bytes: &[ACSR1A], reset: None },
+    ModelledRegister { name: "ACSR1B", bytes: &[ACSR1B], reset: Some(0) },
 ];
 
 /// The registers of a comparator with a multiplexer of its own.
@@ -314,6 +335,13 @@ impl Comparator {
     /// The comparator with ACME in the place of ACIC.
     pub(crate) fn with_acme(mut self, has_acme: bool) -> Self {
         self.has_acme = has_acme;
+        self
+    }
+
+    /// The comparator with ACD set, as the ATtiny441's second resets to
+    /// (doc8495H section 15.1.1).
+    pub(crate) fn with_acd(mut self) -> Self {
+        self.acd = true;
         self
     }
 
@@ -598,21 +626,62 @@ impl Acsrb {
     }
 }
 
-/// The registers of a peripheral with a comparator.
-pub(crate) trait Compares: Registers {
-    fn comparator(&mut self) -> &mut Comparator;
+/// ACSR0B and ACSR1B of the ATtiny441 and 841, which select the inputs of their
+/// comparators (doc8495H sections 14.1.2 and 15.1.2).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Selection(u8);
 
-    /// The inputs that the registers select.
-    fn inputs(&self) -> Inputs;
+impl Selection {
+    pub(crate) fn read(self) -> u8 {
+        self.0
+    }
+
+    /// Write that of the comparator `index`.
+    ///
+    /// Neither document says how the output drives its pin: table 10-4 has it
+    /// as an analog output, which DDRx has no part in.
+    // TODO: measure what ACOEn does with DDRx clear, and when the pin changes
+    // against ACOn.
+    pub(crate) fn write(&mut self, index: usize, value: u8) -> Result<(), PeripheralFault> {
+        if value & HSEL != 0 {
+            return unmodelled("the analog comparator's hysteresis (ACSRnB HSELn)");
+        }
+        if value & ACOE != 0 {
+            return unmodelled("the analog comparator's output on its pin (ACSRnB ACOEn)");
+        }
+        if index == 0 && (value & ACPMUX != 0 || value & ACNMUX > ACNMUX_ADC) {
+            return undefined(
+                "a reserved input of the analog comparator (ACSR0B ACNMUX, ACPMUX1:0)",
+            );
+        }
+        self.0 = value & (HLEV | if index == 0 { ACNMUX } else { ACME1 });
+        Ok(())
+    }
+
+    /// Whether the ADC's multiplexer has the negative input of the comparator
+    /// `index`, with the ADC enabled if `aden`. Table 14-4 has it so for the
+    /// first whatever ADEN is, and table 15-5 for the second only with ADEN
+    /// clear.
+    pub(crate) fn is_multiplexed(self, index: usize, aden: bool) -> bool {
+        if index == 0 { self.0 & ACNMUX == ACNMUX_ADC } else { self.0 & ACME1 != 0 && !aden }
+    }
 }
 
-/// Compare, and again when an input, the settings or ACO's synchroniser
-/// changes something.
-pub(crate) async fn behaviour<R: Compares>(cx: &Cx<R>) {
+/// The registers of a peripheral with one comparator or more, by their index.
+pub(crate) trait Compares: Registers {
+    fn comparator(&mut self, index: usize) -> &mut Comparator;
+
+    /// The inputs that the registers select.
+    fn inputs(&self, index: usize) -> Inputs;
+}
+
+/// Compare with the comparator `index`, and again when an input, the settings
+/// or ACO's synchroniser changes something.
+pub(crate) async fn behaviour<R: Compares>(cx: &Cx<R>, index: usize) {
     loop {
         let (wake, net) = cx.access(|regs, bus| {
-            let inputs = regs.inputs();
-            let comparator = regs.comparator();
+            let inputs = regs.inputs(index);
+            let comparator = regs.comparator(index);
             let wake = comparator.compare(inputs, bus);
             comparator.drive(bus);
             (wake, comparator.aimed.map(|aim| aim.net))
@@ -663,16 +732,16 @@ pub fn placed(
             }
             regs.didr1.start(bus);
         });
-        behaviour(&cx).await;
+        behaviour(&cx, 0).await;
     })
 }
 
 impl Compares for Regs {
-    fn comparator(&mut self) -> &mut Comparator {
+    fn comparator(&mut self, _: usize) -> &mut Comparator {
         &mut self.comparator
     }
 
-    fn inputs(&self) -> Inputs {
+    fn inputs(&self, _: usize) -> Inputs {
         let negative = Negative::Net(self.negatives[usize::from(self.cmux)]);
         Inputs { positive: self.ain0, negative }
     }
@@ -696,7 +765,7 @@ impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Ok(u32::from(match self.layout.model(addr as u16) {
-            ACSR => self.comparator.read(self.inputs(), self.comparator.acbg_since, cx),
+            ACSR => self.comparator.read(self.inputs(0), self.comparator.acbg_since, cx),
             ACMUX => self.cmux,
             DIDR1 => self.didr1.read(),
             addr => unreachable!("not a comparator register: {addr:#x}"),

@@ -1,0 +1,16 @@
+# The two-wire serial interface, which is a slave only. Doc8495H chapter 20.
+
+# Table 9-1: TWI.
+interrupts = ["TWI_SLAVE"]
+
+# Table 10-3: SDA and SCL are the bus's data and clock lines, which any device on
+# the bus drives.
+signals = { SDA = "inout", SCL = "inout" }
+
+[register]
+TWSCRA = { reset = 0x00, checked = true } # 20.5.1
+TWSCRB = { reset = 0x00, checked = true } # 20.5.2
+TWSSRA = { reset = 0x00, checked = true } # 20.5.3
+TWSA = { reset = 0x00, checked = true }   # 20.5.4
+TWSAM = { reset = 0x00, checked = true }  # 20.5.5
+TWSD = { reset = 0x00, checked = true }   # 20.5.6

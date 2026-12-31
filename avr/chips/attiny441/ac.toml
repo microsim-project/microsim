@@ -1,0 +1,16 @@
+# The two analog comparators. Doc8495H chapters 14 and 15.
+
+# Table 9-1.
+interrupts = ["ANA_COMP0", "ANA_COMP1"]
+
+# Table 10-3: AINn0 and AINn1 are the positive and negative inputs of comparator
+# n, and ACOn its output.
+signals = { "AIN{i}" = "in", "ACO{i}" = "out" }
+
+[register]
+# 14.1.1: ACO0, the comparator's output, is N/A after reset.
+ACSR0A = { reset = "0b00X0_0000", checked = true }
+ACSR0B = { reset = 0x00, checked = true }          # 14.1.2
+# 15.1.1: ACO1 is N/A after reset, and ACD1 set, which turns the comparator off.
+ACSR1A = { reset = "0b10X0_0000", checked = true }
+ACSR1B = { reset = 0x00, checked = true }          # 15.1.2

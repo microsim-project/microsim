@@ -212,7 +212,8 @@ fn the_2_56_v_reference_needs_3_v() {
 /// pin!"
 #[test]
 fn the_bypassed_reference_faults_on_a_pin_that_is_held() {
-    let what = "the ADC's 2.56 V reference on a pin that something else holds at a voltage (REFS)";
+    let what =
+        "an internal reference of the ADC on a pin that something else holds at a voltage (REFS)";
     let fault = refused(INT_BYPASSED | GND, REFS2, &[("PA3", 1.0)]);
     assert_eq!(fault, undefined_in_adc(what));
 }

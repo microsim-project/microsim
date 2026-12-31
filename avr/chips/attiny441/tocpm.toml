@@ -1,0 +1,12 @@
+# The Timer/Counter Output Compare Pin Mux, which has the compare outputs of the
+# three timers on eight pins. Doc8495H sections 12.12.4 and 12.12.5.
+
+interrupts = []
+
+# Tables 10-3 and 10-5: TOCC0 to TOCC7 are the compare channels' outputs.
+signals = { "TOCC{i}" = "out" }
+
+[register]
+TOCPMCOE = { reset = 0x00, checked = true } # 12.12.5
+TOCPMSA0 = { reset = 0x00, checked = true } # 12.12.4
+TOCPMSA1 = { reset = 0x00, checked = true } # 12.12.4
