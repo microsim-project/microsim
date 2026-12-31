@@ -184,7 +184,7 @@ async fn external_answer(cx: Cx<External>) {
         cx.clocks(25).await;
         let word = cx.regs(|external| {
             external.held = Some(access.addr);
-            external.code[(access.addr - EXTERNAL) as usize / 4]
+            external.code.get((access.addr - EXTERNAL) as usize / 4).copied().unwrap_or(0)
         });
         cx.answer(access, Ok(word));
     }
@@ -238,6 +238,7 @@ fn plain() -> Builder {
     config.exclusive = Some(RAM..=RAM + 0xFFF);
     config.code = vec![EXTERNAL..=EXTERNAL + 0xFFF, NO_MODEL..=NO_MODEL + 3];
     config.user_unmodelled = Some("a U-mode access to a peripheral");
+    config.user_refused.push(EXTERNAL + 0x800..=EXTERNAL + 0xFFF);
     let mut builder = Builder::new("TEST", config, 1_000_000);
     builder.memory("flash", 0, 0x1000, false, 0xFF).memory("ram", RAM, 0x1000, true, 0);
     builder
@@ -485,6 +486,8 @@ fn u_mode_reaches_a_peripheral_that_code_runs_from() {
         csrw pmpcfg0, a0
         li a0, -1
         csrw pmpaddr0, a0
+        li a0, 0x1800
+        csrc mstatus, a0
         lui a0, 0x10000
         csrw mepc, a0
         lui ra, 0x10000
@@ -676,6 +679,50 @@ fn a_u_mode_access_to_a_peripheral_stops_the_run() {
     let fault = ComponentFault::Unmodelled { what: "a U-mode access to a peripheral" };
     assert_eq!(mcu.run(100), Err(in_u1(fault)));
     assert_eq!(mcu.cpu.x(A1), RAM);
+}
+
+/// What the chip refuses to U-mode is a bus error, for loads, stores and
+/// fetches: exceptions 5, 7 and 1 in mcause. M-mode reaches it.
+#[test]
+fn what_the_chip_refuses_to_u_mode_is_an_access_fault() {
+    let mcu = run(asm!(
+        "
+        .option norvc
+        la t0, trap
+        csrw mtvec, t0
+        li t0, 0x1f
+        csrw pmpcfg0, t0
+        li t0, -1
+        csrw pmpaddr0, t0
+        lui a3, 0x10001
+        addi a3, a3, -2048
+        li a0, 0
+        lw a2, 0(a3)
+        # It did not trap.
+        mv a1, a0
+        li t0, 0x1800
+        csrc mstatus, t0
+        la t0, 1f
+        csrw mepc, t0
+        mret
+    1:  lw a2, 0(a3)
+        sw a2, 0(a3)
+        jr a3
+        .p2align 2
+    trap:
+        csrr t0, mcause
+        slli a0, a0, 4
+        or a0, a0, t0
+        csrr t1, mepc
+        addi t1, t1, 4
+        csrw mepc, t1
+        li t2, 1
+        beq t0, t2, 1f
+        mret
+    1:  j .
+        "
+    ));
+    assert_eq!((mcu.cpu.x(A1), mcu.cpu.x(A0)), (0, 0x571));
 }
 
 /// Why the chip that `builder` describes is refused.

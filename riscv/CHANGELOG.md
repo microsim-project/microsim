@@ -13,7 +13,7 @@ What changes for users of `microsim-riscv`.
   and the PFIC, the interrupt controller, are part of it, with nesting, the
   hardware's saving of registers and the handlers without a vector table.
 - `hazard3::mcu`, a microcontroller with a Hazard3 core, of which chips are
-  built.
+  built. What `Config::user_refused` names is a bus error in U-mode.
 - Breaking: the Hazard3 takes a bus error as an access fault exception, as on the
   chip. That is an access which a `hazard3::Bus` fails with `BadDataAddress` or
   `BadProgramAddress`, or a peripheral with `BadDataAddress`, and on the bare

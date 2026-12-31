@@ -60,12 +60,21 @@ pub struct Config {
     /// What a load or store of any other peripheral with U-mode's privilege
     /// stops the run with, where the chip's filter for them has no model.
     pub user_unmodelled: Option<&'static str>,
+    /// The addresses of peripherals that the chip refuses to U-mode, where a
+    /// fetch, a load or a store with its privilege is a bus error.
+    pub user_refused: Vec<RangeInclusive<u32>>,
 }
 
 impl Config {
     /// A chip with `core`, without exclusive accesses, that filters nothing.
     pub fn new(core: super::Config) -> Config {
-        Config { core, exclusive: None, code: Vec::new(), user_unmodelled: None }
+        Config {
+            core,
+            exclusive: None,
+            code: Vec::new(),
+            user_unmodelled: None,
+            user_refused: Vec::new(),
+        }
     }
 }
 
@@ -139,6 +148,8 @@ struct InstructionBus<'a> {
     monitor: &'a mut Monitor,
     /// Loads and stores have U-mode's privilege.
     user: bool,
+    /// Fetches have it.
+    user_fetches: bool,
     /// The cycle the instruction started at.
     start: u64,
 }
@@ -153,9 +164,17 @@ impl InstructionBus<'_> {
         self.config.code.iter().any(|range| range.contains(&addr))
     }
 
+    /// Whether the chip refuses U-mode what is at `addr`.
+    fn is_refused(&self, addr: u32) -> bool {
+        self.config.user_refused.iter().any(|range| range.contains(&addr))
+    }
+
     /// Whether an access to `addr`, where there is no memory, may go on to the
     /// peripherals.
     fn check_user(&self, addr: u32) -> Result<(), ComponentFault> {
+        if self.user && self.is_refused(addr) {
+            return Err(ComponentFault::BadDataAddress { addr });
+        }
         match self.config.user_unmodelled {
             Some(what) if self.user && !self.is_code(addr) => {
                 Err(ComponentFault::Unmodelled { what })
@@ -173,7 +192,7 @@ impl Bus for InstructionBus<'_> {
         if let Some(half) = self.mem.fetch(addr, Size::Half) {
             return Ok(Answer::Now(half as u16));
         }
-        if !self.is_code(addr) {
+        if !self.is_code(addr) || self.user_fetches && self.is_refused(addr) {
             return Err(ComponentFault::BadProgramAddress { word_addr: addr });
         }
         Ok(match self.chip.peek(addr, Size::Half, self.start) {
@@ -315,8 +334,8 @@ impl Core for Hart {
         // the frontend fetches ahead.
         mem.code_enter(at)?;
         let (config, monitor) = (&self.config, &mut self.monitor);
-        let user = self.cpu.is_data_user();
-        let bus = &mut InstructionBus { mem, chip, config, monitor, user, start };
+        let (user, user_fetches) = (self.cpu.is_data_user(), self.cpu.is_user());
+        let bus = &mut InstructionBus { mem, chip, config, monitor, user, user_fetches, start };
         let progress = self.cpu.begin(bus)?;
         self.unblock_feed_back();
         match progress {
@@ -349,8 +368,9 @@ impl Core for Hart {
             return answer.map(|_| Step::Running);
         }
         let (config, monitor) = (&self.config, &mut self.monitor);
-        let (user, start) = (self.cpu.is_data_user(), self.cpu.now());
-        let bus = &mut InstructionBus { mem, chip, config, monitor, user, start };
+        let (user, user_fetches) = (self.cpu.is_data_user(), self.cpu.is_user());
+        let start = self.cpu.now();
+        let bus = &mut InstructionBus { mem, chip, config, monitor, user, user_fetches, start };
         Ok(match self.cpu.resume(bus, answer)? {
             Progress::Waiting((cycle, access)) => Step::Waiting(cycle, Request::Access(access)),
             _ => Step::Running,

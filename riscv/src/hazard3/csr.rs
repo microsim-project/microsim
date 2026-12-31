@@ -285,6 +285,11 @@ impl Csrs {
         update == Update::None && self.mcounteren & enable != 0
     }
 
+    /// Whether the core runs in U-mode.
+    pub fn is_user(&self) -> bool {
+        self.user
+    }
+
     /// The privilege of loads and stores: U-mode's if the core runs in
     /// U-mode, or if mstatus.MPRV is set and mstatus.MPP holds U-mode.
     ///

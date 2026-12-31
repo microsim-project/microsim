@@ -499,6 +499,11 @@ impl Cpu {
         }
     }
 
+    /// Whether the core runs in U-mode.
+    pub(super) fn is_user(&self) -> bool {
+        self.csrs.is_user()
+    }
+
     /// Whether loads and stores have U-mode's privilege.
     pub(super) fn is_data_user(&self) -> bool {
         self.csrs.data_user()
