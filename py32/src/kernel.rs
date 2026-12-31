@@ -44,7 +44,9 @@ impl Kernel {
     pub fn now(self, cx: &BusCx) -> Option<u64> {
         match self {
             Kernel::Pclk { from, divider } => Some((cx.cycle - from) / divider),
-            _ => self.oscillator(cx)?.edge_at_or_before(cx.clock.time_of_edge(cx.cycle)),
+            // Not the time of the edge `cx.cycle`, which is an old one while
+            // RCC has only just opened the peripheral's gate.
+            _ => self.oscillator(cx)?.edge_at_or_before(cx.time()),
         }
     }
 

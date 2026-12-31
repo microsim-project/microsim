@@ -699,3 +699,41 @@ fn the_py32f032_counts_as_the_py32f040_e_does() {
     firsts.sort_unstable();
     assert_eq!(firsts[0], firsts[1]);
 }
+
+/// When ARRM is set after a start at cycle 10000 and `wait` more, with LPTIMSEL
+/// at `clock` and LPTIMEN set at cycle 10000, for the first time or not.
+fn matched_after_opening(clock: u32, reopens: bool, wait: u64) -> u64 {
+    let mut b = Bench::new(LPTIM);
+    b.mcu.sim.allow(FindingKind::Erratum);
+    let ends = LSE_PADS.map(|pad| b.mcu.pad(pad).unwrap());
+    crystal_add(&mut b.mcu.sim, ends, b.mcu.rails.gnd, 32_768, Some(Time::from_us(500)));
+    // PWREN, PWR_CR1's DBP and RCC_BDCR's LSEON.
+    b.or(RCC_APBENR1, 1 << 28).or(0x4000_7000, 1 << 8).or(0x4002_105C, 1);
+    b.or(RCC_CSR, 1).or(RCC_CCIPR, clock);
+    if reopens {
+        let old = b.mcu.read(RCC_APBENR1, Size::Word).unwrap();
+        assert_eq!(b.clocks(RCC_APBENR1, old | LPTIMEN, 100), Ok(()));
+        assert_eq!(b.clocks(RCC_APBENR1, old, 200), Ok(()));
+    }
+    b.at(10_000).or(RCC_APBENR1, LPTIMEN);
+    start(b.at(10_000 + wait), 10);
+    (10_000 + wait..20_000).find(|&cycle| b.at(cycle).read(reg::ISR) != 0).unwrap()
+}
+
+/// The oscillators run on while RCC has the LPTIM's clock off, so what a test
+/// bench writes in the cycle that switches it on counts from their edges then,
+/// as a cycle later. RM section 21.3.7: "a delay of two counter clocks is
+/// required to enable LPTIM".
+#[test]
+fn the_lptim_can_start_in_the_cycle_its_clock_is_switched_on() {
+    for reopens in [false, true] {
+        for clock in [LPTIM_LSI, LPTIM_LSE] {
+            let matched = matched_after_opening(clock, reopens, 1);
+            assert!((13_400..13_800).contains(&matched), "15 cycles of 244: {matched}");
+            assert_eq!(matched_after_opening(clock, reopens, 0), matched);
+        }
+        // PCLK's cycles count from the start.
+        assert_eq!(matched_after_opening(0, reopens, 1), 10_001 + 2 + DELAY + 10);
+        assert_eq!(matched_after_opening(0, reopens, 0), 10_000 + 2 + DELAY + 10);
+    }
+}

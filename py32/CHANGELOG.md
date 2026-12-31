@@ -55,6 +55,8 @@ What changes for users of `microsim-py32`.
 - A hardware watchdog and LSECSSON in RCC_BDCR set LSION in RCC_CSR, and
   LSECSSON switches the LSI on. On the PY32F040 and the PY32F07x the LSI runs
   without LSION.
+- An LPTIM on the LSI or the LSE that a test bench enables in the cycle in which
+  RCC switches its clock on counts from then. It was done at once.
 - `blueprint` takes the parts of the PY32F071 and the PY32F072, so that
   `microsim-registry` builds them by name.
 - PY32F040, PY32F07x: At 1/6 duty the LCD controller drives SEG36 and SEG37, on
