@@ -1,4 +1,5 @@
-# The flash controller. UM11126 rev 2.8 table 158.
+# The flash controller. UM11126 rev 2.8 table 158. It has the reset values of the
+# interrupt registers as undefined, and tables 164 to 169 give those of the bits.
 
 interrupts = ["global"]
 
@@ -11,10 +12,10 @@ DATAW0 = { offset = 0x80, reset = 0x0000_0000, checked = true }
 DATAW1 = { offset = 0x84, reset = 0x0000_0000, checked = true }
 DATAW2 = { offset = 0x88, reset = 0x0000_0000, checked = true }
 DATAW3 = { offset = 0x8C, reset = 0x0000_0000, checked = true }
-INT_CLR_ENABLE = { offset = 0xFD8, reset = "0xXXXX_XXX0" }
-INT_SET_ENABLE = { offset = 0xFDC, reset = "0xXXXX_XXX0" }
-INT_STATUS = { offset = 0xFE0, reset = "0xXXXX_XXX0" }
-INT_ENABLE = { offset = 0xFE4, reset = "0xXXXX_XXX0" }
-INT_CLR_STATUS = { offset = 0xFE8, reset = "0xXXXX_XXX0" }
-INT_SET_STATUS = { offset = 0xFEC, reset = "0xXXXX_XXX0" }
+INT_CLR_ENABLE = { offset = 0xFD8, reset = "0xXXXX_XXX0", checked = true }
+INT_SET_ENABLE = { offset = 0xFDC, reset = "0xXXXX_XXX0", checked = true }
+INT_STATUS = { offset = 0xFE0, reset = "0xXXXX_XXX0", checked = true }
+INT_ENABLE = { offset = 0xFE4, reset = "0xXXXX_XXX0", checked = true }
+INT_CLR_STATUS = { offset = 0xFE8, reset = "0xXXXX_XXX0", checked = true }
+INT_SET_STATUS = { offset = 0xFEC, reset = "0xXXXX_XXX0", checked = true }
 MODULE_ID = { offset = 0xFFC, reset = 0xC40F_0800, checked = true }

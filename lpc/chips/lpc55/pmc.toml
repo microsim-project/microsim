@@ -8,7 +8,7 @@ interrupts = ["ACMP"]
 [register]
 STATUS = { offset = 0x04, reset = "0x0XX0_0000", checked = true }
 RESETCTRL = { offset = 0x08, reset = "0xXXXX_XXX0", checked = true }
-DCDC0 = { offset = 0x10, reset = 0x010C_2C68 }                                                       # The SVD has 0bXXXX_X001_0000_1100_0100_1110_0110_1000.
+DCDC0 = { offset = 0x10, reset = "0bXXXX_X001_0000_1100_0100_1110_0110_1000", checked = true }       # Table 298, the SVD and the SDK. Table 295 has 0x010C_2C68.
 DCDC1 = { offset = 0x14, reset = 0x0180_3A98, checked = true }
 LDOPMU = { offset = 0x1C, reset = "0bXXXX_XX01_XXX0_1110_1111_0111_0001_1000", checked = true }
 BODVBAT = { offset = 0x30, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X100_0111" }

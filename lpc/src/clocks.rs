@@ -39,6 +39,7 @@ const MAINCLKSELA: u32 = 0x280;
 const MAINCLKSELB: u32 = 0x284;
 const PLL0CLKSEL: u32 = 0x290;
 const PLL1CLKSEL: u32 = 0x294;
+const TRACECLKDIV: u32 = 0x308;
 const AHBCLKDIV: u32 = 0x380;
 const FMCCR: u32 = 0x400;
 const PLL1CTRL: u32 = 0x560;
@@ -67,6 +68,7 @@ const DIV_HALT: u32 = 1 << 30;
 const FLASHTIM_AT: u32 = 12;
 const FLASHTIM: u32 = 0x1F << FLASHTIM_AT;
 const FMCCR_BITS: u32 = FLASHTIM | 0x7F;
+const PREFEN: u32 = 1 << 5;
 const FMCCR_RESET: u32 = 0x1A;
 /// The fastest system clock for each FLASHTIM, in hertz.
 const FLASH_HZ: [u64; 12] = {
@@ -113,6 +115,7 @@ pub(crate) const SYSCON_REGISTERS: &[Modelled] = &[
     Modelled { name: "MAINCLKSELB", offset: MAINCLKSELB, reset: Some(0) },
     Modelled { name: "PLL0CLKSEL", offset: PLL0CLKSEL, reset: Some(7) },
     Modelled { name: "PLL1CLKSEL", offset: PLL1CLKSEL, reset: Some(7) },
+    Modelled { name: "TRACECLKDIV", offset: TRACECLKDIV, reset: Some(DIV_HALT) },
     Modelled { name: "AHBCLKDIV", offset: AHBCLKDIV, reset: Some(0) },
     Modelled { name: "FMCCR", offset: FMCCR, reset: Some(FMCCR_RESET) },
     Modelled { name: "PLL1CTRL", offset: PLL1CTRL, reset: Some(0) },
@@ -153,6 +156,9 @@ pub(crate) enum Source {
     Osc32k,
 }
 
+/// What the DC-DC converter gives after reset, in mV (table 298).
+pub(crate) const DCDC_MV_RESET: u32 = 1100;
+
 /// How fast the internal oscillators of a chip run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Fros {
@@ -186,6 +192,9 @@ pub(crate) struct Tree {
     fros: Fros,
     main_a: u32,
     main_b: u32,
+    /// That of the trace port, which has no model, so that this does nothing.
+    /// NXP's start-up code writes to it.
+    trace_div: u32,
     ahb_div: u32,
     fmccr: u32,
     clock_ctrl: u32,
@@ -201,6 +210,8 @@ pub(crate) struct Tree {
     pub slow_crystal: Option<Crystal>,
     /// The 32 kHz clock comes from the crystal, by RTCOSC32K of the PMC.
     pub on_slow_crystal: bool,
+    /// What the DC-DC converter gives, in mV, by DCDC0 of the PMC.
+    pub dcdc_mv: u32,
 }
 
 impl Tree {
@@ -210,6 +221,7 @@ impl Tree {
             fros,
             main_a: 0,
             main_b: 0,
+            trace_div: DIV_HALT,
             ahb_div: 0,
             fmccr: FMCCR_RESET,
             clock_ctrl: 0,
@@ -221,6 +233,7 @@ impl Tree {
             main_crystal: None,
             slow_crystal: None,
             on_slow_crystal: false,
+            dcdc_mv: DCDC_MV_RESET,
         }
     }
 
@@ -234,6 +247,7 @@ impl Tree {
         Some(match offset {
             MAINCLKSELA => self.main_a,
             MAINCLKSELB => self.main_b,
+            TRACECLKDIV => self.trace_div,
             AHBCLKDIV => self.ahb_div,
             FMCCR => self.fmccr,
             CLOCK_CTRL => self.clock_ctrl,
@@ -251,6 +265,7 @@ impl Tree {
         let (register, bits) = match offset {
             MAINCLKSELA => (&mut self.main_a, SEL),
             MAINCLKSELB => (&mut self.main_b, SEL),
+            TRACECLKDIV => (&mut self.trace_div, DIV | DIV_RESET | DIV_HALT),
             AHBCLKDIV => (&mut self.ahb_div, DIV | DIV_RESET | DIV_HALT),
             FMCCR => (&mut self.fmccr, FMCCR_BITS),
             CLOCK_CTRL => (&mut self.clock_ctrl, CLOCK_CTRL_BITS),
@@ -383,6 +398,11 @@ impl Tree {
         Ok(main.derived(main.nominal_hz / u64::from(self.ahb_div + 1)))
     }
 
+    /// Whether the flash is read ahead, by FMCCR.
+    pub fn prefetches(&self) -> bool {
+        self.fmccr & PREFEN != 0
+    }
+
     /// The fastest system clock that the flash keeps up with, by FLASHTIM.
     fn flash_hz(&self) -> Result<u64, &'static str> {
         let time = (self.fmccr & FLASHTIM) >> FLASHTIM_AT;
@@ -409,11 +429,28 @@ impl Tree {
         if system.nominal_hz > max_hz && faster {
             speed_report(cx, "a system clock above the chip's highest frequency");
         }
+        let lower = self.dcdc_mv < old.dcdc_mv;
+        if self.dcdc_mv < dcdc_mv_needed(system.nominal_hz) && (faster || lower) {
+            speed_report(cx, "a system clock too fast for the voltage of the DC-DC converter");
+        }
         cx.shared_mut::<Shared>().clocks = self;
         if before.0 != Ok(system) {
             cx.frequency_set(cx.cycle, system);
         }
         Ok(())
+    }
+}
+
+/// The least that the DC-DC converter has to give for a system clock of `hz`,
+/// in mV (table 316). What a chip needs within the table's ranges is up to its
+/// silicon.
+fn dcdc_mv_needed(hz: u64) -> u32 {
+    if hz <= 100_000_000 {
+        1000
+    } else if hz <= 130_000_000 {
+        1025
+    } else {
+        1050
     }
 }
 

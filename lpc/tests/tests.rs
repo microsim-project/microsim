@@ -3,6 +3,7 @@
 
 mod bench;
 mod clocks;
+mod flash_controller;
 mod gpio;
 mod lpc55s69;
 mod lpc55s69_description;

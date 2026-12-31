@@ -208,12 +208,25 @@ fn the_boot_rom_and_the_end_of_the_flash_are_faults() {
         (0x0300_0000, "the boot ROM"),
         (0x1301_FFFC, "the boot ROM"),
         (0x0009_D800, "the protected flash region"),
+        (0x0009_FCD4, "the protected flash region"),
         (0x1009_FFFC, "the protected flash region"),
     ] {
         let fault = mcu.read(addr, Size::Word).unwrap_err().to_string();
         assert!(fault.contains(what), "{addr:#x}: {fault}");
     }
     assert_eq!(mcu.read(0x0009_D7FC, Size::Word), Ok(0xFFFF_FFFF));
+}
+
+/// `fsl_power.c` of NXP's SDK, as the manual has the area as "Reserved for NXP
+/// internal use only": bit 0 of a trim says that it is valid.
+#[test]
+fn the_voltage_trims_are_those_of_a_chip_without_any() {
+    let mut mcu = Standalone::new(config()).unwrap();
+    for addr in (0x9_FCD8..0x9_FCF0).step_by(4).chain([0x9_FD30, 0x9_FD40, 0x1009_FCD8]) {
+        assert_eq!(mcu.read(addr, Size::Word), Ok(0), "{addr:#x}");
+    }
+    assert!(mcu.read(0x9_FCD8, Size::Byte).is_err());
+    assert!(mcu.write(0x9_FCD8, Size::Word, 0).is_err());
 }
 
 /// Table 188, and ES_LPC55S6x rev 2.9 section 5.2, erratum ROM.7.
@@ -362,6 +375,9 @@ fn a_peripheral_without_its_clock_or_in_reset_is_a_fault_that_names_it() {
 
 /// Tables 55 and 57: the clocks of SRAM 1 to 4 and of the USB's RAM are off
 /// after reset. Table 4 has the RAMs. SRAM 0 and SRAM X have no clock enable.
+///
+/// The start-up code of NXP's SDK has its stack in SRAM 3 and pushes to it
+/// before it turns that clock on, so that the boot ROM has to leave it on.
 #[test]
 fn a_ram_without_its_clock_is_a_fault_until_it_is_turned_on() {
     let program = thumb_asm!(
@@ -395,7 +411,7 @@ fn a_ram_without_its_clock_is_a_fault_until_it_is_turned_on() {
         let stop = mcu.advance_to(Time::from_us(100));
         (word(&mcu, 0x2000_000C), stop)
     };
-    let banks = [(0x2001_0000, 3), (0x2002_FFFC, 4), (0x2003_0000, 5), (0x2004_3FFC, 6)];
+    let banks = [(0x2001_0000, 3), (0x2002_FFFC, 4), (0x2004_3FFC, 6)];
     for (ram, bit) in banks {
         assert_eq!(run(0x4000_0220, 1 << bit, ram).1, Ok(Stop::Deadline), "{ram:#x}");
         let (done, stop) = run(0x4000_0220, 0x78 & !(1 << bit), ram);
@@ -407,9 +423,10 @@ fn a_ram_without_its_clock_is_a_fault_until_it_is_turned_on() {
     }
     assert_eq!(run(0x4000_0228, 1 << 6, 0x4010_0000).1, Ok(Stop::Deadline));
     assert!(run(0x4000_0220, 1 << 6, 0x4010_0000).1.is_err());
-    for ram in [0x2000_FFFC, 0x0400_0000] {
+    for ram in [0x2000_FFFC, 0x0400_0000, 0x2003_0000] {
         assert_eq!(run(0x4000_0220, 0, ram).1, Ok(Stop::Deadline), "{ram:#x}");
     }
+    assert!(run(0x4000_0240, 1 << 5, 0x2003_0000).1.is_err());
 }
 
 /// Table 45: SRAM_CTRL2_RST. An access to a RAM in reset is a fault too, and so
@@ -453,12 +470,13 @@ fn a_ram_in_reset_or_code_in_one_without_its_clock_is_a_fault() {
 }
 
 /// Tables 45 to 47 and 55 to 57: the registers read back, and AHBCLKCTRL0 has
-/// FLASH and FMC set after reset. "only zero should be written" to a reserved
-/// bit. Without its clock the flash would not run the program on.
+/// FLASH and FMC set after reset, and SRAM_CTRL3 by the boot ROM. "only zero
+/// should be written" to a reserved bit. Without its clock the flash would not
+/// run the program on.
 #[test]
 fn the_clock_and_reset_registers_read_back_and_refuse_reserved_bits() {
     let mut mcu = Standalone::new(config()).unwrap();
-    assert_eq!(mcu.read(0x4000_0200, Size::Word), Ok(0x180));
+    assert_eq!(mcu.read(0x4000_0200, Size::Word), Ok(0x1A0));
     for (first, value) in [(0x4000_0200, 0x0CFF_E9FA), (0x4000_0100, 0x0CFC_E87A)] {
         mcu.write(first, Size::Word, value).unwrap();
         assert_eq!(mcu.read(first, Size::Word), Ok(value));

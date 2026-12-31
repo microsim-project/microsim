@@ -9,12 +9,14 @@ What changes for users of `microsim-lpc`.
   without a model is a fault that names it and the register.
 - LPC55S69: SYSCON's clock enables and peripheral resets. Using a peripheral or a
   RAM is a fault while its clock is off or it is held in reset. After reset, that
-  is all of the RAM but SRAM 0 and SRAM X.
+  is all of the RAM but SRAM 0, SRAM 3 and SRAM X.
 - LPC55S69: the clocks of the internal oscillators, of the crystals and of the
   PLLs, the selection of the main clock and AHBCLKDIV. The frequencies of the
   internal ones are parameters. A system clock too fast for the flash's access
-  time or the chip is a finding. `Config::pll_lock_fails` has the lock bits of
+  time, the voltage of the DC-DC converter or the chip is a finding. `Config::pll_lock_fails` has the lock bits of
   the PLLs stay 0, as erratum PLL.1 describes.
+- LPC55S69: the flash controller's command to set its access time and its
+  interrupts. Its other commands are faults.
 - LPC55S69: SYSCON's software reset and the cause of the last reset, which the
   PMC shows. `Config::revision` builds the chip as silicon revision 0A or 1B, of
   which 0A runs at up to 100 MHz.

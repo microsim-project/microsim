@@ -13,24 +13,30 @@
 //! shows and which decides the fastest system clock.
 //!
 //! SYSCON has its clock enables and its peripheral resets. A peripheral or a
-//! RAM is a fault to use while its clock is off or it is held in reset. After
-//! reset only SRAM 0 and SRAM X have a clock among the RAMs.
+//! RAM is a fault to use while its clock is off or it is held in reset. A
+//! program starts with the clocks of SRAM 0, SRAM 3 and SRAM X among the RAMs.
+//! That of SRAM 3 is not in the manual, but NXP's start-up code relies on it.
+//!
+//! The flash controller has its interrupts and the command that sets its access
+//! time. It cannot program or erase yet.
 //!
 //! No other peripheral has a model yet. All are on the bus, and touching a
 //! register stops the run with a fault that names it. So does the use of the
 //! boot ROM and of the end of the flash, which has the protected flash region.
-//! CPU1 is not there: it is held in reset until firmware starts it through
+//! Of the latter, the trims that NXP's `POWER_SetVoltageForFreq` reads are
+//! those of a chip without any, for which it takes the voltages of an average
+//! one. CPU1 is not there: it is held in reset until firmware starts it through
 //! SYSCON.
 //!
 //! The clocks are the internal oscillators, FRO 96 MHz, 12 MHz, 1 MHz and 32
 //! kHz, the two crystal oscillators, the two PLLs, the selection of the main
 //! clock and its divider. The frequencies of the first are parameters,
 //! `fFRO_HF`, `fFRO_1M` and `fFRO_32K`, for [`Config::param`]. A system clock
-//! too fast for the flash's access time or for the silicon revision is a
-//! finding.
+//! too fast for the flash's access time, for the voltage of the DC-DC converter
+//! or for the silicon revision is a finding.
 //!
-//! The PMC powers the oscillators and the PLLs up and has the cause of the last
-//! reset.
+//! The PMC powers the oscillators and the PLLs up, sets the voltage of the
+//! DC-DC converter and has the cause of the last reset.
 //!
 //! The boot ROM's work is not modelled but for its choice of how to start the
 //! image. A plain image starts, in Secure state or, if its type says that it is
@@ -74,12 +80,14 @@ use microsim_desc::{Armv8mCore, Chip, Core, Error, PadDrivers, Part, Thresholds,
 use crate::anactrl::{self, Anactrl};
 use crate::bus::{self, Block, Bus, Names, Unmodelled};
 use crate::clocks::{self, Fros, Tree};
+use crate::flash::{self, Flash};
 use crate::gint::{self, Gint};
 use crate::gpio::{self, Gpio};
 use crate::groups::{Area, Group, groups};
 use crate::inputmux::{self, Inputmux};
 use crate::iocon::{self, Iocon};
 use crate::pads::{self, Pads};
+use crate::pfr::Pfr;
 use crate::pint::{self, Pint};
 use crate::pmc::{self, Pmc};
 use crate::syscon::{self, Gates, Silicon, Syscon};
@@ -152,13 +160,6 @@ const PACKAGE_0A: &str = "HLQFP100";
 
 /// The RAMs, by their names in the description.
 const RAMS: [&str; 7] = ["sramx", "sram0", "sram1", "sram2", "sram3", "sram4", "usb_sram"];
-
-/// What has no model and is no peripheral, by its name in the description, on
-/// the bus and in a fault.
-const AREAS: [(&str, &str, &str); 2] = [
-    ("pfr", "PFR", "the end of the flash, with the protected flash region,"),
-    ("rom", "ROM", "the boot ROM"),
-];
 
 /// The LPC55S69, as its description files give it.
 pub(crate) fn description() -> Result<Chip, Error> {
@@ -382,9 +383,13 @@ impl Config {
             let (start, size) = memory(chip, name).map_err(refused)?;
             builder.memory(name, start, size, true, 0);
         }
-        for (memory_name, name, what) in AREAS {
+        for (memory_name, name) in [("pfr", "PFR"), ("rom", "ROM")] {
             let (start, size) = memory(chip, memory_name).map_err(refused)?;
-            let id = builder.peripheral(name, start, start + (size - 1), Area(what));
+            let last = start + (size - 1);
+            let id = match name {
+                "PFR" => builder.peripheral(name, start, last, Pfr),
+                _ => builder.peripheral(name, start, last, Area("the boot ROM")),
+            };
             if self.trust_zone {
                 builder.claim(id, start | SECURE, (start | SECURE) + (size - 1));
             }
@@ -404,7 +409,7 @@ impl Config {
         let pads = Pads::new(sim, rails, &pads, &thresholds, &drivers);
         let max_hz = silicon.max_hz;
         builder.shared(Shared {
-            gates: Gates::RESET,
+            gates: Gates::BOOTED,
             clocks: tree,
             pads,
             pin_inputs: inputmux::RESET,
@@ -447,6 +452,13 @@ impl Config {
                     let main = pins("XTAL32M_P", "XTAL32M_N");
                     let slow = pins("XTAL32K_P", "XTAL32K_N");
                     self.group_add(builder, &group, Pmc::new(main, slow))
+                }
+                "FLASH" => {
+                    bus::check(chip, "FLASH", flash::REGISTERS)?;
+                    let [irq] = group.interrupts()[..] else {
+                        return Err("its FLASH does not have one interrupt".into());
+                    };
+                    self.group_add(builder, &group, Flash::new(irq))
                 }
                 "IOCON" => {
                     bus::check(chip, "IOCON", iocon::REGISTERS)?;

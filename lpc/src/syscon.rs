@@ -5,9 +5,11 @@
 //! of either has a second and a third that set and clear its bits.
 //!
 //! The clocks of SRAM 1 to 4 and of the USB's RAM are off after reset (tables
-//! 55 and 57). An access to a RAM without its clock, or that is held in reset,
-//! is a fault, as the manual does not say what one does. SRAM 0 and SRAM X
-//! always have theirs.
+//! 55 and 57), but a program starts with that of SRAM 3 on: the start-up code
+//! of NXP's SDK has its stack there and pushes to it before it turns the clock
+//! on. So the boot ROM has to leave it on, of which the manual says nothing. An
+//! access to a RAM without its clock, or that is held in reset, is a fault, as
+//! the manual does not say what one does. SRAM 0 and SRAM X always have theirs.
 //!
 //! SWR_RESET resets the chip, if the PMC's RESETCTRL lets it. DEVICE_ID0 and
 //! DIEID name the silicon revision.
@@ -18,8 +20,8 @@
 //! off, or resetting them, and an SWR_RESET that RESETCTRL does not let
 //! through.
 // TODO: section 11.3 has the boot loader turn on the clock of the analog
-// control, which table 57 has off after reset. Measure what a program finds,
-// for the RAMs too.
+// control, which table 57 has off after reset. Measure what a program finds in
+// AHBCLKCTRL0 to 2, for the RAMs other than SRAM 3 too.
 
 use microsim_core::peripheral::{BusCx, Guard, MemoryRequest, Reset};
 use microsim_desc::{Chip, Peripheral};
@@ -49,13 +51,15 @@ const RESETS: [u32; 3] = [CLOCKS[0] & !(3 << 16), CLOCKS[1], CLOCKS[2]];
 /// FLASH and FMC, whose clocks are the ones that are on after reset.
 const FLASH: u32 = 1 << 8 | 1 << 7;
 const CLOCKS_RESET: [u32; 3] = [FLASH, 0, 0];
+/// SRAM_CTRL3, which the boot ROM leaves on.
+const SRAM3: u32 = 1 << 5;
 
 /// The RAMs with a clock enable, by their names in the description: the number
 /// of its register and its bit.
 const RAMS: [(&str, usize, u32); 5] = [
     ("sram1", 0, 1 << 3),
     ("sram2", 0, 1 << 4),
-    ("sram3", 0, 1 << 5),
+    ("sram3", 0, SRAM3),
     ("sram4", 0, 1 << 6),
     ("usb_sram", 2, 1 << 6),
 ];
@@ -157,8 +161,11 @@ pub(crate) struct Gates {
 }
 
 impl Gates {
-    /// As after reset.
-    pub const RESET: Gates = Gates { clocks: CLOCKS_RESET, held: [0; 3] };
+    /// As a program finds them after a reset, when the boot ROM has run.
+    pub const BOOTED: Gates = {
+        let [first, second, third] = CLOCKS_RESET;
+        Gates { clocks: [first | SRAM3, second, third], held: [0; 3] }
+    };
 
     /// Why a RAM behind `mask` of the registers `register` cannot be used, if
     /// it cannot.

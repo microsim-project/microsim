@@ -95,21 +95,74 @@ fn only_the_hlqfp100_came_as_revision_0a() {
     }
 }
 
+/// Have PLL1 give `m` MHz, and FLASHTIM be that for 150 MHz.
+fn pll1_start(b: &mut Bench, m: u32, seli: u32, selp: u32) {
+    b.write(SYSCON + 0x400, 11 << 12 | 0x1A);
+    // On the 12 MHz FRO: M / 2N x 12 MHz.
+    b.write(SYSCON + 0x294, 0);
+    b.write(SYSCON + 0x560, 1 << 21 | seli << 4 | selp << 10);
+    b.write(SYSCON + 0x568, 3);
+    b.write(SYSCON + 0x56C, m);
+    b.write(SYSCON + 0x570, 2);
+    b.write(PMC + 0xC8, 1 << 10);
+    b.wait(Time::from_us(700)).unwrap();
+}
+
+/// Table 316: at least 1.0 V for up to 100 MHz, 1.025 V for up to 130 MHz and
+/// 1.05 V above that. Table 298: VOUT of DCDC0 is 0.95 V and steps of 25 mV,
+/// 1.1 V after reset.
+#[test]
+fn a_clock_too_fast_for_the_dcdc_voltage_is_a_finding() {
+    let findings = |m, seli: u32, selp: u32, vout: u32| {
+        let mut b = Bench::new();
+        pll1_start(&mut b, m, seli, selp);
+        b.0.sim.allow(FindingKind::SpeedGrade);
+        b.write(PMC + 0x10, 0x0100_4E68 | vout << 17);
+        b.write(SYSCON + 0x284, 2);
+        b.findings()
+    };
+    let by = "a system clock too fast for the voltage of the DC-DC converter";
+    let too_fast = [(FindingKind::SpeedGrade, by)];
+    // 100, 101, 130 and 131 MHz.
+    for (m, seli, selp, enough) in
+        [(100, 53, 26, 2), (101, 53, 26, 3), (130, 61, 31, 3), (131, 61, 31, 4)]
+    {
+        assert_eq!(findings(m, seli, selp, enough), [], "{m} MHz");
+        if enough > 2 {
+            assert_eq!(findings(m, seli, selp, enough - 1), too_fast, "{m} MHz");
+        }
+    }
+    // Lowering the voltage at the same clock.
+    let mut b = Bench::new();
+    b.write(PMC + 0x10, 0x0100_4E68 | 2 << 17);
+    let fault = b.refusal(PMC + 0x10, 0x0100_4E68 | 1 << 17);
+    assert!(fault.contains(by), "{fault}");
+}
+
+/// Tables 298 and 300. "The values written to this register should not be
+/// changed", but for the voltages that the SDK's power library sets.
+#[test]
+fn only_the_voltages_of_the_regulators_change() {
+    let mut b = Bench::new();
+    let [dcdc0, ldopmu] = [PMC + 0x10, PMC + 0x1C];
+    assert_eq!([dcdc0, ldopmu].map(|addr| b.read(addr)), [0x010C_4E68, 0x010E_F718]);
+    b.write(dcdc0, 0x0114_4E68);
+    b.write(ldopmu, 0x010E_FF1E);
+    assert_eq!([dcdc0, ldopmu].map(|addr| b.read(addr)), [0x0114_4E68, 0x010E_FF1E]);
+    for (addr, value) in
+        [(dcdc0, 0x010C_4E69), (dcdc0, 0x0116_4E68), (ldopmu, 0x010E_F738), (ldopmu, 0x000E_F718)]
+    {
+        Bench::new().refusal(addr, value);
+    }
+}
+
 /// Data sheet section 3: "Device revision 0A operates at a maximum CPU
 /// frequency of up to 100 MHz", and 1B of up to 150 MHz.
 #[test]
 fn revision_0a_runs_at_up_to_100_mhz() {
     let findings = |name, m, seli: u32, selp: u32| {
         let mut b = Bench::with(config().revision(name).unwrap());
-        // FLASHTIM for 150 MHz, and PLL1 on the 12 MHz FRO: M / 2N x 12 MHz.
-        b.write(SYSCON + 0x400, 11 << 12 | 0x1A);
-        b.write(SYSCON + 0x294, 0);
-        b.write(SYSCON + 0x560, 1 << 21 | seli << 4 | selp << 10);
-        b.write(SYSCON + 0x568, 3);
-        b.write(SYSCON + 0x56C, m);
-        b.write(SYSCON + 0x570, 2);
-        b.write(PMC + 0xC8, 1 << 10);
-        b.wait(Time::from_us(700)).unwrap();
+        pll1_start(&mut b, m, seli, selp);
         b.0.sim.allow(FindingKind::SpeedGrade);
         b.write(SYSCON + 0x284, 2);
         b.findings()

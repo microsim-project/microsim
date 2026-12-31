@@ -8,6 +8,10 @@
 //! The chip has load capacitors for it (data sheet sections 13.3 and 13.4), so
 //! one without capacitors on the board is no finding.
 //!
+//! DCDC0 sets the voltage of the DC-DC converter, which limits the system
+//! clock, and LDOPMU that of the always-on domain, which does nothing here. Of
+//! both, only the fields that NXP's power library sets can change.
+//!
 //! STATUSCLK shows whether the 32 kHz crystal oscillator runs.
 //!
 //! AOREG1 has the cause of the last reset, which the boot ROM puts there. A
@@ -15,10 +19,10 @@
 //! SYSCON's SWR_RESET have a flag each. RESETCTRL lets the latter through.
 //!
 //! Not modelled, and faults: a clock on the pins of an oscillator in place of a
-//! crystal, the dividers of the RTC's clocks, the regulators, the brown-out
-//! detectors with their resets, the comparator and the low-power modes. The
-//! other analog blocks that PDRUNCFG0 powers up have no model, so that powering
-//! one changes nothing here.
+//! crystal, the dividers of the RTC's clocks, the calibration of the
+//! regulators, the brown-out detectors with their resets, the comparator and
+//! the low-power modes. The other analog blocks that PDRUNCFG0 powers up have
+//! no model, so that powering one changes nothing here.
 // TODO: the documents do not say how long a crystal takes to start. One that
 // gives no time of its own takes `MAIN_START` or `SLOW_START`. Measure both.
 // TODO: tables 297 and 311 leave the watchdog out of the resets that reset
@@ -33,6 +37,8 @@ use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::Crystal;
 
 const RESETCTRL: u32 = 0x08;
+const DCDC0: u32 = 0x10;
+const LDOPMU: u32 = 0x1C;
 const STATUSCLK: u32 = 0x74;
 const AOREG1: u32 = 0x84;
 const RTCOSC32K: u32 = 0x98;
@@ -42,6 +48,18 @@ const PDRUNCFGCLR0: u32 = 0xC8;
 
 /// RESETCTRL (table 297). Bits 0 to 2 let resets through that have no model.
 const SWRRESETENABLE: u32 = 1 << 3;
+
+/// DCDC0 (table 298), whose VOUT is in steps of 25 mV. Table 295 has another
+/// reset value, which the fields' own, the SVD and the SDK contradict.
+const DCDC0_RESET: u32 = 0x010C_4E68;
+const VOUT_AT: u32 = 17;
+const VOUT: u32 = 0xF << VOUT_AT;
+const VOUT_MAX: u32 = 0b1010;
+
+/// LDOPMU (table 300).
+const LDOPMU_RESET: u32 = 0x010E_F718;
+const VADJ: u32 = 0x1F;
+const VADJ_BOOST: u32 = 0x1F << 10;
 
 /// The flags of AOREG1 (section 13.4.13).
 const POR: u32 = 1 << 4;
@@ -84,6 +102,8 @@ const SLOW_START: Time = Time::from_us(500_000);
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "RESETCTRL", offset: RESETCTRL, reset: Some(0) },
+    Modelled { name: "DCDC0", offset: DCDC0, reset: Some(DCDC0_RESET) },
+    Modelled { name: "LDOPMU", offset: LDOPMU, reset: Some(LDOPMU_RESET) },
     Modelled { name: "STATUSCLK", offset: STATUSCLK, reset: Some(STATUSCLK_RESET) },
     // What the boot ROM leaves in it.
     Modelled { name: "AOREG1", offset: AOREG1, reset: None },
@@ -100,6 +120,8 @@ pub(crate) struct Pmc {
     main: Option<Pins>,
     slow: Option<Pins>,
     resetctrl: u32,
+    dcdc0: u32,
+    ldopmu: u32,
     pdruncfg0: u32,
     /// The flag of the last reset in AOREG1, if that was one of the chip's.
     cause: Option<u32>,
@@ -128,6 +150,8 @@ impl Pmc {
             main,
             slow,
             resetctrl: 0,
+            dcdc0: DCDC0_RESET,
+            ldopmu: LDOPMU_RESET,
             pdruncfg0: PDRUNCFG0_RESET,
             cause: Some(POR),
             core_asked: false,
@@ -210,6 +234,8 @@ impl Block for Pmc {
                 Ok(STATUSCLK_RESET & !XTAL32KOSCFAILURE | failure | ok)
             }
             RESETCTRL => Ok(self.resetctrl),
+            DCDC0 => Ok(self.dcdc0),
+            LDOPMU => Ok(self.ldopmu),
             AOREG1 => self
                 .cause
                 .ok_or(Refused::Unmodelled("AOREG1 after a reset the LPC55S69 cannot have")),
@@ -230,6 +256,29 @@ impl Block for Pmc {
             RESETCTRL => {
                 self.resetctrl = value;
                 cx.shared_mut::<Shared>().software_reset = value != 0;
+                Ok(())
+            }
+            // "The values written to this register should not be changed", but
+            // for the voltages that POWER_SetVoltageForFreq sets.
+            DCDC0 if (value ^ DCDC0_RESET) & !VOUT != 0 => {
+                Err(Refused::Unmodelled("a change of DCDC0 but of VOUT"))
+            }
+            DCDC0 => {
+                let vout = (value & VOUT) >> VOUT_AT;
+                if vout > VOUT_MAX {
+                    return Err(Refused::Unmodelled("a VOUT of DCDC0 that it does not have"));
+                }
+                let mut clocks = cx.shared::<Shared>().clocks;
+                clocks.dcdc_mv = 950 + 25 * vout;
+                clocks.set(cx)?;
+                self.dcdc0 = value;
+                Ok(())
+            }
+            LDOPMU if (value ^ LDOPMU_RESET) & !(VADJ | VADJ_BOOST) != 0 => {
+                Err(Refused::Unmodelled("a change of LDOPMU but of VADJ and VADJ_BOOST"))
+            }
+            LDOPMU => {
+                self.ldopmu = value;
                 Ok(())
             }
             // "Though it is readable and writable, it can not be modified by
@@ -275,6 +324,7 @@ impl Block for Pmc {
         };
         self.core_asked = false;
         self.resetctrl = 0;
+        (self.dcdc0, self.ldopmu) = (DCDC0_RESET, LDOPMU_RESET);
         self.pdruncfg0 = PDRUNCFG0_RESET;
         cx.shared_mut::<Shared>().clocks.on_slow_crystal = self.kept.rtcosc32k & SEL != 0;
     }
