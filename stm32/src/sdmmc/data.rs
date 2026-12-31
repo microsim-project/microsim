@@ -6,7 +6,8 @@ use microsim_proto::sd::crc16;
 
 use super::bus::{d0, data_in, rising};
 use super::{
-    BUSYD0END, DABORT, DATAEND, DCRCFAIL, DTIMEOUT, FIFO, FIFORST, RXOVERR, Regs, TXUNDERR, Work,
+    BUSYD0END, DABORT, DATAEND, DBCKEND, DCRCFAIL, DHOLD, DTIMEOUT, FIFO, FIFORST, RXOVERR, Regs,
+    TXUNDERR, Work, sdio,
 };
 
 /// The data timer starts "2 cycles after the data block end bit, or data read
@@ -17,7 +18,7 @@ const TIMER_LATE: u64 = 2;
 const STATUS: u32 = 8;
 
 /// Why a transfer does not go on.
-enum Halt {
+pub(super) enum Halt {
     /// It failed, which a flag says, and waits for an abort.
     Failed,
     /// The command path has signalled an abort. `resets` is whether the
@@ -122,12 +123,46 @@ fn crcs_bits(crcs: &[u16; 8], index: usize) -> u8 {
 
 /// Whether the transfer is aborted at this edge, with `left` cycles of its data
 /// to come: not "during or after the 2 last bits of the transfer".
-fn is_aborted(cx: &Cx<Regs>, left: u64) -> bool {
+pub(super) fn is_aborted(cx: &Cx<Regs>, left: u64) -> bool {
     left >= 2 && cx.regs(|regs| regs.is_aborted)
 }
 
 /// What [`is_aborted`] takes between two blocks.
-const BLOCKS: u64 = u64::MAX;
+pub(super) const BLOCKS: u64 = u64::MAX;
+
+/// Wait in the state Wait_R for the start bit of a block. Returns false if
+/// there is none, as the transfer is held.
+async fn start_wait(cx: &Cx<Regs>) -> Result<bool, Halt> {
+    let timeout = timeout(cx);
+    let mut waited = 0;
+    loop {
+        rising().await;
+        waited += 1;
+        if is_aborted(cx, BLOCKS) {
+            return Err(Halt::Aborted { resets: true });
+        }
+        // "When holding the timeout is disabled."
+        let (is_holding, is_drained) = cx.regs(|regs| {
+            regs.is_held = regs.is_holding();
+            (regs.is_held, regs.is_drained())
+        });
+        if is_holding {
+            if is_drained {
+                return Ok(false);
+            }
+            waited = 0;
+            continue;
+        }
+        // "waits for a start bit on SDMMC_D[n:0]"
+        if data_in(cx) == 0 {
+            return Ok(true);
+        }
+        if waited >= timeout {
+            cx.regs(|regs| regs.transfer_flag(DTIMEOUT));
+            return Err(Halt::Failed);
+        }
+    }
+}
 
 /// Receive all blocks, and have them taken from the FIFO. Returns the flag that
 /// this ends with.
@@ -137,22 +172,8 @@ async fn receive(cx: &Cx<Regs>, block: u32) -> Result<u32, Halt> {
     let (mut word, mut count) = (0u32, 0u32);
     let mut is_right = true;
     while cx.regs(|regs| regs.dcount) > 0 {
-        let timeout = timeout(cx);
-        let mut waited = 0;
-        loop {
-            rising().await;
-            waited += 1;
-            if is_aborted(cx, BLOCKS) {
-                return Err(Halt::Aborted { resets: true });
-            }
-            // "waits for a start bit on SDMMC_D[n:0]"
-            if data_in(cx) == 0 {
-                break;
-            }
-            if waited >= timeout {
-                cx.regs(|regs| regs.transfer_flag(DTIMEOUT));
-                return Err(Halt::Failed);
-            }
+        if !start_wait(cx).await? {
+            return Ok(DHOLD);
         }
         cx.regs(|regs| regs.is_stalled = regs.fifo.len() == FIFO && regs.has_flow_control());
         let mut crcs = [0; 8];
@@ -193,9 +214,13 @@ async fn receive(cx: &Cx<Regs>, block: u32) -> Result<u32, Halt> {
         }
         rising().await;
         is_right &= data_in(cx) == all;
-        if !is_right && cx.regs(|regs| regs.dcount > 0) {
-            cx.regs(|regs| regs.transfer_flag(DCRCFAIL));
-            return Err(Halt::Failed);
+        cx.regs(Regs::period_after_block);
+        if cx.regs(|regs| regs.dcount > 0) {
+            if !is_right {
+                cx.regs(|regs| regs.transfer_flag(DCRCFAIL));
+                return Err(Halt::Failed);
+            }
+            sdio::read_wait(cx).await?;
         }
     }
     while !cx.regs(|regs| regs.is_stored()) {
@@ -263,12 +288,38 @@ async fn send(cx: &Cx<Regs>, block: u32) -> Result<u32, Halt> {
     while cx.regs(|regs| regs.dcount) > 0 {
         // "The DPSM remains in the Wait_S state for at least two clock
         // periods".
-        let mut waited = 0;
-        while waited < 2 || shift.needs_word() && cx.regs(|regs| regs.fifo.is_empty()) {
+        let timeout = timeout(cx);
+        let (mut waited, mut is_told) = (0, false);
+        let mut is_busy = false;
+        while waited < 2
+            || is_busy
+            || is_held(cx)
+            || shift.needs_word() && cx.regs(|regs| regs.fifo.is_empty())
+        {
             rising().await;
             waited += 1;
             if is_aborted(cx, BLOCKS) {
                 return Err(Halt::Aborted { resets: true });
+            }
+            // A card that resumes may still be busy: "The DPSM either goes to
+            // the Wait_S state when SDMMC_D0 does not signal busy, or goes to
+            // the Busy state".
+            is_busy = shift.count == 0 && !d0(cx);
+            if is_busy && waited >= timeout {
+                cx.regs(|regs| regs.transfer_flag(DTIMEOUT));
+                return Err(Halt::Failed);
+            }
+            if is_held(cx) {
+                // The DPSM's Wait_S state sets DBCKEND with the IDMA too. Table
+                // 285 and the steps to suspend in section 31.6.1 have it only
+                // with IDMAEN = 0, and the model goes by those.
+                if !cx.regs(|regs| std::mem::replace(&mut is_told, true) || regs.has_idma()) {
+                    cx.regs(|regs| regs.flags |= DBCKEND);
+                }
+                if cx.regs(|regs| regs.is_flushed()) {
+                    return Ok(DHOLD);
+                }
+                continue;
             }
             if waited >= 2 && cx.regs(|regs| regs.has_failed() && regs.fifo.is_empty()) {
                 cx.regs(|regs| regs.transfer_flag(TXUNDERR));
@@ -277,7 +328,6 @@ async fn send(cx: &Cx<Regs>, block: u32) -> Result<u32, Halt> {
         }
         block_send(cx, block, &mut shift).await?;
         let is_good = status(cx).await?;
-        let timeout = timeout(cx);
         let mut waited = 0;
         loop {
             rising().await;
@@ -299,7 +349,14 @@ async fn send(cx: &Cx<Regs>, block: u32) -> Result<u32, Halt> {
             return Err(Halt::Failed);
         }
     }
-    Ok(DATAEND)
+    // Table 285: DATAEND needs DTHOLD = 0, and DHOLD does not need a DATACOUNT
+    // above 0. The DPSM's Wait_S state has both that and "the transfer is
+    // completed normally".
+    Ok(if is_held(cx) { DHOLD } else { DATAEND })
+}
+
+fn is_held(cx: &Cx<Regs>) -> bool {
+    cx.regs(|regs| regs.is_holding())
 }
 
 /// Send a block with its start bit, CRC and end bit, and release the lines.
@@ -349,7 +406,10 @@ async fn block_send(cx: &Cx<Regs>, block: u32, shift: &mut Shift) -> Result<(), 
     }
     lines_set(cx, u8::MAX);
     rising().await;
-    cx.regs(|regs| regs.wanted.data = [Drive::HighZ; 8]);
+    cx.regs(|regs| {
+        regs.wanted.data = [Drive::HighZ; 8];
+        regs.period_after_block();
+    });
     Ok(())
 }
 

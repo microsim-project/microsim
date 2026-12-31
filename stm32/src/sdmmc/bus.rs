@@ -13,9 +13,9 @@ use std::task::Poll;
 use microsim_core::Finding;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::net::{Drive, Level, NetId};
 
-use super::{BY, CLKDIV, DISABLED, Line, NEGEDGE, PWRSAV, Regs, command, data, idma};
+use super::{BY, CLKDIV, DISABLED, Line, NEGEDGE, PWRSAV, Regs, command, data, idma, sdio};
 use crate::late::Delay;
 use crate::supply;
 
@@ -85,6 +85,7 @@ async fn clock(cx: &Cx<Regs>) {
         if cycles < DISABLED {
             cycles += 1;
         } else {
+            sdio::interrupt_sample(cx);
             poll_fn(|context| {
                 let _: Poll<()> = commands.as_mut().poll(context);
                 let _: Poll<()> = transfers.as_mut().poll(context);
@@ -108,12 +109,16 @@ async fn clock(cx: &Cx<Regs>) {
             cx.regs(|regs| regs.is_stalled = false);
             rise = rise.max(cx.now() + half);
         }
+        if cx.regs(|regs| regs.is_paused) {
+            sdio::stopped(cx, |regs| !regs.is_paused).await;
+            rise = rise.max(cx.now() + half);
+        }
         // Section 31.5.4: "The clock is stopped eight cycles after both the
         // command/response CPSM and data path DPSM subunits have enter the Idle
         // phase."
         let is_awake = |regs: &Regs| regs.is_active() || regs.clkcr & PWRSAV == 0;
         if idle > IDLE && !cx.regs(|regs| is_awake(regs)) {
-            when(cx, is_awake).await;
+            sdio::stopped(cx, is_awake).await;
             rise = rise.max(cx.now() + half);
         }
     }
@@ -204,6 +209,15 @@ fn sample(cx: &Cx<Regs>, index: usize) -> bool {
         regs.sampled |= 1 << index;
         if index == 0 { regs.pins.cmd.input } else { regs.pins.data[index - 1].input }
     });
+    is_high(cx, net)
+}
+
+/// The level of a data line now, which may change at any time.
+pub(super) fn data_level(cx: &Cx<Regs>, line: usize) -> bool {
+    is_high(cx, cx.regs(|regs| regs.pins.data[line].input))
+}
+
+fn is_high(cx: &Cx<Regs>, net: NetId) -> bool {
     let level = cx.level(net);
     if let Some(finding) = Finding::unclear_input(level, net, time(cx), BY) {
         cx.report(finding);

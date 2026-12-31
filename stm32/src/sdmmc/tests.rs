@@ -22,6 +22,7 @@ mod commands;
 mod idma;
 mod receive;
 mod registers;
+mod sdio;
 mod send;
 
 /// Tables 6 and 186.

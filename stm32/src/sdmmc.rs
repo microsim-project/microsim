@@ -7,14 +7,15 @@
 //! command path and one in the data path, the state machines that the manual
 //! calls CPSM and DPSM: see `bus.rs`, `command.rs` and `data.rs`. The other is
 //! the IDMA, which moves the data between the FIFO and the memory: see
-//! `idma.rs`.
+//! `idma.rs`. What only SDIO cards have, their interrupts and Read Wait, is in
+//! `sdio.rs`.
 //!
 //! The model has commands with every kind of response, the busy signal after
 //! one, and transfers of blocks and SDIO multibyte transfers on one, four or
 //! eight lines at single data rate, through the FIFO or with the IDMA, which
 //! has a single buffer or a linked list of them. Hardware flow control stops
 //! SDMMC_CK while the FIFO cannot follow, and so does power saving while the
-//! bus is idle.
+//! bus is idle. DTHOLD holds a transfer between two blocks, to suspend it.
 //!
 //! CMD and D0 to D7 are at high impedance while the interface does not drive
 //! them, so a card needs its pull-up resistors: a line that floats as it is
@@ -33,6 +34,10 @@
 //! - the IDMA loads an item of its linked list as soon as the buffer before it
 //!   is done, unless it has moved all data. SDMMC_IDMALAR, SDMMC_IDMABASER and
 //!   SDMMC_IDMABSIZER then read as the item has them.
+//! - a transfer that fails or is aborted opens the interrupt period of an SDIO
+//!   card as a last block does, and one that is held leaves that to the
+//!   response to a suspend command
+//! - Read Wait has D2 low at the second edge after a block
 //! - an IDMA that fails between two blocks to the card is an underrun, once the
 //!   FIFO is empty
 //! - a read of the empty FIFO is a finding, and takes the word that comes next.
@@ -48,8 +53,6 @@
 //!   SELCLKRX for what is received
 //! - the voltage switch, boot mode, the stream mode of e•MMC, its interrupt
 //!   mode and commands that wait for the end of data
-//! - the interrupts, Read Wait and suspend of SDIO cards, and holding data with
-//!   DTHOLD
 //! - the direction signals for a voltage transceiver.
 //!
 //! What the manual rules out is a fault too, such as a change of a setting
@@ -74,8 +77,10 @@ mod bus;
 mod command;
 mod data;
 mod idma;
+mod sdio;
 
 use idma::Idma;
+use sdio::Period;
 
 /// The electrical characteristics of the drivers on nets inside the chip.
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
@@ -151,7 +156,11 @@ pub const DTMODE: u32 = 0b11 << 2;
 pub const MULTIBYTE: u32 = 0b01 << 2;
 pub const STREAM: u32 = 0b10 << 2;
 pub const DBLOCKSIZE: u32 = 0xF << 4;
-const READ_WAIT: u32 = 0b111 << 8;
+/// The transfer ends with a STOP_TRANSMISSION command.
+pub const STOPPED: u32 = 0b11 << 2;
+pub const RWSTART: u32 = 1 << 8;
+pub const RWSTOP: u32 = 1 << 9;
+pub const RWMOD: u32 = 1 << 10;
 pub const SDIOEN: u32 = 1 << 11;
 pub const BOOTACKEN: u32 = 1 << 12;
 pub const FIFORST: u32 = 1 << 13;
@@ -167,6 +176,8 @@ pub const RXOVERR: u32 = 1 << 5;
 pub const CMDREND: u32 = 1 << 6;
 pub const CMDSENT: u32 = 1 << 7;
 pub const DATAEND: u32 = 1 << 8;
+pub const DHOLD: u32 = 1 << 9;
+pub const DBCKEND: u32 = 1 << 10;
 pub const DABORT: u32 = 1 << 11;
 pub const DPSMACT: u32 = 1 << 12;
 pub const CPSMACT: u32 = 1 << 13;
@@ -178,6 +189,7 @@ pub const TXFIFOE: u32 = 1 << 18;
 pub const RXFIFOE: u32 = 1 << 19;
 pub const BUSYD0: u32 = 1 << 20;
 pub const BUSYD0END: u32 = 1 << 21;
+pub const SDIOIT: u32 = 1 << 22;
 pub const IDMATE: u32 = 1 << 27;
 pub const IDMABTC: u32 = 1 << 28;
 /// The bits of SDMMC_ICR: 28 to 21 and 11 to 0.
@@ -317,6 +329,9 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         is_aborted: false,
         is_busy: false,
         is_stalled: false,
+        is_paused: false,
+        is_held: false,
+        period: Period::Open,
         idma: None,
         wanted: Outputs::RELEASED,
         outputs: Outputs::RELEASED,
@@ -418,6 +433,12 @@ pub struct Regs {
     is_busy: bool,
     /// The data path cannot go on, and SDMMC_CK stops for that.
     is_stalled: bool,
+    /// SDMMC_CK is stopped for a Read Wait.
+    is_paused: bool,
+    /// The transfer goes no further than what is in the FIFO.
+    is_held: bool,
+    /// The interrupt period of an SDIO card.
+    period: Period,
     idma: Option<Idma>,
     /// What the paths want on the lines, and what is driven.
     wanted: Outputs,
@@ -543,6 +564,9 @@ impl Regs {
             let buffer = is_list.then_some(self.idmabsizer);
             self.idma = Some(Idma::new(self.idmabaser, self.dcount, buffer));
         }
+        if by_dten {
+            self.period = Period::Closed;
+        }
         self.data_start(Work::Transfer { receives, block, by_dten });
         Ok(())
     }
@@ -573,12 +597,21 @@ impl Regs {
     /// completes", and FIFORST "when DPSM gets inactive".
     fn data_end(&mut self, flag: u32) {
         self.transfer_flag(flag);
+        let is_transfer = matches!(self.data, Some(Work::Transfer { .. }));
+        if is_transfer && self.dcount > 0 && flag != DHOLD {
+            self.period = Period::AFTER_LAST;
+        }
         self.data = None;
         self.is_aborted = false;
         self.is_stalled = false;
         self.idma = None;
         self.fifo_reset();
         self.dctrl &= !(DTEN | FIFORST);
+    }
+
+    /// Whether the data path may not begin another block.
+    fn is_holding(&self) -> bool {
+        self.cmdr & DTHOLD != 0
     }
 
     /// Whether the stalled transfer may go on: section 31.7, "until the
@@ -673,24 +706,30 @@ impl Regs {
             return refused(RESERVED);
         }
         if self.command.is_some() {
-            // The bits "can only be written by firmware when CPSM is disabled".
-            if value != self.cmdr {
+            // The bits "can only be written by firmware when CPSM is disabled",
+            // but for DTHOLD.
+            if (value ^ self.cmdr) & !DTHOLD != 0 {
                 return undefined("a write of SDMMC_CMDR while CPSMEN is set");
             }
+            self.cmdr = value;
             return Ok(());
         }
         features_check(
             value,
             &[
                 (BOOTEN | BOOTMODE, "the boot mode of an SDMMC (SDMMC_CMDR BOOTEN and BOOTMODE)"),
-                (CMDSUSPEND, "the suspend and resume commands of an SDMMC (SDMMC_CMDR CMDSUSPEND)"),
-                (DTHOLD, "holding the data of an SDMMC (SDMMC_CMDR DTHOLD)"),
                 (WAITPEND, "a command of an SDMMC that waits for data (SDMMC_CMDR WAITPEND)"),
                 (WAITINT, "the interrupt mode of an SDMMC (SDMMC_CMDR WAITINT)"),
             ],
         )?;
         self.cmdr = value;
         if value & CPSMEN == 0 {
+            return Ok(());
+        }
+        if self.is_paused {
+            // "During Read Wait with SDMMC_CK stopped no command is sent and
+            // CPSMEN is kept 0."
+            self.cmdr &= !CPSMEN;
             return Ok(());
         }
         if !self.is_on() {
@@ -719,17 +758,17 @@ impl Regs {
         if value & !0x3FFF != 0 {
             return refused(RESERVED);
         }
-        features_check(
-            value,
-            &[
-                (READ_WAIT, "the Read Wait of an SDMMC (SDMMC_DCTRL RWSTART, RWSTOP and RWMOD)"),
-                (SDIOEN, "the SDIO interrupts of an SDMMC (SDMMC_DCTRL SDIOEN)"),
-                (BOOTACKEN, "the boot acknowledgment of an SDMMC (SDMMC_DCTRL BOOTACKEN)"),
-            ],
-        )?;
+        const READ_WAIT: u32 = RWSTART | RWSTOP;
+        if value & BOOTACKEN != 0 {
+            return refused("the boot acknowledgment of an SDMMC (SDMMC_DCTRL BOOTACKEN)");
+        }
         if self.data.is_some() {
-            if (value ^ self.dctrl) & !FIFORST != 0 {
+            if (value ^ self.dctrl) & !(FIFORST | READ_WAIT) != 0 {
                 return undefined("a change of SDMMC_DCTRL while DPSMACT is set");
+            }
+            self.dctrl = self.dctrl & !READ_WAIT | value & READ_WAIT;
+            if value & RWSTOP != 0 {
+                self.is_paused = false;
             }
             if !self.has_idma() {
                 self.dctrl |= value & FIFORST;

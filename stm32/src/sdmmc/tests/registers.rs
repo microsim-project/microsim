@@ -101,14 +101,8 @@ fn what_has_no_model_is_refused() {
         (reg::CLKCR, 1 << 21, "receive clock"),
         (reg::CMDR, BOOTMODE, "boot"),
         (reg::CMDR, BOOTEN, "boot"),
-        (reg::CMDR, CMDSUSPEND, "suspend"),
-        (reg::CMDR, DTHOLD, "DTHOLD"),
         (reg::CMDR, WAITPEND, "WAITPEND"),
         (reg::CMDR, WAITINT, "WAITINT"),
-        (reg::DCTRL, 1 << 8, "Read Wait"),
-        (reg::DCTRL, 1 << 9, "Read Wait"),
-        (reg::DCTRL, 1 << 10, "Read Wait"),
-        (reg::DCTRL, SDIOEN, "SDIO"),
         (reg::DCTRL, BOOTACKEN, "boot acknowledgment"),
     ] {
         let refused = b.refused(offset, value);

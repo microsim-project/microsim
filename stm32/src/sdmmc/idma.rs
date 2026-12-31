@@ -90,6 +90,12 @@ impl Regs {
         }
     }
 
+    /// Whether nothing is left in the FIFO of a reception that is held: "the
+    /// receive FIFO is empty and when IDMAEN = 0 reset with FIFORST".
+    pub(super) fn is_drained(&self) -> bool {
+        if self.has_idma() { self.is_stored() } else { self.is_flushed() }
+    }
+
     /// Whether nothing is left in the FIFO after a transfer that failed: "when
     /// the FIFO is empty and when IDMAEN = 0 reset with FIFORST".
     pub(super) fn is_flushed(&self) -> bool {
@@ -120,7 +126,7 @@ impl Regs {
             match words {
                 _ if idma.rest.is_some() => 1,
                 BURST.. => BURST,
-                1.. if is_last || self.is_over => 1,
+                1.. if is_last || self.is_over || self.is_held => 1,
                 _ => 0,
             }
         } else if self.is_over || idma.left == 0 {

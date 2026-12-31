@@ -5,9 +5,10 @@ use microsim_core::sim::net::Drive;
 use microsim_proto::sd::crc7;
 
 use super::bus::{cmd, d0, rising};
+use super::sdio::Period;
 use super::{
-    CCRCFAIL, CMDINDEX, CMDREND, CMDSENT, CMDSTOP, CMDTRANS, CPSMEN, CTIMEOUT, Command, DTDIR,
-    LONG, Regs, SHORT_NO_CRC, WAITRESP, Work,
+    CCRCFAIL, CMDINDEX, CMDREND, CMDSENT, CMDSTOP, CMDSUSPEND, CMDTRANS, CPSMEN, CTIMEOUT, Command,
+    DTDIR, LONG, Regs, SHORT_NO_CRC, WAITRESP, Work,
 };
 
 /// "The response timeout has a fixed value of 64 SDMMC_CK clock periods."
@@ -59,6 +60,12 @@ fn command_end(cx: &Cx<Regs>, command: Command) {
     cx.access(|regs, bus| {
         if command.cmdr & CMDSTOP != 0 {
             regs.is_aborted = true;
+            // The data that it stops may be on the lines for as long as that.
+            regs.period = Period::AFTER_LAST;
+        }
+        // "The interrupt period is terminated at the end of the command."
+        if command.cmdr & CMDTRANS != 0 && command.cmdr & CMDSUSPEND == 0 {
+            regs.period = Period::Closed;
         }
         if command.cmdr & CMDTRANS != 0
             && regs.dctrl & DTDIR != 0
@@ -113,6 +120,9 @@ async fn response(cx: &Cx<Regs>, command: Command) -> bool {
             return;
         }
         regs.flags |= CMDREND;
+        if command.cmdr & CMDSUSPEND != 0 {
+            regs.period_suspend(command.cmdr & CMDTRANS != 0);
+        }
         if command.cmdr & CMDTRANS != 0
             && regs.dctrl & DTDIR == 0
             && let Err(fault) = regs.transfer_start(false)

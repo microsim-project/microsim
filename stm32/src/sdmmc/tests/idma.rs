@@ -13,18 +13,18 @@ impl Bench {
         self.until(ENDS) & !(TXFIFOHE | TXFIFOE | RXFIFOHF | RXFIFOF)
     }
 
-    fn memory_fill(&mut self, address: u32, bytes: &[u8]) -> &mut Self {
+    pub(super) fn memory_fill(&mut self, address: u32, bytes: &[u8]) -> &mut Self {
         for (at, &byte) in (address..).zip(bytes) {
             self.mcu.write(at, Size::Byte, byte.into()).unwrap();
         }
         self
     }
 
-    fn memory(&mut self, address: u32, count: u32) -> Vec<u8> {
+    pub(super) fn memory(&mut self, address: u32, count: u32) -> Vec<u8> {
         (0..count).map(|n| self.mcu.read(address + n, Size::Byte).unwrap() as u8).collect()
     }
 
-    fn idma(&mut self, address: u32) -> &mut Self {
+    pub(super) fn idma(&mut self, address: u32) -> &mut Self {
         self.set(reg::IDMABASER, address).set(reg::IDMACTRLR, IDMAEN)
     }
 }
@@ -247,14 +247,14 @@ fn the_idma_reads_no_more_than_the_fifo_holds() {
 
 /// Where the tests have the items of a linked list, and its buffers.
 const LIST: u32 = SRAM + 0x1000;
-const BUFFERS: [u32; 3] = [SRAM + 0x100, SRAM + 0x400, SRAM + 0x200];
+pub(super) const BUFFERS: [u32; 3] = [SRAM + 0x100, SRAM + 0x400, SRAM + 0x200];
 /// An item at the offset of a last SDMMC_IDMALAR, which has no next one.
 const NOT_LOADED: [(u32, &[u32]); 1] = [(0, &[ABR, BUFFERS[1]])];
 const LINKED: u32 = IDMAEN | IDMABMODE;
 
 impl Bench {
     /// Program the first buffer and `lar`, and put `items` at their offsets.
-    fn linked(&mut self, size: u32, lar: u32, items: &[(u32, &[u32])]) -> &mut Self {
+    pub(super) fn linked(&mut self, size: u32, lar: u32, items: &[(u32, &[u32])]) -> &mut Self {
         for &(offset, words) in items {
             for (at, &word) in (LIST + offset..).step_by(4).zip(words) {
                 self.poke(at, word);
