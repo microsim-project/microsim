@@ -1,7 +1,5 @@
 <h1><img src="logo/banner.svg" alt="MicroSim logo" width="100%"></h1>
 
-# Microsim
-
 Microsim runs unmodified firmware (the same `.elf` you would flash) on an
 emulated microcontroller. The surrounding hardware is simulated too, so you can
 write ordinary automated tests against embedded systems:
