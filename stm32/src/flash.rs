@@ -642,6 +642,7 @@ impl Registers for Regs {
 
 pub mod f3;
 pub mod f4;
+#[cfg(feature = "stm32u5")]
 pub mod u5;
 
 #[cfg(test)]

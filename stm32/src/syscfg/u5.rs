@@ -235,7 +235,7 @@ impl Syscfg {
         // Software can only set the locks.
         self.setup.cfgr2 |= value;
         if value & SPL != 0 {
-            cx.shared_mut::<Shared>().srams.breaks_timers = true;
+            cx.shared_mut::<Shared>().u5.srams.breaks_timers = true;
         }
         if value & PVDL != 0 {
             cx.drive(self.pvd_lock, Drive::High);

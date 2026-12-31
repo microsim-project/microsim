@@ -2032,5 +2032,5 @@ mod gate_tests;
 mod lpuart_tests;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32u5"))]
 mod u5_tests;

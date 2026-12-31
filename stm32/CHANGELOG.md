@@ -4,6 +4,9 @@ What changes for users of `microsim-stm32`.
 
 ## 0.3.0 (unreleased)
 
+- Breaking: the STM32U5 needs the feature `stm32u5`, which is off by default.
+  Without it, the crate has neither `stm32u535` and `stm32u545` nor the crates
+  that only their models use, such as those for the AES and the PKA.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-arm` 0.3.0, `microsim-core` 0.3.0, `microsim-desc`
   0.3.0 and `microsim-loader` 0.3.0.

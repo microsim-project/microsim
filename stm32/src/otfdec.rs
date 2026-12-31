@@ -323,7 +323,7 @@ impl Event {
     /// which the manual says nothing.
     pub fn clock_check(&self, addr: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let is_on = self.gate.is_on(cx);
-        if !is_on && cx.shared::<Shared>().otfdec.find(addr)?.is_some() {
+        if !is_on && cx.shared::<Shared>().u5.otfdec.find(addr)?.is_some() {
             return unmodelled("a region of OTFDEC1 with its clock disabled in RCC");
         }
         Ok(())
@@ -331,7 +331,7 @@ impl Event {
 
     /// Tell OTFDEC1 of flags that an access has set.
     pub fn pass_on(&mut self, cx: &mut BusCx) {
-        if cx.shared::<Shared>().otfdec.flags != 0 {
+        if cx.shared::<Shared>().u5.otfdec.flags != 0 {
             self.is_high = !self.is_high;
             cx.drive(self.driver, if self.is_high { Drive::High } else { Drive::Low });
         }
@@ -357,7 +357,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 /// Take the flags that the accesses to the window set.
 async fn behaviour(cx: Cx<Regs>) {
     cx.access(|_, bus| {
-        bus.shared_mut::<Shared>().otfdec = Regions::default();
+        bus.shared_mut::<Shared>().u5.otfdec = Regions::default();
     });
     let event = cx.regs(|regs| regs.event);
     loop {
@@ -396,7 +396,7 @@ fn region_at(offset: u32) -> Option<(usize, u32)> {
 
 impl Regs {
     fn flags_take(&mut self, cx: &mut BusCx) {
-        self.isr |= std::mem::take(&mut cx.shared_mut::<Shared>().otfdec.flags);
+        self.isr |= std::mem::take(&mut cx.shared_mut::<Shared>().u5.otfdec.flags);
     }
 
     /// The offset of an access of `size` at `addr`.
@@ -473,7 +473,7 @@ fn cfgr_write(region: &mut Region, value: u32) -> Result<(), PeripheralFault> {
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         match self.offset(addr, size, cx)? {
-            reg::CR => Ok(cx.shared::<Shared>().otfdec.encrypts.into()),
+            reg::CR => Ok(cx.shared::<Shared>().u5.otfdec.encrypts.into()),
             // Write-only.
             reg::PRIVCFGR | reg::ICR => Ok(0),
             reg::ISR => {
@@ -485,7 +485,7 @@ impl MemoryMapped for Regs {
                 let Some((index, register)) = region_at(offset) else {
                     return Err(self.names.no_model(offset));
                 };
-                let region = cx.shared::<Shared>().otfdec.regions[index];
+                let region = cx.shared::<Shared>().u5.otfdec.regions[index];
                 Ok(self.region_read(&region, register))
             }
         }
@@ -502,7 +502,7 @@ impl MemoryMapped for Regs {
         match offset {
             reg::CR if value & !ENC != 0 => unmodelled("a reserved bit of OTFDEC_CR"),
             reg::CR => {
-                let regions = &mut cx.shared_mut::<Shared>().otfdec;
+                let regions = &mut cx.shared_mut::<Shared>().u5.otfdec;
                 regions.encrypts = value & ENC != 0;
                 regions.plain = None;
                 Ok(())
@@ -526,9 +526,9 @@ impl MemoryMapped for Regs {
                 let Some((index, register)) = region_at(offset) else {
                     return Err(self.names.no_model(offset));
                 };
-                let mut region = cx.shared::<Shared>().otfdec.regions[index];
+                let mut region = cx.shared::<Shared>().u5.otfdec.regions[index];
                 self.region_write(&mut region, register, value)?;
-                cx.shared_mut::<Shared>().otfdec.regions[index] = region;
+                cx.shared_mut::<Shared>().u5.otfdec.regions[index] = region;
                 Ok(())
             }
         }

@@ -19,6 +19,8 @@
 //! assert!(mcu.pad("PA5").is_ok());
 //! ```
 //!
+//! The STM32U5 needs the feature `stm32u5`, which is off by default.
+//!
 //! Sources: the reference manuals RM0490 (STM32C0 series, revision 6),
 //! RM0444 (STM32G0x1, revision 6), RM0316 (STM32F303 and others, revision
 //! 10), RM0383 (STM32F411, revision 4) and RM0456 (STM32U5 series, revision
@@ -54,18 +56,26 @@ pub mod stm32c031;
 pub mod stm32f303;
 pub mod stm32f411;
 pub mod stm32g071;
+#[cfg(feature = "stm32u5")]
 pub mod stm32u535;
+#[cfg(feature = "stm32u5")]
 pub mod stm32u545;
 
+#[cfg(feature = "stm32u5")]
 mod backup_sram;
 mod factory;
 mod flash;
+#[cfg(feature = "stm32u5")]
 mod icache;
+#[cfg(feature = "stm32u5")]
 mod late;
+#[cfg(feature = "stm32u5")]
 mod lpgpio;
 mod lptim;
+#[cfg(feature = "stm32u5")]
 pub mod pka;
 mod pwr;
+#[cfg(feature = "stm32u5")]
 mod ramcfg;
 mod rtc;
 mod signal_interrupt;
@@ -78,6 +88,7 @@ mod trigger;
 #[doc(hidden)]
 pub mod adc;
 #[doc(hidden)]
+#[cfg(feature = "stm32u5")]
 pub mod aes;
 #[doc(hidden)]
 pub mod amplifier;
@@ -90,12 +101,15 @@ pub mod c0;
 #[doc(hidden)]
 pub mod clocks;
 #[doc(hidden)]
+#[cfg(feature = "stm32u5")]
 pub mod comp;
 #[doc(hidden)]
+#[cfg(feature = "stm32u5")]
 pub mod cordic;
 #[doc(hidden)]
 pub mod crc;
 #[doc(hidden)]
+#[cfg(feature = "stm32u5")]
 pub mod crs;
 #[doc(hidden)]
 pub mod crystal;
@@ -104,7 +118,9 @@ pub mod dac;
 #[doc(hidden)]
 pub mod dbg;
 #[doc(hidden)]
+#[cfg(feature = "stm32u5")]
 pub mod dcache;
+#[cfg(feature = "stm32u5")]
 pub mod dlyb;
 #[doc(hidden)]
 pub mod dma;
@@ -116,8 +132,10 @@ pub mod exti;
 pub mod f3;
 #[doc(hidden)]
 pub mod f4;
+#[cfg(feature = "stm32u5")]
 pub mod fdcan;
 #[doc(hidden)]
+#[cfg(feature = "stm32u5")]
 pub mod fmac;
 #[doc(hidden)]
 pub mod g0;
@@ -126,6 +144,7 @@ pub mod gate;
 #[doc(hidden)]
 pub mod gpio;
 #[doc(hidden)]
+#[cfg(feature = "stm32u5")]
 pub mod hash;
 #[doc(hidden)]
 pub mod hsi;
@@ -144,12 +163,15 @@ pub mod mco;
 #[doc(hidden)]
 pub mod memory_map;
 #[doc(hidden)]
+#[cfg(feature = "stm32u5")]
 pub mod octospi;
 #[doc(hidden)]
+#[cfg(feature = "stm32u5")]
 pub mod opamp;
 #[doc(hidden)]
 pub mod oscillator;
 #[doc(hidden)]
+#[cfg(feature = "stm32u5")]
 pub mod otfdec;
 #[doc(hidden)]
 pub mod peripheral_reset;
@@ -158,9 +180,12 @@ pub mod rcc;
 #[doc(hidden)]
 pub mod reset;
 #[doc(hidden)]
+#[cfg(feature = "stm32u5")]
 pub mod rng;
+#[cfg(feature = "stm32u5")]
 pub mod saes;
 #[doc(hidden)]
+#[cfg(feature = "stm32u5")]
 pub mod sdmmc;
 #[doc(hidden)]
 pub mod signature;
@@ -173,12 +198,15 @@ pub mod syscfg;
 #[doc(hidden)]
 pub mod timer;
 #[doc(hidden)]
+#[cfg(feature = "stm32u5")]
 pub mod u5;
 #[doc(hidden)]
 pub mod usart;
 #[doc(hidden)]
+#[cfg(feature = "stm32u5")]
 pub mod usb;
 #[doc(hidden)]
+#[cfg(feature = "stm32u5")]
 pub mod vrefbuf;
 #[doc(hidden)]
 pub mod wwdg;
@@ -236,8 +264,6 @@ pub struct Shared {
     /// The inputs of each GPIO port, by its letter.
     pub inputs: BTreeMap<char, PortInputs>,
     pub lsi: oscillator::Oscillator,
-    /// The clocks that the U5's LPTIMs count.
-    pub counted: rcc::u5::kernels::Counted,
     /// The LSE, once LSEON was first set, with the crystal found then.
     pub lse: Option<oscillator::Oscillator>,
     /// The LSE's pins, if the part's package has both.
@@ -255,8 +281,6 @@ pub struct Shared {
     /// The pin of the clock output LSCO, if the part's package has it.
     pub lsco: Option<LscoPin>,
     pub dma: dmamux::Routes,
-    /// ADC1's sampling phases on the U5: it tells ADC4.
-    pub adc1_samplings: adc::u5::Samplings,
     /// The port of each of EXTI's lines on a pin, if there is one for the value
     /// in EXTI_EXTICRx.
     pub exti_ports: [Option<char>; 16],
@@ -267,24 +291,12 @@ pub struct Shared {
     /// address and the channel's number.
     pub adc_channels: [Option<(u32, usize)>; 2],
     pub rtc: rcc::RtcDomain,
-    /// How often a Stop mode switched off the SRAMs of the peripherals of the
-    /// U5, by PWR_CR2's PRAMPDS.
-    pub pram_losses: u32,
-    /// How often a Stop mode switched off the RAM of the U5's PKA, by PWR_CR2's
-    /// PKARAMPDS.
-    pub pka_ram_losses: u32,
-    /// The U5's RNG gives numbers, as it last had its clock.
-    pub rng_has_numbers: bool,
-    /// RCC_AHB1ENR's BKPSRAMEN on the U5: the backup SRAM has its clock.
-    pub backup_sram_clocked: bool,
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
     /// RCC refuses to change RTCCLK then (see [`rtc`]).
     pub rtc_needs_clock: bool,
     /// Whether TAMP samples a tamper input on RTCCLK: RCC refuses to change
     /// RTCCLK then too (see [`tamp`]).
     pub tamp_needs_clock: bool,
-    /// Whether the TAMP of the U5 takes a failure of the LSE as a tamper.
-    pub lse_tamper: bool,
     /// The nets of the pins that the RTC drives as RTC_OUT1 and RTC_OUT2, or
     /// takes at CALIB's next rising edge: the RTC tells TAMP, which refuses
     /// a tamper input on them.
@@ -295,8 +307,6 @@ pub struct Shared {
     /// RTC_CR's TAMPTS: the RTC tells TAMP that a tamper event takes a
     /// timestamp.
     pub tampts: bool,
-    /// What the delay blocks of the U5 and their peripherals tell each other.
-    pub delay_blocks: dlyb::Links,
     /// The RTCCLK edges of the tamper events that take a timestamp, which TAMP
     /// tells the RTC of: see [`rtc::TAMPER_EVENT`].
     pub tamper_events: Vec<u64>,
@@ -331,9 +341,6 @@ pub struct Shared {
     /// run from the LSI or watch the supply are not known to work, on a chip
     /// with one.
     pub deep_stop: bool,
-    /// TRIM of CRS_CR, by which RCC trims the HSI48, on a chip with a CRS: see
-    /// [`crs`].
-    pub hsi48_trim: u32,
     /// The filter of the voltage detector is at work, on the clock that
     /// RCC_CCIPR selects for it, on a chip whose detector has a filter.
     pub detector_filters: bool,
@@ -346,12 +353,6 @@ pub struct Shared {
     /// The domains of the clocks that [`Context::own_clock`] gave out, by its
     /// numbers.
     pub own_clocks: Vec<DomainId>,
-    /// The HSI16 is SYSCLK as the chip wakes from Stop mode, and not MSIS, on a
-    /// chip that has both: RCC tells PWR.
-    pub wakes_on_hsi16: bool,
-    /// From when the clock that the chip wakes on runs in Stop mode, as while a
-    /// peripheral asks for the bus clocks: RCC tells PWR.
-    pub sysclk_in_stop: Option<Time>,
     /// RCC_SRDAMR, on a chip that has it: which peripherals of the SmartRun
     /// domain wake the chip from Stop mode.
     pub srdamr: u32,
@@ -372,19 +373,6 @@ pub struct Shared {
     /// scales, which it is in while the PLL is on. 2 after reset: see
     /// [`pwr::f4`].
     pub voltage_scale: u32,
-    /// What DCACHE1 holds of the memory behind the OCTOSPI: see [`dcache`].
-    pub dcache: dcache::Lines,
-    /// What OTFDEC1 decrypts of that memory: see [`otfdec`].
-    pub otfdec: otfdec::Regions,
-    /// The key that the U5's SAES shares with its AES: see [`saes`].
-    pub saes: saes::Sharing,
-    /// What PWR and RCC tell each other of the booster, on a chip that has one.
-    pub booster: pwr::u5::Booster,
-    /// Whether SRAM1 and SRAM2 both have a wait state, on a chip with RAMCFG.
-    pub srams_wait: bool,
-    /// What keeps the U5's SRAMs from being reached, and their ECC: what
-    /// RAMCFG, TAMP and the memories tell each other.
-    pub srams: ramcfg::access::State,
     /// When the PLL was switched on, while it is, on a chip whose regulator
     /// changes its scale with it.
     pub pll_since: Option<Time>,
@@ -416,6 +404,9 @@ pub struct Shared {
     /// now.
     pub booted_from: BootMemory,
     pub at_zero: BootMemory,
+    /// What only the models of the STM32U5 share.
+    #[cfg(feature = "stm32u5")]
+    pub u5: u5::State,
 }
 
 /// The peripherals whose interrupts are sources of PWR's wake-up events.
@@ -487,13 +478,10 @@ impl Shared {
             hpre: 1,
             sysclk: microsim_core::chip::OscillatorSource::Chip,
             oscillators_stopped: false,
-            wakes_on_hsi16: false,
-            sysclk_in_stop: None,
             srdamr: 0,
             lpms: 0,
             inputs: BTreeMap::new(),
             lsi: lsi.oscillator(),
-            counted: rcc::u5::kernels::Counted::default(),
             lse: None,
             lse_pins: None,
             lse_input: None,
@@ -502,22 +490,15 @@ impl Shared {
             hse_input: None,
             lsco: None,
             dma: dmamux::Routes::default(),
-            adc1_samplings: adc::u5::Samplings::default(),
             exti_ports: [Some('A'); 16],
             exti_triggers: BTreeMap::new(),
             adc_channels: [None; 2],
             rtc: rcc::RtcDomain::default(),
-            pram_losses: 0,
-            pka_ram_losses: 0,
-            rng_has_numbers: false,
-            backup_sram_clocked: true,
             rtc_needs_clock: false,
             tamp_needs_clock: false,
-            lse_tamper: false,
             rtc_outputs: [None; 2],
             rtc_prescaler: None,
             tampts: false,
-            delay_blocks: dlyb::Links::default(),
             tamper_events: Vec::new(),
             calendar_overflowed: None,
             dbp: false,
@@ -536,12 +517,6 @@ impl Shared {
             stop_3_with: None,
             standby: None,
             voltage_scale: 2,
-            dcache: dcache::Lines::default(),
-            otfdec: otfdec::Regions::default(),
-            saes: saes::Sharing::default(),
-            booster: pwr::u5::Booster::default(),
-            srams_wait: false,
-            srams: ramcfg::access::State::default(),
             pll_since: None,
             rails: None,
             woken_until: None,
@@ -550,11 +525,12 @@ impl Shared {
             exticr: [0; 4],
             exti_watched: 0,
             hsi: None,
-            hsi48_trim: crs::HSI48_TRIM_RESET,
             nrst: None,
             booted_from: BootMemory::Flash,
             at_zero: BootMemory::Flash,
             loaded: LoadedOptions::UNLOADED,
+            #[cfg(feature = "stm32u5")]
+            u5: u5::State::new(),
         }
     }
 
@@ -1169,6 +1145,12 @@ pub struct Family {
     pub unique_id: Option<UniqueId>,
     /// The other memories of its chips: see [`memory_map`].
     pub memory_map: MemoryMap,
+    /// Adds what the chips have between the core and some of their memories,
+    /// such as an ECC, and memories that need a model.
+    pub memories_add: fn(&Description, &mut Context),
+    /// Why option bytes of a chip are refused, besides those whose effect has
+    /// no model.
+    pub options_check: fn(&Description, &[u32]) -> Result<(), String>,
     /// Whether its models have the chip's temperature sensor, which measures
     /// [`Context::temperature`].
     pub temperature_sensor: bool,
@@ -1225,6 +1207,8 @@ impl Family {
         calibration: signature::c0,
         unique_id: Some(signature::C0),
         memory_map: MemoryMap::PLAIN,
+        memories_add: |_, _| {},
+        options_check: |_, _| Ok(()),
         temperature_sensor: false,
     };
 
@@ -1260,6 +1244,8 @@ impl Family {
         calibration: signature::g0,
         unique_id: Some(signature::G0),
         memory_map: MemoryMap::PLAIN,
+        memories_add: |_, _| {},
+        options_check: |_, _| Ok(()),
         temperature_sensor: false,
     };
 
@@ -1295,6 +1281,8 @@ impl Family {
         calibration: signature::f3,
         unique_id: Some(signature::F3),
         memory_map: MemoryMap::PLAIN,
+        memories_add: |_, _| {},
+        options_check: |_, _| Ok(()),
         temperature_sensor: false,
     };
 
@@ -1332,62 +1320,9 @@ impl Family {
         calibration: signature::f4,
         unique_id: Some(signature::F4),
         memory_map: MemoryMap::PLAIN,
+        memories_add: |_, _| {},
+        options_check: |_, _| Ok(()),
         temperature_sensor: true,
-    };
-
-    pub const U5: Family = Family {
-        name: "STM32U5",
-        model: u5::model,
-        flash_limits: FlashLimits::U5,
-        // DS14216 rev 5 table 27.
-        lse_signals: ["OSC32_IN", "OSC32_OUT"],
-        hse_signals: &[["OSC_IN", "OSC_OUT"]],
-        // RM0456 rev 7 section 7.9.13.
-        watchdog_option: "IWDG_SW",
-        modelled_options: &[
-            "RDP",
-            "WRP1A_UNLOCK",
-            "WRP1A_PSTRT",
-            "WRP1A_PEND",
-            "WRP1B_UNLOCK",
-            "WRP1B_PSTRT",
-            "WRP1B_PEND",
-            "WRP2A_UNLOCK",
-            "WRP2A_PSTRT",
-            "WRP2A_PEND",
-            "WRP2B_UNLOCK",
-            "WRP2B_PSTRT",
-            "WRP2B_PEND",
-            "SRAM2_ECC",
-            "BKPRAM_ECC",
-        ],
-        // DS14216 rev 5 table 82.
-        hsi: hsi::Symbols { hz: 16_000_000, frequency: "fHSI16", start_up: "tsu(HSI16)" },
-        // RM0456 rev 7 section 11.4: "The MSIS is used as system clock source
-        // after startup from reset, configured at 4 MHz."
-        msi: Some("fMSI"),
-        // DS14216 rev 5 table 86.
-        lsi_start_up: "tSU(LSI)",
-        // RM0456 rev 7 section 7.9.13 has no such option: NRST is a pin of its
-        // own.
-        nrst_option: "NRST_MODE",
-        nrst_mode: |_| Err("the STM32U5 has no option NRST_MODE".into()),
-        // DS14216 rev 5 table 102.
-        nrst_pulse: Some("tNF(NRST)"),
-        // RM0456 rev 7 section 11.3 gives no wait after tRSTTEMPO.
-        reset: reset::Traits { load_cycles: 0, ..reset::Traits::STM32 },
-        remaps: &[],
-        strengths: syscfg::u5::STRENGTHS,
-        stops: Some(pwr::u5::stop::stops),
-        freezes: gate::freezes,
-        // RM0456 rev 7 section 13.3.2.
-        lsco_over_port: true,
-        rtc_domain_output: Some("power_switch"),
-        factory: &[],
-        calibration: signature::u5,
-        unique_id: Some(signature::U5),
-        memory_map: MemoryMap::U5,
-        temperature_sensor: false,
     };
 }
 
@@ -2727,10 +2662,7 @@ impl Config {
     ) -> Result<Builder<K>, BuildError> {
         let refused = |why| BuildError::Config { chip: self.device.name.clone(), why };
         let nrst_mode = self.nrst_mode().map_err(refused)?;
-        // An option that only the STM32U5 has.
-        if self.device.has_option("WRP1A_PEND") {
-            flash::u5::options_check(self.device, &self.options).map_err(refused)?;
-        }
+        (self.device.family.options_check)(self.device, &self.options).map_err(refused)?;
         let irhen = self.device.nrst.is_some()
             && self.device.has_option("IRHEN")
             && self.option_value("IRHEN") == 1;
@@ -3020,14 +2952,13 @@ fn describe<K>(
     cx.bonds = chip.bonds.clone();
     factory::add(&factory, &mut cx);
     memory_map::add(&chip.family.memory_map, &mut cx);
-    backup_sram::add(chip, &mut cx);
     cx.factory = factory;
     (cx.voltages, cx.times) = (values.voltages, values.times);
     (cx.frequencies, cx.ratios) = (values.frequencies, values.ratios);
     cx.pad_drivers = pad_drivers;
     (cx.temperature, cx.vbat, cx.vdda, cx.vref) = (temperature, vbat, vdda, vref);
     cx.options = words;
-    ramcfg::ecc::add(chip, &mut cx);
+    (chip.family.memories_add)(chip, &mut cx);
     cx.revision = revision;
     for peripheral in &chip.peripherals {
         match model(chip.family, &peripheral.kind) {
@@ -3084,7 +3015,7 @@ fn memories<K>(chip: &Description, builder: &mut Builder<K>) {
     builder.memory("flash", flash, flash_size, false, 0xFF);
     // A region for each page of the SRAM1 and SRAM2 of a U5, as each has a
     // supply of its own.
-    let page = if chip.sram2.is_some() { pwr::u5::stop::SRAM1_PAGE } else { ram_size };
+    let page = if chip.sram2.is_some() { memory_map::SRAM1_PAGE } else { ram_size };
     let names = ["ram", "sram1 page 2", "sram1 page 3"];
     assert!(ram_size.div_ceil(page) <= 3, "SRAM1 has three pages");
     for (name, base) in names.into_iter().zip((ram..ram + ram_size).step_by(page as usize)) {
@@ -3101,7 +3032,7 @@ fn memories<K>(chip: &Description, builder: &mut Builder<K>) {
         builder.alias(0, "flash");
     }
     if let Some((base, size)) = chip.sram2 {
-        let page_1 = pwr::u5::standby::SRAM2_PAGE_1;
+        let page_1 = memory_map::SRAM2_PAGE_1;
         let pages =
             [("sram2 page 1", base, page_1), ("sram2 page 2", base + page_1, size - page_1)];
         for (name, base, size) in pages {

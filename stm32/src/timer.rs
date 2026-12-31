@@ -1960,6 +1960,7 @@ fn trigger_index(ts: u32) -> Option<usize> {
     }
 }
 
+#[cfg(feature = "stm32u5")]
 pub mod u5;
 
 impl Capabilities {
@@ -6308,5 +6309,5 @@ mod tim16_tests;
 mod tim1_tests;
 #[cfg(test)]
 mod tim3_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32u5"))]
 mod u5_tests;

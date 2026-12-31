@@ -384,7 +384,6 @@ use crate::clocks::{Apb, apb_of};
 use crate::exti::DirectLine;
 use crate::gate::Gate;
 use crate::oscillator::Oscillator;
-use crate::rcc::u5::RTCAPBAMEN;
 use crate::rcc::{RTC_DOMAIN_RESET, RtcClock, RtcDomain};
 use crate::tamp::TAMPFLT;
 use crate::tamp::input::{Found, Inputs, Setup};
@@ -413,12 +412,6 @@ pub mod reg {
     pub const SR: u32 = 0x50;
     pub const MISR: u32 = 0x54;
     pub const SCR: u32 = 0x5C;
-    // The STM32U5's.
-    pub const PRIVCFGR: u32 = 0x1C;
-    pub const SECCFGR: u32 = 0x20;
-    pub const SMISR: u32 = 0x58;
-    pub const ALRABINR: u32 = 0x70;
-    pub const ALRBBINR: u32 = 0x74;
 }
 
 /// The bits of RTC_TR, section 24.6.1.
@@ -476,7 +469,6 @@ pub const COE: u32 = 1 << 23;
 /// STM32F4's DCE.
 pub const SSRUIE: u32 = 1 << 7;
 pub const ALRAFCLR: u32 = 1 << 27;
-pub const ALRBFCLR: u32 = 1 << 28;
 pub const TAMPALRM_PU: u32 = 1 << 29;
 pub const TAMPALRM_TYPE: u32 = 1 << 30;
 pub const OUT2EN: u32 = 1 << 31;
@@ -550,6 +542,9 @@ const SCR_BITS: u32 = ALRAF | 1 << 3 | 1 << 4;
 /// RM0444 rev 6 sections 30.6.18 and 30.6.20.
 pub const ALRBF: u32 = 1 << 1;
 pub const WUTF: u32 = 1 << 2;
+/// RTCAPBAMEN in the STM32U5's RCC_SRDAMR: RM0456 rev 7 section 11.8.45.
+pub const RTCAPBAMEN: u32 = 1 << 21;
+
 /// RTC_SR's SSRUF, the STM32U5's. RM0456 rev 7 section 63.6.20.
 pub const SSRUF: u32 = 1 << 6;
 const G0_SCR_BITS: u32 = SCR_BITS | ALRBF | WUTF | 1 << 5;
@@ -827,29 +822,6 @@ pub const F4: Layout = Layout {
     ..F3
 };
 
-/// The STM32U5's, RM0456 rev 7 chapter 63.
-///
-/// Its RTC_WUTR and RTC_ALRMxR are "written only when WUTWF is set" and "only
-/// when ALRAE is reset" (sections 63.6.6 and 63.6.16). The manual does not say
-/// what comes of another write.
-pub const U5: Layout = Layout {
-    dbp: Some("a write to the RTC while PWR_DBPR's DBP is clear"),
-    signals: true,
-    direct_line: false,
-    autonomous: true,
-    cr_bits: G0_CR_BITS | SSRUIE | ALRAFCLR | ALRBFCLR,
-    scr_bits: G0_SCR_BITS | SSRUF,
-    init_erratum: None,
-    writes_ignored: false,
-    timers_protected: false,
-    slow_wutwf: true,
-    alarm_ssr_bits: U5_MASKSS | SSCLR | ALARM_SS,
-    calr_bits: CALR_BITS | LPCAL,
-    write_cutoff: None,
-    falling_ticks: false,
-    ..G0
-};
-
 /// The RTC's line in EXTI. RM0490 rev 6 section 5.3 and table 60.
 const EXTI_LINE: u32 = 19;
 
@@ -942,30 +914,6 @@ pub const G0_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "MISR", offset: reg::MISR, reset: Some(0) },
     ModelledRegister { name: "SCR", offset: reg::SCR, reset: Some(0) },
 ];
-
-/// The registers that the STM32U5's RTC has and the STM32G0's does not, with
-/// their reset values after a backup domain reset. RM0456 rev 7 section 63.6.
-const U5_EXTRA_REGISTERS: [ModelledRegister; 5] = [
-    ModelledRegister { name: "PRIVCFGR", offset: reg::PRIVCFGR, reset: Some(0) },
-    ModelledRegister { name: "SECCFGR", offset: reg::SECCFGR, reset: Some(0) },
-    ModelledRegister { name: "SMISR", offset: reg::SMISR, reset: Some(0) },
-    ModelledRegister { name: "ALRABINR", offset: reg::ALRABINR, reset: Some(0) },
-    ModelledRegister { name: "ALRBBINR", offset: reg::ALRBBINR, reset: Some(0) },
-];
-
-/// The registers of the STM32U5's RTC.
-pub const U5_REGISTERS: &[ModelledRegister] = &{
-    let mut registers = [G0_REGISTERS[0]; G0_REGISTERS.len() + U5_EXTRA_REGISTERS.len()];
-    let mut i = 0;
-    while i < registers.len() {
-        registers[i] = match i.checked_sub(G0_REGISTERS.len()) {
-            None => G0_REGISTERS[i],
-            Some(extra) => U5_EXTRA_REGISTERS[extra],
-        };
-        i += 1;
-    }
-    registers
-};
 
 /// The registers of the STM32F3's RTC, with their reset values after an RTC
 /// domain reset. RM0316 rev 10 section 27.6.
@@ -4070,6 +4018,8 @@ impl Registers for Regs {
 
 pub mod calibration;
 pub mod output;
+#[cfg(feature = "stm32u5")]
+pub mod u5;
 
 #[cfg(test)]
 mod f3_tests;
@@ -4083,7 +4033,7 @@ mod tafcr_tests;
 pub(crate) mod tests;
 #[cfg(test)]
 mod timestamp_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32u5"))]
 mod u5_calendar_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32u5"))]
 pub(crate) mod u5_tests;

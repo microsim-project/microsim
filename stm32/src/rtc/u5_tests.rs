@@ -205,7 +205,7 @@ impl Bench {
 #[test]
 fn registers_read_their_reset_values_after_power_on() {
     let mut b = unclocked();
-    for register in U5_REGISTERS {
+    for register in u5::REGISTERS {
         assert_eq!(b.read(register.offset).ok(), register.reset, "{}", register.name);
     }
     assert_eq!(b.read(reg::ICSR), Ok(0b111), "WUTWF, and two reserved bits");
@@ -263,7 +263,7 @@ fn alarm_a_requests_the_interrupt_on_time_from_the_lse() {
     assert_eq!((b.sr(), b.requests(IRQ)), (0, false));
     b.at(second);
     assert_eq!((b.sr(), b.read(reg::MISR)), (ALRAF, Ok(ALRAF)));
-    assert_eq!(b.read(reg::SMISR), Ok(0));
+    assert_eq!(b.read(u5::reg::SMISR), Ok(0));
     assert_eq!((b.requests(IRQ), b.requests(IRQ_S)), (true, false));
     b.set(reg::SCR, ALRAF);
     assert_eq!((b.sr(), b.requests(IRQ)), (0, false));
@@ -353,7 +353,7 @@ fn the_alarm_compares_all_sub_seconds_with_maskss_from_32() {
     for maskss in [8, 31, 32, 63] {
         let mut b = bench();
         let from = b.start(PRER_RESET, 0, DR_RESET);
-        b.set(reg::ALRABINR, 0xFFFF_8000);
+        b.set(u5::reg::ALRABINR, 0xFFFF_8000);
         b.set(reg::ALRMAR, MSK4 | MSK3 | MSK2 | MSK1);
         b.set(reg::ALRMASSR, maskss << 24 | 200).set(reg::CR, ALRAE);
         // SS counts down from 255, once every 128 edges.
@@ -385,7 +385,7 @@ fn the_alarm_compares_the_highest_bit_of_the_sub_seconds() {
 #[test]
 fn the_binary_alarm_registers_mirror_the_sub_seconds() {
     let mut b = unclocked();
-    for (ssr, binr) in [(reg::ALRMASSR, reg::ALRABINR), (reg::ALRMBSSR, reg::ALRBBINR)] {
+    for (ssr, binr) in [(reg::ALRMASSR, u5::reg::ALRABINR), (reg::ALRMBSSR, u5::reg::ALRBBINR)] {
         b.set(ssr, 5 << 24 | 0x1234);
         assert_eq!(b.read(binr), Ok(0x1234));
         b.set(binr, 0xABCD_8765);
@@ -401,10 +401,10 @@ fn an_alarms_registers_take_no_write_while_it_is_enabled() {
     b.start(PRER_RESET, 0, DR_RESET);
     b.set(reg::ALRMAR, MSK4 | MSK3 | MSK2).set(reg::CR, ALRAE);
     let what = "a write to an alarm's registers while it is enabled, which the manual rules out";
-    for register in [reg::ALRMAR, reg::ALRMASSR, reg::ALRABINR] {
+    for register in [reg::ALRMAR, reg::ALRMASSR, u5::reg::ALRABINR] {
         assert_eq!(b.write(register, 0), refused(what), "{register:#X}");
     }
-    b.set(reg::ALRMBR, 1).set(reg::ALRMBSSR, 1).set(reg::ALRBBINR, 1);
+    b.set(reg::ALRMBR, 1).set(reg::ALRMBSSR, 1).set(u5::reg::ALRBBINR, 1);
     b.init_enter();
     assert_eq!(b.write(reg::ALRMAR, 0), refused(what), "in initialisation mode too");
 }
@@ -537,7 +537,7 @@ fn a_backup_domain_reset_resets_the_rtc() {
                 reset";
     assert_eq!(b.read(reg::TR), refused(held));
     b.mcu.write(BDCR, Size::Word, 0).unwrap();
-    for register in U5_REGISTERS {
+    for register in u5::REGISTERS {
         assert_eq!(b.read(register.offset).ok(), register.reset, "{}", register.name);
     }
 }
@@ -700,7 +700,7 @@ fn what_is_not_modelled_is_refused() {
     for (register, value, what) in [
         (reg::CR, REFCKON, "the RTC's reference clock detection (RTC_CR REFCKON)"),
         (reg::ALRMASSR, 1 << 30, "a reserved bit of RTC_ALRMASSR or RTC_ALRMBSSR"),
-        (reg::PRIVCFGR, 1, "privileged access only to the RTC (RTC_PRIVCFGR)"),
+        (u5::reg::PRIVCFGR, 1, "privileged access only to the RTC (RTC_PRIVCFGR)"),
     ] {
         let mut b = bench();
         b.unlock();
@@ -713,6 +713,6 @@ fn what_is_not_modelled_is_refused() {
 #[test]
 fn the_registers_of_secure_code_ignore_writes() {
     let mut b = bench();
-    b.set(reg::SECCFGR, u32::MAX).set(reg::SMISR, u32::MAX);
-    assert_eq!((b.read(reg::SECCFGR), b.read(reg::SMISR)), (Ok(0), Ok(0)));
+    b.set(u5::reg::SECCFGR, u32::MAX).set(u5::reg::SMISR, u32::MAX);
+    assert_eq!((b.read(u5::reg::SECCFGR), b.read(u5::reg::SMISR)), (Ok(0), Ok(0)));
 }

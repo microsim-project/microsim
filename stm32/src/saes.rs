@@ -188,11 +188,11 @@ impl Event {
     /// Section 50.4.10: if the "KEYSIZE value of AES and SAES differs, the key
     /// sharing fails and the KEIF flag is raised in both peripherals."
     pub fn key_take(&mut self, is_long: bool, cx: &mut BusCx) -> Option<Key> {
-        let key = cx.shared::<Shared>().saes.key?;
+        let key = cx.shared::<Shared>().u5.saes.key?;
         if key.is_long == is_long {
             return Some(key);
         }
-        cx.shared_mut::<Shared>().saes.is_mismatched = true;
+        cx.shared_mut::<Shared>().u5.saes.is_mismatched = true;
         self.is_high = !self.is_high;
         cx.drive(self.driver, if self.is_high { Drive::High } else { Drive::Low });
         None
@@ -646,7 +646,7 @@ impl Regs {
                 self.state.work_end(kind);
             }
         }
-        if std::mem::take(&mut cx.shared_mut::<Shared>().saes.is_mismatched) {
+        if std::mem::take(&mut cx.shared_mut::<Shared>().u5.saes.is_mismatched) {
             self.state.flags |= KEIF;
             self.state.keys.is_valid = false;
         }
@@ -661,7 +661,7 @@ impl Regs {
     fn share(&self, cx: &mut BusCx) {
         let State { is_shared, keys, .. } = &self.state;
         let is_shared = *is_shared && keys.is_valid;
-        let sharing = &mut cx.shared_mut::<Shared>().saes;
+        let sharing = &mut cx.shared_mut::<Shared>().u5.saes;
         (sharing.key, sharing.is_busy) = (is_shared.then_some(keys.key), self.state.is_busy());
     }
 
@@ -717,7 +717,7 @@ impl MemoryMapped for Regs {
         let offset = self.offset(addr, size)?;
         self.settle(cx);
         // Table 644: the "hardware buses to SAES are blocked".
-        let is_blocked = cx.shared::<Shared>().srams.blocks_secrets(cx.cycle);
+        let is_blocked = cx.shared::<Shared>().u5.srams.blocks_secrets(cx.cycle);
         if offset == reg::CR && value & KEYSEL != 0 && is_blocked {
             return refused(
                 "a hardware key in the SAES (SAES_CR KEYSEL) while TAMP blocks or erases the \

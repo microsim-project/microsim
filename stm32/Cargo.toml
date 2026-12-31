@@ -12,26 +12,42 @@ exclude.workspace = true
 # The tests are one binary, tests/tests.rs.
 autotests = false
 
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+# The STM32U5 series: the STM32U535 and the STM32U545.
+stm32u5 = [
+  "dep:aes",
+  "dep:ghash",
+  "dep:md-5",
+  "dep:microsim-proto",
+  "dep:num-bigint",
+  "dep:sha1",
+  "dep:sha2",
+]
+
 [dependencies]
 microsim-desc.workspace = true
 microsim-core.workspace = true
 microsim-loader.workspace = true
 microsim-arm.workspace = true
-microsim-proto.workspace = true
+microsim-proto = { workspace = true, optional = true }
 # The block cipher and the multiplication of GCM for the AES.
-aes = { version = "0.9", default-features = false }
-ghash = { version = "0.6", default-features = false }
+aes = { version = "0.9", default-features = false, optional = true }
+ghash = { version = "0.6", default-features = false, optional = true }
 # The compression functions for the HASH.
-md-5 = { version = "0.11", default-features = false }
-sha1 = { version = "0.11", default-features = false }
-sha2 = { version = "0.11", default-features = false }
+md-5 = { version = "0.11", default-features = false, optional = true }
+sha1 = { version = "0.11", default-features = false, optional = true }
+sha2 = { version = "0.11", default-features = false, optional = true }
 # The integers of the PKA.
-num-bigint = { version = "0.5", default-features = false }
+num-bigint = { version = "0.5", default-features = false, optional = true }
 
 [dev-dependencies]
 microsim-asm.workspace = true
 microsim-devices.workspace = true
 microsim-parts.workspace = true
+microsim-proto.workspace = true
 microsim-svd.workspace = true
 
 [[test]]

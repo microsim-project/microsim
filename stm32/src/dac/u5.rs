@@ -866,7 +866,7 @@ impl Regs {
     /// run.
     fn hold_hz(&self, cx: &BusCx) -> Result<u64, PeripheralFault> {
         let shared = cx.shared::<Shared>();
-        let source = kernels::DAC_HOLD.source(&shared.counted.ccipr).expect("it has one bit");
+        let source = kernels::DAC_HOLD.source(&shared.u5.counted.ccipr).expect("it has one bit");
         match kernels::counted(source, cx.time(), shared) {
             Some(clock) => Ok(clock.hz()),
             None => refused("the DAC's sample and hold mode with its clock (DAC1SEL) off"),
@@ -1002,13 +1002,13 @@ impl Regs {
         let mut users = Vec::new();
         if [0, 1].into_iter().any(holds) {
             self.hold_hz(cx)?;
-            users.extend(kernels::DAC_HOLD.source(&shared.counted.ccipr));
+            users.extend(kernels::DAC_HOLD.source(&shared.u5.counted.ccipr));
         }
         if [0, 1].into_iter().any(is_triggered) {
             users.push(AdcDac::source(shared));
         }
         if users != self.users {
-            let counted = &mut cx.shared_mut::<Shared>().counted;
+            let counted = &mut cx.shared_mut::<Shared>().u5.counted;
             counted.user_remove(self.gate);
             users.iter().for_each(|&source| counted.user_add(self.gate, source));
             self.users = users;
@@ -1430,7 +1430,7 @@ impl Registers for Regs {
         let shared = cx.shared_mut::<Shared>();
         shared.gates.hold_set(self.gate, Hold::Idle);
         shared.gates.in_stop_set(self.gate, InStop::default());
-        shared.counted.user_remove(self.gate);
+        shared.u5.counted.user_remove(self.gate);
         let channels = [0, 1].map(|which| {
             let Channel { driven, requested, acknowledged, .. } = self.channels[which].clone();
             Channel { driven, requested, acknowledged, ..initial.channels[which].clone() }

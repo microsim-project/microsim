@@ -12,6 +12,9 @@ mod family;
 mod g071_description;
 mod g071_hello;
 mod hal;
+#[cfg(feature = "stm32u5")]
 mod u535_description;
+#[cfg(feature = "stm32u5")]
 mod u545_description;
+#[cfg(feature = "stm32u5")]
 mod u545_firmware;

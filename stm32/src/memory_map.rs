@@ -6,6 +6,14 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::Context;
 
+/// The size of a page of SRAM1 on a chip with an SRAM2, whose pages each have a
+/// supply of their own: RM0456 rev 7 section 10.10.2.
+pub(crate) const SRAM1_PAGE: u32 = 0x1_0000;
+
+/// The size of SRAM2's first page, which PWR_CR1's RRSB1 is for: RM0456 rev 7
+/// section 10.10.1. RRSB2 is for the rest.
+pub(crate) const SRAM2_PAGE_1: u32 = 0x2000;
+
 /// What a family's memory map has besides the flash, the main SRAM and the
 /// peripherals.
 #[derive(Clone, Copy, Debug)]
@@ -30,34 +38,6 @@ pub struct Unmodelled {
 impl MemoryMap {
     /// Nothing else, or nothing that is known of.
     pub const PLAIN: MemoryMap = MemoryMap { sram_alias: None, unmodelled: &[] };
-
-    /// RM0456 rev 7 table 6 and figure 3, for the STM32U535 and STM32U545.
-    ///
-    /// The core reaches SRAM1 and SRAM2 "through the system bus, or through the
-    /// C-bus depending on the selected address" (section 2.3.3). Bit 28 of an
-    /// address selects its secure alias. No document says what that does while
-    /// TrustZone is off, so it is a fault.
-    // TODO: find out what the secure aliases do with TZEN = 0 on hardware.
-    pub(crate) const U5: MemoryMap = MemoryMap {
-        sram_alias: Some(0x0A00_0000),
-        unmodelled: &[
-            // Table 51.
-            Unmodelled {
-                name: "system memory",
-                ranges: &[(0x0BF9_0000, 0x0BF9_7FFF)],
-                what: "the bootloader in the system memory",
-            },
-            Unmodelled {
-                name: "secure alias",
-                ranges: &[
-                    (0x0C00_0000, 0x0FFF_FFFF),
-                    (0x3000_0000, 0x3FFF_FFFF),
-                    (0x5000_0000, 0x5FFF_FFFF),
-                ],
-                what: "an address for secure code, with TrustZone off",
-            },
-        ],
-    };
 }
 
 /// Add what `map` has without a model.

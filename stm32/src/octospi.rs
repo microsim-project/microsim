@@ -969,7 +969,7 @@ impl Regs {
         if !self.is_mapped(address, bytes) || !has_data {
             return Err(PeripheralFault::BadDataAddress { addr: WINDOW + address });
         }
-        let is_refill = !cx.outside() && cx.shared::<Shared>().dcache.is_enabled();
+        let is_refill = !cx.outside() && cx.shared::<Shared>().u5.dcache.is_enabled();
         if is_refill && self.get(reg::DCR2) & WRAPSIZE != 0 {
             return refused(
                 "an OCTOSPI's wrapped reads (OCTOSPI_DCR2 WRAPSIZE), as DCACHE1 refills its lines",
@@ -1027,7 +1027,7 @@ impl Regs {
         if !self.is_mapped(address, bytes) || !is_writable {
             return Err(PeripheralFault::BadDataAddress { addr });
         }
-        if cx.shared::<Shared>().otfdec.decrypts(addr)? {
+        if cx.shared::<Shared>().u5.otfdec.decrypts(addr)? {
             return refused("a write to an OCTOSPI's memory in a region that OTFDEC1 decrypts");
         }
         if !self.running || !self.is_writing {
@@ -1049,7 +1049,7 @@ impl Regs {
             self.waiting = Some(Waiting::MemoryWrite(address, value, bytes));
         }
         if !cx.outside() {
-            cx.shared_mut::<Shared>().dcache.write(addr, bytes, value);
+            cx.shared_mut::<Shared>().u5.dcache.write(addr, bytes, value);
         }
         Ok(())
     }
@@ -1067,9 +1067,9 @@ impl Regs {
         let addr = WINDOW + address;
         self.otfdec_event.clock_check(addr, cx)?;
         let shared = cx.shared_mut::<Shared>();
-        let value = shared.otfdec.decrypt(addr, bytes as u32, value)?;
+        let value = shared.u5.otfdec.decrypt(addr, bytes as u32, value)?;
         if by_core {
-            shared.dcache.read(addr, bytes, value)?;
+            shared.u5.dcache.read(addr, bytes, value)?;
         }
         self.otfdec_event.pass_on(cx);
         Ok(value)
@@ -1087,12 +1087,12 @@ impl Regs {
         let addr = WINDOW + address;
         self.otfdec_event.clock_check(addr, cx)?;
         let shared = cx.shared_mut::<Shared>();
-        if shared.dcache.is_enabled() {
+        if shared.u5.dcache.is_enabled() {
             return undefined("an access to a region that OTFDEC1 encrypts with DCACHE1 enabled");
         }
         let value = match plain {
-            Some(value) => shared.otfdec.plain_write(addr, size, value).map(|()| 0),
-            None => shared.otfdec.cipher_read(addr, size),
+            Some(value) => shared.u5.otfdec.plain_write(addr, size, value).map(|()| 0),
+            None => shared.u5.otfdec.cipher_read(addr, size),
         }?;
         self.otfdec_event.pass_on(cx);
         Ok(value)
@@ -1104,12 +1104,12 @@ impl Regs {
             return refused("an OCTOSPI with its clock disabled in RCC");
         }
         if (WINDOW..WINDOW + WINDOW_SIZE).contains(&addr) {
-            return Ok(match cx.shared::<Shared>().otfdec.encrypts() {
+            return Ok(match cx.shared::<Shared>().u5.otfdec.encrypts() {
                 true => Target::Encrypted(addr - WINDOW),
                 false => Target::Memory(addr - WINDOW),
             });
         }
-        if cx.shared::<Shared>().otfdec.encrypts() {
+        if cx.shared::<Shared>().u5.otfdec.encrypts() {
             // Section 52.6.1: "When ENC bit is set, no access to OCTOSPI must
             // be done".
             return undefined("an access to an OCTOSPI's registers with OTFDEC_CR's ENC set");
@@ -1199,7 +1199,7 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
-        cx.shared_mut::<Shared>().delay_blocks.octospi1.input = None;
+        cx.shared_mut::<Shared>().u5.delay_blocks.octospi1.input = None;
         self.clone_from(initial);
         Ok(())
     }

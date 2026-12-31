@@ -543,7 +543,7 @@ impl Regs {
 
     /// Lose the memory, if a Stop mode has had PWR switch it off.
     fn memory_follow(&mut self, cx: &BusCx) {
-        let losses = cx.shared::<Shared>().pram_losses;
+        let losses = cx.shared::<Shared>().u5.pram_losses;
         if std::mem::replace(&mut self.losses, losses) != losses {
             self.memory = Memory::new();
         }

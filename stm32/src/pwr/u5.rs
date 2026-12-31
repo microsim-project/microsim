@@ -90,6 +90,8 @@ use self::wake_up::WakeUp;
 use super::Standby;
 use super::pulls::Pulls;
 use crate::gate::Gate;
+use crate::gpio::{IO2SV_SET, ON_VDDIO2};
+use crate::u5::State;
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, gpio, ramcfg,
     reset,
@@ -174,12 +176,6 @@ const ASV: u32 = 1 << 30;
 pub const ASV_SET: &str = "PWR_ASV";
 /// The signal that is high while USV is set.
 pub const USV_SET: &str = "PWR_USV";
-/// The signal that is high while IO2SV is set.
-pub const IO2SV_SET: &str = "PWR_IO2SV";
-
-/// The pins of port G that VDDIO2 supplies, PG2 to PG15, on a package with a
-/// pin for it.
-pub const ON_VDDIO2: u16 = 0xFFFC;
 
 // PWR_BDCR1, section 10.10.9.
 const BREN: u32 = 1 << 0;
@@ -294,7 +290,7 @@ impl Booster {
 /// booster off at 160 MHz, so that is a finding and not a fault.
 pub fn booster_check(sysclk_hz: u64, cx: &mut BusCx) {
     let now = cx.clock.time_of_edge(cx.cycle);
-    if sysclk_hz > BOOST_FROM_HZ && !cx.shared::<Shared>().booster.is_ready(now) {
+    if sysclk_hz > BOOST_FROM_HZ && !cx.shared::<Shared>().u5.booster.is_ready(now) {
         cx.report(Finding {
             kind: FindingKind::SpeedGrade,
             net: None,
@@ -681,7 +677,7 @@ impl Pwr {
         let now = cx.clock.time_of_edge(cx.cycle);
         let regulator = self.regulators[usize::from(self.smps)];
         let changes_regulator = self.changes_regulator(now);
-        let Shared { clocks, booster, .. } = cx.shared_mut::<Shared>();
+        let Shared { clocks, u5: State { booster, .. }, .. } = cx.shared_mut::<Shared>();
         if new != old && (clocks.is_rising() || changes_regulator) {
             return refused(
                 "another voltage range while the voltage or the regulator still changes",
@@ -724,7 +720,7 @@ impl MemoryMapped for Pwr {
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.settle(now)?;
         let ready = !shared.clocks.is_rising();
-        let booster = shared.booster;
+        let booster = shared.u5.booster;
         Ok(match offset {
             reg::CR1 => self.cr1,
             reg::CR2 => self.cr2,

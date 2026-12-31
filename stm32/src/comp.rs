@@ -73,13 +73,11 @@ use crate::dac::u5::OUTPUTS;
 use crate::gate::Gate;
 use crate::limits::{StartUp, Started};
 use crate::syscfg::u5::{ANASWVDD, BOOSTEN};
+pub use crate::trigger::COMP1;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared, gpio,
     pwr,
 };
-
-/// The output of COMP1, after POLARITY and blanking.
-pub const COMP1: &str = "COMP_COMP1_OUT";
 
 const CSR: u32 = 0x00;
 

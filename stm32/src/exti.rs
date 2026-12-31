@@ -77,6 +77,7 @@ use crate::{
 
 pub mod f3;
 pub mod f4;
+#[cfg(feature = "stm32u5")]
 pub mod u5;
 
 use f3::WithoutModel;

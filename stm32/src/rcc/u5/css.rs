@@ -203,7 +203,7 @@ impl Rcc {
                  line 24 sees",
             );
         }
-        if shared.lse_tamper {
+        if shared.u5.lse_tamper {
             return refused(
                 "a failure of the LSE with internal tamper 3 enabled (TAMP_CR1 ITAMP3E)",
             );

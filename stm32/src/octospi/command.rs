@@ -777,7 +777,7 @@ impl<'a> Wires<'a> {
     /// delay block".
     fn sampling_set(&mut self, format: &Format) -> Result<(), Stopped> {
         let is_bypassed = self.cx.regs(|regs| regs.get(reg::DCR1) & DLYBYP != 0);
-        let link = self.cx.access(|_, bus| bus.shared::<Shared>().delay_blocks.octospi1);
+        let link = self.cx.access(|_, bus| bus.shared::<Shared>().u5.delay_blocks.octospi1);
         let delay = if is_bypassed { Some(Time::ZERO) } else { link.delay() };
         let Some(delay) = delay else {
             self.cx.fault(PeripheralFault::Undefined {
@@ -808,7 +808,7 @@ impl<'a> Wires<'a> {
             self.cx.nets(|_, clock| [now, falls, end].map(|cycle| clock.time_of_edge(cycle)));
         let input = Input { edge, period: end - edge, high: falls - edge };
         self.cx.access(|_, bus| {
-            bus.shared_mut::<Shared>().delay_blocks.octospi1.input = Some(input);
+            bus.shared_mut::<Shared>().u5.delay_blocks.octospi1.input = Some(input);
         });
         self.next = now;
         while self.check().is_ok() {
@@ -819,7 +819,7 @@ impl<'a> Wires<'a> {
             self.cx.until(self.next).await;
         }
         self.cx.access(|regs, bus| {
-            bus.shared_mut::<Shared>().delay_blocks.octospi1.input = None;
+            bus.shared_mut::<Shared>().u5.delay_blocks.octospi1.input = None;
             regs.rest(bus);
         });
         Err(Stopped)

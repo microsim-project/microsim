@@ -45,6 +45,8 @@ const OTHER: Family = Family {
     calibration: |_, _| Vec::new(),
     unique_id: None,
     memory_map: MemoryMap::PLAIN,
+    memories_add: |_, _| {},
+    options_check: |_, _| Ok(()),
     temperature_sensor: false,
 };
 

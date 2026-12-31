@@ -652,6 +652,7 @@ fn fpu_requests(fpu_ie: u32, flags: u32) -> bool {
 
 pub mod f3;
 pub mod f4;
+#[cfg(feature = "stm32u5")]
 pub mod u5;
 
 #[cfg(test)]

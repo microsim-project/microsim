@@ -86,6 +86,8 @@ pub const FAMILY: Family = Family {
             },
         ],
     },
+    memories_add: |_, _| {},
+    options_check: |_, _| Ok(()),
     temperature_sensor: false,
 };
 

@@ -621,8 +621,8 @@ impl Regs {
             Hold::Idle
         };
         gate::hold_tell(self.gate, hold, cx);
-        if cx.shared::<Shared>().adc1_samplings.is_heard != self.enabled {
-            cx.shared_mut::<Shared>().adc1_samplings.is_heard = self.enabled;
+        if cx.shared::<Shared>().u5.adc1_samplings.is_heard != self.enabled {
+            cx.shared_mut::<Shared>().u5.adc1_samplings.is_heard = self.enabled;
         }
     }
 
@@ -671,7 +671,7 @@ impl Regs {
         }
         if self.waking.is_some() {
             let shared = cx.shared::<Shared>();
-            let clocks = &shared.counted;
+            let clocks = &shared.u5.counted;
             let on_hsi16 = AdcDac::source(shared) == Source::Hsi16;
             let clock = if on_hsi16 { &clocks.hsi16 } else { &clocks.msik };
             let ready = clock.as_ref().and_then(Oscillator::ready_at);
@@ -906,7 +906,7 @@ impl Regs {
         };
         let clock = self.clock(cx)?;
         let converting = clock.time(job.sampled_at, cx)..clock.time(job.done_at, cx);
-        let samplings = &cx.shared::<Shared>().adc1_samplings.recent;
+        let samplings = &cx.shared::<Shared>().u5.adc1_samplings.recent;
         let starts = samplings.iter().filter(|(start, _)| converting.contains(start)).count();
         Ok(most.min(starts as u64) - job.held)
     }
@@ -914,7 +914,7 @@ impl Regs {
     /// Report a conversion that a sampling of ADC1 disturbs: ES0587 rev 6
     /// section 2.6.1.
     fn disturbed_check(&self, job: &Job, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let samplings = &cx.shared::<Shared>().adc1_samplings;
+        let samplings = &cx.shared::<Shared>().u5.adc1_samplings;
         if self.common.divider() == 1 && !samplings.is_divided {
             return Ok(());
         }
@@ -1512,7 +1512,7 @@ impl Registers for Regs {
         let shared = cx.shared_mut::<Shared>();
         shared.gates.hold_set(self.gate, Hold::Idle);
         shared.gates.in_stop_set(self.gate, InStop::default());
-        shared.counted.user_remove(self.gate);
+        shared.u5.counted.user_remove(self.gate);
         let requested = self.requested;
         self.clone_from(initial);
         self.requested = requested;

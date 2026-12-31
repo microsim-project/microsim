@@ -542,6 +542,7 @@ mod tests {
     }
 
     /// RM0456 rev 7 sections 11.8.33 to 11.8.36.
+    #[cfg(feature = "stm32u5")]
     #[test]
     fn the_u5_has_peripherals_on_three_apbs() {
         let apb = |peripheral| apb_of(crate::stm32u545::device(), peripheral);

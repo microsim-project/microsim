@@ -24,9 +24,10 @@ use crate::rcc::u5::pll_tests::to_160_mhz;
 use crate::rcc::u5::tests::{assert_khz, one_wait_state, refusal, refusal_of};
 use crate::rcc::u5::{
     HSE, HSEON, HSERDY, HSI48ON, HSI48RDY, HSION, HSIRDY, MSIKON, MSIKRDY, MSIRGSEL, MSISON,
-    MSISRDY, PLL1ON, PLL2ON, PLL2RDY, PLL3ON, PLL3RDY, RMVF, RTCAPBAMEN, SHSION, SHSIRDY,
-    STOPKERWUCK, STOPWUCK, reg as rcc,
+    MSISRDY, PLL1ON, PLL2ON, PLL2RDY, PLL3ON, PLL3RDY, RMVF, SHSION, SHSIRDY, STOPKERWUCK,
+    STOPWUCK, reg as rcc,
 };
+use crate::rtc::RTCAPBAMEN;
 use crate::stm32u545::{Standalone, device};
 use crate::testing::{WFE, WFI, crystal_place, patched};
 use crate::{Config, Param};

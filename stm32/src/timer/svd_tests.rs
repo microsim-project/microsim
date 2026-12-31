@@ -167,6 +167,7 @@ fn the_f411s_tables_have_the_bits_of_the_svd() {
     assert_eq!(missing("stm32f4/svd/STM32F411.svd", &timers), expected);
 }
 
+#[cfg(feature = "stm32u5")]
 #[test]
 fn the_u545s_tables_have_the_bits_of_the_svd() {
     let timers = [

@@ -133,6 +133,7 @@ use crate::rtc::{self, CALENDAR_OVERFLOW};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, pwr};
 
 pub mod input;
+#[cfg(feature = "stm32u5")]
 pub mod u5;
 
 pub mod reg {

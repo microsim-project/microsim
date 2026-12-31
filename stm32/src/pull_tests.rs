@@ -114,6 +114,9 @@ fn every_chip_has_the_pulls_of_its_datasheet() {
     for device in [stm32c031::device(), stm32g071::device(), stm32f303::device()] {
         assert_eq!(pulls(device), [Some(limits); 3], "{}", device.name);
     }
-    let limits = Limits { minimum: kohm(30), typical: kohm(40), maximum: kohm(50) };
-    assert_eq!(pulls(crate::stm32u545::device()), [Some(limits); 3]);
+    #[cfg(feature = "stm32u5")]
+    {
+        let limits = Limits { minimum: kohm(30), typical: kohm(40), maximum: kohm(50) };
+        assert_eq!(pulls(crate::stm32u545::device()), [Some(limits); 3]);
+    }
 }

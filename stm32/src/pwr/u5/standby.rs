@@ -38,15 +38,11 @@ use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive;
 
-use super::stop::SRAM1_PAGE;
 use super::{LPMS, Pwr, RRSB, refused};
+use crate::memory_map::{SRAM1_PAGE, SRAM2_PAGE_1};
 use crate::pwr::Standby;
 use crate::ramcfg::ecc;
 use crate::{Context, Description, Shared};
-
-/// The size of SRAM2's first page, which RRSB1 is for (section 10.10.1). RRSB2
-/// is for the rest.
-pub const SRAM2_PAGE_1: u32 = 0x2000;
 
 /// How long the chip takes to wake from Standby.
 #[derive(Clone, Copy, Debug)]
@@ -180,7 +176,7 @@ impl Pwr {
         } else {
             let with_sram2 = usize::from(self.cr1 & RRSB != 0);
             let times = self.standby_times.standby[usize::from(self.smps)][with_sram2];
-            times.on(cx.shared::<Shared>().booster.sysclk_hz, self.fsten)
+            times.on(cx.shared::<Shared>().u5.booster.sysclk_hz, self.fsten)
         };
         cx.shared_mut::<Shared>().woken_until = Some(cx.clock.time_of_edge(cx.cycle) + time);
         let (driver, high) = &mut self.woken;

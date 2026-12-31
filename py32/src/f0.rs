@@ -69,6 +69,8 @@ pub const FAMILY: Family = Family {
     calibration: adc::calibration,
     unique_id: Some(UNIQUE_ID),
     memory_map: MemoryMap::PLAIN,
+    memories_add: |_, _| {},
+    options_check: |_, _| Ok(()),
     temperature_sensor: true,
 };
 

@@ -137,6 +137,7 @@ pub mod f4;
 pub mod i2s;
 mod target;
 mod ti;
+#[cfg(feature = "stm32u5")]
 pub mod u5;
 
 use std::collections::VecDeque;

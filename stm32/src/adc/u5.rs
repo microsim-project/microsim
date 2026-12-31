@@ -74,7 +74,7 @@ impl Clock {
     /// division factor must be even".
     pub fn at(time: Time, divider: u64, cx: &BusCx) -> Result<Option<Clock>, PeripheralFault> {
         let shared = cx.shared::<Shared>();
-        match (AdcDac::source(shared), &shared.counted.pll2_r) {
+        match (AdcDac::source(shared), &shared.u5.counted.pll2_r) {
             (Source::Pclk, _) if shared.hpre != 1 => {
                 return undefined("an ADC on HCLK (ADCDACSEL) with HCLK divided by HPRE");
             }
@@ -141,9 +141,9 @@ impl User {
         let shared = cx.shared_mut::<Shared>();
         let user = is_on.then(|| AdcDac::source(shared));
         if user != self.0 {
-            shared.counted.user_remove(gate);
+            shared.u5.counted.user_remove(gate);
             if let Some(source) = user {
-                shared.counted.user_add(gate, source);
+                shared.u5.counted.user_add(gate, source);
             }
             self.0 = user;
         }

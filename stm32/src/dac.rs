@@ -6,6 +6,7 @@
 
 use microsim_core::sim::Time;
 
+#[cfg(feature = "stm32u5")]
 pub mod u5;
 
 /// The most that a channel converts.

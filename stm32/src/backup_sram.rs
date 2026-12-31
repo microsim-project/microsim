@@ -33,7 +33,7 @@ pub(crate) fn add(chip: &Description, cx: &mut Context) {
 
 /// Why an access, which is a write or not, does not reach the memory, if so.
 fn check(shared: &Shared, writes: bool) -> Option<&'static str> {
-    if !shared.backup_sram_clocked {
+    if !shared.u5.backup_sram_clocked {
         Some("the backup SRAM with its clock disabled in RCC_AHB1ENR (BKPSRAMEN)")
     } else if shared.rtc.held {
         Some("an access to the backup SRAM while RCC_BDCR's BDRST holds its domain in reset")

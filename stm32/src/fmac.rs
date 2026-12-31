@@ -344,7 +344,7 @@ impl Regs {
     /// Take what happened until `cx.cycle`: the end of a calculation, and a
     /// Stop mode without power for the memory.
     fn settle(&mut self, cx: &mut BusCx) {
-        let losses = cx.shared::<Shared>().pram_losses;
+        let losses = cx.shared::<Shared>().u5.pram_losses;
         if losses != self.memory.losses {
             self.memory = Memory { words: [None; MEMORY], losses };
         }

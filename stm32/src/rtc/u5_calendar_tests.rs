@@ -597,7 +597,7 @@ fn ssruf_is_set_as_ss_underflows() {
         b.set(reg::CR, SSRUIE);
         assert_eq!(flags_at(&mut b, from + (1 << 32)), (0, SSRUF));
         assert_eq!((b.read(reg::SSR), b.requests(IRQ)), (Ok(u32::MAX), true));
-        assert_eq!((b.read(reg::MISR), b.read(reg::SMISR)), (Ok(SSRUF), Ok(0)));
+        assert_eq!((b.read(reg::MISR), b.read(u5::reg::SMISR)), (Ok(SSRUF), Ok(0)));
         b.set(reg::SCR, SSRUF);
         assert_eq!((b.sr(), b.requests(IRQ)), (0, false));
         assert_eq!(flags_at(&mut b, from + (2 << 32)), (0, SSRUF));
@@ -629,7 +629,7 @@ fn an_alarm_in_binary_mode_compares_ss() {
     {
         let mut b = bench();
         let from = start_in(&mut b, BINARY, 0, 0);
-        b.set(reg::ALRMASSR, maskss << 24).set(reg::ALRABINR, value).set(reg::CR, ALRAE);
+        b.set(reg::ALRMASSR, maskss << 24).set(u5::reg::ALRABINR, value).set(reg::CR, ALRAE);
         assert_eq!(flags_at(&mut b, from + tick), (0, ALRAF), "{maskss}");
         if maskss == 20 {
             b.set(reg::SCR, ALRAF);
@@ -645,7 +645,7 @@ fn an_alarm_in_binary_mode_compares_ss() {
     // A shift onto the value matches too, whatever the time is.
     let mut b = bench();
     let from = start_in(&mut b, BINARY, PRER_RESET, TIME);
-    b.set(reg::ALRMASSR, 32 << 24).set(reg::ALRABINR, u32::MAX - 912);
+    b.set(reg::ALRMASSR, 32 << 24).set(u5::reg::ALRABINR, u32::MAX - 912);
     b.at_edge(from + 128 * 1010 + 1).set(reg::CR, ALRAE).set(reg::SHIFTR, 100);
     assert_eq!(flags_at(&mut b, from + 128 * 1012), (0, ALRAF));
 }
@@ -669,7 +669,7 @@ fn an_alarm_in_mixed_mode_compares_the_time_and_ss() {
     ] {
         let mut b = bench();
         let from = start_in(&mut b, MIXED, 0, TIME);
-        b.set(reg::ALRMAR, fields).set(reg::ALRMASSR, maskss << 24).set(reg::ALRABINR, value);
+        b.set(reg::ALRMAR, fields).set(reg::ALRMASSR, maskss << 24).set(u5::reg::ALRABINR, value);
         b.set(reg::CR, ALRAE);
         assert_eq!(flags_at(&mut b, from + tick), (0, ALRAF), "{fields:#x} {maskss}");
     }
@@ -681,7 +681,7 @@ fn an_alarm_in_mixed_mode_compares_the_time_and_ss() {
 #[test]
 fn sscl_reloads_ss_after_the_alarm() {
     for (ssr, binr, enable) in
-        [(reg::ALRMASSR, reg::ALRABINR, ALRAE), (reg::ALRMBSSR, reg::ALRBBINR, ALRBE)]
+        [(reg::ALRMASSR, u5::reg::ALRABINR, ALRAE), (reg::ALRMBSSR, u5::reg::ALRBBINR, ALRBE)]
     {
         let mut b = bench();
         let from = start_in(&mut b, BINARY, 0, 0);
@@ -707,7 +707,7 @@ fn sscl_reloads_ss_after_the_alarm() {
 fn sscl_reloads_ss_only_from_the_alarms_value() {
     let mut b = bench();
     let from = start_in(&mut b, BINARY, 0, 0);
-    b.set(reg::ALRMASSR, SSCLR | 32 << 24).set(reg::ALRABINR, u32::MAX - 9);
+    b.set(reg::ALRMASSR, SSCLR | 32 << 24).set(u5::reg::ALRABINR, u32::MAX - 9);
     b.at_edge(from + 100).set(reg::CR, ALRAE);
     assert_eq!(calendar(&mut b, from + (1 << 32) - 1).0, 0);
     assert_eq!(calendar(&mut b, from + (1 << 32) + 9).0, u32::MAX - 9);
@@ -720,8 +720,8 @@ fn sscl_reloads_ss_only_from_the_alarms_value() {
 fn the_other_events_follow_the_end_of_ssclr() {
     let mut b = bench();
     let from = start_in(&mut b, BINARY, 0, 0);
-    b.set(reg::ALRMASSR, SSCLR | 32 << 24).set(reg::ALRABINR, u32::MAX - 999);
-    b.set(reg::ALRMBSSR, 32 << 24).set(reg::ALRBBINR, u32::MAX - 1500);
+    b.set(reg::ALRMASSR, SSCLR | 32 << 24).set(u5::reg::ALRABINR, u32::MAX - 999);
+    b.set(reg::ALRMBSSR, 32 << 24).set(u5::reg::ALRBBINR, u32::MAX - 1500);
     b.set(reg::CR, ALRAE | ALRBE).at_edge(from + 2500).set(reg::CR, ALRBE);
     assert_eq!(b.sr(), ALRAF);
     b.set(reg::SCR, ALRAF);
@@ -737,8 +737,8 @@ fn the_other_events_follow_the_end_of_ssclr() {
 fn the_other_alarm_compares_the_ss_that_sscl_reloads() {
     let mut b = bench();
     let from = start_in(&mut b, BINARY, 0, 0);
-    b.set(reg::ALRMASSR, SSCLR | 32 << 24).set(reg::ALRABINR, u32::MAX - 999);
-    b.set(reg::ALRMBSSR, 32 << 24).set(reg::ALRBBINR, u32::MAX - 500);
+    b.set(reg::ALRMASSR, SSCLR | 32 << 24).set(u5::reg::ALRABINR, u32::MAX - 999);
+    b.set(reg::ALRMBSSR, 32 << 24).set(u5::reg::ALRBBINR, u32::MAX - 500);
     b.set(reg::CR, ALRAE | ALRBE);
     for round in 0..3 {
         assert_eq!(flags_at(&mut b, from + round * 1000 + 500), (0, ALRBF));
@@ -751,7 +751,7 @@ fn the_other_alarm_compares_the_ss_that_sscl_reloads() {
 fn ssruf_is_not_set_with_ssclr() {
     let mut b = bench();
     let from = start_in(&mut b, BINARY, 0, 0);
-    b.set(reg::ALRMASSR, SSCLR | 32 << 24).set(reg::ALRABINR, 5).set(reg::CR, ALRAE);
+    b.set(reg::ALRMASSR, SSCLR | 32 << 24).set(u5::reg::ALRABINR, 5).set(reg::CR, ALRAE);
     assert_eq!(calendar(&mut b, from + (1 << 32) + 100).0, u32::MAX - 105);
     assert_eq!(b.sr(), ALRAF);
 }
@@ -763,9 +763,9 @@ fn ssruf_is_not_set_with_ssclr() {
 fn ss_counts_on_when_the_alarm_goes_off_at_its_value() {
     let mut b = bench();
     let from = start_in(&mut b, BINARY, 0, 0);
-    b.set(reg::ALRMASSR, SSCLR | 32 << 24).set(reg::ALRABINR, u32::MAX - 999);
+    b.set(reg::ALRMASSR, SSCLR | 32 << 24).set(u5::reg::ALRABINR, u32::MAX - 999);
     b.set(reg::CR, ALRAE).at_edge(from + 999).set(reg::CR, 0);
-    b.set(reg::ALRABINR, u32::MAX - 1999).set(reg::CR, ALRAE);
+    b.set(u5::reg::ALRABINR, u32::MAX - 1999).set(reg::CR, ALRAE);
     assert_eq!(calendar(&mut b, from + 1000).0, u32::MAX - 1000);
     assert_eq!(calendar(&mut b, from + 2000).0, u32::MAX);
 }
@@ -840,11 +840,11 @@ fn a_shift_moves_ss_in_binary_and_mixed_mode() {
 // ---- the flags that hardware clears ----
 
 /// RM0456 rev 7 section 63.6.7: with ALRAFCLR, "ALRAF is automatically cleared
-/// by hardware after 1 ck_apre cycle", and ALRBF with ALRBFCLR.
+/// by hardware after 1 ck_apre cycle", and ALRBF with u5::ALRBFCLR.
 #[test]
 fn an_alarms_flag_clears_after_a_tick_of_ck_apre() {
     for (enable, clear, register) in
-        [(ALRAE, ALRAFCLR, reg::ALRMAR), (ALRBE, ALRBFCLR, reg::ALRMBR)]
+        [(ALRAE, ALRAFCLR, reg::ALRMAR), (ALRBE, u5::ALRBFCLR, reg::ALRMBR)]
     {
         let mut b = bench();
         let from = b.start(1 << 16 | 3, 0, DR_RESET);

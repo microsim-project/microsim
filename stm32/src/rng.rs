@@ -322,7 +322,7 @@ impl Regs {
             self.interrupts |= CEIS;
         }
         self.is_clock_slow = is_slow;
-        cx.shared_mut::<Shared>().rng_has_numbers = self.has_numbers();
+        cx.shared_mut::<Shared>().u5.rng_has_numbers = self.has_numbers();
     }
 
     /// Whether the noise source is on, and there are words of it.

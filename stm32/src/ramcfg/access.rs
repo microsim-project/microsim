@@ -12,7 +12,7 @@
 use microsim_core::peripheral::{BusCx, Guard, MemoryRequest};
 
 use super::ecc::{self, Ecc};
-use crate::pwr::u5::{standby, stop};
+use crate::memory_map::{SRAM1_PAGE, SRAM2_PAGE_1};
 use crate::{Description, Shared};
 
 /// The indices of SRAM2 and the backup SRAM among RAMCFG's memories.
@@ -77,10 +77,10 @@ impl Banks {
     /// The SRAMs of `chip`.
     pub fn new(chip: &Description) -> Banks {
         let (sram1, size) = chip.ram;
-        let pages = (sram1..sram1 + size).step_by(stop::SRAM1_PAGE as usize);
-        let pages = pages.map(|base| (base, stop::SRAM1_PAGE.min(sram1 + size - base)));
+        let pages = (sram1..sram1 + size).step_by(SRAM1_PAGE as usize);
+        let pages = pages.map(|base| (base, SRAM1_PAGE.min(sram1 + size - base)));
         let (sram2, size) = chip.sram2.expect("a U5 has SRAM2");
-        let page_1 = standby::SRAM2_PAGE_1;
+        let page_1 = SRAM2_PAGE_1;
         Banks {
             regions: [
                 pages.collect(),
@@ -101,7 +101,7 @@ impl Banks {
         self.regions[memory].iter().for_each(|&(base, _)| ecc::erase(base, cx));
         let bytes: u32 = self.regions[memory].iter().map(|&(_, size)| size).sum();
         let end = cx.cycle + u64::from(bytes / 4);
-        cx.shared_mut::<Shared>().srams.erasing[memory] = end;
+        cx.shared_mut::<Shared>().u5.srams.erasing[memory] = end;
     }
 
     /// The guard of the region of `memory` at `base`, whose size is `size`,
@@ -151,7 +151,7 @@ impl Guards {
     /// Tell the memories what keeps them from being reached now, with the pages
     /// of SRAM2 that `pages` has protected.
     pub fn publish(&mut self, pages: u64, cx: &mut BusCx) {
-        let srams = &cx.shared::<Shared>().srams;
+        let srams = &cx.shared::<Shared>().u5.srams;
         let now = std::array::from_fn(|memory| {
             (srams.what(memory, cx.cycle), if memory == SRAM2 { pages } else { 0 })
         });

@@ -7,14 +7,17 @@
 //! The series has a Cortex-M33 core, so its chips are built as a
 //! [`v8m::Mcu`](microsim_arm::v8m::Mcu).
 
+use microsim_core::sim::Time;
 use microsim_desc::Chip;
 
-use crate::clocks::apb_of;
+use crate::clocks::{FlashLimits, apb_of};
+use crate::memory_map::{MemoryMap, Unmodelled};
 use crate::{
-    Constructor, Context, Description, Direction, Error, Model, ModelledRegister,
-    PeripheralDescription, adc, aes, comp, cordic, crc, crs, dac, dbg, dcache, dlyb, dma, exti,
-    fdcan, flash, fmac, gpio, hash, i2c, icache, iwdg, lpgpio, lptim, octospi, opamp, otfdec, pka,
-    pwr, ramcfg, rcc, rng, rtc, saes, sdmmc, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
+    Constructor, Context, Description, Direction, Error, Family, Model, ModelledRegister,
+    PeripheralDescription, adc, aes, backup_sram, comp, cordic, crc, crs, dac, dbg, dcache, dlyb,
+    dma, exti, fdcan, flash, fmac, gate, gpio, hash, hsi, i2c, icache, iwdg, lpgpio, lptim,
+    octospi, opamp, otfdec, pka, pwr, ramcfg, rcc, reset, rng, rtc, saes, sdmmc, signature, spi,
+    syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -153,7 +156,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "ramcfg" => (ramcfg::add, ramcfg::REGISTERS),
         "rcc" => (rcc::u5::add, rcc::u5::REGISTERS),
         "rng" => (rng::add, rng::REGISTERS),
-        "rtc" => (RTC, rtc::U5_REGISTERS),
+        "rtc" => (RTC, rtc::u5::REGISTERS),
         "saes" => (saes::add, saes::REGISTERS),
         "spi" => (spi::u5::add, spi::u5::REGISTERS),
         "syscfg" => (syscfg::u5::add, syscfg::u5::REGISTERS),
@@ -236,10 +239,173 @@ const TIM16: Constructor =
     |description, chip, cx| timer_add(&timer::u5::TIM16, description, chip, cx);
 
 /// The RTC, of the STM32U5's layout.
-const RTC: Constructor = |description, chip, cx| rtc::add(&rtc::U5, description, chip, cx);
+const RTC: Constructor = |description, chip, cx| rtc::add(&rtc::u5::LAYOUT, description, chip, cx);
 
 /// TIM1 and TIM8, which share their kind, but not their triggers.
 const TIM1: Constructor = |description, chip, cx| {
     let caps = if description.name == "TIM8" { &timer::u5::TIM8 } else { &timer::u5::TIM1 };
     timer_add(caps, description, chip, cx);
 };
+
+impl MemoryMap {
+    /// RM0456 rev 7 table 6 and figure 3, for the STM32U535 and STM32U545.
+    ///
+    /// The core reaches SRAM1 and SRAM2 "through the system bus, or through the
+    /// C-bus depending on the selected address" (section 2.3.3). Bit 28 of an
+    /// address selects its secure alias. No document says what that does while
+    /// TrustZone is off, so it is a fault.
+    // TODO: find out what the secure aliases do with TZEN = 0 on hardware.
+    const U5: MemoryMap = MemoryMap {
+        sram_alias: Some(0x0A00_0000),
+        unmodelled: &[
+            // Table 51.
+            Unmodelled {
+                name: "system memory",
+                ranges: &[(0x0BF9_0000, 0x0BF9_7FFF)],
+                what: "the bootloader in the system memory",
+            },
+            Unmodelled {
+                name: "secure alias",
+                ranges: &[
+                    (0x0C00_0000, 0x0FFF_FFFF),
+                    (0x3000_0000, 0x3FFF_FFFF),
+                    (0x5000_0000, 0x5FFF_FFFF),
+                ],
+                what: "an address for secure code, with TrustZone off",
+            },
+        ],
+    };
+}
+
+impl Family {
+    pub const U5: Family = Family {
+        name: "STM32U5",
+        model,
+        flash_limits: FlashLimits::U5,
+        // DS14216 rev 5 table 27.
+        lse_signals: ["OSC32_IN", "OSC32_OUT"],
+        hse_signals: &[["OSC_IN", "OSC_OUT"]],
+        // RM0456 rev 7 section 7.9.13.
+        watchdog_option: "IWDG_SW",
+        modelled_options: &[
+            "RDP",
+            "WRP1A_UNLOCK",
+            "WRP1A_PSTRT",
+            "WRP1A_PEND",
+            "WRP1B_UNLOCK",
+            "WRP1B_PSTRT",
+            "WRP1B_PEND",
+            "WRP2A_UNLOCK",
+            "WRP2A_PSTRT",
+            "WRP2A_PEND",
+            "WRP2B_UNLOCK",
+            "WRP2B_PSTRT",
+            "WRP2B_PEND",
+            "SRAM2_ECC",
+            "BKPRAM_ECC",
+        ],
+        // DS14216 rev 5 table 82.
+        hsi: hsi::Symbols { hz: 16_000_000, frequency: "fHSI16", start_up: "tsu(HSI16)" },
+        // RM0456 rev 7 section 11.4: "The MSIS is used as system clock source
+        // after startup from reset, configured at 4 MHz."
+        msi: Some("fMSI"),
+        // DS14216 rev 5 table 86.
+        lsi_start_up: "tSU(LSI)",
+        // RM0456 rev 7 section 7.9.13 has no such option: NRST is a pin of its
+        // own.
+        nrst_option: "NRST_MODE",
+        nrst_mode: |_| Err("the STM32U5 has no option NRST_MODE".into()),
+        // DS14216 rev 5 table 102.
+        nrst_pulse: Some("tNF(NRST)"),
+        // RM0456 rev 7 section 11.3 gives no wait after tRSTTEMPO.
+        reset: reset::Traits { load_cycles: 0, ..reset::Traits::STM32 },
+        remaps: &[],
+        strengths: syscfg::u5::STRENGTHS,
+        stops: Some(pwr::u5::stop::stops),
+        freezes: gate::freezes,
+        // RM0456 rev 7 section 13.3.2.
+        lsco_over_port: true,
+        rtc_domain_output: Some("power_switch"),
+        factory: &[],
+        calibration: signature::u5,
+        unique_id: Some(signature::U5),
+        memory_map: MemoryMap::U5,
+        memories_add: |chip, cx| {
+            backup_sram::add(chip, cx);
+            ramcfg::ecc::add(chip, cx);
+        },
+        options_check: flash::u5::options_check,
+        temperature_sensor: false,
+    };
+}
+
+/// What only the models of the series share, in [`Shared::u5`](crate::Shared::u5).
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct State {
+    /// The clocks that the U5's LPTIMs count.
+    pub counted: rcc::u5::kernels::Counted,
+    /// ADC1's sampling phases on the U5: it tells ADC4.
+    pub adc1_samplings: adc::u5::Samplings,
+    /// How often a Stop mode switched off the SRAMs of the peripherals of the
+    /// U5, by PWR_CR2's PRAMPDS.
+    pub pram_losses: u32,
+    /// How often a Stop mode switched off the RAM of the U5's PKA, by PWR_CR2's
+    /// PKARAMPDS.
+    pub pka_ram_losses: u32,
+    /// The U5's RNG gives numbers, as it last had its clock.
+    pub rng_has_numbers: bool,
+    /// RCC_AHB1ENR's BKPSRAMEN on the U5: the backup SRAM has its clock.
+    pub backup_sram_clocked: bool,
+    /// Whether the TAMP of the U5 takes a failure of the LSE as a tamper.
+    pub lse_tamper: bool,
+    /// What the delay blocks of the U5 and their peripherals tell each other.
+    pub delay_blocks: dlyb::Links,
+    /// TRIM of CRS_CR, by which RCC trims the HSI48, on a chip with a CRS: see
+    /// [`crs`].
+    pub hsi48_trim: u32,
+    /// The HSI16 is SYSCLK as the chip wakes from Stop mode, and not MSIS, on a
+    /// chip that has both: RCC tells PWR.
+    pub wakes_on_hsi16: bool,
+    /// From when the clock that the chip wakes on runs in Stop mode, as while a
+    /// peripheral asks for the bus clocks: RCC tells PWR.
+    pub sysclk_in_stop: Option<Time>,
+    /// What DCACHE1 holds of the memory behind the OCTOSPI: see [`dcache`].
+    pub dcache: dcache::Lines,
+    /// What OTFDEC1 decrypts of that memory: see [`otfdec`].
+    pub otfdec: otfdec::Regions,
+    /// The key that the U5's SAES shares with its AES: see [`saes`].
+    pub saes: saes::Sharing,
+    /// What PWR and RCC tell each other of the booster, on a chip that has one.
+    pub booster: pwr::u5::Booster,
+    /// Whether SRAM1 and SRAM2 both have a wait state, on a chip with RAMCFG.
+    pub srams_wait: bool,
+    /// What keeps the U5's SRAMs from being reached, and their ECC: what
+    /// RAMCFG, TAMP and the memories tell each other.
+    pub srams: ramcfg::access::State,
+}
+
+impl State {
+    /// As after a power-on reset.
+    pub(crate) fn new() -> State {
+        State {
+            wakes_on_hsi16: false,
+            sysclk_in_stop: None,
+            counted: rcc::u5::kernels::Counted::default(),
+            adc1_samplings: adc::u5::Samplings::default(),
+            pram_losses: 0,
+            pka_ram_losses: 0,
+            rng_has_numbers: false,
+            backup_sram_clocked: true,
+            lse_tamper: false,
+            delay_blocks: dlyb::Links::default(),
+            dcache: dcache::Lines::default(),
+            otfdec: otfdec::Regions::default(),
+            saes: saes::Sharing::default(),
+            booster: pwr::u5::Booster::default(),
+            srams_wait: false,
+            srams: ramcfg::access::State::default(),
+            hsi48_trim: crs::HSI48_TRIM_RESET,
+        }
+    }
+}

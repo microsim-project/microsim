@@ -426,9 +426,8 @@ const KERNEL_OUTPUTS: [KernelOutput; 4] = [
 /// SYSTICKSEL in RCC_CCIPR1.
 const SYSTICKSEL: u32 = 0b11 << 22;
 
-/// The bits of RCC_SRDAMR, section 11.8.45, and the RTC's.
+/// The bits of RCC_SRDAMR, section 11.8.45.
 const SRDAMR: u32 = 0xBE30_F8E0;
-pub const RTCAPBAMEN: u32 = 1 << 21;
 
 // RCC_CSR, section 11.8.50.
 const MSIKSRANGE: u32 = 0b1111 << 8;
@@ -904,7 +903,7 @@ impl Rcc {
 
     /// Have the HSI48 run as the CRS trims it.
     fn hsi48_follow(&mut self, cx: &mut BusCx) {
-        let trim = cx.shared::<Shared>().hsi48_trim;
+        let trim = cx.shared::<Shared>().u5.hsi48_trim;
         if trim == self.hsi48_trim {
             return;
         }
@@ -996,7 +995,7 @@ impl Rcc {
     /// Whether a PLL or the booster runs from the source that PLLxSRC selects
     /// as `source`.
     fn feeds(&self, source: u32, cx: &BusCx) -> bool {
-        let boosts = cx.shared::<Shared>().booster.is_on();
+        let boosts = cx.shared::<Shared>().u5.booster.is_on();
         self.tree.plls.iter().zip(&PLLS).enumerate().any(|(index, (pll, registers))| {
             let is_used = self.tree.cr & registers.on != 0 || index == 0 && boosts;
             is_used && pll.cfgr & pll::SRC == source
@@ -1015,7 +1014,7 @@ impl Rcc {
             }
             _ => None,
         };
-        let booster = &mut cx.shared_mut::<Shared>().booster;
+        let booster = &mut cx.shared_mut::<Shared>().u5.booster;
         (booster.sysclk_hz, booster.clock) = (sysclk_hz, clock);
         self.rtc_hse_publish(cx);
     }
@@ -1088,7 +1087,7 @@ impl Rcc {
     /// Tell the LPTIMs, the ADCs and the DAC of the clocks that they count, and
     /// of those selected.
     fn counted_publish(&self, shared: &mut Shared) {
-        let counted = &mut shared.counted;
+        let counted = &mut shared.u5.counted;
         (counted.hsi16, counted.msik) = (Some(self.hsi16.clone()), Some(self.msik.clone()));
         counted.hse = self.hse.oscillator().cloned();
         let pll2_r = self.pll_clock(1, self.pll2_r_hz(self.tree));
@@ -1210,7 +1209,7 @@ impl Rcc {
         let sysclk_hz = self.sysclk(tree, 1).nominal_hz;
         let ruled_out = self.ruled_out(tree);
         let now = cx.clock.time_of_edge(cx.cycle);
-        if sysclk_hz != cx.shared::<Shared>().booster.sysclk_hz {
+        if sysclk_hz != cx.shared::<Shared>().u5.booster.sysclk_hz {
             booster_check(sysclk_hz, cx);
         }
         let clocks = &mut cx.shared_mut::<Shared>().clocks;
@@ -1354,7 +1353,7 @@ impl Rcc {
         self.switch(Tree { cr, icscr1, sws, plls, ..self.tree }, cx)?;
         self.sw = sws;
         self.is_stopped = true;
-        cx.shared_mut::<Shared>().wakes_on_hsi16 = sws == HSI16;
+        cx.shared_mut::<Shared>().u5.wakes_on_hsi16 = sws == HSI16;
         if had_hse {
             self.hse.switch(false, self.waker.as_ref(), cx);
         }
@@ -1386,7 +1385,7 @@ impl Rcc {
         let hsi16 = self.hsi16_off();
         let kept = self.kept();
         let shared = cx.shared::<Shared>();
-        let (bus, on_hsi16) = (shared.gates.bus_asked(), shared.wakes_on_hsi16);
+        let (bus, on_hsi16) = (shared.gates.bus_asked(), shared.u5.wakes_on_hsi16);
         let is_kept = |source| kept.contains(&source).then_some(now);
         let asked = |source| self.kernels.asked(source, &self.ccipr, cx).or(is_kept(source));
         let for_hsi16 = asked(Source::Hsi16).or(bus.filter(|_| on_hsi16));
@@ -1406,14 +1405,14 @@ impl Rcc {
         }
         self.kernels.stop_follow(&self.ccipr, &self.clocks(), &kept, cx);
         // A change of what the peripherals share polls them, and RCC, again.
-        let counted = &cx.shared::<Shared>().counted;
+        let counted = &cx.shared::<Shared>().u5.counted;
         let published = [&counted.hsi16, &counted.msik].map(|it| it.as_ref()?.started());
         if published != [&self.hsi16, &self.msik].map(Oscillator::started) {
             self.counted_publish(cx.shared_mut::<Shared>());
         }
         let sysclk = if on_hsi16 { &self.hsi16 } else { &self.msis }.ready_at();
-        if cx.shared::<Shared>().sysclk_in_stop != sysclk {
-            cx.shared_mut::<Shared>().sysclk_in_stop = sysclk;
+        if cx.shared::<Shared>().u5.sysclk_in_stop != sysclk {
+            cx.shared_mut::<Shared>().u5.sysclk_in_stop = sysclk;
         }
     }
 
@@ -1522,7 +1521,7 @@ impl Rcc {
                  RCC",
             );
         }
-        if stops & HSEON != 0 && cx.shared::<Shared>().counted.has_user(Source::Hse) {
+        if stops & HSEON != 0 && cx.shared::<Shared>().u5.counted.has_user(Source::Hse) {
             return refused("switching off the HSE while an ADC or the DAC runs from it");
         }
         if stops & HSEON != 0 && self.kernels.is_used(Source::Hse, &self.ccipr, cx) {
@@ -1691,11 +1690,11 @@ impl Rcc {
     /// while a peripheral counts it, or of an output of a PLL that clocks one.
     fn counted_check(&self, tree: Tree, cx: &BusCx) -> Result<(), PeripheralFault> {
         let changes = self.msi.rates(tree)[1] != self.msi.rates(self.tree)[1];
-        if changes && cx.shared::<Shared>().counted.has_user(Source::Msik) {
+        if changes && cx.shared::<Shared>().u5.counted.has_user(Source::Msik) {
             return refused("a change of MSIK's frequency while an LPTIM counts its edges");
         }
         if self.pll2_r_hz(tree) != self.pll2_r_hz(self.tree)
-            && cx.shared::<Shared>().counted.has_user(Source::Pll2R)
+            && cx.shared::<Shared>().u5.counted.has_user(Source::Pll2R)
         {
             return refused(
                 "PLL2's output R stopping or changing its frequency while an ADC or the DAC runs \
@@ -1724,7 +1723,7 @@ impl Rcc {
         }
         self.counted_check(tree, cx)?;
         let changes_hsi16 = tree.icscr3 != old.icscr3;
-        if changes_hsi16 && cx.shared::<Shared>().counted.has_user(Source::Hsi16) {
+        if changes_hsi16 && cx.shared::<Shared>().u5.counted.has_user(Source::Hsi16) {
             return refused("trimming the HSI16 while an LPTIM counts its edges");
         }
         self.switch(tree, cx)?;
@@ -1817,7 +1816,7 @@ impl Rcc {
             }
         }
         if index == 0 {
-            let boosts = cx.shared::<Shared>().booster.is_on();
+            let boosts = cx.shared::<Shared>().u5.booster.is_on();
             if boosts && changed & (pll::SRC | pll::MBOOST) != 0 {
                 return refused("a change of the booster's clock while the booster is on");
             }
@@ -1983,7 +1982,7 @@ impl Rcc {
             return refused(RESERVED);
         }
         if hpre(tree.cfgr2) != hpre(self.tree.cfgr2)
-            && cx.shared::<Shared>().counted.has_user(Source::Sysclk)
+            && cx.shared::<Shared>().u5.counted.has_user(Source::Sysclk)
         {
             return refused("a change of HPRE while an ADC or the DAC runs from SYSCLK");
         }
@@ -2095,7 +2094,7 @@ impl Rcc {
         if cx.shared::<Shared>().rtc.held {
             ramcfg::ecc::erase(base, cx);
         }
-        cx.shared_mut::<Shared>().backup_sram_clocked = clocked;
+        cx.shared_mut::<Shared>().u5.backup_sram_clocked = clocked;
     }
 
     /// Write `value`, the bits that `mask` covers, to the register at `offset`.

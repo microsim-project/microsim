@@ -221,7 +221,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 
 /// Do what the registers ask for, after an invalidation as at each reset.
 async fn behaviour(cx: Cx<Regs>) {
-    cx.access(|_, bus| bus.shared_mut::<Shared>().dcache = Lines::default());
+    cx.access(|_, bus| bus.shared_mut::<Shared>().u5.dcache = Lines::default());
     cx.running().await;
     loop {
         while cx.regs(|regs| regs.sr & (BUSYF | BUSYCMDF) == 0) {
@@ -284,7 +284,7 @@ impl Regs {
         if changes & CACHECMD != 0 && self.sr & BUSYCMDF != 0 {
             return unmodelled("changing DCACHE_CR's CACHECMD while a command runs");
         }
-        let lines = &mut cx.shared_mut::<Shared>().dcache;
+        let lines = &mut cx.shared_mut::<Shared>().u5.dcache;
         let is_disabled = was_on && value & EN == 0;
         if value & STARTCMD != 0 {
             // Section 9.7.1: "Can be set by software, only when EN = 1,

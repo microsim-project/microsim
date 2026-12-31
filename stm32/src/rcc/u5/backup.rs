@@ -375,7 +375,7 @@ impl Backup {
         let shared = cx.shared_mut::<Shared>();
         if starts & BDRST != 0 {
             (self.reset_at, self.failed) = (now, false);
-            shared.lse_tamper = false;
+            shared.u5.lse_tamper = false;
             // PWR_BDCR1's BREN is clear now, so that LPMS may select Shutdown.
             if shared.standby.is_some() {
                 shared.standby = standby::mode(shared.lpms, false);
@@ -419,7 +419,7 @@ impl Backup {
 
     /// Tell the LPTIMs of the LSE.
     pub(super) fn lse_publish(&self, shared: &mut Shared) {
-        shared.counted.lse = self.lse.clone().zip(self.lse_sys_ready_at());
+        shared.u5.counted.lse = self.lse.clone().zip(self.lse_sys_ready_at());
     }
 
     /// Have the clocks run on over a reset that is no power-on reset, which

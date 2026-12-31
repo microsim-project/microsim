@@ -168,8 +168,8 @@ impl Regs {
     /// Take what happened until `cx.cycle`.
     fn settle(&mut self, cx: &mut BusCx) {
         let shared = cx.shared::<Shared>();
-        if shared.pka_ram_losses != self.losses {
-            (self.memory, self.losses) = (Memory::unknown(), shared.pka_ram_losses);
+        if shared.u5.pka_ram_losses != self.losses {
+            (self.memory, self.losses) = (Memory::unknown(), shared.u5.pka_ram_losses);
         }
         self.clearing = self.clearing.filter(|&ends| cx.cycle < ends);
         if self.initialization.is_some_and(|ready| cx.cycle >= ready) && self.has_numbers(cx) {
@@ -199,7 +199,7 @@ impl Regs {
         let is_saes_on = self.saes_gate.is_on(cx);
         let is_rng_on = self.rng_gate.is_on(cx);
         let shared = cx.shared::<Shared>();
-        is_rng_on && shared.rng_has_numbers && !(is_saes_on && shared.saes.is_busy())
+        is_rng_on && shared.u5.rng_has_numbers && !(is_saes_on && shared.u5.saes.is_busy())
     }
 
     fn cr_write(&mut self, value: u32, cycle: u64) -> Result<(), PeripheralFault> {
@@ -291,7 +291,7 @@ impl Regs {
     /// Refuse what needs the RAM while TAMP blocks it: "PKA peripheral: reset,
     /// with memory use blocked (meaning PKA not usable)" (section 3.7.3).
     fn blocked_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
-        if cx.shared::<Shared>().srams.blocks_secrets(cx.cycle) {
+        if cx.shared::<Shared>().u5.srams.blocks_secrets(cx.cycle) {
             return refused("the use of the PKA while TAMP blocks or erases the device secrets");
         }
         Ok(())
@@ -300,7 +300,7 @@ impl Regs {
     /// Put back all but the losses of the RAM, which a reset clears.
     fn put_back(&mut self, initial: &Self, cx: &mut BusCx) {
         self.clone_from(initial);
-        self.losses = cx.shared::<Shared>().pka_ram_losses;
+        self.losses = cx.shared::<Shared>().u5.pka_ram_losses;
         self.clearing = Some(cx.cycle + CLEARING);
     }
 }

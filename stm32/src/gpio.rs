@@ -76,7 +76,6 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets, W
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::Gate;
-use crate::pwr::u5::{IO2SV_SET, ON_VDDIO2};
 use crate::strength::{self, Strong};
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Pin,
@@ -120,6 +119,13 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "AFRH", offset: reg::AFRH, reset: Some(0) },
     ModelledRegister { name: "BRR", offset: reg::BRR, reset: Some(0) },
 ];
+
+/// The signal that is high while IO2SV of the STM32U5's PWR_SVMCR is set.
+pub(crate) const IO2SV_SET: &str = "PWR_IO2SV";
+
+/// The pins of port G that VDDIO2 supplies, PG2 to PG15, on a package with a
+/// pin for it.
+pub(crate) const ON_VDDIO2: u16 = 0xFFFC;
 
 /// The registers that a port of the STM32U5 has besides (RM0456 rev 7 sections
 /// 13.4.12 and 13.4.13). SECCFGR's reset value is that with TrustZone on.

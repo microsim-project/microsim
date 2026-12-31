@@ -32,6 +32,7 @@ use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription
 
 pub mod f3;
 pub mod f4;
+#[cfg(feature = "stm32u5")]
 pub mod u5;
 
 pub mod reg {

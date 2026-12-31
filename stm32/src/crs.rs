@@ -277,7 +277,7 @@ impl Regs {
     /// Take `trim` as TRIM of CRS_CR, and have RCC trim the HSI48.
     fn trim_set(&mut self, trim: u32, cx: &mut BusCx) {
         self.cr = self.cr & !TRIM | trim;
-        cx.shared_mut::<Shared>().hsi48_trim = trim >> TRIM.trailing_zeros();
+        cx.shared_mut::<Shared>().u5.hsi48_trim = trim >> TRIM.trailing_zeros();
     }
 
     /// The time after `until` at which the synchronisation signal, which is
@@ -471,7 +471,7 @@ impl Registers for Regs {
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.clone_from(initial);
         let shared = cx.shared_mut::<Shared>();
-        shared.hsi48_trim = HSI48_TRIM_RESET;
+        shared.u5.hsi48_trim = HSI48_TRIM_RESET;
         shared.gates.hold_set(self.gate, Hold::Idle);
         Ok(())
     }

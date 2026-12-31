@@ -78,6 +78,7 @@ use microsim_core::{Finding, PeripheralFault};
 use crate::oscillator::{Oscillator, Requester};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
+#[cfg(feature = "stm32u5")]
 pub mod u5;
 
 pub mod reg {

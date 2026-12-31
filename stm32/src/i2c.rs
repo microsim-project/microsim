@@ -102,11 +102,10 @@ use microsim_core::{Finding, PeripheralFault};
 
 use crate::apb::Word;
 use crate::clocks::{Apb, apb_of};
-use crate::comp::COMP1;
 use crate::dmamux::{Requests, request_of};
 use crate::gate::{self, Gate, Hold, InStop, is_unclocked};
 use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
-use crate::trigger::{Input, Triggers};
+use crate::trigger::{COMP1, Input, Triggers};
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, input_signal,
 };
@@ -1574,5 +1573,5 @@ impl Registers for Regs {
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32u5"))]
 mod u5_tests;

@@ -2361,6 +2361,7 @@ impl Peripheral for Rcc {
 pub mod f3;
 pub mod f4;
 mod lsco;
+#[cfg(feature = "stm32u5")]
 pub mod u5;
 use lsco::lsco_pin_give;
 pub mod outputs;

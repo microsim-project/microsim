@@ -638,7 +638,7 @@ impl Regs {
             return Some(Kernel::Input1(0));
         }
         let shared = cx.shared::<Shared>();
-        let source = self.selection.source(&shared.counted.ccipr)?;
+        let source = self.selection.source(&shared.u5.counted.ccipr)?;
         if source == Source::Pclk {
             return Some(Kernel::Pclk(shared.clocks.divider(self.apb)));
         }
@@ -1258,7 +1258,7 @@ impl Regs {
         let shared = cx.shared_mut::<Shared>();
         match &kernel {
             Kernel::Pclk(_) => shared.clocks.pclk_hold(true),
-            Kernel::Own(source, _) => shared.counted.user_add(self.gate, *source),
+            Kernel::Own(source, _) => shared.u5.counted.user_add(self.gate, *source),
             Kernel::Input1(_) => {}
         }
         self.enabled = Some((kernel, from));
@@ -1278,7 +1278,7 @@ impl Regs {
         let shared = cx.shared_mut::<Shared>();
         match self.enabled.take() {
             Some((Kernel::Pclk(_), _)) => shared.clocks.pclk_hold(false),
-            Some((Kernel::Own(..), _)) => shared.counted.user_remove(self.gate),
+            Some((Kernel::Own(..), _)) => shared.u5.counted.user_remove(self.gate),
             Some((Kernel::Input1(_), _)) | None => {}
         }
     }

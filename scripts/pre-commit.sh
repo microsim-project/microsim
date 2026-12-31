@@ -63,8 +63,7 @@ format() {
 check toml toml
 check format format
 
-# In tests, benches and examples too. Only the microsim façade has features:
-# turning them all on lints everything through it.
+# In tests, benches and examples too, with every feature.
 check clippy cargo clippy --quiet --workspace --all-targets --all-features --locked -- -Dwarnings
 
 check docs env RUSTDOCFLAGS="-D warnings" \
@@ -79,6 +78,9 @@ check doctests cargo test --quiet --doc --workspace --locked --no-fail-fast --al
 
 # the façade builds without features too
 check features cargo check --quiet -p microsim --locked --no-default-features
+
+# microsim-stm32 without the series that have a feature, and its tests
+check stm32 cargo clippy --quiet -p microsim-stm32 --all-targets --locked -- -Dwarnings
 
 # Advisories, licenses, bans and sources. Last, as the advisories need the
 # network.

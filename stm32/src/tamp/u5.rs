@@ -81,8 +81,7 @@ use super::input::{Control, Found, Inputs, Setup};
 use crate::gate::Gate;
 use crate::ramcfg::access::{BACKUP, Banks, SRAM2};
 use crate::rcc::RTC_DOMAIN_RESET;
-use crate::rcc::u5::RTCAPBAMEN;
-use crate::rtc::{self, CALENDAR_OVERFLOW};
+use crate::rtc::{self, CALENDAR_OVERFLOW, RTCAPBAMEN};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, pwr};
 
 /// What TAMP signals to the cryptographic peripherals to have them erased.
@@ -473,8 +472,8 @@ impl Regs {
             self.banks.erase(BACKUP, cx);
         }
         let shared = cx.shared_mut::<Shared>();
-        shared.dcache.erase();
-        shared.otfdec.keys_erase();
+        shared.u5.dcache.erase();
+        shared.u5.otfdec.keys_erase();
         self.crypto_erase(cx);
     }
 
@@ -503,9 +502,9 @@ impl Regs {
     fn publish(&mut self, cx: &mut BusCx) {
         let is_blocked = self.domain.is_blocked();
         let shared = cx.shared_mut::<Shared>();
-        shared.lse_tamper = self.domain.cr1 & ITAMP3 != 0;
-        shared.srams.blocked[SRAM2] = is_blocked;
-        shared.srams.blocked[BACKUP] = is_blocked && self.domain.ercfgr & ERCFG0 != 0;
+        shared.u5.lse_tamper = self.domain.cr1 & ITAMP3 != 0;
+        shared.u5.srams.blocked[SRAM2] = is_blocked;
+        shared.u5.srams.blocked[BACKUP] = is_blocked && self.domain.ercfgr & ERCFG0 != 0;
         let (requests, flagged) = (self.misr() != 0, self.domain.sr != 0);
         for ((driver, high), on) in [(&mut self.wakes, requests), (&mut self.flags, flagged)] {
             if *high != on {

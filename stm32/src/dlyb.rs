@@ -168,7 +168,7 @@ impl Regs {
     fn tell(&self, cx: &mut BusCx) {
         let is_on = self.cr & DEN != 0;
         let delay = if is_on { self.unit() * u64::from(self.cfgr & SEL) } else { Time::ZERO };
-        let link = (self.link)(&mut cx.shared_mut::<Shared>().delay_blocks);
+        let link = (self.link)(&mut cx.shared_mut::<Shared>().u5.delay_blocks);
         (link.is_stopped, link.delay) = (self.cr & SEN != 0, delay);
     }
 
@@ -185,7 +185,7 @@ impl Regs {
             reg::CR => Ok(self.cr),
             reg::CFGR => {
                 let now = cx.time();
-                let input = (self.link)(&mut cx.shared_mut::<Shared>().delay_blocks).input;
+                let input = (self.link)(&mut cx.shared_mut::<Shared>().u5.delay_blocks).input;
                 Ok(self.cfgr | self.sampled(input, now))
             }
             _ => Err(self.names.no_model(offset)),

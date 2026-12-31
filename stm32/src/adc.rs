@@ -5,9 +5,12 @@ use microsim_core::{Finding, FindingKind};
 
 use crate::Voltages;
 
+#[cfg(feature = "stm32u5")]
 pub mod adc1;
+#[cfg(feature = "stm32u5")]
 pub mod adc4;
 pub mod f4;
+#[cfg(feature = "stm32u5")]
 pub(crate) mod u5;
 
 /// The parameter `symbol`, in volts.

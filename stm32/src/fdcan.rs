@@ -455,7 +455,7 @@ impl Regs {
 
     /// Change something at `cx.cycle`, after what the time until then did.
     fn noting<T>(&mut self, cx: &mut BusCx, change: impl FnOnce(&mut Self, &mut BusCx) -> T) -> T {
-        self.memory.follow(cx.shared::<Shared>().pram_losses);
+        self.memory.follow(cx.shared::<Shared>().u5.pram_losses);
         self.time_settle(cx.cycle);
         let result = change(self, cx);
         self.timeout_follow();

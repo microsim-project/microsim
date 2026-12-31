@@ -15,6 +15,9 @@ use microsim_core::{Finding, PeripheralFault};
 use crate::exti::{Seen, Source};
 use crate::{Context, Pin, Shared};
 
+/// The output of the comparator COMP1, after POLARITY and blanking.
+pub const COMP1: &str = "COMP_COMP1_OUT";
+
 /// The edges of a source to one level, from when it is first watched.
 #[derive(Clone, Debug)]
 pub struct Edges {
@@ -45,6 +48,7 @@ impl Edges {
     }
 
     /// Whether it watches `source` for falling edges, or for rising ones.
+    #[cfg(feature = "stm32u5")]
     pub fn watches(&self, source: Source, falling: bool) -> bool {
         self.net() == source.net() && (self.to == Level::Low) == falling
     }
@@ -59,6 +63,7 @@ impl Edges {
 
     /// Take the changes up to now, and say whether there was one, and how many
     /// were the edges.
+    #[cfg(feature = "stm32u5")]
     pub fn take(&mut self, cx: &mut BusCx) -> (bool, usize) {
         let (changed, edges) = self.take_times(cx);
         (changed, edges.len())
@@ -184,5 +189,5 @@ impl Triggers {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32u5"))]
 pub mod tests;

@@ -985,10 +985,10 @@ impl Regs {
         let sampled_at = tick + Self::ticks(clock, self.sampling(channel));
         let done_at = sampled_at + Self::ticks(clock, CONVERTING[self.res()]);
         self.job = Some(Job { group, channel, sampled_at, done_at, code: None });
-        if cx.shared::<Shared>().adc1_samplings.is_heard {
+        if cx.shared::<Shared>().u5.adc1_samplings.is_heard {
             let sampling = (clock.time(tick, cx), clock.time(sampled_at, cx));
             let is_divided = clock.divider > 1;
-            cx.shared_mut::<Shared>().adc1_samplings.push(sampling, is_divided);
+            cx.shared_mut::<Shared>().u5.adc1_samplings.push(sampling, is_divided);
         }
         Ok(())
     }
@@ -996,9 +996,9 @@ impl Regs {
     /// End the conversion under way, if there is one. Whether there was.
     fn abort(&mut self, cx: &mut BusCx) -> bool {
         let Some(job) = self.job.take() else { return false };
-        if job.code.is_none() && cx.shared::<Shared>().adc1_samplings.is_heard {
+        if job.code.is_none() && cx.shared::<Shared>().u5.adc1_samplings.is_heard {
             let now = cx.time();
-            cx.shared_mut::<Shared>().adc1_samplings.cut(now);
+            cx.shared_mut::<Shared>().u5.adc1_samplings.cut(now);
         }
         true
     }
@@ -1909,7 +1909,7 @@ impl Registers for Regs {
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared_mut::<Shared>();
         shared.gates.hold_set(self.gate, Hold::Idle);
-        shared.counted.user_remove(self.gate);
+        shared.u5.counted.user_remove(self.gate);
         let requested = self.requested;
         for triggers in self.triggers.as_flattened_mut() {
             triggers.select(None, cx)?;

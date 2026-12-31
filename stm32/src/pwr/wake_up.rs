@@ -66,6 +66,7 @@ impl WakeUpPins {
 
     /// Have the pin of `bit` be carried by `carrier`. Its last one is not
     /// waited for any more.
+    #[cfg(feature = "stm32u5")]
     pub fn carrier_set(&mut self, bit: u32, carrier: Option<Pin>, first: u64, cx: &mut BusCx) {
         for pin in self.0.iter_mut().filter(|pin| pin.bit == bit) {
             if let Some(old) = pin.pin {

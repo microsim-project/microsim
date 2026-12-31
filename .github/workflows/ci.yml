@@ -47,9 +47,10 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.3
-      # In tests, benches and examples too. Only the microsim façade has
-      # features: turning them all on lints every architecture through it.
+      # In tests, benches and examples too, with every feature.
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -Dwarnings
+      # Without the series that have a feature.
+      - run: cargo clippy -p microsim-stm32 --all-targets --locked -- -Dwarnings
 
   docs:
     name: docs

@@ -92,9 +92,6 @@ use crate::{Context, Description, Shared, ramcfg};
 pub const STOP_2: u32 = 0b010;
 pub(super) const STOP_3: u32 = 0b011;
 
-/// The size of a page of SRAM1 (section 10.10.2).
-pub const SRAM1_PAGE: u32 = 0x1_0000;
-
 /// The voltage range after a reset, and after Stop 2 and Stop 3.
 const RANGE_4: usize = 4;
 
@@ -232,7 +229,7 @@ impl Pwr {
                  clock there",
             );
         }
-        cx.shared_mut::<Shared>().booster.on_at = None;
+        cx.shared_mut::<Shared>().u5.booster.on_at = None;
         self.stopf = true;
         if mode == STOP_3 {
             cx.drive(self.pins_off, Drive::High);
@@ -250,10 +247,10 @@ impl Pwr {
             }
         }
         if self.cr2 & PRAMPDS != 0 {
-            cx.shared_mut::<Shared>().pram_losses += 1;
+            cx.shared_mut::<Shared>().u5.pram_losses += 1;
         }
         if self.cr2 & PKARAMPDS != 0 {
-            cx.shared_mut::<Shared>().pka_ram_losses += 1;
+            cx.shared_mut::<Shared>().u5.pka_ram_losses += 1;
         }
         cx.gate(Pwr::stopped(cx), false);
         self.bus_clocks.iter_mut().for_each(|clock| clock.switch(false, cx));
@@ -278,7 +275,7 @@ impl Pwr {
             ramcfg::check(cx);
         }
         let shared = cx.shared::<Shared>();
-        let msis_hz = (!shared.wakes_on_hsi16).then_some(shared.booster.sysclk_hz);
+        let msis_hz = (!shared.u5.wakes_on_hsi16).then_some(shared.u5.booster.sysclk_hz);
         // The flash's bit is for Stop 0 and Stop 1 only (section 10.10.2).
         let bits = if mode < STOP_2 { FLASHFWU | SRAM4FWU } else { SRAM4FWU };
         let fwu = self.cr2 & bits == bits;
@@ -331,7 +328,7 @@ impl Pwr {
         if !self.is_stopped {
             return;
         }
-        let ready_at = cx.shared::<Shared>().sysclk_in_stop;
+        let ready_at = cx.shared::<Shared>().u5.sysclk_in_stop;
         for index in 0..self.bus_clocks.len() {
             let clock = &mut self.bus_clocks[index];
             let gates = &cx.shared::<Shared>().gates;

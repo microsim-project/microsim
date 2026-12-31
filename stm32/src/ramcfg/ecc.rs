@@ -34,7 +34,7 @@ use microsim_core::peripheral::{
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use super::access::{BACKUP, SRAM2};
-use crate::pwr::u5::standby::SRAM2_PAGE_1;
+use crate::memory_map::SRAM2_PAGE_1;
 use crate::{Context, Description, Shared};
 
 /// The signals to the peripheral of a memory with ECC, whose region from
@@ -95,7 +95,13 @@ pub fn power_off(base: u32, cx: &mut BusCx) {
 }
 
 fn clear(number: u32, base: u32, cx: &mut BusCx) {
-    if cx.shared::<Shared>().srams.behind.iter().any(|&(first, last)| first <= base && base < last)
+    if cx
+        .shared::<Shared>()
+        .u5
+        .srams
+        .behind
+        .iter()
+        .any(|&(first, last)| first <= base && base < last)
     {
         cx.peripheral_signal(base, Signal { number, data: [base, 0] });
     } else {
@@ -154,7 +160,7 @@ impl Sram {
             check,
             is_open: true,
         };
-        cx.shared.srams.behind.push((base, base + size));
+        cx.shared.u5.srams.behind.push((base, base + size));
         let id = cx.builder.unmapped(name, sram);
         for (region, ..) in regions {
             cx.builder.programs(id, region);
@@ -164,7 +170,7 @@ impl Sram {
     /// Have the core reach the memory itself while that makes no difference.
     fn follow(&mut self, cx: &mut BusCx) {
         let shared = cx.shared::<Shared>();
-        let is_open = !shared.srams.ecc[self.memory].on && (self.check)(shared, false).is_none();
+        let is_open = !shared.u5.srams.ecc[self.memory].on && (self.check)(shared, false).is_none();
         if std::mem::replace(&mut self.is_open, is_open) != is_open {
             let request = if is_open { MemoryRequest::Open } else { MemoryRequest::Close };
             self.regions.iter().for_each(|&(base, _)| cx.memory(request(base)));
@@ -183,7 +189,7 @@ impl Sram {
     }
 
     fn is_on(&self, cx: &BusCx) -> bool {
-        cx.shared::<Shared>().srams.ecc[self.memory].on
+        cx.shared::<Shared>().u5.srams.ecc[self.memory].on
     }
 
     /// What the ECC makes of the word `index`, and whether two of its bits are
@@ -208,7 +214,7 @@ impl Sram {
         }
         if wrong > 0 {
             let addr = self.base + 4 * index as u32;
-            cx.shared_mut::<Shared>().srams.ecc[self.memory].error(wrong == 2, addr);
+            cx.shared_mut::<Shared>().u5.srams.ecc[self.memory].error(wrong == 2, addr);
         }
         Ok((if wrong == 1 { coded } else { data }, wrong == 2))
     }

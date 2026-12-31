@@ -6,16 +6,22 @@
 //! They are in `c031`, `g071`, `u535` and `u545`, by the chip they run on.
 //! Rebuild the programs with `tests/hal/build.sh`.
 
-use microsim_arm::{Cpu, v8m};
+use microsim_arm::Cpu;
+#[cfg(feature = "stm32u5")]
+use microsim_arm::v8m;
 use microsim_core::chip::{Core, Standalone};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Stop, TaskCx, Time};
 use microsim_core::{ComponentId, FindingKind};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, elf_parse};
-use microsim_parts::memory::{eeprom_24xx, sd_card, w25q16jv};
+#[cfg(feature = "stm32u5")]
+use microsim_parts::memory::sd_card;
+use microsim_parts::memory::{eeprom_24xx, w25q16jv};
 use microsim_proto::spi;
-use microsim_stm32::{Config, Description, Param, stm32c031, stm32g071, stm32u535, stm32u545};
+use microsim_stm32::{Config, Description, Param, stm32c031, stm32g071};
+#[cfg(feature = "stm32u5")]
+use microsim_stm32::{stm32u535, stm32u545};
 
 /// A chip that the programs are built for.
 struct Chip<C: Core> {
@@ -32,8 +38,10 @@ const C031: Chip<Cpu> =
 const G071: Chip<Cpu> =
     Chip { name: "stm32g071", new: || chip(stm32g071::device()), mhz: 64.0, captured: "PA4" };
 /// The U545's programs run on it too, as they use nothing that it lacks.
+#[cfg(feature = "stm32u5")]
 const U535: Chip<v8m::Cpu> =
     Chip { name: "stm32u545", new: || chip(stm32u535::device()), mhz: 160.0, captured: "PA6" };
+#[cfg(feature = "stm32u5")]
 const U545: Chip<v8m::Cpu> =
     Chip { name: "stm32u545", new: || chip(stm32u545::device()), mhz: 160.0, captured: "PA6" };
 
@@ -88,6 +96,7 @@ tests_on!(
     the_rtc_wakes_rings_alarm_b_and_a_tamper_erases_the_backup_registers,
 );
 
+#[cfg(feature = "stm32u5")]
 tests_on!(
     u535,
     U535,
@@ -100,6 +109,7 @@ tests_on!(
     stop_mode_ends_by_a_pin_and_the_rtc,
 );
 
+#[cfg(feature = "stm32u5")]
 tests_on!(
     u545,
     U545,
@@ -211,6 +221,7 @@ impl<C: Core> Board<C> {
 
     /// Put an SD card, which starts with "Microsim", with pull-ups on CMD and
     /// DAT0 to DAT3.
+    #[cfg(feature = "stm32u5")]
     fn card_add(&mut self, clk: &str, cmd: &str, dat: [&str; 4]) -> sd_card::SdCard {
         let (clk, cmd, dat) = (self.pin(clk), self.pin(cmd), dat.map(|name| self.pin(name)));
         for net in [cmd].into_iter().chain(dat) {
@@ -335,6 +346,7 @@ fn the_spi_reads_a_flash_polled_by_interrupt_by_dma_and_as_a_receiver<C: Core>(c
 /// high-speed mode. HAL_SD_Init reads the second word of the SCR right after
 /// the first, when it is not in the FIFO yet (RM0456 rev 7 section 31.10.11,
 /// RXFIFOE). It ignores the value, so this allows that finding.
+#[cfg(feature = "stm32u5")]
 fn the_sdmmc_works_a_card_polled_by_dma_and_by_interrupt<C: Core>(chip: &Chip<C>) {
     let mut b = Board::new(chip, "sd");
     let card = b.card_add("PC12", "PD2", ["PC8", "PC9", "PC10", "PC11"]);

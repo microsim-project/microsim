@@ -137,7 +137,7 @@ const RANGE_4_HZ: u64 = 16_000_000;
 pub fn check(cx: &mut BusCx) {
     let shared = cx.shared::<Shared>();
     let needs_one = shared.clocks.range() == 4 && shared.clocks.hclk() > RANGE_4_HZ;
-    if needs_one && !shared.srams_wait {
+    if needs_one && !shared.u5.srams_wait {
         cx.report(Finding {
             kind: FindingKind::SpeedGrade,
             net: None,
@@ -228,7 +228,7 @@ pub struct Ramcfg {
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else { panic!("RAMCFG has one interrupt") };
     let ecc_at_reset = std::array::from_fn(|memory| ecc::is_on(memory, &cx.options));
-    for (ecc, on) in cx.shared.srams.ecc.iter_mut().zip(ecc_at_reset) {
+    for (ecc, on) in cx.shared.u5.srams.ecc.iter_mut().zip(ecc_at_reset) {
         ecc.on = on;
     }
     let nmi = cx.signal("RAMCFG_ECC_NMI");
@@ -289,7 +289,7 @@ impl Ramcfg {
         if value & !(WSC | SRAMER | ecc) != 0 {
             return refused("setting a reserved bit of RAMCFG_MxCR");
         }
-        let was_on = cx.shared::<Shared>().srams.ecc[memory].on;
+        let was_on = cx.shared::<Shared>().u5.srams.ecc[memory].on;
         let on = value & ECCE != 0;
         if on && !was_on && memory == SRAM2 && !self.has_sram2_ecc() {
             return refused(
@@ -298,7 +298,7 @@ impl Ramcfg {
             );
         }
         if on != was_on && (on || self.memories[memory].ecc_lock.open()?) {
-            cx.shared_mut::<Shared>().srams.ecc[memory].on = on;
+            cx.shared_mut::<Shared>().u5.srams.ecc[memory].on = on;
         }
         self.memories[memory].cr = value & (WSC | ALE);
         self.latches_publish(memory, cx);
@@ -318,29 +318,29 @@ impl Ramcfg {
     /// Start the erase of `memory` that SRAMER asks for.
     fn erase(&mut self, memory: usize, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared::<Shared>();
-        if shared.srams.is_erasing(memory, cx.cycle) {
+        if shared.u5.srams.is_erasing(memory, cx.cycle) {
             return refused("an erase of an SRAM by SRAMER while a tamper has it erased");
         }
-        if shared.srams.blocked[memory] {
+        if shared.u5.srams.blocked[memory] {
             return refused("an erase of an SRAM by SRAMER while TAMP blocks it");
         }
         if memory == SRAM2 && self.protected != 0 {
             return refused("an erase of SRAM2 by SRAMER with pages under write protection");
         }
-        if memory == BACKUP && !(shared.backup_sram_clocked && shared.dbp && !shared.rtc.held) {
+        if memory == BACKUP && !(shared.u5.backup_sram_clocked && shared.dbp && !shared.rtc.held) {
             return refused(
                 "an erase of the backup SRAM by SRAMER without its clock, with PWR_DBPR's DBP \
                  clear or while BDRST holds it in reset",
             );
         }
         self.guards.banks.erase(memory, cx);
-        self.memories[memory].erases_until = cx.shared::<Shared>().srams.erasing[memory];
+        self.memories[memory].erases_until = cx.shared::<Shared>().u5.srams.erasing[memory];
         Ok(())
     }
 
     fn waits_publish(&self, cx: &mut BusCx) {
         let waits = self.memories[..2].iter().all(|memory| memory.cr & WSC != 0);
-        cx.shared_mut::<Shared>().srams_wait = waits;
+        cx.shared_mut::<Shared>().u5.srams_wait = waits;
         check(cx);
     }
 
@@ -349,13 +349,13 @@ impl Ramcfg {
     fn latches_publish(&self, memory: usize, cx: &mut BusCx) {
         let Registers { cr, ier, .. } = self.memories[memory];
         let latches = [SEIE, DEIE | ECCNMI].map(|bits| cr & ALE != 0 && ier & bits != 0);
-        cx.shared_mut::<Shared>().srams.ecc[memory].latches = latches;
+        cx.shared_mut::<Shared>().u5.srams.ecc[memory].latches = latches;
     }
 
     /// Request the interrupt and the NMI, and break the timers, as the flags of
     /// the ECC have it.
     fn errors_publish(&mut self, cx: &mut BusCx) {
-        let srams = &cx.shared::<Shared>().srams;
+        let srams = &cx.shared::<Shared>().u5.srams;
         let (mut nmi, mut breaks) = (false, false);
         self.requests = false;
         for (ecc, Registers { ier, .. }) in srams.ecc.iter().zip(self.memories) {
@@ -381,7 +381,7 @@ impl Ramcfg {
     fn clear(&mut self, cx: &mut BusCx) {
         self.memories = Default::default();
         self.protected = 0;
-        for (ecc, on) in cx.shared_mut::<Shared>().srams.ecc.iter_mut().zip(self.ecc_at_reset) {
+        for (ecc, on) in cx.shared_mut::<Shared>().u5.srams.ecc.iter_mut().zip(self.ecc_at_reset) {
             *ecc = ecc::Ecc { on, ..Default::default() };
         }
         self.waits_publish(cx);
@@ -392,7 +392,7 @@ impl Ramcfg {
 impl MemoryMapped for Ramcfg {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let (memory, register) = self.find(addr, size, cx)?;
-        let srams = &cx.shared::<Shared>().srams;
+        let srams = &cx.shared::<Shared>().u5.srams;
         let ecc = srams.ecc[memory];
         let bit = |is_set: bool, bit: u32| if is_set { bit } else { 0 };
         let flags = bit(ecc.double, DED) | bit(ecc.single, SEDC);
@@ -438,7 +438,7 @@ impl MemoryMapped for Ramcfg {
                 return refused("setting a reserved bit of RAMCFG_MxICR");
             }
             ICR => {
-                let ecc = &mut cx.shared_mut::<Shared>().srams.ecc[memory];
+                let ecc = &mut cx.shared_mut::<Shared>().u5.srams.ecc[memory];
                 ecc.double &= value & DED == 0;
                 ecc.single &= value & SEDC == 0;
             }
@@ -459,7 +459,7 @@ impl Peripheral for Ramcfg {
     fn poll(&mut self, cx: &mut BusCx) {
         self.guards.publish(self.protected, cx);
         self.errors_publish(cx);
-        let erasing = cx.shared::<Shared>().srams.erasing;
+        let erasing = cx.shared::<Shared>().u5.srams.erasing;
         let next = erasing.into_iter().filter(|&end| end > cx.cycle).min();
         let Some(waker) = &self.waker else { return };
         let old = std::mem::replace(&mut self.wait, next);
@@ -484,7 +484,7 @@ impl Peripheral for Ramcfg {
 
     /// No document has an erase go on without HCLK.
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let mut erasing = cx.shared::<Shared>().srams.erasing.into_iter();
+        let mut erasing = cx.shared::<Shared>().u5.srams.erasing.into_iter();
         if mode.is_some() && erasing.any(|end| end > cx.cycle) {
             return refused("Stop, Standby or Shutdown mode while an SRAM is erased");
         }

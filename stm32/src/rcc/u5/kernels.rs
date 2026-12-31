@@ -48,6 +48,7 @@ use microsim_core::sim::Time;
 use super::{RESERVED, refused};
 use crate::gate::{self, Gate};
 use crate::oscillator::Oscillator;
+use crate::u5::State;
 use crate::{Context, Shared};
 
 /// The values of RCC_CCIPR1 to RCC_CCIPR3.
@@ -187,7 +188,7 @@ impl Counted {
 
 /// The oscillator `source`, if it is ready at `now` for a peripheral to count.
 pub fn counted(source: Source, now: Time, shared: &Shared) -> Option<&Oscillator> {
-    let clocks = &shared.counted;
+    let clocks = &shared.u5.counted;
     match source {
         Source::Hsi16 => ready(clocks.hsi16.as_ref(), now),
         Source::Msik => ready(clocks.msik.as_ref(), now),
@@ -220,7 +221,7 @@ pub enum AdcDac {
 impl AdcDac {
     /// The clock that ADCDACSEL selects, if it is.
     pub fn source(shared: &Shared) -> Source {
-        ADC_DAC.source(&shared.counted.ccipr).expect("RCC refuses a reserved selection")
+        ADC_DAC.source(&shared.u5.counted.ccipr).expect("RCC refuses a reserved selection")
     }
 
     /// That clock, or `None` if it does not run at `time`.
@@ -371,7 +372,7 @@ impl Kernels {
     /// Whether a peripheral that `ccipr` puts on `source` is clocked in RCC, or
     /// an LPTIM counts its edges.
     pub fn is_used(&self, source: Source, ccipr: &Ccipr, cx: &BusCx) -> bool {
-        let Shared { gates, counted, .. } = cx.shared::<Shared>();
+        let Shared { gates, u5: State { counted, .. }, .. } = cx.shared::<Shared>();
         let is_on = |(gate, selection): &(Gate, &Selection)| {
             gates.is_on(*gate) && selection.source(ccipr) == Some(source)
         };
@@ -380,7 +381,7 @@ impl Kernels {
 
     /// Check a change of the registers from `old` to `new`.
     pub fn check(&self, old: &Ccipr, new: &Ccipr, cx: &BusCx) -> Result<(), PeripheralFault> {
-        let Shared { gates, counted, .. } = cx.shared::<Shared>();
+        let Shared { gates, u5: State { counted, .. }, .. } = cx.shared::<Shared>();
         for (gate, selection) in &self.lptims {
             let is_enabled = counted.users.iter().any(|user| user.0 == *gate);
             if is_enabled && selection.source(new) != selection.source(old) {
