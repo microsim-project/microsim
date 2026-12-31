@@ -47,6 +47,16 @@ impl Ready {
         self.flags != 0
     }
 
+    /// Whether a clock is still to become ready whose enable is set.
+    pub fn is_waiting(&self) -> bool {
+        self.wait.is_some()
+    }
+
+    /// Leave the flag `flag` as it is when its clock is ready at `at`.
+    pub fn flag_skip(&mut self, flag: u32, at: Time) {
+        self.flagged[flag.trailing_zeros() as usize] = Some(at);
+    }
+
     /// Take the enables and the clears of a write of `value`.
     pub fn write(&mut self, value: u32, now: Time) {
         let enables = value >> 8 & FLAGS;

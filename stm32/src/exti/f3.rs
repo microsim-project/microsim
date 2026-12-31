@@ -666,6 +666,19 @@ impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
         Regs::interrupts(self, cycle)
     }
+
+    /// Of the series with this EXTI only the CH32V003 has a model of a mode
+    /// that stops the clocks. Its manual does not say what a pending line does.
+    /// Table 20 has the STM32F3 ignore the entry into Stop mode then.
+    // TODO: measure on hardware what the CH32V003 does.
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_some() && self.pr != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "Standby mode with a line of EXTI pending",
+            });
+        }
+        Ok(false)
+    }
 }
 
 #[cfg(all(test, feature = "stm32f3"))]

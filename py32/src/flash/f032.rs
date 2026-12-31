@@ -403,6 +403,7 @@ impl Regs {
             // flash".
             boot_is_locked: user & BOOT_LOCK != 0 || level == 2,
             read_protected: level != 0,
+            standby_resets: false,
         }
     }
 

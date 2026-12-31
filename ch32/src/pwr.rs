@@ -21,7 +21,25 @@
 // TODO: measure on hardware the shape of the output, and when the counter
 // starts.
 //!
-//! PDDS selects what deep sleep does, and is kept. The core refuses that.
+//! # Standby mode
+//!
+//! Deep sleep with PDDS set is Standby mode, which stops HCLK, and with it the
+//! core, SysTick and the peripherals of [`stops`], which hold where they were.
+//! The SRAM, the registers and the pins stay as they are (section 2.3.3). The
+//! LSI runs on, and so do the IWDG and the automatic wake-up on it. RCC makes
+//! the HSI the system clock: see [`crate::rcc`].
+//!
+//! An event or an interrupt from EXTI wakes the chip, that of PWR's two outputs
+//! included. The core runs tWUSTDBY later, a parameter of the chip. The
+//! datasheet's 200 us are "LDO stabilization time + HSI RC clock wake up + code
+//! load time (take 128K as example)" (V1.8 table 3-13). The CH32V003 has 16 KB
+//! of flash, so that it may be faster.
+// TODO: measure on hardware the time to wake, and whether it depends on HPRE.
+//!
+//! With the option STANDYRST at 0 the chip is reset instead of going into
+//! Standby mode, which sets RCC_RSTSCKR's LPWRRSTF. That is table 16-4's
+//! reading. Section 3.2.2 has it the other way round, but then the chip as
+//! shipped would reset, and ch32fun's examples go into Standby mode on it.
 //!
 //! # Not modelled
 //!
@@ -32,14 +50,19 @@
 //! - AWUEN without the LSI, which section 2.3.4 has as its clock, and a change
 //!   of AWUPSC or AWUWR while it is set
 //! - a wake-up every cycle of HCLK or more often
+//! - deep sleep with PDDS clear: section 2.4.1 has it be Sleep mode, but the
+//!   QingKe V2 manual V1.3 section 5.1 lets SysTick stop in deep sleep only
+//! - what the peripherals refuse as the chip goes into Standby mode, such as a
+//!   conversion of the ADC
 //! - reserved bits, accesses other than words, and those with the clock off in
 //!   RCC_APB1PCENR
 
 use std::iter::once;
 
 use microsim_core::PeripheralFault;
+use microsim_core::chip::DomainId;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId, Rails};
 use microsim_core::sim::{Time, first};
 use microsim_core::units::Voltage;
@@ -84,6 +107,18 @@ pub const REGISTERS: &[ModelledRegister] = &[
 const PRESCALERS: [u64; 16] =
     [1, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 10_240, 61_440];
 
+/// Whether a peripheral of `kind` runs on HCLK alone, so that Standby mode
+/// freezes it.
+///
+/// The others stay on the chip's clock, which goes on in Standby mode as a
+/// measure of time. The IWDG and PWR count the LSI, EXTI and the ports see the
+/// pins, and RCC and PWR stop and start the clocks. The ADC refuses Standby
+/// mode while it works, and AFIO, FLASH and the debug module do nothing by
+/// themselves.
+pub fn stops(kind: &str) -> bool {
+    matches!(kind, "tim1" | "tim2" | "usart" | "spi" | "i2c" | "dma" | "wwdg")
+}
+
 /// Add PWR.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let level = |pls: usize| {
@@ -117,6 +152,8 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         above: None,
         wakes: false,
         timer: None,
+        wake_up: cx.time("tWUSTDBY"),
+        starts: None,
         pvd,
         awu,
     };
@@ -128,15 +165,17 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 async fn behaviour(cx: Cx<Regs>) {
     loop {
         let followed = cx.access(|regs, bus| {
+            let starts = regs.clocks_start(bus);
             let supply = regs.pvd_follow(bus)?;
-            Ok((supply, regs.awu_follow(bus)?))
+            Ok((starts, supply, regs.awu_follow(bus)?))
         });
-        let (supply, wake) = match followed {
+        let (starts, supply, wake) = match followed {
             Ok(followed) => followed,
             Err(fault) => return cx.fault(fault),
         };
         let waits = once(cx.written()).chain(supply.map(|net| cx.changed(net)));
         let wake = wake.map(|cycle| [cx.until(cycle), cx.clock_changed()]);
+        let waits = waits.chain(starts.map(|cycle| cx.until(cycle)));
         first(waits.chain(wake.into_iter().flatten())).await;
     }
 }
@@ -197,6 +236,11 @@ pub struct Regs {
     /// AWUEN.
     wakes: bool,
     timer: Option<Timer>,
+    /// tWUSTDBY.
+    wake_up: Time,
+    /// The cycle at which HCLK starts again, while the chip wakes from Standby
+    /// mode.
+    starts: Option<u64>,
     pvd: Output,
     awu: Output,
 }
@@ -212,6 +256,46 @@ fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
 }
 
 impl Regs {
+    /// Go into Standby mode.
+    fn standby_enter(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.ctlr & PDDS == 0 {
+            return undefined("deep sleep (PFIC_SCTLR SLEEPDEEP) with PWR_CTLR's PDDS clear");
+        }
+        if cx.shared::<Shared>().loaded.standby_resets {
+            cx.hold_in_reset(Reset::LowPower);
+            return Ok(());
+        }
+        cx.gate(Regs::stopped(cx), false);
+        Ok(())
+    }
+
+    /// Wake from Standby mode, on the HSI, which RCC selected on the way in.
+    fn standby_leave(&mut self, cx: &mut BusCx) {
+        let hz = u128::from(cx.shared::<Shared>().clocks.rate().hz);
+        let ps = u128::from(self.wake_up.as_ps());
+        let cycles = ((ps * hz).div_ceil(1_000_000_000_000) as u64).max(1);
+        cx.core_halt(cycles);
+        // A domain runs from the edge after the one that opens it.
+        self.starts = Some(cx.cycle + cycles - 1);
+    }
+
+    /// Start HCLK again once the chip has woken. The cycle of that, if it is
+    /// still to come.
+    fn clocks_start(&mut self, cx: &mut BusCx) -> Option<u64> {
+        let cycle = self.starts?;
+        if cx.cycle < cycle {
+            return Some(cycle);
+        }
+        self.starts = None;
+        cx.gate(Regs::stopped(cx), true);
+        None
+    }
+
+    /// The domain of what Standby mode stops.
+    fn stopped(cx: &BusCx) -> DomainId {
+        cx.shared::<Shared>().stopped.expect("the family says what stops")
+    }
+
     /// Compare VDD with the threshold, and drive the detector's output. Returns
     /// the net to watch.
     fn pvd_follow(&mut self, cx: &mut BusCx) -> Result<Option<NetId>, PeripheralFault> {
@@ -360,6 +444,14 @@ impl MemoryMapped for Regs {
 }
 
 impl Registers for Regs {
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        match mode {
+            Some(_) => self.standby_enter(cx)?,
+            None => self.standby_leave(cx),
+        }
+        Ok(true)
+    }
+
     /// RCC_APB1PRSTR's PWRRST.
     fn reset_alone(&mut self, initial: &Self, _: &mut BusCx) -> Result<(), PeripheralFault> {
         self.clone_from(initial);
@@ -367,5 +459,7 @@ impl Registers for Regs {
     }
 }
 
+#[cfg(test)]
+mod standby_tests;
 #[cfg(test)]
 mod tests;

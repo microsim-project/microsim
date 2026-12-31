@@ -23,8 +23,16 @@
 //! RCC_INTR has the interrupts for clocks that have become ready: see
 //! [`ready`].
 //!
+//! Standby mode stops the HSI, the HSE and the PLL. The chip wakes on the HSI,
+//! with HPRE as it was, and firmware starts the others anew (section 3.4.1).
+// TODO: measure on hardware that HPRE stays, and whether HSIRDYF is set as the
+// chip wakes with HSIRDYIE set. It is not here.
+//!
+//! SRAMEN clear stops the SRAM's clock in Sleep mode. Only the DMA would
+//! notice, and so the two together are a fault.
+//!
 //! Not modelled, and a fault: the clock output MCO, the HSE's bypass, trimming
-//! the HSI, stopping the SRAM's clock in Sleep mode, an HCLK that is not a
+//! the HSI, an HCLK that is not a
 //! whole number of hertz, turning off a clock that SYSCLK or the PLL runs from,
 //! switching an oscillator on again before its ready flag drops, accesses other
 //! than words, and reserved bits.
@@ -194,6 +202,7 @@ fn flags(cause: Reset) -> u32 {
         Reset::Software => SFTRSTF,
         Reset::Watchdog => IWDGRSTF,
         Reset::WindowWatchdog => WWDGRSTF,
+        Reset::LowPower => LPWRRSTF,
         // Nothing on the chip asks for another.
         _ => 0,
     }
@@ -521,6 +530,44 @@ impl Rcc {
         Ok(())
     }
 
+    /// Go into Standby mode, which stops the oscillators and the PLL. The HSI
+    /// is the system clock from here on, so that HCLK is right as the chip
+    /// wakes.
+    fn stop(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.ready.is_waiting() {
+            return refused(
+                "Standby mode before a clock is ready whose interrupt RCC_INTR enables",
+            );
+        }
+        let hclk = self.hclk(HSI, self.cfgr0)?;
+        let shared = cx.shared_mut::<Shared>();
+        let changed = hclk != shared.clocks.rate();
+        shared.clocks.hclk_set(hclk)?;
+        shared.clocks.hsi_ready_at = None;
+        shared.hse = None;
+        if changed {
+            cx.frequency_set(cx.cycle, hclk);
+        }
+        let now = cx.clock.time_of_edge(cx.cycle);
+        if let Some(hse) = &mut self.hse {
+            hse.request(Requester::Rcc, false, now);
+        }
+        // Section 3.4.1 has hardware set HSION as the chip wakes, and clear
+        // HSEON and PLLON as it goes into Standby mode.
+        self.ctlr = self.ctlr & CSSON | HSION;
+        self.sw = HSI;
+        (self.hsi_ready_at, self.pll_since) = (None, None);
+        Ok(())
+    }
+
+    /// Wake from Standby mode. The HSI is ready before the core runs.
+    fn wake(&mut self, cx: &mut BusCx) {
+        let ready = cx.clock.time_of_edge(cx.cycle) + self.hsi.start_up;
+        self.hsi_ready_at = Some(ready);
+        cx.shared_mut::<Shared>().clocks.hsi_ready_at = self.hsi_ready_at;
+        self.ready.flag_skip(HSIRDYF, ready);
+    }
+
     /// Take a new value of the enable register at `offset`.
     fn enable_write(
         &mut self,
@@ -532,11 +579,13 @@ impl Rcc {
             return Err(self.names.no_model(offset));
         };
         let value = if offset == APB2PCENR { value & !IOPBEN } else { value };
-        let fixed = if offset == AHBPCENR { SRAMEN } else { 0 };
-        if value & fixed != fixed {
-            return refused("stopping the SRAM's clock in Sleep mode (RCC_AHBPCENR SRAMEN)");
+        let other = if offset == AHBPCENR { SRAMEN } else { 0 };
+        if value & other != other && value & !other != 0 {
+            return refused(
+                "the DMA with the SRAM's clock stopped in Sleep mode (RCC_AHBPCENR SRAMEN)",
+            );
         }
-        if value & !enable.gates.iter().fold(fixed, |bits, (bit, _)| bits | bit) != 0 {
+        if value & !enable.gates.iter().fold(other, |bits, (bit, _)| bits | bit) != 0 {
             return refused("setting a reserved bit in an RCC clock enable register");
         }
         let gates = enable.gates.iter().map(|&(bit, gate)| (gate, value & bit != 0));
@@ -579,6 +628,15 @@ impl MemoryMapped for Rcc {
 impl Peripheral for Rcc {
     fn poll(&mut self, cx: &mut BusCx) {
         self.flags_update(cx);
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.flags_update(cx);
+        match mode {
+            Some(_) => self.stop(cx)?,
+            None => self.wake(cx),
+        }
+        Ok(())
     }
 
     fn interrupts(&self, _: u64) -> u64 {

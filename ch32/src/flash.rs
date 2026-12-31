@@ -178,6 +178,7 @@ const READ_PROTECTED: u32 = 2 * 1024;
 /// The bits of USER that "must be 1".
 const USER_RESERVED: u8 = 0b1100_0010;
 const IWDGSW: u8 = 1 << 0;
+const STANDYRST: u8 = 1 << 2;
 const ERASED: u16 = 0xFFFF;
 
 /// How long BUFRST and BUFLOAD take, in HCLK cycles. ch32fun's flashtest has it
@@ -686,6 +687,7 @@ impl Regs {
             nrst_mode: nrst_mode(u32::from(user >> 3 & 0b11)),
             hardware_watchdog: user & IWDGSW == 0,
             read_protected: self.is_read_protected(),
+            standby_resets: user & STANDYRST == 0,
             ..others
         }
     }
@@ -971,7 +973,7 @@ impl Registers for Regs {
 
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
         if mode.is_some() && self.busy.is_some() {
-            return refused("a low-power mode while FLASH_STATR's BSY is set");
+            return refused("Standby mode while FLASH_STATR's BSY is set, for which it waits");
         }
         Ok(false)
     }

@@ -89,7 +89,7 @@ impl Describe for Config {
         self.0.with_core(
             sim,
             wiring,
-            qingke::Config { reset_vector: 0, vectors: 39, deep_sleep: false },
+            qingke::Config { reset_vector: 0, vectors: 39, deep_sleep: true },
         )
     }
 

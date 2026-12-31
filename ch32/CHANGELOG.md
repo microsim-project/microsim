@@ -12,3 +12,5 @@ What changes for users of `microsim-ch32`.
 - The option bytes are set with `Config::option`, or by firmware for the next
   reset. The write protection and the read protection keep the flash from
   changes.
+- Standby mode stops HCLK until EXTI wakes the chip, for which it takes the
+  parameter `tWUSTDBY`. With the option `STANDYRST` at 0 it resets the chip.

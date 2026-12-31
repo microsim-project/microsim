@@ -1393,6 +1393,9 @@ pub enum Reset {
     /// plain software reset and shallower than a brownout's, as an
     /// MSP430FR2xx does when firmware sets PMMSWPOR.
     SoftwarePowerOn,
+    /// Firmware had the chip go into a low-power mode, and its option bytes
+    /// have that reset it instead, such as a CH32V003's STANDYRST.
+    LowPower,
     /// The chip went into a low-power mode that switches its core's supply
     /// off, and leaves it as it leaves a reset, such as an STM32's Standby.
     ///

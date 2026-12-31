@@ -1289,6 +1289,7 @@ impl Regs {
             boot: self.boots_from(),
             boot_is_locked: false,
             read_protected: self.is_read_protected(self.loaded),
+            standby_resets: false,
         }
     }
 

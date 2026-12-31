@@ -490,6 +490,8 @@ pub struct LoadedOptions {
     pub boot_is_locked: bool,
     /// The flash is under read protection.
     pub read_protected: bool,
+    /// The chip is reset instead of going into Standby mode, on a CH32V003.
+    pub standby_resets: bool,
 }
 
 /// A memory that address 0 can show.
@@ -513,6 +515,7 @@ impl LoadedOptions {
         boot: BootMemory::Flash,
         boot_is_locked: false,
         read_protected: false,
+        standby_resets: false,
     };
 }
 

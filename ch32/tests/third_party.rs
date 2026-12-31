@@ -500,13 +500,13 @@ fn ch32funs_timer_example_samples_a_pin_at_a_fixed_rate() {
 const DATA0: u32 = 0xE000_00F4;
 const DATA1: u32 = 0xE000_00F8;
 
-/// A debugger takes the text and clears DATA0, as ch32fun's minichlink does.
-#[test]
-fn ch32fun_prints_to_a_debugger_through_the_debug_module() {
-    let mut mcu = chip("ch32fun-systick-debugprintf");
+/// Run until `end`, taking the text and clearing DATA0 as ch32fun's minichlink
+/// does, and return it.
+#[track_caller]
+fn debugger_run(mcu: &mut Standalone, end: Time) -> String {
     let mut text = Vec::new();
-    for step in 1..=7_000 {
-        assert_eq!(mcu.run_until(Time::from_us(100 * step)), Ok(Stop::Deadline));
+    while mcu.now() < end {
+        assert_eq!(mcu.run_until(mcu.now() + Time::from_us(100)), Ok(Stop::Deadline));
         let [data0, data1] = [DATA0, DATA1].map(|data| mcu.read(data, Size::Word).unwrap());
         if data0 & 0x80 != 0 {
             let bytes = u64::from(data1) << 24 | u64::from(data0 >> 8);
@@ -515,7 +515,14 @@ fn ch32fun_prints_to_a_debugger_through_the_debug_module() {
             mcu.write(DATA0, Size::Word, 0).unwrap();
         }
     }
-    let text = String::from_utf8(text).unwrap();
+    String::from_utf8(text).unwrap()
+}
+
+/// A debugger takes the text that the program prints.
+#[test]
+fn ch32fun_prints_to_a_debugger_through_the_debug_module() {
+    let mut mcu = chip("ch32fun-systick-debugprintf");
+    let text = debugger_run(&mut mcu, Time::from_ms(700));
     let start = "\n\nsystick_irq example\ninitializing systick...done.\nBeginning Loop...\n";
     let rest = text.strip_prefix(start).unwrap_or_else(|| panic!("{text:?}"));
     assert!(rest.starts_with("\nMilliseconds taken:\t500\n"), "{rest:?}");
@@ -553,5 +560,22 @@ fn ch32funs_flash_example_programs_a_page() {
     assert!(text.ends_with("\n\nTest results: PASS\n"), "{text}");
     for n in 0..16 {
         assert_eq!(mcu.read(0x0800_3700 + 4 * n, Size::Word), Ok(0xABCD_1234 + n));
+    }
+}
+
+/// The program goes into Standby mode after 5 s, and the automatic wake-up
+/// wakes it every 2.048 s: 64 counts of the LSI over 4096.
+#[test]
+fn ch32funs_standby_example_wakes_by_itself() {
+    let mut mcu = chip("ch32fun-standby-autowake");
+    assert_eq!(mcu.run_until(Time::from_ms(4_990)), Ok(Stop::Deadline));
+    let text = debugger_run(&mut mcu, Time::from_ms(5_100));
+    assert_eq!(text, "\r\n\r\nlow power example\r\n\r\nentering sleep loop\r\n");
+    assert!(mcu.cpu.sleeping());
+    for wakes in 0..3 {
+        let end = Time::from_ms(5_100 + 2_048 * (wakes + 1));
+        let text = debugger_run(&mut mcu, end);
+        assert_eq!(text, format!("\r\nawake, {wakes}\r\n"));
+        assert!(mcu.cpu.sleeping());
     }
 }

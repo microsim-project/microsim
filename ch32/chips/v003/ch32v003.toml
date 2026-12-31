@@ -607,6 +607,13 @@ typical = "4.2 V"
 conditions = "normal temperature"
 checked = true
 
+# DS table 3-13: the wake-up from Standby mode, "LDO stabilization time + HSI RC
+# clock wake up + code load time (take 128K as example)".
+[parameter.tWUSTDBY]
+type = "time"
+typical = "200 us"
+checked = true
+
 # DS table 3-5: the internal reference voltage, the ADC's channel 8.
 [parameter.VREFINT]
 type = "voltage"

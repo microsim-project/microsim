@@ -27,7 +27,7 @@ pub const FAMILY: Family = Family {
     // Reference manual V1.9 table 16-4.
     watchdog_option: "IWDGSW",
     // Whatever START_MODE is, the chip starts in the user's flash: see
-    // `crate::ch32v003`. STANDYRST is for Standby mode, which has no model.
+    // `crate::ch32v003`.
     modelled_options: &["DATA0", "DATA1", "RDP", "WRPR0", "WRPR1", "START_MODE", "STANDYRST"],
     // Datasheet V1.8 table 3-11.
     hsi: Symbols { hz: 24_000_000, frequency: "fHSI", start_up: "tSU(HSI)" },
@@ -48,8 +48,7 @@ pub const FAMILY: Family = Family {
     reset: Traits { load_cycles: 0, shows_power_on: false, has_brown_out: false },
     remaps: &[],
     strengths: &[],
-    // Standby mode has no model.
-    stops: None,
+    stops: Some(pwr::stops),
     freezes: |_| false,
     lsco_over_port: false,
     rtc_domain_output: None,

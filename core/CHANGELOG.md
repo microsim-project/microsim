@@ -26,6 +26,8 @@ What changes for users of `microsim-core`.
 - `chip::layout::Memory::is_closed` says whether a peripheral has closed the
   memory at an address.
 - `chip::layout::Memory::load` takes firmware at the addresses of an alias too.
+- `Reset` has the new variant `LowPower`, for a chip that an option has reset
+  instead of going into a low-power mode.
 - `FindingKind` has the new variant `ClockStep`, for a clock that changes its
   frequency by more at once than the core allows.
 - `Nets::change_take` returns a net that changed several times only once.

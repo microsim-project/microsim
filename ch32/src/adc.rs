@@ -1294,6 +1294,18 @@ impl Registers for Regs {
         if requested { 1 << self.irq } else { 0 }
     }
 
+    /// Standby mode stops the ADC's clock (reference manual V1.9 section
+    /// 2.3.3), and no document says what becomes of a conversion.
+    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_some() && self.due().is_some() {
+            return undefined("Standby mode while the ADC converts or calibrates");
+        }
+        if mode.is_some() && self.triggers().iter().any(|on| matches!(on, Some(Start::Pin(_)))) {
+            return refused("Standby mode with the ADC on, which a pin triggers");
+        }
+        Ok(false)
+    }
+
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.stop();
         self.requesting = false;

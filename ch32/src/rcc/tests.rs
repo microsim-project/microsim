@@ -166,6 +166,19 @@ fn the_hse_needs_a_crystal_of_4_to_25_mhz() {
     refused(&mut mcu, CTLR, CTLR_RESET | HSEON, "without an HSE crystal");
 }
 
+/// RM section 3.4.6: SRAMEN acts in Sleep mode, where only the DMA would
+/// notice.
+#[test]
+fn sramen_can_be_clear_while_the_dma_is_off() {
+    let mut mcu = chip();
+    set(&mut mcu, AHBPCENR, 0);
+    assert_eq!(read(&mut mcu, AHBPCENR), 0);
+    refused(&mut mcu, AHBPCENR, 1, "SRAMEN");
+    set(&mut mcu, AHBPCENR, 0b101);
+    refused(&mut mcu, AHBPCENR, 1, "SRAMEN");
+    assert_eq!(read(&mut mcu, AHBPCENR), 0b101);
+}
+
 /// RM section 3.4.1: HSIRDY takes 6 cycles of the HSI to clear after HSION is
 /// cleared, which are 250 ns. DS table 3-11: the HSI starts in 10 µs.
 #[test]
@@ -219,7 +232,7 @@ fn what_has_no_model_in_rcc_is_refused_by_name() {
         (CFGR0, 0x20 | 1 << 8, "reserved bit in RCC_CFGR0"),
         (CFGR0, 0x20 | 0b100 << 24, "MCO"),
         (INTR, 1 << 9, "reserved bit in RCC_INTR"),
-        (AHBPCENR, 0, "SRAMEN"),
+        (AHBPCENR, 1, "SRAMEN"),
         (RCC_APB2PCENR, 1 << 1, "reserved bit"),
         (APB1PCENR, 1 << 1, "reserved bit"),
         (RSTSCKR, 1 << 2, "reserved bit in RCC_RSTSCKR"),
