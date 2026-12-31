@@ -12,6 +12,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{
     BusCx, MemoryMapped, MemoryRequest, Partition, Peripheral, Reset, Size,
 };
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
 use super::{
     BACKUP_WATERMARKS, DOCUMENTED, GTZC2, OCTOSPI1_WATERMARKS, RESERVED, Source, SubRegion,
@@ -80,11 +81,22 @@ struct Tzsc {
     /// The partition that the backup SRAM has.
     told: Option<Partition>,
     is_told: bool,
+    /// The net of [`CHANGES`], whose level is `is_high`, with TrustZone on.
+    changes: Option<DriverId>,
+    is_high: bool,
 }
+
+/// The signals that change as GTZC1's and GTZC2's SECCFGRx do, for the GPIO
+/// ports to look at who is secure again.
+pub(crate) const CHANGES: [&str; 2] = ["GTZC1_SECURITY", "GTZC2_SECURITY"];
 
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let has_memories = description.name == "GTZC1_TZSC";
     let (first, count) = if has_memories { (0, 3) } else { (GTZC2, 1) };
+    let changes = cx.trustzone.then(|| {
+        let net = cx.signal(CHANGES[usize::from(!has_memories)]);
+        cx.sim.driver_add(net, Electrical::PLACEHOLDER)
+    });
     let tzsc = Tzsc {
         base: description.base,
         names: Names::new(description),
@@ -96,6 +108,8 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         has_memories,
         told: None,
         is_told: false,
+        changes,
+        is_high: false,
     };
     cx.add(description, tzsc);
 }
@@ -230,7 +244,12 @@ impl MemoryMapped for Tzsc {
             Register::Secure(register) => {
                 let kept = if rights.privileged { 0 } else { gtzc.privileged[register] };
                 let (old, present) = (gtzc.secure[register], gtzc.present[register]);
-                gtzc.secure[register] = self.bits_write(old, value, register, kept, present)?;
+                let new = self.bits_write(old, value, register, kept, present)?;
+                gtzc.secure[register] = new;
+                if let Some(changes) = self.changes.filter(|_| new != old) {
+                    self.is_high = !self.is_high;
+                    cx.drive(changes, if self.is_high { Drive::High } else { Drive::Low });
+                }
             }
             Register::Privileged(register) => {
                 let kept = if rights.secure { 0 } else { gtzc.secure[register] };

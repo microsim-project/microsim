@@ -299,7 +299,7 @@ fn some_writes_change_nothing() {
     let mut mcu = chip();
     for (offset, value) in [
         (reg::SECCFGR, 0xF0FF),
-        (reg::PRIVCFGR, SPRIV),
+        (reg::PRIVCFGR, 1),
         (reg::SVMSR, REGS),
         (reg::SR, CSSF),
         (reg::VOSR, BOOSTRDY),
@@ -365,8 +365,7 @@ fn what_pwr_does_not_model_is_refused() {
         (reg::BDCR2, 1 << 1, "charging the battery on VBAT (PWR_BDCR2 VBE and VBRS)"),
         (reg::BDCR2, 1 << 2, "setting a reserved bit of PWR_BDCR2"),
         (reg::DBPR, 2, "setting a reserved bit of PWR_DBPR"),
-        (reg::PRIVCFGR, NSPRIV, "privileged access only to PWR (PWR_PRIVCFGR NSPRIV)"),
-        (reg::PRIVCFGR, 4, "setting a reserved bit of PWR_PRIVCFGR"),
+        (reg::PRIVCFGR, 4, "setting a reserved bit of RCC_PRIVCFGR or PWR_PRIVCFGR"),
         (reg::SR, 8, "setting a reserved bit of PWR_SR"),
     ] {
         assert_eq!(write(&mut chip(), offset, value), refusal("PWR", what));

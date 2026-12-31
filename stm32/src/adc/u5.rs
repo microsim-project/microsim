@@ -17,6 +17,7 @@ use crate::limits::{least, longest};
 use crate::pwr::u5::ASV_SET;
 use crate::rcc::u5::kernels::{AdcDac, Source};
 use crate::syscfg::u5::{ANASWVDD, BOOSTEN};
+use crate::trustzone::aware::is_switch_blocked;
 use crate::{Context, Description, Shared, gpio};
 
 // ADC_CCR, sections 33.7.2 and 34.7.18.
@@ -231,6 +232,8 @@ pub struct Analog {
     /// The temperature of the die in °C, if the test gives it.
     temperature: Option<Measured<f64>>,
     is_revision_z: bool,
+    /// The ADC's name.
+    name: String,
     /// The longest start-up times and the least sampling times.
     vrefint_start: Time,
     vsense_start: Time,
@@ -240,8 +243,8 @@ pub struct Analog {
 }
 
 impl Analog {
-    /// Those of a chip with rails.
-    pub fn new(chip: &Description, cx: &mut Context) -> Option<Analog> {
+    /// Those of the ADC `name`, on a chip with rails.
+    pub fn new(name: &str, chip: &Description, cx: &mut Context) -> Option<Analog> {
         let rails = cx.sim.rails(cx.sim.component())?;
         Some(Analog {
             gnd: rails.gnd,
@@ -255,6 +258,7 @@ impl Analog {
             slope: volts(&cx.voltages, "Avg_Slope"),
             temperature: cx.temperature.clone(),
             is_revision_z: cx.revision.as_ref().is_some_and(|revision| revision.name == "Z"),
+            name: name.into(),
             vrefint_start: longest(chip, "tstart_vrefint"),
             vsense_start: longest(chip, "tSTART(TS_BUF)"),
             vrefint_sampling: least(chip, "tS_vrefint"),
@@ -344,6 +348,9 @@ impl Analog {
     ) -> Result<Option<f64>, PeripheralFault> {
         if cx.shared::<Shared>().inputs[&port].analog >> pin & 1 == 0 {
             return undefined("an ADC channel on a pin that is not in analog mode");
+        }
+        if is_switch_blocked((port, pin), &self.name, cx.shared::<Shared>()) {
+            return undefined("an ADC that is not secure on a secure pin, whose switch stays open");
         }
         self.switches_check(vdda, cx);
         Ok(self.voltage(net, cx))

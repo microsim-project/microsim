@@ -123,15 +123,16 @@
 //! too.
 // TODO: measure on hardware which flags each reset sets, and Standby keeps.
 //!
-//! TrustZone is off, so RCC_SECCFGR reads as 0 and ignores writes (section
-//! 11.8.51), as SPRIV in RCC_PRIVCFGR does.
+//! What stands in front of this model has RCC_SECCFGR and RCC_PRIVCFGR, and
+//! hides the bits that they and other peripherals make secure or privileged:
+//! see `crate::trustzone::aware`. The ready flags of secure oscillators request
+//! RCC_S, and the others RCC (table 118).
 //!
 //! The clock outputs MCO and LSCO put clocks on pins: see `outputs`.
 //!
 //! Not modelled, and a fault: SysTick on another clock, setting an enable bit
-//! again before its ready flag drops, privileged access only (RCC_PRIVCFGR's
-//! NSPRIV), reserved values, setting reserved bits, BDRST while the LSE runs,
-//! and the HSE stopping while the RTC counts it.
+//! again before its ready flag drops, reserved values, setting reserved bits,
+//! BDRST while the LSE runs, and the HSE stopping while the RTC counts it.
 // TODO: measure on hardware the wait states of RCC_CFGR1 to RCC_CFGR3 during a
 // switch, and of successive accesses to RCC_BDCR and RCC_CSR (sections 11.8.6 to
 // 11.8.8, 11.8.49 and 11.8.50). The model inserts none.
@@ -164,6 +165,7 @@ use crate::mco::{self, Output, Traits};
 use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{self, PeripheralResets};
 use crate::pwr::u5::booster_check;
+use crate::trustzone::aware::secure_ready_flags;
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, crs, crystal,
     ramcfg,
@@ -392,7 +394,7 @@ const FLASHEN: u32 = 1 << 8;
 
 /// The registers that keep their values from reset, with what changing one
 /// asks for.
-const FIXED: [(u32, u32, &str); 10] = [
+const FIXED: [(u32, u32, &str); 9] = [
     (reg::AHB1SMENR, u32::MAX, SLEEP_CLOCKS),
     (reg::AHB2SMENR1, u32::MAX, SLEEP_CLOCKS),
     (reg::AHB2SMENR2, u32::MAX, SLEEP_CLOCKS),
@@ -401,7 +403,6 @@ const FIXED: [(u32, u32, &str); 10] = [
     (reg::APB1SMENR2, u32::MAX, SLEEP_CLOCKS),
     (reg::APB2SMENR, u32::MAX, SLEEP_CLOCKS),
     (reg::APB3SMENR, u32::MAX, SLEEP_CLOCKS),
-    (reg::PRIVCFGR, 0, "RCC for privileged accesses only (RCC_PRIVCFGR NSPRIV)"),
     // Read-only: its HSI48CAL reads as 0.
     (reg::CRRCR, 0, "setting a reserved bit in RCC_CRRCR"),
 ];
@@ -442,9 +443,6 @@ const WWDGRSTF: u32 = 1 << 30;
 const RESET_FLAGS: u32 = 0b111_1111 << 25;
 /// Both ranges after Standby mode at 4.
 const CSR_RESET: u32 = 0x4400;
-
-/// SPRIV in RCC_PRIVCFGR, section 11.8.52.
-const SPRIV: u32 = 1 << 0;
 
 /// The registers the model implements, but the enable and reset registers of
 /// the peripherals, which are the gates'.
@@ -793,8 +791,10 @@ pub struct Rcc {
     failures: Failures,
     /// In Stop mode.
     is_stopped: bool,
-    /// The interrupt line.
-    irq: u32,
+    /// The flags of RCC_CIFR that are secure.
+    secure_flags: u32,
+    /// The interrupt lines RCC and RCC_S.
+    irqs: [u32; 2],
     waker: Option<Waker>,
 }
 
@@ -872,8 +872,8 @@ impl Rcc {
             csr: CSR_RESET | flags(Reset::PowerOn),
             failures: Failures::new(cx),
             is_stopped: false,
-            // The other interrupt, RCC_S, is secure code's.
-            irq: description.interrupts[0],
+            secure_flags: 0,
+            irqs: [description.interrupts[0], description.interrupts[1]],
             waker: None,
         };
         rcc.reset_enables();
@@ -1180,7 +1180,7 @@ impl Rcc {
             reg::CSR => self.csr,
             reg::BDCR => self.backup.read(cx.clock.time_of_edge(cx.cycle), cx.shared::<Shared>()),
             // Write-only, and RAZ without TrustZone.
-            reg::CICR | reg::SECCFGR => 0,
+            reg::CICR | reg::SECCFGR | reg::PRIVCFGR => 0,
             _ => {
                 let enable = self.enables.iter().find(|enable| enable.offset == offset);
                 let fixed = FIXED.iter().find(|register| register.0 == offset);
@@ -1280,6 +1280,7 @@ impl Rcc {
     /// mode. The flag of an LSI or LSE that gets ready there rises as RCC
     /// wakes.
     fn flags_update(&mut self, cx: &mut BusCx) {
+        self.secure_flags = secure_ready_flags(cx.shared::<Shared>());
         let now = cx.clock.time_of_edge(cx.cycle);
         let mut next: Option<Time> = None;
         for (index, flag) in FLAGS.into_iter().enumerate() {
@@ -2113,8 +2114,8 @@ impl Rcc {
                 self.cifr &= !value;
                 return Ok(());
             }
-            // Read-only, and ignored without TrustZone.
-            reg::CIFR | reg::SECCFGR => return Ok(()),
+            // Read-only, and those that `crate::trustzone::aware` has.
+            reg::CIFR | reg::SECCFGR | reg::PRIVCFGR => return Ok(()),
             // Protected.
             reg::BDCR if !cx.shared::<Shared>().dbp => return Ok(()),
             _ => {}
@@ -2151,8 +2152,6 @@ impl Rcc {
                 cx.shared_mut::<Shared>().srdamr = new;
                 Ok(())
             }
-            // SPRIV is secure code's to write.
-            reg::PRIVCFGR if new == SPRIV => Ok(()),
             _ => {
                 if let Some(index) = CCIPR.iter().position(|register| register.0 == offset) {
                     if new & !CCIPR[index].1 != 0 {
@@ -2272,12 +2271,16 @@ impl Peripheral for Rcc {
         }
     }
 
-    /// The clock ready interrupt, while a flag is set.
+    /// The clock ready interrupts, each while a flag of its own is set: those
+    /// of the secure ones request RCC_S (table 118).
     // TODO: measure on hardware whether clearing an enable of RCC_CIER
     // withdraws the request of a flag that is set. The model requests the
     // interrupt while any flag is set.
     fn interrupts(&self, _: u64) -> u64 {
-        if self.cifr & !CSSF != 0 { 1 << self.irq } else { 0 }
+        let flags = self.cifr & !CSSF;
+        let secure = flags & self.secure_flags;
+        let requests = [flags & !secure, secure].into_iter().zip(self.irqs);
+        requests.filter(|(flags, _)| *flags != 0).fold(0, |lines, (_, irq)| lines | 1 << irq)
     }
 
     fn waker_set(&mut self, waker: Waker) {

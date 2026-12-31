@@ -60,13 +60,13 @@
 //! for a pad that is set in both. Opposite pulls from PWR and the port leave
 //! the pin at an unknown level.
 //!
-//! TrustZone is off, so PWR_SECCFGR and SPRIV in PWR_PRIVCFGR read as 0 and
-//! ignore writes, which only a secure access may do (sections 10.10.13 and
-//! 10.10.14).
+//! What stands in front of this model has PWR_SECCFGR and PWR_PRIVCFGR, and
+//! hides the bits that they and other peripherals make secure or privileged:
+//! see `crate::trustzone::aware`.
 //!
 //! Not modelled, and a fault: the booster in ranges 3 and 4, a new range or
 //! regulator while the last change goes on, switching off the power of an SRAM,
-//! privileged access only (NSPRIV), the monitor of VDDIO2, the ICACHE's SRAM
+//! the monitor of VDDIO2, the ICACHE's SRAM
 //! switched off in Stop mode (ICRAMPDS), the monitoring of the backup domain
 //! (MONEN) and charging VBAT (PWR_BDCR2), reserved bits, accesses with the
 //! clock disabled in RCC, byte and half-word accesses, of which section 10.10
@@ -187,10 +187,6 @@ const VBRS: u32 = 1 << 1;
 
 // PWR_DBPR, section 10.10.11.
 const DBP: u32 = 1 << 0;
-
-// PWR_PRIVCFGR, section 10.10.14.
-const SPRIV: u32 = 1 << 0;
-const NSPRIV: u32 = 1 << 1;
 
 // PWR_SR, section 10.10.15.
 const CSSF: u32 = 1 << 0;
@@ -783,12 +779,6 @@ impl MemoryMapped for Pwr {
             reg::DBPR => {
                 cx.shared_mut::<Shared>().dbp = value & DBP != 0;
                 Ok(())
-            }
-            reg::PRIVCFGR if value & NSPRIV != 0 => {
-                refused("privileged access only to PWR (PWR_PRIVCFGR NSPRIV)")
-            }
-            reg::PRIVCFGR if value & !SPRIV != 0 => {
-                refused("setting a reserved bit of PWR_PRIVCFGR")
             }
             reg::SR if value & !(CSSF | STOPF | SBF) != 0 => {
                 refused("setting a reserved bit of PWR_SR")

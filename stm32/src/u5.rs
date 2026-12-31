@@ -12,6 +12,7 @@ use microsim_desc::Chip;
 
 use crate::clocks::{FlashLimits, apb_of};
 use crate::memory_map::{MemoryMap, Unmodelled};
+use crate::trustzone::aware;
 use crate::{
     Constructor, Context, Description, Direction, Error, Family, Model, ModelledRegister,
     PeripheralDescription, adc, aes, backup_sram, comp, cordic, crc, crs, dac, dbg, dcache, dlyb,
@@ -112,12 +113,12 @@ type Extras = (&'static [ModelledRegister], &'static [(&'static str, Direction)]
 
 /// The model for a kind of peripheral of the series, if there is one.
 pub(crate) fn model(kind: &str) -> Option<Model> {
-    // The interrupts of secure code (RM0456 rev 7 table 118), which stops the
-    // run as it makes a part of these secure or enables them, and those of EXTI
-    // lines without a model.
+    // The interrupt of the RTC for secure code, which stops the run as it makes
+    // a part of the RTC secure or enables it, and those of EXTI lines without a
+    // model.
     let unraised: &[_] = match kind {
         "exti" => exti::u5::UNRAISED,
-        "rcc" | "rtc" => &["S"],
+        "rtc" => &["S"],
         _ => &[],
     };
     let (add, registers): (Constructor, _) = match kind {
@@ -411,6 +412,9 @@ pub struct State {
     pub srams: ramcfg::access::State,
     /// Who reaches the peripherals and the memories: see [`gtzc`].
     pub gtzc: gtzc::State,
+    /// What RCC, PWR, SYSCFG, EXTI and the GPIO ports have as secure and
+    /// privileged.
+    pub aware: aware::State,
 }
 
 impl State {
@@ -434,6 +438,7 @@ impl State {
             srams_wait: false,
             srams: ramcfg::access::State::default(),
             gtzc: gtzc::State::default(),
+            aware: aware::State::default(),
             hsi48_trim: crs::HSI48_TRIM_RESET,
         }
     }

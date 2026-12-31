@@ -414,7 +414,7 @@ struct Wiring {
 
 impl Wiring {
     fn new(name: &str, chip: &Description, cx: &mut Context) -> Option<Wiring> {
-        let analog = Analog::new(chip, cx)?;
+        let analog = Analog::new(name, chip, cx)?;
         let request_signal = request_of(name, "");
         let net = cx.signal(&request_signal);
         Some(Wiring {

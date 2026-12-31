@@ -2954,6 +2954,7 @@ fn peripherals_add(chip: &Description, cx: &mut Context) {
     #[cfg(feature = "stm32u5")]
     if chip.backup_sram.is_some() {
         cx.shared.u5.gtzc = gtzc::State::new(chip, cx.trustzone);
+        cx.shared.u5.aware = trustzone::aware::State::new(chip, cx.trustzone);
     }
     for peripheral in &chip.peripherals {
         match model(chip.family, &peripheral.kind) {

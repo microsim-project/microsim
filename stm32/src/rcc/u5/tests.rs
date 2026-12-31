@@ -531,7 +531,7 @@ fn the_registers_take_bytes_and_half_words() {
 fn some_registers_ignore_writes() {
     let mut mcu = chip();
     for (offset, value) in
-        [(reg::SECCFGR, 0x1FFF), (reg::BDCR, 1), (reg::PRIVCFGR, SPRIV), (reg::CIFR, 0x1FFF)]
+        [(reg::SECCFGR, 0x1FFF), (reg::BDCR, 1), (reg::PRIVCFGR, 1), (reg::CIFR, 0x1FFF)]
     {
         write(&mut mcu, offset, value).unwrap();
         assert_eq!(read(&mut mcu, offset), 0, "{offset:#x}");
@@ -595,7 +595,7 @@ fn what_rcc_does_not_model_is_refused() {
         (reg::CIER, 1 << 10, RESERVED),
         (reg::AHB1SMENR, 0, SLEEP_CLOCKS),
         (reg::SRDAMR, 1, RESERVED),
-        (reg::PRIVCFGR, 2, "RCC for privileged accesses only (RCC_PRIVCFGR NSPRIV)"),
+        (reg::PRIVCFGR, 4, "setting a reserved bit of RCC_PRIVCFGR or PWR_PRIVCFGR"),
     ] {
         assert_eq!(write(&mut mcu, offset, value), refusal(what), "{offset:#x}");
     }

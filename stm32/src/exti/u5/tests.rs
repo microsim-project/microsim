@@ -220,9 +220,6 @@ fn what_exti_does_not_model_is_refused() {
     assert_eq!(write(&mut mcu, reg::RTSR1, 1 << 23), refusal(unlock));
     assert_eq!(write(&mut mcu, reg::FTSR1, 1 << 23), refusal(unlock));
     assert_eq!(write(&mut mcu, reg::SWIER1, 1 << 23), refusal(trigger));
-    write(&mut mcu, reg::PRIVCFGR1, 0).unwrap();
-    let privileged = "a privileged EXTI line (EXTI_PRIVCFGR1)";
-    assert_eq!(write(&mut mcu, reg::PRIVCFGR1, 1), refusal(privileged));
 }
 
 /// Tables 186 and 190: firmware that waits in WFI for a press on PC13 takes

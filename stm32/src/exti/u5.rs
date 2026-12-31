@@ -10,12 +10,12 @@
 //! finds. Line 25 is the IWDG's early interrupt, and requests the IWDG's vector
 //! as the IWDG does.
 //!
-//! Without TrustZone, every access is a nonsecure one, so that EXTI_SECCFGR1
-//! and EXTI_LOCKR read 0 and ignore writes (sections 23.6.6 and 23.6.9).
+//! What stands in front of this model has EXTI_SECCFGR1, EXTI_PRIVCFGR1 and
+//! EXTI_LOCKR, and hides the bits of the lines that they make secure or
+//! privileged: see `crate::trustzone::aware`.
 //!
-//! Not modelled, and a fault: the edges of line 23, whose source has no model;
-//! a software trigger of line 23; and a privileged line (EXTI_PRIVCFGR1), as
-//! peripherals do not see the privilege of an access.
+//! Not modelled, and a fault: the edges of line 23, whose source has no model,
+//! and a software trigger of line 23.
 // TODO: measure on hardware what the TODO of the C0's EXTI lists.
 
 use super::f3::WithoutModel;

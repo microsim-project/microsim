@@ -23,8 +23,9 @@
 //! The I/O compensation cells are off after reset (section 15.3.8), so that
 //! SYSCFG_CCVR reads 0, and the codes that software gives them are only kept.
 //!
-//! Without TrustZone, SYSCFG_SECCFGR, SYSCFG_CSLCKR and SYSCFG_RSSCMDR read 0
-//! and ignore writes (sections 15.3.1, 15.3.5 and 15.3.11).
+//! What stands in front of this model has SYSCFG_SECCFGR, SYSCFG_CSLCKR and
+//! SYSCFG_RSSCMDR, and says who reaches the other registers: see
+//! `crate::trustzone::aware`.
 //!
 //! Not modelled, and a fault: accesses narrower than a word, of which chapter
 //! 15 says nothing, and accesses with the clock disabled in RCC; enabling a

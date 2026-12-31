@@ -51,7 +51,7 @@ const REGISTER_PLACES: [(u32, u32); 6] =
 impl Bench {
     /// A chip with TrustZone on and the GTZCs clocked, on which the core makes
     /// Non-secure accesses outside the secure aliases.
-    fn protected() -> Bench {
+    pub fn protected() -> Bench {
         Bench::protected_of(with_trustzone())
     }
 
@@ -73,11 +73,11 @@ impl Bench {
         b
     }
 
-    fn poke(&mut self, addr: u32, value: u32) {
+    pub fn poke(&mut self, addr: u32, value: u32) {
         self.mcu.write(addr, Size::Word, value).unwrap();
     }
 
-    fn peek(&mut self, addr: u32) -> u32 {
+    pub fn peek(&mut self, addr: u32) -> u32 {
         self.mcu.read(addr, Size::Word).unwrap()
     }
 
@@ -92,14 +92,14 @@ impl Bench {
 
     /// Whether the only illegal access since the last time was to `source`.
     #[track_caller]
-    fn assert_event(&mut self, source: Source) {
+    pub fn assert_event(&mut self, source: Source) {
         let mut expected = [0; 6];
         expected[source.register] = 1 << source.bit;
         assert_eq!(self.events(), expected);
     }
 
     #[track_caller]
-    fn assert_quiet(&mut self) {
+    pub fn assert_quiet(&mut self) {
         assert_eq!(self.events(), [0; 6]);
     }
 

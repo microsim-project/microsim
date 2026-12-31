@@ -74,6 +74,7 @@ use crate::gate::Gate;
 use crate::limits::{StartUp, Started};
 use crate::syscfg::u5::{ANASWVDD, BOOSTEN};
 pub use crate::trigger::COMP1;
+use crate::trustzone::aware::is_switch_blocked;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared, gpio,
     pwr,
@@ -407,6 +408,12 @@ impl Regs {
         let is_analog = |(port, pin): Pad| shared.inputs[&port].analog >> pin & 1 != 0;
         if ![inputs.plus].into_iter().chain(minus).all(is_analog) {
             return undefined(NOT_ANALOG);
+        }
+        let is_blocked = |pad: Pad| is_switch_blocked(pad, "COMP", shared);
+        if [inputs.plus].into_iter().chain(minus).any(is_blocked) {
+            return undefined(
+                "COMP1, which is not secure, on a secure pin, whose switch stays open",
+            );
         }
         let [on_vdd, booster] = self.wiring.switches.map(is_high);
         let works = on_vdd && !booster;

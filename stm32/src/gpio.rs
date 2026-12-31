@@ -56,8 +56,12 @@
 //!
 //! The STM32F4's ports have no BRR, which its descriptions leave out. The
 //! STM32U5's have two registers more. HSLVR, the high-speed low-voltage mode,
-//! is a fault to set. SECCFGR reads 0 and ignores writes, as TrustZone is off
-//! (RM0456 rev 7 section 13.4.13).
+//! is a fault to set. What stands in front of this model has SECCFGR, and hides
+//! the bits of secure pins from Non-secure accesses: see
+//! `crate::trustzone::aware`. While a peripheral is secure and its pin is not,
+//! the peripheral reads the pin as 0, and drives it low where it drives it at
+//! all (RM0456 rev 7 section 3.5.5, table 12). MCO, IR_OUT and the debug port,
+//! which no TZSC makes secure, are always connected.
 //!
 //! Not modelled: output speed, and as faults, a clock on an open-drain pin and
 //! locking the configuration (LCKR).
@@ -69,12 +73,46 @@
 // through at the first clock edge at or after it changes, without the
 // synchroniser delay real inputs have.
 
+#[cfg(feature = "stm32u5")]
+mod guard;
+/// Only the STM32U5 has one.
+#[cfg(not(feature = "stm32u5"))]
+mod guard {
+    use microsim_core::peripheral::BusCx;
+    use microsim_core::sim::net::NetId;
+
+    use super::Setup;
+    use crate::{Context, Description};
+
+    #[derive(Clone)]
+    pub enum Guard {}
+
+    impl Guard {
+        pub fn new(_: &Description, _: char, _: &mut Context) -> Option<Guard> {
+            None
+        }
+
+        pub fn nets(&self) -> [NetId; 2] {
+            match *self {}
+        }
+
+        pub fn blocked(&self, _: Setup, _: &BusCx) -> u16 {
+            match *self {}
+        }
+
+        pub fn hidden(&self, _: &BusCx) -> u16 {
+            match *self {}
+        }
+    }
+}
+
 use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets, Wave};
 use microsim_core::{Finding, PeripheralFault};
 
+use self::guard::Guard;
 use crate::gate::Gate;
 use crate::strength::{self, Strong};
 use crate::{
@@ -174,6 +212,9 @@ struct Setup {
     /// Which does nothing but where a [`strength::Strength`] has it select an
     /// output.
     ospeedr: u32,
+    /// The pins that are not secure, but have the function of a peripheral that
+    /// is, one bit each.
+    blocked: u16,
 }
 
 /// What decides how the port drives its pins, besides what they carry.
@@ -213,6 +254,8 @@ pub struct Regs {
     /// What takes pins off their registers, and the pins that are off now.
     switches: Vec<Switch>,
     off: u16,
+    /// What TrustZone does to the pins, while it is on.
+    guard: Option<Guard>,
 }
 
 /// A port's side of its pins and of the signals it can connect them to.
@@ -369,37 +412,23 @@ fn parts(
     let mut remaps: Vec<_> = remaps.iter().map(|remap| cx.signal(&remap.signal())).collect();
     remaps.extend(taken(chip, letter, cx));
     let routes = pin_routes(routes, letter, cx);
-    let setup = Setup { moder, otyper: 0, pupdr, odr: 0, afr: [0; 2], ospeedr };
+    let setup = Setup { moder, otyper: 0, pupdr, odr: 0, afr: [0; 2], ospeedr, blocked: 0 };
     let pad_gpio = std::array::from_fn(Some);
     let driven = [Drive::HighZ; 16];
-    let (on, driving) = (pads, drivers);
-    let mut pins =
-        Pins { pads, drivers, strong, driving, driven, loose, on, pad_gpio, remaps, routes };
-    // The pulls are there from reset.
-    for pin in 0..16 {
-        let drive = pins.drive_of(pin, setup, cx.sim.nets());
-        if drive != Drive::HighZ {
-            pins.driven[pin] = drive;
-            let now = cx.sim.now();
-            cx.sim.nets_mut().drive(drivers[pin], drive, now);
-        }
-    }
-    let (analog, reserved) = (in_mode(ANALOG, moder), [None; 16]);
-    let inputs = PortInputs {
-        pins: pads,
+    let mut pins = Pins {
         pads,
-        loose: loose_pins,
-        analog,
-        reserved,
-        tamper: 0,
-        timestamp: 0,
-        rtc_output: 0,
-        rtc_needs_input: 0,
-        input_mode: in_mode(INPUT, moder),
-        alternate: in_mode(ALTERNATE, moder),
-        afr: [0; 2],
+        drivers,
+        strong,
+        driving: drivers,
+        driven,
+        loose,
+        on: pads,
+        pad_gpio,
+        remaps,
+        routes,
     };
-    cx.shared.inputs.insert(letter, inputs);
+    pins.pulls_start(setup, cx);
+    cx.shared.inputs.insert(letter, inputs_reset(pads, loose_pins, moder));
     let is_u5 = description.register("SECCFGR").is_some();
     let switches = if is_u5 { switches(chip, letter, cx) } else { Vec::new() };
     let regs = Regs {
@@ -412,8 +441,28 @@ fn parts(
         setup,
         off: off(&switches, cx.sim.nets()),
         switches,
+        guard: Guard::new(chip, letter, cx),
     };
     (regs, pins)
+}
+
+/// The inputs of a port after a reset, which has its pins in `moder`.
+fn inputs_reset(pads: [Pin; 16], loose: [Option<Pin>; 16], moder: u32) -> PortInputs {
+    let (analog, reserved) = (in_mode(ANALOG, moder), [None; 16]);
+    PortInputs {
+        pins: pads,
+        pads,
+        loose,
+        analog,
+        reserved,
+        tamper: 0,
+        timestamp: 0,
+        rtc_output: 0,
+        rtc_needs_input: 0,
+        input_mode: in_mode(INPUT, moder),
+        alternate: in_mode(ALTERNATE, moder),
+        afr: [0; 2],
+    }
 }
 
 /// The routes of the port with letter `letter`, with their signals' nets
@@ -489,6 +538,8 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
     waits.extend(pins.remaps.iter().map(|&net| cx.changed(net)));
     let switches = cx.regs(|regs| regs.switches.clone());
     waits.extend(switches.iter().map(|switch| cx.changed(switch.net)));
+    let guard = cx.regs(|regs| regs.guard.clone());
+    waits.extend(guard.iter().flat_map(Guard::nets).map(|net| cx.changed(net)));
     let always = waits.len();
     let (mut paths, mut paths_of) = (Vec::new(), None);
     loop {
@@ -502,7 +553,9 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
             let lsco = (0..16).filter(|&pin| inputs.reserved[pin] == Some(Taken::Lsco));
             let lsco = lsco.fold(0u16, |bits, pin| bits | 1 << pin);
             let taken = inputs.tamper | inputs.timestamp | inputs.rtc_output;
-            (State { setup: regs.connected(), lsco, taken }, inputs.pins)
+            let mut setup = regs.connected();
+            setup.blocked = guard.as_ref().map_or(0, |guard| guard.blocked(setup, bus));
+            (State { setup, lsco, taken }, inputs.pins)
         });
         pins.rewire(on);
         pins.drive(state, &cx);
@@ -576,6 +629,18 @@ fn hand_over(cx: &Cx<Regs>, [from, to]: [DriverId; 2], new: Drive) {
 }
 
 impl Pins {
+    /// Drive the pulls that are there from reset.
+    fn pulls_start(&mut self, setup: Setup, cx: &mut Context) {
+        for pin in 0..16 {
+            let drive = self.drive_of(pin, setup, cx.sim.nets());
+            if drive != Drive::HighZ {
+                self.driven[pin] = drive;
+                let now = cx.sim.now();
+                cx.sim.nets_mut().drive(self.drivers[pin], drive, now);
+            }
+        }
+    }
+
     /// Put each GPIO on the pin `on` gives it.
     fn rewire(&mut self, on: [Pin; 16]) {
         if on == self.on {
@@ -626,6 +691,8 @@ impl Pins {
             ALTERNATE => match self.route(pin, setup) {
                 Some(PinRoute { unknown: true, .. }) => Drive::Unknown,
                 Some(PinRoute { output: Some(signal), .. }) => match nets.wave(*signal) {
+                    Wave::Steady(Level::Floating) => pull,
+                    _ if setup.blocked >> pin & 1 != 0 => Drive::Low,
                     Wave::Clock { clock, .. } => Drive::Clock(clock),
                     Wave::Steady(Level::High) if !open_drain => Drive::High,
                     Wave::Steady(Level::Low) => Drive::Low,
@@ -722,6 +789,7 @@ impl Pins {
         let Some(driver) = route.input else { return };
         let drive = match nets.reading(self.on[route.pin].input) {
             _ if !setup.selects(route) => Drive::HighZ,
+            _ if setup.blocked >> route.pin & 1 != 0 => Drive::Low,
             Level::High => Drive::High,
             Level::Low => Drive::Low,
             Level::Floating => Drive::HighZ,
@@ -782,7 +850,8 @@ impl Regs {
     /// board is connected to it, that is a finding. A pin nothing is connected
     /// to is usually one the firmware does not look at, although it reads the
     /// whole register. A pin at a level nobody knows, or at a voltage between
-    /// VIL and VIH, reads as 0 and is always a finding.
+    /// VIL and VIH, reads as 0 and is always a finding. So that a pin which the
+    /// access may not reach is none, it is left out.
     fn idr(&self, cx: &mut BusCx) -> u32 {
         let time = cx.time();
         let inputs = *self.inputs(cx);
@@ -796,8 +865,10 @@ impl Regs {
         // A revision B STM32G071 on a NUCLEO-G071RB reads 0 for PC13 and PA4
         // while the RTC drives them as RTC_OUT1 and RTC_OUT2, in input mode,
         // whatever the pin's level.
+        let hidden = self.guard.as_ref().map_or(0, |guard| guard.hidden(cx));
         let is_on = |pin: &usize| {
-            Setup::field(self.setup.moder, *pin) != ANALOG
+            hidden >> pin & 1 == 0
+                && Setup::field(self.setup.moder, *pin) != ANALOG
                 && (over_port || reserved[*pin] != Some(Taken::Lsco))
                 && !inputs.reads_nothing(*pin)
         };

@@ -30,9 +30,6 @@
 //!   looks the same to the model, and is a bus error on the chip
 //! - the registers of memories that the chip does not have, reserved bits, and
 //!   accesses to the registers narrower than a word
-//!
-//! INVSECSTATE of an MPCBB holds what is written and does nothing, as RCC has
-//! no secure registers in the model.
 // TODO: measure on hardware:
 //
 // - whether a write that a rule cuts to some of its bits is an illegal access,
@@ -89,6 +86,10 @@ const BACKUP_SRAM: Source = source(3, 18);
 const SRAM1: Source = source(3, 24);
 const SRAM2: Source = source(3, 26);
 const SRAM4: Source = source(5, 24);
+pub(crate) const SYSCFG: Source = source(5, 0);
+pub(crate) const PWR: Source = source(5, 3);
+pub(crate) const RCC: Source = source(5, 4);
+pub(crate) const EXTI: Source = source(5, 6);
 
 /// The sources, each with the peripheral that a chip has it with: sections
 /// 5.7.1 to 5.7.4, 5.10.1 and 5.10.2. A peripheral's registers come before the
@@ -166,13 +167,13 @@ const SOURCES: &[(&str, Source)] = &[
     ("VREFBUF", source(4, 9)),
     ("DAC1", source(4, 11)),
     ("ADF1", source(4, 12)),
-    ("SYSCFG", source(5, 0)),
+    ("SYSCFG", SYSCFG),
     ("RTC", source(5, 1)),
     ("TAMP", source(5, 2)),
-    ("PWR", source(5, 3)),
-    ("RCC", source(5, 4)),
+    ("PWR", PWR),
+    ("RCC", RCC),
     ("LPDMA1", source(5, 5)),
-    ("EXTI", source(5, 6)),
+    ("EXTI", EXTI),
     ("GTZC2_TZSC", source(5, 14)),
     ("GTZC2_TZIC", source(5, 15)),
     ("GTZC2_MPCBB4", source(5, 25)),
@@ -222,12 +223,14 @@ struct Sram {
     privileged: Vec<u32>,
     /// SRWILADIS: the blocks that are not secure take Secure data accesses too.
     is_lenient: bool,
+    /// INVSECSTATE: its clock in RCC is secure if no block is, and only then.
+    is_clock_inverted: bool,
 }
 
 impl Sram {
     fn new(base: u32, size: u32, is_trusted: bool) -> Sram {
         let blocks = vec![if is_trusted { u32::MAX } else { 0 }; (size / SUPER_BLOCK) as usize];
-        Sram { base, secure: blocks.clone(), privileged: blocks, is_lenient: false }
+        Sram { base, secure: blocks.clone(), privileged: blocks, ..Sram::default() }
     }
 
     /// The end of the memory.
@@ -369,6 +372,27 @@ impl State {
         self.verdict(rule, rights, !rule.secure)
     }
 
+    /// Whether a TZSC has `source` as secure.
+    pub(crate) fn is_secure(&self, Source { register, bit }: Source) -> bool {
+        self.secure[register] >> bit & 1 != 0
+    }
+
+    /// Whether the clock of the SRAM at `index` of [`SRAMS`] is secure.
+    ///
+    /// Section 5.8.1, INVSECSTATE at 0: "SRAMs clocks are secure if a secure
+    /// area exists in the MPCBB".
+    pub(crate) fn is_sram_clock_secure(&self, index: usize) -> bool {
+        let Sram { secure, is_clock_inverted, .. } = &self.srams[index];
+        secure.iter().any(|&blocks| blocks != 0) != *is_clock_inverted
+    }
+
+    /// Whether a part of the backup SRAM is secure.
+    pub(crate) fn is_backup_sram_secure(&self) -> bool {
+        let memory = &self.watermarked[BACKUP_WATERMARKS];
+        let mut units = (memory.base..memory.base + memory.size).step_by(memory.unit as usize);
+        units.any(|addr| memory.rule(addr).secure)
+    }
+
     /// The rights with which a peripheral that is a bus master makes its
     /// accesses. Section 3.5.4: one that is secure "automatically issues secure
     /// transactions", and one that is privileged privileged ones.
@@ -480,4 +504,4 @@ fn access_check(is_clocked: bool, size: Size) -> Result<(), PeripheralFault> {
 const RESERVED: &str = "setting a reserved bit of a GTZC";
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

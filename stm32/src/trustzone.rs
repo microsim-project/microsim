@@ -21,13 +21,16 @@
 //! by the GTZC: see [`crate::gtzc`]. What it makes privileged is so with
 //! TrustZone off too, and then has the same firewall in front of it.
 //!
+//! RCC, PWR, SYSCFG, EXTI and the GPIO ports decide for each of their bits: see
+//! `aware`.
+//!
 //! # Not modelled
 //!
 //! A fault while TZEN is set:
 //!
-//! - an access to a TrustZone-aware peripheral that is not Secure and
-//!   privileged, and any to its registers that say what is secure or
-//!   privileged, but for the FLASH and the GTZC
+//! - an access to the RTC, TAMP, DBGMCU, LPGPIO1 or OTFDEC1 that is not Secure
+//!   and privileged, and any to their registers that say what is secure or
+//!   privileged. RCC's bits of theirs, and of the DMAs, are open to all
 //! - an access to a delay block that is not Secure and privileged, as no
 //!   document says what becomes of it
 //! - any access to the DMAs, whose channels have rights of their own
@@ -40,12 +43,15 @@ use microsim_arm::v8m::{Attribute, Idau};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Rights, Size};
 
+use self::aware::Aware;
 use crate::front::{Filter, Front};
 use crate::gtzc::{self, Source};
 use crate::memory_map::{SRAM1_PAGE, SRAM2_PAGE_1};
 use crate::ramcfg::access::{SRAM1, SRAM2, SRAM4, regions};
 use crate::ramcfg::ecc;
 use crate::{Context, Description, Names, PeripheralDescription, Shared, backup_sram, octospi};
+
+pub(crate) mod aware;
 
 /// Whether the option bytes `words` of `chip` turn TrustZone on.
 pub(crate) fn is_on(chip: &Description, words: &[u32]) -> bool {
@@ -138,6 +144,8 @@ enum Policy {
     WithMemory(Source),
     /// It is the model of an SRAM, which the GTZC protects.
     Memory,
+    /// It has rules for each of its bits: see [`aware`].
+    Aware(Aware),
     /// Those that are Secure and privileged do. The others are a fault.
     Trusted(&'static str),
     /// None does, for this reason.
@@ -149,12 +157,14 @@ enum Policy {
 /// ICACHE and DCACHE1 are too, but the TZSC has their registers (note 1 of
 /// table 4).
 fn policy(peripheral: &PeripheralDescription, has_trustzone: bool) -> Policy {
-    let aware = match peripheral.kind.as_str() {
+    if let Some(aware) = Aware::of(peripheral, has_trustzone) {
+        return Policy::Aware(aware);
+    }
+    let policy = match peripheral.kind.as_str() {
         "octospi" => {
             return gtzc::securable(&peripheral.name).map_or(Policy::Open, Policy::WithMemory);
         }
-        "dbgmcu" | "exti" | "gpio" | "lpgpio" | "otfdec" | "pwr" | "rcc" | "rtc" | "syscfg"
-        | "tamp" => {
+        "dbgmcu" | "lpgpio" | "otfdec" | "rtc" | "tamp" => {
             Policy::Trusted("a Non-secure or unprivileged access to a TrustZone-aware peripheral")
         }
         "dlyb" => Policy::Trusted(
@@ -166,7 +176,7 @@ fn policy(peripheral: &PeripheralDescription, has_trustzone: bool) -> Policy {
         }
         _ => return gtzc::securable(&peripheral.name).map_or(Policy::Open, Policy::Securable),
     };
-    if has_trustzone { aware } else { Policy::Open }
+    if has_trustzone { policy } else { Policy::Open }
 }
 
 /// Takes the accesses to a peripheral at either of its addresses, and has its
@@ -199,7 +209,7 @@ impl Firewall {
             Policy::Trusted(_) if self.is_about_rights(addr) => {
                 "a register that says what is secure or privileged, with TrustZone on,"
             }
-            Policy::Open | Policy::Trusted(_) => return Ok(true),
+            Policy::Open | Policy::Aware(_) | Policy::Trusted(_) => return Ok(true),
             Policy::Memory => return Ok(memory_passes(addr, cx)),
             Policy::WithMemory(_) if addr >= octospi::WINDOW => {
                 let passes = memory_passes(addr, cx);
@@ -220,14 +230,14 @@ impl Firewall {
     }
 
     /// Whether the register at `addr` is about what is secure or privileged:
-    /// a SECCFGR, a PRIVCFGR, SYSCFG_CSLCKR, or an SMISR, which has the
-    /// interrupts of Secure code.
+    /// a SECCFGR, a PRIVCFGR, or an SMISR, which has the interrupts of Secure
+    /// code.
     fn is_about_rights(&self, addr: u32) -> bool {
         let Some(name) = addr.checked_sub(self.base).and_then(|offset| self.names.at(offset))
         else {
             return false;
         };
-        ["SECCFGR", "PRIVCFGR", "CSLCKR", "SMISR"].iter().any(|start| name.starts_with(start))
+        ["SECCFGR", "PRIVCFGR", "SMISR"].iter().any(|start| name.starts_with(start))
     }
 }
 
@@ -247,6 +257,9 @@ impl Filter for Firewall {
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
         let addr = canonical(addr);
+        if let Policy::Aware(aware) = self.policy {
+            return aware.read(inner, (self.base, addr - self.base), size, cx);
+        }
         if self.passes(addr, size, true, cx)? { inner.read(addr, size, cx) } else { Ok(0) }
     }
 
@@ -259,10 +272,19 @@ impl Filter for Firewall {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let addr = canonical(addr);
+        if let Policy::Aware(aware) = self.policy {
+            return aware.write(inner, (self.base, addr - self.base), size, value, cx);
+        }
         if self.passes(addr, size, false, cx)? {
             inner.write(addr, size, value, cx)
         } else {
             Ok(())
+        }
+    }
+
+    fn reset_alone(&mut self, cx: &mut BusCx) {
+        if let Policy::Aware(aware) = self.policy {
+            aware.reset(cx);
         }
     }
 }
@@ -366,5 +388,7 @@ pub(crate) fn srams_add(chip: &Description, cx: &mut Context) {
     }
 }
 
+#[cfg(test)]
+mod aware_tests;
 #[cfg(test)]
 pub(crate) mod tests;

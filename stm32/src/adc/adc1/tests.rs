@@ -619,3 +619,25 @@ fn a_conversion_is_against_vref() {
     b.vref(1.7).command(ADSTART);
     assert_eq!(b.fault(Time::from_us(100)), "an ADC conversion with VREF+ below its minimum");
 }
+
+/// Table 13: ADC1 is not connected to a secure pin unless it is secure, which
+/// the TZSC says in GTZC1_TZSC_SECCFGR3.
+#[test]
+fn a_secure_pin_needs_a_secure_adc() {
+    let converts = |adc_is_secure: bool, secure_pins: u32| {
+        let mut mcu = asleep(config().option("TZEN", 1));
+        // The secure alias of the flash.
+        mcu.cpu.pc += 0x0400_0000;
+        let mut b = bench_of(mcu);
+        // GTZC1EN, GPIOCEN, and GPIOC_SECCFGR.
+        b.or(0x4602_0C88, 1 << 24).or(AHB2ENR1, 1 << 2);
+        b.put(0x4003_2418, u32::from(adc_is_secure) << 8).put(0x4202_0830, secure_pins);
+        b.on().four().regular(&[1]).command(ADSTART);
+        let later = b.mcu.now() + Time::from_us(10);
+        b.mcu.advance_to(later).map(|_| ()).map_err(|fault| fault.to_string())
+    };
+    let error = converts(false, 1 << 0).unwrap_err();
+    assert!(error.contains("an ADC that is not secure on a secure pin"), "{error}");
+    assert_eq!(converts(true, 1 << 0), Ok(()));
+    assert_eq!(converts(false, 0xFFFE), Ok(()));
+}

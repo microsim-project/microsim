@@ -753,10 +753,8 @@ impl Regs {
                 reserved(self.lines | self.traits.event_lines, NO_EVENTS)?;
                 self.emr = merge(self.emr);
             }
-            reg::SECCFGR1 | reg::LOCKR if self.protects => {}
-            reg::PRIVCFGR1 if self.protects => {
-                reserved(0, "a privileged EXTI line (EXTI_PRIVCFGR1)")?;
-            }
+            // Those that `crate::trustzone::aware` has.
+            reg::SECCFGR1 | reg::PRIVCFGR1 | reg::LOCKR if self.protects => {}
             offset if self.imr2_bits.is_some() && matches!(offset, reg::IMR2 | reg::EMR2) => {
                 self.write_masks_2(offset, value, mask)?;
             }

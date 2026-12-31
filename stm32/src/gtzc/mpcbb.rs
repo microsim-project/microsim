@@ -77,8 +77,8 @@ struct Mpcbb {
     /// The place of its SRAM in [`super::State`].
     sram: usize,
     source: Source,
-    /// INVSECSTATE and GLOCK.
-    cr: u32,
+    /// GLOCK.
+    is_locked: bool,
     /// CFGLOCKR1: a bit for each super-block.
     locked: u32,
     /// The base and the size of the regions of the SRAM, with the partition
@@ -101,7 +101,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         gate: cx.gate(&description.name),
         sram,
         source: source_of(&description.name),
-        cr: 0,
+        is_locked: false,
         locked: 0,
         regions: regions.iter().map(|&region| (region, None)).collect(),
         is_told: false,
@@ -162,7 +162,14 @@ impl MemoryMapped for Mpcbb {
             // "Any read is allowed."
             Register::Secure(index) => return Ok(sram.secure[index]),
             Register::Privileged(index) => return Ok(sram.privileged[index]),
-            Register::Control => self.cr | if sram.is_lenient { SRWILADIS } else { 0 },
+            Register::Control => {
+                let is_set = [
+                    (GLOCK, self.is_locked),
+                    (INVSECSTATE, sram.is_clock_inverted),
+                    (SRWILADIS, sram.is_lenient),
+                ];
+                is_set.iter().filter(|(_, is_set)| *is_set).fold(0, |bits, (bit, _)| bits | bit)
+            }
             Register::Lock => self.locked,
         };
         Ok(if trusted_passes(true, self.source, cx) { value } else { 0 })
@@ -186,16 +193,17 @@ impl MemoryMapped for Mpcbb {
             return Ok(());
         }
         let super_blocks = self.super_blocks(cx);
-        let Sram { secure, privileged, is_lenient, .. } =
+        let Sram { secure, privileged, is_lenient, is_clock_inverted, .. } =
             &mut cx.shared_mut::<Shared>().u5.gtzc.srams[self.sram];
         match register {
             Register::Control if value & !(GLOCK | INVSECSTATE | SRWILADIS) != 0 => {
                 return refused(RESERVED);
             }
-            Register::Control if self.cr & GLOCK != 0 => {}
+            Register::Control if self.is_locked => {}
             Register::Control => {
                 *is_lenient = value & SRWILADIS != 0;
-                self.cr = value & (GLOCK | INVSECSTATE);
+                *is_clock_inverted = value & INVSECSTATE != 0;
+                self.is_locked = value & GLOCK != 0;
             }
             Register::Lock if u64::from(value) >> super_blocks != 0 => return refused(RESERVED),
             Register::Lock => self.locked |= value,
@@ -228,7 +236,7 @@ impl Peripheral for Mpcbb {
 
     /// The chip puts back the state that the GTZCs share.
     fn reset(&mut self, _: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        (self.cr, self.locked) = (0, 0);
+        (self.is_locked, self.locked) = (false, 0);
         self.publish(cx);
         Ok(())
     }

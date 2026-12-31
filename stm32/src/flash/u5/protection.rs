@@ -69,6 +69,11 @@ impl Protection {
         options.secure_pages(bank) | self.secure[bank]
     }
 
+    /// Whether a page is secure, which makes the flash so: section 7.5.5.
+    pub fn has_secure_pages(&self, options: &Options) -> bool {
+        self.trustzone && (0..2).any(|bank| self.secure_pages(options, bank) != 0)
+    }
+
     /// What becomes of an access with `rights` to `page` of `bank`: tables 68
     /// and 73.
     pub fn page(&self, options: &Options, bank: usize, page: u32, rights: Rights) -> Verdict {

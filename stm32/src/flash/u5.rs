@@ -700,6 +700,12 @@ impl Regs {
         }
         self.areas.close(self.changing(), cx);
         self.protection.publish(&self.options, self.flash.0, cx);
+        // Table 62.
+        let is_inverted = self.sides[SECURE].cr & INV != 0;
+        let is_secure = self.protection.has_secure_pages(&self.options) != is_inverted;
+        if cx.shared::<Shared>().u5.aware.is_flash_secure != is_secure {
+            cx.shared_mut::<Shared>().u5.aware.is_flash_secure = is_secure;
+        }
     }
 
     /// Put the banks in power-down that FLASH_ACR requests, but one that is
@@ -1058,10 +1064,7 @@ impl Regs {
     }
 
     /// Write FLASH_SECCR, section 7.9.10. A write while it is locked does
-    /// nothing.
-    ///
-    /// INV changes what RCC takes for the security of the flash, for which its
-    /// model has no use while it refuses Non-secure accesses.
+    /// nothing. INV changes what RCC takes for the security of the flash.
     fn secure_cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let old = self.sides[SECURE].cr;
         if old & LOCK != 0 {

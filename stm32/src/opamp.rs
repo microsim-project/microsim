@@ -89,6 +89,7 @@ use crate::limits::longest;
 use crate::pwr::u5::ASV_SET;
 use crate::pwr::u5::stop::STOP_2;
 use crate::syscfg::u5::{ANASWVDD, BOOSTEN};
+use crate::trustzone::aware::is_switch_blocked;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, gpio};
 
 /// Offsets of the registers: section 38.5.
@@ -629,6 +630,13 @@ impl Regs {
         let is_analog = |Pin { pad: (port, pin), .. }| shared.inputs[&port].analog >> pin & 1 != 0;
         if ![plus, minus, Some(wiring.out)].into_iter().flatten().all(is_analog) {
             return undefined("OPAMP1 on a pin that is not in analog mode (GPIOx_MODER)");
+        }
+        // Table 13 has its inputs alone.
+        let is_blocked = |Pin { pad, .. }| is_switch_blocked(pad, "OPAMP", shared);
+        if [plus, minus].into_iter().flatten().any(is_blocked) {
+            return undefined(
+                "OPAMP1, which is not secure, on a secure pin, whose switch stays open",
+            );
         }
         Ok(())
     }

@@ -24,6 +24,9 @@ pub(crate) trait Filter: Send + 'static {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault>;
+
+    /// RCC resets the peripheral alone, right before its model hears of it.
+    fn reset_alone(&mut self, _: &mut BusCx) {}
 }
 
 /// A peripheral's model with a [`Filter`] in front of it.
@@ -101,6 +104,7 @@ impl<F: Filter> Peripheral for Front<F> {
     }
 
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.filter.reset_alone(cx);
         self.inner.reset_alone(cx)
     }
 }

@@ -275,36 +275,38 @@ fn every_peripheral_has_its_alias() {
 
 // ---- who may reach what ----
 
-/// RM table 5 and section 2.2.2: the peripherals that are TrustZone-aware have
-/// rules of their own, which have no model. A Secure and privileged access
-/// reaches them.
+/// RM table 5: the RTC, TAMP, DBGMCU, LPGPIO1 and OTFDEC1 are TrustZone-aware,
+/// and have rules of their own, which have no model. A Secure and privileged
+/// access reaches them.
 #[test]
-fn a_trustzone_aware_peripheral_takes_trusted_accesses_alone() {
+fn a_trustzone_aware_peripheral_without_rules_takes_trusted_accesses_alone() {
     let what = "a Non-secure or unprivileged access to a TrustZone-aware peripheral";
-    // RCC_CR, PWR_VOSR, GPIOA_MODER, EXTI_RTSR1 and SYSCFG_CFGR1.
-    // RCC's bits for PWR and SYSCFG are set before.
-    let registers = [0x4602_0C00, 0x4602_080C, 0x4202_0000, 0x4602_2000, 0x4600_0404];
-    for register in registers {
+    // RTC_TR, TAMP_CR1, DBGMCU_IDCODE, LPGPIO_MODER and OTFDEC_CR.
+    for register in [0x4600_7800, 0x4600_7C00, 0xE004_4000, 0x4602_0000, 0x420C_5000] {
         let bench = || {
             let mut b = Bench::new();
-            b.store(0x4602_0C94, 1 << 31 | 1 << 2);
-            b.store(0x4602_0CA8, 1 << 1);
-            b.store(0x4602_0C8C, 1 << 30 | 1);
+            // RTCAPBEN, LPGPIO1EN and OTFDEC1EN.
+            for (offset, bit) in [(0xA8, 21), (0x94, 0), (0x8C, 23)] {
+                let old = b.load(0x4602_0C00 + offset);
+                b.store(0x4602_0C00 + offset, old | 1 << bit);
+            }
             b
         };
         let mut b = bench();
-        let value = b.load(register + OFFSET);
-        assert_eq!(b.load(register), value, "{register:#x}");
-        b.store(register + OFFSET, value);
-        b.non_secure(0x4000_0000, 0x4FFF_FFFF);
-        assert_eq!(b.load(register + OFFSET), value);
-        assert!(b.try_load(register).unwrap_err().contains(what));
-        let mut b = bench();
-        b.non_secure(0x4000_0000, 0x4FFF_FFFF);
-        assert!(b.try_store(register, value).unwrap_err().contains(what));
+        let secure = alias(register).unwrap_or(register);
+        b.load(secure);
+        b.load(register);
+        if secure != register {
+            b.non_secure(0x4000_0000, 0x4FFF_FFFF);
+            b.load(secure);
+            assert!(b.try_load(register).unwrap_err().contains(what), "{register:#x}");
+        }
+        // DBGMCU is on the private bus, where the core refuses unprivileged
+        // accesses.
         let mut b = bench();
         b.unprivileged();
-        assert!(b.try_load(register + OFFSET).unwrap_err().contains(what));
+        let error = b.try_load(secure).unwrap_err();
+        assert!(secure == register || error.contains(what), "{register:#x}");
     }
 }
 
@@ -339,15 +341,12 @@ fn the_registers_of_the_caches_are_not_secure_after_a_reset() {
 }
 
 /// The registers that say what of such a peripheral is secure or privileged
-/// have no model with TrustZone on. Those next to them do.
+/// have no model with TrustZone on.
 #[test]
 fn the_registers_about_rights_fault_by_name() {
     let what = "a register that says what is secure or privileged, with TrustZone on";
-    // RCC_SECCFGR and RCC_PRIVCFGR, GPIOA_SECCFGR, EXTI_SECCFGR1 and
-    // EXTI_PRIVCFGR1, SYSCFG_SECCFGR and SYSCFG_CSLCKR.
-    for register in
-        [0x4602_0D10, 0x4602_0D14, 0x4202_0030, 0x4602_2014, 0x4602_2018, 0x4600_0400, 0x4600_0410]
-    {
+    // RTC_PRIVCFGR and RTC_SECCFGR, and those of TAMP.
+    for register in [0x4600_781C, 0x4600_7820, 0x4600_7C20, 0x4600_7C24] {
         let mut b = Bench::new();
         for addr in [register, register + OFFSET] {
             let error = b.mcu.read(addr, Size::Word).unwrap_err().to_string();
@@ -355,11 +354,6 @@ fn the_registers_about_rights_fault_by_name() {
             let error = b.mcu.write(addr, Size::Word, 0).unwrap_err().to_string();
             assert!(error.contains(what), "{error}");
         }
-        let mut off = Bench::of(Config::new(device()));
-        for (offset, value) in [(0x8C, 1 << 30 | 1), (0xA8, 1 << 1)] {
-            off.mcu.write(0x4602_0C00 + offset, Size::Word, value).unwrap();
-        }
-        assert_eq!(off.mcu.read(register, Size::Word).map_err(|e| e.to_string()), Ok(0));
     }
 }
 
