@@ -5,7 +5,10 @@
 //! are the buffers. A bit for each endpoint and direction, as in BUFF_STATUS,
 //! has IN of endpoint n at 2n, and OUT at 2n + 1.
 
+use std::ops::Range;
+
 use microsim_core::PeripheralFault;
+use microsim_core::sim::Time;
 use microsim_proto::usb::packet::DataPid;
 
 use super::{EP0_DOUBLE_BUF, EP0_INT_1BUF, EP0_INT_2BUF, EP0_INT_NAK, EP0_INT_STALL};
@@ -37,6 +40,50 @@ const SIZE: usize = 64;
 
 /// The endpoint 0's buffer 0 (table 415).
 const EP0_BUFFER: usize = 0x100;
+
+/// Where the buffer control registers are in the DPSRAM (table 415).
+pub(super) const BUFFER_CONTROLS: Range<usize> = 0x80..0x100;
+const HALVES: usize = (BUFFER_CONTROLS.end - BUFFER_CONTROLS.start) / 2;
+
+/// When firmware last changed the bits that count with AVAILABLE, for each half
+/// of the buffer control registers.
+#[derive(Clone)]
+pub(super) struct Settling([Time; HALVES]);
+
+impl Default for Settling {
+    fn default() -> Settling {
+        Settling([Time::ZERO; HALVES])
+    }
+}
+
+impl Settling {
+    /// Firmware has changed the buffer control register at `register` from
+    /// `old` to `new`, at `now`. Returns whether that sets an AVAILABLE before
+    /// the other bits of its half have been there for `period`.
+    ///
+    /// STALL does not count. The rest of the register means nothing with it,
+    /// and TinyUSB clears the rest as it sets it.
+    pub fn is_early(
+        &mut self,
+        register: usize,
+        old: u32,
+        new: u32,
+        now: Time,
+        period: Time,
+    ) -> bool {
+        let first = (register - BUFFER_CONTROLS.start) / 2;
+        let mut early = false;
+        for (select, settled) in self.0[first..first + 2].iter_mut().enumerate() {
+            let changed = ((old ^ new) & !STALL) >> (16 * select);
+            if changed as u16 & !AVAILABLE != 0 {
+                *settled = now;
+            }
+            let set = changed & new >> (16 * select);
+            early |= set as u16 & AVAILABLE != 0 && now - *settled < period;
+        }
+        early
+    }
+}
 
 /// An endpoint in one direction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +126,7 @@ impl Endpoint {
     }
 }
 
-fn word(dpsram: &[u8], at: usize) -> u32 {
+pub(super) fn word(dpsram: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(dpsram[at..at + 4].try_into().expect("a word is four bytes"))
 }
 

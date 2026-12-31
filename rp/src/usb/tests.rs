@@ -6,7 +6,6 @@
 //! 4.1.3.2.1).
 
 use microsim_arm::mcu::Standalone;
-use microsim_core::FindingKind;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Crystal;
 use microsim_core::units::Frequency;
@@ -142,6 +141,14 @@ impl Bench {
 
     fn put(&mut self, offset: u32, value: u32) {
         self.chip.write(DPSRAM + offset, Size::Word, value).unwrap();
+    }
+
+    /// Write a buffer control register as section 4.1.2.7.1 has it: AVAILABLE
+    /// comes a cycle of `clk_usb` after the rest.
+    fn arm(&mut self, register: u32, value: u32) {
+        self.put(register, value & !(AVAILABLE << 16 | AVAILABLE));
+        self.wait(Time::from_ns(21));
+        self.put(register, value);
     }
 
     fn load(&mut self, offset: u32, data: &[u8]) {

@@ -10,6 +10,12 @@
 //! 7.1.11. An event on the bus while the system clock is not faster by 10% is a
 //! finding, as the chip may lose it (erratum RP2040-E16).
 //!
+//! So is an AVAILABLE that firmware sets in a buffer control register together
+//! with the bits next to it, or less than a cycle of `clk_usb` after them. The
+//! controller may see it before the others then (section 4.1.2.7.1). The
+//! datasheet's example, `dev_lowlevel`, does that. It is none while the device
+//! is not attached, or with both clocks at one frequency.
+//!
 //! The device attaches to the bus with PULLUP_EN of SIE_CTRL. Before that,
 //! firmware has to enable the controller, connect it to the PHY with TO_PHY and
 //! SOFTCON of USB_MUXING, and say that VBUS is there with the override in
@@ -52,8 +58,9 @@
 
 use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
-use microsim_core::{Finding, PeripheralFault, sim};
+use microsim_core::{Finding, FindingKind, PeripheralFault, sim};
 use microsim_proto::usb::{Connection, Pins};
 
 use crate::Shared;
@@ -65,7 +72,7 @@ mod bus;
 #[cfg(test)]
 mod tests;
 
-use buffers::Buffers;
+use buffers::{BUFFER_CONTROLS, Buffers, Settling, word};
 pub(crate) use bus::run;
 
 const ADDR_ENDP: u32 = 0x00;
@@ -556,11 +563,17 @@ pub(crate) struct Controller {
     /// The address that the DPSRAM starts at.
     start: u32,
     dpsram: Vec<u8>,
+    settling: Settling,
 }
 
 impl Controller {
     pub(crate) fn new(usb: Bus<Usb>, dpsram: u32) -> Controller {
-        Controller { usb, start: dpsram, dpsram: vec![0; DPSRAM_SIZE] }
+        Controller {
+            usb,
+            start: dpsram,
+            dpsram: vec![0; DPSRAM_SIZE],
+            settling: Settling::default(),
+        }
     }
 
     /// The bytes of the DPSRAM that an access is to, if it is to that.
@@ -575,6 +588,29 @@ impl Controller {
                 what: "an access to the USB controller's DPSRAM while RESETS holds it in reset",
             }),
             false => Ok(()),
+        }
+    }
+
+    /// Report an AVAILABLE that firmware has set in the buffer control register
+    /// at `register`, which was `old`, too early.
+    ///
+    /// The bit "should be set separately to the rest of the data in the buffer
+    /// control register", so that "at least one clk_usb cycle has passed". That
+    /// "is not necessary" if both clocks run "at the same frequency" (section
+    /// 4.1.2.7.1).
+    fn available_check(&mut self, register: usize, old: u32, cx: &mut BusCx) {
+        let new = word(&self.dpsram, register);
+        let period = Time::from_ps(1_000_000_000_000_u64.div_ceil(USB_HZ));
+        let now = cx.time();
+        if !self.settling.is_early(register, old, new, now, period) {
+            return;
+        }
+        self.usb.block.sync(cx);
+        if self.usb.block.is_attached() && !cx.shared::<Shared>().clocks.usb_is_as_sys(now) {
+            let by = "AVAILABLE of a USB buffer control register, set less than a clk_usb cycle \
+                      after the bits next to it,";
+            let kind = FindingKind::SetupTime;
+            cx.report(Finding { kind, net: None, time: now, by, component: () });
         }
     }
 }
@@ -604,8 +640,13 @@ impl MemoryMapped for Controller {
         };
         self.reset_check(cx)?;
         cx.shared::<Shared>().accesses.count(address);
+        let register = span.start & !3;
+        let old = BUFFER_CONTROLS.contains(&register).then(|| word(&self.dpsram, register));
         for (byte, value) in self.dpsram[span].iter_mut().zip(value.to_le_bytes()) {
             *byte = value;
+        }
+        if let Some(old) = old {
+            self.available_check(register, old, cx);
         }
         Ok(())
     }

@@ -636,6 +636,11 @@ impl Tree {
         self.runs_at_48_mhz(CLK_USB, now)
     }
 
+    /// Whether `clk_usb` and `clk_sys` have the same frequency at `now`.
+    pub(crate) fn usb_is_as_sys(&self, now: Time) -> bool {
+        self.sys_hz(now).ok() == self.hz(CLK_USB, now)
+    }
+
     /// Whether `clk_adc` is at 48 MHz at `now`, as near as `clk_usb` has to be.
     /// The datasheet gives no limits for it.
     pub(crate) fn adc_runs(&self, now: Time) -> bool {

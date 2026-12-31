@@ -142,7 +142,7 @@ fn an_in_sends_a_full_buffer_with_its_pid() {
     bench.set(INTE, 1 << 4);
     let mut pipe = Pipe::new(0, 0);
     bench.load(0x100, b"hello");
-    bench.put(EP0_IN, FULL | AVAILABLE | 5);
+    bench.arm(EP0_IN, FULL | AVAILABLE | 5);
     assert_eq!(bench.r#in(&mut pipe), Ok(b"hello".to_vec()));
     bench.wait(Time::from_us(5));
     assert_eq!(bench.word(EP0_IN), 5);
@@ -154,7 +154,7 @@ fn an_in_sends_a_full_buffer_with_its_pid() {
     assert_eq!((bench.get(BUFF_STATUS), bench.get(INTS)), (0, 0));
 
     // The host takes DATA1 next. The last buffer of a transfer completes it.
-    bench.put(EP0_IN, FULL | LAST | DATA1 | AVAILABLE);
+    bench.arm(EP0_IN, FULL | LAST | DATA1 | AVAILABLE);
     assert_eq!(bench.r#in(&mut pipe), Ok(vec![]));
     bench.wait(Time::from_us(5));
     assert_eq!(bench.word(EP0_IN), LAST | DATA1);
@@ -170,7 +170,7 @@ fn an_in_without_a_full_and_available_buffer_gets_a_nak() {
     bench.put(EP1_IN_CTRL, BULK);
     for (register, number) in [(EP0_IN, 0), (EP1_IN, 1)] {
         for control in [0, FULL | 1, AVAILABLE | 1] {
-            bench.put(register, control);
+            bench.arm(register, control);
             assert_eq!(bench.r#in(&mut Pipe::new(0, number)), Err(Failure::Nak));
             assert_eq!(bench.word(register), control);
         }
@@ -194,7 +194,7 @@ fn an_in_without_a_full_and_available_buffer_gets_a_nak() {
 fn an_in_that_the_host_does_not_acknowledge_goes_again() {
     let mut bench = Bench::attached();
     bench.load(0x100, b"again");
-    bench.put(EP0_IN, FULL | AVAILABLE | 5);
+    bench.arm(EP0_IN, FULL | AVAILABLE | 5);
     let sent = Some(Packet::Data { pid: DataPid::Data0, data: b"again".to_vec() });
     assert_eq!(bench.answer(vec![token(TokenPid::In, 0)]), sent);
     bench.wait(Time::from_us(10));
@@ -209,7 +209,7 @@ fn an_in_that_the_host_does_not_acknowledge_goes_again() {
 #[test]
 fn an_answer_to_an_in_other_than_an_ack_is_not_modelled() {
     let mut bench = Bench::attached();
-    bench.put(EP0_IN, FULL | AVAILABLE);
+    bench.arm(EP0_IN, FULL | AVAILABLE);
     let steps = [
         Exchange::Send(token(TokenPid::In, 0)),
         Exchange::Receive,
@@ -227,14 +227,14 @@ fn an_answer_to_an_in_other_than_an_ack_is_not_modelled() {
 fn an_out_fills_an_available_buffer() {
     let mut bench = Bench::attached();
     bench.put(EP1_OUT_CTRL, BULK);
-    bench.put(EP1_OUT, AVAILABLE | 64);
+    bench.arm(EP1_OUT, AVAILABLE | 64);
     let mut pipe = Pipe::new(0, 1);
     assert_eq!(bench.out(&mut pipe, b"abc"), Ok(()));
     bench.wait(Time::from_us(5));
     assert_eq!(bench.word(EP1_OUT), FULL | 3);
     assert_eq!(bench.unload(0x180, 3), b"abc");
     assert_eq!(bench.get(BUFF_STATUS), EP1_OUT_BIT);
-    bench.put(EP1_OUT, DATA1 | LAST | AVAILABLE | 64);
+    bench.arm(EP1_OUT, DATA1 | LAST | AVAILABLE | 64);
     assert_eq!(bench.out(&mut pipe, &[7; 64]), Ok(()));
     bench.wait(Time::from_us(5));
     assert_eq!(bench.word(EP1_OUT), FULL | LAST | DATA1 | 64);
@@ -248,7 +248,7 @@ fn an_out_without_an_empty_and_available_buffer_gets_a_nak() {
     let mut bench = Bench::attached();
     bench.put(EP1_OUT_CTRL, BULK | ON_NAK);
     for control in [64, FULL | AVAILABLE | 64] {
-        bench.put(EP1_OUT, control);
+        bench.arm(EP1_OUT, control);
         assert_eq!(bench.out(&mut Pipe::new(0, 1), b"abc"), Err(Failure::Nak));
         assert_eq!(bench.word(EP1_OUT), control);
     }
@@ -263,7 +263,7 @@ fn an_out_without_an_empty_and_available_buffer_gets_a_nak() {
 fn an_out_with_the_wrong_pid_is_a_sequence_error() {
     let mut bench = Bench::attached();
     bench.put(EP1_OUT_CTRL, BULK);
-    bench.put(EP1_OUT, AVAILABLE | DATA1 | 64);
+    bench.arm(EP1_OUT, AVAILABLE | DATA1 | 64);
     let answer = bench.answer(vec![token(TokenPid::Out, 1), data(DataPid::Data0, b"old")]);
     assert_eq!(answer, ack());
     assert_eq!(bench.get(SIE_STATUS) & DATA_SEQ_ERROR, DATA_SEQ_ERROR);
@@ -279,7 +279,7 @@ fn data_with_a_crc_error_gets_no_answer() {
     let mut bench = Bench::attached();
     bench.chip.sim.allow(FindingKind::Protocol);
     bench.put(EP1_OUT_CTRL, BULK);
-    bench.put(EP1_OUT, AVAILABLE | 64);
+    bench.arm(EP1_OUT, AVAILABLE | 64);
     let mut wrong = data(DataPid::Data0, b"abc");
     wrong[1] ^= 1;
     assert_eq!(bench.answer(vec![token(TokenPid::Out, 1), wrong]), None);
@@ -321,7 +321,7 @@ fn a_stall_of_endpoint_0_has_to_be_armed_and_ends_with_a_setup() {
 fn another_endpoint_stalls_by_its_buffer_control_alone() {
     let mut bench = Bench::attached();
     bench.put(EP1_IN_CTRL, BULK | ON_STALL);
-    bench.put(EP1_IN, STALL | FULL | AVAILABLE | 3);
+    bench.arm(EP1_IN, STALL | FULL | AVAILABLE | 3);
     assert_eq!(bench.r#in(&mut Pipe::new(0, 1)), Err(Failure::Stall));
     assert_eq!(bench.get(EP_STATUS_STALL_NAK), EP1_IN_BIT);
     assert_eq!(bench.word(EP1_IN), STALL | FULL | AVAILABLE | 3);
@@ -333,7 +333,7 @@ fn another_endpoint_stalls_by_its_buffer_control_alone() {
 fn a_disabled_endpoint_does_not_answer() {
     let mut bench = Bench::attached();
     bench.put(EP1_IN_CTRL, BULK & !(1 << 31));
-    bench.put(EP1_IN, FULL | AVAILABLE | 3);
+    bench.arm(EP1_IN, FULL | AVAILABLE | 3);
     assert_eq!(bench.r#in(&mut Pipe::new(0, 1)), Err(Failure::Timeout));
     assert_eq!(bench.word(EP1_IN), FULL | AVAILABLE | 3);
 }
@@ -343,7 +343,7 @@ fn a_disabled_endpoint_does_not_answer() {
 fn an_endpoint_without_interrupts_leaves_buff_status_alone() {
     let mut bench = Bench::attached();
     bench.put(EP1_IN_CTRL, BULK & !(1 << 29));
-    bench.put(EP1_IN, FULL | AVAILABLE | 3);
+    bench.arm(EP1_IN, FULL | AVAILABLE | 3);
     assert_eq!(bench.r#in(&mut Pipe::new(0, 1)), Ok(vec![0; 3]));
     bench.wait(Time::from_us(5));
     assert_eq!(bench.word(EP1_IN), 3);
@@ -361,7 +361,7 @@ fn a_double_buffered_in_sends_its_buffers_in_turn() {
     let mut pipe = Pipe::new(0, 1);
     bench.load(0x180, b"one");
     bench.load(0x1C0, b"four");
-    bench.put(EP1_IN, (FULL | DATA1 | AVAILABLE | 4) << 16 | FULL | AVAILABLE | 3);
+    bench.arm(EP1_IN, (FULL | DATA1 | AVAILABLE | 4) << 16 | FULL | AVAILABLE | 3);
     assert_eq!(bench.r#in(&mut pipe), Ok(b"one".to_vec()));
     bench.wait(Time::from_us(5));
     assert_eq!(bench.word(EP1_IN), (FULL | DATA1 | AVAILABLE | 4) << 16 | 3);
@@ -375,7 +375,7 @@ fn a_double_buffered_in_sends_its_buffers_in_turn() {
     bench.set(BUFF_STATUS + CLEAR, EP1_IN_BIT);
     assert_eq!((bench.get(BUFF_STATUS), bench.get(BUFF_CPU_SHOULD_HANDLE)), (0, 0));
     // It is buffer 0's turn.
-    bench.put(EP1_IN, FULL | AVAILABLE | 3);
+    bench.arm(EP1_IN, FULL | AVAILABLE | 3);
     assert_eq!(bench.r#in(&mut pipe), Ok(b"one".to_vec()));
 }
 
@@ -384,7 +384,7 @@ fn a_double_buffered_in_sends_its_buffers_in_turn() {
 fn an_interrupt_per_two_buffers_comes_with_buffer_1() {
     let mut bench = Bench::attached();
     bench.put(EP1_OUT_CTRL, BULK & !(1 << 29) | DOUBLE | PER_TWO);
-    bench.put(EP1_OUT, (DATA1 | AVAILABLE | 64) << 16 | AVAILABLE | 64);
+    bench.arm(EP1_OUT, (DATA1 | AVAILABLE | 64) << 16 | AVAILABLE | 64);
     let mut pipe = Pipe::new(0, 1);
     bench.out(&mut pipe, b"one").unwrap();
     bench.wait(Time::from_us(5));
@@ -407,13 +407,13 @@ fn the_buffer_select_can_be_reset() {
     bench.load(0x180, b"zero");
     for select in [0, SELECT_0] {
         let toggle = if pipe.toggle == DataPid::Data1 { DATA1 } else { 0 };
-        bench.put(EP1_IN, select | toggle | FULL | AVAILABLE | 4);
+        bench.arm(EP1_IN, select | toggle | FULL | AVAILABLE | 4);
         assert_eq!(bench.r#in(&mut pipe), Ok(b"zero".to_vec()));
         bench.wait(Time::from_us(5));
         assert_eq!(bench.word(EP1_IN), toggle | 4);
     }
     // Without it, it would be buffer 1's turn.
-    bench.put(EP1_IN, FULL | AVAILABLE | 4);
+    bench.arm(EP1_IN, FULL | AVAILABLE | 4);
     assert_eq!(bench.r#in(&mut pipe), Err(Failure::Nak));
 }
 
@@ -424,7 +424,7 @@ fn the_buffer_select_can_be_reset() {
 fn an_aborted_endpoint_sends_naks() {
     let mut bench = Bench::attached();
     bench.put(EP1_IN_CTRL, BULK);
-    bench.put(EP1_IN, FULL | AVAILABLE | 3);
+    bench.arm(EP1_IN, FULL | AVAILABLE | 3);
     bench.set(EP_ABORT, EP1_IN_BIT);
     assert_eq!(bench.get(EP_ABORT_DONE), EP1_IN_BIT);
     assert_eq!(bench.get(INTR) & 1 << 18, 1 << 18);
@@ -441,7 +441,7 @@ fn an_aborted_endpoint_sends_naks() {
 fn an_abort_is_done_once_the_transaction_has_ended() {
     let mut bench = Bench::attached();
     bench.put(EP1_IN_CTRL, BULK);
-    bench.put(EP1_IN, FULL | AVAILABLE | 64);
+    bench.arm(EP1_IN, FULL | AVAILABLE | 64);
     let mut host = bench.host.clone();
     let mut part = bench.chip.sim.component_build("the test's script", None);
     part.spawn(move |_| async move {
@@ -481,13 +481,13 @@ fn a_buffer_that_does_not_fit_is_undefined() {
     ] {
         let mut bench = Bench::attached();
         bench.put(EP1_IN_CTRL, control);
-        bench.put(EP1_IN, FULL | AVAILABLE | buffer);
+        bench.arm(EP1_IN, FULL | AVAILABLE | buffer);
         let error = bench.try_answer(vec![token(TokenPid::In, 1)]).unwrap_err();
         assert!(error.contains(what), "{error}");
     }
     let mut bench = Bench::attached();
     bench.put(EP1_OUT_CTRL, BULK);
-    bench.put(EP1_OUT, AVAILABLE | 2);
+    bench.arm(EP1_OUT, AVAILABLE | 2);
     let packets = vec![token(TokenPid::Out, 1), data(DataPid::Data0, b"abc")];
     let error = bench.try_answer(packets).unwrap_err();
     assert!(error.contains("more data than its buffer's length"), "{error}");
@@ -508,4 +508,77 @@ fn an_event_with_a_system_clock_too_slow_for_usb_is_a_finding() {
     assert_eq!(bench.findings(FindingKind::Erratum), 0);
     bench.setup(REQUEST);
     assert_eq!(bench.findings(FindingKind::Erratum), 1);
+}
+
+/// Section 4.1.2.7.1: the AVAILABLE bit "should be set separately to the rest
+/// of the data in the buffer control register, so that the rest of the data in
+/// the buffer control register is accurate when the AVAILABLE bit is set", with
+/// a wait so that "at least one clk_usb cycle has passed". That is 20.8 ns. The
+/// datasheet's own example in section 4.1.3.2.4 writes it in one.
+#[test]
+fn an_available_less_than_a_cycle_after_the_rest_is_a_finding() {
+    // Without a wait, the two writes are one. A cycle of clk_sys is 16 ns.
+    for shift in [0, 16] {
+        for (wait, findings) in [(0, 1), (16, 1), (32, 0)] {
+            let mut bench = Bench::attached();
+            bench.chip.sim.allow(FindingKind::SetupTime);
+            if wait != 0 {
+                bench.put(EP1_IN, (FULL | 3) << shift);
+                bench.wait(Time::from_ns(wait));
+            }
+            bench.put(EP1_IN, (FULL | AVAILABLE | 3) << shift);
+            assert_eq!(bench.findings(FindingKind::SetupTime), findings, "{shift}, {wait} ns");
+        }
+    }
+}
+
+/// The controller reads the half of the register that is the buffer's (section
+/// 4.1.2.7.1). Nothing changes next to AVAILABLE in the others here.
+#[test]
+fn an_available_is_not_early_after_a_change_elsewhere() {
+    let mut bench = Bench::attached();
+    // The length is as it was, 0.
+    bench.put(EP1_OUT, AVAILABLE);
+    bench.put(EP1_OUT, 0);
+    bench.put(EP1_OUT, AVAILABLE);
+    // The buffer 1 of the same endpoint, and another endpoint.
+    bench.arm(EP1_IN, FULL | 3);
+    bench.put(EP1_IN, (FULL | 3) << 16 | FULL | AVAILABLE | 3);
+    bench.put(EP0_IN, FULL | 3);
+    bench.wait(Time::from_ns(21));
+    bench.put(EP0_OUT, 64);
+    bench.put(EP0_IN, FULL | AVAILABLE | 3);
+}
+
+/// Section 4.1.2.7.4: "the available and stall bits should be set after the
+/// other data in the buffer control register". TinyUSB sets STALL with the rest
+/// (`_hw_endpoint_buffer_control_set_value32` in its `dcd_edpt_stall`), and
+/// nothing of the rest counts with a STALL.
+#[test]
+fn a_stall_may_come_with_the_rest() {
+    let mut bench = Bench::attached();
+    bench.arm(EP1_IN, FULL | DATA1 | 3);
+    bench.put(EP1_IN, STALL);
+    bench.wait(Time::from_ns(21));
+    bench.put(EP1_IN, STALL | AVAILABLE);
+}
+
+/// Section 4.1.2.7.1: "If clk_sys and clk_usb are running at the same frequency
+/// then it is not necessary to set the AVAILABLE bit separately". The boot ROM
+/// has them so.
+#[test]
+fn an_available_may_come_with_the_rest_if_both_clocks_are_the_same() {
+    let mut bench = Bench::attached();
+    // AUXSRC 1 is the USB PLL, and SRC 1 is AUXSRC (table 212).
+    bench.chip.write(CLK_SYS_CTRL, Size::Word, 0).unwrap();
+    bench.chip.write(CLK_SYS_CTRL, Size::Word, 1 << 5).unwrap();
+    bench.chip.write(CLK_SYS_CTRL, Size::Word, 1 << 5 | 1).unwrap();
+    bench.put(EP0_IN, FULL | AVAILABLE | 5);
+}
+
+/// The controller does not look for buffers while the device is not on the bus.
+#[test]
+fn an_available_may_come_with_the_rest_before_the_device_is_attached() {
+    let mut bench = Bench::ready();
+    bench.put(EP0_IN, FULL | AVAILABLE | 5);
 }

@@ -37,6 +37,10 @@ What changes for users of `microsim-rp`.
   nothing as the masters do not contend, and the performance counters of the
   accesses to the APB and to the fast peripherals. Selecting another event is a
   fault. Before, every access to it was.
+- RP2040: setting AVAILABLE in a USB buffer control register together with the
+  bits next to it, or less than a cycle of `clk_usb` after them, is a finding of
+  the kind `SetupTime`, as the controller may see it first. The example in the
+  datasheet does so. The Pico SDK's `stdio_usb` and TinyUSB do not.
 
 ## 0.2.0
 
