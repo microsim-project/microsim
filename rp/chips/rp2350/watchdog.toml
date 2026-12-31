@@ -1,15 +1,15 @@
 # The registers of WATCHDOG. RP2350 datasheet, build f6dffdf503a8, section
-# 12.9.7.
+# 12.9.7. Checked against tables 1359 to 1362.
 
 [register]
-CTRL = { offset = 0x00, reset = 0x0700_0000 }
-LOAD = { offset = 0x04, reset = 0x0000_0000 }
-REASON = { offset = 0x08, reset = 0x0000_0000 }
-SCRATCH0 = { offset = 0x0C, reset = 0x0000_0000 }
-SCRATCH1 = { offset = 0x10, reset = 0x0000_0000 }
-SCRATCH2 = { offset = 0x14, reset = 0x0000_0000 }
-SCRATCH3 = { offset = 0x18, reset = 0x0000_0000 }
-SCRATCH4 = { offset = 0x1C, reset = 0x0000_0000 }
-SCRATCH5 = { offset = 0x20, reset = 0x0000_0000 }
-SCRATCH6 = { offset = 0x24, reset = 0x0000_0000 }
-SCRATCH7 = { offset = 0x28, reset = 0x0000_0000 }
+CTRL = { offset = 0x00, reset = 0x0700_0000, checked = true }
+LOAD = { offset = 0x04, reset = 0x0000_0000, checked = true }
+REASON = { offset = 0x08, reset = 0x0000_0000, checked = true }
+SCRATCH0 = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+SCRATCH1 = { offset = 0x10, reset = 0x0000_0000, checked = true }
+SCRATCH2 = { offset = 0x14, reset = 0x0000_0000, checked = true }
+SCRATCH3 = { offset = 0x18, reset = 0x0000_0000, checked = true }
+SCRATCH4 = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+SCRATCH5 = { offset = 0x20, reset = 0x0000_0000, checked = true }
+SCRATCH6 = { offset = 0x24, reset = 0x0000_0000, checked = true }
+SCRATCH7 = { offset = 0x28, reset = 0x0000_0000, checked = true }

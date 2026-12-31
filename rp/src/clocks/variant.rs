@@ -38,6 +38,9 @@ pub(crate) struct Variant {
     /// The clock enables of WAKE_EN1. The other bits are reserved. WAKE_EN0 has
     /// 32 of them.
     pub(super) wake_en1_clocks: u32,
+    /// The tick generators run on over a reset by the watchdog. The RP2040's
+    /// is in the watchdog.
+    pub(super) tick_outlasts_watchdog: bool,
 }
 
 /// A generator of a clock for peripherals or for a pin. It has an auxiliary
@@ -132,6 +135,7 @@ pub(crate) static RP2040: Variant = {
         resus_ctrl: 0x078,
         wake_en0: 0x0A0,
         wake_en1_clocks: 0x0000_7FFF,
+        tick_outlasts_watchdog: true,
     }
 };
 
@@ -234,6 +238,7 @@ pub(crate) static RP2350: Variant = {
         resus_ctrl: 0x084,
         wake_en0: 0x0AC,
         wake_en1_clocks: 0x7FFF_FFFF,
+        tick_outlasts_watchdog: false,
     }
 };
 

@@ -32,7 +32,7 @@
 //! that it selects, and "every peripheral after it in the power-on sequence"
 //! (section 2.13.4). The state machine itself is taken out of reset by the
 //! chip-level reset (section 2.13.1), so its registers keep what they hold over
-//! a watchdog reset. The RP2350's WDSEL has no model, as its watchdog has none.
+//! a watchdog reset.
 
 use microsim_core::peripheral::{BusCx, Reset};
 
@@ -44,24 +44,34 @@ const FRCE_OFF: u32 = 0x004;
 const WDSEL: u32 = 0x008;
 const DONE: u32 = 0x00C;
 
-/// The RP2040's blocks that keep running over a watchdog reset that does not
-/// select them, the first of the sequence.
-pub(crate) const ROSC: u32 = 1 << 0;
-pub(crate) const XOSC: u32 = 1 << 1;
-pub(crate) const CLOCKS: u32 = 1 << 2;
+/// What a [watchdog](crate::watchdog) reset resets, of what can keep running
+/// over one.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WatchdogResets {
+    /// The RP2350's OTP, which has its place in the sequence before the
+    /// oscillators.
+    pub(crate) otp: bool,
+    pub(crate) rosc: bool,
+    pub(crate) xosc: bool,
+    /// The clock generators and RESETS, and so all that comes after them.
+    pub(crate) rest: bool,
+}
 
 /// The blocks that a chip's machine takes out of reset, one bit each, in the
 /// order of the sequence.
 pub(crate) struct Variant {
-    /// The registers the model implements. The others are faults.
-    pub(crate) registers: &'static [Modelled],
     blocks: u32,
+    /// The OTP, if it is one of them.
+    otp: u32,
+    rosc: u32,
+    xosc: u32,
+    /// Whichever of CLOCKS and RESETS is first. If the other alone is reset,
+    /// the first keeps running.
+    clocks_and_resets: u32,
     sio: u32,
     proc1: u32,
     /// The model has processor 1. If not, holding it in reset changes nothing.
     core_1: bool,
-    /// WDSEL has a model.
-    wdsel: bool,
     /// The fault of a write to FRCE_ON, if that does nothing.
     no_frce_on: Option<&'static str>,
     /// The blocks that can be held in reset here, and the fault of another.
@@ -70,24 +80,28 @@ pub(crate) struct Variant {
 
 /// Tables 198 to 201.
 pub(crate) const RP2040: Variant = Variant {
-    registers: &[REGISTERS[0], REGISTERS[1], WDSEL_REGISTER, REGISTERS[2]],
     blocks: 0x1_FFFF,
+    otp: 0,
+    rosc: 1 << 0,
+    xosc: 1 << 1,
+    clocks_and_resets: 1 << 2,
     sio: 1 << 14,
     proc1: 1 << 16,
     core_1: true,
-    wdsel: true,
     no_frce_on: None,
     can_hold: (1 << 14 | 1 << 16, "a reset of a block other than the SIO and PROC1"),
 };
 
 /// The RP2350 datasheet's tables 562 to 565.
 pub(crate) const RP2350: Variant = Variant {
-    registers: &REGISTERS,
     blocks: 0x1FF_FFFF,
+    otp: 1 << 1,
+    rosc: 1 << 2,
+    xosc: 1 << 3,
+    clocks_and_resets: 1 << 4,
     sio: 1 << 21,
     proc1: 1 << 24,
     core_1: false,
-    wdsel: false,
     no_frce_on: Some("FRCE_ON, which does nothing in production devices"),
     can_hold: (1 << 24, "a reset of a block other than PROC1"),
 };
@@ -105,17 +119,28 @@ impl Variant {
         }
         held
     }
+
+    /// What a watchdog reset with `wdsel` in WDSEL resets.
+    fn watchdog_resets(&self, wdsel: u32) -> WatchdogResets {
+        let resets = self.in_reset(0, wdsel);
+        WatchdogResets {
+            otp: resets & self.otp != 0,
+            rosc: resets & self.rosc != 0,
+            xosc: resets & self.xosc != 0,
+            rest: resets & self.clocks_and_resets != 0,
+        }
+    }
 }
 
-/// The registers that the models of both chips implement.
-const REGISTERS: [Modelled; 3] = [
+/// The registers the model implements. The others are faults.
+pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "FRCE_ON", offset: FRCE_ON, reset: Some(0) },
     Modelled { name: "FRCE_OFF", offset: FRCE_OFF, reset: Some(0) },
+    Modelled { name: "WDSEL", offset: WDSEL, reset: Some(0) },
     // Table 201 has a reset value of 0, which is the value before the
     // sequence has run.
     Modelled { name: "DONE", offset: DONE, reset: None },
 ];
-const WDSEL_REGISTER: Modelled = Modelled { name: "WDSEL", offset: WDSEL, reset: Some(0) };
 
 pub(crate) struct Psm {
     variant: &'static Variant,
@@ -171,7 +196,7 @@ impl Block for Psm {
         match offset {
             FRCE_ON => Ok(self.on),
             FRCE_OFF => Ok(self.off),
-            WDSEL if self.variant.wdsel => Ok(self.wdsel),
+            WDSEL => Ok(self.wdsel),
             DONE => Ok(self.variant.blocks & !self.in_reset(self.on, self.off)),
             _ => Err(Refused::NoModel),
         }
@@ -181,9 +206,9 @@ impl Block for Psm {
         match offset {
             FRCE_ON => self.force(value, self.off, cx),
             FRCE_OFF => self.force(self.on, value, cx),
-            WDSEL if self.variant.wdsel => {
+            WDSEL => {
                 self.wdsel = value & self.variant.blocks;
-                let resets = self.variant.in_reset(0, self.wdsel);
+                let resets = self.variant.watchdog_resets(self.wdsel);
                 cx.shared_mut::<Shared>().watchdog_resets = resets;
                 Ok(())
             }
@@ -200,7 +225,7 @@ impl Block for Psm {
         let Variant { sio, proc1, core_1, .. } = *self.variant;
         if cause == Reset::Watchdog {
             let shared = cx.shared_mut::<Shared>();
-            shared.watchdog_resets = self.variant.in_reset(0, self.wdsel);
+            shared.watchdog_resets = self.variant.watchdog_resets(self.wdsel);
             shared.sio_held = self.in_reset(self.on, self.off) & sio != 0;
             return;
         }

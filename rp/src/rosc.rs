@@ -39,8 +39,8 @@
 
 use microsim_core::peripheral::{BusCx, Reset};
 
+use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
-use crate::{Shared, psm};
 
 const CTRL: u32 = 0x000;
 const FREQA: u32 = 0x004;
@@ -243,7 +243,7 @@ impl Block for Rosc {
     /// A watchdog reset that does not select the oscillator leaves it as it is.
     fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
         let resets = cx.shared::<Shared>().watchdog_resets;
-        if cause != Reset::Watchdog || resets & psm::ROSC != 0 {
+        if cause != Reset::Watchdog || resets.rosc {
             *self = Rosc::new(self.variant, self.freqa_reset);
         }
     }

@@ -235,12 +235,22 @@ impl Block for Registers {
         if offset == BOOTDIS { NOW } else { 0 }
     }
 
-    /// After a reset by the power-on state machine, which reads the lock words
-    /// again. BOOTDIS is as after power-up. The resets that would move NEXT to
-    /// NOW have no model, but that of the pin RUN, which clears the scratch
-    /// registers that BOOTDIS is about.
-    fn reset(&mut self) {
-        (self.locks, self.bootdis) = (self.rows.locks(), 0);
+    /// RESETS has no reset for the OTP.
+    fn reset(&mut self) {}
+
+    /// The power-on state machine has the lock words read again.
+    ///
+    /// Only a reset that keeps the scratch registers, which BOOTDIS is about,
+    /// moves NEXT to NOW: the watchdog's, if it resets the OTP.
+    fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
+        if cause != Reset::Watchdog {
+            self.bootdis = 0;
+        } else if !cx.shared::<Shared>().watchdog_resets.otp {
+            return;
+        } else if self.bootdis & NEXT != 0 {
+            self.bootdis = NOW;
+        }
+        self.locks = self.rows.locks();
     }
 }
 

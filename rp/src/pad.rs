@@ -97,6 +97,9 @@ pub(crate) struct Characteristics {
     pub pad_drivers: PadDrivers,
 }
 
+/// The chip's external reset.
+pub(crate) const RUN: &str = "RUN";
+
 /// The pins of the QSPI bank, in the order the SIO and IO_QSPI have them
 /// (table 20): "SCLK, SSn, SD0, SD1, SD2, SD3". The names are those of
 /// section 2.19.1. The table of the pins, table 637, has them too, but

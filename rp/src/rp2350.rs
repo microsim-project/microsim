@@ -34,6 +34,10 @@
 //! registers, the USB controller's pins as GPIOs and the rest of the SIO have
 //! no model.
 //!
+//! The pin RUN, the chip's external reset, and the watchdog with the resets
+//! that WDSEL of the power-on state machine selects, from the clock generators
+//! and RESETS on.
+//!
 //! The random number generator TRNG with raw samples, which follow from the
 //! simulation's seed, and the SHA-256 accelerator.
 //!
@@ -105,8 +109,9 @@ use crate::sha256::{self, Sha256};
 use crate::sio::{self, Sio};
 use crate::ticks::{self, Ticks};
 use crate::trng::{self, Trng};
+use crate::watchdog::{self, Watchdog};
 use crate::xosc::{self, Xosc};
-use crate::{BLOCK, Common, Shared, io_bank0, io_qspi, pad};
+use crate::{BLOCK, Common, Shared, io_bank0, io_qspi, pad, reset};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/rp2350/family.toml");
@@ -190,6 +195,10 @@ pub const GPIOS: [&str; 48] = pad::GPIOS;
 
 /// The pins of the QSPI bank.
 pub const QSPI: [&str; 6] = pad::QSPI;
+
+/// The chip's external reset, which holds it in reset while low. It has a
+/// pull-up.
+pub const RUN: &str = pad::RUN;
 
 /// The pads of the crystal oscillator.
 const CRYSTAL: [&str; 2] = ["XIN", "XOUT"];
@@ -361,7 +370,11 @@ impl Config {
             builder.peripheral(name, *area.start(), *area.end(), Area(what));
             claimed.push(area);
         }
-        for peripheral in &chip.peripherals {
+        // The power-on state machine comes first, as a reset asks each in turn,
+        // and what the others keep over the watchdog's is in its WDSEL.
+        let mut peripherals: Vec<_> = chip.peripherals.iter().collect();
+        peripherals.sort_by_key(|peripheral| peripheral.kind != "psm");
+        for peripheral in peripherals {
             // Section 2.2.7: "These addresses are only accessible to Arm
             // processors: RISC-V processors will return a bus fault."
             if peripheral.kind == "eppb" {
@@ -392,9 +405,11 @@ impl Config {
             clocks: clocks::Tree::new(&clocks::variant::RP2350, start),
             crystal: (pins, pad::input_add(sim, input, &characteristics.xin_thresholds)),
         };
+        let (_, run) = named[CRYSTAL.len()];
+        reset::add(sim, &mut builder, run, &characteristics);
         // Erratum RP2350-E9 is fixed from revision A3 on.
         let [on_qspi, on_bank0] =
-            banks_add(sim, &named[CRYSTAL.len()..], &characteristics, !from_a3);
+            banks_add(sim, &named[CRYSTAL.len() + 1..], &characteristics, !from_a3);
         shared_add(Shared::new(common, on_qspi, on_bank0), &mut builder);
         builder.starts_as_built();
         Ok(builder)
@@ -428,13 +443,14 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "pads_bank0" => pads_bank0::RP2350_REGISTERS,
         "pads_qspi" => pads_qspi::RP2350_REGISTERS,
         "pll" => pll::REGISTERS,
-        "psm" => psm::RP2350.registers,
-        "resets" => resets::RP2350_REGISTERS,
+        "psm" => psm::REGISTERS,
+        "resets" => resets::REGISTERS,
         "rosc" => rosc::RP2350.registers,
         "sha256" => sha256::REGISTERS,
         "sio" => sio::RP2350_REGISTERS,
         "ticks" => ticks::REGISTERS,
         "trng" => trng::REGISTERS,
+        "watchdog" => watchdog::RP2350.registers,
         "xosc" => xosc::REGISTERS,
         _ => return None,
     })
@@ -495,7 +511,7 @@ impl Model<'_> {
             "pads_qspi" => self.on_bus(names, PadsQspi, builder),
             "pll" => self.on_bus(names, Pll::new(usize::from(name != "PLL_SYS")), builder),
             "psm" => self.on_bus(names, Psm::new(&psm::RP2350), builder),
-            "resets" => self.on_bus(names, Resets::rp2350(resettable(chip)), builder),
+            "resets" => self.on_bus(names, Resets::new(resettable(chip)), builder),
             "rosc" => {
                 let freqa = if from_a3 { rosc::RANDOM } else { 0 };
                 self.on_bus(names, Rosc::new(&rosc::RP2350, freqa), builder);
@@ -508,6 +524,7 @@ impl Model<'_> {
                 let reference = &Sim::component(sim, sim.component()).reference;
                 self.on_bus(names, Trng::new(sim.seed(), reference), builder);
             }
+            "watchdog" => self.on_bus(names, Watchdog::new(&watchdog::RP2350), builder),
             "xosc" => self.on_bus(names, Xosc::new(&xosc::RP2350), builder),
             _ => {
                 builder.peripheral(name, base, last, Unmodelled(names));
@@ -544,19 +561,19 @@ fn gpios(chip: &Chip, part: &Part) -> Vec<&'static str> {
 
 /// The names of the pins that have pulls.
 fn pulled() -> Vec<String> {
-    GPIOS.into_iter().chain(QSPI).map(Into::into).collect()
+    GPIOS.into_iter().chain(QSPI).chain([RUN]).map(Into::into).collect()
 }
 
 /// The pins of `part` with a model and their nets: those that `pads` gives, and
-/// nets of their own for the others. First XIN and XOUT, then the QSPI bank's
-/// and the user bank's. Fails if `pads` has another.
+/// nets of their own for the others. First XIN and XOUT, then RUN, the QSPI
+/// bank's and the user bank's. Fails if `pads` has another.
 fn wire(
     sim: &mut sim::Builder,
     mut pads: BTreeMap<String, NetId>,
     chip: &Chip,
     part: &Part,
 ) -> Result<Vec<(&'static str, NetId)>, BuildError> {
-    let names = CRYSTAL.into_iter().chain(QSPI).chain(gpios(chip, part));
+    let names = CRYSTAL.into_iter().chain([RUN]).chain(QSPI).chain(gpios(chip, part));
     let net = |name| (name, pads.remove(name).unwrap_or_else(|| sim.net_add(name)));
     let named: Vec<_> = names.map(net).collect();
     match pads.into_keys().next() {

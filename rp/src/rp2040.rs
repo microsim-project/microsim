@@ -210,7 +210,7 @@ pub const GPIOS: [&str; 30] = {
 };
 
 /// The external reset (datasheet section 2.12.5).
-pub const RUN: &str = "RUN";
+pub const RUN: &str = pad::RUN;
 
 /// The USB pins, which the USB controller drives as a full-speed device.
 pub const USB: [&str; 2] = ["USB_DP", "USB_DM"];
@@ -429,6 +429,13 @@ fn add<B: Block + Default>(cx: &mut Context, name: &str, range: (u32, u32), rule
     cx.builder.peripheral(name, range.0, range.1, bus::<B>(rules));
 }
 
+/// Add the watchdog.
+fn watchdog_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let block = Watchdog::new(&watchdog::RP2040);
+    let watchdog = Bus { block, names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, watchdog);
+}
+
 /// Add the power-on state machine.
 fn psm_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = Bus { block: Psm::new(&psm::RP2040), names: rules.names, reset: rules.reset };
@@ -463,7 +470,7 @@ fn sysinfo_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 
 /// Add the reset controller.
 fn resets_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let block = Resets::rp2040(std::mem::take(&mut cx.resettable));
+    let block = Resets::new(std::mem::take(&mut cx.resettable));
     let block = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, block);
 }
@@ -667,8 +674,8 @@ fn model(kind: &str) -> Option<Model> {
         "pio" => model(pio::REGISTERS, pio_add),
         "pll" => model(pll::REGISTERS, pll_add),
         "pwm" => model(pwm::REGISTERS, pwm_add),
-        "psm" => model(psm::RP2040.registers, psm_add),
-        "resets" => model(resets::RP2040_REGISTERS, resets_add),
+        "psm" => model(psm::REGISTERS, psm_add),
+        "resets" => model(resets::REGISTERS, resets_add),
         "rosc" => model(rosc::RP2040.registers, rosc_add),
         "sio" => model(sio::RP2040_REGISTERS, sio_add),
         "spi" => model(spi::REGISTERS, spi_add),
@@ -682,7 +689,7 @@ fn model(kind: &str) -> Option<Model> {
         "usbctrl_regs" => model(usb::REGISTERS, usb_add),
         "tbman" => model(tbman::REGISTERS, add::<Tbman>),
         "vreg_and_chip_reset" => model(chip_reset::REGISTERS, chip_reset_add),
-        "watchdog" => model(watchdog::REGISTERS, add::<Watchdog>),
+        "watchdog" => model(watchdog::RP2040.registers, watchdog_add),
         "xip_ctrl" => model(xip_ctrl::REGISTERS, add::<XipCtrl>),
         "xip_ssi" => model(ssi::REGISTERS, ssi_add),
         _ => None,

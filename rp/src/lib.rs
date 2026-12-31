@@ -44,7 +44,6 @@ mod psm;
 mod pull_tests;
 mod pwm;
 mod regulator;
-#[cfg(feature = "rp2040")]
 mod reset;
 mod resets;
 mod rosc;
@@ -65,7 +64,6 @@ mod syscfg;
 mod sysinfo;
 #[cfg(feature = "rp2040")]
 mod tbman;
-#[cfg(feature = "rp2350")]
 mod ticks;
 #[cfg(feature = "rp2040")]
 mod timer;
@@ -75,7 +73,6 @@ mod uart;
 #[cfg(feature = "rp2040")]
 mod usb;
 mod voltage_select;
-#[cfg(feature = "rp2040")]
 mod watchdog;
 #[cfg(feature = "rp2040")]
 mod xip;
@@ -152,9 +149,8 @@ struct Shared {
     spis_enabled: u32,
     /// The power-on state machine holds the SIO in reset.
     sio_held: bool,
-    /// The blocks that WDSEL of the power-on state machine has the watchdog
-    /// reset.
-    watchdog_resets: u32,
+    /// What WDSEL of the power-on state machine has the watchdog reset.
+    watchdog_resets: psm::WatchdogResets,
     /// How often the power-on state machine has put the SIO into reset.
     sio_resets: u32,
     /// How often it has put processor 1 into reset.
@@ -228,7 +224,7 @@ impl Shared {
             spis_enabled: 0,
             accesses: busctrl::Accesses::default(),
             sio_held: false,
-            watchdog_resets: 0,
+            watchdog_resets: psm::WatchdogResets::default(),
             sio_resets: 0,
             core_1_resets: 0,
             clk_usb: DomainId::CHIP,

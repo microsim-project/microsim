@@ -1,8 +1,8 @@
 # The registers of RESETS. RP2350 datasheet, build f6dffdf503a8, section 7.5.3.
 #
-# RESET and RESET_DONE are checked against tables 567 and 569.
+# Checked against tables 567 to 569.
 
 [register]
 RESET = { offset = 0x00, reset = 0x1FFF_FFFF, checked = true }
-WDSEL = { offset = 0x04, reset = 0x0000_0000 }
+WDSEL = { offset = 0x04, reset = 0x0000_0000, checked = true }
 RESET_DONE = { offset = 0x08, reset = 0x0000_0000, checked = true }

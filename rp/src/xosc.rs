@@ -54,9 +54,9 @@ use microsim_core::chip::oscillator::crystal_circuit;
 use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::Time;
 
+use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{self, Pll, inputs};
-use crate::{Shared, psm};
 
 const CTRL: u32 = 0x000;
 const STATUS: u32 = 0x004;
@@ -335,7 +335,7 @@ impl Block for Xosc {
     /// A watchdog reset that does not select the oscillator leaves it as it is.
     fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
         let resets = cx.shared::<Shared>().watchdog_resets;
-        if cause != Reset::Watchdog || resets & psm::XOSC != 0 {
+        if cause != Reset::Watchdog || resets.xosc {
             *self = Xosc::new(self.variant);
         }
     }

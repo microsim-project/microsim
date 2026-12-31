@@ -315,6 +315,7 @@ fn only_the_peripherals_with_a_model_are_checked() {
         "SIO",
         "TICKS",
         "TRNG",
+        "WATCHDOG",
         "XOSC",
     ];
     assert_eq!(checked, modelled);

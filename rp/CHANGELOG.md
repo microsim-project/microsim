@@ -66,7 +66,8 @@ What changes for users of `microsim-rp`.
   only its pad's pull-down is to bring back to low is a finding, by erratum
   RP2350-E9. The TRNG gives raw samples, and the SHA-256 accelerator digests
   what the core writes to it. The OTP can be read, and holds what a blank device
-  does, with the Hazard3 as the default architecture. No other peripheral has a
+  does, with the Hazard3 as the default architecture. The watchdog resets the
+  chip, and so does a low level on the pin RUN. No other peripheral has a
   model yet, and touching one is a fault that names the register.
 - RP2040: a peripheral that RESETS puts into reset stops at once. Before, its
   interrupt could stay requested, the UART sent the rest of its character, and

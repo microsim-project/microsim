@@ -1,4 +1,5 @@
-//! The watchdog: RP2040 datasheet section 4.7.
+//! The watchdog: RP2040 datasheet section 4.7, and RP2350 datasheet section
+//! 12.9. Sections are the RP2040's, but where they say so.
 //!
 //! "The watchdog is a countdown timer that can restart parts of the chip if it
 //! reaches zero." The counter counts down by two at each tick of the tick
@@ -26,22 +27,35 @@
 //! [`Tree`](crate::clocks::Tree). A read of TICK is a fault, as the model
 //! does not have its COUNT field, the generator's count within a tick.
 //!
+//! The RP2350's counts down by one at each tick of the generator that its
+//! [TICKS](crate::ticks) has for it, so it has no TICK. A block that WDSEL
+//! selects there has everything after it reset too, as the state machine
+//! "restarts from a point selected by the PSM WDSEL register" (RP2350 section
+//! 7.4.1). So what the Pico SDK selects, all but the oscillators, resets them
+//! as well, for the cores' cold reset and the OTP come before them.
+//!
+//! That is a "WATCHDOG RESET PSM", which RP2350 section 7.3.1 has among the
+//! chip-level resets that clear the scratch registers. Section 12.9.5 has them
+//! "store information between soft resets", and the boot ROM finds its boot
+//! vector there after such a reset (section 5.2.4), so here they keep what they
+//! hold. The chip-level resets that WDSEL of POWMAN selects have no model.
+//!
 //! The PAUSE bits hold their value, as nothing here debugs the cores.
 //!
 //! The block is polled and has no `async` function, as its wait depends on the
 //! clocks, and the chip polls it after each change of them.
 // TODO: check on hardware that ENABLE and WDSEL of the PSM are still set after
 // a watchdog reset, and that the counter stays at 0 then. TIME's step is of 2
-// at the tick here, where the chip may take two steps of 1.
+// at the tick here, where the RP2040 may take two steps of 1.
 
 use std::task::Waker;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, Reset, WaitFor, WaitRequest};
 
-use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{Tree, WATCHDOG_TICK};
+use crate::{Shared, ticks};
 
 const CTRL: u32 = 0x000;
 const LOAD: u32 = 0x004;
@@ -70,13 +84,40 @@ const TIME: u32 = 0xFF_FFFF;
 const TIMER: u32 = 1 << 0;
 const FORCE: u32 = 1 << 1;
 
-/// How much a tick takes off the counter (RP2040-E1).
-const STEP: u32 = 2;
+/// What differs between the chips' watchdogs.
+pub(crate) struct Variant {
+    /// The registers the model implements. The others are faults.
+    pub(crate) registers: &'static [Modelled],
+    /// The tick generator that it counts the ticks of.
+    generator: usize,
+    /// It sets that up itself, in TICK.
+    has_tick: bool,
+    /// How much a tick takes off the counter.
+    step: u32,
+}
+
+pub(crate) const RP2040: Variant = Variant {
+    registers: REGISTERS,
+    generator: WATCHDOG_TICK,
+    has_tick: true,
+    // Erratum RP2040-E1.
+    step: 2,
+};
+
+/// RP2350 datasheet section 12.9. "The maximum setting is 0xffffff which
+/// corresponds to approximately 16 seconds" (table 1358), so a tick of a
+/// microsecond takes off 1.
+pub(crate) const RP2350: Variant = Variant {
+    registers: REGISTERS.split_at(REGISTERS.len() - 1).0,
+    generator: ticks::WATCHDOG,
+    has_tick: false,
+    step: 1,
+};
 
 const UNDEFINED: &str = "the watchdog on a tick generator with CYCLES of 0";
 
-/// The registers the model implements. The others are faults.
-pub(crate) const REGISTERS: &[Modelled] = &[
+/// The registers of the RP2040's, of which the RP2350's has all but the last.
+const REGISTERS: &[Modelled] = &[
     Modelled { name: "CTRL", offset: CTRL, reset: Some(PAUSE) },
     // A read is a fault.
     Modelled { name: "LOAD", offset: LOAD, reset: None },
@@ -94,6 +135,7 @@ pub(crate) const REGISTERS: &[Modelled] = &[
 ];
 
 pub(crate) struct Watchdog {
+    variant: &'static Variant,
     scratch: [u32; 8],
     /// ENABLE and the PAUSE bits of CTRL.
     ctrl: u32,
@@ -113,9 +155,10 @@ pub(crate) struct Watchdog {
     waker: Option<Waker>,
 }
 
-impl Default for Watchdog {
-    fn default() -> Watchdog {
+impl Watchdog {
+    pub(crate) fn new(variant: &'static Variant) -> Watchdog {
         Watchdog {
+            variant,
             scratch: [0; 8],
             ctrl: PAUSE,
             reason: 0,
@@ -127,9 +170,7 @@ impl Default for Watchdog {
             waker: None,
         }
     }
-}
 
-impl Watchdog {
     fn scratch(&mut self, offset: u32) -> Result<&mut u32, Refused> {
         let register = offset.checked_sub(SCRATCH0).ok_or(Refused::NoModel)? / 4;
         self.scratch.get_mut(register as usize).ok_or(Refused::NoModel)
@@ -146,11 +187,11 @@ impl Watchdog {
             return Ok(self.count);
         }
         let (clocks, now) = (&cx.shared::<Shared>().clocks, cx.clock.time_of_edge(cx.cycle));
-        if !clocks.tick_defined(WATCHDOG_TICK, now) {
+        if !clocks.tick_defined(self.variant.generator, now) {
             return Err(Refused::Unmodelled(UNDEFINED));
         }
-        let ticks = clocks.tick_count(WATCHDOG_TICK, now) - self.since;
-        Ok(u64::from(self.count).saturating_sub(ticks * u64::from(STEP)) as u32)
+        let ticks = clocks.tick_count(self.variant.generator, now) - self.since;
+        Ok(u64::from(self.count).saturating_sub(ticks * u64::from(self.variant.step)) as u32)
     }
 
     /// Have the counter go on from `count` at `cx.cycle`.
@@ -160,7 +201,7 @@ impl Watchdog {
         }
         self.count = count;
         let now = cx.clock.time_of_edge(cx.cycle);
-        self.since = cx.shared::<Shared>().clocks.tick_count(WATCHDOG_TICK, now);
+        self.since = cx.shared::<Shared>().clocks.tick_count(self.variant.generator, now);
         self.time(cx).map(drop)
     }
 
@@ -190,8 +231,8 @@ impl Watchdog {
             return None;
         }
         let now = cx.clock.time_of_edge(cx.cycle);
-        let tick = self.since + u64::from(self.count.div_ceil(STEP));
-        let at = cx.shared::<Shared>().clocks.time_of_tick(WATCHDOG_TICK, tick, now)?;
+        let tick = self.since + u64::from(self.count.div_ceil(self.variant.step));
+        let at = cx.shared::<Shared>().clocks.time_of_tick(self.variant.generator, tick, now)?;
         Some(cx.clock.edge_at_or_after(at))
     }
 }
@@ -203,7 +244,9 @@ impl Block for Watchdog {
             // Type WF in table 568, which does not say what a read gives.
             LOAD => Err(Refused::Unmodelled("a read of a write-only register")),
             REASON => Ok(self.reason),
-            TICK => Err(Refused::Unmodelled("a read of TICK, whose COUNT is the running count")),
+            TICK if self.variant.has_tick => {
+                Err(Refused::Unmodelled("a read of TICK, whose COUNT is the running count"))
+            }
             _ => Ok(*self.scratch(offset)?),
         }
     }
@@ -224,7 +267,7 @@ impl Block for Watchdog {
             }
             LOAD => self.count_from(value & TIME, cx),
             REASON => Err(Refused::Unmodelled("a write to a read-only register")),
-            TICK => {
+            TICK if self.variant.has_tick => {
                 let (enabled, cycles) = (value & TICK_ENABLE != 0, value & TICK_CYCLES);
                 let clocks = &cx.shared::<Shared>().clocks;
                 clocks.with_tick(WATCHDOG_TICK, enabled, cycles).set(cx)?;
@@ -248,7 +291,7 @@ impl Block for Watchdog {
         // The chip has forgotten the waits.
         (self.waits, self.clock_waits) = (None, None);
         if matches!(cause, Reset::PowerOn | Reset::External) {
-            *self = Watchdog { waker: self.waker.take(), ..Watchdog::default() };
+            *self = Watchdog { waker: self.waker.take(), ..Watchdog::new(self.variant) };
         }
         if let Some(clocks) = self.leaves.take() {
             clocks.set(cx).unwrap_or_else(|_| unreachable!("clk_sys runs from the oscillator"));
@@ -644,8 +687,8 @@ mod tests {
     /// the power-on state machine.
     #[test]
     fn a_reset_that_leaves_the_clocks_alone_is_not_modelled() {
-        let what = "a watchdog reset for which WDSEL of the PSM selects none of ROSC, XOSC \
-                    and CLOCKS";
+        let what = "a watchdog reset for which WDSEL of the PSM leaves the clock generators \
+                    or RESETS alone";
         for wdsel in [0, 1 << 3, 1 << 15] {
             let mut chip = chip();
             chip.write(WDSEL, Size::Word, wdsel).unwrap();

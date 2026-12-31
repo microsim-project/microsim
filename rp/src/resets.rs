@@ -13,7 +13,7 @@
 //!
 //! WDSEL picks peripherals for a [watchdog](crate::watchdog) reset to reset. It
 //! decides nothing here, as the watchdog resets that have a model reset them
-//! all, and it is reset with them. The RP2350's has no model.
+//! all, and it is reset with them.
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
@@ -117,33 +117,25 @@ pub(crate) static RP2350: Bits = Bits(&[
     "USBCTRL",
 ]);
 
-/// The registers the model implements on both chips. The others are faults.
-const REGISTERS: [Modelled; 2] = [
+/// The registers the model implements. The others are faults.
+pub(crate) const REGISTERS: &[Modelled] = &[
     // Every peripheral's bit, as Bits::all has them.
     Modelled { name: "RESET", offset: RESET, reset: None },
+    Modelled { name: "WDSEL", offset: WDSEL, reset: Some(0) },
     Modelled { name: "RESET_DONE", offset: RESET_DONE, reset: Some(0) },
 ];
-pub(crate) const RP2350_REGISTERS: &[Modelled] = &REGISTERS;
-/// The RP2040 has WDSEL too.
-pub(crate) const RP2040_REGISTERS: &[Modelled] =
-    &[REGISTERS[0], Modelled { name: "WDSEL", offset: WDSEL, reset: Some(0) }, REGISTERS[1]];
 
 #[derive(Default)]
 pub(crate) struct Resets {
     /// The bit of each peripheral with a model, as a mask, and an address of
     /// it.
     bases: Vec<(u32, u32)>,
-    /// WDSEL, if it has a model.
-    wdsel: Option<u32>,
+    wdsel: u32,
 }
 
 impl Resets {
-    pub(crate) fn rp2040(bases: Vec<(u32, u32)>) -> Resets {
-        Resets { bases, wdsel: Some(0) }
-    }
-
-    pub(crate) fn rp2350(bases: Vec<(u32, u32)>) -> Resets {
-        Resets { bases, wdsel: None }
+    pub(crate) fn new(bases: Vec<(u32, u32)>) -> Resets {
+        Resets { bases, wdsel: 0 }
     }
 }
 
@@ -153,7 +145,7 @@ impl Block for Resets {
         let (held, all) = (shared.held, shared.resets.all());
         match offset {
             RESET => Ok(held),
-            WDSEL => self.wdsel.ok_or(Refused::NoModel),
+            WDSEL => Ok(self.wdsel),
             RESET_DONE => Ok(!held & all),
             _ => Err(Refused::NoModel),
         }
@@ -216,8 +208,7 @@ impl Block for Resets {
                 Ok(())
             }
             WDSEL => {
-                let wdsel = self.wdsel.as_mut().ok_or(Refused::NoModel)?;
-                *wdsel = value & cx.shared::<Shared>().resets.all();
+                self.wdsel = value & cx.shared::<Shared>().resets.all();
                 Ok(())
             }
             // Read-only in table 205, which does not say what a write does.
@@ -228,7 +219,7 @@ impl Block for Resets {
 
     /// The peripherals' resets are the chip's, which sets them all.
     fn reset(&mut self) {
-        self.wdsel = self.wdsel.map(|_| 0);
+        self.wdsel = 0;
     }
 }
 

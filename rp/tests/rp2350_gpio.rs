@@ -94,7 +94,7 @@ fn level(mcu: &Standalone, pin: &str) -> Level {
 }
 
 /// Something on the board that is on `pin`.
-fn host_add(mcu: &mut Standalone, pin: &str) -> DriverId {
+pub(crate) fn host_add(mcu: &mut Standalone, pin: &str) -> DriverId {
     let (net, rails) = (mcu.pad(pin).unwrap(), mcu.rails);
     let mut bench = mcu.sim.component_build("bench", None).on(rails);
     bench.driver_add(net, Electrical::PLACEHOLDER)
@@ -470,7 +470,7 @@ fn the_rp2350a_has_no_gpio_30() {
             Err(BuildError::NoSuchPad(pad)) => {
                 assert!(!is_there, "{part} {pin}");
                 let gpios = if part == "RP2350A" { 30 } else { 48 };
-                assert_eq!(pad.pads.len(), 2 + QSPI.len() + gpios);
+                assert_eq!(pad.pads.len(), 3 + QSPI.len() + gpios);
             }
             Err(other) => panic!("{other}"),
         }

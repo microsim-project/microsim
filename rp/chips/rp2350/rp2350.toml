@@ -247,6 +247,7 @@ size = 0x1000
 kind = "watchdog"
 base = 0x400D_8000
 size = 0x1000
+checked = true
 
 [peripheral.BOOTRAM]
 kind = "bootram"

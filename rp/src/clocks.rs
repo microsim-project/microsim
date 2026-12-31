@@ -66,8 +66,9 @@ use outputs::{Output, Wire};
 use variant::Variant;
 
 use crate::bus::{Block, Bus, Refused};
+use crate::psm::WatchdogResets;
 use crate::rtc::RtcClock;
-use crate::{Shared, psm, spi, uart};
+use crate::{Shared, spi, uart};
 
 const CLK_REF_CTRL: u32 = 0x030;
 const CLK_REF_DIV: u32 = 0x034;
@@ -534,19 +535,26 @@ impl Tree {
     /// "The clk_ref is running from the ring oscillator" again, and the
     /// oscillators keep running if they are not reset. So does the tick
     /// generator, which is the watchdog's.
-    pub(crate) fn after_watchdog(&self, resets: u32, now: Time) -> Result<Tree, &'static str> {
-        if resets & psm::CLOCKS == 0 {
-            return Err("a watchdog reset for which WDSEL of the PSM selects none of ROSC, XOSC \
-                        and CLOCKS");
+    pub(crate) fn after_watchdog(
+        &self,
+        resets: WatchdogResets,
+        now: Time,
+    ) -> Result<Tree, &'static str> {
+        if !resets.rest {
+            return Err("a watchdog reset for which WDSEL of the PSM leaves the clock generators \
+                        or RESETS alone");
         }
-        let mut tree = Tree { tickers: self.tickers, ..Tree::new(self.variant, self.start) };
+        let mut tree = Tree::new(self.variant, self.start);
+        if self.variant.tick_outlasts_watchdog {
+            tree.tickers = self.tickers;
+        }
         if (self.ref_div, self.sys_div) != (tree.ref_div, tree.sys_div) {
             return Err("a watchdog reset while clk_ref or clk_sys has a divisor");
         }
-        if resets & psm::ROSC == 0 {
+        if !resets.rosc {
             tree.rosc_hz = self.rosc_hz;
         }
-        if resets & psm::XOSC == 0 {
+        if !resets.xosc {
             tree.xosc = self.xosc;
         }
         tree.sys_hz(now).map(|_| tree)

@@ -1,4 +1,5 @@
-//! The RUN pin, the chip's external reset: RP2040 datasheet section 2.12.5.
+//! The RUN pin, the chip's external reset: RP2040 datasheet section 2.12.5, and
+//! RP2350 datasheet section 7.3.3. Sections are the RP2040's.
 //!
 //! "Taking RUN low will hold the chip in reset", and "the chip will come out
 //! of reset as soon as RUN is taken high, if all other reset sources have
@@ -29,8 +30,7 @@ use microsim_core::sim::net::{Drive, InputId, Level, NetId};
 use microsim_core::sim::{self, Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
-use crate::pad::{Characteristics, input_add};
-use crate::rp2040::RUN;
+use crate::pad::{Characteristics, RUN, input_add};
 
 /// What a finding of the RUN pin names as having noticed it.
 const BY: &str = "the RUN pin";
