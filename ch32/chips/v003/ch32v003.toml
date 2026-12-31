@@ -4,9 +4,10 @@
 # V1.8.
 name = "CH32V003"
 
-# Signals of no peripheral with registers: the HSE's pins, the reset pin and the
-# single wire of the debug interface, DS table 2-1.
-signals = ["NRST", "OSCI", "OSCO", "SWIO"]
+# Signals of no peripheral with registers, or that AFIO does not map: the clock
+# output, the HSE's pins, the reset pin and the single wire of the debug
+# interface, DS table 2-1.
+signals = ["MCO", "NRST", "OSCI", "OSCO", "SWIO"]
 
 # RM section 3.4.2: RCC_CFGR0 resets to 0x20, the 24 MHz HSI divided by 3.
 [core.qingkev2a]
@@ -76,7 +77,7 @@ af.0 = "TIM1.CH4"
 af.1 = "TIM1.CH2N"
 af.2 = "TIM1.CH4"
 af.3 = "TIM1.CH1"
-functions = ["ADC1.AIN2", "RCC.MCO"]
+functions = ["ADC1.AIN2", "MCO"]
 checked = true
 
 [pad.PC5]

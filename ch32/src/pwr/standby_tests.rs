@@ -349,6 +349,12 @@ fn what_standby_mode_would_cut_short_is_a_fault() {
     set(&mut mcu, RCC_CTLR, ctlr | 1 << 16);
     let fault = sleep_fault(&mut mcu);
     assert!(fault.contains("before a clock is ready"), "{fault}");
+
+    let mut mcu = standby_chip();
+    let cfgr0 = read(&mut mcu, RCC_CFGR0);
+    set(&mut mcu, RCC_CFGR0, cfgr0 | 0b100 << 24);
+    let fault = sleep_fault(&mut mcu);
+    assert!(fault.contains("a clock on the output MCO"), "{fault}");
 }
 
 /// RM section 2.3.3: the chip waits for the flash. The model refuses that. The

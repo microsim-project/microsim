@@ -15,6 +15,9 @@
 //! V1.8 table 3-22 has the "data output disable time". An input follows the pin
 //! in every mode but analog, as the "input driver" is on in all of figures 7-2
 //! to 7-4. In analog mode what it sees is unknown.
+//!
+//! AFIO does not map the clock output MCO, which RCC drives on PC4 while
+//! RCC_CFGR0 selects a clock.
 // TODO: measure on hardware what a pin does without a peripheral that drives it,
 // and with two of them.
 //!
@@ -46,7 +49,7 @@ use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::gate::Gate;
 use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Pin,
-    PortInputs, Route, Shared, Taken, input_signal,
+    PortInputs, Shared, Taken, input_signal, mco,
 };
 
 use crate::afio;
@@ -190,7 +193,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         cx.builder.pad(name, net);
         cx.input(net, thresholds)
     });
-    let routes = pin_routes(&chip.routes, letter, cx);
+    let routes = pin_routes(chip, letter, cx);
     let drivers = std::array::from_fn(|pin| {
         cx.sim.driver_add(pins[pin].net, cx.pad_drivers.of(&format!("P{letter}{pin}")))
     });
@@ -242,10 +245,23 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 
 /// The routes of the port with letter `letter`, with their signals' nets and
 /// the port's drivers on the input signals.
-fn pin_routes(routes: &[Route], letter: char, cx: &mut Context) -> Vec<PinRoute> {
+fn pin_routes(chip: &Description, letter: char, cx: &mut Context) -> Vec<PinRoute> {
     let mut found = Vec::new();
-    for route in routes {
-        let Some(pin) = route.pin.strip_prefix(&format!("P{letter}")) else { continue };
+    let of_port = |pad: &str| pad.strip_prefix(&format!("P{letter}"))?.parse().ok();
+    // AFIO does not map MCO, so it is on its pin whenever RCC drives it.
+    if let Some(pin) = chip.pad_of("MCO").and_then(of_port) {
+        found.push(PinRoute {
+            pin,
+            field: Vec::new(),
+            value: 0,
+            output: Some(cx.signal(mco::MCO)),
+            releases: false,
+            input: None,
+            driven: Drive::HighZ,
+        });
+    }
+    for route in &chip.routes {
+        let Some(pin) = of_port(&route.pin) else { continue };
         let peripheral = route.signal.split('_').next().expect("a signal names its peripheral");
         let is_of = |name| name == peripheral || name == route.signal;
         let bits = afio::REMAPS.iter().find(|(name, _)| is_of(*name));
@@ -257,7 +273,7 @@ fn pin_routes(routes: &[Route], letter: char, cx: &mut Context) -> Vec<PinRoute>
         };
         let input = input.map(|signal| cx.signal(&signal));
         found.push(PinRoute {
-            pin: pin.parse().expect("a pad is named by its port and number"),
+            pin,
             field: bits.iter().map(|&bit| cx.signal(&afio::remap_signal(bit))).collect(),
             value: route.af.into(),
             releases: peripheral.starts_with("SPI"),

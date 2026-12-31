@@ -9,7 +9,25 @@
 //!
 //! The HSE takes a crystal of 4 to 25 MHz (datasheet V1.8 table 3-10) between
 //! PA1 and PA2, which AFIO_PCFR1's PA1PA2_RM has to give it first: see
-//! [`crate::afio`].
+//! [`crate::afio`]. With HSEBYP set, it takes a clock on PA1 in its place, from
+//! the same range (table 3-9), and SYSCLK has that clock's edges: see
+//! [`microsim_stm32::bypass`]. A clock that is not there, or that changes while
+//! HSEON is set, is a fault. "This bit needs to be written with HSEON at 0"
+//! (section 3.4.1), and one write may set both.
+// TODO: measure on hardware whether the bypass needs PA1PA2_RM set, and whether
+// PA2 stays a GPIO pin with it.
+//!
+//! HSITRIM moves the HSI by 60 kHz a step from where 16 has it. The nominal
+//! frequency, by which the flash's latency goes, stays 24 MHz.
+// TODO: measure on hardware that a higher value is a higher frequency, as with
+// the STM32's. The manual does not say.
+//!
+//! MCO puts SYSCLK, the HSI, the HSE or the PLL out on its signal, which PC4
+//! carries as a multiplexed output (section 3.3.5.4): see
+//! [`microsim_stm32::mco`]. With no clock selected it leaves PC4 to TIM1. A
+//! clock that is off is a fault.
+// TODO: measure on hardware what PC4 does with no clock selected or with a clock
+// that is off, and with TIM1 on it too.
 //!
 //! No document gives the time the PLL takes to lock. The model has
 //! [`PLL_LOCK`], so that firmware that does not wait for PLLRDY is found out.
@@ -31,11 +49,10 @@
 //! SRAMEN clear stops the SRAM's clock in Sleep mode. Only the DMA would
 //! notice, and so the two together are a fault.
 //!
-//! Not modelled, and a fault: the clock output MCO, the HSE's bypass, trimming
-//! the HSI, an HCLK that is not a
-//! whole number of hertz, turning off a clock that SYSCLK or the PLL runs from,
-//! switching an oscillator on again before its ready flag drops, accesses other
-//! than words, and reserved bits.
+//! Not modelled, and a fault: Standby mode with a clock on MCO, an HCLK that is
+//! not a whole number of hertz, turning off a clock that SYSCLK or the PLL runs
+//! from, switching an oscillator on again before its ready flag drops, accesses
+//! other than words, and reserved bits.
 //!
 //! HSICAL differs from chip to chip, and the model reads it as 0.
 
@@ -45,9 +62,11 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::sim::{Rate, Time};
+use microsim_stm32::bypass::{self, Bypass};
 use microsim_stm32::crystal::Accepts;
 use microsim_stm32::gate::{self, Gate};
 use microsim_stm32::hsi::Hsi;
+use microsim_stm32::mco::{self, Output, Source};
 use microsim_stm32::oscillator::{Oscillator, Requester};
 use microsim_stm32::peripheral_reset::{PeripheralResets, ResetRegister};
 use microsim_stm32::{
@@ -84,6 +103,11 @@ const CTLR_BITS: u32 =
     HSION | HSIRDY | HSITRIM | HSICAL | HSEON | HSERDY | HSEBYP | CSSON | PLLON | PLLRDY;
 /// HSITRIM at 16, "which can adjust the HSI to 24MHz ±1%".
 const HSITRIM_RESET: u32 = 16 << 3;
+/// "The change of HSICAL is adjusted about 60kHz per step", and HSITRIM is
+/// superimposed on HSICAL.
+const HSITRIM_STEP_HZ: i64 = 60_000;
+/// RCC_CTLR after a reset, without its ready flags.
+const CTLR_RESET: u32 = HSITRIM_RESET | HSION;
 
 // RCC_CFGR0, section 3.4.2.
 const SW: u32 = 0b11;
@@ -141,6 +165,14 @@ const POWER_ON_FLAGS: u32 = PORRSTF | PINRSTF;
 // TODO: measure on hardware. No document gives it.
 const PLL_LOCK: Time = Time::from_us(100);
 
+/// RCC's waits for the clock on PA1 to change, and for MCO to be low. Those for
+/// a ready flag have number 0.
+const BYPASS_WAIT: u64 = 1;
+const MCO_WAIT: u64 = 2;
+
+/// MCO lets go of its signal with no clock.
+const MCO_TRAITS: mco::Traits = mco::Traits { idle: Drive::HighZ, at_once: false };
+
 /// The HSE's crystals and its start-up time: datasheet V1.8 table 3-10.
 const HSE_CRYSTAL: Accepts = Accepts {
     hz: 4_000_000..=25_000_000,
@@ -161,7 +193,7 @@ const RESETS: [ResetRegister; 2] = [
 /// The registers the model implements. The other enable registers are the
 /// gates'.
 pub const REGISTERS: &[ModelledRegister] = &[
-    ModelledRegister { name: "CTLR", offset: CTLR, reset: Some(HSITRIM_RESET | HSIRDY | HSION) },
+    ModelledRegister { name: "CTLR", offset: CTLR, reset: Some(CTLR_RESET | HSIRDY) },
     ModelledRegister { name: "CFGR0", offset: CFGR0, reset: Some(CFGR0_RESET) },
     ModelledRegister { name: "INTR", offset: INTR, reset: Some(0) },
     ModelledRegister { name: "APB2PRSTR", offset: APB2PRSTR, reset: Some(0) },
@@ -219,9 +251,9 @@ struct Rcc {
     base: u32,
     names: Names,
     hsi: Hsi,
-    /// RCC_CTLR's HSION, HSEON, CSSON and PLLON.
+    /// RCC_CTLR but its ready flags and HSICAL.
     ctlr: u32,
-    /// RCC_CFGR0's HPRE, ADCPRE and PLLSRC.
+    /// RCC_CFGR0 but SW and SWS.
     cfgr0: u32,
     /// The drivers of [`ADC_PRESCALER`].
     adc_prescaler: [DriverId; 5],
@@ -233,6 +265,11 @@ struct Rcc {
     hsi_ready_until: Time,
     /// The HSE, once HSEON was set, with the crystal found then.
     hse: Option<Oscillator>,
+    /// The clock that the HSE has in place of a crystal, if HSEBYP was set.
+    bypass: Option<Bypass>,
+    mco: Output,
+    /// How often SYSCLK has changed.
+    sysclk_changes: u32,
     /// When PLLON was set, while it is.
     pll_since: Option<Time>,
     /// RCC_RSTSCKR but LSIRDY.
@@ -251,6 +288,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         // Nothing outside the chip loads the net.
         cx.sim.driver_add(net, Electrical::PLACEHOLDER)
     });
+    let mco = Output::new(mco::MCO, MCO_WAIT, MCO_TRAITS, cx);
     let enable = |offset| {
         let gates = chip.gates.iter().filter(|gate| gate.register == offset);
         let gates = gates.map(|gate| (1 << gate.bit, cx.gate(&gate.peripheral))).collect();
@@ -261,13 +299,16 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         base: description.base,
         names: Names::new(description),
         hsi: cx.hsi,
-        ctlr: HSION,
+        ctlr: CTLR_RESET,
         cfgr0: CFGR0_RESET,
         adc_prescaler,
         sw: HSI,
         hsi_ready_at: Some(Time::ZERO),
         hsi_ready_until: Time::ZERO,
         hse: None,
+        bypass: None,
+        mco,
+        sysclk_changes: 0,
         pll_since: None,
         rstsckr: POWER_ON_FLAGS,
         ready: Ready::default(),
@@ -291,7 +332,14 @@ impl Rcc {
         }
     }
 
-    /// The HSE's rate, while it has a crystal.
+    /// The HSI's rate with HSITRIM as `ctlr` has it.
+    fn hsi_rate(&self, ctlr: u32) -> Rate {
+        let steps = i64::from((ctlr & HSITRIM) >> HSITRIM.trailing_zeros()) - 16;
+        let hz = self.hsi.rate.hz.checked_add_signed(steps * HSITRIM_STEP_HZ);
+        Rate { hz: hz.expect("the HSI is far faster than the steps"), ..self.hsi.rate }
+    }
+
+    /// The HSE's rate, while it has a crystal or a clock.
     fn hse_rate(&self) -> Rate {
         self.hse.as_ref().map_or(0, Oscillator::hz).into()
     }
@@ -299,7 +347,7 @@ impl Rcc {
     /// SYSCLK's rate with `sw` in use and `cfgr0`.
     fn sysclk(&self, sw: u32, cfgr0: u32) -> Rate {
         let input = match (sw, cfgr0 & PLLSRC) {
-            (HSI, _) | (PLL, 0) => self.hsi.rate,
+            (HSI, _) | (PLL, 0) => self.hsi_rate(self.ctlr),
             _ => self.hse_rate(),
         };
         if sw == PLL { input.derived(2 * input.nominal_hz) } else { input }
@@ -339,6 +387,71 @@ impl Rcc {
         self.pll_ready_at().is_some_and(|at| now >= at)
     }
 
+    /// An edge of the clock on PA1, if SYSCLK is that clock with `sw` in use.
+    fn bypass_edge(&self, sw: u32) -> Option<Time> {
+        self.bypass.filter(|_| sw == HSE)?;
+        self.hse.as_ref()?.ready_at()
+    }
+
+    /// The clock on MCO, if one, or a refusal if it is off.
+    fn output(&self) -> Result<Option<Source>, PeripheralFault> {
+        let (rate, ready) = match (self.cfgr0 & MCO) >> MCO.trailing_zeros() {
+            0b100 => {
+                let rate = self.sysclk(self.sw, self.cfgr0);
+                return Ok(Some(match self.bypass_edge(self.sw) {
+                    Some(edge) => Source::from_ready((rate, 1), edge),
+                    None => Source::sysclk((rate, 1), self.sysclk_changes),
+                }));
+            }
+            0b101 => (self.hsi_rate(self.ctlr), self.hsi_ready_at),
+            0b110 => (self.hse_rate(), self.hse.as_ref().and_then(Oscillator::ready_at)),
+            0b111 => (self.sysclk(PLL, self.cfgr0), self.pll_ready_at()),
+            _ => return Ok(None),
+        };
+        match ready {
+            Some(ready) => Ok(Some(Source::from_ready((rate, 1), ready))),
+            None => refused("the clock output MCO of a clock that is off (RCC_CFGR0 MCO)"),
+        }
+    }
+
+    /// Refuse a change of the clock on PA1 while HSEON is set, and have MCO
+    /// carry its clock, as RCC is polled.
+    fn clocks_follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if let Some(bypass) = self.bypass.filter(|_| self.ctlr & HSEON != 0) {
+            bypass.check(cx.nets)?;
+            if let Some(waker) = &self.ready.waker {
+                bypass.watch(BYPASS_WAIT, waker, cx);
+            }
+        }
+        let source = self.output()?;
+        self.mco.follow(source, self.ready.waker.as_ref(), cx);
+        Ok(())
+    }
+
+    /// Set HCLK to what `sw` and `cfgr0` make of the clocks, for which SYSCLK
+    /// has `changed` or not, or refuse it.
+    fn hclk_switch(
+        &mut self,
+        sw: u32,
+        cfgr0: u32,
+        changed: bool,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let hclk = self.hclk(sw, cfgr0)?;
+        let edge = self.bypass_edge(sw);
+        let shared = cx.shared_mut::<Shared>();
+        let is_new = hclk != shared.clocks.rate();
+        shared.clocks.hclk_set(hclk)?;
+        shared.hpre = hpre(cfgr0);
+        match edge {
+            Some(edge) if is_new || changed => cx.clock_switch(cx.cycle + 1, hclk, edge),
+            None if is_new => cx.frequency_set(cx.cycle, hclk),
+            _ => {}
+        }
+        self.sysclk_changes += u32::from(changed);
+        Ok(())
+    }
+
     /// Set the flags of RCC_INTR that are due.
     fn flags_update(&mut self, cx: &mut BusCx) {
         let lsi = cx.shared::<Shared>().lsi.ready_at();
@@ -367,7 +480,6 @@ impl Rcc {
         Ok(match offset {
             CTLR => {
                 self.ctlr
-                    | HSITRIM_RESET
                     | bit(HSIRDY, self.hsi_ready(now))
                     | bit(HSERDY, self.hse_ready(now))
                     | bit(PLLRDY, self.pll_ready(now))
@@ -389,13 +501,10 @@ impl Rcc {
         if value & !CTLR_BITS != 0 {
             return refused("setting a reserved bit in RCC_CTLR");
         }
-        if value & HSEBYP != 0 {
-            return refused("the HSE bypass, a clock on PA1 (RCC_CTLR HSEBYP)");
+        if (value ^ self.ctlr) & HSEBYP != 0 && self.ctlr & HSEON != 0 {
+            return refused("a change of RCC_CTLR's HSEBYP while HSEON is set");
         }
-        if value & HSITRIM != HSITRIM_RESET {
-            return refused("trimming the HSI (RCC_CTLR HSITRIM)");
-        }
-        let ctlr = value & (HSION | HSEON | CSSON | PLLON);
+        let ctlr = value & (HSION | HSITRIM | HSEON | HSEBYP | CSSON | PLLON);
         let (starts, stops) = (ctlr & !self.ctlr, self.ctlr & !ctlr);
         if stops & PLLON != 0 && self.sw == PLL {
             return refused("clearing PLLON while the PLL is SYSCLK");
@@ -411,7 +520,7 @@ impl Rcc {
             return refused("setting RCC_CTLR's HSION again before HSIRDY drops");
         }
         if starts & HSEON != 0 {
-            self.hse = Some(self.hse_find(now, cx)?);
+            self.hse_find(ctlr & HSEBYP != 0, now, cx)?;
         }
         if (starts | stops) & HSEON != 0
             && let Some(hse) = &mut self.hse
@@ -426,7 +535,7 @@ impl Rcc {
             if self.hsi_ready(now) {
                 // "After the HSION bit is cleared to 0, it takes 6 HSI cycles
                 // for the bit to be cleared to 0."
-                let cycles = Time::from_ps(6_000_000_000_000 / self.hsi.rate.hz);
+                let cycles = Time::from_ps(6_000_000_000_000 / self.hsi_rate(self.ctlr).hz);
                 self.hsi_ready_until = now + cycles;
             }
             self.hsi_ready_at = None;
@@ -438,12 +547,20 @@ impl Rcc {
         }
         // The flash is programmed on the HSI.
         cx.shared_mut::<Shared>().clocks.hsi_ready_at = self.hsi_ready_at;
+        let old = self.sysclk(self.sw, self.cfgr0);
         self.ctlr = ctlr;
-        Ok(())
+        let trimmed = old != self.sysclk(self.sw, self.cfgr0);
+        self.hclk_switch(self.sw, self.cfgr0, trimmed, cx)
     }
 
-    /// The HSE, off, with its crystal, for setting HSEON at `now`.
-    fn hse_find(&self, now: Time, cx: &mut BusCx) -> Result<Oscillator, PeripheralFault> {
+    /// Find the HSE's crystal, or its clock if it is `bypassed`, for setting
+    /// HSEON at `now`.
+    fn hse_find(
+        &mut self,
+        bypassed: bool,
+        now: Time,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
         if self.hse_ready(now) {
             return refused("setting RCC_CTLR's HSEON again before HSERDY drops");
         }
@@ -455,18 +572,26 @@ impl Rcc {
         if shared.inputs[&'A'].reserved[1] != Some(Taken::Hse) {
             return refused("the HSE while PA1 and PA2 are GPIO pins (AFIO_PCFR1 PA1PA2_RM)");
         }
+        if bypassed {
+            let pin = shared.hse_input.as_ref();
+            // TODO: measure on hardware when HSERDY rises. The model takes the
+            // first rising edge.
+            let clock = (&HSE_CRYSTAL.hz, 1);
+            let (clock, hse, finding) = bypass::find(pin, &shared.inputs, cx.nets, clock, now)?;
+            finding.into_iter().for_each(|finding| cx.report(finding));
+            (self.hse, self.bypass) = (Some(hse), Some(clock));
+            return Ok(());
+        }
         let (hse, findings) = HSE_CRYSTAL.find(shared.hse_pins.as_ref(), cx.nets, now)?;
         findings.into_iter().for_each(|finding| cx.report(finding));
-        Ok(hse)
+        (self.hse, self.bypass) = (Some(hse), None);
+        Ok(())
     }
 
     /// Take a new RCC_CFGR0, section 3.4.2.
     fn cfgr0_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(SW | SWS | HPRE | ADCPRE | PLLSRC | MCO) != 0 {
             return refused("setting a reserved bit in RCC_CFGR0");
-        }
-        if value & MCO_ON != 0 {
-            return refused("the clock output MCO (RCC_CFGR0 MCO)");
         }
         if (value ^ self.cfgr0) & PLLSRC != 0 && self.ctlr & PLLON != 0 {
             return refused("a change of RCC_CFGR0's PLLSRC while PLLON is set");
@@ -482,17 +607,10 @@ impl Rcc {
         if sw != self.sw && !is_ready {
             return refused("a system clock that is not ready (RCC_CFGR0 SW)");
         }
-        // MCO's low bits do nothing while its high one is clear.
         let cfgr0 = value & (HPRE | ADCPRE | PLLSRC | MCO);
-        let (sysclk, hclk) = (self.sysclk(sw, cfgr0), self.hclk(sw, cfgr0)?);
-        let shared = cx.shared_mut::<Shared>();
-        sysclk_check(sysclk.nominal_hz, shared.clocks.flash_latency())?;
-        let changed = hclk != shared.clocks.rate();
-        shared.clocks.hclk_set(hclk)?;
-        shared.hpre = hpre(cfgr0);
-        if changed {
-            cx.frequency_set(cx.cycle, hclk);
-        }
+        let sysclk = self.sysclk(sw, cfgr0);
+        sysclk_check(sysclk.nominal_hz, cx.shared::<Shared>().clocks.flash_latency())?;
+        self.hclk_switch(sw, cfgr0, sw != self.sw, cx)?;
         (self.sw, self.cfgr0) = (sw, cfgr0);
         self.adc_tell(cx);
         Ok(())
@@ -539,22 +657,21 @@ impl Rcc {
                 "Standby mode before a clock is ready whose interrupt RCC_INTR enables",
             );
         }
-        let hclk = self.hclk(HSI, self.cfgr0)?;
+        if self.cfgr0 & MCO_ON != 0 {
+            // TODO: measure on hardware what PC4 does then.
+            return refused("Standby mode with a clock on the output MCO (RCC_CFGR0 MCO)");
+        }
+        self.hclk_switch(HSI, self.cfgr0, self.sw != HSI, cx)?;
         let shared = cx.shared_mut::<Shared>();
-        let changed = hclk != shared.clocks.rate();
-        shared.clocks.hclk_set(hclk)?;
         shared.clocks.hsi_ready_at = None;
         shared.hse = None;
-        if changed {
-            cx.frequency_set(cx.cycle, hclk);
-        }
         let now = cx.clock.time_of_edge(cx.cycle);
         if let Some(hse) = &mut self.hse {
             hse.request(Requester::Rcc, false, now);
         }
         // Section 3.4.1 has hardware set HSION as the chip wakes, and clear
         // HSEON and PLLON as it goes into Standby mode.
-        self.ctlr = self.ctlr & CSSON | HSION;
+        self.ctlr = self.ctlr & (HSITRIM | HSEBYP | CSSON) | HSION;
         self.sw = HSI;
         (self.hsi_ready_at, self.pll_since) = (None, None);
         Ok(())
@@ -619,15 +736,19 @@ impl MemoryMapped for Rcc {
             RSTSCKR => self.rstsckr_write(value, cx),
             offset => self.enable_write(offset, value, cx),
         }?;
-        // The write may have started a clock whose flag is enabled.
+        // The write may have started a clock whose flag is enabled, or stopped
+        // the one on MCO.
         self.flags_update(cx);
-        Ok(())
+        self.output().map(|_| ())
     }
 }
 
 impl Peripheral for Rcc {
     fn poll(&mut self, cx: &mut BusCx) {
         self.flags_update(cx);
+        if let Err(fault) = self.clocks_follow(cx) {
+            cx.fault(fault);
+        }
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -657,7 +778,9 @@ impl Peripheral for Rcc {
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let old = if cause == Reset::PowerOn { 0 } else { self.rstsckr & RESET_FLAGS };
         self.rstsckr = old | flags(cause);
-        (self.ctlr, self.cfgr0, self.sw) = (HSION, CFGR0_RESET, HSI);
+        (self.ctlr, self.cfgr0, self.sw) = (CTLR_RESET, CFGR0_RESET, HSI);
+        self.mco.reset(cx);
+        self.bypass = None;
         self.adc_tell(cx);
         (self.hsi_ready_at, self.hsi_ready_until) = (Some(Time::ZERO), Time::ZERO);
         cx.shared_mut::<Shared>().clocks.hsi_ready_at = self.hsi_ready_at;
@@ -669,5 +792,7 @@ impl Peripheral for Rcc {
     }
 }
 
+#[cfg(test)]
+mod clock_tests;
 #[cfg(test)]
 mod tests;

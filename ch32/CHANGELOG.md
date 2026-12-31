@@ -17,3 +17,5 @@ What changes for users of `microsim-ch32`.
 - A reset other than the one at power-on holds the chip for the parameter
   `tRSTTEMPO(other)`, 300 us. For an external reset, that is from when NRST
   rises.
+- RCC puts a clock out on PC4 with MCO, takes a clock on PA1 with HSEBYP, and
+  trims the HSI with HSITRIM.

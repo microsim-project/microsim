@@ -227,10 +227,7 @@ fn what_has_no_model_in_rcc_is_refused_by_name() {
     let mut mcu = chip();
     for (register, value, text) in [
         (CTLR, CTLR_RESET | 1 << 2, "reserved bit in RCC_CTLR"),
-        (CTLR, CTLR_RESET | 1 << 18, "HSEBYP"),
-        (CTLR, CTLR_RESET ^ 1 << 3, "HSITRIM"),
         (CFGR0, 0x20 | 1 << 8, "reserved bit in RCC_CFGR0"),
-        (CFGR0, 0x20 | 0b100 << 24, "MCO"),
         (INTR, 1 << 9, "reserved bit in RCC_INTR"),
         (AHBPCENR, 1, "SRAMEN"),
         (RCC_APB2PCENR, 1 << 1, "reserved bit"),
