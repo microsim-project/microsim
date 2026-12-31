@@ -8,6 +8,6 @@ What changes for users of `microsim-nrf`.
   CLOCK, the POWER, the NVMC, the write protection of the ACL, the UICR, the
   FICR, the GPIO, the GPIOTE, the SAADC, the TIMERs, the RTCs, the WDT, the
   PWMs, the UART, the UARTEs, the SPIs, the SPIMs, the SPISs, the TWIs, the
-  TWIMs, the TWISs, the USBD, the TEMP, the RNG, the PPI, the EGUs and the FPU's
-  interrupt. Touching any other peripheral is a fault that names it and the
-  register.
+  TWIMs, the TWISs, the QSPI, the USBD, the TEMP, the RNG, the PPI, the EGUs and
+  the FPU's interrupt. Touching any other peripheral is a fault that names it and
+  the register.

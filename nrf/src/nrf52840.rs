@@ -12,11 +12,11 @@
 //! Of the peripherals, the CLOCK, the POWER, the NVMC, the UICR, the FICR, the
 //! GPIO, the GPIOTE, the SAADC, the TIMERs, the RTCs, the WDT, the PWMs, the
 //! UART, the UARTEs, the SPIs, the SPIMs, the SPISs, the TWIs, the TWIMs, the
-//! TWISs, the USBD, the TEMP, the RNG, the PPI, the EGUs and the FPU's
-//! interrupt have a model, whose modules list what they leave out. The others
-//! are on the bus without one: touching a register stops the run with a fault
-//! that names it. The external flash that the QSPI maps at 0x1200_0000 is not
-//! there at all.
+//! TWISs, the QSPI, the USBD, the TEMP, the RNG, the PPI, the EGUs and the
+//! FPU's interrupt have a model, whose modules list what they leave out. The
+//! others are on the bus without one: touching a register stops the run with a
+//! fault that names it. The external flash that the QSPI maps at 0x1200_0000 is
+//! not there at all.
 //!
 //! Firmware can bring contents for the UICR. The FICR has what production
 //! writes, some of which a test can choose with [`Config::ficr`].
@@ -47,7 +47,7 @@ pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params, draw};
 use microsim_core::part::SetupError;
 use microsim_core::peripheral::PeripheralId;
-use microsim_core::peripheral::task::Async;
+use microsim_core::peripheral::task::{Async, Cx};
 pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{self, NetId, Rails};
 use microsim_core::sim::{self, Measured, Sim};
@@ -71,6 +71,7 @@ use crate::pads::{self, Pads};
 use crate::power::{Comparator, Detector, Power};
 use crate::ppi::{self, Ppi};
 use crate::pwm::{self, Pwm};
+use crate::qspi::{self, Qspi};
 use crate::rng::Rng;
 use crate::rtc::Rtc;
 use crate::saadc::{self, Saadc};
@@ -549,7 +550,19 @@ impl Parts<'_> {
     /// Put the peripheral of `group` on the bus, which only does what `model`
     /// says.
     fn model_add(&self, builder: &mut Builder<v7m::Config>, group: &Group, model: impl Model) {
-        let block = Async::new(Block::new(group, self.ppi, model), interface::run);
+        self.task_add(builder, group, model, interface::run);
+    }
+
+    /// Put the peripheral of `group` on the bus, with `model` and the task
+    /// `run`.
+    fn task_add<M: Model, F: Future<Output = ()> + Send + 'static>(
+        &self,
+        builder: &mut Builder<v7m::Config>,
+        group: &Group,
+        model: M,
+        run: fn(Cx<Block<M>>) -> F,
+    ) {
+        let block = Async::new(Block::new(group, self.ppi, model), run);
         builder.peripheral(&group.name(), group.first, group.last, block);
     }
 
@@ -640,8 +653,7 @@ impl Parts<'_> {
             ["gpiote"] => self.model_add(builder, group, Gpiote::new()),
             ["uarte"] | ["uart", "uarte"] => {
                 let uarte = Uarte::new(self.ram, group.kinds().len() == 2);
-                let uarte = Block::new(group, self.ppi, uarte);
-                builder.peripheral(&name, first, last, Async::new(uarte, uarte::run));
+                self.task_add(builder, group, uarte, uarte::run);
             }
             [.., "spim"] | [.., "spim", "spis"] | [.., "spim", "spis", "twi", "twim", "twis"] => {
                 self.serial_add(builder, group);
@@ -664,14 +676,12 @@ impl Parts<'_> {
                 let temp = self.chip.peripherals.iter().find(|temp| temp.kind == "temp");
                 self.model_add(builder, group, self.temp(temp.ok_or("it has no TEMP")?)?);
             }
-            ["pwm"] => {
-                let pwm = Block::new(group, self.ppi, Pwm::new(self.ram));
-                builder.peripheral(&name, first, last, Async::new(pwm, pwm::run));
-            }
+            ["pwm"] => self.task_add(builder, group, Pwm::new(self.ram), pwm::run),
+            ["qspi"] => self.task_add(builder, group, Qspi::new(self.ram), qspi::run),
             ["saadc"] => {
                 let inputs = saadc::INPUTS.map(|pad| self.net(pad).ok());
-                let saadc = Block::new(group, self.ppi, Saadc::new(self.ram, self.rails, inputs));
-                builder.peripheral(&name, first, last, Async::new(saadc, saadc::run));
+                let saadc = Saadc::new(self.ram, self.rails, inputs);
+                self.task_add(builder, group, saadc, saadc::run);
             }
             ["usbd"] => self.usbd_add(builder, group)?,
             // Its registers are the NVMC's memory.

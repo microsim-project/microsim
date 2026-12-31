@@ -16,6 +16,7 @@ mod nvmc;
 mod power;
 mod ppi;
 mod pwm;
+mod qspi;
 mod reset;
 mod rng;
 mod rtc;

@@ -288,14 +288,20 @@ pub(crate) fn pin_float(bus: &mut BusCx, pin: usize) {
 
 /// What `input` of a pin reads at the time being processed. `what` names it if
 /// that is not clear, which is a finding.
-pub(crate) fn input_read(
-    bus: &mut BusCx,
-    (net, input): (NetId, InputId),
-    what: &'static str,
-) -> Level {
-    let (since, reads) = bus.nets.reading_stretch_at(input, bus.time());
-    if let Some(finding) = Finding::unclear_input(reads, net, since, what) {
+pub(crate) fn input_read(bus: &mut BusCx, input: (NetId, InputId), what: &'static str) -> Level {
+    let (reads, finding) = input_peek(bus, input, what);
+    if let Some(finding) = finding {
         bus.report(finding);
     }
     reads
+}
+
+/// What [`input_read`] returns, and the finding, which is not reported.
+pub(crate) fn input_peek(
+    bus: &BusCx,
+    (net, input): (NetId, InputId),
+    what: &'static str,
+) -> (Level, Option<Finding<()>>) {
+    let (since, reads) = bus.nets.reading_stretch_at(input, bus.time());
+    (reads, Finding::unclear_input(reads, net, since, what))
 }
