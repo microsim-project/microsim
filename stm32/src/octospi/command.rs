@@ -2,9 +2,12 @@
 //! pins that carry them out.
 
 use microsim_core::peripheral::task::Cx;
+use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::{Finding, PeripheralFault};
 
+use super::late::Delay;
+use super::strobe::Strobe;
 use super::{
     ABDTR, ABMODE, ABSIZE, ADDTR, ADMODE, ADSIZE, BY, CKMODE, CSHT, DCYC, DDTR, DHQC, DMM, DMODE,
     DQSE, IDTR, IMODE, INDIRECT_WRITE, ISIZE, MSEL, MTYP, PRESCALER, Pins, Regs, SSHIFT, Stop,
@@ -12,10 +15,15 @@ use super::{
 };
 use crate::{Shared, supply};
 
+/// Memory type 1, which has the second byte of each two first.
+const REVERSED: u32 = 1;
+
 /// What goes out before the data: `bytes` bytes of `value` on `lines` lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Phase {
     pub lines: u32,
+    /// At double transfer rate.
+    pub is_double: bool,
     pub bytes: u32,
     pub value: u32,
 }
@@ -31,7 +39,29 @@ pub(super) struct Format {
     pub dummy: u32,
     /// The lines of the data, or 0 without a data phase.
     pub data: u32,
+    /// The data are at double transfer rate.
+    pub is_double: bool,
+    /// DQS strobes the data of a read, and masks those of a write.
+    pub has_strobe: bool,
+    /// The second byte of each two comes first.
+    pub is_reversed: bool,
     pub reads: bool,
+}
+
+impl Format {
+    /// How many bytes of data a cycle of CLK has at least.
+    pub fn unit(&self) -> usize {
+        if self.data == 8 && self.is_double { 2 } else { 1 }
+    }
+
+    /// Whether a command leaves out single bytes of two with DQS.
+    pub fn masks(&self) -> bool {
+        self.has_strobe && !self.reads
+    }
+
+    fn phases(&self) -> impl Iterator<Item = Phase> {
+        [self.instruction, self.address, self.alternate].into_iter().flatten()
+    }
 }
 
 /// The lines of a phase whose mode is `mode`.
@@ -39,27 +69,58 @@ fn lines(mode: u32) -> Result<u32, PeripheralFault> {
     match mode {
         0..=2 => Ok(mode),
         3 => Ok(4),
-        4 => refused("a phase of an OCTOSPI's command on eight lines"),
+        4 => Ok(8),
         _ => refused("a reserved mode of a phase in OCTOSPI_CCR"),
     }
+}
+
+/// The registers that a command's format is in: OCTOSPI_CCR and those like it.
+struct Source {
+    ccr: u32,
+    tcr: u32,
+    ir: u32,
+    abr: u32,
 }
 
 impl Regs {
     /// The format of the command that the registers have.
     pub(super) fn format(&self) -> Result<Format, PeripheralFault> {
-        let [ccr, tcr] = [reg::CCR, reg::TCR].map(|offset| self.get(offset));
-        self.settings_check(ccr, tcr)?;
-        let phase = |mode: u32, size: u32, value: u32| -> Result<_, PeripheralFault> {
+        let [ccr, tcr, ir, abr] =
+            [reg::CCR, reg::TCR, reg::IR, reg::ABR].map(|offset| self.get(offset));
+        self.format_of(&Source { ccr, tcr, ir, abr }, self.mode() != INDIRECT_WRITE)
+    }
+
+    /// The format of a write to the memory in its window.
+    pub(super) fn write_format(&self) -> Result<Format, PeripheralFault> {
+        let [ccr, tcr, ir, abr] =
+            [reg::WCCR, reg::WTCR, reg::WIR, reg::WABR].map(|offset| self.get(offset));
+        self.format_of(&Source { ccr, tcr, ir, abr }, false)
+    }
+
+    fn format_of(&self, source: &Source, reads: bool) -> Result<Format, PeripheralFault> {
+        let &Source { ccr, tcr, ir, abr } = source;
+        self.settings_check()?;
+        let phase = |mode: u32, double: u32, size: u32, value: u32| {
             let (lines, bytes) = (lines(field(ccr, mode))?, field(ccr, size) + 1);
-            Ok((lines > 0).then_some(Phase { lines, bytes, value }))
+            let phase = Phase { lines, is_double: ccr & double != 0, bytes, value };
+            if phase.lines == 8 && phase.is_double && bytes % 2 != 0 {
+                return undefined(
+                    "a phase of an OCTOSPI's command of an odd number of bytes on eight lines at \
+                     double transfer rate, which ends in the middle of a clock cycle",
+                );
+            }
+            Ok((lines > 0).then_some(phase))
         };
         let format = Format {
-            instruction: phase(IMODE, ISIZE, self.get(reg::IR))?,
-            address: phase(ADMODE, ADSIZE, 0)?,
-            alternate: phase(ABMODE, ABSIZE, self.get(reg::ABR))?,
+            instruction: phase(IMODE, IDTR, ISIZE, ir)?,
+            address: phase(ADMODE, ADDTR, ADSIZE, 0)?,
+            alternate: phase(ABMODE, ABDTR, ABSIZE, abr)?,
             dummy: tcr & DCYC,
             data: lines(field(ccr, DMODE))?,
-            reads: self.mode() != INDIRECT_WRITE,
+            is_double: ccr & DDTR != 0,
+            has_strobe: ccr & DQSE != 0,
+            is_reversed: field(self.get(reg::DCR1), MTYP) == REVERSED,
+            reads,
         };
         let others = [format.address.is_some(), format.alternate.is_some(), format.data > 0];
         let others = others.into_iter().filter(|&other| other).count();
@@ -68,18 +129,43 @@ impl Regs {
             // case supported is instruction-phase-only."
             return undefined("an OCTOSPI's command of a single phase that is no instruction");
         }
-        if format.reads && format.data > 1 && format.dummy == 0 {
-            // Section 28.4.4: "there must be at least one dummy cycle when
-            // using the dual-SPI, the quad-SPI, or the octal-SPI mode, to
-            // receive data".
-            return undefined("an OCTOSPI's read on two or four lines without a dummy cycle");
+        if reads {
+            self.read_check(&format)?;
         }
         Ok(format)
     }
 
+    /// Check the data phase of a read.
+    fn read_check(&self, format: &Format) -> Result<(), PeripheralFault> {
+        if format.data > 1 && format.dummy == 0 {
+            // Section 28.4.4: "there must be at least one dummy cycle when
+            // using the dual-SPI, the quad-SPI, or the octal-SPI mode, to
+            // receive data".
+            return undefined("an OCTOSPI's read on several lines without a dummy cycle");
+        }
+        if format.is_double && self.get(reg::TCR) & SSHIFT != 0 {
+            // Section 28.7.15.
+            return undefined("an OCTOSPI's SSHIFT with data at double transfer rate");
+        }
+        if format.has_strobe && format.unit() == 1 {
+            return refused(
+                "an OCTOSPI's read with DQS (OCTOSPI_CCR DQSE) that is not on eight lines at \
+                 double transfer rate, of which RM0456 has no figure",
+            );
+        }
+        if format.unit() == 2 && format.is_reversed && !format.has_strobe {
+            // Figure 148 has the first byte half a cycle later than figure 157,
+            // and nothing says when it is sampled without DQS.
+            return refused(
+                "an OCTOSPI's read on eight lines at double transfer rate from a memory of type 1 \
+                 (OCTOSPI_DCR1 MTYP) without DQS",
+            );
+        }
+        Ok(())
+    }
+
     /// Refuse what has no model, whatever the phases are.
-    fn settings_check(&self, ccr: u32, tcr: u32) -> Result<(), PeripheralFault> {
-        // Memory types 0 to 2 differ on eight lines alone (section 28.4.14).
+    fn settings_check(&self) -> Result<(), PeripheralFault> {
         match field(self.get(reg::DCR1), MTYP) {
             0..=2 => {}
             3 => return refused("an OCTOSPI's Macronix RAM mode (OCTOSPI_DCR1 MTYP)"),
@@ -91,15 +177,6 @@ impl Regs {
         }
         if self.cr & MSEL != 0 {
             return refused("an OCTOSPI with a memory on IO4 to IO7 (OCTOSPI_CR MSEL)");
-        }
-        if ccr & (IDTR | ADDTR | ABDTR | DDTR) != 0 {
-            return refused("an OCTOSPI's double transfer rate (OCTOSPI_CCR)");
-        }
-        if ccr & DQSE != 0 {
-            return refused("an OCTOSPI's data strobe (OCTOSPI_CCR DQSE)");
-        }
-        if tcr & DHQC != 0 {
-            return refused("an OCTOSPI's hold of a quarter cycle (OCTOSPI_TCR DHQC)");
         }
         let dcr2 = self.get(reg::DCR2);
         if dcr2 & PRESCALER == 0 {
@@ -122,22 +199,35 @@ impl Regs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Stopped;
 
-/// What IO0 to IO3 are driven to.
-type Outputs = [Drive; 4];
+/// What IO0 to IO7 are driven to.
+type Outputs = [Drive; 8];
+
+/// IO4 to IO7 are "in output mode and forced to 0" but for a phase on eight
+/// lines, IO3 is high and IO2 low on one line or two, and IO1 is an input on
+/// one: section 28.4.5.
+const RESTING: Outputs = [
+    Drive::Unknown,
+    Drive::HighZ,
+    Drive::Low,
+    Drive::High,
+    Drive::Low,
+    Drive::Low,
+    Drive::Low,
+    Drive::Low,
+];
 
 fn drive(high: bool) -> Drive {
     if high { Drive::High } else { Drive::Low }
 }
 
-/// IO0 to IO3 with the lowest of `bits` on the data lines, of which there are
-/// `lines`: section 28.4.5.
+/// IO0 to IO7 with the lowest of `bits` on the data lines, of which there are
+/// `lines`.
 fn outputs(lines: u32, bits: u32) -> Outputs {
-    let bit = |line: u32| drive(bits >> line & 1 != 0);
-    match lines {
-        4 => [bit(0), bit(1), bit(2), bit(3)],
-        2 => [bit(0), bit(1), Drive::Low, Drive::High],
-        _ => [bit(0), Drive::HighZ, Drive::Low, Drive::High],
+    let mut outputs = RESTING;
+    for (line, output) in (0..lines).zip(&mut outputs) {
+        *output = drive(bits >> line & 1 != 0);
     }
+    outputs
 }
 
 /// The same in the dummy cycles before data on `lines` lines, and as it comes
@@ -147,13 +237,20 @@ fn outputs(lines: u32, bits: u32) -> Outputs {
 /// transactions, and are forced to either high or low levels during write
 /// transactions", which are unknown levels here. So is IO0 on a single line.
 fn dummy_outputs(lines: u32, reads: bool) -> Outputs {
-    let data = if reads { Drive::HighZ } else { Drive::Unknown };
-    match lines {
-        4 => [data; 4],
-        2 => [data, data, Drive::Low, Drive::High],
-        _ => [Drive::Unknown, Drive::HighZ, Drive::Low, Drive::High],
+    let mut outputs = RESTING;
+    if lines > 1 {
+        outputs[..lines as usize].fill(if reads { Drive::HighZ } else { Drive::Unknown });
     }
+    outputs
 }
+
+/// The lines that data on `lines` lines come in on: IO1 for a single one.
+fn inputs(lines: u32) -> std::ops::Range<usize> {
+    if lines == 1 { 1..2 } else { 0..lines as usize }
+}
+
+/// The most cycles of CLK that a read waits for DQS after the dummy cycles.
+const MOST_WAIT: u32 = 64;
 
 /// The pins during a job, with the settings that BUSY protects.
 ///
@@ -171,29 +268,39 @@ pub(super) struct Wires<'a> {
     rests_high: bool,
     /// The inputs are sampled at the falling edge.
     is_shifted: bool,
+    /// The outputs hold for a quarter of a cycle.
+    holds: bool,
     /// How long NCS stays high.
     deselected: u64,
     /// CLK is held low after its last cycle.
     is_stalled: bool,
+    /// The outputs of this command change between the edges of the kernel
+    /// clock: see [`super::late`].
+    is_late: bool,
+    /// The data of a read that DQS strobes.
+    strobe: Option<Strobe>,
 }
 
 impl<'a> Wires<'a> {
     pub(super) fn new(cx: &'a Cx<Regs>) -> Self {
         cx.regs(|regs| {
-            let [dcr1, dcr2] = [reg::DCR1, reg::DCR2].map(|offset| regs.get(offset));
+            let [dcr1, dcr2, tcr] = [reg::DCR1, reg::DCR2, reg::TCR].map(|offset| regs.get(offset));
             let period = u64::from(dcr2 & PRESCALER) + 1;
             Wires {
                 cx,
-                pins: regs.pins,
+                pins: regs.pins.clone(),
                 next: 0,
                 // Section 28.7.3: "The clock signal remains low one cycle
                 // longer than it stays high."
                 low: period.div_ceil(2),
                 high: period / 2,
                 rests_high: dcr1 & CKMODE != 0,
-                is_shifted: regs.get(reg::TCR) & SSHIFT != 0,
+                is_shifted: tcr & SSHIFT != 0,
+                holds: tcr & DHQC != 0,
                 deselected: (u64::from(field(dcr1, CSHT)) + 1) * period,
                 is_stalled: false,
+                is_late: false,
+                strobe: None,
             }
         })
     }
@@ -213,29 +320,83 @@ impl<'a> Wires<'a> {
         if stopping.is_none() { Ok(()) } else { Err(Stopped) }
     }
 
-    /// Have NCS fall, one cycle of CLK before that rises for the first time
-    /// (section 28.4.20).
-    pub(super) async fn select(&mut self) {
+    /// The time of the cycle of the kernel clock that is processed.
+    fn time(&self) -> Time {
+        self.cx.nets(|_, clock| clock.time_of_edge(self.cx.now()))
+    }
+
+    /// Have NCS fall for a command of `format`, one cycle of CLK before that
+    /// rises for the first time (section 28.4.20).
+    pub(super) async fn select(&mut self, format: &Format) {
         let start = self.cx.regs(|regs| regs.free_at).max(self.cx.now() + 1);
         self.cx.until(start).await;
-        self.frequency_check();
+        let range = self.frequency_check();
+        self.strobe = None;
+        self.is_late =
+            self.holds || format.is_double || format.phases().any(|phase| phase.is_double);
+        if self.is_late {
+            let delay = self.delay(range, format.has_strobe);
+            self.pins.delay.set(delay);
+        }
         self.cx.drive(self.pins.ncs, Drive::Low);
         // Section 28.4.5: "IO4 to IO7 are in output mode and forced to 0."
-        self.pins.io[4..].iter().for_each(|&line| self.cx.drive(line, Drive::Low));
+        (4..8).for_each(|line| self.output(line, Drive::Low));
         self.next = start + self.high;
+    }
+
+    /// When the outputs change after an edge of CLK, in the voltage range
+    /// `range`: DS14216 rev 5 table 129, and 130 for a command with DQS.
+    ///
+    /// The tables have DHQC in range 1 alone. The model takes that for the
+    /// other ranges too, and range 1 without it for ranges 2 and 3.
+    fn delay(&self, range: usize, has_strobe: bool) -> Delay {
+        if self.holds {
+            let hz = self.cx.nets(|_, clock| clock.hz());
+            let quarter = self.period() * 1_000_000_000_000 / hz / 4;
+            let late = if has_strobe { 1_250 } else { 1_500 };
+            let hold = Time::from_ps(quarter.saturating_sub(500));
+            return Delay { hold, valid: Time::from_ps(quarter + late) };
+        }
+        let [hold, valid] = match (range, has_strobe) {
+            (4, false) => [8_000, 19_750],
+            (4, true) => [7_750, 19_500],
+            (_, false) => [4_000, 9_250],
+            (_, true) => [4_000, 9_500],
+        };
+        Delay { hold: Time::from_ps(hold), valid: Time::from_ps(valid) }
+    }
+
+    /// Drive one of IO0 to IO7.
+    fn output(&self, line: usize, drive: Drive) {
+        let drivers = if self.is_late { &self.pins.late } else { &self.pins.io };
+        self.cx.drive(drivers[line], drive);
+    }
+
+    fn outputs(&self, outputs: Outputs) {
+        (0..).zip(outputs).for_each(|(line, drive)| self.output(line, drive));
+    }
+
+    /// Drive DQS.
+    fn mask(&self, drive: Drive) {
+        let driver = if self.is_late { self.pins.dqs_late } else { self.pins.dqs };
+        self.cx.drive(driver, drive);
     }
 
     /// Have NCS rise, one cycle of CLK after that rose for the last time, or at
     /// once if it is stalled (section 28.4.20).
-    pub(super) async fn deselect(&mut self) {
-        let is_stalled = std::mem::take(&mut self.is_stalled);
-        if !self.rests_high {
+    pub(super) async fn deselect(&mut self, format: &Format) {
+        // "Because the DTR operations must finish with a falling edge, CLK is
+        // low when NCS rises".
+        let ends_low = format.is_double && format.data > 0;
+        let is_stalled = std::mem::take(&mut self.is_stalled) || ends_low;
+        if !self.rests_high || ends_low {
             self.cx.until(self.next).await;
             self.cx.drive(self.pins.clk, Drive::Low);
         }
         self.cx.until(self.next + self.low).await;
         self.cx.drive(self.pins.ncs, Drive::High);
-        self.pins.io.iter().for_each(|&line| self.cx.drive(line, Drive::HighZ));
+        self.outputs([Drive::HighZ; 8]);
+        self.mask(Drive::HighZ);
         let now = self.cx.now();
         self.cx.regs(|regs| regs.free_at = now + self.deselected);
         if is_stalled && self.rests_high {
@@ -258,20 +419,32 @@ impl<'a> Wires<'a> {
         self.next = self.next.max(self.cx.now());
     }
 
-    /// A cycle of CLK with `outputs`. Returns what comes in on IO0 to IO3 at
-    /// its rising edge, or with SSHIFT half a cycle later, if it `samples`
-    /// some.
-    async fn clock(&mut self, outputs: Outputs, samples: &[usize]) -> Result<u32, Stopped> {
+    /// Begin a cycle of CLK with `outputs`.
+    async fn fall(&mut self, outputs: Outputs) -> Result<(), Stopped> {
         self.cx.until(self.next).await;
         self.check()?;
         self.cx.drive(self.pins.clk, Drive::Low);
-        for (&line, drive) in self.pins.io.iter().zip(outputs) {
-            self.cx.drive(line, drive);
-        }
+        self.outputs(outputs);
         self.cx.until(self.next + self.low).await;
-        let sampled = if self.is_shifted { 0 } else { self.sample(samples) };
+        Ok(())
+    }
+
+    /// Have CLK rise in its cycle.
+    fn rise(&mut self) {
         self.cx.drive(self.pins.clk, Drive::High);
         self.next += self.period();
+    }
+
+    /// A cycle of CLK with `outputs`. Returns what comes in on `samples` at its
+    /// rising edge, or with SSHIFT half a cycle later, if there are any.
+    async fn clock(
+        &mut self,
+        outputs: Outputs,
+        samples: std::ops::Range<usize>,
+    ) -> Result<u32, Stopped> {
+        self.fall(outputs).await?;
+        let sampled = if self.is_shifted { 0 } else { self.sample(samples.clone()) };
+        self.rise();
         if self.is_shifted && !samples.is_empty() {
             self.cx.until(self.next).await;
             return Ok(self.sample(samples));
@@ -279,40 +452,143 @@ impl<'a> Wires<'a> {
         Ok(sampled)
     }
 
+    /// A cycle of CLK at double transfer rate, with `first` from its falling
+    /// edge and `second` from its rising edge on.
+    async fn clock_double(
+        &mut self,
+        [first, second]: [Outputs; 2],
+        masks: [Option<Drive>; 2],
+    ) -> Result<(), Stopped> {
+        self.cx.until(self.next).await;
+        self.check()?;
+        if let [Some(mask), _] = masks {
+            self.mask(mask);
+        }
+        self.fall(first).await?;
+        self.outputs(second);
+        if let [_, Some(mask)] = masks {
+            self.mask(mask);
+        }
+        self.rise();
+        Ok(())
+    }
+
     /// The levels of `lines`, the first the lowest bit. One that floats, or is
     /// at a level nobody knows, is a finding, and reads as 0 if it is allowed.
-    fn sample(&self, lines: &[usize]) -> u32 {
-        lines.iter().enumerate().fold(0, |bits, (index, &line)| {
-            let net = self.pins.inputs[line];
+    fn sample(&self, lines: std::ops::Range<usize>) -> u32 {
+        (0..).zip(&self.pins.inputs[lines]).fold(0, |bits, (index, &net)| {
             let level = self.cx.level(net);
-            let time = self.cx.nets(|_, clock| clock.time_of_edge(self.cx.now()));
-            if let Some(finding) = Finding::unclear_input(level, net, time, BY) {
+            if let Some(finding) = Finding::unclear_input(level, net, self.time(), BY) {
                 self.cx.report(finding);
             }
             bits | u32::from(level == Level::High) << index
         })
     }
 
-    /// Send `byte` on `lines` lines, its highest bits first.
-    pub(super) async fn byte_out(&mut self, byte: u8, lines: u32) -> Result<(), Stopped> {
-        for shift in (0..8).step_by(lines as usize).rev() {
-            self.clock(outputs(lines, u32::from(byte) >> shift), &[]).await?;
+    /// Send `bytes` on `lines` lines, the highest bits of each first. At double
+    /// transfer rate they end with a cycle of CLK.
+    async fn send(&mut self, bytes: &[u8], lines: u32, is_double: bool) -> Result<(), Stopped> {
+        let mut first = None;
+        for &byte in bytes {
+            for shift in (0..8).step_by(lines as usize).rev() {
+                let outputs = outputs(lines, u32::from(byte) >> shift);
+                if !is_double {
+                    self.clock(outputs, 0..0).await?;
+                } else if let Some(first) = first.take() {
+                    self.clock_double([first, outputs], [None; 2]).await?;
+                } else {
+                    first = Some(outputs);
+                }
+            }
         }
         Ok(())
     }
 
-    /// Take a byte from `lines` lines: IO1 on a single one.
-    pub(super) async fn byte_in(&mut self, lines: u32) -> Result<u8, Stopped> {
-        let samples: &[usize] = match lines {
-            4 => &[0, 1, 2, 3],
-            2 => &[0, 1],
-            _ => &[1],
-        };
-        let mut byte = 0;
-        for _ in 0..8 / lines {
-            byte = byte << lines | self.clock(dummy_outputs(lines, true), samples).await?;
+    /// Send the data of a [`Format::unit`], with None for a byte that DQS has
+    /// the memory leave out.
+    pub(super) async fn data_out(
+        &mut self,
+        format: &Format,
+        bytes: [Option<u8>; 2],
+    ) -> Result<(), Stopped> {
+        if format.unit() == 1 {
+            if format.has_strobe {
+                self.cx.until(self.next).await;
+                self.mask(Drive::Low);
+            }
+            let byte = bytes[0].expect("a single byte is not masked");
+            return self.send(&[byte], format.data, format.is_double).await;
         }
-        Ok(byte as u8)
+        let [first, second] = if format.is_reversed { [bytes[1], bytes[0]] } else { bytes };
+        let masks = [first, second].map(|byte| format.has_strobe.then_some(drive(byte.is_none())));
+        let levels = [first, second].map(|byte| match byte {
+            Some(byte) => outputs(8, byte.into()),
+            None => [Drive::Unknown; 8],
+        });
+        self.clock_double(levels, masks).await
+    }
+
+    /// Take the data of a [`Format::unit`], one byte or two.
+    pub(super) async fn data_in(&mut self, format: &Format) -> Result<[Option<u8>; 2], Stopped> {
+        if format.unit() == 1 {
+            let (lines, samples) = (format.data, inputs(format.data));
+            let resting = dummy_outputs(lines, true);
+            let mut byte = 0;
+            if format.is_double {
+                for _ in 0..4 / lines {
+                    let [first, second] = self.double_in(resting, samples.clone()).await?;
+                    byte = byte << (2 * lines) | first << lines | second;
+                }
+            } else {
+                for _ in 0..8 / lines {
+                    byte = byte << lines | self.clock(resting, samples.clone()).await?;
+                }
+            }
+            return Ok([Some(byte as u8), None]);
+        }
+        let [first, second] = if format.has_strobe {
+            self.strobed_in().await?
+        } else {
+            self.double_in(dummy_outputs(8, true), 0..8).await?.map(|byte| byte as u8)
+        };
+        let bytes = if format.is_reversed { [second, first] } else { [first, second] };
+        Ok(bytes.map(Some))
+    }
+
+    /// A cycle of CLK at double transfer rate in which `samples` come in, at
+    /// its rising edge and the falling one after it: section 28.4.5, "on the
+    /// following, opposite edge".
+    async fn double_in(
+        &mut self,
+        outputs: Outputs,
+        samples: std::ops::Range<usize>,
+    ) -> Result<[u32; 2], Stopped> {
+        self.fall(outputs).await?;
+        let first = self.sample(samples.clone());
+        self.rise();
+        self.cx.until(self.next).await;
+        Ok([first, self.sample(samples)])
+    }
+
+    /// The next two bytes that DQS strobes, with cycles of CLK until they are
+    /// there.
+    async fn strobed_in(&mut self) -> Result<[u8; 2], Stopped> {
+        for _ in 0..MOST_WAIT {
+            let now = self.time();
+            let strobe = self.strobe.as_mut().expect("begun with the dummy cycles");
+            let findings = self.cx.nets(|nets, _| strobe.follow(nets, now));
+            let bytes = strobe.next();
+            findings.into_iter().for_each(|finding| self.cx.report(finding));
+            if let Some(bytes) = bytes {
+                return Ok(bytes);
+            }
+            self.clock(dummy_outputs(8, true), 0..0).await?;
+        }
+        self.cx.fault(PeripheralFault::Undefined {
+            what: "an OCTOSPI's read with DQS (OCTOSPI_CCR DQSE) from a memory that does not \
+                   strobe it",
+        });
+        Err(Stopped)
     }
 
     /// Send what comes before the data of a command to `address`, with its
@@ -326,38 +602,48 @@ impl<'a> Wires<'a> {
         let address = format.address.zip(address).map(|(phase, value)| Phase { value, ..phase });
         let instruction = format.instruction.filter(|_| instructs);
         for phase in [instruction, address, format.alternate].into_iter().flatten() {
-            let bytes = phase.value.to_le_bytes();
-            for &byte in bytes[..phase.bytes as usize].iter().rev() {
-                self.byte_out(byte, phase.lines).await?;
-            }
+            let bytes = phase.value.to_be_bytes();
+            let bytes = &bytes[4 - phase.bytes as usize..];
+            self.send(bytes, phase.lines, phase.is_double).await?;
+        }
+        if format.reads && format.has_strobe {
+            self.cx.until(self.next).await;
+            let range = self.range();
+            let (time, pins) = (self.time(), &self.pins);
+            let new =
+                self.cx.nets(|nets, _| Strobe::new(pins.dqs_in, pins.inputs, range, nets, time));
+            self.strobe = Some(new);
         }
         for _ in 0..format.dummy {
-            self.clock(dummy_outputs(format.data, format.reads), &[]).await?;
+            self.clock(dummy_outputs(format.data, format.reads), 0..0).await?;
         }
         Ok(())
     }
 
-    /// Report a CLK that is faster than DS14216 rev 5 table 128 allows.
-    fn frequency_check(&self) {
-        let fastest = self.cx.access(|_, bus| {
-            let range = bus.shared::<Shared>().clocks.range();
-            fastest(range, supply::vdd(bus))
-        });
-        let time = self.cx.nets(|_, clock| {
-            let is_too_fast = clock.hz() > fastest * self.period();
-            is_too_fast.then(|| clock.time_of_edge(self.cx.now()))
-        });
-        if let Some(time) = time {
-            self.cx.report(Finding::clock_frequency(self.pins.clk_out, time, BY));
+    /// The voltage range that the chip is in.
+    fn range(&self) -> usize {
+        self.cx.access(|_, bus| bus.shared::<Shared>().clocks.range())
+    }
+
+    /// Report a CLK that is faster than DS14216 rev 5 tables 128 to 130 allow.
+    /// Returns the voltage range.
+    fn frequency_check(&self) -> usize {
+        let range = self.range();
+        let fastest = self.cx.access(|_, bus| fastest(range, supply::vdd(bus)));
+        let is_too_fast = self.cx.nets(|_, clock| clock.hz() > fastest * self.period());
+        if is_too_fast {
+            self.cx.report(Finding::clock_frequency(self.pins.clk_out, self.time(), BY));
         }
+        range
     }
 }
 
 /// The fastest CLK in the voltage range `range` with VDD at `microvolts`:
-/// DS14216 rev 5 table 128.
+/// DS14216 rev 5 tables 128 to 130, which agree.
 ///
-/// The table has ranges 1 and 4 alone. The model takes the limit of range 1 for
-/// 2 and 3, and the lower one of range 1 for a VDD between the two that it has.
+/// The tables have ranges 1 and 4 alone. The model takes the limit of range 1
+/// for 2 and 3, and the lower one of range 1 for a VDD between the two that it
+/// has.
 pub(super) fn fastest(range: usize, microvolts: Option<i64>) -> u64 {
     match (range, microvolts) {
         (4, _) => 25_000_000,

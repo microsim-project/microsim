@@ -217,6 +217,11 @@ impl Regions {
         self.encrypts
     }
 
+    /// Whether reads of `addr` are decrypted.
+    pub fn decrypts(&self, addr: u32) -> Result<bool, PeripheralFault> {
+        Ok(self.find(addr)?.is_some())
+    }
+
     /// The enabled region that `addr` is in, and its index.
     fn find(&self, addr: u32) -> Result<Option<(u32, Region)>, PeripheralFault> {
         let mut found = None;

@@ -216,13 +216,11 @@ fn an_abort_ends_a_read_that_waits_with_an_error() {
 
 /// RM0456 rev 7 section 28.4.15: "Any access to OCTOSPI_DR in this mode returns
 /// zero." Section 28.7.9: OCTOSPI_AR "can be modified only when BUSY = 0 and
-/// FMODE ≠ 11". A write to the memory has no model.
+/// FMODE ≠ 11".
 #[test]
 fn the_data_and_address_registers_are_of_no_use() {
     let mut b = bench();
     b.set(reg::AR, 0x123).map(0).set(reg::DR, 5).set(reg::AR, 0x456);
     assert_eq!((b.get(reg::DR), b.get(reg::AR)), (0, 0x123));
     assert_eq!(b.get(reg::SR), 0);
-    let fault = b.mcu.write(WINDOW, Size::Word, 0).unwrap_err();
-    assert_eq!(what(fault), "a write to the memory of an OCTOSPI in its window");
 }

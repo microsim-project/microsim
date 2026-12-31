@@ -26,7 +26,7 @@ pub(super) async fn behaviour(cx: Cx<Regs>) {
             Job::Polling { format, address, bytes } => {
                 polling(&mut wires, &format, address, bytes).await
             }
-            Job::MemoryMapped { format } => memory_mapped(&mut wires, &format).await,
+            Job::MemoryMapped => memory_mapped(&mut wires).await,
         };
         // A read of OCTOSPI_DR gets what there is, before an abort flushes it.
         cx.regs(|regs| regs.running = false);
@@ -53,8 +53,8 @@ fn is_boundary(cx: &Cx<Regs>, address: Option<u32>) -> bool {
 }
 
 /// The interface ends a read early, to go on with another command.
-fn split(wires: &Wires) {
-    if wires.rests_high() {
+fn split(wires: &Wires, format: &Format) {
+    if format.reads && !format.is_double && wires.rests_high() {
         let by = "an OCTOSPI's read in clock mode 3 that is split may lose a byte (ES0587 rev 6 \
                   section 2.3.2)";
         wires.cx.access(|_, bus| bus.report(Finding::erratum(bus.time(), by)));
@@ -69,16 +69,14 @@ async fn indirect(
     mut left: Option<u64>,
 ) -> Result<(), Stopped> {
     loop {
-        wires.select().await;
+        wires.select(format).await;
         let result = indirect_part(wires, format, &mut address, &mut left).await;
-        wires.deselect().await;
+        wires.deselect(format).await;
         result?;
         if left == Some(0) {
             return Ok(());
         }
-        if format.reads {
-            split(wires);
-        }
+        split(wires, format);
     }
 }
 
@@ -91,17 +89,23 @@ async fn indirect_part(
     left: &mut Option<u64>,
 ) -> Result<(), Stopped> {
     let cx = wires.cx;
-    wires.phases(format, *address, true).await?;
+    let even = address.map(|address| address & !(format.unit() as u32 - 1));
+    wires.phases(format, even, true).await?;
     let mut is_first = true;
     while *left != Some(0) {
         if !std::mem::take(&mut is_first) && is_boundary(cx, *address) {
             return Ok(());
         }
+        // The bytes of the next unit: one of two at an odd address, or at the
+        // end.
+        let first = address.map_or(0, |address| address as usize % format.unit());
+        let bytes = left.unwrap_or(u64::MAX).min((format.unit() - first) as u64);
+        let count = bytes as usize;
         // Section 28.4.20: "When the FIFO stays full during a read operation,
         // or if the FIFO stays empty during a write operation, the operation
         // stalls and CLK stays low".
         let is_blocked = |regs: &mut Regs| {
-            if format.reads { regs.fifo.len() == FIFO } else { regs.fifo.is_empty() }
+            if format.reads { regs.fifo.len() + count > FIFO } else { regs.fifo.len() < count }
         };
         if cx.regs(is_blocked) {
             wires.stall().await;
@@ -112,15 +116,18 @@ async fn indirect_part(
             wires.resume();
         }
         if format.reads {
-            let byte = wires.byte_in(format.data).await?;
-            cx.access(|regs, bus| regs.noting(bus, |regs, _| regs.fifo.push_back(byte)));
+            let data = wires.data_in(format).await?;
+            cx.access(|regs, bus| {
+                regs.noting(bus, |regs, _| regs.fifo.extend(data.into_iter().flatten()));
+            });
         } else {
-            let byte = cx.access(|regs, bus| regs.noting(bus, |regs, _| regs.fifo.pop_front()));
-            wires.byte_out(byte.expect("the FIFO is not empty"), format.data).await?;
+            let data =
+                cx.access(|regs, bus| regs.noting(bus, |regs, _| regs.unit_take(first, count)));
+            wires.data_out(format, data).await?;
         }
         answer(cx).await;
-        *address = address.map(|address| address.wrapping_add(1));
-        *left = left.map(|left| left - 1);
+        *address = address.map(|address| address.wrapping_add(count as u32));
+        *left = left.map(|left| left - bytes);
     }
     Ok(())
 }
@@ -134,9 +141,9 @@ async fn polling(
 ) -> Result<(), Stopped> {
     let cx = wires.cx;
     loop {
-        wires.select().await;
+        wires.select(format).await;
         let status = status_read(wires, format, address, bytes).await;
-        wires.deselect().await;
+        wires.deselect(format).await;
         let (status, is_over) = (status?, cx.now());
         let matches = cx.access(|regs, bus| {
             regs.noting(bus, |regs, _| {
@@ -167,33 +174,54 @@ async fn status_read(
     bytes: u32,
 ) -> Result<u32, Stopped> {
     wires.phases(format, address, true).await?;
-    let mut status = 0;
-    for index in 0..bytes {
-        status |= u32::from(wires.byte_in(format.data).await?) << (8 * index);
+    let (mut status, mut read) = (0, 0);
+    while read < bytes {
+        for byte in wires.data_in(format).await?.into_iter().flatten() {
+            status |= u32::from(byte) << (8 * read);
+            read += 1;
+        }
     }
     Ok(status)
 }
 
-/// Read the memory for the accesses to it, and what follows them, until the
-/// interface is stopped.
-async fn memory_mapped(wires: &mut Wires<'_>, format: &Format) -> Result<(), Stopped> {
+/// Read and write the memory for the accesses to it, and read what follows
+/// them, until the interface is stopped.
+async fn memory_mapped(wires: &mut Wires<'_>) -> Result<(), Stopped> {
     let cx = wires.cx;
     loop {
         wires.check()?;
-        let Some(address) = cx.regs(Regs::read_start) else {
+        let (address, format) = if let Some(address) = cx.regs(|regs| regs.write_start()) {
+            (address, cx.regs(|regs| regs.write_format()))
+        } else if let Some(address) = cx.regs(Regs::read_start) {
+            (address, cx.regs(|regs| regs.format()))
+        } else {
             cx.written().await;
             continue;
         };
-        wires.select().await;
-        let result = stream(wires, format, address).await;
-        wires.deselect().await;
+        let format = match format {
+            Ok(format) => format,
+            // The access that asked for it has checked it, but MSEL may change
+            // while BUSY is set.
+            Err(fault) => {
+                cx.fault(fault);
+                return Err(Stopped);
+            }
+        };
+        wires.select(&format).await;
+        let result = if format.reads {
+            stream(wires, &format, address).await
+        } else {
+            write_stream(wires, &format, address).await
+        };
+        wires.deselect(&format).await;
+        cx.regs(Regs::write_note);
         if result? == Ended::Timeout {
             cx.access(|regs, bus| regs.noting(bus, |regs, _| regs.flags |= TOF));
         }
     }
 }
 
-/// Why a read of memory-mapped mode ended.
+/// Why a command of memory-mapped mode ended.
 #[derive(PartialEq, Eq)]
 enum Ended {
     /// An access is to another address, or the memory is at its end.
@@ -225,31 +253,102 @@ async fn stream(
             return Ok(Ended::Over);
         }
         if address != start && is_boundary(cx, Some(address)) {
-            split(wires);
+            split(wires, format);
             return Ok(Ended::Boundary);
         }
-        if cx.regs(|regs| regs.fifo.len() == FIFO) {
+        let is_blocked = |regs: &mut Regs| {
+            regs.fifo.len() + format.unit() > FIFO && !regs.is_writing && !regs.has_missed()
+        };
+        if cx.regs(is_blocked) {
             wires.stall().await;
-            if is_timed_out(wires).await? {
-                split(wires);
+            if is_timed_out(wires, is_blocked).await? {
+                split(wires, format);
                 return Ok(Ended::Timeout);
             }
             wires.resume();
             continue;
         }
-        let byte = wires.byte_in(format.data).await?;
-        cx.access(|regs, bus| regs.noting(bus, |regs, _| regs.fifo.push_back(byte)));
+        let data = wires.data_in(format).await?;
+        cx.access(|regs, bus| {
+            regs.noting(bus, |regs, _| {
+                // A write may have taken the FIFO meanwhile.
+                if !regs.is_writing {
+                    regs.fifo.extend(data.into_iter().flatten());
+                }
+            });
+        });
         answer(cx).await;
-        address += 1;
+        address += format.unit() as u32;
     }
 }
 
-/// Wait until the FIFO has room or an access is to another address, but with
-/// TCEN no longer than the timeout. Returns whether that has passed.
+/// Write what the FIFO has to the memory, from `address` on, for as long as the
+/// accesses follow.
+async fn write_stream(
+    wires: &mut Wires<'_>,
+    format: &Format,
+    mut address: u32,
+) -> Result<Ended, Stopped> {
+    let cx = wires.cx;
+    let unit = format.unit();
+    wires.phases(format, Some(address & !(unit as u32 - 1)), true).await?;
+    let start = address;
+    loop {
+        let is_waiting = |regs: &mut Regs| regs.write_step(address, unit) == Step::Wait;
+        let mut is_over = false;
+        if cx.regs(is_waiting) {
+            wires.stall().await;
+            cx.regs(Regs::write_note);
+            is_over = is_timed_out(wires, is_waiting).await?;
+        }
+        let count = match cx.regs(|regs| regs.write_step(address, unit)) {
+            Step::Over => return Ok(Ended::Over),
+            Step::Send(count) => count,
+            // The first byte of two, whose second does not come.
+            Step::Wait if cx.regs(|regs| !regs.fifo.is_empty()) => 1,
+            Step::Wait => return Ok(Ended::Timeout),
+        };
+        if address != start && is_boundary(cx, Some(address)) {
+            return Ok(Ended::Boundary);
+        }
+        wires.resume();
+        let first = address as usize % unit;
+        let data = cx.access(|regs, bus| {
+            regs.noting(bus, |regs, _| {
+                regs.head += count as u32;
+                regs.unit_take(first, count)
+            })
+        });
+        address += count as u32;
+        wires.data_out(format, data).await?;
+        answer(cx).await;
+        if first + count < unit {
+            // The memory is past the byte that was left out.
+            return Ok(if is_over { Ended::Timeout } else { Ended::Over });
+        }
+    }
+}
+
+/// What a command that writes the memory does next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    /// Send so many bytes.
+    Send(usize),
+    /// Wait for more.
+    Wait,
+    /// End, as what comes next needs another command.
+    Over,
+}
+
+/// Wait while the interface `is_blocked`, but with TCEN no longer than the
+/// timeout. Returns whether that has passed.
 ///
 /// Section 28.7.18: OCTOSPI_LPTR has "how many CLK cycles the OCTOSPI waits
 /// after the clock becomes inactive and until it raises the NCS".
-async fn is_timed_out(wires: &Wires<'_>) -> Result<bool, Stopped> {
+async fn is_timed_out(
+    wires: &Wires<'_>,
+    is_blocked: impl Fn(&mut Regs) -> bool,
+) -> Result<bool, Stopped> {
     let cx = wires.cx;
     let timeout = cx.regs(|regs| {
         (regs.cr & TCEN != 0).then(|| u64::from(regs.get(reg::LPTR)) * wires.period())
@@ -257,7 +356,7 @@ async fn is_timed_out(wires: &Wires<'_>) -> Result<bool, Stopped> {
     let ends = timeout.map(|timeout| cx.now() + timeout);
     loop {
         wires.check()?;
-        if !cx.regs(|regs| regs.fifo.len() == FIFO && !regs.has_missed()) {
+        if !cx.regs(&is_blocked) {
             return Ok(false);
         }
         if ends.is_some_and(|ends| cx.now() >= ends) {
@@ -284,17 +383,58 @@ impl Regs {
 
     /// Whether a read of memory-mapped mode goes on with the byte at `address`.
     fn reads_on(&mut self, address: u32) -> bool {
-        u64::from(address) < self.window_bytes() && !self.has_missed()
+        !self.is_writing && u64::from(address) < self.window_bytes() && !self.has_missed()
     }
 
     /// Where the next read of memory-mapped mode starts, if one does: at the
     /// address that the bus waits for, or after what the FIFO has.
     fn read_start(&mut self) -> Option<u32> {
-        if let (true, Some(Waiting::Memory(address, ..))) = (self.has_missed(), self.waiting) {
-            self.fifo.clear();
-            self.head = address;
+        if let Some(Waiting::Memory(address, ..)) = self.waiting
+            && (self.is_writing || self.has_missed())
+        {
+            self.memory_read_from(address);
         }
         let next = self.head + self.fifo.len() as u32;
         (self.fifo.len() < FIFO && self.reads_on(next)).then_some(next)
+    }
+
+    /// Where the next write of memory-mapped mode starts, if there is one.
+    fn write_start(&self) -> Option<u32> {
+        (self.is_writing && !self.fifo.is_empty()).then_some(self.head)
+    }
+
+    /// What a write of memory-mapped mode does that has come to `address`, with
+    /// `unit` bytes in a cycle of CLK.
+    fn write_step(&self, address: u32, unit: usize) -> Step {
+        let next = self.head + self.fifo.len() as u32;
+        let goes_on = match self.waiting {
+            None => true,
+            Some(Waiting::MemoryWrite(address, ..)) => address == next,
+            Some(_) => false,
+        };
+        let needed = unit - address as usize % unit;
+        match self.fifo.len() {
+            0 if goes_on => Step::Wait,
+            0 => Step::Over,
+            _ if self.head != address => Step::Over,
+            held if held >= needed => Step::Send(needed),
+            _ if goes_on => Step::Wait,
+            held => Step::Send(held),
+        }
+    }
+
+    /// Note that what was taken from the FIFO is in the memory.
+    fn write_note(&mut self) {
+        self.is_sending = self.is_writing && !self.fifo.is_empty();
+    }
+
+    /// Take the `count` next bytes of a write from the FIFO, of which the first
+    /// is number `first` of its cycle of CLK.
+    fn unit_take(&mut self, first: usize, count: usize) -> [Option<u8>; 2] {
+        let mut unit = [None; 2];
+        for byte in &mut unit[first..first + count] {
+            *byte = self.fifo.pop_front();
+        }
+        unit
     }
 }

@@ -18,10 +18,13 @@ use crate::stm32u545::{Config, Param, Standalone, device};
 
 mod clocks;
 mod indirect;
+mod mapped_writes;
 mod memory_mapped;
+mod octal;
 mod polling;
 mod program;
 mod signals;
+mod wide;
 
 /// RM0456 rev 7 table 6.
 const OCTOSPI1: u32 = 0x420D_1400;
@@ -129,22 +132,38 @@ pub fn board(mcu: Standalone) -> Bench {
 
 /// The same with `image` in the memory.
 pub fn board_of(mcu: Standalone, image: &[u8]) -> Bench {
-    let mut b = wired_of(mcu, image);
+    let mut b = wired_of(mcu, image, true);
     // Past tVSL and tPUW of the memory.
-    b.pass(Time::from_ms(6));
-    b.or(AHB2ENR1, 0b11).or(AHB2ENR2, OCTOSPI1EN);
-    b.poke(GPIOA + 0x20, 0xAA00_AA00).poke(GPIOB + 0x20, 0xAA);
-    let moder = [GPIOA, GPIOB].map(|port| b.peek(port));
-    b.poke(GPIOA, moder[0] & !0xF0F0 | 0xA0A0).poke(GPIOB, moder[1] & !0xF | 0xA);
+    b.pass(Time::from_ms(6)).connect();
     b
+}
+
+/// The same with nothing on the pins of OCTOSPI1.
+fn bare(mcu: Standalone) -> Bench {
+    let mut b = wired_of(mcu, &image(), false);
+    b.connect();
+    b
+}
+
+impl Bench {
+    /// Clock OCTOSPI1, and have it on its pins.
+    fn connect(&mut self) {
+        let b = self;
+        b.or(AHB2ENR1, 0b11).or(AHB2ENR2, OCTOSPI1EN);
+        b.poke(GPIOA + 0x20, 0xAA00_AA00).poke(GPIOB + 0x20, 0xAA);
+        let moder = [GPIOA, GPIOB].map(|port| b.peek(port));
+        b.poke(GPIOA, moder[0] & !0xF0F0 | 0xA0A0).poke(GPIOB, moder[1] & !0xF | 0xA);
+    }
 }
 
 /// The board with `mcu` and the memory, as after a reset.
 fn wired(mcu: Standalone) -> Bench {
-    wired_of(mcu, &image())
+    wired_of(mcu, &image(), true)
 }
 
-fn wired_of(mut mcu: Standalone, image: &[u8]) -> Bench {
+/// The same with `image` in the memory, whose pins are elsewhere if it is not
+/// `connected`.
+fn wired_of(mut mcu: Standalone, image: &[u8], connected: bool) -> Bench {
     let [ncs, clk, io0, io1, io2, io3] =
         ["PA2", "PA3", "PB1", "PB0", "PA7", "PA6"].map(|pin| mcu.pad(pin).unwrap());
     let rails = mcu.rails;
@@ -153,7 +172,18 @@ fn wired_of(mut mcu: Standalone, image: &[u8]) -> Bench {
     sim.rails_set(bench, rails);
     let u2 = sim.component_add("U2", Some("W25Q16JV"));
     sim.rails_set(u2, rails);
-    let pins = w25q16jv::Pins { cs: ncs, clk, di: io0, r#do: io1, wp: io2, hold: io3 };
+    let lines = if connected {
+        [ncs, clk, io0, io1, io2, io3]
+    } else {
+        ["CS", "CLK", "DI", "DO", "WP", "HOLD"].map(|name| {
+            let net = sim.net_add(name);
+            let driver = sim.build(bench).driver_add(net, INTERNAL);
+            sim.drive(driver, if name == "CLK" { Drive::PullDown } else { Drive::PullUp });
+            net
+        })
+    };
+    let [cs, sck, di, r#do, wp, hold] = lines;
+    let pins = w25q16jv::Pins { cs, clk: sck, di, r#do, wp, hold };
     let timing = w25q16jv::Timing::MAX_3V0;
     let flash = w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, timing, image);
     let pull = sim.build(bench).driver_add(ncs, INTERNAL);
@@ -408,22 +438,19 @@ fn a_command_refuses_what_has_no_model() {
         (reg::DCR1, SIZED | 6 << 24, "reserved memory type"),
         (reg::CR, EN | 1 << 28 | DMM, "DMM"),
         (reg::CR, EN | 1 << 28 | MSEL, "MSEL"),
-        (reg::CCR, read | IDTR, "double transfer rate"),
-        (reg::CCR, read | ADDTR, "double transfer rate"),
-        (reg::CCR, read | ABDTR, "double transfer rate"),
-        (reg::CCR, read | DDTR, "double transfer rate"),
         (reg::CCR, read | DQSE, "DQSE"),
-        (reg::TCR, DHQC, "DHQC"),
+        (reg::CCR, read | DDTR | DQSE, "DQSE"),
+        (reg::CCR, ccr(1, 0, 4) | DQSE, "without a dummy cycle"),
         (reg::DCR2, 0, "PRESCALER"),
         (reg::DCR2, 2 << 16 | 1, "WRAPSIZE"),
         (reg::DCR4, 1, "REFRESH"),
-        (reg::CCR, ccr(4, 0, 1), "eight lines"),
-        (reg::CCR, ccr(1, 0, 4), "eight lines"),
+        (reg::CCR, ccr(4, 0, 1) | IDTR, "odd number of bytes"),
         (reg::CCR, ccr(1, 0, 5), "reserved mode"),
         (reg::DLR, u32::MAX, "undefined length"),
         // Section 28.4.4: "there must be at least one dummy cycle when using
         // the dual-SPI, the quad-SPI, or the octal-SPI mode, to receive data".
         (reg::CCR, ccr(1, 0, 2), "without a dummy cycle"),
+        (reg::CCR, ccr(1, 0, 4), "without a dummy cycle"),
         // "This configuration must be used only in indirect-write mode."
         (reg::CCR, ccr(1, 0, 0), "without a data phase"),
         // "in case of single-phase command, the only use case supported is
@@ -437,6 +464,23 @@ fn a_command_refuses_what_has_no_model() {
     }
     let mut b = bench();
     assert!(b.refused(reg::DCR1, FRCK).contains("FRCK"));
+}
+
+/// The same for what only a combination of settings asks for. Section 28.7.15
+/// has SSHIFT not for data at double transfer rate.
+#[test]
+fn a_read_at_double_rate_refuses_what_has_no_model() {
+    for (format, tcr, dcr1, expected) in [
+        (ccr(1, 0, 1) | DDTR, SSHIFT | 4, SIZED, "SSHIFT"),
+        (ccr(1, 0, 4) | DDTR, 4, SIZED | 1 << 24, "without DQS"),
+        (ccr(1, 0, 4) | DQSE, 4, SIZED, "DQSE"),
+        (ccr(1, 0, 3) | DDTR | DQSE, 4, SIZED, "DQSE"),
+    ] {
+        let mut b = bench();
+        b.set(reg::DCR1, dcr1).mode(INDIRECT_READ).format(format, tcr);
+        let what = b.refused(reg::IR, 0x9F);
+        assert!(what.contains(expected), "{expected}: {what}");
+    }
 }
 
 /// RM0456 rev 7 table 257: each flag has an enable for the interrupt.

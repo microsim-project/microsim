@@ -4,13 +4,27 @@
 //! An async peripheral (see [`microsim_core::peripheral::task`]) in the clock
 //! domain of its kernel clock: the registers are [`Regs`], and the function
 //! carries out the commands on the pins. A command has an instruction, an
-//! address, alternate bytes, dummy cycles and data, each on one line, two or
-//! four, or without some of them. In indirect mode firmware starts one by
+//! address, alternate bytes, dummy cycles and data, each on one line, two, four
+//! or eight, or without some of them. In indirect mode firmware starts one by
 //! writing the last register that it needs, and moves the data through the
 //! FIFO. In automatic status-polling mode the interface repeats a read until
 //! the status matches. In memory-mapped mode a read of the 256 Mbytes from
 //! 0x9000_0000 is a read of the memory, which goes on into the FIFO for the
 //! next ones. The bus waits for what is not there yet.
+//!
+//! A phase may be at double transfer rate, with a level at each edge of CLK.
+//! The outputs then change a while after the edge, or a quarter of a cycle with
+//! DHQC: see `late.rs`. On eight lines a cycle has two bytes, whose order MTYP
+//! gives, and DQS may strobe them in a read: see `strobe.rs`.
+//!
+//! A write to the memory in its window goes into the FIFO, and out in a command
+//! that goes on for as long as the addresses follow each other. NCS stays low
+//! after it until there is another access, a timeout or an abort. On eight
+//! lines at double transfer rate, DQS is high for a byte that is not written.
+//! The interface waits for the second byte of two until another access needs
+//! the bus, so firmware has to read once before an abort, as section 28.4.19
+//! has it. An abort that loses data is a fault. DQSE is needed in OCTOSPI_WCCR
+//! for any write, as section 2.3.1 of ES0587 rev 6 has it.
 //!
 //! The time that the interface needs between a register write and NCS, the pins
 //! outside a command, and how it takes a read that skips bytes, are in no
@@ -20,14 +34,17 @@
 //! address starts another. The FIFO keeps the word that was read last. TCF is
 //! set as NCS rises. An abort takes effect at the end of a cycle of CLK.
 // TODO: measure these on hardware, and that several alternate bytes go out with
-// the highest first, as an instruction's do.
+// the highest first, as an instruction's do. And whether the second byte of two
+// is waited for, how DHQC of OCTOSPI_TCR bears on writes in the window, and
+// that DQS is high for a byte that is left out, which RM0456 does not say.
 //!
 //! Not modelled, and a fault:
 //!
-//! - HyperBus, the Macronix RAM mode, and phases on eight lines or at double
-//!   transfer rate, with DQS and the hold of a quarter cycle
+//! - HyperBus and the Macronix RAM mode
+//! - DQS in a read that is not on eight lines at double transfer rate, and such
+//!   a read without DQS from a memory of type 1
 //! - two memories (DMM), and one on IO4 to IO7 (MSEL)
-//! - writes to the memory-mapped memory
+//! - writes in the window to a region that OTFDEC1 decrypts
 //! - wrapped reads (WRAPSIZE), REFRESH and a free-running clock (FRCK)
 //! - PRESCALER at 0, as the model does not follow the high time of a kernel
 //!   clock
@@ -36,15 +53,17 @@
 //!   lowest byte.
 //!
 //! What the manual rules out is a fault too: a command of a single phase that
-//! is no instruction, a read without a data phase, and one on two or four lines
+//! is no instruction, a read without a data phase, and one on several lines
 //! without a dummy cycle.
 //!
 //! MAXTRAN has no effect, as it is for the arbitration between two interfaces
 //! (section 28.4.7). The extra cycles of CLK after a read, of which section
 //! 28.4.5 has "up to six", are left out.
 //!
-//! The model does not check for the erratum of section 2.3.4 of ES0587 rev 6,
-//! in which a read that follows a narrow one gets the wrong bytes.
+//! The model does not check for two errata of ES0587 rev 6: that of section
+//! 2.3.4, in which a read that follows a narrow one gets the wrong bytes, and
+//! that of section 2.3.6, in which a write to an odd address is lost if the
+//! next access follows it at once.
 
 use std::collections::VecDeque;
 
@@ -62,7 +81,9 @@ use crate::{
 };
 
 mod command;
+mod late;
 mod run;
+mod strobe;
 
 use command::Format;
 use run::behaviour;
@@ -186,8 +207,7 @@ pub const WINDOW_SIZE: u32 = 0x1000_0000;
 /// What the findings name.
 const BY: &str = "an OCTOSPI";
 
-/// The signals that the model has. NCLK is for HyperBus, and DQS for reads that
-/// use it.
+/// The signals that the model has. NCLK is for HyperBus.
 pub const SIGNALS: &[(&str, Direction)] = &[
     ("CLK", Direction::Out),
     ("NCS", Direction::Out),
@@ -199,6 +219,7 @@ pub const SIGNALS: &[(&str, Direction)] = &[
     ("IO5", Direction::Both),
     ("IO6", Direction::Both),
     ("IO7", Direction::Both),
+    ("DQS", Direction::Both),
 ];
 
 /// One of the registers, whose reset values are all 0.
@@ -254,16 +275,17 @@ const STORED: [(u32, u32); 23] = [
     (reg::IR, u32::MAX),
     (reg::ABR, u32::MAX),
     (reg::LPTR, 0xFFFF),
-    // Those of wrapped reads, and of writes in memory-mapped mode, which the
-    // model refuses, and OCTOSPI_HLCR, for HyperBus.
+    // Those of wrapped reads, which the model refuses.
     (reg::WPCCR, FORMAT),
     (reg::WPTCR, SSHIFT | DHQC | DCYC),
     (reg::WPIR, u32::MAX),
     (reg::WPABR, u32::MAX),
+    // Those of writes in memory-mapped mode.
     (reg::WCCR, FORMAT),
     (reg::WTCR, DCYC),
     (reg::WIR, u32::MAX),
     (reg::WABR, u32::MAX),
+    // For HyperBus.
     (reg::HLCR, 0x00FF_FF03),
 ];
 
@@ -273,18 +295,28 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     let &[irq] = description.interrupts.as_slice() else { panic!("an OCTOSPI has one interrupt") };
     let ncs = cx.signal(&format!("{name}_NCS"));
     let clk = cx.signal(&format!("{name}_CLK"));
-    let io = [0, 1, 2, 3, 4, 5, 6, 7].map(|line| {
-        let net = cx.signal(&format!("{name}_IO{line}"));
-        cx.sim.driver_add(net, INTERNAL)
-    });
-    let inputs = [0, 1, 2, 3]
-        .map(|line| cx.signal(&format!("{name}_{}", input_signal(&format!("IO{line}")))));
+    let delay = late::Shared::default();
+    let mut output = |signal: &str| {
+        let signal = format!("{name}_{signal}");
+        let net = cx.signal(&signal);
+        (cx.sim.driver_add(net, INTERNAL), late::add(cx.sim, &signal, net, &delay))
+    };
+    let io = LINES.map(&mut output);
+    let (dqs, dqs_late) = output("DQS");
+    let mut input = |signal: &str| cx.signal(&format!("{name}_{}", input_signal(signal)));
+    let inputs = LINES.map(&mut input);
+    let dqs_in = input("DQS");
     let pins = Pins {
         ncs: cx.sim.driver_add(ncs, INTERNAL),
         clk: cx.sim.driver_add(clk, INTERNAL),
         clk_out: clk,
-        io,
+        io: io.map(|(driver, _)| driver),
+        late: io.map(|(_, late)| late),
         inputs,
+        dqs,
+        dqs_late,
+        dqs_in,
+        delay,
     };
     let regs = Regs {
         base: description.base,
@@ -301,6 +333,9 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         otfdec_event: Event::new(cx),
         fifo: VecDeque::new(),
         head: 0,
+        is_writing: false,
+        is_sending: false,
+        is_misaligned: false,
         status: None,
         is_instruction_sent: false,
         job: None,
@@ -314,15 +349,23 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     cx.builder.claim(id, WINDOW, WINDOW + (WINDOW_SIZE - 1));
 }
 
-#[derive(Clone, Copy)]
+const LINES: [&str; 8] = ["IO0", "IO1", "IO2", "IO3", "IO4", "IO5", "IO6", "IO7"];
+
+#[derive(Clone)]
 struct Pins {
     ncs: DriverId,
     clk: DriverId,
     /// What CLK's driver drives.
     clk_out: NetId,
     io: [DriverId; 8],
-    /// The signals that read IO0 to IO3.
-    inputs: [NetId; 4],
+    /// Those for changes that reach IO0 to IO7 after `delay`.
+    late: [DriverId; 8],
+    /// The signals that read IO0 to IO7.
+    inputs: [NetId; 8],
+    dqs: DriverId,
+    dqs_late: DriverId,
+    dqs_in: NetId,
+    delay: late::Shared,
 }
 
 /// What the interface does while it is busy.
@@ -341,9 +384,7 @@ enum Job {
         address: Option<u32>,
         bytes: u32,
     },
-    MemoryMapped {
-        format: Format,
-    },
+    MemoryMapped,
 }
 
 /// An access that the bus waits for.
@@ -354,6 +395,8 @@ enum Waiting {
     Write(u32, usize),
     /// The address in the memory, how many bytes, and whether the core reads.
     Memory(u32, usize, bool),
+    /// The address in the memory, the value and its bytes.
+    MemoryWrite(u32, u32, usize),
 }
 
 /// What ends a command or a job early.
@@ -394,6 +437,13 @@ pub struct Regs {
     fifo: VecDeque<u8>,
     /// In memory-mapped mode, the address of the first byte in the FIFO.
     head: u32,
+    /// In memory-mapped mode, the FIFO has what is written to the memory.
+    is_writing: bool,
+    /// Some of that is not through yet.
+    is_sending: bool,
+    /// OCTOSPI_AR has had an odd address that no indirect write has taken, on
+    /// eight lines at double transfer rate with DQSE set.
+    is_misaligned: bool,
     /// The status that was read last in automatic status-polling mode, and
     /// whether that sets FTF.
     status: Option<(u32, bool)>,
@@ -420,6 +470,8 @@ fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
 
 /// The fault of a reserved bit.
 const RESERVED: &str = "a reserved bit of an OCTOSPI register";
+
+const UNADDRESSED: &str = "an OCTOSPI in memory-mapped mode without an address phase";
 
 const NARROW: &str = "a byte or halfword access to an OCTOSPI register other than OCTOSPI_DR";
 
@@ -529,7 +581,7 @@ impl Regs {
     /// has it "begin in the same manner as in indirect-read mode", which is
     /// with OCTOSPI_IR. ST's HAL_OSPI_AutoPolling writes that last, after
     /// OCTOSPI_CCR in indirect-write mode, so the model goes by it.
-    fn trigger(&mut self, by: Trigger) -> Result<(), PeripheralFault> {
+    fn trigger(&mut self, by: Trigger, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let mode = self.mode();
         if !self.is_on() || self.running || mode == MEMORY_MAPPED {
             return Ok(());
@@ -558,9 +610,17 @@ impl Regs {
             return undefined("an OCTOSPI's write without a write of OCTOSPI_AR before it");
         }
         let address = has_address.then(|| self.get(reg::AR));
+        if mode == INDIRECT_WRITE && address.is_some_and(|address| address.is_multiple_of(2)) {
+            self.misaligned_check(cx);
+        }
+        self.is_misaligned = false;
+        // Table 256: without a mask "ADDR[0] is set to 0" and "DLR[0] is set to
+        // 1".
+        let is_even = format.unit() == 2 && !format.masks();
+        let address = address.map(|address| address & !u32::from(is_even));
         let size = self.memory_bytes();
         let left = address.map(|address| size.saturating_sub(u64::from(address)));
-        let length = u64::from(self.get(reg::DLR)) + 1;
+        let length = u64::from(self.get(reg::DLR) | u32::from(is_even)) + 1;
         if mode == POLLING {
             if left == Some(0) {
                 return self.error();
@@ -613,6 +673,17 @@ impl Regs {
         // of the write operation".
         if stopped.is_some() || is_write {
             self.fifo.clear();
+            self.is_writing = false;
+        }
+    }
+
+    /// Report the erratum of an odd address in OCTOSPI_AR that no indirect
+    /// write has taken, as the memory is written another way.
+    fn misaligned_check(&mut self, cx: &mut BusCx) {
+        if std::mem::take(&mut self.is_misaligned) {
+            let by = "an OCTOSPI may stop or corrupt a write after an odd address in OCTOSPI_AR \
+                      (ES0587 rev 6 section 2.3.3)";
+            cx.report(Finding::erratum(cx.time(), by));
         }
     }
 
@@ -635,7 +706,7 @@ impl Regs {
     /// Section 28.4.9: "when the application reads several times in a row at
     /// the same location, the data is provided from the RX FIFO".
     fn memory_take(&mut self, address: u32, bytes: usize) -> Option<u32> {
-        if !self.has_next(address) {
+        if self.is_writing || !self.has_next(address) {
             return None;
         }
         self.memory_drop(address);
@@ -649,6 +720,21 @@ impl Regs {
                 .enumerate()
                 .fold(0, |value, (index, &byte)| value | u32::from(byte) << (8 * index)),
         )
+    }
+
+    /// Put what is written to the memory at `address` into the FIFO. Returns
+    /// whether it could take it: it needs room, and holds one run of bytes.
+    fn memory_put(&mut self, address: u32, value: u32, bytes: usize) -> bool {
+        if self.fifo.is_empty() {
+            self.head = address;
+        }
+        let is_next = address == self.head + self.fifo.len() as u32;
+        let takes = is_next && self.fifo.len() + bytes <= FIFO;
+        if takes {
+            self.fifo_put(value, bytes);
+            self.is_sending = true;
+        }
+        takes
     }
 
     /// Whether the FIFO has the word around `address`, or gets it next.
@@ -685,6 +771,14 @@ impl Regs {
                 }
                 None => return None,
             },
+            Waiting::MemoryWrite(address, ..) if !self.running => {
+                Err(PeripheralFault::BadDataAddress { addr: WINDOW + address })
+            }
+            Waiting::MemoryWrite(address, value, bytes)
+                if self.memory_put(address, value, bytes) =>
+            {
+                Ok(0)
+            }
             _ => return None,
         };
         self.waiting = None;
@@ -706,6 +800,12 @@ impl Regs {
         } else {
             return Ok(());
         };
+        if self.is_writing && self.is_sending {
+            // Section 28.4.19: "After a memory-mapped write, the software must
+            // perform a dummy read followed by a synchronization barrier, then
+            // an abort."
+            return undefined("an OCTOSPI stopped before a write to its memory is through");
+        }
         if self.running {
             self.stopping.get_or_insert(stop);
         } else if self.is_busy() {
@@ -742,10 +842,14 @@ impl Regs {
         match offset {
             reg::DCR1 => self.rest(cx),
             reg::CCR => self.is_instruction_sent = false,
-            reg::IR => return self.trigger(Trigger::Instruction),
+            reg::IR => return self.trigger(Trigger::Instruction, cx),
             reg::AR => {
                 self.is_ar_new = true;
-                return self.trigger(Trigger::Address);
+                // ES0587 rev 6 section 2.3.3.
+                const PAIRS: u32 = DMODE & 4 << 24 | DDTR | DQSE;
+                let is_odd = !value.is_multiple_of(2) && self.get(reg::CCR) & PAIRS == PAIRS;
+                self.is_misaligned |= is_odd && self.mode() == INDIRECT_WRITE;
+                return self.trigger(Trigger::Address, cx);
             }
             _ => {}
         }
@@ -806,7 +910,7 @@ impl Regs {
             return Ok(());
         }
         self.fifo_put(value, bytes);
-        self.trigger(Trigger::Data)
+        self.trigger(Trigger::Data, cx)
     }
 
     /// Read the memory in memory-mapped mode.
@@ -817,19 +921,20 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
         // Section 28.4.17 has "an AHB slave error" for these.
-        let is_beyond = u64::from(address) + bytes as u64 > self.window_bytes();
         let has_data = self.get(reg::CCR) & DMODE != 0;
-        let is_mapped = self.is_on() && self.mode() == MEMORY_MAPPED;
-        if !is_mapped || is_beyond || !has_data || self.stopping.is_some() {
+        if !self.is_mapped(address, bytes) || !has_data {
             return Err(PeripheralFault::BadDataAddress { addr: WINDOW + address });
         }
-        if !self.running {
+        if !self.running || self.is_writing {
             let format = self.format()?;
-            if self.get(reg::CCR) & ADMODE == 0 {
-                return undefined("an OCTOSPI in memory-mapped mode without an address phase");
+            if format.address.is_none() {
+                return undefined(UNADDRESSED);
             }
-            (self.head, self.fifo) = (address, VecDeque::new());
-            self.start(Job::MemoryMapped { format });
+        }
+        if !self.running {
+            self.misaligned_check(cx);
+            self.memory_read_from(address);
+            self.start(Job::MemoryMapped);
         }
         if let Some(value) = self.memory_take(address, bytes) {
             // The FIFO may have room again.
@@ -839,6 +944,64 @@ impl Regs {
         cx.defer()?;
         self.waiting = Some(Waiting::Memory(address, bytes, !cx.outside()));
         Ok(0)
+    }
+
+    /// Whether the memory is in its window, and has `bytes` bytes at `address`:
+    /// the others are errors on the bus.
+    fn is_mapped(&self, address: u32, bytes: usize) -> bool {
+        let is_beyond = u64::from(address) + bytes as u64 > self.window_bytes();
+        self.is_on() && self.mode() == MEMORY_MAPPED && !is_beyond && self.stopping.is_none()
+    }
+
+    /// Have the FIFO take what is read from the memory from `address` on. A
+    /// read on eight lines at double transfer rate is from an even one.
+    fn memory_read_from(&mut self, address: u32) {
+        let unit = self.format().map_or(1, |format| format.unit() as u32);
+        self.head = address & !(unit - 1);
+        self.fifo.clear();
+        self.is_writing = false;
+    }
+
+    /// Write the memory in memory-mapped mode.
+    fn memory_write(
+        &mut self,
+        address: u32,
+        bytes: usize,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let addr = WINDOW + address;
+        // ES0587 rev 6 section 2.3.1: with DQSE clear, there is "an error
+        // response for every memory-mapped write request".
+        let is_writable = self.get(reg::WCCR) & DMODE != 0 && self.get(reg::WCCR) & DQSE != 0;
+        if !self.is_mapped(address, bytes) || !is_writable {
+            return Err(PeripheralFault::BadDataAddress { addr });
+        }
+        if cx.shared::<Shared>().otfdec.decrypts(addr)? {
+            return refused("a write to an OCTOSPI's memory in a region that OTFDEC1 decrypts");
+        }
+        if !self.running || !self.is_writing {
+            if self.write_format()?.address.is_none() {
+                return undefined(UNADDRESSED);
+            }
+            // What was read ahead is of no use any more.
+            self.fifo.clear();
+            self.is_writing = true;
+        }
+        if !self.running {
+            self.misaligned_check(cx);
+            self.start(Job::MemoryMapped);
+        }
+        if self.memory_put(address, value, bytes) {
+            cx.wake();
+        } else {
+            cx.defer()?;
+            self.waiting = Some(Waiting::MemoryWrite(address, value, bytes));
+        }
+        if !cx.outside() {
+            cx.shared_mut::<Shared>().dcache.write(addr, bytes, value);
+        }
+        Ok(())
     }
 
     /// Pass what the memory has at `address` on to the bus: OTFDEC1 decrypts
@@ -954,7 +1117,7 @@ impl MemoryMapped for Regs {
         let target = self.target(addr, size, cx)?;
         let bytes = size.bytes() as usize;
         self.noting(cx, |regs, cx| match target {
-            Target::Memory(_) => refused("a write to the memory of an OCTOSPI in its window"),
+            Target::Memory(address) => regs.memory_write(address, bytes, value, cx),
             Target::Encrypted(address) => regs.encrypt(address, size, Some(value), cx).map(|_| ()),
             Target::Data => regs.dr_write(value, bytes, cx),
             Target::Register(reg::CR) => regs.cr_write(value, cx),

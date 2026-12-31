@@ -20,8 +20,12 @@
 //! BUSYF is the ICACHE's behaviour (section 8.4.5) and what ST's
 //! `HAL_DCACHE_Disable` waits for. Chapter 9 only has the lines invalid then.
 //!
-//! No line is ever dirty, as the one memory behind the cache, OCTOSPI1's, takes
-//! no writes in its window. So a clean writes nothing, and ERRF is never set.
+//! A write by the core goes to the memory at once, and to the line that has the
+//! address. That is what the default attributes of the OCTOSPI's window ask
+//! for, "WT RA" (DDI 0553B.z table B8-1). So no line is ever dirty, a clean
+//! writes nothing, and ERRF is never set. With write-back, which only the MPU
+//! can give the window, the memory would have the data later. The model does
+//! not notice a program that depends on that.
 // TODO: measure on hardware how long an invalidation and a command take, which
 // no document says.
 //!
@@ -162,6 +166,20 @@ impl Lines {
             }
         }
         Ok(())
+    }
+
+    /// Take note of a write by the core of the `size` lowest bytes of `value`
+    /// to `addr`, which goes into a line that has them.
+    pub fn write(&mut self, addr: u32, size: usize, value: u32) {
+        let tag = addr / (SETS * LINE) as u32;
+        let Some(set) = self.sets.get_mut(addr as usize / LINE % SETS) else { return };
+        let first = addr as usize % LINE;
+        for line in set.ways.iter_mut().filter(|line| line.tag == Some(tag)) {
+            for (cached, new) in line.bytes[first..first + size].iter_mut().zip(value.to_le_bytes())
+            {
+                *cached = Some(new);
+            }
+        }
     }
 
     /// Invalidate the lines whose address is in `first` to `last`.
