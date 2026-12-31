@@ -1,17 +1,20 @@
 //! INPUTMUX, the input multiplexing: UM11126 rev 2.8 chapter 18.
 //!
 //! It has the pins of the pin interrupts, PINTSEL0 to PINTSEL7, and the capture
-//! inputs of the CTIMERs, TIMER0CAPTSEL0 to TIMER4CAPTSEL3. The inputs of the
-//! SCTimer, the DMA and the frequency measurement have no model, and neither
-//! have captures of the USBs, the comparator and the shared signals of the I2S.
+//! inputs of the CTIMERs, TIMER0CAPTSEL0 to TIMER4CAPTSEL3, and the triggers
+//! and the enables of the DMAs. The inputs of the SCTimer and the frequency
+//! measurement have no model, and neither have captures of the USBs, the
+//! comparator and the shared signals of the I2S, and triggers of a DMA by the
+//! comparator, the SCTimer and the Hash-Crypt engine.
 
-use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::peripheral::{BusCx, Reset, Signal};
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{RESERVED, TIMERS};
 use crate::inputs::INPUTS;
 use crate::pads::NAMES;
+use crate::signals::{CHANNELS, DMAS, Inputs, OUTPUTS, Source, sources};
 
 const PINTSEL: u32 = 0xC0;
 
@@ -35,6 +38,84 @@ const NO_CAPTURE: u32 = 0x1F;
 pub(crate) const CAPTURES_RESET: Captures = [[NO_CAPTURE; INPUTS]; TIMERS];
 /// Where the registers of each timer begin.
 const CAPTSEL: [u32; TIMERS] = [0x20, 0x40, 0x60, 0x1A0, 0x1C0];
+
+/// The channels of each DMA.
+const DMA_CHANNELS: [usize; DMAS] = crate::dma::COUNTS;
+/// Where the registers of DMA0 and those of DMA1 begin.
+const ITRIG: [u32; DMAS] = [0xE0, 0x200];
+const OTRIG: [u32; DMAS] = [0x160, 0x240];
+const REQ_ENA: [u32; DMAS] = [0x740, 0x760];
+const ITRIG_ENA: [u32; DMAS] = [0x780, 0x7A0];
+/// The registers that set and clear bits of one follow it at these distances.
+const SET: u32 = 0x8;
+const CLR: u32 = 0x10;
+
+/// The values after reset, which select nothing (tables 376 to 379).
+const NOTHING: [u32; DMAS] = [0x1F, 0xF];
+pub(crate) const DMA_RESET: [Inputs; DMAS] = [
+    Inputs {
+        triggers: [NOTHING[0]; CHANNELS],
+        outputs: [NOTHING[0]; OUTPUTS],
+        requests_enabled: 0x7F_FFFF,
+        triggers_enabled: 0x3F_FFFF,
+    },
+    Inputs {
+        triggers: [NOTHING[1]; CHANNELS],
+        outputs: [NOTHING[1]; OUTPUTS],
+        requests_enabled: 0x3FF,
+        triggers_enabled: 0x7FFF,
+    },
+];
+
+/// The registers `$name` and a number, of which the first is at `$first`.
+macro_rules! numbered {
+    ($name:literal, $first:expr, $reset:expr; $($n:literal)*) => {
+        &[$(Modelled {
+            name: concat!($name, $n),
+            offset: $first + 4 * $n,
+            reset: Some($reset),
+        }),*]
+    };
+}
+
+/// Those of the DMAs.
+pub(crate) const DMA_REGISTERS: [&[Modelled]; 5] = [
+    numbered!("DMA0_ITRIG_INMUX", ITRIG[0], NOTHING[0];
+        0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22),
+    numbered!("DMA0_OTRIG_INMUX", OTRIG[0], NOTHING[0]; 0 1 2 3),
+    numbered!("DMA1_ITRIG_INMUX", ITRIG[1], NOTHING[1]; 0 1 2 3 4 5 6 7 8 9),
+    numbered!("DMA1_OTRIG_INMUX", OTRIG[1], NOTHING[1]; 0 1 2 3),
+    &[
+        Modelled {
+            name: "DMA0_REQ_ENA",
+            offset: REQ_ENA[0],
+            reset: Some(DMA_RESET[0].requests_enabled),
+        },
+        Modelled { name: "DMA0_REQ_ENA_SET", offset: REQ_ENA[0] + SET, reset: Some(0) },
+        Modelled { name: "DMA0_REQ_ENA_CLR", offset: REQ_ENA[0] + CLR, reset: Some(0) },
+        Modelled {
+            name: "DMA1_REQ_ENA",
+            offset: REQ_ENA[1],
+            reset: Some(DMA_RESET[1].requests_enabled),
+        },
+        Modelled { name: "DMA1_REQ_ENA_SET", offset: REQ_ENA[1] + SET, reset: Some(0) },
+        Modelled { name: "DMA1_REQ_ENA_CLR", offset: REQ_ENA[1] + CLR, reset: Some(0) },
+        Modelled {
+            name: "DMA0_ITRIG_ENA",
+            offset: ITRIG_ENA[0],
+            reset: Some(DMA_RESET[0].triggers_enabled),
+        },
+        Modelled { name: "DMA0_ITRIG_ENA_SET", offset: ITRIG_ENA[0] + SET, reset: Some(0) },
+        Modelled { name: "DMA0_ITRIG_ENA_CLR", offset: ITRIG_ENA[0] + CLR, reset: Some(0) },
+        Modelled {
+            name: "DMA1_ITRIG_ENA",
+            offset: ITRIG_ENA[1],
+            reset: Some(DMA_RESET[1].triggers_enabled),
+        },
+        Modelled { name: "DMA1_ITRIG_ENA_SET", offset: ITRIG_ENA[1] + SET, reset: Some(0) },
+        Modelled { name: "DMA1_ITRIG_ENA_CLR", offset: ITRIG_ENA[1] + CLR, reset: Some(0) },
+    ],
+];
 
 pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "TIMER0CAPTSEL0", offset: CAPTSEL[0], reset: Some(NO_CAPTURE) },
@@ -67,7 +148,97 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "PINTSEL7", offset: PINTSEL + 28, reset: Some(NO_PIN) },
 ];
 
-pub(crate) struct Inputmux;
+/// INPUTMUX, with the base addresses of the DMAs, which hear of what it has for
+/// them.
+pub(crate) struct Inputmux(pub [u32; DMAS]);
+
+/// A register of a DMA.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OfDma {
+    /// The trigger input of a channel.
+    Trigger(usize),
+    /// The channel whose trigger output is an input.
+    Output(usize),
+    /// The enables of the requests, or of the triggers.
+    Requests(Access),
+    Triggers(Access),
+}
+
+/// What a register of enables does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Value,
+    Set,
+    Clear,
+}
+
+/// The DMA and the register of it that are at `offset`.
+fn of_dma(offset: u32) -> Option<(usize, OfDma)> {
+    let number = |first: u32, count: usize| {
+        let number = offset.checked_sub(first)? as usize / 4;
+        (number < count).then_some(number)
+    };
+    let access = |first: u32| match offset.checked_sub(first)? {
+        0 => Some(Access::Value),
+        SET => Some(Access::Set),
+        CLR => Some(Access::Clear),
+        _ => None,
+    };
+    (0..DMAS).find_map(|dma| {
+        let register = number(ITRIG[dma], DMA_CHANNELS[dma]).map(OfDma::Trigger);
+        let register = register.or_else(|| number(OTRIG[dma], OUTPUTS).map(OfDma::Output));
+        let register = register.or_else(|| access(REQ_ENA[dma]).map(OfDma::Requests));
+        let register = register.or_else(|| access(ITRIG_ENA[dma]).map(OfDma::Triggers));
+        Some((dma, register?))
+    })
+}
+
+/// Read `register` of what `inputs` has for a DMA.
+fn dma_read(inputs: &Inputs, register: OfDma) -> Result<u32, Refused> {
+    match register {
+        OfDma::Trigger(channel) => Ok(inputs.triggers[channel]),
+        OfDma::Output(output) => Ok(inputs.outputs[output]),
+        OfDma::Requests(Access::Value) => Ok(inputs.requests_enabled),
+        OfDma::Triggers(Access::Value) => Ok(inputs.triggers_enabled),
+        _ => Err(Refused::Unmodelled("a read of a register that is only written")),
+    }
+}
+
+/// Write `register` of what `inputs` has for the DMA `dma`.
+fn dma_write(inputs: &mut Inputs, dma: usize, register: OfDma, value: u32) -> Result<(), Refused> {
+    let (enables, access, all) = match register {
+        OfDma::Trigger(channel) => {
+            match sources(dma).get(value as usize) {
+                Some(&Source::Unmodelled(what)) => return Err(Refused::Unmodelled(what)),
+                None if value != NOTHING[dma] => return Err(Refused::Unmodelled(RESERVED)),
+                _ => inputs.triggers[channel] = value,
+            }
+            return Ok(());
+        }
+        OfDma::Output(output) => {
+            if value as usize >= DMA_CHANNELS[dma] && value != NOTHING[dma] {
+                return Err(Refused::Unmodelled(RESERVED));
+            }
+            inputs.outputs[output] = value;
+            return Ok(());
+        }
+        OfDma::Requests(access) => {
+            (&mut inputs.requests_enabled, access, DMA_RESET[dma].requests_enabled)
+        }
+        OfDma::Triggers(access) => {
+            (&mut inputs.triggers_enabled, access, DMA_RESET[dma].triggers_enabled)
+        }
+    };
+    if value & !all != 0 {
+        return Err(Refused::Unmodelled(RESERVED));
+    }
+    match access {
+        Access::Value => *enables = value,
+        Access::Set => *enables |= value,
+        Access::Clear => *enables &= !value,
+    }
+    Ok(())
+}
 
 /// The input whose register is at `offset`.
 fn input(offset: u32) -> Result<usize, Refused> {
@@ -90,9 +261,19 @@ pub(crate) fn pin_selected(cx: &BusCx, input: usize) -> Option<usize> {
     (pin != NO_PIN).then_some(pin as usize)
 }
 
+impl Inputmux {
+    /// Tell the DMA `dma` that it has other inputs.
+    fn dma_tell(&self, dma: usize, cx: &mut BusCx) {
+        cx.peripheral_signal(self.0[dma], Signal { number: 0, data: [0; 2] });
+    }
+}
+
 impl Block for Inputmux {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         let shared = cx.shared::<Shared>();
+        if let Some((dma, register)) = of_dma(offset) {
+            return dma_read(&shared.dma_inputs[dma], register);
+        }
         match capture(offset) {
             Some((timer, input)) => Ok(shared.captures[timer][input]),
             None => Ok(shared.pin_inputs[input(offset)?]),
@@ -100,6 +281,12 @@ impl Block for Inputmux {
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        if let Some((dma, register)) = of_dma(offset) {
+            let inputs = &mut cx.shared_mut::<Shared>().dma_inputs[dma];
+            dma_write(inputs, dma, register, value)?;
+            self.dma_tell(dma, cx);
+            return Ok(());
+        }
         if let Some((timer, input)) = capture(offset) {
             match value {
                 0x20.. => return Err(Refused::Unmodelled(RESERVED)),
@@ -132,6 +319,8 @@ impl Block for Inputmux {
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
         let shared = cx.shared_mut::<Shared>();
         (shared.pin_inputs, shared.captures) = (RESET, CAPTURES_RESET);
+        shared.dma_inputs = DMA_RESET;
+        (0..DMAS).for_each(|dma| self.dma_tell(dma, cx));
         Ok(())
     }
 }

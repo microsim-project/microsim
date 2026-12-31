@@ -11,7 +11,7 @@ use std::task::Waker;
 use microsim_core::chip::oscillator::Unrecognised;
 use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{
-    BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
+    BusCx, MemoryMapped, Peripheral, Reset, Signal, Size, WaitFor, WaitRequest,
 };
 use microsim_core::{ComponentId, PeripheralFault};
 use microsim_desc::Chip;
@@ -142,6 +142,11 @@ pub(crate) trait Block: Send + 'static {
     /// [`Peripheral::reset_requested`].
     fn reset_requested(&mut self, _cx: &mut BusCx) -> bool {
         false
+    }
+
+    /// Another peripheral tells it something. See [`Peripheral::signal`].
+    fn signal(&mut self, _: Signal, _: &mut BusCx) -> Result<(), Refused> {
+        Err(Refused::Unmodelled("a signal from another peripheral"))
     }
 
     /// Do whatever is due at `cx.cycle`. See [`Peripheral::poll`].
@@ -292,6 +297,11 @@ impl<B: Block> Peripheral for Bus<B> {
         self.block.interrupts(cycle)
     }
 
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let told = self.block.signal(signal, cx);
+        told.map_err(|refused| self.fault(self.names.base, refused))
+    }
+
     fn reset_requested(&mut self, cx: &mut BusCx) -> bool {
         self.block.reset_requested(cx)
     }
@@ -313,6 +323,11 @@ impl<B: Block> Peripheral for Bus<B> {
 impl<B: Block> Registers for Bus<B> {
     fn interrupts(&self, cycle: u64) -> u64 {
         self.block.interrupts(cycle)
+    }
+
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let told = self.block.signal(signal, cx);
+        told.map_err(|refused| self.fault(self.names.base, refused))
     }
 
     fn reset_requested(&mut self, cx: &mut BusCx) -> bool {

@@ -21,10 +21,13 @@
 //! see a shorter pulse. An input that it uses whose level is not clear, or that
 //! has no pin, is a finding. So is starting a timer without a function clock.
 //!
+//! A match with MR0 or MR1 also triggers a DMA, "regardless" of what MCR and
+//! EMR say (section 24.7.2). The trigger stays until the DMA takes it or the
+//! program clears the flag in IR.
+//!
 //! Not modelled, and faults: counter mode with a prescaler, of which section
 //! 24.6.11 does not say what it does, and captures of the input that is
-//! counted, which "must be programmed as 000". The requests of the DMA go
-//! nowhere, as it has no model.
+//! counted, which "must be programmed as 000".
 // TODO: measure on hardware: when a stop clears CEN and whether PC then is 0,
 // what TC is after a stop with a reset, how long a write takes to reach a timer
 // with a slow clock (the model: the next edge, also for a CRST that is set and
@@ -36,7 +39,7 @@
 use std::array::from_fn;
 
 use microsim_core::Finding;
-use microsim_core::peripheral::{BusCx, Reset, WaitFor};
+use microsim_core::peripheral::{BusCx, Reset, Signal, WaitFor};
 use microsim_core::sim::net::Drive;
 
 use crate::Shared;
@@ -44,6 +47,7 @@ use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{Function, RESERVED, TIMERS, is_clocked};
 use crate::inputs::{INPUTS, Inputs};
 use crate::pads::{CAPTURES, Line, LineId, Lines, MATCHES};
+use crate::signals::{Signals, TIMER_MATCHES, Trigger, Wire, is_selected};
 
 const IR: u32 = 0x00;
 const TCR: u32 = 0x04;
@@ -88,6 +92,8 @@ pub(crate) const REGISTERS: &[Modelled] = &[
 /// IR (table 539): the flags of the matches, and then of the captures.
 const FLAGS: u32 = 0xFF;
 const CAPTURED_AT: usize = 4;
+/// The match registers that have a trigger.
+const TRIGGERS: u32 = 0b11;
 /// TCR (table 540).
 const CEN: u32 = 1 << 0;
 const CRST: u32 = 1 << 1;
@@ -119,6 +125,10 @@ const ENCC: u32 = 1 << 4;
 const SELCC_AT: u32 = 5;
 const CTCR_BITS: u32 = 0xFF;
 
+/// The number of the [`Signal`] that a DMA took the trigger of the match
+/// register in its data.
+pub(crate) const TRIGGER_HANDLED: u32 = 0;
+
 const NAMES: [&str; TIMERS] = ["CTIMER0", "CTIMER1", "CTIMER2", "CTIMER3", "CTIMER4"];
 
 pub(crate) struct Ctimer {
@@ -126,9 +136,13 @@ pub(crate) struct Ctimer {
     /// Its interrupt.
     irq: u32,
     outputs: [Line; MATCHES],
+    /// The nets of its triggers.
+    triggers: [Wire; TIMER_MATCHES],
     state: State,
     /// The outputs as the lines carry them.
     driven: Option<u32>,
+    /// The triggers as the nets have them.
+    triggering: u32,
     inputs: Inputs,
 }
 
@@ -138,6 +152,8 @@ struct State {
     /// The cycle of the last clock edge that is in the rest.
     cycle: u64,
     flags: u32,
+    /// The match registers whose trigger is set, one bit each.
+    triggers: u32,
     /// CEN and CRST.
     control: u32,
     count: u32,
@@ -294,6 +310,7 @@ impl State {
         }
         let mut resets = std::mem::take(&mut self.reset_due);
         let matched = std::mem::take(&mut self.matched);
+        self.triggers |= matched & TRIGGERS;
         for channel in (0..MATCHES).filter(|channel| matched >> channel & 1 != 0) {
             let control = self.match_control(channel);
             if control & MRI != 0 {
@@ -413,7 +430,10 @@ impl State {
             }
         }
         match offset {
-            IR => self.flags &= !value,
+            IR => {
+                self.flags &= !value;
+                self.triggers &= !value;
+            }
             TCR => {
                 self.reset_due |= value & !self.control & CRST != 0;
                 self.control = value;
@@ -449,12 +469,36 @@ fn word(offset: u32, first: u32) -> Option<usize> {
 }
 
 impl Ctimer {
-    /// The CTIMER `number`, which drives its outputs among `lines` and requests
-    /// the interrupt `irq`.
-    pub fn new(number: usize, irq: u32, lines: &Lines) -> Ctimer {
-        let outputs = from_fn(|channel| lines.line(LineId::matching(number, channel)));
-        let state = State::new(0);
-        Ctimer { number, irq, outputs, state, driven: None, inputs: Inputs::default() }
+    /// The CTIMER `number`, which drives its outputs among `lines` and its
+    /// triggers among `signals`, and requests the interrupt `irq`.
+    pub fn new(number: usize, irq: u32, lines: &Lines, signals: &Signals) -> Ctimer {
+        Ctimer {
+            number,
+            irq,
+            outputs: from_fn(|channel| lines.line(LineId::matching(number, channel))),
+            triggers: from_fn(|channel| signals.trigger(Trigger::Match(number, channel))),
+            state: State::new(0),
+            driven: None,
+            triggering: 0,
+            inputs: Inputs::default(),
+        }
+    }
+
+    /// The triggers that a DMA has a channel for, one bit each.
+    fn triggers_used(&self, cx: &BusCx) -> u32 {
+        bits(|channel| {
+            channel < TIMER_MATCHES && is_selected(Trigger::Match(self.number, channel), cx)
+        })
+    }
+
+    fn triggers_drive(&mut self, cx: &mut BusCx) {
+        let triggers = self.state.triggers & self.triggers_used(cx);
+        let changed = triggers ^ std::mem::replace(&mut self.triggering, triggers);
+        for (channel, wire) in self.triggers.iter().enumerate() {
+            if changed >> channel & 1 != 0 {
+                wire.drive(triggers >> channel & 1 != 0, cx);
+            }
+        }
     }
 
     fn name(&self) -> &'static str {
@@ -517,14 +561,25 @@ impl Block for Ctimer {
         Ok(())
     }
 
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), Refused> {
+        if signal.number != TRIGGER_HANDLED {
+            return Err(Refused::Unmodelled("a signal that a CTIMER does not know"));
+        }
+        self.state.advance(cx.cycle);
+        self.state.triggers &= !(1 << signal.data[0]);
+        Ok(())
+    }
+
     fn poll(&mut self, cx: &mut BusCx) {
         self.state.advance(cx.cycle);
         self.inputs_take(cx);
         self.outputs_drive(cx);
+        self.triggers_drive(cx);
     }
 
     fn waits(&self, cx: &BusCx) -> Vec<WaitFor> {
-        let event = self.state.edges_to_event().filter(|_| self.state.is_visible());
+        let triggers = self.triggers_used(cx) & !self.state.triggers != 0;
+        let event = self.state.edges_to_event().filter(|_| self.state.is_visible() || triggers);
         let event = event.map(|edges| WaitFor::Cycle(self.state.cycle.saturating_add(edges)));
         self.inputs.waits(self.lines(cx), cx).into_iter().chain(event).collect()
     }

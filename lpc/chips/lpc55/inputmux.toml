@@ -1,7 +1,9 @@
 # The input multiplexing, INPUTMUX. UM11126 rev 2.8 table 371.
 #
 # Where the table and NXP's SVD give different reset values, it has the table's,
-# unchecked. PINTSEL7 has that of table 374 and the SVD, as table 371 has 0x1F.
+# unchecked. The registers that set and clear bits of DMA0_REQ_ENA and the like
+# have those of tables 383 to 393 and the SVD, as table 371 has 0x7FFFFF. PINTSEL7
+# has that of table 374 and the SVD, as table 371 has 0x1F.
 
 # Table 373: the inputs that a CTIMER can capture.
 [signals]
@@ -105,14 +107,14 @@ DMA1_OTRIG_INMUX1 = { offset = 0x244, reset = "0xXXXX_XXXF", checked = true }
 DMA1_OTRIG_INMUX2 = { offset = 0x248, reset = "0xXXXX_XXXF", checked = true }
 DMA1_OTRIG_INMUX3 = { offset = 0x24C, reset = "0xXXXX_XXXF", checked = true }
 DMA0_REQ_ENA = { offset = 0x740, reset = "0bXXXX_XXXX_X111_1111_1111_1111_1111_1111", checked = true }
-DMA0_REQ_ENA_SET = { offset = 0x748, reset = 0x007F_FFFF }                                                   # The SVD has 0bXXXX_XXXX_X000_0000_0000_0000_0000_0000.
-DMA0_REQ_ENA_CLR = { offset = 0x750, reset = 0x007F_FFFF }                                                   # The SVD has 0bXXXX_XXXX_X000_0000_0000_0000_0000_0000.
+DMA0_REQ_ENA_SET = { offset = 0x748, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+DMA0_REQ_ENA_CLR = { offset = 0x750, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
 DMA1_REQ_ENA = { offset = 0x760, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111_1111", checked = true }
-DMA1_REQ_ENA_SET = { offset = 0x768, reset = 0x007F_FFFF }                                                   # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000_0000.
-DMA1_REQ_ENA_CLR = { offset = 0x770, reset = 0x007F_FFFF }                                                   # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000_0000.
+DMA1_REQ_ENA_SET = { offset = 0x768, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000_0000", checked = true }
+DMA1_REQ_ENA_CLR = { offset = 0x770, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000_0000", checked = true }
 DMA0_ITRIG_ENA = { offset = 0x780, reset = "0bXXXX_XXXX_XX11_1111_1111_1111_1111_1111", checked = true }
-DMA0_ITRIG_ENA_SET = { offset = 0x788, reset = 0x007F_FFFF }                                                 # The SVD has 0bXXXX_XXXX_XX00_0000_0000_0000_0000_0000.
-DMA0_ITRIG_ENA_CLR = { offset = 0x790, reset = 0x007F_FFFF }                                                 # The SVD has 0bXXXX_XXXX_XX00_0000_0000_0000_0000_0000.
+DMA0_ITRIG_ENA_SET = { offset = 0x788, reset = "0bXXXX_XXXX_XX00_0000_0000_0000_0000_0000", checked = true }
+DMA0_ITRIG_ENA_CLR = { offset = 0x790, reset = "0bXXXX_XXXX_XX00_0000_0000_0000_0000_0000", checked = true }
 DMA1_ITRIG_ENA = { offset = 0x7A0, reset = "0bXXXX_XXXX_XXXX_XXXX_X111_1111_1111_1111", checked = true }
-DMA1_ITRIG_ENA_SET = { offset = 0x7A8, reset = 0x007F_FFFF }                                                 # The SVD has 0bXXXX_XXXX_XXXX_XXXX_X000_0000_0000_0000.
-DMA1_ITRIG_ENA_CLR = { offset = 0x7B0, reset = 0x007F_FFFF }                                                 # The SVD has 0bXXXX_XXXX_XXXX_XXXX_X000_0000_0000_0000.
+DMA1_ITRIG_ENA_SET = { offset = 0x7A8, reset = "0bXXXX_XXXX_XXXX_XXXX_X000_0000_0000_0000", checked = true }
+DMA1_ITRIG_ENA_CLR = { offset = 0x7B0, reset = "0bXXXX_XXXX_XXXX_XXXX_X000_0000_0000_0000", checked = true }

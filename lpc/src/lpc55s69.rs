@@ -58,6 +58,9 @@
 //! Of the timers, the CTIMERs, the MRT, UTICK, the RTC, the OS event timer and
 //! the watchdog have a model.
 //!
+//! The DMAs copy memory, triggered by software, a pin interrupt, a CTIMER or
+//! each other.
+//!
 //! # Timing
 //!
 //! The core runs at the 12 MHz that UM11126 section 4.5 gives as the clock when
@@ -86,6 +89,7 @@ use crate::anactrl::{self, Anactrl};
 use crate::bus::{self, Block, Bus, Names, Unmodelled};
 use crate::clocks::{self, FUNCTIONS, Fros, Function, Tree};
 use crate::ctimer::{self, Ctimer};
+use crate::dma::{self, Dma};
 use crate::flash::{self, Flash};
 use crate::flexcomm::{self, Flexcomm};
 use crate::gint::{self, Gint};
@@ -100,6 +104,7 @@ use crate::pfr::Pfr;
 use crate::pint::{self, Pint};
 use crate::pmc::{self, Pmc};
 use crate::rtc::{self, Rtc};
+use crate::signals::Signals;
 use crate::syscon::{self, Gates, Silicon, Syscon};
 use crate::utick::{self, Utick};
 use crate::wwdt::{self, Wwdt};
@@ -410,7 +415,9 @@ impl Config {
             }
         }
         let lines = Lines::new(sim);
-        let added = self.peripherals_add(&mut builder, silicon, &pads, rails.gnd, &lines);
+        let signals = Signals::new(sim, chip).map_err(refused)?;
+        let wiring = Internal { pads: &pads, ground: rails.gnd, lines, signals };
+        let added = self.peripherals_add(&mut builder, silicon, &wiring);
         let functions = added.map_err(refused)?;
         match self.trust_zone {
             true => {
@@ -442,6 +449,7 @@ impl Config {
                 pads,
                 pin_inputs: inputmux::RESET,
                 captures: inputmux::CAPTURES_RESET,
+                dma_inputs: inputmux::DMA_RESET,
                 software_reset: false,
                 max_hz,
             }
@@ -450,16 +458,14 @@ impl Config {
         Ok(builder)
     }
 
-    /// Put the peripherals of the revision `silicon` on the bus, on the nets
-    /// `pads`, on the ground `ground` and on the lines `lines`, and return
-    /// those with a function clock, by [`Function::index`].
+    /// Put the peripherals of the revision `silicon` on the bus and on the nets
+    /// of `wiring`, and return those with a function clock, by
+    /// [`Function::index`].
     fn peripherals_add(
         &self,
         builder: &mut Builder<v8m::Config>,
         silicon: Silicon,
-        pads: &BTreeMap<&str, NetId>,
-        ground: NetId,
-        lines: &Lines,
+        wiring: &Internal,
     ) -> Result<[PeripheralId; FUNCTIONS], String> {
         let chip = self.device;
         let mut functions = Vec::new();
@@ -479,8 +485,9 @@ impl Config {
                 "PMC" => {
                     bus::check(chip, "PMC", pmc::REGISTERS)?;
                     let pins = |input, output| {
-                        let (&input, &output) = pads.get(input).zip(pads.get(output))?;
-                        Some(Pins { input, output, ground })
+                        let (&input, &output) =
+                            wiring.pads.get(input).zip(wiring.pads.get(output))?;
+                        Some(Pins { input, output, ground: wiring.ground })
                     };
                     let main = pins("XTAL32M_P", "XTAL32M_N");
                     let slow = pins("XTAL32K_P", "XTAL32K_N");
@@ -499,15 +506,19 @@ impl Config {
                     self.group_add(builder, &group, Gpio)
                 }
                 "INPUTMUX" => {
-                    bus::check(chip, "INPUTMUX", inputmux::REGISTERS)?;
-                    self.group_add(builder, &group, Inputmux)
+                    for registers in inputmux::DMA_REGISTERS.iter().chain([&inputmux::REGISTERS]) {
+                        bus::check(chip, "INPUTMUX", registers)?;
+                    }
+                    self.group_add(builder, &group, Inputmux(wiring.signals.dmas))
                 }
                 "PINT" => {
                     bus::check(chip, "PINT", pint::REGISTERS)?;
                     let irqs = group.interrupts().try_into();
                     let irqs = irqs.map_err(|_| "its PINT does not have eight interrupts")?;
-                    self.group_add(builder, &group, Pint::new(irqs))
+                    self.group_add(builder, &group, Pint::new(irqs, &wiring.signals))
                 }
+                "DMA0" => self.dma_add(builder, &group, 0, wiring.signals),
+                "DMA1" => self.dma_add(builder, &group, 1, wiring.signals),
                 name @ ("GINT0" | "GINT1") => {
                     bus::check(chip, name, gint::REGISTERS)?;
                     self.group_add(builder, &group, Gint::new(group.interrupt()?))
@@ -517,7 +528,7 @@ impl Config {
                     self.group_add(builder, &group, Mrt::new(group.interrupt()?))
                 }
                 name if FUNCTION_KINDS.iter().any(|kind| name.starts_with(kind)) => {
-                    let (function, id) = self.function_add(builder, &group, lines)?;
+                    let (function, id) = self.function_add(builder, &group, wiring)?;
                     functions.push((function, id));
                     Ok(id)
                 }
@@ -532,13 +543,32 @@ impl Config {
         ids.try_into().map_err(|_| "it has too few peripherals with a function clock".into())
     }
 
+    /// Put the DMA `number` on the bus, as the registers of `group`, with
+    /// `signals`.
+    fn dma_add(
+        &self,
+        builder: &mut Builder<v8m::Config>,
+        group: &Group,
+        number: usize,
+        signals: Signals,
+    ) -> Result<PeripheralId, String> {
+        let name = group.name();
+        bus::check(self.device, &name, dma::REGISTERS)?;
+        for registers in &dma::CHANNEL_REGISTERS[..dma::COUNTS[number]] {
+            bus::check(self.device, &name, registers)?;
+        }
+        let block = Dma::new(number, group.interrupt()?, signals);
+        let bus = Bus::new(block, Names::new(group.first, group.registers()), group.gate()?);
+        self.peripheral_add(builder, group, Async::new(bus, dma::run))
+    }
+
     /// Put the peripheral with the registers of `group` on the bus, which has a
-    /// function clock and some of `lines`.
+    /// function clock and some of the nets of `wiring`.
     fn function_add(
         &self,
         builder: &mut Builder<v8m::Config>,
         group: &Group,
-        lines: &Lines,
+        wiring: &Internal,
     ) -> Result<(Function, PeripheralId), String> {
         let name = group.names().next().map_or("", |name| name);
         let number = |prefix, count| {
@@ -547,7 +577,7 @@ impl Config {
         };
         if let Some(number) = number("CTIMER", clocks::TIMERS) {
             bus::check(self.device, name, ctimer::REGISTERS)?;
-            let timer = Ctimer::new(number, group.interrupt()?, lines);
+            let timer = Ctimer::new(number, group.interrupt()?, &wiring.lines, &wiring.signals);
             return Ok((Function::Ctimer(number), self.group_add(builder, group, timer)?));
         }
         let known = match name {
@@ -570,7 +600,7 @@ impl Config {
         }
         let number = number("FLEXCOMM", INTERFACES);
         let number = number.ok_or_else(|| format!("its {name} is one too many"))?;
-        let id = self.flexcomm_add(builder, group, number, lines.of_flexcomm(number))?;
+        let id = self.flexcomm_add(builder, group, number, wiring.lines.of_flexcomm(number))?;
         Ok((Function::Flexcomm(number), id))
     }
 
@@ -637,6 +667,15 @@ impl Config {
         }
         Ok(id)
     }
+}
+
+/// The nets that the peripherals are on.
+struct Internal<'a> {
+    /// Those of the board.
+    pads: &'a BTreeMap<&'static str, NetId>,
+    ground: NetId,
+    lines: Lines,
+    signals: Signals,
 }
 
 /// Have an access to a Secure address stop the run: on the chip it is a

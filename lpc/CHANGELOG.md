@@ -38,7 +38,11 @@ What changes for users of `microsim-lpc`.
 - LPC55S69: the pin interrupts and the pattern match of PINT, with the pins that
   INPUTMUX selects, and the group interrupts of GINT0 and GINT1.
 - LPC55S69: the CTIMERs, with their function clocks, matches, PWM and match
-  outputs, captures and counter mode. The requests of the DMA go nowhere.
+  outputs, captures and counter mode.
+- LPC55S69: the DMAs, DMA0 and DMA1, with linked descriptors, bursts, priorities
+  and chained channels, and the triggers by software, pin interrupts and
+  CTIMERs. The triggers of the comparator, the SCTimer and the Hash-Crypt engine
+  are faults.
 - LPC55S69: the MRT, but for its one-shot stall mode.
 - LPC55S69: the micro-tick timer, UTICK, with its captures.
 - LPC55S69: the RTC, which counts on through a reset, with its alarm, wake-up

@@ -8,6 +8,7 @@ mod boot;
 mod bus;
 mod clocks;
 mod ctimer;
+mod dma;
 mod fifos;
 mod flash;
 mod flexcomm;
@@ -27,6 +28,7 @@ mod pint;
 mod pll;
 mod pmc;
 mod rtc;
+mod signals;
 mod spi;
 mod syscon;
 mod usart;
@@ -64,6 +66,8 @@ struct Shared {
     pin_inputs: inputmux::Selected,
     /// The capture inputs of the CTIMERs.
     captures: inputmux::Captures,
+    /// The triggers and requests of the channels of DMA0 and DMA1.
+    dma_inputs: [signals::Inputs; signals::DMAS],
     /// SWR_RESET resets the chip, by SWRRESETENABLE of the PMC.
     software_reset: bool,
     /// The highest frequency of the system clock that the chip is made for.

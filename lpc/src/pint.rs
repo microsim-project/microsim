@@ -9,6 +9,8 @@
 //! the pin's change. A pulse shorter than a cycle counts too. A "non-sticky"
 //! edge of the pattern match lasts for one cycle.
 //!
+//! The interrupts 0 to 3 are triggers of the DMAs too.
+//!
 //! While the clock of PINT is off, edges do not count, and one of an input with
 //! an interrupt is a fault. So are the event to the cores, ENA_RXEV, a level
 //! interrupt or a level in a pattern of an input without a pin, and reading IST
@@ -27,6 +29,7 @@ use crate::Shared;
 use crate::bus::{Block, Modelled, Refused, Requests};
 use crate::inputmux::pin_selected;
 use crate::pads::{Doubts, Pin};
+use crate::signals::{PINS, Signals, Trigger, Wire};
 use crate::syscon::Gate;
 
 const ISEL: u32 = 0x00;
@@ -127,6 +130,9 @@ struct Input {
 pub(crate) struct Pint {
     /// The IRQ of each input.
     irqs: [u32; 8],
+    /// The triggers of the DMAs, and those that are high, one bit each.
+    triggers: [Wire; PINS],
+    triggering: u32,
     /// Up to when the pins have been looked at.
     seen: Time,
     inputs: [Input; 8],
@@ -153,10 +159,19 @@ pub(crate) struct Pint {
 }
 
 impl Pint {
-    /// PINT, whose inputs request the interrupts `irqs`.
-    pub fn new(irqs: [u32; 8]) -> Pint {
+    /// PINT, whose inputs request the interrupts `irqs` and drive the triggers
+    /// among `signals`.
+    pub fn new(irqs: [u32; 8], signals: &Signals) -> Pint {
+        let triggers = std::array::from_fn(|input| signals.trigger(Trigger::Pin(input)));
+        Pint::reset_as(irqs, triggers, 0)
+    }
+
+    /// PINT after reset, while `triggering` are the triggers that are high.
+    fn reset_as(irqs: [u32; 8], triggers: [Wire; PINS], triggering: u32) -> Pint {
         Pint {
             irqs,
+            triggers,
+            triggering,
             seen: Time::ZERO,
             inputs: [Input::default(); 8],
             is_level: 0,
@@ -309,6 +324,16 @@ impl Pint {
         if self.pattern { self.matches() | self.pulses } else { self.status() }
     }
 
+    fn triggers_drive(&mut self, cx: &mut BusCx) {
+        let wanted = self.wanted();
+        let changed = wanted ^ std::mem::replace(&mut self.triggering, wanted);
+        for (input, wire) in self.triggers.iter().enumerate() {
+            if changed >> input & 1 != 0 {
+                wire.drive(wanted >> input & 1 != 0, cx);
+            }
+        }
+    }
+
     /// "Writing any value to either the PMCFG register or the PMSRC register,
     /// or disabling the pattern-match feature [...] will erase all edge-detect
     /// history" (section 19.6.12).
@@ -397,6 +422,7 @@ impl Block for Pint {
 
     fn poll(&mut self, cx: &mut BusCx) {
         let lost = self.sync(cx);
+        self.triggers_drive(cx);
         let used = self.used();
         let without_pin =
             (0..8).filter(|&n| self.inputs[n].pin.is_none()).fold(0, |bits, n| bits | 1 << n);
@@ -429,11 +455,11 @@ impl Block for Pint {
     }
 
     fn reset(&mut self, _: Reset, _: &mut BusCx) {
-        *self = Pint::new(self.irqs);
+        *self = Pint::reset_as(self.irqs, self.triggers, self.triggering);
     }
 
-    fn reset_alone(&mut self, _: &mut BusCx) -> Result<(), &'static str> {
-        *self = Pint::new(self.irqs);
+    fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
+        self.reset(Reset::Software, cx);
         Ok(())
     }
 }

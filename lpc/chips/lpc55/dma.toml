@@ -10,17 +10,17 @@ CTRL = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0", che
 INTSTAT = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X00X", checked = true }
 SRAMBASE = { offset = 0x08, reset = "0b0000_0000_0000_0000_0000_000X_XXXX_XXXX", checked = true }
 ENABLESET0 = { offset = 0x20, reset = 0x0000_0000, checked = true }
-ENABLECLR0 = { offset = 0x28, reset = "0xXXXX_XXXX" }
+ENABLECLR0 = { offset = 0x28, reset = "0xXXXX_XXXX", checked = true }
 ACTIVE0 = { offset = 0x30, reset = 0x0000_0000, checked = true }
 BUSY0 = { offset = 0x38, reset = 0x0000_0000, checked = true }
 ERRINT0 = { offset = 0x40, reset = 0x0000_0000, checked = true }
 INTENSET0 = { offset = 0x48, reset = 0x0000_0000, checked = true }
-INTENCLR0 = { offset = 0x50, reset = "0xXXXX_XXXX" }
+INTENCLR0 = { offset = 0x50, reset = "0xXXXX_XXXX", checked = true }
 INTA0 = { offset = 0x58, reset = 0x0000_0000, checked = true }
 INTB0 = { offset = 0x60, reset = 0x0000_0000, checked = true }
-SETVALID0 = { offset = 0x68, reset = "0xXXXX_XXXX" }
-SETTRIG0 = { offset = 0x70, reset = "0xXXXX_XXXX" }
-ABORT0 = { offset = 0x78, reset = "0xXXXX_XXXX" }
+SETVALID0 = { offset = 0x68, reset = "0xXXXX_XXXX", checked = true }
+SETTRIG0 = { offset = 0x70, reset = "0xXXXX_XXXX", checked = true }
+ABORT0 = { offset = 0x78, reset = "0xXXXX_XXXX", checked = true }
 CFG0 = { offset = 0x400, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
 CTLSTAT0 = { offset = 0x404, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
 XFERCFG0 = { offset = 0x408, reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
@@ -143,13 +143,13 @@ XFERCFG19 = { offset = 0x538, variants = [
 ], reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
 CFG20 = { offset = 0x540, variants = [
   "dma0",
-], reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+], reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
 CTLSTAT20 = { offset = 0x544, variants = [
   "dma0",
-], reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0" }
+], reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
 XFERCFG20 = { offset = 0x548, variants = [
   "dma0",
-], reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000" }
+], reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
 CFG21 = { offset = 0x550, variants = [
   "dma0",
 ], reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
