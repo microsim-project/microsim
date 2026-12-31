@@ -210,6 +210,11 @@ impl Channel {
         self.cr & EN != 0
     }
 
+    /// Whether it is enabled, and not to be suspended.
+    pub fn is_active(&self) -> bool {
+        self.cr & (EN | SUSP) == EN
+    }
+
     pub fn priority(&self) -> u32 {
         self.cr >> 22 & 0b11
     }

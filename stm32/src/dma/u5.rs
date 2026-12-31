@@ -82,7 +82,7 @@
 // model: yes).
 
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
 use microsim_core::peripheral::{BusCx, BusError, MemoryMapped, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
@@ -562,6 +562,9 @@ fn smart_run(chip: &Description) -> Vec<(std::ops::Range<u32>, Option<u32>)> {
 /// Run the ports.
 async fn behaviour(cx: Cx<Regs>) {
     cx.access(Regs::drive_events);
+    // Those for the nets come after the first. Which nets those are seldom
+    // changes, so their waits are kept until it does.
+    let (mut waits, mut followed) = (vec![cx.written()], Vec::new());
     loop {
         let now = cx.now();
         cx.access(Regs::arrive);
@@ -588,11 +591,17 @@ async fn behaviour(cx: Cx<Regs>) {
         if granted.is_none() {
             return;
         }
-        let (nets, cycles) = cx.regs(|regs| regs.waits(now));
-        let mut waits: Vec<_> = nets.into_iter().map(|net| cx.changed(net)).collect();
-        waits.push(cx.written());
-        waits.extend(cycles.into_iter().map(|cycle| cx.until(cycle)));
-        first(waits).await;
+        let (nets, due) = cx.regs(|regs| regs.waits(now));
+        if nets != followed {
+            waits.truncate(1);
+            waits.extend(nets.iter().map(|&net| cx.changed(net)));
+            followed = nets;
+        }
+        waits.iter_mut().for_each(Wait::renew);
+        let kept = waits.len();
+        waits.extend(due.map(|cycle| cx.until(cycle)));
+        first(&mut waits).await;
+        waits.truncate(kept);
     }
 }
 
@@ -1096,7 +1105,7 @@ impl Regs {
         };
         // An LPDMA channel writes with the grant of its read.
         let writes_alone = self.lpdma && side == Side::Destination;
-        if channel.cr & (EN | SUSP) != EN || usize::from(allocated != 0) != port || writes_alone {
+        if !channel.is_active() || usize::from(allocated != 0) != port || writes_alone {
             return None;
         }
         if channel.is_held(side) || channel.needs_request(side) && !self.is_requested(x, cx) {
@@ -1121,7 +1130,8 @@ impl Regs {
             let wants = |&(x, _): &(usize, &Channel)| {
                 sides.iter().any(|&side| self.wants(port, x, side, cx).is_some())
             };
-            let channels = self.channels.iter().enumerate().filter(wants);
+            let channels = self.channels.iter().enumerate();
+            let channels = channels.filter(|(_, channel)| channel.is_active()).filter(wants);
             channels.map(|(x, channel)| (x, channel.priority())).collect()
         };
         let (reads, writes) = (wanting(&[Side::Source, Side::Link]), wanting(&[Side::Destination]));
@@ -1147,8 +1157,8 @@ impl Regs {
     }
 
     /// What to wait for after `cycle`: the requests and triggers of the enabled
-    /// channels, and the cycles at which something is due.
-    fn waits(&self, cycle: u64) -> (Vec<NetId>, Vec<u64>) {
+    /// channels, and the first cycle at which something is due, if anything is.
+    fn waits(&self, cycle: u64) -> (Vec<NetId>, Option<u64>) {
         let (mut nets, mut cycles) = (Vec::new(), Vec::new());
         for channel in self.channels.iter().filter(|channel| channel.enabled()) {
             nets.extend(channel.line.map(|line| self.requests[line].net));
@@ -1167,16 +1177,16 @@ impl Regs {
             nets.push(self.hclk);
         }
         cycles.extend(self.events.iter().filter_map(|event| event.until));
-        cycles.retain(|&at| at > cycle);
-        (nets, cycles)
+        (nets, cycles.into_iter().filter(|&at| at > cycle).min())
     }
 
     /// Tell the peripherals which of their requests a channel waits for and
     /// what it has done, and the gate whether closing it would stop a channel.
     fn publish(&mut self, cx: &mut BusCx) {
+        let serving = self.channels.iter().filter_map(|channel| Some((channel.line?, channel)));
+        let serving: Vec<_> = serving.collect();
         for (index, request) in self.requests.iter_mut().enumerate() {
-            let mut channels = self.channels.iter().enumerate();
-            let serving = channels.find(|(_, channel)| channel.line == Some(index));
+            let serving = serving.iter().find(|&&(line, _)| line == index);
             if let Some(handshake) = &mut request.handshake {
                 handshake.drive_ready(serving.is_some(), cx);
             }
@@ -1228,7 +1238,7 @@ impl Regs {
             sides.iter().any(|&side| self.wants(port, x, side, cx).is_some())
         };
         interrupts
-            || !self.waits(cx.cycle).1.is_empty()
+            || self.waits(cx.cycle).1.is_some()
             || (0..self.ports.len()).any(|port| (0..self.channels.len()).any(|x| wants(port, x)))
     }
 
