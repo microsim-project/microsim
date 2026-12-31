@@ -190,6 +190,7 @@ serial_number = [0x0E, 0x18]
 cksel = ["external", "reserved", "rc", "full_swing_crystal"]
 external_max_hz = 20_000_000
 full_swing_crystal_hz = [400_000, 20_000_000]
+rc_by_osccal = [[0, 4_000_000], [127, 9_000_000], [128, 6_000_000]]
 
 [memory]
 flash = { space = "program", start = 0, size = 0x8000 }
@@ -344,6 +345,7 @@ fn the_core_is_as_the_chip_file_gives_it() {
     assert_eq!(clocks.external_max_hz, 20_000_000);
     assert_eq!(clocks.full_swing_crystal_hz, Some((400_000, 20_000_000)));
     assert_eq!(clocks.low_frequency_crystal_ck, None);
+    assert_eq!(clocks.rc_by_osccal, [(0, 4_000_000), (127, 9_000_000), (128, 6_000_000)]);
 }
 
 #[test]

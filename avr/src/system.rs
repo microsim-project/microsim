@@ -24,7 +24,7 @@
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, Rails, Square};
 use microsim_core::sim::{Rate, Time};
-use microsim_core::{Finding, PeripheralFault};
+use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use super::{Shared, Vectors};
 use crate::clock_switch::{self, ClockSwitch, Fused};
@@ -34,6 +34,7 @@ use crate::fuses::{StartUp, SystemClock};
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
 use crate::power::{self, Reduction};
+use crate::rc::{RcOscillator, Trim};
 use crate::sleep::{self, Mode, Slept};
 use crate::usb::bus;
 
@@ -268,10 +269,8 @@ const CLKPCE_CYCLES: u64 = 4;
 /// OSCCAL, the calibration of the RC oscillator: DS40002211A section
 /// 10.13.1, DS40002061B section 9.12.1.
 ///
-/// It resets to the calibration byte of the chip's signature row. A write
-/// that changes it faults: the datasheets do not say by how much it moves
-/// the oscillator's frequency, which also times the writes of the EEPROM and
-/// the flash.
+/// It resets to the calibration byte of the chip's signature row. What another
+/// value does is in [`crate::rc`].
 pub const OSCCAL: u16 = 0x66;
 
 /// What a chip without a calibration byte faults with, as OSCCAL or the
@@ -299,8 +298,9 @@ pub struct System {
     /// How long the crystal on the board takes to oscillate, where it gives
     /// that.
     crystal_start: Time,
-    /// OSCCAL, which the model keeps at the calibration byte.
     osccal: Option<u8>,
+    /// The RC oscillator that OSCCAL trims.
+    rc: Option<RcOscillator>,
     layout: Layout,
     /// What JTD does, on a chip that has it.
     jtd: Option<Jtd>,
@@ -380,6 +380,7 @@ impl System {
             calibration: None,
             crystal_start: Time::ZERO,
             osccal: None,
+            rc: None,
             ivce_until: None,
             jtd_written: None,
             external: None,
@@ -510,6 +511,12 @@ impl System {
     /// Whether the power reduction registers stop the clock that `bit` does.
     pub(crate) fn stops(&self, bit: power::Bit) -> bool {
         self.power.stops(bit)
+    }
+
+    /// The model of a chip whose OSCCAL trims `rc`.
+    pub(crate) fn with_rc(mut self, rc: RcOscillator) -> Self {
+        self.rc = Some(rc);
+        self
     }
 
     /// The registers the model implements, besides [`SMCR_REGISTER`] and the
@@ -792,12 +799,85 @@ impl System {
     /// The source's frequency divided as CLKPS says.
     fn divided(&self) -> Result<Rate, PeripheralFault> {
         let division = 1 << self.clkps;
+        // What an RC oscillator is meant to run at is what firmware trims it
+        // to.
+        if self.osccal != self.calibration && self.runs_on_rc() {
+            return Ok(Rate::from((self.source.hz + division / 2) / division));
+        }
         if !self.source.nominal_hz.is_multiple_of(division) {
             return Err(PeripheralFault::Unmodelled {
                 what: "a prescaled clock that is not a whole number of hertz",
             });
         }
         Ok(self.source.derived(self.source.nominal_hz / division))
+    }
+
+    /// Whether the system clock comes from the RC oscillator.
+    fn runs_on_rc(&self) -> bool {
+        let fused = self.rc.is_some_and(|rc| rc.is_system_clock);
+        self.switch.as_ref().map_or(fused, ClockSwitch::selects_rc)
+    }
+
+    /// Trim the RC oscillator, from the edge after the access.
+    fn osccal_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let unmodelled = |what| Err(PeripheralFault::Unmodelled { what });
+        let value = self.rc.map_or(value, |rc| value & rc.bits);
+        if self.osccal == Some(value) {
+            return Ok(());
+        }
+        let (Some(calibration), Some(old)) = (self.calibration, self.osccal) else {
+            return unmodelled(
+                "a write of OSCCAL on a chip that was given no calibration byte \
+                 (Config::calibration)",
+            );
+        };
+        let trimmed = |osccal| self.rc.and_then(|rc| rc.trimmed(calibration, osccal));
+        let (Some(before), Some(after)) = (trimmed(old), trimmed(value)) else {
+            return unmodelled("a write that changes the RC oscillator's calibration (OSCCAL)");
+        };
+        let calibrated = self.rc.expect("it is trimmed").rate();
+        let runs_on_rc = self.runs_on_rc();
+        let shared = cx.shared::<Shared>();
+        if !runs_on_rc && (shared.eeprom_busy || shared.flash_busy) {
+            return unmodelled(
+                "a change of OSCCAL during a write of the EEPROM or the flash, with another \
+                 system clock than the RC oscillator",
+            );
+        }
+        let pll_input = |system: &System| {
+            let pll = system.pll.as_ref().filter(|pll| pll.enabled());
+            pll.zip(system.switch.as_ref()).map(|(pll, switch)| pll.input(switch))
+        };
+        let input = pll_input(self);
+        // Doc2586Q section 6.5.1: "A variation in frequency of more than 2%
+        // from one cycle to the next can lead to unpredicatble behavior."
+        // DS40002061B section 9.8 has the same for any change of the clock.
+        if runs_on_rc && after.hz.abs_diff(before.hz) * 50 > before.hz {
+            let (kind, time, by) =
+                (FindingKind::ClockStep, cx.time(), "the RC oscillator (OSCCAL)");
+            cx.report(Finding { kind, net: None, time, by, component: () });
+        }
+        self.osccal = Some(value);
+        let (calibrated_hz, nominal_hz) = (calibrated.hz, calibrated.nominal_hz);
+        cx.shared_mut::<Shared>().rc = Trim { calibrated_hz, hz: after.hz, nominal_hz };
+        if let Some(switch) = &mut self.switch {
+            switch.rc_trim(after);
+        }
+        if pll_input(self) != input {
+            return unmodelled("a change of OSCCAL while the PLL runs on the RC oscillator");
+        }
+        if runs_on_rc {
+            self.source = match &self.switch {
+                Some(switch) => switch.source(),
+                None => after.derived(self.clock.source.nominal_hz),
+            };
+            self.retime(cx)?;
+        }
+        if let Some((pll, _)) = &mut self.fast_pll {
+            pll.trim(after, cx.cycle + 1, cx.clock)?;
+            share_fast_pll(pll, cx);
+        }
+        Ok(())
     }
 
     /// Write a register of the clock switch, and change to the source it
@@ -916,12 +996,7 @@ impl MemoryMapped for System {
             }
             BODCR => self.bods_write(value, cx.cycle)?,
             CLKPR => self.clkpr_write(value, cx)?,
-            OSCCAL if self.osccal == Some(value) => {}
-            OSCCAL => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a write that changes the RC oscillator's calibration (OSCCAL)",
-                });
-            }
+            OSCCAL => self.osccal_write(value, cx)?,
             addr @ (clock_switch::RCCTRL
             | clock_switch::CLKSEL0
             | clock_switch::CLKSEL1
@@ -1047,6 +1122,10 @@ impl Peripheral for System {
         let power = std::mem::take(&mut self.power).reset();
         let fast_pll = self.fast_pll.take();
         let was_rc = switch.as_ref().is_some_and(ClockSwitch::selects_rc);
+        let rc = self.rc;
+        if cx.shared::<Shared>().rc != Trim::default() {
+            cx.shared_mut::<Shared>().rc = Trim::default();
+        }
         if let Some(Jtd { enabled: Some(driver) }) = jtd
             && self.mcucr & MCUCR_JTD != 0
         {
@@ -1058,11 +1137,12 @@ impl Peripheral for System {
             .with_control(self.control, self.exint)
             .with_bod_off(bod_off)
             .with_calibration(self.calibration);
-        (self.jtd, self.pud, self.power) = (jtd, pud, power);
+        (self.jtd, self.pud, self.power, self.rc) = (jtd, pud, power, rc);
         self.switch = switch.map(|switch| ClockSwitch::new(switch.fused()));
         self.pll = pll.map(Pll::new);
         if let Some((pll, rails)) = fast_pll {
-            let pll = pll.reset(self.clkps);
+            let rc = rc.expect("a chip with a PLL has the RC oscillator").rate();
+            let pll = pll.reset(rc, self.clkps);
             share_fast_pll(&pll, cx);
             self.fast_pll = Some((pll, rails));
         }

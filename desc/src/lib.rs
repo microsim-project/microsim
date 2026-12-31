@@ -448,6 +448,10 @@ pub struct AvrClocks {
     /// How many cycles of the low-frequency crystal oscillator the delay
     /// from reset takes before the time-out, where CKSEL selects one.
     pub low_frequency_crystal_ck: Option<u64>,
+    /// The typical frequency in hertz of the calibrated RC oscillator by the
+    /// value of OSCCAL, as points of the datasheet's curve. Empty if not
+    /// described.
+    pub rc_by_osccal: Vec<(u8, u64)>,
 }
 
 /// A WDC W65C02S core, which has no options.
@@ -1375,6 +1379,7 @@ fn avr(core: &file::AvrCore) -> Core {
             external_max_hz: clocks.external_max_hz,
             full_swing_crystal_hz: clocks.full_swing_crystal_hz.map(|[low, high]| (low, high)),
             low_frequency_crystal_ck: clocks.low_frequency_crystal_ck,
+            rc_by_osccal: clocks.rc_by_osccal.clone(),
         }),
         checked: core.checked,
     })

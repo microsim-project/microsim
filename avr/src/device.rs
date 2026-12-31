@@ -1257,12 +1257,30 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     planner.add("SYSTEM", addresses, model);
     // The calibration value, which the description leaves undefined.
     planner.osccal_bits = undefined_bits(planner.register(peripheral, "OSCCAL")?) as u8;
+    if let Some(clocks) = &avr_core(planner.chip)?.0.clocks {
+        check_rc_by_osccal(&clocks.rc_by_osccal, planner.osccal_bits)?;
+    }
     if has("GPIOR0") {
         let (layout, addresses) = planner.layout(peripheral, "GPIOR", &Gpior::REGISTERS)?;
         planner.add("GPIOR", addresses, Model::Gpior { layout });
     }
     if has("SPMCSR") {
         spm_plan(planner, peripheral)?;
+    }
+    Ok(())
+}
+
+/// Refuse a curve of the RC oscillator's frequency that does not reach over all
+/// that OSCCAL can hold in its `bits`.
+fn check_rc_by_osccal(curve: &[(u8, u64)], bits: u8) -> Result<(), Error> {
+    let (Some(&(first, _)), Some(&(last, _))) = (curve.first(), curve.last()) else {
+        return Ok(());
+    };
+    let rises = curve.windows(2).all(|pair| pair[0].0 < pair[1].0);
+    if first != 0 || last != bits || !rises || curve.iter().any(|&(_, hz)| hz == 0) {
+        return unsupported(format!(
+            "rc_by_osccal, which has to give a frequency from 0 to {bits:#04x}, by rising values"
+        ));
     }
     Ok(())
 }
@@ -1709,6 +1727,7 @@ fn clocks(name: &str, core: &desc::AvrCore, fuses: &[FuseByte]) -> Result<fuses:
         external_max_hz: clocks.external_max_hz,
         full_swing_crystal_hz: clocks.full_swing_crystal_hz,
         low_frequency_ck: clocks.low_frequency_crystal_ck,
+        rc_by_osccal: clocks.rc_by_osccal.clone().leak(),
     })
 }
 

@@ -52,6 +52,7 @@ use super::{
 use crate::clock_switch::Fused;
 use crate::fast_pll::{CpuSource, FastPll};
 use crate::power::{self, Gate, Reduction};
+use crate::rc::RcOscillator;
 use crate::{Shared, Vectors, didr};
 
 /// The electrical characteristics of the bus keepers, whose strength the
@@ -190,6 +191,10 @@ impl Config {
     /// which the factory programs into each chip's signature row and OSCCAL
     /// resets to (DS40002211A section 10.13.1). Without it, a read of either
     /// faults, as the byte differs from chip to chip.
+    ///
+    /// With this byte in OSCCAL the oscillator has the chip's own frequency.
+    /// Firmware that writes another value changes it as the datasheet's typical
+    /// curve does, and without the byte that faults.
     ///
     /// The ATtiny13A's OSCCAL has seven bits, and a chip with a byte above 0x7F
     /// is refused.
@@ -2798,7 +2803,8 @@ fn model_add(
                 .with_control(*control, *exint)
                 .with_bod_off(wiring.bod_off)
                 .with_pud(wiring.pud)
-                .with_calibration(wiring.calibration);
+                .with_calibration(wiring.calibration)
+                .with_rc(RcOscillator::new(&fused, device.osccal_bits));
             let system = if *clock_switch { system.with_clock_switch(fused) } else { system };
             let system = match pll {
                 Some(kind) => system.with_pll(*kind),

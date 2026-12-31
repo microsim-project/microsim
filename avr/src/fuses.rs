@@ -188,6 +188,9 @@ pub(crate) struct Clocks {
     /// How many cycles of the low-frequency crystal oscillator the delay
     /// from reset takes, before tTOUT, if a value of CKSEL selects it.
     pub low_frequency_ck: Option<u64>,
+    /// The typical frequency of the RC oscillator in hertz by OSCCAL, by rising
+    /// values, or empty.
+    pub rc_by_osccal: &'static [(u8, u64)],
 }
 
 impl Clocks {

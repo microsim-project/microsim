@@ -66,6 +66,10 @@ pub enum FindingKind {
     /// its supply, such as 16 MHz on an ATmega328P at 3.3 V. On hardware it
     /// may run for years, or fail when it is hot.
     SpeedGrade,
+    /// Firmware changed a chip's clock by more at once than its datasheet
+    /// allows, such as an ATtiny85's by more than 2 % with OSCCAL. On hardware
+    /// the CPU may misbehave there.
+    ClockStep,
     /// A CPU ran an opcode its datasheet reserves. It does what the
     /// datasheet says, such as nothing, but firmware that runs one has
     /// almost certainly gone astray.
@@ -144,6 +148,7 @@ impl fmt::Display for FindingKind {
             FindingKind::StackOutsideRam => "used a stack outside RAM",
             FindingKind::Busy => "was given new work before it had finished the last",
             FindingKind::UnwrittenMemory => "read RAM that was never written",
+            FindingKind::ClockStep => "changed its frequency by more at once than is allowed",
             FindingKind::UndefinedRegister => "read register bits that hold no defined value",
             FindingKind::Overrun => "raised a request again before the last was served",
             FindingKind::Protocol => "broke the protocol of its bus",

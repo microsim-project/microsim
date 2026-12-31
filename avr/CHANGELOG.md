@@ -72,6 +72,11 @@ What changes for users of `microsim-avr`.
   back to the port then. It faulted before.
 - Disabling the USART's receiver loses the frame that is coming in, also if it
   is enabled again before the frame ends.
+- Firmware can trim the RC oscillator with OSCCAL, along the datasheet's typical
+  curve from the chip's own frequency at its calibration byte. The CPU's clock,
+  the ATtiny85's PLL and the times of EEPROM and flash writes follow. A step of
+  more than 2 % is a `FindingKind::ClockStep`, and a write that starts above 8.8
+  MHz a `FindingKind::ClockFrequency`. A write that changed OSCCAL faulted before.
 
 ## 0.2.0
 

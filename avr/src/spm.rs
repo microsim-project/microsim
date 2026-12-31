@@ -140,9 +140,10 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Signa
 use microsim_core::sim::{Time, first};
 
 use crate::Shared;
-use crate::eeprom::until_time;
+use crate::eeprom::{report_too_fast, until_programmed};
 use crate::fuses::LOCK_ADDRESS;
 use crate::layout::{Layout, ModelledRegister};
+use crate::rc::{Programming, Trim};
 
 /// Store Program Memory Control and Status Register.
 pub const SPMCSR: u16 = 0x57;
@@ -360,6 +361,8 @@ pub struct Regs {
     started: Option<Operation>,
     /// The operation under way.
     busy: Option<Operation>,
+    /// The time that it takes.
+    programming: Programming,
     /// A reset came while the flash was busy.
     reset_while_busy: bool,
 }
@@ -387,6 +390,7 @@ pub fn placed(layout: Layout, flash: Flash, duration: Time) -> Spm {
         eeprom_writes: 0,
         started: None,
         busy: None,
+        programming: Programming::new(Time::ZERO, Time::ZERO, Trim::default()),
         reset_while_busy: false,
     };
     Async::new(regs, behaviour)
@@ -415,8 +419,12 @@ async fn behaviour(cx: Cx<Regs>) {
 
 /// See an erase or a write through: it ends tSPM after it started.
 async fn run(cx: &Cx<Regs>, operation: Operation) {
-    let start = cx.nets(|_, clock| clock.time_of_edge(cx.now()));
-    until_time(cx, start + cx.regs(|regs| regs.duration)).await;
+    cx.access(|regs, bus| {
+        let trim = bus.shared::<Shared>().rc;
+        report_too_fast(trim, "a page erase or write", bus);
+        regs.programming = Programming::new(bus.time(), regs.duration, trim);
+    });
+    until_programmed(cx, |regs| &mut regs.programming).await;
     cx.access(|regs, bus| regs.finish(&operation, bus));
 }
 

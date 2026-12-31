@@ -75,6 +75,7 @@ mod jtag;
 mod layout;
 mod pll;
 mod power;
+mod rc;
 mod reset;
 mod revision;
 mod shared;

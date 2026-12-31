@@ -79,6 +79,7 @@ use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use crate::Shared;
 use crate::layout::{Layout, ModelledRegister};
+use crate::rc::{Programming, Trim};
 use crate::sleep::Mode;
 
 const EECR: u16 = 0x3F;
@@ -128,8 +129,7 @@ struct Write {
     address: u16,
     /// What the byte holds once it is over.
     byte: u8,
-    /// When it is over.
-    end: Time,
+    programming: Programming,
 }
 
 /// The EEPROM and its registers, as on the ATmega328P by default.
@@ -177,8 +177,11 @@ async fn behaviour(cx: Cx<Eeprom>) {
         });
     }
     loop {
-        if let Some(write) = cx.regs(|eeprom| eeprom.writing) {
-            until_time(&cx, write.end).await;
+        if cx.regs(|eeprom| eeprom.writing.is_some()) {
+            until_programmed(&cx, |eeprom| {
+                &mut eeprom.writing.as_mut().expect("a write is under way").programming
+            })
+            .await;
             cx.access(Eeprom::finish);
         } else {
             cx.written().await;
@@ -186,15 +189,34 @@ async fn behaviour(cx: Cx<Eeprom>) {
     }
 }
 
-/// Wait until the first edge of the clock at `end` or after it, however the
-/// clock changes meanwhile.
-pub(crate) async fn until_time<R: Registers>(cx: &Cx<R>, end: Time) {
+/// Wait until the first edge of the clock at the end of `programming` or after
+/// it, however that clock and the RC oscillator change meanwhile.
+///
+/// The RC oscillator does not change alone: see [`System`](crate::system).
+pub(crate) async fn until_programmed<R: Registers>(
+    cx: &Cx<R>,
+    programming: impl Fn(&mut R) -> &mut Programming,
+) {
     loop {
+        let end = cx.access(|regs, bus| {
+            let programming = programming(regs);
+            programming.follow(bus.time(), bus.shared::<Shared>().rc);
+            programming.end()
+        });
         let cycle = cx.nets(|_, clock| clock.edge_at_or_after(end));
         if cx.now() >= cycle {
             break;
         }
         first([cx.until(cycle), cx.clock_changed()]).await;
+    }
+}
+
+/// Report `by`, a write that starts, if the RC oscillator is too fast to time
+/// it.
+pub(crate) fn report_too_fast(trim: Trim, by: &'static str, cx: &mut BusCx) {
+    if trim.is_too_fast() {
+        let (kind, time) = (FindingKind::ClockFrequency, cx.time());
+        cx.report(Finding { kind, net: None, time, by, component: () });
     }
 }
 
@@ -370,7 +392,10 @@ impl Eeprom {
                 cx.report(Finding { kind, net: Some(rails.vcc), time, by, component: () });
             }
         }
-        self.writing = Some(Write { address, byte, end: cx.time() + time });
+        let trim = cx.shared::<Shared>().rc;
+        report_too_fast(trim, "an EEPROM write", cx);
+        let programming = Programming::new(cx.time(), time, trim);
+        self.writing = Some(Write { address, byte, programming });
         let shared = cx.shared_mut::<Shared>();
         shared.eeprom_busy = true;
         shared.eeprom_writes = shared.eeprom_writes.wrapping_add(1);

@@ -232,6 +232,10 @@ reset_hz = 12_000_000
 # full_swing_crystal_hz gives the range of a crystal for the full swing crystal
 # oscillator, and low_frequency_crystal_ck how many cycles of the low-frequency
 # crystal oscillator the delay from reset takes, for chips that have them.
+# rc_by_osccal gives points of the datasheet's typical curve of the calibrated RC
+# oscillator, each the value of OSCCAL and the frequency in hertz, by rising
+# values: rc_by_osccal = [[0, 4_330_000], [127, 9_490_000], [128, 7_260_000],
+# [255, 15_230_000]]. Without it a change of OSCCAL faults.
 #
 # For a WDC W65C02S, which has no options:
 # [core.w65c02s]

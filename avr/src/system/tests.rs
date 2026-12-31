@@ -184,16 +184,3 @@ fn osccal_without_a_calibration_byte_faults() {
     let fault = in_peripheral("SYSTEM", PeripheralFault::Unmodelled { what: NO_CALIBRATION });
     assert_eq!(osccal(&mut chip()), Err(in_atmega328p(fault)));
 }
-
-/// Section 9.12.1: "The application software can write this register to
-/// change the oscillator frequency", by how much the datasheet does not
-/// say. Writing what it holds changes nothing, and any other value faults.
-#[test]
-fn a_write_that_changes_osccal_is_unmodelled() {
-    let mut mcu = chip_of(Config::new(atmega328p::device()).calibration(0x83));
-    assert_eq!(mcu.write(u32::from(OSCCAL), Size::Byte, 0x83), Ok(()));
-    let what = "a write that changes the RC oscillator's calibration (OSCCAL)";
-    let fault = in_peripheral("SYSTEM", PeripheralFault::Unmodelled { what });
-    let write = mcu.write(u32::from(OSCCAL), Size::Byte, 0x84);
-    assert_eq!(write, Err(in_atmega328p(fault)));
-}

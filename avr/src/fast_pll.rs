@@ -25,6 +25,9 @@ const PLLCSR_PLOCK: u8 = 1 << 0;
 
 /// The nominal frequency of the PLL's output without LSM.
 const OUTPUT_HZ: u64 = 64_000_000;
+
+/// Where PCK saturates, section 6.1.5.
+const SATURATED_HZ: u64 = 85_000_000;
 /// The nominal frequency of the system clock from the PLL, table 6-4.
 pub(crate) const SYSTEM_HZ: u64 = OUTPUT_HZ / 4;
 
@@ -214,9 +217,42 @@ impl FastPll {
         pll
     }
 
-    /// The PLL after another reset, with the prescaler at `clkps`.
-    pub fn reset(&self, clkps: u8) -> FastPll {
-        FastPll::new(self.rc, self.source, clkps)
+    /// The PLL after another reset, on an RC oscillator at `rc`, with the
+    /// prescaler at `clkps`.
+    pub fn reset(&self, rc: Rate, clkps: u8) -> FastPll {
+        FastPll::new(rc, self.source, clkps)
+    }
+
+    /// OSCCAL trims the RC oscillator to `rc` from edge `cycle` of `clock`, the
+    /// CPU's, on. Section 6.1.5: that "will adjust the fast peripheral clock at
+    /// the same time".
+    pub fn trim(&mut self, rc: Rate, cycle: u64, clock: &Clock) -> Result<(), PeripheralFault> {
+        self.rc = rc;
+        if self.pllcsr & PLLCSR_PLLE == 0 {
+            return Ok(());
+        }
+        // PCK's edges are counted from the lock, at one frequency.
+        if self.source == CpuSource::Other {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of OSCCAL while the PLL runs beside another system clock",
+            });
+        }
+        self.check_locked_on()?;
+        self.follow(cycle, clock);
+        Ok(())
+    }
+
+    /// Section 6.1.5: "even if the RC oscillator is taken to a higher frequency
+    /// than 8 MHz, the fast peripheral clock frequency saturates at 85 MHz
+    /// (worst case)", and is "not locked any longer with the RC oscillator
+    /// clock".
+    fn check_locked_on(&self) -> Result<(), PeripheralFault> {
+        if self.rc.derived(self.output_hz()).hz > SATURATED_HZ {
+            return Err(PeripheralFault::Undefined {
+                what: "the PLL above 85 MHz, where it does not follow the RC oscillator (OSCCAL)",
+            });
+        }
+        Ok(())
     }
 
     /// The nominal frequency of PCK.
@@ -299,6 +335,9 @@ impl FastPll {
             return undefined("the PLL without LSM at a supply below 2.7 V (PLLCSR)");
         }
         self.pllcsr = next;
+        if next & PLLCSR_PLLE != 0 {
+            self.check_locked_on()?;
+        }
         if next & PLLCSR_PLLE == 0 {
             self.lock = None;
         } else if changed & (PLLCSR_LSM | PLLCSR_PLLE) != 0 {

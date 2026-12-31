@@ -3,6 +3,7 @@
 use microsim_core::chip::DomainId;
 use microsim_core::sim::net::Square;
 
+use crate::rc::Trim;
 use crate::{didr, fast_pll, pll, usb};
 
 /// What an AVR chip's peripherals share, through
@@ -41,6 +42,9 @@ pub struct Shared {
     /// SPM is erasing or writing the flash or the lock bits, during which the
     /// EEPROM cannot be written.
     pub flash_busy: bool,
+    /// How far OSCCAL has the RC oscillator off, which times the writes of the
+    /// EEPROM and the flash.
+    pub rc: Trim,
     /// Where interrupts find their vectors, and when they are held.
     pub vectors: Vectors,
     /// The pins whose digital inputs are disabled, and those of interrupts.

@@ -250,6 +250,19 @@ fn an_eeprom_whose_size_is_not_a_power_of_two_is_unsupported() {
     assert_eq!(unsupported(&text, PART), "EEPROM of 0x300 bytes from 0x0");
 }
 
+/// OSCCAL takes every value of its bits, so its curve covers them.
+#[test]
+fn a_curve_that_does_not_cover_osccal_is_unsupported() {
+    let why = "rc_by_osccal, which has to give a frequency from 0 to 0xff, by rising values";
+    let covers = |curve: &[(u8, u64)]| check_rc_by_osccal(curve, 0xFF);
+    for curve in [&[(0, 1), (127, 2)][..], &[(1, 1), (255, 2)], &[(0, 1), (0, 1), (255, 2)]] {
+        assert_eq!(covers(curve), Err(Error::Unsupported(why.into())), "{curve:?}");
+    }
+    assert_eq!(covers(&[(0, 0), (255, 2)]), Err(Error::Unsupported(why.into())));
+    assert_eq!(covers(&[(0, 1), (255, 2)]), Ok(()));
+    assert_eq!(covers(&[]), Ok(()));
+}
+
 /// An EEPROM larger than EEAR addresses is unsupported: the ATmega328P's
 /// EEAR has ten bits, DS40002061B section 8.6.1, too few for 4 kB.
 #[test]

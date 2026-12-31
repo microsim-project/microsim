@@ -42,6 +42,78 @@ cksel = [
   "crystal",
 ]
 external_max_hz = 20_000_000
+# Figure 23-48: points read off the typical curve at 9.6 MHz. At 4.8
+# MHz a divider follows the oscillator.
+rc_by_osccal = [
+  [
+    0,
+    3_120_000,
+  ],
+  [
+    8,
+    3_300_000,
+  ],
+  [
+    16,
+    3_480_000,
+  ],
+  [
+    24,
+    3_690_000,
+  ],
+  [
+    32,
+    3_930_000,
+  ],
+  [
+    40,
+    4_200_000,
+  ],
+  [
+    48,
+    4_500_000,
+  ],
+  [
+    56,
+    4_820_000,
+  ],
+  [
+    64,
+    5_220_000,
+  ],
+  [
+    72,
+    5_630_000,
+  ],
+  [
+    80,
+    6_140_000,
+  ],
+  [
+    88,
+    6_740_000,
+  ],
+  [
+    96,
+    7_470_000,
+  ],
+  [
+    104,
+    8_350_000,
+  ],
+  [
+    112,
+    9_460_000,
+  ],
+  [
+    120,
+    10_840_000,
+  ],
+  [
+    127,
+    12_620_000,
+  ],
+]
 
 # Sections 5.1 to 5.3 and tables 5-1 to 5-3.
 [memory]
@@ -455,7 +527,7 @@ checked = true
 
 # The calibrated internal RC oscillator's frequency, for which the datasheet has
 # no symbol. Table 22-1: 8.0 MHz, to 10 % with the factory's calibration.
-# User calibration, to 2 %, is not modelled.
+# User calibration, to 2 %, is with OSCCAL: rc_by_osccal.
 [parameter.fRC]
 type = "frequency"
 minimum = "7.2 MHz"

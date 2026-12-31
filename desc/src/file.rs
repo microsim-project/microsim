@@ -315,6 +315,8 @@ pub struct AvrClocks {
     pub external_max_hz: u64,
     pub full_swing_crystal_hz: Option<[u64; 2]>,
     pub low_frequency_crystal_ck: Option<u64>,
+    #[serde(default)]
+    pub rc_by_osccal: Vec<(u8, u64)>,
 }
 
 #[derive(Deserialize)]

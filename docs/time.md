@@ -59,7 +59,8 @@ A clock has two frequencies: the actual one, at which its edges come, and the
 nominal one. They differ for an RC oscillator and the clocks that come from it,
 as the datasheet gives such an oscillator limits rather than one frequency. What
 a datasheet allows, such as the fastest clock at a supply voltage, is judged by
-the nominal frequency.
+the nominal frequency. Once firmware trims the oscillator, as with an AVR's
+OSCCAL, it is judged by the actual one.
 
 A chip's peripherals can sit in clock domains under its clock, each behind a
 gate, as a clock controller's enable bits or a sleep mode stop them. A domain

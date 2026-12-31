@@ -109,6 +109,9 @@ pub(crate) struct ClockSwitch {
     clksel0: u8,
     clksel1: u8,
     rcctrl: u8,
+    /// The frequency of the RC oscillator with RCFREQ clear, as OSCCAL trims
+    /// it.
+    rc_rate: Rate,
     /// While the RC oscillator is enabled: from when it runs.
     rc: Option<Time>,
     /// Whether the PLL holds the RC oscillator running, whatever RCE says.
@@ -155,6 +158,7 @@ impl ClockSwitch {
             clksel0,
             clksel1,
             rcctrl: 0,
+            rc_rate: fused.rc,
             rc: rc.then_some(Time::ZERO),
             held: false,
             ext: (!rc).then_some(Ext {
@@ -223,9 +227,14 @@ impl ClockSwitch {
         }
     }
 
+    /// OSCCAL trims the RC oscillator to `rate`, with RCFREQ clear.
+    pub fn rc_trim(&mut self, rate: Rate) {
+        self.rc_rate = rate;
+    }
+
     /// The frequency the RC oscillator runs at, as RCFREQ selects.
     pub fn rc(&self) -> Rate {
-        let rc = self.fused.rc;
+        let rc = self.rc_rate;
         if self.rcctrl & RCCTRL_RCFREQ != 0 { rc.derived(RC_1MHZ_HZ) } else { rc }
     }
 

@@ -52,6 +52,81 @@ cksel = [
 ]
 external_max_hz = 16_000_000
 full_swing_crystal_hz = [0, 8_000_000]
+# Figure 27-25: points read off the typical curve at 25 °C.
+rc_by_osccal = [
+  [
+    0,
+    4_580_000,
+  ],
+  [
+    16,
+    4_900_000,
+  ],
+  [
+    32,
+    5_300_000,
+  ],
+  [
+    48,
+    5_750_000,
+  ],
+  [
+    64,
+    6_300_000,
+  ],
+  [
+    80,
+    6_960_000,
+  ],
+  [
+    96,
+    7_750_000,
+  ],
+  [
+    112,
+    8_750_000,
+  ],
+  [
+    127,
+    10_010_000,
+  ],
+  [
+    128,
+    7_590_000,
+  ],
+  [
+    144,
+    8_080_000,
+  ],
+  [
+    160,
+    8_700_000,
+  ],
+  [
+    176,
+    9_410_000,
+  ],
+  [
+    192,
+    10_260_000,
+  ],
+  [
+    208,
+    11_270_000,
+  ],
+  [
+    224,
+    12_480_000,
+  ],
+  [
+    240,
+    14_000_000,
+  ],
+  [
+    255,
+    15_830_000,
+  ],
+]
 
 # Section 7.1: 16K bytes of flash. Section 7.2 and figure 7-2: 512 bytes of
 # SRAM, from 0x0100 to 0x02FF. Section 7.3: 512 bytes of EEPROM.
@@ -477,7 +552,7 @@ checked = true
 
 # The calibrated internal RC oscillator's frequency, for which the datasheet has
 # no symbol. Table 26-1: 8.0 MHz, to 10 % with the factory's calibration.
-# User calibration, to 1 %, is not modelled.
+# User calibration, to 1 %, is with OSCCAL: rc_by_osccal.
 [parameter.fRC]
 type = "frequency"
 minimum = "7.2 MHz"

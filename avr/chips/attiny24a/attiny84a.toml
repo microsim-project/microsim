@@ -41,6 +41,81 @@ cksel = [
   "crystal",
 ]
 external_max_hz = 20_000_000
+# Figure 21-164: points read off the typical curve at 25 °C.
+rc_by_osccal = [
+  [
+    0,
+    3_670_000,
+  ],
+  [
+    16,
+    4_150_000,
+  ],
+  [
+    32,
+    4_600_000,
+  ],
+  [
+    48,
+    5_050_000,
+  ],
+  [
+    64,
+    5_510_000,
+  ],
+  [
+    80,
+    5_990_000,
+  ],
+  [
+    96,
+    6_500_000,
+  ],
+  [
+    112,
+    7_040_000,
+  ],
+  [
+    127,
+    7_590_000,
+  ],
+  [
+    128,
+    7_630_000,
+  ],
+  [
+    144,
+    8_250_000,
+  ],
+  [
+    160,
+    8_900_000,
+  ],
+  [
+    176,
+    9_560_000,
+  ],
+  [
+    192,
+    10_280_000,
+  ],
+  [
+    208,
+    11_020_000,
+  ],
+  [
+    224,
+    11_810_000,
+  ],
+  [
+    240,
+    12_620_000,
+  ],
+  [
+    255,
+    13_430_000,
+  ],
+]
 
 # Sections 5.1 to 5.3 and figure 5-2.
 [memory]
@@ -459,7 +534,7 @@ checked = true
 
 # The calibrated internal RC oscillator's frequency, for which the datasheet has
 # no symbol. Table 20-2: 8.0 MHz, to 10 % with the factory's calibration.
-# User calibration, to 1 %, is not modelled.
+# User calibration, to 1 %, is with OSCCAL: rc_by_osccal.
 [parameter.fRC]
 type = "frequency"
 minimum = "7.2 MHz"
