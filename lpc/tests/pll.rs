@@ -8,6 +8,9 @@ use crate::bench::{ANACTRL, Bench, PMC, SYSCON, config};
 
 const AHBCLKCTRLSET2: u32 = SYSCON + 0x228;
 const MAINCLKSELB: u32 = SYSCON + 0x284;
+/// CMD of the flash controller.
+const FLASH_CMD: u32 = 0x4003_4000;
+const DATAW0: u32 = 0x4003_4080;
 const FMCCR: u32 = SYSCON + 0x400;
 const CLOCK_CTRL: u32 = SYSCON + 0xA18;
 const XO32M_CTRL: u32 = ANACTRL + 0x20;
@@ -124,6 +127,28 @@ fn a_pll_gives_150_mhz_from_a_crystal_of_16_mhz_once_it_locks() {
         b.write(MAINCLKSELB, pll.main);
         assert_eq!(b.hz(), 150_000_000);
         assert_eq!(b.findings(), []);
+    }
+}
+
+/// Data sheet, LPC55S6x rev 2.5 table 26: "Flash operations (erase, blank
+/// check, program) and reading single word can only be performed for CPU
+/// frequencies of up to 100 MHz."
+#[test]
+fn a_flash_command_with_a_clock_above_100_mhz_is_a_fault() {
+    let mut b = on_crystal(16_000_000);
+    configure(&mut b, PLL0, 1, (8, 150, 1), CLKEN | bandwidth(53, 31));
+    b.write(PDRUNCFGCLR0, PLL0.power);
+    b.wait(Time::from_us(701)).unwrap();
+    b.write(MAINCLKSELB, PLL0.main);
+    for command in [3, 4, 5, 6, 10, 12] {
+        let fault = b.refusal(FLASH_CMD, command);
+        assert!(fault.contains("a system clock above 100 MHz"), "{command}: {fault}");
+    }
+    // The others are for any clock.
+    for command in [2, 8, 13] {
+        b.write(FLASH_CMD, command);
+        b.wait(Time::from_us(1)).unwrap();
+        b.write(DATAW0, 0);
     }
 }
 

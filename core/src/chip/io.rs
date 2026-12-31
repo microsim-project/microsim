@@ -846,6 +846,14 @@ impl Io {
                 }
                 IoAccess::WriteBit(..) => None,
             };
+            // A peripheral that programs a memory finds out here which of its
+            // pages are blank, as the others' reads of those go to it.
+            let in_memory = in_memory.or_else(|| {
+                let IoAccess::Read(addr, _) = access else { return None };
+                let own = matches!(asker, Asker::Master((master, _), _)
+                    if self.map.find(addr) == Some(master));
+                (own && mem.is_blank(addr)).then_some(Err(ComponentFault::BadDataAddress { addr }))
+            });
             // Memory answers beside a peripheral that stalls the bus, as when
             // the peripheral reads its memory for the answer.
             if in_memory.is_none()

@@ -39,13 +39,52 @@ struct Region {
     masters: bool,
     /// What a writable region is filled with at power-on.
     fill: u8,
+    /// The size of its pages and which of them are blank, for a region that
+    /// keeps count of them: see [`Layout::pages`].
+    page: usize,
+    blank: Vec<bool>,
+    /// Whether a read has to look at `closed` and `blank`, so that the others
+    /// check one flag.
+    hides: bool,
 }
 
 impl Region {
+    fn new(name: &'static str, base: u32, data: Vec<u8>, writes: Writes, fill: u8) -> Region {
+        Region {
+            name,
+            base,
+            data,
+            writes,
+            closed: 0,
+            bank: usize::MAX,
+            masters: true,
+            fill,
+            page: 0,
+            blank: Vec::new(),
+            hides: false,
+        }
+    }
+
     /// Whether an access of `size` at `offset` reaches a bank that is closed.
     fn is_closed(&self, offset: usize, size: Size) -> bool {
         let last = offset + size.bytes() as usize - 1;
         [offset, last].iter().any(|offset| self.closed & 1 << (offset / self.bank) != 0)
+    }
+
+    /// Whether an access of `size` at `offset` reaches a page that is blank.
+    fn is_blank(&self, offset: usize, size: Size) -> bool {
+        let last = offset + size.bytes() as usize - 1;
+        !self.blank.is_empty() && (self.blank[offset / self.page] || self.blank[last / self.page])
+    }
+
+    /// The `len` bytes at `offset`, to change them. Their pages are `blank`
+    /// after that, or not. `None` if the region does not have them.
+    fn change(&mut self, offset: usize, len: usize, blank: bool) -> Option<&mut [u8]> {
+        let bytes = self.data.get_mut(offset..offset + len)?;
+        if !self.blank.is_empty() && len > 0 {
+            self.blank[offset / self.page..=(offset + len - 1) / self.page].fill(blank);
+        }
+        Some(bytes)
     }
 
     /// The little-endian value at `offset`.
@@ -230,12 +269,13 @@ impl Memory {
     }
 
     /// Read by the core or a bus master. `None` if no memory is there, or if
-    /// it is closed: then the peripheral that programs it gets the access.
+    /// it is closed or blank: then the peripheral that programs it gets the
+    /// access.
     #[inline]
     pub fn fetch(&self, addr: u32, size: Size) -> Option<u32> {
         let (region, offset) = self.locate(addr, size)?;
         let region = &self.regions[region];
-        if region.closed != 0 && region.is_closed(offset, size) {
+        if region.hides && (region.is_closed(offset, size) || region.is_blank(offset, size)) {
             return None;
         }
         Some(region.value(offset, size))
@@ -287,9 +327,10 @@ impl Memory {
                     let len = segment.data.len();
                     return Err(LoadError::OutOfRange { addr: segment.addr, len });
                 };
-                let target = &mut self.regions[region].data[offset..];
-                let (here, rest) = data.split_at(data.len().min(target.len()));
-                target[..here.len()].copy_from_slice(here);
+                let region = &mut self.regions[region];
+                let (here, rest) = data.split_at(data.len().min(region.data.len() - offset));
+                let target = region.change(offset, here.len(), false);
+                target.expect("they are in the region").copy_from_slice(here);
                 (addr, data) = (addr.wrapping_add(here.len() as u32), rest);
             }
         }
@@ -315,7 +356,9 @@ impl super::Memory for Memory {
     }
 
     fn debug_read(&self, addr: u32, size: Size) -> Option<u32> {
-        self.peek(addr, size)
+        let (region, offset) = self.locate(addr, size)?;
+        let region = &self.regions[region];
+        (!region.is_blank(offset, size)).then(|| region.value(offset, size))
     }
 
     fn debug_write(
@@ -331,6 +374,11 @@ impl super::Memory for Memory {
     fn power_off(&mut self) {
         let ram = self.regions.iter_mut().filter(|region| region.writes == Writes::Stored);
         ram.for_each(|region| region.data.fill(region.fill));
+    }
+
+    fn is_blank(&self, addr: u32) -> bool {
+        let found = self.locate(addr, Size::Byte);
+        found.is_some_and(|(region, offset)| self.regions[region].is_blank(offset, Size::Byte))
     }
 
     /// A bus master reads as the core does, but finds nothing in a region
@@ -378,76 +426,75 @@ impl super::Memory for Memory {
     /// guard, be in blocks or be forbidden to run code, and any can be shown
     /// where [`Layout::alias`] shows one.
     fn request(&mut self, request: MemoryRequest) -> Result<(), ComponentFault> {
-        if let MemoryRequest::Guard { addr, guard } = request {
-            let region = self.region_at(addr)?;
-            rule_set(&mut self.guards, region, guard);
-            return Ok(());
-        }
-        if let MemoryRequest::Partition { addr, partition } = request {
-            let region = self.region_at(addr)?;
-            rule_set(&mut self.partitions, region, partition);
-            return Ok(());
-        }
-        if let MemoryRequest::ForbidCode { addr, what } = request {
-            let region = self.region_at(addr)?;
-            rule_set(&mut self.codeless, region, what);
-            return Ok(());
-        }
-        if let MemoryRequest::PowerOff(addr) = request {
-            let stored = |region: &Region| region.writes == Writes::Stored;
-            let found = self.locate(addr, Size::Byte).map(|(region, _)| &mut self.regions[region]);
-            let region = found.filter(|region| stored(region));
-            let region = region.ok_or(ComponentFault::BadDataAddress { addr })?;
-            region.data.fill(region.fill);
-            return Ok(());
-        }
-        if let MemoryRequest::PowerOffPart { addr, len } = request {
-            let found = self.locate(addr, Size::Byte);
-            let found = found.map(|(region, offset)| (&mut self.regions[region], offset));
-            let found = found.filter(|(region, _)| region.writes == Writes::Stored);
-            let (region, offset) = found.ok_or(ComponentFault::BadDataAddress { addr })?;
-            let part = region.data.get_mut(offset..offset + len as usize);
-            part.ok_or(ComponentFault::BadDataAddress { addr })?.fill(region.fill);
-            return Ok(());
-        }
-        if let MemoryRequest::Show { at, addr } = request {
-            let found = self.locate(addr, Size::Byte);
-            let to = found.ok_or(ComponentFault::BadDataAddress { addr })?;
-            let alias = self.aliases.iter_mut().find(|&&mut (base, ..)| base == at);
-            let (_, region, from) = alias.ok_or(ComponentFault::BadDataAddress { addr: at })?;
-            self.remapped |= (*region, *from) != to;
-            (*region, *from) = to;
-            return Ok(());
-        }
-        let (MemoryRequest::Close(addr)
-        | MemoryRequest::Open(addr)
-        | MemoryRequest::Program { addr, .. }
-        | MemoryRequest::Erase { addr, .. }
-        | MemoryRequest::Guard { addr, .. }
-        | MemoryRequest::Partition { addr, .. }
-        | MemoryRequest::ForbidCode { addr, .. }
-        | MemoryRequest::Show { addr, .. }
-        | MemoryRequest::PowerOffPart { addr, .. }
-        | MemoryRequest::PowerOff(addr)) = request;
+        let request = match request {
+            MemoryRequest::Guard { addr, guard } => {
+                let region = self.region_at(addr)?;
+                rule_set(&mut self.guards, region, guard);
+                return Ok(());
+            }
+            MemoryRequest::Partition { addr, partition } => {
+                let region = self.region_at(addr)?;
+                rule_set(&mut self.partitions, region, partition);
+                return Ok(());
+            }
+            MemoryRequest::ForbidCode { addr, what } => {
+                let region = self.region_at(addr)?;
+                rule_set(&mut self.codeless, region, what);
+                return Ok(());
+            }
+            MemoryRequest::PowerOff(addr) => {
+                let stored = |region: &Region| region.writes == Writes::Stored;
+                let found =
+                    self.locate(addr, Size::Byte).map(|(region, _)| &mut self.regions[region]);
+                let region = found.filter(|region| stored(region));
+                let region = region.ok_or(ComponentFault::BadDataAddress { addr })?;
+                region.data.fill(region.fill);
+                return Ok(());
+            }
+            MemoryRequest::PowerOffPart { addr, len } => {
+                let found = self.locate(addr, Size::Byte);
+                let found = found.map(|(region, offset)| (&mut self.regions[region], offset));
+                let found = found.filter(|(region, _)| region.writes == Writes::Stored);
+                let (region, offset) = found.ok_or(ComponentFault::BadDataAddress { addr })?;
+                let part = region.data.get_mut(offset..offset + len as usize);
+                part.ok_or(ComponentFault::BadDataAddress { addr })?.fill(region.fill);
+                return Ok(());
+            }
+            MemoryRequest::Show { at, addr } => {
+                let found = self.locate(addr, Size::Byte);
+                let to = found.ok_or(ComponentFault::BadDataAddress { addr })?;
+                let alias = self.aliases.iter_mut().find(|&&mut (base, ..)| base == at);
+                let (_, region, from) = alias.ok_or(ComponentFault::BadDataAddress { addr: at })?;
+                self.remapped |= (*region, *from) != to;
+                (*region, *from) = to;
+                return Ok(());
+            }
+            other => other,
+        };
+        let addr = request.address();
         let (index, offset) = self
             .locate(addr, Size::Byte)
             .filter(|&(region, _)| self.regions[region].writes == Writes::Programmed)
             .ok_or(ComponentFault::BadDataAddress { addr })?;
         let region = &mut self.regions[index];
         match request {
-            MemoryRequest::Close(_) => region.closed |= 1 << (offset / region.bank),
-            MemoryRequest::Open(_) => region.closed &= !(1 << (offset / region.bank)),
-            MemoryRequest::Program { data, .. } => region
-                .data
-                .get_mut(offset..offset + data.len())
-                .ok_or(ComponentFault::BadDataAddress { addr })?
-                .copy_from_slice(&data),
+            MemoryRequest::Close(_) => {
+                region.closed |= 1 << (offset / region.bank);
+                region.hides = true;
+            }
+            MemoryRequest::Open(_) => {
+                region.closed &= !(1 << (offset / region.bank));
+                region.hides = region.closed != 0 || !region.blank.is_empty();
+            }
+            MemoryRequest::Program { data, .. } => {
+                let target = region.change(offset, data.len(), false);
+                target.ok_or(ComponentFault::BadDataAddress { addr })?.copy_from_slice(&data);
+            }
             // Flash erases to all ones.
-            MemoryRequest::Erase { len, .. } => region
-                .data
-                .get_mut(offset..offset + len as usize)
-                .ok_or(ComponentFault::BadDataAddress { addr })?
-                .fill(0xFF),
+            MemoryRequest::Erase { len, .. } => {
+                let target = region.change(offset, len as usize, true);
+                target.ok_or(ComponentFault::BadDataAddress { addr })?.fill(0xFF);
+            }
             MemoryRequest::PowerOff(_)
             | MemoryRequest::PowerOffPart { .. }
             | MemoryRequest::Show { .. }
@@ -517,8 +564,7 @@ impl Layout {
     ) -> &mut Self {
         let writes = if writable { Writes::Stored } else { Writes::Unmodelled };
         let data = vec![fill; size as usize];
-        let region =
-            Region { name, base, data, writes, closed: 0, bank: usize::MAX, masters: true, fill };
+        let region = Region::new(name, base, data, writes, fill);
         self.mem.regions.push(region);
         self
     }
@@ -528,8 +574,7 @@ impl Layout {
     pub fn core_ram(&mut self, name: &'static str, base: u32, size: u32, fill: u8) -> &mut Self {
         let data = vec![fill; size as usize];
         let writes = Writes::Stored;
-        let region =
-            Region { name, base, data, writes, closed: 0, bank: usize::MAX, masters: false, fill };
+        let region = Region { masters: false, ..Region::new(name, base, data, writes, fill) };
         self.mem.regions.push(region);
         self
     }
@@ -538,16 +583,7 @@ impl Layout {
     /// has no effect and is no fault.
     pub fn rom(&mut self, name: &'static str, base: u32, contents: Vec<u8>) -> &mut Self {
         let writes = Writes::Ignored;
-        self.mem.regions.push(Region {
-            name,
-            base,
-            data: contents,
-            writes,
-            closed: 0,
-            bank: usize::MAX,
-            masters: true,
-            fill: 0,
-        });
+        self.mem.regions.push(Region::new(name, base, contents, writes, 0));
         self
     }
 
@@ -607,6 +643,22 @@ impl Layout {
         for first in std::iter::once(base).chain(aliases.map(|&(base, ..)| base)) {
             self.map.claim(first, first + (size - 1), peripheral);
         }
+        self
+    }
+
+    /// Have the region called `name`, which a peripheral programs, keep count
+    /// of which of its pages of `page` bytes are blank. They all are until
+    /// firmware is loaded or programmed into one, and again after its erase.
+    ///
+    /// A blank page has nothing to read. The peripheral gets the reads, as
+    /// while the region is closed, and those of a test too. Its own reads of
+    /// one are a [`BusError`](crate::peripheral::BusError).
+    pub fn pages(&mut self, name: &str, page: usize) -> &mut Self {
+        let index = self.region(name);
+        let region = &mut self.mem.regions[index];
+        assert!(region.writes == Writes::Programmed && region.data.len().is_multiple_of(page));
+        (region.page, region.blank) = (page, vec![true; region.data.len() / page]);
+        region.hides = true;
         self
     }
 

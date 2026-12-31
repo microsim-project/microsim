@@ -2,7 +2,9 @@
 //! the cores.
 
 use super::*;
+use crate::PeripheralFault;
 use crate::chip::Memory as _;
+use crate::peripheral::{BusCx, MemoryMapped};
 
 const FLASH: u32 = 0x0800_0000;
 const RAM: u32 = 0x2000_0000;
@@ -181,4 +183,54 @@ fn a_block_refuses_bus_masters_too() {
             assert_eq!(mem.master_refused(access, PRIVILEGED), addr == RAM);
         }
     }
+}
+
+/// A peripheral that programs a memory.
+struct Programmer;
+
+impl MemoryMapped for Programmer {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+impl Peripheral for Programmer {
+    fn poll(&mut self, _: &mut BusCx) {}
+}
+
+/// The memory of [`builder`], whose flash has pages of 8 bytes.
+fn paged() -> Memory {
+    let mut builder = builder();
+    let id = builder.peripheral("programmer", 0x4000_0000, 0x4000_0003, Programmer);
+    builder.programs(id, "flash").pages("flash", 8);
+    memory(builder)
+}
+
+#[test]
+fn a_blank_page_reads_as_nothing_until_firmware_is_loaded_into_it() {
+    let mut mem = paged();
+    assert_eq!((mem.fetch(FLASH, Size::Word), mem.debug_read(FLASH, Size::Word)), (None, None));
+    mem.load(&[Segment { addr: FLASH + 2, data: vec![1] }]).unwrap();
+    assert_eq!(mem.fetch(FLASH, Size::Word), Some(0xFF01_FFFF));
+    assert_eq!(mem.debug_read(0, Size::Word), Some(0xFF01_FFFF));
+    assert_eq!(mem.fetch(FLASH + 7, Size::Byte), Some(0xFF));
+    // It takes only one of the two pages to be blank.
+    assert_eq!(mem.fetch(FLASH + 7, Size::Half), None);
+    assert_eq!(mem.fetch(FLASH + 8, Size::Byte), None);
+    assert_eq!(mem.peek(FLASH + 8, Size::Byte), Some(0xFF));
+}
+
+#[test]
+fn a_page_is_blank_after_its_erase_and_not_once_programmed() {
+    let mut mem = paged();
+    mem.load(&[Segment { addr: FLASH, data: vec![0; 16] }]).unwrap();
+    mem.request(MemoryRequest::Erase { addr: FLASH + 8, len: 8 }).unwrap();
+    assert_eq!(mem.fetch(FLASH + 4, Size::Word), Some(0));
+    assert_eq!(mem.fetch(FLASH + 8, Size::Word), None);
+    mem.request(MemoryRequest::Program { addr: FLASH + 8, data: vec![5; 8] }).unwrap();
+    assert_eq!(mem.fetch(FLASH + 8, Size::Word), Some(0x0505_0505));
 }

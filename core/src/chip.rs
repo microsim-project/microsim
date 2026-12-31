@@ -1144,6 +1144,12 @@ pub trait Memory: Send + 'static {
         value: u32,
     ) -> Option<Result<(), ComponentFault>>;
 
+    /// Whether the byte at `addr` is in a blank page, of a memory that keeps
+    /// count of them. See [`Layout::pages`](layout::Layout::pages).
+    fn is_blank(&self, _addr: u32) -> bool {
+        false
+    }
+
     /// Read for a bus master other than the core, such as a DMA. `None` if
     /// no memory is there: then the access goes to the peripherals.
     ///

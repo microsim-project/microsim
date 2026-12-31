@@ -17,8 +17,9 @@
 //! program starts with the clocks of SRAM 0, SRAM 3 and SRAM X among the RAMs.
 //! That of SRAM 3 is not in the manual, but NXP's start-up code relies on it.
 //!
-//! The flash controller has its interrupts and the command that sets its access
-//! time. It cannot program or erase yet.
+//! The flash controller erases, programs and checks the pages of the flash. A
+//! page is erased until firmware is loaded or programmed into it, and a read of
+//! an erased one is a fault (UM11126 section 5.3).
 //!
 //! No other peripheral has a model yet. All are on the bus, and touching a
 //! register stops the run with a fault that names it. So does the use of the
@@ -45,8 +46,7 @@
 //! takes it from the image.
 //!
 //! The RAM reads as zero after power-on, where the chip's holds what the boot
-//! ROM left there. Erased flash reads as ones, where the chip has a hardware
-//! fault (UM11126 section 5.3).
+//! ROM left there.
 //!
 //! The pins of the ports are configured by IOCON and used by the GPIO, the
 //! Flexcomm interfaces, the CTIMERs, UTICK, the comparator and the PLU, the
@@ -103,7 +103,7 @@ use crate::comparator::{self, Comparator};
 use crate::crc::{self, Crc};
 use crate::ctimer::{self, Ctimer};
 use crate::dma::{self, Dma};
-use crate::flash::{self, Flash};
+use crate::flash::{self, Controller, Flash};
 use crate::flexcomm::{self, Flexcomm};
 use crate::gint::{self, Gint};
 use crate::gpio::{self, Gpio};
@@ -413,6 +413,9 @@ impl Config {
         }
         let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
         builder.memory("flash", flash, size, false, 0xFF);
+        if self.trust_zone {
+            builder.alias(flash | SECURE, "flash");
+        }
         for name in RAMS {
             let (start, size) = memory(chip, name).map_err(refused)?;
             builder.memory(name, start, size, true, 0);
@@ -431,7 +434,6 @@ impl Config {
         let functions = added.map_err(refused)?;
         match self.trust_zone {
             true => {
-                builder.alias(flash | SECURE, "flash");
                 for name in RAMS {
                     let (start, _) = memory(chip, name).map_err(refused)?;
                     builder.alias(start | SECURE, name);
@@ -521,10 +523,7 @@ impl Config {
                     let slow = pins("XTAL32K_P", "XTAL32K_N");
                     self.group_add(builder, &group, Pmc::new(main, slow))
                 }
-                "FLASH" => {
-                    bus::check(chip, "FLASH", flash::REGISTERS)?;
-                    self.group_add(builder, &group, Flash::new(group.interrupt()?))
-                }
+                "FLASH" => self.flash_add(builder, &group),
                 "IOCON" => {
                     bus::check(chip, "IOCON", iocon::REGISTERS)?;
                     self.group_add(builder, &group, Iocon)
@@ -573,6 +572,22 @@ impl Config {
         }
         let ids: Vec<_> = functions.into_iter().map(|(_, id)| id).collect();
         ids.try_into().map_err(|_| "it has too few peripherals with a function clock".into())
+    }
+
+    /// Put the flash controller, which `group` is, on the bus, and have it
+    /// program the flash.
+    fn flash_add(
+        &self,
+        builder: &mut Builder<v8m::Config>,
+        group: &Group,
+    ) -> Result<PeripheralId, String> {
+        bus::check(self.device, "FLASH", flash::REGISTERS)?;
+        let (_, size) = memory(self.device, "flash")?;
+        let names = Names::new(group.first, group.registers());
+        let bus = Bus::new(Flash::new(group.interrupt()?, size), names, group.gate()?);
+        let id = self.peripheral_add(builder, group, Async::new(Controller(bus), flash::run))?;
+        builder.programs(id, "flash").pages("flash", flash::PAGE as usize);
+        Ok(id)
     }
 
     /// Put the CRC engine, which `group` is, on the bus.

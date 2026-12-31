@@ -213,6 +213,25 @@ pub enum MemoryRequest {
     Show { at: u32, addr: u32 },
 }
 
+impl MemoryRequest {
+    /// Get the address of this memory request
+    #[inline]
+    pub fn address(&self) -> u32 {
+        *match self {
+            MemoryRequest::Close(addr) => addr,
+            MemoryRequest::Open(addr) => addr,
+            MemoryRequest::Program { addr, .. } => addr,
+            MemoryRequest::Erase { addr, .. } => addr,
+            MemoryRequest::Guard { addr, .. } => addr,
+            MemoryRequest::Partition { addr, .. } => addr,
+            MemoryRequest::ForbidCode { addr, .. } => addr,
+            MemoryRequest::Show { addr, .. } => addr,
+            MemoryRequest::PowerOffPart { addr, .. } => addr,
+            MemoryRequest::PowerOff(addr) => addr,
+        }
+    }
+}
+
 /// Who may reach a memory, by where the code runs that asks, and which of it
 /// takes no writes: see [`MemoryRequest::Guard`].
 ///
@@ -1170,6 +1189,12 @@ impl<'a> BusCx<'a> {
     /// they came with. For the chip, and for a test of a peripheral alone.
     pub fn rights_set(&mut self, rights: Rights) -> Rights {
         std::mem::replace(&mut self.rights, rights)
+    }
+
+    /// Whether the access under way is that of a debugger or a test, which
+    /// cannot wait for an answer: see [`BusCx::defer`].
+    pub fn is_debugger(&self) -> bool {
+        self.accessor == Accessor::Debugger
     }
 
     /// For the chip: who makes the access under way. Returns who did.

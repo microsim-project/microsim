@@ -67,7 +67,8 @@ async fn run(cx: Cx<Boot>) {
     let (flash, trust_zone) = cx.regs(|boot| (boot.flash, boot.trust_zone));
     let mut header = [0; 3];
     for (word, offset) in header.iter_mut().zip([STACK, START, TYPE]) {
-        *word = cx.bus_read(flash + offset, Size::Word).await.expect("the flash is memory");
+        // An erased page is a bus error.
+        *word = cx.bus_read(flash + offset, Size::Word).await.unwrap_or(u32::MAX);
     }
     if let Err(fault) = check(header, trust_zone) {
         cx.fault(fault);

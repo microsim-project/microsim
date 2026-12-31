@@ -16,8 +16,10 @@ What changes for users of `microsim-lpc`.
   time, the voltage of the DC-DC converter or the chip is a finding.
   `Config::pll_lock_fails` has the lock bits of the PLLs stay 0, as erratum
   PLL.1 describes.
-- LPC55S69: the flash controller's command to set its access time and its
-  interrupts. Its other commands are faults.
+- LPC55S69: the flash controller, which erases, programs and checks pages in the
+  times of the data sheet, with its interrupts and the ECC log. A read of an
+  erased page is a fault, as it is on the chip. The checksum and power-down
+  commands are faults too.
 - LPC55S69: SYSCON's software reset and the cause of the last reset, which the
   PMC shows. `Config::revision` builds the chip as silicon revision 0A or 1B, of
   which 0A runs at up to 100 MHz.

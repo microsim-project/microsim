@@ -57,6 +57,9 @@ What changes for users of `microsim-core`.
   reset or the like, rather than from its poll, counts as its own. It counted as
   that of the peripheral polled next, so that a `WaitRequest::Cancel` could end
   another peripheral's wait.
+- `Layout::pages` has a flash memory keep count of its blank pages, for a chip
+  on which reading one is a fault. `BusCx::is_debugger` tells an access from
+  outside the chip.
 
 ## 0.2.0
 

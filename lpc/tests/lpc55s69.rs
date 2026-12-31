@@ -208,7 +208,8 @@ fn the_boot_rom_and_the_end_of_the_flash_are_faults() {
         let fault = mcu.read(addr, Size::Word).unwrap_err().to_string();
         assert!(fault.contains(what), "{addr:#x}: {fault}");
     }
-    assert_eq!(mcu.read(0x0009_D7FC, Size::Word), Ok(0xFFFF_FFFF));
+    mcu.load(&[Segment { addr: 0x0009_D7FC, data: vec![1, 2, 3, 4] }]).unwrap();
+    assert_eq!(mcu.read(0x0009_D7FC, Size::Word), Ok(0x0403_0201));
 }
 
 /// `fsl_power.c` of NXP's SDK, as the manual has the area as "Reserved for NXP
