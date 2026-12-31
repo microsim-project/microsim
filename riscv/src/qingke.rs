@@ -21,7 +21,7 @@ mod mcu_tests;
 #[cfg(test)]
 mod tests;
 
-pub use cpu::{Config, Cpu};
+pub use cpu::{Config, Cpu, DEEP_SLEEP};
 pub use mcu::{Builder, Describe, Mcu, Standalone};
 use microsim_core::ComponentFault;
 

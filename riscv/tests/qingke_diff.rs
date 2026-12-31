@@ -135,7 +135,8 @@ fn outcomes(op: u32, rng: &mut Rng) -> (Outcome, Outcome) {
     let x: Vec<u32> = (0..16).map(|n| if n == 0 { 0 } else { rng.value() & mask }).collect();
 
     let mut bench = Bench { op, writes: Vec::new() };
-    let mut cpu = qingke::Cpu::new(qingke::Config { reset_vector: PC, vectors: 39 });
+    let mut cpu =
+        qingke::Cpu::new(qingke::Config { reset_vector: PC, vectors: 39, deep_sleep: false });
     x.iter().enumerate().for_each(|(n, value)| cpu.set_x(n, *value));
     let legal_ = legal(&cpu.step(&mut bench).unwrap());
     let x_after = (0..16).map(|n| cpu.x(n)).collect();

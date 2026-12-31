@@ -136,7 +136,7 @@ pub struct Machine {
 impl Machine {
     /// A machine whose core starts at address 0, with erased flash.
     pub fn new() -> Self {
-        let config = Config { reset_vector: BOOT_BASE, vectors: VECTORS };
+        let config = Config { reset_vector: BOOT_BASE, vectors: VECTORS, deep_sleep: false };
         Machine { cpu: Cpu::new(config), mem: Memory::new(), allow_illegal: false }
     }
 

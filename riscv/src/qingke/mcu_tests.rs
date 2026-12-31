@@ -11,7 +11,7 @@ use microsim_core::sim::{self, Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_RISCV, elf_parse};
 
-use super::{Builder, Config, Describe, Mcu, Standalone};
+use super::{Builder, Config, DEEP_SLEEP, Describe, Mcu, Standalone};
 use crate::Size;
 
 const FLASH: u32 = 0x0800_0000;
@@ -19,9 +19,12 @@ const RAM: u32 = 0x2000_0000;
 const LED: u32 = 0x4000_0000;
 const SLOW: u32 = 0x4000_3000;
 const TIMER: u32 = 0x4000_4000;
+const POWER: u32 = 0x4000_5000;
 
 const A1: usize = 11;
 const A2: usize = 12;
+const A4: usize = 14;
+const S1: usize = 9;
 
 macro_rules! asm {
     ($text:literal) => {
@@ -142,6 +145,46 @@ async fn time(cx: Cx<TimerRegs>) {
     }
 }
 
+/// The cycles that the chip takes to wake from deep sleep.
+const WAKE_UP: u64 = 20;
+
+/// The cycles at which the core last went into deep sleep, and at which it
+/// woke, in a register each. It halts the core for [`WAKE_UP`] then.
+#[derive(Clone, Default)]
+struct PowerRegs([u32; 2]);
+
+impl MemoryMapped for PowerRegs {
+    fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(self.0[(addr - POWER) as usize / 4])
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Err(PeripheralFault::Unmodelled { what: "a write to the power control" })
+    }
+}
+
+impl Registers for PowerRegs {
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        match mode {
+            Some(mode) => {
+                assert_eq!(mode, DEEP_SLEEP);
+                self.0[0] = cx.cycle as u32;
+            }
+            None => {
+                self.0[1] = cx.cycle as u32;
+                cx.core_halt(WAKE_UP);
+            }
+        }
+        Ok(false)
+    }
+}
+
+async fn nothing(cx: Cx<PowerRegs>) {
+    loop {
+        cx.written().await;
+    }
+}
+
 /// Something that has work to do every 1,000,003 cycles, so that the chip never
 /// halts.
 async fn tick(cx: Cx<SlowRegs>) {
@@ -152,7 +195,8 @@ async fn tick(cx: Cx<SlowRegs>) {
 
 /// A chip without peripherals.
 fn plain() -> Builder {
-    let mut builder = Builder::new("TEST", Config { reset_vector: 0, vectors: 39 }, 1_000_000);
+    let config = Config { reset_vector: 0, vectors: 39, deep_sleep: true };
+    let mut builder = Builder::new("TEST", config, 1_000_000);
     builder
         .memory("flash", FLASH, 0x1000, false, 0xFF)
         .alias(0, "flash")
@@ -178,6 +222,7 @@ fn chip_with(elf: &[u8], ticks: bool) -> (Standalone, NetId) {
         builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
         builder.peripheral("SLOW", SLOW, SLOW + 3, Async::new(SlowRegs, answer_slowly));
         builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), time));
+        builder.peripheral("POWER", POWER, POWER + 7, Async::new(PowerRegs::default(), nothing));
         if ticks {
             builder.unmapped("TICK", Async::new(SlowRegs, tick));
         }
@@ -470,14 +515,16 @@ fn refused(builder: Builder) -> String {
 
 #[test]
 fn a_chip_without_memory_at_the_reset_vector_is_refused() {
-    let mut builder = Builder::new("TEST", Config { reset_vector: 0, vectors: 39 }, 1_000_000);
+    let mut builder =
+        Builder::new("TEST", Config { reset_vector: 0, vectors: 39, deep_sleep: false }, 1_000_000);
     builder.memory("flash", FLASH, 0x1000, false, 0xFF);
     assert_eq!(refused(builder), "the core starts at 0x00000000, where there is no memory");
 }
 
 #[test]
 fn a_vector_table_without_the_cores_own_entries_is_refused() {
-    let mut builder = Builder::new("TEST", Config { reset_vector: 0, vectors: 15 }, 1_000_000);
+    let mut builder =
+        Builder::new("TEST", Config { reset_vector: 0, vectors: 15, deep_sleep: false }, 1_000_000);
     builder.memory("flash", 0, 0x1000, false, 0xFF);
     assert_eq!(refused(builder), "the vector table of a QingKe V2A has 16 to 64 entries");
 }
@@ -491,4 +538,133 @@ fn a_second_core_and_one_that_is_heard_are_refused() {
     let hearer = builder.unmapped("HEARER", Async::new(SlowRegs, answer_slowly));
     builder.hears_core(hearer);
     assert_eq!(refused(builder), "a peripheral hears the core, but a QingKe V2A tells it nothing");
+}
+
+// ---- deep sleep ----
+
+/// The program sets the timer to 100 cycles, and sleeps with PFIC_SCTLR as the
+/// first word of RAM has it. SysTick counts every cycle, and its count is in s1
+/// before the sleep and in a2 after it. The LED goes on in between. Interrupt
+/// 16 has the handler that counts in a4.
+const SLEEPS: &[u8] = asm!(
+    "
+    j main
+    .org 0x40
+    .word handler
+    .org 0x100
+    main:
+    li a1, 3
+    csrw mtvec, a1
+    lui a0, 0xe000e
+    lui a1, 0x10
+    sw a1, 0x100(a0)
+    li a1, 0x88
+    csrw mstatus, a1
+    lui a5, 0xe000f
+    lui a1, 0x20000
+    lw a1, 0(a1)
+    sw a1, -0x2f0(a5)
+    li a1, 5
+    sw a1, 0(a5)
+    lui a3, 0x40004
+    lui a0, 0x40000
+    li a1, 100
+    sw a1, 0(a3)
+    lw s1, 8(a5)
+    wfi
+    lw a2, 8(a5)
+    li a1, 1
+    sw a1, 0(a0)
+    j .
+    .balign 4
+    handler:
+    addi a4, a4, 1
+    sw zero, 0(a3)
+    mret
+    "
+);
+
+const SLEEPONEXIT: u32 = 1 << 1;
+const SLEEPDEEP: u32 = 1 << 2;
+const WFITOWFE: u32 = 1 << 3;
+
+/// Run [`SLEEPS`] with PFIC_SCTLR at `sctlr` until it halts. Returns the chip,
+/// and the LED's net.
+#[track_caller]
+fn sleep(sctlr: u32) -> (Standalone, NetId) {
+    let (mut mcu, led) = chip(SLEEPS);
+    mcu.write(RAM, Size::Word, sctlr).unwrap();
+    assert_eq!(mcu.run_until(us(10_000)), Ok(Stop::Halted));
+    (mcu, led)
+}
+
+/// The cycles at which the core last went into deep sleep, and woke.
+fn heard(mcu: &mut Standalone) -> [u32; 2] {
+    [POWER, POWER + 4].map(|addr| mcu.read(addr, Size::Word).unwrap())
+}
+
+/// QingKeV2_Processor_Manual V1.3, section 5.1: SLEEPDEEP controls "the depth
+/// of sleep" of WFI, with WFITOWFE or without. SysTick may stop in deep sleep,
+/// but not in Sleep mode.
+#[test]
+fn the_peripherals_hear_of_deep_sleep_in_which_systick_stands_still() {
+    for sctlr in [SLEEPDEEP, SLEEPDEEP | WFITOWFE] {
+        let (mut mcu, led) = sleep(sctlr);
+        let [slept, woke] = heard(&mut mcu);
+        assert!((85..100).contains(&(woke - slept)), "{sctlr:#x}: {slept} to {woke}");
+        assert_eq!(mcu.cpu.x(A4), 1);
+        let counted = mcu.cpu.x(A2) - mcu.cpu.x(S1);
+        assert!(counted < 20, "{sctlr:#x}: {counted}");
+        // The core runs once the chip has woken.
+        let (lit, _) = *mcu.nets().history(led).last().unwrap();
+        let after = lit - us(u64::from(woke) + WAKE_UP);
+        assert!((us(5)..us(25)).contains(&after), "{sctlr:#x}: {after:?}");
+    }
+    let (mut mcu, _) = sleep(0);
+    assert_eq!(heard(&mut mcu), [0, 0]);
+    assert!(mcu.cpu.x(A2) - mcu.cpu.x(S1) > 95);
+}
+
+/// QingKeV2_Processor_Manual V1.3, section 5.2: with SLEEPONEXIT the MRET
+/// of the last handler "will trigger the WFI mode sleep".
+#[test]
+fn the_sleep_on_exit_is_deep_too() {
+    let (mut mcu, led) = sleep(SLEEPDEEP | SLEEPONEXIT);
+    let [slept, woke] = heard(&mut mcu);
+    assert!(slept > woke && woke > 0, "{slept}, {woke}");
+    assert!(mcu.cpu.sleeping());
+    assert_ne!(mcu.nets().level(led), Level::High);
+}
+
+/// QingKeV2_Processor_Manual V1.3, section 5.2: what wakes the core is there
+/// already, so that it does not sleep.
+#[test]
+fn a_pending_interrupt_keeps_the_core_out_of_deep_sleep() {
+    let (mut mcu, _) = chip(asm!(
+        "
+        j main
+        .org 0x40
+        .word . + 4
+        .org 0x100
+        main:
+        lui a0, 0xe000e
+        lui a1, 0x10
+        sw a1, 0x100(a0)
+        lui a5, 0xe000f
+        li a1, 4
+        sw a1, -0x2f0(a5)
+        lui a3, 0x40004
+        li a1, 1
+        sw a1, 0(a3)
+        nop
+        nop
+        nop
+        wfi
+        li a2, 1
+        j .
+        "
+    ));
+    assert_eq!(mcu.run_until(us(10_000)), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.x(A2), 1);
+    assert_eq!(heard(&mut mcu), [0, 0]);
 }

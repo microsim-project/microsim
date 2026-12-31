@@ -10,6 +10,13 @@
 //! Running the chip in a simulation is [`microsim_core::chip`]'s part, the same
 //! for every core. A peripheral requests the interrupt with number n of the
 //! vector table on line n, and 2 is the NMI.
+//!
+//! A core whose config has `deep_sleep` tells the peripherals with
+//! [`Request::Sleep`] as it goes into deep sleep, with [`DEEP_SLEEP`], and as
+//! it wakes. One that knows how long the chip takes to wake then halts the
+//! core for that time, with [`BusCx::core_halt`].
+//!
+//! [`BusCx::core_halt`]: microsim_core::peripheral::BusCx::core_halt
 
 pub use microsim_core::chip::layout::{Layout, Memory};
 use microsim_core::chip::{
@@ -18,7 +25,8 @@ use microsim_core::chip::{
 pub use microsim_core::chip::{Chip, Io};
 use microsim_core::{ComponentFault, Lines, sim};
 
-use super::{Bus, Config, Cpu};
+use super::cpu::DeepSleep;
+use super::{Bus, Config, Cpu, DEEP_SLEEP};
 use crate::encoding::opcode;
 use crate::{Answer, Cycles, Progress, Size};
 
@@ -156,6 +164,10 @@ impl Core for Cpu {
         describe.supplies()
     }
 
+    fn stops_clock(mode: u32) -> bool {
+        mode == DEEP_SLEEP
+    }
+
     fn build(
         sim: &mut sim::Builder,
         describe: Box<dyn Describe>,
@@ -198,6 +210,17 @@ impl Core for Cpu {
             return Ok(Step::Waiting(Cpu::now(self), Request::Reset(what)));
         }
         self.lines_set(lines.low());
+        let was_deep = self.deep_sleep();
+        match self.deep_sleep_advance()? {
+            Some(DeepSleep::Asleep) if was_deep == Some(DeepSleep::Asleep) => {
+                return Ok(Step::Idle(1));
+            }
+            Some(DeepSleep::Asleep) => {
+                return Ok(Step::Waiting(Cpu::now(self), Request::Sleep(Some(DEEP_SLEEP))));
+            }
+            Some(_) => return Ok(Step::Waiting(Cpu::now(self), Request::Sleep(None))),
+            None => {}
+        }
         let (at, nesting, start) = (self.pc, self.nesting(), Cpu::now(self));
         match self.begin(&mut InstructionBus { mem, chip, start })? {
             Progress::Asleep => Ok(Step::Idle(1)),
@@ -224,7 +247,12 @@ impl Core for Cpu {
         _: &mut Memory,
         _: &Chip,
     ) -> Result<Step, ComponentFault> {
-        Cpu::resume(self, answer).map(|_| Step::Running)
+        match self.deep_sleep() {
+            // The peripherals have heard of it.
+            Some(DeepSleep::Asleep) => answer.map(|_| Step::Idle(1)),
+            Some(DeepSleep::Waking) => answer.map(|_| Step::Running),
+            Some(DeepSleep::Entering) | None => Cpu::resume(self, answer).map(|_| Step::Running),
+        }
     }
 
     /// An event from outside the core, for WFI with PFIC_SCTLR.WFITOWFE set.

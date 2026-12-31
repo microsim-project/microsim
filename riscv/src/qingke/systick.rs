@@ -50,6 +50,19 @@ pub(super) struct SysTick {
 }
 
 impl SysTick {
+    /// Stop its clock at `cycle`. The registers hold until it starts again,
+    /// and nothing reads or writes them meanwhile.
+    pub(super) fn stop(&mut self, cycle: u64) {
+        self.sync(cycle);
+        self.due = None;
+    }
+
+    /// Start its clock again at `cycle`.
+    pub(super) fn start(&mut self, cycle: u64) {
+        self.anchor = cycle;
+        self.due = self.due_find();
+    }
+
     /// Read the register at `addr` at `cycle`.
     pub(super) fn read(&mut self, addr: u32, cycle: u64) -> Result<u32, ComponentFault> {
         self.sync(cycle);
@@ -241,6 +254,22 @@ mod tests {
         let mut systick = SysTick::default();
         systick.write(STK_CTLR, u32::MAX, 0).unwrap();
         assert_eq!(systick.read(STK_CTLR, 1), Ok(STE | STIE | STCLK | STRE | SWIE));
+    }
+
+    /// The count holds while the clock is stopped, and the interrupt comes as
+    /// much later. The time between is no multiple of STCLK's 8 cycles.
+    #[test]
+    fn a_stopped_clock_holds_the_count_and_the_interrupt() {
+        for (clock, due) in [(STCLK, 1006), (0, 1072)] {
+            let mut systick = SysTick::default();
+            systick.write(STK_CMPR, 10, 0).unwrap();
+            systick.write(STK_CTLR, STE | STIE | clock, 0).unwrap();
+            systick.stop(8);
+            assert_eq!((systick.next_event(), systick.requests(999)), (None, 0));
+            systick.start(1004);
+            assert_eq!(systick.next_event(), Some(due));
+            assert_eq!(systick.read(STK_CNTR, 1004), Ok(if clock == 0 { 1 } else { 8 }));
+        }
     }
 
     /// The interrupt is requested from the cycle at which CNTIF is set until

@@ -653,8 +653,8 @@ fn with_sleeponexit_the_core_sleeps_as_its_last_handler_returns() {
     }
 }
 
-/// What the documents leave open, and deep sleep, which needs a model of the
-/// chip's standby mode.
+/// What the documents leave open, and deep sleep, which needs a chip that
+/// models it.
 #[test]
 fn a_sleep_that_is_not_modelled_stops_the_run() {
     let deep = asm!(

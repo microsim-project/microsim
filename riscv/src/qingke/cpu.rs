@@ -9,8 +9,8 @@
 //! exceptions and interrupts as traps (chapters 2 and 3), with up to 2 levels
 //! of handlers. An illegal instruction traps too, but the core reports it, as
 //! firmware that runs one has almost always gone astray. An access the bus
-//! fails stops the run, and so does what is not modelled: deep sleep and the
-//! debug mode.
+//! fails stops the run, and so does the debug mode, which is not modelled, and
+//! deep sleep unless the chip models it: see [`Config::deep_sleep`].
 //!
 //! An interrupt is taken between two instructions. A handler that returns with
 //! another interrupt pending is followed by that one's handler, before the
@@ -47,7 +47,16 @@ pub struct Config {
     /// The number of entries in the vector table: 16 for the core's own, and
     /// one for each interrupt from outside it. At most 64.
     pub vectors: u32,
+    /// The chip's peripherals stop its clocks in deep sleep. They hear of it
+    /// with [`Request::Sleep`] and [`DEEP_SLEEP`]. Without this, going into
+    /// deep sleep is a fault.
+    ///
+    /// [`Request::Sleep`]: microsim_core::chip::Request::Sleep
+    pub deep_sleep: bool,
 }
+
+/// Deep sleep, as the chip tells the peripherals.
+pub const DEEP_SLEEP: u32 = 0;
 
 /// An exception that an instruction raises. The causes are those of table 2-1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +130,17 @@ enum Sleep {
     Event,
 }
 
+/// Where the core stands in deep sleep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DeepSleep {
+    /// It has gone to sleep, and the peripherals have not heard of it.
+    Entering,
+    /// The peripherals were told that it sleeps.
+    Asleep,
+    /// The peripherals were told that it wakes. It runs from its next step.
+    Waking,
+}
+
 /// A QingKe V2A core.
 #[derive(Clone, Debug)]
 pub struct Cpu {
@@ -137,6 +157,8 @@ pub struct Cpu {
     pending: Option<Pending>,
     /// The core sleeps.
     sleep: Option<Sleep>,
+    /// That sleep is deep.
+    deep: Option<DeepSleep>,
     csrs: Csrs,
     systick: SysTick,
     pfic: Pfic,
@@ -159,6 +181,7 @@ impl Cpu {
             at: config.reset_vector,
             pending: None,
             sleep: None,
+            deep: None,
             csrs: Csrs::default(),
             systick: SysTick::default(),
             pfic: Pfic::new(config.vectors),
@@ -530,12 +553,14 @@ impl Cpu {
     /// Go to sleep, as WFI does, unless an event has come already that ends it.
     /// Section 5.1, and CH32V003RM V1.9, section 6.5.2.22.
     fn sleep_enter(&mut self) -> Result<(), ComponentFault> {
-        if self.pfic.sleeps_deeply() {
+        let deep = self.pfic.sleeps_deeply();
+        if deep && !self.config.deep_sleep {
             let what = "deep sleep (PFIC_SCTLR.SLEEPDEEP)";
             return Err(ComponentFault::Unmodelled { what });
         }
         if self.pfic.waits_for_event() {
             self.sleep = (!self.pfic.event_take()).then_some(Sleep::Event);
+            self.deep = self.sleep.filter(|_| deep).map(|_| DeepSleep::Entering);
             return Ok(());
         }
         if self.pfic.depth() > usize::from(self.nests()) {
@@ -545,7 +570,40 @@ impl Cpu {
             return Err(ComponentFault::Unmodelled { what });
         }
         self.sleep = Some(Sleep::Interrupt);
+        self.deep = deep.then_some(DeepSleep::Entering);
         Ok(())
+    }
+
+    /// Take a core that is in deep sleep a step further, to what this returns
+    /// then, or `None` if it is not in deep sleep.
+    ///
+    /// It goes into deep sleep unless something wakes it already. SysTick
+    /// stops then: in deep sleep "all cell clocks are allowed to be turned
+    /// off", but in Sleep mode not that of SysTick (section 5.1). It counts on
+    /// when the core runs again, once the chip has woken.
+    pub(super) fn deep_sleep_advance(&mut self) -> Result<Option<DeepSleep>, ComponentFault> {
+        let (Some(sleep), Some(deep)) = (self.sleep, self.deep) else { return Ok(None) };
+        self.requests_sync();
+        let wakes = self.wakes(sleep)?;
+        self.deep = match deep {
+            DeepSleep::Entering if !wakes => {
+                self.systick.stop(self.now);
+                Some(DeepSleep::Asleep)
+            }
+            DeepSleep::Asleep if wakes => Some(DeepSleep::Waking),
+            DeepSleep::Asleep => Some(DeepSleep::Asleep),
+            DeepSleep::Entering => None,
+            DeepSleep::Waking => {
+                self.systick.start(self.now);
+                None
+            }
+        };
+        Ok(self.deep)
+    }
+
+    /// Where the core stands in deep sleep.
+    pub(super) fn deep_sleep(&self) -> Option<DeepSleep> {
+        self.deep
     }
 
     /// Enter `handler`, that of the exception or interrupt with `number` in the

@@ -695,7 +695,7 @@ impl Bus for Waiting {
 
 #[test]
 fn a_load_waits_for_its_value() {
-    let mut cpu = Cpu::new(Config { reset_vector: 0, vectors: 39 });
+    let mut cpu = Cpu::new(Config { reset_vector: 0, vectors: 39, deep_sleep: false });
     cpu.set_x(A0, 0x4000_0000);
     // lb a1, 1(a0)
     let mut bus = Waiting { op: 0x0015_0583 };
@@ -707,7 +707,7 @@ fn a_load_waits_for_its_value() {
 
 #[test]
 fn a_store_waits_until_it_is_done() {
-    let mut cpu = Cpu::new(Config { reset_vector: 0, vectors: 39 });
+    let mut cpu = Cpu::new(Config { reset_vector: 0, vectors: 39, deep_sleep: false });
     cpu.set_x(A0, 0x4000_0000);
     // sw a0, 0(a0)
     let mut bus = Waiting { op: 0x00A5_2023 };
@@ -762,7 +762,7 @@ impl Bus for Closing {
 
 #[test]
 fn an_instruction_waits_for_the_memory_that_it_is_in() {
-    let mut cpu = Cpu::new(Config { reset_vector: 0, vectors: 39 });
+    let mut cpu = Cpu::new(Config { reset_vector: 0, vectors: 39, deep_sleep: false });
     // c.li a0, 5
     let mut bus = Closing::with(0, 0x4515);
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting(0)));
@@ -777,7 +777,7 @@ fn an_instruction_waits_for_the_memory_that_it_is_in() {
 /// the vector table is the handler's address.
 #[test]
 fn an_interrupt_waits_for_the_address_of_its_handler() {
-    let mut cpu = Cpu::new(Config { reset_vector: 0, vectors: 39 });
+    let mut cpu = Cpu::new(Config { reset_vector: 0, vectors: 39, deep_sleep: false });
     // csrwi mtvec, 3, then the NMI, whose number is 2.
     assert_eq!(cpu.begin(&mut Waiting { op: 0x3051_D073 }), Ok(Progress::Done(1)));
     cpu.lines_set(1 << 2);

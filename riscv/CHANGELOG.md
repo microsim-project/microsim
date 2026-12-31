@@ -31,7 +31,8 @@ What changes for users of `microsim-riscv`.
   branch is what the chip has, and a division that a jump squashes counts as
   retired.
 - `qingke::Mcu`, a microcontroller with a QingKe V2A core, and
-  `qingke::Describe` and `qingke::Builder`, which describe one.
+  `qingke::Describe` and `qingke::Builder`, which describe one. With
+  `qingke::Config::deep_sleep` it leaves deep sleep to the chip's peripherals.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0 and `microsim-loader` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.
