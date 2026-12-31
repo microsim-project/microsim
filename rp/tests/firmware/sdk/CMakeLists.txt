@@ -19,7 +19,11 @@ pico_enable_stdio_uart(shout 0)
 add_executable(measure measure.c)
 target_link_libraries(measure pico_stdlib hardware_adc hardware_dma)
 
+add_executable(launch launch.c)
+target_link_libraries(launch pico_stdlib pico_multicore)
+
 # No debugging information, which has the paths of the machine that built it.
 target_link_options(divide PRIVATE -Wl,--strip-debug)
 target_link_options(shout PRIVATE -Wl,--strip-debug)
 target_link_options(measure PRIVATE -Wl,--strip-debug)
+target_link_options(launch PRIVATE -Wl,--strip-debug)

@@ -412,6 +412,29 @@ fn firmware_written_with_the_pico_sdk_divides_and_prints_on_the_picos_uart() {
     assert!(findings.iter().all(|finding| finding.kind == FindingKind::FloatingInput));
 }
 
+/// Firmware written with the Pico SDK, unchanged, launches core 1 from the boot
+/// ROM, passes messages to it and back, resets it and launches it again.
+///
+/// The firmware, `firmware/sdk/launch.c`, uses the SDK's
+/// `multicore_launch_core1`, which follows RP2040-datasheet build 4c5ccacb2c2f
+/// section 2.8.2: "after reset, processor core 1 sleeps (WFE with SCR.SLEEPDEEP
+/// enabled) and remains asleep until woken by user code, via the mailbox".
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn firmware_written_with_the_pico_sdk_launches_core_1() {
+    let expected = "1000000\r\n1002001\r\n1004004\r\ncore 1 has 42\r\ncore 0 has 43\r\n";
+    let mut chip = pico(&flash_image(include_bytes!("firmware/launch.elf")));
+    let (tx, rx) = (chip.pad("GPIO0").unwrap(), chip.pad("GPIO1").unwrap());
+    let adapter = chip.sim.component_add("adapter", None);
+    chip.sim.rails_set(adapter, chip.rails);
+    let mut adapter = SerialPort::new(&mut chip.sim.build(adapter), rx, tx, 115_200);
+    let mut bench = chip.sim.component_build("bench", None).on(chip.rails);
+    let session = bench.spawn(|_| async move { adapter.bytes_receive(expected.len()).await });
+    chip.sim.advance_to(Time::from_ms(50)).unwrap();
+    let printed = chip.sim.result_take(&session).expect("the firmware printed its results");
+    assert_eq!(String::from_utf8(printed).unwrap(), expected);
+}
+
 /// Firmware written with the Pico SDK, unchanged, is a serial port on a
 /// Raspberry Pi Pico's USB connector, and sends back what it receives in upper
 /// case.
