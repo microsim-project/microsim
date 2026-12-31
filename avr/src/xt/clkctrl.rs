@@ -33,6 +33,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::{Rate, Time, first};
 
 use super::description::ModelledRegister;
+use super::pins::Shared;
 use super::slpctrl::Mode;
 
 const MCLKCTRLA: u32 = 0x00;
@@ -126,7 +127,7 @@ pub struct Regs {
     base: u32,
     /// OSC20M and OSCULP32K.
     oscillators: [Oscillator; 2],
-    /// Since when RUNSTDBY keeps each of them on.
+    /// When each of them has started that RUNSTDBY keeps on.
     kept: [Option<Time>; 2],
     source: Source,
     /// The source that the main clock switches to, and when that is ready.
@@ -165,6 +166,7 @@ async fn behaviour(cx: Cx<Regs>) {
         if bus.clock.rate() != rate {
             bus.frequency_set(bus.cycle + 1, rate);
         }
+        regs.tell(bus);
     });
     loop {
         let Some((source, ready)) = cx.regs(|regs| regs.switching) else {
@@ -180,6 +182,7 @@ async fn behaviour(cx: Cx<Regs>) {
             regs.source = source;
             regs.switching = None;
             bus.clock_switch(bus.cycle + 1, regs.rate(), ready);
+            regs.tell(bus);
         });
     }
 }
@@ -189,6 +192,21 @@ impl Regs {
     fn rate(&self) -> Rate {
         let division = if self.ctrlb & PEN != 0 { self.division().unwrap_or(1) } else { 1 };
         self.oscillators[self.source as usize].divided(division)
+    }
+
+    /// Have TCD0 know when OSC20M has started, if it runs without it.
+    fn tell(&self, cx: &mut BusCx) {
+        let is_main = self.source == Source::Osc20m;
+        let ready = if is_main { Some(Time::ZERO) } else { self.kept[0] };
+        if cx.shared::<Shared>().osc20m != ready {
+            cx.shared_mut::<Shared>().osc20m = ready;
+        }
+    }
+
+    /// When `source` has started, if it runs for another than the main clock.
+    fn started(&self, source: Source, cx: &BusCx) -> Option<Time> {
+        let user = cx.shared::<Shared>().osc20m_user.filter(|_| source == Source::Osc20m);
+        self.kept[source as usize].into_iter().chain(user).min()
     }
 
     /// What PDIV divides by, unless it is reserved. Section 10.5.2.
@@ -210,7 +228,8 @@ impl Regs {
     }
 
     /// Have the main clock switch to what CLKSEL of `value` says.
-    fn select(&mut self, value: u8, now: Time) -> Result<(), PeripheralFault> {
+    fn select(&mut self, value: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let now = cx.time();
         let unmodelled = |what| Err(PeripheralFault::Unmodelled { what });
         if value & CLKOUT != 0 {
             return unmodelled("the clock output on a pin (CLKCTRL.MCLKCTRLA.CLKOUT)");
@@ -230,7 +249,7 @@ impl Regs {
             None if source == self.source => {}
             None => {
                 let Oscillator { start_up, .. } = self.oscillators[source as usize];
-                let on = self.kept[source as usize].unwrap_or(now) + start_up;
+                let on = self.started(source, cx).unwrap_or(now + start_up);
                 let ready = on.max(now) + self.oscillators[source as usize].gate();
                 self.switching = Some((source, ready));
             }
@@ -240,15 +259,18 @@ impl Regs {
 }
 
 impl MemoryMapped for Regs {
-    fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let kept = |source: Source| if self.kept[source as usize].is_some() { RUNSTDBY } else { 0 };
         let value = match addr - self.base {
             MCLKCTRLA => self.switching.map_or(self.source, |(target, _)| target) as u8,
             MCLKCTRLB => self.ctrlb,
             MCLKLOCK => self.locked.into(),
             MCLKSTATUS => {
+                let user = cx.shared::<Shared>().osc20m_user;
+                let is_stable = user.is_some_and(|ready| ready <= cx.time());
                 let running = match self.source {
                     Source::Osc20m => OSC20MS,
+                    Source::Osculp32k if is_stable => OSC32KS | OSC20MS,
                     Source::Osculp32k => OSC32KS,
                 };
                 running | if self.switching.is_some() { SOSC } else { 0 }
@@ -276,12 +298,13 @@ impl MemoryMapped for Regs {
         let mut keep = |source: Source| {
             let kept = &mut self.kept[source as usize];
             // The main clock's has started already.
-            let since = if source == self.source { Time::ZERO } else { now };
-            *kept = (value & RUNSTDBY != 0).then(|| kept.unwrap_or(since));
+            let start_up = self.oscillators[source as usize].start_up;
+            let ready = if source == self.source { Time::ZERO } else { now + start_up };
+            *kept = (value & RUNSTDBY != 0).then(|| kept.unwrap_or(ready));
         };
         match addr - self.base {
             MCLKCTRLA | MCLKCTRLB | MCLKLOCK if self.locked => {}
-            MCLKCTRLA => self.select(value, now)?,
+            MCLKCTRLA => self.select(value, cx)?,
             MCLKCTRLB => {
                 let before = std::mem::replace(&mut self.ctrlb, value & (PDIV | PEN));
                 if value & PEN != 0 && self.division().is_none() {
@@ -297,7 +320,10 @@ impl MemoryMapped for Regs {
             MCLKLOCK => self.locked = value & LOCKEN != 0,
             // Read-only.
             MCLKSTATUS => {}
-            OSC20MCTRLA => keep(Source::Osc20m),
+            OSC20MCTRLA => {
+                keep(Source::Osc20m);
+                self.tell(cx);
+            }
             OSC32KCTRLA => keep(Source::Osculp32k),
             XOSC32KCTRLA if value == 0 => {}
             XOSC32KCTRLA => {

@@ -48,3 +48,25 @@ impl Peripheral for Unmodelled {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::attiny1614;
+
+    #[test]
+    fn the_fault_names_the_register_that_the_program_touches() {
+        let unmodelled = Unmodelled::new(attiny1614::device().peripheral("tcd").unwrap());
+        let names = |offset, register: Option<&str>| {
+            let register = register.map(str::to_owned);
+            assert_eq!(
+                unmodelled.fault(0xA80 + offset),
+                PeripheralFault::NoModel { register, offset }
+            );
+        };
+        names(0x02, Some("CTRLC"));
+        // The high byte of a register of 16 bits.
+        names(0x29, Some("CMPASET"));
+        names(0x05, None);
+    }
+}

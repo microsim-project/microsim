@@ -28,7 +28,7 @@ known.
 | [ATtiny1634][attiny1634] | the TWI's collisions, the comparator's hysteresis, the sampled brown-out detector, the hardware for touch sensing |
 | [ATtiny87, ATtiny167][attiny167] | a clock switch to or from what is on XTAL1, the watchdog's clock monitoring, the current source, the output of the voltage reference |
 | [ATtiny43U][attiny43u] | the boost converter |
-| [ATtiny1614][attiny1614] | some peripherals, such as TCD0 and the touch controller |
+| [ATtiny1614][attiny1614] | the touch controller, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts |
 
 ### STMicroelectronics STM32, in `microsim-stm32`
 

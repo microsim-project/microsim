@@ -36,6 +36,7 @@ mod spi;
 mod storage;
 mod tca;
 mod tcb;
+mod tcd;
 mod temp;
 #[cfg(test)]
 pub(crate) mod testing;

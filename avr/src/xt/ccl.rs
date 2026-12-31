@@ -675,9 +675,6 @@ impl Regs {
                     (SPI0, 2) => PeripheralFault::Unmodelled {
                         what: "SPI0's MISO as an input of a LUT (CCL.LUTnCTRLC)",
                     },
-                    (TCD0, _) => PeripheralFault::Unmodelled {
-                        what: "TCD0's waveforms as inputs of a LUT (CCL.LUTnCTRLB or LUTnCTRLC)",
-                    },
                     _ => PeripheralFault::Undefined {
                         what: "a reserved input of a LUT (CCL.LUTnCTRLB or LUTnCTRLC)",
                     },

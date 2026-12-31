@@ -552,7 +552,6 @@ fn reserved_and_unmodelled_settings_fault() {
         (LUT0CTRLB, 0xF0, "a reserved input"),
         (LUT0CTRLC, 0xA, "a reserved input"),
         (LUT0CTRLC, 0xB, "MISO"),
-        (LUT0CTRLB, 0x9, "TCD0"),
     ] {
         assert_fault(&mcu.put(addr, value).unwrap_err(), "CCL", text);
     }

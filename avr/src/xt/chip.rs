@@ -83,7 +83,7 @@ use super::slpctrl::{Mode, Slpctrl};
 use super::storage::Storage;
 use super::unmodelled::Unmodelled;
 use super::usart::{self, Usart};
-use super::{ccl, evsys, rstctrl, rtc, spi, tca, tcb, twi, wdt};
+use super::{ccl, evsys, rstctrl, rtc, spi, tca, tcb, tcd, twi, wdt};
 use crate::reset;
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -300,19 +300,20 @@ struct Values {
     detector_start_up: Time,
     nvm: nvmctrl::Times,
     analog: analog::Values,
+    tcd: tcd::Settings,
 }
 
 impl Values {
-    /// Those of a `device` whose fuses select `selected`, the component
-    /// `component` of `sim`, as `params` choose its parameters. Or why its
+    /// Those of the chip that `config` describes, whose fuses select
+    /// `selected`, as the component `component` of `sim`. Or why its
     /// description does not give them.
     fn of(
-        device: &Description,
+        config: &Config,
         selected: &Selected,
-        params: &Params,
         sim: &Sim,
         component: ComponentId,
     ) -> Result<Values, String> {
+        let Config { device, params, revision, .. } = config;
         let time = |symbol: &str| device.parameter(symbol)?.time_in(params, sim, component);
         let volts = |symbol: &str| {
             let voltage = device.parameter(symbol)?.voltage_in(params, sim, component)?;
@@ -339,12 +340,13 @@ impl Values {
             shortest_drop: time("tBOD")?,
         };
         let is_enabled = selected.detector.active != bod::Active::Disabled;
+        let osc20m = oscillator(
+            &format!("fOSC20M({})", selected.mhz),
+            "tSTART(OSC20M)",
+            selected.mhz * 1_000_000,
+        )?;
         Ok(Values {
-            osc20m: oscillator(
-                &format!("fOSC20M({})", selected.mhz),
-                "tSTART(OSC20M)",
-                selected.mhz * 1_000_000,
-            )?,
+            osc20m,
             osculp32k: oscillator("fOSCULP32K", "tSTART(OSCULP32K)", ULP_HZ)?,
             wake_up: time("tWAKEUP")?,
             shortest_reset: time("tRST")?,
@@ -359,6 +361,11 @@ impl Values {
                 eeprom_erase: time("tPROG(EEER)")?,
             },
             analog: analog::Values::of(device, params, sim, component)?,
+            tcd: tcd::Settings {
+                osc20m,
+                fault: selected.fault_control,
+                has_auto_update: *revision != 0,
+            },
         })
     }
 }
@@ -828,6 +835,7 @@ impl<'a> Pads<'a> {
             "spi" => peripherals.push(name, self.spi(peripheral, events)?),
             "tca" => peripherals.push(name, self.tca(peripheral, events)?),
             "tcb" => peripherals.push(name, self.tcb(peripheral, events)?),
+            "tcd" => peripherals.push(name, self.tcd(peripheral, events, values.tcd)?),
             "twi" => peripherals.push(name, self.twi(peripheral)?),
             "usart" => {
                 let clock_start_up = values.osc20m.start_up;
@@ -856,7 +864,8 @@ impl<'a> Pads<'a> {
             })
         };
         let sources = self.device.peripherals.iter();
-        let sources = sources.filter(|other| matches!(&other.kind[..], "ac" | "tca" | "tcb"));
+        let sources =
+            sources.filter(|other| matches!(&other.kind[..], "ac" | "tca" | "tcb" | "tcd"));
         let wires = ccl::Wires {
             luts: [lut(0)?, lut(1)?],
             waveforms: events.waveforms(),
@@ -880,8 +889,9 @@ impl<'a> Pads<'a> {
             None => evsys::User::Unmodelled,
         });
         let generators = self.device.peripherals.iter();
-        let generators = generators
-            .filter(|other| matches!(&other.kind[..], "ac" | "ccl" | "rtc" | "tca" | "tcb"));
+        let generators = generators.filter(|other| {
+            matches!(&other.kind[..], "ac" | "ccl" | "rtc" | "tca" | "tcb" | "tcd")
+        });
         let wires = evsys::Wires {
             pins,
             events: events.events(),
@@ -960,6 +970,35 @@ impl<'a> Pads<'a> {
             tca: self.device.peripheral("tca").map(|tca| tca.base),
         };
         Ok(tcb::new(peripheral.base, number as u32, peripheral.interrupt("INT")?, wires))
+    }
+
+    /// The TCD that `peripheral` describes.
+    fn tcd(
+        &self,
+        peripheral: &PeripheralDescription,
+        events: &EventNets,
+        settings: tcd::Settings,
+    ) -> Result<tcd::Tcd, String> {
+        let name = &peripheral.name;
+        let user = |number| {
+            let user = format!("{name}_EV{number}");
+            Ok::<_, String>(events.user(&user).ok_or_else(|| format!("{user} is no user"))?.0)
+        };
+        let interrupts = tcd::Interrupts {
+            overflow: peripheral.interrupt("OVF")?,
+            trigger: peripheral.interrupt("TRIG")?,
+        };
+        let generators = ["CMPBCLR", "CMPASET", "CMPBSET", "PROGEV"];
+        let generators = generators.map(|event| format!("{name}_{event}"));
+        let waveforms = ["WOA", "WOB"].map(|output| format!("{name}.{output}"));
+        let wires = tcd::Wires {
+            outputs: ["WOA", "WOB", "WOC", "WOD"]
+                .map(|output| self.output(&format!("{name}.{output}"))),
+            inputs: [user(0)?, user(1)?],
+            generators: events.generators(generators.iter().map(|name| &name[..])),
+            waveforms: events.waveform_generators(waveforms.iter().map(|name| &name[..])),
+        };
+        Ok(tcd::new(peripheral.base, interrupts, wires, settings))
     }
 
     /// The TWI that `peripheral` describes.
@@ -1110,8 +1149,14 @@ impl Core for Processor {
             wake_standby: device.wake_lines("standby"),
             wake_power_down: device.wake_lines("power_down"),
         };
-        let chip = Chip::new(Io::new(peripherals, map), start.rate)
+        let tcd = device.peripheral("tcd").and_then(|tcd| peripherals.find(&tcd.name));
+        let mut chip = Chip::new(Io::new(peripherals, map), start.rate)
             .with_shared(SharedState::new(Shared::default()));
+        if let Some(tcd) = tcd {
+            // Its clock need not be CLK_PER.
+            let clock = chip.oscillator_add_following();
+            chip.place(tcd, clock);
+        }
         let memory = Memory::new(device, &config.fuses);
         Ok(Machine::new(device.name.clone(), processor, memory, chip, pins))
     }
@@ -1254,7 +1299,7 @@ fn peripherals(
     let Config { device, fuses, params, skip_start_up, revision, serial } = config;
     let component = sim.component();
     let selected = Selected::of(device, fuses)?;
-    let values = Values::of(device, &selected, params, sim, component)?;
+    let values = Values::of(config, &selected, sim, component)?;
     let pads: Vec<_> = device.pads.iter().map(|pad| pad.name.clone()).collect();
     let (outputs, parameters) = (&device.outputs, &device.parameters);
     let drivers =
@@ -1358,6 +1403,7 @@ fn protected(device: &Description) -> Protected {
         .chain(base("bod").map(|base| base + bod::CTRLA as u16))
         .chain(base("wdt").into_iter().flat_map(|base| wdt::PROTECTED.map(|at| base + at as u16)))
         .chain(base("cpuint"))
+        .chain(base("tcd").map(|base| base + tcd::FAULTCTRL as u16))
         .chain(base("nvmctrl"))
         .collect();
     let end = addresses.iter().max().map_or(0, |last| last + 1);

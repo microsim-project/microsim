@@ -76,6 +76,8 @@ pub struct Selected {
     pub pin_0: Role,
     /// WDTCFG, which WDT.CTRLA starts from.
     pub watchdog: u8,
+    /// TCD0CFG, which TCD0.FAULTCTRL starts from.
+    pub fault_control: u8,
     /// The detector's modes and level, with its start-up time left at 0.
     pub detector: bod::Settings,
     /// Where the application section starts, in words.
@@ -98,9 +100,6 @@ impl Selected {
         let watchdog = value("WDTCFG")?;
         if wdt::is_reserved(watchdog) {
             return reserved("WDTCFG", watchdog);
-        }
-        if value("TCD0CFG")? != 0 {
-            return unmodelled("TCD0's outputs as the fuses set them (TCD0CFG)");
         }
         if value("CRCSRC")? != 3 {
             return unmodelled("a check of the flash before the program starts (CRCSRC)");
@@ -131,6 +130,7 @@ impl Selected {
             start_up: Time::from_ms(start_up),
             pin_0,
             watchdog,
+            fault_control: value("TCD0CFG")?,
             detector: bod::Settings { sampfreq, ..detector },
             application: u32::from(value("BOOTEND")?) * BLOCK / 2,
             sections: sections(device, value("BOOTEND")?, value("APPEND")?)?,

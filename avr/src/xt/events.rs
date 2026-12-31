@@ -46,7 +46,7 @@ pub const EVENTS: [&str; 27] = [
 
 /// The outputs of peripherals that the CCL can have as its inputs. DS40002204A
 /// sections 28.5.4 and 28.5.5. Each is on a net too.
-pub const WAVEFORMS: [&str; 12] = [
+pub const WAVEFORMS: [&str; 14] = [
     "AC0.OUT",
     "AC1.OUT",
     "AC2.OUT",
@@ -59,6 +59,8 @@ pub const WAVEFORMS: [&str; 12] = [
     "USART0.TXD",
     "SPI0.SCK",
     "SPI0.MOSI",
+    "TCD0.WOA",
+    "TCD0.WOB",
 ];
 
 /// The number of the signal with which the event system tells a peripheral
@@ -74,10 +76,10 @@ pub const HEARD: u32 = 3;
 pub const SETUP: u32 = 4;
 
 /// The peripherals whose events are modelled, as the names of those start.
-const MODELLED: [&str; 8] = ["AC0", "AC1", "AC2", "CCL", "PIT", "RTC", "TCA0", "TCB"];
+const MODELLED: [&str; 9] = ["AC0", "AC1", "AC2", "CCL", "PIT", "RTC", "TCA0", "TCB", "TCD0"];
 
 /// The users with a net of their own.
-const USERS: [&str; 9] = [
+const USERS: [&str; 11] = [
     "TCA0",
     "TCB0",
     "TCB1",
@@ -87,6 +89,8 @@ const USERS: [&str; 9] = [
     "CCL_LUT0EV1",
     "CCL_LUT1EV0",
     "CCL_LUT1EV1",
+    "TCD0_EV0",
+    "TCD0_EV1",
 ];
 
 /// The nets of the events of a chip, those of what the users get, and those of

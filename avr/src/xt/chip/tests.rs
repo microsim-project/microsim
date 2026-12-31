@@ -10,7 +10,7 @@ use microsim_loader::{LoadError, Segment};
 
 use super::*;
 use crate::attiny1614;
-use crate::xt::testing::{Bench, assert_fault, config, named, of_u1};
+use crate::xt::testing::{Bench, assert_fault, config, of_u1};
 
 const IDLE: &[u8] = avr_asm!(mcu = "attiny1614", "rjmp .-2");
 
@@ -206,15 +206,6 @@ fn a_fuse_is_set_by_its_name_or_with_its_byte() {
     assert_eq!((config.fuse_value("SYSCFG1"), config.fuse_value("SUT")), (3, 3));
     let config = config.fuse("SYSCFG0", 0xC5).fuse("RSTPINCFG", 2);
     assert_eq!(config.fuse_value("SYSCFG0"), 0xC9);
-}
-
-// ---- peripherals without a model ----
-
-#[test]
-fn a_peripheral_without_a_model_faults_naming_its_register() {
-    let mut mcu = Bench::new(avr_asm!(mcu = "attiny1614", "sts TCD0_CTRLC, r16\n rjmp .-2"));
-    let fault = PeripheralFault::NoModel { register: Some("CTRLC".into()), offset: 0x02 };
-    assert_eq!(mcu.fault(), named("TCD0", fault));
 }
 
 /// Section 6.8: the general purpose I/O registers hold what is written to them.
@@ -630,7 +621,6 @@ fn a_chip_whose_fuses_cannot_run_is_not_built() {
     for (fuse, value, why) in [
         ("WDTCFG", 0x0C, "reserved"),
         ("CRCSRC", 0, "check of the flash"),
-        ("TCD0CFG", 0x10, "TCD0"),
         ("FREQSEL", 0, "reserved"),
         ("RSTPINCFG", 3, "reserved"),
         ("LVL", 1, "reserved"),

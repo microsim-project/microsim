@@ -69,10 +69,11 @@ What changes for users of `microsim-avr`.
 - Adds the ATtiny1614, in `attiny1614`, the first of the tinyAVR 1-series, with
   its ports, port multiplexer, clock, reset, sleep and interrupt controllers,
   brown-out detector with the voltage level monitor, watchdog, real-time counter
-  with the periodic interrupt timer, event system, TCA0, TCB0 and TCB1, USART,
-  SPI, TWI, voltage references, ADCs, DACs, analog comparators, configurable
-  custom logic, CRCSCAN, self-programming, EEPROM, user row, signature row and
-  fuses. Its other peripherals fault when the firmware touches them.
+  with the periodic interrupt timer, event system, TCA0, TCB0 and TCB1, TCD0,
+  USART, SPI, TWI, voltage references, ADCs, DACs, analog comparators,
+  configurable custom logic, CRCSCAN, self-programming, EEPROM, user row,
+  signature row and fuses. The peripheral touch controller, UPDI and the check of
+  the flash before the program starts are not modelled.
 - `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
   revision, with its power-on reset and without BODS where that revision has
   none.

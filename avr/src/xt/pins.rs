@@ -29,6 +29,11 @@ pub struct Shared {
     /// The peripherals that keep the main clock running in standby mode, one
     /// bit each.
     pub clock_users: u8,
+    /// When OSC20M has started, if it runs for the main clock or because of
+    /// RUNSTDBY.
+    pub osc20m: Option<Time>,
+    /// When OSC20M has started, if TCD0 requests it.
+    pub osc20m_user: Option<Time>,
     /// The voltage references.
     pub references: References,
 }

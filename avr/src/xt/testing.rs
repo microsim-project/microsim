@@ -11,7 +11,7 @@ use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
-use microsim_core::{ComponentFault, ComponentId, Fault, PeripheralFault};
+use microsim_core::{ComponentFault, ComponentId, Fault};
 use microsim_loader::{EM_AVR, elf_parse};
 
 use super::chip::{Config, Standalone};
@@ -163,11 +163,6 @@ pub fn of_u1(fault: Fault) -> ComponentFault {
     let Fault::Component { component, fault } = fault else { panic!("not U1's: {fault}") };
     assert_eq!(component.reference, "U1");
     fault
-}
-
-/// `fault` in the peripheral `peripheral`, as the chip names it.
-pub fn named(peripheral: &str, fault: PeripheralFault) -> ComponentFault {
-    ComponentFault::Peripheral { peripheral: peripheral.to_owned(), fault }
 }
 
 /// Whether `fault` is one of the peripheral `peripheral` whose text has `text`
