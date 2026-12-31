@@ -35,13 +35,19 @@ pub fn table(results: &Results, before: Option<&Results>) -> String {
             name,
             &format!("{:.2} ms", seconds * 1e3),
             &change(Some(seconds), old.map(|old| old.wall.as_secs_f64()), 1),
-            &format!("{:.1} M {unit}/s", amount / seconds / 1e6),
+            &rate(amount / seconds, &unit),
             &count.map_or("-".into(), |count| format!("{:.2} M", count / 1e6)),
             &change(count, old_count, 2),
             &count.map_or("-".into(), |count| format!("{:.1}", count / amount)),
         ]);
     }
     table
+}
+
+/// `rate` per second, with the prefix that suits it.
+fn rate(rate: f64, unit: &str) -> String {
+    let (value, prefix) = if rate >= 1e6 { (rate / 1e6, "M") } else { (rate / 1e3, "k") };
+    format!("{value:.1} {prefix} {unit}/s")
 }
 
 /// The change from `old` to `new` in percent, or `-` if either is missing.
@@ -77,6 +83,11 @@ mod tests {
         let results = results(10, 1_000_000, Some(230_000_000));
         let row = ["a/b", "10.00 ms", "100.0 M cycles/s", "230.00 M", "230.0"];
         assert_eq!(cells(&results, None), row);
+    }
+
+    #[test]
+    fn a_rate_under_a_million_is_in_thousands() {
+        assert_eq!(cells(&results(10, 1_000, None), None)[2], "100.0 k cycles/s");
     }
 
     #[test]

@@ -427,6 +427,7 @@ dependencies = [
  "microsim-devices",
  "microsim-loader",
  "microsim-msp430",
+ "microsim-parts",
  "microsim-riscv",
  "microsim-rp",
  "microsim-stm32",

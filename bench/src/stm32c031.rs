@@ -1,5 +1,7 @@
 //! The STM32C031, a Cortex-M0+ with its peripherals.
 
+mod spi;
+
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, elf_parse};
@@ -11,6 +13,8 @@ pub const BENCHMARKS: &[Benchmark] = &[
     Benchmark { name: "stm32c031/toggle", prepare: toggle },
     Benchmark { name: "stm32c031/blink", prepare: blink },
     Benchmark { name: "stm32c031/echo", prepare: echo },
+    Benchmark { name: "stm32c031/spi", prepare: spi::polled },
+    Benchmark { name: "stm32c031/spi-dma", prepare: spi::dma },
 ];
 
 /// The chip with the firmware `name`, from power-on: what is measured is the
