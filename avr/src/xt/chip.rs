@@ -81,7 +81,7 @@ use super::slpctrl::{Mode, Slpctrl};
 use super::storage::Storage;
 use super::unmodelled::Unmodelled;
 use super::usart::{self, Usart};
-use super::{evsys, rstctrl, rtc, tca, tcb, wdt};
+use super::{evsys, rstctrl, rtc, spi, tca, tcb, wdt};
 use crate::reset;
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -375,6 +375,9 @@ enum Waiting {
     Located(u64, u16, u8),
     /// The peripherals, or CPUINT, hearing something from the core.
     Told,
+    /// For CPUINT to know that the handler of this vector is entered, which the
+    /// peripherals get to know after it.
+    Entered(u32),
     /// The peripherals hearing that the chip sleeps.
     FellAsleep,
 }
@@ -780,6 +783,7 @@ impl<'a> Pads<'a> {
         let name = &peripheral.name;
         Ok(match &peripheral.kind[..] {
             "evsys" => peripherals.push(name, self.evsys(peripheral, events)),
+            "spi" => peripherals.push(name, self.spi(peripheral)?),
             "tca" => peripherals.push(name, self.tca(peripheral, events)?),
             "tcb" => peripherals.push(name, self.tcb(peripheral, events)?),
             "usart" => {
@@ -813,6 +817,22 @@ impl<'a> Pads<'a> {
             generators: generators.map(|other| other.base).collect(),
         };
         evsys::new(peripheral.base, wires)
+    }
+
+    /// The SPI that `peripheral` describes.
+    fn spi(&self, peripheral: &PeripheralDescription) -> Result<spi::Spi, String> {
+        let signal = |signal: &str| format!("{}.{signal}", peripheral.name);
+        let wires = spi::Wires {
+            sck: self.output(&signal("SCK")),
+            sck_in: self.input(&signal("SCK")),
+            mosi: self.output(&signal("MOSI")),
+            mosi_in: self.input(&signal("MOSI")),
+            miso: self.output(&signal("MISO")),
+            miso_in: self.input(&signal("MISO")),
+            ss: self.output(&signal("SS")),
+            ss_in: self.input(&signal("SS")),
+        };
+        Ok(spi::new(peripheral.base, peripheral.interrupt("INT")?, wires))
     }
 
     /// The timer/counter A that `peripheral` describes.
@@ -1033,7 +1053,9 @@ impl Core for Processor {
                 let words = self.vector_words;
                 let vector = cpuint.vector_address(interrupt, self.application, words);
                 self.cpu.interrupt(mem, vector)?;
-                return Ok(self.tell(Request::Signal(self.cpuint, interrupt.entered())));
+                self.waiting = Some(Waiting::Entered(interrupt.vector));
+                let request = Request::Signal(self.cpuint, interrupt.entered());
+                return Ok(CoreStep::Waiting(self.cpu.cycles, request));
             }
         }
         let (pc, sp) = (self.cpu.pc, self.cpu.sp);
@@ -1061,6 +1083,10 @@ impl Core for Processor {
     ) -> Result<CoreStep, ComponentFault> {
         let answer = match self.waiting.take().expect("the core waits for the chip") {
             Waiting::Told => return answer.map(|_| CoreStep::Running),
+            Waiting::Entered(vector) => {
+                answer?;
+                return Ok(self.tell(Request::Acknowledge(vector)));
+            }
             Waiting::FellAsleep => return answer.map(|_| self.idle(1, chip)),
             Waiting::Instruction => answer.map(|value| value as u8),
             Waiting::Located(at, addr, value) => {

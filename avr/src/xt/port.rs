@@ -348,11 +348,11 @@ impl Regs {
             if pin == 0 && self.placed.pin_0.0 != Role::Io {
                 return Drive::PullUp;
             }
-            let Drives { value, sinks } = self.overrides[pin];
+            let Drives { value, sinks, is_input } = self.overrides[pin];
             if sinks {
                 return Drive::Low;
             }
-            if self.dir & bit != 0 {
+            if self.dir & bit != 0 && !is_input {
                 let value = value.unwrap_or(self.out & bit != 0);
                 let high = value != (self.pinctrl[pin] & INVEN != 0);
                 return match high {

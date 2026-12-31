@@ -605,7 +605,7 @@ impl Regs {
     /// DIR has it as an output: DS80000886C section 2.11.4.
     fn txd_put(&mut self, high: bool, cx: &mut BusCx) {
         let sinks = self.is_on(ODME) && !high;
-        self.wires.txd.drive(Drives { value: Some(high), sinks }, cx);
+        self.wires.txd.drive(Drives { sinks, ..Drives::value(high) }, cx);
     }
 
     /// Let go of TXD if the transmitter is off and has nothing more to send.
@@ -1098,9 +1098,7 @@ impl MemoryMapped for Regs {
                 self.ctrla = value;
                 if changed & RS485_XDIR != 0 {
                     let is_on = value & RS485_XDIR != 0;
-                    self.wires
-                        .xdir
-                        .drive(Drives { value: is_on.then_some(false), sinks: false }, cx);
+                    self.wires.xdir.drive(Drives::of(is_on.then_some(false)), cx);
                 }
             }
             CTRLB => self.ctrlb_write(value, cx)?,

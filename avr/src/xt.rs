@@ -27,6 +27,7 @@ mod port;
 mod rstctrl;
 mod rtc;
 mod slpctrl;
+mod spi;
 mod storage;
 mod tca;
 mod tcb;

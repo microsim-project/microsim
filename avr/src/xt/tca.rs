@@ -602,7 +602,7 @@ impl Regs {
             let bit = if output < 3 { output } else { output + 1 };
             let level = (outputs >> bit & 1 != 0).then_some(self.waveforms >> bit & 1 != 0);
             if std::mem::replace(driven, level) != level {
-                self.wires.outputs[output].drive(Drives { value: level, sinks: false }, cx);
+                self.wires.outputs[output].drive(Drives::of(level), cx);
             }
         }
         let (cycle, flags) = self.pulses;

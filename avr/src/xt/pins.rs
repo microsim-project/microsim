@@ -56,12 +56,22 @@ pub struct Drives {
     pub value: Option<bool>,
     /// The pin is pulled low, output or not: an open drain.
     pub sinks: bool,
+    /// The pin is an input, whatever DIR says.
+    pub is_input: bool,
 }
 
 impl Drives {
+    /// An input, whatever DIR says.
+    pub const INPUT: Drives = Drives { value: None, sinks: false, is_input: true };
+
+    /// `value` in place of OUT's, if there is one.
+    pub fn of(value: Option<bool>) -> Drives {
+        Drives { value, ..Drives::default() }
+    }
+
     /// `value` in place of OUT's.
     pub fn value(value: bool) -> Drives {
-        Drives { value: Some(value), sinks: false }
+        Drives::of(Some(value))
     }
 }
 
@@ -86,9 +96,9 @@ pub enum Told {
 impl Told {
     fn signal(self) -> Signal {
         let (number, data) = match self {
-            Told::Drives(index, Drives { value, sinks }) => {
+            Told::Drives(index, Drives { value, sinks, is_input }) => {
                 let value = value.map_or(0, |value| 1 | u32::from(value) << 1);
-                (DRIVES, [index, value | u32::from(sinks) << 2])
+                (DRIVES, [index, value | u32::from(sinks) << 2 | u32::from(is_input) << 3])
             }
             Told::Direction(index, output) => (DIRECTION, [index, output.into()]),
             Told::Multiplexer(registers) => (MULTIPLEXER, [registers, 0]),
@@ -102,7 +112,8 @@ impl Told {
         match signal.number {
             DRIVES => {
                 let value = (second & 1 != 0).then_some(second & 2 != 0);
-                Told::Drives(first, Drives { value, sinks: second & 4 != 0 })
+                let (sinks, is_input) = (second & 4 != 0, second & 8 != 0);
+                Told::Drives(first, Drives { value, sinks, is_input })
             }
             DIRECTION => Told::Direction(first, second != 0),
             _ => Told::Multiplexer(first),

@@ -564,7 +564,7 @@ impl Regs {
         };
         let value = (self.ctrlb & CCMPEN != 0).then_some(level);
         if driven.replace(value) != Some(value) {
-            self.wires.output.drive(Drives { value, sinks: false }, cx);
+            self.wires.output.drive(Drives::of(value), cx);
         }
         if !is_early {
             let is_high = self.pulsed == Some(cx.cycle);
