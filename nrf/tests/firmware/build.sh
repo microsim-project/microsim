@@ -49,7 +49,8 @@ for source in "$chip"/gcc_startup_nrf52840.S "$chip"/system_nrf52840.c \
     "$nrfx"/helpers/nrfx_flag32_allocator.c "$nrfx"/lib/nrfx_atomic.c \
     "$nrfx"/drivers/src/nrfx_clock.c "$nrfx"/drivers/src/nrfx_clock_hfclk.c \
     "$nrfx"/drivers/src/nrfx_clock_lfclk.c "$nrfx"/drivers/src/nrfx_gpiote.c \
-    "$nrfx"/drivers/src/nrfx_pwm.c "$nrfx"/drivers/src/nrfx_rng.c \
+    "$nrfx"/drivers/src/nrfx_pwm.c "$nrfx"/drivers/src/nrfx_qdec.c \
+    "$nrfx"/drivers/src/nrfx_rng.c \
     "$nrfx"/drivers/src/nrfx_rtc.c "$nrfx"/drivers/src/nrfx_saadc.c \
     "$nrfx"/drivers/src/nrfx_spi.c "$nrfx"/drivers/src/nrfx_spis.c \
     "$nrfx"/drivers/src/nrfx_temp.c "$nrfx"/drivers/src/nrfx_timer.c \
@@ -59,11 +60,13 @@ for source in "$chip"/gcc_startup_nrf52840.S "$chip"/system_nrf52840.c \
     $cc -w -c -o "$build/objects/$(basename "${source%.*}").o" "$source"
 done
 
-for program in analog blink echo guard hello qspi spi twi usb; do
-    # The drivers of the QSPI and the USBD have the handlers of their interrupts,
-    # by which they would be in every program.
+for program in analog blink echo guard hello knob qspi spi threshold twi usb; do
+    # The drivers of the comparators, the QSPI and the USBD have the handlers of
+    # their interrupts, by which they would be in every program.
     case $program in
+    knob) driver=nrfx_lpcomp ;;
     qspi) driver=nrfx_qspi ;;
+    threshold) driver=nrfx_comp ;;
     usb) driver=nrfx_usbd ;;
     *) driver= ;;
     esac

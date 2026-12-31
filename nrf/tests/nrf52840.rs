@@ -61,8 +61,7 @@ fn the_core_runs_at_64_mhz() {
     assert_eq!(mcu.chip.clock().hz(), 64_000_000);
 }
 
-/// Section 4.2.4: COMP and LPCOMP share ID 19 and its addresses. Their register
-/// ENABLE is at 0x500.
+/// Section 4.2.4: the I2S has ID 37. Its register ENABLE is at 0x500.
 #[test]
 fn touching_a_peripheral_names_it_and_the_register() {
     let (_, stop) = run(thumb_asm!(
@@ -72,14 +71,14 @@ fn touching_a_peripheral_names_it_and_the_register() {
             .word 0x20040000, main
             .thumb_func
         main:
-            ldr r0, =0x40013500
+            ldr r0, =0x40025500
             movs r1, #7
             str r1, [r0]
             b .
         "
     ));
     let text = stop.unwrap_err().to_string();
-    assert!(text.contains("COMP/LPCOMP: ENABLE is not modelled yet"), "{text}");
+    assert!(text.contains("I2S: ENABLE is not modelled yet"), "{text}");
 }
 
 /// Section 4.1.1: "The floating point unit (FPU) may generate exceptions when

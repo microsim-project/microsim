@@ -16,12 +16,13 @@
 //!
 //! SYSTEMOFF holds the chip in reset, with the clocks stopped. The GPIO goes on
 //! driving its pins, and the RAM's sections without RETENTION lose what they
-//! hold. A DETECT signal that is high, or that rises, wakes the chip: after
+//! hold. A DETECT signal that is high, or that rises, wakes the chip, and so
+//! does the ANADETECT signal of the LPCOMP: after
 //! [`OFF_TO_ON`] the core starts from its reset vector. The reset pin wakes it
 //! too, as in any other reset.
 //!
 //! The debug interface mode, in which the chip only emulates System OFF, has no
-//! model, and neither have the LPCOMP and the NFC, which can wake it too.
+//! model, and neither has the NFC, which can wake it too.
 //!
 //! # The USB supply
 //!
@@ -58,7 +59,7 @@ use microsim_core::sim::{self, Time};
 use microsim_core::units::Voltage;
 
 use crate::Shared;
-use crate::interface::{Io, Refused, WAKE};
+use crate::interface::{Io, Refused, WAKE, WOKEN};
 use crate::pads::Pads;
 
 const CONSTLAT: u32 = 0x078;
@@ -93,6 +94,7 @@ const RESETPIN: u32 = 1 << 0;
 const DOG: u32 = 1 << 1;
 const SREQ: u32 = 1 << 2;
 const OFF: u32 = 1 << 16;
+const LPCOMP: u32 = 1 << 17;
 const VBUS: u32 = 1 << 20;
 const REASONS: u32 = 0x001F_000F;
 
@@ -204,6 +206,8 @@ pub(crate) struct Power {
     regulator: Regulator,
     /// The address of the USBD.
     usbd: u32,
+    /// The address of the LPCOMP.
+    lpcomp: u32,
     off: SystemOff,
     /// The pins as they were when the chip went into System OFF.
     pins: Option<Pads>,
@@ -228,16 +232,19 @@ fn sections(block: usize) -> u32 {
 }
 
 impl Power {
-    /// The POWER of a chip with its RAM at `ram_base` and its USBD at `usbd`.
+    /// The POWER of a chip with its RAM at `ram_base`, its USBD at `usbd` and
+    /// its LPCOMP at `lpcomp`.
     pub fn new(
         ram_base: u32,
         usbd: u32,
+        lpcomp: u32,
         comparator: Comparator,
         detector: Option<Detector>,
     ) -> Power {
         Power {
             ram_base,
             usbd,
+            lpcomp,
             regulator: Regulator::Off,
             comparator,
             is_below: false,
@@ -357,6 +364,11 @@ impl Power {
         self.wake_up(OFF, bus);
     }
 
+    /// The LPCOMP has given its ANADETECT signal in System OFF.
+    pub fn compared(&mut self, bus: &BusCx) {
+        self.wake_up(LPCOMP, bus);
+    }
+
     /// Wake up from System OFF, for `reason`.
     fn wake_up(&mut self, reason: u32, bus: &BusCx) {
         if self.off == SystemOff::Asleep {
@@ -394,6 +406,10 @@ impl Power {
             }
             SystemOff::Waking(cycle) if cycle <= bus.cycle => {
                 self.off = SystemOff::No;
+                bus.peripheral_signal(
+                    self.lpcomp,
+                    Signal { number: WOKEN, data: [self.lpcomp, 0] },
+                );
                 bus.reset_release();
             }
             _ => {}

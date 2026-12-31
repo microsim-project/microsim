@@ -56,6 +56,12 @@ pub(crate) const WAKE: u32 = 3;
 /// and POWER that one is high in System OFF.
 pub(crate) const DETECT: u32 = 4;
 
+/// The signal that tells POWER of the ANADETECT signal of the LPCOMP.
+pub(crate) const ANADETECT: u32 = 5;
+
+/// The signal that tells the LPCOMP that the chip has left System OFF.
+pub(crate) const WOKEN: u32 = 6;
+
 const EVENTS: u32 = 0x100;
 const SHORTS: u32 = 0x200;
 const INTEN: u32 = 0x300;
@@ -124,6 +130,17 @@ pub(crate) trait Model: Clone + Send + 'static {
     fn detected(&mut self, io: &mut Io) {
         let _ = io;
         unreachable!("only the GPIOTE and POWER are told of the DETECT signal");
+    }
+
+    /// The LPCOMP has given its ANADETECT signal, which POWER hears of.
+    fn compared(&mut self, io: &mut Io) {
+        let _ = io;
+        unreachable!("only POWER is told of the ANADETECT signal");
+    }
+
+    /// The chip has left System OFF, which the LPCOMP hears of.
+    fn woken(&mut self) {
+        unreachable!("only the LPCOMP is told of the end of System OFF");
     }
 
     /// Whether the model hears of the core's sleep.
@@ -575,6 +592,14 @@ impl<M: Model> Behaviour for Block<M> {
                 model.detected(io);
                 Ok(())
             }),
+            ANADETECT => self.run(bus, |model, io| {
+                model.compared(io);
+                Ok(())
+            }),
+            WOKEN => {
+                self.model.woken();
+                Ok(())
+            }
             WAKE => Ok(()),
             number => unreachable!("no peripheral is told of {number}"),
         };

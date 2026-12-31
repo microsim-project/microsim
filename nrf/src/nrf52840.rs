@@ -57,6 +57,7 @@ use microsim_desc::{
 use crate::ccm_aar::{self, CcmAar};
 use crate::clock::Clock;
 use crate::clock_power::ClockPower;
+use crate::comp::Comp;
 use crate::ecb::{self, Ecb};
 use crate::egu::Egu;
 use crate::errata::Errata;
@@ -72,6 +73,7 @@ use crate::pads::{self, Pads};
 use crate::power::{Comparator, Detector, Power};
 use crate::ppi::{self, Ppi};
 use crate::pwm::{self, Pwm};
+use crate::qdec::Qdec;
 use crate::qspi::{self, Qspi};
 use crate::rng::Rng;
 use crate::rtc::Rtc;
@@ -434,17 +436,24 @@ impl Config {
             hfxo: false,
             usb: Usb::default(),
             aes: aes::Core::default(),
+            compared: 0,
         };
         let (flash, ram) = ((flash, flash_size), (ram, ram_size));
         let temperature = self.temperature.clone();
         let reference = &Sim::component(sim, sim.component()).reference;
         let seed = draw(sim.seed(), reference, "RNG");
         let comparator = Comparator::new(sim, rails);
+        let inputs = saadc::INPUTS.map(|pad| pads.get(pad).copied());
+        let power = chip.peripherals.iter().find(|peripheral| peripheral.kind == "power");
+        let power =
+            power.and_then(|power| power.base).ok_or_else(|| refused("it has no POWER".into()))?;
+        let comp = Comp::new(sim, rails, inputs, power);
         let detector = pads.get("VBUS").map(|vbus| Detector::new(sim, *vbus, rails));
         let usb = pads.get("D+").zip(pads.get("D-"));
         let usb = usb.map(|(dp, dm)| Wires::new(sim, *dp, *dm));
         let mut parts = Parts {
             comparator,
+            comp,
             detector,
             usb,
             usbd: None,
@@ -484,6 +493,7 @@ struct Parts<'a> {
     pads: BTreeMap<&'a str, NetId>,
     rails: Rails,
     comparator: Comparator,
+    comp: Comp,
     detector: Option<Detector>,
     usb: Option<Wires>,
     /// The USBD, once it is added.
@@ -581,6 +591,7 @@ impl Parts<'_> {
             Power::new(
                 self.ram.0,
                 self.base("usbd")?,
+                self.base("lpcomp")?,
                 self.comparator.clone(),
                 self.detector.clone(),
             ),
@@ -674,6 +685,7 @@ impl Parts<'_> {
                     Gpio::new(port, self.base("gpiote")?, self.base("power")?),
                 );
             }
+            ["comp", "lpcomp"] => self.model_add(builder, group, self.comp.clone()),
             ["mwu"] => self.model_add(builder, group, Mwu),
             ["gpiote"] => self.model_add(builder, group, Gpiote::new()),
             ["uarte"] | ["uart", "uarte"] => {
@@ -701,6 +713,7 @@ impl Parts<'_> {
                 let temp = self.chip.peripherals.iter().find(|temp| temp.kind == "temp");
                 self.model_add(builder, group, self.temp(temp.ok_or("it has no TEMP")?)?);
             }
+            ["qdec"] => self.model_add(builder, group, Qdec::new()),
             ["pwm"] => self.task_add(builder, group, Pwm::new(self.ram), pwm::run),
             ["ecb"] | ["aar", "ccm"] => self.aes_add(builder, group)?,
             ["qspi"] => self.qspi_add(builder, group)?,

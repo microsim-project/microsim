@@ -12,6 +12,7 @@ use microsim_nrf::nrf52840::{Config, Standalone, Stop, device};
 use microsim_proto::usb::transaction::{Endpoint, Failure};
 
 use crate::chip::{bench, crystal_place, level, usb_host, wait};
+use crate::comp::{hold, move_to};
 use crate::qspi;
 use crate::two_wire::{eeprom_place, pull_up_place};
 
@@ -183,6 +184,56 @@ fn firmware_with_nrfx_measures_and_dims_the_led() {
         on += u32::from(level(&mcu, LED) == Level::Low);
     }
     assert_eq!(on, 100);
+    assert_eq!(mcu.sim.findings(), []);
+}
+
+/// `firmware/threshold.c`: the COMP's driver compares one input and then
+/// another, with 0.9 V on the way up and 0.6 V on the way down.
+#[test]
+fn firmware_with_nrfx_switches_the_led_at_a_threshold() {
+    let mut mcu = xiao(include_bytes!("firmware/threshold.elf"), 25.0);
+    let received = adapter(&mut mcu, 1_000_000, b"");
+    let inputs = ["P0.03", "P0.28"].map(|pad| hold(&mut mcu, pad, 0));
+    runs(&mut mcu, Time::from_ms(1));
+    for input in [inputs[0], inputs[0], inputs[1]] {
+        for (millivolts, led) in
+            [(850, Level::High), (950, Level::Low), (650, Level::Low), (550, Level::High)]
+        {
+            move_to(&mut mcu, input, millivolts);
+            wait(&mut mcu, Time::from_us(100));
+            assert_eq!(level(&mcu, LED), led, "{millivolts} mV");
+        }
+    }
+    wait(&mut mcu, Time::from_ms(1));
+    assert_eq!(text(&mut mcu, &received), "3 3\r\n");
+    assert_eq!(mcu.sim.findings(), []);
+}
+
+/// `firmware/knob.c`: the QDEC's driver follows an encoder, and the LPCOMP's
+/// wakes the chip from System OFF.
+#[test]
+fn firmware_with_nrfx_reads_a_knob_and_sleeps_until_a_voltage_rises() {
+    let mut mcu = xiao(include_bytes!("firmware/knob.elf"), 25.0);
+    let received = adapter(&mut mcu, 1_000_000, b"");
+    let input = hold(&mut mcu, "P0.03", 1400);
+    let phases = ["P1.13", "P1.14"].map(|pad| bench(&mut mcu, pad));
+    phases.iter().for_each(|&phase| mcu.sim.drive(phase, Drive::Low));
+    runs(&mut mcu, Time::from_ms(5));
+    // Each step, forwards and then backwards, lasts longer than a report.
+    let forwards = [[false, false], [false, true], [true, true], [true, false]];
+    for place in [1, 2, 1, 0, -1, -2, -3, -4_i32] {
+        for (phase, high) in phases.into_iter().zip(forwards[place.rem_euclid(4) as usize]) {
+            mcu.sim.drive(phase, if high { Drive::High } else { Drive::Low });
+        }
+        wait(&mut mcu, Time::from_ms(3));
+    }
+    let places = "P\r\n1\r\n2\r\n1\r\n0\r\n-1\r\n-2\r\n-3\r\n-4\r\n";
+    wait(&mut mcu, Time::from_ms(20));
+    assert_eq!(text(&mut mcu, &received), places);
+
+    move_to(&mut mcu, input, 1600);
+    wait(&mut mcu, Time::from_ms(5));
+    assert_eq!(text(&mut mcu, &received), places.to_owned() + "A\r\n");
     assert_eq!(mcu.sim.findings(), []);
 }
 

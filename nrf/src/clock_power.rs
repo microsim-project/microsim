@@ -47,6 +47,10 @@ impl Model for ClockPower {
         self.power.detected(io.bus);
     }
 
+    fn compared(&mut self, io: &mut Io) {
+        self.power.compared(io.bus);
+    }
+
     fn sleep(&mut self, is_asleep: bool, io: &mut Io) -> Result<(), Refused> {
         self.power.sleep(is_asleep, io);
         self.supply_compare(io)

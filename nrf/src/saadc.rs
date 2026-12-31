@@ -53,6 +53,7 @@
 //! - averaging over several channels, which OVERSAMPLE without BURST does
 //! - VDDHDIV5 with an acquisition time below 10 µs
 //! - disabling the SAADC between START and END, or as it calibrates
+//! - converting an input that an enabled comparator has
 
 use std::collections::VecDeque;
 
@@ -62,6 +63,7 @@ use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::join;
 use microsim_core::sim::net::{Level, NetId, Rails};
 
+use crate::Shared;
 use crate::easydma::{Buffer, Channel as Dma};
 use crate::interface::{self, Block, Io, Model, Refused};
 use crate::nvmc::Area;
@@ -262,6 +264,9 @@ impl Saadc {
             input => self.inputs[input as usize - 1]
                 .ok_or(Refused::Undefined("an input of the SAADC that the package lacks"))?,
         };
+        if (1..=8).contains(&psel) && bus.shared::<Shared>().compared >> (psel - 1) & 1 != 0 {
+            return Err(Refused::Undefined("the SAADC converting the input of a comparator"));
+        }
         let volts = bus.nets.voltage(net, self.rails.gnd);
         if volts.is_none() {
             bus.report(match bus.nets.level(net) {

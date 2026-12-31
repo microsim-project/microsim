@@ -10,6 +10,7 @@ mod ccm;
 mod ccm_aar;
 mod clock;
 mod clock_power;
+mod comp;
 mod easydma;
 mod ecb;
 mod egu;
@@ -27,6 +28,7 @@ mod pads;
 mod power;
 mod ppi;
 mod pwm;
+mod qdec;
 mod qspi;
 mod reset;
 mod rng;
@@ -66,6 +68,8 @@ struct Shared {
     hfxo: bool,
     usb: Usb,
     aes: aes::Core,
+    /// The analog inputs that an enabled comparator has: bit n is AINn.
+    compared: u8,
 }
 
 /// What the USBD and what is around it tell each other.
