@@ -172,8 +172,73 @@
             ln -s ${pkgs.pkgsCross.msp430.msp430GccSupport}/include/* $out/
             ln -s ${pkgs.pkgsCross.msp430.msp430GccSupport}/lib/* $out/
           '';
+          # Raspberry Pi's GCC for the Hazard3, riscv32-pico-elf-gcc, whose
+          # newlib has the ABI that the Pico SDK builds with. That of nixpkgs
+          # has the one with doubles in registers.
+          rpi-riscv-toolchain =
+            let
+              release = "https://github.com/raspberrypi/pico-sdk-tools/releases/download/v2.3.1-0";
+              mac = {
+                name = "mac.zip";
+                hash = "sha256-GGU4QUhX4xASqqQfX37P3uW71C/j9OwEcjKsBtNaJME=";
+              };
+              archive =
+                {
+                  x86_64-linux = {
+                    name = "x86_64-lin.tar.gz";
+                    hash = "sha256-/Dbxs3+Z3lSjWBFUQ2OAI9404V/hmecY5QzKTSEufp8=";
+                  };
+                  aarch64-linux = {
+                    name = "aarch64-lin.tar.gz";
+                    hash = "sha256-t6LANlrEX62dvzhLI2c4wABFFwtZ/PpzUBhbrDPfAok=";
+                  };
+                  x86_64-darwin = mac;
+                  aarch64-darwin = mac;
+                }
+                .${pkgs.stdenv.hostPlatform.system};
+            in
+            pkgs.stdenv.mkDerivation {
+              pname = "rpi-riscv-toolchain";
+              version = "16";
+              src = pkgs.fetchurl {
+                url = "${release}/riscv-toolchain-16-${archive.name}";
+                inherit (archive) hash;
+              };
+              # The archives have no directory around their files.
+              sourceRoot = "toolchain";
+              unpackCmd = "mkdir toolchain && bsdtar -xf $curSrc -C toolchain";
+              nativeBuildInputs = [
+                pkgs.libarchive
+              ]
+              ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.autoPatchelfHook ];
+              buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+                pkgs.stdenv.cc.cc.lib
+                pkgs.zstd
+              ];
+              dontConfigure = true;
+              dontBuild = true;
+              # It would strip the libraries for the chip too.
+              dontStrip = true;
+              # Without GDB, which needs more libraries.
+              installPhase = "rm bin/*-gdb* && cp -r . $out";
+            };
         in
         {
+          # What rp/tests/firmware/build.sh needs, on its own as Raspberry Pi's
+          # toolchain is a large download.
+          rpi-firmware = pkgs.mkShell {
+            packages = [
+              # The programs in Rust have different toolchains, each with a
+              # rust-toolchain.toml.
+              pkgs.rustup
+              pkgs.gcc-arm-embedded
+              rpi-riscv-toolchain
+              pkgs.cmake
+              pkgs.gnumake
+              pkgs.python3
+            ];
+          };
+
           default = pkgs.mkShell {
             packages = [
               (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)

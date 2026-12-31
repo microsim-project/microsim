@@ -1,10 +1,9 @@
 #!/bin/sh
 # Rebuild the checked-in RP2040 and RP2350 test firmware.
 # Needs Rust with the thumbv6m-none-eabi target, arm-none-eabi-g++ with newlib,
-# CMake, make and Python, and the network for the crates that Cargo.lock names.
-# For the RP2350 it also needs riscv32-pico-elf-gcc, the toolchain that Raspberry
-# Pi has in the releases of pico-sdk-tools. That of `nix develop` has a newlib
-# with another ABI.
+# Raspberry Pi's riscv32-pico-elf-gcc from the releases of pico-sdk-tools, CMake,
+# make and Python, all of which `nix develop .#rpi-firmware` has. Also needs the
+# network, for the crates that Cargo.lock names.
 set -eu
 cd "$(dirname "$0")"
 

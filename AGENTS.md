@@ -88,8 +88,10 @@ Only what the names do not say:
   ```
 
 - Test firmware is checked in as ELF files, next to its source and a `build.sh`
-  that rebuilds it. Change the source, rerun `build.sh` and commit both.
-  The stand-in for the LPC55S69's boot ROM, in `lpc/rom`, is done the same way.
+  that rebuilds it. Change the source, rerun `build.sh` and commit both. The one
+  in `rp` needs Raspberry Pi's RISC-V toolchain, which `nix develop
+  .#rpi-firmware` has. The stand-in for the LPC55S69's boot ROM, in `lpc/rom`, is
+  done the same way.
 - Small test programs are written inline with `microsim_asm::avr_asm!` or
   `thumb_asm!`, which assemble them with the platform's toolchain. Each crate
   keeps the results in `tests/asm`, so that the tests build without it. After
