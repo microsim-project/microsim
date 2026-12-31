@@ -1,0 +1,355 @@
+//! A microcontroller with a Hazard3 core as a device in a [`Sim`](sim::Sim):
+//! the core, its memories, and the peripherals around it.
+//!
+//! A chip crate describes its chip with a [`Builder`]: the config of its core,
+//! and a [`Layout`] of memory regions and aliases, peripherals at address
+//! ranges, and the pins they drive. What a chip is built from implements
+//! [`Describe`], which makes the builder once there is a simulation to add the
+//! chip's nets to.
+//!
+//! Running the chip in a simulation is [`microsim_core::chip`]'s part, the same
+//! for every core.
+//!
+//! An access where the chip has neither memory nor a peripheral is a bus error,
+//! which raises an access fault exception, as on the chip. A peripheral
+//! without a model has to be in the layout, and stop the run. An illegal
+//! instruction traps too, and is a finding of the kind
+//! [`FindingKind::IllegalInstruction`], whose address is in mepc.
+//!
+//! The peripherals' interrupt lines 0 to 63 are the core's external
+//! interrupts. A chip with a second core is not modelled.
+
+use std::ops::{Deref, DerefMut, RangeInclusive};
+
+pub use microsim_core::chip::layout::{Layout, Memory};
+use microsim_core::chip::{
+    self, BuildError, Core, IoAccess, Machine, Request, Step, SupplyPin, Wiring, layout,
+};
+pub use microsim_core::chip::{Chip, Io};
+use microsim_core::{ComponentFault, FindingKind, Lines, sim};
+
+use super::monitor::Monitor;
+use super::{Bus, Cpu, Exclusive, compressed};
+use crate::encoding::{imm_b, imm_j, opcode};
+use crate::{Answer, Cycles, Progress, Size};
+
+/// A microcontroller with a Hazard3 core: a device in a [`Sim`](sim::Sim).
+pub type Mcu = Machine<Hart>;
+
+/// A simulation with a single such chip in it.
+pub type Standalone = chip::Standalone<Hart>;
+
+/// Describes a chip, to add it to a simulation: its [`Layout`], and the config
+/// of its core. See [`layout::Builder`].
+pub type Builder = layout::Builder<Config>;
+
+/// The core of a chip, and what of the chip's bus belongs to it.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub core: super::Config,
+    /// The addresses at which the global exclusive monitor supports exclusive
+    /// accesses, if any.
+    ///
+    /// The monitor tracks the core alone. RP2350 datasheet f6dffdf503a8,
+    /// section 2.1.6.
+    pub exclusive: Option<RangeInclusive<u32>>,
+    /// The addresses that could run code but for want of a model, with what
+    /// running it there stops the run with. A fetch from elsewhere outside
+    /// memory is a bus error.
+    pub code_unmodelled: Vec<(RangeInclusive<u32>, &'static str)>,
+    /// What a load or store of a peripheral with U-mode's privilege stops the
+    /// run with, where the chip's filter for them has no model.
+    pub user_unmodelled: Option<&'static str>,
+}
+
+impl Config {
+    /// A chip with `core`, without exclusive accesses, that filters nothing.
+    pub fn new(core: super::Config) -> Config {
+        Config { core, exclusive: None, code_unmodelled: Vec::new(), user_unmodelled: None }
+    }
+}
+
+/// What a chip is built from, such as a vendor's description of it, or a
+/// [`Builder`] itself.
+///
+/// [`Standalone::new`](chip::Standalone::new) and [`Mcu::builder`] take
+/// anything that implements it.
+pub trait Describe: Send + 'static {
+    /// Describe the chip, adding the nets and drivers its peripherals need to
+    /// its component, through `sim`, with its pins on the board's nets that
+    /// `wiring` names.
+    fn describe(
+        self: Box<Self>,
+        sim: &mut sim::Builder,
+        wiring: Wiring,
+    ) -> Result<Builder, BuildError>;
+
+    /// The supply pins of the chip's package, if its description has them.
+    fn supplies(&self) -> Vec<SupplyPin> {
+        Vec::new()
+    }
+}
+
+impl<D: Describe> From<D> for Box<dyn Describe> {
+    fn from(describe: D) -> Self {
+        Box::new(describe)
+    }
+}
+
+impl Describe for Builder {
+    fn describe(self: Box<Self>, _: &mut sim::Builder, _: Wiring) -> Result<Builder, BuildError> {
+        Ok(*self)
+    }
+}
+
+/// A Hazard3 core in a chip, with its reservation in the chip's global
+/// exclusive monitor. It dereferences to the [`Cpu`].
+pub struct Hart {
+    cpu: Cpu,
+    config: Config,
+    monitor: Monitor,
+    /// The core waits for the chip to take a finding, and not for an access.
+    reporting: bool,
+    /// The cycles of the jump to itself that the core goes round, if it does.
+    spinning: Option<Cycles>,
+}
+
+impl Deref for Hart {
+    type Target = Cpu;
+
+    fn deref(&self) -> &Cpu {
+        &self.cpu
+    }
+}
+
+impl DerefMut for Hart {
+    fn deref_mut(&mut self) -> &mut Cpu {
+        &mut self.cpu
+    }
+}
+
+/// What an instruction reaches: the chip's memory at once, and its peripherals
+/// through requests, which the chip performs while the instruction waits. A
+/// read that a peripheral can answer ahead of its cycle, with [`Chip::peek`],
+/// is answered at once too.
+struct InstructionBus<'a> {
+    mem: &'a mut Memory,
+    chip: &'a Chip,
+    config: &'a Config,
+    monitor: &'a mut Monitor,
+    /// Loads and stores have U-mode's privilege.
+    user: bool,
+    /// The cycle the instruction started at.
+    start: u64,
+}
+
+impl InstructionBus<'_> {
+    fn exclusive_support(&self, addr: u32) -> bool {
+        self.config.exclusive.as_ref().is_some_and(|range| range.contains(&addr))
+    }
+
+    /// Whether an access that finds no memory may go on to the peripherals.
+    fn check_user(&self) -> Result<(), ComponentFault> {
+        match self.config.user_unmodelled {
+            Some(what) if self.user => Err(ComponentFault::Unmodelled { what }),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Bus for InstructionBus<'_> {
+    /// An access to a peripheral, and the clock edge it happens at.
+    type Io = (u64, IoAccess);
+
+    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
+        if let Some(half) = self.mem.fetch(addr, Size::Half) {
+            return Ok(half as u16);
+        }
+        let mut unmodelled = self.config.code_unmodelled.iter();
+        Err(match unmodelled.find(|(range, _)| range.contains(&addr)) {
+            Some(&(_, what)) => ComponentFault::Unmodelled { what },
+            None => ComponentFault::BadProgramAddress { word_addr: addr },
+        })
+    }
+
+    fn read(
+        &mut self,
+        addr: u32,
+        size: Size,
+        cycle: Cycles,
+    ) -> Result<Answer<u32, Self::Io>, ComponentFault> {
+        self.mem.access_check(addr, size, false)?;
+        if let Some(value) = self.mem.fetch(addr, size) {
+            return Ok(Answer::Now(value));
+        }
+        self.check_user()?;
+        let at = self.start + u64::from(cycle);
+        if let Some(value) = self.chip.peek(addr, size, at) {
+            return Ok(Answer::Now(value));
+        }
+        Ok(Answer::Io((at, IoAccess::Read(addr, size))))
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cycle: Cycles,
+    ) -> Result<Answer<(), Self::Io>, ComponentFault> {
+        self.mem.access_check(addr, size, true)?;
+        if let Some(result) = self.mem.store(addr, size, value) {
+            return result.map(Answer::Now);
+        }
+        self.check_user()?;
+        // The write takes effect at the edge that ends its cycle.
+        let edge = self.start + u64::from(cycle) + 1;
+        Ok(Answer::Io((edge, IoAccess::Write(addr, size, value))))
+    }
+
+    fn reserve(&mut self, addr: u32) -> bool {
+        let supported = self.exclusive_support(addr);
+        self.monitor.reserve(addr, supported)
+    }
+
+    fn exclusive_write(&mut self, addr: u32) -> Exclusive {
+        let supported = self.exclusive_support(addr);
+        self.monitor.exclusive_write(addr, supported)
+    }
+}
+
+/// Whether the instruction at `addr` is a jump or branch to itself, which
+/// changes nothing but the PC. One that links writes the same address each time
+/// round.
+fn is_jump_to_itself(mem: &Memory, addr: u32) -> bool {
+    let Some(low) = mem.fetch(addr, Size::Half) else { return false };
+    let op = match low & 3 {
+        3 => mem.fetch(addr.wrapping_add(2), Size::Half).map(|high| high << 16 | low),
+        _ => compressed::expand(low as u16).ok(),
+    };
+    op.is_some_and(|op| match op & 0x7F {
+        opcode::JAL => imm_j(op) == 0,
+        opcode::BRANCH => imm_b(op) == 0,
+        _ => false,
+    })
+}
+
+impl Hart {
+    /// Take an unblock signal that the core sent, which goes back to itself.
+    ///
+    /// RP2350 datasheet f6dffdf503a8, section 3.4.
+    fn unblock_feed_back(&mut self) {
+        if self.cpu.unblock_take() {
+            self.cpu.unblock();
+        }
+    }
+}
+
+impl Core for Hart {
+    type Memory = Memory;
+    type Config = Box<dyn Describe>;
+
+    fn supplies(describe: &Box<dyn Describe>) -> Vec<SupplyPin> {
+        describe.supplies()
+    }
+
+    fn build(
+        sim: &mut sim::Builder,
+        describe: Box<dyn Describe>,
+        wiring: Wiring,
+    ) -> Result<Mcu, BuildError> {
+        let (config, layout) = describe.describe(sim, wiring)?.into_parts();
+        let refuse = |why: String| Err(BuildError::Config { chip: layout.name().into(), why });
+        let vector = config.core.reset_vector;
+        if layout.memories().peek(vector, Size::Half).is_none() {
+            return refuse(format!("the core starts at {vector:#010x}, where there is no memory"));
+        }
+        if layout.has_second_core() {
+            return refuse("a second core is not modelled for a Hazard3".into());
+        }
+        if layout.core_hearer().is_some() {
+            return refuse("a peripheral hears the core, but a Hazard3 tells it nothing".into());
+        }
+        let hart = Hart {
+            cpu: Cpu::new(config.core),
+            config,
+            monitor: Monitor::default(),
+            reporting: false,
+            spinning: None,
+        };
+        Ok(layout.machine(hart, None))
+    }
+
+    fn now(&self) -> u64 {
+        self.cpu.now()
+    }
+
+    fn reset(&mut self, _: &mut Memory) {
+        self.cpu.reset();
+        self.monitor = Monitor::default();
+        self.reporting = false;
+        self.spinning = None;
+    }
+
+    fn advance(
+        &mut self,
+        lines: &Lines,
+        mem: &mut Memory,
+        chip: &Chip,
+    ) -> Result<Step, ComponentFault> {
+        self.cpu.irq_lines_set(lines.low());
+        self.spinning = None;
+        let (at, start) = (self.cpu.pc, self.cpu.now());
+        // What guards a memory goes by where the code runs, and not by where
+        // the frontend fetches ahead.
+        mem.code_enter(at)?;
+        let (config, monitor) = (&self.config, &mut self.monitor);
+        let user = self.cpu.is_data_user();
+        let bus = &mut InstructionBus { mem, chip, config, monitor, user, start };
+        let progress = self.cpu.begin(bus)?;
+        self.unblock_feed_back();
+        match progress {
+            Progress::Asleep => Ok(Step::Idle(1)),
+            Progress::Waiting((cycle, access)) => Ok(Step::Waiting(cycle, Request::Access(access))),
+            Progress::Illegal { .. } => {
+                self.reporting = true;
+                let report = Request::Report(FindingKind::IllegalInstruction, "a Hazard3");
+                Ok(Step::Waiting(self.cpu.now(), report))
+            }
+            // Its repetitions can be skipped, as long as the skipping stops
+            // where one of them would have ended anyway.
+            Progress::Done(cycles) if self.cpu.pc == at && is_jump_to_itself(mem, at) => {
+                self.spinning = Some(cycles);
+                Ok(Step::Idle(u64::from(cycles)))
+            }
+            Progress::Done(_) => Ok(Step::Running),
+        }
+    }
+
+    fn resume(
+        &mut self,
+        answer: Result<u32, ComponentFault>,
+        mem: &mut Memory,
+        chip: &Chip,
+    ) -> Result<Step, ComponentFault> {
+        if std::mem::take(&mut self.reporting) {
+            return answer.map(|_| Step::Running);
+        }
+        let (config, monitor) = (&self.config, &mut self.monitor);
+        let (user, start) = (self.cpu.is_data_user(), self.cpu.now());
+        let bus = &mut InstructionBus { mem, chip, config, monitor, user, start };
+        self.cpu.resume(bus, answer).map(|_| Step::Running)
+    }
+
+    fn has_work(&mut self, lines: &Lines) -> bool {
+        self.cpu.irq_lines_set(lines.low());
+        self.cpu.has_work()
+    }
+
+    fn skip_until(&mut self, cycle: u64) {
+        match self.spinning {
+            Some(period) => self.cpu.spin_until(cycle, period),
+            None => self.cpu.skip_until(cycle),
+        }
+    }
+}

@@ -1,5 +1,6 @@
-//! The Hazard3 core as the RP2350 has it, and a bare machine with only flash
-//! and RAM for running programs without a chip around them.
+//! The Hazard3 core as the RP2350 has it, a microcontroller around it in
+//! [`mcu`], and a bare machine with only flash and RAM for running programs
+//! without a chip around them.
 //!
 //! The core runs RV32IMAC with Zba, Zbb, Zbs, Zbkb, Zcb, Zcmp, Xh3bextm and
 //! Xh3power so far. See [`cpu`] for what it does with the rest.
@@ -11,6 +12,9 @@ pub mod cpu;
 mod csr;
 mod frontend;
 mod irq;
+pub mod mcu;
+#[cfg(test)]
+mod mcu_tests;
 mod monitor;
 mod pmp;
 

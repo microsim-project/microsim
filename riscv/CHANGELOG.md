@@ -9,6 +9,8 @@ What changes for users of `microsim-riscv`.
 - The QingKe V2A core of the CH32V003 and a bare machine, in the module `qingke`.
   It runs RV32EC and WCH's own XW. Its cycle counts are provisional. SysTick
   counts, without its interrupts.
+- `hazard3::mcu`, a microcontroller with a Hazard3 core, of which chips are
+  built.
 - Breaking: the Hazard3 takes a bus error as an access fault exception, as on the
   chip. That is an access which a `hazard3::Bus` fails with `BadDataAddress` or
   `BadProgramAddress`, and on the bare machine one outside the memories. Before,

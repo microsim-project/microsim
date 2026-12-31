@@ -27,6 +27,8 @@ What changes for users of `microsim-core`.
 - `FindingKind` has the new variant `ClockStep`, for a clock that changes its
   frequency by more at once than the core allows.
 - `Nets::change_take` returns a net that changed several times only once.
+- `FindingKind` has the new variant `IllegalInstruction`, for a CPU that runs an
+  illegal instruction and takes the exception for it.
 
 ## 0.2.0
 

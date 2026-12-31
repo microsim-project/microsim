@@ -446,6 +446,33 @@ impl Cpu {
         }
     }
 
+    /// Let time pass until cycle `cycle` while the core goes round a jump to
+    /// itself, which takes `period` cycles and retires each time.
+    ///
+    /// Panics unless the time is a multiple of `period`.
+    pub(super) fn spin_until(&mut self, cycle: u64, period: Cycles) {
+        let cycles = cycle.saturating_sub(self.now);
+        let turns = cycles / u64::from(period);
+        assert_eq!(turns * u64::from(period), cycles, "a jump to itself ends as it is taken");
+        self.skip_until(cycle);
+        self.csrs.count_retired(turns);
+    }
+
+    /// Whether the core has something to do though it sleeps or goes round a
+    /// jump to itself: an interrupt to take or to wake on, or an unblock signal
+    /// that wakes it.
+    pub(super) fn has_work(&self) -> bool {
+        match self.asleep {
+            true => self.csrs.ready() != 0 || self.blocked && self.unblocked,
+            false => self.interrupt().is_some(),
+        }
+    }
+
+    /// Whether loads and stores have U-mode's privilege.
+    pub(super) fn is_data_user(&self) -> bool {
+        self.csrs.data_user()
+    }
+
     /// The interrupt the core takes now, if any: its cause.
     ///
     /// One is taken when it is pending in mip, enabled in mie and

@@ -74,6 +74,10 @@ pub enum FindingKind {
     /// datasheet says, such as nothing, but firmware that runs one has
     /// almost certainly gone astray.
     ReservedOpcode,
+    /// A CPU ran an illegal instruction and took the exception for it. Some
+    /// firmware does so on purpose, such as Rust's `abort` on RISC-V, but most
+    /// that runs one has gone astray.
+    IllegalInstruction,
     /// A CPU pushed onto or popped from a stack outside its RAM, as its
     /// datasheet asks it not to. On hardware it reaches whatever is at that
     /// address instead, such as a register.
@@ -145,6 +149,7 @@ impl fmt::Display for FindingKind {
             FindingKind::SupplyRange => "was outside its operating range",
             FindingKind::SpeedGrade => "was faster than the supply allows",
             FindingKind::ReservedOpcode => "ran a reserved opcode",
+            FindingKind::IllegalInstruction => "ran an illegal instruction",
             FindingKind::StackOutsideRam => "used a stack outside RAM",
             FindingKind::Busy => "was given new work before it had finished the last",
             FindingKind::UnwrittenMemory => "read RAM that was never written",

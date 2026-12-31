@@ -226,6 +226,13 @@ impl Csrs {
         }
     }
 
+    /// Count `retired` instructions, without the time they took.
+    pub fn count_retired(&mut self, retired: u64) {
+        if self.mcountinhibit & COUNT_IR == 0 {
+            self.minstret = self.minstret.wrapping_add(retired);
+        }
+    }
+
     /// Access CSR `addr`: read it, update it, and return what it read.
     ///
     /// `reads` is whether the instruction reads the CSR: CSRRW and CSRRWI
