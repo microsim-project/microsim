@@ -124,12 +124,11 @@
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
-use std::iter;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
 use microsim_core::chip::oscillator::{self, crystal_circuit};
-use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
@@ -542,10 +541,15 @@ async fn behaviour<S: Shared>(cx: Cx<Regs<S>>, drivers: [Option<DriverId>; 8]) {
         // After a reset, which gives the pins back to the port.
         regs.publish(bus);
     });
-    let mut outputs: Vec<NetId> =
-        cx.regs(|regs| regs.functions.iter().flatten().filter_map(|f| f.net).collect());
-    outputs.extend(cx.regs(|regs| regs.analog.iter().flatten().copied().collect::<Vec<_>>()));
-    outputs.extend(cx.regs(|regs| regs.lock));
+    let nets: Vec<NetId> = cx.regs(|regs| {
+        let pins = regs.pins.iter().flatten().map(|pin| pin.net);
+        let outputs = regs.functions.iter().flatten().filter_map(|f| f.net);
+        let analog = regs.analog.iter().flatten().copied();
+        pins.chain(outputs).chain(analog).chain(regs.lock).collect()
+    });
+    // Always the same dozens of nets, so the waits for them are kept.
+    let mut waits = vec![cx.written()];
+    waits.extend(nets.into_iter().map(|net| cx.changed(net)));
     loop {
         // The chip is held in LPM3.5 or LPM4.5, whose BOR sets LOCKLPM5,
         // which its net may not show yet.
@@ -595,10 +599,8 @@ async fn behaviour<S: Shared>(cx: Cx<Regs<S>>, drivers: [Option<DriverId>; 8]) {
             }
             cx.access(|_, bus| bus.shared_mut::<S>().xin_set(true));
         }
-        let mut nets: Vec<NetId> =
-            cx.regs(|regs| regs.pins.iter().flatten().map(|pin| pin.net).collect());
-        nets.extend(&outputs);
-        first(iter::once(cx.written()).chain(nets.into_iter().map(|net| cx.changed(net)))).await;
+        waits.iter_mut().for_each(Wait::renew);
+        first(&mut waits).await;
     }
 }
 
