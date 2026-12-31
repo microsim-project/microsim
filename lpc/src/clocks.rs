@@ -60,6 +60,7 @@ const TRACECLKDIV: u32 = 0x308;
 const FLEXFRGCTRL: u32 = 0x320;
 const AHBCLKDIV: u32 = 0x380;
 const FROHFDIV: u32 = 0x388;
+const WDTCLKDIV: u32 = 0x38C;
 const PLL0CLKDIV: u32 = 0x3C4;
 const FMCCR: u32 = 0x400;
 const PLL1CTRL: u32 = 0x560;
@@ -89,6 +90,8 @@ const FRG_MAX_HZ: u64 = 100_000_000;
 /// A divider (table 102): DIV, which divides by one more, RESET, HALT and
 /// REQFLAG, which only reads.
 const DIV: u32 = 0xFF;
+/// That of WDTCLKDIV (table 105).
+const WATCHDOG_DIV: u32 = 0x3F;
 const DIV_RESET: u32 = 1 << 29;
 const DIV_HALT: u32 = 1 << 30;
 
@@ -170,6 +173,7 @@ pub(crate) const SYSCON_REGISTERS: &[Modelled] = &[
     Modelled { name: "TRACECLKDIV", offset: TRACECLKDIV, reset: Some(DIV_HALT) },
     Modelled { name: "AHBCLKDIV", offset: AHBCLKDIV, reset: Some(0) },
     Modelled { name: "FROHFDIV", offset: FROHFDIV, reset: Some(DIV_HALT) },
+    Modelled { name: "WDTCLKDIV", offset: WDTCLKDIV, reset: Some(DIV_HALT) },
     Modelled { name: "PLL0CLKDIV", offset: PLL0CLKDIV, reset: Some(DIV_HALT) },
     Modelled { name: "FMCCR", offset: FMCCR, reset: Some(FMCCR_RESET) },
     Modelled { name: "PLL1CTRL", offset: PLL1CTRL, reset: Some(0) },
@@ -245,10 +249,12 @@ pub(crate) enum Function {
     Rtc,
     /// The OS event timer.
     Ostimer,
+    /// The watchdog.
+    Wwdt,
 }
 
 /// How many of them there are.
-pub(crate) const FUNCTIONS: usize = INTERFACES + TIMERS + 3;
+pub(crate) const FUNCTIONS: usize = INTERFACES + TIMERS + 4;
 /// Those that a reset does not stop.
 pub(crate) const ALWAYS_ON: [Function; 2] = [Function::Rtc, Function::Ostimer];
 /// The CTIMERs.
@@ -263,6 +269,7 @@ impl Function {
             Function::Utick => INTERFACES + TIMERS,
             Function::Rtc => INTERFACES + TIMERS + 1,
             Function::Ostimer => INTERFACES + TIMERS + 2,
+            Function::Wwdt => INTERFACES + TIMERS + 3,
         }
     }
 
@@ -273,6 +280,7 @@ impl Function {
             .chain(timers)
             .chain([Function::Utick])
             .chain(ALWAYS_ON)
+            .chain([Function::Wwdt])
     }
 }
 
@@ -296,6 +304,7 @@ pub(crate) struct Tree {
     trace_div: u32,
     ahb_div: u32,
     fro_hf_div: u32,
+    watchdog_div: u32,
     pll0_div: u32,
     /// FCCLKSEL0 to 7 and HSLSPICLKSEL.
     flexcomm: [u32; INTERFACES],
@@ -335,6 +344,7 @@ impl Tree {
             trace_div: DIV_HALT,
             ahb_div: 0,
             fro_hf_div: DIV_HALT,
+            watchdog_div: DIV_HALT,
             pll0_div: DIV_HALT,
             flexcomm: [NO_CLOCK; INTERFACES],
             timers: [NO_CLOCK; TIMERS],
@@ -368,6 +378,7 @@ impl Tree {
             TRACECLKDIV => self.trace_div,
             AHBCLKDIV => self.ahb_div,
             FROHFDIV => self.fro_hf_div,
+            WDTCLKDIV => self.watchdog_div,
             PLL0CLKDIV => self.pll0_div,
             FMCCR => self.fmccr,
             CLOCK_CTRL => self.clock_ctrl,
@@ -398,6 +409,7 @@ impl Tree {
             TRACECLKDIV => (&mut self.trace_div, DIV | DIV_RESET | DIV_HALT),
             AHBCLKDIV => (&mut self.ahb_div, DIV | DIV_RESET | DIV_HALT),
             FROHFDIV => (&mut self.fro_hf_div, DIV | DIV_RESET | DIV_HALT),
+            WDTCLKDIV => (&mut self.watchdog_div, WATCHDOG_DIV | DIV_RESET | DIV_HALT),
             PLL0CLKDIV => (&mut self.pll0_div, DIV | DIV_RESET | DIV_HALT),
             FMCCR => (&mut self.fmccr, FMCCR_BITS),
             CLOCK_CTRL => (&mut self.clock_ctrl, CLOCK_CTRL_BITS),
@@ -597,6 +609,7 @@ impl Tree {
                 return None;
             }
             Function::Rtc | Function::Ostimer => (Osc32k, 0),
+            Function::Wwdt => (Fro1mUngated, self.watchdog_div),
         })
     }
 

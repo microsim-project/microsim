@@ -31,6 +31,7 @@ mod spi;
 mod syscon;
 mod usart;
 mod utick;
+mod wwdt;
 
 use microsim_core::chip::DomainId;
 use microsim_core::sim::Time;

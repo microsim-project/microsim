@@ -56,8 +56,8 @@
 //! the GINTs have their interrupts. A board can wire them and the pads of the
 //! crystals, as nothing drives or reads the others.
 //!
-//! Of the timers, the CTIMERs, the MRT, UTICK, the RTC and the OS event timer
-//! have a model.
+//! Of the timers, the CTIMERs, the MRT, UTICK, the RTC, the OS event timer and
+//! the watchdog have a model.
 //!
 //! # Timing
 //!
@@ -103,6 +103,7 @@ use crate::pmc::{self, Pmc};
 use crate::rtc::{self, Rtc};
 use crate::syscon::{self, Gates, Silicon, Syscon};
 use crate::utick::{self, Utick};
+use crate::wwdt::{self, Wwdt};
 use crate::{SECURE, Shared, boot};
 
 /// An LPC55S69 in a simulation.
@@ -166,6 +167,9 @@ const CHIP: &str = include_str!("../chips/lpc55/lpc55s69.toml");
 /// SYST_CALIB, as CPU0STCKCAL and CPU0NSTCKCAL of SYSCON have it after reset
 /// (UM11126 sections 4.5.3 and 4.5.4).
 const SYST_CALIB: u32 = 0;
+
+/// How the names of the peripherals with a function clock start.
+const FUNCTION_KINDS: [&str; 6] = ["FLEXCOMM", "CTIMER", "UTICK", "RTC", "OSTIMER", "WWDT"];
 
 /// The package of revision 0A (errata sheet section 1).
 const PACKAGE_0A: &str = "HLQFP100";
@@ -513,10 +517,7 @@ impl Config {
                     bus::check(chip, "MRT0", mrt::REGISTERS)?;
                     self.group_add(builder, &group, Mrt::new(group.interrupt()?))
                 }
-                name if ["FLEXCOMM", "CTIMER", "UTICK", "RTC", "OSTIMER"]
-                    .iter()
-                    .any(|kind| name.starts_with(kind)) =>
-                {
+                name if FUNCTION_KINDS.iter().any(|kind| name.starts_with(kind)) => {
                     let (function, id) = self.function_add(builder, &group, lines)?;
                     functions.push((function, id));
                     Ok(id)
@@ -550,20 +551,23 @@ impl Config {
             let timer = Ctimer::new(number, group.interrupt()?, lines);
             return Ok((Function::Ctimer(number), self.group_add(builder, group, timer)?));
         }
-        if number("UTICK", 1).is_some() {
-            bus::check(self.device, name, utick::REGISTERS)?;
-            let timer = Utick::new(group.interrupt()?, 0);
-            return Ok((Function::Utick, self.group_add(builder, group, timer)?));
-        }
-        if name == "RTC" {
-            bus::check(self.device, name, rtc::REGISTERS)?;
-            let rtc = Rtc::new(group.interrupt()?);
-            return Ok((Function::Rtc, self.group_add(builder, group, rtc)?));
-        }
-        if name == "OSTIMER" {
-            bus::check(self.device, name, ostimer::REGISTERS)?;
-            let timer = Ostimer::new(group.interrupt()?, 0);
-            return Ok((Function::Ostimer, self.group_add(builder, group, timer)?));
+        let known = match name {
+            "UTICK0" => Some((Function::Utick, utick::REGISTERS)),
+            "RTC" => Some((Function::Rtc, rtc::REGISTERS)),
+            "OSTIMER" => Some((Function::Ostimer, ostimer::REGISTERS)),
+            "WWDT" => Some((Function::Wwdt, wwdt::REGISTERS)),
+            _ => None,
+        };
+        if let Some((function, registers)) = known {
+            bus::check(self.device, name, registers)?;
+            let irq = group.interrupt()?;
+            let id = match function {
+                Function::Utick => self.group_add(builder, group, Utick::new(irq, 0)),
+                Function::Rtc => self.group_add(builder, group, Rtc::new(irq)),
+                Function::Ostimer => self.group_add(builder, group, Ostimer::new(irq, 0)),
+                _ => self.group_add(builder, group, Wwdt::new(irq)),
+            }?;
+            return Ok((function, id));
         }
         let number = number("FLEXCOMM", INTERFACES);
         let number = number.ok_or_else(|| format!("its {name} is one too many"))?;

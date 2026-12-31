@@ -20,3 +20,4 @@ mod rtc;
 mod spi;
 mod usart;
 mod utick;
+mod wwdt;
