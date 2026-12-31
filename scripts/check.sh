@@ -47,11 +47,18 @@ toml() {
     RUST_LOG=error taplo check "${files[@]}"
 }
 
-# With the nightly rustfmt that nix develop names in RUSTFMT, or else rustup's
-# nightly: the comment wrapping in rustfmt.toml needs one.
+# With the nightly rustfmt that nix develop names in RUSTFMT, or else the same
+# one from rustup: the comment wrapping in rustfmt.toml needs a nightly, and
+# another one may format differently. flake.nix has its date, as CI does.
 format() {
   if [ -z "${RUSTFMT:-}" ] && command -v rustup > /dev/null; then
-    RUSTFMT="$(rustup which --toolchain nightly rustfmt)" || return
+    local nightly
+    nightly="nightly-$(sed -n 's/.*rust-bin\.nightly\."\([0-9-]*\)".*/\1/p' flake.nix)"
+    if ! RUSTFMT="$(rustup which --toolchain "$nightly" rustfmt 2> /dev/null)"; then
+      echo "no rustfmt of $nightly. Install it with:" >&2
+      echo "rustup toolchain install $nightly --profile minimal --component rustfmt" >&2
+      return 1
+    fi
     export RUSTFMT
   fi
   if ! "${RUSTFMT:-rustfmt}" --version | grep -q nightly; then

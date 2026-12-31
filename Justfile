@@ -24,9 +24,9 @@ check:
   scripts/check.sh
 
 # Format the Rust and TOML files, with the nightly rustfmt that RUSTFMT names, as in `nix develop`,
-# or else rustup's nightly
+# or else the same one from rustup
 fmt:
-  if [ -n "${RUSTFMT:-}" ]; then cargo fmt --all; else cargo +nightly fmt --all; fi
+  if [ -n "${RUSTFMT:-}" ]; then cargo fmt --all; else cargo +nightly-"$(sed -n 's/.*rust-bin\.nightly\."\([0-9-]*\)".*/\1/p' flake.nix)" fmt --all; fi
   taplo fmt $(git ls-files '*.toml')
 
 # Lint with clippy, with warnings denied
