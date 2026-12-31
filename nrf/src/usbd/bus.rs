@@ -3,15 +3,24 @@
 use std::pin::Pin;
 
 use microsim_core::PeripheralFault;
-use microsim_core::sim::first;
 use microsim_core::sim::net::Drive;
+use microsim_core::sim::{Time, first};
+use microsim_proto::Context;
 use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
 use microsim_proto::usb::{Event, LineState, Role, Transceiver};
 
-use super::{Address, Answer, Cx, ENDPOINTS, RESUME, SOF, SUSPEND, USBRESET, Wires, act};
+use super::{
+    Address, Answer, Cx, DRIVE_K, ENDPOINTS, IDLE_BEFORE_WAKE, RESUME, SOF, SUSPEND, USBRESET,
+    Wake, Wires, act,
+};
 use crate::Shared;
 
 type Bus = Transceiver<Cx>;
+type Part<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
+/// How long the bus is idle before the transceiver says that it is suspended
+/// (USB 2.0 section 7.1.7.6).
+const SUSPENDED_AFTER: Time = Time::from_ms(3);
 
 /// Take part in what happens on the bus, for as long as the device is attached
 /// to it.
@@ -20,8 +29,7 @@ pub(super) async fn run(cx: Cx) {
     loop {
         attached(cx, true).await;
         cx.drive(wires.pull_up, Drive::PullUp);
-        let either: [Pin<Box<dyn Future<Output = ()> + Send>>; 2] =
-            [Box::pin(attached(cx, false)), Box::pin(listen(cx, wires))];
+        let either: [Part; 2] = [Box::pin(attached(cx, false)), Box::pin(listen(cx, wires))];
         first(either).await;
         cx.drive(wires.pull_up, Drive::HighZ);
         wires.connection.release(&cx);
@@ -48,7 +56,13 @@ async fn listen(cx: Cx, wires: Wires) {
     cx.clocks(1).await;
     let mut bus = Transceiver::connect(cx, wires.connection, Role::Device);
     loop {
-        match bus.next_event().await {
+        let Some(event) = next_event(cx, &mut bus).await else {
+            wake(cx, &mut bus).await;
+            continue;
+        };
+        // Whatever it is, it ends a suspend, and a wake-up that has not begun.
+        cx.regs(|block| (block.model.suspended, block.model.wake) = (None, None));
+        match event {
             Event::Reset => {
                 act(cx, |usbd, io| {
                     usbd.is_reset = true;
@@ -61,6 +75,8 @@ async fn listen(cx: Cx, wires: Wires) {
                 }
             }
             Event::Suspend => act(cx, |usbd, io| {
+                // The bus has been idle for tUSB,SUSPEND, 3 ms.
+                usbd.suspended = Some(io.bus.time() + (IDLE_BEFORE_WAKE - SUSPENDED_AFTER));
                 usbd.event(SUSPEND, io);
                 Ok(())
             }),
@@ -89,6 +105,59 @@ async fn listen(cx: Cx, wires: Wires) {
             Event::Resume | Event::Packet(_) => {}
         }
     }
+}
+
+/// Wait for the next event on the bus, or, with `None`, for the time to wake
+/// the host.
+async fn next_event(cx: Cx, bus: &mut Bus) -> Option<Event> {
+    let mut event = None;
+    {
+        let hears = async { event = Some(bus.next_event().await) };
+        let either: [Part; 2] = [Box::pin(hears), Box::pin(wake_due(cx))];
+        first(either).await;
+    }
+    event
+}
+
+/// Wait for firmware to wake the host, and with Resume for the bus to have been
+/// idle for long enough.
+async fn wake_due(cx: Cx) {
+    loop {
+        let written = cx.written();
+        let (wake, suspended) = cx.regs(|block| (block.model.wake, block.model.suspended));
+        match (wake, suspended) {
+            (Some(Wake::Resume), Some(from)) if Context::now(&cx) < from => {
+                let either: [Part; 2] =
+                    [Box::pin(written), Box::pin(cx.delay(from - Context::now(&cx)))];
+                first(either).await;
+            }
+            (Some(_), _) => return,
+            _ => written.await,
+        }
+    }
+}
+
+/// Drive K to wake the host.
+async fn wake(cx: Cx, bus: &mut Bus) {
+    let is_timed = cx.regs(|block| block.model.wake) == Some(Wake::Resume);
+    let stopped = async {
+        loop {
+            let written = cx.written();
+            if cx.regs(|block| block.model.wake.is_none()) {
+                return;
+            }
+            written.await;
+        }
+    };
+    let mut ends: Vec<Part> = vec![Box::pin(stopped)];
+    if is_timed {
+        ends.push(Box::pin(cx.delay(DRIVE_K)));
+    }
+    bus.resume_send_until(async {
+        first(ends).await;
+    })
+    .await;
+    cx.regs(|block| (block.model.suspended, block.model.wake) = (None, None));
 }
 
 /// Whether the HFXO runs, which the USBD needs to answer.

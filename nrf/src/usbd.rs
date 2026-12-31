@@ -42,6 +42,22 @@
 //! the document does not have it, and so is a buffer that is not aligned to 32
 //! bits (section 6.35.10).
 //!
+//! # Suspend and resume
+//!
+//! SUSPEND of EVENTCAUSE tells of a bus that is idle for 3 ms, and RESUME of
+//! the host's signalling that ends it. LOWPOWER only does something while the
+//! bus is suspended: the tasks and the registers of section 6.35.12 are a fault
+//! then. The current is not modelled.
+//!
+//! To wake the host, firmware leaves the low power mode, waits for
+//! USBWUALLOWED, and has DPDMDRIVE drive K: until DPDMNODRIVE, or by "Resume"
+//! of DPDMVALUE from 5 ms after the bus went idle, for 5 ms. The document has
+//! 50 µs too, "depending on bus state", without saying for which. On a bus that
+//! is not suspended DPDMDRIVE is a fault. The host's signalling after it gives
+//! no RESUME, as the device has ended the suspend.
+// TODO: check on hardware when Resume lasts 50 µs, and that a remote wake-up
+// gives no RESUME.
+//!
 //! # Clocks and timing
 //!
 //! The USBD counts the 48 MHz of its PLL, which here always runs. The HFXO has
@@ -49,7 +65,8 @@
 //! to USB traffic unless HFXO is enabled and stable" (section 6.35.7.1). A
 //! token to the device without it is a fault.
 //!
-//! READY comes [`READY_AFTER`] the write to ENABLE. EasyDMA takes no time, as
+//! READY comes [`READY_AFTER`] the write to ENABLE, and USBWUALLOWED as long
+//! after the one of ForceNormal to LOWPOWER. EasyDMA takes no time, as
 //! with the other peripherals. Disabling the USBD takes none either, and
 //! returns the registers that only an enabled USBD has to their reset values.
 //!
@@ -74,8 +91,7 @@
 //!
 //! # What has no model, and faults
 //!
-//! The isochronous endpoints, the frame counter, the low power mode, and
-//! driving D+ and D- by DPDMDRIVE.
+//! The isochronous endpoints, the frame counter, and driving J by DPDMDRIVE.
 
 mod bus;
 
@@ -102,6 +118,15 @@ pub(crate) const HZ: u64 = 48_000_000;
 /// few µs" (4413_679 v1.4 section 3.22).
 const READY_AFTER: Time = Time::from_us(3);
 
+/// TWTRSM, how long the bus is idle before a device may wake the host (USB 2.0
+/// section 7.1.7.7). "Using the recommended resume value in DPDMVALUE [...]
+/// takes care of this" (section 6.35.7.3).
+const IDLE_BEFORE_WAKE: Time = Time::from_ms(5);
+
+/// How long Resume of DPDMVALUE drives K on a suspended bus (section
+/// 6.35.13.92).
+const DRIVE_K: Time = Time::from_ms(5);
+
 /// RUSB,PU,IDLE, the pull-up on D+ in ohms, typical (section 6.35.14.1). The
 /// one for an active bus, of 2300 ohms, has no model.
 const PULL_UP: Electrical = Electrical { pull_up: 1200.0, ..Electrical::PLACEHOLDER };
@@ -116,6 +141,8 @@ const STARTISOOUT: u32 = 0x048;
 const EP0RCVOUT: u32 = 0x04C;
 const EP0STATUS: u32 = 0x050;
 const EP0STALL: u32 = 0x054;
+const DPDMDRIVE: u32 = 0x058;
+const DPDMNODRIVE: u32 = 0x05C;
 
 const USBRESET: u32 = 0x100;
 const STARTED: u32 = 0x104;
@@ -141,11 +168,13 @@ const SIZE_EPOUT0: u32 = 0x4A0;
 const SIZE_EPOUT7: u32 = 0x4BC;
 const ENABLE: u32 = 0x500;
 const USBPULLUP: u32 = 0x504;
+const DPDMVALUE: u32 = 0x508;
 const DTOGGLE: u32 = 0x50C;
 const EPINEN: u32 = 0x510;
 const EPOUTEN: u32 = 0x514;
 const EPSTALL: u32 = 0x518;
 const ISOSPLIT: u32 = 0x51C;
+const LOWPOWER: u32 = 0x52C;
 const ISOINCONFIG: u32 = 0x530;
 const EPIN0: u32 = 0x600;
 const EPOUT0: u32 = 0x700;
@@ -169,7 +198,13 @@ fn is_limited(offset: u32) -> bool {
 /// The bits of EVENTCAUSE.
 const SUSPEND: u32 = 1 << 8;
 const RESUME: u32 = 1 << 9;
+const USBWUALLOWED: u32 = 1 << 10;
 const READY: u32 = 1 << 11;
+
+/// The states of DPDMVALUE.
+const DPDM_RESUME: u32 = 1;
+const DPDM_J: u32 = 2;
+const DPDM_K: u32 = 4;
 
 /// IO of DTOGGLE and EPSTALL, for an IN endpoint, and STALL of EPSTALL.
 const IO: u32 = 1 << 7;
@@ -206,6 +241,24 @@ enum State {
     /// It is ready at this cycle.
     Enabling(u64),
     Ready,
+}
+
+/// The low power mode, by LOWPOWER.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Power {
+    Normal,
+    Low,
+    /// It is back to normal at this cycle.
+    Waking(u64),
+}
+
+/// The K that DPDMDRIVE has the device drive.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wake {
+    /// When and for how long the hardware has it.
+    Resume,
+    /// Until DPDMNODRIVE.
+    K,
 }
 
 /// What endpoint 0 does since the last SETUP.
@@ -301,6 +354,12 @@ pub(crate) struct Usbd {
     /// Erratum 187: the USBD does not get ready without the workaround.
     needs_workaround: bool,
     state: State,
+    lowpower: Power,
+    /// While the bus is suspended, when it has been idle for
+    /// [`IDLE_BEFORE_WAKE`].
+    suspended: Option<Time>,
+    wake: Option<Wake>,
+    dpdmvalue: u32,
     is_pulled_up: bool,
     /// The host has reset the device since it was attached.
     is_reset: bool,
@@ -328,6 +387,10 @@ impl Usbd {
             wires,
             needs_workaround: false,
             state: State::Disabled,
+            lowpower: Power::Normal,
+            suspended: None,
+            wake: None,
+            dpdmvalue: 0,
             is_pulled_up: false,
             is_reset: false,
             cause: 0,
@@ -387,6 +450,7 @@ impl Usbd {
     /// The device left the bus.
     fn detach(&mut self) {
         self.is_reset = false;
+        (self.suspended, self.wake) = (None, None);
         self.bus_reset();
     }
 
@@ -611,8 +675,57 @@ impl Usbd {
         address.number as u32 | if address.is_in { IO } else { 0 } | value << VALUE
     }
 
+    /// Write LOWPOWER.
+    fn lowpower_set(&mut self, is_low: bool, io: &mut Io) -> Result<(), Refused> {
+        if self.state != State::Ready {
+            return Err(Refused::Undefined("a write to LOWPOWER before the USBD is ready"));
+        }
+        self.lowpower = match self.lowpower {
+            Power::Low if is_low => Power::Low,
+            Power::Low => {
+                let awake = io.bus.clock.edge_at_or_after(io.bus.time() + READY_AFTER);
+                Power::Waking(awake)
+            }
+            _ if is_low => Power::Low,
+            _ => {
+                return Err(Refused::Undefined(
+                    "ForceNormal written to LOWPOWER while the USBD is not in low power mode",
+                ));
+            }
+        };
+        Ok(())
+    }
+
+    /// Do DPDMDRIVE.
+    fn wake_start(&mut self, io: &Io) -> Result<(), Refused> {
+        if self.suspended.is_none() {
+            return Err(Refused::Undefined(
+                "driving D+ and D- by DPDMDRIVE while the bus is not suspended",
+            ));
+        }
+        // "To do so, the HFXO needs to be enabled first."
+        if !io.bus.shared::<Shared>().hfxo {
+            return Err(Refused::Undefined(
+                "a remote wake-up by the USBD while the HFXO does not run",
+            ));
+        }
+        self.wake = Some(match self.dpdmvalue {
+            DPDM_RESUME => Wake::Resume,
+            DPDM_K => Wake::K,
+            DPDM_J => return Err(Refused::Unmodelled("driving J on the bus by DPDMDRIVE")),
+            _ => return Err(Refused::Undefined("DPDMDRIVE without a state in DPDMVALUE")),
+        });
+        Ok(())
+    }
+
     /// "Some of the registers in USBD cannot be accessed" (section 6.35.12).
     fn check(&self) -> Result<(), Refused> {
+        if self.suspended.is_some() && self.lowpower != Power::Normal {
+            return Err(Refused::Undefined(
+                "a task or a register of the USBD that it does not have in low power mode while \
+                 the bus is suspended",
+            ));
+        }
         if self.state == State::Ready {
             return Ok(());
         }
@@ -660,6 +773,8 @@ impl Model for Usbd {
             EP0RCVOUT => self.out[0].is_open = true,
             EP0STATUS => self.stage = Stage::Status,
             EP0STALL => self.stage = Stage::Stalled,
+            DPDMDRIVE => return self.wake_start(io),
+            DPDMNODRIVE => self.wake = None,
             _ => return Err(Refused::NoModel),
         }
         Ok(())
@@ -670,15 +785,20 @@ impl Model for Usbd {
     }
 
     fn next(&self, _: &Io) -> Option<u64> {
-        match self.state {
-            State::Enabling(ready) => Some(ready),
+        match (self.state, self.lowpower) {
+            (State::Enabling(cycle), _) | (_, Power::Waking(cycle)) => Some(cycle),
             _ => None,
         }
     }
 
     fn step(&mut self, io: &mut Io) -> Result<(), Refused> {
-        self.state = State::Ready;
-        self.event(READY, io);
+        if self.state == State::Ready {
+            self.lowpower = Power::Normal;
+            self.event(USBWUALLOWED, io);
+        } else {
+            self.state = State::Ready;
+            self.event(READY, io);
+        }
         Ok(())
     }
 
@@ -703,6 +823,8 @@ impl Model for Usbd {
             }
             ISOSPLIT => self.isosplit,
             ISOINCONFIG => self.isoinconfig,
+            DPDMVALUE => self.dpdmvalue,
+            LOWPOWER => u32::from(self.lowpower == Power::Low),
             ENABLE => u32::from(self.state != State::Disabled),
             USBPULLUP => self.is_pulled_up.into(),
             EPIN0..CHANNELS_END => {
@@ -722,13 +844,18 @@ impl Model for Usbd {
             EVENTCAUSE => self.cause &= !value,
             EPSTATUS => self.epstatus &= !value,
             EPDATASTATUS => self.epdatastatus &= !value,
-            ENABLE | USBPULLUP | ISOINCONFIG if value > 1 => {
+            ENABLE | USBPULLUP | LOWPOWER | ISOINCONFIG if value > 1 => {
                 return Err(Refused::Undefined(
-                    "a reserved value of ENABLE, USBPULLUP or ISOINCONFIG",
+                    "a reserved value of ENABLE, USBPULLUP, LOWPOWER or ISOINCONFIG",
                 ));
             }
             ENABLE => return self.enable(value == 1, io),
             USBPULLUP => self.is_pulled_up = value == 1,
+            LOWPOWER => return self.lowpower_set(value == 1, io),
+            DPDMVALUE if matches!(value, 0 | DPDM_RESUME | DPDM_J | DPDM_K) => {
+                self.dpdmvalue = value;
+            }
+            DPDMVALUE => return Err(Refused::Undefined("a reserved value of DPDMVALUE")),
             // "Write to any value to accept further OUT traffic on this
             // endpoint, and overwrite the intermediate buffer".
             SIZE_EPOUT0..=SIZE_EPOUT7 => {

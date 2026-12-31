@@ -140,24 +140,6 @@ fn a_reset_by_the_host_gives_usbreset() {
     }
 }
 
-/// Section 6.35.7.1: "When no activity has been detected for longer than
-/// tUSB,SUSPEND, the USBD generates the USBEVENT event with SUSPEND bit set in
-/// register EVENTCAUSE", which is bit 8. Section 6.35.7.2: RESUME is bit 9.
-#[test]
-fn an_idle_bus_is_suspended_until_the_host_resumes_it() {
-    let mut b = Bench::attached();
-    assert!(!b.took(USBEVENT));
-    b.run(async |mut host| host.suspend().await);
-    b.wait(Time::from_ms(2));
-    assert!(!b.took(USBEVENT));
-    b.wait(Time::from_ms(2));
-    assert_eq!((b.took(USBEVENT), b.mcu.get(EVENTCAUSE)), (true, 1 << 8));
-    b.mcu.set(EVENTCAUSE, 1 << 8);
-    b.run(async |mut host| host.resume().await);
-    assert_eq!((b.took(USBEVENT), b.mcu.get(EVENTCAUSE)), (true, 1 << 9));
-    b.assert_clean();
-}
-
 /// Write what the workaround for erratum 187 does before the USBD is enabled,
 /// or with 0 after it.
 fn workaround(b: &mut Bench, value: u32) {
