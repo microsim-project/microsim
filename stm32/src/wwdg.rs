@@ -25,8 +25,11 @@
 //!
 //! If the APB prescaler changed between the two, the model does not know where
 //! they stand. Then it starts the prescaler at the first access, and a read of
-//! WWDG_CR before a write is a fault. No chip with this model can reset the
-//! WWDG alone, which would start them again with the clock on.
+//! WWDG_CR before a write is a fault.
+//!
+//! Where RCC can reset the WWDG alone, as on the STM32F3 and F4, that stops the
+//! watchdog, starts the prescaler and the counter again, and lets go of the
+//! clocks.
 //!
 //! Setting WDGA starts the watchdog, which only a reset stops (section
 //! 23.3.2). Then the chip is reset when the counter steps from 0x40 to 0x3F,
@@ -45,7 +48,8 @@
 // software" and "Cleared by hardware system reset", but mark the bit as "rw",
 // which writing 0 would clear. The model refuses it.
 // TODO: measure on hardware: whether the prescaler and the counter start as the
-// WWDG's clock is enabled; where the prescaler stands after a change of WDGTB;
+// WWDG's clock is enabled, and again as RCC puts the WWDG in reset rather than
+// as it lets it out; where the prescaler stands after a change of WDGTB;
 // whether the write that sets WDGA resets the chip if the counter is above the
 // window; whether EWIF is set when the counter reaches 0x40 with the watchdog
 // stopped, or when a write loads 0x40; and whether the counter wraps from 0x00
@@ -410,6 +414,19 @@ impl Registers for Regs {
     /// The WWDG interrupt: EWIF with EWI (section 23.4).
     fn interrupts(&self, _cycle: u64) -> u64 {
         if self.ewif && self.cfr & EWI != 0 { 1 << self.irq } else { 0 }
+    }
+
+    /// The watchdog stops, and the prescaler and the counter start again.
+    fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let cycle = cx.cycle;
+        let shared = cx.shared_mut::<Shared>();
+        if self.prescaler.is_some() {
+            shared.clocks.pclk_hold(false);
+            shared.gates.hold(self.gate, false);
+        }
+        shared.gates.restarted(self.gate, cycle);
+        self.clone_from(initial);
+        Ok(())
     }
 }
 

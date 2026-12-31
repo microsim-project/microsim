@@ -90,9 +90,9 @@ the RAM. No peripheral has a model yet.
 ### WCH CH32V, in `microsim-ch32`
 
 The [CH32V003][ch32v003], with its QingKe V2A core, a RISC-V core of WCH's own.
-RCC, the GPIO ports, AFIO, EXTI, the DMA, TIM1, TIM2, USART1, the flash's wait
-states, SysTick and the PFIC, the interrupt controller, have models. The core's
-cycle counts are provisional.
+RCC, the GPIO ports, AFIO, EXTI, the DMA, TIM1, TIM2, USART1, the IWDG, the
+WWDG, the flash's wait states, SysTick and the PFIC, the interrupt controller,
+have models. The core's cycle counts are provisional.
 
 ### Western Design Center, in `microsim-wdc`
 

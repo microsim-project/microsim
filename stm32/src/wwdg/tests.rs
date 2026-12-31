@@ -582,3 +582,31 @@ fn a_hardware_window_watchdog_is_refused() {
     let why = "option WWDG_SW is 0b0, not 0b1 as shipped, and what it does is not modelled";
     assert_eq!(error, Some(BuildError::Config { chip: device().name.clone(), why: why.into() }));
 }
+
+/// RM0383 rev 4 section 6.3.7: WWDGRST in RCC_APB1RSTR "Resets the window
+/// watchdog". The STM32F411 runs at the HSI's 16 MHz, so that a step of the
+/// counter is 4096 cycles too.
+#[test]
+fn a_reset_of_the_wwdg_alone_stops_the_watchdog() {
+    use crate::stm32f411::{Config, Standalone, device};
+    const RCC_APB1RSTR: u32 = 0x4002_3820;
+    const RCC_APB1ENR: u32 = 0x4002_3840;
+    let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
+    mcu.load(&elf_parse(SLEEP, EM_ARM).unwrap()).unwrap();
+    mcu.advance_to(Time::from_us(10)).unwrap();
+    let set = |mcu: &mut Standalone, address, value| mcu.write(address, Size::Word, value).unwrap();
+    let pass = |mcu: &mut Standalone, steps| {
+        let until = mcu.now() + Time::from_us(256) * steps + Time::from_us(5);
+        mcu.advance_to(until).unwrap();
+    };
+    set(&mut mcu, RCC_APB1ENR, WWDGEN);
+    set(&mut mcu, WWDG + reg::CFR, EWI | 0x50);
+    set(&mut mcu, WWDG + reg::CR, WDGA | 0x41);
+    pass(&mut mcu, 1);
+    set(&mut mcu, RCC_APB1RSTR, WWDGEN);
+    set(&mut mcu, RCC_APB1RSTR, 0);
+    pass(&mut mcu, 100);
+    let registers = [reg::CR, reg::CFR, reg::SR];
+    let values = registers.map(|offset| mcu.read(WWDG + offset, Size::Word).unwrap());
+    assert_eq!(values, [0x7F - 100, 0x7F, 0]);
+}

@@ -165,6 +165,17 @@ pub fn f3_add(description: &PeripheralDescription, _chip: &Description, cx: &mut
     add_with(description, cx, true, Updates::Lsi(6));
 }
 
+/// Add an IWDG without a window that firmware may set up before it starts it.
+///
+/// The updates of IWDG_PR and IWDG_RLR, which take `updates`, then wait for the
+/// start. A reload before the start is what the counter starts from.
+pub fn early_add(description: &PeripheralDescription, cx: &mut Context, updates: Updates) {
+    let mut regs = Regs::new(description, false, updates);
+    regs.waits_for_start = true;
+    regs.reloads_early = true;
+    regs_add(description, cx, regs);
+}
+
 /// Add an IWDG that has IWDG_WINR, or one that does not, and so no window,
 /// with updates that take `updates`.
 pub fn add_with(
@@ -240,6 +251,11 @@ pub struct Regs {
     /// Whether IWDG_PR and IWDG_RLR take writes before the watchdog is started,
     /// whose updates then wait for that.
     waits_for_start: bool,
+    /// Whether a reload before the watchdog is started sets `first`. It does
+    /// nothing otherwise.
+    reloads_early: bool,
+    /// What the counter starts from when software starts the watchdog.
+    first: u32,
     started: bool,
     /// 0x5555 was the last key: IWDG_PR, IWDG_RLR and IWDG_WINR take writes.
     unlocked: bool,
@@ -273,6 +289,8 @@ impl Regs {
             timing,
             needs_fast_apb: false,
             waits_for_start: false,
+            reloads_early: false,
+            first: FULL,
             started: false,
             unlocked: false,
             pr: 0,
@@ -479,10 +497,14 @@ impl Regs {
                 let lsi = &mut cx.shared_mut::<Shared>().lsi;
                 lsi.request(Requester::Iwdg, true, now);
                 self.lsi_since = lsi.started();
-                self.from = Some((Regs::next_edge(cx), FULL));
+                self.from = Some((Regs::next_edge(cx), self.first));
                 for i in 0..self.updates.len() {
                     self.updates[i].2 = Some(self.update_end(self.updates[i].0, cx));
                 }
+            }
+            RELOAD if !self.started && self.reloads_early => {
+                let new = self.updates.iter().find(|(value, ..)| *value == Value::Reload);
+                self.first = new.map_or(self.rlr, |&(_, new, _)| new);
             }
             RELOAD if self.started => {
                 self.settled(Value::Window)?;

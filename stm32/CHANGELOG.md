@@ -20,6 +20,8 @@ What changes for users of `microsim-stm32`.
   was a fault. ST's `HAL_RTC_Init` does so.
 - A write that clears UE in USART_CR1 may change M, PCE, PS and FIFOEN with it,
   which was a fault. ST's `HAL_UART_DeInit` does so. The STM32F411 is as before.
+- STM32F3 and STM32F411: WWDGRST in RCC_APB1RSTR resets the WWDG and stops the
+  watchdog, which was a fault.
 - Adds the STM32U535, in `stm32u535`: the STM32U545 without the AES, the SAES,
   the PKA and OTFDEC1, with 128, 256 or 512 KiB of flash. What the entries below
   say of the STM32U545 holds for it, but for those of these peripherals and of

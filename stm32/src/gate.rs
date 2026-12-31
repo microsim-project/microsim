@@ -257,6 +257,14 @@ impl Gates {
         self.0[gate.0?].opened
     }
 
+    /// The peripheral behind `gate` was reset alone at `cycle`, from which on
+    /// it counts its clock, as if RCC had opened the gate then.
+    pub fn restarted(&mut self, gate: Gate, cycle: u64) {
+        if let Some(index) = gate.0 {
+            self.0[index].opened = self.0[index].on.then_some(cycle);
+        }
+    }
+
     /// How often RCC has opened `gate`, so that the peripheral behind it can
     /// tell that it had no clock for a while.
     pub fn openings(&self, gate: Gate) -> u64 {

@@ -47,8 +47,6 @@ fn the_electronic_signature_can_be_read_at_every_width() {
 fn a_peripheral_without_a_model_is_refused_by_name() {
     let mut mcu = chip();
     for (address, name) in [
-        (0x4000_2C00, "WWDG"),
-        (0x4000_3000, "IWDG"),
         (0x4000_5400, "I2C1"),
         (0x4000_7000, "PWR"),
         (0x4001_2400, "ADC1"),
@@ -78,14 +76,12 @@ fn the_flashs_other_registers_and_areas_are_refused_by_name() {
     }
 }
 
-/// RM table 16-4: with IWDGSW clear the hardware starts the IWDG, which has no
-/// model.
+/// RM table 16-4: with STANDYRST clear the chip resets as it goes into Standby
+/// mode, which has no model.
 #[test]
 fn options_without_a_model_are_refused() {
-    for (option, value) in [("IWDGSW", 0), ("STANDYRST", 0)] {
-        let built = Standalone::new(Config::new(device()).option(option, value));
-        assert!(built.is_err(), "{option}");
-    }
+    let built = Standalone::new(Config::new(device()).option("STANDYRST", 0));
+    assert!(built.is_err());
 }
 
 /// RM section 3.2.2: a low level at NRST resets the chip. RM table 16-4: PD7 is
