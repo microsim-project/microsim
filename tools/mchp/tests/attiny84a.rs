@@ -7,6 +7,7 @@
 
 use microsim_asm::avr_asm;
 use microsim_avr::attiny84a::device;
+use microsim_avr::cpu::Classic;
 use microsim_mchp::{Model, Space};
 
 use crate::attiny::{Chip, HALT};
@@ -16,7 +17,7 @@ fn compare(elf: &[u8], r: &[(u8, u8)]) -> Result<(), String> {
     let volts = &[("PA0", 2.0), ("PA1", 1.0)];
     // Figure 5-2.
     let ram = 0x0060..=0x025F;
-    crate::attiny::compare(&Chip { device: device(), model: Model::attiny84a, ram, volts }, elf, r)
+    crate::attiny::compare::<Classic>(&Chip::new(device(), Model::attiny84a, ram, volts), elf, r)
 }
 
 /// Convert three times with ADMUX from r17 and ADPS 3, each r18 loops of 3

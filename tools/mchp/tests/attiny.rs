@@ -3,8 +3,10 @@
 //! count must agree. At the end, so must SRAM.
 
 use microsim_avr::Device;
-use microsim_avr::chip::{Config, Standalone};
+use microsim_avr::chip::Config;
+use microsim_avr::cpu::{AvrCpu, Classic, InstructionSet};
 use microsim_core::FindingKind;
+use microsim_core::chip::Standalone;
 use microsim_core::param::Param;
 use microsim_loader::{EM_AVR, elf_parse};
 use microsim_mchp::{Error, Model, Space};
@@ -20,6 +22,22 @@ pub struct Chip {
     pub ram: std::ops::RangeInclusive<u16>,
     /// The volts at pins of ours, as Microchip's core has no pins.
     pub volts: &'static [(&'static str, f64)],
+    /// The first of its CPU registers.
+    pub first_register: usize,
+    /// The fuses to unprogram.
+    pub unprogram: &'static [&'static str],
+}
+
+impl Chip {
+    /// A chip with the classic core, whose clock is not divided.
+    pub fn new(
+        device: &'static Device,
+        model: fn() -> Result<Model, Error>,
+        ram: std::ops::RangeInclusive<u16>,
+        volts: &'static [(&'static str, f64)],
+    ) -> Chip {
+        Chip { device, model, ram, volts, first_register: 0, unprogram: &["CKDIV8"] }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -28,30 +46,43 @@ struct State {
     cycle: u64,
     sp: u16,
     sreg: u8,
-    r: [u8; 32],
+    /// The registers from the chip's first.
+    r: Vec<u8>,
 }
 
-fn ours(mcu: &Standalone) -> State {
-    State { pc: mcu.cpu.pc, cycle: mcu.cycles(), sp: mcu.cpu.sp, sreg: mcu.cpu.sreg, r: mcu.cpu.r }
+fn ours<S: InstructionSet>(chip: &Chip, mcu: &Standalone<AvrCpu<S>>) -> State {
+    State {
+        pc: mcu.cpu.pc,
+        cycle: mcu.cycles(),
+        sp: mcu.cpu.sp,
+        sreg: mcu.cpu.sreg,
+        r: mcu.cpu.r[chip.first_register..].to_vec(),
+    }
 }
 
-fn theirs(model: &Model, offset: u64) -> State {
+fn theirs(chip: &Chip, model: &Model, offset: u64) -> State {
     State {
         pc: model.pc(),
         cycle: model.cycles().wrapping_sub(offset),
         sp: model.sp(),
         sreg: model.sreg(),
-        r: model.registers(),
+        r: model.registers()[chip.first_register..].to_vec(),
     }
 }
 
 /// Both sides with the program `elf`, before its first instruction. `r` sets
 /// registers.
-fn both(chip: &Chip, elf: &[u8], r: &[(u8, u8)]) -> (Standalone, Model) {
+fn both<S: InstructionSet>(
+    chip: &Chip,
+    elf: &[u8],
+    r: &[(u8, u8)],
+) -> (Standalone<AvrCpu<S>>, Model) {
     let segments = elf_parse(elf, EM_AVR).unwrap();
-    let config =
-        Config::new(chip.device).unprogram("CKDIV8").skip_start_up().params(Param::Typical);
-    let mut mcu = Standalone::new(config).unwrap();
+    let mut config = Config::new(chip.device).skip_start_up().params(Param::Typical);
+    for fuse in chip.unprogram {
+        config = config.unprogram(fuse);
+    }
+    let mut mcu = Standalone::<AvrCpu<S>>::new(config).unwrap();
     for &(pin, volts) in chip.volts {
         let (net, gnd) = (mcu.pad(pin).unwrap(), mcu.rails.gnd);
         mcu.sim.source_add(net, gnd, volts);
@@ -74,7 +105,7 @@ fn both(chip: &Chip, elf: &[u8], r: &[(u8, u8)]) -> (Standalone, Model) {
 /// The cycles that each side, ours first, takes to run the program `elf` until
 /// it halts, apart from the other.
 pub fn cycles_to_halt(chip: &Chip, elf: &[u8], r: &[(u8, u8)]) -> [u64; 2] {
-    let (mut mcu, mut model) = both(chip, elf, r);
+    let (mut mcu, mut model) = both::<Classic>(chip, elf, r);
     while mcu.mem.flash_word(mcu.cpu.pc).unwrap() != HALT {
         mcu.step().unwrap();
         assert!(mcu.cycles() < 1_000_000, "it does not halt on ours");
@@ -91,13 +122,13 @@ pub fn cycles_to_halt(chip: &Chip, elf: &[u8], r: &[(u8, u8)]) -> [u64; 2] {
 /// one instruction or one interrupt entry, once the side that is behind has
 /// caught up. `r` sets registers before the start on both. Returns what the
 /// first disagreement is, if there is one.
-pub fn compare(chip: &Chip, elf: &[u8], r: &[(u8, u8)]) -> Result<(), String> {
-    let (mut mcu, mut model) = both(chip, elf, r);
+pub fn compare<S: InstructionSet>(chip: &Chip, elf: &[u8], r: &[(u8, u8)]) -> Result<(), String> {
+    let (mut mcu, mut model) = both::<S>(chip, elf, r);
     let offset = model.cycles();
     let mut steps = 0;
-    let mut before = ours(&mcu);
+    let mut before = ours(chip, &mcu);
     loop {
-        let (ours, theirs) = (ours(&mcu), theirs(&model, offset));
+        let (ours, theirs) = (ours(chip, &mcu), theirs(chip, &model, offset));
         if ours != theirs {
             return Err(format!(
                 "step {steps} disagrees\nbefore:    {before:02x?}\nmicrosim:  {ours:02x?}\nmicrochip: {theirs:02x?}"

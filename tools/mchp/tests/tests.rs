@@ -5,6 +5,7 @@
 
 mod atmega2560;
 mod attiny;
+mod attiny10;
 mod attiny4313;
 mod attiny84a;
 mod avrxt;

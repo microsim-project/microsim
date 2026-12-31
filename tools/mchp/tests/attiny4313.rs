@@ -6,6 +6,7 @@
 
 use microsim_asm::avr_asm;
 use microsim_avr::attiny4313::device;
+use microsim_avr::cpu::Classic;
 use microsim_mchp::{Model, Space};
 
 use crate::attiny::{Chip, HALT, cycles_to_halt};
@@ -14,12 +15,12 @@ use crate::attiny::{Chip, HALT, cycles_to_halt};
 /// core. Table 5-2 has its SRAM.
 fn chip() -> Chip {
     let volts = &[("PD0", 0.0), ("PD2", 0.0), ("PD3", 0.0), ("PD6", 0.0)];
-    Chip { device: device(), model: Model::attiny4313, ram: 0x0060..=0x015F, volts }
+    Chip::new(device(), Model::attiny4313, 0x0060..=0x015F, volts)
 }
 
 /// Run the program `elf` on both.
 fn compare(elf: &[u8], r: &[(u8, u8)]) -> Result<(), String> {
-    crate::attiny::compare(&chip(), elf, r)
+    crate::attiny::compare::<Classic>(&chip(), elf, r)
 }
 
 /// Section 4.5 has the stack pointer in "one 8-bit register" and chapter 24 has

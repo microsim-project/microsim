@@ -11,7 +11,7 @@ autotests = false
 
 [dev-dependencies]
 microsim-asm.workspace = true
-microsim-avr = { workspace = true, features = ["classic", "xt"] }
+microsim-avr = { workspace = true, features = ["classic", "rc", "xt"] }
 microsim-core.workspace = true
 microsim-loader.workspace = true
 

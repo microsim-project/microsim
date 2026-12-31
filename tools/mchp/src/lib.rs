@@ -527,7 +527,8 @@ impl Model {
         })
     }
 
-    /// Set the CPU register r`number`.
+    /// Set the CPU register r`number`. The ATtiny10's core has the value only
+    /// until its next step.
     pub fn register_poke(&mut self, number: u8, value: u8) {
         match &self.functions.calls {
             Calls::Chip(_) => self.poke(Space::Data, number.into(), value),
