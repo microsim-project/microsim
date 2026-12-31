@@ -198,18 +198,18 @@
 //! (PY32F032 Reference Manual (Chinese) V0.3 chapter 29). LPUART_BRR is 0x300
 //! after a reset, and there is no RXFRQ. Its transmitter takes values below
 //! 0x400. RCC gives it PCLK, SYSCLK, the LSI or the LSE. With UESM, on the LSI
-//! or the LSE, it receives in Stop mode, where only RXNE wakes the chip,
-//! through a direct line of EXTI (table 29-5). Its half-duplex mode, inverted
-//! and swapped pins, MSB first, mute mode, character match, break
-//! characters, driver enable, OVRDIS and DDRE are in [`puya`], and are not
-//! modelled for the others.
+//! or the LSE, it receives in Stop mode,
+//! where RXNE wakes the chip, or WUF, through a direct line of EXTI (table
+//! 29-5). Its half-duplex mode, inverted and swapped pins, MSB first, mute
+//! mode, character match, break characters, driver enable, OVRDIS and DDRE are
+//! in [`puya`], and are not modelled for the others.
 //!
 //! Not modelled, and a fault when selected: oversampling by 8, one-bit
 //! sampling, the receiver timeout, character match, mute mode, break
 //! characters, auto baud rate, LIN, IrDA, smartcard, synchronous, half-duplex
 //! and RS-485 modes, disabling DMA on a reception error (DDRE), inverted or
 //! swapped pins, MSB first, wake-up from Stop but on the U5 and on
-//! Puya's by RXNE, the triggers of
+//! Puya's, the triggers of
 //! USART_AUTOCR, the kernel clocks that RCC refuses, and disabling the
 //! transmitter or the USART while it is sending.
 //!
@@ -459,6 +459,7 @@ enum Flag {
     Rxft,
     Txft,
     Cmf,
+    Wuf,
 }
 
 /// The registers of a USART. ISR resets to TXE and TC, as with the FIFO off.
@@ -794,6 +795,7 @@ async fn receive(cx: &Cx<Regs>) {
             regs.busy = true;
             regs.modes.line_begins();
         });
+        puya::start_wakes(cx, first + timing.bit / 256 * timing.kernel).await;
 
         let votes = samples.votes();
         let stop_bit = samples.stop_bit();
@@ -1095,7 +1097,7 @@ pub struct Regs {
     /// The receiver looks for a falling edge from this cycle on.
     search_from: u64,
     /// The cycle at which each flag was last set.
-    raised_at: [u64; 13],
+    raised_at: [u64; 14],
 }
 
 impl Regs {
@@ -1154,7 +1156,7 @@ impl Regs {
             rx_epoch: 0,
             tx_epoch: 0,
             search_from: 0,
-            raised_at: [0; 13],
+            raised_at: [0; 14],
         }
     }
 
@@ -1302,6 +1304,9 @@ impl Regs {
         if self.in_stop_mode && self.fills_in_stop() {
             self.full_in_stop = true;
             self.raise(Flag::Rxff, cycle);
+        }
+        if !self.rx.is_empty() {
+            self.wake_event(puya::WUS_RXNE, cycle);
         }
         !self.rx.is_empty()
     }
@@ -1483,6 +1488,10 @@ impl Regs {
             // Section 29.4.1, MME: "0: the receiver is in active mode".
             self.modes.rwu = false;
         }
+        if value & UESM == 0 {
+            // Section 29.4.6, WUF: "cleared too as UESM is cleared".
+            self.modes.wuf = false;
+        }
         if (old ^ value) & UE != 0 {
             let shared = cx.shared_mut::<Shared>();
             shared.clocks.pclk_hold(value & UE != 0);
@@ -1656,6 +1665,7 @@ impl Regs {
         let cr1 = |bits: u32| self.cr1 & bits != 0;
         if self.is_asleep {
             let wakes = on(self.levels & RXNE != 0, cr1(RXNEIE), Flag::Rxne);
+            let wakes = wakes || on(self.modes.wuf, self.cr3 & puya::WUFIE != 0, Flag::Wuf);
             return if wakes { 1 << self.irq } else { 0 };
         }
         let eie = self.cr3 & EIE != 0;
@@ -1673,7 +1683,8 @@ impl Regs {
             || on(self.pe, cr1(PEIE), Flag::Pe)
             || on(self.idle, cr1(IDLEIE), Flag::Idle)
             || on(self.ctsif, cr3(CTSIE), Flag::Cts)
-            || on(self.modes.cmf, cr1(puya::CMIE), Flag::Cmf);
+            || on(self.modes.cmf, cr1(puya::CMIE), Flag::Cmf)
+            || on(self.modes.wuf, cr3(puya::WUFIE), Flag::Wuf);
         if requested { 1 << self.irq } else { 0 }
     }
 }
@@ -1734,6 +1745,11 @@ impl Regs {
             reg::CR3 => {
                 let value = if self.is_u5 { value & !U5_WUS } else { value };
                 let puya = if self.puya.is_some() { puya::CR3_PUYA } else { 0 };
+                if value & puya & puya::WUS == puya::WUS_RESERVED {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "a reserved wake-up source of an LPUART (WUS)",
+                    });
+                }
                 if value & !(CR3_MODELLED | puya) != 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "this USART_CR3 setting (only EIE, DMAR, DMAT, RTSE, CTSE, CTSIE \
@@ -1756,8 +1772,8 @@ impl Regs {
                     "changing USART_CR3's RTSE or CTSE while UE is set",
                 )?;
                 self.while_disabled(
-                    self.cr3 & puya,
-                    value & puya,
+                    self.cr3 & puya & !puya::WUFIE,
+                    value & puya & !puya::WUFIE,
                     "changing a bit of LPUART_CR3 while UE is set that needs it clear",
                 )?;
                 if value & !self.cr3 & CTSE != 0 {
@@ -1885,17 +1901,18 @@ impl Regs {
     /// (Chinese) V0.3 section 29.2.13.
     fn puya_stop_check(&self, line: DirectLine, cx: &BusCx) -> Result<(), PeripheralFault> {
         let kernel = cx.shared::<Shared>().gates.kernel(self.gate);
+        let has_interrupt = self.cr1 & RXNEIE != 0 || self.cr3 & puya::WUFIE != 0;
         let what = if !self.works_in_stop() {
             return Ok(());
         } else if !matches!(kernel, Some(Kernel::Own(_))) {
             "Stop mode with an LPUART's UESM set and PCLK or SYSCLK as its clock"
         } else if self.is_sending() || self.busy {
             "Stop mode with an LPUART's UESM set during a frame"
-        } else if self.modes.rwu {
-            "Stop mode with an LPUART's UESM set in mute mode"
+        } else if let Some(what) = self.stop_in_mute_mode() {
+            what
         } else if self.cr3 & DMAR != 0 {
             "Stop mode with an LPUART's UESM and DMAR set"
-        } else if self.receiver_on() && self.cr1 & RXNEIE != 0 && !line.wakes(cx) {
+        } else if self.receiver_on() && has_interrupt && !line.wakes(cx) {
             "Stop mode with an LPUART's interrupt on and its line of EXTI masked in EXTI_IMR and \
              EXTI_EMR, so that it does not wake the chip"
         } else {

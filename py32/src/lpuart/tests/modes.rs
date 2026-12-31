@@ -2,7 +2,7 @@
 
 use microsim_stm32::usart::puya::{
     ADDM7, CMF, CMIE, DATAINV, DDRE, DEM, DEP, HDSEL, MME, MMRQ, MSBFIRST, OVRDIS, RWU, RXINV,
-    SBKF, SBKRQ, SWAP, TXINV,
+    SBKF, SBKRQ, SWAP, TXINV, WUF, WUFIE, WUS_ADDRESS, WUS_RXNE, WUS_START,
 };
 use microsim_stm32::usart::{BUSY, FE, IDLE, ORE, TC, WAKE};
 
@@ -143,7 +143,7 @@ fn the_modes_change_only_while_ue_is_clear() {
     for value in [SWAP, RXINV, TXINV, DATAINV, MSBFIRST] {
         assert!(on(RE, 0, 0).bench.refused(reg::CR2, value).contains("UE is set"));
     }
-    for value in [HDSEL, OVRDIS, DDRE, DEM, DEP] {
+    for value in [HDSEL, OVRDIS, DDRE, DEM, DEP, WUS_START] {
         assert!(on(RE, 0, 0).bench.refused(reg::CR3, value).contains("UE is set"));
     }
     let mut w = wired(Clock::Pclk);
@@ -394,16 +394,32 @@ fn addresses_have_their_limits() {
     assert!(on(RE, 0, 0).bench.refused(reg::CR1, UE | RE | WAKE).contains("WAKE"));
 }
 
-/// RM section 29.2.13.2: idle frames are not detected in Stop mode, so nothing
-/// would end mute mode.
+/// RM section 29.2.13.2: in Stop mode only an address can end mute mode, as
+/// idle frames are not detected, and RXNE keeps the LPUART out of it. No
+/// document says where an address has its MSB with a parity bit.
 #[test]
-fn stop_mode_in_mute_mode_is_refused() {
-    let mut w = wired(Clock::Lsi);
-    w.bench.set(reg::BRR, BRR_9600).set(reg::CR1, UE | UESM | RE | MME).set(reg::RQR, MMRQ);
-    w.firmware_load();
-    w.bench.mcu.write(0x2000_0000, Size::Word, 1).unwrap();
-    let end = w.now() + Time::from_us(100);
-    assert!(w.bench.mcu.advance_to(end).unwrap_err().to_string().contains("mute mode"));
+fn stop_mode_in_mute_mode_needs_addresses() {
+    for (cr1, cr3, fault) in [
+        (MME, WUS_ADDRESS, Some("in mute mode, but by addresses")),
+        (MME | WAKE, WUS_START, Some("in mute mode, but by addresses")),
+        (MME | WAKE, WUS_ADDRESS, None),
+        (PCE, WUS_ADDRESS | WUFIE, Some("with PCE set")),
+        (PCE, WUS_RXNE | WUFIE, None),
+    ] {
+        let mut w = wired(Clock::Lsi);
+        w.bench.set(reg::BRR, BRR_9600).set(reg::CR3, cr3).set(reg::CR1, UE | UESM | RE | cr1);
+        if cr1 & MME != 0 {
+            w.bench.set(reg::RQR, MMRQ);
+        }
+        w.firmware_load();
+        w.bench.mcu.write(0x2000_0000, Size::Word, 1).unwrap();
+        let end = w.now() + Time::from_us(100);
+        let result = w.bench.mcu.advance_to(end).map_err(|err| err.to_string());
+        match fault {
+            Some(fault) => assert!(result.unwrap_err().contains(fault)),
+            None => assert_eq!(result, Ok(Stop::Deadline)),
+        }
+    }
 }
 
 /// A cycle of PCLK.
@@ -516,4 +532,95 @@ fn ddre_masks_the_dma_after_an_error() {
         let left = if ddre == 0 { 2 } else { 1 };
         assert_eq!(w.bench.mcu.read(0x4002_000C, Size::Word), Ok(left));
     }
+}
+
+/// An LPUART on the LSI in Stop mode, at 9600 baud, with UESM, WUFIE and
+/// `cr3`, `cr1` and ADD at 0x11.
+fn asleep(cr1: u32, cr3: u32) -> Wired {
+    let mut w = wired(Clock::Lsi);
+    w.bench.set(reg::BRR, BRR_9600).set(reg::CR2, 0x11 << 24 | ADDM7).set(reg::CR3, WUFIE | cr3);
+    w.bench.set(reg::CR1, UE | UESM | RE | cr1);
+    if cr1 & MME != 0 {
+        w.bench.set(reg::RQR, MMRQ);
+    }
+    w.stop();
+    w
+}
+
+/// RM section 29.2.13.3, note: with the start bit as its event, the LPUART
+/// wakes the chip "at the end of the start bit". The frame goes on.
+#[test]
+fn a_start_bit_wakes_the_chip() {
+    let mut w = asleep(0, WUS_START);
+    let start = w.now() + Time::from_ms(1);
+    w.send(0xA6, 8, start, BAUD_9600);
+    w.after(Time::from_us(1_095));
+    assert!(!w.is_awake());
+    w.after(Time::from_us(100));
+    assert!(w.is_awake());
+    assert_eq!(w.isr(WUF | RXNE), WUF);
+    w.after(Time::from_ms(1));
+    assert_eq!(w.isr(WUF | RXNE | ERRORS), WUF | RXNE);
+    assert_eq!(w.bench.read(reg::RDR), 0xA6);
+    w.bench.set(reg::ICR, WUF);
+    assert_eq!(w.isr(WUF), 0);
+}
+
+/// RM figures 29-11 and 29-12: the address in ADD wakes the chip, and another
+/// does not. So it is in mute mode (section 29.2.13.2).
+#[test]
+fn only_its_address_wakes_the_chip() {
+    for cr1 in [0, MME | WAKE] {
+        let mut w = asleep(cr1, WUS_ADDRESS);
+        for (data, wakes) in [(0x92, false), (0x11, false), (0x91, true)] {
+            let start = w.now() + Time::from_ms(1);
+            w.send(data, 8, start, BAUD_9600);
+            w.after(Time::from_us(2_200));
+            assert_eq!(w.is_awake(), wakes, "{data:#x}");
+        }
+        assert_eq!(w.isr(WUF | RXNE | RWU), WUF | RXNE);
+        if cr1 != 0 {
+            assert_eq!(w.isr(ERRORS), 0, "mute mode took the first two");
+            assert_eq!(w.bench.read(reg::RDR), 0x91);
+        }
+    }
+}
+
+/// RM sections 29.2.13.1 and 29.4.6: WUF is set by RXNE with WUS at 3, in run
+/// mode too, and requests the interrupt with WUFIE. It is cleared with UESM.
+#[test]
+fn wuf_is_set_outside_stop_mode_too() {
+    let mut w = asleep(0, WUS_RXNE);
+    let start = w.now() + Time::from_ms(1);
+    w.send(0xA6, 8, start, BAUD_9600);
+    w.after(Time::from_us(2_200));
+    assert!(w.is_awake());
+
+    let mut w = on(RE | UESM, 0, WUS_RXNE);
+    w.receives(0x01);
+    assert_eq!(w.isr(WUF), WUF);
+    assert!(!w.bench.requests(IRQ));
+    w.bench.set(reg::CR3, WUS_RXNE | WUFIE);
+    w.after(bits(1));
+    assert!(w.bench.requests(IRQ));
+    w.bench.set(reg::CR1, UE | RE);
+    assert_eq!(w.isr(WUF), 0);
+    w.receives(0x01);
+    assert_eq!(w.isr(WUF), 0, "without UESM nothing sets it");
+}
+
+/// RM table 12-6: with WUFIE as with RXNEIE, the chip wakes only through a line
+/// of EXTI that is not masked.
+#[test]
+fn a_masked_line_of_exti_is_a_fault_with_wufie_too() {
+    let mut w = wired(Clock::Lsi);
+    w.bench.set(reg::BRR, BRR_9600).set(reg::CR3, WUFIE | WUS_START);
+    w.bench.set(reg::CR1, UE | UESM | RE);
+    w.bench.mcu.write(EXTI_IMR, Size::Word, 0).unwrap();
+    w.bench.mcu.write(EXTI_EMR, Size::Word, 0).unwrap();
+    w.firmware_load();
+    w.bench.mcu.write(0x2000_0000, Size::Word, 1).unwrap();
+    let end = w.now() + Time::from_us(100);
+    let text = w.bench.mcu.advance_to(end).unwrap_err().to_string();
+    assert!(text.contains("line of EXTI masked"), "{text}");
 }

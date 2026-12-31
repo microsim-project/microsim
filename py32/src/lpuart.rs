@@ -5,8 +5,8 @@
 //! [`microsim_stm32::usart`]'s, whose documentation has what differs. RCC
 //! selects its clock: see [`crate::rcc`].
 //!
-//! Not modelled, and a fault when selected, besides what that model lacks:
-//! WUFIE and WUS, with which the start bit or an address wakes the chip,
+//! Not modelled, and a fault when selected, besides what that model lacks and
+//! what the manual leaves open (see [`microsim_stm32::usart::puya`]):
 //! TXOE_ALWAYS_ON, and Stop mode with UESM set and
 //!
 //! - PCLK or SYSCLK as its clock, as UESM asks for the LSI or the LSE (section

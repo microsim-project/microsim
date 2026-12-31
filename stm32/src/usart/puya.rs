@@ -46,12 +46,22 @@
 //! waits, without ORE. With DMAR and DDRE a word with an error sets RXNE too,
 //! and the DMA is not asked for a word until PE, FE and NE are clear.
 //!
+//! Wake-up (section 29.2.13): with UESM, WUF is set by the event that WUS
+//! selects, in Stop mode or not. That is an address as in mute mode, with its
+//! MSB set, the end of a start bit, or RXNE. With WUFIE it requests the
+//! interrupt, which wakes the chip. RXNE does so with RXNEIE, whatever WUS is.
+//! The model has UESM stay set after a wake-up, for firmware to clear.
+//!
+//! Stop mode in mute mode needs WAKE set and an address as the event, and RXNE
+//! clear (section 29.2.13.2). It is a fault otherwise.
+//!
 //! The manual contradicts itself on TXOE_ALWAYS_ON, whose reset value is 0 in
 //! one place and 1 in another, so it is a fault.
 // TODO: measure on hardware: whether BUSY is set in mute mode (the model: no,
 // as "no reception status bit is set"), what CMF does with a word of nine bits
 // or a parity bit, and with an address, whether a break clears TC, when DE
-// rises with an idle frame, and when TC is set with DEDT.
+// rises with an idle frame, when TC is set with DEDT, and
+// whether hardware clears UESM ("the bit is cleared after the wake-up").
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::{Drive, Level, NetId, Nets};
@@ -86,18 +96,25 @@ pub const OVRDIS: u32 = 1 << 12;
 pub const DDRE: u32 = 1 << 13;
 pub const DEM: u32 = 1 << 14;
 pub const DEP: u32 = 1 << 15;
+pub const WUS: u32 = 0b11 << 20;
+pub const WUS_ADDRESS: u32 = 0b00 << 20;
+pub(super) const WUS_RESERVED: u32 = 0b01 << 20;
+pub const WUS_START: u32 = 0b10 << 20;
+pub const WUS_RXNE: u32 = 0b11 << 20;
+pub const WUFIE: u32 = 1 << 22;
 /// The bits that Puya's LPUART_CR3 has beyond the others that the model
-/// supports, all of which change only while UE is clear.
-pub(super) const CR3_PUYA: u32 = HDSEL | OVRDIS | DDRE | DEM | DEP;
+/// supports. Only WUFIE changes while UE is set.
+pub(super) const CR3_PUYA: u32 = HDSEL | OVRDIS | DDRE | DEM | DEP | WUS | WUFIE;
 
 // LPUART_RQR.
 pub const SBKRQ: u32 = 1 << 1;
 pub const MMRQ: u32 = 1 << 2;
 
-// LPUART_ISR. CMCF in LPUART_ICR is in the place of CMF.
+// LPUART_ISR. CMCF and WUCF in LPUART_ICR are in the places of CMF and WUF.
 pub const CMF: u32 = 1 << 17;
 pub const SBKF: u32 = 1 << 18;
 pub const RWU: u32 = 1 << 19;
+pub const WUF: u32 = 1 << 20;
 
 /// What the modes add to the registers.
 #[derive(Clone, Copy, Debug, Default)]
@@ -107,6 +124,7 @@ pub struct Modes {
     /// The receiver is in mute mode.
     pub(super) rwu: bool,
     pub(super) cmf: bool,
+    pub(super) wuf: bool,
     /// The cycle from which on the line's high level counts for an idle frame,
     /// until one has been received.
     pub(super) quiet_from: Option<u64>,
@@ -120,12 +138,13 @@ impl Modes {
     /// Their flags in LPUART_ISR.
     pub(super) fn flags(self) -> u32 {
         let bit = |set: bool, bit: u32| if set { bit } else { 0 };
-        bit(self.cmf, CMF) | bit(self.sbkf, SBKF) | bit(self.rwu, RWU)
+        bit(self.wuf, WUF) | bit(self.cmf, CMF) | bit(self.sbkf, SBKF) | bit(self.rwu, RWU)
     }
 
     /// Clear the flags that `icr`, written to LPUART_ICR, has.
     pub(super) fn clear(&mut self, icr: u32) {
         self.cmf &= icr & CMF == 0;
+        self.wuf &= icr & WUF == 0;
     }
 
     /// The receiver is enabled at `cycle`.
@@ -175,6 +194,19 @@ pub(super) async fn driver_disable(cx: &Cx<Regs>, epoch: u64) -> Option<()> {
         regs.drive_requests(bus);
     });
     Some(())
+}
+
+/// Wait for `end`, where the start bit that came ends, and set WUF, if that is
+/// what wakes the chip.
+pub(super) async fn start_wakes(cx: &Cx<Regs>, end: u64) {
+    if cx.regs(|regs| regs.is_wake_event(WUS_START)) {
+        cx.until(end).await;
+        let now = cx.now();
+        cx.access(|regs, bus| {
+            regs.wake_event(WUS_START, now);
+            regs.drive_requests(bus);
+        });
+    }
 }
 
 fn unmodelled(what: &'static str) -> PeripheralFault {
@@ -315,9 +347,40 @@ impl Regs {
         is_address.then(|| (u32::from(word) ^ self.cr2 >> 24) & mask == 0)
     }
 
+    /// Whether `event`, a value of WUS, sets WUF.
+    fn is_wake_event(&self, event: u32) -> bool {
+        self.puya.is_some() && self.works_in_stop() && self.cr3 & WUS == event
+    }
+
+    /// `event`, a value of WUS, happens at `cycle`.
+    pub(super) fn wake_event(&mut self, event: u32, cycle: u64) {
+        if self.is_wake_event(event) && self.receiver_on() {
+            self.modes.wuf = true;
+            self.raise(Flag::Wuf, cycle);
+        }
+    }
+
+    /// Why the LPUART cannot go into Stop mode with UESM, if mute mode or the
+    /// address that wakes the chip keeps it from it.
+    pub(super) fn stop_in_mute_mode(&self) -> Option<&'static str> {
+        let by_address = self.cr3 & WUS == WUS_ADDRESS;
+        if self.modes.rwu && !(self.cr1 & WAKE != 0 && by_address) {
+            Some("Stop mode with an LPUART's UESM set in mute mode, but by addresses (WAKE, WUS)")
+        } else if self.modes.rwu && self.levels_now() & RXNE != 0 {
+            Some("Stop mode with an LPUART's UESM set in mute mode and RXNE set")
+        } else if self.cr3 & WUFIE != 0 && by_address && self.cr1 & PCE != 0 {
+            Some("Stop mode until an LPUART's address (WUS) with PCE set")
+        } else {
+            None
+        }
+    }
+
     /// See to mute mode and character match for `word`, received at `cycle`.
     /// Returns whether the receiver takes it.
     pub(super) fn word_taken(&mut self, word: u16, cycle: u64) -> bool {
+        if self.address_matches(word) == Some(true) {
+            self.wake_event(WUS_ADDRESS, cycle);
+        }
         let matches = if self.cr1 & (MME | WAKE) == MME | WAKE {
             let address = self.address_matches(word);
             if let Some(matches) = address {
