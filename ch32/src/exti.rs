@@ -12,11 +12,15 @@
 // EXTI_INTFR clears the line's bit in EXTI_SWIEVR, as on an STM32, and that a
 // second write of 1 to a bit of EXTI_SWIEVR has no effect before that.
 //!
-//! Not modelled, and a fault: lines 8 and 9, of the PVD and of the automatic
-//! wake-up, which are PWR's, accesses other than words, and reserved bits.
+//! Lines 8 and 9 are the PVD's output and that of the automatic wake-up (table
+//! 6-2), which [`crate::pwr`] drives. Each has a vector of its own.
+//!
+//! Not modelled, and a fault: accesses other than words, and reserved bits.
 
-use microsim_stm32::exti::f3::{Traits, WithoutModel, add_with, reg};
+use microsim_stm32::exti::f3::{Traits, add_with, reg};
 use microsim_stm32::{Context, Description, ModelledRegister, PeripheralDescription};
+
+use crate::pwr::{AWU_OUT, PVD_OUT};
 
 /// The registers the model implements.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -47,14 +51,10 @@ const TRAITS: Traits = Traits {
         "a reserved bit of EXTI_INTFR",
     ],
     imr: 0,
-    groups: &[("EXTI7_0", 0xFF)],
-    without_model: &[WithoutModel {
-        // Table 6-2.
-        lines: 0b11 << 8,
-        edge: "an edge of the PVD's output or of the wake-up timer, on EXTI lines 8 and 9",
-        trigger: Some("a software trigger of EXTI line 8 or 9, whose vectors PWR has"),
-    }],
-    signals: &[],
+    groups: &[("EXTI7_0", 0xFF), ("PVD", 1 << 8), ("AWU", 1 << 9)],
+    without_model: &[],
+    // Table 6-2.
+    signals: &[(8, PVD_OUT), (9, AWU_OUT)],
     port,
     narrow: false,
 };

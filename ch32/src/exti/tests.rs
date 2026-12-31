@@ -10,7 +10,6 @@ const INTENR: u32 = EXTI;
 const EVENR: u32 = EXTI + 0x04;
 const RTENR: u32 = EXTI + 0x08;
 const FTENR: u32 = EXTI + 0x0C;
-const SWIEVR: u32 = EXTI + 0x10;
 const INTFR: u32 = EXTI + 0x14;
 
 /// RM sections 6.5.1.3 to 6.5.1.6: an edge that EXTI_RTENR or EXTI_FTENR
@@ -86,14 +85,10 @@ fn a_line_that_exti_watches_cannot_change_its_port() {
     set(&mut mcu, AFIO_EXTICR, 0b10 << 6);
 }
 
-/// Table 6-2: line 8 is the PVD's and line 9 the wake-up timer's. RM sections
-/// 6.5.1.1 to 6.5.1.6: bits 31 to 10 are reserved.
+/// RM sections 6.5.1.1 to 6.5.1.6: bits 31 to 10 are reserved.
 #[test]
 fn what_exti_does_not_model_is_refused() {
     let mut mcu = chip();
-    refused(&mut mcu, RTENR, 1 << 8, "PVD");
-    refused(&mut mcu, FTENR, 1 << 9, "wake-up timer");
-    refused(&mut mcu, SWIEVR, 1 << 9, "whose vectors PWR has");
     for (address, name) in [(INTENR, "INTENR"), (EVENR, "EVENR"), (INTFR, "INTFR")] {
         refused(&mut mcu, address, 1 << 10, name);
     }

@@ -295,7 +295,8 @@ checked = true
 kind = "exti"
 base = 0x4001_0400
 size = 0x400
-interrupts = { EXTI7_0 = 20 }
+# Table 6-1. Lines 8 and 9 have the vectors that it names for PVD and AWU.
+interrupts = { EXTI7_0 = 20, PVD = 17, AWU = 21 }
 checked = true
 
 [peripheral.FLASH]
@@ -344,7 +345,6 @@ checked = true
 kind = "pwr"
 base = 0x4000_7000
 size = 0x400
-interrupts = { PVD = 17, AWU = 21 }
 gate = { register = "RCC.APB1PCENR", bit = 28 }
 checked = true
 
@@ -508,6 +508,103 @@ checked = true
 [parameter."tSU(LSI)"]
 type = "time"
 typical = "80 us"
+checked = true
+
+# DS table 3-4: the levels of the programmable voltage detector, by PLS.
+[parameter."VPVD0(rising)"]
+type = "voltage"
+typical = "2.85 V"
+conditions = "normal temperature"
+checked = true
+
+[parameter."VPVD0(falling)"]
+type = "voltage"
+typical = "2.7 V"
+conditions = "normal temperature"
+checked = true
+
+[parameter."VPVD1(rising)"]
+type = "voltage"
+typical = "3.05 V"
+conditions = "normal temperature"
+checked = true
+
+[parameter."VPVD1(falling)"]
+type = "voltage"
+typical = "2.9 V"
+conditions = "normal temperature"
+checked = true
+
+[parameter."VPVD2(rising)"]
+type = "voltage"
+typical = "3.3 V"
+conditions = "normal temperature"
+checked = true
+
+[parameter."VPVD2(falling)"]
+type = "voltage"
+typical = "3.15 V"
+conditions = "normal temperature"
+checked = true
+
+[parameter."VPVD3(rising)"]
+type = "voltage"
+typical = "3.5 V"
+conditions = "normal temperature"
+checked = true
+
+[parameter."VPVD3(falling)"]
+type = "voltage"
+typical = "3.3 V"
+conditions = "normal temperature"
+checked = true
+
+[parameter."VPVD4(rising)"]
+type = "voltage"
+typical = "3.7 V"
+conditions = "normal temperature"
+checked = true
+
+[parameter."VPVD4(falling)"]
+type = "voltage"
+typical = "3.5 V"
+conditions = "normal temperature"
+checked = true
+
+[parameter."VPVD5(rising)"]
+type = "voltage"
+typical = "3.9 V"
+conditions = "normal temperature"
+checked = true
+
+[parameter."VPVD5(falling)"]
+type = "voltage"
+typical = "3.7 V"
+conditions = "normal temperature"
+checked = true
+
+[parameter."VPVD6(rising)"]
+type = "voltage"
+typical = "4.1 V"
+conditions = "normal temperature"
+checked = true
+
+[parameter."VPVD6(falling)"]
+type = "voltage"
+typical = "3.9 V"
+conditions = "normal temperature"
+checked = true
+
+[parameter."VPVD7(rising)"]
+type = "voltage"
+typical = "4.4 V"
+conditions = "normal temperature"
+checked = true
+
+[parameter."VPVD7(falling)"]
+type = "voltage"
+typical = "4.2 V"
+conditions = "normal temperature"
 checked = true
 
 # DS table 3-5: the internal reference voltage, the ADC's channel 8.

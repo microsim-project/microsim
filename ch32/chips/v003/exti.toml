@@ -1,7 +1,7 @@
 # The external interrupts and events. Manual section 6.5.1, table 6-3.
 # bits gives the lines, 0 to 9.
 
-interrupts = ["EXTI7_0"]
+interrupts = ["EXTI7_0", "PVD", "AWU"]
 
 [register]
 INTENR = { offset = 0x00, reset = 0x0000_0000, bits = 0x3FF, checked = true }

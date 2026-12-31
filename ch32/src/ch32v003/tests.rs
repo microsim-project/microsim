@@ -46,11 +46,9 @@ fn the_electronic_signature_can_be_read_at_every_width() {
 #[test]
 fn a_peripheral_without_a_model_is_refused_by_name() {
     let mut mcu = chip();
-    for (address, name) in [(0x4000_7000, "PWR"), (0x4002_3800, "EXTEN")] {
-        refused(&mut mcu, address, 0, name);
-        let fault = mcu.read(address, Size::Word).unwrap_err().to_string();
-        assert!(fault.contains(name), "{fault}");
-    }
+    refused(&mut mcu, 0x4002_3800, 0, "EXTEN");
+    let fault = mcu.read(0x4002_3800, Size::Word).unwrap_err().to_string();
+    assert!(fault.contains("EXTEN"), "{fault}");
 }
 
 /// RM section 16.3.1, and figure 1-2: the boot loader is above the flash.

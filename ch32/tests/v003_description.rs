@@ -119,6 +119,8 @@ const DIFFERENCES: &[&str] = &[
     // RM table 17-1, which has no EXTEN_KR.
     "EXTEN.CTR: reset 0x00000400/0xFFFFFFFF, SVD 0x00000040/0xFFFFFFFF",
     "EXTEN: SVD has EXTEND_KR at 0x4",
+    // RM table 6-2: lines 8 and 9 of EXTI are what PWR's vectors are for.
+    "EXTI: interrupts [17, 20, 21], SVD [20]",
     // RM section 6.5.1.6: undefined.
     "EXTI.INTFR: reset 0x00000000/0xFFFF0000, SVD 0x00000000/0xFFFFFFFF",
     // RM section 16.3: undefined, or loaded from the option bytes.
@@ -133,6 +135,7 @@ const DIFFERENCES: &[&str] = &[
     "GPIOA.INDR: reset 0x00000000/0xFFFFFF00, SVD 0x00000000/0xFFFFFFFF",
     "GPIOC.INDR: reset 0x00000000/0xFFFFFF00, SVD 0x00000000/0xFFFFFFFF",
     "GPIOD.INDR: reset 0x00000000/0xFFFFFF00, SVD 0x00000000/0xFFFFFFFF",
+    "PWR: interrupts [], SVD [17, 21]",
     // RM section 3.4.1: HSICAL differs from chip to chip.
     "RCC.CTLR: reset 0x00000083/0xFFFF00FF, SVD 0x00000083/0xFFFFFFFF",
     // RM section 3.4.2.

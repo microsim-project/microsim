@@ -1,8 +1,5 @@
 # Power control. Manual section 2.4, table 2-2.
 
-# Table 6-1: the voltage detector's, through EXTI, and the automatic wake-up's.
-interrupts = ["PVD", "AWU"]
-
 [register]
 CTLR = { offset = 0x00, reset = 0x0000_0000, checked = true }
 CSR = { offset = 0x04, reset = 0x0000_0000, checked = true }

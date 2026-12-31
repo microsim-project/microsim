@@ -80,7 +80,8 @@ pub mod reg {
     pub const PR2: u32 = 0x34;
 }
 
-/// The lines whose source is a GPIO pin, one bit each.
+/// The lines whose source is a GPIO pin, one bit each, but for those that a
+/// series gives a signal.
 const GPIO_LINES: u64 = 0xFFFF;
 
 /// The line of the PVD's output. Section 14.2.6.
@@ -352,7 +353,8 @@ impl Regs {
     /// The GPIO lines that can set their pending bits or send an event: an edge
     /// selected, and the interrupt or the event unmasked.
     fn active(&self) -> u64 {
-        (self.rtsr | self.ftsr) & (self.imr | self.emr) & GPIO_LINES
+        let signals = self.signals.iter().fold(0, |lines, &(line, ..)| lines | 1 << line);
+        (self.rtsr | self.ftsr) & (self.imr | self.emr) & GPIO_LINES & !signals
     }
 
     /// The lines whose source is a signal that can set their pending bits or
