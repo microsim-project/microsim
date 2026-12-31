@@ -25,6 +25,8 @@ const EXTERNAL: u32 = 0x1000_0000;
 /// The interrupt line of the alarm.
 const ALARM_IRQ: u32 = 21;
 
+const RA: usize = 1;
+const SP: usize = 2;
 const S0: usize = 8;
 const S1: usize = 9;
 const A0: usize = 10;
@@ -109,7 +111,7 @@ fn no_model() -> PeripheralFault {
     PeripheralFault::NoModel { register: Some("CTRL".into()), offset: 0 }
 }
 
-/// A register that takes 25 cycles to answer. A read reads the cycle of the
+/// Registers that take 25 cycles to answer. A read reads the cycle of the
 /// answer.
 #[derive(Clone, Default)]
 struct SlowRegs;
@@ -200,7 +202,7 @@ fn chip(elf: &[u8]) -> (Standalone, NetId) {
         builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
         builder.peripheral("UART", NO_MODEL, NO_MODEL + 3, NoModel);
         builder.peripheral("ALARM", ALARM, ALARM + 3, Async::new(Alarm::default(), ring));
-        builder.peripheral("SLOW", SLOW, SLOW + 3, Async::new(SlowRegs, answer_slowly));
+        builder.peripheral("SLOW", SLOW, SLOW + 0xF, Async::new(SlowRegs, answer_slowly));
         builder.pad("LED", net);
         builder
     });
@@ -268,6 +270,31 @@ fn an_instruction_waits_for_a_peripheral_that_answers_later() {
     assert_eq!(mcu.cpu.x(A2), 28);
     // Each takes its cycle and the 25 that it waits. mcycle counts on.
     assert_eq!(mcu.cpu.x(A1) - mcu.cpu.x(A0), 1 + 2 * 26);
+}
+
+/// A push or pop waits for each of its accesses, and goes on in the cycle
+/// after the answer.
+///
+/// RP2350 datasheet f6dffdf503a8, table 386: it takes a cycle and one
+/// for each register, when nothing waits.
+#[test]
+fn a_push_and_a_pop_wait_for_a_peripheral_that_answers_later() {
+    let mcu = run(asm!(
+        "
+        csrw mcountinhibit, zero
+        lui sp, 0x40003
+        addi sp, sp, 16
+        csrr a0, mcycle
+        cm.push {ra, s0}, -16
+        cm.pop {ra, s0}, 16
+        csrr a1, mcycle
+        j .
+        "
+    ));
+    // The pop's loads are 26 cycles apart.
+    assert_eq!(mcu.cpu.x(S0) - mcu.cpu.x(RA), 26);
+    assert_eq!(mcu.cpu.x(SP), SLOW + 16);
+    assert_eq!(mcu.cpu.x(A1) - mcu.cpu.x(A0), 1 + 2 * (1 + 2 * 26));
 }
 
 /// A load or store where the chip has nothing is a bus error, which raises an
@@ -479,7 +506,8 @@ fn exclusive_accesses_succeed_only_where_the_chip_supports_them() {
         lui a5, 0x40000
         lr.w a4, (a5)
         sc.w a4, a0, (a5)
-        amoadd.w s0, a0, (zero)
+        lui a5, 0x40003
+        amoadd.w s0, a0, (a5)
     trap:
         csrr s0, mcause
         j .

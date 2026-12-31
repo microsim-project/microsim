@@ -29,7 +29,10 @@ const XOR: u32 = 0x1000;
 const SET: u32 = 0x2000;
 const CLR: u32 = 0x3000;
 
+const RA: usize = 1;
+const SP: usize = 2;
 const S0: usize = 8;
+const S1: usize = 9;
 const A0: usize = 10;
 const A1: usize = 11;
 const A2: usize = 12;
@@ -315,6 +318,56 @@ fn a_jump_to_the_boot_ram_raises_an_instruction_fault() {
         "
     ));
     assert_eq!((mcu.cpu.x(A1), mcu.cpu.x(A2)), (1, BOOTRAM));
+}
+
+/// Section 4.3: "Boot RAM is hardwired to permit Secure access only", which
+/// Machine mode has, so a stack works there.
+#[test]
+fn a_program_pushes_to_and_pops_from_the_boot_ram() {
+    let mut mcu = run(asm!(
+        "
+        lui sp, 0x400e0
+        addi sp, sp, 0x100
+        li ra, 1
+        li s0, 2
+        li s1, 3
+        cm.push {ra, s0-s1}, -16
+        li ra, 0
+        li s0, 0
+        li s1, 0
+        cm.pop {ra, s0-s1}, 16
+        j .
+        "
+    ));
+    assert_eq!((mcu.cpu.x(RA), mcu.cpu.x(S0), mcu.cpu.x(S1)), (1, 2, 3));
+    assert_eq!(mcu.cpu.x(SP), BOOTRAM + 0x100);
+    let words = [0xF4, 0xF8, 0xFC].map(|at| mcu.read(BOOTRAM + at, Size::Word).unwrap());
+    assert_eq!(words, [1, 2, 3]);
+}
+
+/// Table 378 has cause 7 "if an AMO is attempted on a region that does not
+/// support atomics", which the boot RAM is, as section 2.1.6 has the global
+/// monitor for the SRAM only.
+#[test]
+fn an_amo_at_the_boot_ram_traps() {
+    let mut mcu = run(asm!(
+        "
+        la t0, trap
+        csrw mtvec, t0
+        lui a0, 0x400e0
+        li a1, 5
+        sw a1, 0(a0)
+        amoadd.w a2, a1, (a0)
+        li a2, 9
+        j .
+        .p2align 2
+    trap:
+        csrr s0, mcause
+        j .
+        "
+    ));
+    assert_eq!((mcu.cpu.x(S0), mcu.cpu.x(A2)), (7, 0));
+    assert_eq!(mcu.read(BOOTRAM, Size::Word), Ok(5));
 }
 
 /// Section 2.1.6: the global monitor lets atomic instructions work in the SRAM.

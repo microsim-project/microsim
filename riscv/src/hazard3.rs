@@ -47,8 +47,9 @@ pub use crate::{Answer, Cycles, Progress};
 ///
 /// The bus also has the global exclusive monitor, which LR.W, SC.W and the
 /// AMOs use. The core asks it about each exclusive access and then makes
-/// the access as an ordinary read or write. An AMO does not wait: the bus
-/// answers its accesses at once, or the run stops.
+/// the access as an ordinary read or write. An AMO waits only
+/// for its read, and only where the monitor grants no reservation. Where it
+/// grants one, the bus answers at once, or the run stops.
 pub trait Bus {
     /// A data access the bus leaves to whoever runs the core.
     type Io;

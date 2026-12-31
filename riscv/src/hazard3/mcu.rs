@@ -338,7 +338,10 @@ impl Core for Hart {
         let (config, monitor) = (&self.config, &mut self.monitor);
         let (user, start) = (self.cpu.is_data_user(), self.cpu.now());
         let bus = &mut InstructionBus { mem, chip, config, monitor, user, start };
-        self.cpu.resume(bus, answer).map(|_| Step::Running)
+        Ok(match self.cpu.resume(bus, answer)? {
+            Progress::Waiting((cycle, access)) => Step::Waiting(cycle, Request::Access(access)),
+            _ => Step::Running,
+        })
     }
 
     fn has_work(&mut self, lines: &Lines) -> bool {

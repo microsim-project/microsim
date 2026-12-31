@@ -16,6 +16,11 @@ What changes for users of `microsim-riscv`.
   chip. That is an access which a `hazard3::Bus` fails with `BadDataAddress` or
   `BadProgramAddress`, and on the bare machine one outside the memories. Before,
   it stopped the run.
+- Breaking: Hazard3's Zcmp instructions wait for each access that a
+  `hazard3::Bus` leaves to others, and an AMO for its read where the bus grants
+  no reservation, after which it raises its access fault. Before, both stopped
+  the run. `hazard3::Cpu::resume` returns a `Progress`, as an instruction can
+  wait again.
 - The bus of a Hazard3 is told of the cycle in which an access goes out, which
   for one that waits for a load is later than its first.
 - Hazard3: mepc of an exception at an instruction where the core predicted a

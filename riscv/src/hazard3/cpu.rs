@@ -206,6 +206,16 @@ enum Pending {
         result: u32,
         cycles: Cycles,
     },
+    /// The load or store of the micro-op `uop` of a Zcmp instruction.
+    Zcmp {
+        zcmp: Zcmp,
+        uop: usize,
+        cycles: Cycles,
+    },
+    /// The read of an AMO that the global monitor granted no reservation.
+    Amo {
+        start: Cycles,
+    },
 }
 
 /// h3.block and h3.unblock, Xh3power's hints, which are no-ops on other
@@ -559,13 +569,22 @@ impl Cpu {
             return Ok(Progress::Done(self.finish(cycles, false)));
         }
         let result = self.execute(bus);
+        self.conclude(bus, result)
+    }
+
+    /// End the instruction that came to `result`, unless it waits.
+    fn conclude<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        result: Result<Progress<B::Io>, Trap>,
+    ) -> Result<Progress<B::Io>, ComponentFault> {
         // An instruction marked as a predicted branch goes on at the
         // prediction's target, which the frontend fetches from, unless it
         // jumps. A jump clears the prediction.
         //
         // That is any instruction, not only the branch the prediction was
         // made for, as in Hazard3's hdl/hazard3_decode.v at commit 86fc4e3.
-        if self.predicted && result.is_ok() {
+        if self.predicted && matches!(result, Ok(Progress::Done(_))) {
             match self.flow.jump {
                 None => self.pc = self.frontend().btb_target(),
                 Some(_) => self.flow.btb_clear = true,
@@ -1004,7 +1023,8 @@ impl Cpu {
         Ok(())
     }
 
-    /// Finish the instruction that waits, and return the cycles it took.
+    /// Go on with the instruction that waits, up to its end or its next access
+    /// that the bus leaves to whoever runs the core.
     ///
     /// `answer` is what its access came to: the value read, or anything for
     /// a write. A bus error raises an access fault exception, as when the bus
@@ -1013,28 +1033,32 @@ impl Cpu {
         &mut self,
         bus: &mut B,
         answer: Result<u32, ComponentFault>,
-    ) -> Result<Cycles, ComponentFault> {
+    ) -> Result<Progress<B::Io>, ComponentFault> {
         let pending = self.pending.take().expect("an instruction waits for its access");
-        let (exception, busy) = match pending {
-            Pending::Load { cycles, .. } => (Exception::LoadFault, cycles),
-            Pending::Store { cycles, .. } => (Exception::StoreFault, cycles),
-        };
-        let value = match answer {
-            Ok(value) => value,
-            Err(ComponentFault::BadDataAddress { .. }) => {
-                let error = BusError { exception, busy, retired: true };
-                return Ok(self.bus_error(bus, error));
-            }
-            Err(fault) => return Err(fault),
-        };
-        match pending {
-            Pending::Load { rd, size, signed, .. } => {
+        let result = match (pending, answer) {
+            (Pending::Load { rd, size, signed, cycles }, Ok(value)) => {
                 self.set_x(rd, alu::load_extend(value, size, signed));
+                Ok(Progress::Done(cycles))
             }
-            Pending::Store { rd, result, .. } => self.set_x(rd, result),
-        }
-        let cycles = self.advance(bus, busy);
-        Ok(self.finish(cycles, true))
+            (Pending::Store { rd, result, cycles }, Ok(_)) => {
+                self.set_x(rd, result);
+                Ok(Progress::Done(cycles))
+            }
+            (Pending::Load { cycles, .. }, Err(fault)) => {
+                Err(Self::access_failed(fault, Exception::LoadFault, cycles))
+            }
+            (Pending::Store { cycles, .. }, Err(fault)) => {
+                Err(Self::access_failed(fault, Exception::StoreFault, cycles))
+            }
+            (Pending::Zcmp { zcmp, uop, cycles }, answer) => {
+                let result = self.zcmp(bus, zcmp, cycles, uop, Some(answer));
+                // As in execute.
+                self.predicted &= result.is_ok();
+                result
+            }
+            (Pending::Amo { start }, answer) => Err(Self::amo_refused(answer.map(|_| ()), start)),
+        };
+        self.conclude(bus, result)
     }
 
     fn unsupported(&self, what: &'static str) -> Trap {
@@ -1136,7 +1160,7 @@ impl Cpu {
         let op = match decoded {
             Ok(op) => op,
             Err(zcmp) => {
-                let result = self.zcmp(bus, zcmp, cycles);
+                let result = self.zcmp(bus, zcmp, cycles, 0, None);
                 // The micro-ops of a Zcmp instruction are all at its address,
                 // so the one that raises an exception saves it in mepc.
                 self.predicted &= result.is_ok();
@@ -1448,18 +1472,19 @@ impl Cpu {
         let mut start = 0;
         loop {
             let reserved = bus.reserve(addr);
-            let old = match bus.read(addr, Size::Word, start) {
+            let old = match bus.read(addr, Size::Word, cycles - 1 + start) {
                 Ok(Answer::Now(old)) => old,
+                Ok(Answer::Io(io)) if !reserved => {
+                    self.pending = Some(Pending::Amo { start });
+                    return Ok(Progress::Waiting(io));
+                }
                 Ok(Answer::Io(_)) => {
                     return Err(self.unsupported("an AMO the bus does not answer at once"));
                 }
-                Err(ComponentFault::BadDataAddress { .. }) => {
-                    return Err(Trap::LateException(Exception::StoreFault, 3 + start));
-                }
-                Err(fault) => return Err(Trap::Fault(fault)),
+                Err(fault) => return Err(Self::amo_refused(Err(fault), start)),
             };
             if !reserved {
-                return Err(Trap::LateException(Exception::StoreFault, 2 + start));
+                return Err(Self::amo_refused(Ok(()), start));
             }
             if !self.allows_data(addr, true) {
                 return Err(self.amo_lockup());
@@ -1467,7 +1492,7 @@ impl Cpu {
             let exclusive = bus.exclusive_write(addr);
             if exclusive != Exclusive::ShotDown {
                 let new = operation(old, value);
-                if let Answer::Io(_) = bus.write(addr, Size::Word, new, start + 2)? {
+                if let Answer::Io(_) = bus.write(addr, Size::Word, new, cycles + 1 + start)? {
                     return Err(self.unsupported("an AMO the bus does not answer at once"));
                 }
             }
@@ -1476,6 +1501,19 @@ impl Cpu {
                 self.set_x(rd, old);
                 return Ok(Progress::Done(cycles - 1 + start));
             }
+        }
+    }
+
+    /// The exception of an AMO that the global monitor granted no reservation,
+    /// or whose read the bus failed, as `read` says. It has tried for `start`
+    /// cycles before.
+    fn amo_refused(read: Result<(), ComponentFault>, start: Cycles) -> Trap {
+        match read {
+            Ok(()) => Trap::LateException(Exception::StoreFault, 2 + start),
+            Err(ComponentFault::BadDataAddress { .. }) => {
+                Trap::LateException(Exception::StoreFault, 3 + start)
+            }
+            Err(fault) => Trap::Fault(fault),
         }
     }
 
@@ -1515,28 +1553,32 @@ impl Cpu {
         Trap::Fault(ComponentFault::Lockup { pc: self.at, why })
     }
 
-    /// Run a Zcmp instruction, which has taken `cycles` so far.
+    /// Run a Zcmp instruction, which took `cycles` up to its first micro-op.
+    ///
+    /// It starts at the micro-op `uop`: at the first, or at the one that
+    /// waited for its access, with the access's `answer`.
     ///
     /// Hazard3 runs it as a sequence of base instructions. For a push or
     /// pop, they are the stores or loads, in the order of their addresses,
     /// then for cm.popretz the clearing of a0, for cm.popret and cm.popretz
     /// the return through ra, and last the adjustment of sp. A move is one
-    /// for each register. Its stores and loads do not wait: the bus
-    /// answers them at once, or the run stops. A fault midway leaves sp as
-    /// it was, but may leave some registers loaded or stored, as Zc
-    /// v1.0.3-1, sections 3.3 and 3.4, allow. Hazard3's
-    /// hdl/hazard3_instr_decompress.v at commit 86fc4e3.
+    /// for each register. A fault midway leaves sp as it was, but may leave
+    /// some registers loaded or stored, as Zc v1.0.3-1, sections 3.3 and 3.4,
+    /// allow. Hazard3's hdl/hazard3_instr_decompress.v at commit 86fc4e3.
     ///
     /// cm.push and cm.pop take one cycle and one more for each register.
     /// cm.popret takes two cycles, cm.popretz three, and one more for each
     /// register, but at least two more: with a single register, the return
     /// waits for ra to load. The moves take two cycles. RP2350 datasheet
     /// f6dffdf503a8, table 386 and section 3.8.7.9, footnote 5.
+    #[expect(clippy::too_many_lines, reason = "one match over the Zcmp instructions")]
     fn zcmp<B: Bus>(
         &mut self,
         bus: &mut B,
         zcmp: Zcmp,
         mut cycles: Cycles,
+        uop: usize,
+        mut answer: Option<Result<u32, ComponentFault>>,
     ) -> Result<Progress<B::Io>, Trap> {
         let sp = self.x[2];
         match zcmp {
@@ -1545,19 +1587,23 @@ impl Cpu {
                     return Err(Trap::Exception(Exception::StoreAlignment));
                 }
                 let base = sp.wrapping_sub(4 * regs as u32);
-                for (i, &reg) in STACK_REGS[..regs].iter().enumerate() {
+                for (i, &reg) in STACK_REGS[..regs].iter().enumerate().skip(uop) {
                     let addr = base.wrapping_add(4 * i as u32);
-                    if !self.allows_data(addr, true) {
-                        self.next_uop_last = Some(i + 1 == regs);
-                        return Err(Self::late(Exception::StoreFault, i as Cycles));
-                    }
-                    let answer = bus.write(addr, Size::Word, self.x[reg], i as Cycles);
+                    let answer = match answer.take() {
+                        Some(answer) => answer.map(|_| Answer::Now(())),
+                        None if !self.allows_data(addr, true) => {
+                            self.next_uop_last = Some(i + 1 == regs);
+                            return Err(Self::late(Exception::StoreFault, i as Cycles));
+                        }
+                        None => bus.write(addr, Size::Word, self.x[reg], cycles - 1 + i as Cycles),
+                    };
                     let answer = answer.map_err(|fault| {
                         self.next_uop_last = Some(i + 1 == regs);
                         Self::uop_failed(fault, Exception::StoreFault, cycles + i as Cycles)
                     })?;
-                    if let Answer::Io(_) = answer {
-                        return Err(self.unsupported("a cm.push the bus does not answer at once"));
+                    if let Answer::Io(io) = answer {
+                        self.pending = Some(Pending::Zcmp { zcmp, uop: i, cycles });
+                        return Ok(Progress::Waiting(io));
                     }
                 }
                 self.set_x(2, sp.wrapping_sub(stack_adj));
@@ -1568,15 +1614,18 @@ impl Cpu {
                     return Err(Trap::Exception(Exception::LoadAlignment));
                 }
                 let base = sp.wrapping_add(stack_adj).wrapping_sub(4 * regs as u32);
-                for (i, &reg) in STACK_REGS[..regs].iter().enumerate() {
+                for (i, &reg) in STACK_REGS[..regs].iter().enumerate().skip(uop) {
                     let addr = base.wrapping_add(4 * i as u32);
-                    if !self.allows_data(addr, false) {
-                        // cm.popret and cm.popretz return, and cm.popretz
-                        // clears a0, before the last micro-op adjusts sp.
-                        self.next_uop_last = Some(i + 1 == regs && !ret && !zero);
-                        return Err(Self::late(Exception::LoadFault, i as Cycles));
-                    }
-                    let answer = bus.read(addr, Size::Word, i as Cycles);
+                    let answer = match answer.take() {
+                        Some(answer) => answer.map(Answer::Now),
+                        None if !self.allows_data(addr, false) => {
+                            // cm.popret and cm.popretz return, and cm.popretz
+                            // clears a0, before the last micro-op adjusts sp.
+                            self.next_uop_last = Some(i + 1 == regs && !ret && !zero);
+                            return Err(Self::late(Exception::LoadFault, i as Cycles));
+                        }
+                        None => bus.read(addr, Size::Word, cycles - 1 + i as Cycles),
+                    };
                     let answer = answer.map_err(|fault| {
                         let last = i + 1 == regs;
                         self.next_uop_last = Some(last && !ret && !zero);
@@ -1585,10 +1634,13 @@ impl Cpu {
                             (last && ret && !zero && regs > 1).then_some(self.x[1] & !1);
                         Self::uop_failed(fault, Exception::LoadFault, cycles + i as Cycles)
                     })?;
-                    let Answer::Now(value) = answer else {
-                        return Err(self.unsupported("a cm.pop the bus does not answer at once"));
-                    };
-                    self.set_x(reg, value);
+                    match answer {
+                        Answer::Now(value) => self.set_x(reg, value),
+                        Answer::Io(io) => {
+                            self.pending = Some(Pending::Zcmp { zcmp, uop: i, cycles });
+                            return Ok(Progress::Waiting(io));
+                        }
+                    }
                 }
                 if zero {
                     self.set_x(10, 0);

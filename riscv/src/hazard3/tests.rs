@@ -15,9 +15,12 @@ use super::{Answer, Bus, Config, Cpu, Cycles, Exclusive, Progress};
 use crate::Size;
 
 const RA: usize = 1;
+const SP: usize = 2;
 const T0: usize = 5;
 const T1: usize = 6;
 const T2: usize = 7;
+const S0: usize = 8;
+const S1: usize = 9;
 const T3: usize = 28;
 const T4: usize = 29;
 const T5: usize = 30;
@@ -4565,6 +4568,8 @@ fn an_encoding_that_is_no_instruction_stops_the_run() {
 /// A bus that leaves every data access to whoever runs the core.
 struct Deferred {
     code: Vec<u8>,
+    /// Whether the global monitor grants reservations, which then hold.
+    reserves: bool,
 }
 
 impl Bus for Deferred {
@@ -4602,9 +4607,8 @@ impl Bus for Deferred {
         Ok(Answer::Io((addr, size, Some(value))))
     }
 
-    /// Every reservation holds.
     fn reserve(&mut self, _: u32) -> bool {
-        true
+        self.reserves
     }
 
     fn exclusive_write(&mut self, _: u32) -> Exclusive {
@@ -4614,7 +4618,8 @@ impl Bus for Deferred {
 
 fn deferred(elf: &[u8]) -> Deferred {
     let segments = elf_parse(elf, EM_RISCV).unwrap();
-    Deferred { code: segments.into_iter().flat_map(|segment| segment.data).collect() }
+    let code = segments.into_iter().flat_map(|segment| segment.data).collect();
+    Deferred { code, reserves: true }
 }
 
 /// A load the bus leaves to whoever runs the core waits for the value,
@@ -4625,7 +4630,7 @@ fn a_load_waits_for_an_access_the_bus_leaves_to_others() {
     let mut cpu = Cpu::new(CONFIG);
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((3, Size::Byte, None))));
     assert_eq!(cpu.now(), 0, "the load has not finished");
-    assert_eq!(cpu.resume(&mut bus, Ok(0x80)), Ok(1));
+    assert_eq!(cpu.resume(&mut bus, Ok(0x80)), Ok(Progress::Done(1)));
     assert_eq!(cpu.x(A0), 0xFFFF_FF80);
     assert_eq!(cpu.now(), 1);
     assert_eq!(cpu.pc, 4);
@@ -4645,7 +4650,7 @@ fn a_store_waits_for_an_access_the_bus_leaves_to_others() {
     ));
     let mut cpu = Cpu::new(CONFIG);
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((8, Size::Word, Some(0)))));
-    assert_eq!(cpu.resume(&mut bus, Ok(0)), Ok(1));
+    assert_eq!(cpu.resume(&mut bus, Ok(0)), Ok(Progress::Done(1)));
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((12, Size::Word, Some(0)))));
     let fault = ComponentFault::ReadOnly { addr: 12 };
     assert_eq!(cpu.resume(&mut bus, Err(fault.clone())), Err(fault));
@@ -4700,17 +4705,126 @@ fn lr_and_sc_wait_for_accesses_the_bus_leaves_to_others() {
     cpu.set_x(A1, 7);
     cpu.set_x(A2, 9);
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((0, Size::Word, None))));
-    assert_eq!(cpu.resume(&mut bus, Ok(3)), Ok(1));
+    assert_eq!(cpu.resume(&mut bus, Ok(3)), Ok(Progress::Done(1)));
     assert_eq!(cpu.x(A0), 3);
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((0, Size::Word, Some(9)))));
-    assert_eq!(cpu.resume(&mut bus, Ok(0)), Ok(2), "after LR.W");
+    assert_eq!(cpu.resume(&mut bus, Ok(0)), Ok(Progress::Done(2)), "after LR.W");
     assert_eq!(cpu.x(A1), 0, "success");
 }
 
-/// An AMO does not wait for an access: one the bus leaves to whoever runs
-/// the core stops the run.
+/// cm.push waits for each of its stores, and cm.pop for each of its loads,
+/// and sp moves once the last is done. They take the cycles that they take
+/// without a wait, which whoever runs the core adds.
+///
+/// Zc v1.0.3-1, sections 3.3 and 3.4, and the RP2350 datasheet
+/// f6dffdf503a8, table 386.
 #[test]
-fn an_amo_the_bus_does_not_answer_at_once_stops_the_run() {
+fn a_push_and_a_pop_wait_for_each_access_the_bus_leaves_to_others() {
+    let mut bus = deferred(riscv_asm!(
+        march = "rv32i_zcmp",
+        "
+        cm.push {ra, s0-s1}, -16
+        cm.pop {ra, s0-s1}, 16
+        "
+    ));
+    let mut cpu = Cpu::new(CONFIG);
+    cpu.set_x(SP, 0x100);
+    for (reg, value) in [(RA, 1), (S0, 2), (S1, 3)] {
+        cpu.set_x(reg, value);
+    }
+    let store = |addr, value| Ok(Progress::Waiting((addr, Size::Word, Some(value))));
+    assert_eq!(cpu.begin(&mut bus), store(0xF4, 1));
+    assert_eq!(cpu.resume(&mut bus, Ok(0)), store(0xF8, 2));
+    assert_eq!(cpu.resume(&mut bus, Ok(0)), store(0xFC, 3));
+    assert_eq!((cpu.x(SP), cpu.now()), (0x100, 0), "before the last store is done");
+    assert_eq!(cpu.resume(&mut bus, Ok(0)), Ok(Progress::Done(4)));
+    assert_eq!((cpu.x(SP), cpu.pc), (0xF0, 2));
+
+    let load = |addr| Ok(Progress::Waiting((addr, Size::Word, None)));
+    assert_eq!(cpu.begin(&mut bus), load(0xF4));
+    assert_eq!(cpu.resume(&mut bus, Ok(4)), load(0xF8));
+    assert_eq!(cpu.resume(&mut bus, Ok(5)), load(0xFC));
+    assert_eq!(cpu.x(SP), 0xF0, "before the last load is done");
+    assert_eq!(cpu.resume(&mut bus, Ok(6)), Ok(Progress::Done(4)));
+    assert_eq!((cpu.x(SP), cpu.pc), (0x100, 4));
+    assert_eq!((cpu.x(RA), cpu.x(S0), cpu.x(S1)), (4, 5, 6));
+}
+
+/// cm.popret and cm.popretz return through the ra that they waited for, and
+/// cm.popretz clears a0.
+///
+/// Zc v1.0.3-1, section 3.4.
+#[test]
+fn a_popret_returns_after_it_waited_for_its_loads() {
+    let popped = |elf: &[u8]| {
+        let mut bus = deferred(elf);
+        let mut cpu = Cpu::new(CONFIG);
+        cpu.set_x(SP, 0x100);
+        cpu.set_x(A0, 7);
+        assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((0x10C, Size::Word, None))));
+        assert!(matches!(cpu.resume(&mut bus, Ok(0x40)), Ok(Progress::Done(_))));
+        (cpu.pc, cpu.x(SP), cpu.x(A0))
+    };
+    assert_eq!(popped(riscv_asm!(march = "rv32i_zcmp", "cm.popret {ra}, 16")), (0x40, 0x110, 7));
+    assert_eq!(popped(riscv_asm!(march = "rv32i_zcmp", "cm.popretz {ra}, 16")), (0x40, 0x110, 0));
+}
+
+/// A push or pop whose access comes to a bus error raises the store/AMO or
+/// the load access fault exception, and leaves sp as it was. The registers
+/// loaded before keep their values.
+///
+/// RP2350 datasheet f6dffdf503a8, table 378, and Zc v1.0.3-1, sections 3.3
+/// and 3.4.
+#[test]
+fn a_push_or_pop_that_waits_raises_an_access_fault_on_a_bus_error() {
+    let faulted = |elf: &[u8], cause: u32| {
+        let mut bus = deferred(elf);
+        let mut cpu = Cpu::new(Config { mtvec_reset: 0x40, ..CONFIG });
+        cpu.set_x(SP, 0x100);
+        cpu.set_x(S0, 7);
+        assert!(matches!(cpu.begin(&mut bus), Ok(Progress::Waiting(_))));
+        assert!(matches!(cpu.resume(&mut bus, Ok(9)), Ok(Progress::Waiting(_))));
+        let error = Err(ComponentFault::BadDataAddress { addr: 0 });
+        assert!(matches!(cpu.resume(&mut bus, error), Ok(Progress::Done(_))));
+        assert_eq!((cpu.pc, cpu.x(SP), cpu.x(S0)), (0x40, 0x100, 7));
+        cpu.begin(&mut bus).unwrap();
+        cpu.begin(&mut bus).unwrap();
+        assert_eq!((cpu.x(T1), cpu.x(T2)), (0, cause), "mepc and mcause");
+        cpu.x(RA)
+    };
+    faulted(riscv_asm!("cm.push {ra, s0}, -16\n.org 0x40\ncsrr t1, mepc\ncsrr t2, mcause"), 7);
+    let ra =
+        faulted(riscv_asm!("cm.pop {ra, s0}, 16\n.org 0x40\ncsrr t1, mepc\ncsrr t2, mcause"), 5);
+    assert_eq!(ra, 9);
+}
+
+/// An AMO where the global monitor grants no reservation reads, and then
+/// raises the store/AMO access fault exception. It does not write.
+///
+/// RP2350 datasheet f6dffdf503a8, table 378 and section 2.1.6.2.
+#[test]
+fn an_amo_without_a_reservation_waits_for_its_read_and_traps() {
+    let answers = [Ok(3), Err(ComponentFault::BadDataAddress { addr: 0 })];
+    for answer in answers {
+        let mut bus = deferred(riscv_asm!(
+            "amoswap.w a0, a1, (a4)\n.org 0x40\ncsrr t1, mepc\ncsrr t2, mcause"
+        ));
+        bus.reserves = false;
+        let mut cpu = Cpu::new(Config { mtvec_reset: 0x40, ..CONFIG });
+        cpu.set_x(A0, 7);
+        assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((0, Size::Word, None))));
+        assert!(matches!(cpu.resume(&mut bus, answer), Ok(Progress::Done(_))));
+        assert_eq!((cpu.pc, cpu.x(A0)), (0x40, 7));
+        cpu.begin(&mut bus).unwrap();
+        cpu.begin(&mut bus).unwrap();
+        assert_eq!((cpu.x(T1), cpu.x(T2)), (0, 7), "mepc and mcause");
+    }
+}
+
+/// An AMO with a reservation does not wait: an access that the bus leaves to
+/// whoever runs the core stops the run.
+#[test]
+fn an_amo_with_a_reservation_that_would_wait_stops_the_run() {
     let mut bus = deferred(riscv_asm!("amoswap.w a0, a1, (a4)"));
     let mut cpu = Cpu::new(CONFIG);
     let what = "an AMO the bus does not answer at once";
