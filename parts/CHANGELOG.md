@@ -30,6 +30,7 @@ What changes for users of `microsim-parts`.
 - New: the FM6047, a driver of 16 LEDs with a constant current each. Its soft
   reset, the detection of open LEDs and its configuration, but for one value,
   have no model.
+- New: the 74HCS138, a 3-to-8 line decoder.
 - Needs Rust 1.95 or later. It was 1.91.
 
 ## 0.2.0

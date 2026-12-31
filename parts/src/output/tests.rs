@@ -51,6 +51,7 @@ const ANY: f64 = f64::INFINITY;
 ///   and for the SN74HCT04 in SCLS042F. At 6 mA in that of SCLS112E, SCLS130I,
 ///   SCLS131F, SCLS007F, SCLS147G and SCLS041J, whose QH′ is at 4 mA. IO is ±25
 ///   mA, or ±35 mA for those at 6 mA.
+/// - SN74HCS138, SCLS832B section 6.5: 0.30 V and 4.0 V at 6 mA, with ±35 mA.
 /// - CD74HC and CD74HCT: the same at 4 mA in SCHS152D, SCHS176E, SCHS147J,
 ///   SCHS148D, SCHS150D and SCHS154D, and at 6 mA in SCHS183E, with ±25 mA.
 /// - SN74LS: 0.5 V at 8 mA in SDLS025D, SDLS027, SDLS029C, SDLS033, SDLS100,
@@ -69,6 +70,7 @@ fn each_logic_chip_is_at_worst_as_weak_as_its_datasheet_allows() {
         (&["SN74HCT04N", "CD74HC154M", "CD74HC283E", "CD74HCT138E"], &[hc]),
         (&["CD74HCT139E", "CD74HCT151E", "CD74HCT161E"], &[hc]),
         (&["SN74HC153N", "SN74HC244N", "SN74HC245N", "SN74HC540N", "SN74HC573AN"], &[bus]),
+        (&["SN74HCS138PW"], &[[50.0, 83.0, 35.0]]),
         (&["SN74HC595N"], &[bus, [83.0, 165.0, 35.0]]),
         (&["CD74HCT574E"], &[[55.0, 110.0, 25.0]]),
         (&["SN74LS00N", "SN74LS02N", "SN74LS04N", "SN74LS08N", "SN74LS32N"], &[ls]),

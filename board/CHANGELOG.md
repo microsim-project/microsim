@@ -14,6 +14,7 @@ What changes for users of `microsim-board`.
 - Needs Rust 1.95 or later. It was 1.91.
 - Has the board files of the NUCLEO-G071RB without its ST-LINK and of the Seeed
   Studio XIAO nRF52840, in `boards`.
+- `catalogue::standard` has the 74HCS138.
 - `fuse` in a board file also takes a whole fuse byte of an AVR, by the names
   `LOW`, `HIGH` and `EXTENDED`.
 

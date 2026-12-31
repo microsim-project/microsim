@@ -129,6 +129,8 @@ pub static DESCRIBED: &[&description::Description] = &[
     #[cfg(feature = "logic")]
     &logic::hc86::SN74HC86,
     #[cfg(feature = "logic")]
+    &logic::hcs138::SN74HCS138,
+    #[cfg(feature = "logic")]
     &logic::hct04::SN74HCT04,
     #[cfg(feature = "logic")]
     &logic::hct138::CD74HCT138,

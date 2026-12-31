@@ -19,9 +19,9 @@ use microsim_core::sim::net::Crystal;
 use microsim_core::units::Capacitance;
 use microsim_parts::logic::{
     cd4017, hc00, hc04, hc08, hc10, hc32, hc74, hc86, hc138, hc153, hc154, hc161, hc165, hc244,
-    hc245, hc283, hc540, hc573, hc595, hct04, hct138, hct139, hct151, hct161, hct574, ls00, ls02,
-    ls04, ls08, ls32, ls76, ls86, ls107, ls138, ls139, ls157, ls161, ls173, ls245, ls273, ls283,
-    ls593,
+    hc245, hc283, hc540, hc573, hc595, hcs138, hct04, hct138, hct139, hct151, hct161, hct574, ls00,
+    ls02, ls04, ls08, ls32, ls76, ls86, ls107, ls138, ls139, ls157, ls161, ls173, ls245, ls273,
+    ls283, ls593,
 };
 use microsim_parts::memory::{as6c62256, f189};
 use microsim_parts::passive::resistor::Resistor;
@@ -50,6 +50,7 @@ pub fn standard() -> Catalogue {
     catalogue.insert("74HC595", Part::described(&hc595::SN74HC595));
     catalogue.insert("74HC74", Part::described(&hc74::SN74HC74));
     catalogue.insert("74HC86", Part::described(&hc86::SN74HC86));
+    catalogue.insert("74HCS138", Part::described(&hcs138::SN74HCS138));
     catalogue.insert("74HCT04", Part::described(&hct04::SN74HCT04));
     catalogue.insert("74HCT138", Part::described(&hct138::CD74HCT138));
     catalogue.insert("74HCT139", Part::described(&hct139::CD74HCT139));

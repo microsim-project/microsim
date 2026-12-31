@@ -448,6 +448,7 @@ fn the_standard_catalogue_has_each_part_with_a_package() {
             "74HC595",
             "74HC74",
             "74HC86",
+            "74HCS138",
             "74HCT04",
             "74HCT138",
             "74HCT139",

@@ -1,8 +1,8 @@
 //! Logic chips: the 74-series and 4000-series.
 //!
 //! Each is written from its datasheet, which its documentation and tests
-//! cite. Parts of the 74HC family are named `hc`, of the 74HCT family
-//! `hct`, of the 74LS family `ls`.
+//! cite. Parts of the 74HC family are named `hc`, of the 74HCS family
+//! `hcs`, of the 74HCT family `hct`, of the 74LS family `ls`.
 //!
 //! | Kind            | Chips                                                       |
 //! |-----------------|-------------------------------------------------------------|
@@ -12,8 +12,8 @@
 //! | Flip-flops      | [`hc74`], [`ls76`] and [`ls107`], J-K, [`ls273`]            |
 //! | Registers       | [`hct574`], [`ls173`], 3-state                              |
 //! | Latches         | [`hc573`]                                                   |
-//! | Decoders        | [`hc138`], [`hc154`], [`hct138`], [`hct139`], [`ls138`],    |
-//! |                 | [`ls139`]                                                   |
+//! | Decoders        | [`hc138`], [`hc154`], [`hcs138`], [`hct138`], [`hct139`],   |
+//! |                 | [`ls138`], [`ls139`]                                        |
 //! | Data selectors  | [`hc153`], [`hct151`], [`ls157`]                            |
 //! | Adders          | [`hc283`], [`ls283`]                                        |
 //! | Buffers         | [`hc244`], [`hc540`], inverting                             |
@@ -44,6 +44,7 @@ pub mod hc573;
 pub mod hc595;
 pub mod hc74;
 pub mod hc86;
+pub mod hcs138;
 pub mod hct04;
 pub mod hct138;
 pub mod hct139;
