@@ -1,0 +1,127 @@
+# Supported hardware
+
+Firmware that uses something that is not modelled stops the run with a fault
+that names it. The documentation of each crate has the detail.
+
+## Chips
+
+Where a table says "some peripherals", the documentation of the chip's module in
+its crate lists those that have a model. An empty cell means that no gap is
+known.
+
+### Microchip AVR, in `microsim-avr`
+
+| Chip | Not modelled |
+|---|---|
+| [ATmega328P][atmega328p], [ATmega168P][atmega168p] | timer 2's asynchronous operation, the TWI's arbitration and bus errors |
+| [ATmega32U4][atmega32u4] | the ADC's temperature sensor, the TWI's arbitration and bus errors |
+| [ATmega2560][atmega2560] | timer 2's asynchronous operation, the TWI's arbitration and bus errors |
+| [ATmega16U2][atmega16u2] | the comparator's digital input disable, the watchdog's clock dividers above 7, the unique serial number, direct drive and reading of D+ and D- |
+| [ATtiny13A][attiny13a] | |
+| ATtiny2313A, [ATtiny4313][attiny4313] | |
+| ATtiny24A, ATtiny44A, [ATtiny84A][attiny84a] | |
+| ATtiny25, ATtiny45, [ATtiny85][attiny85] | the ATtiny15's clock |
+| ATtiny48, [ATtiny88][attiny88] | the TWI's arbitration and bus errors |
+| ATtiny261A, ATtiny461A, [ATtiny861A][attiny861a] | the comparator's hysteresis |
+| ATtiny441, [ATtiny841][attiny841] | the TWI's collisions, the comparators' hysteresis and output pins, the sampled brown-out detector, the pins' high drive |
+| [ATtiny828][attiny828] | the TWI's collisions, the comparator's hysteresis, the sampled brown-out detector, the high drive of port C |
+| [ATtiny1634][attiny1634] | the TWI's collisions, the comparator's hysteresis, the sampled brown-out detector, the hardware for touch sensing |
+| [ATtiny87, ATtiny167][attiny167] | a clock switch to or from what is on XTAL1, the watchdog's clock monitoring, the current source, the output of the voltage reference |
+| [ATtiny43U][attiny43u] | the boost converter |
+
+### STMicroelectronics STM32, in `microsim-stm32`
+
+| Chip | Core | Not modelled |
+|---|---|---|
+| [STM32C031][stm32c031] | Cortex-M0+ | the ADC |
+| STM32G071 | Cortex-M0+ | the ADC, the DAC, the comparators, VREFBUF, the DMA and its DMAMUX, the CEC, the UCPDs |
+| STM32F303xD/E | Cortex-M4 | some peripherals, such as the ADCs |
+| STM32F411xE | Cortex-M4 | some peripherals, such as the USB |
+| STM32U545 | Cortex-M33 | some peripherals, and TrustZone |
+
+### STMicroelectronics STM8, in `microsim-stm8`
+
+The [STM8S003, STM8S103, STM8S105 and STM8S207][stm8].
+
+### Puya PY32, in `microsim-py32`
+
+All of [these][py32f0] have a Cortex-M0+.
+
+| Chip | Not modelled |
+|---|---|
+| PY32F030, PY32F003, PY32F002A | TIM1's channel 4 as the ADC's hardware trigger |
+| PY32F002B, PY32F002B-C | TIM1's channel 4 as the ADC's hardware trigger |
+| PY32L020 | TIM1's channel 4 as the ADC's hardware trigger, Deep_stop mode while the LSI clocks something or a comparator is on |
+| PY32F021, PY32F031 | see the crate's documentation |
+| PY32F032 | most peripherals |
+| PY32F040, PY32F040-E | some peripherals, such as the CTC |
+| PY32F071, PY32F071-E, PY32F072, PY32F072-E | some peripherals, such as the CTC |
+
+The PY32F002B-C is the wafer version C of the PY32F002B. The PY32F040-E,
+PY32F071-E and PY32F072-E are later versions of the chips they are named after.
+
+### Texas Instruments MSP430, in `microsim-msp430`
+
+The [MSP430G2553 and MSP430FR2433][msp430].
+
+### Raspberry Pi, in `microsim-rp`
+
+The [RP2040][rp2040], with both of its Cortex-M0+ cores. It starts in its boot
+ROM, whose image is not part of Microsim: whoever builds the chip supplies it.
+
+### Nordic, in `microsim-nrf`
+
+The [nRF52840][nrf52840], a Cortex-M4, with these peripherals: the CLOCK, the
+POWER, the NVMC, the write protection of the ACL, the UICR, the FICR, the GPIO,
+the GPIOTE, the SAADC, the TIMERs, the RTCs, the WDT, the PWMs, the UART, the
+UARTEs, the SPIs, the SPIMs, the SPISs, the TWIs, the TWIMs, the TWISs, the
+QSPI, the USBD, the TEMP, the RNG, the PPI, the EGUs and the FPU's interrupt.
+
+### Western Design Center, in `microsim-wdc`
+
+A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
+[W65C51Ns][w65c51n].
+
+## Cores without a chip
+
+`microsim-riscv` has the [Hazard3][hazard3] core of the [RP2350][rp2350], on a
+bare machine with only flash and RAM. The RP2350 itself is not modelled.
+
+## Boards
+
+These come with `microsim-board`, and other board files can use them by name:
+
+| Name | Board |
+|---|---|
+| `arduino-uno-r3-sans-usb` | the Arduino Uno R3 without its USB bridge |
+| `nucleo-g071rb` | the NUCLEO-G071RB without its ST-LINK |
+| `raspberry-pi-pico` | the Raspberry Pi Pico |
+| `xiao-nrf52840` | the Seeed Studio XIAO nRF52840 |
+
+[atmega328p]: https://www.microchip.com/en-us/product/atmega328p
+[atmega168p]: https://www.microchip.com/en-us/product/atmega168p
+[atmega32u4]: https://www.microchip.com/en-us/product/atmega32u4
+[atmega2560]: https://www.microchip.com/en-us/product/atmega2560
+[atmega16u2]: https://www.microchip.com/en-us/product/atmega16u2
+[attiny13a]: https://www.microchip.com/en-us/product/attiny13a
+[attiny4313]: https://www.microchip.com/en-us/product/attiny4313
+[attiny84a]: https://www.microchip.com/en-us/product/attiny84a
+[attiny85]: https://www.microchip.com/en-us/product/attiny85
+[attiny88]: https://www.microchip.com/en-us/product/attiny88
+[attiny861a]: https://www.microchip.com/en-us/product/attiny861a
+[attiny841]: https://www.microchip.com/en-us/product/attiny841
+[attiny828]: https://www.microchip.com/en-us/product/attiny828
+[attiny1634]: https://www.microchip.com/en-us/product/attiny1634
+[attiny167]: https://www.microchip.com/en-us/product/attiny167
+[attiny43u]: https://www.microchip.com/en-us/product/attiny43u
+[stm32c031]: https://www.st.com/en/microcontrollers-microprocessors/stm32c031c6.html
+[py32f0]: https://www.puyasemi.com/en/py32_series.html
+[stm8]: https://www.st.com/en/microcontrollers-microprocessors/stm8-8-bit-mcus.html
+[msp430]: https://www.ti.com/microcontrollers-mcus-processors/msp430-microcontrollers/overview.html
+[nrf52840]: https://www.nordicsemi.com/Products/nRF52840
+[rp2040]: https://www.raspberrypi.com/products/rp2040/
+[rp2350]: https://www.raspberrypi.com/products/rp2350/
+[hazard3]: https://github.com/Wren6991/Hazard3
+[w65c02s]: https://www.westerndesigncenter.com/wdc/w65c02s-chip.php
+[w65c22]: https://www.westerndesigncenter.com/wdc/w65c22-chip.php
+[w65c51n]: https://www.westerndesigncenter.com/wdc/w65c51n-chip.php

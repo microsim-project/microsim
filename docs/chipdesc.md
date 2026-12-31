@@ -3,8 +3,7 @@
 Every chip in Microsim is built from a description. These are TOML files in our
 own format, which are read by the `microsim-desc` crate. This page says
 where the descriptions are, how one is written and checked, and how it becomes
-a chip. `desc/FORMAT.md`, which is also the crate's documentation, defines
-every key.
+a chip. [Chip description format](chip-format.md) defines every key.
 
 ## The files
 
@@ -23,8 +22,8 @@ The files are with the crates that model each family:
 | `stm32/chips/g0`       | STM32G071                         |
 | `stm32/chips/f3`       | STM32F303xE                       |
 | `stm32/chips/f4`       | STM32F411xE                       |
-| `py32/chips/f0`        | PY32F030, PY32F003, PY32F002A, PY32F002B, PY32F002B-C, PY32F021, PY32F031, PY32F032, PY32F040, PY32F040-E, PY32F071, PY32F071-E, PY32F072, PY32F072-E, PY32L020 |
 | `stm32/chips/u5`       | STM32U545                         |
+| `py32/chips/f0`        | PY32F030, PY32F003, PY32F002A, PY32F002B, PY32F002B-C, PY32F021, PY32F031, PY32F032, PY32F040, PY32F040-E, PY32F071, PY32F071-E, PY32F072, PY32F072-E, PY32L020 |
 | `stm8/chips/stm8s`     | STM8S003, STM8S103, STM8S105, STM8S207 |
 | `avr/chips/atmega48`   | ATmega328P, ATmega168P            |
 | `avr/chips/atmega16u4` | ATmega32U4                        |
@@ -76,7 +75,8 @@ symbol, so that a run can be repeated and a test can run over many seeds. A
 part can instead take the datasheet's minimum, typical value or maximum, for
 one parameter or for all, or a value of its own, such as one measured on
 hardware. `Param::Corner` has the seed choose between the minimum and the
-maximum alone, as what fails usually fails at the limits. `microsim_core::param` has the rules.
+maximum alone, as what fails usually fails at the limits.
+`microsim_core::param` has the rules.
 
 A register that the description has and no model implements is still there.
 Touching it faults, naming the peripheral and the register.
@@ -169,8 +169,8 @@ adds the peripheral, the registers it implements, and the signals it uses with
 their direction. Adding one is:
 
 1. Write the model, with its registers and their reset values from the manual.
-2. Register it with its family, in `model` of `stm32/src/c0.rs`, `g0.rs` or
-   `f3.rs`, or in `common_model` if the C0 and the G0 share it.
+2. Register it with its family, in `model` of `stm32/src/c0.rs`, `g0.rs`,
+   `f3.rs`, `f4.rs` or `u5.rs`, or in `common_model` if the C0 and the G0 share it.
 3. Check the kind file's registers against the manual, and mark them checked.
 4. Add the signals' routes to the routes test, checked against the
    datasheet's tables.

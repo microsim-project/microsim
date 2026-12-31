@@ -206,4 +206,4 @@ the reason.
 A path is relative to the file that has it. The library reads no files. It is
 given the board file's text, and asks its caller for each file that the text
 names. Boards that Microsim has are found by their names. Their files are in
-[boards](boards), and name no other file.
+[boards](https://github.com/microsim-project/microsim/tree/main/board/boards), and name no other file.

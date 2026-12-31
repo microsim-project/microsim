@@ -31,12 +31,18 @@ hardware has shown it wrong.
   end. The RTL is the design itself, so where it and the datasheet disagree
   on what the RP2350 does, the RTL is the likelier to be right. Random
   programs and random encodings exercise it beyond the hand-written tests.
-
-All three are compared after every instruction.
+- **ucsim_stm8**, SDCC's simulator, for the STM8 core: registers and the cycle
+  count, and RAM at the end. The instructions whose cycles it counts otherwise
+  than the manual are listed in the test.
+- **GDB's MSP430 simulator** for the MSP430 core and CPUX: registers, and RAM at
+  the end. It does not count cycles.
 - **Microchip's simulator cores** for the ATmega168P and the ATmega2560, in
   `tools/mchp`. Each is compiled from Microchip's hardware description of
   the chip, so it witnesses the peripherals too, where the datasheet says
   nothing.
+
+All but Microchip's are compared after every instruction, apart from what is
+compared at the end.
 
 Test suites that others wrote are witnesses too:
 
@@ -45,15 +51,18 @@ Test suites that others wrote are witnesses too:
   and every bus cycle.
 - **Klaus Dormann's functional tests** for the W65C02S core: programs that
   test every instruction and run to a trap at success or at the failed check.
+- **riscv-arch-test**, the RISC-V certification tests, for the Hazard3 core:
+  programs that check themselves against results of the Sail reference model.
 
-They are submodules in `vendor`, so their tests are `#[ignore]`d.
+The first two are read from submodules in `vendor`, so their tests are
+`#[ignore]`d. The programs of riscv-arch-test are checked in.
 
-The vendors' description files, SVD and ATDF, are witnesses in the same way
-for our chip descriptions (see [Chips](chips.md)).
+The vendors' description files, SVD, ATDF and TI's support files, are witnesses
+in the same way for our chip descriptions (see [Chips](chips.md)).
 
-Unicorn, simavr and Hazard3 need tracers that `nix develop` builds, so their
-tests are `#[ignore]`d. Microchip's core comes from the `resources` submodule and runs
-only on Linux on x86-64.
+The simulators but Microchip's need tracers that `nix develop` builds, so their
+tests are `#[ignore]`d. Microchip's cores come from the `resources` submodule
+and run only on Linux on x86-64.
 
 ## Tests work at the pins
 
@@ -87,8 +96,8 @@ has that handle.
 
 ## Test programs
 
-Small programs are written in the test itself, in assembly, with
-`microsim_asm::avr_asm!` or `thumb_asm!`. The platform's own toolchain
+Small programs are written in the test itself, in assembly, with macros of
+`microsim_asm` such as `avr_asm!` and `thumb_asm!`. The platform's own toolchain
 assembles them, and each crate keeps the results in `tests/asm`, so that the
 tests build without the toolchain.
 

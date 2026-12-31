@@ -7,7 +7,7 @@ still there, and faults when firmware touches it.
 ## Descriptions
 
 A description is a set of TOML files in our own format, which
-`desc/FORMAT.md` defines:
+[Chip description format](chip-format.md) defines:
 
 - a **family file** with the rules every chip of the family follows
 - a **kind file** for each kind of peripheral, such as the STM32C0's USART,
@@ -15,16 +15,9 @@ A description is a set of TOML files in our own format, which
 - a **chip file** for each chip: its core, memories, which peripheral of which
   kind sits where, its pads and packages, and its fuses
 
-The descriptions are with the crates that model the families: `stm32/chips/c0`,
-`py32/chips/f0`, `stm8/chips/stm8s`, `avr/chips/atmega48`,
-`avr/chips/atmega16u4`, `avr/chips/atmega640`, `avr/chips/atmega8u2`,
-`avr/chips/attiny13a`, `avr/chips/attiny2313a`, `avr/chips/attiny24a`,
-`avr/chips/attiny25`, `avr/chips/attiny48`, `avr/chips/attiny261a`,
-`avr/chips/attiny441`, `avr/chips/attiny828`, `avr/chips/attiny1634`,
-`avr/chips/attiny87`, `avr/chips/attiny43u`, `rp/chips/rp2040`,
-`nrf/chips/nrf52`, `msp430/chips/x2xx` and `msp430/chips/fr2xx`. A board is
-described the same way, with its memories and peripherals where it decodes them:
-`wdc/boards/sbc`.
+The descriptions are with the crates that model the families, and
+[Chip descriptions](chipdesc.md) lists them. A board is described the same way,
+with its memories and peripherals where it decodes them.
 
 The format is ours, not a vendor's, because the vendors' files are not the
 datasheet. They have mistakes, and they leave out what a simulation needs,

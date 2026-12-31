@@ -77,7 +77,8 @@ assert_eq!(sim.result_take(&script).unwrap(), b"HELLO");
 | `microsim-riscv` | Hazard3 (RV32) | the core alone |
 
 Not every peripheral of every chip is modelled. Firmware that touches one that
-is not stops with a fault that names it.
+is not stops with a fault that names it. [Supported
+hardware](docs/hardware.md) has the detail.
 
 ## Roadmap
 

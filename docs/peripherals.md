@@ -136,15 +136,15 @@ QEMU. Those translate blocks of guest code into host code, which is fast but
 knows nothing of cycles, so peripherals could not be interleaved with the core
 at the cycle they act.
 
-A core executes one instruction at a time, and counts the cycles each takes
-from the vendor's tables: the Cortex-M0+ Technical Reference Manual, and the
-ATmega328P's instruction set summary. An instruction that reaches a peripheral
-waits for the simulation to catch up to its cycle (see [Time](time.md)).
+A core executes one instruction at a time, and counts the cycles each takes from
+the vendor's tables, such as those of the Cortex-M0+ Technical Reference Manual
+and the ATmega328P's instruction set summary. An instruction that reaches a
+peripheral waits for the simulation to catch up to its cycle (see
+[Time](time.md)).
 
 Memory wait states are not modelled. The STM32's flash latency is
 checked, so that firmware running the clock too fast for it faults, but code
 from flash runs as if it had none.
 
-The Cortex-M0+'s own registers, the NVIC, SysTick and the System Control
-Block, are part of the core in `arm/src/scs.rs`, as they are part of the core
-on the chip.
+A Cortex-M's own registers, the NVIC, SysTick and the System Control Block, are
+part of the core in `arm`, as they are part of the core on the chip.
