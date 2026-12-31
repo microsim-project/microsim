@@ -49,8 +49,7 @@ I2S_LRCLK = "PICO1.GP11"
 MUTE = "PICO1.GP22"
 # The voltage of the light sensor. It is dark unless something drives this.
 LIGHT_SENSE = "PICO1.GP28"
-# The rows of the matrix, from the bottom. The LEDs of a row have a supply while its
-# pin is low, through the transistors Q1 to Q11.
+# The outputs of the decoders, which are low while a row is on, from the bottom.
 C_LA00 = "U11.Y0"
 C_LA01 = "U11.Y1"
 C_LA02 = "U11.Y2"
@@ -62,6 +61,18 @@ C_LA07 = "U11.Y7"
 C_LA08 = "U12.Y0"
 C_LA09 = "U12.Y1"
 C_LA10 = "U12.Y2"
+# The anodes of the rows, which are high while a row is on, from the bottom.
+LA00 = "LA00"
+LA01 = "LA01"
+LA02 = "LA02"
+LA03 = "LA03"
+LA04 = "LA04"
+LA05 = "LA05"
+LA06 = "LA06"
+LA07 = "LA07"
+LA08 = "LA08"
+LA09 = "LA09"
+LA10 = "LA10"
 # The cathodes of the columns, from the left, each red, green and blue. One that is
 # low sinks the current of the LED in the row that is on.
 LCR00 = "U1.OUT0"
@@ -429,6 +440,97 @@ G0 = "GND"
 G1 = "GND"
 G2 = "LA_CTRL_3"
 
+# The transistors that connect the anodes of a row to VLED while its output of the
+# decoder is low. The gate is on the pin 1, the source on 2 and the drain on 3.
+[component.Q1]
+transistor = "SSM3J372R"
+pin = { 1 = "U11.Y0", 2 = "VLED", 3 = "LA00" }
+
+[component.Q2]
+transistor = "SSM3J372R"
+pin = { 1 = "U11.Y1", 2 = "VLED", 3 = "LA01" }
+
+[component.Q3]
+transistor = "SSM3J372R"
+pin = { 1 = "U11.Y2", 2 = "VLED", 3 = "LA02" }
+
+[component.Q4]
+transistor = "SSM3J372R"
+pin = { 1 = "U11.Y3", 2 = "VLED", 3 = "LA03" }
+
+[component.Q5]
+transistor = "SSM3J372R"
+pin = { 1 = "U11.Y4", 2 = "VLED", 3 = "LA04" }
+
+[component.Q6]
+transistor = "SSM3J372R"
+pin = { 1 = "U11.Y5", 2 = "VLED", 3 = "LA05" }
+
+[component.Q7]
+transistor = "SSM3J372R"
+pin = { 1 = "U11.Y6", 2 = "VLED", 3 = "LA06" }
+
+[component.Q8]
+transistor = "SSM3J372R"
+pin = { 1 = "U11.Y7", 2 = "VLED", 3 = "LA07" }
+
+[component.Q9]
+transistor = "SSM3J372R"
+pin = { 1 = "U12.Y0", 2 = "VLED", 3 = "LA08" }
+
+[component.Q10]
+transistor = "SSM3J372R"
+pin = { 1 = "U12.Y1", 2 = "VLED", 3 = "LA09" }
+
+[component.Q11]
+transistor = "SSM3J372R"
+pin = { 1 = "U12.Y2", 2 = "VLED", 3 = "LA10" }
+
+# The resistor networks that pull the rows down while they are off.
+[component.RN1-1]
+resistor = "1 kohm"
+pin = { 1 = "LA00", 2 = "GND" }
+
+[component.RN1-2]
+resistor = "1 kohm"
+pin = { 1 = "LA01", 2 = "GND" }
+
+[component.RN1-3]
+resistor = "1 kohm"
+pin = { 1 = "LA02", 2 = "GND" }
+
+[component.RN1-4]
+resistor = "1 kohm"
+pin = { 1 = "LA03", 2 = "GND" }
+
+[component.RN2-1]
+resistor = "1 kohm"
+pin = { 1 = "LA04", 2 = "GND" }
+
+[component.RN2-2]
+resistor = "1 kohm"
+pin = { 1 = "LA05", 2 = "GND" }
+
+[component.RN2-3]
+resistor = "1 kohm"
+pin = { 1 = "LA06", 2 = "GND" }
+
+[component.RN2-4]
+resistor = "1 kohm"
+pin = { 1 = "LA07", 2 = "GND" }
+
+[component.RN3-1]
+resistor = "1 kohm"
+pin = { 1 = "LA08", 2 = "GND" }
+
+[component.RN3-3]
+resistor = "1 kohm"
+pin = { 1 = "LA09", 2 = "GND" }
+
+[component.RN3-2]
+resistor = "1 kohm"
+pin = { 1 = "LA10", 2 = "GND" }
+
 [component.R3]
 resistor = "5.1 kohm"
 pin = { 1 = "PICO1.GP4", 2 = "3V3" }
@@ -458,8 +560,8 @@ pin = { 1 = "PICO1.VBUS", 2 = "GND" }
 
 # Not simulated:
 #
-# - The LEDs, with Q1 to Q11, the transistors that switch their rows, and the
-#   resistors that pull the rows down.
+# - The LEDs. The monitor LedMatrix of microsim-devices tells from the pins LA00 to
+#   LCB52 when they are lit.
 # - U15 and U16, buffers that take LA_CTRL_0 to LA_CTRL_3 from 3.3 V to VLED. The
 #   schematic does not name the part. Here U11 and U12 are on the pins of the
 #   Pico, so the delay of the buffers is missing.

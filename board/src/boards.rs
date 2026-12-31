@@ -57,10 +57,10 @@ pub const RASPBERRY_PI_PICO_W: &str = include_str!("../boards/raspberry-pi-pico-
 ///
 /// The firmware is for the RP2040 of the Pico W, whose boot ROM is given as the
 /// memory `"rom"` of `"PICO1.U1"`. The LEDs are not simulated. That of row 10,
-/// which is the top one, and column 0 is red while the pins `C_LA10` and
-/// `LCR00` are both low, and green and blue with `LCG00` and `LCB00`. A low
-/// level on a button's pin, such as `SWA`, presses it. The end of the file
-/// lists what is left out.
+/// which is the top one, and column 0 is red while the pin `LA10` is high and
+/// `LCR00` low, and green and blue with `LCG00` and `LCB00`. The `LedMatrix` of
+/// `microsim-devices` tells how long each is lit. A low level on a button's
+/// pin, such as `SWA`, presses it. The end of the file lists what is left out.
 pub const GALACTIC_UNICORN: &str = include_str!("../boards/galactic-unicorn.toml");
 
 /// The NUCLEO-G071RB without its ST-LINK.

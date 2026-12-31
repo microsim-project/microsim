@@ -17,6 +17,7 @@ microsim-core.workspace = true
 microsim-loader.workspace = true
 microsim-netlist.workspace = true
 microsim-parts = { workspace = true, features = [
+  "discrete",
   "io",
   "logic",
   "memory",

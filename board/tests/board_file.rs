@@ -390,6 +390,23 @@ fn a_resonator_has_a_capacitor_from_either_end_to_its_pin_2() {
     assert!(elements.contains(&Element::Crystal { ends: [one, three], crystal }));
 }
 
+/// SSM3J372R datasheet, revision 8.0, section 3: 1 is the gate, 2 the source
+/// and 3 the drain.
+#[test]
+fn a_transistor_switches_its_drain_to_its_source_while_its_gate_is_low() {
+    for (gate, level) in [("GND", Level::High), ("5V", Level::Low)] {
+        let text = format!(
+            "name = \"switch\"
+             [power.5V]\nvoltage = \"5 V\"\nreference = \"GND\"
+             [pin]\nOUT = \"Q1.3\"
+             [component.Q1]\ntransistor = \"SSM3J372R\"\npin = {{ 1 = \"{gate}\", 2 = \"5V\" }}
+             [component.R1]\nresistor = \"1 kohm\"\npin = {{ 1 = \"Q1.3\", 2 = \"GND\" }}"
+        );
+        let (mut sim, board) = build(load(&text).unwrap());
+        assert_eq!(levels(&mut sim, &board, ["OUT"]), [level], "gate on {gate}");
+    }
+}
+
 #[test]
 fn a_resistor_is_within_its_tolerance() {
     let text = DIVIDER.replacen("pin = {", "tolerance = \"10 %\"\npin = {", 1);

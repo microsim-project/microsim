@@ -15,7 +15,9 @@ What changes for users of `microsim-board`.
 - Has the board files of the NUCLEO-G071RB without its ST-LINK, of the Seeed
   Studio XIAO nRF52840, of the Raspberry Pi Pico W without its wireless chip and
   of Pimoroni's Galactic Unicorn without its LEDs, in `boards`.
-- `catalogue::standard` has the 74HCS138.
+- `catalogue::standard` has the 74HCS138, and `catalogue::ssm3j372r` makes the
+  P-channel MOSFET SSM3J372R.
+- A component of a board file can be a `transistor`, which is an SSM3J372R.
 - `fuse` in a board file also takes a whole fuse byte of an AVR, by the names
   `LOW`, `HIGH` and `EXTENDED`.
 

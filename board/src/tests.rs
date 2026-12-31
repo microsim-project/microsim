@@ -532,6 +532,22 @@ fn an_at28c16_is_placed_with_its_contents() {
     assert_eq!(settled(sim, board.net("/D0").unwrap()), Level::High);
 }
 
+/// SSM3J372R datasheet, revision 8.0, section 3: 1 is the gate, 2 the source
+/// and 3 the drain.
+#[test]
+fn an_ssm3j372r_from_the_catalogue_switches_its_drain_to_its_source() {
+    let netlist = netlist(
+        &[("Q1", "SSM3J372R")],
+        &[("VCC", &[("Q1", 2)]), ("GND", &[("Q1", 1)]), ("/OUT", &[("Q1", 3)])],
+    );
+    let mut catalogue = Catalogue::new();
+    catalogue.insert("SSM3J372R", catalogue::ssm3j372r());
+    let mut sim = Sim::new();
+    let board =
+        Builder::new(&netlist, &catalogue, "VCC", "GND").volts(5.0).build(&mut sim).unwrap();
+    assert_eq!(settled(sim, board.net("/OUT").unwrap()), Level::High);
+}
+
 /// A resistor goes on a board without supply pins, and one from VCC pulls
 /// its other end up.
 #[test]

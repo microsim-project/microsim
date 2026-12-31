@@ -8,7 +8,7 @@ use microsim_core::param::Param;
 use microsim_core::units::{Capacitance, Ratio};
 use serde::Deserialize;
 
-use super::{Error, Kind, Part, Source, Value, invalid, list, quantity, wiring};
+use super::{Error, Kind, Part, Source, Transistor, Value, invalid, list, quantity, wiring};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,6 +56,7 @@ pub struct Component {
     capacitor: Option<String>,
     crystal: Option<String>,
     resonator: Option<String>,
+    transistor: Option<String>,
 
     #[serde(default)]
     pin: BTreeMap<String, String>,
@@ -71,7 +72,7 @@ pub struct Component {
 }
 
 /// The keys that say what a component is.
-const KINDS: &str = "part, board, resistor, capacitor, crystal or resonator";
+const KINDS: &str = "part, board, resistor, capacitor, crystal, resonator or transistor";
 
 impl Component {
     /// The component at `key`, if it is of one kind and has only the keys that
@@ -98,6 +99,7 @@ impl Component {
             ("capacitor", self.capacitor.take()),
             ("crystal", self.crystal.take()),
             ("resonator", self.resonator.take()),
+            ("transistor", self.transistor.take()),
         ];
         let mut given = kinds.into_iter().filter_map(|(kind, value)| Some((kind, value?)));
         let Some((kind, value)) = given.next() else {
@@ -119,6 +121,7 @@ impl Component {
             },
             "capacitor" => Kind::Capacitor(nonzero(&at, &value)?),
             "crystal" => Kind::Crystal(nonzero(&at, &value)?),
+            "transistor" => Kind::Transistor(transistor(&at, &value)?),
             _ => Kind::Resonator {
                 frequency: nonzero(&at, &value)?,
                 capacitors: self.capacitors(key)?,
@@ -194,6 +197,13 @@ impl Component {
             }
             None => Ok(()),
         }
+    }
+}
+
+fn transistor(key: &str, name: &str) -> Result<Transistor, Error> {
+    match name {
+        "SSM3J372R" => Ok(Transistor::Ssm3j372r),
+        _ => invalid(key, format!("there is no transistor {name}, only SSM3J372R")),
     }
 }
 

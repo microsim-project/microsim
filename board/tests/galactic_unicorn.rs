@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use microsim_board::file::{Board, File};
 use microsim_board::{boards, load};
 use microsim_core::FindingKind;
-use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, Electrical, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
+use microsim_devices::led_matrix::LedMatrix;
 use microsim_devices::serial::SerialPort;
 
 /// The nets of the schematic with the parts of the board file, but for the
@@ -43,9 +44,23 @@ const NETS: &[(&str, &str)] = &[
     ("3V3", "PICO1.3V3 U1.24 U2.24 U3.24 U4.24 U5.24 U6.24 U7.24 U8.24 U9.24 U10.24 3V3"),
     ("3V3", "PICO1.3V3 R3.2 R2.2 R18.2 R19.2"),
     ("VLED", "U11.16 U12.16 U11.6"),
+    ("VLED", "U11.16 Q1.2 Q2.2 Q3.2 Q4.2 Q5.2 Q6.2 Q7.2 Q8.2 Q9.2 Q10.2 Q11.2"),
     ("GND", "PICO1.GND U1.1 U2.1 U3.1 U4.1 U5.1 U6.1 U7.1 U8.1 U9.1 U10.1 GND"),
     ("GND", "PICO1.GND U11.8 U12.8 U11.4 U12.4 U12.5 R9.2 R7.2"),
     ("GND", "PICO1.GND R1.2 R24.2 R25.2 R13.2 R15.2 R6.2 R11.2 R12.2 R16.2 R17.2"),
+    ("GND", "PICO1.GND RN1-1.2 RN1-2.2 RN1-3.2 RN1-4.2 RN2-1.2 RN2-2.2 RN2-3.2 RN2-4.2"),
+    ("GND", "PICO1.GND RN3-1.2 RN3-2.2 RN3-3.2"),
+    ("LA00", "Q1.3 RN1-1.1 LA00"),
+    ("LA01", "Q2.3 RN1-2.1 LA01"),
+    ("LA02", "Q3.3 RN1-3.1 LA02"),
+    ("LA03", "Q4.3 RN1-4.1 LA03"),
+    ("LA04", "Q5.3 RN2-1.1 LA04"),
+    ("LA05", "Q6.3 RN2-2.1 LA05"),
+    ("LA06", "Q7.3 RN2-3.1 LA06"),
+    ("LA07", "Q8.3 RN2-4.1 LA07"),
+    ("LA08", "Q9.3 RN3-1.1 LA08"),
+    ("LA09", "Q10.3 RN3-3.1 LA09"),
+    ("LA10", "Q11.3 RN3-2.1 LA10"),
     // U15 and U16 are between the two halves of each of these.
     ("LA_CTRL_0", "PICO1.GP17 U11.1 U12.1"),
     ("LA_CTRL_1", "PICO1.GP18 U11.2 U12.2"),
@@ -73,15 +88,17 @@ const NETS: &[(&str, &str)] = &[
     ("U10 IREF", "U10.23 R17.1"),
 ];
 
-/// The pins of the board that are on an output of a driver, each with that
-/// output by its number.
+/// The pins of the board that are on an output of a driver, each with what else
+/// is on its net, by its number.
 ///
-/// U11 has C_LA00 to C_LA07 on Y0 to Y7, and U12 the others from Y0 on. The
-/// columns are on OUT0 to OUT15 of U1 to U10 in order, each red, green and
-/// blue, and OUT15 of U10 is open.
+/// U11 has C_LA00 to C_LA07 on Y0 to Y7, and U12 the others from Y0 on, each
+/// with the gate of one of Q1 to Q11. The columns are on OUT0 to OUT15 of U1 to
+/// U10 in order, each red, green and blue, and OUT15 of U10 is open.
 fn outputs() -> Vec<(String, String)> {
     let y = [15, 14, 13, 12, 11, 10, 9, 7];
-    let row = |row: usize| (format!("C_LA{row:02}"), format!("U{}.{}", 11 + row / 8, y[row % 8]));
+    let row = |row: usize| {
+        (format!("C_LA{row:02}"), format!("U{}.{} Q{}.1", 11 + row / 8, y[row % 8], row + 1))
+    };
     let column = |cathode: usize| {
         let colour = ["R", "G", "B"][cathode % 3];
         let output = format!("U{}.{}", 1 + cathode / 16, 5 + cathode % 16);
@@ -110,8 +127,9 @@ fn the_galactic_unicorn_is_connected_as_in_pimoronis_schematic() {
     let mut compared = BTreeSet::new();
     let outputs = outputs();
     let nets = NETS.iter().map(|(name, pins)| (*name, pins.split(' ').collect::<Vec<_>>()));
-    let nets =
-        nets.chain(outputs.iter().map(|(name, output)| (&name[..], vec![name, &output[..]])));
+    let nets = nets.chain(outputs.iter().map(|(name, pins)| {
+        (&name[..], std::iter::once(&name[..]).chain(pins.split(' ')).collect())
+    }));
     for (name, pins) in nets {
         for pin in &pins {
             // Pins are on one net exactly if they are on one of the
@@ -135,6 +153,7 @@ fn the_galactic_unicorn_is_connected_as_in_pimoronis_schematic() {
         let pins = match reference.as_str() {
             "PICO1" => 28,
             "U11" | "U12" => 16,
+            transistor if transistor.starts_with('Q') => 3,
             driver if driver.starts_with('U') => 24,
             _ => 2,
         };
@@ -144,49 +163,13 @@ fn the_galactic_unicorn_is_connected_as_in_pimoronis_schematic() {
     }
 }
 
-/// The stretches from `from` to `to` in which `net` was low.
-fn low(sim: &Sim, net: NetId, from: Time, to: Time) -> Vec<(Time, Time)> {
-    let history = sim.nets().history(net);
-    let ends = history.iter().skip(1).map(|&(end, _)| end).chain([to]);
-    history
-        .iter()
-        .zip(ends)
-        .filter(|((_, level), _)| *level == Level::Low)
-        .map(|(&(start, _), end)| (start.max(from), end.min(to)))
-        .filter(|(start, end)| start < end)
-        .collect()
-}
-
-/// How long both nets were low together.
-fn overlap(row: &[(Time, Time)], column: &[(Time, Time)]) -> Time {
-    let mut columns = column.iter().copied().peekable();
-    let mut total = Time::ZERO;
-    for &(row_start, row_end) in row {
-        while let Some(&(start, end)) = columns.peek() {
-            if start >= row_end {
-                break;
-            }
-            let (start, last) = (start.max(row_start), end.min(row_end));
-            if start < last {
-                total += last - start;
-            }
-            if end > row_end {
-                break;
-            }
-            columns.next();
-        }
-    }
-    total
-}
-
 /// A colour that comes over a UART lights the LED at the top left, and no
 /// other.
 ///
 /// The firmware is `unicorn.elf` of `microsim-rp`, written with
-/// pimoroni-unicorn-rs. An LED is lit while its row and its column are low. A
-/// picture has 14 frames for each row, and frame n lights the LEDs whose value
-/// has bit n for 2^n + 3 cycles of 8 ns. By the library's gamma table, 0x88 is
-/// 4043 and 0xFF is 16242.
+/// pimoroni-unicorn-rs. A picture has 14 frames for each row, and frame n
+/// lights the LEDs whose value has bit n for 2^n + 3 cycles of 8 ns. By the
+/// library's gamma table, 0x88 is 4043 and 0xFF is 16242.
 ///
 /// The firmware does two things that the FM6047's datasheet, S&CIC1879 version
 /// 1.0, does not allow. Frame 0 has OE low for 32 ns, where page 7 asks for 40
@@ -224,21 +207,23 @@ fn the_galactic_unicorn_shows_a_colour_from_the_uart() {
     // GND.
     assert_eq!(answer, b"0\n");
 
-    // From the start of the bottom row to its next, once the colour is set.
-    let bottom = low(&sim, net("C_LA00"), answered, sim.now());
-    let starts: Vec<_> =
-        bottom.iter().map(|&(start, _)| start).filter(|&at| at > answered).collect();
-    let (from, to) = (starts[starts.len() - 2], starts[starts.len() - 1]);
-    let rows: Vec<_> =
-        (0..11).map(|row| low(&sim, net(&format!("C_LA{row:02}")), from, to)).collect();
+    let anodes = (0..11).map(|row| net(&format!("LA{row:02}")));
+    let cathodes = (0..53).flat_map(|column| ["R", "G", "B"].map(|colour| (colour, column)));
+    let cathodes = cathodes.map(|(colour, column)| net(&format!("LC{colour}{column:02}")));
+    let matrix = LedMatrix::new(anodes, cathodes);
+    let pictures = matrix.frames(&sim, net("LA00"), answered..sim.now()).unwrap();
+    // The colour may have been set in the middle of the first.
+    let picture = pictures.last().expect("there is a picture");
     let lit_for = |value: u32| Time::from_ns(8) * u64::from(value + 3 * value.count_ones());
-    for column in 0..53 {
-        for (colour, value) in [("R", 4_043), ("G", 16_242), ("B", 0)] {
-            let cathode = low(&sim, net(&format!("LC{colour}{column:02}")), from, to);
-            for (row, anode) in rows.iter().enumerate() {
-                let expected = if (row, column) == (10, 0) { lit_for(value) } else { Time::ZERO };
-                assert_eq!(overlap(anode, &cathode), expected, "{colour} of {row}, {column}");
-            }
+    let top_left = |cathode| match cathode {
+        0 => lit_for(4_043),
+        1 => lit_for(16_242),
+        _ => Time::ZERO,
+    };
+    for row in 0..11 {
+        for cathode in 0..3 * 53 {
+            let expected = if row == 10 { top_left(cathode) } else { Time::ZERO };
+            assert_eq!(picture.lit(row, cathode), expected, "row {row}, cathode {cathode}");
         }
     }
     // Those that the test allows, without those of the flash that the Pico W
