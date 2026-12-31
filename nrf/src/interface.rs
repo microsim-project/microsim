@@ -40,6 +40,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::NetId;
 use microsim_core::{ComponentId, PeripheralFault};
 
+use crate::nvmc::Area;
 use crate::ppi::{EVENT, event_tell};
 use crate::unmodelled::{Group, Registers};
 
@@ -176,6 +177,13 @@ pub(crate) trait Model: Clone + Send + 'static {
     fn write(&mut self, offset: u32, value: u32, io: &mut Io) -> Result<(), Refused> {
         let _ = (offset, value, io);
         Err(Refused::NoModel)
+    }
+
+    /// Begin a read of what is at `offset` in the block's window, which the
+    /// model's function answers.
+    fn window_read(&mut self, offset: u32, size: Size, io: &mut Io) -> Result<(), Refused> {
+        let _ = (offset, size, io);
+        unreachable!("only the QSPI has a window");
     }
 
     /// The events whose registers a reset by `cause` leaves as they are.
@@ -321,6 +329,8 @@ impl Io<'_, '_> {
 pub(crate) struct Block<M> {
     interface: Interface,
     pub model: M,
+    /// Where the peripheral has memory of its own, if it does.
+    window: Option<Area>,
     /// The chip went into System OFF during a transfer by EasyDMA.
     is_interrupted: bool,
 }
@@ -348,7 +358,19 @@ impl<M: Model> Block<M> {
             triggered: VecDeque::new(),
             requests: Requests::default(),
         };
-        Block { interface, model, is_interrupted: false }
+        Block { interface, model, window: None, is_interrupted: false }
+    }
+
+    /// It with memory of its own at `window`.
+    pub fn with_window(mut self, window: Area) -> Block<M> {
+        self.window = Some(window);
+        self
+    }
+
+    /// The offset of `address` in the window, if it is there.
+    fn window_offset(&self, address: u32) -> Option<u32> {
+        let (start, size) = self.window?;
+        address.checked_sub(start).filter(|&offset| offset < size)
     }
 
     /// It with the connections of `events` to the PPI swapped.
@@ -499,6 +521,11 @@ impl<M: Model> Block<M> {
 
 impl<M: Model> MemoryMapped for Block<M> {
     fn read(&mut self, address: u32, size: Size, bus: &mut BusCx) -> Result<u32, PeripheralFault> {
+        if let Some(offset) = self.window_offset(address) {
+            bus.defer()?;
+            let begun = self.run(bus, |model, io| model.window_read(offset, size, io));
+            return begun.map(|()| 0).map_err(|refused| self.fault(address, refused));
+        }
         self.check(size)?;
         let offset = address - self.interface.registers.base;
         self.catch_up(bus).map_err(|refused| self.fault(address, refused))?;
@@ -515,6 +542,9 @@ impl<M: Model> MemoryMapped for Block<M> {
         value: u32,
         bus: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        if self.window_offset(address).is_some() {
+            return Err(PeripheralFault::BadDataAddress { addr: address });
+        }
         self.check(size)?;
         let offset = address - self.interface.registers.base;
         self.catch_up(bus).map_err(|refused| self.fault(address, refused))?;

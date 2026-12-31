@@ -45,11 +45,13 @@ bit_band = false
 reset_hz = 64_000_000
 
 # Section 4.2: 1024 kB of flash and 256 kB of RAM, which is also at code_ram
-# for the ICODE and DCODE buses.
+# for the ICODE and DCODE buses. Section 4.2.3: what the QSPI reads from an
+# external flash memory is at xip.
 [memory]
 flash = { start = 0x0000_0000, size = 0x10_0000, checked = true }
 ram = { start = 0x2000_0000, size = 0x4_0000, checked = true }
 code_ram = { start = 0x0080_0000, size = 0x4_0000, checked = true }
+xip = { start = 0x1200_0000, size = 0x800_0000, checked = true }
 
 # Table 112, without the container code at the end of an order code. F is the
 # build code of revision 3 and later, whose access port protection firmware

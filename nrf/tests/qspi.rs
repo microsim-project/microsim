@@ -2,13 +2,15 @@
 //!
 //! The memory is a P25Q16H, the one of the XIAO nRF52840, on that board's pins.
 
-use microsim_core::sim::Time;
+use microsim_asm::thumb_asm;
 use microsim_core::sim::net::Level;
+use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_nrf::nrf52840::Standalone;
 use microsim_parts::memory::p25q16h::{self, Flash, Timing};
 
-use crate::chip::{Bus, crystal_place, idle, level, program, skip, trace, until, wait, word};
+use crate::chip::{Bus, chip, crystal_place, idle, level, program, skip, trace, until, wait, word};
 
 const QSPI: u32 = 0x4002_9000;
 const IRQ: u32 = 41;
@@ -39,6 +41,7 @@ const XIPOFFSET: u32 = QSPI + 0x540;
 const IFCONFIG0: u32 = QSPI + 0x544;
 const IFCONFIG1: u32 = QSPI + 0x600;
 const STATUS: u32 = QSPI + 0x604;
+const DPMDUR: u32 = QSPI + 0x614;
 const ADDRCONF: u32 = QSPI + 0x624;
 const CINSTRCONF: u32 = QSPI + 0x634;
 const CINSTRDAT0: u32 = QSPI + 0x638;
@@ -55,6 +58,8 @@ const PPSIZE_512: u32 = 1 << 12;
 const FAST: u32 = 0x0004_0401;
 const DPMEN: u32 = 1 << 24;
 const MODE_3: u32 = 1 << 25;
+/// STATUS.DPM.
+const DPM: u32 = 1 << 2;
 /// SCKFREQ that makes 8 MHz.
 const M8: u32 = 3 << 28;
 
@@ -116,11 +121,15 @@ fn custom(mcu: &mut Standalone, bytes: &[u8], settings: u32) {
 /// A QSPI with its pins and `settings`, which is enabled.
 fn enabled(settings: &[(u32, u32)]) -> Standalone {
     let mut mcu = idle();
+    enable(&mut mcu, settings);
+    mcu
+}
+
+fn enable(mcu: &mut Standalone, settings: &[(u32, u32)]) {
     for &(register, value) in PINS.iter().chain(settings) {
         mcu.set(register, value);
     }
     mcu.set(ENABLE, 1);
-    mcu
 }
 
 /// An activated one without a memory, whose data lines are pulled down, so that
@@ -139,25 +148,31 @@ fn image_byte(address: u32) -> u8 {
     (address * 7 + address / 256 + 3) as u8
 }
 
-fn flash_add(mcu: &mut Standalone) -> Flash {
+fn flash_add(mcu: &mut Standalone, image: &[u8]) -> Flash {
     let [cs, sclk, si, so, wp, hold] =
         [CSN, SCK, IO[0], IO[1], IO[2], IO[3]].map(|pad| mcu.pad(pad).unwrap());
     let pins = p25q16h::Pins { cs, sclk, si, so, wp, hold };
     let rails = mcu.rails;
-    let image: Vec<u8> = (0..0x2_0000).map(image_byte).collect();
     let mut board = mcu.sim.component_build("U2", Some("P25Q16H")).on(rails);
-    p25q16h::add(&mut board, pins, Timing::MAX, &image)
+    p25q16h::add(&mut board, pins, Timing::MAX, image)
 }
 
 /// An activated QSPI with a P25Q16H whose bit QE is set.
 fn with_flash(settings: &[(u32, u32)]) -> (Standalone, Flash) {
-    let mut mcu = enabled(settings);
-    let flash = flash_add(&mut mcu);
-    done(&mut mcu, ACTIVATE);
-    custom(&mut mcu, &[0x01, 0, 2], LIO3 | WREN | WIPWAIT);
-    ready(&mut mcu);
-    wait(&mut mcu, Time::from_ms(13));
+    let mut mcu = idle();
+    let image: Vec<u8> = (0..0x2_0000).map(image_byte).collect();
+    let flash = flash_start(&mut mcu, settings, &image);
     (mcu, flash)
+}
+
+fn flash_start(mcu: &mut Standalone, settings: &[(u32, u32)], image: &[u8]) -> Flash {
+    enable(mcu, settings);
+    let flash = flash_add(mcu, image);
+    done(mcu, ACTIVATE);
+    custom(mcu, &[0x01, 0, 2], LIO3 | WREN | WIPWAIT);
+    ready(mcu);
+    wait(mcu, Time::from_ms(13));
+    flash
 }
 
 fn ram_fill(mcu: &mut Standalone, bytes: &[u8]) {
@@ -735,9 +750,11 @@ fn what_the_document_leaves_open_is_a_fault() {
     refused(&[], CINSTRCONF, 0xA9F);
     refused(&[], CINSTRCONF, 1 << 18 | 0x19F);
     refused(&[], CINSTRCONF, LFSTOP | 0x19F);
-    // The deep power-down mode has no model.
-    refused(&[], IFCONFIG0, DPMENABLE);
+    // "Enable deep power-down mode (DPM) feature."
     refused(&[], IFCONFIG1, FAST | DPMEN);
+    refused(&[(IFCONFIG0, DPMENABLE), (DEACTIVATE, 1)], IFCONFIG1, FAST | DPMEN);
+    let enters = [(IFCONFIG0, DPMENABLE), (DPMDUR, 0), (IFCONFIG1, FAST | DPMEN)];
+    refused(&enters, ERASESTART, 1);
 }
 
 /// Section 6.19.6.1: in a long frame "every write to the CINSTRCONF [...] must
@@ -758,4 +775,366 @@ fn a_long_frame_allows_nothing_else() {
         ready(&mut mcu);
         assert!(mcu.try_set(register, value).is_err(), "{register:#x} {value:#x}");
     }
+}
+
+/// Section 6.19.7 and 6.19.10.29: DPMEN enters and leaves the deep power-down
+/// mode, with DP and DPE of table 34, and ENTER and EXIT of DPMDUR, in units of
+/// "256 * 62.5 ns", are when STATUS tells and READY comes.
+#[test]
+fn dpmen_enters_and_leaves_deep_power_down() {
+    let mut mcu = alone(&[(IFCONFIG0, DPMENABLE), (DPMDUR, 2 << 16 | 3)]);
+    let ready = 1 << 3;
+    for (dpmen, opcode, units, before, after) in [(DPMEN, 0xB9, 3, 0, DPM), (0, 0xAB, 2, DPM, 0)] {
+        let start = mcu.cycles();
+        mcu.set(IFCONFIG1, FAST | dpmen);
+        assert_eq!(mcu.get(STATUS), before);
+        assert_eq!(frames(&mut mcu), [one(&[opcode])]);
+        let passed = mcu.cycles() - start;
+        assert!((units * 1024..units * 1024 + 40).contains(&passed), "{passed}");
+        assert_eq!(mcu.get(STATUS), ready | after);
+    }
+}
+
+/// Section 6.19.7, with a memory that takes 3 µs to enter the mode and 8 µs to
+/// leave it.
+#[test]
+fn the_memory_works_again_after_deep_power_down() {
+    let (mut mcu, _) = with_flash(&[(IFCONFIG0, DPMENABLE), (DPMDUR, 1 << 16 | 1)]);
+    for dpmen in [DPMEN, 0] {
+        mcu.set(IFCONFIG1, FAST | dpmen);
+        ready(&mut mcu);
+    }
+    read_start(&mut mcu, 0x80, 4);
+    ready(&mut mcu);
+    let expected: Vec<u8> = (0x80..0x84).map(image_byte).collect();
+    assert_eq!(ram(&mcu, 4), expected);
+    assert_eq!(mcu.sim.findings(), []);
+}
+
+/// The XIP region (section 4.2.3).
+const XIP: u32 = 0x1200_0000;
+/// What the programs wait for, their argument, and where they put their
+/// results.
+const GO: u32 = 0x2000_0000;
+const ARGUMENT: u32 = 0x2000_0004;
+const RESULTS: u32 = 0x2000_0008;
+
+/// Calls the function at the argument, and stores what it returns.
+const CALLS: &[u8] = thumb_asm!(
+    cpu = "cortex-m4",
+    base = "0x0",
+    "
+        .word 0x20040000, main
+        .thumb_func
+    main:
+        ldr r4, =0x20000000
+    1:  ldr r0, [r4]
+        cmp r0, #0
+        beq 1b
+        ldr r0, [r4, #4]
+        blx r0
+        str r0, [r4, #8]
+        b .
+    "
+);
+
+/// The sum of the numbers from 1 to 10, with a constant from after the code.
+const SUM: &[u8] = thumb_asm!(
+    cpu = "cortex-m4",
+    base = "0x12000100",
+    "
+        .thumb_func
+    sum:
+        ldr r0, =0x10000
+        movs r1, #10
+    1:  adds r0, r1
+        subs r1, #1
+        bne 1b
+        bx lr
+    "
+);
+
+/// Eight instructions of 16 bits, and a return.
+const STRAIGHT: &[u8] = thumb_asm!(
+    cpu = "cortex-m4",
+    base = "0x12000100",
+    "
+        .thumb_func
+    straight:
+        movs r0, #1
+        adds r0, #1
+        adds r0, #1
+        adds r0, #1
+        adds r0, #1
+        adds r0, #1
+        adds r0, #1
+        bx lr
+    "
+);
+
+/// Loads a word, a halfword and a byte from the argument on.
+const LOADS: &[u8] = thumb_asm!(
+    cpu = "cortex-m4",
+    base = "0x0",
+    "
+        .word 0x20040000, main
+        .thumb_func
+    main:
+        ldr r4, =0x20000000
+    1:  ldr r0, [r4]
+        cmp r0, #0
+        beq 1b
+        ldr r0, [r4, #4]
+        ldr r1, [r0]
+        ldrh r2, [r0, #6]
+        ldrb r3, [r0, #9]
+        str r1, [r4, #8]
+        str r2, [r4, #12]
+        str r3, [r4, #16]
+        b .
+    "
+);
+
+/// Loads a pointer from the argument, and from 8 bytes after where it points.
+const FOLLOWS: &[u8] = thumb_asm!(
+    cpu = "cortex-m4",
+    base = "0x0",
+    "
+        .word 0x20040000, main
+        .thumb_func
+    main:
+        ldr r4, =0x20000000
+    1:  ldr r0, [r4]
+        cmp r0, #0
+        beq 1b
+        ldr r0, [r4, #4]
+        ldr r1, [r0]
+        ldr r2, [r1, #8]
+        str r2, [r4, #8]
+        b .
+    "
+);
+
+/// The same with another instruction between the loads.
+const FOLLOWS_LATER: &[u8] = thumb_asm!(
+    cpu = "cortex-m4",
+    base = "0x0",
+    "
+        .word 0x20040000, main
+        .thumb_func
+    main:
+        ldr r4, =0x20000000
+    1:  ldr r0, [r4]
+        cmp r0, #0
+        beq 1b
+        ldr r0, [r4, #4]
+        ldr r1, [r0]
+        nop
+        ldr r2, [r1, #8]
+        str r2, [r4, #8]
+        b .
+    "
+);
+
+/// Loads two words from the argument on.
+const LOADS_TWO: &[u8] = thumb_asm!(
+    cpu = "cortex-m4",
+    base = "0x0",
+    "
+        .word 0x20040000, main
+        .thumb_func
+    main:
+        ldr r4, =0x20000000
+    1:  ldr r0, [r4]
+        cmp r0, #0
+        beq 1b
+        ldr r0, [r4, #4]
+        ldr r1, [r0]
+        ldr r2, [r0, #4]
+        str r2, [r4, #8]
+        b .
+    "
+);
+
+/// Stores to the argument.
+const STORES: &[u8] = thumb_asm!(
+    cpu = "cortex-m4",
+    base = "0x0",
+    "
+        .word 0x20040000, main
+        .thumb_func
+    main:
+        ldr r4, =0x20000000
+    1:  ldr r0, [r4]
+        cmp r0, #0
+        beq 1b
+        ldr r0, [r4, #4]
+        str r0, [r0]
+        b .
+    "
+);
+
+/// READOC of READ4IO.
+const QUAD: (u32, u32) = (IFCONFIG0, 4);
+
+/// A chip that runs `program`, which waits for `GO`, with an activated QSPI
+/// whose memory has `image`.
+fn waiting(program: &[u8], settings: &[(u32, u32)], image: &[u8]) -> Standalone {
+    let mut mcu = chip();
+    mcu.load(&elf_parse(program, EM_ARM).unwrap()).unwrap();
+    skip(&mut mcu, 100);
+    flash_start(&mut mcu, settings, image);
+    mcu
+}
+
+/// Have the program go on with `argument`.
+fn go(mcu: &mut Standalone, argument: u32) {
+    program(mcu, ARGUMENT, argument);
+    program(mcu, GO, 1);
+}
+
+/// The image of a memory with `program` where it is in the XIP region.
+fn image_of(program: &[u8]) -> Vec<u8> {
+    let mut image = vec![0xFF; 0x2000];
+    for segment in elf_parse(program, EM_ARM).unwrap() {
+        let start = (segment.addr - XIP) as usize;
+        image[start..start + segment.data.len()].copy_from_slice(&segment.data);
+    }
+    image
+}
+
+/// Run for 50 µs.
+fn run(mut mcu: Standalone, argument: u32) -> (Standalone, Result<Stop, Fault>) {
+    go(&mut mcu, argument);
+    let end = mcu.now() + Time::from_us(50);
+    let stop = mcu.advance_to(end);
+    (mcu, stop)
+}
+
+/// Section 6.19.5: "the CPU can execute code from the external flash by
+/// accessing the XIP memory region", whose start "will map to the address
+/// XIPOFFSET".
+#[test]
+fn the_cpu_executes_from_the_memory() {
+    for offset in [0, 0x1000] {
+        for readoc in 0..5 {
+            let mut image = vec![0xFF; offset as usize];
+            image.extend(image_of(SUM));
+            let settings = [(IFCONFIG0, readoc), (IFCONFIG1, FAST), (XIPOFFSET, offset)];
+            let (mcu, stop) = run(waiting(CALLS, &settings, &image), XIP + 0x101);
+            assert!(stop.is_ok(), "{stop:?}");
+            assert_eq!(word(&mcu, RESULTS), 0x1_0037, "{offset:#x} {readoc}");
+            assert_eq!(mcu.sim.findings(), []);
+        }
+    }
+}
+
+/// Section 6.19.5, for data of each size.
+#[test]
+fn the_cpu_loads_from_the_memory() {
+    let image: Vec<u8> = (0..0x1000).map(image_byte).collect();
+    let (mcu, stop) = run(waiting(LOADS, &[QUAD], &image), XIP + 0x204);
+    assert!(stop.is_ok(), "{stop:?}");
+    let byte = |address| u32::from(image_byte(address));
+    let half = |address| byte(address) | byte(address + 1) << 8;
+    let expected = [half(0x204) | half(0x206) << 16, half(0x20A), byte(0x20D)];
+    assert_eq!([0, 4, 8].map(|n| word(&mcu, RESULTS + n)), expected);
+}
+
+/// Section 6.19.11.1: the "XIP fetch frequency for 16 bit instructions" is
+/// 8 MHz, the four periods of SCK of their data on four lines at 32 MHz. That
+/// leaves no time for the opcode, the address or a rise of CSN.
+#[test]
+fn consecutive_instructions_come_in_one_read() {
+    let mut mcu = waiting(CALLS, &[QUAD, (IFCONFIG1, FAST)], &image_of(STRAIGHT));
+    go(&mut mcu, XIP + 0x101);
+    let start = mcu.cycles();
+    let (mut csn, mut sck) = (String::new(), String::new());
+    for cycle in start..start + 400 {
+        mcu.advance_to(mcu.time_of_cycle(cycle)).unwrap();
+        for (pad, levels) in [(CSN, &mut csn), (SCK, &mut sck)] {
+            levels.push(if level(&mcu, pad) == Level::High { '1' } else { '0' });
+        }
+    }
+    assert_eq!(word(&mcu, RESULTS), 7);
+    let selected = csn.trim_start_matches('1');
+    assert!(!selected.contains('1'));
+    // The opcode on one line, the address and the dummy bits, and the data.
+    assert_eq!(sck.matches("01").count(), 8 + 6 + 6 + 8 * 4);
+    // Then another use of the QSPI ends it.
+    mcu.set(PSEL_IO0, 20);
+    assert_eq!(level(&mcu, CSN), Level::High);
+}
+
+/// Section 6.19.5: "the XIP memory region is read-only, writing to it will
+/// result in a bus error."
+#[test]
+fn a_write_to_the_xip_region_is_a_bus_error() {
+    let (_, stop) = run(waiting(STORES, &[QUAD], &[]), XIP + 0x10);
+    let stopped = format!("{stop:?}");
+    assert!(stopped.contains("BadDataAddress"), "{stopped}");
+}
+
+/// 4413_679 v1.4 section 3.38, erratum 215: "CPU halts" if firmware uses the
+/// XIP region and then accesses "any QSPI register with an offset above 0x600",
+/// but for an ACTIVATE and its READY in between.
+#[test]
+fn a_register_above_0x600_after_an_access_to_the_xip_region_is_a_fault() {
+    let used = || {
+        let (mut mcu, stop) = run(waiting(LOADS, &[QUAD], &[]), XIP);
+        assert!(stop.is_ok());
+        mcu.set(READY, 0);
+        mcu
+    };
+    for register in [STATUS, ADDRCONF, CINSTRCONF, CINSTRDAT0, IFTIMING] {
+        assert!(used().try_get(register).is_err(), "{register:#x}");
+    }
+    assert!(used().try_set(CINSTRCONF, 0x19F).is_err());
+    let mut mcu = used();
+    let conf = mcu.get(IFCONFIG1);
+    mcu.set(IFCONFIG1, conf);
+    done(&mut mcu, ACTIVATE);
+    assert_eq!(mcu.get(STATUS), 1 << 3);
+}
+
+/// 4413_679 v1.4 section 3.39, erratum 216: the data is incorrect if code in
+/// the internal flash "performs two consecutive LDR instructions from XIP
+/// addresses where the result of the first LDR instruction is used as the
+/// address of the second LDR".
+#[test]
+fn following_a_pointer_in_the_xip_region_at_once_is_a_fault() {
+    // At 0x100 is a pointer to 0x1800, and at 0x200 one to 0x1F8, with an
+    // offset of 8 to what lies next to it.
+    let mut image: Vec<u8> = (0..0x2000).map(image_byte).collect();
+    image[0x100..0x104].copy_from_slice(&(XIP + 0x1800).to_le_bytes());
+    image[0x200..0x204].copy_from_slice(&(XIP + 0x1F8).to_le_bytes());
+    let run = |program, argument| run(waiting(program, &[QUAD], &image), argument);
+    let (_, stop) = run(FOLLOWS, XIP + 0x100);
+    assert!(stop.is_err());
+    let (mcu, stop) = run(FOLLOWS_LATER, XIP + 0x100);
+    assert!(stop.is_ok(), "{stop:?}");
+    let expected = [0x1808, 0x1809, 0x180A, 0x180B].map(image_byte);
+    assert_eq!(word(&mcu, RESULTS), u32::from_le_bytes(expected));
+    // Two words of a structure, the first of which points near it.
+    let (_, stop) = run(LOADS_TWO, XIP + 0x200);
+    assert!(stop.is_ok(), "{stop:?}");
+}
+
+/// What the document does not define of the XIP region.
+#[test]
+fn a_read_in_the_xip_region_needs_a_qspi_that_is_ready() {
+    let refused = |settings: &[(u32, u32)], argument| {
+        let mut mcu = waiting(LOADS, &[QUAD], &[]);
+        for &(register, value) in settings {
+            mcu.set(register, value);
+        }
+        assert!(run(mcu, argument).1.is_err(), "{settings:x?}");
+    };
+    refused(&[(DEACTIVATE, 1)], XIP);
+    refused(&[(ENABLE, 0)], XIP);
+    refused(&[(PSEL_IO3, u32::MAX)], XIP);
+    refused(&[(ERASESTART, 1)], XIP);
+    refused(&[(CINSTRCONF, 0x15A | LFEN)], XIP);
+    refused(&[], XIP + 0x100_0000);
+    refused(&[(XIPOFFSET, 0xFF_FFFC)], XIP + 4);
 }

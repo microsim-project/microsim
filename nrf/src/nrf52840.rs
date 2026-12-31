@@ -15,8 +15,7 @@
 //! TWISs, the QSPI, the USBD, the TEMP, the RNG, the PPI, the EGUs and the
 //! FPU's interrupt have a model, whose modules list what they leave out. The
 //! others are on the bus without one: touching a register stops the run with a
-//! fault that names it. The external flash that the QSPI maps at 0x1200_0000 is
-//! not there at all.
+//! fault that names it.
 //!
 //! Firmware can bring contents for the UICR. The FICR has what production
 //! writes, some of which a test can choose with [`Config::ficr`].
@@ -612,6 +611,17 @@ impl Parts<'_> {
         Ok(())
     }
 
+    /// Put the QSPI on the bus, and the window through which it reads the
+    /// external flash.
+    fn qspi_add(&self, builder: &mut Builder<v7m::Config>, group: &Group) -> Result<(), String> {
+        let (start, size) = memory(self.chip, "xip")?;
+        let qspi = Block::new(group, self.ppi, Qspi::new(self.ram, start));
+        let qspi = Async::new(qspi.with_window((start, size)), qspi::run);
+        let id = builder.peripheral(&group.name(), group.first, group.last, qspi);
+        builder.claim(id, start, start + (size - 1));
+        Ok(())
+    }
+
     /// Put the peripherals of `group` on the bus, with their model if they have
     /// one.
     fn peripheral_add(
@@ -677,7 +687,7 @@ impl Parts<'_> {
                 self.model_add(builder, group, self.temp(temp.ok_or("it has no TEMP")?)?);
             }
             ["pwm"] => self.task_add(builder, group, Pwm::new(self.ram), pwm::run),
-            ["qspi"] => self.task_add(builder, group, Qspi::new(self.ram), qspi::run),
+            ["qspi"] => self.qspi_add(builder, group)?,
             ["saadc"] => {
                 let inputs = saadc::INPUTS.map(|pad| self.net(pad).ok());
                 let saadc = Saadc::new(self.ram, self.rails, inputs);

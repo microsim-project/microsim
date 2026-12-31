@@ -2,7 +2,8 @@
 //!
 //! 4413_417 v1.11 section 6.19. EasyDMA moves blocks between the RAM and the
 //! memory, whose instructions the QSPI sends by itself, and firmware sends any
-//! other as a custom instruction.
+//! other as a custom instruction. The CPU reads the memory and executes from it
+//! through a window at 0x1200_0000, the XIP region.
 //!
 //! # Instructions
 //!
@@ -38,6 +39,28 @@
 //! of 1 at the rising one, as IFTIMING has it. The latter is done here.
 // TODO: measure on hardware: when a bit is read, and the edges of mode 3.
 //!
+//! # Execution in place
+//!
+//! A read in the XIP region reads as many bytes from the memory, with the
+//! instruction of READOC, and the CPU waits for them. The next read goes on in
+//! the same instruction if it is of the bytes that follow, and CSN stays low
+//! until something else is done. That is by the rates of section 6.19.11.1:
+//! 8 MHz for instructions of 16 bits are the four periods of 32 MHz in which
+//! four lines have their data, without an opcode or an address.
+//!
+//! The document does not say that such a read waits while the memory writes,
+//! and it does not here. A write to the region is a bus error, which stops the
+//! run.
+// TODO: check on hardware: when CSN rises, whether a read of a byte reads more,
+// and what a read does while the memory writes.
+//!
+//! # Deep power-down
+//!
+//! With DPMENABLE, a change of DPMEN sends the memory DP or DPE. ENTER or EXIT
+//! of DPMDUR later STATUS.DPM changes, and READY comes. The QSPI does not wait
+//! for the memory to have written what it writes before DP.
+// TODO: check that on hardware.
+//!
 //! # Activation
 //!
 //! ACTIVATE also gives READY while the QSPI is disabled or has no pins, as
@@ -55,6 +78,14 @@
 //!   without a register. That write is let through.
 //! - 244: a transfer goes wrong if the HFCLK switches between the HFXO and the
 //!   HFINT during it. That is a fault here.
+//! - 215: an access to a register above IFCONFIG1 after one to the XIP region
+//!   can halt the CPU, until an ACTIVATE has given READY. That is a fault here.
+//! - 216: of two consecutive loads in the XIP region, by code elsewhere, of
+//!   which the first loads the address of the second, the data is wrong. That
+//!   is a fault here. The QSPI only sees the accesses, so that it takes a
+//!   second address within the 4 kB from the loaded one, which an offset
+//!   reaches, for one that comes of it. If that is as close to the first
+//!   address, only the loaded address itself counts.
 //!
 //! # What is a fault
 //!
@@ -66,9 +97,10 @@
 //! - a transfer that is empty, or not of whole words, or outside the RAM
 //! - an address above 24 bits without 32-bit addressing
 //! - an operation without the pins that it needs
+//! - an operation while the memory is in deep power-down
+//! - a read in the XIP region under the same conditions as an operation
+//! - a change of DPMEN without DPMENABLE
 //! - a reserved value of a register
-//!
-//! The deep power-down mode has no model.
 
 use microsim_core::Finding;
 use microsim_core::peripheral::task::Cx;
@@ -135,7 +167,11 @@ const SCKFREQ: u32 = 28;
 /// The cycles of SCKDELAY's unit, a period of 16 MHz.
 const SCKDELAY_UNIT: u64 = 4;
 
+/// The cycles of the unit of DPMDUR, "256 * 62.5 ns".
+const DPMDUR_UNIT: u64 = 1024;
+
 /// STATUS.
+const STATUS_DPM: u32 = 1 << 2;
 const STATUS_READY: u32 = 1 << 3;
 const SREG: u32 = 24;
 
@@ -162,6 +198,13 @@ const RXDELAY: u32 = 8;
 const RDSR: u8 = 0x05;
 const WRITE_ENABLE: u8 = 0x06;
 const WIP: u8 = 1;
+const POWER_DOWN: u8 = 0xB9;
+const POWER_DOWN_EXIT: u8 = 0xAB;
+
+/// How many cycles after a load the next instruction loads, if it is one too,
+/// and how far its address can be from what is in its register.
+const CONSECUTIVE: u64 = 2;
+const LOAD_OFFSETS: u32 = 4096;
 
 /// The signals: SCK, CSN, and IO0 to IO3 from `IO` on.
 const SCK: usize = 0;
@@ -195,11 +238,27 @@ enum Operation {
     /// Send the custom instruction that CINSTRCONF has, or the next part of a
     /// long frame.
     Custom,
+    /// Have the memory enter deep power-down, or leave it.
+    PowerDown(bool),
+    /// Read from an address of the memory for the CPU.
+    Fetch(u32, Size),
+}
+
+/// A word that the CPU loaded from the XIP region.
+#[derive(Clone, Copy)]
+struct Load {
+    /// The offset in the region.
+    from: u32,
+    value: u32,
+    /// The cycle at which the CPU got it.
+    at: u64,
 }
 
 #[derive(Clone)]
 pub(crate) struct Qspi {
     ram: Area,
+    /// The address of the XIP region.
+    xip: u32,
     is_enabled: bool,
     is_active: bool,
     read: Transfer,
@@ -223,12 +282,23 @@ pub(crate) struct Qspi {
     unclear: Option<Finding<()>>,
     /// The cycle at which CSN rose last.
     released: u64,
+    /// The memory is in deep power-down.
+    is_down: bool,
+    /// The address of the byte that comes next in the instruction of the last
+    /// read in the XIP region, which has not ended.
+    stream: Option<u32>,
+    /// There was a read in the XIP region since READY of the last ACTIVATE.
+    is_halting: bool,
+    /// The last access to the XIP region, if it loaded a word.
+    load: Option<Load>,
 }
 
 impl Qspi {
-    pub fn new(ram: Area) -> Qspi {
+    /// One with the RAM at `ram` and the XIP region from `xip` on.
+    pub fn new(ram: Area, xip: u32) -> Qspi {
         Qspi {
             ram,
+            xip,
             is_enabled: false,
             is_active: false,
             read: Transfer::default(),
@@ -247,6 +317,10 @@ impl Qspi {
             long: None,
             unclear: None,
             released: 0,
+            is_down: false,
+            stream: None,
+            is_halting: false,
+            load: None,
         }
     }
 
@@ -304,6 +378,11 @@ impl Qspi {
         if !self.is_active {
             return Err(Refused::Undefined("an operation of a QSPI that is not activated"));
         }
+        if self.is_down {
+            return Err(Refused::Undefined(
+                "an operation of the QSPI while the memory is in deep power-down",
+            ));
+        }
         if (0..IO + lines.max(2)).any(|signal| self.pin(signal).is_none()) {
             return Err(Refused::Undefined("an operation of the QSPI without the pins it needs"));
         }
@@ -334,6 +413,39 @@ impl Qspi {
             return Err(Refused::Undefined("an EasyDMA buffer outside the RAM"));
         }
         Ok(transfer)
+    }
+
+    /// End the instruction that a read in the XIP region left open.
+    fn stream_end(&mut self, bus: &mut BusCx) {
+        if self.stream.take().is_some() {
+            self.lines_release(bus);
+        }
+    }
+
+    /// Refuse an access to the register at `offset` that erratum 215 concerns.
+    fn halt_check(&self, offset: u32) -> Result<(), Refused> {
+        if self.is_halting && offset > IFCONFIG1 {
+            return Err(Refused::Undefined(
+                "an access to a register of the QSPI above IFCONFIG1 after one to the XIP \
+                 region, which halts the CPU (erratum 215)",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuse a read at `offset` in the XIP region that erratum 216 concerns.
+    fn race_check(&mut self, offset: u32, cycle: u64) -> Result<(), Refused> {
+        let Some(Load { from, value, at }) = self.load.take() else { return Ok(()) };
+        let reached = |base: u32| offset.wrapping_sub(base) < LOAD_OFFSETS;
+        let pointer = value.wrapping_sub(self.xip);
+        let is_dependent = offset == pointer || reached(pointer) && !reached(from);
+        if cycle <= at + CONSECUTIVE && is_dependent {
+            return Err(Refused::Undefined(
+                "a load in the XIP region from the address that the load before it got there \
+                 (erratum 216)",
+            ));
+        }
+        Ok(())
     }
 
     fn deactivate(&mut self, io: &mut Io) {
@@ -399,23 +511,35 @@ impl Qspi {
     }
 
     fn ifconfig_write(&mut self, n: usize, value: u32, bus: &mut BusCx) -> Result<(), Refused> {
-        let (dpm, is_reserved) = match n {
-            0 => (DPMENABLE, value & !IFCONFIG0_BITS != 0 || value & 7 > 4),
-            _ => (DPMEN, (value ^ IFCONFIG1_RESET) & IFCONFIG1_RESERVED != 0),
+        let is_reserved = match n {
+            0 => value & !IFCONFIG0_BITS != 0 || value & 7 > 4,
+            _ => (value ^ IFCONFIG1_RESET) & IFCONFIG1_RESERVED != 0,
         };
         if is_reserved {
             return Err(Refused::Undefined("a reserved value of IFCONFIG0 or IFCONFIG1"));
         }
-        if value & dpm != 0 {
-            return Err(Refused::Unmodelled("the deep power-down mode of the QSPI"));
-        }
         if self.long.is_some() {
             return Err(Refused::Undefined("a write of IFCONFIG0 or IFCONFIG1 in a long frame"));
         }
+        let changed = self.ifconfig[n] ^ value;
         self.ifconfig[n] = value;
         if let Some(sck) = self.pin(SCK) {
             pin_output(bus, sck, self.is_mode_3());
         }
+        if n == 1 && changed & DPMEN != 0 {
+            self.power_down(value & DPMEN != 0)?;
+        }
+        Ok(())
+    }
+
+    /// Have the memory enter deep power-down, or leave it.
+    fn power_down(&mut self, enters: bool) -> Result<(), Refused> {
+        if self.ifconfig[0] & DPMENABLE == 0 || !self.is_active {
+            return Err(Refused::Undefined(
+                "a change of DPMEN without DPMENABLE, or of a QSPI that is not activated",
+            ));
+        }
+        self.operation = Some(Operation::PowerDown(enters));
         Ok(())
     }
 
@@ -484,6 +608,7 @@ impl Model for Qspi {
         if self.long.is_some() && task != DEACTIVATE {
             return Err(Refused::Undefined("a task of the QSPI in a long frame"));
         }
+        self.stream_end(io.bus);
         let operation = match task {
             ACTIVATE => Operation::Activate,
             READSTART => {
@@ -509,7 +634,24 @@ impl Model for Qspi {
         Ok(())
     }
 
+    fn window_read(&mut self, offset: u32, size: Size, io: &mut Io) -> Result<(), Refused> {
+        if self.operation.is_some() || self.long.is_some() {
+            return Err(Refused::Undefined("a read in the XIP region while the QSPI is busy"));
+        }
+        self.ready_check(self.read_format().data)?;
+        self.race_check(offset, io.bus.cycle)?;
+        let address = self.xip_offset.checked_add(offset);
+        let is_wide = self.ifconfig[0] & ADDRMODE_32 != 0;
+        let address = address.filter(|address| is_wide || address >> 24 == 0);
+        let address =
+            address.ok_or(Refused::Undefined("a read in the XIP region beyond 24 bits"))?;
+        self.is_halting = true;
+        self.operation = Some(Operation::Fetch(address, size));
+        Ok(())
+    }
+
     fn read(&mut self, offset: u32, io: &mut Io) -> Result<u32, Refused> {
+        self.halt_check(offset)?;
         if let Some(signal) = signal_of(offset) {
             return Ok(self.psel[signal]);
         }
@@ -528,7 +670,9 @@ impl Model for Qspi {
             IFCONFIG1 => self.ifconfig[1],
             STATUS => {
                 let is_ready = self.is_active && self.operation.is_none();
-                u32::from(self.sreg) << SREG | if is_ready { STATUS_READY } else { 0 }
+                u32::from(self.sreg) << SREG
+                    | if is_ready { STATUS_READY } else { 0 }
+                    | if self.is_down { STATUS_DPM } else { 0 }
             }
             DPMDUR => self.dpmdur,
             ADDRCONF => self.addrconf,
@@ -549,12 +693,14 @@ impl Model for Qspi {
     }
 
     fn write(&mut self, offset: u32, value: u32, io: &mut Io) -> Result<(), Refused> {
+        self.halt_check(offset)?;
         if let Some(written) = self.transfer_write(offset, value) {
             return written;
         }
         if self.operation.is_some() {
             return Err(Refused::Undefined("a write of a register of a QSPI that is busy"));
         }
+        self.stream_end(io.bus);
         if let Some(signal) = signal_of(offset) {
             return self.psel_write(signal, value, io.bus);
         }
@@ -663,6 +809,11 @@ async fn operate(cx: &QspiCx) {
                 port.deselect(cx).await;
             }
             Operation::Custom => port.custom(cx).await,
+            Operation::PowerDown(enters) => port.power_down(cx, enters).await,
+            Operation::Fetch(address, size) => {
+                port.fetch(cx, address, size).await;
+                continue;
+            }
         }
         act(cx, |qspi, io| {
             qspi.operation = None;
@@ -869,16 +1020,16 @@ impl Port {
             self.deselect(cx).await;
         }
         self.write_wait(cx).await;
-        cx.regs(|block| block.model.is_active = block.model.is_enabled);
+        cx.regs(|block| {
+            block.model.is_active = block.model.is_enabled;
+            block.model.is_halting = false;
+        });
     }
 
     async fn read(&mut self, cx: &QspiCx, transfer: Transfer) {
         let format = cx.regs(|block| block.model.read_format());
         self.write_wait(cx).await;
-        self.select(cx).await;
-        self.byte_send(cx, 1, format.opcode).await;
-        self.address_send(cx, format.address, transfer.flash).await;
-        self.dummies(cx, format).await;
+        self.read_begin(cx, format, transfer.flash).await;
         for offset in (0..transfer.size).step_by(4) {
             let mut word = [0; 4];
             for byte in &mut word {
@@ -889,6 +1040,55 @@ impl Port {
             stored.expect("the buffer is in the RAM");
         }
         self.deselect(cx).await;
+    }
+
+    /// Begin an instruction that reads from `address` on.
+    async fn read_begin(&mut self, cx: &QspiCx, format: Format, address: u32) {
+        self.select(cx).await;
+        self.byte_send(cx, 1, format.opcode).await;
+        self.address_send(cx, format.address, address).await;
+        self.dummies(cx, format).await;
+    }
+
+    /// Read `size` from `address` of the memory, and answer the CPU's read in
+    /// the XIP region with it.
+    async fn fetch(&mut self, cx: &QspiCx, address: u32, size: Size) {
+        let (format, stream) =
+            cx.regs(|block| (block.model.read_format(), block.model.stream.take()));
+        if stream != Some(address) {
+            if stream.is_some() {
+                self.deselect(cx).await;
+            }
+            self.read_begin(cx, format, address).await;
+        }
+        let mut value = 0;
+        for n in 0..size.bytes() {
+            value |= u32::from(self.byte_receive(cx, format.data).await) << (8 * n);
+        }
+        self.rest(cx);
+        self.clock_check(cx);
+        let read = cx.deferred().await;
+        cx.access(|block, bus| {
+            let qspi = &mut block.model;
+            qspi.operation = None;
+            qspi.stream = Some(address.wrapping_add(size.bytes()));
+            qspi.load = (size == Size::Word).then_some(Load {
+                from: read.addr - qspi.xip,
+                value,
+                at: bus.cycle,
+            });
+        });
+        cx.answer(read, Ok(value));
+    }
+
+    /// Have the memory enter deep power-down, or leave it.
+    async fn power_down(&mut self, cx: &QspiCx, enters: bool) {
+        let duration = cx.regs(|block| block.model.dpmdur >> if enters { 0 } else { 16 } & 0xFFFF);
+        self.select(cx).await;
+        self.byte_send(cx, 1, if enters { POWER_DOWN } else { POWER_DOWN_EXIT }).await;
+        self.deselect(cx).await;
+        cx.clocks(u64::from(duration) * DPMDUR_UNIT).await;
+        cx.regs(|block| block.model.is_down = enters);
     }
 
     /// The periods between the address and the data of a read: figures 93 to 97
