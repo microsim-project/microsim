@@ -23,6 +23,7 @@ microsim = { workspace = true, features = [
   "stm32",
   "ch32",
   "nrf",
+  "lpc",
   "devices",
 ] }
 

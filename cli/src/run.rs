@@ -20,7 +20,7 @@ use microsim::{Part, PartBuilder, PartError};
 #[derive(Debug, clap::Args)]
 pub struct Args {
     /// The part to run on, by its ordering code, such as `ATmega328P-PU`,
-    /// `STM32C031C6T` or `nRF52840-QIAA-F`.
+    /// `STM32C031C6T`, `nRF52840-QIAA-F` or `LPC55S69JBD100`.
     #[arg(long, value_name = "PART")]
     chip: String,
 
@@ -82,8 +82,10 @@ pub fn run(args: &Args) -> Result<(), String> {
     let rails = sim.supply_add("VCC", "GND", volts);
     let part = builder.rails(rails).build("U1", &mut sim).map_err(text)?;
     for (reference, [input, output], hz, pf) in crystals(listing.family) {
-        let net = |signal| pin(&part, pad(chip, signal));
-        let pins = Pins { input: net(input)?, output: net(output)?, ground: rails.gnd };
+        let net = |signal| part.pad(pad(chip, signal)).ok();
+        // A small package may not have the pins.
+        let Some((input, output)) = net(input).zip(net(output)) else { continue };
+        let pins = Pins { input, output, ground: rails.gnd };
         let crystal = Crystal::new(Frequency::from_hz(*hz));
         let mut board = sim.component_build(*reference, None);
         crystal_add(&mut board, pins, crystal, Capacitance::from_pf(*pf));
@@ -101,6 +103,11 @@ fn crystals(family: Family) -> &'static [(&'static str, [&'static str; 2], u64, 
         Family::Nrf => {
             &[("Y1", ["XC1", "XC2"], 32_000_000, 12), ("Y2", ["XL1", "XL2"], 32_768, 12)]
         }
+        // The start-up code of NXP's SDK takes the first for one of 16 MHz.
+        Family::Lpc => &[
+            ("Y1", ["XTAL32M_P", "XTAL32M_N"], 16_000_000, 12),
+            ("Y2", ["XTAL32K_P", "XTAL32K_N"], 32_768, 12),
+        ],
         _ => &[],
     }
 }
@@ -156,7 +163,10 @@ fn serial_pads(listing: &Listing, chip: &Chip, args: &Args) -> Result<(String, S
         function.peripheral.as_deref().filter(|peripheral| peripheral.starts_with("USART"))
     });
     let Some(first) = usarts.min() else {
-        return Err(format!("the {} has no USART: give the pins with --uart-pins", listing.name()));
+        return Err(format!(
+            "the {} has no pins that are a USART's alone: give the pins with --uart-pins",
+            listing.name()
+        ));
     };
     let pad_of = |signals: [&str; 2]| {
         let carries = |pad: &&microsim::desc::Pad| {

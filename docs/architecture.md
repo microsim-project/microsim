@@ -30,10 +30,11 @@ flowchart TD
 ## Command line
 
 The `microsim` command, in `microsim-cli`, runs firmware on a single part with
-nothing connected to it. `microsim run` takes any AVR, STM32, CH32V003 or
-nRF52840 part of the registry, by its ordering code, such as `ATmega328P-PU` or `STM32C031C6T`.
-It can attach a serial port to the part's serial pins and print what the
-firmware sends, and write the waveforms of the part's pins to a [VCD][vcd] file.
+nothing connected to it. `microsim run` takes any AVR, STM32, CH32V003, nRF52840
+or LPC55S69 part of the registry, by its ordering code, such as `ATmega328P-PU`
+or `STM32C031C6T`. It can attach a serial port to the part's serial pins and
+print what the firmware sends, and write the waveforms of the part's pins to a
+[VCD][vcd] file.
 
 ## The façade
 

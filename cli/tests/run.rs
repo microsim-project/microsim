@@ -224,3 +224,22 @@ fn an_nrf52840_runs_firmware_built_with_nrfx() {
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("give the pins with --uart-pins"), "{}", stderr(&output));
 }
+
+/// `hello.c` is built with NXP's MCUXpresso SDK. USART0 is Flexcomm 0, whose
+/// lines are on several pins and are other functions' too. The VFBGA59 has no
+/// pins for the 32 kHz crystal.
+#[test]
+fn an_lpc55s69_runs_firmware_built_with_the_sdk() {
+    let hello = "../lpc/tests/firmware/hello.elf";
+    let args = |chip| ["run", "--chip", chip, hello, "--uart", "115200"];
+    let pins = ["--uart-pins", "PIO0_29,PIO0_30", "--for", "10ms"];
+    for chip in ["LPC55S69JBD100", "LPC55S69JEV59"] {
+        let output = microsim(&[&args(chip)[..], &pins[..]].concat());
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello from the LPC55S69\r\n");
+    }
+
+    let output = microsim(&args("LPC55S69JBD100"));
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("give the pins with --uart-pins"), "{}", stderr(&output));
+}
