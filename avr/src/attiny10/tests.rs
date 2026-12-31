@@ -380,6 +380,28 @@ fn a_load_from_the_non_volatile_memory_takes_a_cycle_more() {
     assert_eq!([0x4000, 0x3F00, 0x3FC0].map(cycles), [sram + 1; 3]);
 }
 
+/// Chapter 20 has LD through X take 1 cycle from SRAM and 2 from flash, through
+/// X+ 2 from either and through -X 2 and 3. DS40002198B table 5-4 has "2/3" for
+/// X+. Microchip's simulator core has 2 from flash.
+// TODO: measure on hardware.
+#[test]
+fn a_load_that_increments_its_pointer_takes_no_cycle_more_from_flash() {
+    let cycles = |op, addr: u16| {
+        let run = |op: u16| {
+            let mut mcu = reduced_build_for(board(), |a| {
+                let [low, high] = addr.to_le_bytes();
+                a.ldi(26, low).ldi(27, high).word(op).halt();
+            });
+            run_to_halt(&mut mcu)
+        };
+        // A NOP takes a cycle.
+        run(op) + 1 - run(0)
+    };
+    let loads = [0x910C, 0x910D, 0x910E];
+    assert_eq!(loads.map(|op| cycles(op, 0x0042)), [1, 2, 2]);
+    assert_eq!(loads.map(|op| cycles(op, 0x4002)), [2, 2, 3]);
+}
+
 /// Section 16.2: "Internal write or erase operations of the NVM will not be
 /// successful."
 #[test]

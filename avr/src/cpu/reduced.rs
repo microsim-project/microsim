@@ -17,7 +17,7 @@
 //! | | DS40002060A | DS40002198B | simulator |
 //! | --- | --- | --- | --- |
 //! | LDS | 1 | 2 | 1 |
-//! | LD through X+ from flash | 2 | 3 | 3 |
+//! | LD through X+ from flash | 2 | 3 | 2 |
 //! | PUSH | 2 | 1 | 1 |
 //! | POP | 2 | 3 | 2 |
 //! | RCALL | 3 or 4 | 3 | 4 |
@@ -25,7 +25,9 @@
 //! | RET, RETI | 4 or 5 | 6 | 4 |
 //!
 //! A load takes a cycle more from flash, or another non-volatile memory, than
-//! from SRAM, which the [`Bus`] adds.
+//! from SRAM, which the [`Bus`] adds. The memory's one port cannot read the
+//! data and the next instruction in the same cycle. A load that increments the
+//! pointer takes no more, as it has a second cycle to fetch in.
 //!
 //! An access is in the first cycle, but after a cycle that decrements the
 //! pointer, or increments the stack pointer, in the second. The simulator has
@@ -208,7 +210,9 @@ impl AvrCpu<Reduced> {
                     kind => match pointer(kind) {
                         Some((pointer, false)) => {
                             self.access_cycle = 0;
-                            (self.load_post_inc(bus, pointer)?, 2)
+                            let value = self.load_post_inc(bus, pointer)?;
+                            bus.load_precedes_fetch();
+                            (value, 2)
                         }
                         Some((pointer, true)) => (self.load_pre_dec(bus, pointer)?, 2),
                         None => return Err(invalid().into()),

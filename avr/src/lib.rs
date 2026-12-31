@@ -413,6 +413,11 @@ pub trait Bus {
         Ok(())
     }
 
+    /// The load that made the last read has a cycle after it, in which the core
+    /// fetches the next instruction. A memory with one port for both has not
+    /// delayed the core then.
+    fn load_precedes_fetch(&mut self) {}
+
     /// Change a single bit of an I/O register, as SBI and CBI do.
     ///
     /// This is separate from `write` because on this chip family SBI and CBI

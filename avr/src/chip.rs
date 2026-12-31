@@ -1416,9 +1416,11 @@ struct InstructionBus<'a> {
     /// Its accesses to external memory so far.
     external: External,
     /// The cycles for which an SPM halted the CPU, until a page erase or
-    /// write in the No Read-While-Write section was over, or a read of the
-    /// non-volatile memory in the data space did.
+    /// write in the No Read-While-Write section was over.
     halted: u64,
+    /// Whether it ends with a read of the non-volatile memory in the data
+    /// space, which delays the fetch of the next one by a cycle.
+    delays_fetch: bool,
     /// The sleep mode other than idle that it entered.
     slept: Option<Asleep>,
 }
@@ -1543,7 +1545,7 @@ impl Bus for InstructionBus<'_> {
             if let Some(byte) = self.mem.mapped(addr)? {
                 // DS40002060A section 16.2: "The CPU execution is here delayed
                 // by one system clock cycle", as the memory has one read port.
-                self.halted += 1;
+                self.delays_fetch = true;
                 return Ok(byte);
             }
             return self.external(access, cycle).map(|value| value as u8);
@@ -1586,6 +1588,10 @@ impl Bus for InstructionBus<'_> {
             return Ok(());
         }
         self.internal(addr, write, cycle)
+    }
+
+    fn load_precedes_fetch(&mut self) {
+        self.delays_fetch = false;
     }
 
     fn bit_write(&mut self, addr: u16, bit: u8, value: bool, cycle: Cycles) -> Result<(), Stopped> {
@@ -1700,7 +1706,10 @@ impl<S: InstructionSet> AvrCpu<S> {
     /// Enter the handler for `entry`, or else execute one instruction.
     fn perform(&mut self, entry: Option<Entry>, bus: &mut InstructionBus) -> Result<(), Stopped> {
         let Some(Entry { vector, address }) = entry else {
-            self.cycles += u64::from(self.step(bus)?) + bus.external.lengthens() + bus.halted;
+            self.cycles += u64::from(self.step(bus)?)
+                + bus.external.lengthens()
+                + bus.halted
+                + u64::from(bus.delays_fetch);
             self.asleep = bus.slept;
             return Ok(());
         };
@@ -3853,6 +3862,7 @@ impl<S: InstructionSet> Core for AvrCpu<S> {
             made: 0,
             external: External::default(),
             halted: 0,
+            delays_fetch: false,
             slept: None,
         };
         let result = self.perform(entry, &mut bus);
@@ -3900,6 +3910,7 @@ impl<S: InstructionSet> Core for AvrCpu<S> {
             made: 0,
             external: External::default(),
             halted: 0,
+            delays_fetch: false,
             slept: None,
         };
         let result = self.perform(replay.entry, &mut bus);
