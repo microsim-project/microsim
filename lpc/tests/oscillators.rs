@@ -4,7 +4,7 @@
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
 
-use crate::bench::{ANACTRL, Bench, PMC, SYSCON};
+use crate::bench::{ANACTRL, Bench, PMC, RTC, SYSCON};
 
 const AHBCLKCTRLSET2: u32 = SYSCON + 0x228;
 const MAINCLKSELA: u32 = SYSCON + 0x280;
@@ -118,10 +118,24 @@ fn xo32m_ctrl_keeps_the_tuning_of_the_crystal_and_refuses_the_bypass() {
 #[test]
 fn the_main_clock_runs_from_the_32_khz_fro() {
     let mut b = Bench::new();
+    b.rtc_oscillator_off();
     b.write(PDRUNCFGCLR0, PDEN_FRO32K);
     b.write(MAINCLKSELB, 3);
     assert_eq!(b.hz(), 32_768);
     assert!(b.refusal(PDRUNCFGSET0, PDEN_FRO32K).contains("the 32 kHz FRO, which is off"));
+}
+
+/// Table 311: the FRO "will be automatically enabled when: the RTC_OSP_PD bit
+/// in RTC control register = 0 and the SEL bit in RTCOSC32K register = 0", as
+/// after reset.
+#[test]
+fn the_rtc_has_the_32_khz_fro_run() {
+    let mut b = Bench::new();
+    b.write(MAINCLKSELB, 3);
+    assert_eq!(b.hz(), 32_768);
+    b.write(SYSCON + 0x220, 1 << 23);
+    b.write(RTC, 0);
+    assert!(b.refusal(RTC, 1 << 8).contains("the 32 kHz FRO, which is off"));
 }
 
 /// Table 311: PDEN_XTAL32K. Table 307: XTAL32KOK, and XTAL32KOSCFAILURE, "Write
@@ -143,6 +157,7 @@ fn the_32_khz_clock_comes_from_a_crystal_once_it_runs() {
     b.write(MAINCLKSELB, 3);
     assert_eq!(b.hz(), 32_768);
     // The FRO of 32 kHz is off.
+    b.rtc_oscillator_off();
     assert!(b.refusal(RTCOSC32K, dividers).contains("the 32 kHz FRO, which is off"));
 }
 

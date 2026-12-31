@@ -15,6 +15,7 @@ mod oscillators;
 mod pin_interrupts;
 mod pll;
 mod resets;
+mod rtc;
 mod spi;
 mod usart;
 mod utick;

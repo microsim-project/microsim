@@ -59,7 +59,6 @@ fn a_main_clock_without_a_source_is_a_fault() {
         (MAINCLKSELA, 8, "a reserved bit"),
         (MAINCLKSELB, 1, "a PLL that is powered down"),
         (MAINCLKSELB, 2, "a PLL that is powered down"),
-        (MAINCLKSELB, 3, "the 32 kHz FRO, which is off"),
         (MAINCLKSELB, 4, "a source of the main clock that it does not have"),
         (AHBCLKDIV, 1 << 29, "stopping the system clock"),
         (AHBCLKDIV, 1 << 30, "stopping the system clock"),

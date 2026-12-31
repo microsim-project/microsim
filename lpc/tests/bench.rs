@@ -12,6 +12,7 @@ use microsim_lpc::lpc55s69::{Config, Param, Standalone, Stop, device};
 pub const SYSCON: u32 = 0x4000_0000;
 pub const ANACTRL: u32 = 0x4001_3000;
 pub const PMC: u32 = 0x4002_0000;
+pub const RTC: u32 = 0x4002_C000;
 
 /// An LPC55S69JBD100 with the typical values of its data sheet.
 pub fn config() -> Config {
@@ -40,6 +41,31 @@ impl Bench {
         let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         mcu.load(&[Segment { addr: 0, data }]).unwrap();
         Bench(mcu)
+    }
+
+    /// A chip that sleeps, which takes less work to simulate for seconds.
+    pub fn sleeping() -> Bench {
+        let mut b = Bench::running(thumb_asm!(
+            cpu = "cortex-m33",
+            base = "0x0",
+            "
+                .word 0x20010000, main
+                .fill 62, 4, 0
+                .thumb_func
+            main:
+                wfi
+                b main
+            "
+        ));
+        b.wait(Time::from_us(10)).unwrap();
+        b
+    }
+
+    /// Have the 32 kHz FRO not run for the RTC, by RTC_OSC_PD of its CTRL.
+    pub fn rtc_oscillator_off(&mut self) {
+        self.write(SYSCON + 0x220, 1 << 23);
+        self.write(RTC, 0);
+        self.write(RTC, 1 << 8);
     }
 
     /// A chip with all interrupts enabled that counts them. The handler writes

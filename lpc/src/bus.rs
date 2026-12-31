@@ -185,6 +185,11 @@ impl Requests {
     }
 }
 
+/// A block that waits for a cycle further away than twice this is polled before
+/// it, as the time of a cycle in some months is more than a simulation has. The
+/// slowest clocks are of 32 kHz.
+const FAR: u64 = 1 << 32;
+
 /// A peripheral on the bus of an LPC: a [`Block`] with the rules that all of
 /// the chip's registers follow.
 #[derive(Clone)]
@@ -206,7 +211,14 @@ impl<B: Block> Bus<B> {
     /// Have the chip poll the peripheral for what the block waits for. A wait
     /// is over once what it is for has come.
     fn waits_renew(&mut self, cx: &mut BusCx) {
-        let wanted = self.block.waits(cx);
+        let mut wanted = self.block.waits(cx);
+        for wait in &mut wanted {
+            if let WaitFor::Cycle(cycle) = wait
+                && *cycle > cx.cycle.saturating_add(2 * FAR)
+            {
+                *cycle = (cx.cycle / FAR + 2) * FAR;
+            }
+        }
         if wanted == self.waits && cx.woken() == Some(false) {
             return;
         }

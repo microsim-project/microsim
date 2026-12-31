@@ -8,6 +8,11 @@
 //! The chip has load capacitors for it (data sheet sections 13.3 and 13.4), so
 //! one without capacitors on the board is no finding.
 //!
+//! The 32 kHz FRO also runs while RTC_OSC_PD of the RTC's CTRL is 0, as after
+//! reset (table 311). By table 569 that bit powers the crystal oscillator too.
+//! Here PDEN_XTAL32K has to start that, and the RTC keeps it running, also
+//! through a reset.
+//!
 //! DCDC0 sets the voltage of the DC-DC converter, which limits the system
 //! clock, and LDOPMU that of the always-on domain, which does nothing here. Of
 //! both, only the fields that NXP's power library sets can change.
@@ -25,6 +30,7 @@
 //! no model, so that powering one changes nothing here.
 // TODO: the documents do not say how long a crystal takes to start. One that
 // gives no time of its own takes `MAIN_START` or `SLOW_START`. Measure both.
+// TODO: measure whether RTC_OSC_PD alone starts the 32 kHz crystal oscillator.
 // TODO: tables 297 and 311 leave the watchdog out of the resets that reset
 // RESETCTRL and PDRUNCFG0. Here it does too. Measure that with the WWDT.
 
@@ -80,7 +86,7 @@ const RTCOSC32K_RESET: u32 = 0x03FF_0008;
 
 /// PDRUNCFG0 (table 311). A block is powered up while its bit is 0.
 pub(crate) const PDEN_FRO32K: u32 = 1 << 6;
-const PDEN_XTAL32K: u32 = 1 << 7;
+pub(crate) const PDEN_XTAL32K: u32 = 1 << 7;
 const PDEN_XTAL32M: u32 = 1 << 8;
 pub(crate) const PDEN_PLL0: u32 = 1 << 9;
 pub(crate) const PDEN_PLL1: u32 = 1 << 10;
@@ -127,8 +133,10 @@ pub(crate) struct Pmc {
     cause: Option<u32>,
     /// The core asked for the reset that comes.
     core_asked: bool,
-    /// What a power-on reset alone resets.
+    /// What not every reset resets.
     kept: Kept,
+    /// The clocks of the always-on domain are to go on after a reset.
+    resumes: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -136,10 +144,19 @@ struct Kept {
     rtcosc32k: u32,
     /// XTAL32KOSCFAILURE.
     failure: bool,
+    /// The 32 kHz crystal oscillator and what the RTC says of it, as they were
+    /// last. The RTC has it run through a reset.
+    slow_crystal: Option<Crystal>,
+    rtc_oscillator: bool,
 }
 
 impl Kept {
-    const RESET: Kept = Kept { rtcosc32k: RTCOSC32K_RESET, failure: true };
+    const RESET: Kept = Kept {
+        rtcosc32k: RTCOSC32K_RESET,
+        failure: true,
+        slow_crystal: None,
+        rtc_oscillator: true,
+    };
 }
 
 impl Pmc {
@@ -156,6 +173,7 @@ impl Pmc {
             cause: Some(POR),
             core_asked: false,
             kept: Kept::RESET,
+            resumes: true,
         }
     }
 
@@ -183,7 +201,7 @@ impl Pmc {
         }
         if changed & PDEN_XTAL32K != 0 {
             clocks.slow_crystal = match value & PDEN_XTAL32K {
-                0 => {
+                0 if clocks.slow_crystal.is_none() => {
                     let crystal = crystal_find(self.slow, SLOW_START, MISSING_SLOW, cx)?;
                     if crystal.hz != SLOW_HZ {
                         return Err(Refused::Unmodelled(
@@ -192,7 +210,7 @@ impl Pmc {
                     }
                     Some(crystal)
                 }
-                _ => None,
+                _ => clocks.slow_crystal,
             };
         }
         clocks.set(cx)?;
@@ -310,8 +328,13 @@ impl Block for Pmc {
     /// RTCOSC32K and STATUSCLK are "Reset by: PoR, Brown Out Detectors reset",
     /// and PDRUNCFG0 by every reset.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) {
-        if matches!(cause, Reset::PowerOn | Reset::BrownOut) {
-            self.kept = Kept::RESET;
+        match cause {
+            Reset::PowerOn => self.kept = Kept::RESET,
+            Reset::BrownOut => {
+                let Kept { slow_crystal, rtc_oscillator, .. } = self.kept;
+                self.kept = Kept { slow_crystal, rtc_oscillator, ..Kept::RESET };
+            }
+            _ => {}
         }
         self.cause = match cause {
             Reset::PowerOn => Some(POR),
@@ -326,7 +349,21 @@ impl Block for Pmc {
         self.resetctrl = 0;
         (self.dcdc0, self.ldopmu) = (DCDC0_RESET, LDOPMU_RESET);
         self.pdruncfg0 = PDRUNCFG0_RESET;
-        cx.shared_mut::<Shared>().clocks.on_slow_crystal = self.kept.rtcosc32k & SEL != 0;
+        let clocks = &mut cx.shared_mut::<Shared>().clocks;
+        clocks.on_slow_crystal = self.kept.rtcosc32k & SEL != 0;
+        clocks.slow_crystal = self.kept.slow_crystal;
+        clocks.rtc_oscillator = self.kept.rtc_oscillator;
+        clocks.slow_crystal_settle();
+        self.resumes = true;
+    }
+
+    fn poll(&mut self, cx: &mut BusCx) {
+        let clocks = cx.shared::<Shared>().clocks;
+        (self.kept.slow_crystal, self.kept.rtc_oscillator) =
+            (clocks.slow_crystal, clocks.rtc_oscillator);
+        if std::mem::take(&mut self.resumes) {
+            clocks.functions_resume(cx);
+        }
     }
 
     fn reset_requested(&mut self, cx: &mut BusCx) -> bool {

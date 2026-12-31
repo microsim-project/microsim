@@ -42,7 +42,9 @@ use crate::Shared;
 use crate::bus::{Modelled, Refused};
 use crate::pads::{HIGH_SPEED, INTERFACES};
 use crate::pll::{Pll, Register};
-use crate::pmc::{PDEN_FRO32K, PDEN_PLL0, PDEN_PLL0_SSCG, PDEN_PLL1, PDRUNCFG0_RESET};
+use crate::pmc::{
+    PDEN_FRO32K, PDEN_PLL0, PDEN_PLL0_SSCG, PDEN_PLL1, PDEN_XTAL32K, PDRUNCFG0_RESET,
+};
 
 const MAINCLKSELA: u32 = 0x280;
 const MAINCLKSELB: u32 = 0x284;
@@ -239,10 +241,13 @@ pub(crate) enum Function {
     Ctimer(usize),
     /// The micro-tick timer.
     Utick,
+    Rtc,
 }
 
 /// How many of them there are.
-pub(crate) const FUNCTIONS: usize = INTERFACES + TIMERS + 1;
+pub(crate) const FUNCTIONS: usize = INTERFACES + TIMERS + 2;
+/// Those that a reset does not stop.
+pub(crate) const ALWAYS_ON: [Function; 1] = [Function::Rtc];
 /// The CTIMERs.
 pub(crate) const TIMERS: usize = 5;
 
@@ -253,12 +258,16 @@ impl Function {
             Function::Flexcomm(interface) => interface,
             Function::Ctimer(timer) => INTERFACES + timer,
             Function::Utick => INTERFACES + TIMERS,
+            Function::Rtc => INTERFACES + TIMERS + 1,
         }
     }
 
     pub fn all() -> impl Iterator<Item = Function> {
         let timers = (0..TIMERS).map(Function::Ctimer);
-        (0..INTERFACES).map(Function::Flexcomm).chain(timers).chain([Function::Utick])
+        (0..INTERFACES)
+            .map(Function::Flexcomm)
+            .chain(timers)
+            .chain([Function::Utick, Function::Rtc])
     }
 }
 
@@ -303,6 +312,8 @@ pub(crate) struct Tree {
     pub slow_crystal: Option<Crystal>,
     /// The 32 kHz clock comes from the crystal, by RTCOSC32K of the PMC.
     pub on_slow_crystal: bool,
+    /// The RTC has the oscillator of the 32 kHz clock run, by RTC_OSC_PD.
+    pub rtc_oscillator: bool,
     /// What the DC-DC converter gives, in mV, by DCDC0 of the PMC.
     pub dcdc_mv: u32,
 }
@@ -331,6 +342,7 @@ impl Tree {
             main_crystal: None,
             slow_crystal: None,
             on_slow_crystal: false,
+            rtc_oscillator: true,
             dcdc_mv: DCDC_MV_RESET,
         }
     }
@@ -485,10 +497,20 @@ impl Tree {
                 Ok(crystal.ok_or(why)?.hz.into())
             }
             Source::Osc32k => on(
-                self.powered_down & PDEN_FRO32K == 0,
+                self.powered_down & PDEN_FRO32K == 0 || self.rtc_oscillator,
                 self.fros.fro_32k,
-                "a clock from the 32 kHz FRO, which is off (PDRUNCFG0)",
+                "a clock from the 32 kHz FRO, which is off (PDRUNCFG0 and the RTC's CTRL)",
             ),
+        }
+    }
+
+    /// Have the 32 kHz crystal oscillator stop if nothing powers it any more:
+    /// neither PDRUNCFG0, which has to start it, nor the RTC while it is the 32
+    /// kHz clock.
+    pub fn slow_crystal_settle(&mut self) {
+        let is_held = self.on_slow_crystal && self.rtc_oscillator;
+        if self.powered_down & PDEN_XTAL32K != 0 && !is_held {
+            self.slow_crystal = None;
         }
     }
 
@@ -555,6 +577,8 @@ impl Tree {
             },
             Function::Utick if self.clock_ctrl & FRO1MHZ_UTICK_ENA == 0 => return None,
             Function::Utick => (Fro1mUngated, 0),
+            Function::Rtc if !self.rtc_oscillator => return None,
+            Function::Rtc => (Osc32k, 0),
         })
     }
 
@@ -615,6 +639,23 @@ impl Tree {
         cx.oscillator_switch(domain, OscillatorSource::Own { hz, first });
     }
 
+    /// Have the domains of [`ALWAYS_ON`] that this has run go on after a reset,
+    /// with the edges that they had.
+    pub fn functions_resume(&self, cx: &mut BusCx) {
+        let (now, shared) = (cx.time(), cx.shared::<Shared>());
+        let (domains, edges) = (shared.function_clocks, shared.always_on_edges);
+        for (function, edge) in ALWAYS_ON.into_iter().zip(edges) {
+            match (self.function(function, now), edge) {
+                (Some((rate, from)), Some(phase)) if from <= now => {
+                    let source = OscillatorSource::Phased { hz: rate.hz, phase, lead: None };
+                    cx.oscillator_switch(domains[function.index()], source);
+                }
+                (Some(_), _) => self.function_run(function, cx),
+                (None, _) => {}
+            }
+        }
+    }
+
     /// Whether the flash is read ahead, by FMCCR.
     pub fn prefetches(&self) -> bool {
         self.fmccr & PREFEN != 0
@@ -632,6 +673,7 @@ impl Tree {
     pub fn set(mut self, cx: &mut BusCx) -> Result<(), Refused> {
         let (now, shared) = (cx.time(), cx.shared::<Shared>());
         let (old, max_hz) = (shared.clocks, shared.max_hz);
+        self.slow_crystal_settle();
         self.plls_power(now).map_err(Refused::Unmodelled)?;
         let system = self.system(now).map_err(Refused::Unmodelled)?;
         let flash_hz = self.flash_hz().map_err(Refused::Unmodelled)?;

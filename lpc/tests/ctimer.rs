@@ -166,6 +166,15 @@ fn a_timer_wraps_around() {
     assert_eq!(get(&mut b, [TC]), [5]);
 }
 
+/// The match is half a million years away.
+#[test]
+fn a_timer_can_wait_for_longer_than_a_simulation_runs() {
+    let mut b = timers();
+    set(&mut b, &[(PR, !0), (MR0, !0), (MCR, MR0I), (TCR, CEN)]);
+    b.wait(us(10)).unwrap();
+    assert_eq!(get(&mut b, [TC, PC]), [0, 10]);
+}
+
 /// Table 540: "The counters remain reset until TCR[1] is returned to zero."
 #[test]
 fn crst_resets_the_counters_and_holds_them() {

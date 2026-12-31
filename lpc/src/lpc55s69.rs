@@ -56,7 +56,7 @@
 //! the GINTs have their interrupts. A board can wire them and the pads of the
 //! crystals, as nothing drives or reads the others.
 //!
-//! Of the timers, the CTIMERs, the MRT and UTICK have a model.
+//! Of the timers, the CTIMERs, the MRT, UTICK and the RTC have a model.
 //!
 //! # Timing
 //!
@@ -98,6 +98,7 @@ use crate::pads::{self, INTERFACES, LINES, Line, Lines, Pads};
 use crate::pfr::Pfr;
 use crate::pint::{self, Pint};
 use crate::pmc::{self, Pmc};
+use crate::rtc::{self, Rtc};
 use crate::syscon::{self, Gates, Silicon, Syscon};
 use crate::utick::{self, Utick};
 use crate::{SECURE, Shared, boot};
@@ -431,6 +432,7 @@ impl Config {
                 gates: Gates::BOOTED,
                 clocks: tree,
                 function_clocks,
+                always_on_edges: [None; clocks::ALWAYS_ON.len()],
                 doubled: [false; INTERFACES],
                 pads,
                 pin_inputs: inputmux::RESET,
@@ -509,7 +511,7 @@ impl Config {
                     bus::check(chip, "MRT0", mrt::REGISTERS)?;
                     self.group_add(builder, &group, Mrt::new(group.interrupt()?))
                 }
-                name if ["FLEXCOMM", "CTIMER", "UTICK"]
+                name if ["FLEXCOMM", "CTIMER", "UTICK", "RTC"]
                     .iter()
                     .any(|kind| name.starts_with(kind)) =>
                 {
@@ -550,6 +552,11 @@ impl Config {
             bus::check(self.device, name, utick::REGISTERS)?;
             let timer = Utick::new(group.interrupt()?, 0);
             return Ok((Function::Utick, self.group_add(builder, group, timer)?));
+        }
+        if name == "RTC" {
+            bus::check(self.device, name, rtc::REGISTERS)?;
+            let rtc = Rtc::new(group.interrupt()?);
+            return Ok((Function::Rtc, self.group_add(builder, group, rtc)?));
         }
         let number = number("FLEXCOMM", INTERFACES);
         let number = number.ok_or_else(|| format!("its {name} is one too many"))?;

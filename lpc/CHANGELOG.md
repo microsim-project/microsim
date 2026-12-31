@@ -41,3 +41,5 @@ What changes for users of `microsim-lpc`.
   outputs, captures and counter mode. The requests of the DMA go nowhere.
 - LPC55S69: the MRT, but for its one-shot stall mode.
 - LPC55S69: the micro-tick timer, UTICK, with its captures.
+- LPC55S69: the RTC, which counts on through a reset, with its alarm, wake-up
+  timer, sub-second counter and backup registers.

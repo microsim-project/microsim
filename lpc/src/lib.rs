@@ -25,12 +25,14 @@ mod pfr;
 mod pint;
 mod pll;
 mod pmc;
+mod rtc;
 mod spi;
 mod syscon;
 mod usart;
 mod utick;
 
 use microsim_core::chip::DomainId;
+use microsim_core::sim::Time;
 use microsim_desc::{Chip, Error};
 
 /// The descriptions of the chips this crate models, as the registry of
@@ -49,6 +51,9 @@ struct Shared {
     clocks: clocks::Tree,
     /// The domains of the function clocks, by [`clocks::Function::index`].
     function_clocks: [DomainId; clocks::FUNCTIONS],
+    /// Since a reset, the last clock edge before it of each of
+    /// [`clocks::ALWAYS_ON`], which goes on through it.
+    always_on_edges: [Option<Time>; clocks::ALWAYS_ON.len()],
     /// The Flexcomm interfaces whose domain ticks twice in a period of the
     /// clock.
     doubled: [bool; pads::INTERFACES],
