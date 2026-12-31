@@ -116,13 +116,73 @@ fn the_test_register_needs_test() {
 
     let mut b = bench();
     b.set(reg::CCCR, INIT | CCE | TEST);
-    assert!(b.refused(reg::TEST, 0b01 << 5).contains("FDCAN_TEST TX"));
+    assert!(b.refused(reg::TEST, 0b01 << 5).contains("the sample point"));
     let mut b = bench();
     b.set(reg::CCCR, INIT | CCE | TEST).start(TEST);
     assert!(b.refused(reg::TEST, LBCK).contains("a change of the loop-back mode"));
     let mut b = bench();
     b.set(reg::CCCR, INIT | CCE | TEST).set(reg::TEST, LBCK).start(TEST);
     assert!(b.refused(reg::CCCR, 0).contains("a change of the loop-back mode"));
+}
+
+/// Section 70.4.4: "10: Dominant (0) level at pin FDCANx_TX", "11: Recessive
+/// (1)", and at 00 "TX is controlled by the CAN core". With INIT set nothing
+/// but this drives the pin.
+#[test]
+fn the_test_register_drives_the_pin() {
+    let mut b = bench();
+    let tx = b.mcu.pad("PA12").unwrap();
+    b.set(reg::CCCR, INIT | CCE | TEST).pass(1);
+    for (value, level) in [
+        (0b10, Level::Low),
+        (0b11, Level::High),
+        (0b10, Level::Low),
+        (0b00, Level::High),
+        (0b10, Level::Low),
+    ] {
+        b.set(reg::TEST, value << 5).pass(1);
+        assert_eq!(b.mcu.nets().level(tx), level, "{value:#b}");
+        let rx = if level == Level::High { RX } else { 0 };
+        assert_eq!(b.get(reg::TEST), value << 5 | rx);
+    }
+    // Clearing INIT leaves it, and clearing TEST lets go, at the end of a bit.
+    let from = b.mcu.now();
+    b.set(reg::CCCR, TEST).pass(10).set(reg::CCCR, INIT | TEST).pass(10).set(reg::CCCR, TEST);
+    b.pass(10);
+    assert_eq!(b.edges(from), []);
+    b.set(reg::CCCR, 0).pass(3);
+    assert_eq!(b.mcu.nets().level(tx), Level::High);
+    b.pass(100).send(std(1, &[])).pass(200);
+    assert_eq!(b.get(reg::RXF0S) & 0xF, 1);
+    // So does a reset, of the FDCAN alone.
+    b.stop(0).set(reg::CCCR, INIT | CCE | TEST).set(reg::TEST, 0b10 << 5).pass(1);
+    assert_eq!(b.mcu.nets().level(tx), Level::Low);
+    b.poke(RCC + 0x78, FDCAN1EN).poke(RCC + 0x78, 0).pass(1);
+    assert_eq!(b.mcu.nets().level(tx), Level::High);
+}
+
+/// Section 70.4.4: "The software control for FDCAN_TX pin interferes with all
+/// CAN protocol functions."
+#[test]
+fn a_forced_pin_interferes_with_the_protocol() {
+    // Recessive, so that its frame has a bit error at SOF.
+    let mut b = bench();
+    b.set(reg::CCCR, INIT | CCE | TEST).fill(0, &std(1, &[]), 0).start(TEST);
+    b.set(reg::TEST, 0b11 << 5).set(reg::TXBAR, 1).pass(5);
+    // LEC: "Bit0Error".
+    assert_eq!(b.get(reg::PSR) & 7, 5);
+    assert!(b.received().is_empty());
+    b.set(reg::CCCR, INIT | TEST).set(reg::TEST, 0).set(reg::CCCR, TEST).pass(400);
+    assert_eq!(b.received(), [std(1, &[])]);
+    // Dominant on the idle bus. The node takes that for a SOF, which starts its
+    // bits anew within 0.5 µs, and lets go after the first, of 2 µs.
+    let from = b.mcu.now();
+    b.set(reg::TEST, 0b10 << 5).pass(1).set(reg::TEST, 0).pass(3);
+    // It goes low at `from`, and high at the end of a bit.
+    let edges = b.edges(from);
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    let low = edges[0] - from;
+    assert!(low > Time::from_us(2) && low < Time::from_us(3), "{low:?}");
 }
 
 /// Section 70.3.4: "When all pending transmission requests have completed, the

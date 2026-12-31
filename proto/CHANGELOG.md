@@ -17,6 +17,8 @@ What changes for users of `microsim-proto`.
 - `can::Mode` has `deaf`, for a node that sends but hears only itself.
   `can::Host` has `recoveries`, how long a node that is bus off waits, `pause`,
   for one that waits after its frames, and `signals_overload`.
+- `can::Mode` has `forced`, a level that TX has whatever the node sends, and
+  `can::Connection` has `drive`, with which a host puts it there at once.
 - Adds CAN FD, in ISO's format and in Bosch's. `can::Node::with_flexible` has a
   node take part in it, with the timing of the data phase and the compensation
   of the transceiver's delay in a `can::Flexible`. `can::Frame::flexible` is a

@@ -57,6 +57,7 @@
 // synchroniser, and whether it takes three samples of a bit.
 
 use std::collections::VecDeque;
+use std::future::pending;
 use std::pin::{Pin, pin};
 
 use microsim_core::Finding;
@@ -145,7 +146,13 @@ impl Connection {
     /// Have the node send nothing, for when a [`Node`] was dropped while it
     /// did.
     pub fn release(&self, cx: &impl Context) {
-        cx.drive(self.tx, self.recessive);
+        self.drive(cx, RECESSIVE);
+    }
+
+    /// Drive a recessive bit, which is `true`, or a dominant one, for a host
+    /// that has changed [`Mode::forced`] and does not wait for the next bit.
+    pub fn drive(&self, cx: &impl Context, bit: bool) {
+        cx.drive(self.tx, if bit == DOMINANT { Drive::Low } else { self.recessive });
     }
 }
 
@@ -226,6 +233,10 @@ pub struct Mode {
     pub acknowledges_itself: bool,
     /// Neither acknowledge frames nor signal errors or overload.
     pub silent: bool,
+    /// Drive this bit, recessive if it is `true`, whatever the node sends, as a
+    /// controller's test mode does. The node goes on as if it drove its own.
+    /// Once this is gone, it does from the next bit on.
+    pub forced: Option<bool>,
 }
 
 impl Mode {
@@ -424,7 +435,6 @@ pub struct Node<C, H> {
     transmits: bool,
     /// The last frame was one that the node has transmitted without an error.
     transmitted: bool,
-    driven: bool,
 }
 
 impl<C: Context, H: Host> Node<C, H> {
@@ -468,7 +478,6 @@ impl<C: Context, H: Host> Node<C, H> {
             counters,
             transmits: false,
             transmitted: false,
-            driven: RECESSIVE,
         }
     }
 
@@ -494,7 +503,6 @@ impl<C: Context, H: Host> Node<C, H> {
     /// bits, or, for a node that is bus off, for as long as it takes to
     /// recover.
     pub async fn run(mut self) {
-        self.connection.release(&self.cx);
         self.integrate().await;
         loop {
             let (mut sending, mut start) = self.idle().await;
@@ -551,12 +559,10 @@ impl<C: Context, H: Host> Node<C, H> {
         self.checks.clear();
     }
 
-    fn drive(&mut self, bit: bool) {
-        if bit != self.driven {
-            self.driven = bit;
-            let drive = if bit == DOMINANT { Drive::Low } else { self.connection.recessive };
-            self.cx.drive(self.connection.tx, drive);
-        }
+    /// Drive `bit`, or what the host forces. The host may have driven another
+    /// since the last bit, so this does not go by that.
+    fn drive(&self, bit: bool) {
+        self.connection.drive(&self.cx, self.host.mode().forced.unwrap_or(bit));
     }
 
     /// Wait for the start of `quantum`, or for the bus to go dominant before
@@ -719,6 +725,7 @@ impl<C: Context, H: Host> Node<C, H> {
     /// Wait on the idle bus for a frame to start: with one to send, or with
     /// that of another node. Returns the first, and the sample of SOF.
     async fn idle(&mut self) -> (Option<Frame>, bool) {
+        let mut was_forced = false;
         loop {
             // The bits go on while nothing happens.
             let bit = u64::from(self.timing.quanta());
@@ -727,13 +734,28 @@ impl<C: Context, H: Host> Node<C, H> {
             if let Some(frame) = self.host.frame() {
                 return (Some(frame), self.bit(DOMINANT, true).await);
             }
-            {
+            let is_forced = self.host.mode().forced.is_some();
+            let is_let_go = was_forced && !is_forced;
+            was_forced |= is_forced;
+            let next = self.time_of(self.next);
+            let which = {
                 let edge = pin!(self.cx.changed(self.connection.rx));
                 let request = pin!(self.host.changed());
-                let either: [Pin<&mut (dyn Future<Output = ()> + Send)>; 2] = [edge, request];
-                if first(either).await.0 == 1 {
-                    continue;
-                }
+                let bit = pin!(async {
+                    match is_let_go {
+                        true => self.cx.until(next).await,
+                        false => pending().await,
+                    }
+                });
+                let any: [Pin<&mut (dyn Future<Output = ()> + Send)>; 3] = [edge, request, bit];
+                first(any).await.0
+            };
+            if which == 1 {
+                continue;
+            }
+            if which == 2 {
+                self.drive(RECESSIVE);
+                was_forced = false;
             }
             if self.host.mode().hears_itself() || self.cx.level(self.connection.rx) == Level::High {
                 continue;

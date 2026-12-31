@@ -2,9 +2,11 @@
 //! 70.4.8 to 70.4.11.
 //!
 //! Both count bit times, or multiples of them, from when INIT is cleared. The
-//! model does not have them follow the resynchronisation of the bits.
+//! model does not have them follow the resynchronisation of the bits. The
+//! timestamp can be the count of TIM3 instead, which the task reads over the
+//! chip's bus as it needs it.
 
-use super::{ETOC, Regs, TOO, TOP, TOS, TSS, TSS_INTERNAL, TSW, field, reg};
+use super::{ETOC, Regs, TOO, TOP, TOS, TSS, TSS_EXTERNAL, TSS_INTERNAL, TSW, field, reg};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Time {
@@ -18,13 +20,22 @@ pub struct Time {
     pub stamp: u16,
     /// Its value at the last start of a frame.
     pub captured: u16,
+    /// A frame has started, and `captured` is to have TIM3's count.
+    pub captures: bool,
     /// The timeout counter.
     pub timeout: u16,
 }
 
 impl Time {
-    pub const RESET: Time =
-        Time { started: None, unit: 1, ticks: 0, stamp: 0, captured: 0, timeout: 0xFFFF };
+    pub const RESET: Time = Time {
+        started: None,
+        unit: 1,
+        ticks: 0,
+        stamp: 0,
+        captured: 0,
+        captures: false,
+        timeout: 0xFFFF,
+    };
 
     pub fn start(&mut self, cycle: u64, unit: u64) {
         (self.started, self.unit, self.ticks) = (Some(cycle), unit, 0);
@@ -43,6 +54,19 @@ impl Time {
 impl Regs {
     fn stamps(&self) -> bool {
         self.get(reg::TSCC) & TSS == TSS_INTERNAL
+    }
+
+    /// Whether the timestamps are "from TIM3 value (tim3_cnt[0:15])" (section
+    /// 70.4.8).
+    pub(super) fn stamps_from_tim3(&self) -> bool {
+        self.get(reg::TSCC) & TSS == TSS_EXTERNAL
+    }
+
+    /// Capture the timestamp: "on start of frame (both Rx and Tx)" (section
+    /// 70.4.9).
+    pub(super) fn stamp_capture(&mut self) {
+        self.time.captured = self.time.stamp;
+        self.time.captures = self.stamps_from_tim3();
     }
 
     /// Whether the timeout counter counts. One that a FIFO controls stops at 0.

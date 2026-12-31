@@ -332,14 +332,12 @@ fn the_settings_take_init_and_cce() {
 #[test]
 fn the_protected_registers_take_init_and_cce() {
     for &Stored { offset, bits, reset, protected } in STORED {
-        // Not the timestamps of TIM3.
-        let value = if offset == reg::TSCC { bits & !0b10 } else { bits };
-        let expected = if offset == reg::RWD { 0xFFFF } else { value };
+        let expected = if offset == reg::RWD { 0xFFFF } else { bits };
         let old = if offset == reg::NBTP { NBTP } else { reset };
         let mut b = bench();
-        b.set(reg::CCCR, INIT).set(offset, value);
-        assert_eq!(b.get(offset), if protected { old } else { value }, "{offset:#x}");
-        b.set(reg::CCCR, INIT | CCE).set(offset, value);
+        b.set(reg::CCCR, INIT).set(offset, bits);
+        assert_eq!(b.get(offset), if protected { old } else { bits }, "{offset:#x}");
+        b.set(reg::CCCR, INIT | CCE).set(offset, bits);
         assert_eq!(b.get(offset), expected, "{offset:#x}");
         if bits != u32::MAX && ![reg::RWD, reg::TXBTIE].contains(&offset) {
             assert_eq!(b.refused(offset, u32::MAX), RESERVED, "{offset:#x}");

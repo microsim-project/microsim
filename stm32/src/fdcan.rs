@@ -42,6 +42,11 @@
 //!   rate are PXE and DLEC with PED, wherever in the frame the latter are.
 //! - A write of a byte or a half-word to the message RAM fills its word with
 //!   copies, as section 2.1.12 has it for the registers on an APB.
+//! - The wrap-around of a timestamp from TIM3 does not set TSW, and enabling
+//!   its interrupt is a fault. Section 70.4.8 has a wrap-around for "the
+//!   timestamp counter value", and does not say whether that is TIM3's too.
+//! - A level that TX in FDCAN_TEST puts on the pin is there at once, though
+//!   "there can be a delay of several APB clock periods" (section 70.4.4).
 //! - In a queue, a standard identifier goes before an extended one that starts
 //!   with the same 11 bits, as it would on the bus.
 // TODO: measure these on hardware, and what else no document says: what TEC,
@@ -52,10 +57,10 @@
 //!
 //! Not modelled, and a fault: the timestamp and timeout counters over a frame
 //! that switches its bit rate, with bits of two lengths, edge filtering (EFBI),
-//! which has the erratum of ES0587 rev 6 section 2.19.1, timestamps from TIM3,
-//! control of the pin by TX in FDCAN_TEST, a transmission in restricted
-//! operation mode, on which sections 70.3.4 and 70.4.6 disagree, a change of
-//! the loop-back mode while INIT is clear, Stop mode then, and accesses to the
+//! which has the erratum of ES0587 rev 6 section 2.19.1, the sample point on
+//! the pin (TX at 01 in FDCAN_TEST), a transmission in restricted operation
+//! mode, on which sections 70.3.4 and 70.4.6 disagree, a change of the
+//! loop-back mode while INIT is clear, Stop mode then, and accesses to the
 //! registers that are not of a word. The model never misses the message RAM, so
 //! MRAF, WDI and ARA are never set. An access to a reserved address is a fault.
 
@@ -69,9 +74,9 @@ use microsim_proto::can::{
 
 use crate::apb::Word;
 use crate::clocks::{Apb, apb_of};
-use crate::gate::{Gate, Hold};
+use crate::gate::{Gate, Hold, Kernel};
 use crate::{
-    Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
+    Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared, timer,
 };
 
 mod bus;
@@ -148,6 +153,8 @@ const MODES: u32 = ASM | MON | TEST;
 // FDCAN_TEST, section 70.4.4.
 pub const LBCK: u32 = 1 << 4;
 const TX: u32 = 0b11 << 5;
+const TX_SAMPLES: u32 = 0b01 << 5;
+const TX_DOMINANT: u32 = 0b10 << 5;
 pub const RX: u32 = 1 << 7;
 
 // FDCAN_NBTP, section 70.4.7.
@@ -351,6 +358,8 @@ pub struct Regs {
     irqs: [u32; 2],
     connection: Connection,
     rx: NetId,
+    /// The address of TIM3_CNT, for timestamps.
+    tim3: Option<u32>,
     /// How often it left the bus or went back to it.
     turns: u64,
     stored: [u32; STORED.len()],
@@ -397,6 +406,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         irqs: [it0, it1],
         connection: Connection::new(cx.sim, Pins { tx, rx }, "an FDCAN"),
         rx,
+        tim3: chip.peripheral("TIM3").map(|tim3| tim3.base + timer::reg::CNT),
         turns: 0,
         stored: std::array::from_fn(|index| STORED[index].reset),
         cccr: INIT,
@@ -649,14 +659,24 @@ impl Regs {
     // ---- FDCAN_TEST ----
 
     fn test_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        if value & TX != 0 {
-            return refused("control of the pin FDCAN_TX (FDCAN_TEST TX)");
+        if value & TX == TX_SAMPLES {
+            return refused("the sample point on the pin FDCAN_TX (FDCAN_TEST TX)");
         }
         if self.takes_part() && (value ^ self.test) & LBCK != 0 {
             return refused("a change of the loop-back mode of an FDCAN with INIT clear");
         }
-        self.test = value & LBCK;
+        self.test = value & (LBCK | TX);
         Ok(())
+    }
+
+    /// The bit that TX in FDCAN_TEST puts on the pin, if it does: "10: Dominant
+    /// (0) level at pin FDCANx_TX", "11: Recessive (1)" (section 70.4.4).
+    fn forced(&self) -> Option<bool> {
+        match self.test & TX {
+            TX_DOMINANT => Some(false),
+            TX => Some(true),
+            _ => None,
+        }
     }
 
     /// RX in FDCAN_TEST.
@@ -804,6 +824,15 @@ impl Regs {
             // The counter in WDV has WDC after each access to the message RAM,
             // which is always ready.
             reg::RWD => self.get(offset) * 0x101,
+            reg::TSCV if self.stamps_from_tim3() => {
+                if cx.shared::<Shared>().gates.kernel(self.gate) == Some(Kernel::Off) {
+                    return refused("reading FDCAN_TSCV with the kernel clock of the FDCAN off");
+                }
+                // "TSC[15:0] reflects the external timestamp counter value"
+                // (section 70.4.9), which the task reads.
+                cx.defer()?;
+                0
+            }
             reg::TSCV => self.time.stamp.into(),
             reg::TOCV => self.time.timeout.into(),
             reg::ECR => self.ecr() | u32::from(std::mem::take(&mut self.logged)) << 16,
@@ -849,6 +878,8 @@ impl Regs {
             reg::TEST if value & !(RX | TX | LBCK) != 0 => refused(RESERVED),
             reg::TEST if self.cccr & TEST == 0 => Ok(()),
             reg::TEST => self.test_write(value),
+            // With TIM3's, "A write access has no impact" (section 70.4.9), and
+            // this is 0 anyway.
             reg::TSCV => {
                 self.time.stamp = 0;
                 Ok(())
@@ -910,10 +941,10 @@ impl Regs {
         if protected && !self.is_configurable() {
             return Ok(());
         }
-        if offset == reg::TSCC && value & TSS == TSS_EXTERNAL {
-            return refused("timestamps of an FDCAN from TIM3 (FDCAN_TSCC TSS)");
-        }
         self.stored[index] = value;
+        if self.stamps_from_tim3() && self.get(reg::IE) & TSW != 0 {
+            return refused("the wrap-around interrupt of timestamps from TIM3 (FDCAN_IE TSWE)");
+        }
         if offset == reg::TSCC && value & TSS != TSS_INTERNAL {
             // "Timestamp counter value always 0x0000".
             self.time.stamp = 0;

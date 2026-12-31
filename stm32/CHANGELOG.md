@@ -233,7 +233,8 @@ What changes for users of `microsim-stm32`.
 - STM32U545: FDCAN1 has a model, for classic CAN frames and CAN FD: its message
   RAM with the filters, FIFOs and Tx queue, the monitoring, restricted and
   loop-back modes, the transceiver delay compensation, the timestamp and timeout
-  counters and its interrupts. FDCAN1SEL selects its kernel clock.
+  counters and its interrupts. FDCAN1SEL selects its kernel clock. Timestamps
+  can come from TIM3, and TX in FDCAN_TEST puts a level on the pin.
 - STM32U545: the system memory has TS_CAL1, TS_CAL2 and VREFINT_CAL.
 - STM32U545: the backup SRAM, which takes writes with DBP set. A backup domain
   reset erases it, and Standby keeps it with PWR_BDCR1's BREN or PWR_CR1's RRSB1

@@ -1518,6 +1518,20 @@ fn a_reset_clears_the_ram_that_the_pka_lost_in_stop_mode() {
     assert_eq!(b.read(0x420C_2400), 0);
 }
 
+/// TIM3's count as the FDCAN's timestamp takes its kernel clock, the HSE, which
+/// is off after Stop mode.
+#[test]
+fn the_fdcan_reads_no_timestamp_of_tim3_without_its_kernel_clock() {
+    let mut b = stop_3_bench(Param::Typical);
+    fdcan_clock(&mut b);
+    // INIT and CCE in FDCAN_CCCR, and TSS in FDCAN_TSCC.
+    b.set(FDCAN1 + 0x18, 0b1).set(FDCAN1 + 0x18, 0b11).set(FDCAN1 + 0x20, 0b10);
+    b.set(ISER, EXTI0_IRQ).stop(1).press();
+    let read = b.mcu.read(FDCAN1 + 0x24, Size::Word);
+    let what = "reading FDCAN_TSCV with the kernel clock of the FDCAN off";
+    assert_eq!(read, refusal_of("FDCAN1", what));
+}
+
 /// The same for the message RAM of the FDCAN, which it keeps otherwise. The
 /// HSE, its kernel clock, is off after Stop mode, until the firmware starts it.
 #[test]

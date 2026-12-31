@@ -738,6 +738,44 @@ fn a_deaf_node_sends_whatever_the_bus_does() {
     assert_eq!(b.bits(START, expected.len() as u64), expected);
 }
 
+/// The host's level is on the bus whatever the node sends, and the node's own
+/// bits are again once it is gone.
+#[test]
+fn a_node_drives_what_its_host_forces() {
+    for (forced, bus) in [(false, "0"), (true, "1")] {
+        let mut b = Bench::new();
+        // Deaf, so that it goes on whatever it hears.
+        let deaf = Mode { deaf: true, ..Mode::default() };
+        let mut a = b.node_with("U1", CLOCK_HZ, deaf, Counters::default());
+        b.run(START);
+        let frame = std(0x2AA, &[0xA5]);
+        a.queue(&mut b, frame);
+        b.run(at(10));
+        a.station.lock().unwrap().mode.forced = Some(forced);
+        b.run(at(20));
+        a.station.lock().unwrap().mode.forced = None;
+        b.run(at(200));
+        assert_eq!(a.events(), [Event::Started { transmits: true }, Event::Transmitted]);
+        let mut expected = format!("1{}{}", coded(frame), "1".repeat(20));
+        expected.replace_range(11..21, &bus.repeat(10));
+        assert_eq!(b.bits(START, expected.len() as u64), expected);
+    }
+}
+
+/// On the idle bus too, the node's own bit begins with the next one.
+#[test]
+fn an_idle_node_lets_go_at_the_end_of_a_bit() {
+    let mut b = Bench::new();
+    let forced = Mode { deaf: true, forced: Some(false), ..Mode::default() };
+    let a = b.node_with("U1", CLOCK_HZ, forced, Counters::default());
+    b.run(at(3) + Time::from_ns(500));
+    assert_eq!(b.bits(START, 3), "000");
+    a.station.lock().unwrap().mode.forced = None;
+    b.sim.raise(a.queued);
+    b.run(at(10));
+    assert_eq!(b.bits(START, 8), "00001111");
+}
+
 /// The host decides how often a node that is bus off waits, and how long one
 /// leaves the bus idle after its own frame.
 #[test]

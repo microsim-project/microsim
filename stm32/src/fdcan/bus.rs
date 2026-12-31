@@ -5,8 +5,8 @@ use std::pin::{Pin, pin};
 use std::task::{Poll, ready};
 
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
+use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::Level;
 use microsim_proto::can::{Counters, Event, Fragment, Frame, Host, Mode, Node};
@@ -24,9 +24,12 @@ pub(super) async fn behaviour(cx: Cx<Regs>) {
         // After the node, which goes bus off, and fills the FIFOs.
         events.push(Box::pin(turns(cx, turn)));
         events.push(Box::pin(timers(cx)));
+        events.push(Box::pin(captures(cx)));
+        events.push(Box::pin(counts(cx)));
+        events.push(Box::pin(forces(cx)));
         first(events).await;
-        let connection = cx.regs(|regs| regs.connection);
-        connection.release(&cx);
+        let (connection, forced) = cx.regs(|regs| (regs.connection, regs.forced()));
+        connection.drive(&cx, forced.unwrap_or(true));
     }
 }
 
@@ -67,6 +70,52 @@ async fn timers(cx: Cx<Regs>) {
         }
     })
     .await;
+}
+
+/// The count of TIM3, its lower half.
+async fn count(cx: Cx<Regs>) -> u16 {
+    let addr = cx.regs(|regs| regs.tim3).expect("a chip with TIM3");
+    // Without its clock TIM3 reads as 0, or stops the run if it is not at 0.
+    cx.bus_read(addr, Size::Word).await.expect("TIM3 is on the bus") as u16
+}
+
+/// Capture the count of TIM3 as a frame starts.
+async fn captures(cx: Cx<Regs>) {
+    loop {
+        // The node is polled before this, and says so then.
+        poll_fn(|_| match cx.regs(|regs| std::mem::take(&mut regs.time.captures)) {
+            true => Poll::Ready(()),
+            false => Poll::Pending,
+        })
+        .await;
+        let count = count(cx).await;
+        cx.regs(|regs| regs.time.captured = count);
+    }
+}
+
+/// Answer the reads of FDCAN_TSCV with the count of TIM3.
+async fn counts(cx: Cx<Regs>) {
+    loop {
+        let access = cx.deferred().await;
+        let count = count(cx).await;
+        cx.answer(access, Ok(count.into()));
+    }
+}
+
+/// Put on the pin what TX in FDCAN_TEST has there. As it lets go, a node on the
+/// bus drives the pin from its next bit on: "TX is controlled by the CAN core,
+/// updated at the end of the CAN bit time" (section 70.4.4).
+async fn forces(cx: Cx<Regs>) {
+    let mut last = cx.regs(|regs| regs.forced());
+    loop {
+        cx.written().await;
+        let (connection, forced, takes_part) =
+            cx.regs(|regs| (regs.connection, regs.forced(), regs.takes_part()));
+        if forced != last && (forced.is_some() || !takes_part) {
+            connection.drive(&cx, forced.unwrap_or(true));
+        }
+        last = forced;
+    }
 }
 
 /// The node on the bus, as the registers have it.
@@ -117,6 +166,7 @@ impl Host for Controller {
                 internal: loops_back && is_silent,
                 deaf: loops_back,
                 silent: is_silent,
+                forced: regs.forced(),
                 ..Mode::default()
             }
         })
@@ -148,7 +198,7 @@ impl Host for Controller {
     fn event(&mut self, event: Event) {
         self.act(|regs, bus| match event {
             Event::Started { transmits } => {
-                regs.time.captured = regs.time.stamp;
+                regs.stamp_capture();
                 regs.activity = if transmits { TRANSMITTER } else { RECEIVER };
             }
             Event::ArbitrationLost { .. } => {
