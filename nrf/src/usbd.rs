@@ -103,6 +103,16 @@
 //! By section 3.12, erratum 166, the buffers of the isochronous endpoints
 //! overlap without a workaround. A transfer without it is a fault.
 //!
+//! # Registers that are not documented
+//!
+//! The workaround for erratum 166 writes an address to 0x800 and a value to
+//! 0x804. nrfx's driver, `usbd_ep_abort` of `nrfx_usbd.c` in v4.7.1, uses them
+//! too, to abort an IN: "Workaround: Disarm the endpoint if there is any data
+//! buffered." That and its code are the only source. Here the write empties
+//! the buffer, so that the endpoint answers NAK, and leaves the data toggle.
+//! At other addresses, and with other values, they are a fault.
+// TODO: check on hardware what disarming an endpoint does.
+//!
 //! # What has no model, and faults
 //!
 //! ISOOUTCRC, for an isochronous packet with an error, and driving J by
@@ -200,8 +210,16 @@ const EPOUT0: u32 = 0x700;
 const CHANNELS_END: u32 = 0x800;
 /// How far the registers of the channels are apart.
 const CHANNEL: u32 = 0x14;
-/// The registers of the workaround for erratum 166, and what it writes there.
-const ISO_BUFFERS: [(u32, u32); 2] = [(0x800, 0x7E3), (0x804, 0x40)];
+/// The undocumented registers for the address of a setting inside the USBD, and
+/// for its value.
+const INNER_ADDRESS: u32 = 0x800;
+const INNER_VALUE: u32 = 0x804;
+/// What the workaround for erratum 166 writes to them.
+const ISO_BUFFERS: (u32, u32) = (0x7E3, 0x40);
+/// What disarms the IN endpoint 0, and 1. The addresses of the others follow at
+/// steps of 2.
+const DISARM_IN0: (u32, u32) = (0x7B4, 1 << 2);
+const DISARM_IN1: (u32, u32) = (0x7B6, 1 << 1);
 /// The register of the workaround for erratum 199, and what it writes there.
 const TASKS_IN_DMA: u32 = 0xC1C;
 const TASKS_IN_DMA_ON: u32 = 0x82;
@@ -212,6 +230,17 @@ const TASKS_IN_DMA_ON: u32 = 0x82;
 /// FRAMECNTR.
 fn is_limited(offset: u32) -> bool {
     matches!(offset, 0x420..=0x460 | 0x470..=0x4C0 | USBPULLUP | 0x50C..=0x520)
+}
+
+/// The IN endpoint that the setting at `inner` disarms, and the bit that does,
+/// if it is one of those.
+fn disarmed(inner: u32) -> Option<(usize, u32)> {
+    if inner == DISARM_IN0.0 {
+        return Some((0, DISARM_IN0.1));
+    }
+    let after = inner.checked_sub(DISARM_IN1.0)?;
+    let number = after as usize / 2 + 1;
+    (after.is_multiple_of(2) && number < ISO).then_some((number, DISARM_IN1.1))
 }
 
 /// The bits of EVENTCAUSE.
@@ -399,8 +428,10 @@ pub(crate) struct Usbd {
     selected: Address,
     isosplit: u32,
     isoinconfig: u32,
-    /// Whether each write of the workaround for erratum 166 was made.
-    iso_buffers: [bool; 2],
+    /// What was written to [`INNER_ADDRESS`].
+    inner: u32,
+    /// The workaround for erratum 166 was made.
+    iso_buffers: bool,
     frame: u32,
     address: u8,
     request: [u8; 8],
@@ -431,7 +462,8 @@ impl Usbd {
             selected: Address::of(0),
             isosplit: 0,
             isoinconfig: 0,
-            iso_buffers: [false; 2],
+            inner: 0,
+            iso_buffers: false,
             frame: 0,
             address: 0,
             request: [0; 8],
@@ -629,7 +661,7 @@ impl Usbd {
     /// Whether the buffer of the isochronous endpoint has room for a packet of
     /// `size`.
     fn iso_check(&self, size: u32) -> Result<(), Refused> {
-        if self.iso_buffers != [true; 2] {
+        if !self.iso_buffers {
             return Err(Refused::Undefined(
                 "an isochronous transfer of the USBD without the workaround for erratum 166, \
                  without which the buffers overlap",
@@ -772,6 +804,28 @@ impl Usbd {
         let address = self.selected;
         let value = if self.endpoint(address).toggle == DataPid::Data0 { 1 } else { 2 };
         address.number as u32 | if address.is_in { IO } else { 0 } | value << VALUE
+    }
+
+    /// Write the setting that [`INNER_ADDRESS`] has the address of.
+    fn inner_set(&mut self, value: u32) -> Result<(), Refused> {
+        if (self.inner, value) == ISO_BUFFERS {
+            self.iso_buffers = true;
+            return Ok(());
+        }
+        match disarmed(self.inner) {
+            Some((number, bit)) if value == bit => {
+                let is_it =
+                    |transfer: &Transfer| transfer.endpoint == Address { number, is_in: true };
+                if self.transfer.as_ref().is_some_and(is_it) {
+                    return Err(Refused::Undefined(
+                        "disarming an endpoint of the USBD while EasyDMA fetches its data",
+                    ));
+                }
+                self.r#in[number].data = None;
+                Ok(())
+            }
+            _ => Err(Refused::NoModel),
+        }
     }
 
     /// Write LOWPOWER.
@@ -920,6 +974,9 @@ impl Model for Usbd {
             ISOINCONFIG => self.isoinconfig,
             DPDMVALUE => self.dpdmvalue,
             LOWPOWER => u32::from(self.lowpower == Power::Low),
+            // nrfx's driver sets a bit in what it reads. What else is there is
+            // not known.
+            INNER_VALUE if disarmed(self.inner).is_some() => 0,
             ENABLE => u32::from(self.state != State::Disabled),
             USBPULLUP => self.is_pulled_up.into(),
             EPIN0..CHANNELS_END => {
@@ -965,9 +1022,10 @@ impl Model for Usbd {
             ISOSPLIT if matches!(value, 0 | HALF_IN) => self.isosplit = value,
             ISOSPLIT => return Err(Refused::Undefined("a reserved value of ISOSPLIT")),
             TASKS_IN_DMA if matches!(value, 0 | TASKS_IN_DMA_ON) => {}
-            _ if ISO_BUFFERS.contains(&(offset, value)) => {
-                self.iso_buffers[usize::from(offset != ISO_BUFFERS[0].0)] = true;
+            INNER_ADDRESS if value == ISO_BUFFERS.0 || disarmed(value).is_some() => {
+                self.inner = value;
             }
+            INNER_VALUE => return self.inner_set(value),
             EPIN0..CHANNELS_END => {
                 let is_iso = (offset - EPIN0) % (EPOUT0 - EPIN0) / CHANNEL == ISO as u32;
                 let (channel, register) = self.channel(offset)?;

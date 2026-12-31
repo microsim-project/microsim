@@ -195,8 +195,11 @@ fn the_registers_of_erratum_166_take_what_its_workaround_writes() {
     let mut b = Bench::ready();
     b.mcu.set(USBD + 0x800, 0x7E3);
     b.mcu.set(USBD + 0x804, 0x40);
-    assert!(b.mcu.try_set(USBD + 0x800, 0x7B6).is_err());
-    assert!(b.mcu.try_set(USBD + 0x804, 0x42).is_err());
+    for (register, value) in [(0x800, 0x7B5), (0x800, 0x7C4), (0x804, 0x42)] {
+        let mut b = Bench::ready();
+        b.mcu.set(USBD + 0x800, 0x7E3);
+        assert!(b.mcu.try_set(USBD + register, value).is_err());
+    }
 }
 
 /// Section 3.30, erratum 199: what the workaround writes around a transfer.

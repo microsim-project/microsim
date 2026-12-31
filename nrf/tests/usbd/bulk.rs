@@ -111,6 +111,43 @@ fn a_write_to_size_drops_the_data_in_the_buffer() {
     assert_eq!((b.mcu.get(EPOUT + AMOUNT), b.ram(RAM, 4)), (4, vec![2; 4]));
 }
 
+/// Disarm the IN endpoint 0 or `N` as nrfx's driver does, `usbd_ep_abort` of
+/// `nrfx_usbd.c` in v4.7.1.
+fn disarm(b: &mut Bench, address: u32, bit: u32) {
+    b.mcu.set(USBD + 0x800, address);
+    let value = b.mcu.get(USBD + 0x804) | 1 << bit;
+    let held = b.mcu.get(USBD + 0x804);
+    b.mcu.set(USBD + 0x804, held | value);
+    b.mcu.get(USBD + 0x804);
+}
+
+/// No document has it, only a comment of nrfx's driver: "Disarm the endpoint if
+/// there is any data buffered."
+#[test]
+fn an_in_that_is_disarmed_does_not_send_its_data() {
+    let mut b = configured();
+    let mut pipe = pipe();
+    // Without data it does nothing.
+    disarm(&mut b, 0x7B6 + 2 * (u32::from(N) - 1), 1);
+    assert_eq!(b.r#in(&mut pipe), Err(Failure::Nak));
+    send(&mut b, &[1; 8]);
+    disarm(&mut b, 0x7B6 + 2 * (u32::from(N) - 1), 1);
+    assert_eq!(b.r#in(&mut pipe), Err(Failure::Nak));
+    b.wait(Time::from_us(5));
+    assert_eq!((b.took(EPDATA), b.mcu.get(EPDATASTATUS)), (false, 0));
+    // The endpoint can send again, with the toggle that the host waits for.
+    send(&mut b, &[2; 4]);
+    assert_eq!(b.r#in(&mut pipe).as_deref(), Ok(&[2; 4][..]));
+    // Another endpoint keeps its data.
+    send(&mut b, &[3; 4]);
+    disarm(&mut b, 0x7B6, 1);
+    disarm(&mut b, 0x7B4, 2);
+    assert_eq!(b.r#in(&mut pipe).as_deref(), Ok(&[3; 4][..]));
+    // The bit of endpoint 0 is not that of the others.
+    b.mcu.set(USBD + 0x800, 0x7B4);
+    assert!(b.mcu.try_set(USBD + 0x804, 1 << 1).is_err());
+}
+
 /// Section 6.35.10: "A disabled data endpoint will not respond to any traffic
 /// from the host." Section 6.35.6: after a USB reset "all data endpoints are
 /// disabled".
