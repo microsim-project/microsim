@@ -464,6 +464,18 @@ fn bods_takes_its_sequence_in_bits_6_and_5() {
     assert_eq!([after(0), after(2), after(3)], [BODS, BODS, 0]);
 }
 
+/// Section 7.4.1: SMCR has SM1:0 and SE, and its other bits "will always read
+/// zero".
+#[test]
+fn smcr_has_no_sm2() {
+    let mut mcu = build_for(board(), |a| {
+        store(a, SMCR, 0xFF);
+        a.lds(20, SMCR).halt();
+    });
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.r[20], 0b0111);
+}
+
 /// Table 7-2: SM 11 is reserved.
 #[test]
 fn the_reserved_sleep_mode_faults() {

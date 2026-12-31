@@ -39,6 +39,8 @@ use microsim_core::sim::net::{
 };
 use microsim_core::sim::{Builder, Clock, Time, first};
 
+use crate::scl_erratum;
+
 /// How a peripheral takes over a pin of the port.
 #[derive(Clone, Copy)]
 pub enum Takeover {
@@ -427,6 +429,9 @@ impl Regs {
                     }
                     let net = self.nets[bit];
                     let input = self.inputs[bit].expect("a pin has an input");
+                    if self.ddr & 1 << bit == 0 && cx.nets.is_shared(net) {
+                        scl_erratum::check(net, cx);
+                    }
                     match cx.nets.reading_at(input, sample) {
                         Level::High => value |= 1 << bit,
                         Level::Floating if cx.nets.is_shared(net) => {

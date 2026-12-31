@@ -379,9 +379,13 @@ pub const WATCH_CRYSTAL_HZ: u64 = 32_768;
 /// selects it, where the chip has the fuse and its value is not reserved:
 /// doc8495H table 6-2. The watchdog oscillator is the same one at 32 kHz, of
 /// which the chip has `watchdog_hz`, and the model has the other frequencies
-/// off by the same factor.
+/// off by the same factor. A chip with the oscillator and without the fuse has
+/// it at 32 kHz (doc8371A section 6.2.3).
 pub(crate) fn ulp(device: &Device, bytes: &[u8], watchdog_hz: u64) -> Option<Rate> {
-    find(device, "ULPOSCSEL")?;
+    let nominal = Rate { hz: watchdog_hz, nominal_hz: ULP_HZ };
+    if find(device, "ULPOSCSEL").is_none() {
+        return device.clocks.has_ulp().then_some(nominal);
+    }
     let doublings = match value(device, bytes, "ULPOSCSEL") {
         0b111 => 0,
         0b110 => 1,
@@ -390,7 +394,7 @@ pub(crate) fn ulp(device: &Device, bytes: &[u8], watchdog_hz: u64) -> Option<Rat
         0b011 => 4,
         _ => return None,
     };
-    Some(Rate { hz: watchdog_hz, nominal_hz: ULP_HZ }.derived(ULP_HZ << doublings))
+    Some(nominal.derived(ULP_HZ << doublings))
 }
 
 /// The nominal frequency of the ultra low power oscillator, doc8495H section
@@ -584,6 +588,11 @@ const NO_TIME_OUT: u64 = 0;
 const SHORT_TIME_OUT: u64 = 512;
 const LONG_TIME_OUT: u64 = 8 * 1024;
 
+/// Those of the ATtiny828, whose watchdog oscillator is the 32 kHz one: 4 ms
+/// and 64 ms are 128 and 2048 cycles of it (doc8371A tables 7 and 28).
+const SHORT_TIME_OUT_ULP: u64 = 128;
+const LONG_TIME_OUT_ULP: u64 = 2048;
+
 /// The start-up time after a reset that `bytes` select, for a clock source
 /// of `source_hz` and a watchdog oscillator of `watchdog_hz`, or why SUT does
 /// not select one.
@@ -604,6 +613,18 @@ pub(crate) fn delay(
             return Err(reserved());
         }
         return Ok(Delay { ck: 14, source_hz, time_out: SHORT_TIME_OUT, watchdog_hz });
+    }
+    if device.clocks.has_ulp() {
+        // Doc8371A table 7, by SUT for every source, and note 5: "At least 4ms
+        // when reset is disabled", for the internal oscillators.
+        let internal = device.clocks.sources[usize::from(cksel)] != Source::External;
+        let time_out = match sut {
+            0b00 if internal && programmed(device, bytes, "RSTDISBL") => SHORT_TIME_OUT_ULP,
+            0b00 => NO_TIME_OUT,
+            0b01 => SHORT_TIME_OUT_ULP,
+            _ => LONG_TIME_OUT_ULP,
+        };
+        return Ok(Delay { ck: 20, source_hz, time_out, watchdog_hz });
     }
     let by_sut = |ck| match sut {
         0b00 => Ok((ck, NO_TIME_OUT)),

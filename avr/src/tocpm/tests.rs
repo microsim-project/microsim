@@ -12,6 +12,8 @@ use crate::device::Device;
 use crate::testing::{Board, build_for, in_peripheral, in_u1};
 use crate::{attiny84a, attiny841};
 
+mod attiny828;
+
 const DDRB: u16 = 0x37;
 const DDRA: u16 = 0x3A;
 const OCR1B: u16 = 0x48;

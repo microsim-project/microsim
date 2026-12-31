@@ -85,6 +85,7 @@ use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use crate::didr::{self, Didr};
 use crate::layout::{Layout, ModelledRegister};
+use crate::scl_erratum;
 
 pub const ACSR: u16 = 0x50;
 pub const ACMUX: u16 = 0x7D;
@@ -517,6 +518,7 @@ impl Comparator {
     /// Report the inputs of `aim` whose voltage nobody knows, once until they
     /// have one again, but not a floating pin that nothing else is on.
     fn unknown_report(&mut self, aim: Aim, cx: &mut BusCx) {
+        [aim.net, aim.against].into_iter().for_each(|net| scl_erratum::check(net, cx));
         if self.clear || std::mem::replace(&mut self.reported, true) {
             return;
         }
@@ -681,11 +683,17 @@ impl Selection {
         }
         if index == 0 && (value & ACPMUX != 0 || value & ACNMUX > ACNMUX_ADC) {
             return undefined(
-                "a reserved input of the analog comparator (ACSR0B ACNMUX, ACPMUX1:0)",
+                "a reserved input of the analog comparator (ACSR0B or ACSRB ACNMUX, ACPMUX1:0)",
             );
         }
         self.0 = value & (HLEV | if index == 0 { ACNMUX } else { ACME1 });
         Ok(())
+    }
+
+    /// Write ACSRB of the ATtiny828, which is ACSR0B without ACOE0, whose bit
+    /// reads as zero (doc8371A section 14.1.2).
+    pub(crate) fn single_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
+        self.write(0, value & !ACOE)
     }
 
     /// Whether the ADC's multiplexer has the negative input of the comparator

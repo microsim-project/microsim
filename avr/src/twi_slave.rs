@@ -93,7 +93,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
-use crate::{power, sleep};
+use crate::{power, scl_erratum, sleep};
 
 #[cfg(test)]
 mod tests;
@@ -204,6 +204,8 @@ pub struct Regs {
     wires: Wires,
     layout: Layout,
     vector: u32,
+    /// Whether TWSCRB has TWHNM.
+    has_twhnm: bool,
     /// TWSCRA.
     control: u8,
     /// TWHNM and TWAA of TWSCRB.
@@ -224,12 +226,14 @@ pub struct Regs {
 pub type TwiSlave = Async<Regs>;
 
 /// The TWI with its registers where `layout` has them, requesting `vector`, on
-/// `wires`.
-pub fn placed(wires: Wires, layout: Layout, vector: u32) -> TwiSlave {
+/// `wires`. TWSCRB has TWHNM if `has_twhnm`: the ATtiny828 has a reserved bit
+/// in its place (doc8371A section 19.5.2).
+pub fn placed(wires: Wires, layout: Layout, vector: u32, has_twhnm: bool) -> TwiSlave {
     let regs = Regs {
         wires,
         layout,
         vector,
+        has_twhnm,
         control: 0,
         action: 0,
         status: 0,
@@ -335,6 +339,7 @@ impl<'a> Slave<'a> {
             let [was_scl, was_sda, scl, sda] =
                 [was_scl, was_sda, scl, sda].map(|level| level != Level::Low);
             if scl != was_scl {
+                self.cx.access(|_, bus| scl_erratum::check(self.nets.0, bus));
                 if scl {
                     self.bits = self.bits.map(|bits| bits + 1);
                     return Ok(Edge::Rise(sda));
@@ -611,6 +616,11 @@ impl Regs {
     }
 
     fn command_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
+        if value & TWHNM != 0 && !self.has_twhnm {
+            return Err(PeripheralFault::Undefined {
+                what: "a write of the reserved bit 3 of TWSCRB, which other chips have as TWHNM",
+            });
+        }
         self.action = value & (TWHNM | TWAA);
         let what = match value & TWCMD {
             0b00 => return Ok(()),

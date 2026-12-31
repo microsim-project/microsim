@@ -1,0 +1,22 @@
+# The USART, whose registers have no number. Doc8371A chapter 17, and chapter 18
+# for its SPI mode.
+
+# Table 16: USART0_RXS, USART0_RXC, USART0_DRE and USART0_TXC.
+interrupts = ["START", "RX", "UDRE", "TX"]
+
+# Table 25: TXD is the USART's output, RXD its input, and XCK its external clock
+# input or output.
+signals = { TXD = "out", RXD = "in", XCK = "inout" }
+
+[register]
+UCSRA = { reset = 0x20, checked = true }             # 17.11.2
+UCSRB = { reset = 0x00, checked = true }             # 17.11.3
+UCSRC = { reset = 0x06, checked = true }             # 17.11.4
+UBRR = { size = 16, reset = 0x0000, checked = true } # 17.11.6
+UDR = { reset = 0x00, checked = true }               # 17.11.1
+# 17.11.5: start frame detection. The section has SFDE as read-only and set after
+# reset. But its text has firmware write it, and table 72 has it reserved while
+# it is set and neither interrupt enabled, as after a reset. The ATtiny841 has it
+# clear and writable, doc8495H section 18.12.5.
+# TODO: measure on hardware what UCSRD reads after a reset.
+UCSRD = { reset = 0x00, fields = { RXSIE = 7, RXS = 6, SFDE = 5 }, checked = true }

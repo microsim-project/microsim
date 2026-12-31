@@ -155,6 +155,8 @@ pub struct Device {
     pub(crate) sleep_modes: Vec<(Mode, u64)>,
     /// The peripherals whose clocks the power reduction registers stop.
     pub(crate) power: PowerReduction,
+    /// Whether SCL's pin has the erratum of [`crate::scl_erratum`].
+    pub(crate) scl_needs_ulp: bool,
 }
 
 /// The peripherals whose clocks the power reduction registers stop, and what
@@ -393,6 +395,9 @@ pub(crate) enum Model {
     Tocpm {
         layout: Layout,
         pins: [Pin; tocpm::CHANNELS],
+        /// Whether the outputs of a USART come before the timers' on a pin that
+        /// has both.
+        after_usart: bool,
     },
     /// REMAP, by each bit it has as a mask, with a register of the peripheral
     /// whose pins it selects.
@@ -415,6 +420,8 @@ pub(crate) enum Model {
     TwiSlave {
         layout: Layout,
         vector: u32,
+        /// Whether TWSCRB has TWHNM.
+        has_twhnm: bool,
         /// The pins of SCL and SDA.
         scl: Pin,
         sda: Pin,
@@ -643,7 +650,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 34] = [
+const MODELS: [(&str, Plan); 35] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
@@ -656,6 +663,7 @@ const MODELS: [(&str, Plan); 34] = [
     ("adc_internal", adc_plan),
     ("adc_gain", adc_plan),
     ("adc_two_comparators", adc_plan),
+    ("adc_28_channels", adc_plan),
     ("ac", ac_plan),
     ("tc8", timer8_plan),
     ("tc8_async", timer8_async_plan),
@@ -905,6 +913,7 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         ("adc_internal", ..) => adc::Kind::Attiny48,
         ("adc_gain", ..) => adc::Kind::Attiny261,
         ("adc_two_comparators", ..) => adc::Kind::Attiny441,
+        ("adc_28_channels", ..) => adc::Kind::Attiny828,
         (_, true, 2..) => adc::Kind::Atmega640,
         (_, true, _) => adc::Kind::Atmega16u4,
         (_, false, _) => adc::Kind::Atmega48,
@@ -929,6 +938,8 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         }
         adc::Kind::Attiny261 => &comparator::WITH_ACSRB[..],
         adc::Kind::Attiny441 => &comparator::TWO[..],
+        // The ADC has its DIDR1.
+        adc::Kind::Attiny828 => &comparator::WITH_ACSRB[..2],
         _ => &comparator::WITH_ADC[..],
     };
     let parts = [(peripheral, kind.registers()), (ac, compares)];
@@ -1157,18 +1168,22 @@ fn fast_timer_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Resu
 /// of a chip, whose registers have no number.
 fn usart_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
-    let ucsrnd = peripheral.n.as_ref().map(|n| format!("UCSR{n}D"));
-    // It has flow control, or start frame detection.
-    let ucsrnd =
-        peripheral.registers.iter().find(|register| Some(&register.name) == ucsrnd.as_ref());
-    let mut registers = if has_register(peripheral, "UCSRA") {
-        usart::UNNUMBERED.to_vec()
+    let (mut registers, control_d) = if has_register(peripheral, "UCSRA") {
+        (usart::UNNUMBERED.to_vec(), usart::UNNUMBERED_CONTROL_D)
     } else {
-        usart::REGISTERS.to_vec()
+        (usart::REGISTERS.to_vec(), usart::CONTROL_D)
     };
+    if has_register(peripheral, "UBRR") {
+        registers.retain(|register| !register.name.starts_with("UBRR"));
+        registers.push(usart::UNNUMBERED_UBRR);
+    }
+    // It has flow control, or start frame detection.
+    let n = peripheral.n.as_deref().unwrap_or_default();
+    let ucsrnd = control_d.name.replace("{n}", n);
+    let ucsrnd = peripheral.registers.iter().find(|register| register.name == ucsrnd);
     let mut flow = None;
     let mut start = None;
-    registers.extend(ucsrnd.map(|_| usart::CONTROL_D));
+    registers.extend(ucsrnd.map(|_| control_d));
     if ucsrnd.is_some_and(|register| register.fields.iter().any(|field| field.name == "SFDE")) {
         start = Some(planner.vector(peripheral, "START")?);
     } else if ucsrnd.is_some() {
@@ -1223,7 +1238,8 @@ fn tocpm_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
         return unsupported(format!("{name} has other outputs than TOCC0 to TOCC7"));
     }
     let pins = std::array::from_fn(|channel| pins[channel].1);
-    planner.add(name, addresses, Model::Tocpm { layout, pins });
+    let after_usart = peripheral.variant.as_deref() == Some("after_usart");
+    planner.add(name, addresses, Model::Tocpm { layout, pins, after_usart });
     Ok(())
 }
 
@@ -1316,7 +1332,11 @@ fn twi_slave_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Resul
     let (layout, addresses) = planner.layout(peripheral, name, &twi_slave::REGISTERS)?;
     let vector = planner.vector(peripheral, "TWI_SLAVE")?;
     let [scl, sda] = ["SCL", "SDA"].map(|signal| planner.signal(peripheral, signal));
-    planner.add(name, addresses, Model::TwiSlave { layout, vector, scl: scl?, sda: sda? });
+    // A description that names the bits of TWSCRB says whether it has TWHNM.
+    let fields = &planner.register(peripheral, "TWSCRB")?.fields;
+    let has_twhnm = fields.is_empty() || fields.iter().any(|field| field.name == "TWHNM");
+    let model = Model::TwiSlave { layout, vector, has_twhnm, scl: scl?, sda: sda? };
+    planner.add(name, addresses, model);
     Ok(())
 }
 
@@ -1566,6 +1586,9 @@ fn control_plan(
 ) -> Result<(Control, Option<u16>), Error> {
     let has = |name| has_register(peripheral, name);
     let bod_sleep = bod_wake_up(peripheral);
+    if has("SMCR") && has(CCP) {
+        return Ok((Control::attiny828(), None));
+    }
     if has("SMCR") {
         let control = Control::atmega(bod_sleep);
         let has_boot = !planner.boot_words.is_empty();
@@ -1584,6 +1607,24 @@ fn control_plan(
         Control::attiny(bod_sleep)
     };
     Ok((control, Some(general_exint(planner)?)))
+}
+
+/// Refuse a pin for HWB without the fuse HWBE, and the other way round.
+fn check_hwb(hwb: Option<Pin>, has_fuse: bool) -> Result<(), Error> {
+    match hwb {
+        Some(Pin { port, bit }) if !has_fuse => {
+            unsupported(format!("HWB is on P{port}{bit}, but there is no fuse HWBE"))
+        }
+        None if has_fuse => unsupported("there is a fuse HWBE, but no pin carries HWB"),
+        _ => Ok(()),
+    }
+}
+
+/// Whether SCL's pin has the erratum of [`crate::scl_erratum`], as the variant
+/// of the CPU's registers says.
+fn scl_needs_ulp(chip: &Chip) -> bool {
+    let mut cpus = chip.peripherals.iter().filter(|peripheral| peripheral.kind == "cpu");
+    cpus.any(|cpu| cpu.variant.as_deref() == Some("scl_needs_ulp"))
 }
 
 /// Refuse a curve of the RC oscillator's frequency that does not reach over all
@@ -2605,8 +2646,9 @@ impl<'a> Planner<'a> {
         else {
             return unsupported("no pins carry XTAL1 and XTAL2");
         };
-        let rstdisbl =
-            self.fuses.iter().flat_map(|byte| &byte.fields).any(|f| f.name == "RSTDISBL");
+        let has_fuse =
+            |name| self.fuses.iter().flat_map(|byte| &byte.fields).any(|fuse| fuse.name == name);
+        let rstdisbl = has_fuse("RSTDISBL");
         match reset_pin {
             Some(SignalPin::Port(_)) if !rstdisbl => {
                 return unsupported("RESET is on a port pin, but there is no fuse RSTDISBL");
@@ -2617,16 +2659,8 @@ impl<'a> Planner<'a> {
             _ => {}
         }
         let hwb = self.hwb_pin()?;
-        let hwbe = self.fuses.iter().flat_map(|byte| &byte.fields).any(|f| f.name == "HWBE");
-        match hwb {
-            Some(pin) if !hwbe => {
-                let pin = format!("P{}{}", pin.port, pin.bit);
-                return unsupported(format!("HWB is on {pin}, but there is no fuse HWBE"));
-            }
-            None if hwbe => return unsupported("there is a fuse HWBE, but no pin carries HWB"),
-            _ => {}
-        }
-        let jtagen = self.fuses.iter().flat_map(|byte| &byte.fields).any(|f| f.name == "JTAGEN");
+        check_hwb(hwb, has_fuse("HWBE"))?;
+        let jtagen = has_fuse("JTAGEN");
         match self.jtag {
             Some(_) if !jtagen => {
                 return unsupported("there is a JTAG interface, but no fuse JTAGEN");
@@ -2673,6 +2707,7 @@ impl<'a> Planner<'a> {
             osccal_bits: self.osccal_bits,
             sleep_modes: sleep_modes(self.chip)?,
             power: PowerReduction::new(self.chip, self.ram_start)?,
+            scl_needs_ulp: scl_needs_ulp(self.chip),
         })
     }
 

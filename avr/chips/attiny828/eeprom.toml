@@ -1,0 +1,10 @@
+# The EEPROM's registers. Doc8371A sections 5.3 and 5.4.
+
+# Table 16: EE_RDY.
+interrupts = ["EE_READY"]
+
+[register]
+EECR = { reset = "0b00XX_00X0", checked = true } # 5.4.3
+EEDR = { reset = 0x00, checked = true }          # 5.4.2
+# 5.4.1: "The initial value of these bits is undefined". The chip has no EEARH.
+EEARL = { reset = "0xXX", checked = true }

@@ -4,7 +4,7 @@ use microsim_core::chip::DomainId;
 use microsim_core::sim::net::Square;
 
 use crate::rc::Trim;
-use crate::{didr, fast_pll, pll, usb};
+use crate::{didr, fast_pll, pll, scl_erratum, usb};
 
 /// What an AVR chip's peripherals share, through
 /// [`BusCx::shared`](microsim_core::peripheral::BusCx::shared).
@@ -32,8 +32,8 @@ pub struct Shared {
     pub usb_endpoints: usb::endpoints::Endpoints,
     /// WDRF in MCUSR, which keeps the watchdog's WDE set.
     pub wdrf: bool,
-    /// Whether CLKCR, on a chip that has it, has the chip run from the
-    /// calibrated RC oscillator.
+    /// Whether the chip runs from the calibrated RC oscillator, on one whose
+    /// USARTs detect start frames.
     pub rc_clock: bool,
     /// The clock on XTAL1, while the chip uses one.
     pub external_clock: Option<Square>,
@@ -58,6 +58,9 @@ pub struct Shared {
     pub unprotected_until: Option<u64>,
     /// The pins whose digital inputs are disabled, and those of interrupts.
     pub inputs: didr::Inputs,
+    /// The pin that needs the ULP oscillator to be a reliable input, on a chip
+    /// with that erratum.
+    pub scl_erratum: Option<scl_erratum::Pin>,
 }
 
 /// What the interrupt vector bits of MCUCR, IVSEL and IVCE, say to the CPU.

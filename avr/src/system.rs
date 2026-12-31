@@ -43,6 +43,8 @@ use crate::{ccp, exint};
 pub const SMCR: u16 = 0x53;
 const SMCR_SE: u8 = 1 << 0;
 const SMCR_MODE: u8 = 0b1110;
+/// SM2, of SM2:0.
+const SM2: u32 = 0b100;
 
 /// SMCR, on a chip that has it.
 pub(crate) const SMCR_REGISTER: ModelledRegister =
@@ -82,6 +84,9 @@ pub(crate) struct Control {
     bod_wake_up: BodWakeUp,
     /// Whether it has IVSEL and IVCE.
     has_ivsel: bool,
+    /// Whether the chip has CCP, which protects CLKPR and IVSEL in place of
+    /// CLKPCE and IVCE.
+    has_ccp: bool,
     /// SE, where MCUCR has the sleep mode and not SMCR.
     se: u8,
     /// SM0 and SM1, along with `se`.
@@ -106,6 +111,7 @@ impl Control {
             has_bodcr: false,
             bod_wake_up,
             has_ivsel: true,
+            has_ccp: false,
             se: 0,
             sm: [0, 0],
             modes: [Mode::Idle; 4],
@@ -133,6 +139,7 @@ impl Control {
             has_bodcr: false,
             bod_wake_up,
             has_ivsel: false,
+            has_ccp: false,
             se: 1 << 5,
             sm: [1 << 3, 1 << 4],
             // DS40002269A table 7-2.
@@ -156,7 +163,13 @@ impl Control {
     /// signature first. The model has it written without.
     // TODO: measure on hardware whether CCP protects MCUCR.
     pub fn attiny_with_ccp() -> Control {
-        Control { pud: 0, ..Control::attiny(None) }
+        Control { pud: 0, has_ccp: true, ..Control::attiny(None) }
+    }
+
+    /// The MCUCR of the ATtiny828, which has IVSEL alone: doc8371A section
+    /// 9.3.1.
+    pub fn attiny828() -> Control {
+        Control { pud: 0, has_ccp: true, ..Control::atmega(None) }
     }
 
     /// The MCUCR of the ATtiny2313A and 4313, whose BODS and BODSE are in BODCR
@@ -601,6 +614,14 @@ impl System {
         Ok(Slept::In(mode))
     }
 
+    /// The bits of SMCR. A chip without the modes that SM2 selects has it as a
+    /// reserved bit, which reads as zero (doc8008H section 7.4.1, doc8371A
+    /// section 7.4.1).
+    fn smcr_bits(&self) -> u8 {
+        let has_sm2 = self.modes.iter().any(|mode| mode.code() & SM2 != 0);
+        SMCR_SE | if has_sm2 { SMCR_MODE } else { SMCR_MODE & !((SM2 << 1) as u8) }
+    }
+
     /// The start-up time from power-down with the clock source selected now.
     fn start_up(&self) -> StartUp {
         match (&self.switch, &self.clkcr) {
@@ -666,7 +687,7 @@ impl System {
     /// The USARTs hear through what the peripherals share whether the chip runs
     /// from its RC oscillator.
     fn share_rc_clock(&self, cx: &mut BusCx) {
-        let used = self.clkcr.as_ref().is_some_and(Clkcr::selects_rc);
+        let used = self.runs_on_rc();
         if cx.shared::<Shared>().rc_clock != used {
             cx.shared_mut::<Shared>().rc_clock = used;
         }
@@ -786,6 +807,17 @@ impl System {
         if !self.control.has_ivsel {
             return Ok(());
         }
+        if self.control.has_ccp {
+            // Doc8371A section 9.3.1: "Write the required signature to the CCP
+            // register" and "Within four instruction cycles, write the desired
+            // value to IVSEL". Interrupts wait for CCP, not for IVCE.
+            if ccp::is_open(cx) && (value ^ self.mcucr) & MCUCR_IVSEL != 0 {
+                self.mcucr ^= MCUCR_IVSEL;
+                let in_boot = self.mcucr & MCUCR_IVSEL != 0;
+                cx.shared_mut::<Shared>().vectors = Vectors { in_boot, held_until: cx.cycle + 1 };
+            }
+            return Ok(());
+        }
         let cycle = cx.cycle;
         let armed = self.ivce_until.is_some_and(|until| cycle <= until);
         // The first cycle in which IVCE is clear again.
@@ -823,7 +855,7 @@ impl System {
         let cycle = cx.cycle;
         // Doc8495H section 6.6.2: CLKPR has no CLKPCE where there is CCP, and
         // its bit "will always read zero".
-        let has_ccp = self.clkcr.is_some();
+        let has_ccp = self.control.has_ccp;
         let armed = self.clkpce_until.is_some_and(|until| cycle <= until);
         let armed = if has_ccp { ccp::is_open(cx) } else { armed };
         if !has_ccp && value == CLKPR_CLKPCE {
@@ -1059,7 +1091,7 @@ impl MemoryMapped for System {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         let value = value as u8;
         match self.layout.model(addr as u16) {
-            SMCR => self.smcr = value & (SMCR_SE | SMCR_MODE),
+            SMCR => self.smcr = value & self.smcr_bits(),
             // Section 11.9.1 says how to clear a flag, by writing a zero,
             // and not what writing a one to a clear flag does.
             MCUSR if value & mcusr_flags(cx) & !self.mcusr != 0 => {

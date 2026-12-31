@@ -85,7 +85,7 @@ use microsim_core::sim::{Clock, Time, first};
 
 use crate::adc::Trigger;
 use crate::layout::{Layout, ModelledRegister};
-use crate::{Shared, ccp};
+use crate::{Shared, ccp, scl_erratum};
 
 /// Watchdog Timer Control Register.
 pub const WDTCSR: u16 = 0x60;
@@ -396,13 +396,14 @@ impl Regs {
 
     /// Run while WDE or WDIE is set, from zero if it did not, from the
     /// oscillator's edge `late` edges after its last.
-    fn start_or_stop(&mut self, late: u64, cx: &BusCx) {
+    fn start_or_stop(&mut self, late: u64, cx: &mut BusCx) {
         if !self.wde && !self.wdie {
             self.count = None;
         } else if self.count.is_none() {
             self.restart(late, cx);
             self.restarted_stopped = false;
         }
+        scl_erratum::watchdog_note(self.count.is_some(), cx);
     }
 
     /// Whether WDCE is set for a write at `cycle`.

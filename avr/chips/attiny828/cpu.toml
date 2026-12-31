@@ -1,0 +1,43 @@
+# The registers the ATDF groups as the CPU's: the core's, the clock's, power
+# management's, the reset's, self-programming's and debugWIRE's, and that of
+# port C's drive strength. Doc8371A.
+
+# Section 30.1, the errata of revision A, the only one: PD3, the pin of SCL and
+# SCK, "is not guaranteed to perform as a reliable input when the Ultra Low Power
+# (ULP) oscillator is not running".
+variants = ["scl_needs_ulp"]
+
+# Table 16: SPM_RDY, which SPMCSR's SPMIE enables, section 21.11.1.
+interrupts = ["SPM_READY"]
+
+# Table 25: CLKO is the system clock output, and XTAL1 the external clock's
+# input, which the datasheet calls CLKI. The chip has no crystal oscillator.
+signals = { CLKO = "out", XTAL1 = "in" }
+
+[register]
+# 4.8.1: configuration change protection, of CLKPR, MCUCR and WDTCSR.
+CCP = { reset = 0x00, checked = true }
+PRR = { reset = 0x00, checked = true }    # 7.4.2
+GPIOR0 = { reset = 0x00, checked = true } # 5.4.6
+GPIOR1 = { reset = 0x00, checked = true } # 5.4.5
+GPIOR2 = { reset = 0x00, checked = true } # 5.4.4
+# 6.6.1: CLKPS is 0000 or 0011 as the CKDIV8 fuse is unprogrammed or
+# programmed.
+CLKPR = { reset = "0b0000_XXXX", checked = true }
+DWDR = { reset = 0x00, checked = true }           # 20.6.1
+# 6.6.2 to 6.6.5: calibration values for each device, of the 8 MHz oscillator,
+# its temperature compensation and the 32 kHz oscillator.
+OSCCAL0 = { reset = "0xXX", checked = true }
+OSCTCAL0A = { reset = "0xXX", checked = true }
+OSCTCAL0B = { reset = "0xXX", checked = true }
+OSCCAL1 = { reset = "0b0000_00XX", checked = true }
+SMCR = { reset = 0x00, checked = true }             # 7.4.1
+# 8.5.1: the flags say which reset it was. The section has the register at 0x55,
+# which is MCUCR's address, and the register summary at 0x54.
+MCUSR = { reset = "0b0000_XXXX", checked = true }
+MCUCR = { reset = 0x00, checked = true }                        # 9.3.1
+PHDE = { reset = 0x00, fields = { PHDEC = 2 }, checked = true } # 10.4.1
+SPMCSR = { reset = 0x00, checked = true }                       # 21.11.1
+# 4.8.2: RAMEND, which the chip gives.
+SP = { size = 16, reset = "0xXXXX", checked = true }
+SREG = { reset = 0x00, checked = true }              # 4.8.3

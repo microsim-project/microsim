@@ -1,0 +1,9 @@
+# The watchdog timer. Doc8371A chapter 8.
+
+# Table 16.
+interrupts = ["WDT"]
+
+[register]
+# 8.5.2: WDE is X after reset, as WDRF in MCUSR overrides it. There is no WDCE:
+# CCP protects the register.
+WDTCSR = { reset = "0b0000_X000", checked = true }

@@ -1,0 +1,25 @@
+# The external interrupts. Doc8371A chapter 9.
+
+# Sections 9.2 and 9.2.1: a low level on INT0 or INT1 wakes the chip from the
+# sleep modes that stop the I/O clock, and the recognition of edges on them
+# requires that clock. Table 9 and section 7.1 name INT0 alone.
+# TODO: measure on hardware whether INT1 wakes the chip.
+variants = ["synchronous_edges"]
+
+# Table 16.
+interrupts = ["INT0", "INT1", "PCINT0", "PCINT1", "PCINT2", "PCINT3"]
+
+# Tables 21, 23, 25 and 27: INT0 and INT1 are the external interrupt inputs, and
+# PCINT0 to PCINT27 pin change interrupt sources.
+signals = { "INT{i}" = "in", "PCINT{i}" = "in" }
+
+[register]
+PCIFR = { reset = 0x00, checked = true }  # 9.3.10
+EIFR = { reset = 0x00, checked = true }   # 9.3.9
+EIMSK = { reset = 0x00, checked = true }  # 9.3.8
+PCICR = { reset = 0x00, checked = true }  # 9.3.7
+EICRA = { reset = 0x00, checked = true }  # 9.3.6
+PCMSK0 = { reset = 0x00, checked = true } # 9.3.5
+PCMSK1 = { reset = 0x00, checked = true } # 9.3.4
+PCMSK2 = { reset = 0x00, checked = true } # 9.3.3
+PCMSK3 = { reset = 0x00, checked = true } # 9.3.2

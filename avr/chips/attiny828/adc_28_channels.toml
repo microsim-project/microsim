@@ -1,0 +1,20 @@
+# The analog-to-digital converter with 28 single ended inputs and an internal
+# reference besides VCC. Doc8371A chapter 15.
+
+# Table 16.
+interrupts = ["ADC"]
+
+# Tables 21, 23, 25 and 27: ADC0 to ADC27 are the input channels.
+signals = { "ADC{i}" = "in" }
+
+[register]
+ADC = { size = 16, reset = 0x0000, checked = true } # 15.13.3
+ADCSRA = { reset = 0x00, checked = true }           # 15.13.4
+ADCSRB = { reset = 0x00, checked = true }           # 15.13.5
+ADMUXA = { reset = 0x00, checked = true }           # 15.13.1
+ADMUXB = { reset = 0x00, checked = true }           # 15.13.2
+# 15.13.6 and 14.1.3, as ADC1D and ADC2D are the comparator's inputs too.
+DIDR0 = { reset = 0x00, checked = true }
+DIDR1 = { reset = 0x00, checked = true } # 15.13.7
+DIDR2 = { reset = 0x00, checked = true } # 15.13.8
+DIDR3 = { reset = 0x00, checked = true } # 15.13.9

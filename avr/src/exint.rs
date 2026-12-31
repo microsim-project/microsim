@@ -98,11 +98,11 @@ use microsim_core::sim::net::{Drive, InputId, Level};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::adc::Trigger;
-use crate::didr;
 use crate::gpio::sample_time;
 use crate::layout::{Layout, ModelledRegister};
 use crate::sleep::{self, Mode};
 use crate::timer::{changed_since, edge_seeing};
+use crate::{didr, scl_erratum};
 
 // Data-space addresses on the ATmega328P.
 pub const PCIFR: u16 = 0x3B;
@@ -610,6 +610,7 @@ impl Exint {
             }
         }
 
+        let mut changed = Vec::new();
         for &group in &self.groups {
             let mut level = 0;
             for (bit, input) in self.pins.pcint[group].into_iter().enumerate() {
@@ -620,11 +621,17 @@ impl Exint {
                 } else if high(input, matters) {
                     level |= 1 << bit;
                 }
+                if matters && (level ^ self.pcint_level[group]) & 1 << bit != 0 {
+                    changed.push(input);
+                }
             }
             if (level ^ self.pcint_level[group]) & self.pcmsk[group] != 0 {
                 self.pending.push((edge + 2, Flag::Pcint(group)));
             }
             self.pcint_level[group] = level;
+        }
+        for input in changed {
+            scl_erratum::check(cx.nets.input_net(input), cx);
         }
     }
 

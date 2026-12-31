@@ -1,0 +1,15 @@
+# The Timer/Counter Output Compare Pin Mux, which has the compare outputs of the
+# two timers on the eight pins of port C. Doc8371A sections 12.11.4 and 12.11.5.
+
+# Table 26: PVOV of PC0 and PC3 has XCK and TXD before the compare outputs.
+variants = ["after_usart"]
+
+interrupts = []
+
+# Table 25: TOCC0 to TOCC7 are the compare channels' outputs.
+signals = { "TOCC{i}" = "out" }
+
+[register]
+TOCPMCOE = { reset = 0x00, checked = true } # 12.11.5
+TOCPMSA0 = { reset = 0x00, checked = true } # 12.11.4
+TOCPMSA1 = { reset = 0x00, checked = true } # 12.11.4

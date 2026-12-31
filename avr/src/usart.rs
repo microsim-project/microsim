@@ -176,6 +176,14 @@ pub const UNNUMBERED: [ModelledRegister; 6] = [
 pub const CONTROL_D: ModelledRegister =
     ModelledRegister { name: "UCSR{n}D", bytes: &[UCSR0D], reset: Some(0) };
 
+/// UBRR of a USART without a number that has it as one register, where
+/// [`UNNUMBERED`] has its two bytes.
+pub const UNNUMBERED_UBRR: ModelledRegister =
+    ModelledRegister { name: "UBRR", bytes: &[UBRR0L, UBRR0H], reset: Some(0) };
+
+/// [`CONTROL_D`] of a USART without a number.
+pub const UNNUMBERED_CONTROL_D: ModelledRegister = ModelledRegister { name: "UCSRD", ..CONTROL_D };
+
 // UCSR0A
 pub const RXC: u8 = 1 << 7;
 pub const TXC: u8 = 1 << 6;

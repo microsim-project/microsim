@@ -1,0 +1,17 @@
+# The 8-bit Timer/Counter0 with PWM. Doc8371A chapter 11.
+
+# Table 16: TIM0_COMPA, TIM0_COMPB and TIM0_OVF.
+interrupts = ["COMPA", "COMPB", "OVF"]
+
+# Table 25: T is the datasheet's T0, the external counter input. OC0A and OC0B
+# have no pins of their own, but those that TOCPMSA0 and TOCPMSA1 give them.
+signals = { T = "in" }
+
+[register]
+"TIMSK{n}" = { reset = 0x00, checked = true } # 11.9.6
+"TIFR{n}" = { reset = 0x00, checked = true }  # 11.9.7
+"TCCR{n}A" = { reset = 0x00, checked = true } # 11.9.1
+"TCCR{n}B" = { reset = 0x00, checked = true } # 11.9.2
+"TCNT{n}" = { reset = 0x00, checked = true }  # 11.9.3
+"OCR{n}A" = { reset = 0x00, checked = true }  # 11.9.4
+"OCR{n}B" = { reset = 0x00, checked = true }  # 11.9.5

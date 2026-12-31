@@ -1,9 +1,12 @@
-//! The Timer/Counter Output Compare Pin Mux of the ATtiny441 and 841.
+//! The Timer/Counter Output Compare Pin Mux of the ATtiny441, 841 and 828.
 //!
 //! Doc8495H section 12.12.4: TOCPMSA1 and TOCPMSA0 route one of the timers'
 //! compare outputs to each of the pins TOCC0 to TOCC7. The even ones have OC0B,
 //! OC1B or OC2B, and the odd ones OC0A, OC1A or OC2A (table 12-7). Section
 //! 12.12.5: TOCPMCOE enables each pin's output.
+//!
+//! The ATtiny828 has two timers, and either output of both on every pin
+//! (doc8371A section 12.11.4).
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]). Each timer
 //! drives OCnx on a net of the chip's own while COMnx connects it, and this
@@ -47,8 +50,9 @@ pub const REGISTERS: [ModelledRegister; 3] = [
 /// The nets the multiplexer connects.
 #[derive(Clone, Debug)]
 pub struct Wires {
-    /// OCnA and OCnB of each timer, which it drives while COMnx connects them.
-    pub compares: [[NetId; 2]; 3],
+    /// OCnA and OCnB of each of the two or three timers, which it drives while
+    /// COMnx connects them.
+    pub compares: Vec<[NetId; 2]>,
     /// For each TOCCn, the driver of its pin's port value, and the net that is
     /// high while DDRx makes the pin an output.
     pub pins: [(DriverId, NetId); CHANNELS],
@@ -111,10 +115,14 @@ impl Regs {
         if self.enabled & 1 << channel == 0 {
             return None;
         }
-        // Table 12-7: 00 is Timer/Counter0, 01 Timer/Counter1, and 1X
-        // Timer/Counter2.
-        let timer = usize::from(self.select >> (2 * channel) & 0b11).min(2);
-        Some(wires.compares[timer][1 - channel % 2])
+        let select = usize::from(self.select >> (2 * channel) & 0b11);
+        Some(match wires.compares[..] {
+            // The table of doc8371A section 12.11.4: OC0A, OC0B, OC1A and OC1B.
+            [timer0, timer1] => [timer0, timer1][select >> 1][select & 1],
+            // Doc8495H table 12-7: 00 is Timer/Counter0, 01 Timer/Counter1, and
+            // 1X Timer/Counter2.
+            _ => wires.compares[select.min(2)][1 - channel % 2],
+        })
     }
 }
 

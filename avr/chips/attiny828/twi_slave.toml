@@ -1,0 +1,18 @@
+# The two-wire serial interface, which is a slave only. Doc8371A chapter 19.
+
+# Table 16: TWI.
+interrupts = ["TWI_SLAVE"]
+
+# Table 27: SDA and SCL are the bus's data and clock lines, which any device on
+# the bus drives.
+signals = { SDA = "inout", SCL = "inout" }
+
+[register]
+TWSCRA = { reset = 0x00, checked = true } # 19.5.1
+# 19.5.2: bit 3 is reserved, where the ATtiny841 and the ATDF of this chip have
+# TWHNM.
+TWSCRB = { reset = 0x00, fields = { TWAA = 2, TWCMD = "1:0" }, checked = true }
+TWSSRA = { reset = 0x00, checked = true }                                       # 19.5.3
+TWSA = { reset = 0x00, checked = true }                                         # 19.5.4
+TWSD = { reset = 0x00, checked = true }                                         # 19.5.5
+TWSAM = { reset = 0x00, checked = true }                                        # 19.5.6

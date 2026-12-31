@@ -56,7 +56,7 @@ use crate::portcr::Portcr;
 use crate::power::{self, Gate, Reduction};
 use crate::rc::RcOscillator;
 use crate::remap::Remap;
-use crate::{Shared, Vectors, didr, edge_detector, timer8_16, tocpm};
+use crate::{Shared, Vectors, didr, edge_detector, scl_erratum, timer8_16, tocpm};
 
 /// The electrical characteristics of the bus keepers, whose strength the
 /// datasheet does not give.
@@ -477,9 +477,10 @@ impl Config {
                 [reference("VINT1")?, reference("VINT2")?, None]
             }
             adc::Kind::Atmega48 | adc::Kind::Atmega16u4 => [None, reference("VINT")?, None],
-            adc::Kind::Attiny13 | adc::Kind::Attiny24 | adc::Kind::Attiny48 => {
-                [reference("VINT")?, None, None]
-            }
+            adc::Kind::Attiny13
+            | adc::Kind::Attiny24
+            | adc::Kind::Attiny48
+            | adc::Kind::Attiny828 => [reference("VINT")?, None, None],
             adc::Kind::Attiny441 => [reference("VINT1")?, reference("VINT2")?, reference("VINT3")?],
         };
         Ok(Some(adc::References {
@@ -1038,6 +1039,16 @@ impl Memory {
             (spm::Row::Signature, 3) if self.device.clocks.has_4_mhz() => {
                 return Err(ComponentFault::Unmodelled {
                     what: "a read of the RC oscillator's calibration byte at 4 MHz",
+                });
+            }
+            // Doc8371A table 92.
+            (spm::Row::Signature, 3 | 5)
+                if self.device.clocks.has_ulp()
+                    && fuses::find(self.device, "ULPOSCSEL").is_none() =>
+            {
+                return Err(ComponentFault::Unmodelled {
+                    what: "a read of the calibration data of the RC oscillator's temperature \
+                           compensation",
                 });
             }
             // Doc8495H table 23-6.
@@ -1900,9 +1911,10 @@ fn usb_wires(
 /// (doc2586Q section 17.13.5, DS40002307A section 14.12.5). The ATtiny861A has
 /// AREF in DIDR0, and ADC7 to ADC10 in the high bits of DIDR1 (doc8197C
 /// sections 15.13.5 and 15.13.6). The ATtiny841 has ADC8 to ADC11 in an order
-/// of their own in DIDR1 (doc8495H section 16.13.7).
-fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 3] {
-    let mut pins = [[None; 8]; 3];
+/// of their own in DIDR1 (doc8495H section 16.13.7). The ATtiny828 has eight
+/// channels in each, in order (doc8371A sections 15.13.6 to 15.13.9).
+fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 4] {
+    let mut pins = [[None; 8]; 4];
     for planned in &device.models {
         match &planned.model {
             Model::Adc { kind, inputs, ain, aref, .. } => {
@@ -1920,6 +1932,12 @@ fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 3] {
                 if *kind == adc::Kind::Attiny441 {
                     pins[0] = std::array::from_fn(adc);
                     pins[1][..4].copy_from_slice(&[adc(11), adc(10), adc(8), adc(9)]);
+                    continue;
+                }
+                if *kind == adc::Kind::Attiny828 {
+                    for channel in 0..inputs.len() {
+                        pins[channel / 8][channel % 8] = adc(channel);
+                    }
                     continue;
                 }
                 for (channel, pin) in inputs.iter().enumerate() {
@@ -1954,7 +1972,7 @@ fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 3] {
 fn adc_wires(
     device: &Device,
     names: &BTreeMap<String, NetId>,
-    didr: [didr::Bits; 3],
+    didr: [didr::Bits; 4],
     [capture, second_capture]: [Option<Capture>; 2],
     aref: Option<NetId>,
     aref_taken: Option<DriverId>,
@@ -2385,7 +2403,9 @@ fn timer_outputs<'a>(
         _ => None,
     });
     let tocpm = tocpm.map(|channels| {
-        let compares = ["TC0", "TC1", "TC2"].map(|timer| {
+        let has = |timer: &&str| device.models.iter().any(|planned| planned.name == *timer);
+        let timers = ["TC0", "TC1", "TC2"].into_iter().filter(has);
+        let compares = timers.map(|timer| {
             let nets = ["A", "B"].map(|x| sim.net_add(format!("{timer}_OC{x}")));
             let mut drivers: Vec<_> =
                 nets.iter().map(|&net| Some(sim.driver_add(net, INTERNAL))).collect();
@@ -2397,6 +2417,7 @@ fn timer_outputs<'a>(
             timer_outputs.insert(timer, drivers);
             nets
         });
+        let compares = compares.collect();
         let channels = channels.map(|pin| {
             let net = output_net(&pin, sim, pins, output_nets);
             let port = pins.get_mut(&pin.port).expect("a pin is on a port");
@@ -2657,8 +2678,8 @@ struct Wiring<'a> {
     /// The nets the ADC converts and its references, where the chip has a
     /// model of the ADC.
     adc: Option<(adc::Wires, adc::References)>,
-    /// What DIDR0, DIDR1 and DIDR2 disable.
-    didr: [didr::Bits; 3],
+    /// What DIDR0 to DIDR3 disable.
+    didr: [didr::Bits; 4],
     /// See [`Triggers`], where the chip has a model of the ADC.
     triggers: Triggers,
     /// The comparator's nets and its inputs, if it is not part of
@@ -2889,11 +2910,13 @@ impl FromBoard {
 /// The chip of `peripherals`, with those that run from clkI/O in a clock
 /// domain for it, or in one under it that a power reduction register stops.
 /// `chip` puts it on its clock, whose prescaler starts at `clkps`.
+/// `scl_erratum` is the pin with that erratum.
 fn clocked(
     device: &Device,
     peripherals: Peripherals,
     map: AddressMap,
     clkps: u8,
+    scl_erratum: Option<scl_erratum::Pin>,
     chip: impl FnOnce(Io) -> Chip,
 ) -> Chip {
     let mut chip = chip(Io::new(peripherals, map));
@@ -2950,6 +2973,7 @@ fn clocked(
         twi_clock,
         usb: usb.unwrap_or_default(),
         usb_endpoints: dpram.map(usb::endpoints::Endpoints::new).unwrap_or_default(),
+        scl_erratum,
         ..Shared::default()
     };
     chip.with_shared(SharedState::new(shared))
@@ -3056,9 +3080,9 @@ fn model_add(
             let twi = twi::placed(wires, layout.clone(), *vector, *wake_aborts, *high_speed);
             peripherals.push(name, twi)
         }
-        Model::TwiSlave { layout, vector, .. } => {
+        Model::TwiSlave { layout, vector, has_twhnm, .. } => {
             let Some(TwiWires::Slave(wires)) = wiring.twi else { panic!("the TWI is wired") };
-            peripherals.push(name, twi_slave::placed(wires, layout.clone(), *vector))
+            peripherals.push(name, twi_slave::placed(wires, layout.clone(), *vector, *has_twhnm))
         }
         Model::Usi { layout, vectors, .. } => {
             let [wires, others] = wiring.usi.expect("the USI is wired").sets;
@@ -3248,12 +3272,21 @@ impl Core for Cpu {
         let mut output_nets = OutputNets::new();
         // Where the timers' outputs go through a multiplexer, they come before
         // the USART's, and those before the SPI's (doc8495H tables 10-4 and
-        // 10-6). The last to take a pin over has it.
-        let is_spi_last =
-            device.models.iter().all(|planned| !matches!(planned.model, Model::Tocpm { .. }));
+        // 10-6). On the ATtiny828 the USART's come before the timers' (doc8371A
+        // table 26). The last to take a pin over has it.
+        let after_usart = device.models.iter().find_map(|planned| match planned.model {
+            Model::Tocpm { after_usart, .. } => Some(after_usart),
+            _ => None,
+        });
+        let is_spi_last = after_usart.is_none();
         let spi = (!is_spi_last).then(|| spi_pins(device, sim, &mut pins)).flatten();
+        let mut timers = None;
+        if after_usart == Some(true) {
+            timers = Some(timer_outputs(device, sim, &mut pins, &mut output_nets));
+        }
         let usarts = usart_pins(device, sim, &mut pins, &mut output_nets);
-        let (timer_outputs, tocpm) = timer_outputs(device, sim, &mut pins, &mut output_nets);
+        let (timer_outputs, tocpm) =
+            timers.unwrap_or_else(|| timer_outputs(device, sim, &mut pins, &mut output_nets));
         let jtag = jtag_pins(device, &fuses, sim, &mut pins);
         let pull_ups_disabled = sim.net_add("PUD");
         pins.values_mut().for_each(|port| port.pull_ups_disable_by(pull_ups_disabled));
@@ -3358,13 +3391,25 @@ impl Core for Cpu {
         }
 
         let system = peripherals.find("SYSTEM").expect("the chip has its system registers");
-        let chip = clocked(device, peripherals, map, clock.clkps, |io| match selected {
-            Selected::Internal(_) => Chip::new(io, clock.rate()),
-            _ => {
-                let board = FromBoard { selected, xtal, xtal1, system, reset, clkps: clock.clkps };
-                Chip::clocked_by_board(io, move |cx| board.start(cx))
-            }
+        let scl = device.models.iter().find_map(|planned| match &planned.model {
+            Model::TwiSlave { scl, .. } if device.scl_needs_ulp => Some(scl),
+            _ => None,
         });
+        let is_clock = device.clocks.sources[usize::from(fused.cksel)] == fuses::Source::Ulp;
+        let scl_erratum = scl.map(|scl| scl_erratum::Pin {
+            net: names[&port_pin_name(scl)],
+            is_clock,
+            watchdog: false,
+        });
+        let chip =
+            clocked(device, peripherals, map, clock.clkps, scl_erratum, |io| match selected {
+                Selected::Internal(_) => Chip::new(io, clock.rate()),
+                _ => {
+                    let board =
+                        FromBoard { selected, xtal, xtal1, system, reset, clkps: clock.clkps };
+                    Chip::clocked_by_board(io, move |cx| board.start(cx))
+                }
+            });
         let config = core_config(device, reset_vector);
         let mut memory = Memory::new(device, fuses);
         memory.calibration = calibration;
