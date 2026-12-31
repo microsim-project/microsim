@@ -133,13 +133,11 @@ fn firmware_with_nrfx_talks_over_spi() {
 /// on four lines at 32 MHz, and the CPU runs a function from the flash.
 ///
 /// The driver takes the pins from the QSPI at each custom instruction, for
-/// erratum 215, and the board has nothing that keeps CS# high meanwhile. It has
-/// a pull-up here.
+/// erratum 215. As on the board, nothing holds CS# meanwhile.
 #[test]
 fn firmware_with_nrfx_uses_the_flash_through_the_qspi() {
     let mut mcu = xiao(include_bytes!("firmware/qspi.elf"), 25.0);
     let received = adapter(&mut mcu, 1_000_000, b"");
-    pull_up_place(&mut mcu, "P0.25");
     let flash = qspi::flash_add(&mut mcu, &[0x55; 0x3000]);
     runs(&mut mcu, Time::from_ms(100));
     assert_eq!(text(&mut mcu, &received), "856015\r\nsame\r\n5050\r\nffffffff\r\n");
