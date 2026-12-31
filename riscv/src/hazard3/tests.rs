@@ -9,9 +9,10 @@ use microsim_asm::riscv_asm;
 use microsim_core::ComponentFault;
 use microsim_loader::{EM_RISCV, elf_parse};
 
-use crate::bare::{Machine, RAM_BASE, Stop};
-use crate::compressed::expand;
-use crate::{Answer, Bus, Config, Cpu, Cycles, Exclusive, Progress, Size};
+use super::bare::{Machine, RAM_BASE, Stop};
+use super::compressed::expand;
+use super::{Answer, Bus, Config, Cpu, Cycles, Exclusive, Progress};
+use crate::Size;
 
 const RA: usize = 1;
 const T0: usize = 5;
@@ -1593,7 +1594,7 @@ fn xh3bextm_waits_for_a_load_of_its_operand() {
 /// A bare machine whose global monitor answers the first exclusive writes
 /// as it is told, as it would with other cores around.
 struct Rigged {
-    mem: crate::bare::Memory,
+    mem: super::bare::Memory,
     /// The answers to give, last first.
     answers: Vec<Exclusive>,
 }

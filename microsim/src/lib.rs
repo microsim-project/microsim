@@ -92,7 +92,7 @@ pub use microsim_proto as proto;
 pub use microsim_py32 as py32;
 pub use microsim_registry::{PartBuilder, PartError, part, registry};
 /// RISC-V: the RP2350's Hazard3 core, RV32IMAC with bit manipulation so far,
-/// and a bare machine with only flash and RAM. See [`microsim_riscv`].
+/// and a bare machine with only flash and RAM. See [`microsim_riscv::hazard3`].
 #[cfg(feature = "riscv")]
 pub use microsim_riscv as riscv;
 /// Raspberry Pi microcontrollers. See [`microsim_rp`].

@@ -14,7 +14,7 @@
 //! makes them no-ops. Reserved encodings, and those of the F and D
 //! extensions, which the RP2350 does not have, are no instructions.
 
-use crate::cpu::opcode;
+use crate::encoding::opcode;
 
 /// Why a 16-bit instruction has no 32-bit one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

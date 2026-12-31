@@ -13,7 +13,7 @@
 //! no wait states. A word that has no fetch behind it reads as the last
 //! one fetched, as the tracer's bus holds its data.
 
-use crate::Bus;
+use super::Bus;
 
 /// FENCE.I, which clears the branch target buffer while it is in the
 /// current instruction register, whether or not it executes.

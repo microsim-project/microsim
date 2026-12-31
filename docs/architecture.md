@@ -116,7 +116,7 @@ are in the crate of their family.
   is shared as functions.
 - `microsim-riscv` (`riscv`) has the [Hazard3][hazard3] core of the
   [RP2350][rp2350], a [RISC-V][riscv] core, and a bare machine with only flash
-  and RAM.
+  and RAM, in the module `hazard3`.
 - `microsim-stm8` (`stm8`) has the [STM8][stm8] core, a bare machine, and its
   chips.
 - `microsim-msp430` (`msp430`) has the [MSP430][msp430] core, a bare machine,

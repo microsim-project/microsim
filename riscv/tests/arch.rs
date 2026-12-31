@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 
 use microsim_core::ComponentFault;
 use microsim_loader::{EM_RISCV, elf_parse};
-use microsim_riscv::{Answer, Bus, Config, Cpu, Cycles, Exclusive, Progress, Size};
+use microsim_riscv::Size;
+use microsim_riscv::hazard3::{Answer, Bus, Config, Cpu, Cycles, Exclusive, Progress};
 
 /// RAM, where the programs are linked and run.
 ///

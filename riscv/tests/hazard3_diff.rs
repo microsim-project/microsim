@@ -16,7 +16,7 @@ use microsim_asm::riscv_asm;
 use microsim_core::ComponentFault;
 use microsim_loader::{EM_RISCV, Segment, elf_parse};
 use microsim_riscv::Size;
-use microsim_riscv::bare::{FLASH_BASE, FLASH_SIZE, Machine, RAM_BASE, RAM_SIZE};
+use microsim_riscv::hazard3::bare::{FLASH_BASE, FLASH_SIZE, Machine, RAM_BASE, RAM_SIZE};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 

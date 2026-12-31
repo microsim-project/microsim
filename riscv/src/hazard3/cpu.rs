@@ -21,13 +21,15 @@ use std::convert::Infallible;
 
 use microsim_core::ComponentFault;
 
-use crate::compressed::{self, NoExpansion, STACK_REGS, Zcmp};
-use crate::csr::{
+use super::compressed::{self, NoExpansion, STACK_REGS, Zcmp};
+use super::csr::{
     Csrs, MIP_MEIP, MIP_MSIP, MIP_MTIP, MSLEEP_DEEPSLEEP, MSLEEP_POWERDOWN, MSLEEP_SLEEPONBLOCK,
     MSTATUS_MIE, MSTATUS_MPIE, MSTATUS_MPP, MSTATUS_MPRV, MSTATUS_TW, Refused, Update,
 };
-use crate::frontend::{Btb, Frontend, Inputs};
-use crate::{Answer, Bus, Exclusive, Size, bitmanip};
+use super::frontend::{Btb, Frontend, Inputs};
+use super::{Answer, Bus, Exclusive, bitmanip};
+use crate::Size;
+use crate::encoding::{funct3, funct7, imm_b, imm_i, imm_j, imm_s, imm_u, opcode, rd, rs1, rs2};
 
 /// CPU cycles taken by an instruction.
 pub type Cycles = u32;
@@ -183,25 +185,6 @@ enum Pending {
     Store { cycles: Cycles },
 }
 
-/// The major opcodes, bits 6 to 0 of a 32-bit instruction.
-///
-/// RISC-V unprivileged ISA 20191213, table 24.1.
-pub(crate) mod opcode {
-    pub const LOAD: u32 = 0b000_0011;
-    pub const CUSTOM_0: u32 = 0b000_1011;
-    pub const MISC_MEM: u32 = 0b000_1111;
-    pub const OP_IMM: u32 = 0b001_0011;
-    pub const AUIPC: u32 = 0b001_0111;
-    pub const STORE: u32 = 0b010_0011;
-    pub const AMO: u32 = 0b010_1111;
-    pub const OP: u32 = 0b011_0011;
-    pub const LUI: u32 = 0b011_0111;
-    pub const BRANCH: u32 = 0b110_0011;
-    pub const JALR: u32 = 0b110_0111;
-    pub const JAL: u32 = 0b110_1111;
-    pub const SYSTEM: u32 = 0b111_0011;
-}
-
 /// h3.block and h3.unblock, Xh3power's hints, which are no-ops on other
 /// cores.
 ///
@@ -209,56 +192,6 @@ pub(crate) mod opcode {
 /// f6dffdf503a8, section 3.8.6.3.
 const H3_BLOCK: u32 = 0x0000_2033;
 const H3_UNBLOCK: u32 = 0x0010_2033;
-
-// The fields and immediates of a 32-bit instruction.
-//
-// RISC-V unprivileged ISA 20191213, sections 2.2 and 2.3.
-
-fn rd(op: u32) -> usize {
-    (op >> 7 & 0x1F) as usize
-}
-
-fn rs1(op: u32) -> usize {
-    (op >> 15 & 0x1F) as usize
-}
-
-pub(crate) fn rs2(op: u32) -> usize {
-    (op >> 20 & 0x1F) as usize
-}
-
-pub(crate) fn funct3(op: u32) -> u32 {
-    op >> 12 & 7
-}
-
-pub(crate) fn funct7(op: u32) -> u32 {
-    op >> 25
-}
-
-fn imm_i(op: u32) -> u32 {
-    ((op as i32) >> 20) as u32
-}
-
-fn imm_s(op: u32) -> u32 {
-    (((op as i32) >> 20) as u32 & !0x1F) | (op >> 7 & 0x1F)
-}
-
-fn imm_b(op: u32) -> u32 {
-    (((op as i32) >> 19) as u32 & !0xFFF)
-        | (op << 4 & 0x800)
-        | (op >> 20 & 0x7E0)
-        | (op >> 7 & 0x1E)
-}
-
-fn imm_u(op: u32) -> u32 {
-    op & !0xFFF
-}
-
-fn imm_j(op: u32) -> u32 {
-    (((op as i32) >> 11) as u32 & !0xF_FFFF)
-        | (op & 0xF_F000)
-        | (op >> 9 & 0x800)
-        | (op >> 20 & 0x7FE)
-}
 
 /// The registers an instruction reads in stage 2 of the pipeline, where
 /// it waits a cycle for a load just before it.

@@ -4,6 +4,8 @@ What changes for users of `microsim-riscv`.
 
 ## 0.3.0 (unreleased)
 
+- Breaking: the Hazard3 core and its bare machine are in the module `hazard3`,
+  such as `hazard3::Cpu` for `Cpu`.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0 and `microsim-loader` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.

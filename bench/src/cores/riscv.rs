@@ -2,7 +2,7 @@
 
 use microsim_asm::riscv_asm;
 use microsim_loader::{EM_RISCV, elf_parse};
-use microsim_riscv::bare::{Machine, Stop};
+use microsim_riscv::hazard3::bare::{Machine, Stop};
 
 use super::{GROUPS_NO_FLOAT, LIMIT, arith_check, count_check};
 use crate::benchmark::{Benchmark, Run, Work, firmware};

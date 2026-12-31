@@ -6,7 +6,7 @@
 //! Cryptography v1.0.1, chapter 3. Hazard3 has no Zbc: its carry-less
 //! multiplies are no instructions here.
 
-use crate::cpu::{funct3, funct7, rs2};
+use crate::encoding::{funct3, funct7, rs2};
 
 /// The register-immediate instruction `op` on `rs1`, or `None` if `op` is
 /// none of RV32I's shifts or the bit-manipulation instructions in their
@@ -82,7 +82,7 @@ pub(crate) fn custom_0(op: u32, rs1: u32, rs2: u32) -> Option<u32> {
     }
     let shamt = match funct3(op) {
         0b000 => rs2 & 0x1F,
-        0b100 => crate::cpu::rs2(op) as u32,
+        0b100 => crate::encoding::rs2(op) as u32,
         _ => return None,
     };
     let bits = (op >> 26 & 7) + 1;

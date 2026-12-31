@@ -10,8 +10,8 @@
 //! counters that mcounteren lets it read. One for hardware the core does not
 //! model yet stops the run instead.
 
-use crate::irq::{self, CONTEXT_CLEARTS, Xh3irq};
-use crate::pmp::{self, Pmp};
+use super::irq::{self, CONTEXT_CLEARTS, Xh3irq};
+use super::pmp::{self, Pmp};
 
 /// CSR addresses.
 ///

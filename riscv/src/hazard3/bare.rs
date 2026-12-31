@@ -16,7 +16,8 @@ use std::convert::Infallible;
 use microsim_core::ComponentFault;
 use microsim_loader::{LoadError, Segment};
 
-use crate::{Answer, Bus, Config, Cpu, Cycles, Exclusive, Progress, Size};
+use super::{Answer, Bus, Config, Cpu, Cycles, Exclusive, Progress};
+use crate::Size;
 
 pub const FLASH_BASE: u32 = 0x0000_0000;
 pub const FLASH_SIZE: u32 = 64 * 1024;
