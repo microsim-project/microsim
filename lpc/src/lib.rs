@@ -31,6 +31,7 @@ mod pint;
 mod pll;
 mod plu;
 mod pmc;
+mod rom;
 mod rtc;
 mod signals;
 mod spi;

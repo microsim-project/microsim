@@ -19,7 +19,7 @@ chip=$devices/LPC55S69
 drivers=$sdk/drivers
 build=../../../target/tmp/mcux-build
 cmsis=$build/cmsis
-mkdir -p "$cmsis" "$build/objects/logic" "$build/objects/meter"
+mkdir -p "$cmsis" "$build/objects/logic" "$build/objects/meter" "$build/objects/update"
 
 # The core's headers, of CMSIS 5.9.0.
 cmsis_commit=2b7495b8535bdcb306dac29b9ded4cfb679d7e5c
@@ -45,7 +45,7 @@ cc="arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d1
     -isystem $chip -isystem $chip/drivers -isystem $devices/periph -isystem $cmsis
     -isystem $drivers/anactrl -isystem $drivers/cmp_1 -isystem $drivers/common -isystem $drivers/ctimer -isystem $drivers/flexcomm
     -isystem $drivers/flexcomm/i2c -isystem $drivers/flexcomm/spi
-    -isystem $drivers/flexcomm/usart -isystem $drivers/gint -isystem $drivers/inputmux
+    -isystem $drivers/flexcomm/usart -isystem $drivers/gint -isystem $drivers/iap1 -isystem $drivers/inputmux
     -isystem $drivers/lpadc -isystem $drivers/lpc_crc -isystem $drivers/lpc_dma -isystem $drivers/lpc_gpio -isystem $drivers/lpc_iocon -isystem $drivers/mrt
     -isystem $drivers/lpc_rtc -isystem $drivers/ostimer -isystem $drivers/pint -isystem $drivers/plu
     -isystem $drivers/utick -isystem $drivers/wwdt"
@@ -80,7 +80,9 @@ for source in "$drivers"/cmp_1/fsl_cmp.c "$drivers"/lpc_crc/fsl_crc.c "$drivers"
     compile "$build/objects/logic" "$source"
 done
 
-for program in blink eeprom flash hello logic meter timers watch; do
+compile "$build/objects/update" "$drivers"/iap1/fsl_iap.c
+
+for program in blink eeprom flash hello logic meter timers update watch; do
     extra=
     [ ! -d "$build/objects/$program" ] || extra=$(echo "$build/objects/$program"/*.o)
     $cc -Wall -Wextra -nostartfiles -nostdlib -s \

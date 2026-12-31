@@ -7,7 +7,7 @@ use microsim_core::units::Voltage;
 use microsim_parts::memory::eeprom_24xx::{self, Size};
 use microsim_parts::memory::w25q16jv::{self, Part, Timing};
 
-use crate::bench::Bench;
+use crate::bench::{Bench, PMC, SYSCON};
 
 /// Pressing the button `button` for 10 ms.
 fn press(b: &mut Bench, button: DriverId) {
@@ -229,6 +229,22 @@ fn firmware_with_the_sdk_uses_the_plu_the_comparator_and_the_crc_engine() {
         assert_eq!(b.level("PIO0_27") == Level::High, bits.count_ones() % 2 == 1, "{bits:#b}");
     }
     assert_eq!(b.level("PIO1_4"), Level::High);
+    assert_eq!(b.findings(), []);
+}
+
+/// `firmware/update.c`: NXP's `fsl_iap.c` calls the functions of the boot ROM,
+/// with which the program counts its starts in the flash.
+#[test]
+fn firmware_with_the_sdk_updates_the_flash_with_the_boot_rom() {
+    let mut b = Bench::running(include_bytes!("firmware/update.elf"));
+    for starts in 0..3 {
+        let start = b.0.sim.now();
+        b.wait(Time::from_ms(12)).unwrap();
+        assert_eq!(text(&b, start), format!("K631\nN00{starts}\nD000\n"));
+        // SWRRESETENABLE of the PMC's RESETCTRL, and SWR_RESET of SYSCON.
+        b.write(PMC + 0x8, 1 << 3);
+        b.write(SYSCON + 0x160, 0x5A00_0001);
+    }
     assert_eq!(b.findings(), []);
 }
 

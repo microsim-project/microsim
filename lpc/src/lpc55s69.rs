@@ -23,7 +23,7 @@
 //!
 //! No other peripheral has a model yet. All are on the bus, and touching a
 //! register stops the run with a fault that names it. So does the use of the
-//! boot ROM and of the end of the flash, which has the protected flash region.
+//! end of the flash, which has the protected flash region.
 //! Of the latter, the trims that NXP's `POWER_SetVoltageForFreq` reads are
 //! those of a chip without any, for which it takes the voltages of an average
 //! one. CPU1 is not there: it is held in reset until firmware starts it through
@@ -39,11 +39,17 @@
 //! The PMC powers the oscillators and the PLLs up, sets the voltage of the
 //! DC-DC converter and has the cause of the last reset.
 //!
-//! The boot ROM's work is not modelled but for its choice of how to start the
-//! image. A plain image starts, in Secure state or, if its type says that it is
-//! a TrustZone disabled one, in Non-secure state (UM11126 section 7.5.3.1).
-//! [`Config::trust_zone`] has to say which. A chip that the registry builds
-//! takes it from the image.
+//! The boot ROM has the functions that erase, program, read and verify the
+//! flash, which NXP's `fsl_iap.c` calls, for a program in Secure state on
+//! revision 1B. They are not NXP's code, but do what UM11126 chapter 9 says. A
+//! call of another function is a fault that names it.
+//!
+//! Of the ROM's work before the program starts there is only its choice of how
+//! to start the image. A plain image starts, in Secure state or, if its type
+//! says that it is a TrustZone disabled one, in Non-secure state (UM11126
+//! section 7.5.3.1). [`Config::trust_zone`] has to say which. A chip that the
+//! registry builds takes it from the image. The core cannot change its state
+//! yet, which stops the run.
 //!
 //! The RAM reads as zero after power-on, where the chip's holds what the boot
 //! ROM left there.
@@ -117,6 +123,7 @@ use crate::pfr::Pfr;
 use crate::pint::{self, Pint};
 use crate::plu::{self, Plu};
 use crate::pmc::{self, Pmc};
+use crate::rom::{self, Rom};
 use crate::rtc::{self, Rtc};
 use crate::signals::Signals;
 use crate::syscon::{self, Gates, Silicon, Syscon};
@@ -480,11 +487,16 @@ impl Config {
             let last = start + (size - 1);
             let id = match name {
                 "PFR" => builder.peripheral(name, start, last, Pfr),
-                _ => builder.peripheral(name, start, last, Area("the boot ROM")),
+                _ => builder.peripheral(name, start, last, Rom),
             };
             if self.trust_zone {
                 builder.claim(id, start | SECURE, (start | SECURE) + (size - 1));
             }
+        }
+        // The ROM's functions are at the Secure addresses, and those of
+        // revision 0A elsewhere.
+        if self.revision == syscon::REVISION_1B.number && self.trust_zone {
+            rom::add(builder)?;
         }
         Ok(())
     }

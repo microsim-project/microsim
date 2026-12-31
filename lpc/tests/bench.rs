@@ -29,7 +29,12 @@ impl Bench {
 
     /// A chip that runs the ELF file `program`.
     pub fn running(program: &[u8]) -> Bench {
-        let mut mcu = Standalone::new(config()).unwrap();
+        Bench::running_with(config(), program)
+    }
+
+    /// The same for a chip of `config`.
+    pub fn running_with(config: Config, program: &[u8]) -> Bench {
+        let mut mcu = Standalone::new(config).unwrap();
         mcu.load(&elf_parse(program, EM_ARM).unwrap()).unwrap();
         Bench(mcu)
     }

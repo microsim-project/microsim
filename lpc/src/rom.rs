@@ -1,0 +1,145 @@
+//! The boot ROM's functions, which firmware calls to erase and program the
+//! flash: UM11126 rev 2.8 chapter 9.
+//!
+//! NXP's ROM is not here. `rom/rom.c` of this crate stands in for it: code for
+//! the core, which does what the manual says that the functions do, by the
+//! flash controller's commands. It is at the addresses that NXP's `fsl_iap.c`
+//! knows, and `rom/build.sh` builds it. How long it takes is not how long NXP's
+//! takes, but for the times of the flash.
+//!
+//! That is the ROM of revision 1B. Revision 0A has other addresses, some of
+//! which are only in `fsl_iap.c`, and no model. Neither has a call by a program
+//! in Non-secure state, as the functions are at Secure addresses.
+//!
+//! # What differs from the ROM
+//!
+//! `flash_init` does not set the wait states of the controller, and the size of
+//! a sector is 0 in the configuration, as the manual has neither. Of several
+//! errors in a call, which one it returns is a choice of this model.
+//!
+//! The functions turn FMCCR's prefetch off for each command and then back on,
+//! as the controller needs it off. The manual does not say who does that, but
+//! NXP's SDK turns it on at the start and leaves it on for the calls.
+//!
+//! # What is a fault
+//!
+//! - a call of a function without a model, which the fault names: the start of
+//!   the boot loader, and the functions of the protected flash region, of the
+//!   boot loader's API and of the authentication of images
+//! - what the manual leaves open: an erase, a program or a verification of no
+//!   bytes, a read that is not of whole words of 16 bytes, and the properties
+//!   that only NXP's SDK has
+//! - a read of the rest of the ROM, which has the versions and the copyright
+// TODO: measure on hardware:
+// - that the key of the manual's example, 0x6B65666B, does not erase
+// - whether the functions turn the prefetch off, and leave it so
+// - the version of the flash driver and the sector size of flash_init
+// - which error comes first, for each pair of wrong arguments
+// - the calls that are left open above
+// - what flash_verify_program returns for an erased page, and whether
+//   flash_program checks that its pages are erased
+
+use microsim_arm::mcu::Builder;
+use microsim_arm::v8m;
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_loader::{EM_ARM, elf_parse};
+
+use crate::SECURE;
+
+/// The stand-in, with a segment for each run of words that it has.
+const IMAGE: &[u8] = include_bytes!("../rom/rom.elf");
+
+/// Where the functions without a model are, a word for each.
+const UNMODELLED: u32 = 0x0301_F000;
+
+/// Their names, in the order of `rom/rom.h`.
+const NAMES: [&str; 19] = [
+    "the boot ROM's runBootloader",
+    "the boot ROM's ffr_init",
+    "the boot ROM's ffr_deinit",
+    "the boot ROM's ffr_cust_factory_page_write",
+    "the boot ROM's ffr_get_uuid",
+    "the boot ROM's ffr_get_customer_data",
+    "the boot ROM's ffr_keystore_write",
+    "the boot ROM's ffr_keystore_get_ac",
+    "the boot ROM's ffr_keystore_get_kc",
+    "the boot ROM's ffr_infield_page_write",
+    "the boot ROM's ffr_get_customer_infield_data",
+    "the boot ROM's iap_api_init",
+    "the boot ROM's iap_api_deinit",
+    "the boot ROM's iap_api_execute",
+    "the boot ROM's skboot_authenticate",
+    "the boot ROM's handler of the Hash-Crypt interrupt",
+    "a property of the boot ROM's flash_get_property that the manual does not list",
+    "a call of the boot ROM's flash driver for no bytes",
+    "a read by the boot ROM's flash driver of other than whole words of 16 bytes",
+];
+
+/// Put the functions in the memory of the chip, at their Secure addresses,
+/// which firmware calls, and at the Non-secure ones.
+pub(crate) fn add(builder: &mut Builder<v8m::Config>) -> Result<(), String> {
+    let segments = elf_parse(IMAGE, EM_ARM).map_err(|error| error.to_string())?;
+    for (name, segment) in REGIONS.into_iter().zip(segments) {
+        let addr = segment.addr;
+        builder.rom(name, addr & !SECURE, segment.data).alias(addr, name);
+    }
+    Ok(())
+}
+
+/// The memories of the segments, in their order.
+const REGIONS: [&str; 7] = [
+    "rom_tree",
+    "rom_tree_drivers",
+    "rom_tree_authentication",
+    "rom_flash_read",
+    "rom_flash_driver",
+    "rom_ffr_driver",
+    "rom_code",
+];
+
+/// The rest of the ROM.
+pub(crate) struct Rom;
+
+impl MemoryMapped for Rom {
+    fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        let function = (addr & !SECURE).checked_sub(UNMODELLED);
+        let name = function.and_then(|offset| NAMES.get(offset as usize / 4));
+        Err(PeripheralFault::Unmodelled { what: name.copied().unwrap_or("the boot ROM") })
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Err(PeripheralFault::Unmodelled { what: "a write to the boot ROM" })
+    }
+}
+
+impl Peripheral for Rom {
+    fn poll(&mut self, _: &mut BusCx) {}
+
+    /// It has no state to reset.
+    fn reset(&mut self, _: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `rom/rom.h` has the functions without a model as the numbers of
+    /// [`NAMES`].
+    #[test]
+    fn the_names_are_those_of_the_header() {
+        let header = include_str!("../rom/rom.h");
+        let numbers = header.lines().filter_map(|line| {
+            let (_, number) = line.strip_prefix("#define ")?.split_once(" UNMODELLED(")?;
+            number.strip_suffix(')')?.parse::<usize>().ok()
+        });
+        assert!(numbers.eq(0..NAMES.len()));
+    }
+
+    #[test]
+    fn each_segment_of_the_image_has_a_memory() {
+        assert_eq!(elf_parse(IMAGE, EM_ARM).unwrap().len(), REGIONS.len());
+    }
+}

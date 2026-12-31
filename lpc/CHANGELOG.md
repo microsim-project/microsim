@@ -20,6 +20,9 @@ What changes for users of `microsim-lpc`.
   times of the data sheet, with its interrupts and the ECC log. A read of an
   erased page is a fault, as it is on the chip. The checksum and power-down
   commands are faults too.
+- LPC55S69: the functions of the boot ROM that erase, program, read and verify the
+  flash, which NXP's `fsl_iap.c` calls, for Secure programs on revision 1B. A
+  call of another function is a fault that names it.
 - LPC55S69: SYSCON's software reset and the cause of the last reset, which the
   PMC shows. `Config::revision` builds the chip as silicon revision 0A or 1B, of
   which 0A runs at up to 100 MHz.

@@ -6,8 +6,9 @@ flash chip on the high-speed SPI and reports over a USART what it reads back.
 `eeprom.c` does the same with an EEPROM on I2C. `timers.c` has a PWM signal, and
 measures a pulse and answers with a longer one. `meter.c` measures two voltages
 with the ADC, a timer and a DMA. `logic.c` has logic in the PLU, the interrupts
-of it and of the comparator, and a sum of the CRC engine. `watch.c` runs the low-power timers and feeds
-the watchdog until an alarm of the RTC.
+of it and of the comparator, and a sum of the CRC engine. `update.c` counts its
+starts in the flash, with the functions of the boot ROM. `watch.c` runs the
+low-power timers and feeds the watchdog until an alarm of the RTC.
 
 They are built with the start-up code, the linker script and the drivers of
 NXP's [MCUXpresso SDK](https://github.com/nxp-mcuxpresso/mcuxsdk-core) and [its
