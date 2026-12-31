@@ -1,7 +1,9 @@
 //! Tests of the modes that only Puya's LPUART has in the model.
 
-use microsim_stm32::usart::puya::{DATAINV, HDSEL, MSBFIRST, RXINV, SWAP, TXINV};
-use microsim_stm32::usart::{FE, ORE, TC};
+use microsim_stm32::usart::puya::{
+    ADDM7, CMF, CMIE, DATAINV, HDSEL, MME, MMRQ, MSBFIRST, RWU, RXINV, SBKF, SBKRQ, SWAP, TXINV,
+};
+use microsim_stm32::usart::{BUSY, FE, IDLE, ORE, TC, WAKE};
 
 use super::*;
 
@@ -188,4 +190,215 @@ fn a_half_duplex_line_without_a_pull_up_is_a_finding() {
     let end = w.now() + bits(1);
     let text = w.bench.mcu.advance_to(end).unwrap_err().to_string();
     assert!(text.contains("a USART receiver"), "{text}");
+}
+
+/// RM sections 29.2.3 and 29.2.4.3: a break goes out "after the current
+/// transmission", as ten bits of low with eight data bits, whatever STOP is,
+/// and two of high, which end with SBKF clear. Data that waits follows (RM0444
+/// rev 6 section 34.4.5).
+#[test]
+fn a_break_goes_out_after_the_current_frame() {
+    for (cr2, data_end) in [(0, 10), (0b10 << 12, 11)] {
+        let mut w = on(TE, cr2, 0);
+        w.bench.set(reg::TDR, 0x31).set(reg::TDR, 0x42).set(reg::RQR, SBKRQ);
+        let start = w.now();
+        assert_eq!(w.isr(SBKF), SBKF);
+        w.after(bits(data_end) + bits(12) - Time::from_ns(200));
+        assert_eq!(w.isr(SBKF), SBKF);
+        w.after(Time::from_ns(400));
+        assert_eq!(w.isr(SBKF | TC), 0);
+        w.after(bits(12));
+        assert_eq!(w.isr(TC), TC);
+        assert_eq!(w.levels(w.tx, start, 10), frame(0x31, false));
+        let breaks = [vec![Level::Low; 10], vec![Level::High; 2], frame(0x42, false)].concat();
+        assert_eq!(w.levels(w.tx, start + bits(data_end), 22), breaks);
+    }
+}
+
+/// RM section 29.2.3: "in 9-bit mode, the break is 11 bits of 0". TC follows
+/// the last data frame, not the break (section 29.4.6).
+#[test]
+fn a_break_is_as_long_as_the_words() {
+    for (cr1, length) in [(1 << 12, 11), (1 << 28, 9)] {
+        let mut w = on(TE, 0, 0);
+        w.bench.set(reg::CR1, 0).set(reg::CR1, UE | TE | cr1);
+        w.after(bits(30)).bench.set(reg::ICR, TC).set(reg::RQR, SBKRQ);
+        let start = w.now();
+        w.after(bits(20));
+        assert_eq!(w.isr(TC | SBKF), 0);
+        let changes = w.changes(start);
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[1] - changes[0], bits(length));
+    }
+}
+
+/// RM section 29.2.5.3: a break is received as a framing error.
+#[test]
+fn a_received_break_is_a_framing_error() {
+    let mut w = on(TE | RE, 0, HDSEL);
+    w.cross(Drive::PullUp);
+    w.after(bits(1)).bench.set(reg::RQR, SBKRQ);
+    w.after(bits(14));
+    assert_eq!(w.isr(RXNE | ERRORS), RXNE | FE);
+    assert_eq!(w.bench.read(reg::RDR), 0);
+}
+
+/// No document says what a request does that has nothing to work on, or whether
+/// a break waits for CTS.
+#[test]
+fn requests_without_their_mode_are_refused() {
+    for (cr1, cr3, request, fault) in [
+        (RE, 0, SBKRQ, "transmitter off"),
+        (TE, CTSE, SBKRQ, "CTSE"),
+        (RE, 0, MMRQ, "MME clear"),
+        (TE | MME, 0, MMRQ, "receiver off"),
+    ] {
+        let text = on(cr1, 0, cr3).bench.refused(reg::RQR, request);
+        assert!(text.contains(fault), "{text}");
+    }
+    let mut w = on(RE | MME | WAKE, 0, 0);
+    w.receives(0x01);
+    assert!(w.bench.refused(reg::RQR, MMRQ).contains("RXNE"));
+}
+
+/// RM section 29.2.8.1 and figure 29-4: MMRQ mutes the receiver until an idle
+/// frame, which does not set IDLE.
+#[test]
+fn an_idle_frame_ends_mute_mode() {
+    let mut w = on(RE | MME, 0, 0);
+    w.receives(0x01);
+    assert_eq!(w.bench.read(reg::RDR), 0x01);
+    // The third frame follows the second at once.
+    let start = w.now();
+    w.send(0x02, 8, start, BIT);
+    w.send(0x03, 8, start + bits(10), BIT);
+    w.after(bits(5)).bench.set(reg::ICR, IDLE).set(reg::RQR, MMRQ);
+    assert_eq!(w.isr(RWU | BUSY), RWU);
+    w.after(bits(23));
+    assert_eq!(w.isr(RWU | RXNE | IDLE), RWU, "the idle frame is not over");
+    w.after(bits(2));
+    assert_eq!(w.isr(RWU | RXNE | IDLE), 0);
+    w.receives(0x04);
+    assert_eq!(w.isr(RXNE | ERRORS), RXNE);
+    assert_eq!(w.bench.read(reg::RDR), 0x04);
+}
+
+/// RM section 29.2.8.1, note: "if MMRQ is set when the IDLE character has
+/// already elapsed, mute mode is not entered". On a line that is idle as the
+/// receiver is enabled, that is after a frame's time, "not only after a
+/// character frame".
+#[test]
+fn an_idle_line_keeps_the_receiver_out_of_mute_mode() {
+    let mut w = wired(Clock::Pclk);
+    w.bench.set(reg::BRR, BRR_4).set(reg::CR1, UE | RE | MME);
+    w.after(bits(5)).bench.set(reg::RQR, MMRQ);
+    assert_eq!(w.isr(RWU | IDLE), RWU);
+    w.after(bits(6));
+    assert_eq!(w.isr(RWU | IDLE), 0);
+    w.bench.set(reg::RQR, MMRQ);
+    assert_eq!(w.isr(RWU), 0);
+}
+
+/// The same note: IDLE is set a frame after the receiver is enabled on an idle
+/// line, and once.
+#[test]
+fn an_idle_line_sets_idle_after_the_receiver_is_enabled() {
+    let mut w = wired(Clock::Pclk);
+    w.bench.set(reg::BRR, BRR_4).set(reg::CR1, UE | RE);
+    w.after(bits(9));
+    assert_eq!(w.isr(IDLE), 0);
+    w.after(bits(2));
+    assert_eq!(w.isr(IDLE), IDLE);
+    w.bench.set(reg::ICR, IDLE);
+    w.after(bits(30));
+    assert_eq!(w.isr(IDLE), 0);
+}
+
+/// RM section 29.2.8.2 and figure 29-5: a word with its MSB set is an address,
+/// and another one than ADD mutes the receiver, without RXNE. ADD's sets it.
+#[test]
+fn an_address_starts_and_ends_mute_mode() {
+    for (addm7, own, other) in [(0, 0xF1, 0x82), (ADDM7, 0x91, 0x81)] {
+        let mut w = on(RE | MME | WAKE, 0x11 << 24 | addm7, 0);
+        w.bench.set(reg::RQR, MMRQ);
+        assert_eq!(w.isr(RWU), RWU);
+        for data in [other, 0x01] {
+            w.receives(data);
+            assert_eq!(w.isr(RWU | RXNE | ORE | CMF), RWU, "{data:#x}");
+        }
+        w.after(bits(30));
+        assert_eq!(w.isr(RWU), RWU, "an idle line does not end it");
+        w.receives(own);
+        assert_eq!(w.isr(RWU | RXNE | CMF), RXNE | CMF);
+        assert_eq!(w.bench.read(reg::RDR), u32::from(own));
+        w.receives(0x02);
+        assert_eq!(w.bench.read(reg::RDR), 0x02);
+        w.receives(other);
+        assert_eq!(w.isr(RWU | RXNE), RWU);
+        w.bench.set(reg::CR1, UE | RE | WAKE);
+        assert_eq!(w.isr(RWU), 0, "MME is clear");
+    }
+}
+
+/// RM0444 rev 6 section 34.4.9, note: with words of 7 and 9 bits an address
+/// with ADDM7 has 6 and 8 bits.
+#[test]
+fn an_address_fills_the_word_with_addm7() {
+    for (cr1, bits_, own, other) in [(1 << 28, 7, 0x55, 0x45), (1 << 12, 9, 0x195, 0x115)] {
+        let mut w = on(RE, 0, 0);
+        w.bench.set(reg::CR1, 0).set(reg::CR2, 0x95 << 24 | ADDM7);
+        w.bench.set(reg::CR1, UE | RE | MME | WAKE | cr1);
+        for (data, flags) in [(other, RWU), (own, RXNE | CMF)] {
+            let start = w.now();
+            w.send(data, bits_, start, BIT);
+            w.after(bits(12));
+            assert_eq!(w.isr(RWU | RXNE | CMF), flags, "{data:#x}");
+        }
+    }
+}
+
+/// RM section 29.4.2, ADD: in normal reception a word that matches all of it
+/// sets CMF, with CMIE an interrupt, and CMCF clears it.
+#[test]
+fn a_character_that_matches_sets_cmf() {
+    let mut w = on(RE | CMIE, 0x0A << 24, 0);
+    w.receives(0x8A);
+    w.bench.read(reg::RDR);
+    assert_eq!(w.isr(CMF), 0);
+    assert!(!w.bench.requests(IRQ));
+    w.receives(0x0A);
+    assert_eq!(w.isr(CMF | RXNE), CMF | RXNE);
+    assert!(w.bench.requests(IRQ));
+    w.bench.set(reg::ICR, CMF);
+    assert_eq!(w.isr(CMF), 0);
+}
+
+/// RM section 29.4.2: ADD "can be written only when RE=0 or UE=0". No document
+/// says what a match compares of a parity bit or a ninth bit.
+#[test]
+fn addresses_have_their_limits() {
+    let text = on(RE, 0, 0).bench.refused(reg::CR2, 1 << 24);
+    assert!(text.contains("ADD while UE and RE"), "{text}");
+    assert_eq!(on(TE, 0, 0).bench.set(reg::CR2, 1 << 24).read(reg::CR2), 1 << 24);
+    for (cr1, fault) in
+        [(PCE | CMIE, "CMIE"), (1 << 12 | CMIE, "CMIE"), (PCE | MME | WAKE, "MME and WAKE")]
+    {
+        let mut w = wired(Clock::Pclk);
+        w.bench.set(reg::BRR, BRR_4);
+        let text = w.bench.refused(reg::CR1, UE | RE | cr1);
+        assert!(text.contains(fault), "{text}");
+    }
+    assert!(on(RE, 0, 0).bench.refused(reg::CR1, UE | RE | WAKE).contains("WAKE"));
+}
+
+/// RM section 29.2.13.2: idle frames are not detected in Stop mode, so nothing
+/// would end mute mode.
+#[test]
+fn stop_mode_in_mute_mode_is_refused() {
+    let mut w = wired(Clock::Lsi);
+    w.bench.set(reg::BRR, BRR_9600).set(reg::CR1, UE | UESM | RE | MME).set(reg::RQR, MMRQ);
+    w.firmware_load();
+    w.bench.mcu.write(0x2000_0000, Size::Word, 1).unwrap();
+    let end = w.now() + Time::from_us(100);
+    assert!(w.bench.mcu.advance_to(end).unwrap_err().to_string().contains("mute mode"));
 }

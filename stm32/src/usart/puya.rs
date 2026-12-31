@@ -12,15 +12,46 @@
 //! receiver hears what the transmitter sends, unless RE is clear. The line
 //! needs a pull-up: a start bit on one that floated is a finding, and no frame.
 //!
+//! Break characters (section 29.2.4.3): SBKRQ sets SBKF, and after the frame
+//! that is being sent, a bit time of low for each bit of a frame with one stop
+//! bit goes out, and then two of high (section 29.2.3). They clear SBKF. Data
+//! that waits comes after it. SBKRQ with CTSE is a fault, as the break may or
+//! may not wait for CTS.
+//!
+//! Mute mode (section 29.2.8): while RWU is set, frames set no flags. MMRQ sets
+//! it. With WAKE clear, an idle frame clears it, without setting IDLE, and MMRQ
+//! does nothing on a line that has been idle for a frame since the last one.
+//! With WAKE set, a word whose most significant bit is 1 is an address, in its
+//! low four bits, or in all the others with ADDM7 (RM0444 rev 6 section
+//! 34.4.9). The one in ADD clears RWU, and is received as any other word, with
+//! CMF. Another sets RWU. The MSB is the parity bit with PCE, which is a fault.
+//!
+//! Character match (section 29.4.2, ADD): otherwise a word that is ADD sets CMF
+//! outside mute mode. The manual does not say what is compared of a word of
+//! nine bits or with a parity bit, so CMIE is a fault with either.
+//!
+//! IDLE is set as an idle frame ends on a line that is high as the receiver is
+//! enabled too, "not only after a frame" (section 29.2.8.1).
+//!
 //! The manual contradicts itself on TXOE_ALWAYS_ON, whose reset value is 0 in
 //! one place and 1 in another, so it is a fault.
+// TODO: measure on hardware: whether BUSY is set in mute mode (the model: no,
+// as "no reception status bit is set"), what CMF does with a word of nine bits
+// or a parity bit, and with an address, and whether a break clears TC.
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::{Drive, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time};
 use microsim_core::{Finding, PeripheralFault};
 
-use super::{PCE, Regs, STOP, UE};
+use super::{CTSE, Cx, Flag, M0, PCE, RXNE, Regs, STOP, Samples, UE, Variant, WAKE, sending};
+
+// LPUART_CR1.
+pub const MME: u32 = 1 << 13;
+pub const CMIE: u32 = 1 << 14;
+/// The bits that Puya's LPUART_CR1 has beyond the others that the model
+/// supports.
+pub(super) const CR1_PUYA: u32 = MME | CMIE;
 
 // LPUART_CR2.
 pub const SWAP: u32 = 1 << 15;
@@ -28,14 +59,77 @@ pub const RXINV: u32 = 1 << 16;
 pub const TXINV: u32 = 1 << 17;
 pub const DATAINV: u32 = 1 << 18;
 pub const MSBFIRST: u32 = 1 << 19;
+pub const ADDM7: u32 = 1 << 4;
+pub const ADD: u32 = 0xFF << 24;
 const TXOE_ALWAYS_ON: u32 = 1 << 20;
-const CR2_MODELLED: u32 = STOP | SWAP | RXINV | TXINV | DATAINV | MSBFIRST;
+const CR2_MODELLED: u32 = STOP | SWAP | RXINV | TXINV | DATAINV | MSBFIRST | ADDM7 | ADD;
 
 // LPUART_CR3.
 pub const HDSEL: u32 = 1 << 3;
 /// The bits that Puya's LPUART_CR3 has beyond the others that the model
 /// supports, all of which change only while UE is clear.
 pub(super) const CR3_PUYA: u32 = HDSEL;
+
+// LPUART_RQR.
+pub const SBKRQ: u32 = 1 << 1;
+pub const MMRQ: u32 = 1 << 2;
+
+// LPUART_ISR. CMCF in LPUART_ICR is in the place of CMF.
+pub const CMF: u32 = 1 << 17;
+pub const SBKF: u32 = 1 << 18;
+pub const RWU: u32 = 1 << 19;
+
+/// What the modes add to the registers.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Modes {
+    /// A break is due or is being sent.
+    pub(super) sbkf: bool,
+    /// The receiver is in mute mode.
+    pub(super) rwu: bool,
+    pub(super) cmf: bool,
+    /// The cycle from which on the line's high level counts for an idle frame,
+    /// until one has been received.
+    pub(super) quiet_from: Option<u64>,
+    /// An idle frame was the last that was received.
+    is_idle: bool,
+}
+
+impl Modes {
+    /// Their flags in LPUART_ISR.
+    pub(super) fn flags(self) -> u32 {
+        let bit = |set: bool, bit: u32| if set { bit } else { 0 };
+        bit(self.cmf, CMF) | bit(self.sbkf, SBKF) | bit(self.rwu, RWU)
+    }
+
+    /// Clear the flags that `icr`, written to LPUART_ICR, has.
+    pub(super) fn clear(&mut self, icr: u32) {
+        self.cmf &= icr & CMF == 0;
+    }
+
+    /// The receiver is enabled at `cycle`.
+    pub(super) fn receiver_starts(&mut self, cycle: u64) {
+        (self.quiet_from, self.is_idle) = (Some(cycle), false);
+    }
+
+    /// A start bit has come.
+    pub(super) fn line_begins(&mut self) {
+        (self.quiet_from, self.is_idle) = (None, false);
+    }
+}
+
+/// Send a break character, in the transmitter's epoch `epoch`.
+pub(super) async fn break_send(cx: &Cx<Regs>, epoch: u64, sent_bits: &mut u64) -> Option<()> {
+    let (tx, timing) = cx.regs(|regs| {
+        regs.tx_busy = true;
+        (regs.pins.tx, regs.bit_timing())
+    });
+    cx.drive(tx, cx.regs(|regs| regs.tx_drive(false)));
+    sending(cx, epoch, timing.advance(sent_bits, timing.data_bits + 2)).await?;
+    cx.drive(tx, cx.regs(|regs| regs.tx_drive(true)));
+    sending(cx, epoch, timing.advance(sent_bits, 2)).await?;
+    cx.regs(|regs| regs.modes.sbkf = false);
+    Some(())
+}
 
 fn unmodelled(what: &'static str) -> PeripheralFault {
     PeripheralFault::Unmodelled { what }
@@ -101,8 +195,100 @@ impl Regs {
     }
 }
 
+/// What the transmitter and the receiver do.
+impl Regs {
+    /// A break follows, at `cycle`, which sets TC if a data frame was `sent`
+    /// and no data waits. Returns whether TC is still to be set.
+    pub(super) fn sent_before_break(&mut self, sent: bool, cycle: u64) -> bool {
+        if sent && self.tx.is_empty() {
+            self.tc = true;
+            self.raise(Flag::Tc, cycle);
+            return false;
+        }
+        sent
+    }
+
+    /// Set IDLE, or leave mute mode, if the line has been high for a frame. If
+    /// it has not yet, but is high, returns the cycle at which it will have
+    /// been.
+    pub(super) fn idle_due(&mut self, nets: &Nets, clock: &Clock, now: u64) -> Option<u64> {
+        let from = self.modes.quiet_from.filter(|_| self.receiver_on() && !self.is_asleep)?;
+        let (rx, time) = (self.rx_pin(), clock.time_of_edge(now));
+        if self.received_level(nets.level_at(rx, time)) != Level::High {
+            return None;
+        }
+        let rose = nets.changes_in(rx, ..=time).next_back();
+        let rose = rose.map_or(0, |change| clock.edge_at_or_after(change.time));
+        let samples = Samples {
+            first: from.max(rose),
+            timing: self.bit_timing(),
+            low_power: self.variant == Variant::LowPower,
+        };
+        let due = samples.delivery();
+        if now < due {
+            return Some(due);
+        }
+        (self.modes.quiet_from, self.modes.is_idle) = (None, true);
+        if !self.modes.rwu {
+            self.idle_line(now);
+        } else if self.cr1 & WAKE == 0 {
+            self.modes.rwu = false;
+        }
+        None
+    }
+
+    /// Whether `word` is an address, and then whether it is the one in ADD.
+    fn address_matches(&self, word: u16) -> Option<bool> {
+        let bits = self.data_bits();
+        let width = if self.cr2 & ADDM7 != 0 { bits - 1 } else { 4 };
+        let mask = (1 << width) - 1;
+        let is_address = word >> (bits - 1) & 1 != 0;
+        is_address.then(|| (u32::from(word) ^ self.cr2 >> 24) & mask == 0)
+    }
+
+    /// See to mute mode and character match for `word`, received at `cycle`.
+    /// Returns whether the receiver takes it.
+    pub(super) fn word_taken(&mut self, word: u16, cycle: u64) -> bool {
+        let matches = if self.cr1 & (MME | WAKE) == MME | WAKE {
+            let address = self.address_matches(word);
+            if let Some(matches) = address {
+                self.modes.rwu = !matches;
+            }
+            address == Some(true)
+        } else {
+            u32::from(word) == self.cr2 >> 24
+        };
+        if matches && !self.modes.rwu {
+            self.modes.cmf = true;
+            self.raise(Flag::Cmf, cycle);
+        }
+        !self.modes.rwu
+    }
+}
+
 /// The registers.
 impl Regs {
+    /// Write LPUART_RQR.
+    pub(super) fn puya_request(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        let (breaks, mutes) = (value & SBKRQ != 0, value & MMRQ != 0);
+        let has_word = self.levels_now() & RXNE != 0;
+        for (is_so, what) in [
+            (value & !(SBKRQ | MMRQ) != 0, "a reserved bit of LPUART_RQR"),
+            (breaks && !self.transmitter_on(), "an LPUART break (SBKRQ) with its transmitter off"),
+            (breaks && self.cr3 & CTSE != 0, "an LPUART break (SBKRQ) with CTSE set"),
+            (mutes && self.cr1 & MME == 0, "LPUART mute mode (MMRQ) with MME clear"),
+            (mutes && !self.receiver_on(), "LPUART mute mode (MMRQ) with its receiver off"),
+            (mutes && has_word, "LPUART mute mode (MMRQ) with RXNE set"),
+        ] {
+            if is_so {
+                return Err(unmodelled(what));
+            }
+        }
+        self.modes.sbkf |= breaks;
+        self.modes.rwu |= mutes && (self.cr1 & WAKE != 0 || !self.modes.is_idle);
+        Ok(())
+    }
+
     /// Write LPUART_CR2.
     pub(super) fn puya_cr2_write(
         &mut self,
@@ -116,7 +302,12 @@ impl Regs {
             return Err(unmodelled("a reserved bit of LPUART_CR2"));
         }
         self.stop_check(value)?;
-        self.while_disabled(self.cr2, value, "changing LPUART_CR2 while UE is set")?;
+        if self.receiver_on() && (self.cr2 ^ value) & ADD != 0 {
+            return Err(unmodelled("changing LPUART_CR2's ADD while UE and RE are set"));
+        }
+        let others = [self.cr2, value].map(|cr2| cr2 & !ADD);
+        let what = "changing LPUART_CR2, but for ADD, while UE is set";
+        self.while_disabled(others[0], others[1], what)?;
         let old = std::mem::replace(&mut self.cr2, value);
         if let Some((rx_out, tx_in)) = &mut self.pins.across
             && (old ^ value) & SWAP != 0
@@ -131,9 +322,30 @@ impl Regs {
 
     /// Check that UE may be set with LPUART_CR1 at `cr1`.
     pub(super) fn puya_enable_check(&self, cr1: u32) -> Result<(), PeripheralFault> {
-        if cr1 & UE != 0 && cr1 & PCE != 0 && self.cr2 & MSBFIRST != 0 {
-            return Err(unmodelled("an LPUART's MSBFIRST with PCE set"));
+        if self.puya.is_none() || cr1 & UE == 0 {
+            return Ok(());
         }
-        Ok(())
+        let has_parity = cr1 & PCE != 0;
+        let is_addressed = cr1 & (MME | WAKE) == MME | WAKE;
+        for (is_so, what) in [
+            (has_parity && self.cr2 & MSBFIRST != 0, "an LPUART's MSBFIRST with PCE set"),
+            (
+                has_parity && is_addressed,
+                "LPUART mute mode until an address (MME and WAKE) with PCE set",
+            ),
+            (
+                cr1 & CMIE != 0 && !is_addressed && (has_parity || cr1 & M0 != 0),
+                "LPUART character match (CMIE) with PCE or M0 set",
+            ),
+        ] {
+            if is_so {
+                return Err(unmodelled(what));
+            }
+        }
+        self.while_disabled(
+            self.cr1 & WAKE,
+            cr1 & WAKE,
+            "changing LPUART_CR1's WAKE while UE is set",
+        )
     }
 }

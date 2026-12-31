@@ -200,7 +200,8 @@
 //! 0x400. RCC gives it PCLK, SYSCLK, the LSI or the LSE. With UESM, on the LSI
 //! or the LSE, it receives in Stop mode, where only RXNE wakes the chip,
 //! through a direct line of EXTI (table 29-5). Its half-duplex mode, inverted
-//! and swapped pins, and MSB first are in [`puya`], and are not modelled for
+//! and swapped pins, MSB first, mute mode, character match and break characters
+//! are in [`puya`], and are not modelled for
 //! the others.
 //!
 //! Not modelled, and a fault when selected: oversampling by 8, one-bit
@@ -294,6 +295,7 @@ pub const TXEIE: u32 = 1 << 7;
 pub const PEIE: u32 = 1 << 8;
 pub const PS: u32 = 1 << 9;
 pub const PCE: u32 = 1 << 10;
+pub const WAKE: u32 = 1 << 11;
 pub const M0: u32 = 1 << 12;
 pub const M1: u32 = 1 << 28;
 pub const FIFOEN: u32 = 1 << 29;
@@ -308,7 +310,7 @@ const CR1_FIFO: u32 = FIFOEN | TXFEIE | RXFFIE;
 /// above, the frame's format, and WAKE, which does nothing without mute mode.
 /// UESM only on the STM32U5.
 const CR1_MODELLED: u32 =
-    UE | UESM | RE | TE | IDLEIE | RXNEIE | TCIE | TXEIE | PEIE | FORMAT | 1 << 11 | CR1_FIFO;
+    UE | UESM | RE | TE | IDLEIE | RXNEIE | TCIE | TXEIE | PEIE | FORMAT | WAKE | CR1_FIFO;
 /// What the rest of CR1 is, for the fault.
 const CR1_UNMODELLED: &[(u32, &str)] = &[
     (1 << 13, "USART mute mode (MME)"),
@@ -456,6 +458,7 @@ enum Flag {
     Rxff,
     Rxft,
     Txft,
+    Cmf,
 }
 
 /// The registers of a USART. ISR resets to TXE and TC, as with the FIFO off.
@@ -669,6 +672,12 @@ async fn frames_send(cx: &Cx<Regs>, epoch: u64) -> Option<bool> {
     }
     let mut sent = false;
     loop {
+        if cx.regs(|regs| regs.modes.sbkf) {
+            let now = cx.now();
+            sent = cx.regs(|regs| regs.sent_before_break(sent, now));
+            puya::break_send(cx, epoch, &mut sent_bits).await?;
+            continue;
+        }
         clear_to_send(cx).await;
         still_sending(cx, epoch)?;
         let Some((byte, timing)) = cx.regs(Regs::load_shifter) else {
@@ -691,7 +700,7 @@ async fn frames_send(cx: &Cx<Regs>, epoch: u64) -> Option<bool> {
 
 async fn transmit(cx: &Cx<Regs>) {
     loop {
-        while cx.regs(|regs| !regs.idle_frame && regs.tx.is_empty()) {
+        while cx.regs(|regs| !regs.idle_frame && regs.tx.is_empty() && !regs.modes.sbkf) {
             cx.written().await;
         }
         let epoch = cx.regs(|regs| regs.tx_epoch);
@@ -717,37 +726,48 @@ async fn transmit(cx: &Cx<Regs>) {
     }
 }
 
+/// Wait for a start bit since the receiver started looking. Returns the pin
+/// that it is on and its sample 1.
+///
+/// `idle` is when an idle frame after the last frame is decided, and the epoch
+/// of the receiver that took that frame: see [`Samples::idle`].
+async fn start_await(cx: &Cx<Regs>, mut idle: Option<(u64, u64)>) -> (NetId, u64) {
+    loop {
+        let (rx, now) = (cx.regs(|regs| regs.rx_pin()), cx.now());
+        let found = cx.nets(|nets, clock| {
+            cx.regs(|regs| regs.start_edge(nets, clock, clock.time_of_edge(now)))
+        });
+        if let Some(first) = found {
+            return (rx, first);
+        }
+        let unclear = cx.nets(|nets, clock| cx.regs(|regs| regs.unclear_start(nets, clock, now)));
+        if let Some(finding) = unclear {
+            cx.report(finding);
+        }
+        if cx.regs(|regs| regs.puya.is_some()) {
+            let due = cx.nets(|nets, clock| cx.regs(|regs| regs.idle_due(nets, clock, now)));
+            frame_await(cx, rx, due).await;
+            continue;
+        }
+        match idle {
+            Some((epoch, _)) if cx.regs(|regs| regs.rx_epoch != epoch) => idle = None,
+            Some((_, at)) if now >= at => {
+                idle = None;
+                if level_at(cx, rx, at) {
+                    cx.regs(|regs| regs.idle_line(now));
+                }
+            }
+            _ => frame_await(cx, rx, idle.map(|idle| idle.1)).await,
+        }
+    }
+}
+
 async fn receive(cx: &Cx<Regs>) {
     // When an idle frame after the last frame is decided, while the receiver
     // that took that frame is on: see [`Samples::idle`].
     let mut idle: Option<(u64, u64)> = None;
     loop {
-        // Find a falling edge since the receiver started looking.
-        let (rx, first) = loop {
-            let (rx, now) = (cx.regs(|regs| regs.rx_pin()), cx.now());
-            let found = cx.nets(|nets, clock| {
-                cx.regs(|regs| regs.start_edge(nets, clock, clock.time_of_edge(now)))
-            });
-            if let Some(first) = found {
-                break (rx, first);
-            }
-            let unclear =
-                cx.nets(|nets, clock| cx.regs(|regs| regs.unclear_start(nets, clock, now)));
-            if let Some(finding) = unclear {
-                cx.report(finding);
-            }
-            match idle {
-                Some((epoch, _)) if cx.regs(|regs| regs.rx_epoch != epoch) => idle = None,
-                Some((_, at)) if now >= at => {
-                    idle = None;
-                    if level_at(cx, rx, at) {
-                        cx.regs(|regs| regs.idle_line(now));
-                    }
-                }
-                _ => frame_await(cx, rx, idle.map(|idle| idle.1)).await,
-            }
-        };
-        idle = None;
+        let (rx, first) = start_await(cx, idle.take()).await;
         cx.access(Regs::frame_begin);
         let (epoch, timing, low_power) =
             cx.regs(|regs| (regs.rx_epoch, regs.bit_timing(), regs.variant == Variant::LowPower));
@@ -759,7 +779,10 @@ async fn receive(cx: &Cx<Regs>) {
             continue;
         }
         let Some(mut noise) = check_start(cx, rx, &samples) else { continue };
-        cx.regs(|regs| regs.busy = true);
+        cx.regs(|regs| {
+            regs.busy = true;
+            regs.modes.line_begins();
+        });
 
         let votes = samples.votes();
         let stop_bit = samples.stop_bit();
@@ -794,6 +817,7 @@ async fn receive(cx: &Cx<Regs>) {
         let delivered = cx.access(|regs, bus| {
             regs.search_from = decided;
             regs.in_stop_mode = bus.shared::<Shared>().oscillators_stopped;
+            regs.modes.quiet_from = Some(samples.end());
             regs.receive(byte, noise, !stop, now)
         });
         if delivered {
@@ -878,10 +902,14 @@ impl Samples {
     /// The cycle at which an idle frame that follows this frame at once would
     /// reach RDR, were it a frame.
     fn idle(&self) -> u64 {
+        Samples { first: self.end(), ..*self }.delivery()
+    }
+
+    /// The cycle at which the frame ends.
+    fn end(&self) -> u64 {
         let timing = self.timing;
         let bits = 1 + timing.data_bits + timing.stop_bits;
-        let first = self.first + bits * timing.bit / 256 * timing.kernel;
-        Samples { first, ..*self }.delivery()
+        self.first + bits * timing.bit / 256 * timing.kernel
     }
 
     /// The stop bit that is sampled. An LPUART with two stop bits samples
@@ -901,7 +929,7 @@ fn check_start(cx: &Cx<Regs>, rx: NetId, samples: &Samples) -> Option<bool> {
         // the noise error flag (NE) is set, then the start bit is discarded".
         if level_at(cx, rx, decided) {
             cx.regs(|regs| {
-                regs.ne = true;
+                regs.ne |= !regs.modes.rwu;
                 regs.search_from = decided;
             });
             return None;
@@ -990,6 +1018,7 @@ pub struct Regs {
     is_u5: bool,
     /// Puya's LPUART: the line of EXTI that it wakes the chip through.
     puya: Option<DirectLine>,
+    modes: puya::Modes,
     /// Stop mode has stopped the chip, on Puya's.
     is_asleep: bool,
     apb: Apb,
@@ -1055,7 +1084,7 @@ pub struct Regs {
     /// The receiver looks for a falling edge from this cycle on.
     search_from: u64,
     /// The cycle at which each flag was last set.
-    raised_at: [u64; 12],
+    raised_at: [u64; 13],
 }
 
 impl Regs {
@@ -1073,6 +1102,7 @@ impl Regs {
             variant,
             is_u5: false,
             puya: None,
+            modes: puya::Modes::default(),
             is_asleep: false,
             apb: Apb::One,
             gate,
@@ -1113,7 +1143,7 @@ impl Regs {
             rx_epoch: 0,
             tx_epoch: 0,
             search_from: 0,
-            raised_at: [0; 12],
+            raised_at: [0; 13],
         }
     }
 
@@ -1240,6 +1270,9 @@ impl Regs {
     fn receive(&mut self, word: u16, noise: bool, frame_error: bool, cycle: u64) -> bool {
         self.busy = false;
         let word = self.in_line_order(word);
+        if self.puya.is_some() && !self.word_taken(word, cycle) {
+            return false;
+        }
         if self.rx.len() == self.rx_capacity() {
             self.ore = true;
             self.raise(Flag::Ore, cycle);
@@ -1316,7 +1349,8 @@ impl Regs {
             | bit(self.tc, TC)
             | self.levels_now()
             | bit(self.ctsif, CTSIF)
-            | bit(self.busy, BUSY)
+            | bit(self.busy && !self.modes.rwu, BUSY)
+            | self.modes.flags()
             | bit(self.transmitter_on(), TEACK)
             | bit(self.receiver_on(), REACK)
             | bit(self.puya.is_some(), PUYA_ISR_RESERVED)
@@ -1328,6 +1362,7 @@ impl Regs {
         (self.tc, self.ore, self.ne, self.fe, self.busy) = (true, false, false, false, false);
         (self.pe, self.idle, self.ctsif) = (false, false, false);
         (self.txfe_cleared, self.full_in_stop) = (false, false);
+        self.modes = puya::Modes::default();
         self.tx.clear();
         self.rx.clear();
     }
@@ -1347,10 +1382,11 @@ impl Regs {
                 what: "USART wake-up from Stop mode (UESM)",
             });
         }
-        if let Some(&(_, what)) = CR1_UNMODELLED.iter().find(|&&(bits, _)| value & bits != 0) {
+        let others = value & !if self.puya.is_some() { puya::CR1_PUYA } else { 0 };
+        if let Some(&(_, what)) = CR1_UNMODELLED.iter().find(|&&(bits, _)| others & bits != 0) {
             return Err(PeripheralFault::Unmodelled { what });
         }
-        debug_assert_eq!(value & !CR1_MODELLED, 0);
+        debug_assert_eq!(others & !CR1_MODELLED, 0);
         if value & (M1 | M0) == M1 | M0 {
             // RM0444 rev 6 section 33.8.1 gives M[1:0] = 11 no meaning.
             return Err(PeripheralFault::Unmodelled {
@@ -1390,7 +1426,7 @@ impl Regs {
             // prescalers and outputs are stopped immediately, and all current
             // operations are discarded".
             let is_discarded = value & UE == 0;
-            if !is_discarded && (self.tx_busy || !self.tx.is_empty()) {
+            if !is_discarded && self.is_sending() {
                 self.cr1 = old;
                 return Err(PeripheralFault::Unmodelled {
                     what: "disabling the USART transmitter while it is sending",
@@ -1421,9 +1457,14 @@ impl Regs {
         if receiving && !was_receiving {
             // "Receiver is enabled and begins searching for a start bit".
             self.search_from = cx.cycle;
+            self.modes.receiver_starts(cx.cycle);
         }
         if old & UE != 0 && value & UE == 0 {
             self.flags_reset();
+        }
+        if value & puya::MME == 0 {
+            // Section 29.4.1, MME: "0: the receiver is in active mode".
+            self.modes.rwu = false;
         }
         if (old ^ value) & UE != 0 {
             let shared = cx.shared_mut::<Shared>();
@@ -1537,7 +1578,7 @@ impl Regs {
     /// Tell the gate what closing it would do to the USART now, if that
     /// changed.
     fn tell_gate(&mut self, cx: &mut BusCx) {
-        let sending = self.tx_busy || !self.tx.is_empty();
+        let sending = self.is_sending();
         let hold = if self.cr1 & UE != 0 && self.cr3 & CTSE != 0 {
             Hold::Unstoppable("stopping the clock of a USART with CTSE set")
         } else if !sending && !self.receiver_on() {
@@ -1558,9 +1599,14 @@ impl Regs {
         self.cr1 & (UE | UESM) == UE | UESM
     }
 
+    /// Whether the transmitter is at work, or has something to send.
+    fn is_sending(&self) -> bool {
+        self.tx_busy || !self.tx.is_empty() || self.modes.sbkf
+    }
+
     /// Whether the transmitter or the receiver is at work on a frame.
     fn is_busy(&self) -> bool {
-        self.tx_busy || !self.tx.is_empty() || self.lingers || self.receives_since.is_some()
+        self.is_sending() || self.lingers || self.receives_since.is_some()
     }
 
     /// RX fell, so the receiver needs its clock until it knows what follows.
@@ -1609,7 +1655,8 @@ impl Regs {
             || on(self.fe, eie, Flag::Fe)
             || on(self.pe, cr1(PEIE), Flag::Pe)
             || on(self.idle, cr1(IDLEIE), Flag::Idle)
-            || on(self.ctsif, cr3(CTSIE), Flag::Cts);
+            || on(self.ctsif, cr3(CTSIE), Flag::Cts)
+            || on(self.modes.cmf, cr1(puya::CMIE), Flag::Cmf);
         if requested { 1 << self.irq } else { 0 }
     }
 }
@@ -1720,6 +1767,7 @@ impl Regs {
                     });
                 }
             }
+            reg::RQR if self.puya.is_some() => self.puya_request(value)?,
             reg::RQR => {
                 let modelled = if self.cr1 & FIFOEN != 0 { RXFRQ | TXFRQ } else { RXFRQ };
                 if value & !modelled != 0 {
@@ -1729,11 +1777,6 @@ impl Regs {
                     });
                 }
                 if value & RXFRQ != 0 {
-                    if self.puya.is_some() {
-                        return Err(PeripheralFault::Unmodelled {
-                            what: "a reserved bit of LPUART_RQR",
-                        });
-                    }
                     self.rx.clear();
                 }
                 if value & TXFRQ != 0 {
@@ -1759,6 +1802,7 @@ impl Regs {
                 self.ne &= value & NE == 0;
                 self.ore &= value & ORE == 0;
                 self.tc &= value & TC == 0;
+                self.modes.clear(value);
             }
             reg::TDR => {
                 if !self.transmitter_on() {
@@ -1828,8 +1872,10 @@ impl Regs {
             return Ok(());
         } else if !matches!(kernel, Some(Kernel::Own(_))) {
             "Stop mode with an LPUART's UESM set and PCLK or SYSCLK as its clock"
-        } else if self.tx_busy || !self.tx.is_empty() || self.busy {
+        } else if self.is_sending() || self.busy {
             "Stop mode with an LPUART's UESM set during a frame"
+        } else if self.modes.rwu {
+            "Stop mode with an LPUART's UESM set in mute mode"
         } else if self.cr3 & DMAR != 0 {
             "Stop mode with an LPUART's UESM and DMAR set"
         } else if self.receiver_on() && self.cr1 & RXNEIE != 0 && !line.wakes(cx) {
@@ -1903,6 +1949,9 @@ impl Registers for Regs {
         let works = self.works_in_stop();
         if let Some(line) = self.puya {
             self.is_asleep = mode.is_some();
+            // "An idle frame is not detected in low-power mode" (section
+            // 29.2.13.2).
+            self.modes.quiet_from = None;
             if self.is_asleep {
                 self.puya_stop_check(line, cx)?;
             }
