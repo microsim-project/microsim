@@ -66,9 +66,7 @@
 // through at the first clock edge at or after it changes, without the
 // synchroniser delay real inputs have.
 
-use std::iter;
-
-use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets, Wave};
@@ -166,6 +164,27 @@ struct Setup {
     /// Which does nothing but where a [`strength::Strength`] has it select an
     /// output.
     ospeedr: u32,
+}
+
+/// What decides how the port drives its pins, besides what they carry.
+#[derive(Clone, Copy)]
+struct State {
+    setup: Setup,
+    /// The GPIOs that LSCO has, one bit each.
+    lsco: u16,
+    /// The pads that TAMP or the RTC has, as an input or an output.
+    taken: u16,
+}
+
+/// A way that a net's changes reach through the port.
+#[derive(Clone, Copy)]
+enum Path {
+    /// From a signal that selects how strongly pads drive.
+    Strength,
+    /// From a peripheral's output to this pad.
+    Output(usize),
+    /// From a pin to the input signal of this route.
+    Input(usize),
 }
 
 /// A port's registers.
@@ -414,7 +433,7 @@ fn reset(description: &PeripheralDescription, name: &str) -> u32 {
 
 /// Drive the pins as the registers say, and again whenever that can have
 /// changed: after a write, and when a net changes that a pin follows or
-/// passes on.
+/// passes on. A signal that passes through the port only works on its own pin.
 ///
 /// In Standby and Shutdown, the pins are in analog mode: RM0490 rev 6 table 39.
 async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
@@ -424,8 +443,16 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
         pins.let_go(&cx);
         cx.running().await;
     }
+    // Those for the paths come after these, so that a change of the state is
+    // seen before one that passes through. Which paths there are seldom
+    // changes, so their waits are kept until it does.
+    let mut waits = vec![cx.written()];
+    waits.extend(pins.remaps.iter().map(|&net| cx.changed(net)));
+    waits.extend(cx.regs(|regs| regs.pins_off).map(|net| cx.changed(net)));
+    let always = waits.len();
+    let (mut paths, mut paths_of) = (Vec::new(), None);
     loop {
-        let (setup, on, lsco, taken) = cx.access(|regs, bus| {
+        let (state, on) = cx.access(|regs, bus| {
             let is_off = regs.pins_off.is_some_and(|net| bus.nets.level(net) == Level::High);
             if is_off != regs.is_off {
                 regs.is_off = is_off;
@@ -434,21 +461,35 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
             let inputs = regs.inputs(bus);
             let lsco = (0..16).filter(|&pin| inputs.reserved[pin] == Some(Taken::Lsco));
             let lsco = lsco.fold(0u16, |bits, pin| bits | 1 << pin);
-            (
-                regs.connected(),
-                inputs.pins,
-                lsco,
-                inputs.tamper | inputs.timestamp | inputs.rtc_output,
-            )
+            let taken = inputs.tamper | inputs.timestamp | inputs.rtc_output;
+            (State { setup: regs.connected(), lsco, taken }, inputs.pins)
         });
         pins.rewire(on);
-        pins.drive(setup, lsco, taken, &cx);
-        let pins_off = cx.regs(|regs| regs.pins_off);
-        let remaps = pins.remaps.iter().copied().chain(pins_off).map(|net| (net, false));
-        let followed = pins.followed(setup).chain(remaps);
-        let followed =
-            followed.map(|(net, wave)| if wave { cx.wave_changed(net) } else { cx.changed(net) });
-        first(iter::once(cx.written()).chain(followed)).await;
+        pins.drive(state, &cx);
+        let of = Some((state.setup.moder, state.setup.afr, on));
+        if of != paths_of {
+            let nets;
+            (paths, nets) = pins.paths(state.setup).unzip::<_, _, Vec<_>, Vec<_>>();
+            waits.truncate(always);
+            waits.extend(paths.iter().zip(nets).map(|(path, net)| match path {
+                // An output's clock is passed on whole.
+                Path::Output(_) => cx.wave_changed(net),
+                Path::Strength | Path::Input(_) => cx.changed(net),
+            }));
+            paths_of = of;
+        }
+        waits.iter_mut().for_each(Wait::renew);
+        loop {
+            let (over, ()) = first(&mut waits).await;
+            match over.checked_sub(always).map(|path| paths[path]) {
+                None | Some(Path::Strength) => break,
+                Some(Path::Output(pad)) => cx.nets(|nets, _| pins.pad_drive(pad, state, nets, &cx)),
+                Some(Path::Input(route)) => {
+                    cx.nets(|nets, _| pins.input_drive(route, state.setup, nets, &cx));
+                }
+            }
+            waits[over].renew();
+        }
     }
 }
 
@@ -524,10 +565,6 @@ impl Pins {
     }
 
     /// What pin `pin` should be driven with.
-    ///
-    /// Inlined, as it runs for each of the sixteen pins when the port is
-    /// polled: the toggle benchmark takes 2% more instructions without.
-    #[inline]
     fn drive_of(&self, pin: usize, setup: Setup, nets: &Nets) -> Drive {
         let pull = match Setup::field(setup.pupdr, pin) {
             1 => Drive::PullUp,
@@ -579,30 +616,12 @@ impl Pins {
     }
 
     /// Ask for every pad, loose net and input signal whose drive has
-    /// changed to be driven anew, at the cycle being processed. A pad
-    /// without a GPIO is left undriven, and so are the GPIOs of `lsco`, one bit
-    /// each, which LSCO has, and the pads of `taken`, which TAMP or the RTC
-    /// has, as an input or an output.
-    fn drive(&mut self, setup: Setup, lsco: u16, taken: u16, cx: &Cx<Regs>) {
+    /// changed to be driven anew, at the cycle being processed.
+    fn drive(&mut self, state: State, cx: &Cx<Regs>) {
         cx.nets(|nets, _| {
-            let drivers = self.selected(setup, nets);
-            for pad in 0..16 {
-                let drive = match self.pad_gpio[pad] {
-                    Some(gpio) if lsco >> gpio & 1 == 0 && taken >> pad & 1 == 0 => {
-                        self.drive_of(gpio, setup, nets)
-                    }
-                    _ => Drive::HighZ,
-                };
-                if let (Drive::Clock(_), Some(gpio)) = (drive, self.pad_gpio[pad])
-                    && setup.otyper >> gpio & 1 != 0
-                {
-                    cx.fault(OPEN_DRAIN_CLOCK);
-                }
-                let (driver, old) = (self.driving[pad], self.driven[pad]);
-                if (drivers[pad], drive) != (driver, old) {
-                    (self.driving[pad], self.driven[pad]) = (drivers[pad], drive);
-                    hand_over(cx, [driver, drivers[pad]], drive);
-                }
+            let drivers = self.selected(state.setup, nets);
+            for (pad, driver) in drivers.into_iter().enumerate() {
+                self.pad_drive_with(driver, pad, state, nets, cx);
             }
             for index in 0..self.loose.len() {
                 // A GPIO without its pin reads 0, and its output and pulls
@@ -615,41 +634,89 @@ impl Pins {
                     cx.pass_on(loose.driver, drive);
                 }
             }
-            for route in &mut self.routes {
-                let Some(driver) = route.input else { continue };
-                let drive = match nets.reading(self.on[route.pin].input) {
-                    _ if !setup.selects(route) => Drive::HighZ,
-                    Level::High => Drive::High,
-                    Level::Low => Drive::Low,
-                    Level::Floating => Drive::HighZ,
-                    Level::Unknown | Level::Conflict => Drive::Unknown,
-                };
-                if drive != route.driven {
-                    route.driven = drive;
-                    cx.pass_on(driver, drive);
-                }
+            for route in 0..self.routes.len() {
+                self.input_drive(route, state.setup, nets, cx);
             }
         });
     }
 
-    /// The nets whose changes reach through the port as it is set up: the
-    /// signal of each output route a pin is connected through, and the pin
+    /// Drive `pad` anew, if what it is to carry has changed, with the driver it
+    /// has.
+    fn pad_drive(&mut self, pad: usize, state: State, nets: &Nets, cx: &Cx<Regs>) {
+        self.pad_drive_with(self.driving[pad], pad, state, nets, cx);
+    }
+
+    /// Drive `pad` anew with `driver`, if that or what it is to carry has
+    /// changed. A pad without a GPIO is left undriven, and so are the GPIOs
+    /// that LSCO has and the pads that are taken.
+    fn pad_drive_with(
+        &mut self,
+        driver: DriverId,
+        pad: usize,
+        State { setup, lsco, taken }: State,
+        nets: &Nets,
+        cx: &Cx<Regs>,
+    ) {
+        let drive = match self.pad_gpio[pad] {
+            Some(gpio) if lsco >> gpio & 1 == 0 && taken >> pad & 1 == 0 => {
+                self.drive_of(gpio, setup, nets)
+            }
+            _ => Drive::HighZ,
+        };
+        if let (Drive::Clock(_), Some(gpio)) = (drive, self.pad_gpio[pad])
+            && setup.otyper >> gpio & 1 != 0
+        {
+            cx.fault(OPEN_DRAIN_CLOCK);
+        }
+        let (old_driver, old) = (self.driving[pad], self.driven[pad]);
+        if (driver, drive) != (old_driver, old) {
+            (self.driving[pad], self.driven[pad]) = (driver, drive);
+            hand_over(cx, [old_driver, driver], drive);
+        }
+    }
+
+    /// Drive the input signal of the route at `index` anew, if it has one and
+    /// what its pin reads has changed.
+    fn input_drive(&mut self, index: usize, setup: Setup, nets: &Nets, cx: &Cx<Regs>) {
+        let route = &mut self.routes[index];
+        let Some(driver) = route.input else { return };
+        let drive = match nets.reading(self.on[route.pin].input) {
+            _ if !setup.selects(route) => Drive::HighZ,
+            Level::High => Drive::High,
+            Level::Low => Drive::Low,
+            Level::Floating => Drive::HighZ,
+            Level::Unknown | Level::Conflict => Drive::Unknown,
+        };
+        if drive != route.driven {
+            route.driven = drive;
+            cx.pass_on(driver, drive);
+        }
+    }
+
+    /// The paths through the port as it is set up, with the net each follows:
+    /// the signal of each output route a pin is connected through, and the pin
     /// of each such input route. The signals of the stronger outputs that a pad
-    /// which is not in analog mode can have. With each is whether what it
-    /// carries is followed, as an output's clock is passed on, or its every
-    /// edge.
-    fn followed(&self, setup: Setup) -> impl Iterator<Item = (NetId, bool)> {
+    /// which is not in analog mode can have come first, as they decide which
+    /// driver passes an output on.
+    ///
+    /// These only depend on MODER, on AFRL and AFRH, and on the pin that each
+    /// GPIO is on.
+    fn paths(&self, setup: Setup) -> impl Iterator<Item = (Path, NetId)> {
         let strong = self.strong.iter().filter(move |strong| {
             let pad = strong.pad;
             let used = Setup::field(setup.moder, pad) != ANALOG;
             strong.af.map_or(used, |af| setup.has_function(pad, af))
         });
-        let routes =
-            self.routes.iter().filter(move |route| setup.selects(route)).flat_map(|route| {
-                let pin = route.input.map(|_| (self.on[route.pin].net, false));
-                route.output.map(|signal| (signal, true)).into_iter().chain(pin)
-            });
-        routes.chain(strong.map(|strong| (strong.signal(), false)))
+        let routes = self.routes.iter().enumerate();
+        let routes = routes.filter(move |(_, route)| setup.selects(route));
+        let routes = routes.flat_map(|(index, route)| {
+            // A GPIO without a pin puts its output nowhere.
+            let pad = self.pad_gpio.iter().position(|&gpio| gpio == Some(route.pin));
+            let output = pad.zip(route.output).map(|(pad, signal)| (Path::Output(pad), signal));
+            let input = route.input.map(|_| (Path::Input(index), self.on[route.pin].net));
+            output.into_iter().chain(input)
+        });
+        strong.map(|strong| (Path::Strength, strong.signal())).chain(routes)
     }
 }
 
@@ -1287,6 +1354,38 @@ mod tests {
         assert_eq!(b.sim.nets().level(signal), Level::High);
         b.output(2);
         assert_eq!(b.sim.nets().level(signal), Level::Floating, "output mode: not connected");
+    }
+
+    /// Signals that change before the same poll each reach their own pin or
+    /// input, and again the next time, before and after a write.
+    ///
+    /// RM0490 rev 6 section 8.3.2: each pin has a multiplexer of its own.
+    #[test]
+    fn signals_that_change_together_all_pass_through_the_port() {
+        let mut b = bench('B');
+        let (out, bus) = (b.net("TEST_OUT"), b.net("TEST_BUS"));
+        let nets = [out, bus, b.nets[2]];
+        let drivers = nets.map(|net| b.sim.build(b.bench).driver_add(net, Electrical::PLACEHOLDER));
+        let input = b.net("TEST_IN");
+        for pin in [1, 2, 3] {
+            b.alternate(pin, 5);
+        }
+        for (drive, level) in [
+            (Drive::High, Level::High),
+            (Drive::Low, Level::Low),
+            (Drive::High, Level::High),
+            (Drive::Low, Level::Low),
+        ] {
+            let time = b.clock.time_of_edge(b.cycle);
+            for driver in drivers {
+                b.sim.nets_mut().drive(driver, drive, time);
+            }
+            b.poll();
+            assert_eq!([b.level(1), b.level(3), b.sim.nets().level(input)], [level; 3]);
+            if level == Level::Low {
+                b.write(reg::ODR, Size::Word, 1).unwrap();
+            }
+        }
     }
 
     /// An input signal has the level that the pin's voltage reads as, and one
