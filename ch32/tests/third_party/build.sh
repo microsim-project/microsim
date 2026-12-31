@@ -1,0 +1,42 @@
+#!/bin/sh
+# Rebuild the checked-in programs that others wrote for a CH32V.
+# Needs riscv32-none-elf-gcc and curl, and the network to fetch the sources.
+#
+# They are examples, unchanged, of ch32fun, https://github.com/cnlohr/ch32fun,
+# by CNLohr and others, under the MIT licence in LICENSE-ch32fun.txt. They are
+# built with its options for a CH32V003, and with its libgcc, as that of
+# riscv32-none-elf-gcc is not for RV32E.
+set -eu
+cd "$(dirname "$0")"
+
+HERE=$(pwd)
+COMMIT=cf6a465fa8b0eb3c37e3a329a8041ba57f3ee455
+SOURCE=$(cd ../../.. && pwd)/target/tmp/ch32fun-$COMMIT
+for file in LICENSE ch32fun/ch32fun.c ch32fun/ch32fun.h ch32fun/ch32fun.ld \
+    ch32fun/ch32v003hw.h examples/blink/blink.c misc/libgcc.a; do
+    [ -e "$SOURCE/$file" ] || curl -sSf --create-dirs -o "$SOURCE/$file" \
+        "https://raw.githubusercontent.com/cnlohr/ch32fun/$COMMIT/$file"
+done
+cp "$SOURCE/LICENSE" LICENSE-ch32fun.txt
+
+cd "$SOURCE"
+riscv32-none-elf-gcc -E -P -x c -DTARGET_MCU=CH32V003 -DMCU_PACKAGE=1 -DTARGET_MCU_LD=0 \
+    -DTARGET_MCU_MEMORY_SPLIT=1 ch32fun/ch32fun.ld > ch32v003.ld
+
+# build PROGRAM SOURCE FUNCONF...: a program with its settings of ch32fun.
+build() {
+    program=$1 source=$2
+    shift 2
+    mkdir -p "$program"
+    printf '#define %s\n' "$@" > "$program/funconfig.h"
+    riscv32-none-elf-gcc -march=rv32ec -mabi=ilp32e -DCH32V003 -Os -flto -ffunction-sections \
+        -fdata-sections -fmessage-length=0 -msmall-data-limit=8 \
+        -fno-tree-loop-distribute-patterns -static-libgcc -nostdlib -Wall \
+        -I"$program" -Ich32fun -T ch32v003.ld -Wl,--gc-sections -s \
+        -o "$HERE/$program.elf" ch32fun/ch32fun.c "$source" -Lmisc -lgcc
+}
+# Four pins blinking at 2 Hz, at 48 MHz from the PLL. ch32fun prints through the
+# debug interface, which has no model, unless it is told not to.
+build ch32fun-blink examples/blink/blink.c "FUNCONF_USE_DEBUGPRINTF 0"
+# The same as ch32fun builds it by default.
+build ch32fun-blink-debugprintf examples/blink/blink.c "FUNCONF_USE_DEBUGPRINTF 1"

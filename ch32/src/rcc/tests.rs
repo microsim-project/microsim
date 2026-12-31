@@ -215,7 +215,6 @@ fn what_has_no_model_in_rcc_is_refused_by_name() {
     for (register, value, text) in [
         (CTLR, CTLR_RESET | 1 << 2, "reserved bit in RCC_CTLR"),
         (CTLR, CTLR_RESET | 1 << 18, "HSEBYP"),
-        (CTLR, CTLR_RESET | 1 << 19, "CSSON"),
         (CTLR, CTLR_RESET ^ 1 << 3, "HSITRIM"),
         (CFGR0, 0x20 | 1 << 8, "reserved bit in RCC_CFGR0"),
         (CFGR0, 0x20 | 0b100 << 24, "MCO"),
@@ -239,6 +238,24 @@ fn the_start_up_codes_write_to_intr_is_taken() {
     let mut mcu = chip();
     set(&mut mcu, INTR, 0x009F_0000);
     assert_eq!(read(&mut mcu, INTR), 0);
+}
+
+/// RM section 3.4.7: bit 3 is read-only at 0. ch32fun sets it with the enables
+/// of the ports.
+#[test]
+fn the_clock_of_the_missing_port_b_cannot_be_turned_on() {
+    let mut mcu = chip();
+    set(&mut mcu, RCC_APB2PCENR, 0b11_1101);
+    assert_eq!(read(&mut mcu, RCC_APB2PCENR), 0b11_0101);
+}
+
+/// RM section 3.3.6: the clock security system acts when the HSE fails, which a
+/// crystal of the model does not. ch32fun sets CSSON in all its programs.
+#[test]
+fn the_clock_security_system_can_be_turned_on() {
+    let mut mcu = chip();
+    set(&mut mcu, CTLR, CTLR_RESET | 1 << 19);
+    assert_eq!(read(&mut mcu, CTLR), CTLR_RESET | 1 << 19);
 }
 
 /// RM section 3.4.2: ADCPRE is kept for the ADC.

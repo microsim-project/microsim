@@ -76,6 +76,14 @@ pub const FAMILY: Family = Family {
                 ranges: &[(0x1FFF_F800, 0x1FFF_F83F)],
                 what: "reading or programming the option bytes",
             },
+            // DMDATA0 and DMDATA1 in ch32fun's ch32v003hw.h. No document has
+            // them.
+            // TODO: measure on hardware what they do without a debugger.
+            Unmodelled {
+                name: "debug module",
+                ranges: &[(0xE000_00F4, 0xE000_00FB)],
+                what: "the debug module's data registers, which ch32fun prints through",
+            },
         ],
     },
     temperature_sensor: false,

@@ -14,12 +14,15 @@
 //! No document gives the time the PLL takes to lock. The model has
 //! [`PLL_LOCK`], so that firmware that does not wait for PLLRDY is found out.
 //!
-//! Not modelled, and a fault: the clock output MCO, the HSE's bypass, the clock
-//! security system, trimming the HSI, the interrupts for clocks that are ready,
-//! as the core takes none, stopping the SRAM's clock in Sleep mode, an HCLK
-//! that is not a whole number of hertz, turning off a clock that SYSCLK or the
-//! PLL runs from, switching an oscillator on again before its ready flag drops,
-//! accesses other than words, and reserved bits.
+//! The clock security system, CSSON, watches the HSE and changes nothing here,
+//! as the crystal of the model does not fail.
+//!
+//! Not modelled, and a fault: the clock output MCO, the HSE's bypass, trimming
+//! the HSI, the interrupts for clocks that are ready, as the core takes none,
+//! stopping the SRAM's clock in Sleep mode, an HCLK that is not a whole number
+//! of hertz, turning off a clock that SYSCLK or the PLL runs from, switching an
+//! oscillator on again before its ready flag drops, accesses other than words,
+//! and reserved bits.
 //!
 //! HSICAL differs from chip to chip, and the model reads it as 0.
 
@@ -86,6 +89,12 @@ const FLAGS: u32 = 0b1_1101 | 1 << 7;
 /// CSSC, PLLRDYC, HSERDYC, HSIRDYC and LSIRDYC, and the reserved bit 17, which
 /// WCH's start-up code sets with them.
 const CLEARS: u32 = 0b1_1111 << 16 | 1 << 23;
+
+/// Bit 3 of RCC_APB2PCENR, which other chips have for their port B. Section
+/// 3.4.7 has it reserved and read-only, and ch32fun sets it in all its
+/// programs.
+// TODO: measure on hardware that it reads 0.
+const IOPBEN: u32 = 1 << 3;
 
 /// RCC_AHBPCENR's SRAMEN, section 3.4.6, which acts in Sleep mode only.
 const SRAMEN: u32 = 1 << 2;
@@ -186,7 +195,7 @@ struct Rcc {
     base: u32,
     names: Names,
     hsi: Hsi,
-    /// RCC_CTLR's HSION, HSEON and PLLON.
+    /// RCC_CTLR's HSION, HSEON, CSSON and PLLON.
     ctlr: u32,
     /// RCC_CFGR0's HPRE, ADCPRE and PLLSRC.
     cfgr0: u32,
@@ -322,16 +331,13 @@ impl Rcc {
         if value & !CTLR_BITS != 0 {
             return refused("setting a reserved bit in RCC_CTLR");
         }
-        if value & CSSON != 0 {
-            return refused("the clock security system (RCC_CTLR CSSON)");
-        }
         if value & HSEBYP != 0 {
             return refused("the HSE bypass, a clock on PA1 (RCC_CTLR HSEBYP)");
         }
         if value & HSITRIM != HSITRIM_RESET {
             return refused("trimming the HSI (RCC_CTLR HSITRIM)");
         }
-        let ctlr = value & (HSION | HSEON | PLLON);
+        let ctlr = value & (HSION | HSEON | CSSON | PLLON);
         let (starts, stops) = (ctlr & !self.ctlr, self.ctlr & !ctlr);
         if stops & PLLON != 0 && self.sw == PLL {
             return refused("clearing PLLON while the PLL is SYSCLK");
@@ -383,7 +389,9 @@ impl Rcc {
         }
         let shared = cx.shared::<Shared>();
         // Section 7.3.2.1, PA1PA2_RM: "set to 1 when connected to an external
-        // crystal pin". WCH's start-up code sets it first.
+        // crystal pin". WCH's start-up code sets it before HSEON, but ch32fun's
+        // leaves it clear.
+        // TODO: check on hardware whether the HSE starts without it.
         if shared.inputs[&'A'].reserved[1] != Some(Taken::Hse) {
             return refused("the HSE while PA1 and PA2 are GPIO pins (AFIO_PCFR1 PA1PA2_RM)");
         }
@@ -466,6 +474,7 @@ impl Rcc {
         let Some(enable) = self.enables.iter_mut().find(|enable| enable.offset == offset) else {
             return Err(self.names.no_model(offset));
         };
+        let value = if offset == APB2PCENR { value & !IOPBEN } else { value };
         let fixed = if offset == AHBPCENR { SRAMEN } else { 0 };
         if value & fixed != fixed {
             return refused("stopping the SRAM's clock in Sleep mode (RCC_AHBPCENR SRAMEN)");
