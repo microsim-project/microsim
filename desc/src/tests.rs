@@ -2065,6 +2065,23 @@ fn signal_thresholds_are_of_a_signal_and_checked_as_the_ports_are() {
 }
 
 #[test]
+fn a_register_can_select_other_input_thresholds() {
+    let of = |high: &str| {
+        let given = "[[alternative_thresholds.VSEL]]\nvcc = 1.6\nlow = { of_vcc = 0.3 }\n";
+        format!("{AVR_CHIP}\n{given}high = {{ of_vcc = {high} }}\n")
+    };
+    let load = |chip: &str| load(AVR_FAMILY, &avr_kinds(), chip);
+    let chip = load(&of("0.6")).unwrap();
+    let [given] = &chip.alternative_thresholds["VSEL"][..] else { panic!("one supply") };
+    assert_eq!((given.vcc, given.low.at(2.0), given.high.at(2.0)), (1.6, 0.6, 1.2));
+    assert_eq!(chip.thresholds, avr().thresholds);
+    assert!(chip.unchecked().contains(&"thresholds of VSEL from 1.6 V".to_owned()));
+    let message = load(&of("0.2")).unwrap_err().to_string();
+    let expected = "thresholds of VSEL from 1.6 V do not lie between the rails, low below high";
+    assert!(message.ends_with(expected), "{message}");
+}
+
+#[test]
 fn input_thresholds_come_in_the_order_of_their_supplies_and_lie_between_the_rails() {
     let message = avr_error("vcc = 2.7", "vcc = 1.8");
     assert_eq!(message, "thresholds from 1.8 V are not after the last");

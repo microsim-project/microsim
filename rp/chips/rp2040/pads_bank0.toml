@@ -4,7 +4,7 @@
 # without a reset value.
 
 [register]
-VOLTAGE_SELECT = { offset = 0x00, reset = 0x0000_0000 }
+VOLTAGE_SELECT = { offset = 0x00, reset = 0x0000_0000, checked = true }
 GPIO0 = { offset = 0x04, reset = "0xXXXX_XX56", checked = true }
 GPIO1 = { offset = 0x08, reset = "0xXXXX_XX56", checked = true }
 GPIO2 = { offset = 0x0C, reset = "0xXXXX_XX56", checked = true }

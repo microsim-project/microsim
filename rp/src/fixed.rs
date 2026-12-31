@@ -17,7 +17,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, InputId, Level, NetId};
 use microsim_core::{Finding, PeripheralFault, sim};
 
-use crate::pad::{Characteristics, input_add};
+use crate::pad::{Characteristics, input_add, input_add_switched};
 
 /// A pin that has to stay at the level of its pull.
 #[derive(Clone, Copy)]
@@ -27,6 +27,8 @@ pub(crate) struct Fixed {
     level: Level,
     /// What the other level does, which has no model.
     what: &'static str,
+    /// VOLTAGE_SELECT of PADS_BANK0 selects its thresholds.
+    pub switched: bool,
 }
 
 /// The pins of this kind.
@@ -36,6 +38,7 @@ pub(crate) const FIXED: [Fixed; 3] = [
         pull: Drive::PullDown,
         level: Level::Low,
         what: "the factory test mode, which a high level enables",
+        switched: false,
     },
     debug("SWCLK"),
     debug("SWD"),
@@ -48,24 +51,29 @@ const fn debug(name: &'static str) -> Fixed {
         pull: Drive::PullUp,
         level: Level::High,
         what: "the debug port, which a low level reaches",
+        switched: true,
     }
 }
 
 /// Add the pin `fixed` to the chip being built, on `net`, which it reads
 /// and pulls by the pins' `characteristics` from the moment the chip is
-/// built.
+/// built. Returns what it reads the net as.
 pub(crate) fn add(
     sim: &mut sim::Builder,
     builder: &mut Layout,
     fixed: Fixed,
     net: NetId,
     characteristics: &Characteristics,
-) {
+) -> InputId {
     let driver = sim.driver_add(net, characteristics.pad_drivers.of(fixed.name));
     let now = sim.now();
     sim.nets_mut().drive(driver, fixed.pull, now);
-    let reads = input_add(sim, net, &characteristics.thresholds);
+    let reads = match fixed.switched {
+        true => input_add_switched(sim, net, characteristics),
+        false => input_add(sim, net, &characteristics.thresholds),
+    };
     builder.unmapped(fixed.name, Async::new(Pin { fixed, net, reads }, watch));
+    reads
 }
 
 /// A pin of this kind, on its net, and what it reads the net as.

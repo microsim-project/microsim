@@ -6,7 +6,7 @@
 //! An `async` function, [`follow`], has the pins follow the outputs of the
 //! SSI.
 //!
-//! VOLTAGE_SELECT has no model.
+//! VOLTAGE_SELECT is in [`crate::voltage_select`].
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
@@ -16,6 +16,7 @@ use microsim_core::sim::net::NetId;
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::pad::{Pad, QSPI_RESET};
+use crate::voltage_select::{self, Bank, VOLTAGE_SELECT};
 
 /// The first pad's register. The others follow, four bytes apart (table
 /// 349).
@@ -34,12 +35,14 @@ const PADS: [(&str, usize); 6] = [
 
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &{
-    let mut registers = [Modelled { name: "", offset: 0, reset: None }; PADS.len()];
+    let mut registers =
+        [Modelled { name: "VOLTAGE_SELECT", offset: VOLTAGE_SELECT, reset: Some(0) };
+            1 + PADS.len()];
     let mut register = 0;
     while register < PADS.len() {
         let (name, pad) = PADS[register];
         let offset = FIRST + 4 * register as u32;
-        registers[register] = Modelled { name, offset, reset: Some(QSPI_RESET[pad] as u32) };
+        registers[1 + register] = Modelled { name, offset, reset: Some(QSPI_RESET[pad] as u32) };
         register += 1;
     }
     registers
@@ -79,10 +82,17 @@ fn pad(offset: u32) -> Result<usize, Refused> {
 
 impl Block for PadsQspi {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
+        if offset == VOLTAGE_SELECT {
+            return Ok(voltage_select::read(Bank::Qspi, cx));
+        }
         Ok(u32::from(cx.shared::<Shared>().qspi[pad(offset)?].control))
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        if offset == VOLTAGE_SELECT {
+            voltage_select::write(Bank::Qspi, value, cx);
+            return Ok(());
+        }
         let pad = pad(offset)?;
         let control = value as u8;
         Pad::check(control)?;
@@ -214,22 +224,15 @@ mod tests {
         assert_eq!(levels(&chip), AFTER_RESET);
     }
 
-    /// VOLTAGE_SELECT and the offsets past the last pad fault.
+    /// The offsets past the last pad fault.
     ///
-    /// Table 349: VOLTAGE_SELECT is at offset 0, and the last register,
-    /// GPIO_QSPI_SS, at 0x18.
+    /// Table 349: the last register, GPIO_QSPI_SS, is at 0x18.
     #[test]
-    fn the_registers_around_the_pads_have_no_model() {
+    fn the_offsets_past_the_pads_have_no_model() {
         let mut chip = crate::tests::chip();
         release(&mut chip, "PADS_QSPI");
-        let no_model = |register: Option<&str>, offset| {
-            let register = register.map(String::from);
-            Err(in_u1(ComponentFault::Peripheral {
-                peripheral: "PADS_QSPI".into(),
-                fault: PeripheralFault::NoModel { register, offset },
-            }))
-        };
-        assert_eq!(chip.read(PADS_QSPI, Size::Word), no_model(Some("VOLTAGE_SELECT"), 0));
-        assert_eq!(chip.read(PADS_QSPI + 0x1C, Size::Word), no_model(None, 0x1C));
+        let fault = PeripheralFault::NoModel { register: None, offset: 0x1C };
+        let fault = ComponentFault::Peripheral { peripheral: "PADS_QSPI".into(), fault };
+        assert_eq!(chip.read(PADS_QSPI + 0x1C, Size::Word), Err(in_u1(fault)));
     }
 }

@@ -104,6 +104,9 @@ enum Compare {
     Thresholds { rails: Rails, thresholds: Vec<(f64, Thresholds)> },
     /// The same, for an input that its one owner disables and enables.
     Gated { rails: Rails, thresholds: Vec<(f64, Thresholds)>, enabled: bool },
+    /// The same, for an input that its one owner switches between several
+    /// sets of thresholds, of which `position` applies.
+    Switched { rails: Rails, sets: Vec<Vec<(f64, Thresholds)>>, position: usize },
     /// A voltage above another net: see [`Nets::crossing`].
     Crossing { against: NetId, volts: f64 },
     /// As a crossing, against a voltage that its one owner moves.
@@ -250,6 +253,55 @@ impl Nets {
         !matches!(self.inputs[input.0 as usize].compare, Compare::Gated { enabled: false, .. })
     }
 
+    /// Register an input as [`Nets::input_add`] does, with several sets of
+    /// thresholds that [`Nets::input_switch`] switches between, as a register
+    /// of a chip does that adjusts its pads to its supply. It is a new one each
+    /// time, as switching one must not switch another's.
+    ///
+    /// It has the first of `sets` at first.
+    ///
+    /// # Panics
+    ///
+    /// If there are no `sets`.
+    pub fn input_add_switched(
+        &mut self,
+        net: NetId,
+        rails: Rails,
+        sets: Vec<Vec<(f64, Thresholds)>>,
+        time: Time,
+    ) -> InputId {
+        assert!(!sets.is_empty(), "an input needs a set of thresholds");
+        self.register(net, Compare::Switched { rails, sets, position: 0 }, time)
+    }
+
+    /// Have `input`, which [`Nets::input_add_switched`] registered, read by the
+    /// set of thresholds at `position` of its sets from `time` on. If that
+    /// changes its reading, it counts as a change of its net.
+    ///
+    /// # Panics
+    ///
+    /// If the input has no set at `position`, or was not registered so.
+    pub fn input_switch(&mut self, input: InputId, position: usize, time: Time) {
+        self.advance(time);
+        let Compare::Switched { sets, position: before, .. } =
+            &mut self.inputs[input.0 as usize].compare
+        else {
+            panic!("only an input that was registered as switched can be switched");
+        };
+        assert!(position < sets.len(), "the input has no set of thresholds at {position}");
+        *before = position;
+        self.reread_these(&[input.0 as usize], time);
+    }
+
+    /// Which of its sets of thresholds `input` reads by: 0 for one that has
+    /// only one.
+    pub fn input_position(&self, input: InputId) -> usize {
+        match self.inputs[input.0 as usize].compare {
+            Compare::Switched { position, .. } => position,
+            _ => 0,
+        }
+    }
+
     /// What a comparator reads `net` as against `volts` above `against`.
     ///
     /// At or above `volts` it is [`Level::High`], and below it
@@ -365,11 +417,14 @@ impl Nets {
     }
 
     /// Register an input on `net` that reads as `compare` says, or find the
-    /// one that does already unless it is movable or gated. It reads again when
-    /// `net` changes, and so does a comparator when the net it compares against
-    /// does.
+    /// one that does already unless it is movable, gated or switched. It reads
+    /// again when `net` changes, and so does a comparator when the net it
+    /// compares against does.
     fn register(&mut self, net: NetId, compare: Compare, time: Time) -> InputId {
-        let owned = matches!(compare, Compare::Movable { .. } | Compare::Gated { .. });
+        let owned = matches!(
+            compare,
+            Compare::Movable { .. } | Compare::Gated { .. } | Compare::Switched { .. }
+        );
         let others = if owned { &[][..] } else { &self.nets[net.0 as usize].inputs };
         let same = others.iter().find(|&&index| {
             let input = &self.inputs[index as usize];
@@ -413,9 +468,9 @@ impl Nets {
         let clock_of = |net: NetId| self.nets[net.index()].clock();
         let clocks = match *compare {
             Compare::Gated { enabled: false, .. } => return Wave::Steady(Level::Low),
-            Compare::Thresholds { rails, .. } | Compare::Gated { rails, .. } => {
-                [net, rails.vcc, rails.gnd].map(clock_of)
-            }
+            Compare::Thresholds { rails, .. }
+            | Compare::Gated { rails, .. }
+            | Compare::Switched { rails, .. } => [net, rails.vcc, rails.gnd].map(clock_of),
             Compare::Crossing { against, .. } | Compare::Movable { against, .. } => {
                 [clock_of(net), clock_of(against), None]
             }
@@ -434,6 +489,9 @@ impl Nets {
             Compare::Thresholds { rails, ref thresholds }
             | Compare::Gated { rails, ref thresholds, .. } => {
                 self.read_when(net, rails, thresholds, When::In(half))
+            }
+            Compare::Switched { rails, ref sets, position } => {
+                self.read_when(net, rails, &sets[position], When::In(half))
             }
             Compare::Crossing { against, volts } | Compare::Movable { against, volts } => {
                 self.crossing_when(net, against, volts, When::In(half))
@@ -2295,6 +2353,39 @@ mod tests {
         assert_eq!(nets.reading_wave(input), Wave::Steady(Level::Low));
         nets.input_enable(input, true, Time::from_us(20));
         assert!(nets.reading_wave(input).clock().is_some());
+    }
+
+    /// A switched input reads by the set of thresholds it is switched to, from
+    /// then on, and leaves another like it on the net as it was.
+    #[test]
+    fn a_switched_input_reads_by_the_thresholds_it_is_switched_to() {
+        let mut nets = Nets::new();
+        let (board, net) = half_way(&mut nets);
+        let above = |of_supply| Threshold { of_supply, volts: 0.0 };
+        let set = |low, high| Thresholds { low: above(low), high: above(high) }.always().to_vec();
+        // The net is at half the supply.
+        let sets = vec![set(0.6, 0.7), set(0.3, 0.4), set(0.4, 0.6)];
+        let [one, other] =
+            std::array::from_fn(|_| nets.input_add_switched(net, board, sets.clone(), Time::ZERO));
+        assert_ne!(one, other);
+        let ns = Time::from_ns;
+        let changes = nets.changes(net);
+        nets.input_switch(one, 1, ns(10));
+        nets.input_switch(one, 2, ns(20));
+        assert_eq!(nets.changes(net), changes + 2);
+        assert_eq!([one, other].map(|input| nets.input_position(input)), [2, 0]);
+        let expected = [(ns(0), Level::Low), (ns(10), Level::High), (ns(20), Level::Unknown)];
+        assert_eq!(nets.readings(one), expected);
+        assert_eq!(nets.readings(other), [(ns(0), Level::Low)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "only an input that was registered as switched")]
+    fn an_input_that_others_may_share_cannot_be_switched() {
+        let mut nets = Nets::new();
+        let (board, net) = half_way(&mut nets);
+        let input = nets.input_add(net, board, CMOS.to_vec(), Time::ZERO);
+        nets.input_switch(input, 0, Time::ZERO);
     }
 
     #[test]

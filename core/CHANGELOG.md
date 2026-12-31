@@ -29,6 +29,9 @@ What changes for users of `microsim-core`.
 - `Nets::change_take` returns a net that changed several times only once.
 - `FindingKind` has the new variant `IllegalInstruction`, for a CPU that runs an
   illegal instruction and takes the exception for it.
+- `Nets::input_add_switched` registers an input with several sets of thresholds,
+  which `Nets::input_switch` and `BusCx::input_switch` switch between. Breaking:
+  `Effect` has the new variant `SwitchInput` for it.
 
 ## 0.2.0
 

@@ -32,6 +32,8 @@ What changes for users of `microsim-desc`.
 - `Core::checked` says whether a core's description is checked.
 - Breaking: `Core` has a new variant, `QingkeV2a`, for WCH's RISC-V core, and a
   chip file a table `[core.qingkev2a]`.
+- Breaking: `Chip` has a new field, `alternative_thresholds`, and a chip file a
+  table of the same name: input thresholds that a register selects.
 
 ## 0.2.0
 

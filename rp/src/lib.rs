@@ -43,6 +43,7 @@ mod tbman;
 mod timer;
 mod uart;
 mod usb;
+mod voltage_select;
 mod watchdog;
 mod xip;
 mod xip_ctrl;
@@ -77,6 +78,8 @@ struct Shared {
     qspi: [pad::Pad; 6],
     /// The pads of the user bank, GPIO0 to GPIO29.
     bank0: [pad::Pad; 30],
+    /// The VOLTAGE_SELECT of each bank.
+    voltage_select: voltage_select::Settings,
     /// The oscillators and the clock generators.
     clocks: clocks::Tree,
     /// The nets of XIN and XOUT.
@@ -150,16 +153,16 @@ impl Shared {
     /// The state after reset, with the QSPI bank's pads on `nets` and the
     /// user bank's on `gpios`, pulling as after reset, with the pins'
     /// `characteristics` and following `outputs`. The ring oscillator runs at
-    /// `rosc_hz` after reset, and XIN and XOUT are on `crystal`. The clock
-    /// domains are for the chip to add.
+    /// `rosc_hz` after reset, and XIN and XOUT are on `crystal`. SWCLK and SWD
+    /// read their pins as `debug`. The clock domains are for the chip to add.
     fn new(
         sim: &mut sim::Builder,
-        nets: [NetId; 6],
-        gpios: [NetId; 30],
+        (nets, gpios): ([NetId; 6], [NetId; 30]),
         characteristics: &pad::Characteristics,
         outputs: Outputs,
         rosc_hz: u64,
         crystal: oscillator::Pins,
+        debug: [InputId; 2],
     ) -> Shared {
         let Outputs { xip, uart, pio, pwm, spi, i2c, clocks } = outputs;
         let qspi = std::array::from_fn(|pin| {
@@ -186,6 +189,7 @@ impl Shared {
             held: resets::ALL,
             qspi,
             bank0,
+            voltage_select: voltage_select::Settings::new(sim, debug),
             clocks: clocks::Tree::new(rosc_hz),
             crystal,
             xin,
@@ -210,11 +214,14 @@ impl Shared {
     }
 
     /// Have RESETS hold the peripherals `held` in reset, and no others.
-    /// Pads have their control registers and their registers in IO_BANK0
-    /// and IO_QSPI as after reset while those are held in reset.
+    /// Pads have their control registers, their bank's VOLTAGE_SELECT and their
+    /// registers in IO_BANK0 and IO_QSPI as after reset while those are held in
+    /// reset.
     fn hold(&mut self, held: u32) {
         let holds = |name| held & resets::bit(name).expect("RESETS has the pads") != 0;
         self.held = held;
+        self.voltage_select.bank0 &= !holds("PADS_BANK0");
+        self.voltage_select.qspi &= !holds("PADS_QSPI");
         for (pad, control) in self.qspi.iter_mut().zip(pad::QSPI_RESET) {
             if holds("PADS_QSPI") {
                 pad.control = control;

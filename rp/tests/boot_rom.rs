@@ -68,6 +68,22 @@ const DRIVES_SD3_LOW: [u8; 16] = [
     0x01, 0x48, 0x02, 0x49, 0x01, 0x60, 0xFE, 0xE7, 0x2C, 0x80, 0x01, 0x40, 0x00, 0x32, 0x00, 0x00,
 ];
 
+/// A second stage that selects the input thresholds for 1.8 V in both banks,
+/// and then does nothing more:
+///
+/// ```text
+///     ldr r0, =0x4001c000     @ VOLTAGE_SELECT of PADS_BANK0
+///     movs r1, #1
+///     str r1, [r0]
+///     ldr r0, =0x40020000     @ and of PADS_QSPI
+///     str r1, [r0]
+///     b .
+/// ```
+const SELECTS_1V8: [u8; 20] = [
+    0x02, 0x48, 0x01, 0x21, 0x01, 0x60, 0x02, 0x48, 0x01, 0x60, 0xFE, 0xE7, 0x00, 0xC0, 0x01, 0x40,
+    0x00, 0x00, 0x02, 0x40,
+];
+
 /// The code of a program from `thumb_asm!`, which must not depend on
 /// where it is.
 fn code(elf: &[u8]) -> Vec<u8> {
@@ -94,15 +110,17 @@ fn pico(image: &[u8]) -> Standalone {
 /// A Pico as [`pico`] makes it, in `sim`, with the nets of `sim` that `wired`
 /// names on its pins.
 fn pico_with(sim: Sim, image: &[u8], wired: &[(&str, NetId)], rails: Rails) -> Standalone {
-    pico_of(Config::new(device(), &boot_rom()), sim, image, wired, rails)
+    pico_of(Config::new(device(), &boot_rom()), sim, image, wired, None, rails)
 }
 
-/// A Pico as [`pico_with`] makes it, with its chip as `config` has it.
+/// A Pico as [`pico_with`] makes it, with its chip as `config` has it and
+/// USB_VDD on the net `usb_vdd`, or else on the supply of the others.
 fn pico_of(
     config: Config,
     mut sim: Sim,
     image: &[u8],
     wired: &[(&str, NetId)],
+    usb_vdd: Option<NetId>,
     rails: Rails,
 ) -> Standalone {
     let nets = rp2040::PINS.map(|name| sim.net_add(name));
@@ -130,6 +148,9 @@ fn pico_of(
     }
     for &(name, net) in wired {
         chip = chip.pad(name, net);
+    }
+    if let Some(net) = usb_vdd {
+        chip = chip.supply("48", net);
     }
     let id = chip.rails(rails).build(&mut sim).unwrap();
     Standalone { sim, id, rails }
@@ -175,6 +196,33 @@ fn the_boot_rom_loads_the_second_stage_from_the_flash_and_runs_it() {
     // The ROM had pulled the pin up, for a flash that has /HOLD there.
     let levels: Vec<Level> = chip.nets().history(sd3).iter().map(|&(_, level)| level).collect();
     assert_eq!(levels[levels.len() - 2..], [Level::High, Level::Low]);
+}
+
+/// A board with IOVDD at 1.8 V boots from its flash, and its firmware can
+/// select the input thresholds for that voltage. Every level on the board is at
+/// a rail, so the default ones read them until then.
+///
+/// Section 2.19.4: "Using a voltage of 1.8 V with the default input thresholds
+/// is a safe operating mode". USB_VDD is on 3.3 V of its own, as in section
+/// 2.9.7.3. The W25Q16JV stands in for a flash that is made for 1.8 V, which it
+/// is not, so the board allows its supply.
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn a_board_at_1v8_boots_and_selects_its_thresholds() {
+    let image = second_stage(&SELECTS_1V8);
+    let mut sim = Sim::new();
+    let rails = sim.supply_add("VCC", "GND", 1.8);
+    let usb = sim.net_add("USB_VDD");
+    sim.source_add(usb, rails.gnd, 3.3);
+    sim.allow(FindingKind::SupplyRange);
+    let mut chip = pico_of(Config::new(device(), &boot_rom()), sim, &image, &[], Some(usb), rails);
+    assert_eq!(chip.run(200_000), Ok(Stop::Halted));
+    for select in [0x4001_C000, 0x4002_0000] {
+        assert_eq!(chip.read(select, Size::Word), Ok(1));
+    }
+    // The allowance is not for the RP2040, whose setting is right.
+    let findings = chip.sim.findings();
+    assert!(findings.iter().all(|finding| !finding.by.contains("VOLTAGE_SELECT")));
 }
 
 /// The boot ROM skips the flash while the chip select is held low.
@@ -593,7 +641,7 @@ fn firmware_written_with_the_pico_sdk_measures_voltages_and_the_temperature() {
     sim.source_add(a1, rails.gnd, 2.5);
     let config = Config::new(device(), &boot_rom()).temperature(20.1);
     let image = flash_image(include_bytes!("firmware/measure.elf"));
-    let mut chip = pico_of(config, sim, &image, &[("GPIO26", a0), ("GPIO27", a1)], rails);
+    let mut chip = pico_of(config, sim, &image, &[("GPIO26", a0), ("GPIO27", a1)], None, rails);
     let expected = "1241\r\n3103\r\n891\r\n".to_string() + &"77\r\n193\r\n".repeat(4);
     let (tx, rx) = (chip.pad("GPIO0").unwrap(), chip.pad("GPIO1").unwrap());
     let adapter = chip.sim.component_add("adapter", None);

@@ -446,6 +446,15 @@ low = { of_vcc = 0.1 }
 high = { of_vcc = 0.9 }
 checked = true
 
+# The input thresholds that firmware can select in place of the ports', by the
+# register that selects them, given as the ports' are. Only the RP2040's model
+# takes them, for its VOLTAGE_SELECT.
+[[alternative_thresholds.VOLTAGE_SELECT]]
+vcc = 1.62
+low = { of_vcc = 0.35 }
+high = { of_vcc = 0.65 }
+checked = true
+
 # The input thresholds of one pad, given as the others' are, where they differ
 # from those. Only the STM32's models take them.
 [[pad.PA2.thresholds]]

@@ -17,8 +17,8 @@
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
 
-use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
+use crate::{Shared, voltage_select};
 
 const RESET: u32 = 0x000;
 const WDSEL: u32 = 0x004;
@@ -146,6 +146,7 @@ impl Block for Resets {
                 }
                 // Pads that are now in reset act as after reset.
                 Shared::settle(cx);
+                voltage_select::settle(cx);
                 Ok(())
             }
             WDSEL => {

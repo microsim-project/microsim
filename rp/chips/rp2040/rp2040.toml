@@ -403,10 +403,15 @@ checked = true
 # 1.7 V, and 0.8 V and 2 V. Between the two they are taken to lie on the line
 # through both. The pins are sure to read low up to VIL and high from VIH.
 #
-# There are none below 2.5 V. "By default the pad input thresholds are valid
-# for an IOVDD voltage between 2.5 V and 3.3 V", and those that table 646 gives
-# at 1.8 V need a 1 in the VOLTAGE_SELECT registers (section 2.19.4), which
-# have no model.
+# "By default the pad input thresholds are valid for an IOVDD voltage between
+# 2.5 V and 3.3 V" (section 2.19.4). Below that, down to the minimum of table
+# 655, the datasheet gives none, so that only a level at a rail is sure.
+[[thresholds]]
+vcc = 1.62
+low = { volts = 0.0 }
+high = { of_vcc = 1.0 }
+checked = true
+
 [[thresholds]]
 vcc = 2.5
 low = { of_vcc = 0.125, volts = 0.3875 }
@@ -417,6 +422,14 @@ checked = true
 vcc = 3.3
 low = { volts = 0.8 }
 high = { volts = 2.0 }
+checked = true
+
+# Table 646 at an IOVDD of 1.8 V, which needs a 1 in VOLTAGE_SELECT of the pads'
+# bank (section 2.19.4). From the minimum of table 655.
+[[alternative_thresholds.VOLTAGE_SELECT]]
+vcc = 1.62
+low = { of_vcc = 0.35 }
+high = { of_vcc = 0.65 }
 checked = true
 
 # Table 646: VOL and VOH of the digital pins, each "2, 4, 8 or 12 mA depending on

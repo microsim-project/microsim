@@ -60,6 +60,10 @@ pub struct Chip {
     /// supply: of the chip's, such as `"RESET"`, and of its peripherals', such
     /// as `"CPU.XTAL1"`.
     pub signal_thresholds: BTreeMap<String, Vec<Thresholds>>,
+    /// The input thresholds that firmware can select in place of
+    /// [`Chip::thresholds`], by the register that selects them, such as
+    /// `"VOLTAGE_SELECT"`, and supply.
+    pub alternative_thresholds: BTreeMap<String, Vec<Thresholds>>,
     /// What the pads drive through.
     pub outputs: Outputs,
     /// The parameters of its datasheet, in the order of their symbols.
@@ -1057,6 +1061,11 @@ impl Chip {
                 unchecked.push(format!("thresholds of {signal} from {} V", thresholds.vcc));
             }
         }
+        for (register, thresholds) in &self.alternative_thresholds {
+            for thresholds in thresholds.iter().filter(|thresholds| !thresholds.checked) {
+                unchecked.push(format!("thresholds of {register} from {} V", thresholds.vcc));
+            }
+        }
         for (kind, output) in &self.outputs.kinds {
             if !output.checked {
                 unchecked.push(format!("output {kind}"));
@@ -1643,6 +1652,11 @@ impl Loader<'_> {
             let given = thresholds(&format!("thresholds of {signal}"), given)?;
             signal_thresholds.insert(signal.clone(), given);
         }
+        let mut alternative_thresholds = BTreeMap::new();
+        for (register, given) in &chip.alternative_thresholds {
+            let given = thresholds(&format!("thresholds of {register}"), given)?;
+            alternative_thresholds.insert(register.clone(), given);
+        }
         let thresholds = thresholds("thresholds", &chip.thresholds)?;
         let outputs = output::outputs(chip)?;
         let parameters = parameters(&chip.parameter, &outputs)?;
@@ -1663,6 +1677,7 @@ impl Loader<'_> {
             locks,
             thresholds,
             signal_thresholds,
+            alternative_thresholds,
             outputs,
             parameters,
         };

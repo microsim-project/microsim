@@ -1120,8 +1120,9 @@ mod tests {
                 Effect::Finding(finding) => panic!("the port reported {finding:?}"),
                 Effect::MoveCrossing { .. }
                 | Effect::AimCrossing { .. }
-                | Effect::EnableInput { .. } => {
-                    unreachable!("a port has no comparator and no gated input")
+                | Effect::EnableInput { .. }
+                | Effect::SwitchInput { .. } => {
+                    unreachable!("a port has no comparator and no gated or switched input")
                 }
             });
             let drives: Vec<_> = drives.collect();

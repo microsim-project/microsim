@@ -112,6 +112,8 @@ pub struct Chip {
     #[serde(default)]
     pub signal_thresholds: BTreeMap<String, Vec<Thresholds>>,
     #[serde(default)]
+    pub alternative_thresholds: BTreeMap<String, Vec<Thresholds>>,
+    #[serde(default)]
     pub output: BTreeMap<String, Output>,
     #[serde(default)]
     pub parameter: BTreeMap<String, Parameter>,

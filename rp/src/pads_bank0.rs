@@ -4,25 +4,28 @@
 //! The registers are those of the pads the peripherals share, see
 //! [`crate::pad`]. A write changes what the pin is driven to at once.
 //!
-//! VOLTAGE_SELECT and the pads of the debug port, SWCLK and SWD, have no
-//! model.
+//! VOLTAGE_SELECT is in [`crate::voltage_select`]. The pads of the debug port,
+//! SWCLK and SWD, have no model.
 
 use microsim_core::peripheral::{BusCx, Reset};
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::pad::{GPIO_RESET, GPIOS, Pad};
+use crate::voltage_select::{self, Bank, VOLTAGE_SELECT};
 
 /// GPIO0's register. The others follow, four bytes apart (table 344).
 const GPIO0: u32 = 0x004;
 
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &{
-    let mut registers = [Modelled { name: "", offset: 0, reset: None }; GPIOS.len()];
+    let mut registers =
+        [Modelled { name: "VOLTAGE_SELECT", offset: VOLTAGE_SELECT, reset: Some(0) };
+            1 + GPIOS.len()];
     let mut pad = 0;
     while pad < GPIOS.len() {
         let offset = GPIO0 + 4 * pad as u32;
-        registers[pad] = Modelled { name: GPIOS[pad], offset, reset: Some(GPIO_RESET as u32) };
+        registers[1 + pad] = Modelled { name: GPIOS[pad], offset, reset: Some(GPIO_RESET as u32) };
         pad += 1;
     }
     registers
@@ -39,10 +42,17 @@ fn pad(offset: u32) -> Result<usize, Refused> {
 
 impl Block for PadsBank0 {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
+        if offset == VOLTAGE_SELECT {
+            return Ok(voltage_select::read(Bank::Bank0, cx));
+        }
         Ok(u32::from(cx.shared::<Shared>().bank0[pad(offset)?].control))
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        if offset == VOLTAGE_SELECT {
+            voltage_select::write(Bank::Bank0, value, cx);
+            return Ok(());
+        }
         let pad = pad(offset)?;
         let control = value as u8;
         Pad::check(control)?;
@@ -174,14 +184,13 @@ mod tests {
         assert_eq!(chip.read(GPIO26, Size::Word), Ok(0x56));
     }
 
-    /// VOLTAGE_SELECT and the pads of SWCLK and SWD fault, naming the register.
+    /// The pads of SWCLK and SWD fault, naming the register.
     ///
-    /// Table 344 has VOLTAGE_SELECT before the pads, at 0x000, and SWCLK and
-    /// SWD after them, at 0x07c and 0x080.
+    /// Table 344 has them after the other pads, at 0x07c and 0x080.
     #[test]
-    fn the_registers_around_the_pads_have_no_model() {
+    fn the_pads_of_the_debug_port_have_no_model() {
         let mut chip = chip();
-        for (offset, name) in [(0x00, "VOLTAGE_SELECT"), (0x7C, "SWCLK"), (0x80, "SWD")] {
+        for (offset, name) in [(0x7C, "SWCLK"), (0x80, "SWD")] {
             assert_eq!(
                 chip.read(PADS_BANK0 + offset, Size::Word),
                 Err(in_u1(ComponentFault::Peripheral {

@@ -68,6 +68,8 @@ use crate::spi;
 pub(crate) struct Characteristics {
     /// The input thresholds, each at a voltage of IOVDD.
     pub thresholds: Vec<(f64, Thresholds)>,
+    /// Those that VOLTAGE_SELECT selects for 1.8 V.
+    pub low_thresholds: Vec<(f64, Thresholds)>,
     /// Those of XIN for a clock that is driven into it, table 649.
     pub xin_thresholds: Vec<(f64, Thresholds)>,
     /// What each pin pulls through.
@@ -227,6 +229,21 @@ pub(crate) fn input_add(
     sim.nets_mut().input_add(net, rails, thresholds.to_vec(), now)
 }
 
+/// Add the input of a digital pin as [`input_add`] does, for a pin whose
+/// bank's VOLTAGE_SELECT switches it to other thresholds: see
+/// [`crate::voltage_select`].
+pub(crate) fn input_add_switched(
+    sim: &mut sim::Builder,
+    net: NetId,
+    characteristics: &Characteristics,
+) -> InputId {
+    let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
+    let now = sim.now();
+    let Characteristics { thresholds, low_thresholds, .. } = characteristics;
+    let sets = vec![thresholds.clone(), low_thresholds.clone()];
+    sim.nets_mut().input_add_switched(net, rails, sets, now)
+}
+
 /// A pad, with the net of its pin.
 #[derive(Clone, Copy)]
 pub(crate) struct Pad {
@@ -274,7 +291,7 @@ impl Pad {
     ) -> Pad {
         let drivers = STRENGTHS
             .map(|kind| sim.driver_add(net, characteristics.pad_drivers.of_kind(name, kind)));
-        let reads = input_add(sim, net, &characteristics.thresholds);
+        let reads = input_add_switched(sim, net, characteristics);
         let (out, oe, pio, pwm, spi, i2c) = (false, false, None, None, None, None);
         let io = IO_RESET;
         let pad = Pad {
@@ -574,7 +591,7 @@ impl Pad {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use microsim_arm::mcu::{Mcu, Standalone};
     use microsim_core::peripheral::Size;
     use microsim_core::sim::Sim;
@@ -597,7 +614,7 @@ mod tests {
     /// source that holds `pin` at `volts` above GND. No driver but the chip's
     /// own is on the pin. USB_VDD, pin 48, is on 3.3 V of its own, as it needs
     /// 3.135 V (table 655).
-    fn held(supply: f64, pin: &str, volts: f64) -> (Standalone, SourceId) {
+    pub(crate) fn held(supply: f64, pin: &str, volts: f64) -> (Standalone, SourceId) {
         let mut sim = Sim::new();
         let rails = sim.supply_add("VCC", "GND", supply);
         let net = sim.net_add("HELD");
@@ -616,7 +633,8 @@ mod tests {
     }
 
     /// Assert that `result` is the finding of an unknown level on the held pin.
-    fn assert_unknown<T>(result: Result<T, Fault>, what: &str) {
+    #[track_caller]
+    pub(crate) fn assert_unknown<T>(result: Result<T, Fault>, what: &str) {
         let Err(Fault::Component { fault: ComponentFault::Finding { kind, net, .. }, .. }) = result
         else {
             panic!("no finding: {what}")
@@ -654,16 +672,30 @@ mod tests {
         assert_unknown(chip.read(GPIO_IN, Size::Word), "1.8 of 3.3");
     }
 
-    /// A chip on less than 2.5 V has no thresholds that the datasheet warrants,
-    /// so it stops at its RUN pin, although the pin is at IOVDD.
+    /// With the default thresholds, a chip on less than 2.5 V reads only a pin
+    /// at a rail. Its RUN is at one, so the chip runs.
     ///
     /// Section 2.19.4: "By default the pad input thresholds are valid for an
-    /// IOVDD voltage between 2.5 V and 3.3 V". VOLTAGE_SELECT, which adjusts
-    /// them for 1.8 V, has no model.
+    /// IOVDD voltage between 2.5 V and 3.3 V. Using a voltage of 1.8 V with the
+    /// default input thresholds is a safe operating mode, though it will result
+    /// in input thresholds that don't meet specification."
     #[test]
-    fn below_2v5_the_default_thresholds_are_not_valid() {
-        let (mut chip, _) = held(1.8, RUN, 1.8);
-        assert_unknown(chip.advance_to(Time::from_us(10)), "RUN at 1.8 V");
+    fn below_2v5_the_default_thresholds_are_sure_only_at_the_rails() {
+        for supply in [1.62, 1.8, 2.49] {
+            for (volts, level) in [(0.0, 0), (supply, 1)] {
+                let (mut chip, _) = held(supply, "GPIO0", volts);
+                assert_eq!(chip.read(GPIO_IN, Size::Word), Ok(level), "{volts} of {supply}");
+            }
+            for volts in [0.01, supply - 0.01] {
+                let (mut chip, _) = held(supply, "GPIO0", volts);
+                assert_unknown(chip.read(GPIO_IN, Size::Word), &format!("{volts} of {supply}"));
+            }
+            let (mut chip, _) = held(supply, RUN, supply);
+            chip.advance_to(Time::from_us(10)).unwrap();
+            assert!(!chip.chip.held_in_reset());
+            let (mut chip, _) = held(supply, RUN, supply - 0.01);
+            assert_unknown(chip.advance_to(Time::from_us(10)), "RUN");
+        }
     }
 
     /// A pin without a pull that only another supply holds has that supply's

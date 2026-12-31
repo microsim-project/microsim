@@ -72,8 +72,9 @@ impl Bench {
                 Effect::Finding(finding) => self.findings.push(finding),
                 Effect::MoveCrossing { .. }
                 | Effect::AimCrossing { .. }
-                | Effect::EnableInput { .. } => {
-                    unreachable!("a timer has no comparator and no gated input")
+                | Effect::EnableInput { .. }
+                | Effect::SwitchInput { .. } => {
+                    unreachable!("a timer has no comparator and no gated or switched input")
                 }
             }
         }

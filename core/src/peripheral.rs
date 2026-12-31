@@ -1056,6 +1056,16 @@ impl<'a> BusCx<'a> {
         self.effects.push(Effect::EnableInput { input, enabled, time });
     }
 
+    /// Have an input that [`Nets::input_add_switched`] registered read by the
+    /// set of thresholds at `position` of its sets from the time being
+    /// processed on, as a peripheral does whose register adjusts pads to their
+    /// supply. It reads so once the poll or the access is over. If that changes
+    /// its reading, it counts as a change of its net.
+    pub fn input_switch(&mut self, input: InputId, position: usize) {
+        let time = self.moment();
+        self.effects.push(Effect::SwitchInput { input, position, time });
+    }
+
     /// Whether the peripheral being polled is polled because its waker was
     /// woken. `None` when no chip polls it: a peripheral polled by hand,
     /// as in a test of it alone.
@@ -1958,5 +1968,16 @@ mod tests {
         BusCx::new(5, &nets, &clock, &mut effects).input_enable(input, false);
         let time = Time::from_us(5);
         assert_eq!(effects, [Effect::EnableInput { input, enabled: false, time }]);
+    }
+
+    #[test]
+    fn an_input_switched_on_the_bus_is_switched_at_the_time_being_processed() {
+        let (mut nets, clock, mut effects) = bench();
+        let [vcc, gnd, net] = ["VCC", "GND", "PIN"].map(|name| nets.add(name));
+        let sets = vec![Vec::new(), Vec::new()];
+        let input = nets.input_add_switched(net, Rails { vcc, gnd }, sets, Time::ZERO);
+        BusCx::new(5, &nets, &clock, &mut effects).input_switch(input, 1);
+        let time = Time::from_us(5);
+        assert_eq!(effects, [Effect::SwitchInput { input, position: 1, time }]);
     }
 }

@@ -26,8 +26,9 @@
 //! pulls, and the SIO drives and reads them. A low level on [`RUN`] resets
 //! the chip and holds it in reset. TESTEN and the debug pins, SWCLK and SWD,
 //! have their pulls, and another level there is a fault. The pins read by
-//! their voltage from an IOVDD of 2.5 V up. Below that, where the default
-//! thresholds are not valid, the chip stops at RUN. The UARTs send
+//! their voltage, by the thresholds that VOLTAGE_SELECT of their bank selects.
+//! Below an IOVDD of 2.5 V the default ones are not valid, and only a level at
+//! a rail is known until firmware selects those for 1.8 V. The UARTs send
 //! and receive characters of 8 bits on the pins of the user bank that have
 //! them as their function. Of the other functions of those pins none has
 //! a model. With the XIP function the pins of the QSPI bank are the
@@ -113,7 +114,7 @@ use crate::watchdog::{self, Watchdog};
 use crate::xip::Xip;
 use crate::xip_ctrl::{self, XipCtrl};
 use crate::xosc::{self, Xosc};
-use crate::{BLOCK, Outputs, Shared, reset};
+use crate::{BLOCK, Outputs, Shared, reset, voltage_select};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -391,8 +392,13 @@ fn characteristics(
         return Err("its description needs checked thresholds of XIN".into());
     }
     let xin_thresholds = xin.iter().map(Thresholds::by_supply).collect();
+    let low = chip.alternative_thresholds.get("VOLTAGE_SELECT");
+    let Some(low) = low.filter(|low| low.iter().all(|given| given.checked)) else {
+        return Err("its description needs checked thresholds of VOLTAGE_SELECT".into());
+    };
+    let low_thresholds = low.iter().map(Thresholds::by_supply).collect();
     let thresholds = chip.thresholds.iter().map(Thresholds::by_supply).collect();
-    Ok(Characteristics { thresholds, xin_thresholds, pad_drivers })
+    Ok(Characteristics { thresholds, low_thresholds, xin_thresholds, pad_drivers })
 }
 
 fn error<T>(why: impl Into<String>) -> Result<T, BuildError> {
@@ -864,7 +870,12 @@ impl Describe for Config {
             }));
         }
         let outputs = Outputs { xip, uart, pio, pwm, spi, i2c, clocks };
-        let shared = Shared::new(sim, nets, gpios, &characteristics, outputs, rosc_hz, crystal);
+        reset::add(sim, &mut builder, run, &characteristics);
+        let [_, debug @ ..] =
+            fixed.map(|(pin, net)| fixed::add(sim, &mut builder, pin, net, &characteristics));
+        voltage_select::add(sim, &mut builder);
+        let shared =
+            Shared::new(sim, (nets, gpios), &characteristics, outputs, rosc_hz, crystal, debug);
         // clk_peri is off after reset, and its frequency is its source's.
         builder.shared_with(move |chip| {
             let clk_peri = chip.oscillator_add(rosc_hz, false);
@@ -882,10 +893,6 @@ impl Describe for Config {
             }
             Shared { clk_peri, clk_usb, clk_adc, ..shared }
         });
-        reset::add(sim, &mut builder, run, &characteristics);
-        for (pin, net) in fixed {
-            fixed::add(sim, &mut builder, pin, net, &characteristics);
-        }
         builder.starts_as_built();
         Ok(builder)
     }
@@ -1208,8 +1215,9 @@ mod tests {
     }
 
     /// The input thresholds are those of table 646 at an IOVDD of 2.5 V and of
-    /// 3.3 V, and between the two they rise from one to the other. None are
-    /// given for less than 2.5 V.
+    /// 3.3 V, and between the two they rise from one to the other. For less
+    /// than 2.5 V only the rails are sure. Those of VOLTAGE_SELECT are the
+    /// table's at 1.8 V.
     #[test]
     fn the_input_thresholds_are_those_of_table_646() {
         let chip = device();
@@ -1219,7 +1227,14 @@ mod tests {
             assert!(near(given.low.at(vcc), vil) && near(given.high.at(vcc), vih), "{vcc} V");
             assert!(given.checked);
         }
-        assert_eq!(chip.thresholds[0].vcc, 2.5);
+        let given = chip.thresholds[0];
+        assert_eq!((given.vcc, given.low.at(1.8), given.high.at(1.8)), (1.62, 0.0, 1.8));
+        assert_eq!(chip.thresholds[1].vcc, 2.5);
+        let [low] = &chip.alternative_thresholds["VOLTAGE_SELECT"][..] else {
+            panic!("one range of supplies")
+        };
+        assert!(near(low.low.at(1.8), 0.63) && near(low.high.at(1.8), 1.17));
+        assert_eq!((low.vcc, low.checked), (1.62, true));
     }
 
     /// Table 649: VIL and VIH of XIN are 0.35 and 0.65 of IOVDD, which table

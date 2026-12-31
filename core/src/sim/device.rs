@@ -86,6 +86,13 @@ pub enum Effect {
         enabled: bool,
         time: Time,
     },
+    /// Have an input that [`Nets::input_add_switched`] registered read by the
+    /// set of thresholds at `position` of its sets from `time` on.
+    SwitchInput {
+        input: InputId,
+        position: usize,
+        time: Time,
+    },
     /// Something probably wrong was noticed. See [`crate::finding`]. The
     /// simulation names the component of whoever asked.
     Finding(Finding<()>),

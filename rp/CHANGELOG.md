@@ -77,6 +77,11 @@ What changes for users of `microsim-rp`.
 - RP2040: models the DMA's sniffer, with SNIFF_CTRL and SNIFF_DATA: CRC-32,
   CRC-16-CCITT, parity and sum of what a channel reads. Before, a channel with
   SNIFF_EN ran without it, and every access to these registers was a fault.
+- RP2040: runs on an IOVDD of 1.8 V. VOLTAGE_SELECT of PADS_BANK0 and PADS_QSPI
+  selects the input thresholds for it, bank by bank, and doing so on a higher
+  IOVDD is a finding. With the default ones a pin that is not at a rail is a
+  finding below 2.5 V. Before, the chip stopped at its RUN pin, and every access
+  to these registers was a fault.
 
 ## 0.2.0
 

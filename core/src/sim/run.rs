@@ -258,6 +258,7 @@ impl Sim {
         let mut drives = Vec::with_capacity(effects.len());
         let mut moves = Vec::new();
         let mut enables = Vec::new();
+        let mut switches = Vec::new();
         for effect in effects.drain(..) {
             match effect {
                 Effect::Drive { driver, drive, time } => drives.push((driver, drive, time)),
@@ -269,6 +270,9 @@ impl Sim {
                 }
                 Effect::EnableInput { input, enabled, time } => {
                     enables.push((input, enabled, time));
+                }
+                Effect::SwitchInput { input, position, time } => {
+                    switches.push((input, position, time));
                 }
                 Effect::Finding(_) => unreachable!("findings are taken out and named first"),
             }
@@ -288,6 +292,9 @@ impl Sim {
         }
         for (input, enabled, time) in enables {
             self.nets.input_enable(input, enabled, time);
+        }
+        for (input, position, time) in switches {
+            self.nets.input_switch(input, position, time);
         }
     }
 
