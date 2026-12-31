@@ -4,12 +4,17 @@ use super::*;
 
 const NOT_YET: &str = "U1 (RP2040): USBCTRL_REGS: ";
 
-/// Tables 419 to 442: every register of the model resets to 0.
+/// The registers with a reset value, and that.
+fn resets() -> impl Iterator<Item = (&'static Modelled, u32)> {
+    REGISTERS.iter().filter_map(|register| Some((register, register.reset?)))
+}
+
+/// Tables 419 to 442: every register of the model resets to 0, but NAK_POLL.
 #[test]
-fn the_registers_reset_to_0() {
+fn the_registers_have_their_reset_values() {
     let mut bench = Bench::new();
-    for register in REGISTERS.iter().filter(|register| register.reset.is_some()) {
-        assert_eq!(bench.get(register.offset), 0, "{}", register.name);
+    for (register, reset) in resets() {
+        assert_eq!(bench.get(register.offset), reset, "{}", register.name);
     }
 }
 
@@ -19,7 +24,8 @@ fn the_registers_reset_to_0() {
 fn the_registers_hold_what_is_written() {
     let mut bench = Bench::new();
     for (offset, bits) in [
-        (ADDR_ENDP, 0x7F),
+        (ADDR_ENDP, 0xF_007F),
+        (NAK_POLL, 0x3FF_03FF),
         (MAIN_CTRL, 3),
         (SIE_CTRL, 0xF804_0000),
         (EP_ABORT, 0xFFFF_FFFF),
@@ -76,12 +82,12 @@ fn no_other_bit_of_sie_ctrl_can_be_written_in_reset() {
 /// The module lists what is not modelled. The bits are those of tables 419,
 /// 421, 424 and 435.
 #[test]
-fn transactions_of_the_host_and_the_overrides_of_the_phy_are_not_modelled() {
+fn hubs_and_the_overrides_of_the_phy_are_not_modelled() {
     let mut bench = Bench::new();
     for (offset, value, what) in [
         (MAIN_CTRL, 1 << 31, "the USB controller with timings for simulation (SIM_TIMING)"),
-        (ADDR_ENDP, 1 << 16, "ENDPOINT of ADDR_ENDP, for host mode"),
-        (SIE_CTRL, 1, "a transaction of the USB host"),
+        (SIE_CTRL, 1, "START_TRANS or STOP_TRANS while the USB controller is a device"),
+        (SIE_CTRL, 1 << 3, "a bit of SIE_CTRL for host mode while the USB controller is a device"),
         (SIE_CTRL, 1 << 6, "a low-speed USB device behind a hub (PREAMBLE_EN)"),
         (SIE_CTRL, 1 << 11, "the switch of VBUS by the USB host (VBUS_EN)"),
         (SIE_CTRL, 1 << 15, "a bit of SIE_CTRL for host mode while the USB controller is a device"),
@@ -231,8 +237,8 @@ fn a_reset_by_resets_detaches_the_device() {
     bench.wait(Time::from_us(1));
     assert_ne!(bench.chip.sim.nets().level(dp), Level::High);
     release(&mut bench.chip, "USBCTRL");
-    for register in REGISTERS.iter().filter(|register| register.reset.is_some()) {
-        assert_eq!(bench.get(register.offset), 0, "{}", register.name);
+    for (register, reset) in resets() {
+        assert_eq!(bench.get(register.offset), reset, "{}", register.name);
     }
     // An SRAM has no reset.
     assert_eq!(bench.word(0x100), 0x1234_5678);

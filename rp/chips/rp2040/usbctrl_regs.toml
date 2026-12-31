@@ -33,7 +33,7 @@ BUFF_CPU_SHOULD_HANDLE = { offset = 0x5C, reset = 0x0000_0000, checked = true }
 EP_ABORT = { offset = 0x60, reset = 0x0000_0000, checked = true }
 EP_ABORT_DONE = { offset = 0x64, reset = 0x0000_0000, checked = true }
 EP_STALL_ARM = { offset = 0x68, reset = 0x0000_0000, checked = true }
-NAK_POLL = { offset = 0x6C, reset = 0x0010_0010 }
+NAK_POLL = { offset = 0x6C, reset = 0x0010_0010, checked = true }
 EP_STATUS_STALL_NAK = { offset = 0x70, reset = 0x0000_0000, checked = true }
 USB_MUXING = { offset = 0x74, reset = 0x0000_0000, checked = true }
 USB_PWR = { offset = 0x78, reset = 0x0000_0000, checked = true }

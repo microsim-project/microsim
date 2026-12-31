@@ -19,6 +19,7 @@ use crate::tests::{config, crystal_add, release, rom_with};
 mod device;
 mod host;
 mod registers;
+mod transfers;
 
 const DPSRAM: u32 = 0x5010_0000;
 const REGS: u32 = 0x5011_0000;

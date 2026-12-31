@@ -281,7 +281,7 @@ async fn data(cx: Cx<Controller>, bus: &mut Bus) -> Option<(DataPid, Vec<u8>)> {
 }
 
 /// Note a packet with an error, which gets no answer.
-fn failed(cx: Cx<Controller>, error: PacketError) {
+pub(super) fn failed(cx: Cx<Controller>, error: PacketError) {
     let status = match error {
         PacketError::BitStuff => BIT_STUFF_ERROR,
         PacketError::Crc => CRC_ERROR,
@@ -301,7 +301,7 @@ pub(super) fn act(cx: Cx<Controller>, act: impl FnOnce(&mut Usb)) {
 
 /// Change the registers and the DPSRAM as the bus has it, and note what
 /// interrupts follow.
-fn change(cx: Cx<Controller>, change: impl FnOnce(&mut Controller)) {
+pub(super) fn change(cx: Cx<Controller>, change: impl FnOnce(&mut Controller)) {
     cx.access(|controller, bus| {
         controller.usb.block.sync(bus);
         let before = controller.usb.block.losable();

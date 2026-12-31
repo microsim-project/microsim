@@ -20,6 +20,7 @@ const INT_1BUF: u32 = 1 << 29;
 const INT_2BUF: u32 = 1 << 28;
 const TYPE: u32 = 3 << 26;
 const ISOCHRONOUS: u32 = 1 << 26;
+const INTERRUPT: u32 = 3 << 26;
 const INT_STALL: u32 = 1 << 17;
 const INT_NAK: u32 = 1 << 16;
 const BASE: u32 = 0xFFC0;
@@ -43,6 +44,11 @@ const SIZE: usize = 64;
 
 /// The endpoint 0's buffer 0 (table 415).
 const EP0_BUFFER: usize = 0x100;
+
+/// The EPx control register of host mode (table 415).
+const EPX_CONTROL: usize = 0x100;
+/// What follows it is spare, and can hold data.
+const HOST_BUFFERS: usize = 0x140;
 
 /// Where the buffer control registers are in the DPSRAM (table 415).
 pub(super) const BUFFER_CONTROLS: Range<usize> = 0x80..0x100;
@@ -133,6 +139,35 @@ pub(super) fn word(dpsram: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(dpsram[at..at + 4].try_into().expect("a word is four bytes"))
 }
 
+/// Where a buffer is, from its endpoint control and buffer control registers.
+/// It has to be in `space`.
+fn place(
+    control: u32,
+    buffers: u32,
+    select: usize,
+    space: Range<usize>,
+) -> Result<usize, PeripheralFault> {
+    let isochronous = control & TYPE == ISOCHRONOUS;
+    // The length says how much of its space an isochronous buffer needs.
+    let length = usize::from((buffers >> (16 * select)) as u16 & LENGTH);
+    let (offset, size) = match isochronous {
+        true => (128 << (buffers >> OFFSET_SHIFT & 3), length),
+        false => (SIZE, SIZE),
+    };
+    let at = (control & BASE) as usize + offset * select;
+    if !isochronous && length > SIZE {
+        return Err(PeripheralFault::Undefined {
+            what: "a USB buffer of more than 64 bytes for an endpoint that is not isochronous",
+        });
+    }
+    if at < space.start || at + size > space.end {
+        return Err(PeripheralFault::Undefined {
+            what: "a USB buffer outside the DPSRAM's space for buffers",
+        });
+    }
+    Ok(at)
+}
+
 /// What the controller answers to a token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Answer {
@@ -158,7 +193,26 @@ pub(super) struct Buffer {
     at: usize,
 }
 
+/// How a transaction of the host has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum End<'a> {
+    /// An OUT.
+    Sent,
+    /// An IN, with this data.
+    Received(&'a [u8]),
+    Stalled,
+    /// Without success, for an interrupt or isochronous endpoint: "the buffer
+    /// full bit will be set on completion even if the transfer was
+    /// unsuccessful" (section 4.1.2.7.4).
+    Failed,
+}
+
 impl Buffer {
+    /// Whether a transaction that fails completes it: see [`End::Failed`].
+    pub fn completes_on_failure(&self) -> bool {
+        self.control & TYPE == ISOCHRONOUS || self.control & TYPE == INTERRUPT
+    }
+
     /// Whether it is of an isochronous endpoint, which has neither handshakes
     /// nor a check of the data PID (sections 4.1.2.8.2 and 4.1.2.8.3).
     pub fn is_isochronous(&self) -> bool {
@@ -191,6 +245,12 @@ pub(super) struct Buffers {
     pub abort_done: u32,
     /// The endpoint that a transaction is going on with.
     pub busy: Option<Endpoint>,
+    /// Host mode's buffer selector is at buffer 1.
+    host_select: bool,
+    /// The buffer that EPx was made ready with has been used, though its
+    /// buffer control register does not show it: see
+    /// [`Buffers::host_complete`].
+    host_used: bool,
     /// EP_STALL_ARM and EP_STATUS_STALL_NAK.
     pub stall_arm: u32,
     pub stall_nak: u32,
@@ -280,24 +340,83 @@ impl Buffers {
         if half & AVAILABLE == 0 || (half & FULL != 0) == endpoint.is_out {
             return nak(self);
         }
-        // The length says how much of its space an isochronous buffer needs.
-        let length = usize::from(half & LENGTH);
-        let (offset, size) = match isochronous {
-            true => (128 << (buffers >> OFFSET_SHIFT & 3), length),
-            false => (SIZE, SIZE),
-        };
-        let at = (control & BASE) as usize + offset * select;
-        if !isochronous && length > SIZE {
-            return Err(PeripheralFault::Undefined {
-                what: "a USB buffer of more than 64 bytes for an endpoint that is not isochronous",
-            });
-        }
-        if at < EP0_BUFFER || at + size > dpsram.len() {
-            return Err(PeripheralFault::Undefined {
-                what: "a USB buffer outside the DPSRAM's space for buffers",
-            });
-        }
+        let at = place(control, buffers, select, EP0_BUFFER..dpsram.len())?;
         Ok(Answer::Data(Buffer { endpoint, select, control, half, at }))
+    }
+
+    /// Start a transfer with EPx, the endpoint of host mode.
+    pub fn host_start(&mut self) {
+        (self.host_select, self.host_used) = (false, false);
+    }
+
+    /// Firmware has written the EPx buffer control register.
+    pub fn host_written(&mut self) {
+        self.host_used = false;
+    }
+
+    /// The next buffer of EPx for a transaction, if it is there: for an OUT a
+    /// full one, and for an IN an empty one (sections 4.1.2.9.2 and 4.1.2.9.3).
+    pub fn host_next(
+        &self,
+        is_out: bool,
+        dpsram: &[u8],
+    ) -> Result<Option<Buffer>, PeripheralFault> {
+        // "EPX is bit 0 & 1", and an OUT sets bit 0 too, as TinyUSB has it.
+        let endpoint = Endpoint { number: 0, is_out: false };
+        let control = word(dpsram, EPX_CONTROL);
+        if control & ENABLE == 0 {
+            let what = "a USB transfer of the host without ENABLE in its endpoint control register";
+            return Err(PeripheralFault::Unmodelled { what });
+        }
+        // "The buffer selector is not used when reading the buffer control
+        // register" with a single buffer (section 4.1.2.9.2).
+        let select = usize::from(control & DOUBLE_BUFFERED != 0 && self.host_select);
+        let buffers = word(dpsram, endpoint.buffer_control());
+        let half = (buffers >> (16 * select)) as u16;
+        if self.host_used || half & AVAILABLE == 0 || (half & FULL != 0) != is_out {
+            return Ok(None);
+        }
+        let at = place(control, buffers, select, HOST_BUFFERS..dpsram.len())?;
+        Ok(Some(Buffer { endpoint, select, control, half, at }))
+    }
+
+    /// The host's transaction with `buffer` has ended as `end` says. Returns
+    /// whether it was the last of the transfer.
+    ///
+    /// The status goes to the half of the buffer control register that the
+    /// buffer selector names. That flips "in single buffered mode too", so that
+    /// it is the wrong half for every other packet of a transfer (erratum
+    /// RP2040-E4). The half that firmware has written stays as it is then, and
+    /// the model does not take it for another buffer.
+    pub fn host_complete(&mut self, buffer: Buffer, end: End, dpsram: &mut [u8]) -> bool {
+        let Buffer { endpoint, select, control, half, at } = buffer;
+        let mut status = half & (LAST | DATA1);
+        status |= match end {
+            End::Sent => half & LENGTH,
+            End::Received(data) => {
+                dpsram[at..at + data.len()].copy_from_slice(data);
+                FULL | data.len() as u16
+            }
+            End::Stalled => STALL as u16,
+            End::Failed => FULL,
+        };
+        let status_select = usize::from(self.host_select);
+        let register = endpoint.buffer_control() + 2 * status_select;
+        dpsram[register..register + 2].copy_from_slice(&status.to_le_bytes());
+        self.host_used = select != status_select;
+        if end == End::Stalled {
+            return true;
+        }
+        self.host_select = !self.host_select;
+        // "The device can send a zero length packet to the host to indicate
+        // that it has no more data", which "BUFF_DONE" tells.
+        let is_empty = end == End::Received(&[]);
+        let is_second = status_select == 1 || is_empty;
+        let tells = control & INT_1BUF != 0 || control & INT_2BUF != 0 && is_second;
+        if tells && !self.completed.contains(&(endpoint, status_select)) {
+            self.completed.push((endpoint, status_select));
+        }
+        half & LAST != 0 || is_empty
     }
 
     /// The transaction with `buffer` is over: the status phase of section
