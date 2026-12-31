@@ -14,8 +14,8 @@
 //!
 //! A phase may be at double transfer rate, with a level at each edge of CLK.
 //! The outputs then change a while after the edge, or a quarter of a cycle with
-//! DHQC: see `late.rs`. On eight lines a cycle has two bytes, whose order MTYP
-//! gives, and DQS may strobe them in a read: see `strobe.rs`.
+//! DHQC: see `late.rs`. On eight lines a cycle has two bytes, whose order
+//! MTYP gives, and DQS may strobe them in a read: see `strobe.rs`.
 //!
 //! A write to the memory in its window goes into the FIFO, and out in a command
 //! that goes on for as long as the addresses follow each other. NCS stays low
@@ -91,11 +91,10 @@ use crate::gate::{Gate, Hold};
 use crate::otfdec::Event;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
-    input_signal,
+    input_signal, late,
 };
 
 mod command;
-mod late;
 mod run;
 mod strobe;
 

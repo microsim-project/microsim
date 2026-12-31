@@ -414,7 +414,8 @@ const CCIPR: [(u32, u32); 3] =
 /// divides the source by.
 type KernelOutput = (Source, usize, u32, fn(Pll) -> u64);
 /// Those that clock peripherals behind a gate.
-const KERNEL_OUTPUTS: [KernelOutput; 3] = [
+const KERNEL_OUTPUTS: [KernelOutput; 4] = [
+    (Source::Pll1P, 0, pll::PEN, Pll::p),
     (Source::Pll1Q, 0, pll::QEN, Pll::q),
     (Source::Pll2Q, 1, pll::QEN, Pll::q),
     (Source::Pll2P, 1, pll::PEN, Pll::p),
@@ -896,7 +897,7 @@ impl Rcc {
     }
 
     /// Have the HSI48 run as the CRS trims it.
-    fn hsi48_follow(&mut self, cx: &BusCx) {
+    fn hsi48_follow(&mut self, cx: &mut BusCx) {
         let trim = cx.shared::<Shared>().hsi48_trim;
         if trim == self.hsi48_trim {
             return;
@@ -908,6 +909,7 @@ impl Rcc {
             self.hsi48 = Oscillator::new(self.hsi48.hz(), Time::ZERO, 0);
             self.hsi48.request(Requester::Rcc, true, at);
         }
+        self.kernels_follow(cx);
     }
 
     /// The oscillator that `pll` takes its input from in `tree`, and what it is
@@ -1441,7 +1443,7 @@ impl Rcc {
         self.kernels.follow(&self.ccipr, &self.clocks(), cx);
     }
 
-    /// The HSI16, MSIK, the HSE and the outputs of the PLLs, for the
+    /// The HSI16, MSIK, the HSE, the HSI48 and the outputs of the PLLs, for the
     /// peripherals that run from them.
     fn clocks(&self) -> Ready<'_> {
         Ready {
@@ -1449,6 +1451,7 @@ impl Rcc {
             lse: None,
             msik: Some(&self.msik),
             hse: self.hse.oscillator(),
+            hsi48: Some(&self.hsi48),
             plls: self.pll_kernels(),
         }
     }
@@ -1519,6 +1522,11 @@ impl Rcc {
         if stops & HSEON != 0 && self.kernels.is_used(Source::Hse, &self.ccipr, cx) {
             return refused(
                 "switching off the HSE while the FDCAN with it as kernel clock is clocked in RCC",
+            );
+        }
+        if stops & HSI48ON != 0 && self.kernels.is_used(Source::Hsi48, &self.ccipr, cx) {
+            return refused(
+                "switching off the HSI48 while the SDMMC with it as kernel clock is clocked in RCC",
             );
         }
         Ok(())
@@ -2054,6 +2062,7 @@ impl Rcc {
             lse: self.backup.lse_sys(now),
             msik: kernels::ready(Some(&self.msik), now),
             hse: kernels::ready(self.hse.oscillator(), now),
+            hsi48: kernels::ready(Some(&self.hsi48), now),
             plls,
         };
         self.kernels.open(&gates, &self.ccipr, &ready, cx)?;

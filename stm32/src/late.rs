@@ -1,4 +1,5 @@
-//! The outputs of an OCTOSPI that change between two edges of its kernel clock.
+//! The outputs of an OCTOSPI or an SDMMC that change between two edges of its
+//! kernel clock.
 //!
 //! At double transfer rate the memory takes a level at each edge of CLK, so the
 //! next one comes a while after it: DS14216 rev 5 tables 129 and 130. The
@@ -19,7 +20,7 @@ const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 /// How long an output holds its level after an edge of CLK, and when it has the
 /// next one at the latest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Delay {
+pub(crate) struct Delay {
     pub hold: Time,
     pub valid: Time,
 }
@@ -27,7 +28,7 @@ pub(super) struct Delay {
 /// The delay of the changes from now on, which the interface sets for the tasks
 /// of its outputs. In picoseconds.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Shared(Arc<[AtomicU64; 2]>);
+pub(crate) struct Shared(Arc<[AtomicU64; 2]>);
 
 impl Shared {
     pub fn set(&self, delay: Delay) {
@@ -44,7 +45,7 @@ impl Shared {
 
 /// Add a driver whose changes reach `output` later, by the `delay` that is set
 /// as they come.
-pub(super) fn add(sim: &mut Builder, name: &str, output: NetId, delay: &Shared) -> DriverId {
+pub(crate) fn add(sim: &mut Builder, name: &str, output: NetId, delay: &Shared) -> DriverId {
     let early = sim.net_add(format!("{name} at the edge"));
     let driver = sim.driver_add(output, INTERNAL);
     let delay = delay.clone();

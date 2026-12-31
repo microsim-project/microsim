@@ -1,20 +1,24 @@
-//! The kernel clocks that RCC_CCIPR1 to RCC_CCIPR3 of the STM32U5 select for
-//! the U(S)ARTs, LPUART1, the SPIs, the I2Cs, the OCTOSPI, the FDCAN and the
-//! LPTIMs: RM0456 rev 7 sections 11.8.46 to 11.8.48.
+//! The kernel clocks that RCC_CCIPR1 to RCC_CCIPR3 of the STM32U5 select.
 //!
-//! Each but the OCTOSPI, the FDCAN and the LPTIMs runs from the PCLK of its
-//! APB, SYSCLK, the HSI16, and the LSE or MSIK. The OCTOSPI runs from SYSCLK,
-//! MSIK, or the output Q of PLL1 or PLL2, and the FDCAN from the HSE, the
-//! output Q of PLL1 or the output P of PLL2.
+//! They are for the U(S)ARTs, LPUART1, the SPIs, the I2Cs, the OCTOSPI, the
+//! FDCAN, the SDMMC and the LPTIMs: RM0456 rev 7 sections 11.8.46 to 11.8.48.
+//!
+//! Each but the OCTOSPI, the FDCAN, the SDMMC and the LPTIMs runs from the PCLK
+//! of its APB, SYSCLK, the HSI16, and the LSE or MSIK. The OCTOSPI runs from
+//! SYSCLK, MSIK, or the output Q of PLL1 or PLL2, and the FDCAN from the HSE,
+//! the output Q of PLL1 or the output P of PLL2. The SDMMC runs from the output
+//! P of PLL1 or from ICLK, which is the HSI48, MSIK, or the output Q of PLL1 or
+//! PLL2 in turn.
+//!
 //! A peripheral may be clocked in RCC only while the clock it is on is ready,
 //! and while it is, that clock may not be switched off or change its frequency,
 //! but for PCLK and SYSCLK, which the peripheral follows. Nor may its selection
 //! change while its clock is enabled, or while the peripheral runs. In Stop
-//! mode the HSI16, MSIK, the HSE and the PLLs go off, and a peripheral that was
-//! idle on one waits after it until that clock is ready again, which may need
-//! the firmware to switch it on. A write to the peripheral before that is
-//! refused. The LSE reaches peripherals with LSESYSEN set, once LSESYSRDY is
-//! (section 11.4.7).
+//! mode the HSI16, MSIK, the HSI48, the HSE and the PLLs go off, and a
+//! peripheral that was idle on one waits after it until that clock is ready
+//! again, which may need the firmware to switch it on. A write to the
+//! peripheral before that is refused. The LSE reaches peripherals with LSESYSEN
+//! set, once LSESYSRDY is (section 11.4.7).
 //!
 //! An LPTIM runs from MSIK, or LPTIM2 from PCLK1, the LSI, the HSI16 or the
 //! LSE. It counts the edges of its clock itself, as [`Counted`] has them, and
@@ -61,6 +65,11 @@ pub enum Source {
     Lse,
     Lsi,
     Msik,
+    /// The one that ICLKSEL selects.
+    Iclk,
+    Hsi48,
+    /// The output P of PLL1.
+    Pll1P,
     /// The output Q of PLL1.
     Pll1Q,
     Pll2Q,
@@ -78,6 +87,7 @@ const LPTIM: &[Source] = &[Source::Msik, Source::Lsi, Source::Hsi16, Source::Lse
 const LPTIM_ON_PCLK: &[Source] = &[Source::Pclk, Source::Lsi, Source::Hsi16, Source::Lse];
 const OCTOSPI: &[Source] = &[Source::Sysclk, Source::Msik, Source::Pll1Q, Source::Pll2Q];
 const FDCAN: &[Source] = &[Source::Hse, Source::Pll1Q, Source::Pll2P];
+const SDMMC: &[Source] = &[Source::Iclk, Source::Pll1P];
 const LPUART: &[Source] = &[Source::Pclk, Source::Sysclk, Source::Hsi16, Source::Lse, Source::Msik];
 
 /// A peripheral whose kernel clock RCC selects.
@@ -111,6 +121,7 @@ const SELECTIONS: &[Selection] = &[
     selection("SPI1", 0, 0b11 << 20, WITH_MSIK),
     selection("FDCAN1", 0, 0b11 << 24, FDCAN),
     selection("OCTOSPI1", 1, 0b11 << 20, OCTOSPI),
+    selection("SDMMC1", 1, 1 << 14, SDMMC),
     selection("LPUART1", 2, 0b111, LPUART),
     selection("SPI3", 2, 0b11 << 3, WITH_MSIK),
     selection("I2C3", 2, 0b11 << 6, WITH_MSIK),
@@ -122,6 +133,10 @@ const LPTIMS: &[Selection] = &[
     selection("LPTIM3", 2, 0b11 << 8, LPTIM),
     selection("LPTIM4", 2, 0b11 << 8, LPTIM),
 ];
+
+/// ICLKSEL, the clock that the SDMMC may share with the USB.
+const ICLK: Selection =
+    selection("ICLK", 0, 0b11 << 26, &[Source::Hsi48, Source::Pll2Q, Source::Pll1Q, Source::Msik]);
 
 /// ADCDACSEL, the kernel clock of the ADCs and the DAC, where `Pclk` is HCLK.
 pub const ADC_DAC: Selection = selection(
@@ -180,7 +195,14 @@ pub fn counted(source: Source, now: Time, shared: &Shared) -> Option<&Oscillator
         Source::Lse => clocks.lse.as_ref().filter(|(_, at)| now >= *at).map(|(lse, _)| lse),
         Source::Pll2R => ready(clocks.pll2_r.as_ref().map(|(pll, _)| pll), now),
         Source::Hse => ready(clocks.hse.as_ref(), now),
-        Source::Pclk | Source::Sysclk | Source::Pll1Q | Source::Pll2Q | Source::Pll2P => None,
+        Source::Pclk
+        | Source::Sysclk
+        | Source::Iclk
+        | Source::Hsi48
+        | Source::Pll1P
+        | Source::Pll1Q
+        | Source::Pll2Q
+        | Source::Pll2P => None,
     }
 }
 
@@ -249,7 +271,10 @@ impl Selection {
     /// The clock that `ccipr` selects, or `None` for a reserved value.
     pub fn source(&self, ccipr: &Ccipr) -> Option<Source> {
         let value = (ccipr[self.register] & self.field) >> self.field.trailing_zeros();
-        self.clocks.get(value as usize).copied()
+        match self.clocks.get(value as usize)? {
+            Source::Iclk => ICLK.source(ccipr),
+            &source => Some(source),
+        }
     }
 }
 
@@ -259,6 +284,7 @@ pub struct Ready<'a> {
     pub lse: Option<&'a Oscillator>,
     pub msik: Option<&'a Oscillator>,
     pub hse: Option<&'a Oscillator>,
+    pub hsi48: Option<&'a Oscillator>,
     /// The outputs of the PLLs.
     pub plls: Vec<(Source, Oscillator)>,
 }
@@ -274,12 +300,14 @@ impl Ready<'_> {
             Source::Lse => self.lse?,
             Source::Msik => self.msik?,
             Source::Hse => self.hse?,
-            Source::Pll1Q | Source::Pll2Q | Source::Pll2P => {
+            Source::Hsi48 => self.hsi48?,
+            Source::Pll1P | Source::Pll1Q | Source::Pll2Q | Source::Pll2P => {
                 &self.plls.iter().find(|(output, _)| *output == source)?.1
             }
             Source::Lsi | Source::Pll2R => {
                 unreachable!("only LPTIMs, the ADCs and the DAC run from it")
             }
+            Source::Iclk => unreachable!("`Selection::source` gives the one that it is"),
         };
         let (hz, phase) = (clock.hz(), clock.ready_at()?);
         Some(gate::Kernel::Own(OscillatorSource::Phased { hz, phase, lead: None }))
@@ -419,8 +447,9 @@ impl Kernels {
     }
 
     /// Have the peripherals that are clocked in RCC follow the HSI16, MSIK, the
-    /// HSE and the PLLs, which go off in Stop mode, with `clocks` those that
-    /// run: each has its clock from when it is ready, and none while it is off.
+    /// HSI48, the HSE and the PLLs, which go off in Stop mode, with `clocks`
+    /// those that run: each has its clock from when it is ready, and none while
+    /// it is off.
     pub fn follow(&self, ccipr: &Ccipr, clocks: &Ready, cx: &mut BusCx) {
         for &(gate, selection) in &self.clocked {
             let source = selection.source(ccipr);

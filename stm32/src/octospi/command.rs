@@ -6,13 +6,13 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::{Finding, PeripheralFault};
 
-use super::late::Delay;
 use super::strobe::Strobe;
 use super::{
     ABDTR, ABMODE, ABSIZE, ADDTR, ADMODE, ADSIZE, BY, CKMODE, CSHT, DCYC, DDTR, DHQC, DMM, DMODE,
     DQSE, IDTR, IMODE, INDIRECT_WRITE, ISIZE, LM, MSEL, MTYP, POLLING, PRESCALER, Pins, Regs,
     SSHIFT, Stop, TACC, TRWR, WZL, field, refused, reg, undefined,
 };
+use crate::late::Delay;
 use crate::{Shared, supply};
 
 /// Memory type 1, which has the second byte of each two first.
@@ -357,7 +357,7 @@ pub(super) struct Wires<'a> {
     /// CLK is held low after its last cycle.
     is_stalled: bool,
     /// The outputs of this command change between the edges of the kernel
-    /// clock: see [`super::late`].
+    /// clock: see [`crate::late`].
     is_late: bool,
     /// The data of a read that DQS strobes.
     strobe: Option<Strobe>,

@@ -226,6 +226,11 @@ What changes for users of `microsim-stm32`.
   mode and memory-mapped reads and writes, from which the core also runs code.
   It runs from SYSCLK, MSIK or the output Q of PLL1 or PLL2. HyperBus and
   REFRESH are there too, for a HyperRAM. WRAPSIZE is a fault once DCACHE1 is on.
+- STM32U545: SDMMC1 has a model, for commands with their responses and busy, and
+  blocks of data on one, four or eight lines at single data rate, through the
+  FIFO or with the IDMA and a single buffer. ICLKSEL and SDMMCSEL select its
+  kernel clock. ST's HAL reads the empty FIFO when it asks a card for its SCR,
+  which is a finding of the kind `UndefinedRegister` that has to be allowed.
 - STM32U545: OTFDEC1 has a model, with standard encryption: it decrypts what is
   read through OCTOSPI1's window, and encrypts images for the external flash.
 - STM32U545: DCACHE1 has a model of its registers, flags and commands. It speeds

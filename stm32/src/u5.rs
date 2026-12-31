@@ -13,7 +13,7 @@ use crate::{
     Constructor, Context, Description, Direction, Error, Model, ModelledRegister,
     PeripheralDescription, adc, aes, comp, cordic, crc, crs, dac, dbg, dcache, dma, exti, fdcan,
     flash, fmac, gpio, hash, i2c, icache, iwdg, lpgpio, lptim, octospi, opamp, otfdec, pka, pwr,
-    ramcfg, rcc, rng, rtc, saes, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
+    ramcfg, rcc, rng, rtc, saes, sdmmc, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -137,6 +137,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "icache" => (icache::add, icache::REGISTERS),
         "iwdg" => (iwdg::u5::add, iwdg::REGISTERS),
         "octospi" => (octospi::add, octospi::REGISTERS),
+        "sdmmc" => (sdmmc::add, sdmmc::REGISTERS),
         "opamp" => (opamp::add, opamp::REGISTERS),
         "otfdec" => (otfdec::add, otfdec::REGISTERS),
         "pka" => (pka::add, pka::REGISTERS),
@@ -177,6 +178,7 @@ fn extras(kind: &str) -> Extras {
         "lpgpio" => (&[], lpgpio::SIGNALS),
         "lptim" => (&[], lptim::u5::SIGNALS),
         "octospi" => (&[], octospi::SIGNALS),
+        "sdmmc" => (&[], sdmmc::SIGNALS),
         "rcc" => (&[], &[("MCO", Direction::Out)]),
         "spi" => (&[], spi::u5::SIGNALS),
         "tim1" => (&[], timer::u5::TIM1_SIGNALS),

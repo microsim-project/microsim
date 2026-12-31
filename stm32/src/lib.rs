@@ -59,6 +59,7 @@ mod backup_sram;
 mod factory;
 mod flash;
 mod icache;
+mod late;
 mod lpgpio;
 mod lptim;
 pub mod pka;
@@ -156,6 +157,8 @@ pub mod reset;
 #[doc(hidden)]
 pub mod rng;
 pub mod saes;
+#[doc(hidden)]
+pub mod sdmmc;
 #[doc(hidden)]
 pub mod signature;
 #[doc(hidden)]
