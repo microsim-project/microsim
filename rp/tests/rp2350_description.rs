@@ -299,6 +299,7 @@ fn only_the_peripherals_with_a_model_are_checked() {
     let mut checked: Vec<_> = checked.map(|peripheral| &peripheral.name[..]).collect();
     checked.sort_unstable();
     let modelled = [
+        "ACCESSCTRL",
         "BOOTRAM",
         "CLOCKS",
         "IO_BANK0",
@@ -308,11 +309,13 @@ fn only_the_peripherals_with_a_model_are_checked() {
         "PADS_QSPI",
         "PLL_SYS",
         "PLL_USB",
+        "POWMAN",
         "PSM",
         "RESETS",
         "ROSC",
         "SHA256",
         "SIO",
+        "SYSCFG",
         "TICKS",
         "TRNG",
         "WATCHDOG",

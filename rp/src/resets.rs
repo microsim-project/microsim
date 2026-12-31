@@ -131,11 +131,14 @@ pub(crate) struct Resets {
     /// it.
     bases: Vec<(u32, u32)>,
     wdsel: u32,
+    /// It can be read at the aliases for atomic access. The RP2350's boot ROM
+    /// does so, to give its write there time, and drops the value.
+    reads_at_aliases: bool,
 }
 
 impl Resets {
-    pub(crate) fn new(bases: Vec<(u32, u32)>) -> Resets {
-        Resets { bases, wdsel: 0 }
+    pub(crate) fn new(bases: Vec<(u32, u32)>, reads_at_aliases: bool) -> Resets {
+        Resets { bases, wdsel: 0, reads_at_aliases }
     }
 }
 
@@ -215,6 +218,10 @@ impl Block for Resets {
             RESET_DONE => Err(Refused::Unmodelled("a write to the read-only RESET_DONE")),
             _ => Err(Refused::NoModel),
         }
+    }
+
+    fn reads_at_aliases(&self) -> bool {
+        self.reads_at_aliases
     }
 
     /// The peripherals' resets are the chip's, which sets them all.

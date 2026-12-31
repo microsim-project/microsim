@@ -145,6 +145,8 @@ impl Requests {
 pub(crate) enum Refused {
     /// The register has no model, or there is none at the offset.
     NoModel,
+    /// The peripheral answers with an error of the bus, as on the chip.
+    BusError,
     /// The access asks for something of the peripheral that has no model.
     Unmodelled(&'static str),
     /// The component `part` of the board is `what`, which the peripheral cannot
@@ -176,6 +178,19 @@ pub(crate) trait Block: Send + 'static {
         _cx: &mut BusCx,
     ) -> Option<Result<(), Refused>> {
         None
+    }
+
+    /// Whether a write of `data` to the register at `offset` has the password
+    /// that it needs. One without is ignored. At an alias for atomic access,
+    /// `data` is what is written there.
+    fn password_check(&mut self, _offset: u32, _data: u32) -> Result<bool, Refused> {
+        Ok(true)
+    }
+
+    /// Whether a read at the aliases for atomic access is known to be harmless
+    /// on the chip. It then reads the register, as at its own address.
+    fn reads_at_aliases(&self) -> bool {
+        false
     }
 
     /// The bits of the register at `offset` that a write of 1 clears (the
@@ -238,7 +253,8 @@ pub(crate) trait Block: Send + 'static {
 /// A block that the chip gives 16 kB has itself again at 0x1000, 0x2000 and
 /// 0x3000, where a write is an "atomic XOR", "atomic bitmask set" and "atomic
 /// bitmask clear" of the register (section 2.1.2). The datasheet does not
-/// say what a read there gives, so that is a fault. The change is made
+/// say what a read there gives, so that is a fault, but for a block that is
+/// known to be read there on the chip. The change is made
 /// from what a read of the register gives. A bit that a write of 1 clears
 /// only has a model for the bitmask clear: see [`Block::clears`].
 ///
@@ -278,6 +294,7 @@ impl<B: Block> Bus<B> {
     fn fault(&self, address: u32, refused: Refused) -> PeripheralFault {
         match refused {
             Refused::NoModel => self.names.no_model(address),
+            Refused::BusError => PeripheralFault::BadDataAddress { addr: address },
             Refused::Unmodelled(what) => PeripheralFault::Unmodelled { what },
             Refused::Circuit { part, what } => PeripheralFault::Circuit { part, what },
         }
@@ -319,13 +336,13 @@ impl<B: Block> Bus<B> {
         if offset >= 4 * BLOCK {
             return Err(PeripheralFault::Unmodelled { what: UNREPLICATED });
         }
-        if offset >= BLOCK {
+        if offset >= BLOCK && !self.block.reads_at_aliases() {
             return Err(PeripheralFault::Unmodelled {
                 what: "a read at an alias for atomic access",
             });
         }
         let register =
-            self.block.read(offset, cx).map_err(|refused| self.fault(address, refused))?;
+            self.block.read(offset % BLOCK, cx).map_err(|refused| self.fault(address, refused))?;
         let lanes = register >> (8 * (address & 3));
         Ok(match size {
             Size::Byte => lanes & 0xFF,
@@ -352,6 +369,13 @@ impl<B: Block> Bus<B> {
         }
         let (alias, offset) = (offset / BLOCK, offset % BLOCK);
         let in_reset = self.in_reset(cx);
+        if !self
+            .block
+            .password_check(offset, replicated)
+            .map_err(|refused| self.fault(address, refused))?
+        {
+            return Ok(());
+        }
         let held = |bus: &mut Self, cx: &mut BusCx| {
             bus.block.read(offset, cx).map_err(|refused| bus.fault(address, refused))
         };

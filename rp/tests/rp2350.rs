@@ -266,7 +266,6 @@ fn memory_without_a_model_stops_the_run() {
         (0x1800_0000, "xip_maintenance", external),
         (0x1FFF_FFFC, "xip_nocache_noalloc_notranslate", external),
         (0x4014_0000, "CORESIGHT_PERIPH", "a debug component of CoreSight"),
-        (0x5010_0000, "USBCTRL_DPRAM", "the USB controller's RAM"),
         (0xD002_0000, "SIO_NONSEC", "the Non-secure SIO"),
     ];
     for (addr, name, what) in expected {

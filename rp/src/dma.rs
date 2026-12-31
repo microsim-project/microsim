@@ -1140,7 +1140,7 @@ async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
 fn unmodelled(refused: Refused) -> &'static str {
     match refused {
         Refused::Unmodelled(what) => what,
-        Refused::NoModel | Refused::Circuit { .. } => {
+        Refused::NoModel | Refused::BusError | Refused::Circuit { .. } => {
             unreachable!("the DMA's steps refuse only what has no model")
         }
     }

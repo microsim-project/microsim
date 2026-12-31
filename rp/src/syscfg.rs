@@ -1,8 +1,14 @@
-//! The system configuration block: RP2040 datasheet section 2.21.
+//! The system configuration block: RP2040 datasheet section 2.21, and RP2350
+//! datasheet section 12.15.2.
 //!
-//! Only the NMI masks, PROC0_NMI_MASK and PROC1_NMI_MASK, are modelled,
-//! and only with every bit clear, as after reset. Routing an interrupt to
-//! the NMI (section 2.3.2) is a fault.
+//! Of the RP2040's, only the NMI masks, PROC0_NMI_MASK and PROC1_NMI_MASK, are
+//! modelled, and only with every bit clear, as after reset. Routing an
+//! interrupt to the NMI (section 2.3.2) is a fault.
+//!
+//! Of the RP2350's, only bit 0 of AUXCTRL is, which has the power manager run
+//! from the low-power oscillator. The boot ROM sets it before it has the
+//! watchdog reset the chip. The [power manager](crate::powman) has nothing here
+//! that depends on its clock.
 
 use microsim_core::peripheral::BusCx;
 
@@ -41,6 +47,41 @@ impl Block for Syscfg {
     }
 
     fn reset(&mut self) {}
+}
+
+/// The RP2350's, of which the other registers are faults.
+#[derive(Default)]
+pub(crate) struct Rp2350Syscfg {
+    auxctrl: u32,
+}
+
+const AUXCTRL: u32 = 0x14;
+/// "Force POWMAN clock to switch to LPOSC" (table 1435).
+const POWMAN_LPOSC: u32 = 1 << 0;
+
+pub(crate) const RP2350_REGISTERS: &[Modelled] =
+    &[Modelled { name: "AUXCTRL", offset: AUXCTRL, reset: Some(0) }];
+
+impl Block for Rp2350Syscfg {
+    fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
+        if offset == AUXCTRL { Ok(self.auxctrl) } else { Err(Refused::NoModel) }
+    }
+
+    fn write(&mut self, offset: u32, value: u32, _: &mut BusCx) -> Result<(), Refused> {
+        match offset {
+            AUXCTRL if value & !POWMAN_LPOSC == 0 => self.auxctrl = value,
+            AUXCTRL => {
+                let what = "a bit of AUXCTRL other than the one for POWMAN's clock";
+                return Err(Refused::Unmodelled(what));
+            }
+            _ => return Err(Refused::NoModel),
+        }
+        Ok(())
+    }
+
+    fn reset(&mut self) {
+        self.auxctrl = 0;
+    }
 }
 
 #[cfg(all(test, feature = "rp2040"))]

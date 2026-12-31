@@ -44,9 +44,13 @@
 //! The OTP, as it is on a blank device, but with the Hazard3 as the default
 //! architecture. It can be read and not programmed.
 //!
+//! What else the boot ROM uses: the cause of the last reset, the scratch
+//! registers and the boot vector of POWMAN, the RAM of the USB controller, and
+//! of ACCESSCTRL and SYSCFG a register each. The power domains are all on.
+//!
 //! No other peripheral has a model yet: touching one stops the run with a fault
-//! that names the register. So does the use of the external memory, of the USB
-//! controller's RAM and of the debug components.
+//! that names the register. So does the use of the external memory and of the
+//! debug components.
 //!
 //! The core voltage regulator holds its output, VREG_LX, at 1.1 V, which is its
 //! average: the switching is not modelled. DVDD is on it unless the board
@@ -93,6 +97,7 @@ use microsim_riscv::hazard3;
 use microsim_riscv::hazard3::mcu::{Builder, Config as CoreConfig, Describe};
 pub use microsim_riscv::hazard3::mcu::{Mcu, Standalone};
 
+use crate::accessctrl::{self, Accessctrl};
 use crate::bootram::{self, BootRam};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::clocks::{self, Clocks};
@@ -101,14 +106,17 @@ use crate::otp::{self, Otp};
 use crate::pads_bank0::{self, PadsBank0};
 use crate::pads_qspi::{self, PadsQspi};
 use crate::pll::{self, Pll};
+use crate::powman::{self, Powman};
 use crate::psm::{self, Psm};
 use crate::regulator::{output_add, supply_net};
 use crate::resets::{self, Resets};
 use crate::rosc::{self, Rosc};
 use crate::sha256::{self, Sha256};
 use crate::sio::{self, Sio};
+use crate::syscfg::{self, Rp2350Syscfg};
 use crate::ticks::{self, Ticks};
 use crate::trng::{self, Trng};
+use crate::usb_ram::UsbRam;
 use crate::watchdog::{self, Watchdog};
 use crate::xosc::{self, Xosc};
 use crate::{BLOCK, Common, Shared, io_bank0, io_qspi, pad, reset};
@@ -183,9 +191,8 @@ const EXTERNAL: &str = "the external memory";
 /// What else has no model and is no peripheral with registers in the
 /// description: its name on the bus, its addresses, and what a fault says of
 /// it. Tables 13 to 15 have where each starts.
-const AREAS: [(&str, RangeInclusive<u32>, &str); 3] = [
+const AREAS: [(&str, RangeInclusive<u32>, &str); 2] = [
     ("CORESIGHT_PERIPH", 0x4014_0000..=0x4014_FFFF, "a debug component of CoreSight"),
-    ("USBCTRL_DPRAM", 0x5010_0000..=0x5010_0FFF, "the USB controller's RAM"),
     ("SIO_NONSEC", 0xD002_0000..=0xD002_0FFF, "the Non-secure SIO"),
 ];
 
@@ -361,15 +368,7 @@ impl Config {
         builder.memory("sram", *sram.start(), size(&sram), true, 0);
 
         // The addresses that something has, to find those that nothing has.
-        let mut claimed = Vec::new();
-        for name in XIP {
-            let window = memory(chip, name).map_err(refused)?;
-            builder.peripheral(name, *window.start(), *window.end(), Area(EXTERNAL));
-        }
-        for (name, area, what) in AREAS {
-            builder.peripheral(name, *area.start(), *area.end(), Area(what));
-            claimed.push(area);
-        }
+        let mut claimed = areas_add(chip, &mut builder).map_err(refused)?;
         // The power-on state machine comes first, as a reset asks each in turn,
         // and what the others keep over the watchdog's is in its WDSEL.
         let mut peripherals: Vec<_> = chip.peripherals.iter().collect();
@@ -431,10 +430,31 @@ impl Describe for Config {
     }
 }
 
+/// Add what is on the bus of `chip` and is no peripheral with registers: the
+/// external memory's windows, the USB controller's RAM and [`AREAS`]. Gives the
+/// addresses of the last two.
+fn areas_add(chip: &Chip, builder: &mut Builder) -> Result<Vec<RangeInclusive<u32>>, String> {
+    for name in XIP {
+        let window = memory(chip, name)?;
+        builder.peripheral(name, *window.start(), *window.end(), Area(EXTERNAL));
+    }
+    let window = memory(chip, "usb_dpsram")?;
+    let held = resets::RP2350.bit("USBCTRL_REGS").expect("RESETS has a bit for it");
+    let ram = UsbRam::new(*window.start(), size(&window), held);
+    builder.peripheral("USBCTRL_DPRAM", *window.start(), *window.end(), ram);
+    let mut claimed = vec![window];
+    for (name, area, what) in AREAS {
+        builder.peripheral(name, *area.start(), *area.end(), Area(what));
+        claimed.push(area);
+    }
+    Ok(claimed)
+}
+
 /// The registers that the model of a kind of peripheral implements, if it has
 /// one.
 fn registers(kind: &str) -> Option<&'static [Modelled]> {
     Some(match kind {
+        "accessctrl" => accessctrl::REGISTERS,
         "bootram" => bootram::REGISTERS,
         "clocks" => clocks::variant::RP2350.registers,
         "io_bank0" => io_bank0::RP2350_REGISTERS,
@@ -443,11 +463,13 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "pads_bank0" => pads_bank0::RP2350_REGISTERS,
         "pads_qspi" => pads_qspi::RP2350_REGISTERS,
         "pll" => pll::REGISTERS,
+        "powman" => powman::REGISTERS,
         "psm" => psm::REGISTERS,
         "resets" => resets::REGISTERS,
         "rosc" => rosc::RP2350.registers,
         "sha256" => sha256::REGISTERS,
         "sio" => sio::RP2350_REGISTERS,
+        "syscfg" => syscfg::RP2350_REGISTERS,
         "ticks" => ticks::REGISTERS,
         "trng" => trng::REGISTERS,
         "watchdog" => watchdog::RP2350.registers,
@@ -488,6 +510,7 @@ impl Model<'_> {
             check(&chip.name, peripheral, base, registers)?;
         }
         match &peripheral.kind[..] {
+            "accessctrl" => self.on_bus(names, Accessctrl, builder),
             "bootram" => {
                 let ram = memory(chip, "boot_ram")
                     .map_err(|why| BuildError::Config { chip: chip.name.clone(), why })?;
@@ -510,8 +533,9 @@ impl Model<'_> {
             "pads_bank0" => self.on_bus(names, PadsBank0::RP2350, builder),
             "pads_qspi" => self.on_bus(names, PadsQspi, builder),
             "pll" => self.on_bus(names, Pll::new(usize::from(name != "PLL_SYS")), builder),
+            "powman" => self.on_bus(names, Powman::default(), builder),
             "psm" => self.on_bus(names, Psm::new(&psm::RP2350), builder),
-            "resets" => self.on_bus(names, Resets::new(resettable(chip)), builder),
+            "resets" => self.on_bus(names, Resets::new(resettable(chip), true), builder),
             "rosc" => {
                 let freqa = if from_a3 { rosc::RANDOM } else { 0 };
                 self.on_bus(names, Rosc::new(&rosc::RP2350, freqa), builder);
@@ -519,6 +543,7 @@ impl Model<'_> {
             "sha256" => self.on_bus(names, Sha256::default(), builder),
             // Its interrupts are of the parts without a model.
             "sio" => self.on_bus(names, Sio::new(&sio::RP2350, [0; 2]), builder),
+            "syscfg" => self.on_bus(names, Rp2350Syscfg::default(), builder),
             "ticks" => self.on_bus(names, Ticks, builder),
             "trng" => {
                 let reference = &Sim::component(sim, sim.component()).reference;

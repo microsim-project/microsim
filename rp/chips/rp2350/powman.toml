@@ -1,9 +1,12 @@
 # The registers of POWMAN. RP2350 datasheet, build f6dffdf503a8, section 6.4.
+#
+# Those that are checked are checked against tables 510, 521, 522, 524, 544 to
+# 548, 552, 554 and 555.
 
 interrupts = ["IRQ_POW", "IRQ_TIMER"]
 
 [register]
-BADPASSWD = { offset = 0x00, reset = 0x0000_0000 }
+BADPASSWD = { offset = 0x00, reset = 0x0000_0000, checked = true }
 VREG_CTRL = { offset = 0x04, reset = 0x0000_8050 }
 VREG_STS = { offset = 0x08, reset = 0x0000_0000 }
 VREG = { offset = 0x0C, reset = 0x0000_00B0 }
@@ -14,10 +17,10 @@ BOD = { offset = 0x1C, reset = 0x0000_00B1 }
 BOD_LP_ENTRY = { offset = 0x20, reset = 0x0000_00B0 }
 BOD_LP_EXIT = { offset = 0x24, reset = 0x0000_00B1 }
 LPOSC = { offset = 0x28, reset = 0x0000_0203 }
-CHIP_RESET = { offset = 0x2C, reset = 0x0000_0000 }
-WDSEL = { offset = 0x30, reset = 0x0000_0000 }
+CHIP_RESET = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+WDSEL = { offset = 0x30, reset = 0x0000_0000, checked = true }
 SEQ_CFG = { offset = 0x34, reset = 0x0010_11F0 }
-STATE = { offset = 0x38, reset = 0x0000_000F }
+STATE = { offset = 0x38, reset = 0x0000_000F, checked = true }
 POW_FASTDIV = { offset = 0x3C, reset = 0x0000_0040 }
 POW_DELAY = { offset = 0x40, reset = 0x0000_2011 }
 EXT_CTRL0 = { offset = 0x44, reset = 0x0000_003F }
@@ -37,28 +40,28 @@ ALARM_TIME_63TO48 = { offset = 0x78, reset = 0x0000_0000 }
 ALARM_TIME_47TO32 = { offset = 0x7C, reset = 0x0000_0000 }
 ALARM_TIME_31TO16 = { offset = 0x80, reset = 0x0000_0000 }
 ALARM_TIME_15TO0 = { offset = 0x84, reset = 0x0000_0000 }
-TIMER = { offset = 0x88, reset = 0x0000_0000 }
-PWRUP0 = { offset = 0x8C, reset = 0x0000_003F }
-PWRUP1 = { offset = 0x90, reset = 0x0000_003F }
-PWRUP2 = { offset = 0x94, reset = 0x0000_003F }
-PWRUP3 = { offset = 0x98, reset = 0x0000_003F }
+TIMER = { offset = 0x88, reset = 0x0000_0000, checked = true }
+PWRUP0 = { offset = 0x8C, reset = 0x0000_003F, checked = true }
+PWRUP1 = { offset = 0x90, reset = 0x0000_003F, checked = true }
+PWRUP2 = { offset = 0x94, reset = 0x0000_003F, checked = true }
+PWRUP3 = { offset = 0x98, reset = 0x0000_003F, checked = true }
 CURRENT_PWRUP_REQ = { offset = 0x9C, reset = 0x0000_0000 }
 LAST_SWCORE_PWRUP = { offset = 0xA0, reset = 0x0000_0000 }
 DBG_PWRCFG = { offset = 0xA4, reset = 0x0000_0000 }
-BOOTDIS = { offset = 0xA8, reset = 0x0000_0000 }
+BOOTDIS = { offset = 0xA8, reset = 0x0000_0000, checked = true }
 DBGCONFIG = { offset = 0xAC, reset = 0x0000_0000 }
-SCRATCH0 = { offset = 0xB0, reset = 0x0000_0000 }
-SCRATCH1 = { offset = 0xB4, reset = 0x0000_0000 }
-SCRATCH2 = { offset = 0xB8, reset = 0x0000_0000 }
-SCRATCH3 = { offset = 0xBC, reset = 0x0000_0000 }
-SCRATCH4 = { offset = 0xC0, reset = 0x0000_0000 }
-SCRATCH5 = { offset = 0xC4, reset = 0x0000_0000 }
-SCRATCH6 = { offset = 0xC8, reset = 0x0000_0000 }
-SCRATCH7 = { offset = 0xCC, reset = 0x0000_0000 }
-BOOT0 = { offset = 0xD0, reset = 0x0000_0000 }
-BOOT1 = { offset = 0xD4, reset = 0x0000_0000 }
-BOOT2 = { offset = 0xD8, reset = 0x0000_0000 }
-BOOT3 = { offset = 0xDC, reset = 0x0000_0000 }
+SCRATCH0 = { offset = 0xB0, reset = 0x0000_0000, checked = true }
+SCRATCH1 = { offset = 0xB4, reset = 0x0000_0000, checked = true }
+SCRATCH2 = { offset = 0xB8, reset = 0x0000_0000, checked = true }
+SCRATCH3 = { offset = 0xBC, reset = 0x0000_0000, checked = true }
+SCRATCH4 = { offset = 0xC0, reset = 0x0000_0000, checked = true }
+SCRATCH5 = { offset = 0xC4, reset = 0x0000_0000, checked = true }
+SCRATCH6 = { offset = 0xC8, reset = 0x0000_0000, checked = true }
+SCRATCH7 = { offset = 0xCC, reset = 0x0000_0000, checked = true }
+BOOT0 = { offset = 0xD0, reset = 0x0000_0000, checked = true }
+BOOT1 = { offset = 0xD4, reset = 0x0000_0000, checked = true }
+BOOT2 = { offset = 0xD8, reset = 0x0000_0000, checked = true }
+BOOT3 = { offset = 0xDC, reset = 0x0000_0000, checked = true }
 INTR = { offset = 0xE0, reset = 0x0000_0000 }
 INTE = { offset = 0xE4, reset = 0x0000_0000 }
 INTF = { offset = 0xE8, reset = 0x0000_0000 }

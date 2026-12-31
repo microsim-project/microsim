@@ -16,6 +16,8 @@ mod rp2350_gpio;
 #[cfg(feature = "rp2350")]
 mod rp2350_otp;
 #[cfg(feature = "rp2350")]
+mod rp2350_powman;
+#[cfg(feature = "rp2350")]
 mod rp2350_random;
 #[cfg(feature = "rp2350")]
 mod rp2350_watchdog;

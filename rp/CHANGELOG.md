@@ -67,8 +67,10 @@ What changes for users of `microsim-rp`.
   RP2350-E9. The TRNG gives raw samples, and the SHA-256 accelerator digests
   what the core writes to it. The OTP can be read, and holds what a blank device
   does, with the Hazard3 as the default architecture. The watchdog resets the
-  chip, and so does a low level on the pin RUN. No other peripheral has a
-  model yet, and touching one is a fault that names the register.
+  chip, and so does a low level on the pin RUN. POWMAN has the cause of the last
+  reset, its scratch registers and the boot vector, and the USB controller's RAM
+  holds data. No other peripheral has a model yet, and touching one is a fault
+  that names the register.
 - RP2040: a peripheral that RESETS puts into reset stops at once. Before, its
   interrupt could stay requested, the UART sent the rest of its character, and
   after a short reset the first transfer of a UART, an SPI or an I2C could come

@@ -11,6 +11,8 @@
     allow(dead_code, reason = "the shared modules have what only one of the chips uses")
 )]
 
+#[cfg(feature = "rp2350")]
+mod accessctrl;
 #[cfg(feature = "rp2040")]
 mod adc;
 pub mod blueprint;
@@ -39,6 +41,8 @@ mod pads_bank0;
 mod pads_qspi;
 mod pio;
 mod pll;
+#[cfg(feature = "rp2350")]
+mod powman;
 mod psm;
 #[cfg(all(test, feature = "rp2040"))]
 mod pull_tests;
@@ -58,7 +62,6 @@ mod sio;
 mod spi;
 #[cfg(feature = "rp2040")]
 mod ssi;
-#[cfg(feature = "rp2040")]
 mod syscfg;
 #[cfg(feature = "rp2040")]
 mod sysinfo;
@@ -72,6 +75,8 @@ mod trng;
 mod uart;
 #[cfg(feature = "rp2040")]
 mod usb;
+#[cfg(feature = "rp2350")]
+mod usb_ram;
 mod voltage_select;
 mod watchdog;
 #[cfg(feature = "rp2040")]

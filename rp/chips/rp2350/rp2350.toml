@@ -91,6 +91,7 @@ size = 0x1000
 kind = "syscfg"
 base = 0x4000_8000
 size = 0x1000
+checked = true
 
 [peripheral.CLOCKS]
 kind = "clocks"
@@ -161,6 +162,7 @@ checked = true
 kind = "accessctrl"
 base = 0x4006_0000
 size = 0x1000
+checked = true
 
 [peripheral.BUSCTRL]
 kind = "busctrl"
@@ -281,6 +283,7 @@ kind = "powman"
 base = 0x4010_0000
 size = 0x1000
 interrupts = { IRQ_POW = 44, IRQ_TIMER = 45 }
+checked = true
 
 [peripheral.TICKS]
 kind = "ticks"

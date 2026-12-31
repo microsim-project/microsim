@@ -470,7 +470,7 @@ fn sysinfo_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 
 /// Add the reset controller.
 fn resets_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let block = Resets::new(std::mem::take(&mut cx.resettable));
+    let block = Resets::new(std::mem::take(&mut cx.resettable), false);
     let block = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, block);
 }
