@@ -61,7 +61,7 @@ pub fn nrf52840(elf: &[u8]) -> Nrf {
 }
 
 /// Places a crystal between two nets, with a capacitor from each to `ground`.
-fn crystal_place(sim: &mut Sim, [input, output]: [NetId; 2], ground: NetId, hz: Frequency) {
+pub fn crystal_place(sim: &mut Sim, [input, output]: [NetId; 2], ground: NetId, hz: Frequency) {
     let mut board = sim.component_build("Y1", None);
     let pins = Pins { input, output, ground };
     crystal_add(&mut board, pins, Crystal::new(hz), Capacitance::from_pf(12));

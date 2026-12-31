@@ -19,6 +19,7 @@ microsim-msp430.workspace = true
 microsim-nrf.workspace = true
 microsim-parts.workspace = true
 microsim-proto.workspace = true
+microsim-py32.workspace = true
 microsim-riscv.workspace = true
 microsim-rp.workspace = true
 microsim-stm32.workspace = true

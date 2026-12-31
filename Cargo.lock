@@ -430,6 +430,7 @@ dependencies = [
  "microsim-nrf",
  "microsim-parts",
  "microsim-proto",
+ "microsim-py32",
  "microsim-riscv",
  "microsim-rp",
  "microsim-stm32",

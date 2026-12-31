@@ -36,6 +36,7 @@
 mod args;
 mod benchmark;
 mod boards;
+mod can;
 mod cores;
 mod i2c;
 mod measure;
@@ -66,6 +67,7 @@ fn benchmarks() -> Vec<Benchmark> {
         i2c::BENCHMARKS,
         uart::BENCHMARKS,
         usb::BENCHMARKS,
+        can::BENCHMARKS,
         timer::BENCHMARKS,
     ]
     .concat()
