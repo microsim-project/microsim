@@ -47,159 +47,297 @@
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
-//!
-//! ```
+#![cfg_attr(feature = "classic", doc = "```")]
+#![cfg_attr(not(feature = "classic"), doc = "```ignore")]
 //! use microsim_avr::atmega328p::*;
 //!
 //! let mcu = Standalone::new(Config::new(device())).unwrap();
 //! assert!(mcu.pad("PB5").is_ok());
 //! ```
+//!
+//! The chips need the feature of their core: `classic` for the ATmega and
+//! ATtiny chips with the AVRe or AVRe+ core, and `xt` for the ATtiny1614,
+//! ATtiny1616 and ATtiny1617, with the AVRxt core. Neither is on by default.
 
+#![cfg_attr(
+    not(all(feature = "classic", feature = "xt")),
+    allow(dead_code, reason = "what the cores share, not every core uses")
+)]
+
+#[cfg(feature = "classic")]
 mod adc;
 mod alu;
+#[cfg(feature = "classic")]
 pub mod atmega168p;
+#[cfg(feature = "classic")]
 pub mod atmega16u2;
+#[cfg(feature = "classic")]
 mod atmega16u4;
+#[cfg(feature = "classic")]
 pub mod atmega2560;
+#[cfg(feature = "classic")]
 pub mod atmega328p;
+#[cfg(feature = "classic")]
 pub mod atmega32u4;
+#[cfg(feature = "classic")]
 mod atmega48;
+#[cfg(feature = "classic")]
 mod atmega640;
+#[cfg(feature = "classic")]
 mod atmega8u2;
+#[cfg(feature = "classic")]
 pub mod attiny13a;
+#[cfg(feature = "xt")]
 pub mod attiny1614;
+#[cfg(feature = "xt")]
 mod attiny1614_family;
+#[cfg(feature = "xt")]
 pub mod attiny1616;
+#[cfg(feature = "xt")]
 pub mod attiny1617;
+#[cfg(feature = "classic")]
 pub mod attiny1634;
+#[cfg(feature = "classic")]
 pub mod attiny167;
+#[cfg(feature = "classic")]
 pub mod attiny2313a;
+#[cfg(feature = "classic")]
 mod attiny2313a_family;
+#[cfg(feature = "classic")]
 pub mod attiny24a;
+#[cfg(feature = "classic")]
 mod attiny24a_family;
+#[cfg(feature = "classic")]
 pub mod attiny25;
+#[cfg(feature = "classic")]
 mod attiny25_family;
+#[cfg(feature = "classic")]
 pub mod attiny261a;
+#[cfg(feature = "classic")]
 mod attiny261a_family;
+#[cfg(feature = "classic")]
 pub mod attiny4313;
+#[cfg(feature = "classic")]
 pub mod attiny43u;
+#[cfg(feature = "classic")]
 pub mod attiny441;
+#[cfg(feature = "classic")]
 mod attiny441_family;
+#[cfg(feature = "classic")]
 pub mod attiny44a;
+#[cfg(feature = "classic")]
 pub mod attiny45;
+#[cfg(feature = "classic")]
 pub mod attiny461a;
+#[cfg(feature = "classic")]
 pub mod attiny48;
+#[cfg(feature = "classic")]
 mod attiny48_family;
+#[cfg(feature = "classic")]
 pub mod attiny828;
+#[cfg(feature = "classic")]
 pub mod attiny841;
+#[cfg(feature = "classic")]
 pub mod attiny84a;
+#[cfg(feature = "classic")]
 pub mod attiny85;
+#[cfg(feature = "classic")]
 pub mod attiny861a;
+#[cfg(feature = "classic")]
 pub mod attiny87;
+#[cfg(feature = "classic")]
 mod attiny87_family;
+#[cfg(feature = "classic")]
 pub mod attiny88;
 pub mod blueprint;
+#[cfg(feature = "classic")]
 mod ccp;
+#[cfg(feature = "classic")]
 pub mod chip;
+#[cfg(feature = "classic")]
 mod clkcr;
+#[cfg(feature = "classic")]
 mod clkcsr;
+#[cfg(feature = "classic")]
 mod clock_switch;
+#[cfg(feature = "classic")]
 mod comparator;
+#[cfg(feature = "classic")]
 pub mod cpu;
+#[cfg(feature = "classic")]
 mod device;
+#[cfg(feature = "classic")]
 mod didr;
+#[cfg(feature = "classic")]
 mod edge_detector;
+#[cfg(feature = "classic")]
 mod eeprom;
+mod error;
+#[cfg(feature = "classic")]
 mod exint;
+#[cfg(feature = "classic")]
 mod fast_pll;
+#[cfg(feature = "classic")]
 mod fast_timer;
+mod frame;
+#[cfg(feature = "classic")]
 mod fuses;
+#[cfg(feature = "classic")]
 mod gpio;
+#[cfg(feature = "classic")]
 mod gpior;
+#[cfg(feature = "classic")]
 mod gtccr;
+#[cfg(feature = "classic")]
 mod jtag;
+#[cfg(feature = "classic")]
 mod layout;
+#[cfg(feature = "classic")]
 mod lin;
+#[cfg(feature = "classic")]
 mod pll;
+#[cfg(feature = "classic")]
 mod portcr;
+#[cfg(feature = "classic")]
 mod power;
+#[cfg(feature = "classic")]
 mod rc;
+#[cfg(feature = "classic")]
 mod remap;
+#[cfg(any(feature = "classic", feature = "xt"))]
 mod reset;
+#[cfg(feature = "classic")]
 mod revision;
+#[cfg(feature = "classic")]
 mod shared;
+mod signature;
+#[cfg(feature = "classic")]
 mod sleep;
+#[cfg(feature = "classic")]
 mod spi;
+#[cfg(feature = "classic")]
 mod spm;
+#[cfg(feature = "classic")]
 mod system;
+#[cfg(feature = "classic")]
 mod timer;
+#[cfg(feature = "classic")]
 mod timer10;
+#[cfg(feature = "classic")]
 mod timer16;
+#[cfg(feature = "classic")]
 mod timer8;
+#[cfg(feature = "classic")]
 mod timer8_16;
+#[cfg(feature = "classic")]
 mod tocpm;
+#[cfg(feature = "classic")]
 mod twi;
+#[cfg(feature = "classic")]
 mod twi_slave;
+#[cfg(feature = "classic")]
 mod ulp_erratum;
+#[cfg(feature = "classic")]
 mod usart;
+#[cfg(feature = "classic")]
 mod usb;
+#[cfg(feature = "classic")]
 mod usi;
+#[cfg(feature = "classic")]
 mod wdt;
+#[cfg(feature = "classic")]
 mod xmem;
+#[cfg(feature = "xt")]
 pub mod xt;
+#[cfg(feature = "classic")]
 mod xtal1;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "classic"))]
 mod asm;
-#[cfg(test)]
+#[cfg(all(test, feature = "classic"))]
 mod atdf_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "classic"))]
 mod output_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "classic"))]
 mod pull_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "classic"))]
 mod testing;
-#[cfg(test)]
+#[cfg(all(test, feature = "classic"))]
 mod tests;
 
 /// The descriptions of the chips this crate models, for a registry of
 /// parts by name. Each has the chip's parts, by ordering code.
 pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = &[
+    #[cfg(feature = "classic")]
     atmega48::atmega328p,
+    #[cfg(feature = "classic")]
     atmega48::atmega168p,
+    #[cfg(feature = "classic")]
     atmega640::atmega2560,
+    #[cfg(feature = "classic")]
     atmega16u4::atmega32u4,
+    #[cfg(feature = "classic")]
     atmega8u2::atmega16u2,
+    #[cfg(feature = "classic")]
     attiny13a::description,
+    #[cfg(feature = "classic")]
     attiny24a_family::attiny24a,
+    #[cfg(feature = "classic")]
     attiny24a_family::attiny44a,
+    #[cfg(feature = "classic")]
     attiny24a_family::attiny84a,
+    #[cfg(feature = "classic")]
     attiny25_family::attiny25,
+    #[cfg(feature = "classic")]
     attiny25_family::attiny45,
+    #[cfg(feature = "classic")]
     attiny25_family::attiny85,
+    #[cfg(feature = "classic")]
     attiny2313a_family::attiny2313a,
+    #[cfg(feature = "classic")]
     attiny2313a_family::attiny4313,
+    #[cfg(feature = "classic")]
     attiny48_family::attiny48,
+    #[cfg(feature = "classic")]
     attiny48_family::attiny88,
+    #[cfg(feature = "classic")]
     attiny261a_family::attiny261a,
+    #[cfg(feature = "classic")]
     attiny261a_family::attiny461a,
+    #[cfg(feature = "classic")]
     attiny261a_family::attiny861a,
+    #[cfg(feature = "classic")]
     attiny441_family::attiny441,
+    #[cfg(feature = "classic")]
     attiny441_family::attiny841,
+    #[cfg(feature = "classic")]
     attiny828::description,
+    #[cfg(feature = "xt")]
     attiny1614_family::attiny1614,
+    #[cfg(feature = "xt")]
     attiny1614_family::attiny1616,
+    #[cfg(feature = "xt")]
     attiny1614_family::attiny1617,
+    #[cfg(feature = "classic")]
     attiny1634::description,
+    #[cfg(feature = "classic")]
     attiny87_family::attiny87,
+    #[cfg(feature = "classic")]
     attiny87_family::attiny167,
+    #[cfg(feature = "classic")]
     attiny43u::description,
 ];
 
-pub use cpu::{Cpu, Cycles};
-pub use device::{Device, Error};
+pub use alu::Cycles;
+#[cfg(feature = "classic")]
+pub use cpu::Cpu;
+#[cfg(feature = "classic")]
+pub use device::Device;
+pub use error::Error;
 pub use microsim_core::ComponentFault;
+#[cfg(feature = "classic")]
 use microsim_core::FindingKind;
+#[cfg(feature = "classic")]
 use shared::{Shared, Vectors};
 
 /// What the CPU core needs from the rest of the chip.
@@ -208,6 +346,7 @@ use shared::{Shared, Vectors};
 /// data memory, addressed in bytes. The CPU handles the parts of data memory
 /// that live inside the core (r0..r31, SP and SREG) and never passes those
 /// addresses to the bus.
+#[cfg(feature = "classic")]
 pub trait Bus {
     /// What ends an instruction early: a fault, or whatever else the bus
     /// stops an instruction for.

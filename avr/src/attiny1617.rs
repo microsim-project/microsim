@@ -4,7 +4,7 @@
 
 use std::sync::OnceLock;
 
-pub use super::device::Error;
+pub use super::error::Error;
 pub use super::xt::Description;
 pub use super::xt::chip::{Config, Mcu, Memory, Processor, Standalone};
 

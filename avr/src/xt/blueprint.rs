@@ -15,7 +15,7 @@ use super::chip::{Config, Processor};
 use super::description::Description;
 use super::fuses::{self, EEPROM_ADDRESS};
 use crate::blueprint::fuse_clash;
-use crate::device::Error;
+use crate::error::Error;
 
 /// The part `part` of `chip`, such as `"ATtiny1614-SSN"`, as it is shipped.
 pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {

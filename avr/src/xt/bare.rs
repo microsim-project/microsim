@@ -10,7 +10,7 @@ use microsim_core::ComponentFault;
 use microsim_loader::{LoadError, Segment};
 
 use super::{Access, Answer, Bus, Config, Cpu, Step};
-use crate::cpu::Cycles;
+use crate::alu::Cycles;
 
 /// The last address of SRAM. DS40002204A figure 6-1.
 pub const RAM_END: u16 = 0x3FFF;

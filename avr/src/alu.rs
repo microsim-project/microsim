@@ -5,7 +5,20 @@
 //! descriptions in DS40002198B chapter 6 give one column's numbers in the
 //! others. Each core decodes what it has beside them.
 
-use crate::cpu::{Cycles, flag};
+/// CPU clock cycles taken by one instruction.
+pub type Cycles = u8;
+
+/// Bit masks of the status register.
+pub mod flag {
+    pub const C: u8 = 1 << 0;
+    pub const Z: u8 = 1 << 1;
+    pub const N: u8 = 1 << 2;
+    pub const V: u8 = 1 << 3;
+    pub const S: u8 = 1 << 4;
+    pub const H: u8 = 1 << 5;
+    pub const T: u8 = 1 << 6;
+    pub const I: u8 = 1 << 7;
+}
 
 /// The low bytes of the pointer registers.
 pub(crate) const X: usize = 26;

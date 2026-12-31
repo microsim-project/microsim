@@ -4,6 +4,9 @@ What changes for users of `microsim-avr`.
 
 ## 0.3.0 (unreleased)
 
+- Breaking: the chips need the feature of their core, `classic` for the ATmega
+  and ATtiny chips with the AVRe or AVRe+ core, and `xt` for the ATtiny1614,
+  ATtiny1616 and ATtiny1617. Neither is on by default.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0, `microsim-desc` 0.3.0, `microsim-loader`
   0.3.0 and `microsim-proto` 0.3.0.

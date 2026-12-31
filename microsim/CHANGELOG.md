@@ -24,7 +24,9 @@ re-exports. The crates' own changelogs have the detail.
 - registry: Bump to 0.2.0.
 - proto: Bump to 0.3.0.
 - arm: Bump to 0.3.0.
-- avr: Bump to 0.3.0.
+- avr: Bump to 0.3.0. The feature `avr-classic` has only the chips with the
+  classic core, `avr-xt` only the ATtiny1614, ATtiny1616 and ATtiny1617, and
+  `avr` both.
 - riscv: Bump to 0.3.0, which adds the QingKe V2A core of the CH32V003.
 - stm8: Bump to 0.3.0.
 - stm32: Bump to 0.3.0.

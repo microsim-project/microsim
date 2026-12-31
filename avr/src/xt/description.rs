@@ -9,7 +9,7 @@ use super::{
     ac, adc, bod, ccl, clkctrl, cpuint, crcscan, dac, evsys, identity, nvmctrl, port, rstctrl, rtc,
     slpctrl, spi, storage, tca, tcb, tcd, twi, usart, vref, wdt,
 };
-use crate::device::Error;
+use crate::error::Error;
 
 /// The instruction set of the chips that this describes, as a description
 /// names it.

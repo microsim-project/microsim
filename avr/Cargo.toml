@@ -12,6 +12,15 @@ exclude.workspace = true
 # The tests are one binary, tests/tests.rs.
 autotests = false
 
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+# The ATmega and ATtiny chips with the classic core, AVRe or AVRe+.
+classic = []
+# The tinyAVR 1-series, with the AVRxt core.
+xt = []
+
 [dependencies]
 microsim-desc.workspace = true
 microsim-core.workspace = true
@@ -27,6 +36,10 @@ microsim-parts.workspace = true
 [[test]]
 name = "tests"
 path = "tests/tests.rs"
+
+[[example]]
+name = "blink_vcd"
+required-features = ["classic"]
 
 [lints]
 workspace = true

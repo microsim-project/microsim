@@ -20,7 +20,7 @@ use crate::registry::{self, Listing, NoSuchPart, Source};
 /// the builder says otherwise.
 ///
 /// ```
-/// # #[cfg(feature = "avr")]
+/// # #[cfg(feature = "avr-classic")]
 /// # fn main() -> Result<(), microsim_registry::PartError> {
 /// use microsim_core::sim::Sim;
 ///
@@ -35,7 +35,7 @@ use crate::registry::{self, Listing, NoSuchPart, Source};
 /// assert_eq!(u1.pad("PB5"), Ok(led));
 /// # Ok(())
 /// # }
-/// # #[cfg(not(feature = "avr"))]
+/// # #[cfg(not(feature = "avr-classic"))]
 /// # fn main() {}
 /// ```
 pub fn part(name: &str) -> Result<PartBuilder, PartError> {
@@ -60,7 +60,7 @@ fn blueprint(listing: &Listing) -> Result<Box<dyn Blueprint>, PartError> {
 fn chip_blueprint(listing: &Listing, chip: &'static Chip) -> Result<Box<dyn Blueprint>, PartError> {
     let not_buildable = |why: String| PartError::NotBuildable { part: listing.name().into(), why };
     match listing.family {
-        #[cfg(feature = "avr")]
+        #[cfg(any(feature = "avr-classic", feature = "avr-xt"))]
         registry::Family::Avr => microsim_avr::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
         #[cfg(any(
@@ -95,7 +95,7 @@ fn chip_blueprint(listing: &Listing, chip: &'static Chip) -> Result<Box<dyn Blue
             .map_err(|error| not_buildable(error.to_string())),
         registry::Family::Parts => unreachable!("only a chip has a chip's description"),
         #[cfg(not(all(
-            feature = "avr",
+            any(feature = "avr-classic", feature = "avr-xt"),
             any(
                 feature = "stm32c0",
                 feature = "stm32f3",

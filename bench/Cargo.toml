@@ -11,7 +11,7 @@ autotests = false
 [dependencies]
 microsim-arm = { workspace = true, features = ["armv6m", "armv7m", "armv8m"] }
 microsim-asm.workspace = true
-microsim-avr.workspace = true
+microsim-avr = { workspace = true, features = ["classic", "xt"] }
 microsim-core.workspace = true
 microsim-devices.workspace = true
 microsim-loader.workspace = true

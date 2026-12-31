@@ -56,6 +56,7 @@ use crate::portcr::Portcr;
 use crate::power::{self, Gate, Reduction};
 use crate::rc::RcOscillator;
 use crate::remap::Remap;
+use crate::signature::signature_check;
 use crate::{Shared, Vectors, didr, edge_detector, timer8_16, tocpm, ulp_erratum};
 
 /// The electrical characteristics of the bus keepers, whose strength the
@@ -613,7 +614,7 @@ impl Config {
     /// How long the chip stays in reset after a reset, as the fuses select
     /// for a clock source of `source_hz` and a watchdog oscillator of
     /// `watchdog_hz`.
-    pub(crate) fn delay(&self, source_hz: u64, watchdog_hz: u64) -> Result<fuses::Delay, String> {
+    pub(crate) fn delay(&self, source_hz: u64, watchdog_hz: u64) -> Result<reset::Delay, String> {
         fuses::delay(self.device, &self.fuses, source_hz, watchdog_hz)
     }
 
@@ -672,7 +673,7 @@ struct Clocking {
     /// the chip has found it, and nothing runs before. See [`FromBoard`].
     clock: fuses::SystemClock,
     /// How long the chip stays in reset.
-    delay: fuses::Delay,
+    delay: reset::Delay,
 }
 
 impl From<&'static Device> for Config {
@@ -771,7 +772,7 @@ impl Image {
                     locks_write(&mut locks, offset, data);
                 }
                 Place::Signature(offset) => {
-                    fuses::signature_check(&device.name, &device.signature, offset, data)?;
+                    signature_check(&device.name, &device.signature, offset, data)?;
                 }
             }
         }
@@ -1131,12 +1132,7 @@ impl chip::Memory for Memory {
                 Place::Fuses(offset) => fuses::fuses_check(self.device, &self.fuses, offset, data)?,
                 Place::Locks(offset) => fuses::locks_check(self.device, offset, data)?,
                 Place::Signature(offset) => {
-                    fuses::signature_check(
-                        &self.device.name,
-                        &self.device.signature,
-                        offset,
-                        data,
-                    )?;
+                    signature_check(&self.device.name, &self.device.signature, offset, data)?;
                 }
             }
         }

@@ -58,8 +58,6 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{InputId, Level, Nets};
 use microsim_core::sim::{Clock, Time, first};
 
-use crate::fuses::Delay;
-
 mod brown_out;
 mod power_on;
 mod window;
@@ -91,6 +89,43 @@ pub(crate) struct Logic {
     /// What holds the chip in reset while VCC is below VPOT.
     supply: PowerOn,
     brown_out: Option<Detector>,
+}
+
+/// How long a chip stays in reset after a reset, as SUT and CKSEL select
+/// it: a number of cycles of the clock source, CK, and then the time-out
+/// tTOUT, a number of cycles of the watchdog oscillator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Delay {
+    /// Cycles of the clock source.
+    pub ck: u64,
+    /// The frequency of the clock source.
+    pub source_hz: u64,
+    /// Cycles of the watchdog oscillator: tTOUT.
+    pub time_out: u64,
+    /// The frequency of the watchdog oscillator.
+    pub watchdog_hz: u64,
+}
+
+impl Delay {
+    /// The time it takes.
+    ///
+    /// At its nominal 128 kHz the watchdog oscillator makes tTOUT 4 ms or
+    /// 64 ms, as DS40002061B table 9-14 has it. Table 9-2 gives it typically as
+    /// 4.1 ms and 65 ms at VCC = 5.0 V, for the same cycles, as the
+    /// frequency depends on VCC (section 9.2.2). The model does not change
+    /// the frequency with VCC.
+    ///
+    /// The cycles of each clock are rounded down to the picosecond, as a
+    /// clock's edge times are, so that n of them end at its nth edge.
+    pub fn time(&self) -> Time {
+        let time = |cycles, hz| Time::from_ps(cycles * 1_000_000_000_000 / hz);
+        time(self.ck, self.source_hz) + time(self.time_out, self.watchdog_hz)
+    }
+
+    /// One cycle of the clock source.
+    pub fn clock_period(&self) -> Time {
+        Time::from_ps(1_000_000_000_000 / self.source_hz)
+    }
 }
 
 /// How long the chip stays in reset after a reset.
@@ -435,5 +470,5 @@ async fn reset(cx: &Cx<Logic>, powered: Time, rose: Option<Time>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "classic"))]
 mod tests;

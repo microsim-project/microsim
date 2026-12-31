@@ -322,6 +322,7 @@ pub fn atdf_signature(atdf: &microsim_atdf::Device) -> Vec<u8> {
 /// them: as captions of BOOTSZ's values, such as "Boot Flash size=256 words
 /// start address=$3F00". Each start has to be the size before the end of the
 /// chip's flash.
+#[cfg(feature = "classic")]
 pub fn atdf_boot_words(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<u32> {
     let fuse = atdf.module("FUSE").unwrap();
     let mut bitfields = fuse.register_groups[0].registers.iter().flat_map(|r| &r.bitfields);
@@ -344,6 +345,7 @@ pub fn atdf_boot_words(chip: &Chip, atdf: &microsim_atdf::Device) -> Vec<u32> {
 
 /// The supply pins of the chip's package `package` in the order of its pins,
 /// as `"7 VCC"`, and the number of pins it has.
+#[cfg(feature = "classic")]
 pub fn supply_pins(chip: &Chip, package: &str) -> (Vec<String>, usize) {
     let package = chip.packages.iter().find(|p| p.name == package).unwrap();
     assert!(package.unconnected.is_empty(), "{}", package.name);
@@ -352,6 +354,7 @@ pub fn supply_pins(chip: &Chip, package: &str) -> (Vec<String>, usize) {
 }
 
 /// The speed grade of the VCC of `part`, as millivolts and megahertz.
+#[cfg(feature = "classic")]
 pub fn speed_grade(chip: &Chip, part: &str) -> Vec<(i64, u64)> {
     let supplies = chip.supplies_of(chip.part(part).unwrap());
     let vcc = supplies.iter().find(|supply| supply.name == "VCC").unwrap();

@@ -39,7 +39,7 @@ microsim-asm.workspace = true
 # By path alone, which cargo leaves out when it publishes: microsim-avr's tests
 # depend on this crate, and with a version here neither could be published
 # before the other.
-microsim-avr = { path = "../avr" }
+microsim-avr = { path = "../avr", features = ["classic"] }
 
 [[test]]
 name = "tests"

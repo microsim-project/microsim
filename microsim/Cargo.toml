@@ -40,7 +40,14 @@ full = [
   "proto",
   "board",
 ]
-avr = ["dep:microsim-avr", "microsim-registry/avr"]
+# Every AVR chip.
+avr = ["avr-classic", "avr-xt"]
+avr-classic = [
+  "dep:microsim-avr",
+  "microsim-avr/classic",
+  "microsim-registry/avr-classic",
+]
+avr-xt = ["dep:microsim-avr", "microsim-avr/xt", "microsim-registry/avr-xt"]
 # Every ARM architecture.
 arm = ["armv6m", "armv7m", "armv8m"]
 armv6m = ["dep:microsim-arm", "microsim-arm/armv6m"]

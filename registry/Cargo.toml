@@ -29,7 +29,10 @@ full = [
   "lpc",
   "parts",
 ]
-avr = ["dep:microsim-avr"]
+# Every AVR chip.
+avr = ["avr-classic", "avr-xt"]
+avr-classic = ["dep:microsim-avr", "microsim-avr/classic"]
+avr-xt = ["dep:microsim-avr", "microsim-avr/xt"]
 stm8 = ["dep:microsim-stm8"]
 # Every series of the STM32.
 stm32 = ["stm32c0", "stm32f3", "stm32f4", "stm32g0", "stm32u5"]

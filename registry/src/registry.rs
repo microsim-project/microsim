@@ -89,7 +89,8 @@ impl Listing {
 
 /// List the checked parts of a family's chips.
 #[cfg(any(
-    feature = "avr",
+    feature = "avr-classic",
+    feature = "avr-xt",
     feature = "stm32c0",
     feature = "stm32f3",
     feature = "stm32f4",
@@ -171,7 +172,8 @@ pub fn parts() -> &'static [Listing] {
     PARTS.get_or_init(|| {
         #[cfg_attr(
             not(any(
-                feature = "avr",
+                feature = "avr-classic",
+                feature = "avr-xt",
                 feature = "stm32c0",
                 feature = "stm32f3",
                 feature = "stm32f4",
@@ -190,7 +192,7 @@ pub fn parts() -> &'static [Listing] {
             expect(unused_mut, reason = "nothing is listed with no family enabled")
         )]
         let mut parts = Vec::new();
-        #[cfg(feature = "avr")]
+        #[cfg(any(feature = "avr-classic", feature = "avr-xt"))]
         list(&mut parts, Family::Avr, microsim_avr::CHIPS);
         #[cfg(any(
             feature = "stm32c0",

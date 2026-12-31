@@ -30,6 +30,7 @@ use microsim_loader::LoadError;
 
 use crate::device::{Device, Model};
 use crate::eeprom::ELF_ADDRESS;
+use crate::reset::Delay;
 use crate::{adc, clkcr, fast_pll};
 
 /// A fuse byte as a description gives it.
@@ -546,43 +547,6 @@ fn crystal_range(cksel: u8, max_hz: u64) -> (u64, u64) {
     }
 }
 
-/// How long a chip stays in reset after a reset, as SUT and CKSEL select
-/// it: a number of cycles of the clock source, CK, and then the time-out
-/// tTOUT, a number of cycles of the watchdog oscillator.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Delay {
-    /// Cycles of the clock source.
-    pub ck: u64,
-    /// The frequency of the clock source.
-    pub source_hz: u64,
-    /// Cycles of the watchdog oscillator: tTOUT.
-    pub time_out: u64,
-    /// The frequency of the watchdog oscillator.
-    pub watchdog_hz: u64,
-}
-
-impl Delay {
-    /// The time it takes.
-    ///
-    /// At its nominal 128 kHz the watchdog oscillator makes tTOUT 4 ms or
-    /// 64 ms, as DS40002061B table 9-14 has it. Table 9-2 gives it typically as
-    /// 4.1 ms and 65 ms at VCC = 5.0 V, for the same cycles, as the
-    /// frequency depends on VCC (section 9.2.2). The model does not change
-    /// the frequency with VCC.
-    ///
-    /// The cycles of each clock are rounded down to the picosecond, as a
-    /// clock's edge times are, so that n of them end at its nth edge.
-    pub fn time(&self) -> Time {
-        let time = |cycles, hz| Time::from_ps(cycles * 1_000_000_000_000 / hz);
-        time(self.ck, self.source_hz) + time(self.time_out, self.watchdog_hz)
-    }
-
-    /// One cycle of the clock source.
-    pub fn clock_period(&self) -> Time {
-        Time::from_ps(1_000_000_000_000 / self.source_hz)
-    }
-}
-
 /// tTOUT, DS40002061B table 9-2: none, 512 or 8K cycles of the watchdog
 /// oscillator.
 const NO_TIME_OUT: u64 = 0;
@@ -864,31 +828,6 @@ pub(crate) fn locks_check(device: &Device, offset: u32, data: &[u8]) -> Result<(
         }
     }
     Ok(())
-}
-
-/// Check the bytes `data` of an ELF file's `.signature` section, from the byte
-/// `offset`, against the `signature` of the chip `name`.
-///
-/// avr-libc's `<avr/signature.h>` stores the signature the last byte first, as
-/// SIGNATURE_2, SIGNATURE_1 and SIGNATURE_0.
-pub(crate) fn signature_check(
-    name: &str,
-    signature: &[u8],
-    offset: u32,
-    data: &[u8],
-) -> Result<(), LoadError> {
-    let section: Vec<u8> = signature.iter().rev().copied().collect();
-    let start = offset as usize;
-    if section.get(start..start + data.len()) == Some(data) {
-        return Ok(());
-    }
-    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
-    Err(LoadError::Refused(format!(
-        "the ELF file's .signature section has {} from byte {offset}, not {}, the signature of \
-         the {name} with its last byte first",
-        hex(data),
-        hex(&section)
-    )))
 }
 
 // Where avr-gcc links the sections of an ELF file that are not program memory,

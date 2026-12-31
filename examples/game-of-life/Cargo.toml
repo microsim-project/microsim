@@ -11,7 +11,7 @@ repository.workspace = true
 autotests = false
 
 [dependencies]
-microsim = { workspace = true, features = ["avr"] }
+microsim = { workspace = true, features = ["avr-classic"] }
 
 [[test]]
 name = "tests"

@@ -16,7 +16,9 @@
 //!
 //! | Feature   | Module      | What it has                                   |
 //! |-----------|-------------|-----------------------------------------------|
-//! | `avr`     | `avr`       | the AVR core and the ATmega chips             |
+//! | `avr`     | `avr`       | the AVR cores and the ATmega and ATtiny chips |
+//! | `avr-classic` | `avr`   | of these, only the chips with the classic core |
+//! | `avr-xt`  | `avr`       | of these, only the ATtiny1614, ATtiny1616 and ATtiny1617 |
 //! | `arm`     | `arm`       | the Cortex-M0+, Cortex-M4 and Cortex-M33 cores and a bare machine |
 //! | `armv6m`  | `arm`       | of these, only the Cortex-M0+                 |
 //! | `armv7m`  | `arm`       | of these, only the Cortex-M4                  |
@@ -56,15 +58,15 @@
 pub use microsim_arm as arm;
 /// AVR: the CPU core, and chips built from their descriptions. See
 /// [`microsim_avr`].
-///
-/// ```
+#[cfg_attr(feature = "avr-classic", doc = "```")]
+#[cfg_attr(not(feature = "avr-classic"), doc = "```ignore")]
 /// use microsim::avr::atmega328p::{Config, Standalone, device};
 ///
 /// // An ATmega328P on its own, on its internal RC oscillator, undivided.
-/// let mcu = Standalone::new(Config::new(device()).unprogram("CKDIV8")).unwrap();
-/// assert!(mcu.pad("PB5").is_ok());
+/// let mcu = Standalone::new(Config::new(device()).unprogram("CKDIV8")).
+/// unwrap(); assert!(mcu.pad("PB5").is_ok());
 /// ```
-#[cfg(feature = "avr")]
+#[cfg(any(feature = "avr-classic", feature = "avr-xt"))]
 pub use microsim_avr as avr;
 /// Boards built from board files, or from their netlists with parts from a
 /// catalogue. See [`microsim_board`].

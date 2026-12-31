@@ -23,7 +23,7 @@ use microsim_loader::{LoadError, Segment};
 use super::cpu::{Answer, Bus};
 use super::description::Description;
 use super::fuses::{self, Place};
-use crate::fuses::signature_check;
+use crate::signature::signature_check;
 
 /// The registers and memories that an access takes one more cycle to: those of
 /// NVMCTRL, the signature row, the fuses, the user row and the EEPROM. Beside

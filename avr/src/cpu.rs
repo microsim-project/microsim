@@ -16,22 +16,8 @@ use crate::alu::{
     Alu, X, Y, Z, is_two_word, operand_bit, operand_d, operand_q, operand_r, sign_extend,
     undefined_load, undefined_store,
 };
+pub use crate::alu::{Cycles, flag};
 use crate::sleep::Asleep;
-
-/// CPU clock cycles taken by one instruction.
-pub type Cycles = u8;
-
-/// Bit masks of the status register.
-pub mod flag {
-    pub const C: u8 = 1 << 0;
-    pub const Z: u8 = 1 << 1;
-    pub const N: u8 = 1 << 2;
-    pub const V: u8 = 1 << 3;
-    pub const S: u8 = 1 << 4;
-    pub const H: u8 = 1 << 5;
-    pub const T: u8 = 1 << 6;
-    pub const I: u8 = 1 << 7;
-}
 
 /// Data-space addresses of the registers that live inside the core.
 pub const SPL: u16 = 0x5D;

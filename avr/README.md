@@ -7,6 +7,9 @@ ATtiny85, ATtiny48, ATtiny88, ATtiny261A, ATtiny461A, ATtiny861A, ATtiny441,
 ATtiny841, ATtiny828, ATtiny1634, ATtiny87, ATtiny167, ATtiny43U, ATtiny1614,
 ATtiny1616 and ATtiny1617.
 
+The chips need the feature of their core: `xt` for the ATtiny1614, ATtiny1616
+and ATtiny1617, and `classic` for the others. Neither is on by default.
+
 This crate is part of [Microsim](https://github.com/microsim-project/microsim).
 To simulate a chip or a board, depend on
 [`microsim`](https://crates.io/crates/microsim), which re-exports it.

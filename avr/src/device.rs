@@ -13,7 +13,6 @@
 //! address in the I/O range with no register at all.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 
 use microsim_core::chip::SupplyPin;
 use microsim_core::sim::net::Thresholds;
@@ -23,6 +22,7 @@ use microsim_desc::Chip;
 use crate::ccp::CCP;
 use crate::clock_switch::ClockSwitch;
 use crate::eeprom::Eeprom;
+pub use crate::error::Error;
 use crate::fast_pll::FastPll;
 use crate::fuses::{self, FuseByte, FuseField};
 use crate::gpior::Gpior;
@@ -550,32 +550,6 @@ pub(crate) enum Model {
         /// memory goes on to the end of the data space.
         external: u16,
     },
-}
-
-/// Why a chip cannot be built from a description.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Error {
-    /// The description's files could not be read.
-    Description(desc::Error),
-    /// The description gives something our models do not fit.
-    Unsupported(String),
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::Description(error) => write!(f, "cannot read the description: {error}"),
-            Error::Unsupported(why) => write!(f, "cannot build the chip: {why}"),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl From<desc::Error> for Error {
-    fn from(error: desc::Error) -> Self {
-        Error::Description(error)
-    }
 }
 
 #[cfg(test)]

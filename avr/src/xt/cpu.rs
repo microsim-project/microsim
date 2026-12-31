@@ -44,7 +44,7 @@ use crate::alu::{
     Alu, X, Y, Z, is_two_word, operand_bit, operand_d, operand_q, operand_r, sign_extend,
     undefined_load, undefined_store,
 };
-use crate::cpu::{Cycles, flag};
+pub use crate::alu::{Cycles, flag};
 
 /// Data-space addresses of the registers that live inside the core.
 /// DS40002204A section 8.7, with the CPU's registers from 0x30.

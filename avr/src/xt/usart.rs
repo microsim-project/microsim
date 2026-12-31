@@ -73,7 +73,7 @@ use super::description::ModelledRegister;
 use super::pins::{Drives, Input, Output, Pin, Shared};
 use super::slpctrl::Mode;
 use super::temp::Temp;
-use crate::usart::{Format, Parity, Received};
+use crate::frame::{Format, Parity, Received};
 
 const RXDATAL: u32 = 0x00;
 const RXDATAH: u32 = 0x01;

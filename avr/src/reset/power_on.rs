@@ -70,5 +70,5 @@ impl PowerOn {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "classic"))]
 mod tests;

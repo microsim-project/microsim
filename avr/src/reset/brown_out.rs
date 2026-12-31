@@ -132,5 +132,5 @@ fn unknown(cx: &Cx<Logic>) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "classic"))]
 mod tests;
