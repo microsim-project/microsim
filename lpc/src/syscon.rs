@@ -214,7 +214,7 @@ fn index(offset: u32, first: u32) -> Option<usize> {
 impl Block for Syscon {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         let Shared { gates, clocks, .. } = cx.shared::<Shared>();
-        if let Some(value) = clocks.read(offset) {
+        if let Some(value) = clocks.read(offset, cx.time()) {
             return Ok(value);
         }
         if let Some(index) = index(offset, PRESETCTRL) {

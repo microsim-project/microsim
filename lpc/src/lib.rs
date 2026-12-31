@@ -9,6 +9,7 @@ mod bus;
 mod clocks;
 mod groups;
 pub mod lpc55s69;
+mod pll;
 mod pmc;
 mod syscon;
 

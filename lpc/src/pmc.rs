@@ -45,7 +45,10 @@ const RTCOSC32K_RESET: u32 = 0x03FF_0008;
 pub(crate) const PDEN_FRO32K: u32 = 1 << 6;
 const PDEN_XTAL32K: u32 = 1 << 7;
 const PDEN_XTAL32M: u32 = 1 << 8;
+pub(crate) const PDEN_PLL0: u32 = 1 << 9;
+pub(crate) const PDEN_PLL1: u32 = 1 << 10;
 const PDEN_LDOXO32M: u32 = 1 << 20;
+pub(crate) const PDEN_PLL0_SSCG: u32 = 1 << 23;
 /// The main crystal oscillator needs its regulator too.
 const MAIN: u32 = PDEN_XTAL32M | PDEN_LDOXO32M;
 /// Its value after reset, by table 295.

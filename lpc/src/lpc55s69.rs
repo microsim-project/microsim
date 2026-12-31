@@ -163,6 +163,7 @@ pub struct Config {
     /// The part, which decides the package.
     part: Option<String>,
     trust_zone: bool,
+    pll_lock_fails: bool,
     params: Params,
 }
 
@@ -170,7 +171,8 @@ impl Config {
     /// The chip `device`, for a TrustZone enabled image. Building it fails
     /// until it is given its part.
     pub fn new(device: &'static Chip) -> Config {
-        Config { device, part: None, trust_zone: true, params: Params::default() }
+        let params = Params::default();
+        Config { device, part: None, trust_zone: true, pll_lock_fails: false, params }
     }
 
     /// The part, such as `LPC55S69JBD100`. Building the chip fails if the
@@ -186,6 +188,14 @@ impl Config {
     /// run.
     pub fn trust_zone(mut self, enabled: bool) -> Config {
         self.trust_zone = enabled;
+        self
+    }
+
+    /// Whether the LOCK bits of PLL0 and PLL1 stay 0 although the PLL is
+    /// stable, as erratum PLL.1 has them do at times. Firmware then has to stop
+    /// waiting for it after 500 µs and 400 periods of the PLL's reference.
+    pub fn pll_lock_fails(mut self, fails: bool) -> Config {
+        self.pll_lock_fails = fails;
         self
     }
 
@@ -288,7 +298,9 @@ impl Config {
         };
         let (flash, size) = memory(chip, "flash").map_err(refused)?;
         let config = self.core_config(core, flash).map_err(refused)?;
-        let tree = Tree::new(self.fros(sim).map_err(refused)?);
+        let mut tree = Tree::new(self.fros(sim).map_err(refused)?);
+        tree.pll0.lock_fails = self.pll_lock_fails;
+        tree.pll1.lock_fails = self.pll_lock_fails;
         let system = tree.system(Time::ZERO).map_err(|why| refused(why.into()))?;
         if system.nominal_hz != core.reset_hz {
             return Err(refused("its core does not start from the 12 MHz FRO".into()));

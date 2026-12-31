@@ -10,7 +10,8 @@ What changes for users of `microsim-lpc`.
 - LPC55S69: SYSCON's clock enables and peripheral resets. Using a peripheral or a
   RAM is a fault while its clock is off or it is held in reset. After reset, that
   is all of the RAM but SRAM 0 and SRAM X.
-- LPC55S69: the clocks of the internal oscillators and of the crystals, the
-  selection of the main clock and AHBCLKDIV. The frequencies of the internal ones
-  are parameters. A system clock too fast for the flash's access time or the chip
-  is a finding.
+- LPC55S69: the clocks of the internal oscillators, of the crystals and of the
+  PLLs, the selection of the main clock and AHBCLKDIV. The frequencies of the
+  internal ones are parameters. A system clock too fast for the flash's access
+  time or the chip is a finding. `Config::pll_lock_fails` has the lock bits of
+  the PLLs stay 0, as erratum PLL.1 describes.

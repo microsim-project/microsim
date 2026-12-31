@@ -6,3 +6,4 @@ mod clocks;
 mod lpc55s69;
 mod lpc55s69_description;
 mod oscillators;
+mod pll;

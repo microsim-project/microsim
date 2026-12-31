@@ -3,10 +3,10 @@
 //! The internal oscillators are the FRO, with an output of 96 MHz and one of
 //! 12 MHz that is divided down from it, one of 1 MHz and one of 32 kHz. The
 //! board can have a crystal of 16 to 32 MHz and one of 32.768 kHz. MAINCLKSELA
-//! and MAINCLKSELB select the main clock from them, and AHBCLKDIV divides it
-//! for the CPU, the buses and the memories. That is the chip's clock here: a
-//! write that changes its frequency changes how long the chip's cycles are from
-//! then on.
+//! and MAINCLKSELB select the main clock from them and from the PLLs, which are
+//! in [`crate::pll`], and AHBCLKDIV divides it for the CPU, the buses and the
+//! memories. That is the chip's clock here: a write that changes its frequency
+//! changes how long the chip's cycles are from then on.
 //!
 //! The registers are those of SYSCON, ANACTRL and the PMC. What they come to
 //! together is the [`Tree`], which the chip's peripherals share.
@@ -32,12 +32,26 @@ use microsim_core::{Finding, FindingKind};
 
 use crate::Shared;
 use crate::bus::{Modelled, Refused};
-use crate::pmc::{PDEN_FRO32K, PDRUNCFG0_RESET};
+use crate::pll::{Pll, Register};
+use crate::pmc::{PDEN_FRO32K, PDEN_PLL0, PDEN_PLL0_SSCG, PDEN_PLL1, PDRUNCFG0_RESET};
 
 const MAINCLKSELA: u32 = 0x280;
 const MAINCLKSELB: u32 = 0x284;
+const PLL0CLKSEL: u32 = 0x290;
+const PLL1CLKSEL: u32 = 0x294;
 const AHBCLKDIV: u32 = 0x380;
 const FMCCR: u32 = 0x400;
+const PLL1CTRL: u32 = 0x560;
+const PLL1STAT: u32 = 0x564;
+const PLL1NDEC: u32 = 0x568;
+const PLL1MDEC: u32 = 0x56C;
+const PLL1PDEC: u32 = 0x570;
+const PLL0CTRL: u32 = 0x580;
+const PLL0STAT: u32 = 0x584;
+const PLL0NDEC: u32 = 0x588;
+const PLL0PDEC: u32 = 0x58C;
+const PLL0SSCG0: u32 = 0x590;
+const PLL0SSCG1: u32 = 0x594;
 const CLOCK_CTRL: u32 = 0xA18;
 
 /// SEL of a clock source select register.
@@ -97,8 +111,21 @@ pub(crate) const XO32M_CTRL_RESET: u32 = 0x0021_428A;
 pub(crate) const SYSCON_REGISTERS: &[Modelled] = &[
     Modelled { name: "MAINCLKSELA", offset: MAINCLKSELA, reset: Some(0) },
     Modelled { name: "MAINCLKSELB", offset: MAINCLKSELB, reset: Some(0) },
+    Modelled { name: "PLL0CLKSEL", offset: PLL0CLKSEL, reset: Some(7) },
+    Modelled { name: "PLL1CLKSEL", offset: PLL1CLKSEL, reset: Some(7) },
     Modelled { name: "AHBCLKDIV", offset: AHBCLKDIV, reset: Some(0) },
     Modelled { name: "FMCCR", offset: FMCCR, reset: Some(FMCCR_RESET) },
+    Modelled { name: "PLL1CTRL", offset: PLL1CTRL, reset: Some(0) },
+    Modelled { name: "PLL1STAT", offset: PLL1STAT, reset: Some(0) },
+    Modelled { name: "PLL1NDEC", offset: PLL1NDEC, reset: Some(0) },
+    Modelled { name: "PLL1MDEC", offset: PLL1MDEC, reset: Some(0) },
+    Modelled { name: "PLL1PDEC", offset: PLL1PDEC, reset: Some(0) },
+    Modelled { name: "PLL0CTRL", offset: PLL0CTRL, reset: Some(0) },
+    Modelled { name: "PLL0STAT", offset: PLL0STAT, reset: Some(0) },
+    Modelled { name: "PLL0NDEC", offset: PLL0NDEC, reset: Some(0) },
+    Modelled { name: "PLL0PDEC", offset: PLL0PDEC, reset: Some(0) },
+    Modelled { name: "PLL0SSCG0", offset: PLL0SSCG0, reset: Some(0) },
+    Modelled { name: "PLL0SSCG1", offset: PLL0SSCG1, reset: Some(0) },
     Modelled { name: "CLOCK_CTRL", offset: CLOCK_CTRL, reset: Some(0) },
 ];
 
@@ -164,6 +191,8 @@ pub(crate) struct Tree {
     clock_ctrl: u32,
     fro192m_ctrl: u32,
     xo32m_ctrl: u32,
+    pub pll0: Pll,
+    pub pll1: Pll,
     /// PDRUNCFG0 of the PMC.
     pub powered_down: u32,
     /// The main crystal oscillator, if it is powered up.
@@ -186,6 +215,8 @@ impl Tree {
             clock_ctrl: 0,
             fro192m_ctrl: FRO192M_CTRL_RESET,
             xo32m_ctrl: XO32M_CTRL_RESET,
+            pll0: Pll::new(true),
+            pll1: Pll::new(false),
             powered_down: PDRUNCFG0_RESET,
             main_crystal: None,
             slow_crystal: None,
@@ -193,8 +224,13 @@ impl Tree {
         }
     }
 
-    /// The register of SYSCON at `offset`, if it is one of the clocks'.
-    pub fn read(&self, offset: u32) -> Option<u32> {
+    /// What the register of SYSCON at `offset` reads as at `now`, if it is one
+    /// of the clocks'.
+    pub fn read(&self, offset: u32, now: Time) -> Option<u32> {
+        if let Some((pll, register)) = pll_register(offset) {
+            let pll = if pll == Source::Pll0 { &self.pll0 } else { &self.pll1 };
+            return Some(pll.read(register, now));
+        }
         Some(match offset {
             MAINCLKSELA => self.main_a,
             MAINCLKSELB => self.main_b,
@@ -208,6 +244,10 @@ impl Tree {
     /// The clocks after a write to the register of SYSCON at `offset`, if it is
     /// one of the clocks'.
     pub fn written(mut self, offset: u32, value: u32) -> Option<Result<Tree, &'static str>> {
+        if let Some((pll, register)) = pll_register(offset) {
+            let pll = if pll == Source::Pll0 { &mut self.pll0 } else { &mut self.pll1 };
+            return Some(pll.write(register, value).map(|()| self));
+        }
         let (register, bits) = match offset {
             MAINCLKSELA => (&mut self.main_a, SEL),
             MAINCLKSELB => (&mut self.main_b, SEL),
@@ -288,8 +328,8 @@ impl Tree {
                      ENABLE_SYSTEM_CLK_OUT of XO32M_CTRL",
                 )
             }
-            Source::Pll0 => Err("a clock from PLL0"),
-            Source::Pll1 => Err("a clock from PLL1"),
+            Source::Pll0 => self.pll0.rate(now),
+            Source::Pll1 => self.pll1.rate(now),
             Source::Osc32k if self.on_slow_crystal => {
                 let crystal = self.slow_crystal.filter(|crystal| now >= crystal.ready_at);
                 let why =
@@ -302,6 +342,20 @@ impl Tree {
                 "a clock from the 32 kHz FRO, which is off (PDRUNCFG0)",
             ),
         }
+    }
+
+    /// Power the PLLs up or down, by PDRUNCFG0, or have them go on. PLL0 takes
+    /// M from its spread spectrum block, so it needs that too.
+    fn plls_power(&mut self, now: Time) -> Result<(), &'static str> {
+        use Source::*;
+        let input = |tree: &Tree, select: u32| {
+            let source = [Fro12m, ClkIn, Fro1m, Osc32k].get(select as usize);
+            tree.rate(*source.ok_or("a PLL without an input (PLL0CLKSEL and PLL1CLKSEL)")?, now)
+        };
+        let (input0, input1) = (input(self, self.pll0.source()), input(self, self.pll1.source()));
+        let up0 = self.powered_down & (PDEN_PLL0 | PDEN_PLL0_SSCG) == 0;
+        self.pll0.power(up0, input0, now)?;
+        self.pll1.power(self.powered_down & PDEN_PLL1 == 0, input1, now)
     }
 
     /// The source of the main clock.
@@ -338,9 +392,10 @@ impl Tree {
 
     /// Make this the chip's clocks, if the model has what it asks for, and
     /// change the chip's clock if the system clock is another now.
-    pub fn set(self, cx: &mut BusCx) -> Result<(), Refused> {
+    pub fn set(mut self, cx: &mut BusCx) -> Result<(), Refused> {
         let (now, shared) = (cx.time(), cx.shared::<Shared>());
         let (old, max_hz) = (shared.clocks, shared.max_hz);
+        self.plls_power(now).map_err(Refused::Unmodelled)?;
         let system = self.system(now).map_err(Refused::Unmodelled)?;
         let flash_hz = self.flash_hz().map_err(Refused::Unmodelled)?;
         if self.fmccr & 3 == 3 || self.fmccr >> 2 & 3 == 3 {
@@ -362,8 +417,29 @@ impl Tree {
     }
 }
 
+/// The PLL whose register is at `offset` of SYSCON, and which that is.
+fn pll_register(offset: u32) -> Option<(Source, Register)> {
+    use Source::{Pll0, Pll1};
+    Some(match offset {
+        PLL0CLKSEL => (Pll0, Register::Source),
+        PLL0CTRL => (Pll0, Register::Ctrl),
+        PLL0STAT => (Pll0, Register::Stat),
+        PLL0NDEC => (Pll0, Register::Ndec),
+        PLL0PDEC => (Pll0, Register::Pdec),
+        PLL0SSCG0 => (Pll0, Register::M),
+        PLL0SSCG1 => (Pll0, Register::Sscg1),
+        PLL1CLKSEL => (Pll1, Register::Source),
+        PLL1CTRL => (Pll1, Register::Ctrl),
+        PLL1STAT => (Pll1, Register::Stat),
+        PLL1NDEC => (Pll1, Register::Ndec),
+        PLL1MDEC => (Pll1, Register::M),
+        PLL1PDEC => (Pll1, Register::Pdec),
+        _ => return None,
+    })
+}
+
 /// Setting reserved bits of a register, "only zero should be written".
-const RESERVED: &str = "setting a reserved bit";
+pub(crate) const RESERVED: &str = "setting a reserved bit";
 
 fn speed_report(cx: &mut BusCx, by: &'static str) {
     let (kind, time) = (FindingKind::SpeedGrade, cx.time());
