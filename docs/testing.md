@@ -31,8 +31,8 @@ hardware has shown it wrong.
   end. The RTL is the design itself, so where it and the datasheet disagree
   on what the RP2350 does, the RTL is the likelier to be right. Random
   programs and random encodings exercise it beyond the hand-written tests.
-- **The Hazard3 core** for the QingKe V2A core: every 16-bit instruction and the
-  base instructions with random operands, from random registers. The two share
+- **The Hazard3 core** for the QingKe V2A core: every 16-bit instruction of the C
+  extension and the base instructions with random operands, from random registers. The two share
   their arithmetic, which this does not check.
 - **ucsim_stm8**, SDCC's simulator, for the STM8 core: registers and the cycle
   count, and RAM at the end. The instructions whose cycles it counts otherwise

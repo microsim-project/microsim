@@ -8,6 +8,7 @@ use microsim_core::ComponentFault;
 use microsim_loader::{EM_RISCV, LoadError, Segment, elf_parse};
 
 use super::bare::{FLASH_BASE, FLASH_SIZE, Machine, RAM_BASE, Stop};
+use super::compressed::expand;
 use super::{Bus, Config, Cpu};
 use crate::{Answer, Cycles, Progress, Size};
 
@@ -204,6 +205,67 @@ fn fences_do_nothing() {
         "
     ));
     assert_eq!(machine.cpu.x(A0), 1);
+}
+
+/// The encodings of XW, WCH's own 16-bit loads and stores, each with the
+/// 32-bit instruction it stands for.
+///
+/// Both are as clang 23.1.8 assembles them, with the extension Xwchc. WCH's
+/// manuals do not give the encodings, and no test on hardware confirms them
+/// yet.
+#[test]
+fn xw_has_loads_and_stores_of_bytes_and_halfwords() {
+    let cases = [
+        (0x31A8, 0x0035_C503), // lbu a0, 3(a1)
+        (0x2BC0, 0x0147_C403), // lbu s0, 20(a5)
+        (0xB588, 0x00A5_84A3), // sb a0, 9(a1)
+        (0xAA64, 0x0096_0B23), // sb s1, 22(a2)
+        (0x3DEA, 0x03E5_D503), // lhu a0, 62(a1)
+        (0x21F6, 0x0065_D683), // lhu a3, 6(a1)
+        (0xB1AA, 0x02A5_9123), // sh a0, 34(a1)
+        (0xAC5A, 0x00E4_1E23), // sh a4, 28(s0)
+        (0x8488, 0x0091_4503), // lbu a0, 9(sp)
+        (0x84AC, 0x0181_5583), // lhu a1, 24(sp)
+        (0x832C, 0x0061_5583), // lhu a1, 6(sp)
+        (0x87C8, 0x00A1_07A3), // sb a0, 15(sp)
+        (0x87E8, 0x00A1_1F23), // sh a0, 30(sp)
+        (0x80FC, 0x00F1_1823), // sh a5, 16(sp)
+    ];
+    for (c, op) in cases {
+        assert_eq!(expand(c), Some(op), "{c:#06x}");
+    }
+}
+
+/// The fields that XW leaves over stay illegal: bits 12 and 11 of its accesses
+/// to the stack.
+#[test]
+fn an_access_to_the_stack_that_xw_does_not_have_is_illegal() {
+    for bits in 1..4 {
+        assert_eq!(expand(0x8488 | bits << 11), None);
+    }
+}
+
+/// The loads extend with zeros, and the stores leave the bytes next to theirs.
+#[test]
+fn xw_moves_bytes_and_halfwords() {
+    let machine = run(asm!(
+        "
+        lui sp, 0x20000
+        lui a1, 0x20000
+        addi a2, zero, -1
+        sw a2, 0(a1)
+        addi a0, zero, 0x181
+        .hword 0xb188  # c.sb a0, 1(a1)
+        .hword 0x3188  # c.lbu a0, 1(a1)
+        .hword 0x21b6  # c.lhu a3, 2(a1)
+        .hword 0x8490  # c.lbusp a2, 9(sp)
+        j .
+        "
+    ));
+    assert_eq!(machine.mem.peek(RAM_BASE, Size::Word), Some(0xFFFF_81FF));
+    assert_eq!(machine.cpu.x(A0), 0x81);
+    assert_eq!(machine.cpu.x(A3), 0xFFFF);
+    assert_eq!(machine.cpu.x(A2), 0);
 }
 
 // ---- illegal instructions ----

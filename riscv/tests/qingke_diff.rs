@@ -207,6 +207,14 @@ fn zcb_or_zcmp(c: u16) -> bool {
     c & 0xE003 == 0x8000 || c & 0xFC43 == 0x9C41 || c & 0xE003 == 0xA002
 }
 
+/// Whether `c` is one of XW, WCH's own instructions.
+///
+/// They are where C has the loads and stores of doubles, and some are where
+/// Hazard3 has Zcb and Zcmp. Clang 23.1.8 assembles them so.
+fn xw(c: u16) -> bool {
+    c & 1 == 0 && c & 0x6000 == 0x2000 || c & 0xF803 == 0x8000
+}
+
 /// Whether `c` is C.ADDI4SPN with an immediate of zero, which is reserved.
 ///
 /// Hazard3 runs it, other than the all-zero halfword. The QingKe core takes it
@@ -216,12 +224,12 @@ fn addi4spn_of_zero(c: u16) -> bool {
     c & 0xFFE3 == 0
 }
 
-/// Every 16-bit instruction, each from a few states.
+/// Every 16-bit instruction but those of XW, each from a few states.
 #[test]
 fn the_compressed_instructions_do_as_on_hazard3() {
     let mut rng = Rng(0x8765_4321);
     let (mut same, mut without) = (0, 0);
-    for c in (0..=u16::MAX).filter(|c| c & 3 != 3) {
+    for c in (0..=u16::MAX).filter(|c| c & 3 != 3 && !xw(*c)) {
         for _ in 0..4 {
             let (ours, theirs) = outcomes(u32::from(c), &mut rng);
             if ours.legal {

@@ -1,8 +1,9 @@
-//! The QingKe V2A core: RV32EC.
+//! The QingKe V2A core: RV32EC and WCH's XW.
 //!
 //! QingKeV2_Processor_Manual V1.3. The instructions follow the RISC-V
 //! unprivileged ISA, version 20191213. The manual refers to version 2.2, which
-//! has FENCE.I and the CSR instructions in the base ISA. The core runs them.
+//! has FENCE.I and the CSR instructions in the base ISA. The core runs them. XW
+//! adds 16-bit loads and stores of bytes and halfwords.
 //!
 //! The core is always in M-mode and has no PMP (section 1.3). It takes
 //! exceptions as traps (chapter 2). An illegal instruction traps too, but the
@@ -21,9 +22,10 @@ use std::convert::Infallible;
 use microsim_core::ComponentFault;
 
 use super::Bus;
+use super::compressed::expand;
 use super::csr::{Csrs, MSTATUS_MIE, MSTATUS_MPIE, Refused, Update};
 use crate::encoding::{funct3, imm_b, imm_i, imm_j, imm_s, imm_u, opcode, rd, rs1, rs2};
-use crate::{Answer, Cycles, Progress, Size, alu, compressed};
+use crate::{Answer, Cycles, Progress, Size, alu};
 
 /// What differs between chips that have a QingKe V2A.
 #[derive(Clone, Copy, Debug)]
@@ -176,7 +178,7 @@ impl Cpu {
             let op = u32::from(bus.fetch(self.at.wrapping_add(2))?) << 16 | u32::from(low);
             (op, Some(op), 4)
         } else {
-            (u32::from(low), compressed::expand(low), 2)
+            (u32::from(low), expand(low), 2)
         };
         self.pc = self.at.wrapping_add(len);
         let result = match op {

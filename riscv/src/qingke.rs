@@ -1,9 +1,11 @@
 //! WCH's QingKe V2A core as the CH32V003 has it, and a bare machine with only
 //! flash and RAM for running programs without a chip around them.
 //!
-//! The core runs RV32EC. See [`cpu`] for what it does with the rest.
+//! The core runs RV32EC and WCH's own 16-bit loads and stores, XW. See [`cpu`]
+//! for what it does with the rest.
 
 pub mod bare;
+mod compressed;
 pub mod cpu;
 mod csr;
 

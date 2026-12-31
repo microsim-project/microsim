@@ -93,9 +93,9 @@ A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
 bare machine with only flash and RAM. The RP2350 itself is not modelled.
 
 It also has the QingKe V2A core of the [CH32V003][ch32v003], on a bare machine
-of its own, which runs RV32EC. Its interrupt controller, SysTick, debug mode and
-WCH's own instructions are not modelled, and its cycle counts are provisional.
-The CH32V003 itself is not modelled.
+of its own. It runs RV32EC and XW, WCH's own 16-bit loads and stores. Its
+interrupt controller, SysTick and debug mode are not modelled, and its cycle
+counts are provisional. The CH32V003 itself is not modelled.
 
 ## Boards
 
