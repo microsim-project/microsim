@@ -218,7 +218,6 @@ fn what_has_no_model_in_rcc_is_refused_by_name() {
         (CTLR, CTLR_RESET ^ 1 << 3, "HSITRIM"),
         (CFGR0, 0x20 | 1 << 8, "reserved bit in RCC_CFGR0"),
         (CFGR0, 0x20 | 0b100 << 24, "MCO"),
-        (INTR, 1 << 12, "RCC_INTR"),
         (INTR, 1 << 9, "reserved bit in RCC_INTR"),
         (AHBPCENR, 0, "SRAMEN"),
         (RCC_APB2PCENR, 1 << 1, "reserved bit"),
@@ -238,6 +237,61 @@ fn the_start_up_codes_write_to_intr_is_taken() {
     let mut mcu = chip();
     set(&mut mcu, INTR, 0x009F_0000);
     assert_eq!(read(&mut mcu, INTR), 0);
+}
+
+/// RM section 3.4.3: a flag is set as its clock becomes ready, if its interrupt
+/// is enabled, and its clear bit clears it. The HSI is ready from the reset on,
+/// before its enable.
+#[test]
+fn a_ready_flag_is_set_as_its_clock_becomes_ready() {
+    let mut mcu = chip();
+    set(&mut mcu, INTR, 0b1_1101 << 8);
+    set(&mut mcu, RSTSCKR, 1);
+    wait(&mut mcu, Time::from_us(70));
+    assert_eq!(read(&mut mcu, INTR), 0b1_1101 << 8);
+    wait(&mut mcu, Time::from_us(20));
+    assert_eq!(read(&mut mcu, INTR), 0b1_1101 << 8 | 1, "the LSI takes 80 us");
+    set(&mut mcu, CTLR, CTLR_RESET | 1 << 24);
+    wait(&mut mcu, Time::from_us(110));
+    assert_eq!(read(&mut mcu, INTR), 0b1_1101 << 8 | 0b1_0001);
+    set(&mut mcu, INTR, 0b1_1101 << 8 | 1 << 16);
+    assert_eq!(read(&mut mcu, INTR), 0b1_1101 << 8 | 0b1_0000);
+    set(&mut mcu, INTR, 1 << 20);
+    assert_eq!(read(&mut mcu, INTR), 0);
+}
+
+/// The program sleeps until the PLL has locked, and RCC's interrupt, number 19,
+/// wakes it. RM table 6-1 and section 3.4.3.
+#[test]
+fn the_pll_wakes_the_core_as_it_locks() {
+    let mcu = run(asm!(
+        "
+        li a0, 0x40021000
+        lui a2, 0xe000e
+        la a1, handler
+        csrw mtvec, a1
+        lui a1, 0x80
+        sw a1, 0x100(a2)
+        csrsi mstatus, 8
+        li a1, 0x1000
+        sw a1, 8(a0)
+        lw a1, 0(a0)
+        lui a3, 0x1000
+        or a1, a1, a3
+        sw a1, 0(a0)
+        wfi
+        lw a5, 0(a0)
+        srli a5, a5, 25
+        j .
+        .balign 4
+        handler:
+        csrr a4, mcause
+        lui a1, 0x100
+        sw a1, 8(a0)
+        mret
+        "
+    ));
+    assert_eq!((mcu.cpu.x(14), mcu.cpu.x(15)), (0x8000_0013, 1));
 }
 
 /// RM section 3.4.7: bit 3 is read-only at 0. ch32fun sets it with the enables

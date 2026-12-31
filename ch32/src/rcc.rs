@@ -17,14 +17,18 @@
 //! The clock security system, CSSON, watches the HSE and changes nothing here,
 //! as the crystal of the model does not fail.
 //!
+//! RCC_INTR has the interrupts for clocks that have become ready: see
+//! [`ready`].
+//!
 //! Not modelled, and a fault: the clock output MCO, the HSE's bypass, trimming
-//! the HSI, the interrupts for clocks that are ready, as the core takes none,
-//! stopping the SRAM's clock in Sleep mode, an HCLK that is not a whole number
-//! of hertz, turning off a clock that SYSCLK or the PLL runs from, switching an
-//! oscillator on again before its ready flag drops, accesses other than words,
-//! and reserved bits.
+//! the HSI, stopping the SRAM's clock in Sleep mode, an HCLK that is not a
+//! whole number of hertz, turning off a clock that SYSCLK or the PLL runs from,
+//! switching an oscillator on again before its ready flag drops, accesses other
+//! than words, and reserved bits.
 //!
 //! HSICAL differs from chip to chip, and the model reads it as 0.
+
+use std::task::Waker;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
@@ -38,7 +42,10 @@ use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, Taken,
 };
 
+use self::ready::{HSERDYF, HSIRDYF, LSIRDYF, PLLRDYF, Ready};
 use crate::flash::sysclk_check;
+
+mod ready;
 
 const CTLR: u32 = 0x00;
 const CFGR0: u32 = 0x04;
@@ -83,9 +90,9 @@ const CFGR0_RESET: u32 = 0b0010 << 4;
 
 // RCC_INTR, section 3.4.3.
 /// PLLRDYIE, HSERDYIE, HSIRDYIE and LSIRDYIE.
-const READY_ENABLES: u32 = 0b1_1101 << 8;
-/// The flags, which are read-only.
-const FLAGS: u32 = 0b1_1101 | 1 << 7;
+const READY_ENABLES: u32 = ready::FLAGS << 8;
+/// The flags with CSSF, which are read-only.
+const FLAGS: u32 = ready::FLAGS | 1 << 7;
 /// CSSC, PLLRDYC, HSERDYC, HSIRDYC and LSIRDYC, and the reserved bit 17, which
 /// WCH's start-up code sets with them.
 const CLEARS: u32 = 0b1_1111 << 16 | 1 << 23;
@@ -211,6 +218,9 @@ struct Rcc {
     pll_since: Option<Time>,
     /// RCC_RSTSCKR but LSIRDY.
     rstsckr: u32,
+    ready: Ready,
+    /// The number of RCC's interrupt.
+    irq: u32,
     enables: Vec<Enable>,
     resets: PeripheralResets,
 }
@@ -222,6 +232,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         let gates = gates.map(|gate| (1 << gate.bit, cx.gate(&gate.peripheral))).collect();
         Enable { offset, value: 0, gates }
     };
+    let &[irq] = description.interrupts.as_slice() else { panic!("RCC has one interrupt") };
     let mut rcc = Rcc {
         base: description.base,
         names: Names::new(description),
@@ -234,6 +245,8 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         hse: None,
         pll_since: None,
         rstsckr: POWER_ON_FLAGS,
+        ready: Ready::default(),
+        irq,
         enables: [AHBPCENR, APB2PCENR, APB1PCENR].map(enable).into(),
         resets: PeripheralResets::with(chip, &RESETS),
     };
@@ -286,14 +299,33 @@ impl Rcc {
         self.hse.as_ref().is_some_and(|hse| hse.ready(now))
     }
 
-    /// PLLRDY at `now`: once PLLON is set and the PLL's input is ready, after
-    /// [`PLL_LOCK`].
-    fn pll_ready(&self, now: Time) -> bool {
+    /// When the PLL has locked, while PLLON is set and it has an input:
+    /// [`PLL_LOCK`] after both.
+    fn pll_ready_at(&self) -> Option<Time> {
         let input = match self.cfgr0 & PLLSRC {
             0 => self.hsi_ready_at,
             _ => self.hse.as_ref().and_then(Oscillator::ready_at),
         };
-        self.pll_since.zip(input).is_some_and(|(since, at)| now >= since.max(at) + PLL_LOCK)
+        self.pll_since.zip(input).map(|(since, at)| since.max(at) + PLL_LOCK)
+    }
+
+    fn pll_ready(&self, now: Time) -> bool {
+        self.pll_ready_at().is_some_and(|at| now >= at)
+    }
+
+    /// Set the flags of RCC_INTR that are due.
+    fn flags_update(&mut self, cx: &mut BusCx) {
+        let lsi = cx.shared::<Shared>().lsi.ready_at();
+        let hse = self.hse.as_ref().and_then(Oscillator::ready_at);
+        let (hsi, pll) = (self.hsi_ready_at, self.pll_ready_at());
+        let ready_at = |flag| match flag {
+            LSIRDYF => lsi,
+            HSIRDYF => hsi,
+            HSERDYF => hse,
+            PLLRDYF => pll,
+            _ => None,
+        };
+        self.ready.update(ready_at, cx);
     }
 
     /// Whether SYSCLK or the PLL runs from `source`, the HSI or the HSE, with
@@ -315,7 +347,7 @@ impl Rcc {
                     | bit(PLLRDY, self.pll_ready(now))
             }
             CFGR0 => self.cfgr0 | self.sw << 2 | self.sw,
-            INTR => 0,
+            INTR => self.ready.register(),
             RSTSCKR => self.rstsckr | bit(LSIRDY, cx.shared::<Shared>().lsi.ready(now)),
             _ => {
                 let enable = self.enables.iter().find(|enable| enable.offset == offset);
@@ -437,15 +469,12 @@ impl Rcc {
         Ok(())
     }
 
-    /// Take a write to RCC_INTR, section 3.4.3, whose flags stay clear without
-    /// their enables.
-    fn intr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        if value & READY_ENABLES != 0 {
-            return refused("the interrupts for clocks that are ready (RCC_INTR)");
-        }
-        if value & !(FLAGS | CLEARS) != 0 {
+    /// Take a write to RCC_INTR, section 3.4.3.
+    fn intr_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if value & !(FLAGS | READY_ENABLES | CLEARS) != 0 {
             return refused("setting a reserved bit in RCC_INTR");
         }
+        self.ready.write(value, cx.clock.time_of_edge(cx.cycle));
         Ok(())
     }
 
@@ -492,6 +521,7 @@ impl Rcc {
 impl MemoryMapped for Rcc {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         word_check(size)?;
+        self.flags_update(cx);
         self.register(addr - self.base, cx)
     }
 
@@ -503,19 +533,33 @@ impl MemoryMapped for Rcc {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         word_check(size)?;
+        self.flags_update(cx);
         match addr - self.base {
             CTLR => self.ctlr_write(value, cx),
             CFGR0 => self.cfgr0_write(value, cx),
-            INTR => self.intr_write(value),
+            INTR => self.intr_write(value, cx),
             offset @ (APB2PRSTR | APB1PRSTR) => self.resets.write(offset, value, cx),
             RSTSCKR => self.rstsckr_write(value, cx),
             offset => self.enable_write(offset, value, cx),
-        }
+        }?;
+        // The write may have started a clock whose flag is enabled.
+        self.flags_update(cx);
+        Ok(())
     }
 }
 
 impl Peripheral for Rcc {
-    fn poll(&mut self, _: &mut BusCx) {}
+    fn poll(&mut self, cx: &mut BusCx) {
+        self.flags_update(cx);
+    }
+
+    fn interrupts(&self, _: u64) -> u64 {
+        u64::from(self.ready.is_requested()) << self.irq
+    }
+
+    fn waker_set(&mut self, waker: Waker) {
+        self.ready.waker = Some(waker);
+    }
 
     fn polled_when_shared_changes(&self) -> bool {
         false
@@ -530,6 +574,7 @@ impl Peripheral for Rcc {
         (self.ctlr, self.cfgr0, self.sw) = (HSION, CFGR0_RESET, HSI);
         (self.hsi_ready_at, self.hsi_ready_until) = (Some(Time::ZERO), Time::ZERO);
         (self.hse, self.pll_since) = (None, None);
+        self.ready.reset();
         self.enables_reset();
         self.resets.reset();
         Ok(())
