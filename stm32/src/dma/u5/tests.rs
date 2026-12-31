@@ -1510,9 +1510,6 @@ fn a_link_address_is_of_words() {
 fn what_is_not_modelled_is_refused() {
     const RESERVED: &str = "a reserved bit of a DMA channel's register";
     let mut b = Bench::new();
-    let secure = "a secure transfer of a DMA channel (CxTR1 SSEC and DSEC)";
-    assert_eq!(b.gpdma().refused(0, reg::TR1, SSEC), secure);
-    assert_eq!(b.gpdma().refused(0, reg::TR1, DSEC), secure);
     for (register, value) in [
         (reg::TR1, 1 << 2),
         (reg::TR2, 1 << 12),
@@ -1535,8 +1532,11 @@ fn what_is_not_modelled_is_refused() {
     ] {
         assert_eq!(b.lpdma().refused(0, register, value), RESERVED, "{register:#x} {value:#x}");
     }
-    let privileged = what(b.mcu.write(GPDMA1 + reg::PRIVCFGR, Size::Word, 1).unwrap_err());
-    assert_eq!(privileged, "a privileged DMA channel (PRIVCFGR)");
+    // The STM32U545 has 16 channels in the GPDMA and 4 in the LPDMA.
+    for (addr, value) in [(GPDMA1, 1 << 16), (LPDMA1, 1 << 4)] {
+        let reserved = what(b.mcu.write(addr + reg::PRIVCFGR, Size::Word, value).unwrap_err());
+        assert_eq!(reserved, "a reserved bit of a DMA's SECCFGR, PRIVCFGR or RCFGLOCKR");
+    }
     let halfword = what(b.mcu.read(GPDMA1 + reg::SR, Size::Half).unwrap_err());
     assert_eq!(halfword, "a byte or halfword access to a DMA register");
 }

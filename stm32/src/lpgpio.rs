@@ -11,7 +11,8 @@
 //! is a finding, and one at a level that nobody knows always is. A line whose
 //! pin does not select the function reads 0.
 //!
-//! As TrustZone is off, every line is reached.
+//! With TrustZone on, a line is secure as its pin is, and `crate::trustzone`
+//! hides its bits from Non-secure code (section 14.3.5).
 //!
 //! Not modelled, and a fault: an access with the clock disabled in RCC. The
 //! accesses of the LPDMA in Stop mode need RCC_SRDAMR's LPGPIO1AMEN: see
@@ -139,6 +140,11 @@ impl Lpgpio {
         let time = cx.time();
         let mut value = 0;
         for &LinePin { line, port, gpio, af } in &self.pins {
+            // Non-secure code does not look at a secure pin.
+            let secure = cx.shared::<Shared>().u5.aware.secure_pins(port);
+            if !cx.rights().secure && secure >> gpio & 1 != 0 {
+                continue;
+            }
             let inputs = &cx.shared::<Shared>().inputs[&port];
             if !inputs.has_function(gpio, af) {
                 continue;

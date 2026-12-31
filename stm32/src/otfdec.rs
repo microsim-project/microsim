@@ -15,15 +15,17 @@
 // TODO: measure on hardware what the keystream adds to a read from the OCTOSPI,
 // and whether a key of zeros with a valid CRC counts as "null".
 //!
-//! The model does not hear whether an access is a fetch, or of privileged code.
-//! It takes the accesses of all code for privileged ones, and refuses what
-//! depends on that.
+//! With TrustZone on, only Secure code writes the registers, and with PRIV in
+//! OTFDEC_PRIVCFGR only privileged code reaches them: `crate::trustzone` has
+//! both.
+//!
+//! The model does not hear whether an access of the window is a fetch, and
+//! refuses what depends on that.
 //!
 //! Not modelled, and a fault:
 //!
 //! - the enhanced encryption (MODE at 11), which is proprietary, and reading a
 //!   region with a reserved MODE
-//! - PRIV
 //! - an access to a region with OTFDEC1's clock disabled in RCC
 //! - regions that overlap, and those that end before they start
 //! - another MODE with KEYLOCK set, for which sections 52.6.3 and 52.6.8 give
@@ -474,7 +476,7 @@ impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         match self.offset(addr, size, cx)? {
             reg::CR => Ok(cx.shared::<Shared>().u5.otfdec.encrypts.into()),
-            // Write-only.
+            // Write-only, or kept by what takes the accesses before the model.
             reg::PRIVCFGR | reg::ICR => Ok(0),
             reg::ISR => {
                 self.flags_take(cx);
@@ -507,8 +509,7 @@ impl MemoryMapped for Regs {
                 regions.plain = None;
                 Ok(())
             }
-            reg::PRIVCFGR if value != 0 => unmodelled("OTFDEC_PRIVCFGR's PRIV"),
-            // Read-only.
+            // Kept elsewhere, or read-only.
             reg::PRIVCFGR | reg::ISR => Ok(()),
             reg::ICR | reg::IER if value & !FLAGS != 0 => {
                 unmodelled("a reserved bit of OTFDEC_ICR or OTFDEC_IER")

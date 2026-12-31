@@ -473,7 +473,7 @@ fn keysel_loads_a_hardware_key() {
 /// RM0456 rev 7 section 50.7.1: with KEYSIZE set, the key has 256 bits.
 #[test]
 fn the_halves_of_a_long_dhuk_differ() {
-    let words = hardware_key(DHUK | KEYSIZE).words;
+    let words = hardware_key(DHUK | KEYSIZE, false).words;
     assert_ne!(words[..4], words[4..]);
 }
 
@@ -764,7 +764,9 @@ fn the_dma_feeds_and_empties_the_saes() {
     let (din, dout) = (SAES + reg::DINR, SAES + reg::DOUTR);
     channel(&mut b.mcu, GPDMA, 0, [FIXED_WORDS | SINC, 103 | DREQ, 32, SRAM, din]).unwrap();
     channel(&mut b.mcu, GPDMA, 1, [FIXED_WORDS | DINC, 104, 32, dout, out]).unwrap();
-    b.set(reg::CR, CBC | BYTES).key(&hex(KEY_128)).iv(&hex(IV)).cr(0, EN).pass(100);
+    // With TrustZone off, the DMA is no other security context than the core.
+    let cr = KEYPROT | CBC | BYTES;
+    b.set(reg::CR, cr).key(&hex(KEY_128)).iv(&hex(IV)).cr(0, EN).pass(100);
     assert_eq!(b.read(reg::IVR3), 0x0001_0203);
     b.cr(0, DMAINEN | DMAOUTEN).pass(400);
     let words: Vec<u32> = (0..8).map(|index| b.peek(out + 4 * index)).collect();

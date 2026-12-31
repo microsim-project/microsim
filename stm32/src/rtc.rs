@@ -321,8 +321,13 @@
 //! RTC_ALRBBINR for binary mode, whose SS\[14:0\] are those of RTC_ALRMASSR and
 //! RTC_ALRMBSSR (RM0456 rev 7 sections 63.6.24 and 63.6.25). It is on APB3, in
 //! the backup domain behind PWR_DBPR's DBP, and a system reset is as on the G0
-//! (section 63.3.13). TrustZone is off, so its interrupt is the one that is not
-//! secure, and RTC_SECCFGR and RTC_SMISR read as 0.
+//! (section 63.3.13).
+//!
+//! RTC_SECCFGR and RTC_PRIVCFGR, and the bits that they hide, are those of
+//! `crate::trustzone`. The flags of secure functions are in RTC_SMISR and
+//! request RTC_S, and the keys for RTC_WPR count only with the rights to what
+//! they unlock (sections 63.3.4, 63.3.5 and 63.3.11). With TrustZone off,
+//! nothing is secure.
 //!
 //! RTC_WUTR and the alarms' registers take writes without the keys in RTC_WPR,
 //! as their sections do not call them write protected, where those of the G0
@@ -373,7 +378,7 @@
 //! an alarm in binary mode with MASKSS at 0.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Rights, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
@@ -547,7 +552,9 @@ pub const RTCAPBAMEN: u32 = 1 << 21;
 
 /// RTC_SR's SSRUF, the STM32U5's. RM0456 rev 7 section 63.6.20.
 pub const SSRUF: u32 = 1 << 6;
-const G0_SCR_BITS: u32 = SCR_BITS | ALRBF | WUTF | 1 << 5;
+/// ITSF of RTC_SR.
+const ITSF: u32 = 1 << 5;
+const G0_SCR_BITS: u32 = SCR_BITS | ALRBF | WUTF | ITSF;
 
 /// RTC_WUTR after an RTC domain reset. RM0444 rev 6 section 30.6.6.
 pub const WUTR_RESET: u32 = 0xFFFF;
@@ -1085,6 +1092,8 @@ pub fn add(
     let mut regs = Regs::new(layout, description, gate, irq, reset, signals);
     (regs.timestamp_input, regs.tamper_event) = (input, tamper_event);
     regs.requests = requests;
+    let secure = description.interrupt_names.iter().position(|name| name == "S");
+    regs.secure_irq = secure.map(|index| description.interrupts[index]);
     regs.apb = apb_of(chip, &description.name).unwrap_or(Apb::One);
     regs.tampers = tampers;
     if layout.outputs {
@@ -1347,6 +1356,62 @@ enum Init {
     Ready,
 }
 
+/// The places in [`Regs::protection`] of the registers that initialise the
+/// calendar. Those that calibrate it are at the next.
+const INITIALISES: usize = 0;
+
+/// What of the RTC is for secure code alone, and what for privileged code: the
+/// bits of the STM32U5's RTC_SECCFGR and RTC_PRIVCFGR (RM0456 rev 7 sections
+/// 63.6.8 and 63.6.9). The other families have neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Protected {
+    pub secure: u32,
+    pub privileged: u32,
+}
+
+impl Protected {
+    /// Alarm A and the underflow of RTC_SSR, alarm B, the wakeup timer and the
+    /// timestamp.
+    pub const ALRA: u32 = 1 << 0;
+    pub const ALRB: u32 = 1 << 1;
+    pub const WUT: u32 = 1 << 2;
+    pub const TS: u32 = 1 << 3;
+    /// The calibration and the initialisation of the calendar.
+    pub const CAL: u32 = 1 << 13;
+    pub const INIT: u32 = 1 << 14;
+    /// The whole RTC.
+    pub const ALL: u32 = 1 << 15;
+
+    /// Whether `function` takes an access with `rights`.
+    fn takes(self, function: u32, rights: Rights) -> bool {
+        let bits = Protected::ALL | function;
+        (rights.secure || self.secure & bits == 0)
+            && (rights.privileged || self.privileged & bits == 0)
+    }
+
+    /// The flags of RTC_SR that are of secure functions, which request the
+    /// interrupt of secure code: tables 639 and 640.
+    fn secure_flags(self) -> u32 {
+        if self.secure & Protected::ALL != 0 {
+            return u32::MAX;
+        }
+        Protected::flags(self.secure)
+    }
+
+    /// The flags of `functions`, which have the same places in RTC_SR,
+    /// RTC_MISR, RTC_SMISR and RTC_SCR.
+    fn flags(functions: u32) -> u32 {
+        let flags = [
+            (Protected::ALRA, ALRAF | SSRUF),
+            (Protected::ALRB, ALRBF),
+            (Protected::WUT, WUTF),
+            (Protected::TS, TSF | TSOVF | ITSF),
+        ];
+        let protected = flags.iter().filter(|(function, _)| functions & function != 0);
+        protected.fold(0, |all, (_, flags)| all | flags)
+    }
+}
+
 /// The write protection's state, section 24.3.7.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Protection {
@@ -1556,8 +1621,10 @@ pub struct Regs {
     gate: Gate,
     /// The registers that the description gives, by their offsets.
     registers: Vec<(u32, Register)>,
-    /// Its interrupt, unless EXTI has its vectors.
+    /// Its interrupt, unless EXTI has its vectors, and that for secure code, if
+    /// it has one.
     irq: Option<u32>,
+    secure_irq: Option<u32>,
     /// The line in EXTI that the interrupt request is on, by
     /// [`Layout::direct_line`].
     line: Option<DirectLine>,
@@ -1568,7 +1635,11 @@ pub struct Regs {
     requests: Option<[Signal; 3]>,
     /// RTC_BKPxR, as many as the description gives.
     backup: Vec<u32>,
-    protection: Protection,
+    /// The write protection of the registers that initialise the calendar, and
+    /// of those that calibrate it.
+    protection: [Protection; 2],
+    /// What of it is secure and privileged.
+    protected: Protected,
     /// The calendar, `None` until it is initialised after a reset of the RTC.
     counter: Option<Counter>,
     prer: u32,
@@ -1679,11 +1750,13 @@ impl Regs {
             gate,
             registers,
             irq,
+            secure_irq: None,
             line: layout.direct_line.then(|| DirectLine::new(EXTI_LINE)),
             apb: Apb::One,
             requests: None,
             backup,
-            protection: Protection::Locked,
+            protection: [Protection::Locked; 2],
+            protected: Protected::default(),
             counter: None,
             prer: PRER_RESET,
             cr: 0,
@@ -2917,6 +2990,7 @@ impl Regs {
     /// Tell RCC whether the RTC needs RTCCLK, EXTI and PWR whether it requests
     /// its interrupt, and TAMP whether the calendar has overflowed.
     fn publish(&mut self, cx: &mut BusCx) {
+        cx.shared_mut::<Shared>().rtc_protected = self.protected;
         cx.shared_mut::<Shared>().rtc_needs_clock = self.needs_rtcclk();
         let misr = self.misr();
         let requests = misr != 0;
@@ -2958,7 +3032,8 @@ impl Regs {
     /// These registers as after power-on.
     fn power_on(&self) -> Regs {
         let mut regs = self.clone();
-        regs.protection = Protection::Locked;
+        regs.protection = [Protection::Locked; 2];
+        regs.protected = Protected::default();
         regs.counter = None;
         regs.prer = PRER_RESET;
         regs.cr = 0;
@@ -3024,7 +3099,12 @@ impl Regs {
         };
         let stamped = self.cr & TSIE != 0 && self.stamp.is_some_and(|stamp| stamp.at <= cycle);
         let underflowed = self.ssruie() && self.underflow.flag.is_some_and(|at| at <= cycle);
-        if (0..3).any(raised) || stamped || underflowed { 1 << irq } else { 0 }
+        let flags = (0..3).filter(|&i| raised(i)).fold(0, |flags, i| flags | ALRAF << i);
+        let flags = flags | if stamped { TSF } else { 0 } | if underflowed { SSRUF } else { 0 };
+        let secure = self.protected.secure_flags();
+        let own = if flags & !secure != 0 { 1 << irq } else { 0 };
+        let of_secure = if flags & secure != 0 { self.secure_irq } else { None };
+        own | of_secure.map_or(0, |irq| 1 << irq)
     }
 
     /// Whether SSRUF requests the interrupt.
@@ -3196,15 +3276,16 @@ impl Regs {
             Some(Alrmbssr) if both => self.alarms[1].ssr,
             Some(Wutr) if both => self.wutr,
             Some(Sr) => self.sr(),
-            Some(Misr) => self.misr(),
+            Some(Misr) => self.misr() & !self.protected.secure_flags(),
+            Some(Smisr) => self.misr() & self.protected.secure_flags(),
             // Cleared with TSF: sections 30.6.11 to 30.6.13.
             Some(Tstr) => self.stamp.map_or(0, |stamp| stamp.tr),
             Some(Tsdr) => self.stamp.map_or(0, |stamp| stamp.dr),
             Some(Tsssr) => self.stamp.map_or(0, |stamp| stamp.ss),
-            // Write-only, or taking only 0, or those of secure code, of which
-            // there is none with TrustZone off.
             Some(Calr) => self.calr,
-            Some(Wpr | Shiftr | Scr | Calibr | Privcfgr | Seccfgr | Smisr) => 0,
+            // Write-only, or taking only 0, or kept by what takes the accesses
+            // before the RTC.
+            Some(Wpr | Shiftr | Scr | Calibr | Privcfgr | Seccfgr) => 0,
             Some(Alrabinr) => self.alarms[0].binr(),
             Some(Alrbbinr) => self.alarms[1].binr(),
             Some(Tafcr) => self.tafcr,
@@ -3218,17 +3299,25 @@ impl Regs {
         self.registers.iter().find(|&&(at, _)| at == offset).map(|&(_, register)| register)
     }
 
-    fn wpr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    /// Take a key. Of the STM32U5, RM0456 rev 7 section 63.3.11 has it "be
+    /// performed with the privilege and security mode defined by" what protects
+    /// the registers, and otherwise "has no effect".
+    fn wpr_write(&mut self, value: u32, rights: Rights) -> Result<(), PeripheralFault> {
         if value & !0xFF != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of RTC_WPR" });
         }
         // Section 24.3.7: "Writing a wrong key reactivates the write
         // protection."
-        self.protection = match (self.protection, value) {
-            (_, KEY1) => Protection::Half,
-            (Protection::Half, KEY2) => Protection::Unlocked,
-            _ => Protection::Locked,
-        };
+        let functions = [Protected::INIT, Protected::CAL];
+        for (protection, function) in self.protection.iter_mut().zip(functions) {
+            if self.protected.takes(function, rights) {
+                *protection = match (*protection, value) {
+                    (_, KEY1) => Protection::Half,
+                    (Protection::Half, KEY2) => Protection::Unlocked,
+                    _ => Protection::Locked,
+                };
+            }
+        }
         Ok(())
     }
 
@@ -3280,7 +3369,7 @@ impl Regs {
     fn isr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let flags = ALRAF | ALRBF | WUTF | TSF | TSOVF | TAMPERS;
         self.flags_clear(!value >> ISR_FLAGS & flags, cx)?;
-        if self.protection == Protection::Unlocked {
+        if self.protection[INITIALISES] == Protection::Unlocked {
             self.icsr_write(value & 0xFF, cx)?;
         }
         Ok(())
@@ -3878,26 +3967,31 @@ impl Regs {
         let of_timers = matches!(register, Some(Wutr | Alrmar | Alrmassr | Alrmbr | Alrmbssr));
         let protected = protected || of_timers && self.layout.timers_protected;
         let mut value = value;
-        if protected && self.protection != Protection::Unlocked {
-            // Section 24.3.7: the register is write-protected.
-            let (kept, bits) = match register {
-                Some(Icsr) if !self.layout.timers_protected => {
-                    (if self.init.is_some() { INIT } else { 0 }, INIT | BIN | BCDU)
-                }
-                Some(Cr) if !self.layout.timers_protected => {
-                    (self.cr, FMT | SUB1H | ADD1H | REFCKON)
-                }
-                _ => return Ok(()),
-            };
-            value = value & !bits | kept & bits;
-        }
+        // Section 24.3.7: the register is write-protected.
+        let is_locked = self.protection.map(|protection| protection != Protection::Unlocked);
+        let calibrates = matches!(register, Some(Calr | Calibr | Shiftr));
+        let (kept, bits) = match register {
+            _ if !protected || is_locked == [false; 2] => (0, 0),
+            Some(Icsr) if !self.layout.timers_protected => {
+                let bits = if is_locked[INITIALISES] { INIT | BIN | BCDU } else { 0 };
+                (if self.init.is_some() { INIT } else { 0 }, bits)
+            }
+            Some(Cr) if !self.layout.timers_protected => {
+                let bits = [FMT, SUB1H | ADD1H | REFCKON];
+                let locked = bits.iter().zip(is_locked).filter(|(_, is_locked)| *is_locked);
+                (self.cr, locked.fold(0, |all, (bits, _)| all | bits))
+            }
+            _ if is_locked[usize::from(calibrates)] => return Ok(()),
+            _ => (0, 0),
+        };
+        value = value & !bits | kept & bits;
         let both = self.layout.events == 3;
         match register {
             Some(register @ (Tr | Dr | Prer)) => self.initialisation_write(register, value, cx)?,
             Some(Icsr) => self.icsr_write(value, cx)?,
             Some(Isr) => self.isr_write(value, cx)?,
             Some(Cr) => self.cr_write(value, cx)?,
-            Some(Wpr) => self.wpr_write(value)?,
+            Some(Wpr) => self.wpr_write(value, cx.rights())?,
             Some(Calr) if self.layout.calr_bits != 0 => self.calr_write(value, cx)?,
             Some(Calr) if value != 0 => return refuse("smooth calibration (RTC_CALR)"),
             Some(Calibr) if value != 0 => return refuse("coarse calibration (RTC_CALIBR)"),
@@ -3912,15 +4006,11 @@ impl Regs {
             }
             Some(Alrabinr) => self.binr_write(0, value)?,
             Some(Alrbbinr) => self.binr_write(1, value)?,
-            Some(Privcfgr) if value != 0 => {
-                return refuse("privileged access only to the RTC (RTC_PRIVCFGR)");
-            }
-            // The others' RTC_CALR, RTC_CALIBR and RTC_PRIVCFGR at 0 change
-            // nothing, RTC_SECCFGR is secure code's, and the rest are
-            // read-only.
-            Some(
-                Calr | Calibr | Ssr | Tstr | Tsdr | Tsssr | Sr | Misr | Smisr | Privcfgr | Seccfgr,
-            ) => {}
+            // What takes the accesses before the RTC has them.
+            Some(Privcfgr | Seccfgr) => self.protected = cx.shared::<Shared>().rtc_protected,
+            // The others' RTC_CALR and RTC_CALIBR at 0 change nothing, and the
+            // rest are read-only.
+            Some(Calr | Calibr | Ssr | Tstr | Tsdr | Tsssr | Sr | Misr | Smisr) => {}
             Some(Scr) => self.scr_write(value, cx)?,
             // RM0383 rev 4 section 17.6.20 and RM0316 rev 10 section 27.6.19:
             // "This register is reset on a tamper detection event, as long as

@@ -54,14 +54,18 @@
 //! in that domain then (table 116). For the LPDMA that takes the AMEN bits of
 //! RCC_SRDAMR.
 //!
-//! TrustZone is off, so CxSECCFGR, CxSMISR and CxRCFGLOCKR read 0 and ignore
-//! writes, and a write of SSEC or DSEC is a fault.
+//! A channel's registers are for Secure code alone with its bit of SECCFGR set,
+//! and for privileged code alone with that of PRIVCFGR. It makes its accesses
+//! with the same rights, apart from those of a secure channel to its source and
+//! destination, which are Secure with SSEC and DSEC (sections 17.4.14 and
+//! 17.4.15). What refuses an access has it read 0 or change nothing, and the
+//! transfer goes on (table 11). With TrustZone off, no channel is secure.
 //!
 //! The configuration registers ignore writes while EN is set, as they are
 //! read-only then. RCC may stop the clock of a DMA. With a channel at work that
 //! is a finding, and the DMA goes on where it was when the clock is back.
 //!
-//! Not modelled, and a fault: a privileged channel, the update event of LPTIM3
+//! Not modelled, and a fault: the update event of LPTIM3
 //! at the GPDMA, of which the manual does not say whether it is for a block,
 //! the requests and triggers of peripherals without a model, a trigger from a
 //! pin in analog mode, a change of the pin of one in EXTI_EXTICRx, two
@@ -95,10 +99,12 @@ use crate::comp::COMP1;
 use crate::dmamux::{Progress, progress_tell};
 use crate::exti::Source;
 use crate::gate::{self, Gate, Hold, InStop};
+use crate::gtzc::{self, Verdict};
 use crate::pwr::u5::stop::hclk_of;
 use crate::rcc::u5::kernels::autonomous;
 use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
 use crate::trigger::exti_pin;
+use crate::trustzone::canonical;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux};
 
 mod arbiter;
@@ -106,10 +112,6 @@ mod channel;
 
 use arbiter::{Arbiter, Want};
 use channel::{Channel, Conditioned, Linked, Phase, Side, Trigger, size_of};
-
-/// The rights of a channel's accesses with PRIVx clear, which are unprivileged
-/// (table 16). With TrustZone off, whether they are Secure makes no difference.
-const RIGHTS: Rights = Rights { secure: true, privileged: false };
 
 pub mod reg {
     pub const SECCFGR: u32 = 0x00;
@@ -540,6 +542,10 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         lpdma,
         irqs: description.interrupts.clone(),
         channels: channels.collect(),
+        secure: 0,
+        privileged: 0,
+        locked: 0,
+        source: if lpdma { gtzc::LPDMA1 } else { gtzc::GPDMA1 },
         ports: vec![Port::default(); if lpdma { 1 } else { 2 }],
         peripherals: Target::all(chip, |_, _| 0),
         requests,
@@ -577,9 +583,9 @@ async fn behaviour(cx: Cx<Regs>) {
             let Some(due) = due else { return };
             let Some(beat) = due else { continue };
             let answer = match beat.value {
-                None => cx.bus_read_as(RIGHTS, beat.addr, beat.size).await,
+                None => cx.bus_read_as(beat.rights, beat.addr, beat.size).await,
                 Some(value) => {
-                    cx.bus_write_as(RIGHTS, beat.addr, beat.size, value).await.map(|()| 0)
+                    cx.bus_write_as(beat.rights, beat.addr, beat.size, value).await.map(|()| 0)
                 }
             };
             let taken = cx.access(|regs, bus| {
@@ -621,6 +627,7 @@ fn or_fault<T>(result: Result<T, &'static str>, cx: &mut BusCx) -> Option<T> {
 #[derive(Clone, Copy, Debug)]
 struct Beat {
     work: Work,
+    rights: Rights,
     addr: u32,
     size: Size,
     /// What to write, or None for a read.
@@ -706,6 +713,12 @@ pub struct Regs {
     /// The interrupt of each channel.
     irqs: Vec<u32>,
     channels: Vec<Channel>,
+    /// SECCFGR, PRIVCFGR and RCFGLOCKR, a bit for each channel.
+    secure: u32,
+    privileged: u32,
+    locked: u32,
+    /// What the TZIC has its registers as.
+    source: gtzc::Source,
     ports: Vec<Port>,
     /// The chip's peripherals as the DMA reaches them.
     peripherals: Vec<Target>,
@@ -766,6 +779,8 @@ impl Regs {
 
     /// The APB that `addr` is on, or None on the AHB.
     fn path(&self, addr: u32, cx: &BusCx) -> Result<Option<Apb>, &'static str> {
+        let has_trustzone = cx.shared::<Shared>().u5.gtzc.has_trustzone();
+        let addr = if has_trustzone { canonical(addr) } else { addr };
         if self.lpdma && !SRAM4.contains(&addr) && !SMART_RUN.contains(&addr) {
             return Err("an access of the LPDMA to other than SRAM4 and the SmartRun domain");
         }
@@ -773,6 +788,17 @@ impl Regs {
             self.stop_check(addr, cx)?;
         }
         Ok(Target::at(&self.peripherals, addr).and_then(|target| target.apb))
+    }
+
+    /// The rights with which channel `x` makes its accesses on `side`: sections
+    /// 17.4.14 and 17.4.15.
+    fn rights(&self, x: usize, side: Side) -> Rights {
+        let secure = match side {
+            Side::Source => self.channels[x].tr1 & SSEC != 0,
+            Side::Destination => self.channels[x].tr1 & DSEC != 0,
+            Side::Link => self.secure >> x & 1 != 0,
+        };
+        Rights { secure, privileged: self.privileged >> x & 1 != 0 }
     }
 
     /// The access that `port` makes at this cycle, if it is time for one.
@@ -792,7 +818,8 @@ impl Regs {
             None => (1, 0),
             Some(apb) => (2 * cx.shared::<Shared>().clocks.divider(apb), 1),
         };
-        Ok(Some(Beat { work, addr, size: size_of(width), value, cycles, sync }))
+        let rights = self.rights(work.channel, work.side);
+        Ok(Some(Beat { work, rights, addr, size: size_of(width), value, cycles, sync }))
     }
 
     /// `port` made the access `beat`, and the bus answered `answer`.
@@ -1279,13 +1306,16 @@ impl Regs {
 
     /// Set a register of channel `x` that a linked-list item may hold.
     fn set(&mut self, x: usize, register: Linked, value: u32) -> Result<(), &'static str> {
+        // "A secure write is ignored when GPDMA_SECCFGR.SECx = 0."
+        let is_secure = self.secure >> x & 1 != 0;
+        let value = match register {
+            Linked::Tr1 if !is_secure => value & !(SSEC | DSEC),
+            _ => value,
+        };
         let channel = &mut self.channels[x];
         let (field, bits) = match register {
-            Linked::Tr1 if value & (SSEC | DSEC) != 0 => {
-                return Err("a secure transfer of a DMA channel (CxTR1 SSEC and DSEC)");
-            }
-            Linked::Tr1 if self.lpdma => (&mut channel.tr1, 0x000B_080B),
-            Linked::Tr1 => (&mut channel.tr1, 0x4FFB_7BFB),
+            Linked::Tr1 if self.lpdma => (&mut channel.tr1, 0x800B_880B),
+            Linked::Tr1 => (&mut channel.tr1, 0xCFFB_FBFB),
             Linked::Tr2 if self.lpdma => (&mut channel.tr2, 0xC31F_CA1F),
             Linked::Tr2 => (&mut channel.tr2, 0xC37F_CE7F),
             Linked::Br1 if channel.two_d => (&mut channel.br1, 0xF7FF_FFFF),
@@ -1333,8 +1363,102 @@ impl Regs {
         has_two_d && channel.is_some_and(|channel| !channel.two_d)
     }
 
-    fn register(&self, offset: u32) -> Result<u32, PeripheralFault> {
+    /// Whether an access may reach a register of channel `x`.
+    ///
+    /// Section 17.4.14: a Non-secure read of one of a secure channel "is forced
+    /// to return 0", a write "has no impact", and either is an illegal access.
+    /// Section 17.4.15 has the same of an unprivileged access to a privileged
+    /// one, without the last.
+    fn channel_passes(&self, x: usize, cx: &mut BusCx) -> bool {
+        let rights = cx.rights();
+        let verdict = if self.secure >> x & 1 != 0 && !rights.secure {
+            Verdict::Illegal
+        } else if self.privileged >> x & 1 != 0 && !rights.privileged {
+            Verdict::Denied
+        } else {
+            Verdict::Open
+        };
+        gtzc::passes(verdict, self.source, cx)
+    }
+
+    /// Whether an access may reach a register for Secure code, or for Secure
+    /// and privileged code: "All secure registers in TrustZone-aware
+    /// peripherals are RAZ/WI" with TrustZone off (section 3.5.7).
+    fn secure_passes(&self, needs_privilege: bool, cx: &mut BusCx) -> bool {
+        gtzc::trusted_passes(needs_privilege, self.source, cx)
+    }
+
+    /// The masked interrupt status of the channels of `among` that the access
+    /// may see: "An unprivileged software is restricted to read the status of
+    /// unprivileged […] channels" (sections 17.8.4 and 17.8.5).
+    fn masked_status(&self, among: u32, cx: &BusCx) -> u32 {
+        let privileged = if cx.rights().privileged { 0 } else { self.privileged };
+        // "A logical OR of all the flags of GPDMA_CxSR, each source flag being
+        // enabled".
+        let requesting =
+            |(x, channel): (usize, &Channel)| u32::from(channel.interrupt(u64::MAX)) << x;
+        let all: u32 = self.channels.iter().enumerate().map(requesting).sum();
+        all & among & !privileged
+    }
+
+    /// Write SECCFGR, PRIVCFGR or RCFGLOCKR: sections 17.8.1 to 17.8.3.
+    fn rights_write(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), &'static str> {
+        let rights = cx.rights();
+        let passes = match offset {
+            reg::PRIVCFGR => rights.privileged,
+            _ => self.secure_passes(true, cx),
+        };
+        if !passes {
+            return Ok(());
+        }
+        if value >> self.channels.len() != 0 {
+            return Err("a reserved bit of a DMA's SECCFGR, PRIVCFGR or RCFGLOCKR");
+        }
+        if offset == reg::RCFGLOCKR {
+            self.locked |= value;
+            return Ok(());
+        }
+        // "This register is read-only when GPDMA_CxCR.EN = 1."
+        let channels = self.channels.iter().enumerate();
+        let enabled =
+            channels.filter(|(_, channel)| channel.enabled()).fold(0, |all, (x, _)| all | 1 << x);
+        let kept = self.locked | enabled;
+        if offset == reg::PRIVCFGR {
+            // "If a channel x is configured as secure (GPDMA_SECCFGR.SECx = 1),
+            // the PRIVx bit can be written only by a secure (and privileged)
+            // agent."
+            let kept = kept | if rights.secure { 0 } else { self.secure };
+            self.privileged = self.privileged & kept | value & !kept;
+            return Ok(());
+        }
+        self.secure = self.secure & kept | value & !kept;
+        for (x, channel) in self.channels.iter_mut().enumerate() {
+            // "When GPDMA_SECCFGR.SECx is deasserted, this SSEC bit is also
+            // deasserted by hardware".
+            if self.secure >> x & 1 == 0 {
+                channel.tr1 &= !(SSEC | DSEC);
+            }
+        }
+        self.security_tell(cx);
+        Ok(())
+    }
+
+    /// Tell which channels are secure, which RCC and DBGMCU go by.
+    fn security_tell(&self, cx: &mut BusCx) {
+        let state = &mut cx.shared_mut::<Shared>().u5.aware;
+        *if self.lpdma { &mut state.lpdma } else { &mut state.gpdma } = self.secure;
+    }
+
+    fn register(&self, offset: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if let Some((x, register)) = self.channel_register(offset) {
+            if !self.channel_passes(x, cx) {
+                return Ok(0);
+            }
             let channel = &self.channels[x];
             return Ok(match register {
                 reg::LBAR => channel.lbar,
@@ -1353,14 +1477,14 @@ impl Regs {
             });
         }
         match offset {
-            // Section 17.8.4: "a logical OR of all the flags of GPDMA_CxSR,
-            // each source flag being enabled".
-            reg::MISR => {
-                let requesting =
-                    |(x, channel): (usize, &Channel)| u32::from(channel.interrupt(u64::MAX)) << x;
-                Ok(self.channels.iter().enumerate().map(requesting).sum())
-            }
-            reg::SECCFGR | reg::PRIVCFGR | reg::RCFGLOCKR | reg::SMISR => Ok(0),
+            // "If a channel x is in secure state […], a read access to the
+            // masked interrupt status bit MISx of this channel x returns zero."
+            reg::MISR => Ok(self.masked_status(!self.secure, cx)),
+            reg::SMISR if !self.secure_passes(false, cx) => Ok(0),
+            reg::SMISR => Ok(self.masked_status(self.secure, cx)),
+            reg::SECCFGR => Ok(self.secure),
+            reg::PRIVCFGR => Ok(self.privileged),
+            reg::RCFGLOCKR => Ok(self.locked),
             offset => Err(self.names.no_model(offset)),
         }
     }
@@ -1374,17 +1498,20 @@ impl Regs {
         let refused = |what| PeripheralFault::Unmodelled { what };
         let Some((x, register)) = self.channel_register(offset) else {
             return match offset {
-                // Read-only, or with TrustZone off. Section 17.8.3: "If TZEN =
-                // 0, this register cannot be written."
-                reg::MISR | reg::SMISR | reg::SECCFGR | reg::RCFGLOCKR => Ok(()),
-                reg::PRIVCFGR if value == 0 => Ok(()),
+                // Read-only.
+                reg::MISR | reg::SMISR => Ok(()),
+                reg::SECCFGR | reg::PRIVCFGR | reg::RCFGLOCKR => {
+                    self.rights_write(offset, value, cx).map_err(refused)
+                }
                 // Embassy writes 0, for no 2D addressing, on any channel. The
                 // GPDMA has CxTR3 of channels 12 to 15 only (section 17.8.16).
                 offset if value == 0 && self.is_linear_tr3(offset) => Ok(()),
-                reg::PRIVCFGR => Err(refused("a privileged DMA channel (PRIVCFGR)")),
                 offset => Err(self.names.no_model(offset)),
             };
         };
+        if !self.channel_passes(x, cx) {
+            return Ok(());
+        }
         let channel = &mut self.channels[x];
         let linked = match register {
             reg::FCR => {
@@ -1398,6 +1525,8 @@ impl Regs {
             reg::CR => return self.cr_write(x, value, cx).map_err(refused),
             // The others are "read-only when GPDMA_CxCR.EN = 1".
             _ if channel.enabled() => return Ok(()),
+            // "This register must be written by a privileged software."
+            reg::LBAR if !cx.rights().privileged => return Ok(()),
             reg::LBAR => {
                 if value & 0xFFFF != 0 {
                     return Err(refused("a reserved bit of a DMA channel's register"));
@@ -1486,7 +1615,8 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.access_check(size, cx).and_then(|()| self.register(addr - self.base))
+        self.access_check(size, cx)?;
+        self.register(addr - self.base, cx)
     }
 
     fn write(
@@ -1530,6 +1660,7 @@ impl Registers for Regs {
                 line.keep(level, cx);
             }
         }
+        self.security_tell(cx);
         self.drive_events(cx);
         self.publish(cx);
         Ok(())

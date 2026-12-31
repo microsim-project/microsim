@@ -15,17 +15,21 @@ use microsim_core::sim::net::{Drive, Electrical, Level};
 use super::aware::Aware;
 use super::tests::Bench;
 use super::*;
-use crate::gtzc::{EXTI as EXTI_SOURCE, PWR as PWR_SOURCE, RCC as RCC_SOURCE};
+use crate::gtzc::tests::SECURABLE;
+use crate::gtzc::{
+    EXTI as EXTI_SOURCE, OTFDEC1 as OTFDEC1_SOURCE, PWR as PWR_SOURCE, RCC as RCC_SOURCE,
+};
+use crate::saes;
 use crate::stm32u545::{Config, device};
 
-const RCC: u32 = 0x4602_0C00;
+pub const RCC: u32 = 0x4602_0C00;
 const PWR: u32 = 0x4602_0800;
 const SYSCFG: u32 = 0x4600_0400;
 const EXTI: u32 = 0x4602_2000;
 const GPIOA: u32 = 0x4202_0000;
 const GPIOB: u32 = 0x4202_0400;
 const GPIOH: u32 = 0x4202_1C00;
-const TZSC1: u32 = 0x4003_2400;
+pub const TZSC1: u32 = 0x4003_2400;
 const TZSC2: u32 = 0x4602_3000;
 
 /// The registers of RCC.
@@ -60,20 +64,20 @@ const EXTICR1: u32 = 0x60;
 const LOCKR: u32 = 0x70;
 const IMR1: u32 = 0x80;
 
-const NON_SECURE: Rights = Rights { secure: false, privileged: true };
-const SECURE_USER: Rights = Rights { secure: true, privileged: false };
-const USER: Rights = Rights { secure: false, privileged: false };
+pub const NON_SECURE: Rights = Rights { secure: false, privileged: true };
+pub const SECURE_USER: Rights = Rights { secure: true, privileged: false };
+pub const USER: Rights = Rights { secure: false, privileged: false };
 
 /// The chip with the clocks of PWR, SYSCFG and the ports A, B and H on. The
 /// core runs Secure code, whose accesses are Non-secure outside the secure
 /// aliases.
-fn bench() -> Bench {
+pub fn bench() -> Bench {
     let mut b = Bench::protected();
     clock(&mut b);
     b
 }
 
-fn clock(b: &mut Bench) {
+pub fn clock(b: &mut Bench) {
     for (offset, bits) in [(0x94, 1 << 2), (0xA8, 1 << 1), (AHB2ENR1, 0b1000_0011)] {
         let old = b.peek(RCC + offset);
         b.poke(RCC + offset, old | bits);
@@ -81,20 +85,25 @@ fn clock(b: &mut Bench) {
 }
 
 /// The chip with TrustZone off.
-fn open() -> Bench {
+pub fn open() -> Bench {
     let mut b = Bench::of(Config::new(device()));
     clock(&mut b);
     b
 }
 
 impl Bench {
-    /// The bits of `aware`'s register at `offset` that an access with `rights`
+    /// The bits of `aware`'s register at `offset` that a write with `rights`
     /// does not reach.
-    fn hidden(&self, aware: Aware, offset: u32, rights: Rights) -> u32 {
-        aware.hidden(offset, rights, self.mcu.chip.shared::<Shared>())
+    pub(super) fn hidden(&self, aware: Aware, offset: u32, rights: Rights) -> u32 {
+        aware.hidden(offset, false, rights, self.mcu.chip.shared::<Shared>())
     }
 
-    fn lines(&self) -> Lines {
+    /// The same of a read.
+    pub(super) fn unread(&self, aware: Aware, offset: u32, rights: Rights) -> u32 {
+        aware.hidden(offset, true, rights, self.mcu.chip.shared::<Shared>())
+    }
+
+    pub fn lines(&self) -> Lines {
         *self.mcu.chip.io.interrupts(self.mcu.cycles())
     }
 
@@ -114,7 +123,7 @@ impl Bench {
         self.pass(2);
     }
 
-    fn pass(&mut self, us: u64) {
+    pub fn pass(&mut self, us: u64) {
         let later = self.mcu.now() + Time::from_us(us);
         self.mcu.advance_to(later).unwrap();
     }
@@ -581,7 +590,7 @@ fn unprivileged_code_reads_the_status_of_pwr() {
     assert_eq!(b.load(PWR + PWR_PRIVCFGR), 0b10);
     // PWR_SR, PWR_SVMSR, PWR_BDSR and PWR_WUSR.
     for offset in [0x38, 0x3C, 0x40, 0x44] {
-        assert_eq!(aware::pwr_readable(offset), u32::MAX, "{offset:#x}");
+        assert_eq!(b.unread(Aware::Pwr, offset, USER), 0, "{offset:#x}");
     }
 }
 
@@ -1032,4 +1041,327 @@ fn a_reset_of_syscfg_alone_puts_its_registers_back() {
     clock(&mut b);
     let registers = [RCC + RCC_SECCFGR, PWR + PWR_SECCFGR, GPIOA + GPIO_SECCFGR];
     assert_eq!(registers.map(|register| b.peek(register)), [0, 0, 0xFFFF]);
+}
+
+// ---- LPGPIO1 ----
+
+const LPGPIO1: u32 = 0x4602_0000;
+
+/// The chip with the port PA1, which is line 0, secure, and PB1, line 3, not:
+/// DS14216 rev 5 tables 28 and 29. Both select LPGPIO1, which is AF11.
+fn lpgpio() -> Bench {
+    let mut b = bench();
+    // LPGPIO1EN, section 11.8.32.
+    let old = b.peek(RCC + 0x94);
+    b.poke(RCC + 0x94, old | 1);
+    for port in [GPIOA, GPIOB] {
+        let (afrl, moder) = (b.peek(port + AFRL), b.peek(port + MODER));
+        b.poke(port + AFRL, afrl & !0xF0 | 0xB0);
+        b.poke(port + MODER, moder & !0b1100 | 0b1000);
+        b.poke(port + GPIO_SECCFGR, 0);
+    }
+    b.poke(GPIOA + GPIO_SECCFGR, 1 << 1);
+    b
+}
+
+/// RM section 14.3.5: LPGPIO1's security "is directly issued from
+/// GPIOx_SECCFGR", and "A nonsecure write to a secure I/O register bit is
+/// ignored", a read "returns 0", and "No bus error is generated". The offsets
+/// are those of section 14.4.
+#[test]
+fn a_line_of_lpgpio1_is_secure_as_its_pin_is() {
+    const SECURE: u32 = LPGPIO1 + OFFSET;
+    let mut b = lpgpio();
+    // LPGPIO_MODER and LPGPIO_ODR.
+    for register in [0x00, 0x14] {
+        b.store(LPGPIO1 + register, 0b1001);
+        assert_eq!(b.load(SECURE + register), 0b1000, "{register:#x}");
+        b.store(SECURE + register, 0b0001);
+        b.store(LPGPIO1 + register, 0b1000);
+        assert_eq!(b.load(SECURE + register), 0b1001, "{register:#x}");
+        assert_eq!(b.load(LPGPIO1 + register), 0b1000, "{register:#x}");
+    }
+    // LPGPIO_BRR, and LPGPIO_BSRR with its bits to set and to reset.
+    b.store(LPGPIO1 + 0x28, 0b1001);
+    assert_eq!(b.load(SECURE + 0x14), 0b0001);
+    b.store(LPGPIO1 + 0x18, 0b1000 | 1 << 16);
+    assert_eq!(b.load(SECURE + 0x14), 0b1001);
+    b.store(LPGPIO1 + 0x18, 1 << 19 | 1 << 16);
+    assert_eq!(b.load(SECURE + 0x14), 0b0001);
+    b.store(SECURE + 0x14, 0);
+    b.store(LPGPIO1 + 0x18, 0b1001);
+    assert_eq!(b.load(SECURE + 0x14), 0b1000);
+    b.store(SECURE + 0x14, 0b1001);
+    b.pass(1);
+    // LPGPIO_IDR.
+    assert_eq!((b.load(SECURE + 0x10), b.load(LPGPIO1 + 0x10)), (0b1001, 0b1000));
+    b.assert_quiet();
+    // There are no rules about privilege.
+    b.unprivileged();
+    assert_eq!(b.load(SECURE + 0x14), 0b1001);
+}
+
+/// Non-secure code does not look at a secure pin, also if that floats, which
+/// is a finding of code that does.
+#[test]
+fn a_secure_line_that_floats_is_no_finding_of_non_secure_code() {
+    let mut b = lpgpio();
+    // Something else is on the net of PA1. PB1 is high.
+    let part = b.mcu.sim.component_add("U2", None);
+    let net = b.mcu.pad("PA1").unwrap();
+    b.mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
+    b.poke(LPGPIO1, 0b1000);
+    b.poke(LPGPIO1 + 0x14, 0b1000);
+    b.pass(1);
+    assert_eq!(b.load(LPGPIO1 + 0x10), 0b1000);
+    assert_eq!(b.mcu.sim.findings().len(), 0);
+    let error = b.try_load(LPGPIO1 + OFFSET + 0x10).unwrap_err();
+    assert!(error.contains("read a floating input on PA1"), "{error}");
+}
+
+/// RM section 14.3.6: "The LPGPIO clock and reset control bits in the RCC are
+/// automatically configured as secured as soon as at least one I/O with LPGPIO
+/// alternate function is secure".
+#[test]
+fn the_clock_of_lpgpio1_is_secure_as_a_line_is() {
+    let mut b = lpgpio();
+    // RCC_AHB3RSTR, RCC_AHB3ENR and RCC_AHB3SMENR, and LPGPIO1AMEN.
+    let bits = [(0x6C, 1), (0x94, 1), (0xBC, 1), (0xD8, 1 << 26)];
+    let hidden =
+        |b: &Bench| bits.map(|(offset, bit)| b.hidden(Aware::Rcc, offset, NON_SECURE) & bit);
+    // The ports C, D and E have pins of its lines too.
+    let old = b.peek(RCC + AHB2ENR1);
+    b.poke(RCC + AHB2ENR1, old | 0b1_1111);
+    for port in 2..5 {
+        b.poke(GPIOA + 0x400 * port + GPIO_SECCFGR, 0);
+    }
+    assert_eq!(hidden(&b), bits.map(|(_, bit)| bit));
+    // PA2 has no line.
+    b.poke(GPIOA + GPIO_SECCFGR, 1 << 2);
+    assert_eq!(hidden(&b), [0; 4]);
+    b.poke(GPIOB + GPIO_SECCFGR, 1 << 4);
+    assert_eq!(hidden(&b), bits.map(|(_, bit)| bit));
+}
+
+// ---- OTFDEC1 ----
+
+/// OTFDEC1, its OTFDEC_PRIVCFGR and OTFDEC_R1NONCER0: sections 52.6.2 and
+/// 52.6.6.
+const OTFDEC1: u32 = 0x420C_5000;
+const OTFDEC_PRIVCFGR: u32 = 0x10;
+const NONCER0: u32 = 0x2C;
+
+fn otfdec(mut b: Bench) -> Bench {
+    // OTFDEC1EN, section 11.8.30.
+    let old = b.peek(RCC + AHB2ENR1);
+    b.poke(RCC + AHB2ENR1, old | 1 << 23);
+    b
+}
+
+/// RM section 3.5.5: "the OTFDEC can only be initialized by secure
+/// applications", and "Any application (secure or nonsecure) can verify the
+/// initialization context". Section 52.6.3: "Nonsecure AHB write access
+/// (HNONSEC = 1) is discarded".
+#[test]
+fn otfdec1_takes_the_writes_of_secure_code_alone() {
+    let mut b = otfdec(bench());
+    b.store(OTFDEC1 + OFFSET + NONCER0, 5);
+    assert_eq!(b.load(OTFDEC1 + NONCER0), 5);
+    b.assert_quiet();
+    b.store(OTFDEC1 + NONCER0, 6);
+    b.assert_event(OTFDEC1_SOURCE);
+    assert_eq!(b.load(OTFDEC1 + NONCER0), 5);
+    b.store(OTFDEC1 + OTFDEC_PRIVCFGR, 1);
+    b.assert_event(OTFDEC1_SOURCE);
+    // It has to have its clock all the same.
+    let error = bench().try_store(OTFDEC1 + NONCER0, 6).unwrap_err();
+    assert!(error.contains("clock disabled in RCC"), "{error}");
+    assert_eq!(b.load(OTFDEC1 + OTFDEC_PRIVCFGR), 0);
+    b.assert_quiet();
+}
+
+/// RM section 52.6.3: "Unprivileged reads return zero and unprivileged writes
+/// are ignored if PRIV bit is set in OTFDEC_PRIVCFGR", also with TrustZone off.
+/// OTFDEC_PRIVCFGR itself takes privileged writes alone (section 52.6.2).
+#[test]
+fn priv_keeps_otfdec1_for_privileged_code() {
+    for (b, alias) in [(bench(), OFFSET), (open(), 0)] {
+        let mut b = otfdec(b);
+        let at = OTFDEC1 + alias;
+        b.store(at + NONCER0, 5);
+        b.unprivileged();
+        b.store(at + OTFDEC_PRIVCFGR, 1);
+        assert_eq!(b.load(at + OTFDEC_PRIVCFGR), 0);
+        b.store(at + NONCER0, 6);
+        assert_eq!(b.load(at + NONCER0), 6);
+        b.poke(OTFDEC1 + OTFDEC_PRIVCFGR, 1);
+        assert_eq!(b.load(at + OTFDEC_PRIVCFGR), 1);
+        assert_eq!(b.load(at + NONCER0), 0);
+        b.store(at + NONCER0, 7);
+        assert_eq!(b.peek(OTFDEC1 + NONCER0), 6);
+        // OTFDEC1RST, section 11.8.22.
+        b.poke(RCC + 0x64, 1 << 23);
+        b.poke(RCC + 0x64, 0);
+        assert_eq!(b.load(at + OTFDEC_PRIVCFGR), 0);
+    }
+}
+
+// ---- DBGMCU ----
+
+const DBGMCU: u32 = 0xE004_4000;
+
+/// RM section 75.12.3: "The bits corresponding to a secure peripheral (or DMA
+/// channel) can only be modified by a secure access", and "All bits can be
+/// read". The bits are those of section 75.12.4.
+#[test]
+fn a_freeze_bit_is_secure_as_its_peripheral_is() {
+    let freezes = [
+        (0x08, "TIM2 TIM3 TIM4 TIM5 TIM6 TIM7 - - - - - WWDG IWDG - - - - - - - - I2C1 I2C2"),
+        (0x0C, "- I2C4 - - - LPTIM2"),
+        (0x10, "- - - - - - - - - - - TIM1 - TIM8 - - TIM15 TIM16 TIM17"),
+        (0x14, "- - - - - - - - - - I2C3 - - - - - - LPTIM1 LPTIM3 LPTIM4"),
+    ];
+    let mut b = bench();
+    let mut found = 0;
+    for (_, seccfgr, names) in SECURABLE {
+        for (bit, name) in names.split(' ').enumerate().filter(|&(_, name)| name != "-") {
+            b.poke(seccfgr, 1 << bit);
+            for (offset, bits) in freezes {
+                let bit = bits.split(' ').position(|of| of == name).map_or(0, |bit| 1 << bit);
+                assert_eq!(b.hidden(Aware::Dbgmcu, offset, NON_SECURE), bit, "{name}");
+                assert_eq!(b.hidden(Aware::Dbgmcu, offset, SECURE_USER), 0, "{name}");
+                assert_eq!(b.unread(Aware::Dbgmcu, offset, NON_SECURE), 0, "{name}");
+                found += bit.count_ones();
+            }
+        }
+        b.poke(seccfgr, 0);
+    }
+    assert_eq!(found, 21);
+    // The channels of the GPDMA and the LPDMA, and RTCSEC and WUTSEC of the
+    // RTC.
+    for (offset, bit) in [(0x88, 0), (0x94, 9), (0xA8, 21)] {
+        let old = b.peek(RCC + offset);
+        b.poke(RCC + offset, old | 1 << bit);
+    }
+    b.poke(PWR + 0x28, 1);
+    for (register, value, offset, bits) in [
+        (0x4002_0000, 0x8001, 0x20, 0x8001),
+        (0x4602_5000, 0b1010, 0x28, 0b1010),
+        (0x4600_7820, 1 << 15, 0x14, 1 << 30),
+        (0x4600_7820, 1 << 2, 0x14, 1 << 30),
+    ] {
+        assert_eq!(b.hidden(Aware::Dbgmcu, offset, NON_SECURE), 0);
+        b.poke(register, value);
+        assert_eq!(b.hidden(Aware::Dbgmcu, offset, NON_SECURE), bits, "{register:#x}");
+        b.poke(register, 0);
+    }
+    // The core's Secure code writes them.
+    b.poke(TZSC1 + 0x10, 1);
+    b.store(DBGMCU + 0x08, 1);
+    assert_eq!(b.load(DBGMCU + 0x08), 1);
+}
+
+// ---- the SAES ----
+
+const SAES: u32 = 0x420C_0C00;
+
+/// The SAES, which is not secure, after its fetch of a random number.
+fn saes() -> Bench {
+    let mut b = bench();
+    // SHSION, and SAESEN and RNGEN of RCC_AHB2ENR1.
+    let old = b.peek(RCC);
+    b.poke(RCC, old | 1 << 14);
+    b.pass(100);
+    let old = b.peek(RCC + AHB2ENR1);
+    b.poke(RCC + AHB2ENR1, old | 1 << 20 | 1 << 18);
+    b.pass(100);
+    b
+}
+
+/// Write a key of 128 bits by the SAES's address `at`, and set EN.
+fn saes_key(b: &mut Bench, at: u32, cr: u32) {
+    b.store(at + saes::reg::CR, cr);
+    for x in 0..4 {
+        b.store(at + saes::reg::KEYR0 + 4 * x, x);
+    }
+    b.store(at + saes::reg::CR, cr | saes::EN);
+}
+
+/// RM section 50.7.1, of KEYPROT: "When KEYVALID is set, key error flag (KEIF)
+/// is set when an access to any registers is detected, this access having a
+/// security context (for example, secure, nonsecure) that does not match the
+/// one of the application that loaded the key", where without it "application
+/// can transfer the ownership of the SAES". Section 50.7.18: "In this case,
+/// KEYVALID and EN bits are cleared."
+///
+/// Section 50.7.18 has only the accesses to SAES_CR and SAES_DOUTR do so. The
+/// model goes by section 50.7.1, as section 50.4.15 has it of "accessing the
+/// SAES".
+#[test]
+fn a_key_of_the_saes_is_protected_from_the_other_state() {
+    for (owner, other) in [(SAES, SAES + OFFSET), (SAES + OFFSET, SAES)] {
+        let mut b = saes();
+        saes_key(&mut b, owner, 0);
+        assert_eq!(b.load(other + saes::reg::SR), saes::KEYVALID);
+        assert_eq!(b.load(other + saes::reg::CR), saes::EN);
+        for (register, reads) in [
+            (saes::reg::CR, true),
+            (saes::reg::SR, true),
+            (saes::reg::DOUTR, true),
+            (saes::reg::DINR, false),
+            (saes::reg::IER, false),
+        ] {
+            let mut b = saes();
+            saes_key(&mut b, owner, saes::KEYPROT);
+            assert_eq!(b.load(owner + saes::reg::SR), saes::KEYVALID);
+            assert_eq!(b.load(owner + saes::reg::CR), saes::KEYPROT | saes::EN);
+            assert_eq!(b.load(owner + saes::reg::ISR), 0);
+            if reads {
+                let expected = if register == saes::reg::CR { saes::KEYPROT } else { 0 };
+                assert_eq!(b.load(other + register), expected, "{register:#x}");
+            } else {
+                b.store(other + register, 0);
+            }
+            assert_eq!(b.load(owner + saes::reg::ISR), saes::KEIF, "{register:#x}");
+            assert_eq!(b.load(owner + saes::reg::SR), 0, "{register:#x}");
+            assert_eq!(b.load(owner + saes::reg::CR), saes::KEYPROT, "{register:#x}");
+        }
+    }
+}
+
+/// EN "re-initializes the SAES peripheral" (section 50.7.1), so the calculation
+/// that such an access finds has no result.
+#[test]
+fn a_key_error_ends_the_calculation() {
+    let mut b = saes();
+    saes_key(&mut b, SAES + OFFSET, saes::KEYPROT);
+    for _ in 0..4 {
+        b.store(SAES + OFFSET + saes::reg::DINR, 0);
+    }
+    b.load(SAES + saes::reg::SR);
+    b.pass(100);
+    assert_eq!(b.load(SAES + OFFSET + saes::reg::ISR), saes::KEIF);
+}
+
+/// RM section 50.4.12: "Secure SAES uses secure DHUK. Nonsecure SAES uses
+/// nonsecure DHUK", and "KEYSEL\[2:0\] values different from zero (normal key)
+/// automatically protect the key registers".
+#[test]
+fn each_state_has_a_dhuk_of_its_own() {
+    let encrypted = [SAES, SAES + OFFSET].map(|at| {
+        let mut b = saes();
+        b.store(at + saes::reg::CR, saes::DHUK);
+        b.pass(50);
+        b.store(at + saes::reg::CR, saes::DHUK | saes::EN);
+        for _ in 0..4 {
+            b.store(at + saes::reg::DINR, 0);
+        }
+        b.pass(50);
+        let word = b.load(at + saes::reg::DOUTR);
+        assert_eq!(b.load(at + saes::reg::ISR), saes::CCF);
+        b.load(SAES + SAES + OFFSET - at);
+        assert_eq!(b.load(at + saes::reg::ISR), saes::CCF | saes::KEIF);
+        word
+    });
+    assert_ne!(encrypted[0], encrypted[1]);
 }

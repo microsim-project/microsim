@@ -83,12 +83,17 @@ pub(crate) const FLASH_REGISTERS: Source = source(3, 1);
 pub(crate) const FLASH_MEMORY: Source = source(3, 2);
 const OCTOSPI1_MEMORY: Source = source(3, 16);
 const BACKUP_SRAM: Source = source(3, 18);
-const SRAM1: Source = source(3, 24);
-const SRAM2: Source = source(3, 26);
+pub(crate) const SRAM1: Source = source(3, 24);
+pub(crate) const SRAM2: Source = source(3, 26);
 const SRAM4: Source = source(5, 24);
+pub(crate) const GPDMA1: Source = source(3, 0);
+pub(crate) const OTFDEC1: Source = source(3, 3);
 pub(crate) const SYSCFG: Source = source(5, 0);
+pub(crate) const RTC: Source = source(5, 1);
+pub(crate) const TAMP: Source = source(5, 2);
 pub(crate) const PWR: Source = source(5, 3);
 pub(crate) const RCC: Source = source(5, 4);
+pub(crate) const LPDMA1: Source = source(5, 5);
 pub(crate) const EXTI: Source = source(5, 6);
 
 /// The sources, each with the peripheral that a chip has it with: sections
@@ -144,10 +149,10 @@ const SOURCES: &[(&str, Source)] = &[
     ("OCTOSPI1", source(2, 20)),
     ("OCTOSPI1", OCTOSPI1_MEMORY),
     ("RAMCFG", source(2, 22)),
-    ("GPDMA1", source(3, 0)),
+    ("GPDMA1", GPDMA1),
     ("FLASH", FLASH_REGISTERS),
     ("FLASH", FLASH_MEMORY),
-    ("OTFDEC1", source(3, 3)),
+    ("OTFDEC1", OTFDEC1),
     ("GTZC1_TZSC", source(3, 14)),
     ("GTZC1_TZSC", BACKUP_SRAM),
     ("GTZC1_TZIC", source(3, 15)),
@@ -168,11 +173,11 @@ const SOURCES: &[(&str, Source)] = &[
     ("DAC1", source(4, 11)),
     ("ADF1", source(4, 12)),
     ("SYSCFG", SYSCFG),
-    ("RTC", source(5, 1)),
-    ("TAMP", source(5, 2)),
+    ("RTC", RTC),
+    ("TAMP", TAMP),
     ("PWR", PWR),
     ("RCC", RCC),
-    ("LPDMA1", source(5, 5)),
+    ("LPDMA1", LPDMA1),
     ("EXTI", EXTI),
     ("GTZC2_TZSC", source(5, 14)),
     ("GTZC2_TZIC", source(5, 15)),
@@ -471,7 +476,7 @@ pub(crate) fn passes(verdict: Verdict, source: Source, cx: &mut BusCx) -> bool {
 ///
 /// "All secure registers in TrustZone-aware peripherals are RAZ/WI" with
 /// TrustZone off (section 3.5.7).
-fn trusted_passes(needs_privilege: bool, source: Source, cx: &mut BusCx) -> bool {
+pub(crate) fn trusted_passes(needs_privilege: bool, source: Source, cx: &mut BusCx) -> bool {
     let rights = cx.rights();
     let verdict = if !cx.shared::<Shared>().u5.gtzc.has_trustzone {
         Verdict::Denied

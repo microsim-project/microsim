@@ -255,7 +255,7 @@ fn what_is_not_modelled_is_refused() {
         (reg::ATSEEDR, 0, "active tamper detection (TAMP_ATSEEDR)"),
         (reg::ATCR2, 1, "active tamper detection (TAMP_ATCR2)"),
         (reg::SECCFGR, 1 << 24, RESERVED),
-        (reg::PRIVCFGR, 1 << 31, "privileged access only to TAMP (TAMP_PRIVCFGR)"),
+        (reg::PRIVCFGR, 1 << 28, RESERVED),
         (reg::IER, 1 << 25, RESERVED),
         (reg::SCR, 1 << 8, RESERVED),
         (reg::ERCFGR, 1 << 1, RESERVED),

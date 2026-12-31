@@ -19,6 +19,9 @@
 // - whether the fetch needs RNGEN too
 // - whether another KEYSIZE starts a fetch, as Embassy's driver has it. The manual and ST's HAL,
 //   which does not wait there, do not
+// - whether an access of the other security context to any register is a key error, as here by
+//   section 50.7.1, or only one to SAES_CR or SAES_DOUTR, as section 50.7.18 has it, and what
+//   becomes of the access
 // - whether a hardware key is loaded again as KMOD, CHMOD or KEYSIZE changes with the same KEYSEL.
 //   The manual has the key depend on them, and has the same KEYSEL load nothing while KEYVALID is
 //   set. ST's HAL sets KMOD after KEYSEL.
@@ -31,8 +34,12 @@
 //! hardware, and decrypts only here.
 //!
 //! With KMOD the SAES decrypts a key for itself (wrapped) or for the AES
-//! (shared), which takes it with KMOD in AES_CR. TrustZone is off, so there is
-//! one security context, in which KEYPROT has no effect.
+//! (shared), which takes it with KMOD in AES_CR.
+//!
+//! With TrustZone on, Secure and Non-secure code are two security contexts. An
+//! access by the other than the one that loaded the key, if KEYPROT or KEYSEL
+//! protects it, sets KEIF and has the SAES forget the key. Each has a DHUK of
+//! its own (section 50.4.12).
 //!
 //! Not modelled, and a fault:
 //!
@@ -273,6 +280,10 @@ struct State {
     half_key: Option<Block>,
     /// The key was decrypted to be shared.
     is_shared: bool,
+    /// Whether the access being made is of Secure code, and whether the one
+    /// that loaded the key was. Without TrustZone, none is.
+    is_by_secure: bool,
+    is_key_secure: bool,
     /// SAES_IVR3 to SAES_IVR0.
     iv: Block,
     /// The words of the block that is written, swapped by DATATYPE.
@@ -303,7 +314,10 @@ fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
 }
 
 /// The key that KEYSEL in `cr` selects, where it is not that of the software.
-fn hardware_key(cr: u32) -> Key {
+///
+/// Section 50.4.12: "Secure SAES uses secure DHUK. Nonsecure SAES uses
+/// nonsecure DHUK."
+fn hardware_key(cr: u32, is_secure: bool) -> Key {
     let is_long = cr & KEYSIZE != 0;
     if cr & KEYSEL == TEST_KEY {
         // Section 50.7.1: "256-bit hardware constant 0xA5A5...A5A5".
@@ -311,7 +325,7 @@ fn hardware_key(cr: u32) -> Key {
     }
     let mut words = [0; 8];
     for (number, half) in (0..).zip(words.as_chunks_mut::<4>().0) {
-        let input = [cr & (KEYSEL | CONTEXT), number, 0, 0];
+        let input = [cr & (KEYSEL | CONTEXT), number, is_secure.into(), 0];
         let output = RHUK.ecb(Direction::Encrypt, [0; 4], input).output;
         *half = output.expect("ECB has an output");
     }
@@ -368,7 +382,7 @@ impl State {
         self.work = None;
         match kind {
             Kind::Fetch => {}
-            Kind::Load => self.keys.load(hardware_key(self.cr), self.flags),
+            Kind::Load => self.keys.load(hardware_key(self.cr, self.is_key_secure), self.flags),
             // Section 50.7.1: EN "is automatically cleared by hardware upon the
             // completion of the key preparation (Mode 2)".
             Kind::Derivation => {
@@ -416,10 +430,36 @@ impl State {
         (self.cr & DATATYPE) >> DATATYPE.trailing_zeros()
     }
 
-    /// Forget the key, and load the one that KEYSEL has, if any.
-    fn key_select(&mut self) {
+    fn key_forget(&mut self) {
         self.keys = KeyRegisters::default();
         (self.half_key, self.is_shared) = (None, false);
+    }
+
+    /// Take note of who makes an access. Returns whether that is an error, as
+    /// the key is protected from them.
+    ///
+    /// Section 50.7.1, of KEYPROT: "When KEYVALID is set, key error flag (KEIF)
+    /// is set when an access to any registers is detected, this access having a
+    /// security context […] that does not match the one of the application that
+    /// loaded the key", and KEYSEL does the same. Section 50.7.18: "In this
+    /// case, KEYVALID and EN bits are cleared."
+    fn context_take(&mut self, is_secure: bool) -> bool {
+        self.is_by_secure = is_secure;
+        let is_protected = self.keys.is_valid && self.cr & (KEYPROT | KEYSEL) != 0;
+        let is_error = is_protected && self.is_key_secure != is_secure;
+        if is_error {
+            self.flags |= KEIF;
+            self.cr &= !EN;
+            self.stop();
+            self.key_forget();
+        }
+        is_error
+    }
+
+    /// Forget the key, and load the one that KEYSEL has, if any.
+    fn key_select(&mut self) {
+        self.key_forget();
+        self.is_key_secure = self.is_by_secure;
         if self.cr & KEYSEL != 0 {
             self.work_start(Kind::Load, LOAD_CYCLES);
         }
@@ -567,6 +607,7 @@ impl State {
             return refused("writing SAES_KEYRx with EN or KEYSEL in SAES_CR set");
         }
         self.is_shared = false;
+        self.is_key_secure = self.is_by_secure;
         let is_long = self.is_long();
         self.keys.write(index, value, is_long, &mut self.flags);
         Ok(())
@@ -701,8 +742,12 @@ impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let offset = self.offset(addr, size)?;
         self.settle(cx);
-        if offset == reg::DOUTR {
+        let is_error = self.state.context_take(is_secure(cx));
+        if offset == reg::DOUTR || is_error {
             cx.wake();
+        }
+        if offset == reg::DOUTR && is_error {
+            return Ok(0);
         }
         self.state.read(offset)
     }
@@ -724,8 +769,16 @@ impl MemoryMapped for Regs {
                  device secrets",
             );
         }
+        if self.state.context_take(is_secure(cx)) && offset == reg::DINR {
+            return Ok(());
+        }
         self.state.write(offset, value)
     }
+}
+
+/// Whether the access is of Secure code, with TrustZone on.
+fn is_secure(cx: &BusCx) -> bool {
+    cx.shared::<Shared>().u5.gtzc.has_trustzone() && cx.rights().secure
 }
 
 impl Registers for Regs {

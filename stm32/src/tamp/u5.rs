@@ -9,9 +9,12 @@
 //!
 //! TAMP_COUNT1R counts the writes to it. TAMP_SECCFGR's BHKLOCK keeps firmware
 //! from backup registers 0 to 7, which then read as 0 and ignore writes, until
-//! the backup domain's reset. TrustZone is off, so that the protection zones of
-//! BKPRWSEC and BKPWSEC let every access through, and TAMPSEC and CNT1SEC
-//! cannot be written (section 64.7.9).
+//! the backup domain's reset.
+//!
+//! TAMP_SECCFGR and TAMP_PRIVCFGR say who reaches the backup registers, by
+//! their zone, TAMP_COUNT1R, and the others (sections 64.4.5 to 64.4.7). An
+//! access that does not reads 0 or changes nothing. With TrustZone off, nothing
+//! is secure, and TAMPSEC and CNT1SEC cannot be written (section 64.7.9).
 //!
 //! The tamper inputs are on the pads that the chip's description gives them.
 //! The LQFP64 package has a pin for TAMP_IN1, TAMP_IN2 and TAMP_IN5, on PC13,
@@ -54,12 +57,11 @@
 //! Not modelled, and a fault: active tamper detection, ADC4's watchdogs,
 //! internal tampers 7, 12 and 13, an internal tamper with TAMPTS, whose flag no
 //! document has the delay of, a change of TAMPxNOER or ITAMPxNOER while its
-//! flag is set, privileged access only (TAMP_PRIVCFGR), reserved bits, accesses
-//! narrower than a word, which section 64.7 rules out, accesses with RTCAPBEN
-//! clear or while BDRST holds the domain in reset, writes with DBP clear, and
-//! what [`crate::tamp`] refuses of the inputs. The triggers to the LPTIMs are
-//! theirs to refuse, and SYSCFG_MESR, which tells that an erase is over, is
-//! SYSCFG's.
+//! flag is set, reserved bits, accesses narrower than a word, which section
+//! 64.7 rules out, accesses with RTCAPBEN clear or while BDRST holds the domain
+//! in reset, writes with DBP clear, and what [`crate::tamp`] refuses of the
+//! inputs. The triggers to the LPTIMs are theirs to refuse, and SYSCFG_MESR,
+//! which tells that an erase is over, is SYSCFG's.
 //!
 //! ES0587 rev 6 section 2.14.5, by which a switch to VBAT with a debugger sets
 //! ITAMP6F, cannot come up: the model has no VBAT mode.
@@ -73,12 +75,13 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Rights, Signal, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::sim::{Time, first};
 
 use super::input::{Control, Found, Inputs, Setup};
 use crate::gate::Gate;
+use crate::gtzc::{self, Verdict};
 use crate::ramcfg::access::{BACKUP, Banks, SRAM2};
 use crate::rcc::RTC_DOMAIN_RESET;
 use crate::rtc::{self, CALENDAR_OVERFLOW, RTCAPBAMEN};
@@ -142,7 +145,14 @@ pub const TAMPSEC: u32 = 1 << 31;
 pub const BHKLOCK: u32 = 1 << 30;
 pub const CNT1SEC: u32 = 1 << 15;
 /// BKPWSEC and BKPRWSEC, which are from 0 to 32.
-const ZONES: u32 = 0x00FF_00FF;
+const BKPWSEC: u32 = 0xFF << 16;
+const BKPRWSEC: u32 = 0xFF;
+const ZONES: u32 = BKPWSEC | BKPRWSEC;
+// TAMP_PRIVCFGR, section 64.7.10.
+pub const TAMPPRIV: u32 = 1 << 31;
+pub const BKPWPRIV: u32 = 1 << 30;
+pub const BKPRWPRIV: u32 = 1 << 29;
+pub const CNT1PRIV: u32 = 1 << 15;
 const ZONE_MAX: u32 = 32;
 /// ERCFG0, section 64.7.17: the backup SRAM is one of the secrets that a tamper
 /// erases.
@@ -205,6 +215,7 @@ struct Domain {
     cr3: u32,
     fltcr: u32,
     seccfgr: u32,
+    privcfgr: u32,
     ier: u32,
     sr: u32,
     count: u32,
@@ -364,16 +375,85 @@ impl Domain {
         Ok(())
     }
 
-    /// Write TAMP_SECCFGR. TAMPSEC and CNT1SEC "cannot be written" with
-    /// TrustZone off, and BHKLOCK "can only be written to 1".
-    fn seccfgr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    /// Who an access to the register at `offset` has to be from: whether it has
+    /// to be secure, with TrustZone on, and privileged.
+    fn protection(&self, offset: u32, reads: bool) -> (bool, bool) {
+        let (secure, privileged) = (self.seccfgr, self.privcfgr);
+        match offset {
+            reg::SECCFGR if reads => (false, false),
+            reg::SECCFGR => (true, privileged & TAMPPRIV != 0),
+            reg::PRIVCFGR => (!reads && secure & TAMPSEC != 0, !reads),
+            reg::MISR => (!reads && secure & TAMPSEC != 0, privileged & TAMPPRIV != 0),
+            reg::COUNT1R => (secure & CNT1SEC != 0, privileged & CNT1PRIV != 0),
+            reg::BKP0R..=reg::BKP31R => {
+                let x = (offset - reg::BKP0R) / 4;
+                if x < secure & BKPRWSEC {
+                    (true, privileged & BKPRWPRIV != 0)
+                } else if x < (secure & BKPWSEC) >> 16 {
+                    (!reads, !reads && privileged & BKPWPRIV != 0)
+                } else {
+                    (false, false)
+                }
+            }
+            _ => (secure & TAMPSEC != 0, privileged & TAMPPRIV != 0),
+        }
+    }
+
+    /// Whether something of TAMP is secure.
+    fn is_secure(&self) -> bool {
+        self.seccfgr & !BHKLOCK != 0
+    }
+
+    /// Write TAMP_SECCFGR with `rights`, which may be of unprivileged code.
+    /// TAMPSEC and CNT1SEC "cannot be written" with TrustZone off, and BHKLOCK
+    /// "can only be written to 1".
+    ///
+    /// Section 64.4.7 has BKPRWPRIV keep BKPWSEC for privileged code, and
+    /// section 64.7.9 BKPRWSEC, which is the end of the zone that it is about.
+    /// The model goes by the second.
+    fn seccfgr_write(
+        &mut self,
+        value: u32,
+        rights: Rights,
+        has_trustzone: bool,
+    ) -> Result<(), PeripheralFault> {
         if value & !(TAMPSEC | BHKLOCK | CNT1SEC | ZONES) != 0 {
             return refused(RESERVED);
         }
         if value & 0xFF > ZONE_MAX || value >> 16 & 0xFF > ZONE_MAX {
             return refused("a protection zone past the backup registers (TAMP_SECCFGR)");
         }
-        self.seccfgr = self.seccfgr & BHKLOCK | value & (BHKLOCK | ZONES);
+        let mut kept = if has_trustzone { 0 } else { TAMPSEC | CNT1SEC };
+        if !rights.privileged {
+            let privileged = |bit| self.privcfgr & bit != 0;
+            for (is_kept, bits) in [
+                (privileged(CNT1PRIV), CNT1SEC),
+                (privileged(BKPRWPRIV), BKPRWSEC | BHKLOCK),
+                (privileged(BKPWPRIV), ZONES),
+            ] {
+                kept |= if is_kept { bits } else { 0 };
+            }
+        }
+        self.seccfgr = self.seccfgr & (kept | BHKLOCK) | value & !kept;
+        Ok(())
+    }
+
+    /// Write TAMP_PRIVCFGR with `rights`, which are of privileged code.
+    /// "BKPWPRIV and BKPRWPRIV can be written in secure mode only" with
+    /// TrustZone on.
+    fn privcfgr_write(
+        &mut self,
+        value: u32,
+        rights: Rights,
+        has_trustzone: bool,
+    ) -> Result<(), PeripheralFault> {
+        if value & !(TAMPPRIV | BKPWPRIV | BKPRWPRIV | CNT1PRIV) != 0 {
+            return refused(RESERVED);
+        }
+        let counter = if self.seccfgr & CNT1SEC != 0 { CNT1PRIV } else { 0 };
+        let of_secure = BKPWPRIV | BKPRWPRIV | counter;
+        let kept = if has_trustzone && !rights.secure { of_secure } else { 0 };
+        self.privcfgr = self.privcfgr & kept | value & !kept;
         Ok(())
     }
 
@@ -492,9 +572,27 @@ impl Regs {
         time.map(|time| cx.clock.edge_at_or_after(time))
     }
 
-    /// TAMP_MISR: the flags whose interrupt is enabled.
+    /// The flags whose interrupt is enabled, which are in TAMP_MISR, or with
+    /// TAMPSEC in TAMP_SMISR.
     fn misr(&self) -> u32 {
         self.domain.sr & self.domain.ier
+    }
+
+    /// Whether an access may reach the register at `offset`. If not, it reads 0
+    /// or changes nothing, and is an illegal one if it is not secure (section
+    /// 64.4.5).
+    fn passes(&self, offset: u32, reads: bool, cx: &mut BusCx) -> bool {
+        let rights = cx.rights();
+        let (secure, privileged) = self.domain.protection(offset, reads);
+        let has_trustzone = cx.shared::<Shared>().u5.gtzc.has_trustzone();
+        let verdict = if has_trustzone && secure && !rights.secure {
+            Verdict::Illegal
+        } else if privileged && !rights.privileged {
+            Verdict::Denied
+        } else {
+            Verdict::Open
+        };
+        gtzc::passes(verdict, gtzc::TAMP, cx)
     }
 
     /// Tell RAMCFG whether TAMP blocks the SRAMs, RCC whether internal tamper
@@ -502,6 +600,7 @@ impl Regs {
     fn publish(&mut self, cx: &mut BusCx) {
         let is_blocked = self.domain.is_blocked();
         let shared = cx.shared_mut::<Shared>();
+        shared.u5.aware.is_tamp_secure = self.domain.is_secure();
         shared.u5.lse_tamper = self.domain.cr1 & ITAMP3 != 0;
         shared.u5.srams.blocked[SRAM2] = is_blocked;
         shared.u5.srams.blocked[BACKUP] = is_blocked && self.domain.ercfgr & ERCFG0 != 0;
@@ -587,9 +686,13 @@ impl Regs {
             }
             reg::ATCR2 if value != 0 => return refused("active tamper detection (TAMP_ATCR2)"),
             reg::ATSEEDR => return refused("active tamper detection (TAMP_ATSEEDR)"),
-            reg::SECCFGR => self.domain.seccfgr_write(value)?,
-            reg::PRIVCFGR if value != 0 => {
-                return refused("privileged access only to TAMP (TAMP_PRIVCFGR)");
+            reg::SECCFGR | reg::PRIVCFGR => {
+                let has_trustzone = cx.shared::<Shared>().u5.gtzc.has_trustzone();
+                let rights = cx.rights();
+                match offset {
+                    reg::SECCFGR => self.domain.seccfgr_write(value, rights, has_trustzone)?,
+                    _ => self.domain.privcfgr_write(value, rights, has_trustzone)?,
+                }
             }
             reg::IER | reg::SCR if value & !(ITAMP | TAMP) != 0 => return refused(RESERVED),
             reg::IER => {
@@ -621,7 +724,11 @@ impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let offset = self.offset(addr, size, cx)?;
         self.catch_up(cx)?;
+        if !self.passes(offset, true, cx) {
+            return Ok(0);
+        }
         let domain = &self.domain;
+        let is_secure = domain.seccfgr & TAMPSEC != 0;
         Ok(match offset {
             reg::CR1 => domain.cr1,
             reg::CR2 => domain.cr2,
@@ -629,16 +736,20 @@ impl MemoryMapped for Regs {
             reg::FLTCR => domain.fltcr,
             reg::ATCR1 => ATCR1_RESET,
             reg::SECCFGR => domain.seccfgr,
+            reg::PRIVCFGR => domain.privcfgr,
             reg::IER => domain.ier,
             reg::SR => domain.sr,
-            reg::MISR => self.misr(),
+            reg::MISR if !is_secure => self.misr(),
+            reg::SMISR if is_secure => self.misr(),
             reg::COUNT1R => domain.count,
             reg::ERCFGR => domain.ercfgr,
             reg::BKP0R..=reg::BKP31R => {
                 let x = ((offset - reg::BKP0R) / 4) as usize;
                 if domain.is_locked(x) || domain.is_blocked() { 0 } else { domain.backup[x] }
             }
-            // Write-only, or with nothing to show.
+            // Write-only, or with nothing to show. No document says what
+            // TAMP_MISR and TAMP_SMISR have for the other state's flags, whose
+            // names say it.
             _ => 0,
         })
     }
@@ -655,6 +766,9 @@ impl MemoryMapped for Regs {
             return refused("a write to TAMP while PWR_DBPR's DBP is clear");
         }
         self.catch_up(cx)?;
+        if !self.passes(offset, false, cx) {
+            return Ok(());
+        }
         self.register_write(offset, value, cx)?;
         self.catch_up(cx)
     }

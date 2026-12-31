@@ -113,12 +113,9 @@ type Extras = (&'static [ModelledRegister], &'static [(&'static str, Direction)]
 
 /// The model for a kind of peripheral of the series, if there is one.
 pub(crate) fn model(kind: &str) -> Option<Model> {
-    // The interrupt of the RTC for secure code, which stops the run as it makes
-    // a part of the RTC secure or enables it, and those of EXTI lines without a
-    // model.
+    // The interrupts of EXTI lines without a model.
     let unraised: &[_] = match kind {
         "exti" => exti::u5::UNRAISED,
-        "rtc" => &["S"],
         _ => &[],
     };
     let (add, registers): (Constructor, _) = match kind {

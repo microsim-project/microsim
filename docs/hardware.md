@@ -38,7 +38,7 @@ known.
 | STM32G071 | Cortex-M0+ | the ADC, the DAC, the comparators, VREFBUF, the DMA and its DMAMUX, the CEC, the UCPDs |
 | STM32F303xD/E | Cortex-M4 | some peripherals, such as the ADCs |
 | STM32F411xE | Cortex-M4 | some peripherals, such as the USB |
-| STM32U535, STM32U545 | Cortex-M33 | some peripherals, and with TrustZone on the DMAs and the rights of the RTC, TAMP, LPGPIO1 and OTFDEC1 |
+| STM32U535, STM32U545 | Cortex-M33 | some peripherals |
 
 ### STMicroelectronics STM8, in `microsim-stm8`
 

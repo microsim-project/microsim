@@ -206,8 +206,8 @@ What changes for users of `microsim-stm32`.
   TrustZone on. The core starts in Secure state at SECBOOTADD0, the memories and
   peripherals have their secure aliases, and the flash has its secure pages, by
   watermark and by block, hide protection, BOOT_LOCK and the registers and the
-  interrupt of secure code. The RTC, TAMP, DBGMCU, LPGPIO1 and OTFDEC1 take
-  Secure and privileged accesses alone, and the DMAs are a fault.
+  interrupt of secure code. The delay blocks take Secure and privileged accesses
+  alone.
 - STM32U545: RCC, PWR, SYSCFG, EXTI and the GPIO ports hide their secure bits
   from Non-secure code with TrustZone on, by their SECCFGR and by what else is
   secure, and RCC requests RCC_S for its secure ready flags. A secure peripheral
@@ -216,13 +216,21 @@ What changes for users of `microsim-stm32`.
 - STM32U545: RCC_PRIVCFGR, PWR_PRIVCFGR and EXTI_PRIVCFGR1 hide bits from
   unprivileged code, where they were a fault, and SYSCFG_FPUIMR and
   SYSCFG_CNSLCKR read as 0 to it and ignore its writes.
+- STM32U545: the channels of the DMAs, the functions of the RTC, the registers,
+  the counter and the backup registers of TAMP, the lines of LPGPIO1, OTFDEC1
+  and the freeze bits of DBGMCU can be secure with TrustZone on. The RTC
+  requests RTC_S for its secure functions. The SAES keeps a protected key from
+  the other security state, and has a DHUK for each.
+- STM32U545: RTC_PRIVCFGR, TAMP_PRIVCFGR, OTFDEC_PRIVCFGR and PRIVCFGR of the
+  DMAs work, where they were a fault. A privileged channel makes privileged
+  accesses, and CxLBAR takes writes of privileged code alone.
 - STM32U545: the GTZC, with TrustZone on or off. Its TZSCs close peripherals,
   the memory of OCTOSPI1 and the backup SRAM to Non-secure or unprivileged
   accesses, its MPCBBs close blocks of the SRAMs, and its TZICs keep the illegal
   accesses and raise their interrupt. SDMMC1's DMA has the rights of SDMMC1. An
   illegal access while the TZIC has no clock is a fault.
-- STM32U545: the accesses of the DMAs are unprivileged, so memory that the GTZC
-  or the flash keeps for privileged code reads as 0 to them.
+- STM32U545: the accesses of a DMA's channel are unprivileged without PRIVx, so
+  memory that the GTZC or the flash keeps for privileged code reads as 0 to it.
 - STM32U545: FLASH_PRIVBB1R1, FLASH_PRIVBB2R1 and FLASH_PRIVCFGR close pages and
   the flash's registers to unprivileged code, where they were a fault.
 - STM32U545: OPAMP1, the operational amplifier, as a follower, with its

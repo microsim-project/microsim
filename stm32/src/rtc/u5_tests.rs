@@ -700,7 +700,7 @@ fn what_is_not_modelled_is_refused() {
     for (register, value, what) in [
         (reg::CR, REFCKON, "the RTC's reference clock detection (RTC_CR REFCKON)"),
         (reg::ALRMASSR, 1 << 30, "a reserved bit of RTC_ALRMASSR or RTC_ALRMBSSR"),
-        (u5::reg::PRIVCFGR, 1, "privileged access only to the RTC (RTC_PRIVCFGR)"),
+        (u5::reg::PRIVCFGR, 1 << 4, "setting a reserved bit of RTC_SECCFGR or RTC_PRIVCFGR"),
     ] {
         let mut b = bench();
         b.unlock();

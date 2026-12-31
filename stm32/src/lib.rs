@@ -343,6 +343,8 @@ pub struct Shared {
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
     /// RCC refuses to change RTCCLK then (see [`rtc`]).
     pub rtc_needs_clock: bool,
+    /// What of the RTC is secure and privileged, which it keeps over a reset.
+    pub rtc_protected: rtc::Protected,
     /// Whether TAMP samples a tamper input on RTCCLK: RCC refuses to change
     /// RTCCLK then too (see [`tamp`]).
     pub tamp_needs_clock: bool,
@@ -547,6 +549,7 @@ impl Shared {
             tamp_needs_clock: false,
             rtc_outputs: [None; 2],
             rtc_prescaler: None,
+            rtc_protected: rtc::Protected::default(),
             tampts: false,
             tamper_events: Vec::new(),
             calendar_overflowed: None,

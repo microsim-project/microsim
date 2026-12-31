@@ -82,7 +82,7 @@ impl Bench {
     }
 
     /// The flags of both TZICs, which this clears.
-    fn events(&mut self) -> [u32; 6] {
+    pub fn events(&mut self) -> [u32; 6] {
         let flags = REGISTER_PLACES.map(|(tzic, offset)| self.peek(tzic + SR1 + offset));
         for ((tzic, offset), flags) in REGISTER_PLACES.into_iter().zip(flags) {
             self.poke(tzic + FCR1 + offset, flags);
@@ -93,14 +93,22 @@ impl Bench {
     /// Whether the only illegal access since the last time was to `source`.
     #[track_caller]
     pub fn assert_event(&mut self, source: Source) {
+        self.assert_events(&[source]);
+    }
+
+    /// Whether the illegal accesses since the last time were to `sources`.
+    #[track_caller]
+    pub fn assert_events(&mut self, sources: &[Source]) {
         let mut expected = [0; 6];
-        expected[source.register] = 1 << source.bit;
+        for source in sources {
+            expected[source.register] |= 1 << source.bit;
+        }
         assert_eq!(self.events(), expected);
     }
 
     #[track_caller]
     pub fn assert_quiet(&mut self) {
-        assert_eq!(self.events(), [0; 6]);
+        self.assert_events(&[]);
     }
 
     fn requests(&self) -> bool {
@@ -115,7 +123,7 @@ impl Bench {
 /// GTZC1_TZSC_SECCFGR1 to GTZC1_TZSC_SECCFGR3 (RM sections 5.6.2 to 5.6.4) and
 /// GTZC2_TZSC_SECCFGR1 (section 5.9.2). A dash is a reserved bit, or of a
 /// peripheral that the STM32U545 lacks.
-const SECURABLE: [(usize, u32, &str); 4] = [
+pub(crate) const SECURABLE: [(usize, u32, &str); 4] = [
     (
         0,
         TZSC1 + SECCFGR1,

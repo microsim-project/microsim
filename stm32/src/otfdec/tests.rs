@@ -341,7 +341,7 @@ fn a_region_is_of_whole_pages() {
 fn what_has_no_model_is_refused() {
     let mut b = bench();
     assert!(b.otf_refused(reg::CR, 2).contains("reserved"));
-    assert!(b.otf_refused(reg::PRIVCFGR, 1).contains("PRIV"));
+    assert!(b.otf_refused(reg::PRIVCFGR, 2).contains("reserved"));
     assert!(b.otf_refused(reg::ICR, 8).contains("reserved"));
     assert!(b.otf_refused(reg::IER, 8).contains("reserved"));
     for bit in [3, 6, 7] {
