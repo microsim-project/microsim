@@ -92,9 +92,6 @@ pub fn first_byte(address: u32) -> u8 {
 
 /// The board with a memory of `kind`, and OCTOSPI1 set up for it, with CLK at 2
 /// MHz. The core executes `elf`.
-///
-/// IO4 to IO6 are on PC1 to PC3 and DQS on PA1, with AF10, and IO7 is on PC0
-/// with AF3 (DS14216 rev 5 tables 27 and 28).
 pub fn octal_of(kind: Kind, elf: &[u8]) -> Octal {
     octal_on(kind, chip(elf))
 }
@@ -115,11 +112,7 @@ pub fn octal_on(kind: Kind, mcu: Standalone) -> Octal {
         let mut memory = Memory { cx, kind, ncs, clk, lines, dqs, drivers, strobe, shared };
         memory.run().await;
     });
-    b.or(AHB2ENR1, 0b111);
-    let (port_a, port_c) = (GPIOA, 0x4202_0800);
-    let moder = [port_a, port_c].map(|port| b.peek(port));
-    b.or(port_a + 0x20, 0xA0).poke(port_a, moder[0] & !0xC | 0x8);
-    b.poke(port_c + 0x20, 0xAAA3).poke(port_c, moder[1] & !0xFF | 0xAA);
+    b.upper_connect();
     let mtyp = u32::from(kind.is_reversed);
     // 64 kbytes.
     b.set(reg::DCR1, 15 << 16 | mtyp << 24).set(reg::DCR2, 1).set(reg::CR, EN);

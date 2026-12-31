@@ -20,6 +20,7 @@
 //! |             | [`memory::eeprom_24xx`]: I²C EEPROMs                                    |
 //! |             | [`memory::at28c16`], [`memory::at28c256`]: parallel EEPROMs             |
 //! |             | [`memory::f189`]: 16 × 4 RAM                                            |
+//! |             | [`memory::aps6408l`]: 64 Mbit pseudo-static RAM on eight lines          |
 //! |             | [`memory::as6c62256`]: 32K × 8 static RAM                               |
 //! |             | [`memory::at27c1024`], [`memory::m27c322`]: EPROMs                      |
 //! | [`io`]      | [`io::mcp23017`], [`io::mcp23s17`], [`io::pcf8574`]: I/O expanders.     |
@@ -167,6 +168,10 @@ pub static DESCRIBED: &[&description::Description] = &[
     &logic::ls76::SN74LS76A,
     #[cfg(feature = "logic")]
     &logic::ls86::SN74LS86A,
+    #[cfg(feature = "memory")]
+    &memory::aps6408l::APS6408L_3OBM,
+    #[cfg(feature = "memory")]
+    &memory::aps6408l::APS6408L_3OBMX,
     #[cfg(feature = "memory")]
     &memory::as6c62256::AS6C62256_55,
     #[cfg(feature = "memory")]

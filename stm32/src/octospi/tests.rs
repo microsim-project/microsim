@@ -23,6 +23,7 @@ mod memory_mapped;
 mod octal;
 mod polling;
 mod program;
+mod psram;
 mod signals;
 mod wide;
 
@@ -30,6 +31,7 @@ mod wide;
 const OCTOSPI1: u32 = 0x420D_1400;
 const GPIOA: u32 = 0x4202_0000;
 const GPIOB: u32 = 0x4202_0400;
+const GPIOC: u32 = 0x4202_0800;
 /// RCC_AHB2ENR1 and RCC_AHB2ENR2 (sections 11.8.31 and 11.8.32).
 const AHB2ENR1: u32 = 0x4602_0C8C;
 const AHB2ENR2: u32 = 0x4602_0C90;
@@ -153,6 +155,16 @@ impl Bench {
         b.poke(GPIOA + 0x20, 0xAA00_AA00).poke(GPIOB + 0x20, 0xAA);
         let moder = [GPIOA, GPIOB].map(|port| b.peek(port));
         b.poke(GPIOA, moder[0] & !0xF0F0 | 0xA0A0).poke(GPIOB, moder[1] & !0xF | 0xA);
+    }
+
+    /// Have IO4 to IO7 on PC1, PC2, PC3 and PC0, and DQS on PA1: AF10, and AF3
+    /// for PC0 (DS14216 rev 5 tables 27 and 28).
+    fn upper_connect(&mut self) {
+        let b = self;
+        b.or(AHB2ENR1, 0b111);
+        let moder = [GPIOA, GPIOC].map(|port| b.peek(port));
+        b.or(GPIOA + 0x20, 0xA0).poke(GPIOA, moder[0] & !0xC | 0x8);
+        b.poke(GPIOC + 0x20, 0xAAA3).poke(GPIOC, moder[1] & !0xFF | 0xAA);
     }
 }
 
