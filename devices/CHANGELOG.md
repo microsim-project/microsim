@@ -9,6 +9,8 @@ What changes for users of `microsim-devices`.
 - Needs Rust 1.95 or later. It was 1.91.
 - The USB host has low speed: `Host::low_speed` connects one to a bus with a
   low-speed device.
+- Adds `usb::msc`, with the disk of a USB mass storage device on the USB host:
+  `Disk` reads and writes blocks, and sends other SCSI commands.
 - `CanNode` takes part in CAN FD, with `CanNode::flexible` for two bit rates and
   `CanNode::with_flexible` for a bit timing.
 

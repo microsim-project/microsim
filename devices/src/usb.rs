@@ -30,8 +30,8 @@
 //! to make transactions of its own. On top of them, the
 //! host runs control, bulk and interrupt transfers, the standard requests
 //! of section 9.4, whose descriptors [`descriptor`] reads, and
-//! enumeration. [`cdc`] has the serial port of a device that is one. Attach and
-//! detach are not modelled: a disconnect faults.
+//! enumeration. [`cdc`] has the serial port of a device that is one, and
+//! [`msc`] the disk. Attach and detach are not modelled: a disconnect faults.
 //!
 //! A test can suspend the bus, which stops the frames, and resume it
 //! (section 7.1.7.7). While the bus is suspended, the host takes over a
@@ -53,6 +53,7 @@ pub mod cdc;
 mod control;
 pub mod descriptor;
 mod enumerate;
+pub mod msc;
 mod request;
 #[cfg(test)]
 mod tests;
