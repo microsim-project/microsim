@@ -1122,5 +1122,5 @@ impl Block for I2c {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests;

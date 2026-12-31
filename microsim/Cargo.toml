@@ -90,9 +90,22 @@ py32 = ["armv6m", "dep:microsim-py32", "microsim-registry/py32"]
 # WCH chips are built from the QingKe cores, so this brings `qingke` along.
 ch32 = ["qingke", "dep:microsim-ch32", "microsim-registry/ch32"]
 msp430 = ["dep:microsim-msp430", "microsim-registry/msp430"]
-# Raspberry Pi chips are built from ARM and RISC-V cores, so this brings `armv6m`
-# and `hazard3` along.
-rp = ["armv6m", "hazard3", "dep:microsim-rp", "microsim-registry/rp"]
+# Every Raspberry Pi chip.
+rp = ["rp2040", "rp2350"]
+# The RP2040 is built from ARM cores and the RP2350 from RISC-V ones, so these
+# bring `armv6m` and `hazard3` along.
+rp2040 = [
+  "armv6m",
+  "dep:microsim-rp",
+  "microsim-rp/rp2040",
+  "microsim-registry/rp2040",
+]
+rp2350 = [
+  "hazard3",
+  "dep:microsim-rp",
+  "microsim-rp/rp2350",
+  "microsim-registry/rp2350",
+]
 # NXP and Nordic chips are built from ARM cores, so these bring `armv8m` and
 # `armv7m` along.
 lpc = ["armv8m", "dep:microsim-lpc", "microsim-registry/lpc"]

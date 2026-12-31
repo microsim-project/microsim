@@ -22,7 +22,7 @@
 // TODO: measure how long the chip takes from RUN's rise to its first
 // instruction. The datasheet does not say.
 
-use microsim_arm::mcu::Layout;
+use microsim_core::chip::layout::Layout;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{Drive, InputId, Level, NetId};
@@ -147,7 +147,7 @@ async fn behaviour(cx: Cx<Logic>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests {
     use microsim_arm::mcu::{Mcu, Standalone};
     use microsim_core::sim::net::{DriverId, Electrical};

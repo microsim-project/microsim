@@ -968,7 +968,7 @@ impl Block for Clocks {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_core::peripheral::Size;

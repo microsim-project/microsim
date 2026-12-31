@@ -47,6 +47,8 @@ Only what the names do not say:
 - Each ARM architecture has a feature in `arm`, which the crates of the chips turn
   on for their cores. Each RISC-V core has one in `riscv`. `microsim` has them
   too.
+- The RP2040 and the RP2350 have a feature each in `rp`, `registry` and
+  `microsim`.
 - Crates that are not part of the product, such as those in `tools`, have
   `publish = false` in their `Cargo.toml`. Every other crate is published.
 - `bench` has the benchmarks of the cores, chips and peripherals, in one table

@@ -17,7 +17,7 @@
 //! which is a finding.
 // TODO: check on hardware which thresholds RUN and TESTEN have at 1.8 V, and
 // where the default ones are there.
-use microsim_arm::mcu::Layout;
+use microsim_core::chip::layout::Layout;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{InputId, Level, NetId};
@@ -165,7 +165,7 @@ async fn watch(cx: Cx<Watch>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests {
     use microsim_arm::mcu::{Mcu, Standalone};
     use microsim_core::peripheral::Reset;

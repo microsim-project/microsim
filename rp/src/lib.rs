@@ -3,22 +3,34 @@
 //! These are the RP2040, in [`rp2040`], and the RP2350 in [`rp2350`], of which
 //! only a core, the memories, the resets, the clocks and the GPIOs have a
 //! model.
+//!
+//! Each chip needs its feature, `rp2040` or `rp2350`. None is on by default.
 
+#![cfg_attr(
+    not(all(feature = "rp2040", feature = "rp2350")),
+    allow(dead_code, reason = "the shared modules have what only one of the chips uses")
+)]
+
+#[cfg(feature = "rp2040")]
 mod adc;
 pub mod blueprint;
+#[cfg(feature = "rp2350")]
 mod bootram;
 mod bus;
 mod busctrl;
+#[cfg(feature = "rp2040")]
 mod chip_reset;
 mod clocks;
+#[cfg(feature = "rp2040")]
 mod dma;
 mod dreq;
+#[cfg(feature = "rp2040")]
 mod fixed;
 mod i2c;
 mod io_bank;
 mod io_bank0;
 mod io_qspi;
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod output_tests;
 mod pad;
 mod pads_bank0;
@@ -26,28 +38,40 @@ mod pads_qspi;
 mod pio;
 mod pll;
 mod psm;
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod pull_tests;
 mod pwm;
 mod regulator;
+#[cfg(feature = "rp2040")]
 mod reset;
 mod resets;
 mod rosc;
+#[cfg(feature = "rp2040")]
 pub mod rp2040;
+#[cfg(feature = "rp2350")]
 pub mod rp2350;
 mod rtc;
 mod sio;
 mod spi;
+#[cfg(feature = "rp2040")]
 mod ssi;
+#[cfg(feature = "rp2040")]
 mod syscfg;
+#[cfg(feature = "rp2040")]
 mod sysinfo;
+#[cfg(feature = "rp2040")]
 mod tbman;
+#[cfg(feature = "rp2350")]
 mod ticks;
+#[cfg(feature = "rp2040")]
 mod timer;
 mod uart;
+#[cfg(feature = "rp2040")]
 mod usb;
 mod voltage_select;
+#[cfg(feature = "rp2040")]
 mod watchdog;
+#[cfg(feature = "rp2040")]
 mod xip;
 mod xip_ctrl;
 mod xosc;
@@ -56,14 +80,19 @@ use microsim_core::chip::{DomainId, oscillator};
 use microsim_core::param::Params;
 use microsim_core::part::{Item, SetupError};
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::net::{InputId, NetId, Thresholds};
+#[cfg(feature = "rp2040")]
+use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{InputId, Thresholds};
 use microsim_core::sim::{self, Time};
 use microsim_desc::{Chip, Error, Revision};
 
 /// The descriptions of the chips this crate models, as the registry of
 /// parts by name lists them. The RP2350 is not among them, as it cannot run
 /// firmware from an external flash yet.
-pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[rp2040::description];
+pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[
+    #[cfg(feature = "rp2040")]
+    rp2040::description,
+];
 
 /// The address space each peripheral's registers have (RP2040 datasheet
 /// section 2.1.2): "Each peripheral register block is allocated 4 kB of
@@ -149,6 +178,7 @@ struct Common {
 }
 
 /// The outputs of peripherals that the pads follow, nets inside the chip.
+#[cfg(feature = "rp2040")]
 #[derive(Clone, Copy)]
 struct Outputs {
     /// The SSI's outputs for the QSPI bank's pads, in the order of
@@ -207,6 +237,7 @@ impl Shared {
     /// and the user bank's on `gpios`, pulling as after reset, with the pins'
     /// `characteristics` and following `outputs`. SWCLK and SWD read their pins
     /// as `debug`.
+    #[cfg(feature = "rp2040")]
     fn rp2040(
         sim: &mut sim::Builder,
         (nets, gpios): ([NetId; 6], [NetId; 30]),
@@ -383,7 +414,7 @@ fn revision_built(
     built.ok_or("its description lists no silicon revisions".into())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_arm::scs::exception::IRQ0;

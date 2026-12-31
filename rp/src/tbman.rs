@@ -46,7 +46,7 @@ impl Block for Tbman {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests {
     use microsim_core::peripheral::Size;
     use microsim_core::{ComponentFault, PeripheralFault};

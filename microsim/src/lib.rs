@@ -34,7 +34,9 @@
 //! | `py32`    | `py32`      | Puya PY32 chips (turns on `armv6m`)              |
 //! | `ch32`    | `ch32`      | WCH CH32V chips: the CH32V003 (turns on `qingke`) |
 //! | `msp430`  | `msp430`    | the MSP430 core, a bare machine and two chips |
-//! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 and the RP2350 (turns on `armv6m` and `hazard3`) |
+//! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 and the RP2350 |
+//! | `rp2040`  | `rp`        | of these, only the RP2040 (turns on `armv6m`) |
+//! | `rp2350`  | `rp`        | of these, only the RP2350 (turns on `hazard3`) |
 //! | `lpc`     | `lpc`       | NXP LPC chips: the LPC55S69 (turns on `armv8m`)  |
 //! | `nrf`     | `nrf`       | Nordic chips: the nRF52840 (turns on `armv7m`)   |
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
@@ -124,7 +126,7 @@ pub use microsim_registry::{PartBuilder, PartError, part, registry};
 #[cfg(any(feature = "hazard3", feature = "qingke"))]
 pub use microsim_riscv as riscv;
 /// Raspberry Pi microcontrollers. See [`microsim_rp`].
-#[cfg(feature = "rp")]
+#[cfg(any(feature = "rp2040", feature = "rp2350"))]
 pub use microsim_rp as rp;
 /// STM8: the CPU core of ST's 8-bit microcontrollers, a bare machine with
 /// only flash and RAM, and the STM8S003, STM8S103, STM8S105 and STM8S207. See

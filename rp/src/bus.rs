@@ -4,7 +4,7 @@ use std::task::Waker;
 
 use microsim_core::chip::BuildError;
 use microsim_core::chip::oscillator::Unrecognised;
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 use microsim_core::chip::{Wiring, oscillator::Pins};
 use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
@@ -443,7 +443,7 @@ impl Peripheral for Unmodelled {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests {
     use microsim_arm::Config;
     use microsim_arm::mcu::{Builder, Describe, Standalone};

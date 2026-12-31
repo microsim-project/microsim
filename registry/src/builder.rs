@@ -84,7 +84,7 @@ fn chip_blueprint(listing: &Listing, chip: &'static Chip) -> Result<Box<dyn Blue
         #[cfg(feature = "msp430")]
         registry::Family::Msp430 => microsim_msp430::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
-        #[cfg(feature = "rp")]
+        #[cfg(any(feature = "rp2040", feature = "rp2350"))]
         registry::Family::Rp => microsim_rp::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
         #[cfg(feature = "lpc")]
@@ -107,7 +107,7 @@ fn chip_blueprint(listing: &Listing, chip: &'static Chip) -> Result<Box<dyn Blue
             feature = "ch32",
             feature = "stm8",
             feature = "msp430",
-            feature = "rp",
+            any(feature = "rp2040", feature = "rp2350"),
             feature = "nrf",
             feature = "lpc"
         )))]

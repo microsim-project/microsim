@@ -595,5 +595,5 @@ impl Block for Rtc {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests;

@@ -366,7 +366,7 @@ pub(crate) async fn follow(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_core::peripheral::{Reset, Size};
@@ -722,7 +722,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod interrupt_tests {
     use microsim_arm::mcu::{Mcu, Standalone};
     use microsim_arm::scs::exception::IRQ0;

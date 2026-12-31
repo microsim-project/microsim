@@ -79,7 +79,7 @@ use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::dreq::Dreq;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests;
 
 const CS: u32 = 0x00;

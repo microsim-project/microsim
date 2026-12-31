@@ -64,7 +64,7 @@
 // enables the slice), and how many cycles the B input takes from the pin
 // to the divider (the model: a level counts at the next edge).
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests;
 
 use microsim_core::peripheral::BusCx;

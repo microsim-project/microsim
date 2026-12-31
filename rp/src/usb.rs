@@ -141,7 +141,7 @@ use crate::clocks::USB_HZ;
 mod buffers;
 mod bus;
 mod host;
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests;
 
 use buffers::{BUFFER_CONTROLS, Buffers, Settling, word};

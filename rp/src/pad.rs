@@ -758,7 +758,7 @@ impl Pad {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 pub(crate) mod tests {
     use microsim_arm::mcu::{Mcu, Standalone};
     use microsim_core::peripheral::Size;

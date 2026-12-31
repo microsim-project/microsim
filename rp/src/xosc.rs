@@ -56,7 +56,6 @@ use microsim_core::sim::Time;
 
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{self, Pll, inputs};
-use crate::rp2040::CRYSTAL_HZ;
 use crate::{Shared, psm};
 
 const CTRL: u32 = 0x000;
@@ -103,9 +102,13 @@ pub(crate) struct Variant {
     keeps_invalid: bool,
 }
 
+/// The crystals of the RP2040: "1 MHz to 15 MHz crystals" (its datasheet,
+/// section 2.16.1).
+pub(crate) const RP2040_CRYSTAL_HZ: RangeInclusive<u64> = 1_000_000..=15_000_000;
+
 /// Table 260.
 pub(crate) static RP2040: Variant = Variant {
-    ranges: &[CRYSTAL_HZ],
+    ranges: &[RP2040_CRYSTAL_HZ],
     outside: [
         "a crystal outside the 1 to 15 MHz of the chip's datasheet",
         "a clock on XIN outside 1 to 15 MHz with the crystal oscillator enabled",
@@ -354,10 +357,10 @@ fn on_clock(
     Ok(clocks::Xosc { stable_at, hz, on_clock: true })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod clock_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_core::peripheral::{Reset, Size};

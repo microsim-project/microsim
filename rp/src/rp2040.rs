@@ -227,7 +227,7 @@ fn pins() -> impl Iterator<Item = &'static str> {
 
 /// The crystals that the crystal oscillator takes: "1 MHz to 15 MHz
 /// crystals" (datasheet section 2.16.1).
-pub const CRYSTAL_HZ: RangeInclusive<u64> = 1_000_000..=15_000_000;
+pub const CRYSTAL_HZ: RangeInclusive<u64> = xosc::RP2040_CRYSTAL_HZ;
 
 /// What an RP2040 is built from: its description, the image of its boot ROM,
 /// and the values of its parameters.
@@ -267,7 +267,7 @@ impl Config {
     }
 
     /// The same chip with core 1 in reset.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "rp2040"))]
     pub(crate) fn core_1_held(self) -> Config {
         Config { core_1_held: true, ..self }
     }
@@ -887,7 +887,7 @@ impl Describe for Config {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests {
     use microsim_core::peripheral::Size;
     use microsim_core::units::Voltage;

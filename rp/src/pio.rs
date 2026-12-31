@@ -66,7 +66,7 @@
 
 mod clkdiv;
 mod sm;
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests;
 
 use clkdiv::Divider;

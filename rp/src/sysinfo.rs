@@ -73,7 +73,7 @@ impl Block for Sysinfo {
     fn reset(&mut self) {}
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests {
     use microsim_core::peripheral::Size;
     use microsim_core::{ComponentFault, Fault, PeripheralFault};

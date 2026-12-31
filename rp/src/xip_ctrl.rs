@@ -112,7 +112,7 @@ impl Block for XipCtrl {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests {
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::{ComponentFault, PeripheralFault};

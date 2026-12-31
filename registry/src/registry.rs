@@ -99,7 +99,8 @@ impl Listing {
     feature = "ch32",
     feature = "stm8",
     feature = "msp430",
-    feature = "rp",
+    feature = "rp2040",
+    feature = "rp2350",
     feature = "nrf",
     feature = "lpc"
 ))]
@@ -180,7 +181,8 @@ pub fn parts() -> &'static [Listing] {
                 feature = "ch32",
                 feature = "stm8",
                 feature = "msp430",
-                feature = "rp",
+                feature = "rp2040",
+                feature = "rp2350",
                 feature = "nrf",
                 feature = "lpc",
                 feature = "parts"
@@ -206,7 +208,7 @@ pub fn parts() -> &'static [Listing] {
         list(&mut parts, Family::Stm8, microsim_stm8::CHIPS);
         #[cfg(feature = "msp430")]
         list(&mut parts, Family::Msp430, microsim_msp430::CHIPS);
-        #[cfg(feature = "rp")]
+        #[cfg(any(feature = "rp2040", feature = "rp2350"))]
         list(&mut parts, Family::Rp, microsim_rp::CHIPS);
         #[cfg(feature = "nrf")]
         list(&mut parts, Family::Nrf, microsim_nrf::CHIPS);

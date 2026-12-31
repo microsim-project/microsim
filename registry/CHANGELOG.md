@@ -11,6 +11,8 @@ What changes for users of `microsim-registry`.
 - Needs Rust 1.95 or later. It was 1.91.
 - Each series of the STM32 has a feature: `stm32c0`, `stm32f3`, `stm32f4`,
   `stm32g0` and `stm32u5`. `stm32` turns on all of them, as before.
+- The RP2040 and the RP2350 have a feature each, `rp2040` and `rp2350`. `rp` turns
+  on both.
 - `PartBuilder::fuse` also sets a whole fuse byte of an AVR, by the names `LOW`,
   `HIGH` and `EXTENDED`, but not together with a fuse in it.
 - The feature `ch32` has the CH32V003 of `microsim-ch32` 0.1.0, as

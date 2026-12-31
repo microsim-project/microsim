@@ -12,13 +12,22 @@ exclude.workspace = true
 # The tests are one binary, tests/tests.rs.
 autotests = false
 
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+# The RP2040, with its ARM cores.
+rp2040 = ["dep:microsim-arm"]
+# The RP2350, with its RISC-V cores.
+rp2350 = ["dep:microsim-riscv"]
+
 [dependencies]
-microsim-arm = { workspace = true, features = ["armv6m"] }
+microsim-arm = { workspace = true, optional = true, features = ["armv6m"] }
 microsim-desc.workspace = true
 microsim-core.workspace = true
 microsim-loader.workspace = true
 microsim-proto.workspace = true
-microsim-riscv = { workspace = true, features = ["hazard3"] }
+microsim-riscv = { workspace = true, optional = true, features = ["hazard3"] }
 
 [dev-dependencies]
 microsim-asm.workspace = true

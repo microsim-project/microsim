@@ -71,7 +71,7 @@ impl Divider {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests {
     use super::*;
 

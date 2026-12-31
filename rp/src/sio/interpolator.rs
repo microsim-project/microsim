@@ -264,7 +264,7 @@ impl Interpolator {
 
 /// Against the RP2040 datasheet, build 4c5ccacb2c2f. The examples are those of
 /// its listings, with the outputs it says they print.
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_core::peripheral::{Reset, Size};

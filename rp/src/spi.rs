@@ -689,5 +689,5 @@ impl Block for Spi {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests;

@@ -489,7 +489,7 @@ impl Block for Sio {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_asm::thumb_asm;
@@ -698,7 +698,7 @@ mod tests {
 }
 
 /// GPIO_HI_IN, at the pins.
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod pin_tests {
     use microsim_arm::mcu::{Mcu, Standalone};
     use microsim_core::chip::BuildError;

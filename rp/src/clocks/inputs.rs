@@ -166,5 +166,5 @@ pub(super) fn follow(waker: Option<&Waker>, cx: &mut BusCx) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests;

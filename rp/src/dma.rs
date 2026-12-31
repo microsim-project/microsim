@@ -62,7 +62,7 @@ use crate::dreq::{Dreq, Pulse};
 
 mod sniffer;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rp2040"))]
 mod tests;
 
 /// The DMA's channels.
