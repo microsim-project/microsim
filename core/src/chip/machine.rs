@@ -99,6 +99,9 @@ struct Second<C> {
     cpu: C,
     progress: Progress,
     is: SecondCore,
+    /// The chip's interrupt lines as the core last saw them, when it became or
+    /// stayed idle. See [`Machine::sees_nothing_new`].
+    seen: Option<Lines>,
 }
 
 /// A core's next step in the order in which the cores of a chip act: its cycle,
@@ -323,7 +326,7 @@ impl<C: Core> Machine<C> {
         assert!(second.own_from <= 64, "the second core's lines start in the first 64");
         let state = if second.held { State::Held } else { State::Running };
         let progress = Progress { state, ..Progress::START };
-        self.second = Some(Box::new(Second { cpu, progress, is: second }));
+        self.second = Some(Box::new(Second { cpu, progress, is: second, seen: None }));
         self
     }
 
@@ -353,7 +356,11 @@ impl<C: Core> Machine<C> {
     pub fn core_mut(&mut self, core: usize) -> &mut C {
         match (core, &mut self.second) {
             (0, _) => &mut self.cpu,
-            (1, Some(second)) => &mut second.cpu,
+            (1, Some(second)) => {
+                // Whoever changes it may give it something to do.
+                second.seen = None;
+                &mut second.cpu
+            }
             _ => panic!("the {} has no core {core}", self.name),
         }
     }
@@ -704,9 +711,12 @@ impl<C: Core> Machine<C> {
         match &mut self.second {
             None => self.cpu.has_work(lines),
             Some(second) => {
-                let lines = second.is.lines(lines, core);
-                let cpu = if core == 1 { &mut second.cpu } else { &mut self.cpu };
-                cpu.has_work(&lines)
+                let own = second.is.lines(lines, core);
+                if core == 0 {
+                    return self.cpu.has_work(&own);
+                }
+                second.seen = Some(*lines);
+                second.cpu.has_work(&own)
             }
         }
     }
@@ -818,14 +828,23 @@ impl<C: Core> Machine<C> {
     /// The next step of either core: also an idle one's, at the next event of
     /// its own.
     fn turn_next(&self) -> Option<Turn> {
-        let own_event = |core| {
+        match (self.turn_or_event(0), self.turn_or_event(1)) {
+            (Some(first), Some(second)) => Some(first.min(second)),
+            (first, second) => first.or(second),
+        }
+    }
+
+    /// The next step of the core numbered `core`, also if it is idle and has an
+    /// event of its own to come.
+    fn turn_or_event(&self, core: usize) -> Option<Turn> {
+        self.turn(core).or_else(|| {
+            if self.progress(core).state != State::Idle {
+                return None;
+            }
             let cpu = self.core(core);
-            let event = cpu.next_event().filter(|&event| event > cpu.now());
-            event.filter(|_| self.progress(core).state == State::Idle)
-        };
-        let turn =
-            |core| self.turn(core).or_else(|| Some((own_event(core)?, Rank::Instruction, core)));
-        [turn(0), turn(1)].into_iter().flatten().min()
+            let event = cpu.next_event().filter(|&event| event > cpu.now())?;
+            Some((event, Rank::Instruction, core))
+        })
     }
 
     fn cycles_of_both(&self) -> u64 {
@@ -842,10 +861,10 @@ impl<C: Core> Machine<C> {
 
     /// What the cores come to for the simulation after a step.
     fn activity_of_both(&self) -> Activity {
-        match self.turn_next() {
-            Some(_) => Activity::Running,
-            None => Activity::Blocked { wake: self.wake_time() },
+        if self.turn_or_event(0).is_some() || self.turn_or_event(1).is_some() {
+            return Activity::Running;
         }
+        Activity::Blocked { wake: self.wake_time() }
     }
 
     /// The core numbered `core` sees whether it has something to do at `cycle`,
@@ -861,11 +880,34 @@ impl<C: Core> Machine<C> {
         self.part(core).1.state = if runs { State::Running } else { State::Idle };
     }
 
+    /// Whether the core numbered `core` is idle and would find nothing to do if
+    /// it looked at `cycle`, the edge up to which the chip was polled: no event
+    /// was sent to it, and the interrupt lines are as when it last looked.
+    ///
+    /// If they change at the next edge, the chip is polled again then. An event
+    /// of the core's own needs no look, as it is a turn: see
+    /// [`Machine::turn_or_event`].
+    ///
+    /// A core that sleeps throughout would otherwise look at every poll of the
+    /// chip, which takes about a twentieth of the instructions of a run. This
+    /// is only for the second core, as others can change the first,
+    /// [`Machine::cpu`], unseen.
+    fn sees_nothing_new(&self, core: usize, cycle: u64) -> bool {
+        let Some(second) = self.second.as_ref().filter(|_| core == 1) else { return false };
+        let Some(seen) = &second.seen else { return false };
+        second.progress.state == State::Idle
+            && !self.chip.for_cores[core].event
+            && self.chip.io.interrupts(cycle) == seen
+    }
+
     /// Have the cores that are idle look, at the edge `cycle`, whether a poll
     /// of the chip gave them something to do. Until that edge it can still be
     /// taken back.
     fn polled(&mut self, cycle: u64) {
         for core in [0, 1] {
+            if self.sees_nothing_new(core, cycle) {
+                continue;
+            }
             let (cpu, progress) = self.part(core);
             if progress.state == State::Idle {
                 progress.state = State::Polled(cycle.max(cpu.now()));
@@ -919,7 +961,41 @@ impl<C: Core> Machine<C> {
                 _ if progress.parked.is_some() => _ = self.carry_on_parked(core)?,
                 State::Paused(_) => _ = self.core_resume(core, Ok(0))?,
                 State::Idle | State::Polled(_) => self.look(core, cycle),
-                _ => _ = self.core_advance(core)?,
+                _ => {
+                    let limit = if once { 0 } else { limit_cycle };
+                    if let Some(activity) = self.core_run(core, limit)? {
+                        return Ok(activity);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Have the core numbered `core`, whose turn it is, execute an instruction,
+    /// and go on until `limit` for as long as the next turn is its own too.
+    ///
+    /// What the other core does next stays the same meanwhile, unless this one
+    /// sends it an event. So it is worked out once, not for each instruction,
+    /// which makes a chip whose other core sleeps about as fast as one that
+    /// does not have it.
+    ///
+    /// What that comes to for the simulation, if it is an access that is the
+    /// next turn, and `None` if the next turn is still to be found.
+    fn core_run(&mut self, core: usize, limit: u64) -> Result<Option<Activity>, ComponentFault> {
+        let other = 1 - core;
+        let state = self.progress(other).state;
+        let until = self.turn_or_event(other).map_or(limit, |(cycle, ..)| cycle.min(limit));
+        loop {
+            let activity = self.core_advance(core)?;
+            if let Some((cycle, _)) = self.progress(core).waiting {
+                return Ok((cycle < until).then_some(activity));
+            }
+            if activity != Activity::Running
+                || self.progress(core).state != State::Running
+                || self.progress(other).state != state
+                || self.core(core).now() >= until
+            {
+                return Ok(None);
             }
         }
     }
@@ -937,7 +1013,9 @@ impl<C: Core> Machine<C> {
         {
             self.alone_set(core, cycle);
             self.request_serve(cx, core, cycle, request)?;
-            self.look(1 - core, cycle);
+            if !self.sees_nothing_new(1 - core, cycle) {
+                self.look(1 - core, cycle);
+            }
         }
         Ok(self.activity_of_both())
     }

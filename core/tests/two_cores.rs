@@ -27,6 +27,12 @@ const RELEASE: u32 = DEV + 0x10;
 const COUNT: u32 = DEV + 0x14;
 /// A register whose write requests the interrupt of [`Dev::irq`] at once.
 const REQUEST: u32 = DEV + 0x18;
+/// A register whose write sends the cores an event.
+const SEND: u32 = DEV + 0x1C;
+/// A register that reads as 1 from the cycle of [`Dev::irq`].
+const CAME: u32 = DEV + 0x20;
+/// A register whose read makes the interrupt of [`Dev::irq`] last one cycle.
+const BRIEF: u32 = DEV + 0x24;
 
 /// The other peripheral, which only has [`SLOW`]'s register.
 const OTHER: u32 = 0x4000_1000;
@@ -40,6 +46,10 @@ struct Dev {
     count: u32,
     /// The cycle from which it requests interrupts, and their lines.
     irq: Option<(u64, u64)>,
+    /// It requests them for that cycle alone.
+    brief: bool,
+    /// That cycle has come.
+    came: bool,
 }
 
 impl MemoryMapped for Dev {
@@ -53,6 +63,11 @@ impl MemoryMapped for Dev {
                 Ok(0)
             }
             COUNT => Ok(self.count),
+            BRIEF => {
+                self.brief = true;
+                Ok(0)
+            }
+            CAME => Ok(self.came.into()),
             _ => Err(PeripheralFault::NoModel { register: None, offset: addr - DEV }),
         }
     }
@@ -62,6 +77,7 @@ impl MemoryMapped for Dev {
             HOLD => cx.core_reset(1, true),
             RELEASE => cx.core_reset(1, false),
             COUNT => self.count += 1,
+            SEND => cx.event_send(),
             REQUEST => self.irq = Some((cx.cycle, 1)),
             _ => return Err(PeripheralFault::NoModel { register: None, offset: addr - DEV }),
         }
@@ -71,7 +87,9 @@ impl MemoryMapped for Dev {
 
 impl Registers for Dev {
     fn interrupts(&self, cycle: u64) -> u64 {
-        self.irq.filter(|&(at, _)| cycle >= at).map_or(0, |(_, lines)| lines)
+        self.irq
+            .filter(|&(at, _)| cycle == at || cycle > at && !self.brief)
+            .map_or(0, |(_, lines)| lines)
     }
 }
 
@@ -86,6 +104,7 @@ async fn run(cx: Cx<Dev>) {
     let irq = async {
         if let Some((at, _)) = cx.regs(|dev| dev.irq) {
             cx.until(at).await;
+            cx.regs(|dev| dev.came = true);
         }
     };
     join(answer, irq).await;
@@ -97,7 +116,7 @@ fn chip(first: &[Op], second: Second, irq: Option<(u64, u64)>) -> Standalone<Toy
     let peripherals = Box::new(move |_: &mut Builder| {
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
-        let dev = peripherals.push("DEV", Async::new(Dev { count: 0, irq }, run));
+        let dev = peripherals.push("DEV", Async::new(Dev { irq, ..Dev::default() }, run));
         map.claim(DEV, DEV + 0xff, dev);
         let other = peripherals.push("OTHER", Async::new(Dev::default(), run));
         map.claim(OTHER, OTHER + 0xff, other);
@@ -201,6 +220,25 @@ fn an_event_that_one_core_sends_reaches_the_other() {
     assert_eq!(done(&chip), [&[][..], &[(5, Done::Event)]]);
 }
 
+/// The second core is idle, and the first goes on after it.
+#[test]
+fn an_event_that_a_peripheral_sends_reaches_an_idle_core_while_the_other_runs() {
+    let first = [Op::Run(4), Op::Write(SEND), Op::Run(3), Op::Run(3)];
+    let mut chip = chip(&first, running(&[]), None);
+    run_out(&mut chip);
+    assert_eq!(chip.core(1).done, [(5, Done::Event)]);
+}
+
+/// The first core is about to write in cycle 5, in which something happens. The
+/// second reads in cycle 4, before that.
+#[test]
+fn nothing_of_a_cycle_happens_before_the_other_core_has_done_the_one_before() {
+    let first = [Op::Run(4), Op::Write(COUNT)];
+    let mut chip = chip(&first, running(&[Op::Run(4), Op::Read(CAME)]), Some((5, 0)));
+    run_out(&mut chip);
+    assert_eq!(chip.core(1).done, [(4, Done::Read(0))]);
+}
+
 /// Each core comes to the end of a turn of its loop at its own time.
 #[test]
 fn an_interrupt_ends_the_idling_of_both_cores() {
@@ -217,6 +255,15 @@ fn an_interrupt_wakes_an_idle_core_while_the_other_runs() {
     let mut chip = chip(&run, running(&[Op::Spin(1), Op::Read(CORE)]), Some((10, 1)));
     run_out(&mut chip);
     assert_eq!(chip.core(1).done, [(10, Done::Spun(1)), (10, Done::Read(1))]);
+}
+
+/// The request is over by the next cycle.
+#[test]
+fn an_interrupt_of_one_cycle_wakes_an_idle_core_while_the_other_runs() {
+    let first: Vec<_> = [Op::Read(BRIEF)].into_iter().chain([Op::Run(1); 30]).collect();
+    let mut chip = chip(&first, running(&[Op::Spin(1)]), Some((10, 1)));
+    run_out(&mut chip);
+    assert_eq!(chip.core(1).done, [(10, Done::Spun(1))]);
 }
 
 /// The first core waits for the time of its read as the interrupt wakes the
