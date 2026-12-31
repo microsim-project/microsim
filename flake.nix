@@ -181,6 +181,9 @@
               pkgs.cargo-deny
               pkgs.cargo-nextest
               pkgs.cargo-semver-checks
+              # For scripts/semver.sh.
+              pkgs.curl
+              pkgs.jq
               # The book of docs/.
               pkgs.mdbook
 

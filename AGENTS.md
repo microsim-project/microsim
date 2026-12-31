@@ -222,7 +222,7 @@ Each published crate has a version of its own, apart from `microsim` and
   `microsim-netlist`.
 - `just semver` compares the APIs with the published crates and fails if a
   version is too low for its changes. It does not see changes in behaviour, or
-  those that a crate only re-exports.
+  those that a crate only re-exports, and skips crates that are not on crates.io.
 
 To release:
 

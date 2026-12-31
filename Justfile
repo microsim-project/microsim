@@ -55,7 +55,7 @@ deny:
 
 # Check that the crates' versions fit the changes of their APIs since the published ones
 semver:
-  cargo semver-checks --workspace
+  scripts/semver.sh
 
 # Check that every crate can be published, without publishing
 publish-check *args:

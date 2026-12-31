@@ -141,8 +141,8 @@ jobs:
       - uses: taiki-e/install-action@v2.91.3
         with:
           tool: cargo-semver-checks@0.52.0
-      # Against the latest release of each crate on crates.io.
-      - run: cargo semver-checks --workspace
+      # Against the latest release of each crate on crates.io, if it has one.
+      - run: scripts/semver.sh
 
   publish:
     name: publish dry run
