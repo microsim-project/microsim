@@ -21,15 +21,18 @@ fn the_fast_reads_give_the_memory_on_one_two_and_four_lines() {
         }
         controller.deselect().await;
         data.push(dual);
-        controller.select().await;
-        controller.send(&[0xBB]).await;
-        wide.dual_send(&[0, 0, 0xFF, 0xF0]).await;
-        let mut dual = vec![];
-        for _ in 0..3 {
-            dual.push(wide.dual_receive().await);
+        // The datasheet has Fxh, and the RP2350's boot ROM 00h.
+        for mode in [0xF0, 0x00] {
+            controller.select().await;
+            controller.send(&[0xBB]).await;
+            wide.dual_send(&[0, 0, 0xFF, mode]).await;
+            let mut dual = vec![];
+            for _ in 0..3 {
+                dual.push(wide.dual_receive().await);
+            }
+            controller.deselect().await;
+            data.push(dual);
         }
-        controller.deselect().await;
-        data.push(dual);
         controller.select().await;
         controller.send(&[0x6B, 0, 0, 0xFF]).await;
         for _ in 0..8 {
@@ -43,7 +46,7 @@ fn the_fast_reads_give_the_memory_on_one_two_and_four_lines() {
         data.push(quad);
         data
     });
-    assert_eq!(data, vec![image(0xFF, 3); 4]);
+    assert_eq!(data, vec![image(0xFF, 3); 5]);
 }
 
 /// Page 26: Read Data "allows clock rates from D.C. to a maximum of fR", 50 MHz
@@ -73,8 +76,8 @@ fn a_dual_read_with_other_mode_bits_is_undefined() {
         wide.controller.send(&[0xBB]).await;
         wide.dual_send(&[0, 0, 0, 0xA0]).await;
     });
-    let what = "what a W25Q16JV does with mode bits other than Fxh in an instruction that has no \
-                continuous read";
+    let what = "what a W25Q16JV does with mode bits other than Fxh and 0xh in an instruction \
+                that has no continuous read";
     assert_eq!(fault, ComponentFault::Undefined { what });
 }
 

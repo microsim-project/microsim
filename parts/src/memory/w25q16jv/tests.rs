@@ -666,12 +666,46 @@ fn after_mode_bits_of_axh_the_next_read_has_no_code_until_mode_bits_of_fxh() {
     );
 }
 
-/// Mode bits other than Fxh and Axh are undefined.
+/// Mode bits of 0xh end a continuous read as those of Fxh do, and start none.
+///
+/// The datasheet does not have them. The RP2350's boot ROM reads with them, in
+/// its `varm_generic_flash.c`: "EBh quad I/O read with MODE=00h -- no
+/// continuous read".
+#[test]
+fn after_mode_bits_of_0xh_the_next_read_has_a_code() {
+    let mut sim = Sim::new();
+    let rails = sim.rails_add("VCC", "GND");
+    let wide = wide_bench(&mut sim, Part::Iq, rails);
+    let task = sim.build(wide.bench).spawn(move |_| async move {
+        let mut answers = Vec::new();
+        for (address, mode) in [(0x000010, 0x00), (0x000020, 0xA0)] {
+            wide.controller.select().await;
+            wide.controller.send(&[0xEB]).await;
+            answers.push(wide.quad_read(address, mode, 2).await.1);
+            wide.controller.deselect().await;
+        }
+        wide.controller.select().await;
+        answers.push(wide.quad_read(0x000030, 0x05, 2).await.1);
+        wide.controller.deselect().await;
+        let [_, r#do, wp, hold] = wide.io;
+        wide.controller.cx.drive(r#do, Drive::HighZ);
+        wide.controller.cx.drive(wp, Drive::High);
+        wide.controller.cx.drive(hold, Drive::High);
+        answers.push(wide.controller.ask(&[0x9F], 1).await);
+        answers
+    });
+    assert_eq!(
+        finish(&mut sim, &task),
+        [image(0x10, 2), image(0x20, 2), image(0x30, 2), vec![Some(0xEF)]]
+    );
+}
+
+/// Mode bits other than Fxh, Axh and 0xh are undefined.
 ///
 /// Page 21, note 11: M7-M0 "should be set to Fxh". Nothing says what other
-/// values do, except Axh, which hardware shows.
+/// values do, except Axh and 0xh, which firmware that runs on hardware shows.
 #[test]
-fn mode_bits_other_than_fxh_and_axh_are_undefined() {
+fn mode_bits_other_than_fxh_axh_and_0xh_are_undefined() {
     let mut sim = Sim::new();
     let rails = sim.rails_add("VCC", "GND");
     let wide = wide_bench(&mut sim, Part::Iq, rails);
@@ -683,7 +717,7 @@ fn mode_bits_other_than_fxh_and_axh_are_undefined() {
     assert_eq!(
         sim.run_until(Time::from_ms(1)),
         Err(in_u1(ComponentFault::Undefined {
-            what: "what a W25Q16JV does with mode bits that are neither Fxh nor Axh"
+            what: "what a W25Q16JV does with mode bits that are not Fxh, Axh or 0xh"
         }))
     );
 }

@@ -37,9 +37,9 @@ const HALF_BLOCK: usize = BLOCK / 2;
 const NOT_QUAD: &str = "what a W25Q16JV does with an instruction on four data lines while Quad \
                         Enable is 0";
 const BEYOND: &str = "a program or an erase of a W25Q16JV beyond its memory";
-const MODE_BITS: &str = "what a W25Q16JV does with mode bits that are neither Fxh nor Axh";
-const NOT_FXH: &str = "what a W25Q16JV does with mode bits other than Fxh in an instruction that \
-                       has no continuous read";
+const MODE_BITS: &str = "what a W25Q16JV does with mode bits that are not Fxh, Axh or 0xh";
+const NOT_FXH: &str = "what a W25Q16JV does with mode bits other than Fxh and 0xh in an \
+                       instruction that has no continuous read";
 
 /// What the chip is busy with.
 #[derive(Clone, Copy)]
@@ -336,7 +336,7 @@ impl Chip {
     async fn quad_address(&mut self) -> Result<usize, Deselected> {
         let address = self.bus.address(Lines::Four).await?;
         self.is_continuous = match self.bus.spi.quad_receive().await? >> 4 {
-            0xF => false,
+            0xF | 0x0 => false,
             0xA => true,
             _ => {
                 self.undefined(MODE_BITS);
@@ -362,9 +362,10 @@ impl Chip {
         self.data_send(address, Lines::Four, self.wrap).await
     }
 
-    /// Mode bits, of which the datasheet has only Fxh.
+    /// Mode bits, of which the datasheet has only Fxh: see the module's
+    /// documentation for 0xh.
     async fn mode_check(&mut self, lines: Lines) -> Result<(), Deselected> {
-        if self.bus.receive(lines).await? >> 4 != 0xF {
+        if !matches!(self.bus.receive(lines).await? >> 4, 0xF | 0x0) {
             self.undefined(NOT_FXH);
         }
         Ok(())

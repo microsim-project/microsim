@@ -81,8 +81,13 @@
 //! the next instruction starts at the address of a Fast Read Quad I/O, and
 //! so on until one has mode bits of Fxh.
 //!
+//! The RP2350's boot ROM reads its flash with Fast Read Dual I/O and Fast Read
+//! Quad I/O and mode bits of 00h, which its `varm_generic_flash.c` calls "no
+//! continuous read". It goes on to send instructions, so the model takes 0xh as
+//! Fxh.
+//!
 //! Other mode bits stop the run with [`ComponentFault::Undefined`], as do mode
-//! bits other than Fxh in the instructions on two data lines and in
+//! bits other than Fxh and 0xh in the instructions on two data lines and in
 //! Manufacturer/Device ID Quad I/O (94h). So does a
 //! /CS that rises before the mode bits of a read without its code, as nothing
 //! says which mode the chip is in after that.
