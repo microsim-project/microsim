@@ -741,6 +741,12 @@ impl Net {
         self.joined == 0 && (self.group.is_some() || loads())
     }
 
+    /// Whether it carries a clock now, or an input on it reads one.
+    #[inline]
+    fn ticks(&self) -> bool {
+        self.clocking.as_ref().is_some_and(|clocking| clocking.ticking > 0)
+    }
+
     /// Count that a wave on it, its own or an input's, was `before` and is
     /// `after` now.
     fn count_ticking(&mut self, before: Wave, after: Wave) {
@@ -1649,8 +1655,8 @@ impl Nets {
     #[inline]
     pub fn changes(&self, net: NetId) -> u64 {
         // A chip asks for each pin that it watches whenever it is polled.
-        let over = self.nets[net.index()].changes;
-        if self.clocks == 0 { over } else { over + self.running_edges(net) }
+        let state = &self.nets[net.index()];
+        if state.ticks() { state.changes + self.running_edges(net) } else { state.changes }
     }
 
     /// How many edges the clocks on `net` have had that are not over.
@@ -1674,15 +1680,14 @@ impl Nets {
         let inputs = state.inputs.iter().map(|&input| &self.inputs[input as usize]);
         let inputs = inputs.filter(move |input| input.net == net).map(Input::last);
         // A supply may have thousands of inputs, and no clock on any.
-        let ticks = state.clocking.as_ref().is_some_and(|clocking| clocking.ticking > 0);
-        let waves = ticks.then(|| std::iter::once(state.track.last()).chain(inputs));
+        let waves = state.ticks().then(|| std::iter::once(state.track.last()).chain(inputs));
         waves.into_iter().flatten().filter(|(_, wave)| wave.clock().is_some())
     }
 
     /// Whether `net` carries a clock now, or an input on it reads one, so that
     /// each of its edges is a change.
     pub(crate) fn ticks(&self, net: NetId) -> bool {
-        self.ticking(net).next().is_some()
+        self.nets[net.index()].ticks()
     }
 
     /// The next edge after now of a clock on `net`, or of what an input on it
