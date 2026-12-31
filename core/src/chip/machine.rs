@@ -546,12 +546,15 @@ impl<C: Core> Machine<C> {
     /// The next cycle at which something wakes the chip: a peripheral, or
     /// an idle core itself.
     fn wake_time(&self) -> Option<Time> {
-        let Some(second) = &self.second else {
-            return self.chip.wake_time(self.cpu.next_event());
-        };
+        self.chip.wake_time(self.core_event())
+    }
+
+    /// The next cycle at which an idle core itself has something to do.
+    fn core_event(&self) -> Option<u64> {
+        let Some(second) = &self.second else { return self.cpu.next_event() };
         let cores = [(&self.cpu, &self.progress), (&second.cpu, &second.progress)];
         let idle = cores.into_iter().filter(|(_, progress)| progress.state == State::Idle);
-        self.chip.wake_time(idle.filter_map(|(cpu, _)| cpu.next_event()).min())
+        idle.filter_map(|(cpu, _)| cpu.next_event()).min()
     }
 
     /// What a chip that stands still does, as its supply is off or it waits for
@@ -952,10 +955,14 @@ impl<C: Core> Device for Machine<C> {
             let cycle = self.chip.clock().edge_at_or_after(cx.time);
             self.polled(cycle);
         }
-        // Polling a blocked core unblocks it, so what is due now needs no
-        // wake: the core sees it when it runs.
-        if let Some(time) = self.wake_time().filter(|&time| time > cx.time) {
-            cx.wake_at(time);
+        // The chip has asked for the next wake of the peripherals. Polling a
+        // blocked core unblocks it, so what is due now needs no wake: the core
+        // sees it when it runs.
+        if let Some(event) = self.core_event() {
+            let time = self.chip.clock().time_of_edge(event);
+            if time > cx.time {
+                cx.wake_at(time);
+            }
         }
     }
 }
