@@ -20,7 +20,7 @@ microsim-nrf.workspace = true
 microsim-parts.workspace = true
 microsim-proto.workspace = true
 microsim-py32.workspace = true
-microsim-riscv.workspace = true
+microsim-riscv = { workspace = true, features = ["hazard3", "qingke"] }
 microsim-rp.workspace = true
 microsim-stm32 = { workspace = true, features = ["full"] }
 microsim-stm8.workspace = true

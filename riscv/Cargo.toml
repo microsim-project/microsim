@@ -12,6 +12,15 @@ exclude.workspace = true
 # The tests are one binary, tests/tests.rs.
 autotests = false
 
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+# The Hazard3 core of the RP2350.
+hazard3 = []
+# The QingKe V2A core of the CH32V003.
+qingke = []
+
 [dependencies]
 microsim-core.workspace = true
 microsim-loader.workspace = true

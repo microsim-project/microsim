@@ -22,6 +22,8 @@
 //! | `armv7m`  | `arm`       | of these, only the Cortex-M4                  |
 //! | `armv8m`  | `arm`       | of these, only the Cortex-M33                 |
 //! | `riscv`   | `riscv`     | the Hazard3 and QingKe V2A cores              |
+//! | `hazard3` | `riscv`     | of these, only the Hazard3                    |
+//! | `qingke`  | `riscv`     | of these, only the QingKe V2A                 |
 //! | `stm8`    | `stm8`      | the STM8 core, a bare machine and STM8S chips |
 //! | `stm32`   | `stm32`     | every series of the STM32 (turns on `arm`)    |
 //! | `stm32c0` | `stm32`     | the STM32C031 (turns on `armv6m`) |
@@ -30,9 +32,9 @@
 //! | `stm32g0` | `stm32`     | the STM32G071 (turns on `armv6m`) |
 //! | `stm32u5` | `stm32`     | the STM32U535 and STM32U545 (turns on `armv8m`) |
 //! | `py32`    | `py32`      | Puya PY32 chips (turns on `armv6m`)              |
-//! | `ch32`    | `ch32`      | WCH CH32V chips: the CH32V003 (turns on `riscv`) |
+//! | `ch32`    | `ch32`      | WCH CH32V chips: the CH32V003 (turns on `qingke`) |
 //! | `msp430`  | `msp430`    | the MSP430 core, a bare machine and two chips |
-//! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 and the RP2350 (turns on `armv6m` and `riscv`) |
+//! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 and the RP2350 (turns on `armv6m` and `hazard3`) |
 //! | `lpc`     | `lpc`       | NXP LPC chips: the LPC55S69 (turns on `armv8m`)  |
 //! | `nrf`     | `nrf`       | Nordic chips: the nRF52840 (turns on `armv7m`)   |
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
@@ -117,9 +119,9 @@ pub use microsim_proto as proto;
 pub use microsim_py32 as py32;
 pub use microsim_registry::{PartBuilder, PartError, part, registry};
 /// RISC-V: the Hazard3 core of the RP2350 and the QingKe V2A core of the
-/// CH32V003, each with a bare machine with only flash and RAM. See
-/// [`microsim_riscv`].
-#[cfg(feature = "riscv")]
+/// CH32V003, if their features are on, each with a bare machine with only flash
+/// and RAM. See [`microsim_riscv`].
+#[cfg(any(feature = "hazard3", feature = "qingke"))]
 pub use microsim_riscv as riscv;
 /// Raspberry Pi microcontrollers. See [`microsim_rp`].
 #[cfg(feature = "rp")]

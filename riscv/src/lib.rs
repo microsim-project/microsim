@@ -3,13 +3,23 @@
 //! Each core is a type of its own, in a module of its own: [`hazard3`] has the
 //! Hazard3 of the RP2350, and [`qingke`] the QingKe V2A of the CH32V003. What
 //! the cores have in common is shared as functions.
+//!
+//! Each core needs the feature with the name of its module. None is on by
+//! default.
+
+#![cfg_attr(
+    not(all(feature = "hazard3", feature = "qingke")),
+    allow(dead_code, reason = "the shared modules have what only some of the cores use")
+)]
 
 pub use microsim_core::peripheral::Size;
 
 mod alu;
 mod compressed;
 mod encoding;
+#[cfg(feature = "hazard3")]
 pub mod hazard3;
+#[cfg(feature = "qingke")]
 pub mod qingke;
 
 /// CPU cycles taken by an instruction.

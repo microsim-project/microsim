@@ -7,6 +7,8 @@ re-exports. The crates' own changelogs have the detail.
 
 - Each ARM architecture has a feature: `armv6m`, `armv7m` and `armv8m`. `arm`
   turns on all of them, as before.
+- Each RISC-V core has a feature: `hazard3` and `qingke`. `riscv` turns on both,
+  as before.
 - Breaking: the features of the chips turn on only the ARM architecture of their
   cores, no longer `arm`. Turn on `arm` too to use the other cores of
   `microsim::arm`.
@@ -30,7 +32,7 @@ re-exports. The crates' own changelogs have the detail.
 - ch32: New, at 0.1.0.
 - msp430: Bump to 0.3.0.
 - rp: Bump to 0.3.0, which adds the RP2350 with one core, its memories, its
-  clocks and its GPIOs. The feature `rp` turns on `riscv` too.
+  clocks and its GPIOs. The feature `rp` turns on `hazard3` too.
 - lpc: New, at 0.1.0.
 - nrf: New, at 0.1.0.
 - wdc: Bump to 0.3.0.

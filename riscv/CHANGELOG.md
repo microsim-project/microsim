@@ -4,6 +4,8 @@ What changes for users of `microsim-riscv`.
 
 ## 0.3.0 (unreleased)
 
+- Breaking: each core needs its feature, `hazard3` or `qingke`, and none is on by
+  default.
 - Breaking: the Hazard3 core and its bare machine are in the module `hazard3`,
   such as `hazard3::Cpu` for `Cpu`.
 - The QingKe V2A core of the CH32V003 and a bare machine, in the module `qingke`.

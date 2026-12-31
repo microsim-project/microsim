@@ -16,7 +16,7 @@ autotests = false
 microsim-core.workspace = true
 microsim-desc.workspace = true
 microsim-loader.workspace = true
-microsim-riscv.workspace = true
+microsim-riscv = { workspace = true, features = ["qingke"] }
 # The chip is built as an STM32 is. What it uses is no part of microsim-stm32's
 # API and may change in any release, so it has to be this one.
 microsim-stm32 = { path = "../stm32", version = "=0.3.0", features = [
