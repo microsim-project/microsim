@@ -29,16 +29,16 @@
 //! can clock `clk_ref`, at the frequency that the parameter `fLPOSC` gives.
 //!
 //! The GPIOs of the part's package, [`GPIOS`], and the pins of the QSPI bank,
-//! [`QSPI`], with the SIO as their function, or for a GPIO the PWM: the
-//! function select, the overrides of the output and the interrupts of IO_BANK0
-//! and IO_QSPI, the pads with their isolation latches, and the SIO's registers
-//! for the pins. Every pad is
-//! isolated after reset, with the input of a GPIO's disabled, so the firmware
-//! sets both first (section 9.3). On revision A2 the inputs of the GPIOs leak
-//! (erratum RP2350-E9): a pin that only its pad's pull-down is to bring back to
-//! low is a finding when it is read. Other functions, the override of an input
-//! and that of an interrupt, bus keeper mode, the status registers, the USB
-//! controller's pins as GPIOs and the rest of the SIO have no model.
+//! [`QSPI`], with the SIO as their function, or for a GPIO a UART or the PWM:
+//! the function select, the overrides of the output and the interrupts of
+//! IO_BANK0 and IO_QSPI, the pads with their isolation latches, and the SIO's
+//! registers for the pins. Every pad is isolated after reset, with the input of
+//! a GPIO's disabled, so the firmware sets both first (section 9.3). On
+//! revision A2 the inputs of the GPIOs leak (erratum RP2350-E9): a pin that
+//! only its pad's pull-down is to bring back to low is a finding when it is
+//! read. Other functions, the override of an input and that of an interrupt,
+//! bus keeper mode, the status registers, the USB controller's pins as GPIOs
+//! and the rest of the SIO have no model.
 //! VOLTAGE_SELECT selects a bank's input thresholds for 1.8 V, and doing so at
 //! a higher IOVDD is a finding.
 //!
@@ -49,6 +49,9 @@
 //! The timers TIMER0 and TIMER1, each on its own tick generator or on
 //! `clk_sys`. The PWM with its twelve slices, on the pins that have it as their
 //! function, and both of its interrupts.
+//!
+//! The UARTs, clocked by `clk_peri`, on all their pins. Hardware flow control
+//! has no model.
 //!
 //! The random number generator TRNG with raw samples, which follow from the
 //! simulation's seed, and the SHA-256 accelerator.
@@ -109,7 +112,7 @@ pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
 use microsim_core::part::SetupError;
 use microsim_core::peripheral::task::Async;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, PeripheralId, Reset, Size};
 use microsim_core::sim::Sim;
 pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Electrical, NetId};
@@ -145,6 +148,7 @@ use crate::syscfg::{self, Rp2350Syscfg};
 use crate::ticks::{self, Ticks};
 use crate::timer::{self, Timer};
 use crate::trng::{self, Trng};
+use crate::uart::{self, Uart};
 use crate::usb_off::{self, UsbOff};
 use crate::usb_ram::UsbRam;
 use crate::watchdog::{self, Watchdog};
@@ -412,7 +416,7 @@ impl Config {
         builder.memory("sram", *sram.start(), size(&sram), true, 0);
 
         // The addresses that something has, to find those that nothing has.
-        let outputs = Outputs::new(sim);
+        let (outputs, mut domains) = (Outputs::new(sim), Domains::default());
         let mut claimed = areas_add(chip, &mut builder).map_err(refused)?;
         // The power-on state machine comes first, as a reset asks each in turn,
         // and what the others keep over the watchdog's is in its WDSEL.
@@ -432,7 +436,7 @@ impl Config {
             let (range, oscillators) = ((base, last), [rosc_hz, lposc_hz]);
             let gpios = gpios(chip, part).len();
             let model = Model { chip, peripheral, range, from_a3, oscillators, gpios, outputs };
-            model.add(sim, &mut builder)?;
+            model.add(sim, &mut builder, &mut domains)?;
             claimed.push(base..=last);
         }
         let what = "an address that the datasheet does not describe";
@@ -457,7 +461,7 @@ impl Config {
         // Erratum RP2350-E9 is fixed from revision A3 on.
         let [on_qspi, on_bank0] =
             banks_add(sim, &named[CRYSTAL.len() + 1..], outputs, &characteristics, !from_a3);
-        shared_add(Shared::new(common, on_qspi, on_bank0), &mut builder);
+        shared_add(Shared::new(common, on_qspi, on_bank0), domains, &mut builder);
         builder.starts_as_built();
         Ok(builder)
     }
@@ -519,6 +523,7 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "timer" => timer::RP2350.registers,
         "trng" => trng::REGISTERS,
         "watchdog" => watchdog::RP2350.registers,
+        "uart" => uart::REGISTERS,
         "usbctrl_regs" => usb_off::REGISTERS,
         "xip_ctrl" => qmi::ctrl::REGISTERS,
         "xosc" => xosc::REGISTERS,
@@ -555,18 +560,35 @@ struct Outputs {
     xip: [NetId; 6],
     /// The PWM's.
     pwm: pwm::Outputs<{ pwm::RP2350_SLICES }>,
+    /// The UARTs' transmit data and DREQs, and the nets of their receive data.
+    uart: [uart::Outputs; 2],
+    uart_rx: [NetId; 2],
+}
+
+/// The peripherals of the clock domains that are not the chip's own.
+#[derive(Default)]
+struct Domains {
+    /// Those on `clk_peri`.
+    peri: Vec<PeripheralId>,
 }
 
 impl Outputs {
     fn new(sim: &mut sim::Builder) -> Outputs {
         let xip = pad::QSPI.map(|name| sim.net_add(name.replace("QSPI", "XIP")));
-        Outputs { xip, pwm: pwm::Outputs::new(sim) }
+        let uart = [0, 1].map(|index| uart::Outputs::new(sim, index));
+        let uart_rx = ["UART0_RX", "UART1_RX"].map(|name| sim.net_add(name));
+        Outputs { xip, pwm: pwm::Outputs::new(sim), uart, uart_rx }
     }
 }
 
 impl Model<'_> {
     /// Add the peripheral's model to the chip, or the faults of one without.
-    fn add(&self, sim: &mut sim::Builder, builder: &mut Builder) -> Result<(), BuildError> {
+    fn add(
+        &self,
+        sim: &mut sim::Builder,
+        builder: &mut Builder,
+        domains: &mut Domains,
+    ) -> Result<(), BuildError> {
         let Model { chip, peripheral, range: (base, last), from_a3, .. } = *self;
         let [rosc_hz, lposc_hz] = self.oscillators;
         let name = &peripheral.name;
@@ -612,6 +634,14 @@ impl Model<'_> {
             // Its interrupts are of the parts without a model.
             "sio" => self.on_bus(names, Sio::new(&sio::RP2350, [0; 2]), builder),
             "syscfg" => self.on_bus(names, Rp2350Syscfg::default(), builder),
+            "uart" => {
+                let index = usize::from(name != "UART0");
+                let Outputs { uart: outputs, uart_rx: rx, .. } = self.outputs;
+                let [interrupt] = self.interrupts();
+                let uart = Uart::new(index, interrupt, outputs[index], rx[index]);
+                let uart = Async::new(self.bus(names, uart), uart::run);
+                domains.peri.push(builder.peripheral(name, base, last, uart));
+            }
             "usbctrl_regs" => self.on_bus(names, UsbOff::default(), builder),
             "ticks" => self.on_bus(names, Ticks, builder),
             "timer" => {
@@ -639,9 +669,12 @@ impl Model<'_> {
         let (name, (base, last)) = (&self.peripheral.name, self.range);
         match &self.peripheral.kind[..] {
             "io_bank0" => {
-                let inputs = self.outputs.pwm.inputs;
-                let b = inputs.map(|net| sim.driver_add(net, INTERNAL)).into();
-                let wires = io_bank0::Wires { tx: Vec::new(), rx: Vec::new(), b };
+                let Outputs { uart, uart_rx, pwm, .. } = self.outputs;
+                let mut drivers = |nets: &[NetId]| {
+                    nets.iter().map(|&net| sim.driver_add(net, INTERNAL)).collect()
+                };
+                let (rx, b) = (drivers(&uart_rx), drivers(&pwm.inputs));
+                let wires = io_bank0::Wires { tx: uart.map(|outputs| outputs.txd.0).into(), rx, b };
                 let bank = self.io_bank(names, &io_bank0::RP2350);
                 let bank = Async::new(bank, move |cx| io_bank0::follow(cx, wires.clone()));
                 builder.peripheral(name, base, last, bank.between_edges());
@@ -759,12 +792,19 @@ fn banks_add(
     for &named in named {
         let of_qspi = QSPI.iter().position(|&name| name == named.0);
         let reset = of_qspi.map_or(pad::RP2350.gpio_reset, |pin| pad::RP2350.qspi_reset[pin]);
-        let signal = of_qspi.map_or(pad::Signal::None, |pin| pad::Signal::Xip(outputs.xip[pin]));
+        let of_gpio = GPIOS.iter().position(|&name| name == named.0);
+        let tx = outputs.uart.map(|outputs| outputs.txd.0);
+        let signal = match (of_qspi, of_gpio) {
+            (Some(pin), _) => pad::Signal::Xip(outputs.xip[pin]),
+            (_, Some(pin)) => pad::Signal::of_gpio(pin, tx),
+            _ => unreachable!("a pin of neither bank"),
+        };
         let kind = (&pad::RP2350, reset);
         let mut pad = pad::Pad::new(sim, named, characteristics, kind, signal);
-        if let Some(pin) = GPIOS.iter().position(|&name| name == named.0) {
+        if let Some(pin) = of_gpio {
             pad.leaks = leaks;
             pad.pwm = Some(outputs.pwm.of_gpio(pin));
+            pad.uart_aux = pad::Signal::of_gpio_aux(pin, tx);
         }
         if of_qspi.is_some() { &mut on_qspi } else { &mut on_bank0 }.push(pad);
     }
@@ -772,13 +812,15 @@ fn banks_add(
 }
 
 /// Have the peripherals of `builder` share `shared`, with the clock domains
-/// added.
-fn shared_add(shared: Shared, builder: &mut Builder) {
+/// added and the peripherals of `domains` in them.
+fn shared_add(shared: Shared, domains: Domains, builder: &mut Builder) {
     let rosc_hz = shared.clocks.start.rosc_hz;
     builder.shared_with(move |chip| {
-        // These are off until the clock generators run them. No peripheral
-        // with a model is in them yet.
+        // These are off until the clock generators run them.
         let clk_peri = chip.oscillator_add(rosc_hz, false);
+        for id in domains.peri {
+            chip.place(id, clk_peri);
+        }
         let [clk_usb, clk_adc] = [(); 2].map(|()| chip.oscillator_add(clocks::USB_HZ, false));
         Shared { clk_peri, clk_usb, clk_adc, ..shared }
     });

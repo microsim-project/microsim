@@ -172,7 +172,7 @@ pub(crate) static RP2350: Variant = Variant {
     qspi_interrupts: true,
     // Table 679 has a UART and an I2C for some.
     qspi_function: "a function of a pin other than XIP and the SIO",
-    gpio_function: "a function of a pin other than the SIO and PWM",
+    gpio_function: "a function of a pin other than the SIO, a UART and PWM",
     // Table 885: isolated, input disabled, 4 mA, pulled down, Schmitt trigger.
     gpio_reset: 0x116,
 };
@@ -190,7 +190,8 @@ const FUNCSEL: u32 = 0x1F;
 /// has the SIO as its function 5 too, an SPI as its function 1, a UART as
 /// its function 2, an I2C as its function 3, PWM as its function 4, PIO0 and
 /// PIO1 as its functions 6 and 7, and no XIP (table 280). The clocks are
-/// function 8 of some.
+/// function 8 of some. On the RP2350 function 11 is a UART too, on the pins
+/// that are its CTS and RTS as function 2 (RP2350 datasheet, table 678).
 const FUNCSEL_XIP: u32 = 0;
 const FUNCSEL_SPI: u32 = 1;
 const FUNCSEL_UART: u32 = 2;
@@ -200,6 +201,7 @@ const FUNCSEL_SIO: u32 = 5;
 const FUNCSEL_PIO0: u32 = 6;
 const FUNCSEL_PIO1: u32 = 7;
 const FUNCSEL_CLOCK: u32 = 8;
+const FUNCSEL_UART_AUX: u32 = 11;
 const FUNCSEL_NULL: u32 = 31;
 
 /// ISO: "Pad isolation control. Remove this once the pad is configured by
@@ -239,15 +241,34 @@ impl Signal {
     /// of the UARTs' outputs.
     ///
     /// Table 280: the pins are a UART's TX, RX, CTS and RTS in turn, and
-    /// GPIO0 to GPIO3, GPIO12 to GPIO19, GPIO28 and GPIO29 are UART0's.
+    /// GPIO0 to GPIO3, GPIO12 to GPIO19, GPIO28 and GPIO29 are UART0's. RP2350
+    /// datasheet, table 678: it goes on like that up to GPIO47.
     pub fn of_gpio(pin: usize, tx: [NetId; 2]) -> Signal {
-        let uart = (pin + 4) / 8 % 2;
+        let uart = uart_of_gpio(pin);
         match pin % 4 {
             0 => Signal::UartTx(tx[uart]),
             1 => Signal::UartRx(uart),
             _ => Signal::UartFlow,
         }
     }
+
+    /// The signal of GPIO `pin` of the RP2350 with function 11, if it has one.
+    ///
+    /// RP2350 datasheet, table 678: the pins that are a UART's CTS and RTS as
+    /// function 2 are its TX and RX.
+    pub fn of_gpio_aux(pin: usize, tx: [NetId; 2]) -> Option<Signal> {
+        let uart = uart_of_gpio(pin);
+        match pin % 4 {
+            2 => Some(Signal::UartTx(tx[uart])),
+            3 => Some(Signal::UartRx(uart)),
+            _ => None,
+        }
+    }
+}
+
+/// Which UART GPIO `pin` can be of.
+fn uart_of_gpio(pin: usize) -> usize {
+    (pin + 4) / 8 % 2
 }
 
 /// What a pin of the user bank is with an SPI as its function.
@@ -367,6 +388,8 @@ pub(crate) struct Pad {
     pub clock: Option<ClockSignal>,
     /// What the pin is besides the SIO's.
     pub signal: Signal,
+    /// The UART's signal that the pin is with function 11, if it has one.
+    pub uart_aux: Option<Signal>,
 }
 
 impl Pad {
@@ -404,6 +427,7 @@ impl Pad {
             i2c,
             clock: None,
             signal,
+            uart_aux: None,
         };
         if reset & ISO != 0 {
             pad.latch = Some(Latch { control: reset, drive: pad.drive(sim.nets()) });
@@ -479,6 +503,7 @@ impl Pad {
             (FUNCSEL_SIO | FUNCSEL_NULL, _)
             | (FUNCSEL_XIP, Signal::Xip(_))
             | (FUNCSEL_UART, Signal::UartTx(_) | Signal::UartRx(_)) => {}
+            (FUNCSEL_UART_AUX, _) if self.uart_aux.is_some() => {}
             (FUNCSEL_SPI, _) if self.spi.is_some() => {}
             (FUNCSEL_I2C, _) if self.i2c.is_some() => {}
             (FUNCSEL_PWM, _) if self.pwm.is_some() => {}
@@ -521,14 +546,13 @@ impl Pad {
         }
         // Without a function the output is not enabled, as the pins have
         // only their pulls in reset (table 637). No level is known for it.
-        let (out, oe) = match (self.io & FUNCSEL, self.signal) {
-            (FUNCSEL_XIP, Signal::Xip(net)) | (FUNCSEL_UART, Signal::UartTx(net)) => {
-                match nets.level(net) {
-                    Level::High => (Some(true), true),
-                    Level::Low => (Some(false), true),
-                    _ => (None, false),
-                }
-            }
+        let (out, oe) = match (self.io & FUNCSEL, self.selected()) {
+            (FUNCSEL_XIP, Signal::Xip(net))
+            | (FUNCSEL_UART | FUNCSEL_UART_AUX, Signal::UartTx(net)) => match nets.level(net) {
+                Level::High => (Some(true), true),
+                Level::Low => (Some(false), true),
+                _ => (None, false),
+            },
             (FUNCSEL_SIO, _) => (Some(self.out), self.oe),
             (FUNCSEL_SPI, _) => match self.follows_spi().map(|net| nets.level(net)) {
                 Some(Level::High) => (Some(true), true),
@@ -590,6 +614,14 @@ impl Pad {
             (false, true) => Drive::PullDown,
             // Both is bus keeper mode, which no control gets to hold.
             _ => Drive::HighZ,
+        }
+    }
+
+    /// What the pin is besides the SIO's, with the function that it has.
+    fn selected(&self) -> Signal {
+        match self.io & FUNCSEL {
+            FUNCSEL_UART_AUX => self.uart_aux.unwrap_or(Signal::None),
+            _ => self.signal,
         }
     }
 
@@ -672,8 +704,8 @@ impl Pad {
 
     /// The UART whose receive data the pin is, if it has that function.
     pub fn receives_for(&self) -> Option<usize> {
-        match (self.io & FUNCSEL, self.signal) {
-            (FUNCSEL_UART, Signal::UartRx(uart)) => Some(uart),
+        match (self.io & FUNCSEL, self.selected()) {
+            (FUNCSEL_UART | FUNCSEL_UART_AUX, Signal::UartRx(uart)) => Some(uart),
             _ => None,
         }
     }

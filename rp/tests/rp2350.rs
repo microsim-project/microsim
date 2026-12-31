@@ -144,13 +144,13 @@ fn a_peripheral_without_a_model_stops_the_run_with_its_register() {
         register: Some(register.into()),
         offset,
     };
-    let read = with(asm!("lui a0, 0x40070\nlw a1, 4(a0)")).run(100);
-    assert_eq!(in_peripheral(read), ("UART0".into(), no_model("UARTRSR", 4)));
+    let read = with(asm!("lui a0, 0x400C0\nlw a1, 4(a0)")).run(100);
+    assert_eq!(in_peripheral(read), ("HSTX_CTRL".into(), no_model("BIT0", 4)));
     let write = with(asm!("lui a0, 0xd0000\nsw a1, 0x54(a0)")).run(100);
     assert_eq!(in_peripheral(write), ("SIO".into(), no_model("FIFO_WR", 0x54)));
     // At the alias for the atomic clear.
-    let clear = with(asm!("lui a0, 0x40073\nsw a1, 4(a0)")).run(100);
-    assert_eq!(in_peripheral(clear), ("UART0".into(), no_model("UARTRSR", 0x3004)));
+    let clear = with(asm!("lui a0, 0x400C3\nsw a1, 4(a0)")).run(100);
+    assert_eq!(in_peripheral(clear), ("HSTX_CTRL".into(), no_model("BIT0", 0x3004)));
 }
 
 /// Every peripheral of the description but those with a model, which are

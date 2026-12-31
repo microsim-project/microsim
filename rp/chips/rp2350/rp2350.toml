@@ -174,12 +174,14 @@ kind = "uart"
 base = 0x4007_0000
 size = 0x1000
 interrupts = { IRQ = 33 }
+checked = true
 
 [peripheral.UART1]
 kind = "uart"
 base = 0x4007_8000
 size = 0x1000
 interrupts = { IRQ = 34 }
+checked = true
 
 [peripheral.SPI0]
 kind = "spi"

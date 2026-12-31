@@ -10,19 +10,13 @@ use microsim_riscv::Size::Word;
 use microsim_rp::rp2350::{Standalone, Stop};
 
 use crate::rp2350::{CLR, asm, config, unmodelled, with};
-use crate::rp2350_gpio::host_add;
+use crate::rp2350_gpio::{host_add, pin_use};
 
 const RESETS: u32 = 0x4002_0000;
 /// IO_BANK0, PADS_BANK0 and PWM in RESET (table 567).
 const PERIPHERALS: u32 = 1 << 6 | 1 << 9 | 1 << 16;
-const IO_BANK0: u32 = 0x4002_8000;
-const PADS_BANK0: u32 = 0x4003_8000;
 /// PWM is function 4 of every pin (table 678).
 const FUNC_PWM: u32 = 4;
-/// A pad's control with its input enabled, with and without its isolation
-/// (table 885).
-const IN_USE: u32 = 0x56;
-const ISO: u32 = 1 << 8;
 
 const PWM: u32 = 0x400A_8000;
 const CSR: u32 = 0x00;
@@ -60,13 +54,9 @@ fn chip() -> Standalone {
     mcu
 }
 
-/// Give GPIO `pin` to the PWM, in the order of the Pico SDK's
-/// `gpio_set_function`: the pad's input, the function, and then the isolation.
+/// Give GPIO `pin` to the PWM.
 fn pin_add(mcu: &mut Standalone, pin: u32) {
-    write(mcu, PADS_BANK0 + 4 + 4 * pin, ISO | IN_USE & !0x40);
-    write(mcu, PADS_BANK0 + 4 + 4 * pin, ISO | IN_USE);
-    write(mcu, IO_BANK0 + 4 + 8 * pin, FUNC_PWM);
-    write(mcu, PADS_BANK0 + 4 + 4 * pin, IN_USE);
+    pin_use(mcu, pin, FUNC_PWM);
 }
 
 fn run(mcu: &mut Standalone, cycles: u64) {

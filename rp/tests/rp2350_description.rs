@@ -322,6 +322,8 @@ fn only_the_peripherals_with_a_model_are_checked() {
         "TIMER0",
         "TIMER1",
         "TRNG",
+        "UART0",
+        "UART1",
         "USBCTRL_REGS",
         "WATCHDOG",
         "XIP_CTRL",

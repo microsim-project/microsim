@@ -171,7 +171,8 @@ impl Rate {
     }
 }
 
-/// The places of `clk_usb` and `clk_adc` among a chip's generators.
+/// The places of `clk_peri`, `clk_usb` and `clk_adc` among a chip's generators.
+const CLK_PERI: usize = 0;
 const CLK_USB: usize = 1;
 const CLK_ADC: usize = 2;
 
@@ -223,10 +224,10 @@ impl Ticker {
 /// What `clk_peri` runs from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Peri {
-    /// `clk_sys`.
+    /// `clk_sys`, undivided.
     Sys,
-    /// Another source, of this many hertz, with the edges of a clock on a pin
-    /// if it is one.
+    /// Another source or a divided one, of this many hertz, with the edges of a
+    /// clock on a pin if it is one.
     Own(u64, Option<Square>),
 }
 
@@ -572,16 +573,15 @@ impl Tree {
     /// The frequency of `clk_peri` at `now`, in hertz, if it is enabled
     /// and its source gives a clock.
     pub(crate) fn peri_hz(&self, now: Time) -> Option<u64> {
-        let source = self.aux(0).ok()?;
-        (self.ctrl[0] & ENABLE != 0).then(|| self.source_hz(source, now).ok()).flatten()
+        self.hz(CLK_PERI, now)
     }
 
     /// What `clk_peri` runs from at `now`, if it is enabled and its source
     /// gives a clock.
     fn peri(&self, now: Time) -> Option<Peri> {
         let hz = self.peri_hz(now)?;
-        Some(match self.aux(0) {
-            Ok(Source::Sys) => Peri::Sys,
+        Some(match self.aux(CLK_PERI) {
+            Ok(Source::Sys) if self.divisor(CLK_PERI) == 1 => Peri::Sys,
             Ok(Source::Pin(index)) => Peri::Own(hz, self.pins[index]),
             Ok(Source::Xosc) => Peri::Own(hz, self.pins[inputs::XIN]),
             _ => Peri::Own(hz, None),

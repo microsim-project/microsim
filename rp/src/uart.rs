@@ -1,4 +1,5 @@
-//! A UART, an Arm PL011: RP2040 datasheet section 4.2.
+//! A UART, an Arm PL011: RP2040 datasheet section 4.2, and RP2350 datasheet
+//! section 12.1, which has the same. Sections and tables are the RP2040's.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Uart`], and what happens over time is a transmitter and

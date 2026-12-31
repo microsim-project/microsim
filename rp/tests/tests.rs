@@ -28,4 +28,6 @@ mod rp2350_random;
 #[cfg(feature = "rp2350")]
 mod rp2350_timer;
 #[cfg(feature = "rp2350")]
+mod rp2350_uart;
+#[cfg(feature = "rp2350")]
 mod rp2350_watchdog;

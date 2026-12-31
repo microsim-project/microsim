@@ -8,8 +8,9 @@ include($ENV{PICO_SDK_PATH}/pico_sdk_init.cmake)
 project(sdk2350 C CXX ASM)
 pico_sdk_init()
 
-add_executable(pico2 pico2.c)
-target_link_libraries(pico2 pico_stdlib)
-
-# No debugging information, which has the paths of the machine that built it.
-target_link_options(pico2 PRIVATE -Wl,--strip-debug)
+foreach(program pico2 serial)
+    add_executable(${program} ${program}.c)
+    target_link_libraries(${program} pico_stdlib)
+    # No debugging information, which has the paths of the machine that built it.
+    target_link_options(${program} PRIVATE -Wl,--strip-debug)
+endforeach()

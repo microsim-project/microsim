@@ -45,6 +45,7 @@ const AFTER_RESET: u32 = 0x116;
 const IN_USE: u32 = 0x56;
 
 /// Functions of a pin (table 677).
+const FUNC_UART: u32 = 2;
 const FUNC_PWM: u32 = 4;
 const FUNC_SIO: u32 = 5;
 const NULL: u32 = 31;
@@ -92,6 +93,12 @@ fn read(mcu: &mut Standalone, addr: u32) -> u32 {
 
 fn level(mcu: &Standalone, pin: &str) -> Level {
     mcu.nets().level(mcu.pad(pin).unwrap())
+}
+
+/// Give GPIO `pin` the function `function` in the order of the Pico SDK's
+/// `gpio_set_function`: the pad's input, the function, and then the isolation.
+pub(crate) fn pin_use(mcu: &mut Standalone, pin: u32, function: u32) {
+    write_all(mcu, &[(pad(pin), ISO | IN_USE), (ctrl(pin), function), (pad(pin), IN_USE)]);
 }
 
 /// Something on the board that is on `pin`.
@@ -335,10 +342,17 @@ fn a_setting_of_a_pad_without_a_model_stops_the_run() {
 #[test]
 fn a_function_without_a_model_stops_the_run() {
     for (bank, address, what, modelled) in [
-        ("IO_BANK0", ctrl(0), "a function of a pin other than the SIO and PWM", FUNC_PWM),
-        ("IO_QSPI", IO_QSPI + 0x14, "a function of a pin other than XIP and the SIO", 0),
+        (
+            "IO_BANK0",
+            ctrl(0),
+            "a function of a pin other than the SIO, a UART and PWM",
+            &[FUNC_UART, FUNC_PWM][..],
+        ),
+        ("IO_QSPI", IO_QSPI + 0x14, "a function of a pin other than XIP and the SIO", &[0]),
     ] {
-        for function in (0..32).filter(|function| ![FUNC_SIO, NULL, modelled].contains(function)) {
+        let known =
+            |function: &u32| [FUNC_SIO, NULL].contains(function) || modelled.contains(function);
+        for function in (0..32).filter(|function| !known(function)) {
             let written = chip().write(address, Word, function);
             assert_eq!(unmodelled(written), (bank.into(), what), "{function}");
         }
