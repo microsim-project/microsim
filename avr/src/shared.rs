@@ -4,7 +4,7 @@ use microsim_core::chip::DomainId;
 use microsim_core::sim::net::Square;
 
 use crate::rc::Trim;
-use crate::{didr, fast_pll, pll, scl_erratum, usb};
+use crate::{didr, fast_pll, pll, ulp_erratum, usb};
 
 /// What an AVR chip's peripherals share, through
 /// [`BusCx::shared`](microsim_core::peripheral::BusCx::shared).
@@ -60,7 +60,7 @@ pub struct Shared {
     pub inputs: didr::Inputs,
     /// The pin that needs the ULP oscillator to be a reliable input, on a chip
     /// with that erratum.
-    pub scl_erratum: Option<scl_erratum::Pin>,
+    pub ulp_erratum: Option<ulp_erratum::Pin>,
 }
 
 /// What the interrupt vector bits of MCUCR, IVSEL and IVCE, say to the CPU.

@@ -85,7 +85,7 @@ use microsim_core::sim::{Clock, Time, first};
 
 use crate::adc::Trigger;
 use crate::layout::{Layout, ModelledRegister};
-use crate::{Shared, ccp, scl_erratum};
+use crate::{Shared, ccp, ulp_erratum};
 
 /// Watchdog Timer Control Register.
 pub const WDTCSR: u16 = 0x60;
@@ -403,7 +403,7 @@ impl Regs {
             self.restart(late, cx);
             self.restarted_stopped = false;
         }
-        scl_erratum::watchdog_note(self.count.is_some(), cx);
+        ulp_erratum::watchdog_note(self.count.is_some(), cx);
     }
 
     /// Whether WDCE is set for a write at `cycle`.

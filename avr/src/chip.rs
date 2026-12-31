@@ -56,7 +56,7 @@ use crate::portcr::Portcr;
 use crate::power::{self, Gate, Reduction};
 use crate::rc::RcOscillator;
 use crate::remap::Remap;
-use crate::{Shared, Vectors, didr, edge_detector, scl_erratum, timer8_16, tocpm};
+use crate::{Shared, Vectors, didr, edge_detector, timer8_16, tocpm, ulp_erratum};
 
 /// The electrical characteristics of the bus keepers, whose strength the
 /// datasheet does not give.
@@ -480,7 +480,8 @@ impl Config {
             adc::Kind::Attiny13
             | adc::Kind::Attiny24
             | adc::Kind::Attiny48
-            | adc::Kind::Attiny828 => [reference("VINT")?, None, None],
+            | adc::Kind::Attiny828
+            | adc::Kind::Attiny1634 => [reference("VINT")?, None, None],
             adc::Kind::Attiny441 => [reference("VINT1")?, reference("VINT2")?, reference("VINT3")?],
         };
         Ok(Some(adc::References {
@@ -1912,7 +1913,9 @@ fn usb_wires(
 /// AREF in DIDR0, and ADC7 to ADC10 in the high bits of DIDR1 (doc8197C
 /// sections 15.13.5 and 15.13.6). The ATtiny841 has ADC8 to ADC11 in an order
 /// of their own in DIDR1 (doc8495H section 16.13.7). The ATtiny828 has eight
-/// channels in each, in order (doc8371A sections 15.13.6 to 15.13.9).
+/// channels in each, in order (doc8371A sections 15.13.6 to 15.13.9). The
+/// ATtiny1634 has AREF, AIN0 and AIN1 below ADC0 in DIDR0 (doc8303H sections
+/// 19.13.5 to 19.13.7).
 fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 4] {
     let mut pins = [[None; 8]; 4];
     for planned in &device.models {
@@ -1938,6 +1941,13 @@ fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 4] {
                     for channel in 0..inputs.len() {
                         pins[channel / 8][channel % 8] = adc(channel);
                     }
+                    continue;
+                }
+                if *kind == adc::Kind::Attiny1634 {
+                    pins[0][..3].copy_from_slice(&[*aref, Some(ain[0]), Some(ain[1])]);
+                    pins[0][3..].copy_from_slice(&std::array::from_fn::<_, 5, _>(adc));
+                    pins[1][..4].copy_from_slice(&[adc(5), adc(6), adc(7), adc(8)]);
+                    pins[2][..3].copy_from_slice(&[adc(9), adc(10), adc(11)]);
                     continue;
                 }
                 for (channel, pin) in inputs.iter().enumerate() {
@@ -2142,7 +2152,10 @@ fn port_pin_name(pin: &Pin) -> String {
 
 /// The nets through which each USART takes its pins over, which the ports
 /// have to know before they are built. RTS shares the net of the timers'
-/// outputs in `output_nets` where the program sets its pin's direction.
+/// outputs in `output_nets` where the program sets its pin's direction. So does
+/// XCK where its pin has a compare output, as XCK0 and OC0A on PC0 of the
+/// ATtiny1634. Doc8303H table 10-12 has no order for the two, so that both
+/// driving the pin with different levels is a contention.
 fn usart_pins<'a>(
     device: &'a Device,
     sim: &mut Builder,
@@ -2191,12 +2204,22 @@ fn usart_pins<'a>(
             let cts = pins[&cts.port].input(cts.bit);
             flow_wires = Some(usart::FlowWires { rts, ctsen, cts });
         }
-        let xck_net = sim.net_add(format!("{name}_XCK"));
+        let is_shared = is_compare_output(device, xck);
+        let xck_net = if is_shared {
+            output_net(xck, sim, pins, output_nets)
+        } else {
+            sim.net_add(format!("{name}_XCK"))
+        };
         let port = pins.get_mut(&xck.port).expect("a pin is on a port");
-        port.take_over(xck.bit, Takeover::PortValue(xck_net));
+        if !is_shared {
+            port.take_over(xck.bit, Takeover::PortValue(xck_net));
+        }
         let xck_output = port.direction(xck.bit, sim);
         let xck_in = port.input(xck.bit);
         let xck = sim.driver_add(xck_net, INTERNAL);
+        if is_shared {
+            sim.push_pull(xck, "a USART's XCK");
+        }
         let wires = usart::Wires { txd, rxen, rxd, xck, xck_output, xck_in, flow: flow_wires };
         let other = alternative.map(|(txd, rxen, rxd)| usart::Wires { txd, rxen, rxd, ..wires });
         usarts.insert(name, (wires, other));
@@ -2364,6 +2387,15 @@ struct UsiPins {
 
 /// The nets that override pins' PORTx bits, by port and bit.
 type OutputNets = BTreeMap<(char, u8), NetId>;
+
+/// Whether a timer has a compare output on `pin`.
+fn is_compare_output(device: &Device, pin: &Pin) -> bool {
+    device.models.iter().any(|planned| match &planned.model {
+        Model::Timer8 { outputs, .. } => outputs.contains(&Some(*pin)),
+        Model::Timer16 { outputs, .. } => outputs.contains(&Some(*pin)),
+        _ => false,
+    })
+}
 
 /// The net that overrides `pin`'s PORTx bit, for a peripheral's output there.
 fn output_net(
@@ -2910,13 +2942,13 @@ impl FromBoard {
 /// The chip of `peripherals`, with those that run from clkI/O in a clock
 /// domain for it, or in one under it that a power reduction register stops.
 /// `chip` puts it on its clock, whose prescaler starts at `clkps`.
-/// `scl_erratum` is the pin with that erratum.
+/// `ulp_erratum` is the pin with that erratum.
 fn clocked(
     device: &Device,
     peripherals: Peripherals,
     map: AddressMap,
     clkps: u8,
-    scl_erratum: Option<scl_erratum::Pin>,
+    ulp_erratum: Option<ulp_erratum::Pin>,
     chip: impl FnOnce(Io) -> Chip,
 ) -> Chip {
     let mut chip = chip(Io::new(peripherals, map));
@@ -2973,7 +3005,7 @@ fn clocked(
         twi_clock,
         usb: usb.unwrap_or_default(),
         usb_endpoints: dpram.map(usb::endpoints::Endpoints::new).unwrap_or_default(),
-        scl_erratum,
+        ulp_erratum,
         ..Shared::default()
     };
     chip.with_shared(SharedState::new(shared))
@@ -3112,7 +3144,10 @@ fn model_add(
                 .with_calibration(wiring.calibration)
                 .with_rc(RcOscillator::new(&fused, device.osccal_bits));
             let system = if *clock_switch { system.with_clock_switch(fused) } else { system };
-            let system = if *clkcr { system.with_clkcr(fused) } else { system };
+            let system = match clkcr {
+                Some(kind) => system.with_clkcr(*kind, fused),
+                None => system,
+            };
             let system = match pll {
                 Some(kind) => system.with_pll(*kind),
                 None => system,
@@ -3273,7 +3308,9 @@ impl Core for Cpu {
         // Where the timers' outputs go through a multiplexer, they come before
         // the USART's, and those before the SPI's (doc8495H tables 10-4 and
         // 10-6). On the ATtiny828 the USART's come before the timers' (doc8371A
-        // table 26). The last to take a pin over has it.
+        // table 26). A USART comes before the USI, whose DO shares a pin with
+        // TXD1 on the ATtiny1634 (doc8303H table 10-8). The last to take a pin
+        // over has it.
         let after_usart = device.models.iter().find_map(|planned| match planned.model {
             Model::Tocpm { after_usart, .. } => Some(after_usart),
             _ => None,
@@ -3284,7 +3321,8 @@ impl Core for Cpu {
         if after_usart == Some(true) {
             timers = Some(timer_outputs(device, sim, &mut pins, &mut output_nets));
         }
-        let usarts = usart_pins(device, sim, &mut pins, &mut output_nets);
+        let has_usi = device.models.iter().any(|p| matches!(p.model, Model::Usi { .. }));
+        let usarts = (!has_usi).then(|| usart_pins(device, sim, &mut pins, &mut output_nets));
         let (timer_outputs, tocpm) =
             timers.unwrap_or_else(|| timer_outputs(device, sim, &mut pins, &mut output_nets));
         let jtag = jtag_pins(device, &fuses, sim, &mut pins);
@@ -3297,6 +3335,7 @@ impl Core for Cpu {
         let spi = if is_spi_last { spi_pins(device, sim, &mut pins) } else { spi };
         let twi = twi_pins(device, sim, &mut pins);
         let usi = usi_pins(device, sim, &mut pins);
+        let usarts = usarts.unwrap_or_else(|| usart_pins(device, sim, &mut pins, &mut output_nets));
         let captures = comparator_captures(device, sim);
         let aref_taken = aref_pin(device, sim, &mut pins);
 
@@ -3391,18 +3430,15 @@ impl Core for Cpu {
         }
 
         let system = peripherals.find("SYSTEM").expect("the chip has its system registers");
-        let scl = device.models.iter().find_map(|planned| match &planned.model {
-            Model::TwiSlave { scl, .. } if device.scl_needs_ulp => Some(scl),
-            _ => None,
-        });
         let is_clock = device.clocks.sources[usize::from(fused.cksel)] == fuses::Source::Ulp;
-        let scl_erratum = scl.map(|scl| scl_erratum::Pin {
-            net: names[&port_pin_name(scl)],
+        let ulp_erratum = device.needs_ulp.map(|(pin, by)| ulp_erratum::Pin {
+            net: names[&port_pin_name(&pin)],
+            by,
             is_clock,
             watchdog: false,
         });
         let chip =
-            clocked(device, peripherals, map, clock.clkps, scl_erratum, |io| match selected {
+            clocked(device, peripherals, map, clock.clkps, ulp_erratum, |io| match selected {
                 Selected::Internal(_) => Chip::new(io, clock.rate()),
                 _ => {
                     let board =

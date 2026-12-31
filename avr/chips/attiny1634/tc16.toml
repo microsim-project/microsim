@@ -1,0 +1,19 @@
+# The 16-bit Timer/Counter1 with PWM. Doc8303H chapter 12. It has its interrupt
+# flags in TIFR and their enable bits in TIMSK, both shared with Timer/Counter0.
+
+# Table 9-1: TIM1_CAPT, TIM1_COMPA, TIM1_COMPB and TIM1_OVF.
+interrupts = ["CAPT", "COMPA", "COMPB", "OVF"]
+
+# Tables 10-3, 10-7 and 10-10: ICP is the input capture input, OCA and OCB the
+# datasheet's OC1A and OC1B, the compare match outputs, and T its T1, the
+# external counter input.
+signals = { ICP = "in", OCA = "out", OCB = "out", T = "in" }
+
+[register]
+"TCCR{n}A" = { reset = 0x00, checked = true }             # 12.11.1
+"TCCR{n}B" = { reset = 0x00, checked = true }             # 12.11.2
+"TCCR{n}C" = { reset = 0x00, checked = true }             # 12.11.3
+"TCNT{n}" = { size = 16, reset = 0x0000, checked = true } # 12.11.4
+"ICR{n}" = { size = 16, reset = 0x0000, checked = true }  # 12.11.7
+"OCR{n}A" = { size = 16, reset = 0x0000, checked = true } # 12.11.5
+"OCR{n}B" = { size = 16, reset = 0x0000, checked = true } # 12.11.6

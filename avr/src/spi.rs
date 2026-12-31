@@ -101,7 +101,7 @@ use microsim_core::sim::{Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
-use crate::{power, remap, scl_erratum, sleep};
+use crate::{power, remap, sleep, ulp_erratum};
 
 #[cfg(test)]
 mod tests;
@@ -540,7 +540,7 @@ impl Regs {
             cx.report(finding);
         }
         if selected {
-            scl_erratum::check(sck, cx);
+            ulp_erratum::check(sck, cx);
         }
         let plain = |level: Level| matches!(level, Level::High | Level::Low);
         if !selected || !plain(level) || !plain(previous) {

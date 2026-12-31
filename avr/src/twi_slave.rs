@@ -1,8 +1,10 @@
 //! The two-wire interface (TWI) of the ATtiny441 and 841, which is a slave
 //! only.
 //!
-//! Doc8495H chapter 20 gives it, and the sections cited are its. It has nothing
-//! of the megaAVR chips' TWI (`twi.rs`) but the bus.
+//! Doc8495H chapter 20 gives it, and the sections cited are its. The
+//! ATtiny828's and 1634's are the same but for TWHNM, which they do not have
+//! (doc8371A chapter 16, doc8303H chapter 14). It has nothing of the megaAVR
+//! chips' TWI (`twi.rs`) but the bus.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the registers
 //! are [`Regs`]. While TWEN is set the TWI has SCL and SDA, which it pulls low
@@ -93,7 +95,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
-use crate::{power, scl_erratum, sleep};
+use crate::{power, sleep, ulp_erratum};
 
 #[cfg(test)]
 mod tests;
@@ -339,7 +341,7 @@ impl<'a> Slave<'a> {
             let [was_scl, was_sda, scl, sda] =
                 [was_scl, was_sda, scl, sda].map(|level| level != Level::Low);
             if scl != was_scl {
-                self.cx.access(|_, bus| scl_erratum::check(self.nets.0, bus));
+                self.cx.access(|_, bus| ulp_erratum::check(self.nets.0, bus));
                 if scl {
                     self.bits = self.bits.map(|bits| bits + 1);
                     return Ok(Edge::Rise(sda));

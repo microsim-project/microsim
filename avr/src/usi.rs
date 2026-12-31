@@ -16,7 +16,9 @@
 //!
 //! The ATtiny261A, 461A and 861A have a second set of pins, which USIPOS of
 //! USIPP selects (doc8197C section 13.5.5). The first set is the port's then,
-//! and a USCK of another level is an edge of it.
+//! and a USCK of another level is an edge of it. The ATtiny1634's is the
+//! ATtiny24A's on other pins, which it shares with USART1 and the TWI (doc8303H
+//! chapter 15).
 //!
 //! The pins (tables 10-4 and 10-5, see [`crate::gpio`]):
 //! - In three-wire mode DO drives the port value of its pin, over the compare

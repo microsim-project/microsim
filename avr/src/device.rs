@@ -33,7 +33,7 @@ use crate::sleep::Mode;
 use crate::system::{self, BodWakeUp, Control, System};
 use crate::{
     adc, clkcr, comparator, cpu, exint, fast_timer, gtccr, power, remap, spi, spm, timer8,
-    timer8_16, timer10, timer16, tocpm, twi, twi_slave, usart, usb, usi, wdt, xmem,
+    timer8_16, timer10, timer16, tocpm, twi, twi_slave, ulp_erratum, usart, usb, usi, wdt, xmem,
 };
 
 /// The first data-space address after the CPU's registers r0 to r31.
@@ -155,8 +155,9 @@ pub struct Device {
     pub(crate) sleep_modes: Vec<(Mode, u64)>,
     /// The peripherals whose clocks the power reduction registers stop.
     pub(crate) power: PowerReduction,
-    /// Whether SCL's pin has the erratum of [`crate::scl_erratum`].
-    pub(crate) scl_needs_ulp: bool,
+    /// The pin with the erratum of [`crate::ulp_erratum`], with what a finding
+    /// says of it.
+    pub(crate) needs_ulp: Option<(Pin, &'static str)>,
 }
 
 /// The peripherals whose clocks the power reduction registers stop, and what
@@ -436,8 +437,9 @@ pub(crate) enum Model {
         /// Whether the chip has a clock switch, whose registers the layout
         /// has too.
         clock_switch: bool,
-        /// Whether the chip has CLKCR, which the layout has too.
-        clkcr: bool,
+        /// Which of CLKCR and CLKSR the chip has, if one, which the layout has
+        /// too.
+        clkcr: Option<clkcr::Kind>,
         /// Whether the chip has a PLL, whose registers the layout has too.
         pll: Option<pll::Kind>,
         /// Whether the chip has the ATtiny85's PLL, whose register the layout
@@ -650,7 +652,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 35] = [
+const MODELS: [(&str, Plan); 36] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
@@ -664,6 +666,7 @@ const MODELS: [(&str, Plan); 35] = [
     ("adc_gain", adc_plan),
     ("adc_two_comparators", adc_plan),
     ("adc_28_channels", adc_plan),
+    ("adc_12_channels", adc_plan),
     ("ac", ac_plan),
     ("tc8", timer8_plan),
     ("tc8_async", timer8_async_plan),
@@ -914,6 +917,7 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         ("adc_gain", ..) => adc::Kind::Attiny261,
         ("adc_two_comparators", ..) => adc::Kind::Attiny441,
         ("adc_28_channels", ..) => adc::Kind::Attiny828,
+        ("adc_12_channels", ..) => adc::Kind::Attiny1634,
         (_, true, 2..) => adc::Kind::Atmega640,
         (_, true, _) => adc::Kind::Atmega16u4,
         (_, false, _) => adc::Kind::Atmega48,
@@ -939,7 +943,7 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         adc::Kind::Attiny261 => &comparator::WITH_ACSRB[..],
         adc::Kind::Attiny441 => &comparator::TWO[..],
         // The ADC has its DIDR1.
-        adc::Kind::Attiny828 => &comparator::WITH_ACSRB[..2],
+        adc::Kind::Attiny828 | adc::Kind::Attiny1634 => &comparator::WITH_ACSRB[..2],
         _ => &comparator::WITH_ADC[..],
     };
     let parts = [(peripheral, kind.registers()), (ac, compares)];
@@ -949,7 +953,7 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let second = two.then(|| planner.vector(ac, "ANA_COMP1")).transpose()?;
     // AREF shares a pin where the peripheral has it as a signal.
     let aref = match kind {
-        kind if two || kind.is_bipolar() => Some(planner.signal(peripheral, "AREF")?),
+        kind if kind.has_aref_on_port() => Some(planner.signal(peripheral, "AREF")?),
         _ => None,
     };
     let model = Model::Adc { layout, vector, kind, inputs, comparator, second, ain, aref };
@@ -1479,13 +1483,17 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         rampz_plan(planner, peripheral)?;
     }
     let clock_switch = has("CLKSEL0");
-    let clkcr = has(clkcr::REGISTER.name);
+    let clkcr = [clkcr::REGISTER, clkcr::CLKSR_REGISTER].into_iter().find(|r| has(r.name));
+    let clkcr_kind = clkcr.map(|register| match register.name {
+        "CLKSR" => clkcr::Kind::Clksr,
+        _ => clkcr::Kind::Clkcr,
+    });
     let mut registers = System::REGISTERS.to_vec();
     // The ATtiny841's name for it, which has a calibration register for another
     // oscillator too (doc8495H section 6.6.3).
     let osccal = if has("OSCCAL0") { "OSCCAL0" } else { "OSCCAL" };
     registers.iter_mut().filter(|r| r.name == "OSCCAL").for_each(|r| r.name = osccal);
-    registers.extend(clkcr.then_some(clkcr::REGISTER));
+    registers.extend(clkcr);
     for register in [system::SMCR_REGISTER, system::BODCR_REGISTER] {
         if has(register.name) {
             registers.push(register);
@@ -1526,7 +1534,8 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let (layout, addresses) = planner.layout_of("SYSTEM", &parts)?;
     let pll = pll.map(|(_, kind)| kind);
     let (control, exint) = control_plan(planner, peripheral)?;
-    let model = Model::System { layout, clock_switch, clkcr, pll, fast_pll, control, exint };
+    let model =
+        Model::System { layout, clock_switch, clkcr: clkcr_kind, pll, fast_pll, control, exint };
     planner.add("SYSTEM", addresses, model);
     // The calibration value, which the description leaves undefined.
     planner.osccal_bits = undefined_bits(planner.register(peripheral, osccal)?) as u8;
@@ -1602,7 +1611,9 @@ fn control_plan(
             _ => Control::attiny_with_bodcr(),
         }
     } else if has(CCP) {
-        Control::attiny_with_ccp()
+        let fields = &planner.register(peripheral, "MCUCR")?.fields;
+        let sm0 = fields.iter().find(|field| field.name == "SM0").map(desc::Field::mask);
+        if sm0 == Some(0x20) { Control::attiny1634() } else { Control::attiny_with_ccp() }
     } else {
         Control::attiny(bod_sleep)
     };
@@ -1620,11 +1631,24 @@ fn check_hwb(hwb: Option<Pin>, has_fuse: bool) -> Result<(), Error> {
     }
 }
 
-/// Whether SCL's pin has the erratum of [`crate::scl_erratum`], as the variant
-/// of the CPU's registers says.
-fn scl_needs_ulp(chip: &Chip) -> bool {
+/// The pin with the erratum of [`crate::ulp_erratum`], which the variant of the
+/// CPU's registers names, such as `pd3_needs_ulp`.
+fn needs_ulp(chip: &Chip) -> Result<Option<(Pin, &'static str)>, Error> {
     let mut cpus = chip.peripherals.iter().filter(|peripheral| peripheral.kind == "cpu");
-    cpus.any(|cpu| cpu.variant.as_deref() == Some("scl_needs_ulp"))
+    let variant = cpus.find_map(|cpu| cpu.variant.as_deref());
+    let Some(name) = variant.and_then(|variant| variant.strip_suffix("_needs_ulp")) else {
+        return Ok(None);
+    };
+    let pad = chip.pads.iter().find(|pad| pad.name.eq_ignore_ascii_case(name));
+    let port = pad.and_then(|pad| pad.port.as_ref());
+    let pin = port.and_then(|port| {
+        let letter = port.peripheral.strip_prefix("PORT").and_then(single_char)?;
+        Some(Pin { port: letter, bit: port.bit as u8 })
+    });
+    match pin.and_then(|pin| Some((pin, ulp_erratum::by(pin)?))) {
+        Some(found) => Ok(Some(found)),
+        None => unsupported(format!("no pin {name} is known to need the ULP oscillator")),
+    }
 }
 
 /// Refuse a curve of the RC oscillator's frequency that does not reach over all
@@ -2707,7 +2731,7 @@ impl<'a> Planner<'a> {
             osccal_bits: self.osccal_bits,
             sleep_modes: sleep_modes(self.chip)?,
             power: PowerReduction::new(self.chip, self.ram_start)?,
-            scl_needs_ulp: scl_needs_ulp(self.chip),
+            needs_ulp: needs_ulp(self.chip)?,
         })
     }
 

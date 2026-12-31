@@ -5,7 +5,7 @@
 # Section 30.1, the errata of revision A, the only one: PD3, the pin of SCL and
 # SCK, "is not guaranteed to perform as a reliable input when the Ultra Low Power
 # (ULP) oscillator is not running".
-variants = ["scl_needs_ulp"]
+variants = ["pd3_needs_ulp"]
 
 # Table 16: SPM_RDY, which SPMCSR's SPMIE enables, section 21.11.1.
 interrupts = ["SPM_READY"]

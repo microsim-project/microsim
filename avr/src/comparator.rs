@@ -85,7 +85,7 @@ use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use crate::didr::{self, Didr};
 use crate::layout::{Layout, ModelledRegister};
-use crate::scl_erratum;
+use crate::ulp_erratum;
 
 pub const ACSR: u16 = 0x50;
 pub const ACMUX: u16 = 0x7D;
@@ -128,6 +128,10 @@ const ACNMUX: u8 = 0b11 << 2;
 const ACNMUX_ADC: u8 = 0b01 << 2;
 const ACPMUX: u8 = 0b11;
 const ACME1: u8 = 1 << 2;
+
+/// The bits of the ATtiny1634's ACSRB that are "reserved for QTouch, always
+/// write as zero": ACLP, ACCE, ACIRS1 and ACIRS0 (doc8303H section 18.2.2).
+const QTOUCH: u8 = 0b0010_1011;
 
 const ACSR_REGISTER: ModelledRegister =
     ModelledRegister { name: "ACSR", bytes: &[ACSR], reset: None };
@@ -518,7 +522,7 @@ impl Comparator {
     /// Report the inputs of `aim` whose voltage nobody knows, once until they
     /// have one again, but not a floating pin that nothing else is on.
     fn unknown_report(&mut self, aim: Aim, cx: &mut BusCx) {
-        [aim.net, aim.against].into_iter().for_each(|net| scl_erratum::check(net, cx));
+        [aim.net, aim.against].into_iter().for_each(|net| ulp_erratum::check(net, cx));
         if self.clear || std::mem::replace(&mut self.reported, true) {
             return;
         }
@@ -694,6 +698,26 @@ impl Selection {
     /// reads as zero (doc8371A section 14.1.2).
     pub(crate) fn single_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         self.write(0, value & !ACOE)
+    }
+
+    /// Write ACSRB of the ATtiny1634, whose ACME is where ACSR1B has ACME1
+    /// (doc8303H section 18.2.2).
+    pub(crate) fn acme_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
+        if value & HSEL != 0 {
+            return unmodelled("the analog comparator's hysteresis (ACSRB HSEL)");
+        }
+        if value & QTOUCH != 0 {
+            return unmodelled(
+                "the hardware for capacitive touch sensing (ACSRB ACLP, ACCE, ACIRS1:0)",
+            );
+        }
+        self.0 = value & (HLEV | ACME1);
+        Ok(())
+    }
+
+    /// ACME of the ATtiny1634's ACSRB.
+    pub(crate) fn acme(self) -> bool {
+        self.0 & ACME1 != 0
     }
 
     /// Whether the ADC's multiplexer has the negative input of the comparator

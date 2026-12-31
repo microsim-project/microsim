@@ -44,6 +44,12 @@ What changes for users of `microsim-avr`.
   and self-programming with its boot loader section. A read of PD3 while the
   ultra low power oscillator is off, which its errata say is not reliable, is a
   finding.
+- Adds the ATtiny1634, in `attiny1634`, with its ports and pull-ups in PUEx,
+  external interrupts, EEPROM, Timer/Counter0 and 1, watchdog, ADC with 12
+  channels, analog comparator, two USARTs with start frame detection, USI, TWI
+  slave, clock switching with CLKSR, configuration change protection, and
+  self-programming. A read of PB3 while the ultra low power oscillator is off,
+  which its errata say is not reliable, is a finding.
 - `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
   revision, with its power-on reset and without BODS where that revision has
   none.

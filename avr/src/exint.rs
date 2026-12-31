@@ -13,9 +13,10 @@
 //! (DS40002269A section 9.3). The ATtiny25, 45 and 85 have them too, with one
 //! group of pin change interrupts, whose mask is PCMSK (doc2586Q section 9.3).
 //! The ATtiny2313A and 4313 have INT1 there too and three groups, of eight,
-//! three and seven pins (doc8246B section 9.3). The ATtiny48 and 88 have a
-//! fourth group, of four pins, and otherwise the ATmega328P's registers
-//! (doc8008H section 9.3).
+//! three and seven pins (doc8246B section 9.3). The ATtiny1634 has three
+//! without INT1, of eight, four and six (doc8303H section 9.3). The ATtiny48
+//! and 88 have a fourth group, of four pins, and otherwise the ATmega328P's
+//! registers (doc8008H section 9.3).
 //!
 //! The ATtiny261A, 461A and 861A have less of it (doc8197C section 9.3): one
 //! sense control for INT0 and INT1, and two PCMSKx whose pins share one vector
@@ -102,7 +103,7 @@ use crate::gpio::sample_time;
 use crate::layout::{Layout, ModelledRegister};
 use crate::sleep::{self, Mode};
 use crate::timer::{changed_since, edge_seeing};
-use crate::{didr, scl_erratum};
+use crate::{didr, ulp_erratum};
 
 // Data-space addresses on the ATmega328P.
 pub const PCIFR: u16 = 0x3B;
@@ -135,6 +136,10 @@ const GENERAL_INT0: u8 = 6;
 /// and 9.3.3). No chip has GIMSK and four.
 const GENERAL_PCINT: [[u8; GROUPS]; GROUPS] =
     [[1 << 5, 0, 0, 0], [1 << 4, 1 << 5, 0, 0], [1 << 5, 1 << 3, 1 << 4, 0], [0; GROUPS]];
+
+/// Those of the ATtiny1634, with three groups and no INT1 (doc8303H sections
+/// 9.3.2 and 9.3.3).
+const GENERAL_PCINT_1634: [u8; GROUPS] = [1 << 3, 1 << 4, 1 << 5, 0];
 
 /// The PCIEx of the ATtiny261A's groups in GIMSK, and their one PCIF in GIFR
 /// (doc8197C sections 9.3.2 and 9.3.3).
@@ -371,7 +376,11 @@ impl Exint {
             let bits = pins.pcint[group].iter().enumerate().filter(|(_, net)| net.is_some());
             bits.fold(0, |mask, (bit, _)| mask | 1 << bit)
         });
-        let general = GENERAL_PCINT[groups_count.saturating_sub(1)];
+        let general = if groups_count == 3 && vectors.int[1].is_none() {
+            GENERAL_PCINT_1634
+        } else {
+            GENERAL_PCINT[groups_count.saturating_sub(1)]
+        };
         let joined = vectors.is_joined();
         let (general_pcie, general_pcif) =
             if joined { (JOINED_PCIE, JOINED_PCIF) } else { (general, general) };
@@ -631,7 +640,7 @@ impl Exint {
             self.pcint_level[group] = level;
         }
         for input in changed {
-            scl_erratum::check(cx.nets.input_net(input), cx);
+            ulp_erratum::check(cx.nets.input_net(input), cx);
         }
     }
 

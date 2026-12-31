@@ -15,7 +15,7 @@ use crate::asm::Asm;
 use crate::device::{Model, Pin, SignalPin};
 use crate::spm::Sections;
 use crate::testing::{Board, build_for, in_peripheral, in_u1, step_to};
-use crate::{adc, exint, timer8, timer16, usart, wdt};
+use crate::{adc, clkcr, exint, timer8, timer16, usart, wdt};
 
 // The registers' addresses in data memory, chapter 27.
 const GPIOR0: u16 = 0x33;
@@ -310,7 +310,7 @@ fn the_models_have_the_attiny841s_vectors_and_pins() {
                 assert_eq!(flash.sections, Sections::One { has_rsig: true });
             }
             Model::System { clkcr, clock_switch, .. } => {
-                assert_eq!((*clkcr, *clock_switch), (true, false));
+                assert_eq!((*clkcr, *clock_switch), (Some(clkcr::Kind::Clkcr), false));
             }
             Model::TwiSlave { vector, scl, sda, .. } => {
                 assert_eq!((*vector, *scl, *sda), (29, pa(4), pa(6)));
@@ -574,15 +574,15 @@ fn what_clkcr_leaves_open_faults() {
     };
     let open = |what| Err(undefined("SYSTEM", what));
     let unmodelled = |what| Err(unmodelled("SYSTEM", what));
-    assert_eq!(result(CSTR | RC, false), open("a write of CSTR without CCP (CLKCR)"));
-    let not_ready = "a change to an oscillator that is not ready (CLKCR CSTR)";
+    assert_eq!(result(CSTR | RC, false), open("a write of CSTR without CCP (CLKCR or CLKSR)"));
+    let not_ready = "a change to an oscillator that is not ready (CLKCR or CLKSR, CSTR)";
     assert_eq!(result(CSTR | ULP, true), open(not_ready));
-    let reserved = "a reserved clock source or start-up time (CLKCR CKSEL, SUT)";
+    let reserved = "a reserved clock source or start-up time (CLKCR or CLKSR, CKSEL, SUT)";
     assert_eq!(result(0b0011, true), open(reserved));
     assert_eq!(result(1 << 4 | ULP, true), open(reserved));
-    let output = "the clock output (CLKCR CKOUTC)";
+    let output = "the clock output (CLKCR CKOUTC, CLKSR CKOUT_IO)";
     assert_eq!(result(1 << 5 | RC, true), unmodelled(output));
-    let external = "a change of the clock source to or from one on XTAL1 (CLKCR CKSEL)";
+    let external = "a change of the clock source to or from one on XTAL1 (CLKCR or CLKSR, CKSEL)";
     assert_eq!(result(0b0000, true), unmodelled(external));
     assert_eq!(result(0b1111, true), unmodelled(external));
 }

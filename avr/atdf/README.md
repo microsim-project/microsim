@@ -3,9 +3,9 @@
 Microchip's descriptions of the ATmega328P, 168P, 32U4, 2560 and 16U2, copied
 unchanged from the Microchip ATmega_DFP pack, version 3.6.299, and those of the
 ATtiny13A, 2313A, 4313, 24A, 44A, 84A, 25, 45, 85, 261A, 461A, 861A, 48, 88,
-441, 841 and 828 from the ATtiny_DFP pack, version 3.4.278. The ATtiny861's is
-there for its pins, which that of the ATtiny861A leaves out. All are under the
-licence in `LICENSE.txt` (Apache-2.0).
+441, 841, 828 and 1634 from the ATtiny_DFP pack, version 3.4.278. The
+ATtiny861's is there for its pins, which that of the ATtiny861A leaves out. All
+are under the licence in `LICENSE.txt` (Apache-2.0).
 
 The crate builds its chips from its own descriptions in `chips`. These files
 are witnesses: `tests/atmega48_description.rs`,
@@ -13,9 +13,10 @@ are witnesses: `tests/atmega48_description.rs`,
 `tests/atmega8u2_description.rs`, `tests/attiny13a_description.rs`,
 `tests/attiny2313a_description.rs`, `tests/attiny24a_description.rs`,
 `tests/attiny25_description.rs`, `tests/attiny261a_description.rs`,
-`tests/attiny441_description.rs`, `tests/attiny48_description.rs` and
-`tests/attiny828_description.rs` check the descriptions against them, and list
-every difference with the section of the datasheet that decides it.
+`tests/attiny441_description.rs`, `tests/attiny48_description.rs`,
+`tests/attiny828_description.rs` and `tests/attiny1634_description.rs` check the
+descriptions against them, and list every difference with the section of the
+datasheet that decides it.
 
 They are copies so that the tests run without the `resources` submodule. A
 test checks that they still match the packs there. To update them, update the

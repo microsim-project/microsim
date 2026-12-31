@@ -53,7 +53,7 @@ flowchart TD
         py32["py32<br>PY32F030, PY32F003,<br>PY32F002A, PY32F002B,<br>PY32F002B-C, PY32F021,<br>PY32F031, PY32F032,<br>PY32F040, PY32F040-E,<br>PY32F071, PY32F071-E,<br>PY32F072, PY32F072-E,<br>PY32L020"]
         rp["rp<br>RP2040"]
         nrf["nrf<br>nRF52840"]
-        avr["avr<br>ATmega328P, ATmega168P,<br>ATmega32U4, ATmega2560,<br>ATmega16U2, ATtiny13A,<br>ATtiny2313A, ATtiny4313,<br>ATtiny24A, ATtiny44A,<br> ATtiny84A, ATtiny25,<br>ATtiny45, ATtiny85,<br>ATtiny48, ATtiny88,<br>ATtiny261A, ATtiny461A,<br>ATtiny861A, ATtiny441,<br>ATtiny841, ATtiny828<br>and the AVR core"]
+        avr["avr<br>ATmega328P, ATmega168P,<br>ATmega32U4, ATmega2560,<br>ATmega16U2, ATtiny13A,<br>ATtiny2313A, ATtiny4313,<br>ATtiny24A, ATtiny44A,<br> ATtiny84A, ATtiny25,<br>ATtiny45, ATtiny85,<br>ATtiny48, ATtiny88,<br>ATtiny261A, ATtiny461A,<br>ATtiny861A, ATtiny441,<br>ATtiny841, ATtiny828,<br>ATtiny1634 and the AVR core"]
         stm8["stm8<br>STM8S003, STM8S103,<br>STM8S105, STM8S207<br>and the STM8 core"]
         msp430["msp430<br>MSP430G2553, MSP430FR2433<br>and the MSP430 core"]
         wdc["wdc<br>a W65C02S board<br>and its core"]
@@ -174,6 +174,9 @@ The chips that are currently implemented are:
   sampled brown-out detector and the pins' high drive. The
   [ATtiny828][attiny828] without the collisions of its TWI, the hysteresis of
   its comparator, the sampled brown-out detector and the high drive of port C.
+  The [ATtiny1634][attiny1634] without the collisions of its TWI, the hysteresis
+  of its comparator, the sampled brown-out detector and the hardware for touch
+  sensing.
 - The [STM32C031][stm32c031], STM32G071 and STM32F303, in the `microsim-stm32`
   crate, and the STM32F411 and the STM32U545 with models of some of their
   peripherals, which the documentation of `stm32f411` and `stm32u545` lists.
@@ -310,6 +313,7 @@ not depend on them.
 [attiny861a]: https://www.microchip.com/en-us/product/attiny861a
 [attiny841]: https://www.microchip.com/en-us/product/attiny841
 [attiny828]: https://www.microchip.com/en-us/product/attiny828
+[attiny1634]: https://www.microchip.com/en-us/product/attiny1634
 [avr]: https://ww1.microchip.com/downloads/en/DeviceDoc/AVR-InstructionSet-Manual-DS40002198.pdf
 [stm32c031]: https://www.st.com/en/microcontrollers-microprocessors/stm32c031c6.html
 [py32f0]: https://www.puyasemi.com/en/py32_series.html

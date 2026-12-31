@@ -1,0 +1,11 @@
+# The EEPROM's registers. Doc8303H sections 5.3 and 5.4.
+
+# Table 9-1.
+interrupts = ["EE_RDY"]
+
+[register]
+EECR = { reset = "0b00XX_00X0", checked = true } # 5.4.3
+EEDR = { reset = 0x00, checked = true }          # 5.4.2
+# 5.4.1: "Devices with 256 bytes of EEPROM, or less, do not require a high
+# address registers (EEARH)". The initial value is undefined.
+EEARL = { reset = "0xXX", checked = true }

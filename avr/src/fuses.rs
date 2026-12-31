@@ -30,7 +30,7 @@ use microsim_loader::LoadError;
 
 use crate::device::{Device, Model};
 use crate::eeprom::ELF_ADDRESS;
-use crate::fast_pll;
+use crate::{clkcr, fast_pll};
 
 /// A fuse byte as a description gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,7 +76,8 @@ pub(crate) enum Effect {
 
 /// The fuses the models know, with the widths in bits that chips have them in.
 /// CKSEL and BODLEVEL have two bits on the ATtiny13A (DS40002307A tables 17-3
-/// and 17-4), and SUT has one on the ATtiny441 and 841 (doc8495H table 23-5).
+/// and 17-4), and SUT has one on the ATtiny441 and 841 (doc8495H table 23-5)
+/// and on the ATtiny1634 (doc8303H table 22-5).
 pub(crate) const KNOWN: [(&str, &[u8], Effect); 19] = [
     ("CKSEL", &[2, 4], Effect::Needed),
     ("SUT", &[1, 2], Effect::Needed),
@@ -223,7 +224,7 @@ impl Clocks {
     }
 
     /// Whether SUT, where it is a single bit, is not reserved for the clock
-    /// source that `cksel` selects: doc8495H table 6-5.
+    /// source that `cksel` selects: doc8495H table 6-5 and doc8303H table 6-2.
     pub fn is_valid(&self, cksel: u8, sut: u8) -> bool {
         match self.sources[usize::from(cksel)] {
             Source::Reserved | Source::Attiny15 => false,
@@ -606,13 +607,26 @@ pub(crate) fn delay(
     let selected = setting(device, "CKSEL", cksel);
     let reserved = || format!("{} is reserved for {selected}", setting(device, "SUT", sut));
     if device.clocks.has_short_sut {
-        // Doc8495H table 6-5 has the same for every source: 14 CK and 16 ms.
-        // Table 25-5 gives tTOUT typically as 64 ms at 3 V instead.
-        // TODO: measure tTOUT on hardware.
         if !device.clocks.is_valid(cksel, sut) {
             return Err(reserved());
         }
-        return Ok(Delay { ck: 14, source_hz, time_out: SHORT_TIME_OUT, watchdog_hz });
+        let has_clksr = device.models.iter().any(|planned| {
+            matches!(planned.model, Model::System { clkcr: Some(clkcr::Kind::Clksr), .. })
+        });
+        let ck = match device.clocks.sources[usize::from(cksel)] {
+            // Doc8495H table 6-5 has the same for every source: 14 CK and 16
+            // ms. Table 25-5 gives tTOUT typically as 64 ms at 3 V instead.
+            // TODO: measure tTOUT on hardware.
+            _ if !has_clksr => 14,
+            // Doc8303H table 6-2, with 16 ms too.
+            Source::Crystal => match start_up(&device.clocks, cksel, sut).ck {
+                258 => 274,
+                ck => ck,
+            },
+            Source::Rc => 20,
+            _ => 22,
+        };
+        return Ok(Delay { ck, source_hz, time_out: SHORT_TIME_OUT, watchdog_hz });
     }
     if device.clocks.has_ulp() {
         // Doc8371A table 7, by SUT for every source, and note 5: "At least 4ms
@@ -705,7 +719,7 @@ pub(crate) struct StartUp {
 /// The start-up time that `cksel` and `sut` select, which are not reserved.
 pub(crate) fn start_up(clocks: &Clocks, cksel: u8, sut: u8) -> StartUp {
     // The two bits that have the same start-up time from power-down where SUT
-    // has two: doc8495H table 6-5.
+    // has two: doc8495H table 6-5 and doc8303H table 6-2.
     let sut = match (clocks.has_short_sut, clocks.sources[usize::from(cksel)], sut) {
         (false, ..) => sut,
         (true, Source::LowFrequencyCrystalBySut | Source::Crystal, 1) => 0b10,

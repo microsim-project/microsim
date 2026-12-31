@@ -27,7 +27,7 @@ use microsim_core::sim::{Rate, Time};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use super::{Shared, Vectors};
-use crate::clkcr::{CLKCR, Clkcr};
+use crate::clkcr::{self, CLKCR, Clkcr};
 use crate::clock_switch::{self, ClockSwitch, Fused};
 use crate::fast_pll::{self, FastPll};
 use crate::fuses::{StartUp, SystemClock};
@@ -37,7 +37,7 @@ use crate::power::{self, Reduction};
 use crate::rc::{RcOscillator, Trim};
 use crate::sleep::{self, Mode, Slept};
 use crate::usb::bus;
-use crate::{ccp, exint};
+use crate::{ccp, exint, ulp_erratum};
 
 /// Sleep mode control register.
 pub const SMCR: u16 = 0x53;
@@ -164,6 +164,13 @@ impl Control {
     // TODO: measure on hardware whether CCP protects MCUCR.
     pub fn attiny_with_ccp() -> Control {
         Control { pud: 0, has_ccp: true, ..Control::attiny(None) }
+    }
+
+    /// The MCUCR of the ATtiny1634, which has the sleep mode a bit higher or
+    /// two: doc8303H sections 7.4.1 and 9.3.1. CCP does not protect it (table
+    /// 4-1).
+    pub fn attiny1634() -> Control {
+        Control { se: 1 << 4, sm: [1 << 5, 1 << 6], ..Control::attiny_with_ccp() }
     }
 
     /// The MCUCR of the ATtiny828, which has IVSEL alone: doc8371A section
@@ -488,8 +495,8 @@ impl System {
     }
 
     /// The model of a chip with CLKCR, which starts as `fused` says.
-    pub(crate) fn with_clkcr(mut self, fused: Fused) -> Self {
-        self.clkcr = Some(Clkcr::new(fused));
+    pub(crate) fn with_clkcr(mut self, kind: clkcr::Kind, fused: Fused) -> Self {
+        self.clkcr = Some(Clkcr::new(kind, fused));
         self
     }
 
@@ -513,7 +520,7 @@ impl System {
             *switch = ClockSwitch::new(Fused { source, external, ..switch.fused() });
         }
         if let Some(clkcr) = &mut self.clkcr {
-            *clkcr = Clkcr::new(Fused { source, external, ..clkcr.fused() });
+            *clkcr = clkcr.with_fused(Fused { source, external, ..clkcr.fused() });
         }
     }
 
@@ -1026,12 +1033,21 @@ impl System {
     fn clkcr_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let clkcr = self.clkcr.as_mut().expect("only a chip with CLKCR has the register");
         clkcr.write(value, ccp::is_open(cx), cx.time())?;
-        let source = clkcr.source();
+        let (source, needs_ulp) = (clkcr.source(), clkcr.needs_ulp());
+        ulp_erratum::clock_note(needs_ulp, cx);
         if source != self.source {
             self.source = source;
             self.retime(cx)?;
         }
         Ok(())
+    }
+
+    /// Take CLKCR, `clkcr` before the reset, back to the fuses.
+    fn clkcr_reset(&mut self, clkcr: Option<Clkcr>, cx: &mut BusCx) {
+        self.clkcr = clkcr.map(|clkcr| clkcr.with_fused(clkcr.fused()));
+        if let Some(clkcr) = &self.clkcr {
+            ulp_erratum::clock_note(clkcr.needs_ulp(), cx);
+        }
     }
 
     /// The clock switch, which a chip with its registers has.
@@ -1262,7 +1278,7 @@ impl Peripheral for System {
             .with_bod_off(bod_off)
             .with_bod_off_in_sleep(is_bod_off_in_sleep)
             .with_calibration(self.calibration);
-        self.clkcr = clkcr.map(|clkcr| Clkcr::new(clkcr.fused()));
+        self.clkcr_reset(clkcr, cx);
         (self.jtd, self.pud, self.power, self.rc) = (jtd, pud, power, rc);
         self.switch = switch.map(|switch| ClockSwitch::new(switch.fused()));
         self.pll = pll.map(Pll::new);

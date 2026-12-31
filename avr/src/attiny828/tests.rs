@@ -291,7 +291,7 @@ fn the_models_have_the_attiny828s_vectors_and_pins() {
                 assert_eq!(flash.sections, sections);
             }
             Model::System { clkcr, clock_switch, .. } => {
-                assert_eq!((*clkcr, *clock_switch), (false, false));
+                assert_eq!((*clkcr, *clock_switch), (None, false));
             }
             Model::TwiSlave { vector, scl, sda, has_twhnm, .. } => {
                 assert_eq!((*vector, *scl, *sda, *has_twhnm), (23, pd(3), pd(0), false));

@@ -1,6 +1,6 @@
 //! CLKCR, with which the ATtiny441 and 841 change their clock source while they
-//! run: doc8495H section 6.6.1. CLKSR of the ATtiny1634 is the same register
-//! (doc8303H section 6.6.1).
+//! run: doc8495H section 6.6.1. CLKSR of the ATtiny1634 is the same register,
+//! but that its SUT and CKOUT_IO are read-only (doc8303H section 6.5.1).
 //!
 //! A write of CKSEL starts an oscillator, and OSCRDY is set once its start-up
 //! time from power-down is over (table 6-5). A write with CSTR set has the
@@ -38,6 +38,17 @@ pub(crate) const CLKCR: u16 = 0x72;
 pub(crate) const REGISTER: ModelledRegister =
     ModelledRegister { name: "CLKCR", bytes: &[CLKCR], reset: None };
 
+/// The ATtiny1634's name for it.
+pub(crate) const CLKSR_REGISTER: ModelledRegister = ModelledRegister { name: "CLKSR", ..REGISTER };
+
+/// Which of the two registers it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Clkcr,
+    /// SUT is read-only, and stays as the fuse has it.
+    Clksr,
+}
+
 /// Oscillator Ready.
 const OSCRDY: u8 = 1 << 7;
 /// Clock Select Trigger, which reads 0.
@@ -60,6 +71,7 @@ struct Started {
 /// CLKCR.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Clkcr {
+    kind: Kind,
     fused: Fused,
     /// SUT and CKSEL as they were last written.
     written: u8,
@@ -73,9 +85,14 @@ pub(crate) struct Clkcr {
 
 impl Clkcr {
     /// The register after a reset, with the clock the fuses select.
-    pub fn new(fused: Fused) -> Self {
+    pub fn new(kind: Kind, fused: Fused) -> Self {
         let written = fused.sut << 4 | fused.cksel;
-        Clkcr { fused, written, selected: fused.cksel, rc: fused.rc, started: None }
+        Clkcr { kind, fused, written, selected: fused.cksel, rc: fused.rc, started: None }
+    }
+
+    /// The register as after a reset, with what `fused` selects.
+    pub fn with_fused(self, fused: Fused) -> Self {
+        Clkcr::new(self.kind, fused)
     }
 
     pub fn fused(&self) -> Fused {
@@ -89,6 +106,14 @@ impl Clkcr {
     /// Whether the system clock comes from the RC oscillator.
     pub fn selects_rc(&self) -> bool {
         self.source_of(self.selected) == Source::Rc
+    }
+
+    /// Whether the ULP oscillator runs for the system clock: it is that, or
+    /// CKSEL has started it.
+    pub fn needs_ulp(&self) -> bool {
+        [self.selected, self.written & CKSEL]
+            .iter()
+            .any(|&cksel| self.source_of(cksel) == Source::Ulp)
     }
 
     /// The frequency of the system clock's source.
@@ -130,12 +155,20 @@ impl Clkcr {
     /// The system clock may change, which [`Clkcr::source`] then gives.
     pub fn write(&mut self, value: u8, is_open: bool, now: Time) -> Result<(), PeripheralFault> {
         let undefined = |what| Err(PeripheralFault::Undefined { what });
+        // The section on CLKSR has CKOUT_IO enable the output, though its table
+        // has it read-only.
         if value & CKOUTC != 0 {
-            return Err(PeripheralFault::Unmodelled { what: "the clock output (CLKCR CKOUTC)" });
+            return Err(PeripheralFault::Unmodelled {
+                what: "the clock output (CLKCR CKOUTC, CLKSR CKOUT_IO)",
+            });
         }
+        let value = match self.kind {
+            Kind::Clkcr => value,
+            Kind::Clksr => value & !SUT | self.fused.sut << 4,
+        };
         if !is_open {
             if value & CSTR != 0 {
-                return undefined("a write of CSTR without CCP (CLKCR)");
+                return undefined("a write of CSTR without CCP (CLKCR or CLKSR)");
             }
             self.written = value & SUT | self.written & CKSEL;
             return Ok(());
@@ -143,13 +176,15 @@ impl Clkcr {
         let cksel = value & CKSEL;
         let sut = (value & SUT) >> 4;
         if !self.fused.clocks.is_valid(cksel, sut) {
-            return undefined("a reserved clock source or start-up time (CLKCR CKSEL, SUT)");
+            return undefined(
+                "a reserved clock source or start-up time (CLKCR or CLKSR, CKSEL, SUT)",
+            );
         }
         if cksel != self.written & CKSEL {
             let (from, to) = (self.oscillator(self.selected), self.oscillator(cksel));
             let (Some(_), Some(rate)) = (from, to) else {
                 return Err(PeripheralFault::Unmodelled {
-                    what: "a change of the clock source to or from one on XTAL1 (CLKCR CKSEL)",
+                    what: "a change of the clock source to or from one on XTAL1 (CLKCR or CLKSR, CKSEL)",
                 });
             };
             let start_up = fuses::start_up(&self.fused.clocks, cksel, sut);
@@ -161,7 +196,9 @@ impl Clkcr {
         self.written = value & (SUT | CKSEL);
         if value & CSTR != 0 && cksel != self.selected {
             if self.started.is_none_or(|started| started.ready > now) {
-                return undefined("a change to an oscillator that is not ready (CLKCR CSTR)");
+                return undefined(
+                    "a change to an oscillator that is not ready (CLKCR or CLKSR, CSTR)",
+                );
             }
             self.selected = cksel;
         }

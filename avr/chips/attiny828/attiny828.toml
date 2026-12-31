@@ -292,7 +292,7 @@ TWSD = 0xBD
 # Section 4.8.2 and table 3: SP starts at RAMEND, 0x02FF.
 [peripheral.CPU]
 kind = "cpu"
-variant = "scl_needs_ulp"
+variant = "pd3_needs_ulp"
 interrupts = { SPM_READY = { number = 25, wakeup = ["adc"] } }
 reset = { SP = 0x02FF }
 checked = true

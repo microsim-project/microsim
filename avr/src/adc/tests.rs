@@ -18,6 +18,7 @@ use crate::testing::{Board, elf_load_for, in_peripheral, in_u1, label};
 mod atmega16u4;
 mod atmega48;
 mod attiny13;
+mod attiny1634;
 mod attiny24;
 mod attiny25;
 mod attiny261;
