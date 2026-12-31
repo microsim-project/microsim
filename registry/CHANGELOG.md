@@ -14,7 +14,8 @@ What changes for users of `microsim-registry`.
 - The feature `avr-classic` has the classic AVRs, and `avr-xt` the ATtiny1614,
   ATtiny1616 and ATtiny1617. `avr` turns on both, as before.
 - The RP2040 and the RP2350 have a feature each, `rp2040` and `rp2350`. `rp` turns
-  on both.
+  on both. The RP2350A and the RP2350B of `microsim-rp` 0.3.0 are parts now, and
+  need the image of their boot ROM as the memory `rom`.
 - `PartBuilder::fuse` also sets a whole fuse byte of an AVR, by the names `LOW`,
   `HIGH` and `EXTENDED`, but not together with a fuse in it.
 - The feature `ch32` has the CH32V003 of `microsim-ch32` 0.1.0, as

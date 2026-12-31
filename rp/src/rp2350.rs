@@ -283,6 +283,11 @@ impl Config {
         self
     }
 
+    /// The same chip with `rom` as its boot ROM.
+    pub(crate) fn with_rom(self, rom: &[u8]) -> Config {
+        Config { rom: rom.to_vec(), ..self }
+    }
+
     /// Build the chip as its silicon revision `name`: `"A2"`, `"A3"` or `"A4"`.
     /// What the clocks are after reset is then that revision's.
     ///

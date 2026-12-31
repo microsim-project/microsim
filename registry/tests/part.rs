@@ -7,7 +7,7 @@ use microsim_core::param::Param;
 use microsim_core::sim::net::{Crystal, Drive, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::{Capacitance, Frequency};
-use microsim_loader::{LoadError, Segment};
+use microsim_loader::{EM_AVR, EM_RISCV, LoadError, Segment, elf_parse};
 use microsim_registry::registry::parts;
 use microsim_registry::{PartBuilder, PartError, part};
 
@@ -108,6 +108,7 @@ fn every_part_keeps_its_name_when_it_is_built() {
         let builder = match part(name) {
             Err(PartError::NotBuildable { .. }) => continue,
             Ok(builder) if name == "RP2040" => builder.memory("rom", &rp2040_rom()),
+            Ok(builder) if name.starts_with("RP2350") => builder.memory("rom", &vec![0; 0x8000]),
             builder => builder,
         };
         let (mut sim, rails, _) = board();
@@ -600,6 +601,59 @@ fn an_rp2040_is_built_only_with_its_boot_rom_and_nothing_else() {
     );
 }
 
+/// The RP2350 runs its boot ROM first, which loads the firmware from the flash
+/// on the board (RP2350 datasheet build f6dffdf503a8 section 5.1). Raspberry
+/// Pi's ROM and a program of the Pico SDK that toggles GPIO25 each millisecond,
+/// on a board as a Pico 2 has it, are all from the crates' tests.
+#[test]
+fn an_rp2350_built_by_name_starts_a_program_from_its_flash() {
+    const XIP: u32 = 0x1000_0000;
+    let program = firmware("rp/tests/firmware/pico2-riscv.elf");
+    let mut image = vec![0xFF; 0x20_0000];
+    for Segment { addr, data } in elf_parse(&program, EM_RISCV).unwrap() {
+        let start = (addr - XIP) as usize;
+        image[start..start + data.len()].copy_from_slice(&data);
+    }
+    let (mut sim, rails, led) = board();
+    let u1 = part("rp2350a")
+        .and_then(|part| part.pad("GPIO25", led))
+        .and_then(|part| part.memory("rom", &firmware("rp/tests/bootrom/A4.bin")))
+        .and_then(|part| part.params(Param::Typical).rails(rails).build("U1", &mut sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let mut u2 = part("W25Q16JVSSIQ").and_then(|part| part.contents(&image)).unwrap();
+    for (pad, qspi) in [
+        ("CLK", "QSPI_SCLK"),
+        ("CS", "QSPI_SS"),
+        ("DI", "QSPI_SD0"),
+        ("DO", "QSPI_SD1"),
+        ("WP", "QSPI_SD2"),
+        ("HOLD", "QSPI_SD3"),
+    ] {
+        u2 = u2.pad(pad, u1.pad(qspi).unwrap()).unwrap();
+    }
+    u2.rails(rails).build("U2", &mut sim).unwrap();
+    crystal_place(&mut sim, &u1, ["XIN", "XOUT"], Crystal::new(Frequency::from_mhz(12)));
+
+    sim.run_until(Time::from_ms(28)).unwrap();
+    assert!(levels(&sim, led).ends_with(&[Level::High, Level::Low, Level::High]));
+}
+
+#[test]
+fn an_rp2350_is_built_only_with_its_boot_rom_and_nothing_else() {
+    let (mut sim, rails, _) = board();
+    let error = part("RP2350B").unwrap().rails(rails).build("U1", &mut sim).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "cannot build the RP2350: its boot ROM's image is not given: it is the memory rom"
+    );
+    let error = refused(part("RP2350A").unwrap().memory("sram", &[0]));
+    let PartError::Memory { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "sram is not a memory to program: that is rom");
+    let program = firmware("rp/tests/firmware/pico2-riscv.elf");
+    let error = refused(part("RP2350A").unwrap().firmware(&program));
+    assert!(matches!(error, PartError::Firmware { error: LoadError::Refused(_), .. }), "{error}");
+}
+
 /// DS13867 rev 4 table 12: the TSSOP20 has no PB10, and no pin 21.
 #[test]
 fn a_pad_or_a_pin_the_package_lacks_is_refused() {
@@ -673,12 +727,14 @@ fn an_stm32s_options_are_its_fuses() {
     assert_eq!(why.to_string(), "option NRST_MODE has 2 bits, too few for 0b100");
 }
 
-/// ES0418 rev 6 table 2, and appendix B of the RP2040 datasheet.
+/// ES0418 rev 6 table 2, and appendix B of the RP2040 datasheet
+/// and appendix C of the RP2350's.
 #[test]
 fn a_part_is_of_a_revision_that_its_description_lists() {
     assert!(part("STM32G071RBT").unwrap().revision("Y").is_ok());
     assert!(part("ATtiny85-20PU").unwrap().revision("B").is_ok());
     assert!(part("RP2040").unwrap().revision("B1").is_ok());
+    assert!(part("RP2350A").unwrap().revision("A2").is_ok());
     assert!(part("ATtiny1614-SSN").unwrap().revision("A").is_ok());
     let error = |name: &str| refused(part(name).unwrap().revision("Q")).to_string();
     assert_eq!(
@@ -802,7 +858,7 @@ fn an_avr_runs_from_the_crystal_on_its_pins() {
 #[test]
 fn a_memory_is_programmed_by_its_name() {
     let elf = firmware("avr/tests/firmware/blink-sleep.elf");
-    let segments = microsim_loader::elf_parse(&elf, microsim_loader::EM_AVR).unwrap();
+    let segments = elf_parse(&elf, EM_AVR).unwrap();
     let mut flash = Vec::new();
     for segment in &segments {
         let end = segment.addr as usize + segment.data.len();

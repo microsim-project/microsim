@@ -28,6 +28,8 @@ fn a_part_of_each_family_is_found_by_name_with_its_description() {
         ("MSP430g2553in20", "MSP430G2553IN20", Family::Msp430, "MSP430G2553", "N20"),
         ("msp430fr2433irge", "MSP430FR2433IRGE", Family::Msp430, "MSP430FR2433", "RGE"),
         ("rp2040", "RP2040", Family::Rp, "RP2040", "QFN56"),
+        ("rp2350a", "RP2350A", Family::Rp, "RP2350", "QFN60"),
+        ("rp2350b", "RP2350B", Family::Rp, "RP2350", "QFN80"),
         ("nrf52840-qiaa-f", "nRF52840-QIAA-F", Family::Nrf, "nRF52840", "aQFN73"),
         ("lpc55s69jbd100", "LPC55S69JBD100", Family::Lpc, "LPC55S69", "HLQFP100"),
     ];

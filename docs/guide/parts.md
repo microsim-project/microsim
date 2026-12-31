@@ -81,9 +81,13 @@ reports a floating input. A [board file](boards.md) drives its supplies itself.
 - `fuse` sets a fuse as a programmer does. An STM32's option bytes are its
   fuses. What is not set is as shipped.
 
-An RP2040 takes no firmware: it runs its boot ROM, whose image is its memory
-`rom`, and the boot ROM loads the firmware from the flash on the board. The
-image does not come with Microsim.
+An RP2040 or an RP2350 takes no firmware: it runs its boot ROM, whose image is
+its memory `rom`, and the boot ROM loads the firmware from the flash on the
+board. The image does not come with Microsim. Raspberry Pi publishes those of
+the RP2350 in the releases of [pico-bootrom-rp2350][rp2350-rom], one for each
+revision, as `bootrom-combined.bin`.
+
+[rp2350-rom]: https://github.com/raspberrypi/pico-bootrom-rp2350/releases
 
 ## Clocks
 
@@ -186,7 +190,7 @@ another that the description lists. The STM32G071's lists B, Y and X. The model
 then has the errata of that revision, and DBG_IDCODE reads as it. The ATtiny85's
 lists B, which has no BODS, and C.
 
-The RP2040's lists B0, B1 and B2. Each has another version of the boot ROM, so
+The RP2040's lists B0, B1 and B2, and the RP2350's A2, A3 and A4. Each has another version of the boot ROM, so
 that without `.revision` the chip is of the one that its boot ROM is of.
 
 ## Finding a part

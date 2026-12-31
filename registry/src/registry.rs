@@ -32,7 +32,7 @@ pub enum Family {
     Stm8,
     /// TI's MSP430, in [`microsim_msp430`].
     Msp430,
-    /// Raspberry Pi's RP2040, in [`microsim_rp`].
+    /// Raspberry Pi's RP2040 and RP2350, in [`microsim_rp`].
     Rp,
     /// Nordic's nRF, in [`microsim_nrf`].
     Nrf,

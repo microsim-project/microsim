@@ -100,11 +100,12 @@ use microsim_core::sim::{self, Time};
 use microsim_desc::{Chip, Error, Revision};
 
 /// The descriptions of the chips this crate models, as the registry of
-/// parts by name lists them. The RP2350 is not among them, as it cannot run
-/// firmware from an external flash yet.
+/// parts by name lists them.
 pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[
     #[cfg(feature = "rp2040")]
     rp2040::description,
+    #[cfg(feature = "rp2350")]
+    rp2350::description,
 ];
 
 /// The address space each peripheral's registers have (RP2040 datasheet
