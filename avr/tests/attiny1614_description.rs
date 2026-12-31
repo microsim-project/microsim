@@ -44,6 +44,8 @@ fn the_chip_differs_from_its_atdf_only_where_the_datasheet_says_so() {
         "CRCSCAN.STATUS: reset Reset { value: 2, defined: 255 }, ATDF 0x0",
         // Section 12.5.1: it depends on what reset the chip.
         "RSTCTRL.RSTFR: reset Reset { value: 0, defined: 0 }, ATDF 0x0",
+        // Section 24.5.5: DREIF is set after a reset.
+        "USART0.STATUS: reset Reset { value: 32, defined: 255 }, ATDF 0x0",
         "WDT.CTRLA: reset Reset { value: 0, defined: 0 }, ATDF 0x0",
         "ATDF has CPU.SPH at 0x3E",
         // The description has the fuses and the lock byte as those.

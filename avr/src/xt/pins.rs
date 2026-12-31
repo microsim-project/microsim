@@ -1,0 +1,237 @@
+//! Which pins the peripherals have. DS40002204A sections 15 and 16.3.2.
+//!
+//! A peripheral's signal, such as `USART0.TXD`, is on one pad, or on one of two
+//! that the port multiplexer selects from. The names are those of the chip's
+//! description, which has each signal on its pads.
+//!
+//! A peripheral tells the ports of its signal's pads what the signal does as an
+//! output: see [`Output`]. The port whose pad is selected then drives its pin.
+//! For a signal that is an input, the peripheral reads the pin itself: see
+//! [`Input`]. What the ports' registers say about that is in [`Shared`].
+
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::{BusCx, Signal};
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{InputId, Level, NetId, Nets};
+
+/// What the ports and the port multiplexer tell the peripherals.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shared {
+    /// The registers of PORTMUX, CTRLA the lowest byte.
+    pub multiplexer: u32,
+    /// PORTA to PORTC.
+    pub ports: [Setup; 3],
+}
+
+/// What a port's registers say about its pins, one bit each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Setup {
+    /// DIR.
+    pub outputs: u8,
+    /// Those that INVEN inverts.
+    pub inverted: u8,
+    /// Those whose input buffer is disabled.
+    pub disabled: u8,
+}
+
+/// What a signal does to its pin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Drives {
+    /// The value that the pin has in place of OUT's, if it is an output.
+    pub value: Option<bool>,
+    /// The pin is pulled low, output or not: an open drain.
+    pub sinks: bool,
+}
+
+impl Drives {
+    /// `value` in place of OUT's.
+    pub fn value(value: bool) -> Drives {
+        Drives { value: Some(value), sinks: false }
+    }
+}
+
+/// Another change of a signal than one of its value: of its [`Drives`], or of
+/// the port's DIR, and one of PORTMUX.
+const DRIVES: u32 = 0;
+const DIRECTION: u32 = 1;
+const MULTIPLEXER: u32 = 2;
+
+/// What a port is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Told {
+    /// What the signal of that number does to its pin.
+    Drives(u32, Drives),
+    /// The peripheral with that signal sets the bit of its pin in DIR, or
+    /// clears it.
+    Direction(u32, bool),
+    /// What PORTMUX's registers have.
+    Multiplexer(u32),
+}
+
+impl Told {
+    fn signal(self) -> Signal {
+        let (number, data) = match self {
+            Told::Drives(index, Drives { value, sinks }) => {
+                let value = value.map_or(0, |value| 1 | u32::from(value) << 1);
+                (DRIVES, [index, value | u32::from(sinks) << 2])
+            }
+            Told::Direction(index, output) => (DIRECTION, [index, output.into()]),
+            Told::Multiplexer(registers) => (MULTIPLEXER, [registers, 0]),
+        };
+        Signal { number, data }
+    }
+
+    /// What `signal` says.
+    pub fn of(signal: Signal) -> Told {
+        let [first, second] = signal.data;
+        match signal.number {
+            DRIVES => {
+                let value = (second & 1 != 0).then_some(second & 2 != 0);
+                Told::Drives(first, Drives { value, sinks: second & 4 != 0 })
+            }
+            DIRECTION => Told::Direction(first, second != 0),
+            _ => Told::Multiplexer(first),
+        }
+    }
+
+    /// Tell the port with its registers at `port`.
+    pub fn tell(self, port: u16, cx: &mut BusCx) {
+        cx.peripheral_signal(port.into(), self.signal());
+    }
+}
+
+/// Which bits of PORTMUX have to be what for a pad to have a signal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    mask: u32,
+    value: u32,
+}
+
+impl Selection {
+    /// Of the signal `name` on the pad that has it by default, or on the
+    /// alternative one. DS40002204A sections 15.3.1 to 15.3.4.
+    pub fn of(name: &str, is_alternative: bool) -> Selection {
+        let (peripheral, signal) = name.split_once('.').unwrap_or((name, ""));
+        let channel = || signal.trim_end_matches("_OUT").chars().last()?.to_digit(10);
+        let bit = match peripheral {
+            "EVSYS" => channel(),
+            "CCL" => channel().map(|n| 4 + n),
+            "USART0" => Some(8),
+            "SPI0" => Some(10),
+            "TWI0" => Some(12),
+            "TCA0" => channel().map(|n| 16 + n),
+            "TCB0" => Some(24),
+            "TCB1" => Some(25),
+            _ => None,
+        };
+        let mask = bit.map_or(0, |bit| 1 << bit);
+        // An event output is on its only pad, once its bit is set.
+        let is_set = is_alternative || peripheral == "EVSYS";
+        Selection { mask, value: if is_set { mask } else { 0 } }
+    }
+
+    /// Whether PORTMUX's registers `multiplexer` select it.
+    pub fn is_selected(self, multiplexer: u32) -> bool {
+        multiplexer & self.mask == self.value
+    }
+}
+
+/// A signal of a peripheral that is an output.
+#[derive(Clone, Debug)]
+pub struct Output {
+    /// The number of the signal.
+    pub index: u32,
+    /// The ports of its pads.
+    pub ports: Vec<u16>,
+}
+
+impl Output {
+    /// Have the signal do `drives` to its pin.
+    pub fn drive(&self, drives: Drives, cx: &mut BusCx) {
+        self.tell(Told::Drives(self.index, drives), cx);
+    }
+
+    /// Make the pin an output in the port's DIR, or an input.
+    pub fn direct(&self, output: bool, cx: &mut BusCx) {
+        self.tell(Told::Direction(self.index, output), cx);
+    }
+
+    fn tell(&self, told: Told, cx: &mut BusCx) {
+        for &port in &self.ports {
+            told.tell(port, cx);
+        }
+    }
+}
+
+/// A pad that a signal is on.
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    pub selection: Selection,
+    /// Which of PORTA to PORTC it belongs to, and which bit it is.
+    pub port: usize,
+    pub bit: u8,
+    pub net: NetId,
+    pub input: InputId,
+}
+
+/// A signal of a peripheral that is an input.
+#[derive(Clone, Debug, Default)]
+pub struct Input {
+    pub places: Vec<Place>,
+}
+
+/// A signal whose pin a peripheral reads.
+#[derive(Clone, Copy, Debug)]
+pub struct Pin {
+    pub net: NetId,
+    pub input: InputId,
+    /// INVEN: the peripheral has the pin's level inverted.
+    pub is_inverted: bool,
+    /// DIR has the pin as an output.
+    pub is_output: bool,
+}
+
+impl Input {
+    /// The pin that has the signal, as the registers that `shared` tells of
+    /// say.
+    pub fn pin(&self, shared: &Shared) -> Result<Pin, PeripheralFault> {
+        let mut places = self.places.iter();
+        let place = places.find(|place| place.selection.is_selected(shared.multiplexer));
+        let Some(&Place { port, bit, net, input, .. }) = place else {
+            return Err(PeripheralFault::Undefined {
+                what: "a signal on a pin that the package does not have (PORTMUX)",
+            });
+        };
+        let has = |pins: u8| pins >> bit & 1 != 0;
+        let Setup { outputs, inverted, disabled } = shared.ports[port];
+        if has(disabled) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an input of it on a pin whose input buffer is disabled (PINnCTRL.ISC)",
+            });
+        }
+        Ok(Pin { net, input, is_inverted: has(inverted), is_output: has(outputs) })
+    }
+
+    /// The nets of the pins that can have the signal.
+    pub fn nets(&self) -> impl Iterator<Item = NetId> {
+        self.places.iter().map(|place| place.net)
+    }
+}
+
+impl Pin {
+    /// `level` as the peripheral has it.
+    fn seen(self, level: Level) -> Result<bool, Level> {
+        level.bit().map(|high| high != self.is_inverted).ok_or(level)
+    }
+
+    /// Whether the signal is high just before `time`, or the pin's level if
+    /// that is not a plain one.
+    pub fn before(self, nets: &Nets, time: Time) -> Result<bool, Level> {
+        self.seen(nets.reading_before(self.input, time))
+    }
+
+    /// Whether the signal is high now, or the pin's level.
+    pub fn now(self, nets: &Nets) -> Result<bool, Level> {
+        self.seen(nets.reading(self.input))
+    }
+}

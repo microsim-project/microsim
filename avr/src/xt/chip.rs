@@ -53,8 +53,8 @@
 use std::collections::BTreeMap;
 
 use microsim_core::chip::{
-    BuildError, Chip, Core, Io, IoAccess, Machine, NoSuchPad, Request, Step as CoreStep, SupplyPin,
-    Wiring,
+    BuildError, Chip, Core, Io, IoAccess, Machine, NoSuchPad, Request, SharedState,
+    Step as CoreStep, SupplyPin, Wiring,
 };
 use microsim_core::finding::FindingKind;
 use microsim_core::param::{Param, Parameter, Params};
@@ -74,10 +74,12 @@ use super::fuses::{self, Selected};
 use super::identity::{Identity, SERIAL_NUMBER};
 pub use super::memory::Memory;
 use super::nvmctrl::{self, Nvmctrl};
+use super::pins::{Input, Output, Place, Selection, Shared};
 use super::port::{self, Role};
 use super::slpctrl::{Mode, Slpctrl};
 use super::storage::Storage;
 use super::unmodelled::Unmodelled;
+use super::usart::{self, Usart};
 use super::{rstctrl, rtc, wdt};
 use crate::reset;
 
@@ -650,41 +652,164 @@ fn input(sim: &mut Builder, net: NetId, thresholds: &[(f64, Thresholds)]) -> Inp
     sim.nets_mut().input_add(net, rails, thresholds.to_vec(), now)
 }
 
-/// The port that `peripheral` describes, of a `device` whose PA0 is `pin_0`,
-/// with the nets of its pins from `pins`, driven as `drivers` say.
-fn new_port(
-    peripheral: &PeripheralDescription,
-    device: &Description,
-    pin_0: (Role, Time),
-    drivers: &PadDrivers,
-    pins: &BTreeMap<String, NetId>,
-    sim: &mut Builder,
-) -> Result<(port::Port, u16), String> {
-    let name = &peripheral.name;
-    let virtual_name = format!("V{name}");
-    let virtual_port = device.peripherals.iter().find(|other| other.name == virtual_name);
-    let virtual_base = virtual_port.ok_or_else(|| format!("{name} has no {virtual_name}"))?.base;
-    let mut placed = port::Placed {
-        base: peripheral.base,
-        virtual_base,
-        irq: peripheral.interrupt("PORT")?,
-        pins: [None; 8],
-        pin_0: if name == "PORTA" { pin_0 } else { (Role::Io, Time::ZERO) },
-    };
-    for pad in device.pads.iter().filter(|pad| pad.port == *name) {
-        let net = pins[&pad.name];
-        placed.pins[usize::from(pad.bit)] = Some(port::Pin {
-            net,
-            input: input(sim, net, &device.thresholds),
-            driver: sim.driver_add(net, drivers.of(&pad.name)),
+/// The pads of a chip, for its ports, and for the peripherals whose signals are
+/// on them.
+struct Pads<'a> {
+    device: &'a Description,
+    /// Which port each pad of the device belongs to, of PORTA to PORTC, and
+    /// what is on it.
+    pads: Vec<(usize, port::Pin)>,
+    /// The signals that the pads can have, by name. What a signal is told apart
+    /// by is where it is here.
+    signals: Vec<&'a str>,
+}
+
+impl<'a> Pads<'a> {
+    /// The pads of `device` on the nets `pins`, driven as `drivers` say.
+    fn new(
+        device: &'a Description,
+        drivers: &PadDrivers,
+        pins: &BTreeMap<String, NetId>,
+        sim: &mut Builder,
+    ) -> Pads<'a> {
+        let pads = device.pads.iter().map(|pad| {
+            let net = pins[&pad.name];
+            let input = input(sim, net, &device.thresholds);
+            let driver = sim.driver_add(net, drivers.of(&pad.name));
+            (port_number(&pad.port), port::Pin { net, input, driver })
         });
+        let pads = pads.collect();
+        let functions = device.pads.iter().flat_map(|pad| &pad.functions);
+        let mut signals: Vec<_> = functions.map(|(name, _)| &name[..]).collect();
+        signals.sort_unstable();
+        signals.dedup();
+        Pads { device, pads, signals }
     }
-    let (port, drives) = port::new(placed);
-    let now = sim.now();
-    for (driver, drive) in drives {
-        sim.nets_mut().drive(driver, drive, now);
+
+    /// Where the registers of the port are that is number `number`.
+    fn port_base(&self, number: usize) -> u16 {
+        let mut ports = self.device.peripherals.iter().filter(|other| other.kind == "port");
+        let port = ports.find(|port| port_number(&port.name) == number);
+        port.expect("a pad has a port").base
     }
-    Ok((port, virtual_base))
+
+    /// The signal `name` as an output of a peripheral.
+    fn output(&self, name: &str) -> Output {
+        let index = self.signals.iter().position(|&signal| signal == name);
+        // One that the package has no pin for goes nowhere.
+        let Some(index) = index else { return Output { index: 0, ports: Vec::new() } };
+        let places = self.input(name).places;
+        let mut ports: Vec<_> = places.iter().map(|place| self.port_base(place.port)).collect();
+        ports.dedup();
+        Output { index: index as u32, ports }
+    }
+
+    /// The signal `name` as an input of a peripheral.
+    fn input(&self, name: &str) -> Input {
+        let places = self.device.pads.iter().zip(&self.pads).flat_map(|(pad, &(port, pin))| {
+            let functions = pad.functions.iter().filter(|(signal, _)| signal == name);
+            functions.map(move |&(_, is_alternative)| Place {
+                selection: Selection::of(name, is_alternative),
+                port,
+                bit: pad.bit,
+                net: pin.net,
+                input: pin.input,
+            })
+        });
+        Input { places: places.collect() }
+    }
+
+    /// The port that `peripheral` describes, whose PA0 is `pin_0`, and where
+    /// the registers of its virtual port are.
+    fn port(
+        &self,
+        peripheral: &PeripheralDescription,
+        pin_0: (Role, Time),
+        sim: &mut Builder,
+    ) -> Result<(port::Port, u16), String> {
+        let (device, name) = (self.device, &peripheral.name);
+        let virtual_name = format!("V{name}");
+        let virtual_port = device.peripherals.iter().find(|other| other.name == virtual_name);
+        let virtual_base =
+            virtual_port.ok_or_else(|| format!("{name} has no {virtual_name}"))?.base;
+        let number = port_number(name);
+        let mut placed = port::Placed {
+            number,
+            base: peripheral.base,
+            virtual_base,
+            irq: peripheral.interrupt("PORT")?,
+            pins: [None; 8],
+            pin_0: if number == 0 { pin_0 } else { (Role::Io, Time::ZERO) },
+        };
+        let mut functions = Vec::new();
+        for (pad, &(port, pin)) in device.pads.iter().zip(&self.pads) {
+            if port != number {
+                continue;
+            }
+            placed.pins[usize::from(pad.bit)] = Some(pin);
+            functions.extend(pad.functions.iter().map(|(signal, is_alternative)| {
+                let index = self.signals.binary_search(&&signal[..]).expect("it has all");
+                let selection = Selection::of(signal, *is_alternative);
+                port::Function { index: index as u32, bit: pad.bit, selection }
+            }));
+        }
+        let (port, drives) = port::new(placed, functions);
+        let now = sim.now();
+        for (driver, drive) in drives {
+            sim.nets_mut().drive(driver, drive, now);
+        }
+        Ok((port, virtual_base))
+    }
+
+    /// Add what `peripheral` describes to `peripherals`: one that has signals
+    /// on pins, or one without a model.
+    fn peripheral(
+        &self,
+        peripheral: &PeripheralDescription,
+        values: &Values,
+        peripherals: &mut Peripherals,
+    ) -> Result<PeripheralId, String> {
+        let name = &peripheral.name;
+        Ok(match &peripheral.kind[..] {
+            "usart" => {
+                let clock_start_up = values.osc20m.start_up;
+                peripherals.push(name, self.usart(peripheral, clock_start_up)?)
+            }
+            _ => peripherals.push(name, Unmodelled::new(peripheral)),
+        })
+    }
+
+    /// The USART that `peripheral` describes.
+    fn usart(
+        &self,
+        peripheral: &PeripheralDescription,
+        clock_start_up: Time,
+    ) -> Result<Usart, String> {
+        let signal = |signal: &str| format!("{}.{signal}", peripheral.name);
+        let wires = usart::Wires {
+            txd: self.output(&signal("TXD")),
+            txd_in: self.input(&signal("TXD")),
+            rxd: self.input(&signal("RXD")),
+            xck: self.output(&signal("XCK")),
+            xck_in: self.input(&signal("XCK")),
+            xdir: self.output(&signal("XDIR")),
+        };
+        let interrupts = usart::Interrupts {
+            receive: peripheral.interrupt("RXC")?,
+            empty: peripheral.interrupt("DRE")?,
+            transmit: peripheral.interrupt("TXC")?,
+        };
+        Ok(usart::new(peripheral.base, interrupts, wires, clock_start_up))
+    }
+}
+
+/// Which of PORTA to PORTC the port `name` is.
+fn port_number(name: &str) -> usize {
+    match name {
+        "PORTA" => 0,
+        "PORTB" => 1,
+        _ => 2,
+    }
 }
 
 /// The registers of the brown-out detector that `peripheral` describes, and the
@@ -783,7 +908,8 @@ impl Core for Processor {
             wake_standby: device.wake_lines("standby"),
             wake_power_down: device.wake_lines("power_down"),
         };
-        let chip = Chip::new(Io::new(peripherals, map), start.rate);
+        let chip = Chip::new(Io::new(peripherals, map), start.rate)
+            .with_shared(SharedState::new(Shared::default()));
         let memory = Memory::new(device, &config.fuses);
         Ok(Machine::new(device.name.clone(), processor, memory, chip, pins))
     }
@@ -919,6 +1045,7 @@ fn peripherals(
     let (outputs, parameters) = (&device.outputs, &device.parameters);
     let drivers =
         PadDrivers::new(["RP", "RPD"], &pads, outputs, parameters, params, sim, component)?;
+    let bonded = Pads::new(device, &drivers, pins, sim);
     let pin_0_off = Time::from_ps(PIN_0_CYCLES * 1_000_000_000_000 / values.osculp32k.rate.hz);
 
     let (mut peripherals, mut map) = (Peripherals::new(), AddressMap::new());
@@ -950,13 +1077,12 @@ fn peripherals(
             }
             "port" => {
                 let pin_0 = (selected.pin_0, pin_0_off);
-                let (port, virtual_base) =
-                    new_port(peripheral, device, pin_0, &drivers, pins, sim)?;
+                let (port, virtual_base) = bonded.port(peripheral, pin_0, sim)?;
                 let id = peripherals.push(name, port);
                 map.claim(virtual_base.into(), u32::from(virtual_base) + 3, id);
                 id
             }
-            "portmux" => peripherals.push(name, Storage::portmux(*base)),
+            "portmux" => peripherals.push(name, Storage::portmux(*base, device.port_bases())),
             "rstctrl" => peripherals.push(name, rstctrl::new(*base)),
             "rtc" => {
                 let irqs = [peripheral.interrupt("CNT")?, peripheral.interrupt("PIT")?];
@@ -972,7 +1098,7 @@ fn peripherals(
                 let hz = values.osculp32k.rate.hz;
                 peripherals.push(name, wdt::new(*base, hz, selected.watchdog))
             }
-            _ => peripherals.push(name, Unmodelled::new(peripheral)),
+            _ => bonded.peripheral(peripheral, &values, &mut peripherals)?,
         };
         map.claim((*base).into(), peripheral.last(), id);
     }

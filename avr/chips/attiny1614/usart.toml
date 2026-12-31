@@ -1,6 +1,7 @@
 # The USART. DS40002204A chapter 24.
 #
-# CTRLC has other fields in master SPI mode, section 24.5.9.
+# CTRLC has other fields in master SPI mode, section 24.5.9. Section 24.5.5 has
+# STATUS reset to 0x00, but its bit DREIF to 1.
 
 interrupts = ["RXC", "DRE", "TXC"]
 signals = { TXD = "inout", RXD = "in", XCK = "inout", XDIR = "out" }
@@ -10,7 +11,7 @@ RXDATAL = { offset = 0x00, reset = 0x00, checked = true }           # 24.5.1
 RXDATAH = { offset = 0x01, reset = 0x00, checked = true }           # 24.5.2
 TXDATAL = { offset = 0x02, reset = 0x00, checked = true }           # 24.5.3
 TXDATAH = { offset = 0x03, reset = 0x00, checked = true }           # 24.5.4
-STATUS = { offset = 0x04, reset = 0x00, checked = true }            # 24.5.5
+STATUS = { offset = 0x04, reset = 0x20, checked = true }            # 24.5.5
 CTRLA = { offset = 0x05, reset = 0x00, checked = true }             # 24.5.6
 CTRLB = { offset = 0x06, reset = 0x00, checked = true }             # 24.5.7
 CTRLC = { offset = 0x07, reset = 0x03, checked = true }             # 24.5.8

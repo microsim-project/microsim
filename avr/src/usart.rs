@@ -282,17 +282,17 @@ const DETECTION_MODE: PeripheralFault = PeripheralFault::Undefined {
 
 /// The bits of a frame besides its start bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Format {
+pub(crate) struct Format {
     /// How many data bits there are, 5 to 9.
-    data: u8,
-    parity: Option<Parity>,
+    pub(crate) data: u8,
+    pub(crate) parity: Option<Parity>,
     /// How many stop bits the transmitter sends. The receiver looks at the
     /// first only.
-    stop: u8,
+    pub(crate) stop: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Parity {
+pub(crate) enum Parity {
     Even,
     Odd,
 }
@@ -326,12 +326,12 @@ impl Format {
     }
 
     /// The number of the first stop bit in a frame, whose start bit is 0.
-    fn stop_bit(self) -> u64 {
+    pub(crate) fn stop_bit(self) -> u64 {
         1 + u64::from(self.data) + u64::from(self.parity.is_some())
     }
 
     /// The frame whose bits, from its start bit on, `bit` gives by number.
-    fn received(self, bit: impl Fn(u64) -> bool) -> Received {
+    pub(crate) fn received(self, bit: impl Fn(u64) -> bool) -> Received {
         let bits = u64::from(self.data);
         let data = (0..bits).fold(0, |data, n| data | u16::from(bit(n + 1)) << n);
         Received {
@@ -342,7 +342,7 @@ impl Format {
     }
 
     /// The bits of a frame in the order they are sent.
-    fn frame(self, data: u16) -> impl Iterator<Item = bool> {
+    pub(crate) fn frame(self, data: u16) -> impl Iterator<Item = bool> {
         std::iter::once(false)
             .chain((0..self.data).map(move |bit| data >> bit & 1 != 0))
             .chain(self.parity(data & ((1 << self.data) - 1)))
@@ -405,10 +405,10 @@ impl Setup {
 
 /// A frame in the receive buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Received {
-    data: u16,
-    frame_error: bool,
-    parity_error: bool,
+pub(crate) struct Received {
+    pub(crate) data: u16,
+    pub(crate) frame_error: bool,
+    pub(crate) parity_error: bool,
 }
 
 /// Index into `Regs::raised_at`.

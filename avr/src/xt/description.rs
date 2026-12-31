@@ -5,7 +5,9 @@ use microsim_core::chip::SupplyPin;
 use microsim_core::sim::net::Thresholds;
 use microsim_desc::{Chip, Core, Fuse, Interrupt, Outputs, Parameter, Part, Register};
 
-use super::{bod, clkctrl, cpuint, identity, nvmctrl, port, rstctrl, rtc, slpctrl, storage, wdt};
+use super::{
+    bod, clkctrl, cpuint, identity, nvmctrl, port, rstctrl, rtc, slpctrl, storage, usart, wdt,
+};
 use crate::device::Error;
 
 /// The instruction set of the chips that this describes, as a description
@@ -82,6 +84,9 @@ pub struct PadDescription {
     /// The port, such as `"PORTA"`.
     pub port: String,
     pub bit: u8,
+    /// The signals of peripherals that it can have, such as `"USART0.TXD"`,
+    /// and whether it is the alternative pad for it that PORTMUX selects.
+    pub functions: Vec<(String, bool)>,
 }
 
 /// One peripheral of a part.
@@ -153,6 +158,7 @@ pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
         "sigrow" => identity::SIGROW,
         "slpctrl" => slpctrl::REGISTERS,
         "syscfg" => identity::SYSCFG,
+        "usart" => usart::REGISTERS,
         "vport" => port::VPORT_REGISTERS,
         "wdt" => wdt::REGISTERS,
         _ => return None,
@@ -240,6 +246,12 @@ impl Description {
     /// The peripheral of the kind `kind`, the first if there are several.
     pub(crate) fn peripheral(&self, kind: &str) -> Option<&PeripheralDescription> {
         self.peripherals.iter().find(|peripheral| peripheral.kind == kind)
+    }
+
+    /// Where the registers of its ports are.
+    pub(crate) fn port_bases(&self) -> Vec<u16> {
+        let ports = self.peripherals.iter().filter(|peripheral| peripheral.kind == "port");
+        ports.map(|port| port.base).collect()
     }
 
     /// The interrupt request lines that wake the chip from the sleep mode its
@@ -417,7 +429,12 @@ fn pads(chip: &Chip, package: &str) -> Result<Vec<PadDescription>, Error> {
         }) else {
             return error(format!("pad {name} is no bit of a port"));
         };
-        pads.push(PadDescription { name: name.clone(), port, bit });
+        let functions = pad.functions.iter().filter_map(|function| {
+            let peripheral = function.peripheral.as_ref()?;
+            Some((format!("{peripheral}.{}", function.signal), function.af.is_some()))
+        });
+        let functions = functions.collect();
+        pads.push(PadDescription { name: name.clone(), port, bit, functions });
     }
     Ok(pads)
 }

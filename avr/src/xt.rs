@@ -19,6 +19,7 @@ mod fuses;
 mod identity;
 mod memory;
 mod nvmctrl;
+mod pins;
 mod port;
 mod rstctrl;
 mod rtc;
@@ -29,6 +30,7 @@ mod temp;
 pub(crate) mod testing;
 mod ulp;
 mod unmodelled;
+mod usart;
 mod wdt;
 
 pub use cpu::{Access, Answer, Bus, Config, Cpu, Protection, Step};

@@ -38,18 +38,26 @@
 //! as FUSE.SYSCFG0 selects. In the first two cases DIR, OUT and the pull-up
 //! have no effect on it, and its pull-up is on. A low level on the UPDI pin
 //! starts a communication, which is not modelled.
+//!
+//! # Peripherals
+//!
+//! A peripheral can override what a pin drives (section 16.3.2): see
+//! [`super::pins`]. In general it replaces OUT's value, and DIR and INVEN are
+//! the port's. Two peripherals on a pin at once fault, as no document says
+//! which one has it.
 // TODO: measure on an ATtiny1614 in which cycle IN has what OUT wrote, and
 // whether the level sense has a dead time.
 
 use std::ops::Bound;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use super::description::ModelledRegister;
+use super::pins::{self, Drives, Selection, Shared, Told};
 
 const DIR: u32 = 0x00;
 const DIRSET: u32 = 0x01;
@@ -196,9 +204,20 @@ pub struct Pin {
     pub driver: DriverId,
 }
 
+/// A signal of a peripheral that a pin of the port can have as an output.
+#[derive(Clone, Copy, Debug)]
+pub struct Function {
+    /// The number of the signal.
+    pub index: u32,
+    pub bit: u8,
+    pub selection: Selection,
+}
+
 /// Where a port is, and what its pins are.
 #[derive(Clone, Copy, Debug)]
 pub struct Placed {
+    /// Which of PORTA to PORTC it is.
+    pub number: usize,
     pub base: u16,
     /// Where the registers of its virtual port are.
     pub virtual_base: u16,
@@ -233,13 +252,19 @@ pub struct Regs {
     unclear: u8,
     /// Pin 0 drives nothing yet.
     pin_0_off: bool,
+    /// The signals that its pins can have, and what each does.
+    functions: Vec<(Function, Drives)>,
+    /// PORTMUX's registers.
+    multiplexer: u32,
+    /// What the peripherals do to each pin.
+    overrides: [Drives; 8],
 }
 
 pub type Port = Async<Regs>;
 
-/// The port `placed`, as after a reset, and what each of its drivers drives
-/// from the start.
-pub fn new(placed: Placed) -> (Port, Vec<(DriverId, Drive)>) {
+/// The port `placed` whose pins can have `functions`, as after a reset, and
+/// what each of its drivers drives from the start.
+pub fn new(placed: Placed, functions: Vec<Function>) -> (Port, Vec<(DriverId, Drive)>) {
     let setup = Setup { after: 0, inverted: 0, disabled: 0, held: 0 };
     let regs = Regs {
         placed,
@@ -255,6 +280,9 @@ pub fn new(placed: Placed) -> (Port, Vec<(DriverId, Drive)>) {
         wake: 0,
         unclear: 0,
         pin_0_off: placed.pin_0.0 == Role::Io,
+        functions: functions.into_iter().map(|function| (function, Drives::default())).collect(),
+        multiplexer: 0,
+        overrides: [Drives::default(); 8],
     };
     let drives = regs.drives();
     let pins = placed.pins.iter().zip(drives);
@@ -316,8 +344,13 @@ impl Regs {
             if pin == 0 && self.placed.pin_0.0 != Role::Io {
                 return Drive::PullUp;
             }
+            let Drives { value, sinks } = self.overrides[pin];
+            if sinks {
+                return Drive::Low;
+            }
             if self.dir & bit != 0 {
-                let high = (self.out & bit != 0) != (self.pinctrl[pin] & INVEN != 0);
+                let value = value.unwrap_or(self.out & bit != 0);
+                let high = value != (self.pinctrl[pin] & INVEN != 0);
                 return match high {
                     _ if pin == 0 && self.pin_0_off => Drive::HighZ,
                     true => Drive::High,
@@ -571,6 +604,40 @@ impl Regs {
         Ok(())
     }
 
+    /// Work out what the peripherals do to the pins.
+    fn override_pins(&mut self) -> Result<(), PeripheralFault> {
+        self.overrides = [Drives::default(); 8];
+        for (Function { bit, selection, .. }, drives) in &self.functions {
+            if *drives == Drives::default() || !selection.is_selected(self.multiplexer) {
+                continue;
+            }
+            let pin = usize::from(*bit);
+            if std::mem::replace(&mut self.overrides[pin], *drives) != Drives::default() {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "two peripherals that drive the same pin",
+                });
+            }
+        }
+        let is_inverted = |pin: usize| self.pinctrl[pin] & INVEN != 0;
+        if (0..8).any(|pin| self.overrides[pin].sinks && is_inverted(pin)) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "an open-drain output of a peripheral on a pin that is inverted \
+                       (PINnCTRL.INVEN)",
+            });
+        }
+        Ok(())
+    }
+
+    /// Have the peripherals know what DIR and PINnCTRL say, if that changed.
+    fn setup_tell(&self, cx: &mut BusCx) {
+        let Setup { inverted, disabled, .. } = self.setups[0];
+        let setup = pins::Setup { outputs: self.dir, inverted, disabled };
+        let number = self.placed.number;
+        if cx.shared::<Shared>().ports[number] != setup {
+            cx.shared_mut::<Shared>().ports[number] = setup;
+        }
+    }
+
     /// The offset in the port of the register at `addr`, which may be one of
     /// the virtual port's.
     fn offset(&self, addr: u32) -> u32 {
@@ -618,9 +685,11 @@ impl MemoryMapped for Regs {
             }
             offset @ PIN0CTRL..=PIN7CTRL => {
                 self.pinctrl_write((offset - PIN0CTRL) as usize, value, cx)?;
+                self.override_pins()?;
             }
             _ => return Err(PeripheralFault::BadDataAddress { addr }),
         }
+        self.setup_tell(cx);
         Ok(())
     }
 
@@ -651,6 +720,30 @@ impl Registers for Regs {
         let new = if cycle <= self.raised.0 { self.raised.1 } else { 0 };
         let requested = (self.intflags & self.sensed() | self.wake) & !new != 0;
         u64::from(requested) << self.placed.irq
+    }
+
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        match Told::of(signal) {
+            Told::Drives(index, drives) => {
+                let functions = self.functions.iter_mut();
+                for (_, held) in functions.filter(|(function, _)| function.index == index) {
+                    *held = drives;
+                }
+            }
+            Told::Direction(index, output) => {
+                let functions = self.functions.iter().map(|(function, _)| function);
+                let multiplexer = self.multiplexer;
+                let pins = functions.filter(|function| {
+                    function.index == index && function.selection.is_selected(multiplexer)
+                });
+                let pins = pins.fold(0, |pins, function| pins | 1 << function.bit);
+                self.dir = if output { self.dir | pins } else { self.dir & !pins };
+                self.setup_tell(cx);
+                return Ok(());
+            }
+            Told::Multiplexer(registers) => self.multiplexer = registers,
+        }
+        self.override_pins()
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
