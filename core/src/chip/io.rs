@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Wake, Waker};
 
+use super::domain::Oscillate;
 use super::{CORES, DomainId, Memory};
 use crate::fault::{ComponentFault, PeripheralFault};
 use crate::finding::Finding;
@@ -488,7 +489,9 @@ impl Io {
             if any == 0 {
                 // Nobody else is due: what was asked of the memories is done,
                 // and then the bus accesses asked for are made.
-                self.memory_request(mem);
+                if !self.memory_requests.is_empty() {
+                    self.memory_request(mem);
+                }
                 if self.accesses.is_empty() {
                     break;
                 }
@@ -599,7 +602,7 @@ impl Io {
             }
         }
         // The waits for the chip to leave reset, if it runs.
-        if cx.running_since().is_some() {
+        if !self.running_waits.is_empty() && cx.running_since().is_some() {
             for (_, waker) in self.running_waits.drain(..) {
                 waker.wake();
             }
@@ -1113,11 +1116,7 @@ impl Io {
     /// Do something to the peripherals at `cx.cycle`, then poll those it
     /// concerns: `act` says which besides those that are due. All of them
     /// are polled if it changed the clock or reset a peripheral. Returns what
-    /// `act` did, the change of the clock that it, or a peripheral as it
-    /// was polled, asked for, the cycles to halt the core for, whether it
-    /// deferred its answer, an answer to an access deferred before, what a
-    /// peripheral asked of the chip's reset, and the fault a peripheral stopped
-    /// the run with.
+    /// `act` did, and what it, or a peripheral as it was polled, asked for.
     pub(super) fn perform<R>(
         &mut self,
         cx: &mut BusCx,
@@ -1148,18 +1147,30 @@ impl Io {
         // A peripheral polled after `act` asked for the later change.
         let frequency = self.frequency.take().or(frequency);
         assert_eq!(cx.halt_take(), 0, "only a register access or a signal halts the core");
-        let resets = cx.peripheral_resets_take();
-        assert!(resets.is_empty(), "only a register access resets a peripheral");
         assert!(!cx.deferred_take(), "only a register access is deferred");
-        assert!(cx.answer_take().is_none(), "only a poll answers a deferred access");
-        let answers = std::mem::take(&mut self.answers_to_cores);
         for (halt, queued) in halts.iter_mut().zip(std::mem::take(&mut self.halts)) {
             *halt += queued;
         }
-        let (reset, fault) = (cx.reset_take(), self.fault.take());
         let event = cx.event_take();
-        let core_resets = cx.core_resets_take();
-        Performed { result, frequency, halts, event, deferred, answers, reset, core_resets, fault }
+        let asked = cx.has_asked()
+            || frequency.is_some()
+            || self.fault.is_some()
+            || self.answers_to_cores.iter().any(Option::is_some);
+        let asked = asked.then(|| {
+            let resets = cx.peripheral_resets_take();
+            assert!(resets.is_empty(), "only a register access resets a peripheral");
+            assert!(cx.answer_take().is_none(), "only a poll answers a deferred access");
+            Box::new(AskedOfChip {
+                frequency,
+                gates: cx.gates_take(),
+                oscillators: cx.oscillators_take(),
+                answers: std::mem::take(&mut self.answers_to_cores),
+                reset: cx.reset_take(),
+                core_resets: cx.core_resets_take(),
+                fault: self.fault.take(),
+            })
+        });
+        Performed { result, halts, event, deferred, asked }
     }
 
     /// The interrupt requests visible at `cycle`.
@@ -1173,9 +1184,20 @@ impl Io {
     /// changes.
     pub(super) fn wake(&self) -> Option<u64> {
         let (polled, now, next) = self.lines;
-        let starts = self.starts.iter().map(|&(_, start)| start);
-        let changes = [self.wake, (now != next).then_some(polled + 1), self.later];
-        changes.into_iter().flatten().chain(starts).min()
+        // Asked for after every access. One iterator over all of these took 70
+        // host instructions more.
+        let mut wake = self.wake;
+        let mut also = |cycle| wake = Some(wake.map_or(cycle, |wake: u64| wake.min(cycle)));
+        if now != next {
+            also(polled + 1);
+        }
+        if let Some(later) = self.later {
+            also(later);
+        }
+        for &(_, start) in &self.starts {
+            also(start);
+        }
+        wake
     }
 
     /// The next time at which a peripheral in an oscillator has something
@@ -1477,12 +1499,26 @@ impl Io {
 /// What doing something to the peripherals came to. See [`Io::perform`].
 pub(super) struct Performed<R> {
     pub(super) result: R,
-    pub(super) frequency: Option<ClockChange>,
     /// The cycles to halt each core for.
     pub(super) halts: [u64; CORES],
     /// Whether a peripheral sent the core an event.
     pub(super) event: bool,
+    /// Whether `act` deferred its answer.
     pub(super) deferred: bool,
+    /// What is rarely asked for, if any of it was.
+    pub(super) asked: Option<Box<AskedOfChip>>,
+}
+
+/// What peripherals rarely ask of the chip, for it to do once they are polled.
+/// It is apart from [`Performed`], which each access to a register returns.
+#[derive(Default)]
+pub(super) struct AskedOfChip {
+    /// The change of the chip's own clock.
+    pub(super) frequency: Option<ClockChange>,
+    /// The domains to open or close, in order.
+    pub(super) gates: Vec<(DomainId, bool)>,
+    /// The oscillators to start or stop, in order.
+    pub(super) oscillators: Vec<(DomainId, Oscillate)>,
     /// The answer to a deferred access of each core.
     pub(super) answers: [Option<Result<u32, ComponentFault>>; CORES],
     pub(super) reset: Option<ResetRequest>,
@@ -1491,6 +1527,13 @@ pub(super) struct Performed<R> {
     /// A fault a peripheral stopped the machine with from a poll, or that
     /// a bus master's access met.
     pub(super) fault: Option<ComponentFault>,
+}
+
+impl AskedOfChip {
+    /// Whether it changes any clock.
+    pub(super) fn changes_clocks(&self) -> bool {
+        self.frequency.is_some() || !self.gates.is_empty() || !self.oscillators.is_empty()
+    }
 }
 
 /// The most bus accesses that bus masters may ask for at one cycle. A real

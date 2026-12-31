@@ -72,10 +72,8 @@ pub struct BusCx<'a> {
     domains: Option<&'a Domains>,
     /// The domain of the peripheral being polled or accessed.
     domain: DomainId,
-    /// The gates the peripherals asked to open or close.
-    gates: Vec<(DomainId, bool)>,
-    /// What the peripherals asked of oscillators, in order.
-    oscillators: Vec<(DomainId, Oscillate)>,
+    /// What peripherals rarely ask for, once one has.
+    asked: Option<Box<Asked>>,
     /// What the chip's peripherals share. See [`BusCx::shared`].
     shared: Option<&'a mut (dyn Any + Send)>,
     /// A register access borrowed what is shared to change it.
@@ -85,25 +83,14 @@ pub struct BusCx<'a> {
     /// See [`BusCx::wake`].
     wake: bool,
     waits: Vec<WaitRequest>,
-    frequency: Option<ClockChange>,
     halt: u64,
     /// Whether a peripheral sent the core an event.
     event: bool,
     /// The core whose access is under way.
     core: usize,
-    /// The cores to hold in reset or let out, by number, with whether to hold.
-    core_resets: Vec<(usize, bool)>,
     deferred: bool,
-    answer: Option<Result<u32, PeripheralFault>>,
     /// Who makes the access under way.
     accessor: Accessor,
-    reset: Option<ResetRequest>,
-    /// See [`BusCx::peripheral_reset`].
-    peripheral_resets: Vec<PeripheralReset>,
-    /// See [`BusCx::peripheral_signal`].
-    signals: Vec<(u32, Signal)>,
-    /// See [`BusCx::fault`].
-    fault: Option<PeripheralFault>,
     /// See [`BusCx::last_reset`].
     last_reset: Option<(Reset, u64)>,
     /// See [`BusCx::running_since`].
@@ -117,6 +104,30 @@ pub struct BusCx<'a> {
     sources: Option<Box<[u32; Lines::COUNT as usize]>>,
     /// See [`BusCx::measure`].
     states: Option<States<'a>>,
+}
+
+/// What peripherals rarely ask of the chip.
+///
+/// A [`BusCx`] is made for each access to a register. With all of this in it,
+/// setting it up, looking through it and dropping it was an eighth of what an
+/// access costs.
+#[derive(Default)]
+struct Asked {
+    /// The gates to open or close.
+    gates: Vec<(DomainId, bool)>,
+    /// What to do with oscillators, in order.
+    oscillators: Vec<(DomainId, Oscillate)>,
+    frequency: Option<ClockChange>,
+    /// The cores to hold in reset or let out, by number, with whether to hold.
+    core_resets: Vec<(usize, bool)>,
+    answer: Option<Result<u32, PeripheralFault>>,
+    reset: Option<ResetRequest>,
+    /// See [`BusCx::peripheral_reset`].
+    peripheral_resets: Vec<PeripheralReset>,
+    /// See [`BusCx::peripheral_signal`].
+    signals: Vec<(u32, Signal)>,
+    /// See [`BusCx::fault`].
+    fault: Option<PeripheralFault>,
 }
 
 /// Who makes an access.
@@ -268,25 +279,17 @@ impl<'a> BusCx<'a> {
             stopped: false,
             domains: None,
             domain: DomainId::CHIP,
-            gates: Vec::new(),
-            oscillators: Vec::new(),
+            asked: None,
             shared: None,
             shared_changed: false,
             woken: None,
             wake: false,
             waits: Vec::new(),
-            frequency: None,
             halt: 0,
             event: false,
             core: 0,
-            core_resets: Vec::new(),
             deferred: false,
-            answer: None,
             accessor: Accessor::Core,
-            reset: None,
-            peripheral_resets: Vec::new(),
-            signals: Vec::new(),
-            fault: None,
             last_reset: None,
             running_since: Some(0),
             powered: 0,
@@ -294,6 +297,23 @@ impl<'a> BusCx<'a> {
             sources: None,
             states: None,
         }
+    }
+
+    /// What peripherals rarely ask for, to ask for some of it.
+    fn asked(&mut self) -> &mut Asked {
+        self.asked.get_or_insert_default()
+    }
+
+    /// Whether a peripheral has asked for any of what they rarely ask for,
+    /// taken since or not.
+    pub(crate) fn has_asked(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// Take `part` of what peripherals rarely ask for, which leaves its
+    /// default.
+    fn asked_take<T: Default>(&mut self, part: impl FnOnce(&mut Asked) -> &mut T) -> T {
+        self.asked.as_deref_mut().map_or_else(T::default, |asked| std::mem::take(part(asked)))
     }
 
     /// The value at `time` of what the chip is given to measure, or `None` if
@@ -562,7 +582,7 @@ impl<'a> BusCx<'a> {
     /// bit. The chip does it once the access or poll is over, and polls
     /// every peripheral if a domain starts.
     pub fn gate(&mut self, id: DomainId, open: bool) {
-        self.gates.push((id, open));
+        self.asked().gates.push((id, open));
     }
 
     /// Start the oscillator `id`, unless it runs, with its first edge at
@@ -572,7 +592,7 @@ impl<'a> BusCx<'a> {
     /// It has the frequency it was added with, so it is not one added with
     /// [`Chip::oscillator_add_following`](crate::chip::Chip::oscillator_add_following).
     pub fn oscillator_start(&mut self, id: DomainId, first: Time) {
-        self.oscillators.push((id, Oscillate::Start { first, hz: None }));
+        self.asked().oscillators.push((id, Oscillate::Start { first, hz: None }));
     }
 
     /// Run the oscillator `id` from `source` instead, or start it from
@@ -597,7 +617,7 @@ impl<'a> BusCx<'a> {
             }
         };
         self.oscillator_stop(id);
-        self.oscillators.push((id, start));
+        self.asked().oscillators.push((id, start));
     }
 
     /// Stop the oscillator `id` after its last edge at or before the time
@@ -606,20 +626,17 @@ impl<'a> BusCx<'a> {
     /// waits for cycles until it starts again.
     pub fn oscillator_stop(&mut self, id: DomainId) {
         let at = self.time();
-        self.oscillators.push((id, Oscillate::Stop(at)));
+        self.asked().oscillators.push((id, Oscillate::Stop(at)));
     }
 
     /// What was asked of oscillators, in order.
     pub(crate) fn oscillators_take(&mut self) -> Vec<(DomainId, Oscillate)> {
-        if self.oscillators.is_empty() { Vec::new() } else { std::mem::take(&mut self.oscillators) }
+        self.asked_take(|asked| &mut asked.oscillators)
     }
 
     /// The gates that were asked to open or close, in order.
     pub(crate) fn gates_take(&mut self) -> Vec<(DomainId, bool)> {
-        // Most accesses and polls ask for none, and taking an empty `Vec`
-        // still writes it. Looking first made the STM32C031's toggle
-        // benchmark 2% faster.
-        if self.gates.is_empty() { Vec::new() } else { std::mem::take(&mut self.gates) }
+        self.asked_take(|asked| &mut asked.gates)
     }
 
     /// Lend the peripherals what they share.
@@ -713,7 +730,8 @@ impl<'a> BusCx<'a> {
     /// switches the clock once an oscillator is ready, from that cycle on.
     /// The last request wins.
     pub fn frequency_set(&mut self, from_edge: u64, rate: impl Into<Rate>) {
-        self.frequency = Some(ClockChange { from_edge, rate: rate.into(), phase: None, at: None });
+        self.asked().frequency =
+            Some(ClockChange { from_edge, rate: rate.into(), phase: None, at: None });
     }
 
     /// Switch the chip's clock to a running oscillator of `rate` whose edges
@@ -723,7 +741,7 @@ impl<'a> BusCx<'a> {
     /// is.
     pub fn clock_switch(&mut self, from_edge: u64, rate: impl Into<Rate>, phase: Time) {
         let (rate, phase) = (rate.into(), Some(phase));
-        self.frequency = Some(ClockChange { from_edge, rate, phase, at: None });
+        self.asked().frequency = Some(ClockChange { from_edge, rate, phase, at: None });
     }
 
     /// Switch the chip's clock to a running oscillator of `rate` whose edges
@@ -739,13 +757,13 @@ impl<'a> BusCx<'a> {
         at: Time,
     ) {
         let (rate, phase, at) = (rate.into(), Some(phase), Some(at));
-        self.frequency = Some(ClockChange { from_edge, rate, phase, at });
+        self.asked().frequency = Some(ClockChange { from_edge, rate, phase, at });
     }
 
     /// The change of the chip's clock that was asked for.
     #[doc(hidden)]
     pub fn frequency_take(&mut self) -> Option<ClockChange> {
-        self.frequency.take()
+        self.asked_take(|asked| &mut asked.frequency)
     }
 
     /// Put the peripheral with the register at `addr` in reset, or let it out,
@@ -757,7 +775,7 @@ impl<'a> BusCx<'a> {
     /// peripheral is let out, an access to its registers is a fault.
     pub fn peripheral_reset(&mut self, addr: u32, on: bool) {
         let reset = if on { PeripheralReset::Hold(addr) } else { PeripheralReset::Release(addr) };
-        self.peripheral_resets.push(reset);
+        self.asked().peripheral_resets.push(reset);
     }
 
     /// Report the first access to the peripheral with the register at `addr`
@@ -765,12 +783,12 @@ impl<'a> BusCx<'a> {
     /// by `by`: for one that is let out of reset, and that its documents say to
     /// leave alone until then.
     pub fn peripheral_settle(&mut self, addr: u32, cycle: u64, by: &'static str) {
-        self.peripheral_resets.push(PeripheralReset::Settle { addr, cycle, by });
+        self.asked().peripheral_resets.push(PeripheralReset::Settle { addr, cycle, by });
     }
 
     /// What to do with the resets of single peripherals, in order.
     pub(crate) fn peripheral_resets_take(&mut self) -> Vec<PeripheralReset> {
-        std::mem::take(&mut self.peripheral_resets)
+        self.asked_take(|asked| &mut asked.peripheral_resets)
     }
 
     /// Tell the peripheral with the register at `addr` something, as a power
@@ -784,12 +802,12 @@ impl<'a> BusCx<'a> {
     /// the access closes with [`BusCx::gate`] is still open. From a poll, the
     /// signalled peripheral may not defer an answer or halt the core.
     pub fn peripheral_signal(&mut self, addr: u32, signal: Signal) {
-        self.signals.push((addr, signal));
+        self.asked().signals.push((addr, signal));
     }
 
     /// The signals to give, with a register of each one's peripheral, in order.
     pub(crate) fn signals_take(&mut self) -> Vec<(u32, Signal)> {
-        std::mem::take(&mut self.signals)
+        self.asked_take(|asked| &mut asked.signals)
     }
 
     /// Halt the core for `cycles` after the instruction that made this
@@ -853,13 +871,13 @@ impl<'a> BusCx<'a> {
     /// lets it out. A peripheral that lets it out then does so in
     /// [`Peripheral::reset`].
     pub fn core_reset(&mut self, core: usize, on: bool) {
-        self.core_resets.push((core, on));
+        self.asked().core_resets.push((core, on));
     }
 
     /// The cores to hold in reset or let out, in order.
     #[doc(hidden)]
     pub fn core_resets_take(&mut self) -> Vec<(usize, bool)> {
-        if self.core_resets.is_empty() { Vec::new() } else { std::mem::take(&mut self.core_resets) }
+        self.asked_take(|asked| &mut asked.core_resets)
     }
 
     /// Leave this access unanswered for now, as a peripheral that stalls
@@ -897,13 +915,13 @@ impl<'a> BusCx<'a> {
     /// instruction or the bus master that waits for it carries on from this
     /// cycle.
     pub fn answer(&mut self, answer: Result<u32, PeripheralFault>) {
-        self.answer = Some(answer);
+        self.asked().answer = Some(answer);
     }
 
     /// The answer a peripheral gave to a deferred access.
     #[doc(hidden)]
     pub fn answer_take(&mut self) -> Option<Result<u32, PeripheralFault>> {
-        self.answer.take()
+        self.asked_take(|asked| &mut asked.answer)
     }
 
     /// Reset the chip at this cycle after `cause`, and hold it in reset
@@ -912,7 +930,7 @@ impl<'a> BusCx<'a> {
     /// held in reset already. One held for [`Reset::Standby`] or
     /// [`Reset::Shutdown`] is reset again by any other cause.
     pub fn hold_in_reset(&mut self, cause: Reset) {
-        self.reset = Some(ResetRequest::Hold(cause));
+        self.asked().reset = Some(ResetRequest::Hold(cause));
     }
 
     /// Reset the chip at this cycle after `cause`, and hold it in reset, as
@@ -921,13 +939,13 @@ impl<'a> BusCx<'a> {
     /// power-on reset that comes while a lesser one holds it. The chip
     /// resets every peripheral again, the one that asks included.
     pub fn hold_in_reset_again(&mut self, cause: Reset) {
-        self.reset = Some(ResetRequest::HoldAgain(cause));
+        self.asked().reset = Some(ResetRequest::HoldAgain(cause));
     }
 
     /// Let the chip out of reset at this cycle: its core starts from its
     /// reset vector.
     pub fn reset_release(&mut self) {
-        self.reset = Some(ResetRequest::Release);
+        self.asked().reset = Some(ResetRequest::Release);
     }
 
     /// Let the chip out of reset at this cycle, its core starting from
@@ -935,13 +953,13 @@ impl<'a> BusCx<'a> {
     /// a chip boots, such as the ATmega32U4's HWB. The core has to take
     /// [`Core::start_from`](crate::chip::Core::start_from).
     pub fn reset_release_from(&mut self, address: u32) {
-        self.reset = Some(ResetRequest::ReleaseFrom(address));
+        self.asked().reset = Some(ResetRequest::ReleaseFrom(address));
     }
 
     /// What a peripheral asked of the chip's reset, the latest if several.
     #[doc(hidden)]
     pub fn reset_take(&mut self) -> Option<ResetRequest> {
-        self.reset.take()
+        self.asked_take(|asked| &mut asked.reset)
     }
 
     /// Stop the machine with `fault`, from a poll: for something the
@@ -949,13 +967,13 @@ impl<'a> BusCx<'a> {
     /// device on a bus it controls. A register access returns its fault
     /// instead. The first fault is kept.
     pub fn fault(&mut self, fault: PeripheralFault) {
-        self.fault.get_or_insert(fault);
+        self.asked().fault.get_or_insert(fault);
     }
 
     /// The fault a peripheral stopped the machine with, if any.
     #[doc(hidden)]
     pub fn fault_take(&mut self) -> Option<PeripheralFault> {
-        self.fault.take()
+        self.asked_take(|asked| &mut asked.fault)
     }
 
     /// The first edge of its clock at or after the time being processed, for

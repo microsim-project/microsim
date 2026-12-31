@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Wake, Waker};
 
+use super::io::AskedOfChip;
 use super::*;
 use crate::fault::PeripheralFault;
 use crate::lines::Lines;
@@ -384,6 +385,13 @@ struct Bench {
     running_since: Option<u64>,
 }
 
+impl<R> Performed<R> {
+    /// What peripherals rarely ask for, or nothing.
+    fn asked(self) -> AskedOfChip {
+        self.asked.map_or_else(AskedOfChip::default, |asked| *asked)
+    }
+}
+
 impl Bench {
     /// The probes as given, each polled once at cycle 0.
     fn new(first: Probe, second: Probe) -> Bench {
@@ -609,7 +617,7 @@ fn a_deferred_answer_that_faults_names_its_peripheral() {
     let write = IoAccess::Write(0x20, Size::Word, 0);
     assert!(bench.performing(5, |io, cx| io.access(write, cx)).deferred);
     let id = bench.ids[1];
-    let answer = bench.performing(6, |_, _| ((), Also::One(id))).answers[0].take();
+    let answer = bench.performing(6, |_, _| ((), Also::One(id))).asked().answers[0].take();
     let fault = PeripheralFault::Unmodelled { what: "this write" };
     let fault = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault };
     assert_eq!(answer, Some(Err(fault)));
@@ -625,7 +633,7 @@ fn a_signal_can_be_answered_later() {
     let id = bench.ids[1];
     assert!(bench.performing(5, |io, cx| io.signal(id, SIGNAL, cx)).deferred);
     assert!(bench.io.stalls(id));
-    let answer = bench.performing(6, |_, _| ((), Also::One(id))).answers[0].take();
+    let answer = bench.performing(6, |_, _| ((), Also::One(id))).asked().answers[0].take();
     assert!(answer.is_some());
     assert!(!bench.io.stalls(id));
 }
@@ -670,7 +678,7 @@ fn programming_a_memory_that_no_peripheral_programs_stops_the_run() {
     let id = bench.ids[1];
     let performed = bench.performing(5, |_, _| ((), Also::One(id)));
     let what = "a peripheral's programming of this memory";
-    assert_eq!(performed.fault, Some(ComponentFault::Unmodelled { what }));
+    assert_eq!(performed.asked().fault, Some(ComponentFault::Unmodelled { what }));
 }
 
 /// A fault of a register access names the peripheral the register is
@@ -760,7 +768,7 @@ fn a_write_that_changes_the_clock_polls_one_that_ignores_what_they_share() {
 fn a_write_that_changes_the_clock_polls_them_all() {
     let mut bench = Bench::new(Probe::default(), Probe::default());
     let access = IoAccess::Write(0x10, Size::Word, CLOCK);
-    let Performed { frequency, .. } = bench.performing(7, |io, cx| io.access(access, cx));
+    let frequency = bench.performing(7, |io, cx| io.access(access, cx)).asked().frequency;
     assert_eq!(
         frequency,
         Some(ClockChange { from_edge: 7, rate: 2_000_000.into(), phase: None, at: None })
@@ -854,7 +862,7 @@ fn a_signal_from_another_peripheral_faults_by_the_name_of_the_one_that_refuses_i
     assert_eq!(performed.result, Ok(Some(0)));
     let fault = PeripheralFault::Unmodelled { what: "signal 0" };
     let fault = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault };
-    assert_eq!(performed.fault, Some(fault));
+    assert_eq!(performed.asked().fault, Some(fault));
 }
 
 /// Whichever of the two the chip polls first.
@@ -918,7 +926,7 @@ impl Peripheral for Echo {
 fn a_signal_from_a_poll_that_is_refused_faults_by_the_name_of_the_one_that_refuses_it() {
     let first = Probe { wake: Some(5), tells: Some(0x20), ..Probe::default() };
     let mut bench = Bench::of(|_| (first, Unmodelled));
-    let fault = bench.performing(5, |_, _| ((), Also::Nothing)).fault;
+    let fault = bench.performing(5, |_, _| ((), Also::Nothing)).asked().fault;
     let refused = PeripheralFault::Unmodelled { what: "a signal from the core" };
     let refused = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault: refused };
     assert_eq!(fault, Some(refused));
@@ -1476,9 +1484,9 @@ fn a_function_changes_the_clock_from_the_cycle_it_is_polled_at() {
         std::future::pending::<()>().await;
     };
     let mut bench = Bench::with_function(function);
-    let Performed { frequency, .. } = bench.performing(5, |_, _| ((), Also::Nothing));
+    let frequency = bench.performing(5, |_, _| ((), Also::Nothing)).asked().frequency;
     assert_eq!(frequency, None);
-    let Performed { frequency, .. } = bench.performing(6, |_, _| ((), Also::Nothing));
+    let frequency = bench.performing(6, |_, _| ((), Also::Nothing)).asked().frequency;
     assert_eq!(
         frequency,
         Some(ClockChange { from_edge: 6, rate: 2_000_000.into(), phase: None, at: None })
@@ -1495,7 +1503,7 @@ fn a_function_switches_the_clock_to_an_oscillator_with_its_phase() {
         std::future::pending::<()>().await;
     };
     let mut bench = Bench::with_function(function);
-    let Performed { frequency, .. } = bench.performing(6, |_, _| ((), Also::Nothing));
+    let frequency = bench.performing(6, |_, _| ((), Also::Nothing)).asked().frequency;
     let phase = Some(Time::from_us(2));
     assert_eq!(
         frequency,
@@ -1514,7 +1522,7 @@ fn a_function_synchronises_a_switch_of_the_clock() {
         std::future::pending::<()>().await;
     };
     let mut bench = Bench::with_function(function);
-    let Performed { frequency, .. } = bench.performing(6, |_, _| ((), Also::Nothing));
+    let frequency = bench.performing(6, |_, _| ((), Also::Nothing)).asked().frequency;
     let (phase, at, rate) = (Some(phase), Some(at), 128_000.into());
     assert_eq!(frequency, Some(ClockChange { from_edge: 8, rate, phase, at }));
 }
@@ -1551,7 +1559,7 @@ fn a_function_that_faults_stops_the_machine_by_its_name() {
         peripheral: "FIRST".into(),
         fault: PeripheralFault::Unmodelled { what: "a second controller" },
     };
-    assert_eq!(performed.fault, Some(fault));
+    assert_eq!(performed.asked().fault, Some(fault));
 }
 
 /// A peripheral that has not been taught to reset faults, named.
@@ -1806,7 +1814,7 @@ fn a_reset_of_the_chip_lets_a_peripheral_out_of_its_own() {
 fn a_peripheral_that_cannot_reset_alone_faults_by_its_name() {
     let mut bench = Bench::of(|_| (Probe::default(), Resets));
     let write = IoAccess::Write(0x20, Size::Word, 1);
-    let fault = bench.performing(5, |io, cx| io.access(write, cx)).fault;
+    let fault = bench.performing(5, |io, cx| io.access(write, cx)).asked().fault;
     let expected = ComponentFault::Peripheral {
         peripheral: "FIRST".into(),
         fault: PeripheralFault::Unmodelled { what: "a reset of it alone" },
@@ -2007,10 +2015,9 @@ impl Bench {
     /// fault that stopped the run with.
     fn master_start(&mut self, cycle: u64) -> Option<ComponentFault> {
         let access = IoAccess::Write(0x10, Size::Word, 0);
-        let Performed { result, fault, .. } =
-            self.performing(cycle, |io, cx| io.access(access, cx));
-        assert_eq!(result, Ok(Some(0)));
-        fault
+        let performed = self.performing(cycle, |io, cx| io.access(access, cx));
+        assert_eq!(performed.result, Ok(Some(0)));
+        performed.asked().fault
     }
 }
 
@@ -2161,15 +2168,16 @@ impl Bench {
 
     /// Have the core make `access` at `cycle`. Whether it waits.
     fn core_waits(&mut self, cycle: u64, access: IoAccess) -> bool {
-        let Performed { result, deferred, fault, .. } =
-            self.performing(cycle, |io, cx| io.access(access, cx));
-        assert_eq!((result, fault), (Ok(Some(0)), None));
+        let performed = self.performing(cycle, |io, cx| io.access(access, cx));
+        assert_eq!(performed.result, Ok(Some(0)));
+        let deferred = performed.deferred;
+        assert_eq!(performed.asked().fault, None);
         deferred
     }
 
     /// Poll at `cycle`. What the core waits for reads, if it is answered.
     fn core_answer(&mut self, cycle: u64) -> Option<Result<u32, ComponentFault>> {
-        self.performing(cycle, |_, _| ((), Also::Nothing)).answers[0].take()
+        self.performing(cycle, |_, _| ((), Also::Nothing)).asked().answers[0].take()
     }
 }
 
@@ -2213,7 +2221,7 @@ fn an_access_of_a_bus_master_waits_for_the_cores_before_it() {
 fn a_peripheral_that_stalls_the_bus_can_read_its_memory_for_the_answer() {
     let mut bench = Bench::with_slow_memory();
     bench.mem = Box::new(Ram { open: true, ..Ram::default() });
-    let answer = bench.performing(5, |io, cx| io.access(READ_21, cx)).answers[0].take();
+    let answer = bench.performing(5, |io, cx| io.access(READ_21, cx)).asked().answers[0].take();
     assert_eq!(answer, Some(Ok(0x1234)));
 }
 
@@ -2224,7 +2232,7 @@ fn a_peripheral_that_stalls_the_bus_does_not_wait_for_its_own_registers() {
     let what = "an access of its own to it that waits for its answer to another";
     let fault = PeripheralFault::Unmodelled { what };
     let fault = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault };
-    assert_eq!(bench.performing(5, |io, cx| io.access(READ_21, cx)).fault, Some(fault));
+    assert_eq!(bench.performing(5, |io, cx| io.access(READ_21, cx)).asked().fault, Some(fault));
 }
 
 /// The access of the core's that was queued does then what it would have done
@@ -2234,8 +2242,9 @@ fn a_queued_access_of_the_core_that_is_not_deferred_is_answered_as_it_is_made() 
     let mut bench = Bench::with_slow_read();
     bench.master_start(5);
     assert!(bench.core_waits(6, IoAccess::Write(0x21, Size::Word, HALT)));
-    let Performed { answers: [answer, _], halts: [halt, _], .. } =
-        bench.performing(8, |_, _| ((), Also::Nothing));
+    let performed = bench.performing(8, |_, _| ((), Also::Nothing));
+    let [halt, _] = performed.halts;
+    let [answer, _] = performed.asked().answers;
     assert_eq!((answer, halt), (Some(Ok(0)), 2));
     assert_eq!(bench.slow(), [(0x20, 5), (0x21, 8)]);
 }
@@ -2314,7 +2323,7 @@ fn a_reset_of_a_peripheral_that_a_bus_master_waits_for_is_not_modelled() {
     let what = "a reset of it while a bus master waits for its answer";
     let fault = PeripheralFault::Unmodelled { what };
     let fault = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault };
-    assert_eq!(bench.performing(6, hold).fault, Some(fault));
+    assert_eq!(bench.performing(6, hold).asked().fault, Some(fault));
 }
 
 #[test]
@@ -2353,7 +2362,8 @@ fn a_bus_masters_write_that_changes_the_clock_is_not_modelled() {
         note(&cx, cx.bus_write(0x20, Size::Word, CLOCK).await.map(|()| 0));
     });
     let access = IoAccess::Write(0x10, Size::Word, 0);
-    let Performed { frequency, fault, .. } = bench.performing(5, |io, cx| io.access(access, cx));
+    let AskedOfChip { frequency, fault, .. } =
+        bench.performing(5, |io, cx| io.access(access, cx)).asked();
     assert_eq!(frequency, None);
     let what = "a bus master's write that changes the clock";
     assert_eq!(fault, Some(ComponentFault::Unmodelled { what }));
@@ -2367,9 +2377,9 @@ fn a_bus_masters_access_that_halts_the_core_is_not_modelled() {
         note(&cx, cx.bus_write(0x20, Size::Word, HALT).await.map(|()| 0));
     });
     let access = IoAccess::Write(0x10, Size::Word, 0);
-    let Performed { halts: [halt, _], fault, .. } =
-        bench.performing(5, |io, cx| io.access(access, cx));
-    assert_eq!(halt, 0);
+    let performed = bench.performing(5, |io, cx| io.access(access, cx));
+    assert_eq!(performed.halts[0], 0);
+    let fault = performed.asked().fault;
     let what = "a bus master's access that halts the core";
     assert_eq!(fault, Some(ComponentFault::Unmodelled { what }));
     assert_eq!(bench.answers(), []);
@@ -2463,8 +2473,8 @@ fn a_peripheral_stops_the_run_with_the_first_fault_found_while_polled() {
         cx.fault(PeripheralFault::Unmodelled { what: "the first" });
         cx.fault(PeripheralFault::Unmodelled { what: "the second" });
     });
-    assert_eq!(bench.performing(4, |_, _| ((), Also::Nothing)).fault, None);
-    let fault = bench.performing(5, |_, _| ((), Also::Nothing)).fault;
+    assert_eq!(bench.performing(4, |_, _| ((), Also::Nothing)).asked().fault, None);
+    let fault = bench.performing(5, |_, _| ((), Also::Nothing)).asked().fault;
     let first = ComponentFault::Peripheral {
         peripheral: "FIRST".into(),
         fault: PeripheralFault::Unmodelled { what: "the first" },

@@ -116,22 +116,6 @@ struct ForCore {
     reset: Option<(u64, bool)>,
 }
 
-/// The changes to the chip's clocks that its peripherals asked for.
-struct ClockRequests {
-    /// The change of the chip's own clock.
-    frequency: Option<ClockChange>,
-    /// The domains to open or close, in order.
-    gates: Vec<(DomainId, bool)>,
-    /// The oscillators to start or stop, in order.
-    oscillators: Vec<(DomainId, Oscillate)>,
-}
-
-impl ClockRequests {
-    fn is_empty(&self) -> bool {
-        self.frequency.is_none() && self.gates.is_empty() && self.oscillators.is_empty()
-    }
-}
-
 /// A clock that a chip gets from its board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BoardClock {
@@ -596,19 +580,17 @@ impl Chip {
     ) -> R {
         self.io.wake_through(cx.waker());
         let polled = self.polled.take();
-        let (performed, mut clocks) = self.perform_once(cx, mem, cycle, polled, act);
-        let Performed { result, mut event, deferred, mut reset, .. } = performed;
-        let (mut halts, mut answers) = (performed.halts, performed.answers);
-        let mut core_resets = performed.core_resets;
+        let Performed { result, mut halts, mut event, deferred, mut asked } =
+            self.perform_once(cx, mem, cycle, polled, act);
 
         // What the peripherals asked for is in cycles, so it still holds,
         // and becomes times below.
         let mut changes = 0;
-        while !clocks.is_empty() {
+        while let Some(clocks) = asked.as_deref_mut().filter(|asked| asked.changes_clocks()) {
             changes += 1;
             assert!(changes <= 100, "peripherals keep changing the clocks at cycle {cycle}");
-            self.clocks_change(clocks.frequency, &clocks.gates, cycle);
-            self.oscillate(&clocks.oscillators);
+            self.clocks_change(clocks.frequency.take(), &std::mem::take(&mut clocks.gates), cycle);
+            self.oscillate(&std::mem::take(&mut clocks.oscillators));
 
             // The peripherals were polled with the clocks as they were.
             // Poll those that wait for a clock to change, so that one that
@@ -616,29 +598,41 @@ impl Chip {
             // now fall. Those in a domain that starts are polled at its
             // first edge.
             let nothing = |_: &mut Io, _: &mut BusCx| ((), Also::Nothing);
-            let (again, asked) = self.perform_once(cx, mem, cycle, polled, nothing);
-            for (core, answer) in again.answers.into_iter().enumerate() {
-                answers[core] = answers[core].take().or(answer);
-                halts[core] += again.halts[core];
+            let again = self.perform_once(cx, mem, cycle, polled, nothing);
+            for (halt, more) in halts.iter_mut().zip(again.halts) {
+                *halt += more;
             }
-            reset = reset.or(again.reset);
             event |= again.event;
-            core_resets.extend(again.core_resets);
-            clocks = asked;
+            if let Some(again) = again.asked {
+                clocks.frequency = again.frequency;
+                clocks.gates = again.gates;
+                clocks.oscillators = again.oscillators;
+                for (answer, later) in clocks.answers.iter_mut().zip(again.answers) {
+                    *answer = answer.take().or(later);
+                }
+                clocks.reset = clocks.reset.or(again.reset);
+                clocks.core_resets.extend(again.core_resets);
+            }
         }
 
         self.for_cores[self.core].deferred |= deferred;
-        for ((core, halt), answer) in self.for_cores.iter_mut().zip(halts).zip(answers) {
+        for (core, halt) in self.for_cores.iter_mut().zip(halts) {
             core.halt += halt;
             core.event |= event;
-            if let Some(answer) = answer {
-                assert!(core.deferred, "a peripheral answered, and no access waits for it");
-                core.deferred = false;
-                core.answer = Some((cycle, answer));
-            }
         }
-        for (core, on) in core_resets {
-            self.for_cores[core].reset = Some((cycle, on));
+        let mut reset = None;
+        if let Some(asked) = asked {
+            for (core, answer) in self.for_cores.iter_mut().zip(asked.answers) {
+                if let Some(answer) = answer {
+                    assert!(core.deferred, "a peripheral answered, and no access waits for it");
+                    core.deferred = false;
+                    core.answer = Some((cycle, answer));
+                }
+            }
+            for (core, on) in asked.core_resets {
+                self.for_cores[core].reset = Some((cycle, on));
+            }
+            reset = asked.reset;
         }
 
         self.io.unwatched.drain(..).for_each(|net| cx.unwatch(net));
@@ -668,8 +662,8 @@ impl Chip {
     /// Do something to the peripherals at `cycle`, and poll those it
     /// concerns once, with the clocks as they are.
     ///
-    /// Returns what that came to, and the changes to the clocks that are
-    /// still to be made. `polled` is the time of a poll, which can be between
+    /// Returns what that came to, with the changes to the clocks still to be
+    /// made. `polled` is the time of a poll, which can be between
     /// the chip's edges. A fault is kept for the machine to stop with.
     fn perform_once<R>(
         &mut self,
@@ -678,7 +672,7 @@ impl Chip {
         cycle: u64,
         polled: Option<Time>,
         act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
-    ) -> (Performed<R>, ClockRequests) {
+    ) -> Performed<R> {
         let mut bus = BusCx::new(cycle, cx.nets, self.domains.chip(), cx.effects);
         bus.states_set(cx.states);
         bus.core_set(self.core);
@@ -698,15 +692,12 @@ impl Chip {
         }
 
         let mut performed = self.io.perform(&mut bus, &mut self.watch, mem, act);
-        let clocks = ClockRequests {
-            frequency: performed.frequency.take(),
-            gates: bus.gates_take(),
-            oscillators: bus.oscillators_take(),
-        };
-        if let Some(fault) = performed.fault.take() {
+        if let Some(asked) = &mut performed.asked
+            && let Some(fault) = asked.fault.take()
+        {
             self.fault.get_or_insert(fault);
         }
-        (performed, clocks)
+        performed
     }
 
     /// Hold the chip in reset or let it out at `cycle`, as a peripheral
@@ -750,7 +741,10 @@ impl Chip {
     /// interrupt request changes, or the core's event at the chip's edge
     /// `core` comes.
     pub(super) fn wake_time(&self, core: Option<u64>) -> Option<Time> {
-        let cycle = [self.io.wake(), core].into_iter().flatten().min();
+        let cycle = match (self.io.wake(), core) {
+            (Some(io), Some(core)) => Some(io.min(core)),
+            (io, core) => io.or(core),
+        };
         let edge = cycle.map(|cycle| self.clock().time_of_edge(cycle));
         match self.io.oscillator_wake() {
             Some(time) => Some(edge.map_or(time, |edge| edge.min(time))),
