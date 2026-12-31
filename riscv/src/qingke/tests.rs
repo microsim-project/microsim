@@ -561,11 +561,9 @@ fn what_is_not_modelled_stops_the_run() {
     assert_eq!(fault(asm!("csrrs a0, 0x7b0, zero")), unsupported("a CSR of the debug mode"));
 }
 
-/// The PFIC is at 0xE000E000 and SysTick at 0xE000F000.
-///
-/// QingKeV2_Processor_Manual V1.3, tables 3-2 and 4-1.
+/// QingKeV2_Processor_Manual V1.3, table 3-2.
 #[test]
-fn the_cores_own_peripherals_are_not_modelled() {
+fn the_pfic_is_not_modelled() {
     let elf = asm!(
         "
         lui a0, 0xe000e
@@ -573,13 +571,65 @@ fn the_cores_own_peripherals_are_not_modelled() {
         "
     );
     assert_eq!(fault(elf), ComponentFault::Unmodelled { what: "the PFIC" });
+}
+
+/// STCLK and STE count the core's cycles. The count starts at the end of the
+/// store, and the load reads it in its second cycle.
+///
+/// QingKeV2_Processor_Manual V1.3, tables 4-1 and 4-2.
+#[test]
+fn systick_counts_the_cycles_between_two_instructions() {
+    let machine = run(asm!(
+        "
+        lui a0, 0xe000f
+        addi a1, zero, 5
+        sw a1, 0(a0)
+        nop
+        nop
+        lw a2, 8(a0)
+        beq zero, zero, .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A2), 3);
+}
+
+/// QingKeV2_Processor_Manual V1.3, table 4-1: the reset value of each register
+/// is 0.
+#[test]
+fn reset_stops_systick_and_clears_its_count() {
+    let mut machine = run(asm!(
+        "
+        lui a0, 0xe000f
+        lw a2, 0(a0)
+        lw a3, 8(a0)
+        addi a1, zero, 5
+        sw a1, 0(a0)
+        beq zero, zero, .
+        "
+    ));
+    machine.reset();
+    assert_eq!(machine.run(100), Ok(Stop::Halted));
+    assert_eq!((machine.cpu.x(A2), machine.cpu.x(A3)), (0, 0));
+}
+
+/// The manual does not say what an access of less than a word does.
+#[test]
+fn a_byte_access_to_systick_stops_the_run() {
+    let refused = ComponentFault::Unmodelled { what: "an access to SysTick of less than a word" };
     let elf = asm!(
         "
         lui a0, 0xe000f
-        lw a0, 8(a0)
+        lbu a0, 8(a0)
         "
     );
-    assert_eq!(fault(elf), ComponentFault::Unmodelled { what: "SysTick" });
+    assert_eq!(fault(elf), refused);
+    let elf = asm!(
+        "
+        lui a0, 0xe000f
+        sb a0, 8(a0)
+        "
+    );
+    assert_eq!(fault(elf), refused);
 }
 
 // ---- sleep and time ----

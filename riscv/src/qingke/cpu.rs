@@ -9,8 +9,8 @@
 //! exceptions as traps (chapter 2). An illegal instruction traps too, but the
 //! core reports it, as firmware that runs one has almost always gone astray.
 //! An access the bus fails stops the run, and so does what is not modelled yet:
-//! the interrupt controller, SysTick, the hardware's saving of registers and
-//! the debug mode.
+//! the interrupt controller, the interrupts of SysTick, the hardware's saving
+//! of registers and the debug mode.
 //!
 //! **The cycle counts are provisional.** The manual only says that the pipeline
 //! has 2 stages and static branch prediction (table 1-1), and gives no cycles.
@@ -18,12 +18,14 @@
 //! if it jumps. No test on hardware settles them yet.
 
 use std::convert::Infallible;
+use std::ops::RangeInclusive;
 
 use microsim_core::ComponentFault;
 
 use super::Bus;
 use super::compressed::expand;
 use super::csr::{Csrs, MSTATUS_MIE, MSTATUS_MPIE, Refused, Update};
+use super::systick::SysTick;
 use crate::encoding::{funct3, imm_b, imm_i, imm_j, imm_s, imm_u, opcode, rd, rs1, rs2};
 use crate::{Answer, Cycles, Progress, Size, alu};
 
@@ -48,10 +50,12 @@ enum Exception {
 /// Table 3-1.
 const EXCEPTION_VECTOR: u32 = 3;
 
-/// The registers of the PFIC and SysTick, on the core's private bus. Tables 3-2
-/// and 4-1.
-const PRIVATE_FIRST: u32 = 0xE000_E000;
-const PRIVATE_LAST: u32 = 0xE000_FFFF;
+/// The addresses of the PFIC's registers and of SysTick's, which are in the
+/// core. Tables 3-2 and 4-1.
+const PFIC: RangeInclusive<u32> = 0xE000_E000..=0xE000_EFFF;
+const SYSTICK: RangeInclusive<u32> = 0xE000_F000..=0xE000_FFFF;
+
+const PFIC_UNMODELLED: ComponentFault = ComponentFault::Unmodelled { what: "the PFIC" };
 
 /// Why an instruction did not finish.
 enum Trap {
@@ -100,6 +104,7 @@ pub struct Cpu {
     /// WFI put the core to sleep.
     asleep: bool,
     csrs: Csrs,
+    systick: SysTick,
 }
 
 impl Cpu {
@@ -116,6 +121,7 @@ impl Cpu {
             pending: None,
             asleep: false,
             csrs: Csrs::default(),
+            systick: SysTick::default(),
         }
     }
 
@@ -146,9 +152,10 @@ impl Cpu {
         self.asleep
     }
 
-    /// Let time pass up to `cycle` for a core that sleeps.
+    /// Let time pass up to `cycle` without executing anything. Only right
+    /// while the core sleeps, waits for an access, or goes round a loop that
+    /// changes nothing and `cycle` is where an iteration would have ended.
     pub fn skip_until(&mut self, cycle: u64) {
-        assert!(self.asleep, "only a core that sleeps skips time");
         self.now = self.now.max(cycle);
     }
 
@@ -252,7 +259,10 @@ impl Cpu {
                 if !addr.is_multiple_of(size.bytes()) {
                     return Err(Trap::Exception(Exception::LoadAlignment));
                 }
-                private_check(addr)?;
+                if let Some(value) = self.own_read(addr, size)? {
+                    self.set_x(rd, alu::load_extend(value, size, signed));
+                    return Ok(Progress::Done(ACCESS));
+                }
                 match bus.read(addr, size, ACCESS - 1)? {
                     Answer::Now(value) => self.set_x(rd, alu::load_extend(value, size, signed)),
                     Answer::Io(io) => {
@@ -268,7 +278,9 @@ impl Cpu {
                 if !addr.is_multiple_of(size.bytes()) {
                     return Err(Trap::Exception(Exception::StoreAlignment));
                 }
-                private_check(addr)?;
+                if self.own_write(addr, size, rs2)? {
+                    return Ok(Progress::Done(ACCESS));
+                }
                 if let Answer::Io(io) = bus.write(addr, size, rs2, ACCESS - 1)? {
                     self.pending = Some(Pending::Store);
                     return Ok(Progress::Waiting(io));
@@ -334,6 +346,34 @@ impl Cpu {
         Ok(Progress::Done(BASE))
     }
 
+    /// Read a register of the core's own, in the last cycle of a load. `None`
+    /// if the address is not one of the core's.
+    fn own_read(&mut self, addr: u32, size: Size) -> Result<Option<u32>, ComponentFault> {
+        if SYSTICK.contains(&addr) {
+            word_check(size)?;
+            let cycle = self.now + u64::from(ACCESS) - 1;
+            return self.systick.read(addr, cycle).map(Some);
+        }
+        if PFIC.contains(&addr) {
+            return Err(PFIC_UNMODELLED);
+        }
+        Ok(None)
+    }
+
+    /// Write a register of the core's own, at the end of the store's last
+    /// cycle. `false` if the address is not one of the core's.
+    fn own_write(&mut self, addr: u32, size: Size, value: u32) -> Result<bool, ComponentFault> {
+        if SYSTICK.contains(&addr) {
+            word_check(size)?;
+            self.systick.write(addr, value, self.now + u64::from(ACCESS))?;
+            return Ok(true);
+        }
+        if PFIC.contains(&addr) {
+            return Err(PFIC_UNMODELLED);
+        }
+        Ok(false)
+    }
+
     /// Enter the handler of `exception`, which the instruction at `at` raised.
     ///
     /// Section 2.2. "The MIE will not be cleared before entering the last
@@ -385,11 +425,11 @@ fn registers_exist(op: u32) -> bool {
     !(has_rd && rd(op) > 15 || has_rs1 && rs1(op) > 15 || has_rs2 && rs2(op) > 15)
 }
 
-/// Refuse an access to the registers of the core that are not modelled.
-fn private_check(addr: u32) -> Result<(), ComponentFault> {
-    if (PRIVATE_FIRST..=PRIVATE_LAST).contains(&addr) {
-        let what = if addr < 0xE000_F000 { "the PFIC" } else { "SysTick" };
-        return Err(ComponentFault::Unmodelled { what });
+/// Refuse an access to SysTick of less than a word. The manual does not say
+/// what it does.
+fn word_check(size: Size) -> Result<(), ComponentFault> {
+    if size == Size::Word {
+        return Ok(());
     }
-    Ok(())
+    Err(ComponentFault::Unmodelled { what: "an access to SysTick of less than a word" })
 }

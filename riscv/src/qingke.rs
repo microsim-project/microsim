@@ -1,18 +1,25 @@
-//! WCH's QingKe V2A core as the CH32V003 has it, and a bare machine with only
-//! flash and RAM for running programs without a chip around them.
+//! WCH's QingKe V2A core as the CH32V003 has it, a microcontroller around it,
+//! and a bare machine with only flash and RAM for running programs without a
+//! chip around them.
 //!
 //! The core runs RV32EC and WCH's own 16-bit loads and stores, XW. See [`cpu`]
-//! for what it does with the rest.
+//! for what it does with the rest, and
+//! [`mcu`] for how a chip is built.
 
 pub mod bare;
 mod compressed;
 pub mod cpu;
 mod csr;
+pub mod mcu;
+mod systick;
 
+#[cfg(test)]
+mod mcu_tests;
 #[cfg(test)]
 mod tests;
 
 pub use cpu::{Config, Cpu};
+pub use mcu::{Builder, Describe, Mcu, Standalone};
 use microsim_core::ComponentFault;
 
 use crate::{Answer, Cycles, Size};

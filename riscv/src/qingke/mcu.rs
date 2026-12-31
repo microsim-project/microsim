@@ -1,0 +1,212 @@
+//! A microcontroller with a QingKe V2A core as a device in a [`Sim`](sim::Sim):
+//! the core, its memories, and the peripherals around it.
+//!
+//! A chip crate describes its chip with a [`Builder`]: the config of its core,
+//! and a [`Layout`] of memory regions and aliases, peripherals at address
+//! ranges, and the pins they drive. What a chip is built from implements
+//! [`Describe`], which makes the builder once there is a simulation to add the
+//! chip's nets to.
+//!
+//! Running the chip in a simulation is [`microsim_core::chip`]'s part, the same
+//! for every core. The core takes no interrupts yet: a request of a peripheral
+//! has no effect, as nothing can enable one.
+
+pub use microsim_core::chip::layout::{Layout, Memory};
+use microsim_core::chip::{
+    self, BuildError, Core, IoAccess, Machine, Request, Step, SupplyPin, Wiring, layout,
+};
+pub use microsim_core::chip::{Chip, Io};
+use microsim_core::{ComponentFault, Lines, sim};
+
+use super::{Bus, Config, Cpu};
+use crate::encoding::opcode;
+use crate::{Answer, Cycles, Progress, Size};
+
+/// A microcontroller with a QingKe V2A core: a device in a [`Sim`](sim::Sim).
+pub type Mcu = Machine<Cpu>;
+
+/// A simulation with a single such chip in it.
+pub type Standalone = chip::Standalone<Cpu>;
+
+/// Describes a chip, to add it to a simulation: its [`Layout`], and the config
+/// of its core. See [`layout::Builder`].
+pub type Builder = layout::Builder<Config>;
+
+/// What a chip is built from, such as a vendor's description of it, or a
+/// [`Builder`] itself.
+///
+/// [`Standalone::new`](chip::Standalone::new) and [`Mcu::builder`] take
+/// anything that implements it.
+pub trait Describe: Send + 'static {
+    /// Describe the chip, adding the nets and drivers its peripherals need to
+    /// its component, through `sim`, with its pins on the board's nets that
+    /// `wiring` names.
+    fn describe(
+        self: Box<Self>,
+        sim: &mut sim::Builder,
+        wiring: Wiring,
+    ) -> Result<Builder, BuildError>;
+
+    /// The supply pins of the chip's package, if its description has them.
+    fn supplies(&self) -> Vec<SupplyPin> {
+        Vec::new()
+    }
+}
+
+impl<D: Describe> From<D> for Box<dyn Describe> {
+    fn from(describe: D) -> Self {
+        Box::new(describe)
+    }
+}
+
+impl Describe for Builder {
+    fn describe(self: Box<Self>, _: &mut sim::Builder, _: Wiring) -> Result<Builder, BuildError> {
+        Ok(*self)
+    }
+}
+
+/// What an instruction reaches: the chip's memory at once, and its peripherals
+/// through requests, which the chip performs while the instruction waits. A
+/// read that a peripheral can answer ahead of its cycle, with [`Chip::peek`],
+/// is answered at once too.
+struct InstructionBus<'a> {
+    mem: &'a mut Memory,
+    chip: &'a Chip,
+    /// The cycle the instruction started at.
+    start: u64,
+}
+
+impl Bus for InstructionBus<'_> {
+    /// An access to a peripheral, and the clock edge it happens at.
+    type Io = (u64, IoAccess);
+
+    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
+        self.mem.code_enter(addr)?;
+        self.mem
+            .fetch(addr, Size::Half)
+            .or_else(|| self.chip.peek(addr, Size::Half, self.start))
+            .map(|half| half as u16)
+            .ok_or(ComponentFault::BadProgramAddress { word_addr: addr })
+    }
+
+    fn read(
+        &mut self,
+        addr: u32,
+        size: Size,
+        cycle: Cycles,
+    ) -> Result<Answer<u32, Self::Io>, ComponentFault> {
+        self.mem.access_check(addr, size, false)?;
+        if let Some(value) = self.mem.fetch(addr, size) {
+            return Ok(Answer::Now(value));
+        }
+        let at = self.start + u64::from(cycle);
+        if let Some(value) = self.chip.peek(addr, size, at) {
+            return Ok(Answer::Now(value));
+        }
+        Ok(Answer::Io((at, IoAccess::Read(addr, size))))
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cycle: Cycles,
+    ) -> Result<Answer<(), Self::Io>, ComponentFault> {
+        self.mem.access_check(addr, size, true)?;
+        if let Some(result) = self.mem.store(addr, size, value) {
+            return result.map(Answer::Now);
+        }
+        // The write takes effect at the edge that ends its cycle.
+        let edge = self.start + u64::from(cycle) + 1;
+        Ok(Answer::Io((edge, IoAccess::Write(addr, size, value))))
+    }
+}
+
+/// Whether the instruction that starts with `half` changes nothing but the PC,
+/// if it jumps to itself: a jump or branch that takes its target from the
+/// instruction. One that links writes the same address each time round.
+fn is_direct_jump(half: u32) -> bool {
+    // Of the compressed instructions, quadrant 1 has the direct jumps, and no
+    // others that jump. RISC-V unprivileged ISA 20191213, table 16.6.
+    half & 0b11 == 0b01 || matches!(half & 0x7F, opcode::JAL | opcode::BRANCH)
+}
+
+impl Core for Cpu {
+    type Memory = Memory;
+    type Config = Box<dyn Describe>;
+
+    fn supplies(describe: &Box<dyn Describe>) -> Vec<SupplyPin> {
+        describe.supplies()
+    }
+
+    fn build(
+        sim: &mut sim::Builder,
+        describe: Box<dyn Describe>,
+        wiring: Wiring,
+    ) -> Result<Mcu, BuildError> {
+        let (config, layout) = describe.describe(sim, wiring)?.into_parts();
+        let refuse = |why: String| Err(BuildError::Config { chip: layout.name().into(), why });
+        let vector = config.reset_vector;
+        if layout.memories().peek(vector, Size::Half).is_none() {
+            return refuse(format!("the core starts at {vector:#010x}, where there is no memory"));
+        }
+        if layout.has_second_core() {
+            return refuse("a second core is not modelled for a QingKe V2A".into());
+        }
+        if layout.core_hearer().is_some() {
+            return refuse("a peripheral hears the core, but a QingKe V2A tells it nothing".into());
+        }
+        Ok(layout.machine(Cpu::new(config), None))
+    }
+
+    fn now(&self) -> u64 {
+        Cpu::now(self)
+    }
+
+    fn reset(&mut self, _: &mut Memory) {
+        Cpu::reset(self);
+    }
+
+    fn advance(
+        &mut self,
+        _: &Lines,
+        mem: &mut Memory,
+        chip: &Chip,
+    ) -> Result<Step, ComponentFault> {
+        let (at, start) = (self.pc, Cpu::now(self));
+        match self.begin(&mut InstructionBus { mem, chip, start })? {
+            Progress::Asleep => Ok(Step::Idle(1)),
+            Progress::Waiting((cycle, access)) => Ok(Step::Waiting(cycle, Request::Access(access))),
+            Progress::Illegal { pc, opcode, .. } => {
+                Err(ComponentFault::InvalidOpcode { pc, opcode })
+            }
+            // Its repetitions can be skipped, as long as the skipping stops
+            // where one of them would have ended anyway.
+            Progress::Done(cycles)
+                if self.pc == at && mem.fetch(at, Size::Half).is_some_and(is_direct_jump) =>
+            {
+                Ok(Step::Idle(u64::from(cycles)))
+            }
+            Progress::Done(_) => Ok(Step::Running),
+        }
+    }
+
+    fn resume(
+        &mut self,
+        answer: Result<u32, ComponentFault>,
+        _: &mut Memory,
+        _: &Chip,
+    ) -> Result<Step, ComponentFault> {
+        Cpu::resume(self, answer).map(|_| Step::Running)
+    }
+
+    /// Nothing wakes the core without the PFIC, which is not modelled.
+    fn has_work(&mut self, _: &Lines) -> bool {
+        false
+    }
+
+    fn skip_until(&mut self, cycle: u64) {
+        Cpu::skip_until(self, cycle);
+    }
+}
