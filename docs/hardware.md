@@ -88,8 +88,8 @@ QSPI, the USBD, the TEMP, the RNG, the PPI, the EGUs and the FPU's interrupt.
 The [LPC55S69][lpc55s69], with the first of its Cortex-M33 cores, the flash, the
 RAM, the clocks and peripheral resets of SYSCON, the oscillators and PLLs, which
 the PMC powers up, the pins with IOCON and the GPIO, their interrupts in PINT
-and the GINTs, the Flexcomm interfaces as USARTs, SPIs and I2Cs, and the
-access time of the flash controller. No other peripheral has a model yet.
+and the GINTs, the Flexcomm interfaces as USARTs, SPIs and I2Cs, the MRT, and
+the access time of the flash controller. No other peripheral has a model yet.
 
 ### WCH CH32V, in `microsim-ch32`
 

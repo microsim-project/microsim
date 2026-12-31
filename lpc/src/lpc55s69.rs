@@ -56,6 +56,8 @@
 //! interrupts. A board can wire them and the pads of the crystals, as nothing
 //! drives or reads the others.
 //!
+//! Of the timers, the MRT has a model.
+//!
 //! # Timing
 //!
 //! The core runs at the 12 MHz that UM11126 section 4.5 gives as the clock when
@@ -90,6 +92,7 @@ use crate::gpio::{self, Gpio};
 use crate::groups::{Area, Group, groups};
 use crate::inputmux::{self, Inputmux};
 use crate::iocon::{self, Iocon};
+use crate::mrt::{self, Mrt};
 use crate::pads::{self, INTERFACES, LINES, Line, Lines, Pads};
 use crate::pfr::Pfr;
 use crate::pint::{self, Pint};
@@ -504,6 +507,13 @@ impl Config {
                         return Err(format!("its {name} does not have one interrupt"));
                     };
                     self.group_add(builder, &group, Gint::new(irq))
+                }
+                "MRT0" => {
+                    bus::check(chip, "MRT0", mrt::REGISTERS)?;
+                    let [irq] = group.interrupts()[..] else {
+                        return Err("its MRT0 does not have one interrupt".into());
+                    };
+                    self.group_add(builder, &group, Mrt::new(irq))
                 }
                 name if name.starts_with("FLEXCOMM") => {
                     let number = flexcomms.len();

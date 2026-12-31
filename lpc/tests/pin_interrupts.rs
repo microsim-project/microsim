@@ -1,6 +1,5 @@
 //! PINT with INPUTMUX, and the GINTs, against the user manual, UM11126 rev 2.8.
 
-use microsim_asm::thumb_asm;
 use microsim_core::FindingKind;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId};
@@ -253,61 +252,17 @@ fn a_sticky_edge_lasts_until_the_pattern_is_written() {
     assert_eq!(matches(&mut b), 0);
 }
 
-/// Counts at 0x20000000 the interrupts of each exception number, in words, and
-/// has each write the word at 0x20000004 to the address at 0x20000000.
-fn counter() -> Bench {
-    Bench::running(thumb_asm!(
-        cpu = "cortex-m33",
-        base = "0x0",
-        "
-            .word 0x20010000, main
-            .fill 14, 4, 0
-            .rept 48
-            .word handler
-            .endr
-            .thumb_func
-        main:
-            ldr r0, =0xE000E100
-            mov r1, #0xFC
-            str r1, [r0]
-            mov r1, #0xF
-            str r1, [r0, #4]
-            b .
-            .thumb_func
-        handler:
-            mrs r0, ipsr
-            ldr r1, =0x20000000
-            ldr r2, [r1, r0, lsl #2]
-            add r2, #1
-            str r2, [r1, r0, lsl #2]
-            ldr r2, [r1]
-            ldr r3, [r1, #4]
-            str r3, [r2]
-            ldr r3, [r2]
-            bx lr
-        "
-    ))
-}
-
-/// Have the handler of [`counter`] write `value` to `addr`.
-fn acknowledges(b: &mut Bench, addr: u32, value: u32) {
-    b.wait(Time::from_us(10)).unwrap();
-    b.write(0x2000_0000, addr);
-    b.write(0x2000_0004, value);
-}
-
 /// How often it ran for `irq`.
 fn count(b: &mut Bench, irq: u32) -> u32 {
     b.wait(Time::from_us(20)).unwrap();
-    b.read(0x2000_0000 + 4 * (16 + irq))
+    b.interrupts(irq)
 }
 
 /// Section 19.3: "interrupts #4 through #7 for pin interrupts 0 to 3, and 32
 /// through 35 for pin interrupts 4 through 7".
 #[test]
 fn each_input_has_an_interrupt_of_its_own() {
-    let mut b = counter();
-    acknowledges(&mut b, IST, 0xFF);
+    let mut b = Bench::counting(IST, 0xFF);
     let [pin] = pins(&mut b, [5]);
     b.write(IENR, 0xFF);
     for (input, irq) in (0..).zip([4, 5, 6, 7, 32, 33, 34, 35]) {
@@ -323,9 +278,8 @@ fn each_input_has_an_interrupt_of_its_own() {
 /// one interrupt, at each edge. Figures 61 and 62: only within the level.
 #[test]
 fn a_non_sticky_edge_requests_one_interrupt() {
-    let mut b = counter();
-    // Which changes nothing.
-    acknowledges(&mut b, PINTSEL0 + 4 * 7, NO_PIN);
+    // What the handler writes changes nothing.
+    let mut b = Bench::counting(PINTSEL0 + 4 * 7, NO_PIN);
     let [level, edge] = pins(&mut b, [0, 1]);
     b.write(PINTSEL0, 0);
     b.write(PINTSEL0 + 4, 1);
@@ -458,8 +412,7 @@ fn a_level_triggered_group_sets_int_again() {
 #[test]
 fn each_group_has_an_interrupt_of_its_own() {
     for (gint, irq) in [(GINT0, 2), (GINT1, 3)] {
-        let mut b = counter();
-        acknowledges(&mut b, gint, INT);
+        let mut b = Bench::counting(gint, INT);
         let [pin] = pins(&mut b, [4]);
         b.write(gint + PORT_ENA0, 1 << 4);
         drive(&mut b, pin, Drive::High);

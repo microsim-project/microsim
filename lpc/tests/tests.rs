@@ -9,6 +9,7 @@ mod gpio;
 mod i2c;
 mod lpc55s69;
 mod lpc55s69_description;
+mod mrt;
 mod oscillators;
 mod pin_interrupts;
 mod pll;

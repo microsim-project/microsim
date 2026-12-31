@@ -17,6 +17,7 @@ mod i2c;
 mod inputmux;
 mod iocon;
 pub mod lpc55s69;
+mod mrt;
 mod pads;
 mod pfr;
 mod pint;

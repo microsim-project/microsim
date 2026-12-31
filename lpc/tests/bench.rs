@@ -1,5 +1,6 @@
 //! A chip that idles, whose registers a test reads and writes.
 
+use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Element, Level, NetId};
@@ -39,6 +40,53 @@ impl Bench {
         let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         mcu.load(&[Segment { addr: 0, data }]).unwrap();
         Bench(mcu)
+    }
+
+    /// A chip with all interrupts enabled that counts them. The handler writes
+    /// `value` to `addr` each time, to clear the request.
+    pub fn counting(addr: u32, value: u32) -> Bench {
+        // It counts by the number of the exception, in words from 0x20000000
+        // on, the first two of which are `addr` and `value`.
+        let mut b = Bench::running(thumb_asm!(
+            cpu = "cortex-m33",
+            base = "0x0",
+            "
+                .word 0x20010000, main
+                .fill 14, 4, 0
+                .rept 48
+                .word handler
+                .endr
+                .thumb_func
+            main:
+                ldr r0, =0xE000E100
+                mov r1, #-1
+                str r1, [r0]
+                str r1, [r0, #4]
+                b .
+                .thumb_func
+            handler:
+                mrs r0, ipsr
+                ldr r1, =0x20000000
+                ldr r2, [r1, r0, lsl #2]
+                add r2, #1
+                str r2, [r1, r0, lsl #2]
+                ldr r2, [r1]
+                ldr r3, [r1, #4]
+                str r3, [r2]
+                ldr r3, [r2]
+                bx lr
+            "
+        ));
+        b.wait(Time::from_us(10)).unwrap();
+        b.write(0x2000_0000, addr);
+        b.write(0x2000_0004, value);
+        b
+    }
+
+    /// How often the handler of a chip that [`Bench::counting`] made ran for
+    /// the interrupt `irq`.
+    pub fn interrupts(&mut self, irq: u32) -> u32 {
+        self.read(0x2000_0000 + 4 * (16 + irq))
     }
 
     pub fn read(&mut self, addr: u32) -> u32 {
