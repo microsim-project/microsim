@@ -7,8 +7,9 @@ use microsim_asm::thumb_asm;
 use microsim_loader::{EM_ARM, elf_parse};
 use microsim_stm32::stm32f411::{Config, Standalone, device};
 
-use super::{Buffer, Pins, read};
+use super::{Pins, read};
 use crate::benchmark::Run;
+use crate::memory::Buffer;
 
 const PINS: Pins = Pins { cs: "PA4", clk: "PA5", di: "PA7", r#do: "PA6" };
 const BUFFER: Buffer = Buffer { address: 0x2000_0400, size: 1024 };

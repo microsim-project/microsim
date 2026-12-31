@@ -8,8 +8,9 @@ use microsim_loader::ihex_parse;
 use microsim_stm8::chip::Config;
 use microsim_stm8::stm8s103::{Standalone, device};
 
-use super::{Buffer, Pins, read};
+use super::{Pins, read};
 use crate::benchmark::Run;
+use crate::memory::Buffer;
 
 const PINS: Pins = Pins { cs: "PC4", clk: "PC5", di: "PC6", r#do: "PC7" };
 /// Filled four times, as the chip has 1 KiB of RAM.

@@ -8,8 +8,9 @@ use microsim_asm::thumb_asm;
 use microsim_core::param::Param;
 use microsim_rp::rp2040::{Config, Standalone, device};
 
-use super::{Buffer, Pins, read};
+use super::{Pins, read};
 use crate::benchmark::Run;
+use crate::memory::Buffer;
 use crate::rp2040::rom;
 
 const PINS: Pins = Pins { cs: "GPIO1", clk: "GPIO2", di: "GPIO3", r#do: "GPIO0" };

@@ -5,9 +5,10 @@
 
 use microsim_asm::avr_asm;
 
-use super::{Buffer, Pins, read};
+use super::{Pins, read};
 use crate::benchmark::Run;
 use crate::boards;
+use crate::memory::Buffer;
 
 const PINS: Pins = Pins { cs: "PB2", clk: "PB5", di: "PB3", r#do: "PB4" };
 const BUFFER: Buffer = Buffer { address: 0x0100, size: 1024 };

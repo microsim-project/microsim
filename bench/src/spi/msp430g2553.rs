@@ -5,9 +5,10 @@
 
 use microsim_asm::msp430_asm;
 
-use super::{Buffer, Pins, read};
+use super::{Pins, read};
 use crate::benchmark::Run;
 use crate::boards;
+use crate::memory::Buffer;
 
 const PINS: Pins = Pins { cs: "P1.4", clk: "P1.5", di: "P1.7", r#do: "P1.6" };
 /// Filled four times, as the chip has 512 bytes of RAM.
