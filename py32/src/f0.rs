@@ -50,8 +50,9 @@ pub const FAMILY: Family = Family {
     msi: None,
     // Datasheet V1.8 table 5-16.
     lsi_start_up: "tStab(LSI)",
+    nrst_option: "NRST_MODE",
     nrst_mode,
-    nrst_pulse: "VNF(NRST)",
+    nrst_pulse: Some("VNF(NRST)"),
     // Reference manual V1.6 section 7.1.3: "the reset generated inside the
     // chip is not output on the NRST pin". No document gives a wait after
     // tRSTTEMPO.

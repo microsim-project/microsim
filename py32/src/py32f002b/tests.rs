@@ -122,7 +122,7 @@ fn the_lsi_and_the_reset_time_are_typically_those_of_the_datasheet() {
 #[test]
 fn the_reset_pin_filters_pulses_up_to_20_us() {
     let expected = Limits { minimum: Some(Time::from_us(20)), typical: None, maximum: None };
-    assert_eq!(device().nrst_pulse, expected);
+    assert_eq!(device().nrst_pulse, Some(expected));
 }
 
 /// RM section 8.6.2: "After power-on,24 MHz is selected by default." Sections

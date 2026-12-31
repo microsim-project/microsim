@@ -8,7 +8,7 @@ What changes for users of `microsim-stm32`.
 - Breaking: uses `microsim-arm` 0.3.0, `microsim-core` 0.3.0, `microsim-desc`
   0.3.0 and `microsim-loader` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.
-- Has what `microsim-py32` 0.3.0 needs.
+- Has what `microsim-py32` 0.3.0 and `microsim-ch32` 0.1.0 need.
 - A USART or LPUART whose UE is cleared while it sends, but for those of the
   STM32F411, discards what it was sending, which was a fault. ST's HAL does so
   during the idle frame.

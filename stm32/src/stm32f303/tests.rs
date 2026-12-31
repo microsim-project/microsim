@@ -169,7 +169,7 @@ fn the_temporization_is_the_stm32f303xbcs() {
 #[test]
 fn a_pulse_on_nrst_of_500_ns_is_not_filtered() {
     let expected = Limits { minimum: Some(Time::from_ns(500)), typical: None, maximum: None };
-    assert_eq!(device().nrst_pulse, expected);
+    assert_eq!(device().nrst_pulse, Some(expected));
 }
 
 /// DocID026415 rev 5 table 40: fHSI is 8 MHz, off by -2.8 to 3.8 % over

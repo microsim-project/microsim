@@ -124,7 +124,7 @@ fn the_temporization_is_that_of_table_19() {
 #[test]
 fn a_pulse_on_nrst_of_300_ns_is_not_filtered() {
     let expected = Limits { minimum: Some(Time::from_ns(300)), typical: None, maximum: None };
-    assert_eq!(device().nrst_pulse, expected);
+    assert_eq!(device().nrst_pulse, Some(expected));
 }
 
 /// DS10314 rev 8 table 39: fHSI is 16 MHz, off by -8 to 5.5 % from -40 to 125

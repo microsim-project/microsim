@@ -1,12 +1,13 @@
 //! A family of chips defined outside the crate, as another vendor's crate
 //! does whose chips share some of the STM32's peripherals: it has the GPIO
-//! port's model from here and an RCC of its own, and its option NRST_MODE
-//! has one bit.
+//! port's model from here and an RCC of its own, its option for the pin NRST
+//! has another name and one bit, and its datasheet gives no shortest pulse on
+//! it.
 
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::Level;
+use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::{Fault, PeripheralFault};
 use microsim_loader::{EM_ARM, elf_parse};
 use microsim_stm32::clocks::FlashLimits;
@@ -30,8 +31,9 @@ const OTHER: Family = Family {
     hsi: Symbols { hz: 24_000_000, frequency: "fHSI", start_up: "tHSI" },
     msi: None,
     lsi_start_up: "tLSI",
+    nrst_option: "RST_PIN",
     nrst_mode: |value| Ok(if value == 0 { NrstMode::Input } else { NrstMode::Gpio }),
-    nrst_pulse: "VNF(NRST)",
+    nrst_pulse: None,
     reset: microsim_stm32::reset::Traits::STM32,
     remaps: &[],
     strengths: &[],
@@ -176,7 +178,7 @@ checked = true
 
 [fuse.USER.fields]
 DOG_SW = 0
-NRST_MODE = 1
+RST_PIN = 1
 
 [pad]
 PA5 = { functions = ["SPARE"], checked = true }
@@ -199,7 +201,6 @@ checked = true
 
 [parameter]
 tRSTTEMPO = { type = "time", typical = "1 us", maximum = "2 us", checked = true }
-"VNF(NRST)" = { type = "time", minimum = "350 ns", checked = true }
 fLSI = { type = "frequency", typical = "32 kHz", checked = true }
 fHSI = { type = "frequency", typical = "24 MHz", checked = true }
 tHSI = { type = "time", typical = "1 us", checked = true }
@@ -263,14 +264,44 @@ fn a_model_of_another_crate_names_the_register_it_does_not_implement() {
     assert!(text.contains("RCC") && text.contains("CFGR"), "{text}");
 }
 
-/// The family says what its NRST_MODE means: as the reset pin, the pad has
-/// its pull-up. It need not have the STM32C0's option IRHEN.
+/// The family says which option NRST has and what its values mean: as the reset
+/// pin, the pad has its pull-up. It need not have the STM32C0's option IRHEN.
 #[test]
 fn a_family_of_another_crate_has_its_own_nrst_mode_and_no_irhen() {
     assert!(!device().has_option("IRHEN"));
     for (mode, level) in [(0, Level::High), (1, Level::Floating)] {
-        let config = Config::new(device()).option("NRST_MODE", mode).skip_start_up();
+        let config = Config::new(device()).option("RST_PIN", mode).skip_start_up();
         let mcu = Standalone::new(config).unwrap();
-        assert_eq!(mcu.nets().level(mcu.pad("PF2").unwrap()), level, "NRST_MODE {mode}");
+        assert_eq!(mcu.nets().level(mcu.pad("PF2").unwrap()), level, "RST_PIN {mode}");
     }
+}
+
+/// Without a shortest pulse in the datasheet, no pulse on NRST is too short.
+#[test]
+fn a_family_without_a_shortest_pulse_finds_none_too_short() {
+    let config = Config::new(device()).option("RST_PIN", 0).skip_start_up();
+    let mut mcu = Standalone::new(config).unwrap();
+    let halt = thumb_asm!(".word 0x20001000, main\n.thumb_func\nmain: b .");
+    mcu.load(&elf_parse(halt, EM_ARM).unwrap()).unwrap();
+    let net = mcu.pad("PF2").unwrap();
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let button = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
+    mcu.driver_schedule(button, Drive::Low, Time::from_us(10));
+    mcu.driver_schedule(button, Drive::HighZ, Time::from_us(10) + Time::from_ps(100));
+    // A finding would be an error here.
+    assert_eq!(mcu.advance_to(Time::from_us(20)), Ok(Stop::Deadline));
+}
+
+/// A chip with a core that this crate has no chips of is for the family's own
+/// crate to build.
+#[test]
+fn a_chip_with_a_risc_v_core_is_not_built_as_an_mcu() {
+    let (before, rest) = CHIP.split_once("[core.arm]").unwrap();
+    let (_, after) = rest.split_once("reset_hz").unwrap();
+    let chip = format!("{before}[core.qingkev2a]\nreset_hz{after}");
+    let chip = microsim_desc::load(FILE, &[("clocks", RCC), ("port", PORT)], &chip).unwrap();
+    let device = Box::leak(Box::new(Description::new(OTHER, &chip, "OTHER1A").unwrap()));
+    let error = Standalone::new(Config::new(device)).err().unwrap().to_string();
+    assert!(error.contains("its core is a QingKe V2A: build it with microsim-ch32"), "{error}");
 }

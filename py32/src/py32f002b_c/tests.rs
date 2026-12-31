@@ -94,7 +94,7 @@ fn every_part_can_be_built_and_has_24_kb_of_flash_and_3_kb_of_sram() {
 #[test]
 fn the_reset_pin_filters_pulses_up_to_40_us() {
     let expected = Limits { minimum: Some(Time::from_us(40)), typical: None, maximum: None };
-    assert_eq!(device().nrst_pulse, expected);
+    assert_eq!(device().nrst_pulse, Some(expected));
 }
 
 /// RM section 8.6.2: "When powered on, 24 MHz is selected by default", with the

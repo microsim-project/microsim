@@ -24,8 +24,27 @@ pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
 /// crate that defines a family of its own.
 #[doc(hidden)]
 pub fn blueprint_in(family: Family, chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
-    Ok(Box::new(Stm32(Config::new(description(family, chip, part)?))))
+    let config = Config::new(description(family, chip, part)?);
+    Ok(Box::new(Stm32 { config, elf_machine: EM_ARM, place: part::place::<Cpu> }))
 }
+
+/// [`blueprint_in`] for a family with another core than an ARMv6-M one: ELF
+/// files for it are for the machine `elf_machine`, and `place` places the part.
+#[doc(hidden)]
+pub fn blueprint_with(
+    family: Family,
+    chip: &Chip,
+    part: &str,
+    elf_machine: u16,
+    place: Place,
+) -> Result<Box<dyn Blueprint>, Error> {
+    let config = Config::new(description(family, chip, part)?);
+    Ok(Box::new(Stm32 { config, elf_machine, place }))
+}
+
+/// Places a part in a simulation, as [`part::place`] does.
+#[doc(hidden)]
+pub type Place = fn(Config, &str, Wiring, &[Segment], &mut Sim) -> Result<Part, BuildError>;
 
 /// What a chip's description files do not give: its family.
 fn family(chip: &Chip) -> Result<Family, Error> {
@@ -52,20 +71,24 @@ fn description(family: Family, chip: &Chip, part: &str) -> Result<&'static Descr
     Ok(description)
 }
 
-struct Stm32(Config);
+struct Stm32 {
+    config: Config,
+    elf_machine: u16,
+    place: Place,
+}
 
 impl Blueprint for Stm32 {
     fn elf_machine(&self) -> Option<u16> {
-        Some(EM_ARM)
+        Some(self.elf_machine)
     }
 
     /// The options are an STM32's fuses.
     fn fuse(&mut self, name: &str, value: u32) -> Result<(), SetupError> {
-        self.0.option_set(name, value)
+        self.config.option_set(name, value)
     }
 
     fn revision(&mut self, name: &str) -> Result<(), SetupError> {
-        self.0 = self.0.clone().revision(name)?;
+        self.config = self.config.clone().revision(name)?;
         Ok(())
     }
 
@@ -75,21 +98,21 @@ impl Blueprint for Stm32 {
         value: &dyn Parameter,
         force: bool,
     ) -> Result<(), SetupError> {
-        self.0 = match force {
-            false => self.0.clone().param(symbol, value)?,
-            true => self.0.clone().param_force(symbol, value)?,
+        self.config = match force {
+            false => self.config.clone().param(symbol, value)?,
+            true => self.config.clone().param_force(symbol, value)?,
         };
         Ok(())
     }
 
     fn params(&mut self, param: Param) {
-        self.0 = self.0.clone().params(param);
+        self.config = self.config.clone().params(param);
     }
 
     fn memory(&self, name: &str) -> Result<u32, SetupError> {
         match name {
-            "flash" => Ok(self.0.device.flash.0),
-            _ => Err(SetupError::unknown(&self.0.device.name, Item::Memory, name, ["flash"])),
+            "flash" => Ok(self.config.device.flash.0),
+            _ => Err(SetupError::unknown(&self.config.device.name, Item::Memory, name, ["flash"])),
         }
     }
 
@@ -102,12 +125,12 @@ impl Blueprint for Stm32 {
         firmware: &[Segment],
         sim: &mut Sim,
     ) -> Result<Part, BuildError> {
-        if !self.0.device.family.temperature_sensor {
-            return part::place::<Cpu>(self.0, reference, wiring, firmware, sim);
+        if !self.config.device.family.temperature_sensor {
+            return (self.place)(self.config, reference, wiring, firmware, sim);
         }
         let die = Die::new(sim);
-        let config = self.0.temperature(die.temperature().clone());
-        let part = part::place::<Cpu>(config, reference, wiring, firmware, sim)?;
+        let config = self.config.temperature(die.temperature().clone());
+        let part = (self.place)(config, reference, wiring, firmware, sim)?;
         Ok(part.with_handle(Some(Handle::new(die))))
     }
 }

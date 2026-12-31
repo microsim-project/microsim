@@ -163,5 +163,5 @@ fn a_dma_request_of_spi2_is_refused() {
 #[test]
 fn the_reset_pin_filters_pulses_up_to_40_us() {
     let expected = Limits { minimum: Some(Time::from_us(40)), typical: None, maximum: None };
-    assert_eq!(device().nrst_pulse, expected);
+    assert_eq!(device().nrst_pulse, Some(expected));
 }

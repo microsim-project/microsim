@@ -699,6 +699,8 @@ pub enum Taken {
     Hse,
     /// The clock output LSCO is on, and has it.
     Lsco,
+    /// The debug interface has it, on a chip whose AFIO can take it away.
+    Debug,
 }
 
 impl Taken {
@@ -711,6 +713,7 @@ impl Taken {
             Taken::Lse => "a change of a GPIO pin that the LSE has while it runs",
             Taken::Hse => "a change of a GPIO pin that the HSE has while it runs",
             Taken::Lsco => "a change of a GPIO pin that LSCO has while it is on",
+            Taken::Debug => "a change of a GPIO pin that the debug interface has",
         }
     }
 
@@ -721,6 +724,7 @@ impl Taken {
             Taken::Lse => "an EXTI line on a pin that the LSE has while it runs",
             Taken::Hse => "an EXTI line on a pin that the HSE has while it runs",
             Taken::Lsco => "an EXTI line on a pin that LSCO has while it is on",
+            Taken::Debug => "an EXTI line on a pin that the debug interface has",
         }
     }
 }
@@ -865,9 +869,9 @@ pub struct Description {
     #[doc(hidden)]
     pub temporization: Limits<Time>,
     /// The shortest pulse on NRST that is not filtered, the chip's parameter
-    /// that [`Family::nrst_pulse`] names.
+    /// that [`Family::nrst_pulse`] names, if its datasheet gives one.
     #[doc(hidden)]
-    pub nrst_pulse: Limits<Time>,
+    pub nrst_pulse: Option<Limits<Time>>,
     /// The HSI's frequency, the chip's parameter that [`Family::hsi`] names.
     #[doc(hidden)]
     pub hsi_frequency: Limits<Frequency>,
@@ -958,13 +962,16 @@ impl Description {
 
 /// A chip's core, which decides the type of the chip that is built: an
 /// [`Mcu`] around the ARMv6-M core, a [`v7m::Mcu`] around the ARMv7-M one or a
-/// [`v8m::Mcu`] around the ARMv8-M one.
+/// [`v8m::Mcu`] around the ARMv8-M one. A crate with a family that has another
+/// core builds its chips itself, with [`Config::with_core`].
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub enum CoreConfig {
     Armv6m(microsim_arm::Config),
     Armv7m(v7m::Config),
     Armv8m(v8m::Config),
+    /// WCH's, for `microsim-ch32`.
+    QingkeV2a,
 }
 
 impl CoreConfig {
@@ -974,6 +981,7 @@ impl CoreConfig {
             CoreConfig::Armv6m(_) => "its core is ARMv6-M: build it as an Mcu",
             CoreConfig::Armv7m(_) => "its core is ARMv7-M: build it as a v7m::Mcu",
             CoreConfig::Armv8m(_) => "its core is ARMv8-M: build it as a v8m::Mcu",
+            CoreConfig::QingkeV2a => "its core is a QingKe V2A: build it with microsim-ch32",
         }
     }
 }
@@ -1116,12 +1124,15 @@ pub struct Family {
     pub msi: Option<&'static str>,
     /// The symbol of the LSI's start-up time, as the datasheets write it.
     pub lsi_start_up: &'static str,
-    /// What a value of the option NRST_MODE makes of the pin that carries
+    /// The option that says what the pad which carries NRST is.
+    pub nrst_option: &'static str,
+    /// What a value of [`Family::nrst_option`] makes of the pin that carries
     /// NRST, or why the value is refused.
     pub nrst_mode: fn(u32) -> Result<reset::NrstMode, String>,
     /// The symbol of the shortest pulse on NRST that is not filtered, as the
-    /// datasheets write it.
-    pub nrst_pulse: &'static str,
+    /// datasheets write it, if they give one. Without it, no pulse is too
+    /// short.
+    pub nrst_pulse: Option<&'static str>,
     /// What the reset logic has of its own.
     pub reset: reset::Traits,
     /// The bits of SYSCFG that put a GPIO on the pin of another.
@@ -1196,8 +1207,9 @@ impl Family {
         hsi: hsi::Symbols { hz: 48_000_000, frequency: "fHSI48", start_up: "tsu(HSI48)" },
         msi: None,
         lsi_start_up: "tSU(LSI)",
+        nrst_option: "NRST_MODE",
         nrst_mode: reset::NrstMode::from_option,
-        nrst_pulse: "VNF(NRST)",
+        nrst_pulse: Some("VNF(NRST)"),
         reset: reset::Traits::STM32,
         remaps: syscfg::REMAPS,
         strengths: syscfg::FAST_MODE_PLUS,
@@ -1227,8 +1239,9 @@ impl Family {
         hsi: hsi::Symbols { hz: 16_000_000, frequency: "fHSI16", start_up: "tsu(HSI16)" },
         msi: None,
         lsi_start_up: "tSU(LSI)",
+        nrst_option: "NRST_MODE",
         nrst_mode: reset::NrstMode::from_option,
-        nrst_pulse: "VNF(NRST)",
+        nrst_pulse: Some("VNF(NRST)"),
         reset: reset::Traits::STM32,
         remaps: syscfg::REMAPS,
         strengths: syscfg::G0_FAST_MODE_PLUS,
@@ -1264,8 +1277,9 @@ impl Family {
         lsi_start_up: "tsu(LSI)",
         // RM0316 rev 10 table 14 has no such option: NRST is a pin of its
         // own.
+        nrst_option: "NRST_MODE",
         nrst_mode: |_| Err("the STM32F3 has no option NRST_MODE".into()),
-        nrst_pulse: "VNF(NRST)",
+        nrst_pulse: Some("VNF(NRST)"),
         reset: reset::Traits::STM32,
         remaps: &[],
         strengths: syscfg::f3::FAST_MODE_PLUS,
@@ -1299,9 +1313,10 @@ impl Family {
         // DS10314 rev 8 table 40.
         lsi_start_up: "tsu(LSI)",
         // RM0383 rev 4 table 9 has no such option: NRST is a pin of its own.
+        nrst_option: "NRST_MODE",
         nrst_mode: |_| Err("the STM32F4 has no option NRST_MODE".into()),
         // DS10314 rev 8 table 56.
-        nrst_pulse: "VNF(NRST)",
+        nrst_pulse: Some("VNF(NRST)"),
         reset: reset::Traits::STM32,
         remaps: &[],
         strengths: &[],
@@ -1351,9 +1366,10 @@ impl Family {
         lsi_start_up: "tSU(LSI)",
         // RM0456 rev 7 section 7.9.13 has no such option: NRST is a pin of its
         // own.
+        nrst_option: "NRST_MODE",
         nrst_mode: |_| Err("the STM32U5 has no option NRST_MODE".into()),
         // DS14216 rev 5 table 102.
-        nrst_pulse: "tNF(NRST)",
+        nrst_pulse: Some("tNF(NRST)"),
         // RM0456 rev 7 section 11.3 gives no wait after tRSTTEMPO.
         reset: reset::Traits { load_cycles: 0, ..reset::Traits::STM32 },
         remaps: &[],
@@ -1611,7 +1627,7 @@ impl Description {
             backup_sram: has("bkpsram").then(|| memory("bkpsram")).transpose()?,
             gates: gates(family, chip, &peripherals)?,
             routes: routes(family, chip)?,
-            nrst: nrst(chip, &pins)?,
+            nrst: nrst(family, chip, &pins)?,
             inputs: Inputs::new(chip)?,
             lse_pins: crystal_pins(&[family.lse_signals], chip, &pins)?,
             hse_pins: crystal_pins(family.hse_signals, chip, &pins)?,
@@ -1628,7 +1644,7 @@ impl Description {
             ],
             options: chip.fuses.iter().filter(|fuse| fuse.checked).cloned().collect(),
             temporization: time(chip, "tRSTTEMPO")?,
-            nrst_pulse: time(chip, family.nrst_pulse)?,
+            nrst_pulse: family.nrst_pulse.map(|symbol| time(chip, symbol)).transpose()?,
             hsi_frequency: frequency(chip, family.hsi.frequency)?,
             hsi_start_up: time(chip, family.hsi.start_up)?,
             msi_frequency: family.msi.map(|symbol| frequency(chip, symbol)).transpose()?,
@@ -1733,7 +1749,8 @@ fn core_config(chip: &Chip, deep_sleep: bool, flash: u32) -> Result<(CoreConfig,
             }),
             core.reset_hz,
         ),
-        _ => return error(format!("{} does not have an Arm core", chip.name)),
+        Core::QingkeV2a(core) => (CoreConfig::QingkeV2a, core.reset_hz),
+        _ => return error(format!("{}'s core is not one that these models work with", chip.name)),
     };
     Ok(config)
 }
@@ -1848,9 +1865,10 @@ fn pins(chip: &Chip, name: &str) -> Result<(Vec<String>, Vec<Vec<String>>), Erro
 
 /// The pad among `pins` that carries NRST, if any.
 ///
-/// The option bytes have to say what the pad of a port is, with NRST_MODE. A
-/// pad of its own is always the reset pin.
-fn nrst(chip: &Chip, pins: &[String]) -> Result<Option<String>, Error> {
+/// The option bytes have to say what the pad of a port is, with
+/// [`Family::nrst_option`]. A pad of its own is always the reset pin.
+fn nrst(family: Family, chip: &Chip, pins: &[String]) -> Result<Option<String>, Error> {
+    let option = family.nrst_option;
     let carries = |pad: &&microsim_desc::Pad| {
         let nrst = |function: &microsim_desc::Function| {
             function.peripheral.is_none() && function.signal == "NRST"
@@ -1864,8 +1882,8 @@ fn nrst(chip: &Chip, pins: &[String]) -> Result<Option<String>, Error> {
         [pad] if pad.port.is_none() => Ok(Some(pad.name.clone())),
         [pad] => {
             let checked = chip.fuses.iter().filter(|fuse| fuse.checked);
-            if !checked.flat_map(|fuse| &fuse.fields).any(|field| field.name == "NRST_MODE") {
-                return error(format!("NRST is on {}, but no checked option NRST_MODE", pad.name));
+            if !checked.flat_map(|fuse| &fuse.fields).any(|field| field.name == option) {
+                return error(format!("NRST is on {}, but no checked option {option}", pad.name));
             }
             Ok(Some(pad.name.clone()))
         }
@@ -2381,11 +2399,12 @@ pub struct Config {
 }
 
 /// The options whose effect is modelled, besides the family's
-/// [`Family::watchdog_option`] and [`Family::modelled_options`].
+/// [`Family::nrst_option`], [`Family::watchdog_option`] and
+/// [`Family::modelled_options`].
 ///
 /// The others have to be as shipped. NBOOT1 chooses between the boot areas
 /// other than main flash (RM0490 rev 6 table 9), which are not modelled.
-const MODELLED_OPTIONS: [&str; 3] = ["NRST_MODE", "IRHEN", "NBOOT1"];
+const MODELLED_OPTIONS: [&str; 2] = ["IRHEN", "NBOOT1"];
 
 impl Config {
     /// The part `device`, as it comes out of reset, with its pins on nets
@@ -2527,14 +2546,16 @@ impl Config {
         found.unwrap_or_else(|| panic!("the {} has no option {name}", device.name))
     }
 
-    /// What NRST_MODE makes of the pin that carries NRST, or why the chip
-    /// would not run as the options ask.
+    /// What [`Family::nrst_option`] makes of the pin that carries NRST, or why
+    /// the chip would not run as the options ask.
     fn nrst_mode(&self) -> Result<reset::NrstMode, String> {
         let device = self.device;
+        let option = device.family.nrst_option;
         for (word, &value) in device.options.iter().zip(&self.options) {
             for field in &word.fields {
                 let mask = field.mask();
                 if MODELLED_OPTIONS.contains(&field.name.as_str())
+                    || field.name == option
                     || field.name == device.family.watchdog_option
                     || device.family.modelled_options.contains(&field.name.as_str())
                     || (value ^ word.shipped) & mask == 0
@@ -2550,8 +2571,8 @@ impl Config {
             }
         }
         match device.nrst {
-            Some(_) if device.has_option("NRST_MODE") => {
-                (device.family.nrst_mode)(self.option_value("NRST_MODE"))
+            Some(_) if device.has_option(option) => {
+                (device.family.nrst_mode)(self.option_value(option))
             }
             // No pin, or one that is always the reset pin.
             _ => Ok(reset::NrstMode::Bidirectional),
@@ -2672,14 +2693,16 @@ impl Describe<v8m::Config> for Config {
 
 impl Config {
     /// The error of building the chip around a core that is not its own.
-    fn other_core(&self) -> BuildError {
+    #[doc(hidden)]
+    pub fn other_core(&self) -> BuildError {
         let why = self.device.core.other().into();
         BuildError::Config { chip: self.device.name.clone(), why }
     }
 
-    /// The chip around a core configured as `core`, whichever core that
-    /// is.
-    fn with_core<K>(
+    /// The chip around a core configured as `core`, whichever core that is: for
+    /// a crate whose family has a core that this one does not build.
+    #[doc(hidden)]
+    pub fn with_core<K>(
         self,
         sim: &mut sim::Builder,
         wiring: Wiring,
@@ -2726,7 +2749,9 @@ impl Config {
             true => None,
             false => Some(time("tRSTTEMPO", &device.temporization)?),
         };
-        let shortest_pulse = time(device.family.nrst_pulse, &device.nrst_pulse)?;
+        let pulse = device.family.nrst_pulse.zip(device.nrst_pulse.as_ref());
+        let shortest_pulse =
+            pulse.map_or(Ok(Time::ZERO), |(symbol, limits)| time(symbol, limits))?;
         let reset_times = reset::Times { temporization, shortest_pulse };
         let values = Values::of(device, &params, sim, component).map_err(refused)?;
         let family = device.family;
@@ -3505,7 +3530,7 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
     }
 
     #[test]
-    fn a_chip_without_an_arm_core_is_refused() {
+    fn a_chip_with_a_core_of_another_kind_is_refused() {
         let chip = sample(|text| match (text.find("[core.arm]"), text.find("[memory]")) {
             (Some(arm), Some(end)) => {
                 format!(
@@ -3516,7 +3541,10 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
             }
             _ => text.into(),
         });
-        assert_eq!(chip.unwrap_err().message, "SAMPLE32 does not have an Arm core");
+        assert_eq!(
+            chip.unwrap_err().message,
+            "SAMPLE32's core is not one that these models work with"
+        );
     }
 
     #[test]
