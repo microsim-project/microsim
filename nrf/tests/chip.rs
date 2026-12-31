@@ -47,6 +47,16 @@ pub fn word(mcu: &Standalone, addr: u32) -> u32 {
     mcu.mem.peek(addr, Size::Word).unwrap()
 }
 
+/// Fill the memory at `addr` with `bytes`.
+pub fn bytes_set(mcu: &mut Standalone, addr: u32, bytes: &[u8]) {
+    mcu.load(&[Segment { addr, data: bytes.to_vec() }]).unwrap();
+}
+
+/// The `count` bytes in the memory at `addr`.
+pub fn bytes(mcu: &Standalone, addr: u32, count: usize) -> Vec<u8> {
+    (addr..).take(count).map(|addr| mcu.mem.peek(addr, Size::Byte).unwrap() as u8).collect()
+}
+
 /// Registers, as a debugger reads and writes them.
 pub trait Bus {
     fn try_get(&mut self, addr: u32) -> Result<u32, Fault>;

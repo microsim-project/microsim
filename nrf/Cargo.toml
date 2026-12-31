@@ -13,6 +13,8 @@ exclude.workspace = true
 autotests = false
 
 [dependencies]
+# The block cipher for the ECB, the CCM and the AAR.
+aes = { version = "0.9", default-features = false }
 microsim-arm = { workspace = true, features = ["armv7m"] }
 microsim-core.workspace = true
 microsim-desc.workspace = true

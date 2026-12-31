@@ -2,11 +2,16 @@
 //!
 //! So far this is the nRF52840, in [`nrf52840`].
 
+mod aar;
 mod acl;
+mod aes;
 pub mod blueprint;
+mod ccm;
+mod ccm_aar;
 mod clock;
 mod clock_power;
 mod easydma;
+mod ecb;
 mod egu;
 mod errata;
 mod ficr;
@@ -60,6 +65,7 @@ struct Shared {
     /// The HFXO runs.
     hfxo: bool,
     usb: Usb,
+    aes: aes::Core,
 }
 
 /// What the USBD and what is around it tell each other.

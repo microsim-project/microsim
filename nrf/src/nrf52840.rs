@@ -54,8 +54,10 @@ use microsim_desc::{
     Armv7mCore, Chip, Core, Error, Package, PadDrivers, Part, Peripheral, Thresholds, param_set,
 };
 
+use crate::ccm_aar::{self, CcmAar};
 use crate::clock::Clock;
 use crate::clock_power::ClockPower;
+use crate::ecb::{self, Ecb};
 use crate::egu::Egu;
 use crate::errata::Errata;
 use crate::ficr::{self, Ficr};
@@ -81,7 +83,7 @@ use crate::uarte::{self, Uarte};
 use crate::unmodelled::{Group, Unmodelled, groups};
 use crate::usbd::{Usbd, Wires};
 use crate::wdt::Wdt;
-use crate::{Shared, Usb, errata, reset, spim, usbd};
+use crate::{Shared, Usb, aes, errata, reset, spim, usbd};
 
 /// An nRF52840 in a simulation.
 pub type Mcu = microsim_core::chip::Machine<v7m::Cpu>;
@@ -431,6 +433,7 @@ impl Config {
             pofwarn: false,
             hfxo: false,
             usb: Usb::default(),
+            aes: aes::Core::default(),
         };
         let (flash, ram) = ((flash, flash_size), (ram, ram_size));
         let temperature = self.temperature.clone();
@@ -622,6 +625,18 @@ impl Parts<'_> {
         Ok(())
     }
 
+    /// Put the ECB of `group` on the bus, or the CCM and the AAR, which use the
+    /// AES core too.
+    fn aes_add(&self, builder: &mut Builder<v7m::Config>, group: &Group) -> Result<(), String> {
+        let ecb = self.base("ecb")?;
+        if group.base == ecb {
+            self.task_add(builder, group, Ecb::new(self.ram), ecb::run);
+        } else {
+            self.task_add(builder, group, CcmAar::new(self.ram, ecb), ccm_aar::run);
+        }
+        Ok(())
+    }
+
     /// Put the peripherals of `group` on the bus, with their model if they have
     /// one.
     fn peripheral_add(
@@ -687,6 +702,7 @@ impl Parts<'_> {
                 self.model_add(builder, group, self.temp(temp.ok_or("it has no TEMP")?)?);
             }
             ["pwm"] => self.task_add(builder, group, Pwm::new(self.ram), pwm::run),
+            ["ecb"] | ["aar", "ccm"] => self.aes_add(builder, group)?,
             ["qspi"] => self.qspi_add(builder, group)?,
             ["saadc"] => {
                 let inputs = saadc::INPUTS.map(|pad| self.net(pad).ok());

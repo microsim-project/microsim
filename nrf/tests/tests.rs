@@ -1,9 +1,12 @@
 //! The integration tests of `microsim-nrf`, as one binary. A file next to this
 //! one runs only if it is a module here.
 
+mod aar;
 mod boot_loader;
+mod ccm;
 mod chip;
 mod clock;
+mod ecb;
 mod ficr;
 mod firmware;
 mod gpio;
