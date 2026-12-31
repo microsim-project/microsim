@@ -76,17 +76,33 @@ struct InstructionBus<'a> {
     start: u64,
 }
 
+impl InstructionBus<'_> {
+    /// Fetch from a peripheral, or from a memory that is closed, such as the
+    /// flash while it is programmed: that waits for the peripheral that closed
+    /// it.
+    #[cold]
+    fn fetch_elsewhere(&self, addr: u32) -> Result<Answer<u16, <Self as Bus>::Io>, ComponentFault> {
+        if let Some(half) = self.chip.peek(addr, Size::Half, self.start) {
+            return Ok(Answer::Now(half as u16));
+        }
+        if self.mem.is_closed(addr, Size::Half) {
+            return Ok(Answer::Io((self.start, IoAccess::Read(addr, Size::Half))));
+        }
+        Err(ComponentFault::BadProgramAddress { word_addr: addr })
+    }
+}
+
 impl Bus for InstructionBus<'_> {
     /// An access to a peripheral, and the clock edge it happens at.
     type Io = (u64, IoAccess);
 
-    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
+    #[inline]
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Self::Io>, ComponentFault> {
         self.mem.code_enter(addr)?;
-        self.mem
-            .fetch(addr, Size::Half)
-            .or_else(|| self.chip.peek(addr, Size::Half, self.start))
-            .map(|half| half as u16)
-            .ok_or(ComponentFault::BadProgramAddress { word_addr: addr })
+        match self.mem.fetch(addr, Size::Half) {
+            Some(half) => Ok(Answer::Now(half as u16)),
+            None => self.fetch_elsewhere(addr),
+        }
     }
 
     fn read(

@@ -193,6 +193,15 @@ impl Memory {
         Some(region.value(offset, size))
     }
 
+    /// Whether an access at `addr` reaches a memory that a peripheral has
+    /// closed with [`MemoryRequest::Close`].
+    pub fn is_closed(&self, addr: u32, size: Size) -> bool {
+        self.locate(addr, size).is_some_and(|(index, offset)| {
+            let region = &self.regions[index];
+            region.closed != 0 && region.is_closed(offset, size)
+        })
+    }
+
     /// Write by the core. `None` if no memory is there, or if a peripheral
     /// programs it.
     #[inline]

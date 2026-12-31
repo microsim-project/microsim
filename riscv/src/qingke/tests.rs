@@ -667,8 +667,8 @@ impl Bus for Waiting {
     /// The address, and the value of a write.
     type Io = (u32, Option<u32>);
 
-    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
-        Ok((self.op >> (8 * (addr & 2))) as u16)
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Self::Io>, ComponentFault> {
+        Ok(Answer::Now((self.op >> (8 * (addr & 2))) as u16))
     }
 
     fn read(
@@ -714,4 +714,77 @@ fn a_store_waits_until_it_is_done() {
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((0x4000_0000, Some(0x4000_0000)))));
     let fault = ComponentFault::BadDataAddress { addr: 0x4000_0000 };
     assert_eq!(cpu.resume(Err(fault)), Err(ComponentFault::BadDataAddress { addr: 0x4000_0000 }));
+}
+
+/// A memory of 64 KB, which is closed at first.
+struct Closing {
+    halves: Vec<u16>,
+    closed: bool,
+}
+
+impl Closing {
+    /// With `half` at the address `addr`.
+    fn with(addr: u32, half: u16) -> Self {
+        let mut halves = vec![0; 0x8000];
+        halves[addr as usize / 2] = half;
+        Closing { halves, closed: true }
+    }
+}
+
+impl Bus for Closing {
+    type Io = u32;
+
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Self::Io>, ComponentFault> {
+        let half = self.halves[addr as usize / 2];
+        Ok(if self.closed { Answer::Io(addr) } else { Answer::Now(half) })
+    }
+
+    fn read(
+        &mut self,
+        addr: u32,
+        _: Size,
+        _: Cycles,
+    ) -> Result<Answer<u32, Self::Io>, ComponentFault> {
+        let half = self.halves[addr as usize / 2];
+        Ok(if self.closed { Answer::Io(addr) } else { Answer::Now(half.into()) })
+    }
+
+    fn write(
+        &mut self,
+        _: u32,
+        _: Size,
+        _: u32,
+        _: Cycles,
+    ) -> Result<Answer<(), Self::Io>, ComponentFault> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn an_instruction_waits_for_the_memory_that_it_is_in() {
+    let mut cpu = Cpu::new(Config { reset_vector: 0, vectors: 39 });
+    // c.li a0, 5
+    let mut bus = Closing::with(0, 0x4515);
+    assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting(0)));
+    bus.closed = false;
+    assert_eq!(cpu.resume(Ok(0)), Ok(0));
+    assert_eq!((cpu.now(), cpu.pc), (0, 0));
+    assert_eq!(cpu.begin(&mut bus), Ok(Progress::Done(1)));
+    assert_eq!((cpu.now(), cpu.pc, cpu.x(A0)), (1, 2, 5));
+}
+
+/// QingKeV2_Processor_Manual V1.3, section 3.5: with mtvec's MODE1 the entry of
+/// the vector table is the handler's address.
+#[test]
+fn an_interrupt_waits_for_the_address_of_its_handler() {
+    let mut cpu = Cpu::new(Config { reset_vector: 0, vectors: 39 });
+    // csrwi mtvec, 3, then the NMI, whose number is 2.
+    assert_eq!(cpu.begin(&mut Waiting { op: 0x3051_D073 }), Ok(Progress::Done(1)));
+    cpu.lines_set(1 << 2);
+    let mut bus = Closing::with(8, 0x100);
+    assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting(8)));
+    bus.closed = false;
+    assert_eq!(cpu.resume(Ok(0)), Ok(0));
+    assert!(matches!(cpu.begin(&mut bus), Ok(Progress::Done(_))));
+    assert_eq!(cpu.pc, 0x100);
 }

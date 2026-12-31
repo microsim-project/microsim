@@ -39,11 +39,11 @@ use crate::{Answer, Cycles, Size};
 /// the core performs the access and hands it the result with
 /// [`Cpu::resume`]. Fetches never wait.
 pub trait Bus {
-    /// A data access the bus leaves to whoever runs the core.
+    /// An access the bus leaves to whoever runs the core.
     type Io;
 
     /// Read one halfword of an instruction.
-    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault>;
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Self::Io>, ComponentFault>;
 
     /// Read data, zero-extended to 32 bits.
     ///

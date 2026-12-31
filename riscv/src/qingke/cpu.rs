@@ -92,11 +92,17 @@ impl From<ComponentFault> for Trap {
 
 const ILLEGAL: Trap = Trap::Exception(Exception::IllegalInstruction);
 
-/// The access of a load or store that the bus left to whoever runs the core.
+/// The access that the bus left to whoever runs the core.
 #[derive(Clone, Copy, Debug)]
 enum Pending {
-    Load { rd: usize, size: Size, signed: bool },
+    Load {
+        rd: usize,
+        size: Size,
+        signed: bool,
+    },
     Store,
+    /// Of code or of the vector table, before the instruction or the interrupt.
+    Fetch,
 }
 
 /// The cycles of an instruction that neither accesses data nor jumps.
@@ -248,8 +254,9 @@ impl Cpu {
     /// Take an interrupt, or execute one instruction, up to an access the bus
     /// leaves to whoever runs the core.
     ///
-    /// [`Cpu::resume`] then finishes it. Panics while an instruction
-    /// waits.
+    /// [`Cpu::resume`] then finishes it. After a fetch that takes no cycle, and
+    /// this starts the instruction again, with the fetch, unless an interrupt
+    /// came meanwhile. Panics while an instruction waits.
     pub fn begin<B: Bus>(&mut self, bus: &mut B) -> Result<Progress<B::Io>, ComponentFault> {
         assert!(self.pending.is_none(), "an instruction waits for its access");
         self.requests_sync();
@@ -263,15 +270,26 @@ impl Cpu {
             self.sleep = None;
         }
         if let Some(number) = self.interrupt_to_take()? {
-            let cycles = self.trap_enter(bus, number, INTERRUPT | number, self.pc)?;
+            let handler = match self.handler(bus, number)? {
+                Answer::Now(handler) => handler,
+                Answer::Io(io) => return Ok(self.fetch_wait(io)),
+            };
+            let cycles = self.trap_enter(bus, number, handler, INTERRUPT | number, self.pc)?;
             return Ok(Progress::Done(self.finish(cycles)));
         }
         self.at = self.pc;
-        let low = bus.fetch(self.at)?;
+        let low = match bus.fetch(self.at)? {
+            Answer::Now(low) => low,
+            Answer::Io(io) => return Ok(self.fetch_wait(io)),
+        };
         // A 16-bit instruction runs as the 32-bit one it stands for, with the
         // next instruction two bytes on.
         let (opcode, op, len) = if low & 3 == 3 {
-            let op = u32::from(bus.fetch(self.at.wrapping_add(2))?) << 16 | u32::from(low);
+            let high = match bus.fetch(self.at.wrapping_add(2))? {
+                Answer::Now(high) => high,
+                Answer::Io(io) => return Ok(self.fetch_wait(io)),
+            };
+            let op = u32::from(high) << 16 | u32::from(low);
             (op, Some(op), 4)
         } else {
             (u32::from(low), expand(low), 2)
@@ -286,7 +304,12 @@ impl Cpu {
             Ok(progress) => Ok(progress),
             Err(Trap::Fault(fault)) => Err(fault),
             Err(Trap::Exception(exception)) => {
-                let cycles = self.trap_enter(bus, pfic::EXCEPTION, exception as u32, self.at)?;
+                let number = pfic::EXCEPTION;
+                let Answer::Now(handler) = self.handler(bus, number)? else {
+                    let what = "an exception whose vector table is not in memory";
+                    return Err(ComponentFault::Unmodelled { what });
+                };
+                let cycles = self.trap_enter(bus, number, handler, exception as u32, self.at)?;
                 let cycles = self.finish(cycles);
                 Ok(match exception {
                     Exception::IllegalInstruction => {
@@ -299,7 +322,7 @@ impl Cpu {
     }
 
     /// Finish the instruction that waits, with the result of its access: the
-    /// value of a load, or anything for a store.
+    /// value of a load, or anything for a store or a fetch.
     ///
     /// Panics if no instruction waits.
     pub fn resume(
@@ -308,10 +331,21 @@ impl Cpu {
     ) -> Result<Cycles, ComponentFault> {
         let pending = self.pending.take().expect("an instruction waits for its access");
         let value = answer?;
-        if let Pending::Load { rd, size, signed } = pending {
-            self.set_x(rd, alu::load_extend(value, size, signed));
+        match pending {
+            Pending::Load { rd, size, signed } => {
+                self.set_x(rd, alu::load_extend(value, size, signed));
+            }
+            Pending::Store => {}
+            Pending::Fetch => return Ok(0),
         }
         Ok(self.finish(ACCESS))
+    }
+
+    /// Wait for a memory to open, before the instruction or the interrupt.
+    #[cold]
+    fn fetch_wait<Io>(&mut self, io: Io) -> Progress<Io> {
+        self.pending = Some(Pending::Fetch);
+        Progress::Waiting(io)
     }
 
     fn finish(&mut self, cycles: Cycles) -> Cycles {
@@ -514,12 +548,13 @@ impl Cpu {
         Ok(())
     }
 
-    /// Enter the handler of the exception or interrupt with `number` in the
+    /// Enter `handler`, that of the exception or interrupt with `number` in the
     /// vector table, to return to `mepc`. Returns the cycles that takes.
     fn trap_enter<B: Bus>(
         &mut self,
         bus: &mut B,
         number: u32,
+        handler: u32,
         mcause: u32,
         mepc: u32,
     ) -> Result<Cycles, ComponentFault> {
@@ -530,7 +565,7 @@ impl Cpu {
             self.registers_save(bus)?;
             cycles += SAVED.len() as Cycles;
         }
-        self.pc = self.handler(bus, number)?;
+        self.pc = handler;
         let old = self.csrs.mstatus;
         // "The MIE will not be cleared before entering the last level of
         // exceptions and interrupts". Section 2.2.
@@ -581,10 +616,14 @@ impl Cpu {
     }
 
     /// The address of the handler for `number`. Sections 2.2 and 3.5.
-    fn handler<B: Bus>(&self, bus: &mut B, number: u32) -> Result<u32, ComponentFault> {
+    fn handler<B: Bus>(
+        &self,
+        bus: &mut B,
+        number: u32,
+    ) -> Result<Answer<u32, B::Io>, ComponentFault> {
         if let Some(handler) = self.pfic.vtf(number) {
             if number != pfic::EXCEPTION {
-                return Ok(handler);
+                return Ok(Answer::Now(handler));
             }
             // Section 3.5 has them for interrupts only.
             let what = "a VTF channel for the exceptions";
@@ -594,16 +633,13 @@ impl Cpu {
         // MODE0 offsets the entry by the vector's number.
         let entry = (mtvec & !3) + if mtvec & 1 != 0 { 4 * number } else { 0 };
         if mtvec & 2 == 0 {
-            return Ok(entry);
+            return Ok(Answer::Now(entry));
         }
         // MODE1 has the handler's address at the entry, not an instruction.
-        match bus.read(entry, Size::Word, 0)? {
-            Answer::Now(handler) => Ok(handler & !1),
-            Answer::Io(_) => {
-                let what = "a vector table that is not in memory";
-                Err(ComponentFault::Unmodelled { what })
-            }
-        }
+        Ok(match bus.read(entry, Size::Word, 0)? {
+            Answer::Now(handler) => Answer::Now(handler & !1),
+            Answer::Io(io) => Answer::Io(io),
+        })
     }
 
     /// Save registers on the stack, as the hardware does. Section 3.4 and table
