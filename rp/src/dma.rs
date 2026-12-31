@@ -29,6 +29,9 @@
 //! it starts. So does a channel paced by the DREQ of a PWM slice's wraps, a
 //! pulse at each wrap.
 //!
+//! The SIO is on the processors' own ports and not on the bus, so an access of
+//! the DMA to it is a bus error, as at an address that nothing has.
+//!
 //! What has no model faults: a channel paced by the DREQ of a peripheral
 //! other than a PIO block, an SPI, a UART, an I2C, the ADC and the PWM, two
 //! busy channels paced by the same DREQ, a pacing timer with Y 0 or X greater
@@ -1090,6 +1093,14 @@ pub(crate) async fn run(cx: Cx<Bus<Dma>>) {
     }
 }
 
+/// Whether `addr` is in "the special IOPORT address segment,
+/// 0xd0000000...0xdfffffff" (section 2.3.1), which the processors reach through
+/// a port of their own. The crossbar that the DMA is on has no port to it
+/// (section 2.1).
+fn on_io_port(addr: u32) -> bool {
+    addr >> 28 == 0xD
+}
+
 /// One step: the transfer that read at the last step writes, and the next
 /// transfer is issued and reads.
 async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
@@ -1099,7 +1110,10 @@ async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
         dma.block.reading.take()
     });
     if let Some(reading) = reading {
-        let written = cx.bus_write(reading.addr, reading.size, reading.value).await;
+        let written = match on_io_port(reading.addr) {
+            true => Err(BusError { addr: reading.addr }),
+            false => cx.bus_write(reading.addr, reading.size, reading.value).await,
+        };
         cx.access(|dma, bus| {
             if !live(dma, bus) {
                 return Ok(());
@@ -1113,7 +1127,10 @@ async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
     }
     let issued = cx.access(|dma, bus| if live(dma, bus) { dma.block.issue(bus) } else { Ok(None) });
     if let Some(issued) = issued.map_err(unmodelled)? {
-        let read = cx.bus_read(issued.read, issued.size).await;
+        let read = match on_io_port(issued.read) {
+            true => Err(BusError { addr: issued.read }),
+            false => cx.bus_read(issued.read, issued.size).await,
+        };
         cx.access(|dma, bus| {
             if live(dma, bus) {
                 dma.block.read_done(issued, read);

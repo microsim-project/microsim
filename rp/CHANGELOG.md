@@ -31,6 +31,8 @@ What changes for users of `microsim-rp`.
 - RP2040: the two cores do not slow each other down at the memories, as they do
   on the chip when both access the same bank.
 - RP2040: a core can go to deep sleep, with SLEEPDEEP set. It was a fault.
+- RP2040: a DMA channel that reads or writes the SIO gets a bus error, as on the
+  chip, where only the processors reach the SIO. Before, the access worked.
 
 ## 0.2.0
 

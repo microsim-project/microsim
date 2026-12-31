@@ -673,6 +673,30 @@ fn a_bus_error_halts_the_channel_with_its_interrupt() {
     assert_eq!(read(&mut chip, INTR), 0b11);
 }
 
+/// The DMA does not reach the SIO: a read or a write there is a bus error, and
+/// leaves the SIO as it was.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.3.1: the SIO "is accessed via
+/// each processor's IOPORT: this is an auxiliary bus port on the Cortex-M0+".
+/// Section 2.1 lists the ports of the crossbar that the DMA is on, and the SIO
+/// has none. Section 2.2: "Unmapped address ranges raise a bus error when
+/// accessed."
+#[test]
+fn an_access_to_the_sio_is_a_bus_error() {
+    const GPIO_OUT: u32 = 0xD000_0010;
+    const SPINLOCK0: u32 = 0xD000_0100;
+    const SPINLOCK_ST: u32 = 0xD000_005C;
+    let mut chip = chip();
+    fill(&mut chip, FROM, &[1]);
+    start(&mut chip, 0, SPINLOCK0, TO, 1, COPY);
+    start(&mut chip, 1, FROM, GPIO_OUT, 1, COPY);
+    at(&mut chip, START + 4);
+    assert_eq!(ch_read(&mut chip, 0, AL1_CTRL) & !0xFF_FFFF, AHB_ERROR | READ_ERROR);
+    assert_eq!(ch_read(&mut chip, 1, AL1_CTRL) & !0xFF_FFFF, AHB_ERROR | WRITE_ERROR);
+    assert_eq!(chip.read(SPINLOCK_ST, Size::Word), Ok(0), "not claimed");
+    assert_eq!(chip.read(GPIO_OUT, Size::Word), Ok(0), "not written");
+}
+
 /// READ_ERROR and WRITE_ERROR: "Write one to clear."
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 125.
