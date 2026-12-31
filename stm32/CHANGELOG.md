@@ -232,6 +232,11 @@ What changes for users of `microsim-stm32`.
 - STM32U545: the backup SRAM, which takes writes with DBP set. A backup domain
   reset erases it, and Standby keeps it with PWR_BDCR1's BREN or PWR_CR1's RRSB1
   or RRSB2. With BREN set, LPMS selects Standby where it would select Shutdown.
+- STM32U545: PWR has the PVD, on VDD or the pin PVD_IN. Its output and those of
+  the monitors of VDDUSB and VDDA have their EXTI lines, with the vector PVD_PVM,
+  and wake the chip from Stop 0 to Stop 2. PVDL in SYSCFG_CFGR2 makes the PVD a
+  break of the timers.
+- Timers: a system break from before a reset no longer sets SBIF after it.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
   20.8 µs after PLLON, no longer with PLLRDY. PWR takes half-words and bytes,

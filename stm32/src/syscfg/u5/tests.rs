@@ -90,9 +90,9 @@ fn the_registers_keep_what_is_written() {
 fn the_locks_of_cfgr2_are_set_only_until_a_reset() {
     let mut mcu = with_syscfg();
     write(&mut mcu, CFGR2, 0b0001).unwrap();
-    write(&mut mcu, CFGR2, 0b1010).unwrap();
+    write(&mut mcu, CFGR2, 0b1110).unwrap();
     write(&mut mcu, CFGR2, 0).unwrap();
-    assert_eq!(read(&mut mcu, CFGR2), 0b1011);
+    assert_eq!(read(&mut mcu, CFGR2), 0b1111);
     mcu.reset(Reset::External).unwrap();
     mcu.write(APB3ENR, Size::Word, 1 << 1).unwrap();
     assert_eq!(read(&mut mcu, CFGR2), 0);
@@ -125,7 +125,6 @@ fn what_syscfg_does_not_model_is_refused() {
         (CNSLCKR, 1 << 0, core),
         (CNSLCKR, 1 << 1, core),
         (CNSLCKR, 1 << 2, "setting a reserved bit of SYSCFG_CNSLCKR"),
-        (CFGR2, 1 << 2, "locking the PVD, which has no model (SYSCFG_CFGR2 PVDL)"),
         (CFGR2, 1 << 4, "setting a reserved bit of SYSCFG_CFGR2"),
         (MESR, 1, ERASE_STATUS),
         (CCCSR, 1 << 0, cells),

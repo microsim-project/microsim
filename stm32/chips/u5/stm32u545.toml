@@ -84,6 +84,7 @@ signals = [
   "COMP1_INP6",
   "COMP1_INM1",
   "COMP1_INM2",
+  "PVD_IN",
   "OPAMP1_VINP",
   "OPAMP1_VINM",
   "OPAMP1_VOUT",
@@ -478,7 +479,7 @@ af.9 = "TSC.G2_IO4"
 af.10 = ["DCMI.VSYNC", "PSSI.RDY"]
 af.14 = "TIM17.CH1N"
 af.15 = "EVENTOUT"
-functions = ["WKUP4_2"]
+functions = ["PVD_IN", "WKUP4_2"]
 checked = true
 
 [pad.PB8]
@@ -2614,6 +2615,158 @@ minimum = "15.92 MHz"
 typical = "16 MHz"
 maximum = "16.08 MHz"
 conditions = "VDD = 3.0 V, TJ = 30 C"
+checked = true
+
+# DS14216 rev 5 table 35: PVD threshold 0, on a rising edge.
+[parameter."VPVD0(rising)"]
+type = "voltage"
+minimum = "2.03 V"
+typical = "2.13 V"
+maximum = "2.23 V"
+checked = true
+
+# DS14216 rev 5 table 35: PVD threshold 0, on a falling edge.
+[parameter."VPVD0(falling)"]
+type = "voltage"
+minimum = "1.93 V"
+typical = "2.03 V"
+maximum = "2.12 V"
+checked = true
+
+# DS14216 rev 5 table 35: PVD threshold 1, on a rising edge.
+[parameter."VPVD1(rising)"]
+type = "voltage"
+minimum = "2.18 V"
+typical = "2.29 V"
+maximum = "2.39 V"
+checked = true
+
+# DS14216 rev 5 table 35: PVD threshold 1, on a falling edge.
+[parameter."VPVD1(falling)"]
+type = "voltage"
+minimum = "2.08 V"
+typical = "2.18 V"
+maximum = "2.28 V"
+checked = true
+
+# DS14216 rev 5 table 35: PVD threshold 2, on a rising edge.
+[parameter."VPVD2(rising)"]
+type = "voltage"
+minimum = "2.33 V"
+typical = "2.44 V"
+maximum = "2.55 V"
+checked = true
+
+# DS14216 rev 5 table 35: PVD threshold 2, on a falling edge.
+[parameter."VPVD2(falling)"]
+type = "voltage"
+minimum = "2.23 V"
+typical = "2.34 V"
+maximum = "2.44 V"
+checked = true
+
+# DS14216 rev 5 table 35: PVD threshold 3, on a rising edge.
+[parameter."VPVD3(rising)"]
+type = "voltage"
+minimum = "2.47 V"
+typical = "2.59 V"
+maximum = "2.7 V"
+checked = true
+
+# DS14216 rev 5 table 35: PVD threshold 3, on a falling edge.
+[parameter."VPVD3(falling)"]
+type = "voltage"
+minimum = "2.39 V"
+typical = "2.5 V"
+maximum = "2.61 V"
+checked = true
+
+# DS14216 rev 5 table 35: PVD threshold 4, on a rising edge.
+[parameter."VPVD4(rising)"]
+type = "voltage"
+minimum = "2.6 V"
+typical = "2.72 V"
+maximum = "2.83 V"
+checked = true
+
+# DS14216 rev 5 table 35: PVD threshold 4, on a falling edge.
+[parameter."VPVD4(falling)"]
+type = "voltage"
+minimum = "2.5 V"
+typical = "2.62 V"
+maximum = "2.73 V"
+checked = true
+
+# DS14216 rev 5 table 35: PVD threshold 5, on a rising edge.
+[parameter."VPVD5(rising)"]
+type = "voltage"
+minimum = "2.76 V"
+typical = "2.88 V"
+maximum = "3.0 V"
+checked = true
+
+# DS14216 rev 5 table 35: PVD threshold 5, on a falling edge.
+[parameter."VPVD5(falling)"]
+type = "voltage"
+minimum = "2.66 V"
+typical = "2.78 V"
+maximum = "2.9 V"
+checked = true
+
+# DS14216 rev 5 table 35: PVD threshold 6, on a rising edge.
+[parameter."VPVD6(rising)"]
+type = "voltage"
+minimum = "2.83 V"
+typical = "2.96 V"
+maximum = "3.08 V"
+checked = true
+
+# DS14216 rev 5 table 35: PVD threshold 6, on a falling edge.
+[parameter."VPVD6(falling)"]
+type = "voltage"
+minimum = "2.76 V"
+typical = "2.88 V"
+maximum = "3.0 V"
+checked = true
+
+# DS14216 rev 5 table 35: VDDA voltage monitor 1, on a rising edge.
+[parameter."VAVM1(rising)"]
+type = "voltage"
+minimum = "1.61 V"
+typical = "1.68 V"
+maximum = "1.75 V"
+checked = true
+
+# DS14216 rev 5 table 35: VDDA voltage monitor 1, on a falling edge.
+[parameter."VAVM1(falling)"]
+type = "voltage"
+minimum = "1.58 V"
+typical = "1.65 V"
+maximum = "1.71 V"
+checked = true
+
+# DS14216 rev 5 table 35: VDDA voltage monitor 2, on a rising edge.
+[parameter."VAVM2(rising)"]
+type = "voltage"
+minimum = "1.77 V"
+typical = "1.86 V"
+maximum = "1.95 V"
+checked = true
+
+# DS14216 rev 5 table 35: VDDA voltage monitor 2, on a falling edge.
+[parameter."VAVM2(falling)"]
+type = "voltage"
+minimum = "1.73 V"
+typical = "1.82 V"
+maximum = "1.9 V"
+checked = true
+
+# DS14216 rev 5 table 35: the VDDUSB voltage monitor.
+[parameter.VUVM]
+type = "voltage"
+minimum = "1.15 V"
+typical = "1.22 V"
+maximum = "1.28 V"
 checked = true
 
 # DS14216 rev 5 table 37: the internal reference, in voltage ranges 1 to 3. In

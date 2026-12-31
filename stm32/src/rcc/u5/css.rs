@@ -57,6 +57,7 @@ use super::{
     Tree, outputs, refused,
 };
 use crate::oscillator::{Oscillator, Requester};
+use crate::pwr::u5::monitor::BREAK_TIMERS;
 use crate::timer::internal_break_of;
 use crate::{Context, Shared, signal_interrupt};
 
@@ -65,9 +66,6 @@ const HSE_FAILURE: &str = "RCC_CSS";
 
 /// The signal that is high while LSECSSD is set, which EXTI has a line on.
 pub const LSE_FAILURE: &str = "RCC_LSECSS";
-
-/// The timers with a break input.
-const TIMERS: [&str; 5] = ["TIM1", "TIM8", "TIM15", "TIM16", "TIM17"];
 
 /// RCC's waits for a change of the clock on OSC32_IN, and for one on a pin of
 /// the LSE's crystal.
@@ -87,7 +85,7 @@ impl Failures {
     pub fn new(cx: &mut Context) -> Failures {
         let net = cx.signal(HSE_FAILURE);
         signal_interrupt::add("RCC_NMI", net, NMI_LINE, cx);
-        let nets = TIMERS.map(|timer| cx.signal(&internal_break_of(timer)));
+        let nets = BREAK_TIMERS.map(|timer| cx.signal(&internal_break_of(timer)));
         let nets = std::iter::once(net).chain(nets);
         let hse = nets.map(|net| cx.sim.driver_add(net, Electrical::PLACEHOLDER)).collect();
         let lse = cx.signal(LSE_FAILURE);
@@ -305,8 +303,10 @@ impl Rcc {
             return;
         }
         self.failures.driven = Some(failed);
-        let [hse, lse] = failed.map(|failed| if failed { Drive::High } else { Drive::Low });
+        // PWR drives the breaks of the timers too, by the PVD, and either is a
+        // break.
+        let hse = if failed[0] { Drive::High } else { Drive::PullDown };
         self.failures.hse.iter().for_each(|&driver| cx.drive(driver, hse));
-        cx.drive(self.failures.lse, lse);
+        cx.drive(self.failures.lse, if failed[1] { Drive::High } else { Drive::Low });
     }
 }

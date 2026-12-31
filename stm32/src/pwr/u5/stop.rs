@@ -86,7 +86,7 @@ use crate::{Context, Description, Shared, ramcfg};
 
 /// LPMS of Stop 2 and Stop 3.
 pub const STOP_2: u32 = 0b010;
-const STOP_3: u32 = 0b011;
+pub(super) const STOP_3: u32 = 0b011;
 
 /// The size of a page of SRAM1 (section 10.10.2).
 pub const SRAM1_PAGE: u32 = 0x1_0000;
@@ -262,6 +262,9 @@ impl Pwr {
     /// way in.
     pub(super) fn stop_wake(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let mode = self.cr1 & LPMS;
+        if mode == STOP_3 {
+            self.monitors.stop_3_check(self.svmcr, cx)?;
+        }
         if mode >= STOP_2 {
             cx.shared_mut::<Shared>().clocks.range_set(RANGE_4)?;
             self.vos = 0;

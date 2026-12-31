@@ -16,7 +16,8 @@
 //!
 //! SYSCFG_CFGR2's lock bits are set by software and cleared by a system reset
 //! (section 15.3.6). A lockup ends the run with a fault in the model, and there
-//! are no ECC errors, so CLL, SPL and ECCL are only kept.
+//! are no ECC errors, so CLL, SPL and ECCL are only kept. PVDL locks the PVD
+//! and makes it a break of the timers: see `pwr::u5::monitor`.
 //!
 //! The I/O compensation cells are off after reset (section 15.3.8), so that
 //! SYSCFG_CCVR reads 0, and the codes that software gives them are only kept.
@@ -26,9 +27,9 @@
 //!
 //! Not modelled, and a fault: accesses narrower than a word, of which chapter
 //! 15 says nothing, and accesses with the clock disabled in RCC; enabling a
-//! compensation cell; the locks of the MPU and VTOR (SYSCFG_CNSLCKR); PVDL, as
-//! the PVD has no model; SYSCFG_MESR, as the erase of the memories after a
-//! power-on is not modelled; and reserved bits.
+//! compensation cell; the locks of the MPU and VTOR (SYSCFG_CNSLCKR);
+//! SYSCFG_MESR, as the erase of the memories after a power-on is not modelled;
+//! and reserved bits.
 // TODO: measure on hardware how long a compensation cell takes until RDYx, and
 // what SYSCFG_MESR reads after a power-on. RM0456 and DS14216 do not say.
 
@@ -38,6 +39,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Signal, 
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
 use crate::gate::Gate;
+use crate::pwr::u5::monitor::PVD_LOCK;
 use crate::strength::{Pads, Strength};
 use crate::syscfg::fpu_requests;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
@@ -75,8 +77,8 @@ const FPUIMR_RESET: u32 = 0b01_1111;
 /// LOCKNSVTOR and LOCKNSMPU, section 15.3.4.
 const CORE_LOCKS: u32 = 0b11;
 
-/// CLL, SPL and ECCL, section 15.3.6.
-const LOCKS: u32 = 0b1011;
+/// CLL, SPL, PVDL and ECCL, section 15.3.6.
+const LOCKS: u32 = 0b1111;
 const PVDL: u32 = 1 << 2;
 
 /// EN1 and EN2, section 15.3.8.
@@ -158,6 +160,8 @@ pub struct Syscfg {
     fast: Vec<DriverId>,
     /// The drivers of [`BOOSTEN`] and [`ANASWVDD`].
     switches: Vec<DriverId>,
+    /// The driver of [`PVD_LOCK`].
+    pvd_lock: DriverId,
     setup: Setup,
     /// FPSCR's flags, as the core told them last.
     fp_flags: u32,
@@ -171,13 +175,14 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         cx.sim.nets_mut().drive(driver, Drive::Low, now);
         driver
     };
-    let fast = FAST_MODE_PLUS.iter().map(|strength| low(strength.signal)).collect();
-    let switches = [BOOSTEN, ANASWVDD].map(low).to_vec();
+    let fast = FAST_MODE_PLUS.iter().map(|strength| low(strength.signal)).collect::<Vec<_>>();
+    let switches = [BOOSTEN, ANASWVDD].map(&mut low).to_vec();
+    let pvd_lock = low(PVD_LOCK);
     let gate = cx.gate(&description.name);
     let names = Names::new(description);
     let base = description.base;
-    let id = cx
-        .add(description, Syscfg { base, names, gate, fast, switches, setup: RESET, fp_flags: 0 });
+    let syscfg = Syscfg { base, names, gate, fast, switches, pvd_lock, setup: RESET, fp_flags: 0 };
+    let id = cx.add(description, syscfg);
     cx.builder.hears_fp_flags(id);
 }
 
@@ -221,15 +226,15 @@ impl Syscfg {
         }
     }
 
-    fn cfgr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        if value & PVDL != 0 {
-            return refused("locking the PVD, which has no model (SYSCFG_CFGR2 PVDL)");
-        }
+    fn cfgr2_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !LOCKS != 0 {
             return refused("setting a reserved bit of SYSCFG_CFGR2");
         }
         // Software can only set the locks.
         self.setup.cfgr2 |= value;
+        if value & PVDL != 0 {
+            cx.drive(self.pvd_lock, Drive::High);
+        }
         Ok(())
     }
 
@@ -276,7 +281,7 @@ impl MemoryMapped for Syscfg {
                 return refused("setting a reserved bit of SYSCFG_CNSLCKR");
             }
             CNSLCKR if value != 0 => return refused("locking the MPU or VTOR (SYSCFG_CNSLCKR)"),
-            CFGR2 => return self.cfgr2_write(value),
+            CFGR2 => return self.cfgr2_write(value, cx),
             MESR => return refused(ERASE_STATUS),
             CCCSR => return self.cccsr_write(value),
             CCCR if value & !0xFFFF != 0 => {
@@ -313,6 +318,7 @@ impl Peripheral for Syscfg {
         self.setup = RESET;
         self.fp_flags = 0;
         self.cfgr1_drive(cx);
+        cx.drive(self.pvd_lock, Drive::Low);
         Ok(())
     }
 

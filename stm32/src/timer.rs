@@ -2909,9 +2909,16 @@ pub fn second_trigger_output_of(name: &str) -> String {
 /// All of that is at the edges of the clock. Between them, and in Stop mode,
 /// which has none, only a break acts.
 async fn behaviour(cx: Cx<Regs>) {
+    // What drives the internal break may be reset with the timer, and lets go
+    // of it then.
+    let mut stands = cx.access(|regs, bus| regs.internal_break_start(bus));
     loop {
         let (wake, clocked, watched) = cx.access(|regs, bus| {
             let now = bus.cycle;
+            if stands.is_some_and(|at| now >= at) {
+                stands = None;
+                regs.look_at_breaks(bus);
+            }
             regs.catch_up(bus);
             regs.outputs_drive(bus);
             regs.drive_breaks(bus);
@@ -2919,7 +2926,8 @@ async fn behaviour(cx: Cx<Regs>) {
             regs.drive_requests(bus);
             regs.tell_gate(bus);
             regs.captured_clocks_check(bus);
-            let wake = regs.next_wake(now).into_iter().chain(regs.next_capture(bus)).min();
+            let wake =
+                regs.next_wake(now).into_iter().chain(regs.next_capture(bus)).chain(stands).min();
             (wake, regs.captures_a_clock(bus), regs.watched(bus))
         });
         let changes = watched.into_iter().map(|(net, edges)| match edges {
@@ -4265,6 +4273,23 @@ impl Regs {
     }
 
     // ---- the break ----
+
+    /// Follow the internal break from now on. SBIF does not need BKE, so that
+    /// one from before a reset would set it again. Returns when to look at one
+    /// that is active.
+    fn internal_break_start(&mut self, cx: &BusCx) -> Option<u64> {
+        let time = cx.time();
+        let mut is_active = false;
+        for brk in &mut self.breaks {
+            if brk.source == BreakSource::Internal {
+                (brk.seen, brk.level) =
+                    (cx.nets.cursor(brk.net, time), cx.nets.level_at(brk.net, time));
+                brk.filter = Filter::new(brk.level);
+                is_active |= brk.level == Level::High;
+            }
+        }
+        is_active.then_some(cx.cycle + 1)
+    }
 
     /// Follow the break inputs without a filter between two edges, before the
     /// edge `cx.cycle`. A break clears MOE "asynchronously" (section 17.3.16),

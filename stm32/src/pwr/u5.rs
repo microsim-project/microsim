@@ -45,13 +45,9 @@
 //! peripherals, and [`USV_SET`] the USB. IO2SV does the same for PG2 to PG15,
 //! on VDDIO2, which the LQFP64 does not have. It is kept.
 //!
-//! UVMEN, AVM1EN and AVM2EN switch on the monitors of VDDUSB, which is on VDD's
-//! net, and of VDDA (section 10.6.3). VDDUSBRDY, VDDA1RDY and VDDA2RDY then say
-//! whether the supply is there, and read 0 without their monitor. A voltage
-//! within the limits of a threshold, or an unknown one, is a fault as
-//! PWR_SVMSR is read.
-// TODO: measure on hardware the "wake-up time" of a monitor (section 10.6.3),
-// which DS14216 rev 5 table 35 does not have. The model's is ready at once.
+//! PVDE switches on the programmable voltage detector, and UVMEN, AVM1EN and
+//! AVM2EN the monitors of VDDUSB, which is on VDD's net, and of VDDA: see
+//! [`monitor`].
 //!
 //! PWR_WUCR1 to PWR_WUCR3 select and enable the wake-up events, whose flags
 //! PWR_WUSR has: see [`wake_up`]. While LPMS selects Stop 3 mode, a flag there
@@ -68,12 +64,11 @@
 //!
 //! Not modelled, and a fault: the booster in ranges 3 and 4, a new range or
 //! regulator while the last change goes on, switching off the power of an SRAM,
-//! privileged access only (NSPRIV), the PVD, the monitor of
-//! VDDIO2, the ICACHE's SRAM switched off in Stop mode (ICRAMPDS),
-//! the monitoring of the backup domain (MONEN) and
-//! charging VBAT (PWR_BDCR2), reserved bits, accesses with the clock disabled
-//! in RCC, byte and half-word accesses, of which section 10.10 says nothing,
-//! and the other registers.
+//! privileged access only (NSPRIV), the monitor of VDDIO2, the ICACHE's SRAM
+//! switched off in Stop mode (ICRAMPDS), the monitoring of the backup domain
+//! (MONEN) and charging VBAT (PWR_BDCR2), reserved bits, accesses with the
+//! clock disabled in RCC, byte and half-word accesses, of which section 10.10
+//! says nothing, and the other registers.
 // TODO: accesses to PWR_CR1, PWR_CR3, PWR_WUCR1 to PWR_WUCR3, PWR_BDCR1,
 // PWR_BDCR2, PWR_WUSR, PWR_WUSCR, PWR_APCR and the pull registers take 14 AHB
 // cycles more (sections 10.10.1, 10.10.3, 10.10.6 to 10.10.10 and 10.10.18 to
@@ -85,9 +80,10 @@ use std::task::Waker;
 
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
+use self::monitor::Monitors;
 use self::wake_up::WakeUp;
 use super::Standby;
 use super::pulls::Pulls;
@@ -97,6 +93,7 @@ use crate::{
     reset,
 };
 
+pub mod monitor;
 pub mod standby;
 pub mod stop;
 mod wake_up;
@@ -159,6 +156,9 @@ const BOOSTEN: u32 = 1 << 18;
 // PWR_SVMCR, section 10.10.5.
 /// PVDE and PVDLS.
 const PVD: u32 = 0b1111 << 4;
+const PVDE: u32 = 1 << 4;
+/// PVDO, in PWR_SVMSR.
+const PVDO: u32 = 1 << 4;
 /// The enable bits of the monitors. PWR_SVMSR has the ready flag of each at the
 /// same place.
 const UVMEN: u32 = 1 << 24;
@@ -347,7 +347,7 @@ pub struct Pwr {
     cr1: u32,
     cr2: u32,
     svmcr: u32,
-    monitors: [Monitor; 3],
+    monitors: Monitors,
     vos: u32,
     /// REGSEL: the SMPS is selected.
     smps: bool,
@@ -413,7 +413,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         cr1: 0,
         cr2: 0,
         svmcr: 0,
-        monitors: Monitor::all(cx),
+        monitors: Monitors::new(chip, cx),
         vos: 0,
         smps: false,
         regulator_at: Time::ZERO,
@@ -478,65 +478,6 @@ fn boosten_check(booster: &Booster, range: usize) -> Result<(), PeripheralFault>
     }
 }
 
-/// A monitor of a supply, section 10.6.3.
-struct Monitor {
-    /// Its bit in PWR_SVMCR and PWR_SVMSR.
-    bit: u32,
-    /// Its supply and the ground, if the board has rails.
-    supply: Option<(NetId, NetId)>,
-    /// The lowest and the highest limit of its threshold, falling or rising, in
-    /// volts: DS14216 rev 5 table 35.
-    threshold: [f64; 2],
-    /// What it refuses without a known voltage, and with one at the threshold.
-    unknown: &'static str,
-    unsure: &'static str,
-}
-
-impl Monitor {
-    fn all(cx: &Context) -> [Monitor; 3] {
-        let rails = cx.sim.rails(cx.sim.component());
-        let vddusb = rails.map(|rails| (rails.vcc, rails.gnd));
-        let vdda = rails.map(|rails| (cx.vdda.unwrap_or(rails.vcc), rails.gnd));
-        [
-            Monitor {
-                bit: UVMEN,
-                supply: vddusb,
-                threshold: [1.15, 1.28],
-                unknown: "the monitor of VDDUSB with no voltage known for it",
-                unsure: "VDDUSB within the limits of VUVM, 1.15 to 1.28 V, as its monitor is read",
-            },
-            Monitor {
-                bit: AVM1EN,
-                supply: vdda,
-                threshold: [1.58, 1.75],
-                unknown: "monitor 1 of VDDA with no voltage known for it",
-                unsure: "VDDA within the limits of VAVM1, 1.58 to 1.75 V, as its monitor is read",
-            },
-            Monitor {
-                bit: AVM2EN,
-                supply: vdda,
-                threshold: [1.73, 1.95],
-                unknown: "monitor 2 of VDDA with no voltage known for it",
-                unsure: "VDDA within the limits of VAVM2, 1.73 to 1.95 V, as its monitor is read",
-            },
-        ]
-    }
-
-    /// The ready flag, with PWR_SVMCR at `svmcr`.
-    fn ready(&self, svmcr: u32, cx: &BusCx) -> Result<u32, PeripheralFault> {
-        if svmcr & self.bit == 0 {
-            return Ok(0);
-        }
-        let [low, high] = self.threshold;
-        match self.supply.and_then(|(supply, gnd)| cx.nets.voltage(supply, gnd)) {
-            None => refused(self.unknown),
-            Some(volts) if volts < low => Ok(0),
-            Some(volts) if volts > high => Ok(self.bit),
-            Some(_) => Err(PeripheralFault::Undefined { what: self.unsure }),
-        }
-    }
-}
-
 impl Pwr {
     /// The offset of the register an access at `addr` reaches, if PWR takes
     /// it.
@@ -562,6 +503,17 @@ impl Pwr {
     fn wake_up_watch(&self, cx: &mut BusCx) {
         if let Some(waker) = &self.waker {
             self.wake_up.watch(waker, cx);
+            self.monitors.watch(waker, cx);
+        }
+    }
+
+    /// Have the monitors follow their supplies, but in Stop 3.
+    fn monitors_follow(&mut self, cx: &mut BusCx) {
+        if self.is_stopped && self.cr1 & LPMS == stop::STOP_3 {
+            return;
+        }
+        if let Err(fault) = self.monitors.follow(self.svmcr, cx) {
+            cx.fault(fault);
         }
     }
 
@@ -652,16 +604,14 @@ impl Pwr {
 
     /// Take a new PWR_SVMCR, section 10.10.5.
     fn svmcr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & PVD != 0 {
-            return refused("the PVD (PWR_SVMCR PVDE and PVDLS)");
-        }
         if value & IO2VMEN != 0 {
             return refused("the monitor of VDDIO2, which the LQFP64 does not have (IO2VMEN)");
         }
-        if value & !(UVMEN | AVM1EN | AVM2EN | ASV | IO2SV | USV) != 0 {
+        if value & !(PVD | UVMEN | AVM1EN | AVM2EN | ASV | IO2SV | USV) != 0 {
             return refused("setting a reserved bit of PWR_SVMCR");
         }
-        self.svmcr = value;
+        self.svmcr = self.monitors.locked(self.svmcr, value, cx);
+        self.monitors.follow(self.svmcr, cx)?;
         for (driver, bit) in [(self.asv, ASV), (self.usv, USV)] {
             cx.drive(driver, if value & bit != 0 { Drive::High } else { Drive::Low });
         }
@@ -754,10 +704,9 @@ impl MemoryMapped for Pwr {
             reg::DBPR => flag(DBP, shared.dbp),
             reg::SVMSR => {
                 let smps = self.smps != self.changes_regulator(now);
-                let status = self.vos | flag(ACTVOSRDY, ready) | flag(REGS, smps);
-                self.monitors.iter().try_fold(status, |status, monitor| {
-                    Ok::<_, PeripheralFault>(status | monitor.ready(self.svmcr, cx)?)
-                })?
+                self.monitors.follow(self.svmcr, cx)?;
+                let flags = self.monitors.flags();
+                self.vos | flag(ACTVOSRDY, ready) | flag(REGS, smps) | flags
             }
             reg::SR => flag(STOPF, self.stopf) | flag(SBF, self.sbf),
             reg::WUCR1 => self.wake_up.enabled,
@@ -854,6 +803,7 @@ impl Peripheral for Pwr {
     fn poll(&mut self, cx: &mut BusCx) {
         self.wake_up.read(cx);
         self.requests_update(cx);
+        self.monitors_follow(cx);
         self.wake_up_watch(cx);
         self.standby_follow(cx);
         self.stop_follow(cx);

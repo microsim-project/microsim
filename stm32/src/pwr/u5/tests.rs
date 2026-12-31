@@ -30,7 +30,8 @@ const MSIS_48_MHZ: u32 = 4 << 24 | 1 << 23;
 const MSIS_4_MHZ: u32 = 4 << 28 | MSIS_48_MHZ;
 
 /// Does nothing, for ever.
-const SPIN: &[u8] = thumb_asm!(".word 0x20001000, main\n .thumb_func\nmain:\n nop\n b main");
+pub(super) const SPIN: &[u8] =
+    thumb_asm!(".word 0x20001000, main\n .thumb_func\nmain:\n nop\n b main");
 
 /// The chip, with the times that `param` gives it, with PWR's clock on.
 fn with(param: Param) -> Standalone {
@@ -342,44 +343,6 @@ fn a_monitor_says_whether_its_supply_is_there() {
     assert_eq!(ready(&mut mcu), 0);
 }
 
-/// The limits of the thresholds, on a board that gives VDDA apart from VDD.
-#[test]
-fn a_monitor_of_vdda_follows_its_threshold() {
-    let limits = |least, most| {
-        format!("VDDA within the limits of {least}, {most} V, as its monitor is read")
-    };
-    for (enabled, mv, expected) in [
-        (AVM1EN, 1_570, Ok(0)),
-        (AVM1EN, 1_590, Err(limits("VAVM1", "1.58 to 1.75"))),
-        (AVM1EN, 1_740, Err(limits("VAVM1", "1.58 to 1.75"))),
-        (AVM1EN, 1_760, Ok(AVM1EN)),
-        (AVM2EN, 1_720, Ok(0)),
-        (AVM2EN, 1_740, Err(limits("VAVM2", "1.73 to 1.95"))),
-        (AVM2EN, 1_940, Err(limits("VAVM2", "1.73 to 1.95"))),
-        (AVM2EN, 1_960, Ok(AVM2EN)),
-    ] {
-        // Pin 13 of the LQFP64 is VDDA.
-        let config = Config::new(device()).params(Param::Typical).skip_start_up();
-        let mut mcu = Standalone::wired(config, |sim, rails, chip| {
-            let vdda = sim.net_add("VDDA");
-            sim.source_add(vdda, rails.gnd, f64::from(mv) / 1000.0);
-            chip.supply("13", vdda)
-        })
-        .unwrap();
-        mcu.load(&elf_parse(SPIN, EM_ARM).unwrap()).unwrap();
-        mcu.write(RCC_AHB3ENR, Size::Word, PWREN).unwrap();
-        write(&mut mcu, reg::SVMCR, enabled).unwrap();
-        let status = mcu.read(PWR + reg::SVMSR, Size::Word);
-        match expected {
-            Ok(ready) => assert_eq!(status.unwrap() & (0b1111 << 24), ready, "{mv} mV"),
-            Err(what) => {
-                let fault = status.unwrap_err().to_string();
-                assert!(fault.contains(&what), "{mv} mV: {fault}");
-            }
-        }
-    }
-}
-
 #[test]
 fn what_pwr_does_not_model_is_refused() {
     for (offset, value, what) in [
@@ -394,7 +357,6 @@ fn what_pwr_does_not_model_is_refused() {
         (reg::CR3, 1, "setting a reserved bit of PWR_CR3"),
         (reg::VOSR, BOOSTEN, "the booster in voltage range 3 or 4 (PWR_VOSR BOOSTEN)"),
         (reg::VOSR, 1 << 19, "setting a reserved bit of PWR_VOSR"),
-        (reg::SVMCR, 1 << 4, "the PVD (PWR_SVMCR PVDE and PVDLS)"),
         (reg::SVMCR, IO2VMEN, "the monitor of VDDIO2, which the LQFP64 does not have (IO2VMEN)"),
         (reg::SVMCR, 1 << 31, "setting a reserved bit of PWR_SVMCR"),
         (reg::BDCR1, 1 << 4, "the monitoring of the backup domain (PWR_BDCR1 MONEN)"),
