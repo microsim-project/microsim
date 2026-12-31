@@ -2739,16 +2739,16 @@ fn ecall_and_ebreak_count_as_retired() {
 }
 
 /// A trap counts the instruction after the one that raised it as retired,
-/// though it throws it away, unless that one stays longer in stage 2, as a
-/// division does.
+/// though it throws it away, even a division.
 ///
 /// That is Hazard3's RTL at commit 86fc4e3, which the differential tests
 /// run: hdl/hazard3_core.v counts an instruction as it leaves stage 2, and
-/// the next one leaves it as the trap enters. RISC-V privileged
+/// the next one leaves it as the trap enters, which keeps the divider from
+/// starting. RISC-V privileged
 /// architecture 20211203, section 3.3.1, counts only instructions that
 /// retire. No test on hardware settles it yet.
 #[test]
-fn a_trap_counts_the_instruction_after_it_unless_that_one_stays() {
+fn a_trap_counts_the_instruction_after_it() {
     let machine = run(riscv_asm!(
         march = "rv32im_zicsr",
         "
@@ -2771,8 +2771,9 @@ fn a_trap_counts_the_instruction_after_it_unless_that_one_stays() {
     ));
     // ECALL, the csrr it throws away, and the handler.
     assert_eq!(machine.cpu.x(A0), 6);
-    // The csrr, ECALL, the handler, and the division once it runs.
-    assert_eq!(machine.cpu.x(A1), 6 + 1 + 5 + 1);
+    // The csrr, ECALL, the division it throws away, the handler, and the
+    // division once it runs.
+    assert_eq!(machine.cpu.x(A1), 6 + 1 + 1 + 5 + 1);
 }
 
 /// A write to a read-only CSR is an illegal instruction, and so is an
@@ -4570,13 +4571,14 @@ impl Bus for Deferred {
     /// The access: its address, size, and the value of a write.
     type Io = (u32, Size, Option<u32>);
 
-    /// The code, from address 0.
+    /// The code, from address 0, and illegal instructions up to 0x100.
     ///
-    /// A fetch past it fails.
+    /// A fetch past them fails.
     fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
         let at = addr as usize;
         match self.code.get(at..at + 2) {
             Some(half) => Ok(u16::from_le_bytes([half[0], half[1]])),
+            None if addr < 0x100 => Ok(0),
             None => Err(ComponentFault::BadProgramAddress { word_addr: addr }),
         }
     }
@@ -4631,7 +4633,7 @@ fn a_load_waits_for_an_access_the_bus_leaves_to_others() {
 
 /// A store the bus leaves to whoever runs the core waits until it is done.
 ///
-/// A failed access stops the run.
+/// One that fails for another reason than a bus error stops the run.
 #[test]
 fn a_store_waits_for_an_access_the_bus_leaves_to_others() {
     let mut bus = deferred(riscv_asm!(
@@ -4645,14 +4647,47 @@ fn a_store_waits_for_an_access_the_bus_leaves_to_others() {
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((8, Size::Word, Some(0)))));
     assert_eq!(cpu.resume(&mut bus, Ok(0)), Ok(1));
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((12, Size::Word, Some(0)))));
-    let fault = ComponentFault::BadDataAddress { addr: 12 };
+    let fault = ComponentFault::ReadOnly { addr: 12 };
     assert_eq!(cpu.resume(&mut bus, Err(fault.clone())), Err(fault));
+}
+
+/// A load and a store that wait for their access raise the load and the
+/// store/AMO access fault exception if it comes to a bus error, as those the
+/// bus fails at once do, and SC.W then leaves rd as it was.
+///
+/// RP2350 datasheet f6dffdf503a8, table 378 and section 3.8.1.13.
+#[test]
+fn an_access_that_waits_raises_an_access_fault_on_a_bus_error() {
+    let faulted = |elf: &[u8], done: usize, cause: u32| {
+        let mut bus = deferred(elf);
+        let mut cpu = Cpu::new(Config { mtvec_reset: 0x40, ..CONFIG });
+        cpu.set_x(A0, 7);
+        for _ in 0..done {
+            assert!(matches!(cpu.begin(&mut bus), Ok(Progress::Waiting(_))));
+            cpu.resume(&mut bus, Ok(0)).unwrap();
+        }
+        let at = cpu.pc;
+        assert!(matches!(cpu.begin(&mut bus), Ok(Progress::Waiting(_))));
+        let error = Err(ComponentFault::BadDataAddress { addr: 0 });
+        cpu.resume(&mut bus, error).unwrap();
+        assert_eq!(cpu.pc, 0x40);
+        assert_eq!(cpu.x(A0), 7, "rd");
+        cpu.begin(&mut bus).unwrap();
+        cpu.begin(&mut bus).unwrap();
+        assert_eq!((cpu.x(T1), cpu.x(T2)), (at, cause), "mepc and mcause");
+    };
+    faulted(riscv_asm!("lw a0, 0(zero)\n.org 0x40\ncsrr t1, mepc\ncsrr t2, mcause"), 0, 5);
+    faulted(riscv_asm!("sw a0, 0(zero)\n.org 0x40\ncsrr t1, mepc\ncsrr t2, mcause"), 0, 7);
+    faulted(riscv_asm!("lr.w a0, (a4)\n.org 0x40\ncsrr t1, mepc\ncsrr t2, mcause"), 0, 5);
+    faulted(
+        riscv_asm!("lr.w a1, (a4)\nsc.w a0, a2, (a4)\n.org 0x40\ncsrr t1, mepc\ncsrr t2, mcause"),
+        1,
+        7,
+    );
 }
 
 /// LR.W and SC.W wait for accesses the bus leaves to whoever runs the
 /// core, as a load and a store do.
-///
-/// SC.W sets rd before it waits.
 #[test]
 fn lr_and_sc_wait_for_accesses_the_bus_leaves_to_others() {
     let mut bus = deferred(riscv_asm!(
@@ -4668,8 +4703,8 @@ fn lr_and_sc_wait_for_accesses_the_bus_leaves_to_others() {
     assert_eq!(cpu.resume(&mut bus, Ok(3)), Ok(1));
     assert_eq!(cpu.x(A0), 3);
     assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting((0, Size::Word, Some(9)))));
-    assert_eq!(cpu.x(A1), 0, "success");
     assert_eq!(cpu.resume(&mut bus, Ok(0)), Ok(2), "after LR.W");
+    assert_eq!(cpu.x(A1), 0, "success");
 }
 
 /// An AMO does not wait for an access: one the bus leaves to whoever runs
@@ -4691,15 +4726,241 @@ fn a_store_to_the_bare_machines_flash_stops_the_run() {
     assert_eq!(fault, ComponentFault::ReadOnly { addr: 0 });
 }
 
-/// An access outside the bare machine's flash and RAM stops the run.
+/// A load the bus fails raises the load access fault exception, cause 5,
+/// and leaves its register as it was.
+///
+/// Outside its flash and RAM, a bare machine has no memory to answer. RP2350
+/// datasheet f6dffdf503a8, table 378 and section 2.1.
 #[test]
-fn an_access_outside_the_bare_machines_memory_stops_the_run() {
-    let fault = fault(riscv_asm!(
-        march = "rv32i",
+fn a_load_the_bus_fails_raises_the_load_access_fault() {
+    let elf = riscv_asm!(
+        march = "rv32i_zicsr",
         "
-        lui t0, 0x10000
-        lw a0, 0(t0)
+        la t0, trap
+        csrw mtvec, t0
+        csrw mcountinhibit, zero
+        lui a4, 0x10000
+        li a0, 7
+        lw a0, 0(a4)
+        addi a0, a0, 1
+        j .
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        csrr t4, minstret
+        j .
+        "
+    );
+    let machine = run(elf);
+    assert_eq!((machine.cpu.x(T5), machine.cpu.x(T6)), (5, 24));
+    assert_eq!(machine.cpu.x(A0), 7);
+    // From the csrw on, the lui, the li, the load, which has left stage 2 by
+    // then, and the handler's two instructions. The addi waits in stage 2 for
+    // the load, and so does not count, though the next test's does.
+    assert_eq!(machine.cpu.x(T4), 5);
+    // A cycle in stage 2, two for the error response, in the second of which
+    // the trap enters, and one to fetch the handler. The differential tests
+    // against Hazard3 check it.
+    assert_eq!(cycles(elf)[6], 4);
+}
+
+/// A store the bus fails raises the store/AMO access fault exception, cause
+/// 7, and the trap counts the instruction after it as retired.
+///
+/// RP2350 datasheet f6dffdf503a8, table 378. minstret is Hazard3's RTL at
+/// commit 86fc4e3, which the differential tests run.
+#[test]
+fn a_store_the_bus_fails_raises_the_store_access_fault() {
+    let elf = riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        csrw mcountinhibit, zero
+        lui a4, 0x10000
+        li a0, 7
+        sw a0, 0(a4)
+        addi a0, a0, 1
+        j .
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        csrr t4, minstret
+        j .
+        "
+    );
+    let machine = run(elf);
+    assert_eq!((machine.cpu.x(T5), machine.cpu.x(T6)), (7, 24));
+    assert_eq!(machine.cpu.x(T4), 6);
+    assert_eq!(machine.cpu.x(A0), 7, "the addi is squashed");
+    assert_eq!(cycles(elf)[6], 4);
+}
+
+/// An AMO whose read the bus fails raises the store/AMO access fault
+/// exception, cause 7.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.13.
+#[test]
+fn an_amo_the_bus_fails_raises_the_store_access_fault() {
+    let elf = riscv_asm!(
+        march = "rv32ima_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        csrw mcountinhibit, zero
+        lui a4, 0x10000
+        li a0, 7
+        amoadd.w a0, a0, (a4)
+        j .
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        csrr t4, minstret
+        j .
+        "
+    );
+    let machine = run(elf);
+    assert_eq!((machine.cpu.x(T5), machine.cpu.x(T6)), (7, 24));
+    assert_eq!(machine.cpu.x(A0), 7);
+    // The error response's first cycle comes on top of the 5 of an AMO the
+    // global monitor refuses. The differential tests against Hazard3 check
+    // it.
+    assert_eq!(cycles(elf)[6], 6);
+}
+
+/// A cm.push that runs off the start of RAM raises the store/AMO access
+/// fault exception, and a cm.pop that runs off the end the load one. Both
+/// leave sp as it was.
+///
+/// Zc v1.0.3-1, sections 3.3 and 3.4.
+#[test]
+fn a_push_or_pop_the_bus_fails_leaves_sp() {
+    let machine = run(riscv_asm!(
+        "
+        la t0, trap
+        csrw mtvec, t0
+        lui s0, 0x20000
+        addi sp, s0, 4
+        cm.push {ra, s0}, -16
+        c.nop
+        mv a0, t5
+        mv a1, sp
+        li sp, 0x2000fff4
+        cm.pop {ra, s0}, 16
+        c.nop
+        mv a2, t5
+        mv a3, sp
+        j .
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        addi t6, t6, 2
+        csrw mepc, t6
+        mret
         "
     ));
-    assert_eq!(fault, ComponentFault::BadDataAddress { addr: 0x1000_0000 });
+    assert_eq!((machine.cpu.x(A0), machine.cpu.x(A1)), (7, 0x2000_0004));
+    assert_eq!((machine.cpu.x(A2), machine.cpu.x(A3)), (5, 0x2000_FFF4));
+}
+
+/// An instruction whose fetch the bus failed raises the instruction access
+/// fault exception, cause 1, once it would execute.
+///
+/// RP2350 datasheet f6dffdf503a8, table 378.
+#[test]
+fn an_instruction_the_bus_could_not_fetch_raises_the_instruction_access_fault() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        csrw mcountinhibit, zero
+        lui a4, 0x10000
+        li a0, 7
+        jr a4
+        j .
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        csrr t4, minstret
+        j .
+        "
+    ));
+    assert_eq!((machine.cpu.x(T5), machine.cpu.x(T6)), (1, 0x1000_0000));
+}
+
+/// A failed fetch past a jump away raises nothing.
+///
+/// The frontend fetches ahead. RP2350 datasheet f6dffdf503a8, section
+/// 3.8.7.
+#[test]
+fn a_failed_fetch_that_does_not_execute_raises_nothing() {
+    let machine = run(riscv_asm!(
+        march = "rv32i",
+        "
+        lui a4, 0x20010
+        lui a5, 0x8
+        addi a5, a5, 0x067
+        sw a5, -4(a4)
+        addi ra, zero, 28
+        jr -4(a4)
+        nop
+        addi a0, zero, 1
+        j .
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 1);
+}
+
+/// An exception of an instruction stored over a branch that the frontend
+/// still predicts taken saves the wrong address in mepc: the branch's target
+/// less the instruction's length.
+///
+/// That is Hazard3's RTL at commit 86fc4e3, which the differential tests run:
+/// hdl/hazard3_core.v walks the address of the next instruction back. RISC-V
+/// privileged architecture 20211203, section 3.1.14, has mepc be the address
+/// of the instruction. No test on hardware settles it yet.
+#[test]
+fn an_exception_at_a_predicted_branch_saves_the_wrong_mepc() {
+    let machine = run(riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        la t0, trap
+        csrw mtvec, t0
+        la a1, code
+        lui a2, 0x20000
+        lw a3, 0(a1)
+        sw a3, 0(a2)
+        lw a3, 4(a1)
+        sw a3, 4(a2)
+        lw a3, 8(a1)
+        sw a3, 8(a2)
+        lw a3, 12(a1)
+        sw a3, 12(a2)
+        li a0, 1
+        jalr a2
+        li a3, 0x73
+        sw a3, 8(a2)
+        li a0, 1
+        jalr a2
+        .p2align 2
+    code:
+        addi a0, a0, -1
+        bltz a0, 1f
+        bgez a0, code
+    1:  ret
+        .p2align 2
+    trap:
+        csrr t5, mcause
+        csrr t6, mepc
+        j .
+        "
+    ));
+    // The ECALL is at 0x2000_0008.
+    assert_eq!((machine.cpu.x(T5), machine.cpu.x(T6)), (11, 0x1FFF_FFFC));
 }

@@ -13,9 +13,12 @@
 //! for the external interrupts. An illegal instruction traps too, but the
 //! core reports it, as firmware that runs one has almost always gone
 //! astray. An instruction or CSR for hardware the core does not model
-//! stops the run with a [`ComponentFault`] that names it. So does an access
-//! the bus fails, which would raise a fault exception, and an AMO the PMP
-//! refuses, which locks Hazard3 up.
+//! stops the run with a [`ComponentFault`] that names it. So does an AMO the
+//! PMP refuses, which locks Hazard3 up.
+//!
+//! An access the bus fails with [`ComponentFault::BadDataAddress`] or
+//! [`ComponentFault::BadProgramAddress`] is a bus error, and raises an access
+//! fault exception. With any other fault it stops the run.
 
 use std::convert::Infallible;
 
@@ -50,7 +53,8 @@ pub struct Config {
 /// The causes are those of RP2350 datasheet f6dffdf503a8, table 378.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Exception {
-    /// Cause 1: the PMP does not let the instruction execute.
+    /// Cause 1: the PMP does not let the instruction execute, or the bus
+    /// failed its fetch.
     InstructionFault,
     /// Cause 3: EBREAK.
     Breakpoint,
@@ -59,10 +63,10 @@ enum Exception {
     /// Cause 6: a store or AMO at an address that is not a multiple of its
     /// size.
     StoreAlignment,
-    /// Cause 5: a load the PMP does not allow.
+    /// Cause 5: a load the PMP does not allow, or the bus failed.
     LoadFault,
     /// Cause 7: a store or AMO that the PMP or the global monitor does not
-    /// allow.
+    /// allow, or the bus failed.
     StoreFault,
     /// Cause 8: ECALL in U-mode.
     UserCall,
@@ -102,6 +106,8 @@ enum Trap {
     /// The instruction raises an exception this many cycles later than
     /// others do.
     LateException(Exception, Cycles),
+    /// The bus failed a load or store, which had left stage 2 by then.
+    BusError(BusError),
     /// The instruction is an illegal one, with these 16 or 32 bits.
     Illegal(u32),
 }
@@ -110,6 +116,30 @@ impl From<ComponentFault> for Trap {
     fn from(fault: ComponentFault) -> Trap {
         Trap::Fault(fault)
     }
+}
+
+/// A load or store that the bus failed.
+#[derive(Clone, Copy, Debug)]
+struct BusError {
+    exception: Exception,
+    /// The cycles the instruction, or the micro-op of a Zcmp instruction,
+    /// had been in stage 2 when it left.
+    busy: Cycles,
+    /// It counts as retired, as a whole instruction does and a micro-op does
+    /// not.
+    retired: bool,
+}
+
+/// What the load or store before it holds an instruction up with in stage 2.
+#[derive(Clone, Copy, Debug, Default)]
+struct Hazard {
+    /// The register it loads.
+    loaded: Option<usize>,
+    /// It is an LR.W or SC.W.
+    exclusive: bool,
+    /// The instruction is a division, and has started behind the load or
+    /// store.
+    divides: bool,
 }
 
 /// The state a trap or MRET changes as it enters from stage 3, as the
@@ -137,6 +167,10 @@ enum When {
     /// enters and MRET returns. The next instruction is in stage 2 then, and
     /// is thrown away.
     Stage3,
+    /// From stage 3, a cycle later than [`When::Stage3`], as the trap of a
+    /// load or store that the bus failed enters. The error response takes
+    /// two cycles.
+    AfterBusError,
 }
 
 /// A jump the frontend makes for an instruction.
@@ -160,8 +194,18 @@ struct Flow {
 /// core, and the cycles the instruction stays in stage 2.
 #[derive(Clone, Copy, Debug)]
 enum Pending {
-    Load { rd: usize, size: Size, signed: bool, cycles: Cycles },
-    Store { cycles: Cycles },
+    Load {
+        rd: usize,
+        size: Size,
+        signed: bool,
+        cycles: Cycles,
+    },
+    /// SC.W sets register `rd` to `result`. A plain store has x0.
+    Store {
+        rd: usize,
+        result: u32,
+        cycles: Cycles,
+    },
 }
 
 /// h3.block and h3.unblock, Xh3power's hints, which are no-ops on other
@@ -256,6 +300,12 @@ pub struct Cpu {
     /// the micro-op after it is the last, which then leaves stage 2 as the
     /// trap enters.
     next_uop_last: Option<bool>,
+    /// For a cm.popret whose last load the bus failed: where it returns to,
+    /// if its return goes out before the trap enters.
+    next_uop_jump: Option<u32>,
+    /// What holds up the instruction behind a load or store that the bus
+    /// failed.
+    hazard: Hazard,
     /// What the instruction being executed found, which the instruction
     /// after it sees in stage 2 when a trap or MRET enters from stage 3.
     found: Found,
@@ -301,6 +351,8 @@ impl Cpu {
             used: 0,
             squashed: false,
             next_uop_last: None,
+            next_uop_jump: None,
+            hazard: Hazard::default(),
             found: Found::default(),
             squashing: false,
             pending: None,
@@ -521,6 +573,7 @@ impl Cpu {
                 let cycles = self.advance(bus, 1 + self.stalled + later);
                 Ok(Progress::Done(self.finish(cycles, false)))
             }
+            Err(Trap::BusError(error)) => Ok(Progress::Done(self.bus_error(bus, error))),
             Err(Trap::Illegal(opcode)) => {
                 self.trap_take(ILLEGAL_INSTRUCTION);
                 let cycles = self.advance(bus, 1 + self.held);
@@ -567,27 +620,49 @@ impl Cpu {
     /// so a jump in the last cycle costs one more, and two for a 32-bit
     /// target that is not 32-bit aligned, which takes two words. RP2350
     /// datasheet f6dffdf503a8, section 3.8.7.9 and its footnote 1.
-    fn advance<B: Bus>(&mut self, bus: &mut B, busy: Cycles) -> Cycles {
+    fn advance<B: Bus>(&mut self, bus: &mut B, mut busy: Cycles) -> Cycles {
         let flow = std::mem::take(&mut self.flow);
         let held = std::mem::take(&mut self.held);
-        let jump_at = flow.jump.map(|jump| match jump.when {
+        let mut jump_at = flow.jump.map(|jump| match jump.when {
             When::Last => busy - held,
             When::BeforeLast => busy - 1 - held,
             When::Stage3 => busy + 1,
+            When::AfterBusError => busy + 2,
         });
-        let interrupt_after = self.interrupt().is_some().then_some(match jump_at {
-            Some(at) if at > busy => at,
-            _ => busy,
-        });
+        let interrupted = self.interrupt().is_some();
         let mut cycle = 0;
         loop {
             cycle += 1;
-            let jump = flow.jump.filter(|_| jump_at == Some(cycle));
-            if jump.is_some_and(|jump| jump.when == When::Stage3) && self.used != 0 {
+            let mut jump = flow.jump.filter(|_| jump_at == Some(cycle));
+            if let Some(waiting) = jump
+                && !self.frontend().takes_jump()
+            {
+                // The jump waits for the bus to take an address phase that a
+                // failed fetch holds up, and so does its instruction if it is
+                // still in stage 2.
+                jump = None;
+                jump_at = Some(cycle + 1);
+                busy = match waiting.when {
+                    When::Last => busy.max(cycle + 1),
+                    When::BeforeLast => busy.max(cycle + 2),
+                    When::Stage3 | When::AfterBusError => busy,
+                };
+            }
+            let enters =
+                jump.is_some_and(|jump| matches!(jump.when, When::Stage3 | When::AfterBusError));
+            if enters && self.used != 0 {
                 self.squashed = match self.next_uop_last.take() {
                     Some(last) => last,
                     None => self.squashed_retires(),
                 };
+            }
+            if cycle == busy + 1
+                && flow.jump.is_some_and(|jump| jump.when == When::AfterBusError)
+                && let Some(target) = self.squashed_jump()
+            {
+                let inputs = Inputs { jump: Some(target), flush_behind: true, ..Inputs::default() };
+                self.frontend.as_mut().expect("the frontend has started").cycle(bus, inputs);
+                continue;
             }
             let used = if cycle == busy { self.used } else { 0 };
             let frontend = self.frontend.as_mut().expect("the frontend has started");
@@ -602,7 +677,7 @@ impl Cpu {
                     btb_clear: flow.btb_clear && jump.is_some(),
                 },
             );
-            if interrupt_after == Some(cycle) {
+            if interrupted && cycle == jump_at.map_or(busy, |at| at.max(busy)) {
                 return cycle;
             }
             if cycle >= busy && jump_at.is_none_or(|at| cycle >= at) && frontend.ready() {
@@ -615,39 +690,121 @@ impl Cpu {
     /// counts as retired, though the trap throws it away.
     ///
     /// It counts if it leaves stage 2 in that cycle without an exception of
-    /// its own: if it is there, and neither a division nor a Zcmp
-    /// instruction, which stay longer. After a Zcmp instruction's micro-op,
-    /// the next of its micro-ops is there, and counts if it is the last.
-    /// That is Hazard3's hdl/hazard3_core.v at commit 86fc4e3, whose
-    /// "x_instr_ret" does not look at the trap. The RISC-V privileged
-    /// architecture 20211203, section 3.3.1, counts only instructions that
-    /// retire. No test on hardware settles it yet.
+    /// its own: if it is there, and not a Zcmp instruction, which stays
+    /// longer. A division leaves too, as the trap keeps the divider from
+    /// starting, unless it started in the first cycle of an error response.
+    /// After a Zcmp instruction's micro-op, the next of its micro-ops is
+    /// there, and counts if it is the last. That is Hazard3's
+    /// hdl/hazard3_core.v at commit 86fc4e3, whose "x_instr_ret" does not look
+    /// at the trap. The RISC-V privileged architecture 20211203, section 3.3.1,
+    /// counts only instructions that retire. No test on hardware settles it
+    /// yet.
     fn squashed_retires(&self) -> bool {
         let frontend = self.frontend();
         if !frontend.ready() {
             return false;
         }
-        let (low, high) = frontend.instruction();
-        let op = u32::from(high) << 16 | u32::from(low);
-        let divides = low & 3 == 3 && op & 0xFE00_407F == 0x0200_4033;
+        let (low, _) = frontend.instruction();
         let zcmp = low & 3 != 3 && matches!(compressed::expand(low), Err(NoExpansion::Zcmp(_)));
-        if divides || zcmp {
+        if zcmp || self.hazard.divides {
             return false;
         }
-        let mut trial = self.clone();
-        trial.csrs.user = self.found.user;
-        trial.csrs.mstatus = self.found.mstatus;
-        trial.reserved = self.found.reserved;
-        trial.squashing = true;
-        trial.loaded = None;
-        trial.exclusive = false;
-        match trial.execute(&mut TrialBus) {
+        let (trial, result) = self.squashed_try();
+        match result {
+            // It waits in stage 2 for the load or store that failed.
+            _ if trial.stalled > 0 => false,
             Ok(_) => true,
             Err(Trap::Exception(exception)) => matches!(
                 exception,
                 Exception::MachineCall | Exception::UserCall | Exception::Breakpoint
             ),
             Err(_) => false,
+        }
+    }
+
+    /// Where the frontend goes on after the instruction being executed, unless
+    /// it jumps.
+    fn next_in_sequence(&self) -> u32 {
+        match self.predicted {
+            true => self.frontend().btb_target(),
+            false => self.at.wrapping_add(2 * u32::from(self.used)),
+        }
+    }
+
+    /// Where the instruction behind a load or store that the bus failed jumps
+    /// to, if it is in stage 2 in the first cycle of the error response.
+    ///
+    /// Its jump goes out then, though it waits in stage 2 for the load or
+    /// store, and the trap enters in the next cycle. That is Hazard3's
+    /// hdl/hazard3_core.v at commit 86fc4e3, whose "x_jump_req" does not look
+    /// at stage 3.
+    fn squashed_jump(&mut self) -> Option<u32> {
+        let frontend = self.frontend();
+        if !frontend.takes_jump() {
+            return None;
+        }
+        if self.next_uop_last.is_some() {
+            return self.next_uop_jump.take();
+        }
+        if !frontend.ready() {
+            return None;
+        }
+        let (low, high) = frontend.instruction();
+        let op = u32::from(high) << 16 | u32::from(low);
+        let (trial, result) = self.squashed_try();
+        let jumps = result.is_ok() && trial.stalled == 0;
+        self.hazard.divides = jumps && low & 3 == 3 && op & 0xFE00_407F == 0x0200_4033;
+        let jump = trial.flow.jump.filter(|jump| jumps && jump.when == When::Last);
+        jump.map(|jump| jump.target)
+    }
+
+    /// Try out the instruction that a trap squashes in stage 2, as it finds
+    /// the core there.
+    fn squashed_try(&self) -> (Cpu, Result<Progress<Infallible>, Trap>) {
+        let mut trial = self.clone();
+        trial.csrs.user = self.found.user;
+        trial.csrs.mstatus = self.found.mstatus;
+        trial.reserved = self.found.reserved;
+        trial.squashing = true;
+        trial.at = self.next_in_sequence();
+        trial.flow = Flow::default();
+        trial.released = false;
+        trial.loaded = self.hazard.loaded;
+        trial.exclusive = self.hazard.exclusive;
+        let result = trial.execute(&mut TrialBus);
+        (trial, result)
+    }
+
+    /// Take the trap of a load or store that the bus failed, and return the
+    /// cycles it took.
+    ///
+    /// AHB's error response takes two cycles. The load or store left stage 2
+    /// before it, and counts as retired. The trap enters from stage 3 in the
+    /// second cycle, one later than for a load or store that the PMP refuses.
+    /// That is Hazard3's hdl/hazard3_core.v at commit 86fc4e3, which the
+    /// differential tests run. RP2350 datasheet f6dffdf503a8, section 3.8.4,
+    /// does not give the cycles.
+    fn bus_error<B: Bus>(&mut self, bus: &mut B, error: BusError) -> Cycles {
+        self.hazard = Hazard { loaded: self.loaded, exclusive: self.exclusive, divides: false };
+        self.trap_take(error.exception.cause());
+        if let Some(jump) = &mut self.flow.jump {
+            jump.when = When::AfterBusError;
+        }
+        let cycles = self.advance(bus, error.busy);
+        self.hazard = Hazard::default();
+        self.next_uop_jump = None;
+        self.finish(cycles, error.retired)
+    }
+
+    /// What the bus failing the access of the instruction being executed
+    /// with `fault` comes to: `exception` if it is a bus error, or the end of
+    /// the run.
+    fn access_failed(fault: ComponentFault, exception: Exception, busy: Cycles) -> Trap {
+        match fault {
+            ComponentFault::BadDataAddress { .. } => {
+                Trap::BusError(BusError { exception, busy, retired: true })
+            }
+            _ => Trap::Fault(fault),
         }
     }
 
@@ -678,9 +835,17 @@ impl Cpu {
     /// The vector is ORed into the base, as in Hazard3's hdl/hazard3_csr.v
     /// at commit 86fc4e3. Section 3.8.4.2 adds it, which is the same for
     /// the 64-byte-aligned base it asks for.
+    ///
+    /// mepc is wrong for an exception of an instruction marked as a predicted
+    /// branch, as one stored over the branch is until FENCE.I: it is the
+    /// prediction's target less the instruction's length. That is Hazard3's
+    /// hdl/hazard3_core.v at commit 86fc4e3, which walks the address of the
+    /// next instruction back, and which the differential tests run. No test
+    /// on hardware settles it yet.
     fn trap_take(&mut self, cause: u32) {
+        let mepc = self.next_in_sequence().wrapping_sub(2 * u32::from(self.used));
         let csrs = &mut self.csrs;
-        csrs.mepc = self.at;
+        csrs.mepc = mepc;
         csrs.mcause = cause;
         let mpie = if csrs.mstatus & MSTATUS_MIE != 0 { MSTATUS_MPIE } else { 0 };
         let mpp = if csrs.user { 0 } else { MSTATUS_MPP };
@@ -815,21 +980,32 @@ impl Cpu {
     /// Finish the instruction that waits, and return the cycles it took.
     ///
     /// `answer` is what its access came to: the value read, or anything for
-    /// a write. Panics if no instruction waits.
+    /// a write. A bus error raises an access fault exception, as when the bus
+    /// fails an access at once. Panics if no instruction waits.
     pub fn resume<B: Bus>(
         &mut self,
         bus: &mut B,
         answer: Result<u32, ComponentFault>,
     ) -> Result<Cycles, ComponentFault> {
         let pending = self.pending.take().expect("an instruction waits for its access");
-        let value = answer?;
-        let busy = match pending {
-            Pending::Load { rd, size, signed, cycles } => {
-                self.set_x(rd, alu::load_extend(value, size, signed));
-                cycles
-            }
-            Pending::Store { cycles } => cycles,
+        let (exception, busy) = match pending {
+            Pending::Load { cycles, .. } => (Exception::LoadFault, cycles),
+            Pending::Store { cycles, .. } => (Exception::StoreFault, cycles),
         };
+        let value = match answer {
+            Ok(value) => value,
+            Err(ComponentFault::BadDataAddress { .. }) => {
+                let error = BusError { exception, busy, retired: true };
+                return Ok(self.bus_error(bus, error));
+            }
+            Err(fault) => return Err(fault),
+        };
+        match pending {
+            Pending::Load { rd, size, signed, .. } => {
+                self.set_x(rd, alu::load_extend(value, size, signed));
+            }
+            Pending::Store { rd, result, .. } => self.set_x(rd, result),
+        }
         let cycles = self.advance(bus, busy);
         Ok(self.finish(cycles, true))
     }
@@ -844,8 +1020,7 @@ impl Cpu {
 
     fn execute<B: Bus>(&mut self, bus: &mut B) -> Result<Progress<B::Io>, Trap> {
         // The instruction is what the frontend fetched, which a store since
-        // may have changed: FENCE.I fetches anew. A halfword the frontend
-        // could not fetch is fetched again here, for the bus to report.
+        // may have changed: FENCE.I fetches anew.
         //
         // RP2350 datasheet f6dffdf503a8, section 3.8.1.21.
         // After a WFI or h3.block, the instruction waits a cycle in stage 2
@@ -864,11 +1039,27 @@ impl Cpu {
         let (low, high) = frontend.instruction();
         let (low_failed, high_failed) = frontend.errors();
         let (predicted_low, predicted_high) = frontend.predicted();
-        let low = if low_failed { bus.fetch(self.at)? } else { low };
         let wide = low & 3 == 3;
         self.used = if wide { 2 } else { 1 };
+        self.predicted = predicted_low;
         if !self.csrs.pmp.allows_fetch(self.at, wide, self.csrs.user) {
             return Err(Trap::Exception(Exception::InstructionFault));
+        }
+        // A fetch that failed raises its exception only here, as the frontend
+        // fetches ahead, and may stray to where nothing is. RP2350 datasheet
+        // f6dffdf503a8, table 378.
+        let failed = match (low_failed, wide && high_failed) {
+            (true, _) => Some(self.at),
+            (false, true) => Some(self.at.wrapping_add(2)),
+            _ => None,
+        };
+        if let Some(addr) = failed {
+            return Err(match bus.fetch(addr) {
+                Ok(_) | Err(ComponentFault::BadProgramAddress { .. }) => {
+                    Trap::Exception(Exception::InstructionFault)
+                }
+                Err(fault) => Trap::Fault(fault),
+            });
         }
         // A 32-bit instruction with only one halfword marked as a predicted
         // branch was fetched with another alignment than the branch's. It
@@ -876,17 +1067,16 @@ impl Cpu {
         // retired. Hazard3's hdl/hazard3_decode.v at commit 86fc4e3 calls it
         // a "partial_predicted_branch".
         if wide && predicted_low != predicted_high {
+            self.predicted = false;
             self.flow.btb_clear = predicted_low;
             self.jump(self.at);
             return Ok(Progress::Done(1 + self.held));
         }
-        self.predicted = predicted_low;
 
         // A 16-bit instruction runs as the 32-bit one it stands for, with
         // the next instruction two bytes on. One of Zcmp stands for a
         // sequence of them.
         let (decoded, len) = if wide {
-            let high = if high_failed { bus.fetch(self.at.wrapping_add(2))? } else { high };
             (Ok(u32::from(high) << 16 | u32::from(low)), 4)
         } else {
             match compressed::expand(low) {
@@ -918,7 +1108,13 @@ impl Cpu {
         }
         let op = match decoded {
             Ok(op) => op,
-            Err(zcmp) => return self.zcmp(bus, zcmp, cycles),
+            Err(zcmp) => {
+                let result = self.zcmp(bus, zcmp, cycles);
+                // The micro-ops of a Zcmp instruction are all at its address,
+                // so the one that raises an exception saves it in mepc.
+                self.predicted &= result.is_ok();
+                return result;
+            }
         };
 
         self.run(bus, op, cycles)
@@ -966,7 +1162,8 @@ impl Cpu {
                 // datasheet does not say, and the differential tests against
                 // Hazard3 check it.
                 self.loaded = (rd != 0).then_some(rd);
-                match bus.read(addr, size, 0)? {
+                let answer = bus.read(addr, size, cycles - 1);
+                match answer.map_err(|e| Self::access_failed(e, Exception::LoadFault, cycles))? {
                     Answer::Now(value) => self.set_x(rd, alu::load_extend(value, size, signed)),
                     Answer::Io(io) => {
                         self.pending = Some(Pending::Load { rd, size, signed, cycles });
@@ -981,8 +1178,11 @@ impl Cpu {
                     return Err(Trap::Exception(Exception::StoreAlignment));
                 }
                 self.data_check(addr, true, Exception::StoreFault)?;
-                if let Answer::Io(io) = bus.write(addr, size, rs2, 0)? {
-                    self.pending = Some(Pending::Store { cycles });
+                let answer = bus
+                    .write(addr, size, rs2, cycles - 1)
+                    .map_err(|fault| Self::access_failed(fault, Exception::StoreFault, cycles))?;
+                if let Answer::Io(io) = answer {
+                    self.pending = Some(Pending::Store { rd: 0, result: 0, cycles });
                     return Ok(Progress::Waiting(io));
                 }
             }
@@ -1129,7 +1329,8 @@ impl Cpu {
         self.reserved = bus.reserve(addr);
         self.exclusive = true;
         self.loaded = (rd != 0).then_some(rd);
-        match bus.read(addr, Size::Word, 0)? {
+        let answer = bus.read(addr, Size::Word, cycles - 1);
+        match answer.map_err(|e| Self::access_failed(e, Exception::LoadFault, cycles))? {
             Answer::Now(value) => self.set_x(rd, value),
             Answer::Io(io) => {
                 self.pending = Some(Pending::Load { rd, size: Size::Word, signed: false, cycles });
@@ -1168,11 +1369,17 @@ impl Cpu {
                 Some(Exclusive::Unsupported) => (true, false),
                 Some(Exclusive::ShotDown) | None => (false, false),
             };
-        self.set_x(rd, u32::from(!succeeds));
-        if writes && let Answer::Io(io) = bus.write(addr, Size::Word, value, 0)? {
-            self.pending = Some(Pending::Store { cycles });
-            return Ok(Progress::Waiting(io));
+        let result = u32::from(!succeeds);
+        if writes {
+            let answer = bus.write(addr, Size::Word, value, cycles - 1);
+            let answer =
+                answer.map_err(|e| Self::access_failed(e, Exception::StoreFault, cycles))?;
+            if let Answer::Io(io) = answer {
+                self.pending = Some(Pending::Store { rd, result, cycles });
+                return Ok(Progress::Waiting(io));
+            }
         }
+        self.set_x(rd, result);
         Ok(Progress::Done(cycles))
     }
 
@@ -1187,9 +1394,8 @@ impl Cpu {
     /// a reservation after it. RP2350 datasheet f6dffdf503a8, section
     /// 3.8.1.13, and section 3.8.7.9, footnote 3.
     ///
-    /// The exception comes before the read here. The read has no effect on
-    /// a bare machine, and the run stops at the exception until the core
-    /// takes traps.
+    /// A read the bus fails raises that exception too, a cycle later, as the
+    /// error response takes two.
     fn amo<B: Bus>(
         &mut self,
         bus: &mut B,
@@ -1214,12 +1420,20 @@ impl Cpu {
         }
         let mut start = 0;
         loop {
-            if !bus.reserve(addr) {
+            let reserved = bus.reserve(addr);
+            let old = match bus.read(addr, Size::Word, start) {
+                Ok(Answer::Now(old)) => old,
+                Ok(Answer::Io(_)) => {
+                    return Err(self.unsupported("an AMO the bus does not answer at once"));
+                }
+                Err(ComponentFault::BadDataAddress { .. }) => {
+                    return Err(Trap::LateException(Exception::StoreFault, 3 + start));
+                }
+                Err(fault) => return Err(Trap::Fault(fault)),
+            };
+            if !reserved {
                 return Err(Trap::LateException(Exception::StoreFault, 2 + start));
             }
-            let Answer::Now(old) = bus.read(addr, Size::Word, start)? else {
-                return Err(self.unsupported("an AMO the bus does not answer at once"));
-            };
             if !self.allows_data(addr, true) {
                 return Err(self.amo_lockup());
             }
@@ -1310,7 +1524,12 @@ impl Cpu {
                         self.next_uop_last = Some(i + 1 == regs);
                         return Err(Self::late(Exception::StoreFault, i as Cycles));
                     }
-                    if let Answer::Io(_) = bus.write(addr, Size::Word, self.x[reg], i as Cycles)? {
+                    let answer = bus.write(addr, Size::Word, self.x[reg], i as Cycles);
+                    let answer = answer.map_err(|fault| {
+                        self.next_uop_last = Some(i + 1 == regs);
+                        Self::uop_failed(fault, Exception::StoreFault, cycles + i as Cycles)
+                    })?;
+                    if let Answer::Io(_) = answer {
                         return Err(self.unsupported("a cm.push the bus does not answer at once"));
                     }
                 }
@@ -1330,7 +1549,16 @@ impl Cpu {
                         self.next_uop_last = Some(i + 1 == regs && !ret && !zero);
                         return Err(Self::late(Exception::LoadFault, i as Cycles));
                     }
-                    let Answer::Now(value) = bus.read(addr, Size::Word, i as Cycles)? else {
+                    let answer = bus.read(addr, Size::Word, i as Cycles);
+                    let answer = answer.map_err(|fault| {
+                        let last = i + 1 == regs;
+                        self.next_uop_last = Some(last && !ret && !zero);
+                        // With a single register, the return waits for ra.
+                        self.next_uop_jump =
+                            (last && ret && !zero && regs > 1).then_some(self.x[1] & !1);
+                        Self::uop_failed(fault, Exception::LoadFault, cycles + i as Cycles)
+                    })?;
+                    let Answer::Now(value) = answer else {
                         return Err(self.unsupported("a cm.pop the bus does not answer at once"));
                     };
                     self.set_x(reg, value);
@@ -1371,6 +1599,14 @@ impl Cpu {
             }
         }
         Ok(Progress::Done(cycles))
+    }
+
+    /// As [`Cpu::access_failed`], for a micro-op of a Zcmp instruction.
+    fn uop_failed(fault: ComponentFault, exception: Exception, busy: Cycles) -> Trap {
+        match Self::access_failed(fault, exception, busy) {
+            Trap::BusError(error) => Trap::BusError(BusError { retired: false, ..error }),
+            trap => trap,
+        }
     }
 
     /// Continue at `target`, fetched from there rather than as the next

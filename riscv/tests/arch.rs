@@ -357,14 +357,13 @@ fn the_zihintpause_programs_pass() {
     suite("rv32i/Zihintpause", &[]);
 }
 
-/// Programs that make an access the bus fails, to check the access-fault
-/// exceptions.
+/// A program that expects minstret to advance by two from a CSRR through the
+/// MRET after it to the next CSRR.
 ///
-/// The core stops the run on a failed access instead, as a
-/// [`ComponentFault`], until it tells a bus error from an unmodelled
-/// peripheral.
-const ACCESS_FAULTS: [&str; 4] =
-    ["Exceptions_Sm-00", "Exceptions_U-00", "Exceptions_Zc-00", "Sm_Zicntr-00"];
+/// Hazard3 counts three, as its RTL at commit 86fc4e3 does, which the
+/// differential test `minstret_across_mret_runs_as_on_hazard3` runs. No test on
+/// hardware settles it yet.
+const MINSTRET_ACROSS_MRET: [&str; 1] = ["Sm_Zicntr-00"];
 
 /// Programs that read mip.MEIP in the external interrupt's handler, and
 /// expect it set.
@@ -445,12 +444,12 @@ const RP2350_PMP: [&str; 26] = [
 
 #[test]
 fn the_sm_programs_pass() {
-    suite("priv/Sm", &ACCESS_FAULTS);
+    suite("priv/Sm", &MINSTRET_ACROSS_MRET);
 }
 
 #[test]
 fn the_exceptions_programs_pass() {
-    suite("priv/Exceptions", &ACCESS_FAULTS);
+    suite("priv/Exceptions", &[]);
 }
 
 #[test]

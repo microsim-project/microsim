@@ -11,7 +11,11 @@
 //!
 //! The bus answers every fetch in the cycle after its address phase, with
 //! no wait states. A word that has no fetch behind it reads as the last
-//! one fetched, as the tracer's bus holds its data.
+//! one fetched, as the tracer's bus holds its data. A fetch the bus fails
+//! takes two cycles, as AHB's error response does, and holds up the
+//! address phase behind it.
+
+use microsim_core::ComponentFault;
 
 use super::Bus;
 
@@ -84,6 +88,13 @@ pub(crate) struct Frontend {
     start_of_overhanging: bool,
     /// The word whose data phase is this cycle.
     data_phase: Option<u32>,
+    /// The data phase is in the second cycle of an error response.
+    failing: bool,
+    /// The address phase at `fetch_addr` waits for the data phase before
+    /// it, and has to stay as it is.
+    held: bool,
+    /// What the data phase brings back is from before a jump.
+    flushing: bool,
     /// The last word the bus returned, which it holds.
     bus_data: u32,
     /// Which halfwords of the word in the data phase are valid.
@@ -153,6 +164,12 @@ impl Frontend {
         self.btb.target
     }
 
+    /// Whether a jump goes out in this cycle, rather than having to wait for
+    /// an address phase that the bus has not taken yet.
+    pub fn takes_jump(&self) -> bool {
+        !self.held
+    }
+
     /// Run until nothing changes but time, or for `cycles`, as while the
     /// core waits.
     pub fn idle<B: Bus>(&mut self, bus: &mut B, cycles: u64) {
@@ -166,6 +183,8 @@ impl Frontend {
     }
 
     /// Run one clock cycle.
+    ///
+    /// A jump only comes in a cycle that [`Frontend::takes_jump`].
     #[expect(
         clippy::too_many_lines,
         reason = "one clock cycle of Hazard3's frontend, in the order of its RTL"
@@ -174,20 +193,25 @@ impl Frontend {
         let jump_now = inputs.jump.is_some();
 
         // The data phase.
-        let data_vld = self.data_phase.is_some();
         let mut data_err = false;
+        let mut bus_err = false;
         if let Some(addr) = self.data_phase {
             // A fetch outside memory reads 0, as on the tracer's bus. It
             // matters only if it executes, and then the core reports it.
             let mut half = |addr: u32| {
-                bus.fetch(addr).unwrap_or_else(|_| {
+                bus.fetch(addr).unwrap_or_else(|fault| {
                     data_err = true;
+                    bus_err |= matches!(fault, ComponentFault::BadProgramAddress { .. });
                     0
                 })
             };
             let (low, high) = (half(addr), half(addr.wrapping_add(2)));
             self.bus_data = u32::from(high) << 16 | u32::from(low);
         }
+        // The first cycle of an error response has HREADY low, and the second
+        // has it high. The bus takes an address phase only with HREADY high.
+        let bus_ready = !bus_err || self.failing;
+        let data_vld = self.data_phase.is_some() && bus_ready && !self.flushing;
         let mem = Word {
             data: self.bus_data,
             err: data_err,
@@ -208,10 +232,10 @@ impl Frontend {
         // The address phase.
         let fifo_valid = [self.fifo[0].valid != 0, self.fifo[1].valid != 0];
         let fifo_empty = !fifo_valid[0];
-        let fetch_stall = fifo_valid[1] || fifo_valid[0] && data_vld;
+        let fetch_stall = fifo_valid[1] || fifo_valid[0] && self.data_phase.is_some();
         let aph = match inputs.jump {
             Some(target) => Some(target & !3),
-            None => (!fetch_stall).then_some(self.fetch_addr),
+            None => (self.held || !fetch_stall).then_some(self.fetch_addr),
         };
 
         // Into the instruction buffer.
@@ -288,12 +312,19 @@ impl Frontend {
         }
 
         if let Some(target) = inputs.jump {
-            self.fetch_addr = (target & !3).wrapping_add(4);
+            let valid = if target & 2 != 0 { 2 } else { 3 };
             self.start_of_overhanging = false;
-            self.aph_valid = 3;
-            self.data_valid = if target & 2 != 0 { 2 } else { 3 };
             self.data_predicted = 0;
-        } else if aph.is_some() {
+            if bus_ready {
+                self.fetch_addr = (target & !3).wrapping_add(4);
+                self.aph_valid = 3;
+                self.data_valid = valid;
+            } else {
+                // The target's address phase is held until the bus takes it.
+                self.fetch_addr = target & !3;
+                self.aph_valid = valid;
+            }
+        } else if aph.is_some() && bus_ready {
             let start_of_overhanging = self.start_of_overhanging;
             self.fetch_addr =
                 if match_now { btb.target & !3 } else { self.fetch_addr.wrapping_add(4) };
@@ -316,7 +347,14 @@ impl Frontend {
                 0
             };
         }
-        self.data_phase = aph;
+        self.held = aph.is_some() && !bus_ready;
+        self.failing = !bus_ready;
+        if bus_ready {
+            self.data_phase = aph;
+            self.flushing = false;
+        } else {
+            self.flushing |= jump_now;
+        }
         self.level = level;
         self.buf = buf;
     }

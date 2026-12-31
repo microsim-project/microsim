@@ -67,11 +67,10 @@ fn compare(name: &str, image: &[u8]) -> u64 {
             1 => {}
             2 => break,
             3 => {
-                let (write, addr) = (word(), word());
-                let access = if write == 1 { "wrote" } else { "read" };
+                let addr = word();
                 let pc = machine.cpu.pc;
                 panic!(
-                    "{name}: step {steps}: the RTL {access} {addr:#010x}, outside memory, at or after {pc:#010x}"
+                    "{name}: step {steps}: the RTL wrote {addr:#010x}, in flash, at or after {pc:#010x}"
                 );
             }
             // The RTL locked up after it finished the instruction at pc, whose
@@ -249,6 +248,365 @@ fn exceptions_and_their_returns_run_as_on_hazard3() {
         "
     );
     assert!(compare("exceptions", &flash_image(elf)) > 50);
+}
+
+/// Loads and stores outside memory, each with another instruction behind it
+/// for the trap to squash: one that waits for the load, a jump, a store, a
+/// division and exclusive accesses among them.
+#[test]
+#[ignore = "needs the Hazard3 tracer"]
+fn bus_errors_of_loads_and_stores_run_as_on_hazard3() {
+    let elf = riscv_asm!(
+        "
+        la t0, handler
+        csrw mtvec, t0
+        csrw mcountinhibit, zero
+        li s0, 0x40000000
+        li s1, 0x20000000
+        la s2, 9f
+
+        .macro after access:vararg
+        .irp next, \"nop\", \"c.nop\", \"addi a1, a0, 1\", \"j 9f\", \"bnez a0, 9f\", \"beqz zero, 9f\", \"jr s2\", \"jr s0\", \"jalr s0\", \"sw a2, 4(s1)\", \"sw a0, 8(s1)\", \"lw a3, 0(s0)\", \"divu a3, a3, a2\", \"lr.w a3, (s1)\", \"sc.w a3, a2, (s1)\", \"amoadd.w a3, a2, (s1)\", \"ecall\", \"fence.i\", \"csrw mscratch, a2\", \".2byte 0\", \"lw a3, 1(s1)\", \"cm.push {ra}, -16\", \"cm.mva01s s0, s1\"
+        .balign 4
+        la s11, 8f
+        \\access
+        \\next
+        nop
+        nop
+    8:
+        .balign 4
+        la s11, 8f
+        c.nop
+        \\access
+        \\next
+        nop
+        nop
+    8:
+        .endr
+        .endm
+
+        after lw a0, 0(s0)
+        after lbu a0, 1(s0)
+        after sw a2, 0(s0)
+        after sb a2, 3(s0)
+        after c.lw a0, 0(s0)
+        after ecall
+        after lw a0, 1(s0)
+        after lr.w a0, (s0)
+        after amoadd.w a0, a2, (s2)
+        after amoadd.w a0, a2, (s0)
+        lr.w a0, (s1)
+        after sc.w a0, a2, (s0)
+    9:  j .
+
+        .balign 4
+    handler:
+        csrr t1, mcause
+        csrr t2, mepc
+        csrr t3, mstatus
+        csrr t4, minstret
+        csrr t5, mcycle
+        csrw mepc, s11
+        lr.w a4, (s1)
+        mret
+        "
+    );
+    assert!(compare("bus-errors", &flash_image(elf)) > 3000);
+}
+
+/// Pushes and pops that run off the end or the start of RAM, at each of
+/// their registers.
+#[test]
+#[ignore = "needs the Hazard3 tracer"]
+fn bus_errors_of_zcmp_run_as_on_hazard3() {
+    let elf = riscv_asm!(
+        "
+        la t0, handler
+        csrw mtvec, t0
+        csrw mcountinhibit, zero
+        li s8, 0x20000000
+        li s9, 0x20010000
+
+        .macro each wild, op, args:vararg
+        .irp offset, -56, -52, -48, -44, -40, -36, -32, -28, -24, -20, -16, -12, -8, -4, 0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56
+        la t6, 8f
+        mv ra, t6
+        mv a6, t6
+        .if \\wild
+        li a6, 0x40000000
+        .endif
+        jal t5, fill
+        addi sp, s8, \\offset
+        \\op \\args
+        c.nop
+    8:  la t6, 8f
+        mv ra, t6
+        mv a6, t6
+        .if \\wild
+        li a6, 0x40000000
+        .endif
+        jal t5, fill
+        addi sp, s9, \\offset
+        \\op \\args
+        addi a1, a1, 1
+    8:
+        .endr
+        .endm
+
+        each 0, cm.push, {ra}, -16
+        each 0, cm.push, {ra, s0-s4}, -32
+        each 0, cm.pop, {ra}, 16
+        each 0, cm.pop, {ra, s0}, 16
+        each 0, cm.pop, {ra, s0-s4}, 32
+        each 1, cm.popret, {ra}, 16
+        each 1, cm.popret, {ra, s0}, 16
+        each 1, cm.popret, {ra, s0-s4}, 32
+        each 1, cm.popretz, {ra, s0}, 16
+        each 0, cm.popret, {ra}, 16
+        each 0, cm.popret, {ra, s0}, 16
+        each 0, cm.popret, {ra, s0-s4}, 32
+        each 0, cm.popretz, {ra}, 16
+        each 0, cm.popretz, {ra, s0-s4}, 32
+        j .
+
+        # Fill both ends of RAM with the address in a6, which a cm.popret loads
+        # into ra.
+    fill:
+        mv a2, s8
+        addi a3, s9, -128
+        li a4, 32
+    1:  sw a6, 0(a2)
+        sw a6, 0(a3)
+        addi a2, a2, 4
+        addi a3, a3, 4
+        addi a4, a4, -1
+        bnez a4, 1b
+        jr t5
+
+        .balign 4
+    handler:
+        csrr t1, mcause
+        csrr t2, mepc
+        csrr t3, minstret
+        csrr t4, mcycle
+        csrw mepc, t6
+        mret
+        "
+    );
+    assert!(compare("zcmp-bus-errors", &flash_image(elf)) > 3000);
+}
+
+/// Jumps out of memory, code that runs off the end of flash and of RAM, and
+/// code just before the end that jumps away while the frontend fetches on
+/// past it.
+#[test]
+#[ignore = "needs the Hazard3 tracer"]
+#[expect(clippy::too_many_lines, reason = "one program")]
+fn bus_errors_of_fetches_run_as_on_hazard3() {
+    let elf = riscv_asm!(
+        "
+        la t0, handler
+        csrw mtvec, t0
+        csrw mcountinhibit, zero
+        li s1, 0x20010000
+        li s2, 0x1800
+
+        .macro wild target
+        la ra, 8f
+        li a5, \\target
+        jr a5
+    8:
+        .endm
+        wild 0x40000000
+        wild 0x40000002
+        wild 0x4000fffe
+
+        # Copy up to 24 bytes of code to the end of RAM, and run it from each
+        # of its halfwords.
+        .macro at_end code
+        la a0, 6f
+        la a1, 7f
+        sub a2, a1, a0
+        sub a3, s1, a2
+        mv a5, a3
+    5:  lhu a4, 0(a0)
+        sh a4, 0(a3)
+        addi a0, a0, 2
+        addi a3, a3, 2
+        bltu a0, a1, 5b
+        fence.i
+        la ra, 8f
+        li s0, 3
+        csrw mepc, ra
+        csrs mstatus, s2
+        jr a5
+        .balign 4
+    6:  \\code
+    7:
+        .balign 4
+    8:
+        .endm
+
+        at_end \"nop\"
+        at_end \"c.nop\"
+        at_end \"c.nop; c.nop\"
+        at_end \"c.nop; c.nop; c.nop\"
+        at_end \"nop; c.nop; nop\"
+        at_end \"nop; nop; nop; nop\"
+        at_end \"ret\"
+        at_end \"jr ra; c.nop\"
+        at_end \"c.nop; ret\"
+        at_end \"c.nop; c.nop; ret\"
+        at_end \"nop; ret\"
+        at_end \"nop; nop; jr ra\"
+        at_end \"nop; jr ra; c.nop\"
+        at_end \".2byte 0x0513\"
+        at_end \"c.nop; .2byte 0x0513\"
+        at_end \"jalr s6, ra\"
+        at_end \"mret\"
+        at_end \"c.nop; mret\"
+        at_end \"ecall\"
+        at_end \"c.nop; ecall\"
+        at_end \"c.ebreak\"
+        at_end \"slt x0, x0, x1; slt x0, x0, x0; ret\"
+        at_end \"fence.i; ret\"
+        at_end \"divu a0, a0, s0; ret\"
+        at_end \"lw a0, 0(s1); ret\"
+        at_end \"lw a0, 0(s1); nop; ret\"
+        at_end \"lw a0, 0(s1); jr ra\"
+        at_end \"c.nop; lw a0, 0(s1); jr ra\"
+        at_end \"sw a0, 0(s1); c.nop\"
+        at_end \"sw a0, 0(s1); c.nop; c.nop\"
+        at_end \"amoadd.w a0, a0, (s1); ret\"
+        at_end \"addi s0, s0, -1; bnez s0, .-4; ret\"
+        at_end \"c.addi s0, -1; c.bnez s0, .-2; ret\"
+        at_end \"c.addi s0, -1; bnez s0, .-2; ret\"
+        at_end \"c.nop; c.addi s0, -1; bnez s0, .-2; ret\"
+        at_end \"c.nop; addi s0, s0, -1; bnez s0, .-4; c.jr ra\"
+        j .
+
+        .balign 4
+    handler:
+        csrr t1, mcause
+        csrr t2, mepc
+        csrr t3, minstret
+        csrr t4, mcycle
+        csrw mepc, ra
+        mret
+        "
+    );
+    assert!(compare("fetch-bus-errors", &flash_image(elf)) > 1000);
+}
+
+/// Exceptions of an instruction that the frontend has marked as a branch
+/// predicted taken: one stored over the branch after the prediction was
+/// made.
+#[test]
+#[ignore = "needs the Hazard3 tracer"]
+fn exceptions_of_predicted_branches_run_as_on_hazard3() {
+    let elf = riscv_asm!(
+        "
+        .option norvc
+        la t0, handler
+        csrw mtvec, t0
+        li s0, 0x20000100
+        li s1, 0x40000000
+
+        .macro over code
+        la a1, template
+        li a2, 5
+        mv a3, s0
+    1:  lw a4, 0(a1)
+        sw a4, 0(a3)
+        addi a1, a1, 4
+        addi a3, a3, 4
+        addi a2, a2, -1
+        bnez a2, 1b
+        fence.i
+        li a0, 2
+        la s11, 8f
+        jalr s0
+        lw a4, 6f
+        sw a4, 8(s0)
+        li a0, 5
+        jalr s0
+        j 8f
+        .option push
+        .option rvc
+        .balign 4
+    6:  \\code
+        .option pop
+    8:
+        .endm
+
+        over \"ecall\"
+        over \"ebreak\"
+        over \"lw a5, 0(s1)\"
+        over \"sw a5, 0(s1)\"
+        over \"lw a5, 1(s0)\"
+        over \"amoadd.w a5, a5, (s1)\"
+        over \".4byte 0xffffffff\"
+        over \"c.lw a5, 0(s1); c.nop\"
+        over \"c.ebreak; c.nop\"
+        over \".2byte 0xb842; c.nop\"
+        j .
+
+        .balign 4
+    template:
+        addi a0, a0, -1
+        beqz a0, 3f
+        bgez a0, template
+        nop
+    3:  ret
+
+        .balign 4
+    handler:
+        csrr t1, mcause
+        csrr t2, mepc
+        csrw mepc, s11
+        mret
+        "
+    );
+    assert!(compare("predicted-exceptions", &flash_image(elf)) > 100);
+}
+
+/// What minstret counts across an MRET, which riscv-arch-test expects to be the
+/// CSRR before it and the MRET. Hazard3 counts one more.
+#[test]
+#[ignore = "needs the Hazard3 tracer"]
+fn minstret_across_mret_runs_as_on_hazard3() {
+    let elf = riscv_asm!(
+        "
+        csrw mcountinhibit, zero
+        li a3, 0x1800
+        csrs mstatus, a3
+        la a3, 1f
+        csrw mepc, a3
+        csrr a4, minstret
+        mret
+    1:  csrr t1, minstret
+        sub a5, t1, a4
+
+        la a3, 2f
+        csrw mepc, a3
+        csrs mstatus, a3
+        li a3, 0x1800
+        csrs mstatus, a3
+        csrr a4, minstret
+        mret
+        nop
+        nop
+    2:  csrr t1, minstret
+        sub a6, t1, a4
+        j .
+        "
+    );
+    compare("minstret-mret", &flash_image(elf));
+    let mut machine = Machine::new();
+    machine.load(&[Segment { addr: FLASH_BASE, data: flash_image(elf) }]).unwrap();
+    machine.reset();
+    machine.run(200).unwrap();
+    assert_eq!((machine.cpu.x(15), machine.cpu.x(16)), (3, 3));
 }
 
 /// Loops whose timing depends on how the frontend fetches them: one of

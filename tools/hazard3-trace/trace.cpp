@@ -7,17 +7,15 @@
 // The memory is that of Microsim's bare RISC-V machine: 64 KiB of flash at
 // 0, where the core starts, and 64 KiB of RAM at 0x20000000. Both answer
 // without wait states. Exclusive accesses succeed in RAM only, with a
-// reservation granule of 16 bytes that only exclusive writes end.
+// reservation granule of 16 bytes that only exclusive writes end. An access
+// outside memory gets AHB's error response, which takes two cycles.
 //
 // Output is a stream of binary records, little-endian:
 //   0x01, PC (u32), x1..x31 (u32), cycles (u32)
 // for each instruction that retires or raises an exception, and at the end
 // one of:
 //   0x02, RAM contents (64 KiB)                when the program halts
-//   0x03, kind (u32), address (u32)            on a data access outside
-//                                              memory or a write to flash:
-//                                              kind is 0 for a read and 1
-//                                              for a write
+//   0x03, address (u32)                        on a write to flash
 //   0x04, PC (u32)                             when no instruction finishes
 //                                              for 100000 cycles, as when
 //                                              the core sleeps for good: PC
@@ -75,9 +73,8 @@ static uint32_t load32(const uint8_t *p) {
     return p[0] | p[1] << 8 | p[2] << 16 | uint32_t(p[3]) << 24;
 }
 
-[[noreturn]] static void bad_access(uint32_t kind, uint32_t addr) {
+[[noreturn]] static void flash_write(uint32_t addr) {
     fputc(0x03, stdout);
-    put32(kind);
     put32(addr);
     fflush(stdout);
     exit(0);
@@ -90,6 +87,8 @@ struct Transfer {
     uint32_t size;
     bool write;
     bool excl;
+    // It is in the second cycle of an error response.
+    bool failing;
 };
 
 int main(int argc, char **argv) {
@@ -158,20 +157,23 @@ int main(int argc, char **argv) {
         }
         // Data phases: answer reads, and decide exclusive writes.
         bool in_flash;
+        // The first cycle of an error response has HREADY low, and the second
+        // has it high.
+        bool i_fails = i_dph.active && !word(i_dph.addr, &in_flash);
+        top.i_hresp = i_fails;
+        top.i_hready = !i_fails || i_dph.failing;
         if (i_dph.active) {
             uint8_t *p = word(i_dph.addr, &in_flash);
-            // Fetches run ahead of execution, and may stray outside
-            // memory. What they bring back matters only if it executes,
-            // which Microsim then reports.
             top.i_hrdata = p ? load32(p) : 0;
         }
+        bool d_fails = d_dph.active && !word(d_dph.addr, &in_flash);
+        top.d_hresp = d_fails;
+        top.d_hready = !d_fails || d_dph.failing;
         bool exokay = false;
-        if (d_dph.active) {
+        if (d_dph.active && !d_fails) {
             uint8_t *p = word(d_dph.addr, &in_flash);
-            if (!p)
-                bad_access(d_dph.write, d_dph.addr);
             if (d_dph.write && in_flash)
-                bad_access(1, d_dph.addr);
+                flash_write(d_dph.addr);
             if (d_dph.excl && !in_flash) {
                 uint32_t granule = d_dph.addr & ~(GRANULE - 1);
                 if (d_dph.write) {
@@ -192,13 +194,13 @@ int main(int argc, char **argv) {
         top.eval();
 
         // Address phases.
-        Transfer i_aph = {bool(top.i_htrans & 2), top.i_haddr, top.i_hsize, false, false};
+        Transfer i_aph = {bool(top.i_htrans & 2), top.i_haddr, top.i_hsize, false, false, false};
         Transfer d_aph = {bool(top.d_htrans & 2), top.d_haddr, top.d_hsize, bool(top.d_hwrite),
-                          bool(top.d_hexcl)};
+                          bool(top.d_hexcl), false};
 
         // Write data arrives in the data phase. A failed exclusive write
         // leaves memory alone.
-        if (d_dph.active && d_dph.write && (!d_dph.excl || exokay)) {
+        if (d_dph.active && !d_fails && d_dph.write && (!d_dph.excl || exokay)) {
             uint8_t *p = locate(d_dph.addr, &in_flash);
             uint32_t data = top.d_hwdata >> 8 * (d_dph.addr & 3);
             for (uint32_t i = 0; i < 1u << d_dph.size; i++)
@@ -210,15 +212,24 @@ int main(int argc, char **argv) {
             start = cycle;
             start_pc = top.pc;
         }
-        bool finish = top.finish;
+        bool finish = top.finish || top.uop_failed;
         bool m_stall = top.m_stall;
+        if (top.excepting)
+            started = false;
 
         top.clk = 1;
         top.eval();
         top.clk = 0;
         top.eval();
-        i_dph = i_aph;
-        d_dph = d_aph;
+        // The bus takes an address phase once the data phase before it is over.
+        if (top.i_hready)
+            i_dph = i_aph;
+        else
+            i_dph.failing = true;
+        if (top.d_hready)
+            d_dph = d_aph;
+        else
+            d_dph.failing = true;
 
         // An instruction writes its result in stage 3, M, in the first cycle
         // after it leaves X in which M does not stall. The next instruction

@@ -7,7 +7,8 @@
 //
 // Besides the two AHB ports it brings out what the tracer needs from inside
 // the core: whether stage X holds an instruction and its PC, when one
-// leaves X, whether stage M stalls, and the register file.
+// leaves X, whether stage M stalls or an exception enters its trap from
+// there, and the register file.
 `default_nettype none
 
 module top (
@@ -39,6 +40,8 @@ module top (
 	output wire         in_x,
 	output wire         finish,
 	output wire         m_stall,
+	output wire         excepting,
+	output wire         uop_failed,
 	output wire [31:0]  pc,
 	output wire [1023:0] regs
 );
@@ -184,6 +187,14 @@ assign finish = (|cpu.core.df_cir_use || excepts) && !cpu.core.m_trap_enter_soon
 // before their last micro-op, which sees the target here.
 assign pc = cpu.core.d_pc;
 assign m_stall = cpu.core.m_stall;
+// An exception's trap enters from M, and squashes the instruction in X. After
+// a bus error that one has been there since the cycle before.
+assign excepting = cpu.core.m_trap_enter_soon && !cpu.core.m_trap_is_irq;
+// The trap of a Zcmp instruction's load or store that failed on the bus
+// enters. The instruction never leaves X with a use of its halfwords.
+assign uop_failed = cpu.core.m_trap_enter_vld && cpu.core.m_trap_enter_rdy &&
+	!cpu.core.m_trap_is_irq && cpu.core.xm_no_pc_increment &&
+	cpu.core.m_dphase_in_flight;
 
 genvar i;
 generate

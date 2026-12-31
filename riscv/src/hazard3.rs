@@ -11,6 +11,7 @@ pub mod cpu;
 mod csr;
 mod frontend;
 mod irq;
+mod monitor;
 mod pmp;
 
 #[cfg(test)]
@@ -34,6 +35,12 @@ pub use crate::{Answer, Cycles, Progress};
 /// the core performs the access and hands it the result with
 /// [`Cpu::resume`]. Fetches never wait.
 ///
+/// An access to an address where nothing answers fails with
+/// [`ComponentFault::BadDataAddress`], and a fetch there with
+/// [`ComponentFault::BadProgramAddress`]. The core takes them as bus errors,
+/// which raise access fault exceptions. Any other fault stops the run, a
+/// fetch's once the instruction would execute.
+///
 /// The bus also has the global exclusive monitor, which LR.W, SC.W and the
 /// AMOs use. The core asks it about each exclusive access and then makes
 /// the access as an ordinary read or write. An AMO does not wait: the bus
@@ -47,7 +54,7 @@ pub trait Bus {
 
     /// Read data, zero-extended to 32 bits.
     ///
-    /// `cycle` says in which cycle of the instruction the access happens,
+    /// `cycle` says in which cycle of the instruction the access goes out,
     /// counting from zero.
     fn read(
         &mut self,
@@ -70,7 +77,7 @@ pub trait Bus {
     ///
     /// The core asks just before the read. Where the bus has no exclusive
     /// support, the monitor grants none, and the read goes ahead as an
-    /// ordinary one.
+    /// ordinary one, or as the first half of an AMO, which then fails.
     fn reserve(&mut self, addr: u32) -> bool;
 
     /// Ask the global monitor about an exclusive write of the word at
