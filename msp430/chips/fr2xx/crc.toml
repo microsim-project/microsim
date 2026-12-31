@@ -2,7 +2,7 @@
 # SLASE59F table 6-30 calls CRCDI CRC16DI.
 
 [register]
-CRCDI = { offset = 0x00, reset = 0x0000, checked = true }
-CRCDIRB = { offset = 0x02, reset = 0x0000, checked = true }
-CRCINIRES = { offset = 0x04, reset = 0xFFFF, checked = true }
-CRCRESR = { offset = 0x06, reset = 0xFFFF, checked = true }
+CRCDI = { offset = 0x00, reset = 0x0000, bits = 0xFFFF, checked = true }
+CRCDIRB = { offset = 0x02, reset = 0x0000, bits = 0xFFFF, checked = true }
+CRCINIRES = { offset = 0x04, reset = 0xFFFF, bits = 0xFFFF, checked = true }
+CRCRESR = { offset = 0x06, reset = 0xFFFF, bits = 0xFFFF, checked = true }

@@ -6,6 +6,7 @@
 interrupts = ["bit_error"]
 
 [register]
-FRCTL0 = { offset = 0x00, reset = 0x9600, checked = true }
-GCCTL0 = { offset = 0x04, reset = 0x0006, checked = true }
-GCCTL1 = { offset = 0x06, reset = 0x0000, checked = true }
+FRCTL0 = { offset = 0x00, reset = 0x9600, bits = 0xFF70, checked = true }
+# The FR2433 is a 16-MHz device, SLAU445I figure 6-4.
+GCCTL0 = { offset = 0x04, reset = 0x0006, bits = 0x00E6, checked = true }
+GCCTL1 = { offset = 0x06, reset = 0x0000, bits = 0x000E, checked = true }

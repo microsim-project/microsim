@@ -25,7 +25,16 @@
 //! the header's section it is in, the line after a banner of asterisks, such
 //! as `* WATCHDOG TIMER`.
 //!
-//! Only what Microsim uses is read. The registers' bits are skipped.
+//! The registers' bits are runs of `#define WDTIS0 (0x0001)`, one bit each,
+//! after a register's declaration or a comment that names it, such as `/*
+//! ADCCTL0 Control Bits */`. [`Bits`] has each run with the line before it,
+//! which is all that ties it to a register: some runs follow a list of
+//! declarations with nothing before them. Values of fields, `WDTIS_4` or
+//! `MC__UP`, and those of a register's bytes, `ADCSC_L`, are left out, as are
+//! those of interrupt vectors, `TA0IV_TAIFG`, and lines commented out, such as
+//! `//#define res (0x80)`.
+//!
+//! Only what Microsim uses is read.
 
 use std::fmt;
 use std::path::Path;
@@ -39,6 +48,26 @@ pub struct Device {
     pub vectors: Vec<Vector>,
     /// In the order of the linker script.
     pub memories: Vec<Memory>,
+    /// In the order of the header, without those that have no bits.
+    pub bits: Vec<Bits>,
+}
+
+/// A run of the header's definitions of bits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bits {
+    /// What the line before the run names: the register that it declares, or
+    /// the text of a comment, such as `"ADCCTL0 Control Bits"`. Empty after
+    /// any other line.
+    pub heading: String,
+    /// The bits, such as `("WDTIS0", 0x0001)`.
+    pub bits: Vec<(String, u32)>,
+}
+
+impl Bits {
+    /// The bits together.
+    pub fn mask(&self) -> u32 {
+        self.bits.iter().fold(0, |mask, (_, bit)| mask | bit)
+    }
 }
 
 /// A register.
@@ -128,12 +157,33 @@ pub fn parse(header: &str, symbols: &str, linker: &str) -> Result<Device, Error>
     let mut declared = Vec::new();
     let mut vectors = Vec::new();
     let mut bytes = Vec::new();
+    let mut bits: Vec<Bits> = Vec::new();
     let (mut section, mut banner) = ("", false);
+    let (mut heading, mut in_run) = (String::new(), false);
+    let defined: Vec<&str> = header
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("#define ")?.split_whitespace().next())
+        .collect();
     for line in header.lines().map(str::trim) {
         if banner && let Some(title) = line.strip_prefix("* ") {
             section = title.trim();
         }
         banner = line.starts_with("/***");
+        if line.starts_with("//#define") {
+            continue;
+        }
+        if line.starts_with("#define") {
+            if !in_run {
+                bits.push(Bits { heading: heading.clone(), bits: Vec::new() });
+                in_run = true;
+            }
+            if let Some(bit) = bit(line, &defined) {
+                bits.last_mut().expect("a run has begun").bits.push(bit);
+            }
+        } else {
+            in_run = false;
+            heading = heading_of(line).unwrap_or_default();
+        }
         if let Some((name, size)) = declaration(line) {
             declared.push((name, size, section));
         } else if let Some((name, word, high)) = byte(line) {
@@ -169,7 +219,46 @@ pub fn parse(header: &str, symbols: &str, linker: &str) -> Result<Device, Error>
             section: section.to_owned(),
         });
     }
-    Ok(Device { registers, vectors, memories })
+    bits.retain(|run| !run.bits.is_empty());
+    Ok(Device { registers, vectors, memories, bits })
+}
+
+/// What `line`, which is no definition, names for a run of bits after it: the
+/// register that it declares, or the text of a comment on a line of its own.
+fn heading_of(line: &str) -> Option<String> {
+    if let Some((name, _)) = declaration(line) {
+        return Some(name.to_owned());
+    }
+    if line.starts_with("/***") {
+        return None;
+    }
+    let text = match line.strip_prefix("/*") {
+        Some(rest) => rest.strip_suffix("*/")?,
+        None => line.strip_prefix("//")?,
+    };
+    Some(text.trim().to_owned())
+}
+
+/// The bit that `line` defines, such as `#define WDTIS0 (0x0001)`, with its
+/// value: one bit, of a name that is not a field's value, `WDTIS_4` or
+/// `MC__UP`, a byte's, `ADCSC_L`, or an interrupt vector's, `TA0IV_TAIFG`. A
+/// name that ends in a number is a field's value if the header has the field's
+/// value 0 too, `WDTIS_0`, and a bit otherwise, as `OP2_32` is. `defined` has
+/// the names that the header defines.
+fn bit(line: &str, defined: &[&str]) -> Option<(String, u32)> {
+    let rest = line.strip_prefix("#define ")?;
+    let (name, value) = rest.split_once(char::is_whitespace)?;
+    let value = value.split("/*").next()?.trim();
+    let inner = value.strip_prefix('(')?.strip_suffix(')')?.trim();
+    let hex = inner.strip_prefix("0x").or_else(|| inner.strip_prefix("0X"))?;
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    let numbered = name.rsplit_once('_').is_some_and(|(field, end)| {
+        let number = !end.is_empty() && end.bytes().all(|b| b.is_ascii_digit());
+        let value = number && defined.contains(&&format!("{field}_0")[..]);
+        end.is_empty() || value || end == "L" || end == "H"
+    });
+    let field = numbered || name.contains("__") || name.contains("IV_");
+    (value.is_power_of_two() && !field).then(|| (name.to_owned(), value))
 }
 
 /// The register that `line` declares, such as `sfr_w(WDTCTL);`, with its size

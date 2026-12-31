@@ -10,20 +10,22 @@ interrupts = ["global"]
 signals = { STE = "inout", CLK = "inout", SIMO = "inout", SOMI = "inout", SDA = "inout", SCL = "inout" }
 
 [register]
-"UCB{n}CTLW0" = { offset = 0x00, reset = 0x01C1, checked = true }
-"UCB{n}CTLW1" = { offset = 0x02, reset = 0x0000, checked = true }
-"UCB{n}BRW" = { offset = 0x06, reset = 0x0000, checked = true }
-"UCB{n}STATW" = { offset = 0x08, reset = 0x0000, checked = true }
-"UCB{n}TBCNT" = { offset = 0x0A, reset = 0x0000, checked = true }
-"UCB{n}RXBUF" = { offset = 0x0C, reset = 0x0000, checked = true }
-"UCB{n}TXBUF" = { offset = 0x0E, reset = 0x0000, checked = true }
-"UCB{n}I2COA0" = { offset = 0x14, reset = 0x0000, checked = true }
-"UCB{n}I2COA1" = { offset = 0x16, reset = 0x0000, checked = true }
-"UCB{n}I2COA2" = { offset = 0x18, reset = 0x0000, checked = true }
-"UCB{n}I2COA3" = { offset = 0x1A, reset = 0x0000, checked = true }
-"UCB{n}ADDRX" = { offset = 0x1C, reset = 0x0000, checked = true }
-"UCB{n}ADDMASK" = { offset = 0x1E, reset = 0x03FF, checked = true }
-"UCB{n}I2CSA" = { offset = 0x20, reset = 0x0000, checked = true }
-"UCB{n}IE" = { offset = 0x2A, reset = 0x0000, checked = true }
-"UCB{n}IFG" = { offset = 0x2C, reset = 0x2A02, checked = true }
-"UCB{n}IV" = { offset = 0x2E, reset = 0x0000, checked = true }
+# Each register's bits are those that the SPI's figure or the I2C's names,
+# SLAU445I figures 23-13 to 23-20 and 24-17 to 24-33.
+"UCB{n}CTLW0" = { offset = 0x00, reset = 0x01C1, bits = 0xFFFF, checked = true }
+"UCB{n}CTLW1" = { offset = 0x02, reset = 0x0000, bits = 0x01FF, checked = true }
+"UCB{n}BRW" = { offset = 0x06, reset = 0x0000, bits = 0xFFFF, checked = true }
+"UCB{n}STATW" = { offset = 0x08, reset = 0x0000, bits = 0xFFF1, checked = true }
+"UCB{n}TBCNT" = { offset = 0x0A, reset = 0x0000, bits = 0x00FF, checked = true }
+"UCB{n}RXBUF" = { offset = 0x0C, reset = 0x0000, bits = 0x00FF, checked = true }
+"UCB{n}TXBUF" = { offset = 0x0E, reset = 0x0000, bits = 0x00FF, checked = true }
+"UCB{n}I2COA0" = { offset = 0x14, reset = 0x0000, bits = 0x87FF, checked = true }
+"UCB{n}I2COA1" = { offset = 0x16, reset = 0x0000, bits = 0x07FF, checked = true }
+"UCB{n}I2COA2" = { offset = 0x18, reset = 0x0000, bits = 0x07FF, checked = true }
+"UCB{n}I2COA3" = { offset = 0x1A, reset = 0x0000, bits = 0x07FF, checked = true }
+"UCB{n}ADDRX" = { offset = 0x1C, reset = 0x0000, bits = 0x03FF, checked = true }
+"UCB{n}ADDMASK" = { offset = 0x1E, reset = 0x03FF, bits = 0x03FF, checked = true }
+"UCB{n}I2CSA" = { offset = 0x20, reset = 0x0000, bits = 0x03FF, checked = true }
+"UCB{n}IE" = { offset = 0x2A, reset = 0x0000, bits = 0x7FFF, checked = true }
+"UCB{n}IFG" = { offset = 0x2C, reset = 0x2A02, bits = 0x7FFF, checked = true }
+"UCB{n}IV" = { offset = 0x2E, reset = 0x0000, bits = 0xFFFF, checked = true }

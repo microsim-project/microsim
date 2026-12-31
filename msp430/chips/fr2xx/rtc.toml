@@ -3,7 +3,7 @@
 interrupts = ["global"]
 
 [register]
-RTCCTL = { offset = 0x00, reset = 0x0000, checked = true }
-RTCIV = { offset = 0x04, reset = 0x0000, checked = true }
-RTCMOD = { offset = 0x08, reset = 0xBEEF, checked = true }
-RTCCNT = { offset = 0x0C, reset = 0x0000, checked = true }
+RTCCTL = { offset = 0x00, reset = 0x0000, bits = 0x3743, checked = true }
+RTCIV = { offset = 0x04, reset = 0x0000, bits = 0xFFFF, checked = true }
+RTCMOD = { offset = 0x08, reset = 0xBEEF, bits = 0xFFFF, checked = true }
+RTCCNT = { offset = 0x0C, reset = 0x0000, bits = 0xFFFF, checked = true }

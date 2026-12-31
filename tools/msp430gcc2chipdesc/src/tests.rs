@@ -160,7 +160,7 @@ fn reference() -> Device {
         vector("WDT_VECTOR", 0xFFF4),
         vector("RESET_VECTOR", 0xFFFE),
     ];
-    Device { registers, vectors, memories: memories(0x4000) }
+    Device { registers, vectors, memories: memories(0x4000), bits: Vec::new() }
 }
 
 /// The draft of `target`, and its chip file as a table.

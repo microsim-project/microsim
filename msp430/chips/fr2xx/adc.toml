@@ -21,13 +21,15 @@ A7 = "in"
 "VEREF-" = "in"
 
 [register]
-ADCCTL0 = { offset = 0x00, reset = "0b0000_000X_0000_0000", checked = true }
-ADCCTL1 = { offset = 0x02, reset = 0x0000, checked = true }
-ADCCTL2 = { offset = 0x04, reset = 0x0010, checked = true }
-ADCLO = { offset = 0x06, reset = 0x0000, checked = true }
-ADCHI = { offset = 0x08, reset = 0x03FF, checked = true }
-ADCMCTL0 = { offset = 0x0A, reset = 0x0000, checked = true }
-ADCMEM0 = { offset = 0x12, reset = "0xXXXX", checked = true }
-ADCIE = { offset = 0x1A, reset = 0x0000, checked = true }
-ADCIFG = { offset = 0x1C, reset = 0x0000, checked = true }
-ADCIV = { offset = 0x1E, reset = 0x0000, checked = true }
+ADCCTL0 = { offset = 0x00, reset = "0b0000_000X_0000_0000", bits = 0x0F93, checked = true }
+ADCCTL1 = { offset = 0x02, reset = 0x0000, bits = 0x0FFF, checked = true }
+ADCCTL2 = { offset = 0x04, reset = 0x0010, bits = 0x033C, checked = true }
+# ADCLO, ADCHI and ADCMEM0 have a figure for each format, ADCDF. Their bits
+# are those of both, SLAU445I figures 21-24 to 21-30.
+ADCLO = { offset = 0x06, reset = 0x0000, bits = 0xFFFF, checked = true }
+ADCHI = { offset = 0x08, reset = 0x03FF, bits = 0xFFFF, checked = true }
+ADCMCTL0 = { offset = 0x0A, reset = 0x0000, bits = 0x007F, checked = true }
+ADCMEM0 = { offset = 0x12, reset = "0xXXXX", bits = 0xFFFF, checked = true }
+ADCIE = { offset = 0x1A, reset = 0x0000, bits = 0x003F, checked = true }
+ADCIFG = { offset = 0x1C, reset = 0x0000, bits = 0x003F, checked = true }
+ADCIV = { offset = 0x1E, reset = 0x0000, bits = 0xFFFF, checked = true }

@@ -55,15 +55,26 @@ kind = "pmm"
 base = 0x0120
 checked = true
 
+# SYSCFG0's FRWPOA is for the FR2522 and FR2422, and SYSCFG1's SYNCSEL for
+# devices with CapTIvate, SLAU445I figures 1-35 and 1-36. Of SYSCFG2's bits
+# that figure 1-37 leaves to the data sheet, SLASE59F names only ADCPCTLx,
+# table 6-17.
 [peripheral.SYS]
 kind = "sys"
 base = 0x0140
+bits = { SYSCFG0 = 0xFF03, SYSCFG1 = 0x001F, SYSCFG2 = 0x00FF }
 interrupts = { system_nmi = 62, user_nmi = 61 }
 checked = true
 
+# XT1 is a 32-kHz oscillator, and ACLK comes from XT1 or REFO, SLASE59F
+# section 6.10.2: the CS is not enhanced and has no XT1 HF mode. That leaves
+# out REFOLP and SELA's bit 9, of VLO, which enhanced systems alone have, and
+# DIVA and XT1HFFREQ, which are for HF mode only. SLAU445I tables 3-7, 3-8
+# and 3-10.
 [peripheral.CS]
 kind = "cs"
 base = 0x0180
+bits = { CSCTL3 = 0x0037, CSCTL4 = 0x0107, CSCTL6 = 0x00F3 }
 interrupts = { oscillator_fault = 61 }
 checked = true
 

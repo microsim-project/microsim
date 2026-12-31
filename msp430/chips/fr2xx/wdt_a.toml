@@ -7,4 +7,4 @@
 interrupts = ["interval"]
 
 [register]
-WDTCTL = { offset = 0x00, reset = 0x6904, checked = true }
+WDTCTL = { offset = 0x00, reset = 0x6904, bits = 0xFFFF, checked = true }

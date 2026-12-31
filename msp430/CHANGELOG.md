@@ -24,6 +24,9 @@ What changes for users of `microsim-msp430`.
 - The MSP430FR2433's I2C master on UCLKI, UCSSELx 00b, counts its rising edges
   as the UARTs count UCLK's. A period of SCL that UCLKI's pulses make shorter
   than fSCL allows is a finding.
+- The descriptions of the MSP430G2553 and the MSP430FR2433 give each
+  register's bits, those that its figure in the family's user's guide names,
+  but for the TLV's of the MSP430FR2433.
 - The MSP430FR2433's PMMCTL2 EXTREFEN, which was a fault, puts the 1.2-V
   reference on P1.4/A4/VREF+ while A4 is selected with SYSCFG2's ADCPCTL4: at
   a level nobody knows until the reference has settled, and at the chip's

@@ -11,14 +11,14 @@ widths = [8]
 interrupts = ["global"]
 
 [register]
-"P{n}IN" = { offset = 0x00, size = 8, reset = "0xXX", checked = true }
-"P{n}OUT" = { offset = 0x02, size = 8, reset = "0xXX", checked = true }
-"P{n}DIR" = { offset = 0x04, size = 8, reset = 0x00, checked = true }
-"P{n}REN" = { offset = 0x06, size = 8, reset = 0x00, checked = true }
-"P{n}SEL0" = { offset = 0x0A, size = 8, reset = 0x00, checked = true }
-"P{n}SEL1" = { offset = 0x0C, size = 8, reset = 0x00, checked = true }
-"P{n}SELC" = { offset = 0x16, size = 8, reset = 0x00, checked = true }
-"P{n}IES" = { offset = 0x18, size = 8, reset = "0xXX", checked = true }
-"P{n}IE" = { offset = 0x1A, size = 8, reset = 0x00, checked = true }
-"P{n}IFG" = { offset = 0x1C, size = 8, reset = 0x00, checked = true }
-"P{n}IV" = { reset = 0x0000, widths = [16], checked = true }
+"P{n}IN" = { offset = 0x00, size = 8, reset = "0xXX", bits = 0xFF, checked = true }
+"P{n}OUT" = { offset = 0x02, size = 8, reset = "0xXX", bits = 0xFF, checked = true }
+"P{n}DIR" = { offset = 0x04, size = 8, reset = 0x00, bits = 0xFF, checked = true }
+"P{n}REN" = { offset = 0x06, size = 8, reset = 0x00, bits = 0xFF, checked = true }
+"P{n}SEL0" = { offset = 0x0A, size = 8, reset = 0x00, bits = 0xFF, checked = true }
+"P{n}SEL1" = { offset = 0x0C, size = 8, reset = 0x00, bits = 0xFF, checked = true }
+"P{n}SELC" = { offset = 0x16, size = 8, reset = 0x00, bits = 0xFF, checked = true }
+"P{n}IES" = { offset = 0x18, size = 8, reset = "0xXX", bits = 0xFF, checked = true }
+"P{n}IE" = { offset = 0x1A, size = 8, reset = 0x00, bits = 0xFF, checked = true }
+"P{n}IFG" = { offset = 0x1C, size = 8, reset = 0x00, bits = 0xFF, checked = true }
+"P{n}IV" = { reset = 0x0000, bits = 0xFFFF, widths = [16], checked = true }

@@ -24,12 +24,12 @@ OUT1 = "out"
 OUT2 = "out"
 
 [register]
-"TA{n}CTL" = { offset = 0x00, size = 16, reset = 0x0000, checked = true }
-"TA{n}CCTL0" = { offset = 0x02, size = 16, reset = 0x0000, checked = true }
-"TA{n}CCTL1" = { offset = 0x04, size = 16, reset = 0x0000, checked = true }
-"TA{n}CCTL2" = { offset = 0x06, size = 16, reset = 0x0000, checked = true }
-"TA{n}R" = { offset = 0x10, size = 16, reset = 0x0000, checked = true }
-"TA{n}CCR0" = { offset = 0x12, size = 16, reset = 0x0000, checked = true }
-"TA{n}CCR1" = { offset = 0x14, size = 16, reset = 0x0000, checked = true }
-"TA{n}CCR2" = { offset = 0x16, size = 16, reset = 0x0000, checked = true }
-"TA{n}IV" = { size = 16, reset = 0x0000, checked = true }
+"TA{n}CTL" = { offset = 0x00, size = 16, reset = 0x0000, bits = 0x03F7, checked = true }
+"TA{n}CCTL0" = { offset = 0x02, size = 16, reset = 0x0000, bits = 0xFDFF, checked = true }
+"TA{n}CCTL1" = { offset = 0x04, size = 16, reset = 0x0000, bits = 0xFDFF, checked = true }
+"TA{n}CCTL2" = { offset = 0x06, size = 16, reset = 0x0000, bits = 0xFDFF, checked = true }
+"TA{n}R" = { offset = 0x10, size = 16, reset = 0x0000, bits = 0xFFFF, checked = true }
+"TA{n}CCR0" = { offset = 0x12, size = 16, reset = 0x0000, bits = 0xFFFF, checked = true }
+"TA{n}CCR1" = { offset = 0x14, size = 16, reset = 0x0000, bits = 0xFFFF, checked = true }
+"TA{n}CCR2" = { offset = 0x16, size = 16, reset = 0x0000, bits = 0xFFFF, checked = true }
+"TA{n}IV" = { size = 16, reset = 0x0000, bits = 0xFFFF, checked = true }

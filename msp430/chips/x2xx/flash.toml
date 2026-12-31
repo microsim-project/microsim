@@ -7,6 +7,8 @@ widths = [16]
 interrupts = ["access_violation"]
 
 [register]
-FCTL1 = { offset = 0x00, size = 16, reset = 0x9600, checked = true }
-FCTL2 = { offset = 0x02, size = 16, reset = 0x9642, checked = true }
-FCTL3 = { offset = 0x04, size = 16, reset = 0x9658, checked = true }
+# EEIEX and EEI, bits 4 and 3, are not on every chip, which then narrows the
+# mask. SLAU144K figure 7-13.
+FCTL1 = { offset = 0x00, size = 16, reset = 0x9600, bits = 0xFFDE, checked = true }
+FCTL2 = { offset = 0x02, size = 16, reset = 0x9642, bits = 0xFFFF, checked = true }
+FCTL3 = { offset = 0x04, size = 16, reset = 0x9658, bits = 0xFFFF, checked = true }

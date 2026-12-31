@@ -41,11 +41,13 @@ MSP430G2553IRHB32 = { package = "RHB32", checked = true }
 # interrupts from table 5.
 
 # PORIFG and OFIFG are set after power-on, SLAS735J table 7, and UCA0TXIFG
-# and UCB0TXIFG after a reset.
+# and UCB0TXIFG after a reset. The bits that tables 6 and 7 leave blank "are
+# not physically present in the device".
 [peripheral.SFR]
 kind = "sfr"
 base = 0x0000
 reset = { IFG1 = 0x06, IFG2 = 0x0A }
+bits = { IE1 = 0x33, IE2 = 0x0F, IFG1 = 0x1F, IFG2 = 0x0F }
 checked = true
 
 [peripheral.P1]
@@ -106,9 +108,12 @@ base = 0x0120
 interrupts = { interval = 26, nmi = 30 }
 checked = true
 
+# EEIEX and EEI are "Not present on MSP430x20xx and MSP430G2xx devices",
+# SLAU144K figure 7-13, note 1.
 [peripheral.FLASH]
 kind = "flash"
 base = 0x0128
+bits = { FCTL1 = 0xFFC6 }
 interrupts = { access_violation = 30 }
 checked = true
 

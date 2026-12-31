@@ -11,15 +11,17 @@ interrupts = ["global"]
 signals = { RXD = "in", TXD = "out", SOMI = "inout", SIMO = "inout", CLK = "inout", STE = "inout" }
 
 [register]
-"UCA{n}CTLW0" = { offset = 0x00, reset = 0x0001, checked = true }
-"UCA{n}CTLW1" = { offset = 0x02, reset = 0x0003, checked = true }
-"UCA{n}BRW" = { offset = 0x06, reset = 0x0000, checked = true }
-"UCA{n}MCTLW" = { offset = 0x08, reset = 0x0000, checked = true }
-"UCA{n}STATW" = { offset = 0x0A, reset = 0x0000, checked = true }
-"UCA{n}RXBUF" = { offset = 0x0C, reset = 0x0000, checked = true }
-"UCA{n}TXBUF" = { offset = 0x0E, reset = 0x0000, checked = true }
-"UCA{n}ABCTL" = { offset = 0x10, reset = 0x0000, checked = true }
-"UCA{n}IRCTL" = { offset = 0x12, reset = 0x0000, checked = true }
-"UCA{n}IE" = { offset = 0x1A, reset = 0x0000, checked = true }
-"UCA{n}IFG" = { offset = 0x1C, reset = 0x0002, checked = true }
-"UCA{n}IV" = { offset = 0x1E, reset = 0x0000, checked = true }
+# Each register's bits are those that the UART's figure or the SPI's names,
+# SLAU445I figures 22-12 to 22-23 and 23-5 to 23-12.
+"UCA{n}CTLW0" = { offset = 0x00, reset = 0x0001, bits = 0xFFFF, checked = true }
+"UCA{n}CTLW1" = { offset = 0x02, reset = 0x0003, bits = 0x0003, checked = true }
+"UCA{n}BRW" = { offset = 0x06, reset = 0x0000, bits = 0xFFFF, checked = true }
+"UCA{n}MCTLW" = { offset = 0x08, reset = 0x0000, bits = 0xFFF1, checked = true }
+"UCA{n}STATW" = { offset = 0x0A, reset = 0x0000, bits = 0x00FF, checked = true }
+"UCA{n}RXBUF" = { offset = 0x0C, reset = 0x0000, bits = 0x00FF, checked = true }
+"UCA{n}TXBUF" = { offset = 0x0E, reset = 0x0000, bits = 0x00FF, checked = true }
+"UCA{n}ABCTL" = { offset = 0x10, reset = 0x0000, bits = 0x003D, checked = true }
+"UCA{n}IRCTL" = { offset = 0x12, reset = 0x0000, bits = 0xFFFF, checked = true }
+"UCA{n}IE" = { offset = 0x1A, reset = 0x0000, bits = 0x000F, checked = true }
+"UCA{n}IFG" = { offset = 0x1C, reset = 0x0002, bits = 0x000F, checked = true }
+"UCA{n}IV" = { offset = 0x1E, reset = 0x0000, bits = 0xFFFF, checked = true }

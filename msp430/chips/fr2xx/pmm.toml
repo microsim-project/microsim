@@ -7,8 +7,13 @@
 signals = { "VREF+" = "out" }
 
 [register]
-PMMCTL0 = { offset = 0x00, reset = 0x9640, checked = true }
-PMMCTL1 = { offset = 0x02, reset = 0x9600, widths = [16], checked = true }
-PMMCTL2 = { offset = 0x04, reset = 0x0000, checked = true }
-PMMIFG = { offset = 0x0A, reset = 0x0000, checked = true }
-PM5CTL0 = { offset = 0x10, reset = 0x0011, checked = true }
+PMMCTL0 = { offset = 0x00, reset = 0x9640, bits = 0xFF5C, checked = true }
+# Every bit of PMMCTL1 is reserved, SLAU445I figure 2-5.
+PMMCTL1.offset = 0x02
+PMMCTL1.reset = 0x9600
+PMMCTL1.bits = 0x0000
+PMMCTL1.widths = [16]
+PMMCTL1.checked = true
+PMMCTL2 = { offset = 0x04, reset = 0x0000, bits = 0x3BFB, checked = true }
+PMMIFG = { offset = 0x0A, reset = 0x0000, bits = 0xA700, checked = true }
+PM5CTL0 = { offset = 0x10, reset = 0x0011, bits = 0x0031, checked = true }

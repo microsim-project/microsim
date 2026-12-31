@@ -46,3 +46,18 @@ pub fn device() -> &'static Chip {
     static DEVICE: OnceLock<Chip> = OnceLock::new();
     DEVICE.get_or_init(|| crate::fr2xx::msp430fr2433().unwrap_or_else(|error| panic!("{error}")))
 }
+
+#[cfg(test)]
+mod tests {
+    /// Every register has its bits, those that the figures of SLAU445I name,
+    /// so that TI's header can witness them. The TLV's are memory, the device
+    /// descriptors of SLASE59F table 6-22, and have none.
+    #[test]
+    fn every_register_has_its_bits() {
+        let peripherals = super::device().peripherals.iter().filter(|p| p.name != "TLV");
+        let registers = peripherals.flat_map(|p| {
+            p.registers.iter().filter(|r| r.bits.is_none()).map(move |r| (&p.name, &r.name))
+        });
+        assert_eq!(registers.collect::<Vec<_>>(), [] as [(&String, &String); 0]);
+    }
+}

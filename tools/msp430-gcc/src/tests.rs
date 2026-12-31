@@ -156,3 +156,61 @@ fn a_linker_script_without_vect1_is_an_error() {
     let error = parse(HEADER, SYMBOLS, linker).unwrap_err();
     assert_eq!(error.message, "the linker script has no VECT1");
 }
+
+/// Bits follow a declaration or a comment, or nothing.
+const BITS: &str = "
+sfr_b(IE1);                                   /* Interrupt Enable 1 */
+#define WDTIE                  (0x01)         /* Watchdog Interrupt Enable */
+#define OFIE                   (0x02)         /* Osc. Fault  Interrupt Enable */
+#define UC0IE                  IE1
+
+/* ADCCTL0 Control Bits */
+#define ADCSC                  (0x0001)       /* ADC Start Conversion */
+//#define RESERVED            (0x0004)  /* RESERVED */
+#define ADCSHT0                (0x0100)       /* ADC Sample Hold Select Bit: 0 */
+
+// UART-Mode Bits
+#define UCPEN                  (0x80)
+
+#define MOD0                   (0x01)         /* Modulation Bit 0 */
+";
+
+#[test]
+fn bits_have_the_line_before_them() {
+    let device = parse(BITS, SYMBOLS, LINKER).unwrap();
+    let runs: Vec<_> = device.bits.iter().map(|run| (&run.heading[..], run.mask())).collect();
+    assert_eq!(
+        runs,
+        [("IE1", 0x03), ("ADCCTL0 Control Bits", 0x0101), ("UART-Mode Bits", 0x80), ("", 0x01)]
+    );
+}
+
+/// Values of fields, of bytes and of interrupt vectors are not bits, nor are
+/// values of more than one bit. A name that ends in a number is a bit unless
+/// its field has a value 0.
+const VALUES: &str = "
+/* WDTCTL Control Bits */
+#define WDTIS0                 (0x0001)
+#define WDTIS_0                (0x0000)
+#define WDTIS_4                (0x0004)
+#define OP2_32                 (0x0080)
+#define MC__UP                 (0x0010)
+#define ADCSC_L                (0x0001)
+#define ADCSHT0_H              (0x0001)
+#define TA0IV_TACCR1           (0x0002)
+#define WDTPW                  (0x5A00)
+#define WDTHOLD                (0x0080)
+";
+
+#[test]
+fn values_that_are_not_bits_are_left_out() {
+    let device = parse(VALUES, SYMBOLS, LINKER).unwrap();
+    let names: Vec<_> = device.bits[0].bits.iter().map(|(name, _)| &name[..]).collect();
+    assert_eq!(names, ["WDTIS0", "OP2_32", "WDTHOLD"]);
+}
+
+#[test]
+fn runs_without_bits_are_left_out() {
+    assert!(device().bits.iter().all(|run| !run.bits.is_empty()));
+    assert_eq!(device().bits.len(), 1);
+}

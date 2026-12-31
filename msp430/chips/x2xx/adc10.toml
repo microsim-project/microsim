@@ -17,11 +17,17 @@ interrupts = ["global"]
 ADC10CLK = "out"
 
 [register]
-ADC10CTL0 = { offset = 0x00, size = 16, reset = 0x0000, checked = true }
-ADC10CTL1 = { offset = 0x02, size = 16, reset = 0x0000, checked = true }
-ADC10MEM = { offset = 0x04, size = 16, reset = "0xXXXX", checked = true }
-ADC10SA = { offset = 0x0C, size = 16, reset = "0xXXXX", checked = true }
-ADC10DTC0 = { size = 8, widths = [8], reset = 0x00, checked = true }
-ADC10DTC1 = { size = 8, widths = [8], reset = 0x00, checked = true }
-ADC10AE0 = { size = 8, widths = [8], reset = 0x00, checked = true }
-ADC10AE1 = { size = 8, widths = [8], reset = 0x00, checked = true }
+ADC10CTL0 = { offset = 0x00, size = 16, reset = 0x0000, bits = 0xFFFF, checked = true }
+ADC10CTL1 = { offset = 0x02, size = 16, reset = 0x0000, bits = 0xFFFF, checked = true }
+# All 16 bits: the result is in bits 9 to 0 with ADC10DF = 0 and in 15 to 6
+# with ADC10DF = 1. SLAU144K figure 22-21, table 22-8.
+ADC10MEM = { offset = 0x04, size = 16, reset = "0xXXXX", bits = 0xFFFF, checked = true }
+ADC10SA = { offset = 0x0C, size = 16, reset = "0xXXXX", bits = 0xFFFE, checked = true }
+ADC10DTC0 = { size = 8, widths = [
+  8,
+], reset = 0x00, bits = 0x0F, checked = true }
+ADC10DTC1 = { size = 8, widths = [
+  8,
+], reset = 0x00, bits = 0xFF, checked = true }
+ADC10AE0 = { size = 8, widths = [8], reset = 0x00, bits = 0xFF, checked = true }
+ADC10AE1 = { size = 8, widths = [8], reset = 0x00, bits = 0xF0, checked = true }

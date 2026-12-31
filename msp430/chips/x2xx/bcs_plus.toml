@@ -8,7 +8,7 @@ interrupts = ["oscillator_fault"]
 signals = { ACLK = "out", SMCLK = "out", XIN = "in", XOUT = "out" }
 
 [register]
-BCSCTL3 = { offset = 0x00, reset = 0x05, checked = true }
-DCOCTL = { offset = 0x03, reset = 0x60, checked = true }
-BCSCTL1 = { offset = 0x04, reset = 0x87, checked = true }
-BCSCTL2 = { offset = 0x05, reset = 0x00, checked = true }
+BCSCTL3 = { offset = 0x00, reset = 0x05, bits = 0xFF, checked = true }
+DCOCTL = { offset = 0x03, reset = 0x60, bits = 0xFF, checked = true }
+BCSCTL1 = { offset = 0x04, reset = 0x87, bits = 0xFF, checked = true }
+BCSCTL2 = { offset = 0x05, reset = 0x00, bits = 0xFF, checked = true }

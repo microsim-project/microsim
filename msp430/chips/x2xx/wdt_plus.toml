@@ -9,4 +9,4 @@ widths = [16]
 interrupts = ["interval", "nmi"]
 
 [register]
-WDTCTL = { offset = 0x00, size = 16, reset = 0x6900, checked = true }
+WDTCTL = { offset = 0x00, size = 16, reset = 0x6900, bits = 0xFFFF, checked = true }

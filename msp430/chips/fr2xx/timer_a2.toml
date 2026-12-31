@@ -18,11 +18,11 @@ OUT0 = "out"
 OUT1 = "out"
 
 [register]
-"TA{n}CTL" = { offset = 0x00, reset = 0x0000, checked = true }
-"TA{n}CCTL0" = { offset = 0x02, reset = 0x0000, checked = true }
-"TA{n}CCTL1" = { offset = 0x04, reset = 0x0000, checked = true }
-"TA{n}R" = { offset = 0x10, reset = 0x0000, checked = true }
-"TA{n}CCR0" = { offset = 0x12, reset = 0x0000, checked = true }
-"TA{n}CCR1" = { offset = 0x14, reset = 0x0000, checked = true }
-"TA{n}EX0" = { offset = 0x20, reset = 0x0000, checked = true }
-"TA{n}IV" = { offset = 0x2E, reset = 0x0000, checked = true }
+"TA{n}CTL" = { offset = 0x00, reset = 0x0000, bits = 0x03F7, checked = true }
+"TA{n}CCTL0" = { offset = 0x02, reset = 0x0000, bits = 0xFDFF, checked = true }
+"TA{n}CCTL1" = { offset = 0x04, reset = 0x0000, bits = 0xFDFF, checked = true }
+"TA{n}R" = { offset = 0x10, reset = 0x0000, bits = 0xFFFF, checked = true }
+"TA{n}CCR0" = { offset = 0x12, reset = 0x0000, bits = 0xFFFF, checked = true }
+"TA{n}CCR1" = { offset = 0x14, reset = 0x0000, bits = 0xFFFF, checked = true }
+"TA{n}EX0" = { offset = 0x20, reset = 0x0000, bits = 0x0007, checked = true }
+"TA{n}IV" = { offset = 0x2E, reset = 0x0000, bits = 0xFFFF, checked = true }
