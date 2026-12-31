@@ -31,3 +31,11 @@
 	path = vendor/nrfx
 	url = https://github.com/NordicSemiconductor/nrfx
 	shallow = true
+[submodule "vendor/mcux-devices-lpc"]
+	path = vendor/mcux-devices-lpc
+	url = https://github.com/nxp-mcuxpresso/mcux-devices-lpc
+	shallow = true
+[submodule "vendor/mcuxsdk-core"]
+	path = vendor/mcuxsdk-core
+	url = https://github.com/nxp-mcuxpresso/mcuxsdk-core
+	shallow = true
