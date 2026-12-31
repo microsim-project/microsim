@@ -50,6 +50,8 @@ const IWDG: u32 = 0x4000_3000;
 const USART1: u32 = 0x4001_3800;
 const LPUART1: u32 = 0x4600_2400;
 const RTC: u32 = 0x4600_7800;
+/// RTC_CR SSRUIE.
+const SSRUIE: u32 = 1 << 7;
 const DBGMCU_CR: u32 = 0xE004_4004;
 
 // The enable registers, sections 11.8.30 to 11.8.36.
@@ -749,14 +751,18 @@ fn the_rtc_wakes_the_chip_with_rtcapbamen() {
     for lpms in 0..=2 {
         let mut b = bench();
         b.wakeup_timer().set(RCC + rcc::SRDAMR, 0b111 << 11);
-        assert_eq!(
-            b.sleep(lpms),
-            refusal_of(
-                "RTC",
-                "Stop mode with an interrupt of the RTC on and RCC_SRDAMR's RTCAPBAMEN clear, so \
-                 that it does not wake the chip"
-            )
+        let masked = refusal_of(
+            "RTC",
+            "Stop mode with an interrupt of the RTC on and RCC_SRDAMR's RTCAPBAMEN clear, so that \
+             it does not wake the chip",
         );
+        assert_eq!(b.sleep(lpms), masked);
+        // SSR's underflow, in binary mode, instead of the wakeup timer.
+        let mut b = bench();
+        b.wakeup_timer().set(RTC + 0x18, 0).set(RTC + 0x0C, 1 << 7);
+        b.after(Time::from_ms(1)).set(RTC + 0x0C, 1 << 7 | 0b01 << 8).set(RTC + 0x0C, 0b01 << 8);
+        b.set(RTC + 0x18, SSRUIE).set(RCC + rcc::SRDAMR, 0b111 << 11);
+        assert_eq!(b.sleep(lpms), masked);
         let mut b = bench();
         b.set(RCC + rcc::SRDAMR, RTCAPBAMEN).wakeup_timer().stop(lpms);
         let since = b.went(Level::High);

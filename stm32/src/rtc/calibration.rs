@@ -26,12 +26,22 @@
 //!
 //! With CALW8 or CALW16, CALP added its cycles elsewhere or not at all, and the
 //! model refuses it.
+//!
+//! The STM32U5's has the same section, RM0456 rev 7 section 63.3.16, and LPCAL,
+//! with which cal_cnt counts, and CALM and CALP mask and add, cycles of ck_apre
+//! and not of RTCCLK. LPCAL "is ignored (assumed to be 0) when asynchronous
+//! prescaler division factor (PREDIV_A+1) is not a power of 2" (section
+//! 63.3.8). The model takes the rest from the STM32F411.
+// TODO: measure on hardware: all of the U5's, and what cal_cnt starts at when
+// LPCAL changes (the model: at 0).
 
 /// RTC_CALR's CALP, CALW8 and CALW16. RM0383 rev 4 section 17.6.16.
 pub const CALP: u32 = 1 << 15;
 pub const CALW8: u32 = 1 << 14;
 pub const CALW16: u32 = 1 << 13;
 pub const CALM: u32 = 0x1FF;
+/// The STM32U5's LPCAL. RM0456 rev 7 section 63.6.11.
+pub const LPCAL: u32 = 1 << 12;
 /// RTC_CALR's bits.
 pub const CALR_BITS: u32 = CALP | CALW8 | CALW16 | CALM;
 
@@ -51,6 +61,31 @@ struct Step {
     since: u64,
     /// The pulses that the prescalers have had by then.
     pulses: u64,
+    /// The cycle of RTCCLK, a tick of ck_apre, at which cal_cnt was 0.
+    count_from: u64,
+}
+
+impl Step {
+    /// Whether it calibrates ck_apre and not RTCCLK, with PREDIV_A + 1 of
+    /// `divider`.
+    fn is_low_power(&self, divider: u64) -> bool {
+        self.calr & LPCAL != 0 && divider.is_power_of_two()
+    }
+
+    /// The pulses in the first `cycles` cycles, of which it counts from
+    /// `since` on.
+    fn pulses(&self, cycles: u64, divider: u64) -> u64 {
+        let counted = |cycles: u64| {
+            let cycles = cycles - self.count_from;
+            if self.is_low_power(divider) {
+                let ticks = low_power_ticks(self.calr, cycles / divider, divider);
+                ticks * divider + cycles % divider
+            } else {
+                pulses(self.calr, cycles, divider)
+            }
+        };
+        self.pulses + counted(cycles.max(self.since)) - counted(self.since)
+    }
 }
 
 /// How the pulses that the RTC's prescalers count follow from the cycles of
@@ -64,18 +99,30 @@ pub struct Calibration {
 impl Calibration {
     /// With `calr` in RTC_CALR as the calendar starts.
     pub fn new(calr: u32) -> Self {
-        Calibration { steps: [Step { calr, since: 0, pulses: 0 }; 2] }
+        Calibration { steps: [Step { calr, since: 0, pulses: 0, count_from: 0 }; 2] }
     }
 
     /// Take `calr` from cycle `since` on, with PREDIV_A + 1 of `divider`.
     pub fn change(&mut self, calr: u32, since: u64, divider: u64) {
         let pulses = self.pulses(since, divider);
-        self.steps = [self.steps[1], Step { calr, since, pulses }];
+        let old = self.steps[1];
+        let mut step = Step { calr, since, pulses, count_from: old.count_from };
+        if step.is_low_power(divider) != old.is_low_power(divider) {
+            step.count_from = since.saturating_sub(pulses % divider);
+        }
+        self.steps = [old, step];
     }
 
     /// Whether the prescalers count RTCCLK's cycles as they come.
     fn is_plain(&self) -> bool {
-        self.steps.iter().all(|step| step.calr == 0 && step.pulses == step.since)
+        self.steps.iter().all(|step| step.calr & !LPCAL == 0 && step.pulses == step.since)
+    }
+
+    /// Whether RTCCLK's cycles count as they come from now on, and have come
+    /// at the pace of the calendar's start.
+    pub(super) fn is_regular(&self) -> bool {
+        let last = self.steps[1];
+        last.calr & !LPCAL == 0 && last.pulses == last.since
     }
 
     /// The pulses in the first `cycles` cycles.
@@ -85,8 +132,7 @@ impl Calibration {
         }
         let [old, new] = self.steps;
         let step = if cycles >= new.since { new } else { old };
-        let counted = |cycles| pulses(step.calr, cycles, divider);
-        step.pulses + counted(cycles.max(step.since)) - counted(step.since)
+        step.pulses(cycles, divider)
     }
 
     /// The first cycle by which `pulses` pulses have come.
@@ -94,8 +140,9 @@ impl Calibration {
         if self.is_plain() {
             return pulses;
         }
-        // At most one cycle in 2048 is masked and one added.
-        let slack = pulses / 1024 + 2;
+        // At most one cycle in 2048 is masked and one added, or with LPCAL
+        // one tick of ck_apre.
+        let slack = pulses / 1024 + 2 * divider;
         let (mut low, mut high) = (pulses.saturating_sub(slack), pulses + slack);
         while low < high {
             let middle = low.midpoint(high);
@@ -109,6 +156,23 @@ impl Calibration {
     }
 }
 
+/// The ticks of ck_apre that count in the first `ticks` with `calr`, which has
+/// LPCAL.
+fn low_power_ticks(calr: u32, ticks: u64, divider: u64) -> u64 {
+    // Section 63.3.16: "CALP is ignored" with PREDIV_A below 3.
+    let added = if calr & CALP != 0 && divider > 3 { (ticks + 2048 - 512) / 2048 } else { 0 };
+    ticks + added - masked(calr, ticks, 0)
+}
+
+/// How many of the first `count` counts of cal_cnt from `start` on CALM masks.
+fn masked(calr: u32, count: u64, start: u64) -> u64 {
+    // Bit i masks the cycle at which cal_cnt is 2^(19 - i), and each 2^(20 - i)
+    // after it.
+    let before = |i: u32, count: u64| (count + (1 << (19 - i)) - 1) >> (20 - i);
+    let of_bit = |i| before(i, count + start) - before(i, start);
+    (0..9).filter(|i| calr >> i & 1 != 0).map(of_bit).sum()
+}
+
 /// The pulses in the first `cycles` cycles with `calr` from the start.
 fn pulses(calr: u32, cycles: u64, divider: u64) -> u64 {
     let start = match calr {
@@ -117,19 +181,12 @@ fn pulses(calr: u32, cycles: u64, divider: u64) -> u64 {
         calr if calr & CALW16 != 0 => 128,
         _ => 256,
     };
-    // Bit i masks the cycle at which cal_cnt is 2^(19 - i), and each 2^(20 - i)
-    // after it.
-    let before = |i: u32, count: u64| (count + (1 << (19 - i)) - 1) >> (20 - i);
-    let masked: u64 = (0..9)
-        .filter(|i| calr >> i & 1 != 0)
-        .map(|i| before(i, cycles + start) - before(i, start))
-        .sum();
     // A cycle added a tick after cal_cnt is 512 is always in the second tick.
     let added = match calr & CALP != 0 && divider > 3 {
         true => (cycles + 2048 - 512).saturating_sub(divider) / 2048,
         false => 0,
     };
-    cycles + added - masked
+    cycles + added - masked(calr, cycles, start)
 }
 
 #[cfg(test)]
@@ -175,6 +232,47 @@ mod tests {
             let masked: Vec<u64> = (0..1 << 20).filter(|&count| masks(calm, count)).collect();
             assert_eq!(masked, counts, "CALM {calm:#x}");
         }
+    }
+
+    /// RM0456 rev 7 section 63.3.16: with LPCAL, CALM masks and CALP adds as
+    /// many ticks of ck_apre in 2^20 of them.
+    #[test]
+    fn with_lpcal_calm_and_calp_count_ticks_of_ck_apre() {
+        for (calr, divider, more) in [
+            (0x55, 128, -0x55_i64),
+            (CALP, 128, 512),
+            (CALP | 0x1FF, 4, 1),
+            (CALP | 0x1FF, 2, -0x1FF),
+        ] {
+            let calibration = Calibration::new(LPCAL | calr);
+            let pulses = calibration.pulses(divider << 20, divider);
+            assert_eq!(
+                pulses / divider,
+                (1_u64 << 20).wrapping_add_signed(more),
+                "{calr:#x} {divider}"
+            );
+            assert_eq!(pulses % divider, 0);
+        }
+    }
+
+    /// The prescaler keeps its phase as LPCAL changes, and what was counted
+    /// before.
+    #[test]
+    fn the_ticks_go_on_as_lpcal_changes() {
+        let mut calibration = Calibration::new(0x100);
+        // The 40th tick, a cycle late by the one masked at 0x800.
+        let since = calibration.cycles(40 * 128, 128);
+        assert_eq!(since, 40 * 128 + 1);
+        calibration.change(LPCAL | 0x100, since, 128);
+        let masked = since + 128 * 0x800;
+        assert_eq!(calibration.cycles((40 + 0x800) * 128, 128), masked);
+        assert_eq!(calibration.pulses(masked + 128, 128), (40 + 0x800) * 128);
+        assert_eq!(calibration.cycles((41 + 0x800) * 128, 128), masked + 256);
+        let back = masked + 256;
+        calibration.change(0, back, 128);
+        assert_eq!(calibration.cycles((42 + 0x800) * 128, 128), back + 128);
+        assert!(!calibration.is_regular());
+        assert!(Calibration::new(LPCAL).is_regular());
     }
 
     /// The pulses counted by the end of the first long ticks on an

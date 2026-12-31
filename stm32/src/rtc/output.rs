@@ -43,6 +43,12 @@
 // these, as RM0383 rev 4 section 17.3.15 has RTC_OUT "automatically configured
 // in output alternate function", which IDR reads (the model: it reads 0).
 //!
+//! # The STM32U5
+//!
+//! Its outputs are the G0's, with RTC_OUT1 on PC13 and RTC_OUT2 on PB2 (RM0456
+//! rev 7 sections 63.3.3, 63.3.18 and 63.3.19, and tables 635 and 636). CALIB
+//! is at RTCCLK over 64 with PREDIV_A at 0x7F alone. LPCAL leaves it as it is.
+//!
 //! # What faults
 //!
 //! Not modelled, and a fault: an output without a pin on the part's package,
@@ -61,7 +67,8 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Square}
 use microsim_core::units::Frequency;
 
 use super::{
-    ALARMOUTTYPE, COE, COSEL, OSEL, OUT2EN, POL, Regs, TAMPALRM_PU, TAMPALRM_TYPE, TAMPOE, TSE,
+    ALARMOUTTYPE, COE, COSEL, LPCAL, Mode, OSEL, OUT2EN, POL, Regs, TAMPALRM_PU, TAMPALRM_TYPE,
+    TAMPOE, TSE,
 };
 use crate::{Context, Pin, PortInputs, Shared};
 
@@ -207,16 +214,18 @@ impl Regs {
     /// With COSEL clear, it is bit 5 of a counter that counts RTCCLK up from
     /// each tick of ck_apre: it falls at the tick and rises 32 edges later.
     /// With COSEL, it is bit 7 of SS, which rises with SS at 0xFF, every 256
-    /// ticks from the first after the calendar starts counting. Both are a
+    /// ticks from the first after the calendar's start. Both are a
     /// square wave as the RTC refuses other prescalers.
     fn calib_wave(&self, cx: &BusCx) -> Option<(Square, u64, u64)> {
         let clock = Regs::rtcclk(cx)?;
-        let from = self.counter?.from?;
+        let counter = self.counter?;
+        let from = counter.from?;
         let (first, every) = if self.cr & COSEL == 0 {
             (from + 32, 64)
         } else {
             let every = 256 * self.prediv_a();
-            (from + every, every)
+            let tick = counter.base + u64::from(counter.ss & 0xFF) + 1;
+            (from + tick * self.prediv_a(), every)
         };
         let divider = u32::try_from(every).expect("the prescalers are small");
         let square = Square::new(Frequency::from_hz(clock.hz()), clock.edge(first)?);
@@ -360,7 +369,7 @@ impl Regs {
         if !counts || self.init.is_some() || Regs::rtcclk(cx).is_none() {
             return refuse("the RTC's calibration output CALIB while the calendar does not count");
         }
-        if self.calr != 0 {
+        if self.calr & !LPCAL != 0 || !self.calibration.is_regular() {
             return refuse("CALIB with the smooth calibration (RTC_CR COE, RTC_CALR)");
         }
         // Section 30.3.15 gives the frequencies for PREDIV_A at 0x7F, and with
@@ -369,10 +378,12 @@ impl Regs {
         // irregular one at 0x5F, and none at 0x1F. RM0316 rev 10 section
         // 27.3.15 and RM0383 rev 4 section 17.3.14 give 0x7F alone too.
         let square = if value & COSEL == 0 {
-            let measured = self.layout.tafcr.is_none();
+            // RM0456 rev 7 section 63.3.18 gives 0x7F alone for the U5 too.
+            let measured = self.layout.tafcr.is_none() && !self.has_binary_mode();
             self.prediv_a() == 128 || measured && self.prediv_a() == 64
         } else {
-            (self.prediv_s() + 1).is_multiple_of(256)
+            let bcd = self.mode() == Mode::Bcd;
+            self.mode() == Mode::Mixed || bcd && (self.prediv_s() + 1).is_multiple_of(256)
         };
         if !square {
             return refuse(

@@ -240,6 +240,10 @@ What changes for users of `microsim-stm32`.
   the monitors of VDDUSB and VDDA have their EXTI lines, with the vector PVD_PVM,
   and wake the chip from Stop 0 to Stop 2. PVDL in SYSCFG_CFGR2 makes the PVD a
   break of the timers.
+- STM32U545: the RTC has its timestamp, the outputs RTC_OUT1 and RTC_OUT2, the
+  smooth calibration with LPCAL, the shifts of RTC_SHIFTR, ADD1H and SUB1H, binary
+  and mixed mode with SSRUF and SSCLR, and the flags that hardware clears, with
+  ALRAFCLR, ALRBFCLR and WUTOCLR.
 - Timers: a system break from before a reset no longer sets SBIF after it.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises

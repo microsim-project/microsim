@@ -22,7 +22,7 @@ const RTC: u32 = 0x4600_7800;
 const PWR_DBPR: u32 = 0x4602_0828;
 /// RCC_AHB3ENR's PWREN, RCC_APB3ENR's RTCAPBEN and RCC_BDCR, sections 11.8.31,
 /// 11.8.36 and 11.8.49.
-const RCC: u32 = 0x4602_0C00;
+pub(super) const RCC: u32 = 0x4602_0C00;
 const AHB3ENR: u32 = RCC + 0x94;
 const PWREN: u32 = 1 << 2;
 const APB3ENR: u32 = RCC + 0xA8;
@@ -36,7 +36,7 @@ const BDRST: u32 = 1 << 16;
 const LSIRDY: u32 = 1 << 27;
 
 /// The vector RTC, RM0456 rev 7 table 186, and RTC_S.
-const IRQ: u32 = 2;
+pub(super) const IRQ: u32 = 2;
 const IRQ_S: u32 = 3;
 
 /// The LSE's start-up, in picoseconds.
@@ -45,7 +45,7 @@ const LSE_READY: u64 = 1_000_000_000;
 const CYCLE: u64 = 250_000;
 
 /// The RTC refusing something it does not model.
-fn refused<T>(what: &'static str) -> Result<T, Fault> {
+pub(super) fn refused<T>(what: &'static str) -> Result<T, Fault> {
     refused_by("RTC", what)
 }
 
@@ -59,13 +59,13 @@ fn refused_by<T>(peripheral: &str, what: &'static str) -> Result<T, Fault> {
     })
 }
 
-struct Bench {
-    mcu: Standalone,
+pub(super) struct Bench {
+    pub(super) mcu: Standalone,
 }
 
 /// A U545 sleeping in a WFI loop, with DBP set and the LSE as RTCCLK from cycle
 /// 0.
-fn bench() -> Bench {
+pub(super) fn bench() -> Bench {
     let mut b = unclocked();
     crystal_place(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
     b.mcu.write(BDCR, Size::Word, FROM_LSE).unwrap();
@@ -73,7 +73,7 @@ fn bench() -> Bench {
 }
 
 /// As [`bench`], but without RTCCLK.
-fn unclocked() -> Bench {
+pub(super) fn unclocked() -> Bench {
     let elf = microsim_asm::thumb_asm!(
         cpu = "cortex-m33",
         "
@@ -95,7 +95,7 @@ fn unclocked() -> Bench {
 impl Bench {
     /// Enable the clocks of PWR and the RTC and set DBP, which a system reset
     /// undoes.
-    fn enable(&mut self) {
+    pub(super) fn enable(&mut self) {
         for (register, bit) in [(AHB3ENR, PWREN), (APB3ENR, RTCAPBEN)] {
             let old = self.mcu.read(register, Size::Word).unwrap();
             self.mcu.write(register, Size::Word, old | bit).unwrap();
@@ -104,67 +104,73 @@ impl Bench {
     }
 
     /// Set `bits` of the register at `addr`.
-    fn modify(&mut self, addr: u32, bits: u32) -> &mut Self {
+    pub(super) fn modify(&mut self, addr: u32, bits: u32) -> &mut Self {
         let old = self.mcu.read(addr, Size::Word).unwrap();
         self.mcu.write(addr, Size::Word, old | bits).unwrap();
         self
     }
 
     /// Let `time` pass.
-    fn after(&mut self, time: Time) -> &mut Self {
+    pub(super) fn after(&mut self, time: Time) -> &mut Self {
         let until = self.mcu.sim.now() + time;
         assert_eq!(self.mcu.advance_to(until), Ok(Stop::Deadline));
         self
     }
 
     /// Let the chip run up to `cycle`.
-    fn at(&mut self, cycle: u64) -> &mut Self {
+    pub(super) fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
         assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
         self
     }
 
-    fn read(&mut self, offset: u32) -> Result<u32, Fault> {
+    /// Let the chip run up to the LSE's edge `k`.
+    pub(super) fn at_edge(&mut self, k: u64) -> &mut Self {
+        self.at(self.edge(k))
+    }
+
+    pub(super) fn read(&mut self, offset: u32) -> Result<u32, Fault> {
         self.mcu.read(RTC + offset, Size::Word)
     }
 
-    fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
+    pub(super) fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
         self.mcu.write(RTC + offset, Size::Word, value)
     }
 
-    fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+    pub(super) fn set(&mut self, offset: u32, value: u32) -> &mut Self {
         self.write(offset, value).unwrap();
         self
     }
 
-    fn icsr(&mut self) -> u32 {
+    pub(super) fn icsr(&mut self) -> u32 {
         self.read(reg::ICSR).unwrap()
     }
 
-    fn sr(&mut self) -> u32 {
+    pub(super) fn sr(&mut self) -> u32 {
         self.read(reg::SR).unwrap()
     }
 
     /// RTC_TR and RTC_DR, read as firmware does.
-    fn time(&mut self) -> (u32, u32) {
+    pub(super) fn time(&mut self) -> (u32, u32) {
         (self.read(reg::TR).unwrap(), self.read(reg::DR).unwrap())
     }
 
-    fn unlock(&mut self) -> &mut Self {
+    pub(super) fn unlock(&mut self) -> &mut Self {
         self.set(reg::WPR, KEY1).set(reg::WPR, KEY2)
     }
 
     /// The first cycle at or after the LSE's edge `k`.
-    fn edge(&self, k: u64) -> u64 {
-        let ps = LSE_READY + k * 1_000_000_000_000 / LSE_HZ;
-        ps.div_ceil(CYCLE)
+    pub(super) fn edge(&self, k: u64) -> u64 {
+        let ps = u128::from(k) * 1_000_000_000_000 / u128::from(LSE_HZ);
+        (LSE_READY + ps as u64).div_ceil(CYCLE)
     }
 
     /// The first LSE edge after the cycle the chip is at.
-    fn next_edge(&self) -> u64 {
+    pub(super) fn next_edge(&self) -> u64 {
         let ps = self.mcu.cycles() * CYCLE;
-        let mut k = ps.saturating_sub(LSE_READY) * LSE_HZ / 1_000_000_000_000;
+        let mut k = (u128::from(ps.saturating_sub(LSE_READY)) * u128::from(LSE_HZ)
+            / 1_000_000_000_000) as u64;
         while self.edge(k) <= self.mcu.cycles() {
             k += 1;
         }
@@ -173,7 +179,7 @@ impl Bench {
 
     /// Unlock the registers, set INIT, and run to INITF: the second RTCCLK
     /// edge after the write.
-    fn init_enter(&mut self) -> &mut Self {
+    pub(super) fn init_enter(&mut self) -> &mut Self {
         self.unlock().set(reg::ICSR, INIT);
         let initf = self.next_edge() + 1;
         self.at(self.edge(initf))
@@ -181,7 +187,7 @@ impl Bench {
 
     /// Set the calendar with RTC_PRER `prer` and leave initialisation mode. The
     /// edge from which the calendar counts: the fourth after INIT is cleared.
-    fn start(&mut self, prer: u32, time: u32, date: u32) -> u64 {
+    pub(super) fn start(&mut self, prer: u32, time: u32, date: u32) -> u64 {
         self.init_enter().set(reg::PRER, prer);
         self.set(reg::TR, time).set(reg::DR, date);
         let from = self.next_edge() + 3;
@@ -190,7 +196,7 @@ impl Bench {
     }
 
     /// Whether the core sees interrupt `irq` requested.
-    fn requests(&self, irq: u32) -> bool {
+    pub(super) fn requests(&self, irq: u32) -> bool {
         self.mcu.chip.io.interrupts(self.mcu.cycles()).low() >> irq & 1 != 0
     }
 }
@@ -523,7 +529,9 @@ fn a_backup_domain_reset_resets_the_rtc() {
     let mut b = unclocked();
     b.mcu.write(BDCR, Size::Word, FROM_LSI).unwrap();
     b.at(1200).init_enter_on_lsi();
-    b.set(reg::TR, 0x12).set(reg::ICSR, 0).set(reg::WUTR, 7).set(reg::CR, BYPSHAD);
+    b.set(reg::ICSR, INIT | BCDU).set(reg::TR, 0x12).set(reg::ICSR, BCDU);
+    b.set(reg::WUTR, 7).set(reg::CR, BYPSHAD);
+    b.at(b.mcu.cycles() + 1000).set(reg::SHIFTR, 1);
     b.mcu.write(BDCR, Size::Word, BDRST).unwrap();
     let held = "an access to the RTC while RCC_CSR1's RTCRST, or RCC_BDCR's BDRST, holds it in \
                 reset";
@@ -689,28 +697,9 @@ fn the_hse_may_stop_while_the_rtc_does_not_count_it() {
 /// The parts of RM0456 rev 7 chapter 63 without a model.
 #[test]
 fn what_is_not_modelled_is_refused() {
-    let binary = "the RTC's binary and mixed modes (RTC_ICSR BIN, BCDU)";
-    let clears = "alarm flags that hardware clears (RTC_CR ALRAFCLR, ALRBFCLR)";
-    let sscl = "clearing SSR on an alarm (RTC_ALRMASSR or RTC_ALRMBSSR SSCLR)";
-    let timestamp = "the RTC's timestamp (RTC_CR TSE, ITSE, TAMPTS)";
-    let outputs = "the RTC's outputs (RTC_CR OSEL, COE, OUT2EN)";
     for (register, value, what) in [
-        (reg::ICSR, INIT | 0b01 << 8, binary),
-        (reg::ICSR, INIT | 0b001 << 10, binary),
-        (reg::CR, SSRUIE, "the RTC's interrupt of SSR's underflow (RTC_CR SSRUIE)"),
-        (reg::CR, ALRAFCLR, clears),
-        (reg::CR, ALRBFCLR, clears),
-        (reg::CR, TSE, timestamp),
-        (reg::CR, TAMPTS, timestamp),
-        (reg::CR, COE, outputs),
-        (reg::CR, TAMPOE, outputs),
-        (reg::CR, ADD1H, "adding or subtracting an hour (RTC_CR ADD1H, SUB1H)"),
-        (reg::ALRMASSR, SSCLR, sscl),
-        (reg::ALRMBSSR, SSCLR, sscl),
+        (reg::CR, REFCKON, "the RTC's reference clock detection (RTC_CR REFCKON)"),
         (reg::ALRMASSR, 1 << 30, "a reserved bit of RTC_ALRMASSR or RTC_ALRMBSSR"),
-        (reg::WUTR, 1 << 16, "a WUTF that hardware clears (RTC_WUTR WUTOCLR)"),
-        (reg::CALR, 1, "smooth calibration (RTC_CALR)"),
-        (reg::SHIFTR, 1, "a shift of the RTC's calendar (RTC_SHIFTR)"),
         (reg::PRIVCFGR, 1, "privileged access only to the RTC (RTC_PRIVCFGR)"),
     ] {
         let mut b = bench();

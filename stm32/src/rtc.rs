@@ -342,10 +342,35 @@
 // alarm registers take writes without the keys. ES0587 rev 6 section 2.14.4 has
 // seldom wrong reads of the shadow registers, which the model does not have.
 //!
-//! Not modelled, and a fault: binary and mixed mode (RTC_ICSR's BIN and BCDU,
-//! SSRUIE and SSCLR), WUTOCLR, flags that hardware clears (ALRAFCLR and
-//! ALRBFCLR), the timestamp, the outputs, privileged access only
-//! (RTC_PRIVCFGR), and Stop, Standby and Shutdown mode, which RCC refuses too.
+//! In binary mode SS counts down with 32 bits and the calendar stands, and in
+//! mixed mode it counts too, a second each time the bits of SS that BCDU gives
+//! reach 0 (section 63.3.6). An alarm compares up to all 32 bits, and in binary
+//! mode nothing else. SSRUF tells of the underflow of SS, unless an alarm with
+//! SSCLR has it count from 0xFFFF_FFFF to its value only. If that alarm is
+//! switched off at its value, SS counts on, as ES0587 rev 6 section 2.14.2 has
+//! it of a changed RTC_ALRxBINR.
+//!
+//! A write of RTC_SHIFTR adds SUBFS to SS at the second tick of ck_apre, with
+//! ADD1S a second too, and ADD1H and SUB1H change the hour with the next
+//! second. An alarm on what they bring the calendar to sets its flag. ALRAFCLR
+//! and ALRBFCLR have hardware clear an alarm's flag after a tick of ck_apre,
+//! and WUTOCLR has it clear WUTF as the wakeup timer reaches that value.
+//!
+//! The timestamp and the outputs are the G0's, on PC13 and PB2, and the smooth
+//! calibration the F4's, with LPCAL: see [`calibration`]. A transition on PC13
+//! while the LSE runs from a crystal is a finding of RCC's, by ES0587 rev 6
+//! section 2.2.1. ITSE can be set, but nothing sets ITSF, as the model never
+//! switches to VBAT.
+// TODO: measure on hardware: all of the above.
+//!
+//! Not modelled, and a fault: the reference clock (REFCKON), privileged access
+//! only (RTC_PRIVCFGR), ADD1H and SUB1H in binary mode, in the last second of
+//! an hour, or of ADD1H at 23 h, and a shift while the wakeup timer counts
+//! ck_spre or CALIB is at 1 Hz, while SS\[15\] is set, or in mixed mode
+//! SS\[BCDU+8\], or one that sets the latter. So are initialisation mode, a
+//! write of RTC_CALR and another change while one of these is to come, SSCLR
+//! outside binary mode, in both alarms or while the wakeup timer counts SS, and
+//! an alarm in binary mode with MASKSS at 0.
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
@@ -353,7 +378,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
-use self::calibration::{CALP, CALR_BITS, CALW8, CALW16, Calibration, calr_stuck};
+use self::calibration::{CALP, CALR_BITS, CALW8, CALW16, Calibration, LPCAL, calr_stuck};
 use crate::apb::Word;
 use crate::clocks::{Apb, apb_of};
 use crate::exti::DirectLine;
@@ -508,6 +533,13 @@ pub const SSCLR: u32 = 1 << 31;
 /// 63.6.4.
 pub const BIN: u32 = 0b11 << 8;
 pub const BCDU: u32 = 0b111 << 10;
+/// RTC_ICSR's SHPF. RM0456 rev 7 section 63.6.4.
+pub const SHPF: u32 = 1 << 3;
+/// The STM32U5's WUTOCLR in RTC_WUTR. RM0456 rev 7 section 63.6.6.
+pub const WUTOCLR: u32 = 0xFFFF << 16;
+/// RTC_SHIFTR's ADD1S and SUBFS. RM0456 rev 7 section 63.6.12.
+pub const ADD1S: u32 = 1 << 31;
+pub const SUBFS: u32 = 0x7FFF;
 
 // RTC_SR and RTC_SCR, sections 24.6.15 and 24.6.17.
 pub const ALRAF: u32 = 1 << 0;
@@ -518,6 +550,8 @@ const SCR_BITS: u32 = ALRAF | 1 << 3 | 1 << 4;
 /// RM0444 rev 6 sections 30.6.18 and 30.6.20.
 pub const ALRBF: u32 = 1 << 1;
 pub const WUTF: u32 = 1 << 2;
+/// RTC_SR's SSRUF, the STM32U5's. RM0456 rev 7 section 63.6.20.
+pub const SSRUF: u32 = 1 << 6;
 const G0_SCR_BITS: u32 = SCR_BITS | ALRBF | WUTF | 1 << 5;
 
 /// RTC_WUTR after an RTC domain reset. RM0444 rev 6 section 30.6.6.
@@ -590,8 +624,8 @@ pub struct Layout {
     falling_ticks: bool,
     /// Its backup registers take accesses narrower than a word.
     narrow_backup: bool,
-    /// It has a model of the smooth calibration, RTC_CALR.
-    smooth_calibration: bool,
+    /// The bits of its RTC_CALR, if it has a model of the smooth calibration.
+    calr_bits: u32,
 }
 
 /// What differs between RTC_TAFCR of the families that have it.
@@ -672,7 +706,7 @@ pub const C0: Layout = Layout {
     write_cutoff: None,
     falling_ticks: false,
     narrow_backup: false,
-    smooth_calibration: false,
+    calr_bits: 0,
 };
 
 pub const G0: Layout = Layout {
@@ -703,7 +737,7 @@ pub const G0: Layout = Layout {
     write_cutoff: Some(15),
     falling_ticks: true,
     narrow_backup: false,
-    smooth_calibration: false,
+    calr_bits: 0,
 };
 
 /// The bits of the STM32F3's RTC_CR. RM0316 rev 10 section 27.6.3.
@@ -761,7 +795,7 @@ pub const F3: Layout = Layout {
     write_cutoff: None,
     falling_ticks: false,
     narrow_backup: false,
-    smooth_calibration: false,
+    calr_bits: 0,
 };
 
 /// The STM32F4's, RM0383 rev 4 chapter 17.
@@ -788,12 +822,12 @@ pub const F4: Layout = Layout {
         event_at_enable: false,
     }),
     narrow_backup: true,
-    smooth_calibration: true,
+    calr_bits: CALR_BITS,
     falling_ticks: true,
     ..F3
 };
 
-/// The STM32U5's, RM0456 rev 7 chapter 63, in BCD mode.
+/// The STM32U5's, RM0456 rev 7 chapter 63.
 ///
 /// Its RTC_WUTR and RTC_ALRMxR are "written only when WUTWF is set" and "only
 /// when ALRAE is reset" (sections 63.6.6 and 63.6.16). The manual does not say
@@ -804,15 +838,13 @@ pub const U5: Layout = Layout {
     direct_line: false,
     autonomous: true,
     cr_bits: G0_CR_BITS | SSRUIE | ALRAFCLR | ALRBFCLR,
-    // CITSF and CSSRUF too.
-    scr_bits: G0_SCR_BITS | 1 << 6,
+    scr_bits: G0_SCR_BITS | SSRUF,
     init_erratum: None,
-    timestamp: false,
-    outputs: false,
     writes_ignored: false,
     timers_protected: false,
     slow_wutwf: true,
     alarm_ssr_bits: U5_MASKSS | SSCLR | ALARM_SS,
+    calr_bits: CALR_BITS | LPCAL,
     write_cutoff: None,
     falling_ticks: false,
     ..G0
@@ -1317,8 +1349,8 @@ pub mod calendar {
     }
 }
 
-/// The calendar counter: its value at RTCCLK edge `from`, from which it
-/// counts, until edge `until`.
+/// The calendar counter: its value at tick `base` of ck_apre, which it counts
+/// from RTCCLK edge `from` on.
 #[derive(Clone, Copy, Debug)]
 struct Counter {
     seconds: u64,
@@ -1326,9 +1358,36 @@ struct Counter {
     ss: u32,
     /// The edge from which it counts, `None` while it is stopped.
     from: Option<u64>,
+    /// The tick of ck_apre since `from` at which it has the value.
+    base: u64,
     /// The edge at which it stops for initialisation mode, and its seconds,
     /// week day and SS there.
     stop: Option<(u64, (u64, u32, u32))>,
+}
+
+/// What the calendar counts, by RTC_ICSR's BIN. RM0456 rev 7 section 63.3.6.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// The calendar, with SS counting down from PREDIV_S each second.
+    Bcd,
+    /// SS alone, with 32 bits.
+    Binary,
+    /// SS with 32 bits, and the calendar.
+    Mixed,
+}
+
+/// A change of the calendar to come, by a write of RTC_SHIFTR, or of ADD1H or
+/// SUB1H.
+#[derive(Clone, Copy, Debug)]
+struct Change {
+    /// The RTCCLK edge at which it comes, with a tick of ck_apre.
+    at: u64,
+    /// The counter from then on, whose base is that tick.
+    counter: Counter,
+    /// The tick begins a second.
+    begins: bool,
+    /// It is a shift, which SHPF tells of.
+    shift: bool,
 }
 
 /// Initialisation mode, section 24.3.7.
@@ -1435,6 +1494,8 @@ pub const TAMPER_EVENT: &str = "TAMP_EVT";
 struct Due {
     /// The RTCCLK edge whose calendar it saves.
     stamp_at: u64,
+    /// That calendar, once a change of it has come since.
+    saved: Option<(u32, u32, u32)>,
     /// The RTCCLK edge at which TSF or TSOVF rises.
     flags_at: u64,
 }
@@ -1496,6 +1557,8 @@ struct Event {
     write_until: u64,
     /// The next edge at which its flag rises.
     next: Option<u64>,
+    /// The edge at which hardware clears its flag: see ALRAFCLR and WUTOCLR.
+    clears: Option<u64>,
 }
 
 /// The number of the wakeup timer's [`Event`], after alarms A and B.
@@ -1568,6 +1631,12 @@ pub struct Regs {
     wutr: u32,
     /// What alarms A and B and the wakeup timer do.
     events: [Event; 3],
+    /// SSRUF, and the edge at which it rises next.
+    underflow: Event,
+    /// RTC_ICSR's BIN and BCDU.
+    bin: u32,
+    /// The change of the calendar to come.
+    change: Option<Change>,
     /// INIT, and INITF.
     init: Option<Init>,
     /// RTC_TR and RTC_DR as written, and as the shadow registers held them,
@@ -1673,6 +1742,9 @@ impl Regs {
             alarms: [Alarm::default(); 2],
             wutr: WUTR_RESET,
             events: [Event::default(); 3],
+            underflow: Event::default(),
+            bin: 0,
+            change: None,
             init: None,
             held: (0, DR_RESET),
             shadow: (0, DR_RESET, 0),
@@ -1784,9 +1856,71 @@ impl Regs {
 
     // ---- the calendar ----
 
-    /// The counter's ticks of ck_apre up to edge `edge`.
+    fn mode(&self) -> Mode {
+        match (self.bin & BIN) >> BIN.trailing_zeros() {
+            0b00 => Mode::Bcd,
+            0b01 => Mode::Binary,
+            _ => Mode::Mixed,
+        }
+    }
+
+    /// The ticks of ck_apre in a second: PREDIV_S + 1, or what BCDU gives.
+    ///
+    /// RM0456 rev 7 section 63.6.4: "0x0: 1s calendar increment is generated
+    /// each time SS\[7:0\] = 0". In binary mode it is the period of the clock
+    /// that the wakeup timer counts, section 63.6.7.
+    fn second(&self) -> u64 {
+        match self.mode() {
+            Mode::Bcd => u64::from(self.prediv_s()) + 1,
+            _ => 256 << ((self.bin & BCDU) >> BCDU.trailing_zeros()),
+        }
+    }
+
+    /// The counter's first tick of ck_apre after its base that begins a second.
+    ///
+    /// In BCD mode, that is the one that loads PREDIV_S after SS was 0. In the
+    /// others, the calendar "is updated (1 second increment) each time the
+    /// SSR\[BCDU+7:0\] reaches 0", RM0456 rev 7 section 63.3.11.
+    // TODO: measure on hardware: whether the second begins as the bits reach 0,
+    // or a tick later.
+    fn first_second(&self, counter: &Counter) -> u64 {
+        let ss = u64::from(counter.ss);
+        match self.mode() {
+            Mode::Bcd => ss + 1,
+            _ => match ss % self.second() {
+                0 => self.second(),
+                left => left,
+            },
+        }
+    }
+
+    /// The counter's ticks of ck_apre since its base, up to edge `edge`.
     fn ticks(&self, counter: &Counter, edge: u64) -> Option<u64> {
-        self.ticking(counter).ticks(edge)
+        Some(self.ticking(counter).ticks(edge)?.saturating_sub(counter.base))
+    }
+
+    /// The edge of the counter's tick `tick` of ck_apre, counted from its base.
+    fn tick_edge(&self, counter: &Counter, tick: u64) -> Option<u64> {
+        self.ticking(counter).edge(counter.base + tick)
+    }
+
+    /// The value at which SS is loaded with 0xFFFF_FFFF instead of 0, while an
+    /// alarm with SSCLR is enabled in binary mode. RM0456 rev 7 section
+    /// 63.6.17.
+    fn ss_cleared_at(&self) -> Option<u32> {
+        let clears = |&i: &usize| self.cr & ALRAE << i != 0 && self.alarms[i].ssr & SSCLR != 0;
+        let i = (0..WAKEUP).find(clears).filter(|_| self.mode() == Mode::Binary)?;
+        Some(self.alarms[i].binr())
+    }
+
+    /// The 32 bits of SS, `ticks` ticks after they were `ss`.
+    fn ss_after(&self, ss: u32, ticks: u64) -> u32 {
+        let Some(last) = self.ss_cleared_at() else { return ss.wrapping_sub(ticks as u32) };
+        let left = ss_left(ss, last);
+        match ticks.checked_sub(left + 1) {
+            None => ss - ticks as u32,
+            Some(rest) => u32::MAX - (rest % (u64::from(u32::MAX - last) + 1)) as u32,
+        }
     }
 
     /// The asynchronous prescaler, as `counter` counts its ticks.
@@ -1808,16 +1942,22 @@ impl Regs {
 
     /// The calendar's seconds, week day and SS after `ticks` ticks.
     fn after(&self, counter: &Counter, ticks: u64) -> (u64, u32, u32) {
-        let (ss, period) = (u64::from(counter.ss), u64::from(self.prediv_s()) + 1);
-        let (added, ss) = if ticks <= ss {
-            (0, ss - ticks)
-        } else {
-            let rest = ticks - ss - 1;
-            (1 + rest / period, period - 1 - rest % period)
+        let (first, second) = (self.first_second(counter), self.second());
+        let rest = ticks.checked_sub(first);
+        let added = match rest {
+            // Section 63.3.11: in binary mode the calendar registers "are not
+            // used".
+            _ if self.mode() == Mode::Binary => 0,
+            None => 0,
+            Some(rest) => 1 + rest / second,
+        };
+        let ss = match (self.mode(), rest) {
+            (Mode::Bcd, Some(rest)) => (second - 1 - rest % second) as u32,
+            _ => self.ss_after(counter.ss, ticks),
         };
         let seconds = (counter.seconds + added).min(calendar::max());
         let days = seconds / calendar::DAY - counter.seconds / calendar::DAY;
-        (seconds, calendar::weekday_after(counter.weekday, days), ss as u32)
+        (seconds, calendar::weekday_after(counter.weekday, days), ss)
     }
 
     /// RTC_TR, RTC_DR and RTC_SSR at RTCCLK edge `edge`.
@@ -1836,16 +1976,12 @@ impl Regs {
 
     /// When the calendar, as it counts, reaches its largest value.
     fn overflow(&self, cx: &BusCx) -> Option<Time> {
-        let counter = self.counter.as_ref()?;
-        let from = counter.from?;
-        let edge = match calendar::max() - counter.seconds {
-            0 => from,
-            left => {
-                let second = u64::from(self.prediv_s()) + 1;
-                let ticks = u64::from(counter.ss) + 1 + (left - 1) * second;
-                self.ticking(counter).edge(ticks)?
-            }
+        let counter = self.counter.as_ref().filter(|_| self.mode() != Mode::Binary)?;
+        let ticks = match calendar::max() - counter.seconds {
+            0 => 0,
+            left => self.first_second(counter) + (left - 1) * self.second(),
         };
+        let edge = self.tick_edge(counter, ticks)?;
         Some(Regs::rtcclk(cx)?.edge(edge)? - self.half_period(cx))
     }
 
@@ -1874,6 +2010,11 @@ impl Regs {
     fn rsf(&self, cx: &BusCx) -> bool {
         if self.rsf_kept {
             return true;
+        }
+        // RM0456 rev 7 section 63.6.4: cleared "while a shift operation is
+        // pending".
+        if self.shifts() {
+            return false;
         }
         let from = self.copies_from().map(|from| from.max(self.rsf_from));
         from.zip(Regs::edge(cx)).is_some_and(|(from, edge)| edge >= from)
@@ -1916,66 +2057,104 @@ impl Regs {
 
     // ---- the alarms ----
 
+    /// The bits of SS that `alarm` compares, by its MASKSS.
+    ///
+    /// "In BCD mode (BIN=00) the overflow bits of the synchronous counter (bits
+    /// 31:15) are never compared", RM0456 rev 7 section 63.6.17.
+    fn alarm_ss_bits(&self, alarm: &Alarm) -> u32 {
+        let most = if self.mode() == Mode::Bcd { 15 } else { 32 };
+        ((alarm.ssr & U5_MASKSS) >> 24).min(most)
+    }
+
     /// The first tick of ck_apre after tick `after` at which `alarm`
-    /// matches, counting ticks from the counter's start, if it does within
+    /// matches, counting ticks from the counter's base, if it does within
     /// 62 days, which reaches every date RTC_ALRMAR can hold.
     fn next_alarm_tick(&self, alarm: &Alarm, counter: &Counter, after: u64) -> Option<u64> {
-        // "In BCD mode (BIN=00) the overflow bits of the synchronous counter
-        // (bits 31:15) are never compared", RM0456 rev 7 section 63.6.17.
-        let bits = ((alarm.ssr & U5_MASKSS) >> 24).min(15);
-        let mask = (1u32 << bits) - 1;
-        let target = alarm.ssr & mask;
-        let period = u64::from(self.prediv_s()) + 1;
-        let ss0 = u64::from(counter.ss);
-        // The first tick of second `k` of the counter, which tick ss0 + 1
-        // begins: SS is ss0 at the start, and after each tick one less,
-        // until a tick at 0 loads PREDIV_S and starts a second.
-        let begin = |k: u64| if k == 0 { 1 } else { ss0 + 1 + (k - 1) * period };
+        let bits = self.alarm_ss_bits(alarm);
+        let mask = u32::MAX.checked_shr(32 - bits).unwrap_or(0);
+        let target = alarm.binr();
         let first = after + 1;
-        let mut k = if first <= ss0 { 0 } else { 1 + (first - ss0 - 1) / period };
-        let last = k + 62 * calendar::DAY;
-        let twelve = self.twelve();
-        while k <= last {
-            let seconds = counter.seconds + k;
-            if seconds > calendar::max() {
-                return None;
+        // The ticks from `tick` on until SS matches: it counts down by one with
+        // each, and is loaded with 0xFFFF_FFFF, which borrows.
+        let until = |tick| u64::from(self.after(counter, tick).2.wrapping_sub(target) & mask);
+        if self.mode() == Mode::Binary {
+            let Some(last) = self.ss_cleared_at() else { return Some(first + until(first)) };
+            // SS matches before it is loaded, after it, or never.
+            let left = ss_left(self.after(counter, first).2, last);
+            if until(first) <= left {
+                return Some(first + until(first));
             }
+            let loaded = first + left + 1;
+            let is_reached = until(loaded) <= u64::from(u32::MAX - last);
+            return is_reached.then(|| loaded + until(loaded));
+        }
+        let (begins, period) = (self.first_second(counter), self.second());
+        let twelve = self.twelve();
+        // How far second `second` of the counter is from the next one that may
+        // match.
+        let miss = |second: u64| {
+            let seconds = counter.seconds + second;
             let day = seconds / calendar::DAY;
             let days = day - counter.seconds / calendar::DAY;
             let weekday = calendar::weekday_after(counter.weekday, days);
             if !alarm.day_matches(calendar::date_field(day, weekday)) {
                 // The next day's first second.
-                k += calendar::DAY - seconds % calendar::DAY;
-                continue;
+                return calendar::DAY - seconds % calendar::DAY;
             }
             let tr = calendar::time_field((seconds % calendar::DAY) as u32, twelve);
-            let tr = self.hour_zero(tr, seconds);
-            if alarm.time_matches(tr) {
-                if bits == 0 {
-                    // Section 24.6.14: "The alarm is set when the seconds
-                    // unit is incremented".
+            u64::from(!alarm.time_matches(self.hour_zero(tr, seconds)))
+        };
+        let second_of = |tick: u64| if tick < begins { 0 } else { 1 + (tick - begins) / period };
+        if u64::from(mask) >= period && self.mode() == Mode::Mixed {
+            // SS matches at most once a second.
+            let step = 1 << bits;
+            let start = first + until(first);
+            let ticks = (0..62 * calendar::DAY).map(|i| start + i * step);
+            return ticks
+                .take_while(|&tick| counter.seconds + second_of(tick) <= calendar::max())
+                .find(|&tick| miss(second_of(tick)) == 0);
+        }
+        // The first tick of second `k` of the counter.
+        let begin = |k: u64| if k == 0 { 1 } else { begins + (k - 1) * period };
+        let mut k = second_of(first);
+        let last = k + 62 * calendar::DAY;
+        while k <= last {
+            if counter.seconds + k > calendar::max() {
+                return None;
+            }
+            match miss(k) {
+                // Section 24.6.14: "The alarm is set when the seconds unit is
+                // incremented".
+                0 if bits == 0 => {
                     if k >= 1 && begin(k) >= first {
                         return Some(begin(k));
                     }
-                } else {
-                    // The ticks of second k, and SS at the first of them.
-                    let (low, high) = (begin(k).max(first), begin(k + 1) - 1);
-                    if low <= high {
-                        let ss = if k == 0 { ss0 - low } else { period - 1 - (low - begin(k)) };
-                        let ss = ss as u32;
-                        let mut value = (ss & !mask) | target;
-                        if value > ss {
-                            value = value.checked_sub(mask + 1).unwrap_or(u32::MAX);
-                        }
-                        if value <= ss && u64::from(ss - value) <= high - low {
-                            return Some(low + u64::from(ss - value));
-                        }
-                    }
+                    k += 1;
                 }
+                0 => {
+                    let (low, high) = (begin(k).max(first), begin(k + 1) - 1);
+                    if low <= high && until(low) <= high - low {
+                        return Some(low + until(low));
+                    }
+                    k += 1;
+                }
+                seconds => k += seconds,
             }
-            k += 1;
         }
         None
+    }
+
+    /// Whether `alarm` matches at the base of `counter`, a tick that begins a
+    /// second if `begins`.
+    fn alarm_matches(&self, alarm: &Alarm, counter: &Counter, begins: bool) -> bool {
+        let bits = self.alarm_ss_bits(alarm);
+        let ss = match bits {
+            0 => begins,
+            _ => (counter.ss ^ alarm.binr()) << (32 - bits) == 0,
+        };
+        let (tr, dr) = calendar::encode(counter.seconds, counter.weekday, self.twelve());
+        let time = alarm.day_matches(dr) && alarm.time_matches(self.hour_zero(tr, counter.seconds));
+        ss && (time || self.mode() == Mode::Binary)
     }
 
     /// Schedule alarm `i` from after edge `after`.
@@ -1990,7 +2169,189 @@ impl Regs {
         }
         let after_tick = after.and_then(|edge| self.ticks(&counter, edge)).unwrap_or(0);
         let tick = self.next_alarm_tick(&self.alarms[i], &counter, after_tick);
-        self.events[i].next = tick.and_then(|tick| self.ticking(&counter).edge(tick));
+        self.events[i].next = tick.and_then(|tick| self.tick_edge(&counter, tick));
+    }
+
+    /// Schedule SSRUF from after edge `after`.
+    ///
+    /// RM0456 rev 7 section 63.6.20: it is set "when the SSR is reloaded with
+    /// 0xFFFF FFFF after reaching 0", "only in binary and mixed modes", and
+    /// "not set when SSCLR = 1".
+    fn underflow_schedule(&mut self, after: Option<u64>) {
+        self.underflow.next = None;
+        let counts = self.mode() != Mode::Bcd && self.ss_cleared_at().is_none();
+        let Some(counter) = self.counter.filter(|_| counts && self.init.is_none()) else { return };
+        let ticks = after.and_then(|edge| self.ticks(&counter, edge)).unwrap_or(0);
+        let left = u64::from(self.after(&counter, ticks).2) + 1;
+        self.underflow.next = self.tick_edge(&counter, ticks + left);
+    }
+
+    // ---- changes of the calendar ----
+
+    /// SHPF: whether a shift is to come.
+    fn shifts(&self) -> bool {
+        self.change.is_some_and(|change| change.shift)
+    }
+
+    /// The counter with its base at its tick `tick`.
+    fn rebased(&self, counter: &Counter, tick: u64) -> Counter {
+        let (seconds, weekday, ss) = self.after(counter, tick);
+        Counter { seconds, weekday, ss, base: counter.base + tick, ..*counter }
+    }
+
+    /// Have the timestamps due keep the calendar from before edge `at`.
+    fn stamps_save(&mut self, at: u64) {
+        for i in 0..self.due.len() {
+            let due = self.due[i];
+            if due.stamp_at < at && due.saved.is_none() {
+                self.due[i].saved = Some(self.calendar_at(Some(due.stamp_at)));
+            }
+        }
+    }
+
+    /// Take the change of the calendar that has come.
+    fn change_take(&mut self, change: Change, cx: &BusCx) {
+        self.stamps_save(change.at);
+        self.change = None;
+        self.counter = Some(change.counter);
+        for i in 0..WAKEUP {
+            if self.cr & ALRAE << i == 0 {
+                continue;
+            }
+            if self.alarm_matches(&self.alarms[i], &change.counter, change.begins) {
+                self.event_raise(i, change.at, cx);
+            }
+            self.alarm_schedule(i, Some(change.at));
+        }
+        self.underflow_schedule(Some(change.at));
+    }
+
+    /// Write RTC_SHIFTR: add SUBFS to SS, and with ADD1S a second to the
+    /// calendar, at the second tick of ck_apre.
+    ///
+    /// RM0456 rev 7 sections 63.3.14 and 63.6.12.
+    // TODO: measure on hardware: when SHPF falls, and whether an alarm on the
+    // second that ADD1S adds sets its flag (the model: it does).
+    fn shiftr_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        if !self.has_binary_mode() {
+            return refuse("a shift of the RTC's calendar (RTC_SHIFTR)");
+        }
+        if value & !(ADD1S | SUBFS) != 0 {
+            return refuse("a reserved bit of RTC_SHIFTR");
+        }
+        if self.shifts() {
+            // "Writing to this bit has no effect when a shift operation is
+            // pending".
+            return Ok(());
+        }
+        let counter = self.change_check("a shift of a calendar that does not count", cx)?;
+        if self.cr & WUTE != 0 && self.wakeup_counts_seconds() {
+            return refuse("a shift of the calendar while the wakeup timer counts ck_spre");
+        }
+        if self.cr & COE != 0 && self.cr & COSEL != 0 {
+            return refuse("a shift of the calendar while CALIB is at 1 Hz (RTC_CR COE, COSEL)");
+        }
+        let overflow = match self.mode() {
+            Mode::Bcd => 1 << 15,
+            Mode::Mixed => self.second() as u32,
+            Mode::Binary => 0,
+        };
+        let subfs = value & SUBFS;
+        let ss = self.calendar_at(Regs::edge(cx)).2;
+        if ss & overflow != 0 {
+            return refuse(
+                "a shift of the calendar while SS[15] is set, or in mixed mode SS[BCDU+8], which \
+                 the manual rules out",
+            );
+        }
+        let edge = Regs::edge(cx).expect("the calendar counts");
+        let ticks = self.ticks(&counter, edge).unwrap_or(0) + 2;
+        let before = self.rebased(&counter, ticks - 1);
+        let mut after = self.rebased(&counter, ticks);
+        let Some(shifted) = after.ss.checked_add(subfs) else {
+            return refuse("a shift of SS beyond 0xFFFF FFFF");
+        };
+        if self.mode() == Mode::Mixed && (after.ss ^ shifted) & !(overflow - 1) != 0 {
+            return refuse("a shift in mixed mode that carries into SS[BCDU+8]");
+        }
+        after.ss = shifted;
+        if value & ADD1S != 0 && self.mode() != Mode::Binary {
+            if after.seconds == calendar::max() {
+                return refuse("a second added to the last of 2099 (RTC_SHIFTR ADD1S)");
+            }
+            after.seconds += 1;
+            let days = u64::from(after.seconds.is_multiple_of(calendar::DAY));
+            after.weekday = calendar::weekday_after(after.weekday, days);
+        }
+        self.change_set(after, after.seconds != before.seconds, true)
+    }
+
+    /// Have the calendar go on as `counter` from its base on.
+    fn change_set(
+        &mut self,
+        counter: Counter,
+        begins: bool,
+        shift: bool,
+    ) -> Result<(), PeripheralFault> {
+        let at = self.tick_edge(&counter, 0).expect("the calendar counts");
+        self.change = Some(Change { at, counter, begins, shift });
+        Ok(())
+    }
+
+    /// The counter, if it counts and may change.
+    fn change_check(&self, what: &'static str, cx: &BusCx) -> Result<Counter, PeripheralFault> {
+        let counting = self.counter.filter(|counter| counter.from.is_some());
+        let counting = counting.filter(|_| self.init.is_none() && Regs::edge(cx).is_some());
+        let Some(counter) = counting else { return Err(PeripheralFault::Unmodelled { what }) };
+        if self.change.is_some() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a shift, or adding or subtracting an hour, while another is to come",
+            });
+        }
+        if counter.from > Regs::edge(cx) {
+            return Err(PeripheralFault::Unmodelled { what });
+        }
+        Ok(counter)
+    }
+
+    /// Take RTC_CR's ADD1H or SUB1H, "effective in the next second".
+    ///
+    /// RM0456 rev 7 section 63.6.7: "Setting this bit has no effect when
+    /// current hour is 0" of SUB1H, and "ADD1H is ignored when SUB1H is set."
+    /// It does not say whether ADD1H in the last hour of a day changes the
+    /// date.
+    // TODO: measure on hardware: ADD1H from 23 h.
+    fn hour_change(&mut self, subtract: bool, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        let what = "adding or subtracting an hour while the calendar does not count";
+        let counter = self.change_check(what, cx)?;
+        if self.mode() == Mode::Binary {
+            return refuse("adding or subtracting an hour in binary mode");
+        }
+        let edge = Regs::edge(cx).expect("the calendar counts");
+        let ticks = self.ticks(&counter, edge).unwrap_or(0);
+        let hour = self.after(&counter, ticks).0 % calendar::DAY / 3600;
+        if subtract && hour == 0 {
+            return Ok(());
+        }
+        if !subtract && hour == 23 {
+            return refuse("adding an hour in the last hour of a day (RTC_CR ADD1H)");
+        }
+        let now = self.rebased(&counter, ticks);
+        let mut after = self.rebased(&now, self.first_second(&now));
+        if after.seconds.is_multiple_of(3600) {
+            return refuse(
+                "adding or subtracting an hour as the calendar's hour changes, which the manual \
+                 warns of",
+            );
+        }
+        if subtract {
+            after.seconds -= 3600;
+        } else {
+            after.seconds += 3600;
+        }
+        self.change_set(after, true, false)
     }
 
     // ---- the wakeup timer ----
@@ -2007,7 +2368,7 @@ impl Regs {
     fn wakeup_divider(&self) -> u64 {
         match self.cr & WUCKSEL {
             sel @ 0..=0b011 => 16 >> sel,
-            _ => (u64::from(self.prediv_s()) + 1) * self.prediv_a(),
+            _ => self.second() * self.prediv_a(),
         }
     }
 
@@ -2031,7 +2392,7 @@ impl Regs {
     /// becomes 17-bits and WUCKSEL\[1\] effectively becomes WUT\[16\]".
     fn wakeup_count(&self) -> u64 {
         let high = if self.cr & WUCKSEL >= 0b110 { 1 << 16 } else { 0 };
-        u64::from(high | self.wutr) + 1
+        u64::from(high | self.wutr & !WUTOCLR) + 1
     }
 
     /// Start the wakeup timer, as on a revision B STM32G071, with the edge s
@@ -2047,8 +2408,16 @@ impl Regs {
         if Regs::rtcclk(cx).is_none() {
             return refuse("the RTC's wakeup timer without RTCCLK");
         }
-        if self.wutr == 0 && self.cr & WUCKSEL == 0b011 {
+        if self.wutr & !WUTOCLR == 0 && self.cr & WUCKSEL == 0b011 {
             return refuse("the RTC's wakeup timer with WUT 0 and WUCKSEL 011, which is forbidden");
+        }
+        if self.wakeup_clears_after().is_none() && self.wutr & WUTOCLR != 0 {
+            return refuse(
+                "the RTC's wakeup timer with WUTOCLR above WUT, which the manual rules out",
+            );
+        }
+        if self.wakeup_counts_seconds() && self.ss_cleared_at().is_some() {
+            return refuse("the RTC's wakeup timer counting SS while an alarm clears it (SSCLR)");
         }
         let s = self.taking_edge(cx);
         self.events[WAKEUP].next = if self.wakeup_counts_seconds() {
@@ -2059,11 +2428,10 @@ impl Regs {
             };
             // The tick that begins the calendar's first second, and those that
             // begin the others. Each rolls over half a period before its edge.
-            let first = u64::from(counter.ss) + 1;
-            let second = u64::from(self.prediv_s()) + 1;
+            let (first, second) = (self.first_second(&counter), self.second());
             let next = self.ticks(&counter, s + 1).map_or(0, |ticks| ticks + 1);
             let first = first + next.saturating_sub(first).next_multiple_of(second);
-            self.ticking(&counter).edge(first + (self.wakeup_count() - 1) * second)
+            self.tick_edge(&counter, first + (self.wakeup_count() - 1) * second)
         } else {
             // The flag comes half a period before this edge: see
             // `Regs::wakeup_lead`.
@@ -2074,12 +2442,28 @@ impl Regs {
 
     /// The edge of the WUTF that follows the one at `edge`.
     fn wakeup_after(&self, edge: u64) -> Option<u64> {
+        self.wakeup_edge(edge, self.wakeup_count())
+    }
+
+    /// The edge `count` periods of ck_wut after the one at `edge`.
+    fn wakeup_edge(&self, edge: u64, count: u64) -> Option<u64> {
         if !self.wakeup_counts_seconds() {
-            return Some(edge + self.wakeup_count() * self.wakeup_divider());
+            return Some(edge + count * self.wakeup_divider());
         }
         let ticking = self.ticking(&self.counter?);
-        let seconds = self.wakeup_count();
-        ticking.edge(ticking.ticks(edge)? + seconds * (u64::from(self.prediv_s()) + 1))
+        ticking.edge(ticking.ticks(edge)? + count * self.second())
+    }
+
+    /// The periods of ck_wut from WUTF to where hardware clears it, if
+    /// WUTOCLR has it do so and is within the counter's range.
+    ///
+    /// RM0456 rev 7 section 63.6.6: "WUTF is set by hardware when the
+    /// auto-reload down-counter reaches 0 and is cleared by hardware when the
+    /// auto-reload downcounter reaches WUTOCLR". It counts WUT + 1 periods from
+    /// 0 to 0, so it is at WUT a period after 0.
+    fn wakeup_clears_after(&self) -> Option<u64> {
+        let at = u64::from(self.wutr >> WUTOCLR.trailing_zeros());
+        self.wakeup_count().checked_sub(at).filter(|_| at != 0 && at < self.wakeup_count())
     }
 
     /// How long before its edge WUTF rises: half a period while the wakeup
@@ -2145,7 +2529,7 @@ impl Regs {
         for edge in events {
             let ticks = self.tick_after(edge, 2).zip(self.tick_after(edge, 3));
             if let Some((stamp_at, flags_at)) = ticks {
-                self.due.push(Due { stamp_at, flags_at });
+                self.due.push(Due { stamp_at, saved: None, flags_at });
             }
         }
         self.due.sort_by_key(|due| due.flags_at);
@@ -2155,7 +2539,7 @@ impl Regs {
     /// TSF with the stamp, or TSOVF while TSF is set.
     fn stamps_take(&mut self, cx: &BusCx) {
         let Some(clock) = Regs::rtcclk(cx) else { return };
-        while let Some(&Due { stamp_at, flags_at }) = self.due.first() {
+        while let Some(&Due { stamp_at, saved, flags_at }) = self.due.first() {
             let Some(time) = clock.edge(flags_at).filter(|&time| time <= Regs::now(cx)) else {
                 return;
             };
@@ -2164,7 +2548,7 @@ impl Regs {
                 self.tsovf = true;
                 continue;
             }
-            let (tr, dr, ss) = self.calendar_at(Some(stamp_at));
+            let (tr, dr, ss) = saved.unwrap_or_else(|| self.calendar_at(Some(stamp_at)));
             // RM0444 rev 6 section 30.6.12: RTC_TSDR has no year.
             let at = cx.clock.edge_at_or_after(time);
             self.stamp = Some(Stamp { tr, dr: dr & 0xFF3F, ss, at });
@@ -2183,7 +2567,7 @@ impl Regs {
             Regs::edge(cx).expect("the RTC refuses the timestamp without a counting calendar");
         let at =
             self.tick_after(edge, 2).expect("the RTC refuses the timestamp without a calendar");
-        self.due.push(Due { stamp_at: at, flags_at: at });
+        self.due.push(Due { stamp_at: at, saved: None, flags_at: at });
     }
 
     /// Give and take RTC_TS's pin, and take an event where its seen level
@@ -2405,16 +2789,36 @@ impl Regs {
         {
             return Err(PeripheralFault::Unmodelled { what });
         }
+        if let Some(change) = self.change
+            && Regs::edge(cx).is_some_and(|edge| edge >= change.at)
+        {
+            self.events_take(change.at, cx);
+            self.change_take(change, cx);
+        }
+        self.events_take(u64::MAX, cx);
+        self.tamper_events_take(cx);
+        self.stamps_take(cx);
+        Ok(())
+    }
+
+    /// Raise and clear the flags whose edges, before edge `before`, have come.
+    fn events_take(&mut self, before: u64, cx: &BusCx) {
         for i in 0..self.layout.events {
-            let at = |edge| match i {
-                WAKEUP => self.wakeup_at(edge, cx),
-                _ => Regs::rtcclk(cx).and_then(|clock| clock.edge(edge)),
+            let has_come = |&edge: &u64| {
+                let at = match i {
+                    WAKEUP => self.wakeup_at(edge, cx),
+                    _ => Regs::rtcclk(cx).and_then(|clock| clock.edge(edge)),
+                };
+                edge < before && at.is_some_and(|time| time <= Regs::now(cx))
             };
-            if let Some(edge) = self.events[i].next
-                && let Some(time) = at(edge)
-                && time <= Regs::now(cx)
-            {
-                self.events[i].flag = Some(cx.clock.edge_at_or_after(time));
+            let Event { next, clears, .. } = self.events[i];
+            let (next, clears) = (next.filter(has_come), clears.filter(has_come));
+            if clears.is_some() {
+                self.events[i].flag = None;
+                self.events[i].clears = None;
+            }
+            if let Some(edge) = next {
+                self.event_raise(i, edge, cx);
                 if i == WAKEUP {
                     self.events[i].next = self.wakeup_after(edge);
                 } else {
@@ -2422,9 +2826,33 @@ impl Regs {
                 }
             }
         }
-        self.tamper_events_take(cx);
-        self.stamps_take(cx);
-        Ok(())
+        if let Some(edge) = self.underflow.next.filter(|&edge| edge < before)
+            && let Some(time) = Regs::rtcclk(cx).and_then(|clock| clock.edge(edge))
+            && time <= Regs::now(cx)
+        {
+            self.underflow.flag = Some(cx.clock.edge_at_or_after(time));
+            self.underflow_schedule(Some(edge));
+        }
+    }
+
+    /// Raise event `i`'s flag at its edge `edge`, and have hardware clear it
+    /// again with ALRAFCLR, ALRBFCLR or WUTOCLR.
+    ///
+    /// RM0456 rev 7 section 63.6.7: "ALRAF is automatically cleared by hardware
+    /// after 1 ck_apre cycle."
+    fn event_raise(&mut self, i: usize, edge: u64, cx: &BusCx) {
+        let time = match i {
+            WAKEUP => self.wakeup_at(edge, cx),
+            _ => Regs::rtcclk(cx).and_then(|clock| clock.edge(edge)),
+        };
+        let clears = match i {
+            WAKEUP => self.wakeup_clears_after().and_then(|count| self.wakeup_edge(edge, count)),
+            _ if self.cr & self.layout.cr_bits & ALRAFCLR << i == 0 => None,
+            _ => self.tick_after(edge, 1),
+        };
+        let event = &mut self.events[i];
+        event.flag = time.map(|time| cx.clock.edge_at_or_after(time));
+        event.clears = clears;
     }
 
     /// After a system reset, the cycle from which copies to the shadow
@@ -2459,7 +2887,7 @@ impl Regs {
             && let Some((stop, (seconds, weekday, ss))) = counter.stop
             && edge >= stop
         {
-            *counter = Counter { seconds, weekday, ss, from: None, stop: None };
+            *counter = Counter { seconds, weekday, ss, from: None, base: 0, stop: None };
         }
         for event in &mut self.events {
             if edge >= event.write_from {
@@ -2518,7 +2946,8 @@ impl Regs {
         let events = (0..self.layout.events)
             .map(|i| (cr & ALRAIE << i != 0, cr & ALRAE << i != 0, self.events[i].flag.is_some()));
         let timestamp = (cr & TSIE != 0, cr & TSE != 0, self.stamp.is_some());
-        for (enabled, on, flagged) in events.chain([timestamp]) {
+        let underflow = (self.ssruie(), self.mode() != Mode::Bcd, self.underflow.flag.is_some());
+        for (enabled, on, flagged) in events.chain([timestamp, underflow]) {
             if !enabled {
                 continue;
             }
@@ -2589,6 +3018,8 @@ impl Regs {
         regs.alarms = [Alarm::default(); 2];
         regs.wutr = WUTR_RESET;
         regs.events = [Event::default(); 3];
+        regs.underflow = Event::default();
+        (regs.bin, regs.change) = (0, None);
         regs.init = None;
         regs.held = (0, DR_RESET);
         regs.shadow = (0, DR_RESET, 0);
@@ -2622,12 +3053,17 @@ impl Regs {
             Some(Init::Pending(at)) => Some(at),
             _ => None,
         };
-        let [a, b, wakeup] = self.events.map(|event| event.next);
+        let [a, b, _] = self.events.map(|event| event.next.into_iter().chain(event.clears).min());
+        let wakeup = self.events[WAKEUP];
+        let wakeup = wakeup.next.into_iter().chain(wakeup.clears).min();
+        let change = self.change.map(|change| change.at);
         let due = self.due.first().map(|due| due.flags_at);
         let calib = self.calib.filter(|&at| Regs::edge(cx).is_none_or(|edge| edge < at));
         let tamper = self.tampers.next_edge(&self.tamper_setup());
+        let others = [change, self.underflow.next];
         let edges = [a, b, stop, initf, self.write_flag_to_rise(), due, calib, tamper];
-        let event = edges.into_iter().flatten().min().and_then(|edge| clock.edge(edge));
+        let edges = edges.into_iter().chain(others);
+        let event = edges.flatten().min().and_then(|edge| clock.edge(edge));
         let wakeup = wakeup.and_then(|edge| self.wakeup_at(edge, cx));
         let overflow = if self.overflowed.is_none() { self.overflow(cx) } else { None };
         let time = event.into_iter().chain(wakeup).chain(overflow).min()?;
@@ -2640,7 +3076,13 @@ impl Regs {
             self.cr & ALRAIE << i != 0 && self.events[i].flag.is_some_and(|at| at <= cycle)
         };
         let stamped = self.cr & TSIE != 0 && self.stamp.is_some_and(|stamp| stamp.at <= cycle);
-        if (0..3).any(raised) || stamped { 1 << irq } else { 0 }
+        let underflowed = self.ssruie() && self.underflow.flag.is_some_and(|at| at <= cycle);
+        if (0..3).any(raised) || stamped || underflowed { 1 << irq } else { 0 }
+    }
+
+    /// Whether SSRUF requests the interrupt.
+    fn ssruie(&self) -> bool {
+        self.has_binary_mode() && self.cr & SSRUIE != 0
     }
 
     /// RTC_SR.
@@ -2648,7 +3090,8 @@ impl Regs {
         let flags = (0..3).filter(|&i| self.events[i].flag.is_some()).map(|i| ALRAF << i);
         let tsf = if self.stamp.is_some() { TSF } else { 0 };
         let tsovf = if self.tsovf { TSOVF } else { 0 };
-        flags.sum::<u32>() | tsf | tsovf | (self.tamped * TAMP1F)
+        let ssruf = if self.underflow.flag.is_some() { SSRUF } else { 0 };
+        flags.sum::<u32>() | tsf | tsovf | ssruf | (self.tamped * TAMP1F)
     }
 
     /// RTC_MISR: the flags whose interrupt is enabled. TSIE enables TSF's, and
@@ -2657,7 +3100,8 @@ impl Regs {
         let masked = self.sr() & self.cr >> ALRAIE.trailing_zeros() & (ALRAF | ALRBF | WUTF | TSF);
         let overflow = if masked & TSF != 0 && self.tsovf { TSOVF } else { 0 };
         let tampers = if self.tafcr & TAMPIE != 0 { self.tamped * TAMP1F } else { 0 };
-        masked | overflow | tampers
+        let underflow = if self.ssruie() { self.sr() & SSRUF } else { 0 };
+        masked | overflow | tampers | underflow
     }
 
     // ---- registers ----
@@ -2768,6 +3212,9 @@ impl Regs {
             ICSR_RESERVED
         };
         others
+            | self.bin
+            | flag(self.shifts(), SHPF)
+            | flag(self.has_binary_mode() && self.recalibrates(cx), RECALPF)
             | flag(self.init.is_some(), INIT)
             | flag(self.initf(cx), INITF)
             | flag(self.rsf(cx), RSF)
@@ -2851,10 +3298,14 @@ impl Regs {
     /// LL_RTC_DisableInitMode of ST's STM32CubeC0 1.4 write 1 to all of them.
     /// The model ignores what is written there.
     fn icsr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if self.has_binary_mode() && value & (BIN | BCDU) != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the RTC's binary and mixed modes (RTC_ICSR BIN, BCDU)",
-            });
+        if self.has_binary_mode() && value & (BIN | BCDU) != self.bin {
+            // Section 63.6.4: INIT is "used to program" them too.
+            if !self.initf(cx) {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a change of RTC_ICSR's BIN or BCDU outside initialisation mode",
+                });
+            }
+            self.bin = value & (BIN | BCDU);
         }
         // RSF is rc_w0: writing 0 clears it until the next copy.
         if value & RSF == 0 {
@@ -2924,6 +3375,12 @@ impl Regs {
                 what: "the RTC's initialisation mode while RTC_ISR's RECALPF is set",
             });
         }
+        if self.change.is_some() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the RTC's initialisation mode while a shift of the calendar, or an hour \
+                       added or subtracted, is to come",
+            });
+        }
         let erratum = self.layout.init_erratum.filter(|_| self.too_soon(clock.hz(), cx));
         let too_soon = erratum.is_some();
         if let Some(erratum) = erratum {
@@ -2936,7 +3393,16 @@ impl Regs {
         self.rsf_kept = false;
         // INITF rises at the edge after the one that takes the write, and
         // the calendar stops there. With the erratum, it is at once.
-        let initf = if too_soon { Regs::next_edge(cx) - 1 } else { self.taking_edge(cx) + 1 };
+        let initf = match self.low_power_from() {
+            _ if too_soon => Regs::next_edge(cx) - 1,
+            // RM0456 rev 7 section 63.3.11: "If LPCAL=1: INITF is set up to 2
+            // ck_apre cycle after INIT bit is set."
+            Some(from) => {
+                let edge = Regs::edge(cx).unwrap_or(0).max(from);
+                self.tick_after(edge, 2).expect("the calendar counts")
+            }
+            None => self.taking_edge(cx) + 1,
+        };
         self.init = Some(Init::Pending(initf));
         if let Some(counter) = self.counter
             && counter.from.is_some()
@@ -2947,6 +3413,7 @@ impl Regs {
         for event in &mut self.events[..WAKEUP] {
             event.next = None;
         }
+        self.underflow.next = None;
         Ok(())
     }
 
@@ -2973,21 +3440,37 @@ impl Regs {
         // edge after the one that takes it.
         let from = match self.layout.falling_ticks {
             true => self.taking_edge(cx) + 1,
+            // RM0456 rev 7 section 63.3.11: "If LPCAL=1: the counting restarts
+            // after up to 2 RTCCLK + 1 ck_apre."
+            false if self.calr & LPCAL != 0 && self.prediv_a().is_power_of_two() => {
+                Regs::next_edge(cx) + 1 + self.prediv_a()
+            }
             false => Regs::next_edge(cx) + 3,
         };
+        // Section 63.3.11: RTC_SSR starts at PREDIV_S in BCD mode, and at
+        // 0xFFFF FFFF in the others.
+        let ss = if self.mode() == Mode::Bcd { self.prediv_s() } else { u32::MAX };
         self.counter =
-            Some(Counter { seconds, weekday, ss: self.prediv_s(), from: Some(from), stop: None });
+            Some(Counter { seconds, weekday, ss, from: Some(from), base: 0, stop: None });
         self.init = None;
         self.calibration = Calibration::new(self.calr);
         self.overflowed = None;
         self.left_init = Some(Regs::now(cx));
-        self.shadow = (tr, dr, self.prediv_s());
+        self.shadow = (tr, dr, ss);
         self.rsf_from = from;
         for i in 0..WAKEUP {
             self.alarm_check(i)?;
             self.alarm_schedule(i, Some(from));
         }
+        self.underflow_schedule(Some(from));
         Ok(())
+    }
+
+    /// The edge from which the calendar counts, while LPCAL has the whole RTC
+    /// clocked by ck_apre only: RM0456 rev 7 section 63.3.8.
+    fn low_power_from(&self) -> Option<u64> {
+        let low_power = self.calr & LPCAL != 0 && self.prediv_a().is_power_of_two();
+        self.counter.filter(|_| low_power)?.from
     }
 
     /// Refuse an alarm the model would get wrong.
@@ -2995,12 +3478,36 @@ impl Regs {
         if self.cr & ALRAE << i == 0 {
             return Ok(());
         }
+        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        if self.alarms[i].ssr & SSCLR != 0 {
+            if self.mode() != Mode::Binary {
+                return refuse(
+                    "an alarm with SSCLR outside binary mode, which the manual rules out",
+                );
+            }
+            if self.cr & ALRAE << (1 - i) != 0 && self.alarms[1 - i].ssr & SSCLR != 0 {
+                return refuse("two alarms that clear SSR (RTC_ALRMASSR and RTC_ALRMBSSR SSCLR)");
+            }
+            if self.cr & WUTE != 0 && self.wakeup_counts_seconds() {
+                return refuse(
+                    "the RTC's wakeup timer counting SS while an alarm clears it (SSCLR)",
+                );
+            }
+        }
+        if self.mode() == Mode::Binary {
+            // "The alarm is set when the seconds unit is incremented", and
+            // there are no seconds.
+            return match self.alarm_ss_bits(&self.alarms[i]) {
+                0 => refuse("an alarm in binary mode that does not compare SS (MASKSS at 0)"),
+                _ => Ok(()),
+            };
+        }
         if !calendar::alarm_valid(self.alarms[i].fields, self.twelve()) {
             return Err(PeripheralFault::Unmodelled {
                 what: "an alarm that is not a time or day in the format FMT gives",
             });
         }
-        if self.alarms[i].fields & MSK1 == 0 && self.prediv_s() < 3 {
+        if self.alarms[i].fields & MSK1 == 0 && self.mode() == Mode::Bcd && self.prediv_s() < 3 {
             return Err(PeripheralFault::Unmodelled {
                 what: "an alarm on the seconds with PREDIV_S below 3, which the manual rules out",
             });
@@ -3009,48 +3516,21 @@ impl Regs {
     }
 
     fn cr_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
-        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
-        if value & !self.layout.cr_bits != 0 {
-            return refuse("a reserved bit of RTC_CR");
-        }
-        self.outputs_check(value, cx)?;
-        if !self.layout.timestamp && value & (TSE | ITSE | TAMPTS) != 0 {
-            return refuse("the RTC's timestamp (RTC_CR TSE, ITSE, TAMPTS)");
-        }
-        if value & ITSE != 0 {
-            return refuse("the RTC's timestamp of the switch to VBAT (RTC_CR ITSE)");
-        }
-        self.timestamp_check(value, cx)?;
-        self.check_shared_pin(value, self.tafcr)?;
-        // SSRUIE, the STM32U5's, is of binary and mixed mode.
-        if value & SSRUIE != 0 && self.has_binary_mode() {
-            return refuse("the RTC's interrupt of SSR's underflow (RTC_CR SSRUIE)");
-        }
-        if value & DCE != 0 {
-            return refuse("coarse calibration (RTC_CR DCE)");
-        }
-        if value & (ALRAFCLR | ALRBFCLR) != 0 {
-            return refuse("alarm flags that hardware clears (RTC_CR ALRAFCLR, ALRBFCLR)");
-        }
-        if value & REFCKON != 0 {
-            return refuse("the RTC's reference clock detection (RTC_CR REFCKON)");
-        }
-        if value & (ADD1H | SUB1H) != 0 {
-            return refuse("adding or subtracting an hour (RTC_CR ADD1H, SUB1H)");
-        }
-        if (value ^ self.cr) & FMT != 0 && !self.initf(cx) {
-            return refuse("a change of RTC_CR's FMT outside initialisation mode");
-        }
-        if (value ^ self.cr) & WUCKSEL != 0
-            && (self.cr & WUTE != 0 || !self.wakeup_configurable(cx))
-        {
-            return refuse("a change of RTC_CR's WUCKSEL while WUTE is set or WUTWF clear");
-        }
-        if value & !self.cr & WUTE != 0 && !self.wakeup_configurable(cx) {
-            return refuse("setting RTC_CR's WUTE again while WUTWF is clear");
+        self.cr_check(value, cx)?;
+        // ADD1H and SUB1H are "always read as 0".
+        let hours = value & (ADD1H | SUB1H);
+        let value = value & !hours;
+        if hours != 0 {
+            self.hour_change(hours & SUB1H != 0, cx)?;
         }
         let old = self.cr;
+        let cleared_at = self.ss_cleared_at();
         self.cr = value;
+        if self.ss_cleared_at() != cleared_at {
+            self.cr = old;
+            self.ss_hold(cx)?;
+            self.cr = value;
+        }
         if value & !old & COE != 0 {
             self.calib = self.calib_rise(cx);
         }
@@ -3070,6 +3550,9 @@ impl Regs {
                     _ => Regs::next_edge(cx),
                 };
                 self.events[i].next = None;
+                if i == WAKEUP {
+                    self.events[i].clears = None;
+                }
                 self.events[i].write_from = taken + 1;
                 self.events[i].write_until = 0;
             }
@@ -3083,6 +3566,66 @@ impl Regs {
                 self.cr = old;
                 return Err(fault);
             }
+        }
+        if self.ss_cleared_at() != cleared_at {
+            let edge = Regs::edge(cx);
+            (0..WAKEUP).for_each(|i| self.alarm_schedule(i, edge));
+            self.underflow_schedule(edge);
+        }
+        Ok(())
+    }
+
+    /// Refuse a value of RTC_CR that the model does not have.
+    fn cr_check(&self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        if value & !self.layout.cr_bits != 0 {
+            return refuse("a reserved bit of RTC_CR");
+        }
+        self.outputs_check(value, cx)?;
+        if !self.layout.timestamp && value & (TSE | ITSE | TAMPTS) != 0 {
+            return refuse("the RTC's timestamp (RTC_CR TSE, ITSE, TAMPTS)");
+        }
+        if value & ITSE != 0 && !self.has_binary_mode() {
+            return refuse("the RTC's timestamp of the switch to VBAT (RTC_CR ITSE)");
+        }
+        self.timestamp_check(value, cx)?;
+        self.check_shared_pin(value, self.tafcr)?;
+        // The STM32U5's SSRUIE has the bit of DCE.
+        if value & DCE != 0 && !self.has_binary_mode() {
+            return refuse("coarse calibration (RTC_CR DCE)");
+        }
+        if value & REFCKON != 0 {
+            return refuse("the RTC's reference clock detection (RTC_CR REFCKON)");
+        }
+        if value & (ADD1H | SUB1H) != 0 && !self.has_binary_mode() {
+            return refuse("adding or subtracting an hour (RTC_CR ADD1H, SUB1H)");
+        }
+        if (value ^ self.cr) & FMT != 0 && !self.initf(cx) {
+            return refuse("a change of RTC_CR's FMT outside initialisation mode");
+        }
+        if (value ^ self.cr) & WUCKSEL != 0
+            && (self.cr & WUTE != 0 || !self.wakeup_configurable(cx))
+        {
+            return refuse("a change of RTC_CR's WUCKSEL while WUTE is set or WUTWF clear");
+        }
+        if value & !self.cr & WUTE != 0 && !self.wakeup_configurable(cx) {
+            return refuse("setting RTC_CR's WUTE again while WUTWF is clear");
+        }
+        Ok(())
+    }
+
+    /// Have SS count on from its value now, as the value changes at which an
+    /// alarm clears it.
+    fn ss_hold(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if self.change.is_some() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change of the alarm that clears SSR while a shift is to come",
+            });
+        }
+        let edge = Regs::edge(cx).unwrap_or(0);
+        if let Some(counter) = self.counter.filter(|counter| counter.from.is_some()) {
+            let ticks = self.ticks(&counter, edge).unwrap_or(0);
+            self.counter = Some(self.rebased(&counter, ticks));
         }
         Ok(())
     }
@@ -3192,11 +3735,6 @@ impl Regs {
                 what: "a reserved bit of RTC_ALRMASSR or RTC_ALRMBSSR",
             });
         }
-        if sub_second && value & SSCLR != 0 {
-            return Err(PeripheralFault::Unmodelled {
-                what: "clearing SSR on an alarm (RTC_ALRMASSR or RTC_ALRMBSSR SSCLR)",
-            });
-        }
         self.alarm_disabled_check(i)?;
         let enabled = self.cr & ALRAE << i != 0 && !self.initf(cx);
         if !self.layout.alarm_write_flags && enabled {
@@ -3249,12 +3787,8 @@ impl Regs {
     /// It ignores a write while WUTE is set and WUTWF clear, as on a revision B
     /// STM32G071.
     fn wutr_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
-        if value & !0xFFFF != 0 {
-            let what = match self.has_binary_mode() {
-                true => "a WUTF that hardware clears (RTC_WUTR WUTOCLR)",
-                false => "a reserved bit of RTC_WUTR",
-            };
-            return Err(PeripheralFault::Unmodelled { what });
+        if value & WUTOCLR != 0 && !self.has_binary_mode() {
+            return Err(PeripheralFault::Unmodelled { what: "a reserved bit of RTC_WUTR" });
         }
         if self.cr & WUTE != 0 && self.layout.writes_ignored {
             if self.writable(WAKEUP, cx) {
@@ -3286,7 +3820,7 @@ impl Regs {
     /// [`calibration`].
     fn calr_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
-        if value & !CALR_BITS != 0 {
+        if value & !self.layout.calr_bits != 0 {
             return refuse("a reserved bit of RTC_CALR");
         }
         let window = value & (CALW8 | CALW16);
@@ -3307,7 +3841,13 @@ impl Regs {
         if self.recalibrates(cx) {
             return refuse("a write to RTC_CALR while RTC_ISR's RECALPF is set");
         }
-        if value != 0 && self.cr & COE != 0 {
+        if self.change.is_some() {
+            return refuse(
+                "a write to RTC_CALR while a shift of the calendar, or an hour added or \
+                 subtracted, is to come",
+            );
+        }
+        if (value | self.calr & LPCAL) != 0 && self.cr & COE != 0 {
             return refuse("smooth calibration while CALIB is on (RTC_CALR, RTC_CR COE)");
         }
         if self.tampers.needs_clock() || !self.due.is_empty() {
@@ -3326,10 +3866,13 @@ impl Regs {
         let seconds = self.wakeup_counts_seconds();
         for (i, event) in self.events.iter_mut().enumerate() {
             if i != WAKEUP || seconds {
-                let tick = event.next.and_then(|edge| old.ticks(edge));
-                event.next = tick.and_then(|tick| new.edge(tick));
+                let moved = |edge| old.ticks(edge).and_then(|tick| new.edge(tick));
+                event.next = event.next.and_then(moved);
+                event.clears = event.clears.and_then(moved);
             }
         }
+        let tick = self.underflow.next.and_then(|edge| old.ticks(edge));
+        self.underflow.next = tick.and_then(|tick| new.edge(tick));
         Ok(())
     }
 
@@ -3356,6 +3899,9 @@ impl Regs {
         }
         if flags & TSOVF != 0 {
             self.tsovf = false;
+        }
+        if flags & SSRUF != 0 {
+            self.underflow.flag = None;
         }
         self.tamped &= !((flags & TAMPERS) / TAMP1F);
         Ok(())
@@ -3405,10 +3951,10 @@ impl Regs {
             Some(Isr) => self.isr_write(value, cx)?,
             Some(Cr) => self.cr_write(value, cx)?,
             Some(Wpr) => self.wpr_write(value)?,
-            Some(Calr) if self.layout.smooth_calibration => self.calr_write(value, cx)?,
+            Some(Calr) if self.layout.calr_bits != 0 => self.calr_write(value, cx)?,
             Some(Calr) if value != 0 => return refuse("smooth calibration (RTC_CALR)"),
             Some(Calibr) if value != 0 => return refuse("coarse calibration (RTC_CALIBR)"),
-            Some(Shiftr) => return refuse("a shift of the RTC's calendar (RTC_SHIFTR)"),
+            Some(Shiftr) => self.shiftr_write(value, cx)?,
             Some(Alrmar) => self.alarm_write(0, false, value, cx)?,
             Some(Alrmassr) => self.alarm_write(0, true, value, cx)?,
             Some(Alrmbr) if both => self.alarm_write(1, false, value, cx)?,
@@ -3438,6 +3984,12 @@ impl Regs {
         }
         self.pins_follow(cx)
     }
+}
+
+/// The ticks from SS at `ss` until an alarm that clears it at `last` has it
+/// loaded again, less one. Below `last`, SS counts on through 0.
+fn ss_left(ss: u32, last: u32) -> u64 {
+    u64::from(if ss >= last { ss - last } else { ss })
 }
 
 impl MemoryMapped for Regs {
@@ -3532,5 +4084,7 @@ mod tafcr_tests;
 pub(crate) mod tests;
 #[cfg(test)]
 mod timestamp_tests;
+#[cfg(test)]
+mod u5_calendar_tests;
 #[cfg(test)]
 mod u5_tests;

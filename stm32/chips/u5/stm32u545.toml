@@ -16,7 +16,8 @@ name = "STM32U545"
 # the debug port and the trace, the IRTIM's IR_OUT, and CSLEEP, CDSTOP and
 # SRDSTOP, which tell of the low-power modes. Table 29 gives the core's EVENTOUT.
 # NRST is the reset pin, RM0456 section 11.3.2.
-# LSCO is the low-speed clock output of RCC, on the pin of table 27.
+# LSCO is the low-speed clock output of RCC, on the pin of table 27, which also
+# gives RTC_TS, RTC_OUT1 and RTC_OUT2.
 # WKUP1_0 is what WUSEL1 of PWR_WUCR3 selects as WKUP1 at 0, and so on: RM0456
 # table 97. DS14216 table 27 has WKUP1 to WKUP8 on the same pads.
 signals = [
@@ -93,6 +94,9 @@ signals = [
   "WKUP1_2",
   "WKUP2_0",
   "WKUP2_1",
+  "RTC_TS",
+  "RTC_OUT1",
+  "RTC_OUT2",
   "WKUP2_2",
   "WKUP3_0",
   "WKUP3_1",
@@ -397,7 +401,7 @@ af.5 = "SPI1.RDY"
 af.6 = "MDF1.CKI0"
 af.10 = "OCTOSPI1.DQS"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN17", "COMP1_INP2", "WKUP1_1"]
+functions = ["ADC1_IN17", "COMP1_INP2", "WKUP1_1", "RTC_OUT2"]
 checked = true
 
 [pad.PB3]
@@ -742,7 +746,7 @@ checked = true
 [pad.PC13]
 af.15 = "EVENTOUT"
 output = "power_switch"
-functions = ["WKUP2_1"]
+functions = ["WKUP2_1", "RTC_TS", "RTC_OUT1"]
 checked = true
 
 [pad.PC14]
