@@ -31,6 +31,9 @@
 //! so that firmware has to look at USBREGSTATUS too. A VBUS that rises wakes
 //! the chip from System OFF as a DETECT signal does, and one that was there
 //! before does not. A VBUS on no net is one of 0 V.
+//!
+//! The regulator is on while VBUS is detected and the USBD is enabled. After
+//! [`USB_READY`] it is ready, which USBPWRRDY and OUTPUTRDY tell.
 // TODO: check on hardware whether a VBUS that is there at power-on gives
 // USBDETECTED, and whether one that is there keeps the chip from System OFF.
 //!
@@ -47,15 +50,15 @@
 //!
 //! # What has no model, and faults
 //!
-//! The regulator of the USB supply, and switching a section of the RAM off.
+//! Switching a section of the RAM off.
 
-use microsim_core::peripheral::{BusCx, MemoryRequest, Reset};
+use microsim_core::peripheral::{BusCx, MemoryRequest, Reset, Signal};
 use microsim_core::sim::net::{InputId, Level, NetId, Rails};
 use microsim_core::sim::{self, Time};
 use microsim_core::units::Voltage;
 
 use crate::Shared;
-use crate::interface::{Io, Refused};
+use crate::interface::{Io, Refused, WAKE};
 use crate::pads::Pads;
 
 const CONSTLAT: u32 = 0x078;
@@ -83,8 +86,7 @@ const SLEEPENTER: u32 = 0x114;
 const SLEEPEXIT: u32 = 0x118;
 const USBDETECTED: u32 = 0x11C;
 const USBREMOVED: u32 = 0x120;
-/// EVENTS_USBPWRRDY.
-pub(crate) const SILENT: [u32; 1] = [0x124];
+const USBPWRRDY: u32 = 0x124;
 
 /// The bits of RESETREAS.
 const RESETPIN: u32 = 1 << 0;
@@ -106,6 +108,10 @@ const RETENTION: u32 = 16;
 
 /// tOFF2ON, "Time from OFF to CPU execute".
 const OFF_TO_ON: Time = Time::from_ns(16_500);
+
+/// tUSBPWRRDY, "Time from USB enabled to USBPWRRDY event triggered, VBUS supply
+/// provided", typical (section 5.3.8.6).
+const USB_READY: Time = Time::from_ms(1);
 
 /// THRESHOLD of POFCON for 1.7 V, and that for 2.8 V. They are 100 mV apart.
 /// "Values 0-3 set threshold below 1.7 V and should not be used".
@@ -161,6 +167,15 @@ impl Detector {
     }
 }
 
+/// Where the regulator of the USB supply stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Regulator {
+    Off,
+    /// It is ready at this cycle.
+    Settling(u64),
+    Ready,
+}
+
 /// Where the chip stands in System OFF.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SystemOff {
@@ -186,6 +201,9 @@ pub(crate) struct Power {
     /// Whether VBUS is detected. `None` until the detector has looked after a
     /// reset.
     vbus: Option<bool>,
+    regulator: Regulator,
+    /// The address of the USBD.
+    usbd: u32,
     off: SystemOff,
     /// The pins as they were when the chip went into System OFF.
     pins: Option<Pads>,
@@ -210,9 +228,17 @@ fn sections(block: usize) -> u32 {
 }
 
 impl Power {
-    pub fn new(ram_base: u32, comparator: Comparator, detector: Option<Detector>) -> Power {
+    /// The POWER of a chip with its RAM at `ram_base` and its USBD at `usbd`.
+    pub fn new(
+        ram_base: u32,
+        usbd: u32,
+        comparator: Comparator,
+        detector: Option<Detector>,
+    ) -> Power {
         Power {
             ram_base,
+            usbd,
+            regulator: Regulator::Off,
             comparator,
             is_below: false,
             is_asleep: false,
@@ -261,7 +287,30 @@ impl Power {
             (Some(true), false) if self.off == SystemOff::No => io.event(USBREMOVED),
             _ => {}
         }
+        self.regulate(io.bus);
         Ok(())
+    }
+
+    /// Turn the regulator of the USB supply on or off.
+    fn regulate(&mut self, bus: &mut BusCx) {
+        let is_on = self.vbus == Some(true) && bus.shared::<Shared>().usb.is_enabled;
+        match self.regulator {
+            Regulator::Off if is_on => {
+                let ready = bus.clock.edge_at_or_after(bus.time() + USB_READY);
+                self.regulator = Regulator::Settling(ready);
+            }
+            Regulator::Settling(_) | Regulator::Ready if !is_on => {
+                self.regulator = Regulator::Off;
+                self.usb_power(false, bus);
+            }
+            _ => {}
+        }
+    }
+
+    /// Tell the USBD whether it has its supply.
+    fn usb_power(&self, is_powered: bool, bus: &mut BusCx) {
+        bus.shared_mut::<Shared>().usb.is_powered = is_powered;
+        bus.peripheral_signal(self.usbd, Signal { number: WAKE, data: [self.usbd, 0] });
     }
 
     /// Compare the supply with the threshold. `has_hfclk` if something other
@@ -316,17 +365,28 @@ impl Power {
         }
     }
 
-    /// The cycle at which System OFF goes on.
+    /// The cycle at which System OFF goes on, or the regulator is ready.
     pub fn next(&self) -> Option<u64> {
-        match self.off {
+        let off = match self.off {
             SystemOff::No | SystemOff::Asleep => None,
             SystemOff::Entering => Some(0),
             SystemOff::Waking(cycle) => Some(cycle),
-        }
+        };
+        let ready = match self.regulator {
+            Regulator::Settling(cycle) => Some(cycle),
+            _ => None,
+        };
+        off.into_iter().chain(ready).min()
     }
 
-    /// Go on with System OFF, if it is due.
-    pub fn step(&mut self, bus: &mut BusCx) {
+    /// Do what is due.
+    pub fn step(&mut self, io: &mut Io) {
+        if matches!(self.regulator, Regulator::Settling(ready) if ready <= io.bus.cycle) {
+            self.regulator = Regulator::Ready;
+            io.event(USBPWRRDY);
+            self.usb_power(true, io.bus);
+        }
+        let bus = &mut *io.bus;
         match self.off {
             SystemOff::Entering => {
                 self.ram_power_off(bus);
@@ -362,8 +422,10 @@ impl Power {
             }
             // Every block is on.
             RAMSTATUS => 0xF,
-            // The regulator is off, as the USBD has no model.
-            USBREGSTATUS => u32::from(self.vbus == Some(true)),
+            USBREGSTATUS => {
+                let is_ready = self.regulator == Regulator::Ready;
+                u32::from(self.vbus == Some(true)) | u32::from(is_ready) << 1
+            }
             POFCON => self.pofcon,
             GPREGRET => self.gpregret[0],
             GPREGRET2 => self.gpregret[1],

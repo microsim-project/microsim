@@ -4,7 +4,8 @@ Nordic's microcontrollers for Microsim: the nRF52840. So far it has the core,
 the memories and of the peripherals the CLOCK, the POWER, the NVMC, the UICR,
 the FICR, the GPIO, the GPIOTE, the SAADC, the TIMERs, the RTCs, the WDT, the
 PWMs, the UART, the UARTEs, the SPIs, the SPIMs, the SPISs, the TWIs, the TWIMs,
-the TWISs, the TEMP, the RNG, the PPI, the EGUs and the FPU's interrupt.
+the TWISs, the USBD, the TEMP, the RNG, the PPI, the EGUs and the FPU's
+interrupt.
 
 A peripheral that is not modelled stops the run with a fault that names it when
 the firmware touches it.

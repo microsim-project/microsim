@@ -12,17 +12,18 @@
 //! Of the peripherals, the CLOCK, the POWER, the NVMC, the UICR, the FICR, the
 //! GPIO, the GPIOTE, the SAADC, the TIMERs, the RTCs, the WDT, the PWMs, the
 //! UART, the UARTEs, the SPIs, the SPIMs, the SPISs, the TWIs, the TWIMs, the
-//! TWISs, the TEMP, the RNG, the PPI, the EGUs and the FPU's interrupt have a
-//! model, whose modules list what they leave out. The others are on the bus
-//! without one: touching a register stops the run with a fault that names it.
-//! The external flash that the QSPI maps at 0x1200_0000 is not there at all.
+//! TWISs, the USBD, the TEMP, the RNG, the PPI, the EGUs and the FPU's
+//! interrupt have a model, whose modules list what they leave out. The others
+//! are on the bus without one: touching a register stops the run with a fault
+//! that names it. The external flash that the QSPI maps at 0x1200_0000 is not
+//! there at all.
 //!
 //! Firmware can bring contents for the UICR. The FICR has what production
 //! writes, some of which a test can choose with [`Config::ficr`].
 //!
 //! A board can wire the pins of the ports P0 and P1, and those of the 32 MHz
-//! crystal, XC1 and XC2. The others, such as those of the debug port and USB,
-//! cannot be wired yet.
+//! crystal, XC1 and XC2, and of the USB, VBUS, D+ and D-. The others, such as
+//! those of the debug port, cannot be wired yet.
 //!
 //! The chip resets on power-on, on a brownout, by the reset pin, if the UICR
 //! says that it has one, when firmware sets SYSRESETREQ, and as it wakes from
@@ -45,6 +46,7 @@ use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params, draw};
 use microsim_core::part::SetupError;
+use microsim_core::peripheral::PeripheralId;
 use microsim_core::peripheral::task::Async;
 pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{self, NetId, Rails};
@@ -56,6 +58,7 @@ use microsim_desc::{
 use crate::clock::Clock;
 use crate::clock_power::ClockPower;
 use crate::egu::Egu;
+use crate::errata::Errata;
 use crate::ficr::{self, Ficr};
 use crate::fpu::Fpu;
 use crate::gpio::Gpio;
@@ -75,8 +78,9 @@ use crate::temp::{COEFFICIENTS, Coefficients, Temp};
 use crate::timer::Timer;
 use crate::uarte::{self, Uarte};
 use crate::unmodelled::{Group, Unmodelled, groups};
+use crate::usbd::{Usbd, Wires};
 use crate::wdt::Wdt;
-use crate::{Shared, reset, spim};
+use crate::{Shared, Usb, errata, reset, spim, usbd};
 
 /// An nRF52840 in a simulation.
 pub type Mcu = microsim_core::chip::Machine<v7m::Cpu>;
@@ -152,7 +156,7 @@ const CHIP: &str = include_str!("../chips/nrf52/nrf52840.toml");
 const SYST_CALIB: u32 = 0xC000_0000;
 
 /// The pads with a net besides those of the ports.
-const OTHERS: [&str; 3] = ["XC1", "XC2", "VBUS"];
+const OTHERS: [&str; 5] = ["XC1", "XC2", "VBUS", "D+", "D-"];
 
 /// The size of the FICR, a peripheral's block of addresses.
 const FICR_SIZE: u32 = 0x1000;
@@ -361,6 +365,31 @@ fn core_config(core: &Armv7mCore) -> v7m::Config {
     }
 }
 
+/// The nets of the pads that the package has, those of the board or new ones.
+fn pads_wire(
+    sim: &mut sim::Builder,
+    part: &Part,
+    package: &'static Package,
+    wiring: Wiring,
+) -> Result<BTreeMap<&'static str, NetId>, BuildError> {
+    let mut board = wiring.pads;
+    let has_net = |pad: &&String| {
+        pad.starts_with("P0.") || pad.starts_with("P1.") || OTHERS.contains(&&pad[..])
+    };
+    let pads = package.pins.iter().flat_map(|(_, pads)| pads).filter(has_net);
+    let pads: BTreeMap<&str, NetId> = pads
+        .map(|pad| (&pad[..], board.remove(pad).unwrap_or_else(|| sim.net_add(&pad[..]))))
+        .collect();
+    match board.into_keys().next() {
+        None => Ok(pads),
+        Some(pad) => Err(BuildError::NoSuchPad(NoSuchPad {
+            chip: part.name.clone(),
+            pad,
+            pads: pads.into_keys().map(str::to_owned).collect(),
+        })),
+    }
+}
+
 impl Config {
     /// The chip, with the pads that `wiring` names on the board's nets.
     fn layout(
@@ -385,22 +414,7 @@ impl Config {
         let ficr = self.contents(part, flash_size, ram_size).map_err(refused)?;
         let ppi = chip.peripherals.iter().find(|peripheral| peripheral.kind == "ppi");
         let ppi = ppi.and_then(|ppi| ppi.base).ok_or_else(|| refused("it has no PPI".into()))?;
-        // The nets of the pads that the package has, on the board or not.
-        let mut board = wiring.pads;
-        let has_net = |pad: &&String| {
-            pad.starts_with("P0.") || pad.starts_with("P1.") || OTHERS.contains(&&pad[..])
-        };
-        let pads = package.pins.iter().flat_map(|(_, pads)| pads).filter(has_net);
-        let pads: BTreeMap<&str, NetId> = pads
-            .map(|pad| (&pad[..], board.remove(pad).unwrap_or_else(|| sim.net_add(&pad[..]))))
-            .collect();
-        if let Some(pad) = board.into_keys().next() {
-            return Err(BuildError::NoSuchPad(NoSuchPad {
-                chip: part.name.clone(),
-                pad,
-                pads: pads.into_keys().map(str::to_owned).collect(),
-            }));
-        }
+        let pads = pads_wire(sim, part, package, wiring)?;
         for (&pad, &net) in &pads {
             builder.pad(pad, net);
         }
@@ -414,6 +428,8 @@ impl Config {
             pads: Pads::new(sim, rails, &pads, &thresholds, &drivers),
             kept: None,
             pofwarn: false,
+            hfxo: false,
+            usb: Usb::default(),
         };
         let (flash, ram) = ((flash, flash_size), (ram, ram_size));
         let temperature = self.temperature.clone();
@@ -421,9 +437,13 @@ impl Config {
         let seed = draw(sim.seed(), reference, "RNG");
         let comparator = Comparator::new(sim, rails);
         let detector = pads.get("VBUS").map(|vbus| Detector::new(sim, *vbus, rails));
+        let usb = pads.get("D+").zip(pads.get("D-"));
+        let usb = usb.map(|(dp, dm)| Wires::new(sim, *dp, *dm));
         let mut parts = Parts {
             comparator,
             detector,
+            usb,
+            usbd: None,
             chip,
             ppi,
             pads,
@@ -439,7 +459,14 @@ impl Config {
         for group in groups(&chip.peripherals) {
             parts.peripheral_add(&mut builder, &group).map_err(refused)?;
         }
-        builder.shared(parts.shared);
+        let (shared, usbd) = (parts.shared, parts.usbd);
+        builder.shared_with(move |chip| {
+            if let Some(usbd) = usbd {
+                let clock = chip.oscillator_add(usbd::HZ, true);
+                chip.place(usbd, clock);
+            }
+            shared
+        });
         Ok(builder)
     }
 }
@@ -454,6 +481,9 @@ struct Parts<'a> {
     rails: Rails,
     comparator: Comparator,
     detector: Option<Detector>,
+    usb: Option<Wires>,
+    /// The USBD, once it is added.
+    usbd: Option<PeripheralId>,
     flash: Area,
     ram: Area,
     /// What the FICR holds.
@@ -532,16 +562,40 @@ impl Parts<'_> {
         let hfxo = self.crystal("XC1", "XC2")?;
         let model = ClockPower::new(
             Clock::new(hfxo, self.crystal("P0.00", "P0.01")?),
-            Power::new(self.ram.0, self.comparator.clone(), self.detector.clone()),
+            Power::new(
+                self.ram.0,
+                self.base("usbd")?,
+                self.comparator.clone(),
+                self.detector.clone(),
+            ),
         );
         let block = Block::new(group, self.ppi, model);
-        self.shared.events.silent.extend(block.silent());
         builder.peripheral(
             &group.name(),
             group.first,
             group.last,
             Async::new(block, interface::run),
         );
+        Ok(())
+    }
+
+    /// Put the USBD on the bus, and the registers of the workarounds for its
+    /// errata. It has no model in a package without D+ and D-.
+    fn usbd_add(
+        &mut self,
+        builder: &mut Builder<v7m::Config>,
+        group: &Group,
+    ) -> Result<(), String> {
+        let Some(wires) = self.usb else {
+            let usbd = Unmodelled(group.registers());
+            builder.peripheral(&group.name(), group.first, group.last, usbd);
+            return Ok(());
+        };
+        builder.peripheral("ERRATA", errata::FIRST, errata::LAST, Errata::default());
+        let usbd = Block::new(group, self.ppi, Usbd::new(self.ram, self.base("power")?, wires));
+        self.shared.events.silent.extend(usbd.silent());
+        let usbd = Async::new(usbd, usbd::run);
+        self.usbd = Some(builder.peripheral(&group.name(), group.first, group.last, usbd));
         Ok(())
     }
 
@@ -618,6 +672,7 @@ impl Parts<'_> {
                 let saadc = Block::new(group, self.ppi, Saadc::new(self.ram, self.rails, inputs));
                 builder.peripheral(&name, first, last, Async::new(saadc, saadc::run));
             }
+            ["usbd"] => self.usbd_add(builder, group)?,
             // Its registers are the NVMC's memory.
             ["uicr"] => {
                 let (first, size) = self.uicr()?;

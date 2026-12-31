@@ -28,4 +28,5 @@ mod twim;
 mod twis;
 mod two_wire;
 mod uarte;
+mod usbd;
 mod wdt;

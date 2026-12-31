@@ -9,7 +9,7 @@ use microsim_core::sim::net::NetId;
 
 use crate::clock::{self, Clock};
 use crate::interface::{Io, Model, Refused};
-use crate::power::{self, Power};
+use crate::power::Power;
 
 #[derive(Clone)]
 pub(crate) struct ClockPower {
@@ -35,10 +35,6 @@ fn is_supply(cause: Reset) -> bool {
 
 impl Model for ClockPower {
     const HEARS_SLEEP: bool = true;
-
-    fn silent() -> Vec<u32> {
-        power::SILENT.to_vec()
-    }
 
     fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused> {
         match self.power.task(task) {
@@ -70,7 +66,7 @@ impl Model for ClockPower {
     }
 
     fn step(&mut self, io: &mut Io) -> Result<(), Refused> {
-        self.power.step(io.bus);
+        self.power.step(io);
         self.clock.catch_up(io);
         Ok(())
     }

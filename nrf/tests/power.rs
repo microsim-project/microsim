@@ -168,12 +168,6 @@ fn the_ram_has_power_and_keeps_it() {
     }
 }
 
-#[test]
-fn what_power_has_no_model_for_is_a_fault() {
-    let text = idle().try_set(INTENSET, 1 << 9).unwrap_err().to_string();
-    assert!(text.contains("the interrupt of an event without a model"), "{text}");
-}
-
 /// Wakes from two WFIs with interrupts masked, 100 µs apart by TIMER4.
 const SLEEPS: &[u8] = thumb_asm!(
     cpu = "cortex-m4",

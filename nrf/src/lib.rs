@@ -7,6 +7,7 @@ mod clock;
 mod clock_power;
 mod easydma;
 mod egu;
+mod errata;
 mod ficr;
 mod fpu;
 mod gpio;
@@ -34,6 +35,7 @@ mod twi_bus;
 mod twis;
 mod uarte;
 mod unmodelled;
+mod usbd;
 mod wdt;
 
 use microsim_desc::{Chip, Error};
@@ -52,4 +54,18 @@ struct Shared {
     kept: Option<pads::Pads>,
     /// The power-fail comparator warns.
     pofwarn: bool,
+    /// The HFXO runs.
+    hfxo: bool,
+    usb: Usb,
+}
+
+/// What the USBD and what is around it tell each other.
+#[derive(Clone, Default)]
+struct Usb {
+    /// ENABLE of the USBD, which has the regulator of its supply run.
+    is_enabled: bool,
+    /// The regulator's output is ready.
+    is_powered: bool,
+    /// The workaround for erratum 187 lets the USBD be enabled.
+    can_enable: bool,
 }

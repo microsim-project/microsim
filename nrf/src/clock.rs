@@ -200,6 +200,7 @@ impl Clock {
         let now = io.bus.cycle;
         if matches!(self.hfxo, Hfxo::Starting(at) if at <= now) {
             self.hfxo = Hfxo::On;
+            io.bus.shared_mut::<Shared>().hfxo = true;
             io.event(HFCLKSTARTED);
         }
         if let Some(lfclk) = &mut self.lfclk
@@ -336,7 +337,10 @@ impl Clock {
             HFCLKSTOP | LFCLKSTOP if self.calibrated.is_some() => {
                 return Err(Refused::Undefined("a stop of an oscillator before DONE"));
             }
-            HFCLKSTOP => self.hfxo = Hfxo::Off,
+            HFCLKSTOP => {
+                self.hfxo = Hfxo::Off;
+                io.bus.shared_mut::<Shared>().hfxo = false;
+            }
             LFCLKSTART => return self.lfclk_start(io),
             // "the LFCLKSTOP task can only be triggered after the STATE field
             // in register LFCLKSTAT indicates LFCLK running state."
