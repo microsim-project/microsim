@@ -37,7 +37,11 @@ pub use crate::{Answer, Cycles, Progress};
 /// perform it, such as a peripheral, the bus answers with an
 /// [`Answer::Io`] instead. The instruction then waits, and whoever runs
 /// the core performs the access and hands it the result with
-/// [`Cpu::resume`]. Fetches never wait.
+/// [`Cpu::resume`].
+///
+/// A fetch can wait too, such as one of code in an external flash. The core
+/// fetches ahead, and asks for a word that has to wait only once it needs an
+/// instruction from it. It then has [`Cpu::resume`] wait for the whole word.
 ///
 /// An access to an address where nothing answers fails with
 /// [`ComponentFault::BadDataAddress`], and a fetch there with
@@ -51,11 +55,15 @@ pub use crate::{Answer, Cycles, Progress};
 /// for its read, and only where the monitor grants no reservation. Where it
 /// grants one, the bus answers at once, or the run stops.
 pub trait Bus {
-    /// A data access the bus leaves to whoever runs the core.
+    /// An access the bus leaves to whoever runs the core.
     type Io;
 
     /// Read one halfword of an instruction.
-    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault>;
+    ///
+    /// An [`Answer::Io`] is the read of the word of 32 bits that has the
+    /// halfword, as Hazard3 fetches words. It may come for a fetch that the
+    /// core then never waits for.
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Self::Io>, ComponentFault>;
 
     /// Read data, zero-extended to 32 bits.
     ///

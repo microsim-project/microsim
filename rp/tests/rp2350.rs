@@ -300,8 +300,8 @@ fn an_address_between_the_ahb_peripherals_stops_the_run() {
 
 #[test]
 fn a_jump_to_the_external_memory_stops_the_run() {
-    let stopped = fault(with(asm!("lui a0, 0x10000\njr a0")).run(100));
-    assert_eq!(stopped, ComponentFault::Unmodelled { what: "the external memory" });
+    let stopped = with(asm!("lui a0, 0x10000\njr a0")).run(100);
+    assert_eq!(unmodelled(stopped), ("xip".into(), "the external memory"));
 }
 
 /// Section 4.3: "It is physically impossible to execute code from boot RAM."

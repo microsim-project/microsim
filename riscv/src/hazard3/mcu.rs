@@ -53,19 +53,19 @@ pub struct Config {
     /// The monitor tracks the core alone. RP2350 datasheet f6dffdf503a8,
     /// section 2.1.6.
     pub exclusive: Option<RangeInclusive<u32>>,
-    /// The addresses that could run code but for want of a model, with what
-    /// running it there stops the run with. A fetch from elsewhere outside
-    /// memory is a bus error.
-    pub code_unmodelled: Vec<(RangeInclusive<u32>, &'static str)>,
-    /// What a load or store of a peripheral with U-mode's privilege stops the
-    /// run with, where the chip's filter for them has no model.
+    /// The addresses of peripherals that code runs from, such as the window of
+    /// an external flash. A peripheral there answers a fetch as it does a read
+    /// of a word. A fetch from elsewhere outside memory is a bus error.
+    pub code: Vec<RangeInclusive<u32>>,
+    /// What a load or store of any other peripheral with U-mode's privilege
+    /// stops the run with, where the chip's filter for them has no model.
     pub user_unmodelled: Option<&'static str>,
 }
 
 impl Config {
     /// A chip with `core`, without exclusive accesses, that filters nothing.
     pub fn new(core: super::Config) -> Config {
-        Config { core, exclusive: None, code_unmodelled: Vec::new(), user_unmodelled: None }
+        Config { core, exclusive: None, code: Vec::new(), user_unmodelled: None }
     }
 }
 
@@ -148,10 +148,18 @@ impl InstructionBus<'_> {
         self.config.exclusive.as_ref().is_some_and(|range| range.contains(&addr))
     }
 
-    /// Whether an access that finds no memory may go on to the peripherals.
-    fn check_user(&self) -> Result<(), ComponentFault> {
+    /// Whether code runs from the peripheral at `addr`.
+    fn is_code(&self, addr: u32) -> bool {
+        self.config.code.iter().any(|range| range.contains(&addr))
+    }
+
+    /// Whether an access to `addr`, where there is no memory, may go on to the
+    /// peripherals.
+    fn check_user(&self, addr: u32) -> Result<(), ComponentFault> {
         match self.config.user_unmodelled {
-            Some(what) if self.user => Err(ComponentFault::Unmodelled { what }),
+            Some(what) if self.user && !self.is_code(addr) => {
+                Err(ComponentFault::Unmodelled { what })
+            }
             _ => Ok(()),
         }
     }
@@ -161,14 +169,16 @@ impl Bus for InstructionBus<'_> {
     /// An access to a peripheral, and the clock edge it happens at.
     type Io = (u64, IoAccess);
 
-    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Self::Io>, ComponentFault> {
         if let Some(half) = self.mem.fetch(addr, Size::Half) {
-            return Ok(half as u16);
+            return Ok(Answer::Now(half as u16));
         }
-        let mut unmodelled = self.config.code_unmodelled.iter();
-        Err(match unmodelled.find(|(range, _)| range.contains(&addr)) {
-            Some(&(_, what)) => ComponentFault::Unmodelled { what },
-            None => ComponentFault::BadProgramAddress { word_addr: addr },
+        if !self.is_code(addr) {
+            return Err(ComponentFault::BadProgramAddress { word_addr: addr });
+        }
+        Ok(match self.chip.peek(addr, Size::Half, self.start) {
+            Some(half) => Answer::Now(half as u16),
+            None => Answer::Io((self.start, IoAccess::Read(addr & !3, Size::Word))),
         })
     }
 
@@ -182,7 +192,7 @@ impl Bus for InstructionBus<'_> {
         if let Some(value) = self.mem.fetch(addr, size) {
             return Ok(Answer::Now(value));
         }
-        self.check_user()?;
+        self.check_user(addr)?;
         let at = self.start + u64::from(cycle);
         if let Some(value) = self.chip.peek(addr, size, at) {
             return Ok(Answer::Now(value));
@@ -201,7 +211,7 @@ impl Bus for InstructionBus<'_> {
         if let Some(result) = self.mem.store(addr, size, value) {
             return result.map(Answer::Now);
         }
-        self.check_user()?;
+        self.check_user(addr)?;
         // The write takes effect at the edge that ends its cycle.
         let edge = self.start + u64::from(cycle) + 1;
         Ok(Answer::Io((edge, IoAccess::Write(addr, size, value))))
@@ -221,10 +231,11 @@ impl Bus for InstructionBus<'_> {
 /// Whether the instruction at `addr` is a jump or branch to itself, which
 /// changes nothing but the PC. One that links writes the same address each time
 /// round.
-fn is_jump_to_itself(mem: &Memory, addr: u32) -> bool {
-    let Some(low) = mem.fetch(addr, Size::Half) else { return false };
+fn is_jump_to_itself(mem: &Memory, chip: &Chip, addr: u32, cycle: u64) -> bool {
+    let half = |addr| mem.fetch(addr, Size::Half).or_else(|| chip.peek(addr, Size::Half, cycle));
+    let Some(low) = half(addr) else { return false };
     let op = match low & 3 {
-        3 => mem.fetch(addr.wrapping_add(2), Size::Half).map(|high| high << 16 | low),
+        3 => half(addr.wrapping_add(2)).map(|high| high << 16 | low),
         _ => compressed::expand(low as u16).ok(),
     };
     op.is_some_and(|op| match op & 0x7F {
@@ -318,7 +329,9 @@ impl Core for Hart {
             }
             // Its repetitions can be skipped, as long as the skipping stops
             // where one of them would have ended anyway.
-            Progress::Done(cycles) if self.cpu.pc == at && is_jump_to_itself(mem, at) => {
+            Progress::Done(cycles)
+                if self.cpu.pc == at && is_jump_to_itself(mem, chip, at, start) =>
+            {
                 self.spinning = Some(cycles);
                 Ok(Step::Idle(u64::from(cycles)))
             }

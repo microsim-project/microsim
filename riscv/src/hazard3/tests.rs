@@ -1617,7 +1617,7 @@ impl Rigged {
 impl Bus for Rigged {
     type Io = std::convert::Infallible;
 
-    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Self::Io>, ComponentFault> {
         self.mem.fetch(addr)
     }
 
@@ -4579,11 +4579,11 @@ impl Bus for Deferred {
     /// The code, from address 0, and illegal instructions up to 0x100.
     ///
     /// A fetch past them fails.
-    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Self::Io>, ComponentFault> {
         let at = addr as usize;
         match self.code.get(at..at + 2) {
-            Some(half) => Ok(u16::from_le_bytes([half[0], half[1]])),
-            None if addr < 0x100 => Ok(0),
+            Some(half) => Ok(Answer::Now(u16::from_le_bytes([half[0], half[1]]))),
+            None if addr < 0x100 => Ok(Answer::Now(0)),
             None => Err(ComponentFault::BadProgramAddress { word_addr: addr }),
         }
     }
@@ -5077,4 +5077,165 @@ fn an_exception_at_a_predicted_branch_saves_the_wrong_mepc() {
     ));
     // The ECALL is at 0x2000_0008.
     assert_eq!((machine.cpu.x(T5), machine.cpu.x(T6)), (11, 0x1FFF_FFFC));
+}
+
+/// A bus that leaves each fetch to whoever runs the core, but for those of the
+/// words that it holds.
+struct External {
+    code: Vec<u8>,
+    held: Vec<u32>,
+}
+
+impl External {
+    fn word(&self, addr: u32) -> u32 {
+        let at = addr as usize;
+        self.code.get(at..at + 4).map_or(0, |word| u32::from_le_bytes(word.try_into().unwrap()))
+    }
+
+    /// Run the program for `instructions`, and return the core and the words it
+    /// waited for.
+    fn run(&mut self, instructions: usize) -> (Cpu, Vec<u32>) {
+        let (mut cpu, mut fetched) = (Cpu::new(CONFIG), Vec::new());
+        for _ in 0..instructions {
+            let mut progress = cpu.begin(self);
+            while let Ok(Progress::Waiting(addr)) = progress {
+                fetched.push(addr);
+                progress = cpu.resume(self, Ok(self.word(addr)));
+            }
+            assert!(matches!(progress, Ok(Progress::Done(_))), "{progress:?}");
+        }
+        (cpu, fetched)
+    }
+}
+
+impl Bus for External {
+    /// The address of the word that is fetched.
+    type Io = u32;
+
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, u32>, ComponentFault> {
+        let word = addr & !3;
+        Ok(match self.held.contains(&word) {
+            true => Answer::Now((self.word(word) >> (8 * (addr & 2))) as u16),
+            false => Answer::Io(word),
+        })
+    }
+
+    fn read(&mut self, _: u32, _: Size, _: Cycles) -> Result<Answer<u32, u32>, ComponentFault> {
+        unreachable!("the programs load nothing")
+    }
+
+    fn write(
+        &mut self,
+        _: u32,
+        _: Size,
+        _: u32,
+        _: Cycles,
+    ) -> Result<Answer<(), u32>, ComponentFault> {
+        unreachable!("the programs store nothing")
+    }
+
+    fn reserve(&mut self, _: u32) -> bool {
+        false
+    }
+
+    fn exclusive_write(&mut self, _: u32) -> Exclusive {
+        Exclusive::Unsupported
+    }
+}
+
+fn external(elf: &[u8], held: &[u32]) -> External {
+    External { code: deferred(elf).code, held: held.to_vec() }
+}
+
+/// The core waits for each word of code that the bus leaves to others once, for
+/// both words of an instruction that spans two, and not for one that the bus
+/// has.
+///
+/// RP2350 datasheet f6dffdf503a8, section 3.8.1.1: the core has a 32-bit bus,
+/// on which it fetches words.
+#[test]
+fn an_instruction_waits_for_the_words_it_is_in() {
+    let elf = riscv_asm!(
+        "
+        c.li a0, 1
+        li a1, 0x123
+        c.addi a0, 2
+        c.addi a0, 4
+        c.addi a0, 8
+        "
+    );
+    let (cpu, fetched) = external(elf, &[]).run(5);
+    assert_eq!(fetched, [0, 4, 8]);
+    assert_eq!((cpu.x(A0), cpu.x(A1), cpu.pc), (15, 0x123, 12));
+    let (cpu, fetched) = external(elf, &[4]).run(5);
+    assert_eq!(fetched, [0, 8]);
+    assert_eq!((cpu.x(A0), cpu.x(A1), cpu.pc), (15, 0x123, 12));
+}
+
+/// The code behind a jump is not waited for, and the word that a loop starts in
+/// is fetched again each time round.
+///
+/// Hazard3 fetches ahead, so on the chip the fetch behind the jump may go out.
+#[test]
+fn a_word_is_waited_for_when_an_instruction_in_it_runs() {
+    let elf = riscv_asm!(
+        "
+        c.li a0, 3
+        c.j 1f
+        .word 0
+    1:
+        c.addi a0, -1
+        c.bnez a0, 1b
+        c.li a1, 7
+        c.nop
+        "
+    );
+    let (cpu, fetched) = external(elf, &[]).run(9);
+    assert_eq!((cpu.x(A0), cpu.x(A1)), (0, 7));
+    assert_eq!(fetched, [0, 8, 8, 8, 12]);
+}
+
+/// Code that the core waits for runs in the cycles that it takes from memory,
+/// besides those that whoever runs the core adds for the wait.
+#[test]
+fn a_wait_for_a_fetch_adds_no_cycles_of_its_own() {
+    let elf = riscv_asm!(
+        "
+        c.li a0, 1
+        c.addi a0, 2
+        c.addi a0, 3
+        c.addi a0, 4
+        li a1, 0x123
+        "
+    );
+    let words: Vec<u32> = (0..64).step_by(4).collect();
+    let from_memory = external(elf, &words).run(5).0.now();
+    assert_eq!(external(elf, &[]).run(5).0.now(), from_memory);
+}
+
+/// A fetch that the core waited for raises the instruction access fault
+/// exception if it comes to a bus error, and stops the run with any other
+/// fault.
+///
+/// RP2350 datasheet f6dffdf503a8, table 378.
+#[test]
+fn a_fetch_that_waits_raises_an_access_fault_on_a_bus_error() {
+    let mut bus = external(
+        riscv_asm!("c.nop\nc.nop\nc.nop\n.org 0x40\ncsrr t1, mepc\ncsrr t2, mcause"),
+        &[0, 0x40, 0x44],
+    );
+    let mut cpu = Cpu::new(Config { mtvec_reset: 0x40, ..CONFIG });
+    cpu.begin(&mut bus).unwrap();
+    cpu.begin(&mut bus).unwrap();
+    assert_eq!(cpu.begin(&mut bus), Ok(Progress::Waiting(4)));
+    let mut stopped = cpu.clone();
+    let error = Err(ComponentFault::BadDataAddress { addr: 4 });
+    cpu.resume(&mut bus, error).unwrap();
+    assert_eq!(cpu.pc, 0x40);
+    cpu.begin(&mut bus).unwrap();
+    cpu.begin(&mut bus).unwrap();
+    assert_eq!((cpu.x(T1), cpu.x(T2)), (4, 1), "mepc and mcause");
+
+    let fault = ComponentFault::Unmodelled { what: "external memory" };
+    assert_eq!(stopped.resume(&mut bus, Err(fault.clone())), Err(fault));
 }

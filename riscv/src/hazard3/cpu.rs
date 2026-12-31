@@ -216,6 +216,10 @@ enum Pending {
     Amo {
         start: Cycles,
     },
+    /// The fetch of the word that has the instruction's halfword at `addr`.
+    Fetch {
+        addr: u32,
+    },
 }
 
 /// h3.block and h3.unblock, Xh3power's hints, which are no-ops on other
@@ -296,6 +300,10 @@ pub struct Cpu {
     /// The address the frontend fetches the next instruction from. When pc
     /// is set to another one, the frontend starts again there.
     fetching: u32,
+    /// The address and data of the last word that the core had to wait for,
+    /// while it goes on from there without a jump. None as its data if the bus
+    /// failed the fetch.
+    arrived: Option<(u32, Option<u32>)>,
     /// How the instruction being executed steers the frontend.
     flow: Flow,
     /// The instruction being executed is marked as a branch predicted
@@ -356,6 +364,7 @@ impl Cpu {
             reserved: false,
             frontend: None,
             fetching: config.reset_vector,
+            arrived: None,
             flow: Flow::default(),
             predicted: false,
             used: 0,
@@ -568,6 +577,39 @@ impl Cpu {
             let cycles = self.advance(bus, 1 + released);
             return Ok(Progress::Done(self.finish(cycles, false)));
         }
+        self.fetched_execute(bus)
+    }
+
+    /// Execute the instruction in the current instruction register, once it is
+    /// there: if a halfword of it is missing, that has to be fetched first.
+    ///
+    /// The core waits for the fetch before the instruction's first cycle.
+    fn fetched_execute<B: Bus>(&mut self, bus: &mut B) -> Result<Progress<B::Io>, ComponentFault> {
+        while let Some(place) = self.frontend().missing() {
+            let addr = self.at.wrapping_add(2 * place);
+            let half = |word: u32| (word >> (8 * (addr & 2))) as u16;
+            let data = match self.arrived {
+                Some((word, data)) if word == addr & !3 => data.map(half),
+                _ => match bus.fetch(addr) {
+                    Ok(Answer::Now(half)) => Some(half),
+                    Ok(Answer::Io(io)) => {
+                        self.pending = Some(Pending::Fetch { addr });
+                        return Ok(Progress::Waiting(io));
+                    }
+                    Err(ComponentFault::BadProgramAddress { .. }) => None,
+                    Err(fault) => return Err(fault),
+                },
+            };
+            let frontend = self.frontend.as_mut().expect("the frontend has started");
+            frontend.fill(place, data);
+            // The rest of a 32-bit instruction may not be there yet.
+            let mut cycles = 0;
+            while !frontend.ready() {
+                frontend.cycle(bus, Inputs::default());
+                cycles += 1;
+            }
+            self.skip_until(self.now + cycles);
+        }
         let result = self.execute(bus);
         self.conclude(bus, result)
     }
@@ -586,7 +628,10 @@ impl Cpu {
         // made for, as in Hazard3's hdl/hazard3_decode.v at commit 86fc4e3.
         if self.predicted && matches!(result, Ok(Progress::Done(_))) {
             match self.flow.jump {
-                None => self.pc = self.frontend().btb_target(),
+                None => {
+                    self.pc = self.frontend().btb_target();
+                    self.arrived = None;
+                }
                 Some(_) => self.flow.btb_clear = true,
             }
         }
@@ -634,7 +679,10 @@ impl Cpu {
     fn start_fetching<B: Bus>(&mut self, bus: &mut B) {
         match &mut self.frontend {
             Some(_) if self.fetching == self.pc => {}
-            Some(frontend) => frontend.restart(bus, self.pc),
+            Some(frontend) => {
+                self.arrived = None;
+                frontend.restart(bus, self.pc);
+            }
             None => self.frontend = Some(Frontend::new(bus, self.pc)),
         }
         self.fetching = self.pc;
@@ -668,6 +716,9 @@ impl Cpu {
     /// datasheet f6dffdf503a8, section 3.8.7.9 and its footnote 1.
     fn advance<B: Bus>(&mut self, bus: &mut B, mut busy: Cycles) -> Cycles {
         let flow = std::mem::take(&mut self.flow);
+        if flow.jump.is_some() {
+            self.arrived = None;
+        }
         let held = std::mem::take(&mut self.held);
         let mut jump_at = flow.jump.map(|jump| match jump.when {
             When::Last => busy - held,
@@ -747,7 +798,7 @@ impl Cpu {
     /// yet.
     fn squashed_retires(&self) -> bool {
         let frontend = self.frontend();
-        if !frontend.ready() {
+        if !frontend.ready() || frontend.missing().is_some() {
             return false;
         }
         let (low, _) = frontend.instruction();
@@ -792,7 +843,7 @@ impl Cpu {
         if self.next_uop_last.is_some() {
             return self.next_uop_jump.take();
         }
-        if !frontend.ready() {
+        if !frontend.ready() || frontend.missing().is_some() {
             return None;
         }
         let (low, high) = frontend.instruction();
@@ -1055,6 +1106,18 @@ impl Cpu {
                 // As in execute.
                 self.predicted &= result.is_ok();
                 result
+            }
+            (Pending::Fetch { addr }, answer) => {
+                let data = match answer {
+                    Ok(word) => Some(word),
+                    Err(
+                        ComponentFault::BadDataAddress { .. }
+                        | ComponentFault::BadProgramAddress { .. },
+                    ) => None,
+                    Err(fault) => return Err(fault),
+                };
+                self.arrived = Some((addr & !3, data));
+                return self.fetched_execute(bus);
             }
             (Pending::Amo { start }, answer) => Err(Self::amo_refused(answer.map(|_| ()), start)),
         };
@@ -1773,7 +1836,7 @@ struct TrialBus;
 impl Bus for TrialBus {
     type Io = Infallible;
 
-    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Infallible>, ComponentFault> {
         Err(ComponentFault::BadProgramAddress { word_addr: addr })
     }
 

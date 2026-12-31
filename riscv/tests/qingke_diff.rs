@@ -49,8 +49,8 @@ type Write = Result<Answer<(), Infallible>, ComponentFault>;
 impl hazard3::Bus for Bench {
     type Io = Infallible;
 
-    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
-        Ok(Bench::fetch(self, addr))
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Self::Io>, ComponentFault> {
+        Ok(Answer::Now(Bench::fetch(self, addr)))
     }
 
     fn read(&mut self, addr: u32, size: Size, _: Cycles) -> Read {

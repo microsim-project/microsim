@@ -5,7 +5,7 @@
 
 use microsim_core::chip::{BuildError, SecondCore, Wiring};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset};
+use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Peripheral, Reset};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{self, Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
@@ -19,7 +19,7 @@ const LED: u32 = 0x4000_0000;
 const NO_MODEL: u32 = 0x4000_1000;
 const ALARM: u32 = 0x4000_2000;
 const SLOW: u32 = 0x4000_3000;
-/// Where code could run but for want of a model.
+/// Where code runs from a peripheral.
 const EXTERNAL: u32 = 0x1000_0000;
 
 /// The interrupt line of the alarm.
@@ -137,6 +137,51 @@ async fn answer_slowly(cx: Cx<SlowRegs>) {
     }
 }
 
+/// A memory that takes 25 cycles for a word, which it then holds.
+#[derive(Clone, Default)]
+struct External {
+    code: Vec<u32>,
+    held: Option<u32>,
+}
+
+/// The code in the external memory: it counts in a0 and a1, and stops.
+fn external_code() -> Vec<u32> {
+    let elf = asm!("addi a0, a0, 1\naddi a0, a0, 1\nlw a1, 0(ra)\n1: j 1b\n.balign 4");
+    let code = elf_parse(elf, EM_RISCV).unwrap().remove(0).data;
+    code.chunks(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect()
+}
+
+impl MemoryMapped for External {
+    fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        cx.defer()?;
+        Ok(addr)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Err(no_model())
+    }
+
+    fn peek(&self, addr: u32, size: Size, _: &PeekCx) -> Option<u32> {
+        let held = self.held.filter(|&held| held == addr & !3)?;
+        let word = self.code[(held - EXTERNAL) as usize / 4] >> (8 * (addr & 3));
+        Some(if size == Size::Half { word & 0xFFFF } else { word })
+    }
+}
+
+impl Registers for External {}
+
+async fn external_answer(cx: Cx<External>) {
+    loop {
+        let access = cx.deferred().await;
+        cx.clocks(25).await;
+        let word = cx.regs(|external| {
+            external.held = Some(access.addr);
+            external.code[(access.addr - EXTERNAL) as usize / 4]
+        });
+        cx.answer(access, Ok(word));
+    }
+}
+
 /// A write of n requests [`ALARM_IRQ`] after n cycles, and one of 0 takes the
 /// request back.
 #[derive(Clone, Default)]
@@ -183,7 +228,7 @@ fn plain() -> Builder {
     let core = super::Config { reset_vector: 0, mtvec_reset: 0, hart_id: 0, irqs: 52 };
     let mut config = Config::new(core);
     config.exclusive = Some(RAM..=RAM + 0xFFF);
-    config.code_unmodelled = vec![(EXTERNAL..=EXTERNAL + 0xFFF, "external memory")];
+    config.code = vec![EXTERNAL..=EXTERNAL + 0xFFF, NO_MODEL..=NO_MODEL + 3];
     config.user_unmodelled = Some("a U-mode access to a peripheral");
     let mut builder = Builder::new("TEST", config, 1_000_000);
     builder.memory("flash", 0, 0x1000, false, 0xFF).memory("ram", RAM, 0x1000, true, 0);
@@ -203,6 +248,9 @@ fn chip(elf: &[u8]) -> (Standalone, NetId) {
         builder.peripheral("UART", NO_MODEL, NO_MODEL + 3, NoModel);
         builder.peripheral("ALARM", ALARM, ALARM + 3, Async::new(Alarm::default(), ring));
         builder.peripheral("SLOW", SLOW, SLOW + 0xF, Async::new(SlowRegs, answer_slowly));
+        let external = External { code: external_code(), ..External::default() };
+        let external = Async::new(external, external_answer);
+        builder.peripheral("EXTERNAL", EXTERNAL, EXTERNAL + 0xFFF, external);
         builder.pad("LED", net);
         builder
     });
@@ -370,13 +418,46 @@ fn a_peripheral_without_a_model_stops_the_run() {
     }
 }
 
-/// Code in memory without a model stops the run once it would execute, and not
-/// when the frontend fetches ahead into it.
+/// Code in a peripheral without a model stops the run once it would execute,
+/// and not when the frontend fetches ahead into it.
 #[test]
-fn code_in_memory_without_a_model_stops_the_run() {
-    let (mut mcu, _) = chip(asm!("lui a0, 0x10000\njr a0"));
-    let fault = ComponentFault::Unmodelled { what: "external memory" };
+fn code_in_a_peripheral_without_a_model_stops_the_run() {
+    let (mut mcu, _) = chip(asm!("lui a0, 0x40001\njr a0"));
+    let fault = ComponentFault::Peripheral { peripheral: "UART".into(), fault: no_model() };
     assert_eq!(mcu.run(10), Err(in_u1(fault)));
+}
+
+/// Code runs from a peripheral that takes time to answer: each of its words
+/// holds the core up once. The jump to itself at the end halts the chip there
+/// too.
+#[test]
+fn code_runs_from_a_peripheral_that_answers_slowly() {
+    let mcu = run(asm!("lui a0, 0x10000\nli ra, 0x20000000\njr a0"));
+    assert_eq!(mcu.cpu.x(A0), EXTERNAL + 2);
+    assert_eq!(mcu.cpu.pc, EXTERNAL + 8);
+    // Three words, and no more than a few cycles for each instruction.
+    assert!((75..90).contains(&mcu.cpu.now()), "{}", mcu.cpu.now());
+}
+
+/// Code in U-mode runs from such a peripheral and loads from it, where the
+/// chip's filter has no model for the others.
+#[test]
+fn u_mode_reaches_a_peripheral_that_code_runs_from() {
+    let mcu = run(asm!(
+        "
+        # Let U-mode reach everything.
+        li a0, 0x1f
+        csrw pmpcfg0, a0
+        li a0, -1
+        csrw pmpaddr0, a0
+        lui a0, 0x10000
+        csrw mepc, a0
+        lui ra, 0x10000
+        mret
+        "
+    ));
+    let word = external_code()[0];
+    assert_eq!((mcu.cpu.x(A0), mcu.cpu.x(A1)), (EXTERNAL + 2, word));
 }
 
 /// An illegal instruction is a finding, and with that allowed it only traps.

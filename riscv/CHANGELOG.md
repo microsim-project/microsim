@@ -21,6 +21,8 @@ What changes for users of `microsim-riscv`.
   no reservation, after which it raises its access fault. Before, both stopped
   the run. `hazard3::Cpu::resume` returns a `Progress`, as an instruction can
   wait again.
+- Breaking: the Hazard3 waits for a fetch that a `hazard3::Bus` leaves to others,
+  such as one from an external flash. `Bus::fetch` returns an `Answer`.
 - The bus of a Hazard3 is told of the cycle in which an access goes out, which
   for one that waits for a load is later than its first.
 - Hazard3: mepc of an exception at an instruction where the core predicted a

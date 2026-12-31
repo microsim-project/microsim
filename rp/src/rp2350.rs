@@ -293,7 +293,7 @@ impl Config {
         // Section 2.1.6: the monitor "observes all transfers on SRAM".
         config.exclusive = Some(memory(self.device, "sram")?);
         for name in XIP {
-            config.code_unmodelled.push((memory(self.device, name)?, EXTERNAL));
+            config.code.push(memory(self.device, name)?);
         }
         // Section 10.6: ACCESSCTRL decides, and after reset it lets U-mode
         // reach the memories.

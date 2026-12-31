@@ -14,10 +14,16 @@
 //! one fetched, as the tracer's bus holds its data. A fetch the bus fails
 //! takes two cycles, as AHB's error response does, and holds up the
 //! address phase behind it.
+//!
+//! A word that the bus cannot return at once is missing from the frontend,
+//! which fetches on behind it. The core asks for the word once it needs an
+//! instruction from it. On the chip the fetch goes out at once, and holds up
+//! everything behind it.
 
 use microsim_core::ComponentFault;
 
 use super::Bus;
+use crate::Answer;
 
 /// FENCE.I, which clears the branch target buffer while it is in the
 /// current instruction register, whether or not it executes.
@@ -38,12 +44,21 @@ pub(crate) struct Btb {
     pub target: u32,
 }
 
+/// How a fetch went.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Fetched {
+    #[default]
+    Done,
+    /// The bus could not return the word at once.
+    Missing,
+    Failed,
+}
+
 /// A word in the FIFO, or on the bus.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Word {
     data: u32,
-    /// The fetch failed.
-    err: bool,
+    fetched: Fetched,
     /// The halfwords marked as part of a branch predicted taken: bit 0 for
     /// the low one.
     predicted: u8,
@@ -56,7 +71,7 @@ struct Word {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Half {
     data: u16,
-    err: bool,
+    fetched: Fetched,
     predicted: bool,
 }
 
@@ -150,7 +165,29 @@ impl Frontend {
     /// Whether fetching the halfwords of the instruction failed: the low
     /// one, and the high one.
     pub fn errors(&self) -> (bool, bool) {
-        (self.buf[0].err, self.buf[1].err)
+        (self.buf[0].fetched == Fetched::Failed, self.buf[1].fetched == Fetched::Failed)
+    }
+
+    /// The first halfword of the instruction that is missing, if one is: 0 for
+    /// the low one, or 1. Without the low one, the instruction's length is not
+    /// known.
+    pub fn missing(&self) -> Option<u32> {
+        let [low, high, _] = &self.buf;
+        if low.fetched == Fetched::Missing {
+            Some(0)
+        } else if high.fetched == Fetched::Missing && is_wide(low.data) {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    /// Put in what was fetched for the instruction's missing halfword `place`,
+    /// or None if its fetch failed.
+    pub fn fill(&mut self, place: u32, data: Option<u16>) {
+        let half = &mut self.buf[place as usize];
+        let fetched = if data.is_some() { Fetched::Done } else { Fetched::Failed };
+        *half = Half { data: data.unwrap_or(0), fetched, ..*half };
     }
 
     /// Which halfwords of the instruction are marked as a branch predicted
@@ -193,17 +230,22 @@ impl Frontend {
         let jump_now = inputs.jump.is_some();
 
         // The data phase.
-        let mut data_err = false;
+        let mut fetched = Fetched::Done;
         let mut bus_err = false;
         if let Some(addr) = self.data_phase {
             // A fetch outside memory reads 0, as on the tracer's bus. It
             // matters only if it executes, and then the core reports it.
-            let mut half = |addr: u32| {
-                bus.fetch(addr).unwrap_or_else(|fault| {
-                    data_err = true;
+            let mut half = |addr: u32| match bus.fetch(addr) {
+                Ok(Answer::Now(half)) => half,
+                Ok(Answer::Io(_)) => {
+                    fetched = Fetched::Missing;
+                    0
+                }
+                Err(fault) => {
+                    fetched = Fetched::Failed;
                     bus_err |= matches!(fault, ComponentFault::BadProgramAddress { .. });
                     0
-                })
+                }
             };
             let (low, high) = (half(addr), half(addr.wrapping_add(2)));
             self.bus_data = u32::from(high) << 16 | u32::from(low);
@@ -214,7 +256,7 @@ impl Frontend {
         let data_vld = self.data_phase.is_some() && bus_ready && !self.flushing;
         let mem = Word {
             data: self.bus_data,
-            err: data_err,
+            fetched,
             predicted: self.data_predicted,
             valid: self.data_valid,
         };
@@ -247,7 +289,7 @@ impl Frontend {
         let fifo_pop = room && !fifo_empty;
         let half = |n: u32| Half {
             data: (fetch.data >> (16 * n)) as u16,
-            err: fetch.err,
+            fetched: fetch.fetched,
             predicted: fetch.predicted >> n & 1 != 0,
         };
         let aligned = if fetch.valid & 1 != 0 { [half(0), half(1)] } else { [half(1), half(1)] };

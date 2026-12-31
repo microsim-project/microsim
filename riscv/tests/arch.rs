@@ -140,9 +140,9 @@ impl Bench {
 impl Bus for Bench {
     type Io = Infallible;
 
-    fn fetch(&mut self, addr: u32) -> Result<u16, ComponentFault> {
+    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Self::Io>, ComponentFault> {
         self.load(addr, Size::Half)
-            .map(|half| half as u16)
+            .map(|half| Answer::Now(half as u16))
             .ok_or(ComponentFault::BadProgramAddress { word_addr: addr })
     }
 
