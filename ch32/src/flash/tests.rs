@@ -697,7 +697,8 @@ fn the_watchdog_and_the_reset_pin_go_by_the_loaded_options() {
     b.reset(Reset::Software);
     let pin = crate::testing::bench(&mut b.mcu, "PD7");
     b.mcu.drive(pin, Drive::Low);
-    b.wait(Time::from_us(100));
+    // DS table 3-4: the reset takes 300 us.
+    b.wait(Time::from_us(400));
     assert!(!b.mcu.chip.held_in_reset());
     // RCC_RSTSCKR's IWDGRSTF, RM section 3.4.9.
     assert_eq!(read(&mut b.mcu, 0x4002_1024) & 1 << 29, 0);

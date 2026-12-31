@@ -103,12 +103,19 @@ pub struct Traits {
     /// Whether the option bytes can switch the brown-out reset on: see
     /// [`LoadedOptions::brown_out`](crate::LoadedOptions::brown_out).
     pub has_brown_out: bool,
+    /// The symbol of the time that the chip stays in reset after another reset
+    /// than that at power-on, if the datasheets give one: see [`Times::other`].
+    pub other: Option<&'static str>,
 }
 
 impl Traits {
     /// The STM32's: RM0490 rev 6 section 6.1.2.
-    pub const STM32: Traits =
-        Traits { load_cycles: LOAD_CYCLES, shows_power_on: true, has_brown_out: false };
+    pub const STM32: Traits = Traits {
+        load_cycles: LOAD_CYCLES,
+        shows_power_on: true,
+        has_brown_out: false,
+        other: None,
+    };
 }
 
 /// The times of a chip's reset, which are parameters of its description.
@@ -122,6 +129,9 @@ pub struct Times {
     /// a finding, as the chip may miss it. An STM32 filters only those of up to
     /// VF(NRST), which is 70 or 100 ns.
     pub shortest_pulse: Time,
+    /// How long the chip stays in reset after NRST has risen, or after a reset
+    /// that does not show on NRST.
+    pub other: Time,
 }
 
 /// What a finding of the reset logic names as having noticed it.
@@ -263,14 +273,15 @@ struct Seen {
 
 /// What is to be done at cycle `now` of `clock`, with `input` the
 /// pin's input, the option bytes loaded at cycle `loaded`
-/// unless the chip skipped the wait after power-on, and `resets` whether a
-/// low level on the pin resets the chip once it has been let go.
+/// unless the chip skipped the wait after power-on, `resets` whether a
+/// low level on the pin resets the chip once it has been let go, and `other`
+/// that of [`Times`].
 fn seen(
     nets: &Nets,
     input: InputId,
     clock: &Clock,
     loaded: Option<u64>,
-    resets: bool,
+    (resets, other): (bool, Time),
     now: u64,
 ) -> Seen {
     let loaded = loaded.map(|cycle| clock.time_of_edge(cycle));
@@ -292,8 +303,9 @@ fn seen(
             if cause == Reset::External && !resets {
                 return seen;
             }
+            let end = if cause == Reset::External { at + other } else { at };
             // The chip is in reset for a cycle at least.
-            let release = clock.edge_at_or_after(at).max(clock.edge_at_or_after(fell) + 1);
+            let release = clock.edge_at_or_after(end).max(clock.edge_at_or_after(fell) + 1);
             if release > now {
                 seen.state = State::Starting { cause, release };
             }
@@ -365,7 +377,7 @@ async fn reset(cx: &Cx<Logic>, powered: Time) {
         let shown = nrst.filter(|_| mode == NrstMode::Bidirectional);
         match cause {
             Reset::Standby | Reset::Shutdown => standby(cx, nrst, mode.resets(), woken, at).await,
-            _ => internal(cx, cause, shown, irhen, at).await,
+            _ => internal(cx, cause, shown, (irhen, times.other), at).await,
         }
     }
     let Some((Pin { net, input }, driver)) = nrst else {
@@ -375,7 +387,8 @@ async fn reset(cx: &Cx<Logic>, powered: Time) {
     loop {
         let changed = cx.changed(net);
         let now = cx.now();
-        let seen = cx.nets(|nets, clock| seen(nets, input, clock, loaded, mode.resets(), now));
+        let resets = (mode.resets(), times.other);
+        let seen = cx.nets(|nets, clock| seen(nets, input, clock, loaded, resets, now));
         if let Some((level, at)) = seen.unclear
             && let Some(finding) = Finding::unclear_input(level, net, at, BY)
         {
@@ -479,24 +492,25 @@ async fn standby(
 
 /// See through an internal reset after `cause` that began at cycle `at`,
 /// with the pin and the chip's driver on it if the reset shows on NRST, and
-/// with IRHEN set if `irhen`.
+/// with IRHEN set if `irhen`, and `other` as [`Times`] has it.
 ///
 /// On NRST, the pulse holds the chip in reset until NRST rises, which the
-/// rest of the reset logic sees to. Otherwise the chip is let go after a
-/// cycle. Not settled: no document gives how long an internal reset that
-/// does not show on NRST lasts.
+/// rest of the reset logic sees to. Otherwise the chip is let go after `other`,
+/// and after a cycle at least. Not settled: no document of ST's gives how long
+/// an internal reset that does not show on NRST lasts.
 async fn internal(
     cx: &Cx<Logic>,
     cause: Reset,
     nrst: Option<(Pin, DriverId)>,
-    irhen: bool,
+    (irhen, other): (bool, Time),
     at: u64,
 ) {
     // A reset from outside the chip's own logic, such as a test's, does not
     // hold the chip. This one holds it, from the cycle it began.
     cx.access(|_, bus| bus.hold_in_reset(cause));
     let Some((Pin { net, input }, driver)) = nrst else {
-        cx.until(at + 1).await;
+        let end = cx.nets(|_, clock| clock.edge_at_or_after(clock.time_of_edge(at) + other));
+        cx.until(end.max(at + 1)).await;
         cx.access(|_, bus| bus.reset_release());
         return;
     };

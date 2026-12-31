@@ -14,3 +14,6 @@ What changes for users of `microsim-ch32`.
   changes.
 - Standby mode stops HCLK until EXTI wakes the chip, for which it takes the
   parameter `tWUSTDBY`. With the option `STANDYRST` at 0 it resets the chip.
+- A reset other than the one at power-on holds the chip for the parameter
+  `tRSTTEMPO(other)`, 300 us. For an external reset, that is from when NRST
+  rises.

@@ -39,13 +39,14 @@ pub const FAMILY: Family = Family {
     // TODO: measure on hardware which pulses the pin filters. No document says.
     nrst_pulse: None,
     // Reference manual V1.9 figure 3-1 has no internal reset drive NRST.
-    //
-    // Datasheet V1.8 table 3-4 has "Other resets" take 300 us, which the reset
-    // logic does not follow: the chip runs at once after one.
-    // TODO: hold the chip in reset for that long.
     // TODO: measure on hardware whether PD7 is a GPIO pin during the power-on
     // reset if RST_MODE is 11.
-    reset: Traits { load_cycles: 0, shows_power_on: false, has_brown_out: false },
+    reset: Traits {
+        load_cycles: 0,
+        shows_power_on: false,
+        has_brown_out: false,
+        other: Some("tRSTTEMPO(other)"),
+    },
     remaps: &[],
     strengths: &[],
     stops: Some(pwr::stops),

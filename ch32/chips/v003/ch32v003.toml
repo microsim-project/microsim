@@ -474,13 +474,20 @@ checked = true
 # increase the power-on reset delay", and RM table 16-4 has it at least 12 ms as
 # shipped, which is more than the typical value here.
 # TODO: measure on hardware how long it is with each RST_MODE.
-#
-# The table has 300 us for "Other resets".
 [parameter.tRSTTEMPO]
 type = "time"
 minimum = "1 ms"
 typical = "1.5 ms"
 maximum = "21 ms"
+checked = true
+
+# DS table 3-4 has it as tRSTTEMPO of "Other resets", for which RM section 3.2.2
+# lists the system resets.
+# TODO: measure on hardware whether it counts from the rising edge of NRST after
+# an external reset, as the model has it.
+[parameter."tRSTTEMPO(other)"]
+type = "time"
+typical = "300 us"
 checked = true
 
 # DS table 3-11: 24 MHz within -2.2 to 2.2 %.

@@ -2652,9 +2652,10 @@ impl Config {
         let pulse = device.family.nrst_pulse.zip(device.nrst_pulse.as_ref());
         let shortest_pulse =
             pulse.map_or(Ok(Time::ZERO), |(symbol, limits)| time(symbol, limits))?;
-        let reset_times = reset::Times { temporization, shortest_pulse };
         let values = Values::of(device, &params, sim, component).map_err(refused)?;
         let family = device.family;
+        let other = values.other_resets(family.reset).map_err(refused)?;
+        let reset_times = reset::Times { temporization, shortest_pulse, other };
         let calibration = (family.calibration)(device, &values.voltages);
         let unique_id = family.unique_id.map_or(Vec::new(), |id| id.words(id.default));
         let factory = factory::words(&[family.factory, &calibration, &unique_id, &chosen]);
@@ -2868,6 +2869,13 @@ impl Values {
             }
         }
         Ok(Values { voltages, times, frequencies, ratios })
+    }
+
+    /// [`reset::Times::other`] of a chip whose reset logic has `traits`.
+    fn other_resets(&self, traits: reset::Traits) -> Result<Time, String> {
+        let Some(symbol) = traits.other else { return Ok(Time::ZERO) };
+        let time = self.times.get(symbol).copied();
+        time.ok_or_else(|| format!("the description needs a checked parameter {symbol}, a time"))
     }
 }
 

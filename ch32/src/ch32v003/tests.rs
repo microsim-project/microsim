@@ -1,7 +1,7 @@
 //! Tests of the CH32V003 against its Reference Manual V1.9 ("RM") and its
 //! Datasheet V1.8 ("DS").
 
-use microsim_core::peripheral::Size;
+use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive;
 
@@ -73,4 +73,52 @@ fn a_low_level_at_pd7_resets_the_chip_if_it_is_nrst() {
         wait(&mut mcu, Time::from_us(100));
         assert_eq!(mcu.chip.held_in_reset(), resets, "{rst_mode:02b}");
     }
+}
+
+/// DS table 3-4: the chip stays in reset for 300 µs after another reset than
+/// the one at power-on, for which the table names no exception.
+#[test]
+fn an_internal_reset_holds_the_chip_for_300_us() {
+    for cause in [Reset::Software, Reset::Watchdog, Reset::WindowWatchdog, Reset::LowPower] {
+        let mut mcu = chip();
+        mcu.reset(cause).unwrap();
+        wait(&mut mcu, Time::from_us(299));
+        assert!(mcu.chip.held_in_reset(), "{cause:?}");
+        wait(&mut mcu, Time::from_us(2));
+        assert!(!mcu.chip.held_in_reset(), "{cause:?}");
+    }
+}
+
+/// DS table 3-4, and RM section 3.2.2: "Low signal on NRST pin (external
+/// reset)" is one of the other resets. The model counts from the rising edge.
+#[test]
+fn the_chip_stays_in_reset_for_300_us_after_nrst_rises() {
+    let mut mcu = chip_of(Config::new(device()).option("RST_MODE", 0b10));
+    let driver = bench(&mut mcu, "PD7");
+    mcu.drive(driver, Drive::Low);
+    wait(&mut mcu, Time::from_us(100));
+    mcu.drive(driver, Drive::HighZ);
+    wait(&mut mcu, Time::from_us(299));
+    assert!(mcu.chip.held_in_reset());
+    // Another pulse counts anew.
+    mcu.drive(driver, Drive::Low);
+    wait(&mut mcu, Time::from_us(1));
+    mcu.drive(driver, Drive::HighZ);
+    wait(&mut mcu, Time::from_us(299));
+    assert!(mcu.chip.held_in_reset());
+    wait(&mut mcu, Time::from_us(2));
+    assert!(!mcu.chip.held_in_reset());
+}
+
+/// The time is a parameter of the chip.
+#[test]
+fn the_time_of_other_resets_can_be_set() {
+    let time = Time::from_us(50);
+    let config = Config::new(device()).param_force("tRSTTEMPO(other)", time).unwrap();
+    let mut mcu = chip_of(config);
+    mcu.reset(Reset::Software).unwrap();
+    wait(&mut mcu, Time::from_us(49));
+    assert!(mcu.chip.held_in_reset());
+    wait(&mut mcu, Time::from_us(2));
+    assert!(!mcu.chip.held_in_reset());
 }

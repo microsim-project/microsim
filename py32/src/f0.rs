@@ -58,7 +58,7 @@ pub const FAMILY: Family = Family {
     // tRSTTEMPO.
     // TODO: whether a chip whose NRST_MODE is GPIO sees the pin before the
     // option bytes are loaded.
-    reset: Traits { load_cycles: 0, shows_power_on: false, has_brown_out: true },
+    reset: Traits { load_cycles: 0, shows_power_on: false, has_brown_out: true, other: None },
     remaps: &[],
     strengths: led::STRENGTHS,
     stops: Some(pwr::stops),
