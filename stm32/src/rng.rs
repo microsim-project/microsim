@@ -45,7 +45,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::net::{NetId, Square};
 use microsim_core::sim::{Sim, Time, first};
 
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, mco};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, mco};
 
 pub mod reg {
     pub const CR: u32 = 0x00;
@@ -322,6 +322,12 @@ impl Regs {
             self.interrupts |= CEIS;
         }
         self.is_clock_slow = is_slow;
+        cx.shared_mut::<Shared>().rng_has_numbers = self.has_numbers();
+    }
+
+    /// Whether the noise source is on, and there are words of it.
+    fn has_numbers(&self) -> bool {
+        self.cr & RNGEN != 0 && !self.output.is_empty()
     }
 
     /// Begin the step `kind` at `cycle`.

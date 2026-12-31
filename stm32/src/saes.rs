@@ -152,8 +152,17 @@ const EVENT: &str = "SAES_EVT";
 pub struct Sharing {
     /// The key in SAES_KEYRx, while the SAES shares it.
     key: Option<Key>,
+    /// BUSY, with which the SAES keeps the RNG from the PKA.
+    is_busy: bool,
     /// The AES has asked for a key of another size.
     is_mismatched: bool,
+}
+
+impl Sharing {
+    /// BUSY in SAES_SR, as the SAES last had its clock.
+    pub fn is_busy(&self) -> bool {
+        self.is_busy
+    }
 }
 
 /// How the AES's model takes a key from the SAES.
@@ -634,17 +643,19 @@ impl Regs {
             self.state.flags |= KEIF;
             self.state.keys.is_valid = false;
         }
-        self.key_share(cx);
+        self.share(cx);
     }
 
-    /// Tell the AES which key it may take.
+    /// Tell the AES which key it may take, and the PKA whether the SAES is
+    /// busy.
     ///
     /// Section 50.7.1: "This sharing is valid only while KMOD[1:0] = 10 and
     /// KEYVALID = 1."
-    fn key_share(&self, cx: &mut BusCx) {
+    fn share(&self, cx: &mut BusCx) {
         let State { is_shared, keys, .. } = &self.state;
         let is_shared = *is_shared && keys.is_valid;
-        cx.shared_mut::<Shared>().saes.key = is_shared.then_some(keys.key);
+        let sharing = &mut cx.shared_mut::<Shared>().saes;
+        (sharing.key, sharing.is_busy) = (is_shared.then_some(keys.key), self.state.is_busy());
     }
 
     /// The cycle at which the work ends. That of a fetch without the RNG's

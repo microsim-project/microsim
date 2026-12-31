@@ -60,6 +60,7 @@ mod factory;
 mod flash;
 mod icache;
 mod lptim;
+pub mod pka;
 mod pwr;
 mod ramcfg;
 mod rtc;
@@ -262,6 +263,11 @@ pub struct Shared {
     /// How often a Stop mode switched off the SRAMs of the peripherals of the
     /// U5, by PWR_CR2's PRAMPDS.
     pub pram_losses: u32,
+    /// How often a Stop mode switched off the RAM of the U5's PKA, by PWR_CR2's
+    /// PKARAMPDS.
+    pub pka_ram_losses: u32,
+    /// The U5's RNG gives numbers, as it last had its clock.
+    pub rng_has_numbers: bool,
     /// RCC_AHB1ENR's BKPSRAMEN on the U5: the backup SRAM has its clock.
     pub backup_sram_clocked: bool,
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
@@ -483,6 +489,8 @@ impl Shared {
             adc_channels: [None; 2],
             rtc: rcc::RtcDomain::default(),
             pram_losses: 0,
+            pka_ram_losses: 0,
+            rng_has_numbers: false,
             backup_sram_clocked: true,
             rtc_needs_clock: false,
             tamp_needs_clock: false,

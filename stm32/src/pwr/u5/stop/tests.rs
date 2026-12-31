@@ -1395,6 +1395,35 @@ fn prampds_has_the_fmac_lose_its_memory_in_stop_mode() {
     }
 }
 
+/// The same with PKARAMPDS: "PKA SRAM content lost in Stop modes". The PKA has
+/// a word of it as not known.
+#[test]
+fn pkarampds_has_the_pka_lose_its_ram_in_stop_mode() {
+    const PKA_RAM: u32 = 0x420C_2400;
+    for (cr2, is_kept) in [(0, true), (1 << 11, true), (1 << 12, false)] {
+        let mut b = stop_3_bench(Param::Typical);
+        b.modify(RCC + rcc::AHB2ENR1, 0, 1 << 19).set(ISER, EXTI0_IRQ);
+        b.after(Time::from_ms(1)).set(PKA_RAM, 5);
+        b.set(PWR + pwr::CR2, cr2).stop(1).press();
+        let read = b.mcu.read(PKA_RAM, Size::Word);
+        assert_eq!(read.is_ok(), is_kept, "{cr2:#x}");
+        b.set(PKA_RAM, 6);
+        assert_eq!(b.read(PKA_RAM), 6);
+    }
+}
+
+/// A reset of the PKA after that clears the RAM: "PKA_RAM is cleared
+/// automatically" (RM0456 rev 7 section 53.3.3).
+#[test]
+fn a_reset_clears_the_ram_that_the_pka_lost_in_stop_mode() {
+    let mut b = stop_3_bench(Param::Typical);
+    b.modify(RCC + rcc::AHB2ENR1, 0, 1 << 19).set(ISER, EXTI0_IRQ);
+    b.set(PWR + pwr::CR2, 1 << 12).stop(1).press();
+    // RCC_AHB2RSTR1's PKARST.
+    b.set(RCC + 0x64, 1 << 19).set(RCC + 0x64, 0).after(Time::from_ms(1));
+    assert_eq!(b.read(0x420C_2400), 0);
+}
+
 /// The same for the message RAM of the FDCAN, which it keeps otherwise. The
 /// HSE, its kernel clock, is off after Stop mode, until the firmware starts it.
 #[test]

@@ -52,7 +52,7 @@ impl Gate {
 pub fn freezes(kind: &str) -> bool {
     let others = [
         "usart", "lpuart", "spi", "octospi", "fdcan", "i2c", "lptim", "dma", "gpdma", "lpdma",
-        "adc", "rng",
+        "adc", "rng", "pka",
     ];
     kind.starts_with("tim") || others.contains(&kind)
 }

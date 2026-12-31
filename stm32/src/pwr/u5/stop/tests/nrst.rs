@@ -40,11 +40,16 @@ fn nrst_ends_every_stop_mode() {
 /// revision Z only.
 #[test]
 fn a_reset_in_stop_2_with_a_ram_off_is_a_finding_on_revision_z() {
-    // SRAM4PDS, and PRAMPDS for the RAM of a peripheral.
+    // SRAM4PDS, and DC1RAMPDS and PKARAMPDS: "SRAMx, Caches, or peripheral
+    // SRAMs".
     const SRAM4: u32 = 1 << 6;
+    const DC1: u32 = 1 << 9;
+    const PKA: u32 = 1 << 12;
     for (revision, smps, lpms, cr2, strikes) in [
         ("Z", false, 2, SRAM4, true),
         ("Z", false, 2, PRAMPDS, true),
+        ("Z", false, 2, DC1, true),
+        ("Z", false, 2, PKA, true),
         ("Z", false, 2, 0, false),
         ("Z", false, 1, SRAM4, false),
         ("Z", false, 3, SRAM4, false),

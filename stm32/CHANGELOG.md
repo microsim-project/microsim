@@ -141,6 +141,8 @@ What changes for users of `microsim-stm32`.
 - STM32U545: the SAES, with ECB and CBC, software keys, wrapped keys, keys that
   the AES takes from it, and the DMA requests. The hardware key DHUK is a
   stand-in of the model's own, and the boot hardware key is a fault.
+- STM32U545: the PKA, with all its operations on integers, for RSA and on
+  elliptic curves, in the times of the manual, its errors and its interrupt.
 - STM32U545: the RNG, with its timing, its clock checker and its interrupt. Its
   numbers follow from the simulation's seed.
 - STM32U545: RCC_ICSCR2 and RCC_ICSCR3 trim the MSI and the HSI16, by the steps

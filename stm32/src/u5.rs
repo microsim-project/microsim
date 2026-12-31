@@ -12,8 +12,8 @@ use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, ModelledRegister,
     PeripheralDescription, adc, aes, comp, cordic, crc, crs, dac, dbg, dcache, dma, exti, fdcan,
-    flash, fmac, gpio, hash, i2c, icache, iwdg, lptim, octospi, opamp, otfdec, pwr, ramcfg, rcc,
-    rng, rtc, saes, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
+    flash, fmac, gpio, hash, i2c, icache, iwdg, lptim, octospi, opamp, otfdec, pka, pwr, ramcfg,
+    rcc, rng, rtc, saes, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -142,6 +142,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "octospi" => (octospi::add, octospi::REGISTERS),
         "opamp" => (opamp::add, opamp::REGISTERS),
         "otfdec" => (otfdec::add, otfdec::REGISTERS),
+        "pka" => (pka::add, pka::REGISTERS),
         "pwr" => (pwr::u5::add, pwr::u5::REGISTERS),
         "ramcfg" => (ramcfg::add, ramcfg::REGISTERS),
         "rcc" => (rcc::u5::add, rcc::u5::REGISTERS),

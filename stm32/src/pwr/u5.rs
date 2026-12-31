@@ -137,8 +137,8 @@ const SRAM_PDS: u32 = 0b111_0111;
 const ICRAMPDS: u32 = 1 << 8;
 /// For the SRAMs of the FMAC, the USB and the FDCAN.
 const PRAMPDS: u32 = 1 << 11;
-/// DC1RAMPDS and PKARAMPDS, for the SRAMs of peripherals without a model.
-const OTHER_PDS: u32 = 1 << 9 | 1 << 12;
+const DC1RAMPDS: u32 = 1 << 9;
+const PKARAMPDS: u32 = 1 << 12;
 const SRAM4FWU: u32 = 1 << 13;
 const FLASHFWU: u32 = 1 << 14;
 const SRDRUN: u32 = 1 << 31;
@@ -595,7 +595,8 @@ impl Pwr {
         if value & ICRAMPDS != 0 {
             return refused("the ICACHE's SRAM switched off in Stop mode (PWR_CR2 ICRAMPDS)");
         }
-        if value & !(SRAM_PDS | PRAMPDS | OTHER_PDS | SRAM4FWU | FLASHFWU | SRDRUN) != 0 {
+        if value & !(SRAM_PDS | PRAMPDS | DC1RAMPDS | PKARAMPDS | SRAM4FWU | FLASHFWU | SRDRUN) != 0
+        {
             return refused("setting a reserved bit of PWR_CR2");
         }
         self.cr2 = value;
