@@ -171,7 +171,8 @@ impl Chip {
     async fn instruction(&mut self) -> Result<(), Deselected> {
         let was_reset_enabled = std::mem::take(&mut self.is_reset_enabled);
         if self.is_continuous {
-            return self.read_continued().await;
+            self.read_continued().await?;
+            return Err(self.spi.ignore().await);
         }
         let code = self.spi.receive().await?;
         if self.is_down && code != 0xAB || self.is_busy() && !self.is_taken_busy(code) {

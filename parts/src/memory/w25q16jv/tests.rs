@@ -821,6 +821,31 @@ fn nobody_knows_what_a_quad_read_gives_beyond_the_memory() {
     assert_eq!(finish(&mut sim, &task), (vec![Some(0xFF)], [Level::Unknown; 4]));
 }
 
+/// A read without its code that goes beyond the memory releases the IOs after
+/// /CS rises, as every instruction does.
+///
+/// Page 61: tSHQZ is 7 ns at most. The RP2040's boot ROM makes such a read to
+/// end the mode, with every IO high as the address.
+#[test]
+fn a_continuous_read_beyond_the_memory_releases_the_ios_after_deselect() {
+    let mut sim = Sim::new();
+    let rails = sim.rails_add("VCC", "GND");
+    let wide = wide_bench(&mut sim, Part::Iq, rails);
+    let task = sim.build(wide.bench).spawn(move |cx| async move {
+        wide.controller.select().await;
+        wide.controller.send(&[0xEB]).await;
+        wide.quad_read(0x000000, 0xA0, 1).await;
+        wide.controller.deselect().await;
+        wide.controller.select().await;
+        wide.quad_read(0xFFFFFF, 0xFF, 0).await;
+        let beyond = wide.quad_clock(None).await;
+        wide.controller.deselect().await;
+        cx.delay(ns(7)).await;
+        (beyond, wide.nets.map(|net| cx.level(net)))
+    });
+    assert_eq!(finish(&mut sim, &task), ([Level::Unknown; 4], [Level::Floating; 4]));
+}
+
 /// An IO that changes less than 1 ns before the rising clock is a finding.
 ///
 /// Page 61: tDVCH, the data in set-up time, is 1 ns. It holds for each pin that
