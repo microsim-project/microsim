@@ -1,0 +1,245 @@
+//! What every peripheral of an LPC has in common on the bus.
+//!
+//! A peripheral is at a Secure address and at a Non-secure one (UM11126 rev 2.8
+//! section 2.1.3), and has a clock that SYSCON turns on. An access while it is
+//! off is a fault, as the manual does not say what one does. So is one while
+//! SYSCON holds the peripheral in reset, which the chip sees to.
+
+use std::collections::BTreeMap;
+
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::task::Registers;
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_desc::Chip;
+
+use crate::syscon::Gate;
+use crate::{SECURE, Shared};
+
+/// The names of a peripheral's registers, for the faults it raises. The chip
+/// names the peripheral.
+#[derive(Clone, Debug)]
+pub(crate) struct Names {
+    base: u32,
+    /// By address.
+    registers: BTreeMap<u32, String>,
+}
+
+impl Names {
+    pub fn new(base: u32, registers: BTreeMap<u32, String>) -> Names {
+        Names { base, registers }
+    }
+
+    /// The fault for an access at `addr` that has no model, naming the register
+    /// there. Those of less than a word, such as the GPIO's byte pin registers,
+    /// are looked for first.
+    fn no_model(&self, addr: u32) -> PeripheralFault {
+        let addr = addr & !SECURE;
+        let register = self.registers.get(&addr).or_else(|| self.registers.get(&(addr & !3)));
+        PeripheralFault::NoModel { register: register.cloned(), offset: addr - self.base }
+    }
+}
+
+/// A register that a model implements. The peripheral's description has to have
+/// it, checked, at the same offset.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Modelled {
+    pub name: &'static str,
+    pub offset: u32,
+    /// Its value after reset, which has to agree with the bits the description
+    /// defines. None where the model decides it, such as for one that differs
+    /// from chip to chip.
+    pub reset: Option<u32>,
+}
+
+/// Check that the description of the peripheral `name` of `chip` has each of a
+/// model's `registers` as the model has it, and checked against the manual.
+pub(crate) fn check(chip: &Chip, name: &str, registers: &[Modelled]) -> Result<(), String> {
+    let peripheral = chip.peripheral(name).ok_or_else(|| format!("it has no {name}"))?;
+    if !peripheral.checked {
+        return Err(format!("{name} has a model, but its description is not checked"));
+    }
+    let base = peripheral.base.ok_or_else(|| format!("its {name} has no base"))?;
+    for modelled in registers {
+        let register = modelled.name;
+        let described = peripheral.registers.iter().find(|other| other.name == register);
+        let described = described
+            .ok_or_else(|| format!("{name} has no {register}, which its model implements"))?;
+        if !described.checked {
+            return Err(format!("{name}.{register} has a model, but is not checked"));
+        }
+        let offset = described.address - base;
+        if offset != modelled.offset {
+            return Err(format!(
+                "{name}.{register} is at offset {offset:#x}, but its model has it at {:#x}",
+                modelled.offset
+            ));
+        }
+        let reset = described.reset;
+        if let Some(value) = modelled.reset
+            && (value ^ reset.value) & reset.defined != 0
+        {
+            return Err(format!(
+                "{name}.{register} resets to {:#010x}, but its model to {value:#010x}",
+                reset.value
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Why a block of registers refuses an access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// The register has no model, or there is none at the offset.
+    NoModel,
+    /// The access asks for something of the peripheral that has no model.
+    Unmodelled(&'static str),
+}
+
+/// The model of a peripheral's registers, by their offsets, as [`Bus`] shows
+/// them to it.
+pub(crate) trait Block: Send + 'static {
+    /// Read the word at `offset`, a multiple of 4.
+    fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused>;
+
+    /// Write the word at `offset`, a multiple of 4.
+    fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused>;
+
+    /// Read less than a word. The manual does not say what that does, but of a
+    /// few registers.
+    fn narrow_read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Refused> {
+        Err(Refused::Unmodelled("a read of less than a word"))
+    }
+
+    /// Write less than a word. See [`Block::narrow_read`].
+    fn narrow_write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Refused> {
+        Err(Refused::Unmodelled("a write of less than a word"))
+    }
+
+    /// Return to the state after a reset of the chip, as after `cause`.
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx);
+
+    /// Return to the state after reset, as SYSCON holds the peripheral in
+    /// reset.
+    fn reset_alone(&mut self, cx: &mut BusCx);
+
+    /// Do whatever is due at `cx.cycle`. See [`Peripheral::poll`].
+    fn poll(&mut self, _cx: &mut BusCx) {}
+
+    /// The interrupts requested at the clock edge `cycle`. See
+    /// [`Peripheral::interrupts`].
+    fn interrupts(&self, _cycle: u64) -> u64 {
+        0
+    }
+}
+
+/// A peripheral on the bus of an LPC: a [`Block`] with the rules that all of
+/// the chip's registers follow.
+#[derive(Clone)]
+pub(crate) struct Bus<B> {
+    pub block: B,
+    pub names: Names,
+    /// The peripheral's clock enable, if it has one that all of it is behind.
+    pub gate: Option<Gate>,
+}
+
+impl<B: Block> Bus<B> {
+    /// Check that the peripheral has its clock.
+    fn clock_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        match self.gate {
+            Some(gate) => gate
+                .check(&cx.shared::<Shared>().gates)
+                .map_err(|what| PeripheralFault::Unmodelled { what }),
+            None => Ok(()),
+        }
+    }
+
+    fn fault(&self, addr: u32, refused: Refused) -> PeripheralFault {
+        match refused {
+            Refused::NoModel => self.names.no_model(addr),
+            Refused::Unmodelled(what) => PeripheralFault::Unmodelled { what },
+        }
+    }
+}
+
+impl<B: Block> MemoryMapped for Bus<B> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.clock_check(cx)?;
+        let offset = (addr & !SECURE) - self.names.base;
+        let value = match size {
+            Size::Word => self.block.read(offset, cx),
+            _ => self.block.narrow_read(offset, size, cx),
+        };
+        value.map_err(|refused| self.fault(addr, refused))
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.clock_check(cx)?;
+        let offset = (addr & !SECURE) - self.names.base;
+        let done = match size {
+            Size::Word => self.block.write(offset, value, cx),
+            _ => self.block.narrow_write(offset, size, value, cx),
+        };
+        done.map_err(|refused| self.fault(addr, refused))
+    }
+}
+
+impl<B: Block> Peripheral for Bus<B> {
+    fn poll(&mut self, cx: &mut BusCx) {
+        self.block.poll(cx);
+    }
+
+    fn interrupts(&self, cycle: u64) -> u64 {
+        self.block.interrupts(cycle)
+    }
+
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.block.reset(cause, cx);
+        Ok(())
+    }
+
+    fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.block.reset_alone(cx);
+        Ok(())
+    }
+}
+
+/// So that a block with a function that runs alongside it can be an
+/// [`Async`](microsim_core::peripheral::task::Async) peripheral.
+impl<B: Block> Registers for Bus<B> {
+    fn interrupts(&self, cycle: u64) -> u64 {
+        self.block.interrupts(cycle)
+    }
+}
+
+/// The registers of a peripheral without a model: touching one stops the run
+/// with a fault that names it.
+pub(crate) struct Unmodelled;
+
+impl Block for Unmodelled {
+    fn read(&mut self, _: u32, _: &mut BusCx) -> Result<u32, Refused> {
+        Err(Refused::NoModel)
+    }
+
+    fn write(&mut self, _: u32, _: u32, _: &mut BusCx) -> Result<(), Refused> {
+        Err(Refused::NoModel)
+    }
+
+    fn narrow_read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, Refused> {
+        Err(Refused::NoModel)
+    }
+
+    fn narrow_write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), Refused> {
+        Err(Refused::NoModel)
+    }
+
+    fn reset(&mut self, _: Reset, _: &mut BusCx) {}
+
+    fn reset_alone(&mut self, _: &mut BusCx) {}
+}

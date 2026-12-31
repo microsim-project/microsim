@@ -1,0 +1,267 @@
+//! SYSCON, the system configuration: UM11126 rev 2.8 chapter 4.
+//!
+//! It turns the clocks of the peripherals and of most of the RAM on and off,
+//! with AHBCLKCTRL, and holds peripherals in reset, with PRESETCTRL. A register
+//! of either has a second and a third that set and clear its bits.
+//!
+//! The clocks of SRAM 1 to 4 and of the USB's RAM are off after reset (tables
+//! 55 and 57). An access to a RAM without its clock, or that is held in reset,
+//! is a fault, as the manual does not say what one does. SRAM 0 and SRAM X
+//! always have theirs.
+//!
+//! Not modelled, and faults: turning the clocks of the flash and its controller
+//! off, or resetting them.
+// TODO: section 11.3 has the boot loader turn on the clock of the analog
+// control, which table 57 has off after reset. Measure what a program finds,
+// for the RAMs too.
+
+use microsim_core::peripheral::{BusCx, Guard, MemoryRequest, Reset};
+use microsim_desc::{Chip, Peripheral};
+
+use crate::Shared;
+use crate::bus::{Block, Modelled, Refused};
+
+/// The registers for the clocks and the resets, each in threes.
+const PRESETCTRL: u32 = 0x100;
+const PRESETCTRLSET: u32 = 0x120;
+const PRESETCTRLCLR: u32 = 0x140;
+const AHBCLKCTRL: u32 = 0x200;
+const AHBCLKCTRLSET: u32 = 0x220;
+const AHBCLKCTRLCLR: u32 = 0x240;
+
+/// The bits of AHBCLKCTRL0 to 2 (tables 55 to 57).
+const CLOCKS: [u32; 3] = [0x0CFF_E9FA, 0x0E47_FC07, 0x79FF_A1FE];
+/// The bits of PRESETCTRL0 to 2 (tables 45 to 47). GPIO 2 and 3 have none.
+const RESETS: [u32; 3] = [CLOCKS[0] & !(3 << 16), CLOCKS[1], CLOCKS[2]];
+/// FLASH and FMC, whose clocks are the ones that are on after reset.
+const FLASH: u32 = 1 << 8 | 1 << 7;
+const CLOCKS_RESET: [u32; 3] = [FLASH, 0, 0];
+
+/// The RAMs with a clock enable, by their names in the description: the number
+/// of its register and its bit.
+const RAMS: [(&str, usize, u32); 5] = [
+    ("sram1", 0, 1 << 3),
+    ("sram2", 0, 1 << 4),
+    ("sram3", 0, 1 << 5),
+    ("sram4", 0, 1 << 6),
+    ("usb_sram", 2, 1 << 6),
+];
+
+/// The registers the model implements. The others are faults.
+pub(crate) const REGISTERS: &[Modelled] = &[
+    Modelled { name: "PRESETCTRL0", offset: 0x100, reset: Some(0) },
+    Modelled { name: "PRESETCTRL1", offset: 0x104, reset: Some(0) },
+    Modelled { name: "PRESETCTRL2", offset: 0x108, reset: Some(0) },
+    Modelled { name: "PRESETCTRLSET0", offset: 0x120, reset: None },
+    Modelled { name: "PRESETCTRLSET1", offset: 0x124, reset: None },
+    Modelled { name: "PRESETCTRLSET2", offset: 0x128, reset: None },
+    Modelled { name: "PRESETCTRLCLR0", offset: 0x140, reset: None },
+    Modelled { name: "PRESETCTRLCLR1", offset: 0x144, reset: None },
+    Modelled { name: "PRESETCTRLCLR2", offset: 0x148, reset: None },
+    Modelled { name: "AHBCLKCTRL0", offset: 0x200, reset: Some(CLOCKS_RESET[0]) },
+    Modelled { name: "AHBCLKCTRL1", offset: 0x204, reset: Some(0) },
+    Modelled { name: "AHBCLKCTRL2", offset: 0x208, reset: Some(0) },
+    Modelled { name: "AHBCLKCTRLSET0", offset: 0x220, reset: None },
+    Modelled { name: "AHBCLKCTRLSET1", offset: 0x224, reset: None },
+    Modelled { name: "AHBCLKCTRLSET2", offset: 0x228, reset: None },
+    Modelled { name: "AHBCLKCTRLCLR0", offset: 0x240, reset: None },
+    Modelled { name: "AHBCLKCTRLCLR1", offset: 0x244, reset: None },
+    Modelled { name: "AHBCLKCTRLCLR2", offset: 0x248, reset: None },
+];
+
+/// The clock enable of a peripheral: a bit of an AHBCLKCTRL register.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Gate {
+    register: usize,
+    mask: u32,
+}
+
+impl Gate {
+    /// The bit `bit` of AHBCLKCTRL`register`.
+    pub const fn new(register: usize, bit: u32) -> Gate {
+        Gate { register, mask: 1 << bit }
+    }
+
+    /// That of `peripheral`, if its description has one.
+    pub fn of(peripheral: &Peripheral) -> Option<Result<Gate, String>> {
+        let gate = peripheral.gate.as_ref()?;
+        let registers = ["AHBCLKCTRL0", "AHBCLKCTRL1", "AHBCLKCTRL2"];
+        let register = registers.iter().position(|register| gate.register == *register);
+        let new = register.filter(|_| gate.peripheral == "SYSCON").filter(|&register| {
+            let mask = 1 << gate.bit;
+            let at_reset = CLOCKS_RESET[register] & mask != 0;
+            CLOCKS[register] & mask != 0 && gate.on_when_set && gate.on_at_reset == at_reset
+        });
+        let refused = || format!("its {} has a clock enable that SYSCON has not", peripheral.name);
+        Some(new.map(|register| Gate::new(register, gate.bit)).ok_or_else(refused))
+    }
+
+    /// Check that the clock is on, or say what an access without it is.
+    pub fn check(self, gates: &Gates) -> Result<(), &'static str> {
+        match gates.clocks[self.register] & self.mask {
+            0 => Err([
+                "an access to it while its clock is off (AHBCLKCTRL0)",
+                "an access to it while its clock is off (AHBCLKCTRL1)",
+                "an access to it while its clock is off (AHBCLKCTRL2)",
+            ][self.register]),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The clocks and the resets of the peripherals, which all of them see.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Gates {
+    /// AHBCLKCTRL0 to 2.
+    clocks: [u32; 3],
+    /// PRESETCTRL0 to 2.
+    held: [u32; 3],
+}
+
+impl Gates {
+    /// As after reset.
+    pub const RESET: Gates = Gates { clocks: CLOCKS_RESET, held: [0; 3] };
+
+    /// Why a RAM behind `mask` of the registers `register` cannot be used, if
+    /// it cannot.
+    fn ram_refusal(&self, register: usize, mask: u32) -> Option<&'static str> {
+        if self.clocks[register] & mask == 0 {
+            Some("an access to a RAM whose clock is off in AHBCLKCTRL of SYSCON")
+        } else if self.held[register] & mask != 0 {
+            Some("an access to a RAM that PRESETCTRL of SYSCON holds in reset")
+        } else {
+            None
+        }
+    }
+}
+
+/// The registers of SYSCON.
+pub(crate) struct Syscon {
+    /// The peripherals that PRESETCTRL resets, by the number of the register,
+    /// the bit and the base address.
+    resets: Vec<(usize, u32, u32)>,
+    rams: Vec<Ram>,
+}
+
+/// One of the [`RAMS`].
+struct Ram {
+    start: u32,
+    register: usize,
+    mask: u32,
+    /// Why an access to it faults, as the memory was last told.
+    refuses: Option<&'static str>,
+}
+
+impl Syscon {
+    /// That of `chip`.
+    pub fn new(chip: &Chip) -> Result<Syscon, String> {
+        let mut resets = Vec::new();
+        for peripheral in &chip.peripherals {
+            if let (Some(gate), Some(base)) = (Gate::of(peripheral), peripheral.base) {
+                let gate = gate?;
+                resets.push((gate.register, gate.mask, base));
+            }
+        }
+        let rams = RAMS.iter().map(|&(name, register, mask)| {
+            let ram = chip.memories.iter().find(|memory| memory.name == name);
+            let ram = ram.ok_or_else(|| format!("its description has no memory {name}"))?;
+            Ok(Ram { start: ram.start, register, mask, refuses: None })
+        });
+        let rams = rams.collect::<Result<_, String>>()?;
+        Ok(Syscon { resets, rams })
+    }
+
+    /// Have the clocks and the resets be `new`.
+    fn gates_set(&self, new: Gates, cx: &mut BusCx) -> Result<(), Refused> {
+        for (new, bits) in [(new.clocks, CLOCKS), (new.held, RESETS)] {
+            if new.iter().zip(bits).any(|(new, bits)| new & !bits != 0) {
+                let what = "setting a reserved bit of AHBCLKCTRL or PRESETCTRL";
+                return Err(Refused::Unmodelled(what));
+            }
+        }
+        if new.clocks[0] & FLASH != FLASH {
+            return Err(Refused::Unmodelled("turning the clock of the flash off"));
+        }
+        if new.held[0] & FLASH != 0 {
+            return Err(Refused::Unmodelled("holding the flash controller in reset"));
+        }
+        let old = cx.shared::<Shared>().gates;
+        for &(register, mask, base) in &self.resets {
+            if (old.held[register] ^ new.held[register]) & mask != 0 {
+                cx.peripheral_reset(base, new.held[register] & mask != 0);
+            }
+        }
+        cx.shared_mut::<Shared>().gates = new;
+        Ok(())
+    }
+}
+
+/// Have an access to the RAM at `start` fault with `what`, or let it through.
+fn ram_refuse(start: u32, what: Option<&'static str>, cx: &mut BusCx) {
+    let guard = |what| Guard { private: None, own_code: true, read_only: Vec::new(), what };
+    cx.memory(MemoryRequest::Guard { addr: start, guard: what.map(guard) });
+    cx.memory(MemoryRequest::ForbidCode { addr: start, what });
+}
+
+/// Which of three registers is at `offset`, if one of those from `first` on is.
+fn index(offset: u32, first: u32) -> Option<usize> {
+    let index = offset.checked_sub(first)? / 4;
+    (index < 3).then_some(index as usize)
+}
+
+impl Block for Syscon {
+    fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
+        let gates = cx.shared::<Shared>().gates;
+        if let Some(index) = index(offset, PRESETCTRL) {
+            return Ok(gates.held[index]);
+        }
+        if let Some(index) = index(offset, AHBCLKCTRL) {
+            return Ok(gates.clocks[index]);
+        }
+        let write_only = [PRESETCTRLSET, PRESETCTRLCLR, AHBCLKCTRLSET, AHBCLKCTRLCLR];
+        if write_only.iter().any(|&first| index(offset, first).is_some()) {
+            return Err(Refused::Unmodelled("a read of a register that is only written"));
+        }
+        Err(Refused::NoModel)
+    }
+
+    fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        let mut gates = cx.shared::<Shared>().gates;
+        if let Some(index) = index(offset, PRESETCTRL) {
+            gates.held[index] = value;
+        } else if let Some(index) = index(offset, PRESETCTRLSET) {
+            gates.held[index] |= value;
+        } else if let Some(index) = index(offset, PRESETCTRLCLR) {
+            gates.held[index] &= !value;
+        } else if let Some(index) = index(offset, AHBCLKCTRL) {
+            gates.clocks[index] = value;
+        } else if let Some(index) = index(offset, AHBCLKCTRLSET) {
+            gates.clocks[index] |= value;
+        } else if let Some(index) = index(offset, AHBCLKCTRLCLR) {
+            gates.clocks[index] &= !value;
+        } else {
+            return Err(Refused::NoModel);
+        }
+        self.gates_set(gates, cx)
+    }
+
+    /// The chip lets go of the peripherals itself.
+    fn reset(&mut self, _: Reset, cx: &mut BusCx) {
+        cx.shared_mut::<Shared>().gates = Gates::RESET;
+    }
+
+    /// Tell the RAMs whose clock or reset changed, which a poll can only do.
+    fn poll(&mut self, cx: &mut BusCx) {
+        let gates = cx.shared::<Shared>().gates;
+        for ram in &mut self.rams {
+            let refuses = gates.ram_refusal(ram.register, ram.mask);
+            if std::mem::replace(&mut ram.refuses, refuses) != refuses {
+                ram_refuse(ram.start, refuses, cx);
+            }
+        }
+    }
+
+    fn reset_alone(&mut self, _: &mut BusCx) {
+        unreachable!("nothing holds SYSCON in reset")
+    }
+}

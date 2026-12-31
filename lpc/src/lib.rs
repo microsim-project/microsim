@@ -4,8 +4,10 @@
 
 pub mod blueprint;
 mod boot;
+mod bus;
+mod groups;
 pub mod lpc55s69;
-mod unmodelled;
+mod syscon;
 
 use microsim_desc::{Chip, Error};
 
@@ -17,3 +19,9 @@ pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[lpc55s69::description];
 /// are at an address with it and at the one without (UM11126 rev 2.8 section
 /// 2.1.3).
 const SECURE: u32 = 1 << 28;
+
+/// What the peripherals of a chip share.
+#[derive(Clone)]
+struct Shared {
+    gates: syscon::Gates,
+}

@@ -50,7 +50,11 @@ flash = { start = 0x0000_0000, size = 0x9_D800, checked = true }
 pfr = { start = 0x0009_D800, size = 0x2800, checked = true }
 rom = { start = 0x0300_0000, size = 0x2_0000, checked = true }
 sramx = { start = 0x0400_0000, size = 0x8000, checked = true }
-sram = { start = 0x2000_0000, size = 0x4_4000, checked = true }
+sram0 = { start = 0x2000_0000, size = 0x1_0000, checked = true }
+sram1 = { start = 0x2001_0000, size = 0x1_0000, checked = true }
+sram2 = { start = 0x2002_0000, size = 0x1_0000, checked = true }
+sram3 = { start = 0x2003_0000, size = 0x1_0000, checked = true }
+sram4 = { start = 0x2004_0000, size = 0x4000, checked = true }
 usb_sram = { start = 0x4010_0000, size = 0x4000, checked = true }
 
 # Data sheet table 1.
@@ -62,7 +66,12 @@ LPC55S69JEV98 = { package = "VFBGA98", checked = true }
 
 # UM11126 tables 5, 6 and 295 give the addresses, and table 8 the interrupts of
 # CPU0. Interrupt 0 is that of the watchdog, the brown-out detector and the
-# flash controller together. The clock enable bits are not described.
+# flash controller together.
+#
+# UM11126 tables 55 to 57 give the clock enable bits. The functions of a Flexcomm
+# interface have its own. The full-speed USB host has a second one,
+# USB0_HOSTM, for what it does on the bus, and the GPIO has one for each port:
+# bits 14 to 17 of AHBCLKCTRL0.
 
 [peripheral.SYSCON]
 kind = "syscon"
@@ -74,6 +83,7 @@ checked = true
 kind = "iocon"
 base = 0x4000_1000
 size = 0x1000
+gate = { register = "SYSCON.AHBCLKCTRL0", bit = 13 }
 checked = true
 
 [peripheral.GINT0]
@@ -81,6 +91,7 @@ kind = "gint"
 base = 0x4000_2000
 size = 0x1000
 interrupts = { global = 2 }
+gate = { register = "SYSCON.AHBCLKCTRL0", bit = 19 }
 checked = true
 
 [peripheral.GINT1]
@@ -88,6 +99,7 @@ kind = "gint"
 base = 0x4000_3000
 size = 0x1000
 interrupts = { global = 3 }
+gate = { register = "SYSCON.AHBCLKCTRL0", bit = 19 }
 checked = true
 
 [peripheral.PINT]
@@ -95,6 +107,7 @@ kind = "pint"
 base = 0x4000_4000
 size = 0x1000
 interrupts = { PINT0 = 4, PINT1 = 5, PINT2 = 6, PINT3 = 7, PINT4 = 32, PINT5 = 33, PINT6 = 34, PINT7 = 35 }
+gate = { register = "SYSCON.AHBCLKCTRL0", bit = 18 }
 checked = true
 
 [peripheral.SECPINT]
@@ -102,12 +115,14 @@ kind = "secpint"
 base = 0x4000_5000
 size = 0x1000
 interrupts = { PINT0 = 50, PINT1 = 51 }
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 30 }
 checked = true
 
 [peripheral.INPUTMUX]
 kind = "inputmux"
 base = 0x4000_6000
 size = 0x1000
+gate = { register = "SYSCON.AHBCLKCTRL0", bit = 11 }
 checked = true
 
 [peripheral.CTIMER0]
@@ -115,6 +130,7 @@ kind = "ctimer"
 base = 0x4000_8000
 size = 0x1000
 interrupts = { global = 10 }
+gate = { register = "SYSCON.AHBCLKCTRL1", bit = 26 }
 checked = true
 
 [peripheral.CTIMER1]
@@ -122,6 +138,7 @@ kind = "ctimer"
 base = 0x4000_9000
 size = 0x1000
 interrupts = { global = 11 }
+gate = { register = "SYSCON.AHBCLKCTRL1", bit = 27 }
 checked = true
 
 [peripheral.WWDT]
@@ -129,6 +146,7 @@ kind = "wwdt"
 base = 0x4000_C000
 size = 0x1000
 interrupts = { global = 0 }
+gate = { register = "SYSCON.AHBCLKCTRL0", bit = 22 }
 checked = true
 
 [peripheral.MRT0]
@@ -136,6 +154,7 @@ kind = "mrt"
 base = 0x4000_D000
 size = 0x1000
 interrupts = { global = 9 }
+gate = { register = "SYSCON.AHBCLKCTRL1", bit = 0 }
 checked = true
 
 [peripheral.UTICK0]
@@ -143,6 +162,7 @@ kind = "utick"
 base = 0x4000_E000
 size = 0x1000
 interrupts = { global = 8 }
+gate = { register = "SYSCON.AHBCLKCTRL1", bit = 10 }
 checked = true
 
 [peripheral.ANACTRL]
@@ -150,6 +170,7 @@ kind = "anactrl"
 base = 0x4001_3000
 size = 0x1000
 interrupts = { BOD = 0 }
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 27 }
 checked = true
 
 [peripheral.PMC]
@@ -163,6 +184,7 @@ checked = true
 kind = "sysctl"
 base = 0x4002_3000
 size = 0x1000
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 15 }
 checked = true
 
 [peripheral.CTIMER2]
@@ -170,6 +192,7 @@ kind = "ctimer"
 base = 0x4002_8000
 size = 0x1000
 interrupts = { global = 36 }
+gate = { register = "SYSCON.AHBCLKCTRL1", bit = 22 }
 checked = true
 
 [peripheral.CTIMER3]
@@ -177,6 +200,7 @@ kind = "ctimer"
 base = 0x4002_9000
 size = 0x1000
 interrupts = { global = 13 }
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 21 }
 checked = true
 
 [peripheral.CTIMER4]
@@ -184,6 +208,7 @@ kind = "ctimer"
 base = 0x4002_A000
 size = 0x1000
 interrupts = { global = 37 }
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 22 }
 checked = true
 
 [peripheral.RTC]
@@ -191,6 +216,7 @@ kind = "rtc"
 base = 0x4002_C000
 size = 0x1000
 interrupts = { global = 29 }
+gate = { register = "SYSCON.AHBCLKCTRL0", bit = 23 }
 checked = true
 
 [peripheral.OSTIMER]
@@ -198,6 +224,7 @@ kind = "ostimer"
 base = 0x4002_D000
 size = 0x1000
 interrupts = { global = 38 }
+gate = { register = "SYSCON.AHBCLKCTRL1", bit = 1 }
 checked = true
 
 [peripheral.FLASH]
@@ -205,6 +232,7 @@ kind = "flash"
 base = 0x4003_4000
 size = 0x1000
 interrupts = { global = 0 }
+gate = { register = "SYSCON.AHBCLKCTRL0", bit = 7, reset = true }
 checked = true
 
 [peripheral.PRINCE]
@@ -218,12 +246,14 @@ kind = "usbphy"
 base = 0x4003_8000
 size = 0x1000
 interrupts = { global = 46 }
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 7 }
 checked = true
 
 [peripheral.RNG]
 kind = "rng"
 base = 0x4003_A000
 size = 0x1000
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 13 }
 checked = true
 
 [peripheral.PUF]
@@ -231,6 +261,7 @@ kind = "puf"
 base = 0x4003_B000
 size = 0x1000
 interrupts = { global = 56 }
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 23 }
 checked = true
 
 [peripheral.PLU]
@@ -238,6 +269,7 @@ kind = "plu"
 base = 0x4003_D000
 size = 0x1000
 interrupts = { global = 52 }
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 20 }
 checked = true
 
 [peripheral.DMA0]
@@ -246,6 +278,7 @@ variant = "dma0"
 base = 0x4008_2000
 size = 0x1000
 interrupts = { global = 1 }
+gate = { register = "SYSCON.AHBCLKCTRL0", bit = 20 }
 checked = true
 
 [peripheral.USB0]
@@ -253,6 +286,7 @@ kind = "usb"
 base = 0x4008_4000
 size = 0x1000
 interrupts = { global = 28, NEEDCLK = 27 }
+gate = { register = "SYSCON.AHBCLKCTRL1", bit = 25 }
 checked = true
 
 [peripheral.SCT0]
@@ -260,6 +294,7 @@ kind = "sct"
 base = 0x4008_5000
 size = 0x1000
 interrupts = { global = 12 }
+gate = { register = "SYSCON.AHBCLKCTRL1", bit = 2 }
 checked = true
 
 [peripheral.FLEXCOMM0]
@@ -267,6 +302,7 @@ kind = "flexcomm"
 base = 0x4008_6000
 size = 0x1000
 interrupts = { global = 14 }
+gate = { register = "SYSCON.AHBCLKCTRL1", bit = 11 }
 checked = true
 
 [peripheral.USART0]
@@ -306,6 +342,7 @@ kind = "flexcomm"
 base = 0x4008_7000
 size = 0x1000
 interrupts = { global = 15 }
+gate = { register = "SYSCON.AHBCLKCTRL1", bit = 12 }
 checked = true
 
 [peripheral.USART1]
@@ -345,6 +382,7 @@ kind = "flexcomm"
 base = 0x4008_8000
 size = 0x1000
 interrupts = { global = 16 }
+gate = { register = "SYSCON.AHBCLKCTRL1", bit = 13 }
 checked = true
 
 [peripheral.USART2]
@@ -384,6 +422,7 @@ kind = "flexcomm"
 base = 0x4008_9000
 size = 0x1000
 interrupts = { global = 17 }
+gate = { register = "SYSCON.AHBCLKCTRL1", bit = 14 }
 checked = true
 
 [peripheral.USART3]
@@ -423,6 +462,7 @@ kind = "flexcomm"
 base = 0x4008_A000
 size = 0x1000
 interrupts = { global = 18 }
+gate = { register = "SYSCON.AHBCLKCTRL1", bit = 15 }
 checked = true
 
 [peripheral.USART4]
@@ -462,6 +502,7 @@ kind = "mailbox"
 base = 0x4008_B000
 size = 0x1000
 interrupts = { global = 31 }
+gate = { register = "SYSCON.AHBCLKCTRL0", bit = 26 }
 checked = true
 
 [peripheral.GPIO]
@@ -475,12 +516,14 @@ kind = "usbhsd"
 base = 0x4009_4000
 size = 0x1000
 interrupts = { global = 47, NEEDCLK = 48 }
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 5 }
 checked = true
 
 [peripheral.CRC_ENGINE]
 kind = "crc"
 base = 0x4009_5000
 size = 0x1000
+gate = { register = "SYSCON.AHBCLKCTRL0", bit = 21 }
 checked = true
 
 [peripheral.FLEXCOMM5]
@@ -488,6 +531,7 @@ kind = "flexcomm"
 base = 0x4009_6000
 size = 0x1000
 interrupts = { global = 19 }
+gate = { register = "SYSCON.AHBCLKCTRL1", bit = 16 }
 checked = true
 
 [peripheral.USART5]
@@ -527,6 +571,7 @@ kind = "flexcomm"
 base = 0x4009_7000
 size = 0x1000
 interrupts = { global = 20 }
+gate = { register = "SYSCON.AHBCLKCTRL1", bit = 17 }
 checked = true
 
 [peripheral.USART6]
@@ -566,6 +611,7 @@ kind = "flexcomm"
 base = 0x4009_8000
 size = 0x1000
 interrupts = { global = 21 }
+gate = { register = "SYSCON.AHBCLKCTRL1", bit = 18 }
 checked = true
 
 [peripheral.USART7]
@@ -605,6 +651,7 @@ kind = "sdif"
 base = 0x4009_B000
 size = 0x1000
 interrupts = { global = 42 }
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 3 }
 checked = true
 
 [peripheral.DBGMAILBOX]
@@ -619,6 +666,7 @@ kind = "flexcomm"
 base = 0x4009_F000
 size = 0x1000
 interrupts = { global = 59 }
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 28 }
 checked = true
 
 [peripheral.SPI8]
@@ -634,6 +682,7 @@ kind = "adc"
 base = 0x400A_0000
 size = 0x1000
 interrupts = { global = 22 }
+gate = { register = "SYSCON.AHBCLKCTRL0", bit = 27 }
 checked = true
 
 [peripheral.USBFSH]
@@ -641,6 +690,7 @@ kind = "usbfsh"
 base = 0x400A_2000
 size = 0x1000
 interrupts = { global = 28 }
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 17 }
 checked = true
 
 [peripheral.USBHSH]
@@ -648,6 +698,7 @@ kind = "usbhsh"
 base = 0x400A_3000
 size = 0x1000
 interrupts = { global = 47 }
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 4 }
 checked = true
 
 [peripheral.HASHCRYPT]
@@ -655,6 +706,7 @@ kind = "hashcrypt"
 base = 0x400A_4000
 size = 0x1000
 interrupts = { global = 54 }
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 18 }
 checked = true
 
 [peripheral.CASPER]
@@ -662,6 +714,7 @@ kind = "casper"
 base = 0x400A_5000
 size = 0x1000
 interrupts = { global = 55 }
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 24 }
 checked = true
 
 [peripheral.POWERQUAD]
@@ -669,6 +722,7 @@ kind = "powerquad"
 base = 0x400A_6000
 size = 0x1000
 interrupts = { global = 57 }
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 19 }
 checked = true
 
 [peripheral.DMA1]
@@ -677,12 +731,14 @@ variant = "dma1"
 base = 0x400A_7000
 size = 0x1000
 interrupts = { global = 58 }
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 1 }
 checked = true
 
 [peripheral.SECGPIO]
 kind = "secgpio"
 base = 0x400A_8000
 size = 0x4000
+gate = { register = "SYSCON.AHBCLKCTRL2", bit = 29 }
 checked = true
 
 [peripheral.AHB_SECURE_CTRL]

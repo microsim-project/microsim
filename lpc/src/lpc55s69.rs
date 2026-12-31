@@ -9,10 +9,15 @@
 //! peripherals are at a Non-secure address and at the Secure one 0x1000_0000
 //! above (UM11126 section 2.1.3).
 //!
-//! No peripheral has a model yet. All are on the bus, and touching a register
-//! stops the run with a fault that names it. So does the use of the boot ROM
-//! and of the end of the flash, which has the protected flash region. CPU1 is
-//! not there: it is held in reset until firmware starts it through SYSCON.
+//! SYSCON has its clock enables and its peripheral resets. A peripheral or a
+//! RAM is a fault to use while its clock is off or it is held in reset. After
+//! reset only SRAM 0 and SRAM X have a clock among the RAMs.
+//!
+//! No other peripheral has a model yet. All are on the bus, and touching a
+//! register stops the run with a fault that names it. So does the use of the
+//! boot ROM and of the end of the flash, which has the protected flash region.
+//! CPU1 is not there: it is held in reset until firmware starts it through
+//! SYSCON.
 //!
 //! The boot ROM's work is not modelled but for its choice of how to start the
 //! image. A plain image starts, in Secure state or, if its type says that it is
@@ -38,12 +43,15 @@ use std::sync::OnceLock;
 use microsim_arm::mcu::{Builder, Describe};
 use microsim_arm::v8m;
 use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
+use microsim_core::peripheral::PeripheralId;
 use microsim_core::sim;
 pub use microsim_core::sim::Stop;
 use microsim_desc::{Armv8mCore, Chip, Core, Error, Part};
 
-use crate::unmodelled::{Area, Unmodelled, groups};
-use crate::{SECURE, boot};
+use crate::bus::{self, Block, Bus, Names, Unmodelled};
+use crate::groups::{Area, Group, groups};
+use crate::syscon::{self, Syscon};
+use crate::{SECURE, Shared, boot};
 
 /// An LPC55S69 in a simulation.
 pub type Mcu = microsim_core::chip::Machine<v8m::Cpu>;
@@ -108,7 +116,7 @@ const CHIP: &str = include_str!("../chips/lpc55/lpc55s69.toml");
 const SYST_CALIB: u32 = 0;
 
 /// The RAMs, by their names in the description.
-const RAMS: [&str; 3] = ["sramx", "sram", "usb_sram"];
+const RAMS: [&str; 7] = ["sramx", "sram0", "sram1", "sram2", "sram3", "sram4", "usb_sram"];
 
 /// What has no model and is no peripheral, by its name in the description, on
 /// the bus and in a fault.
@@ -222,11 +230,15 @@ impl Config {
             }
         }
         for group in groups(&chip.peripherals).map_err(refused)? {
-            let peripheral = Unmodelled::new(&group);
-            let id = builder.peripheral(&group.name(), group.first, group.last, peripheral);
-            if self.trust_zone {
-                builder.claim(id, group.first | SECURE, group.last | SECURE);
+            match &group.name()[..] {
+                "SYSCON" => {
+                    bus::check(chip, "SYSCON", syscon::REGISTERS).map_err(refused)?;
+                    let syscon = Syscon::new(chip).map_err(refused)?;
+                    self.group_add(&mut builder, &group, syscon)
+                }
+                _ => self.group_add(&mut builder, &group, Unmodelled),
             }
+            .map_err(refused)?;
         }
         match self.trust_zone {
             true => {
@@ -238,8 +250,25 @@ impl Config {
             }
             false => secure_refuse(&mut builder),
         }
+        builder.shared(Shared { gates: syscon::Gates::RESET });
         builder.unmapped("BOOT", boot::new(flash, self.trust_zone));
         Ok(builder)
+    }
+
+    /// Put `block` on the bus, as the registers of `group`.
+    fn group_add(
+        &self,
+        builder: &mut Builder<v8m::Config>,
+        group: &Group,
+        block: impl Block,
+    ) -> Result<PeripheralId, String> {
+        let (names, gate) = (Names::new(group.first, group.registers()), group.gate()?);
+        let bus = Bus { block, names, gate };
+        let id = builder.peripheral(&group.name(), group.first, group.last, bus);
+        if self.trust_zone {
+            builder.claim(id, group.first | SECURE, group.last | SECURE);
+        }
+        Ok(id)
     }
 }
 
