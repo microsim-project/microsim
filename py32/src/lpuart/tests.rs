@@ -15,6 +15,8 @@ use super::*;
 use crate::py32f032::{Config, device};
 use crate::testing::{Bench, LSE_PADS, crystal_add};
 
+mod modes;
+
 const LPUART1: u32 = 0x4000_8000;
 /// RM section 12.1.3.
 const IRQ: u32 = 29;
@@ -181,7 +183,8 @@ fn what_is_not_modelled_is_refused() {
         (reg::CR1, 1 << 15, "reserved"),
         (reg::CR1, 1 << 29, "reserved"),
         (reg::CR1, 1 << 13, "mute"),
-        (reg::CR2, 1 << 20, "LPUART_CR2"),
+        (reg::CR2, 1 << 20, "TXOE_ALWAYS_ON"),
+        (reg::CR2, 1 << 14, "reserved"),
         (reg::CR3, 1 << 22, "LPUART_CR3"),
         (reg::RQR, 1 << 3, "reserved"),
         (reg::RQR, 1 << 1, "LPUART_RQR"),

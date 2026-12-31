@@ -37,8 +37,8 @@ pub const REGISTERS: &[ModelledRegister] = &[
 
 /// Its signals.
 pub const SIGNALS: &[(&str, Direction)] = &[
-    ("TX", Direction::Out),
-    ("RX", Direction::In),
+    ("TX", Direction::Both),
+    ("RX", Direction::Both),
     ("CTS", Direction::In),
     ("RTS", Direction::Out),
 ];

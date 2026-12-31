@@ -199,7 +199,9 @@
 //! after a reset, and there is no RXFRQ. Its transmitter takes values below
 //! 0x400. RCC gives it PCLK, SYSCLK, the LSI or the LSE. With UESM, on the LSI
 //! or the LSE, it receives in Stop mode, where only RXNE wakes the chip,
-//! through a direct line of EXTI (table 29-5).
+//! through a direct line of EXTI (table 29-5). Its half-duplex mode, inverted
+//! and swapped pins, and MSB first are in [`puya`], and are not modelled for
+//! the others.
 //!
 //! Not modelled, and a fault when selected: oversampling by 8, one-bit
 //! sampling, the receiver timeout, character match, mute mode, break
@@ -248,7 +250,9 @@ use crate::clocks::{Apb, apb_of};
 use crate::dmamux::Requests;
 use crate::exti::DirectLine;
 use crate::gate::{self, Gate, Hold, InStop, Kernel, is_unclocked};
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, input_signal,
+};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -258,6 +262,7 @@ const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 pub mod f4;
 mod fifo;
+pub mod puya;
 
 use fifo::Received;
 
@@ -567,6 +572,13 @@ fn variant_add(
     let tx_signal = cx.signal(&format!("{name}_TX"));
     let tx = cx.sim.driver_add(tx_signal, INTERNAL);
     let rx = cx.signal(&format!("{name}_RX"));
+    let (rx, across) = if matches!(series, Series::Puya(_)) {
+        let [tx_in, rx_in] =
+            ["TX", "RX"].map(|pin| cx.signal(&input_signal(&format!("{name}_{pin}"))));
+        (rx_in, Some((cx.sim.driver_add(rx, INTERNAL), tx_in)))
+    } else {
+        (rx, None)
+    };
     let cts = cx.signal(&format!("{name}_CTS"));
     // The descriptions name the pin that RTS shares with DE, and CK.
     let is_u5 = matches!(series, Series::U5);
@@ -579,7 +591,7 @@ fn variant_add(
     };
     let rts_signal = cx.signal(&format!("{name}_{rts}"));
     let rts = cx.sim.driver_add(rts_signal, INTERNAL);
-    let pins = Pins { tx, rx, cts, rts };
+    let pins = Pins { tx, rx, across, cts, rts };
     let requests = Requests::add(name, cx);
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
     let mut regs = Regs::new(description, variant, cx.gate(name), irq, pins, requests);
@@ -598,7 +610,7 @@ async fn behaviour(cx: Cx<Regs>) {
 /// Wait while data waits that CTS holds back: until a kernel edge sees CTS
 /// low.
 async fn clear_to_send(cx: &Cx<Regs>) {
-    let cts = cx.regs(|regs| regs.pins.cts);
+    let (cts, tx) = cx.regs(|regs| (regs.pins.cts, regs.pins.tx));
     while cx.regs(|regs| regs.cr3 & CTSE != 0 && !regs.tx.is_empty()) {
         let (time, level) = cx.nets(|nets, clock| {
             let now = clock.time_of_edge(cx.now());
@@ -610,6 +622,7 @@ async fn clear_to_send(cx: &Cx<Regs>) {
         if let Some(finding) = Finding::unclear_input(level, cts, time, "a USART's CTS") {
             cx.report(finding);
         }
+        cx.drive(tx, cx.regs(|regs| regs.tx_at_rest()));
         sim::first([cx.changed(cts), cx.written()]).await;
         // The first edge after the change sees it.
         cx.clocks(1).await;
@@ -659,17 +672,19 @@ async fn frames_send(cx: &Cx<Regs>, epoch: u64) -> Option<bool> {
         clear_to_send(cx).await;
         still_sending(cx, epoch)?;
         let Some((byte, timing)) = cx.regs(Regs::load_shifter) else {
+            cx.drive(tx, cx.regs(|regs| regs.tx_at_rest()));
             return Some(sent);
         };
         cx.access(Regs::drive_requests);
         sent = true;
-        cx.drive(tx, Drive::Low);
+        let drive = |high| cx.drive(tx, cx.regs(|regs| regs.tx_drive(high)));
+        drive(false);
         sending(cx, epoch, timing.advance(&mut sent_bits, 1)).await?;
         for index in 0..timing.data_bits {
-            cx.drive(tx, if byte >> index & 1 != 0 { Drive::High } else { Drive::Low });
+            drive(byte >> index & 1 != 0);
             sending(cx, epoch, timing.advance(&mut sent_bits, 1)).await?;
         }
-        cx.drive(tx, Drive::High);
+        drive(true);
         sending(cx, epoch, timing.advance(&mut sent_bits, timing.stop_bits)).await?;
     }
 }
@@ -703,19 +718,23 @@ async fn transmit(cx: &Cx<Regs>) {
 }
 
 async fn receive(cx: &Cx<Regs>) {
-    let rx = cx.regs(|regs| regs.pins.rx);
     // When an idle frame after the last frame is decided, while the receiver
     // that took that frame is on: see [`Samples::idle`].
     let mut idle: Option<(u64, u64)> = None;
     loop {
         // Find a falling edge since the receiver started looking.
-        let first = loop {
-            let now = cx.now();
+        let (rx, first) = loop {
+            let (rx, now) = (cx.regs(|regs| regs.rx_pin()), cx.now());
             let found = cx.nets(|nets, clock| {
                 cx.regs(|regs| regs.start_edge(nets, clock, clock.time_of_edge(now)))
             });
             if let Some(first) = found {
-                break first;
+                break (rx, first);
+            }
+            let unclear =
+                cx.nets(|nets, clock| cx.regs(|regs| regs.unclear_start(nets, clock, now)));
+            if let Some(finding) = unclear {
+                cx.report(finding);
             }
             match idle {
                 Some((epoch, _)) if cx.regs(|regs| regs.rx_epoch != epoch) => idle = None,
@@ -788,13 +807,15 @@ async fn receive(cx: &Cx<Regs>) {
 /// Stop mode, let go of its clock until RX falls, and wait for the clock's next
 /// edge then if it had stopped.
 async fn frame_await(cx: &Cx<Regs>, rx: NetId, end: Option<u64>) {
-    let releases = cx.regs(|regs| regs.receives_since.is_some());
+    let (releases, is_puya) = cx.regs(|regs| (regs.receives_since.is_some(), regs.puya.is_some()));
     // What the last frame raised is requested from the next edge on.
     let end = if releases { Some(cx.now() + 1) } else { end };
     let changed = cx.changed(rx);
-    if sim::first([Some(changed), end.map(|end| cx.until(end))].into_iter().flatten()).await.0 == 1
-    {
-        if releases {
+    // A write may select another pin.
+    let written = is_puya.then(|| cx.written());
+    let waits = [Some(changed), end.map(|end| cx.until(end)), written];
+    if sim::first(waits.into_iter().flatten()).await.0 != 0 {
+        if releases && end.is_some_and(|end| cx.now() >= end) {
             cx.access(|regs, bus| {
                 regs.receives_since = None;
                 regs.tell_gate(bus);
@@ -908,7 +929,7 @@ fn level_at(cx: &Cx<Regs>, rx: NetId, cycle: u64) -> bool {
     if let Some(finding) = Finding::unclear_input(level, rx, time, "a USART receiver") {
         cx.report(finding);
     }
-    level == Level::High
+    cx.regs(|regs| regs.received_level(level)) == Level::High
 }
 
 /// The pins of a USART, as the signals that the ports route.
@@ -916,6 +937,9 @@ fn level_at(cx: &Cx<Regs>, rx: NetId, cycle: u64) -> bool {
 struct Pins {
     tx: DriverId,
     rx: NetId,
+    /// Puya's: the driver on RX's pin and the level of TX's, which SWAP
+    /// exchanges with `tx` and `rx`.
+    across: Option<(DriverId, NetId)>,
     cts: NetId,
     /// RTS, which shares its pin with DE, and on some with CK.
     rts: DriverId,
@@ -1179,7 +1203,7 @@ impl Regs {
     /// sets TXE. Returns it with the frame's timing.
     fn load_shifter(&mut self) -> Option<(u16, BitTiming)> {
         let value = self.tx.pop_front()?;
-        let byte = self.frame_word(value);
+        let byte = self.in_line_order(self.frame_word(value));
         self.tx_busy = true;
         Some((byte, self.bit_timing()))
     }
@@ -1200,19 +1224,22 @@ impl Regs {
         if !self.receiver_on() {
             return None;
         }
-        let last = nets.changes_in(self.pins.rx, ..=now).next_back()?;
+        let rx = self.rx_pin();
+        let level = |level| self.received_level(level);
+        let last = nets.changes_in(rx, ..=now).next_back()?;
         let edge = clock.edge_at_or_after(last.time + Time::from_ps(1));
-        let fell = (last.from, last.to) == (Level::High, Level::Low);
+        let fell = (level(last.from), level(last.to)) == (Level::High, Level::Low);
         // While the clock is stopped, RX can rise and fall between two edges,
         // which both see it low.
-        let before = || nets.level_before(self.pins.rx, clock.time_of_edge(edge.saturating_sub(1)));
-        (fell && edge >= self.search_from && before() == Level::High).then_some(edge)
+        let before = || nets.level_before(rx, clock.time_of_edge(edge.saturating_sub(1)));
+        (fell && edge >= self.search_from && level(before()) == Level::High).then_some(edge)
     }
 
     /// Take a frame's word, with its errors, at `cycle`. Returns whether RXNE
     /// is set after it, as it stays with an overrun.
     fn receive(&mut self, word: u16, noise: bool, frame_error: bool, cycle: u64) -> bool {
         self.busy = false;
+        let word = self.in_line_order(word);
         if self.rx.len() == self.rx_capacity() {
             self.ore = true;
             self.raise(Flag::Ore, cycle);
@@ -1330,6 +1357,7 @@ impl Regs {
                 what: "a reserved USART word length (M1 and M0 set)",
             });
         }
+        self.puya_enable_check(value)?;
         // TODO: measure on hardware: whether a write that clears UE and these
         // together changes them (the model: yes. The manuals: they "can only be
         // written when the USART is disabled"). The next write settles it.
@@ -1382,7 +1410,7 @@ impl Regs {
             }
         }
         if !was_sending && sending {
-            cx.drive(self.pins.tx, Drive::High);
+            cx.drive(self.pins.tx, self.tx_at_rest());
             self.idle_frame = true;
             self.tx_busy = true;
         }
@@ -1470,6 +1498,18 @@ impl Regs {
     /// Whether the instance has GTPR and RTOR, which the LPUART lacks.
     fn has_gtpr(&self) -> bool {
         self.variant != Variant::LowPower
+    }
+
+    /// Check that STOP is one of the lengths modelled in `cr2`.
+    fn stop_check(&self, cr2: u32) -> Result<(), PeripheralFault> {
+        let what = if matches!(cr2 & STOP, STOP_1 | STOP_2) {
+            return Ok(());
+        } else if self.puya.is_some() {
+            "a reserved number of stop bits in LPUART_CR2"
+        } else {
+            "USART 0.5 or 1.5 stop bits (smartcard mode)"
+        };
+        Err(PeripheralFault::Unmodelled { what })
     }
 
     /// Registers and fields that can only be written while UE is clear.
@@ -1616,23 +1656,21 @@ impl Regs {
         self.full_in_stop = false;
         match addr - self.base {
             reg::CR1 => self.cr1_write(value, cx)?,
+            reg::CR2 if self.puya.is_some() => self.puya_cr2_write(value, cx)?,
             reg::CR2 => {
                 if value & !STOP != 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "this USART_CR2 setting (only STOP is modelled)",
                     });
                 }
-                if value & STOP != STOP_1 && value & STOP != STOP_2 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "USART 0.5 or 1.5 stop bits (smartcard mode)",
-                    });
-                }
+                self.stop_check(value)?;
                 self.while_disabled(self.cr2, value, "changing USART_CR2 while UE is set")?;
                 self.cr2 = value;
             }
             reg::CR3 => {
                 let value = if self.is_u5 { value & !U5_WUS } else { value };
-                if value & !CR3_MODELLED != 0 {
+                let puya = if self.puya.is_some() { puya::CR3_PUYA } else { 0 };
+                if value & !(CR3_MODELLED | puya) != 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "this USART_CR3 setting (only EIE, DMAR, DMAT, RTSE, CTSE, CTSIE \
                                and the FIFOs' are modelled)",
@@ -1652,6 +1690,11 @@ impl Regs {
                     self.cr3 & (RTSE | CTSE),
                     value & (RTSE | CTSE),
                     "changing USART_CR3's RTSE or CTSE while UE is set",
+                )?;
+                self.while_disabled(
+                    self.cr3 & puya,
+                    value & puya,
+                    "changing a bit of LPUART_CR3 while UE is set that needs it clear",
                 )?;
                 if value & !self.cr3 & CTSE != 0 {
                     self.cts_seen = cx.cycle;
