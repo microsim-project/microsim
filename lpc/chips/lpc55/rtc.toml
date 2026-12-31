@@ -1,0 +1,18 @@
+# The real-time clock, RTC. UM11126 rev 2.8 table 568.
+
+interrupts = ["global"]
+
+[register]
+CTRL = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_X000_0000_00X1", checked = true }
+MATCH = { offset = 0x04, reset = 0xFFFF_FFFF, checked = true }
+COUNT = { offset = 0x08, reset = 0x0000_0000, checked = true }
+WAKE = { offset = 0x0C, reset = "0xXXXX_0000", checked = true }
+SUBSEC = { offset = 0x10, reset = "0xXXXX_0000", checked = true }
+GPREG0 = { offset = 0x40, reset = 0x0000_0000, checked = true }
+GPREG1 = { offset = 0x44, reset = 0x0000_0000, checked = true }
+GPREG2 = { offset = 0x48, reset = 0x0000_0000, checked = true }
+GPREG3 = { offset = 0x4C, reset = 0x0000_0000, checked = true }
+GPREG4 = { offset = 0x50, reset = 0x0000_0000, checked = true }
+GPREG5 = { offset = 0x54, reset = 0x0000_0000, checked = true }
+GPREG6 = { offset = 0x58, reset = 0x0000_0000, checked = true }
+GPREG7 = { offset = 0x5C, reset = 0x0000_0000, checked = true }

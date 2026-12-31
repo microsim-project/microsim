@@ -1,0 +1,18 @@
+# The LPC55S6x series. UM11126 rev 2.8.
+
+spaces = ["main"]
+registers_in = "main"
+
+# The registers are drawn with 32 bits, and the manual says of only a few that
+# they take narrower accesses, so words only: the narrowest choice. The files of
+# those, such as the GPIO's byte pin registers, say so.
+register_size = 32
+widths = [32]
+
+# Table 8 counts the interrupts from 0.
+interrupt_base = 0
+
+# PIO1_5 is bit 37 of the one GPIO, which has 32 for each port. Chapter 16.
+port = "GPIO"
+pad = "PIO{port}_{bit}"
+port_bits = 32

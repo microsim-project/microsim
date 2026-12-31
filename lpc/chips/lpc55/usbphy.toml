@@ -1,0 +1,35 @@
+# The high-speed USB PHY. UM11126 rev 2.8 table 832.
+
+interrupts = ["global"]
+
+[register]
+PWD = { offset = 0x00, reset = 0x001E_1C00, checked = true }
+PWD_SET = { offset = 0x04, reset = 0x001E_1C00, checked = true }
+PWD_CLR = { offset = 0x08, reset = 0x001E_1C00, checked = true }
+PWD_TOG = { offset = 0x0C, reset = 0x001E_1C00, checked = true }
+TX = { offset = 0x10, reset = 0x0A00_0402, checked = true }
+TX_SET = { offset = 0x14, reset = 0x0A00_0402, checked = true }
+TX_CLR = { offset = 0x18, reset = 0x0A00_0402, checked = true }
+TX_TOG = { offset = 0x1C, reset = 0x0A00_0402, checked = true }
+RX = { offset = 0x20, reset = 0x0000_0000, checked = true }
+RX_SET = { offset = 0x24, reset = 0x0000_0000, checked = true }
+RX_CLR = { offset = 0x28, reset = 0x0000_0000, checked = true }
+RX_TOG = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+CTRL = { offset = 0x30, reset = 0xC000_0000, checked = true }
+CTRL_SET = { offset = 0x34, reset = 0xC000_0000, checked = true }
+CTRL_CLR = { offset = 0x38, reset = 0xC000_0000, checked = true }
+CTRL_TOG = { offset = 0x3C, reset = 0xC000_0000, checked = true }
+STATUS = { offset = 0x40, reset = 0x0000_0000, checked = true }
+PLL_SIC = { offset = 0xA0, reset = 0x00D1_2000, checked = true }
+PLL_SIC_SET = { offset = 0xA4, reset = 0x00D1_2000, checked = true }
+PLL_SIC_CLR = { offset = 0xA8, reset = 0x00D1_2000, checked = true }
+PLL_SIC_TOG = { offset = 0xAC, reset = 0x00D1_2000, checked = true }
+USB1_VBUS_DETECT = { offset = 0xC0, reset = 0x0070_0004, checked = true }
+USB1_VBUS_DETECT_SET = { offset = 0xC4, reset = 0x0070_0004, checked = true }
+USB1_VBUS_DETECT_CLR = { offset = 0xC8, reset = 0x0070_0004, checked = true }
+USB1_VBUS_DETECT_TOG = { offset = 0xCC, reset = 0x0070_0004, checked = true }
+USB1_VBUS_DET_STAT = { offset = 0xD0, reset = 0x0000_0000, checked = true }
+ANACTRL = { offset = 0x100, reset = 0x0A00_0402, checked = true }
+ANACTRL_SET = { offset = 0x104, reset = 0x0A00_0402, checked = true }
+ANACTRL_CLR = { offset = 0x108, reset = 0x0A00_0402, checked = true }
+ANACTRL_TOG = { offset = 0x10C, reset = 0x0A00_0402, checked = true }

@@ -14,7 +14,7 @@ flowchart TD
     parts & devices --> proto["proto<br>bus protocols"]
 
     subgraph chips [Chips]
-        py32 --> armchips["stm32<br>rp<br>nrf"]
+        py32 --> armchips["stm32<br>rp<br>nrf<br>lpc"]
         others["avr, stm8<br>msp430, wdc<br>with their cores"]
     end
 

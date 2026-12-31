@@ -1,0 +1,7 @@
+# The CRC engine. UM11126 rev 2.8 table 863.
+
+[register]
+MODE = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000", checked = true }
+SEED = { offset = 0x04, reset = 0x0000_FFFF, checked = true }
+# It reads as SUM, and writes go to WR_DATA.
+SUM_WR_DATA = { offset = 0x08, reset = 0x0000_FFFF, checked = true }

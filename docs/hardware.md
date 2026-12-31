@@ -77,6 +77,11 @@ the GPIOTE, the SAADC, the TIMERs, the RTCs, the WDT, the PWMs, the UART, the
 UARTEs, the SPIs, the SPIMs, the SPISs, the TWIs, the TWIMs, the TWISs, the
 QSPI, the USBD, the TEMP, the RNG, the PPI, the EGUs and the FPU's interrupt.
 
+### NXP LPC, in `microsim-lpc`
+
+The [LPC55S69][lpc55s69], with the first of its Cortex-M33 cores, the flash and
+the RAM. No peripheral has a model yet.
+
 ### Western Design Center, in `microsim-wdc`
 
 A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
@@ -119,6 +124,7 @@ These come with `microsim-board`, and other board files can use them by name:
 [stm8]: https://www.st.com/en/microcontrollers-microprocessors/stm8-8-bit-mcus.html
 [msp430]: https://www.ti.com/microcontrollers-mcus-processors/msp430-microcontrollers/overview.html
 [nrf52840]: https://www.nordicsemi.com/Products/nRF52840
+[lpc55s69]: https://www.nxp.com/products/LPC55S6x
 [rp2040]: https://www.raspberrypi.com/products/rp2040/
 [rp2350]: https://www.raspberrypi.com/products/rp2350/
 [hazard3]: https://github.com/Wren6991/Hazard3

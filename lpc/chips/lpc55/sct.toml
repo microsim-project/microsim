@@ -1,0 +1,110 @@
+# The SCTimer/PWM. UM11126 rev 2.8 table 507.
+
+interrupts = ["global"]
+
+[register]
+CONFIG = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_X00X_XXX1_1110_0000_0000", checked = true }
+CTRL = { offset = 0x04, reset = "0bXXX0_0000_0000_0100_XXX0_0000_0000_0100", checked = true }
+LIMIT = { offset = 0x08, reset = 0x0000_0000, checked = true }
+HALT = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+STOP = { offset = 0x10, reset = 0x0000_0000, checked = true }
+START = { offset = 0x14, reset = 0x0000_0000, checked = true }
+COUNT = { offset = 0x40, reset = 0x0000_0000, checked = true }
+STATE = { offset = 0x44, reset = "0bXXXX_XXXX_XXX0_0000_XXXX_XXXX_XXX0_0000", checked = true }
+INPUT = { offset = 0x48, reset = 0x0000_0000, checked = true }
+REGMODE = { offset = 0x4C, reset = 0x0000_0000, checked = true }
+OUTPUT = { offset = 0x50, reset = "0xXXXX_0000", checked = true }
+OUTPUTDIRCTRL = { offset = 0x54, reset = 0x0000_0000, checked = true }
+RES = { offset = 0x58, reset = 0x0000_0000, checked = true }
+DMAREQ0 = { offset = 0x5C, reset = "0b00XX_XXXX_XXXX_XXXX_0000_0000_0000_0000", checked = true }
+DMAREQ1 = { offset = 0x60, reset = "0b00XX_XXXX_XXXX_XXXX_0000_0000_0000_0000", checked = true }
+EVEN = { offset = 0xF0, reset = "0xXXXX_0000", checked = true }
+EVFLAG = { offset = 0xF4, reset = "0xXXXX_0000", checked = true }
+CONEN = { offset = 0xF8, reset = "0xXXXX_0000", checked = true }
+CONFLAG = { offset = 0xFC, reset = "0b00XX_XXXX_XXXX_XXXX_0000_0000_0000_0000", checked = true }
+# REGMODE decides which of the two each of these is, up to
+# MATCHREL15_CAPCTRL15.
+MATCH0_CAP0 = { offset = 0x100, reset = 0x0000_0000 }
+MATCH1_CAP1 = { offset = 0x104, reset = 0x0000_0000 }
+MATCH2_CAP2 = { offset = 0x108, reset = 0x0000_0000 }
+MATCH3_CAP3 = { offset = 0x10C, reset = 0x0000_0000 }
+MATCH4_CAP4 = { offset = 0x110, reset = 0x0000_0000 }
+MATCH5_CAP5 = { offset = 0x114, reset = 0x0000_0000 }
+MATCH6_CAP6 = { offset = 0x118, reset = 0x0000_0000 }
+MATCH7_CAP7 = { offset = 0x11C, reset = 0x0000_0000 }
+MATCH8_CAP8 = { offset = 0x120, reset = 0x0000_0000 }
+MATCH9_CAP9 = { offset = 0x124, reset = 0x0000_0000 }
+MATCH10_CAP10 = { offset = 0x128, reset = 0x0000_0000 }
+MATCH11_CAP11 = { offset = 0x12C, reset = 0x0000_0000 }
+MATCH12_CAP12 = { offset = 0x130, reset = 0x0000_0000 }
+MATCH13_CAP13 = { offset = 0x134, reset = 0x0000_0000 }
+MATCH14_CAP14 = { offset = 0x138, reset = 0x0000_0000 }
+MATCH15_CAP15 = { offset = 0x13C, reset = 0x0000_0000 }
+MATCHREL0_CAPCTRL0 = { offset = 0x200, reset = 0x0000_0000 }
+MATCHREL1_CAPCTRL1 = { offset = 0x204, reset = 0x0000_0000 }
+MATCHREL2_CAPCTRL2 = { offset = 0x208, reset = 0x0000_0000 }
+MATCHREL3_CAPCTRL3 = { offset = 0x20C, reset = 0x0000_0000 }
+MATCHREL4_CAPCTRL4 = { offset = 0x210, reset = 0x0000_0000 }
+MATCHREL5_CAPCTRL5 = { offset = 0x214, reset = 0x0000_0000 }
+MATCHREL6_CAPCTRL6 = { offset = 0x218, reset = 0x0000_0000 }
+MATCHREL7_CAPCTRL7 = { offset = 0x21C, reset = 0x0000_0000 }
+MATCHREL8_CAPCTRL8 = { offset = 0x220, reset = 0x0000_0000 }
+MATCHREL9_CAPCTRL9 = { offset = 0x224, reset = 0x0000_0000 }
+MATCHREL10_CAPCTRL10 = { offset = 0x228, reset = 0x0000_0000 }
+MATCHREL11_CAPCTRL11 = { offset = 0x22C, reset = 0x0000_0000 }
+MATCHREL12_CAPCTRL12 = { offset = 0x230, reset = 0x0000_0000 }
+MATCHREL13_CAPCTRL13 = { offset = 0x234, reset = 0x0000_0000 }
+MATCHREL14_CAPCTRL14 = { offset = 0x238, reset = 0x0000_0000 }
+MATCHREL15_CAPCTRL15 = { offset = 0x23C, reset = 0x0000_0000 }
+EV0_STATE = { offset = 0x300, reset = "0xXXXX_0000", checked = true }
+EV0_CTRL = { offset = 0x304, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+EV1_STATE = { offset = 0x308, reset = "0xXXXX_0000", checked = true }
+EV1_CTRL = { offset = 0x30C, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+EV2_STATE = { offset = 0x310, reset = "0xXXXX_0000", checked = true }
+EV2_CTRL = { offset = 0x314, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+EV3_STATE = { offset = 0x318, reset = "0xXXXX_0000", checked = true }
+EV3_CTRL = { offset = 0x31C, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+EV4_STATE = { offset = 0x320, reset = "0xXXXX_0000", checked = true }
+EV4_CTRL = { offset = 0x324, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+EV5_STATE = { offset = 0x328, reset = "0xXXXX_0000", checked = true }
+EV5_CTRL = { offset = 0x32C, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+EV6_STATE = { offset = 0x330, reset = "0xXXXX_0000", checked = true }
+EV6_CTRL = { offset = 0x334, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+EV7_STATE = { offset = 0x338, reset = "0xXXXX_0000", checked = true }
+EV7_CTRL = { offset = 0x33C, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+EV8_STATE = { offset = 0x340, reset = "0xXXXX_0000", checked = true }
+EV8_CTRL = { offset = 0x344, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+EV9_STATE = { offset = 0x348, reset = "0xXXXX_0000", checked = true }
+EV9_CTRL = { offset = 0x34C, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+EV10_STATE = { offset = 0x350, reset = "0xXXXX_0000", checked = true }
+EV10_CTRL = { offset = 0x354, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+EV11_STATE = { offset = 0x358, reset = "0xXXXX_0000", checked = true }
+EV11_CTRL = { offset = 0x35C, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+EV12_STATE = { offset = 0x360, reset = "0xXXXX_0000", checked = true }
+EV12_CTRL = { offset = 0x364, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+EV13_STATE = { offset = 0x368, reset = "0xXXXX_0000", checked = true }
+EV13_CTRL = { offset = 0x36C, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+EV14_STATE = { offset = 0x370, reset = "0xXXXX_0000", checked = true }
+EV14_CTRL = { offset = 0x374, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+EV15_STATE = { offset = 0x378, reset = "0xXXXX_0000", checked = true }
+EV15_CTRL = { offset = 0x37C, reset = "0bXXXX_XXXX_X000_0000_0000_0000_0000_0000", checked = true }
+OUT0_SET = { offset = 0x500, reset = "0xXXXX_0000", checked = true }
+OUT0_CLR = { offset = 0x504, reset = "0xXXXX_0000", checked = true }
+OUT1_SET = { offset = 0x508, reset = "0xXXXX_0000", checked = true }
+OUT1_CLR = { offset = 0x50C, reset = "0xXXXX_0000", checked = true }
+OUT2_SET = { offset = 0x510, reset = "0xXXXX_0000", checked = true }
+OUT2_CLR = { offset = 0x514, reset = "0xXXXX_0000", checked = true }
+OUT3_SET = { offset = 0x518, reset = "0xXXXX_0000", checked = true }
+OUT3_CLR = { offset = 0x51C, reset = "0xXXXX_0000", checked = true }
+OUT4_SET = { offset = 0x520, reset = "0xXXXX_0000", checked = true }
+OUT4_CLR = { offset = 0x524, reset = "0xXXXX_0000", checked = true }
+OUT5_SET = { offset = 0x528, reset = "0xXXXX_0000", checked = true }
+OUT5_CLR = { offset = 0x52C, reset = "0xXXXX_0000", checked = true }
+OUT6_SET = { offset = 0x530, reset = "0xXXXX_0000", checked = true }
+OUT6_CLR = { offset = 0x534, reset = "0xXXXX_0000", checked = true }
+OUT7_SET = { offset = 0x538, reset = "0xXXXX_0000", checked = true }
+OUT7_CLR = { offset = 0x53C, reset = "0xXXXX_0000", checked = true }
+OUT8_SET = { offset = 0x540, reset = "0xXXXX_0000", checked = true }
+OUT8_CLR = { offset = 0x544, reset = "0xXXXX_0000", checked = true }
+OUT9_SET = { offset = 0x548, reset = "0xXXXX_0000", checked = true }
+OUT9_CLR = { offset = 0x54C, reset = "0xXXXX_0000", checked = true }

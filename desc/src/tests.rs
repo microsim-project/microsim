@@ -1190,6 +1190,52 @@ fn a_pad_of_a_numbered_port_is_p_a_digit_a_full_stop_and_its_bit() {
     }
 }
 
+/// The Arm sample with one GPIO for all ports, as an LPC55S69 has: PA2 is
+/// PIO0_2, and PB7 is PIO1_7.
+fn one_gpio(family: &str, pad: &str) -> Result<Chip, Error> {
+    let family = with(ARM_FAMILY, "port = \"GPIO{port}\"", family);
+    let chip = ARM_CHIP.replace("PA2", pad).replace("PB7", "PIO1_7");
+    load(&family, &arm_kinds(), &chip)
+}
+
+const ONE_GPIO: &str = "port = \"GPIOA\"\npad = \"PIO{port}_{bit}\"\nport_bits = 32";
+
+#[test]
+fn a_family_may_have_one_peripheral_for_the_bits_of_all_ports() {
+    let chip = one_gpio(ONE_GPIO, "PIO0_2").unwrap();
+    let bit = |pad: &str| chip.pad(pad).unwrap().port.clone().unwrap();
+    assert_eq!(bit("PIO0_2"), PortBit { peripheral: "GPIOA".to_owned(), bit: 2 });
+    assert_eq!(bit("PIO1_7"), PortBit { peripheral: "GPIOA".to_owned(), bit: 39 });
+}
+
+#[test]
+fn a_pad_that_the_family_names_otherwise_is_refused() {
+    for wrong in ["PA2", "PIO0", "PIO0_", "PIO_2", "PIO0_x", "PIO0_02", "PIO0_+2"] {
+        // The pad's name is quoted, for what TOML takes in no bare key.
+        let chip = ARM_CHIP.replace("\nPA2 = {", &format!("\n\"{wrong}\" = {{"));
+        let chip = chip.replace("PA2", wrong).replace("PB7", "PIO1_7");
+        let family = with(ARM_FAMILY, "port = \"GPIO{port}\"", ONE_GPIO);
+        let error = load(&family, &arm_kinds(), &chip).unwrap_err();
+        let expected = format!("{wrong} is not PIO{{port}}_{{bit}}, with two numbers");
+        assert!(error.message.contains(&expected), "{}", error.message);
+    }
+    let error = one_gpio(ONE_GPIO, "PIO0_32").unwrap_err();
+    assert!(error.message.contains("PIO0_32 is beyond the 32 bits of a port"), "{}", error.message);
+}
+
+#[test]
+fn a_family_whose_pads_do_not_tell_the_port_and_the_bit_is_refused() {
+    let message = |family: &str| one_gpio(family, "PIO0_2").unwrap_err().message;
+    let error = message("port = \"GPIOA\"");
+    assert!(error.contains("port \"GPIOA\" has no {port}, and no port_bits"), "{error}");
+    for pad in ["PIO{port}", "PIO{bit}_{port}", "PIO{port}{bit}", "PIO{port}_{bit}x"] {
+        let error = message(&ONE_GPIO.replace("PIO{port}_{bit}", pad));
+        assert!(error.contains("is not {port}, then {bit} at its end"), "{error}");
+    }
+    let error = message(&ONE_GPIO.replace("32", "33"));
+    assert!(error.contains("a port has 1 to 32 port_bits"), "{error}");
+}
+
 #[test]
 fn an_msp430_s_interrupts_are_its_vectors_below_reset() {
     let arm_core =

@@ -32,6 +32,7 @@ full = [
   "msp430",
   "rp",
   "nrf",
+  "lpc",
   "wdc",
   "devices",
   "parts",
@@ -51,6 +52,7 @@ msp430 = ["dep:microsim-msp430", "microsim-registry/msp430"]
 # Raspberry Pi chips are built from ARM cores, so this brings `arm` along.
 rp = ["arm", "dep:microsim-rp", "microsim-registry/rp"]
 # Nordic chips are built from ARM cores, so this brings `arm` along.
+lpc = ["arm", "dep:microsim-lpc", "microsim-registry/lpc"]
 nrf = ["arm", "dep:microsim-nrf", "microsim-registry/nrf"]
 wdc = ["dep:microsim-wdc"]
 devices = ["dep:microsim-devices"]
@@ -72,6 +74,7 @@ microsim-stm32 = { workspace = true, optional = true }
 microsim-py32 = { workspace = true, optional = true }
 microsim-msp430 = { workspace = true, optional = true }
 microsim-rp = { workspace = true, optional = true }
+microsim-lpc = { workspace = true, optional = true }
 microsim-nrf = { workspace = true, optional = true }
 microsim-wdc = { workspace = true, optional = true }
 microsim-devices = { workspace = true, optional = true }

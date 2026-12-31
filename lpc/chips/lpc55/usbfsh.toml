@@ -1,0 +1,31 @@
+# The full-speed USB host controller. UM11126 rev 2.8 table 766.
+#
+# Where the table and NXP's SVD give different reset values, it has the table's,
+# unchecked.
+
+interrupts = ["global"]
+
+[register]
+HCREVISION = { offset = 0x00, reset = "0xXXXX_XX10", checked = true }
+HCCONTROL = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_X000_0000_0000", checked = true }
+HCCOMMANDSTATUS = { offset = 0x08, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_00XX_0000", checked = true }
+HCINTERRUPTSTATUS = { offset = 0x0C, reset = "0b0000_0000_0000_0000_0000_00XX_X000_0000", checked = true }
+HCINTERRUPTENABLE = { offset = 0x10, reset = "0b00XX_XXXX_XXXX_XXXX_XXXX_XXXX_X000_0000", checked = true }
+HCINTERRUPTDISABLE = { offset = 0x14, reset = "0b00XX_XXXX_XXXX_XXXX_XXXX_XXXX_X000_0000", checked = true }
+HCHCCA = { offset = 0x18, reset = "0x0000_00XX", checked = true }
+HCPERIODCURRENTED = { offset = 0x1C, reset = "0x0000_000X", checked = true }
+HCCONTROLHEADED = { offset = 0x20, reset = "0x0000_000X", checked = true }
+HCCONTROLCURRENTED = { offset = 0x24, reset = "0x0000_000X", checked = true }
+HCBULKHEADED = { offset = 0x28, reset = "0x0000_000X", checked = true }
+HCBULKCURRENTED = { offset = 0x2C, reset = "0x0000_000X", checked = true }
+HCDONEHEAD = { offset = 0x30, reset = "0x0000_000X", checked = true }
+HCFMINTERVAL = { offset = 0x34, reset = "0b0000_0000_0000_0000_XX10_1110_1101_1111", checked = true }
+HCFMREMAINING = { offset = 0x38, reset = "0b0XXX_XXXX_XXXX_XXXX_XX00_0000_0000_0000", checked = true }
+HCFMNUMBER = { offset = 0x3C, reset = "0xXXXX_0000", checked = true }
+HCPERIODICSTART = { offset = 0x40, reset = "0bXXXX_XXXX_XXXX_XXXX_XX00_0000_0000_0000", checked = true }
+HCLSTHRESHOLD = { offset = 0x44, reset = "0xXXXX_X628", checked = true }
+HCRHDESCRIPTORA = { offset = 0x48, reset = "0b1111_1111_XXXX_XXXX_XXX0_1001_0000_0010", checked = true }
+HCRHDESCRIPTORB = { offset = 0x4C, reset = 0x0006_0000 }                                                    # The SVD has 0bXX00_0000_0000_0000_0000_0000_0000_0000.
+HCRHSTATUS = { offset = 0x50, reset = "0b0XXX_XXXX_XXXX_XX00_0XXX_XXXX_XXXX_XX00", checked = true }
+HCRHPORTSTATUS = { offset = 0x54, reset = "0bXXXX_XXXX_XXX0_0000_XXXX_XX00_XXX0_0000", checked = true }
+PORTMODE = { offset = 0x5C, reset = "0bXXXX_XXXX_XXXX_XXX0_XXXX_XXX0_XXXX_XXX0", checked = true }

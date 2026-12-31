@@ -1,0 +1,12 @@
+# microsim-lpc
+
+NXP's LPC microcontrollers for Microsim: the LPC55S69. So far it has the first
+of the chip's two Cortex-M33 cores, the flash and the RAM, and starts a plain
+image in Secure state or, if it is a TrustZone disabled one, in Non-secure state.
+
+No peripheral is modelled yet. One stops the run with a fault that names it and
+its register when the firmware touches it.
+
+This crate is part of [Microsim](https://github.com/microsim-project/microsim).
+To simulate a chip or a board, depend on
+[`microsim`](https://crates.io/crates/microsim), which re-exports it.

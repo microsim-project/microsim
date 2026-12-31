@@ -1,0 +1,28 @@
+# The power management controller, PMC. UM11126 rev 2.8 table 295.
+#
+# Where the table and NXP's SVD give different reset values, it has the table's,
+# unchecked.
+
+interrupts = ["ACMP"]
+
+[register]
+STATUS = { offset = 0x04, reset = "0x0XX0_0000", checked = true }
+RESETCTRL = { offset = 0x08, reset = "0xXXXX_XXX0", checked = true }
+DCDC0 = { offset = 0x10, reset = 0x010C_2C68 }                                                       # The SVD has 0bXXXX_X001_0000_1100_0100_1110_0110_1000.
+DCDC1 = { offset = 0x14, reset = 0x0180_3A98, checked = true }
+LDOPMU = { offset = 0x1C, reset = "0bXXXX_XX01_XXX0_1110_1111_0111_0001_1000", checked = true }
+BODVBAT = { offset = 0x30, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X100_0111" }
+REFFASTWKUP = { offset = 0x40, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX01", checked = true }
+XTAL32K = { offset = 0x4C, reset = 0x0000_000B }                                                     # The SVD has 0bXXXX_XX00_0010_0000_0100_0000_0101_001X.
+COMP = { offset = 0x50, reset = "0bXXXX_XXXX_0000_0000_X000_0000_0000_101X", checked = true }
+WAKEUPIOCTRL = { offset = 0x64, reset = "0xXXXX_XX00", checked = true }
+WAKEIOCAUSE = { offset = 0x68, reset = "0xXXXX_XXX0", checked = true }
+STATUSCLK = { offset = 0x74, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X110", checked = true }
+AOREG1 = { offset = 0x84, reset = 0x0000_0000, checked = true }
+MISCCTRL = { offset = 0x90, reset = "0xXXXX_0000" }
+RTCOSC32K = { offset = 0x98, reset = "0b00XX_X011_1111_1111_0XXX_XXXX_XXXX_1000", checked = true }
+OSTIMER = { offset = 0x9C, reset = "0xXXXX_XXX8", checked = true }
+PDRUNCFG0 = { offset = 0xB8, reset = "0bXXXX_XXXX_1101_1110_1111_1111_110X_0100", checked = true }
+PDRUNCFGSET0 = { offset = 0xC0, reset = 0x0000_0000, checked = true }
+PDRUNCFGCLR0 = { offset = 0xC8, reset = 0x0000_0000, checked = true }
+SRAMCTRL = { offset = 0xD4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXX0_0000_0001", checked = true }

@@ -1061,6 +1061,41 @@ fn invalid<T>(file: &str, message: impl Into<String>) -> Result<T, Error> {
 const FAMILY: &str = "the family file";
 const CHIP: &str = "the chip file";
 
+/// The letter or the digit of the port and the bit of a pad named as an STM32's
+/// PA2 or an MSP430's P1.3 is.
+fn pad_of_port(pad: &str) -> Option<(&str, u32)> {
+    let rest = pad.strip_prefix('P')?;
+    let (letter, bit) = rest.split_at_checked(1)?;
+    let bit = match letter.as_bytes()[0] {
+        b'A'..=b'Z' => bit,
+        b'0'..=b'9' => bit.strip_prefix('.')?,
+        _ => return None,
+    };
+    Some((letter, bit.parse().ok().filter(|&bit| bit < 32)?))
+}
+
+/// What a family's `pad`, such as `"PIO{port}_{bit}"`, has before the port and
+/// between the port and the bit.
+fn pad_split(names: &str) -> Option<(&str, &str)> {
+    let (before, rest) = names.split_once("{port}")?;
+    let between = rest.strip_suffix("{bit}")?;
+    let is_plain = !between.is_empty() && ![before, between].concat().contains(['{', '}']);
+    is_plain.then_some((before, between))
+}
+
+/// The number of the port and the bit of `pad`, named as `names` says.
+fn pad_of_names<'a>(names: &str, pad: &'a str) -> Option<(&'a str, u32)> {
+    let (before, between) = pad_split(names)?;
+    let (port, bit) = pad.strip_prefix(before)?.split_once(between)?;
+    let is_number = |text: &str| {
+        !text.is_empty()
+            && text.bytes().all(|byte| byte.is_ascii_digit())
+            && (text == "0" || !text.starts_with('0'))
+    };
+    let named = is_number(port) && is_number(bit);
+    Some((port, bit.parse().ok().filter(|_| named)?))
+}
+
 /// A family file whose rules make sense.
 struct Family {
     file: file::Family,
@@ -1084,8 +1119,20 @@ impl Family {
         widths_check(FAMILY, "widths", &file.widths, file.register_size)?;
         if let Some(port) = &file.port
             && !port.contains("{port}")
+            && file.port_bits.is_none()
         {
-            return invalid(FAMILY, format!("port {port:?} has no {{port}}"));
+            return invalid(FAMILY, format!("port {port:?} has no {{port}}, and no port_bits"));
+        }
+        if let Some(pad) = &file.pad
+            && pad_split(pad).is_none()
+        {
+            return invalid(
+                FAMILY,
+                format!("pad {pad:?} is not {{port}}, then {{bit}} at its end"),
+            );
+        }
+        if matches!(file.port_bits, Some(0) | Some(33..)) {
+            return invalid(FAMILY, "a port has 1 to 32 port_bits");
         }
         Ok(Family { file })
     }
@@ -1986,38 +2033,40 @@ impl Loader<'_> {
     }
 
     /// The port peripheral and bit of a pad, such as GPIOA and 2 for PA2,
-    /// or, where ports are numbered, P1 and 3 for P1.3.
+    /// or, where ports are numbered, P1 and 3 for P1.3, or as the family's
+    /// `pad` and `port_bits` have it.
     fn port(&self, chip: &file::Chip, pad: &str) -> Result<(String, u32), Error> {
-        let not_a_port = || {
-            invalid(
-                CHIP,
-                format!("{pad} is not P, a letter and a number, or P, a digit, . and a number"),
-            )
-        };
-        let mut chars = pad.chars();
-        let (Some('P'), Some(letter)) = (chars.next(), chars.next()) else {
-            return not_a_port();
-        };
-        let bit = match letter {
-            'A'..='Z' => chars.as_str(),
-            '0'..='9' => match chars.as_str().strip_prefix('.') {
-                Some(bit) => bit,
-                None => return not_a_port(),
-            },
-            _ => return not_a_port(),
-        };
-        let bit = match bit.parse::<u32>() {
-            Ok(bit) if bit < 32 => bit,
-            _ => return not_a_port(),
-        };
-        let Some(port) = &self.family.file.port else {
+        let family = &self.family.file;
+        let (letter, bit) = match &family.pad {
+            None => pad_of_port(pad).ok_or_else(|| {
+                "P, a letter and a number, or P, a digit, . and a number".to_owned()
+            }),
+            Some(names) => {
+                pad_of_names(names, pad).ok_or_else(|| format!("{names}, with two numbers"))
+            }
+        }
+        .or_else(|names| invalid(CHIP, format!("{pad} is not {names}")))?;
+        let Some(port) = &family.port else {
             return invalid(CHIP, format!("{pad} is a port's bit, but the family has no ports"));
         };
-        let port = port.replace("{port}", &letter.to_string());
+        let bits = family.port_bits.unwrap_or(32);
+        if bit >= bits {
+            return invalid(CHIP, format!("{pad} is beyond the {bits} bits of a port"));
+        }
+        // A peripheral of several ports has their bits one port after the
+        // other.
+        let first = match port.contains("{port}") {
+            true => Some(0),
+            false => letter.parse().ok().and_then(|number: u32| number.checked_mul(bits)),
+        };
+        let Some(first) = first else {
+            return invalid(CHIP, format!("the port of {pad} has no number"));
+        };
+        let port = port.replace("{port}", letter);
         if !chip.peripheral.contains_key(&port) {
             return invalid(CHIP, format!("{pad} belongs to {port}, which the chip does not have"));
         }
-        Ok((port, bit))
+        Ok((port, first + bit))
     }
 
     /// The pads that `packages` bond without an entry of their own, which

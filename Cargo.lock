@@ -362,6 +362,7 @@ dependencies = [
  "microsim-desc",
  "microsim-devices",
  "microsim-loader",
+ "microsim-lpc",
  "microsim-msp430",
  "microsim-nrf",
  "microsim-parts",
@@ -502,6 +503,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "microsim-lpc"
+version = "0.1.0"
+dependencies = [
+ "microsim-arm",
+ "microsim-asm",
+ "microsim-core",
+ "microsim-desc",
+ "microsim-loader",
+ "microsim-svd",
+]
+
+[[package]]
 name = "microsim-mchp"
 version = "0.0.0"
 dependencies = [
@@ -591,6 +604,7 @@ dependencies = [
  "microsim-core",
  "microsim-desc",
  "microsim-loader",
+ "microsim-lpc",
  "microsim-msp430",
  "microsim-nrf",
  "microsim-parts",

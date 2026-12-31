@@ -1,0 +1,27 @@
+# The multi-rate timer, MRT. UM11126 rev 2.8 table 559.
+#
+# Where the table and NXP's SVD give different reset values, it has the table's,
+# unchecked.
+
+interrupts = ["global"]
+
+[register]
+INTVAL0 = { offset = 0x00, reset = "0b0XXX_XXXX_0000_0000_0000_0000_0000_0000", checked = true }
+TIMER0 = { offset = 0x04, reset = "0xXXFF_FFFF", checked = true }
+CTRL0 = { offset = 0x08, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X000", checked = true }
+STAT0 = { offset = 0x0C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X000", checked = true }
+INTVAL1 = { offset = 0x10, reset = "0b0XXX_XXXX_0000_0000_0000_0000_0000_0000", checked = true }
+TIMER1 = { offset = 0x14, reset = "0xXXFF_FFFF", checked = true }
+CTRL1 = { offset = 0x18, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X000", checked = true }
+STAT1 = { offset = 0x1C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X000", checked = true }
+INTVAL2 = { offset = 0x20, reset = "0b0XXX_XXXX_0000_0000_0000_0000_0000_0000", checked = true }
+TIMER2 = { offset = 0x24, reset = "0xXXFF_FFFF", checked = true }
+CTRL2 = { offset = 0x28, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X000", checked = true }
+STAT2 = { offset = 0x2C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X000", checked = true }
+INTVAL3 = { offset = 0x30, reset = "0b0XXX_XXXX_0000_0000_0000_0000_0000_0000", checked = true }
+TIMER3 = { offset = 0x34, reset = "0xXXFF_FFFF", checked = true }
+CTRL3 = { offset = 0x38, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X000", checked = true }
+STAT3 = { offset = 0x3C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X000", checked = true }
+MODCFG = { offset = 0xF0, reset = 0x0000_0000 }                                                  # The SVD has 0b0XXX_XXXX_XXXX_XXXX_XXXX_XXX1_0111_0011.
+IDLE_CH = { offset = 0xF4, reset = "0xXXXX_XX0X", checked = true }
+IRQ_FLAG = { offset = 0xF8, reset = "0xXXXX_XXX0", checked = true }

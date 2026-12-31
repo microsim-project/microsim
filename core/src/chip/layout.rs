@@ -219,22 +219,18 @@ impl Memory {
         Some(Ok(()))
     }
 
-    /// Put firmware into memory, flash included. Of a segment that does not
-    /// fit, the start may be there.
+    /// Put firmware into memory, flash included, at the addresses of a region
+    /// or of an alias. Of a segment that does not fit, the start may be there.
     pub fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError> {
         for segment in segments {
             let (mut addr, mut data) = (segment.addr, &segment.data[..]);
             // A segment may go on from one region into the next.
             while !data.is_empty() {
-                let mut regions = self.regions.iter_mut();
-                let target = regions.find_map(|region| {
-                    let start = addr.checked_sub(region.base)? as usize;
-                    region.data.get_mut(start..).filter(|target| !target.is_empty())
-                });
-                let Some(target) = target else {
+                let Some((region, offset)) = self.locate(addr, Size::Byte) else {
                     let len = segment.data.len();
                     return Err(LoadError::OutOfRange { addr: segment.addr, len });
                 };
+                let target = &mut self.regions[region].data[offset..];
                 let (here, rest) = data.split_at(data.len().min(target.len()));
                 target[..here.len()].copy_from_slice(here);
                 (addr, data) = (addr.wrapping_add(here.len() as u32), rest);

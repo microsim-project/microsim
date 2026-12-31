@@ -11,6 +11,7 @@ What changes for users of `microsim-registry`.
 - Needs Rust 1.95 or later. It was 1.91.
 - `PartBuilder::fuse` also sets a whole fuse byte of an AVR, by the names `LOW`,
   `HIGH` and `EXTENDED`, but not together with a fuse in it.
+- The feature `lpc` has the LPC55S69 of `microsim-lpc` 0.1.0, as `Family::Lpc`.
 - The feature `nrf` has the nRF52840 of `microsim-nrf` 0.1.0, as `Family::Nrf`.
 
 ## 0.1.0

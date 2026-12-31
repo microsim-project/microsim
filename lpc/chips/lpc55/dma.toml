@@ -1,0 +1,170 @@
+# A DMA controller. UM11126 rev 2.8 table 421.
+
+# DMA0 has 23 channels and DMA1 10. Table 421, note 1.
+variants = ["dma0", "dma1"]
+
+interrupts = ["global"]
+
+[register]
+CTRL = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0", checked = true }
+INTSTAT = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X00X", checked = true }
+SRAMBASE = { offset = 0x08, reset = "0b0000_0000_0000_0000_0000_000X_XXXX_XXXX", checked = true }
+ENABLESET0 = { offset = 0x20, reset = 0x0000_0000, checked = true }
+ENABLECLR0 = { offset = 0x28, reset = "0xXXXX_XXXX" }
+ACTIVE0 = { offset = 0x30, reset = 0x0000_0000, checked = true }
+BUSY0 = { offset = 0x38, reset = 0x0000_0000, checked = true }
+ERRINT0 = { offset = 0x40, reset = 0x0000_0000, checked = true }
+INTENSET0 = { offset = 0x48, reset = 0x0000_0000, checked = true }
+INTENCLR0 = { offset = 0x50, reset = "0xXXXX_XXXX" }
+INTA0 = { offset = 0x58, reset = 0x0000_0000, checked = true }
+INTB0 = { offset = 0x60, reset = 0x0000_0000, checked = true }
+SETVALID0 = { offset = 0x68, reset = "0xXXXX_XXXX" }
+SETTRIG0 = { offset = 0x70, reset = "0xXXXX_XXXX" }
+ABORT0 = { offset = 0x78, reset = "0xXXXX_XXXX" }
+CFG0 = { offset = 0x400, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT0 = { offset = 0x404, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG0 = { offset = 0x408, reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG1 = { offset = 0x410, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT1 = { offset = 0x414, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG1 = { offset = 0x418, reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG2 = { offset = 0x420, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT2 = { offset = 0x424, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG2 = { offset = 0x428, reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG3 = { offset = 0x430, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT3 = { offset = 0x434, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG3 = { offset = 0x438, reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG4 = { offset = 0x440, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT4 = { offset = 0x444, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG4 = { offset = 0x448, reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG5 = { offset = 0x450, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT5 = { offset = 0x454, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG5 = { offset = 0x458, reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG6 = { offset = 0x460, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT6 = { offset = 0x464, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG6 = { offset = 0x468, reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG7 = { offset = 0x470, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT7 = { offset = 0x474, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG7 = { offset = 0x478, reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG8 = { offset = 0x480, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT8 = { offset = 0x484, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG8 = { offset = 0x488, reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG9 = { offset = 0x490, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT9 = { offset = 0x494, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG9 = { offset = 0x498, reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG10 = { offset = 0x4A0, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT10 = { offset = 0x4A4, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG10 = { offset = 0x4A8, variants = [
+  "dma0",
+], reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG11 = { offset = 0x4B0, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT11 = { offset = 0x4B4, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG11 = { offset = 0x4B8, variants = [
+  "dma0",
+], reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG12 = { offset = 0x4C0, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT12 = { offset = 0x4C4, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG12 = { offset = 0x4C8, variants = [
+  "dma0",
+], reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG13 = { offset = 0x4D0, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT13 = { offset = 0x4D4, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG13 = { offset = 0x4D8, variants = [
+  "dma0",
+], reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG14 = { offset = 0x4E0, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT14 = { offset = 0x4E4, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG14 = { offset = 0x4E8, variants = [
+  "dma0",
+], reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG15 = { offset = 0x4F0, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT15 = { offset = 0x4F4, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG15 = { offset = 0x4F8, variants = [
+  "dma0",
+], reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG16 = { offset = 0x500, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT16 = { offset = 0x504, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG16 = { offset = 0x508, variants = [
+  "dma0",
+], reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG17 = { offset = 0x510, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT17 = { offset = 0x514, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG17 = { offset = 0x518, variants = [
+  "dma0",
+], reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG18 = { offset = 0x520, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT18 = { offset = 0x524, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG18 = { offset = 0x528, variants = [
+  "dma0",
+], reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG19 = { offset = 0x530, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT19 = { offset = 0x534, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG19 = { offset = 0x538, variants = [
+  "dma0",
+], reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG20 = { offset = 0x540, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+CTLSTAT20 = { offset = 0x544, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0" }
+XFERCFG20 = { offset = 0x548, variants = [
+  "dma0",
+], reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000" }
+CFG21 = { offset = 0x550, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT21 = { offset = 0x554, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG21 = { offset = 0x558, variants = [
+  "dma0",
+], reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }
+CFG22 = { offset = 0x560, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00", checked = true }
+CTLSTAT22 = { offset = 0x564, variants = [
+  "dma0",
+], reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0", checked = true }
+XFERCFG22 = { offset = 0x568, variants = [
+  "dma0",
+], reset = "0bXXXX_XX00_0000_0000_0000_XX00_XX00_0000", checked = true }

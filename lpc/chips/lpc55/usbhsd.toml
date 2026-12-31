@@ -1,0 +1,17 @@
+# The high-speed USB device controller. UM11126 rev 2.8 table 818.
+
+interrupts = ["global", "NEEDCLK"]
+
+[register]
+DEVCMDSTAT = { offset = 0x00, reset = "0b0000_X000_00X0_0X00_0000_1000_0000_0000", checked = true }
+INFO = { offset = 0x04, reset = "0b0000_0010_0000_0000_X000_0000_0000_0000", checked = true }
+EPLISTSTART = { offset = 0x08, reset = "0x0000_00XX", checked = true }
+DATABUFSTART = { offset = 0x0C, reset = 0x4100_0000 }
+LPM = { offset = 0x10, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXX0_0000_0000", checked = true }
+EPSKIP = { offset = 0x14, reset = "0xXXXX_X000", checked = true }
+EPINUSE = { offset = 0x18, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_0000_0000_00XX", checked = true }
+EPBUFCFG = { offset = 0x1C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_0000_0000_00XX", checked = true }
+INTSTAT = { offset = 0x20, reset = "0b00XX_XXXX_XXXX_XXXX_XXXX_0000_0000_0000", checked = true }
+INTEN = { offset = 0x24, reset = "0b00XX_XXXX_XXXX_XXXX_XXXX_0000_0000_0000", checked = true }
+INTSETSTAT = { offset = 0x28, reset = "0b00XX_XXXX_XXXX_XXXX_XXXX_0000_0000_0000", checked = true }
+EPTOGGLE = { offset = 0x34, reset = "0bXX00_0000_0000_0000_0000_0000_0000_0000", checked = true }

@@ -1,0 +1,30 @@
+[package]
+name = "microsim-lpc"
+description = "NXP's LPC microcontrollers for Microsim: the LPC55S69"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["lpc55s69", "lpc55", "nxp", "emulator", "microsim"]
+categories = ["embedded", "emulators", "simulation"]
+exclude.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
+
+[dependencies]
+microsim-arm.workspace = true
+microsim-core.workspace = true
+microsim-desc.workspace = true
+microsim-loader.workspace = true
+
+[dev-dependencies]
+microsim-asm.workspace = true
+microsim-svd.workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
+
+[lints]
+workspace = true

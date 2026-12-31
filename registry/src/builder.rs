@@ -74,6 +74,9 @@ fn blueprint(listing: &Listing) -> Result<Box<dyn Blueprint>, PartError> {
         #[cfg(feature = "rp")]
         registry::Family::Rp => microsim_rp::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
+        #[cfg(feature = "lpc")]
+        registry::Family::Lpc => microsim_lpc::blueprint::blueprint(chip, listing.name())
+            .map_err(|error| not_buildable(error.to_string())),
         #[cfg(feature = "nrf")]
         registry::Family::Nrf => microsim_nrf::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
@@ -85,7 +88,8 @@ fn blueprint(listing: &Listing) -> Result<Box<dyn Blueprint>, PartError> {
             feature = "stm8",
             feature = "msp430",
             feature = "rp",
-            feature = "nrf"
+            feature = "nrf",
+            feature = "lpc"
         )))]
         family => Err(not_buildable(format!(
             "nothing builds a {} ({family:?}) by its name yet",

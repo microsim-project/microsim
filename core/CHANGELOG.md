@@ -23,6 +23,7 @@ What changes for users of `microsim-core`.
   the time until which nothing else happens.
 - `chip::layout` has `Layout`, `Memory` and `Builder`, with which a chip of any
   core is put together. They were in `microsim-arm`.
+- `chip::layout::Memory::load` takes firmware at the addresses of an alias too.
 - `FindingKind` has the new variant `ClockStep`, for a clock that changes its
   frequency by more at once than the core allows.
 

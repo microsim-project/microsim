@@ -401,6 +401,18 @@ fn an_array_of_registers_becomes_a_register_for_each_index() {
 }
 
 #[test]
+fn an_array_takes_the_indices_that_it_lists() {
+    let registers = timer_with(
+        "<register><dim>2</dim><dimIncrement>4</dimIncrement><dimIndex>A, 7</dimIndex>
+           <name>CC%s</name><addressOffset>0x10</addressOffset></register>",
+    );
+    assert_eq!(
+        registers.unwrap(),
+        named(&[("TIM14_CR1", 0), ("CCA", 0x10), ("CC7", 0x14), ("TIM14_CNT", 0x24)])
+    );
+}
+
+#[test]
 fn an_array_of_clusters_repeats_its_registers_and_arrays() {
     let registers = timer_with(
         "<cluster><dim>2</dim><dimIncrement>0x20</dimIncrement><name>CH[%s]</name>
@@ -446,10 +458,10 @@ fn what_cannot_be_flattened_is_refused() {
     for (extra, what) in [
         (
             register(
-                "<dim>2</dim><dimIncrement>4</dimIncrement><dimIndex>A,B</dimIndex>\
+                "<dim>2</dim><dimIncrement>4</dimIncrement><dimIndex>0-1</dimIndex>\
                  <name>R%s</name>",
             ),
-            "an array with an index of its own",
+            "register R%s, whose <dimIndex> lists no 2",
         ),
         (
             register("<dim>2</dim><dimIncrement>4</dimIncrement><name>R</name>"),

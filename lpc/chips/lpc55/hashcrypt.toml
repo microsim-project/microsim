@@ -1,0 +1,34 @@
+# The hash and AES engine, HASHCRYPT. UM11126 rev 2.8 table 982.
+
+interrupts = ["global"]
+
+[register]
+CTRL = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XX00_XX00_XXX0_X000", checked = true }
+STATUS = { offset = 0x04, reset = "0bXXXX_XXXX_XX00_0000_XXXX_XXXX_XX00_X000", checked = true }
+INTENSET = { offset = 0x08, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X000", checked = true }
+INTENCLR = { offset = 0x0C, reset = "0xXXXX_XXXX" }
+MEMCTRL = { offset = 0x10, reset = "0bXXXX_X000_0000_0000_XXXX_XXXX_XXXX_XXX0", checked = true }
+MEMADDR = { offset = 0x14, reset = 0x0000_0000, checked = true }
+INDATA = { offset = 0x20, reset = "0xXXXX_XXXX", checked = true }
+ALIAS0 = { offset = 0x24, reset = "0xXXXX_XXXX" }
+ALIAS1 = { offset = 0x28, reset = "0xXXXX_XXXX" }
+ALIAS2 = { offset = 0x2C, reset = "0xXXXX_XXXX" }
+ALIAS3 = { offset = 0x30, reset = "0xXXXX_XXXX" }
+ALIAS4 = { offset = 0x34, reset = "0xXXXX_XXXX" }
+ALIAS5 = { offset = 0x38, reset = "0xXXXX_XXXX" }
+ALIAS6 = { offset = 0x3C, reset = "0xXXXX_XXXX" }
+DIGEST00 = { offset = 0x40, reset = 0x0000_0000 }
+DIGEST01 = { offset = 0x44, reset = 0x0000_0000 }
+DIGEST02 = { offset = 0x48, reset = 0x0000_0000 }
+DIGEST03 = { offset = 0x4C, reset = 0x0000_0000 }
+DIGEST04 = { offset = 0x50, reset = 0x0000_0000 }
+DIGEST05 = { offset = 0x54, reset = 0x0000_0000 }
+DIGEST06 = { offset = 0x58, reset = 0x0000_0000 }
+DIGEST07 = { offset = 0x5C, reset = 0x0000_0000 }
+CRYPTCFG = { offset = 0x80, reset = "0bXXXX_XXXX_0000_XX00_XXX0_0000_0000_0000", checked = true }
+CONFIG = { offset = 0x84, reset = "0xXXXX_XXXX", checked = true }
+LOCK = { offset = 0x8C, reset = "0bXXXX_XXXX_XXXX_XXXX_0000_0000_0000_XX00", checked = true }
+MASK0 = { offset = 0x90, reset = "0xXXXX_XXXX", checked = true }
+MASK1 = { offset = 0x94, reset = "0xXXXX_XXXX", checked = true }
+MASK2 = { offset = 0x98, reset = "0xXXXX_XXXX", checked = true }
+MASK3 = { offset = 0x9C, reset = "0xXXXX_XXXX", checked = true }

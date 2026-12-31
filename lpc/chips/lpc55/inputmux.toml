@@ -1,0 +1,98 @@
+# The input multiplexing, INPUTMUX. UM11126 rev 2.8 table 371.
+#
+# Where the table and NXP's SVD give different reset values, it has the table's,
+# unchecked.
+
+[register]
+SCT0_INMUX0 = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+SCT0_INMUX1 = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+SCT0_INMUX2 = { offset = 0x08, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+SCT0_INMUX3 = { offset = 0x0C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+SCT0_INMUX4 = { offset = 0x10, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+SCT0_INMUX5 = { offset = 0x14, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+SCT0_INMUX6 = { offset = 0x18, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER0CAPTSEL0 = { offset = 0x20, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER0CAPTSEL1 = { offset = 0x24, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER0CAPTSEL2 = { offset = 0x28, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER0CAPTSEL3 = { offset = 0x2C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER1CAPTSEL0 = { offset = 0x40, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER1CAPTSEL1 = { offset = 0x44, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER1CAPTSEL2 = { offset = 0x48, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER1CAPTSEL3 = { offset = 0x4C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER2CAPTSEL0 = { offset = 0x60, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER2CAPTSEL1 = { offset = 0x64, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER2CAPTSEL2 = { offset = 0x68, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER2CAPTSEL3 = { offset = 0x6C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+PINTSEL0 = { offset = 0xC0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111_1111", checked = true }
+PINTSEL1 = { offset = 0xC4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111_1111", checked = true }
+PINTSEL2 = { offset = 0xC8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111_1111", checked = true }
+PINTSEL3 = { offset = 0xCC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111_1111", checked = true }
+PINTSEL4 = { offset = 0xD0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111_1111", checked = true }
+PINTSEL5 = { offset = 0xD4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111_1111", checked = true }
+PINTSEL6 = { offset = 0xD8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111_1111", checked = true }
+PINTSEL7 = { offset = 0xDC, reset = 0x0000_001F }                                                            # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111_1111.
+DMA0_ITRIG_INMUX0 = { offset = 0xE0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX1 = { offset = 0xE4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX2 = { offset = 0xE8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX3 = { offset = 0xEC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX4 = { offset = 0xF0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX5 = { offset = 0xF4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX6 = { offset = 0xF8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX7 = { offset = 0xFC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX8 = { offset = 0x100, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX9 = { offset = 0x104, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX10 = { offset = 0x108, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX11 = { offset = 0x10C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX12 = { offset = 0x110, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX13 = { offset = 0x114, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX14 = { offset = 0x118, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX15 = { offset = 0x11C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX16 = { offset = 0x120, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX17 = { offset = 0x124, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX18 = { offset = 0x128, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX19 = { offset = 0x12C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX20 = { offset = 0x130, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX21 = { offset = 0x134, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_ITRIG_INMUX22 = { offset = 0x138, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_OTRIG_INMUX0 = { offset = 0x160, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_OTRIG_INMUX1 = { offset = 0x164, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_OTRIG_INMUX2 = { offset = 0x168, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+DMA0_OTRIG_INMUX3 = { offset = 0x16C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+FREQMEAS_REF = { offset = 0x180, reset = 0x0000_000F }                                                       # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111.
+FREQMEAS_TARGET = { offset = 0x184, reset = 0x0000_000F }                                                    # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111.
+TIMER3CAPTSEL0 = { offset = 0x1A0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER3CAPTSEL1 = { offset = 0x1A4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER3CAPTSEL2 = { offset = 0x1A8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER3CAPTSEL3 = { offset = 0x1AC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER4CAPTSEL0 = { offset = 0x1C0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER4CAPTSEL1 = { offset = 0x1C4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER4CAPTSEL2 = { offset = 0x1C8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+TIMER4CAPTSEL3 = { offset = 0x1CC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
+PINTSECSEL0 = { offset = 0x1E0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+PINTSECSEL1 = { offset = 0x1E4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+DMA1_ITRIG_INMUX0 = { offset = 0x200, reset = "0xXXXX_XXXF", checked = true }
+DMA1_ITRIG_INMUX1 = { offset = 0x204, reset = "0xXXXX_XXXF", checked = true }
+DMA1_ITRIG_INMUX2 = { offset = 0x208, reset = "0xXXXX_XXXF", checked = true }
+DMA1_ITRIG_INMUX3 = { offset = 0x20C, reset = "0xXXXX_XXXF", checked = true }
+DMA1_ITRIG_INMUX4 = { offset = 0x210, reset = "0xXXXX_XXXF", checked = true }
+DMA1_ITRIG_INMUX5 = { offset = 0x214, reset = "0xXXXX_XXXF", checked = true }
+DMA1_ITRIG_INMUX6 = { offset = 0x218, reset = "0xXXXX_XXXF", checked = true }
+DMA1_ITRIG_INMUX7 = { offset = 0x21C, reset = "0xXXXX_XXXF", checked = true }
+DMA1_ITRIG_INMUX8 = { offset = 0x220, reset = "0xXXXX_XXXF", checked = true }
+DMA1_ITRIG_INMUX9 = { offset = 0x224, reset = "0xXXXX_XXXF", checked = true }
+DMA1_OTRIG_INMUX0 = { offset = 0x240, reset = "0xXXXX_XXXF", checked = true }
+DMA1_OTRIG_INMUX1 = { offset = 0x244, reset = "0xXXXX_XXXF", checked = true }
+DMA1_OTRIG_INMUX2 = { offset = 0x248, reset = "0xXXXX_XXXF", checked = true }
+DMA1_OTRIG_INMUX3 = { offset = 0x24C, reset = "0xXXXX_XXXF", checked = true }
+DMA0_REQ_ENA = { offset = 0x740, reset = "0bXXXX_XXXX_X111_1111_1111_1111_1111_1111", checked = true }
+DMA0_REQ_ENA_SET = { offset = 0x748, reset = 0x007F_FFFF }                                                   # The SVD has 0bXXXX_XXXX_X000_0000_0000_0000_0000_0000.
+DMA0_REQ_ENA_CLR = { offset = 0x750, reset = 0x007F_FFFF }                                                   # The SVD has 0bXXXX_XXXX_X000_0000_0000_0000_0000_0000.
+DMA1_REQ_ENA = { offset = 0x760, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111_1111", checked = true }
+DMA1_REQ_ENA_SET = { offset = 0x768, reset = 0x007F_FFFF }                                                   # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000_0000.
+DMA1_REQ_ENA_CLR = { offset = 0x770, reset = 0x007F_FFFF }                                                   # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000_0000.
+DMA0_ITRIG_ENA = { offset = 0x780, reset = "0bXXXX_XXXX_XX11_1111_1111_1111_1111_1111", checked = true }
+DMA0_ITRIG_ENA_SET = { offset = 0x788, reset = 0x007F_FFFF }                                                 # The SVD has 0bXXXX_XXXX_XX00_0000_0000_0000_0000_0000.
+DMA0_ITRIG_ENA_CLR = { offset = 0x790, reset = 0x007F_FFFF }                                                 # The SVD has 0bXXXX_XXXX_XX00_0000_0000_0000_0000_0000.
+DMA1_ITRIG_ENA = { offset = 0x7A0, reset = "0bXXXX_XXXX_XXXX_XXXX_X111_1111_1111_1111", checked = true }
+DMA1_ITRIG_ENA_SET = { offset = 0x7A8, reset = 0x007F_FFFF }                                                 # The SVD has 0bXXXX_XXXX_XXXX_XXXX_X000_0000_0000_0000.
+DMA1_ITRIG_ENA_CLR = { offset = 0x7B0, reset = 0x007F_FFFF }                                                 # The SVD has 0bXXXX_XXXX_XXXX_XXXX_X000_0000_0000_0000.

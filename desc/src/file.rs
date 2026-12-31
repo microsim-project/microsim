@@ -20,6 +20,8 @@ pub struct Family {
     pub widths: Vec<u32>,
     pub interrupt_base: u32,
     pub port: Option<String>,
+    pub pad: Option<String>,
+    pub port_bits: Option<u32>,
     #[serde(default)]
     pub byte_names: Vec<String>,
     #[serde(default)]

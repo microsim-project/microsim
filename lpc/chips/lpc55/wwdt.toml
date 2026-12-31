@@ -1,0 +1,11 @@
+# The windowed watchdog timer, WWDT. UM11126 rev 2.8 table 580.
+
+interrupts = ["global"]
+
+[register]
+MOD = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000", checked = true }
+TC = { offset = 0x04, reset = "0xXX00_00FF", checked = true }
+FEED = { offset = 0x08, reset = "0xXXXX_XXXX" }
+TV = { offset = 0x0C, reset = "0xXX00_00FF", checked = true }
+WARNINT = { offset = 0x14, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000_0000", checked = true }
+WINDOW = { offset = 0x18, reset = "0xXXFF_FFFF", checked = true }

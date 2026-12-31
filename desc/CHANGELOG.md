@@ -22,6 +22,8 @@ What changes for users of `microsim-desc`.
 - Needs Rust 1.95 or later. It was 1.91.
 - Breaking: `ArmCore` has a new field, `io_port`, and `[core.arm]` a key of the
   same name: the addresses of the core's single-cycle I/O port.
+- A family file may say with `pad` how it names the pads of its ports, such as
+  `PIO1_5`, and with `port_bits` that one peripheral has the bits of all ports.
 
 ## 0.2.0
 

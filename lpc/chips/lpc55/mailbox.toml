@@ -1,0 +1,12 @@
+# The mailbox between the CPUs. UM11126 rev 2.8 table 1074.
+
+interrupts = ["global"]
+
+[register]
+IRQ0 = { offset = 0x00, reset = 0x0000_0000, checked = true }
+IRQ0SET = { offset = 0x04, reset = "0xXXXX_XXXX" }
+IRQ0CLR = { offset = 0x08, reset = "0xXXXX_XXXX" }
+IRQ1 = { offset = 0x10, reset = 0x0000_0000, checked = true }
+IRQ1SET = { offset = 0x14, reset = "0xXXXX_XXXX" }
+IRQ1CLR = { offset = 0x18, reset = "0xXXXX_XXXX" }
+MUTEX = { offset = 0xF8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1", checked = true }

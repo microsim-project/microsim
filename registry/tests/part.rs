@@ -1231,3 +1231,33 @@ fn a_builder_shows_its_part_and_its_wiring() {
     assert!(shown.contains(r#"name: "ATmega328P-PU", package: "28P3""#), "{shown}");
     assert!(shown.contains(r#""PB5""#), "{shown}");
 }
+
+/// The LPC55S69 takes ELF files and the contents of its flash. Bit 14 of the
+/// word at 0x24 makes an image a TrustZone disabled one (UM11126 rev 2.8 table
+/// 188), and the chip is built for it.
+#[test]
+fn an_lpc55s69_is_built_for_the_type_of_its_image() {
+    let lpc = || part("LPC55S69JBD100").unwrap();
+    for kind in [0, 0x4000_u32] {
+        // The stack pointer, the reset vector and "b .".
+        let mut words = [0; 17];
+        (words[0], words[1], words[9], words[16]) = (0x2002_0000, 0x41, kind, 0xE7FE_E7FE_u32);
+        let flash: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let (mut sim, rails, _) = board();
+        let u1 = lpc()
+            .memory("flash", &flash)
+            .and_then(|part| part.rails(rails).build("U1", &mut sim))
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted), "{kind:#x}");
+        assert!(sim.cpu(u1.cpu().expect("a chip runs code")).cycles() > 0);
+    }
+    let error = refused(lpc().fuse("CMPA", 0));
+    let PartError::Fuse { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "the LPC55S69 has no fuse CMPA");
+    let error = refused(lpc().param("RPU", Param::Typical));
+    let PartError::Param { error: why, .. } = error else { panic!("{error}") };
+    assert!(why.to_string().starts_with("the LPC55S69 has no parameter RPU"), "{why}");
+    let error = refused(lpc().memory("rom", &[0]));
+    let PartError::Memory { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "rom is not a memory to program: that is flash");
+}

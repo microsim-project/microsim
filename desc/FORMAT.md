@@ -76,6 +76,14 @@ interrupt_base = 0
 # dotted key. A family without it has no pads that are a port's bits.
 port = "GPIO{port}"
 
+# Optional: how the family names those pads, if not so: with pad =
+# "PIO{port}_{bit}", PIO1_5 is bit 5 of port 1. port_bits, optional too, is how
+# many bits a port has, up to 32. With it, port may name one peripheral without
+# {port}, which then has the bits of every port: with port = "GPIO" and
+# port_bits = 32, PIO1_5 is bit 37 of GPIO.
+# pad = "PIO{port}_{bit}"
+# port_bits = 32
+
 # Optional: the names of a wide register's bytes, as in UBRR0L and UBRR0H for
 # the AVR's UBRR0. Without it, a register keeps one name.
 byte_names = ["L", "H"]

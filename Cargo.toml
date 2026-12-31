@@ -11,6 +11,7 @@ members = [
   "devices",
   "examples/game-of-life",
   "loader",
+  "lpc",
   "microsim",
   "netlist",
   "nrf",
@@ -61,6 +62,7 @@ microsim-core = { path = "core", version = "0.3.0" }
 microsim-desc = { path = "desc", version = "0.3.0" }
 microsim-devices = { path = "devices", version = "0.3.0" }
 microsim-loader = { path = "loader", version = "0.3.0" }
+microsim-lpc = { path = "lpc", version = "0.1.0" }
 microsim-msp430 = { path = "msp430", version = "0.3.0" }
 microsim-msp430-gcc = { path = "tools/msp430-gcc" }
 microsim-netlist = { path = "netlist", version = "0.2.0" }

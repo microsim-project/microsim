@@ -24,6 +24,7 @@
 //! | `py32`    | `py32`      | Puya PY32 chips (turns on `stm32` as well)    |
 //! | `msp430`  | `msp430`    | the MSP430 core, a bare machine and two chips |
 //! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
+//! | `lpc`     | `lpc`       | NXP LPC chips: the LPC55S69 (turns on `arm`)  |
 //! | `nrf`     | `nrf`       | Nordic chips: the nRF52840 (turns on `arm`)   |
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
@@ -64,6 +65,9 @@ pub use microsim_desc as desc;
 #[cfg(feature = "devices")]
 pub use microsim_devices as devices;
 pub use microsim_loader as loader;
+/// NXP's LPC microcontrollers. See [`microsim_lpc`].
+#[cfg(feature = "lpc")]
+pub use microsim_lpc as lpc;
 /// TI MSP430: the CPU core, a bare machine with only flash and RAM, and the
 /// MSP430G2553 and MSP430FR2433. See [`microsim_msp430`].
 #[cfg(feature = "msp430")]

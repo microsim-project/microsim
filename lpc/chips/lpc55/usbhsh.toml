@@ -1,0 +1,24 @@
+# The high-speed USB host controller. UM11126 rev 2.8 table 791.
+
+interrupts = ["global"]
+
+[register]
+CAPLENGTH_CHIPID = { offset = 0x00, reset = "0x0101_XX10", checked = true }
+HCSPARAMS = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXX1_XXXX_XXXX_XXX1_0001", checked = true }
+FLADJ_FRINDEX = { offset = 0x0C, reset = "0bXX00_0000_0000_0000_XXXX_XXXX_XX10_0000", checked = true }
+ATLPTD = { offset = 0x10, reset = "0x0000_000X", checked = true }
+ISOPTD = { offset = 0x14, reset = "0b0000_0000_0000_0000_0000_0000_000X_XXXX", checked = true }
+INTPTD = { offset = 0x18, reset = "0b0000_0000_0000_0000_0000_0000_000X_XXXX", checked = true }
+DATAPAYLOAD = { offset = 0x1C, reset = "0x0000_XXXX", checked = true }
+USBCMD = { offset = 0x20, reset = "0bXXX0_0000_XXXX_XXXX_XXXX_X000_0XXX_0000", checked = true }
+USBSTS = { offset = 0x24, reset = "0bXXXX_XXXX_XXXX_0000_XXXX_XXXX_XXXX_00XX", checked = true }
+USBINTR = { offset = 0x28, reset = "0bXXXX_XXXX_XXXX_0000_XXXX_XXXX_XXXX_00XX", checked = true }
+PORTSC1 = { offset = 0x2C, reset = "0b0000_0000_0000_0000_00X0_0000_0000_0000", checked = true }
+ATLPTDD = { offset = 0x30, reset = 0x0000_0000, checked = true }
+ATLPTDS = { offset = 0x34, reset = 0x0000_0000, checked = true }
+ISOPTDD = { offset = 0x38, reset = 0x0000_0000, checked = true }
+ISOPTDS = { offset = 0x3C, reset = 0x0000_0000, checked = true }
+INTPTDD = { offset = 0x40, reset = 0x0000_0000, checked = true }
+INTPTDS = { offset = 0x44, reset = 0x0000_0000, checked = true }
+LASTPTD = { offset = 0x48, reset = "0bXXXX_XXXX_XXX0_0000_XXX0_0000_XXX0_0000", checked = true }
+PORTMODE = { offset = 0x50, reset = "0bXXXX_XXXX_XXXX_01X0_XXXX_XXX0_XXXX_XXX0", checked = true }

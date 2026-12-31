@@ -28,6 +28,7 @@ fn a_part_of_each_family_is_found_by_name_with_its_description() {
         ("msp430fr2433irge", "MSP430FR2433IRGE", Family::Msp430, "MSP430FR2433", "RGE"),
         ("rp2040", "RP2040", Family::Rp, "RP2040", "QFN56"),
         ("nrf52840-qiaa-f", "nRF52840-QIAA-F", Family::Nrf, "nRF52840", "aQFN73"),
+        ("lpc55s69jbd100", "LPC55S69JBD100", Family::Lpc, "LPC55S69", "HLQFP100"),
     ];
     for (asked, name, family, chip, package) in expected {
         let part = find(asked).unwrap_or_else(|error| panic!("{error}"));

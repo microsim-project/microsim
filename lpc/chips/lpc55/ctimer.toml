@@ -1,0 +1,27 @@
+# A standard counter and timer, CTIMER. UM11126 rev 2.8 table 538.
+
+interrupts = ["global"]
+
+[register]
+IR = { offset = 0x00, reset = "0xXXXX_XX00", checked = true }
+TCR = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00", checked = true }
+TC = { offset = 0x08, reset = 0x0000_0000, checked = true }
+PR = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+PC = { offset = 0x10, reset = 0x0000_0000, checked = true }
+MCR = { offset = 0x14, reset = "0xX0XX_X000", checked = true }
+MR0 = { offset = 0x18, reset = 0x0000_0000, checked = true }
+MR1 = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+MR2 = { offset = 0x20, reset = 0x0000_0000, checked = true }
+MR3 = { offset = 0x24, reset = 0x0000_0000, checked = true }
+CCR = { offset = 0x28, reset = "0xXXXX_X000", checked = true }
+CR0 = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+CR1 = { offset = 0x30, reset = 0x0000_0000, checked = true }
+CR2 = { offset = 0x34, reset = 0x0000_0000, checked = true }
+CR3 = { offset = 0x38, reset = 0x0000_0000, checked = true }
+EMR = { offset = 0x3C, reset = "0xXXXX_X000", checked = true }
+CTCR = { offset = 0x70, reset = "0xXXXX_XX00", checked = true }
+PWMC = { offset = 0x74, reset = "0xXXXX_XXX0", checked = true }
+MSR0 = { offset = 0x78, reset = 0x0000_0000, checked = true }
+MSR1 = { offset = 0x7C, reset = 0x0000_0000, checked = true }
+MSR2 = { offset = 0x80, reset = 0x0000_0000, checked = true }
+MSR3 = { offset = 0x84, reset = 0x0000_0000, checked = true }

@@ -1,0 +1,23 @@
+# The CASPER accelerator. UM11126 rev 2.8 table 1041.
+
+interrupts = ["global"]
+
+[register]
+CTRL0 = { offset = 0x00, reset = "0bXXX0_0000_0000_00X0_XXXX_XXXX_XXXX_X0X0" }
+CTRL1 = { offset = 0x04, reset = "0b00X0_0000_0000_00X0_0000_0000_0000_0000" }
+LOADER = { offset = 0x08, reset = "0bXXX0_0000_0000_00X0_XXXX_XXXX_0000_0000" }
+STATUS = { offset = 0x0C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00_XXX0" }
+INTENSET = { offset = 0x10, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0" }
+INTENCLR = { offset = 0x14, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0" }
+INTSTAT = { offset = 0x18, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0" }
+AREG = { offset = 0x20, reset = 0x0000_0000 }
+BREG = { offset = 0x24, reset = 0x0000_0000 }
+CREG = { offset = 0x28, reset = 0x0000_0000 }
+DREG = { offset = 0x2C, reset = 0x0000_0000 }
+RES0 = { offset = 0x30, reset = 0x0000_0000 }
+RES1 = { offset = 0x34, reset = 0x0000_0000 }
+RES2 = { offset = 0x38, reset = 0x0000_0000 }
+RES3 = { offset = 0x3C, reset = 0x0000_0000 }
+MASK = { offset = 0x60, reset = 0x0000_0000 }
+REMASK = { offset = 0x64, reset = 0x0000_0000 }
+LOCK = { offset = 0x80, reset = "0bXXXX_XXXX_XXXX_XXX0_0000_0000_0000_0000" }

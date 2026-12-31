@@ -1,0 +1,106 @@
+# The SD, MMC and SDIO card interface. UM11126 rev 2.8 table 444.
+#
+# Where the table and NXP's SVD give different reset values, it has the table's,
+# unchecked.
+
+interrupts = ["global"]
+
+[register]
+CTRL = { offset = 0x00, reset = "0bXXXX_XX0X_XXXX_X000_XXXX_0000_00X0_X000", checked = true }
+PWREN = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00", checked = true }
+CLKDIV = { offset = 0x08, reset = "0xXXXX_XX00", checked = true }
+CLKENA = { offset = 0x10, reset = "0bXXXX_XXXX_XXXX_XX00_XXXX_XXXX_XXXX_XX00", checked = true }
+TMOUT = { offset = 0x14, reset = 0xFFFF_FF40, checked = true }
+CTYPE = { offset = 0x18, reset = "0bXXXX_XXXX_XXXX_XX00_XXXX_XXXX_XXXX_XX00", checked = true }
+BLKSIZ = { offset = 0x1C, reset = "0xXXXX_0200", checked = true }
+BYTCNT = { offset = 0x20, reset = 0x0000_0200, checked = true }
+INTMASK = { offset = 0x24, reset = "0bXXXX_XXXX_XXXX_XXX0_0000_0000_0000_0000", checked = true }
+CMDARG = { offset = 0x28, reset = 0x0000_0000, checked = true }
+CMD = { offset = 0x2C, reset = "0b0X00_0000_0000_0000_0000_0000_0000_0000", checked = true }
+RESP0 = { offset = 0x30, reset = 0x0000_0000, checked = true }
+RESP1 = { offset = 0x34, reset = 0x0000_0000, checked = true }
+RESP2 = { offset = 0x38, reset = 0x0000_0000, checked = true }
+RESP3 = { offset = 0x3C, reset = 0x0000_0000, checked = true }
+MINTSTS = { offset = 0x40, reset = "0bXXXX_XXXX_XXXX_XXX0_0000_0000_0000_0000", checked = true }
+RINTSTS = { offset = 0x44, reset = "0bXXXX_XXXX_XXXX_XXX0_0000_0000_0000_0000", checked = true }
+STATUS = { offset = 0x48, reset = 0x0000_0406, checked = true }
+FIFOTH = { offset = 0x4C, reset = 0x0F80_0000 }                                                      # The SVD has 0bX000_0000_0001_1111_XXXX_0000_0000_0000.
+CDETECT = { offset = 0x50, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0", checked = true }
+WRTPRT = { offset = 0x54, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0", checked = true }
+TCBCNT = { offset = 0x5C, reset = 0x0000_0000, checked = true }
+TBBCNT = { offset = 0x60, reset = 0x0000_0000, checked = true }
+DEBNCE = { offset = 0x64, reset = "0xXXFF_FFFF", checked = true }
+RST_N = { offset = 0x78, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1", checked = true }
+BMOD = { offset = 0x80, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_X000_0000_0000", checked = true }
+PLDMND = { offset = 0x84, reset = 0x0000_0000, checked = true }
+DBADDR = { offset = 0x88, reset = 0x0000_0000, checked = true }
+IDSTS = { offset = 0x8C, reset = "0bXXXX_XXXX_XXXX_XXX0_0000_0000_XX00_X000", checked = true }
+IDINTEN = { offset = 0x90, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XX00_XX00_X000", checked = true }
+DSCADDR = { offset = 0x94, reset = 0x0000_0000, checked = true }
+BUFADDR = { offset = 0x98, reset = 0x0000_0000, checked = true }
+CARDTHRCTL = { offset = 0x100, reset = "0bXXXX_XXXX_0000_0000_XXXX_XXXX_XXXX_XX00", checked = true }
+BACKENDPWR = { offset = 0x104, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0", checked = true }
+FIFO0 = { offset = 0x200, reset = 0x0000_0000 }
+FIFO1 = { offset = 0x204, reset = 0x0000_0000 }
+FIFO2 = { offset = 0x208, reset = 0x0000_0000 }
+FIFO3 = { offset = 0x20C, reset = 0x0000_0000 }
+FIFO4 = { offset = 0x210, reset = 0x0000_0000 }
+FIFO5 = { offset = 0x214, reset = 0x0000_0000 }
+FIFO6 = { offset = 0x218, reset = 0x0000_0000 }
+FIFO7 = { offset = 0x21C, reset = 0x0000_0000 }
+FIFO8 = { offset = 0x220, reset = 0x0000_0000 }
+FIFO9 = { offset = 0x224, reset = 0x0000_0000 }
+FIFO10 = { offset = 0x228, reset = 0x0000_0000 }
+FIFO11 = { offset = 0x22C, reset = 0x0000_0000 }
+FIFO12 = { offset = 0x230, reset = 0x0000_0000 }
+FIFO13 = { offset = 0x234, reset = 0x0000_0000 }
+FIFO14 = { offset = 0x238, reset = 0x0000_0000 }
+FIFO15 = { offset = 0x23C, reset = 0x0000_0000 }
+FIFO16 = { offset = 0x240, reset = 0x0000_0000 }
+FIFO17 = { offset = 0x244, reset = 0x0000_0000 }
+FIFO18 = { offset = 0x248, reset = 0x0000_0000 }
+FIFO19 = { offset = 0x24C, reset = 0x0000_0000 }
+FIFO20 = { offset = 0x250, reset = 0x0000_0000 }
+FIFO21 = { offset = 0x254, reset = 0x0000_0000 }
+FIFO22 = { offset = 0x258, reset = 0x0000_0000 }
+FIFO23 = { offset = 0x25C, reset = 0x0000_0000 }
+FIFO24 = { offset = 0x260, reset = 0x0000_0000 }
+FIFO25 = { offset = 0x264, reset = 0x0000_0000 }
+FIFO26 = { offset = 0x268, reset = 0x0000_0000 }
+FIFO27 = { offset = 0x26C, reset = 0x0000_0000 }
+FIFO28 = { offset = 0x270, reset = 0x0000_0000 }
+FIFO29 = { offset = 0x274, reset = 0x0000_0000 }
+FIFO30 = { offset = 0x278, reset = 0x0000_0000 }
+FIFO31 = { offset = 0x27C, reset = 0x0000_0000 }
+FIFO32 = { offset = 0x280, reset = 0x0000_0000 }
+FIFO33 = { offset = 0x284, reset = 0x0000_0000 }
+FIFO34 = { offset = 0x288, reset = 0x0000_0000 }
+FIFO35 = { offset = 0x28C, reset = 0x0000_0000 }
+FIFO36 = { offset = 0x290, reset = 0x0000_0000 }
+FIFO37 = { offset = 0x294, reset = 0x0000_0000 }
+FIFO38 = { offset = 0x298, reset = 0x0000_0000 }
+FIFO39 = { offset = 0x29C, reset = 0x0000_0000 }
+FIFO40 = { offset = 0x2A0, reset = 0x0000_0000 }
+FIFO41 = { offset = 0x2A4, reset = 0x0000_0000 }
+FIFO42 = { offset = 0x2A8, reset = 0x0000_0000 }
+FIFO43 = { offset = 0x2AC, reset = 0x0000_0000 }
+FIFO44 = { offset = 0x2B0, reset = 0x0000_0000 }
+FIFO45 = { offset = 0x2B4, reset = 0x0000_0000 }
+FIFO46 = { offset = 0x2B8, reset = 0x0000_0000 }
+FIFO47 = { offset = 0x2BC, reset = 0x0000_0000 }
+FIFO48 = { offset = 0x2C0, reset = 0x0000_0000 }
+FIFO49 = { offset = 0x2C4, reset = 0x0000_0000 }
+FIFO50 = { offset = 0x2C8, reset = 0x0000_0000 }
+FIFO51 = { offset = 0x2CC, reset = 0x0000_0000 }
+FIFO52 = { offset = 0x2D0, reset = 0x0000_0000 }
+FIFO53 = { offset = 0x2D4, reset = 0x0000_0000 }
+FIFO54 = { offset = 0x2D8, reset = 0x0000_0000 }
+FIFO55 = { offset = 0x2DC, reset = 0x0000_0000 }
+FIFO56 = { offset = 0x2E0, reset = 0x0000_0000 }
+FIFO57 = { offset = 0x2E4, reset = 0x0000_0000 }
+FIFO58 = { offset = 0x2E8, reset = 0x0000_0000 }
+FIFO59 = { offset = 0x2EC, reset = 0x0000_0000 }
+FIFO60 = { offset = 0x2F0, reset = 0x0000_0000 }
+FIFO61 = { offset = 0x2F4, reset = 0x0000_0000 }
+FIFO62 = { offset = 0x2F8, reset = 0x0000_0000 }
+FIFO63 = { offset = 0x2FC, reset = 0x0000_0000 }

@@ -69,6 +69,7 @@ assert_eq!(sim.result_take(&script).unwrap(), b"HELLO");
 | `microsim-stm32` | Cortex-M0+, Cortex-M4, Cortex-M33 | STM32C031, STM32G071, STM32F303, STM32F411, STM32U545 (some peripherals) |
 | `microsim-py32` | Cortex-M0+ | PY32F030, PY32F003, PY32F002A, PY32F002B, PY32F002B-C, PY32F021, PY32F031, PY32F032, PY32F040, PY32F040-E, PY32F071, PY32F071-E, PY32F072, PY32F072-E, PY32L020 |
 | `microsim-rp` | Cortex-M0+ | RP2040 |
+| `microsim-lpc` | Cortex-M33 | LPC55S69 (no peripherals yet) |
 | `microsim-nrf` | Cortex-M4 | nRF52840 (some peripherals) |
 | `microsim-avr` | AVR | ATmega328P, ATmega168P, ATmega32U4, ATmega2560, ATmega16U2, ATtiny13A, ATtiny2313A, ATtiny4313, ATtiny24A, ATtiny44A, ATtiny84A, ATtiny25, ATtiny45, ATtiny85, ATtiny48, ATtiny88, ATtiny261A, ATtiny461A, ATtiny861A, ATtiny441, ATtiny841, ATtiny828, ATtiny1634, ATtiny87, ATtiny167, ATtiny43U |
 | `microsim-stm8` | STM8 | STM8S003, STM8S103, STM8S105, STM8S207 |

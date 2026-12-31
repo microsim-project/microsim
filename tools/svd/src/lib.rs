@@ -30,13 +30,14 @@
 //! has a plain list of registers. A register's name has the clusters it is in,
 //! outermost first, joined by underscores, and an array's index in the place
 //! of `%s` or `[%s]`: register `EEP` of cluster `CH[%s]` becomes `CH0_EEP`,
-//! `CH1_EEP` and so on.
+//! `CH1_EEP` and so on. An array may list its indices in `<dimIndex>`, such as
+//! `A,B`.
 //!
 //! Only what Microsim uses is read. Fields, enumerated values, access rights
-//! and vendor extensions are skipped. Arrays of peripherals, arrays with an
-//! index of their own (`<dimIndex>`), and derived registers and clusters are
-//! refused with [`Error::Unsupported`] rather than skipped, so that no
-//! register goes missing unnoticed.
+//! and vendor extensions are skipped. Arrays of peripherals, arrays with a
+//! range of indices (`<dimIndex>0-3</dimIndex>`), and derived registers and
+//! clusters are refused with [`Error::Unsupported`] rather than skipped, so
+//! that no register goes missing unnoticed.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -495,7 +496,6 @@ impl<'a, 'input> Cx<'a, 'input> {
         if node.attribute("derivedFrom").is_some() {
             return Err(unsupported(format!("a derived {kind}")));
         }
-        self.refuse(node, "dimIndex", "an array with an index of its own (<dimIndex>)")?;
         let name = self.text(node, "name")?;
         let first = self.number(node, "addressOffset")?;
         let offset = |index: u32, increment: u32| {
@@ -513,9 +513,17 @@ impl<'a, 'input> Cx<'a, 'input> {
         if !name.contains(placeholder) {
             return Err(unsupported(format!("{kind} {name}, an array without %s in its name,")));
         }
+        let indices: Vec<String> = match self.optional_text(node, "dimIndex") {
+            None => (0..count).map(|index| index.to_string()).collect(),
+            Some(list) => list.split(',').map(|index| index.trim().to_owned()).collect(),
+        };
+        if indices.len() != count as usize {
+            return Err(unsupported(format!("{kind} {name}, whose <dimIndex> lists no {count},")));
+        }
         (0..count)
-            .map(|index| {
-                let name = name.replace(placeholder, &index.to_string());
+            .zip(indices)
+            .map(|(index, named)| {
+                let name = name.replace(placeholder, &named);
                 Ok((format!("{}{name}", place.prefix), offset(index, increment)?))
             })
             .collect()

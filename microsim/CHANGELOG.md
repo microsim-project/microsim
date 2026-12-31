@@ -19,6 +19,7 @@ re-exports. The crates' own changelogs have the detail.
 - py32: Bump to 0.3.0.
 - msp430: Bump to 0.3.0.
 - rp: Bump to 0.3.0.
+- lpc: New, at 0.1.0.
 - nrf: New, at 0.1.0.
 - wdc: Bump to 0.3.0.
 - devices: Bump to 0.3.0.

@@ -1,0 +1,281 @@
+//! The LPC55S69, built from its description files in `chips/lpc55`.
+//!
+//! The files cite their sources: the user manual, UM11126 rev 2.8, the data
+//! sheet, LPC55S6x rev 2.5, and the errata sheet, ES_LPC55S6x rev 2.9.
+//!
+//! # What is modelled
+//!
+//! CPU0, a Cortex-M33 with TrustZone, the flash and the RAM. Memories and
+//! peripherals are at a Non-secure address and at the Secure one 0x1000_0000
+//! above (UM11126 section 2.1.3).
+//!
+//! No peripheral has a model yet. All are on the bus, and touching a register
+//! stops the run with a fault that names it. So does the use of the boot ROM
+//! and of the end of the flash, which has the protected flash region. CPU1 is
+//! not there: it is held in reset until firmware starts it through SYSCON.
+//!
+//! The boot ROM's work is not modelled but for its choice of how to start the
+//! image. A plain image starts, in Secure state or, if its type says that it is
+//! a TrustZone disabled one, in Non-secure state (UM11126 section 7.5.3.1).
+//! [`Config::trust_zone`] has to say which. A chip that the registry builds
+//! takes it from the image. The core cannot change its state yet, which stops
+//! the run.
+//!
+//! The RAM reads as zero after power-on, where the chip's holds what the boot
+//! ROM left there. Erased flash reads as ones, where the chip has a hardware
+//! fault (UM11126 section 5.3).
+//!
+//! A board cannot wire the pads yet, as nothing drives or reads them.
+//!
+//! # Timing
+//!
+//! The core runs at the 12 MHz that UM11126 section 4.5 gives as the clock when
+//! the program starts. By section 6.4.1 the boot ROM sets it to 48 or 96 MHz.
+//! This is not confirmed on hardware. The flash has no wait states here.
+
+use std::sync::OnceLock;
+
+use microsim_arm::mcu::{Builder, Describe};
+use microsim_arm::v8m;
+use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
+use microsim_core::sim;
+pub use microsim_core::sim::Stop;
+use microsim_desc::{Armv8mCore, Chip, Core, Error, Part};
+
+use crate::unmodelled::{Area, Unmodelled, groups};
+use crate::{SECURE, boot};
+
+/// An LPC55S69 in a simulation.
+pub type Mcu = microsim_core::chip::Machine<v8m::Cpu>;
+
+/// An LPC55S69 in a simulation of its own.
+pub type Standalone = microsim_core::chip::Standalone<v8m::Cpu>;
+
+/// The family file.
+const FAMILY: &str = include_str!("../chips/lpc55/family.toml");
+
+/// Every kind of peripheral on the chip, by name.
+const KINDS: &[(&str, &str)] = &[
+    ("adc", include_str!("../chips/lpc55/adc.toml")),
+    ("ahb_secure_ctrl", include_str!("../chips/lpc55/ahb_secure_ctrl.toml")),
+    ("anactrl", include_str!("../chips/lpc55/anactrl.toml")),
+    ("casper", include_str!("../chips/lpc55/casper.toml")),
+    ("crc", include_str!("../chips/lpc55/crc.toml")),
+    ("ctimer", include_str!("../chips/lpc55/ctimer.toml")),
+    ("dbgmailbox", include_str!("../chips/lpc55/dbgmailbox.toml")),
+    ("dma", include_str!("../chips/lpc55/dma.toml")),
+    ("flash", include_str!("../chips/lpc55/flash.toml")),
+    ("flexcomm", include_str!("../chips/lpc55/flexcomm.toml")),
+    ("gint", include_str!("../chips/lpc55/gint.toml")),
+    ("gpio", include_str!("../chips/lpc55/gpio.toml")),
+    ("hashcrypt", include_str!("../chips/lpc55/hashcrypt.toml")),
+    ("i2c", include_str!("../chips/lpc55/i2c.toml")),
+    ("i2s", include_str!("../chips/lpc55/i2s.toml")),
+    ("inputmux", include_str!("../chips/lpc55/inputmux.toml")),
+    ("iocon", include_str!("../chips/lpc55/iocon.toml")),
+    ("mailbox", include_str!("../chips/lpc55/mailbox.toml")),
+    ("mrt", include_str!("../chips/lpc55/mrt.toml")),
+    ("ostimer", include_str!("../chips/lpc55/ostimer.toml")),
+    ("pint", include_str!("../chips/lpc55/pint.toml")),
+    ("plu", include_str!("../chips/lpc55/plu.toml")),
+    ("pmc", include_str!("../chips/lpc55/pmc.toml")),
+    ("powerquad", include_str!("../chips/lpc55/powerquad.toml")),
+    ("prince", include_str!("../chips/lpc55/prince.toml")),
+    ("puf", include_str!("../chips/lpc55/puf.toml")),
+    ("rng", include_str!("../chips/lpc55/rng.toml")),
+    ("rtc", include_str!("../chips/lpc55/rtc.toml")),
+    ("sct", include_str!("../chips/lpc55/sct.toml")),
+    ("sdif", include_str!("../chips/lpc55/sdif.toml")),
+    ("secgpio", include_str!("../chips/lpc55/secgpio.toml")),
+    ("secpint", include_str!("../chips/lpc55/secpint.toml")),
+    ("spi", include_str!("../chips/lpc55/spi.toml")),
+    ("syscon", include_str!("../chips/lpc55/syscon.toml")),
+    ("sysctl", include_str!("../chips/lpc55/sysctl.toml")),
+    ("usart", include_str!("../chips/lpc55/usart.toml")),
+    ("usb", include_str!("../chips/lpc55/usb.toml")),
+    ("usbfsh", include_str!("../chips/lpc55/usbfsh.toml")),
+    ("usbhsd", include_str!("../chips/lpc55/usbhsd.toml")),
+    ("usbhsh", include_str!("../chips/lpc55/usbhsh.toml")),
+    ("usbphy", include_str!("../chips/lpc55/usbphy.toml")),
+    ("utick", include_str!("../chips/lpc55/utick.toml")),
+    ("wwdt", include_str!("../chips/lpc55/wwdt.toml")),
+];
+
+const CHIP: &str = include_str!("../chips/lpc55/lpc55s69.toml");
+
+/// SYST_CALIB, as CPU0STCKCAL and CPU0NSTCKCAL of SYSCON have it after reset
+/// (UM11126 sections 4.5.3 and 4.5.4).
+const SYST_CALIB: u32 = 0;
+
+/// The RAMs, by their names in the description.
+const RAMS: [&str; 3] = ["sramx", "sram", "usb_sram"];
+
+/// What has no model and is no peripheral, by its name in the description, on
+/// the bus and in a fault.
+const AREAS: [(&str, &str, &str); 2] = [
+    ("pfr", "PFR", "the end of the flash, with the protected flash region,"),
+    ("rom", "ROM", "the boot ROM"),
+];
+
+/// The LPC55S69, as its description files give it.
+pub(crate) fn description() -> Result<Chip, Error> {
+    microsim_desc::load(FAMILY, KINDS, CHIP)
+}
+
+/// The chip, as its description gives it.
+pub fn device() -> &'static Chip {
+    static DEVICE: OnceLock<Chip> = OnceLock::new();
+    DEVICE.get_or_init(|| description().unwrap_or_else(|error| panic!("{error}")))
+}
+
+/// What an LPC55S69 is built from: its description and its part.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub device: &'static Chip,
+    /// The part, which decides the package.
+    part: Option<String>,
+    trust_zone: bool,
+}
+
+impl Config {
+    /// The chip `device`, for a TrustZone enabled image. Building it fails
+    /// until it is given its part.
+    pub fn new(device: &'static Chip) -> Config {
+        Config { device, part: None, trust_zone: true }
+    }
+
+    /// The part, such as `LPC55S69JBD100`. Building the chip fails if the
+    /// description has no such part.
+    pub fn part(mut self, part: &str) -> Config {
+        self.part = Some(part.to_owned());
+        self
+    }
+
+    /// Whether the chip starts a TrustZone enabled image, in Secure state, or a
+    /// disabled one, in Non-secure state. An image is a disabled one if bit 14
+    /// of the word at its offset 0x24 is set. One of the other type stops the
+    /// run.
+    pub fn trust_zone(mut self, enabled: bool) -> Config {
+        self.trust_zone = enabled;
+        self
+    }
+
+    fn part_find(&self) -> Result<&'static Part, String> {
+        let Some(name) = &self.part else {
+            let parts: Vec<_> = self.device.parts.iter().map(|part| &part.name[..]).collect();
+            return Err(format!("give its part with Config::part, one of {}", parts.join(", ")));
+        };
+        self.device.part(name).ok_or_else(|| format!("it has no part {name}"))
+    }
+
+    /// How CPU0 is configured, with its vector table at `flash`.
+    fn core_config(&self, core: &Armv8mCore, flash: u32) -> Result<v8m::Config, String> {
+        let security = core.security.ok_or("its core has no Security Extension")?;
+        let (security, mpu_regions) = match self.trust_zone {
+            true => {
+                let sau_regions = security.sau_regions;
+                (v8m::Security::Secure { sau_regions, idau }, security.mpu_regions)
+            }
+            false => (v8m::Security::NonSecure, core.mpu_regions),
+        };
+        Ok(v8m::Config {
+            irq_count: core.interrupts,
+            cpuid: core.cpuid,
+            priority_bits: core.priority_bits,
+            init_vtor: flash,
+            systick_divider: core.systick.map(|systick| systick.divider),
+            systick_calib: core.systick.map_or(SYST_CALIB, |systick| systick.calibration),
+            dsp: core.dsp,
+            fpu: core.fpu,
+            mpu_regions,
+            security,
+            stop_on_hard_fault: false,
+            deep_sleep: false,
+        })
+    }
+
+    /// The chip. No pad of it can be wired.
+    fn layout(&self, wiring: Wiring) -> Result<Builder<v8m::Config>, BuildError> {
+        let chip = self.device;
+        let refused = |why| BuildError::Config { chip: chip.name.clone(), why };
+        let part = self.part_find().map_err(refused)?;
+        if let Some(pad) = wiring.pads.into_keys().next() {
+            let pads = Vec::new();
+            return Err(BuildError::NoSuchPad(NoSuchPad { chip: part.name.clone(), pad, pads }));
+        }
+        let Core::Armv8m(core) = &chip.core else {
+            return Err(refused("its description does not have an ARMv8-M core".into()));
+        };
+        let (flash, size) = memory(chip, "flash").map_err(refused)?;
+        let config = self.core_config(core, flash).map_err(refused)?;
+        let mut builder = Builder::new(&part.name, config, core.reset_hz);
+        builder.memory("flash", flash, size, false, 0xFF);
+        for name in RAMS {
+            let (start, size) = memory(chip, name).map_err(refused)?;
+            builder.memory(name, start, size, true, 0);
+        }
+        for (memory_name, name, what) in AREAS {
+            let (start, size) = memory(chip, memory_name).map_err(refused)?;
+            let id = builder.peripheral(name, start, start + (size - 1), Area(what));
+            if self.trust_zone {
+                builder.claim(id, start | SECURE, (start | SECURE) + (size - 1));
+            }
+        }
+        for group in groups(&chip.peripherals).map_err(refused)? {
+            let peripheral = Unmodelled::new(&group);
+            let id = builder.peripheral(&group.name(), group.first, group.last, peripheral);
+            if self.trust_zone {
+                builder.claim(id, group.first | SECURE, group.last | SECURE);
+            }
+        }
+        match self.trust_zone {
+            true => {
+                builder.alias(flash | SECURE, "flash");
+                for name in RAMS {
+                    let (start, _) = memory(chip, name).map_err(refused)?;
+                    builder.alias(start | SECURE, name);
+                }
+            }
+            false => secure_refuse(&mut builder),
+        }
+        builder.unmapped("BOOT", boot::new(flash, self.trust_zone));
+        Ok(builder)
+    }
+}
+
+/// Have an access to a Secure address stop the run: on the chip it is a
+/// SecureFault, which a core in Non-secure state cannot take here.
+fn secure_refuse(builder: &mut Builder<v8m::Config>) {
+    let area = Area("a Non-secure access to a Secure address");
+    let id = builder.peripheral("SECURE", 0x1000_0000, 0x1FFF_FFFF, area);
+    builder.claim(id, 0x3000_0000, 0x3FFF_FFFF).claim(id, 0x5000_0000, 0x5FFF_FFFF);
+}
+
+/// The start and the size of the memory `name` of `chip`.
+fn memory(chip: &Chip, name: &str) -> Result<(u32, u32), String> {
+    let memory = chip.memories.iter().find(|memory| memory.name == name);
+    let memory = memory.ok_or_else(|| format!("its description has no memory {name}"))?;
+    let size = memory.size.ok_or_else(|| format!("its description gives no size of {name}"))?;
+    Ok((memory.start, size))
+}
+
+/// The region number that the chip's IDAU gives `address`: that of its 256 MB
+/// (UM11126 figure 166).
+fn idau(address: u32) -> Option<u8> {
+    Some((address >> 28) as u8)
+}
+
+impl Describe<v8m::Config> for Config {
+    /// The supply pins of the part's package.
+    fn supplies(&self) -> Vec<SupplyPin> {
+        self.part_find().map_or_else(|_| Vec::new(), |part| self.device.supply_pins_of(part))
+    }
+
+    fn describe(
+        self: Box<Self>,
+        _: &mut sim::Builder,
+        wiring: Wiring,
+    ) -> Result<Builder<v8m::Config>, BuildError> {
+        self.layout(wiring)
+    }
+}

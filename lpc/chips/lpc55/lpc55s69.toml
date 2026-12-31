@@ -1,0 +1,1081 @@
+# The LPC55S69, revision 1B. The user manual is UM11126 rev 2.8, the data sheet
+# LPC55S6x rev 2.5 and the errata sheet ES_LPC55S6x rev 2.9.
+#
+# The addresses are the Non-secure ones. Address bit 28 divides Secure from
+# Non-secure, and "is not decoded in memory access hardware" (UM11126 section
+# 2.1.3): everything is at the address 0x1000_0000 above too.
+
+name = "LPC55S69"
+
+# The pins of no port. Data sheet table 3.
+signals = [
+  "RESETN",
+  "USB0_DM",
+  "USB0_DP",
+  "USB1_DM",
+  "USB1_DP",
+  "USB1_VBUS",
+  "XTAL32K_N",
+  "XTAL32K_P",
+  "XTAL32M_N",
+  "XTAL32M_P",
+]
+
+# CPU0. UM11126 section 1.2: a Cortex-M33 r0p3 with the FPU, the DSP
+# instructions, the MPU and TrustZone. Section 3.2: "Eight programmable
+# interrupt priority levels", and table 8: interrupts up to 59. Section
+# 7.5.3.2.1: 8 regions in each MPU, and 8 in the SAU.
+#
+# This is unchecked for the clock. It is the 12 MHz FRO, which UM11126 section 4.5
+# gives as MAINCLKSELA's reset value "when the boot loader executes and the flash
+# contains valid user code". Section 6.4.1 has the boot ROM set the CPU clock to
+# 48 or 96 MHz.
+#
+# SysTick's reference clock is SYSTICKCLKSEL0's, which has no model.
+[core.armv8m]
+cpuid = 0x410F_D213
+priority_bits = 3
+interrupts = 60
+dsp = true
+fpu = true
+mpu_regions = 8
+security = { sau_regions = 8, mpu_regions = 8 }
+reset_hz = 12_000_000
+
+# UM11126 table 4. Of the 640 kB of flash, the first 630 kB are for programs:
+# the rest, with the protected flash region, has no model (pfr). The boot ROM
+# has none either.
+[memory]
+flash = { start = 0x0000_0000, size = 0x9_D800, checked = true }
+pfr = { start = 0x0009_D800, size = 0x2800, checked = true }
+rom = { start = 0x0300_0000, size = 0x2_0000, checked = true }
+sramx = { start = 0x0400_0000, size = 0x8000, checked = true }
+sram = { start = 0x2000_0000, size = 0x4_4000, checked = true }
+usb_sram = { start = 0x4010_0000, size = 0x4000, checked = true }
+
+# Data sheet table 1.
+[part]
+LPC55S69JBD100 = { package = "HLQFP100", checked = true }
+LPC55S69JBD64 = { package = "HTQFP64", checked = true }
+LPC55S69JEV59 = { package = "VFBGA59", checked = true }
+LPC55S69JEV98 = { package = "VFBGA98", checked = true }
+
+# UM11126 tables 5, 6 and 295 give the addresses, and table 8 the interrupts of
+# CPU0. Interrupt 0 is that of the watchdog, the brown-out detector and the
+# flash controller together. The clock enable bits are not described.
+
+[peripheral.SYSCON]
+kind = "syscon"
+base = 0x4000_0000
+size = 0x1000
+checked = true
+
+[peripheral.IOCON]
+kind = "iocon"
+base = 0x4000_1000
+size = 0x1000
+checked = true
+
+[peripheral.GINT0]
+kind = "gint"
+base = 0x4000_2000
+size = 0x1000
+interrupts = { global = 2 }
+checked = true
+
+[peripheral.GINT1]
+kind = "gint"
+base = 0x4000_3000
+size = 0x1000
+interrupts = { global = 3 }
+checked = true
+
+[peripheral.PINT]
+kind = "pint"
+base = 0x4000_4000
+size = 0x1000
+interrupts = { PINT0 = 4, PINT1 = 5, PINT2 = 6, PINT3 = 7, PINT4 = 32, PINT5 = 33, PINT6 = 34, PINT7 = 35 }
+checked = true
+
+[peripheral.SECPINT]
+kind = "secpint"
+base = 0x4000_5000
+size = 0x1000
+interrupts = { PINT0 = 50, PINT1 = 51 }
+checked = true
+
+[peripheral.INPUTMUX]
+kind = "inputmux"
+base = 0x4000_6000
+size = 0x1000
+checked = true
+
+[peripheral.CTIMER0]
+kind = "ctimer"
+base = 0x4000_8000
+size = 0x1000
+interrupts = { global = 10 }
+checked = true
+
+[peripheral.CTIMER1]
+kind = "ctimer"
+base = 0x4000_9000
+size = 0x1000
+interrupts = { global = 11 }
+checked = true
+
+[peripheral.WWDT]
+kind = "wwdt"
+base = 0x4000_C000
+size = 0x1000
+interrupts = { global = 0 }
+checked = true
+
+[peripheral.MRT0]
+kind = "mrt"
+base = 0x4000_D000
+size = 0x1000
+interrupts = { global = 9 }
+checked = true
+
+[peripheral.UTICK0]
+kind = "utick"
+base = 0x4000_E000
+size = 0x1000
+interrupts = { global = 8 }
+checked = true
+
+[peripheral.ANACTRL]
+kind = "anactrl"
+base = 0x4001_3000
+size = 0x1000
+interrupts = { BOD = 0 }
+checked = true
+
+[peripheral.PMC]
+kind = "pmc"
+base = 0x4002_0000
+size = 0x1000
+interrupts = { ACMP = 24 }
+checked = true
+
+[peripheral.SYSCTL]
+kind = "sysctl"
+base = 0x4002_3000
+size = 0x1000
+checked = true
+
+[peripheral.CTIMER2]
+kind = "ctimer"
+base = 0x4002_8000
+size = 0x1000
+interrupts = { global = 36 }
+checked = true
+
+[peripheral.CTIMER3]
+kind = "ctimer"
+base = 0x4002_9000
+size = 0x1000
+interrupts = { global = 13 }
+checked = true
+
+[peripheral.CTIMER4]
+kind = "ctimer"
+base = 0x4002_A000
+size = 0x1000
+interrupts = { global = 37 }
+checked = true
+
+[peripheral.RTC]
+kind = "rtc"
+base = 0x4002_C000
+size = 0x1000
+interrupts = { global = 29 }
+checked = true
+
+[peripheral.OSTIMER]
+kind = "ostimer"
+base = 0x4002_D000
+size = 0x1000
+interrupts = { global = 38 }
+checked = true
+
+[peripheral.FLASH]
+kind = "flash"
+base = 0x4003_4000
+size = 0x1000
+interrupts = { global = 0 }
+checked = true
+
+[peripheral.PRINCE]
+kind = "prince"
+base = 0x4003_5000
+size = 0x1000
+checked = true
+
+[peripheral.USBPHY]
+kind = "usbphy"
+base = 0x4003_8000
+size = 0x1000
+interrupts = { global = 46 }
+checked = true
+
+[peripheral.RNG]
+kind = "rng"
+base = 0x4003_A000
+size = 0x1000
+checked = true
+
+[peripheral.PUF]
+kind = "puf"
+base = 0x4003_B000
+size = 0x1000
+interrupts = { global = 56 }
+checked = true
+
+[peripheral.PLU]
+kind = "plu"
+base = 0x4003_D000
+size = 0x1000
+interrupts = { global = 52 }
+checked = true
+
+[peripheral.DMA0]
+kind = "dma"
+variant = "dma0"
+base = 0x4008_2000
+size = 0x1000
+interrupts = { global = 1 }
+checked = true
+
+[peripheral.USB0]
+kind = "usb"
+base = 0x4008_4000
+size = 0x1000
+interrupts = { global = 28, NEEDCLK = 27 }
+checked = true
+
+[peripheral.SCT0]
+kind = "sct"
+base = 0x4008_5000
+size = 0x1000
+interrupts = { global = 12 }
+checked = true
+
+[peripheral.FLEXCOMM0]
+kind = "flexcomm"
+base = 0x4008_6000
+size = 0x1000
+interrupts = { global = 14 }
+checked = true
+
+[peripheral.USART0]
+kind = "usart"
+base = 0x4008_6000
+size = 0x1000
+shares = "FLEXCOMM0"
+interrupts = { global = 14 }
+checked = true
+
+[peripheral.SPI0]
+kind = "spi"
+base = 0x4008_6000
+size = 0x1000
+shares = "FLEXCOMM0"
+interrupts = { global = 14 }
+checked = true
+
+[peripheral.I2C0]
+kind = "i2c"
+base = 0x4008_6000
+size = 0x1000
+shares = "FLEXCOMM0"
+interrupts = { global = 14 }
+checked = true
+
+[peripheral.I2S0]
+kind = "i2s"
+base = 0x4008_6000
+size = 0x1000
+shares = "FLEXCOMM0"
+interrupts = { global = 14 }
+checked = true
+
+[peripheral.FLEXCOMM1]
+kind = "flexcomm"
+base = 0x4008_7000
+size = 0x1000
+interrupts = { global = 15 }
+checked = true
+
+[peripheral.USART1]
+kind = "usart"
+base = 0x4008_7000
+size = 0x1000
+shares = "FLEXCOMM1"
+interrupts = { global = 15 }
+checked = true
+
+[peripheral.SPI1]
+kind = "spi"
+base = 0x4008_7000
+size = 0x1000
+shares = "FLEXCOMM1"
+interrupts = { global = 15 }
+checked = true
+
+[peripheral.I2C1]
+kind = "i2c"
+base = 0x4008_7000
+size = 0x1000
+shares = "FLEXCOMM1"
+interrupts = { global = 15 }
+checked = true
+
+[peripheral.I2S1]
+kind = "i2s"
+base = 0x4008_7000
+size = 0x1000
+shares = "FLEXCOMM1"
+interrupts = { global = 15 }
+checked = true
+
+[peripheral.FLEXCOMM2]
+kind = "flexcomm"
+base = 0x4008_8000
+size = 0x1000
+interrupts = { global = 16 }
+checked = true
+
+[peripheral.USART2]
+kind = "usart"
+base = 0x4008_8000
+size = 0x1000
+shares = "FLEXCOMM2"
+interrupts = { global = 16 }
+checked = true
+
+[peripheral.SPI2]
+kind = "spi"
+base = 0x4008_8000
+size = 0x1000
+shares = "FLEXCOMM2"
+interrupts = { global = 16 }
+checked = true
+
+[peripheral.I2C2]
+kind = "i2c"
+base = 0x4008_8000
+size = 0x1000
+shares = "FLEXCOMM2"
+interrupts = { global = 16 }
+checked = true
+
+[peripheral.I2S2]
+kind = "i2s"
+base = 0x4008_8000
+size = 0x1000
+shares = "FLEXCOMM2"
+interrupts = { global = 16 }
+checked = true
+
+[peripheral.FLEXCOMM3]
+kind = "flexcomm"
+base = 0x4008_9000
+size = 0x1000
+interrupts = { global = 17 }
+checked = true
+
+[peripheral.USART3]
+kind = "usart"
+base = 0x4008_9000
+size = 0x1000
+shares = "FLEXCOMM3"
+interrupts = { global = 17 }
+checked = true
+
+[peripheral.SPI3]
+kind = "spi"
+base = 0x4008_9000
+size = 0x1000
+shares = "FLEXCOMM3"
+interrupts = { global = 17 }
+checked = true
+
+[peripheral.I2C3]
+kind = "i2c"
+base = 0x4008_9000
+size = 0x1000
+shares = "FLEXCOMM3"
+interrupts = { global = 17 }
+checked = true
+
+[peripheral.I2S3]
+kind = "i2s"
+base = 0x4008_9000
+size = 0x1000
+shares = "FLEXCOMM3"
+interrupts = { global = 17 }
+checked = true
+
+[peripheral.FLEXCOMM4]
+kind = "flexcomm"
+base = 0x4008_A000
+size = 0x1000
+interrupts = { global = 18 }
+checked = true
+
+[peripheral.USART4]
+kind = "usart"
+base = 0x4008_A000
+size = 0x1000
+shares = "FLEXCOMM4"
+interrupts = { global = 18 }
+checked = true
+
+[peripheral.SPI4]
+kind = "spi"
+base = 0x4008_A000
+size = 0x1000
+shares = "FLEXCOMM4"
+interrupts = { global = 18 }
+checked = true
+
+[peripheral.I2C4]
+kind = "i2c"
+base = 0x4008_A000
+size = 0x1000
+shares = "FLEXCOMM4"
+interrupts = { global = 18 }
+checked = true
+
+[peripheral.I2S4]
+kind = "i2s"
+base = 0x4008_A000
+size = 0x1000
+shares = "FLEXCOMM4"
+interrupts = { global = 18 }
+checked = true
+
+[peripheral.MAILBOX]
+kind = "mailbox"
+base = 0x4008_B000
+size = 0x1000
+interrupts = { global = 31 }
+checked = true
+
+[peripheral.GPIO]
+kind = "gpio"
+base = 0x4008_C000
+size = 0x4000
+checked = true
+
+[peripheral.USBHSD]
+kind = "usbhsd"
+base = 0x4009_4000
+size = 0x1000
+interrupts = { global = 47, NEEDCLK = 48 }
+checked = true
+
+[peripheral.CRC_ENGINE]
+kind = "crc"
+base = 0x4009_5000
+size = 0x1000
+checked = true
+
+[peripheral.FLEXCOMM5]
+kind = "flexcomm"
+base = 0x4009_6000
+size = 0x1000
+interrupts = { global = 19 }
+checked = true
+
+[peripheral.USART5]
+kind = "usart"
+base = 0x4009_6000
+size = 0x1000
+shares = "FLEXCOMM5"
+interrupts = { global = 19 }
+checked = true
+
+[peripheral.SPI5]
+kind = "spi"
+base = 0x4009_6000
+size = 0x1000
+shares = "FLEXCOMM5"
+interrupts = { global = 19 }
+checked = true
+
+[peripheral.I2C5]
+kind = "i2c"
+base = 0x4009_6000
+size = 0x1000
+shares = "FLEXCOMM5"
+interrupts = { global = 19 }
+checked = true
+
+[peripheral.I2S5]
+kind = "i2s"
+base = 0x4009_6000
+size = 0x1000
+shares = "FLEXCOMM5"
+interrupts = { global = 19 }
+checked = true
+
+[peripheral.FLEXCOMM6]
+kind = "flexcomm"
+base = 0x4009_7000
+size = 0x1000
+interrupts = { global = 20 }
+checked = true
+
+[peripheral.USART6]
+kind = "usart"
+base = 0x4009_7000
+size = 0x1000
+shares = "FLEXCOMM6"
+interrupts = { global = 20 }
+checked = true
+
+[peripheral.SPI6]
+kind = "spi"
+base = 0x4009_7000
+size = 0x1000
+shares = "FLEXCOMM6"
+interrupts = { global = 20 }
+checked = true
+
+[peripheral.I2C6]
+kind = "i2c"
+base = 0x4009_7000
+size = 0x1000
+shares = "FLEXCOMM6"
+interrupts = { global = 20 }
+checked = true
+
+[peripheral.I2S6]
+kind = "i2s"
+base = 0x4009_7000
+size = 0x1000
+shares = "FLEXCOMM6"
+interrupts = { global = 20 }
+checked = true
+
+[peripheral.FLEXCOMM7]
+kind = "flexcomm"
+base = 0x4009_8000
+size = 0x1000
+interrupts = { global = 21 }
+checked = true
+
+[peripheral.USART7]
+kind = "usart"
+base = 0x4009_8000
+size = 0x1000
+shares = "FLEXCOMM7"
+interrupts = { global = 21 }
+checked = true
+
+[peripheral.SPI7]
+kind = "spi"
+base = 0x4009_8000
+size = 0x1000
+shares = "FLEXCOMM7"
+interrupts = { global = 21 }
+checked = true
+
+[peripheral.I2C7]
+kind = "i2c"
+base = 0x4009_8000
+size = 0x1000
+shares = "FLEXCOMM7"
+interrupts = { global = 21 }
+checked = true
+
+[peripheral.I2S7]
+kind = "i2s"
+base = 0x4009_8000
+size = 0x1000
+shares = "FLEXCOMM7"
+interrupts = { global = 21 }
+checked = true
+
+[peripheral.SDIF]
+kind = "sdif"
+base = 0x4009_B000
+size = 0x1000
+interrupts = { global = 42 }
+checked = true
+
+[peripheral.DBGMAILBOX]
+kind = "dbgmailbox"
+base = 0x4009_C000
+size = 0x1000
+checked = true
+
+# The high-speed SPI. UM11126 table 6: "Flexcomm 8". It is only an SPI.
+[peripheral.FLEXCOMM8]
+kind = "flexcomm"
+base = 0x4009_F000
+size = 0x1000
+interrupts = { global = 59 }
+checked = true
+
+[peripheral.SPI8]
+kind = "spi"
+base = 0x4009_F000
+size = 0x1000
+shares = "FLEXCOMM8"
+interrupts = { global = 59 }
+checked = true
+
+[peripheral.ADC0]
+kind = "adc"
+base = 0x400A_0000
+size = 0x1000
+interrupts = { global = 22 }
+checked = true
+
+[peripheral.USBFSH]
+kind = "usbfsh"
+base = 0x400A_2000
+size = 0x1000
+interrupts = { global = 28 }
+checked = true
+
+[peripheral.USBHSH]
+kind = "usbhsh"
+base = 0x400A_3000
+size = 0x1000
+interrupts = { global = 47 }
+checked = true
+
+[peripheral.HASHCRYPT]
+kind = "hashcrypt"
+base = 0x400A_4000
+size = 0x1000
+interrupts = { global = 54 }
+checked = true
+
+[peripheral.CASPER]
+kind = "casper"
+base = 0x400A_5000
+size = 0x1000
+interrupts = { global = 55 }
+checked = true
+
+[peripheral.POWERQUAD]
+kind = "powerquad"
+base = 0x400A_6000
+size = 0x1000
+interrupts = { global = 57 }
+checked = true
+
+[peripheral.DMA1]
+kind = "dma"
+variant = "dma1"
+base = 0x400A_7000
+size = 0x1000
+interrupts = { global = 58 }
+checked = true
+
+[peripheral.SECGPIO]
+kind = "secgpio"
+base = 0x400A_8000
+size = 0x4000
+checked = true
+
+[peripheral.AHB_SECURE_CTRL]
+kind = "ahb_secure_ctrl"
+base = 0x400A_C000
+size = 0x1000
+interrupts = { SEC_VIO = 53, HYPERVISOR = 49 }
+checked = true
+
+# What the pins have besides the GPIO is not described yet, but for the pins of no
+# port. Data sheet table 3.
+[pad]
+RESETN = { functions = ["RESETN"], port = false, checked = true }
+USB0_DM = { functions = ["USB0_DM"], port = false, checked = true }
+USB0_DP = { functions = ["USB0_DP"], port = false, checked = true }
+USB1_DM = { functions = ["USB1_DM"], port = false, checked = true }
+USB1_DP = { functions = ["USB1_DP"], port = false, checked = true }
+USB1_VBUS = { functions = ["USB1_VBUS"], port = false, checked = true }
+XTAL32K_N = { functions = ["XTAL32K_N"], port = false, checked = true }
+XTAL32K_P = { functions = ["XTAL32K_P"], port = false, checked = true }
+XTAL32M_N = { functions = ["XTAL32M_N"], port = false, checked = true }
+XTAL32M_P = { functions = ["XTAL32M_P"], port = false, checked = true }
+
+# Data sheet table 14. VDD is of the pins, and VBAT_DCDC and VBAT_PMU of the
+# regulators. The core's supply, VDD_PMU, comes from the DC-DC converter: its
+# coil and capacitors, on LX, FB and VDD_PMU, are not modelled. USB0_3V3 and
+# USB1_3V3 need 3.0 to 3.6 V with the USB in use, and may be on any supply or on
+# the ground without it (table 4).
+[supply]
+VDD = { role = "positive", minimum = "1.8 V", maximum = "3.6 V", checked = true }
+VBAT_DCDC = { role = "positive", minimum = "1.8 V", maximum = "3.6 V", checked = true }
+VBAT_PMU = { role = "positive", minimum = "1.8 V", maximum = "3.6 V", checked = true }
+VDDA = { role = "analog", minimum = "1.8 V", maximum = "3.6 V", checked = true }
+VREFP = { role = "reference", checked = true }
+VREFN = { role = "reference", checked = true }
+USB0_3V3 = { role = "reference", checked = true }
+USB1_3V3 = { role = "reference", checked = true }
+VDD_PMU = { role = "capacitor", checked = true }
+FB = { role = "capacitor", checked = true }
+LX = { role = "capacitor", checked = true }
+VSS = { role = "ground", checked = true }
+VSSA = { role = "ground", checked = true }
+VSS_DCDC = { role = "ground", checked = true }
+VSS_PMU = { role = "ground", checked = true }
+USB0_VSS = { role = "ground", checked = true }
+USB1_VSS = { role = "ground", checked = true }
+
+# Data sheet table 3. The exposed pad of two of the packages is their VSS. It has
+# no number, and is EP here.
+
+[package.HLQFP100]
+count = 101
+checked = true
+
+[package.HLQFP100.pins]
+1 = "PIO1_4"
+2 = "PIO1_13"
+3 = "PIO1_24"
+4 = "PIO1_20"
+5 = "PIO1_6"
+6 = "PIO0_7"
+7 = "PIO0_1"
+8 = "PIO0_17"
+9 = "PIO1_7"
+10 = "PIO1_9"
+11 = "PIO1_0"
+12 = "PIO0_12"
+13 = "PIO0_11"
+14 = "PIO0_16"
+15 = "VDD"
+16 = "VDDA"
+17 = "VREFP"
+18 = "VREFN"
+19 = "VSSA"
+20 = "PIO0_23"
+21 = "PIO0_10"
+22 = "PIO0_15"
+23 = "PIO0_31"
+24 = "PIO1_8"
+25 = "VDD"
+26 = "PIO0_8"
+27 = "PIO0_27"
+28 = "XTAL32M_N"
+29 = "XTAL32M_P"
+30 = "PIO1_21"
+31 = "PIO1_5"
+32 = "RESETN"
+33 = "USB1_VSS"
+34 = "USB1_DP"
+35 = "USB1_DM"
+36 = "USB1_VBUS"
+37 = "USB1_VSS"
+38 = "USB1_3V3"
+39 = "VDD_PMU"
+40 = "PIO1_10"
+41 = "PIO1_22"
+42 = "PIO1_23"
+43 = "PIO1_17"
+44 = "VDD"
+45 = "FB"
+46 = "VSS_DCDC"
+47 = "VSS_DCDC"
+48 = "LX"
+49 = "VBAT_DCDC"
+50 = "VBAT_DCDC"
+51 = "VBAT_PMU"
+52 = "XTAL32K_P"
+53 = "XTAL32K_N"
+54 = "PIO0_0"
+55 = "PIO0_9"
+56 = "PIO0_18"
+57 = "PIO1_14"
+58 = "PIO1_19"
+59 = "PIO1_1"
+60 = "PIO0_26"
+61 = "PIO1_2"
+62 = "PIO1_3"
+63 = "VDD"
+64 = "PIO1_18"
+65 = "PIO1_30"
+66 = "PIO0_28"
+67 = "PIO1_12"
+68 = "PIO1_26"
+69 = "VDD"
+70 = "PIO0_24"
+71 = "PIO0_13"
+72 = "PIO0_14"
+73 = "PIO1_28"
+74 = "PIO0_20"
+75 = "VDD"
+76 = "PIO0_21"
+77 = "PIO1_25"
+78 = "PIO0_22"
+79 = "PIO0_25"
+80 = "PIO1_29"
+81 = "PIO0_2"
+82 = "PIO1_15"
+83 = "PIO0_3"
+84 = "VDD"
+85 = "PIO1_27"
+86 = "PIO0_4"
+87 = "PIO1_16"
+88 = "PIO0_5"
+89 = "PIO0_6"
+90 = "PIO0_19"
+91 = "PIO1_31"
+92 = "PIO0_29"
+93 = "PIO1_11"
+94 = "PIO0_30"
+95 = "VDD"
+96 = "USB0_3V3"
+97 = "USB0_DP"
+98 = "USB0_DM"
+99 = "USB0_VSS"
+100 = "VDD"
+EP = "VSS"
+
+[package.HTQFP64]
+count = 65
+checked = true
+
+[package.HTQFP64.pins]
+1 = "PIO0_7"
+2 = "PIO0_1"
+3 = "PIO0_17"
+4 = "PIO1_0"
+5 = "PIO0_12"
+6 = "PIO0_11"
+7 = "PIO0_16"
+8 = "VDD"
+9 = "VDDA"
+10 = "VREFP"
+11 = "VSSA"
+12 = "PIO0_23"
+13 = "PIO0_10"
+14 = "PIO0_15"
+15 = "PIO0_31"
+16 = "VDD"
+17 = "PIO0_8"
+18 = "PIO0_27"
+19 = "XTAL32M_N"
+20 = "XTAL32M_P"
+21 = "RESETN"
+22 = "USB1_VSS"
+23 = "USB1_DP"
+24 = "USB1_DM"
+25 = "USB1_VBUS"
+26 = "USB1_VSS"
+27 = "USB1_3V3"
+28 = "VDD_PMU"
+29 = "FB"
+30 = "VSS_DCDC"
+31 = "LX"
+32 = "VBAT_DCDC"
+33 = "VBAT_PMU"
+34 = "XTAL32K_P"
+35 = "XTAL32K_N"
+36 = "PIO0_0"
+37 = "PIO0_9"
+38 = "PIO0_18"
+39 = "PIO1_1"
+40 = "PIO0_26"
+41 = "PIO1_2"
+42 = "PIO1_3"
+43 = "VDD"
+44 = "PIO0_28"
+45 = "PIO0_24"
+46 = "PIO0_13"
+47 = "PIO0_14"
+48 = "PIO0_20"
+49 = "PIO0_21"
+50 = "PIO0_22"
+51 = "PIO0_25"
+52 = "PIO0_2"
+53 = "PIO0_3"
+54 = "VDD"
+55 = "PIO0_4"
+56 = "PIO0_5"
+57 = "PIO0_6"
+58 = "PIO0_19"
+59 = "PIO0_29"
+60 = "PIO0_30"
+61 = "USB0_3V3"
+62 = "USB0_DP"
+63 = "USB0_DM"
+64 = "USB0_VSS"
+EP = "VSS"
+
+[package.VFBGA59]
+count = 59
+checked = true
+
+[package.VFBGA59.pins]
+A1 = "PIO0_1"
+A2 = "PIO0_7"
+A4 = "PIO0_29"
+A6 = "PIO0_4"
+A8 = "PIO1_29"
+A9 = "PIO0_25"
+B1 = "PIO0_17"
+B2 = "PIO1_0"
+B3 = "PIO1_4"
+B4 = "PIO0_30"
+B6 = "PIO0_3"
+B7 = "PIO0_2"
+B8 = "PIO0_21"
+B9 = "PIO0_22"
+C2 = "PIO0_12"
+C4 = "PIO0_19"
+C5 = "PIO0_6"
+C6 = "PIO0_5"
+C8 = "PIO0_20"
+D1 = "PIO0_16"
+D2 = "PIO0_11"
+D3 = "VDDA"
+D4 = "VSS"
+D5 = "VDD"
+D6 = "VSS"
+D7 = "PIO0_28"
+D8 = "PIO0_14"
+D9 = "PIO0_13"
+E3 = "VSSA"
+E5 = "VDD"
+E7 = "PIO1_30"
+F1 = "PIO0_10"
+F2 = "PIO0_15"
+F3 = "PIO0_23"
+F4 = "VSS"
+F5 = "VDD"
+F6 = "VSS"
+F7 = "PIO1_3"
+F8 = "PIO0_26"
+F9 = "PIO1_2"
+G2 = "PIO0_27"
+G4 = "USB1_VBUS"
+G5 = "USB1_3V3"
+G6 = "VDD_PMU"
+G8 = "PIO1_1"
+H1 = "PIO0_8"
+H2 = "RESETN"
+H3 = "USB1_VSS"
+H4 = "USB1_DP"
+H6 = "LX"
+H7 = "VBAT_DCDC"
+H8 = "VBAT_PMU"
+H9 = "PIO0_18"
+J1 = "XTAL32M_N"
+J2 = "XTAL32M_P"
+J4 = "USB1_DM"
+J6 = "VSS_DCDC"
+J8 = "PIO0_0"
+J9 = "PIO0_9"
+
+[package.VFBGA98]
+count = 98
+checked = true
+
+[package.VFBGA98.pins]
+A1 = "USB0_DM"
+A2 = "USB0_DP"
+A3 = "USB0_3V3"
+A5 = "VDD"
+A6 = "PIO1_8"
+A7 = "PIO0_5"
+A8 = "PIO1_28"
+A9 = "VDD"
+A11 = "PIO0_25"
+A12 = "PIO0_21"
+A13 = "VDD"
+B1 = "USB0_VSS"
+B2 = "PIO1_4"
+B3 = "PIO1_13"
+B5 = "VSS"
+B6 = "PIO1_15"
+B7 = "PIO0_6"
+B8 = "PIO1_25"
+B9 = "VSS"
+B11 = "PIO0_2"
+B12 = "PIO0_20"
+B13 = "VSS"
+C1 = "PIO1_9"
+C2 = "PIO1_20"
+C7 = "PIO1_16"
+C12 = "PIO0_13"
+C13 = "PIO0_14"
+E1 = "PIO1_0"
+E2 = "PIO0_12"
+E5 = "PIO0_30"
+E6 = "PIO0_19"
+E7 = "PIO0_4"
+E8 = "PIO1_27"
+E9 = "PIO0_22"
+E12 = "PIO0_24"
+E13 = "PIO1_26"
+F1 = "PIO0_11"
+F2 = "PIO0_10"
+F5 = "PIO0_1"
+F6 = "PIO1_24"
+F8 = "PIO0_3"
+F9 = "PIO1_30"
+F12 = "PIO1_12"
+F13 = "PIO0_28"
+G1 = "VREFP"
+G2 = "VDDA"
+G3 = "PIO0_17"
+G5 = "PIO0_7"
+G6 = "PIO1_11"
+G8 = "PIO1_29"
+G9 = "PIO1_18"
+G11 = "PIO1_1"
+G12 = "PIO1_2"
+G13 = "PIO1_3"
+H1 = "VREFN"
+H2 = "VSSA"
+H5 = "PIO1_6"
+H6 = "PIO1_31"
+H8 = "PIO0_29"
+H9 = "PIO0_18"
+H12 = "PIO0_26"
+H13 = "PIO1_19"
+J1 = "PIO0_23"
+J2 = "PIO0_16"
+J5 = "PIO1_7"
+J6 = "RESETN"
+J7 = "PIO1_10"
+J8 = "PIO1_23"
+J9 = "PIO1_17"
+J12 = "XTAL32K_N"
+J13 = "XTAL32K_P"
+L1 = "PIO0_31"
+L2 = "PIO0_15"
+L7 = "PIO1_14"
+L12 = "PIO0_0"
+L13 = "PIO0_9"
+M1 = "VDD"
+M2 = "PIO0_8"
+M3 = "XTAL32M_N"
+M5 = "PIO1_5"
+M6 = "USB1_DP"
+M7 = "PIO1_21"
+M8 = "PIO1_22"
+M9 = "VDD_PMU"
+M11 = "VSS_PMU"
+M12 = "VSS_DCDC"
+M13 = "VBAT_PMU"
+N1 = "VSS"
+N2 = "PIO0_27"
+N3 = "XTAL32M_P"
+N5 = "USB1_VSS"
+N6 = "USB1_DM"
+N7 = "USB1_3V3"
+N8 = "USB1_VBUS"
+N9 = "FB"
+N11 = "LX"
+N12 = "VSS_DCDC"
+N13 = "VBAT_DCDC"

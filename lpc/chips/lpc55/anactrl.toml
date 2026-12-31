@@ -1,0 +1,25 @@
+# The analog control. UM11126 rev 2.8 table 275.
+#
+# Where the table and NXP's SVD give different reset values, it has the table's,
+# unchecked.
+
+interrupts = ["BOD"]
+
+[register]
+ANALOG_CTRL_CFG = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0", checked = true }
+ANALOG_CTRL_STATUS = { offset = 0x04, reset = "0b0101_XXXX_XXXX_XXXX_XX00_0000_0000_0000", checked = true }
+FREQ_ME_CTRL = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+FRO192M_CTRL = { offset = 0x10, reset = "0b0000_XX00_1000_0000_1101_0000_0X01_1010", checked = true }
+FRO192M_STATUS = { offset = 0x14, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11", checked = true }
+ADC_CTRL = { offset = 0x18, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0", checked = true }
+XO32M_CTRL = { offset = 0x20, reset = "0bXXX0_0000_0010_0001_0100_0010_1000_101X", checked = true }
+XO32M_STATUS = { offset = 0x24, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0", checked = true }
+BOD_DCDC_INT_CTRL = { offset = 0x30, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000", checked = true }
+BOD_DCDC_INT_STATUS = { offset = 0x34, reset = 0x0000_0105 }                                                # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXX1_0000_0100.
+RINGO0_CTRL = { offset = 0x40, reset = "0b0XXX_XXXX_XX00_0000_XXX0_0000_0100_0000" }
+RINGO1_CTRL = { offset = 0x44, reset = "0b0XXX_XXXX_XX00_0000_XXXX_XXX0_0100_0000" }
+RINGO2_CTRL = { offset = 0x48, reset = "0b0XXX_XXXX_XX00_0000_XXXX_XXX0_0100_0000" }
+LDO_XO32M = { offset = 0xB0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XX11_1010_000X", checked = true }
+AUX_BIAS = { offset = 0xB4, reset = "0bXXXX_XXXX_XX00_0111_0000_0011_1010_000X", checked = true }
+USBHS_PHY_CTRL = { offset = 0x100, reset = "0xXXXX_XXX8" }
+USBHS_PHY_TRIM = { offset = 0x104, reset = "0xXX00_0000", checked = true }

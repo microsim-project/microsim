@@ -27,6 +27,16 @@ fn an_alias_shows_the_region_it_names() {
 }
 
 #[test]
+fn firmware_is_loaded_at_the_addresses_of_an_alias_too() {
+    let mut mem = memory(builder());
+    mem.load(&[Segment { addr: 4, data: vec![1, 2, 3, 4] }]).unwrap();
+    assert_eq!(mem.fetch(FLASH + 4, Size::Word), Some(0x0403_0201));
+    // It does not go on past the end of the region.
+    let error = mem.load(&[Segment { addr: 14, data: vec![1, 2, 3] }]).unwrap_err();
+    assert_eq!(error, LoadError::OutOfRange { addr: 14, len: 3 });
+}
+
+#[test]
 fn an_access_past_the_end_of_a_region_finds_no_memory() {
     let mut mem = memory(builder());
     assert_eq!(mem.fetch(RAM + 14, Size::Half), Some(0xAAAA));

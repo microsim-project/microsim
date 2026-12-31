@@ -1,0 +1,49 @@
+# The PowerQuad accelerator. UM11126 rev 2.8 table 1036.
+
+interrupts = ["global"]
+
+[register]
+OUTBASE = { offset = 0x00, reset = 0x0000_0000 }
+OUTFORMAT = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXXX_0000_0000_XX00_XX00" }
+TMPBASE = { offset = 0x08, reset = 0x0000_0000 }
+TMPFORMAT = { offset = 0x0C, reset = "0bXXXX_XXXX_XXXX_XXXX_0000_0000_XX00_XX00" }
+INABASE = { offset = 0x10, reset = 0x0000_0000 }
+INAFORMAT = { offset = 0x14, reset = "0bXXXX_XXXX_XXXX_XXXX_0000_0000_XX00_XX00" }
+INBBASE = { offset = 0x18, reset = 0x0000_0000 }
+INBFORMAT = { offset = 0x1C, reset = "0bXXXX_XXXX_XXXX_XXXX_0000_0000_XX00_XX00" }
+CONTROL = { offset = 0x100, reset = "0b0XXX_XXXX_XXXX_XXXX_0000_0000_0000_0000" }
+LENGTH = { offset = 0x104, reset = 0x0000_0000 }
+CPPRE = { offset = 0x108, reset = "0bXXXX_XXXX_XXXX_XX00_0000_0000_0000_0000" }
+MISC = { offset = 0x10C, reset = 0x0000_0000 }
+CURSORY = { offset = 0x110, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0" }
+CORDIC_X = { offset = 0x180, reset = 0x0000_0000 }
+CORDIC_Y = { offset = 0x184, reset = 0x0000_0000 }
+CORDIC_Z = { offset = 0x188, reset = 0x0000_0000 }
+ERRSTAT = { offset = 0x18C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0_0000" }
+INTREN = { offset = 0x190, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X000_0000" }
+EVENTEN = { offset = 0x194, reset = 0x0000_0000 }
+INTRSTAT = { offset = 0x198, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0" }
+GPREG0 = { offset = 0x200, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+GPREG1 = { offset = 0x204, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+GPREG2 = { offset = 0x208, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+GPREG3 = { offset = 0x20C, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+GPREG4 = { offset = 0x210, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+GPREG5 = { offset = 0x214, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+GPREG6 = { offset = 0x218, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+GPREG7 = { offset = 0x21C, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+GPREG8 = { offset = 0x220, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+GPREG9 = { offset = 0x224, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+GPREG10 = { offset = 0x228, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+GPREG11 = { offset = 0x22C, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+GPREG12 = { offset = 0x230, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+GPREG13 = { offset = 0x234, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+GPREG14 = { offset = 0x238, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+GPREG15 = { offset = 0x23C, reset = "0bXXXX_XXXX_XXXX_X000_00XX_0000_X000_XX00" }
+COMPREG0 = { offset = 0x240, reset = 0x0000_0000 }
+COMPREG1 = { offset = 0x244, reset = 0x0000_0000 }
+COMPREG2 = { offset = 0x248, reset = 0x0000_0000 }
+COMPREG3 = { offset = 0x24C, reset = 0x0000_0000 }
+COMPREG4 = { offset = 0x250, reset = 0x0000_0000 }
+COMPREG5 = { offset = 0x254, reset = 0x0000_0000 }
+COMPREG6 = { offset = 0x258, reset = 0x0000_0000 }
+COMPREG7 = { offset = 0x25C, reset = 0x0000_0000 }
