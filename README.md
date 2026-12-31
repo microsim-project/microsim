@@ -71,6 +71,7 @@ assert_eq!(sim.result_take(&script).unwrap(), b"HELLO");
 | `microsim-rp` | Cortex-M0+ | RP2040 |
 | `microsim-lpc` | Cortex-M33 | LPC55S69 (no peripherals yet) |
 | `microsim-nrf` | Cortex-M4 | nRF52840 (some peripherals) |
+| `microsim-ch32` | QingKe V2A (RV32EC) | CH32V003 (some peripherals) |
 | `microsim-avr` | AVR | ATmega328P, ATmega168P, ATmega32U4, ATmega2560, ATmega16U2, ATtiny13A, ATtiny2313A, ATtiny4313, ATtiny24A, ATtiny44A, ATtiny84A, ATtiny25, ATtiny45, ATtiny85, ATtiny48, ATtiny88, ATtiny261A, ATtiny461A, ATtiny861A, ATtiny441, ATtiny841, ATtiny828, ATtiny1634, ATtiny87, ATtiny167, ATtiny43U |
 | `microsim-stm8` | STM8 | STM8S003, STM8S103, STM8S105, STM8S207 |
 | `microsim-msp430` | MSP430 | MSP430G2553, MSP430FR2433 |

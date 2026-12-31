@@ -1262,3 +1262,24 @@ fn an_lpc55s69_is_built_for_the_type_of_its_image() {
     let PartError::Memory { error: why, .. } = error else { panic!("{error}") };
     assert_eq!(why.to_string(), "rom is not a memory to program: that is flash");
 }
+
+/// ch32fun's blink has PC0 high for 250 ms from soon after the start. CH32V003
+/// Reference Manual V1.9 table 16-4: RST_MODE has two bits.
+#[test]
+fn a_ch32v003_built_by_name_runs_its_firmware() {
+    let ch32 = || part("CH32V003F4P6").unwrap();
+    let blink = firmware("ch32/tests/third_party/ch32fun-blink.elf");
+    let (mut sim, rails, led) = board();
+    let u1 = ch32()
+        .fuse("RST_MODE", 0b11)
+        .and_then(|part| part.firmware(&blink))
+        .and_then(|part| part.pad("PC0", led))
+        .and_then(|part| part.rails(rails).build("U1", &mut sim))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(sim.run_until(Time::from_ms(50)), Ok(Stop::Deadline));
+    assert_eq!(sim.nets().level(led), Level::High);
+    assert_eq!(u1.pad("PC0"), Ok(led));
+    let error = refused(ch32().fuse("RST_MODE", 0b100));
+    let PartError::Fuse { error: why, .. } = error else { panic!("{error}") };
+    assert_eq!(why.to_string(), "option RST_MODE has 2 bits, too few for 0b100");
+}

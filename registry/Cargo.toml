@@ -17,11 +17,23 @@ all-features = true
 
 [features]
 # Every chip family and the parts around them.
-full = ["avr", "stm8", "stm32", "py32", "msp430", "rp", "nrf", "lpc", "parts"]
+full = [
+  "avr",
+  "stm8",
+  "stm32",
+  "py32",
+  "ch32",
+  "msp430",
+  "rp",
+  "nrf",
+  "lpc",
+  "parts",
+]
 avr = ["dep:microsim-avr"]
 stm8 = ["dep:microsim-stm8"]
 stm32 = ["dep:microsim-stm32"]
 py32 = ["dep:microsim-py32"]
+ch32 = ["dep:microsim-ch32"]
 msp430 = ["dep:microsim-msp430"]
 rp = ["dep:microsim-rp"]
 lpc = ["dep:microsim-lpc"]
@@ -33,6 +45,7 @@ microsim-core.workspace = true
 microsim-desc.workspace = true
 microsim-loader.workspace = true
 microsim-avr = { workspace = true, optional = true }
+microsim-ch32 = { workspace = true, optional = true }
 microsim-msp430 = { workspace = true, optional = true }
 microsim-lpc = { workspace = true, optional = true }
 microsim-nrf = { workspace = true, optional = true }

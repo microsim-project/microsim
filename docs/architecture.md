@@ -15,10 +15,12 @@ flowchart TD
 
     subgraph chips [Chips]
         py32 --> armchips["stm32<br>rp<br>nrf<br>lpc"]
+        ch32 --> armchips
         others["avr, stm8<br>msp430, wdc<br>with their cores"]
     end
 
     armchips --> arm["arm<br>Cortex-M cores"]
+    ch32 --> riscv
     chips --> desc["desc<br>chip descriptions"]
     arm & riscv["riscv<br>RISC-V cores"] & desc & proto --> core["core<br>the simulation"]
     microsim --> riscv
@@ -28,8 +30,8 @@ flowchart TD
 ## Command line
 
 The `microsim` command, in `microsim-cli`, runs firmware on a single part with
-nothing connected to it. `microsim run` takes any AVR, STM32 or nRF52840 part of
-the registry, by its ordering code, such as `ATmega328P-PU` or `STM32C031C6T`.
+nothing connected to it. `microsim run` takes any AVR, STM32, CH32V003 or
+nRF52840 part of the registry, by its ordering code, such as `ATmega328P-PU` or `STM32C031C6T`.
 It can attach a serial port to the part's serial pins and print what the
 firmware sends, and write the waveforms of the part's pins to a [VCD][vcd] file.
 
@@ -116,8 +118,8 @@ are in the crate of their family.
   the two run alike is shared as functions.
 - `microsim-riscv` (`riscv`) has [RISC-V][riscv] cores, each in a module of its
   own with a bare machine with only flash and RAM: the [Hazard3][hazard3] of the
-  [RP2350][rp2350] in `hazard3`, and the QingKe V2A of the [CH32V003][ch32v003]
-  in `qingke`. What they run alike is shared as functions.
+  [RP2350][rp2350] in `hazard3`, and the QingKe V2A in `qingke`, which also has
+  the machine that `microsim-ch32` builds the [CH32V003][ch32v003] on. What they run alike is shared as functions.
 - `microsim-stm8` (`stm8`) has the [STM8][stm8] core, a bare machine, and its
   chips.
 - `microsim-msp430` (`msp430`) has the [MSP430][msp430] core, a bare machine,

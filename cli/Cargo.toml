@@ -18,7 +18,13 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
-microsim = { workspace = true, features = ["avr", "stm32", "nrf", "devices"] }
+microsim = { workspace = true, features = [
+  "avr",
+  "stm32",
+  "ch32",
+  "nrf",
+  "devices",
+] }
 
 [[test]]
 name = "tests"

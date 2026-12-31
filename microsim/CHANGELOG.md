@@ -17,6 +17,7 @@ re-exports. The crates' own changelogs have the detail.
 - stm8: Bump to 0.3.0.
 - stm32: Bump to 0.3.0.
 - py32: Bump to 0.3.0.
+- ch32: New, at 0.1.0.
 - msp430: Bump to 0.3.0.
 - rp: Bump to 0.3.0.
 - lpc: New, at 0.1.0.

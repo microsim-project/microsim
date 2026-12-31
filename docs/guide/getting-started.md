@@ -21,8 +21,8 @@ microsim = { version = "0.2", features = ["stm32"] }
 opt-level = 2
 ```
 
-The other families are `avr`, `py32`, `rp`, `nrf`, `lpc`, `stm8`, `msp430` and
-`wdc`.
+The other families are `avr`, `py32`, `ch32`, `rp`, `nrf`, `lpc`, `stm8`,
+`msp430` and `wdc`.
 [Supported hardware](../hardware.md) lists their chips.
 
 ## Write a test

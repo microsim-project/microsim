@@ -26,6 +26,8 @@ pub enum Family {
     Stm32,
     /// Puya's PY32, in [`microsim_py32`].
     Py32,
+    /// WCH's CH32V, in [`microsim_ch32`].
+    Ch32,
     /// ST's STM8, in [`microsim_stm8`].
     Stm8,
     /// TI's MSP430, in [`microsim_msp430`].
@@ -90,6 +92,7 @@ impl Listing {
     feature = "avr",
     feature = "stm32",
     feature = "py32",
+    feature = "ch32",
     feature = "stm8",
     feature = "msp430",
     feature = "rp",
@@ -166,6 +169,7 @@ pub fn parts() -> &'static [Listing] {
                 feature = "avr",
                 feature = "stm32",
                 feature = "py32",
+                feature = "ch32",
                 feature = "stm8",
                 feature = "msp430",
                 feature = "rp",
@@ -182,6 +186,8 @@ pub fn parts() -> &'static [Listing] {
         list(&mut parts, Family::Stm32, microsim_stm32::CHIPS);
         #[cfg(feature = "py32")]
         list(&mut parts, Family::Py32, microsim_py32::CHIPS);
+        #[cfg(feature = "ch32")]
+        list(&mut parts, Family::Ch32, microsim_ch32::CHIPS);
         #[cfg(feature = "stm8")]
         list(&mut parts, Family::Stm8, microsim_stm8::CHIPS);
         #[cfg(feature = "msp430")]

@@ -82,6 +82,12 @@ QSPI, the USBD, the TEMP, the RNG, the PPI, the EGUs and the FPU's interrupt.
 The [LPC55S69][lpc55s69], with the first of its Cortex-M33 cores, the flash and
 the RAM. No peripheral has a model yet.
 
+### WCH CH32V, in `microsim-ch32`
+
+The [CH32V003][ch32v003], with its QingKe V2A core, a RISC-V core of WCH's own.
+RCC, the GPIO ports, AFIO, the flash's wait states and SysTick have models. The
+core takes no interrupts yet, and its cycle counts are provisional.
+
 ### Western Design Center, in `microsim-wdc`
 
 A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
@@ -93,10 +99,9 @@ A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
 bare machine with only flash and RAM. The RP2350 itself is described, but not
 modelled.
 
-It also has the QingKe V2A core of the [CH32V003][ch32v003], on a bare machine
-of its own. It runs RV32EC and XW, WCH's own 16-bit loads and stores. Its
-interrupt controller, SysTick and debug mode are not modelled, and its cycle
-counts are provisional. The CH32V003 itself is not modelled.
+It also has the QingKe V2A core of the CH32V003 on a bare machine of its own. It
+runs RV32EC and XW, WCH's own 16-bit loads and stores. Its interrupt controller
+and debug mode are not modelled, and its cycle counts are provisional.
 
 ## Boards
 

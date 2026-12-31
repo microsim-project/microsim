@@ -65,6 +65,9 @@ fn blueprint(listing: &Listing) -> Result<Box<dyn Blueprint>, PartError> {
         #[cfg(feature = "py32")]
         registry::Family::Py32 => microsim_py32::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
+        #[cfg(feature = "ch32")]
+        registry::Family::Ch32 => microsim_ch32::blueprint::blueprint(chip, listing.name())
+            .map_err(|error| not_buildable(error.to_string())),
         #[cfg(feature = "stm8")]
         registry::Family::Stm8 => microsim_stm8::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
@@ -85,6 +88,7 @@ fn blueprint(listing: &Listing) -> Result<Box<dyn Blueprint>, PartError> {
             feature = "avr",
             feature = "stm32",
             feature = "py32",
+            feature = "ch32",
             feature = "stm8",
             feature = "msp430",
             feature = "rp",

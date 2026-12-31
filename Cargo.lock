@@ -358,6 +358,7 @@ dependencies = [
  "microsim-arm",
  "microsim-avr",
  "microsim-board",
+ "microsim-ch32",
  "microsim-core",
  "microsim-desc",
  "microsim-devices",
@@ -614,6 +615,7 @@ name = "microsim-registry"
 version = "0.2.0"
 dependencies = [
  "microsim-avr",
+ "microsim-ch32",
  "microsim-core",
  "microsim-desc",
  "microsim-loader",

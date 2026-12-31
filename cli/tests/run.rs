@@ -137,6 +137,21 @@ fn a_fault_ends_the_run_with_its_message() {
     assert!(stderr(&output).contains("FLASH_ACR LATENCY"), "{}", stderr(&output));
 }
 
+/// ch32fun's blink has PC0 high for 250 ms and then low.
+#[test]
+fn a_ch32v003_blinks_into_a_vcd_file() {
+    let vcd = std::env::temp_dir().join(format!("microsim-cli-ch32-{}.vcd", std::process::id()));
+    let blink = "../ch32/tests/third_party/ch32fun-blink.elf";
+    let mut args = vec!["run", "--chip", "CH32V003F4P6", blink, "--for", "300ms"];
+    args.extend(["--trace", "PC0", "--vcd", vcd.to_str().unwrap()]);
+    let output = microsim(&args);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let waveform = std::fs::read_to_string(&vcd).unwrap();
+    std::fs::remove_file(&vcd).unwrap();
+    let edges = |level: char| waveform.lines().filter(|line| line.starts_with(level)).count();
+    assert_eq!((edges('1'), edges('0')), (1, 2), "{waveform}");
+}
+
 #[test]
 fn firmware_for_another_architecture_is_refused() {
     let output = microsim(&["run", "--chip", "stm32c031c6t", "tests/firmware/hello.elf"]);

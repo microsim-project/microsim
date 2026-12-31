@@ -40,8 +40,8 @@ Runs are deterministic, and what is not modelled is never silently wrong: it
 stops the run with a fault that names it.
 
 Each chip family is behind a feature, so that a build compiles only the chips it
-needs: `avr`, `stm32`, `py32`, `rp`, `nrf`, `lpc`, `stm8`, `msp430` and `wdc`,
-or `full` for everything.
+needs: `avr`, `stm32`, `py32`, `ch32`, `rp`, `nrf`, `lpc`, `stm8`, `msp430` and
+`wdc`, or `full` for everything.
 
 ```toml
 [dev-dependencies]

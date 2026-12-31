@@ -22,6 +22,7 @@
 //! | `stm8`    | `stm8`      | the STM8 core, a bare machine and STM8S chips |
 //! | `stm32`   | `stm32`     | STM32 chips (turns on `arm` as well)          |
 //! | `py32`    | `py32`      | Puya PY32 chips (turns on `stm32` as well)    |
+//! | `ch32`    | `ch32`      | WCH CH32V chips: the CH32V003 (turns on `riscv`) |
 //! | `msp430`  | `msp430`    | the MSP430 core, a bare machine and two chips |
 //! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
 //! | `lpc`     | `lpc`       | NXP LPC chips: the LPC55S69 (turns on `arm`)  |
@@ -58,6 +59,17 @@ pub use microsim_avr as avr;
 pub use microsim_board as board;
 #[cfg(feature = "board")]
 pub use microsim_board::load;
+/// WCH CH32V microcontrollers. See [`microsim_ch32`].
+///
+/// ```
+/// use microsim::ch32::ch32v003::*;
+///
+/// // A CH32V003 as it comes out of reset.
+/// let mcu = Standalone::new(Config::new(device())).unwrap();
+/// assert!(mcu.pad("PD6").is_ok());
+/// ```
+#[cfg(feature = "ch32")]
+pub use microsim_ch32 as ch32;
 pub use microsim_core::*;
 pub use microsim_desc as desc;
 /// Things that connect to a chip's pins from outside. See
