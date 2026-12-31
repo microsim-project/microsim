@@ -7,4 +7,5 @@ mod atmega2560;
 mod attiny;
 mod attiny4313;
 mod attiny84a;
+mod avrxt;
 mod compare;

@@ -138,6 +138,7 @@ mod usb;
 mod usi;
 mod wdt;
 mod xmem;
+pub mod xt;
 mod xtal1;
 
 #[cfg(test)]

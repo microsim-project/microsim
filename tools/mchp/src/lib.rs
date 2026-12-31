@@ -1,16 +1,17 @@
 //! Microchip's simulator cores for the ATmega168P, the ATmega2560, the
-//! ATtiny24A, 44A and 84A and the ATtiny2313A and 4313, as references to
-//! compare Microsim against.
+//! ATtiny24A, 44A and 84A, the ATtiny2313A and 4313 and the ATtiny1614, 1616
+//! and 1617, as references to compare Microsim against.
 //!
 //! The cores are `libatmega168p.so` and `libatmega256.so` from Microchip's
-//! ATmega_DFP pack and `libattiny84a.so` and `libattiny4313.so` from its
-//! ATtiny_DFP pack, in the `resources` submodule. The second models the
-//! ATmega1280, 2560 and 2561, by the name it is given, the third the first
-//! three ATtiny and the fourth the other two. Each is a Verilator or Carbon
-//! model, compiled from Microchip's hardware description of the chip,
-//! with a debugger's interface around it. They ship without a header. What this
-//! crate calls was worked out from the 168P's library's exported symbols and
-//! its machine code, and checked by running programs on it.
+//! ATmega_DFP pack and `libattiny84a.so`, `libattiny4313.so` and
+//! `libattinyxc.so` from its ATtiny_DFP pack, in the `resources` submodule. The
+//! second models the ATmega1280, 2560 and 2561, by the name it is given, the
+//! third the first three ATtiny, the fourth the next two and the fifth the last
+//! three. Each is a Verilator or Carbon model, compiled from Microchip's
+//! hardware description of the chip, with a debugger's interface around it.
+//! They ship without a header. What this crate calls was worked out from the
+//! exported symbols and the machine code of the 168P's library and the
+//! ATtiny1614's, and checked by running programs on them.
 //!
 //! The core's pins are not connected in this build: its pin map is empty.
 //! Inputs have to be written into the PINx registers, and outputs read from
@@ -20,7 +21,7 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #![expect(unsafe_code, reason = "the core is a C library, loaded and called through FFI")]
 
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
@@ -45,44 +46,55 @@ struct Core {
     after: Option<&'static str>,
     /// The devices it models.
     devices: &'static [&'static str],
-    /// The mangled names of its model's methods: reset, step, getPC,
-    /// getCycleCounter, peekMemoryByte and pokeMemoryByte.
-    methods: [&'static str; 6],
+    methods: Methods,
+}
+
+/// The mangled names of the methods of a core's model.
+#[derive(Clone, Copy)]
+enum Methods {
+    /// Those of a model that is the chip: reset, step, getPC, getCycleCounter,
+    /// peekMemoryByte and pokeMemoryByte.
+    Chip([&'static str; 6]),
+    /// Those of a model of a chip with a core apart from it: `Model_device`'s
+    /// reset and getCore, and the core's step, peekReg, pokeReg, readMemory and
+    /// writeMemory.
+    Core([&'static str; 7]),
 }
 
 /// The methods of a Carbon model.
-const CARBON: [&str; 6] = [
+const CARBON: Methods = Methods::Chip([
     "_ZN12Model_carbon5resetE9ResetType",
     "_ZN12Model_carbon4stepEm",
     "_ZN12Model_carbon5getPCEv",
     "_ZN12Model_carbon15getCycleCounterEv",
     "_ZN12Model_carbon14peekMemoryByteEj7Segment",
     "_ZN12Model_carbon14pokeMemoryByteEjj7Segment",
-];
+]);
 
 const ATMEGA256: &str = "ATmega_DFP/simulator/linux64/libatmega256.so";
 
-/// The cores. The ATmega168P's is a Verilator model and the others are Carbon
-/// models, with the same methods on classes of their own.
+/// The cores. The ATmega168P's and the ATtiny1614's are Verilator models and
+/// the others are Carbon models, with the same methods as the ATmega168P's on a
+/// class of their own.
 ///
 /// A Carbon model needs `libcarbon5.so`, which has no SONAME, from beside
 /// it. As shipped, its RPATH names a directory on Microchip's build machine.
 /// The copy of the ATmega2560's in `resources` has it patched to `$ORIGIN`. The
 /// ATtiny's have not: they take the `libcarbon5.so` that the ATmega2560's has
 /// loaded, which is the same file.
-const CORES: [Core; 4] = [
+const CORES: [Core; 5] = [
     Core {
         library: "ATmega_DFP/simulator/linux64/libatmega168p.so",
         after: None,
         devices: &["ATmega168P"],
-        methods: [
+        methods: Methods::Chip([
             "_ZN15Model_verilator5resetE9ResetType",
             "_ZN15Model_verilator4stepEm",
             "_ZN15Model_verilator5getPCEv",
             "_ZN15Model_verilator15getCycleCounterEv",
             "_ZN15Model_verilator14peekMemoryByteEj7Segment",
             "_ZN15Model_verilator14pokeMemoryByteEjj7Segment",
-        ],
+        ]),
     },
     Core { library: ATMEGA256, after: None, devices: &["ATmega2560"], methods: CARBON },
     Core {
@@ -97,10 +109,24 @@ const CORES: [Core; 4] = [
         devices: &["ATtiny2313A", "ATtiny4313"],
         methods: CARBON,
     },
+    Core {
+        library: "ATtiny_DFP/simulator/linux64/libattinyxc.so",
+        after: None,
+        devices: &["ATtiny1614", "ATtiny1616", "ATtiny1617"],
+        methods: Methods::Core([
+            "_ZN12Model_device5resetE9ResetType",
+            "_ZN12Model_device7getCoreEj",
+            "_ZN10Model_core4stepEm",
+            "_ZN4Avr87peekRegEiPm",
+            "_ZN4Avr87pokeRegEim",
+            "_ZN4Avr810readMemoryEmmPh7Segment",
+            "_ZN4Avr811writeMemoryEmmPKh7Segment",
+        ]),
+    },
 ];
 
-/// A `Model_verilator*` or `Model_carbon*`, the object the core's C++
-/// methods take as their first argument.
+/// A `Model_verilator*`, `Model_carbon*`, `Model_device*` or `Avr8*`, the
+/// object the core's C++ methods take as their first argument.
 type This = *mut c_void;
 
 /// The core's functions. The C++ methods are called by their mangled
@@ -111,12 +137,49 @@ struct Functions {
     ctor: unsafe extern "C" fn(*const c_char, *mut u8) -> This,
     dtor: unsafe extern "C" fn(This),
     reset: unsafe extern "C" fn(This, c_int) -> c_int,
+    calls: Calls,
+}
+
+/// The functions of a model that differ by what it has: [`Methods`].
+enum Calls {
+    Chip(ChipCalls),
+    Core(CoreCalls),
+}
+
+/// The methods of a model that is the chip.
+struct ChipCalls {
     step: unsafe extern "C" fn(This, u64) -> c_int,
     /// The PC in bytes.
     pc: unsafe extern "C" fn(This) -> u32,
     cycles: unsafe extern "C" fn(This) -> u64,
     peek: unsafe extern "C" fn(This, u32, c_int) -> u32,
     poke: unsafe extern "C" fn(This, u32, u32, c_int),
+}
+
+/// The methods of a model with a core apart from it. All but the first take
+/// the core.
+struct CoreCalls {
+    core: unsafe extern "C" fn(This, c_uint) -> This,
+    step: unsafe extern "C" fn(This, u64) -> This,
+    /// Read the register of a number, [`register`], and return whether there is
+    /// one.
+    register_peek: unsafe extern "C" fn(This, c_int, *mut u64) -> c_int,
+    register_poke: unsafe extern "C" fn(This, c_int, u64) -> c_int,
+    /// Read bytes from an address of a memory.
+    read: unsafe extern "C" fn(This, u64, u64, *mut u8, c_int) -> c_int,
+    write: unsafe extern "C" fn(This, u64, u64, *const u8, c_int) -> c_int,
+}
+
+/// The numbers that `Avr8::peekReg` has for the core's registers, after r0 to
+/// r31.
+mod register {
+    use std::ffi::c_int;
+
+    /// In bytes.
+    pub const PC: c_int = 0x100;
+    pub const SP: c_int = 0x102;
+    pub const SREG: c_int = 0x103;
+    pub const CYCLES: c_int = 0x104;
 }
 
 /// Why the core could not be used.
@@ -202,12 +265,29 @@ fn load(core: &Core) -> Result<Functions, Error> {
         Ok(Functions {
             ctor: function(symbol("model_ctor")?),
             dtor: function(symbol("model_dtor")?),
-            reset: function(symbol(core.methods[0])?),
-            step: function(symbol(core.methods[1])?),
-            pc: function(symbol(core.methods[2])?),
-            cycles: function(symbol(core.methods[3])?),
-            peek: function(symbol(core.methods[4])?),
-            poke: function(symbol(core.methods[5])?),
+            reset: function(symbol(match core.methods {
+                Methods::Chip(names) => names[0],
+                Methods::Core(names) => names[0],
+            })?),
+            calls: match core.methods {
+                Methods::Chip([_, step, pc, cycles, peek, poke]) => Calls::Chip(ChipCalls {
+                    step: function(symbol(step)?),
+                    pc: function(symbol(pc)?),
+                    cycles: function(symbol(cycles)?),
+                    peek: function(symbol(peek)?),
+                    poke: function(symbol(poke)?),
+                }),
+                Methods::Core([_, core, step, register_peek, register_poke, read, write]) => {
+                    Calls::Core(CoreCalls {
+                        core: function(symbol(core)?),
+                        step: function(symbol(step)?),
+                        register_peek: function(symbol(register_peek)?),
+                        register_poke: function(symbol(register_poke)?),
+                        read: function(symbol(read)?),
+                        write: function(symbol(write)?),
+                    })
+                }
+            },
         })
     }
 }
@@ -217,7 +297,8 @@ fn load(core: &Core) -> Result<Functions, Error> {
 pub enum Space {
     /// Program memory, by byte address.
     Flash = 0,
-    /// The data space: the CPU registers, the I/O registers and SRAM.
+    /// The data space: the CPU registers, but on the ATtiny1614, the I/O
+    /// registers and SRAM.
     Data = 1,
     Eeprom = 2,
 }
@@ -229,6 +310,8 @@ pub enum Space {
 /// second one waits until the first is dropped.
 pub struct Model {
     this: This,
+    /// Its core, if that is apart from it.
+    core: This,
     functions: &'static Functions,
     _only_one: MutexGuard<'static, ()>,
 }
@@ -269,6 +352,11 @@ impl Model {
         Model::new("ATtiny4313")
     }
 
+    /// A model of an ATtiny1614, held in reset until [`Model::reset`].
+    pub fn attiny1614() -> Result<Model, Error> {
+        Model::new("ATtiny1614")
+    }
+
     /// A model of one of the devices the cores cover.
     pub fn new(device: &str) -> Result<Model, Error> {
         static ONLY_ONE: Mutex<()> = Mutex::new(());
@@ -285,7 +373,13 @@ impl Model {
         if this.is_null() {
             return Err(Error::Device(device.to_owned()));
         }
-        Ok(Model { this, functions, _only_one: only_one })
+        let core = match &functions.calls {
+            Calls::Chip(_) => this,
+            // SAFETY: this is a live model, and a chip has a core 0.
+            Calls::Core(calls) => unsafe { (calls.core)(this, 0) },
+        };
+        assert!(!core.is_null(), "a chip has a core");
+        Ok(Model { this, core, functions, _only_one: only_one })
     }
 
     /// Reset the chip, as at power-on: the program starts at address 0.
@@ -305,34 +399,77 @@ impl Model {
 
     /// Execute one instruction.
     pub fn step(&mut self) {
-        // SAFETY: this is a live model.
-        unsafe { (self.functions.step)(self.this, 1) };
+        // SAFETY: this and core are of a live model.
+        unsafe {
+            match &self.functions.calls {
+                Calls::Chip(calls) => {
+                    (calls.step)(self.this, 1);
+                }
+                Calls::Core(calls) => {
+                    (calls.step)(self.core, 1);
+                }
+            }
+        }
     }
 
     /// The program counter, as a word address.
     pub fn pc(&self) -> u32 {
-        // SAFETY: this is a live model.
-        unsafe { (self.functions.pc)(self.this) / 2 }
+        match &self.functions.calls {
+            // SAFETY: this is a live model.
+            Calls::Chip(calls) => unsafe { (calls.pc)(self.this) / 2 },
+            Calls::Core(calls) => self.register(calls, register::PC) as u32 / 2,
+        }
     }
 
     /// The cycle counter. It reads 1 after a reset.
     pub fn cycles(&self) -> u64 {
-        // SAFETY: this is a live model.
-        unsafe { (self.functions.cycles)(self.this) }
+        match &self.functions.calls {
+            // SAFETY: this is a live model.
+            Calls::Chip(calls) => unsafe { (calls.cycles)(self.this) },
+            Calls::Core(calls) => self.register(calls, register::CYCLES),
+        }
+    }
+
+    /// The register of the core that `number` names.
+    fn register(&self, calls: &CoreCalls, number: c_int) -> u64 {
+        let mut value = 0;
+        // SAFETY: core is of a live model, and value takes the register.
+        let found = unsafe { (calls.register_peek)(self.core, number, &raw mut value) };
+        assert!(found > 0, "the core has no register {number:#x}");
+        value
     }
 
     /// Read a byte as the debugger does.
     pub fn peek(&self, space: Space, addr: u32) -> u8 {
-        // SAFETY: this is a live model. An address outside the space
-        // reads as 0.
-        unsafe { (self.functions.peek)(self.this, addr, space as c_int) as u8 }
+        match &self.functions.calls {
+            // SAFETY: this is a live model. An address outside the space
+            // reads as 0.
+            Calls::Chip(calls) => unsafe { (calls.peek)(self.this, addr, space as c_int) as u8 },
+            Calls::Core(calls) => {
+                let mut byte = 0;
+                // SAFETY: core is of a live model, and byte takes the one byte
+                // asked for.
+                unsafe {
+                    (calls.read)(self.core, addr.into(), 1, &raw mut byte, space as c_int);
+                }
+                byte
+            }
+        }
     }
 
     /// Write a byte as the debugger does.
     pub fn poke(&mut self, space: Space, addr: u32, value: u8) {
-        // SAFETY: this is a live model. A write outside the space is
-        // ignored.
-        unsafe { (self.functions.poke)(self.this, addr, u32::from(value), space as c_int) };
+        match &self.functions.calls {
+            // SAFETY: this is a live model. A write outside the space is
+            // ignored.
+            Calls::Chip(calls) => unsafe {
+                (calls.poke)(self.this, addr, u32::from(value), space as c_int);
+            },
+            // SAFETY: core is of a live model, and value is the one byte given.
+            Calls::Core(calls) => unsafe {
+                (calls.write)(self.core, addr.into(), 1, &raw const value, space as c_int);
+            },
+        }
     }
 
     /// Write bytes into flash from a byte address.
@@ -343,16 +480,38 @@ impl Model {
     }
 
     pub fn sp(&self) -> u16 {
-        u16::from_le_bytes([self.peek(Space::Data, 0x5D), self.peek(Space::Data, 0x5E)])
+        match &self.functions.calls {
+            Calls::Chip(_) => {
+                u16::from_le_bytes([self.peek(Space::Data, 0x5D), self.peek(Space::Data, 0x5E)])
+            }
+            Calls::Core(calls) => self.register(calls, register::SP) as u16,
+        }
     }
 
     pub fn sreg(&self) -> u8 {
-        self.peek(Space::Data, 0x5F)
+        match &self.functions.calls {
+            Calls::Chip(_) => self.peek(Space::Data, 0x5F),
+            Calls::Core(calls) => self.register(calls, register::SREG) as u8,
+        }
     }
 
     /// The CPU registers r0 to r31.
     pub fn registers(&self) -> [u8; 32] {
-        std::array::from_fn(|r| self.peek(Space::Data, r as u32))
+        std::array::from_fn(|r| match &self.functions.calls {
+            Calls::Chip(_) => self.peek(Space::Data, r as u32),
+            Calls::Core(calls) => self.register(calls, r as c_int) as u8,
+        })
+    }
+
+    /// Set the CPU register r`number`.
+    pub fn register_poke(&mut self, number: u8, value: u8) {
+        match &self.functions.calls {
+            Calls::Chip(_) => self.poke(Space::Data, number.into(), value),
+            // SAFETY: core is of a live model.
+            Calls::Core(calls) => unsafe {
+                (calls.register_poke)(self.core, number.into(), value.into());
+            },
+        }
     }
 }
 

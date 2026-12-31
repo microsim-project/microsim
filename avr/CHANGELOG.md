@@ -64,6 +64,8 @@ What changes for users of `microsim-avr`.
   modelled: VCC is supplied, and a command to the converter faults. So does a
   read of its status in ADCSRB, unless VBAT is held below the voltage at which
   it stops.
+- Adds the AVRxt core of the newer tinyAVR, in `xt`, with a bare machine to run
+  programs on.
 - `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
   revision, with its power-on reset and without BODS where that revision has
   none.

@@ -66,7 +66,7 @@ fn both(chip: &Chip, elf: &[u8], r: &[(u8, u8)]) -> (Standalone, Model) {
     model.reset();
     for &(register, value) in r {
         mcu.cpu.r[usize::from(register)] = value;
-        model.poke(Space::Data, register.into(), value);
+        model.register_poke(register, value);
     }
     (mcu, model)
 }

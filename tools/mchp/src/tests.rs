@@ -129,3 +129,27 @@ fn the_attiny84as_core_runs_a_program() {
     model.step();
     assert_eq!((model.pc(), model.peek(Space::Data, 0x0060)), (3, 0x5A));
 }
+
+/// The ATtiny1614's core is apart from its model, and its registers are not in
+/// the data space.
+#[test]
+fn an_attiny1614_runs_one_instruction_per_step() {
+    // ldi r16, 0x5A; push r16; lds r17, 0x3FFF; rjmp .
+    let program: [u16; 5] = [0xE50A, 0x930F, 0x9110, 0x3FFF, 0xCFFF];
+    let mut model = Model::attiny1614().unwrap();
+    let bytes: Vec<u8> = program.iter().flat_map(|word| word.to_le_bytes()).collect();
+    model.flash_load(0, &bytes);
+    model.reset();
+    model.register_poke(31, 0xC3);
+    assert_eq!((model.pc(), model.cycles(), model.sp()), (0, 1, 0x3FFF));
+    let mut trace = Vec::new();
+    for _ in 0..4 {
+        model.step();
+        trace.push((model.pc(), model.cycles(), model.sp()));
+    }
+    let sp = 0x3FFE;
+    assert_eq!(trace, [(1, 2, 0x3FFF), (2, 3, sp), (4, 6, sp), (4, 8, sp)]);
+    let r = model.registers();
+    assert_eq!((r[0], r[16], r[17], r[31]), (0, 0x5A, 0x5A, 0xC3));
+    assert_eq!(model.peek(Space::Data, 0x3FFF), 0x5A);
+}
