@@ -46,8 +46,9 @@ Only what the names do not say:
 - `bench` has the benchmarks of the cores, chips and peripherals, in one table
   that `just bench` prints. The one of the Game of Life is with its example.
 - `docs` is also a book, which `just book` builds with mdBook from `book.toml`.
-  A new page needs a line in `docs/SUMMARY.md`. `docs/theme` has the book's
-  colours, and the script that draws its Mermaid diagrams.
+  A new page needs a line in `docs/SUMMARY.md`. The examples in `docs/guide` are
+  doctests of `microsim`, which names each page in its `lib.rs`. `docs/theme` has
+  the book's colours, and the script that draws its Mermaid diagrams.
 - `resources` is a git submodule with the Microchip device packs. Some tests
   need it:
 
@@ -236,7 +237,8 @@ To release:
    re-exported crate that has a new version, such as "stm32: Bumps to 0.2, which
    adds the STM32F411". The detail is only in the crate's changelog.
 4. Give `microsim` and `microsim-cli` a new version if they do not have one yet.
-5. Take the "(unreleased)" off, and update the version in the READMEs' examples.
+5. Take the "(unreleased)" off, and update the version in the examples of the
+   READMEs and of `docs/guide/getting-started.md`.
 6. Publish the crates whose versions are new, and tag each as
    `microsim-core-v0.1.1`. `microsim` and `microsim-cli` share a tag, `v0.2.0`.
 

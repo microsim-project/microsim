@@ -39,6 +39,18 @@ firmware and electronic circuits like ordinary software.
 
 ## Contents
 
+How to use it:
+
+- [Getting started](guide/getting-started.md): a first test.
+- [Writing a test](guide/tests.md): running, reading and driving pins, scripts,
+  and seeds.
+- [Wiring parts](guide/parts.md): chips, crystals, supplies and other parts.
+- [Boards from files](guide/boards.md): boards that come with Microsim, board
+  files, and KiCad netlists.
+- [Faults and findings](guide/findings.md): why a run stops, and how to let a
+  finding pass.
+- [Command line](guide/cli.md): firmware on a part, without writing code.
+
 The design:
 
 - [Architecture](architecture.md): the crates, what each has, and which depends

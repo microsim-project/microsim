@@ -89,7 +89,7 @@ hardware](docs/hardware.md) has the detail.
 - **Analog simulation** of the circuits around the chip.
 - **A web UI** (WASM) with live pin and peripheral views.
 
-See [docs](docs/README.md) for the design.
+See [docs](docs/README.md) for a guide and the design.
 
 ## Using it
 

@@ -136,3 +136,19 @@ mod readme {
     #[doc = include_str!("../../README.md")]
     struct Repository;
 }
+
+/// The examples of the book's guide, which run as doctests on the test firmware
+/// of the chips' crates.
+#[cfg(all(doctest, feature = "stm32", feature = "avr", feature = "devices", feature = "board"))]
+mod guide {
+    #[doc = include_str!("../../docs/guide/getting-started.md")]
+    struct GettingStarted;
+    #[doc = include_str!("../../docs/guide/tests.md")]
+    struct Tests;
+    #[doc = include_str!("../../docs/guide/parts.md")]
+    struct Parts;
+    #[doc = include_str!("../../docs/guide/boards.md")]
+    struct Boards;
+    #[doc = include_str!("../../docs/guide/findings.md")]
+    struct Findings;
+}
