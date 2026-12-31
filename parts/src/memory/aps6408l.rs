@@ -248,7 +248,13 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Psram {
     let pull_up = sim.driver_add(pins.reset, PULL_UP);
     let reset = In::new(sim, pins.reset).named("RESET#");
     let ce = In::new(sim, pins.ce).named("CE#");
-    let nets = octal::Nets { select: pins.ce, clock: pins.clk, data: pins.adq, strobe: pins.dqs };
+    let nets = octal::Nets {
+        select: pins.ce,
+        clock: pins.clk,
+        data: pins.adq,
+        strobe: pins.dqs,
+        error: None,
+    };
     let required = timing.requirements;
     let requirements = octal::Requirements {
         select_setup: required.ce_before_clk,

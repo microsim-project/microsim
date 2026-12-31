@@ -9,6 +9,7 @@ pub mod eeprom_24xx;
 mod eprom;
 pub mod f189;
 pub mod m27c322;
+pub mod mx25lm51245g;
 mod octal;
 pub mod p25q16h;
 mod serial_nor;

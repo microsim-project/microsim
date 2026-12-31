@@ -18,6 +18,7 @@ use crate::stm32u545::{Config, Param, Standalone, device};
 
 mod clocks;
 mod indirect;
+mod macronix;
 mod mapped_writes;
 mod memory_mapped;
 mod octal;

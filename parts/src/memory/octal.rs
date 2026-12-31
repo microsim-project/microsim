@@ -5,6 +5,9 @@
 //! rate at a falling one too, and drives them and the strobe a while after the
 //! edges of a read. At the highest clock that while is longer than half a
 //! period, so the outputs have a queue of changes, each of which comes.
+//!
+//! A flash also has a mode with one line in each direction, the lowest data
+//! line in and the next one out, and an open-drain output for errors.
 
 use std::collections::VecDeque;
 
@@ -25,6 +28,8 @@ pub(super) struct Nets {
     /// The data lines, the lowest first.
     pub data: [NetId; 8],
     pub strobe: NetId,
+    /// An open-drain output that is low for an error, if the package has it.
+    pub error: Option<NetId>,
 }
 
 /// What findings name the inputs, and what is checked on them.
@@ -71,8 +76,13 @@ pub(super) enum Edge {
 enum Change {
     /// The byte on the data lines, or levels nobody knows.
     Data(Option<u8>),
+    /// The level of the data line that is an output with one line in each
+    /// direction, or one nobody knows.
+    Line(Option<bool>),
     /// Whether the strobe is high.
     Strobe(bool),
+    /// Whether the error output is low.
+    Error(bool),
     /// All are at high impedance.
     Release,
 }
@@ -91,14 +101,25 @@ impl Outputs {
         let wake = sim.signal();
         let data = nets.data.map(|net| sim.driver_add(net, through));
         let strobe = sim.driver_add(nets.strobe, through);
+        let error = nets.error.map(|net| sim.driver_add(net, through));
         let outputs = Outputs { queue, wake };
         let shared = outputs.clone();
-        sim.powered_spawn(move |cx| shared.clone().run(cx, data, strobe));
+        sim.powered_spawn(move |cx| shared.clone().run(cx, data, [Some(strobe), error]));
         outputs
     }
 
-    async fn run(mut self, cx: TaskCx, data: [DriverId; 8], strobe: DriverId) {
+    async fn run(
+        mut self,
+        cx: TaskCx,
+        data: [DriverId; 8],
+        [strobe, error]: [Option<DriverId>; 2],
+    ) {
         self.queue.with(VecDeque::clear);
+        let set = |driver: Option<DriverId>, drive| {
+            if let Some(driver) = driver {
+                cx.drive(driver, drive);
+            }
+        };
         loop {
             let woken = self.wake.wait();
             let now = cx.now();
@@ -111,10 +132,14 @@ impl Outputs {
                             cx.drive(driver, drive(byte.map(|byte| byte >> bit & 1 != 0)));
                         }
                     }
-                    Change::Strobe(is_high) => cx.drive(strobe, drive(Some(is_high))),
+                    Change::Line(is_high) => cx.drive(data[1], drive(is_high)),
+                    Change::Strobe(is_high) => set(strobe, drive(Some(is_high))),
+                    Change::Error(true) => set(error, Drive::Low),
+                    Change::Error(false) => set(error, Drive::HighZ),
                     Change::Release => {
                         data.into_iter().for_each(|driver| cx.drive(driver, Drive::HighZ));
-                        cx.drive(strobe, Drive::HighZ);
+                        set(strobe, Drive::HighZ);
+                        set(error, Drive::HighZ);
                     }
                 }
             }
@@ -233,6 +258,17 @@ impl Bus {
         self.period = period;
     }
 
+    /// Have the data lines need `time` before the edges that take them.
+    pub fn data_setup_set(&mut self, time: Time) {
+        self.requirements.data_setup = time;
+    }
+
+    /// Have the select input need to be high for `time` until the next
+    /// transfer.
+    pub fn deselect_set(&mut self, time: Time) {
+        self.requirements.deselect = time;
+    }
+
     /// The rising edges of the clock in the last transfer, or so far in this
     /// one.
     pub fn clocks(&self) -> u64 {
@@ -332,6 +368,12 @@ impl Bus {
         bits.iter().rev().try_fold(0, |byte, &bit| Some(byte << 1 | u8::from(bit?)))
     }
 
+    /// The level of the data line that is the input with one line in each
+    /// direction, unless it is not clear.
+    pub fn line_take(&self) -> Option<bool> {
+        self.sample(self.data[0])
+    }
+
     /// The level of the strobe, unless it is not clear.
     pub fn strobe_take(&self) -> Option<bool> {
         self.sample(self.strobe)
@@ -341,6 +383,17 @@ impl Bus {
     /// now.
     pub fn drive(&mut self, byte: Option<u8>, delay: Time) {
         self.outputs.push(self.cx.now() + delay, Change::Data(byte));
+    }
+
+    /// Drive the data line that is the output with one line in each direction,
+    /// or have it at a level nobody knows, `delay` from now.
+    pub fn line_drive(&mut self, is_high: Option<bool>, delay: Time) {
+        self.outputs.push(self.cx.now() + delay, Change::Line(is_high));
+    }
+
+    /// Have the error output be low or at high impedance, `delay` from now.
+    pub fn error(&mut self, is_low: bool, delay: Time) {
+        self.outputs.push(self.cx.now() + delay, Change::Error(is_low));
     }
 
     /// Drive the strobe, `delay` from now.

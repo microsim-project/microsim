@@ -34,6 +34,14 @@ impl<T: Copy> Sparse<T> {
     pub fn read(&self, range: Range<usize>) -> Vec<T> {
         range.map(|address| self.get(address)).collect()
     }
+
+    /// Have the blocks of `range`, which is a number of whole ones, hold what
+    /// they did at first.
+    pub fn clear(&mut self, range: Range<usize>) {
+        debug_assert!(range.start.is_multiple_of(BLOCK) && range.end.is_multiple_of(BLOCK));
+        let blocks = range.start / BLOCK..range.end / BLOCK;
+        self.blocks.retain(|block, _| !blocks.contains(block));
+    }
 }
 
 #[cfg(test)]
@@ -45,5 +53,16 @@ mod tests {
         let mut memory = Sparse::new(0xFF_u8);
         memory.set(BLOCK, 1);
         assert_eq!(memory.read(BLOCK - 1..BLOCK + 2), [0xFF, 1, 0xFF]);
+    }
+
+    #[test]
+    fn clearing_a_block_leaves_its_neighbours() {
+        let mut memory = Sparse::new(0xFF_u8);
+        for block in 0..4 {
+            memory.set(block * BLOCK, 1);
+        }
+        memory.clear(BLOCK..3 * BLOCK);
+        let first: Vec<u8> = (0..4).map(|block| memory.get(block * BLOCK)).collect();
+        assert_eq!(first, [1, 0xFF, 0xFF, 1]);
     }
 }

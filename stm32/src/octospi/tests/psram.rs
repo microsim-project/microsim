@@ -48,9 +48,22 @@ struct Board {
     psram: Psram,
 }
 
+/// The chip with SYSCLK at 160 MHz.
+pub fn fast() -> Standalone {
+    to_160_mhz(chip(READER))
+}
+
+/// Have OCTOSPI1 run at 100 MHz, from PLL2's output Q.
+pub fn kernel_set(b: &mut Bench) {
+    b.poke(RCC + rcc::PLL2CFGR, FROM_MSIS | QEN);
+    b.poke(RCC + rcc::PLL2DIVR, 1 << 24 | 1 << 16 | 1 << 9 | 49);
+    b.or(RCC + rcc::CR, PLL2ON).pass(Time::from_us(100));
+    select(&mut b.mcu, (0x90, OCTOSPI1EN), rcc::CCIPR2, OCTOSPISEL, 0b11);
+}
+
 /// The board with CLK at 50 MHz, after the PSRAM's Global Reset.
 fn psram(timing: Timing) -> Board {
-    let mut b = bare(to_160_mhz(chip(READER)));
+    let mut b = bare(fast());
     let high = ["PC1", "PC2", "PC3", "PC0"].map(|pin| b.mcu.pad(pin).unwrap());
     let pins = aps6408l::Pins {
         ce: b.ncs,
@@ -64,12 +77,9 @@ fn psram(timing: Timing) -> Board {
     b.mcu.sim.rails_set(u3, rails);
     let psram = aps6408l::add(&mut b.mcu.sim.build(u3), pins, timing);
     b.upper_connect();
-    // 100 MHz from PLL2's output Q, and NCS high for 18 ns: tCPH, table 28.
-    b.poke(RCC + rcc::PLL2CFGR, FROM_MSIS | QEN);
-    b.poke(RCC + rcc::PLL2DIVR, 1 << 24 | 1 << 16 | 1 << 9 | 49);
-    b.or(RCC + rcc::CR, PLL2ON).pass(Time::from_us(100));
-    select(&mut b.mcu, (0x90, OCTOSPI1EN), rcc::CCIPR2, OCTOSPISEL, 0b11);
-    // 8 Mbytes, and tRC from command to command.
+    kernel_set(&mut b);
+    // 8 Mbytes, NCS high for 18 ns, which is tCPH of table 28, and tRC from
+    // command to command.
     b.set(reg::DCR1, 22 << 16 | STANDARD | 2 << 8).set(reg::DCR2, 1);
     b.set(reg::DCR3, 10 << 16).set(reg::CR, EN);
     // Global Reset with four clocks, after tPU: section 7.2.

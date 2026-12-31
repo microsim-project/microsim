@@ -17,6 +17,9 @@ What changes for users of `microsim-parts`.
 - Adds the P25Q16H, a serial flash memory of 16 Mbit.
 - New: the APS6408L-3OBM and APS6408L-3OBMX, 64 Mbit pseudo-static RAMs on
   eight data lines at double transfer rate.
+- New: the MX25LM51245G, a 512 Mbit flash on one or eight data lines, in both
+  packages. SFDP, suspend, the secured OTP, fast boot, the parity check and
+  advanced sector protection have no model.
 - Needs Rust 1.95 or later. It was 1.91.
 
 ## 0.2.0

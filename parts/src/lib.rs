@@ -23,6 +23,7 @@
 //! |             | [`memory::aps6408l`]: 64 Mbit pseudo-static RAM on eight lines          |
 //! |             | [`memory::as6c62256`]: 32K × 8 static RAM                               |
 //! |             | [`memory::at27c1024`], [`memory::m27c322`]: EPROMs                      |
+//! |             | [`memory::mx25lm51245g`]: 512 Mbit flash on one or eight lines          |
 //! | [`io`]      | [`io::mcp23017`], [`io::mcp23s17`], [`io::pcf8574`]: I/O expanders.     |
 //! |             | [`io::pca9685`]: I²C PWM. [`io::um245r`]: USB parallel FIFO             |
 //! | [`passive`] | [`passive::resistor`], [`passive::capacitor`], [`passive::crystal`]     |
@@ -258,6 +259,10 @@ pub static DESCRIBED: &[&description::Description] = &[
     &memory::m27c322::M27C322_80,
     #[cfg(feature = "memory")]
     &memory::m27c322::M27C322_100,
+    #[cfg(feature = "memory")]
+    &memory::mx25lm51245g::MX25LM51245G_XD,
+    #[cfg(feature = "memory")]
+    &memory::mx25lm51245g::MX25LM51245G_M,
     #[cfg(feature = "memory")]
     &memory::p25q16h::P25Q16H,
     #[cfg(feature = "memory")]
