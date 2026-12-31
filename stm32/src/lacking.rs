@@ -24,6 +24,9 @@ pub enum Lack {
     /// These flags, which the model may set: they read as 0. Firmware may write
     /// 1 to them, as it does to the flags that it does not clear.
     Flags(u32),
+    /// These values of a field, each with the field's mask: a write of one is
+    /// the fault that the text names. A field lies within a byte.
+    Values(&'static [(u32, u32)], &'static str),
 }
 
 /// Refuse what `lacks` lists of the peripheral `description`, whose model has
@@ -72,12 +75,20 @@ impl MemoryMapped for Lacking {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let word = Word::of(addr, size);
-        if let Lack::Bits(bits) = self.lacked(addr)?
-            && word.written(value) & word.covered & bits != 0
-        {
-            return Err(PeripheralFault::Unmodelled {
-                what: "setting a bit that this chip lacks, but others of its series have",
-            });
+        let written = word.written(value) & word.covered;
+        let what = match self.lacked(addr)? {
+            Lack::Bits(bits) if written & bits != 0 => {
+                Some("setting a bit that this chip lacks, but others of its series have")
+            }
+            Lack::Values(values, what) => {
+                let is_lacked =
+                    |&(field, value)| word.covered & field != 0 && written & field == value;
+                values.iter().any(is_lacked).then_some(what)
+            }
+            _ => None,
+        };
+        if let Some(what) = what {
+            return Err(PeripheralFault::Unmodelled { what });
         }
         self.inner.write(addr, size, value, cx)
     }
@@ -180,6 +191,30 @@ mod tests {
         let names = Names { registers: vec![] };
         let guard = Lacking { inner: Box::new(Memory([0; 2])), base: 0x4000, names, lacks: &[] };
         assert!(!guard.polled_when_shared_changes());
+    }
+
+    /// A write is refused if it gives a field a lacked value, whatever its
+    /// width. One of another value goes to the model, and so does one that does
+    /// not cover the field.
+    #[test]
+    fn writing_a_lacked_value_of_a_field_is_refused_by_its_name() {
+        const LACKS: &[(u32, Lack)] = &[(0, Lack::Values(&[(0xF0, 0xB0), (0xF00, 0)], "AF11"))];
+        let names = Names { registers: vec![(0, 4, "CR".into())] };
+        let inner = Box::new(Memory([0; 2]));
+        let mut guard = Lacking { inner, base: 0x4000, names, lacks: LACKS };
+        let (sim, clock, mut effects) = (Sim::new(), Clock::new(8_000_000), vec![]);
+        let mut cx = BusCx::new(1, sim.nets(), &clock, &mut effects);
+        for (addr, size, value) in
+            [(0x4000, Size::Word, 0x1B0), (0x4000, Size::Byte, 0xB5), (0x4001, Size::Byte, 0xF0)]
+        {
+            let refused = Err(PeripheralFault::Unmodelled { what: "AF11" });
+            assert_eq!(guard.write(addr, size, value, &mut cx), refused, "{addr:#x} {size:?}");
+        }
+        for (addr, size, value) in
+            [(0x4000, Size::Word, 0xB1A0), (0x4000, Size::Byte, 0xAB), (0x4001, Size::Byte, 0x0B)]
+        {
+            assert_eq!(guard.write(addr, size, value, &mut cx), Ok(()), "{addr:#x} {size:?}");
+        }
     }
 
     /// A write is refused if it sets a lacked bit, whatever its width. One that
