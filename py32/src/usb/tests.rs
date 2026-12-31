@@ -71,10 +71,12 @@ impl Bus {
         }
         let pins = Pins { dp: b.mcu.pad("PA12").unwrap(), dm: b.mcu.pad("PA11").unwrap() };
         let mut j1 = b.mcu.sim.component_build("J1", None).on(b.mcu.rails);
-        // The model's levels take no side between two pulls, so the host has
-        // only the pull-down of D-.
-        let pull_down = j1.driver_add(pins.dm, Electrical::PLACEHOLDER);
-        j1.drive(pull_down, Drive::PullDown);
+        // USB 2.0 section 7.1.5.1: the pull-downs of a host.
+        let pulls = Electrical { pull_down: 15_000.0, ..Electrical::PLACEHOLDER };
+        for net in [pins.dp, pins.dm] {
+            let pull_down = j1.driver_add(net, pulls);
+            j1.drive(pull_down, Drive::PullDown);
+        }
         let host = Host::new(&mut j1, pins, "a USB host");
         let mut bus = Bus { b, host };
         bus.wait(Time::from_ms(1));
@@ -275,17 +277,19 @@ fn a_pll_at_another_frequency_than_48_mhz_is_a_fault() {
 #[test]
 fn the_device_pulls_dp_up_once_firmware_uses_it() {
     let mut bus = Bus::new();
-    let dp = bus.b.mcu.pad("PA12").unwrap();
-    assert_ne!(bus.b.mcu.sim.nets().level(dp), Level::High);
+    let [dp, gnd] = [bus.b.mcu.pad("PA12").unwrap(), bus.b.mcu.rails.gnd];
+    // Above VIH of USB 2.0 section 7.1.4.1, against the host's pull-down.
+    let is_high = |bus: &Bus| bus.b.mcu.sim.voltage(dp, gnd).unwrap() > 2.0;
+    assert!(!is_high(&bus));
     bus.get(INT_USB);
     bus.wait(Time::from_us(1));
-    assert_eq!(bus.b.mcu.sim.nets().level(dp), Level::High);
+    assert!(is_high(&bus));
     // USBRST detaches it.
     for reset in [USBEN, 0] {
         bus.b.mcu.write(RCC_APBRSTR1, Size::Word, reset).unwrap();
     }
     bus.wait(Time::from_us(1));
-    assert_ne!(bus.b.mcu.sim.nets().level(dp), Level::High);
+    assert!(!is_high(&bus));
     bus.b.mcu.write(RCC_APBENR1, Size::Word, 0).unwrap();
 }
 

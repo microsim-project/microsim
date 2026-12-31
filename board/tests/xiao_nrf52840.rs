@@ -13,9 +13,12 @@ use microsim_devices::serial::{Frame, SerialPort};
 use microsim_devices::usb::Host;
 use microsim_proto::usb::Pins as UsbPins;
 
+/// A host's pull-down, of USB 2.0 section 7.1.5.1.
+const PULL_DOWN: Electrical = Electrical { pull_down: 15_000.0, ..Electrical::PLACEHOLDER };
+
 /// The nets of "Seeed Studio XIAO nRF52840 (Sense) schematic" v1.1, as far as
 /// something of the board file is on them. U1 has the numbers of its pins.
-const NETS: [(&str, &str); 35] = [
+const NETS: [(&str, &str); 37] = [
     ("GND", "U1.B7 U1.F23 U7.4 C2.2 C7.2 C32.2 C33.2 GND"),
     ("3V3", "U1.B1 U1.A22 U1.W1 U1.Y2 U1.AD14 U1.AD23 U7.8 R13.1 3V3"),
     ("VBUS", "U1.AD2 VBUS"),
@@ -45,10 +48,11 @@ const NETS: [(&str, &str); 35] = [
     ("VBAT", "R16.1 BAT"),
     ("P0.31_AIN7_BAT", "U1.A8 R16.2 R17.1"),
     ("P0.14_READ_BAT", "U1.AC9 R17.2"),
-    // The file leaves out R11 and R10, which are between the two.
-    ("USB_D+", "U1.AD6 USB_D+"),
-    ("USB_D-", "U1.AD4 USB_D-"),
+    ("USB_D+", "R11.1 USB_D+"),
+    ("USB_D-", "R10.1 USB_D-"),
     // The schematic gives the others no name.
+    ("D+", "U1.AD6 R11.2"),
+    ("D-", "U1.AD4 R10.2"),
     ("XL1", "U1.D2 X1.1 C2.1"),
     ("XL2", "U1.F2 X1.2 C7.1"),
     ("XC1", "U1.B24 X2.1 C33.1"),
@@ -203,10 +207,10 @@ fn the_xiao_enumerates_over_its_usb_connector() {
     let (mut sim, board) = xiao("usb.elf");
     let [dp, dm] = ["USB_D+", "USB_D-"].map(|pin| board.net(pin).unwrap());
     let mut j1 = sim.component_build("J1", None).on(rails(&board));
-    // The model's levels take no side between two pulls, so the host has only
-    // the pull-down of D-.
-    let pull_down = j1.driver_add(dm, Electrical::PLACEHOLDER);
-    j1.drive(pull_down, Drive::PullDown);
+    for net in [dp, dm] {
+        let pull_down = j1.driver_add(net, PULL_DOWN);
+        j1.drive(pull_down, Drive::PullDown);
+    }
     let mut host = Host::new(&mut j1, UsbPins { dp, dm }, "a USB host");
     let mut script = sim.component_build("the host's script", None);
     let done = script.spawn(|cx| async move {

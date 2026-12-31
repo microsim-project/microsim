@@ -34,7 +34,9 @@ pub(super) async fn behaviour(cx: Cx<Regs>) {
             vec![Box::pin(cx.wave_changed(wires.pll))];
         if let Err(what) = cx.access(Regs::clock_follow) {
             events.push(Box::pin(cx.changed(wires.pins.dp)));
-            if Cx::level(&cx, wires.pins.dp) != Level::High && !cx.regs(|regs| regs.suspended) {
+            let now = Context::now(&cx);
+            let [dp, _] = Context::nets(&cx, |nets| wires.connection.levels(nets, now));
+            if dp != Level::High && !cx.regs(|regs| regs.suspended) {
                 cx.fault(PeripheralFault::Undefined { what });
             }
         }

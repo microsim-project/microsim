@@ -14,6 +14,7 @@ What changes for users of `microsim-proto`.
 - USB: a line that a host pulls down and a device up is read by its voltage, so
   that a board can have both pull-downs of a host. The level was unknown, which
   was a finding. `Connection::levels` gives what a receiver reads of the lines.
+  A transceiver also works behind series resistors, as many boards have them.
 - `can::Host` has `signals_errors`, for a node that takes an error as a protocol
   exception instead of signalling it, and `damaged`, which hears what arrived of
   a frame before its error, as a `can::Fragment`.

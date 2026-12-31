@@ -52,8 +52,8 @@ RESET = "RESET"
 NFC1 = "U1.P0.09"
 NFC2 = "U1.P0.10"
 # The data lines of the USB connector USB1.
-"USB_D+" = "U1.D+"
-USB_D- = "U1.D-"
+"USB_D+" = "USB_D+"
+USB_D- = "USB_D-"
 # The three colours of the LED, each of which is on while its pin is low.
 LED_RED = "U1.P0.26"
 LED_GREEN = "U1.P0.30"
@@ -123,6 +123,14 @@ pin = { 1 = "XC1", 2 = "GND" }
 resistor = "10 kohm"
 pin = { 1 = "3V3", 2 = "RESET" }
 
+[component.R10]
+resistor = "33 ohm"
+pin = { 1 = "USB_D-", 2 = "U1.D-" }
+
+[component.R11]
+resistor = "33 ohm"
+pin = { 1 = "USB_D+", 2 = "U1.D+" }
+
 # P0.31 measures the battery while P0.14 is low.
 [component.R16]
 resistor = "1 Mohm"
@@ -141,8 +149,7 @@ pin = { 1 = "AIN7_BAT", 2 = "READ_BAT" }
 #   open.
 # - The LEDs, with R3, R4, R5 and R7. The red one of the charger is on P0.17.
 # - USB1, the USB connector, with R1 and R2, which tell a host that a device is
-#   there, and R10 and R11, of 33 ohm in its data lines. USB is read without the
-#   voltages that a line has behind a resistor.
+#   there.
 # - K1, the reset button, with C5. A press is a low level on the pin RESET.
 # - U3 and MIC1, the motion sensor and the microphone of the Sense, with R14 and
 #   R15. P0.07, P0.11, P0.16, P0.27, P1.00, P1.08 and P1.10 are open.

@@ -50,7 +50,7 @@ async fn clock_follow(cx: Cx<Regs>, wires: Wires) {
         let mut events = vec![cx.wave_changed(wires.clock)];
         if let Err(what) = cx.access(Regs::clock_follow) {
             let misses = cx.regs(|regs| regs.listens() && !regs.sleeps);
-            if misses && Cx::level(&cx, wires.pins.dp) != Level::High {
+            if misses && levels(cx, wires)[0] != Level::High {
                 cx.fault(PeripheralFault::Undefined { what });
             }
             events.push(cx.changed(wires.pins.dp));
@@ -59,12 +59,18 @@ async fn clock_follow(cx: Cx<Regs>, wires: Wires) {
     }
 }
 
+/// The levels of D+ and D−, as the receivers see them.
+fn levels(cx: Cx<Regs>, wires: Wires) -> [Level; 2] {
+    let now = Context::now(&cx);
+    Context::nets(&cx, |nets| wires.connection.levels(nets, now))
+}
+
 /// Wake the suspended device when the bus is not idle, "asynchronously".
 async fn wakes(cx: Cx<Regs>, wires: Wires) {
     loop {
         waits(cx, |regs| regs.cntr & SUSPEN != 0 && regs.listens()).await;
-        let level = |net| Cx::level(&cx, net) == Level::High;
-        if !level(wires.pins.dp) || level(wires.pins.dm) {
+        let [dp, dm] = levels(cx, wires);
+        if dp != Level::High || dm == Level::High {
             act(cx, |regs, bus| regs.wake(bus.time()));
             continue;
         }

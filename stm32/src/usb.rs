@@ -592,8 +592,8 @@ impl Regs {
 
     /// USB_FNR.
     fn frame(&self, cx: &BusCx) -> u32 {
-        let line = |net, bit| if cx.nets.level(net) == Level::High { bit } else { 0 };
-        let Pins { dp, dm } = self.wires.pins;
+        let line = |level, bit| if level == Level::High { bit } else { 0 };
+        let [dp, dm] = self.wires.connection.levels(cx.nets, cx.time());
         let lock = if self.frames.received == 2 { LCK } else { 0 };
         let lost = self.frames.lost << LSOF.trailing_zeros();
         line(dp, RXDP) | line(dm, RXDM) | lock | lost | u32::from(self.frames.number)

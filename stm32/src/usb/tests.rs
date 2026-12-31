@@ -76,10 +76,12 @@ impl Bench {
     fn on(mut mcu: Standalone) -> Bench {
         let pins = Pins { dp: mcu.pad("PA12").unwrap(), dm: mcu.pad("PA11").unwrap() };
         let mut j1 = mcu.sim.component_build("J1", None).on(mcu.rails);
-        // The model's levels take no side between two pulls, so the host has
-        // only the pull-down of D-.
-        let pull_down = j1.driver_add(pins.dm, Electrical::PLACEHOLDER);
-        j1.drive(pull_down, Drive::PullDown);
+        // USB 2.0 section 7.1.5.1: the pull-downs of a host.
+        let pulls = Electrical { pull_down: 15_000.0, ..Electrical::PLACEHOLDER };
+        for net in [pins.dp, pins.dm] {
+            let pull_down = j1.driver_add(net, pulls);
+            j1.drive(pull_down, Drive::PullDown);
+        }
         let host = Host::new(&mut j1, pins, "a USB host");
         let mut b = Bench { mcu, host };
         b.modify(RCC + rcc::AHB2ENR1, 0, 1).modify(RCC + rcc::AHB3ENR, 0, 1 << 2);
@@ -162,8 +164,18 @@ impl Bench {
         self.mcu.chip.io.interrupts(cycle).contains(IRQ)
     }
 
+    /// The level of `pad`: of one that is pulled both ways what a receiver of
+    /// USB reads, by VIL and VIH of USB 2.0 section 7.1.4.1.
     fn level(&self, pad: &str) -> Level {
-        self.mcu.nets().level(self.mcu.pad(pad).unwrap())
+        let pad = self.mcu.pad(pad).unwrap();
+        match self.mcu.nets().level(pad) {
+            Level::Unknown => match self.mcu.sim.voltage(pad, self.mcu.rails.gnd) {
+                Some(..=0.8) => Level::Low,
+                Some(2.0..) => Level::High,
+                _ => Level::Unknown,
+            },
+            level => level,
+        }
     }
 
     /// Have the host do `script`, to its end.

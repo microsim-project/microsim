@@ -64,6 +64,7 @@ What changes for users of `microsim-py32`.
   `microsim-registry` builds them by name.
 - PY32F040, PY32F07x: At 1/6 duty the LCD controller drives SEG36 and SEG37, on
   the pins of COM7 and COM6. It was a fault to enable them.
+- PY32F07x: The USB device works on a bus with both pull-downs of a host.
 
 ## 0.2.0
 

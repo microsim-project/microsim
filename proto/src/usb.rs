@@ -335,15 +335,38 @@ impl Line {
         }
     }
 
-    /// When the level changed in `range`, oldest first.
-    fn changes_in(
+    /// When the level first changed in `range`, to one that `is_sought`.
+    fn first_in(
         self,
         nets: &Nets,
-        range: impl RangeBounds<Time>,
-    ) -> impl DoubleEndedIterator<Item = Time> + '_ {
-        nets.changes_in(self.net, range)
-            .map(|change| change.time)
-            .filter(move |&time| self.level_at(nets, time) != self.level_before(nets, time))
+        range: impl RangeBounds<Time> + Clone,
+        is_sought: impl Fn(Level) -> bool,
+    ) -> Option<Time> {
+        let is_sought = |time: &Time| is_sought(self.level_at(nets, *time));
+        let changes = self.changes_in(nets, range).into_iter();
+        changes.filter_map(|mut times| times.find(is_sought)).min()
+    }
+
+    /// When the level last changed in `range`.
+    fn last_in(self, nets: &Nets, range: impl RangeBounds<Time> + Clone) -> Option<Time> {
+        let changes = self.changes_in(nets, range);
+        changes.into_iter().filter_map(|mut times| times.next_back()).max()
+    }
+
+    /// When the level changed in `range`, oldest first: by a change of the
+    /// net's level, and by one of its voltage alone, as behind a resistor.
+    fn changes_in<'a>(
+        self,
+        nets: &'a Nets,
+        range: impl RangeBounds<Time> + Clone,
+    ) -> [impl DoubleEndedIterator<Item = Time> + 'a; 2] {
+        let sources =
+            [nets.changes_in(self.net, range.clone()), nets.reading_changes_in(self.input, range)];
+        sources.map(|changes| {
+            changes
+                .map(|change| change.time)
+                .filter(move |&time| self.level_at(nets, time) != self.level_before(nets, time))
+        })
     }
 }
 
@@ -597,7 +620,7 @@ impl<C: Context> Transceiver<C> {
     /// When the level of `line` last changed, or zero.
     fn changed_at(&self, line: Line) -> Time {
         let now = self.cx.now();
-        self.cx.nets(|nets| line.changes_in(nets, ..=now).next_back()).unwrap_or(Time::ZERO)
+        self.cx.nets(|nets| line.last_in(nets, ..=now)).unwrap_or(Time::ZERO)
     }
 
     /// The state of the bus now. A line that floats, or whose level nobody
@@ -966,7 +989,7 @@ impl<C: Context> Transceiver<C> {
         let left = |line: Line| {
             self.cx.nets(|nets| {
                 let after = (Bound::Excluded(since), Bound::Unbounded);
-                line.changes_in(nets, after).find(|&time| line.level_at(nets, time) != Level::Low)
+                line.first_in(nets, after, |level| level != Level::Low)
             })
         };
         let left = self.connection.lines.into_iter().filter_map(left).min();
@@ -1008,14 +1031,14 @@ impl<C: Context> Transceiver<C> {
     fn next_change(&self, after: Time) -> Option<Time> {
         let next = |line: Line| {
             let after = (Bound::Excluded(after), Bound::Unbounded);
-            self.cx.nets(|nets| line.changes_in(nets, after).next())
+            self.cx.nets(|nets| line.first_in(nets, after, |_| true))
         };
         self.connection.lines.into_iter().filter_map(next).min()
     }
 
     /// The last time before `before` that D+ or D− changed, or zero.
     fn last_change_before(&self, before: Time) -> Time {
-        let last = |line: Line| self.cx.nets(|nets| line.changes_in(nets, ..before).next_back());
+        let last = |line: Line| self.cx.nets(|nets| line.last_in(nets, ..before));
         self.connection.lines.into_iter().filter_map(last).max().unwrap_or(Time::ZERO)
     }
 

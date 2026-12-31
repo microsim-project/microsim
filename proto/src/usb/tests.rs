@@ -2,8 +2,9 @@
 //! specification of 27 April 2000.
 
 use microsim_core::pin::Out;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Element, Level, NetId, Nets, Rails};
 use microsim_core::sim::{Clock, Sim, Stop, Task, TaskCx, Time};
+use microsim_core::units::Resistance;
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, Finding, FindingKind};
 
 use super::packet::{DataPid, HandshakePid, Packet, PacketError, Pid, Symbol, TokenPid, encode};
@@ -159,6 +160,45 @@ fn a_device_pulls_a_line_up_against_the_pull_down_of_the_host() {
     assert_eq!(heard, [&packets[..], &[Event::Suspend]].concat());
     // The J of the EOP and the idle state after it are one.
     assert_eq!(idle, SUSPEND);
+}
+
+/// The host's end of a bus on 3.3 V whose device, with its pull-up of 1.5 kΩ,
+/// is behind a resistor of 33 Ω in each line, and the device's end.
+fn bus_with_resistors(sim: &mut Sim) -> ([Pins; 2], ComponentId, Rails) {
+    let (near, bench, rails) = bus_pulled_down(sim, false);
+    let far = Pins { dp: sim.net_add("U2.D+"), dm: sim.net_add("U2.D-") };
+    for (name, a, b) in [("R1", near.dp, far.dp), ("R2", near.dm, far.dm)] {
+        let resistor = sim.component_add(name, None);
+        let resistance = Resistance::from_ohms(33);
+        sim.build(resistor).element_add(Element::Resistor { ends: [a, b], resistance });
+    }
+    let mut builder = sim.build(bench);
+    let pull_up = Electrical { pull_up: 1_500.0, ..Electrical::PLACEHOLDER };
+    let driver = builder.driver_add(far.dp, pull_up);
+    builder.drive(driver, Drive::PullUp);
+    ([near, far], bench, rails)
+}
+
+/// Section 7.1.1.1: a full-speed driver has 28 Ω to 44 Ω, for which boards put
+/// a resistor in each line. The device then sees the lines only as voltages.
+#[test]
+fn a_bus_works_through_series_resistors() {
+    let mut sim = Sim::new();
+    let ([near, far], bench, rails) = bus_with_resistors(&mut sim);
+    let mut host = transceiver(&mut sim, near, Role::Host, "a USB host", rails);
+    sim.build(bench).spawn(async move |cx| {
+        cx.until(START).await;
+        host.reset_send(RESET).await;
+        cx.delay(Time::from_us(10)).await;
+        host.bytes_send(&setup().to_bytes()).await;
+    });
+    let mut device = transceiver(&mut sim, far, Role::Device, "a USB device", rails);
+    let heard = sim.build(bench).spawn(async move |_| {
+        [device.next_event().await, device.next_event().await, device.next_event().await]
+    });
+    let heard = finish_at(&mut sim, &heard, Time::from_ms(60));
+    assert_eq!(heard, [Event::Reset, Event::Packet(Ok(setup())), Event::Suspend]);
+    assert_eq!(sim.findings(), []);
 }
 
 /// Without a device both lines are low, which is SE0 (section 7.1.7.3).
