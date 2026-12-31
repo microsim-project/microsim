@@ -49,16 +49,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
       # In tests, benches and examples too, with every feature.
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -Dwarnings
-      # Without an architecture, and with each alone.
-      - run: |
-          for arch in "" armv6m armv7m armv8m; do
-            cargo clippy -p microsim-arm --all-targets --locked --features "$arch" -- -Dwarnings
-          done
-      # Without a series, and with each alone.
-      - run: |
-          for series in "" stm32c0 stm32f3 stm32f4 stm32g0 stm32u5; do
-            cargo clippy -p microsim-stm32 --all-targets --locked --features "$series" -- -Dwarnings
-          done
+
+  features:
+    name: features
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2.9.3
+      - uses: taiki-e/install-action@v2.91.3
+        with:
+          tool: cargo-hack@0.6.48
+      # Each crate with each of its features alone, with none and with all.
+      - run: cargo hack clippy --workspace --each-feature --keep-going --all-targets --locked -- -Dwarnings
 
   docs:
     name: docs
@@ -84,11 +87,15 @@ jobs:
       - run: mdbook build
 
   test:
-    name: test
-    runs-on: ubuntu-latest
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      # The ATDF pack tests and the Microchip reference core read the
-      # device family packs in the resources submodule.
+      # The ATDF pack tests and the Microchip reference core, which runs only on
+      # Linux, read the device family packs in the resources submodule.
       - uses: actions/checkout@v7.0.1
         with:
           submodules: true
@@ -98,10 +105,6 @@ jobs:
       # They need the reference tracers built and do not run here.
       # Turning all features on also runs the façade's doctests.
       - run: cargo test --workspace --locked --no-fail-fast --all-features
-      - run: cargo check -p microsim --locked --no-default-features
-      # One series of the STM32, and the PY32 alone.
-      - run: cargo check -p microsim --locked --no-default-features --features stm32f4
-      - run: cargo check -p microsim --locked --no-default-features --features py32
 
   msp430-support-files:
     name: MSP430 descriptions against TI's support files

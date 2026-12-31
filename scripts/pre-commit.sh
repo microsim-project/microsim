@@ -76,19 +76,9 @@ check tests cargo nextest run --workspace --locked --no-fail-fast --all-features
   --cargo-quiet --show-progress none --status-level none --final-status-level fail
 check doctests cargo test --quiet --doc --workspace --locked --no-fail-fast --all-features
 
-# the façade builds without features too
-check features cargo check --quiet -p microsim --locked --no-default-features
-# and with one series of the STM32, or with the PY32 alone
-for feature in stm32f4 py32; do
-  check "$feature" cargo check --quiet -p microsim --locked --no-default-features \
-    --features "$feature"
-done
-
-# microsim-stm32 without a series, and with each alone, and their tests
-for series in "" stm32c0 stm32f3 stm32f4 stm32g0 stm32u5; do
-  check "stm32 ${series:-none}" cargo clippy --quiet -p microsim-stm32 --all-targets --locked \
-    --features "$series" -- -Dwarnings
-done
+# each feature alone, none and all of them. CI runs clippy on these, with the
+# tests
+check features cargo hack --each-feature check --locked
 
 # Advisories, licenses, bans and sources. Last, as the advisories need the
 # network.

@@ -1532,8 +1532,8 @@ fn stops(family: Family, pwr: Option<&str>) -> Option<fn(&str) -> bool> {
 /// reset: the U5's is at the address in the option NSBOOTADD0, which is that as
 /// shipped (RM0456 rev 7 table 25), and a config refuses another.
 #[cfg_attr(
-    not(all(feature = "armv6m", feature = "armv7m", feature = "armv8m")),
-    allow(unused_variables, reason = "only some of the cores use them")
+    not(feature = "armv8m"),
+    expect(unused_variables, reason = "only an ARMv8-M core has its vector table there")
 )]
 fn core_config(chip: &Chip, deep_sleep: bool, flash: u32) -> Result<(CoreConfig, u64), Error> {
     let config = match &chip.core {

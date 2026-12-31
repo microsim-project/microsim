@@ -1,5 +1,18 @@
 //! A bench for the tests of parts, which places one from its description.
 
+#![cfg_attr(
+    not(all(
+        feature = "clock",
+        feature = "io",
+        feature = "logic",
+        feature = "memory",
+        feature = "passive",
+        feature = "rtc",
+        feature = "sensor"
+    )),
+    allow(dead_code, reason = "each kind of part uses only some of it")
+)]
+
 use std::collections::BTreeMap;
 
 use microsim_core::chip::Wiring;

@@ -7,7 +7,7 @@ use microsim_core::param::{Param, Parameter};
 use microsim_core::part::{Blueprint, Part, SetupError};
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{NetId, Rails};
-use microsim_desc::Package;
+use microsim_desc::{Chip, Package};
 use microsim_loader::{LoadError, Segment, elf_parse};
 
 use crate::registry::{self, Listing, NoSuchPart, Source};
@@ -47,14 +47,18 @@ pub fn part(name: &str) -> Result<PartBuilder, PartError> {
 
 /// The part as its family models it.
 fn blueprint(listing: &Listing) -> Result<Box<dyn Blueprint>, PartError> {
-    let not_buildable = |why: String| PartError::NotBuildable { part: listing.name().into(), why };
-    let chip = match listing.source {
-        Source::Chip(chip) => chip,
+    match listing.source {
+        Source::Chip(chip) => chip_blueprint(listing, chip),
         #[cfg(feature = "parts")]
         Source::Part(description) => {
-            return Ok(microsim_parts::blueprint::blueprint(description, listing.name()));
+            Ok(microsim_parts::blueprint::blueprint(description, listing.name()))
         }
-    };
+    }
+}
+
+/// A part of `chip` as its family models it.
+fn chip_blueprint(listing: &Listing, chip: &'static Chip) -> Result<Box<dyn Blueprint>, PartError> {
+    let not_buildable = |why: String| PartError::NotBuildable { part: listing.name().into(), why };
     match listing.family {
         #[cfg(feature = "avr")]
         registry::Family::Avr => microsim_avr::blueprint::blueprint(chip, listing.name())

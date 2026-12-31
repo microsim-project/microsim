@@ -179,6 +179,7 @@
               (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
               pkgs.taplo
               pkgs.cargo-deny
+              pkgs.cargo-hack
               pkgs.cargo-nextest
               pkgs.cargo-semver-checks
               # For scripts/semver.sh.
