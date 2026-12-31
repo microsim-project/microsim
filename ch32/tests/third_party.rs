@@ -540,3 +540,18 @@ fn ch32fun_gives_up_printing_without_a_debugger() {
     let around = Time::from_ms(500).as_ps()..Time::from_ms(502).as_ps();
     assert!(around.contains(&period), "the pins have a period of {period} ps: {history:?}");
 }
+
+/// The program erases the page at 0x0800_3700 and programs it from the buffer.
+/// It prints that "Test results: PASS" if it reads back what it wrote.
+#[test]
+fn ch32funs_flash_example_programs_a_page() {
+    let mut mcu = chip("ch32fun-flashtest");
+    let received = adapter_add(&mut mcu, "PD6", "");
+    // It ends in a loop.
+    assert_eq!(mcu.run_until(Time::from_ms(300)), Ok(Stop::Halted));
+    let text = text_of(&mut mcu, &received);
+    assert!(text.ends_with("\n\nTest results: PASS\n"), "{text}");
+    for n in 0..16 {
+        assert_eq!(mcu.read(0x0800_3700 + 4 * n, Size::Word), Ok(0xABCD_1234 + n));
+    }
+}

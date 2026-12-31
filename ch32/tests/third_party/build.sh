@@ -23,7 +23,7 @@ for file in LICENSE ch32fun/ch32fun.c ch32fun/ch32fun.h ch32fun/ch32fun.ld \
     examples/i2c_slave/i2c_slave.c examples/i2c_slave/i2c_slave.h extralibs/ssd1306.h \
     examples/adc_polled/adc_polled.c examples/adc_injection/adc_injection.c \
     examples/adc_fixed_fs/adc_fixed_fs.c examples/gpio_and_adc/gpio_and_adc.c \
-    extralibs/ssd1306_i2c.h extralibs/font_8x8.h misc/libgcc.a; do
+    examples/flashtest/flashtest.c extralibs/ssd1306_i2c.h extralibs/font_8x8.h misc/libgcc.a; do
     [ -e "$SOURCE/$file" ] || curl -sSf --create-dirs -o "$SOURCE/$file" \
         "https://raw.githubusercontent.com/cnlohr/ch32fun/$COMMIT/$file"
 done
@@ -98,3 +98,6 @@ build ch32fun-adc-timer examples/adc_fixed_fs/adc_fixed_fs.c "FUNCONF_USE_DEBUGP
 # does by default.
 build ch32fun-systick-debugprintf examples/systick_irq/systick_irq.c \
     "FUNCONF_SYSTICK_USE_HCLK 1" "FUNCONF_USE_DEBUGPRINTF 1"
+# Erases a page of the flash, programs it and prints what it reads.
+build ch32fun-flashtest examples/flashtest/flashtest.c "FUNCONF_SYSTICK_USE_HCLK 1" \
+    "FUNCONF_USE_DEBUGPRINTF 0" "FUNCONF_USE_UARTPRINTF 1"

@@ -3,7 +3,7 @@
 //! A chip is built as `microsim-stm32` builds its own, from the [`Description`]
 //! of one of its parts, but around a QingKe core of `microsim-riscv`. RCC, the
 //! GPIO ports, AFIO, EXTI, the DMA, TIM1, TIM2, USART1, SPI1, I2C1, ADC1, the
-//! IWDG, the WWDG, the debug module's data registers, the flash's wait states,
+//! IWDG, the WWDG, the debug module's data registers, the flash interface,
 //! SysTick and the PFIC have models. A peripheral without one is still on the
 //! bus, and touching it stops the run with a fault naming the register.
 //!

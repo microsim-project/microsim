@@ -525,6 +525,36 @@ type = "time"
 typical = "7 us"
 checked = true
 
+# DS table 3-14: the times of the flash's operations. It calls tERASE_64 the
+# "page (64 bytes) programming time".
+[parameter.tERASE_64]
+type = "time"
+minimum = "2.4 ms"
+maximum = "3.1 ms"
+conditions = "TA = -20 to 85 C"
+checked = true
+
+[parameter.tERASE]
+type = "time"
+minimum = "2.4 ms"
+maximum = "3.1 ms"
+conditions = "TA = -20 to 85 C"
+checked = true
+
+[parameter.tprog]
+type = "time"
+minimum = "2.4 ms"
+maximum = "3.1 ms"
+conditions = "TA = -20 to 85 C"
+checked = true
+
+[parameter.tME]
+type = "time"
+minimum = "2.4 ms"
+maximum = "3.1 ms"
+conditions = "TA = -20 to 85 C"
+checked = true
+
 # DS table 3-16.
 [parameter.RPU]
 type = "resistance"

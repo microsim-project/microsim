@@ -270,6 +270,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let started = rcc.hclk(HSI, CFGR0_RESET).map(|rate| rate.nominal_hz);
     assert_eq!(started, Ok(chip.reset_hz), "the chip starts at the reset clock");
     cx.shared.hpre = hpre(CFGR0_RESET);
+    cx.shared.clocks.hsi_ready_at = rcc.hsi_ready_at;
     cx.add(description, rcc);
 }
 
@@ -426,6 +427,8 @@ impl Rcc {
         } else if stops & PLLON != 0 {
             self.pll_since = None;
         }
+        // The flash is programmed on the HSI.
+        cx.shared_mut::<Shared>().clocks.hsi_ready_at = self.hsi_ready_at;
         self.ctlr = ctlr;
         Ok(())
     }
@@ -599,6 +602,7 @@ impl Peripheral for Rcc {
         (self.ctlr, self.cfgr0, self.sw) = (HSION, CFGR0_RESET, HSI);
         self.adc_tell(cx);
         (self.hsi_ready_at, self.hsi_ready_until) = (Some(Time::ZERO), Time::ZERO);
+        cx.shared_mut::<Shared>().clocks.hsi_ready_at = self.hsi_ready_at;
         (self.hse, self.pll_since) = (None, None);
         self.ready.reset();
         self.enables_reset();
