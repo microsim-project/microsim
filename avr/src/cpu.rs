@@ -12,6 +12,10 @@ use microsim_core::FindingKind;
 
 use super::chip::Replay;
 use super::{Bus, ComponentFault};
+use crate::alu::{
+    Alu, X, Y, Z, is_two_word, operand_bit, operand_d, operand_q, operand_r, sign_extend,
+    undefined_load, undefined_store,
+};
 use crate::sleep::Asleep;
 
 /// CPU clock cycles taken by one instruction.
@@ -43,18 +47,8 @@ const RETI: u16 = 0x9518;
 /// Offset between an I/O address (as used by IN/OUT/SBI/CBI) and data space.
 const IO_BASE: u16 = 0x20;
 
-// Which flags each class of instruction updates.
-const FLAGS_ARITH: u8 = flag::H | flag::S | flag::V | flag::N | flag::Z | flag::C;
-const FLAGS_SHIFT: u8 = flag::S | flag::V | flag::N | flag::Z | flag::C;
-const FLAGS_LOGIC: u8 = flag::S | flag::V | flag::N | flag::Z;
-const FLAGS_MUL: u8 = flag::Z | flag::C;
-
 #[cfg(test)]
 mod tests;
-
-const X: usize = 26;
-const Y: usize = 28;
-const Z: usize = 30;
 
 /// Per-chip parameters of the core.
 #[derive(Clone, Copy, Debug)]
@@ -281,137 +275,30 @@ impl Cpu {
         if self.config.three_byte_pc { cycles + 1 } else { cycles }
     }
 
-    #[expect(clippy::too_many_lines, reason = "one match over the AVR opcodes")]
     fn exec<B: Bus>(&mut self, bus: &mut B, op: u16, at: u32) -> Result<Cycles, B::Error> {
         let invalid = || ComponentFault::InvalidOpcode { pc: at, opcode: u32::from(op) };
-        // Common operand fields.
-        let d = usize::from((op >> 4) & 0x1F);
-        let r = usize::from((op & 0x0F) | ((op >> 5) & 0x10));
-        let dh = usize::from(16 + ((op >> 4) & 0x0F));
-        let k = (((op >> 4) & 0xF0) | (op & 0x0F)) as u8;
+        let d = operand_d(op);
 
         match op >> 12 {
             0x0 => match (op >> 8) & 0xF {
-                0x0 => {
-                    if op == 0 {
-                        Ok(1) // NOP
-                    } else {
-                        Err(invalid().into())
-                    }
-                }
-                0x1 => {
-                    // MOVW
-                    let d = usize::from((op >> 4) & 0xF) * 2;
-                    let r = usize::from(op & 0xF) * 2;
-                    self.r[d] = self.r[r];
-                    self.r[d + 1] = self.r[r + 1];
-                    Ok(1)
-                }
+                0x0 if op == 0 => Ok(1), // NOP
+                0x0 => Err(invalid().into()),
                 0x2 | 0x3 if !self.config.multiply => Err(invalid().into()),
-                0x2 => {
-                    // MULS
-                    let a = i32::from(self.r[dh] as i8);
-                    let b = i32::from(self.r[usize::from(16 + (op & 0xF))] as i8);
-                    self.mul_result((a * b) as u16, false);
-                    Ok(2)
-                }
-                0x3 => {
-                    // MULSU, FMUL, FMULS, FMULSU
-                    let a = self.r[usize::from(16 + ((op >> 4) & 7))];
-                    let b = self.r[usize::from(16 + (op & 7))];
-                    let fractional = op & 0x88 != 0;
-                    let (a_signed, b_signed) = match (op & 0x80 != 0, op & 0x08 != 0) {
-                        #[expect(
-                            clippy::match_same_arms,
-                            reason = "one arm per instruction, as named"
-                        )]
-                        (false, false) => (true, false), // MULSU
-                        (false, true) => (false, false), // FMUL
-                        (true, false) => (true, true),   // FMULS
-                        (true, true) => (true, false),   // FMULSU
-                    };
-                    let a = if a_signed { i32::from(a as i8) } else { i32::from(a) };
-                    let b = if b_signed { i32::from(b as i8) } else { i32::from(b) };
-                    self.mul_result((a * b) as u16, fractional);
-                    Ok(2)
-                }
-                0x4..=0x7 => {
-                    // CPC
-                    self.sub8(self.r[d], self.r[r], true);
-                    Ok(1)
-                }
-                0x8..=0xB => {
-                    // SBC
-                    self.r[d] = self.sub8(self.r[d], self.r[r], true);
-                    Ok(1)
-                }
-                _ => {
-                    // ADD
-                    self.r[d] = self.add8(self.r[d], self.r[r], false);
-                    Ok(1)
-                }
+                0x2 | 0x3 => Ok(self.alu().multiply_signed(op)),
+                _ => self.alu().nibble_0(op).ok_or_else(|| invalid().into()),
             },
-            0x1 => match (op >> 10) & 3 {
-                0 => {
-                    // CPSE
-                    if self.r[d] == self.r[r] { self.skip(bus) } else { Ok(1) }
-                }
-                1 => {
-                    // CP
-                    self.sub8(self.r[d], self.r[r], false);
-                    Ok(1)
-                }
-                2 => {
-                    // SUB
-                    self.r[d] = self.sub8(self.r[d], self.r[r], false);
-                    Ok(1)
-                }
-                _ => {
-                    // ADC
-                    self.r[d] = self.add8(self.r[d], self.r[r], true);
-                    Ok(1)
-                }
-            },
-            0x2 => {
-                match (op >> 10) & 3 {
-                    0 => self.r[d] = self.logic(self.r[d] & self.r[r]), // AND
-                    1 => self.r[d] = self.logic(self.r[d] ^ self.r[r]), // EOR
-                    2 => self.r[d] = self.logic(self.r[d] | self.r[r]), // OR
-                    _ => self.r[d] = self.r[r],                         // MOV
-                }
-                Ok(1)
+            0x1 if op & 0x0C00 == 0 => {
+                // CPSE
+                if self.r[d] == self.r[operand_r(op)] { self.skip(bus) } else { Ok(1) }
             }
-            0x3 => {
-                // CPI
-                self.sub8(self.r[dh], k, false);
-                Ok(1)
-            }
-            0x4 => {
-                // SBCI
-                self.r[dh] = self.sub8(self.r[dh], k, true);
-                Ok(1)
-            }
-            0x5 => {
-                // SUBI
-                self.r[dh] = self.sub8(self.r[dh], k, false);
-                Ok(1)
-            }
-            0x6 => {
-                // ORI
-                self.r[dh] = self.logic(self.r[dh] | k);
-                Ok(1)
-            }
-            0x7 => {
-                // ANDI
-                self.r[dh] = self.logic(self.r[dh] & k);
-                Ok(1)
-            }
+            0x1 => Ok(self.alu().nibble_1(op)),
+            0x2 => Ok(self.alu().nibble_2(op)),
+            0x3..=0x7 | 0xE => Ok(self.alu().immediate(op)),
             0x8 | 0xA => {
                 // LDD / STD with displacement (q = 0 is plain LD / ST via Y or
                 // Z)
-                let q = (op & 0x07) | ((op >> 7) & 0x18) | ((op >> 8) & 0x20);
                 let base = if op & 0x08 != 0 { Y } else { Z };
-                let addr = self.reg16(base).wrapping_add(q);
+                let addr = self.reg16(base).wrapping_add(operand_q(op));
                 if op & 0x0200 != 0 {
                     self.write(bus, addr, self.r[d])?;
                 } else {
@@ -441,13 +328,8 @@ impl Cpu {
                 self.pc = self.relative(sign_extend(op & 0x0FFF, 12));
                 Ok(self.with_pc_bytes(3))
             }
-            0xE => {
-                // LDI
-                self.r[dh] = k;
-                Ok(1)
-            }
             _ => {
-                let bit = 1u8 << (op & 7);
+                let bit = operand_bit(op);
                 match (op >> 9) & 7 {
                     0..=3 => {
                         // BRBS (bit 10 clear) / BRBC (bit 10 set)
@@ -460,20 +342,8 @@ impl Cpu {
                         }
                     }
                     _ if op & 0x08 != 0 => Err(invalid().into()),
-                    4 => {
-                        // BLD
-                        if self.flag(flag::T) {
-                            self.r[d] |= bit;
-                        } else {
-                            self.r[d] &= !bit;
-                        }
-                        Ok(1)
-                    }
-                    5 => {
-                        // BST
-                        self.flag_set(flag::T, self.r[d] & bit != 0);
-                        Ok(1)
-                    }
+                    4 => Ok(self.alu().bit_load(op)),
+                    5 => Ok(self.alu().bit_store(op)),
                     6 => {
                         // SBRC
                         if self.r[d] & bit == 0 { self.skip(bus) } else { Ok(1) }
@@ -492,7 +362,7 @@ impl Cpu {
     fn exec_9<B: Bus>(&mut self, bus: &mut B, op: u16, at: u32) -> Result<Cycles, B::Error> {
         let invalid = || ComponentFault::InvalidOpcode { pc: at, opcode: u32::from(op) };
         let unsupported = |what| ComponentFault::Unsupported { pc: at, what };
-        let d = usize::from((op >> 4) & 0x1F);
+        let d = operand_d(op);
 
         match (op >> 8) & 0xF {
             0x0 | 0x1 => {
@@ -574,66 +444,7 @@ impl Cpu {
                 Ok(2)
             }
             0x4 | 0x5 => match op & 0xF {
-                0x0 => {
-                    // COM
-                    let res = !self.r[d];
-                    self.r[d] = res;
-                    self.update(FLAGS_SHIFT, true, res, false, false);
-                    Ok(1)
-                }
-                0x1 => {
-                    // NEG
-                    let a = self.r[d];
-                    let res = 0u8.wrapping_sub(a);
-                    self.r[d] = res;
-                    self.update(FLAGS_ARITH, res != 0, res, res == 0x80, (res | a) & 0x08 != 0);
-                    Ok(1)
-                }
-                0x2 => {
-                    // SWAP
-                    self.r[d] = self.r[d].rotate_left(4);
-                    Ok(1)
-                }
-                0x3 => {
-                    // INC
-                    let res = self.r[d].wrapping_add(1);
-                    self.r[d] = res;
-                    self.update(FLAGS_LOGIC, false, res, res == 0x80, false);
-                    Ok(1)
-                }
-                0x5 => {
-                    // ASR
-                    let a = self.r[d];
-                    self.r[d] = self.shift_result(a, (a >> 1) | (a & 0x80));
-                    Ok(1)
-                }
-                0x6 => {
-                    // LSR
-                    let a = self.r[d];
-                    self.r[d] = self.shift_result(a, a >> 1);
-                    Ok(1)
-                }
-                0x7 => {
-                    // ROR
-                    let a = self.r[d];
-                    let carry_in = if self.flag(flag::C) { 0x80 } else { 0 };
-                    self.r[d] = self.shift_result(a, (a >> 1) | carry_in);
-                    Ok(1)
-                }
-                0xA => {
-                    // DEC
-                    let res = self.r[d].wrapping_sub(1);
-                    self.r[d] = res;
-                    self.update(FLAGS_LOGIC, false, res, res == 0x7F, false);
-                    Ok(1)
-                }
-                0x8 if op & 0x0100 == 0 => {
-                    // BSET / BCLR
-                    let bit = 1u8 << ((op >> 4) & 7);
-                    self.flag_set(bit, op & 0x80 == 0);
-                    Ok(1)
-                }
-                0x8 => match op {
+                0x8 if op & 0x0100 != 0 => match op {
                     0x9508 => {
                         // RET
                         self.pc = self.pc_pop(bus)?;
@@ -715,27 +526,9 @@ impl Cpu {
                     self.pc = target & self.config.pc_mask;
                     Ok(if call { self.with_pc_bytes(4) } else { 3 })
                 }
-                _ => Err(invalid().into()),
+                _ => self.alu().one_operand(op).ok_or_else(|| invalid().into()),
             },
-            0x6 | 0x7 => {
-                // ADIW / SBIW
-                let d = usize::from(24 + ((op >> 4) & 3) * 2);
-                let k = ((op >> 2) & 0x30) | (op & 0x0F);
-                let a = self.reg16(d);
-                let (res, carry, overflow);
-                if op & 0x0100 == 0 {
-                    res = a.wrapping_add(k);
-                    overflow = !a & res & 0x8000 != 0;
-                    carry = !res & a & 0x8000 != 0;
-                } else {
-                    res = a.wrapping_sub(k);
-                    overflow = a & !res & 0x8000 != 0;
-                    carry = res & !a & 0x8000 != 0;
-                }
-                self.reg16_set(d, res);
-                self.bits_update(FLAGS_SHIFT, carry, res == 0, res & 0x8000 != 0, overflow, false);
-                Ok(2)
-            }
+            0x6 | 0x7 => Ok(self.alu().word_immediate(op)),
             0x8..=0xB => {
                 let addr = IO_BASE + ((op >> 3) & 0x1F);
                 let bit = (op & 7) as u8;
@@ -761,97 +554,13 @@ impl Cpu {
                 }
             }
             _ if !self.config.multiply => Err(invalid().into()),
-            _ => {
-                // MUL
-                let r = usize::from((op & 0x0F) | ((op >> 5) & 0x10));
-                let product = u16::from(self.r[d]) * u16::from(self.r[r]);
-                self.mul_result(product, false);
-                Ok(2)
-            }
+            _ => Ok(self.alu().multiply(op)),
         }
     }
 
-    // ---- flags ----
-
-    fn flag_set(&mut self, mask: u8, value: bool) {
-        if value {
-            self.sreg |= mask;
-        } else {
-            self.sreg &= !mask;
-        }
-    }
-
-    /// Update the flags in `mask`. N and Z come from the 8-bit result.
-    fn update(&mut self, mask: u8, c: bool, res: u8, v: bool, h: bool) {
-        self.bits_update(mask, c, res == 0, res & 0x80 != 0, v, h);
-    }
-
-    fn bits_update(&mut self, mask: u8, c: bool, z: bool, n: bool, v: bool, h: bool) {
-        let bits = u8::from(c)
-            | u8::from(z) << 1
-            | u8::from(n) << 2
-            | u8::from(v) << 3
-            | u8::from(n ^ v) << 4
-            | u8::from(h) << 5;
-        self.sreg = (self.sreg & !mask) | (bits & mask);
-    }
-
-    /// ADD and ADC.
-    fn add8(&mut self, a: u8, b: u8, with_carry: bool) -> u8 {
-        let carry_in = u8::from(with_carry && self.flag(flag::C));
-        let res = a.wrapping_add(b).wrapping_add(carry_in);
-        let carries = (a & b) | (b & !res) | (!res & a);
-        let overflow = (a & b & !res) | (!a & !b & res);
-        self.update(
-            FLAGS_ARITH,
-            carries & 0x80 != 0,
-            res,
-            overflow & 0x80 != 0,
-            carries & 0x08 != 0,
-        );
-        res
-    }
-
-    /// SUB, SUBI, CP and CPI, and with `with_carry` SBC, SBCI and CPC.
-    ///
-    /// The carry variants also chain the zero flag: Z stays set only if it was
-    /// set before, so that a multi-byte compare tests the whole value.
-    fn sub8(&mut self, a: u8, b: u8, with_carry: bool) -> u8 {
-        let carry_in = u8::from(with_carry && self.flag(flag::C));
-        let res = a.wrapping_sub(b).wrapping_sub(carry_in);
-        let borrows = (!a & b) | (b & res) | (res & !a);
-        let overflow = (a & !b & !res) | (!a & b & res);
-        let zero = res == 0 && (!with_carry || self.flag(flag::Z));
-        self.bits_update(
-            FLAGS_ARITH,
-            borrows & 0x80 != 0,
-            zero,
-            res & 0x80 != 0,
-            overflow & 0x80 != 0,
-            borrows & 0x08 != 0,
-        );
-        res
-    }
-
-    /// AND, OR, EOR and their immediate forms.
-    fn logic(&mut self, res: u8) -> u8 {
-        self.update(FLAGS_LOGIC, false, res, false, false);
-        res
-    }
-
-    /// ASR, LSR and ROR: carry is the bit shifted out, and V = N xor C.
-    fn shift_result(&mut self, a: u8, res: u8) -> u8 {
-        let carry = a & 1 != 0;
-        let negative = res & 0x80 != 0;
-        self.update(FLAGS_SHIFT, carry, res, negative ^ carry, false);
-        res
-    }
-
-    fn mul_result(&mut self, product: u16, fractional: bool) {
-        let res = if fractional { product << 1 } else { product };
-        self.r[0] = res as u8;
-        self.r[1] = (res >> 8) as u8;
-        self.bits_update(FLAGS_MUL, product & 0x8000 != 0, res == 0, false, false, false);
+    #[inline(always)]
+    fn alu(&mut self) -> Alu<'_> {
+        Alu { r: &mut self.r, sreg: &mut self.sreg }
     }
 
     // ---- registers and memory ----
@@ -1062,47 +771,4 @@ impl Cpu {
         self.pc = (self.pc + words) & self.config.pc_mask;
         Ok(1 + words as Cycles)
     }
-}
-
-/// LDS, STS, JMP and CALL take a second word.
-fn is_two_word(op: u16) -> bool {
-    op & 0xFC0F == 0x9000 || op & 0xFE0C == 0x940C
-}
-
-/// What a load whose low opcode nibble is `kind` does into r`d`, if the
-/// result is undefined: one through a pointer that it also increments or
-/// decrements, into a byte of that pointer.
-///
-/// DS40002198B sections 6.66, 6.67 and 6.68 (LD through X, Y and Z) and
-/// 6.72.1 (LPM): "The result of these combinations is undefined". Section
-/// 6.53.1 says the same of ELPM, which the core checks where it has ELPM.
-fn undefined_load(kind: u16, d: usize) -> Option<&'static str> {
-    let (pointer, what) = match kind {
-        0x1 | 0x2 => (Z, "LD r30 or r31 through Z+ or -Z"),
-        0x5 => (Z, "LPM r30, Z+ or LPM r31, Z+"),
-        0x9 | 0xA => (Y, "LD r28 or r29 through Y+ or -Y"),
-        0xD | 0xE => (X, "LD r26 or r27 through X+ or -X"),
-        _ => return None,
-    };
-    (d == pointer || d == pointer + 1).then_some(what)
-}
-
-/// What a store whose low opcode nibble is `kind` does from r`d`, if the
-/// result is undefined: [`undefined_load`] for stores.
-///
-/// DS40002198B sections 6.114, 6.115 and 6.116 (ST through X, Y and Z):
-/// "The result of these combinations is undefined".
-fn undefined_store(kind: u16, d: usize) -> Option<&'static str> {
-    let (pointer, what) = match kind {
-        0x1 | 0x2 => (Z, "ST r30 or r31 through Z+ or -Z"),
-        0x9 | 0xA => (Y, "ST r28 or r29 through Y+ or -Y"),
-        0xD | 0xE => (X, "ST r26 or r27 through X+ or -X"),
-        _ => return None,
-    };
-    (d == pointer || d == pointer + 1).then_some(what)
-}
-
-fn sign_extend(value: u16, bits: u32) -> i32 {
-    let sign = 1i32 << (bits - 1);
-    (i32::from(value) ^ sign) - sign
 }

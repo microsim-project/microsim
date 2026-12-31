@@ -52,6 +52,7 @@
 //! ```
 
 mod adc;
+mod alu;
 pub mod atmega168p;
 pub mod atmega16u2;
 mod atmega16u4;
