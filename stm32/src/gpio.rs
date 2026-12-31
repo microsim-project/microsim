@@ -134,6 +134,7 @@ const OPEN_DRAIN_CLOCK: PeripheralFault =
     PeripheralFault::Unmodelled { what: "a clock output on an open-drain pin (GPIO OTYPER)" };
 
 /// Pin modes, two bits each in MODER.
+const INPUT: u32 = 0;
 const OUTPUT: u32 = 1;
 const ALTERNATE: u32 = 2;
 const ANALOG: u32 = 3;
@@ -326,7 +327,7 @@ fn parts(
             cx.sim.nets_mut().drive(drivers[pin], drive, now);
         }
     }
-    let (analog, reserved) = (analog(moder), [None; 16]);
+    let (analog, reserved) = (in_mode(ANALOG, moder), [None; 16]);
     let inputs = PortInputs {
         pins: pads,
         pads,
@@ -337,7 +338,9 @@ fn parts(
         timestamp: 0,
         rtc_output: 0,
         rtc_needs_input: 0,
-        input_mode: input_mode(moder),
+        input_mode: in_mode(INPUT, moder),
+        alternate: in_mode(ALTERNATE, moder),
+        afr: [0; 2],
     };
     cx.shared.inputs.insert(letter, inputs);
     let is_u5 = description.register("SECCFGR").is_some();
@@ -393,9 +396,9 @@ pub(crate) fn remap(inputs: &mut PortInputs, remap: &syscfg::Remap, on: bool) {
     }
 }
 
-/// The pins that `moder` puts in analog mode, one bit each.
-fn analog(moder: u32) -> u16 {
-    (0..16).filter(|&pin| Setup::field(moder, pin) == ANALOG).fold(0, |mask, pin| mask | 1 << pin)
+/// The pins that `moder` has in `mode`, one bit each.
+fn in_mode(mode: u32, moder: u32) -> u16 {
+    (0..16).filter(|&pin| Setup::field(moder, pin) == mode).fold(0, |bits, pin| bits | 1 << pin)
 }
 
 /// The value of a register of the port's after reset, which the
@@ -426,7 +429,7 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
             let is_off = regs.pins_off.is_some_and(|net| bus.nets.level(net) == Level::High);
             if is_off != regs.is_off {
                 regs.is_off = is_off;
-                regs.analog_publish(bus);
+                regs.modes_publish(bus);
             }
             let inputs = regs.inputs(bus);
             let lsco = (0..16).filter(|&pin| inputs.reserved[pin] == Some(Taken::Lsco));
@@ -447,11 +450,6 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
             followed.map(|(net, wave)| if wave { cx.wave_changed(net) } else { cx.changed(net) });
         first(iter::once(cx.written()).chain(followed)).await;
     }
-}
-
-/// The pins that `moder` has in input mode, one bit each.
-fn input_mode(moder: u32) -> u16 {
-    (0..16).filter(|&pin| Setup::field(moder, pin) == 0).fold(0, |bits, pin| bits | 1 << pin)
 }
 
 /// Replace the bits of `old` under `mask` with those of `new`.
@@ -810,15 +808,15 @@ impl Regs {
             self.setup = setup;
             return Err(PeripheralFault::Unmodelled { what: taken.gpio() });
         }
-        if self.inputs(cx).rtc_needs_input & !input_mode(self.setup.moder) != 0 {
+        if self.inputs(cx).rtc_needs_input & !in_mode(INPUT, self.setup.moder) != 0 {
             self.setup = setup;
             return Err(PeripheralFault::Unmodelled {
                 what: "a mode other than input for the pin of the RTC_ALARM output in open-drain \
                        mode, which the manual rules out",
             });
         }
-        if self.setup.moder != setup.moder {
-            self.analog_publish(cx);
+        if (self.setup.moder, self.setup.afr) != (setup.moder, setup.afr) {
+            self.modes_publish(cx);
         }
         Ok(())
     }
@@ -829,12 +827,13 @@ impl Regs {
         if self.is_off { Setup { moder: u32::MAX, ..self.setup } } else { self.setup }
     }
 
-    /// Tell the others which pins' inputs are off, and which are in input mode.
-    fn analog_publish(&self, cx: &mut BusCx) {
+    /// Tell the others which mode the pins are in, and their functions.
+    fn modes_publish(&self, cx: &mut BusCx) {
         let inputs = cx.shared_mut::<Shared>().inputs.get_mut(&self.letter);
         let inputs = inputs.expect("the port is in the shared state");
-        let Setup { moder, .. } = self.connected();
-        (inputs.analog, inputs.input_mode) = (analog(moder), input_mode(moder));
+        let Setup { moder, afr, .. } = self.connected();
+        (inputs.analog, inputs.input_mode) = (in_mode(ANALOG, moder), in_mode(INPUT, moder));
+        (inputs.alternate, inputs.afr) = (in_mode(ALTERNATE, moder), afr);
     }
 
     /// What takes the first pin of `reserved` that the registers set up
@@ -880,7 +879,7 @@ impl MemoryMapped for Regs {
 impl Registers for Regs {
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.clone_from(initial);
-        self.analog_publish(cx);
+        self.modes_publish(cx);
         Ok(())
     }
 }

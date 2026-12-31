@@ -1684,6 +1684,7 @@ mod dac;
 mod dma;
 mod i2c;
 mod iwdg;
+mod lpgpio;
 mod monitor;
 mod nrst;
 mod octospi;

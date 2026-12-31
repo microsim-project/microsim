@@ -250,6 +250,8 @@ What changes for users of `microsim-stm32`.
   from writes, and has the ECC of SRAM2 and the backup SRAM with its interrupt,
   its NMI and, with SYSCFG_CFGR2's SPL, the break of the timers. SRAM2 has its
   ECC on a chip built with the option `SRAM2_ECC` at 0.
+- STM32U545: LPGPIO1 has a model, and the LPDMA reaches it down to Stop 2 mode
+  with LPGPIO1AMEN.
 - Timers: a system break from before a reset no longer sets SBIF after it.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises

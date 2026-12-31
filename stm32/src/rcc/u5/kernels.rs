@@ -303,6 +303,7 @@ pub fn autonomous(peripheral: &str) -> Option<u32> {
         "LPTIM4" => Some(1 << 13),
         "RTC" => Some(1 << 21),
         "ADC4" => Some(1 << 25),
+        "LPGPIO1" => Some(1 << 26),
         "DAC1" => Some(1 << 27),
         "LPDMA1" => Some(1 << 28),
         _ => None,

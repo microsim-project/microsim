@@ -12,8 +12,8 @@ use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, ModelledRegister,
     PeripheralDescription, adc, aes, comp, cordic, crc, crs, dac, dbg, dcache, dma, exti, fdcan,
-    flash, fmac, gpio, hash, i2c, icache, iwdg, lptim, octospi, opamp, otfdec, pka, pwr, ramcfg,
-    rcc, rng, rtc, saes, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
+    flash, fmac, gpio, hash, i2c, icache, iwdg, lpgpio, lptim, octospi, opamp, otfdec, pka, pwr,
+    ramcfg, rcc, rng, rtc, saes, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -127,6 +127,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "fmac" => (fmac::add, fmac::REGISTERS),
         "gpio" => (gpio::add, gpio::REGISTERS),
         "lpdma" => (dma::u5::add, dma::u5::LPDMA_REGISTERS),
+        "lpgpio" => (lpgpio::add, lpgpio::REGISTERS),
         "lptim" => (lptim::u5::add, lptim::u5::REGISTERS),
         "lpuart" => (usart::u5_add, usart::LPUART_REGISTERS),
         "usart" => (usart::u5_add, usart::REGISTERS),
@@ -173,6 +174,7 @@ fn extras(kind: &str) -> Extras {
         // SMBA is SMBus's, which the model refuses.
         "i2c" => (i2c::U5_REGISTERS, &[("SCL", Direction::Both), ("SDA", Direction::Both)]),
         "iwdg" => (iwdg::u5::EXTRA_REGISTERS, &[]),
+        "lpgpio" => (&[], lpgpio::SIGNALS),
         "lptim" => (&[], lptim::u5::SIGNALS),
         "octospi" => (&[], octospi::SIGNALS),
         "rcc" => (&[], &[("MCO", Direction::Out)]),

@@ -59,6 +59,7 @@ mod backup_sram;
 mod factory;
 mod flash;
 mod icache;
+mod lpgpio;
 mod lptim;
 pub mod pka;
 mod pwr;
@@ -646,9 +647,18 @@ pub struct PortInputs {
     pub rtc_needs_input: u16,
     /// The pins in input mode, one bit each.
     pub input_mode: u16,
+    /// The pins in alternate function mode, one bit each, and AFRL and AFRH.
+    pub alternate: u16,
+    pub afr: [u32; 2],
 }
 
 impl PortInputs {
+    /// Whether GPIO `gpio` is connected to its alternate function `af`.
+    pub fn has_function(&self, gpio: usize, af: u8) -> bool {
+        let selected = self.afr[gpio / 8] >> (4 * (gpio % 8)) & 0xF;
+        self.alternate >> gpio & 1 != 0 && selected == u32::from(af)
+    }
+
     /// Whether GPIO `gpio` reads nothing from its pin, as its input buffer is
     /// off: in analog mode, or on a pad that the RTC drives.
     pub fn reads_nothing(&self, gpio: usize) -> bool {
