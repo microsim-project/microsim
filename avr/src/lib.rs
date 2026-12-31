@@ -10,7 +10,8 @@
 //! ATtiny861A in `chips/attiny261a`, the ATtiny441 and ATtiny841 in
 //! `chips/attiny441`, the ATtiny828 in `chips/attiny828`, the ATtiny1634 in
 //! `chips/attiny1634`, the ATtiny87 and ATtiny167 in `chips/attiny87`, the
-//! ATtiny43U in `chips/attiny43u`, and the ATtiny1614 in `chips/attiny1614`.
+//! ATtiny43U in `chips/attiny43u`, and the ATtiny1614, ATtiny1616
+//! and ATtiny1617 in `chips/attiny1614`.
 //!
 //! Each ATmega has its ports, external interrupts, EEPROM, Timer/Counter0 and
 //! 1, USARTs, SPI, watchdog and self-programming of the flash modelled. The
@@ -38,11 +39,11 @@
 //! the USI, an asynchronous Timer/Counter0 with one compare unit, a
 //! Timer/Counter1 with eight outputs, and an ADC with 11 channels. The
 //! ATtiny43U has what the ATtiny24A has, with a Timer/Counter1 of 8 bits, but
-//! not its boost converter: the board supplies VCC. The ATtiny1614, of the
-//! tinyAVR 1-series, has another core and other peripherals than these, in
-//! [`xt`]: its ports, clock, reset, sleep and interrupt controllers and
-//! brown-out detector are modelled. The chips' other
-//! peripherals fault when the firmware touches them.
+//! not its boost converter: the board supplies VCC. The ATtiny1614,
+//! ATtiny1616 and ATtiny1617, of the tinyAVR 1-series, have another core and
+//! other peripherals than these, in [`xt`]. All of those are modelled but for
+//! the touch controller and UPDI. The chips' other peripherals fault when the
+//! firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
@@ -68,6 +69,8 @@ mod atmega8u2;
 pub mod attiny13a;
 pub mod attiny1614;
 mod attiny1614_family;
+pub mod attiny1616;
+pub mod attiny1617;
 pub mod attiny1634;
 pub mod attiny167;
 pub mod attiny2313a;
@@ -185,6 +188,8 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = 
     attiny441_family::attiny841,
     attiny828::description,
     attiny1614_family::attiny1614,
+    attiny1614_family::attiny1616,
+    attiny1614_family::attiny1617,
     attiny1634::description,
     attiny87_family::attiny87,
     attiny87_family::attiny167,

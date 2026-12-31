@@ -291,3 +291,6 @@ impl Pin {
         self.seen(nets.reading(self.input))
     }
 }
+
+#[cfg(test)]
+mod tests;

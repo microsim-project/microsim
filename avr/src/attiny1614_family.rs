@@ -40,6 +40,12 @@ const KINDS: [(&str, &str); 28] = [
 /// The chip file of the ATtiny1614.
 pub const ATTINY1614: &str = include_str!("../chips/attiny1614/attiny1614.toml");
 
+/// The chip file of the ATtiny1616.
+pub const ATTINY1616: &str = include_str!("../chips/attiny1614/attiny1616.toml");
+
+/// The chip file of the ATtiny1617.
+pub const ATTINY1617: &str = include_str!("../chips/attiny1614/attiny1617.toml");
+
 /// A chip of the family from the text of its chip file, such as
 /// [`ATTINY1614`] or an altered copy of it.
 pub fn chip(text: &str) -> Result<Chip, Error> {
@@ -49,4 +55,14 @@ pub fn chip(text: &str) -> Result<Chip, Error> {
 /// The ATtiny1614's description.
 pub fn attiny1614() -> Result<Chip, Error> {
     chip(ATTINY1614)
+}
+
+/// The ATtiny1616's description.
+pub fn attiny1616() -> Result<Chip, Error> {
+    chip(ATTINY1616)
+}
+
+/// The ATtiny1617's description.
+pub fn attiny1617() -> Result<Chip, Error> {
+    chip(ATTINY1617)
 }

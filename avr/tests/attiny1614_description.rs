@@ -1,13 +1,15 @@
-//! The description of the ATtiny1614 against Microchip's ATDF of it, the
-//! witness. Every difference is a mistake in one of the two, or a choice of
-//! what to describe, and is listed here with the section of DS40002204A, the
-//! datasheet, that decides which.
+//! The descriptions of the ATtiny1614, ATtiny1616 and ATtiny1617 against
+//! Microchip's ATDFs of them, the witnesses. Every difference is a mistake in
+//! one of the two, or a choice of what to describe, and is listed here with the
+//! section of DS40002204A, the datasheet, that decides which.
 
 use microsim_desc::Chip;
 
 use crate::witness::{
     atdf, atdf_signature, avr_core, description, differences, fuse_differences, lock_differences,
 };
+
+const NAMES: [&str; 3] = ["ATtiny1614", "ATtiny1616", "ATtiny1617"];
 
 fn chip() -> Chip {
     description("ATtiny1614")
@@ -23,107 +25,158 @@ fn is_systematic(difference: &str) -> bool {
         .any(|part| difference.contains(part))
 }
 
+/// What the ATtiny1614 differs in from its ATDF.
+const DIFFERENCES: [&str; 73] = [
+    // Section 30.5.17: CALIB resets to 0x01.
+    "ADC0.CALIB: reset Reset { value: 1, defined: 255 }, ATDF 0x0",
+    "ADC1.CALIB: reset Reset { value: 1, defined: 255 }, ATDF 0x0",
+    // Sections 17.5.1, 17.5.2 and 19.5.1: loaded from fuses.
+    "BOD.CTRLA: reset Reset { value: 0, defined: 0 }, ATDF 0x5",
+    "BOD.CTRLB: reset Reset { value: 0, defined: 0 }, ATDF 0x0",
+    // Section 10.5.2: the prescaler divides by 6 after a reset.
+    "CLKCTRL.MCLKCTRLB: reset Reset { value: 17, defined: 255 }, ATDF 0x0",
+    // Sections 10.5.6 and 10.5.7: the calibration of each chip.
+    "CLKCTRL.OSC20MCALIBA: reset Reset { value: 0, defined: 0 }, ATDF 0x0",
+    "CLKCTRL.OSC20MCALIBB: reset Reset { value: 0, defined: 0 }, ATDF 0x0",
+    // Section 8.7.2: one register of 16 bits.
+    "CPU.SP: the ATDF's SPL",
+    "CPU.SP: 16 bits, ATDF 8",
+    // Section 27.5.3: OK is set after a reset.
+    "CRCSCAN.STATUS: reset Reset { value: 2, defined: 255 }, ATDF 0x0",
+    // Section 12.5.1: it depends on what reset the chip.
+    "RSTCTRL.RSTFR: reset Reset { value: 0, defined: 0 }, ATDF 0x0",
+    // Section 24.5.5: DREIF is set after a reset.
+    "USART0.STATUS: reset Reset { value: 32, defined: 255 }, ATDF 0x0",
+    "WDT.CTRLA: reset Reset { value: 0, defined: 0 }, ATDF 0x0",
+    "ATDF has CPU.SPH at 0x3E",
+    // The description has the fuses and the lock byte as those.
+    "ATDF has FUSE.WDTCFG at 0x1280",
+    "ATDF has FUSE.BODCFG at 0x1281",
+    "ATDF has FUSE.OSCCFG at 0x1282",
+    "ATDF has FUSE.TCD0CFG at 0x1284",
+    "ATDF has FUSE.SYSCFG0 at 0x1285",
+    "ATDF has FUSE.SYSCFG1 at 0x1286",
+    "ATDF has FUSE.APPEND at 0x1287",
+    "ATDF has FUSE.BOOTEND at 0x1288",
+    "ATDF has LOCKBIT.LOCKBIT at 0x128A",
+    // Section 7.3: SYSCFG has REVID alone.
+    "ATDF has SYSCFG.EXTBRK at 0xF02",
+    // Section 20.6: the registers of split mode. In section 20.4 the same
+    // addresses are the high bytes of others.
+    "ATDF has TCA0.HCNT at 0xA21",
+    "ATDF has TCA0.HPER at 0xA27",
+    "ATDF has TCA0.HCMP0 at 0xA29",
+    "ATDF has TCA0.HCMP1 at 0xA2B",
+    "ATDF has TCA0.HCMP2 at 0xA2D",
+    // Table 5-1: the chip has no port C.
+    "ATDF has VPORTC.DIR at 0x8",
+    "ATDF has VPORTC.OUT at 0x9",
+    "ATDF has VPORTC.IN at 0xA",
+    "ATDF has VPORTC.INTFLAGS at 0xB",
+    // Table 7-2: the interrupts of split mode have the same vectors.
+    "LUNF: TCA0's OVF",
+    "LCMP0: TCA0's CMP0",
+    "LCMP1: TCA0's CMP1",
+    "LCMP2: TCA0's CMP2",
+    // Section 6.10.3: the lock byte follows the fuses.
+    "memory fuses: not in the ATDF",
+    // Table 5-1 names these. The ATDF has them as RSTCTRL's and SYSCFG's.
+    "PA0: RESET, not in the ATDF",
+    "PA0: UPDI, not in the ATDF",
+    // Table 5-1: EXTCLK, and the outputs without a number.
+    "PA3: CLKCTRL.EXTCLK, not in the ATDF",
+    "PA3: TCB1.WO, not in the ATDF",
+    "PA4: CCL.LUT0_OUT, not in the ATDF",
+    // Table 5-1: VREFA is on PA5, and which pins each comparator has.
+    "PA5: ADC0.VREFA, not in the ATDF",
+    "PA5: AC0.OUT, not in the ATDF",
+    "PA5: TCB0.WO, not in the ATDF",
+    "PA6: AC1.P1, not in the ATDF",
+    "PA6: AC2.P0, not in the ATDF",
+    "PA6: DAC0.OUT, not in the ATDF",
+    "PA7: AC0.P0, not in the ATDF",
+    "PA7: AC1.P0, not in the ATDF",
+    "PA7: CCL.LUT1_OUT, not in the ATDF",
+    "PB0: AC1.P2, not in the ATDF",
+    "PB0: AC2.P1, not in the ATDF",
+    "PB1: AC0.P2, not in the ATDF",
+    "PB2: AC2.OUT, not in the ATDF",
+    "PB3: AC1.OUT, not in the ATDF",
+    "PA5: the ATDF's AC0.OUT0, not ours",
+    "PB3: the ATDF's AC1.OUT0, not ours",
+    "PB2: the ATDF's AC2.OUT0, not ours",
+    "PA4: the ATDF's CCL.LUT0_OUT0, not ours",
+    "PA7: the ATDF's CCL.LUT1_OUT0, not ours",
+    "PA3: the ATDF's CLKCTRL.CLKI, not ours",
+    // The datasheet has no BREAK.
+    "PA1: the ATDF's CPU.BREAK, not ours",
+    "PA6: the ATDF's DAC0.OUT0, not ours",
+    "PA0: the ATDF's RSTCTRL.RESET, not ours",
+    "PA0: the ATDF's SYSCFG.UPDI, not ours",
+    "PA5: the ATDF's TCB0.WO0, not ours",
+    "PA3: the ATDF's TCB1.WO0, not ours",
+    // Section 38.1: the codes with an R are the same parts on tape and
+    // reel.
+    "ATDF has part ATtiny1614-SSFR",
+    "ATDF has part ATtiny1614-SSNR",
+    "part ATtiny1614-SSF: not in the ATDF",
+    "part ATtiny1614-SSN: not in the ATDF",
+];
+
 #[test]
 fn the_chip_differs_from_its_atdf_only_where_the_datasheet_says_so() {
-    let expected = [
-        // Section 30.5.17: CALIB resets to 0x01.
-        "ADC0.CALIB: reset Reset { value: 1, defined: 255 }, ATDF 0x0",
-        "ADC1.CALIB: reset Reset { value: 1, defined: 255 }, ATDF 0x0",
-        // Sections 17.5.1, 17.5.2 and 19.5.1: loaded from fuses.
-        "BOD.CTRLA: reset Reset { value: 0, defined: 0 }, ATDF 0x5",
-        "BOD.CTRLB: reset Reset { value: 0, defined: 0 }, ATDF 0x0",
-        // Section 10.5.2: the prescaler divides by 6 after a reset.
-        "CLKCTRL.MCLKCTRLB: reset Reset { value: 17, defined: 255 }, ATDF 0x0",
-        // Sections 10.5.6 and 10.5.7: the calibration of each chip.
-        "CLKCTRL.OSC20MCALIBA: reset Reset { value: 0, defined: 0 }, ATDF 0x0",
-        "CLKCTRL.OSC20MCALIBB: reset Reset { value: 0, defined: 0 }, ATDF 0x0",
-        // Section 8.7.2: one register of 16 bits.
-        "CPU.SP: the ATDF's SPL",
-        "CPU.SP: 16 bits, ATDF 8",
-        // Section 27.5.3: OK is set after a reset.
-        "CRCSCAN.STATUS: reset Reset { value: 2, defined: 255 }, ATDF 0x0",
-        // Section 12.5.1: it depends on what reset the chip.
-        "RSTCTRL.RSTFR: reset Reset { value: 0, defined: 0 }, ATDF 0x0",
-        // Section 24.5.5: DREIF is set after a reset.
-        "USART0.STATUS: reset Reset { value: 32, defined: 255 }, ATDF 0x0",
-        "WDT.CTRLA: reset Reset { value: 0, defined: 0 }, ATDF 0x0",
-        "ATDF has CPU.SPH at 0x3E",
-        // The description has the fuses and the lock byte as those.
-        "ATDF has FUSE.WDTCFG at 0x1280",
-        "ATDF has FUSE.BODCFG at 0x1281",
-        "ATDF has FUSE.OSCCFG at 0x1282",
-        "ATDF has FUSE.TCD0CFG at 0x1284",
-        "ATDF has FUSE.SYSCFG0 at 0x1285",
-        "ATDF has FUSE.SYSCFG1 at 0x1286",
-        "ATDF has FUSE.APPEND at 0x1287",
-        "ATDF has FUSE.BOOTEND at 0x1288",
-        "ATDF has LOCKBIT.LOCKBIT at 0x128A",
-        // Section 7.3: SYSCFG has REVID alone.
-        "ATDF has SYSCFG.EXTBRK at 0xF02",
-        // Section 20.6: the registers of split mode. In section 20.4 the same
-        // addresses are the high bytes of others.
-        "ATDF has TCA0.HCNT at 0xA21",
-        "ATDF has TCA0.HPER at 0xA27",
-        "ATDF has TCA0.HCMP0 at 0xA29",
-        "ATDF has TCA0.HCMP1 at 0xA2B",
-        "ATDF has TCA0.HCMP2 at 0xA2D",
-        // Table 5-1: the chip has no port C.
-        "ATDF has VPORTC.DIR at 0x8",
-        "ATDF has VPORTC.OUT at 0x9",
-        "ATDF has VPORTC.IN at 0xA",
-        "ATDF has VPORTC.INTFLAGS at 0xB",
-        // Table 7-2: the interrupts of split mode have the same vectors.
-        "LUNF: TCA0's OVF",
-        "LCMP0: TCA0's CMP0",
-        "LCMP1: TCA0's CMP1",
-        "LCMP2: TCA0's CMP2",
-        // Section 6.10.3: the lock byte follows the fuses.
-        "memory fuses: not in the ATDF",
-        // Table 5-1 names these. The ATDF has them as RSTCTRL's and SYSCFG's.
-        "PA0: RESET, not in the ATDF",
-        "PA0: UPDI, not in the ATDF",
-        // Table 5-1: EXTCLK, and the outputs without a number.
-        "PA3: CLKCTRL.EXTCLK, not in the ATDF",
-        "PA3: TCB1.WO, not in the ATDF",
-        "PA4: CCL.LUT0_OUT, not in the ATDF",
-        // Table 5-1: VREFA is on PA5, and which pins each comparator has.
-        "PA5: ADC0.VREFA, not in the ATDF",
-        "PA5: AC0.OUT, not in the ATDF",
-        "PA5: TCB0.WO, not in the ATDF",
-        "PA6: AC1.P1, not in the ATDF",
-        "PA6: AC2.P0, not in the ATDF",
-        "PA6: DAC0.OUT, not in the ATDF",
-        "PA7: AC0.P0, not in the ATDF",
-        "PA7: AC1.P0, not in the ATDF",
-        "PA7: CCL.LUT1_OUT, not in the ATDF",
-        "PB0: AC1.P2, not in the ATDF",
-        "PB0: AC2.P1, not in the ATDF",
-        "PB1: AC0.P2, not in the ATDF",
-        "PB2: AC2.OUT, not in the ATDF",
-        "PB3: AC1.OUT, not in the ATDF",
-        "PA5: the ATDF's AC0.OUT0, not ours",
-        "PB3: the ATDF's AC1.OUT0, not ours",
-        "PB2: the ATDF's AC2.OUT0, not ours",
-        "PA4: the ATDF's CCL.LUT0_OUT0, not ours",
-        "PA7: the ATDF's CCL.LUT1_OUT0, not ours",
-        "PA3: the ATDF's CLKCTRL.CLKI, not ours",
-        // The datasheet has no BREAK.
-        "PA1: the ATDF's CPU.BREAK, not ours",
-        "PA6: the ATDF's DAC0.OUT0, not ours",
-        "PA0: the ATDF's RSTCTRL.RESET, not ours",
-        "PA0: the ATDF's SYSCFG.UPDI, not ours",
-        "PA5: the ATDF's TCB0.WO0, not ours",
-        "PA3: the ATDF's TCB1.WO0, not ours",
-        // Section 38.1: the codes with an R are the same parts on tape and
-        // reel.
-        "ATDF has part ATtiny1614-SSFR",
-        "ATDF has part ATtiny1614-SSNR",
-        "part ATtiny1614-SSF: not in the ATDF",
-        "part ATtiny1614-SSN: not in the ATDF",
-    ];
     let mut found = differences(&chip(), &atdf("ATtiny1614"));
     found.retain(|difference| !is_systematic(difference));
-    assert_eq!(found, expected);
+    assert_eq!(found, DIFFERENCES);
+}
+
+/// The ATtiny1616 and ATtiny1617 differ in what the ATtiny1614 does, but for
+/// port C, which they have.
+#[test]
+fn the_larger_chips_differ_from_their_atdfs_like_the_attiny1614() {
+    // Table 5-1: which pins each comparator has, CLKOUT, and the outputs
+    // without a number.
+    let both = [
+        "PB4: CCL.LUT0_OUT, not in the ATDF",
+        "PB4: AC1.P3, not in the ATDF",
+        "PB5: CLKCTRL.CLKOUT, not in the ATDF",
+        "PB5: AC0.P1, not in the ATDF",
+        "PB5: AC2.P2, not in the ATDF",
+        "PC0: TCB0.WO, not in the ATDF",
+        "PC1: CCL.LUT1_OUT, not in the ATDF",
+        "PB4: the ATDF's CCL.LUT0_OUT0, not ours",
+        "PC1: the ATDF's CCL.LUT1_OUT0, not ours",
+        "PB5: the ATDF's CLKCTRL.CLKO, not ours",
+        "PC0: the ATDF's TCB0.WO0, not ours",
+    ];
+    // The datasheet has no BREAK.
+    let attiny1617 = [
+        "PB6: AC0.P3, not in the ATDF",
+        "PB7: AC2.P3, not in the ATDF",
+        "PC4: TCB1.WO, not in the ATDF",
+        "PC4: the ATDF's CPU.BREAK, not ours",
+        "PC4: the ATDF's TCB1.WO0, not ours",
+    ];
+    // Section 38.1: the codes with an R are the same parts on tape and reel.
+    for (name, own, parts) in [
+        ("ATtiny1616", &[][..], &["MF", "MN", "SF", "SN"][..]),
+        ("ATtiny1617", &attiny1617[..], &["MF", "MN"]),
+    ] {
+        let of_port_c = |other: &&str| other.starts_with("ATDF has VPORTC.");
+        let shared = DIFFERENCES.iter().copied();
+        let shared = shared.filter(|other| !of_port_c(other) && !other.contains("part "));
+        let mut expected: Vec<_> =
+            shared.chain(both).chain(own.iter().copied()).map(str::to_owned).collect();
+        for part in parts {
+            expected.push(format!("ATDF has part {name}-{part}R"));
+            expected.push(format!("part {name}-{part}: not in the ATDF"));
+        }
+        let mut found = differences(&description(name), &atdf(name));
+        found.retain(|difference| !is_systematic(difference));
+        found.sort();
+        expected.sort();
+        assert_eq!(found, expected, "{name}");
+    }
 }
 
 /// Sections 6.10.4.3 to 6.10.4.6 give the fuses' default values with the
@@ -138,17 +191,22 @@ fn the_fuses_differ_from_the_atdf_only_where_the_datasheet_says_so() {
         "fuse APPEND: APPEND, not in the ATDF",
         "fuse BOOTEND: BOOTEND, not in the ATDF",
     ];
-    assert_eq!(fuse_differences(&chip(), &atdf("ATtiny1614")), expected);
     // Section 6.10.3: at offset 0x0A, after the fuses.
     let lock = ["lock LOCKBIT: at 10, ATDF at 0"];
-    assert_eq!(lock_differences(&chip(), &atdf("ATtiny1614")), lock);
+    for name in NAMES {
+        assert_eq!(fuse_differences(&description(name), &atdf(name)), expected, "{name}");
+        assert_eq!(lock_differences(&description(name), &atdf(name)), lock, "{name}");
+    }
 }
 
 /// Section 6.10.2.1.
 #[test]
 fn the_signature_is_the_device_id() {
-    assert_eq!(avr_core(&chip()).signature, [0x1E, 0x94, 0x22]);
-    assert_eq!(avr_core(&chip()).signature, atdf_signature(&atdf("ATtiny1614")));
+    for (name, last) in NAMES.into_iter().zip([0x22, 0x21, 0x20]) {
+        let signature = avr_core(&description(name)).signature.clone();
+        assert_eq!(signature, [0x1E, 0x94, last], "{name}");
+        assert_eq!(signature, atdf_signature(&atdf(name)), "{name}");
+    }
 }
 
 /// Table 7-2: the vectors, two words each on a chip with 16 KB of flash.
@@ -165,6 +223,11 @@ fn the_interrupts_are_the_vectors_of_table_7_2() {
     assert_eq!(interrupts("PORTA"), [(3, "PORT")]);
     assert_eq!(interrupts("PORTB"), [(4, "PORT")]);
     assert_eq!(interrupts("RTC"), [(6, "CNT"), (7, "PIT")]);
+    for name in ["ATtiny1616", "ATtiny1617"] {
+        let chip = description(name);
+        let interrupts = &chip.peripheral("PORTC").unwrap().interrupts;
+        assert_eq!((interrupts[0].number, &interrupts[0].name[..]), (5, "PORT"));
+    }
 }
 
 /// Table 11-1: what wakes the chip from power-down mode.
@@ -182,8 +245,10 @@ fn few_interrupts_wake_the_chip_from_power_down_mode() {
     assert_eq!(waking, expected);
 }
 
-/// The whole description is checked against the datasheet.
+/// Each whole description is checked against the datasheet.
 #[test]
 fn everything_is_checked() {
-    assert_eq!(chip().unchecked(), [""; 0]);
+    for name in NAMES {
+        assert_eq!(description(name).unchecked(), [""; 0]);
+    }
 }
