@@ -10,13 +10,16 @@ use super::late::Delay;
 use super::strobe::Strobe;
 use super::{
     ABDTR, ABMODE, ABSIZE, ADDTR, ADMODE, ADSIZE, BY, CKMODE, CSHT, DCYC, DDTR, DHQC, DMM, DMODE,
-    DQSE, IDTR, IMODE, INDIRECT_WRITE, ISIZE, MSEL, MTYP, PRESCALER, Pins, Regs, SSHIFT, Stop,
-    WRAPSIZE, field, refused, reg, undefined,
+    DQSE, IDTR, IMODE, INDIRECT_WRITE, ISIZE, LM, MSEL, MTYP, POLLING, PRESCALER, Pins, Regs,
+    SSHIFT, Stop, TACC, TRWR, WZL, field, refused, reg, undefined,
 };
 use crate::{Shared, supply};
 
 /// Memory type 1, which has the second byte of each two first.
 const REVERSED: u32 = 1;
+/// The memory types of HyperBus: its memory space and its register space.
+const HYPER_MEMORY: u32 = 4;
+const HYPER_REGISTERS: u32 = 5;
 
 /// What goes out before the data: `bytes` bytes of `value` on `lines` lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +49,30 @@ pub(super) struct Format {
     /// The second byte of each two comes first.
     pub is_reversed: bool,
     pub reads: bool,
+    /// What a transaction on HyperBus has instead of the phases.
+    pub hyper: Option<Hyper>,
+}
+
+/// A transaction on HyperBus, section 28.4.6.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Hyper {
+    /// It is to the registers of the memory.
+    is_register: bool,
+    /// The access time in cycles of CLK, or None for a write without a latency.
+    access: Option<u32>,
+    /// The access time comes twice, whatever the memory asks for.
+    is_fixed: bool,
+}
+
+impl Hyper {
+    /// The command and address of figure 151 and table 254, for the byte at
+    /// `address`. The burst is linear.
+    fn command(self, reads: bool, address: u32) -> [u8; 6] {
+        let word = u64::from(address >> 1);
+        let kind = u64::from(reads) << 47 | u64::from(self.is_register) << 46 | 1 << 45;
+        let [_, _, bytes @ ..] = (kind | word >> 3 << 16 | word & 0b111).to_be_bytes();
+        bytes
+    }
 }
 
 impl Format {
@@ -56,7 +83,10 @@ impl Format {
 
     /// Whether a command leaves out single bytes of two with DQS.
     pub fn masks(&self) -> bool {
-        self.has_strobe && !self.reads
+        // Section 28.4.6: "Memory drives DQS but master ignores" in a write
+        // without a latency.
+        let has_mask = self.hyper.is_none_or(|hyper| hyper.access.is_some());
+        self.has_strobe && !self.reads && has_mask
     }
 
     fn phases(&self) -> impl Iterator<Item = Phase> {
@@ -100,6 +130,9 @@ impl Regs {
     fn format_of(&self, source: &Source, reads: bool) -> Result<Format, PeripheralFault> {
         let &Source { ccr, tcr, ir, abr } = source;
         self.settings_check()?;
+        if matches!(field(self.get(reg::DCR1), MTYP), HYPER_MEMORY | HYPER_REGISTERS) {
+            return self.hyper_format(ccr, reads);
+        }
         let phase = |mode: u32, double: u32, size: u32, value: u32| {
             let (lines, bytes) = (lines(field(ccr, mode))?, field(ccr, size) + 1);
             let phase = Phase { lines, is_double: ccr & double != 0, bytes, value };
@@ -121,6 +154,7 @@ impl Regs {
             has_strobe: ccr & DQSE != 0,
             is_reversed: field(self.get(reg::DCR1), MTYP) == REVERSED,
             reads,
+            hyper: None,
         };
         let others = [format.address.is_some(), format.alternate.is_some(), format.data > 0];
         let others = others.into_iter().filter(|&other| other).count();
@@ -133,6 +167,58 @@ impl Regs {
             self.read_check(&format)?;
         }
         Ok(format)
+    }
+
+    /// The format of a transaction on HyperBus, with `ccr` in OCTOSPI_CCR or
+    /// the register like it: section 28.4.6. The latencies are in OCTOSPI_HLCR,
+    /// and OCTOSPI_TCR's DCYC has no effect.
+    ///
+    /// Section 28.4.16 only asks for an ADMODE. ST's HAL_OSPI_HyperbusCmd sets
+    /// eight lines at double transfer rate for the address and the data, and
+    /// nothing says what other settings do.
+    fn hyper_format(&self, ccr: u32, reads: bool) -> Result<Format, PeripheralFault> {
+        const EIGHT: u32 = 4 << 8 | ADDTR | 4 << 24 | DDTR;
+        if self.mode() == POLLING {
+            // Section 28.4.10.
+            return undefined("an OCTOSPI's automatic status-polling mode on HyperBus");
+        }
+        if ccr & (IMODE | ADMODE | ADDTR | ABMODE | DMODE | DDTR) != EIGHT {
+            return undefined(
+                "a transaction of an OCTOSPI on HyperBus without an address and data on eight \
+                 lines at double transfer rate alone (OCTOSPI_CCR)",
+            );
+        }
+        if ccr & DQSE == 0 {
+            return refused("an OCTOSPI on HyperBus without DQS (OCTOSPI_CCR DQSE)");
+        }
+        let hlcr = self.get(reg::HLCR);
+        let access = field(hlcr, TACC);
+        let has_latency = reads || hlcr & WZL == 0;
+        if reads && access < 6 {
+            return undefined(
+                "a read of an OCTOSPI on HyperBus with an access time (OCTOSPI_HLCR TACC) below 6, \
+                 which is a deadlock (ES0587 rev 6 section 2.3.5)",
+            );
+        }
+        if has_latency && access == 0 {
+            return undefined("a write of an OCTOSPI on HyperBus with a TACC of 0 (OCTOSPI_HLCR)");
+        }
+        Ok(Format {
+            instruction: None,
+            address: Some(Phase { lines: 8, is_double: true, bytes: 4, value: 0 }),
+            alternate: None,
+            dummy: 0,
+            data: 8,
+            is_double: true,
+            has_strobe: true,
+            is_reversed: false,
+            reads,
+            hyper: Some(Hyper {
+                is_register: field(self.get(reg::DCR1), MTYP) == HYPER_REGISTERS,
+                access: has_latency.then_some(access),
+                is_fixed: hlcr & LM != 0,
+            }),
+        })
     }
 
     /// Check the data phase of a read.
@@ -167,9 +253,8 @@ impl Regs {
     /// Refuse what has no model, whatever the phases are.
     fn settings_check(&self) -> Result<(), PeripheralFault> {
         match field(self.get(reg::DCR1), MTYP) {
-            0..=2 => {}
+            0..=2 | HYPER_MEMORY | HYPER_REGISTERS => {}
             3 => return refused("an OCTOSPI's Macronix RAM mode (OCTOSPI_DCR1 MTYP)"),
-            4 | 5 => return refused("the HyperBus protocol (OCTOSPI_DCR1 MTYP)"),
             _ => return refused("a reserved memory type (OCTOSPI_DCR1 MTYP)"),
         }
         if self.cr & DMM != 0 {
@@ -178,18 +263,11 @@ impl Regs {
         if self.cr & MSEL != 0 {
             return refused("an OCTOSPI with a memory on IO4 to IO7 (OCTOSPI_CR MSEL)");
         }
-        let dcr2 = self.get(reg::DCR2);
-        if dcr2 & PRESCALER == 0 {
+        if self.get(reg::DCR2) & PRESCALER == 0 {
             return refused(
                 "an OCTOSPI's PRESCALER at 0, for a kernel clock whose high time the model does \
                  not follow",
             );
-        }
-        if dcr2 & WRAPSIZE != 0 {
-            return refused("an OCTOSPI's wrapped reads (OCTOSPI_DCR2 WRAPSIZE)");
-        }
-        if self.get(reg::DCR4) != 0 {
-            return refused("an OCTOSPI's REFRESH (OCTOSPI_DCR4)");
         }
         Ok(())
     }
@@ -272,6 +350,10 @@ pub(super) struct Wires<'a> {
     holds: bool,
     /// How long NCS stays high.
     deselected: u64,
+    /// The cycles of CLK that OCTOSPI_DCR4's REFRESH has, unless it is 0.
+    refresh: Option<u64>,
+    /// When the command has to be over for that.
+    refresh_at: Option<u64>,
     /// CLK is held low after its last cycle.
     is_stalled: bool,
     /// The outputs of this command change between the edges of the kernel
@@ -284,8 +366,18 @@ pub(super) struct Wires<'a> {
 impl<'a> Wires<'a> {
     pub(super) fn new(cx: &'a Cx<Regs>) -> Self {
         cx.regs(|regs| {
-            let [dcr1, dcr2, tcr] = [reg::DCR1, reg::DCR2, reg::TCR].map(|offset| regs.get(offset));
+            let [dcr1, dcr2, dcr4, tcr, hlcr] =
+                [reg::DCR1, reg::DCR2, reg::DCR4, reg::TCR, reg::HLCR]
+                    .map(|offset| regs.get(offset));
             let period = u64::from(dcr2 & PRESCALER) + 1;
+            // Section 28.4.6: OCTOSPI_HLCR's TRWR is from NCS rising to where
+            // the access time begins, which is the second falling edge of CLK
+            // (figure 151), and so between two and three cycles after NCS
+            // falls.
+            let recovery = match field(dcr1, MTYP) {
+                HYPER_MEMORY | HYPER_REGISTERS => u64::from(field(hlcr, TRWR)).saturating_sub(2),
+                _ => 0,
+            };
             Wires {
                 cx,
                 pins: regs.pins.clone(),
@@ -297,7 +389,9 @@ impl<'a> Wires<'a> {
                 rests_high: dcr1 & CKMODE != 0,
                 is_shifted: tcr & SSHIFT != 0,
                 holds: tcr & DHQC != 0,
-                deselected: (u64::from(field(dcr1, CSHT)) + 1) * period,
+                deselected: (u64::from(field(dcr1, CSHT)) + 1).max(recovery) * period,
+                refresh: (dcr4 != 0).then_some(dcr4.into()),
+                refresh_at: None,
                 is_stalled: false,
                 is_late: false,
                 strobe: None,
@@ -342,6 +436,27 @@ impl<'a> Wires<'a> {
         // Section 28.4.5: "IO4 to IO7 are in output mode and forced to 0."
         (4..8).for_each(|line| self.output(line, Drive::Low));
         self.next = start + self.high;
+        // Section 28.7.5: "The NCS is released every REFRESH + 1 clock cycles
+        // for writes, and REFRESH + 4 clock cycles for reads."
+        let more = if format.reads { 4 } else { 1 };
+        self.refresh_at = self.refresh.map(|cycles| self.next + (cycles + more) * self.period());
+    }
+
+    /// When a stalled command has to end for the refresh of the memory.
+    pub(super) fn refresh_at(&self) -> Option<u64> {
+        self.refresh_at
+    }
+
+    /// Whether the next data come too late for the refresh of the memory, and
+    /// the command has to end first.
+    pub(super) fn is_refresh(&self, format: &Format) -> bool {
+        let cycles = if format.unit() == 2 {
+            1
+        } else {
+            u64::from(8 / format.data.max(1)).div_ceil(if format.is_double { 2 } else { 1 })
+        };
+        let begins = self.next.max(self.cx.now());
+        self.refresh_at.is_some_and(|at| begins + cycles * self.period() > at)
     }
 
     /// When the outputs change after an edge of CLK, in the voltage range
@@ -413,10 +528,11 @@ impl<'a> Wires<'a> {
         self.is_stalled = true;
     }
 
-    /// Go on after a stall.
+    /// Go on after a stall, from an edge of the kernel clock: the write that
+    /// ends it may come between two.
     pub(super) fn resume(&mut self) {
         self.is_stalled = false;
-        self.next = self.next.max(self.cx.now());
+        self.next = self.next.max(self.cx.now() + 1);
     }
 
     /// Begin a cycle of CLK with `outputs`.
@@ -520,7 +636,14 @@ impl<'a> Wires<'a> {
             return self.send(&[byte], format.data, format.is_double).await;
         }
         let [first, second] = if format.is_reversed { [bytes[1], bytes[0]] } else { bytes };
-        let masks = [first, second].map(|byte| format.has_strobe.then_some(drive(byte.is_none())));
+        if !format.masks() && (first.is_none() || second.is_none()) {
+            self.cx.fault(PeripheralFault::Undefined {
+                what: "a write of an OCTOSPI on HyperBus without a latency (OCTOSPI_HLCR WZL) of a \
+                       single byte of two, which has no mask",
+            });
+            return Err(Stopped);
+        }
+        let masks = [first, second].map(|byte| format.masks().then_some(drive(byte.is_none())));
         let levels = [first, second].map(|byte| match byte {
             Some(byte) => outputs(8, byte.into()),
             None => [Drive::Unknown; 8],
@@ -599,6 +722,10 @@ impl<'a> Wires<'a> {
         address: Option<u32>,
         instructs: bool,
     ) -> Result<(), Stopped> {
+        if let Some(hyper) = format.hyper {
+            let address = address.expect("a transaction on HyperBus has an address");
+            return self.hyper_phases(hyper, format.reads, address).await;
+        }
         let address = format.address.zip(address).map(|(phase, value)| Phase { value, ..phase });
         let instruction = format.instruction.filter(|_| instructs);
         for phase in [instruction, address, format.alternate].into_iter().flatten() {
@@ -607,17 +734,62 @@ impl<'a> Wires<'a> {
             self.send(bytes, phase.lines, phase.is_double).await?;
         }
         if format.reads && format.has_strobe {
-            self.cx.until(self.next).await;
-            let range = self.range();
-            let (time, pins) = (self.time(), &self.pins);
-            let new =
-                self.cx.nets(|nets, _| Strobe::new(pins.dqs_in, pins.inputs, range, nets, time));
-            self.strobe = Some(new);
+            self.strobe_begin().await;
         }
         for _ in 0..format.dummy {
             self.clock(dummy_outputs(format.data, format.reads), 0..0).await?;
         }
         Ok(())
+    }
+
+    /// Follow DQS from the end of the last cycle of CLK on.
+    async fn strobe_begin(&mut self) {
+        self.cx.until(self.next).await;
+        let range = self.range();
+        let (time, pins) = (self.time(), &self.pins);
+        let new = self.cx.nets(|nets, _| Strobe::new(pins.dqs_in, pins.inputs, range, nets, time));
+        self.strobe = Some(new);
+    }
+
+    /// Send the command and address of a transaction on HyperBus, and let the
+    /// latency pass: section 28.4.6.
+    async fn hyper_phases(
+        &mut self,
+        hyper: Hyper,
+        reads: bool,
+        address: u32,
+    ) -> Result<(), Stopped> {
+        self.send(&hyper.command(reads, address), 8, true).await?;
+        let Some(access) = hyper.access else { return Ok(()) };
+        // The third rising edge of CLK, three cycles after NCS fell: DS14216
+        // rev 5 table 130 has DQS valid by then (tv(RWDS)).
+        let is_twice = hyper.is_fixed || self.is_dqs_high();
+        if reads {
+            self.strobe_begin().await;
+        }
+        // The access time begins a cycle before the address is through (figure
+        // 151).
+        let cycles = access * if is_twice { 2 } else { 1 } - 1;
+        for left in (0..cycles).rev() {
+            if !reads && left == 0 {
+                // Figure 152: DQS is low before the first byte.
+                self.cx.until(self.next).await;
+                self.mask(Drive::Low);
+            }
+            self.clock(dummy_outputs(8, true), 0..0).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether the memory drives DQS high. A level that is not clear is a
+    /// finding, and low if it is allowed.
+    fn is_dqs_high(&self) -> bool {
+        let net = self.pins.dqs_in;
+        let level = self.cx.level(net);
+        if let Some(finding) = Finding::unclear_input(level, net, self.time(), BY) {
+            self.cx.report(finding);
+        }
+        level == Level::High
     }
 
     /// The voltage range that the chip is in.

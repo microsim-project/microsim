@@ -1,8 +1,8 @@
 //! What an OCTOSPI does over time: the jobs that its registers give it.
 
-use microsim_core::Finding;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::first;
+use microsim_core::{Finding, PeripheralFault};
 
 use super::command::{Format, Stopped, Wires};
 use super::{APMS, CSBOUND, FIFO, Job, PMM, Regs, SIOO, SMF, TCEN, TOF, Waiting, field, reg};
@@ -52,6 +52,20 @@ fn is_boundary(cx: &Cx<Regs>, address: Option<u32>) -> bool {
     bound > 0 && address.is_some_and(|address| u64::from(address).is_multiple_of(1 << bound))
 }
 
+/// End a command for the refresh of the memory, which has `moved` data.
+///
+/// Section 28.4.7: "The refresh value must be greater than the minimal
+/// transaction size in terms of number of cycles".
+fn refresh_split(wires: &Wires, moved: bool) -> Result<(), Stopped> {
+    if moved {
+        return Ok(());
+    }
+    wires.cx.fault(PeripheralFault::Undefined {
+        what: "an OCTOSPI's REFRESH (OCTOSPI_DCR4) that is too short for a command with data",
+    });
+    Err(Stopped)
+}
+
 /// The interface ends a read early, to go on with another command.
 fn split(wires: &Wires, format: &Format) {
     if format.reads && !format.is_double && wires.rests_high() {
@@ -91,10 +105,13 @@ async fn indirect_part(
     let cx = wires.cx;
     let even = address.map(|address| address & !(format.unit() as u32 - 1));
     wires.phases(format, even, true).await?;
-    let mut is_first = true;
+    let (mut is_first, mut moved) = (true, false);
     while *left != Some(0) {
         if !std::mem::take(&mut is_first) && is_boundary(cx, *address) {
             return Ok(());
+        }
+        if wires.is_refresh(format) {
+            return refresh_split(wires, moved);
         }
         // The bytes of the next unit: one of two at an odd address, or at the
         // end.
@@ -111,9 +128,16 @@ async fn indirect_part(
             wires.stall().await;
             while cx.regs(is_blocked) {
                 wires.check()?;
-                cx.written().await;
+                let refresh = wires.refresh_at();
+                if refresh.is_some_and(|at| cx.now() >= at) {
+                    return Ok(());
+                }
+                written_or_at(cx, refresh).await;
             }
             wires.resume();
+            if wires.is_refresh(format) {
+                return Ok(());
+            }
         }
         if format.reads {
             let data = wires.data_in(format).await?;
@@ -128,6 +152,7 @@ async fn indirect_part(
         answer(cx).await;
         *address = address.map(|address| address.wrapping_add(count as u32));
         *left = left.map(|left| left - bytes);
+        moved = true;
     }
     Ok(())
 }
@@ -222,11 +247,11 @@ async fn memory_mapped(wires: &mut Wires<'_>) -> Result<(), Stopped> {
 }
 
 /// Why a command of memory-mapped mode ended.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ended {
     /// An access is to another address, or the memory is at its end.
     Over,
-    /// The NCS boundary.
+    /// The NCS boundary, or the refresh of the memory.
     Boundary,
     /// The timeout of OCTOSPI_LPTR.
     Timeout,
@@ -256,14 +281,19 @@ async fn stream(
             split(wires, format);
             return Ok(Ended::Boundary);
         }
+        if wires.is_refresh(format) {
+            refresh_split(wires, address != start)?;
+            split(wires, format);
+            return Ok(Ended::Boundary);
+        }
         let is_blocked = |regs: &mut Regs| {
             regs.fifo.len() + format.unit() > FIFO && !regs.is_writing && !regs.has_missed()
         };
         if cx.regs(is_blocked) {
             wires.stall().await;
-            if is_timed_out(wires, is_blocked).await? {
+            if let Some(ended) = wait_end(wires, is_blocked).await? {
                 split(wires, format);
-                return Ok(Ended::Timeout);
+                return Ok(ended);
             }
             wires.resume();
             continue;
@@ -295,23 +325,27 @@ async fn write_stream(
     let start = address;
     loop {
         let is_waiting = |regs: &mut Regs| regs.write_step(address, unit) == Step::Wait;
-        let mut is_over = false;
+        let mut waited = None;
         if cx.regs(is_waiting) {
             wires.stall().await;
             cx.regs(Regs::write_note);
-            is_over = is_timed_out(wires, is_waiting).await?;
+            waited = wait_end(wires, is_waiting).await?;
         }
         let count = match cx.regs(|regs| regs.write_step(address, unit)) {
             Step::Over => return Ok(Ended::Over),
             Step::Send(count) => count,
             // The first byte of two, whose second does not come.
             Step::Wait if cx.regs(|regs| !regs.fifo.is_empty()) => 1,
-            Step::Wait => return Ok(Ended::Timeout),
+            Step::Wait => return Ok(waited.unwrap_or(Ended::Timeout)),
         };
         if address != start && is_boundary(cx, Some(address)) {
             return Ok(Ended::Boundary);
         }
         wires.resume();
+        if wires.is_refresh(format) && waited != Some(Ended::Boundary) {
+            refresh_split(wires, address != start)?;
+            return Ok(Ended::Boundary);
+        }
         let first = address as usize % unit;
         let data = cx.access(|regs, bus| {
             regs.noting(bus, |regs, _| {
@@ -324,7 +358,7 @@ async fn write_stream(
         answer(cx).await;
         if first + count < unit {
             // The memory is past the byte that was left out.
-            return Ok(if is_over { Ended::Timeout } else { Ended::Over });
+            return Ok(waited.unwrap_or(Ended::Over));
         }
     }
 }
@@ -340,29 +374,37 @@ enum Step {
     Over,
 }
 
+/// Wait for an access, until `at` at the latest if that is given.
+async fn written_or_at(cx: &Cx<Regs>, at: Option<u64>) {
+    first(at.map(|at| cx.until(at)).into_iter().chain([cx.written()])).await;
+}
+
 /// Wait while the interface `is_blocked`, but with TCEN no longer than the
-/// timeout. Returns whether that has passed.
+/// timeout, and no longer than the refresh of the memory allows. Returns which
+/// of them has passed.
 ///
 /// Section 28.7.18: OCTOSPI_LPTR has "how many CLK cycles the OCTOSPI waits
 /// after the clock becomes inactive and until it raises the NCS".
-async fn is_timed_out(
+async fn wait_end(
     wires: &Wires<'_>,
     is_blocked: impl Fn(&mut Regs) -> bool,
-) -> Result<bool, Stopped> {
+) -> Result<Option<Ended>, Stopped> {
     let cx = wires.cx;
     let timeout = cx.regs(|regs| {
         (regs.cr & TCEN != 0).then(|| u64::from(regs.get(reg::LPTR)) * wires.period())
     });
-    let ends = timeout.map(|timeout| cx.now() + timeout);
+    let timeout = timeout.map(|timeout| (cx.now() + timeout, Ended::Timeout));
+    let refresh = wires.refresh_at().map(|at| (at, Ended::Boundary));
+    let ends = timeout.into_iter().chain(refresh).min_by_key(|&(at, _)| at);
     loop {
         wires.check()?;
         if !cx.regs(&is_blocked) {
-            return Ok(false);
+            return Ok(None);
         }
-        if ends.is_some_and(|ends| cx.now() >= ends) {
-            return Ok(true);
+        if let Some((_, ended)) = ends.filter(|&(at, _)| cx.now() >= at) {
+            return Ok(Some(ended));
         }
-        first(ends.map(|ends| cx.until(ends)).into_iter().chain([cx.written()])).await;
+        written_or_at(cx, ends.map(|(at, _)| at)).await;
     }
 }
 

@@ -17,6 +17,7 @@ use crate::rcc::u5::tests::pass;
 use crate::stm32u545::{Config, Param, Standalone, device};
 
 mod clocks;
+mod hyperram;
 mod indirect;
 mod macronix;
 mod mapped_writes;
@@ -446,8 +447,6 @@ fn a_command_refuses_what_has_no_model() {
     let read = ccr(1, 0, 1);
     for (offset, value, expected) in [
         (reg::DCR1, SIZED | 3 << 24, "Macronix RAM"),
-        (reg::DCR1, SIZED | 4 << 24, "HyperBus"),
-        (reg::DCR1, SIZED | 5 << 24, "HyperBus"),
         (reg::DCR1, SIZED | 6 << 24, "reserved memory type"),
         (reg::CR, EN | 1 << 28 | DMM, "DMM"),
         (reg::CR, EN | 1 << 28 | MSEL, "MSEL"),
@@ -455,8 +454,6 @@ fn a_command_refuses_what_has_no_model() {
         (reg::CCR, read | DDTR | DQSE, "DQSE"),
         (reg::CCR, ccr(1, 0, 4) | DQSE, "without a dummy cycle"),
         (reg::DCR2, 0, "PRESCALER"),
-        (reg::DCR2, 2 << 16 | 1, "WRAPSIZE"),
-        (reg::DCR4, 1, "REFRESH"),
         (reg::CCR, ccr(4, 0, 1) | IDTR, "odd number of bytes"),
         (reg::CCR, ccr(1, 0, 5), "reserved mode"),
         (reg::DLR, u32::MAX, "undefined length"),

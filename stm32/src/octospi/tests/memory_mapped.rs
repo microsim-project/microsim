@@ -122,6 +122,52 @@ fn a_timeout_in_clock_mode_3_is_an_erratum() {
     assert!(by.contains("2.3.2"), "{by}");
 }
 
+/// So does the refresh of the memory (section 28.4.7).
+#[test]
+fn a_refresh_in_clock_mode_3_is_an_erratum() {
+    let mut b = bench();
+    // The first command ends before the FIFO is full.
+    b.set(reg::DCR1, SIZED | CKMODE).set(reg::DCR4, 60).map(0);
+    let from = b.now();
+    b.reads_start(Size::Word, &[0x400]);
+    let (kind, by) = finding(b.stops(Time::from_us(300)));
+    assert_eq!(kind, FindingKind::Erratum);
+    assert!(by.contains("2.3.2"), "{by}");
+    assert_eq!(b.commands(from), 1);
+}
+
+/// Section 28.7.5: NCS is low for "REFRESH + 4 clock cycles for reads" at most,
+/// here while the FIFO still has room.
+#[test]
+fn a_refresh_limits_the_prefetch() {
+    let mut b = bench();
+    b.set(reg::DCR4, 60).map(0);
+    let from = b.now();
+    assert_eq!(b.reads(Size::Word, &[0x404]), [word(0x404)]);
+    b.pass(Time::from_us(200));
+    let edges = b.edges(b.ncs, from);
+    let (pairs, _) = edges.as_chunks::<2>();
+    // Two cycles of the kernel clock are one of CLK.
+    let cycles: Vec<_> = pairs.iter().map(|[low, high]| (high.0 - low.0) / 2).collect();
+    assert!(cycles.len() > 2 && cycles.iter().all(|&cycles| cycles <= 65), "{cycles:?}");
+    b.clean();
+}
+
+/// Section 28.7.5: a byte on one line takes eight cycles of CLK, and does not
+/// begin if they do not fit into REFRESH + 4.
+#[test]
+fn a_refresh_leaves_room_for_whole_bytes() {
+    let mut b = bench();
+    let from = b.now();
+    b.set(reg::DCR4, 40).mode(INDIRECT_READ).format(ccr(1, 1, 1), 0);
+    b.set(reg::DLR, 3).set(reg::IR, 3).set(reg::AR, 0x100);
+    assert_eq!(b.data_take(4), &image()[0x100..0x104]);
+    b.complete();
+    // Each has 32 cycles before the data, and 40 after one byte.
+    assert_eq!(b.commands(from), 4);
+    b.clean();
+}
+
 /// NCS boundaries split the reads here too.
 #[test]
 fn an_ncs_boundary_splits_the_prefetch() {

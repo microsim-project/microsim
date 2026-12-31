@@ -224,7 +224,8 @@ What changes for users of `microsim-stm32`.
 - STM32U545: OCTOSPI1 has a model, for commands on one to eight lines in single
   and double transfer rate, with DQS: indirect mode, automatic status-polling
   mode and memory-mapped reads and writes, from which the core also runs code.
-  It runs from SYSCLK, MSIK or the output Q of PLL1 or PLL2.
+  It runs from SYSCLK, MSIK or the output Q of PLL1 or PLL2. HyperBus and
+  REFRESH are there too, for a HyperRAM. WRAPSIZE is a fault once DCACHE1 is on.
 - STM32U545: OTFDEC1 has a model, with standard encryption: it decrypts what is
   read through OCTOSPI1's window, and encrypts images for the external flash.
 - STM32U545: DCACHE1 has a model of its registers, flags and commands. It speeds

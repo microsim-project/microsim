@@ -40,17 +40,31 @@
 //!
 //! Not modelled, and a fault:
 //!
-//! - HyperBus and the Macronix RAM mode
+//! - the Macronix RAM mode
 //! - DQS in a read that is not on eight lines at double transfer rate, and such
 //!   a read without DQS from a memory of type 1
 //! - two memories (DMM), and one on IO4 to IO7 (MSEL)
 //! - writes in the window to a region that OTFDEC1 decrypts
-//! - wrapped reads (WRAPSIZE), REFRESH and a free-running clock (FRCK)
+//! - a free-running clock (FRCK)
 //! - PRESCALER at 0, as the model does not follow the high time of a kernel
 //!   clock
 //! - an undefined length (DLR at its most) without an address
 //! - accesses narrower than a word but for OCTOSPI_DR, and those not at its
 //!   lowest byte.
+//!
+//! On HyperBus a transaction has a command and address of six bytes instead of
+//! the phases, and OCTOSPI_HLCR has its latency, which comes twice if the
+//! memory drives DQS high meanwhile, or with LM. The byte at an even address is
+//! the first of its word. TRWR holds NCS high for longer between all
+//! transactions. NCLK is not modelled.
+//!
+//! REFRESH ends a command after as many cycles of CLK as its description in
+//! section 28.7.5 has, which go on while the command is stalled. It goes on in
+//! another command.
+//!
+//! With a WRAPSIZE, only a refill of DCACHE1 is a wrapped read, "for data size
+//! = 4 bytes". The model does not have it, so a read by the core with DCACHE1
+//! enabled is a fault. The others are as without WRAPSIZE.
 //!
 //! What the manual rules out is a fault too: a command of a single phase that
 //! is no instruction, a read without a data phase, and one on several lines
@@ -190,6 +204,12 @@ pub const DCYC: u32 = 0x1F;
 pub const DHQC: u32 = 1 << 28;
 pub const SSHIFT: u32 = 1 << 30;
 
+// OCTOSPI_HLCR, section 28.7.27.
+pub const LM: u32 = 1 << 0;
+pub const WZL: u32 = 1 << 1;
+pub const TACC: u32 = 0xFF << 8;
+pub const TRWR: u32 = 0xFF << 16;
+
 // The values of FMODE.
 const INDIRECT_WRITE: u32 = 0;
 const INDIRECT_READ: u32 = 1;
@@ -275,7 +295,7 @@ const STORED: [(u32, u32); 23] = [
     (reg::IR, u32::MAX),
     (reg::ABR, u32::MAX),
     (reg::LPTR, 0xFFFF),
-    // Those of wrapped reads, which the model refuses.
+    // Those of wrapped reads, which no access in the model asks for.
     (reg::WPCCR, FORMAT),
     (reg::WPTCR, SSHIFT | DHQC | DCYC),
     (reg::WPIR, u32::MAX),
@@ -286,7 +306,7 @@ const STORED: [(u32, u32); 23] = [
     (reg::WIR, u32::MAX),
     (reg::WABR, u32::MAX),
     // For HyperBus.
-    (reg::HLCR, 0x00FF_FF03),
+    (reg::HLCR, TRWR | TACC | WZL | LM),
 ];
 
 /// Add an OCTOSPI, with its signals and the window of memory-mapped mode.
@@ -924,6 +944,12 @@ impl Regs {
         let has_data = self.get(reg::CCR) & DMODE != 0;
         if !self.is_mapped(address, bytes) || !has_data {
             return Err(PeripheralFault::BadDataAddress { addr: WINDOW + address });
+        }
+        let is_refill = !cx.outside() && cx.shared::<Shared>().dcache.is_enabled();
+        if is_refill && self.get(reg::DCR2) & WRAPSIZE != 0 {
+            return refused(
+                "an OCTOSPI's wrapped reads (OCTOSPI_DCR2 WRAPSIZE), as DCACHE1 refills its lines",
+            );
         }
         if !self.running || self.is_writing {
             let format = self.format()?;
