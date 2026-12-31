@@ -12,7 +12,7 @@
 
 use microsim_asm::msp430_asm;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Element, NetId};
+use microsim_core::sim::net::{Element, Level, NetId};
 use microsim_core::sim::{Stop, Time};
 use microsim_core::units::Resistance;
 use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
@@ -243,21 +243,11 @@ fn pmmctl2s_status_bits_are_read_only() {
     assert_eq!(r(&mcu, 5), 0);
 }
 
-/// EXTREFEN, the 1.2-V reference on A4, and the triggers REFGEN and REFBGEN,
-/// whose effect table 2-4 does not say, are not modelled. A REFVSEL other than
-/// 00b is undefined: the MSP430FR2433 has the 1.5-V reference alone, SLASE59F
-/// section 6.10.1.
+/// The triggers REFGEN and REFBGEN, whose effect table 2-4 does not say, are
+/// not modelled. A REFVSEL other than 00b is undefined: the MSP430FR2433 has
+/// the 1.5-V reference alone, SLASE59F section 6.10.1.
 #[test]
-fn what_pmmctl2_has_beyond_the_15_v_reference_and_the_sensor_faults() {
-    let extrefen = msp430_asm!(
-        cpu = "msp430x",
-        base = "0xc400",
-        "mov #0x5a80, &0x01cc
-         mov.b #0xa5, &0x0121
-         mov #0x0002, &0x0124
-         jmp ."
-    );
-    assert!(unmodelled(chip(extrefen), "PMM", "EXTREFEN"));
+fn what_pmmctl2_has_beyond_the_references_and_the_sensor_faults() {
     let refgen = msp430_asm!(
         cpu = "msp430x",
         base = "0xc400",
@@ -423,6 +413,219 @@ fn the_reference_without_intrefen_faults() {
          jmp ."
     ));
     assert!(undefined(channel, "ADC", "channel 13 without PMMCTL2's INTREFEN"));
+}
+
+// ---- the 1.2-V reference on A4 ----
+
+/// The voltage and the level of P1.4, which carries VREF+.
+fn vref_pin(mcu: &Standalone) -> (Option<f64>, Level) {
+    let net = mcu.pad("P1.4").unwrap();
+    (mcu.sim.voltage(net, mcu.rails.gnd), mcu.sim.nets().level(net))
+}
+
+/// `mcu` run to `us` µs.
+fn run_to(mcu: &mut Standalone, us: u64) {
+    let stop = mcu.advance_to(Time::from_us(us));
+    assert!(matches!(stop, Ok(Stop::Deadline | Stop::Halted)), "{stop:?}");
+}
+
+/// The finding that `mcu` stops with, and who reports it.
+fn finding(mut mcu: Standalone) -> (FindingKind, &'static str) {
+    match of_u1(mcu.run(MAX_CYCLES).unwrap_err()) {
+        ComponentFault::Finding { kind, by, .. } => (kind, by),
+        other => panic!("no finding: {other:?}"),
+    }
+}
+
+/// EXTREFEN reads back, with the reference's status. SLAU445I table 2-4.
+#[test]
+fn pmmctl2_reads_back_extrefen() {
+    let mcu = finish(chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         mov.b #0xa5, &0x0121
+         mov #0x0010, &0x0164
+         mov #0x0003, &0x0124
+         mov #15, r4
+     delay:
+         dec r4
+         jnz delay
+         mov &0x0124, r5
+         jmp ."
+    )));
+    assert_eq!(r(&mcu, 5), 0x3303);
+}
+
+/// SLAU445I section 2.2.8 has EXTREFEN put out the reference that INTREFEN
+/// turns on, and does not say that EXTREFEN turns it on by itself: without
+/// INTREFEN it is undefined.
+#[test]
+fn extrefen_without_intrefen_faults() {
+    let mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         mov.b #0xa5, &0x0121
+         mov #0x0010, &0x0164
+         mov #0x0002, &0x0124
+         jmp ."
+    ));
+    assert!(undefined(mcu, "PMM", "EXTREFEN without INTREFEN"));
+}
+
+/// EXTREFEN puts the 1.2-V reference on P1.4/A4/VREF+ with A4 selected,
+/// SYSCFG2's ADCPCTL4: at a level nobody knows until it has settled for
+/// tSETTLE(REF), 30 µs, then at VREF+'s typical 1.19 V, SLASE59F table 5-12,
+/// and off again when EXTREFEN is cleared. SLAU445I section 2.2.8.
+#[test]
+fn extrefen_puts_the_settled_12_v_reference_on_a4() {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         mov.b #0xa5, &0x0121
+         mov #0x0010, &0x0164
+         mov #0x0003, &0x0124
+         mov #30, r4
+     delay:
+         dec r4
+         jnz delay
+         mov #0x0001, &0x0124
+         jmp ."
+    ));
+    let mut seen = vec![vref_pin(&mcu)];
+    for us in 1..200 {
+        run_to(&mut mcu, us);
+        if seen.last() != Some(&vref_pin(&mcu)) {
+            seen.push(vref_pin(&mcu));
+        }
+    }
+    let off = (None, Level::Floating);
+    let settling = (None, Level::Unknown);
+    assert_eq!(seen, [off, settling, (Some(1.19), Level::Unknown), off]);
+}
+
+/// A POR, here PMMSWPOR, SYSRSTIV 14h, clears EXTREFEN, SLAU445I figure 2-6:
+/// INTREFEN set again after it leaves A4 alone.
+#[test]
+fn a_por_takes_the_12_v_reference_off_a4() {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         mov.b #0xa5, &0x0121
+         mov #0x0010, &0x0164
+         mov &0x015e, r5
+         cmp #0x14, r5
+         jeq after
+         mov #0x0003, &0x0124
+         mov #15, r4
+     delay:
+         dec r4
+         jnz delay
+         mov #0xa548, &0x0120
+     after:
+         mov #0x0001, &0x0124
+         jmp ."
+    ));
+    run_to(&mut mcu, 300);
+    assert_eq!(r(&mcu, 5), 0x14);
+    assert_eq!(vref_pin(&mcu), (None, Level::Floating));
+}
+
+/// A PUC keeps PMMCTL2, SLAU445I figure 2-6, and with it the 1.2-V reference
+/// on A4: here after a write of WDTCTL without its password, SYSRSTIV 18h.
+#[test]
+fn a_puc_keeps_the_12_v_reference_on_a4() {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         mov #0x0010, &0x0164
+         mov &0x015e, r5
+         cmp #0x18, r5
+         jeq after
+         mov.b #0xa5, &0x0121
+         mov #0x0003, &0x0124
+         mov #0, &0x01cc
+     after:
+         jmp ."
+    ));
+    run_to(&mut mcu, 300);
+    assert_eq!(r(&mcu, 5), 0x18);
+    assert_eq!(vref_pin(&mcu), (Some(1.19), Level::Unknown));
+}
+
+/// The 1.2-V output "only works when the ADC is selected as the function on
+/// this pin", SLAU445I section 2.2.8: without ADCPCTL4 the pin is not driven.
+#[test]
+fn extrefen_without_a4_selected_leaves_the_pin_alone() {
+    let mut mcu = chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         mov.b #0xa5, &0x0121
+         mov #0x0003, &0x0124
+         jmp ."
+    ));
+    run_to(&mut mcu, 100);
+    assert_eq!(vref_pin(&mcu), (None, Level::Floating));
+}
+
+/// A4 converts the reference that it carries, SLASE59F section 6.10.1: 1.19 V
+/// against AVCC at 3 V is 406 of 1024.
+#[test]
+fn channel_4_converts_the_12_v_reference() {
+    let mcu = finish(chip(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         mov.b #0xa5, &0x0121
+         mov #0x0010, &0x0164
+         mov #0x0003, &0x0124
+         mov #15, r4
+     delay:
+         dec r4
+         jnz delay
+         mov #0x0210, &0x0700
+         mov #0x0200, &0x0702
+         mov #0x0004, &0x070a
+         bis #0x0003, &0x0700
+     wait:
+         bit #0x0001, &0x071c
+         jz wait
+         mov &0x0712, r5
+         jmp ."
+    )));
+    assert_eq!(r(&mcu, 5), 406);
+}
+
+/// The output "supports up to 1-mA drive capability", SLAU445I section 2.2.8:
+/// 10 kΩ to ground draws 119 µA, and 1 kΩ 1.19 mA, which is a finding.
+#[test]
+fn a_load_on_vref_may_draw_1_ma() {
+    let elf = msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         mov.b #0xa5, &0x0121
+         mov #0x0010, &0x0164
+         mov #0x0003, &0x0124
+         jmp ."
+    );
+    let load = |ohms| {
+        let mut mcu = chip(elf);
+        let ends = [mcu.pad("P1.4").unwrap(), mcu.rails.gnd];
+        let mut part = mcu.sim.component_build("RL", Some("resistor")).on(mcu.rails);
+        part.element_add(Element::Resistor { ends, resistance: Resistance::from_ohms(ohms) });
+        mcu
+    };
+    let mut light = load(10_000);
+    run_to(&mut light, 100);
+    let volts = vref_pin(&light).0.unwrap();
+    assert!((1.189..1.19).contains(&volts), "{volts} V");
+    assert_eq!(finding(load(1000)), (FindingKind::Overcurrent, "VREF+"));
 }
 
 // ---- the temperature sensor ----

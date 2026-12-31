@@ -179,6 +179,8 @@ pub struct Reference {
     pub since: Option<Time>,
     /// TSENSOREN.
     pub sensor: bool,
+    /// EXTREFEN, which puts the 1.2-V reference on A4.
+    pub external: bool,
 }
 
 /// LPM3.5 or LPM4.5, which the chip is in. See [`crate::fr2xx::pmm`].

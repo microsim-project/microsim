@@ -1126,6 +1126,8 @@ struct Parts<'a> {
     pad_drivers: &'a PadDrivers,
     /// PMM.LOCKLPM5's net, and the PMM's driver of it.
     lock: (NetId, DriverId),
+    /// PMM.EXTREFEN's net, and the PMM's driver of it.
+    extref: (NetId, DriverId),
     /// PMM.WAKE's net, on which the ports and the RTC wake the chip from
     /// LPM3.5 and LPM4.5.
     wake: NetId,
@@ -1151,11 +1153,14 @@ fn peripheral_push(
                 port::new::<Shared>(device, peripheral, wired, functions, parts.pad_drivers, sim);
             peripherals.push(name, new?)
         }
-        "adc" => peripherals.push(name, adc(peripheral, parts)?),
+        "adc" => peripherals.push(name, adc(peripheral, parts, sim)?),
         "sfr" => peripherals.push(name, Sfr::new(device, base, shared)?),
         "wdt_a" => peripherals.push(name, fr2xx::wdt::new(base)),
         "sys" => peripherals.push(name, Sys::new(peripheral, adc_enables(device, functions, sim))?),
-        "pmm" => peripherals.push(name, Pmm::new(base, lock_driver, parts.analog.0)),
+        "pmm" => {
+            let drivers = (lock_driver, parts.extref.1);
+            peripherals.push(name, Pmm::new(base, drivers, parts.analog.0))
+        }
         "bakmem" => peripherals.push(name, Bakmem::new(peripheral)?),
         "frctl" => peripherals.push(name, Frctl::new(base)),
         "crc" => peripherals.push(name, Crc::new(base)),
@@ -1171,7 +1176,11 @@ fn peripheral_push(
 /// The ADC `peripheral` of `parts.device`, which reads the pins of its
 /// channels and references in `parts.pins` against `parts.rails`, with the
 /// nets of their analog enables in `parts.functions`.
-fn adc(peripheral: &PeripheralDescription, parts: &Parts) -> Result<adc::Adc, String> {
+fn adc(
+    peripheral: &PeripheralDescription,
+    parts: &Parts,
+    sim: &mut Builder,
+) -> Result<adc::Adc, String> {
     let name = &peripheral.name;
     let input = |signal: &str| {
         let carries = |f: &Function| f.peripheral.as_deref() == Some(name) && f.signal == signal;
@@ -1182,8 +1191,23 @@ fn adc(peripheral: &PeripheralDescription, parts: &Parts) -> Result<adc::Adc, St
     };
     let channels = std::array::from_fn(|x| input(&format!("A{x}")));
     let (veref_plus, veref_minus) = (input("VEREF+"), input("VEREF-"));
-    let wiring = adc::Wiring { channels, veref_plus, veref_minus, rails: parts.rails };
+    let vref_output = vref_output(parts, sim);
+    let wiring = adc::Wiring { channels, veref_plus, veref_minus, vref_output, rails: parts.rails };
     adc::new(peripheral, wiring, parts.analog.1.clone())
+}
+
+/// The output of the 1.2-V reference, `PMM.VREF+`, at the pad that carries
+/// it, which the ADC drives while A4's analog enable is set: the pad of A4,
+/// SLASE59F section 6.10.1.
+fn vref_output(parts: &Parts, sim: &mut Builder) -> Option<adc::Output> {
+    let carries = |f: &Function| f.peripheral.as_deref() == Some("PMM") && f.signal == "VREF+";
+    let pad = parts.device.pads.iter().find(|pad| pad.functions.iter().any(carries))?;
+    let net = parts.pins.get(&pad.name)?.net;
+    let adc = parts.device.peripherals.iter().find(|p| p.kind == "adc")?;
+    let enable = *parts.functions.analog.get(&format!("{}.A4", adc.name))?;
+    let driver = sim.driver_add(net, adc::VREF_OUTPUT);
+    sim.push_pull(driver, "VREF+");
+    Some(adc::Output { driver, enable, extref: parts.extref.0 })
 }
 
 /// This chip's tSETTLE(REF), and what the ADC needs: the parameters of
@@ -1208,7 +1232,15 @@ fn analog(
     let longest = limits("tSETTLE(REF)")?.maximum.ok_or("tSETTLE(REF) needs a maximum")?;
     let least = limits("tSENSOR(sample)")?.minimum.ok_or("tSENSOR(sample) needs a minimum")?;
     let vref = parameter("VREF(1.5V)")?.voltage_in(params, sim, component)?.as_volts();
-    let adc = adc::Params { vref, settle: longest, sensor_sample: least, temperature };
+    let vref_plus = parameter("VREF+")?.voltage_in(params, sim, component)?.as_volts();
+    let adc = adc::Params {
+        vref,
+        settle: longest,
+        sensor_sample: least,
+        ready: settle,
+        vref_plus,
+        temperature,
+    };
     Ok((settle, adc))
 }
 
@@ -1352,6 +1384,8 @@ impl Core for Processor {
         let functions = functions(device, sim);
         let lock = sim.net_add("PMM.LOCKLPM5");
         let lock_driver = sim.driver_add(lock, INTERNAL);
+        let extref = sim.net_add("PMM.EXTREFEN");
+        let extref = (extref, sim.driver_add(extref, INTERNAL));
         let wake = sim.net_add("PMM.WAKE");
         let cs = clock_system(device, &params, &dco, sim).map_err(refuse)?;
         let shared = Shared::new(device, cs.clocks()).map_err(refuse)?;
@@ -1368,6 +1402,7 @@ impl Core for Processor {
             functions: &functions,
             pad_drivers: &pad_drivers,
             lock,
+            extref,
             wake,
             rails,
             analog: (settle, &adc),

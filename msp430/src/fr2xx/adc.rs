@@ -55,6 +55,16 @@
 //! the reference on by itself: without INTREFEN, either faults. The
 //! reference's voltage is the parameter VREF(1.5V).
 //!
+//! PMMCTL2's EXTREFEN puts the buffered 1.2-V reference on P1.4/A4/VREF+, which
+//! "only works when the ADC is selected as the function on this pin", SLAU445I
+//! section 2.2.8: the ADC drives the pin while EXTREFEN, which needs INTREFEN,
+//! and A4's ADCPCTLx are set. It is at a level nobody knows until the
+//! reference has settled, the chip's tSETTLE(REF) after INTREFEN, the time
+//! behind REFGENRDY, and at the parameter VREF+ after, SLASE59F table 5-12,
+//! whose test condition is EXTREFEN = 1. Neither document gives its load
+//! regulation: the output is stiff, and more than the 1 mA that it "supports"
+//! is a finding. Channel 4 converts it as it does any pin.
+//!
 //! Channel 12 is the temperature sensor, which PMMCTL2's TSENSOREN turns on.
 //! It reads the temperature that
 //! [`Config::temperature`](crate::fr2xx::chip::Config::temperature) gives, its
@@ -147,9 +157,9 @@ use std::sync::Arc;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Measured, Time, first};
-use microsim_core::{Finding, FindingKind, PeripheralFault};
+use microsim_core::{Finding, FindingKind, PeripheralFault, Voltage};
 use microsim_desc::Peripheral as Description;
 
 use super::cs::{Line, csctl8};
@@ -295,6 +305,10 @@ pub struct Params {
     pub settle: Time,
     /// tSENSOR(sample)'s minimum in active mode and the LPMs above LPM3.
     pub sensor_sample: Time,
+    /// This chip's tSETTLE(REF), after which VREF+ is at its voltage.
+    pub ready: Time,
+    /// VREF+, the 1.2-V reference on A4, in volts.
+    pub vref_plus: f64,
     /// The temperature that the temperature sensor reads, in °C, if given.
     pub temperature: Option<Measured<f64>>,
 }
@@ -306,6 +320,25 @@ pub struct Input {
     pub enable: NetId,
 }
 
+/// The output of the 1.2-V reference on A4.
+#[derive(Clone, Copy, Debug)]
+pub struct Output {
+    /// The driver of the pin, see [`VREF_OUTPUT`].
+    pub driver: DriverId,
+    /// The net of A4's analog enable.
+    pub enable: NetId,
+    /// `PMM.EXTREFEN`'s net, high while PMMCTL2's EXTREFEN is set.
+    pub extref: NetId,
+}
+
+/// The output VREF+ of the 1.2-V reference: stiff, as SLASE59F gives no load
+/// regulation, and good for 1 mA, SLAU445I section 2.2.8.
+pub const VREF_OUTPUT: Electrical = {
+    let ohms = 1.0;
+    let (low, high, pull_down, pull_up) = (ohms, ohms, ohms, ohms);
+    Electrical { low, high, pull_down, pull_up, max_sink: 1e-3, max_source: 1e-3 }
+};
+
 /// What the ADC is connected to.
 #[derive(Clone, Debug)]
 pub struct Wiring {
@@ -314,6 +347,8 @@ pub struct Wiring {
     /// The pins of VEREF+ and VEREF-.
     pub veref_plus: Option<Input>,
     pub veref_minus: Option<Input>,
+    /// The output of VREF+, where a pad carries it.
+    pub vref_output: Option<Output>,
     /// The chip's supply, which AVCC and AVSS are.
     pub rails: Rails,
 }
@@ -436,11 +471,15 @@ pub fn new(description: &Description, wiring: Wiring, params: Params) -> Result<
 async fn behaviour(cx: Cx<Regs>) {
     cx.running().await;
     cx.access(Regs::start);
+    let output = cx.regs(|regs| regs.wiring.vref_output);
+    let mut on_vref = Drive::HighZ;
     loop {
         let wake = cx.access(|regs, bus| match regs.catch_up(bus) {
             Ok(()) => {
                 regs.counting.follow(regs.tick(), bus);
-                Some(regs.next_step().map(|time| bus.clock.edge_at_or_after(time)))
+                let (vref, settled) = regs.reference_output(bus);
+                let wake = [regs.next_step(), settled].into_iter().flatten().min();
+                Some((wake.map(|time| bus.clock.edge_at_or_after(time)), vref))
             }
             Err(fault) => {
                 bus.fault(fault);
@@ -448,9 +487,17 @@ async fn behaviour(cx: Cx<Regs>) {
             }
         });
         // After a fault the conversion cannot go on.
-        let Some(wake) = wake else { return };
+        let Some((wake, vref)) = wake else { return };
+        if let Some(output) = output
+            && vref != on_vref
+        {
+            on_vref = vref;
+            cx.drive(output.driver, vref);
+        }
         let waits = [cx.written(), cx.clock_changed()].into_iter();
-        first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
+        let waits = waits.chain(wake.map(|cycle| cx.until(cycle)));
+        let watched = output.into_iter().flat_map(|output| [output.enable, output.extref]);
+        first(waits.chain(watched.map(|net| cx.changed(net)))).await;
     }
 }
 
@@ -488,6 +535,22 @@ impl Regs {
     /// while it converts.
     fn tick(&self) -> Option<Tick> {
         self.clock.filter(|_| self.converting()).map(|(tick, ..)| tick)
+    }
+
+    /// What VREF+ is driven with now, and when that changes as the reference
+    /// settles: the 1.2-V reference while EXTREFEN and A4's ADCPCTLx are set.
+    fn reference_output(&self, cx: &BusCx) -> (Drive, Option<Time>) {
+        let Some(output) = self.wiring.vref_output else { return (Drive::HighZ, None) };
+        let on = |net| cx.nets.level(net) == Level::High;
+        let since = cx.shared::<Shared>().reference.since;
+        let (Some(since), true, true) = (since, on(output.extref), on(output.enable)) else {
+            return (Drive::HighZ, None);
+        };
+        let ready = since + self.params.ready;
+        match cx.time() < ready {
+            true => (Drive::Unknown, Some(ready)),
+            false => (Drive::Voltage(Voltage::from(self.params.vref_plus)), None),
+        }
     }
 
     /// Start working the conversions out, as the chip starts to run.

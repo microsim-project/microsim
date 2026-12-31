@@ -611,6 +611,17 @@ maximum = "1.545 V"
 conditions = "VCC = 2.4 V to 3.6 V"
 checked = true
 
+# SLASE59F table 5-12: the buffered 1.2-V reference that PMMCTL2's EXTREFEN
+# puts on P1.4/A4/VREF+. Table 5-1 gives VREF,1.2V as 1.158 V to 1.242 V, with
+# no load: these are with 1 mA.
+[parameter."VREF+"]
+type = "voltage"
+minimum = "1.15 V"
+typical = "1.19 V"
+maximum = "1.23 V"
+conditions = "EXTREFEN = 1 with 1-mA load current, VCC = 2 V, 3 V"
+checked = true
+
 # SLASE59F table 5-22: the "Sample time required if channel 12 is selected",
 # the temperature sensor, in active mode and the LPMs above LPM3. It is 100 us
 # in LPM3, in which SLAZ664S ADC50 has the sensor's results on ACLK erroneous.
