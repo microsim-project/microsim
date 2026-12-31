@@ -1,0 +1,7 @@
+# The registers of PSM. RP2350 datasheet, build f6dffdf503a8, section 7.4.4.
+
+[register]
+FRCE_ON = { offset = 0x00, reset = 0x0000_0000 }
+FRCE_OFF = { offset = 0x04, reset = 0x0000_0000 }
+WDSEL = { offset = 0x08, reset = 0x0000_0000 }
+DONE = { offset = 0x0C, reset = 0x0000_0000 }

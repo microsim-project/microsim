@@ -3,3 +3,4 @@
 
 mod boot_rom;
 mod keyboard;
+mod rp2350_description;

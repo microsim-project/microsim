@@ -159,7 +159,8 @@ A = 0x1000
 Z = 0x1001
 
 # The core: [core.arm] for an ARMv6-M one, [core.armv7m], [core.armv8m],
-# [core.avr], [core.w65c02s], [core.stm8], [core.msp430] or [core.msp430x].
+# [core.avr], [core.w65c02s], [core.stm8], [core.msp430], [core.msp430x] or
+# [core.hazard3].
 [core.arm]
 cpuid = 0x410C_C601
 priority_bits = 2
@@ -259,6 +260,18 @@ reset_hz = 12_000_000
 #
 # For a TI MSP430 with CPUX, of 20 bits, which has no options either:
 # [core.msp430x]
+#
+# For a Hazard3, a RISC-V core, reset_vector is the address of its first
+# instruction, and mtvec what the CSR of that name resets to:
+# [core.hazard3]
+# reset_vector = 0x7DFC
+# mtvec = 0x7FFC
+# interrupts = 52
+# reset_hz = 11_000_000
+
+# Optional: the core that the chip can run in place of the first, given in the
+# same way, for a chip with two architectures. The RP2350 has a Hazard3 for each
+# Cortex-M33: [alternative_core.hazard3].
 
 # The memories. The space may be left out where the family has only one. A
 # memory without a size has it from each part.

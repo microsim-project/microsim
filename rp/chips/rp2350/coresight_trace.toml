@@ -1,0 +1,6 @@
+# The registers of CORESIGHT_TRACE. RP2350 datasheet, build f6dffdf503a8,
+# section 3.5.7.3.
+
+[register]
+CTRL_STATUS = { offset = 0x00, reset = 0x0000_0001 }
+TRACE_CAPTURE_FIFO = { offset = 0x04, reset = 0x0000_0000 }

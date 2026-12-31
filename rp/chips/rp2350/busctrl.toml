@@ -1,0 +1,15 @@
+# The registers of BUSCTRL. RP2350 datasheet, build f6dffdf503a8, section
+# 12.15.4.3.
+
+[register]
+BUS_PRIORITY = { offset = 0x00, reset = 0x0000_0000 }
+BUS_PRIORITY_ACK = { offset = 0x04, reset = 0x0000_0000 }
+PERFCTR_EN = { offset = 0x08, reset = 0x0000_0000 }
+PERFCTR0 = { offset = 0x0C, reset = 0x0000_0000 }
+PERFSEL0 = { offset = 0x10, reset = 0x0000_001F }
+PERFCTR1 = { offset = 0x14, reset = 0x0000_0000 }
+PERFSEL1 = { offset = 0x18, reset = 0x0000_001F }
+PERFCTR2 = { offset = 0x1C, reset = 0x0000_0000 }
+PERFSEL2 = { offset = 0x20, reset = 0x0000_001F }
+PERFCTR3 = { offset = 0x24, reset = 0x0000_0000 }
+PERFSEL3 = { offset = 0x28, reset = 0x0000_001F }

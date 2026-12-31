@@ -1,0 +1,17 @@
+# The RP2350. RP2350 datasheet, build f6dffdf503a8.
+#
+# The kinds have the name, the offset and the reset value of each register as its
+# table in the datasheet gives them. A bit whose reset value is "undef" is an X.
+# One that is reserved, for which the tables give "-", is as in Raspberry Pi's
+# RP2350.svd. No register is checked until a model uses it.
+
+spaces = ["main"]
+registers_in = "main"
+register_size = 32
+
+# Section 2.1.5: most registers "ignore the width" of an access. Words only is the
+# narrowest choice until the model of the bus does the same.
+widths = [32]
+
+# Interrupts as table 95 counts them.
+interrupt_base = 0

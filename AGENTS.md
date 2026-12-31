@@ -64,7 +64,8 @@ Only what the names do not say:
   from which `avr/tests/firmware/build.sh` builds a sketch, the Leonardo's boot
   loader, the Uno's USB to serial firmware and two of LUFA's demos, and the
   Pico SDK, with which `rp/tests/firmware/build.sh` builds five programs, two
-  of them with TinyUSB, a submodule of the SDK. With that
+  of them with TinyUSB, a submodule of the SDK. A test of `rp` reads the SDK's
+  SVD of the RP2350. With TinyUSB
   `stm32/tests/firmware/u545/build.sh` builds a serial port over USB. From
   Nordic's nrfx, `nrf/tests/firmware/build.sh` builds the nRF52840's programs,
   one of them with TinyUSB:

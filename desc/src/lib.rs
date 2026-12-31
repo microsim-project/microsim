@@ -1,7 +1,7 @@
 #![doc = include_str!("../FORMAT.md")]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+use std::{fmt, iter};
 
 use microsim_core::ComponentId;
 use microsim_core::chip::{SpeedGrade, SupplyPin};
@@ -30,6 +30,9 @@ pub struct Chip {
     /// their numbers.
     pub revisions: Vec<Revision>,
     pub core: Core,
+    /// The core that the chip can run in place of `core`, if it has two
+    /// architectures, as the RP2350 has a Hazard3 next to each Cortex-M33.
+    pub alternative_core: Option<Core>,
     pub memories: Vec<Memory>,
     pub parts: Vec<Part>,
     /// In the order of their names.
@@ -301,6 +304,23 @@ pub enum Core {
     Stm8(Stm8Core),
     Msp430(Msp430Core),
     Msp430x(Msp430Core),
+    Hazard3(Hazard3Core),
+}
+
+impl Core {
+    /// Whether its description has been checked against the datasheet.
+    pub fn checked(&self) -> bool {
+        match self {
+            Core::Arm(core) => core.checked,
+            Core::Armv7m(core) => core.checked,
+            Core::Armv8m(core) => core.checked,
+            Core::Avr(core) => core.checked,
+            Core::W65c02s(core) => core.checked,
+            Core::Stm8(core) => core.checked,
+            Core::Msp430(core) | Core::Msp430x(core) => core.checked,
+            Core::Hazard3(core) => core.checked,
+        }
+    }
 }
 
 /// An ARMv6-M core, such as the Cortex-M0+, and the options the chip's
@@ -474,6 +494,21 @@ pub struct Stm8Core {
 /// A TI MSP430 core, the 16-bit CPU or CPUX, which has no options.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Msp430Core {
+    pub checked: bool,
+}
+
+/// A Hazard3, a RISC-V core, with the options of the RP2350's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hazard3Core {
+    /// The address of the first instruction after reset.
+    pub reset_vector: u32,
+    /// What the CSR mtvec resets to, where traps go until firmware sets it.
+    pub mtvec: u32,
+    /// The number of external interrupts, 1 to 512, as the Hazard3 allows
+    /// (86fc4e3 section 2.1.4).
+    pub interrupts: u32,
+    /// The core clock after reset.
+    pub reset_hz: u64,
     pub checked: bool,
 }
 
@@ -959,17 +994,11 @@ impl Chip {
     /// peripheral is checked.
     pub fn unchecked(&self) -> Vec<String> {
         let mut unchecked = Vec::new();
-        let checked = match &self.core {
-            Core::Arm(core) => core.checked,
-            Core::Armv7m(core) => core.checked,
-            Core::Armv8m(core) => core.checked,
-            Core::Avr(core) => core.checked,
-            Core::W65c02s(core) => core.checked,
-            Core::Stm8(core) => core.checked,
-            Core::Msp430(core) | Core::Msp430x(core) => core.checked,
-        };
-        if !checked {
+        if !self.core.checked() {
             unchecked.push("core".to_owned());
+        }
+        if self.alternative_core.as_ref().is_some_and(|core| !core.checked()) {
+            unchecked.push("alternative core".to_owned());
         }
         for memory in self.memories.iter().filter(|memory| !memory.checked) {
             unchecked.push(format!("memory {}", memory.name));
@@ -1533,36 +1562,56 @@ fn io_port(core: &file::ArmCore) -> Result<Option<(u32, u32)>, Error> {
     Ok(port)
 }
 
+/// A Hazard3, as its chip file gives it.
+fn hazard3(core: &file::Hazard3Core) -> Result<Core, Error> {
+    if !(1..=512).contains(&core.interrupts) {
+        return invalid(
+            CHIP,
+            format!("a Hazard3 has 1 to 512 interrupts, not {}", core.interrupts),
+        );
+    }
+    let &file::Hazard3Core { reset_vector, mtvec, interrupts, reset_hz, checked } = core;
+    Ok(Core::Hazard3(Hazard3Core { reset_vector, mtvec, interrupts, reset_hz, checked }))
+}
+
+/// A core, as its chip file gives it.
+fn core(core: &file::Core) -> Result<Core, Error> {
+    Ok(match core {
+        file::Core::Arm(core) => Core::Arm(ArmCore {
+            cpuid: core.cpuid,
+            priority_bits: core.priority_bits,
+            interrupts: core.interrupts,
+            vtor: core.vtor,
+            multiply_cycles: core.multiply_cycles,
+            io_port: io_port(core)?,
+            systick: core.systick.as_ref().map(|systick| Systick {
+                divider: systick.divider,
+                calibration: systick.calibration,
+            }),
+            reset_hz: core.reset_hz,
+            checked: core.checked,
+        }),
+        file::Core::Armv7m(core) => armv7m(core)?,
+        file::Core::Armv8m(core) => armv8m(core)?,
+        file::Core::Avr(core) => avr(core),
+        file::Core::W65c02s(core) => Core::W65c02s(W65c02sCore { checked: core.checked }),
+        file::Core::Stm8(core) => {
+            Core::Stm8(Stm8Core { sp_reset: core.sp_reset, checked: core.checked })
+        }
+        file::Core::Msp430(core) => Core::Msp430(Msp430Core { checked: core.checked }),
+        file::Core::Msp430x(core) => Core::Msp430x(Msp430Core { checked: core.checked }),
+        file::Core::Hazard3(core) => hazard3(core)?,
+    })
+}
+
 impl Loader<'_> {
     fn chip(&self, chip: &file::Chip) -> Result<Chip, Error> {
-        let core = match &chip.core {
-            file::Core::Arm(core) => Core::Arm(ArmCore {
-                cpuid: core.cpuid,
-                priority_bits: core.priority_bits,
-                interrupts: core.interrupts,
-                vtor: core.vtor,
-                multiply_cycles: core.multiply_cycles,
-                io_port: io_port(core)?,
-                systick: core.systick.as_ref().map(|systick| Systick {
-                    divider: systick.divider,
-                    calibration: systick.calibration,
-                }),
-                reset_hz: core.reset_hz,
-                checked: core.checked,
-            }),
-            file::Core::Armv7m(core) => armv7m(core)?,
-            file::Core::Armv8m(core) => armv8m(core)?,
-            file::Core::Avr(core) => avr(core),
-            file::Core::W65c02s(core) => Core::W65c02s(W65c02sCore { checked: core.checked }),
-            file::Core::Stm8(core) => {
-                Core::Stm8(Stm8Core { sp_reset: core.sp_reset, checked: core.checked })
-            }
-            file::Core::Msp430(core) => Core::Msp430(Msp430Core { checked: core.checked }),
-            file::Core::Msp430x(core) => Core::Msp430x(Msp430Core { checked: core.checked }),
-        };
+        let core = core(&chip.core)?;
+        let alternative_core = chip.alternative_core.as_ref().map(self::core).transpose()?;
         let memories = self.memories(chip)?;
+        let cores: Vec<_> = iter::once(&core).chain(&alternative_core).collect();
         let peripherals = chip.peripheral.iter();
-        let peripherals = peripherals.map(|(name, given)| self.peripheral(name, given, &core));
+        let peripherals = peripherals.map(|(name, given)| self.peripheral(name, given, &cores));
         let peripherals = peripherals.collect::<Result<_, _>>()?;
         let shared = self.shared(chip)?;
         let pads = self.pads(chip)?;
@@ -1587,6 +1636,7 @@ impl Loader<'_> {
             name: chip.name.clone(),
             revisions: revisions(&chip.revisions)?,
             core,
+            alternative_core,
             memories,
             parts,
             peripherals,
@@ -1699,7 +1749,7 @@ impl Loader<'_> {
         &self,
         name: &str,
         peripheral: &file::Peripheral,
-        core: &Core,
+        cores: &[&Core],
     ) -> Result<Peripheral, Error> {
         let Some(kind) = self.kinds.get(&peripheral.kind[..]) else {
             return invalid(
@@ -1764,7 +1814,7 @@ impl Loader<'_> {
         }
         registers.sort_by_key(|register| register.address);
 
-        let interrupts = self.interrupts(name, peripheral, kind, core)?;
+        let interrupts = self.interrupts(name, peripheral, kind, cores)?;
 
         let gate = gate(name, peripheral)?;
 
@@ -1884,7 +1934,7 @@ impl Loader<'_> {
         name: &str,
         peripheral: &file::Peripheral,
         kind: &Kind,
-        core: &Core,
+        cores: &[&Core],
     ) -> Result<Vec<Interrupt>, Error> {
         let given: BTreeSet<_> = peripheral.interrupts.keys().collect();
         let named: BTreeSet<_> = kind.file.interrupts.iter().collect();
@@ -1901,35 +1951,8 @@ impl Loader<'_> {
             let Some(number) = written.checked_sub(self.family.file.interrupt_base) else {
                 return invalid(CHIP, format!("{name}'s {interrupt} has number {written}"));
             };
-            // An MSP430's vectors are 0FFC0h to 0FFFEh, 32 of them, the
-            // last of which is reset's, SLAU144K section 2.2.4. CPUX on the
-            // FR2xx has 64 from 0FF80h, SLAU445I section 1.3.6.
-            let vectors = match core {
-                Core::Msp430(_) => Some(("an MSP430's", 31)),
-                Core::Msp430x(_) => Some(("an MSP430X's", 63)),
-                _ => None,
-            };
-            if let Some((whose, reset)) = vectors
-                && number >= reset
-            {
-                return invalid(
-                    CHIP,
-                    format!("{name}'s {interrupt} is {number}, but {whose} are 0 to {}", reset - 1),
-                );
-            }
-            let count = match core {
-                Core::Arm(arm) => Some(arm.interrupts),
-                Core::Armv7m(arm) => Some(arm.interrupts),
-                Core::Armv8m(arm) => Some(arm.interrupts),
-                _ => None,
-            };
-            if let Some(count) = count
-                && number >= count
-            {
-                return invalid(
-                    CHIP,
-                    format!("{name}'s {interrupt} is {number}, but the core has {count}"),
-                );
+            for core in cores {
+                interrupt_check(name, interrupt, number, core)?;
             }
             let sleep_modes = &self.family.file.sleep_modes;
             if let Some(mode) = entry.wakeup().iter().find(|mode| !sleep_modes.contains(mode)) {
@@ -2239,6 +2262,43 @@ impl Loader<'_> {
         }
         Ok(packages)
     }
+}
+
+/// Refuse the `number` of the peripheral `name`'s `interrupt` if `core` has no
+/// such interrupt.
+fn interrupt_check(name: &str, interrupt: &str, number: u32, core: &Core) -> Result<(), Error> {
+    // An MSP430's vectors are 0FFC0h to 0FFFEh, 32 of them, the last of which
+    // is reset's, SLAU144K section 2.2.4. CPUX on the FR2xx has 64 from 0FF80h,
+    // SLAU445I section 1.3.6.
+    let vectors = match core {
+        Core::Msp430(_) => Some(("an MSP430's", 31)),
+        Core::Msp430x(_) => Some(("an MSP430X's", 63)),
+        _ => None,
+    };
+    if let Some((whose, reset)) = vectors
+        && number >= reset
+    {
+        return invalid(
+            CHIP,
+            format!("{name}'s {interrupt} is {number}, but {whose} are 0 to {}", reset - 1),
+        );
+    }
+    let count = match core {
+        Core::Arm(arm) => Some(arm.interrupts),
+        Core::Armv7m(arm) => Some(arm.interrupts),
+        Core::Armv8m(arm) => Some(arm.interrupts),
+        Core::Hazard3(core) => Some(core.interrupts),
+        _ => None,
+    };
+    if let Some(count) = count
+        && number >= count
+    {
+        return invalid(
+            CHIP,
+            format!("{name}'s {interrupt} is {number}, but the core has {count}"),
+        );
+    }
+    Ok(())
 }
 
 /// What the chip is supplied through. A supply is not a pad too.

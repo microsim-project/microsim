@@ -52,6 +52,8 @@ What changes for users of `microsim-rp`.
   one.
 - RP2040: a corrupted ACK hangs the USB controller until RESETS resets it, and
   is a finding of the kind `Erratum` (RP2040-E15). It was a fault.
+- Adds the description of the RP2350, `rp2350::description`. No chip can be built
+  from it, as none of its peripherals has a model.
 
 ## 0.2.0
 

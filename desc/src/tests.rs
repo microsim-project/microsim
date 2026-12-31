@@ -504,6 +504,64 @@ fn an_msp430x_core_has_no_options() {
     assert_eq!(chip.core, Core::Msp430x(Msp430Core { checked: true }));
 }
 
+/// The Arm sample with `core` in place of its own.
+fn with_core(core: &str) -> Result<Chip, Error> {
+    let arm_core =
+        &ARM_CHIP[ARM_CHIP.find("[core.arm]").unwrap()..ARM_CHIP.find("[memory]").unwrap()];
+    load(ARM_FAMILY, &arm_kinds(), &with(ARM_CHIP, arm_core, core))
+}
+
+/// The fields of a Hazard3: the RP2350's, with `interrupts`.
+fn hazard3(interrupts: u32) -> String {
+    format!(
+        "reset_vector = 0x7DFC\nmtvec = 0x7FFC\ninterrupts = {interrupts}\nreset_hz = 11_000_000\n"
+    )
+}
+
+#[test]
+fn a_hazard3_core_is_as_the_chip_file_gives_it() {
+    let chip = with_core(&format!("[core.hazard3]\n{}checked = true\n\n", hazard3(52))).unwrap();
+    let core = Hazard3Core {
+        reset_vector: 0x7DFC,
+        mtvec: 0x7FFC,
+        interrupts: 52,
+        reset_hz: 11_000_000,
+        checked: true,
+    };
+    assert_eq!((chip.core, chip.alternative_core), (Core::Hazard3(core), None));
+}
+
+/// Hazard3 86fc4e3, NUM_IRQS: "Minimum 1, maximum 512".
+#[test]
+fn a_hazard3_core_with_none_or_more_than_512_interrupts_is_refused() {
+    for interrupts in [0, 513] {
+        let error = with_core(&format!("[core.hazard3]\n{}\n", hazard3(interrupts))).unwrap_err();
+        let expected = format!("a Hazard3 has 1 to 512 interrupts, not {interrupts}");
+        assert_eq!(error.message, expected);
+    }
+    assert!(with_core(&format!("[core.hazard3]\n{}\n", hazard3(512))).is_ok());
+}
+
+/// The Arm sample's core with a Hazard3 as its alternative.
+fn two_architectures(interrupts: u32) -> Result<Chip, Error> {
+    let alternative = format!("[alternative_core.hazard3]\n{}\n[memory]", hazard3(interrupts));
+    load(ARM_FAMILY, &arm_kinds(), &with(ARM_CHIP, "[memory]", &alternative))
+}
+
+#[test]
+fn a_chip_may_have_an_alternative_core() {
+    let chip = two_architectures(52).unwrap();
+    assert!(matches!(chip.core, Core::Arm(_)));
+    assert!(matches!(chip.alternative_core, Some(Core::Hazard3(_))));
+    assert!(chip.unchecked().contains(&"alternative core".to_owned()));
+}
+
+#[test]
+fn an_interrupt_beyond_the_alternative_cores_count_is_refused() {
+    let message = two_architectures(28).unwrap_err().message;
+    assert!(message.contains("but the core has 28"), "{message}");
+}
+
 #[test]
 fn an_stm8_core_has_its_stack_pointer_after_reset() {
     let arm_core =

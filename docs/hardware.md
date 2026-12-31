@@ -90,7 +90,8 @@ A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
 ## Cores without a chip
 
 `microsim-riscv` has the [Hazard3][hazard3] core of the [RP2350][rp2350], on a
-bare machine with only flash and RAM. The RP2350 itself is not modelled.
+bare machine with only flash and RAM. The RP2350 itself is described, but not
+modelled.
 
 It also has the QingKe V2A core of the [CH32V003][ch32v003], on a bare machine
 of its own. It runs RV32EC and XW, WCH's own 16-bit loads and stores. Its

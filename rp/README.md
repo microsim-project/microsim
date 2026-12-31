@@ -1,6 +1,7 @@
 # microsim-rp
 
-Raspberry Pi's microcontrollers for Microsim: the RP2040.
+Raspberry Pi's microcontrollers for Microsim: the RP2040, and the description of
+the RP2350, which has no model.
 
 A peripheral that is not modelled stops the run with a fault that names it when
 the firmware touches it.

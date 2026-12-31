@@ -1,0 +1,749 @@
+# The RP2350. RP2350 datasheet, build f6dffdf503a8.
+#
+# The peripherals are not checked, and neither are their registers, until a
+# model uses them. Compared with Raspberry Pi's RP2350.svd by a test.
+#
+# Two ranges of the address map are the cores' own and left out: the
+# Cortex-M33's private peripherals, but for the EPPB, and the CoreSight
+# components from 0x4014_0000 on, which are for a debugger.
+
+name = "RP2350"
+
+# Section 3.9: each of the two processor sockets has "either a Cortex-M33
+# processor" "or a Hazard3 processor", and by default, "on devices where both
+# architectures are available, the default is Arm".
+#
+# Section 3.7.2 gives the options. Table 206 gives the CPUID, r1p0.
+#
+# Not checked, for what this format cannot say: the coprocessors (section 3.6),
+# and the SysTick's reference, a tick from the tick generators (section 8.5).
+# Its calibration value is "hardwired" to 100,000 by section 8.5 and 0 by the
+# table of SYST_CALIB in section 3.7.5. Nor is the clock after reset one value:
+# see fROSC.
+[core.armv8m]
+cpuid = 0x411F_D210
+priority_bits = 4
+interrupts = 52
+dsp = true
+fpu = true
+mpu_regions = 8
+security = { sau_regions = 8, mpu_regions = 8 }
+reset_hz = 11_000_000
+
+# Section 5.4.1 has the "RISC-V Entry Point" at 0x7DFC of the boot ROM. Table
+# 394 gives MTVEC, whose BASE of 0x1FFF is in units of 4 bytes, and table 387
+# the interrupts. The clock is the nominal one of fROSC.
+[alternative_core.hazard3]
+reset_vector = 0x0000_7DFC
+mtvec = 0x0000_7FFC
+interrupts = 52
+reset_hz = 11_000_000
+checked = true
+
+# Section 4.1: "A 32 kB read-only memory (ROM) appears at address 0x00000000".
+# Section 4.2: "a total of 520 kB" of SRAM "starting at 0x20000000". Section
+# 4.3: the boot RAM is "a 1 kB (256 x 32-bit) SRAM", at BOOTRAM_BASE. Section
+# 12.7: "The USB controller has 4 kB of dual-port SRAM", at USBCTRL_DPRAM_BASE.
+#
+# Section 2.2.2: the XIP segment has "various mirrors of a 64 MB space which is
+# mapped to external memory devices". Section 3.8.2.2 has their ends. The
+# maintenance space is write-only.
+#
+# Section 13.1: the one-time programmable memory reads through four aliases.
+# Of the two with error correction "Only the first 8 kB is populated". The raw
+# ones have a word for each of the 4096 rows.
+[memory]
+rom = { start = 0x0000_0000, size = 0x8000, checked = true }
+sram = { start = 0x2000_0000, size = 0x8_2000, checked = true }
+boot_ram = { start = 0x400E_0000, size = 0x400, checked = true }
+usb_dpsram = { start = 0x5010_0000, size = 0x1000, checked = true }
+xip = { start = 0x1000_0000, size = 0x0400_0000, checked = true }
+xip_nocache_noalloc = { start = 0x1400_0000, size = 0x0400_0000, checked = true }
+xip_maintenance = { start = 0x1800_0000, size = 0x0400_0000, checked = true }
+xip_nocache_noalloc_notranslate = { start = 0x1C00_0000, size = 0x0400_0000, checked = true }
+otp_data = { start = 0x4013_0000, size = 0x2000, checked = true }
+otp_data_raw = { start = 0x4013_4000, size = 0x4000, checked = true }
+otp_data_guarded = { start = 0x4013_8000, size = 0x2000, checked = true }
+otp_data_raw_guarded = { start = 0x4013_C000, size = 0x4000, checked = true }
+
+# The peripherals. Tables 13 to 16 give the bases, and table 95 the interrupts.
+# Section 2.1.3: "Each peripheral register block is allocated 4 kB of address
+# space", which comes again at 0x1000, 0x2000 and 0x3000 for atomic access.
+# The boot RAM's write-once registers and boot locks are in the block that
+# starts with the boot RAM.
+#
+# Interrupts 40 and 41 are the cores' cross-trigger interfaces, which are not
+# described, and 46 to 51 have no source.
+
+[peripheral.SYSINFO]
+kind = "sysinfo"
+base = 0x4000_0000
+size = 0x1000
+
+[peripheral.SYSCFG]
+kind = "syscfg"
+base = 0x4000_8000
+size = 0x1000
+
+[peripheral.CLOCKS]
+kind = "clocks"
+base = 0x4001_0000
+size = 0x1000
+interrupts = { IRQ = 30 }
+
+[peripheral.PSM]
+kind = "psm"
+base = 0x4001_8000
+size = 0x1000
+
+[peripheral.RESETS]
+kind = "resets"
+base = 0x4002_0000
+size = 0x1000
+
+[peripheral.IO_BANK0]
+kind = "io_bank0"
+base = 0x4002_8000
+size = 0x1000
+interrupts = { IO_IRQ_BANK0 = 21, IO_IRQ_BANK0_NS = 22 }
+
+[peripheral.IO_QSPI]
+kind = "io_qspi"
+base = 0x4003_0000
+size = 0x1000
+interrupts = { IO_IRQ_QSPI = 23, IO_IRQ_QSPI_NS = 24 }
+
+[peripheral.PADS_BANK0]
+kind = "pads_bank0"
+base = 0x4003_8000
+size = 0x1000
+
+[peripheral.PADS_QSPI]
+kind = "pads_qspi"
+base = 0x4004_0000
+size = 0x1000
+
+[peripheral.XOSC]
+kind = "xosc"
+base = 0x4004_8000
+size = 0x1000
+
+[peripheral.PLL_SYS]
+kind = "pll"
+base = 0x4005_0000
+size = 0x1000
+interrupts = { IRQ = 42 }
+
+[peripheral.PLL_USB]
+kind = "pll"
+base = 0x4005_8000
+size = 0x1000
+interrupts = { IRQ = 43 }
+
+[peripheral.ACCESSCTRL]
+kind = "accessctrl"
+base = 0x4006_0000
+size = 0x1000
+
+[peripheral.BUSCTRL]
+kind = "busctrl"
+base = 0x4006_8000
+size = 0x1000
+
+[peripheral.UART0]
+kind = "uart"
+base = 0x4007_0000
+size = 0x1000
+interrupts = { IRQ = 33 }
+
+[peripheral.UART1]
+kind = "uart"
+base = 0x4007_8000
+size = 0x1000
+interrupts = { IRQ = 34 }
+
+[peripheral.SPI0]
+kind = "spi"
+base = 0x4008_0000
+size = 0x1000
+interrupts = { IRQ = 31 }
+
+[peripheral.SPI1]
+kind = "spi"
+base = 0x4008_8000
+size = 0x1000
+interrupts = { IRQ = 32 }
+
+[peripheral.I2C0]
+kind = "i2c"
+base = 0x4009_0000
+size = 0x1000
+interrupts = { IRQ = 36 }
+
+[peripheral.I2C1]
+kind = "i2c"
+base = 0x4009_8000
+size = 0x1000
+interrupts = { IRQ = 37 }
+
+[peripheral.ADC]
+kind = "adc"
+base = 0x400A_0000
+size = 0x1000
+interrupts = { IRQ_FIFO = 35 }
+
+[peripheral.PWM]
+kind = "pwm"
+base = 0x400A_8000
+size = 0x1000
+interrupts = { IRQ_WRAP_0 = 8, IRQ_WRAP_1 = 9 }
+
+[peripheral.TIMER0]
+kind = "timer"
+base = 0x400B_0000
+size = 0x1000
+interrupts = { IRQ_0 = 0, IRQ_1 = 1, IRQ_2 = 2, IRQ_3 = 3 }
+
+[peripheral.TIMER1]
+kind = "timer"
+base = 0x400B_8000
+size = 0x1000
+interrupts = { IRQ_0 = 4, IRQ_1 = 5, IRQ_2 = 6, IRQ_3 = 7 }
+
+[peripheral.HSTX_CTRL]
+kind = "hstx_ctrl"
+base = 0x400C_0000
+size = 0x1000
+
+[peripheral.XIP_CTRL]
+kind = "xip_ctrl"
+base = 0x400C_8000
+size = 0x1000
+
+# Table 13 calls it XIP_QMI.
+[peripheral.QMI]
+kind = "qmi"
+base = 0x400D_0000
+size = 0x1000
+
+[peripheral.WATCHDOG]
+kind = "watchdog"
+base = 0x400D_8000
+size = 0x1000
+
+[peripheral.BOOTRAM]
+kind = "bootram"
+base = 0x400E_0000
+size = 0x1000
+
+[peripheral.ROSC]
+kind = "rosc"
+base = 0x400E_8000
+size = 0x1000
+
+# Table 13 has ROSC_BASE twice in place of this one, and section 12.12
+# gives it.
+[peripheral.TRNG]
+kind = "trng"
+base = 0x400F_0000
+size = 0x1000
+interrupts = { IRQ = 39 }
+
+[peripheral.SHA256]
+kind = "sha256"
+base = 0x400F_8000
+size = 0x1000
+
+[peripheral.POWMAN]
+kind = "powman"
+base = 0x4010_0000
+size = 0x1000
+interrupts = { IRQ_POW = 44, IRQ_TIMER = 45 }
+
+[peripheral.TICKS]
+kind = "ticks"
+base = 0x4010_8000
+size = 0x1000
+
+[peripheral.OTP]
+kind = "otp"
+base = 0x4012_0000
+size = 0x1000
+interrupts = { IRQ = 38 }
+
+[peripheral.GLITCH_DETECTOR]
+kind = "glitch_detector"
+base = 0x4015_8000
+size = 0x1000
+
+[peripheral.TBMAN]
+kind = "tbman"
+base = 0x4016_0000
+size = 0x1000
+
+[peripheral.DMA]
+kind = "dma"
+base = 0x5000_0000
+size = 0x1000
+interrupts = { IRQ_0 = 10, IRQ_1 = 11, IRQ_2 = 12, IRQ_3 = 13 }
+
+[peripheral.USBCTRL_REGS]
+kind = "usbctrl_regs"
+base = 0x5011_0000
+size = 0x1000
+interrupts = { USBCTRL_IRQ = 14 }
+
+[peripheral.PIO0]
+kind = "pio"
+base = 0x5020_0000
+size = 0x1000
+interrupts = { IRQ_0 = 15, IRQ_1 = 16 }
+
+[peripheral.PIO1]
+kind = "pio"
+base = 0x5030_0000
+size = 0x1000
+interrupts = { IRQ_0 = 17, IRQ_1 = 18 }
+
+[peripheral.PIO2]
+kind = "pio"
+base = 0x5040_0000
+size = 0x1000
+interrupts = { IRQ_0 = 19, IRQ_1 = 20 }
+
+[peripheral.XIP_AUX]
+kind = "xip_aux"
+base = 0x5050_0000
+size = 0x1000
+
+[peripheral.HSTX_FIFO]
+kind = "hstx_fifo"
+base = 0x5060_0000
+size = 0x1000
+
+[peripheral.CORESIGHT_TRACE]
+kind = "coresight_trace"
+base = 0x5070_0000
+size = 0x1000
+
+# Section 3.1.1: a Secure access also reaches the Non-secure SIO, at
+# 0xD002_0000. FIFO_NS and BELL_NS are its interrupts.
+[peripheral.SIO]
+kind = "sio"
+base = 0xD000_0000
+size = 0x1000
+interrupts = { IRQ_FIFO = 25, IRQ_BELL = 26, IRQ_FIFO_NS = 27, IRQ_BELL_NS = 28, IRQ_MTIMECMP = 29 }
+
+# Only the Cortex-M33s reach it (section 2.2.7), and it ends with its
+# registers.
+[peripheral.EPPB]
+kind = "eppb"
+base = 0xE008_0000
+size = 0xC
+
+# The parts of table 1 without flash. An RP2354A and an RP2354B are the same
+# chip with a W25Q16JV in the package, on the pins of the QSPI bank (section
+# 14.3), which this format cannot say.
+[part]
+RP2350A = { package = "QFN60", checked = true }
+RP2350B = { package = "QFN80", checked = true }
+
+# The pads, by the names of tables 1674 to 1678. None is a port's bit. What each
+# carries besides itself, the functions of section 1.2.3, is not described: the
+# model routes them. So the pads are not checked.
+#
+# Which GPIOs are inputs of the ADC depends on the package: GPIO26 to GPIO29 in
+# the QFN-60, and GPIO40 to GPIO47 in the QFN-80.
+[pad]
+GPIO0 = { port = false, functions = [] }
+GPIO1 = { port = false, functions = [] }
+GPIO2 = { port = false, functions = [] }
+GPIO3 = { port = false, functions = [] }
+GPIO4 = { port = false, functions = [] }
+GPIO5 = { port = false, functions = [] }
+GPIO6 = { port = false, functions = [] }
+GPIO7 = { port = false, functions = [] }
+GPIO8 = { port = false, functions = [] }
+GPIO9 = { port = false, functions = [] }
+GPIO10 = { port = false, functions = [] }
+GPIO11 = { port = false, functions = [] }
+GPIO12 = { port = false, functions = [] }
+GPIO13 = { port = false, functions = [] }
+GPIO14 = { port = false, functions = [] }
+GPIO15 = { port = false, functions = [] }
+GPIO16 = { port = false, functions = [] }
+GPIO17 = { port = false, functions = [] }
+GPIO18 = { port = false, functions = [] }
+GPIO19 = { port = false, functions = [] }
+GPIO20 = { port = false, functions = [] }
+GPIO21 = { port = false, functions = [] }
+GPIO22 = { port = false, functions = [] }
+GPIO23 = { port = false, functions = [] }
+GPIO24 = { port = false, functions = [] }
+GPIO25 = { port = false, functions = [] }
+GPIO26 = { port = false, functions = [] }
+GPIO27 = { port = false, functions = [] }
+GPIO28 = { port = false, functions = [] }
+GPIO29 = { port = false, functions = [] }
+GPIO30 = { port = false, functions = [] }
+GPIO31 = { port = false, functions = [] }
+GPIO32 = { port = false, functions = [] }
+GPIO33 = { port = false, functions = [] }
+GPIO34 = { port = false, functions = [] }
+GPIO35 = { port = false, functions = [] }
+GPIO36 = { port = false, functions = [] }
+GPIO37 = { port = false, functions = [] }
+GPIO38 = { port = false, functions = [] }
+GPIO39 = { port = false, functions = [] }
+GPIO40 = { port = false, functions = [] }
+GPIO41 = { port = false, functions = [] }
+GPIO42 = { port = false, functions = [] }
+GPIO43 = { port = false, functions = [] }
+GPIO44 = { port = false, functions = [] }
+GPIO45 = { port = false, functions = [] }
+GPIO46 = { port = false, functions = [] }
+GPIO47 = { port = false, functions = [] }
+QSPI_SCLK = { port = false, functions = [] }
+QSPI_SS = { port = false, functions = [] }
+QSPI_SD0 = { port = false, functions = [] }
+QSPI_SD1 = { port = false, functions = [] }
+QSPI_SD2 = { port = false, functions = [] }
+QSPI_SD3 = { port = false, functions = [] }
+XOUT = { port = false, functions = [] }
+SWCLK = { port = false, functions = [] }
+SWDIO = { port = false, functions = [] }
+RUN = { port = false, functions = [] }
+USB_DP = { port = false, functions = [] }
+USB_DM = { port = false, functions = [] }
+
+[pad.XIN]
+port = false
+functions = []
+
+# Table 1686: VIL and VIH of XIN with a "Square Wave input", over the range of
+# IOVDD in table 1688.
+[[pad.XIN.thresholds]]
+vcc = 1.62
+low = { of_vcc = 0.35 }
+high = { of_vcc = 0.65 }
+checked = true
+
+# VIL and VIH of the digital pins. Table 1683 gives them at an IOVDD of 2.5 V
+# and of 3.3 V: 0.7 V and 1.7 V, and 0.8 V and 2 V. Between the two they are
+# taken to lie on the line through both.
+#
+# There are none below 2.5 V. "By default, the pad input thresholds are valid
+# for an IOVDD voltage between 2.5V and 3.3 V" (section 9.6), and those that
+# table 1683 gives at 1.8 V need a 1 in the VOLTAGE_SELECT registers.
+[[thresholds]]
+vcc = 2.5
+low = { of_vcc = 0.125, volts = 0.3875 }
+high = { of_vcc = 0.375, volts = 0.7625 }
+checked = true
+
+[[thresholds]]
+vcc = 3.3
+low = { volts = 0.8 }
+high = { volts = 2.0 }
+checked = true
+
+# Table 1683: VOL and VOH of the digital pins, each at "2, 4, 8 or 12mA depending
+# on setting", which is DRIVE of a pad's register. It resets to 4 mA, the
+# standard here (table 1673). Section 14.9.4.1: they are "not hard limits". The
+# datasheet has a maximum only for all pins together, so there is none for a pin
+# here.
+[output.standard]
+checked = true
+
+[[output.standard.levels]]
+vcc = 1.8
+low = { volts = 0.3, current = "4 mA" }
+high = { volts = 1.24, current = "4 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 2.5
+low = { volts = 0.4, current = "4 mA" }
+high = { volts = 1.78, current = "4 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 3.3
+low = { volts = 0.5, current = "4 mA" }
+high = { volts = 2.62, current = "4 mA" }
+checked = true
+
+[output.drive_2mA]
+checked = true
+
+[[output.drive_2mA.levels]]
+vcc = 1.8
+low = { volts = 0.3, current = "2 mA" }
+high = { volts = 1.24, current = "2 mA" }
+checked = true
+
+[[output.drive_2mA.levels]]
+vcc = 2.5
+low = { volts = 0.4, current = "2 mA" }
+high = { volts = 1.78, current = "2 mA" }
+checked = true
+
+[[output.drive_2mA.levels]]
+vcc = 3.3
+low = { volts = 0.5, current = "2 mA" }
+high = { volts = 2.62, current = "2 mA" }
+checked = true
+
+[output.drive_8mA]
+checked = true
+
+[[output.drive_8mA.levels]]
+vcc = 1.8
+low = { volts = 0.3, current = "8 mA" }
+high = { volts = 1.24, current = "8 mA" }
+checked = true
+
+[[output.drive_8mA.levels]]
+vcc = 2.5
+low = { volts = 0.4, current = "8 mA" }
+high = { volts = 1.78, current = "8 mA" }
+checked = true
+
+[[output.drive_8mA.levels]]
+vcc = 3.3
+low = { volts = 0.5, current = "8 mA" }
+high = { volts = 2.62, current = "8 mA" }
+checked = true
+
+[output.drive_12mA]
+checked = true
+
+[[output.drive_12mA.levels]]
+vcc = 1.8
+low = { volts = 0.3, current = "12 mA" }
+high = { volts = 1.24, current = "12 mA" }
+checked = true
+
+[[output.drive_12mA.levels]]
+vcc = 2.5
+low = { volts = 0.4, current = "12 mA" }
+high = { volts = 1.78, current = "12 mA" }
+checked = true
+
+[[output.drive_12mA.levels]]
+vcc = 3.3
+low = { volts = 0.5, current = "12 mA" }
+high = { volts = 2.62, current = "12 mA" }
+checked = true
+
+# The ring oscillator's frequency during boot, which the core starts with and for
+# which the datasheet has no symbol. Section 8.3.1: "nominal 11 MHz" and
+# "guaranteed to be in the range 4.6 MHz to 19.6 MHz without randomisation",
+# or to 24 MHz with it. From revision A3 on it is randomised by default.
+[parameter.fROSC]
+type = "frequency"
+minimum = "4.6 MHz"
+typical = "11 MHz"
+maximum = "19.6 MHz"
+conditions = "without randomisation"
+checked = true
+
+# Table 1683: the pulls of the digital pins. It gives no typical value.
+#
+# Not checked, as this format has one range for every supply and the table has
+# three. At 2.5 V the pull-up is 42 to 123 kohm and the pull-down 49 to 180
+# kohm, and at 1.8 V they are 32 to 106 kohm and 35 to 189 kohm.
+[parameter.RPU]
+type = "resistance"
+minimum = "32 kohm"
+maximum = "86 kohm"
+conditions = "IOVDD = 3.3 V"
+
+[parameter.RPD]
+type = "resistance"
+minimum = "36 kohm"
+maximum = "113 kohm"
+conditions = "IOVDD = 3.3 V"
+
+# The supplies. Table 1688 gives the ranges, and sections 6.1.1 to 6.1.7 say
+# what each is for. IOVDD and QSPI_IOVDD have two typical voltages, 1.8 V and
+# 3.3 V, which are left out.
+#
+# QSPI_IOVDD may differ from IOVDD on the chip. Here it may not: it supplies
+# the pads of the QSPI bank, and only a supply without a modelled pad can be on
+# a net of its own.
+#
+# VREG_LX is the switching output of the regulator. On a board it powers DVDD
+# through an inductor, and VREG_FB feeds the filtered output back. Both are
+# described as a capacitor's pin, as nothing models the regulator's external
+# parts. DVDD is on VREG_LX unless the board says otherwise.
+[supply]
+IOVDD = { role = "positive", minimum = "1.62 V", maximum = "3.63 V", checked = true }
+QSPI_IOVDD = { role = "positive", minimum = "1.62 V", maximum = "3.63 V", checked = true }
+DVDD = { role = "positive", apart = true, from = "VREG_LX", minimum = "1.05 V", typical = "1.1 V", maximum = "1.16 V", checked = true }
+VREG_VIN = { role = "positive", apart = true, minimum = "2.7 V", typical = "3.3 V", maximum = "5.5 V", checked = true }
+VREG_AVDD = { role = "positive", apart = true, minimum = "3.135 V", typical = "3.3 V", maximum = "3.63 V", checked = true }
+USB_OTP_VDD = { role = "positive", apart = true, minimum = "3.135 V", typical = "3.3 V", maximum = "3.63 V", checked = true }
+ADC_AVDD = { role = "analog", apart = true, minimum = "1.62 V", typical = "3.3 V", maximum = "3.63 V", checked = true }
+VREG_LX = { role = "capacitor", checked = true }
+VREG_FB = { role = "capacitor", checked = true }
+VREG_PGND = { role = "ground", checked = true }
+GND = { role = "ground", checked = true }
+
+# The pins. Tables 1674 to 1679. GND is the exposed pad, which has no number.
+# Pin 1 is IOVDD in figure 2. Table 1679 leaves it out,
+# and gives pin 54 to IOVDD as well as to QSPI_IOVDD, which figure 2 has there.
+[package.QFN60]
+count = 61
+checked = true
+
+[package.QFN60.pins]
+1 = "IOVDD"
+2 = "GPIO0"
+3 = "GPIO1"
+4 = "GPIO2"
+5 = "GPIO3"
+6 = "DVDD"
+7 = "GPIO4"
+8 = "GPIO5"
+9 = "GPIO6"
+10 = "GPIO7"
+11 = "IOVDD"
+12 = "GPIO8"
+13 = "GPIO9"
+14 = "GPIO10"
+15 = "GPIO11"
+16 = "GPIO12"
+17 = "GPIO13"
+18 = "GPIO14"
+19 = "GPIO15"
+20 = "IOVDD"
+21 = "XIN"
+22 = "XOUT"
+23 = "DVDD"
+24 = "SWCLK"
+25 = "SWDIO"
+26 = "RUN"
+27 = "GPIO16"
+28 = "GPIO17"
+29 = "GPIO18"
+30 = "IOVDD"
+31 = "GPIO19"
+32 = "GPIO20"
+33 = "GPIO21"
+34 = "GPIO22"
+35 = "GPIO23"
+36 = "GPIO24"
+37 = "GPIO25"
+38 = "IOVDD"
+39 = "DVDD"
+40 = "GPIO26"
+41 = "GPIO27"
+42 = "GPIO28"
+43 = "GPIO29"
+44 = "ADC_AVDD"
+45 = "IOVDD"
+46 = "VREG_AVDD"
+47 = "VREG_PGND"
+48 = "VREG_LX"
+49 = "VREG_VIN"
+50 = "VREG_FB"
+51 = "USB_DM"
+52 = "USB_DP"
+53 = "USB_OTP_VDD"
+54 = "QSPI_IOVDD"
+55 = "QSPI_SD3"
+56 = "QSPI_SCLK"
+57 = "QSPI_SD0"
+58 = "QSPI_SD2"
+59 = "QSPI_SD1"
+60 = "QSPI_SS"
+EP = "GND"
+
+# The pins. Tables 1674 to 1679. GND is the exposed pad, which has no number.
+[package.QFN80]
+count = 81
+checked = true
+
+[package.QFN80.pins]
+1 = "GPIO4"
+2 = "GPIO5"
+3 = "GPIO6"
+4 = "GPIO7"
+5 = "IOVDD"
+6 = "GPIO8"
+7 = "GPIO9"
+8 = "GPIO10"
+9 = "GPIO11"
+10 = "DVDD"
+11 = "GPIO12"
+12 = "GPIO13"
+13 = "GPIO14"
+14 = "GPIO15"
+15 = "IOVDD"
+16 = "GPIO16"
+17 = "GPIO17"
+18 = "GPIO18"
+19 = "GPIO19"
+20 = "GPIO20"
+21 = "GPIO21"
+22 = "GPIO22"
+23 = "GPIO23"
+24 = "IOVDD"
+25 = "GPIO24"
+26 = "GPIO25"
+27 = "GPIO26"
+28 = "GPIO27"
+29 = "IOVDD"
+30 = "XIN"
+31 = "XOUT"
+32 = "DVDD"
+33 = "SWCLK"
+34 = "SWDIO"
+35 = "RUN"
+36 = "GPIO28"
+37 = "GPIO29"
+38 = "GPIO30"
+39 = "GPIO31"
+40 = "GPIO32"
+41 = "IOVDD"
+42 = "GPIO33"
+43 = "GPIO34"
+44 = "GPIO35"
+45 = "GPIO36"
+46 = "GPIO37"
+47 = "GPIO38"
+48 = "GPIO39"
+49 = "GPIO40"
+50 = "IOVDD"
+51 = "DVDD"
+52 = "GPIO41"
+53 = "GPIO42"
+54 = "GPIO43"
+55 = "GPIO44"
+56 = "GPIO45"
+57 = "GPIO46"
+58 = "GPIO47"
+59 = "ADC_AVDD"
+60 = "IOVDD"
+61 = "VREG_AVDD"
+62 = "VREG_PGND"
+63 = "VREG_LX"
+64 = "VREG_VIN"
+65 = "VREG_FB"
+66 = "USB_DM"
+67 = "USB_DP"
+68 = "USB_OTP_VDD"
+69 = "QSPI_IOVDD"
+70 = "QSPI_SD3"
+71 = "QSPI_SCLK"
+72 = "QSPI_SD0"
+73 = "QSPI_SD2"
+74 = "QSPI_SD1"
+75 = "QSPI_SS"
+76 = "IOVDD"
+77 = "GPIO0"
+78 = "GPIO1"
+79 = "GPIO2"
+80 = "GPIO3"
+EP = "GND"

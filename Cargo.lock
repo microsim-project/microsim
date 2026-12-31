@@ -635,6 +635,7 @@ dependencies = [
  "microsim-loader",
  "microsim-parts",
  "microsim-proto",
+ "microsim-svd",
 ]
 
 [[package]]

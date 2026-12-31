@@ -1,0 +1,6 @@
+# The registers of HSTX_FIFO. RP2350 datasheet, build f6dffdf503a8, section
+# 12.11.8.
+
+[register]
+STAT = { offset = 0x00, reset = "0b0000_0000_0000_0000_0000_00XX_0000_0000" }
+FIFO = { offset = 0x04, reset = 0x0000_0000 }

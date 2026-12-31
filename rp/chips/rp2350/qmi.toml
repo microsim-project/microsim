@@ -1,0 +1,24 @@
+# The registers of QMI. RP2350 datasheet, build f6dffdf503a8, section 12.14.6.
+
+[register]
+DIRECT_CSR = { offset = 0x00, reset = 0x0180_0000 }
+DIRECT_TX = { offset = 0x04, reset = 0x0000_0000 }
+DIRECT_RX = { offset = 0x08, reset = 0x0000_0000 }
+M0_TIMING = { offset = 0x0C, reset = 0x4000_0004 }
+M0_RFMT = { offset = 0x10, reset = 0x0000_1000 }
+M0_RCMD = { offset = 0x14, reset = 0x0000_A003 }
+M0_WFMT = { offset = 0x18, reset = 0x0000_1000 }
+M0_WCMD = { offset = 0x1C, reset = 0x0000_A002 }
+M1_TIMING = { offset = 0x20, reset = 0x4000_0004 }
+M1_RFMT = { offset = 0x24, reset = 0x0000_1000 }
+M1_RCMD = { offset = 0x28, reset = 0x0000_A003 }
+M1_WFMT = { offset = 0x2C, reset = 0x0000_1000 }
+M1_WCMD = { offset = 0x30, reset = 0x0000_A002 }
+ATRANS0 = { offset = 0x34, reset = 0x0400_0000 }
+ATRANS1 = { offset = 0x38, reset = 0x0400_0400 }
+ATRANS2 = { offset = 0x3C, reset = 0x0400_0800 }
+ATRANS3 = { offset = 0x40, reset = 0x0400_0C00 }
+ATRANS4 = { offset = 0x44, reset = 0x0400_0000 }
+ATRANS5 = { offset = 0x48, reset = 0x0400_0400 }
+ATRANS6 = { offset = 0x4C, reset = 0x0400_0800 }
+ATRANS7 = { offset = 0x50, reset = 0x0400_0C00 }

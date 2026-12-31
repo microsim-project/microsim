@@ -1,0 +1,10 @@
+# The registers of GLITCH_DETECTOR. RP2350 datasheet, build f6dffdf503a8,
+# section 10.9.3.
+
+[register]
+ARM = { offset = 0x00, reset = 0x0000_5BAD }
+DISARM = { offset = 0x04, reset = 0x0000_0000 }
+SENSITIVITY = { offset = 0x08, reset = 0x0000_0000 }
+LOCK = { offset = 0x0C, reset = 0x0000_0000 }
+TRIG_STATUS = { offset = 0x10, reset = 0x0000_0000 }
+TRIG_FORCE = { offset = 0x14, reset = 0x0000_0000 }

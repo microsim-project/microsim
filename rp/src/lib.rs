@@ -1,6 +1,7 @@
 //! Raspberry Pi's microcontrollers for Microsim.
 //!
-//! So far this is the RP2040, in [`rp2040`].
+//! This is the RP2040, in [`rp2040`]. [`rp2350`] has the description of the
+//! RP2350, which has no model.
 
 mod adc;
 pub mod blueprint;
@@ -29,6 +30,7 @@ mod reset;
 mod resets;
 mod rosc;
 pub mod rp2040;
+pub mod rp2350;
 mod rtc;
 mod sio;
 mod spi;

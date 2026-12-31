@@ -89,6 +89,7 @@ pub struct Chip {
     #[serde(default)]
     pub revisions: BTreeMap<String, u32>,
     pub core: Core,
+    pub alternative_core: Option<Core>,
     pub memory: BTreeMap<String, Memory>,
     #[serde(default)]
     pub part: BTreeMap<String, Part>,
@@ -223,6 +224,7 @@ pub enum Core {
     Avr(AvrCore),
     W65c02s(W65c02sCore),
     Stm8(Stm8Core),
+    Hazard3(Hazard3Core),
     Msp430(Msp430Core),
     Msp430x(Msp430Core),
 }
@@ -333,6 +335,17 @@ pub struct W65c02sCore {
 #[serde(deny_unknown_fields)]
 pub struct Stm8Core {
     pub sp_reset: u16,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hazard3Core {
+    pub reset_vector: u32,
+    pub mtvec: u32,
+    pub interrupts: u32,
+    pub reset_hz: u64,
     #[serde(default)]
     pub checked: bool,
 }

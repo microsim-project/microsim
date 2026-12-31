@@ -1,0 +1,58 @@
+# The registers of CLOCKS. RP2350 datasheet, build f6dffdf503a8, section 8.1.7.
+
+interrupts = ["IRQ"]
+
+[register]
+CLK_GPOUT0_CTRL = { offset = 0x00, reset = 0x0000_0000 }
+CLK_GPOUT0_DIV = { offset = 0x04, reset = 0x0001_0000 }
+CLK_GPOUT0_SELECTED = { offset = 0x08, reset = 0x0000_0001 }
+CLK_GPOUT1_CTRL = { offset = 0x0C, reset = 0x0000_0000 }
+CLK_GPOUT1_DIV = { offset = 0x10, reset = 0x0001_0000 }
+CLK_GPOUT1_SELECTED = { offset = 0x14, reset = 0x0000_0001 }
+CLK_GPOUT2_CTRL = { offset = 0x18, reset = 0x0000_0000 }
+CLK_GPOUT2_DIV = { offset = 0x1C, reset = 0x0001_0000 }
+CLK_GPOUT2_SELECTED = { offset = 0x20, reset = 0x0000_0001 }
+CLK_GPOUT3_CTRL = { offset = 0x24, reset = 0x0000_0000 }
+CLK_GPOUT3_DIV = { offset = 0x28, reset = 0x0001_0000 }
+CLK_GPOUT3_SELECTED = { offset = 0x2C, reset = 0x0000_0001 }
+CLK_REF_CTRL = { offset = 0x30, reset = "0b0000_0000_0000_0000_0000_0000_0000_00XX" }
+CLK_REF_DIV = { offset = 0x34, reset = 0x0001_0000 }
+CLK_REF_SELECTED = { offset = 0x38, reset = 0x0000_0001 }
+CLK_SYS_CTRL = { offset = 0x3C, reset = 0x0000_0041 }
+CLK_SYS_DIV = { offset = 0x40, reset = 0x0001_0000 }
+CLK_SYS_SELECTED = { offset = 0x44, reset = 0x0000_0001 }
+CLK_PERI_CTRL = { offset = 0x48, reset = 0x0000_0000 }
+CLK_PERI_DIV = { offset = 0x4C, reset = 0x0001_0000 }
+CLK_PERI_SELECTED = { offset = 0x50, reset = 0x0000_0001 }
+CLK_HSTX_CTRL = { offset = 0x54, reset = 0x0000_0000 }
+CLK_HSTX_DIV = { offset = 0x58, reset = 0x0001_0000 }
+CLK_HSTX_SELECTED = { offset = 0x5C, reset = 0x0000_0001 }
+CLK_USB_CTRL = { offset = 0x60, reset = 0x0000_0000 }
+CLK_USB_DIV = { offset = 0x64, reset = 0x0001_0000 }
+CLK_USB_SELECTED = { offset = 0x68, reset = 0x0000_0001 }
+CLK_ADC_CTRL = { offset = 0x6C, reset = 0x0000_0000 }
+CLK_ADC_DIV = { offset = 0x70, reset = 0x0001_0000 }
+CLK_ADC_SELECTED = { offset = 0x74, reset = 0x0000_0001 }
+DFTCLK_XOSC_CTRL = { offset = 0x78, reset = 0x0000_0000 }
+DFTCLK_ROSC_CTRL = { offset = 0x7C, reset = 0x0000_0000 }
+DFTCLK_LPOSC_CTRL = { offset = 0x80, reset = 0x0000_0000 }
+CLK_SYS_RESUS_CTRL = { offset = 0x84, reset = 0x0000_00FF }
+CLK_SYS_RESUS_STATUS = { offset = 0x88, reset = 0x0000_0000 }
+FC0_REF_KHZ = { offset = 0x8C, reset = 0x0000_0000 }
+FC0_MIN_KHZ = { offset = 0x90, reset = 0x0000_0000 }
+FC0_MAX_KHZ = { offset = 0x94, reset = 0x01FF_FFFF }
+FC0_DELAY = { offset = 0x98, reset = 0x0000_0001 }
+FC0_INTERVAL = { offset = 0x9C, reset = 0x0000_0008 }
+FC0_SRC = { offset = 0xA0, reset = 0x0000_0000 }
+FC0_STATUS = { offset = 0xA4, reset = 0x0000_0000 }
+FC0_RESULT = { offset = 0xA8, reset = 0x0000_0000 }
+WAKE_EN0 = { offset = 0xAC, reset = 0xFFFF_FFFF }
+WAKE_EN1 = { offset = 0xB0, reset = 0x7FFF_FFFF }
+SLEEP_EN0 = { offset = 0xB4, reset = 0xFFFF_FFFF }
+SLEEP_EN1 = { offset = 0xB8, reset = 0x7FFF_FFFF }
+ENABLED0 = { offset = 0xBC, reset = 0x0000_0000 }
+ENABLED1 = { offset = 0xC0, reset = 0x0000_0000 }
+INTR = { offset = 0xC4, reset = 0x0000_0000 }
+INTE = { offset = 0xC8, reset = 0x0000_0000 }
+INTF = { offset = 0xCC, reset = 0x0000_0000 }
+INTS = { offset = 0xD0, reset = 0x0000_0000 }

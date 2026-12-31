@@ -1,0 +1,8 @@
+# The registers of XOSC. RP2350 datasheet, build f6dffdf503a8, section 8.2.8.
+
+[register]
+CTRL = { offset = 0x00, reset = "0x00XX_XXXX" }
+STATUS = { offset = 0x04, reset = "0b0000_0000_0000_0000_000X_0000_0000_00XX" }
+DORMANT = { offset = 0x08, reset = "0xXXXX_XXXX" }
+STARTUP = { offset = 0x0C, reset = "0b0000_0000_000X_0000_00XX_XXXX_XXXX_XXXX" }
+COUNT = { offset = 0x10, reset = 0x0000_0000 }

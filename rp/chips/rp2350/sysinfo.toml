@@ -1,0 +1,8 @@
+# The registers of SYSINFO. RP2350 datasheet, build f6dffdf503a8, section
+# 12.15.1.2.
+
+[register]
+CHIP_ID = { offset = 0x00, reset = 0x3000_4927 }
+PACKAGE_SEL = { offset = 0x04, reset = 0x0000_0000 }
+PLATFORM = { offset = 0x08, reset = 0x0000_0000 }
+GITREF_RP2350 = { offset = 0x14, reset = "0xXXXX_XXXX" }

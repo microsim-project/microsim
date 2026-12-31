@@ -1,0 +1,28 @@
+# The registers of UART0 and UART1. RP2350 datasheet, build f6dffdf503a8,
+# section 12.1.8.
+
+interrupts = ["IRQ"]
+
+[register]
+UARTDR = { offset = 0x000, reset = "0x0000_0XXX" }
+UARTRSR = { offset = 0x004, reset = 0x0000_0000 }
+UARTFR = { offset = 0x018, reset = "0b0000_0000_0000_0000_0000_000X_1001_0XXX" }
+UARTILPR = { offset = 0x020, reset = 0x0000_0000 }
+UARTIBRD = { offset = 0x024, reset = 0x0000_0000 }
+UARTFBRD = { offset = 0x028, reset = 0x0000_0000 }
+UARTLCR_H = { offset = 0x02C, reset = 0x0000_0000 }
+UARTCR = { offset = 0x030, reset = 0x0000_0300 }
+UARTIFLS = { offset = 0x034, reset = 0x0000_0012 }
+UARTIMSC = { offset = 0x038, reset = 0x0000_0000 }
+UARTRIS = { offset = 0x03C, reset = "0x0000_000X" }
+UARTMIS = { offset = 0x040, reset = "0x0000_000X" }
+UARTICR = { offset = 0x044, reset = "0b0000_0000_0000_0000_0000_0XXX_XXXX_XXXX" }
+UARTDMACR = { offset = 0x048, reset = 0x0000_0000 }
+UARTPERIPHID0 = { offset = 0xFE0, reset = 0x0000_0011 }
+UARTPERIPHID1 = { offset = 0xFE4, reset = 0x0000_0010 }
+UARTPERIPHID2 = { offset = 0xFE8, reset = 0x0000_0034 }
+UARTPERIPHID3 = { offset = 0xFEC, reset = 0x0000_0000 }
+UARTPCELLID0 = { offset = 0xFF0, reset = 0x0000_000D }
+UARTPCELLID1 = { offset = 0xFF4, reset = 0x0000_00F0 }
+UARTPCELLID2 = { offset = 0xFF8, reset = 0x0000_0005 }
+UARTPCELLID3 = { offset = 0xFFC, reset = 0x0000_00B1 }

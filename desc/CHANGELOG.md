@@ -24,6 +24,12 @@ What changes for users of `microsim-desc`.
   same name: the addresses of the core's single-cycle I/O port.
 - A family file may say with `pad` how it names the pads of its ports, such as
   `PIO1_5`, and with `port_bits` that one peripheral has the bits of all ports.
+- Breaking: describes the RISC-V core Hazard3 in `[core.hazard3]`: `Core` has a
+  new variant, `Hazard3`.
+- Breaking: `Chip` has a new field, `alternative_core`, and a chip file a table
+  of the same name: the core that a chip with two architectures can run in place
+  of its first.
+- `Core::checked` says whether a core's description is checked.
 
 ## 0.2.0
 

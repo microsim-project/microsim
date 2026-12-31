@@ -1,0 +1,21 @@
+# The registers of TICKS. RP2350 datasheet, build f6dffdf503a8, section 8.5.2.
+
+[register]
+PROC0_CTRL = { offset = 0x00, reset = "0b0000_0000_0000_0000_0000_0000_0000_00X0" }
+PROC0_CYCLES = { offset = 0x04, reset = 0x0000_0000 }
+PROC0_COUNT = { offset = 0x08, reset = "0b0000_0000_0000_0000_0000_000X_XXXX_XXXX" }
+PROC1_CTRL = { offset = 0x0C, reset = "0b0000_0000_0000_0000_0000_0000_0000_00X0" }
+PROC1_CYCLES = { offset = 0x10, reset = 0x0000_0000 }
+PROC1_COUNT = { offset = 0x14, reset = "0b0000_0000_0000_0000_0000_000X_XXXX_XXXX" }
+TIMER0_CTRL = { offset = 0x18, reset = "0b0000_0000_0000_0000_0000_0000_0000_00X0" }
+TIMER0_CYCLES = { offset = 0x1C, reset = 0x0000_0000 }
+TIMER0_COUNT = { offset = 0x20, reset = "0b0000_0000_0000_0000_0000_000X_XXXX_XXXX" }
+TIMER1_CTRL = { offset = 0x24, reset = "0b0000_0000_0000_0000_0000_0000_0000_00X0" }
+TIMER1_CYCLES = { offset = 0x28, reset = 0x0000_0000 }
+TIMER1_COUNT = { offset = 0x2C, reset = "0b0000_0000_0000_0000_0000_000X_XXXX_XXXX" }
+WATCHDOG_CTRL = { offset = 0x30, reset = "0b0000_0000_0000_0000_0000_0000_0000_00X0" }
+WATCHDOG_CYCLES = { offset = 0x34, reset = 0x0000_0000 }
+WATCHDOG_COUNT = { offset = 0x38, reset = "0b0000_0000_0000_0000_0000_000X_XXXX_XXXX" }
+RISCV_CTRL = { offset = 0x3C, reset = "0b0000_0000_0000_0000_0000_0000_0000_00X0" }
+RISCV_CYCLES = { offset = 0x40, reset = 0x0000_0000 }
+RISCV_COUNT = { offset = 0x44, reset = "0b0000_0000_0000_0000_0000_000X_XXXX_XXXX" }

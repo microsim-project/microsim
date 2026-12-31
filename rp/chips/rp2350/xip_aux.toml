@@ -1,0 +1,6 @@
+# The registers of XIP_AUX. RP2350 datasheet, build f6dffdf503a8, section 4.4.6.
+
+[register]
+STREAM = { offset = 0x00, reset = 0x0000_0000 }
+QMI_DIRECT_TX = { offset = 0x04, reset = 0x0000_0000 }
+QMI_DIRECT_RX = { offset = 0x08, reset = 0x0000_0000 }

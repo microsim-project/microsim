@@ -41,6 +41,7 @@ The files are with the crates that model each family:
 | `avr/chips/attiny87`   | ATtiny87, ATtiny167               |
 | `avr/chips/attiny43u`  | ATtiny43U                         |
 | `rp/chips/rp2040`      | RP2040                            |
+| `rp/chips/rp2350`      | RP2350                            |
 | `lpc/chips/lpc55`      | LPC55S69                          |
 | `nrf/chips/nrf52`      | nRF52840                          |
 | `msp430/chips/x2xx`    | MSP430G2553                       |
