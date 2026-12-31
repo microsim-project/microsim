@@ -51,10 +51,10 @@
 //!
 //! The pins of the ports are configured by IOCON and used by the GPIO and the
 //! Flexcomm interfaces, the only functions with a model yet. Of what an
-//! interface can be, that is the USART in asynchronous mode and the SPI. PINT,
-//! with the pins that INPUTMUX selects, and the GINTs have their interrupts. A
-//! board can wire them and the pads of the crystals, as nothing drives or reads
-//! the others.
+//! interface can be, that is the USART in asynchronous mode, the SPI and the
+//! I2C. PINT, with the pins that INPUTMUX selects, and the GINTs have their
+//! interrupts. A board can wire them and the pads of the crystals, as nothing
+//! drives or reads the others.
 //!
 //! # Timing
 //!

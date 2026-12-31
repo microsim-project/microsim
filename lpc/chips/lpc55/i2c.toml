@@ -1,7 +1,6 @@
 # The I2C function of a Flexcomm interface. UM11126 rev 2.8 table 606.
 #
-# Where the table and NXP's SVD give different reset values, it has the table's,
-# unchecked.
+# Compared with the manual.
 
 interrupts = ["global"]
 
@@ -9,19 +8,19 @@ interrupts = ["global"]
 CFG = { offset = 0x800, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000", checked = true }
 STAT = { offset = 0x804, reset = "0bXXXX_XX00_XXXX_0000_0000_1000_X0X0_0001", checked = true }
 INTENSET = { offset = 0x808, reset = "0bXXXX_XX00_XXXX_0X00_0XXX_0XX0_X0X0_XXX0", checked = true }
-INTENCLR = { offset = 0x80C, reset = "0xXXXX_XXXX" }
+INTENCLR = { offset = 0x80C, reset = "0xXXXX_XXXX", checked = true }
 TIMEOUT = { offset = 0x810, reset = "0xXXXX_FFFF", checked = true }
 CLKDIV = { offset = 0x814, reset = "0xXXXX_0000", checked = true }
-INTSTAT = { offset = 0x818, reset = 0x0000_0000 }                                                  # The SVD has 0bXXXX_XX00_XXXX_0X00_0XXX_1XX0_X0X0_XXX1.
+INTSTAT = { offset = 0x818, reset = 0x0000_0000, checked = true }                                  # The SVD has 0bXXXX_XX00_XXXX_0X00_0XXX_1XX0_X0X0_XXX1.
 MSTCTL = { offset = 0x820, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_000X", checked = true }
-MSTTIME = { offset = 0x824, reset = 0x0000_0000 }                                                  # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111_X111.
-MSTDAT = { offset = 0x828, reset = "0xXXXX_XX00" }
+MSTTIME = { offset = 0x824, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111_X111", checked = true }  # By table 617. Table 606 has 0.
+MSTDAT = { offset = 0x828, reset = "0xXXXX_XX00", checked = true }
 SLVCTL = { offset = 0x840, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XX00_XXXX_0X00", checked = true }
-SLVDAT = { offset = 0x844, reset = "0xXXXX_XX00" }
+SLVDAT = { offset = 0x844, reset = "0xXXXX_XX00", checked = true }
 SLVADR0 = { offset = 0x848, reset = "0xXXXX_XX01", checked = true }
 SLVADR1 = { offset = 0x84C, reset = "0xXXXX_XX01", checked = true }
 SLVADR2 = { offset = 0x850, reset = "0xXXXX_XX01", checked = true }
 SLVADR3 = { offset = 0x854, reset = "0xXXXX_XX01", checked = true }
 SLVQUAL0 = { offset = 0x858, reset = "0xXXXX_XX00", checked = true }
 MONRXDAT = { offset = 0x880, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_X000_0000_0000", checked = true }
-ID = { offset = 0xFFC, reset = 0xE030_1300 }                                                       # The SVD has 0x0000_0000.
+ID = { offset = 0xFFC, reset = 0xE030_1300, checked = true }                                       # The SVD has 0x0000_0000.

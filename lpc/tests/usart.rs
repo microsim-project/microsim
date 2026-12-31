@@ -200,7 +200,7 @@ fn a_function_that_an_interface_does_not_have_is_a_fault() {
     let refusal = flexcomm().refusal(CFG, 0);
     assert!(refusal.contains("FLEXCOMM0/I2C0/I2S0/SPI0/USART0"), "{refusal}");
     assert!(refusal.contains("without a function selected"), "{refusal}");
-    for (function, why) in [(3, "the I2C"), (4, "the I2S"), (5, "the I2S"), (6, "a reserved")] {
+    for (function, why) in [(4, "the I2S"), (5, "the I2S"), (6, "a reserved")] {
         let refusal = flexcomm().refusal(PSELID, function);
         assert!(refusal.contains(why), "{refusal}");
     }

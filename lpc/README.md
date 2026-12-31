@@ -7,9 +7,9 @@ image in Secure state or, if it is a TrustZone disabled one, in Non-secure state
 Of the peripherals, it has the clocks and the resets in SYSCON, the oscillators
 and PLLs with their controls in ANACTRL and the PMC, the pins with IOCON and the
 GPIO, their interrupts in PINT and the GINTs, and the Flexcomm interfaces as
-USARTs and SPIs. The flash controller has only its access time. Another stops
-the run with a fault that names it and its register when the firmware touches
-it.
+USARTs, SPIs and I2Cs. The flash controller has only its access time. Another
+stops the run with a fault that names it and its register when the firmware
+touches it.
 
 This crate is part of [Microsim](https://github.com/microsim-project/microsim).
 To simulate a chip or a board, depend on

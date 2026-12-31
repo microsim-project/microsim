@@ -3,6 +3,7 @@
 `blink.c` blinks a pin of an LPC55S69 and lights others by two buttons.
 `hello.c` greets over a USART and answers what comes in. `flash.c` writes to a
 flash chip on the high-speed SPI and reports over a USART what it reads back.
+`eeprom.c` does the same with an EEPROM on I2C.
 They are built with the start-up code, the linker script and the drivers of
 NXP's [MCUXpresso SDK](https://github.com/nxp-mcuxpresso/mcuxsdk-core) and [its
 files for the LPC5500](https://github.com/nxp-mcuxpresso/mcux-devices-lpc), the

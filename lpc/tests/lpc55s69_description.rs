@@ -128,9 +128,9 @@ const NOT_AS_IN_THE_SVD: [&str; 4] =
 /// The same of the Flexcomm interfaces, without the number: the ID in PSELID,
 /// table 599, the reset value of STAT, table 631, "the size for the USART FIFO
 /// is 16 entries", table 650, and SIZE of FIFOCFG with 0x1 for an SPI, table
-/// 662.
-const NOT_AS_IN_THE_SVD_OF_A_FLEXCOMM: [&str; 4] =
-    ["FLEXCOMM.PSELID", "USART.STAT", "USART.FIFOSIZE", "SPI.FIFOCFG"];
+/// 662, and INTSTAT and ID of an I2C, table 606.
+const NOT_AS_IN_THE_SVD_OF_A_FLEXCOMM: [&str; 6] =
+    ["FLEXCOMM.PSELID", "USART.STAT", "USART.FIFOSIZE", "SPI.FIFOCFG", "I2C.INTSTAT", "I2C.ID"];
 
 /// Whether the manual decides against the SVD for the register `name`: also for
 /// those of the GPIO that read the pins, table 344, for whose reset value the
@@ -139,10 +139,11 @@ fn is_not_as_in_the_svd(name: &str) -> bool {
     let of_pins = name.strip_prefix("GPIO.").is_some_and(|register| {
         ["B", "W", "PIN", "MPIN"].iter().any(|name| register.starts_with(name))
     });
-    let of_kind = name.replace(|c: char| c.is_ascii_digit(), "");
+    let (peripheral, register) = name.split_once('.').unwrap();
+    let kind = peripheral.trim_end_matches(|c: char| c.is_ascii_digit());
     of_pins
         || NOT_AS_IN_THE_SVD.contains(&name)
-        || NOT_AS_IN_THE_SVD_OF_A_FLEXCOMM.contains(&&of_kind[..])
+        || NOT_AS_IN_THE_SVD_OF_A_FLEXCOMM.contains(&&format!("{kind}.{register}")[..])
 }
 
 /// A checked register has a reset value on which the manual and the SVD agree,

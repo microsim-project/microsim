@@ -1,12 +1,12 @@
 //! The Flexcomm interfaces: UM11126 rev 2.8 chapter 31.
 //!
 //! An interface is one of several serial peripherals, which the program selects
-//! in PSELID. Of these the USART has a model, in [`crate::usart`], and the SPI,
-//! in [`crate::spi`]. An access to another register before a function is
-//! selected is a fault, as is the selection of one without a model. So is
-//! another function after a first, but for a reset of the interface in between,
-//! as NXP's drivers have it: the manual does not say what the registers hold
-//! then.
+//! in PSELID. Of these the USART has a model, in [`crate::usart`], the SPI, in
+//! [`crate::spi`], and the I2C, in [`crate::i2c`]. An access to another
+//! register before a function is selected is a fault, as is the selection of
+//! one without a model. So is another function after a first, but for a reset
+//! of the interface in between, as NXP's drivers have it: the manual does not
+//! say what the registers hold then.
 //!
 //! The interface is in the domain of its function clock (see
 //! [`crate::clocks`]), which ticks twice in a period of it for the SPI. Its
@@ -25,6 +25,7 @@ use microsim_core::sim::{first, join};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
+use crate::i2c::{self, I2c};
 use crate::pads::{LINES, Line};
 use crate::spi::{self, Spi};
 use crate::usart::{self, Usart};
@@ -59,9 +60,10 @@ pub(crate) const FUNCTIONS: [(&str, u32); 4] =
     [("USART", USART), ("SPI", SPI), ("I2C", I2C), ("I2S", I2S)];
 
 /// The registers that the models of the functions have.
-pub(crate) const REGISTERS_OF: [(&str, u32, [&[Modelled]; 2]); 2] = [
-    ("USART", USART, [usart::REGISTERS, usart::FIFO_REGISTERS]),
-    ("SPI", SPI, [spi::REGISTERS, spi::FIFO_REGISTERS]),
+pub(crate) const REGISTERS_OF: [(&str, u32, &[&[Modelled]]); 3] = [
+    ("USART", USART, &[usart::REGISTERS, usart::FIFO_REGISTERS]),
+    ("SPI", SPI, &[spi::REGISTERS, spi::FIFO_REGISTERS]),
+    ("I2C", I2C, &[i2c::REGISTERS]),
 ];
 
 #[derive(Clone)]
@@ -77,6 +79,7 @@ pub(crate) struct Flexcomm {
     select: u32,
     pub usart: Usart,
     pub spi: Spi,
+    pub i2c: I2c,
 }
 
 impl Flexcomm {
@@ -84,8 +87,16 @@ impl Flexcomm {
     /// the interrupt `irq`.
     pub fn new(number: usize, irq: u32, functions: &[u32], lines: [Line; LINES.len()]) -> Flexcomm {
         let bits = functions.iter().map(|function| 1 << (PRESENT_AT + function - 1));
-        let (usart, spi) = (Usart::new(number, lines), Spi::new(number, lines));
-        Flexcomm { number, irq, lines, present: bits.sum(), select: 0, usart, spi }
+        Flexcomm {
+            number,
+            irq,
+            lines,
+            present: bits.sum(),
+            select: 0,
+            usart: Usart::new(number, lines),
+            spi: Spi::new(number, lines),
+            i2c: I2c::new(number, lines),
+        }
     }
 
     fn function(&self) -> u32 {
@@ -101,8 +112,7 @@ impl Flexcomm {
         }
         let function = value & PERSEL;
         let unmodelled = match function {
-            0 | USART | SPI => None,
-            I2C => Some("the I2C function of a Flexcomm interface"),
+            0 | USART | SPI | I2C => None,
             I2S | I2S_RECEIVE => Some("the I2S function of a Flexcomm interface"),
             _ => Some("a reserved PERSEL of PSELID"),
         };
@@ -139,6 +149,7 @@ impl Flexcomm {
         self.select = 0;
         self.usart = Usart::new(self.number, self.lines);
         self.spi = Spi::new(self.number, self.lines);
+        self.i2c = I2c::new(self.number, self.lines);
     }
 
     /// Have the interface's domain tick twice in a period of its function
@@ -155,6 +166,8 @@ impl Flexcomm {
     fn epoch(&self) -> (u32, u64) {
         match self.function() {
             SPI => (SPI, self.spi.epoch),
+            // It follows the bus also while it is off.
+            I2C => (I2C, 0),
             function => (function, self.usart.epoch),
         }
     }
@@ -163,6 +176,7 @@ impl Flexcomm {
     fn at_work(&self) -> Option<&'static str> {
         match self.function() {
             SPI => self.spi.at_work(),
+            I2C => self.i2c.at_work(),
             _ => self.usart.at_work(),
         }
     }
@@ -197,6 +211,7 @@ async fn functions(cx: &Cx<Bus<Flexcomm>>) {
         let task: Task = match epoch.0 {
             USART if usart_runs => Box::pin(usart::run(cx)),
             SPI if spi_runs => Box::pin(spi::run(cx)),
+            I2C => Box::pin(i2c::run(cx)),
             _ => {
                 over.await;
                 continue;
@@ -238,9 +253,11 @@ impl Block for Flexcomm {
             // Flexcomm Interface function is selected".
             (PID, 0) => Ok(0),
             (PID, SPI) => Ok(spi::ID),
+            (PID, I2C) => Ok(i2c::ID),
             (PID, _) => Ok(usart::ID),
             (_, 0) => Err(NOT_SELECTED),
             (_, SPI) => self.spi.read(offset, cx),
+            (_, I2C) => self.i2c.read(offset),
             _ => self.usart.read(offset, cx),
         }
     }
@@ -251,6 +268,7 @@ impl Block for Flexcomm {
             (PID, _) => Err(Refused::Unmodelled("a write to a register that is only read")),
             (_, 0) => Err(NOT_SELECTED),
             (_, SPI) => self.spi.write(offset, value, cx),
+            (_, I2C) => self.i2c.write(offset, value, cx),
             _ => self.usart.write(offset, value, cx),
         }
     }
@@ -280,6 +298,7 @@ impl Block for Flexcomm {
     fn interrupts(&self, _: u64) -> u64 {
         let requests = match self.function() {
             SPI => self.spi.is_requesting(),
+            I2C => self.i2c.is_requesting(),
             _ => self.usart.is_requesting(),
         };
         if requests { 1 << self.irq } else { 0 }

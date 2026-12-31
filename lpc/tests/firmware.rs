@@ -3,6 +3,7 @@
 
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_parts::memory::eeprom_24xx::{self, Size};
 use microsim_parts::memory::w25q16jv::{self, Part, Timing};
 
 use crate::bench::Bench;
@@ -120,5 +121,32 @@ fn firmware_with_the_sdk_writes_to_a_flash_chip() {
     // the pin, which had floated.
     let edges: Vec<_> = b.0.sim.nets().changes_in(clk, Time::ZERO..).skip(1).take(3).collect();
     assert!((edges[2].time - edges[0].time).as_ps().abs_diff(1_000_000 / 24) < 100);
+    assert_eq!(b.findings(), []);
+}
+
+/// `firmware/eeprom.c`: the I2C driver writes to an EEPROM at 400 kHz, waits
+/// until it acknowledges again, and reads from it by the interrupt.
+#[test]
+fn firmware_with_the_sdk_writes_to_an_eeprom() {
+    let mut b = Bench::running(include_bytes!("firmware/eeprom.elf"));
+    let [sda, scl] = ["PIO0_13", "PIO0_14"].map(|pad| b.0.pad(pad).unwrap());
+    let ground = b.0.sim.net_add("GND");
+    let low = b.net_driver_add(ground);
+    b.drive(low, Drive::Low);
+    for net in [sda, scl] {
+        let pull = b.net_driver_add(net);
+        b.drive(pull, Drive::PullUp);
+    }
+    let pins = eeprom_24xx::Pins { a0: ground, a1: ground, a2: ground, scl, sda, wp: ground };
+    let rails = b.0.rails;
+    let mut board = b.0.sim.component_build("U2", Some("24LC256")).on(rails);
+    let timing = eeprom_24xx::Timing::VCC_2V5;
+    let blank = vec![0xFF; Size::Kbit256.bytes()];
+    let eeprom = eeprom_24xx::add(&mut board, pins, Size::Kbit256, timing, blank);
+    b.wait(Time::from_ms(15)).unwrap();
+    let expected = "The EEPROM remembers\r\n";
+    assert_eq!(text(&b, Time::ZERO), expected);
+    let memory = eeprom.memory(&mut b.0.sim);
+    assert_eq!(&memory[0x1238..][..expected.len()], expected.as_bytes());
     assert_eq!(b.findings(), []);
 }

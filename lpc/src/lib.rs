@@ -13,6 +13,7 @@ mod flexcomm;
 mod gint;
 mod gpio;
 mod groups;
+mod i2c;
 mod inputmux;
 mod iocon;
 pub mod lpc55s69;
