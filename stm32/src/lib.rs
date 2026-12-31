@@ -9,16 +9,6 @@
 //! [`v7m::Mcu`], those of the STM32U5 with their ARMv8-M core as a
 //! [`v8m::Mcu`], and those of the STM32C0 and STM32G0 as an [`Mcu`].
 //!
-//! Each chip has a module, such as [`stm32c031`], with its parts and what
-//! it takes to use one:
-#![cfg_attr(feature = "stm32c0", doc = "```")]
-#![cfg_attr(not(feature = "stm32c0"), doc = "```ignore")]
-//! use microsim_stm32::stm32c031::*;
-//!
-//! let mcu = Standalone::new(Config::new(device())).unwrap();
-//! assert!(mcu.pad("PA5").is_ok());
-//! ```
-//!
 //! Each series needs its feature: `stm32c0`, `stm32f3`, `stm32f4`, `stm32g0` or
 //! `stm32u5`. None is on by default, and `full` turns on all of them.
 //!
@@ -29,6 +19,16 @@
 //! revision 5), DocID026415 (STM32F303xD/E, revision 5), DS10314
 //! (STM32F411xC/E, revision 8), DS14217 (STM32U535xx, revision 5) and DS14216
 //! (STM32U545xx, revision 5).
+//!
+//! Each chip has a module, such as [`stm32c031`], with its parts and what
+//! it takes to use one:
+#![cfg_attr(feature = "stm32c0", doc = "```")]
+#![cfg_attr(not(feature = "stm32c0"), doc = "```ignore")]
+//! use microsim_stm32::stm32c031::*;
+//!
+//! let mcu = Standalone::new(Config::new(device())).unwrap();
+//! assert!(mcu.pad("PA5").is_ok());
+//! ```
 
 #![cfg_attr(
     not(all(

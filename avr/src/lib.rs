@@ -45,6 +45,10 @@
 //! the touch controller and UPDI. The chips' other peripherals fault when the
 //! firmware touches them.
 //!
+//! The chips need the feature of their core: `classic` for the ATmega and
+//! ATtiny chips with the AVRe or AVRe+ core, and `xt` for the ATtiny1614,
+//! ATtiny1616 and ATtiny1617, with the AVRxt core. Neither is on by default.
+//!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
 #![cfg_attr(feature = "classic", doc = "```")]
@@ -54,10 +58,6 @@
 //! let mcu = Standalone::new(Config::new(device())).unwrap();
 //! assert!(mcu.pad("PB5").is_ok());
 //! ```
-//!
-//! The chips need the feature of their core: `classic` for the ATmega and
-//! ATtiny chips with the AVRe or AVRe+ core, and `xt` for the ATtiny1614,
-//! ATtiny1616 and ATtiny1617, with the AVRxt core. Neither is on by default.
 
 #![cfg_attr(
     not(all(feature = "classic", feature = "xt")),
