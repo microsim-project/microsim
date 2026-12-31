@@ -1,7 +1,8 @@
 //! The STM32U5 series, from its description files in `chips/u5`.
 //!
 //! The files cite their sources: the reference manual RM0456 and the
-//! datasheet of each chip, such as DS14216 for the STM32U545xx.
+//! datasheet of each chip: DS14217 for the STM32U535xx and DS14216 for the
+//! STM32U545xx.
 //!
 //! The series has a Cortex-M33 core, so its chips are built as a
 //! [`v8m::Mcu`](microsim_arm::v8m::Mcu).
@@ -84,12 +85,18 @@ const KINDS: &[(&str, &str)] = &[
     ("wwdg", include_str!("../chips/u5/wwdg.toml")),
 ];
 
+const STM32U535_FILE: &str = include_str!("../chips/u5/stm32u535.toml");
 const STM32U545_FILE: &str = include_str!("../chips/u5/stm32u545.toml");
 
 /// A chip of the series, from its chip file `chip` and the series' family
 /// and kind files.
 pub fn load(chip: &str) -> Result<Chip, Error> {
     Ok(microsim_desc::load(FAMILY, KINDS, chip)?)
+}
+
+/// The STM32U535xx, as its description files give it.
+pub fn stm32u535() -> Result<Chip, Error> {
+    load(STM32U535_FILE)
 }
 
 /// The STM32U545xx, as its description files give it.

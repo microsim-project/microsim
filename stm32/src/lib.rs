@@ -24,7 +24,8 @@
 //! 10), RM0383 (STM32F411, revision 4) and RM0456 (STM32U5 series, revision
 //! 7), and the datasheets DS13867 (STM32C031, revision 4), DS12232 (STM32G071,
 //! revision 5), DocID026415 (STM32F303xD/E, revision 5), DS10314
-//! (STM32F411xC/E, revision 8) and DS14216 (STM32U545xx, revision 5).
+//! (STM32F411xC/E, revision 8), DS14217 (STM32U535xx, revision 5) and DS14216
+//! (STM32U545xx, revision 5).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -53,6 +54,7 @@ pub mod stm32c031;
 pub mod stm32f303;
 pub mod stm32f411;
 pub mod stm32g071;
+pub mod stm32u535;
 pub mod stm32u545;
 
 mod backup_sram;
@@ -2685,6 +2687,10 @@ impl Config {
     ) -> Result<Builder<K>, BuildError> {
         let refused = |why| BuildError::Config { chip: self.device.name.clone(), why };
         let nrst_mode = self.nrst_mode().map_err(refused)?;
+        // An option that only the STM32U5 has.
+        if self.device.has_option("WRP1A_PEND") {
+            flash::u5::options_check(self.device, &self.options).map_err(refused)?;
+        }
         let irhen = self.device.nrst.is_some()
             && self.device.has_option("IRHEN")
             && self.option_value("IRHEN") == 1;

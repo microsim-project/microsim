@@ -611,3 +611,46 @@ fn eccr_has_no_errors() {
         assert!(bench(0).refusal(reg::ECCR, 1 << bit).contains("a reserved bit"));
     }
 }
+
+/// The chip `part`, with the flash unlocked, and the size of its banks.
+fn small(part: &str) -> (Bench, u32) {
+    let part: &'static Description = Box::leak(Box::new(crate::stm32u535::part(part).unwrap()));
+    let mut b = Bench::of(Config::new(part));
+    b.unlock();
+    (b, part.flash.1 / 2)
+}
+
+/// The parts of the STM32U535 with less flash than the STM32U545.
+const SMALL: [&str; 2] = ["STM32U535RBTQ", "STM32U535RCTQ"];
+
+/// RM section 7.3.1, table 51: with 128 or 256 Kbytes the flash has two banks
+/// of 8 or 16 pages, with DUALBANK set as it is shipped. Bank 2 starts at
+/// 0x0801_0000 or 0x0802_0000 (note 1).
+#[test]
+fn a_smaller_flash_has_two_smaller_banks() {
+    for (part, second) in SMALL.into_iter().zip([0x0801_0000, 0x0802_0000]) {
+        let (mut b, bank) = small(part);
+        assert_eq!(FLASH + bank, second);
+        let last = bank / PAGE - 1;
+        let addresses = [FLASH + last * PAGE, second, second + last * PAGE];
+        for address in addresses {
+            b.set(reg::NSCR, PG).program(address, QUAD_WORD).pass_us(120);
+            assert_eq!(b.quad(address), QUAD_WORD, "{address:#x} of the {part}");
+        }
+        b.erase(PER | BKER | last << 3);
+        assert_eq!(addresses.map(|at| b.quad(at)), [QUAD_WORD, QUAD_WORD, ERASED]);
+        b.erase(MER2);
+        assert_eq!(addresses.map(|at| b.quad(at)), [QUAD_WORD, ERASED, ERASED]);
+        assert!(b.mcu.read(second + bank, Size::Word).is_err(), "the end of the {part}");
+    }
+}
+
+/// Nothing says what the erase of a page that the bank does not have does.
+#[test]
+fn the_erase_of_a_page_beyond_the_bank_is_a_fault() {
+    for part in SMALL {
+        let (mut b, bank) = small(part);
+        let text = b.refusal(reg::NSCR, PER | (bank / PAGE) << 3 | STRT);
+        assert!(text.contains("page"), "{text}");
+    }
+}

@@ -378,6 +378,7 @@ pub struct Pwr {
     /// PWR requests the interrupt PWR_S3WU.
     requests: bool,
     is_revision_z: bool,
+    has_pka: bool,
     /// The driver of [`gpio::PINS_OFF`].
     pins_off: DriverId,
     /// The drivers of [`ASV_SET`] and [`USV_SET`].
@@ -433,6 +434,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         shutdown: false,
         requests: false,
         is_revision_z: cx.revision.as_ref().is_some_and(|revision| revision.name == "Z"),
+        has_pka: chip.peripheral("PKA").is_some(),
         pins_off,
         asv,
         usv,
@@ -592,6 +594,9 @@ impl Pwr {
 
     /// Take a new PWR_CR2, section 10.10.2.
     fn cr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        if value & PKARAMPDS != 0 && !self.has_pka {
+            return refused("PWR_CR2's PKARAMPDS on a chip without the PKA");
+        }
         if value & ICRAMPDS != 0 {
             return refused("the ICACHE's SRAM switched off in Stop mode (PWR_CR2 ICRAMPDS)");
         }

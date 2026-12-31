@@ -123,7 +123,12 @@ pub fn bench() -> Bench {
 
 /// The chip with `elf` in its flash.
 pub fn chip(elf: &[u8]) -> Standalone {
-    let config = Config::new(device()).params(Param::Typical).skip_start_up();
+    chip_of(device(), elf)
+}
+
+/// The same of `device`.
+fn chip_of(device: &'static Description, elf: &[u8]) -> Standalone {
+    let config = Config::new(device).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu

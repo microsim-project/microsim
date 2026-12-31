@@ -14,11 +14,12 @@ fn description() -> Chip {
     microsim_stm32::u5::stm32u545().unwrap_or_else(|error| panic!("{error}"))
 }
 
-/// ST's SVD of the U545. Panics, saying how to fetch it, if the submodule is
-/// missing: a test that skips would pass without checking anything.
-fn svd() -> microsim_svd::Device {
+/// ST's SVD `file` of a chip of the series. Panics, saying how to fetch it, if
+/// the submodule is missing: a test that skips would pass without checking
+/// anything.
+pub fn svd(file: &str) -> microsim_svd::Device {
     let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/stm/stm32u5/svd/STM32U545.svd");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/stm/stm32u5/svd").join(file);
     let xml = std::fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!(
             "cannot read {}: {error}. Fetch it with `git submodule update --init resources`",
@@ -54,7 +55,7 @@ fn show(reset: Reset) -> String {
 }
 
 /// Every way the description and the SVD differ, one line each.
-fn differences(chip: &Chip, svd: &microsim_svd::Device) -> Vec<String> {
+pub fn differences(chip: &Chip, svd: &microsim_svd::Device) -> Vec<String> {
     let mut differences = Vec::new();
     for theirs in &svd.peripherals {
         if !chip.peripherals.iter().any(|ours| svd_name(&ours.name) == theirs.name) {
@@ -121,7 +122,7 @@ fn differences(chip: &Chip, svd: &microsim_svd::Device) -> Vec<String> {
 
 /// Where the description and the SVD differ, and why the description is
 /// right. The sections and tables are RM0456 rev 7's.
-const DIFFERENCES: &[&str] = &[
+pub const DIFFERENCES: &[&str] = &[
     // Table 6: the FDCAN1's message RAM, which has no registers.
     "FDCAN1_RAM: only in the SVD",
     // The core's own debug control block.
@@ -282,7 +283,7 @@ const DIFFERENCES: &[&str] = &[
 
 #[test]
 fn the_description_differs_from_the_svd_only_where_the_manual_says_so() {
-    let differences = differences(&description(), &svd());
+    let differences = differences(&description(), &svd("STM32U545.svd"));
     assert_eq!(differences, DIFFERENCES);
 }
 
@@ -294,13 +295,15 @@ const CHECKED_KINDS: &[&str] =
 
 #[test]
 fn only_registers_of_other_kinds_are_unchecked() {
-    let chip = description();
-    let unchecked: Vec<_> = chip
-        .unchecked()
-        .into_iter()
-        .filter(|entry| !entry.starts_with("register ") || has_checked_kind(&chip, entry))
-        .collect();
-    assert_eq!(unchecked, [""; 0]);
+    assert_eq!(unchecked(&description()), [""; 0]);
+}
+
+/// What is unchecked in `chip`, but for the registers of other kinds.
+pub fn unchecked(chip: &Chip) -> Vec<String> {
+    let unchecked = chip.unchecked().into_iter();
+    unchecked
+        .filter(|entry| !entry.starts_with("register ") || has_checked_kind(chip, entry))
+        .collect()
 }
 
 /// Whether an unchecked register belongs to a peripheral of a checked kind.

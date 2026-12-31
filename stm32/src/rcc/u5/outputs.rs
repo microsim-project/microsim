@@ -55,7 +55,7 @@ const LSCO_WAIT: u64 = 4;
 pub const TIMICSEL: u32 = 0b111 << 29;
 
 /// SAESSEL in RCC_CCIPR2 (section 11.8.47): the SHSI, or the SHSI over 2.
-const SAESSEL: u32 = 1 << 11;
+pub(super) const SAESSEL: u32 = 1 << 11;
 /// RNGSEL in RCC_CCIPR2 (section 11.8.47): the HSI48, the HSI48 over 2, or the
 /// HSI16.
 pub const RNGSEL: u32 = 0b11 << 12;
@@ -193,7 +193,7 @@ impl Rcc {
             0b10 => self.pll_q(0),
             _ => clock(Some(&self.msik)),
         };
-        let saes = clock(Some(&self.shsi));
+        let saes = clock(self.shsi.as_ref());
         let saes =
             saes.map(|shsi| shsi.divided_by(if self.ccipr[1] & SAESSEL == 0 { 1 } else { 2 }));
         let is_clocked = |gate| cx.shared::<Shared>().gates.is_on(gate);

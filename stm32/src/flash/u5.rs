@@ -250,6 +250,19 @@ fn option_index(offset: u32) -> Option<usize> {
     (index < options::COUNT).then_some(index)
 }
 
+/// The pages of a bank of `chip`, which has two.
+fn bank_pages(chip: &Description) -> u32 {
+    chip.flash.1 / 2 / PAGE
+}
+
+/// Refuse the option bytes `words` if `chip` cannot start with them.
+pub fn options_check(chip: &Description, words: &[u32]) -> Result<(), String> {
+    if options::is_beyond_bank(words, bank_pages(chip)) {
+        return Err(format!("{} is not modelled", options::BEYOND_BANK));
+    }
+    Ok(())
+}
+
 /// Add FLASH.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let mut named = description.interrupts.iter().zip(&description.interrupt_names);
@@ -268,7 +281,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
             all: cx.time("tME"),
         },
         areas: Areas::new(chip.flash),
-        options: Options::new(&cx.options, &chip.options),
+        options: Options::new(&cx.options, &chip.options, bank_pages(chip)),
         acr: 0,
         eccr: 0,
         cr: CR_RESET,

@@ -58,7 +58,10 @@
 //! clock security system, CSSON, watches it: see `css`.
 //!
 //! The HSI48 and the SHSI run at 48 MHz from HSI48ON and SHSION on (sections
-//! 11.4.4 and 11.4.5). The CRS trims the HSI48: see [`crate::crs`].
+//! 11.4.4 and 11.4.5). The CRS trims the HSI48: see [`crate::crs`]. A chip
+//! without the SAES has no SHSI: DS14217 rev 5, of the STM32U535, does not have
+//! it, though the manual gives RCC_CR's SHSION for all. Setting it is a fault
+//! there.
 //!
 //! RCC_BDCR switches the LSE, from its crystal or a clock on OSC32_IN, and the
 //! LSI, once PWR_DBPR's DBP lets a write through. While DBP is clear, it
@@ -760,7 +763,8 @@ pub struct Rcc {
     hsi48_built: (u64, Time, Ratio),
     /// TRIM of CRS_CR as the HSI48 has it.
     hsi48_trim: u32,
-    shsi: Oscillator,
+    /// Only a chip with the SAES has it.
+    shsi: Option<Oscillator>,
     hse: Hse,
     plls: [Oscillator; 3],
     /// tLOCK in integer and in fractional mode.
@@ -846,7 +850,9 @@ impl Rcc {
             hsi48: Oscillator::new(hsi48.0, hsi48.1, 0),
             hsi48_built,
             hsi48_trim: crs::HSI48_TRIM_RESET,
-            shsi: fixed_oscillator(cx, ["fSHSI", "tSU(SHSI)"], STOP_CYCLES),
+            shsi: chip
+                .peripheral("SAES")
+                .map(|_| fixed_oscillator(cx, ["fSHSI", "tSU(SHSI)"], STOP_CYCLES)),
             hse: Hse::default(),
             plls: [(); 3].map(|()| pll_off(Time::ZERO)),
             locks: ["tLOCK", "tLOCK(fractional)"].map(|symbol| cx.time(symbol)),
@@ -1115,7 +1121,7 @@ impl Rcc {
             MSISRDYF => self.msis.ready_at(),
             HSIRDYF => self.hsi16.ready_at(),
             HSI48RDYF => self.hsi48.ready_at(),
-            SHSIRDYF => self.shsi.ready_at(),
+            SHSIRDYF => self.shsi.as_ref().and_then(Oscillator::ready_at),
             HSERDYF => self.hse.oscillator().and_then(Oscillator::ready_at),
             MSIKRDYF => self.msik.ready_at(),
             _ => {
@@ -1141,7 +1147,7 @@ impl Rcc {
                     (Some(&self.msik), MSIKRDY),
                     (Some(&self.hsi16), HSIRDY),
                     (Some(&self.hsi48), HSI48RDY),
-                    (Some(&self.shsi), SHSIRDY),
+                    (self.shsi.as_ref(), SHSIRDY),
                     (self.hse.oscillator(), HSERDY),
                     (Some(&self.plls[0]), PLL1RDY),
                     (Some(&self.plls[1]), PLL2RDY),
@@ -1352,8 +1358,8 @@ impl Rcc {
         if had_hse {
             self.hse.switch(false, self.waker.as_ref(), cx);
         }
-        let own = [&mut self.msis, &mut self.hsi48, &mut self.shsi];
-        for clock in own.into_iter().chain(&mut self.plls) {
+        let own = [&mut self.msis, &mut self.hsi48];
+        for clock in own.into_iter().chain(&mut self.shsi).chain(&mut self.plls) {
             clock.request(Requester::Rcc, false, now);
         }
         self.stop_follow(cx);
@@ -1583,6 +1589,9 @@ impl Rcc {
         // CSSON "is set only and is cleared by reset".
         let kept = self.tree.cr & (CSSON | self.system_on());
         let value = self.msi_pll_check(value | kept, cx)?;
+        if value & SHSION != 0 && self.shsi.is_none() {
+            return refused("RCC_CR's SHSION on a chip without the SAES");
+        }
         let now = cx.clock.time_of_edge(cx.cycle);
         let old = self.tree;
         let mut tree = Tree { cr: value & CR_KEPT, ..old };
@@ -1594,7 +1603,7 @@ impl Rcc {
             (MSIKON, Some(&self.msik)),
             (HSION, Some(&self.hsi16)),
             (HSI48ON, Some(&self.hsi48)),
-            (SHSION, Some(&self.shsi)),
+            (SHSION, self.shsi.as_ref()),
             (HSEON, self.hse.oscillator()),
         ];
         let is_ready = |clock: Option<&Oscillator>| clock.is_some_and(|clock| clock.ready(now));
@@ -1625,11 +1634,13 @@ impl Rcc {
             (MSIKON, &mut self.msik, msik),
             (HSION, &mut self.hsi16, hsi16),
             (HSI48ON, &mut self.hsi48, hsi48),
-            (SHSION, &mut self.shsi, shsi),
             (PLL1ON, on_1, pll1),
             (PLL2ON, on_2, pll2),
             (PLL3ON, on_3, pll3),
-        ] {
+        ]
+        .into_iter()
+        .chain(self.shsi.as_mut().zip(shsi).map(|(clock, off)| (SHSION, clock, off)))
+        {
             if starts & on != 0 {
                 *clock = off;
                 clock.request(Requester::Rcc, true, now);
@@ -2151,6 +2162,9 @@ impl Rcc {
                     if offset == reg::CCIPR2 && new & outputs::RNGSEL == outputs::RNGSEL {
                         return refused(RESERVED);
                     }
+                    if offset == reg::CCIPR2 && new & outputs::SAESSEL != 0 && self.shsi.is_none() {
+                        return refused("RCC_CCIPR2's SAESSEL on a chip without the SAES");
+                    }
                     let mut ccipr = self.ccipr;
                     ccipr[index] = new;
                     outputs::timicsel_check(self.ccipr[0], ccipr[0])?;
@@ -2299,7 +2313,7 @@ impl Peripheral for Rcc {
         let ranges = [self.csr >> 12 & 0b1111, self.csr >> 8 & 0b1111];
         [self.msis, self.msik] = ranges.map(|range| self.msi.running(range, Time::ZERO));
         self.hsi16 = self.hsi16_off();
-        for clock in [&mut self.hsi48, &mut self.shsi] {
+        for clock in [&mut self.hsi48].into_iter().chain(&mut self.shsi) {
             clock.halt();
         }
         self.hse = Hse::default();

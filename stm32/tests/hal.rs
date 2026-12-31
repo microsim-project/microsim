@@ -1,10 +1,10 @@
-//! Programs that drive the peripherals of the STM32C031, the STM32G071 and the
-//! STM32U545 through ST's HAL.
+//! Programs that drive the peripherals of the STM32C031, the STM32G071, the
+//! STM32U535 and the STM32U545 through ST's HAL.
 //!
 //! Each checks what the HAL returns and reports on USART2, or on LPUART1 with
-//! the U545. The tests work at the pins, with that console among them. They
-//! are in `c031`, `g071` and `u545`, by the chip they run on. Rebuild the
-//! programs with `tests/hal/build.sh`.
+//! the U535 and U545. The tests work at the pins, with that console among them.
+//! They are in `c031`, `g071`, `u535` and `u545`, by the chip they run on.
+//! Rebuild the programs with `tests/hal/build.sh`.
 
 use microsim_arm::{Cpu, v8m};
 use microsim_core::chip::{Core, Standalone};
@@ -15,7 +15,7 @@ use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, elf_parse};
 use microsim_parts::memory::{eeprom_24xx, w25q16jv};
 use microsim_proto::spi;
-use microsim_stm32::{Config, Description, Param, stm32c031, stm32g071, stm32u545};
+use microsim_stm32::{Config, Description, Param, stm32c031, stm32g071, stm32u535, stm32u545};
 
 /// A chip that the programs are built for.
 struct Chip<C: Core> {
@@ -31,6 +31,9 @@ const C031: Chip<Cpu> =
     Chip { name: "stm32c031", new: || chip(stm32c031::device()), mhz: 48.0, captured: "PA4" };
 const G071: Chip<Cpu> =
     Chip { name: "stm32g071", new: || chip(stm32g071::device()), mhz: 64.0, captured: "PA4" };
+/// The U545's programs run on it too, as they use nothing that it lacks.
+const U535: Chip<v8m::Cpu> =
+    Chip { name: "stm32u545", new: || chip(stm32u535::device()), mhz: 160.0, captured: "PA6" };
 const U545: Chip<v8m::Cpu> =
     Chip { name: "stm32u545", new: || chip(stm32u545::device()), mhz: 160.0, captured: "PA6" };
 
@@ -83,6 +86,18 @@ tests_on!(
     the_lpuart_echoes_polled_and_by_interrupt,
     the_lptims_make_a_wave_and_count_milliseconds,
     the_rtc_wakes_rings_alarm_b_and_a_tamper_erases_the_backup_registers,
+);
+
+tests_on!(
+    u535,
+    U535,
+    gpio_delays_and_external_interrupts,
+    a_usart_echoes_polled_by_interrupt_and_by_dma,
+    the_spi_reads_a_flash_polled_by_interrupt_by_dma_and_as_a_receiver,
+    an_spi_target_answers_by_interrupt,
+    the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma,
+    the_timers_make_and_measure_waves,
+    stop_mode_ends_by_a_pin_and_the_rtc,
 );
 
 tests_on!(

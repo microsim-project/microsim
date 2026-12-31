@@ -36,6 +36,16 @@ fn the_core_reads_the_memory_in_its_window() {
     }
 }
 
+/// The STM32U535 has no OTFDEC1 between the window and the bus: DS14217 rev 5
+/// table 2.
+#[test]
+fn the_window_works_on_a_chip_without_otfdec1() {
+    let mut b = board(chip_of(crate::stm32u535::device(), READER));
+    b.set(reg::DCR1, SIZED).set(reg::DCR2, 1).map(0);
+    assert_eq!(b.reads(Size::Word, &[0x100, 0x1F_FFFC]), [word(0x100), word(0x1F_FFFC)]);
+    b.clean();
+}
+
 /// Reads that follow each other are of one command, which goes on until the
 /// FIFO is full. It has BUSY set and NCS low until an abort.
 ///

@@ -13,6 +13,12 @@ use crate::{Fuse, LoadedOptions};
 pub const COUNT: usize = 12;
 type Words = [u32; COUNT];
 
+/// Why an area of write protection is refused that ends beyond its bank. A bank
+/// has 8 pages with 128 Kbytes of flash and 16 with 256, but section 7.9.19
+/// gives 5 bits for a page and does not say what the others do.
+pub const BEYOND_BANK: &str = "an area of write protection (the options WRP1A, WRP1B, WRP2A and \
+                               WRP2B) with pages that the bank does not have";
+
 /// The indices of the registers, by their offsets from FLASH_OPTR.
 const OPTR: usize = 0;
 const NSBOOTADD0R: usize = 1;
@@ -53,7 +59,7 @@ const UNMODELLED: [(usize, u32, &str); 13] = [
     ),
     (OPTR, 1 << 19, "the hardware window watchdog (the option WWDG_SW)"),
     (OPTR, 1 << 20, "swapped flash banks (the option SWAP_BANK)"),
-    (OPTR, 1 << 21, "the option DUALBANK, which is for smaller devices"),
+    (OPTR, 1 << 21, "a flash of one bank (the option DUALBANK)"),
     (
         OPTR,
         1 << 22 | 1 << 23 | 1 << 24,
@@ -88,18 +94,35 @@ pub struct Options {
     loaded: Words,
     /// What the registers hold.
     registers: Words,
+    /// The pages of a bank.
+    pages: u32,
+}
+
+/// The pages that the WRP register `area` protects, a bit each: section 7.6.1
+/// and table 63.
+fn area_pages(area: u32) -> u32 {
+    let (first, last) = (area & 0x1F, area >> 16 & 0x1F);
+    (first..=last).fold(0, |pages, page| pages | 1 << page)
+}
+
+/// Whether an area of the option bytes `words` has pages beyond a bank of
+/// `pages`.
+pub fn is_beyond_bank(words: &[u32], pages: u32) -> bool {
+    let has = |area: usize| pages < 32 && area_pages(words[area]) >> pages != 0;
+    WRP.into_iter().flatten().any(has)
 }
 
 impl Options {
-    /// The option bytes `words`, which are described by `fuses`.
-    pub fn new(words: &[u32], fuses: &[Fuse]) -> Options {
+    /// The option bytes `words`, which are described by `fuses`, of a flash
+    /// with banks of `pages`.
+    pub fn new(words: &[u32], fuses: &[Fuse], pages: u32) -> Options {
         let words: Words = words.try_into().expect("the options are 12 words");
         let mut writable = [0; COUNT];
         for (index, (fuse, writable)) in fuses.iter().zip(&mut writable).enumerate() {
             assert_eq!(fuse.address as usize, 4 * index, "{} is in its place", fuse.name);
             *writable = fuse.fields.iter().fold(0, |mask, field| mask | field.mask());
         }
-        Options { writable, programmed: words, loaded: words, registers: words }
+        Options { writable, programmed: words, loaded: words, registers: words, pages }
     }
 
     /// What the register `index` reads. Section 7.5.1: with TrustZone off, "all
@@ -144,6 +167,9 @@ impl Options {
                  taking the readout protection back to level 0 (the option RDP)",
             ));
         }
+        if is_beyond_bank(&new, self.pages) {
+            return Err(unmodelled(BEYOND_BANK));
+        }
         let found = UNMODELLED.iter().find(|&&(index, bits, _)| changes(index) & bits != 0);
         found.map_or(Ok(new), |&(.., what)| Err(unmodelled(what)))
     }
@@ -178,13 +204,9 @@ impl Options {
     }
 
     /// The pages of `bank`, 0 or 1, that are under write protection, a bit
-    /// each: section 7.6.1 and table 63.
+    /// each.
     pub fn protected(&self, bank: usize) -> u32 {
-        let pages = |area: usize| {
-            let (first, last) = (self.loaded[area] & 0x1F, self.loaded[area] >> 16 & 0x1F);
-            (first..=last).fold(0, |pages, page| pages | 1 << page)
-        };
-        WRP[bank].into_iter().fold(0, |all, area| all | pages(area))
+        WRP[bank].into_iter().fold(0, |all, area| all | area_pages(self.loaded[area]))
     }
 
     /// Whether the page at `offset` of `bank` is under write protection.

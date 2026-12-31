@@ -369,6 +369,33 @@ fn a_chip_can_be_built_with_a_write_protected_area() {
     assert!(too_large.contains("WRP2A_PSTRT"), "{too_large} of the {PART}");
 }
 
+/// The banks of a smaller flash have fewer pages than the 5 bits of an area can
+/// name (RM section 7.9.19). Its areas as shipped are empty, and an area can
+/// end at the last page. Nothing says what one beyond that does.
+#[test]
+fn an_area_beyond_the_bank_of_a_smaller_flash_is_a_fault() {
+    for part in SMALL {
+        let (mut b, bank) = small(part);
+        let last = bank / PAGE - 1;
+        b.options_unlock();
+        for (bank, cr) in [(0, MER1), (1, MER2)] {
+            b.choose(WRP[bank][1], area(last, last));
+            b.set(reg::NSCR, cr | STRT);
+            assert_eq!(b.sr(), WRPERR);
+            b.set(reg::NSSR, WRPERR).set(WRP[bank][0], area(last, last + 1));
+            let text = b.refusal(reg::NSCR, OPTSTRT);
+            assert!(text.contains("pages that the bank does not have"), "{text}");
+            b.set(WRP[bank][0], NO_AREA);
+        }
+        let device: &'static Description =
+            Box::leak(Box::new(crate::stm32u535::part(part).unwrap()));
+        let config = |end| Config::new(device).option("WRP2B_PSTRT", 0).option("WRP2B_PEND", end);
+        assert!(Standalone::new(config(last)).is_ok());
+        let error = Standalone::new(config(last + 1)).err().unwrap().to_string();
+        assert!(error.contains("pages that the bank does not have"), "{error}");
+    }
+}
+
 /// Options whose effect has no model are refused as firmware programs them, by
 /// name.
 #[test]
