@@ -8,6 +8,7 @@
 use microsim_core::param::Param;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
+use microsim_core::sim::net::Drive;
 use microsim_loader::Segment;
 
 use super::*;
@@ -52,19 +53,73 @@ impl Bench {
     /// A chip out of reset, whose core loops in the RAM.
     fn locked(param: Param) -> Self {
         let config = Config::new(device()).params(param).skip_start_up();
+        Bench::of(config)
+    }
+
+    fn of(config: Config) -> Self {
         let mut b = Bench { mcu: Standalone::new(config).unwrap() };
-        b.mcu.write(RAM, Size::Word, 0x6F).unwrap();
-        b.mcu.cpu.pc = RAM;
-        b.pass(Time::from_us(1))
+        b.loops();
+        b
     }
 
     /// The same with FLASH_CTLR and the fast modes unlocked.
     fn new() -> Self {
-        let mut b = Bench::locked(Param::Minimum);
-        for register in [reg::KEYR, reg::MODEKEYR] {
-            KEYS.iter().for_each(|&key| b.set(register, key));
+        Bench::locked(Param::Minimum).unlocked()
+    }
+
+    /// The same as [`Bench::new`] with an option of `value`.
+    fn with_option(name: &str, value: u32) -> Self {
+        let config = Config::new(device()).params(Param::Minimum).skip_start_up();
+        Bench::of(config.option(name, value)).unlocked()
+    }
+
+    fn unlocked(mut self) -> Self {
+        self.unlock(&[reg::KEYR, reg::MODEKEYR]);
+        self
+    }
+
+    /// Write the two keys to each of `registers`.
+    #[track_caller]
+    fn unlock(&mut self, registers: &[u32]) {
+        for &register in registers {
+            KEYS.iter().for_each(|&key| self.set(register, key));
         }
-        b
+    }
+
+    /// Reset the chip, whose core then loops in the RAM again.
+    fn reset(&mut self, cause: Reset) {
+        self.mcu.reset(cause).unwrap();
+        self.loops();
+    }
+
+    /// Have the core loop in the RAM.
+    fn loops(&mut self) {
+        self.mcu.write(RAM, Size::Word, 0x6F).unwrap();
+        self.mcu.cpu.pc = RAM;
+        self.wait(Time::from_us(1));
+    }
+
+    /// Erase the option bytes.
+    #[track_caller]
+    fn options_erase(&mut self) {
+        self.unlock(&[reg::OBKEYR]);
+        self.set(reg::CTLR, OBWRE | OBER);
+        self.set(reg::CTLR, OBWRE | OBER | STRT);
+        self.finish();
+    }
+
+    /// Erase the option bytes and program `options`, each a half-word's offset
+    /// and value.
+    #[track_caller]
+    fn options_program(&mut self, options: &[(u32, u32)]) {
+        self.options_erase();
+        self.set(reg::CTLR, OBWRE | OBPG);
+        for &(offset, value) in options {
+            self.store(OPTION_BYTES + offset, Size::Half, value);
+            self.wait(LONGEST);
+            self.finish();
+        }
+        self.set(reg::CTLR, UNLOCKED);
     }
 
     #[track_caller]
@@ -77,7 +132,7 @@ impl Bench {
         read(&mut self.mcu, BASE + register)
     }
 
-    /// EOP and BSY.
+    /// EOP, WRPRTERR and BSY.
     fn status(&mut self) -> u32 {
         self.get(reg::STATR) & !(1 << 15)
     }
@@ -91,12 +146,6 @@ impl Bench {
     fn try_pass(&mut self, time: Time) -> Result<(), String> {
         let until = self.mcu.now() + time;
         self.mcu.advance_to(until).map(|_| ()).map_err(|fault| fault.to_string())
-    }
-
-    #[track_caller]
-    fn pass(mut self, time: Time) -> Self {
-        self.try_pass(time).unwrap();
-        self
     }
 
     #[track_caller]
@@ -138,6 +187,20 @@ impl Bench {
     fn store_refused(&mut self, address: u32, size: Size, text: &str) {
         let fault = self.try_store(address, size, 0x1234).unwrap_err();
         assert!(fault.contains(text), "{fault}");
+    }
+
+    /// Whether an erase of the first page fails, as it does under read
+    /// protection.
+    fn is_protected(&mut self) -> bool {
+        if self.get(reg::CTLR) & LOCK != 0 {
+            self.unlock(&[reg::KEYR, reg::MODEKEYR]);
+        }
+        self.set(reg::ADDR, FLASH);
+        self.set(reg::CTLR, FTER | STRT);
+        let status = self.status();
+        self.wait(LONGEST);
+        self.set(reg::STATR, EOP | WRPRTERR);
+        status == WRPRTERR
     }
 
     /// Wait for the end of an operation, and clear EOP.
@@ -183,7 +246,13 @@ fn registers_read_their_reset_values() {
     let mut b = Bench::locked(Param::Typical);
     for register in REGISTERS {
         let read = b.mcu.read(BASE + register.offset, Size::Word).ok();
-        assert_eq!(read, register.reset, "{}", register.name);
+        let expected = match register.name {
+            // Of the options as shipped, table 16-4: 0xF7 is USER.
+            "OBR" => Some(0xFFFF << 10 | 0xF7 << 2),
+            "WPR" => Some(u32::MAX),
+            _ => register.reset,
+        };
+        assert_eq!(read, expected, "{}", register.name);
     }
 }
 
@@ -222,7 +291,7 @@ fn the_fast_modes_have_a_lock_of_their_own() {
 /// reset".
 #[test]
 fn a_wrong_key_is_refused() {
-    for register in [reg::KEYR, reg::MODEKEYR] {
+    for register in [reg::KEYR, reg::OBKEYR, reg::MODEKEYR, reg::BOOT_MODEKEYR] {
         Bench::locked(Param::Typical).refuses(register, KEYS[1], "a wrong key");
         let mut b = Bench::locked(Param::Typical);
         b.set(register, KEYS[0]);
@@ -421,6 +490,9 @@ fn a_write_to_the_flash_in_another_way_is_refused() {
     let fault = b.mcu.write(TARGET, Size::Half, 0).unwrap_err().to_string();
     assert!(fault.contains("by a debugger"), "{fault}");
     b.store_refused(TARGET - FLASH, Size::Half, "from 0");
+    let mut b = Bench::new();
+    b.set(reg::CTLR, PG | LOCK);
+    b.store_refused(TARGET, Size::Half, "while that is locked");
 }
 
 /// RM sections 16.3 and 16.5.
@@ -428,15 +500,12 @@ fn a_write_to_the_flash_in_another_way_is_refused() {
 fn what_has_no_model_in_flash_is_refused_by_name() {
     let mut b = Bench::new();
     for (register, value, text) in [
-        (reg::CTLR, OBPG, "the option bytes"),
-        (reg::CTLR, OBER, "the option bytes"),
         (reg::CTLR, 1 << 3, "reserved bit in FLASH_CTLR"),
-        (reg::STATR, MODE, "boot loader"),
         (reg::STATR, 1 << 6, "reserved bit in FLASH_STATR"),
         (reg::KEYR, KEYS[0], "not locked"),
         (reg::MODEKEYR, KEYS[0], "not locked"),
-        (0x08, KEYS[0], "OBKEYR"),
-        (0x28, KEYS[0], "BOOT_MODEKEYR"),
+        (reg::OBR, 0, "read-only"),
+        (reg::WPR, 0, "read-only"),
     ] {
         b.refuses(register, value, text);
     }
@@ -508,4 +577,315 @@ fn a_reset_during_an_operation_is_a_fault() {
     let reset = b.mcu.reset(Reset::Software).map_err(|fault| fault.to_string());
     let fault = reset.and_then(|_| b.try_pass(Time::from_ms(1))).unwrap_err();
     assert!(fault.contains("after a reset during"), "{fault}");
+}
+
+/// RM table 16-4, with USER as shipped: "reset value".
+#[test]
+fn the_option_bytes_read_with_their_inverses() {
+    let mut b = Bench::locked(Param::Typical);
+    let words = [0x08F7_5AA5, 0x00FF_00FF, 0x00FF_00FF];
+    for (address, word) in (OPTION_BYTES..).step_by(4).zip(words) {
+        assert_eq!(read(&mut b.mcu, address), word);
+    }
+    assert_eq!(b.mcu.read(OPTION_BYTES + 2, Size::Half), Ok(0x08F7));
+    assert_eq!(b.mcu.read(OPTION_BYTES + 3, Size::Byte), Ok(0x08));
+    let fault = b.mcu.read(OPTION_BYTES + 12, Size::Word).unwrap_err().to_string();
+    assert!(fault.contains("reserved part"), "{fault}");
+}
+
+/// RM section 16.3.7.
+#[test]
+fn obr_shows_the_options() {
+    for (option, value, obr) in [
+        ("DATA0", 0, 0x03FF_FFFC & !(0xFF << 10) & !(1 << 5)),
+        ("DATA1", 0, 0x03FF_FFFC & !(0xFF << 18) & !(1 << 5)),
+        ("IWDGSW", 0, 0x03FF_FFFC & !(1 << 2) & !(1 << 5)),
+        ("STANDYRST", 0, 0x03FF_FFFC & !(1 << 4) & !(1 << 5)),
+        ("RST_MODE", 0b01, 0x03FF_FFFC & !(1 << 6)),
+        ("START_MODE", 0, 0x03FF_FFFC & !(1 << 7) & !(1 << 5)),
+        ("RDP", 0xFF, 0x03FF_FFFE & !(1 << 5)),
+    ] {
+        let mut b = Bench::with_option(option, value);
+        assert_eq!(b.get(reg::OBR), obr, "{option}");
+    }
+}
+
+/// RM section 16.5.1.
+#[test]
+fn the_keys_in_obkeyr_set_obwre_until_software_clears_it() {
+    let mut b = Bench::new();
+    b.set(reg::CTLR, OBWRE);
+    assert_eq!(b.get(reg::CTLR), 0, "only the keys set it");
+    b.unlock(&[reg::OBKEYR]);
+    assert_eq!(b.get(reg::CTLR), OBWRE);
+    b.set(reg::CTLR, OBWRE | OBPG);
+    assert_eq!(b.get(reg::CTLR), OBWRE | OBPG);
+    b.set(reg::CTLR, OBPG);
+    assert_eq!(b.get(reg::CTLR), OBPG);
+    b.store_refused(OPTION_BYTES + 4, Size::Half, "without OBWRE");
+    let mut b = Bench::new();
+    b.refuses(reg::CTLR, OBER | STRT, "while OBWRE is 0");
+}
+
+/// ch32fun's optionbytes writes the keys while LOCK is set, and again after it
+/// is not. No document says what the first ones do.
+#[test]
+fn keys_in_obkeyr_while_ctlr_is_locked_count_for_nothing_known() {
+    let mut b = Bench::locked(Param::Typical);
+    b.unlock(&[reg::OBKEYR]);
+    assert_eq!(b.get(reg::CTLR), LOCK | FLOCK);
+    b.unlock(&[reg::KEYR]);
+    assert!(b.mcu.read(BASE + reg::CTLR, Size::Word).is_err());
+    b.refuses(reg::CTLR, 0, "OBWRE after keys");
+    b.unlock(&[reg::OBKEYR]);
+    assert_eq!(b.get(reg::CTLR), FLOCK | OBWRE);
+}
+
+/// RM section 16.5.3, and DS table 3-14: 2.4 ms at least.
+#[test]
+fn ober_erases_the_option_bytes() {
+    let mut b = Bench::new();
+    b.unlock(&[reg::OBKEYR]);
+    b.set(reg::CTLR, OBWRE | OBER | STRT);
+    b.wait(Time::from_us(2_390));
+    assert_eq!((b.status(), read(&mut b.mcu, OPTION_BYTES)), (BSY, 0x08F7_5AA5));
+    b.finish();
+    assert_eq!(b.get(reg::CTLR), OBWRE | OBER);
+    for offset in [0, 4, 8] {
+        assert_eq!(read(&mut b.mcu, OPTION_BYTES + offset), u32::MAX);
+    }
+}
+
+/// RM section 16.5.2: "FPEC uses only the low byte in the half-word and
+/// automatically calculates the high byte". DS table 3-14: tprog is 2.4 ms at
+/// least.
+#[test]
+fn an_option_byte_is_programmed_with_its_inverse() {
+    let mut b = Bench::new();
+    b.options_erase();
+    b.set(reg::CTLR, OBWRE | OBPG);
+    b.store(OPTION_BYTES + 4, Size::Half, 0x1234);
+    b.wait(Time::from_us(2_390));
+    assert_eq!((b.status(), read(&mut b.mcu, OPTION_BYTES + 4)), (BSY, u32::MAX));
+    b.finish();
+    assert_eq!(read(&mut b.mcu, OPTION_BYTES + 4), 0xFFFF_CB34);
+}
+
+/// RM section 16.5: "will be reloaded into the corresponding register after
+/// system reset".
+#[test]
+fn programmed_options_take_effect_at_the_next_reset() {
+    for cause in [Reset::Software, Reset::PowerOn] {
+        let mut b = Bench::new();
+        let before = b.get(reg::OBR);
+        b.options_program(&[(0, 0xA5), (2, 0xEF), (4, 0x12), (6, 0x34), (8, 0xFE), (10, 0x7F)]);
+        assert_eq!((b.get(reg::OBR), b.get(reg::WPR)), (before, u32::MAX));
+        b.reset(cause);
+        assert_eq!(b.get(reg::OBR), 0x34 << 18 | 0x12 << 10 | 0xEF << 2);
+        assert_eq!(b.get(reg::WPR), 0xFFFF_7FFE);
+        b.reset(cause);
+        assert_eq!(b.get(reg::WPR), 0xFFFF_7FFE, "they stay");
+    }
+}
+
+/// RM table 16-4: IWDGSW 0 has the hardware turn on the watchdog, and RST_MODE
+/// 11 makes PD7 an I/O pin.
+#[test]
+fn the_watchdog_and_the_reset_pin_go_by_the_loaded_options() {
+    let mut b = Bench::new();
+    b.options_program(&[(0, 0xA5), (2, 0xFE)]);
+    b.reset(Reset::Software);
+    let pin = crate::testing::bench(&mut b.mcu, "PD7");
+    b.mcu.drive(pin, Drive::Low);
+    b.wait(Time::from_us(100));
+    assert!(!b.mcu.chip.held_in_reset());
+    // RCC_RSTSCKR's IWDGRSTF, RM section 3.4.9.
+    assert_eq!(read(&mut b.mcu, 0x4002_1024) & 1 << 29, 0);
+    // The reset has the core run from the flash, which is erased.
+    let _ = b.try_pass(Time::from_ms(1_000));
+    assert_ne!(read(&mut b.mcu, 0x4002_1024) & 1 << 29, 0, "the watchdog's reset");
+}
+
+/// The manual does not say what these do. Of STRT its sections 16.3.4 and
+/// 16.5.2 disagree.
+#[test]
+fn programming_an_option_byte_in_another_way_is_refused() {
+    let mut b = Bench::new();
+    b.unlock(&[reg::OBKEYR]);
+    b.set(reg::CTLR, OBWRE | OBPG);
+    b.store_refused(OPTION_BYTES, Size::Half, "not erased");
+    let erased = || {
+        let mut b = Bench::new();
+        b.options_erase();
+        b.set(reg::CTLR, OBWRE | OBPG);
+        b
+    };
+    erased().refuses(reg::CTLR, OBWRE | OBPG | STRT, "STRT with OBPG");
+    erased().store_refused(OPTION_BYTES, Size::Word, "other than a half-word");
+    erased().store_refused(OPTION_BYTES + 12, Size::Half, "reserved part");
+    // 0x1234 has USER's reserved bits clear.
+    erased().store_refused(OPTION_BYTES + 2, Size::Half, "reserved bit");
+}
+
+/// RM section 16.3.7 has OBERR say that a byte and its inverse "do not match",
+/// which those of an erased one do not. No document says whether it counts.
+#[test]
+fn obr_is_refused_with_an_erased_option_byte_loaded() {
+    let mut b = Bench::new();
+    b.options_program(&[(0, 0xA5)]);
+    b.reset(Reset::Software);
+    let fault = b.mcu.read(BASE + reg::OBR, Size::Word).unwrap_err().to_string();
+    assert!(fault.contains("OBERR"), "{fault}");
+}
+
+/// RM sections 16.3.4 and 16.3.8: a bit for each sector of 1 KB.
+#[test]
+fn a_write_protected_sector_is_neither_programmed_nor_erased() {
+    let second = TARGET + 0x1400;
+    // Sectors 4 and 9.
+    for (option, protected, free) in [("WRPR0", TARGET, second), ("WRPR1", second, TARGET)] {
+        let value = if option == "WRPR0" { !(1 << 4) } else { !(1 << 1) };
+        let mut b = Bench::with_option(option, value & 0xFF);
+        b.set(reg::CTLR, PG);
+        b.store(protected + 1022, Size::Half, 0);
+        assert_eq!(b.status(), WRPRTERR, "{option}");
+        b.set(reg::STATR, EOP);
+        assert_eq!(b.status(), WRPRTERR);
+        b.set(reg::STATR, WRPRTERR);
+        assert_eq!(b.status(), 0);
+        assert_eq!(b.erased(&[protected + 1022]), [true]);
+        for mode in [PER, FTER] {
+            b.set(reg::ADDR, protected);
+            b.set(reg::CTLR, mode | STRT);
+            assert_eq!((b.status(), b.get(reg::CTLR)), (WRPRTERR, mode));
+            b.set(reg::STATR, WRPRTERR);
+        }
+        b.buffer_fill(protected, 1);
+        b.set(reg::ADDR, protected);
+        b.set(reg::CTLR, FTPG | STRT);
+        assert_eq!(b.status(), WRPRTERR);
+        b.set(reg::STATR, WRPRTERR);
+        b.fill(&[protected - 2, protected + 1024, free]);
+        b.refuses(reg::CTLR, MER | STRT, "sector write-protected");
+    }
+}
+
+/// RM section 16.3.5: ERRIE.
+#[test]
+fn a_write_protection_error_requests_interrupt_18_with_errie_set() {
+    for (enabled, pending) in [(EOPIE, 0), (ERRIE, 1 << 18)] {
+        let mut b = Bench::with_option("WRPR0", 0xEF);
+        b.set(reg::ADDR, TARGET);
+        b.set(reg::CTLR, PER | enabled | STRT);
+        assert_eq!((b.status(), b.pending()), (WRPRTERR, pending));
+    }
+}
+
+/// Code for the flash that programs the half-word at `address`, and loops.
+fn program_from_flash(b: &mut Bench, address: u32) -> Result<(), String> {
+    b.mcu.load(&[Segment { addr: IN_FLASH, data: store_code(address, Size::Half, 0) }]).unwrap();
+    b.set(reg::CTLR, PG);
+    b.mcu.cpu.pc = IN_FLASH;
+    b.try_pass(LONGEST)
+}
+
+/// RM section 16.2.2, item 1: "pages 0-31 (2K bytes) are automatically
+/// write-protected".
+#[test]
+fn read_protection_keeps_the_first_2_kb_from_changes() {
+    for (address, status) in
+        [(FLASH + 0x7FE, WRPRTERR), (FLASH + 0x800, EOP), (FLASH + 0x3FFE, EOP)]
+    {
+        let mut b = Bench::with_option("RDP", 0);
+        program_from_flash(&mut b, address).unwrap();
+        assert_eq!(b.status(), status, "{address:#x}");
+        assert_eq!(b.erased(&[address]), [status == WRPRTERR]);
+    }
+}
+
+/// RM section 16.2.2, item 2: code in the RAM does not program the main flash
+/// under read protection, "except for whole chip erasure".
+#[test]
+fn read_protection_refuses_code_in_the_ram_all_but_a_mass_erase() {
+    let mut b = Bench::with_option("RDP", 0);
+    b.set(reg::CTLR, PG);
+    b.store(TARGET, Size::Half, 0);
+    assert!(b.try_pass(LONGEST).unwrap_err().contains("from the RAM"));
+    let mut b = Bench::with_option("RDP", 0);
+    program_from_flash(&mut b, TARGET).unwrap();
+    b.loops();
+    b.set(reg::STATR, EOP);
+    b.set(reg::CTLR, MER | STRT);
+    b.finish();
+    assert_eq!(b.erased(&[TARGET, IN_FLASH]), [true, true]);
+}
+
+/// RM section 16.5.4: to program 0xA5 "will first cause the system to
+/// automatically perform an entire erase", and a reset lifts the protection.
+#[test]
+fn lifting_the_read_protection_erases_the_flash() {
+    let mut b = Bench::with_option("RDP", 0);
+    program_from_flash(&mut b, TARGET).unwrap();
+    b.loops();
+    b.set(reg::STATR, EOP);
+    b.options_erase();
+    assert_eq!(b.erased(&[TARGET]), [false], "not yet");
+    b.set(reg::CTLR, OBWRE | OBPG);
+    b.store(OPTION_BYTES, Size::Half, 0xA5);
+    b.wait(LONGEST);
+    b.finish();
+    assert_eq!(b.erased(&[TARGET, IN_FLASH]), [true, true]);
+    assert!(b.is_protected(), "until a reset");
+    b.reset(Reset::Software);
+    assert!(!b.is_protected());
+}
+
+/// ch32fun's optionbytes does this on a chip that is not protected, whose
+/// program runs on.
+#[test]
+fn programming_rdpr_as_it_was_keeps_the_flash() {
+    let mut b = Bench::new();
+    b.fill(&[TARGET]);
+    b.options_program(&[(0, 0xA5)]);
+    assert_eq!(b.erased(&[TARGET]), [false]);
+}
+
+/// RM section 16.5.4: an erased RDPR is not 0xA5, so that the "read protection
+/// remains in effect".
+#[test]
+fn erased_options_leave_the_flash_read_protected() {
+    let mut b = Bench::new();
+    b.options_erase();
+    b.reset(Reset::Software);
+    assert!(b.is_protected());
+}
+
+/// RM sections 16.3.4 and 16.3.10.
+#[test]
+fn the_keys_in_boot_modekeyr_unlock_mode_until_lock_is_set() {
+    let mut b = Bench::locked(Param::Typical);
+    b.set(reg::STATR, MODE);
+    assert_eq!(b.get(reg::STATR), BOOT_LOCK);
+    b.unlock(&[reg::BOOT_MODEKEYR]);
+    assert_eq!(b.get(reg::STATR), 0);
+    b.set(reg::STATR, MODE);
+    assert_eq!(b.get(reg::STATR), MODE);
+    b.set(reg::STATR, MODE | BOOT_LOCK);
+    b.set(reg::STATR, 0);
+    assert_eq!(b.get(reg::STATR), MODE | BOOT_LOCK);
+}
+
+/// RM section 16.3.4: "after software reset, you can switch to the BOOT area",
+/// whose program has no model.
+#[test]
+fn a_software_reset_with_mode_set_is_a_fault() {
+    for (mode, starts) in [(0, true), (MODE, false)] {
+        let mut b = Bench::locked(Param::Typical);
+        b.unlock(&[reg::BOOT_MODEKEYR]);
+        b.set(reg::STATR, mode);
+        let reset = b.mcu.reset(Reset::Software).map_err(|fault| fault.to_string());
+        let result = reset.and_then(|_| b.try_pass(Time::from_ps(100)));
+        assert_eq!(result.is_ok(), starts, "{result:?}");
+        assert!(starts || result.unwrap_err().contains("boot loader"));
+    }
 }

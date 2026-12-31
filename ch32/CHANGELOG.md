@@ -9,3 +9,6 @@ What changes for users of `microsim-ch32`.
   IWDG, the WWDG, the debug module's data registers, the flash interface,
   SysTick and the PFIC. Touching another peripheral is a fault that names it and
   the register.
+- The option bytes are set with `Config::option`, or by firmware for the next
+  reset. The write protection and the read protection keep the flash from
+  changes.

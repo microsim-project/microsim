@@ -41,13 +41,44 @@
 // TODO: measure on hardware the times of the erase of 1 KB and of the buffer,
 // and whether BUFRST and BUFLOAD clear.
 //!
+//! # Option bytes
+//!
+//! They are at 0x1FFF_F800, each with its inverse in the byte after it (table
+//! 16-4). Every reset loads them, which FLASH_OBR and FLASH_WPR show. An erased
+//! one loads as 0xFF.
+//!
+//! The two keys in FLASH_OBKEYR set OBWRE, which firmware can clear. Then a
+//! half-word written with OBPG set programs a byte and its inverse (section
+//! 16.5.2), and STRT with OBER erases them all (section 16.5.3). They take
+//! effect at the next reset.
+//!
+//! # Protection
+//!
+//! A sector of 1 KB whose bit in WRPR0 or WRPR1 is 0 is neither programmed nor
+//! erased, and WRPRTERR rises instead. With RDPR other than 0xA5 the flash is
+//! under read protection, and so are its first 2 KB under write protection
+//! (section 16.2.2). To program 0xA5 then erases the main flash first.
+//!
+//! The read protection does not keep out the simulation, which reads the flash
+//! as a debugger would.
+//!
+//! # Boot loader
+//!
+//! The two keys in FLASH_BOOT_MODEKEYR unlock MODE, with which a software reset
+//! starts the boot loader. That has no model, and so a reset with MODE set is a
+//! fault.
+//!
 //! # Not modelled
 //!
 //! A fault:
 //!
-//! - the option bytes, the read protection and the write protection
-//!   (FLASH_OBKEYR, FLASH_OBR, FLASH_WPR, OBPG and OBER), and so WRPRTERR
-//! - the switch to the boot loader (FLASH_BOOT_MODEKEYR and MODE)
+//! - STRT with OBPG: section 16.5.2 asks for it, but section 16.3.4 has STRT 0
+//!   while programming, and ch32fun's optionbytes does not set it
+//! - programming an option byte that is not erased, or a reserved one or bit
+//! - OBERR with an erased option byte, whose inverse does not match
+//! - the erase of the whole main flash with a sector under write protection
+//! - programming or erasing the main flash from the RAM under read protection,
+//!   but for the erase of all of it
 //! - a wrong key, which is a bus error, and a key while what it unlocks is
 //!   unlocked
 //! - a write of another size than PG and FTPG take, which is a bus error for PG
@@ -67,18 +98,23 @@ use microsim_core::peripheral::task::{Async, Cx, Deferred, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Size};
 use microsim_core::sim::{Time, first};
 use microsim_stm32::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
+    Context, Description, LoadedOptions, ModelledRegister, Names, PeripheralDescription, Shared,
 };
 
 use crate::rcc::word_check;
+use crate::v003::nrst_mode;
 
 pub mod reg {
     pub const ACTLR: u32 = 0x00;
     pub const KEYR: u32 = 0x04;
+    pub const OBKEYR: u32 = 0x08;
     pub const STATR: u32 = 0x0C;
     pub const CTLR: u32 = 0x10;
     pub const ADDR: u32 = 0x14;
+    pub const OBR: u32 = 0x1C;
+    pub const WPR: u32 = 0x20;
     pub const MODEKEYR: u32 = 0x24;
+    pub const BOOT_MODEKEYR: u32 = 0x28;
 }
 
 const LATENCY: u32 = 0b11;
@@ -90,19 +126,19 @@ pub const KEYS: [u32; 2] = [0x4567_0123, 0xCDEF_89AB];
 pub const BSY: u32 = 1 << 0;
 pub const WRPRTERR: u32 = 1 << 4;
 pub const EOP: u32 = 1 << 5;
-const MODE: u32 = 1 << 14;
+pub const MODE: u32 = 1 << 14;
 /// Its LOCK, which locks MODE.
-const BOOT_LOCK: u32 = 1 << 15;
+pub const BOOT_LOCK: u32 = 1 << 15;
 
 // FLASH_CTLR, section 16.3.5.
 pub const PG: u32 = 1 << 0;
 pub const PER: u32 = 1 << 1;
 pub const MER: u32 = 1 << 2;
-const OBPG: u32 = 1 << 4;
-const OBER: u32 = 1 << 5;
+pub const OBPG: u32 = 1 << 4;
+pub const OBER: u32 = 1 << 5;
 pub const STRT: u32 = 1 << 6;
 pub const LOCK: u32 = 1 << 7;
-const OBWRE: u32 = 1 << 9;
+pub const OBWRE: u32 = 1 << 9;
 pub const ERRIE: u32 = 1 << 10;
 pub const EOPIE: u32 = 1 << 12;
 pub const FLOCK: u32 = 1 << 15;
@@ -111,20 +147,38 @@ pub const FTER: u32 = 1 << 17;
 pub const BUFLOAD: u32 = 1 << 18;
 pub const BUFRST: u32 = 1 << 19;
 /// The bits that select what an operation does.
-const MODES: u32 = PG | PER | MER | FTPG | FTER;
+const MODES: u32 = PG | PER | MER | FTPG | FTER | OBPG | OBER;
 /// The bits that start an operation.
 const STARTS: u32 = STRT | BUFLOAD | BUFRST;
 /// The bits that FLOCK locks.
 const FAST: u32 = FTPG | FTER | BUFLOAD | BUFRST;
 /// The bits that can only be set, but by the hardware.
 const SET_ONLY: u32 = LOCK | FLOCK;
-const CTLR_BITS: u32 = MODES | STARTS | SET_ONLY | OBPG | OBER | OBWRE | ERRIE | EOPIE;
+const CTLR_BITS: u32 = MODES | STARTS | SET_ONLY | OBWRE | ERRIE | EOPIE;
 const CTLR_RESET: u32 = LOCK | FLOCK;
 
 /// The 1 KB that PER erases, section 16.2.1.
 const SECTOR: u32 = 1024;
 /// A page of the fast modes, table 16-1.
 const PAGE: u32 = 64;
+
+/// The option bytes, table 16-4, and all that an erase of them erases, section
+/// 16.5.3.
+const OPTION_BYTES: u32 = 0x1FFF_F800;
+const OPTION_BYTES_SIZE: u32 = 64;
+/// The half-words that have an option.
+const OPTIONS: usize = 6;
+/// The first two of them.
+const RDPR: usize = 0;
+const USER: usize = 1;
+/// RDPR without read protection.
+const UNPROTECTED: u8 = 0xA5;
+/// The first pages, 0 to 31, which the read protection keeps from changes.
+const READ_PROTECTED: u32 = 2 * 1024;
+/// The bits of USER that "must be 1".
+const USER_RESERVED: u8 = 0b1100_0010;
+const IWDGSW: u8 = 1 << 0;
+const ERASED: u16 = 0xFFFF;
 
 /// How long BUFRST and BUFLOAD take, in HCLK cycles. ch32fun's flashtest has it
 /// that the first "takes about 6 clock cycles".
@@ -137,16 +191,22 @@ const PROGRAMMING_MIN: f64 = 2.8;
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "ACTLR", offset: reg::ACTLR, reset: Some(0) },
     ModelledRegister { name: "KEYR", offset: reg::KEYR, reset: None },
+    ModelledRegister { name: "OBKEYR", offset: reg::OBKEYR, reset: None },
     ModelledRegister { name: "STATR", offset: reg::STATR, reset: Some(BOOT_LOCK) },
     ModelledRegister { name: "CTLR", offset: reg::CTLR, reset: Some(CTLR_RESET) },
     ModelledRegister { name: "ADDR", offset: reg::ADDR, reset: None },
+    ModelledRegister { name: "OBR", offset: reg::OBR, reset: None },
+    ModelledRegister { name: "WPR", offset: reg::WPR, reset: None },
     ModelledRegister { name: "MODEKEYR", offset: reg::MODEKEYR, reset: None },
+    ModelledRegister { name: "BOOT_MODEKEYR", offset: reg::BOOT_MODEKEYR, reset: None },
 ];
 
 /// Add the flash interface.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else { panic!("FLASH has one interrupt") };
     let base = description.base;
+    let options: Vec<u16> = cx.options.iter().map(|&byte| with_inverse(byte as u8)).collect();
+    let options = options.try_into().expect("there are six option bytes");
     let regs = Regs {
         base,
         names: Names::new(description),
@@ -158,22 +218,32 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
             page_erase: cx.time("tERASE"),
             all: cx.time("tME"),
         },
+        options,
+        loaded: options,
         ctlr: CTLR_RESET,
-        eop: false,
-        raised_at: 0,
+        eop: None,
+        wrprterr: None,
+        boot_locked: true,
+        mode: false,
         addr: None,
         first_key: false,
         first_fast_key: false,
+        first_option_key: false,
+        first_boot_key: false,
+        obwre_unclear: false,
         word: None,
         buffer: None,
         operation: None,
         busy: None,
         waiting: false,
         interrupted: false,
+        boots: false,
     };
+    cx.shared.loaded = regs.options_for_others(cx.shared.loaded);
     let last = base + description.size - 1;
     let id = cx.builder.peripheral(&description.name, base, last, Async::new(regs, behaviour));
     cx.builder.programs(id, "flash");
+    cx.builder.claim(id, OPTION_BYTES, OPTION_BYTES + (OPTION_BYTES_SIZE - 1));
 }
 
 /// Refuse a SYSCLK of `hz` with `latency` wait states, if it is too fast.
@@ -192,14 +262,19 @@ async fn behaviour(cx: Cx<Regs>) {
             what: "the flash's contents after a reset during a program or erase operation",
         });
     }
+    if cx.regs(|regs| regs.boots) {
+        cx.fault(PeripheralFault::Unmodelled {
+            what: "the boot loader, which a reset with FLASH_STATR's MODE set starts",
+        });
+    }
     loop {
         if let Some(operation) = cx.regs(|regs| regs.operation.take()) {
             run(&cx, operation).await;
             continue;
         }
-        // EOP requests the interrupt from the cycle after it rose.
-        let request = cx.regs(|regs| regs.raised_at + 1);
-        let request = (request > cx.now()).then(|| cx.until(request));
+        // A flag requests the interrupt from the cycle after it rose.
+        let request = cx.regs(|regs| regs.eop.max(regs.wrprterr)).map(|raised| raised + 1);
+        let request = request.filter(|&at| at > cx.now()).map(|at| cx.until(at));
         first(std::iter::once(cx.written()).chain(request)).await;
     }
 }
@@ -241,7 +316,9 @@ async fn run(cx: &Cx<Regs>, operation: Operation) {
         return;
     }
     let access = cx.deferred().await;
-    let answer = if access.write.is_none() {
+    let answer = if access.write.is_none() && is_option(access.addr) {
+        cx.regs(|regs| regs.option_read(access.addr, access.size))
+    } else if access.write.is_none() {
         Ok(cx.bus_read(access.addr, access.size).await.expect("the flash is open"))
     } else {
         cx.access(|regs, bus| regs.perform(&access, bus))
@@ -261,8 +338,23 @@ enum Operation {
         first: u32,
         len: u32,
     },
+    /// Program the option of this number, after an erase of the main flash if
+    /// that is so.
+    OptionProgram {
+        number: usize,
+        option: u8,
+        erases: bool,
+    },
+    OptionsErase,
     BufferReset,
     BufferLoad,
+}
+
+impl Operation {
+    /// Whether it only changes the buffer, not the flash.
+    fn is_buffers(&self) -> bool {
+        matches!(self, Operation::BufferReset | Operation::BufferLoad)
+    }
 }
 
 /// How long the operations take: datasheet V1.8 table 3-14.
@@ -292,17 +384,33 @@ pub struct Regs {
     /// Where the main flash is, and its size.
     flash: (u32, u32),
     times: Times,
+    /// The option bytes in the flash, each with its inverse.
+    options: [u16; OPTIONS],
+    /// Those that the last reset loaded.
+    loaded: [u16; OPTIONS],
     /// FLASH_CTLR, without the bits of `busy`.
     ctlr: u32,
-    eop: bool,
-    /// The cycle at which EOP last rose.
-    raised_at: u64,
+    /// The cycle at which EOP rose, while it is set.
+    eop: Option<u64>,
+    /// The cycle at which WRPRTERR rose, while it is set.
+    wrprterr: Option<u64>,
+    /// FLASH_STATR's LOCK.
+    boot_locked: bool,
+    /// FLASH_STATR's MODE.
+    mode: bool,
     /// FLASH_ADDR, once it was written.
     addr: Option<u32>,
     /// The first key of the two in FLASH_KEYR was written.
     first_key: bool,
     /// The first key of the two in FLASH_MODEKEYR was written.
     first_fast_key: bool,
+    /// The first key of the two in FLASH_OBKEYR was written.
+    first_option_key: bool,
+    /// The first key of the two in FLASH_BOOT_MODEKEYR was written.
+    first_boot_key: bool,
+    /// The two keys in FLASH_OBKEYR came while FLASH_CTLR was locked, and
+    /// nobody knows whether they set OBWRE.
+    obwre_unclear: bool,
     /// The word that BUFLOAD loads, and its address.
     word: Option<(u32, u32)>,
     /// None before a reset of the buffer.
@@ -316,6 +424,18 @@ pub struct Regs {
     waiting: bool,
     /// A reset came during an operation.
     interrupted: bool,
+    /// The last reset starts the boot loader.
+    boots: bool,
+}
+
+/// Whether `addr` is in the area of the option bytes.
+fn is_option(addr: u32) -> bool {
+    (OPTION_BYTES..OPTION_BYTES + OPTION_BYTES_SIZE).contains(&addr)
+}
+
+/// An option byte with its inverse above it.
+fn with_inverse(option: u8) -> u16 {
+    u16::from_le_bytes([option, !option])
 }
 
 /// FLASH refusing something it does not model.
@@ -339,6 +459,11 @@ fn key_take(value: u32, first: &mut bool, wrong: &'static str) -> Result<bool, P
     Ok(second)
 }
 
+/// What the documents leave open after the keys in FLASH_OBKEYR came too early.
+const OBWRE_UNCLEAR: Result<(), PeripheralFault> = Err(PeripheralFault::Undefined {
+    what: "FLASH_CTLR's OBWRE after keys in FLASH_OBKEYR while LOCK was set",
+});
+
 impl Regs {
     /// Whether `addr` is in the main flash, or where it shows at 0.
     fn is_flash(&self, addr: u32) -> bool {
@@ -354,7 +479,9 @@ impl Regs {
             Operation::Program { data, .. } if data.len() == 2 => self.times.program,
             Operation::Program { .. } => self.times.page_program,
             Operation::Erase { len, .. } if *len == self.flash.1 => self.times.all,
-            Operation::Erase { .. } => self.times.page_erase,
+            Operation::Erase { .. } | Operation::OptionsErase => self.times.page_erase,
+            Operation::OptionProgram { erases: false, .. } => self.times.program,
+            Operation::OptionProgram { erases: true, .. } => self.times.all + self.times.program,
             Operation::BufferReset | Operation::BufferLoad => return None,
         })
     }
@@ -374,9 +501,15 @@ impl Regs {
     }
 
     /// Start `operation`, which the bit `by` of FLASH_CTLR does, if any.
+    ///
+    /// WRPRTERR rises instead if that is under write protection.
     fn start(&mut self, operation: Operation, by: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
-        if matches!(operation, Operation::Program { .. } | Operation::Erase { .. }) {
+        if !operation.is_buffers() {
             self.supplies_check(cx)?;
+        }
+        if self.forbids(&operation)? {
+            self.wrprterr = Some(cx.cycle);
+            return Ok(());
         }
         self.operation = Some(operation);
         self.busy = Some(by);
@@ -385,21 +518,39 @@ impl Regs {
 
     /// An operation is over: change the memory, and open the flash again.
     fn finish(&mut self, operation: Operation, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if !operation.is_buffers() {
+            self.supplies_check(cx)?;
+        }
+        let (start, size) = self.flash;
+        // A core that runs from the flash waits for its next instruction.
+        let changes_part = match operation {
+            Operation::Program { .. } => true,
+            Operation::Erase { len, .. } => len != size,
+            _ => false,
+        };
+        if changes_part && self.is_read_protected() && !self.waiting {
+            return refused(
+                "programming or erasing the flash from the RAM under read protection, which \
+                 section 16.2.2 rules out,",
+            );
+        }
         match operation {
-            Operation::Program { addr, data } => {
-                self.supplies_check(cx)?;
-                cx.memory(MemoryRequest::Program { addr, data });
-            }
+            Operation::Program { addr, data } => cx.memory(MemoryRequest::Program { addr, data }),
             Operation::Erase { first, len } => {
-                self.supplies_check(cx)?;
                 cx.memory(MemoryRequest::Erase { addr: first, len });
             }
+            Operation::OptionProgram { number, option, erases } => {
+                if erases {
+                    cx.memory(MemoryRequest::Erase { addr: start, len: size });
+                }
+                self.options[number] = with_inverse(option);
+            }
+            Operation::OptionsErase => self.options = [ERASED; OPTIONS],
             Operation::BufferReset | Operation::BufferLoad => {}
         }
         cx.memory(MemoryRequest::Open(self.flash.0));
         self.busy = None;
-        self.eop = true;
-        self.raised_at = cx.cycle;
+        self.eop = Some(cx.cycle);
         Ok(())
     }
 
@@ -416,6 +567,12 @@ impl Regs {
         }
         if self.busy.is_some() {
             return refused("a write to the flash while FLASH_STATR's BSY is set");
+        }
+        if self.ctlr & LOCK != 0 && self.ctlr & MODES != 0 {
+            return undefined("a write to the flash in a mode of FLASH_CTLR while that is locked");
+        }
+        if is_option(addr) {
+            return self.option_write(addr, size, value, cx);
         }
         if addr < self.flash.0 {
             return refused("a write to the flash through its addresses from 0");
@@ -444,6 +601,9 @@ impl Regs {
             MER => return Ok(Operation::Erase { first: start, len: size }),
             PER => SECTOR,
             FTER | FTPG => PAGE,
+            OBER if self.ctlr & OBWRE != 0 => return Ok(Operation::OptionsErase),
+            OBER => return undefined("erasing the option bytes while OBWRE is 0"),
+            OBPG => return undefined("FLASH_CTLR's STRT with OBPG"),
             _ => return undefined("FLASH_CTLR's STRT with none or several of its modes"),
         };
         let first = self
@@ -481,6 +641,106 @@ impl Regs {
         }
         buffer.data.extend(value.to_le_bytes());
         Ok(())
+    }
+
+    // ---- option bytes and protection ----
+
+    /// The option of this number that the last reset loaded.
+    fn option(&self, number: usize) -> u8 {
+        self.loaded[number] as u8
+    }
+
+    /// The flash is under read protection: table 16-4, RDPR.
+    fn is_read_protected(&self) -> bool {
+        self.option(RDPR) != UNPROTECTED
+    }
+
+    /// WRPR1 and WRPR0: a bit for each sector, 0 if it is under write
+    /// protection.
+    fn wrpr(&self) -> u16 {
+        u16::from_le_bytes([self.option(4), self.option(5)])
+    }
+
+    /// Whether the write protection keeps `operation` from its part of the main
+    /// flash.
+    fn forbids(&self, operation: &Operation) -> Result<bool, PeripheralFault> {
+        let first = match *operation {
+            Operation::Erase { len, .. } if len == self.flash.1 => {
+                if self.wrpr() != u16::MAX {
+                    return undefined("erasing all of the flash with a sector write-protected");
+                }
+                return Ok(false);
+            }
+            Operation::Program { addr, .. } => addr - self.flash.0,
+            Operation::Erase { first, .. } => first - self.flash.0,
+            _ => return Ok(false),
+        };
+        let by_read_protection = self.is_read_protected() && first < READ_PROTECTED;
+        Ok(by_read_protection || self.wrpr() >> (first / SECTOR) & 1 == 0)
+    }
+
+    /// The loaded options that others go by, in place of those in `others`.
+    fn options_for_others(&self, others: LoadedOptions) -> LoadedOptions {
+        let user = self.option(USER);
+        LoadedOptions {
+            nrst_mode: nrst_mode(u32::from(user >> 3 & 0b11)),
+            hardware_watchdog: user & IWDGSW == 0,
+            read_protected: self.is_read_protected(),
+            ..others
+        }
+    }
+
+    /// Read the option bytes at `addr`.
+    fn option_read(&self, addr: u32, size: Size) -> Result<u32, PeripheralFault> {
+        let offset = (addr - OPTION_BYTES) as usize;
+        let bytes = self.options.map(u16::to_le_bytes);
+        let Some(bytes) = bytes.as_flattened().get(offset..offset + size.bytes() as usize) else {
+            return refused("reading a reserved part of the option bytes");
+        };
+        Ok(bytes.iter().rev().fold(0, |word, &byte| word << 8 | u32::from(byte)))
+    }
+
+    /// The core writes to the option bytes, section 16.5.2.
+    fn option_write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &BusCx,
+    ) -> Result<(), PeripheralFault> {
+        if self.ctlr & (MODES | OBWRE) != OBPG | OBWRE {
+            return undefined("a write to the option bytes without OBWRE and OBPG alone set");
+        }
+        if size != Size::Half {
+            return undefined("programming other than a half-word of the option bytes");
+        }
+        let number = (addr - OPTION_BYTES) as usize / 2;
+        let option = value as u8;
+        match self.options.get(number) {
+            None => return refused("programming a reserved part of the option bytes"),
+            Some(&ERASED) => {}
+            Some(_) => return undefined("programming an option byte that is not erased"),
+        }
+        if number == USER && option & USER_RESERVED != USER_RESERVED {
+            return refused("programming a reserved bit of the option byte USER as 0");
+        }
+        // Section 16.5.4, step 2. ch32fun's optionbytes shows that a chip not
+        // under read protection keeps its flash.
+        let erases = number == RDPR && self.is_read_protected() && option == UNPROTECTED;
+        if erases && self.wrpr() != u16::MAX {
+            return undefined("lifting the read protection with a sector write-protected");
+        }
+        self.start(Operation::OptionProgram { number, option, erases }, 0, cx)
+    }
+
+    /// FLASH_OBR, section 16.3.7. Bits 9 to 2 are USER's.
+    fn obr(&self) -> Result<u32, PeripheralFault> {
+        if self.loaded.contains(&ERASED) {
+            return undefined("FLASH_OBR's OBERR after a reset loaded an erased option byte");
+        }
+        let [_, user, data0, data1, ..] = self.loaded.map(|option| u32::from(option as u8));
+        let protected = u32::from(self.is_read_protected());
+        Ok(data1 << 18 | data0 << 10 | user << 2 | protected << 1)
     }
 
     // ---- registers ----
@@ -521,18 +781,46 @@ impl Regs {
         Ok(())
     }
 
-    /// Write FLASH_STATR, section 16.3.4. MODE stays locked, as its keys have
-    /// no model.
+    /// Write FLASH_OBKEYR, section 16.5.1.
+    ///
+    /// ch32fun's optionbytes writes the keys while LOCK is set, and again
+    /// afterwards, and also while OBWRE is set already. The erase and the
+    /// programming that follow work.
+    // TODO: measure on hardware what the keys do while LOCK is set.
+    fn option_key_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        let wrong = "a wrong key in FLASH_OBKEYR";
+        if key_take(value, &mut self.first_option_key, wrong)? {
+            self.obwre_unclear = self.ctlr & LOCK != 0;
+            if !self.obwre_unclear {
+                self.ctlr |= OBWRE;
+            }
+        }
+        Ok(())
+    }
+
+    /// Write FLASH_BOOT_MODEKEYR, section 16.3.10.
+    fn boot_key_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        if !self.boot_locked {
+            return refused("a key in FLASH_BOOT_MODEKEYR while FLASH_STATR is not locked");
+        }
+        let wrong = "a wrong key in FLASH_BOOT_MODEKEYR";
+        if key_take(value, &mut self.first_boot_key, wrong)? {
+            self.boot_locked = false;
+        }
+        Ok(())
+    }
+
+    /// Write FLASH_STATR, section 16.3.4. Its LOCK keeps MODE as it is.
     fn statr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & !(BSY | WRPRTERR | EOP | MODE | BOOT_LOCK) != 0 {
             return refused("setting a reserved bit in FLASH_STATR");
         }
-        if value & MODE != 0 {
-            return refused("the switch to the boot loader (FLASH_STATR's MODE)");
+        if !self.boot_locked {
+            self.mode = value & MODE != 0;
+            self.boot_locked = value & BOOT_LOCK != 0;
         }
-        if value & EOP != 0 {
-            self.eop = false;
-        }
+        self.eop = self.eop.filter(|_| value & EOP == 0);
+        self.wrprterr = self.wrprterr.filter(|_| value & WRPRTERR == 0);
         Ok(())
     }
 
@@ -545,15 +833,16 @@ impl Regs {
         if value & !CTLR_BITS != 0 {
             return refused("setting a reserved bit in FLASH_CTLR");
         }
-        if value & (OBPG | OBER) != 0 {
-            return refused("programming or erasing the option bytes (FLASH_CTLR's OBPG and OBER)");
+        if self.obwre_unclear {
+            return OBWRE_UNCLEAR;
         }
         let locks = (self.ctlr | value) & SET_ONLY;
         if locks & FLOCK != 0 && value & FAST != 0 {
             return undefined("a fast mode in FLASH_CTLR while FLOCK is set");
         }
         // Only its keys set OBWRE.
-        self.ctlr = value & !(STARTS | OBWRE) | locks;
+        let obwre = self.ctlr & value & OBWRE;
+        self.ctlr = value & !(STARTS | OBWRE) | locks | obwre;
         let starts = value & STARTS;
         if starts != 0 && value & LOCK != 0 {
             return undefined("an operation in the write that locks FLASH_CTLR");
@@ -599,13 +888,32 @@ impl MemoryMapped for Regs {
         if self.is_flash(addr) {
             return self.defer(cx);
         }
+        if is_option(addr) {
+            if self.busy.is_some() && !cx.outside() {
+                return self.defer(cx);
+            }
+            return self.option_read(addr, size);
+        }
         let offset = addr - self.base;
         let flag = |is_set, flag| if is_set { flag } else { 0 };
         let value = match offset & !3 {
             reg::ACTLR => cx.shared::<Shared>().clocks.flash_latency(),
-            reg::STATR => BOOT_LOCK | flag(self.eop, EOP) | flag(self.busy.is_some(), BSY),
+            reg::STATR => {
+                flag(self.boot_locked, BOOT_LOCK)
+                    | flag(self.mode, MODE)
+                    | flag(self.eop.is_some(), EOP)
+                    | flag(self.wrprterr.is_some(), WRPRTERR)
+                    | flag(self.busy.is_some(), BSY)
+            }
+            reg::CTLR if self.obwre_unclear && self.ctlr & LOCK == 0 => {
+                OBWRE_UNCLEAR.map(|()| 0)?
+            }
             reg::CTLR => self.ctlr | self.busy.unwrap_or(0),
-            reg::KEYR | reg::ADDR | reg::MODEKEYR => {
+            reg::OBR => self.obr()?,
+            // Table 16-2 has the reserved half as ones, and section 16.3.8 as
+            // undefined.
+            reg::WPR => 0xFFFF_0000 | u32::from(self.wrpr()),
+            reg::KEYR | reg::OBKEYR | reg::ADDR | reg::MODEKEYR | reg::BOOT_MODEKEYR => {
                 return undefined("reading a write-only register of FLASH");
             }
             offset => return Err(self.names.no_model(offset)),
@@ -621,7 +929,7 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        if self.is_flash(addr) {
+        if self.is_flash(addr) || is_option(addr) {
             return self.flash_write(addr, size, value, cx);
         }
         let offset = (addr - self.base) & !3;
@@ -644,15 +952,20 @@ impl MemoryMapped for Regs {
                 self.addr = Some(value);
                 Ok(())
             }
-            _ => self.fast_key_write(value),
+            reg::OBKEYR => self.option_key_write(value),
+            reg::MODEKEYR => self.fast_key_write(value),
+            reg::BOOT_MODEKEYR => self.boot_key_write(value),
+            _ => refused("a write to a read-only register of FLASH"),
         }
     }
 }
 
 impl Registers for Regs {
-    /// Section 16.3.5: EOP with EOPIE. WRPRTERR never rises.
+    /// Section 16.3.5: EOP with EOPIE, and WRPRTERR with ERRIE.
     fn interrupts(&self, cycle: u64) -> u64 {
-        let requested = self.eop && self.ctlr & EOPIE != 0 && self.raised_at < cycle;
+        let requested = [(self.eop, EOPIE), (self.wrprterr, ERRIE)].iter().any(|(flag, enable)| {
+            flag.is_some_and(|raised_at| raised_at < cycle) && self.ctlr & enable != 0
+        });
         if requested { 1 << self.irq } else { 0 }
     }
 
@@ -663,12 +976,24 @@ impl Registers for Regs {
         Ok(false)
     }
 
-    /// The registers go back to their reset values. The flash latency is the
-    /// clock tree's, which the chip puts back itself.
-    fn reset(&mut self, initial: &Self, _: Reset, _: &mut BusCx) {
+    /// The registers go back to their reset values, and the option bytes are
+    /// loaded: section 16.5, "after system reset". Section 16.5.4 asks for a
+    /// power-on reset to lift the read protection, but section 16.3.7 has it
+    /// loaded after a system reset too. The flash latency is the clock tree's,
+    /// which the chip puts back itself.
+    // TODO: measure on hardware that a software reset lifts the read
+    // protection.
+    fn reset(&mut self, initial: &Self, cause: Reset, cx: &mut BusCx) {
         // A reset during one of the buffer's operations leaves the flash alone.
         let interrupted = self.busy.is_some_and(|by| by & (BUFRST | BUFLOAD) == 0);
-        *self = Regs { interrupted, ..initial.clone() };
+        // Section 16.3.4 has MODE choose what a software reset starts. After
+        // other resets nobody knows, but the supply coming up clears MODE.
+        let boots = self.mode && cause != Reset::PowerOn;
+        let options = self.options;
+        *self = Regs { interrupted, boots, options, loaded: options, ..initial.clone() };
+        let shared = cx.shared_mut::<Shared>();
+        // The chip has put back those it was built with.
+        shared.options_load(self.options_for_others(shared.loaded));
     }
 }
 

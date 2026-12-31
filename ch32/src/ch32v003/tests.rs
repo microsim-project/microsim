@@ -53,30 +53,15 @@ fn a_peripheral_without_a_model_is_refused_by_name() {
     }
 }
 
-/// RM section 16.3, and figure 1-2: the option bytes and the boot loader are
-/// above the flash.
+/// RM section 16.3.1, and figure 1-2: the boot loader is above the flash.
 #[test]
-fn the_flashs_other_registers_and_areas_are_refused_by_name() {
+fn a_wrong_latency_and_the_boot_loader_are_refused_by_name() {
     let mut mcu = chip();
     assert_eq!(read(&mut mcu, FLASH_ACTLR), 0);
     refused(&mut mcu, FLASH_ACTLR, 2, "LATENCY");
     refused(&mut mcu, FLASH_ACTLR, 1 << 2, "reserved bit in FLASH_ACTLR");
-    for (offset, name) in [(0x08, "OBKEYR"), (0x1C, "OBR"), (0x20, "WPR"), (0x28, "BOOT_MODEKEYR")]
-    {
-        refused(&mut mcu, FLASH_ACTLR + offset, 0, name);
-    }
-    for (address, text) in [(0x1FFF_F000, "boot loader"), (0x1FFF_F800, "option bytes")] {
-        let fault = mcu.read(address, Size::Word).unwrap_err().to_string();
-        assert!(fault.contains(text), "{fault}");
-    }
-}
-
-/// RM table 16-4: with STANDYRST clear the chip resets as it goes into Standby
-/// mode, which has no model.
-#[test]
-fn options_without_a_model_are_refused() {
-    let built = Standalone::new(Config::new(device()).option("STANDYRST", 0));
-    assert!(built.is_err());
+    let fault = mcu.read(0x1FFF_F000, Size::Word).unwrap_err().to_string();
+    assert!(fault.contains("boot loader"), "{fault}");
 }
 
 /// RM section 3.2.2: a low level at NRST resets the chip. RM table 16-4: PD7 is

@@ -26,14 +26,16 @@ pub const FAMILY: Family = Family {
     hse_signals: &[["OSCI", "OSCO"]],
     // Reference manual V1.9 table 16-4.
     watchdog_option: "IWDGSW",
-    modelled_options: &["DATA0", "DATA1"],
+    // Whatever START_MODE is, the chip starts in the user's flash: see
+    // `crate::ch32v003`. STANDYRST is for Standby mode, which has no model.
+    modelled_options: &["DATA0", "DATA1", "RDP", "WRPR0", "WRPR1", "START_MODE", "STANDYRST"],
     // Datasheet V1.8 table 3-11.
     hsi: Symbols { hz: 24_000_000, frequency: "fHSI", start_up: "tSU(HSI)" },
     msi: None,
     // Datasheet V1.8 table 3-12.
     lsi_start_up: "tSU(LSI)",
     nrst_option: "RST_MODE",
-    nrst_mode,
+    nrst_mode: |value| Ok(nrst_mode(value)),
     // TODO: measure on hardware which pulses the pin filters. No document says.
     nrst_pulse: None,
     // Reference manual V1.9 figure 3-1 has no internal reset drive NRST.
@@ -70,11 +72,6 @@ pub const FAMILY: Family = Family {
                 name: "vendor bytes",
                 ranges: &[(0x1FFF_F7C0, 0x1FFF_F7DF)],
                 what: "the vendor's bytes, which no document describes",
-            },
-            Unmodelled {
-                name: "option bytes",
-                ranges: &[(0x1FFF_F800, 0x1FFF_F83F)],
-                what: "reading or programming the option bytes",
             },
             // DMSTATUS_SENTINEL in ch32fun's ch32v003hw.h, which it has read 0
             // if a debugger is attached. No document has it.
@@ -126,8 +123,8 @@ fn model(kind: &str) -> Option<Model> {
 /// What RST_MODE makes of PD7: reference manual V1.9 table 16-4. The other
 /// values than 11 differ in how long the pin is ignored during the power-on
 /// reset.
-fn nrst_mode(value: u32) -> Result<NrstMode, String> {
-    Ok(if value == 0b11 { NrstMode::Gpio } else { NrstMode::Input })
+pub fn nrst_mode(value: u32) -> NrstMode {
+    if value == 0b11 { NrstMode::Gpio } else { NrstMode::Input }
 }
 
 /// The family file.
