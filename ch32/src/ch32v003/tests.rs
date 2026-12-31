@@ -52,7 +52,6 @@ fn a_peripheral_without_a_model_is_refused_by_name() {
         (0x4000_3000, "IWDG"),
         (0x4000_5400, "I2C1"),
         (0x4000_7000, "PWR"),
-        (0x4001_0400, "EXTI"),
         (0x4001_2400, "ADC1"),
         (0x4001_2C00, "TIM1"),
         (0x4001_3000, "SPI1"),

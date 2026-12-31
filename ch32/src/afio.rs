@@ -7,12 +7,13 @@
 //! otherwise: see [`crate::gpio`].
 //!
 //! The fields that map signals are kept, for when the peripherals have models.
-//! So is AFIO_EXTICR.
+//! AFIO_EXTICR gives each line of EXTI its port: see [`crate::exti`].
 //!
 //! Not modelled, and a fault: the values of SWCFG that are "Invalid", the value
-//! 01 of a field of AFIO_EXTICR, reserved bits, clearing PA1PA2_RM while the
-//! HSE runs, and accesses other than words, as AFIO "must be operated as
-//! words".
+//! 01 of a field of AFIO_EXTICR, moving a line that EXTI watches to another
+//! port, as the manual does not say whether that is an edge, reserved bits,
+//! clearing PA1PA2_RM while the HSE runs, and accesses other than words, as
+//! AFIO "must be operated as words".
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -41,6 +42,9 @@ const SWCFG_OFF: u32 = 0b100 << 24;
 /// SPI1_RM, I2C1_RM, USART1_RM, TIM1_RM, TIM2_RM, ADC_ETRGINJ_RM,
 /// ADC_ETRGREG_RM, USART1_RM1, I2C1_RM1 and TIM1_IREMAP.
 const REMAPS: u32 = 0b111 | 0b1111 << 6 | 0b11 << 17 | 0b111 << 21;
+
+/// The lines of EXTI that AFIO_EXTICR has a port for.
+const LINES: usize = 8;
 
 /// The signal that is high while the debug interface has PD1.
 pub const SWIO_TAKEN: &str = "AFIO_SWIO_TAKEN";
@@ -120,6 +124,32 @@ impl Regs {
         Ok(())
     }
 
+    /// Take a new AFIO_EXTICR, section 7.3.2.2, which has two bits for each
+    /// line, and give EXTI's lines their ports.
+    fn exticr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value > 0xFFFF {
+            return refused("setting a reserved bit in AFIO_EXTICR");
+        }
+        let port = |line: usize| value >> (2 * line) & 0b11;
+        if (0..LINES).any(|line| port(line) == 0b01) {
+            return refused("a port B, which the chip does not have, in AFIO_EXTICR");
+        }
+        let moved = (0..LINES).filter(|line| (value ^ self.exticr) >> (2 * line) & 0b11 != 0);
+        let shared = cx.shared::<Shared>();
+        if moved.fold(0, |lines, line| lines | 1 << line) & shared.exti_watched != 0 {
+            return refused("moving an EXTI line with an edge selected to another port");
+        }
+        self.exticr = value;
+        // What is shared has four bits for each line, as SYSCFG_EXTICRx of an
+        // STM32 does.
+        let ports = |first: usize| (0..4).fold(0, |all, i| all | port(first + i) << (4 * i));
+        let exticr = [ports(0), ports(4), 0, 0];
+        if exticr != shared.exticr {
+            cx.shared_mut::<Shared>().exticr = exticr;
+        }
+        Ok(())
+    }
+
     /// Tell the ports' inputs what has the pads.
     fn taken_publish(&self, cx: &mut BusCx) {
         let inputs = &mut cx.shared_mut::<Shared>().inputs;
@@ -156,14 +186,7 @@ impl MemoryMapped for Regs {
         self.check(size, cx)?;
         match addr - self.base {
             PCFR1 => self.pcfr1_write(value, cx),
-            EXTICR if value > 0xFFFF => refused("setting a reserved bit in AFIO_EXTICR"),
-            EXTICR if (0..8).any(|line| value >> (2 * line) & 0b11 == 0b01) => {
-                refused("a port B, which the chip does not have, in AFIO_EXTICR")
-            }
-            EXTICR => {
-                self.exticr = value;
-                Ok(())
-            }
+            EXTICR => self.exticr_write(value, cx),
             offset => Err(self.names.no_model(offset)),
         }
     }
@@ -172,8 +195,7 @@ impl MemoryMapped for Regs {
 impl Registers for Regs {
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.pcfr1_write(initial.pcfr1, cx)?;
-        self.exticr = initial.exticr;
-        Ok(())
+        self.exticr_write(initial.exticr, cx)
     }
 }
 

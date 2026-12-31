@@ -45,8 +45,9 @@
 //! "can be triggered only when the system is in STOP mode" (section 14.2.5),
 //! which RCC refuses, so their masks are kept.
 //!
-//! The STM32F4's is the same but for its lines: see [`super::f4`]. What a
-//! series has of its own is in [`Traits`].
+//! The STM32F4's is the same but for its lines: see [`super::f4`]. So is that
+//! of the CH32V003, whose crate has its own [`Traits`]: what a series has of
+//! its own.
 
 use std::iter;
 
@@ -226,11 +227,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
 }
 
 /// Add the EXTI of the series with `traits`.
-pub(super) fn add_with(
-    traits: &'static Traits,
-    description: &PeripheralDescription,
-    cx: &mut Context,
-) {
+pub fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx: &mut Context) {
     let signals = traits.signals.iter().map(|&(line, name)| (line, cx.signal(name))).collect();
     let regs = Regs::new(traits, description, signals);
     let last = description.base + description.size - 1;

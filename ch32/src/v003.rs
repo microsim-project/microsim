@@ -11,7 +11,7 @@ use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::signature::UniqueId;
 use microsim_stm32::{Error, Family, Model};
 
-use crate::{afio, flash, gpio, rcc};
+use crate::{afio, exti, flash, gpio, rcc};
 
 /// The CH32V003's family.
 pub const FAMILY: Family = Family {
@@ -76,8 +76,10 @@ pub const FAMILY: Family = Family {
                 ranges: &[(0x1FFF_F800, 0x1FFF_F83F)],
                 what: "reading or programming the option bytes",
             },
-            // DMDATA0 and DMDATA1 in ch32fun's ch32v003hw.h. No document has
-            // them.
+            // DMDATA0 and DMDATA1 in ch32fun's ch32v003hw.h: data0 and data1 of
+            // the debug module. QingKeV2_Processor_Manual V1.3, tables 6-2, 6-3
+            // and 6-6, gives their use and address. It does not say what they
+            // do before a debugger activates the module.
             // TODO: measure on hardware what they do without a debugger.
             Unmodelled {
                 name: "debug module",
@@ -93,6 +95,7 @@ pub const FAMILY: Family = Family {
 fn model(kind: &str) -> Option<Model> {
     let (add, registers): (microsim_stm32::Constructor, _) = match kind {
         "afio" => (afio::add, afio::REGISTERS),
+        "exti" => (exti::add, exti::REGISTERS),
         "flash" => (flash::add, flash::REGISTERS),
         "gpio" => (gpio::add, gpio::REGISTERS),
         "rcc" => (rcc::add, rcc::REGISTERS),

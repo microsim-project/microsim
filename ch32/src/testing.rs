@@ -17,6 +17,7 @@ pub const RCC_CFGR0: u32 = 0x4002_1004;
 pub const RCC_APB2PCENR: u32 = 0x4002_1018;
 pub const AFIO_PCFR1: u32 = 0x4001_0004;
 pub const AFIO_EXTICR: u32 = 0x4001_0008;
+pub const EXTI: u32 = 0x4001_0400;
 pub const GPIOA: u32 = 0x4001_0800;
 pub const GPIOC: u32 = 0x4001_1000;
 pub const GPIOD: u32 = 0x4001_1400;
