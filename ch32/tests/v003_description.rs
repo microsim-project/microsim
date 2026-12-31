@@ -116,8 +116,7 @@ const DIFFERENCES: &[&str] = &[
     "ADC1.WDHTR: reset 0x000003FF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     // QingKeV2_Processor_Manual V1.3 table 6-6.
     "DM: not in the SVD",
-    // RM table 17-1, which has no EXTEN_KR.
-    "EXTEN.CTR: reset 0x00000400/0xFFFFFFFF, SVD 0x00000040/0xFFFFFFFF",
+    // RM table 17-1 has no EXTEN_KR.
     "EXTEN: SVD has EXTEND_KR at 0x4",
     // RM table 6-2: lines 8 and 9 of EXTI are what PWR's vectors are for.
     "EXTI: interrupts [17, 20, 21], SVD [20]",

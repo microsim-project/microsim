@@ -355,6 +355,15 @@ fn what_standby_mode_would_cut_short_is_a_fault() {
     set(&mut mcu, RCC_CFGR0, cfgr0 | 0b100 << 24);
     let fault = sleep_fault(&mut mcu);
     assert!(fault.contains("a clock on the output MCO"), "{fault}");
+
+    let mut mcu = standby_chip();
+    for pad in ["PA1", "PA2"] {
+        let pin = bench(&mut mcu, pad);
+        mcu.drive(pin, Drive::Low);
+    }
+    set(&mut mcu, 0x4002_3800, 1 << 16);
+    let fault = sleep_fault(&mut mcu);
+    assert!(fault.contains("the operational amplifier on"), "{fault}");
 }
 
 /// RM section 2.3.3: the chip waits for the flash. The model refuses that. The

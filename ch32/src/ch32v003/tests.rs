@@ -42,12 +42,16 @@ fn the_electronic_signature_can_be_read_at_every_width() {
     assert_eq!(read(&mut mcu, 0x1FFF_F7F0), u32::from_le_bytes(*b"89AB"));
 }
 
-/// Every peripheral that the description has and no model takes is on the bus.
+/// Every peripheral of the description has a model, and a register that it
+/// lacks is refused.
 #[test]
-fn a_peripheral_without_a_model_is_refused_by_name() {
+fn every_peripheral_has_a_model_and_other_registers_are_refused_by_name() {
+    for peripheral in v003::ch32v003().unwrap().peripherals {
+        assert!((v003::FAMILY.model)(&peripheral.kind).is_some(), "{}", peripheral.name);
+    }
     let mut mcu = chip();
-    refused(&mut mcu, 0x4002_3800, 0, "EXTEN");
-    let fault = mcu.read(0x4002_3800, Size::Word).unwrap_err().to_string();
+    refused(&mut mcu, 0x4002_3804, 0, "EXTEN");
+    let fault = mcu.read(0x4002_3804, Size::Word).unwrap_err().to_string();
     assert!(fault.contains("EXTEN"), "{fault}");
 }
 

@@ -631,6 +631,12 @@ maximum = "1.23 V"
 conditions = "TA = -40 to 85 C"
 checked = true
 
+# DS table 3-26: the op-amp's "setup time from shutdown to wake up".
+[parameter.tWAKUP]
+type = "time"
+typical = "520 ns"
+checked = true
+
 # DS table 3-23: the ADC's power-on time.
 [parameter.tSTAB]
 type = "time"

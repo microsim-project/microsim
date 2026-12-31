@@ -106,9 +106,9 @@ the access time of the flash controller. No other peripheral has a model yet.
 
 The [CH32V003][ch32v003], with its QingKe V2A core, a RISC-V core of WCH's own.
 RCC, the GPIO ports, AFIO, EXTI, the DMA, TIM1, TIM2, USART1, SPI1, I2C1, ADC1,
-the IWDG, the WWDG, PWR, the debug module's data registers, the flash interface,
-SysTick and the PFIC, the interrupt controller, have models. The core's cycle
-counts are provisional.
+the IWDG, the WWDG, PWR, EXTEN, the debug module's data registers, the flash
+interface, SysTick and the PFIC, the interrupt controller, have models. The
+core's cycle counts are provisional.
 
 ### Western Design Center, in `microsim-wdc`
 

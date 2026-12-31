@@ -6,9 +6,9 @@ What changes for users of `microsim-ch32`.
 
 - CH32V003: runs firmware from the flash on a QingKe V2A core, with RCC, the
   GPIO ports, AFIO, EXTI, the DMA, TIM1, TIM2, USART1, SPI1, I2C1, ADC1, the
-  IWDG, the WWDG, PWR, the debug module's data registers, the flash interface,
-  SysTick and the PFIC. Touching another peripheral is a fault that names it and
-  the register.
+  IWDG, the WWDG, PWR, EXTEN, the debug module's data registers, the flash
+  interface, SysTick and the PFIC. What a model lacks is a fault that names the
+  register.
 - The option bytes are set with `Config::option`, or by firmware for the next
   reset. The write protection and the read protection keep the flash from
   changes.
@@ -19,3 +19,5 @@ What changes for users of `microsim-ch32`.
   rises.
 - RCC puts a clock out on PC4 with MCO, takes a clock on PA1 with HSEBYP, and
   trims the HSI with HSITRIM.
+- EXTEN's operational amplifier drives PD4, which the ADC converts, from the
+  circuit that the board has around it.
