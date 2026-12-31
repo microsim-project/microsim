@@ -30,22 +30,25 @@
 //! An invalid ENABLE "will enable the oscillator" too (table 260), and sets
 //! BADWRITE. The Pico SDK enables it so, by selecting the range alone, and
 //! writes STARTUP only then. The delay counts from that write here, and STATUS
-//! faults before it.
+//! faults before it. After a reset by the watchdog that leaves the oscillator
+//! on, the SDK writes both again. STARTUP then has the same value already, and
+//! the oscillator stays stable.
 //!
 //! Not modelled, and faults: enabling the oscillator on a board without a
 //! crystal or a clock, enabling or disabling it while something runs from it,
 //! an invalid FREQ_RANGE, the dormant mode and the counter.
 // TODO: check on hardware from when the delay counts if STARTUP is written with
-// the oscillator enabled.
+// the oscillator enabled, and that a write of the same value starts no new
+// delay.
 
 use microsim_core::chip::oscillator::crystal_circuit;
 use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::Time;
 
-use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{self, Pll, inputs};
 use crate::rp2040::CRYSTAL_HZ;
+use crate::{Shared, psm};
 
 const CTRL: u32 = 0x000;
 const STATUS: u32 = 0x004;
@@ -160,7 +163,7 @@ impl Block for Xosc {
                 self.bad_write &= value & BADWRITE == 0;
                 Ok(())
             }
-            STARTUP if tree.xosc.is_some() => {
+            STARTUP if tree.xosc.is_some() && self.startup != Some(value & (X4 | DELAY)) => {
                 unmodelled("a change of the start-up delay while the oscillator is enabled")
             }
             STARTUP => {
@@ -185,8 +188,12 @@ impl Block for Xosc {
 
     fn reset(&mut self) {}
 
-    fn chip_reset(&mut self, _: Reset, _: &mut BusCx) {
-        *self = Xosc::default();
+    /// A watchdog reset that does not select the oscillator leaves it as it is.
+    fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
+        let resets = cx.shared::<Shared>().watchdog_resets;
+        if cause != Reset::Watchdog || resets & psm::XOSC != 0 {
+            *self = Xosc::default();
+        }
     }
 }
 
@@ -517,6 +524,8 @@ mod tests {
             chip.write(STARTUP, Size::Word, 48),
             Err(unmodelled("a change of the start-up delay while the oscillator is enabled"))
         );
+        // A write of what it holds is no change.
+        assert_eq!(chip.write(STARTUP, Size::Word, 47), Ok(()));
     }
 
     /// A reset of the chip disables the oscillator.

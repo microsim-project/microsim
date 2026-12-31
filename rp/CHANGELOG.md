@@ -67,6 +67,13 @@ What changes for users of `microsim-rp`.
   the USB device can have all of them send NAKs (RP2040-E2), and the device
   connects only once the bus was idle for 800 µs (RP2040-E5). Without it, the
   chip is of the revision that its boot ROM is of, where it always was a B2.
+- RP2040: models the watchdog's counter, its reset of the chip by TRIGGER or as
+  the counter reaches 0, REASON, and WDSEL of the power-on state machine and of
+  RESETS. `watchdog_enable` and `watchdog_reboot` of the Pico SDK work. A
+  watchdog reset that leaves the clock generators alone is a fault. Before,
+  every access to these registers was.
+- RP2040: a write to the XOSC's STARTUP of the value that it holds is no longer
+  a fault while the oscillator is enabled.
 
 ## 0.2.0
 

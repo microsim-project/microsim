@@ -104,7 +104,10 @@ struct Shared {
     spis_enabled: u32,
     /// The power-on state machine holds the SIO in reset.
     sio_held: bool,
-    /// How often it has put the SIO into reset.
+    /// The blocks that WDSEL of the power-on state machine has the watchdog
+    /// reset.
+    watchdog_resets: u32,
+    /// How often the power-on state machine has put the SIO into reset.
     sio_resets: u32,
     /// How often it has put processor 1 into reset.
     core_1_resets: u32,
@@ -195,6 +198,7 @@ impl Shared {
             spis_enabled: 0,
             accesses: busctrl::Accesses::default(),
             sio_held: false,
+            watchdog_resets: 0,
             sio_resets: 0,
             core_1_resets: 0,
             clk_usb: DomainId::CHIP,

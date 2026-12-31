@@ -22,20 +22,30 @@
 //! of the SIO before it. Without it the processor would reset itself,
 //! which has no model, like forcing off any other block.
 //!
-//! WDSEL has no model, as the watchdog's reset has none.
+//! WDSEL chooses what a [watchdog](crate::watchdog) reset resets: each block
+//! that it selects, and "every peripheral after it in the power-on sequence"
+//! (section 2.13.4). The state machine itself is taken out of reset by the
+//! chip-level reset (section 2.13.1), so its registers keep what they hold over
+//! a watchdog reset.
 
-use microsim_core::peripheral::BusCx;
+use microsim_core::peripheral::{BusCx, Reset};
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 
 const FRCE_ON: u32 = 0x000;
 const FRCE_OFF: u32 = 0x004;
+const WDSEL: u32 = 0x008;
 const DONE: u32 = 0x00C;
 
 /// The blocks of tables 198 to 201, one bit each, in the order of the
 /// sequence.
 const BLOCKS: u32 = 0x1_FFFF;
+/// The blocks that keep running over a watchdog reset that does not select
+/// them, the first of the sequence.
+pub(crate) const ROSC: u32 = 1 << 0;
+pub(crate) const XOSC: u32 = 1 << 1;
+pub(crate) const CLOCKS: u32 = 1 << 2;
 const SIO: u32 = 1 << 14;
 const PROC1: u32 = 1 << 16;
 
@@ -43,6 +53,7 @@ const PROC1: u32 = 1 << 16;
 pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "FRCE_ON", offset: FRCE_ON, reset: Some(0) },
     Modelled { name: "FRCE_OFF", offset: FRCE_OFF, reset: Some(0) },
+    Modelled { name: "WDSEL", offset: WDSEL, reset: Some(0) },
     // Table 201 has a reset value of 0, which is the value before the
     // sequence has run.
     Modelled { name: "DONE", offset: DONE, reset: None },
@@ -52,6 +63,12 @@ pub(crate) const REGISTERS: &[Modelled] = &[
 pub(crate) struct Psm {
     on: u32,
     off: u32,
+    wdsel: u32,
+}
+
+/// The blocks that a watchdog reset resets with `wdsel` in WDSEL.
+pub(crate) fn watchdog_resets(wdsel: u32) -> u32 {
+    Psm::in_reset(0, wdsel)
 }
 
 impl Psm {
@@ -101,6 +118,7 @@ impl Block for Psm {
         match offset {
             FRCE_ON => Ok(self.on),
             FRCE_OFF => Ok(self.off),
+            WDSEL => Ok(self.wdsel),
             DONE => Ok(BLOCKS & !Psm::in_reset(self.on, self.off)),
             _ => Err(Refused::NoModel),
         }
@@ -110,6 +128,11 @@ impl Block for Psm {
         match offset {
             FRCE_ON => self.force(value, self.off, cx),
             FRCE_OFF => self.force(self.on, value, cx),
+            WDSEL => {
+                self.wdsel = value & BLOCKS;
+                cx.shared_mut::<Shared>().watchdog_resets = watchdog_resets(self.wdsel);
+                Ok(())
+            }
             // Read-only in table 201, which does not say what a write does.
             DONE => Err(Refused::Unmodelled("a write to the read-only DONE")),
             _ => Err(Refused::NoModel),
@@ -119,7 +142,13 @@ impl Block for Psm {
     /// RESETS has no reset for the power-on state machine.
     fn reset(&mut self) {}
 
-    fn chip_reset(&mut self, _: microsim_core::peripheral::Reset, cx: &mut BusCx) {
+    fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
+        if cause == Reset::Watchdog {
+            let shared = cx.shared_mut::<Shared>();
+            shared.watchdog_resets = watchdog_resets(self.wdsel);
+            shared.sio_held = Psm::in_reset(self.on, self.off) & SIO != 0;
+            return;
+        }
         if Psm::in_reset(self.on, self.off) & PROC1 != 0 {
             cx.core_reset(1, false);
         }
@@ -130,7 +159,7 @@ impl Block for Psm {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::Standalone;
-    use microsim_core::peripheral::Size;
+    use microsim_core::peripheral::{Reset, Size};
     use microsim_core::sim::net::Level;
     use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
@@ -278,27 +307,30 @@ mod tests {
         let mut chip = both_running(&[0x01, 0x37, 0xFD, 0xE7]);
         chip.write(FRCE_OFF, Size::Word, PROC1).unwrap();
         chip.run(30).unwrap();
-        chip.reset(microsim_core::peripheral::Reset::External).unwrap();
+        chip.reset(Reset::External).unwrap();
         chip.core_mut(1).r[7] = 0;
         chip.run(300).unwrap();
         assert!(chip.core(1).r[7] > 50);
     }
 
-    /// A read of WDSEL and a write to DONE are faults.
+    /// WDSEL holds a bit for each of the 17 blocks.
     ///
-    /// Table 200 has WDSEL at offset 0x008, and table 201 has DONE as
-    /// read-only.
+    /// Table 200: WDSEL, at offset 0x008, has bits 16 to 0, which can be read
+    /// and written and reset to 0. Bits 31 to 17 are reserved.
     #[test]
-    fn the_watchdog_selection_has_no_model_and_done_cannot_be_written() {
+    fn the_watchdog_selection_holds_a_bit_for_each_block() {
         let mut chip = chip();
-        let register = Some("WDSEL".into());
-        assert_eq!(
-            chip.read(WDSEL, Size::Word),
-            Err(in_u1(ComponentFault::Peripheral {
-                peripheral: "PSM".into(),
-                fault: PeripheralFault::NoModel { register, offset: 8 }
-            }))
-        );
+        assert_eq!(chip.read(WDSEL, Size::Word), Ok(0));
+        chip.write(WDSEL, Size::Word, 0xFFFF_FFFC).unwrap();
+        assert_eq!(chip.read(WDSEL, Size::Word), Ok(0x1_FFFC));
+        chip.reset(Reset::External).unwrap();
+        assert_eq!(chip.read(WDSEL, Size::Word), Ok(0));
+    }
+
+    /// A write to DONE is a fault. Table 201 has it as read-only.
+    #[test]
+    fn done_cannot_be_written() {
+        let mut chip = chip();
         assert_eq!(
             chip.write(DONE, Size::Word, 0),
             Err(unmodelled("PSM", "a write to the read-only DONE"))

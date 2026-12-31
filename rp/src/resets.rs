@@ -10,7 +10,9 @@
 // TODO: measure on hardware how long a peripheral takes to report that its
 // reset is done. Here it is at once.
 //!
-//! WDSEL, which picks what the watchdog resets, has no model.
+//! WDSEL picks peripherals for a [watchdog](crate::watchdog) reset to reset. It
+//! decides nothing here, as the watchdog resets that have a model reset them
+//! all, and it is reset with them.
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
@@ -19,6 +21,7 @@ use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 
 const RESET: u32 = 0x000;
+const WDSEL: u32 = 0x004;
 const RESET_DONE: u32 = 0x008;
 
 /// The peripherals' bits in RESET and RESET_DONE (tables 203 and 205), by
@@ -66,6 +69,7 @@ pub(crate) fn bit(name: &str) -> Option<u32> {
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "RESET", offset: RESET, reset: Some(ALL) },
+    Modelled { name: "WDSEL", offset: WDSEL, reset: Some(0) },
     Modelled { name: "RESET_DONE", offset: RESET_DONE, reset: Some(0) },
 ];
 
@@ -74,11 +78,12 @@ pub(crate) struct Resets {
     /// The bit of each peripheral with a model, as a mask, and an address of
     /// it.
     bases: Vec<(u32, u32)>,
+    wdsel: u32,
 }
 
 impl Resets {
     pub(crate) fn new(bases: Vec<(u32, u32)>) -> Resets {
-        Resets { bases }
+        Resets { bases, wdsel: 0 }
     }
 }
 
@@ -87,6 +92,7 @@ impl Block for Resets {
         let held = cx.shared::<Shared>().held;
         match offset {
             RESET => Ok(held),
+            WDSEL => Ok(self.wdsel),
             RESET_DONE => Ok(!held & ALL),
             _ => Err(Refused::NoModel),
         }
@@ -142,13 +148,20 @@ impl Block for Resets {
                 Shared::settle(cx);
                 Ok(())
             }
+            WDSEL => {
+                self.wdsel = value & ALL;
+                Ok(())
+            }
             // Read-only in table 205, which does not say what a write does.
             RESET_DONE => Err(Refused::Unmodelled("a write to the read-only RESET_DONE")),
             _ => Err(Refused::NoModel),
         }
     }
 
-    fn reset(&mut self) {}
+    /// The peripherals' resets are the chip's, which sets them all.
+    fn reset(&mut self) {
+        self.wdsel = 0;
+    }
 }
 
 #[cfg(test)]
@@ -161,6 +174,7 @@ mod tests {
     use crate::tests::in_u1;
 
     const RESET: u32 = 0x4000_C000;
+    const WDSEL: u32 = 0x4000_C004;
     const RESET_DONE: u32 = 0x4000_C008;
 
     /// Every peripheral of the reset controller is held in reset at power-up,
@@ -211,6 +225,20 @@ mod tests {
         assert_eq!(chip.read(RESET_DONE, Size::Word), Ok(0));
         crate::tests::release(&mut chip, "PADS_BANK0");
         assert_eq!(chip.read(GPIO0, Size::Word), Ok(0x56));
+    }
+
+    /// WDSEL holds a bit for each peripheral.
+    ///
+    /// Table 204: WDSEL, at offset 0x004, has bits 24 to 0, which can be read
+    /// and written and reset to 0. Bits 31 to 25 are reserved.
+    #[test]
+    fn the_watchdog_selection_holds_a_bit_for_each_peripheral() {
+        let mut chip = crate::tests::chip();
+        assert_eq!(chip.read(WDSEL, Size::Word), Ok(0));
+        chip.write(WDSEL, Size::Word, 0xFFFF_FFFE).unwrap();
+        assert_eq!(chip.read(WDSEL, Size::Word), Ok(0x01FF_FFFE));
+        chip.reset(Reset::External).unwrap();
+        assert_eq!(chip.read(WDSEL, Size::Word), Ok(0));
     }
 
     /// The reserved bits of RESET stay clear when written.

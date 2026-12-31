@@ -124,7 +124,6 @@ impl Block for ChipReset {
                 Reset::PowerOn => Ok(HAD_POR),
                 Reset::External => Ok(HAD_RUN),
                 Reset::Software => Err(Refused::Unmodelled("CHIP_RESET after a software reset")),
-                Reset::Watchdog => Err(Refused::Unmodelled("CHIP_RESET after a watchdog reset")),
                 Reset::WindowWatchdog => {
                     Err(Refused::Unmodelled("CHIP_RESET after a window watchdog reset"))
                 }
@@ -174,7 +173,11 @@ impl Block for ChipReset {
     /// The regulator "will be in normal mode at initial power-on or following
     /// a reset event" (table 188).
     fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
-        self.last = cause;
+        // CHIP_RESET "is not affected by reset coming from the power-on state
+        // machine" (section 2.13.2), which is how the watchdog resets the chip.
+        if cause != Reset::Watchdog {
+            self.last = cause;
+        }
         self.set(VREG_RESET, cx);
     }
 }

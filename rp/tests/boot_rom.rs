@@ -437,6 +437,42 @@ fn firmware_written_with_the_pico_sdk_launches_core_1() {
     assert_eq!(String::from_utf8(printed).unwrap(), expected);
 }
 
+/// Firmware written with the Pico SDK, unchanged, is reset by the watchdog that
+/// it does not update in time, has the watchdog reboot into code in the SRAM,
+/// and finds after each reset what caused it.
+///
+/// The firmware, `firmware/sdk/reboot.c`, uses the SDK's `watchdog_enable`,
+/// `watchdog_update` and `watchdog_reboot`. RP2040-datasheet build 4c5ccacb2c2f
+/// section 2.8.1.1: the boot ROM recognises the values that the last writes to
+/// SCRATCH4 to SCRATCH7, and goes to the entry point in SCRATCH7. "the Bootrom
+/// zeroes scratch 4 before transferring control", so the next reset boots from
+/// the flash. Table 569: REASON has TIMER in bit 0 and FORCE in bit 1.
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn firmware_written_with_the_pico_sdk_reboots_with_the_watchdog() {
+    let expected = "clean\r\nupdated\r\ntoo late, reason 1\r\nfrom the SRAM, reason 2\r\n";
+    let mut chip = pico(&flash_image(include_bytes!("firmware/reboot.elf")));
+    let (tx, rx) = (chip.pad("GPIO0").unwrap(), chip.pad("GPIO1").unwrap());
+    let adapter = chip.sim.component_add("adapter", None);
+    chip.sim.rails_set(adapter, chip.rails);
+    let mut adapter = SerialPort::new(&mut chip.sim.build(adapter), rx, tx, 115_200);
+    let mut bench = chip.sim.component_build("bench", None).on(chip.rails);
+    let session = bench.spawn(|_| async move {
+        let mut bytes = Vec::new();
+        while bytes.len() < expected.len() {
+            let frame = adapter.receive().await;
+            // GPIO0 is pulled down in reset (table 636), which is a break.
+            if !frame.framing_error {
+                bytes.push(frame.byte);
+            }
+        }
+        bytes
+    });
+    chip.sim.advance_to(Time::from_ms(150)).unwrap();
+    let printed = chip.sim.result_take(&session).expect("the firmware printed what it found");
+    assert_eq!(String::from_utf8(printed).unwrap(), expected);
+}
+
 /// Firmware written with the Pico SDK, unchanged, is a serial port on a
 /// Raspberry Pi Pico's USB connector, and sends back what it receives in upper
 /// case.

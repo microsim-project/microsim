@@ -13,11 +13,10 @@ for program in blink echo button; do
     cp "../../../target/rp-firmware/thumbv6m-none-eabi/release/$program" "$program.elf"
 done
 
-# Five programs for the same board with the Pico SDK, one that divides and
-# prints, one that is a serial port over USB, one that measures with the ADC and
-# prints, one that runs both cores, and one that is the host of a USB keyboard.
-# The SDK is a submodule, and so is
-# TinyUSB in the SDK.
+# Six programs for the same board with the Pico SDK, one that divides and prints,
+# one that is a serial port over USB, one that measures with the ADC and prints,
+# one that runs both cores, one that is the host of a USB keyboard, and one that
+# the watchdog resets. The SDK is a submodule, and so is TinyUSB in the SDK.
 sdk="$(cd ../../../vendor/pico-sdk && pwd)"
 if [ ! -f "$sdk/pico_sdk_init.cmake" ]; then
     echo "fetch the Pico SDK: git submodule update --init vendor/pico-sdk" >&2
@@ -30,6 +29,6 @@ fi
 build=../../../target/rp-firmware/sdk
 PICO_SDK_PATH="$sdk" cmake -S sdk -B "$build" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$build" --parallel
-for program in divide shout measure launch keys; do
+for program in divide shout measure launch keys reboot; do
     cp "$build/$program.elf" "$program.elf"
 done
