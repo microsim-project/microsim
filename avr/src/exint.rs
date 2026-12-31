@@ -92,7 +92,7 @@
 use std::iter;
 use std::ops::Bound;
 
-use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, InputId, Level};
@@ -902,17 +902,23 @@ pub fn placed(
 /// benchmark's instructions.
 async fn behaviour(cx: Cx<Exint>) {
     cx.access(|exint, bus| exint.start(bus));
+    let (mut enabled, mut pins) = (Vec::new(), Vec::new());
     loop {
         // The pins that matter change only with a write, and a pin change
         // is followed by the edges that raise its flags. So the waits stay
-        // in place until a write, and only one that is over is replaced,
-        // which saves 3% of the Game of Life benchmark's instructions
-        // over waiting for everything anew each time.
-        let enabled = cx.regs(|exint| exint.enabled().collect::<Vec<_>>());
-        let enabled: Vec<_> =
-            cx.nets(|nets, _| enabled.iter().map(|&input| nets.input_net(input)).collect());
+        // in place until a write enables other pins, and only one that is over
+        // is replaced, which saves 3% of the Game of Life benchmark's
+        // instructions over waiting for everything anew each time.
+        let inputs = cx.regs(|exint| exint.enabled().collect::<Vec<_>>());
+        let nets: Vec<_> =
+            cx.nets(|nets, _| inputs.iter().map(|&input| nets.input_net(input)).collect());
+        if nets == enabled {
+            pins.iter_mut().for_each(Wait::renew);
+        } else {
+            pins = nets.iter().map(|&net| cx.changed(net)).collect();
+            enabled = nets;
+        }
         let mut written = cx.written();
-        let mut pins: Vec<_> = enabled.iter().map(|&net| cx.changed(net)).collect();
         let selected: Vec<_> = cx
             .regs(|exint| exint.triggers.iter().map(|(_, trigger, _)| trigger.selected).collect());
         let mut selects: Vec<_> = selected.iter().map(|&net| cx.changed(net)).collect();
