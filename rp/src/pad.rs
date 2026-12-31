@@ -88,8 +88,7 @@ use crate::spi;
 pub(crate) struct Characteristics {
     /// The input thresholds, each at a voltage of IOVDD.
     pub thresholds: Vec<(f64, Thresholds)>,
-    /// Those that VOLTAGE_SELECT selects for 1.8 V. The RP2350 has none here,
-    /// as its registers have no model.
+    /// Those that VOLTAGE_SELECT selects for 1.8 V.
     pub low_thresholds: Vec<(f64, Thresholds)>,
     /// Those of XIN for a clock that is driven into it, table 649.
     pub xin_thresholds: Vec<(f64, Thresholds)>,

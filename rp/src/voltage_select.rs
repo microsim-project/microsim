@@ -1,11 +1,14 @@
 //! VOLTAGE_SELECT, which selects the input thresholds of a bank's pads:
-//! RP2040 datasheet sections 2.19.4, 2.19.6.3 and 2.19.6.4.
+//! RP2040 datasheet sections 2.19.4, 2.19.6.3 and 2.19.6.4, and sections 9.6,
+//! 9.11.3 and 9.11.4 of the RP2350's, which say the same. Without another word,
+//! sections and tables are the RP2040's.
 //!
 //! "Pad input threshold are adjusted on a per bank basis, with separate
 //! VOLTAGE_SELECT registers for the pads associated with the User IO bank (IO
 //! Bank 0) and the QSPI IO bank." The registers of SWCLK's and SWD's pads are
 //! in PADS_BANK0, so those two follow the user bank. RUN and TESTEN are in
-//! neither bank and keep the default thresholds.
+//! neither bank and keep the default thresholds. The RP2350's SWCLK and SWD
+//! have no model.
 //!
 //! The default thresholds "are valid for an IOVDD voltage between 2.5 V and
 //! 3.3 V". Below that they are "a safe operating mode", but the datasheet gives
@@ -42,9 +45,6 @@ const MAXIMUM: Voltage = Voltage::from_mv(1980);
 /// What a finding of a higher IOVDD names.
 const BY: &str = "IOVDD with VOLTAGE_SELECT set for 1.8 V";
 
-/// Only the RP2040's models use the registers.
-const MODELLED: &str = "the RP2040 has its VOLTAGE_SELECTs";
-
 /// A bank of pads with a VOLTAGE_SELECT of its own.
 #[derive(Clone, Copy)]
 pub(crate) enum Bank {
@@ -58,8 +58,8 @@ pub(crate) struct Settings {
     /// Bit 0 of each VOLTAGE_SELECT, "Set voltage to 1.8V".
     pub bank0: bool,
     pub qspi: bool,
-    /// What SWCLK and SWD read their pins as.
-    debug: [InputId; 2],
+    /// What SWCLK and SWD read their pins as, if they have a model.
+    debug: Option<[InputId; 2]>,
     iovdd: NetId,
     /// High while IOVDD is above [`MAXIMUM`].
     over: InputId,
@@ -67,8 +67,8 @@ pub(crate) struct Settings {
 
 impl Settings {
     /// Both banks at their reset value, 0, in the chip being built, whose
-    /// SWCLK and SWD read their pins as `debug`.
-    pub(crate) fn new(sim: &mut sim::Builder, debug: [InputId; 2]) -> Settings {
+    /// SWCLK and SWD read their pins as `debug`, if they have a model.
+    pub(crate) fn new(sim: &mut sim::Builder, debug: Option<[InputId; 2]>) -> Settings {
         let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
         let now = sim.now();
         let above = Voltage::from_uv(MAXIMUM.as_uv() + 1);
@@ -77,14 +77,9 @@ impl Settings {
     }
 }
 
-/// Whether the chip has a model of its VOLTAGE_SELECTs.
-pub(crate) fn is_modelled(cx: &BusCx) -> bool {
-    cx.shared::<Shared>().voltage_select.is_some()
-}
-
 /// Read a bank's VOLTAGE_SELECT.
 pub(crate) fn read(bank: Bank, cx: &BusCx) -> u32 {
-    let settings = cx.shared::<Shared>().voltage_select.as_ref().expect(MODELLED);
+    let settings = &cx.shared::<Shared>().voltage_select;
     match bank {
         Bank::Bank0 => settings.bank0.into(),
         Bank::Qspi => settings.qspi.into(),
@@ -94,7 +89,7 @@ pub(crate) fn read(bank: Bank, cx: &BusCx) -> u32 {
 /// Write a bank's VOLTAGE_SELECT, whose pads read by the new thresholds at
 /// once.
 pub(crate) fn write(bank: Bank, value: u32, cx: &mut BusCx) {
-    let settings = cx.shared_mut::<Shared>().voltage_select.as_mut().expect(MODELLED);
+    let settings = &mut cx.shared_mut::<Shared>().voltage_select;
     let low = value & 1 != 0;
     match bank {
         Bank::Bank0 => settings.bank0 = low,
@@ -104,13 +99,10 @@ pub(crate) fn write(bank: Bank, value: u32, cx: &mut BusCx) {
     check(cx);
 }
 
-/// Have every pad read by the thresholds that its bank's setting selects, if
-/// the chip has a model of it.
+/// Have every pad read by the thresholds that its bank's setting selects.
 pub(crate) fn settle(cx: &mut BusCx) {
-    let Shared { bank0, qspi, voltage_select: Some(settings), .. } = cx.shared::<Shared>() else {
-        return;
-    };
-    let bank0 = bank0.iter().map(|pad| pad.reads).chain(settings.debug);
+    let Shared { bank0, qspi, voltage_select: settings, .. } = cx.shared::<Shared>();
+    let bank0 = bank0.iter().map(|pad| pad.reads).chain(settings.debug.into_iter().flatten());
     let bank0 = bank0.map(|input| (input, settings.bank0));
     let qspi = qspi.iter().map(|pad| (pad.reads, settings.qspi));
     let inputs: Vec<_> = bank0.chain(qspi).collect();
@@ -123,7 +115,7 @@ pub(crate) fn settle(cx: &mut BusCx) {
 
 /// Report an IOVDD that is too high for a bank's setting.
 fn check(cx: &mut BusCx) {
-    let settings = cx.shared::<Shared>().voltage_select.expect(MODELLED);
+    let settings = cx.shared::<Shared>().voltage_select;
     if (settings.bank0 || settings.qspi) && cx.nets.reading(settings.over) == Level::High {
         let (net, time) = (Some(settings.iovdd), cx.time());
         cx.report(Finding { kind: FindingKind::SupplyRange, net, time, by: BY, component: () });

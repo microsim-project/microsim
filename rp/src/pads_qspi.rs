@@ -36,28 +36,20 @@ const PADS: [(&str, usize); 6] = [
 
 /// The registers of the RP2040's that the model implements. The others are
 /// faults.
-pub(crate) const RP2040_REGISTERS: &[Modelled] = &{
-    let mut all = [voltage_select::REGISTER; 1 + PADS.len()];
-    let pads = registers(&pad::RP2040);
-    let mut pad = 0;
-    while pad < pads.len() {
-        all[1 + pad] = pads[pad];
-        pad += 1;
-    }
-    all
-};
+pub(crate) const RP2040_REGISTERS: &[Modelled] = &registers(&pad::RP2040);
 
 /// Those of the RP2350's.
 pub(crate) const RP2350_REGISTERS: &[Modelled] = &registers(&pad::RP2350);
 
-const fn registers(variant: &pad::Variant) -> [Modelled; PADS.len()] {
-    let mut registers = [Modelled { name: "", offset: 0, reset: None }; PADS.len()];
+/// VOLTAGE_SELECT and the registers of the pads.
+const fn registers(variant: &pad::Variant) -> [Modelled; 1 + PADS.len()] {
+    let mut registers = [voltage_select::REGISTER; 1 + PADS.len()];
     let mut register = 0;
     while register < PADS.len() {
         let (name, pad) = PADS[register];
         let offset = FIRST + 4 * register as u32;
         let reset = Some(variant.qspi_reset[pad] as u32);
-        registers[register] = Modelled { name, offset, reset };
+        registers[1 + register] = Modelled { name, offset, reset };
         register += 1;
     }
     registers
@@ -99,14 +91,14 @@ fn pad(offset: u32) -> Result<usize, Refused> {
 
 impl Block for PadsQspi {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        if offset == VOLTAGE_SELECT && voltage_select::is_modelled(cx) {
+        if offset == VOLTAGE_SELECT {
             return Ok(voltage_select::read(Bank::Qspi, cx));
         }
         Ok(cx.shared::<Shared>().qspi[pad(offset)?].control())
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        if offset == VOLTAGE_SELECT && voltage_select::is_modelled(cx) {
+        if offset == VOLTAGE_SELECT {
             voltage_select::write(Bank::Qspi, value, cx);
             return Ok(());
         }

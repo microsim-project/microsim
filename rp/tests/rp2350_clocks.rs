@@ -386,6 +386,10 @@ fn the_divider_of_the_ring_oscillator_divides_by_1_to_256() {
         assert_eq!(read(&mut mcu, ROSC_DIV), 0xAA00 + div);
         assert!(runs_at(&mut mcu, ROSC_HZ * 8 / by), "{div}");
     }
+    // The upper half is reserved. The boot ROM writes this from A3 on.
+    write_all(&mut mcu, &[(ROSC_DIV, 0x0FAB_AA02)]);
+    assert_eq!(read(&mut mcu, ROSC_DIV), 0xAA02);
+    assert!(runs_at(&mut mcu, ROSC_HZ * 8 / 2));
     let stopped = unmodelled(mcu.write(ROSC_DIV, Word, 0xAB01));
     assert_eq!(stopped, ("ROSC".into(), "an invalid DIV"));
 }
@@ -399,6 +403,16 @@ fn the_randomisation_of_the_ring_oscillator_can_be_turned_off_and_on() {
         write_all(&mut mcu, &[(ROSC_FREQA, 0x9696_0000 | random)]);
         assert_eq!(read(&mut mcu, ROSC_FREQA) & 0xFFFF, random);
     }
+}
+
+/// Table 641: RANDOM "loads a value to the LFSR randomiser".
+#[test]
+fn the_seed_of_the_randomisation_can_be_set() {
+    let mut mcu = chip();
+    let seed = ROSC_FREQA + 8;
+    assert_eq!(read(&mut mcu, seed), 0x3F04_B16D);
+    write_all(&mut mcu, &[(seed, 0x9AE1_A82F)]);
+    assert_eq!(read(&mut mcu, seed), 0x9AE1_A82F);
 }
 
 /// Table 588: an SRC of 3 is the low-power oscillator, with table 648's

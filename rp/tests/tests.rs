@@ -8,6 +8,8 @@ mod keyboard;
 #[cfg(feature = "rp2350")]
 mod rp2350;
 #[cfg(feature = "rp2350")]
+mod rp2350_boot;
+#[cfg(feature = "rp2350")]
 mod rp2350_clocks;
 #[cfg(feature = "rp2350")]
 mod rp2350_description;

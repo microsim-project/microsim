@@ -73,7 +73,7 @@ Only what the names do not say:
   core's tests. It also has Arduino's core for AVR and two versions of LUFA,
   from which `avr/tests/firmware/build.sh` builds a sketch, the Leonardo's boot
   loader, the Uno's USB to serial firmware and two of LUFA's demos, and the
-  Pico SDK, with which `rp/tests/firmware/build.sh` builds six programs, two
+  Pico SDK, with which `rp/tests/firmware/build.sh` builds seven programs, two
   of them with TinyUSB, a submodule of the SDK. With TinyUSB
   `stm32/tests/firmware/u545/build.sh` builds a serial port over USB. From
   Nordic's nrfx, `nrf/tests/firmware/build.sh` builds the nRF52840's programs,
@@ -143,6 +143,8 @@ model. Read what it says from the extract, never from memory.
 - The tests that run the RP2040's boot ROM are `#[ignore]`d too. The ROM's
   image is not in the repository, as parts of it may only be used on an RP2040.
   They need `RP2040_BOOTROM` to name the 16 kB image of a B2 chip.
+- Those of the RP2350's boot ROM run by default. Its images are in
+  `rp/tests/bootrom`, for the tests alone: no crate has them in it.
 - So is the test that runs the boot loader of the XIAO nRF52840, whose image has
   Nordic's SoftDevice in it. It needs `XIAO_NRF52840_BOOTLOADER` to name
   `xiao_nrf52840_ble_bootloader-0.11.0_s140_7.3.0.hex` of the release 0.11.0 of

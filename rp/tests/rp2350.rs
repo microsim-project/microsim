@@ -471,12 +471,20 @@ fn a_narrow_read_of_the_boot_ram_picks_its_bytes() {
     assert_eq!(mcu.read(BOOTRAM + 10, Size::Half), Ok(0x4433));
 }
 
+/// The boot ROM needs it, as it keeps structures of bytes in the boot RAM, and
+/// sets bits of a halfword through an alias. The datasheet does not say what
+/// such a write does.
 #[test]
-fn a_narrow_write_to_the_boot_ram_stops_the_run() {
-    for (size, addr) in [(Size::Byte, BOOTRAM + 1), (Size::Half, BOOTRAM + SET + 2)] {
-        let what = "a write of less than a word to the boot RAM";
-        assert_eq!(unmodelled(chip().write(addr, size, 1)), ("BOOTRAM".into(), what));
-    }
+fn a_narrow_write_to_the_boot_ram_leaves_the_other_bytes() {
+    let mut mcu = chip();
+    mcu.write(BOOTRAM + 8, Size::Word, 0x4433_2211).unwrap();
+    mcu.write(BOOTRAM + 9, Size::Byte, 0xAA).unwrap();
+    assert_eq!(mcu.read(BOOTRAM + 8, Size::Word), Ok(0x4433_AA11));
+    mcu.write(BOOTRAM + 10, Size::Half, 0xCCBB).unwrap();
+    assert_eq!(mcu.read(BOOTRAM + 8, Size::Word), Ok(0xCCBB_AA11));
+    mcu.write(BOOTRAM + SET + 10, Size::Half, 0x0044).unwrap();
+    mcu.write(BOOTRAM + CLR + 8, Size::Byte, 0x01).unwrap();
+    assert_eq!(mcu.read(BOOTRAM + 8, Size::Word), Ok(0xCCFF_AA10));
 }
 
 /// Section 4.3: "Boot RAM supports the standard atomic set/clear/XOR accesses",

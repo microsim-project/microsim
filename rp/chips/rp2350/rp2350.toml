@@ -320,6 +320,7 @@ interrupts = { IRQ_0 = 10, IRQ_1 = 11, IRQ_2 = 12, IRQ_3 = 13 }
 kind = "usbctrl_regs"
 base = 0x5011_0000
 size = 0x1000
+checked = true
 interrupts = { USBCTRL_IRQ = 14 }
 
 [peripheral.PIO0]
@@ -462,9 +463,15 @@ checked = true
 # and of 3.3 V: 0.7 V and 1.7 V, and 0.8 V and 2 V. Between the two they are
 # taken to lie on the line through both.
 #
-# There are none below 2.5 V. "By default, the pad input thresholds are valid
-# for an IOVDD voltage between 2.5V and 3.3 V" (section 9.6), and those that
-# table 1683 gives at 1.8 V need a 1 in the VOLTAGE_SELECT registers.
+# "By default, the pad input thresholds are valid for an IOVDD voltage between
+# 2.5V and 3.3 V" (section 9.6). Below that, down to the minimum of table 1688,
+# the datasheet gives none, so that only a level at a rail is sure.
+[[thresholds]]
+vcc = 1.62
+low = { volts = 0.0 }
+high = { of_vcc = 1.0 }
+checked = true
+
 [[thresholds]]
 vcc = 2.5
 low = { of_vcc = 0.125, volts = 0.3875 }
@@ -475,6 +482,14 @@ checked = true
 vcc = 3.3
 low = { volts = 0.8 }
 high = { volts = 2.0 }
+checked = true
+
+# Table 1683 at an IOVDD of 1.8 V, which needs a 1 in VOLTAGE_SELECT of the pads'
+# bank (section 9.6). From the minimum of table 1688.
+[[alternative_thresholds.VOLTAGE_SELECT]]
+vcc = 1.62
+low = { of_vcc = 0.35 }
+high = { of_vcc = 0.65 }
 checked = true
 
 # Table 1683: VOL and VOH of the digital pins, each at "2, 4, 8 or 12mA depending

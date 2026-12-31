@@ -107,8 +107,12 @@ impl MemoryMapped for BootRam {
         })
     }
 
-    /// A byte or a halfword goes to all of a register (section 2.1.5). What it
-    /// does to the RAM the datasheet does not say, so that is a fault.
+    /// A byte or a halfword goes to all of a register (section 2.1.5), but in
+    /// the RAM only to its own place, at the aliases for atomic access too. The
+    /// datasheet does not say so, but the boot ROM needs it. It has its stack
+    /// there, with structures of neighbouring bytes, such as
+    /// `boot_scan_context_t` of its `varm_boot_path.h`, and `boot_diagnostic`,
+    /// which is two halfwords whose bits it sets through an alias.
     fn write(
         &mut self,
         address: u32,
@@ -121,14 +125,12 @@ impl MemoryMapped for BootRam {
             return unmodelled(UNREPLICATED);
         }
         let (alias, offset) = (offset / BLOCK, offset % BLOCK);
-        let value = match size {
-            _ if (offset as usize) < 4 * self.ram.len() && size != Size::Word => {
-                return unmodelled("a write of less than a word to the boot RAM");
-            }
-            Size::Byte => (value & 0xFF) * 0x0101_0101,
-            Size::Half => (value & 0xFFFF) * 0x0001_0001,
-            Size::Word => value,
+        let (value, lanes) = match size {
+            Size::Byte => ((value & 0xFF) * 0x0101_0101, 0xFF << (8 * (address & 3))),
+            Size::Half => ((value & 0xFFFF) * 0x0001_0001, 0xFFFF << (8 * (address & 2))),
+            Size::Word => (value, !0),
         };
+        let lanes = if (offset as usize) < 4 * self.ram.len() { lanes } else { !0 };
         if let Some(lock) = lock(offset) {
             if alias != 0 {
                 return unmodelled("an atomic access to a boot lock");
@@ -148,7 +150,7 @@ impl MemoryMapped for BootRam {
         };
         // "This registers always ORs writes into its current contents."
         let kept = if matches!(offset, WRITE_ONCE0 | WRITE_ONCE1) { *word } else { 0 };
-        *word = new | kept;
+        *word = (*word & !lanes) | (new & lanes) | kept;
         Ok(())
     }
 }

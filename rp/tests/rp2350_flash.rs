@@ -11,7 +11,7 @@ use microsim_core::{ComponentFault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_RISCV, elf_parse};
 use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
 use microsim_riscv::Size::{Byte, Half, Word};
-use microsim_rp::rp2350::{Mcu, QSPI, Standalone, Stop};
+use microsim_rp::rp2350::{Config, Mcu, QSPI, Standalone, Stop};
 
 use crate::rp2350::{CLR, SET, asm, config, fault, in_peripheral, unmodelled};
 use crate::rp2350_gpio::host_add;
@@ -179,9 +179,8 @@ fn word(offset: u32) -> u32 {
     u32::from_le_bytes(image()[offset..offset + 4].try_into().unwrap())
 }
 
-/// A chip on a board with a flash that holds `image`, with `elf` in its SRAM
-/// and its pins still as after reset.
-fn board(image: &[u8], elf: &[u8]) -> Standalone {
+/// The chip that `config` describes on a board with a flash that holds `image`.
+pub(crate) fn board_of(config: Config, image: &[u8]) -> Standalone {
     let mut sim = Sim::new();
     let rails = sim.supply_add("VCC", "GND", 3.3);
     let nets = QSPI.map(|name| sim.net_add(name));
@@ -190,12 +189,18 @@ fn board(image: &[u8], elf: &[u8]) -> Standalone {
     let u2 = sim.component_add("U2", Some("W25Q16JV"));
     sim.rails_set(u2, rails);
     w25q16jv::add(&mut sim.build(u2), pins, Part::Iq, Timing::MAX_3V0, image);
-    let mut chip = Mcu::builder("U1", config());
+    let mut chip = Mcu::builder("U1", config);
     for (name, net) in QSPI.into_iter().zip(nets) {
         chip = chip.pad(name, net);
     }
     let id = chip.rails(rails).build(&mut sim).unwrap();
-    let mut mcu = Standalone { sim, id, rails };
+    Standalone { sim, id, rails }
+}
+
+/// A chip on a board with a flash that holds `image`, with `elf` in its SRAM
+/// and its pins still as after reset.
+fn board(image: &[u8], elf: &[u8]) -> Standalone {
+    let mut mcu = board_of(config(), image);
     mcu.load(&elf_parse(elf, EM_RISCV).unwrap()).unwrap();
     mcu
 }

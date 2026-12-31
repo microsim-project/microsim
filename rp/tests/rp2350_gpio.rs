@@ -14,7 +14,7 @@ use microsim_loader::{EM_RISCV, elf_parse};
 use microsim_riscv::Size::Word;
 use microsim_rp::rp2350::{Config, GPIOS, Mcu, Param, QSPI, Standalone, Stop};
 
-use crate::rp2350::{CLR, SET, XOR, asm, config, in_peripheral, run, unmodelled, with};
+use crate::rp2350::{CLR, SET, XOR, asm, config, fault, in_peripheral, run, unmodelled, with};
 
 const RESETS: u32 = 0x4002_0000;
 /// The bits of IO_BANK0, IO_QSPI, PADS_BANK0 and PADS_QSPI (table 545).
@@ -327,10 +327,6 @@ fn a_setting_of_a_pad_without_a_model_stops_the_run() {
     let what = "a pad's bus keeper mode, with both pulls enabled";
     let written = mcu.write(pad(1), Word, PUE | PDE);
     assert_eq!(unmodelled(written), ("PADS_BANK0".into(), what));
-    for (peripheral, address) in [("PADS_BANK0", PADS_BANK0), ("PADS_QSPI", PADS_QSPI)] {
-        let fault = PeripheralFault::NoModel { register: Some("VOLTAGE_SELECT".into()), offset: 0 };
-        assert_eq!(in_peripheral(mcu.write(address, Word, 1)), (peripheral.into(), fault));
-    }
 }
 
 /// Table 677 has the other functions of GPIO0, and table 679 those of
@@ -440,6 +436,55 @@ fn a_pin_between_its_thresholds_is_a_finding() {
     }
 }
 
+/// Assert that `result` is a finding of the kind `expected`.
+#[track_caller]
+fn assert_finding<T: std::fmt::Debug>(result: Result<T, Fault>, expected: FindingKind) {
+    match fault(result) {
+        ComponentFault::Finding { kind, .. } => assert_eq!(kind, expected),
+        other => panic!("no finding: {other:?}"),
+    }
+}
+
+/// Table 1683 at an IOVDD of 1.8 V: VIL is 0.35 and VIH 0.65 of IOVDD. Tables
+/// 884 and 936: a 1 in VOLTAGE_SELECT selects them. Section 9.6: "Pad input
+/// threshold are adjusted on a per bank basis", and "Using IOVDD voltages
+/// greater than 1.8 V, with the input thresholds set for 1.8 V may result in
+/// damage to the chip."
+#[test]
+fn voltage_select_selects_the_thresholds_for_1v8() {
+    let at = |supply: f64, pin: &str, volts: f64| {
+        let mut sim = Sim::new();
+        let rails = sim.supply_add("VCC", "GND", supply);
+        let net = sim.net_add(pin);
+        sim.source_add(net, rails.gnd, volts);
+        let mut chip = Mcu::builder("U1", config()).pad(pin, net);
+        // VREG_AVDD, VREG_VIN and USB_OTP_VDD need more than 1.8 V.
+        let supply = sim.net_add("3V3");
+        sim.source_add(supply, rails.gnd, 3.3);
+        for pin in ["46", "49", "53"] {
+            chip = chip.supply(pin, supply);
+        }
+        let id = chip.rails(rails).build(&mut sim).unwrap();
+        let mut mcu = Standalone { sim, id, rails };
+        mcu.write(RESETS + CLR, Word, BANKS).unwrap();
+        mcu
+    };
+    for (pin, control, bank, other, data, bit) in [
+        ("GPIO0", pad(0), PADS_BANK0, PADS_QSPI, GPIO_IN, 1),
+        ("QSPI_SD1", PADS_QSPI + 0x0C, PADS_QSPI, PADS_BANK0, GPIO_HI_IN, 1 << 29),
+    ] {
+        for (volts, level) in [(0.63, 0), (1.17, bit)] {
+            let mut mcu = at(1.8, pin, volts);
+            write_all(&mut mcu, &[(control, IN_USE), (bank, 1)]);
+            assert_eq!((read(&mut mcu, bank), read(&mut mcu, data) & bit), (1, level), "{pin}");
+            // A 0 selects the default ones again, by which it is neither.
+            write_all(&mut mcu, &[(bank, 0), (other, 1)]);
+            assert_finding(mcu.read(data, Word), FindingKind::UnknownInput);
+        }
+        assert_finding(at(3.3, pin, 0.0).write(bank, Word, 1), FindingKind::SupplyRange);
+    }
+}
+
 /// Table 1: the RP2350A has 30 GPIOs, and the RP2350B 48.
 #[test]
 fn the_rp2350a_has_no_gpio_30() {
@@ -453,6 +498,9 @@ fn the_rp2350a_has_no_gpio_30() {
     for (peripheral, stopped) in stopped {
         assert_eq!(unmodelled(stopped), (peripheral.into(), NOT_IN_PACKAGE));
     }
+    // The boot ROM sets ISO of the pads of all 48, which is set after reset.
+    write_all(&mut mcu, &[(pad(30) + SET, 1 << 8)]);
+    assert_eq!(mcu.read(pad(30), Word), Ok(0x116));
     // PROC0_INTE3, for GPIO24 to GPIO31: GPIO29 is there, and GPIO30 is not.
     write_all(&mut mcu, &[(IO_BANK0 + 0x260 + 0xC, 1 << 20)]);
     let what = "an interrupt of a pin that has no model, or that the package does not have";

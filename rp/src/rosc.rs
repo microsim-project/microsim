@@ -28,7 +28,8 @@
 //! from revision A3 on. That "will increase the frequency by up to 22% of the
 //! default" (section 8.3.6), from moment to moment. DS0_RANDOM and DS1_RANDOM
 //! hold what is written, and the frequency is steady all the same: it is
-//! fROSC's, which the datasheet gives "without randomisation".
+//! fROSC's, which the datasheet gives "without randomisation". RANDOM holds the
+//! seed that is written to it.
 //!
 //! Not modelled, and faults: a drive strength other than the default, a
 //! range that is lower than the one before, where "the clock output will
@@ -45,6 +46,10 @@ use crate::bus::{Block, Modelled, Refused};
 const CTRL: u32 = 0x000;
 const FREQA: u32 = 0x004;
 const FREQB: u32 = 0x008;
+/// RANDOM, which the RP2350 has.
+const SEED: u32 = 0x00C;
+/// Its value after reset (the RP2350 datasheet's table 641).
+const SEED_RESET: u32 = 0x3F04_B16D;
 
 /// ENABLE, bits 23 to 12 of CTRL: 0xfab (4011) is ENABLE (table 266).
 const ENABLE: u32 = 0xFAB << 12;
@@ -78,6 +83,8 @@ pub(crate) struct Variant {
     status: u32,
     /// What DIV has to be written with, plus the divisor.
     div_pass: u32,
+    /// DIV's bits that are not reserved.
+    div_bits: u32,
     /// The highest divisor, which 0 stands for.
     div_most: u32,
     div_reset: u32,
@@ -99,6 +106,7 @@ pub(crate) static RP2040: Variant = Variant {
     div: 0x010,
     status: 0x018,
     div_pass: 0xAA0,
+    div_bits: 0xFFF,
     div_most: 32,
     div_reset: 16,
     random: 0,
@@ -115,12 +123,14 @@ pub(crate) static RP2350: Variant = Variant {
         // It differs by the chip's revision (section 8.3.3).
         Modelled { name: "FREQA", offset: FREQA, reset: None },
         Modelled { name: "FREQB", offset: FREQB, reset: Some(0) },
+        Modelled { name: "RANDOM", offset: SEED, reset: Some(SEED_RESET) },
         Modelled { name: "DIV", offset: 0x014, reset: Some(0xAA00 + 8) },
         Modelled { name: "STATUS", offset: 0x01C, reset: None },
     ],
     div: 0x014,
     status: 0x01C,
     div_pass: 0xAA00,
+    div_bits: 0xFFFF,
     div_most: 256,
     div_reset: 8,
     random: RANDOM,
@@ -135,6 +145,7 @@ pub(crate) struct Rosc {
     range: u32,
     freqa: u32,
     freqb: u32,
+    seed: u32,
     /// What the divider divides by.
     div: u32,
 }
@@ -155,7 +166,15 @@ impl Rosc {
     /// `freqa` in FREQA.
     pub(crate) fn new(variant: &'static Variant, freqa: u32) -> Rosc {
         let div = variant.div_reset;
-        Rosc { variant, freqa_reset: freqa, range: RANGE_RESET, freqa, freqb: 0, div }
+        Rosc {
+            variant,
+            freqa_reset: freqa,
+            range: RANGE_RESET,
+            freqa,
+            freqb: 0,
+            seed: SEED_RESET,
+            div,
+        }
     }
 
     /// Take a new range and divider, and give the chip's clocks the
@@ -177,6 +196,7 @@ impl Block for Rosc {
             CTRL => Ok(ENABLE | self.range),
             FREQA => Ok(self.freqa),
             FREQB => Ok(self.freqb),
+            SEED if self.variant.random != 0 => Ok(self.seed),
             _ if offset == self.variant.div => {
                 Ok(self.variant.div_pass + self.div % self.variant.div_most)
             }
@@ -219,12 +239,18 @@ impl Block for Rosc {
                 self.freqb = value;
                 Ok(())
             }
+            SEED if self.variant.random != 0 => {
+                self.seed = value;
+                Ok(())
+            }
             // "div = 0 divides by 32", "div = 1-31 divides by div", and
             // "any other value sets div=31" (table 270). On the RP2350 they are
-            // 256, 1 to 255 and 256 (table 643).
+            // 256, 1 to 255 and 256 (table 643). The bits above are
+            // reserved, and the RP2350's boot ROM writes 0x0fabaa02 from
+            // revision A3 on.
             _ if offset == self.variant.div => {
                 let most = self.variant.div_most;
-                match value.wrapping_sub(self.variant.div_pass) {
+                match (value & self.variant.div_bits).wrapping_sub(self.variant.div_pass) {
                     0 => self.retune(self.range, most, cx),
                     div if div < most => self.retune(self.range, div, cx),
                     _ => unmodelled("an invalid DIV"),

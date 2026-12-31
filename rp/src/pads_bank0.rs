@@ -4,6 +4,11 @@
 //! The registers are those of the pads the peripherals share, see
 //! [`crate::pad`]. A write changes what the pin is driven to at once.
 //!
+//! The die has the pads that the package has no pins for all the same. Their
+//! registers read as after reset, and a write that changes them is a fault: it
+//! is of firmware for another package. The RP2350's boot ROM sets ISO of all
+//! 48, which is set after reset.
+//!
 //! VOLTAGE_SELECT is in [`crate::voltage_select`]. The pads of the debug port,
 //! SWCLK and SWD, have no model.
 
@@ -22,27 +27,19 @@ const RP2040_PINS: usize = 30;
 
 /// The registers of the RP2040's that the model implements. The others are
 /// faults.
-pub(crate) const RP2040_REGISTERS: &[Modelled] = &{
-    let mut all = [voltage_select::REGISTER; 1 + RP2040_PINS];
-    let pads = registers::<RP2040_PINS>(&pad::RP2040);
-    let mut pad = 0;
-    while pad < pads.len() {
-        all[1 + pad] = pads[pad];
-        pad += 1;
-    }
-    all
-};
+pub(crate) const RP2040_REGISTERS: &[Modelled] = &registers::<{ 1 + RP2040_PINS }>(&pad::RP2040);
 
 /// Those of the RP2350's.
-pub(crate) const RP2350_REGISTERS: &[Modelled] = &registers::<48>(&pad::RP2350);
+pub(crate) const RP2350_REGISTERS: &[Modelled] = &registers::<{ 1 + GPIOS.len() }>(&pad::RP2350);
 
-const fn registers<const PINS: usize>(variant: &pad::Variant) -> [Modelled; PINS] {
-    let mut registers = [Modelled { name: "", offset: 0, reset: None }; PINS];
+/// VOLTAGE_SELECT and the registers of the pads, `COUNT` in all.
+const fn registers<const COUNT: usize>(variant: &pad::Variant) -> [Modelled; COUNT] {
+    let mut registers = [voltage_select::REGISTER; COUNT];
     let mut pad = 0;
-    while pad < PINS {
+    while 1 + pad < COUNT {
         let offset = GPIO0 + 4 * pad as u32;
         let reset = Some(variant.gpio_reset as u32);
-        registers[pad] = Modelled { name: GPIOS[pad], offset, reset };
+        registers[1 + pad] = Modelled { name: GPIOS[pad], offset, reset };
         pad += 1;
     }
     registers
@@ -51,39 +48,47 @@ const fn registers<const PINS: usize>(variant: &pad::Variant) -> [Modelled; PINS
 pub(crate) struct PadsBank0 {
     /// How many pads have a register, on the largest package.
     pads: usize,
+    /// What each has after reset.
+    reset: u32,
 }
 
 impl PadsBank0 {
-    pub(crate) const RP2040: PadsBank0 = PadsBank0 { pads: RP2040_PINS };
-    pub(crate) const RP2350: PadsBank0 = PadsBank0 { pads: RP2350_REGISTERS.len() };
+    pub(crate) const RP2040: PadsBank0 =
+        PadsBank0 { pads: RP2040_PINS, reset: pad::RP2040.gpio_reset as u32 };
+    pub(crate) const RP2350: PadsBank0 =
+        PadsBank0 { pads: GPIOS.len(), reset: pad::RP2350.gpio_reset as u32 };
 
-    /// The place of the pad whose register is at `offset`.
-    fn pad(&self, offset: u32, cx: &BusCx) -> Result<usize, Refused> {
+    /// The place of the pad whose register is at `offset`, or `None` if the
+    /// package has no pin for it.
+    fn pad(&self, offset: u32, cx: &BusCx) -> Result<Option<usize>, Refused> {
         let pad = (offset.checked_sub(GPIO0).ok_or(Refused::NoModel)? / 4) as usize;
-        match pad {
-            _ if pad >= self.pads => Err(Refused::NoModel),
-            _ if pad >= cx.shared::<Shared>().bank0.len() => {
-                Err(Refused::Unmodelled("a pin that the chip's package does not have"))
-            }
-            _ => Ok(pad),
+        if pad >= self.pads {
+            return Err(Refused::NoModel);
         }
+        Ok(Some(pad).filter(|&pad| pad < cx.shared::<Shared>().bank0.len()))
     }
 }
 
 impl Block for PadsBank0 {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        if offset == VOLTAGE_SELECT && voltage_select::is_modelled(cx) {
+        if offset == VOLTAGE_SELECT {
             return Ok(voltage_select::read(Bank::Bank0, cx));
         }
-        Ok(cx.shared::<Shared>().bank0[self.pad(offset, cx)?].control())
+        let pad = self.pad(offset, cx)?;
+        Ok(pad.map_or(self.reset, |pad| cx.shared::<Shared>().bank0[pad].control()))
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        if offset == VOLTAGE_SELECT && voltage_select::is_modelled(cx) {
+        if offset == VOLTAGE_SELECT {
             voltage_select::write(Bank::Bank0, value, cx);
             return Ok(());
         }
-        let index = self.pad(offset, cx)?;
+        let Some(index) = self.pad(offset, cx)? else {
+            if value == self.reset {
+                return Ok(());
+            }
+            return Err(Refused::Unmodelled("a pin that the chip's package does not have"));
+        };
         let mut pad = cx.shared::<Shared>().bank0[index];
         pad.control_set(value, cx.nets, cx.time())?;
         cx.shared_mut::<Shared>().bank0[index] = pad;

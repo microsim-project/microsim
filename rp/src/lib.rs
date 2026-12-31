@@ -1,8 +1,8 @@
 //! Raspberry Pi's microcontrollers for Microsim.
 //!
 //! These are the RP2040, in [`rp2040`], and the RP2350 in [`rp2350`], of which
-//! only a core, the memories, the resets, the clocks and the GPIOs have a
-//! model.
+//! only a core, the memories, the resets, the clocks, the GPIOs and what the
+//! boot ROM starts a program from a flash with have a model.
 //!
 //! Each chip needs its feature, `rp2040` or `rp2350`. None is on by default.
 
@@ -79,6 +79,8 @@ mod uart;
 #[cfg(feature = "rp2040")]
 mod usb;
 #[cfg(feature = "rp2350")]
+mod usb_off;
+#[cfg(feature = "rp2350")]
 mod usb_ram;
 mod voltage_select;
 mod watchdog;
@@ -127,8 +129,8 @@ struct Shared {
     qspi: Box<[pad::Pad]>,
     /// The pads of the user bank, from GPIO0 on.
     bank0: Box<[pad::Pad]>,
-    /// The VOLTAGE_SELECT of each bank. The RP2350's have no model.
-    voltage_select: Option<voltage_select::Settings>,
+    /// The VOLTAGE_SELECT of each bank.
+    voltage_select: voltage_select::Settings,
     /// The oscillators and the clock generators.
     clocks: clocks::Tree,
     /// The nets of XIN and XOUT.
@@ -188,6 +190,7 @@ struct Common {
     clocks: clocks::Tree,
     /// The nets of XIN and XOUT, and what XIN reads.
     crystal: (oscillator::Pins, InputId),
+    voltage_select: voltage_select::Settings,
 }
 
 /// The outputs of peripherals that the pads follow, nets inside the chip.
@@ -215,13 +218,13 @@ impl Shared {
     /// The state after reset with the pads `qspi` and `bank0`. The clock
     /// domains are for the chip to add.
     fn new(common: Common, qspi: Box<[pad::Pad]>, bank0: Box<[pad::Pad]>) -> Shared {
-        let Common { resets, clocks, crystal: (crystal, xin) } = common;
+        let Common { resets, clocks, crystal: (crystal, xin), voltage_select } = common;
         Shared {
             held: resets.all(),
             resets,
             qspi,
             bank0,
-            voltage_select: None,
+            voltage_select,
             clocks,
             crystal,
             xin,
@@ -250,8 +253,7 @@ impl Shared {
 
     /// The state of an RP2040 after reset, with the QSPI bank's pads on `nets`
     /// and the user bank's on `gpios`, pulling as after reset, with the pins'
-    /// `characteristics` and following `outputs`. SWCLK and SWD read their pins
-    /// as `debug`.
+    /// `characteristics` and following `outputs`.
     #[cfg(feature = "rp2040")]
     fn rp2040(
         sim: &mut sim::Builder,
@@ -259,7 +261,6 @@ impl Shared {
         characteristics: &pad::Characteristics,
         outputs: Outputs,
         common: Common,
-        debug: [InputId; 2],
     ) -> Shared {
         let Outputs { xip, uart, pio, pwm, spi, i2c, clocks } = outputs;
         let qspi: [pad::Pad; 6] = std::array::from_fn(|pin| {
@@ -285,8 +286,7 @@ impl Shared {
             (pad.i2c, pad.clock) = (i2c, clock);
             pad
         });
-        let voltage_select = Some(voltage_select::Settings::new(sim, debug));
-        Shared { voltage_select, ..Shared::new(common, Box::new(qspi), Box::new(bank0)) }
+        Shared::new(common, Box::new(qspi), Box::new(bank0))
     }
 
     /// Have RESETS hold the peripherals `held` in reset, and no others.
@@ -297,10 +297,8 @@ impl Shared {
         let resets = self.resets;
         let holds = |name| resets.has(held, name);
         self.held = held;
-        if let Some(settings) = &mut self.voltage_select {
-            settings.bank0 &= !holds("PADS_BANK0");
-            settings.qspi &= !holds("PADS_QSPI");
-        }
+        self.voltage_select.bank0 &= !holds("PADS_BANK0");
+        self.voltage_select.qspi &= !holds("PADS_QSPI");
         for (pads, pads_held, io_held) in [
             (&mut self.qspi, holds("PADS_QSPI"), holds("IO_QSPI")),
             (&mut self.bank0, holds("PADS_BANK0"), holds("IO_BANK0")),
@@ -374,7 +372,7 @@ fn characteristics(
     )?;
     let xin_thresholds = xin_thresholds(chip)?;
     let low = chip.alternative_thresholds.get("VOLTAGE_SELECT").map_or(&[][..], |low| &low[..]);
-    if low.iter().any(|given| !given.checked) {
+    if low.is_empty() || low.iter().any(|given| !given.checked) {
         return Err("its description needs checked thresholds of VOLTAGE_SELECT".into());
     }
     let low_thresholds = low.iter().map(microsim_desc::Thresholds::by_supply).collect();

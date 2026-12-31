@@ -319,6 +319,7 @@ fn only_the_peripherals_with_a_model_are_checked() {
         "SYSCFG",
         "TICKS",
         "TRNG",
+        "USBCTRL_REGS",
         "WATCHDOG",
         "XIP_CTRL",
         "XOSC",

@@ -5,7 +5,7 @@
 # 942.
 
 [register]
-VOLTAGE_SELECT = { offset = 0x00, reset = 0x0000_0000 }
+VOLTAGE_SELECT = { offset = 0x00, reset = 0x0000_0000, checked = true }
 GPIO_QSPI_SCLK = { offset = 0x04, reset = 0x0000_0156, checked = true }
 GPIO_QSPI_SD0 = { offset = 0x08, reset = 0x0000_0156, checked = true }
 GPIO_QSPI_SD1 = { offset = 0x0C, reset = 0x0000_0156, checked = true }

@@ -1,7 +1,10 @@
 #!/bin/sh
-# Rebuild the checked-in RP2040 test firmware.
+# Rebuild the checked-in RP2040 and RP2350 test firmware.
 # Needs Rust with the thumbv6m-none-eabi target, arm-none-eabi-g++ with newlib,
 # CMake, make and Python, and the network for the crates that Cargo.lock names.
+# For the RP2350 it also needs riscv32-pico-elf-gcc, the toolchain that Raspberry
+# Pi has in the releases of pico-sdk-tools. That of `nix develop` has a newlib
+# with another ABI.
 set -eu
 cd "$(dirname "$0")"
 
@@ -41,8 +44,19 @@ if [ ! -d "$sdk/lib/tinyusb/src" ]; then
     exit 1
 fi
 build=../../../target/rp-firmware/sdk
+build2350=../../../target/rp-firmware/sdk2350
 PICO_SDK_PATH="$sdk" cmake -S sdk -B "$build" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$build" --parallel
 for program in divide shout measure launch keys reboot; do
     cp "$build/$program.elf" "$program.elf"
+done
+
+# A program for a Raspberry Pi Pico 2, for each architecture of the RP2350.
+for target in riscv:riscv32-pico-elf arm-s:arm-none-eabi; do
+    platform="${target%%:*}"
+    PICO_SDK_PATH="$sdk" cmake -S sdk2350 -B "$build2350-$platform" \
+        -DCMAKE_BUILD_TYPE=Release -DPICO_PLATFORM="rp2350-$platform" \
+        -DPICO_GCC_TRIPLE="${target##*:}"
+    cmake --build "$build2350-$platform" --parallel
+    cp "$build2350-$platform/pico2.elf" "pico2-${platform%-s}.elf"
 done

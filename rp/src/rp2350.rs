@@ -8,7 +8,13 @@
 //!
 //! The core starts in the boot ROM, at its "RISC-V Entry Point". Its image is
 //! not part of Microsim. Whoever builds the chip supplies it: 32 kB, as read
-//! from address 0 of a chip, or a program of their own.
+//! from address 0 of a chip, or a program of their own. Raspberry Pi publishes
+//! the images of the revisions A2, A3 and A4 as `bootrom-combined.bin` in the
+//! releases of <https://github.com/raspberrypi/pico-bootrom-rp2350>.
+//!
+//! It starts a RISC-V program from the flash. An image for the Cortex-M33 stops
+//! the run where the boot ROM switches the architecture, and the USB and UART
+//! boot loaders stop it at the first register without a model.
 //!
 //! # What is modelled
 //!
@@ -30,9 +36,10 @@
 //! sets both first (section 9.3). On revision A2 the inputs of the GPIOs leak
 //! (erratum RP2350-E9): a pin that only its pad's pull-down is to bring back to
 //! low is a finding when it is read. Other functions, the override of an input
-//! and that of an interrupt, bus keeper mode, VOLTAGE_SELECT, the status
-//! registers, the USB controller's pins as GPIOs and the rest of the SIO have
-//! no model.
+//! and that of an interrupt, bus keeper mode, the status registers, the USB
+//! controller's pins as GPIOs and the rest of the SIO have no model.
+//! VOLTAGE_SELECT selects a bank's input thresholds for 1.8 V, and doing so at
+//! a higher IOVDD is a finding.
 //!
 //! The pin RUN, the chip's external reset, and the watchdog with the resets
 //! that WDSEL of the power-on state machine selects, from the clock generators
@@ -56,7 +63,9 @@
 //!
 //! What else the boot ROM uses: the cause of the last reset, the scratch
 //! registers and the boot vector of POWMAN, the RAM of the USB controller, and
-//! of ACCESSCTRL and SYSCFG a register each. The power domains are all on.
+//! of ACCESSCTRL and SYSCFG a register each. The USB controller itself can only
+//! have its transceiver powered down, as the Pico SDK does. The power domains
+//! are all on.
 //!
 //! No other peripheral has a model yet: touching one stops the run with a fault
 //! that names the register. So does the use of the debug components.
@@ -129,10 +138,11 @@ use crate::sio::{self, Sio};
 use crate::syscfg::{self, Rp2350Syscfg};
 use crate::ticks::{self, Ticks};
 use crate::trng::{self, Trng};
+use crate::usb_off::{self, UsbOff};
 use crate::usb_ram::UsbRam;
 use crate::watchdog::{self, Watchdog};
 use crate::xosc::{self, Xosc};
-use crate::{BLOCK, Common, Shared, io_bank0, io_qspi, pad, reset};
+use crate::{BLOCK, Common, Shared, io_bank0, io_qspi, pad, reset, voltage_select};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/rp2350/family.toml");
@@ -426,9 +436,11 @@ impl Config {
             resets: &resets::RP2350,
             clocks: clocks::Tree::new(&clocks::variant::RP2350, start),
             crystal: (pins, pad::input_add(sim, input, &characteristics.xin_thresholds)),
+            voltage_select: voltage_select::Settings::new(sim, None),
         };
         let (_, run) = named[CRYSTAL.len()];
         reset::add(sim, &mut builder, run, &characteristics);
+        voltage_select::add(sim, &mut builder);
         // Erratum RP2350-E9 is fixed from revision A3 on.
         let [on_qspi, on_bank0] =
             banks_add(sim, &named[CRYSTAL.len() + 1..], xip, &characteristics, !from_a3);
@@ -492,6 +504,7 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "ticks" => ticks::REGISTERS,
         "trng" => trng::REGISTERS,
         "watchdog" => watchdog::RP2350.registers,
+        "usbctrl_regs" => usb_off::REGISTERS,
         "xip_ctrl" => qmi::ctrl::REGISTERS,
         "xosc" => xosc::REGISTERS,
         _ => return None,
@@ -571,6 +584,7 @@ impl Model<'_> {
             // Its interrupts are of the parts without a model.
             "sio" => self.on_bus(names, Sio::new(&sio::RP2350, [0; 2]), builder),
             "syscfg" => self.on_bus(names, Rp2350Syscfg::default(), builder),
+            "usbctrl_regs" => self.on_bus(names, UsbOff::default(), builder),
             "ticks" => self.on_bus(names, Ticks, builder),
             "trng" => {
                 let reference = &Sim::component(sim, sim.component()).reference;

@@ -735,9 +735,6 @@ impl Describe for Config {
         let chip_version = self.chip_version().or_else(error)?;
         let characteristics =
             crate::characteristics(chip, &self.params, &pulled(), sim).or_else(error)?;
-        if characteristics.low_thresholds.is_empty() {
-            return error("its description needs checked thresholds of VOLTAGE_SELECT");
-        }
         let config = microsim_arm::Config {
             multiply_cycles: core.multiply_cycles,
             io_port: core.io_port,
@@ -869,9 +866,11 @@ impl Describe for Config {
         let tree = clocks::Tree::new(&clocks::variant::RP2040, start);
         let clocks = tree.with_tick(clocks::WATCHDOG_TICK, true, 0);
         let xin = pad::input_add(sim, input, &characteristics.xin_thresholds);
-        let common = Common { resets: &resets::RP2040, clocks, crystal: (crystal, xin) };
+        let voltage_select = voltage_select::Settings::new(sim, Some(debug));
+        let crystal = (crystal, xin);
+        let common = Common { resets: &resets::RP2040, clocks, crystal, voltage_select };
         let pads = (nets, gpios);
-        let shared = Shared::rp2040(sim, pads, &characteristics, outputs, common, debug);
+        let shared = Shared::rp2040(sim, pads, &characteristics, outputs, common);
         // clk_peri is off after reset, and its frequency is its source's.
         builder.shared_with(move |chip| {
             let clk_peri = chip.oscillator_add(rosc_hz, false);
