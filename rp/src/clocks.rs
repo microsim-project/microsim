@@ -477,7 +477,7 @@ impl Tree {
 
     /// The frequency of `clk_ref` at `now`, in hertz, or what about the
     /// tree has no model.
-    fn ref_hz(&self, now: Time) -> Result<u64, &'static str> {
+    pub(crate) fn ref_hz(&self, now: Time) -> Result<u64, &'static str> {
         self.ref_rate(now).map(Rate::hz)
     }
 

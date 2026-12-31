@@ -30,6 +30,8 @@ mod i2c;
 mod io_bank;
 mod io_bank0;
 mod io_qspi;
+#[cfg(feature = "rp2350")]
+mod otp;
 #[cfg(all(test, feature = "rp2040"))]
 mod output_tests;
 mod pad;

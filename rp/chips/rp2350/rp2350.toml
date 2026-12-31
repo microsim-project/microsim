@@ -292,6 +292,7 @@ kind = "otp"
 base = 0x4012_0000
 size = 0x1000
 interrupts = { IRQ = 38 }
+checked = true
 
 [peripheral.GLITCH_DETECTOR]
 kind = "glitch_detector"

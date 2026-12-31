@@ -37,9 +37,12 @@
 //! The random number generator TRNG with raw samples, which follow from the
 //! simulation's seed, and the SHA-256 accelerator.
 //!
+//! The OTP, as it is on a blank device, but with the Hazard3 as the default
+//! architecture. It can be read and not programmed.
+//!
 //! No other peripheral has a model yet: touching one stops the run with a fault
 //! that names the register. So does the use of the external memory, of the USB
-//! controller's RAM, of the OTP and of the debug components.
+//! controller's RAM and of the debug components.
 //!
 //! The core voltage regulator holds its output, VREG_LX, at 1.1 V, which is its
 //! average: the switching is not modelled. DVDD is on it unless the board
@@ -90,6 +93,7 @@ use crate::bootram::{self, BootRam};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::clocks::{self, Clocks};
 use crate::io_bank::{self, IoBank};
+use crate::otp::{self, Otp};
 use crate::pads_bank0::{self, PadsBank0};
 use crate::pads_qspi::{self, PadsQspi};
 use crate::pll::{self, Pll};
@@ -174,8 +178,7 @@ const EXTERNAL: &str = "the external memory";
 /// What else has no model and is no peripheral with registers in the
 /// description: its name on the bus, its addresses, and what a fault says of
 /// it. Tables 13 to 15 have where each starts.
-const AREAS: [(&str, RangeInclusive<u32>, &str); 4] = [
-    ("OTP_DATA", 0x4013_0000..=0x4013_FFFF, "the contents of the OTP"),
+const AREAS: [(&str, RangeInclusive<u32>, &str); 3] = [
     ("CORESIGHT_PERIPH", 0x4014_0000..=0x4014_FFFF, "a debug component of CoreSight"),
     ("USBCTRL_DPRAM", 0x5010_0000..=0x5010_0FFF, "the USB controller's RAM"),
     ("SIO_NONSEC", 0xD002_0000..=0xD002_0FFF, "the Non-secure SIO"),
@@ -369,7 +372,9 @@ impl Config {
                 .ok_or_else(|| refused(format!("its {} has no base", peripheral.name)))?;
             // Section 2.1.3: the SIO does not support atomic access.
             let last = base + (if peripheral.kind == "sio" { BLOCK } else { APB_SLOT } - 1);
-            let model = Model { chip, peripheral, range: (base, last), from_a3 };
+            let (range, oscillators) = ((base, last), [rosc_hz, lposc_hz]);
+            let gpios = gpios(chip, part).len();
+            let model = Model { chip, peripheral, range, from_a3, oscillators, gpios };
             model.add(sim, &mut builder)?;
             claimed.push(base..=last);
         }
@@ -419,6 +424,7 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "clocks" => clocks::variant::RP2350.registers,
         "io_bank0" => io_bank0::RP2350_REGISTERS,
         "io_qspi" => io_qspi::RP2350_REGISTERS,
+        "otp" => otp::REGISTERS,
         "pads_bank0" => pads_bank0::RP2350_REGISTERS,
         "pads_qspi" => pads_qspi::RP2350_REGISTERS,
         "pll" => pll::REGISTERS,
@@ -449,12 +455,17 @@ struct Model<'a> {
     range: (u32, u32),
     /// The chip is of revision A3 or a later one.
     from_a3: bool,
+    /// The frequencies of the ring and the low-power oscillator, in hertz.
+    oscillators: [u64; 2],
+    /// How many pins of the user bank its package has.
+    gpios: usize,
 }
 
 impl Model<'_> {
     /// Add the peripheral's model to the chip, or the faults of one without.
     fn add(&self, sim: &mut sim::Builder, builder: &mut Builder) -> Result<(), BuildError> {
-        let Model { chip, peripheral, range: (base, last), from_a3 } = *self;
+        let Model { chip, peripheral, range: (base, last), from_a3, .. } = *self;
+        let [rosc_hz, lposc_hz] = self.oscillators;
         let name = &peripheral.name;
         let names = Names::new(peripheral, base);
         if let Some(registers) = registers(&peripheral.kind) {
@@ -472,6 +483,14 @@ impl Model<'_> {
             }
             "io_bank0" => self.io_bank(names, &io_bank0::RP2350, builder),
             "io_qspi" => self.io_bank(names, &io_qspi::RP2350, builder),
+            "otp" => {
+                let reference = &Sim::component(sim, sim.component()).reference;
+                let (seed, gpios) = (sim.seed(), self.gpios);
+                let device = otp::Device { seed, reference, rosc_hz, lposc_hz, gpios };
+                let otp = builder.peripheral(name, base, last, Otp::new(names, &device));
+                let data = base + otp::DATA;
+                builder.claim(otp, data, data + (otp::DATA_SIZE - 1));
+            }
             "pads_bank0" => self.on_bus(names, PadsBank0::RP2350, builder),
             "pads_qspi" => self.on_bus(names, PadsQspi, builder),
             "pll" => self.on_bus(names, Pll::new(usize::from(name != "PLL_SYS")), builder),

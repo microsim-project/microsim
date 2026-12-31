@@ -303,6 +303,7 @@ fn only_the_peripherals_with_a_model_are_checked() {
         "CLOCKS",
         "IO_BANK0",
         "IO_QSPI",
+        "OTP",
         "PADS_BANK0",
         "PADS_QSPI",
         "PLL_SYS",
