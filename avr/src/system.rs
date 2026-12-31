@@ -663,6 +663,15 @@ impl System {
         }
     }
 
+    /// The USARTs hear through what the peripherals share whether the chip runs
+    /// from its RC oscillator.
+    fn share_rc_clock(&self, cx: &mut BusCx) {
+        let used = self.clkcr.as_ref().is_some_and(Clkcr::selects_rc);
+        if cx.shared::<Shared>().rc_clock != used {
+            cx.shared_mut::<Shared>().rc_clock = used;
+        }
+    }
+
     /// Write MCUCR's JTD bit: `jtd` is the value written, as part of a
     /// write to MCUCR.
     fn jtd_write(&mut self, jtd: bool, cx: &mut BusCx) {
@@ -1109,6 +1118,7 @@ impl Peripheral for System {
     /// Every sleep mode but idle, which the core does not tell of, stops
     /// clkI/O. See `sleep.rs`.
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.share_rc_clock(cx);
         let stops = mode.and_then(Mode::of).filter(|mode| mode.stops_main_clock());
         if let Some(pll) = &mut self.pll {
             let changed = match stops {

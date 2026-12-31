@@ -272,7 +272,7 @@ fn the_models_have_the_attiny841s_vectors_and_pins() {
             Model::Tocpm { pins, .. } => {
                 assert_eq!(*pins, [pa(1), pa(2), pa(3), pa(4), pa(5), pa(6), pa(7), pb(2)]);
             }
-            Model::Usart { vectors, txd, rxd, alternative, xck, flow, .. } => {
+            Model::Usart { vectors, start, txd, rxd, alternative, xck, flow, .. } => {
                 let (first, expected, moved) = match &planned.name[..] {
                     "USART0" => (21, [pa(1), pa(2), pa(3)], Some([pa(7), pb(2)])),
                     "USART1" => (25, [pa(5), pa(4), pa(6)], None),
@@ -280,7 +280,7 @@ fn the_models_have_the_attiny841s_vectors_and_pins() {
                 };
                 let expected_vectors =
                     usart::Vectors { rx: first + 1, udre: first + 2, tx: first + 3 };
-                assert_eq!(*vectors, expected_vectors);
+                assert_eq!((*vectors, *start), (expected_vectors, Some(first)));
                 assert_eq!([*txd, *rxd, *xck], expected);
                 assert_eq!(*alternative, moved);
                 assert!(flow.is_none());
@@ -1270,9 +1270,8 @@ fn the_imprint_table_has_the_signature_and_osccal0s_calibration() {
     }
 }
 
-/// What has no model faults, naming the register: the USARTs' start
-/// frame detection, high drive, debugWIRE and the calibration of the 32 kHz
-/// oscillator and for the temperature.
+/// What has no model faults, naming the register: high drive, debugWIRE and the
+/// calibration of the 32 kHz oscillator and for the temperature.
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = board().build().unwrap();
@@ -1282,8 +1281,6 @@ fn registers_without_a_model_fault() {
         (0x75, "OSCTCAL0A"),
         (0x76, "OSCTCAL0B"),
         (0x77, "OSCCAL1"),
-        (0x83, "UCSR0D"),
-        (0x93, "UCSR1D"),
         (0x46, "a reserved I/O register"),
     ] {
         let Err(Fault::Component { fault: ComponentFault::Unmodelled { what }, .. }) =

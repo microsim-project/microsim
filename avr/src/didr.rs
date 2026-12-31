@@ -59,6 +59,9 @@ pub struct Inputs {
     pin_changes: Vec<InputId>,
     /// Those that the USI keeps on.
     usi: Vec<InputId>,
+    /// Those of the USARTs' receivers with start frame detection, which it
+    /// keeps on.
+    receivers: Vec<InputId>,
     /// Whether it is not known that those interrupts keep a disabled input on.
     undecided: bool,
 }
@@ -69,6 +72,7 @@ impl Inputs {
         !self.disabled.contains(&input)
             || self.pin_changes.contains(&input)
             || self.usi.contains(&input)
+            || self.receivers.contains(&input)
     }
 
     /// Fault if an external interrupt is enabled on a disabled input.
@@ -101,7 +105,7 @@ fn update(cx: &mut BusCx, change: impl FnOnce(&mut Inputs)) -> Result<(), Periph
     }
     let mut touched: Vec<InputId> = [&before, &after]
         .into_iter()
-        .flat_map(|inputs| [&inputs.disabled, &inputs.pin_changes, &inputs.usi])
+        .flat_map(|inputs| [&inputs.disabled, &inputs.pin_changes, &inputs.usi, &inputs.receivers])
         .flatten()
         .copied()
         .collect();
@@ -133,6 +137,20 @@ pub(crate) fn interrupts_enabled(
 /// 10-5 have USISIE in DIEOE and DIEOV of the pins of SDA and SCL.
 pub(crate) fn usi_enabled(usi: Vec<InputId>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
     update(cx, |inputs| inputs.usi = usi)
+}
+
+/// Note whether a USART's start frame detection keeps its input `rxd` on.
+/// Doc8495H table 10-4 has RXENn and SFDEn in DIEOE and DIEOV of the pin of
+/// RXDn.
+pub(crate) fn receiver_enabled(
+    rxd: InputId,
+    keeps: bool,
+    cx: &mut BusCx,
+) -> Result<(), PeripheralFault> {
+    update(cx, |inputs| {
+        inputs.receivers.retain(|&other| other != rxd);
+        inputs.receivers.extend(keeps.then_some(rxd));
+    })
 }
 
 /// Have an enabled pin change or start condition interrupt on a disabled input

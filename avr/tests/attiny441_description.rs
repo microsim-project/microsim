@@ -186,7 +186,8 @@ fn interrupts_are_the_vectors_of_table_9_1() {
 }
 
 /// Table 7-1: what wakes the chip from ADC noise reduction, power-down and
-/// standby mode. USARTn_RXS is the start frame detector's.
+/// standby mode. USARTn_RXS is the start frame detector's, with which
+/// USARTn_RXC wakes the chip too (table 18-15).
 #[test]
 fn the_interrupts_wake_the_chip_as_in_table_7_1() {
     for chip in chips() {
@@ -197,11 +198,22 @@ fn the_interrupts_wake_the_chip_as_in_table_7_1() {
             waking.sort_by_key(|interrupt| interrupt.number);
             waking.iter().map(|interrupt| &interrupt.name[..]).collect()
         };
-        let down = ["INT0", "PCINT0", "PCINT1", "WDT", "START", "START", "TWI_SLAVE"];
+        let down = ["INT0", "PCINT0", "PCINT1", "WDT", "START", "RX", "START", "RX", "TWI_SLAVE"];
         assert_eq!(waking("down"), down);
         assert_eq!(waking("standby"), down);
-        let adc =
-            ["INT0", "PCINT0", "PCINT1", "WDT", "ADC", "EE_RDY", "START", "START", "TWI_SLAVE"];
+        let adc = [
+            "INT0",
+            "PCINT0",
+            "PCINT1",
+            "WDT",
+            "ADC",
+            "EE_RDY",
+            "START",
+            "RX",
+            "START",
+            "RX",
+            "TWI_SLAVE",
+        ];
         assert_eq!(waking("adc"), adc);
     }
 }

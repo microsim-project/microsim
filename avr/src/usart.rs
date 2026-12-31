@@ -97,6 +97,30 @@
 // TODO: measure on hardware when the first edge of XCKn follows the write of
 // UDR0, and when RXC0 and TXC0 rise against its edges.
 //!
+//! # Start frame detection
+//!
+//! The USARTs of the ATtiny441 and 841 can wake the chip as a frame comes in
+//! (doc8495H section 18.9.4). With SFDE in UCSRnD set, a falling edge on RXD
+//! while no frame comes in sets RXS, which requests an interrupt of its own
+//! with RXSIE. In a sleep mode that stops clkI/O the edge has the calibrated
+//! oscillator clock the USART, which receives the frame while the CPU goes on
+//! sleeping or wakes: with RXS if RXSIE is set, and with RXC if RXCIE is (table
+//! 18-15). SFDE with neither is reserved, and faults as a frame comes in. With
+//! SFDE clear the detector is off, and RXS stays as it is.
+//!
+//! The model has the oscillator start at once. The datasheet has it take a time
+//! that "varies with supply voltage and temperature", which it does not give,
+//! but for how it narrows the receiver's margin in tables 18-4 and 18-5. They
+//! end at 115.2 kbps, and a frame that is faster while the chip sleeps is a
+//! fault. So is one with a clock source that is not the calibrated oscillator,
+//! as the datasheet does not say what the USART runs from after the wake.
+// TODO: measure on hardware how long the oscillator takes to start, and whether
+// RXS is set with SFDE clear.
+//!
+//! In those sleep modes the detector is modelled in asynchronous mode, and
+//! faults in synchronous mode, or if the USART sends or receives as the chip
+//! goes to sleep.
+//!
 //! Not modelled, and a fault: flow control in the modes other than
 //! asynchronous, and turning a synchronous master into a slave, or a slave into
 //! a master, during a frame.
@@ -111,7 +135,7 @@ use microsim_core::sim::{Clock, Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::layout::{Layout, ModelledRegister};
-use crate::{power, remap, sleep};
+use crate::{Shared, didr, power, remap, sleep};
 
 #[cfg(test)]
 mod tests;
@@ -147,8 +171,9 @@ pub const UNNUMBERED: [ModelledRegister; 6] = [
     ModelledRegister { name: "UDR", bytes: &[UDR0], reset: Some(0) },
 ];
 
-/// The register of a USART with flow control, besides [`REGISTERS`].
-pub const FLOW_CONTROL: ModelledRegister =
+/// The register of a USART with flow control or start frame detection, besides
+/// [`REGISTERS`].
+pub const CONTROL_D: ModelledRegister =
     ModelledRegister { name: "UCSR{n}D", bytes: &[UCSR0D], reset: Some(0) };
 
 // UCSR0A
@@ -171,7 +196,18 @@ const UCSZ02: u8 = 1 << 2;
 const RXB8: u8 = 1 << 1;
 const TXB8: u8 = 1 << 0;
 
-// UCSRnD
+// UCSRnD with start frame detection, doc8495H section 18.12.5. The other bits
+// are reserved, and read as 0.
+const RXSIE: u8 = 1 << 7;
+const RXS: u8 = 1 << 6;
+const SFDE: u8 = 1 << 5;
+
+/// The shortest bit of a frame that comes in during a sleep mode: that of
+/// 115.2 kbps, the last row of doc8495H tables 18-4 and 18-5, less the 4% that
+/// a value of UBRRn may be off by.
+const SHORTEST_BIT_ASLEEP: Time = Time::from_ns(8_333);
+
+// UCSRnD with flow control.
 pub const CTSEN: u8 = 1 << 1;
 pub const RTSEN: u8 = 1 << 0;
 
@@ -228,6 +264,12 @@ impl Default for Vectors {
 /// not tell of.
 const FLOW_CONTROL_MODE: PeripheralFault = PeripheralFault::Unmodelled {
     what: "the USART's flow control in a mode other than asynchronous (UCSRnD)",
+};
+
+/// What start frame detection faults with in master SPI mode, which has no
+/// frames.
+const DETECTION_MODE: PeripheralFault = PeripheralFault::Undefined {
+    what: "the USART's start frame detection in master SPI mode (UCSRnD SFDEn)",
 };
 
 /// The bits of a frame besides its start bit.
@@ -365,6 +407,7 @@ struct Received {
 const RX: usize = 0;
 const EMPTY: usize = 1;
 const DONE: usize = 2;
+const START: usize = 3;
 
 /// USART0 as a peripheral of the chip.
 pub type Usart0 = Async<Regs>;
@@ -406,9 +449,18 @@ pub struct FlowWires {
 /// Create a USART, with the registers and vectors where a device has them, on
 /// the first wires, or on those that REMAP selects where there are two
 /// (`remap.rs`).
-pub fn placed((wires, other): (Wires, Option<Wires>), layout: Layout, vectors: Vectors) -> Usart0 {
+///
+/// One with a `start` vector has start frame detection, and gates the clock
+/// domain it is in itself.
+pub fn placed(
+    (wires, other): (Wires, Option<Wires>),
+    layout: Layout,
+    vectors: Vectors,
+    start: Option<u32>,
+) -> Usart0 {
     let sets = other.map(|other| [wires, other]);
-    Async::new(Regs { sets, ..Regs::new(wires, layout, vectors) }, behaviour)
+    let detector = start.map(Detector::new);
+    Async::new(Regs { sets, detector, ..Regs::new(wires, layout, vectors) }, behaviour)
 }
 
 /// Everything USART0 does over time.
@@ -585,6 +637,9 @@ async fn receive(cx: &Cx<Regs>, rxd: InputId) {
         let low = cx.nets(|nets, _| nets.reading(rxd)) == Level::Low;
         // The transmitter receives in master SPI mode, with each byte it sends,
         // and `synchronous` in that mode.
+        if low {
+            cx.access(|regs, bus| regs.start_detect(rxd, bus));
+        }
         let format = cx.regs(|regs| match regs.setup {
             Setup::Asynchronous(format) if regs.rx_enabled() && regs.wires.rxd == rxd => {
                 Some(format)
@@ -668,6 +723,30 @@ struct Shifters {
     rx_high: bool,
 }
 
+/// The start frame detector, and the clock that it keeps running.
+#[derive(Clone, Copy, Debug)]
+struct Detector {
+    vector: u32,
+    /// RXSIE, RXS and SFDE of UCSRnD.
+    control: u8,
+    /// Whether the chip is in a sleep mode that stops clkI/O.
+    asleep: bool,
+    /// Whether PRR stops the USART's clock.
+    reduced: bool,
+    /// Whether the USART's clock runs.
+    running: bool,
+}
+
+impl Detector {
+    fn new(vector: u32) -> Detector {
+        Detector { vector, control: 0, asleep: false, reduced: false, running: true }
+    }
+
+    fn is_enabled(&self) -> bool {
+        self.control & SFDE != 0
+    }
+}
+
 /// The registers and flags.
 #[derive(Clone)]
 pub struct Regs {
@@ -682,8 +761,10 @@ pub struct Regs {
     setup: Setup,
     double_speed: bool,
     ubrr: u16,
-    /// UCSRnD.
+    /// UCSRnD, with flow control.
     flow_control: u8,
+    /// On a USART with start frame detection.
+    detector: Option<Detector>,
     /// Whether CTS was high when it was last looked at.
     cts_high: bool,
     /// The transmit buffer is empty.
@@ -714,7 +795,7 @@ pub struct Regs {
     slept: Option<Time>,
     overrun: bool,
     /// The cycle at which each interrupt condition last became true.
-    raised_at: [u64; 3],
+    raised_at: [u64; 4],
     /// The cycle at which the baud-rate generator was last restarted.
     baud_origin: u64,
     layout: Layout,
@@ -732,6 +813,7 @@ impl Regs {
             double_speed: false,
             ubrr: 0,
             flow_control: 0,
+            detector: None,
             cts_high: false,
             udre: true,
             txc: false,
@@ -748,7 +830,7 @@ impl Regs {
             xck_last: None,
             slept: None,
             overrun: false,
-            raised_at: [0; 3],
+            raised_at: [0; 4],
             baud_origin: 0,
             layout,
             vectors,
@@ -790,7 +872,7 @@ impl Regs {
                 self.ucsr0b | (if ninth { RXB8 } else { 0 })
             }
             UCSR0C => self.ucsr0c,
-            UCSR0D => self.flow_control,
+            UCSR0D => self.detector.map_or(self.flow_control, |detector| detector.control),
             UBRR0L => self.ubrr as u8,
             UBRR0H => (self.ubrr >> 8) as u8,
             UDR0 => {
@@ -829,6 +911,16 @@ impl Regs {
                 self.format_set(value & !RXB8, self.ucsr0c)?;
             }
             UCSR0C => self.format_set(self.ucsr0b, value)?,
+            UCSR0D if self.detector.is_some() => {
+                if value & SFDE != 0 && self.ucsr0c & UMSEL == MASTER_SPI {
+                    return Err(DETECTION_MODE);
+                }
+                self.detector = self.detector.map(|detector| Detector {
+                    // "The flag can only be cleared by writing a logical one".
+                    control: value & (RXSIE | SFDE) | detector.control & !value & RXS,
+                    ..detector
+                });
+            }
             // "Do not set these bits": Atmel-7766J section 18.11.5.
             UCSR0D if value & !(CTSEN | RTSEN) != 0 => {
                 return Err(PeripheralFault::Undefined {
@@ -872,6 +964,9 @@ impl Regs {
         let mode = ucsrc & UMSEL;
         if self.flow_control != 0 && mode != ASYNCHRONOUS {
             return Err(FLOW_CONTROL_MODE);
+        }
+        if mode == MASTER_SPI && self.detector.is_some_and(|detector| detector.is_enabled()) {
+            return Err(DETECTION_MODE);
         }
         let busy = self.sending() || self.receiving;
         if busy || ucsrb & (TXEN | RXEN) != 0 {
@@ -1105,6 +1200,77 @@ impl Regs {
         }
     }
 
+    // ---- start frame detection ----
+
+    /// Whether the start frame detector watches RXD.
+    fn is_detecting(&self) -> bool {
+        self.rx_enabled() && self.detector.is_some_and(|detector| detector.is_enabled())
+    }
+
+    /// RXD fell, on the pin of `rxd`. That is a start condition if no frame is
+    /// coming in.
+    fn start_detect(&mut self, rxd: InputId, cx: &mut BusCx) {
+        if self.receiving || self.wires.rxd != rxd || !self.is_detecting() {
+            return;
+        }
+        let is_rc = cx.shared::<Shared>().rc_clock;
+        let bit = cx.clock.longest_cycle(cx.cycle, cx.cycle + 1) * self.bit_cycles();
+        let Some(detector) = &mut self.detector else { return };
+        // Table 18-15.
+        let what = if detector.control & RXSIE == 0 && self.ucsr0b & RXCIE == 0 {
+            "the USART's start frame detection with neither RXSIEn nor RXCIEn set (UCSRnD SFDEn)"
+        } else if detector.asleep && !is_rc {
+            "a USART's start frame detection in a sleep mode with another clock source than the \
+             calibrated oscillator (UCSRnD SFDEn)"
+        } else if detector.asleep && bit < SHORTEST_BIT_ASLEEP {
+            "a frame of more than 115.2 kbps in a sleep mode with the USART's start frame \
+             detection (UCSRnD SFDEn)"
+        } else {
+            if detector.control & RXS == 0 {
+                self.raised_at[START] = cx.cycle;
+            }
+            detector.control |= RXS;
+            return;
+        };
+        cx.fault(PeripheralFault::Undefined { what });
+    }
+
+    /// The chip goes to sleep in `mode`, or wakes. The detector keeps the clock
+    /// running, though on hardware it only starts with a frame.
+    fn detector_sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let (is_detecting, busy) = (self.is_detecting(), self.sending() || self.receiving);
+        let is_synchronous = self.synchronous().is_some();
+        let Some(detector) = &mut self.detector else { return Ok(()) };
+        detector.asleep = sleep::stops_io(mode);
+        if detector.asleep && is_detecting {
+            let what = if busy {
+                "a sleep mode that stops clkI/O with the USART at work and its start frame \
+                 detection on (UCSRnD SFDEn)"
+            } else if is_synchronous {
+                "a USART's start frame detection in synchronous mode in a sleep mode that stops \
+                 clkI/O (UCSRnD SFDEn)"
+            } else {
+                self.gate(cx);
+                return Ok(());
+            };
+            return Err(PeripheralFault::Unmodelled { what });
+        }
+        self.gate(cx);
+        Ok(())
+    }
+
+    /// Stop or start the clock of a USART with a start frame detector: PRR
+    /// stops it, and so does a sleep mode that stops clkI/O if it does not
+    /// detect.
+    fn gate(&mut self, cx: &mut BusCx) {
+        let is_detecting = self.is_detecting();
+        let Some(detector) = &mut self.detector else { return };
+        let runs = !detector.reduced && (!detector.asleep || is_detecting);
+        if std::mem::replace(&mut detector.running, runs) != runs {
+            cx.gate(cx.domain(), runs);
+        }
+    }
+
     // ---- flow control ----
 
     /// Whether CTS keeps the transmitter from starting a frame.
@@ -1174,11 +1340,15 @@ impl Regs {
         self.rx_fifo.push_back(frame);
     }
 
-    fn requests(&self) -> [(bool, u32); 3] {
+    fn requests(&self) -> [(bool, u32); 4] {
+        let start = self.detector.map_or((false, 0), |detector| {
+            (detector.control & (RXS | RXSIE) == RXS | RXSIE, detector.vector)
+        });
         [
             (!self.rx_fifo.is_empty() && self.ucsr0b & RXCIE != 0, self.vectors.rx),
             (self.udre && self.ucsr0b & UDRIE != 0, self.vectors.udre),
             (self.txc && self.ucsr0b & TXCIE != 0, self.vectors.tx),
+            start,
         ]
     }
 
@@ -1302,7 +1472,12 @@ impl MemoryMapped for Regs {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         let rx_enabled = self.rx_enabled();
         let (rts, flow_control, xck) = (self.rts(), self.flow_control, self.xck_idle());
+        let is_detecting = self.is_detecting();
         Regs::write(self, addr as u16, value as u8, cx.cycle)?;
+        if self.is_detecting() != is_detecting {
+            // Doc8495H table 10-4: RXENn and SFDEn are in DIEOE and DIEOV.
+            didr::receiver_enabled(self.wires.rxd, !is_detecting, cx)?;
+        }
         if self.tx_enabled() && !self.has_txd {
             // An idle line is high.
             self.has_txd = true;
@@ -1351,6 +1526,7 @@ impl Registers for Regs {
         if sleep::stops_io(mode) && self.is_slave(cx) {
             self.slept = Some(cx.time());
         }
+        self.detector_sleep(mode, cx)?;
         Ok(woken.is_some())
     }
 
@@ -1371,6 +1547,12 @@ impl Registers for Regs {
         }
         if signal == power::STOP && (self.has_txd || self.rx_enabled()) {
             cx.report(Finding::clock_stopped(cx.time(), "an enabled USART"));
+        }
+        if let Some(detector) =
+            self.detector.as_mut().filter(|_| [power::STOP, power::START].contains(&signal))
+        {
+            detector.reduced = signal == power::STOP;
+            self.gate(cx);
         }
         Ok(())
     }

@@ -34,9 +34,9 @@ What changes for users of `microsim-avr`.
 - Adds the ATtiny441 and ATtiny841, in `attiny441` and `attiny841`, with their
   ports and pull-ups in PUEx, external interrupts, EEPROM, Timer/Counter0, 1 and
   2 on the output compare pins that TOCPMCOE selects, watchdog, ADC with its
-  differential channels, two analog comparators, SPI and two USARTs on the pins
-  that REMAP selects, TWI slave, clock switching with CLKCR, configuration
-  change protection, and self-programming.
+  differential channels, two analog comparators, SPI and two USARTs with start
+  frame detection on the pins that REMAP selects, TWI slave, clock switching with
+  CLKCR, configuration change protection, and self-programming.
 - `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
   revision, with its power-on reset and without BODS where that revision has
   none.

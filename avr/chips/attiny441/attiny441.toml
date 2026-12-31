@@ -265,11 +265,12 @@ n = 0
 gate = { register = "CPU.PRR", bit = 5, off_when = 1, reset = true }
 checked = true
 
-# Table 7-1 and its note 3: the start frame detector wakes the chip from every
-# sleep mode.
+# Table 7-1 and its note 1: the start frame detector wakes the chip from every
+# sleep mode. Table 18-15: so does RXCn while it is enabled. Without it the USART
+# receives nothing in those modes.
 [peripheral.USART0.interrupts]
 START = { number = 22, wakeup = ["adc", "down", "standby"] }
-RX = 23
+RX = { number = 23, wakeup = ["adc", "down", "standby"] }
 UDRE = 24
 TX = 25
 
@@ -289,7 +290,7 @@ checked = true
 
 [peripheral.USART1.interrupts]
 START = { number = 26, wakeup = ["adc", "down", "standby"] }
-RX = 27
+RX = { number = 27, wakeup = ["adc", "down", "standby"] }
 UDRE = 28
 TX = 29
 

@@ -135,7 +135,8 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
                 let sections = Sections::Two { rww_words: 0x3800, lock_bits: 0x3F, vector: 25 };
                 assert_eq!(flash.sections, sections);
             }
-            Model::Usart { layout, vectors, txd, rxd, alternative, xck, flow } => {
+            Model::Usart { layout, vectors, start, txd, rxd, alternative, xck, flow } => {
+                assert_eq!(*start, None);
                 assert_eq!(*alternative, None);
                 assert_eq!(*flow, None);
                 assert_eq!((layout, vectors), (&Layout::default(), &usart::Vectors::default()));

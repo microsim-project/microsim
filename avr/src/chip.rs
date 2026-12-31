@@ -2921,6 +2921,12 @@ fn clocked(
             let id = chip.io.peripherals.find(name).expect("the models were added");
             chip.place(id, own);
             twi_clock = Some(own);
+        } else if let Model::Usart { start: Some(_), .. } = model {
+            // It gates its clock itself, as start frame detection has it run in
+            // sleep.
+            let own = chip.domain_add(DomainId::CHIP, true);
+            let id = chip.io.peripherals.find(name).expect("the models were added");
+            chip.place(id, own);
         } else if on_io_clock(model) {
             domain = gated.map(|_| chip.domain_add(io_clock, true));
             let id = chip.io.peripherals.find(name).expect("the models were added");
@@ -3065,8 +3071,9 @@ fn model_add(
             let wdt = wdt::placed(layout.clone(), *kind, *vector, hz, always_on, trigger);
             peripherals.push(name, wdt)
         }
-        Model::Usart { layout, vectors, .. } => {
-            peripherals.push(name, usart::placed(wiring.usarts[name], layout.clone(), *vectors))
+        Model::Usart { layout, vectors, start, .. } => {
+            let wires = wiring.usarts[name];
+            peripherals.push(name, usart::placed(wires, layout.clone(), *vectors, *start))
         }
         Model::System { layout, clock_switch, clkcr, pll, fast_pll, control, exint } => {
             let modes = device.sleep_modes.iter().map(|&(mode, _)| mode).collect();

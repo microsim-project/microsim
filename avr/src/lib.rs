@@ -29,9 +29,8 @@
 //! the ATtiny85 has, with a Timer/Counter0 of 16 bits and a Timer/Counter1 of
 //! 10 bits with three complementary PWM outputs. The ATtiny441 and ATtiny841
 //! have the ATmega328P's SPI, two USARTs, a Timer/Counter2 of 16 bits, a
-//! second analog comparator and a TWI that is a slave only, but not the USARTs'
-//! start frame detection. The chips' other peripherals fault when the firmware
-//! touches them.
+//! second analog comparator and a TWI that is a slave only. The chips' other
+//! peripherals fault when the firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:

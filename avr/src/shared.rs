@@ -32,6 +32,9 @@ pub struct Shared {
     pub usb_endpoints: usb::endpoints::Endpoints,
     /// WDRF in MCUSR, which keeps the watchdog's WDE set.
     pub wdrf: bool,
+    /// Whether CLKCR, on a chip that has it, has the chip run from the
+    /// calibrated RC oscillator.
+    pub rc_clock: bool,
     /// The clock on XTAL1, while the chip uses one.
     pub external_clock: Option<Square>,
     /// The EEPROM is being written, which blocks SPM.

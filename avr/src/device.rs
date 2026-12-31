@@ -368,6 +368,8 @@ pub(crate) enum Model {
     Usart {
         layout: Layout,
         vectors: usart::Vectors,
+        /// The vector of start frame detection, on a USART that has it.
+        start: Option<u32>,
         txd: Pin,
         rxd: Pin,
         /// The pins of TXD and RXD that REMAP moves it to, where it can.
@@ -1156,20 +1158,20 @@ fn fast_timer_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Resu
 fn usart_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let ucsrnd = peripheral.n.as_ref().map(|n| format!("UCSR{n}D"));
-    // The ATtiny441 has start frame detection in its UCSRnD.
-    let is_flow = |register: &desc::Register| {
-        Some(&register.name) == ucsrnd.as_ref()
-            && !register.fields.iter().any(|field| field.name.starts_with("SFDE"))
-    };
-    let has_flow = peripheral.registers.iter().any(is_flow);
+    // It has flow control, or start frame detection.
+    let ucsrnd =
+        peripheral.registers.iter().find(|register| Some(&register.name) == ucsrnd.as_ref());
     let mut registers = if has_register(peripheral, "UCSRA") {
         usart::UNNUMBERED.to_vec()
     } else {
         usart::REGISTERS.to_vec()
     };
     let mut flow = None;
-    if has_flow {
-        registers.push(usart::FLOW_CONTROL);
+    let mut start = None;
+    registers.extend(ucsrnd.map(|_| usart::CONTROL_D));
+    if ucsrnd.is_some_and(|register| register.fields.iter().any(|field| field.name == "SFDE")) {
+        start = Some(planner.vector(peripheral, "START")?);
+    } else if ucsrnd.is_some() {
         flow = Some(FlowPins {
             rts: planner.signal(peripheral, "RTS")?,
             cts: planner.signal(peripheral, "CTS")?,
@@ -1186,7 +1188,7 @@ fn usart_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
         None => None,
     };
     let (txd, rxd, xck) = (txd?, rxd?, xck?);
-    let model = Model::Usart { layout, vectors, txd, rxd, alternative, xck, flow };
+    let model = Model::Usart { layout, vectors, start, txd, rxd, alternative, xck, flow };
     planner.add(name, addresses, model);
     Ok(())
 }
