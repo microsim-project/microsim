@@ -45,9 +45,11 @@ pub use crate::{Answer, Cycles, Progress};
 ///
 /// An access to an address where nothing answers fails with
 /// [`ComponentFault::BadDataAddress`], and a fetch there with
-/// [`ComponentFault::BadProgramAddress`]. The core takes them as bus errors,
-/// which raise access fault exceptions. Any other fault stops the run, a
-/// fetch's once the instruction would execute.
+/// [`ComponentFault::BadProgramAddress`]. One that a peripheral answers with an
+/// error of the bus fails with a [`ComponentFault::Peripheral`] that holds a
+/// `PeripheralFault::BadDataAddress`. The core takes them as bus errors, which
+/// raise access fault exceptions. Any other fault stops the run, a fetch's once
+/// the instruction would execute.
 ///
 /// The bus also has the global exclusive monitor, which LR.W, SC.W and the
 /// AMOs use. The core asks it about each exclusive access and then makes

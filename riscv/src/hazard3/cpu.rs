@@ -18,11 +18,12 @@
 //!
 //! An access the bus fails with [`ComponentFault::BadDataAddress`] or
 //! [`ComponentFault::BadProgramAddress`] is a bus error, and raises an access
-//! fault exception. With any other fault it stops the run.
+//! fault exception. So is one that a peripheral refuses with
+//! [`PeripheralFault::BadDataAddress`]. With any other fault it stops the run.
 
 use std::convert::Infallible;
 
-use microsim_core::ComponentFault;
+use microsim_core::{ComponentFault, PeripheralFault};
 
 use super::compressed::{self, NoExpansion, STACK_REGS, Zcmp};
 use super::csr::{
@@ -33,6 +34,17 @@ use super::frontend::{Btb, Frontend, Inputs};
 use super::{Bus, Exclusive, bitmanip};
 use crate::encoding::{funct3, funct7, imm_b, imm_i, imm_j, imm_s, imm_u, opcode, rd, rs1, rs2};
 use crate::{Answer, Cycles, Progress, Size, alu};
+
+/// Whether an access that failed with `fault` got an error from the bus or from
+/// the peripheral, as on the chip. Any other fault is of the simulation.
+fn is_bus_error(fault: &ComponentFault) -> bool {
+    matches!(
+        fault,
+        ComponentFault::BadDataAddress { .. }
+            | ComponentFault::BadProgramAddress { .. }
+            | ComponentFault::Peripheral { fault: PeripheralFault::BadDataAddress { .. }, .. }
+    )
+}
 
 /// What differs between chips that have a Hazard3.
 #[derive(Clone, Copy, Debug)]
@@ -897,11 +909,9 @@ impl Cpu {
     /// with `fault` comes to: `exception` if it is a bus error, or the end of
     /// the run.
     fn access_failed(fault: ComponentFault, exception: Exception, busy: Cycles) -> Trap {
-        match fault {
-            ComponentFault::BadDataAddress { .. } => {
-                Trap::BusError(BusError { exception, busy, retired: true })
-            }
-            _ => Trap::Fault(fault),
+        match is_bus_error(&fault) {
+            true => Trap::BusError(BusError { exception, busy, retired: true }),
+            false => Trap::Fault(fault),
         }
     }
 
@@ -1110,10 +1120,7 @@ impl Cpu {
             (Pending::Fetch { addr }, answer) => {
                 let data = match answer {
                     Ok(word) => Some(word),
-                    Err(
-                        ComponentFault::BadDataAddress { .. }
-                        | ComponentFault::BadProgramAddress { .. },
-                    ) => None,
+                    Err(ref fault) if is_bus_error(fault) => None,
                     Err(fault) => return Err(fault),
                 };
                 self.arrived = Some((addr & !3, data));
@@ -1573,7 +1580,7 @@ impl Cpu {
     fn amo_refused(read: Result<(), ComponentFault>, start: Cycles) -> Trap {
         match read {
             Ok(()) => Trap::LateException(Exception::StoreFault, 2 + start),
-            Err(ComponentFault::BadDataAddress { .. }) => {
+            Err(fault) if is_bus_error(&fault) => {
                 Trap::LateException(Exception::StoreFault, 3 + start)
             }
             Err(fault) => Trap::Fault(fault),

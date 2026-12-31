@@ -16,8 +16,8 @@ What changes for users of `microsim-riscv`.
   built.
 - Breaking: the Hazard3 takes a bus error as an access fault exception, as on the
   chip. That is an access which a `hazard3::Bus` fails with `BadDataAddress` or
-  `BadProgramAddress`, and on the bare machine one outside the memories. Before,
-  it stopped the run.
+  `BadProgramAddress`, or a peripheral with `BadDataAddress`, and on the bare
+  machine one outside the memories. Before, it stopped the run.
 - Breaking: Hazard3's Zcmp instructions wait for each access that a
   `hazard3::Bus` leaves to others, and an AMO for its read where the bus grants
   no reservation, after which it raises its access fault. Before, both stopped

@@ -17,6 +17,8 @@ use crate::Size;
 const RAM: u32 = 0x2000_0000;
 const LED: u32 = 0x4000_0000;
 const NO_MODEL: u32 = 0x4000_1000;
+/// Where the LED answers with an error of the bus.
+const REFUSED: u32 = LED + 0x10;
 const ALARM: u32 = 0x4000_2000;
 const SLOW: u32 = 0x4000_3000;
 /// Where code runs from a peripheral.
@@ -60,17 +62,23 @@ struct Led {
 }
 
 impl MemoryMapped for Led {
-    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
-        Ok(self.value)
+    fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        match addr {
+            REFUSED => Err(PeripheralFault::BadDataAddress { addr }),
+            _ => Ok(self.value),
+        }
     }
 
     fn write(
         &mut self,
-        _: u32,
+        addr: u32,
         _: Size,
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        if addr == REFUSED {
+            return Err(PeripheralFault::BadDataAddress { addr });
+        }
         self.value = value;
         cx.drive(self.driver, if value & 1 != 0 { Drive::High } else { Drive::Low });
         Ok(())
@@ -406,6 +414,33 @@ fn a_jump_to_a_peripheral_or_nothing_raises_the_instruction_access_fault() {
     ));
     assert_eq!((mcu.cpu.x(S0), mcu.cpu.x(S1)), (1, LED));
     assert_eq!((mcu.cpu.x(A1), mcu.cpu.x(A2)), (1, 0x5000_0000));
+}
+
+/// A peripheral can answer with an error of the bus too, which traps as one at
+/// an address with nothing does.
+#[test]
+fn a_peripheral_that_refuses_an_access_raises_the_access_fault() {
+    let mcu = run(asm!(
+        "
+        .option norvc
+        la t0, trap
+        csrw mtvec, t0
+        lui a0, 0x40000
+        lw a1, 16(a0)
+        mv s0, a1
+        sw zero, 16(a0)
+        mv s1, a1
+        j .
+        .p2align 2
+    trap:
+        csrr a1, mcause
+        csrr a2, mepc
+        addi a2, a2, 4
+        csrw mepc, a2
+        mret
+        "
+    ));
+    assert_eq!((mcu.cpu.x(S0), mcu.cpu.x(S1)), (5, 7));
 }
 
 /// A peripheral without a model stops the run with its name, and does not trap
