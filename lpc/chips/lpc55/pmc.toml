@@ -5,6 +5,10 @@
 
 interrupts = ["ACMP"]
 
+# The comparator's, table 742.
+[signals]
+CMP0_OUT = "out"
+
 [register]
 STATUS = { offset = 0x04, reset = "0x0XX0_0000", checked = true }
 RESETCTRL = { offset = 0x08, reset = "0xXXXX_XXX0", checked = true }

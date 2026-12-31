@@ -1110,7 +1110,6 @@ fn what_the_adc_has_no_model_for_is_a_fault() {
     let refusals = [
         (tctrl(0), 1 << 15, "RSYNC"),
         (tctrl(3), HTEN, "by the SCTimer"),
-        (tctrl(10), HTEN, "by the comparator"),
         (tctrl(11), HTEN, "by the core's events"),
         (tctrl(12), HTEN, "by the pattern match"),
         (tctrl(13), HTEN, "without a source"),

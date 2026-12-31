@@ -40,17 +40,20 @@ What changes for users of `microsim-lpc`.
 - LPC55S69: the CTIMERs, with their function clocks, matches, PWM and match
   outputs, captures and counter mode.
 - LPC55S69: the DMAs, DMA0 and DMA1, with linked descriptors, bursts, priorities
-  and chained channels, and the triggers by software, pin interrupts and
-  CTIMERs. The FIFOs of the USARTs and SPIs and the data of the I2Cs request
-  transfers. The triggers of the comparator, the SCTimer and the Hash-Crypt engine
-  are faults.
+  and chained channels, and the triggers by software, pin interrupts, CTIMERs and
+  the comparator. The FIFOs of the USARTs and SPIs and the data of the I2Cs
+  request transfers. The triggers of the SCTimer and the Hash-Crypt engine are
+  faults.
 - LPC55S69: the ADC, with its calibration, sequences of commands, priorities,
   averages, compares, FIFOs and DMA requests, triggered by software, pin
-  interrupts and CTIMERs. A conversion before the calibration and an input that
+  interrupts, CTIMERs and the comparator. A conversion before the calibration and an input that
   IOCON does not connect are findings. The temperature sensor and the other
   triggers are faults. On revision 0A the analog switches of eight pins are
   inverted, and an offset calibration needs accesses to end, as erratum ADC.2
   describes.
+- LPC55S69: the comparator, with its voltage ladder, hysteresis, delays and
+  interrupt. The CTIMERs can capture its output. Its filter is a fault. On
+  revision 0A it has no hysteresis, as erratum CMP.1 describes.
 - LPC55S69: the CRC engine, with its three polynomials and the time that a
   calculation takes.
 - LPC55S69: the MRT, but for its one-shot stall mode.

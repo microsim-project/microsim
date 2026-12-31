@@ -4,6 +4,7 @@
 mod adc;
 mod bench;
 mod clocks;
+mod comparator;
 mod crc;
 mod ctimer;
 mod dma;

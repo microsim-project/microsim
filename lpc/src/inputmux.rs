@@ -3,9 +3,9 @@
 //! It has the pins of the pin interrupts, PINTSEL0 to PINTSEL7, and the capture
 //! inputs of the CTIMERs, TIMER0CAPTSEL0 to TIMER4CAPTSEL3, and the triggers
 //! and the enables of the DMAs. The inputs of the SCTimer and the frequency
-//! measurement have no model, and neither have captures of the USBs, the
-//! comparator and the shared signals of the I2S, and triggers of a DMA by the
-//! comparator, the SCTimer and the Hash-Crypt engine.
+//! measurement have no model, and neither have captures of the USBs and the
+//! shared signals of the I2S, and triggers of a DMA by the SCTimer and the
+//! Hash-Crypt engine.
 
 use microsim_core::peripheral::{BusCx, Reset, Signal};
 
@@ -17,6 +17,8 @@ use crate::pads::NAMES;
 use crate::signals::{CHANNELS, DMAS, Inputs, OUTPUTS, Source, sources};
 
 const PINTSEL: u32 = 0xC0;
+/// The output of the comparator, for a TIMERnCAPTSELm (table 373).
+pub(crate) const COMP_OUTPUT: u32 = 0x16;
 
 /// The pins that PINTSEL0 to PINTSEL7 select, by their numbers through both
 /// ports, or [`NO_PIN`].
@@ -290,9 +292,9 @@ impl Block for Inputmux {
         if let Some((timer, input)) = capture(offset) {
             match value {
                 0x20.. => return Err(Refused::Unmodelled(RESERVED)),
-                0x14..=0x18 => {
+                0x14 | 0x15 | 0x17 | 0x18 => {
                     return Err(Refused::Unmodelled(
-                        "captures of a USB, the comparator or the shared signals of the I2S",
+                        "captures of a USB or the shared signals of the I2S",
                     ));
                 }
                 _ => cx.shared_mut::<Shared>().captures[timer][input] = value,

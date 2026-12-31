@@ -8,6 +8,7 @@ pub mod blueprint;
 mod boot;
 mod bus;
 mod clocks;
+mod comparator;
 mod crc;
 mod ctimer;
 mod dma;
@@ -66,6 +67,7 @@ struct Shared {
     pads: pads::Pads,
     /// AUX_BIAS of ANACTRL.
     aux_bias: u32,
+    comparator: comparator::Registers,
     /// The pins of the pin interrupts.
     pin_inputs: inputmux::Selected,
     /// The capture inputs of the CTIMERs.

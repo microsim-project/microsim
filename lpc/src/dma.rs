@@ -30,7 +30,7 @@
 //!
 //! # What is not modelled
 //!
-//! A fault: the triggers by the SCTimer, the comparator and the Hash-Crypt
+//! A fault: the triggers by the SCTimer and the Hash-Crypt
 //! engine, and the request of the latter, a software trigger of a channel with
 //! a level trigger and no burst, a level trigger without an input, another
 //! XFERCFG for an active channel, an abort of one that is enabled or busy,

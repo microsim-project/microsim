@@ -46,7 +46,7 @@
 //! # What is a fault
 //!
 //! The temperature sensor, resynchronizing triggers (RSYNC), the triggers of
-//! the SCTimer, the comparator, the core's events and the pattern match, a
+//! the SCTimer, the core's events and the pattern match, a
 //! software trigger within 3 clocks of ADCEN, changing what controls a
 //! conversion under way, and a conversion without the 1 V reference
 //! (PDEN_AUXBIAS and VREF1VENABLE), which the manual says "must be" on.
@@ -74,7 +74,7 @@ use crate::anactrl::VREF1VENABLE;
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::clocks::{Function, clock_watch, is_clocked};
 use crate::fifos::check;
-use crate::pads::{LineId, Lines, analog_input};
+use crate::pads::{LineId, Lines, analog_net};
 use crate::pmc::PDEN_AUXBIAS;
 use crate::signals::{ADC_FIFOS, Request, Signals, Trigger, Wire};
 
@@ -523,6 +523,7 @@ fn sources(lines: &Lines, signals: &Signals) -> [Option<NetId>; TRIGGERS] {
     from_fn(|trigger| match trigger {
         0 | 1 => Some(signals.trigger(Trigger::Pin(trigger)).net),
         5..=9 => Some(lines.line(LineId::matching(trigger - 5, 3)).out.0),
+        10 => Some(signals.trigger(Trigger::Comparator).net),
         _ => None,
     })
 }
@@ -623,7 +624,6 @@ impl Adc {
         if value & HTEN != 0 && self.sources[n].is_none() {
             return Err(Refused::Unmodelled(match n {
                 2..=4 => "a trigger of the ADC by the SCTimer",
-                10 => "a trigger of the ADC by the comparator",
                 11 => "a trigger of the ADC by the core's events",
                 12 => "a trigger of the ADC by the pattern match",
                 _ => "a hardware trigger of the ADC without a source",
@@ -837,10 +837,15 @@ impl Adc {
             (BANDGAP, 0) => return Ok(Some(BANDGAP_VOLTS)),
             (TEMPERATURE, _) => return Err("the temperature sensor of the ADC"),
             _ => match PINS.get(channel as usize) {
-                Some(pins) => match analog_input(cx, pins[side], NAME)? {
-                    Some(net) => net,
-                    None => return Ok(None),
-                },
+                Some(pins) => {
+                    let (net, is_connected) = analog_net(cx, pins[side])?;
+                    if !is_connected {
+                        let (kind, time) = (FindingKind::InputDisabled, cx.time());
+                        cx.report(Finding { kind, net: Some(net), time, by: NAME, component: () });
+                        return Ok(None);
+                    }
+                    net
+                }
                 None => return Err("a channel of the ADC without an input (ADCH, CTYPE)"),
             },
         };

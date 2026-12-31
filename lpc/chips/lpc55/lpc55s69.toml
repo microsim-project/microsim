@@ -763,7 +763,7 @@ checked = true
 # of no port are those of data sheet table 3.
 [pad]
 PIO0_0 = { af = { 2 = "FLEXCOMM3.SCK", 3 = "CTIMER0.MAT0" }, checked = true }
-PIO0_1 = { af = { 2 = "FLEXCOMM3.CTS_SDA_SSEL0", 3 = "INPUTMUX.CT_INP0" }, checked = true }
+PIO0_1 = { af = { 2 = "FLEXCOMM3.CTS_SDA_SSEL0", 3 = "INPUTMUX.CT_INP0", 7 = "PMC.CMP0_OUT" }, checked = true }
 PIO0_2 = { af = { 1 = "FLEXCOMM3.TXD_SCL_MISO", 2 = "INPUTMUX.CT_INP1" }, checked = true }
 PIO0_3 = { af = { 1 = "FLEXCOMM3.RXD_SDA_MOSI", 2 = "CTIMER0.MAT1" }, checked = true }
 PIO0_4 = { af = { 2 = "FLEXCOMM4.SCK", 3 = "INPUTMUX.CT_INP12", 8 = "FLEXCOMM3.CTS_SDA_SSEL0" }, checked = true }
@@ -791,7 +791,7 @@ PIO0_25 = { af = { 1 = "FLEXCOMM0.TXD_SCL_MISO", 3 = "INPUTMUX.CT_INP9" }, check
 PIO0_26 = { af = { 1 = "FLEXCOMM2.RXD_SDA_MOSI", 3 = "INPUTMUX.CT_INP14", 8 = "FLEXCOMM0.SCK", 9 = "FLEXCOMM8.RXD_SDA_MOSI" }, checked = true }
 PIO0_27 = { af = { 1 = "FLEXCOMM2.TXD_SCL_MISO", 3 = "CTIMER3.MAT2", 7 = "FLEXCOMM7.RXD_SDA_MOSI" }, checked = true }
 PIO0_28 = { af = { 1 = "FLEXCOMM0.SCK", 3 = "INPUTMUX.CT_INP11" }, checked = true }
-PIO0_29 = { af = { 1 = "FLEXCOMM0.RXD_SDA_MOSI", 3 = "CTIMER2.MAT3" }, checked = true }
+PIO0_29 = { af = { 1 = "FLEXCOMM0.RXD_SDA_MOSI", 3 = "CTIMER2.MAT3", 7 = "PMC.CMP0_OUT" }, checked = true }
 PIO0_30 = { af = { 1 = "FLEXCOMM0.TXD_SCL_MISO", 3 = "CTIMER0.MAT0" }, checked = true }
 PIO0_31 = { af = { 1 = "FLEXCOMM0.CTS_SDA_SSEL0", 3 = "CTIMER0.MAT1" }, checked = true }
 PIO1_0 = { af = { 1 = "FLEXCOMM0.RTS_SCL_SSEL1", 3 = "INPUTMUX.CT_INP2" }, checked = true }

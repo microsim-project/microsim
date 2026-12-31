@@ -59,12 +59,15 @@
 //! the watchdog have a model.
 //!
 //! The ADC converts the pins that have an analog input, VDDA and the 1 V
-//! reference, triggered by software, a pin interrupt or a CTIMER.
+//! reference, triggered by software, a pin interrupt, a CTIMER or the
+//! comparator.
+//!
+//! The comparator compares pins with each other and with its voltage ladder.
 //!
 //! The CRC engine calculates the sums of its three polynomials.
 //!
 //! The DMAs copy memory and serve the USARTs, SPIs and I2Cs, triggered by
-//! software, a pin interrupt, a CTIMER or each other.
+//! software, a pin interrupt, a CTIMER, the comparator or each other.
 //!
 //! # Timing
 //!
@@ -94,6 +97,7 @@ use crate::adc::{self, Adc};
 use crate::anactrl::{self, Anactrl};
 use crate::bus::{self, Block, Bus, Names, Unmodelled};
 use crate::clocks::{self, FUNCTIONS, Fros, Function, Tree};
+use crate::comparator::{self, Comparator};
 use crate::crc::{self, Crc};
 use crate::ctimer::{self, Ctimer};
 use crate::dma::{self, Dma};
@@ -413,6 +417,12 @@ impl Config {
         self.areas_add(&mut builder).map_err(refused)?;
         let lines = Lines::new(sim);
         let signals = Signals::new(sim, chip).map_err(refused)?;
+        let irq = chip.peripheral("PMC").and_then(|pmc| pmc.interrupts.first());
+        let irq = irq.ok_or_else(|| refused("its PMC has no interrupt".into()))?.number;
+        let has_hysteresis = silicon.has_hysteresis;
+        let comparator = Comparator::new(sim, irq, rails, has_hysteresis, &lines, &signals);
+        let names = Names::new(0, BTreeMap::new());
+        builder.unmapped("CMP0", Bus::new(comparator, names, None));
         let wiring = Internal { pads: &pads, rails, lines, signals };
         let added = self.peripherals_add(&mut builder, silicon, &wiring);
         let functions = added.map_err(refused)?;
@@ -446,6 +456,7 @@ impl Config {
                 doubled: [false; INTERFACES],
                 pads,
                 aux_bias: anactrl::AUX_BIAS_RESET,
+                comparator: comparator::Registers::RESET,
                 pin_inputs: inputmux::RESET,
                 captures: inputmux::CAPTURES_RESET,
                 dma_inputs: inputmux::DMA_RESET,

@@ -25,9 +25,10 @@
 //!
 //! Not modelled, and faults: a clock on the pins of an oscillator in place of a
 //! crystal, the dividers of the RTC's clocks, the calibration of the
-//! regulators, the brown-out detectors with their resets, the comparator and
-//! the low-power modes. The other analog blocks that PDRUNCFG0 powers up have
-//! no model, so that powering one changes nothing here.
+//! regulators, the brown-out detectors with their resets and the low-power
+//! modes. The comparator is in [`crate::comparator`]. The other analog blocks
+//! that PDRUNCFG0 powers up have no model, so that powering one changes nothing
+//! here.
 // TODO: the documents do not say how long a crystal takes to start. One that
 // gives no time of its own takes `MAIN_START` or `SLOW_START`. Measure both.
 // TODO: measure whether RTC_OSC_PD or OSC32KPD alone starts the 32 kHz crystal
@@ -42,10 +43,12 @@ use microsim_core::sim::Time;
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{Crystal, RESERVED};
+use crate::comparator::{self, COMP_RESET};
 
 const RESETCTRL: u32 = 0x08;
 const DCDC0: u32 = 0x10;
 const LDOPMU: u32 = 0x1C;
+const COMP: u32 = 0x50;
 const STATUSCLK: u32 = 0x74;
 const AOREG1: u32 = 0x84;
 const RTCOSC32K: u32 = 0x98;
@@ -99,6 +102,7 @@ pub(crate) const PDEN_XTAL32K: u32 = 1 << 7;
 const PDEN_XTAL32M: u32 = 1 << 8;
 pub(crate) const PDEN_PLL0: u32 = 1 << 9;
 pub(crate) const PDEN_PLL1: u32 = 1 << 10;
+pub(crate) const PDEN_COMP: u32 = 1 << 13;
 pub(crate) const PDEN_AUXBIAS: u32 = 1 << 19;
 const PDEN_LDOXO32M: u32 = 1 << 20;
 pub(crate) const PDEN_PLL0_SSCG: u32 = 1 << 23;
@@ -120,6 +124,7 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "RESETCTRL", offset: RESETCTRL, reset: Some(0) },
     Modelled { name: "DCDC0", offset: DCDC0, reset: Some(DCDC0_RESET) },
     Modelled { name: "LDOPMU", offset: LDOPMU, reset: Some(LDOPMU_RESET) },
+    Modelled { name: "COMP", offset: COMP, reset: Some(COMP_RESET) },
     Modelled { name: "STATUSCLK", offset: STATUSCLK, reset: Some(STATUSCLK_RESET) },
     // What the boot ROM leaves in it.
     Modelled { name: "AOREG1", offset: AOREG1, reset: None },
@@ -268,6 +273,7 @@ impl Block for Pmc {
             RESETCTRL => Ok(self.resetctrl),
             DCDC0 => Ok(self.dcdc0),
             LDOPMU => Ok(self.ldopmu),
+            COMP => comparator::control_read(cx),
             AOREG1 => self
                 .cause
                 .ok_or(Refused::Unmodelled("AOREG1 after a reset the LPC55S69 cannot have")),
@@ -310,6 +316,7 @@ impl Block for Pmc {
             LDOPMU if (value ^ LDOPMU_RESET) & !(VADJ | VADJ_BOOST) != 0 => {
                 Err(Refused::Unmodelled("a change of LDOPMU but of VADJ and VADJ_BOOST"))
             }
+            COMP => comparator::control_write(value, cx),
             LDOPMU => {
                 self.ldopmu = value;
                 Ok(())

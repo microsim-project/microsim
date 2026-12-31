@@ -45,6 +45,7 @@ use microsim_core::sim::net::Drive;
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{Function, RESERVED, TIMERS, is_clocked};
+use crate::inputmux::COMP_OUTPUT;
 use crate::inputs::{INPUTS, Inputs};
 use crate::pads::{CAPTURES, Line, LineId, Lines, MATCHES};
 use crate::signals::{Signals, TIMER_MATCHES, Trigger, Wire, is_selected};
@@ -532,9 +533,12 @@ impl Ctimer {
 }
 
 /// The line that a value of a TIMERnCAPTSELm register selects (table 373), if
-/// it is one of a pin.
+/// it is one of a pin or of the comparator.
 fn captured(select: u32) -> Option<LineId> {
-    (select < CAPTURES as u32).then(|| LineId::capture(select as usize))
+    match select {
+        COMP_OUTPUT => Some(LineId::COMPARATOR),
+        _ => (select < CAPTURES as u32).then(|| LineId::capture(select as usize)),
+    }
 }
 
 impl Block for Ctimer {

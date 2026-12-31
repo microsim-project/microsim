@@ -22,8 +22,8 @@
 //!
 //! Slew rate and the input filter change nothing here, as a net has no slopes
 //! and pulses as short as 50 ns pass. The analog switch, ASW, connects a pin to
-//! the ADC while the pin's digital input is off. On revision 0A it is closed on
-//! some pins with ASW clear (table 337).
+//! the ADC or the comparator while the pin's digital input is off. On revision
+//! 0A it is closed on some pins with ASW clear (table 337).
 //!
 //! Not modelled, and faults: the other functions, another line on two pins at
 //! once, as the manual does not say which of them it is read from, repeater
@@ -139,9 +139,13 @@ pub(crate) struct LineId(u8);
 const FIRST_MATCH: usize = INTERFACES * LINES.len();
 const FIRST_CAPTURE: usize = FIRST_MATCH + TIMERS * MATCHES;
 const FIRST_TICK_CAPTURE: usize = FIRST_CAPTURE + CAPTURES;
-const LINE_COUNT: usize = FIRST_TICK_CAPTURE + TICK_CAPTURES;
+const COMPARATOR: usize = FIRST_TICK_CAPTURE + TICK_CAPTURES;
+const LINE_COUNT: usize = COMPARATOR + 1;
 
 impl LineId {
+    /// CMP0_OUT, the output of the comparator.
+    pub const COMPARATOR: LineId = LineId(COMPARATOR as u8);
+
     /// The line `line` of [`LINES`] of the interface `interface`.
     pub fn flexcomm(interface: usize, line: usize) -> LineId {
         LineId((interface * LINES.len() + line) as u8)
@@ -173,13 +177,14 @@ impl LineId {
                 format!("CTIMER{}_MAT{}", matching / MATCHES, matching % MATCHES)
             }
             FIRST_CAPTURE..FIRST_TICK_CAPTURE => format!("CT_INP{}", number - FIRST_CAPTURE),
+            COMPARATOR => "CMP0_OUT".into(),
             _ => format!("UTICK_CAP{}", number - FIRST_TICK_CAPTURE),
         }
     }
 
     /// Whether it is only driven, and so can be on many pins.
     fn is_output(self) -> bool {
-        (FIRST_MATCH..FIRST_CAPTURE).contains(&usize::from(self.0))
+        self == LineId::COMPARATOR || (FIRST_MATCH..FIRST_CAPTURE).contains(&usize::from(self.0))
     }
 
     /// The one that a chip's description has as `signal` of `peripheral`.
@@ -198,6 +203,9 @@ impl LineId {
         if peripheral == "UTICK0" {
             return number(signal, "CAP", TICK_CAPTURES).map(LineId::tick_capture);
         }
+        if (peripheral, signal) == ("PMC", "CMP0_OUT") {
+            return Some(LineId::COMPARATOR);
+        }
         let input = number(signal, "CT_INP", CAPTURES).filter(|_| peripheral == "INPUTMUX");
         input.map(LineId::capture)
     }
@@ -212,6 +220,14 @@ pub(crate) struct Line {
     /// What it reads: low or high as the pin is, unknown while the pin's level
     /// is not clear or its digital input is off, and floating without a pin.
     pub input: (NetId, DriverId),
+}
+
+impl Line {
+    /// What a timer reads as its input, if this is the line `id`: the pin, or
+    /// the output itself.
+    pub fn source(&self, id: LineId) -> NetId {
+        if id.is_output() { self.out.0 } else { self.input.0 }
+    }
 }
 
 /// All lines.
@@ -507,23 +523,14 @@ pub(crate) fn lines_pass(cx: &mut BusCx) {
     }
 }
 
-/// The net of the pin `number`, for `by`, which takes it as an analog input.
-/// One that is not connected to it is a finding, and gives none.
-pub(crate) fn analog_input(
-    cx: &mut BusCx,
-    number: usize,
-    by: &'static str,
-) -> Result<Option<NetId>, &'static str> {
+/// The net of the pin `number`, and whether that is connected to the analog
+/// input that the pin has.
+pub(crate) fn analog_net(cx: &BusCx, number: usize) -> Result<(NetId, bool), &'static str> {
     let pads = &cx.shared::<Shared>().pads;
     let pin = pads.pins[number];
     let pad = pin.pad.ok_or("an analog input that the package does not have")?;
     let is_closed = (pin.iocon & ASW != 0) != pads.inverted_switches.contains(&number);
-    if is_closed && !pin.is_digital() {
-        return Ok(Some(pad.net));
-    }
-    let (kind, time) = (FindingKind::InputDisabled, cx.time());
-    cx.report(Finding { kind, net: Some(pad.net), time, by, component: () });
-    Ok(None)
+    Ok((pad.net, is_closed && !pin.is_digital()))
 }
 
 /// Report what is unclear about the pin that has the line `id`, for `by`, which

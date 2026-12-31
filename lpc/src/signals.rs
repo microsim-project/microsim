@@ -56,23 +56,28 @@ pub(crate) enum Trigger {
     Pin(usize),
     /// A match of a CTIMER, by its number, with MR0 or MR1.
     Match(usize, usize),
+    /// The output of the comparator.
+    Comparator,
 }
 
 /// The pin interrupts and the match registers of a timer that are triggers.
 pub(crate) const PINS: usize = 4;
 pub(crate) const TIMER_MATCHES: usize = 2;
-const TRIGGERS: usize = PINS + TIMERS * TIMER_MATCHES;
+const COMPARATOR: usize = PINS + TIMERS * TIMER_MATCHES;
+const TRIGGERS: usize = COMPARATOR + 1;
 
 impl Trigger {
     fn index(self) -> usize {
         match self {
             Trigger::Pin(pin) => pin,
             Trigger::Match(timer, channel) => PINS + timer * TIMER_MATCHES + channel,
+            Trigger::Comparator => COMPARATOR,
         }
     }
 
     fn name(index: usize) -> String {
         match index.checked_sub(PINS) {
+            Some(_) if index == COMPARATOR => "CMP0_TRIGGER".into(),
             Some(n) => format!("CTIMER{}_MATCH{}", n / TIMER_MATCHES, n % TIMER_MATCHES),
             None => format!("PINT{index}_TRIGGER"),
         }
@@ -175,7 +180,6 @@ pub(crate) enum Source {
 
 const SCT: Source = Source::Unmodelled("a trigger of a DMA by the SCTimer");
 const HASH_CRYPT: Source = Source::Unmodelled("a trigger of a DMA by the Hash-Crypt engine");
-const COMPARATOR: Source = Source::Unmodelled("a trigger of a DMA by the comparator");
 
 /// The trigger inputs of DMA0 and DMA1.
 const SOURCES: [&[Source]; DMAS] = [
@@ -194,7 +198,7 @@ const SOURCES: [&[Source]; DMAS] = [
         Source::Trigger(Trigger::Match(3, 1)),
         Source::Trigger(Trigger::Match(4, 0)),
         Source::Trigger(Trigger::Match(4, 1)),
-        COMPARATOR,
+        Source::Trigger(Trigger::Comparator),
         Source::Output(0),
         Source::Output(1),
         Source::Output(2),

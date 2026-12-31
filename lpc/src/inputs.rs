@@ -40,7 +40,7 @@ impl Inputs {
             if used & bit == 0 {
                 continue;
             }
-            let net = id.map(|id| cx.shared::<Shared>().pads.line(id).input.0);
+            let net = id.map(|id| cx.shared::<Shared>().pads.line(id).source(id));
             let level = net.map_or(Level::Low, |net| cx.nets.level(net));
             match level {
                 Level::High => self.high |= bit,
@@ -66,6 +66,6 @@ impl Inputs {
     pub fn waits(&self, lines: [Option<LineId>; INPUTS], cx: &BusCx) -> Vec<WaitFor> {
         let used = lines.into_iter().enumerate().filter(|(input, _)| self.used >> input & 1 != 0);
         let pads = &cx.shared::<Shared>().pads;
-        used.filter_map(|(_, id)| Some(WaitFor::Net(pads.line(id?).input.0))).collect()
+        used.filter_map(|(_, id)| Some(WaitFor::Net(pads.line(id?).source(id?)))).collect()
     }
 }

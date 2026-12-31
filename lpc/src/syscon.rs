@@ -28,7 +28,7 @@ use microsim_desc::{Chip, Peripheral};
 
 use crate::bus::{Block, Modelled, Refused};
 use crate::pads::port_reset;
-use crate::{Shared, gpio};
+use crate::{Shared, comparator, gpio};
 
 /// The registers for the clocks and the resets, each in threes.
 const PRESETCTRL: u32 = 0x100;
@@ -38,6 +38,8 @@ const SWR_RESET: u32 = 0x160;
 const AHBCLKCTRL: u32 = 0x200;
 const AHBCLKCTRLSET: u32 = 0x220;
 const AHBCLKCTRLCLR: u32 = 0x240;
+const COMP_INT_CTRL: u32 = 0xB10;
+const COMP_INT_STATUS: u32 = 0xB14;
 const DEVICE_ID0: u32 = 0xFF8;
 const DIEID: u32 = 0xFFC;
 
@@ -85,6 +87,8 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "AHBCLKCTRLCLR0", offset: 0x240, reset: None },
     Modelled { name: "AHBCLKCTRLCLR1", offset: 0x244, reset: None },
     Modelled { name: "AHBCLKCTRLCLR2", offset: 0x248, reset: None },
+    Modelled { name: "COMP_INT_CTRL", offset: COMP_INT_CTRL, reset: Some(0) },
+    Modelled { name: "COMP_INT_STATUS", offset: COMP_INT_STATUS, reset: Some(0) },
     Modelled { name: "DEVICE_ID0", offset: DEVICE_ID0, reset: Some(REVISION_1B.device_id0) },
     Modelled { name: "DIEID", offset: DIEID, reset: Some(REVISION_1B.number) },
 ];
@@ -104,6 +108,8 @@ pub(crate) struct Silicon {
     pub inverted_switches: &'static [usize],
     /// CALOFS of the ADC is not always cleared (erratum ADC.2).
     pub has_adc2: bool,
+    /// The hysteresis of the comparator can be enabled (erratum CMP.1).
+    pub has_hysteresis: bool,
 }
 
 pub(crate) const REVISION_0A: Silicon = Silicon {
@@ -112,6 +118,7 @@ pub(crate) const REVISION_0A: Silicon = Silicon {
     max_hz: 100_000_000,
     inverted_switches: &[9, 11, 12, 15, 18, 31, 32, 41],
     has_adc2: true,
+    has_hysteresis: false,
 };
 pub(crate) const REVISION_1B: Silicon = Silicon {
     number: 1,
@@ -119,6 +126,7 @@ pub(crate) const REVISION_1B: Silicon = Silicon {
     max_hz: 150_000_000,
     inverted_switches: &[],
     has_adc2: false,
+    has_hysteresis: true,
 };
 
 /// The clock enable of a peripheral: a bit of an AHBCLKCTRL register.
@@ -259,6 +267,9 @@ impl Syscon {
                 port_reset(cx, port as usize);
             }
         }
+        if comparator::GATE.is_held(&new) && !comparator::GATE.is_held(&old) {
+            comparator::reset_alone(cx);
+        }
         cx.shared_mut::<Shared>().gates = new;
         Ok(())
     }
@@ -293,6 +304,8 @@ impl Block for Syscon {
             DEVICE_ID0 => return Ok(self.silicon.device_id0),
             DIEID => return Ok(self.silicon.number),
             SWR_RESET => return Ok(0),
+            COMP_INT_CTRL => return comparator::interrupt_read(cx),
+            COMP_INT_STATUS => return comparator::status_read(cx),
             _ => {}
         }
         let write_only = [PRESETCTRLSET, PRESETCTRLCLR, AHBCLKCTRLSET, AHBCLKCTRLCLR];
@@ -305,7 +318,8 @@ impl Block for Syscon {
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         let &Shared { mut gates, clocks, software_reset, .. } = cx.shared::<Shared>();
         match offset {
-            DEVICE_ID0 | DIEID => {
+            COMP_INT_CTRL => return comparator::interrupt_write(value, cx),
+            DEVICE_ID0 | DIEID | COMP_INT_STATUS => {
                 return Err(Refused::Unmodelled("a write to a register that is only read"));
             }
             SWR_RESET if value != SWR_RESET_KEY => return Ok(()),
