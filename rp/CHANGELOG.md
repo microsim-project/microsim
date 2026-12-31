@@ -75,11 +75,13 @@ What changes for users of `microsim-rp`.
   ticks or the cycles of `clk_sys`, and raise their alarms. The PWM has its
   twelve slices, with both interrupts, and the UARTs send and receive on all
   their pins, so that `printf` of the Pico SDK works. The SPIs and the I2Cs are
-  masters. The SPIs release TX between frames, as the RP2040's do not. With
-  Raspberry Pi's boot ROM the chip starts a RISC-V program of the Pico SDK from
-  its flash. One for the Cortex-M33 stops the run, and so does BOOTSEL. No other
-  peripheral has a model yet, and touching one is a fault that names the
-  register.
+  masters. The SPIs release TX between frames, as the RP2040's do not. The ADC
+  converts the pins of either package and its temperature sensor.
+  `rp2350::Config::temperature`, or the `Die` that is the handle of a part built
+  by name, gives the chip's temperature. With Raspberry Pi's boot ROM the chip
+  starts a RISC-V program of the Pico SDK from its flash. One for the Cortex-M33
+  stops the run, and so does BOOTSEL. No other peripheral has a model yet, and
+  touching one is a fault that names the register.
 - RP2040: a peripheral that RESETS puts into reset stops at once. Before, its
   interrupt could stay requested, the UART sent the rest of its character, and
   after a short reset the first transfer of a UART, an SPI or an I2C could come

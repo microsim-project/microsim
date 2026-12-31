@@ -45,7 +45,7 @@ const TX_ABRT: u32 = 1 << 6;
 /// 7.1.1).
 const PCF: u32 = 0x20;
 /// The level of its P7 to P0 in the tests.
-const PORT: u32 = 0xA7;
+pub(crate) const PORT: u32 = 0xA7;
 
 fn write(mcu: &mut Standalone, addr: u32, value: u32) {
     mcu.write(addr, Word, value).unwrap();
@@ -61,7 +61,7 @@ fn run(mcu: &mut Standalone, cycles: u64) {
 }
 
 /// Add a PCF8574 on `sda` and `scl` to `sim`, with [`PORT`] on its port.
-fn pcf8574_add(sim: &mut Sim, rails: Rails, [sda, scl]: [NetId; 2]) {
+pub(crate) fn pcf8574_add(sim: &mut Sim, rails: Rails, [sda, scl]: [NetId; 2]) {
     let mut net = |name: &str| sim.net_add(name);
     let [a0, a1, a2, int] = ["A0", "A1", "A2", "INT"].map(&mut net);
     let p = ["P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7"].map(net);

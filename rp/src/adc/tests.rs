@@ -279,7 +279,7 @@ fn ainsel_selects_the_pin() {
         assert_eq!(convert(&mut chip, input), CODES[input as usize]);
     }
     assert!(chip.sim.findings().is_empty());
-    let what = "an AINSEL of 5 to 7, which selects no input";
+    let what = "an input that the ADC does not have";
     for input in 5..8 {
         let written = chip.write(ADC + CS, Size::Word, EN | ainsel(input));
         assert_eq!(written, Err(unmodelled(what)));

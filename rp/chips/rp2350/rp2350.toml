@@ -216,6 +216,7 @@ kind = "adc"
 base = 0x400A_0000
 size = 0x1000
 interrupts = { IRQ_FIFO = 35 }
+checked = true
 
 [peripheral.PWM]
 kind = "pwm"

@@ -775,6 +775,19 @@ impl Pad {
         Ok(false)
     }
 
+    /// Whether the leakage of the pad's input may move the pin's voltage now.
+    ///
+    /// RP2350 datasheet, erratum RP2350-E9: with the input enabled "and the
+    /// voltage on the pad [...] within the undefined logic region", the pad
+    /// sources some 120 uA. What drives or supplies the pin overcomes that.
+    pub fn leaks_between_thresholds(&self, nets: &Nets) -> bool {
+        self.leaks
+            && self.input_enabled()
+            && nets.reading(self.reads) == Level::Unknown
+            && nets.forcing(self.net).is_empty()
+            && !nets.is_held(self.net)
+    }
+
     /// Whether the pin, which would be low at `time`, stays between the
     /// thresholds by the leakage of the pad's input.
     ///

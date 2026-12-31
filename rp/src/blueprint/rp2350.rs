@@ -1,8 +1,8 @@
 //! The RP2350 as a blueprint, with its first Hazard3 core.
 
-use microsim_core::chip::{BuildError, Wiring};
+use microsim_core::chip::{BuildError, Die, Wiring};
 use microsim_core::param::{Param, Parameter};
-use microsim_core::part::{self, Blueprint, Item, Part, SetupError};
+use microsim_core::part::{self, Blueprint, Handle, Item, Part, SetupError};
 use microsim_core::sim::Sim;
 use microsim_desc::Chip;
 use microsim_loader::Segment;
@@ -65,8 +65,7 @@ impl Blueprint for Rp2350 {
     }
 
     /// The chip with the boot ROM's image from `firmware`, which must hold
-    /// that alone. The part has no [`Die`](microsim_core::chip::Die), as the
-    /// temperature sensor has no model.
+    /// that alone. The part's handle is its [`Die`].
     fn build(
         self: Box<Self>,
         reference: &str,
@@ -75,6 +74,9 @@ impl Blueprint for Rp2350 {
         sim: &mut Sim,
     ) -> Result<Part, BuildError> {
         let rom = self.rom.image(firmware)?;
-        part::place::<Hart>(self.config.with_rom(rom), reference, wiring, &[], sim)
+        let die = Die::new(sim);
+        let config = self.config.with_rom(rom).temperature(die.temperature().clone());
+        let part = part::place::<Hart>(config, reference, wiring, &[], sim)?;
+        Ok(part.with_handle(Some(Handle::new(die))))
     }
 }

@@ -58,6 +58,9 @@
 //!
 //! The I2Cs, as masters with 7-bit addresses in standard and fast mode.
 //!
+//! The ADC, which converts the voltages of the part's pins and of its
+//! temperature sensor.
+//!
 //! The random number generator TRNG with raw samples, which follow from the
 //! simulation's seed, and the SHA-256 accelerator.
 //!
@@ -118,9 +121,9 @@ use microsim_core::param::{Parameter, Params};
 use microsim_core::part::SetupError;
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, PeripheralId, Reset, Size};
-use microsim_core::sim::Sim;
 pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Electrical, NetId};
+use microsim_core::sim::{Measured, Sim};
 use microsim_core::{PeripheralFault, sim};
 use microsim_desc::{
     Chip, Core, Error, Hazard3Core, Part, Peripheral as Described, Revision, param_set,
@@ -130,6 +133,7 @@ use microsim_riscv::hazard3::mcu::{Builder, Config as CoreConfig, Describe};
 pub use microsim_riscv::hazard3::mcu::{Mcu, Standalone};
 
 use crate::accessctrl::{self, Accessctrl};
+use crate::adc::{self, Adc};
 use crate::bootram::{self, BootRam};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::clocks::{self, Clocks};
@@ -285,13 +289,21 @@ pub struct Config {
     rom: Vec<u8>,
     revision: Option<&'static Revision>,
     params: Params,
+    temperature: Option<Measured<f64>>,
 }
 
 impl Config {
     /// The chip `device` with `rom` as its boot ROM, and its parameters as the
     /// simulation chooses them. Building it fails until it is given its part.
     pub fn new(device: &'static Chip, rom: &[u8]) -> Config {
-        Config { device, part: None, rom: rom.to_vec(), revision: None, params: Params::default() }
+        Config {
+            device,
+            part: None,
+            rom: rom.to_vec(),
+            revision: None,
+            params: Params::default(),
+            temperature: None,
+        }
     }
 
     /// The part, `RP2350A` or `RP2350B`. Building the chip fails if the
@@ -315,6 +327,16 @@ impl Config {
     pub fn revision(mut self, name: &str) -> Result<Config, SetupError> {
         self.revision = Some(crate::revision(self.device, name)?);
         Ok(self)
+    }
+
+    /// The temperature of the chip's die in °C, which its temperature sensor
+    /// measures.
+    ///
+    /// It is one value for the whole run, or a [`Quantity`](sim::Quantity) that
+    /// changes. Without it, converting the sensor is a fault.
+    pub fn temperature(mut self, celsius: impl Into<Measured<f64>>) -> Config {
+        self.temperature = Some(celsius.into());
+        self
     }
 
     /// Set the parameter `symbol` of the chip's description, such as `"fROSC"`,
@@ -422,6 +444,8 @@ impl Config {
         builder.rom("rom", *rom.start(), self.rom);
         builder.memory("sram", *sram.start(), size(&sram), true, 0);
 
+        let adc = (adc::Supply::new(rails, &supplies, &wiring.supplies), self.temperature);
+
         // The addresses that something has, to find those that nothing has.
         let (outputs, mut domains) = (Outputs::new(sim), Domains::default());
         let mut claimed = areas_add(chip, &mut builder).map_err(refused)?;
@@ -442,7 +466,8 @@ impl Config {
             let last = base + (if peripheral.kind == "sio" { BLOCK } else { APB_SLOT } - 1);
             let (range, oscillators) = ((base, last), [rosc_hz, lposc_hz]);
             let gpios = gpios(chip, part).len();
-            let model = Model { chip, peripheral, range, from_a3, oscillators, gpios, outputs };
+            let model =
+                Model { chip, peripheral, range, from_a3, oscillators, gpios, outputs, adc: &adc };
             model.add(sim, &mut builder, &mut domains)?;
             claimed.push(base..=last);
         }
@@ -509,6 +534,7 @@ fn areas_add(chip: &Chip, builder: &mut Builder) -> Result<Vec<RangeInclusive<u3
 fn registers(kind: &str) -> Option<&'static [Modelled]> {
     Some(match kind {
         "accessctrl" => accessctrl::REGISTERS,
+        "adc" => adc::REGISTERS,
         "bootram" => bootram::REGISTERS,
         "clocks" => clocks::variant::RP2350.registers,
         "i2c" => i2c::REGISTERS,
@@ -560,6 +586,8 @@ struct Model<'a> {
     /// How many pins of the user bank its package has.
     gpios: usize,
     outputs: Outputs,
+    /// The ADC's supply, and the temperature that its sensor measures.
+    adc: &'a (adc::Supply, Option<Measured<f64>>),
 }
 
 /// The outputs of peripherals that the pads follow, nets inside the chip.
@@ -583,6 +611,8 @@ struct Outputs {
 struct Domains {
     /// Those on `clk_peri`.
     peri: Vec<PeripheralId>,
+    /// The ADC, on `clk_adc`.
+    adc: Option<PeripheralId>,
 }
 
 impl Outputs {
@@ -613,6 +643,14 @@ impl Model<'_> {
         }
         match &peripheral.kind[..] {
             "accessctrl" => self.on_bus(names, Accessctrl, builder),
+            "adc" => {
+                let [interrupt] = self.interrupts();
+                let variant = if self.gpios == 48 { &adc::RP2350B } else { &adc::RP2350A };
+                let (supply, temperature) = self.adc.clone();
+                let adc = Adc::new(variant, interrupt, supply, temperature, adc::dreq(sim));
+                let adc = Async::new(self.bus(names, adc), adc::run);
+                domains.adc = Some(builder.peripheral(name, base, last, adc));
+            }
             "bootram" => {
                 let ram = memory(chip, "boot_ram")
                     .map_err(|why| BuildError::Config { chip: chip.name.clone(), why })?;
@@ -856,6 +894,9 @@ fn shared_add(shared: Shared, domains: Domains, builder: &mut Builder) {
             chip.place(id, clk_peri);
         }
         let [clk_usb, clk_adc] = [(); 2].map(|()| chip.oscillator_add(clocks::USB_HZ, false));
+        if let Some(id) = domains.adc {
+            chip.place(id, clk_adc);
+        }
         Shared { clk_peri, clk_usb, clk_adc, ..shared }
     });
 }

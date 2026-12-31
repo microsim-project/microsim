@@ -632,7 +632,7 @@ fn adc_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
         panic!("the ADC's description has one interrupt")
     };
     let (supply, dreq, temperature) = cx.adc.clone();
-    let block = Adc::new(interrupt, supply, temperature, dreq);
+    let block = Adc::new(&adc::RP2040, interrupt, supply, temperature, dreq);
     let adc = Bus { block, names: rules.names, reset: rules.reset };
     cx.on_clk_adc = Some(cx.builder.peripheral(name, range.0, range.1, Async::new(adc, adc::run)));
 }

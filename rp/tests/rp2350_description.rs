@@ -106,6 +106,9 @@ fn differences(chip: &Chip, svd: &microsim_svd::Device) -> BTreeSet<String> {
 /// Where the description and the SVD differ, and why the description is right.
 /// The sections and tables are the datasheet's.
 const DIFFERENCES: &[&str] = &[
+    // Section 12.4.3.4: the FIFO is empty until the ADC writes to it, though
+    // table 1176 has EMPTY as 0 too.
+    "ADC.FCS: reset 0x00000100/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     // Section 12.4.7: ERR and VAL are "undef".
     "ADC.FIFO: reset 0x00000000/0xFFFF7000, SVD 0x00000000/0xFFFFFFFF",
     // Section 8.1.7: SRC of CLK_REF_CTRL is "undef".
@@ -300,6 +303,7 @@ fn only_the_peripherals_with_a_model_are_checked() {
     checked.sort_unstable();
     let modelled = [
         "ACCESSCTRL",
+        "ADC",
         "BOOTRAM",
         "CLOCKS",
         "I2C0",

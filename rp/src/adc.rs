@@ -1,5 +1,6 @@
 //! The ADC and the temperature sensor: RP2040-datasheet build 4c5ccacb2c2f
-//! section 4.9.
+//! section 4.9, and the RP2350's, section 12.4 of its datasheet. Without
+//! another word, sections and tables are the RP2040's.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the registers
 //! are [`Adc`], and [`run`] makes the conversions. It is in the clock domain of
@@ -19,9 +20,13 @@
 //! has erratum RP2040-E11: the converter is ideal. So a conversion never has an
 //! error, and the flags for one read as 0.
 //!
-//! Input 4 is the temperature sensor, whose voltage is the typical one of
-//! section 4.9.5. The test gives the temperature, as
-//! [`Config::temperature`](crate::rp2040::Config::temperature).
+//! The last input is the temperature sensor, whose voltage is the typical one
+//! of section 4.9.5. The test gives the temperature, as `Config::temperature`.
+//!
+//! The RP2350's is the same, without the erratum. The RP2350B has other pins
+//! and more of them. On revision A2 the inputs of the pads leak (erratum
+//! RP2350-E9): the voltage of a pin between the thresholds, whose pad has its
+//! input enabled, is a finding, unless something drives or supplies it.
 //!
 //! # Timing model
 //!
@@ -47,8 +52,8 @@
 //!   `clk_adc` while it is enabled
 //! - a start before READY, in the write that sets EN or without EN
 //! - START_ONCE during a conversion
-//! - an AINSEL of 5 to 7
-//! - input 4 with TS_EN clear, or without a temperature
+//! - an input that the chip does not have, in AINSEL or RROBIN
+//! - the temperature sensor with TS_EN clear, or without a temperature
 //! - DREQ_EN with a THRESH other than 1, as the threshold "should be set to 1"
 //!   (section 4.9.2.5)
 //! - a core's read of the FIFO while the DMA serves it, as "the user must not
@@ -106,15 +111,16 @@ pub(crate) const REGISTERS: &[Modelled] = &[
 ];
 
 // CS (table 589).
-const RROBIN: u32 = 0x1F << 16;
-const AINSEL: u32 = 7 << 12;
+const RROBIN: u32 = 16;
+const AINSEL: u32 = 12;
 const ERR_STICKY: u32 = 1 << 10;
 const READY: u32 = 1 << 8;
 const START_MANY: u32 = 1 << 3;
 const START_ONCE: u32 = 1 << 2;
 const TS_EN: u32 = 1 << 1;
 const EN: u32 = 1 << 0;
-const CS_RW: u32 = RROBIN | AINSEL | START_MANY | TS_EN | EN;
+/// The read-write bits besides AINSEL and RROBIN.
+const CS_RW: u32 = START_MANY | TS_EN | EN;
 
 // FCS (table 591).
 const THRESH: u32 = 0xF << 24;
@@ -140,10 +146,34 @@ const POWER_UP: u64 = 4;
 const CONVERSION: u64 = 96;
 /// The "8-entry FIFO" (section 4.9.2.4).
 const DEPTH: usize = 8;
-/// The pin of input 0, GPIO26. Inputs 1 to 3 are on the next ones.
-const FIRST_PIN: usize = 26;
-/// The input that is the temperature sensor.
-const SENSOR: usize = 4;
+
+/// What differs between the ADCs of the chips.
+pub(crate) struct Variant {
+    /// The pin of input 0. The others are on the next ones.
+    first_pin: usize,
+    /// The input after those of the pins, which is the temperature sensor.
+    sensor: usize,
+    /// The bits of CS that are AINSEL and RROBIN.
+    ainsel: u32,
+    rrobin: u32,
+}
+
+/// Section 4.9.2.1: AINSEL 0 to 3 are GPIO26 to GPIO29. Table 589.
+#[cfg(feature = "rp2040")]
+pub(crate) static RP2040: Variant =
+    Variant { first_pin: 26, sensor: 4, ainsel: 7 << AINSEL, rrobin: 0x1F << RROBIN };
+
+/// RP2350 datasheet, tables 1171 and 1174: the RP2350A has the pins of the
+/// RP2040.
+#[cfg(feature = "rp2350")]
+pub(crate) static RP2350A: Variant =
+    Variant { first_pin: 26, sensor: 4, ainsel: 0xF << AINSEL, rrobin: 0x1FF << RROBIN };
+
+/// RP2350 datasheet, tables 1172 and 1174: the RP2350B has eight inputs, GPIO40
+/// to GPIO47.
+#[cfg(feature = "rp2350")]
+pub(crate) static RP2350B: Variant =
+    Variant { first_pin: 40, sensor: 8, ainsel: 0xF << AINSEL, rrobin: 0x1FF << RROBIN };
 
 /// What a finding of the ADC names as having noticed it.
 const BY: &str = "the ADC";
@@ -189,6 +219,7 @@ fn code(volts: f64, full: f64) -> u16 {
 
 #[derive(Clone)]
 pub(crate) struct Adc {
+    variant: &'static Variant,
     /// The number of its interrupt.
     interrupt: u32,
     supply: Supply,
@@ -221,12 +252,14 @@ pub(crate) struct Adc {
 
 impl Adc {
     pub(crate) fn new(
+        variant: &'static Variant,
         interrupt: u32,
         supply: Supply,
         temperature: Option<Measured<f64>>,
         dreq: Dreq,
     ) -> Adc {
         Adc {
+            variant,
             interrupt,
             supply,
             temperature,
@@ -294,8 +327,8 @@ impl Adc {
         let full = cx.nets.voltage(avdd, gnd).filter(|&volts| volts > 0.0);
         let full = full.ok_or("a conversion of the ADC without a supply on ADC_AVDD")?;
         let volts = match self.input() {
-            SENSOR => Some(self.sensor(cx)?),
-            input => Self::pin(input, gnd, cx),
+            input if input == self.variant.sensor => Some(self.sensor(cx)?),
+            input => self.pin(input, gnd, cx),
         };
         self.converting = Some(volts.map_or(0, |volts| code(volts, full)));
         Ok(cx.cycle + CONVERSION)
@@ -303,7 +336,7 @@ impl Adc {
 
     /// The input that AINSEL selects.
     fn input(&self) -> usize {
-        ((self.cs & AINSEL) >> 12) as usize
+        ((self.cs & self.variant.ainsel) >> AINSEL) as usize
     }
 
     /// The voltage of the temperature sensor.
@@ -321,14 +354,16 @@ impl Adc {
     }
 
     /// The voltage of the pin of `input`, if it is known.
-    fn pin(input: usize, gnd: NetId, cx: &mut BusCx) -> Option<f64> {
-        let net = cx.shared::<Shared>().bank0[FIRST_PIN + input].net;
-        let volts = cx.nets.voltage(net, gnd);
+    fn pin(&self, input: usize, gnd: NetId, cx: &mut BusCx) -> Option<f64> {
+        let pad = cx.shared::<Shared>().bank0[self.variant.first_pin + input];
+        let (net, volts) = (pad.net, cx.nets.voltage(pad.net, gnd));
         if volts.is_none() {
             cx.report(match cx.nets.level(net) {
                 Level::Floating => Finding::floating_input(net, cx.time(), BY),
                 _ => Finding::unknown_input(net, cx.time(), BY),
             });
+        } else if pad.leaks_between_thresholds(cx.nets) {
+            cx.report(Finding::unknown_input(net, cx.time(), BY));
         }
         volts
     }
@@ -339,10 +374,11 @@ impl Adc {
         self.result = code;
         // "AINSEL will be updated after each conversion with the
         // newly-selected channel" (table 589).
-        let others = (1..=5).map(|step| (self.input() + step) % 5);
-        let mut selected = others.filter(|input| self.cs & 1 << (16 + input) != 0);
+        let inputs = self.variant.sensor + 1;
+        let others = (1..=inputs).map(|step| (self.input() + step) % inputs);
+        let mut selected = others.filter(|&input| self.cs & 1 << (RROBIN + input as u32) != 0);
         if let Some(next) = selected.next() {
-            self.cs = self.cs & !AINSEL | (next as u32) << 12;
+            self.cs = self.cs & !self.variant.ainsel | (next as u32) << AINSEL;
         }
         if self.fcs & FCS_EN == 0 {
             return;
@@ -388,8 +424,11 @@ impl Adc {
 
     /// Write `value` to CS.
     fn control(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        if (value & AINSEL) >> 12 > SENSOR as u32 {
-            return Err(Refused::Unmodelled("an AINSEL of 5 to 7, which selects no input"));
+        let Variant { sensor, ainsel, rrobin, .. } = *self.variant;
+        if (value & ainsel) >> AINSEL > sensor as u32
+            || (value & rrobin) >> RROBIN >= 1 << (sensor + 1)
+        {
+            return Err(Refused::Unmodelled("an input that the ADC does not have"));
         }
         let (enabled, enable) = (self.cs & EN != 0, value & EN != 0);
         let many = value & !self.cs & START_MANY != 0;
@@ -425,7 +464,7 @@ impl Adc {
         if !enable {
             (self.starting, self.converting) = (None, None);
         }
-        self.cs = value & CS_RW;
+        self.cs = value & (ainsel | rrobin | CS_RW);
         if enable != enabled {
             cx.shared_mut::<Shared>().adc_enabled = enable;
         }
@@ -523,7 +562,8 @@ impl Block for Adc {
     }
 
     fn reset(&mut self) {
-        *self = Adc::new(self.interrupt, self.supply, self.temperature.clone(), self.dreq);
+        let temperature = self.temperature.clone();
+        *self = Adc::new(self.variant, self.interrupt, self.supply, temperature, self.dreq);
     }
 
     /// The FIFO's interrupt, from the edge after the one it rose at.
