@@ -1,0 +1,18 @@
+# Timer/Counter0, which counts in 8 or in 16 bits, with two compare units
+# without outputs and an input capture. Doc8197C chapter 11. Its flags and their
+# masks are in TIFR and TIMSK, which it shares.
+
+# Table 9-1: TIMER0_OVF, TIMER0_COMPA, TIMER0_COMPB and TIMER0_CAPT.
+interrupts = ["OVF", "COMPA", "COMPB", "CAPT"]
+
+# Tables 10-3 and 10-6: ICP is the datasheet's ICP0, the input capture input,
+# and T its T0, the external counter input.
+signals = { ICP = "in", T = "in" }
+
+[register]
+"TCCR{n}A" = { reset = 0x00, checked = true } # 11.10.1
+"TCCR{n}B" = { reset = 0x00, checked = true } # 11.10.2
+"TCNT{n}L" = { reset = 0x00, checked = true } # 11.10.3
+"TCNT{n}H" = { reset = 0x00, checked = true } # 11.10.4
+"OCR{n}A" = { reset = 0x00, checked = true }  # 11.10.5
+"OCR{n}B" = { reset = 0x00, checked = true }  # 11.10.6

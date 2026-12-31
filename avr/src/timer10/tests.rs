@@ -1,10 +1,12 @@
 //! Timer/Counter4 at its registers, from Atmel-7766J chapter 15.
 
-use microsim_core::sim::net::{Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Threshold, Thresholds};
 use microsim_core::sim::{Effect, Sim, Time};
 
 use super::*;
 use crate::pll::Pck;
+
+mod attiny861a;
 
 /// Timer/Counter4 as on the ATmega32U4 at 16 MHz, with what the chip's
 /// peripherals share and a net for each output, in the order of [`PINS`].
@@ -14,9 +16,17 @@ struct Bench {
     shared: Shared,
     timer: Timer10,
     outputs: [NetId; 6],
+    /// Of INT0 and ACO, which trigger the ATtinys' fault protection.
+    sources: [DriverId; 2],
 }
 
 fn bench() -> Bench {
+    bench_of(Layout::as_on_the_atmega328p(), Vectors::as_on_the_atmega32u4(), |_| Kind::Atmega16u4)
+}
+
+/// A bench with the timer of the `kind` made for the sources of the fault
+/// protection.
+fn bench_of(layout: Layout, vectors: Vectors, kind: impl FnOnce(Source) -> Kind) -> Bench {
     let mut sim = Sim::new();
     let rails = sim.rails_add("VCC", "GND");
     let u1 = sim.component_add("U1", Some("ATmega32U4-AU"));
@@ -24,10 +34,16 @@ fn bench() -> Bench {
     let nets = sim.nets_mut();
     let outputs = ["/OC4A", "OC4A", "/OC4B", "OC4B", "/OC4D", "OC4D"].map(|name| nets.add(name));
     let drivers = outputs.map(|net| Some(nets.driver_add(net, u1, Electrical::PLACEHOLDER)));
-    let layout = Layout::as_on_the_atmega328p();
-    let timer = Timer10::placed(layout, Vectors::as_on_the_atmega32u4(), drivers);
+    let [pin, aco] = ["INT0", "ACO"].map(|name| nets.add(name));
+    let sources = [pin, aco].map(|net| nets.driver_add(net, u1, Electrical::PLACEHOLDER));
+    for source in sources {
+        nets.drive(source, Drive::Low, Time::ZERO);
+    }
+    let cmos = Thresholds { low: Threshold::of_supply(0.2), high: Threshold::of_supply(0.7) };
+    let pin = nets.input_add(pin, rails, cmos.always().to_vec(), Time::ZERO);
+    let timer = Timer10::placed(kind(Source { pin, aco }), layout, vectors, drivers);
     let (clock, shared) = (Clock::new(16_000_000), Shared::default());
-    Bench { sim, clock, shared, timer, outputs }
+    Bench { sim, clock, shared, timer, outputs, sources }
 }
 
 /// PCK at `mhz` MHz, running from `from`.
@@ -89,12 +105,17 @@ impl Bench {
         self.write(TCCR4B, cs, cycle).unwrap();
     }
 
+    /// The timer's next wake after `cycle`, with no flag awaited.
+    fn next_wake(&mut self, cycle: u64) -> Option<u64> {
+        self.at(cycle, |timer, cx| timer.next_wake(cycle, 0, cx))
+    }
+
     /// Run the timer to `cycle` as its `async` function does: catching up
     /// at each cycle it wakes for.
     fn run_to(&mut self, cycle: u64) -> Result<(), PeripheralFault> {
         loop {
             let synced = self.timer.synced;
-            match self.timer.next_wake(synced, 0, &self.clock) {
+            match self.next_wake(synced) {
                 Some(wake) if wake <= cycle => {
                     self.at(wake, |timer, cx| timer.catch_up(wake, cx))?;
                 }
@@ -288,7 +309,7 @@ fn a_counter_past_top_faults_as_it_wraps() {
     bench.start(1, 0);
     assert_eq!(bench.read10(TCNT4, 1), 0x11, "the clear at TOP is blocked");
     let wrapped = PeripheralFault::Undefined {
-        what: "Timer/Counter4's counter wrapping from MAX past TOP (OCR4C)",
+        what: "a 10-bit timer's counter wrapping from MAX past TOP (OCRnC)",
     };
     assert_eq!(bench.run_to(0x3FF - 0x11), Ok(()));
     assert_eq!(bench.run_to(0x400), Err(wrapped));
@@ -322,16 +343,12 @@ fn an_enabled_flag_requests_its_vector_until_the_handler_clears_it() {
     bench.write10(OCR4D, 0x80, 0).unwrap();
     bench.write(TIMSK4, OCFA | TOV, 0).unwrap();
     bench.start(1, 0);
-    assert_eq!(
-        bench.timer.next_wake(0, 0, &bench.clock),
-        Some(4),
-        "OCF4A, raised at 3, is seen at 4"
-    );
+    assert_eq!(bench.next_wake(0), Some(4), "OCF4A, raised at 3, is seen at 4");
     assert_eq!(bench.read(TIFR4, 3), OCFA);
     assert_eq!((bench.timer.interrupts(3), bench.timer.interrupts(4)), (0, 1 << 38));
     bench.timer.acknowledge(38);
     assert_eq!((bench.read(TIFR4, 4), bench.timer.interrupts(5)), (0, 0));
-    assert_eq!(bench.timer.next_wake(4, 0, &bench.clock), Some(257), "TOV4, raised at 256");
+    assert_eq!(bench.next_wake(4), Some(257), "TOV4, raised at 256");
     assert_eq!(bench.read(TIFR4, 256), OCFB | OCFD | TOV);
     assert_eq!(bench.timer.interrupts(257), 1 << 41);
     bench.write(TIMSK4, OCFB | OCFD, 257).unwrap();
@@ -380,15 +397,15 @@ fn what_the_datasheet_does_not_cover_is_undefined() {
     let mut bench = bench();
     let fault = |what| Err(PeripheralFault::Undefined { what });
     let mixed = fault(
-        "a Timer/Counter4 compare output outside PWM while the counter counts for PWM \
-         (PWM4x, COM4x)",
+        "a 10-bit timer's compare output outside PWM while the counter counts for PWM \
+         (PWMnx, COMnx)",
     );
     bench.write(TCCR4A, TCCR4A_PWM_A, 0).unwrap();
     assert_eq!(bench.write(TCCR4C, com_d(0b10), 0), mixed);
     assert_eq!(bench.write(TCCR4A, TCCR4A_PWM_A | com(B, 0b11), 0), mixed);
     bench.write(TCCR4A, 0, 0).unwrap();
     bench.write(TCCR4A, com(A, 0b01), 0).unwrap();
-    let inverted = fault("PWM4X with a Timer/Counter4 compare output outside PWM (TCCR4B)");
+    let inverted = fault("PWMnX with a 10-bit timer's compare output outside PWM (TCCRnB)");
     assert_eq!(bench.write(TCCR4B, TCCR4B_PWM4X, 0), inverted);
 }
 
@@ -403,15 +420,15 @@ fn what_the_datasheet_does_not_cover_in_pwm6_mode_is_undefined() {
     let mut bench = bench();
     let fault = |what| Err(PeripheralFault::Undefined { what });
     bench.write(TCCR4D, TCCR4D_WGM41, 0).unwrap();
-    let without_pwm4a = fault("Timer/Counter4's PWM6 mode without PWM4A (TCCR4D WGM41)");
+    let without_pwm4a = fault("a 10-bit timer's PWM6 mode without PWMnA (TCCRnD WGMn1)");
     assert_eq!(bench.write(TCCR4C, TCCR4C_PWM, 0), without_pwm4a);
     assert_eq!(bench.write(TCCR4A, TCCR4A_PWM_B, 0), without_pwm4a);
     let without_com4a =
-        fault("a Timer/Counter4 output of OCW4A in PWM6 mode with COM4A at 0 (COM4B, COM4D)");
+        fault("a 10-bit timer's output of OCWnA in PWM6 mode with COMnA at 0 (COMnB, COMnD)");
     assert_eq!(bench.write(TCCR4A, TCCR4A_PWM_A | com(B, COM_CLEAR), 0), without_com4a);
     bench.write(TCCR4A, TCCR4A_PWM_A, 0).unwrap();
     assert_eq!(bench.write(TCCR4C, com_d(COM_SET), 0), without_com4a);
-    let complement = fault("Timer/Counter4's /OC4A in PWM6 mode without COM4A = 1 (COM4B, COM4D)");
+    let complement = fault("a 10-bit timer's /OCnA in PWM6 mode without COMnA = 1 (COMnB, COMnD)");
     let com4a = com(A, COM_CLEAR) | TCCR4A_PWM_A;
     assert_eq!(bench.write(TCCR4A, com4a | com(B, COM_TOGGLE), 0), complement);
     bench.write(TCCR4A, com4a, 0).unwrap();
@@ -688,7 +705,7 @@ fn a_flag_raised_on_pck_is_seen_from_the_cpus_edge_after() {
     bench.write(TIMSK4, OCFA, 0).unwrap();
     bench.select(pck(40, Time::ZERO), 0).unwrap();
     bench.start(1, 0);
-    assert_eq!(bench.timer.next_wake(0, 0, &bench.clock), Some(4));
+    assert_eq!(bench.next_wake(0), Some(4));
     assert_eq!((bench.read10(TCNT4, 2), bench.read(TIFR4, 2)), (5, 0));
     assert_eq!(bench.read(TIFR4, 3), OCFA);
     assert_eq!((bench.timer.interrupts(3), bench.timer.interrupts(4)), (0, 1 << 38));

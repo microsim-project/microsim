@@ -14,6 +14,10 @@
 //!
 //! USITC toggles the PORT bit of USCK, whatever DDRx says (section 14.5.1).
 //!
+//! The ATtiny261A, 461A and 861A have a second set of pins, which USIPOS of
+//! USIPP selects (doc8197C section 13.5.5). The first set is the port's then,
+//! and a USCK of another level is an edge of it.
+//!
 //! The pins (tables 10-4 and 10-5, see [`crate::gpio`]):
 //! - In three-wire mode DO drives the port value of its pin, over the compare
 //!   output of a timer. DDRx decides whether the pin is an output. DI and USCK
@@ -81,6 +85,10 @@
 //! clock (PRUSI) of a USI that is in a two-wire mode or has a clock selected
 //! that is not the software's.
 //!
+//! So does a change of USIPOS in a two-wire mode, with USISIE set, or with USCK
+//! as the clock. The datasheet does not say what the USI makes of the levels it
+//! finds on the other pins.
+//!
 //! So does a read of USIBR where USITC has counted the last clock at once,
 //! while the shift was still on its way through the pin. "The content of the
 //! USI Data Register is loaded to the USI Buffer Register when the transfer has
@@ -97,6 +105,7 @@ use microsim_core::sim::net::{Change, Drive, DriverId, InputId, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
+use crate::device::Pin;
 use crate::gpio::{self, sample_time};
 use crate::layout::{Layout, ModelledRegister};
 use crate::sleep::Mode;
@@ -112,7 +121,14 @@ pub const USISR: u16 = 0x2E;
 pub const USIDR: u16 = 0x2F;
 pub const USIBR: u16 = 0x30;
 
-/// The registers the model implements.
+/// Where doc8197C chapter 21 has it.
+pub const USIPP: u16 = 0x31;
+
+/// The register that selects the pins, where a device has two sets of them.
+pub const USIPP_REGISTER: ModelledRegister =
+    ModelledRegister { name: "USIPP", bytes: &[USIPP], reset: Some(0) };
+
+/// The registers the model implements for every device.
 pub const REGISTERS: [ModelledRegister; 4] = [
     ModelledRegister { name: "USICR", bytes: &[USICR], reset: Some(0) },
     ModelledRegister { name: "USISR", bytes: &[USISR], reset: Some(0) },
@@ -137,6 +153,9 @@ pub const USIPF: u8 = 1 << 5;
 pub const USIDC: u8 = 1 << 4;
 const USICNT: u8 = 0b1111;
 
+/// USIPP's bit, doc8197C section 13.5.5.
+const USIPOS: u8 = 1;
+
 /// What the USI reports itself as, in findings.
 const BY: &str = "the USI";
 
@@ -152,6 +171,16 @@ const STROBE_FOLLOWS_AFTER: u64 = 2;
 pub struct Vectors {
     pub start: u32,
     pub overflow: u32,
+}
+
+/// The pins of a set, as the device has them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pins {
+    /// DI, or SDA.
+    pub data_in: Pin,
+    pub data_out: Pin,
+    /// USCK, or SCL.
+    pub usck: Pin,
 }
 
 /// The USI's drivers on the nets that its pins follow, and the inputs that
@@ -192,7 +221,11 @@ struct Edge {
 /// The USI's registers and state.
 #[derive(Clone, Debug)]
 pub struct Regs {
+    /// The pins that USIPOS selects.
     wires: Wires,
+    /// The others, where there are two sets.
+    others: Option<Wires>,
+    usipos: bool,
     layout: Layout,
     vectors: Vectors,
     /// The level of the net of Timer/Counter0's matches as last seen.
@@ -241,10 +274,13 @@ pub struct Regs {
 
 pub type Usi = Async<Regs>;
 
-/// The USI with its registers where `layout` has them, on `wires`.
-pub fn placed(wires: Wires, layout: Layout, vectors: Vectors) -> Usi {
+/// The USI with its registers where `layout` has them, on `wires`, or with
+/// USIPOS set on `others`.
+pub fn placed(wires: Wires, others: Option<Wires>, layout: Layout, vectors: Vectors) -> Usi {
     let regs = Regs {
         wires,
+        others,
+        usipos: false,
         layout,
         vectors,
         matched: Level::Floating,
@@ -280,15 +316,15 @@ pub fn placed(wires: Wires, layout: Layout, vectors: Vectors) -> Usi {
 /// SCL. Otherwise it only sets USISIF, which [`Regs::catch_up`] sees to before
 /// each access.
 async fn behaviour(cx: Cx<Regs>) {
-    let wires = cx.regs(|regs| regs.wires);
-    let (usck, data_in) =
-        cx.nets(|nets, _| (nets.input_net(wires.usck), nets.input_net(wires.data_in)));
     loop {
         let (wake, watched) = cx.access(|regs, bus| {
             let cycle = bus.cycle.max(regs.done);
             if let Err(fault) = regs.catch_up(cycle, bus) {
                 bus.fault(fault);
             }
+            let wires = regs.wires;
+            let [usck, data_in] =
+                [wires.usck, wires.data_in].map(|input| bus.nets.input_net(input));
             let watched: [Option<NetId>; 3] = [
                 regs.follows_usck().then_some(usck),
                 regs.two_wire().then_some(data_in),
@@ -616,6 +652,32 @@ impl Regs {
         didr::usi_enabled(kept, cx)
     }
 
+    /// Select the pins, doc8197C section 13.5.5.
+    fn usipp_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let usipos = value & USIPOS != 0;
+        let Some(others) = self.others.filter(|_| usipos != self.usipos) else { return Ok(()) };
+        if self.follows_usck() {
+            return Err(PeripheralFault::Undefined {
+                what: "a change of USIPOS (USIPP) in a two-wire mode, with USISIE set or with \
+                       USCK as the clock",
+            });
+        }
+        cx.drive(self.wires.data_out, Drive::HighZ);
+        cx.drive(self.wires.two_wire, Drive::Low);
+        self.driven = [Drive::HighZ; 5];
+        self.others = Some(std::mem::replace(&mut self.wires, others));
+        self.usipos = usipos;
+        // The synchroniser finds the new USCK at the next edge.
+        let edge = cx.cycle + 1;
+        let time = sample_time(cx.clock, edge);
+        let high = cx.nets.reading_at(self.wires.usck, time) == Level::High;
+        if self.usck.replace(high).is_some_and(|before| before != high) {
+            let data = cx.nets.reading_at(self.wires.data_in, time);
+            self.edges.push(Edge { at: edge + FOLLOWS_AFTER, rises: high, data, sampled: time });
+        }
+        Ok(())
+    }
+
     /// Clear the flags whose bits `value` has set. Section 14.5.2: clearing
     /// USISIF releases SCL.
     fn flags_clear(&mut self, value: u8) {
@@ -655,6 +717,7 @@ impl MemoryMapped for Regs {
             USISR => self.usisr(cx),
             USIDR => self.usidr,
             USIBR => self.usibr_read(cx)?,
+            USIPP => u8::from(self.usipos),
             _ => unreachable!("not a USI register: {addr:#x}"),
         };
         Ok(u32::from(value))
@@ -681,6 +744,7 @@ impl MemoryMapped for Regs {
             // and no shift is performed."
             USIDR => self.usidr = value,
             USIBR => {}
+            USIPP => self.usipp_write(value, cx)?,
             _ => unreachable!("not a USI register: {addr:#x}"),
         }
         self.drive(cx);
@@ -704,6 +768,7 @@ impl MemoryMapped for Regs {
             USISR if mask & USICNT != 0 => self.count = with(self.count),
             USISR if value => self.flags_clear(mask),
             USIDR => self.usidr = with(self.usidr),
+            USIPP => self.usipp_write(with(u8::from(self.usipos)), cx)?,
             _ => {}
         }
         self.drive(cx);

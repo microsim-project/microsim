@@ -136,7 +136,9 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
                 assert!(!vbus);
             }
             Model::Gpior { .. } | Model::Gtccr { .. } => {}
-            Model::Timer10 { .. } => panic!("{} is modelled", planned.name),
+            Model::Timer10 { .. } | Model::Timer8Or16 { .. } => {
+                panic!("{} is modelled", planned.name)
+            }
             Model::Xmem { .. } => panic!("the ATmega16U2 has no external memory interface"),
             Model::Twi { .. } => panic!("the ATmega16U2 has no TWI"),
             Model::Usi { .. } => panic!("the ATmega16U2 has no USI"),

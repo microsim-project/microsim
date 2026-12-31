@@ -22,8 +22,8 @@ pub struct Shared {
     pub twi_clock: Option<DomainId>,
     /// The clock Timer/Counter4 counts on, which the PLL's PLLTM selects.
     pub timer_clock: pll::TimerClock,
-    /// The clock the ATtiny85's Timer/Counter1 counts on, which its PLL's PCKE
-    /// selects.
+    /// The clock the Timer/Counter1 of the ATtiny85 and the ATtiny861A counts
+    /// on, which their PLL's PCKE selects.
     pub fast_clock: fast_pll::FastClock,
     /// What the USB controller's registers and its side of the bus tell each
     /// other, with its clock from the PLL.

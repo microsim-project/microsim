@@ -76,9 +76,11 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
+use microsim_core::sim::net::Drive;
 use microsim_core::sim::{Clock, Time, first};
 
 use crate::Shared;
+use crate::adc::Trigger;
 use crate::layout::{Layout, ModelledRegister};
 
 /// Watchdog Timer Control Register.
@@ -220,14 +222,26 @@ pub struct Regs {
     reset_at: Option<u64>,
     /// A WDR came while the watchdog was stopped.
     restarted_stopped: bool,
+    /// What WDIF is wired to as a trigger of the ADC, where it is one, and
+    /// whether it drives it high.
+    trigger: Option<Trigger>,
+    triggering: bool,
 }
 
 pub type Wdt = Async<Regs>;
 
 /// The watchdog of `kind` with its registers where a device has them, its
 /// interrupt at `vector` and an oscillator of `hz`. It is stopped until the
-/// program starts it, unless it is `always_on`, by the WDTON fuse.
-pub fn placed(layout: Layout, kind: Kind, vector: u32, hz: u64, always_on: bool) -> Wdt {
+/// program starts it, unless it is `always_on`, by the WDTON fuse. WDIF
+/// triggers the ADC through `trigger`, where it does (doc8197C table 15-6).
+pub fn placed(
+    layout: Layout,
+    kind: Kind,
+    vector: u32,
+    hz: u64,
+    always_on: bool,
+    trigger: Option<Trigger>,
+) -> Wdt {
     let regs = Regs {
         layout,
         kind,
@@ -249,6 +263,8 @@ pub fn placed(layout: Layout, kind: Kind, vector: u32, hz: u64, always_on: bool)
         count: None,
         reset_at: None,
         restarted_stopped: false,
+        trigger,
+        triggering: false,
     };
     Async::new(regs, behaviour)
 }
@@ -269,6 +285,7 @@ async fn behaviour(cx: Cx<Regs>) {
                 });
             }
             regs.time_out(bus);
+            regs.trigger_drive(bus);
             regs.next_wake(bus)
         });
         let waits = [cx.written(), cx.clock_changed()].into_iter();
@@ -338,6 +355,14 @@ impl Regs {
         }
     }
 
+    /// Drive the ADC's trigger as WDIF is.
+    fn trigger_drive(&mut self, cx: &mut BusCx) {
+        if let Some(trigger) = self.trigger.filter(|_| self.wdif != self.triggering) {
+            cx.drive(trigger.driver, if self.wdif { Drive::High } else { Drive::Low });
+            self.triggering = self.wdif;
+        }
+    }
+
     /// The cycle of the next time-out, or of the reset that one causes.
     fn next_wake(&self, cx: &BusCx) -> Option<u64> {
         if self.reset_at.is_some() {
@@ -401,6 +426,7 @@ impl Regs {
         self.wdif &= value & WDIF == 0;
         let late = if self.restarted_stopped { 0 } else { self.kind.delays().0 };
         self.start_or_stop(late, cx);
+        self.trigger_drive(cx);
         Ok(())
     }
 
@@ -476,7 +502,7 @@ impl Registers for Regs {
     /// automatically by hardware (the Watchdog goes to System Reset Mode)":
     /// section 11.9.2. WDEWIF is cleared too, unless WDEWIFCM is set:
     /// Atmel-7799E section 10.5.3.
-    fn acknowledge(&mut self, vector: u32, _: &mut BusCx) -> bool {
+    fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) -> bool {
         if vector != self.vector {
             return false;
         }
@@ -484,6 +510,7 @@ impl Registers for Regs {
         if self.wdif && self.wdie {
             self.wdif = false;
             self.wdie &= !self.wde;
+            self.trigger_drive(cx);
         }
         if !self.wdewifcm {
             self.warned_at = None;

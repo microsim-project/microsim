@@ -1,0 +1,29 @@
+# The 10-bit high speed Timer/Counter1, which the PLL can clock, with dead time
+# generators and fault protection. Doc8197C chapter 12. Its flags and their masks
+# are in TIFR and TIMSK, which it shares.
+
+# Table 9-1: TIMER1_COMPA, TIMER1_COMPB, TIMER1_OVF, TIMER1_COMPD and
+# FAULT_PROTECTION.
+interrupts = ["COMPA", "COMPB", "OVF", "COMPD", "FAULT_PROTECTION"]
+
+# Table 10-6: OCA, OCB and OCD are the datasheet's OC1A, OC1B and OC1D, the
+# compare match outputs, and _OCA, _OCB and _OCD their complements, which it
+# names the same with a bar. Section 12.10: FAULT is the INT0 pin, as the
+# trigger of the fault protection.
+signals = { OCA = "out", _OCA = "out", OCB = "out", _OCB = "out", OCD = "out", _OCD = "out", FAULT = "in" }
+
+# Section 12.11: the 10-bit registers are 8 bits wide on the bus, with their high
+# bits in TC1H.
+[register]
+"TCCR{n}A" = { reset = 0x00, checked = true } # 12.12.1
+"TCCR{n}B" = { reset = 0x00, checked = true } # 12.12.2
+"TCCR{n}C" = { reset = 0x00, checked = true } # 12.12.3
+"TCCR{n}D" = { reset = 0x00, checked = true } # 12.12.4
+"TCCR{n}E" = { reset = 0x00, checked = true } # 12.12.5
+"TCNT{n}" = { reset = 0x00, checked = true }  # 12.12.7
+"TC{n}H" = { reset = 0x00, checked = true }   # 12.12.8
+"OCR{n}A" = { reset = 0x00, checked = true }  # 12.12.9
+"OCR{n}B" = { reset = 0x00, checked = true }  # 12.12.10
+"OCR{n}C" = { reset = 0xFF, checked = true }  # 12.12.11
+"OCR{n}D" = { reset = 0x00, checked = true }  # 12.12.12
+"DT{n}" = { reset = 0x00, checked = true }    # 12.12.15

@@ -1,0 +1,16 @@
+# The analog-to-digital converter with differential channels of a selectable
+# gain and a bipolar input mode. Doc8197C chapter 15.
+
+# Table 9-1.
+interrupts = ["ADC"]
+
+# Tables 10-3 and 10-6: ADC0 to ADC10 are the input channels, and AREF an
+# external reference.
+signals = { "ADC{i}" = "in", AREF = "in" }
+
+[register]
+ADC = { size = 16, reset = 0x0000, checked = true } # 15.13.2
+ADCSRA = { reset = 0x00, checked = true }           # 15.13.1
+ADCSRB = { reset = 0x00, checked = true }           # 15.13.4
+ADMUX = { reset = 0x00, checked = true }            # 15.13.3
+DIDR0 = { reset = 0x00, checked = true }            # 15.13.5

@@ -54,7 +54,7 @@ use crate::fast_pll::{CpuSource, FastPll};
 use crate::portcr::Portcr;
 use crate::power::{self, Gate, Reduction};
 use crate::rc::RcOscillator;
-use crate::{Shared, Vectors, didr};
+use crate::{Shared, Vectors, didr, edge_detector, timer8_16};
 
 /// The electrical characteristics of the bus keepers, whose strength the
 /// datasheet does not give.
@@ -471,7 +471,7 @@ impl Config {
         let Some(kind) = kind else { return Ok(None) };
         let reference = |symbol| self.reference(symbol, sim).map(Some);
         let internal = match kind {
-            adc::Kind::Atmega640 | adc::Kind::Attiny25 => {
+            adc::Kind::Atmega640 | adc::Kind::Attiny25 | adc::Kind::Attiny261 => {
                 [reference("VINT1")?, reference("VINT2")?]
             }
             adc::Kind::Atmega48 | adc::Kind::Atmega16u4 => [None, reference("VINT")?],
@@ -1840,16 +1840,23 @@ fn usb_wires(
 /// have no digital input (DS40002061B section 24.9.5). The ATtiny84A has DIDR0
 /// alone, whose ADC1D and ADC2D are for AIN0 and AIN1 too (DS40002269A section
 /// 15.2.3). So have the ATtiny85 and the ATtiny13A, in an order of their own
-/// (doc2586Q section 17.13.5, DS40002307A section 14.12.5).
+/// (doc2586Q section 17.13.5, DS40002307A section 14.12.5). The ATtiny861A has
+/// AREF in DIDR0, and ADC7 to ADC10 in the high bits of DIDR1 (doc8197C
+/// sections 15.13.5 and 15.13.6).
 fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 3] {
     let mut pins = [[None; 8]; 3];
     for planned in &device.models {
         match &planned.model {
-            Model::Adc { kind, inputs, ain0, ain1, .. } => {
+            Model::Adc { kind, inputs, ain, aref, .. } => {
+                let adc = |channel: usize| inputs[channel].and_then(SignalPin::on_port);
                 if matches!(kind, adc::Kind::Attiny13 | adc::Kind::Attiny25) {
-                    let adc = |channel: usize| inputs[channel].and_then(SignalPin::on_port);
-                    let bits = [Some(*ain0), *ain1, adc(1), adc(3), adc(2), adc(0)];
+                    let bits = [Some(ain[0]), Some(ain[1]), adc(1), adc(3), adc(2), adc(0)];
                     pins[0][..6].copy_from_slice(&bits);
+                    continue;
+                }
+                if *kind == adc::Kind::Attiny261 {
+                    pins[0] = [adc(0), adc(1), adc(2), *aref, adc(3), adc(4), adc(5), adc(6)];
+                    pins[1][4..].copy_from_slice(&[adc(7), adc(8), adc(9), adc(10)]);
                     continue;
                 }
                 for (channel, pin) in inputs.iter().enumerate() {
@@ -1857,7 +1864,9 @@ fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 3] {
                     pins[register][channel % 8] = pin.and_then(SignalPin::on_port);
                 }
                 if *kind != adc::Kind::Attiny24 {
-                    pins[1][..2].copy_from_slice(&[Some(*ain0), *ain1]);
+                    for (bit, pin) in pins[1].iter_mut().zip(ain) {
+                        *bit = Some(*pin);
+                    }
                 }
             }
             Model::Ac { ain0, negatives, .. } => {
@@ -1872,7 +1881,7 @@ fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 3] {
     pins
 }
 
-/// The nets of the ADC's channels and of the comparator's AIN0 and AIN1, the
+/// The nets of the ADC's channels and of the comparator's pins, the
 /// comparator's crossing, the chip's rails, and what DIDRn disable. A channel
 /// that the chip or the part's package has no pin for is on a net that nothing
 /// else is on.
@@ -1883,13 +1892,13 @@ fn adc_wires(
     device: &Device,
     names: &BTreeMap<String, NetId>,
     didr: [didr::Bits; 3],
-    capture: Option<(comparator::Capture, timer16::Comparator)>,
+    capture: Option<Capture>,
     aref: Option<NetId>,
     aref_taken: Option<DriverId>,
     sim: &mut Builder,
 ) -> (adc::Wires, Triggers) {
     let planned = device.models.iter().find(|planned| matches!(planned.model, Model::Adc { .. }));
-    let Some(Model::Adc { kind, inputs, ain0, ain1, aref: aref_pin, .. }) =
+    let Some(Model::Adc { kind, inputs, ain, aref: aref_pin, .. }) =
         planned.map(|planned| &planned.model)
     else {
         unreachable!("the chip has a model of the ADC");
@@ -1921,41 +1930,52 @@ fn adc_wires(
     // The comparator is part of the ADC, and needs not be told.
     selects[0] = None;
     let aref = aref.or_else(|| aref_pin.as_ref().map(net));
-    let (aci, ain0, ain1) = (drivers[0], net(ain0), ain1.as_ref().map(net));
     let wires = adc::Wires {
-        capture: capture.map(|(capture, _)| capture),
+        capture: capture.map(|capture| capture.drivers),
         inputs,
-        ain0,
-        ain1,
+        ain: ain.iter().map(net).collect(),
         aref: aref.unwrap_or_else(|| sim.net_add("AREF")),
         aref_taken,
         crossing,
         rails,
         triggers,
-        aci,
+        aci: drivers[0],
         selects,
         didr,
     };
     (wires, flags)
 }
 
-/// The nets through which Timer/Counter1 captures the analog comparator, high
-/// while ACIC is set and while ACO is, with the comparator's drivers of them,
-/// where the chip has both (DS40002211A section 17.6.1).
-fn comparator_capture(
-    device: &Device,
-    sim: &mut Builder,
-) -> Option<(comparator::Capture, timer16::Comparator)> {
+/// The nets through which timers follow the analog comparator, high while ACIC
+/// is set, on a chip that has it, and while ACO is, with the comparator's
+/// drivers of them.
+#[derive(Clone, Copy)]
+struct Capture {
+    drivers: comparator::Capture,
+    acic: Option<NetId>,
+    aco: NetId,
+}
+
+/// The nets of [`Capture`] where the chip has a comparator and a timer that
+/// follows it: a 16-bit Timer/Counter1 (DS40002211A section 17.6.1), or the
+/// ATtiny261A's timers, which have the choice of ACO in registers of their own
+/// (doc8197C sections 11.5.1 and 12.10.1).
+fn comparator_capture(device: &Device, sim: &mut Builder) -> Option<Capture> {
     let models = || device.models.iter();
     let tc1 = models()
         .any(|planned| planned.name == "TC1" && matches!(planned.model, Model::Timer16 { .. }));
+    let own = models().any(|planned| matches!(planned.model, Model::Timer8Or16 { .. }));
     let comparator =
         models().any(|planned| matches!(planned.model, Model::Adc { .. } | Model::Ac { .. }));
-    (tc1 && comparator).then(|| {
-        let [acic, aco] = ["ACIC", "ACO"].map(|name| sim.net_add(name));
-        let [acic_driver, aco_driver] = [acic, aco].map(|net| sim.driver_add(net, INTERNAL));
-        let capture = comparator::Capture { acic: acic_driver, aco: aco_driver };
-        (capture, timer16::Comparator { acic, aco })
+    ((tc1 || own) && comparator).then(|| {
+        let mut net = |name: &str| {
+            let net = sim.net_add(name);
+            (net, sim.driver_add(net, INTERNAL))
+        };
+        let (acic, acic_driver) = tc1.then(|| net("ACIC")).unzip();
+        let (aco, aco_driver) = net("ACO");
+        let drivers = comparator::Capture { acic: acic_driver, aco: aco_driver };
+        Capture { drivers, acic, aco }
     })
 }
 
@@ -1970,11 +1990,12 @@ impl Triggers {
         self.0.iter().find(|&&(flag, _)| flag == name).map(|&(_, trigger)| trigger)
     }
 
-    /// The flags of the timer named `name` that trigger the ADC, with what they
-    /// are wired to.
-    fn of_timer(&self, name: &str) -> Vec<(u8, adc::Trigger)> {
+    /// The flags of the timer named `name`, of 10 bits if `is_10_bits`, that
+    /// trigger the ADC, with what they are wired to.
+    fn of_timer(&self, name: &str, is_10_bits: bool) -> Vec<(u8, adc::Trigger)> {
         let flags: &[(u8, &str)] = match name {
             "TC0" => &[(timer::OCFA, "OCF0A"), (timer::OCFB, "OCF0B"), (timer::TOV, "TOV0")],
+            "TC1" if is_10_bits => &[(timer10::TOV, "TOV1")],
             "TC1" => &[(timer::OCFB, "OCF1B"), (timer::TOV, "TOV1"), (timer::ICF, "ICF1")],
             "TC4" => &[
                 (timer10::TOV, "TOV4"),
@@ -1990,7 +2011,7 @@ impl Triggers {
 }
 
 /// The nets of the comparator that is not part of the ADC, its crossing, and
-/// the nets of its negative inputs, AIN1 on.
+/// the nets of its inputs, AIN0 on.
 fn comparator_wires(
     device: &Device,
     names: &BTreeMap<String, NetId>,
@@ -2003,7 +2024,8 @@ fn comparator_wires(
     let gnd = sim.rails(sim.component()).expect("a chip is built on its rails").gnd;
     let crossing = sim.nets_mut().crossing_add_movable(gnd, gnd, 1.0, Time::ZERO);
     let net = |pin: &Pin| names[&port_pin_name(pin)];
-    (comparator::Wires { ain0: net(ain0), crossing, gnd }, negatives.iter().map(net).collect())
+    let inputs = std::iter::once(ain0).chain(negatives).map(net).collect();
+    (comparator::Wires { crossing, gnd }, inputs)
 }
 
 /// Such as `PB5`.
@@ -2153,8 +2175,8 @@ fn usi_pins(
     device: &Device,
     sim: &mut Builder,
     pins: &mut BTreeMap<char, Pins>,
-) -> Option<(usi::Wires, adc::Trigger)> {
-    let Model::Usi { data_in, data_out, usck, .. } =
+) -> Option<UsiPins> {
+    let Model::Usi { pins: sets, .. } =
         &device.models.iter().find(|planned| matches!(planned.model, Model::Usi { .. }))?.model
     else {
         unreachable!("found above");
@@ -2163,34 +2185,47 @@ fn usi_pins(
         let net = sim.net_add(format!("USI_{name}"));
         (net, sim.driver_add(net, INTERNAL))
     };
-    let (two_wire_net, two_wire) = net(sim, "TWO_WIRE");
-    let mut wire = |sim: &mut Builder, pin: &Pin, name: &str| {
-        let (value, driver) = net(sim, name);
-        let port = pins.get_mut(&pin.port).expect("a pin is on a port");
-        port.take_over(pin.bit, Takeover::OpenDrain { enabled: two_wire_net, value });
-        (driver, port.input(pin.bit))
-    };
-    let (sda, data_in) = wire(sim, data_in, "SDA");
-    let (scl, usck_in) = wire(sim, usck, "SCL");
-    let (data_out_net, data_out_driver) = net(sim, "DO");
-    let port = pins.get_mut(&data_out.port).expect("a pin is on a port");
-    port.take_over(data_out.bit, Takeover::PortValue(data_out_net));
     let (matches, matches_driver) = net(sim, "TC0_MATCHES");
     let (selected, counts_matches) = net(sim, "COUNTS_TC0");
-    let port = device.ports.iter().find(|port| port.letter == usck.port);
-    let wires = usi::Wires {
-        data_out: data_out_driver,
-        two_wire,
-        sda,
-        scl,
-        data_in,
-        usck: usck_in,
-        matches,
-        counts_matches,
-        port: port.expect("a pin is on a port").pinx,
-        bit: usck.bit,
-    };
-    Some((wires, adc::Trigger { driver: matches_driver, selected }))
+    let mut wires = sets.iter().enumerate().map(|(set, usi::Pins { data_in, data_out, usck })| {
+        let of_set = |name: &str| if set == 0 { name.to_owned() } else { format!("{name}_{set}") };
+        let (two_wire_net, two_wire) = net(sim, &of_set("TWO_WIRE"));
+        let mut wire = |sim: &mut Builder, pin: &Pin, name: &str| {
+            let (value, driver) = net(sim, &of_set(name));
+            let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+            port.take_over(pin.bit, Takeover::OpenDrain { enabled: two_wire_net, value });
+            (driver, port.input(pin.bit))
+        };
+        let (sda, data_in) = wire(sim, data_in, "SDA");
+        let (scl, usck_in) = wire(sim, usck, "SCL");
+        let (data_out_net, data_out_driver) = net(sim, &of_set("DO"));
+        let port = pins.get_mut(&data_out.port).expect("a pin is on a port");
+        port.take_over(data_out.bit, Takeover::PortValue(data_out_net));
+        let port = device.ports.iter().find(|port| port.letter == usck.port);
+        usi::Wires {
+            data_out: data_out_driver,
+            two_wire,
+            sda,
+            scl,
+            data_in,
+            usck: usck_in,
+            matches,
+            counts_matches,
+            port: port.expect("a pin is on a port").pinx,
+            bit: usck.bit,
+        }
+    });
+    let sets = [wires.next(), wires.next()];
+    Some(UsiPins { sets, matches: adc::Trigger { driver: matches_driver, selected } })
+}
+
+/// The USI's wires. See [`usi_pins`].
+#[derive(Clone, Copy)]
+struct UsiPins {
+    /// Its sets of pins, of which every USI has the first.
+    sets: [Option<usi::Wires>; 2],
+    /// Those of the compare matches A of Timer/Counter0.
+    matches: adc::Trigger,
 }
 
 /// The nets that override pins' PORTx bits, by port and bit.
@@ -2424,9 +2459,9 @@ fn portcr_nets(
 struct Wiring<'a> {
     /// The inputs of each port's pins, where the chip has them.
     pin_inputs: BTreeMap<char, [Option<InputId>; 8]>,
-    /// The input of XTAL1 as a pin change interrupt has it, where it is a port
-    /// pin that carries the clock the chip runs from.
-    clock: Option<InputId>,
+    /// The inputs of XTAL1 and XTAL2 as a pin change interrupt has them, where
+    /// they are port pins that carry the clock the chip runs from.
+    clock: [Option<InputId>; 2],
     /// See [`usart_pins`].
     usarts: BTreeMap<&'a str, usart::Wires>,
     /// See [`timer_outputs`].
@@ -2451,7 +2486,7 @@ struct Wiring<'a> {
     /// See [`twi_pins`].
     twi: Option<twi::Wires>,
     /// See [`usi_pins`].
-    usi: Option<(usi::Wires, adc::Trigger)>,
+    usi: Option<UsiPins>,
     /// Whether the WDTON fuse is programmed.
     wdton: bool,
     /// The frequency of the watchdog oscillator.
@@ -2476,11 +2511,11 @@ struct Wiring<'a> {
     didr: [didr::Bits; 3],
     /// See [`Triggers`], where the chip has a model of the ADC.
     triggers: Triggers,
-    /// The comparator's nets and its negative inputs, if it is not part of
+    /// The comparator's nets and its inputs, if it is not part of
     /// the ADC, and its bandgap reference and propagation delay.
     comparator: Option<((comparator::Wires, Vec<NetId>), comparator::Parameters)>,
     /// See [`comparator_capture`].
-    capture: Option<(comparator::Capture, timer16::Comparator)>,
+    capture: Option<Capture>,
     /// See [`tosc_pins`].
     tosc: Option<Tosc>,
 }
@@ -2497,6 +2532,12 @@ impl Wiring<'_> {
     /// The input of a port pin.
     fn input(&self, pin: &Pin) -> InputId {
         self.pin_inputs[&pin.port][usize::from(pin.bit)].expect("a model reads a pin the chip has")
+    }
+
+    /// What an edge detector of a timer looks at: `pin`, or the comparator.
+    fn edge_source(&self, pin: &Pin) -> edge_detector::Source {
+        let aco = self.capture.expect("a chip with such a timer has a comparator").aco;
+        edge_detector::Source { pin: self.input(pin), aco }
     }
 }
 
@@ -2597,6 +2638,7 @@ const USB_BUS: &str = "USB BUS";
 fn on_io_clock(model: &Model) -> bool {
     match model {
         Model::Timer8 { .. }
+        | Model::Timer8Or16 { .. }
         | Model::Timer16 { .. }
         | Model::Timer10 { .. }
         | Model::FastTimer { .. }
@@ -2768,8 +2810,8 @@ fn model_add(
         Model::Timer8 { layout, vectors, kind, t, .. } => {
             let tn = t.as_ref().map(|pin| wiring.input(pin));
             let outputs = <[_; 2]>::try_from(&wiring.timer_outputs[name][..]).expect("two outputs");
-            let triggers = wiring.triggers.of_timer(name);
-            let matches = wiring.usi.filter(|_| name == "TC0").map(|(_, matches)| matches);
+            let triggers = wiring.triggers.of_timer(name, false);
+            let matches = wiring.usi.filter(|_| name == "TC0").map(|usi| usi.matches);
             let oscillator = match wiring.tosc {
                 _ if *kind != timer8::Kind::Asynchronous => timer8::OscillatorPins::Absent,
                 None => timer8::OscillatorPins::Absent,
@@ -2798,18 +2840,38 @@ fn model_add(
             let tn = t.as_ref().map(|pin| wiring.input(pin));
             let outputs =
                 <[_; 3]>::try_from(&wiring.timer_outputs[name][..]).expect("three outputs");
-            let triggers = wiring.triggers.of_timer(name);
-            let comparator = wiring.capture.filter(|_| name == "TC1").map(|(_, nets)| nets);
+            let triggers = wiring.triggers.of_timer(name, false);
+            let comparator = wiring.capture.filter(|_| name == "TC1");
+            let comparator = comparator.and_then(|Capture { acic, aco, .. }| {
+                Some(timer16::Comparator { acic: acic?, aco })
+            });
             let timer =
                 timer16::Timer16::placed(layout.clone(), *vectors, *channels, icp, tn, outputs)
                     .with_triggers(triggers)
                     .with_comparator(comparator);
             peripherals.push(name, timer16::placed(timer))
         }
-        Model::Timer10 { layout, vectors, .. } => {
+        Model::Timer8Or16 { layout, vectors, icp, t } => {
+            let wires = timer8_16::Wires {
+                tn: t.as_ref().map(|pin| wiring.input(pin)),
+                capture: wiring.edge_source(icp),
+                triggers: wiring.triggers.of_timer(name, false),
+                matches: wiring.usi.filter(|_| name == "TC0").map(|usi| usi.matches),
+            };
+            peripherals.push(name, timer8_16::placed(layout.clone(), *vectors, wires))
+        }
+        Model::Timer10 { layout, vectors, protection, .. } => {
             let outputs = <[_; 6]>::try_from(&wiring.timer_outputs[name][..]).expect("six outputs");
-            let triggers = wiring.triggers.of_timer(name);
-            peripherals.push(name, timer10::placed(layout.clone(), *vectors, outputs, triggers))
+            let triggers = wiring.triggers.of_timer(name, true);
+            let kind = match protection {
+                Some((vector, pin)) => timer10::Kind::Attiny261(timer10::Protection {
+                    vector: *vector,
+                    source: wiring.edge_source(pin),
+                }),
+                None => timer10::Kind::Atmega16u4,
+            };
+            let timer = timer10::placed(kind, layout.clone(), *vectors, outputs, triggers);
+            peripherals.push(name, timer)
         }
         Model::FastTimer { layout, vectors, .. } => {
             let outputs =
@@ -2831,12 +2893,15 @@ fn model_add(
             peripherals.push(name, twi)
         }
         Model::Usi { layout, vectors, .. } => {
-            let (wires, _) = wiring.usi.expect("the USI is wired");
-            peripherals.push(name, usi::placed(wires, layout.clone(), *vectors))
+            let [wires, others] = wiring.usi.expect("the USI is wired").sets;
+            let wires = wires.expect("the USI has pins");
+            peripherals.push(name, usi::placed(wires, others, layout.clone(), *vectors))
         }
         Model::Wdt { layout, kind, vector } => {
             let (hz, always_on) = (wiring.watchdog_hz, wiring.wdton);
-            peripherals.push(name, wdt::placed(layout.clone(), *kind, *vector, hz, always_on))
+            let trigger = wiring.triggers.of_flag("WDIF");
+            let wdt = wdt::placed(layout.clone(), *kind, *vector, hz, always_on, trigger);
+            peripherals.push(name, wdt)
         }
         Model::Usart { layout, vectors, .. } => {
             peripherals.push(name, usart::placed(wiring.usarts[name], layout.clone(), *vectors))
@@ -2896,14 +2961,14 @@ fn model_add(
             peripherals.push(name, eeprom::placed(eeprom))
         }
         Model::Ac { layout, vector, .. } => {
-            let ((wires, negatives), parameters) =
+            let ((wires, inputs), parameters) =
                 wiring.comparator.clone().expect("the comparator is wired");
-            let capture = wiring.capture.map(|(capture, _)| capture);
+            let capture = wiring.capture.map(|capture| capture.drivers);
             let ac = comparator::placed(
                 layout.clone(),
                 *vector,
                 wires,
-                negatives,
+                &inputs,
                 wiring.didr[1],
                 parameters,
                 capture,
@@ -3026,8 +3091,10 @@ impl Core for Cpu {
         }
 
         let from_xtal1 = matches!(selected, Selected::External { .. });
-        let clock_pin = clock_pins.first().filter(|_| from_xtal1);
-        let clock_input = clock_pin.and_then(|pin| pin_inputs[&pin.port][usize::from(pin.bit)]);
+        let clock_inputs = [0, 1].map(|index| {
+            let pin: &Pin = clock_pins.get(index)?;
+            pin_inputs[&pin.port][usize::from(pin.bit)]
+        });
         let didr = disabled_by_didr(device).map(|pins| {
             pins.map(|pin| pin.and_then(|pin| pin_inputs[&pin.port][usize::from(pin.bit)]))
         });
@@ -3043,7 +3110,7 @@ impl Core for Cpu {
         let wiring = Wiring {
             rails,
             pin_inputs,
-            clock: clock_input,
+            clock: clock_inputs,
             usarts,
             timer_outputs,
             usb: usb_pads,

@@ -185,13 +185,13 @@ fn the_models_have_the_attiny88s_vectors_and_pins() {
             Model::Wdt { vector, .. } => assert_eq!(*vector, 7),
             // Tables 10-3 and 10-8: ADC0 to ADC5 are PC0 to PC5, and ADC6 and
             // ADC7 PA0 and PA1. Table 10-11: AIN0 and AIN1 are PD6 and PD7.
-            Model::Adc { vector, kind, inputs, comparator, ain0, ain1, aref, .. } => {
+            Model::Adc { vector, kind, inputs, comparator, ain, aref, .. } => {
                 assert_eq!((*vector, *comparator), (16, 18));
                 assert_eq!((*kind, *aref), (adc::Kind::Attiny48, None));
                 let pc = (0..6).map(|bit| pin('C', bit));
                 let expected = pc.chain([pin('A', 0), pin('A', 1)]);
                 assert_eq!(*inputs, Vec::from_iter(expected.map(|p| Some(SignalPin::Port(p)))));
-                assert_eq!((*ain0, *ain1), (pin('D', 6), Some(pin('D', 7))));
+                assert_eq!(*ain, [pin('D', 6), pin('D', 7)]);
             }
             Model::Twi { vector, high_speed, .. } => assert_eq!((*vector, *high_speed), (19, true)),
             Model::Spi { vector, .. } => assert_eq!(*vector, 15),

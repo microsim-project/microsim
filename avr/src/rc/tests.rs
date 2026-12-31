@@ -11,7 +11,8 @@ use crate::device::Device;
 use crate::testing::{Board, build_for, in_peripheral, in_u1};
 use crate::{
     atmega16u2, atmega32u4, atmega168p, atmega328p, atmega2560, attiny13a, attiny24a, attiny25,
-    attiny44a, attiny45, attiny48, attiny84a, attiny85, attiny88, attiny2313a, attiny4313,
+    attiny44a, attiny45, attiny48, attiny84a, attiny85, attiny88, attiny261a, attiny461a,
+    attiny861a, attiny2313a, attiny4313,
 };
 
 /// OSCCAL in data memory on the ATmegas and on the ATtinys.
@@ -103,6 +104,17 @@ fn the_attiny84as_frequency_rises_over_both_ranges() {
 #[test]
 fn the_attiny48s_and_attiny88s_frequencies_rise_all_the_way() {
     for device in [attiny48::device(), attiny88::device()] {
+        for value in 0..0xFF {
+            assert!(factor(device, value, value + 1) > 1.0, "{} at {value:#x}", device.name);
+        }
+    }
+}
+
+/// Doc8197C section 6.5.1: "A setting of 0x00 gives the lowest frequency, and a
+/// setting of 0xFF gives the highest", as in figures 20-51, 20-102 and 20-153.
+#[test]
+fn the_frequencies_of_the_attiny261a_family_rise_all_the_way() {
+    for device in [attiny261a::device(), attiny461a::device(), attiny861a::device()] {
         for value in 0..0xFF {
             assert!(factor(device, value, value + 1) > 1.0, "{} at {value:#x}", device.name);
         }

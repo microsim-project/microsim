@@ -48,6 +48,11 @@
 //! chip's own that the comparator drives with ACO and ACIC: see
 //! [`crate::timer16`].
 //!
+//! The ATtiny261A, 461A and 861A have AIN0 to AIN2, of which ACM2:0 of ACSRB
+//! select both inputs, and ACME in the place of ACIC, in ACSRA (doc8197C
+//! section 14.2). Their timers select ACO with bits of their own (see
+//! [`crate::edge_detector`]).
+//!
 //! Reading ACO is a finding where the datasheet does not say what it is: with
 //! the bandgap reference on both inputs, with a negative input that is not
 //! defined, or with the reference on the negative input and nothing to switch
@@ -56,7 +61,9 @@
 //! DIDR1 disables the digital inputs of the comparator's pins (see
 //! [`crate::didr`]).
 //!
-//! Not modelled, and a fault: ACIC on a chip without a Timer/Counter1 to
+//! Not modelled, and a fault: the hysteresis that HSEL of ACSRB switches on,
+//! whose level the datasheet gives without saying how it lies about the
+//! crossing, and ACIC on a chip without a Timer/Counter1 to
 //! capture it. What section 25.2.2 warns can raise an interrupt is a fault too:
 //! a change of ACD or ACIS while ACIE is set. A write that sets ACIE changes
 //! them before it is. The reserved ACIS 01 and the reserved bits and inputs of
@@ -77,6 +84,9 @@ use crate::layout::{Layout, ModelledRegister};
 
 pub const ACSR: u16 = 0x50;
 pub const ACMUX: u16 = 0x7D;
+/// Where doc8197C chapter 21 has it. No other device's comparator or ADC has
+/// anything there.
+pub const ACSRB: u16 = 0x29;
 pub const DIDR1: u16 = 0x7F;
 
 // ACSR, section 25.2.2.
@@ -96,6 +106,11 @@ const FALLING: u8 = 0b10;
 /// ACMUX's CMUX2:0 (Atmel-7799E section 22.2.2).
 const CMUX: u8 = 0b111;
 
+/// ACSRB's bits (doc8197C section 14.2.2).
+const HSEL: u8 = 1 << 7;
+const HLEV: u8 = 1 << 6;
+const ACM: u8 = 0b111;
+
 const ACSR_REGISTER: ModelledRegister =
     ModelledRegister { name: "ACSR", bytes: &[ACSR], reset: None };
 const DIDR1_REGISTER: ModelledRegister =
@@ -107,6 +122,14 @@ pub const WITH_ADC: [ModelledRegister; 2] = [ACSR_REGISTER, DIDR1_REGISTER];
 
 /// That of one whose inputs DIDR0 of the ADC disables too.
 pub const WITHOUT_DIDR1: [ModelledRegister; 1] = [ACSR_REGISTER];
+
+/// Those of one that selects both of its inputs with ACSRB. The bits of the
+/// ADC's channels that DIDR0 has no place for are in its DIDR1.
+pub const WITH_ACSRB: [ModelledRegister; 3] = [
+    ModelledRegister { name: "ACSRA", bytes: &[ACSR], reset: None },
+    ModelledRegister { name: "ACSRB", bytes: &[ACSRB], reset: Some(0) },
+    DIDR1_REGISTER,
+];
 
 /// The registers of a comparator with a multiplexer of its own.
 pub const REGISTERS: [ModelledRegister; 3] = [
@@ -123,10 +146,9 @@ pub const WITHOUT_ACMUX: [ModelledRegister; 2] =
 /// What reads the inputs, in findings.
 const BY: &str = "the analog comparator";
 
-/// The nets of a comparator, but for its negative input.
+/// The nets of a comparator, but for its inputs.
 #[derive(Clone, Copy, Debug)]
 pub struct Wires {
-    pub ain0: NetId,
     /// The crossing that `Nets::crossing_add_movable` registered for it.
     pub crossing: InputId,
     pub gnd: NetId,
@@ -141,6 +163,14 @@ pub(crate) enum Negative {
     Bandgap,
     /// One that the datasheet does not give.
     Unknown,
+}
+
+/// The inputs of a comparator, as the registers select them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Inputs {
+    /// The positive input without ACBG.
+    pub positive: NetId,
+    pub negative: Negative,
 }
 
 /// The bandgap reference, as the chip's parameters have it for the run.
@@ -170,9 +200,9 @@ impl Bandgap {
     }
 }
 
-/// The drivers of the nets through which Timer/Counter1's input capture
-/// follows the comparator: high while ACIC is set, and while ACO is from the
-/// edge before.
+/// The drivers of the nets through which a timer follows the comparator: high
+/// while ACIC is set, on a chip that has it, and while ACO is from the edge
+/// before.
 ///
 /// An ATmega2560 on an Elegoo Mega 2560 board (`tests/firmware/analog-edges.c`)
 /// captures ACO in the cycle in which ACSR first reads it changed, as it
@@ -181,7 +211,7 @@ impl Bandgap {
 /// changes an edge before ACO does.
 #[derive(Clone, Copy, Debug)]
 pub struct Capture {
-    pub acic: DriverId,
+    pub acic: Option<DriverId>,
     pub aco: DriverId,
 }
 
@@ -235,9 +265,11 @@ pub struct Comparator {
     /// ADC, and whether it drives it high.
     trigger: Option<DriverId>,
     triggering: bool,
-    acic: bool,
-    /// The drivers of the nets that Timer/Counter1 captures from, where it
-    /// can, and what they were last asked to do: ACIC, then ACO.
+    /// Bit 2 of ACSR, which is ACIC, or with `has_acme` ACME.
+    bit2: bool,
+    has_acme: bool,
+    /// The drivers of the nets that a timer follows, where one can, and what
+    /// they were last asked to do: ACIC, then ACO.
     capture: Option<Capture>,
     capturing: Option<(bool, bool)>,
 }
@@ -265,7 +297,8 @@ impl Comparator {
             started: false,
             trigger: None,
             triggering: false,
-            acic: false,
+            bit2: false,
+            has_acme: false,
             capture: None,
             capturing: None,
         }
@@ -276,6 +309,17 @@ impl Comparator {
     pub(crate) fn with_capture(mut self, capture: Option<Capture>) -> Self {
         self.capture = capture;
         self
+    }
+
+    /// The comparator with ACME in the place of ACIC.
+    pub(crate) fn with_acme(mut self, has_acme: bool) -> Self {
+        self.has_acme = has_acme;
+        self
+    }
+
+    /// Whether ACME is set, on a chip that has it in ACSRA.
+    pub(crate) fn acme(&self) -> bool {
+        self.has_acme && self.bit2
     }
 
     /// The comparator with ACI triggering the ADC through `trigger`.
@@ -294,8 +338,8 @@ impl Comparator {
         }
         let Some(capture) = self.capture else { return };
         let (acic, aco) = self.capturing.unzip();
-        if acic != Some(self.acic) {
-            cx.drive(capture.acic, level(self.acic));
+        if let Some(driver) = capture.acic.filter(|_| acic != Some(self.bit2)) {
+            cx.drive(driver, level(self.bit2));
         }
         let next = match self.syncing {
             Some((edge, compared)) if edge <= cx.cycle + 1 => compared,
@@ -304,7 +348,7 @@ impl Comparator {
         if aco != Some(next) {
             cx.drive(capture.aco, level(next));
         }
-        self.capturing = Some((self.acic, next));
+        self.capturing = Some((self.bit2, next));
     }
 
     pub(crate) fn interrupts(&self) -> u64 {
@@ -345,23 +389,22 @@ impl Comparator {
         }
     }
 
-    /// What the registers have the comparator compare with `negative`, or
-    /// `None` with ACD, with the bandgap reference on both inputs or with a
+    /// What the registers have the comparator compare of `inputs`, or `None`
+    /// with ACD, with the bandgap reference on both inputs or with a
     /// negative input that nobody knows.
-    fn aim(&self, negative: Negative) -> Option<Aim> {
+    fn aim(&self, inputs: Inputs) -> Option<Aim> {
         if self.acd {
             return None;
         }
-        let Wires { ain0, gnd, .. } = self.wires;
+        let Inputs { positive: net, negative } = inputs;
+        let gnd = self.wires.gnd;
         let volts = self.bandgap.volts;
         match (self.acbg, negative) {
             (true, Negative::Net(net)) => Some(Aim { net, against: gnd, volts, inverted: true }),
             (false, Negative::Net(against)) => {
-                Some(Aim { net: ain0, against, volts: 0.0, inverted: false })
+                Some(Aim { net, against, volts: 0.0, inverted: false })
             }
-            (false, Negative::Bandgap) => {
-                Some(Aim { net: ain0, against: gnd, volts, inverted: false })
-            }
+            (false, Negative::Bandgap) => Some(Aim { net, against: gnd, volts, inverted: false }),
             (true, Negative::Bandgap) | (_, Negative::Unknown) => None,
         }
     }
@@ -370,7 +413,7 @@ impl Comparator {
     /// crossing as the registers say, and see whether the comparison has
     /// changed. Returns the edge at which ACO or ACI changes next, if one is
     /// still to come.
-    fn compare(&mut self, negative: Negative, cx: &mut BusCx) -> Option<u64> {
+    fn compare(&mut self, inputs: Inputs, cx: &mut BusCx) -> Option<u64> {
         if let Some((edge, level)) = self.syncing
             && edge <= cx.cycle
         {
@@ -378,7 +421,7 @@ impl Comparator {
             self.take(level, edge, cx.cycle);
         }
         self.flag(cx.cycle);
-        let aim = self.aim(negative);
+        let aim = self.aim(inputs);
         let gnd = self.wires.gnd;
         let target = aim.unwrap_or(Aim { net: gnd, against: gnd, volts: 1.0, inverted: false });
         let moved = self.aimed != Some(target);
@@ -438,16 +481,11 @@ impl Comparator {
         false
     }
 
-    /// Read ACSR, with `negative` selected and the bandgap reference on since
+    /// Read ACSR, with `inputs` selected and the bandgap reference on since
     /// `bandgap_since`.
-    pub(crate) fn read(
-        &self,
-        negative: Negative,
-        bandgap_since: Option<Time>,
-        cx: &mut BusCx,
-    ) -> u8 {
+    pub(crate) fn read(&self, inputs: Inputs, bandgap_since: Option<Time>, cx: &mut BusCx) -> u8 {
         if !self.acd {
-            self.check(negative, bandgap_since, cx);
+            self.check(inputs, bandgap_since, cx);
         }
         self.bits()
     }
@@ -460,10 +498,10 @@ impl Comparator {
     /// brown-out detector do so. The ATmega32U4 resets to it, so that reading
     /// ACSR for its other bits is no finding while AIN0 floats, and ACO is
     /// noise anyway.
-    fn check(&self, negative: Negative, bandgap_since: Option<Time>, cx: &mut BusCx) {
+    fn check(&self, inputs: Inputs, bandgap_since: Option<Time>, cx: &mut BusCx) {
         let undefined = |by| Finding::undefined_register(cx.time(), by);
-        let positive_only = !self.acbg && negative == Negative::Bandgap;
-        if self.aim(negative).is_none() {
+        let positive_only = !self.acbg && inputs.negative == Negative::Bandgap;
+        if self.aim(inputs).is_none() {
             cx.report(undefined("the analog comparator's ACO without two inputs it can compare"));
         } else if positive_only && bandgap_since.is_none() && !self.bandgap.always_on {
             if self.clear {
@@ -483,7 +521,7 @@ impl Comparator {
             | bit(self.aco, ACO)
             | bit(self.aci, ACI)
             | bit(self.acie, ACIE)
-            | bit(self.acic, ACIC)
+            | bit(self.bit2, ACIC)
             | self.acis
     }
 
@@ -493,8 +531,7 @@ impl Comparator {
         if acis == RESERVED {
             return undefined("the analog comparator's reserved ACIS 01");
         }
-        let acic = value & ACIC != 0;
-        if acic && self.capture.is_none() {
+        if !self.has_acme && value & ACIC != 0 && self.capture.is_none() {
             return unmodelled("the analog comparator as Timer/Counter1's input capture (ACIC)");
         }
         if self.acie && (acd != self.acd || acis != self.acis) {
@@ -511,7 +548,7 @@ impl Comparator {
             self.acbg_since = None;
         }
         (self.acd, self.acbg, self.acie, self.acis) = (acd, acbg, value & ACIE != 0, acis);
-        self.acic = acic;
+        self.bit2 = value & ACIC != 0;
         Ok(())
     }
 }
@@ -524,12 +561,49 @@ fn unmodelled<T>(what: &'static str) -> Result<T, PeripheralFault> {
     Err(PeripheralFault::Unmodelled { what })
 }
 
+/// ACSRB, which selects the inputs of a comparator with three pins, by number:
+/// AIN0 to AIN2.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Acsrb(u8);
+
+impl Acsrb {
+    pub(crate) fn read(self) -> u8 {
+        self.0
+    }
+
+    pub(crate) fn write(&mut self, value: u8) -> Result<(), PeripheralFault> {
+        if value & HSEL != 0 {
+            return unmodelled("the analog comparator's hysteresis (ACSRB HSEL)");
+        }
+        self.0 = value & (HLEV | ACM);
+        Ok(())
+    }
+
+    /// The positive and the negative input (doc8197C table 14-1).
+    pub(crate) fn pins(self) -> (usize, usize) {
+        match self.0 & ACM {
+            0b000 => (0, 1),
+            0b001 => (0, 2),
+            0b010 => (1, 0),
+            0b011 => (1, 2),
+            0b100 => (2, 0),
+            _ => (2, 1),
+        }
+    }
+
+    /// The positive input where the ADC's multiplexer selects the negative one,
+    /// but for ACM 001, which table 14-1 leaves out.
+    pub(crate) fn positive(self) -> Option<usize> {
+        (self.0 & ACM != 0b001).then_some(self.pins().0)
+    }
+}
+
 /// The registers of a peripheral with a comparator.
 pub(crate) trait Compares: Registers {
     fn comparator(&mut self) -> &mut Comparator;
 
-    /// The negative input that the registers select.
-    fn negative(&self) -> Negative;
+    /// The inputs that the registers select.
+    fn inputs(&self) -> Inputs;
 }
 
 /// Compare, and again when an input, the settings or ACO's synchroniser
@@ -537,9 +611,9 @@ pub(crate) trait Compares: Registers {
 pub(crate) async fn behaviour<R: Compares>(cx: &Cx<R>) {
     loop {
         let (wake, net) = cx.access(|regs, bus| {
-            let negative = regs.negative();
+            let inputs = regs.inputs();
             let comparator = regs.comparator();
-            let wake = comparator.compare(negative, bus);
+            let wake = comparator.compare(inputs, bus);
             comparator.drive(bus);
             (wake, comparator.aimed.map(|aim| aim.net))
         });
@@ -553,6 +627,7 @@ pub(crate) async fn behaviour<R: Compares>(cx: &Cx<R>) {
 pub struct Regs {
     layout: Layout,
     comparator: Comparator,
+    ain0: NetId,
     /// The nets of AIN1 on, which ACMUX selects from.
     negatives: Vec<NetId>,
     cmux: u8,
@@ -563,23 +638,24 @@ pub type Ac = Async<Regs>;
 
 /// The comparator with its registers where a device has them.
 ///
-/// Its interrupt is at `vector`, and it compares `wires` with one of
-/// `negatives`, AIN1 on, as `parameters` have it. Timer/Counter1 captures it
-/// through `capture`, where it can. DIDR1 disables `didr1`, and on a chip
-/// without ACMUX, which `negatives` of AIN1 alone tell, it is not known what an
+/// Its interrupt is at `vector`, and it compares the first of `inputs`, AIN0,
+/// with one of the others, AIN1 on, as `parameters` have it. Timer/Counter1
+/// captures it through `capture`, where it can. DIDR1 disables `didr1`, and on
+/// a chip without ACMUX, which AIN1 alone tells, it is not known what an
 /// interrupt on such a pin sees (doc8246B section 17.1.2 and table 10-7).
 pub fn placed(
     layout: Layout,
     vector: u32,
     wires: Wires,
-    negatives: Vec<NetId>,
+    inputs: &[NetId],
     didr1: didr::Bits,
     parameters: Parameters,
     capture: Option<Capture>,
 ) -> Ac {
     let Parameters { bandgap, delay } = parameters;
     let comparator = Comparator::new(vector, wires, bandgap, delay).with_capture(capture);
-    let regs = Regs { layout, comparator, negatives, cmux: 0, didr1: Didr::new(didr1) };
+    let (ain0, negatives) = (inputs[0], inputs[1..].to_vec());
+    let regs = Regs { layout, comparator, ain0, negatives, cmux: 0, didr1: Didr::new(didr1) };
     Async::new(regs, async |cx: Cx<Regs>| {
         cx.access(|regs, bus| {
             if regs.negatives.len() == 1 {
@@ -596,8 +672,9 @@ impl Compares for Regs {
         &mut self.comparator
     }
 
-    fn negative(&self) -> Negative {
-        Negative::Net(self.negatives[usize::from(self.cmux)])
+    fn inputs(&self) -> Inputs {
+        let negative = Negative::Net(self.negatives[usize::from(self.cmux)]);
+        Inputs { positive: self.ain0, negative }
     }
 }
 
@@ -619,7 +696,7 @@ impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Ok(u32::from(match self.layout.model(addr as u16) {
-            ACSR => self.comparator.read(self.negative(), self.comparator.acbg_since, cx),
+            ACSR => self.comparator.read(self.inputs(), self.comparator.acbg_since, cx),
             ACMUX => self.cmux,
             DIDR1 => self.didr1.read(),
             addr => unreachable!("not a comparator register: {addr:#x}"),

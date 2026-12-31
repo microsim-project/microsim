@@ -1,0 +1,6 @@
+# The PLL that clocks Timer/Counter1 and the chip. Doc8197C sections 6.1.5 and
+# 6.2.2.
+
+[register]
+# 12.12.6: PLLE resets to 0, or to 1 if the PLL is the system clock.
+PLLCSR = { reset = "0b0000_00X0", checked = true }

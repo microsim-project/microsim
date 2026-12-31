@@ -411,7 +411,7 @@ impl FastTimer {
                 what: "changing Timer/Counter1's clock while it counts (PLLCSR)",
             });
         }
-        let unusable = self.clock.unusable(cycle, cx.clock);
+        let unusable = self.clock.unusable(3, cycle, cx.clock);
         unusable.map_or(Ok(()), |what| Err(PeripheralFault::Undefined { what }))
     }
 

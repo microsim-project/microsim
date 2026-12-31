@@ -1,0 +1,15 @@
+# The analog comparator, both of whose inputs a register selects. Doc8197C
+# chapter 14.
+
+# Table 9-1.
+interrupts = ["ANA_COMP"]
+
+# Table 10-3: AIN0 to AIN2 are the comparator's inputs.
+signals = { "AIN{i}" = "in" }
+
+[register]
+# 14.2.1: ACO, the comparator's output, is N/A after reset.
+ACSRA = { reset = "0b00X0_0000", checked = true }
+ACSRB = { reset = 0x00, checked = true }          # 14.2.2
+# 14.2.4 and 15.13.6, where all of its bits are those of the ADC's inputs.
+DIDR1 = { reset = 0x00, checked = true }

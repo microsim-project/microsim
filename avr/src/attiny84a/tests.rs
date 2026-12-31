@@ -11,7 +11,7 @@ use crate::asm::Asm;
 use crate::device::{Model, Pin, SignalPin};
 use crate::spm::Sections;
 use crate::testing::{Board, build_for, in_peripheral, in_u1, step_to};
-use crate::{adc, atmega328p, exint, wdt};
+use crate::{adc, atmega328p, exint, usi, wdt};
 
 // The registers' addresses in data memory, chapter 22.
 const PORTA: u16 = 0x3B;
@@ -175,18 +175,18 @@ fn the_models_have_the_attiny84as_vectors_and_pins() {
             Model::System { .. } | Model::Gpior { .. } | Model::Gtccr { .. } => {}
             // Table 10-3: ADC0 to ADC7 are PA0 to PA7, AIN0 is PA1, AIN1 PA2
             // and AREF PA0.
-            Model::Adc { vector, kind, inputs, comparator, ain0, ain1, aref, .. } => {
+            Model::Adc { vector, kind, inputs, comparator, ain, aref, .. } => {
                 assert_eq!((*vector, *comparator), (13, 12));
                 assert_eq!(*kind, adc::Kind::Attiny24);
                 let pa = |bit| Some(SignalPin::Port(pin('A', bit)));
                 assert_eq!(*inputs, (0..8).map(pa).collect::<Vec<_>>());
-                assert_eq!((*ain0, *ain1), (pin('A', 1), Some(pin('A', 2))));
+                assert_eq!(*ain, [pin('A', 1), pin('A', 2)]);
                 assert_eq!(*aref, Some(pin('A', 0)));
             }
-            Model::Usi { vectors, data_in, data_out, usck, .. } => {
+            Model::Usi { vectors, pins, .. } => {
                 assert_eq!((vectors.start, vectors.overflow), (15, 16));
-                let pins = [data_in, data_out, usck].map(|pin| *pin);
-                assert_eq!(pins, [6, 5, 4].map(|bit| pin('A', bit)));
+                let [data_in, data_out, usck] = [6, 5, 4].map(|bit| pin('A', bit));
+                assert_eq!(*pins, [usi::Pins { data_in, data_out, usck }]);
             }
             Model::Spm { flash, .. } => {
                 assert_eq!((flash.page_words, flash.words), (32, 0x1000));

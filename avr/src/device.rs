@@ -31,8 +31,8 @@ use crate::revision::chip_as;
 use crate::sleep::Mode;
 use crate::system::{self, BodWakeUp, Control, System};
 use crate::{
-    adc, comparator, cpu, exint, fast_timer, gtccr, power, spi, spm, timer8, timer10, timer16, twi,
-    usart, usb, usi, wdt, xmem,
+    adc, comparator, cpu, exint, fast_timer, gtccr, power, spi, spm, timer8, timer8_16, timer10,
+    timer16, twi, usart, usb, usi, wdt, xmem,
 };
 
 /// The first data-space address after the CPU's registers r0 to r31.
@@ -336,12 +336,22 @@ pub(crate) enum Model {
         /// The pin of each output, in the order of [`fast_timer::PINS`].
         outputs: [Option<Pin>; 4],
     },
+    /// Timer/Counter0 of the ATtiny261A family.
+    Timer8Or16 {
+        layout: Layout,
+        vectors: timer8_16::Vectors,
+        icp: Pin,
+        t: Option<Pin>,
+    },
     Timer10 {
         layout: Layout,
         vectors: timer10::Vectors,
         /// The pins of the outputs in the order of `timer10::PINS`, /OC4A,
         /// OC4A, /OC4B, OC4B, /OC4D and OC4D, where they have one.
         outputs: [Option<Pin>; 6],
+        /// The vector of the fault protection, and the pin that triggers it,
+        /// where the unit is modelled.
+        protection: Option<(u32, Pin)>,
     },
     Usb {
         kind: usb::Kind,
@@ -433,10 +443,8 @@ pub(crate) enum Model {
     Usi {
         layout: Layout,
         vectors: usi::Vectors,
-        /// The pins of DI, which is SDA too, of DO, and of USCK, which is SCL.
-        data_in: Pin,
-        data_out: Pin,
-        usck: Pin,
+        /// Its sets of pins, of which USIPOS selects one where there are two.
+        pins: Vec<usi::Pins>,
     },
     Eeprom {
         layout: Layout,
@@ -461,11 +469,10 @@ pub(crate) enum Model {
         /// The pins of its channels from ADC0 on, or `None` for one that the
         /// chip or the part's package has no pin for.
         inputs: Vec<Option<SignalPin>>,
-        /// The comparator's vector, and the pins of AIN0 and, where there is
-        /// one, AIN1.
+        /// The comparator's vector, and the pins of AIN0 to AIN2, of which
+        /// every chip has the first.
         comparator: u32,
-        ain0: Pin,
-        ain1: Option<Pin>,
+        ain: Vec<Pin>,
         /// The port pin that AREF shares, if it does.
         aref: Option<Pin>,
     },
@@ -600,7 +607,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 28] = [
+const MODELS: [(&str, Plan); 31] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
@@ -611,12 +618,15 @@ const MODELS: [(&str, Plan); 28] = [
     ("adc_bipolar", adc_plan),
     ("adc_polarity", adc_plan),
     ("adc_internal", adc_plan),
+    ("adc_gain", adc_plan),
     ("ac", ac_plan),
     ("tc8", timer8_plan),
     ("tc8_async", timer8_async_plan),
     ("tc8_compare", timer8_compare_plan),
+    ("tc8_16", timer8_16_plan),
     ("tc16", timer16_plan),
     ("tc10", timer10_plan),
+    ("tc10_protected", timer10_protected_plan),
     ("tc8_fast", fast_timer_plan),
     ("usart", usart_plan),
     ("spi", spi_plan),
@@ -696,6 +706,10 @@ fn exint_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
             *vector = Some(planner.vector(peripheral, &format!("PCINT{group}"))?);
         }
     }
+    if has("PCINT") {
+        let vector = planner.vector(peripheral, "PCINT")?;
+        vectors.pcint[..3].fill(Some(vector));
+    }
     let general = peripheral.registers.iter().any(|register| register.name == "GIMSK");
     if general && vectors.int[2..].iter().any(Option::is_some) {
         return unsupported(format!("{name} has GIMSK for more than INT0 and INT1"));
@@ -714,7 +728,9 @@ fn exint_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
     }
     let mut pcint = Vec::new();
     for (index, pin) in planner.signals(peripheral, "PCINT")? {
-        let place = pcint_place(peripheral, index);
+        // PCINT12 on are a group of their own: see `exint::Vectors::is_joined`.
+        let apart = if vectors.is_joined() && index >= 12 { 8 } else { 0 };
+        let place = pcint_place(peripheral, index) + apart;
         let group = place as usize / 8;
         if vectors.pcint.get(group).copied().flatten().is_none() {
             return unsupported(format!("{name} has PCINT{index}, but no vector PCINT{group}"));
@@ -826,15 +842,19 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let Some(ac) = chip.peripherals.iter().find(|p| p.kind == "ac") else {
         return unsupported(format!("{} has no analog comparator for {name}", chip.name));
     };
-    let ain1 = planner.optional_pin(ac, "AIN1")?;
+    let mut ain = vec![planner.signal(ac, "AIN0")?];
+    for signal in ["AIN1", "AIN2"] {
+        ain.extend(planner.optional_pin(ac, signal)?);
+    }
     let has_didr2 = peripheral.registers.iter().any(|register| register.name == "DIDR2");
-    let kind = match (&peripheral.kind[..], has_didr2, ain1) {
+    let kind = match (&peripheral.kind[..], has_didr2, ain.len()) {
         ("adc_single_ended", ..) => adc::Kind::Attiny13,
         ("adc_bipolar", ..) => adc::Kind::Attiny24,
         ("adc_polarity", ..) => adc::Kind::Attiny25,
         ("adc_internal", ..) => adc::Kind::Attiny48,
-        (_, true, Some(_)) => adc::Kind::Atmega640,
-        (_, true, None) => adc::Kind::Atmega16u4,
+        ("adc_gain", ..) => adc::Kind::Attiny261,
+        (_, true, 2..) => adc::Kind::Atmega640,
+        (_, true, _) => adc::Kind::Atmega16u4,
         (_, false, _) => adc::Kind::Atmega48,
     };
     let mut inputs = Vec::new();
@@ -855,19 +875,19 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         adc::Kind::Attiny13 | adc::Kind::Attiny24 | adc::Kind::Attiny25 => {
             &comparator::WITHOUT_DIDR1[..]
         }
+        adc::Kind::Attiny261 => &comparator::WITH_ACSRB[..],
         _ => &comparator::WITH_ADC[..],
     };
     let parts = [(peripheral, kind.registers()), (ac, compares)];
     let (layout, addresses) = planner.layout_of(name, &parts)?;
     let vector = planner.vector(peripheral, "ADC")?;
     let comparator = planner.vector_of(ac, &["ANALOG_COMP", "ANA_COMP"])?;
-    let ain0 = planner.signal(ac, "AIN0")?;
     // AREF shares a pin where the peripheral has it as a signal.
     let aref = match kind {
         kind if kind.is_bipolar() => Some(planner.signal(peripheral, "AREF")?),
         _ => None,
     };
-    let model = Model::Adc { layout, vector, kind, inputs, comparator, ain0, ain1, aref };
+    let model = Model::Adc { layout, vector, kind, inputs, comparator, ain, aref };
     planner.add(name, addresses, model);
     Ok(())
 }
@@ -986,11 +1006,60 @@ fn timer16_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<
     Ok(())
 }
 
+/// Timer/Counter0 of the ATtiny261A family, of 8 or 16 bits.
+fn timer8_16_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let flags = [
+        (timer8_16::TOV, "TOV{n}", "TOIE{n}"),
+        (timer8_16::OCFA, "OCF{n}A", "OCIE{n}A"),
+        (timer8_16::OCFB, "OCF{n}B", "OCIE{n}B"),
+        (timer8_16::ICF, "ICF{n}", "TICIE{n}"),
+    ];
+    let (layout, addresses) = planner.timer_layout(peripheral, &timer8_16::REGISTERS, &flags)?;
+    let vector = |vector| planner.vector(peripheral, vector);
+    let vectors = timer8_16::Vectors {
+        compa: vector("COMPA")?,
+        compb: vector("COMPB")?,
+        ovf: vector("OVF")?,
+        capt: vector("CAPT")?,
+    };
+    let icp = planner.signal(peripheral, "ICP")?;
+    let t = planner.optional_pin(peripheral, "T")?;
+    planner.add(name, addresses, Model::Timer8Or16 { layout, vectors, icp, t });
+    Ok(())
+}
+
+/// The 10-bit high speed timer of the ATtiny261A family, with its fault
+/// protection.
+fn timer10_protected_plan(
+    planner: &mut Planner,
+    peripheral: &desc::Peripheral,
+) -> Result<(), Error> {
+    let flags = [
+        (timer10::TOV, "TOV{n}", "TOIE{n}"),
+        (timer10::OCFA, "OCF{n}A", "OCIE{n}A"),
+        (timer10::OCFB, "OCF{n}B", "OCIE{n}B"),
+        (timer10::OCFD, "OCF{n}D", "OCIE{n}D"),
+    ];
+    let vector = planner.vector_of(peripheral, &["FAULT_PROTECTION"])?;
+    let fault = planner.signal(peripheral, "FAULT")?;
+    let placed = planner.timer_layout(peripheral, &timer10::REGISTERS, &flags)?;
+    timer10_add(planner, peripheral, placed, Some((vector, fault)))
+}
+
 /// The 10-bit high speed timer. Its fault protection interrupt has no
 /// vector in the model, as the unit is not modelled.
 fn timer10_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
-    let name = &peripheral.name;
-    let (layout, addresses) = planner.layout(peripheral, name, &timer10::REGISTERS)?;
+    let placed = planner.layout(peripheral, &peripheral.name, &timer10::REGISTERS)?;
+    timer10_add(planner, peripheral, placed, None)
+}
+
+fn timer10_add(
+    planner: &mut Planner,
+    peripheral: &desc::Peripheral,
+    (layout, addresses): (Layout, Vec<u16>),
+    protection: Option<(u32, Pin)>,
+) -> Result<(), Error> {
     let vector = |vector| planner.vector(peripheral, vector);
     let vectors = timer10::Vectors {
         compa: vector("COMPA")?,
@@ -1002,7 +1071,8 @@ fn timer10_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<
     for (i, signal) in ["_OCA", "OCA", "_OCB", "OCB", "_OCD", "OCD"].into_iter().enumerate() {
         outputs[i] = planner.optional_pin(peripheral, signal)?;
     }
-    planner.add(name, addresses, Model::Timer10 { layout, vectors, outputs });
+    let model = Model::Timer10 { layout, vectors, outputs, protection };
+    planner.add(&peripheral.name, addresses, model);
     Ok(())
 }
 
@@ -1075,13 +1145,25 @@ fn spi_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
 /// The USI, with its pins under the names of the three-wire mode.
 fn usi_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
-    let (layout, addresses) = planner.layout(peripheral, name, &usi::REGISTERS)?;
+    let mut registers = usi::REGISTERS.to_vec();
+    let has_usipp = has_register(peripheral, usi::USIPP_REGISTER.name);
+    registers.extend(has_usipp.then_some(usi::USIPP_REGISTER));
+    let (layout, addresses) = planner.layout(peripheral, name, &registers)?;
     let start = planner.vector_of(peripheral, &["USI_STR", "USI_START"])?;
     let overflow = planner.vector(peripheral, "USI_OVF")?;
-    let [data_in, data_out, usck] =
-        ["DI", "DO", "USCK"].map(|signal| planner.signal(peripheral, signal));
+    let pins = |[data_in, data_out, usck]: [&str; 3]| -> Result<usi::Pins, Error> {
+        Ok(usi::Pins {
+            data_in: planner.signal(peripheral, data_in)?,
+            data_out: planner.signal(peripheral, data_out)?,
+            usck: planner.signal(peripheral, usck)?,
+        })
+    };
+    let mut sets = vec![pins(["DI", "DO", "USCK"])?];
+    if has_usipp {
+        sets.push(pins(["DI_ALT", "DO_ALT", "USCK_ALT"])?);
+    }
     let vectors = usi::Vectors { start, overflow };
-    let model = Model::Usi { layout, vectors, data_in: data_in?, data_out: data_out?, usck: usck? };
+    let model = Model::Usi { layout, vectors, pins: sets };
     planner.add(name, addresses, model);
     Ok(())
 }

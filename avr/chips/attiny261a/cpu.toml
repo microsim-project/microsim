@@ -1,0 +1,36 @@
+# The registers the ATDF groups as the CPU's: the core's, the clock's, power
+# management's, the reset's, self-programming's and debugWIRE's. Doc8197C.
+
+# Section 7.2: MCUCR has BODS and BODSE, with which firmware turns off the
+# brown-out detector in sleep, and the chip then takes approximately 60 us to
+# wake. Section 4.5: a chip whose data space is small enough has SPL alone.
+variants = ["bod_sleep", "bod_sleep_short_sp"]
+
+# Table 9-1 has no vector for self-programming.
+interrupts = []
+
+# Table 10-6: CLKO is the system clock output. XTAL1 is the input of the
+# oscillator's inverting amplifier, or of an external clock, which the datasheet
+# calls CLKI, and XTAL2 its output, section 6.2.
+signals = { CLKO = "out", XTAL1 = "in", XTAL2 = "out" }
+
+[register]
+GPIOR0 = { reset = 0x00, checked = true } # 5.5.7
+GPIOR1 = { reset = 0x00, checked = true } # 5.5.6
+GPIOR2 = { reset = 0x00, checked = true } # 5.5.5
+DWDR = { reset = 0x00, checked = true }   # 16.6.1
+# 6.5.2: CLKPS is 0000 or 0011 as the CKDIV8 fuse is unprogrammed or
+# programmed.
+CLKPR = { reset = "0b0000_XXXX", checked = true }
+# 6.5.1: a calibration value for each device.
+OSCCAL = { reset = "0xXX", checked = true }
+# 8.5.1: the flags say which reset it was.
+MCUSR = { reset = "0b0000_XXXX", checked = true }
+MCUCR = { reset = 0x00, checked = true }          # 7.5.1, 9.3.1 and 10.3.1
+PRR = { reset = 0x00, checked = true }            # 7.5.2
+# 17.9.1: bits 7 to 5 are reserved, of which bit 5 is RSIG on other chips.
+SPMCSR = { reset = 0x00, fields = { CTPB = 4, RFLB = 3, PGWRT = 2, PGERS = 1, SPMEN = 0 }, checked = true }
+# 4.5.1: RAMEND, which each chip gives.
+SP = { size = 16, reset = "0xXXXX", variants = ["bod_sleep"], checked = true }
+SPL = { reset = "0xXX", variants = ["bod_sleep_short_sp"], checked = true }
+SREG = { reset = 0x00, checked = true }                                        # 4.3.1

@@ -191,12 +191,15 @@ fn after_power_down_the_pll_locks_anew() {
 fn a_system_clock_of_a_third_of_pck_is_too_fast() {
     let unusable = |hz, setup| {
         let timer = running(CpuSource::Other, setup).timer_clock();
-        timer.unusable(1_000_000, &Clock::new(hz))
+        timer.unusable(3, 1_000_000, &Clock::new(hz))
     };
     assert_eq!(unusable(20_000_000, 0), None);
     assert_eq!(unusable(10_000_000, LSM), None);
     assert!(unusable(11_000_000, LSM).is_some());
-    assert_eq!(running(CpuSource::Rc, LSM).timer_clock().unusable(1000, &Clock::new(RC_HZ)), None);
+    assert_eq!(
+        running(CpuSource::Rc, LSM).timer_clock().unusable(3, 1000, &Clock::new(RC_HZ)),
+        None
+    );
 }
 
 /// A timer that counts before the PLL has locked is a fault.
@@ -205,8 +208,8 @@ fn counting_before_the_lock_is_undefined() {
     let mut pll = running(CpuSource::Rc, 0);
     pll.halt();
     let clock = Clock::new(RC_HZ);
-    assert!(pll.timer_clock().unusable(8000, &clock).unwrap().contains("off"));
+    assert!(pll.timer_clock().unusable(3, 8000, &clock).unwrap().contains("off"));
     pll.resume(8000, &clock);
-    assert!(pll.timer_clock().unusable(8000, &clock).unwrap().contains("locks"));
-    assert_eq!(pll.timer_clock().unusable(8800, &clock), None);
+    assert!(pll.timer_clock().unusable(3, 8000, &clock).unwrap().contains("locks"));
+    assert_eq!(pll.timer_clock().unusable(3, 8800, &clock), None);
 }

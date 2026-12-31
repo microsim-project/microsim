@@ -13,7 +13,7 @@ use crate::asm::Asm;
 use crate::device::{Model, Pin, SignalPin};
 use crate::spm::Sections;
 use crate::testing::{Board, WATCHDOG_HZ, build_for, in_peripheral, in_u1, step_to};
-use crate::{exint, wdt};
+use crate::{exint, usi, wdt};
 
 // The registers' addresses in data memory, chapter 24.
 const DIDR: u16 = 0x21;
@@ -204,10 +204,10 @@ fn the_models_have_the_attiny4313s_vectors_and_pins() {
             Model::Gtccr { bits, timers } => {
                 assert_eq!((*bits, timers.synchronous.len()), (1, 2));
             }
-            Model::Usi { vectors, data_in, data_out, usck, .. } => {
+            Model::Usi { vectors, pins, .. } => {
                 assert_eq!((vectors.start, vectors.overflow), (15, 16));
-                let pins = [data_in, data_out, usck].map(|pin| *pin);
-                assert_eq!(pins, [5, 6, 7].map(|bit| pin('B', bit)));
+                let [data_in, data_out, usck] = [5, 6, 7].map(|bit| pin('B', bit));
+                assert_eq!(*pins, [usi::Pins { data_in, data_out, usck }]);
             }
             Model::Spm { flash, .. } => {
                 assert_eq!((flash.page_words, flash.words), (32, 0x0800));

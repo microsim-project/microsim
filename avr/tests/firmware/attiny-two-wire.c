@@ -1,14 +1,14 @@
 // Four registers behind a two-wire slave at address 0x2A, made with the USI of
-// an ATtiny84A, ATtiny85 or ATtiny4313, with a clock of 8 MHz.
+// an ATtiny84A, ATtiny85, ATtiny4313 or ATtiny861A, with a clock of 8 MHz.
 //
 // The first byte written sets the register's number, and each byte after it,
 // written or read, moves on to the next. PA0 to PA3 of the ATtiny84A, PB1, PB3
-// and PB4 of the ATtiny85, or PB0 to PB3 of the ATtiny4313, show the low bits of
-// register 0. The CPU is in power-down mode between transfers, from which the
-// start condition wakes it.
+// and PB4 of the ATtiny85, PB0 to PB3 of the ATtiny4313, or PB3 to PB6 of the
+// ATtiny861A, show the low bits of register 0. The CPU is in power-down mode
+// between transfers, from which the start condition wakes it.
 //
-// Follows the steps of DS40002269A section 14.3.4, doc2586Q section 15.3.4 and
-// doc8246B section 16.3.4.
+// Follows the steps of DS40002269A section 14.3.4, doc2586Q section 15.3.4,
+// doc8246B section 16.3.4 and doc8197C section 13.3.4.
 #include <avr/cpufunc.h>
 #include <avr/interrupt.h>
 #include <avr/io.h>
@@ -35,6 +35,16 @@
 #define LEDS_OF(byte) ((byte) & LEDS)
 #define USI_STR_vect USI_START_vect
 #define USI_OVF_vect USI_OVERFLOW_vect
+#elif defined __AVR_ATtiny261A__ || defined __AVR_ATtiny461A__ || defined __AVR_ATtiny861A__
+#define PORT PORTB
+#define DDR DDRB
+#define PIN PINB
+#define SDA (1 << PB0)
+#define SCL (1 << PB2)
+#define LEDS 0x78
+#define LEDS_OF(byte) ((byte) << 3 & LEDS)
+#define USI_STR_vect USI_START_vect
+#define ACSR ACSRA
 #else
 #define PORT PORTA
 #define DDR DDRA

@@ -178,11 +178,11 @@ fn the_models_have_the_attiny13as_vectors_and_pins() {
                 assert_eq!((*vector, *kind), (8, wdt::Kind::Single));
             }
             Model::System { .. } | Model::Gtccr { bits: 0x81, .. } => {}
-            Model::Adc { vector, kind, inputs, comparator, ain0, ain1, aref, .. } => {
+            Model::Adc { vector, kind, inputs, comparator, ain, aref, .. } => {
                 assert_eq!((*vector, *comparator), (9, 5));
                 assert_eq!(*kind, adc::Kind::Attiny13);
                 assert_eq!(*inputs, [5, 2, 4, 3].map(|bit| Some(SignalPin::Port(pin(bit)))));
-                assert_eq!((*ain0, *ain1, *aref), (pin(0), Some(pin(1)), None));
+                assert_eq!((ain, *aref), (&vec![pin(0), pin(1)], None));
             }
             Model::Spm { flash, .. } => {
                 assert_eq!((flash.page_words, flash.words), (16, 0x0200));

@@ -14,6 +14,8 @@ use crate::asm::Asm;
 use crate::attiny84a::{PART, Standalone, device};
 use crate::testing::{Board, build_for, in_peripheral, in_u1};
 
+mod attiny861a;
+
 const DIDR0: u16 = 0x21;
 const PRR: u16 = 0x20;
 const PINA: u16 = 0x39;

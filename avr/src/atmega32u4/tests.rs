@@ -64,8 +64,10 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             Model::Ac { .. } => panic!("the ATmega32U4's comparator is the ADC's"),
             Model::Portcr { .. } => panic!("the ATmega32U4 has no PORTCR"),
             Model::Usi { .. } => panic!("the ATmega32U4 has no USI"),
-            Model::FastTimer { .. } => panic!("the ATmega32U4 has no such timer"),
-            Model::Adc { vector, kind, inputs, comparator, ain0, ain1, .. } => {
+            Model::FastTimer { .. } | Model::Timer8Or16 { .. } => {
+                panic!("the ATmega32U4 has no such timer")
+            }
+            Model::Adc { vector, kind, inputs, comparator, ain, .. } => {
                 assert_eq!((*vector, *kind, *comparator), (29, adc::Kind::Atmega16u4, 28));
                 let pins = [
                     (0, 'F', 0),
@@ -86,7 +88,7 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
                     expected[channel] = Some(SignalPin::Port(pin(port, bit)));
                 }
                 assert_eq!(*inputs, expected);
-                assert_eq!((*ain0, *ain1), (pin('E', 6), None));
+                assert_eq!(*ain, [pin('E', 6)]);
             }
             Model::Exint { vectors, int, pcint, .. } => {
                 let mut expected = exint::Vectors { int: [None; 8], pcint: [None; 4] };

@@ -1,5 +1,9 @@
-//! The 10-bit high speed Timer/Counter4 of the ATmega16U4 and ATmega32U4,
-//! Atmel-7766J chapter 15.
+//! The 10-bit high speed timer: Timer/Counter4 of the ATmega16U4 and
+//! ATmega32U4, Atmel-7766J chapter 15, and Timer/Counter1 of the ATtiny261A,
+//! 461A and 861A, doc8197C chapter 12.
+//!
+//! The sections below are Atmel-7766J's. What the ATtinys' timer has otherwise
+//! is under its own heading.
 //!
 //! As the 16-bit timers (`timer16.rs`), the timer is not stepped every
 //! cycle. It records the cycle up to which it has counted, catches up when
@@ -14,8 +18,8 @@
 //! complementary outputs /OC4A, /OC4B and /OC4D with the dead time
 //! generators, and the overflow and compare interrupt flags.
 //!
-//! Not modelled, and a fault when selected: the fault protection unit
-//! (TCCR4D), and the register update lock and enhanced mode (TCCR4E).
+//! Not modelled, and a fault when selected: the ATmega32U4's fault protection
+//! unit (TCCR4D), and the register update lock and enhanced mode (TCCR4E).
 //!
 //! TOV4, OCF4A, OCF4B and OCF4D trigger the ADC (section 24.9.4), as the flags
 //! of the other timers do: see [`crate::adc`].
@@ -52,6 +56,30 @@
 //! The model leaves the delays out: a register acts at the cycle it is
 //! accessed, as the 16-bit timers' do.
 // TODO: measure the synchronisers' delays on hardware.
+//!
+//! # On the ATtiny261A, 461A and 861A
+//!
+//! - PCKE of PLLCSR selects PCK, of 64 or 32 MHz ([`crate::fast_pll`]).
+//! - The flags and their masks are in TIFR and TIMSK, which Timer/Counter0
+//!   shares.
+//! - A write of the shadow bits in TCCR1C changes COM1A and COM1B, as doc8197C
+//!   section 12.12.3 says.
+//! - It has neither the update lock nor the enhanced mode. Their bits are
+//!   reserved.
+//! - TOV1 alone triggers the ADC (doc8197C table 15-6).
+//! - The fault protection unit is modelled.
+//!
+//! The fault protection unit is an [`EdgeDetector`] on INT0 or, with FPAC1 set,
+//! on the analog comparator's ACO (doc8197C section 12.10). An edge while FPEN1
+//! is set clears FPEN1 and the COM1x bits, so that the port has the pins again,
+//! and sets FPF1, which requests an interrupt with FPIE1 set. Figure 12-19 has
+//! FPEN1 between the detector and all the rest, so that an edge does nothing
+//! while it is clear.
+//!
+//! DT1's description has the dead time as "a number of the prescaled
+//! timer/counter clocks" (section 12.12.15), and section 12.12.2 has DTPS1
+//! divide "the Timer/Counter1 clock (PCK or CK)". The model follows the second,
+//! as for the ATmega32U4.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -61,6 +89,8 @@ use microsim_core::sim::{Clock, first};
 
 use super::Shared;
 use crate::adc::Trigger;
+use crate::edge_detector::{EdgeDetector, Select, Source};
+use crate::fast_pll::{Edges, FastClock};
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::TimerClock;
 use crate::{power, sleep};
@@ -114,6 +144,11 @@ const TCCR4C_PWM: u8 = 1;
 // Bits of TCCR4D, section 15.12.4: those of the fault protection unit, its
 // flag FPF4, and WGM41:40.
 const TCCR4D_FAULT_PROTECTION: u8 = 0b1111_1000;
+const TCCR4D_FPIE: u8 = 1 << 7;
+const TCCR4D_FPEN: u8 = 1 << 6;
+const TCCR4D_FPNC: u8 = 1 << 5;
+const TCCR4D_FPES: u8 = 1 << 4;
+const TCCR4D_FPAC: u8 = 1 << 3;
 const TCCR4D_FPF: u8 = 1 << 2;
 const TCCR4D_WGM41: u8 = 1 << 1;
 const TCCR4D_WGM40: u8 = 1;
@@ -149,8 +184,26 @@ pub const REGISTERS: [ModelledRegister; 14] = [
     ModelledRegister { name: "DT{n}", bytes: &[DT4], reset: Some(0) },
 ];
 
-/// The interrupt vector numbers of the timer on a device. The fault
-/// protection interrupt has none here, as the unit is not modelled.
+/// What the timer's fault protection unit is wired to, on a chip whose unit is
+/// modelled.
+#[derive(Clone, Copy, Debug)]
+pub struct Protection {
+    pub vector: u32,
+    /// INT0, and the comparator's ACO.
+    pub source: Source,
+}
+
+/// Which chip's the timer is.
+#[derive(Clone, Copy, Debug)]
+pub enum Kind {
+    /// The ATmega32U4's Timer/Counter4.
+    Atmega16u4,
+    /// The ATtiny861A's Timer/Counter1.
+    Attiny261(Protection),
+}
+
+/// The interrupt vector numbers of the timer on a device, but for the fault
+/// protection's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Vectors {
     pub compa: u32,
@@ -417,7 +470,7 @@ pub struct Timer10 {
     /// The cycle up to which the counter has been advanced.
     synced: u64,
     /// The clock the timer counts on, as it last took it up.
-    clock: TimerClock,
+    clock: FastClock,
     /// The edge of that clock from which the prescaler counts, where PSR4
     /// or a change of clock last reset it.
     prescaled_from: u64,
@@ -439,6 +492,13 @@ pub struct Timer10 {
     triggers: Vec<(u8, Trigger)>,
     /// The flags whose trigger is driven high.
     triggering: u8,
+    kind: Kind,
+    /// The fault protection unit's, where it is modelled.
+    detector: Option<EdgeDetector>,
+    /// The cycle at which FPF1 was raised.
+    protected_at: u64,
+    /// Whether a power reduction register has stopped the timer's clock.
+    stopped: bool,
     layout: Layout,
     vectors: Vectors,
 }
@@ -453,10 +513,21 @@ pub const PINS: [(usize, bool); 6] =
     [(A, true), (A, false), (B, true), (B, false), (D, true), (D, false)];
 
 impl Timer10 {
-    /// The timer as after reset, with its registers and vectors where a
-    /// device has them, and its outputs, in the order of [`PINS`], driven by
-    /// `outputs`.
-    pub fn placed(layout: Layout, vectors: Vectors, outputs: [Option<DriverId>; 6]) -> Self {
+    /// The timer of `kind` as after reset, with its registers and vectors
+    /// where a device has them, and its outputs, in the order of [`PINS`],
+    /// driven by `outputs`.
+    pub fn placed(
+        kind: Kind,
+        layout: Layout,
+        vectors: Vectors,
+        outputs: [Option<DriverId>; 6],
+    ) -> Self {
+        let detector = match kind {
+            Kind::Atmega16u4 => None,
+            Kind::Attiny261(protection) => {
+                Some(EdgeDetector::new(protection.source, "a timer's fault protection"))
+            }
+        };
         let ocr = [0, 0, OCR4C_RESET, 0];
         let counter = Counter {
             tcnt: 0,
@@ -489,9 +560,13 @@ impl Timer10 {
             dt: 0,
             raised_at: [0; 8],
             synced: 0,
-            clock: TimerClock::System,
+            clock: FastClock::System,
             prescaled_from: 0,
             undefined: None,
+            kind,
+            detector,
+            protected_at: 0,
+            stopped: false,
             layout,
             vectors,
         }
@@ -533,22 +608,16 @@ impl Timer10 {
         }
     }
 
-    /// The edges of the timer's clock up to and including the CPU's edge
-    /// `cycle`: the CPU's own on CK, PCK's since it started on PCK.
-    fn edges_by(&self, cycle: u64, clock: &Clock) -> u64 {
-        match self.clock {
-            TimerClock::System => cycle,
-            TimerClock::Pll(Some(pck)) => pck.edges_by(clock.time_of_edge(cycle)),
-            TimerClock::Pll(None) => 0,
-        }
-    }
-
-    /// The CPU's edge at or after edge `edge` of the timer's clock.
-    fn cycle_of(timer_clock: TimerClock, edge: u64, clock: &Clock) -> u64 {
-        match timer_clock {
-            TimerClock::System => edge,
-            TimerClock::Pll(Some(pck)) => clock.edge_at_or_after(pck.time_of(edge)),
-            TimerClock::Pll(None) => unreachable!("PCK has no edges while the PLL is disabled"),
+    /// The clock that the PLL selects for the timer, of what the chip's
+    /// peripherals share.
+    fn clock_selected(&self, shared: &Shared) -> FastClock {
+        match (self.kind, shared.timer_clock) {
+            (Kind::Attiny261(_), _) => shared.fast_clock,
+            (Kind::Atmega16u4, TimerClock::System) => FastClock::System,
+            (Kind::Atmega16u4, TimerClock::Pll(None)) => FastClock::Stopped,
+            (Kind::Atmega16u4, TimerClock::Pll(Some(pck))) => {
+                FastClock::Pck { from: pck.from, edges: Edges::Free(pck) }
+            }
         }
     }
 
@@ -557,11 +626,11 @@ impl Timer10 {
     /// prescaler's reset.
     fn count(&mut self, cycle: u64, clock: &Clock) {
         debug_assert!(cycle >= self.synced, "timer asked to go backwards");
-        let ticking = self.clock != TimerClock::Pll(None);
+        let ticking = self.clock != FastClock::Stopped;
         if let Some(division) = self.division().filter(|_| ticking) {
             let from = self.prescaled_from;
-            let first = (self.edges_by(self.synced, clock) - from) / division;
-            let ticks = (self.edges_by(cycle, clock) - from) / division - first;
+            let first = (self.clock.edges_by(self.synced, clock) - from) / division;
+            let ticks = (self.clock.edges_by(cycle, clock) - from) / division - first;
             let (dt, dead_time_division) = (self.dt, self.dead_time_division());
             let (tifr, raised_at) = (&mut self.tifr, &mut self.raised_at);
             let (undefined, settles_at) = (&mut self.undefined, &mut self.settles_at);
@@ -583,13 +652,13 @@ impl Timer10 {
                 }
                 for (bit, raised_at) in raised_at.iter_mut().enumerate() {
                     if raised & !*tifr & (1 << bit) != 0 {
-                        *raised_at = Self::cycle_of(timer_clock, edge, clock);
+                        *raised_at = timer_clock.cycle_of(edge, clock);
                     }
                 }
                 *tifr |= raised;
                 if events & WRAPPED != 0 {
                     undefined.get_or_insert(PeripheralFault::Undefined {
-                        what: "Timer/Counter4's counter wrapping from MAX past TOP (OCR4C)",
+                        what: "a 10-bit timer's counter wrapping from MAX past TOP (OCRnC)",
                     });
                 }
                 true
@@ -598,8 +667,8 @@ impl Timer10 {
         self.synced = cycle;
     }
 
-    /// Catch up with every count at or before `cycle`, then take up the
-    /// clock the PLL's PLLTM selects.
+    /// Catch up with every count and every trigger of the fault protection at
+    /// or before `cycle`, then take up the clock that the PLL selects.
     ///
     /// The datasheet does not cover a counter past TOP. In normal mode it
     /// reaches TOP and "restarts from BOTTOM" (section 15.8.1), but where
@@ -612,17 +681,27 @@ impl Timer10 {
     /// faults, and restarts the prescaler on the new clock of a stopped
     /// timer.
     pub fn catch_up(&mut self, cycle: u64, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.protect(cycle, cx);
         self.count(cycle, cx.clock);
-        let timer_clock = cx.shared::<Shared>().timer_clock;
-        if timer_clock != self.clock {
-            if self.division().is_some() {
-                self.undefined.get_or_insert(PeripheralFault::Unmodelled {
-                    what: "changing Timer/Counter4's clock while it counts (PLLFRQ PLLTM)",
-                });
+        let selected = self.clock_selected(cx.shared::<Shared>());
+        if selected != self.clock {
+            let continues = selected.continues(&self.clock);
+            self.clock = selected;
+            if !continues {
+                if self.division().is_some() {
+                    let what = match self.kind {
+                        Kind::Atmega16u4 => {
+                            "changing Timer/Counter4's clock while it counts (PLLFRQ PLLTM)"
+                        }
+                        Kind::Attiny261(_) => {
+                            "changing Timer/Counter1's clock while it counts (PLLCSR)"
+                        }
+                    };
+                    self.undefined.get_or_insert(PeripheralFault::Unmodelled { what });
+                }
+                self.prescaled_from = self.clock.edges_by(cycle, cx.clock);
+                self.settles_at = [None; 4];
             }
-            self.clock = timer_clock;
-            self.prescaled_from = self.edges_by(cycle, cx.clock);
-            self.settles_at = [None; 4];
         }
         if self.division().is_some() {
             self.clock_check(cycle, cx.clock);
@@ -630,6 +709,27 @@ impl Timer10 {
         self.outputs_drive(cx);
         self.triggers_drive(cx);
         self.undefined.take().map_or(Ok(()), Err)
+    }
+
+    /// Trigger the fault protection at the first edge of its source at or
+    /// before `cycle` that finds FPEN1 set, which it clears.
+    ///
+    /// doc8197C section 12.10: "the COM1x bits are cleared, Output Comparators
+    /// are disconnected from the PWM output pins and PORTB register bits are
+    /// connected to the PWM output pins".
+    fn protect(&mut self, cycle: u64, cx: &mut BusCx) {
+        let is_enabled = self.tccrd & TCCR4D_FPEN != 0;
+        let Some(detector) = &mut self.detector else { return };
+        let found = detector.run(cycle, is_enabled, cx);
+        let Some(&at) = found.first().filter(|_| is_enabled) else { return };
+        self.count(at, cx.clock);
+        self.tccra &= !TCCR4C_SHADOWS;
+        self.tccrc &= !TCCR4C_COM_D;
+        self.counter.com = [0; 4];
+        if self.tccrd & TCCR4D_FPF == 0 {
+            self.protected_at = at;
+        }
+        self.tccrd = self.tccrd & !TCCR4D_FPEN | TCCR4D_FPF;
     }
 
     /// Edges of the timer's clock per count of the dead time generators.
@@ -688,7 +788,7 @@ impl Timer10 {
     /// it to the port otherwise (section 15.6). The change is at the cycle
     /// the timer has caught up to.
     fn outputs_drive(&mut self, cx: &mut BusCx) {
-        let edge = self.edges_by(self.synced, cx.clock);
+        let edge = self.clock.edges_by(self.synced, cx.clock);
         for i in 0..PINS.len() {
             let Some(driver) = self.outputs[i] else { continue };
             let drive = match self.source(i) {
@@ -719,36 +819,49 @@ impl Timer10 {
     /// cover: one that does not run, one from a PLL that has not locked, and
     /// one too slow for the system clock.
     fn clock_check(&mut self, cycle: u64, clock: &Clock) {
-        let TimerClock::Pll(pck) = self.clock else { return };
-        let what = match pck {
-            None => "Timer/Counter4 counting on the PLL while it is disabled (PLLCSR PLLE)",
-            // Section 15.3.1: firmware polls PLOCK before it selects PCK.
-            Some(pck) if clock.time_of_edge(cycle) < pck.from => {
-                "Timer/Counter4 counting on the PLL before it locks (PLLCSR PLOCK)"
+        let what = match (self.kind, self.clock) {
+            (_, FastClock::System) => None,
+            // doc8197C section 12.2.4: "The system clock frequency must be
+            // lower than half of the PCK frequency".
+            (Kind::Attiny261(_), selected) => selected.unusable(2, cycle, clock),
+            (Kind::Atmega16u4, FastClock::Pck { from, edges: Edges::Free(pck) }) => {
+                if clock.time_of_edge(cycle) < from {
+                    // Section 15.3.1: firmware polls PLOCK before it selects
+                    // PCK.
+                    Some("Timer/Counter4 counting on the PLL before it locks (PLLCSR PLOCK)")
+                } else if !pck.outruns(clock.nominal_hz()) {
+                    // Section 15.2.4: "The system clock frequency must be lower
+                    // than half of the PCK frequency ... If the frequency of
+                    // the system clock is too high, it is a risk that data or
+                    // control values are lost."
+                    Some(
+                        "Timer/Counter4 on a PCK not faster than twice the system clock (PLLFRQ \
+                         PLLTM)",
+                    )
+                } else {
+                    None
+                }
             }
-            // Section 15.2.4: "The system clock frequency must be lower
-            // than half of the PCK frequency ... If the frequency of the
-            // system clock is too high, it is a risk that data or control
-            // values are lost."
-            Some(pck) if !pck.outruns(clock.nominal_hz()) => {
-                "Timer/Counter4 on a PCK not faster than twice the system clock (PLLFRQ PLLTM)"
+            (Kind::Atmega16u4, _) => {
+                Some("Timer/Counter4 counting on the PLL while it is disabled (PLLCSR PLLE)")
             }
-            Some(_) => return,
         };
-        self.undefined.get_or_insert(PeripheralFault::Undefined { what });
+        if let Some(what) = what {
+            self.undefined.get_or_insert(PeripheralFault::Undefined { what });
+        }
     }
 
     /// The cycle at which a count next raises one of the `wanted` flags or
     /// wraps, assuming no register is written before then.
     fn next_raise(&self, wanted: u32, clock: &Clock) -> Option<u64> {
         let division = self.division()?;
-        if wanted == 0 || self.clock == TimerClock::Pll(None) {
+        if wanted == 0 || self.clock == FastClock::Stopped {
             return None;
         }
         let mut counter = self.counter;
         let mut found = None;
         let from = self.prescaled_from;
-        let first = (self.edges_by(self.synced, clock) - from) / division;
+        let first = (self.clock.edges_by(self.synced, clock) - from) / division;
         // Any event that can happen at all happens within two trips around
         // the counter.
         counter.advance(2 << 10, |events, n| {
@@ -757,7 +870,12 @@ impl Timer10 {
             }
             found.is_none()
         });
-        found.map(|edge| Self::cycle_of(self.clock, edge, clock))
+        found.map(|edge| self.clock.cycle_of(edge, clock))
+    }
+
+    /// Whether the fault protection requests its interrupt.
+    fn is_protecting(&self) -> bool {
+        self.tccrd & (TCCR4D_FPIE | TCCR4D_FPF) == TCCR4D_FPIE | TCCR4D_FPF
     }
 
     /// Interrupt requests visible to the CPU at the instruction boundary at
@@ -768,15 +886,24 @@ impl Timer10 {
         let visible =
             |bit: u8| pending & bit != 0 && self.raised_at[bit.trailing_zeros() as usize] < cycle;
         let vectors = self.vectors.by_flag().into_iter().filter(|&(bit, _)| visible(bit));
-        vectors.fold(0, |lines, (_, vector)| lines | 1 << vector)
+        let lines = vectors.fold(0, |lines, (_, vector)| lines | 1 << vector);
+        match self.kind {
+            Kind::Attiny261(Protection { vector, .. })
+                if self.is_protecting() && self.protected_at < cycle =>
+            {
+                lines | 1 << vector
+            }
+            _ => lines,
+        }
     }
 
     /// The next cycle after `cycle` at which [`Timer10::interrupts`] or an
     /// output can change without a register access, at which one of the flags
     /// `awaited` triggers the ADC, or at which the counter wraps past TOP,
     /// which faults. The timer must have caught up to `cycle`.
-    fn next_wake(&self, cycle: u64, awaited: u8, clock: &Clock) -> Option<u64> {
+    fn next_wake(&self, cycle: u64, awaited: u8, cx: &BusCx) -> Option<u64> {
         debug_assert_eq!(self.synced, cycle);
+        let clock = cx.clock;
         let enabled = self.timsk & FLAGS;
         // Flags already raised but not yet visible.
         let pending = (0..8)
@@ -785,12 +912,16 @@ impl Timer10 {
         let upcoming =
             self.next_raise(u32::from(enabled & !self.tifr), clock).map(|raised| raised + 1);
         let wrap = self.next_raise(self.watched() | u32::from(awaited), clock);
-        let edge = self.edges_by(cycle, clock);
+        let edge = self.clock.edges_by(cycle, clock);
         let settles = (0..4)
             .filter(|&x| self.inserts_dead_time(x))
             .filter_map(|x| self.settles_at[x].filter(|&at| at > edge))
-            .map(|at| Self::cycle_of(self.clock, at, clock));
-        pending.chain(upcoming).chain(wrap).chain(settles).min()
+            .map(|at| self.clock.cycle_of(at, clock));
+        let detector = self.detector.iter().filter(|_| self.tccrd & TCCR4D_FPEN != 0);
+        let triggers = detector.filter_map(|detector| detector.next_wake(cycle, cx));
+        let protected =
+            Some(self.protected_at + 1).filter(|&visible| self.is_protecting() && visible > cycle);
+        pending.chain(upcoming).chain(wrap).chain(settles).chain(triggers).chain(protected).min()
     }
 
     /// The CPU has started the handler for `vector`, which clears its flag.
@@ -798,6 +929,19 @@ impl Timer10 {
         if let Some((bit, _)) = self.vectors.by_flag().into_iter().find(|&(_, v)| v == vector) {
             self.tifr &= !bit;
         }
+        if matches!(self.kind, Kind::Attiny261(protection) if protection.vector == vector) {
+            self.tccrd &= !TCCR4D_FPF;
+        }
+    }
+
+    /// Fault an access of the CPU to TIFR or TIMSK, which Timer/Counter0
+    /// shares, while the timer's clock is stopped, unless it is `harmless`, as
+    /// [`Timer::stopped_check`](crate::timer::Timer::stopped_check) says.
+    fn stopped_check(&self, harmless: bool, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if self.stopped && !harmless && !cx.outside() {
+            return Err(PeripheralFault::Undefined { what: power::STOPPED_ACCESS });
+        }
+        Ok(())
     }
 
     /// The low byte of the 10-bit `value`, with its high bits copied to
@@ -822,8 +966,14 @@ impl Timer10 {
         // out of OCR4A, OCR4B, OCR4C, or OCR4D".
         let ocr = self.counter.buffer;
         Ok(match self.layout.model(addr) {
-            TIFR4 => self.tifr,
-            TIMSK4 => self.timsk,
+            TIFR4 => {
+                self.stopped_check(self.tifr == 0, cx)?;
+                self.layout.flags_read(self.tifr)
+            }
+            TIMSK4 => {
+                self.stopped_check(self.timsk == 0, cx)?;
+                self.layout.flags_read(self.timsk)
+            }
             TCNT4 => self.low(self.counter.tcnt),
             TC4H => self.tc4h,
             // The force output compare bits are strobes, which read as 0,
@@ -848,10 +998,19 @@ impl Timer10 {
     /// (has priority over) all counter clear or count operations").
     pub fn write(&mut self, addr: u16, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.catch_up(cx.cycle, cx)?;
+        let is_tiny = matches!(self.kind, Kind::Attiny261(_));
         match self.layout.model(addr) {
             // Flags are cleared by writing 1 to them (section 15.12.13).
-            TIFR4 => self.tifr &= !(value & FLAGS),
-            TIMSK4 => self.timsk = value & FLAGS,
+            TIFR4 => {
+                let value = self.layout.flags_written(value) & FLAGS;
+                self.stopped_check(value & self.tifr == 0, cx)?;
+                self.tifr &= !value;
+            }
+            TIMSK4 => {
+                let value = self.layout.flags_written(value) & FLAGS;
+                self.stopped_check(value == self.timsk, cx)?;
+                self.timsk = value;
+            }
             // Section 15.12.6: "the Timer/Counter4 always starts counting up
             // after writing the TCNT4 register".
             TCNT4 => {
@@ -860,60 +1019,15 @@ impl Timer10 {
                 self.counter.down = false;
             }
             TC4H => {
-                if value & !TC4H_BITS & 0b111 != 0 {
+                if !is_tiny && value & !TC4H_BITS & 0b111 != 0 {
                     return Err(PeripheralFault::Unmodelled {
                         what: "Timer/Counter4's enhanced mode (TC4H TC410)",
                     });
                 }
                 self.tc4h = value & TC4H_BITS;
             }
-            TCCR4A => {
-                let (tccrb, tccrc, tccrd) = (self.tccrb, self.tccrc, self.tccrd);
-                self.configure(value & !TCCR4A_FOC, tccrb, tccrc, tccrd)?;
-                self.force(value & TCCR4A_FOC_A != 0, A);
-                self.force(value & TCCR4A_FOC_B != 0, B);
-            }
-            TCCR4B => {
-                let (tccra, tccrc, tccrd) = (self.tccra, self.tccrc, self.tccrd);
-                // Section 15.12.2: the prescaler reset "will always read as
-                // zero".
-                self.configure(tccra, value & !TCCR4B_PSR, tccrc, tccrd)?;
-                if value & TCCR4B_PSR != 0 {
-                    self.prescaled_from = self.edges_by(cx.cycle, cx.clock);
-                }
-            }
-            // Section 15.12.3: bits 7 to 4 are "the shadow bits" of COM4A and
-            // COM4B. The datasheet does not say whether writing them changes
-            // TCCR4A, so the model faults where a write would.
-            TCCR4C if value & TCCR4C_SHADOWS != self.tccra & TCCR4C_SHADOWS => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "writing COM4A and COM4B through their shadow bits in TCCR4C",
-                });
-            }
-            TCCR4C => {
-                let (tccra, tccrb, tccrd) = (self.tccra, self.tccrb, self.tccrd);
-                self.configure(tccra, tccrb, value & (TCCR4C_COM_D | TCCR4C_PWM), tccrd)?;
-                self.force(value & TCCR4C_FOC != 0, D);
-            }
-            TCCR4D => {
-                if value & TCCR4D_FAULT_PROTECTION != 0 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "Timer/Counter4's fault protection unit (TCCR4D)",
-                    });
-                }
-                // FPF4 is a flag that only the unmodelled unit raises.
-                let (tccra, tccrb, tccrc) = (self.tccra, self.tccrb, self.tccrc);
-                self.configure(tccra, tccrb, tccrc, value & !TCCR4D_FPF)?;
-            }
-            TCCR4E => {
-                if value & TCCR4E_LOCK_ENHANCED != 0 {
-                    return Err(PeripheralFault::Unmodelled {
-                        what: "Timer/Counter4's register update lock and enhanced mode \
-                               (TCCR4E TLOCK4, ENHC4)",
-                    });
-                }
-                // OC4OE5:0 connect the pins in the PWM6 modes only.
-                self.tccre = value;
+            register @ (TCCR4A | TCCR4B | TCCR4C | TCCR4D | TCCR4E) => {
+                self.control_write(register, value, cx)?;
             }
             OCR4A => self.ocr_write(A, self.word(value)),
             OCR4B => self.ocr_write(B, self.word(value)),
@@ -929,6 +1043,79 @@ impl Timer10 {
         // immediately."
         self.outputs_drive(cx);
         self.triggers_drive(cx);
+        Ok(())
+    }
+
+    /// Write a control register, TCCR4A to TCCR4E.
+    fn control_write(
+        &mut self,
+        register: u16,
+        value: u8,
+        cx: &BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let is_tiny = matches!(self.kind, Kind::Attiny261(_));
+        match register {
+            TCCR4A => {
+                let (tccrb, tccrc, tccrd) = (self.tccrb, self.tccrc, self.tccrd);
+                self.configure(value & !TCCR4A_FOC, tccrb, tccrc, tccrd)?;
+                self.force(value & TCCR4A_FOC_A != 0, A);
+                self.force(value & TCCR4A_FOC_B != 0, B);
+            }
+            TCCR4B => {
+                let (tccra, tccrc, tccrd) = (self.tccra, self.tccrc, self.tccrd);
+                // Section 15.12.2: the prescaler reset "will always read as
+                // zero".
+                self.configure(tccra, value & !TCCR4B_PSR, tccrc, tccrd)?;
+                if value & TCCR4B_PSR != 0 {
+                    self.prescaled_from = self.clock.edges_by(cx.cycle, cx.clock);
+                }
+            }
+            // Section 15.12.3: bits 7 to 4 are "the shadow bits" of COM4A and
+            // COM4B. The datasheet does not say whether writing them changes
+            // TCCR4A, so the model faults where a write would.
+            TCCR4C if !is_tiny && value & TCCR4C_SHADOWS != self.tccra & TCCR4C_SHADOWS => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "writing COM4A and COM4B through their shadow bits in TCCR4C",
+                });
+            }
+            TCCR4C => {
+                let tccra = self.tccra & !TCCR4C_SHADOWS | value & TCCR4C_SHADOWS;
+                let (tccrb, tccrd) = (self.tccrb, self.tccrd);
+                self.configure(tccra, tccrb, value & (TCCR4C_COM_D | TCCR4C_PWM), tccrd)?;
+                self.force(value & TCCR4C_FOC != 0, D);
+            }
+            TCCR4D => {
+                if !is_tiny && value & TCCR4D_FAULT_PROTECTION != 0 {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "Timer/Counter4's fault protection unit (TCCR4D)",
+                    });
+                }
+                // FPF4 is a flag that only the unit raises.
+                let flag = self.tccrd & !value & TCCR4D_FPF;
+                let (tccra, tccrb, tccrc) = (self.tccra, self.tccrb, self.tccrc);
+                self.configure(tccra, tccrb, tccrc, value & !TCCR4D_FPF | flag)?;
+                if let Some(detector) = &mut self.detector {
+                    detector.select(Select {
+                        comparator: value & TCCR4D_FPAC != 0,
+                        rising: value & TCCR4D_FPES != 0,
+                        cancels_noise: value & TCCR4D_FPNC != 0,
+                    });
+                }
+            }
+            // The ATtinys' other bits are reserved.
+            TCCR4E if is_tiny => self.tccre = value & !TCCR4E_LOCK_ENHANCED,
+            TCCR4E => {
+                if value & TCCR4E_LOCK_ENHANCED != 0 {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "Timer/Counter4's register update lock and enhanced mode \
+                               (TCCR4E TLOCK4, ENHC4)",
+                    });
+                }
+                // OC4OE5:0 connect the pins in the PWM6 modes only.
+                self.tccre = value;
+            }
+            _ => unreachable!("not a control register of Timer/Counter4: {register:#x}"),
+        }
         Ok(())
     }
 
@@ -983,21 +1170,21 @@ impl Timer10 {
         let undefined = |what| Err(PeripheralFault::Undefined { what });
         if pwm6 {
             if !pwm[A] {
-                return undefined("Timer/Counter4's PWM6 mode without PWM4A (TCCR4D WGM41)");
+                return undefined("a 10-bit timer's PWM6 mode without PWMnA (TCCRnD WGMn1)");
             }
             for x in [B, D] {
                 match com[x] {
                     0 => {}
                     _ if com[A] == 0 => {
                         return undefined(
-                            "a Timer/Counter4 output of OCW4A in PWM6 mode with COM4A at 0 \
-                             (COM4B, COM4D)",
+                            "a 10-bit timer's output of OCWnA in PWM6 mode with COMnA at 0 \
+                             (COMnB, COMnD)",
                         );
                     }
                     1 if com[A] != 1 => {
                         return undefined(
-                            "Timer/Counter4's /OC4A in PWM6 mode without COM4A = 1 \
-                             (COM4B, COM4D)",
+                            "a 10-bit timer's /OCnA in PWM6 mode without COMnA = 1 \
+                             (COMnB, COMnD)",
                         );
                     }
                     _ => {}
@@ -1008,13 +1195,13 @@ impl Timer10 {
                 match (pwm[x], com[x]) {
                     (false, 1..) if mode != Mode::Normal => {
                         return undefined(
-                            "a Timer/Counter4 compare output outside PWM while the counter \
-                             counts for PWM (PWM4x, COM4x)",
+                            "a 10-bit timer's compare output outside PWM while the counter \
+                             counts for PWM (PWMnx, COMnx)",
                         );
                     }
                     (false, 1..) if tccrb & TCCR4B_PWM4X != 0 => {
                         return undefined(
-                            "PWM4X with a Timer/Counter4 compare output outside PWM (TCCR4B)",
+                            "PWMnX with a 10-bit timer's compare output outside PWM (TCCRnB)",
                         );
                     }
                     _ => {}
@@ -1047,16 +1234,18 @@ impl Timer10 {
     }
 }
 
-/// Timer/Counter4 with its registers and vectors where a device has them,
+/// The timer of `kind` with its registers and vectors where a device has them,
 /// and its outputs, in the order of [`PINS`], driven by `outputs`. The flags
 /// in `triggers` trigger the ADC through what they are wired to.
 pub fn placed(
+    kind: Kind,
     layout: Layout,
     vectors: Vectors,
     outputs: [Option<DriverId>; 6],
     triggers: Vec<(u8, Trigger)>,
 ) -> Async<Timer10> {
-    Async::new(Timer10::placed(layout, vectors, outputs).with_triggers(triggers), behaviour)
+    let timer = Timer10::placed(kind, layout, vectors, outputs).with_triggers(triggers);
+    Async::new(timer, behaviour)
 }
 
 /// Catch up, and again whenever an interrupt request or an output pin can
@@ -1064,23 +1253,26 @@ pub fn placed(
 /// enabled becomes visible, at a count that changes a connected output, as
 /// a dead time ends, at a flag that triggers the ADC, and after a write, a
 /// handler entry or a choice of the ADC's trigger, which can move those
-/// cycles.
+/// cycles, and while the fault protection is enabled as its source changes.
 ///
 /// The work itself is in [`Timer10::catch_up`], which the registers also
 /// run before each access, as an access comes before this runs.
 async fn behaviour(cx: Cx<Timer10>) {
     loop {
-        let (wake, selects) = cx.access(|timer, bus| {
+        let (wake, nets) = cx.access(|timer, bus| {
             let cycle = bus.cycle.max(timer.synced);
             if let Err(fault) = timer.catch_up(cycle, bus) {
                 bus.fault(fault);
             }
-            let selects: Vec<NetId> =
+            let mut nets: Vec<NetId> =
                 timer.triggers.iter().map(|(_, wired)| wired.selected).collect();
-            (timer.next_wake(cycle, timer.awaited(bus.nets), bus.clock), selects)
+            if timer.tccrd & TCCR4D_FPEN != 0 {
+                nets.extend(timer.detector.iter().map(|detector| detector.watched(bus)));
+            }
+            (timer.next_wake(cycle, timer.awaited(bus.nets), bus), nets)
         });
         let waits = std::iter::once(cx.written())
-            .chain(selects.into_iter().map(|net| cx.changed(net)))
+            .chain(nets.into_iter().map(|net| cx.changed(net)))
             .chain(wake.map(|cycle| cx.until(cycle)));
         first(waits).await;
     }
@@ -1123,17 +1315,24 @@ impl Registers for Timer10 {
         if let Err(fault) = self.catch_up(cx.cycle.max(self.synced), cx) {
             cx.fault(fault);
         }
-        let before = self.tifr;
+        let before = (self.tifr, self.tccrd);
         Timer10::acknowledge(self, vector);
         self.triggers_drive(cx);
-        self.tifr != before
+        (self.tifr, self.tccrd) != before
     }
 
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
         let running = self.tccrb & TCCR4B_CS != 0;
-        if sleep::stops_io(mode) && running && self.clock != TimerClock::default() {
+        if sleep::stops_io(mode) && running && self.clock != FastClock::System {
             return Err(PeripheralFault::Unmodelled {
-                what: "a sleep mode with Timer/Counter4 running from the PLL (PLLFRQ PLLTM)",
+                what: match self.kind {
+                    Kind::Atmega16u4 => {
+                        "a sleep mode with Timer/Counter4 running from the PLL (PLLFRQ PLLTM)"
+                    }
+                    Kind::Attiny261(_) => {
+                        "a sleep mode with Timer/Counter1 running from the PLL (PLLCSR PCKE)"
+                    }
+                },
             });
         }
         Ok(false)
@@ -1142,11 +1341,22 @@ impl Registers for Timer10 {
     /// Its prescaler is its own, so it stands with it.
     fn signal(&mut self, signal: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
         let running = self.tccrb & TCCR4B_CS != 0;
-        if signal == power::STOP && running && self.clock != TimerClock::default() {
+        if signal == power::STOP && running && self.clock != FastClock::System {
             return Err(PeripheralFault::Unmodelled {
-                what: "stopping the clock of Timer/Counter4 while it runs from the PLL (PRR1, \
-                       PLLFRQ PLLTM)",
+                what: match self.kind {
+                    Kind::Atmega16u4 => {
+                        "stopping the clock of Timer/Counter4 while it runs from the PLL (PRR1, \
+                         PLLFRQ PLLTM)"
+                    }
+                    Kind::Attiny261(_) => {
+                        "stopping the clock of Timer/Counter1 while it runs from the PLL (PRR, \
+                         PLLCSR PCKE)"
+                    }
+                },
             });
+        }
+        if [power::STOP, power::START].contains(&signal) {
+            self.stopped = signal == power::STOP;
         }
         Ok(())
     }

@@ -17,6 +17,15 @@
 //! fourth group, of four pins, and otherwise the ATmega328P's registers
 //! (doc8008H section 9.3).
 //!
+//! The ATtiny261A, 461A and 861A have less of it (doc8197C section 9.3): one
+//! sense control for INT0 and INT1, and two PCMSKx whose pins share one vector
+//! and one flag, PCIF. PCIE0 enables PCINT8 to PCINT11, and PCIE1 the others.
+//! The model has these as three groups with a flag each, of which PCIF shows
+//! any: a pin that its PCIEx does not enable sets PCIF, but does not raise the
+//! interrupt that the other PCIEx enables. PCMSK1 has the pins of XTAL1 and
+//! XTAL2 set from reset. While the clock is on them, reading PCIF is a finding
+//! and setting PCIE1 a fault, until the program clears them.
+//!
 //! Each pin is read through the same synchroniser as PINx: what a PINx read
 //! in cycle k sees, the interrupt logic sees at edge k. From there:
 //! - A change on a pin enabled in PCMSKx raises PCIFx two edges later, as in
@@ -127,6 +136,13 @@ const GENERAL_INT0: u8 = 6;
 const GENERAL_PCINT: [[u8; GROUPS]; GROUPS] =
     [[1 << 5, 0, 0, 0], [1 << 4, 1 << 5, 0, 0], [1 << 5, 1 << 3, 1 << 4, 0], [0; GROUPS]];
 
+/// The PCIEx of the ATtiny261A's groups in GIMSK, and their one PCIF in GIFR
+/// (doc8197C sections 9.3.2 and 9.3.3).
+const JOINED_PCIE: [u8; GROUPS] = [1 << 5, 1 << 4, 1 << 5, 0];
+const JOINED_PCIF: [u8; GROUPS] = [1 << 5, 1 << 5, 1 << 5, 0];
+/// What its PCMSKx reset to, by group (sections 9.3.4 and 9.3.5).
+const JOINED_PCMSK: [u8; GROUPS] = [0xC8, 0x0F, 0xF0, 0];
+
 /// What the system registers tell the model as the program writes the sense
 /// control of INT0, and of INT1 above it, to MCUCR.
 pub fn sense(isc: u8) -> Signal {
@@ -156,6 +172,13 @@ pub fn registers(vectors: &Vectors, general: bool) -> Vec<ModelledRegister> {
         registers.push(register("PCICR", &[PCICR]));
         registers.push(register("PCIFR", &[PCIFR]));
     }
+    if vectors.is_joined() {
+        let reset = |group: usize| Some(JOINED_PCMSK[group].into());
+        registers.push(ModelledRegister { reset: reset(0), ..register("PCMSK0", &[PCMSK0]) });
+        let reset = Some((JOINED_PCMSK[1] | JOINED_PCMSK[2]).into());
+        registers.push(ModelledRegister { reset, ..register("PCMSK1", &[PCMSK1]) });
+        return registers;
+    }
     let first = if general && vectors.pcint[1].is_none() { "PCMSK" } else { "PCMSK0" };
     let pcmsk =
         [(first, &[PCMSK0]), ("PCMSK1", &[PCMSK1]), ("PCMSK2", &[PCMSK2]), ("PCMSK3", &[PCMSK3])];
@@ -175,6 +198,16 @@ pub struct Vectors {
     pub pcint: [Option<u32>; GROUPS],
 }
 
+impl Vectors {
+    /// Whether the groups of pin change interrupts have one vector and one
+    /// flag, as on the ATtiny261A: PCINT0 to PCINT7, then PCINT8 to PCINT11 and
+    /// PCINT12 to PCINT15, which share PCMSK1. INT0 and INT1 have one sense
+    /// control then.
+    pub fn is_joined(&self) -> bool {
+        self.pcint[0].is_some() && self.pcint[0] == self.pcint[1]
+    }
+}
+
 impl Default for Vectors {
     /// The vectors on the ATmega328P.
     fn default() -> Self {
@@ -191,9 +224,9 @@ impl Default for Vectors {
 pub struct Pins {
     pub int: [Option<InputId>; INTS],
     pub pcint: [[Option<InputId>; 8]; GROUPS],
-    /// The input of XTAL1, where that is a port pin too and carries the clock
-    /// that the chip runs from.
-    pub clock: Option<InputId>,
+    /// The inputs of XTAL1 and XTAL2, where they are port pins too and carry
+    /// the clock that the chip runs from.
+    pub clock: [Option<InputId>; 2],
 }
 
 /// The records of INTn: the pin rose, the pin fell.
@@ -248,11 +281,14 @@ pub struct Exint {
     eimsk_mask: u8,
     eicr_mask: u16,
     pcicr_mask: u8,
-    /// The bit of each group in GIMSK and GIFR.
-    general_pcint: [u8; GROUPS],
+    /// The bit of each group in GIMSK, and in GIFR.
+    general_pcie: [u8; GROUPS],
+    general_pcif: [u8; GROUPS],
     /// The bits of each PCMSKx that are pins of the device. The others are
     /// reserved.
     pcmsk_mask: [u8; GROUPS],
+    /// The bits of each PCMSKx whose pins carry the chip's clock.
+    clocked: [u8; GROUPS],
     /// Kept between uses to avoid allocating.
     edges: Vec<u64>,
     /// EICRA, and EICRB above it.
@@ -302,12 +338,26 @@ fn selected(mode: u8) -> u8 {
     }
 }
 
+/// `groups`, as PCICR and PCIFR have them, as GIMSK and GIFR do, which have
+/// each in its bit of `bits`.
+fn general(groups: u8, bits: [u8; GROUPS]) -> u8 {
+    let set = (0..GROUPS).filter(|group| groups & 1 << group != 0);
+    set.fold(0, |value, group| value | bits[group])
+}
+
+/// The groups whose bits in `bits` `value`, of GIMSK or GIFR, has set, as PCICR
+/// and PCIFR have them.
+fn of_general(value: u8, bits: [u8; GROUPS]) -> u8 {
+    let set = (0..GROUPS).filter(|&group| value & bits[group] != 0);
+    set.fold(0, |groups, group| groups | 1 << group)
+}
+
 impl Exint {
     /// The external interrupts with their registers and vectors where a
     /// device has them.
     ///
     /// Panics if an INTn with a vector has no pin.
-    pub fn placed(pins: Pins, layout: Layout, vectors: Vectors) -> Self {
+    pub fn placed(mut pins: Pins, layout: Layout, vectors: Vectors) -> Self {
         let ints: Vec<usize> = (0..INTS).filter(|&n| vectors.int[n].is_some()).collect();
         let groups: Vec<usize> = (0..GROUPS).filter(|&g| vectors.pcint[g].is_some()).collect();
         for &n in &ints {
@@ -321,6 +371,22 @@ impl Exint {
             let bits = pins.pcint[group].iter().enumerate().filter(|(_, net)| net.is_some());
             bits.fold(0, |mask, (bit, _)| mask | 1 << bit)
         });
+        let general = GENERAL_PCINT[groups_count.saturating_sub(1)];
+        let joined = vectors.is_joined();
+        let (general_pcie, general_pcif) =
+            if joined { (JOINED_PCIE, JOINED_PCIF) } else { (general, general) };
+        let is_clock = |input: Option<InputId>| input.is_some() && pins.clock.contains(&input);
+        let clocked = pins.pcint.map(|inputs| {
+            let bits = inputs.iter().enumerate().filter(|&(_, &input)| is_clock(input));
+            bits.fold(0, |mask, (bit, _)| mask | 1 << bit)
+        });
+        if joined {
+            // PCMSK1 has them set from reset. The logic does not look at them,
+            // and says so if the program asks for what it would have made of
+            // them.
+            let pcint = pins.pcint.as_flattened_mut().iter_mut();
+            pcint.filter(|input| pins.clock.contains(input)).for_each(|input| *input = None);
+        }
         let mut exint = Exint {
             pins,
             inputs: Vec::new(),
@@ -329,8 +395,10 @@ impl Exint {
             eimsk_mask,
             eicr_mask,
             pcicr_mask,
-            general_pcint: GENERAL_PCINT[groups_count.saturating_sub(1)],
+            general_pcie,
+            general_pcif,
             pcmsk_mask,
+            clocked,
             edges: Vec::new(),
             eicr: 0,
             eicr_before: 0,
@@ -339,7 +407,7 @@ impl Exint {
             records: [0; INTS],
             pcicr: 0,
             pcifr: 0,
-            pcmsk: [0; GROUPS],
+            pcmsk: if joined { JOINED_PCMSK } else { [0; GROUPS] },
             record_raised: [[Raised::default(); 2]; INTS],
             pcint_raised: [Raised::default(); GROUPS],
             pending: Vec::new(),
@@ -373,6 +441,24 @@ impl Exint {
         inputs.sort_unstable();
         inputs.dedup();
         self.inputs = inputs;
+    }
+
+    /// Whether PCMSKx has a pin set of one of `groups` that carries the clock
+    /// that the chip runs from.
+    fn is_clock_selected(&self, groups: u8) -> bool {
+        let mut groups = (0..GROUPS).filter(|group| groups & 1 << group != 0);
+        groups.any(|group| self.pcmsk[group] & self.clocked[group] != 0)
+    }
+
+    /// Take the pins that PCMSKx has set from reset as they are, which is no
+    /// change of them.
+    fn start(&mut self, cx: &BusCx) {
+        for index in 0..self.groups.len() {
+            let group = self.groups[index];
+            if self.pcmsk[group] != 0 {
+                self.pcint_level[group] = self.sampled(group, cx.cycle.max(self.done), cx);
+            }
+        }
     }
 
     /// Set PCMSKx of `group` to `mask`, once the logic has run up to now. A pin
@@ -577,9 +663,16 @@ impl Exint {
             EIFR => self.eifr(cx.cycle),
             PCICR => self.pcicr,
             PCIFR => self.pcifr,
-            GIMSK => self.eimsk << GENERAL_INT0 | self.general(self.pcicr),
-            GIFR => self.eifr(cx.cycle) << GENERAL_INT0 | self.general(self.pcifr),
+            GIMSK => self.eimsk << GENERAL_INT0 | general(self.pcicr, self.general_pcie),
+            GIFR => {
+                if self.vectors.is_joined() && self.is_clock_selected(self.pcicr_mask) {
+                    let by = "PCIF (GIFR) with a pin of the chip's clock selected (PCMSK1)";
+                    cx.report(Finding::undefined_register(cx.time(), by));
+                }
+                self.eifr(cx.cycle) << GENERAL_INT0 | general(self.pcifr, self.general_pcif)
+            }
             PCMSK0 => self.pcmsk[0],
+            PCMSK1 if self.vectors.is_joined() => self.pcmsk[1] | self.pcmsk[2],
             PCMSK1 => self.pcmsk[1],
             PCMSK2 => self.pcmsk[2],
             PCMSK3 => self.pcmsk[3],
@@ -599,48 +692,40 @@ impl Exint {
             EIFR => self.eifr_clear(value),
             GIMSK => {
                 self.eimsk = value >> GENERAL_INT0 & self.eimsk_mask;
-                self.pcicr = self.of_general(value) & self.pcicr_mask;
+                self.pcicr = of_general(value, self.general_pcie) & self.pcicr_mask;
             }
             GIFR => {
                 self.eifr_clear(value >> GENERAL_INT0);
-                self.pcifr &= !self.of_general(value);
+                self.pcifr &= !of_general(value, self.general_pcif);
             }
             PCICR => self.pcicr = value & self.pcicr_mask,
             PCIFR => self.pcifr &= !value,
             PCMSK0 => self.pcmsk_write(0, value, cx),
-            PCMSK1 => self.pcmsk_write(1, value, cx),
+            PCMSK1 => {
+                self.pcmsk_write(1, value, cx);
+                if self.vectors.is_joined() {
+                    self.pcmsk_write(2, value, cx);
+                }
+            }
             PCMSK2 => self.pcmsk_write(2, value, cx),
             PCMSK3 => self.pcmsk_write(3, value, cx),
             _ => unreachable!("not an external interrupt register: {addr:#x}"),
         }
         self.triggers_drive(cx.cycle, cx);
+        if self.is_clock_selected(self.pcicr) {
+            // The synchroniser would sample the clock with itself.
+            cx.fault(PeripheralFault::Undefined {
+                what: "a pin change interrupt on the clock that the chip runs from (PCMSK)",
+            });
+        }
         // The logic looks at a pin as it changes, and one whose level is not
         // known, such as a pin of a crystal, may never do so.
         for input in self.enabled().filter(|input| !before.contains(input)) {
-            // The synchroniser would sample the clock with itself.
-            if self.pins.clock == Some(input) {
-                cx.fault(PeripheralFault::Undefined {
-                    what: "a pin change interrupt on the clock that the chip runs from (PCMSK)",
-                });
-            }
             if cx.nets.reading_at(input, cx.time()) == Level::Unknown {
                 let net = cx.nets.input_net(input);
                 cx.report(Finding::unknown_input(net, cx.time(), "an external interrupt"));
             }
         }
-    }
-
-    /// `groups`, as PCICR and PCIFR have them, as GIMSK and GIFR do.
-    fn general(&self, groups: u8) -> u8 {
-        let set = (0..GROUPS).filter(|group| groups & 1 << group != 0);
-        set.fold(0, |value, group| value | self.general_pcint[group])
-    }
-
-    /// The groups whose bits `value`, of GIMSK or GIFR, has set, as PCICR and
-    /// PCIFR have them.
-    fn of_general(&self, value: u8) -> u8 {
-        let set = (0..GROUPS).filter(|&group| value & self.general_pcint[group] != 0);
-        set.fold(0, |groups, group| groups | 1 << group)
     }
 
     /// Clear the flags INTFn whose bits `value` has set, as EIFR has them.
@@ -800,6 +885,7 @@ pub fn placed(
 /// register is read. Waiting for every pin was 11% of the Game of Life
 /// benchmark's instructions.
 async fn behaviour(cx: Cx<Exint>) {
+    cx.access(|exint, bus| exint.start(bus));
     loop {
         // The pins that matter change only with a write, and a pin change
         // is followed by the edges that raise its flags. So the waits stay
@@ -898,7 +984,9 @@ impl Registers for Exint {
     /// [`sense`].
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.catch_up(cx.cycle.max(self.done), cx);
-        self.eicr_write(signal.data[0] as u16, cx.cycle);
+        let isc = signal.data[0] as u16;
+        let isc = if self.vectors.is_joined() { isc << 2 | isc } else { isc };
+        self.eicr_write(isc, cx.cycle);
         self.triggers_drive(cx.cycle, cx);
         Ok(())
     }

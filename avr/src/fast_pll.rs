@@ -1,4 +1,6 @@
-//! The PLL of the ATtiny25/45/85, doc2586Q sections 6.1.5 and 12.3.9.
+//! The PLL of the ATtiny25/45/85, doc2586Q sections 6.1.5 and 12.3.9, and of
+//! the ATtiny261A/461A/861A, doc8197C sections 6.2.2 and 12.12.6, which say the
+//! same.
 //!
 //! It multiplies the internal RC oscillator, or half of it with LSM set, by 8
 //! to the fast peripheral clock PCK, of 64 or 32 MHz. Timer/Counter1 runs from
@@ -149,27 +151,31 @@ impl FastClock {
     }
 
     /// What is undefined about counting on the clock at the CPU's edge `cycle`,
-    /// if something is.
-    pub fn unusable(&self, cycle: u64, clock: &Clock) -> Option<&'static str> {
+    /// if something is, for a timer whose PCK has to be faster than `times` the
+    /// system clock, two or three.
+    pub fn unusable(&self, times: u64, cycle: u64, clock: &Clock) -> Option<&'static str> {
         let (from, outruns) = match self {
             FastClock::System => return None,
             FastClock::Stopped => {
                 return Some("Timer/Counter1 counting on the PLL while it is off (PLLCSR PLLE)");
             }
-            FastClock::Pck { from, edges: Edges::Geared(geared) } => (from, geared.ratio > 3),
+            FastClock::Pck { from, edges: Edges::Geared(geared) } => (from, geared.ratio > times),
             FastClock::Pck { from, edges: Edges::Free(pck) } => {
-                (from, clock.nominal_hz() * 3 < pck.output.nominal_hz)
+                (from, clock.nominal_hz() * times < pck.output.nominal_hz)
             }
         };
         if clock.time_of_edge(cycle) < *from {
             return Some("Timer/Counter1 counting on the PLL before it locks (PLLCSR PLOCK)");
         }
-        // Section 12.2: "the system clock frequency must be lower than one
+        // Section 12.2 has a third and doc8197C section 12.2.4 half for
+        // `times`: "the system clock frequency must be lower than one
         // third of the PCK frequency. ... If the frequency of the system clock
         // is too high, it is a risk that data or control values are lost."
-        (!outruns).then_some(
-            "Timer/Counter1 on a PCK not faster than three times the system clock (PLLCSR PCKE)",
-        )
+        (!outruns).then_some(if times == 2 {
+            "Timer/Counter1 on a PCK not faster than twice the system clock (PLLCSR PCKE)"
+        } else {
+            "Timer/Counter1 on a PCK not faster than three times the system clock (PLLCSR PCKE)"
+        })
     }
 }
 

@@ -11,7 +11,7 @@ use crate::asm::Asm;
 use crate::device::{Model, Pin, SignalPin};
 use crate::spm::Sections;
 use crate::testing::{Board, build_for, in_peripheral, in_u1, step_to};
-use crate::{adc, exint, wdt};
+use crate::{adc, exint, usi, wdt};
 
 // The registers' addresses in data memory, chapter 23.
 const PCMSK: u16 = 0x35;
@@ -172,15 +172,16 @@ fn the_models_have_the_attiny85s_vectors_and_pins() {
                 assert_eq!((*vector, *kind), (12, wdt::Kind::Single));
             }
             Model::System { .. } | Model::Gpior { .. } | Model::Gtccr { .. } => {}
-            Model::Adc { vector, kind, inputs, comparator, ain0, ain1, aref, .. } => {
+            Model::Adc { vector, kind, inputs, comparator, ain, aref, .. } => {
                 assert_eq!((*vector, *comparator), (8, 7));
                 assert_eq!(*kind, adc::Kind::Attiny25);
                 assert_eq!(*inputs, [5, 2, 4, 3].map(|bit| Some(SignalPin::Port(pb(bit)))));
-                assert_eq!((*ain0, *ain1, *aref), (pb(0), Some(pb(1)), Some(pb(0))));
+                assert_eq!((ain, *aref), (&vec![pb(0), pb(1)], Some(pb(0))));
             }
-            Model::Usi { vectors, data_in, data_out, usck, .. } => {
+            Model::Usi { vectors, pins, .. } => {
                 assert_eq!((vectors.start, vectors.overflow), (13, 14));
-                assert_eq!([*data_in, *data_out, *usck], [pb(0), pb(1), pb(2)]);
+                let [data_in, data_out, usck] = [0, 1, 2].map(pb);
+                assert_eq!(*pins, [usi::Pins { data_in, data_out, usck }]);
             }
             Model::Spm { flash, .. } => {
                 assert_eq!((flash.page_words, flash.words), (32, 0x1000));
